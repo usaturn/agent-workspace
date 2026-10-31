@@ -99,6 +99,63 @@ def test_reconcile_preserves_abort_history_and_never_writes_to_github(
     assert sidecar.stat().st_mtime_ns == modified
 
 
+def test_reconcile_keeps_the_abort_cutoff_after_held_resource_recovery(
+    loop: Any, env: Any, kit: Any, tmp_path: Path, clock: list[datetime]
+) -> None:
+    head = env.gh.head()
+    env.place_review(head)
+    for round_, recovery in enumerate(("recover", "finish"), start=1):
+        run_dir = Path(env.start()["run_dir"])
+        loop.cycle_begin(run_dir, github=env.github)
+        comment_id = env.gh.post_record(kit.round_record(round_, head, "no_fix_needed", []))
+        result = finalized(tmp_path / f"{recovery}-finalize.json", kit, comment_id)
+        env.gh.merge()
+        comment = next(item for item in env.gh.comments if item["id"] == comment_id)
+        created, updated, merged = comment["created_at"], comment["updated_at"], env.gh.merged_at
+
+        resource = env.tmp_root / f"{loop.TMP_PREFIX}{recovery}"
+        resource.mkdir()
+        run = loop.load_run(run_dir)
+        run.resources.append(loop.Resource(path=str(resource), cycle=1, state="created"))
+        loop.save_run(run_dir, run)
+        clock[0] += timedelta(minutes=1)
+        cutoff = loop.now()
+        with pytest.raises(loop.LoopError) as held:
+            loop.finish(run_dir, abort="external: runner stop not yet confirmed")
+        assert held.value.code == 7
+        assert loop.load_run(run_dir).state == "held"
+
+        clock[0] += timedelta(minutes=5)
+        later = loop.now()
+        clock[0] += timedelta(minutes=1)
+        if recovery == "recover":
+            loop.recover(run_dir, operator_confirmed_stopped="ps confirmed no runner or reviewer processes")
+        else:
+            resource.rmdir()
+            loop.finish(run_dir)
+        originals = {path: path.read_bytes() for path in run_dir.glob("*.json")}
+
+        # 回収前なら、中断後のマージ・更新・投稿も従来は採用されていた。同じ秒も拒否する。
+        for timestamps in (
+            (created, updated, later),
+            (created, later, merged),
+            (later, later, later),
+            (created, updated, cutoff),
+            (created, cutoff, merged),
+        ):
+            comment["created_at"], comment["updated_at"], env.gh.merged_at = timestamps
+            with pytest.raises(loop.LoopError):
+                loop.reconcile(run_dir, finalize_result=result, comment_id=comment_id, github=env.github)
+            assert not (run_dir / "reconcile.json").exists()
+
+        comment["created_at"], comment["updated_at"], env.gh.merged_at = created, updated, merged
+        reconciled = loop.reconcile(run_dir, finalize_result=result, comment_id=comment_id, github=env.github)
+        assert reconciled["result"]["merged"] is True
+        assert {path: path.read_bytes() for path in originals} == originals
+        env.gh.state = "open"
+        env.gh.merged = False
+
+
 def test_reconcile_refuses_a_finalize_for_another_comment(
     loop: Any, env: Any, kit: Any, aborted: tuple[Path, Path, int]
 ) -> None:

@@ -211,6 +211,7 @@ class RunRecord(StrictModel):
     started_at: str
     state: Literal["running", "ended", "held", "abandoned"]
     ended_at: str | None = None
+    aborted_at: str | None = None
     result: RunResult | None = None
     resources: list[Resource] = Field(default_factory=list[Resource])
     notes: list[str] = Field(default_factory=list[str])
@@ -2007,6 +2008,10 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
         run.result = RunResult(
             outcome="stopped", ended_by="abort", stop_reason=abort, merged=False, cycles=len(existing)
         )
+        if run.aborted_at is None:
+            run.aborted_at = now()
+        # 資源監査の中断や held からの回収でも、最初に受理した abort の時刻を失わない。
+        save_run(run_dir, run)
     elif run.result is None:
         raise LoopError(3, "state", "run はまだ終わっていない。サイクルの途中で止めるときは --abort を付ける")
     unconfirmed = audit_resources(run)
@@ -2059,7 +2064,7 @@ def _reconciled_result(cycle: int) -> RunResult:
 def _check_reconcile_times(
     run: RunRecord, cycle: CycleRecord, *, created_at: object, updated_at: object, merged_at: object
 ) -> None:
-    values = [cycle.started_at, created_at, updated_at, merged_at, run.ended_at]
+    values = [cycle.started_at, created_at, updated_at, merged_at, run.aborted_at]
     if any(not isinstance(value, str) for value in values):
         raise LoopError(4, "record_inconsistent", "照合にはコメント・マージ・元の中断の日時が要る")
     try:
@@ -2068,9 +2073,9 @@ def _check_reconcile_times(
         raise LoopError(4, "record_inconsistent", "照合対象の日時を読み取れない") from error
     if any(value.utcoffset() is None for value in times):
         raise LoopError(4, "record_inconsistent", "照合対象の日時にはタイムゾーンが要る")
-    started, created, updated, merged, ended = times
+    started, created, updated, merged, aborted = times
     # 元の記録と GitHub は秒単位。同じ秒の中断と最終化は順序を確定できないので受け付けない。
-    if not (started <= created <= updated < ended and created <= merged < ended):
+    if not (started <= created <= updated < aborted and created <= merged < aborted):
         raise LoopError(4, "record_inconsistent", "コメントとマージが対象サイクルの中断前に完了していない")
 
 
