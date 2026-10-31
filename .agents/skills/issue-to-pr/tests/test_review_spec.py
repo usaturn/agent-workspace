@@ -188,6 +188,11 @@ class Fixture:
         config = self.config(Assignment(agents=["a"], fallback=["c"]), agents)
         return mod.review(config, self.request(), self.runner_dir(), adapter_loader=FakeAdapter())
 
+    def completed_review(self, findings: list[dict[str, str]]) -> Path:
+        summary = self.run_external(self.scenario(f"review-{self.runs + 1}", completed(findings)))
+        assert summary["state"] == "completed", summary
+        return Path(summary["review_dir"])
+
     def decisions(self, items: list[dict[str, object]]) -> Path:
         path = self.tmp / f"decisions-{len(list(self.tmp.glob('decisions-*.json')))}.json"
         path.write_text(json.dumps({"decisions": items}, ensure_ascii=False), encoding="utf-8")
@@ -262,3 +267,40 @@ def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixt
 
     assert summary["actual_agent"] == "c"
     assert summary["state"] == "failed"
+
+
+def test_decide_refuses_missing_or_unreflected_decisions(fx: Fixture) -> None:
+    review_dir = fx.completed_review([finding("S1", "important"), finding("S2", "minor")])
+
+    with pytest.raises(mod.ReviewInputError):  # 採用があるのに Spec が変わっていない
+        mod.decide(review_dir, fx.decisions([adopt("S1"), reject("S2")]))
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    with pytest.raises(mod.ReviewInputError):  # S2 の採否が無い
+        mod.decide(review_dir, fx.decisions([adopt("S1")]))
+
+    assert not (review_dir / "decisions.json").exists()
+
+
+def test_no_new_review_after_the_first_review_leads_to_the_plan(fx: Fixture) -> None:
+    first = fx.completed_review([finding("S1", "minor")])
+    assert mod.decide(first, fx.decisions([reject("S1")]))["next"] == "plan"
+
+    with pytest.raises(mod.ReviewInputError):
+        fx.run_external(fx.scenario("again", completed([])))
+
+
+def test_important_adoption_leads_to_one_rereview_of_the_current_spec(fx: Fixture) -> None:
+    first = fx.completed_review([finding("S1", "important")])
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    assert mod.decide(first, fx.decisions([adopt("S1")]))["next"] == "rereview"
+
+    second = fx.run_external(fx.scenario("second", completed([])))
+
+    assert second["state"] == "completed", second
+    assert second["round"] == 2
+    prompt = (Path(second["review_dir"]) / "prompt.txt").read_text(encoding="utf-8")
+    assert "反映した節" in prompt
+    assert "Issue の受け入れ基準と照合した" in prompt  # 前回の採否の理由
+    assert mod.decide(Path(second["review_dir"]), fx.decisions([]))["next"] == "plan"
+    with pytest.raises(mod.ReviewInputError):  # 3 回目は始めない
+        fx.run_external(fx.scenario("third", completed([])))

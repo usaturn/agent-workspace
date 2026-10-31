@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import difflib
 import hashlib
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import uuid
@@ -425,7 +427,7 @@ def review(
         round_=round_,
         spec_text=spec_bytes.decode("utf-8"),
         spec_sha256=spec_sha256,
-        previous=None,
+        previous=_previous(ledger, spec_bytes) if round_ > 1 else None,
     )
     review_dir = _new_review_dir(ledger)
     _write_new(
@@ -642,11 +644,102 @@ def submit(review_dir: Path, result_path: Path) -> dict[str, Any]:
 
 
 def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
-    """司令塔の採否を検証して記録し、次工程を返す。"""
-    _request_of(review_dir)
-    if not (review_dir / "review.json").is_file() or _read(review_dir / "review.json")["state"] != "completed":
+    """司令塔の採否を検証して記録し、次工程を返す。拒否のときは何も記録しない。
+
+    採用した指摘を Spec に反映した後（Spec に採否の節を書くならそれも済ませた後）に呼ぶ。
+    この時点の Spec を反映後の版として記録する。
+    """
+    request = _request_of(review_dir)
+    review_path = review_dir / "review.json"
+    if not review_path.is_file() or _read(review_path)["state"] != "completed":
         raise ReviewInputError("decisions need a completed review")
-    raise NotImplementedError
+    if (review_dir / "decisions.json").exists():
+        raise ReviewInputError("this review already has decisions")
+    try:
+        decisions = Decisions.model_validate_json(decisions_path.read_bytes()).decisions
+    except ValidationError as error:
+        raise ReviewInputError(f"invalid decisions: {_fields(error)}") from None
+    findings = {finding.id: finding for finding in ReviewResult.model_validate(_read(review_path)["result"]).findings}
+    identifiers = [decision.id for decision in decisions]
+    if len(identifiers) != len(set(identifiers)) or set(identifiers) != set(findings):
+        raise ReviewInputError("decisions must cover every finding exactly once")
+    current = _read_spec(Path(request["request"]["spec_path"]))
+    reflected_sha256 = _sha256(current)
+    adopted = [decision.id for decision in decisions if decision.decision == "adopt"]
+    if adopted and reflected_sha256 == request["spec_sha256"]:
+        raise ReviewInputError("adopted findings are not reflected in the Spec")
+    judgment = [decision.id for decision in decisions if decision.decision == "needs_judgment"]
+    important = [identifier for identifier in adopted if findings[identifier].severity == "important"]
+    if judgment:
+        next_step, reasons = "stop", [f"needs_judgment: {', '.join(judgment)}"]
+    elif request["round"] == 1 and important:
+        next_step, reasons = "rereview", [f"important findings adopted: {', '.join(important)}"]
+    else:
+        next_step, reasons = "plan", []
+    (review_dir / "reflected.md").write_bytes(current)
+    _write_new(
+        review_dir / "decisions.json",
+        {
+            "decisions": [decision.model_dump(mode="json") for decision in decisions],
+            "reviewed_spec_sha256": request["spec_sha256"],
+            "reflected_spec_sha256": reflected_sha256,
+            "decided_at": _now(),
+            "next": next_step,
+            "reasons": reasons,
+        },
+    )
+    return {
+        "next": next_step,
+        "reasons": reasons,
+        "review_dir": str(review_dir),
+        "reviewed_spec_sha256": request["spec_sha256"],
+        "reflected_spec_sha256": reflected_sha256,
+    }
+
+
+def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
+    """再レビューに渡す、直前の採否のあるレビューの指摘・採否と、その版から今の版への差分。"""
+    for review_dir in reversed(_reviews(ledger)):
+        if not (review_dir / "decisions.json").is_file():
+            continue
+        decided = {item["id"]: item for item in _read(review_dir / "decisions.json")["decisions"]}
+        findings = _read(review_dir / "review.json")["result"]["findings"]
+        reviewed = (review_dir / "spec.md").read_bytes().decode("utf-8")
+        diff = difflib.unified_diff(
+            reviewed.splitlines(keepends=True),
+            spec_bytes.decode("utf-8").splitlines(keepends=True),
+            fromfile="previously reviewed",
+            tofile="current",
+        )
+        return {
+            "decisions": [{"finding": finding, "decision": decided[finding["id"]]} for finding in findings],
+            "diff": "".join(diff),
+        }
+    raise ReviewInputError("a re-review needs a decided previous review")
+
+
+def cleanup(review_dir: Path) -> dict[str, Any]:
+    """外部実行の runner の worktree の登録を外し、何も残らなければ runner の出力先を消す。記録は消さない。"""
+    request = _request_of(review_dir)
+    if request["mode"] == "self":
+        return {"removed_worktrees": [], "retained": [], "removed_runner_dir": False}
+    if not (review_dir / "review.json").is_file():
+        raise ReviewInputError("the review has no result: confirm that its runner stopped before cleaning up")
+    record = _read(review_dir / "review.json")
+    runner_dir = Path(request["runner_dir"])
+    if record["batch"] is None:
+        # runner が戻らなかった。中身を確かめられないので消さない
+        present = runner_dir.exists() or runner_dir.is_symlink()
+        retained = (
+            [{"path": str(runner_dir), "reason": "the runner did not finish; check it by hand"}] if present else []
+        )
+        return {"removed_worktrees": [], "retained": retained, "removed_runner_dir": False}
+    batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+    removed, retained = implement.remove_attempts(Path(request["request"]["repository"]), batch)
+    removed_runner_dir = not retained and runner_dir.is_dir() and not runner_dir.is_symlink()
+    if removed_runner_dir:
+        shutil.rmtree(runner_dir)
+    return {"removed_worktrees": removed, "retained": retained, "removed_runner_dir": removed_runner_dir}
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------
@@ -721,7 +814,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             payload = decide(args.review_dir.absolute(), args.decisions)
             code = 1 if payload["next"] == "stop" else 0
         else:
-            raise NotImplementedError
+            payload = cleanup(args.review_dir.absolute())
+            code = 1 if payload["retained"] else 0
     except CheckoutAuditError as error:
         return _error(
             "checkout_audit: registered checkouts cannot be audited before launch",
