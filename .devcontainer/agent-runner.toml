@@ -157,6 +157,14 @@ writes = false
 deadline_seconds = 2700
 result_shape = "json"
 
+# issue-to-pr が Spec を保存した後、Plan の前に Spec をレビューする役割（#848）。ファイルを書かない。
+# xhigh の reviewer が既存のコードを確かめながら読む時間を見て 30 分とする（期限切れは issue-to-pr の run の停止になる）。
+[roles.spec-review]
+skills = []
+writes = false
+deadline_seconds = 1800
+result_shape = "json"
+
 # PR レビューの後処理。ランナーの観測値を実行記録へ追記する。
 [workflows.review]
 after_run = [[
@@ -186,3 +194,10 @@ agents = ["self"]
 # agents は 1 つだけ。その回だけ変えるときは /issue-to-pr <Issue> --implement <agent> と書く（fallback は保つ）。
 [workflows.issue.assignments.implement]
 agents = ["self"]
+
+# issue-to-pr が Spec をレビューさせる担当（#848）。Plan の実装の implement とは別に選ぶ。
+# self は issue-to-pr を実行しているセッション（司令塔）が自分でレビューする（runner を起動しない）。
+# いつも self にするときは、個人設定のこの節の agents を ["self"] に書き換える。
+# agents は 1 つだけ。外部 agent の代わりの候補は fallback に明示する（self は fallback に書けない）。
+[workflows.issue.assignments.spec-review]
+agents = ["claude-code_opus_default"]

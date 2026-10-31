@@ -1,0 +1,315 @@
+"""Run review_spec.py against real Git worktrees with scripted fake reviewers, and check no wrong review is adopted."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tools.agent_runner import Config
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.models import Agent, Assignment, Identity, Receipt, Role, Workflow
+
+pytest_plugins = ("tools.test_support.plugin",)
+# 偽の担当（PROGRAM）だけを起動するので、runner の担当（AGENT_RUNNER_DEPTH=1）の中でもテストの中だけ depth を外す
+pytestmark = pytest.mark.usefixtures("outside_runner")
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "review_spec.py"
+SPEC = importlib.util.spec_from_file_location("issue_review_spec", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+mod: Any = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = mod
+SPEC.loader.exec_module(mod)
+
+# 偽の reviewer。受け取った Request をシナリオの隣に写し、シナリオの手順（runner の worktree への書き込み・削除、
+# 絶対パスのファイルへの追記）を行ってから、payload の "ECHO" をプロンプトの review_id・spec_sha256 の行の値にする
+PROGRAM = r"""
+import json, pathlib, re, shutil, sys
+request = json.load(sys.stdin)
+scenario_path = pathlib.Path(sys.argv[1])
+scenario = json.loads(scenario_path.read_text(encoding='utf-8'))
+scenario_path.with_suffix('.request.json').write_text(json.dumps(request), encoding='utf-8')
+work = pathlib.Path(request['work_dir'])
+for step in scenario.get('steps', []):
+    if step['kind'] == 'write':
+        (work / step['path']).write_text('changed\n', encoding='utf-8')
+    elif step['kind'] == 'delete':
+        shutil.rmtree(work)
+    elif step['kind'] == 'append':
+        with open(step['path'], 'ab') as stream:
+            stream.write(step['content'].encode('utf-8'))
+keys = ('review_id', 'spec_sha256')
+echo = {key: re.search('^' + key + r': (\S+)$', request['prompt'], re.M).group(1) for key in keys}
+payload = {key: echo[key] if value == 'ECHO' else value for key, value in scenario['payload'].items()}
+receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
+receipt.update(status='success', payload=payload)
+pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt), encoding='utf-8')
+"""
+
+# implement の担当。起動されたら印を残す（Spec レビューでは起動されてはいけない）
+MARKER = "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('launched', encoding='utf-8')"
+
+# 日本語・CRLF・表・コードブロック・引用符・$・バッククォートを含む Spec
+SPEC_TEXT = (
+    "# 設計\r\n\r\n| 列 | 値 |\r\n| --- | --- |\r\n| a | `b` |\r\n\r\n"
+    "```bash\r\necho \"$HOME\" `date`\r\n```\r\n\r\n> 「引用」と '引用'\n"
+)
+
+
+class FakeAdapter:
+    capabilities = Capabilities()
+
+    def __call__(self, runtime: str) -> FakeAdapter:
+        return self
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        return LaunchSpec(
+            argv=(*context.agent.command, str(context.receipt_path)),
+            stdin=context.request.model_dump_json().encode(),
+        )
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        if not context.receipt_path.exists():
+            return AdapterOutcome(identity=Identity(model=context.agent.model))
+        return AdapterOutcome(
+            Receipt.model_validate_json(context.receipt_path.read_bytes()),
+            Identity(model=context.agent.model, session_id=f"session-{context.agent.model}"),
+        )
+
+
+def fail_if_called(runtime: str) -> FakeAdapter:
+    raise AssertionError("the self review must not load an adapter")
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def registered(repo: Path) -> list[str]:
+    output = git(repo, "worktree", "list", "--porcelain")
+    return [line.removeprefix("worktree ") for line in output.splitlines() if line.startswith("worktree ")]
+
+
+def completed(findings: list[dict[str, str]]) -> dict[str, object]:
+    return {"review_id": "ECHO", "spec_sha256": "ECHO", "status": "completed", "findings": findings, "incomplete": []}
+
+
+def finding(identifier: str, severity: str) -> dict[str, str]:
+    return {
+        "id": identifier,
+        "section": "4 節",
+        "problem": "受け入れ基準が無い",
+        "evidence": "Spec の 4 節",
+        "impact": "Plan の検証が決まらない",
+        "severity": severity,
+        "suggestion": "基準を足す",
+    }
+
+
+def adopt(identifier: str) -> dict[str, object]:
+    return {"id": identifier, "decision": "adopt", "reason": "Issue の受け入れ基準と照合した", "reflected_in": "4 節"}
+
+
+def reject(identifier: str) -> dict[str, object]:
+    return {"id": identifier, "decision": "reject", "reason": "Issue の対象外", "reflected_in": None}
+
+
+class Fixture:
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.main = tmp_path / "repo"
+        (self.main / "src").mkdir(parents=True)
+        git(self.main, "init", "-q", "-b", "main")
+        git(self.main, "config", "user.name", "Fixture")
+        git(self.main, "config", "user.email", "fixture@example.invalid")
+        (self.main / "src/a.py").write_text("a = 1\n", encoding="utf-8")
+        git(self.main, "add", "-A")
+        git(self.main, "commit", "-qm", "base")
+        self.feature = tmp_path / "feature"
+        git(self.main, "worktree", "add", "-q", "-b", "feature", str(self.feature))
+        self.revision = git(self.feature, "rev-parse", "HEAD")
+        self.spec = tmp_path / "docs_draft/superpowers/x-design.md"
+        self.spec.parent.mkdir(parents=True)
+        self.spec.write_bytes(SPEC_TEXT.encode("utf-8"))
+        self.implement_marker = tmp_path / "implement-launched"
+        self.runs = 0
+
+    def scenario(self, name: str, payload: dict[str, object], steps: list[dict[str, str]] | None = None) -> Path:
+        path = self.tmp / f"{name}.json"
+        path.write_text(json.dumps({"payload": payload, "steps": steps or []}), encoding="utf-8")
+        return path
+
+    def agent(self, model: str, scenario: Path) -> Agent:
+        return Agent(runtime="pi", command=[sys.executable, "-c", PROGRAM, str(scenario)], model=model, env=["PATH"])
+
+    def config(
+        self, assignment: Assignment, agents: dict[str, Agent] | None = None, *, with_implement: bool = False
+    ) -> Config:
+        agents = dict(agents or {})
+        roles = {"spec-review": Role(writes=False, deadline_seconds=60.0, result_shape="json")}
+        assignments = {"spec-review": assignment}
+        if with_implement:
+            command = [sys.executable, "-c", MARKER, str(self.implement_marker)]
+            agents["b"] = Agent(runtime="pi", command=command, model="b", env=["PATH"])
+            roles["implement"] = Role(writes=True, deadline_seconds=60.0, result_shape="json")
+            assignments["implement"] = Assignment(agents=["b"])
+        return Config(agents=agents, roles=roles, workflows={"issue": Workflow(assignments=assignments)})
+
+    def request(self) -> Any:
+        return mod.ReviewRequest.model_validate(
+            {
+                "spec_path": str(self.spec),
+                "repository": str(self.feature),
+                "revision": self.revision,
+                "issue": {
+                    "repo": "owner/repo",
+                    "number": 1,
+                    "url": "https://github.com/owner/repo/issues/1",
+                    "title": "Spec レビュー",
+                    "body": "本文\n",
+                },
+                "context": "コメントは無い。\n",
+            }
+        )
+
+    def runner_dir(self) -> Path:
+        self.runs += 1
+        return self.tmp / f"runner-{self.runs}"
+
+    def run_external(self, scenario: Path, *, with_implement: bool = False) -> dict[str, Any]:
+        config = self.config(Assignment(agents=["a"]), {"a": self.agent("a", scenario)}, with_implement=with_implement)
+        return mod.review(config, self.request(), self.runner_dir(), adapter_loader=FakeAdapter())
+
+    def run_external_with_fallback(self, primary: Path, fallback: Path) -> dict[str, Any]:
+        agents = {"a": self.agent("a", primary), "c": self.agent("c", fallback)}
+        config = self.config(Assignment(agents=["a"], fallback=["c"]), agents)
+        return mod.review(config, self.request(), self.runner_dir(), adapter_loader=FakeAdapter())
+
+    def completed_review(self, findings: list[dict[str, str]]) -> Path:
+        summary = self.run_external(self.scenario(f"review-{self.runs + 1}", completed(findings)))
+        assert summary["state"] == "completed", summary
+        return Path(summary["review_dir"])
+
+    def decisions(self, items: list[dict[str, object]]) -> Path:
+        path = self.tmp / f"decisions-{len(list(self.tmp.glob('decisions-*.json')))}.json"
+        path.write_text(json.dumps({"decisions": items}, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def result(self, summary: dict[str, Any], findings: list[dict[str, str]]) -> Path:
+        payload = {**completed(findings), "review_id": summary["review_id"], "spec_sha256": summary["spec_sha256"]}
+        path = self.tmp / "self-result.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+
+@pytest.fixture
+def fx(tmp_path: Path) -> Fixture:
+    return Fixture(tmp_path)
+
+
+def test_self_review_launches_nothing_and_waits_for_submit(fx: Fixture) -> None:
+    config = fx.config(Assignment(agents=["self"]))
+    runner_dir = fx.tmp / "runner"
+
+    summary = mod.review(config, fx.request(), runner_dir, adapter_loader=fail_if_called)
+
+    assert summary["state"] == "self"
+    assert not runner_dir.exists()
+    assert registered(fx.main) == [str(fx.main), str(fx.feature)]
+    review_dir = Path(summary["review_dir"])
+    # 担当の解決（self）だけではレビュー済みにならない: submit の前は採否を記録できず、次のレビューも始めない
+    with pytest.raises(mod.ReviewInputError):
+        mod.decide(review_dir, fx.decisions([]))
+    with pytest.raises(mod.ReviewInputError):
+        mod.review(config, fx.request(), None, adapter_loader=fail_if_called)
+    assert mod.submit(review_dir, fx.result(summary, []))["state"] == "completed"
+    assert json.loads((review_dir / "review.json").read_text(encoding="utf-8"))["mode"] == "self"
+
+
+def test_external_review_runs_only_spec_review_and_keeps_spec_bytes(fx: Fixture) -> None:
+    scenario = fx.scenario("a", completed([finding("S1", "minor")]))
+
+    summary = fx.run_external(scenario, with_implement=True)
+
+    assert summary["state"] == "completed", summary
+    assert summary["requested_agent"] == summary["actual_agent"] == "a"
+    assert summary["identity"]["model"] == "a"
+    review_dir = Path(summary["review_dir"])
+    assert (review_dir / "spec.md").read_bytes() == fx.spec.read_bytes()
+    prompt = json.loads(scenario.with_suffix(".request.json").read_text(encoding="utf-8"))["prompt"]
+    assert fx.spec.read_bytes().decode("utf-8") in prompt
+    assert not fx.implement_marker.exists()
+    record = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    assert list(record["batch"]["assignments"]) == ["spec-review"]
+
+
+def test_result_for_another_spec_version_is_not_adopted(fx: Fixture) -> None:
+    payload = {**completed([]), "spec_sha256": "0" * 64}
+
+    assert fx.run_external(fx.scenario("a", payload))["state"] == "failed"
+
+
+def test_spec_changed_during_review_is_not_adopted(fx: Fixture) -> None:
+    steps = [{"kind": "append", "path": str(fx.spec), "content": "追記\n"}]
+
+    assert fx.run_external(fx.scenario("a", completed([]), steps))["state"] == "failed"
+
+
+def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixture) -> None:
+    # 一次担当は自分の worktree を変えて形の誤った結果を返し、fallback は正しく終える
+    primary = fx.scenario("a", {"unexpected": True}, [{"kind": "write", "path": "src/a.py"}])
+    fallback = fx.scenario("c", completed([]))
+
+    summary = fx.run_external_with_fallback(primary, fallback)
+
+    assert summary["actual_agent"] == "c"
+    assert summary["state"] == "failed"
+
+
+def test_review_whose_reviewer_deleted_its_worktree_is_not_adopted(fx: Fixture) -> None:
+    # 担当が自分の worktree を消すと、writes = false の違反を確かめられないまま正しい形の結果が戻る
+    scenario = fx.scenario("a", completed([]), [{"kind": "delete"}])
+
+    assert fx.run_external(scenario)["state"] == "failed"
+
+
+def test_decide_refuses_missing_or_unreflected_decisions(fx: Fixture) -> None:
+    review_dir = fx.completed_review([finding("S1", "important"), finding("S2", "minor")])
+
+    with pytest.raises(mod.ReviewInputError):  # 採用があるのに Spec が変わっていない
+        mod.decide(review_dir, fx.decisions([adopt("S1"), reject("S2")]))
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    with pytest.raises(mod.ReviewInputError):  # S2 の採否が無い
+        mod.decide(review_dir, fx.decisions([adopt("S1")]))
+
+    assert not (review_dir / "decisions.json").exists()
+
+
+def test_no_new_review_after_the_first_review_leads_to_the_plan(fx: Fixture) -> None:
+    first = fx.completed_review([finding("S1", "minor")])
+    assert mod.decide(first, fx.decisions([reject("S1")]))["next"] == "plan"
+
+    with pytest.raises(mod.ReviewInputError):
+        fx.run_external(fx.scenario("again", completed([])))
+
+
+def test_important_adoption_leads_to_one_rereview_of_the_current_spec(fx: Fixture) -> None:
+    first = fx.completed_review([finding("S1", "important")])
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    assert mod.decide(first, fx.decisions([adopt("S1")]))["next"] == "rereview"
+
+    second = fx.run_external(fx.scenario("second", completed([])))
+
+    assert second["state"] == "completed", second
+    assert second["round"] == 2
+    prompt = (Path(second["review_dir"]) / "prompt.txt").read_text(encoding="utf-8")
+    assert "反映した節" in prompt
+    assert "Issue の受け入れ基準と照合した" in prompt  # 前回の採否の理由
+    assert mod.decide(Path(second["review_dir"]), fx.decisions([]))["next"] == "plan"
+    with pytest.raises(mod.ReviewInputError):  # 3 回目は始めない
+        fx.run_external(fx.scenario("third", completed([])))

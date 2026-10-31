@@ -653,6 +653,21 @@ runtime が `cursor` の担当（雛形の `cursor_auto_default`・`cursor_grok4
 監査できない登録は `outside_changes`、それ以外の checkout の内容の変化・登録ごとの回収は `unprotected_changes`）。
 Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/cursor.rst` に記録している。
 
+### Issue の Spec レビューの担当
+
+issue-to-pr は、Spec を保存した後、Plan を書く前に、workflow `issue` の role `spec-review` の担当に Spec をレビューさせる（#848）。
+雛形の `[workflows.issue.assignments.spec-review]` の `agents` が既定の担当で、Plan の実装の `implement` とは別に選ぶ。
+
+- issue-to-pr を実行しているセッション（司令塔）が自分でレビューする: 個人設定の同じ節の `agents` を `["self"]` にする
+- 別のエージェントに任せる: `agents` に agent 名を 1 つ書く。代わりの候補は `fallback` に明示する（`self` は書けない）
+
+```toml
+[workflows.issue.assignments.spec-review]
+agents = ["self"]
+```
+
+この節を書いていない個人設定には雛形の値が補われる。`/issue-to-pr` の引数で担当を変えるオプションは無い。
+
 ### レビューの後処理
 
 雛形の workflow `review` は、run の終了後に `after_run` で

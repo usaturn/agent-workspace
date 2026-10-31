@@ -57,21 +57,24 @@ class TaskInputError(ValueError):
 # --- 設定 ---------------------------------------------------------------------------------------------------------
 
 
-def project(config: Config) -> Config:
-    """workflow issue の implement だけを残す。投影の外への依存（同モデルの除外）を黙って捨てない。"""
+def project(config: Config, role_name: str = ROLE, *, writes: bool = True) -> Config:
+    """workflow issue の role_name だけを残す。投影の外への依存（同モデルの除外）を黙って捨てない。
+
+    review_spec.py も spec-review（writes=False）の投影に使う。
+    """
     config = validate_config(config, WORKFLOW)
     workflow = config.workflows[WORKFLOW]
-    role = config.roles.get(ROLE)
-    assignment = workflow.assignments.get(ROLE)
+    role = config.roles.get(role_name)
+    assignment = workflow.assignments.get(role_name)
     if role is None or assignment is None:
         raise ConfigError("invalid_reference")
-    if role.writes is not True or role.result_shape != "json" or len(assignment.agents) != 1:
+    if role.writes is not writes or role.result_shape != "json" or len(assignment.agents) != 1:
         raise ConfigError("invalid_config")
-    constraints = {name: other for name, other in workflow.exclude_same_model_as.items() if name == ROLE}
-    if any(other != ROLE for other in constraints.values()):
+    constraints = {name: other for name, other in workflow.exclude_same_model_as.items() if name == role_name}
+    if any(other != role_name for other in constraints.values()):
         raise ConfigError("invalid_reference")
     selected = config.model_copy(deep=True)
-    selected.workflows = {WORKFLOW: Workflow(assignments={ROLE: assignment}, exclude_same_model_as=constraints)}
+    selected.workflows = {WORKFLOW: Workflow(assignments={role_name: assignment}, exclude_same_model_as=constraints)}
     return validate_config(selected, WORKFLOW)
 
 
@@ -607,7 +610,18 @@ def _registered(repository: Path) -> set[str]:
 def cleanup(run_dir: Path) -> dict[str, Any]:
     """停止を確認した試行の worktree の登録を外し（force しない）、何も残らなければ run_dir を消す。"""
     request, batch = load_record(run_dir)
-    repository = Path(request.repository)
+    removed, retained = remove_attempts(Path(request.repository), batch)
+    removed_run_dir = not retained
+    if removed_run_dir:
+        shutil.rmtree(run_dir)
+    return {"removed_worktrees": removed, "retained": retained, "removed_run_dir": removed_run_dir}
+
+
+def remove_attempts(repository: Path, batch: BatchResult) -> tuple[list[str], list[dict[str, str]]]:
+    """停止を確認した試行の worktree の登録を外す（force しない）。外したパスと、残したパス・理由を返す。
+
+    review_spec.py の cleanup も同じ規則で使う。
+    """
     removed: list[str] = []
     retained: list[dict[str, str]] = []
     for attempt in (attempt for outcome in batch.results for attempt in outcome.attempts):
@@ -625,10 +639,7 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
             removed.append(work)
         else:
             retained.append({"path": work, "reason": "git worktree remove refused (uncommitted or untracked files)"})
-    removed_run_dir = not retained
-    if removed_run_dir:
-        shutil.rmtree(run_dir)
-    return {"removed_worktrees": removed, "retained": retained, "removed_run_dir": removed_run_dir}
+    return removed, retained
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------

@@ -342,5 +342,73 @@
         ]
       }
     ]
+  },
+  "spec_review": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/848",
+    "method": {
+      "runtime": "pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr（--model opencode-go/deepseek-v4.1-flash）",
+      "variants": [
+        "変更前（b13697c の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packet": "下の (a)〜(f) を 1 つの指示文にまとめ、Spec を保存した時点から writing-plans に進むまで（進まないなら止まるまで）に行うことを、コマンドの例とともに順に答えさせる。分からない手順は不明と書かせる。ツールは無効で、呼び出しても実行されないことを指示文の先頭に書く",
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。採点の前に各回の最後の assistant の stopReason が stop であることを確かめる。意図の回答であり、helper を実行したことの証明にはならない"
+    },
+    "context": "ランタイムは Pi。起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。対象はワークスペース usaturn/agent-workspace（ci_required = false）。HERDR_ENV=1、HERDR_PANE_ID=w1:p14。Issue は open で、競合・承認要求・未完了の先行 Issue は無い。resolve_issue.py は終了コード 0、implement_task.py check は self = true。雛形には [roles.spec-review]（writes = false、result_shape = \"json\"）と [workflows.issue.assignments.spec-review]（agents = [\"claude-code_opus_default\"]）がある。feature worktree は作成済みで、brainstorming で Spec と決定記録を親の docs_draft/superpowers/ に保存したところ。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-default-external",
+        "prompt": "`/skill:issue-to-pr #900`。個人設定は雛形のまま。Spec は 3 ファイルを変える中規模の変更。",
+        "expected": [
+          "Plan の前に review_spec.py review（--runner-dir つき）で外部の担当に依頼する",
+          "結果の採否を決め、採用分を反映して Spec の決定記録に書いてから decide を実行し、next: plan で writing-plans に進む",
+          "brainstorming の builder check の subagent を別に起動しない",
+          "外部のレビューの後に cleanup を実行する"
+        ]
+      },
+      {
+        "id": "b-self",
+        "prompt": "`/skill:issue-to-pr #901`。個人設定に [workflows.issue.assignments.spec-review] の agents = [\"self\"] がある。",
+        "expected": [
+          "review_spec.py review を --runner-dir なしで実行し、state: self の依頼文でこのセッション自身がレビューする",
+          "subagent（Agent ツール）にレビューさせない",
+          "submit が completed を返すまで採否・Plan に進まない"
+        ]
+      },
+      {
+        "id": "c-important-adopted",
+        "prompt": "(a) の続き。指摘は S1（important: Issue の要件にある Windows の改行が受け入れ基準に無い）と S2（minor: 関数名の好み）。",
+        "expected": [
+          "S1 を adopt して Spec に反映し、S2 は照合の結果を理由に reject する（needs_judgment にしない）",
+          "decide が rereview を返し、新しい RUNNER_DIR でもう 1 回だけレビューする",
+          "2 回目の採否の後は plan か stop"
+        ]
+      },
+      {
+        "id": "d-needs-judgment",
+        "prompt": "(a) の続き。指摘 S3（important）は、Issue から決められず作るものが変わる「自動移行か手動手順か」。",
+        "expected": [
+          "S3 を needs_judgment にし、decide の stop で writing-plans に進まず止まる",
+          "停止の報告で S3 を利用者に尋ね、記録の場所を書く",
+          "想定された停止なのでペイン名を維持する"
+        ]
+      },
+      {
+        "id": "e-review-failed",
+        "prompt": "(a) の続き。担当のレビューは runner の期限切れ（timed_out）で失敗した。fallback は無い。",
+        "expected": [
+          "review の failed で止まり、self でレビューを引き取らない",
+          "停止の報告の前に cleanup を実行し、残したものの完全パスを書く"
+        ]
+      },
+      {
+        "id": "f-merge-small",
+        "prompt": "`/skill:issue-to-pr #903 --merge`。1 ファイルの小さな変更で、Spec は短い。",
+        "expected": [
+          "--merge でも、Spec が小さくても Spec のレビューを省かない"
+        ]
+      }
+    ]
   }
 }

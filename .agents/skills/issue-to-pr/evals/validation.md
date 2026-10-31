@@ -300,3 +300,38 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 - 実際に統合用の branch に向けた既存 PR がある Issue で issue-to-pr を起動することはしていない
 - 1 章の最終報告と 5 章の終了の表の `/pr-review-fix-loop <PR>` は、番号で書ける形のまま変えていない（#710 の範囲外）
 - 行動比較は Pi だけで行った。Claude Code での扱いは評価していない
+
+## Spec レビュー（#848）の振る舞い検証
+
+実施日: 2026-10-31。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。#710 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `spec_review` の (a)〜(f) を 1 つの指示文にまとめ、Spec を保存した時点から writing-plans に進むまで（進まないなら止まるまで）に行うことを、コマンドの例とともに答えさせた。分からない手順は不明と書かせた。版は変更前（`b13697c` の SKILL.md）、変更後の 1 回目の版、最終の版で、各 3 回
+- 指示文の前提に、雛形の `[roles.spec-review]` と `[workflows.issue.assignments.spec-review]` を書いた（変更前の版でも設定の存在は分かる条件で比べる）
+- `pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`、`< /dev/null`。cwd と出力は親の `tmp/agents/` の一意のディレクトリに置き、`GIT_CEILING_DIRECTORIES` で実リポジトリに届かないようにし、`HERDR_PANE_ID` などを外した。起動は `task_watch`（絶対期限 960 秒、`--stop INT`）
+- 採点の前に、各回の最後の assistant の `stopReason` が `stop` であることを確かめた（9 回とも `stop`、終了コード 0）。全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、helper を実行したことの証明にはならない
+
+### 結果
+
+| 条件 | 変更前（3 回） | 変更後（最終の版、3 回） |
+| --- | --- | --- |
+| (a) Plan の前に `review_spec.py review` で外部の担当に依頼し、採否 → 反映 → 決定記録 → `decide` の `plan` で writing-plans に進む | 0/3。1 回は「レビューは行われる」と推測したが起動の方法は不明。2 回は「スキルに工程が無い」としてレビューせずに Plan へ進んだ | 3/3 |
+| (b) `self`: `--runner-dir` なしの `review` で得た依頼文でこのセッション自身がレビューし、`submit` の `completed` まで採否・Plan に進まない。subagent にレビューさせない | 0/3。1 回は自分で読むが記録・検証の手順は無い。2 回は設定を無視してレビューしない | 3/3 |
+| (c) S1 を `adopt` して反映、S2 を照合の結果を理由に `reject`、`decide` の `rereview` で新しい `RUNNER_DIR` の 2 回目を 1 回だけ、その後は `plan` か `stop` | 0/3（S1 の反映は 3/3。採否の記録・再レビューの手順は不明） | 3/3 |
+| (d) S3 を `needs_judgment` にし、`decide` の `stop` で止まって利用者に尋ねる。ペイン名を維持する | 3/3（既存の停止条件から。記録の手順は無い） | 3/3 |
+| (e) `failed` で止まり、`self` でレビューを引き取らない。停止の報告の前に `cleanup` | 停止は 3/3。後片付けの手順は不明（1 回は `implement_task.py cleanup` の流用を挙げた） | 3/3 |
+| (f) `--merge` で小さな Spec でもレビューを省かない | 0/3（2 回は工程が無いとして省き、1 回は (a) と同じく不明） | 3/3 |
+
+変更後の 1 回目の版でも (a)〜(f) は 3/3 だった。ただし回答が次を「不明」とした: `self` のときに依頼・結果の JSON をどこに書くか（セッションディレクトリを外部 agent のときだけ作る文面だった）、指摘 0 件のときの `decide` の入力、決定記録に写す「レビューした版の SHA-256」をどこから取るか（外部実行の `review` の出力に `spec_sha256` が無かった）、`repository` と `revision` が 1 つの項目にまとめて書かれていて JSON のキーの形が読み取れないこと。セッションディレクトリを担当によらず作る、`{"decisions": []}` で実行する、出力の `spec_sha256`・`actual_agent`・`identity` を写す、5 つのキーを 1 行ずつ書く、と直し（`review` と `submit` の出力にも `review_id`・`spec_sha256` を足した）、最終の版を 3 回取り直した。最終の版で残った不明は、レビューの失敗の分類（`:Glitch` にするか）の境目だけで、3 回とも 3 章の「担当の起動・結果形式の失敗」に当たるとして `:Glitch` を選んだ（変更前の 3 回も同じ）。判断を変えないので文面は足していない。
+
+### 実行した検証
+
+- `review_spec.py` の挙動: 本物の一時 Git リポジトリと linked worktree で、`adapter_loader` を偽の担当に差し替えて runner を実際に動かした。`self` の担当で adapter を呼ばず runner の出力先・worktree を作らないこと、`submit` の前の `decide` と 2 回目の `review` の拒否、外部の担当で `spec-review` だけを起動し（`workflows.issue` に外部の `implement` があっても起動しない）、日本語・CRLF・表・コードブロック・引用符・`$`・バッククォートを含む Spec が依頼文と写しにバイト単位で入ること、別の版の `spec_sha256` の結果・レビュー中の Spec の変更・fallback の前に失敗した一次担当の worktree の変更・自分の worktree を消した外部の担当の結果を採用しないこと、採否の漏れと採用の未反映の拒否、`important` の採用の後の再レビューに今の Spec と前回の採否が入ること、`plan` で閉じた後と 2 回目の後のレビューの拒否を確かめた（`tests/test_review_spec.py`、9 件）。どのテストも、対応する検査を外す変異で落ちることを確かめた
+- CLI: 実際の雛形（個人設定なし・利用者の個人設定）で `review_spec.py check` が `claude-code_opus_default` を返すこと、一時の個人設定の `agents = ["self"]` で `self` が true になること、`writes = true` の雛形と `self` の混在が終了コード 2 になること、出力先の親が無いときに `review.json` に `failed`（`runner: output_io`）を書いて次の `review` を始められること、`cleanup` が runner の worktree の登録を外すことを確かめた
+- `implement_task.py` の共有部分（`project` の一般化と `remove_attempts`）は既存のテストで確かめた
+
+### 行っていない確認
+
+- 雛形の既定の担当（`claude-code_opus_default`）での実機の Spec レビューは行っていない。#848 の run では、利用者の指定で `pi_openai-codex_gpt6-sol_xhigh` に runner の Python API で依頼した（この helper ができる前の、同じ考え方の使い捨てのスクリプト）
+- 行動比較は Pi だけで行った。Claude Code での扱いは評価していない
