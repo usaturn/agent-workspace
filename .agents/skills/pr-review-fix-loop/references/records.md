@@ -164,7 +164,8 @@ loop.py reconcile --run <run_dir> --finalize-result <finalize.py の結果ファ
 
 - 対象は `ended`・`stopped`・`ended_by=abort` の run で、最後のサイクルが `planning`、`planning` の内容が未保存のものだけ。
 - PR のロックがあれば、所有者によらず拒否する。照合ではロックの取得・更新・解放、資源の回収をしない。
-- finalize の `no_fix_needed`・`merged=true`・`comment.comment_id` を指定 ID に照合する。GitHub は読み取りだけを行い、PR のマージ済み状態と同じ HEAD、指定コメントの PR・HEAD・`prior_round` より新しい `round`・`no_fix_needed` を照合し、判断の記録の整合検査も行う。
+- finalize の `no_fix_needed`・`merged=true`・`comment.comment_id` を指定 ID に照合する。GitHub は読み取りだけを行い、PR のマージ済み状態と同じ HEAD、指定コメントの PR・HEAD・`prior_round` より新しい `round`・`no_fix_needed` を照合し、判断の記録の整合検査も行う。指定 ID は、投稿者と先頭マーカーを含む既存ルールで採用された判断の記録に限る。
+- GitHub のコメント投稿・更新日時とマージ日時が、対象サイクルの開始以降、元の run の中断より前であることを確認する。投稿はマージ以前、更新は投稿以降でなければならない。秒単位の日時で順序を確定できないため、中断と同じ秒の更新・マージは拒否する。取得した本文同士も照合し、後続 run の最終化や中断後の編集を採用しない。
 - レビューの起動、コメントの投稿、push、マージは行わない。元の `run.json`・`cycle-<n>.json` は変更しない。
 - 成功したときだけ `reconcile.json` を新規作成する。同じ証拠での再実行は無変更で成功し、違う証拠では既存ファイルを上書きしない。
 
@@ -175,6 +176,7 @@ loop.py reconcile --run <run_dir> --finalize-result <finalize.py の結果ファ
 | `run_sha256`・`cycle_sha256` | 元の `run.json` と最後の `cycle-<n>.json` の SHA-256 |
 | `finalize`・`finalize_sha256` | finalize の結果ファイルの完全パス・内容（`FinalizePart`。`round_dir` は null）とファイルの SHA-256 |
 | `comment_id`・`comment_sha256`・`round` | 投稿済み判断の記録のコメント ID、コメント本文の UTF-8 の SHA-256、判断の記録の番号 |
+| `comment_created_at`・`comment_updated_at`・`merged_at` | GitHub が返したコメント投稿・更新日時、マージ日時 |
 | `result` | 照合後の `no_fix_needed`・`ended_by=outcome`・`stop_reason=null`・`merged=true` とサイクル数 |
 | `reconciled_at` | 照合した UTC の日時。元の run が終了した日時とは別 |
 

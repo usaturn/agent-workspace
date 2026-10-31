@@ -367,6 +367,9 @@ class Reconciliation(StrictModel):
     finalize_sha256: str
     comment_id: int
     comment_sha256: str
+    comment_created_at: str
+    comment_updated_at: str
+    merged_at: str
     round: int
     result: RunResult
     reconciled_at: str
@@ -554,6 +557,7 @@ class PullState(StrictModel):
     merged: bool
     head_sha: str
     head_ref: str
+    merged_at: str | None = None
 
     @property
     def open(self) -> bool:
@@ -591,6 +595,7 @@ class GitHub:
                 merged=value["merged"],
                 head_sha=head["sha"],
                 head_ref=head["ref"],
+                merged_at=value.get("merged_at"),
             )
         except (KeyError, TypeError, ValidationError) as error:
             raise LoopError(5, "github", f"{repository}#{number} の PR の応答を読めない") from error
@@ -605,6 +610,13 @@ class GitHub:
     def comments(self, repository: str, number: int) -> Any:
         """``gh api --paginate --slurp`` の出力（ページの配列）をそのまま返す。"""
         return self._api("--paginate", "--slurp", f"repos/{repository}/issues/{number}/comments")
+
+    def comment(self, repository: str, comment_id: int) -> dict[str, Any]:
+        """判断の記録の正規化では落ちる、投稿・更新日時も取得する。"""
+        value = self._api(f"repos/{repository}/issues/comments/{comment_id}")
+        if not isinstance(value, dict) or cast(dict[str, Any], value).get("id") != comment_id:
+            raise LoopError(5, "github", "指定コメントの応答が依頼と食い違う")
+        return cast(dict[str, Any], value)
 
 
 # --- Herdr --------------------------------------------------------------------------------------------------------
@@ -2044,6 +2056,24 @@ def _reconciled_result(cycle: int) -> RunResult:
     return RunResult(outcome="no_fix_needed", ended_by="outcome", stop_reason=None, merged=True, cycles=cycle)
 
 
+def _check_reconcile_times(
+    run: RunRecord, cycle: CycleRecord, *, created_at: object, updated_at: object, merged_at: object
+) -> None:
+    values = [cycle.started_at, created_at, updated_at, merged_at, run.ended_at]
+    if any(not isinstance(value, str) for value in values):
+        raise LoopError(4, "record_inconsistent", "照合にはコメント・マージ・元の中断の日時が要る")
+    try:
+        times = [datetime.fromisoformat(cast(str, value)) for value in values]
+    except ValueError as error:
+        raise LoopError(4, "record_inconsistent", "照合対象の日時を読み取れない") from error
+    if any(value.utcoffset() is None for value in times):
+        raise LoopError(4, "record_inconsistent", "照合対象の日時にはタイムゾーンが要る")
+    started, created, updated, merged, ended = times
+    # 元の記録と GitHub は秒単位。同じ秒の中断と最終化は順序を確定できないので受け付けない。
+    if not (started <= created <= updated < ended and created <= merged < ended):
+        raise LoopError(4, "record_inconsistent", "コメントとマージが対象サイクルの中断前に完了していない")
+
+
 def _read_reconciliation(run_dir: Path, run: RunRecord, existing: Sequence[CycleRecord]) -> Reconciliation:
     try:
         saved = read_model(run_dir / "reconcile.json", Reconciliation)
@@ -2061,6 +2091,9 @@ def _read_reconciliation(run_dir: Path, run: RunRecord, existing: Sequence[Cycle
         or saved.result != _reconciled_result(cycle.cycle)
     ):
         raise LoopError(4, "record_inconsistent", "照合結果と元の PR・run・サイクルが一致しない")
+    _check_reconcile_times(
+        run, cycle, created_at=saved.comment_created_at, updated_at=saved.comment_updated_at, merged_at=saved.merged_at
+    )
     return saved
 
 
@@ -2093,10 +2126,16 @@ def reconcile(
     pull = github.pull(run.pr.repository, run.pr.number)
     if not pull.merged or pull.head_sha != cycle.head:
         raise LoopError(4, "merge_mismatch", "PR のマージ済み状態または HEAD が元のサイクルと一致しない")
-    comments, _ = _read_records(github, run)
-    body = next((cast(str, item["body"]) for item in comments if item["id"] == comment_id), None)
-    if body is None:
-        raise LoopError(4, "record_missing", "指定コメントが対象 PR に無い")
+    comments, state = _read_records(github, run)
+    if not any(entry["comment_id"] == comment_id for entry in cast(list[dict[str, Any]], state["rounds"])):
+        raise LoopError(4, "record_missing", "指定コメントは対象 PR で採用された判断の記録ではない")
+    posted = github.comment(run.pr.repository, comment_id)
+    body = next(cast(str, item["body"]) for item in comments if item["id"] == comment_id)
+    if posted.get("body") != body:
+        raise LoopError(4, "record_inconsistent", "コメントが判断の記録の取得後に変更された")
+    _check_reconcile_times(
+        run, cycle, created_at=posted.get("created_at"), updated_at=posted.get("updated_at"), merged_at=pull.merged_at
+    )
     try:
         record = cast(dict[str, Any] | None, records.extract_record(body))
         if (
@@ -2122,6 +2161,9 @@ def reconcile(
         finalize_sha256=sha256_file(finalize_result),
         comment_id=comment_id,
         comment_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        comment_created_at=posted["created_at"],
+        comment_updated_at=posted["updated_at"],
+        merged_at=cast(str, pull.merged_at),
         round=record["round"],
         result=_reconciled_result(cycle.cycle),
         reconciled_at=now(),

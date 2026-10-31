@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,14 @@ def finalized(path: Path, kit: Any, comment_id: int) -> Path:
 
 
 @pytest.fixture
-def aborted(loop: Any, env: Any, kit: Any, tmp_path: Path) -> tuple[Path, Path, int]:
+def clock(loop: Any, monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
+    current = [datetime(2026, 10, 31, tzinfo=UTC)]
+    monkeypatch.setattr(loop, "now", lambda: current[0].strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return current
+
+
+@pytest.fixture
+def aborted(loop: Any, env: Any, kit: Any, tmp_path: Path, clock: list[datetime]) -> tuple[Path, Path, int]:
     run_dir = Path(env.start()["run_dir"])
     head = env.gh.head()
     env.place_review(head)
@@ -40,6 +48,7 @@ def aborted(loop: Any, env: Any, kit: Any, tmp_path: Path) -> tuple[Path, Path, 
     )
     result = finalized(tmp_path / "finalize.json", kit, comment_id)
     env.gh.merge()
+    clock[0] += timedelta(minutes=1)
     loop.finish(run_dir, abort="external: cycle-end GitHub API unavailable")
     return run_dir, result, comment_id
 
@@ -101,7 +110,7 @@ def test_reconcile_refuses_a_finalize_for_another_comment(
 
 
 def test_reconcile_does_not_adopt_an_earlier_round_at_the_same_head(
-    loop: Any, env: Any, kit: Any, tmp_path: Path
+    loop: Any, env: Any, kit: Any, tmp_path: Path, clock: list[datetime]
 ) -> None:
     head = env.gh.head()
     comment_id = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
@@ -109,6 +118,7 @@ def test_reconcile_does_not_adopt_an_earlier_round_at_the_same_head(
     env.place_review(head)
     loop.cycle_begin(run_dir, github=env.github)
     env.gh.merge()
+    clock[0] += timedelta(minutes=1)
     loop.finish(run_dir, abort="external: no new cycle-end record")
     result = finalized(tmp_path / "finalize.json", kit, comment_id)
     with pytest.raises(loop.LoopError):
@@ -156,3 +166,39 @@ def test_status_rejects_evidence_for_changed_original_records(
     cycle.write_text(cycle.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with pytest.raises(loop.LoopError):
         loop.status(run_dir)
+
+
+def test_reconcile_cannot_adopt_later_runs_finalization(
+    loop: Any, env: Any, kit: Any, tmp_path: Path, clock: list[datetime]
+) -> None:
+    first = Path(env.start()["run_dir"])
+    head = env.gh.head()
+    env.place_review(head)
+    loop.cycle_begin(first, github=env.github)
+    clock[0] += timedelta(minutes=1)
+    loop.finish(first, abort="external: finalize was not reached")
+
+    clock[0] += timedelta(minutes=1)
+    second = Path(env.start()["run_dir"])
+    loop.cycle_begin(second, github=env.github)
+    comment_id = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
+    result = finalized(tmp_path / "second-finalize.json", kit, comment_id)
+    env.gh.merge()
+    clock[0] += timedelta(minutes=1)
+    loop.cycle_end(second, finalize_result=result, github=env.github)
+    loop.finish(second)
+
+    with pytest.raises(loop.LoopError):
+        loop.reconcile(first, finalize_result=result, comment_id=comment_id, github=env.github)
+    assert not (first / "reconcile.json").exists()
+
+
+def test_reconcile_excludes_comments_ignored_by_record_reader(
+    loop: Any, env: Any, aborted: tuple[Path, Path, int]
+) -> None:
+    run_dir, result, comment_id = aborted
+    comment = next(item for item in env.gh.comments if item["id"] == comment_id)
+    comment["body"] = comment["body"].split("\n", 1)[1]
+    with pytest.raises(loop.LoopError):
+        loop.reconcile(run_dir, finalize_result=result, comment_id=comment_id, github=env.github)
+    assert not (run_dir / "reconcile.json").exists()
