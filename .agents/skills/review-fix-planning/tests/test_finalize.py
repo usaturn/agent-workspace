@@ -239,12 +239,25 @@ def test_merged_without_this_no_fix_record_is_stopped_but_merged(posted: str) ->
     assert gh.writes() == []
 
 
-def test_issue_update_failure_is_reported_after_real_merge() -> None:
+def test_merged_retry_preserves_verified_comment_for_recovery() -> None:
     gh = FakeGh()
+    value, evidence = record(), checks()
     gh.issue_fails = True
-    result = mod.finalize(record(), "状況", checks(), runner=gh)
-    assert result["outcome"] == "stopped" and result["merged"] is True
-    assert "external:" in result["stop_reason"]
+    first = mod.finalize(value, "状況", evidence, runner=gh)
+    assert first["outcome"] == "stopped" and first["merged"] is True
+    assert "external:" in first["stop_reason"]
+    posted = copy.deepcopy(gh.comments)
+
+    gh.issue_fails = False
+    gh.calls.clear()
+    resumed = mod.finalize(value, "状況", evidence, runner=gh)
+
+    assert resumed["outcome"] == "no_fix_needed" and resumed["merged"] is True
+    assert resumed["comment"]["comment_id"] == first["comment"]["comment_id"] == posted[0]["id"]
+    assert resumed["issues"] == [901] and gh.issue_state == "CLOSED"
+    assert gh.comments == posted
+    assert [call[1:3] for call in gh.writes()] == [("issue", "close")]
+    assert gh.calls[-1][1:3] == ("issue", "view")
 
 
 def cli_args(tmp_path: Path, result: Path) -> list[str]:
