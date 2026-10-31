@@ -368,11 +368,14 @@ def _new_review_dir(ledger: Path) -> Path:
 
 def _summary(review_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
     result = record["result"]
+    request = _read(review_dir / "request.json")
     return {
         "state": record["state"],
         "reasons": record["reasons"],
         "review_dir": str(review_dir),
-        "round": _read(review_dir / "request.json")["round"],
+        "review_id": request["review_id"],
+        "spec_sha256": request["spec_sha256"],
+        "round": request["round"],
         "findings": len(result["findings"]) if result is not None else None,
         "mode": record["mode"],
         "requested_agent": record["requested_agent"],
