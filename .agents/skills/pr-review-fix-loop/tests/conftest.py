@@ -147,6 +147,7 @@ class FakeGitHub:
         self.state = "open"
         self.merged = False
         self.merged_head: str | None = None
+        self.merged_at: str | None = None
         self.comments: list[dict[str, Any]] = []
         self.calls: list[list[str]] = []
         self._next_id = 1000
@@ -164,6 +165,8 @@ class FakeGitHub:
                 "body": RECORDS.compose_comment(record, body),
                 "user": {"login": "usaturn"},
                 "author_association": "OWNER",
+                "created_at": LOOP.now(),
+                "updated_at": LOOP.now(),
             }
         )
         return self._next_id
@@ -172,6 +175,7 @@ class FakeGitHub:
         self.merged_head = self.head()
         self.state = "closed"
         self.merged = True
+        self.merged_at = LOOP.now()
 
     def runner(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
         args = list(argv)
@@ -185,6 +189,7 @@ class FakeGitHub:
                 "html_url": PR_URL,
                 "state": self.state,
                 "merged": self.merged,
+                "merged_at": self.merged_at,
                 "head": {"sha": self.head(), "ref": BRANCH},
                 "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
             }
@@ -196,6 +201,11 @@ class FakeGitHub:
             and "--slurp" in args
         ):
             return subprocess.CompletedProcess(args, 0, json.dumps([self.comments]), "")
+        if args[:2] == ["gh", "api"] and len(args) == 3:
+            for comment in self.comments:
+                endpoint = f"repos/{REPOSITORY}/issues/comments/{comment['id']}"
+                if args[-1].lower() == endpoint.lower():
+                    return subprocess.CompletedProcess(args, 0, json.dumps(comment), "")
         return subprocess.CompletedProcess(args, 2, "", f"fake gh does not support {args}")
 
 

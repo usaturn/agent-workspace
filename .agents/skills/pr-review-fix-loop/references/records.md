@@ -15,6 +15,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
     └── <run_id>/
         ├── run.json                # run の設定・割り当て・状態・結果・資源
         ├── cycle-<n>.json          # サイクルごとの記録
+        ├── reconcile.json         # マージ後の中断について、後から照合した結果（存在するときだけ）
         └── cycle-<n>/
             ├── comments.json       # レビュアーに渡した PR の全コメント（gh api --paginate --slurp の出力）
             ├── review-result.json  # runner の結果（BatchResult）の写し
@@ -50,12 +51,15 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `controller` | `{"model", "runtime"}`（司令塔） |
 | `options` | `max_cycles`、`hold_action`、`assign`（`--assign` の値）、`template`、`config`、`fresh_review` |
 | `assignments` | 読み込んだ設定の有効な割り当て。`review.inspect` と `fix.implement`・`fix.self-review`・`fix.fix-check`（`agents`・`fallback`） |
-| `started_at`・`ended_at` | 時刻 |
+| `started_at`・`ended_at` | run の開始・終了時刻 |
+| `aborted_at` | `finish --abort` を最初に受理した UTC の日時。中断していない run と、この項目を記録する前の run では `null` |
 | `state` | `running`・`ended`・`held`（停止を確認できない資源があり、ロックを保持）・`abandoned`（結果の無いまま回収した） |
 | `result` | `{"outcome", "ended_by", "stop_reason", "merged", "cycles"}`。`outcome` は `fixes_pushed`・`no_fix_needed`・`stopped`、`ended_by` は `outcome`・`cycle_limit`・`abort` |
 | `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した）。診断を保存できなかった場合も、ログを含む出力を retained にする（4.1 節） |
 | `notes` | `recover` で受け取った確認の事実など |
 | `herdr_pane` | `{"state", "pane_id", "label", "reason"}`。`start` が現在の Herdr ペインの名前を変えた結果。この項目より前に作った run では `null` |
+
+`aborted_at` は `finish --abort` の受理時に結果とともに、資源監査より前に保存する。資源の停止を確認できず `held` になっても、後の `recover` や `finish` では変更しない。`ended_at` は回収などを終えて run が終了した時刻のままで、中断時刻の代わりには使わない。
 
 `options.hold_action` はこの run の実効方針である。新規 `start` は未指定（API の `None` を含む）を `skip` として保存し、明示した `skip`・`fix` は維持する。`cycle-begin`（再利用時）と `review` が返す `planning.hold_action` はこの保存値と同じで、計画担当はそれを適用する。既定値の適用を利用者の明示指定と記録しない。既存 run の再開では保存値を変えず、旧 run の null も未選択のまま維持する。
 
@@ -153,7 +157,38 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 失敗の出力は `{"status": "error", "stage", "reason", "run_dir", "next", "requires_input"}`。全レビュアーの失敗（終了コード 6）では、診断の参照や保存不能の理由を含む `rejected` も返す（4.1 節）。`requires_input` は、`next` に足すオプションと、そこに書く事実の説明（`recover` の `--operator-confirmed-stopped` など）。書きかけの値を実行させないよう、`next` にはそのオプションを含めない。失敗しても、それまでに保存した記録と runner の結果は書き換えない。引数の書式の誤り（argparse が拒否するもの）だけは、標準エラー出力の usage と終了コード 2 で、JSON を書かない。
 
-## 6. 読む側の注意
+## 6. マージ後の中断記録の照合（`reconcile.json`）
+
+`finalize.py` がマージを完了した後、`cycle-end` の API 障害などで `finish --abort` した場合に限り、次で結果を照合できる。
+
+```text
+loop.py reconcile --run <run_dir> --finalize-result <finalize.py の結果ファイル> --comment-id <投稿済みコメント ID>
+```
+
+- 対象は `ended`・`stopped`・`ended_by=abort` の run で、最後のサイクルが `planning`、`planning` の内容が未保存のものだけ。
+- PR のロックがあれば、所有者によらず拒否する。照合ではロックの取得・更新・解放、資源の回収をしない。
+- finalize の `no_fix_needed`・`merged=true`・`comment.comment_id` を指定 ID に照合する。GitHub は読み取りだけを行い、PR のマージ済み状態と同じ HEAD、指定コメントの PR・HEAD・`prior_round` より新しい `round`・`no_fix_needed` を照合し、判断の記録の整合検査も行う。指定 ID は、投稿者と先頭マーカーを含む既存ルールで採用された判断の記録に限る。
+- GitHub のコメント投稿・更新日時とマージ日時が、対象サイクルの開始以降、元の run の `aborted_at` より前であることを確認する。投稿はマージ以前、更新は投稿以降でなければならない。秒単位の日時で順序を確定できないため、中断と同じ秒の更新・マージは拒否する。取得した本文同士も照合し、後続 run の最終化や中断後の編集を採用しない。
+- `aborted_at` の無い旧 run は構造として読み込めるが、中断時刻を確定できないため、新規の照合と保存済み照合結果の読み戻しを拒否する。`ended_at` から推測したり、既存の記録に中断時刻を補ったりしない。
+- レビューの起動、コメントの投稿、push、マージは行わない。元の `run.json`・`cycle-<n>.json` は変更しない。
+- 成功したときだけ `reconcile.json` を新規作成する。同じ証拠での再実行は無変更で成功し、違う証拠では既存ファイルを上書きしない。
+
+| キー | 値 |
+| --- | --- |
+| `schema`・`kind` | `"pr-review-fix-loop/v1"`・`"reconcile"` |
+| `run_id`・`pr`・`cycle`・`head` | 照合した対象 |
+| `run_sha256`・`cycle_sha256` | 元の `run.json` と最後の `cycle-<n>.json` の SHA-256 |
+| `finalize`・`finalize_sha256` | finalize の結果ファイルの完全パス・内容（`FinalizePart`。`round_dir` は null）とファイルの SHA-256 |
+| `comment_id`・`comment_sha256`・`round` | 投稿済み判断の記録のコメント ID、コメント本文の UTF-8 の SHA-256、判断の記録の番号 |
+| `comment_created_at`・`comment_updated_at`・`merged_at` | GitHub が返したコメント投稿・更新日時、マージ日時 |
+| `result` | 照合後の `no_fix_needed`・`ended_by=outcome`・`stop_reason=null`・`merged=true` とサイクル数 |
+| `reconciled_at` | 照合した UTC の日時。元の run が終了した日時とは別 |
+
+`status --run` は照合結果と元の run・最後のサイクルの識別情報、内容の SHA-256、上記の日時条件を確かめてから、照合後の `result` と最後のサイクルの要約を返す。元の結果は `original_result`、照合の証拠は `reconciled` に併記し、`next` は null のままとする。不整合な照合結果を黙って適用・無視せず、終了コード 4 の `record_inconsistent` で拒否する。照合結果が無い場合は従来どおり。
+
+`run.json` とサイクルを直接読む処理や、`review_eval` が既に収集した履歴は中断当時の記録を保持する。照合後の結果が必要な場合は `status --run` を使い、元の中断結果と区別する。照合は評価履歴の再計算や関連 Issue の状態確認・更新をしない。
+
+## 7. 読む側の注意
 
 - サイクルの番号は run の中の通し番号で、判断の記録の `round`（PR 全体の通し番号）とは別である。対応は `planning.round` にある。
 - `review.reviewers[].identity` は runner の事後の観測、`reviewer` は pr-review が成果に記録した値で、同じとは限らない。未観測の値を設定から補わない。

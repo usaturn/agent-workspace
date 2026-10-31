@@ -211,6 +211,7 @@ class RunRecord(StrictModel):
     started_at: str
     state: Literal["running", "ended", "held", "abandoned"]
     ended_at: str | None = None
+    aborted_at: str | None = None
     result: RunResult | None = None
     resources: list[Resource] = Field(default_factory=list[Resource])
     notes: list[str] = Field(default_factory=list[str])
@@ -352,6 +353,29 @@ class CycleRecord(StrictModel):
     planning: PlanningPart | None = None
 
 
+class Reconciliation(StrictModel):
+    """原記録を変更せず、マージ後の中断について後から照合した証拠を保存する。"""
+
+    schema_: Literal["pr-review-fix-loop/v1"] = Field(default="pr-review-fix-loop/v1", alias="schema")
+    kind: Literal["reconcile"] = "reconcile"
+    run_id: str
+    pr: PrRef
+    cycle: int
+    head: str
+    run_sha256: str
+    cycle_sha256: str
+    finalize: FinalizePart
+    finalize_sha256: str
+    comment_id: int
+    comment_sha256: str
+    comment_created_at: str
+    comment_updated_at: str
+    merged_at: str
+    round: int
+    result: RunResult
+    reconciled_at: str
+
+
 # --- 入出力 -------------------------------------------------------------------------------------------------------
 
 
@@ -367,8 +391,8 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_json(path: Path, value: BaseModel | Mapping[str, Any] | Sequence[Any]) -> None:
-    """同じディレクトリの一時ファイルに書いてから置き換える（途中の状態を残さない）。"""
+def write_json(path: Path, value: BaseModel | Mapping[str, Any] | Sequence[Any], *, exclusive: bool = False) -> None:
+    """一時ファイルから公開する。exclusive=True では既存ファイルを上書きしない。"""
     data = value.model_dump(mode="json") if isinstance(value, BaseModel) else value
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -377,7 +401,11 @@ def write_json(path: Path, value: BaseModel | Mapping[str, Any] | Sequence[Any])
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if exclusive:
+            os.link(temporary, path)
+            Path(temporary).unlink()
+        else:
+            os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
@@ -530,6 +558,7 @@ class PullState(StrictModel):
     merged: bool
     head_sha: str
     head_ref: str
+    merged_at: str | None = None
 
     @property
     def open(self) -> bool:
@@ -567,6 +596,7 @@ class GitHub:
                 merged=value["merged"],
                 head_sha=head["sha"],
                 head_ref=head["ref"],
+                merged_at=value.get("merged_at"),
             )
         except (KeyError, TypeError, ValidationError) as error:
             raise LoopError(5, "github", f"{repository}#{number} の PR の応答を読めない") from error
@@ -581,6 +611,13 @@ class GitHub:
     def comments(self, repository: str, number: int) -> Any:
         """``gh api --paginate --slurp`` の出力（ページの配列）をそのまま返す。"""
         return self._api("--paginate", "--slurp", f"repos/{repository}/issues/{number}/comments")
+
+    def comment(self, repository: str, comment_id: int) -> dict[str, Any]:
+        """判断の記録の正規化では落ちる、投稿・更新日時も取得する。"""
+        value = self._api(f"repos/{repository}/issues/comments/{comment_id}")
+        if not isinstance(value, dict) or cast(dict[str, Any], value).get("id") != comment_id:
+            raise LoopError(5, "github", "指定コメントの応答が依頼と食い違う")
+        return cast(dict[str, Any], value)
 
 
 # --- Herdr --------------------------------------------------------------------------------------------------------
@@ -1971,6 +2008,10 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
         run.result = RunResult(
             outcome="stopped", ended_by="abort", stop_reason=abort, merged=False, cycles=len(existing)
         )
+        if run.aborted_at is None:
+            run.aborted_at = now()
+        # 資源監査の中断や held からの回収でも、最初に受理した abort の時刻を失わない。
+        save_run(run_dir, run)
     elif run.result is None:
         raise LoopError(3, "state", "run はまだ終わっていない。サイクルの途中で止めるときは --abort を付ける")
     unconfirmed = audit_resources(run)
@@ -1998,6 +2039,147 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
         "lock_released": released,
         "retained": [resource.path for resource in run.resources if resource.state == "retained"],
     }
+
+
+def _reconcile_cycle(run: RunRecord, existing: Sequence[CycleRecord]) -> CycleRecord:
+    if (
+        run.state != "ended"
+        or run.result is None
+        or run.result.outcome != "stopped"
+        or run.result.ended_by != "abort"
+        or not existing
+        or existing[-1].state != "planning"
+        or existing[-1].planning is not None
+        or run.result.cycles != len(existing)
+        or existing[-1].run_id != run.run_id
+    ):
+        raise LoopError(3, "state", "照合の対象は、最後のサイクルの計画中に abort で終了した run だけ")
+    return existing[-1]
+
+
+def _reconciled_result(cycle: int) -> RunResult:
+    return RunResult(outcome="no_fix_needed", ended_by="outcome", stop_reason=None, merged=True, cycles=cycle)
+
+
+def _check_reconcile_times(
+    run: RunRecord, cycle: CycleRecord, *, created_at: object, updated_at: object, merged_at: object
+) -> None:
+    values = [cycle.started_at, created_at, updated_at, merged_at, run.aborted_at]
+    if any(not isinstance(value, str) for value in values):
+        raise LoopError(4, "record_inconsistent", "照合にはコメント・マージ・元の中断の日時が要る")
+    try:
+        times = [datetime.fromisoformat(cast(str, value)) for value in values]
+    except ValueError as error:
+        raise LoopError(4, "record_inconsistent", "照合対象の日時を読み取れない") from error
+    if any(value.utcoffset() is None for value in times):
+        raise LoopError(4, "record_inconsistent", "照合対象の日時にはタイムゾーンが要る")
+    started, created, updated, merged, aborted = times
+    # 元の記録と GitHub は秒単位。同じ秒の中断と最終化は順序を確定できないので受け付けない。
+    if not (started <= created <= updated < aborted and created <= merged < aborted):
+        raise LoopError(4, "record_inconsistent", "コメントとマージが対象サイクルの中断前に完了していない")
+
+
+def _read_reconciliation(run_dir: Path, run: RunRecord, existing: Sequence[CycleRecord]) -> Reconciliation:
+    try:
+        saved = read_model(run_dir / "reconcile.json", Reconciliation)
+        cycle = _reconcile_cycle(run, existing)
+    except LoopError as error:
+        raise LoopError(4, "record_inconsistent", "照合結果または元の中断記録を読み取れない") from error
+    if (
+        saved.run_id != run.run_id
+        or saved.pr != run.pr
+        or saved.cycle != cycle.cycle
+        or saved.head != cycle.head
+        or saved.round <= cycle.prior_round
+        or saved.run_sha256 != sha256_file(run_dir / "run.json")
+        or saved.cycle_sha256 != sha256_file(cycle_path(run_dir, cycle.cycle))
+        or saved.result != _reconciled_result(cycle.cycle)
+    ):
+        raise LoopError(4, "record_inconsistent", "照合結果と元の PR・run・サイクルが一致しない")
+    _check_reconcile_times(
+        run, cycle, created_at=saved.comment_created_at, updated_at=saved.comment_updated_at, merged_at=saved.merged_at
+    )
+    return saved
+
+
+def reconcile(
+    run_dir: Path, *, finalize_result: Path, comment_id: int, github: GitHub | None = None
+) -> dict[str, Any]:
+    """マージ後に abort した run を読み取り専用の GitHub 照合で確定し、別ファイルへ追記する。"""
+    run = load_run(run_dir)
+    cycle = _reconcile_cycle(run, load_cycles(run_dir))
+    lock = read_lock(Path(run.review_dir))
+    if lock is not None:
+        raise LoopError(
+            3,
+            "lock_held",
+            f"run {lock.run_id} のロックがあるため照合しない",
+            next_command=command("status", "--run", lock.run_dir),
+        )
+    if comment_id <= 0:
+        raise LoopError(2, "arguments", "--comment-id には投稿済みコメントの正の ID が要る")
+    result = _read_finalize(finalize_result)
+    comment = result.get("comment")
+    if (
+        result["outcome"] != "no_fix_needed"
+        or result["merged"] is not True
+        or not isinstance(comment, dict)
+        or cast(dict[str, Any], comment).get("comment_id") != comment_id
+    ):
+        raise LoopError(4, "record_inconsistent", "finalize の成功結果と指定コメントが一致しない")
+    github = github or GitHub()
+    pull = github.pull(run.pr.repository, run.pr.number)
+    if not pull.merged or pull.head_sha != cycle.head:
+        raise LoopError(4, "merge_mismatch", "PR のマージ済み状態または HEAD が元のサイクルと一致しない")
+    comments, state = _read_records(github, run)
+    if not any(entry["comment_id"] == comment_id for entry in cast(list[dict[str, Any]], state["rounds"])):
+        raise LoopError(4, "record_missing", "指定コメントは対象 PR で採用された判断の記録ではない")
+    posted = github.comment(run.pr.repository, comment_id)
+    body = next(cast(str, item["body"]) for item in comments if item["id"] == comment_id)
+    if posted.get("body") != body:
+        raise LoopError(4, "record_inconsistent", "コメントが判断の記録の取得後に変更された")
+    _check_reconcile_times(
+        run, cycle, created_at=posted.get("created_at"), updated_at=posted.get("updated_at"), merged_at=pull.merged_at
+    )
+    try:
+        record = cast(dict[str, Any] | None, records.extract_record(body))
+        if (
+            record is None
+            or record["pr"] != run.pr.key()
+            or record["reviewed_head"] != cycle.head
+            or record["round"] <= cycle.prior_round
+            or record["outcome"] != "no_fix_needed"
+        ):
+            raise LoopError(4, "record_inconsistent", "指定コメントがこのサイクルの成功記録ではない")
+        prior = records.read_state(comments, expected_pr=run.pr.key(), exclude_comment_ids=[comment_id])
+        records.check_against(record, prior)
+    except records.RecordError as error:
+        raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
+    evidence = Reconciliation(
+        run_id=run.run_id,
+        pr=run.pr,
+        cycle=cycle.cycle,
+        head=cycle.head,
+        run_sha256=sha256_file(run_dir / "run.json"),
+        cycle_sha256=sha256_file(cycle_path(run_dir, cycle.cycle)),
+        finalize=FinalizePart(result_file=str(finalize_result.resolve()), result=result, round_dir=None),
+        finalize_sha256=sha256_file(finalize_result),
+        comment_id=comment_id,
+        comment_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        comment_created_at=posted["created_at"],
+        comment_updated_at=posted["updated_at"],
+        merged_at=cast(str, pull.merged_at),
+        round=record["round"],
+        result=_reconciled_result(cycle.cycle),
+        reconciled_at=now(),
+    )
+    try:
+        write_json(run_dir / "reconcile.json", evidence, exclusive=True)
+    except FileExistsError:
+        saved = _read_reconciliation(run_dir, run, load_cycles(run_dir))
+        if saved.model_dump(exclude={"reconciled_at"}) != evidence.model_dump(exclude={"reconciled_at"}):
+            raise LoopError(4, "record_inconsistent", "既存の照合結果と証拠が違うため上書きしない") from None
+    return status(run_dir)
 
 
 def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -> list[str] | None:
@@ -2041,7 +2223,7 @@ def status(
     run = load_run(run_dir)
     lock = read_lock(Path(run.review_dir))
     existing = load_cycles(run_dir)
-    return {
+    output: dict[str, Any] = {
         "status": "ok",
         "run_id": run.run_id,
         "run_dir": str(run_dir),
@@ -2053,6 +2235,13 @@ def status(
         "cycles": [_cycle_summary(cycle) for cycle in existing],
         "next": _next_step(run, existing, run_dir),
     }
+    if (run_dir / "reconcile.json").exists():
+        saved = _read_reconciliation(run_dir, run, existing)
+        output["original_result"] = output["result"]
+        output["result"] = saved.result.model_dump(mode="json")
+        output["reconciled"] = saved.model_dump(mode="json")
+        output["cycles"][-1].update(state="ended", outcome=saved.result.outcome, round=saved.round)
+    return output
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------
@@ -2094,6 +2283,10 @@ def parser() -> argparse.ArgumentParser:
     done = commands.add_parser("finish")
     done.add_argument("--run", type=Path, required=True)
     done.add_argument("--abort", help="permission|environment|external: <具体的な障害>")
+    reconcile_command = commands.add_parser("reconcile", help="マージ後に abort した run の証拠を照合し、追記する")
+    reconcile_command.add_argument("--run", type=Path, required=True)
+    reconcile_command.add_argument("--finalize-result", type=Path, required=True)
+    reconcile_command.add_argument("--comment-id", type=int, required=True)
     show = commands.add_parser("status")
     show.add_argument("pr", nargs="?")
     show.add_argument("--run", type=Path)
@@ -2145,6 +2338,8 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
         )
     if name == "finish":
         return finish(args.run.resolve(), abort=args.abort)
+    if name == "reconcile":
+        return reconcile(args.run.resolve(), finalize_result=args.finalize_result, comment_id=args.comment_id)
     if name == "status":
         return status(args.run.resolve() if args.run else None, argument=args.pr)
     if name == "review":
