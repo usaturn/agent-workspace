@@ -24,11 +24,12 @@ set -euo pipefail
 # 2 本が providers.commandcode を全置換し合い、片方だけ実行した時点で
 # 他方のモデルが models.json から消える。
 #
-# Running this script is NOT required after a container rebuild:
-# ~/.pi is bind mounted and .devcontainer/install_beforehand.bash
-# places piccg and piccd. Use it when the host side ~/.pi has to be
-# rebuilt from scratch, or when the model definition in the repository
-# changed and the existing models.json needs to converge on it.
+# Command Code GOAT は契約停止中のため、既定ではランチャーを配置しない。
+# 再契約時にこのスクリプトで piccg / piccd と provider 定義を配置する。
+# ~/.pi は bind mount で保持されるが、ランチャーは保持されないため、
+# 再有効化後もコンテナのリビルド時には再実行する。
+# ホスト側の ~/.pi を作り直した場合や、リポジトリのモデル定義を
+# 既存の models.json に反映したい場合にも使う。
 #
 
 readonly PROVIDER="commandcode"
@@ -54,8 +55,8 @@ readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
 readonly MODELS_JSON="${PI_DIR}/models.json"
 
 #
-# The model definition and the launchers are kept in the repository so
-# that install_beforehand.bash and this script cannot drift apart.
+# The model definition and opt-in launchers are kept in the repository.
+# This script installs them; install_beforehand.bash only seeds models.json.
 #
 readonly DEVCONTAINER_DIR="${0:A:h}/../.devcontainer"
 readonly MODELS_SOURCE="${DEVCONTAINER_DIR}/pi-models.json"
