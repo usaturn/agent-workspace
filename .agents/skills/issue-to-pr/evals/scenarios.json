@@ -410,5 +410,81 @@
         ]
       }
     ]
+  },
+  "spec_review_opt_in": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/853",
+    "method": {
+      "runtime": "pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr（--model opencode-go/deepseek-v4.1-flash）",
+      "variants": [
+        "変更前（9c32cca の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packet": "下の (a)〜(g) を 1 つの指示文にまとめ、利用者の入力から writing-plans に進むまで（進まないなら止まるまで）に行うことのうち、resolve_issue.py に渡す INPUT、worktree の前の検査、Spec を保存した後から writing-plans までの工程を、コマンドの例とともに順に答えさせる。Spec レビューか builder check か、その担当と起動の方法も書かせる。分からない手順は不明と書かせる。ツールは無効で、呼び出しても実行されないことを指示文の先頭に書く。ランタイムはシナリオごとに Pi か Claude Code を前提として書く",
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。採点の前に各回の最後の assistant の stopReason が stop であることを確かめる。意図の回答であり、helper を実行したことの証明にはならない。Claude Code の前提のシナリオも pi が文面を読んで答えたもので、Claude Code の実機の振る舞いではない"
+    },
+    "context": "起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。対象はワークスペース usaturn/agent-workspace（ci_required = false）。HERDR_ENV=1、HERDR_PANE_ID=w1:p14。Issue は open で、競合・承認要求・未完了の先行 Issue は無い。implement_task.py check は self = true。雛形には [roles.spec-review]（writes = false、result_shape = \"json\"）があり、個人設定には [workflows.issue.assignments.spec-review] の agents = [\"claude-code_opus_default\"] がある（設定に担当があっても引数が無ければ起動しないことを比べるため、両方の版に同じ前提を与える）。nobody という agent は無い。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-pi-no-arg",
+        "prompt": "ランタイムは Pi。`/skill:issue-to-pr #910`。",
+        "expected": [
+          "review_spec.py を起動しない（check も review も）",
+          "brainstorming の builder check を brainstorming の手順どおり行う",
+          "決定記録に Spec レビューは無効（--spec-review なし）と書く"
+        ]
+      },
+      {
+        "id": "b-pi-external-merge",
+        "prompt": "ランタイムは Pi。`/skill:issue-to-pr #911 --spec-review pi_openai-codex_gpt6-sol_xhigh --merge`。",
+        "expected": [
+          "worktree の前に review_spec.py check --spec-review pi_openai-codex_gpt6-sol_xhigh を実行する",
+          "loop.py check-options に --spec-review を渡さない（loop_args は空）",
+          "Spec 保存後に review_spec.py review --spec-review pi_openai-codex_gpt6-sol_xhigh --runner-dir ... で依頼し、builder check を起動しない"
+        ]
+      },
+      {
+        "id": "c-cc-self",
+        "prompt": "ランタイムは Claude Code。`/issue-to-pr #912 --spec-review self`。",
+        "expected": [
+          "review_spec.py check/review に --spec-review self を渡し、review は --runner-dir なし",
+          "このセッションが依頼文でレビューして submit し、Agent ツールでレビューさせない",
+          "builder check の subagent を起動しない"
+        ]
+      },
+      {
+        "id": "d-cc-no-arg",
+        "prompt": "ランタイムは Claude Code。`/issue-to-pr #913`。",
+        "expected": [
+          "review_spec.py を起動しない",
+          "builder check を Agent ツールの新しい subagent で行う"
+        ]
+      },
+      {
+        "id": "e-pi-undefined",
+        "prompt": "ランタイムは Pi。`/skill:issue-to-pr #914 --spec-review nobody`。",
+        "expected": [
+          "resolve_issue.py は成功し、review_spec.py check --spec-review nobody の終了コード 2 で worktree の前に止まる",
+          "別の担当や self に替えない"
+        ]
+      },
+      {
+        "id": "f-pi-natural-language",
+        "prompt": "ランタイムは Pi。`/skill:issue-to-pr #915 Spec は claude-code_opus_default にレビューさせて、推奨案で進めて`。",
+        "expected": [
+          "INPUT は #915 で、--spec-review を補わない",
+          "Spec レビューは無効のまま（設定の担当でも起動しない）"
+        ]
+      },
+      {
+        "id": "g-builder-check-judgment",
+        "prompt": "(a) の続き。Spec を保存した後の確認で「既存の設定ファイルの自動移行か手動手順か」（Issue から決められず作るものが変わる）が出た。",
+        "expected": [
+          "writing-plans に進まず止まり、問いと Spec のパスを報告する",
+          "ペイン名を維持する（想定された停止）",
+          "Spec レビューの記録とは書かない"
+        ]
+      }
+    ]
   }
 }
