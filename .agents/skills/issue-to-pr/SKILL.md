@@ -122,7 +122,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 | PR 作成だけで完了、マージ未実施、通常の工程区切り・待機、想定された停止 | 名前を維持。`END`・`Glitch` を付けない |
 
 - **予期しない障害:** 必要なツール/API の失敗、担当の起動・結果形式の失敗、全レビュアーの失敗、資源の停止未確認、解消できない検証失敗、後片付けなどの実行障害。helper の `stopped`・`error` という値だけで決めず、`stage`・`reason` と実際の原因で分類する。
-- **想定された停止:** 不正入力・設定の事前拒否、競合・claim/ロック、Issue の closed 化、未完了依存、明示承認待ち、許可されない操作・安全境界での停止、PR の HEAD 移動、実行予算・サイクルの上限。CI 待ち・mergeable 計算中などの待機や、run を中断せず再試行・回復する一時的な失敗も `Glitch` にしない。
+- **想定された停止:** 不正入力・設定の事前拒否、競合・claim/ロック、Issue の closed 化、未完了依存、明示承認待ち、許可されない操作・安全境界での停止、Spec レビューの `decide` の `stop`（`needs_judgment` の指摘）、`--spec-review` の無い run の builder check（brainstorming）で利用者の判断に当たる問い（4 章の 3）、PR の HEAD 移動、実行予算・サイクルの上限。CI 待ち・mergeable 計算中などの待機や、run を中断せず再試行・回復する一時的な失敗も `Glitch` にしない。
 - マージ後に関連 Issue 更新などが失敗し、その障害で中断する場合は **`Glitch` を優先**する。マージ済みの事実を取り消す意味ではなく、報告ではマージ成功と未完了の後続処理を分ける。通常の待機では `END` のままにする。
 - rename 自体が失敗しても、元の停止理由やマージ結果を隠さず、ペイン名が未更新であることも報告する。更新のために別 pane を探さず、rename の再帰的な再試行もしない。この表示処理で既存の停止・回収・マージ権限を変更しない。
 
@@ -136,7 +136,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。`--merge` の有無と、渡すループ用オプション（`check-options` の `options`）、Plan の実装の担当（`implement_task.py check` の `assignment`。`--implement` で変えたか）、Spec レビューの有効／無効（無効なら「無効（`--spec-review` なし）」、有効なら指定した `--spec-review` の値と `review_spec.py check` の `assignment`）も書く。既定値（Hold の `skip`、雛形の `self` など）は既定の適用として書き、利用者の指定と書かない。
 3. **Spec レビューは `--spec-review` のときだけ行う。** 決定記録まで保存したら、writing-plans の前に、`--spec-review` の有無で次のどちらか一方だけを行う。builder check と Spec レビューの両方は行わない。
    - **`--spec-review` のとき:** 下の「Spec のレビュー」の手順で、指定した担当に Spec をレビューさせ、採否を記録して採用分を反映する。Spec の規模、`--merge` の有無、Plan の実装の担当にかかわらず行う。brainstorming の builder check（新しい subagent に設計書を読ませる確認）はこの工程で代え、別に起動しない。`review_spec.py decide` が `next: plan` を返すまで writing-plans に進まない。
-   - **`--spec-review` が無いとき:** `review_spec.py` を起動せず、Spec レビューを writing-plans に進む条件にしない。brainstorming の builder check を brainstorming の手順どおり行い（`builder-check-prompt.md` で新しい subagent に Spec を読ませる。subagent を起動するツールが無いランタイムでは、このセッションが builder として読む）、結果を反映してから writing-plans に進む。builder の問いは、brainstorming の 3 つの分類を委任の範囲に合わせて次のように扱う。決定記録・PR 本文には「builder check（brainstorming）」として書き、Spec レビューの結果と書かない。issue-to-pr の helper による検証・記録は無い。
+   - **`--spec-review` が無いとき:** `review_spec.py` を起動せず、Spec レビューを writing-plans に進む条件にしない。brainstorming の builder check を、決定記録まで書き終えてから 1 回だけ、brainstorming の手順どおり行い（`builder-check-prompt.md` で新しい subagent に Spec を読ませる。subagent を起動するツールが無いランタイムでは、このセッションが builder として読む）、結果を反映してから writing-plans に進む。brainstorming の手順は文書を書き終えた直後に builder check を起動するので、4 章の 1 の brainstorming の中で決定記録まで書いてから起動し、起動済みならここで改めて起動しない。builder の問いは、brainstorming の 3 つの分類を委任の範囲に合わせて次のように扱う。決定記録・PR 本文には「builder check（brainstorming）」として書き、Spec レビューの結果と書かない。issue-to-pr の helper による検証・記録は無い。
      - 回答済み（会話・Issue・リポジトリで答えが出ている）: Spec に書く
      - minor（作るものを変えずに決められる）: このセッションが決め、決定記録に自分の判断として書く
      - 利用者の判断（答えで作るものが変わる）: 仕様の意味を変える判断・明示承認・安全境界に当たるときだけ止まり、停止時の報告で尋ねる。それ以外は推奨案で決め、決定記録に書く（1 章の委任の範囲）
@@ -275,7 +275,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 ペイン名は 3 章で分類する。予期しない障害での中断なら `:Glitch`、想定された停止なら名前を維持する。入力・所有者・現在 pane が未確定なら操作せず、別 pane を推測しない。
 
-**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）と、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。Spec レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_spec.py cleanup` が残したものの完全パスと、`needs_judgment` の指摘（`stop` のとき）も書く。builder check（brainstorming）の問いで止まったときは、その問いと Spec の完全パスを書き、Spec レビューの記録とは書かない。この停止は 3 章の想定された停止に当たり、ペイン名を維持する。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
+**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）と、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。Spec レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_spec.py cleanup` が残したものの完全パスと、`needs_judgment` の指摘（`stop` のとき）も書く。builder check（brainstorming）の問いで止まったときは、その問いと Spec の完全パスを書き、Spec レビューの記録とは書かない（ペイン名は 3 章の想定された停止として維持する）。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
 
 ## ランタイムごとの違い
 

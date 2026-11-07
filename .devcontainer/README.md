@@ -674,9 +674,11 @@ agents = ["claude-code_opus_default"]
 fallback = ["devin_swe2-max_default"]
 ```
 
-`agents` の無い節は、設定全体を読み込むほかの処理（`implement_task.py check`、PR 修正ループの `check-options`、
-`python -m tools.agent_runner check` など）で `invalid_type` として拒否され、Issue の実装や PR レビューの委任を起動できなくなる。
-`review_spec.py check` は `agents` を引数で補うので通ってしまい、この誤りに気付けない。
+`agents` の無い節があると、issue-to-pr は `--spec-review`・`--implement` の有無にかかわらず、どの run でも worktree を作る前の検査
+（SKILL.md の 2 章で `review_spec.py check` より前に毎回実行する `implement_task.py check`。`--merge` のときはその前の `check-options`）で
+`invalid_type` になって止まる。理由に `spec-review` の節とは出ない。
+`python -m tools.agent_runner check` など、設定全体を読み込むほかの処理も同じ理由で止まる。
+`review_spec.py check` だけを実行すると、`agents` を引数で補うので通る。
 `fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を Spec の決定記録と PR 本文に書く。
 
 ### レビューの後処理
