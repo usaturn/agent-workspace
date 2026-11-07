@@ -758,18 +758,20 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
-9. `install -m 0755 .devcontainer/piccg ~/.local/bin/piccg`
-10. `install -m 0755 .devcontainer/piccd ~/.local/bin/piccd`
-11. `install -m 0755 .devcontainer/pidid ~/.local/bin/pidid`
-12. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
-13. `install -m 0755 .devcontainer/pigt ~/.local/bin/pigt`
-14. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
-15. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
-16. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
-17. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
-18. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
-19. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
-20. `zsh scripts/setup_pi_superagents.zsh`
+9. `install -m 0755 .devcontainer/pidid ~/.local/bin/pidid`
+10. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
+11. `install -m 0755 .devcontainer/pigt ~/.local/bin/pigt`
+12. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
+13. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
+14. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
+15. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
+16. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
+17. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
+18. `zsh scripts/setup_pi_superagents.zsh`
+
+Command Code GOAT は契約停止中のため、`piccg`・`piccd` は通常の手順では配置しない。
+再契約し、有効な `COMMANDCODE_API_KEY` を用意したら、別途
+`zsh scripts/setup_pi_commandcode_goat.zsh` を実行してランチャーと provider 定義を配置する。
 
 `--with-deps` は sudo を使うため、エージェントではなく人間が実行する。
 OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
@@ -922,9 +924,11 @@ ctx7 docs /react/react "useEffect cleanup"
 
 `~/.pi` は `devcontainer.json` で bind mount している。認証情報
 （`~/.pi/agent/auth.json`）とモデル定義（`~/.pi/agent/models.json`）が
-ホスト側に残るため、リビルド後に `scripts/setup_pi.zsh`、
-`scripts/setup_pi_opencode_go.zsh`、`scripts/setup_pi_commandcode_goat.zsh`
-を実行し直す必要はない。
+ホスト側に残るため、モデル定義や認証情報を戻すためにリビルド後に
+`scripts/setup_pi.zsh`・`scripts/setup_pi_opencode_go.zsh` を実行し直す必要はない。
+Command Code GOAT は契約を停止しているため、`piccg`・`piccd` は既定では配置しない。
+再契約したら `zsh scripts/setup_pi_commandcode_goat.zsh` を実行する。
+再有効化後も、ランチャーは bind mount の対象外なのでリビルド後には同じ手順で配置し直す。
 
 `install_beforehand.bash` は次のものを配置する。挙動が異なるのは、
 models.json だけが bind mount の内側で、他が外側にあるためである。
@@ -935,8 +939,6 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
 - `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
-- `.devcontainer/piccg` → `~/.local/bin/piccg`。pigo と同じ理由で毎回上書き
-- `.devcontainer/piccd` → `~/.local/bin/piccd`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pidid` → `~/.local/bin/pidid`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piga`・`pigt`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
@@ -1057,6 +1059,10 @@ ID と表示名が一致しないモデルなので注意する。カタログ�
 受け付けない（`50` や `100` を送ると 400 になる）。許容値は不正値を送ったときに
 エンドポイント自身が返す検証エラーで確認できる。
 
+Command Code GOAT は契約停止中である。以下の `piccg`・`piccd` の定義は
+再契約時のために残しているが、既定では配置も起動もしない。再契約し、有効な
+`COMMANDCODE_API_KEY` を用意してから `zsh scripts/setup_pi_commandcode_goat.zsh` で再有効化する。
+
 `piccg` は Muse Spark 1.3 を Command Code GOAT 経由
 （`commandcode` プロバイダ、既定モデル `meta/muse-spark-1.3`）で
 起動するラッパーである。`meta/muse-spark-1.3-contributor` も定義済みで、
@@ -1078,12 +1084,12 @@ ID と表示名が一致しないモデルなので注意する。カタログ�
 丸めは不要である。画像入力には対応せず `input` は `["text"]` としている
 （画像は別モデル `deepseek/deepseek-v4-flash-vision-exp` が担う）。
 
-既存の `~/.pi/agent/models.json` がある環境では、初回だけ
-`zsh scripts/setup_pi_commandcode_goat.zsh` を実行して `commandcode`
-プロバイダを反映する必要がある。`install_beforehand.bash` は `piccg` と
-`piccd` を毎回配置する一方 models.json は既存ファイルを上書きしないため、
-この一度の実行を省くと `piccg` が pi の `Unknown provider "commandcode"` で
-落ちる（`piccg` 自身がこれを検出して setup スクリプトの実行を案内する）。
+再契約時は、既存の `~/.pi/agent/models.json` がある環境でも
+`zsh scripts/setup_pi_commandcode_goat.zsh` を実行する。このスクリプトが
+`commandcode` プロバイダの反映と `piccg`・`piccd` の配置を行う。
+`install_beforehand.bash` は両ランチャーを配置せず、既存の models.json も上書きしない。
+プロバイダが無いまま以前の `piccg` を起動すると pi の `Unknown provider "commandcode"` で
+落ちるため、`piccg` 自身もこれを検出して setup スクリプトの実行を案内する。
 
 `piccd` は provider の有無だけでなくモデルの有無も見る。commandcode の
 プロバイダ定義はあるが DeepSeek のモデル定義だけが無い環境（piccg を一度
@@ -1468,7 +1474,10 @@ pi remove npm:pi-lens
 
 `scripts/setup_pi.zsh`（deepinfra）、`scripts/setup_pi_opencode_go.zsh`
 （opencode-go）、`scripts/setup_pi_commandcode_goat.zsh`（commandcode）は、
-リビルドのたびに実行するものではない。次の場面で使う。
+通常はリビルドのたびに実行するものではない。次の場面で使う。
+ただし commandcode は契約停止中であり、再契約して有効なキーを用意したときだけ
+`setup_pi_commandcode_goat.zsh` を使う。再有効化後のリビルドでは、
+既定では配置しない `piccg`・`piccd` を戻すために同スクリプトを再実行する。
 
 - API キーをローテーションしたとき（`setup_pi_opencode_go.zsh` が
   `auth.json` を書き換える。commandcode は環境変数参照なので
@@ -1481,8 +1490,9 @@ pi remove npm:pi-lens
 `setup_pi_opencode_go.zsh` は `.devcontainer/pigo` と `.devcontainer/pigod` を、
 `setup_pi_commandcode_goat.zsh` は
 `.devcontainer/piccg` と `.devcontainer/piccd` を、`setup_pi.zsh` は
-`.devcontainer/pidid` をそのまま配置するため、
-実行してもランチャの内容は `install_beforehand.bash` の配置結果と一致する。
+`.devcontainer/pidid` をそのまま配置する。
+`pigo`・`pigod`・`pidid` の内容は `install_beforehand.bash` の配置結果と一致する。
+`piccg`・`piccd` は再契約時の手動配置だけに使い、同インストーラでは配置しない。
 `setup_pi.zsh` は続けて `setup_pi_superagents.zsh --if-absent` を呼び、共通ヘルパと
 `pidid` の tier 設定を置く（既存の tier 設定は変えない）。
 
@@ -1511,8 +1521,10 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
   使うシェルで export しておく必要がある。未設定のまま実行すると
-  ランチャがエラーメッセージを出して終了する。キーは
-  `https://commandcode.ai/settings/keys` で作成する
+  ランチャがエラーメッセージを出して終了する。現在は契約停止中なので export しない。
+  再契約時に `https://commandcode.ai/settings/keys` で有効なキーを用意し、
+  `zsh scripts/setup_pi_commandcode_goat.zsh` で再有効化してから必要なときだけ export する。
+  契約終了前のキーがまだ有効なら、人間が同ページで失効させる
 - `TYPESAFE_API_KEY` は `tools/review_triage` の Jev（TypeSafe System One）呼び出しだけが
   読む。未設定でも Dev Container の起動と `./scripts/ci/verify-devenv.sh` は成功し、
   client は通信せずに `no_key` を返す。キーの取得（waitlist・early access）は人間が行う。
@@ -1532,8 +1544,8 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 provider・model・thinking・認証確認・ランチャー別設定の分離は従来どおりで、
 `--resume`・`--session`・メッセージなどの追加引数もそのまま転送する。
 
-Dev Container の初期化／リビルドでは `install_beforehand.bash` が全ラッパーを
-配置し、`setup_pi_superagents.zsh --if-absent` が共通ヘルパを更新する。
+Dev Container の初期化／リビルドでは `install_beforehand.bash` が契約停止中の
+`piccg`・`piccd` を除くラッパーを配置し、`setup_pi_superagents.zsh --if-absent` が共通ヘルパを更新する。
 リビルドしない既存環境では、更新済みの親リポジトリのルートで次を実行し、
 ラッパーを起動し直す。
 
@@ -1559,6 +1571,10 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 `HOME` は変えないので git / ssh の設定の見え方には影響せず、共有ファイルを書き換えないので複数のランチャーを同時に起動しても設定が混線しない。子 Pi は namespace を継承するため、親子で同じ tier を見る。
 
 ただし `bwrap` は `no_new_privs` を立てるため、ランチャー配下では `sudo` / `su` が使えない。sudo が要る作業は、ランチャーを通さない素の `pi` か別のターミナルで行う。
+
+`piccg`・`piccd` は契約停止中で、以下の tier 定義だけを再契約時のために残している。
+再契約して有効な `COMMANDCODE_API_KEY` を用意し、
+`zsh scripts/setup_pi_commandcode_goat.zsh` でランチャーを再配置したときに使う。
 
 | launcher | cheap | balanced | max |
 |---|---|---|---|
@@ -1717,7 +1733,7 @@ DSH の導入、`dsh` runtime、PR レビューの専用経路を撤去した。
 以前の雛形をコピーした設定を使っている場合は、次の項目を手で確認する。
 
 - `[agents.dsh-ccd]`・`[agents.dsh-go]`・`[agents.dsh-di]` など、`runtime = "dsh"` の agent 定義を削除する。
-- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューでは `pi_commandcode_deepseek4-flash_max` を選べる。
+- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューの既定は `pi_openai-codex_gpt6-sol_xhigh`・`devin_swe2-max_default`・`pi_opencode-go_deepseek4-flash_max` の 3 人である。
 - `[workflows.review]` の `after_run` に `review_run.py finalize-parent` があれば、その hook を削除する。`attach-runner` は実行記録の追記に使うため残す。
 
 変更後、作業する checkout の root で `uv run --project tools/devenv --locked python -m tools.agent_runner check` と
