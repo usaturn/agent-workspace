@@ -1,6 +1,7 @@
-"""issue-to-pr の Spec を、agent-runner の workflow issue の spec-review に割り当てた担当にレビューさせる。
+"""issue-to-pr の Spec を、--spec-review で指定した担当にレビューさせる。
 
-check は設定（雛形 < 個人設定）だけを検査し、worktree・runner・GitHub に触れない。
+check・review は --spec-review で指定した担当だけを使い、設定だけでは担当を選ばない（設定の fallback は保つ）。
+check は設定（雛形 < 個人設定）と指定の担当を検査し、worktree・runner・GitHub に触れない。
 review は Spec の写しと依頼文を記録し、外部の担当なら runner で依頼して結果を検証・記録する。
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。
@@ -62,9 +63,9 @@ class ReviewInputError(ValueError):
 # --- 設定 ---------------------------------------------------------------------------------------------------------
 
 
-def load(template: Path, config: Path | None) -> Config:
-    """雛形 < 個人設定で読み込み、workflow issue の spec-review（writes = false）だけに投影する。"""
-    loaded = load_config(template, implement.personal_config(config), workflow=WORKFLOW)
+def load(template: Path, config: Path | None, agent: str) -> Config:
+    """雛形 < 個人設定で読み込み、担当を agent に置き換えて spec-review（writes = false）だけに投影する。"""
+    loaded = load_config(template, implement.personal_config(config), assignments={ROLE: [agent]}, workflow=WORKFLOW)
     projected: Config = implement.project(loaded, ROLE, writes=False)
     return projected
 
@@ -73,8 +74,8 @@ def assignment_of(config: Config) -> Assignment:
     return config.workflows[WORKFLOW].assignments[ROLE]
 
 
-def check(template: Path, config: Path | None) -> dict[str, Any]:
-    assignment = assignment_of(load(template, config))
+def check(template: Path, config: Path | None, agent: str) -> dict[str, Any]:
+    assignment = assignment_of(load(template, config, agent))
     personal: Path | None = implement.personal_config(config)
     return {
         "status": "ok",
@@ -417,6 +418,10 @@ def review(
     _check_repository(repository, request.revision)
     ledger = ledger_dir(spec_path)
     round_ = next_round(ledger)
+    if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
+        mode="json"
+    ):
+        raise ReviewInputError("a re-review must use the same assignment as the first review")
     if not is_self:
         if runner_dir is None:
             raise ReviewInputError("an external review needs --runner-dir")
@@ -709,25 +714,30 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     }
 
 
+def _last_decided(ledger: Path) -> Path:
+    """採否を記録した最後のレビューの記録。無ければ ReviewInputError。"""
+    for review_dir in reversed(_reviews(ledger)):
+        if (review_dir / "decisions.json").is_file():
+            return review_dir
+    raise ReviewInputError("a re-review needs a decided previous review")
+
+
 def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     """再レビューに渡す、直前の採否のあるレビューの指摘・採否と、その版から今の版への差分。"""
-    for review_dir in reversed(_reviews(ledger)):
-        if not (review_dir / "decisions.json").is_file():
-            continue
-        decided = {item["id"]: item for item in _read(review_dir / "decisions.json")["decisions"]}
-        findings = _read(review_dir / "review.json")["result"]["findings"]
-        reviewed = (review_dir / "spec.md").read_bytes().decode("utf-8")
-        diff = difflib.unified_diff(
-            reviewed.splitlines(keepends=True),
-            spec_bytes.decode("utf-8").splitlines(keepends=True),
-            fromfile="previously reviewed",
-            tofile="current",
-        )
-        return {
-            "decisions": [{"finding": finding, "decision": decided[finding["id"]]} for finding in findings],
-            "diff": "".join(diff),
-        }
-    raise ReviewInputError("a re-review needs a decided previous review")
+    review_dir = _last_decided(ledger)
+    decided = {item["id"]: item for item in _read(review_dir / "decisions.json")["decisions"]}
+    findings = _read(review_dir / "review.json")["result"]["findings"]
+    reviewed = (review_dir / "spec.md").read_bytes().decode("utf-8")
+    diff = difflib.unified_diff(
+        reviewed.splitlines(keepends=True),
+        spec_bytes.decode("utf-8").splitlines(keepends=True),
+        fromfile="previously reviewed",
+        tofile="current",
+    )
+    return {
+        "decisions": [{"finding": finding, "decision": decided[finding["id"]]} for finding in findings],
+        "diff": "".join(diff),
+    }
 
 
 def cleanup(review_dir: Path) -> dict[str, Any]:
@@ -769,6 +779,12 @@ def failure_reason(error: Exception) -> str:
 
 def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
     """check と review が同じ定義で受け付ける設定の引数。"""
+    parser.add_argument(
+        "--spec-review",
+        metavar="AGENT",
+        required=True,
+        help="その run の Spec レビューの担当（agent-runner の agent 名か self）。設定だけでは担当を選ばない",
+    )
     parser.add_argument("--template", type=Path, default=implement.DEFAULT_TEMPLATE)
     parser.add_argument(
         "--config", type=Path, help="個人設定（既定は AGENT_RUNNER_CONFIG・XDG_CONFIG_HOME・~/.config）"
@@ -812,12 +828,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "check":
             config = args.config.resolve() if args.config else None
-            payload = check(args.template.resolve(), config)
+            payload = check(args.template.resolve(), config, args.spec_review)
             code = 0
         elif args.command == "review":
             config = args.config.resolve() if args.config else None
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
-            payload = review(load(args.template.resolve(), config), read_request(args.request), runner_dir)
+            payload = review(
+                load(args.template.resolve(), config, args.spec_review), read_request(args.request), runner_dir
+            )
             code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "submit":
             payload = submit(args.review_dir.absolute(), args.result)
