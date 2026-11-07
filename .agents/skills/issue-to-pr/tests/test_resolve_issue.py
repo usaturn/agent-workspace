@@ -120,6 +120,8 @@ def test_resolves_issue_in_the_referenced_repository(
     # --merge・--implement を書かなければ、ループ・マージにも担当の置き換えにも進まない
     assert payload["merge"] is None
     assert payload["implement"] is None
+    # --spec-review を書かなければ、設定に担当があっても Spec レビューに進まない
+    assert payload["spec_review"] is None
 
 
 @pytest.mark.parametrize(
@@ -203,19 +205,22 @@ def test_rejects_arguments_whose_intent_is_unclear(
 
 
 @pytest.mark.parametrize(
-    ("argument", "implement", "merge"),
+    ("argument", "implement", "spec_review", "merge"),
     [
-        ("#42 --implement codex", "codex", None),
+        ("#42 --implement codex", "codex", None, None),
         # ループの --assign implement= はレビュー修正の担当で、Plan の実装の担当にはしない
-        ("#42 --merge --assign implement=self", None, {"loop_args": ["--assign", "implement=self"]}),
+        ("#42 --merge --assign implement=self", None, None, {"loop_args": ["--assign", "implement=self"]}),
+        # --merge の後ろに書いた --spec-review は、ループ用オプションにも Plan の実装の担当にもならない
+        ("#42 --merge --spec-review reviewer", None, "reviewer", {"loop_args": []}),
     ],
 )
-def test_implement_is_returned_separately_from_loop_args(
+def test_agent_options_are_returned_separately_from_loop_args(
     checkout: Path,
     registry: Path,
     gh_stub: None,
     argument: str,
     implement: str | None,
+    spec_review: str | None,
     merge: dict[str, list[str]] | None,
 ) -> None:
     result = resolve(checkout, registry, argument)
@@ -223,4 +228,5 @@ def test_implement_is_returned_separately_from_loop_args(
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["implement"] == implement
+    assert payload["spec_review"] == spec_review
     assert payload["merge"] == merge

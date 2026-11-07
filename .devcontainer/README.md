@@ -655,18 +655,31 @@ Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/c
 
 ### Issue の Spec レビューの担当
 
-issue-to-pr は、Spec を保存した後、Plan を書く前に、workflow `issue` の role `spec-review` の担当に Spec をレビューさせる（#848）。
-雛形の `[workflows.issue.assignments.spec-review]` の `agents` が既定の担当で、Plan の実装の `implement` とは別に選ぶ。
+issue-to-pr は、引数 `--spec-review AGENT` を書いた run でだけ、Spec を保存した後、Plan を書く前に、workflow `issue` の role `spec-review` で Spec をレビューさせる（#848・#853）。
+例: `/issue-to-pr #123 --spec-review claude-code_opus_default`。
+`--spec-review` を書かない run では Spec レビューを行わず、brainstorming 自身の確認（builder check）を brainstorming の手順どおり行う。
 
-- issue-to-pr を実行しているセッション（司令塔）が自分でレビューする: 個人設定の同じ節の `agents` を `["self"]` にする
-- 別のエージェントに任せる: `agents` に agent 名を 1 つ書く。代わりの候補は `fallback` に明示する（`self` は書けない）
+- 値は agent-runner の設定にある agent 名か `self`（issue-to-pr を実行しているセッション（司令塔）が自分でレビューし、runner を起動しない）
+- 値はその run の一次担当（`agents`）を置き換えるだけで、設定ファイルは書き換えない。
+  Plan の実装の担当（`--implement`）、PR 修正ループのレビュアー・修正の担当（`--assign`）とは別に選ぶ
+
+雛形に `[workflows.issue.assignments.spec-review]` の割り当ては無い（`[roles.spec-review]` だけがある）。
+個人設定にこの節を書いても、それだけでは Spec レビューは有効にならない。
+外部 agent の代わりの候補（`fallback`）を使うときは、個人設定のこの節に `agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
+`agents` は `--spec-review` の値で置き換わるが、省けない。
 
 ```toml
 [workflows.issue.assignments.spec-review]
-agents = ["self"]
+agents = ["claude-code_opus_default"]
+fallback = ["devin_swe2-max_default"]
 ```
 
-この節を書いていない個人設定には雛形の値が補われる。`/issue-to-pr` の引数で担当を変えるオプションは無い。
+`agents` の無い節があると、issue-to-pr は `--spec-review`・`--implement` の有無にかかわらず、どの run でも worktree を作る前の検査
+（SKILL.md の 2 章で `review_spec.py check` より前に毎回実行する `implement_task.py check`。`--merge` のときはその前の `check-options`）で
+`invalid_type` になって止まる。理由に `spec-review` の節とは出ない。
+`python -m tools.agent_runner check` など、設定全体を読み込むほかの処理も同じ理由で止まる。
+`review_spec.py check` だけを実行すると、`agents` を引数で補うので通る。
+`fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を Spec の決定記録と PR 本文に書く。
 
 ### レビューの後処理
 

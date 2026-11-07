@@ -25,9 +25,10 @@ NUMBER = re.compile(r"#([1-9][0-9]*)")
 
 # 利用者の引数で受け付けるオプション（名前 → 種類）。merge は値を取らない。loop はループ用オプションで、名前・値・
 # 意味は pr-review-fix-loop の start と同じ（loop.py check-options が start と同じ関数で検査する）。implement は
-# Plan の Task の実装の担当（implement_task.py check が検査する）。ここでは語の並び（どの語がどのオプションの値か）
+# Plan の Task の実装の担当（implement_task.py check が検査する）。spec_review は Spec レビューの担当
+# （review_spec.py check が検査する）。ここでは語の並び（どの語がどのオプションの値か）
 # だけを決める。新しい引数はこの表に足す
-Kind = Literal["merge", "loop", "implement"]
+Kind = Literal["merge", "loop", "implement", "spec_review"]
 OPTIONS: dict[str, Kind] = {
     "--merge": "merge",
     "--max-cycles": "loop",
@@ -36,7 +37,10 @@ OPTIONS: dict[str, Kind] = {
     "--template": "loop",
     "--config": "loop",
     "--implement": "implement",
+    "--spec-review": "spec_review",
 }
+# 値を 1 つだけ取り、重複を拒否する種類（担当の指定）
+SINGLE_VALUE_KINDS: frozenset[Kind] = frozenset({"implement", "spec_review"})
 # 起動したときの cwd を基準に絶対パスにするオプション（引数はシェルを通らないので ~ も展開する）
 PATH_OPTIONS = frozenset({"--template", "--config"})
 # start にはあるが issue-to-pr では受け付けないオプションと、その理由
@@ -66,13 +70,14 @@ class ParsedInput(BaseModel):
     reference: str
     loop_args: list[str] | None
     implement: str | None
+    spec_review: str | None
 
 
 def parse_input(text: str, cwd: Path) -> ParsedInput:
-    """利用者が書いた引数の文字列を、Issue の参照・ループ用オプションの列・--implement の値に分ける。
+    """利用者が書いた引数の文字列を、Issue の参照・ループ用オプションの列・--implement・--spec-review の値に分ける。
 
     ループ用オプションは書いた順のまま返す（--opt=value は 2 語に分け、パスは絶対パスにする）。
-    --merge が無ければ loop_args は None。--implement は位置に関係なくループ用オプションに入れない。
+    --merge が無ければ loop_args は None。--implement と --spec-review は位置に関係なくループ用オプションに入れない。
     """
     try:
         words = shlex.split(text)
@@ -81,7 +86,7 @@ def parse_input(text: str, cwd: Path) -> ParsedInput:
     references: list[str] = []
     merge = 0
     loop_args: list[str] = []
-    implement: list[str] = []
+    single_values: dict[str, list[str]] = {}
     index = 0
     while index < len(words):
         word = words[index]
@@ -107,16 +112,17 @@ def parse_input(text: str, cwd: Path) -> ParsedInput:
             index += 1
         if not value:
             raise ValueError(f"{name} の値が空です")
-        if kind == "implement":
-            implement.append(value)
+        if kind in SINGLE_VALUE_KINDS:
+            single_values.setdefault(name, []).append(value)
             continue
         if name in PATH_OPTIONS:
             value = str((cwd / Path(value).expanduser()).resolve())
         loop_args += [name, value]
     if merge > 1:
         raise ValueError("--merge は 1 回だけ指定してください")
-    if len(implement) > 1:
-        raise ValueError("--implement は 1 回だけ指定してください")
+    for name, values in single_values.items():
+        if len(values) > 1:
+            raise ValueError(f"{name} は 1 回だけ指定してください")
     if loop_args and not merge:
         raise ValueError(f"{loop_args[0]} などのループ用オプションは、--merge と一緒のときだけ指定できます")
     if len(references) != 1:
@@ -124,7 +130,8 @@ def parse_input(text: str, cwd: Path) -> ParsedInput:
     return ParsedInput(
         reference=references[0],
         loop_args=loop_args if merge else None,
-        implement=implement[0] if implement else None,
+        implement=single_values.get("--implement", [None])[0],
+        spec_review=single_values.get("--spec-review", [None])[0],
     )
 
 
@@ -186,7 +193,8 @@ def main() -> int:
         "input",
         help="利用者が書いた引数の先頭から、Issue の参照とオプションのうち最後のものまでを書かれたまま切り出した"
         "文字列（後ろに続く自然文は含めない）。Issue は URL、owner/repo#N、<name>#N、現在の checkout の #N。"
-        "オプションは --implement AGENT と、--merge とループ用オプション。- で始まりうるので、前に -- を置いて渡す",
+        "オプションは --implement AGENT、--spec-review AGENT と、--merge とループ用オプション。"
+        "- で始まりうるので、前に -- を置いて渡す",
     )
     args = parser.parse_args()
     try:
@@ -196,6 +204,7 @@ def main() -> int:
             **resolve_issue(parsed.reference, registry, Path.cwd()),
             "merge": None if parsed.loop_args is None else {"loop_args": parsed.loop_args},
             "implement": parsed.implement,
+            "spec_review": parsed.spec_review,
         }
     except ValidationError:
         print("issue-to-pr: GitHub 応答の形式が不正です", file=sys.stderr)

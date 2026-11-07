@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -313,3 +314,77 @@ def test_important_adoption_leads_to_one_rereview_of_the_current_spec(fx: Fixtur
     assert mod.decide(Path(second["review_dir"]), fx.decisions([]))["next"] == "plan"
     with pytest.raises(mod.ReviewInputError):  # 3 回目は始めない
         fx.run_external(fx.scenario("third", completed([])))
+
+
+AGENT_TOML = """
+schema_version = 1
+
+[agents.a]
+runtime = "pi"
+command = ["fake"]
+model = "model-a"
+
+[agents.b]
+runtime = "pi"
+command = ["fake"]
+model = "model-b"
+
+[agents.c]
+runtime = "pi"
+command = ["fake"]
+model = "model-c"
+
+[roles.spec-review]
+writes = false
+deadline_seconds = 60
+result_shape = "json"
+"""
+
+
+def run_cli(tmp_path: Path, assignment: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """helper を実際に起動する。個人設定は存在しないパスに向け、利用者の設定を読まない。"""
+    template = tmp_path / "agent-runner.toml"
+    template.write_text(AGENT_TOML + assignment, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), args[0], "--template", str(template), *args[1:]],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "AGENT_RUNNER_CONFIG": str(tmp_path / "no-personal.toml")},
+    )
+
+
+def test_review_without_spec_review_creates_no_record(fx: Fixture) -> None:
+    # 雛形に spec-review の割り当て（self）があっても、引数が無ければレビューの記録を作らない
+    request = fx.tmp / "request.json"
+    request.write_text(fx.request().model_dump_json(), encoding="utf-8")
+
+    result = run_cli(
+        fx.tmp, '\n[workflows.issue.assignments.spec-review]\nagents = ["self"]\n', "review", "--request", str(request)
+    )
+
+    assert result.returncode != 0
+    assert not mod.ledger_dir(fx.spec).exists()
+
+
+def test_check_replaces_the_configured_reviewer(tmp_path: Path) -> None:
+    # 設定の agents ではなく引数の担当を選び、設定の fallback は保つ
+    assignment = '\n[workflows.issue.assignments.spec-review]\nagents = ["a"]\nfallback = ["c"]\n'
+
+    result = run_cli(tmp_path, assignment, "check", "--spec-review", "b")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["assignment"] == {"agents": ["b"], "fallback": ["c"]}
+    assert payload["self"] is False
+
+
+def test_rereview_with_another_assignment_is_refused(fx: Fixture) -> None:
+    first = fx.completed_review([finding("S1", "important")])
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    assert mod.decide(first, fx.decisions([adopt("S1")]))["next"] == "rereview"
+    other = fx.config(Assignment(agents=["c"]), {"c": fx.agent("c", fx.scenario("c", completed([])))})
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.review(other, fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter())
+
+    assert [path.name for path in mod.ledger_dir(fx.spec).iterdir()] == ["review-1"]

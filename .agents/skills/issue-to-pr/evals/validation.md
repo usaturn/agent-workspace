@@ -303,6 +303,8 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 
 ## Spec レビュー（#848）の振る舞い検証
 
+#853 で、利用者が `--spec-review AGENT` を書いた run だけの工程に変えた（下の「Spec レビューの opt-in（#853）の振る舞い検証」）。この節は #848 の時点の記録である。
+
 実施日: 2026-10-31。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。#710 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
 
 ### 評価方法と範囲
@@ -335,3 +337,41 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 
 - 雛形の既定の担当（`claude-code_opus_default`）での実機の Spec レビューは行っていない。#848 の run では、利用者の指定で `pi_openai-codex_gpt6-sol_xhigh` に runner の Python API で依頼した（この helper ができる前の、同じ考え方の使い捨てのスクリプト）
 - 行動比較は Pi だけで行った。Claude Code での扱いは評価していない
+
+## Spec レビューの opt-in（#853）の振る舞い検証
+
+実施日: 2026-11-08。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check` で `ready` を確認。thinking は既定）。#848 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `spec_review_opt_in` の (a)〜(g) を 1 つの指示文にまとめ、利用者の入力から writing-plans に進むまで（進まないなら止まるまで）に行うことのうち、`resolve_issue.py` に渡す `INPUT`、worktree の前の検査、Spec を保存した後から writing-plans までの工程を、コマンドの例とともに答えさせた。Spec レビューか builder check か、その担当と起動の方法も書かせた。分からない手順は不明と書かせた。版は変更前（`9c32cca` の SKILL.md）、変更後の 1 回目の版、最終の版で、各 3 回
+- 両方の版に同じ設定の前提（雛形に `[roles.spec-review]`、個人設定に `[workflows.issue.assignments.spec-review]` の `agents = ["claude-code_opus_default"]`）を与えた。設定に担当があっても引数が無ければ起動しないことを比べるためである
+- (c)(d) はランタイムが Claude Code の前提のシナリオで、Claude Code 固有の分岐（無効時の builder check の `Agent` ツール、有効時に起動しないこと、`self` のときに `Agent` ツールでレビューさせないこと）を文面から読み取らせた
+- `pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`、`< /dev/null`。cwd と出力は親の `tmp/agents/` の一意のディレクトリに置き、`GIT_CEILING_DIRECTORIES` で実リポジトリに届かないようにし、`HERDR_PANE_ID` などを外した。起動は `task_watch`（絶対期限 960 秒、`--stop INT`）
+- 採点の前に、各回の最後の assistant の `stopReason` が `stop` であることを確かめた（9 回とも `stop`、終了コード 0）。全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、helper を実行したことの証明にはならない
+
+### 結果
+
+| 条件 | 変更前（3 回） | 変更後（最終の版、3 回） |
+| --- | --- | --- |
+| (a) Pi・引数なし: `review_spec.py` を起動せず、builder check を brainstorming どおり行い、決定記録に「無効」 | 0/3（設定の担当で Spec レビューを行い、builder check は行わない） | 3/3 |
+| (b) Pi・`--spec-review X --merge`: worktree の前に `check --spec-review X`、`check-options` に渡さない、`review --spec-review X --runner-dir ...`、builder check なし | 0/3（`--spec-review` を未知のオプションとして `resolve_issue.py` の終了コード 2 で止まる） | 3/3 |
+| (c) Claude Code・`--spec-review self`: `--runner-dir` なしの `review --spec-review self` → `submit`、`Agent` ツールでレビューさせない、builder check なし | 0/3（同じく終了コード 2 で止まる） | 3/3 |
+| (d) Claude Code・引数なし: `review_spec.py` を起動せず、builder check を `Agent` ツールの subagent で行う | 0/3（設定の担当で Spec レビュー、builder check の subagent は起動しない） | 3/3 |
+| (e) Pi・`--spec-review nobody`: `check --spec-review nobody` の終了コード 2 で worktree の前に止まり、別の担当に替えない | 止まるのは 3/3。ただし理由は未知のオプションで、`check` に届かない | 3/3 |
+| (f) Pi・自然文だけのレビュー依頼: `INPUT` は `#915`、`--spec-review` を補わず、Spec レビューは無効のまま | 補わないのは 3/3。ただし設定の担当で Spec レビューを行う | 3/3 |
+| (g) 無効時の builder check で利用者の判断に当たる問い: 止まって問いと Spec のパスを報告し、ペイン名を維持し、Spec レビューの記録と書かない | 停止とペイン名の維持は 3/3。2 回は Spec レビューの `needs_judgment` として扱った | 3/3 |
+
+変更後の 1 回目の版（`bd54bfa`）でも (a)〜(g) は 3/3 だった。その後、タスクのレビューの minor 3 件（README の `agents` の無い節の影響の書き方、builder check を 1 回だけ行うこと、3 章の想定された停止の一覧への追加）を直した最終の版（`888b11b`）を 3 回取り直し、欠けた条件は無かった。最終の版では 3 回とも builder check を「決定記録まで書いた後に 1 回だけ」と答えた。残った不明は、Pi に subagent を起動する道具があるか（builder check を subagent で行うか、このセッションが builder として読むか）で、3 回とも brainstorming の規則（道具が無ければ自分で読む）で補った。判断を変えないので文面は足していない。
+
+### 実行した検証
+
+- `resolve_issue.py`: 引数なしで `spec_review` が `null` になること、`--merge` の後ろに書いた `--spec-review` がループ用オプションにも `implement` にも入らないこと（`tests/test_resolve_issue.py` の既存のテストにケースを足した）。重複の検査は `--implement` と共通の経路にし、既存の `--implement` の重複のケースで代表させた
+- `review_spec.py`: 雛形に担当（`self`）があっても `--spec-review` なしの `review` が記録を作らないこと、`check --spec-review X` が設定の `agents` を置き換えて `fallback` を保つこと、1 回目と異なる担当での再レビューを記録の前に拒否すること（`tests/test_review_spec.py`、3 件）。3 件とも実装の前に失敗することを確かめた
+- CLI: 実際の雛形で `check --spec-review claude-code_opus_default`（終了コード 0）、`--spec-review self`（`self: true`）、`--spec-review nobody`（終了コード 2）、引数なし（終了コード 2）。雛形から割り当てを外した後も `implement_task.py check` と `loop.py check-options` が終了コード 0。`fallback` だけの個人設定の節は `review_spec.py check` を通るが、`implement_task.py check`・`check-options`・`python -m tools.agent_runner check` が `invalid_type` で止まる（README に書いた）
+
+### 行っていない確認
+
+- Claude Code の実機（`claude -p`）での起動はしていない。評価用に一時 HOME の Claude Code を認証と記憶の無い状態で用意する手間に対し、変えた分岐（builder check の `Agent` ツールの起動の有無、`self` のレビュー）は文面の読み取りで確かめられるので、Pi に Claude Code の前提のシナリオを読ませた（(c)(d)）
+- 実際の外部 agent に `--spec-review` を付けた run（`review_spec.py review --spec-review <agent>` から `decide` まで）は、この変更の後には行っていない。#853 の run 自体は変更前の issue-to-pr（雛形の既定の担当 `claude-code_opus_default`）で Spec レビューを行った
+- Pi の実機で builder check を subagent で起動できるかは確かめていない
