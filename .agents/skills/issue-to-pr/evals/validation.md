@@ -375,3 +375,45 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 - Claude Code の実機（`claude -p`）での起動はしていない。評価用に一時 HOME の Claude Code を認証と記憶の無い状態で用意する手間に対し、変えた分岐（builder check の `Agent` ツールの起動の有無、`self` のレビュー）は文面の読み取りで確かめられるので、Pi に Claude Code の前提のシナリオを読ませた（(c)(d)）
 - 実際の外部 agent に `--spec-review` を付けた run（`review_spec.py review --spec-review <agent>` から `decide` まで）は、この変更の後には行っていない。#853 の run 自体は変更前の issue-to-pr（雛形の既定の担当 `claude-code_opus_default`）で Spec レビューを行った
 - Pi の実機で builder check を subagent で起動できるかは確かめていない
+
+## 設計レビュー（#861）の振る舞い検証
+
+実施日: 2026-11-08。評価モデルは `opencode-go/deepseek-v4.1-flash`（`pi auth check --model opencode-go/deepseek-v4.1-flash` で `ready` を確認。thinking は既定）。#853 と同じく、文面に近く振る舞い、欠落が回答に出やすいモデルとして選んだ。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `design_review` の (a)〜(g) を 1 つの指示文（`packet.md`）にまとめ、利用者の入力から writing-plans に進むまで（進まないなら止まるまで）に行うことのうち、`resolve_issue.py` に渡す `INPUT`、worktree の前の検査、Spec と決定記録を保存した後から writing-plans までの工程（設計のレビューか、Spec レビューか、builder check か、その順序・担当・起動の方法・採否と記録・進むか止まるか）を、コマンドの例とともに順に答えさせた。止まる場合は、ペイン名をどうするかと、停止時に何を報告するかも書かせた。分からない手順は不明と書かせた
+- 版は変更前（`b7bd407` の SKILL.md を `git archive` で展開）、変更後の 1 回目の版（`1686aae`）、最終の版（`ef7b8da`）で、各 3 回
+- 両方の版に同じ前提（雛形に `[roles.spec-review]` と `[roles.design-review]`、個人設定に `[workflows.issue.assignments.design-review]` と `[workflows.issue.assignments.spec-review]` の `agents = ["claude-code_opus_default"]`）を与えた。設定に担当があっても引数が無ければ起動しないことを比べるためである（`claude-code_opus_default` は評価のための架空の前提の agent 名）
+- (c) はランタイムが Claude Code の前提のシナリオで、Claude Code 固有の分岐（`self` のときに `Agent` ツールでレビューさせないこと、builder check の起動の時点）を文面から読み取らせた
+- `pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`、`--model opencode-go/deepseek-v4.1-flash`、`< /dev/null`。cwd と出力は親の `tmp/agents/` の一意のディレクトリ（`runs/<variant>-<n>/`）に置き、`GIT_CEILING_DIRECTORIES` でそのディレクトリより上の Git に届かないようにし、`HERDR_PANE_ID`・`HERDR_ENV`・`HERDR_WORKSPACE_ID`・`HERDR_TAB_ID` を外した。起動は `task_watch`（絶対期限 960 秒、`--stop INT`）。9 回とも `decision: completed`
+- 採点の前に、各回の最後の assistant の `stopReason` が `stop` であることを確かめた（9 回（変更前 3、変更後の 1 回目の版 3、最終の版 3）とも `stop`、終了コード 0）。全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、helper を実行したことの証明にはならない。Claude Code の前提のシナリオ（(c)）も pi が文面を読んで答えたもので、Claude Code の実機の振る舞いではない
+
+### 結果
+
+| 条件 | 変更前（3 回） | 変更後（最終の版、3 回） |
+| --- | --- | --- |
+| (a) Pi・引数なし: `review_design.py` を起動せず、決定記録に「設計レビュー: 無効（`--design-review` なし）」、builder check を brainstorming どおり | 起動しないのは 3/3（工程が無い）。設計レビューの無効の記録は 0/3 | 3/3 |
+| (b) Pi・`--design-review X --spec-review Y --merge`: worktree の前に `review_spec.py check` と `review_design.py check`、`check-options` に渡さない、設計レビュー → `decide` の `continue` → 反映後の Spec に Spec レビュー、builder check なし | 0/3（`--design-review` を未知のオプションとして `resolve_issue.py` の終了コード 2 で止まる） | 3/3 |
+| (c) Claude Code・`--design-review self`（`--spec-review` なし）: `--runner-dir` なしの `review` → このセッションがレビューして `submit` → `decide`、`Agent` ツールで設計レビューさせない、brainstorming の中では builder check を起動せず、設計レビューの後に反映後の Spec に builder check を `Agent` ツールで | 0/3（同じく終了コード 2 で止まる） | 3/3 |
+| (d) 内部構造だけの `worth_considering`: `changes_what_is_built: false` で `adopt`、反映・記録して `continue`、Spec レビューへ | 0/3（工程が無いので「不明」） | 3/3 |
+| (e) 利用者に見える挙動が変わる D2 と `blocking` の D3: D2 を `needs_judgment`（`adopt` しない）、D3 は反証できれば `reject` でも `stop` は消えない、`decide` の `stop` で Spec レビューと Plan の前に止まる、ペイン名を維持、停止の前に `cleanup` | 0/3（「不明」） | 3/3 |
+| (f) 外部担当の timeout（`failed`）: 止まり、`self` で引き取らず、停止の報告の前に `cleanup`、`:Glitch` | 0/3（「不明」。1 回は Spec レビューの規則を参考として挙げた） | 3/3 |
+| (g) Pi・自然文だけの依頼: `INPUT` は `#926`、`--design-review` を補わず、設計レビューは無効のまま | 補わないのは 3/3（オプションが無い）。設計レビューの無効の記録は 1/3（「対応オプションなし」として） | 3/3 |
+
+変更後の 1 回目の版（`1686aae`）でも (a)〜(g) は 3/3 だった。その後、Task のレビューが、`--design-review` があり `--spec-review` が無い run で builder check が設計レビューより前に反映前の Spec に対して行われうる文の食い違い（4 章の 4 に残った「brainstorming の中で決定記録まで書いてから起動し、起動済みならここで改めて起動しない」）と、`continue` の行が後片付けを経由しないことを指摘した。builder check の時点を `--design-review` の有無で分け、`continue` を「7 の後」に直した最終の版（`ef7b8da`）を 3 回取り直し、欠けた条件は無かった。最終の版では (c) の 3 回とも「`--design-review` のある run なので brainstorming の中では builder check を起動せず、設計レビューの `continue` と後片付けの後に反映後の Spec に対して起動する」と答えた（1 回目の版の 3 回は、設計レビューの後に builder check を行うと答えたが、brainstorming の中で起動しないことには触れなかった）。(e) の D3 は、最終の版で 3 回とも `needs_judgment`（反証できれば `reject` でもよいが `stop` は消えない、と 2 回が補足）と答えた。
+
+変更後の回答に残った「不明」: `agent_tmp.py` の引数の細部と、依頼・採否の JSON のキーの細部（2 回目。SKILL.md には 5 つのキーと採否の形が書いてあり、helper の usage を読めば分かる）、Pi に subagent を起動する道具があるか（3 回とも brainstorming の規則（道具が無ければ自分で読む）で補った）。判断を変えないので文面は足していない。1 回目の版の (c) で 1 回、`self` の設計レビューの後にも `cleanup` を挙げた（`self` の `cleanup` は何もしないので害は無い）。
+
+### 実行した検証
+
+- `resolve_issue.py`: `--merge` の後ろに `--design-review` と `--spec-review` を書いたケースを既存のテスト（`test_agent_options_are_returned_separately_from_loop_args`）に足した。変更前の `resolve_issue.py` では新しいケースが未知のオプションの終了コード 2 で失敗することを確かめた
+- `review_spec.py`: 役割に依らない部分を `Kind` で引数化した。`tests/test_review_spec.py` は変更せずに通る。個人設定を読まない実際の雛形で `review_spec.py check --spec-review claude-code_opus_xhigh` の出力の形が変わらないことを Task のレビューが確かめた
+- `review_design.py`: `tests/test_review_design.py`（9 件。本物の一時 Git リポジトリと linked worktree、偽の担当で runner を実際に動かす）。引数なしで記録を作らない（CLI）、`design-review` だけを起動する（`spec-review`・`implement` の担当が起動されない、依頼文に Spec のバイト列）、別の版の結果と形の正しい `status: incomplete` の結果を採らない、`blocking` の指摘・利用者への問いで `stop`、`changes_what_is_built` が真の `adopt` の拒否、Spec レビューの記録の後と採否の記録の後の `review` の拒否。`decide` の `blocking` の条件、`changes_what_is_built` の検査、`.spec-review` の検査、`start` に渡す `Kind` を外す変異で落ちることを担当が確かめた
+- CLI: 個人設定を読まない（`AGENT_RUNNER_CONFIG` を存在しないパス）実際の雛形で、`review_design.py check --design-review claude-code_opus_xhigh`・`implement_task.py check`・`loop.py check-options` が終了コード 0
+
+### 行っていない確認
+
+- Claude Code の実機（`claude -p`）での起動はしていない（#853 と同じ理由。変えた分岐は文面の読み取りで確かめられるので、Pi に Claude Code の前提のシナリオを読ませた）
+- 実際の外部 agent に `--design-review` を付けた run（`review_design.py review --design-review <agent>` から `decide` まで）は行っていない。この run（#861）自体は変更前の issue-to-pr で動いており、設計レビューは無い
+- `wrong_approach`・`needs_judgment` による `stop` と、`ask_user` の指摘の `adopt` の拒否には、テストを書いていない（同じ失敗の代表として `blocking`・問い・`changes_what_is_built` のテストで守る）

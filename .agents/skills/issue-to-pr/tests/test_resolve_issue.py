@@ -205,13 +205,21 @@ def test_rejects_arguments_whose_intent_is_unclear(
 
 
 @pytest.mark.parametrize(
-    ("argument", "implement", "spec_review", "merge"),
+    ("argument", "implement", "spec_review", "design_review", "merge"),
     [
-        ("#42 --implement codex", "codex", None, None),
+        ("#42 --implement codex", "codex", None, None, None),
         # ループの --assign implement= はレビュー修正の担当で、Plan の実装の担当にはしない
-        ("#42 --merge --assign implement=self", None, None, {"loop_args": ["--assign", "implement=self"]}),
+        ("#42 --merge --assign implement=self", None, None, None, {"loop_args": ["--assign", "implement=self"]}),
         # --merge の後ろに書いた --spec-review は、ループ用オプションにも Plan の実装の担当にもならない
-        ("#42 --merge --spec-review reviewer", None, "reviewer", {"loop_args": []}),
+        ("#42 --merge --spec-review reviewer", None, "reviewer", None, {"loop_args": []}),
+        # --merge の後ろに書いた --design-review も、spec_review・implement・ループ用オプションに混ざらない
+        (
+            "#42 --merge --design-review designer --spec-review reviewer",
+            None,
+            "reviewer",
+            "designer",
+            {"loop_args": []},
+        ),
     ],
 )
 def test_agent_options_are_returned_separately_from_loop_args(
@@ -221,6 +229,7 @@ def test_agent_options_are_returned_separately_from_loop_args(
     argument: str,
     implement: str | None,
     spec_review: str | None,
+    design_review: str | None,
     merge: dict[str, list[str]] | None,
 ) -> None:
     result = resolve(checkout, registry, argument)
@@ -229,4 +238,5 @@ def test_agent_options_are_returned_separately_from_loop_args(
     payload = json.loads(result.stdout)
     assert payload["implement"] == implement
     assert payload["spec_review"] == spec_review
+    assert payload["design_review"] == design_review
     assert payload["merge"] == merge

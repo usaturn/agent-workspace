@@ -22,6 +22,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -58,32 +59,6 @@ REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 
 class ReviewInputError(ValueError):
     """review_spec 自身の入力の誤り。文は値・パスを含まない固定の文で、そのまま出す。"""
-
-
-# --- 設定 ---------------------------------------------------------------------------------------------------------
-
-
-def load(template: Path, config: Path | None, agent: str) -> Config:
-    """雛形 < 個人設定で読み込み、担当を agent に置き換えて spec-review（writes = false）だけに投影する。"""
-    loaded = load_config(template, implement.personal_config(config), assignments={ROLE: [agent]}, workflow=WORKFLOW)
-    projected: Config = implement.project(loaded, ROLE, writes=False)
-    return projected
-
-
-def assignment_of(config: Config) -> Assignment:
-    return config.workflows[WORKFLOW].assignments[ROLE]
-
-
-def check(template: Path, config: Path | None, agent: str) -> dict[str, Any]:
-    assignment = assignment_of(load(template, config, agent))
-    personal: Path | None = implement.personal_config(config)
-    return {
-        "status": "ok",
-        "assignment": assignment.model_dump(mode="json"),
-        "self": assignment.agents == ["self"],
-        "template": str(template),
-        "config": str(personal) if personal is not None else None,
-    }
 
 
 # --- 依頼・結果・採否の形 -----------------------------------------------------------------------------------------
@@ -183,6 +158,52 @@ class Decisions(_Strict):
     decisions: list[Decision]
 
 
+# --- レビューの種類・設定 -----------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Kind:
+    """役割に依らない部分を使い回すための、レビューの種類ごとの違い。
+
+    result はモデルのクラスで、インスタンスが review_id・spec_sha256・status を持つ。
+    counted は要約に件数を出す result の項目名、scalars は要約にそのまま写す result の項目名。
+    """
+
+    role: str
+    suffix: str
+    result: type[Any]
+    counted: str
+    scalars: tuple[str, ...] = ()
+
+
+SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counted="findings")
+
+
+def load(template: Path, config: Path | None, agent: str, kind: Kind = SPEC_REVIEW) -> Config:
+    """雛形 < 個人設定で読み込み、担当を agent に置き換えて kind.role（writes = false）だけに投影する。"""
+    loaded = load_config(
+        template, implement.personal_config(config), assignments={kind.role: [agent]}, workflow=WORKFLOW
+    )
+    projected: Config = implement.project(loaded, kind.role, writes=False)
+    return projected
+
+
+def assignment_of(config: Config, kind: Kind = SPEC_REVIEW) -> Assignment:
+    return config.workflows[WORKFLOW].assignments[kind.role]
+
+
+def check(template: Path, config: Path | None, agent: str, kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
+    assignment = assignment_of(load(template, config, agent, kind), kind)
+    personal: Path | None = implement.personal_config(config)
+    return {
+        "status": "ok",
+        "assignment": assignment.model_dump(mode="json"),
+        "self": assignment.agents == ["self"],
+        "template": str(template),
+        "config": str(personal) if personal is not None else None,
+    }
+
+
 RESULT_SHAPE = json.dumps(
     {
         "review_id": "<the review_id below>",
@@ -280,8 +301,8 @@ def compose_prompt(
 # --- 記録 ---------------------------------------------------------------------------------------------------------
 
 
-def ledger_dir(spec_path: Path) -> Path:
-    return spec_path.parent / f"{spec_path.stem}.spec-review"
+def ledger_dir(spec_path: Path, kind: Kind = SPEC_REVIEW) -> Path:
+    return spec_path.parent / f"{spec_path.stem}{kind.suffix}"
 
 
 def _indexed(ledger: Path) -> list[tuple[int, Path]]:
@@ -367,9 +388,10 @@ def _new_review_dir(ledger: Path) -> Path:
     return review_dir
 
 
-def _summary(review_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
+def _summary(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
     result = record["result"]
     request = _read(review_dir / "request.json")
+    scalars = {name: result[name] if result is not None else None for name in kind.scalars}
     return {
         "state": record["state"],
         "reasons": record["reasons"],
@@ -377,7 +399,8 @@ def _summary(review_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
         "review_id": request["review_id"],
         "spec_sha256": request["spec_sha256"],
         "round": request["round"],
-        "findings": len(result["findings"]) if result is not None else None,
+        **scalars,
+        kind.counted: len(result[kind.counted]) if result is not None else None,
         "mode": record["mode"],
         "requested_agent": record["requested_agent"],
         "actual_agent": record["actual_agent"],
@@ -400,28 +423,31 @@ def _check_repository(repository: Path, revision: str) -> None:
         raise ReviewInputError("revision must be the current HEAD of repository")
 
 
-def review(
+def start(
+    kind: Kind,
     config: Config,
     request: ReviewRequest,
     runner_dir: Path | None,
     *,
+    admit: Callable[[Path, Assignment], int],
+    compose: Callable[[str, int, str, str], str],
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    """記録を作る前の検査をすべて済ませてから、写しと依頼文を記録する。self なら依頼文のパスを返す。"""
-    selected: Config = implement.project(config, ROLE, writes=False)
-    assignment = assignment_of(selected)
+    """記録を作る前の検査をすべて済ませてから、写しと依頼文を記録する。self なら依頼文のパスを返す。
+
+    admit は始められるかを決め（拒否は ReviewInputError）、何回目かを返す。
+    compose は (review_id, 回数, Spec の全文, Spec の SHA-256) から依頼文を作る。
+    """
+    selected: Config = implement.project(config, kind.role, writes=False)
+    assignment = assignment_of(selected, kind)
     is_self = assignment.agents == ["self"]
     spec_path = Path(request.spec_path)
     spec_bytes = _read_spec(spec_path)
     spec_sha256 = _sha256(spec_bytes)
     repository = Path(request.repository)
     _check_repository(repository, request.revision)
-    ledger = ledger_dir(spec_path)
-    round_ = next_round(ledger)
-    if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
-        mode="json"
-    ):
-        raise ReviewInputError("a re-review must use the same assignment as the first review")
+    ledger = ledger_dir(spec_path, kind)
+    round_ = admit(spec_path, assignment)
     if not is_self:
         if runner_dir is None:
             raise ReviewInputError("an external review needs --runner-dir")
@@ -429,14 +455,7 @@ def review(
             raise ReviewInputError("runner directory must be new")
         require_auditable_checkouts(repository)
     review_id = uuid.uuid4().hex
-    prompt = compose_prompt(
-        request,
-        review_id=review_id,
-        round_=round_,
-        spec_text=spec_bytes.decode("utf-8"),
-        spec_sha256=spec_sha256,
-        previous=_previous(ledger, spec_bytes) if round_ > 1 else None,
-    )
+    prompt = compose(review_id, round_, spec_bytes.decode("utf-8"), spec_sha256)
     review_dir = _new_review_dir(ledger)
     _write_new(
         review_dir / "request.json",
@@ -467,7 +486,7 @@ def review(
 
     def matches(payload: object) -> bool:
         try:
-            result = ReviewResult.model_validate(payload)
+            result = kind.result.model_validate(payload)
         except ValidationError:
             return False
         return (result.review_id, result.spec_sha256) == expected
@@ -492,8 +511,8 @@ def review(
             elapsed_seconds=_elapsed(_read(review_dir / "request.json")["created_at"]),
         )
         _write_new(review_dir / "review.json", record)
-        return _summary(review_dir, record)
-    reasons, result = assess(batch, spec_path, request.revision, expected)
+        return _summary(review_dir, record, kind)
+    reasons, result = assess(batch, spec_path, request.revision, expected, kind)
     outcome = batch.results[0] if len(batch.results) == 1 else None
     attempts = [attempt for item in batch.results for attempt in item.attempts]
     record = _record(
@@ -521,7 +540,39 @@ def review(
         batch=batch.model_dump(mode="json"),
     )
     _write_new(review_dir / "review.json", record)
-    return _summary(review_dir, record)
+    return _summary(review_dir, record, kind)
+
+
+def review(
+    config: Config,
+    request: ReviewRequest,
+    runner_dir: Path | None,
+    *,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    """Spec レビューを始める。再レビューは 1 回まで、同じ担当で行う。"""
+
+    def admit(spec_path: Path, assignment: Assignment) -> int:
+        ledger = ledger_dir(spec_path)
+        round_ = next_round(ledger)
+        if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
+            mode="json"
+        ):
+            raise ReviewInputError("a re-review must use the same assignment as the first review")
+        return round_
+
+    def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
+        ledger = ledger_dir(Path(request.spec_path))
+        return compose_prompt(
+            request,
+            review_id=review_id,
+            round_=round_,
+            spec_text=spec_text,
+            spec_sha256=spec_sha256,
+            previous=_previous(ledger, spec_text.encode("utf-8")) if round_ > 1 else None,
+        )
+
+    return start(SPEC_REVIEW, config, request, runner_dir, admit=admit, compose=compose, adapter_loader=adapter_loader)
 
 
 def _record(
@@ -549,8 +600,8 @@ def _record(
 
 
 def assess(
-    batch: BatchResult, spec_path: Path, revision: str, expected: tuple[str, str]
-) -> tuple[list[str], ReviewResult | None]:
+    batch: BatchResult, spec_path: Path, revision: str, expected: tuple[str, str], kind: Kind = SPEC_REVIEW
+) -> tuple[list[str], Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
@@ -563,7 +614,7 @@ def assess(
     unstopped = [attempt.agent_id for attempt in attempts if not attempt.stop_confirmed]
     if unstopped:
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
-    result: ReviewResult | None = None
+    result: Any = None
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")
     elif batch.results[0].state != "success" or not batch.results[0].attempts:
@@ -572,7 +623,7 @@ def assess(
     else:
         # runner の payload_check で検査済み。記録の取り違えへの防御として、戻った後にもう一度確かめる
         try:
-            result = ReviewResult.model_validate(batch.results[0].attempts[-1].payload)
+            result = kind.result.model_validate(batch.results[0].attempts[-1].payload)
         except ValidationError as error:
             reasons.append(f"invalid_result: {_fields(error)}")
         else:
@@ -625,7 +676,7 @@ def _request_of(review_dir: Path) -> dict[str, Any]:
     return record
 
 
-def submit(review_dir: Path, result_path: Path) -> dict[str, Any]:
+def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
     """self のレビューの結果を検証して記録する。形・対応の誤りは記録せずに拒否する（直して出し直せる）。"""
     request = _request_of(review_dir)
     if request["mode"] != "self":
@@ -633,7 +684,7 @@ def submit(review_dir: Path, result_path: Path) -> dict[str, Any]:
     if (review_dir / "review.json").exists():
         raise ReviewInputError("this review already has a result")
     try:
-        result = ReviewResult.model_validate_json(result_path.read_bytes())
+        result = kind.result.model_validate_json(result_path.read_bytes())
     except ValidationError as error:
         raise ReviewInputError(f"invalid result: {_fields(error)}") from None
     if result.review_id != request["review_id"] or result.spec_sha256 != request["spec_sha256"]:
@@ -654,7 +705,7 @@ def submit(review_dir: Path, result_path: Path) -> dict[str, Any]:
         result=result.model_dump(mode="json"),
     )
     _write_new(review_dir / "review.json", record)
-    return _summary(review_dir, record)
+    return _summary(review_dir, record, kind)
 
 
 # --- decide・cleanup ----------------------------------------------------------------------------------------------

@@ -201,6 +201,15 @@ writes = false
 deadline_seconds = 1800
 result_shape = "json"
 
+# issue-to-pr の `--design-review AGENT` を書いた run だけ、Spec を保存した後・Spec レビューと Plan の前に、設計の妥当性と別案をレビューする役割（#861）。ファイルを書かない。
+# 担当は引数で決まり、雛形に割り当ては置かない（個人設定に fallback を書くときは同じ節に agents も書く。agents は引数で置き換わる）。
+# 期限は Spec レビューと同じ 30 分とする（期限切れは issue-to-pr の run の停止になる）。
+[roles.design-review]
+skills = []
+writes = false
+deadline_seconds = 1800
+result_shape = "json"
+
 # PR レビューの後処理。ランナーの観測値を実行記録へ追記する。
 [workflows.review]
 after_run = [[
