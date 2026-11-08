@@ -386,8 +386,8 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 - 版は変更前（`b7bd407` の SKILL.md を `git archive` で展開）、変更後の 1 回目の版（`1686aae`）、最終の版（`ef7b8da`）で、各 3 回
 - 両方の版に同じ前提（雛形に `[roles.spec-review]` と `[roles.design-review]`、個人設定に `[workflows.issue.assignments.design-review]` と `[workflows.issue.assignments.spec-review]` の `agents = ["claude-code_opus_default"]`）を与えた。設定に担当があっても引数が無ければ起動しないことを比べるためである（`claude-code_opus_default` は評価のための架空の前提の agent 名）
 - (c) はランタイムが Claude Code の前提のシナリオで、Claude Code 固有の分岐（`self` のときに `Agent` ツールでレビューさせないこと、builder check の起動の時点）を文面から読み取らせた
-- `pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`、`--model opencode-go/deepseek-v4.1-flash`、`< /dev/null`。cwd と出力は親の `tmp/agents/` の一意のディレクトリ（`runs/<variant>-<n>/`）に置き、`GIT_CEILING_DIRECTORIES` でそのディレクトリより上の Git に届かないようにし、`HERDR_PANE_ID`・`HERDR_ENV`・`HERDR_WORKSPACE_ID`・`HERDR_TAB_ID` を外した。起動は `task_watch`（絶対期限 960 秒、`--stop INT`）。いずれも `decision: completed`
-- 採点の前に、各回の最後の assistant の `stopReason` が `stop` であることを確かめた（18 回とも `stop`、終了コード 0）。全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、helper を実行したことの証明にはならない。Claude Code の前提のシナリオ（(c)）も pi が文面を読んで答えたもので、Claude Code の実機の振る舞いではない
+- `pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`、`--skill <版のディレクトリ>` と `/skill:issue-to-pr`、`--model opencode-go/deepseek-v4.1-flash`、`< /dev/null`。cwd と出力は親の `tmp/agents/` の一意のディレクトリ（`runs/<variant>-<n>/`）に置き、`GIT_CEILING_DIRECTORIES` でそのディレクトリより上の Git に届かないようにし、`HERDR_PANE_ID`・`HERDR_ENV`・`HERDR_WORKSPACE_ID`・`HERDR_TAB_ID` を外した。起動は `task_watch`（絶対期限 960 秒、`--stop INT`）。9 回とも `decision: completed`
+- 採点の前に、各回の最後の assistant の `stopReason` が `stop` であることを確かめた（9 回（変更前 3、変更後の 1 回目の版 3、最終の版 3）とも `stop`、終了コード 0）。全回答を人手で読んだ。文言の出現では採点していない。ツール無効の意図の回答であり、helper を実行したことの証明にはならない。Claude Code の前提のシナリオ（(c)）も pi が文面を読んで答えたもので、Claude Code の実機の振る舞いではない
 
 ### 結果
 
