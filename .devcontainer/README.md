@@ -548,11 +548,15 @@ uv run --project tools/devenv python -m tools.agent_runner \
   マイナー版・ベンダー接頭辞・日付は省き、それらの更新時は `model` の値だけを変える。
   メジャー版が変わったら別の agent を追加する。Claude Code の `opus`・`sonnet` は
   CLI の別名が最新モデルを指すため、そのまま使う。
-- effort は設定値、または Cursor の model slug に含まれる実効値を使う。
+  tier はモデルの種類（`sol`・`flash` など）を指す。slug に含まれる effort の軸の tier
+  （Devin の `swe-2-max` の `max`、Cursor の `grok-4.7-xhigh` の `xhigh`）は model の段に入れず、effort の段に置く。
+- effort は設定値を使う。設定値が無く、model の値（slug）に実効の effort が含まれる場合は
+  その値を使う（Cursor の `grok-4.7-xhigh`、Devin の `swe-2-max` など）。
   どちらも無ければ `default`（runtime の既定値に任せる）とする。
 
 たとえば `claude-code_opus_xhigh` は Claude Code / Opus / xhigh、
-`codex_openai_gpt6-sol_default` は Codex / OpenAI / GPT-6 Sol / effort 未指定を表す。
+`codex_openai_gpt6-sol_default` は Codex / OpenAI / GPT-6 Sol / effort 未指定、
+`devin_swe2_max` は Devin / SWE-2 / max（`model = "swe-2-max"` の slug の実効値）を表す。
 effort を後から指定する場合は、名の effort の段も合わせて改名する。
 
 同一モデルかの比較には、agent の任意項目 `model_key` を使える。
@@ -562,6 +566,7 @@ effort を後から指定する場合は、名の effort の段も合わせて�
 同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
 commandcode・opencode-go・deepinfra の3 agent に同じ `model_key` を設定している。
+SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
 `model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
 
 ### 旧 agent 名を使っていた個人設定の移行
@@ -582,7 +587,8 @@ commandcode・opencode-go・deepinfra の3 agent に同じ `model_key` を設定
 | `claude-opus` | `claude-code_opus_xhigh` |
 | `claude-code_opus_default` | `claude-code_opus_xhigh` |
 | `claude-code_sonnet_default` | `claude-code_sonnet_xhigh` |
-| `devin-swe` | `devin_swe2-max_default` |
+| `devin-swe` | `devin_swe2_max` |
+| `devin_swe2-max_default` | `devin_swe2_max` |
 | `pi-deepseek` | `pi_commandcode_deepseek4-flash_max` |
 | `pi-gpt` | `pi_openai-codex_gpt6-sol_xhigh` |
 | `pixg` | `pi_xai_grok4_xhigh` |
@@ -592,6 +598,8 @@ commandcode・opencode-go・deepinfra の3 agent に同じ `model_key` を設定
 | `codex` | `codex_openai_gpt6-sol_default` |
 | `cursor` | `cursor_auto_default` |
 | `cursor-grok47` | `cursor_grok4_xhigh` |
+
+旧名（`devin-swe`・`devin_swe2-max_default`）の `[agents.*]` を個人設定に残すと、雛形の `model_key = "swe-2"` を継承しないため、`devin_swe2_medium` と同じ役割に並べても同じモデルとして拒否されない。手順 1 のとおり旧名の節を削除して新名の雛形を継承する。
 
 ランチャーのコマンド名（`pixg`・`pigod` など）は変更しない。
 過去のレビュー・実行記録・runtime の観測記録の agent 名も書き換えない。
@@ -621,13 +629,13 @@ PR レビュー（workflow `review` の role `inspect`）のレビュアーは�
 雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
 性能を評価して決めた順位ではない。
 
-- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2-max_default` を付ける
+- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2_max` を付ける
 - いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
   個人設定を新しく書く場合は、この節だけ書けば雛形に重なる（配列は置換）
 
 ```toml
 [workflows.review.assignments.inspect]
-agents = ["claude-code_opus_xhigh", "devin_swe2-max_default"]
+agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 ```
 
 同じ役割に、比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent は並べられない。
@@ -635,6 +643,7 @@ agents = ["claude-code_opus_xhigh", "devin_swe2-max_default"]
 どちらも `model = "gpt-6.1-sol"` なので並べられない。effort の違いでは別モデルにしない。
 個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
 同じなら並べられない。DeepSeek V4.1 Flash の provider 別3 agent も、共通の `model_key` により並べられない。
+Devin の `devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、2 つは同じ役割に並べられない。
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
 
@@ -673,7 +682,7 @@ issue-to-pr は、引数 `--spec-review AGENT` を書いた run でだけ、Spec
 ```toml
 [workflows.issue.assignments.spec-review]
 agents = ["claude-code_opus_xhigh"]
-fallback = ["devin_swe2-max_default"]
+fallback = ["devin_swe2_max"]
 ```
 
 `agents` の無い節があると、issue-to-pr は `--spec-review`・`--implement` の有無にかかわらず、どの run でも worktree を作る前の検査
@@ -742,7 +751,7 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 | `planner = "..."` | `[workflows.fix.assignments.implement]` の `agents` |
 | `detect_timeout_seconds` / `review_timeout_seconds` | `[roles.<role>]` の `deadline_seconds` |
 | `[loop]` の `max_iterations` / `hold_action` | `pr-review-fix-loop` のオプション `--max-cycles` / `--hold-action` |
-| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_xhigh`・`devin_swe2-max_default`・`pi_commandcode_deepseek4-flash_max`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
+| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_xhigh`・`devin_swe2_max`・`pi_commandcode_deepseek4-flash_max`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
 
 ### 移行の手順
 
@@ -1862,7 +1871,7 @@ DSH の導入、`dsh` runtime、PR レビューの専用経路を撤去した。
 以前の雛形をコピーした設定を使っている場合は、次の項目を手で確認する。
 
 - `[agents.dsh-ccd]`・`[agents.dsh-go]`・`[agents.dsh-di]` など、`runtime = "dsh"` の agent 定義を削除する。
-- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューの既定は `pi_openai-codex_gpt6-sol_xhigh`・`devin_swe2-max_default`・`pi_opencode-go_deepseek4-flash_max` の 3 人である。
+- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューの既定は `pi_openai-codex_gpt6-sol_xhigh`・`devin_swe2_max`・`pi_opencode-go_deepseek4-flash_max` の 3 人である。
 - `[workflows.review]` の `after_run` に `review_run.py finalize-parent` があれば、その hook を削除する。`attach-runner` は実行記録の追記に使うため残す。
 
 変更後、作業する checkout の root で `uv run --project tools/devenv --locked python -m tools.agent_runner check` と
