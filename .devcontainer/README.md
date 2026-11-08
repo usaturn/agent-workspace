@@ -692,6 +692,31 @@ fallback = ["devin_swe2_max"]
 `review_spec.py check` だけを実行すると、`agents` を引数で補うので通る。
 `fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を Spec の決定記録と PR 本文に書く。
 
+### Issue の設計レビューの担当
+
+issue-to-pr は、引数 `--design-review AGENT` を書いた run でだけ、Spec と決定記録を保存した後、Spec レビュー（`--spec-review`）・builder check・Plan の前に、workflow `issue` の role `design-review` で設計の妥当性と別案をレビューさせる（#861）。
+例: `/issue-to-pr #123 --design-review pi_openai-codex_gpt6-sol_xhigh`。
+`--design-review` を書かない run では設計レビューを行わない。
+
+- 値は agent-runner の設定にある agent 名か `self`（issue-to-pr を実行しているセッション（司令塔）が自分でレビューし、runner を起動しない）
+- 値はその run の一次担当（`agents`）を置き換えるだけで、設定ファイルは書き換えない。個人設定の `fallback` は保つ。
+  `--spec-review`、Plan の実装の担当（`--implement`）、PR 修正ループのレビュアー・修正の担当（`--assign`）とは別に選ぶ
+
+雛形に `[workflows.issue.assignments.design-review]` の割り当ては無い（`[roles.design-review]` だけがある）。
+個人設定にこの節を書いても、それだけでは設計レビューは有効にならない。
+外部 agent の代わりの候補（`fallback`）を使うときは、個人設定のこの節に `agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
+`agents` は `--design-review` の値で置き換わるが、省けない。
+
+```toml
+[workflows.issue.assignments.design-review]
+agents = ["pi_openai-codex_gpt6-sol_xhigh"]
+fallback = ["claude-code_opus_xhigh"]
+```
+
+`agents` の無い節があると、Spec レビューの節と同じく、どの run でも worktree を作る前の検査で `invalid_type` になって止まる。
+`review_design.py check` だけを実行すると、`agents` を引数で補うので通る。
+`fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を Spec の決定記録と PR 本文に書く。
+
 ### レビューの後処理
 
 雛形の workflow `review` は、run の終了後に `after_run` で
