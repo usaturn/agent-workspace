@@ -463,8 +463,8 @@ test_cc_launcher_env_unsets() {
 # ccdol は OLLAMA_API_KEY が無いとき、子 claude を起動せずに失敗することを確かめる。
 # Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
 # 接続先へ送る。このガードが外れると、claude.ai の認証情報が ollama.com に送られる。
-# 入力は空白だけの 1 件にする。空だけを止める書き方（[[ -z ... ]]・${X:?}）は空白を通すので、
-# この 1 件で空・未設定を止め損ねる誤りも分かる。ガードは claude-ollama-exec にある。
+# 入力は全角空白 1 文字にする。locale に依存する判定・空だけを止める判定・ASCII の空白だけを除く判定の
+# どれも、この 1 件で止め損ねる誤りが分かる。ガードは claude-ollama-exec にある。
 test_ollama_launcher_requires_key() {
     local test_home="${TEST_ROOT}/home-ollama-key"
     make_stub_home "$test_home"
@@ -474,12 +474,14 @@ test_ollama_launcher_requires_key() {
     printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
     chmod +x "$test_home/bin/claude"
 
+    # runner の子と同じく locale を渡さず、実行可能ファイルを直接起動する。入力は全角空白 1 文字。
+    # locale に依存する判定・空だけを止める判定・ASCII の空白だけを除く判定は、どれもこの key を通す。
     local rc=0
-    run_zshrc_code "$test_home" \
-        'source "$ZSHRC_TEMPLATE" >/dev/null 2>&1; ccdol probe' \
-        HERDR_TEST_CLAUDE_DUMP="$log" OLLAMA_API_KEY=' ' 2>/dev/null || rc=$?
-    [ "$rc" -ne 0 ] || fail 'ccdol must fail when OLLAMA_API_KEY is blank'
-    [ ! -s "$log" ] || fail 'ccdol must not start claude when OLLAMA_API_KEY is blank'
+    env -i HOME="$test_home" PATH="$test_home/.local/bin:$test_home/bin:/usr/bin:/bin" \
+        HERDR_TEST_CLAUDE_DUMP="$log" OLLAMA_API_KEY=$'\xe3\x80\x80' \
+        "$test_home/.local/bin/claude-ollama-exec" probe 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || fail 'claude-ollama-exec must fail when OLLAMA_API_KEY has no visible ASCII character'
+    [ ! -s "$log" ] || fail 'claude-ollama-exec must not start claude when OLLAMA_API_KEY has no visible ASCII character'
 }
 
 test_installer_keeps_existing_herdr_config

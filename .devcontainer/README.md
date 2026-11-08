@@ -1549,7 +1549,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   互換 API へ向ける実行ファイル）だけが読む。使うシェルで export しておく。
   agent-runner では runner を起動する前に export する。子の `claude` には
   `ANTHROPIC_AUTH_TOKEN` としてだけ渡し、`ccdd` / `ccddg` の子には渡さない。
-  未設定・空・空白だけなら、値を表示せずにエラーを出して終了する。キーは
+  未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、値を表示せずにエラーを出して終了する。キーは
   `https://ollama.com/settings/keys` で作る。詳しくは
   「Ollama Cloud の DeepSeek V4.1 Flash 1017 で Claude Code を起動する（#852）」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
@@ -1806,7 +1806,7 @@ ccdol
 （終了コード 127）で失敗し、`claude` は起動しない。agent-runner の 2 agent も、Rebuild するまでは
 `claude-ollama-exec` が無いので `launch_failed` になる。
 
-`OLLAMA_API_KEY` が未設定・空・空白だけなら、key の値を表示せずにエラーを出し、
+`OLLAMA_API_KEY` が未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけの key も、locale にかかわらず止まる）なら、key の値を表示せずにエラーを出し、
 `claude` を起動しない（終了コード 1）。別の接続先で起動して成功扱いにはしない。
 Claude Code は `ANTHROPIC_AUTH_TOKEN` が空か空白だけだと、保存済みの claude.ai の
 OAuth トークンを接続先へ送るため、起動の前に止めている。この key の確認は
@@ -1834,7 +1834,7 @@ uv run --project tools/devenv --locked python -m tools.agent_runner run --workfl
 
 - `OLLAMA_API_KEY` は、runner を起動するシェルで起動前に export する。runner は起動時の環境から
   `agent.env` に書いた名前の値だけを子に渡すので、起動後の export は渡らない。名前に `API_KEY` を
-  含むため、値はログから redact される。未設定・空・空白だけなら、`claude-ollama-exec` が
+  含むため、値はログから redact される。未設定・空・見える ASCII 文字を含まない key なら、`claude-ollama-exec` が
   `claude` を起動せずに止まり、agent の run は success にならない
 - runner の `PATH` に `~/.local/bin` が要る。Rebuild 前で `claude-ollama-exec` が無いときは
   `launch_failed` になる

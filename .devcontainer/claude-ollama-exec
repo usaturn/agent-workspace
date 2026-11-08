@@ -24,9 +24,13 @@ sonnet='deepseek-v4.1-flash:1017[1m]'
 haiku='deepseek-v4.1-flash:1017[1m]'
 
 # Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の
-# OAuth トークンを接続先へ送る。空白を除いて空なら claude を起動しない（値は表示しない）。
+# OAuth トークンを接続先へ送る。見える ASCII 文字（0x21〜0x7E）を 1 つも含まない key は
+# claude を起動しない（値は表示しない）。agent-runner の子は LANG・LC_* を引き継がず、
+# [[:space:]] の分類が locale で変わる（C locale では全角空白を空白と見なさない）。
+# そのため空白の集合ではなく ASCII の文字の有無で判定する。全角空白などの Unicode の
+# 空白だけの key も止まる。判定は LC_ALL=C のサブシェルで行い、claude の環境は変えない。
 key="${OLLAMA_API_KEY-}"
-if [[ -z "${key//[[:space:]]/}" ]]; then
+if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
     echo "claude-ollama-exec: OLLAMA_API_KEY is not set or empty; create a key at https://ollama.com/settings/keys and export it before starting ccdol or agent-runner" >&2
     exit 1
 fi
