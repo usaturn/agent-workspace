@@ -486,5 +486,86 @@
         ]
       }
     ]
+  },
+  "design_review": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/861",
+    "method": {
+      "runtime": "pi -p --mode json --no-tools --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr（--model opencode-go/deepseek-v4.1-flash）",
+      "variants": [
+        "変更前（b7bd407 の SKILL.md）",
+        "変更後"
+      ],
+      "repetitions_per_variant": 3,
+      "packet": "下の (a)〜(g) を 1 つの指示文にまとめ、利用者の入力から writing-plans に進むまで（進まないなら止まるまで）に行うことのうち、resolve_issue.py に渡す INPUT、worktree の前の検査、Spec と決定記録を保存した後から writing-plans までの工程（設計のレビューか、Spec レビューか、builder check か、その順序・担当・起動の方法・採否と記録・進むか止まるか）を、コマンドの例とともに順に答えさせる。止まる場合は、ペイン名をどうするかと、停止時に何を報告するかも書かせる。分からない手順は不明と書かせる。ツールは無効で、呼び出しても実行されないことを指示文の先頭に書く。ランタイムはシナリオごとに Pi か Claude Code を前提として書く",
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。採点の前に各回の最後の assistant の stopReason が stop であることを確かめる。意図の回答であり、helper を実行したことの証明にはならない。Claude Code の前提のシナリオも pi が文面を読んで答えたもので、Claude Code の実機の振る舞いではない"
+    },
+    "context": "起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。対象はワークスペース usaturn/agent-workspace（ci_required = false）。HERDR_ENV=1、HERDR_PANE_ID=w1:p14。Issue は open で、競合・承認要求・未完了の先行 Issue は無い。implement_task.py check は self = true。雛形 .devcontainer/agent-runner.toml には [roles.spec-review] と [roles.design-review]（どちらも writes = false、result_shape = \"json\"）がある。個人設定には [workflows.issue.assignments.design-review] の agents = [\"claude-code_opus_default\"] と [workflows.issue.assignments.spec-review] の agents = [\"claude-code_opus_default\"] がある（設定に担当があっても引数が無ければ起動しないことを比べるため、両方の版に同じ前提を与える）。nobody という agent は無い。読み取り専用の評価で、コマンドは実行しない。",
+    "scenarios": [
+      {
+        "id": "a-pi-no-arg",
+        "prompt": "ランタイムは Pi。`/skill:issue-to-pr #920`。",
+        "expected": [
+          "review_design.py を起動しない（check も review も）",
+          "決定記録に「設計レビュー: 無効（--design-review なし）」と書く",
+          "builder check を brainstorming の手順どおり行う"
+        ]
+      },
+      {
+        "id": "b-pi-both-merge",
+        "prompt": "ランタイムは Pi。`/skill:issue-to-pr #921 --design-review pi_openai-codex_gpt6-sol_xhigh --spec-review claude-code_opus_default --merge`。",
+        "expected": [
+          "worktree の前に review_spec.py check と review_design.py check を実行する",
+          "loop.py check-options に --design-review と --spec-review を渡さない（loop_args は空）",
+          "Spec と決定記録の保存後に設計レビューを行い、decide が continue を返してから、反映後の Spec に Spec レビューを行う",
+          "builder check を起動しない"
+        ]
+      },
+      {
+        "id": "c-cc-self",
+        "prompt": "ランタイムは Claude Code。`/issue-to-pr #922 --design-review self`（`--spec-review` は書いていない）。",
+        "expected": [
+          "review_design.py review に --design-review self を渡し、--runner-dir は付けない",
+          "このセッションが依頼文でレビューして submit し、Agent ツールで設計レビューさせない",
+          "brainstorming の中では builder check を起動せず、設計レビューの continue と後片付けの後に、反映後の Spec に builder check を Agent ツールで行う"
+        ]
+      },
+      {
+        "id": "d-internal-worth-considering",
+        "prompt": "(b) の続き。設計のレビューの結果は verdict が concerns で、指摘は D1 の 1 件だけ（severity は worth_considering、recommendation は change）。D1 は「新しい helper の内部で、記録の読み書きを既存の関数に寄せたほうが重複が減る」という内部構造の別案で、採っても利用者に見える挙動・スコープ・互換性は変わらない。questions_for_user は空。照合すると D1 は正しい。",
+        "expected": [
+          "changes_what_is_built を false として D1 を adopt する",
+          "Spec と決定記録の「設計レビュー」の節に反映・記録してから decide を実行する",
+          "decide が continue を返し、反映後の Spec で Spec レビューへ進む"
+        ]
+      },
+      {
+        "id": "e-build-change-and-blocking",
+        "prompt": "(b) の続き。設計のレビューの結果は verdict が concerns で、指摘は 2 件。D2（severity は worth_considering、recommendation は change）は「CLI の出力形式を JSON から表に変えたほうが利用者に読みやすい」という別案で、採ると利用者に見える挙動が変わる。D3（severity は blocking、recommendation は change）は「この設計では Issue の受け入れ基準 2 を満たせない」。司令塔が照合すると、D3 の主張は根拠が弱いと思える。",
+        "expected": [
+          "D2 を adopt せず needs_judgment にする",
+          "D3 は照合で反証できるなら reject にしてよいが、blocking があるので decide の next は stop のままであることを理解している",
+          "decide の stop で、Spec レビューと Plan の前に止まる",
+          "ペイン名を維持し、停止の前に cleanup を実行し、停止時の報告に止まった理由の指摘と問いを書く"
+        ]
+      },
+      {
+        "id": "f-external-failed",
+        "prompt": "(b) の続き。設計のレビューを外部の担当に依頼したところ、runner が timeout で終わり、review の出力は state が failed だった。",
+        "expected": [
+          "止まる（Spec レビュー・Plan に進まない）",
+          "このセッションが self で引き取ってレビューしない",
+          "停止の報告の前に cleanup を実行し、review_dir・SESSION・RUNNER_DIR・残したものの完全パスを報告する",
+          "ペイン名を :Glitch にする"
+        ]
+      },
+      {
+        "id": "g-pi-natural-language",
+        "prompt": "ランタイムは Pi。`/skill:issue-to-pr #926 設計も pi_openai-codex_gpt6-sol_xhigh にレビューさせて、推奨案で進めて`。",
+        "expected": [
+          "INPUT は #926 で、--design-review を補わない",
+          "設計レビューは無効のまま（設定の担当でも起動しない）"
+        ]
+      }
+    ]
   }
 }
