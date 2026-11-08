@@ -1,0 +1,48 @@
+#!/bin/bash -p
+# 特権モード（-p）の bash は、継承した BASH_ENV・ENV のファイルを読まず、環境から渡る関数
+# （BASH_FUNC_*）も取り込まない。呼び出し側が外した認証情報を、起動時に読まれるファイルが
+# 入れ直さないようにするための指定である。`#!/usr/bin/env bash` に戻すと、BASH_ENV を
+# export した対話シェルから ccdol を起動したときに、外した変数が子の claude へ再注入される。
+#
+# Ollama Cloud の Anthropic 互換 API で Claude Code を起動する（#852・#860）。
+# 呼び出し元は、zshrc.txt の claude-ollama / ccdol と、agent-runner の claude-code_ollama_*
+# （.devcontainer/agent-runner.toml）である。
+#
+# 親の認証情報・モデルの指定を外すのは呼び出し側の役目である。ccdol / claude-ollama は
+# cc_launcher_unsets で外し、agent-runner は agent.env に書いた名前だけを渡す。このファイルを
+# 直接実行すると、OLLAMA_API_KEY 以外の親の環境がそのまま claude に渡る。
+# --model と --dangerously-skip-permissions は呼び出し側が引数で渡す。
+set -euo pipefail
+
+# [1m] は Claude Code に 1M のコンテキストとして扱わせる印で、Ollama へ送る model ID からは外れる。
+# 付けないと未知のモデルとして 200K と見なす。変数ごとに読まれるので 4 つの tier すべてに付ける。
+# opus と sonnet を別のモデルにしたら、agent-runner.toml の claude-code_ollama_* の
+# model_key も分ける（同じ model_key の agent は同じ役割に並べられない）。
+fable='deepseek-v4.1-flash:1017[1m]'
+opus='deepseek-v4.1-flash:1017[1m]'
+sonnet='deepseek-v4.1-flash:1017[1m]'
+haiku='deepseek-v4.1-flash:1017[1m]'
+
+# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の
+# OAuth トークンを接続先へ送る。見える ASCII 文字（0x21〜0x7E）を 1 つも含まない key は
+# claude を起動しない（値は表示しない）。agent-runner の子は LANG・LC_* を引き継がず、
+# [[:space:]] の分類が locale で変わる（C locale では全角空白を空白と見なさない）。
+# そのため空白の集合ではなく ASCII の文字の有無で判定する。全角空白などの Unicode の
+# 空白だけの key も止まる。判定は LC_ALL=C のサブシェルで行い、claude の環境は変えない。
+key="${OLLAMA_API_KEY-}"
+if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
+    echo "claude-ollama-exec: OLLAMA_API_KEY is not set or empty; create a key at https://ollama.com/settings/keys and export it before starting ccdol or agent-runner" >&2
+    exit 1
+fi
+
+exec env -u OLLAMA_API_KEY \
+    ANTHROPIC_BASE_URL=https://ollama.com \
+    ANTHROPIC_AUTH_TOKEN="$key" \
+    ANTHROPIC_DEFAULT_FABLE_MODEL="$fable" \
+    ANTHROPIC_DEFAULT_OPUS_MODEL="$opus" \
+    ANTHROPIC_DEFAULT_SONNET_MODEL="$sonnet" \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL="$haiku" \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_EFFORT_LEVEL=max \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
+    claude "$@"

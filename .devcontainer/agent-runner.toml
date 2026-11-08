@@ -98,6 +98,29 @@ model = "sonnet"
 effort = "xhigh"
 env = ["HOME", "PATH"]
 
+# claude-ollama-exec（.devcontainer/claude-ollama-exec。Rebuild で ~/.local/bin に配置）で
+# Ollama Cloud につなぐ。Ollama の実体は 2 つとも DeepSeek V4.1 Flash 1017 なので、既存の
+# 3 agent と同じ model_key にしている。tier のモデルを分けたら model_key も分ける。
+# model が opus・sonnet なので、claude-code_opus_xhigh・claude-code_sonnet_xhigh とは
+# 同じ役割に並べられない。
+[agents.claude-code_ollama_opus_max]
+runtime = "claude-code"
+command = ["claude-ollama-exec"]
+model = "opus"
+model_key = "deepseek-v4.1-flash"
+provider = "ollama"
+effort = "max"
+env = ["HOME", "PATH", "OLLAMA_API_KEY"]
+
+[agents.claude-code_ollama_sonnet_max]
+runtime = "claude-code"
+command = ["claude-ollama-exec"]
+model = "sonnet"
+model_key = "deepseek-v4.1-flash"
+provider = "ollama"
+effort = "max"
+env = ["HOME", "PATH", "OLLAMA_API_KEY"]
+
 [agents.pi_google-vertex_gemini4-argon_high]
 runtime = "pi"
 command = ["pigema"]

@@ -565,7 +565,7 @@ effort を後から指定する場合は、名の effort の段も合わせて�
 `model` が同じ agent は `model_key` の有無にかかわらず同じモデルになる。
 同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
-commandcode・opencode-go・deepinfra の3 agent に同じ `model_key` を設定している。
+commandcode・opencode-go・deepinfra の3 agent に加え、Ollama Cloud 経由の `claude-code_ollama_opus_max`・`claude-code_ollama_sonnet_max` にも同じ `model_key` を設定している。
 SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
 `model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
 
@@ -791,7 +791,8 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 15. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
 16. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
 17. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
-18. `zsh scripts/setup_pi_superagents.zsh`
+18. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
+19. `zsh scripts/setup_pi_superagents.zsh`
 
 Command Code GOAT は契約停止中のため、`piccg`・`piccd` は通常の手順では配置しない。
 再契約し、有効な `COMMANDCODE_API_KEY` を用意したら、別途
@@ -967,6 +968,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/piga`・`pigt`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
+- `.devcontainer/claude-ollama-exec` → `~/.local/bin/claude-ollama-exec`。同様に毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`、
   `.devcontainer/pi-superagents-tier-guard.ts` → `~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts`。
@@ -1542,10 +1544,12 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   `setup_pi.zsh` も実行時に必要とする。
   `ccdd` / `ccddg`（Claude Code を DeepInfra の Anthropic エンドポイントへ
   向けるラッパー）もこの値を読む
-- `OLLAMA_API_KEY` は `claude-ollama` / `ccdol`（Claude Code を Ollama Cloud の Anthropic
-  互換 API へ向けるラッパー）だけが読む。使うシェルで export しておく。子の `claude` には
+- `OLLAMA_API_KEY` は `claude-ollama-exec`（`claude-ollama` / `ccdol` と、agent-runner の
+  `claude-code_ollama_*` が呼ぶ、Claude Code を Ollama Cloud の Anthropic
+  互換 API へ向ける実行ファイル）だけが読む。使うシェルで export しておく。
+  agent-runner では runner を起動する前に export する。子の `claude` には
   `ANTHROPIC_AUTH_TOKEN` としてだけ渡し、`ccdd` / `ccddg` の子には渡さない。
-  未設定・空・空白だけなら、値を表示せずにエラーを出して終了する。キーは
+  未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、値を表示せずにエラーを出して終了する。キーは
   `https://ollama.com/settings/keys` で作る。詳しくは
   「Ollama Cloud の DeepSeek V4.1 Flash 1017 で Claude Code を起動する（#852）」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
@@ -1758,9 +1762,10 @@ bash .devcontainer/test-pi-superagents.bash
 
 ## Ollama Cloud の DeepSeek V4.1 Flash 1017 で Claude Code を起動する（#852）
 
-`claude-ollama` / `ccdol`（`zshrc.txt` の関数）は、Claude Code の接続先を
-Ollama Cloud の Anthropic 互換 API に切り替えて起動する。ローカルの Ollama は使わず、
-`https://ollama.com` に直接つなぐ。`ccdol` は `--dangerously-skip-permissions` を付けて
+`claude-ollama` / `ccdol`（`zshrc.txt` の関数）は、`claude-ollama-exec`
+（`.devcontainer/claude-ollama-exec`。`install_beforehand.bash` が `~/.local/bin` に置く）を呼び、
+Claude Code の接続先を Ollama Cloud の Anthropic 互換 API に切り替えて起動する。
+ローカルの Ollama は使わず、`https://ollama.com` に直接つなぐ。`ccdol` は `--dangerously-skip-permissions` を付けて
 起動し、`claude-ollama` は付けない。後ろに書いた引数（`-p` やプロンプト）は
 そのまま `claude` に渡す。
 
@@ -1768,7 +1773,7 @@ Ollama Cloud の Anthropic 互換 API に切り替えて起動する。ローカ
 | --- | --- |
 | 接続先（`ANTHROPIC_BASE_URL`） | `https://ollama.com` |
 | 認証 | `ANTHROPIC_AUTH_TOKEN` に `OLLAMA_API_KEY` を入れる（Bearer 認証。cloud endpoint は `x-api-key` だけでは受け付けない） |
-| model ID | `deepseek-v4.1-flash:1017`（fable・opus・sonnet・haiku の 4 つの tier すべて） |
+| model ID | `deepseek-v4.1-flash:1017`（fable・opus・sonnet・haiku の 4 つの tier すべて。`claude-ollama-exec` が tier ごとに別の変数で持ち、今は 4 つとも同じ値） |
 | effort（`CLAUDE_CODE_EFFORT_LEVEL`） | `max` |
 | 出力上限（`CLAUDE_CODE_MAX_OUTPUT_TOKENS`） | 65,536 |
 | claude.ai の MCP コネクタ（`ENABLE_CLAUDEAI_MCP_SERVERS`） | `false` |
@@ -1794,10 +1799,53 @@ ccdol
 `zshrc.txt` は、Dev Container の作成時に `install_beforehand.bash` が `~/.zshrc` に連結する。
 #852 より前に作ったコンテナには `claude-ollama` / `ccdol` が無いので、Rebuild Container で反映する。
 
-`OLLAMA_API_KEY` が未設定・空・空白だけなら、key の値を表示せずにエラーを出し、
+#860 以降は、Rebuild Container で新しい `zshrc.txt` と `claude-ollama-exec` が一緒に配置される。
+`~/.zshrc` は作成時に `zshrc.txt` を写したものなので、Rebuild するまでは旧 `ccdol`
+（`claude` を直接起動する #852 の関数）がそのまま動く。`~/.zshrc` だけを手で更新して
+`claude-ollama-exec` が `~/.local/bin` に無いままだと、`ccdol` は `command not found`
+（終了コード 127）で失敗し、`claude` は起動しない。agent-runner の 2 agent も、Rebuild するまでは
+`claude-ollama-exec` が無いので `launch_failed` になる。
+
+`OLLAMA_API_KEY` が未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけの key も、locale にかかわらず止まる）なら、key の値を表示せずにエラーを出し、
 `claude` を起動しない（終了コード 1）。別の接続先で起動して成功扱いにはしない。
 Claude Code は `ANTHROPIC_AUTH_TOKEN` が空か空白だけだと、保存済みの claude.ai の
-OAuth トークンを接続先へ送るため、起動の前に止めている。
+OAuth トークンを接続先へ送るため、起動の前に止めている。この key の確認は
+`claude-ollama-exec` にあり、関数経由でも agent-runner 経由でも同じに止まる。
+
+`claude-ollama-exec` は `#!/bin/bash -p` で起動し、`BASH_ENV`・`ENV` のファイルを読まない。
+直接実行しても親の環境（`OLLAMA_API_KEY` 以外）は外さないので、認証情報や
+モデルの指定を export したシェルからは直接使わず、`ccdol` / `claude-ollama`
+（関数が `cc_launcher_unsets` で外してから呼ぶ）か agent-runner から使う。
+
+### agent-runner から使う（#860）
+
+雛形に次の 2 agent がある。どちらも `command` は `claude-ollama-exec`、effort は `max` で、
+`--model` に渡す別名だけが違う。今は同じ DeepSeek V4.1 Flash 1017 を使う。
+
+| agent | `--model` |
+| --- | --- |
+| `claude-code_ollama_opus_max` | `opus` |
+| `claude-code_ollama_sonnet_max` | `sonnet` |
+
+```bash
+export OLLAMA_API_KEY="..."
+uv run --project tools/devenv --locked python -m tools.agent_runner run --workflow review --assign inspect=claude-code_ollama_opus_max ...
+```
+
+- `OLLAMA_API_KEY` は、runner を起動するシェルで起動前に export する。runner は起動時の環境から
+  `agent.env` に書いた名前の値だけを子に渡すので、起動後の export は渡らない。名前に `API_KEY` を
+  含むため、値はログから redact される。未設定・空・見える ASCII 文字を含まない key なら、`claude-ollama-exec` が
+  `claude` を起動せずに止まり、agent の run は success にならない
+- runner の `PATH` に `~/.local/bin` が要る。Rebuild 前で `claude-ollama-exec` が無いときは
+  `launch_failed` になる
+- 実行したモデルは、結果の identity の model（`deepseek-v4.1-flash:1017` を含む値）で確かめる。
+  `~/.claude/settings.json` などの `env` が `ANTHROPIC_DEFAULT_*_MODEL` を上書きしていると、
+  別のモデルで動きうる
+- 同じ役割に並べられない組み合わせ（`check` が `duplicate_model` で拒否する）:
+  - DeepSeek V4.1 Flash の既存の 3 agent（`model_key` が同じ）と、この 2 agent
+  - この 2 agent 同士（`model_key` が同じ）
+  - `claude-code_opus_xhigh`・`claude-code_sonnet_xhigh`（`model` が同じ。`opus` 同士、`sonnet` 同士）、
+    個人設定で `model` が同じ別の agent
 
 ### 接続先の確認
 
