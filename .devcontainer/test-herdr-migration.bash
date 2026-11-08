@@ -403,7 +403,7 @@ test_installer_keeps_existing_herdr_config() {
     [ "$(cat "$config")" = '# user config' ] || fail 'installer must keep an existing herdr config'
 }
 
-# ccdd / ccddg が、zshrc.txt の cc_launcher_unsets に載せた変数を子 claude へ渡さないことを確かめる。
+# ccdd / ccddg / ccdol が、zshrc.txt の cc_launcher_unsets に載せた変数を子 claude へ渡さないことを確かめる。
 # 一覧は期待値として写さず、zshrc.txt から取り出して入力に使う。各変数を親に POLLUTED_<名前> で置き、
 # 子の環境に同じ値のまま届いた変数が無いことを見る（関数が自分で代入する変数は別の値になる）。
 test_cc_launcher_env_unsets() {
@@ -429,7 +429,7 @@ test_cc_launcher_env_unsets() {
     done
 
     local fn log leaked
-    for fn in ccdd ccddg; do
+    for fn in ccdd ccddg ccdol; do
         log="${dump_dir}/${fn}.log"
         : > "$log"
         run_zshrc_code "$test_home" \
@@ -442,10 +442,32 @@ test_cc_launcher_env_unsets() {
     done
 }
 
+# ccdol は OLLAMA_API_KEY が無いとき、子 claude を起動せずに失敗することを確かめる。
+# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
+# 接続先へ送る。このガードが外れると、claude.ai の認証情報が ollama.com に送られる。
+# 入力は空白だけの 1 件にする。空だけを止める書き方（[[ -z ... ]]・${X:?}）は空白を通すので、
+# この 1 件で空・未設定を止め損ねる誤りも分かる。
+test_ollama_launcher_requires_key() {
+    local test_home="${TEST_ROOT}/home-ollama-key"
+    make_stub_home "$test_home"
+    local log="${TEST_ROOT}/ollama-key-claude.log"
+    : > "$log"
+    printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
+    chmod +x "$test_home/bin/claude"
+
+    local rc=0
+    run_zshrc_code "$test_home" \
+        'source "$ZSHRC_TEMPLATE" >/dev/null 2>&1; ccdol probe' \
+        HERDR_TEST_CLAUDE_DUMP="$log" OLLAMA_API_KEY=' ' 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || fail 'ccdol must fail when OLLAMA_API_KEY is blank'
+    [ ! -s "$log" ] || fail 'ccdol must not start claude when OLLAMA_API_KEY is blank'
+}
+
 test_installer_keeps_existing_herdr_config
 test_launch_requires_tty
 test_launch_repairs_session_before_herdr
 test_session_cwd_repair
 test_session_cwd_repair_multi_workspace
 test_cc_launcher_env_unsets
+test_ollama_launcher_requires_key
 printf 'PASS: herdr Dev Container migration\n'
