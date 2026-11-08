@@ -484,6 +484,29 @@ test_ollama_launcher_requires_key() {
     [ ! -s "$log" ] || fail 'claude-ollama-exec must not start claude when OLLAMA_API_KEY has no visible ASCII character'
 }
 
+# ccdd / ccddg は DEEPINFRA_TOKEN が空白だけのとき、子 claude を起動せずに失敗することを確かめる。
+# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
+# 接続先へ送る。このガードが外れると、claude.ai の認証情報が api.deepinfra.com に送られる。
+# 入力は ASCII 空白 1 文字にする。空だけを止める書き方の誤りも、この値で分かる。
+test_deepinfra_launcher_requires_key() {
+    local test_home="${TEST_ROOT}/home-deepinfra-key"
+    make_stub_home "$test_home"
+    local fn log rc
+    for fn in ccdd ccddg; do
+        log="${TEST_ROOT}/deepinfra-key-${fn}.log"
+        : > "$log"
+        printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
+        chmod +x "$test_home/bin/claude"
+        rc=0
+        run_zshrc_code "$test_home" \
+            "source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} probe" \
+            HERDR_TEST_CLAUDE_DUMP="$log" \
+            DEEPINFRA_TOKEN=' ' 2>/dev/null || rc=$?
+        [ "$rc" -ne 0 ] || fail "${fn} must fail when DEEPINFRA_TOKEN is whitespace only"
+        [ ! -s "$log" ] || fail "${fn} must not start claude when DEEPINFRA_TOKEN is whitespace only"
+    done
+}
+
 test_installer_keeps_existing_herdr_config
 test_launch_requires_tty
 test_launch_repairs_session_before_herdr
@@ -491,4 +514,5 @@ test_session_cwd_repair
 test_session_cwd_repair_multi_workspace
 test_cc_launcher_env_unsets
 test_ollama_launcher_requires_key
+test_deepinfra_launcher_requires_key
 printf 'PASS: herdr Dev Container migration\n'

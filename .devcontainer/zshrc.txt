@@ -109,7 +109,22 @@ typeset -a cc_launcher_unsets=(
     -u ANTHROPIC_BETAS
 )
 
+# ランチャーが子へ渡すキーが未設定・空・空白だけなら、値を表示せずに止める（#863）。
+# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の
+# OAuth トークンを接続先へ送る（#852 / PR #855 の実測）。claude-ollama-exec と同じく、
+# 見える ASCII 文字を 1 つも含まないキーは受け付けない。判定は LC_ALL=C のサブシェルで
+# 行い、claude の環境は変えない。
+function cc_launcher_require_key () {
+  local name="$1"
+  local key="${(P)name-}"
+  if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
+    print -ru2 -- "${name} is not set or empty; export a valid key before starting a cc launcher"
+    return 1
+  fi
+}
+
 function claude-deepinfra ccdd () {
+  cc_launcher_require_key DEEPINFRA_TOKEN || return 1
   local fable=zai-org/GLM-5.3
   local opus=deepseek-ai/DeepSeek-V4.1-Flash
   local sonnet=deepseek-ai/DeepSeek-V4-Flash-0731
@@ -119,7 +134,7 @@ function claude-deepinfra ccdd () {
 
   env "${cc_launcher_unsets[@]}" \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
-    ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
+    ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
     ANTHROPIC_DEFAULT_OPUS_MODEL=${opus} \
     ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
@@ -131,6 +146,7 @@ function claude-deepinfra ccdd () {
 }
 
 function claude-deepinfra-glm ccddg () {
+  cc_launcher_require_key DEEPINFRA_TOKEN || return 1
   local fable=deepseek-ai/DeepSeek-V4.1-Flash
   local opus=zai-org/GLM-5.3-Flash
   local sonnet=deepseek-ai/DeepSeek-V4-Flash-0731
@@ -140,7 +156,7 @@ function claude-deepinfra-glm ccddg () {
 
   env "${cc_launcher_unsets[@]}" \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
-    ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN:?DEEPINFRA_TOKEN is not set}" \
+    ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
     ANTHROPIC_DEFAULT_OPUS_MODEL=${opus} \
     ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
