@@ -437,6 +437,14 @@ test_cc_launcher_env_unsets() {
     for v in "${unset_vars[@]}"; do
         env_args+=("${v}=POLLUTED_${v}")
     done
+    # 親に BASH_ENV を置き、起動時に読まれるファイルが外した変数を export し直す状況にする。
+    # claude-ollama-exec が bash -p で動かないと、外したはずの値が子に戻って検出される。
+    local bash_env_file="${TEST_ROOT}/cc-launcher-bash-env.sh"
+    : > "$bash_env_file"
+    for v in "${unset_vars[@]}"; do
+        printf 'export %s=POLLUTED_%s\n' "$v" "$v" >> "$bash_env_file"
+    done
+    env_args+=("BASH_ENV=${bash_env_file}")
 
     local fn log leaked
     for fn in ccdd ccddg ccdol; do
