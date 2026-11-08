@@ -69,6 +69,14 @@ make_stub_home() {
     : > "$dir/herdr.log"
 }
 
+# zshrc.txt の claude-ollama / ccdol が呼ぶ claude-ollama-exec を、install_beforehand.bash と同じく
+# テスト用 HOME の ~/.local/bin に置く。zshrc.txt は ~/.local/bin があれば PATH の先頭に足す。
+install_ollama_exec() {
+    local dir="$1"
+    mkdir -p "$dir/.local/bin"
+    install -m 0755 "${REPO_ROOT}/.devcontainer/claude-ollama-exec" "$dir/.local/bin/claude-ollama-exec"
+}
+
 write_session_fixture() {
     local session_file="$1"
     local workspace_root="$2"
@@ -406,9 +414,11 @@ test_installer_keeps_existing_herdr_config() {
 # ccdd / ccddg / ccdol が、zshrc.txt の cc_launcher_unsets に載せた変数を子 claude へ渡さないことを確かめる。
 # 一覧は期待値として写さず、zshrc.txt から取り出して入力に使う。各変数を親に POLLUTED_<名前> で置き、
 # 子の環境に同じ値のまま届いた変数が無いことを見る（関数が自分で代入する変数は別の値になる）。
+# ccdol の子は claude-ollama-exec を経由するので、テスト用 HOME に実行可能ファイルを置く。
 test_cc_launcher_env_unsets() {
     local test_home="${TEST_ROOT}/home-cc-launcher"
     make_stub_home "$test_home"
+    install_ollama_exec "$test_home"
     local dump_dir="${TEST_ROOT}/cc-launcher-env"
     mkdir -p "$dump_dir"
 
@@ -446,10 +456,11 @@ test_cc_launcher_env_unsets() {
 # Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
 # 接続先へ送る。このガードが外れると、claude.ai の認証情報が ollama.com に送られる。
 # 入力は空白だけの 1 件にする。空だけを止める書き方（[[ -z ... ]]・${X:?}）は空白を通すので、
-# この 1 件で空・未設定を止め損ねる誤りも分かる。
+# この 1 件で空・未設定を止め損ねる誤りも分かる。ガードは claude-ollama-exec にある。
 test_ollama_launcher_requires_key() {
     local test_home="${TEST_ROOT}/home-ollama-key"
     make_stub_home "$test_home"
+    install_ollama_exec "$test_home"
     local log="${TEST_ROOT}/ollama-key-claude.log"
     : > "$log"
     printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
