@@ -216,7 +216,9 @@ def compose_prompt(request: Any, *, review_id: str, spec_text: str, spec_sha256:
         "questions_for_user: only questions that only the user can answer and whose answer changes what is built. "
         "Otherwise leave it empty.",
         "verdict: sound = nothing to report (concerns and questions_for_user are empty); concerns = there are "
-        "concerns or questions; wrong_approach = the approach itself is wrong.",
+        "concerns or questions; wrong_approach = the approach itself is wrong; report why as at least one concern "
+        "(usually blocking) or question. concerns and wrong_approach are valid only with at least one concern or "
+        "question.",
         "",
         'If you could not finish (missing context, unreadable input), return "status": "incomplete" with the '
         'reasons in "incomplete"; never return "sound" for an unfinished review. If you finished, return '
