@@ -1568,7 +1568,9 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   `pidid` は未設定のまま実行するとエラーメッセージを出して終了する。
   `setup_pi.zsh` も実行時に必要とする。
   `ccdd` / `ccddg`（Claude Code を DeepInfra の Anthropic エンドポイントへ
-  向けるラッパー）もこの値を読む
+  向けるラッパー）もこの値を読む。未設定・空、または見える ASCII 文字を含まない
+  （全角空白などの Unicode の空白だけを含む）なら、値を表示せずにエラーを出して
+  claude を起動しない
 - `OLLAMA_API_KEY` は `claude-ollama-exec`（`claude-ollama` / `ccdol` と、agent-runner の
   `claude-code_ollama_*` が呼ぶ、Claude Code を Ollama Cloud の Anthropic
   互換 API へ向ける実行ファイル）だけが読む。使うシェルで export しておく。
