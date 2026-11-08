@@ -2,10 +2,11 @@
 # agent 名の規則: .devcontainer/README.md「agent の命名規則」を参照。
 schema_version = 1
 
-[agents.claude-code_opus_default]
+[agents.claude-code_opus_xhigh]
 runtime = "claude-code"
 command = ["claude"]
 model = "opus"
+effort = "xhigh"
 env = ["HOME", "PATH"]
 
 [agents.devin_swe2-max_default]
@@ -80,10 +81,11 @@ provider = "openai-codex"
 effort = "xhigh"
 env = ["HOME", "PATH"]
 
-[agents.claude-code_sonnet_default]
+[agents.claude-code_sonnet_xhigh]
 runtime = "claude-code"
 command = ["claude"]
 model = "sonnet"
+effort = "xhigh"
 env = ["HOME", "PATH"]
 
 [agents.pi_google-vertex_gemini4-argon_high]
@@ -181,7 +183,7 @@ after_run = [[
 agents = ["pi_openai-codex_gpt6-sol_xhigh", "devin_swe2-max_default", "pi_opencode-go_deepseek4-flash_max"]
 
 [workflows.fix.assignments.implement]
-agents = ["claude-code_opus_default"]
+agents = ["claude-code_opus_xhigh"]
 
 [workflows.fix.assignments.self-review]
 agents = ["self"]

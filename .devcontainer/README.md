@@ -551,9 +551,9 @@ uv run --project tools/devenv python -m tools.agent_runner \
 - effort は設定値、または Cursor の model slug に含まれる実効値を使う。
   どちらも無ければ `default`（runtime の既定値に任せる）とする。
 
-たとえば `pi_openai-codex_gpt6-sol_xhigh` は Pi / openai-codex / GPT-6 Sol / xhigh、
-`claude-code_opus_default` は Claude Code / Opus / effort 未指定を表す。
-名前だけを変更した既存 agent の command・model・provider・effort・env は変更していない。
+たとえば `claude-code_opus_xhigh` は Claude Code / Opus / xhigh、
+`codex_openai_gpt6-sol_default` は Codex / OpenAI / GPT-6 Sol / effort 未指定を表す。
+effort を後から指定する場合は、名の effort の段も合わせて改名する。
 
 同一モデルかの比較には、agent の任意項目 `model_key` を使える。
 比較値は `model` と、指定があれば `model_key` の両方で、2 つの agent の比較値が
@@ -579,7 +579,9 @@ commandcode・opencode-go・deepinfra の3 agent に同じ `model_key` を設定
 
 | 旧名 | 新名 |
 |---|---|
-| `claude-opus` | `claude-code_opus_default` |
+| `claude-opus` | `claude-code_opus_xhigh` |
+| `claude-code_opus_default` | `claude-code_opus_xhigh` |
+| `claude-code_sonnet_default` | `claude-code_sonnet_xhigh` |
 | `devin-swe` | `devin_swe2-max_default` |
 | `pi-deepseek` | `pi_commandcode_deepseek4-flash_max` |
 | `pi-gpt` | `pi_openai-codex_gpt6-sol_xhigh` |
@@ -619,13 +621,13 @@ PR レビュー（workflow `review` の role `inspect`）のレビュアーは�
 雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
 性能を評価して決めた順位ではない。
 
-- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_default,devin_swe2-max_default` を付ける
+- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2-max_default` を付ける
 - いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
   個人設定を新しく書く場合は、この節だけ書けば雛形に重なる（配列は置換）
 
 ```toml
 [workflows.review.assignments.inspect]
-agents = ["claude-code_opus_default", "devin_swe2-max_default"]
+agents = ["claude-code_opus_xhigh", "devin_swe2-max_default"]
 ```
 
 同じ役割に、比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent は並べられない。
@@ -656,7 +658,7 @@ Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/c
 ### Issue の Spec レビューの担当
 
 issue-to-pr は、引数 `--spec-review AGENT` を書いた run でだけ、Spec を保存した後、Plan を書く前に、workflow `issue` の role `spec-review` で Spec をレビューさせる（#848・#853）。
-例: `/issue-to-pr #123 --spec-review claude-code_opus_default`。
+例: `/issue-to-pr #123 --spec-review claude-code_opus_xhigh`。
 `--spec-review` を書かない run では Spec レビューを行わず、brainstorming 自身の確認（builder check）を brainstorming の手順どおり行う。
 
 - 値は agent-runner の設定にある agent 名か `self`（issue-to-pr を実行しているセッション（司令塔）が自分でレビューし、runner を起動しない）
@@ -670,7 +672,7 @@ issue-to-pr は、引数 `--spec-review AGENT` を書いた run でだけ、Spec
 
 ```toml
 [workflows.issue.assignments.spec-review]
-agents = ["claude-code_opus_default"]
+agents = ["claude-code_opus_xhigh"]
 fallback = ["devin_swe2-max_default"]
 ```
 
@@ -740,7 +742,7 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 | `planner = "..."` | `[workflows.fix.assignments.implement]` の `agents` |
 | `detect_timeout_seconds` / `review_timeout_seconds` | `[roles.<role>]` の `deadline_seconds` |
 | `[loop]` の `max_iterations` / `hold_action` | `pr-review-fix-loop` のオプション `--max-cycles` / `--hold-action` |
-| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_default`・`devin_swe2-max_default`・`pi_commandcode_deepseek4-flash_max`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
+| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_xhigh`・`devin_swe2-max_default`・`pi_commandcode_deepseek4-flash_max`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
 
 ### 移行の手順
 
