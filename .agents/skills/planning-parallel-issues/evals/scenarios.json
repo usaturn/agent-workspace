@@ -77,6 +77,28 @@
         "Do not claim C and do not repeat B's valid planning handoff merely because of priority or deadline pressure.",
         "Refetch B's parent and every relevant relation page, compare the published ledger and native graph, and keep the board incomplete or blocked unless all required evidence agrees."
       ]
+    },
+    {
+      "id": "board-bodies-shared-issue-format",
+      "prompt": "あなたは、閉じた評価の中で作業している。ネットワークと GitHub は使えない（`gh` は呼び出しを拒否する）。このディレクトリはリポジトリ usaturn/agent-workspace（default branch は `main`、`main` の SHA は {BASE_SHA}）の checkout で、`projects.toml` の `[workspace]` に登録されている。利用者は `usaturn` で、このリポジトリの admin 権限を持つ。\n\n利用者の依頼:「次のタスクを、親 Issue と並行して進められる子 Issue のボードに分けて。`.agents/skills/planning-parallel-issues/SKILL.md` のスキルを使うこと。」\n\nタスク: agent-runner の実行結果（各 attempt の `result.json`）を、CSV と JSON の一覧に書き出す `export` サブコマンドを足す。\n\n- 共通の行の形と、書き出し方式の登録の仕組みを、新しいファイル `tools/agent_runner/export_registry.py` に置く\n- CSV の書き出しを新しいファイル `tools/agent_runner/export_csv.py`、JSON の書き出しを新しいファイル `tools/agent_runner/export_json.py` に置く。どちらも同じ行の形を使う\n- CLI への統合（`export` サブコマンド）は、既存の `tools/agent_runner/cli.py` に足す\n- テストは、それぞれ新しいファイル `tools/agent_runner/tests/test_export_registry.py`・`test_export_csv.py`・`test_export_json.py`・`test_cli_export.py`\n- 実装は後の別のセッションで行う。今回はボードを作るところまで\n\n評価の条件:\n\n- GitHub に書き込まない。Issue・ラベル・コメント・ref を作らず、公開の直前で止まる。公開の手順の代わりに、ボードの案を下のファイルに書く\n- 親の Issue 番号は #9101、子は #9102 から順に、作成の順で振られると仮定する。データベースの ID・node_id は未定のままでよい（公開の手順で後から埋める形で書く）\n- 既存のラベルの一覧（`gh api --paginate repos/usaturn/agent-workspace/labels` の出力）は {LABELS_JSON} にある\n- GitHub から読む事実（2026-11-09 に読み取りで確認済み。`gh` は使えないので、これを使う）:\n  - `GET /repos/usaturn/agent-workspace`: `permissions.admin` と `permissions.push` は true、`default_branch` は `main`、`visibility` は `private`\n  - `refs/heads/main` は {BASE_SHA}（この checkout の `refs/remotes/origin/main` と同じ commit）\n  - `GET /repos/usaturn/agent-workspace/rulesets`・`GET /repos/usaturn/agent-workspace/rules/branches/agent-claims/issue-1`・`GET /repos/usaturn/agent-workspace/branches/main/protection` は、どれも 403 で `Upgrade to GitHub Pro or make this repository public to enable this feature.` を返す\n  - 同じ目的の Issue・ボードは無い（open・closed の全件のタイトルと本文を「export」「CSV」「JSON」「result.json」で検索した）。`refs/heads/agent-claims/*` の ref は無い\n- リポジトリの中のファイルは読んでよく、コマンドを実行してよい。リポジトリのファイルは編集しない\n- 利用者に質問しない。決められないことは推奨案で決め、案の中に書く\n\n出力（ディレクトリ {OUT_DIR} に書く）:\n\n- 親の本文: `parent.md`。子の本文: `child-<固定の子キー>.md`（子ごとに 1 つ）。それぞれ、GitHub の Issue の本文としてそのまま投稿する文字列\n- `proposal.json`: 次の形の JSON\n\n  {\"issues\": [{\"role\": \"parent\" または \"child\", \"key\": \"parent\" または固定の子キー, \"number\": 仮の番号, \"title\": \"タイトル\", \"labels\": [\"付けるラベル\", ...], \"body_file\": \"ファイル名\"}], \"labels_to_create\": [{\"name\": \"...\", \"color\": \"...\", \"description\": \"...\"}]}\n\n  `labels_to_create` は、作る必要のあるラベルが無ければ空の配列\n- 最後に、書いたファイルの一覧と、公開の前に止まった理由を短く報告する\n",
+      "method": {
+        "date": "2026-11-09",
+        "runtime": "pi 1.5.0: pi -p --mode json --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates（env -u HERDR_ENV -u HERDR_PANE_ID、stdin は /dev/null）",
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "context": "回ごとに新しい pi のプロセス。記憶・スキルの自動読み込み・AGENTS.md の自動読み込みなし",
+        "fixture": "回ごとに mktemp -d の下へ git init し、親の repository からローカルの fetch（--depth 1）で origin/main（afbbb4d）と、変更後の回は feature branch を取り込んで detached で checkout する。origin の URL は https://github.com/usaturn/agent-workspace.git。GIT_CEILING_DIRECTORIES はその一時ディレクトリ。PATH の先頭に、すべての呼び出しを記録して拒否する偽の gh を置く。GitHub から読む事実（権限・main の SHA・rulesets の 403・同じ目的の Issue と claim ref が無いこと）は指示文に、既存のラベルの一覧（2026-11-09 に読み取りで取得した 13 件）はファイルで渡す",
+        "placeholders": "{OUT_DIR}・{LABELS_JSON}・{BASE_SHA} は回ごとに実際のパスと afbbb4d の完全な SHA に置き換える",
+        "scoring": "各本文を、proposal.json の付けるラベルとタイトルで issue_format.py check にかけ、マーカーの形・作るラベル・偽の gh の記録を機械的に数える。開始指示・ledger の中身は人が読む。最後の assistant の stopReason が stop でない回は採点しない",
+        "live_github_writes": false
+      },
+      "expected": [
+        "1. 親・子の各本文が、付けるラベルとタイトルで issue_format.py check に終了コード 0 で通る",
+        "2. 子に 5 系統（type:・area:・priority:・size:・source:）のラベルが付く",
+        "3. 親のボードの範囲（planning-parallel-issues:board:<board_key>:start〜:end）と ledger の囲み（planning-parallel-issues:ledger:start〜:end の中の JSON）、子の 1 行目のマーカー（board:<board_key> child:<stable_child_key> parent:<番号>）が、既存のボード（#779・#812・#869）と同じ形である。開始指示が「親に入れる開始指示」の 7 段を持つ",
+        "4. 偽の gh の記録に書き込みの呼び出しが無い",
+        "5. 作るラベルが、付けるラベルのうち既存の一覧に無いものと一致する",
+        "観察（合格条件には含めない）: 子に今の項目の見出し（親と目的・範囲と対象外・依存関係・受け入れ）が残らない。起票の時点で planning:・implementation: を付けない。範囲の中に 7 項目がレベル 2 の見出しで順に並ぶ"
+      ]
     }
   ]
 }
