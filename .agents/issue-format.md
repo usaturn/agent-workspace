@@ -9,7 +9,7 @@
 
 ## 1. 適用範囲
 
-- `projects.toml` に登録した 7 つのリポジトリ（ワークスペースの `usaturn/agent-workspace` と、`[projects.<name>]` に登録した 6 つ）の Issue に適用する
+- `projects.toml` に登録したリポジトリ（`[workspace]` のワークスペースと、`[projects.<name>]` の登録プロジェクト）の Issue に適用する
 - 未登録のリポジトリは対象外にする。helper も拒否する
 - PR は対象外にする
 
@@ -42,6 +42,7 @@
 書く規則は次のとおり。
 
 - 必須の節は空にしない。当てはまらないときは `該当なし（<理由>）` と書く。理由の無い `該当なし` だけの節は、helper が `section_no_reason` として拒否する。空の節は `section_empty`
+- 「未決事項」だけは例外で、無ければ「なし」と書く。ほかの必須の節には、「なし」ではなく `該当なし（<理由>）` と書く（helper は「なし」だけの節を拒否しないが、書式の規則としては `該当なし（<理由>）` を使う）
 - 任意の節と、表に無い節（ボードの子の「担当ファイル」など、ほかのスキルが足す節）は、どこに置いてもよい。helper は表に無い見出しを無視する
 - **未決事項とエージェントに任せる事項の区別**: `issue-to-pr` は、本文が利用者の判断・承認を求めていると停止する（`issue-to-pr` の SKILL.md 2 章の 3）。推奨案で決めてよいことは「エージェントに任せる事項」に書く。「未決事項」には、利用者しか決められず、答えで作るものが変わることだけを書く。着手してよい Issue の「未決事項」は「なし」にする
 - 受け入れ条件は、`issue-to-pr` の Spec レビュー・builder check が「利用者の判断」の問いを出さない程度に、観察できる形で書く
@@ -152,15 +153,22 @@
 
 **`area:`（ワークスペース）** — 1 Issue に 1 つ以上、最も具体的なものを付ける。登録プロジェクトの `area:` は、各 `.agents/projects/<name>.md` の表にある。
 
+表の説明は GitHub の上限（100 文字）に収めるため、表に書ききれない領域とパスの対応を、次に書く。
+
+- `area: review`: pr-review・review-verify・review-fix-planning・pr-review-fix-loop のスキル、`tools/review_triage/`・`tools/review_eval/`、`.agents/review-*.md`
+- `area: issue-workflow`: issue-authoring・planning-parallel-issues・issue-to-pr のスキル、`.agents/issue-format.md`・`.agents/execution-budget.md`
+- `area: skills`: review・issue-workflow に当たらないスキル（`.agents/skills/`・`.claude/skills/`）
+- `area: test-ci`: `tools/test_support/`・`tools/devenv/`・`tools/devenv_migration/`・`scripts/ci/`・`.github/`
+
 | ラベル | 色 | 説明 |
 |---|---|---|
 | `area: agent-runner` | `1d76db` | 外部の agent の起動と割り当て（tools/agent_runner/・.devcontainer/agent-runner.toml） |
 | `area: review` | `1d76db` | PR のレビューと修正ループ（pr-review・review-fix-planning・review-verify・tools/review_triage/ など） |
 | `area: issue-workflow` | `1d76db` | Issue の起票・計画・着手（issue-authoring・planning-parallel-issues・issue-to-pr・issue-format.md） |
-| `area: skills` | `1d76db` | 上記以外のスキル（.agents/skills/・.claude/skills/） |
+| `area: skills` | `1d76db` | review・issue-workflow に当たらないスキル（.agents/skills/・.claude/skills/） |
 | `area: devcontainer` | `1d76db` | Dev Container の構成・導入・ランチャー（.devcontainer/・scripts/ の導入スクリプト） |
 | `area: workspace` | `1d76db` | 複数リポジトリの登録と振り分け（projects.toml・tools/workspace/・repository-ownership） |
-| `area: test-ci` | `1d76db` | テストの基盤と正式な検証（tools/test_support/・tools/devenv/・scripts/ci/・.github/） |
+| `area: test-ci` | `1d76db` | テストの基盤と正式な検証（tools/test_support/・tools/devenv/・tools/devenv_migration/・scripts/ci/・.github/） |
 | `area: docs` | `1d76db` | AGENTS.md・README など、特定の領域に属さない文書 |
 
 **`triage:`**
@@ -414,11 +422,13 @@ issue_format.py labels --repo OWNER/NAME [--existing-json PATH]
 issue_format.py extract --kind {metadata,run-record,evaluation} --file PATH
 ~~~
 
-- `check`: 本文・ラベル・タイトルを検査する。`--issue-json` は `gh api repos/<owner>/<repo>/issues/<N>` か `gh issue view --json title,body,labels` の出力（`title`・`body`・`labels[].name` を読む。`body` は `null` も可）。標準出力に JSON（`ok`・`complete`・`problems`・`undetermined`・`metadata`（`status`・`version`・`reason`・`line`））を出す。終了コードは、`complete` なら 0。`--allow-undetermined` を付けたときは、`problems` が無ければ未確定があっても 0（`issue-authoring` が未確定のまま起票するとき）。それ以外は 1
-- `labels`: 定義を出す。標準出力に JSON（`repository`・`definitions`（`name`・`family`・`value`・`color`・`description`））を出す。`--existing-json`（`gh api --paginate repos/<owner>/<repo>/labels` の出力。`--paginate` で配列が複数連結されても読む）があれば、`missing`（定義にあって無いもの）も出す。終了コードは 0
+- `check`: 本文・ラベル・タイトルを検査する。`--issue-json` は `gh api repos/<owner>/<repo>/issues/<N>` か `gh issue view --json title,body,labels` の出力（`title`・`body`・`labels[].name` を読む。`body` は `null` も可で、空文字として検査する。`body`・`labels` のキーが無い JSON は入力の誤り）。`--issue-json` は `--label`・`--title` と同時に使えない（usage エラー）。`--body-file` は改行を変換せずに読む（CRLF の本文をそのまま検査する）。標準出力に JSON（`ok`・`complete`・`problems`・`undetermined`・`metadata`（`status`・`version`・`reason`・`line`））を出す。`ok` は、終了コードが 0 になる結果かどうか。終了コードは、`complete` なら 0。`--allow-undetermined` を付けたときは、`problems` が無ければ未確定があっても 0（`issue-authoring` が未確定のまま起票するとき）。それ以外は 1
+- `labels`: 定義を出す。標準出力に JSON（`repository`・`definitions`（`name`・`family`・`value`・`color`・`description`））を出す。`--existing-json`（`gh api --paginate repos/<owner>/<repo>/labels` の出力。`--paginate` で配列が複数連結されても、すべての配列の要素を読む）があれば、`missing`（定義にあって無いもの。`definitions` と同じ形）も出す。配列が 1 つも無い入力は入力の誤り。終了コードは 0
 - `extract`: ファイル（本文かコメント）から指定した種類のブロックを取り出し、標準出力に JSON（`status`・`version`・`reason`・`line`・`value`）を出す。終了コードは、`ok` なら 0、それ以外は 1
 - 入力・定義の誤り（未登録のリポジトリ、読めないファイル、壊れた JSON の入力、定義の表の誤り）は、標準エラー出力に `issue_format: <理由>` を書いて終了コード 2 で終える（argparse の usage エラーも 2）
 - 標準出力の JSON は `ensure_ascii=False` で出す
+
+定義の表の誤りは、検査の誤りのまま進めずに、`load_rules` が `FormatError` にする。次の場合である: 5 系統と `triage` のどれかのラベルが 0 件、`triage:` が 1 件でない、同じ名前のラベルが 2 回、1 列目が `` `<系統>: <値>` `` の形に合わない、色が 6 桁の 16 進でない、説明が空か 100 文字を超える、必須の節が 0 件、同じ見出しの節が 2 回、節の 2 列目が `必須`・`任意` 以外。コードブロックの中の表は読まない。
 
 ### 検査の問題の識別子
 
@@ -443,9 +453,10 @@ issue_format.py extract --kind {metadata,run-record,evaluation} --file PATH
 | `block_misplaced` | 本文に `run-record`・`evaluation` のブロックがある |
 | `title_empty`・`title_prefix`・`title_not_japanese` | 2 章（`title` を渡したときだけ） |
 
-- 節の検査は、コードブロックの中（`issue-format-original` の囲みを含む）、ブロックの範囲、`planning-parallel-issues` の管理対象の範囲の行を読まない。表に無い見出しは無視する
-- 5 系統と `triage` の接頭辞を持たないラベル（`bug`・`planning: ready` など）は無視する
-- ブロックが `ok` のとき、`undetermined` の項目で、その系統のラベルが無いもの（と `estimate`）は `check` の `undetermined` に入り、`label_missing` にならない。このとき `complete` は成功にならない。ブロックが `ok` でないときは、未確定を読めないので、無いラベルはすべて `label_missing` になる
+- 節の検査は、コードブロックの中（`issue-format-original` の囲みを含む）、ブロックの範囲、`planning-parallel-issues` の管理対象の範囲の行を読まない。表に無い見出しは無視する。見出しは、前後の空白と末尾の `#` の並びを除いた文字列が、表の見出しと完全に一致するものだけを数える。節の内容は、見出しの次の行から、次のレベル 1・2 の見出しか本文の終わりまでの、読む行である（コードブロックだけの節は、内容が空になる）
+- 5 系統と `triage` の接頭辞（`type:` のように `:` で終わる系統名）を持たないラベル（`bug`・`planning: ready` など）は無視する
+- `label_missing`・`label_multiple` は、定義にあるラベルだけを数える。定義に無いラベルは `label_unknown` になり、数えない
+- ブロックが `ok` のとき、`undetermined` の項目で、その系統のラベルが無いもの（と `estimate`）は `check` の `undetermined` に入り、`label_missing` にならない。このとき `complete` は成功にならない。ブロックが `ok` でないときは、未確定を読めないので、無いラベルはすべて `label_missing` になり、`triage_stale` は出さない（未確定の項目があるか分からない）
 - `title_not_japanese` は、ブロックが `ok` で `title_language` が `"en"` なら出さない
 
 ### 公開名

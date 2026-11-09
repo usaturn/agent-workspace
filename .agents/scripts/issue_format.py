@@ -9,18 +9,27 @@
 - 書き込み（``write_metadata``・``compose_comment``）は、組み立てた本文を読み戻して同じ値にならなければ
   ``FormatError`` で止める。投稿は取り消せないので、投稿の前のガードとして働く
 - 整形前の本文の保存（``wrap_original``・``unwrap_original``）
+- 規則の読み込み（``load_rules``・``missing_labels``）: 節とラベルの定義は ``.agents/issue-format.md``
+  （``area:`` は登録プロジェクトなら ``.agents/projects/<name>.md``）の表から読み、Python に写さない
+- 本文・ラベル・タイトルの検査（``check_issue``）と CLI（``main``）
 
 行の走査（``scan_lines``）は、コードブロックの囲みの中の行をブロックの候補にも見出しにもしない。
 CRLF の本文は、各行の末尾の CR を外して判定する（``unwrap_original`` だけは CR を落とさずに返す）。
+
+読むファイルは ``ROOT/projects.toml``・``ROOT/.agents/issue-format.md``・``ROOT/.agents/projects/<name>.md``
+だけである（GitHub と、登録プロジェクトの clone は読まない）。
 """
 
+import argparse
 import json
 import re
-from collections.abc import Iterable
+import sys
+import tomllib
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
 
 from pydantic import (
     AfterValidator,
@@ -253,7 +262,8 @@ _KEY_OF: dict[type[BaseModel], tuple[str, int]] = {
 _FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<rest>.*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[ \t]*$")
 _CANDIDATE = re.compile(r"^ {0,3}<!-- issue-format:")
-_HEADER = re.compile(r"<!-- issue-format:(?P<kind>[a-z][a-z-]*):v(?P<version>[1-9][0-9]*)")
+# 版は 9 桁までにする（桁数の多い数字は int への変換が ValueError になるので、1 行目の形の誤りとして扱う）
+_HEADER = re.compile(r"<!-- issue-format:(?P<kind>[a-z][a-z-]*):v(?P<version>[1-9][0-9]{0,8})")
 # HTML がコメントの終わりと扱う並び
 _COMMENT_END = re.compile(r"-->|--!>")
 
@@ -360,7 +370,10 @@ def _describe(error: ValidationError) -> str:
 
 
 def extract_block(text: str, kind: str) -> Extracted:
-    """本文かコメントから、指定した種類のブロックを取り出す。"""
+    """本文かコメントから、指定した種類のブロックを取り出す。
+
+    定義に無い種類（``KINDS`` に無い ``kind``）を渡すと ``FormatError`` を出す。
+    """
     if kind not in KINDS:
         raise FormatError("The block kind is not defined.")
     lines = scan_lines(text)
@@ -391,7 +404,11 @@ def extract_block(text: str, kind: str) -> Extracted:
     last = next((line for line in lines if line.start == closing.start()), None)
     if last is None or last.text != "-->":
         return _failed(
-            "broken", kind, "The comment would close before the final --> line.", version=version, line=first.number
+            "broken",
+            kind,
+            "The first comment terminator is not on a line that contains only -->.",
+            version=version,
+            line=first.number,
         )
 
     model = KINDS[kind].get(version)
@@ -421,6 +438,11 @@ def extract_block(text: str, kind: str) -> Extracted:
     return Extracted("ok", kind, version, value, None, first.number, last.number)
 
 
+def _cause(extracted: Extracted, default: str) -> str:
+    """``Extracted.reason`` を、括弧に入れて 1 文に収められる形（末尾のピリオドを除く）にする。"""
+    return (extracted.reason or default).rstrip(".")
+
+
 def render_block(value: BlockValue) -> str:
     """ブロックを描画する。描画した文字列を読み戻し、同じ値にならなければ ``FormatError``。"""
     kind, version = _KEY_OF[type(value)]
@@ -434,8 +456,8 @@ def render_block(value: BlockValue) -> str:
         raise FormatError("The block contains text that cannot be encoded as UTF-8.") from None
     extracted = extract_block(block, kind)
     if extracted.status != "ok" or extracted.value != value:
-        detail = extracted.reason or "the value changed"
-        raise FormatError(f"The rendered {kind} block does not read back as the same value: {detail}.")
+        cause = _cause(extracted, "the value changed")
+        raise FormatError(f"The rendered {kind} block does not read back as the same value ({cause}).")
     return block
 
 
@@ -455,8 +477,8 @@ def _check_posted(text: str, kind: str, value: BlockValue) -> None:
         problems.append(f"The text exceeds the {BODY_LIMIT} character limit.")
     extracted = extract_block(text, kind)
     if extracted.status != "ok" or extracted.value != value:
-        detail = extracted.reason or "the value changed or the block is not visible"
-        problems.append(f"The {kind} block does not read back as the same value: {detail}.")
+        cause = _cause(extracted, "the value changed or the block is not visible")
+        problems.append(f"The {kind} block does not read back as the same value ({cause}).")
     if problems:
         raise FormatError(problems)
 
@@ -465,7 +487,7 @@ def write_metadata(body: str, metadata: IssueMetadata) -> str:
     """本文の ``metadata`` ブロックを書き込む。既存のブロックはその位置で置き換え、無ければ末尾に足す。"""
     existing = extract_block(body, "metadata")
     if existing.status in ("broken", "unknown_version"):
-        raise FormatError(f"Refusing to overwrite an unreadable metadata block: {existing.reason}")
+        raise FormatError(f"Refusing to overwrite an unreadable metadata block ({_cause(existing, 'unreadable')}).")
     for candidate in block_candidates(body):
         header = _HEADER.fullmatch(candidate.text)
         if header is not None and header["kind"] in ("run-record", "evaluation"):
@@ -534,3 +556,585 @@ def unwrap_original(body: str) -> str | None:
     start = lines[fence.open_index + 1].start
     end = lines[fence.close_index].start - 1
     return body[start:end]
+
+
+# ---------------------------------------------------------------------------
+# 規則の読み込み（Spec 4.3 節）
+# ---------------------------------------------------------------------------
+
+_LABEL_FAMILIES = (*REQUIRED_FAMILIES, "triage")
+_FAMILY_PATTERN = "|".join(_LABEL_FAMILIES)
+_DESCRIPTION_LIMIT = 100  # GitHub のラベルの説明の上限
+# 表の 1 列目。節は `## 見出し`、ラベルは `系統: 値`（どちらも backtick で囲む）
+_SECTION_CELL = re.compile(r"^`## (?P<heading>[^`]+)`$")
+_LABEL_CELL = re.compile(rf"^`(?P<family>{_FAMILY_PATTERN}): (?P<value>[^\s`](?:[^`]*[^\s`])?)`$")
+# ラベルの名前のつもりで書いたが、形が合わない 1 列目（黙って読み飛ばさず、定義の誤りにする）
+_LABEL_LIKE_CELL = re.compile(rf"^`(?:{_FAMILY_PATTERN}):")
+_COLOR_CELL = re.compile(r"^`(?P<color>[0-9A-Fa-f]{6})`$")
+_PROJECT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+@dataclass(frozen=True)
+class LabelDefinition:
+    """ラベルの定義 1 件。``color`` は ``#`` の無い 6 桁の 16 進（小文字）。"""
+
+    name: str  # 例: "type: bug"
+    family: str  # type・area・priority・size・source・triage
+    value: str  # 例: "bug"
+    color: str
+    description: str
+
+
+@dataclass(frozen=True)
+class SectionRule:
+    """本文の節の定義。``heading`` は ``## `` を除いた見出し。"""
+
+    heading: str
+    required: bool
+
+
+@dataclass(frozen=True)
+class Rules:
+    """リポジトリごとの規則。``name`` は ``projects.toml`` の名前（ワークスペースは repo 名の部分）。"""
+
+    repository: str
+    name: str
+    sections: tuple[SectionRule, ...]  # 表の順
+    labels: tuple[LabelDefinition, ...]  # 系統の順（``REQUIRED_FAMILIES``・``triage``）、系統の中は表の順
+
+
+def _mapping(value: object) -> Mapping[str, object] | None:
+    """JSON・TOML の object（辞書）なら、キーを文字列とみなして返す。"""
+    return cast("dict[str, object]", value) if isinstance(value, dict) else None
+
+
+def _sequence(value: object) -> list[object] | None:
+    """JSON の配列なら返す。"""
+    return cast("list[object]", value) if isinstance(value, list) else None
+
+
+def _read_text(path: Path) -> str:
+    """ファイルを UTF-8 で読む。改行を変換しない（CRLF の本文を、そのまま検査するため）。"""
+    return path.read_bytes().decode("utf-8")
+
+
+def _registration(repository: str, root: Path) -> tuple[str, str, bool]:
+    """``projects.toml`` から ``(名前, 登録された repo, ワークスペースか)`` を返す。登録が無ければ ``FormatError``。"""
+    try:
+        data = tomllib.loads(_read_text(root / "projects.toml"))
+    except OSError, UnicodeError, tomllib.TOMLDecodeError:
+        raise FormatError("projects.toml cannot be read.") from None
+    wanted = repository.casefold()  # GitHub は owner・repo の大文字・小文字を区別しない
+    workspace = _mapping(data.get("workspace"))
+    workspace_repo = workspace.get("repo") if workspace is not None else None
+    if isinstance(workspace_repo, str) and workspace_repo.casefold() == wanted:
+        return workspace_repo.rpartition("/")[2], workspace_repo, True
+    for name, entry in (_mapping(data.get("projects")) or {}).items():
+        fields = _mapping(entry)
+        repo = fields.get("repo") if fields is not None else None
+        if isinstance(repo, str) and repo.casefold() == wanted:
+            if _PROJECT_NAME.fullmatch(name) is None:
+                raise FormatError("A registered project name is not a plain name.")
+            return name, repo, False
+    raise FormatError(f"The repository {repository} is not registered in projects.toml.")
+
+
+def _table_rows(path: Path) -> list[list[str]]:
+    """Markdown の表の行（``|`` で始まり ``|`` で終わる行）を、前後の空白を落としたセルに分ける。
+
+    コードブロックの中の表は読まない。
+    """
+    try:
+        text = _read_text(path)
+    except OSError, UnicodeError:
+        raise FormatError(f"The rules file {path.name} cannot be read.") from None
+    rows: list[list[str]] = []
+    for line in scan_lines(text):
+        stripped = line.text.strip()
+        if line.in_fence or not (stripped.startswith("|") and stripped.endswith("|")):
+            continue
+        rows.append([cell.strip() for cell in stripped[1:-1].split("|")])
+    return rows
+
+
+def _parse_sections(rows: list[list[str]]) -> tuple[SectionRule, ...]:
+    rules: list[SectionRule] = []
+    for cells in rows:
+        matched = _SECTION_CELL.match(cells[0])
+        if matched is None:
+            continue
+        heading = matched["heading"]
+        mark = cells[1] if len(cells) > 1 else ""
+        if mark not in ("必須", "任意"):
+            raise FormatError(
+                f"The section row '## {heading}' is not marked required or optional in its second column."
+            )
+        if any(rule.heading == heading for rule in rules):
+            raise FormatError(f"The section table lists '## {heading}' more than once.")
+        rules.append(SectionRule(heading, mark == "必須"))
+    if not any(rule.required for rule in rules):
+        raise FormatError("The section table defines no required section.")
+    return tuple(rules)
+
+
+def _parse_labels(rows: list[list[str]]) -> list[LabelDefinition]:
+    found: list[LabelDefinition] = []
+    for cells in rows:
+        matched = _LABEL_CELL.match(cells[0])
+        if matched is None:
+            if _LABEL_LIKE_CELL.match(cells[0]):
+                raise FormatError(f"The label cell {cells[0]} is not written as `<family>: <value>`.")
+            continue
+        name = f"{matched['family']}: {matched['value']}"
+        color = _COLOR_CELL.match(cells[1]) if len(cells) > 1 else None
+        if color is None:
+            raise FormatError(f"The label '{name}' has no 6-digit hexadecimal color in its second column.")
+        description = cells[2] if len(cells) > 2 else ""
+        if not description or len(description) > _DESCRIPTION_LIMIT:
+            raise FormatError(f"The label '{name}' needs a description of 1 to {_DESCRIPTION_LIMIT} characters.")
+        found.append(LabelDefinition(name, matched["family"], matched["value"], color["color"].lower(), description))
+    return found
+
+
+def load_rules(repository: str, *, root: Path = ROOT) -> Rules:
+    """``projects.toml`` に登録したリポジトリの規則を、定義の表から読む。
+
+    節と、``area`` 以外のラベルは ``.agents/issue-format.md`` から読む。``area:`` は、ワークスペースなら
+    ``.agents/issue-format.md``、登録プロジェクトなら ``.agents/projects/<name>.md`` の表からだけ読む。
+    未登録のリポジトリと、定義の表の誤りは ``FormatError``（誤った規則のまま検査を進めない）。
+    """
+    name, registered, is_workspace = _registration(repository, root)
+    format_rows = _table_rows(root / ".agents" / "issue-format.md")
+    sections = _parse_sections(format_rows)
+    format_labels = _parse_labels(format_rows)
+    area_source = (
+        format_labels if is_workspace else _parse_labels(_table_rows(root / ".agents" / "projects" / f"{name}.md"))
+    )
+    labels = [label for label in format_labels if label.family != "area"]
+    labels += [label for label in area_source if label.family == "area"]
+    labels.sort(key=lambda label: _LABEL_FAMILIES.index(label.family))
+
+    for family in _LABEL_FAMILIES:
+        if not any(label.family == family for label in labels):
+            raise FormatError(f"No {family}: label is defined for {registered}.")
+    if sum(label.family == "triage" for label in labels) != 1:
+        raise FormatError("Exactly one triage: label must be defined.")
+    names = [label.name.casefold() for label in labels]
+    if len(set(names)) != len(names):
+        raise FormatError(f"A label is defined more than once for {registered}.")
+    return Rules(registered, name, sections, tuple(labels))
+
+
+def missing_labels(rules: Rules, existing: Iterable[str]) -> list[LabelDefinition]:
+    """定義にあって ``existing`` に無いラベルを、定義の順で返す。名前は大文字・小文字を区別せずに比べる。"""
+    present = {name.casefold() for name in existing}
+    return [label for label in rules.labels if label.name.casefold() not in present]
+
+
+# ---------------------------------------------------------------------------
+# 本文・ラベル・タイトルの検査（Spec 4.4 節）
+# ---------------------------------------------------------------------------
+
+_BOARD_START = re.compile(r"^<!-- planning-parallel-issues:(?P<name>.+):start -->$")
+_HEADING = re.compile(r"^## (?P<heading>.+?)(?:\s+#+)?\s*$")
+# 節の終わりになる見出し（レベル 1 と 2）
+_SECTION_END = re.compile(r"^#{1,2}(?:[ \t]|$)")
+_TITLE_PREFIX = re.compile(r"^\s*(?:\[[^\]]*\]|[A-Za-z][A-Za-z0-9_.-]*:)")
+# ひらがな・カタカナ・CJK 統合漢字の拡張 A と基本
+_JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+_SINGLE_FAMILIES = ("type", "priority", "size", "source", "triage")
+
+
+@dataclass(frozen=True)
+class Problem:
+    """検査の問題 1 件。``code`` は後続のスキルが処理を分けるための安定した識別子。"""
+
+    code: str
+    where: str  # 例: "section:概要"・"label:priority"・"block"・"title"
+    message: str  # 英語の 1 文
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """``check_issue`` の結果。``undetermined`` は、未確定として宣言され、まだ決まっていない項目。"""
+
+    problems: tuple[Problem, ...]
+    undetermined: tuple[str, ...]
+    metadata: Extracted
+
+    @property
+    def complete(self) -> bool:
+        """問題も未確定の項目も無いときだけ真。"""
+        return not self.problems and not self.undetermined
+
+
+def _closing_number(lines: list[ScannedLine], opening: ScannedLine) -> int:
+    """``opening`` から始まる HTML コメントを閉じる行（最初の ``-->``・``--!>``）の番号。無ければ本文の最後の行。"""
+    for line in lines[opening.number - 1 :]:
+        if _COMMENT_END.search(line.text):
+            return line.number
+    return lines[-1].number
+
+
+def _excluded_numbers(lines: list[ScannedLine]) -> set[int]:
+    """節の検査で読まない行の番号。
+
+    コードブロック（``issue-format-original`` の囲みを含む）、機械可読ブロックの範囲、コードブロックの外の
+    ``planning-parallel-issues`` の管理対象の範囲（入れ子は外側だけ。対応する終わりが無い開始は範囲にしない）。
+    """
+    excluded = {line.number for line in lines if line.in_fence}
+    for line in lines:
+        if not line.in_fence and _CANDIDATE.match(line.text):
+            # 壊れたブロックも、HTML のコメントとして表示されない範囲を除く
+            excluded.update(range(line.number, _closing_number(lines, line) + 1))
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        started = None if line.in_fence else _BOARD_START.match(line.text)
+        if started is not None:
+            end_text = f"<!-- planning-parallel-issues:{started['name']}:end -->"
+            end_index = next(
+                (i for i in range(index + 1, len(lines)) if not lines[i].in_fence and lines[i].text == end_text), None
+            )
+            if end_index is not None:
+                excluded.update(range(line.number, lines[end_index].number + 1))
+                index = end_index + 1
+                continue
+        index += 1
+    return excluded
+
+
+def _check_sections(lines: list[ScannedLine], rules: Rules) -> list[Problem]:
+    excluded = _excluded_numbers(lines)
+    visible = [line for line in lines if line.number not in excluded]
+    positions: dict[str, list[int]] = {}
+    for position, line in enumerate(visible):
+        matched = _HEADING.match(line.text)
+        if matched is not None:
+            positions.setdefault(matched["heading"].strip(), []).append(position)
+
+    problems: list[Problem] = []
+    latest = -1
+    for rule in rules.sections:
+        if not rule.required:
+            continue  # 任意の節と、表に無い見出しは検査しない
+        where = f"section:{rule.heading}"
+        found = positions.get(rule.heading, [])
+        if not found:
+            problems.append(Problem("section_missing", where, f"The required section '## {rule.heading}' is missing."))
+            continue
+        if len(found) > 1:
+            problems.append(
+                Problem(
+                    "section_duplicate", where, f"The required section '## {rule.heading}' appears more than once."
+                )
+            )
+        if found[0] < latest:
+            problems.append(
+                Problem("section_order", where, f"The required section '## {rule.heading}' is out of table order.")
+            )
+        latest = max(latest, found[0])
+
+        content: list[str] = []
+        for line in visible[found[0] + 1 :]:
+            if _SECTION_END.match(line.text):
+                break
+            content.append(line.text)
+        text = "\n".join(content).strip()
+        if not text:
+            problems.append(Problem("section_empty", where, f"The required section '## {rule.heading}' is empty."))
+        elif text == "該当なし":
+            problems.append(
+                Problem(
+                    "section_no_reason",
+                    where,
+                    f"The required section '## {rule.heading}' says 該当なし without giving a reason.",
+                )
+            )
+    return problems
+
+
+def _family_of(name: str) -> str | None:
+    """ラベル名の接頭辞（``type:`` など）が 5 系統か ``triage`` なら、その系統を返す。"""
+    if ":" not in name:
+        return None
+    family = name.split(":", 1)[0].strip().casefold()
+    return family if family in _LABEL_FAMILIES else None
+
+
+def _check_labels(labels: Iterable[str], rules: Rules, metadata: Extracted) -> tuple[list[Problem], tuple[str, ...]]:
+    """ラベルを検査する。``(問題, まだ決まっていない未確定の項目)`` を返す。"""
+    definitions = {label.name.casefold(): label for label in rules.labels}
+    valid: dict[str, list[str]] = {family: [] for family in _LABEL_FAMILIES}
+    problems: list[Problem] = []
+    seen: set[str] = set()
+    for name in labels:
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        definition = definitions.get(key)
+        if definition is not None:
+            valid[definition.family].append(definition.name)
+            continue
+        family = _family_of(name)
+        if family is not None:  # 5 系統と triage の接頭辞を持たないラベル（bug・planning: ready など）は無視する
+            message = f"The label '{name}' is not defined for {rules.repository}."
+            problems.append(Problem("label_unknown", f"label:{family}", message))
+
+    # 未確定の宣言は、ブロックが読めるときだけ使う（読めなければ、無いラベルはすべて label_missing になる）
+    declared: tuple[str, ...] = ()
+    if metadata.status == "ok" and isinstance(metadata.value, IssueMetadata):
+        declared = tuple(entry.item for entry in metadata.value.undetermined)
+
+    for family in REQUIRED_FAMILIES:
+        if not valid[family] and family not in declared:
+            message = f"No {family}: label is set and it is not declared as undetermined."
+            problems.append(Problem("label_missing", f"label:{family}", message))
+    for family in _SINGLE_FAMILIES:
+        if len(valid[family]) > 1:
+            message = f"More than one {family}: label is set ({', '.join(valid[family])})."
+            problems.append(Problem("label_multiple", f"label:{family}", message))
+    for item in declared:
+        if item != "estimate" and valid[item]:
+            message = f"The {item} item is declared as undetermined but a {item}: label is set."
+            problems.append(Problem("undetermined_conflict", f"label:{item}", message))
+    if declared and not valid["triage"]:
+        message = "Items are declared as undetermined but the triage: needed label is not set."
+        problems.append(Problem("triage_missing", "label:triage", message))
+    # ブロックが読めないときは、未確定の項目があるか分からないので、triage_stale にしない
+    if valid["triage"] and metadata.status == "ok" and not declared:
+        message = "The triage: needed label is set but no item is declared as undetermined."
+        problems.append(Problem("triage_stale", "label:triage", message))
+
+    pending = tuple(item for item in declared if item == "estimate" or not valid[item])
+    return problems, pending
+
+
+def _check_block(text: str, metadata: Extracted) -> list[Problem]:
+    problems: list[Problem] = []
+    if metadata.status == "missing":
+        problems.append(Problem("block_missing", "block", "The issue body has no metadata block."))
+    elif metadata.status == "broken":
+        problems.append(
+            Problem("block_broken", "block", f"The metadata block is broken ({_cause(metadata, 'unreadable')}).")
+        )
+    elif metadata.status == "unknown_version":
+        cause = _cause(metadata, "unsupported version")
+        problems.append(
+            Problem("block_unknown_version", "block", f"The metadata block has an unsupported version ({cause}).")
+        )
+    misplaced: list[str] = []
+    for candidate in block_candidates(text):
+        header = _HEADER.fullmatch(candidate.text)
+        if header is not None and header["kind"] in ("run-record", "evaluation") and header["kind"] not in misplaced:
+            misplaced.append(header["kind"])
+    for kind in misplaced:
+        problems.append(Problem("block_misplaced", "block", f"The issue body must not contain a {kind} block."))
+    return problems
+
+
+def _check_title(title: str, metadata: Extracted) -> list[Problem]:
+    if not title.strip():
+        return [Problem("title_empty", "title", "The title is empty.")]
+    problems: list[Problem] = []
+    if _TITLE_PREFIX.match(title):
+        problems.append(Problem("title_prefix", "title", "The title starts with a prefix or a bracketed tag."))
+    english = (
+        metadata.status == "ok" and isinstance(metadata.value, IssueMetadata) and metadata.value.title_language == "en"
+    )
+    if not english and not _JAPANESE.search(title):
+        problems.append(
+            Problem("title_not_japanese", "title", "The title has no Japanese character and title_language is not en.")
+        )
+    return problems
+
+
+def check_issue(body: str | None, labels: Iterable[str], rules: Rules, *, title: str | None = None) -> CheckResult:
+    """Issue の本文・ラベル・タイトルを検査する。``body`` が ``None`` なら空文字として扱う。
+
+    必須の節・必須のラベル・ブロックの欠け、壊れ、未知の版は、どれも ``complete`` にしない。
+    ``title`` を渡したときだけ、タイトルを検査する。
+    """
+    text = body or ""
+    metadata = extract_block(text, "metadata")
+    label_problems, pending = _check_labels(labels, rules, metadata)
+    problems = [*_check_sections(scan_lines(text), rules), *label_problems, *_check_block(text, metadata)]
+    if title is not None:
+        problems.extend(_check_title(title, metadata))
+    return CheckResult(tuple(problems), pending, metadata)
+
+
+# ---------------------------------------------------------------------------
+# CLI（Spec 4.5 節）
+# ---------------------------------------------------------------------------
+
+
+def _json_values(text: str) -> list[object]:
+    """空白を挟んで連結された JSON の値をすべて読む（``gh api --paginate`` は配列を連結して出す）。"""
+    decoder = json.JSONDecoder()
+    values: list[object] = []
+    index = 0
+    while True:
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            return values
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except json.JSONDecodeError as error:
+            raise FormatError(f"The JSON input is invalid at character {error.pos}.") from None
+        values.append(value)
+
+
+def _label_names(items: Iterable[object]) -> list[str]:
+    names: list[str] = []
+    for item in items:
+        entry = _mapping(item)
+        name = entry.get("name") if entry is not None else None
+        if not isinstance(name, str):
+            raise FormatError("Every label must be an object with a string name.")
+        names.append(name)
+    return names
+
+
+def _load_issue(path: str) -> tuple[str | None, str | None, list[str]]:
+    """``gh api repos/<owner>/<repo>/issues/<N>`` か ``gh issue view --json title,body,labels`` の出力を読む。"""
+    values = _json_values(_read_text(Path(path)))
+    issue = _mapping(values[0]) if len(values) == 1 else None
+    if issue is None:
+        raise FormatError("The issue JSON must contain exactly one object.")
+    if "body" not in issue or "labels" not in issue:
+        raise FormatError("The issue JSON must have body and labels.")
+    body, title, items = issue["body"], issue.get("title"), _sequence(issue["labels"])
+    if (body is not None and not isinstance(body, str)) or (title is not None and not isinstance(title, str)):
+        raise FormatError("The issue title and body must be strings.")
+    if items is None:
+        raise FormatError("The issue labels must be an array.")
+    return title, body, _label_names(items)
+
+
+def _print_json(data: object) -> None:
+    sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def _definition_json(label: LabelDefinition) -> dict[str, str]:
+    return {
+        "name": label.name,
+        "family": label.family,
+        "value": label.value,
+        "color": label.color,
+        "description": label.description,
+    }
+
+
+def _run_check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    if args.issue_json is not None and (args.label or args.title is not None):
+        parser.error("--label and --title cannot be used with --issue-json")
+    rules = load_rules(args.repo)
+    if args.issue_json is not None:
+        title, body, labels = _load_issue(args.issue_json)
+    else:
+        title, body, labels = args.title, _read_text(Path(args.body_file)), list(args.label)
+    result = check_issue(body, labels, rules, title=title)
+    passed = not result.problems and (not result.undetermined or args.allow_undetermined)
+    _print_json(
+        {
+            "ok": passed,
+            "complete": result.complete,
+            "problems": [{"code": p.code, "where": p.where, "message": p.message} for p in result.problems],
+            "undetermined": list(result.undetermined),
+            "metadata": {
+                "status": result.metadata.status,
+                "version": result.metadata.version,
+                "reason": result.metadata.reason,
+                "line": result.metadata.line,
+            },
+        }
+    )
+    return 0 if passed else 1
+
+
+def _run_labels(args: argparse.Namespace) -> int:
+    rules = load_rules(args.repo)
+    output: dict[str, object] = {
+        "repository": rules.repository,
+        "definitions": [_definition_json(label) for label in rules.labels],
+    }
+    if args.existing_json is not None:
+        values = _json_values(_read_text(Path(args.existing_json)))
+        if not values:
+            raise FormatError("The existing labels JSON contains no array.")
+        existing: list[str] = []
+        for value in values:  # gh api --paginate が連結した複数の配列を、1 つにつなぐ
+            items = _sequence(value)
+            if items is None:
+                raise FormatError("The existing labels JSON must contain only arrays.")
+            existing.extend(_label_names(items))
+        output["missing"] = [_definition_json(label) for label in missing_labels(rules, existing)]
+    _print_json(output)
+    return 0
+
+
+def _run_extract(args: argparse.Namespace) -> int:
+    extracted = extract_block(_read_text(Path(args.file)), args.kind)
+    _print_json(
+        {
+            "status": extracted.status,
+            "version": extracted.version,
+            "reason": extracted.reason,
+            "line": extracted.line,
+            "value": extracted.value.model_dump(mode="json") if extracted.value is not None else None,
+        }
+    )
+    return 0 if extracted.status == "ok" else 1
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="issue_format.py", description="Issue の共有の書式（issue-format v1）の検査と読み書き。"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    check = commands.add_parser("check", help="Issue の本文・ラベル・タイトルを検査する")
+    check.add_argument("--repo", required=True, metavar="OWNER/NAME", help="projects.toml に登録したリポジトリ")
+    source = check.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--issue-json", metavar="PATH", help="gh api の Issue か gh issue view --json title,body,labels の出力"
+    )
+    source.add_argument("--body-file", metavar="PATH", help="本文のファイル（--label・--title と組み合わせる）")
+    check.add_argument(
+        "--label", action="append", default=[], metavar="NAME", help="付いているラベル（複数回指定できる）"
+    )
+    check.add_argument("--title", help="検査するタイトル")
+    check.add_argument(
+        "--allow-undetermined", action="store_true", help="問題が無ければ、未確定の項目があっても成功にする"
+    )
+
+    labels = commands.add_parser("labels", help="ラベルの定義を出し、既存のラベルに無いものを示す")
+    labels.add_argument("--repo", required=True, metavar="OWNER/NAME", help="projects.toml に登録したリポジトリ")
+    labels.add_argument("--existing-json", metavar="PATH", help="gh api --paginate repos/<owner>/<repo>/labels の出力")
+
+    extract = commands.add_parser("extract", help="本文かコメントから機械可読ブロックを取り出す")
+    extract.add_argument("--kind", required=True, choices=sorted(KINDS), help="ブロックの種類")
+    extract.add_argument("--file", required=True, metavar="PATH", help="本文かコメントのファイル")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI の入口。入力・定義の誤りは、標準エラー出力に ``issue_format: <理由>`` を書いて 2 を返す。"""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "check":
+            return _run_check(parser, args)
+        if args.command == "labels":
+            return _run_labels(args)
+        return _run_extract(args)
+    except (FormatError, OSError, UnicodeError) as error:
+        sys.stderr.write(f"issue_format: {error}\n")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
