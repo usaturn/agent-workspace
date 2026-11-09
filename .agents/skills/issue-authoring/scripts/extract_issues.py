@@ -175,9 +175,9 @@ def _parse_comments(pages: list[list[dict[str, Any]]], number: int) -> list[_Com
     comments: list[_Comment] = []
     for page in pages:
         for item in page:
-            if item.get("author_association") not in TRUSTED_ASSOCIATIONS:
-                continue
             where = f"a comment on issue #{number}"
+            if _optional_string(item, "author_association", where) not in TRUSTED_ASSOCIATIONS:
+                continue
             body = item.get("body")
             if body is None:
                 body = ""
