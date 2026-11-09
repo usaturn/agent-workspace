@@ -120,3 +120,14 @@ wabun-rst-ulint は blog-site の依存にまだ無いので、PyPI の版を `u
 ## rst-writer の profile
 
 既定 profile は指定しない。`maatlog` は登録名が `maatlog` の `APP_ROOT` と用語集 `APP_ROOT/docs/glossary.rst` を前提にし、`oss-python-extension` は Sphinx 拡張の文書向けなので、どちらもブログの記事に使わない。rst-writer で記事を書くときに profile が必要になったら、その不足を報告して確認する。ブログ記事用の profile の追加は別の変更とする。
+
+## Issue の対象領域（area: ラベル）
+
+このリポジトリの Issue に付ける `area:` の値。形と付け方は `.agents/issue-format.md`。1 Issue に 1 つ以上、最も具体的なものを付ける。
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `area: articles` | `1d76db` | 記事（source/ の reST） |
+| `area: site` | `1d76db` | Sphinx・MaatLog の設定、テーマ、ビルド |
+| `area: deploy` | `1d76db` | Cloudflare Pages の配信 |
+| `area: test-ci` | `1d76db` | テスト・検証・CI |

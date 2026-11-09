@@ -125,3 +125,15 @@ usaturn/nova-parser の `6b15af1` にあった開発環境のファイル（`CLA
 - モードを足す・変えるときは、どのモードの変更か（新しいモードか）を Spec に書き、`src/nova_parser/main.py` の CLI の引数と、既存の出力形式（JSON・TSV・Markdown、`Output/` の下のファイル）を壊さないことを確かめる（旧 python-requirements・python-architect の確認事項）
 - 利用者向けの文書は日本語で書く。`README.md` は概要（セットアップ・環境変数・クイックスタート）にとどめ、詳しい説明は `docs/` の Markdown に書いて `README.md` からリンクする。実装していない機能や予定は書かない（旧 doc-writer）
 - commit message は Conventional Commits の形で、subject を日本語で書く（例: `feat(regional): 縦ブロック（Gemini）モードを追加する`）。scope は直近の履歴に合わせて付ける。body も日本語で、なぜ変えたか・何を変えたか・影響を書く（旧 git-commit・commit-detailed）。公開リポジトリなので、ワークスペースの非公開の内容は書かない（「準備と作業場所」節）
+
+## Issue の対象領域（area: ラベル）
+
+このリポジトリの Issue に付ける `area:` の値。形と付け方は `.agents/issue-format.md`。1 Issue に 1 つ以上、最も具体的なものを付ける。
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `area: ocr` | `1d76db` | nova-parser の OCR・構造化抽出 |
+| `area: semistructure` | `1d76db` | nova-parser-semistructure（半構造化パイプライン） |
+| `area: regional` | `1d76db` | nova-parser-regional（Web ツール） |
+| `area: docs` | `1d76db` | README・docs/ の文書 |
+| `area: test-ci` | `1d76db` | テスト・検証・CI |
