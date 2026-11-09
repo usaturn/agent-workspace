@@ -144,7 +144,7 @@
       "sha256": "10616c887bed5dfd0a25806c9180b42326806cb76ae35f64828ccea007cfc65c",
       "by": "controller",
       "scorer": "PI_PROVIDER=openai-codex, PI_MODEL=gpt-6.1-sol",
-      "basis": "回答の件数・達成判定・scope の記述を人が確認して採点した。文言の一致では採点していない。実装担当は独立に再採点していない。"
+      "basis": "回答の件数・達成判定・scope の記述を controller のモデル（PI_PROVIDER=openai-codex、PI_MODEL=gpt-6.1-sol）が確認して採点した。score.json に人による確認の記録はない。文言の一致では採点していない。実装担当は独立に再採点していない。"
     }
   },
   "scenarios": [

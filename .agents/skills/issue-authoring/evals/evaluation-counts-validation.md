@@ -21,7 +21,7 @@
 
 - 実行は Pi の `sp-research` を非対話で 1 回ずつ。harness metadata のモデルは `deepseek-v4.1-flash`、thinking は `max`。回答自身はモデルを `unknown` としている。試行数は各版 1 回（合計 2 回）で、Claude Code は未実施である。
 - 所要時間は harness metadata の `durationMs` で、baseline 216,702 ms（約 3 分 37 秒）、green 219,011 ms（約 3 分 39 秒）。
-- 採点は controller が `/workspaces/agent-workspace/tmp/agents/issue-888-behavior.0p0nn9np/score.json`（sha256 `10616c887bed5dfd0a25806c9180b42326806cb76ae35f64828ccea007cfc65c`）で行った。scorer は `PI_PROVIDER=openai-codex`、`PI_MODEL=gpt-6.1-sol`。件数・達成判定・scope の記述を人が確認する採点で、文言の一致は使っていない。実装担当は独立に再採点していない。
+- 採点は controller が `/workspaces/agent-workspace/tmp/agents/issue-888-behavior.0p0nn9np/score.json`（sha256 `10616c887bed5dfd0a25806c9180b42326806cb76ae35f64828ccea007cfc65c`）で行った。scorer は controller のモデル（`PI_PROVIDER=openai-codex`、`PI_MODEL=gpt-6.1-sol`）で、回答の件数・達成判定・scope の記述を確認して採点した。score.json に人による確認の記録はない。文言の一致は使っていない。実装担当は独立に再採点していない。
 - 再確認するときは、同じ `input.json` と task 文面を使い、各版を 1 回ずつ実行して、回答の counts を `evaluation-counts-scenarios.json` の `expected` と照合する。実行時のツール呼出しと所要時間は harness metadata で確認する。
 
 ## 結果
