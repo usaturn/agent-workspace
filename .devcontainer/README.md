@@ -1567,7 +1567,8 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 - `OPENCODE_GO_CLAUDE_API_KEY` は `ccdgo` / `claude-opencode-go` だけが読む。無いときは
   `OPENCODE_API_KEY`、`OPENCODE_GO_API_KEY` の順に使う（空・未設定の変数は飛ばす。
   空白だけの変数は飛ばさずに止まる）。キーは OpenCode Console で作る。子の `claude` には
-  `ANTHROPIC_API_KEY` と `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、ほかのランチャーの子には渡らない。
+  `ANTHROPIC_API_KEY` と `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、`cc_launcher_unsets` を
+  使う `ccdd`・`ccddg`・`ccdol` の子には渡らない。
   未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、
   値を表示せずにエラーを出して終了する。詳しくは
   「OpenCode Go のモデルで Claude Code を起動する（#867）」を参照
@@ -1955,6 +1956,11 @@ OpenCode Go の Anthropic 互換 API に切り替えて起動する。`ccdgo` �
 後ろに書いた引数（`-p` やプロンプト、`--model` など）はそのまま `claude` に渡る。
 `--model` を後ろに書くと起動時の `--model opus` より後ろになるので、最後の指定が
 使われる（例: `ccdgo --model sonnet`）。
+
+`claude-opencode-go` は Claude Code の既定の permission mode（auto mode）で起動するため、
+セッションの最初の要求に beta の `dangerous-tool-use-2026-09-03` が付いて OpenCode Go に
+400 で拒否され、Claude Code がそれを外して再試行する。画面にはエラーが出ない
+（「動作の確認」参照）。
 
 | 項目 | 値 |
 | --- | --- |
