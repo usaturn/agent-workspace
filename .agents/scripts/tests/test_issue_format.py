@@ -45,7 +45,9 @@ def test_write_metadata_round_trips_text_that_would_close_the_comment() -> None:
 
 def test_check_issue_does_not_pass_a_block_closed_inside_its_json() -> None:
     rules = fmt.load_rules("usaturn/agent-workspace")
-    sections = "\n\n".join(f"## {rule.heading}\n\n内容。" for rule in rules.sections if rule.required)
+    sections = "\n\n".join(
+        f"## {rule.heading}\n\n該当なし（このテストでは指標を扱わない）" for rule in rules.sections if rule.required
+    )
     labels = [next(label.name for label in rules.labels if label.family == family) for family in fmt.REQUIRED_FAMILIES]
     metadata = fmt.IssueMetadata.model_validate_json(
         json.dumps(
@@ -67,3 +69,41 @@ def test_check_issue_does_not_pass_a_block_closed_inside_its_json() -> None:
     assert not result.complete
     assert result.metadata.status == "broken"
     assert "block_broken" in {problem.code for problem in result.problems}
+
+
+def test_check_issue_does_not_drop_targets_from_a_populated_section() -> None:
+    rules = fmt.load_rules("usaturn/agent-workspace")
+    target_rule = next(rule for rule in rules.sections if rule.metadata_key == "targets")
+    labels = [next(label.name for label in rules.labels if label.family == family) for family in fmt.REQUIRED_FAMILIES]
+    metadata = fmt.IssueMetadata.model_validate_json(
+        json.dumps(
+            {
+                "filed_on": "2026-11-09",
+                "bases": [{"repository": "usaturn/agent-workspace", "branch": "main", "sha": "0" * 40}],
+                "estimate": {"hours_low": 1, "hours_high": 2, "confidence": "high", "uncertainties": []},
+                "baselines": [],
+                "targets": [],
+                "discovery": {"links": [], "note": "メモ"},
+            }
+        )
+    )
+
+    def body_with(target_section: str) -> str:
+        sections = "\n\n".join(
+            f"## {rule.heading}\n\n"
+            + (target_section if rule == target_rule else "該当なし（このテストでは扱わない）")
+            for rule in rules.sections
+            if rule.required
+        )
+        return fmt.write_metadata(sections, metadata)
+
+    populated = body_with("| 指標 | 目標 |\n|---|---|\n| 手作業の時間 | 3 分以内 |")
+    result = fmt.check_issue(populated, labels, rules)
+    assert not result.complete
+    assert any(
+        problem.code == "section_metadata_empty" and problem.where == f"section:{target_rule.heading}"
+        for problem in result.problems
+    )
+
+    referenced = body_with(f"親 #9001 の「{target_rule.heading}」を参照する。この子に固有の指標は無い")
+    assert fmt.check_issue(referenced, labels, rules).complete
