@@ -1,0 +1,939 @@
+#!/usr/bin/env python3
+"""Issue の本文を、管理対象の範囲を変えずに整形する（Issue #869）。
+
+- ``prepare``: snapshot の本文を、編集できるスロットと ``planning-parallel-issues`` の管理対象に分ける
+- ``build``: 編集したスロットを管理対象と組み立て、整形前の本文の archive を末尾に足す
+- ``verify``: ``publish_issue.py`` の draft 本文を、snapshot・管理対象・archive と突き合わせる
+
+GitHub へ接続も投稿もしない。本文は UTF-8 のバイト列をそのまま文字列にして扱い、改行を変換しない。
+依存は標準ライブラリ・pydantic・``.agents/scripts/issue_format.py`` だけ（``tools.*`` は import しない）。
+"""
+
+import argparse
+import difflib
+import hashlib
+import importlib.util
+import json
+import re
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, NoReturn, cast
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+ManagedKind = Literal["board", "ledger", "child"]
+
+ROOT = Path(__file__).resolve().parents[4]
+FORMAT_MODULE = ROOT / ".agents/scripts/issue_format.py"
+FILE_MODE = 0o600
+ARCHIVE_SUMMARY = f"整形前の本文（{datetime.now(UTC).date().isoformat()} に issue-authoring が保存）"
+URL_PARTS = 4
+
+_BOARD_START = re.compile(r"^<!-- planning-parallel-issues:(?P<name>.+):start -->$")
+_BOARD_END = re.compile(r"^<!-- planning-parallel-issues:(?P<name>.+):end -->$")
+_CHILD_MARKER = re.compile(
+    r"^<!-- planning-parallel-issues board:(?P<board>\S+) child:(?P<child>\S+) parent:(?P<parent>[1-9][0-9]*) -->$"
+)
+_PLANNING_LINE = re.compile(r"^ {0,3}<!-- planning-parallel-issues")
+_COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
+_DETAILS_OPEN = re.compile(r"^<details><summary>[^<>]*</summary>$")
+_ORIGINAL_FENCE = re.compile(r"(?P<fence>`{3,}|~{3,})[ \t]*issue-format-original[ \t]*$")
+_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _load_format() -> Any:
+    """``issue_format.py`` を ``sys.modules`` に登録してから実行する。"""
+    spec = importlib.util.spec_from_file_location("issue_format", FORMAT_MODULE)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {FORMAT_MODULE}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["issue_format"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+fmt: Any = _load_format()
+
+
+class ReshapeError(ValueError):
+    """入力・範囲の曖昧さ・保存の失敗。CLI は標準エラー出力に理由を書いて終了コード 2 にする。"""
+
+
+class _Stop(Exception):
+    """処理を止める。``result`` を JSON として出し、終了コード 1 にする。"""
+
+    def __init__(self, result: dict[str, object]) -> None:
+        self.result = result
+        super().__init__(str(result.get("status")))
+
+
+class _Snapshot(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    number: int
+    html_url: str
+    body: str | None = None
+    pull_request: object | None = None
+
+    @property
+    def is_pull_request(self) -> bool:
+        return "pull_request" in self.model_fields_set
+
+
+class _DraftTarget(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    repository: str
+    number: int
+
+
+class _DraftExpected(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    body_sha256: str
+
+
+class _Draft(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    action: str
+    repository: str | None = None
+    body: str
+    target: _DraftTarget | None = None
+    expected: _DraftExpected | None = None
+
+
+@dataclass(frozen=True)
+class _Span:
+    start: int
+    end: int
+    start_line: int
+    end_line: int
+
+
+@dataclass(frozen=True)
+class ManagedRange:
+    """管理対象の範囲 1 つ。``text`` は本文から切り出したバイト同一の文字列。"""
+
+    kind: Literal["board", "ledger", "child"]
+    name: str
+    text: str
+    slot_index: int
+    start_line: int
+    end_line: int
+
+
+@dataclass(frozen=True)
+class PreparedBody:
+    """本文の分割結果。``segments`` は管理対象の数 + 1 個の編集可能なスロット。"""
+
+    body: str
+    segments: tuple[str, ...]
+    managed_ranges: tuple[ManagedRange, ...]
+    metadata: Any | None
+    metadata_block: str | None
+    archive: str | None
+    archive_body: str | None
+    content_without_appendices: str
+    archive_span: _Span | None = None
+    metadata_span: _Span | None = None
+
+    @property
+    def managed(self) -> tuple[ManagedRange, ...]:
+        """``managed_ranges`` の別名（管理対象の範囲）。"""
+        return self.managed_ranges
+
+    @property
+    def original(self) -> str:
+        """入力の本文の別名。"""
+        return self.body
+
+    @property
+    def has_archive(self) -> bool:
+        return self.archive is not None
+
+    @property
+    def child_marker(self) -> str | None:
+        return next((item.text for item in self.managed_ranges if item.kind == "child"), None)
+
+    @property
+    def expected_original(self) -> str:
+        """archive が保存していなければならない本文。"""
+        return self.archive_body if self.archive_body is not None else self.body
+
+
+@dataclass(frozen=True)
+class PreservationReport:
+    """完成本文が、管理対象・先頭マーカー・archive を保存しているかの検査結果。"""
+
+    managed_ranges_match: bool
+    expected_managed_count: int
+    actual_managed_count: int
+    child_marker_first: bool
+    archive_present: bool
+    archive_matches: bool
+    archive_wrapper_matches: bool
+    metadata_present: bool
+    problems: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return (
+            self.managed_ranges_match
+            and self.child_marker_first
+            and self.archive_present
+            and self.archive_matches
+            and self.archive_wrapper_matches
+        )
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "ok": self.ok,
+            "managed_ranges_match": self.managed_ranges_match,
+            "expected_managed_count": self.expected_managed_count,
+            "actual_managed_count": self.actual_managed_count,
+            "child_marker_first": self.child_marker_first,
+            "archive_present": self.archive_present,
+            "archive_matches": self.archive_matches,
+            "archive_wrapper_matches": self.archive_wrapper_matches,
+            "metadata_present": self.metadata_present,
+            "problems": list(self.problems),
+        }
+
+
+def _format_error(action: str, error: BaseException) -> ReshapeError:
+    problems = getattr(error, "problems", None)
+    detail = "; ".join(str(item) for item in problems) if problems else str(error)
+    return ReshapeError(f"{action}: {detail}")
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _line_end(body: str, lines: Sequence[Any], index: int) -> int:
+    """``index`` の行の終わり。次の LF も含め、行の単位で切り出す。"""
+    end = lines[index].start + len(lines[index].raw)
+    if end < len(body) and body[end] == "\n":
+        end += 1
+    return end
+
+
+def _line_span(body: str, lines: Sequence[Any], start: int, end: int) -> _Span:
+    return _Span(lines[start].start, _line_end(body, lines, end), start + 1, end + 1)
+
+
+def _overlaps(first: _Span, second: _Span) -> bool:
+    return first.start < second.end and second.start < first.end
+
+
+def _skip_blank(lines: Sequence[Any], index: int, step: int) -> int | None:
+    while 0 <= index < len(lines):
+        if lines[index].text.strip():
+            return index
+        index += step
+    return None
+
+
+def _fence_groups(lines: Sequence[Any]) -> list[tuple[int, int]]:
+    groups: list[tuple[int, int]] = []
+    index = 0
+    while index < len(lines):
+        if not lines[index].in_fence:
+            index += 1
+            continue
+        end = index
+        while end + 1 < len(lines) and lines[end + 1].in_fence:
+            end += 1
+        groups.append((index, end))
+        index = end + 1
+    return groups
+
+
+def _comment_covered(lines: Sequence[Any]) -> set[int]:
+    """HTML コメントを開いた行より後ろで、そのコメントの中にある行の添字（0 から数える）。"""
+    covered: set[int] = set()
+    comment_open = False
+    for index, line in enumerate(lines):
+        if line.in_fence:
+            continue
+        if comment_open:
+            covered.add(index)
+            if "-->" in line.text:
+                comment_open = False
+            continue
+        if _COMMENT_OPEN.match(line.text) and "-->" not in line.text:
+            comment_open = True
+    return covered
+
+
+def _find_archive(body: str, lines: Sequence[Any]) -> tuple[str, str, _Span] | None:
+    """``wrap_original`` の archive の包み全体・中の元本文・範囲を返す。"""
+    found = [group for group in _fence_groups(lines) if _ORIGINAL_FENCE.search(lines[group[0]].text)]
+    try:
+        unwrapped = fmt.unwrap_original(body)
+    except fmt.FormatError as error:
+        raise _format_error("the archive cannot be read", error) from None
+    if unwrapped is None:
+        return None
+    if len(found) != 1:
+        raise ReshapeError("the archive fence cannot be located uniquely")
+    opening, closing = found[0]
+    details = _skip_blank(lines, opening - 1, -1)
+    if details is None or not _DETAILS_OPEN.match(lines[details].text):
+        raise ReshapeError("the archive is not wrapped by a <details><summary> line")
+    after = _skip_blank(lines, closing + 1, 1)
+    if after is None or lines[after].text != "</details>":
+        raise ReshapeError("the archive is not closed by a </details> line")
+    covered = _comment_covered(lines)
+    if any(index in covered for index in (details, opening, closing, after)):
+        raise ReshapeError("the archive is inside an HTML comment")
+    span = _line_span(body, lines, details, after)
+    return body[span.start : span.end], unwrapped, span
+
+
+def _managed_ranges(body: str, lines: Sequence[Any]) -> tuple[list[tuple[ManagedKind, str, _Span]], str | None]:
+    """管理対象の範囲を、外側の範囲だけ返す。囲み・HTML コメントの中のマーカーは無視する。"""
+    stack: list[tuple[ManagedKind, str, int, str]] = []
+    ranges: list[tuple[ManagedKind, str, _Span]] = []
+    comment_open = False
+    child_marker: str | None = None
+    for index, line in enumerate(lines):
+        if line.in_fence:
+            continue
+        if comment_open:
+            if "-->" in line.text:
+                comment_open = False
+            continue
+        child = _CHILD_MARKER.fullmatch(line.text)
+        if child is not None:
+            if stack:
+                continue
+            if child_marker is not None:
+                raise ReshapeError("the body contains more than one child marker")
+            if index != 0:
+                raise ReshapeError("the child marker is not on the first line")
+            child_marker = line.text
+            ranges.append(("child", "child", _line_span(body, lines, index, index)))
+            continue
+        started = _BOARD_START.fullmatch(line.text)
+        ended = _BOARD_END.fullmatch(line.text)
+        if started is not None:
+            name = started["name"]
+            if name == "board:" or (name != "ledger" and not name.startswith("board:")):
+                raise ReshapeError(f"an unknown planning-parallel-issues range name is present: {name}")
+            kind: ManagedKind = "board" if name.startswith("board:") else "ledger"
+            stack.append((kind, name, index, line.text))
+            continue
+        if ended is not None:
+            if not stack or stack[-1][1] != ended["name"]:
+                raise ReshapeError(f"the managed range {ended['name']} has no matching start marker")
+            token = stack.pop()
+            if not stack:
+                ranges.append((token[0], token[1], _line_span(body, lines, token[2], index)))
+            continue
+        if _PLANNING_LINE.match(line.text):
+            raise ReshapeError(f"an unknown planning-parallel-issues marker is present on line {index + 1}")
+        if _COMMENT_OPEN.match(line.text) and "-->" not in line.text:
+            comment_open = True
+    if stack:
+        raise ReshapeError(f"the managed range {stack[-1][1]} is not closed")
+    ranges.sort(key=lambda item: item[2].start)
+    return ranges, child_marker
+
+
+def _expanded_appendix_span(body: str, lines: Sequence[Any], span: _Span) -> _Span:
+    """付録の前後の、内容を持たない空行を付録の範囲に含める。"""
+    start = span.start_line - 1
+    while start > 0 and not lines[start - 1].text.strip():
+        start -= 1
+    end = span.end_line - 1
+    trailing = body[_line_end(body, lines, end) :]
+    end_offset = len(body) if not trailing.strip() else span.end
+    return _Span(lines[start].start, end_offset, start + 1, span.end_line)
+
+
+def _remove_spans(text: str, absolute_start: int, spans: Sequence[_Span]) -> str:
+    """``text`` から、絶対位置の ``spans`` を除いてつなぐ。"""
+    absolute_end = absolute_start + len(text)
+    cursor = 0
+    pieces: list[str] = []
+    for span in sorted(spans, key=lambda item: item.start):
+        if span.end <= absolute_start or span.start >= absolute_end:
+            continue
+        start = max(span.start, absolute_start) - absolute_start
+        end = max(span.end, absolute_start) - absolute_start
+        if start < cursor:
+            start = cursor
+        if end <= cursor:
+            continue
+        pieces.append(text[cursor:start])
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _join_segments(segments: Sequence[str], managed: Sequence[ManagedRange]) -> str:
+    parts: list[str] = []
+    for index, item in enumerate(managed):
+        parts.append(segments[index])
+        parts.append(item.text)
+    parts.append(segments[-1])
+    return "".join(parts)
+
+
+def prepare_body(body: str) -> PreparedBody:
+    """本文を、編集可能なスロットと管理対象・archive・metadata に分ける。"""
+    try:
+        body.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ReshapeError("the body cannot be encoded as UTF-8") from None
+    lines = fmt.scan_lines(body)
+    try:
+        extracted = fmt.extract_block(body, "metadata")
+    except fmt.FormatError as error:
+        raise _format_error("the metadata block cannot be read", error) from None
+    metadata: Any | None = None
+    metadata_span: _Span | None = None
+    if extracted.status in ("broken", "unknown_version"):
+        raise ReshapeError(f"the metadata block cannot be read ({extracted.reason})")
+    if extracted.status == "ok":
+        metadata = extracted.value
+        if extracted.line is None or extracted.end_line is None:
+            raise ReshapeError("the metadata block has no position")
+        if extracted.line - 1 in _comment_covered(lines):
+            raise ReshapeError("the metadata block is inside an HTML comment")
+        metadata_span = _line_span(body, lines, extracted.line - 1, extracted.end_line - 1)
+
+    archive_result = _find_archive(body, lines)
+    archive: str | None = None
+    archive_body: str | None = None
+    archive_span: _Span | None = None
+    if archive_result is not None:
+        archive, archive_body, archive_span = archive_result
+
+    raw_ranges, child_marker = _managed_ranges(body, lines)
+    for _, name, span in raw_ranges:
+        for appendix in (metadata_span, archive_span):
+            if appendix is not None and _overlaps(span, appendix):
+                raise ReshapeError(f"the managed range {name} overlaps an archive or metadata block")
+    managed = tuple(
+        ManagedRange(kind, name, body[span.start : span.end], index, span.start_line, span.end_line)
+        for index, (kind, name, span) in enumerate(raw_ranges)
+    )
+    appendix_spans = [
+        _expanded_appendix_span(body, lines, span) for span in (archive_span, metadata_span) if span is not None
+    ]
+    segments: list[str] = []
+    previous = 0
+    for _, _, span in raw_ranges:
+        segments.append(_remove_spans(body[previous : span.start], previous, appendix_spans))
+        previous = span.end
+    segments.append(_remove_spans(body[previous:], previous, appendix_spans))
+    if len(segments) != len(managed) + 1:
+        raise ReshapeError("the body could not be split into slots")
+    content_without_appendices = _join_segments(segments, managed)
+    if child_marker is not None and segments[0] != "":
+        raise ReshapeError("the child marker must be at the start of the body")
+    return PreparedBody(
+        body=body,
+        segments=tuple(segments),
+        managed_ranges=managed,
+        metadata=metadata,
+        metadata_block=body[metadata_span.start : metadata_span.end] if metadata_span is not None else None,
+        archive=archive,
+        archive_body=archive_body,
+        content_without_appendices=content_without_appendices,
+        archive_span=archive_span,
+        metadata_span=metadata_span,
+    )
+
+
+def _append_appendix(prefix: str, appendix: str) -> str:
+    if not prefix:
+        return appendix
+    newline = "\r\n" if "\r\n" in prefix else "\n"
+    if prefix.endswith(newline + newline):
+        return prefix + appendix
+    if prefix.endswith(newline):
+        return prefix + newline + appendix
+    return prefix + newline + newline + appendix
+
+
+def build_body(body: str, segments: Sequence[str]) -> str:
+    """編集したスロットを管理対象と組み立て、archive を 1 つ足した本文を返す。"""
+    prepared = prepare_body(body)
+    if len(segments) != len(prepared.managed_ranges) + 1:
+        raise ReshapeError(
+            f"the segments must contain {len(prepared.managed_ranges) + 1} strings, not {len(segments)}"
+        )
+    if prepared.child_marker is not None and segments[0] != "":
+        raise ReshapeError("the child marker must stay on the first line; the first slot must be empty")
+    candidate = _join_segments(segments, prepared.managed_ranges)
+    archive = prepared.archive
+    if archive is None:
+        try:
+            archive = fmt.wrap_original(body, summary=ARCHIVE_SUMMARY)
+        except fmt.FormatError as error:
+            raise _format_error("the original body cannot be wrapped", error) from None
+    candidate = _append_appendix(candidate, archive)
+    try:
+        candidate_prepared = prepare_body(candidate)
+    except ReshapeError as error:
+        raise ReshapeError(f"the composed body cannot be read back ({error})") from None
+    if candidate_prepared.metadata is not None:
+        raise ReshapeError("the build body must not contain a metadata block")
+    report = verify_body(body, candidate)
+    if not report.ok:
+        detail = "; ".join(report.problems)
+        raise ReshapeError(f"the composed body does not preserve the managed content ({detail})")
+    return candidate
+
+
+def verify_body(original: str, candidate: str) -> PreservationReport:
+    """完成本文が、元の本文の管理対象・先頭マーカー・archive を保存しているか検査する。"""
+    prepared = prepare_body(original)
+    composed = prepare_body(candidate)
+    expected = [(item.kind, item.name, item.text) for item in prepared.managed_ranges]
+    actual = [(item.kind, item.name, item.text) for item in composed.managed_ranges]
+    problems: list[str] = []
+    managed_match = expected == actual
+    if not managed_match:
+        problems.append(f"the managed ranges changed: expected {len(expected)} ranges, found {len(actual)}")
+    expected_child = prepared.child_marker
+    actual_child = composed.child_marker
+    child_first = actual_child == expected_child and (actual_child is None or composed.segments[0] == "")
+    if not child_first:
+        problems.append("the child marker is missing, changed, or no longer on the first line")
+    archive_present = composed.archive is not None
+    archive_matches = archive_present and composed.archive_body == prepared.expected_original
+    if not archive_matches:
+        problems.append("the archive does not contain the original body")
+    wrapper_matches = prepared.archive is None or composed.archive == prepared.archive
+    if not wrapper_matches:
+        problems.append("the existing archive wrapper changed")
+    return PreservationReport(
+        managed_ranges_match=managed_match,
+        expected_managed_count=len(expected),
+        actual_managed_count=len(actual),
+        child_marker_first=child_first,
+        archive_present=archive_present,
+        archive_matches=archive_matches,
+        archive_wrapper_matches=wrapper_matches,
+        metadata_present=composed.metadata is not None,
+        problems=tuple(problems),
+    )
+
+
+def _without_span(text: str, span: _Span | None) -> str:
+    if span is None:
+        return text
+    return text[: span.start] + text[span.end :]
+
+
+def _unified_diff(before: str, after: str, *, fromfile: str, tofile: str) -> str:
+    return "".join(
+        difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=fromfile,
+            tofile=tofile,
+        )
+    )
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        raise ReshapeError(f"cannot read {path}: {error.__class__.__name__}") from None
+
+
+def _read_json(path: Path) -> object:
+    try:
+        return json.loads(_read_text(path))
+    except json.JSONDecodeError as error:
+        raise ReshapeError(f"{path} is not valid JSON at character {error.pos}") from None
+
+
+def _load_snapshot(path: Path, repository: str, issue: int) -> _Snapshot:
+    try:
+        snapshot = _Snapshot.model_validate(_read_json(path))
+    except ValidationError as error:
+        detail = "; ".join(
+            f"{'.'.join(str(item) for item in problem['loc'])}: {problem['msg']}"
+            for problem in error.errors(include_input=False)
+        )
+        raise ReshapeError(f"{path} is not an issue snapshot ({detail})") from None
+    if "body" not in snapshot.model_fields_set:
+        raise ReshapeError("the snapshot has no body key")
+    if snapshot.number != issue:
+        raise ReshapeError(f"the snapshot is for issue {snapshot.number}, not {issue}")
+    if snapshot.is_pull_request:
+        raise ReshapeError("the snapshot is a pull request, not an issue")
+    parts = urlparse(snapshot.html_url).path.strip("/").split("/")
+    if len(parts) == URL_PARTS and parts[2] == "pull":
+        raise ReshapeError("the snapshot is a pull request, not an issue")
+    if len(parts) != URL_PARTS or parts[2] != "issues":
+        raise ReshapeError(f"the snapshot URL is not an issue URL: {snapshot.html_url}")
+    try:
+        int(parts[3])
+    except ValueError:
+        raise ReshapeError(f"the snapshot URL has no issue number: {snapshot.html_url}") from None
+    if int(parts[3]) != issue:
+        raise ReshapeError(f"the snapshot URL is for issue {parts[3]}, not {issue}")
+    if f"{parts[0]}/{parts[1]}".casefold() != repository.casefold():
+        raise ReshapeError(f"the snapshot is not for {repository}")
+    try:
+        rules = fmt.load_rules(repository)
+    except fmt.FormatError as error:
+        raise _format_error(f"the rules for {repository} cannot be read", error) from None
+    if rules.repository.casefold() != repository.casefold():
+        raise ReshapeError(f"the snapshot is not for the registered repository {rules.repository}")
+    return snapshot
+
+
+def _body_of(snapshot: _Snapshot) -> str:
+    return snapshot.body if snapshot.body is not None else ""
+
+
+def _out_dir(path: str) -> Path:
+    directory = Path(path).resolve()
+    if directory.exists():
+        if not directory.is_dir():
+            raise ReshapeError(f"--out-dir is not a directory: {directory}")
+        if any(directory.iterdir()):
+            raise ReshapeError(f"--out-dir must be empty: {directory}")
+    else:
+        try:
+            directory.mkdir(parents=True)
+        except OSError as error:
+            raise ReshapeError(f"cannot create --out-dir {directory}: {error.strerror}") from None
+    return directory
+
+
+def _write_bytes(directory: Path, name: str, data: bytes) -> Path:
+    path = directory / name
+    try:
+        with path.open("xb") as handle:
+            handle.write(data)
+    except OSError as error:
+        raise ReshapeError(f"cannot write {path}: {error.strerror}") from None
+    path.chmod(FILE_MODE)
+    return path
+
+
+def _write_text(directory: Path, name: str, text: str) -> Path:
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ReshapeError(f"{name} cannot be encoded as UTF-8") from None
+    return _write_bytes(directory, name, data)
+
+
+def _write_json(directory: Path, name: str, value: object) -> Path:
+    return _write_text(directory, name, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def _manifest(prepared: PreparedBody, repository: str, issue: int) -> dict[str, object]:
+    return {
+        "version": 1,
+        "repository": repository,
+        "issue": issue,
+        "body_sha256": _sha256_text(prepared.body),
+        "body_length": len(prepared.body),
+        "limit": fmt.BODY_LIMIT,
+        "segment_count": len(prepared.segments),
+        "managed_count": len(prepared.managed_ranges),
+        "managed": [
+            {
+                "kind": item.kind,
+                "name": item.name,
+                "slot_index": item.slot_index,
+                "start_line": item.start_line,
+                "end_line": item.end_line,
+                "length": len(item.text),
+                "sha256": _sha256_text(item.text),
+            }
+            for item in prepared.managed_ranges
+        ],
+        "archive": prepared.archive is not None,
+        "archive_body_sha256": _sha256_text(prepared.archive_body) if prepared.archive_body is not None else None,
+        "metadata": prepared.metadata is not None,
+    }
+
+
+def _prepare(args: argparse.Namespace) -> dict[str, object]:
+    snapshot = _load_snapshot(Path(args.read_json), args.repo, args.issue)
+    prepared = prepare_body(_body_of(snapshot))
+    directory = _out_dir(args.out_dir)
+    original = _write_text(directory, "original.md", prepared.body)
+    segments = _write_json(directory, "segments.json", list(prepared.segments))
+    manifest = _write_json(directory, "manifest.json", _manifest(prepared, args.repo, args.issue))
+    metadata_path: Path | None = None
+    if prepared.metadata is not None:
+        metadata_path = _write_json(directory, "metadata.json", prepared.metadata.model_dump(mode="json"))
+    return {
+        "status": "prepared",
+        "repository": args.repo,
+        "issue": args.issue,
+        "original": str(original),
+        "segments": str(segments),
+        "manifest": str(manifest),
+        "metadata": str(metadata_path) if metadata_path is not None else None,
+        "segment_count": len(prepared.segments),
+        "managed_count": len(prepared.managed_ranges),
+        "body_length": len(prepared.body),
+        "remaining": fmt.BODY_LIMIT - len(prepared.body),
+        "archive": prepared.archive is not None,
+    }
+
+
+def _load_segments(path: Path, expected: int) -> list[str]:
+    parsed = _read_json(path)
+    if not isinstance(parsed, list):
+        raise ReshapeError(f"{path} must be a JSON array of strings")
+    values: list[str] = []
+    for item in cast("list[object]", parsed):
+        if not isinstance(item, str):
+            raise ReshapeError(f"{path} must be a JSON array of strings")
+        values.append(item)
+    if len(values) != expected:
+        raise ReshapeError(f"{path} must contain {expected} strings, not {len(values)}")
+    return values
+
+
+def _projected_with_metadata(body: str, metadata: Any | None) -> str:
+    if metadata is None:
+        return body
+    try:
+        return fmt.write_metadata(body, metadata)
+    except fmt.FormatError as error:
+        raise _format_error("the metadata cannot be written", error) from None
+
+
+def _too_large(prepared: PreparedBody, projected: str, *, repository: str, issue: int) -> _Stop:
+    managed_length = sum(len(item.text) for item in prepared.managed_ranges)
+    return _Stop(
+        {
+            "status": "too_large",
+            "repository": repository,
+            "issue": issue,
+            "original_length": len(prepared.body),
+            "managed_length": managed_length,
+            "assembled_length": len(projected),
+            "limit": fmt.BODY_LIMIT,
+            "remaining": fmt.BODY_LIMIT - len(projected),
+        }
+    )
+
+
+def _build(args: argparse.Namespace) -> dict[str, object]:
+    snapshot = _load_snapshot(Path(args.read_json), args.repo, args.issue)
+    original = _body_of(snapshot)
+    prepared = prepare_body(original)
+    segments = _load_segments(Path(args.segments_file), len(prepared.managed_ranges) + 1)
+    built = build_body(original, segments)
+    composed = prepare_body(built)
+    projected = _projected_with_metadata(built, prepared.metadata)
+    if len(projected) > fmt.BODY_LIMIT:
+        raise _too_large(prepared, projected, repository=args.repo, issue=args.issue)
+    report = verify_body(original, built)
+    if not report.ok:
+        raise _Stop(
+            {
+                "status": "preservation_failed",
+                "repository": args.repo,
+                "issue": args.issue,
+                "preservation": report.as_dict(),
+            }
+        )
+    diff = _unified_diff(
+        prepared.content_without_appendices,
+        composed.content_without_appendices,
+        fromfile="元の本文（archiveとmetadataを除く）",
+        tofile="新しい本文（archiveを除く）",
+    )
+    directory = _out_dir(args.out_dir)
+    body_path = _write_text(directory, "body.md", built)
+    diff_path = _write_text(directory, "diff.patch", diff)
+    return {
+        "status": "built",
+        "repository": args.repo,
+        "issue": args.issue,
+        "body": str(body_path),
+        "diff": str(diff_path),
+        "body_length": len(built),
+        "projected_length": len(projected),
+        "limit": fmt.BODY_LIMIT,
+        "remaining": fmt.BODY_LIMIT - len(projected),
+        "managed_count": len(prepared.managed_ranges),
+        "archive_added": prepared.archive is None,
+        "archive_reused": prepared.archive is not None,
+        "metadata": prepared.metadata is not None,
+        "preservation": report.as_dict(),
+    }
+
+
+def _load_draft(path: Path) -> tuple[bytes, _Draft]:
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise ReshapeError(f"cannot read {path}: {error.strerror}") from None
+    try:
+        draft = _Draft.model_validate_json(raw)
+    except ValidationError as error:
+        detail = "; ".join(
+            f"{'.'.join(str(item) for item in problem['loc'])}: {problem['msg']}"
+            for problem in error.errors(include_input=False)
+        )
+        raise ReshapeError(f"{path} is not a publish_issue draft ({detail})") from None
+    return raw, draft
+
+
+def _verify(args: argparse.Namespace) -> dict[str, object]:
+    snapshot = _load_snapshot(Path(args.read_json), args.repo, args.issue)
+    original = _body_of(snapshot)
+    prepared = prepare_body(original)
+    draft_path = Path(args.draft).resolve() / "draft.json"
+    raw, draft = _load_draft(draft_path)
+    if draft.action != "update":
+        raise ReshapeError(f"the draft action is {draft.action}, not update")
+    if draft.target is None:
+        raise ReshapeError("the draft has no target issue")
+    if draft.target.number != args.issue or draft.target.repository.casefold() != args.repo.casefold():
+        raise ReshapeError(
+            f"the draft is for {draft.target.repository}#{draft.target.number}, not {args.repo}#{args.issue}"
+        )
+    if draft.repository is not None and draft.repository.casefold() != args.repo.casefold():
+        raise ReshapeError(f"the draft repository is {draft.repository}, not {args.repo}")
+    if draft.expected is None:
+        raise ReshapeError("the draft has no expected state; an update draft is required")
+    snapshot_sha = _sha256_text(original)
+    expected_sha = draft.expected.body_sha256.casefold()
+    if _SHA256.fullmatch(expected_sha) is None:
+        raise ReshapeError("the draft expected.body_sha256 is not a SHA-256")
+    if expected_sha != snapshot_sha:
+        raise _Stop(
+            {
+                "status": "expected_mismatch",
+                "repository": args.repo,
+                "issue": args.issue,
+                "snapshot_body_sha256": snapshot_sha,
+                "expected_body_sha256": expected_sha,
+            }
+        )
+    if len(draft.body) > fmt.BODY_LIMIT:
+        raise _Stop(
+            {
+                "status": "too_large",
+                "repository": args.repo,
+                "issue": args.issue,
+                "body_length": len(draft.body),
+                "limit": fmt.BODY_LIMIT,
+                "remaining": fmt.BODY_LIMIT - len(draft.body),
+            }
+        )
+    report = verify_body(original, draft.body)
+    if not report.ok:
+        raise _Stop(
+            {
+                "status": "preservation_failed",
+                "repository": args.repo,
+                "issue": args.issue,
+                "preservation": report.as_dict(),
+            }
+        )
+    composed = prepare_body(draft.body)
+    diff = _unified_diff(
+        _without_span(original, prepared.archive_span),
+        _without_span(draft.body, composed.archive_span),
+        fromfile="元の本文（archiveを除く）",
+        tofile="draftの本文（archiveを除く）",
+    )
+    directory = _out_dir(args.out_dir)
+    body_path = _write_text(directory, "body.md", draft.body)
+    diff_path = _write_text(directory, "diff.patch", diff)
+    report_path = _write_json(directory, "preservation.json", report.as_dict())
+    return {
+        "status": "verified",
+        "repository": args.repo,
+        "issue": args.issue,
+        "draft": str(draft_path),
+        "draft_sha256": hashlib.sha256(raw).hexdigest(),
+        "draft_body_sha256": _sha256_text(draft.body),
+        "expected_body_sha256": expected_sha,
+        "snapshot_body_sha256": snapshot_sha,
+        "body": str(body_path),
+        "diff": str(diff_path),
+        "preservation": str(report_path),
+        "preservation_report": report.as_dict(),
+        "metadata": composed.metadata is not None,
+    }
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        sys.stderr.write(f"reshape_issue: {message}\n")
+        raise SystemExit(2)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(prog="reshape_issue.py", description="Issue の本文を管理対象を保って整形する")
+    commands = parser.add_subparsers(dest="command", required=True)
+    prepare = commands.add_parser("prepare", help="本文をスロットと管理対象に分ける")
+    prepare.add_argument("--repo", required=True, metavar="OWNER/NAME")
+    prepare.add_argument("--issue", required=True, type=int)
+    prepare.add_argument("--read-json", required=True, metavar="PATH")
+    prepare.add_argument("--out-dir", required=True, metavar="DIR")
+    build = commands.add_parser("build", help="編集したスロットを組み立てる")
+    build.add_argument("--repo", required=True, metavar="OWNER/NAME")
+    build.add_argument("--issue", required=True, type=int)
+    build.add_argument("--read-json", required=True, metavar="PATH")
+    build.add_argument("--segments-file", required=True, metavar="PATH")
+    build.add_argument("--out-dir", required=True, metavar="DIR")
+    verify = commands.add_parser("verify", help="draft の本文を検査する")
+    verify.add_argument("--repo", required=True, metavar="OWNER/NAME")
+    verify.add_argument("--issue", required=True, type=int)
+    verify.add_argument("--read-json", required=True, metavar="PATH")
+    verify.add_argument("--draft", required=True, metavar="DIR")
+    verify.add_argument("--out-dir", required=True, metavar="DIR")
+    return parser
+
+
+def _dispatch(args: argparse.Namespace) -> dict[str, object]:
+    if args.command == "prepare":
+        return _prepare(args)
+    if args.command == "build":
+        return _build(args)
+    return _verify(args)
+
+
+def _print_json(data: object) -> None:
+    sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as requested:
+        return requested.code if isinstance(requested.code, int) else 0
+    try:
+        result = _dispatch(args)
+    except _Stop as stop:
+        _print_json(stop.result)
+        return 1
+    except (ReshapeError, fmt.FormatError, OSError, UnicodeError) as error:
+        sys.stderr.write(f"reshape_issue: {error}\n")
+        return 2
+    _print_json(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
