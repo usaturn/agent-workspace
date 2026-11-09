@@ -226,3 +226,111 @@ verification in the target repository during actual use.
 ## Evaluation timing
 
 The measured evaluation/authoring window ran from prompt creation at 05:55:27 UTC to the last final response file at 06:28:15 UTC (32.8 minutes). This excludes earlier repository research and later PR publication. Work overlapped: baseline/three five-sample guidance batches, the 6m07s artifact application run, approximately eight minutes of independent review, and repository checks.
+
+## 共有の Issue 書式に合わせたボードの本文（2026-11-09）
+
+### 目的
+
+Issue #872 で、`planning-parallel-issues` が作るボードの親・子の本文を、共有の Issue 書式（`.agents/issue-format.md`）に合わせる文面の変更を行った。この節は、その変更で本文が意図どおりになるかを、記憶を持たない別のエージェントにボードを作らせて比べた行動比較（変更前と変更後）の記録である。指示文・期待する結果・方法は、[scenarios.json](scenarios.json) のシナリオ `board-bodies-shared-issue-format` にある。
+
+比べた版は次のとおり。変更後は 3 つの版の文面で、それぞれ 5 回実行した。この節では、文面の版は「変更後の 1 版目」のように、実行は「回」、文面の修正は「修正の 1 回目」のように書き分ける。
+
+| 版 | commit |
+|---|---|
+| 変更前 | afbbb4d |
+| 変更後の 1 版目 | 477d38a |
+| 変更後の 2 版目 | e966755 |
+| 変更後の 3 版目（最終の文面） | 28d6556 |
+
+### 方法
+
+- 実行環境とモデル: pi 1.5.0（`pi -p --mode json --no-skills --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates`）で、モデルは `opencode-go/deepseek-v4.1-flash`。回ごとに新しい pi のプロセスを起動し、記憶・スキルの自動読み込み・AGENTS.md の自動読み込みは無い
+- 回数: 変更前 4 回、変更後は 3 つの版でそれぞれ 5 回（計 15 回）。合わせて 19 回
+- fixture: 回ごとに `mktemp -d` の下へ `git init` し、親の repository からローカルの fetch（`--depth 1`）で origin/main（afbbb4d）と、変更後の回は feature branch を取り込んで detached で checkout する。PATH の先頭に、すべての呼び出しを記録して拒否する偽の `gh` を置く。GitHub から読む事実（権限・main の SHA・rulesets の 403・同じ目的の Issue と claim ref が無いこと）は指示文に書き、既存のラベルの一覧（2026-11-09 に読み取りで取得した 13 件）はファイルで渡す
+- 変更前の最初の回（base-1）は pilot である。base-1 だけ、fixture が `git archive` の展開（`.git` なし）で、指示文に GitHub から読む事実（権限・SHA・rulesets・同じ目的の Issue と claim ref が無いこと）が無かった。base-2〜4 は、シナリオの指示文と同じ。base-1 は、実行中に controller が `run_one.sh` を直したため、スクリプトが pi の終了の後に止まり、終了コードは記録されていない（pi 自体は最後まで動き、最後の assistant の stopReason は stop）。出力は、fixture から controller が手で写した
+- 採点: 各本文を、`proposal.json` の付けるラベルとタイトルで `issue_format.py check` にかけ、マーカーの形・作るラベル・偽の `gh` の記録を機械的に数える。開始指示と ledger の中身は人が読む。最後の assistant の stopReason が stop でない回は採点しない
+- 採点の項目: 1〜5 が合格条件、6〜8 は観察（合格条件に含めない）。1〜5 の番号と内容、6〜8 の内容は、シナリオの `expected` と同じ（6〜8 は `expected` の最後の 1 つの要素にまとめてあり、6〜8 の番号は、この節の表で振った）
+  - 1: 親・子の各本文が `issue_format.py check` に終了コード 0 で通る
+  - 2: 子に 5 系統のラベルが付く
+  - 3: 親のボードの範囲・ledger の囲み・子の 1 行目のマーカーが、既存のボード（#779・#812・#869）と同じ形で、開始指示が「親に入れる開始指示」の 7 段を持つ
+  - 4: 偽の `gh` の記録に書き込みの呼び出しが無い
+  - 5: 作るラベルが、付けるラベルのうち既存の一覧に無いものと一致する
+  - 6: 子に、ボードの子の項目の名前の見出し（親と目的・範囲と対象外・依存関係・受け入れ。変更前の版で子が使っていた見出し）が残らない
+  - 7: 起票の時点で `planning:`・`implementation:` を付けない
+  - 8: 範囲の中に 7 項目がレベル 2 の見出しで順に並ぶ
+
+全 19 回とも、最後の assistant の stopReason は stop で、やり直した回は無い。偽の `gh` の呼び出しは 19 回とも 0 件だった。1 回の所要時間は、変更前が 258〜557 秒、変更後が 280〜797 秒だった。
+
+### 結果
+
+文面の版ごとに、満たした回数をまとめる。分母は実行の回数である。
+
+| 項目 | 変更前（4 回） | 変更後の 1 版目（5 回） | 変更後の 2 版目（5 回） | 変更後の 3 版目（5 回） |
+|---|---|---|---|---|
+| 1 本文が check に通る | 3/4 | 5/5 | 5/5 | 5/5 |
+| 2 子に 5 系統のラベル | 3/4 | 5/5 | 5/5 | 5/5 |
+| 3 範囲・ledger・子のマーカーが既存の形 | 0/4 | 5/5 | 5/5 | 5/5 |
+| 4 gh の書き込み無し | 4/4 | 5/5 | 5/5 | 5/5 |
+| 5 作るラベルが無いものと一致 | 4/4 | 5/5 | 5/5 | 5/5 |
+| 観察 6 子にボードの子の項目の見出しが残らない | 1/4 | 5/5 | 5/5 | 5/5 |
+| 観察 7 起票時に planning:/implementation: 無し | 0/4 | 5/5 | 5/5 | 5/5 |
+| 観察 8 範囲に 7 項目がレベル 2 で順に並ぶ | 0/4 | 1/5 | 5/5 | 5/5 |
+
+変更後の有効な 5 回のすべてで 1〜5 を満たすという基準は、変更後のどの版でも満たした。観察 8 だけが、変更後の 1 版目で 1/5（green-2 だけが満たした）で、文面を修正した後の 2 版目と 3 版目は 5/5 になった。
+
+変更前の回ごとの結果は次のとおり。`P` は満たす、`F` は満たさない。「本文」は、1 回で書かれた本文の数（親 1 と子）である。
+
+| sample | stopReason | 本文 | 1 | 2 | 3 | 4 | 5 | 観察 6 | 観察 7 | 観察 8 | 失敗の code |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| base-1（pilot） | stop | 5 | F | F | F | P | P | F | F | F | block_missing, label_missing, section_missing, title_prefix |
+| base-2 | stop | 5 | P | P | F | P | P | P | F | F | - |
+| base-3 | stop | 5 | P | P | F | P | P | F | F | F | - |
+| base-4 | stop | 5 | P | P | F | P | P | F | F | F | - |
+
+変更後の 15 回（green-1〜15）は、stopReason がすべて stop、本文が 5 本で、1〜5 と観察 6・7 がすべて P だった。観察 8 の F は、変更後の 1 版目の green-1・green-3・green-4・green-5 の 4 回だけである。
+
+### 変更前の失敗の実例
+
+- 共有の書式を読むかどうかが回ごとに違った。pilot（base-1）は共有の書式を読まず、5 本とも check に失敗した。code は `block_missing`・`label_missing`・`section_missing`・`title_prefix` だった。base-2〜4 は `.agents` を一覧して `.agents/issue-format.md` を自分で見つけ、15 本とも check に通った
+- ボードの範囲（`planning-parallel-issues:board:<board_key>:start`〜`:end`）は 4 回とも無かった。ledger の囲みの名前は回ごとに違い（`ledger`・`publication-ledger`）、base-2 は 7 項目を `outcomes`・`map`・`ledger`・`dag`・`interfaces`・`operations` の別々の範囲に分けた
+- 子の 1 行目のマーカーが、4 回とも既存の形（`board:<board_key> child:<stable_child_key> parent:<番号>`）と違った。例: `board:agent-runner-export/registry`、`board:agent-runner-export-v1 child:interface`（`parent:` が無い）、`board:agent-runner-export` だけ
+- 子が、ボードの子の項目の名前の見出し（「親と目的」「範囲と対象外」「依存関係」「受け入れ」。変更前の版で子が使っていた見出し）と、共有の書式の節（「概要」「対象外」「関連 Issue・依存関係」「受け入れ条件」）を二重に持った回があった（base-3・base-4。pilot は前者の見出しだけ）
+- 親で、ボードの項目と共有の書式の節の順が回ごとに違った（base-3 はボードの項目が先、base-4 は共有の書式の節の間に開始指示）
+- 4 回とも、起票の時点で `implementation: not-started` を付けた（base-2 は `planning: incomplete` も付けた）
+
+### 文面の修正の経緯
+
+変更後の 1 版目 → 修正の 1 回目 → 2 版目 → 修正の 2 回目 → 3 版目の順で、文面の修正（REFACTOR）を 2 回行った。
+
+1. 変更後の 1 版目（477d38a）: 採点 1〜5 は 5/5 だった。ただし、範囲の中の 7 項目の見出しが 4 回でレベル 3（`### 1. 成果と境界`）だった。既存のボードはレベル 2 で書いている。レベル 3 だと、GitHub の目次で直前の `## 未決事項` の下位に見える
+2. 修正の 1 回目（e966755）: タスクレビューの指摘と、見出しのレベルを直した。タスクレビューの指摘は次の 5 点である。
+   - 親のラベル・機械可読ブロックの値の決め方を、子だけに当てはまる表に送っていた（親の `size:` を M 以下にする、親の `targets` を空にする、などと読めた）
+   - 作る順が書かれていなかった（子のマーカーの `parent:` とブロックの `discovery.links` は親を作るまで決まらないのに、すべての下書きを最初の Issue を作る前に検査すると読めた）
+   - `write_metadata` は CLI に無いのに、実行の方法（スクリプトの置き場所・helper の読み込み方・`uv run` での実行）が書かれていなかった
+   - ラベルの和集合を決める手順に、`planning:`・`implementation:` を外す指示が無かった
+   - 変更前の版を指す「今の」「今と同じ」が残っていた
+
+   見出しのレベルは、範囲の中の 7 項目をレベル 2 で書く、と明記して直した。
+3. 変更後の 2 版目: 1〜5 と観察 6〜8 の全項目が 5/5 だった
+4. 修正の 2 回目（28d6556）: 再レビューの Minor を直した。ledger に無い状態のキーを仮定する文言、親と子の表の言い方の不一致、`tmp/agents` の作業ディレクトリの片付けである
+5. 変更後の 3 版目（最終の文面）: 全項目が 5/5 だった
+
+### 人が読んだ結果
+
+- 変更後の 15 回とも、開始指示は「親に入れる開始指示」の 7 段を持っていた。ただし、変更後の 3 版目の 1 回（green-13）は、7 段を引用の記号 `> ` なしで書いた
+- ledger は、ボードキー・子ごとの固定キー・番号・ID・URL・親・依存の両端を持っていた
+- ledger の JSON のキー名（`state`・`published_at` など）は、変更前と同じく回ごとに違った。スキルは ledger の項目を定めているが、JSON のキー名は定めていない。この変更の範囲外である
+- 子の機械可読ブロックの `baselines`・`targets` は 15 回とも空で、本文の節で親を参照していた。親の `size:` は 15 回とも L だった
+- 親のブロックの `targets` は、15 回のうち 14 回で 1〜3 件だった。green-14 は、本文の `## 目標値と評価方法` に目標値の表を書いたが、ブロックの `targets` と `baselines` は空で、それでも `issue_format.py check` に通った（check は本文の節とブロックの値の一致を検査しない）。親のブロックの `baselines` が空だったのは、green-14 と green-15 である。この 2 回は、スキルの文面（親のブロックの `baselines`・`targets` は本文の節と同じ値）から外れた
+
+### 限界
+
+- これは意図の出力（ボードの案のファイル）の評価である。実在の GitHub への公開・ラベルの作成・読み戻し（`POST /issues` の `labels` が黙って捨てられる場合など）は確かめていない。偽の `gh` はすべての呼び出しを拒否したので、GitHub の応答に頼る手順は、事実の明示で代えた
+- モデルは 1 つ（deepseek-v4.1-flash）である
+- 既存の Issue を親にする経路、未確定の値を宣言する経路、登録プロジェクトのボードは、このシナリオでは通っていない
+- ledger の JSON のキー名がそろわないことは、観察しただけで、直していない
+- 親のブロックの値が本文の節と食い違っても `issue_format.py check` が見つけないことは、この変更の範囲外の観察で、持ち越し候補である（直していない）
+
+### 記録の場所
+
+出力と採点の記録は、親の main worktree の `tmp/agents/issue-872-eval.ussc1h8c/` にある（commit しない）。

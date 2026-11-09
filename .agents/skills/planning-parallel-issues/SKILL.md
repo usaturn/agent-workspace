@@ -13,7 +13,7 @@ description: タスクに GitHub の親 Issue と並行して進める Sub Issue
 
 | 依頼 | 必要な手順 | 完了の条件 |
 |---|---|---|
-| タスクを分解する。親 Issue と Sub Issue を作成・更新する | [issue-board.md](references/issue-board.md) と [github-operations.md](references/github-operations.md) を読む | 公開したボード、native の関係、確認済みの開始指示 |
+| タスクを分解する。親 Issue と Sub Issue を作成・更新する | [issue-board.md](references/issue-board.md) と [github-operations.md](references/github-operations.md) を読む。親・子の本文・ラベル・機械可読ブロックの書式として、共有の Issue 書式 [.agents/issue-format.md](../../issue-format.md) も読む | 公開したボード、native の関係、確認済みの開始指示 |
 | 親から始める。着手できる子を 1 つ引き受ける | [session-workflow.md](references/session-workflow.md) と [github-operations.md](references/github-operations.md) を読む | 1 つの子の Spec → Plan → 対の handoff、復元の確認、claim の解放 |
 | 両方 | ボードを作成・確認してから、条件を満たす子を 1 つ引き受ける | 両方の完了の条件 |
 
@@ -21,7 +21,7 @@ description: タスクに GitHub の親 Issue と並行して進める Sub Issue
 
 ## 完了の規則
 
-- **ボード:** 具体的な受け入れ基準、依存関係の DAG、ファイルの担当、共有インターフェースの担当者、検証、native の Sub Issue と `blocked_by`、親の中の自己完結した開始指示。参照文書が定める必須の出力項目に従う。
+- **ボード:** 具体的な受け入れ基準、依存関係の DAG、ファイルの担当、共有インターフェースの担当者、検証、native の Sub Issue と `blocked_by`、親の中の自己完結した開始指示。参照文書が定める必須の出力項目に従う。親・子の本文は、共有の書式の必須の節にボード固有の項目を足した形にし、親・子に 5 系統のラベルと機械可読ブロックを付ける。公開の前と公開後の読み戻しで `issue_format.py check` に通し、不足するラベルは利用者の承認を得てから作る。詳細は `issue-board.md` と `github-operations.md` に置き、ここには写さない。
 - **選択:** 判断の前に、子、コメントの全ページ、依存先の結果、PR、claim ref を取得し直す。コメントの 1 回分の応答だけでは証拠として不完全である。GitHub CLI では `gh api --paginate` を使う。親にある Ready の表示は snapshot である。既定の完了条件を満たすのは、`state_reason=completed` で close された先行 Issue だけである。`not_planned` と `duplicate` は条件を満たさない。duplicate の先行 Issue はボード上で重複先の Issue に置き換え、選択の前にその Issue を確かめる。マージされていない必須の PR や、別のセッションの claim も、その子の選択を妨げる。
 - **所有権:** 一意の空の claim commit を作り、固定の remote ref を 1 つアトミックに新規作成する。ref を作る前に、その commit の SHA を保存する。書き込みの前に所有権を確かめ直す。解放は expected-SHA の lease で行う。コメントと assignee は状況を見せるためのもので、ロックではない。
 - **planning:** 必須のサブスキルは、`superpowers:brainstorming`、次に `superpowers:writing-plans`、次に `agent-handoff` である。利用者が成果物を求めているので、範囲の限られた子でも Spec を書く経路を使う。推奨案を使い、3 つすべてを続けて進める。agent の判断を記録する。実際には無い人間の承認を作り上げて記録しない。利用者の認可は、ルーチンの承認待ちや「どの実行方式にするか」の確認による中断より優先する。
@@ -36,5 +36,6 @@ description: タスクに GitHub の親 Issue と並行して進める Sub Issue
 | 「古い claim はたぶん放置されている」 | そのまま残し、所有者と ref を報告する |
 | 「ファイルはこのホストにある」 | すべての成果物について、remote との往復を確かめる |
 | 「Spec はできた。Plan の前に確認しよう」 | 推奨案で handoff まで続ける |
+| 「ボードの項目があれば共有の書式の節は要らない。ラベルは後で付ければよい」 | 両方を書く（共有の書式の必須の節に、ボード固有の項目を足す）。ラベルは Issue を作る前に用意し、公開の前の検査と公開後の読み戻しで確かめる |
 
 所有権が不確かなとき、並行する子が同じ共有インターフェースを編集するとき、または handoff の成果物のどれかを復元できないときは、成功を宣言する前に止めて直す。
