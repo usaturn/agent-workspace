@@ -18,7 +18,7 @@ gh api --paginate repos/<owner>/<repo>/labels > <入力ディレクトリ>/label
 - `number`・`html_url`・`pull_request` を確認する。snapshot が別のリポジトリ・別の番号のものなら止まる。`prepare` も URL と番号を照合し、`pull_request` を拒否する
 - closed・空本文・HTML・CRLF・非 ASCII・コードの囲み・HTML コメントを含む本文も、そのまま snapshot に保存する。改行コードを変換しない。自分でファイルを読み書きするときも、`Path.read_text()` などの改行変換を使わず、UTF-8 のバイト列として読む
 - 現在のラベルは snapshot の `labels` を使う。本文の概要表より現在のラベルを優先し、昔の本文の分類へ戻さない。`planning:`・`implementation:` は変えない
-- 本文に管理対象がある場合は、管理対象の外に独立した開始指示が無いか、`issue-board.md` の形に照らして確認する。境界が不明なら、推測して整形せず止まる
+- 本文に管理対象があるかどうかにかかわらず、管理対象の外に独立した開始指示が無いか、`issue-board.md` の形に照らして確認する。既知の管理対象が無く、開始指示だけがある本文も通常の 1 スロットとして扱わない。境界が不明なら、推測して整形せず止まる
 
 ## 2. 本文をスロットへ分ける（prepare）
 
@@ -86,7 +86,7 @@ uv run --project tools/devenv --locked \
 
 `status: built` で `body.md` と `diff.patch` ができる。`body.md` は metadata を含まず、元の本文の archive を 1 つだけ含む。archive が無かった初回は、起票の経路や metadata の有無にかかわらず、snapshot の本文全体が `wrap_original` で保存される。既存 archive がある場合は、その包みをそのまま一つだけ再利用する。整形後の本文には必ずこの archive を含める。archive の `<details>` や囲みは手で書かず、`build` に作らせる。ツールを使えない出力評価などで本文だけを提案する場合も、archive を省略しない。
 
-`preservation` の各項目がすべて成功していることを確認する。管理対象の数・順序・バイト列、先頭の子マーカー、archive が保存すべき元の本文（初回は snapshot の本文全体、既存 archive があればその中身）と一致し、archive が 1 つだけである。`diff.patch` は archive と metadata を除いた本文の差分で、archive の写しで本文の削除が隠れない。
+`preservation.ok` が `true` であることを確認する。成功判定は、管理対象の数・順序・バイト列、先頭の子マーカー、archive が保存すべき元の本文（初回は snapshot の本文全体、既存 archive があればその中身）と一致し、archive が 1 つだけであることによる。`metadata_present` は metadata の有無を示す情報で、`false` でも正常であり、成功判定に含めない。`diff.patch` は archive と metadata を除いた本文の差分で、archive の写しで本文の削除が隠れない。
 
 `build` の `body.md` を手で直さない。内容を変えるときは、新しい snapshot で `prepare` からやり直す。
 
@@ -132,7 +132,7 @@ uv run --project tools/devenv --locked \
 `status: verified` で、`body.md`（最終 draft の本文）、`diff.patch`、`preservation.json` ができる。`diff.patch` は archive を除いた最終差分で、metadata の変更も含む。
 
 - `draft_sha256` が `draft update` の `sha256` と一致することを確認する。一致しなければ、その案を承認対象にしない
-- `expected_body_sha256` と `snapshot_body_sha256` が一致し、`preservation` がすべて成功していることを確認する。`expected_mismatch` は snapshot が古いので、最新を取得して `prepare` からやり直す
+- `expected_body_sha256` と `snapshot_body_sha256` が一致し、`preservation_report.ok` が `true` であることを確認する。`preservation` は結果を保存した `preservation.json` のパスで、判定には使わない。`expected_mismatch` は snapshot が古いので、最新を取得して `prepare` からやり直す
 - `too_large`・`preservation_failed` は、元の本文・管理対象・archive を削らずに止まる
 - `metadata` が `true` なら、最終 draft に metadata が入っている
 
