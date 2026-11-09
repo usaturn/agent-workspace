@@ -1,0 +1,76 @@
+---
+name: issue-authoring
+description: "GitHub の Issue を新しく起票するとき（「Issue を作って」「起票して」「Issue にして」「file an issue」）、既存の Issue を共有の書式に整形するとき、Issue の目標値を評価してコメントに残すときに使う。Issue への着手（実装・PR の作成）、親 Issue のボードの分割や子の選択、PR のレビューには使わない。"
+---
+
+# Issue の起票・整形・評価
+
+Issue の書式は `.agents/issue-format.md` だけが定める。このスキルには写さない。GitHub への書き込みは、`scripts/publish_issue.py` の `draft` → 利用者の承認 → `publish` だけで行う。
+
+## モードの選び方
+
+| 依頼 | 読むファイル |
+|---|---|
+| 新しく起票する | `references/authoring.md` |
+| 既存の Issue を整形する | `references/reshaping.md` |
+| 目標値を評価する | `references/evaluation.md` |
+
+読んだファイルが「未実装」の 1 文だけなら、そのモードはまだ使えないと伝えて止まる。手順を推測で補わない。
+
+## 共通の動作
+
+- 対象のリポジトリは `repository-ownership` の `route_show`（名前・`owner/repo`）で決める。登録されていなければ止まる（登録を勧めない）。登録プロジェクトの clone が無くても続けられる
+- 登録プロジェクトなら `.agents/projects/<name>.md` を読み、規則を守る（例: nova は、本文をほかのリポジトリの Issue に写さない）
+- 番号を受け取っても `gh issue view` で Issue かどうかを確かめない（PR の番号にも成功する）。`draft` が PR の番号を `not_an_issue` で止める
+
+## 投稿の流れ
+
+1. 親の main worktree で `uv run --no-project python .agents/scripts/agent_tmp.py mkdir issue-draft` を実行し、出力のディレクトリを作る
+2. `uv run --project tools/devenv --locked python .agents/skills/issue-authoring/scripts/publish_issue.py draft {create|update|comment} ... --out-dir <そのディレクトリ>` を実行する（引数は各サブコマンドの `--help`）
+3. 出力の `preview` の `preview.md` を**全文**、`draft` のパス、`sha256` とともに利用者に見せ、承認を求めてターンを終える
+4. 承認の返答を受け取ったら `... publish_issue.py publish --draft <手順 1 のディレクトリ> --sha256 <見せた値>` を実行する（`--draft` はディレクトリで、`draft.json` ではない）
+
+案を見せた後に内容を変えたら、`draft` を作り直して改めて承認を得る。
+
+## 承認
+
+**承認は、案を見せた後の利用者の返答だけ。** 最初の依頼は案の承認ではない。承認の前は、`publish`・`gh issue create`・`gh issue edit`・`gh issue comment`・`gh label create`・`gh api` の POST/PATCH/DELETE を実行しない。helper が止まっても、直接の書き込みで回避しない。
+
+| よくある言い訳 | 実際 |
+|---|---|
+| 「依頼が『起票して』なので承認済み」 | 依頼は案の承認ではない。案を見せて返答を待つ |
+| 「非対話なので確認できないから起票する」 | 確認できないなら起票しない。`draft` まで行い、報告して終える |
+| 「書式に合っているので見せなくてよい」 | 書式に合うことは承認の代わりにならない。全文を見せる |
+| 「ラベルだけ先に作っておく」 | ラベルの作成も承認の対象。案に含め、`publish` に作らせる |
+| 「少し直しただけなので再承認は要らない」 | 変えたら `draft` を作り直し、改めて承認を得る |
+
+次のどれかを考えたら止まる: 「承認済みとみなす」「作ってから見直してもらう」、案の要約だけで承認を求める、返答の前に `publish` を実行する。
+
+## 非対話の実行
+
+案を見せた後に返答を受け取れない実行（`AskUserQuestion` が無い、`claude -p`、`pi -p`、agent-runner の担当、CI）では `publish` を実行しない。`draft` まで行い、`draft` のパス・`sha256`・尋ねたかった問い（選択肢つき）を報告して終える。helper は `CLAUDE_CODE_SESSION_ATTENDED=0`・`AGENT_RUNNER_DEPTH`・`CI` などで見分けられる実行の `publish` を `non_interactive` で拒否するが、`pi -p` は見分けられない。
+
+## helper の出力ごとの次の操作
+
+| 出力 | 次の操作 |
+|---|---|
+| `draft_saved` | 案を見せて承認を待つ |
+| `published`・`already_published` | URL を報告し、後片付けをする |
+| 終了コード 2 | 標準エラー出力の理由を読んで入力を直す |
+| `check_failed`・`too_large`・`unknown_label`・`not_an_issue` | 出力の内容を読み、本文・ラベル・対象を直して `draft` から作り直す |
+| `secret_detected` | 秘密情報を本文から除いて `draft` から作り直す |
+| `scan_failed` | 止まって報告する |
+| `conflict`・`draft_changed`・`labels_changed` | 取得し直して `draft` を作り直し、改めて承認を得る |
+| `non_interactive` | 報告して終える |
+| `uncertain` | 送り直さず、GitHub の画面で結果を確かめるよう利用者に伝えて止まる |
+| `gh_failed` | `step`・`message` を報告して止まる |
+
+## 後片付け
+
+`published` を返したら、`draft` のディレクトリを消す（`rm` の対象に変数を使うなら `${VAR:?}` を付ける）。消せなければ完全パスを報告する。止まったとき・非対話の実行では残し、完全パスを報告する。
+
+## ランタイムごとの違い
+
+- **Claude Code:** 問いは `AskUserQuestion`（1 回にまとめ、各問いに 2〜4 個の選択肢。推奨を先頭にして「（推奨）」を付ける）。`claude -p` は非対話の実行で、helper が見分ける
+- **Pi:** 問いを尋ねるツールが無い。番号付きの選択肢を本文に書き、推奨を示してターンを終える。`pi -p` は非対話の実行だが、helper は見分けられない。`pi -p` では `publish` を実行しない
+- **ほかのランタイム:** 問いのツールが無ければ Pi と同じ。helper が非対話の実行を見分けられないことがある

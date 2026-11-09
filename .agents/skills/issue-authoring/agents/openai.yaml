@@ -1,0 +1,6 @@
+interface:
+  display_name: "Issue Authoring"
+  short_description: "Issue を共有の書式で起票し、案を承認してもらってから GitHub に投稿する"
+  default_prompt: "$issue-authoring を使い、依頼された内容の Issue を共有の書式で起票してください。案を作って利用者に見せ、承認を得てから投稿します。"
+policy:
+  allow_implicit_invocation: true
