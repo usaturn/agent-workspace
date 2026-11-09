@@ -66,3 +66,15 @@ worktree root の `./scripts/ci/verify.sh full` を通す。公開 CI の `relea
 ### リリースノート
 
 英日を 1 対 1 で併記し、利用者が観測できる CLI の引数・終了コード・出力・検査/修正の変更を影響単位でまとめる。互換性に影響する変更は `BREAKING` と移行手順を明示する。内部の bump / CI / test / lint の commit 列挙はしない。
+
+## Issue の対象領域（area: ラベル）
+
+このリポジトリの Issue に付ける `area:` の値。形と付け方は `.agents/issue-format.md`。1 Issue に 1 つ以上、最も具体的なものを付ける。
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `area: rules` | `1d76db` | 検査・修正の規則（checkers/） |
+| `area: cli` | `1d76db` | 引数・出力・終了コード・ファイルの更新 |
+| `area: docs` | `1d76db` | README などの文書 |
+| `area: release` | `1d76db` | バージョン・配布・リリース |
+| `area: test-ci` | `1d76db` | テスト・検証・CI |

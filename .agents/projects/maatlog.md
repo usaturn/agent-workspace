@@ -91,3 +91,15 @@ lock は `uv lock` で再生成し、worktree root の `./scripts/ci/verify.sh f
 ### リリースノート
 
 英日を 1 対 1 で併記し、利用者から観測できる変更だけを影響単位でまとめる。Theme API は開発安定まで後方互換を保証しないが、公開 API の破壊的変更は `BREAKING` として明示し、必要な移行手順を書く。内部の bump / CI / test / lint の commit 列挙はしない。
+
+## Issue の対象領域（area: ラベル）
+
+このリポジトリの Issue に付ける `area:` の値。形と付け方は `.agents/issue-format.md`。1 Issue に 1 つ以上、最も具体的なものを付ける。
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `area: extension` | `1d76db` | Sphinx 拡張の本体（src/） |
+| `area: theme` | `1d76db` | テーマ・テンプレート・CSS・JS |
+| `area: docs` | `1d76db` | docs/・README の文書 |
+| `area: release` | `1d76db` | バージョン・配布・リリース |
+| `area: test-ci` | `1d76db` | テスト・検証・CI |

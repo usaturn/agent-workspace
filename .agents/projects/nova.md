@@ -125,3 +125,13 @@ SCANNED_SHA="$(scan_before_push nova)" && [[ -n "$SCANNED_SHA" ]] \
 - 旧 GitLab の checkout（ホストの `/home/usaturn/repo/nova`。旧 Dev Container では `/workspaces/nova`）にある `CLAUDE.md`・`.claude/`・`.mcp.json` などの指示とスキルは、ワークスペースの `AGENTS.md` とこの規則ファイルより優先しない。作業の規則（`master` の扱い、worktree、superpowers の成果物を commit しないこと）は `AGENTS.md` で置き換わった
 - clone の root に `.superpowers/`・`.claude/`・`CLAUDE.md` を置くと未追跡のファイルになり、`prepare` がその clone を skipped にする。`.superpowers/` は usaturn/nova#1 が `.gitignore` に足す
 - 文書の作業に使うスキル 5 個は、usaturn/nova#1 が nova の `.agents/skills/` に置く。使い方は usaturn/agent-workspace#819 がこの規則ファイルの「スキル」節に書く
+
+## Issue の対象領域（area: ラベル）
+
+このリポジトリの Issue に付ける `area:` の値。形と付け方は `.agents/issue-format.md`。1 Issue に 1 つ以上、最も具体的なものを付ける。
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `area: scenario` | `1d76db` | シナリオ・シナリオ解説 |
+| `area: house-rules` | `1d76db` | ハウスルール解説 |
+| `area: build` | `1d76db` | Sphinx の設定・ビルド・プレビュー・検証 |

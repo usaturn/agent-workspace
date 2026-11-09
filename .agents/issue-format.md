@@ -1,0 +1,505 @@
+# issue-format v1: Issue の共有の書式
+
+この文書は、このワークスペースが扱う Issue の書式（`issue-format v1`）を定める定義元である。節の名前と順序、タイトル、ラベル、機械可読ブロック、実行記録・評価コメントの形はここにだけ書き、スキルや helper に写さない。
+
+- 読む側: `issue-authoring`（起票・整形・評価）、`planning-parallel-issues`（ボードの子の起票）、`issue-to-pr`（実行記録コメント）、実行記録・評価コメントを集める抽出 helper
+- 検査と、ブロックの読み書きは `.agents/scripts/issue_format.py` が行う（9 章）。この helper は、この文書の表を読んで規則にする。節の表（1 列目が `` `## <見出し>` `` の行）とラベルの表（1 列目が `` `<系統>: <値>` `` の行）の 1 列目の形を変えると、検査の結果が変わる。これらの形の表は、この文書の本文（コードブロックの外）にほかの用途で書かない
+- 記入例は架空のもの（リポジトリ `example-owner/example-repo`、Issue #9001 など）。実在の Issue・PR・指摘を記入例にしない。記入例をコードブロックに入れずに Issue やコメントへ貼らない（機械可読ブロックとして読まれる）
+- 機械可読ブロックの記入例（5〜7 章）は、`issue_format.py` の `render_block` が出す形をそのまま載せている
+
+## 1. 適用範囲
+
+- `projects.toml` に登録した 7 つのリポジトリ（ワークスペースの `usaturn/agent-workspace` と、`[projects.<name>]` に登録した 6 つ）の Issue に適用する
+- 未登録のリポジトリは対象外にする。helper も拒否する
+- PR は対象外にする
+
+## 2. タイトル
+
+- 既定は、日本語の 1 文で「何をどうするか」を書く
+- 接頭辞を付けない。種別（`fix:`・`feat:`・`chore:`）も、構成要素（`agent-runner:`・`issue-to-pr:`）も、角括弧のタグ（`[Jev]`）も付けない（種別・対象領域はラベルにある）
+- 利用者が明示したときだけ英語にする（opt-out）。opt-out したら、機械可読ブロックの `title_language` を `"en"` にする
+- helper の検査（タイトルを渡したとき）: ASCII の語と `:` で始まる、または角括弧のタグで始まる → `title_prefix`。日本語の文字（ひらがな・カタカナ・漢字）を含まず、`title_language` が `"ja"` → `title_not_japanese`。空 → `title_empty`
+
+## 3. 本文の節
+
+本文は、次の表の必須の節を、この順に、レベル 2 の見出し（`## <見出し>`）で持つ。見出しの文字列は表と完全に一致させ、補足は本文に書く。表は `issue_format.py` が読む（1 列目が `` `## …` `` の行）。
+
+| 見出し | 必須 | 書く内容 |
+|---|---|---|
+| `## 概要` | 必須 | 表: 種別・対象領域・優先度・規模（能動時間の幅・確信度・不確実さの要因）・起票の契機（発見経路とリンク）・次の操作 |
+| `## 問題と影響` | 必須 | 誰が何に困っているか、影響を受ける人数、停止時間、手作業の量、回避策の有無 |
+| `## 改善前の状態（基準値）` | 必須 | 指標・値・データ源・取得日。測っていなければ「未計測」と理由 |
+| `## 目標値と評価方法` | 必須 | 指標ごとの目標、評価方法（データ源・測定回数・測定条件）、評価時期 |
+| `## 再現手順` | 任意 | 不具合（`type: bug`）で推奨。手順・期待・実際 |
+| `## 作るもの` | 任意 | 推奨案。細部を Spec に任せる範囲 |
+| `## 受け入れ条件` | 必須 | 観察できる形で書く。動作環境・受け付けるべき実入力・防御範囲（対象と、対象にしない反例）・テスト（「テストの採用基準」に当たるものだけ）・完了条件 |
+| `## 対象外` | 必須 | やらないこと |
+| `## 関連 Issue・依存関係` | 必須 | 親・先行・重複（探した範囲と結果）・過去の類似・関連 |
+| `## 決定済みの事項` | 必須 | 利用者が決めたこと（決めた日と根拠） |
+| `## エージェントに任せる事項` | 必須 | 推奨案で決めてよいこと |
+| `## 未決事項` | 必須 | 利用者の判断が要り、答えで作るものが変わることだけ。無ければ「なし」と書く |
+
+書く規則は次のとおり。
+
+- 必須の節は空にしない。当てはまらないときは `該当なし（<理由>）` と書く。理由の無い `該当なし` だけの節は、helper が `section_no_reason` として拒否する。空の節は `section_empty`
+- 任意の節と、表に無い節（ボードの子の「担当ファイル」など、ほかのスキルが足す節）は、どこに置いてもよい。helper は表に無い見出しを無視する
+- **未決事項とエージェントに任せる事項の区別**: `issue-to-pr` は、本文が利用者の判断・承認を求めていると停止する（`issue-to-pr` の SKILL.md 2 章の 3）。推奨案で決めてよいことは「エージェントに任せる事項」に書く。「未決事項」には、利用者しか決められず、答えで作るものが変わることだけを書く。着手してよい Issue の「未決事項」は「なし」にする
+- 受け入れ条件は、`issue-to-pr` の Spec レビュー・builder check が「利用者の判断」の問いを出さない程度に、観察できる形で書く
+- **概要の表の分類の行**（種別・対象領域・優先度・規模の区分・起票の契機の区分）は、ラベルの値の表示である。ラベルを基準とし、食い違ったらラベルに合わせて本文を直す（`issue-authoring` の整形）。helper は本文の表とラベルの一致を検査しない
+- **ほかのスキルの管理対象の節**: `planning-parallel-issues` の `<!-- planning-parallel-issues:<名前>:start -->` から同じ名前の `:end -->` までの範囲（ボード、ledger など）は、そのスキルの形のまま置く。helper は節の検査でこの範囲を読まない。ボードの子の先頭のマーカー行（`<!-- planning-parallel-issues board:… -->`）も変えない
+- 見出しの判定は、コードブロック（backtick 3 個以上か `~~~` 以上の囲み）の外の行だけで行う
+
+### 未確定の値（最低限の手動フロー）
+
+起票の時点で決められない値は、本文に「未確定」と書いて理由と決め方を添え、次の 3 つをそろえる。
+
+1. 本文の該当箇所に `未確定（理由: …。決め方: …）` と書く
+2. 機械可読ブロックの `undetermined` に、項目（`type`・`area`・`priority`・`size`・`source`・`estimate` のどれか）・理由・決め方を書く
+3. ラベル `triage: needed` を付ける
+
+決めたら、ラベルを付け（GitHub の画面か `/issue-authoring <Issue>` の再実行）、`undetermined` から外し、`triage: needed` を外す。再実行した整形は、ラベルを基準として本文を合わせる。
+
+### 整形前の本文の保存
+
+`issue-authoring` の整形は、新しい書式に組み直した本文の末尾に、元の本文を `<details>` で残す。元の本文には、新しい書式と同じ名前の見出し（`## 概要`・`## 対象外` など）や、古い機械可読ブロック・ボードのマーカーが含まれうる。そのため、**元の本文はそのままの文字列で、十分な長さの backtick の囲み（info string は `issue-format-original`）に入れて保存する**。囲みの中は、helper の見出し・ブロック・管理対象の範囲の走査から外れる（上の「見出しの判定は、コードブロックの外の行だけで行う」）。
+
+この記入例の外側の囲みは `~~~` である（中の backtick の囲みで閉じないため）。
+
+~~~text
+<details><summary>整形前の本文（2026-11-09 に issue-authoring が保存）</summary>
+
+`````issue-format-original
+<元の本文をそのまま>
+`````
+
+</details>
+~~~
+
+- 囲みの backtick の数は、元の本文に現れる最も長い backtick の並びより 1 つ以上多く、3 以上にする（元の本文の中の囲みで閉じないように）
+- 囲みは helper の `wrap_original` で作り、`unwrap_original` で取り出す（9 章）。手で書かない
+- 元の本文は、表示上コードとして出る。整形の記録として残すもので、読み物として表示しない
+- 1 つの本文に `issue-format-original` の囲みは 1 つだけ置く。2 回目の整形では、既にある囲みを残し、新しい囲みを足さない（最初の元の本文を残す）
+
+## 4. ラベル
+
+ラベルの名前は `<系統>: <値>`（コロンの後に半角空白 1 つ）にする。ラベルの表は 3 列（`| ラベル | 色 | 説明 |`）で、1 列目にラベル名を backtick で書く。`issue_format.py` は、この文書と `.agents/projects/<name>.md` の表のうち、1 列目が `` `<系統>: <値>` ``（系統は `type`・`area`・`priority`・`size`・`source`・`triage`）の行を読む。表の行以外（本文・記入例）に、この形の 1 列目を持つ表を書かない。色は `#` の無い 6 桁の 16 進、説明は 100 文字以内（GitHub の上限）にする。
+
+| 系統 | 付ける数 | 値の定義元 |
+|---|---|---|
+| type: | ちょうど 1 | この文書 |
+| area: | 1 以上（複数の領域にまたがるときは複数） | ワークスペースはこの文書。登録プロジェクトは `.agents/projects/<name>.md` の「Issue の対象領域（area: ラベル）」の節 |
+| priority: | ちょうど 1 | この文書 |
+| size: | ちょうど 1 | この文書 |
+| source: | ちょうど 1 | この文書 |
+| triage: | 未確定の値があるときだけ `triage: needed` を 1 つ | この文書 |
+
+ラベル名は、大文字・小文字を区別せずに照合する（GitHub がそう扱う）。
+
+**`type:`**
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `type: bug` | `d73a4a` | 期待と違う挙動・壊れた手順・誤った結果 |
+| `type: feature` | `a2eeef` | 新しい機能・スキル・コマンド・設定を足す |
+| `type: improvement` | `84b6eb` | 既存の機能の挙動・使い勝手・性能・書式を良くする |
+| `type: maintenance` | `c5def5` | 依存の更新・片付け・リファクタリング・テストの整理（利用者に見える挙動を変えない） |
+| `type: investigation` | `bfd4f2` | 調査・評価。成果は報告で、コードの変更を伴わないことがある |
+
+**`priority:`**（P0〜P3）
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `priority: P0` | `b60205` | すぐ対応する。利用・開発が止まっている、データや秘密情報を失う・漏らす |
+| `priority: P1` | `d93f0b` | 次に着手する。回避策はあるが、毎回の手作業や誤りが続く |
+| `priority: P2` | `f9d0c4` | 計画して着手する。開発は止まっていないが効果が大きい |
+| `priority: P3` | `fef2c0` | 余裕があるときに着手する。小さな改善・将来の候補 |
+
+**`size:`**（能動時間の目安。L の「2 日」を能動時間 16 時間とした）
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `size: XS` | `c2e0c6` | 能動時間 30 分以内 |
+| `size: S` | `9be9a8` | 能動時間 2 時間以内 |
+| `size: M` | `40c463` | 能動時間 6 時間以内（1 セッション） |
+| `size: L` | `30a14e` | 能動時間 16 時間以内（2 日。分割を勧める） |
+| `size: XL` | `216e39` | 能動時間 16 時間を超える（分割が必須） |
+
+規模の書き方: 概要の表の「規模」の行に、区分・能動時間の幅・確信度（高・中・低）・不確実さの要因（外部 API の挙動が未確認、実機での確認が必要、複数リポジトリにまたがる など）を書く。区分は、見積もりの上限が入る区分にする。数値は機械可読ブロックの `estimate` に入れる。L 以上は「次の操作」で `planning-parallel-issues` での分割を、M 以下は `issue-to-pr` を勧める。helper は区分と時間の食い違いを検査しない（区分はラベルを基準とし、利用者が画面で直すことがある）。
+
+**`source:`**（発見経路）
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `source: usage` | `bfdadc` | 利用中（利用者・エージェントの作業中）に気づいた |
+| `source: user-report` | `bfdadc` | 利用者からの報告 |
+| `source: ci` | `bfdadc` | CI の失敗 |
+| `source: monitoring` | `bfdadc` | 監視・定期の検査で見つけた |
+| `source: code-review` | `bfdadc` | コードレビュー（PR のレビュー・修正ループの持ち越し候補を含む） |
+| `source: ai-detected` | `bfdadc` | 調査・監査を依頼した AI の検出 |
+| `source: planned` | `bfdadc` | 計画した改善 |
+
+本文（概要の「起票の契機」）と機械可読ブロックの `discovery.links` に書くリンクは、`source:` ごとに次のとおり。
+
+- usage: 気づいた作業の記録（PR・コメント・ログの場所）
+- user-report: 元の報告
+- ci: CI の run
+- monitoring: 検出の記録
+- code-review: レビューのコメント
+- ai-detected: 検出した実行の結果
+- planned: 計画の根拠（親 Issue・議論）
+
+ローカルにしか無い記録は、`discovery.note` にパスと日時を書く。helper は `source:` ごとのリンクの有無を検査しない。
+
+**`area:`（ワークスペース）** — 1 Issue に 1 つ以上、最も具体的なものを付ける。登録プロジェクトの `area:` は、各 `.agents/projects/<name>.md` の表にある。
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `area: agent-runner` | `1d76db` | 外部の agent の起動と割り当て（tools/agent_runner/・.devcontainer/agent-runner.toml） |
+| `area: review` | `1d76db` | PR のレビューと修正ループ（pr-review・review-fix-planning・review-verify・tools/review_triage/ など） |
+| `area: issue-workflow` | `1d76db` | Issue の起票・計画・着手（issue-authoring・planning-parallel-issues・issue-to-pr・issue-format.md） |
+| `area: skills` | `1d76db` | 上記以外のスキル（.agents/skills/・.claude/skills/） |
+| `area: devcontainer` | `1d76db` | Dev Container の構成・導入・ランチャー（.devcontainer/・scripts/ の導入スクリプト） |
+| `area: workspace` | `1d76db` | 複数リポジトリの登録と振り分け（projects.toml・tools/workspace/・repository-ownership） |
+| `area: test-ci` | `1d76db` | テストの基盤と正式な検証（tools/test_support/・tools/devenv/・scripts/ci/・.github/） |
+| `area: docs` | `1d76db` | AGENTS.md・README など、特定の領域に属さない文書 |
+
+**`triage:`**
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `triage: needed` | `ff9f1c` | 決められない値（未確定）がある。決めたら外す |
+
+### 既存のラベルとの対応
+
+| 既存のラベル | 扱い |
+|---|---|
+| `bug` | 新しく付けない。`type: bug` を付ける。整形では外す案を出す（ラベルそのものは削除・改名しない） |
+| `enhancement` | 新しく付けない。`type: feature` か `type: improvement` を付ける。整形では外す案を出す |
+| `documentation` | 新しく付けない。ワークスペースは `area: docs`、登録プロジェクトはその `area:` の表で文書に当たる値を付ける。種別は内容で決める |
+| `duplicate`・`invalid` | 重複・誤検知で閉じるときに付ける（8 章） |
+| `wontfix`・`question`・`good first issue`・`help wanted`・`accessibility` | 新しく付けない。付いていても helper は無視する |
+| `planning:`・`implementation:` | `planning-parallel-issues` が使う。変えない |
+| `dependencies`・`github_actions`・`javascript`・`python:uv` | 依存の更新の自動化が PR に付ける。変えない |
+
+### 不足するラベルを作る手順
+
+1. 対象のリポジトリの既存のラベルを `gh api --paginate repos/<owner>/<repo>/labels` で取得し、ファイルに保存する
+2. `issue_format.py labels --repo <owner>/<repo> --existing-json <そのファイル>` で、定義（この文書と `.agents/projects/<name>.md` の表）のうち無いものを出す
+3. 起票・整形の案に、作るラベル（名前・色・説明）を含め、利用者の承認を得る
+4. 承認の後に `gh label create "<名前>" --repo <owner>/<repo> --color <色> --description "<説明>"` で作る。`--force` を付けない（既存のラベルの色・説明を上書きする）。already exists で失敗したら、取得し直して名前を比べる
+5. ラベルの定義は必ずこの文書の表から読む。スキルや helper に写さない
+
+## 5. 機械可読ブロック（本文）
+
+本文に 1 つだけ置く HTML コメント。分類の値（種別・対象領域・優先度・規模の区分・発見経路の区分）はラベルだけに持たせ、ブロックに写さない。ブロックには、ラベルにできない値を入れる。
+
+形（行単位。改行は LF）:
+
+~~~text
+<!-- issue-format:metadata:v1
+{
+  "filed_on": "2026-11-09",
+  ...
+}
+-->
+~~~
+
+- 1 行目は `<!-- issue-format:<種類>:v<版>` だけにする（前後に何も書かない）。種類は `metadata`（本文）・`run-record`（実行記録コメント）・`evaluation`（評価コメント）。版は 1 から数える整数
+- 続く行が JSON（`json.dumps(..., ensure_ascii=False, indent=2)` の出力）。**JSON の中の `<` と `>` は、6 文字の `\u003c`・`\u003e`（バックスラッシュ・`u`・4 桁の 16 進）に置き換えて書く**。JSON の文字列のエスケープなので、読み戻すと元の文字になる。これで、値に `-->`・`<!--`・`--!>` があってもコメントが途中で閉じない。改行・タブなどの制御文字は、JSON のエスケープ（`\n` など）で 1 行に収まる
+- 最後の行は `-->` だけにする
+- 置き場所: 本文の末尾（ほかのスキルの管理対象の節より後でもよい）。コードブロックの中に置かない。本文に同じ種類のブロックを 2 つ置かない。本文に `run-record`・`evaluation` のブロックを置かない
+- 本文を書き換えるときは、helper の `write_metadata` を使う（既存のブロックをその位置で置き換えるか、末尾に足す）。手で JSON を書き換えない。書き込みの後に読み戻して確かめ、同じ値に戻らない本文は返さない
+
+記入例（架空の値。`discovery.note` の `<A>`・`<B>`・`-->` が、エスケープの形で書かれる）:
+
+~~~text
+<!-- issue-format:metadata:v1
+{
+  "filed_on": "2026-11-09",
+  "bases": [
+    {
+      "repository": "example-owner/example-repo",
+      "branch": "main",
+      "sha": "0123456789abcdef0123456789abcdef01234567"
+    }
+  ],
+  "estimate": {
+    "hours_low": 1.5,
+    "hours_high": 3.0,
+    "confidence": "medium",
+    "uncertainties": [
+      "外部 API の挙動が未確認"
+    ]
+  },
+  "baselines": [
+    {
+      "metric": "手作業の確認にかかる時間",
+      "value": "1 回あたり約 12 分",
+      "source": "作業ログ（直近 5 回の平均）",
+      "measured_on": "2026-11-08"
+    }
+  ],
+  "targets": [
+    {
+      "metric": "手作業の確認にかかる時間",
+      "target": "1 回あたり 3 分以内",
+      "method": "作業ログ。直近 5 回の平均。通常の作業中に測る",
+      "timing": "マージの 2 週間後",
+      "due": "2026-11-30"
+    }
+  ],
+  "discovery": {
+    "links": [
+      "https://github.com/example-owner/example-repo/pull/9000"
+    ],
+    "note": "PR #9000 のレビュー中に、手順 \u003cA\u003e -\u003e \u003cB\u003e の出力が途中で切れたログ（--\u003e）を見つけた"
+  },
+  "title_language": "ja",
+  "undetermined": []
+}
+-->
+~~~
+
+v1 のキー（pydantic のモデル `IssueMetadata`。未知のキーは拒否する）:
+
+| キー | 型 | 内容 |
+|---|---|---|
+| `filed_on` | 日付（`YYYY-MM-DD`） | 起票・事実の確認をした日 |
+| `bases` | 配列（1 件以上） | 起票時の base。各要素は `repository`（`owner/name`）・`branch`・`sha`（40 桁） |
+| `estimate` | object か `null` | `hours_low`・`hours_high`（能動時間。`0 ≤ low ≤ high`、`high > 0`）・`confidence`（`high`・`medium`・`low`）・`uncertainties`（文字列の配列。`confidence` が `high` 以外なら 1 件以上）。`null` は未確定のときだけで、`undetermined` に `estimate` が要る |
+| `baselines` | 配列 | 基準値。各要素は `metric`・`value`（「未計測」も可）・`source`（データ源）・`measured_on`（日付か `null`）。該当なしなら空 |
+| `targets` | 配列 | 目標値。各要素は `metric`・`target`・`method`（データ源・測定回数・測定条件）・`timing`（評価時期の条件）・`due`（期日か `null`）。該当なしなら空 |
+| `discovery` | object | `links`（`http(s)://` の URL の配列）・`note`（文字列か `null`） |
+| `title_language` | `"ja"` か `"en"` | 既定は `"ja"`。`"en"` は利用者の明示の opt-out のときだけ |
+| `undetermined` | 配列 | 未確定の項目。各要素は `item`（`type`・`area`・`priority`・`size`・`source`・`estimate`）・`reason`・`how_to_decide`。項目は重複しない |
+
+文字列は空にしない（空白だけも不可）。改行・非 ASCII を含んでよい。
+
+## 6. 実行記録コメント
+
+`issue-to-pr` が、PR の作成で終えたとき・停止したとき・`--merge` でマージしたときに、対象の Issue に投稿する。1 回の run で 1 件の新しいコメントにし、ほかのコメントを編集しない。人が読む本文（見出し `## issue-to-pr の実行記録` など）の後に、空行を挟んで `run-record` のブロック（5 章と同じ形）を置く。ブロックがマーカーを兼ねる。
+
+記入例（架空の値）:
+
+~~~text
+## issue-to-pr の実行記録
+
+- 結果: PR を作成した（example-owner/example-repo#9002）
+- 能動時間: 120 分（区分 S）
+
+<!-- issue-format:run-record:v1
+{
+  "issue": {
+    "repository": "example-owner/example-repo",
+    "number": 9001
+  },
+  "skill": "issue-to-pr",
+  "session": "00000000-0000-4000-8000-000000000001",
+  "runtime": "example-runtime",
+  "model": "example-model",
+  "started_at": "2026-11-09T01:00:00Z",
+  "ended_at": "2026-11-09T03:30:00Z",
+  "outcome": "pr_created",
+  "active_minutes": 120.0,
+  "user_wait_minutes": 15.0,
+  "tasks": [
+    {
+      "name": "Task 1",
+      "minutes": 45.0
+    },
+    {
+      "name": "Task 2",
+      "minutes": 60.0
+    }
+  ],
+  "actual_size": "S",
+  "stops": [],
+  "resumes": 0,
+  "review_cycles": null,
+  "pr": "https://github.com/example-owner/example-repo/pull/9002"
+}
+-->
+~~~
+
+v1 のキー（`RunRecord`）:
+
+| キー | 型 | 内容 |
+|---|---|---|
+| `issue` | object | `repository`（`owner/name`）・`number` |
+| `skill` | 文字列 | 投稿したスキル（`issue-to-pr`） |
+| `session` | 文字列か `null` | セッションの ID |
+| `runtime`・`model` | 文字列 | 例: `claude-code`・`claude-opus-5-5` |
+| `started_at`・`ended_at` | タイムゾーン付きの日時 | `ended_at ≥ started_at` |
+| `outcome` | `pr_created`・`merged`・`stopped` | run の終わり方 |
+| `active_minutes`・`user_wait_minutes` | 数（0 以上） | `issue_budget.py show` の `active_seconds`・`user_wait_seconds` を分にしたもの |
+| `tasks` | 配列 | 主要 Task 別の内訳。各要素は `name`・`minutes` |
+| `actual_size` | `XS`〜`XL` | `active_minutes` を 4 章の `size:` の表に当てた区分 |
+| `stops` | 配列 | 停止。各要素は `reason`・`kind`（`expected`: 想定された停止、`unexpected`: 予期しない障害）。`outcome` が `stopped` なら 1 件以上 |
+| `resumes` | 整数（0 以上） | 停止の後に再開した回数 |
+| `review_cycles` | 整数（0 以上）か `null` | レビュー修正ループのサイクル数。ループを回さなかったら `null` |
+| `pr` | URL か `null` | `outcome` が `pr_created`・`merged` なら必須 |
+
+## 7. 評価コメント
+
+`issue-authoring` の評価モードが、評価時期に、目標値を持つ Issue へ投稿する。人が読む本文の後に、空行を挟んで `evaluation` のブロックを置く。
+
+記入例（架空の値）:
+
+~~~text
+## 評価の結果
+
+目標の 1 指標を達成した。
+
+<!-- issue-format:evaluation:v1
+{
+  "issue": {
+    "repository": "example-owner/example-repo",
+    "number": 9001
+  },
+  "evaluated_at": "2026-11-30T00:00:00Z",
+  "runtime": "example-runtime",
+  "model": "example-model",
+  "scope": "マージ後 2 週間の作業ログ 5 件（Issue #9001 の対象の作業）",
+  "results": [
+    {
+      "metric": "手作業の確認にかかる時間",
+      "target": "1 回あたり 3 分以内",
+      "actual": "1 回あたり約 2 分 40 秒",
+      "achieved": true,
+      "gap": "なし"
+    }
+  ],
+  "notes": null
+}
+-->
+~~~
+
+v1 のキー（`Evaluation`）:
+
+| キー | 型 | 内容 |
+|---|---|---|
+| `issue` | object | `repository`（`owner/name`）・`number` |
+| `evaluated_at` | タイムゾーン付きの日時 | 評価した日時 |
+| `runtime`・`model` | 文字列 | 評価を実行した runtime・モデル |
+| `scope` | 文字列 | 評価の対象。Issue の範囲・件数・抽出の条件 |
+| `results` | 配列（1 件以上） | 各要素は `metric`・`target`・`actual`・`achieved`（真偽。判定できないとき `null`）・`gap`（期待とのずれ） |
+| `notes` | 文字列か `null` | 補足 |
+
+### 実行記録・評価コメントの共通の規則（読む側）
+
+- 読む側（抽出 helper ほか）は、書き込み権限のある投稿者（`author_association` が `OWNER`・`MEMBER`・`COLLABORATOR`）のコメントだけを記録として読む
+- 1 つのコメントに同じ種類のブロックを 2 つ置かない。記録のコメントは人が編集しない（補足は別のコメントに書く）
+- この文書の記入例を、コードブロックに入れずにコメントへ貼らない（記録として読まれる）
+
+## 8. 重複・誤検知で閉じるとき
+
+- 重複: `gh issue close <N> --repo <owner>/<repo> --duplicate-of <重複先>`（`state_reason` が `duplicate` になる）。`duplicate` ラベルを付ける
+- 誤検知（実際には問題が無かった）: `gh issue close <N> --repo <owner>/<repo> --reason "not planned"` と `invalid` ラベル
+- 対応しない判断（問題はあるがやらない）: `--reason "not planned"`。`invalid` は付けない
+- 発見経路（`source:`）ごとの重複・誤検知の割合は、`state_reason` とこのラベルから数える。閉じるときに `source:` のラベルを外さない
+
+## 9. helper（`issue_format.py`）
+
+`.agents/scripts/issue_format.py` は、pydantic v2 と標準ライブラリだけで書かれ、`tools.*` を import しない。読むファイルは、`projects.toml`・この文書・`.agents/projects/<name>.md` だけで、GitHub と登録プロジェクトの clone は読まない。検査や書式をスキル・helper に写さず、この helper とこの文書を使う。
+
+### CLI
+
+実行は `uv run --project tools/devenv --locked python .agents/scripts/issue_format.py <サブコマンド> ...`。
+
+~~~text
+issue_format.py check --repo OWNER/NAME
+    (--issue-json PATH | --body-file PATH [--label NAME]... [--title TEXT])
+    [--allow-undetermined]
+issue_format.py labels --repo OWNER/NAME [--existing-json PATH]
+issue_format.py extract --kind {metadata,run-record,evaluation} --file PATH
+~~~
+
+- `check`: 本文・ラベル・タイトルを検査する。`--issue-json` は `gh api repos/<owner>/<repo>/issues/<N>` か `gh issue view --json title,body,labels` の出力（`title`・`body`・`labels[].name` を読む。`body` は `null` も可）。標準出力に JSON（`ok`・`complete`・`problems`・`undetermined`・`metadata`（`status`・`version`・`reason`・`line`））を出す。終了コードは、`complete` なら 0。`--allow-undetermined` を付けたときは、`problems` が無ければ未確定があっても 0（`issue-authoring` が未確定のまま起票するとき）。それ以外は 1
+- `labels`: 定義を出す。標準出力に JSON（`repository`・`definitions`（`name`・`family`・`value`・`color`・`description`））を出す。`--existing-json`（`gh api --paginate repos/<owner>/<repo>/labels` の出力。`--paginate` で配列が複数連結されても読む）があれば、`missing`（定義にあって無いもの）も出す。終了コードは 0
+- `extract`: ファイル（本文かコメント）から指定した種類のブロックを取り出し、標準出力に JSON（`status`・`version`・`reason`・`line`・`value`）を出す。終了コードは、`ok` なら 0、それ以外は 1
+- 入力・定義の誤り（未登録のリポジトリ、読めないファイル、壊れた JSON の入力、定義の表の誤り）は、標準エラー出力に `issue_format: <理由>` を書いて終了コード 2 で終える（argparse の usage エラーも 2）
+- 標準出力の JSON は `ensure_ascii=False` で出す
+
+### 検査の問題の識別子
+
+`check` と `check_issue` の `problems` が持つ `code` は、次のとおり。後続のスキルは、この識別子で処理を分ける。
+
+| code | 条件 |
+|---|---|
+| `section_missing` | 必須の節の見出しが無い |
+| `section_duplicate` | 必須の節の見出しが 2 回以上 |
+| `section_order` | 必須の節が表の順に並んでいない |
+| `section_empty` | 必須の節の内容が空（ブロックとほかのスキルの管理対象の範囲を除いて、空白しか無い） |
+| `section_no_reason` | 必須の節の内容が `該当なし` だけ |
+| `label_missing` | 必須の系統のラベルが無く、未確定としても宣言されていない |
+| `label_multiple` | `type`・`priority`・`size`・`source`・`triage` が 2 つ以上 |
+| `label_unknown` | 5 系統と `triage` の接頭辞を持つが、定義に無い名前 |
+| `undetermined_conflict` | `undetermined` に挙げた系統のラベルが付いている |
+| `triage_missing` | 未確定の項目があるのに `triage: needed` が無い |
+| `triage_stale` | `triage: needed` があるのに未確定の項目が無い |
+| `block_missing` | 本文に `metadata` のブロックが無い |
+| `block_broken` | `metadata` のブロックが壊れている（`metadata.reason` に理由） |
+| `block_unknown_version` | `metadata` のブロックの版が分からない |
+| `block_misplaced` | 本文に `run-record`・`evaluation` のブロックがある |
+| `title_empty`・`title_prefix`・`title_not_japanese` | 2 章（`title` を渡したときだけ） |
+
+- 節の検査は、コードブロックの中（`issue-format-original` の囲みを含む）、ブロックの範囲、`planning-parallel-issues` の管理対象の範囲の行を読まない。表に無い見出しは無視する
+- 5 系統と `triage` の接頭辞を持たないラベル（`bug`・`planning: ready` など）は無視する
+- ブロックが `ok` のとき、`undetermined` の項目で、その系統のラベルが無いもの（と `estimate`）は `check` の `undetermined` に入り、`label_missing` にならない。このとき `complete` は成功にならない。ブロックが `ok` でないときは、未確定を読めないので、無いラベルはすべて `label_missing` になる
+- `title_not_japanese` は、ブロックが `ok` で `title_language` が `"en"` なら出さない
+
+### 公開名
+
+| 名前 | 使う場面 |
+|---|---|
+| `IssueMetadata`・`RunRecord`・`Evaluation` | ブロックのモデル。値を組み立てて `write_metadata`・`compose_comment` に渡す |
+| `BaseRef`・`Estimate`・`Baseline`・`Target`・`Discovery`・`Undetermined`・`IssueRef`・`TaskTime`・`Stop`・`EvaluationResult` | モデルの部品 |
+| `FormatError` | 書き込み・入力の拒否。`problems` に理由をすべて持つ |
+| `Extracted` | `extract_block` の結果（`status`・`kind`・`version`・`value`・`reason`・`line`・`end_line`） |
+| `render_block` | ブロックの文字列を描画する（読み戻して確かめる） |
+| `extract_block` | 本文・コメントから、指定した種類のブロックを取り出す |
+| `write_metadata` | Issue の本文に `metadata` のブロックを書き込む（既存のブロックはその位置で置き換える） |
+| `compose_comment` | コメントの本文の後に `run-record`・`evaluation` のブロックを足す |
+| `scan_lines`・`block_candidates` | コードブロックの内外を区別した行の走査と、ブロックの候補の行 |
+| `ORIGINAL_INFO`・`wrap_original`・`unwrap_original` | 整形前の本文の保存と取り出し（3 章） |
+| `LabelDefinition`・`SectionRule`・`Rules`・`load_rules` | この文書と `.agents/projects/<name>.md` の表から、リポジトリごとの規則を読む |
+| `missing_labels` | 既存のラベルの一覧と比べて、無い定義を返す |
+| `Problem`・`CheckResult`・`check_issue` | 本文・ラベル・タイトルの検査 |
+| `KINDS` | 種類と版に対応するモデル |
+| `BODY_LIMIT` | 本文の上限（65,536 文字） |
+| `REQUIRED_FAMILIES` | 必須の系統（`type`・`area`・`priority`・`size`・`source`） |
+| `ROOT` | リポジトリの root |
+| `main` | CLI の入口 |
+
+### スキルの helper からの読み込み方
+
+スキルの helper は、自分のファイルの位置から辿って `importlib.util.spec_from_file_location` で読む（前例: `upsert_pr_comment.py` が `review_records.py` を読む）。`sys.modules` に登録してから実行する。`parents[N]` の `N` は、helper のファイルから見たリポジトリの root までの深さで決める（`.agents/skills/<スキル名>/scripts/<helper>.py` なら 4）。
+
+```python
+import importlib.util
+import sys
+from pathlib import Path
+
+ISSUE_FORMAT = Path(__file__).resolve().parents[4] / ".agents/scripts/issue_format.py"
+
+
+def _load_issue_format():
+    spec = importlib.util.spec_from_file_location("issue_format", ISSUE_FORMAT)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {ISSUE_FORMAT}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["issue_format"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+issue_format = _load_issue_format()
+rules = issue_format.load_rules("usaturn/agent-workspace")
+```
+
+## 10. 形式の版を変えるとき
+
+- 変更を扱う Issue を起票し、関連に #869 を書く。この文書と `issue_format.py` を同じ PR で変える
+- 既存のブロックが新しいモデルでも検査に通り、意味が変わらない変更（既定値のあるキーの追加など）は、版を変えない
+- それ以外は版を上げる（`v2`）。古い版のモデルは残し、古い版のブロックも読めるようにする（抽出 helper が古い Issue を壊れたと扱わないため）。知らない版は `unknown_version` として返す（成功にしない）
+- ラベルの名前を変えるときは、既存の Issue の付け替えの手順も同じ Issue で決める

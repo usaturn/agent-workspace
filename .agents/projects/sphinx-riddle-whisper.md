@@ -116,3 +116,15 @@ worktree の root で、上の「検証」のブロックを 1 回で実行し�
 ### リリースノート
 
 GitHub Release の本文は、英語の全文の後に日本語の全文を置く（v2.0.0 と同じ形）。利用者から観測できる変更（`riddle_*` の設定値、ポップアップの挙動、HTML の出力）を影響単位でまとめる。互換性に影響する変更は、英語は `Breaking changes`、日本語は「互換性変更」の見出しで明示し、必要な移行手順を書く。動作環境（Python・Sphinx の範囲）と PyPI のリンクを入れる。内部の bump / CI / test / lint / 依存更新の commit は列挙しない。
+
+## Issue の対象領域（area: ラベル）
+
+このリポジトリの Issue に付ける `area:` の値。形と付け方は `.agents/issue-format.md`。1 Issue に 1 つ以上、最も具体的なものを付ける。
+
+| ラベル | 色 | 説明 |
+|---|---|---|
+| `area: extension` | `1d76db` | Python の拡張本体 |
+| `area: frontend` | `1d76db` | ポップアップの JS・CSS |
+| `area: docs` | `1d76db` | README などの文書 |
+| `area: release` | `1d76db` | バージョン・配布・リリース |
+| `area: test-ci` | `1d76db` | テスト・検証・CI |
