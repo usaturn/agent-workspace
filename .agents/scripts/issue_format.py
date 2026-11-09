@@ -948,7 +948,7 @@ def _reference_pattern(rules: Rules) -> re.Pattern[str] | None:
 
 
 _NO_METRICS = re.compile(r"^なし\s*。?$")
-_NO_METRICS_REASON = re.compile(r"^該当なし\s*[（(](?P<reason>[\s\S]*?)[）)]\s*。?$")
+_NO_METRICS_REASON_START = re.compile(r"^該当なし\s*[（(]")
 _ISSUE_NUMBER = r"#\d+"
 _REPO_ISSUE = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#\d+"
 _ISSUE_URL = r"https?://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/\d+"
@@ -958,12 +958,33 @@ _REFERENCE_TARGET = (
 )
 
 
+def _is_no_metrics_with_reason(text: str) -> bool:
+    """``該当なし（理由）`` だけで、理由の閉じ括弧の後に内容が続かないときだけ真。
+
+    理由の中の括弧は入れ子として数える。閉じ括弧の後に独自指標などが続くときは、節全体の除外にしない。
+    """
+    start = _NO_METRICS_REASON_START.match(text)
+    if start is None:
+        return False
+    depth = 1
+    for index in range(start.end(), len(text)):
+        char = text[index]
+        if char in "（(":
+            depth += 1
+        elif char in "）)":
+            depth -= 1
+            if depth == 0:
+                reason = text[start.end() : index]
+                rest = text[index + 1 :].strip()
+                return bool(reason.strip()) and rest in ("", "。")
+    return False
+
+
 def _allows_empty_metadata(text: str, reference: re.Pattern[str] | None) -> bool:
     """内容のある節が、対応する metadata の配列を空にできる形か。節全体に一致するときだけ真。"""
     if _NO_METRICS.fullmatch(text):
         return True
-    matched = _NO_METRICS_REASON.fullmatch(text)
-    if matched is not None and matched["reason"].strip():
+    if _is_no_metrics_with_reason(text):
         return True
     return reference is not None and reference.fullmatch(text) is not None
 
