@@ -44,7 +44,6 @@ if str(ROOT) not in sys.path:
 from tools.workspace import WorkspaceError, load_registry  # noqa: E402
 
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-SIZE_VALUES = ("XS", "S", "M", "L", "XL")
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 ISSUE_URL = re.compile(
     r"^https://github\.com/(?P<repository>[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)"
@@ -54,7 +53,6 @@ PULL_URL = re.compile(
     r"^https://github\.com/(?P<repository>[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)"
     r"/pull/(?P<number>[1-9][0-9]*)$"
 )
-SIZE_LABEL = re.compile(r"^size:\s*(?P<value>.+?)\s*$", re.IGNORECASE)
 UP_TO = re.compile(r"^能動時間\s*(?P<number>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>分|時間)以内")
 OVER = re.compile(r"^能動時間\s*(?P<number>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>分|時間)を超える")
 REMOVED_ENV = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")
@@ -256,7 +254,19 @@ def _metadata_view(issue: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _size_view(issue: dict[str, object]) -> dict[str, object]:
+def _size_labels(repository: str) -> tuple[Any, ...]:
+    """Read the ``size:`` labels from the shared issue-format rules, not a copy in this helper."""
+    try:
+        rules = fmt.load_rules(repository)
+    except (ValueError, OSError, UnicodeError) as error:
+        raise Failure(f"issue-format の規則を読めませんでした（{type(error).__name__}）") from None
+    labels = tuple(label for label in rules.labels if label.family == "size")
+    if not labels:
+        raise Failure("size ラベルが定義されていません")
+    return labels
+
+
+def _size_view(issue: dict[str, object], repository: str) -> dict[str, object]:
     labels = issue.get("labels")
     if not isinstance(labels, list):
         return {"status": "broken", "label": None, "name": None, "reason": "labels is not an array"}
@@ -266,26 +276,32 @@ def _size_view(issue: dict[str, object]) -> dict[str, object]:
         if not isinstance(name, str):
             return {"status": "broken", "label": None, "name": None, "reason": "a label has no string name"}
         names.append(name)
-    matches = [(name, match) for name in names if (match := SIZE_LABEL.fullmatch(name)) is not None]
-    if not matches:
+    try:
+        definitions = {label.name.casefold(): label for label in _size_labels(repository)}
+    except Failure as error:
+        return {"status": "broken", "label": None, "name": None, "reason": str(error)}
+    candidates = {
+        name.casefold(): name for name in names if ":" in name and name.split(":", 1)[0].strip().casefold() == "size"
+    }
+    if not candidates:
         return {"status": "missing", "label": None, "name": None, "reason": None}
-    if len(matches) > 1:
+    if len(candidates) > 1:
         return {
             "status": "ambiguous",
             "label": None,
             "name": None,
             "reason": "more than one size label is attached",
         }
-    name, match = matches[0]
-    value = match["value"]
-    if value not in SIZE_VALUES:
+    name = next(iter(candidates.values()))
+    definition = definitions.get(name.casefold())
+    if definition is None:
         return {
             "status": "unknown",
-            "label": value,
+            "label": name.split(":", 1)[1].strip(),
             "name": name,
-            "reason": "the size label is not XS, S, M, L, or XL",
+            "reason": "the size label is not defined in the issue-format rules",
         }
-    return {"status": "ok", "label": value, "name": name, "reason": None}
+    return {"status": "ok", "label": definition.value, "name": name, "reason": None}
 
 
 def _show_budget(ledger: Path) -> BudgetSummary:
@@ -319,14 +335,8 @@ def _boundary(match: re.Match[str]) -> float:
 
 
 def _size_tiers(repository: str) -> tuple[SizeTier, ...]:
-    try:
-        rules = fmt.load_rules(repository)
-    except (ValueError, OSError, UnicodeError) as error:
-        raise Failure(f"issue-format の規則を読めませんでした（{type(error).__name__}）") from None
     tiers: list[SizeTier] = []
-    for label in rules.labels:
-        if label.family != "size":
-            continue
+    for label in _size_labels(repository):
         description = label.description.strip()
         up_to = UP_TO.match(description)
         over = OVER.match(description)
@@ -336,10 +346,6 @@ def _size_tiers(repository: str) -> tuple[SizeTier, ...]:
             tiers.append(SizeTier(label.value, None, _boundary(over)))
         else:
             raise Failure(f"size ラベル {label.name} の説明を能動時間の区分として解釈できません")
-    if not tiers:
-        raise Failure("size ラベルが定義されていません")
-    if any(tier.value not in SIZE_VALUES for tier in tiers):
-        raise Failure("size ラベルに XS〜XL 以外の区分があります")
     if len({tier.value for tier in tiers}) != len(tiers):
         raise Failure("同じ size の区分が複数定義されています")
     if tiers[-1].upper is not None or tiers[-1].lower is None:
@@ -422,8 +428,8 @@ def _details(prefix: str, text: str) -> list[str]:
 
 
 def _human_free(text: str) -> str:
-    """Escape free text so that it cannot start an issue-format block in the human body."""
-    return html.escape(text, quote=False)
+    """Escape free text so that it cannot start a fence or an issue-format block in the human body."""
+    return html.escape(text, quote=False).replace("`", "&#96;").replace("~", "&#126;")
 
 
 def _human_text(record: Any) -> str:
@@ -442,7 +448,9 @@ def _human_text(record: Any) -> str:
     if record.tasks:
         lines.append("- 主要 Task の内訳:")
         for task in record.tasks:
-            lines.extend(_details(f"  - {_human_free(task.name)}: {_number(task.minutes)} 分", ""))
+            task_lines = _details("  - ", _human_free(task.name))
+            task_lines[0] += f": {_number(task.minutes)} 分"
+            lines.extend(task_lines)
     if record.stops:
         lines.append("- 停止:")
         for stop in record.stops:
@@ -688,7 +696,7 @@ def _run_inspect(args: argparse.Namespace) -> int:
             "number": args.issue,
             "url": issue["html_url"],
             "metadata": _metadata_view(issue),
-            "size": _size_view(issue),
+            "size": _size_view(issue, entry.repo),
         }
     )
     return 0

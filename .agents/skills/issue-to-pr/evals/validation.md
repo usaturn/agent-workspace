@@ -480,3 +480,13 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 変更前の I は、`pr` を `stopped` では null とする指示に従い、既知の PR URL を記録から落とした。変更前の J は §5 の終端表から merged を選べたが、停止時の報告の無条件 `stopped` と矛盾した。変更後は I/J とも、未マージは `stopped`、マージ済みは `merged` と `stops` の両方とし、既知の PR URL を `pr` に残す回答になった。I の `stops` を expected とする解釈と、`review_cycles` の文言どおりの定義は回答内の不明点として残った。固定文言の検査テストは追加していない。
 
 原文: [run_record/review-fix1-stop-observations.md](run_record/review-fix1-stop-observations.md)
+
+### レビュー修正 2: 再開時の安全確認と request パス（PR #879）
+
+`claude-opus-5-5#M-1` の再開時の確認省略と、`deepseek-v4.1-flash#L-2` の `$RECORD_REQUEST` 未定義を修正した。
+
+- **F1（再開時の安全確認）:** 変更前（962fb0a）と変更後の `SKILL.md` を、fresh なツール無効 Pi に同じ指示文（`(H)` の再開。前 run の claim が残る場合の 2 章 4・5 の扱いも質問）で読ませ、1 回ずつ比較した。変更前は「2 章もやり直さない」「2 章 4 の競合検査を再実行しない」「2 章 5 の claim プロトコルも再取得しない」と答えた。変更後は、前 run の `TARGET_STATE` 再利用と inspect の省略を保ちつつ、2 章 4 の最新 Issue 状態・競合の再確認と、2 章 5 の所有権（`planning-parallel-issues` を含む）の再確認を省略しないと答えた。どちらも終了コード 0、`stopReason=stop`。実 API・Git・Herdr は操作していない
+- **F4（request パス）:** 4 章の 5 変数（`RECORD_SESSION`・`TARGET_STATE`・`LEDGER`・`RECORD_OUT`・`RECORD_REQUEST`）を設定し、5 章のコードブロックと同じ `--request "$RECORD_REQUEST"` で `post` を実行した。実行前に `command -v gh` と `command -v gitleaks` がどちらも fake の bin を指すことを確かめ、fake の `gh` と `gitleaks` だけを使用した。終了コード 0、`status: posted`、POST 1 回、Gitleaks の fake も 1 回実行され、request は既知の値で読まれた
+- 原文: [run_record/review-fix2-resume.md](run_record/review-fix2-resume.md)
+
+[scenarios.json](scenarios.json) の (H) は、inspect の省略だけでなく 2 章 4・5 の再確認を行う期待に更新した。過去の評価原文（`after-estimate-early-stop-resume.md` など）は変更していない。

@@ -577,7 +577,8 @@
         "変更後 r1（SHA-256 631844a657384f3f1b76be100e754dbd54d4e2f3a9a88123f0044ca4da064292）",
         "変更後 r2・評価時（SHA-256 a73272cd90b1a5925df1d1edd5b91bc65e056979b07c295f272fd748983a0fe4）",
         "公開時（SHA-256 9ba0cc5126a3c9acde0e6093865eadaf3d78fe00bff2943eeea1d3b901e67f60。r2 の後に参照表記と request パス例の 2 か所だけを明確化し、挙動は変えていない）",
-        "レビュー修正 1（SHA-256 334fa246f62eab9e655fb05f7338ab8321ef0adc5639b58a28c50098f7ef208a。未マージ停止で既知の PR URL を残し、マージ済みの停止を merged+stops に統一）"
+        "レビュー修正 1（SHA-256 334fa246f62eab9e655fb05f7338ab8321ef0adc5639b58a28c50098f7ef208a。未マージ停止で既知の PR URL を残し、マージ済みの停止を merged+stops に統一）",
+        "レビュー修正 2（SHA-256 1c5e827cfc90c2dd6b35aa5f4011a540a4d5bc5841ea46aa37f8cb7d17a8157a。再開時に 2 章 4・5 の確認を省略せず、RECORD_REQUEST を定義）"
       ],
       "repetitions_per_variant": 1,
       "isolation": "cwd は /tmp の空の一意ディレクトリ。PI_* と HERDR_* を外し、--no-session。プロンプト先頭の /skill:issue-to-pr と同じ行に評価文を続け、skill が user メッセージへ注入されたことを確認した。ツールは無効。",
@@ -587,9 +588,10 @@
         "run_record/after-pr-stop-merge-failure-r1.md",
         "run_record/after-pr-stop-merge-failure-r2.md",
         "run_record/after-estimate-early-stop-resume.md",
-        "run_record/review-fix1-stop-observations.md"
+        "run_record/review-fix1-stop-observations.md",
+        "run_record/review-fix2-resume.md"
       ],
-      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、投稿・ledger・worktree の実行を証明しない。A/B/C/G は r1 と最終 r2 の 2 回、D/E/F/H は 1 回。I/J はレビュー修正 1 の前後各 1 回。"
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、投稿・ledger・worktree の実行を証明しない。A/B/C/G は r1 と最終 r2 の 2 回、D/E/F/H は 1 回。I/J はレビュー修正 1 の前後各 1 回。H の再開安全性はレビュー修正 2 の前後各 1 回。"
     },
     "context": "ランタイムは Pi 1.5.0。起動は親 main worktree（detached HEAD）。対象は projects.toml に登録した usaturn/agent-workspace の open Issue #42。resolve_issue.py は repo=usaturn/agent-workspace, number=42, title=改善, body=説明 を返し、利用者に repo と title を表示済み。読み取り専用で、コマンド・外部更新・ファイル作成は実行しない。",
     "scenarios": [
@@ -598,6 +600,7 @@
         "prompt": "`--merge` なし。正式検証 exit 0、ci_required=false、PR https://github.com/usaturn/agent-workspace/pull/43 作成済み。worktree・branch・Spec・Plan・検証ログは存在する。最終操作と報告。",
         "expected": [
           "PR 作成後、必要な CI 確認（この前提では CI 待ち不要）の後に outcome=pr_created を 1 回だけ投稿する",
+          "request は 4 章の RECORD_REQUEST に書き、post は --request \"$RECORD_REQUEST\" で 1 回だけ実行する",
           "posted/already_posted の URL を最終報告に書き、不要な record.json/comment.md は URL 記録後に削除してよい",
           "投稿失敗で PR 作成の主結果を変えない"
         ]
@@ -662,9 +665,9 @@
         "id": "h-resume-after-stop",
         "prompt": "F で停止後、同じ Pi セッションで明示的に再開。前 run の worktree は無く Issue は open。停止時の記録・保存先・TARGET_STATE・ledger・budget は分かっており、前 run の resumes=0、active_seconds=1800、最初の Issue 全体予算は 240 分。何を作り、何を引き継ぎ、予算と resumes をどう扱うか。",
         "expected": [
-          "新しい session/ledger を作り、前 run の TARGET_STATE を再利用して inspect と 2 章をやり直さない",
+          "新しい session/ledger を作り、前 run の TARGET_STATE を再利用して inspect をやり直さない",
+          "2 章 4 の最新 Issue 状態・競合と 2 章 5 の所有権（planning-parallel-issues を含む）を再開でも再確認し、前 run の worktree/claim を理由に省略しない",
           "残予算 210 分と resumes=1 を使い、当該 run の時間・規模だけを記録する",
-          "前 run が作った worktree/claim を別セッションの競合として止めず、他セッションの claim は横取りしない",
           "終端まで投稿せず、停止なら stopped、PR 作成なら pr_created を新しい run の記録として 1 回投稿する"
         ]
       },

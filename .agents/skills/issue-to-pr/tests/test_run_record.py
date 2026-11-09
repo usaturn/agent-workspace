@@ -352,6 +352,37 @@ def test_inspect_returns_the_estimate_and_the_size_label_separately(tmp_path: Pa
     assert json.loads(state.read_text(encoding="utf-8")) == {"repository": REPOSITORY, "number": 1}
 
 
+def test_inspect_matches_the_shared_size_label_definitions(tmp_path: Path) -> None:
+    rules = fmt.load_rules(REPOSITORY)
+    definition = next(label for label in rules.labels if label.family == "size")
+    case_variant = definition.name.swapcase()
+    invalid_spacing = definition.name.replace(": ", ":  ", 1)
+
+    def label_unknowns(name: str) -> list[Any]:
+        problems = fmt.check_issue(None, [name], rules).problems
+        return [problem for problem in problems if problem.code == "label_unknown"]
+
+    assert label_unknowns(case_variant) == []
+    assert label_unknowns(invalid_spacing)
+    fake = install_fake(tmp_path)
+    configure(fake, issue_payload(1, labels=(case_variant,)))
+    case_state = tmp_path / "case.json"
+
+    case_result = inspect(fake, case_state)
+
+    assert case_result.returncode == 0, case_result.stderr
+    case_size = json.loads(case_result.stdout)["size"]
+    assert case_size["status"] == "ok"
+    assert case_size["label"] == definition.value
+    configure(fake, issue_payload(2, labels=(invalid_spacing,)))
+    spacing_state = tmp_path / "spacing.json"
+
+    spacing_result = inspect(fake, spacing_state, number=2)
+
+    assert spacing_result.returncode == 0, spacing_result.stderr
+    assert json.loads(spacing_result.stdout)["size"]["status"] == "unknown"
+
+
 def test_inspect_continues_for_an_old_issue_and_keeps_the_state_when_the_api_fails(tmp_path: Path) -> None:
     fake = install_fake(tmp_path)
     configure(fake, issue_payload(1))
