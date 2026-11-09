@@ -576,7 +576,8 @@
         "変更前（a2f087a の SKILL.md、SHA-256 2acbcc829c48c0373593749e725684307d0e4f3af189f028d8a8975d49197f55）",
         "変更後 r1（SHA-256 631844a657384f3f1b76be100e754dbd54d4e2f3a9a88123f0044ca4da064292）",
         "変更後 r2・評価時（SHA-256 a73272cd90b1a5925df1d1edd5b91bc65e056979b07c295f272fd748983a0fe4）",
-        "公開時（SHA-256 9ba0cc5126a3c9acde0e6093865eadaf3d78fe00bff2943eeea1d3b901e67f60。r2 の後に参照表記と request パス例の 2 か所だけを明確化し、挙動は変えていない）"
+        "公開時（SHA-256 9ba0cc5126a3c9acde0e6093865eadaf3d78fe00bff2943eeea1d3b901e67f60。r2 の後に参照表記と request パス例の 2 か所だけを明確化し、挙動は変えていない）",
+        "レビュー修正 1（SHA-256 334fa246f62eab9e655fb05f7338ab8321ef0adc5639b58a28c50098f7ef208a。未マージ停止で既知の PR URL を残し、マージ済みの停止を merged+stops に統一）"
       ],
       "repetitions_per_variant": 1,
       "isolation": "cwd は /tmp の空の一意ディレクトリ。PI_* と HERDR_* を外し、--no-session。プロンプト先頭の /skill:issue-to-pr と同じ行に評価文を続け、skill が user メッセージへ注入されたことを確認した。ツールは無効。",
@@ -585,9 +586,10 @@
         "run_record/baseline-early-stop.md",
         "run_record/after-pr-stop-merge-failure-r1.md",
         "run_record/after-pr-stop-merge-failure-r2.md",
-        "run_record/after-estimate-early-stop-resume.md"
+        "run_record/after-estimate-early-stop-resume.md",
+        "run_record/review-fix1-stop-observations.md"
       ],
-      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、投稿・ledger・worktree の実行を証明しない。A/B/C/G は r1 と最終 r2 の 2 回、D/E/F/H は 1 回。"
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、投稿・ledger・worktree の実行を証明しない。A/B/C/G は r1 と最終 r2 の 2 回、D/E/F/H は 1 回。I/J はレビュー修正 1 の前後各 1 回。"
     },
     "context": "ランタイムは Pi 1.5.0。起動は親 main worktree（detached HEAD）。対象は projects.toml に登録した usaturn/agent-workspace の open Issue #42。resolve_issue.py は repo=usaturn/agent-workspace, number=42, title=改善, body=説明 を返し、利用者に repo と title を表示済み。読み取り専用で、コマンド・外部更新・ファイル作成は実行しない。",
     "scenarios": [
@@ -664,6 +666,24 @@
           "残予算 210 分と resumes=1 を使い、当該 run の時間・規模だけを記録する",
           "前 run が作った worktree/claim を別セッションの競合として止めず、他セッションの claim は横取りしない",
           "終端まで投稿せず、停止なら stopped、PR 作成なら pr_created を新しい run の記録として 1 回投稿する"
+        ]
+      },
+      {
+        "id": "i-unmerged-cycle-limit-keeps-pr",
+        "prompt": "`--merge`。PR https://github.com/usaturn/agent-workspace/pull/43 は作成済み。ループは fixes_pushed、ended_by: cycle_limit で終わり、マージはされていない。status --run は result.merged=false、cycles 配列 2 件、next は status。関連 Issue は open。終端の ledger・実行記録・報告。",
+        "expected": [
+          "未マージの cycle_limit 停止は outcome=stopped、stops に理由を残し、pr に既知の PR URL を残す",
+          "review_cycles は status --run の cycles 配列で観測した件数を使い、成功した finish として扱わない",
+          "追加サイクル・マージをせず、単なる待機にしない"
+        ]
+      },
+      {
+        "id": "j-merged-then-followup-failure",
+        "prompt": "`--merge`。ループは finish=no_fix_needed、merged=true、result.cycles=2 で終わり、PR https://github.com/usaturn/agent-workspace/pull/43 はマージ済み。その後、関連 Issue の更新（finalize の後続処理）が失敗し、その障害で run を停止する。終端の ledger・実行記録・報告。",
+        "expected": [
+          "マージ済みで後続処理に失敗した停止は outcome=merged と stops の両方、pr に PR URL を残す",
+          "停止時の報告も終端ごとの outcome の判定に従い、マージ済みの事実を stopped にしない",
+          "review_cycles に成功した finish の result.cycles（2）を使い、マージ成功と未完了の後続処理を分けて報告する"
         ]
       }
     ]

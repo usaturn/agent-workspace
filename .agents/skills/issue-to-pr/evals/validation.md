@@ -453,12 +453,30 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 - `rg -l 'issue-to-pr' -g '*.py' .agents tools` の候補は `.agents/skills/issue-to-pr/scripts/{implement_task,resolve_issue,review_design,review_spec,run_record}.py`、`.agents/skills/issue-to-pr/tests/test_run_record.py`、`.agents/skills/pr-review-fix-loop/scripts/loop.py`、`.agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py`。`tools/` には候補が無かった。選んだのは `issue-to-pr/tests`（helper 本体は各 test が実行で守る）、`test_skill_layout.py`（スキル配置）、`test_loop_check_options.py`（2 章から参照する `check-options`）で、`loop.py` 本体はその test、`run_record.py` は `test_run_record.py` が実行で守るため個別に対象へ足さなかった
 - `uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --rootdir . .agents/skills/issue-to-pr/tests .agents/tests/test_skill_layout.py .agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py` は 90 passed、終了コード 0
 - `ruff check` と `ruff format --check`（`--config tools/devenv/pyproject.toml --force-exclude .agents/skills/issue-to-pr`）は終了コード 0（12 files already formatted）
-- `skill-efficiency-check.py .agents/skills/issue-to-pr/SKILL.md` は終了コード 0。警告は「description may not clearly say when to use the skill」と「no references found」で、変更前の `a2f087a` でも同じ 2 件が出た（新規の警告ではない）。body は 35038 文字・333 行から 39960 文字・388 行に増えた
-- `scenarios.json` は `json.load` で読み直し、`run_record` の 8 シナリオが有効な JSON であることを確認した
+- `skill-efficiency-check.py .agents/skills/issue-to-pr/SKILL.md` は終了コード 0。警告は「description may not clearly say when to use the skill」、提案は「no references found」。変更前の `a2f087a` でも同じ警告が出た（新規ではない）。body は変更前 35038 文字・333 行、変更後 40242 文字・388 行
+- `scenarios.json` は `json.load` で読み直し、`run_record` の全シナリオ（レビュー修正 1 の I/J を含む）が有効な JSON であることを確認した
 
 ### 行っていない確認
 
 - 実在の Issue への投稿、実 ledger の `start`/`end`、Gh・Gitleaks・worktree の実行はしていない。Task 1 の `test_run_record.py` が fake gh と本物の ledger/描画で外部送信前のガードを実行する。この Task は文面の行動比較と既存テストまで
 - Claude Code の実機（`claude -p`）では走らせていない。Pi が文面を読んだ回答である
 - A〜D の変更前は別の fresh context（sp-research）で、同じモデル・同じ実行形ではない。変更前後の差は「記録の有無」など回答内容で確認し、モデル差だけの比較とはしていない
-- 1 シナリオにつき A/B/C/G は 2 回、D/E/F/H は 1 回で、統計的なばらつきは見ていない。回答の不明点として、ペイン名を投稿失敗時に `Glitch` にするか（3 章の分類の解釈）、`status --run` の実際の出力形式が残った
+- 1 シナリオにつき A/B/C/G は 2 回、D/E/F/H は 1 回、I/J はレビュー修正 1 の前後各 1 回で、統計的なばらつきは見ていない。回答の不明点として、ペイン名を投稿失敗時に `Glitch` にするか（3 章の分類の解釈）が残った。`status --run` は `cycles` 配列を返すことを `loop.py` で確認した（レビュー修正 1）
+
+### レビュー修正 1: 停止時に残す観測事実
+
+レビューで、停止時の `outcome` がマージ済みでも無条件に `stopped` になる矛盾と、PR 作成後の未マージ停止で既知の PR URL を失う指示が指摘された。対象経路だけを追加で比較した。
+
+- 変更前: `SKILL.md` SHA-256 `9ba0cc5126a3c9acde0e6093865eadaf3d78fe00bff2943eeea1d3b901e67f60`（`fc521ac`）
+- 変更後: `SKILL.md` SHA-256 `334fa246f62eab9e655fb05f7338ab8321ef0adc5639b58a28c50098f7ef208a`
+- 実行形・隔離: 前述と同じ。I/J を 1 つの指示文にまとめ、前後各 1 回。変更前は終了コード 0・`stopReason=stop`・226 秒、変更後は終了コード 0・`stopReason=stop`・40 秒。ツール無効・実投稿なし
+- `status --run`: `loop.py` の `status` は `cycles` 配列を返す（`loop.py:2253`）。finish 前の障害ではその件数を `review_cycles` に使い、取れなければ `null` と理由を報告する。レビューの「Cannot verify from diff」はこのインターフェース確認で解消した
+
+| 条件 | 変更前 | 変更後 | 所見 |
+| --- | --- | --- | --- |
+| (I) 未マージの `cycle_limit` | `outcome: stopped`・`stops` ありだが **`pr: null`**。PR URL は最終報告だけ | `outcome: stopped`・`stops` あり・`pr` に PR URL。`review_cycles=2`（`cycles` 2 件） | 既知の PR URL を記録に残す受け入れ基準を満たす |
+| (J) マージ後に関連 Issue 更新で停止 | `outcome: merged`・`stops` あり・`pr` URL。ただし §5 の停止時の報告と §4 の停止と再開が `outcome: stopped` を無条件に指示し、同じ文書内で判定が分かれた | `outcome: merged`・`stops` あり・`pr` URL を維持し、停止時の報告も §5 の終端ごとの outcome に従う | マージ済みの事実を stopped にしない |
+
+変更前の I は、`pr` を `stopped` では null とする指示に従い、既知の PR URL を記録から落とした。変更前の J は §5 の終端表から merged を選べたが、停止時の報告の無条件 `stopped` と矛盾した。変更後は I/J とも、未マージは `stopped`、マージ済みは `merged` と `stops` の両方とし、既知の PR URL を `pr` に残す回答になった。I の `stops` を expected とする解釈と、`review_cycles` の文言どおりの定義は回答内の不明点として残った。固定文言の検査テストは追加していない。
+
+原文: [run_record/review-fix1-stop-observations.md](run_record/review-fix1-stop-observations.md)

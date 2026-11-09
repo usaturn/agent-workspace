@@ -173,7 +173,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    ```
 
    この値は 4 章の 5（Plan）の実行予算にもそのまま使い、同じ run で `start` し直さない（計測をリセットしない）。`start` に失敗しても run 本体をその理由だけで止めず、終了時は実行記録 failed（ledger なし）と理由を報告する。時間を 0 と偽らない。
-- **停止と再開:** 停止する run では、停止の報告の前に `issue_budget.py mark --ledger "$LEDGER" --event end --reason "<理由>"` で ledger を閉じ、5 章のとおり `outcome: stopped` を 1 回だけ投稿する。end の後に ledger へ追記しない。利用者が再開したら、前 run の worktree・claim を別セッションの競合として扱わず、2 章をやり直さない。新しい `RECORD_SESSION` と `LEDGER` を作り、前 run の `TARGET_STATE` をそのまま `target` に再利用する（inspect をやり直さない）。予算は最初の Issue 全体予算から先行 run の `active_seconds` を引いた残り（分）にし、残りが無ければ利用者の明示の延長が無い限り再開しない。延長された場合はその値と根拠を記録して使う。`resumes` は前 run までの累計 + 1 とし、同じ run の Task 再試行・CI 待ち・工程移動は数えない。各 RunRecord の時間・規模はその run だけの実績で、Issue 全体の合計は記録を集める側で合算する（このスキルでは合算しない）。
+- **停止と再開:** 停止する run では、停止の報告の前に `issue_budget.py mark --ledger "$LEDGER" --event end --reason "<理由>"` で ledger を閉じ、5 章の「終端ごとの outcome」に従って 1 回だけ投稿する（未マージなら `stopped`、マージ済みなら後続処理の失敗を `stops` に残した `merged`。作成済みの PR URL は `pr` に残す）。end の後に ledger へ追記しない。利用者が再開したら、前 run の worktree・claim を別セッションの競合として扱わず、2 章をやり直さない。新しい `RECORD_SESSION` と `LEDGER` を作り、前 run の `TARGET_STATE` をそのまま `target` に再利用する（inspect をやり直さない）。予算は最初の Issue 全体予算から先行 run の `active_seconds` を引いた残り（分）にし、残りが無ければ利用者の明示の延長が無い限り再開しない。延長された場合はその値と根拠を記録して使う。`resumes` は前 run までの累計 + 1 とし、同じ run の Task 再試行・CI 待ち・工程移動は数えない。各 RunRecord の時間・規模はその run だけの実績で、Issue 全体の合計は記録を集める側で合算する（このスキルでは合算しない）。
 
 1. **`superpowers:brainstorming` 必須。** 意図・受け入れ条件・編集禁止を整理し、推奨案を選ぶ。Spec は規模にかかわらず、親 main worktree の `docs_draft/superpowers/` に Markdown で保存する。`docs/superpowers/` に置かず、commit しない。
 2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。`--merge` の有無と、渡すループ用オプション（`check-options` の `options`）、Plan の実装の担当（`implement_task.py check` の `assignment`。`--implement` で変えたか）、Spec レビューの有効／無効（無効なら「無効（`--spec-review` なし）」、有効なら指定した `--spec-review` の値と `review_spec.py check` の `assignment`）、設計レビューの有効／無効（無効なら「無効（`--design-review` なし）」、有効なら指定した `--design-review` の値と `review_design.py check` の `assignment`）も書く。既定値（Hold の `skip`、雛形の implement の担当など）は既定の適用として書き、利用者の指定と書かない。
@@ -336,7 +336,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    - `outcome`: `pr_created`・`merged`・`stopped`
    - `tasks`: 計測した主要 Task/phase の `{"name": ..., "minutes": ...}` の配列。`stops`: 停止の `{"reason": ..., "kind": "expected" | "unexpected"}` の配列（停止が無ければ空）
    - `resumes`: 4 章の準備で数えた累計。`review_cycles`: `--merge` の成功した finish の `result.cycles`（整数）。ループが無ければ `null`。finish 前の障害では `status --run` で観測したサイクル数、取れなければ `null` と取得不能の理由を最終報告に書く
-   - `pr`: `pr_created`・`merged` は PR の URL、`stopped` は `null`
+   - `pr`: PR が存在するとき（作成済みで未マージの停止を含む）はその URL、存在しない・観測できないときは `null`。`pr_created`・`merged` は URL が必須
 3. **post:** 出力先はまだ存在しないパスにする。post は 1 回だけ実行し、失敗しても再帰的に再実行しない。
 
    ```bash
@@ -346,8 +346,8 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 4. **終端ごとの outcome:**
    - `--merge` なし: PR を作成し、`ci_required = true` なら CI green を確認した後に `pr_created` で 1 回投稿する。CI の実行中は投稿しない。
-   - `--merge`: PR の作成時には投稿しない。ループの終端で 1 回だけ投稿する。`no_fix_needed` でマージ済みなら `merged`。マージ後の後続処理（Issue の更新など）で失敗したときも `merged` とし、`stops` にその失敗を残す。未マージの `cycle_limit`・ループの停止・エラー・予算上限は `stopped`。
-   - その他の停止: `stopped`。停止の分類（3 章）を `kind` に使う。
+   - `--merge`: PR の作成時には投稿しない。ループの終端で 1 回だけ投稿する。`no_fix_needed` でマージ済みなら `merged`。マージ後の後続処理（Issue の更新など）で失敗したときも `merged` とし、`stops` にその失敗を残す。未マージの `cycle_limit`・ループの停止・エラー・予算上限は `stopped` とし、作成済みの PR URL を `pr` に残す。
+   - その他の停止: 未マージなら `stopped`、マージ済みなら `merged` とし、後続処理の失敗を `stops` に残す。停止の分類（3 章）を `kind` に使う。
 5. **結果の扱い:** stdout と `result.json` の `status` を読む。`posted`・`already_posted` は `url` を最終報告に書く（`already_posted` は既存コメントの URL）。`record.json`・`comment.md` は URL を記録した後に削除してよい。`result.json` は報告まで残す。`failed` は記録を消さず、`error` と `paths` の完全パスを最終報告に書く。投稿に失敗した run は記録自体が無いので、失敗を `stops` に足した記録を作らない。投稿の失敗で PR 作成・マージ・停止の主結果を変えず、成功と偽らない。binding か ledger が無いときは post を実行せず、`failed` とその理由（準備できない対象/計測）を報告する。
 
 ### `--merge` のとき: PR の作成後のループ
@@ -382,7 +382,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 ペイン名は 3 章で分類する。予期しない障害での中断なら `:Glitch`、想定された停止なら名前を維持する。入力・所有者・現在 pane が未確定なら操作せず、別 pane を推測しない。
 
-所有者が確定した run では、停止の直前に 4 章の「実行記録の準備」の ledger を `end` で閉じ、5 章の「実行記録の投稿」に従って `outcome: stopped` を 1 回だけ試みる。投稿の `status` を停止の報告に書き、`posted`・`already_posted` は URL、`failed` は理由と保存した `paths` の完全パスを書く。準備（binding か ledger）が無いときは投稿せず、failed とその理由を書く。記録の失敗で停止理由を変えず、再帰投稿・別 repo への投稿をしない。入力・所有者が未確定の経路と、Pi の自然文から入口を案内するだけの経路では投稿しない。停止で run を閉じ、再開は 4 章のとおり新しい session/ledger と前 run の binding を使う。
+所有者が確定した run では、停止の直前に 4 章の「実行記録の準備」の ledger を `end` で閉じ、5 章の「実行記録の投稿」に従って 1 回だけ試みる。outcome は 5 章の「終端ごとの outcome」に従い、未マージなら `stopped`、マージ済みなら後続処理の失敗を `stops` に残した `merged` とし、作成済みの PR URL を `pr` に残す。投稿の `status` を停止の報告に書き、`posted`・`already_posted` は URL、`failed` は理由と保存した `paths` の完全パスを書く。準備（binding か ledger）が無いときは投稿せず、failed とその理由を書く。記録の失敗で停止理由を変えず、再帰投稿・別 repo への投稿をしない。入力・所有者が未確定の経路と、Pi の自然文から入口を案内するだけの経路では投稿しない。停止で run を閉じ、再開は 4 章のとおり新しい session/ledger と前 run の binding を使う。
 
 **理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）と、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。設計レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_design.py cleanup` が残したものの完全パスと、`stop` の理由の指摘・問い（`wrong_approach`・`blocking` の指摘・`questions_for_user`・`needs_judgment` の指摘）も書く。Spec レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_spec.py cleanup` が残したものの完全パスと、`needs_judgment` の指摘（`stop` のとき）も書く。builder check（brainstorming）の問いで止まったときは、その問いと Spec の完全パスを書き、Spec レビューの記録とは書かない（ペイン名は 3 章の想定された停止として維持する）。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
 
