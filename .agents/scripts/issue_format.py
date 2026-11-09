@@ -599,8 +599,13 @@ _LABEL_CELL = re.compile(rf"^`(?P<family>{_FAMILY_PATTERN}): (?P<value>[^\s`](?:
 _LABEL_LIKE_CELL = re.compile(rf"^`(?:{_FAMILY_PATTERN}):")
 _COLOR_CELL = re.compile(r"^`(?P<color>[0-9A-Fa-f]{6})`$")
 _PROJECT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-# 定義の行のセルの数。節の表は「見出し・必須か任意・書く内容」、ラベルの表は「ラベル・色・説明」の 3 列
-_DEFINITION_CELLS = 3
+# 定義の行のセルの数。節の表は「見出し・必須か任意・書く内容・対応する metadata 配列」の 4 列、
+# ラベルの表は「ラベル・色・説明」の 3 列
+_SECTION_CELLS = 4
+_LABEL_CELLS = 3
+_METADATA_KEYS = ("baselines", "targets")
+_METADATA_NONE = "—"
+_METADATA_CELL = re.compile(r"^`(?P<key>[^`]+)`$")
 
 
 @dataclass(frozen=True)
@@ -616,10 +621,14 @@ class LabelDefinition:
 
 @dataclass(frozen=True)
 class SectionRule:
-    """本文の節の定義。``heading`` は ``## `` を除いた見出し。"""
+    """本文の節の定義。``heading`` は ``## `` を除いた見出し。
+
+    ``metadata_key`` は、その節の内容を入れる ``IssueMetadata`` の配列。対応しない節は ``None``。
+    """
 
     heading: str
     required: bool
+    metadata_key: Literal["baselines", "targets"] | None = None
 
 
 @dataclass(frozen=True)
@@ -675,7 +684,8 @@ def _table_rows(path: Path) -> list[list[str]]:
     （1 列目が `` `## …` `` か `` `<系統>: …` `` で始まる行）にセルの ``|`` があると、セルの境界がずれる
     （``\\|`` と書いても同じ）。余ったセルは読み捨てられ、ラベルの説明などが黙って切れる。
     1 列目の ``|`` は、定義の行を黙って読み飛ばす。
-    そのため、定義の行は、末尾が ``|`` で、セルがちょうど 3 つのものだけを受け付け、それ以外は ``FormatError`` にする。
+    そのため、定義の行は、末尾が ``|`` で、節はちょうど 4 セル、ラベルはちょうど 3 セルのものだけを受け付け、
+    それ以外は ``FormatError`` にする。
     """
     try:
         text = _read_text(path)
@@ -688,17 +698,35 @@ def _table_rows(path: Path) -> list[list[str]]:
             continue
         closed = stripped.endswith("|")
         cells = [cell.strip() for cell in stripped[1 : -1 if closed else None].split("|")]
-        if cells[0].startswith("`## ") or _LABEL_LIKE_CELL.match(cells[0]) is not None:
+        if cells[0].startswith("`## "):
+            expected_cells = _SECTION_CELLS
+        elif _LABEL_LIKE_CELL.match(cells[0]) is not None:
+            expected_cells = _LABEL_CELLS
+        else:
+            expected_cells = None
+        if expected_cells is not None:
             if not closed:
                 raise FormatError(f"The definition row {cells[0]} in {path.name} does not end with a pipe.")
             if "\\|" in stripped:
                 raise FormatError(f"The definition row {cells[0]} in {path.name} contains an escaped pipe (\\|).")
-            if len(cells) != _DEFINITION_CELLS:
+            if len(cells) != expected_cells:
                 raise FormatError(
-                    f"The definition row {cells[0]} in {path.name} must have exactly {_DEFINITION_CELLS} cells."
+                    f"The definition row {cells[0]} in {path.name} must have exactly {expected_cells} cells."
                 )
         rows.append(cells)
     return rows
+
+
+def _parse_metadata_key(cell: str, heading: str) -> Literal["baselines", "targets"] | None:
+    """節の表の 4 列目を読む。対応しない節は ``—`` か空、対応する節は配列名（backtick は任意）。"""
+    if cell in ("", _METADATA_NONE):
+        return None
+    if cell in _METADATA_KEYS:
+        return cell
+    matched = _METADATA_CELL.fullmatch(cell)
+    if matched is not None and matched["key"] in _METADATA_KEYS:
+        return cast("Literal['baselines', 'targets']", matched["key"])
+    raise FormatError(f"The section row '## {heading}' has an unknown metadata array in its fourth column: {cell!r}.")
 
 
 def _parse_sections(rows: list[list[str]]) -> tuple[SectionRule, ...]:
@@ -710,16 +738,22 @@ def _parse_sections(rows: list[list[str]]) -> tuple[SectionRule, ...]:
                 raise FormatError(f"The section cell {cells[0]} is not written as `## <heading>`.")
             continue
         heading = matched["heading"]
-        mark = cells[1]  # _table_rows が、定義の行のセルは 3 つと確かめている
+        mark = cells[1]  # _table_rows が、定義の行のセルは 4 つと確かめている
         if mark not in ("必須", "任意"):
             raise FormatError(
                 f"The section row '## {heading}' is not marked required or optional in its second column."
             )
+        metadata_key = _parse_metadata_key(cells[3], heading)
+        if metadata_key is not None and mark != "必須":
+            raise FormatError(f"The section row '## {heading}' maps {metadata_key} but is not required.")
         if any(rule.heading == heading for rule in rules):
             raise FormatError(f"The section table lists '## {heading}' more than once.")
-        rules.append(SectionRule(heading, mark == "必須"))
+        rules.append(SectionRule(heading, mark == "必須", metadata_key))
     if not any(rule.required for rule in rules):
         raise FormatError("The section table defines no required section.")
+    for key in _METADATA_KEYS:
+        if sum(rule.metadata_key == key for rule in rules) != 1:
+            raise FormatError(f"The section table must map exactly one required section to {key}.")
     return tuple(rules)
 
 
@@ -892,7 +926,72 @@ def _excluded_numbers(lines: list[ScannedLine], fences: list[_Fence]) -> set[int
     return excluded
 
 
-def _check_sections(lines: list[ScannedLine], fences: list[_Fence], rules: Rules) -> list[Problem]:
+def _reference_pattern(rules: Rules) -> re.Pattern[str] | None:
+    """親の節を参照するだけの文の形。見出しは規則の表から作り、Python に写さない。"""
+    headings = [re.escape(rule.heading) for rule in rules.sections if rule.metadata_key is not None]
+    if not headings:
+        return None
+    one = "(?:" + "|".join(headings) + ")"
+    single = rf"「\s*{one}\s*」"
+    inside = rf"「\s*{one}\s*[・と]\s*{one}\s*」"
+    outside = rf"{single}\s*[・と]\s*{single}"
+    heading = rf"(?:{outside}|{inside}|{single})"
+    prefix = r"(?:親\s*(?:Issue\s*)?|Issue\s*)?"
+    tail = r"(?:この\s*(?:子|Issue)\s*に固有の指標は(?:無い|ない))"
+    pattern = (
+        rf"^\s*(?:(?:[-*+]|[0-9]{{1,9}}[.)])\s+)?"
+        rf"{prefix}\s*{_REFERENCE_TARGET}"
+        rf"(?:\s*の\s*{heading})?\s*を参照する"
+        rf"\s*[。.]?\s*(?:{tail}\s*[。.]?\s*)?$"
+    )
+    return re.compile(pattern)
+
+
+_NO_METRICS = re.compile(r"^なし\s*。?$")
+_NO_METRICS_REASON_START = re.compile(r"^該当なし\s*[（(]")
+_ISSUE_NUMBER = r"#\d+"
+_REPO_ISSUE = r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#\d+"
+_ISSUE_URL = r"https?://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/issues/\d+"
+_REFERENCE_TARGET = (
+    rf"(?:\[[^\]\n]*\]\(\s*(?:{_ISSUE_URL}/?|{_REPO_ISSUE}|{_ISSUE_NUMBER})\s*\)"
+    rf"|{_ISSUE_URL}/?|{_REPO_ISSUE}|{_ISSUE_NUMBER})"
+)
+
+
+def _is_no_metrics_with_reason(text: str) -> bool:
+    """``該当なし（理由）`` だけで、理由の閉じ括弧の後に内容が続かないときだけ真。
+
+    理由の中の括弧は入れ子として数える。閉じ括弧の後に独自指標などが続くときは、節全体の除外にしない。
+    """
+    start = _NO_METRICS_REASON_START.match(text)
+    if start is None:
+        return False
+    depth = 1
+    for index in range(start.end(), len(text)):
+        char = text[index]
+        if char in "（(":
+            depth += 1
+        elif char in "）)":
+            depth -= 1
+            if depth == 0:
+                reason = text[start.end() : index]
+                rest = text[index + 1 :].strip()
+                return bool(reason.strip()) and rest in ("", "。")
+    return False
+
+
+def _allows_empty_metadata(text: str, reference: re.Pattern[str] | None) -> bool:
+    """内容のある節が、対応する metadata の配列を空にできる形か。節全体に一致するときだけ真。"""
+    if _NO_METRICS.fullmatch(text):
+        return True
+    if _is_no_metrics_with_reason(text):
+        return True
+    return reference is not None and reference.fullmatch(text) is not None
+
+
+def _check_sections(
+    lines: list[ScannedLine], fences: list[_Fence], rules: Rules, metadata: Extracted
+) -> list[Problem]:
     excluded = _excluded_numbers(lines, fences)
     visible = [line for line in lines if line.number not in excluded]
     positions: dict[str, list[int]] = {}
@@ -901,6 +1000,8 @@ def _check_sections(lines: list[ScannedLine], fences: list[_Fence], rules: Rules
         if matched is not None:
             positions.setdefault(matched["heading"].strip(), []).append(position)
 
+    metric_metadata = metadata.value if metadata.status == "ok" and isinstance(metadata.value, IssueMetadata) else None
+    reference = _reference_pattern(rules)
     problems: list[Problem] = []
     latest = -1
     for rule in rules.sections:
@@ -939,6 +1040,17 @@ def _check_sections(lines: list[ScannedLine], fences: list[_Fence], rules: Rules
                     f"The required section '## {rule.heading}' says 該当なし without giving a reason.",
                 )
             )
+        elif rule.metadata_key is not None and metric_metadata is not None:
+            values = metric_metadata.baselines if rule.metadata_key == "baselines" else metric_metadata.targets
+            if not values and not _allows_empty_metadata(text, reference):
+                problems.append(
+                    Problem(
+                        "section_metadata_empty",
+                        where,
+                        f"The section '## {rule.heading}' has content but the metadata array "
+                        f"'{rule.metadata_key}' is empty.",
+                    )
+                )
     return problems
 
 
@@ -1048,7 +1160,7 @@ def check_issue(body: str | None, labels: Iterable[str], rules: Rules, *, title:
     metadata = extract_block(text, "metadata")
     label_problems, pending = _check_labels(labels, rules, metadata)
     lines, fences = _scan(text)
-    problems = [*_check_sections(lines, fences, rules), *label_problems, *_check_block(text, metadata)]
+    problems = [*_check_sections(lines, fences, rules, metadata), *label_problems, *_check_block(text, metadata)]
     if title is not None:
         problems.extend(_check_title(title, metadata))
     return CheckResult(tuple(problems), pending, metadata)
