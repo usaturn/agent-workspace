@@ -15,6 +15,7 @@ the rendered comment with Gitleaks. It never retries or edits a comment. A failu
 from __future__ import annotations
 
 import argparse
+import html
 import importlib.util
 import json
 import math
@@ -420,6 +421,11 @@ def _details(prefix: str, text: str) -> list[str]:
     return [prefix + lines[0], *(f"  {line}" for line in lines[1:])]
 
 
+def _human_free(text: str) -> str:
+    """Escape free text so that it cannot start an issue-format block in the human body."""
+    return html.escape(text, quote=False)
+
+
 def _human_text(record: Any) -> str:
     if record.outcome == "pr_created":
         result = f"PR を作成した（{record.pr}）"
@@ -436,12 +442,12 @@ def _human_text(record: Any) -> str:
     if record.tasks:
         lines.append("- 主要 Task の内訳:")
         for task in record.tasks:
-            lines.extend(_details(f"  - {task.name}: {_number(task.minutes)} 分", ""))
+            lines.extend(_details(f"  - {_human_free(task.name)}: {_number(task.minutes)} 分", ""))
     if record.stops:
         lines.append("- 停止:")
         for stop in record.stops:
             kind = "想定" if stop.kind == "expected" else "予期しない"
-            lines.extend(_details(f"  - {kind}: ", stop.reason))
+            lines.extend(_details(f"  - {kind}: ", _human_free(stop.reason)))
     else:
         lines.append("- 停止: なし")
     lines.append(f"- 再開回数: {record.resumes}")

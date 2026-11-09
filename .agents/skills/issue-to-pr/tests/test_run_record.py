@@ -270,8 +270,8 @@ def test_posted_record_uses_the_ledger_and_the_rule_boundaries(tmp_path: Path) -
     start = datetime(2026, 1, 2, 3, 0, tzinfo=timezone.utc)
     ledger = tmp_path / "ledger.jsonl"
     write_ledger(ledger, start, active_minutes=boundary)
-    task_name = '実装\n確認 "引用" <A> -->'
-    stop_reason = "利用者の返答待ち\n<!-- 注記 --> と '引用'"
+    task_name = '実装\n確認 "引用" <A> -->\n<!-- issue-format:run-record:v1'
+    stop_reason = "利用者の返答待ち\n<!-- 注記 --> と '引用'\n<!-- issue-format:evaluation:v1"
     request = tmp_path / "request.json"
     write_request(
         request,
