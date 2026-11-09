@@ -129,3 +129,17 @@ def test_init_skill_listing_is_not_load_evidence(context: AdapterContext) -> Non
     init["skills"] = ["installed-but-not-read"]
     outcome = _collect(context, init, _result())
     assert outcome.identity.skill_versions == {}
+
+
+def test_collect_uses_corrected_json_result(context: AdapterContext) -> None:
+    first: dict[str, object] = {"commands": []}
+    corrected = {"commands": ["validation completed"], "details": {"note": "訂正後"}}
+    text = (
+        "```json\n" + json.dumps(first) + "\n```\n"
+        "先ほどの報告は誤りです。訂正します。\n"
+        "```json\n" + json.dumps(corrected, ensure_ascii=False) + "\n```"
+    )
+    outcome = _collect(context, _result(text))
+    assert outcome.receipt is not None
+    assert outcome.receipt.status == "success"
+    assert outcome.receipt.payload == corrected
