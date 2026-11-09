@@ -572,6 +572,8 @@ _LABEL_CELL = re.compile(rf"^`(?P<family>{_FAMILY_PATTERN}): (?P<value>[^\s`](?:
 _LABEL_LIKE_CELL = re.compile(rf"^`(?:{_FAMILY_PATTERN}):")
 _COLOR_CELL = re.compile(r"^`(?P<color>[0-9A-Fa-f]{6})`$")
 _PROJECT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# 定義の行のセルの数。節の表は「見出し・必須か任意・書く内容」、ラベルの表は「ラベル・色・説明」の 3 列
+_DEFINITION_CELLS = 3
 
 
 @dataclass(frozen=True)
@@ -642,8 +644,11 @@ def _registration(repository: str, root: Path) -> tuple[str, str, bool]:
 def _table_rows(path: Path) -> list[list[str]]:
     """Markdown の表の行（``|`` で始まり ``|`` で終わる行）を、前後の空白を落としたセルに分ける。
 
-    コードブロックの中の表は読まない。行は ``|`` で単純に分けるので、節・ラベルの定義の行に ``\\|`` があると、
-    セル（ラベルの説明など）が途中で切れる。切れたまま ``gh label create`` に渡さないよう、``FormatError`` にする。
+    コードブロックの中の表は読まない。行は ``|`` で単純に分けるので、節・ラベルの定義の行
+    （1 列目が `` `## …` `` か `` `<系統>: …` `` で始まる行）にセルの ``|`` があると、セルの境界がずれる
+    （``\\|`` と書いても同じ）。余ったセルは読み捨てられ、ラベルの説明などが黙って切れる。
+    1 列目の ``|`` は、定義の行を黙って読み飛ばす。
+    そのため、定義の行は、末尾が ``|`` で、セルがちょうど 3 つのものだけを受け付け、それ以外は ``FormatError`` にする。
     """
     try:
         text = _read_text(path)
@@ -652,12 +657,19 @@ def _table_rows(path: Path) -> list[list[str]]:
     rows: list[list[str]] = []
     for line in scan_lines(text):
         stripped = line.text.strip()
-        if line.in_fence or not (stripped.startswith("|") and stripped.endswith("|")):
+        if line.in_fence or not stripped.startswith("|"):
             continue
-        cells = [cell.strip() for cell in stripped[1:-1].split("|")]
-        defines = cells[0].startswith("`## ") or _LABEL_LIKE_CELL.match(cells[0]) is not None
-        if defines and "\\|" in stripped:
-            raise FormatError(f"The definition row {cells[0]} in {path.name} contains an escaped pipe (\\|).")
+        closed = stripped.endswith("|")
+        cells = [cell.strip() for cell in stripped[1 : -1 if closed else None].split("|")]
+        if cells[0].startswith("`## ") or _LABEL_LIKE_CELL.match(cells[0]) is not None:
+            if not closed:
+                raise FormatError(f"The definition row {cells[0]} in {path.name} does not end with a pipe.")
+            if "\\|" in stripped:
+                raise FormatError(f"The definition row {cells[0]} in {path.name} contains an escaped pipe (\\|).")
+            if len(cells) != _DEFINITION_CELLS:
+                raise FormatError(
+                    f"The definition row {cells[0]} in {path.name} must have exactly {_DEFINITION_CELLS} cells."
+                )
         rows.append(cells)
     return rows
 
@@ -667,9 +679,11 @@ def _parse_sections(rows: list[list[str]]) -> tuple[SectionRule, ...]:
     for cells in rows:
         matched = _SECTION_CELL.match(cells[0])
         if matched is None:
+            if cells[0].startswith("`## "):
+                raise FormatError(f"The section cell {cells[0]} is not written as `## <heading>`.")
             continue
         heading = matched["heading"]
-        mark = cells[1] if len(cells) > 1 else ""
+        mark = cells[1]  # _table_rows が、定義の行のセルは 3 つと確かめている
         if mark not in ("必須", "任意"):
             raise FormatError(
                 f"The section row '## {heading}' is not marked required or optional in its second column."
@@ -691,10 +705,10 @@ def _parse_labels(rows: list[list[str]]) -> list[LabelDefinition]:
                 raise FormatError(f"The label cell {cells[0]} is not written as `<family>: <value>`.")
             continue
         name = f"{matched['family']}: {matched['value']}"
-        color = _COLOR_CELL.match(cells[1]) if len(cells) > 1 else None
+        color = _COLOR_CELL.match(cells[1])  # _table_rows が、定義の行のセルは 3 つと確かめている
         if color is None:
             raise FormatError(f"The label '{name}' has no 6-digit hexadecimal color in its second column.")
-        description = cells[2] if len(cells) > 2 else ""
+        description = cells[2]
         if not description or len(description) > _DESCRIPTION_LIMIT:
             raise FormatError(f"The label '{name}' needs a description of 1 to {_DESCRIPTION_LIMIT} characters.")
         found.append(LabelDefinition(name, matched["family"], matched["value"], color["color"].lower(), description))
