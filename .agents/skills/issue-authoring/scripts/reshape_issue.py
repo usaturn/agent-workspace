@@ -39,7 +39,7 @@ _CHILD_MARKER = re.compile(
     r"^<!-- planning-parallel-issues board:(?P<board>\S+) child:(?P<child>\S+) parent:(?P<parent>[1-9][0-9]*) -->$"
 )
 _PLANNING_LINE = re.compile(r"^ {0,3}<!-- planning-parallel-issues")
-_COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
+_COMMENT_TOKEN = re.compile(r"<!--|-->|--!>")
 _DETAILS_OPEN = re.compile(r"^<details><summary>[^<>]*</summary>$")
 _ORIGINAL_FENCE = re.compile(r"(?P<fence>`{3,}|~{3,})[ \t]*issue-format-original[ \t]*$")
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
@@ -255,19 +255,20 @@ def _fence_groups(lines: Sequence[Any]) -> list[tuple[int, int]]:
 
 
 def _comment_covered(lines: Sequence[Any]) -> set[int]:
-    """HTML コメントを開いた行より後ろで、そのコメントの中にある行の添字（0 から数える）。"""
+    """HTML コメントが開いたまま始まる行の添字（0 から数える）。開始は行内のどの位置でも数える。"""
     covered: set[int] = set()
-    comment_open = False
+    open_comment = False
     for index, line in enumerate(lines):
         if line.in_fence:
             continue
-        if comment_open:
+        if open_comment:
             covered.add(index)
-            if "-->" in line.text:
-                comment_open = False
-            continue
-        if _COMMENT_OPEN.match(line.text) and "-->" not in line.text:
-            comment_open = True
+        for token in _COMMENT_TOKEN.finditer(line.text):
+            if token.group() == "<!--":
+                if not open_comment:
+                    open_comment = True
+            elif open_comment:
+                open_comment = False
     return covered
 
 
@@ -293,21 +294,19 @@ def _find_archive(body: str, lines: Sequence[Any]) -> tuple[str, str, _Span] | N
     if any(index in covered for index in (details, opening, closing, after)):
         raise ReshapeError("the archive is inside an HTML comment")
     span = _line_span(body, lines, details, after)
-    return body[span.start : span.end], unwrapped, span
+    # 包みの同一性は </details> の行末までで比べる。付録の間の改行は write_metadata が足す区切りである
+    wrapper = body[span.start : lines[after].start + len(lines[after].text)]
+    return wrapper, unwrapped, span
 
 
 def _managed_ranges(body: str, lines: Sequence[Any]) -> tuple[list[tuple[ManagedKind, str, _Span]], str | None]:
     """管理対象の範囲を、外側の範囲だけ返す。囲み・HTML コメントの中のマーカーは無視する。"""
     stack: list[tuple[ManagedKind, str, int, str]] = []
     ranges: list[tuple[ManagedKind, str, _Span]] = []
-    comment_open = False
+    covered = _comment_covered(lines)
     child_marker: str | None = None
     for index, line in enumerate(lines):
-        if line.in_fence:
-            continue
-        if comment_open:
-            if "-->" in line.text:
-                comment_open = False
+        if line.in_fence or index in covered:
             continue
         child = _CHILD_MARKER.fullmatch(line.text)
         if child is not None:
@@ -338,8 +337,6 @@ def _managed_ranges(body: str, lines: Sequence[Any]) -> tuple[list[tuple[Managed
             continue
         if _PLANNING_LINE.match(line.text):
             raise ReshapeError(f"an unknown planning-parallel-issues marker is present on line {index + 1}")
-        if _COMMENT_OPEN.match(line.text) and "-->" not in line.text:
-            comment_open = True
     if stack:
         raise ReshapeError(f"the managed range {stack[-1][1]} is not closed")
     ranges.sort(key=lambda item: item[2].start)
@@ -707,7 +704,19 @@ def _load_segments(path: Path, expected: int) -> list[str]:
     return values
 
 
-def _projected_with_metadata(body: str, metadata: Any | None) -> str:
+def _project_metadata(body: str, metadata: Any | None) -> str:
+    """``write_metadata`` が作る本文を、上限の検査より前に組み立てる。"""
+    if metadata is None:
+        return body
+    try:
+        block = fmt.render_block(metadata)
+    except fmt.FormatError as error:
+        raise _format_error("the metadata cannot be rendered", error) from None
+    stripped = body.rstrip()
+    return f"{stripped}\n\n{block}" if stripped else block
+
+
+def _write_metadata(body: str, metadata: Any | None) -> str:
     if metadata is None:
         return body
     try:
@@ -716,7 +725,7 @@ def _projected_with_metadata(body: str, metadata: Any | None) -> str:
         raise _format_error("the metadata cannot be written", error) from None
 
 
-def _too_large(prepared: PreparedBody, projected: str, *, repository: str, issue: int) -> _Stop:
+def _too_large(prepared: PreparedBody, projected_length: int, *, repository: str, issue: int) -> _Stop:
     managed_length = sum(len(item.text) for item in prepared.managed_ranges)
     return _Stop(
         {
@@ -725,9 +734,9 @@ def _too_large(prepared: PreparedBody, projected: str, *, repository: str, issue
             "issue": issue,
             "original_length": len(prepared.body),
             "managed_length": managed_length,
-            "assembled_length": len(projected),
+            "assembled_length": projected_length,
             "limit": fmt.BODY_LIMIT,
-            "remaining": fmt.BODY_LIMIT - len(projected),
+            "remaining": fmt.BODY_LIMIT - projected_length,
         }
     )
 
@@ -739,9 +748,10 @@ def _build(args: argparse.Namespace) -> dict[str, object]:
     segments = _load_segments(Path(args.segments_file), len(prepared.managed_ranges) + 1)
     built = build_body(original, segments)
     composed = prepare_body(built)
-    projected = _projected_with_metadata(built, prepared.metadata)
-    if len(projected) > fmt.BODY_LIMIT:
-        raise _too_large(prepared, projected, repository=args.repo, issue=args.issue)
+    projected_text = _project_metadata(built, prepared.metadata)
+    if len(projected_text) > fmt.BODY_LIMIT:
+        raise _too_large(prepared, len(projected_text), repository=args.repo, issue=args.issue)
+    projected = _write_metadata(built, prepared.metadata)
     report = verify_body(original, built)
     if not report.ok:
         raise _Stop(

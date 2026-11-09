@@ -96,6 +96,19 @@ def test_preserves_managed_content_and_original_through_final_draft(reshape: Any
     ]
 
     hidden = list(prepared.segments)
-    hidden[1] = hidden[1] + "<!-- 閉じていないコメント\r\n"
+    hidden[1] = hidden[1] + "<div><!-- 閉じていないコメント\r\n"
     with pytest.raises(reshape.ReshapeError):
         reshape.build_body(original, hidden)
+
+    wrapped = fmt.wrap_original(original, summary="整形前の本文")
+    archived = original + "\n\n" + wrapped
+    prepared_archived = reshape.prepare_body(archived)
+    edited_archived = list(prepared_archived.segments)
+    edited_archived[1] = edited_archived[1].replace("CRLF の改行を保つ。", "既存のarchiveを保った。")
+    rebuilt = reshape.build_body(archived, edited_archived)
+    final_archived = fmt.write_metadata(rebuilt, metadata(reshape))
+    archived_report = reshape.verify_body(archived, final_archived)
+
+    assert archived_report.ok
+    assert fmt.unwrap_original(final_archived) == original
+    assert reshape.prepare_body(final_archived).archive == wrapped
