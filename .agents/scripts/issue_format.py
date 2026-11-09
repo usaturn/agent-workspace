@@ -642,7 +642,8 @@ def _registration(repository: str, root: Path) -> tuple[str, str, bool]:
 def _table_rows(path: Path) -> list[list[str]]:
     """Markdown の表の行（``|`` で始まり ``|`` で終わる行）を、前後の空白を落としたセルに分ける。
 
-    コードブロックの中の表は読まない。
+    コードブロックの中の表は読まない。行は ``|`` で単純に分けるので、節・ラベルの定義の行に ``\\|`` があると、
+    セル（ラベルの説明など）が途中で切れる。切れたまま ``gh label create`` に渡さないよう、``FormatError`` にする。
     """
     try:
         text = _read_text(path)
@@ -653,7 +654,11 @@ def _table_rows(path: Path) -> list[list[str]]:
         stripped = line.text.strip()
         if line.in_fence or not (stripped.startswith("|") and stripped.endswith("|")):
             continue
-        rows.append([cell.strip() for cell in stripped[1:-1].split("|")])
+        cells = [cell.strip() for cell in stripped[1:-1].split("|")]
+        defines = cells[0].startswith("`## ") or _LABEL_LIKE_CELL.match(cells[0]) is not None
+        if defines and "\\|" in stripped:
+            raise FormatError(f"The definition row {cells[0]} in {path.name} contains an escaped pipe (\\|).")
+        rows.append(cells)
     return rows
 
 
@@ -736,6 +741,10 @@ def missing_labels(rules: Rules, existing: Iterable[str]) -> list[LabelDefinitio
 # ---------------------------------------------------------------------------
 
 _BOARD_START = re.compile(r"^<!-- planning-parallel-issues:(?P<name>.+):start -->$")
+_COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
+# wrap_original が囲みの前後に付ける行（summary に < と > は入らない）
+_DETAILS_OPEN = re.compile(r"^<details><summary>[^<>]*</summary>$")
+_DETAILS_CLOSE = "</details>"
 _HEADING = re.compile(r"^## (?P<heading>.+?)(?:\s+#+)?\s*$")
 # 節の終わりになる見出し（レベル 1 と 2）
 _SECTION_END = re.compile(r"^#{1,2}(?:[ \t]|$)")
@@ -769,24 +778,62 @@ class CheckResult:
 
 
 def _closing_number(lines: list[ScannedLine], opening: ScannedLine) -> int:
-    """``opening`` から始まる HTML コメントを閉じる行（最初の ``-->``・``--!>``）の番号。無ければ本文の最後の行。"""
+    """``opening`` から始まる HTML コメントを閉じる行（最初に ``-->`` を含む行）の番号。無ければ本文の最後の行。"""
     for line in lines[opening.number - 1 :]:
-        if _COMMENT_END.search(line.text):
+        if "-->" in line.text:
             return line.number
     return lines[-1].number
 
 
-def _excluded_numbers(lines: list[ScannedLine]) -> set[int]:
+def _skip_blank(lines: list[ScannedLine], index: int, step: int) -> ScannedLine | None:
+    """``index`` の行から ``step`` の向きに、空行を飛ばして最初に現れる行を返す。"""
+    while 0 <= index < len(lines):
+        if lines[index].text.strip():
+            return lines[index]
+        index += step
+    return None
+
+
+def _original_wrapper_numbers(lines: list[ScannedLine], fences: list[_Fence]) -> set[int]:
+    """``wrap_original`` が ``issue-format-original`` の囲みの前後に付けた ``<details>`` の行の番号。
+
+    囲みの前後の空行を挟んで隣り合う行だけを数える。この行を内容として数えると、最後の必須の節が空でも、
+    整形後の本文では ``section_empty`` にならない。
+    """
+    numbers: set[int] = set()
+    for fence in fences:
+        if fence.info != ORIGINAL_INFO:
+            continue
+        before = _skip_blank(lines, fence.open_index - 1, -1)
+        if before is not None and not before.in_fence and _DETAILS_OPEN.match(before.text):
+            numbers.add(before.number)
+        after = _skip_blank(lines, fence.close_index + 1, 1) if fence.close_index is not None else None
+        if after is not None and not after.in_fence and after.text == _DETAILS_CLOSE:
+            numbers.add(after.number)
+    return numbers
+
+
+def _excluded_numbers(lines: list[ScannedLine], fences: list[_Fence]) -> set[int]:
     """節の検査で読まない行の番号。
 
-    コードブロック（``issue-format-original`` の囲みを含む）、機械可読ブロックの範囲、コードブロックの外の
-    ``planning-parallel-issues`` の管理対象の範囲（入れ子は外側だけ。対応する終わりが無い開始は範囲にしない）。
+    - コードブロック（``issue-format-original`` の囲みを含む）と、その囲みの前後の ``<details>`` の行
+    - コードブロックの外の HTML コメント。行頭（空白 0〜3 個）の ``<!--`` から、最初に ``-->`` を含む行まで
+      （無ければ本文の終わりまで）。GitHub の画面に出ないので、中の見出しは数えない。機械可読ブロックの範囲も
+      この規則に含まれる（壊れたブロックも、表示されない範囲を除く）
+    - コードブロックの外の ``planning-parallel-issues`` の管理対象の範囲（入れ子は外側だけ。対応する終わりが
+      無い開始は範囲にしない）
     """
     excluded = {line.number for line in lines if line.in_fence}
-    for line in lines:
-        if not line.in_fence and _CANDIDATE.match(line.text):
-            # 壊れたブロックも、HTML のコメントとして表示されない範囲を除く
-            excluded.update(range(line.number, _closing_number(lines, line) + 1))
+    excluded |= _original_wrapper_numbers(lines, fences)
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not line.in_fence and _COMMENT_OPEN.match(line.text):
+            closing = _closing_number(lines, line)
+            excluded.update(range(line.number, closing + 1))
+            index = closing  # 閉じる行の次の行（番号は 1 から、添字は 0 から数える）
+        else:
+            index += 1
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -804,8 +851,8 @@ def _excluded_numbers(lines: list[ScannedLine]) -> set[int]:
     return excluded
 
 
-def _check_sections(lines: list[ScannedLine], rules: Rules) -> list[Problem]:
-    excluded = _excluded_numbers(lines)
+def _check_sections(lines: list[ScannedLine], fences: list[_Fence], rules: Rules) -> list[Problem]:
+    excluded = _excluded_numbers(lines, fences)
     visible = [line for line in lines if line.number not in excluded]
     positions: dict[str, list[int]] = {}
     for position, line in enumerate(visible):
@@ -959,7 +1006,8 @@ def check_issue(body: str | None, labels: Iterable[str], rules: Rules, *, title:
     text = body or ""
     metadata = extract_block(text, "metadata")
     label_problems, pending = _check_labels(labels, rules, metadata)
-    problems = [*_check_sections(scan_lines(text), rules), *label_problems, *_check_block(text, metadata)]
+    lines, fences = _scan(text)
+    problems = [*_check_sections(lines, fences, rules), *label_problems, *_check_block(text, metadata)]
     if title is not None:
         problems.extend(_check_title(title, metadata))
     return CheckResult(tuple(problems), pending, metadata)
