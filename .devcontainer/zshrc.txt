@@ -54,10 +54,10 @@ alias dev="devin --model swe-2-max --permission-mode dangerous"
 alias devs="devin --model gpt-6-1-sol-xhigh --permission-mode dangerous"
 alias devo="devin --model claude-opus-5-5-xhigh --permission-mode dangerous"
 
-# プロバイダ切替ランチャー（ccdd / ccddg / ccdol）共通の env -u リスト。
+# プロバイダ切替ランチャー（ccdd / ccddg / ccdol / ccdgo）共通の env -u リスト。
 # 親シェルで export された主要な認証材料・プロバイダ切替・モデルピン留系の値が
 # 第三者プロバイダの子プロセスへ漏れるのを防ぐ。test-herdr-migration.bash は、
-# このリストの各変数を親に置いて ccdd・ccddg・ccdol（claude-ollama-exec 経由の claude）を起動し、
+# このリストの各変数を親に置いて ccdd・ccddg・ccdol（claude-ollama-exec 経由の claude）・ccdgo を起動し、
 # 子に届かないことを確かめる。
 # どの変数を対象にするかはテストで固定しないので、追加・削除はレビューで確かめる。
 # 関数側で代入する変数は代入が優先されるため、共有リストから外す必要はない。
@@ -67,6 +67,7 @@ typeset -a cc_launcher_unsets=(
     -u DEEPINFRA_TOKEN
     -u OLLAMA_API_KEY
     -u COMMANDCODE_API_KEY
+    -u OPENCODE_GO_CLAUDE_API_KEY
     -u OPENCODE_API_KEY
     -u OPENCODE_GO_API_KEY
     -u ANTHROPIC_AWS_API_KEY
@@ -113,12 +114,14 @@ typeset -a cc_launcher_unsets=(
 # Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の
 # OAuth トークンを接続先へ送る（#852 / PR #855 の実測）。claude-ollama-exec と同じく、
 # 見える ASCII 文字を 1 つも含まないキーは受け付けない。判定は LC_ALL=C のサブシェルで
-# 行い、claude の環境は変えない。
+# 行い、claude の環境は変えない。第 2 引数は、キーを複数の変数から選ぶランチャー向けに、
+# メッセージの変数名の部分を差し替える。
 function cc_launcher_require_key () {
   local name="$1"
+  local label="${2:-$1}"
   local key="${(P)name-}"
   if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
-    print -ru2 -- "${name} is not set or empty; export a valid key before starting a cc launcher"
+    print -ru2 -- "${label} is not set or empty; export a valid key before starting a cc launcher"
     return 1
   fi
 }
@@ -161,6 +164,40 @@ function claude-deepinfra-glm ccddg () {
     ANTHROPIC_DEFAULT_OPUS_MODEL=${opus} \
     ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
     ANTHROPIC_DEFAULT_HAIKU_MODEL=${haiku} \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_EFFORT_LEVEL=max \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
+    claude --model opus "${opts[@]}" "$@"
+}
+
+# OpenCode Go のモデルで Claude Code を起動する（#867）。tier ごとのモデルを割り当てる。
+# 認証は x-api-key（ANTHROPIC_API_KEY）で行う。Bearer だけの要求は 401 になる。
+# ANTHROPIC_AUTH_TOKEN にも同じキーを入れるのは、claude.ai のログインに戻らないようにするため
+# （ANTHROPIC_API_KEY だけだと、対話起動で承認するまでは保存済みの claude.ai の OAuth トークンが
+# 接続先へ送られる）。Claude Code は両方のヘッダーを送り、OpenCode Go は x-api-key で受け付ける
+# （2026-11-09、Claude Code 2.1.319 で実測）。
+# Go のエンドポイントはセッションのヘッダー（x-opencode-session など）を求めるが、Claude Code が送る
+# x-claude-code-session-id を受理するので ANTHROPIC_CUSTOM_HEADERS は設定しない。
+# 400 MissingSessionID が出たら README の回避策を参照する。
+# model 変数の [1m] は 1M のコンテキストとして扱わせる印（Claude Code が外して送る）。
+function claude-opencode-go ccdgo () {
+  local opencode_go_key="${OPENCODE_GO_CLAUDE_API_KEY:-${OPENCODE_API_KEY:-${OPENCODE_GO_API_KEY-}}}"
+  cc_launcher_require_key opencode_go_key 'OPENCODE_GO_CLAUDE_API_KEY, OPENCODE_API_KEY or OPENCODE_GO_API_KEY' || return 1
+  local fable='hy4[1m]'
+  local opus='deepseek-v4.1-flash[1m]'
+  local sonnet='muse-spark-1.3-contributor[1m]'
+  local haiku='glm-5.3-flash[1m]'
+  local -a opts
+  [[ $funcstack[1] == ccdgo ]] && opts=(--dangerously-skip-permissions)
+
+  env "${cc_launcher_unsets[@]}" \
+    ANTHROPIC_BASE_URL="https://opencode.ai/zen/go" \
+    ANTHROPIC_API_KEY="${opencode_go_key}" \
+    ANTHROPIC_AUTH_TOKEN="${opencode_go_key}" \
+    ANTHROPIC_DEFAULT_FABLE_MODEL="${fable}" \
+    ANTHROPIC_DEFAULT_OPUS_MODEL="${opus}" \
+    ANTHROPIC_DEFAULT_SONNET_MODEL="${sonnet}" \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL="${haiku}" \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
     CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \

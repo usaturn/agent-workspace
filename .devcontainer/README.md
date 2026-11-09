@@ -1554,7 +1554,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 ### API トークン
 
-`OPENCODE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
+`OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
 永続化せず、必要なときに手動で export する。
 
 - `OPENCODE_API_KEY` は `pigo`・`pigod` の実行には不要である。bind mount した
@@ -1562,7 +1562,16 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる。`auth.json` にも
   環境変数にも無いと、OpenCode Go の tier を使うランチャー（`pigo`・`pigod`・`pixg`・
-  `pigs`）は起動前の tier の確認で止まる
+  `pigs`）は起動前の tier の確認で止まる。`ccdgo` も、`OPENCODE_GO_CLAUDE_API_KEY` が
+  無いときはこの値をキーとして読む
+- `OPENCODE_GO_CLAUDE_API_KEY` は `ccdgo` / `claude-opencode-go` だけが読む。無いときは
+  `OPENCODE_API_KEY`、`OPENCODE_GO_API_KEY` の順に使う（空・未設定の変数は飛ばす。
+  空白だけの変数は飛ばさずに止まる）。キーは OpenCode Console で作る。子の `claude` には
+  `ANTHROPIC_API_KEY` と `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、`cc_launcher_unsets` を
+  使う `ccdd`・`ccddg`・`ccdol` の子には渡らない。
+  未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、
+  値を表示せずにエラーを出して終了する。詳しくは
+  「OpenCode Go のモデルで Claude Code を起動する（#867）」を参照
 - `DEEPINFRA_TOKEN` は `models.json` の `apiKey` が `$DEEPINFRA_TOKEN` を
   参照するため、deepinfra を使うシェルで export しておく必要がある。
   `pidid` は未設定のまま実行するとエラーメッセージを出して終了する。
@@ -1938,6 +1947,225 @@ Claude Code が知らないモデル名を使ったことの通知で、応答�
 継続、サブエージェントの起動を確かめた。どのリクエストも `model` は
 `deepseek-v4.1-flash:1017`、認証は Bearer だけ（`x-api-key` なし）だった。
 1M に近い長さの会話は確かめていない。
+
+## OpenCode Go のモデルで Claude Code を起動する（#867）
+
+`claude-opencode-go` / `ccdgo`（`zshrc.txt` の関数）は、Claude Code の接続先を
+OpenCode Go の Anthropic 互換 API に切り替えて起動する。`ccdgo` は
+`--dangerously-skip-permissions` を付けて起動し、`claude-opencode-go` は付けない。
+後ろに書いた引数（`-p` やプロンプト、`--model` など）はそのまま `claude` に渡る。
+`--model` を後ろに書くと起動時の `--model opus` より後ろになるので、最後の指定が
+使われる（例: `ccdgo --model sonnet`）。
+
+`claude-opencode-go` は Claude Code の既定の permission mode（auto mode）で起動するため、
+セッションの最初の要求に beta の `dangerous-tool-use-2026-09-03` が付いて OpenCode Go に
+400 で拒否され、Claude Code がそれを外して再試行する。画面にはエラーが出ない
+（「動作の確認」参照）。
+
+| 項目 | 値 |
+| --- | --- |
+| 接続先（`ANTHROPIC_BASE_URL`） | `https://opencode.ai/zen/go` |
+| 認証 | `ANTHROPIC_API_KEY` と `ANTHROPIC_AUTH_TOKEN` に同じキーを入れる（`x-api-key` で通り、Bearer だけでは 401。`ANTHROPIC_AUTH_TOKEN` は claude.ai のログインに戻らないための保険） |
+| キーの解決順 | `OPENCODE_GO_CLAUDE_API_KEY` → `OPENCODE_API_KEY` → `OPENCODE_GO_API_KEY`（空・未設定の変数は飛ばし、空白だけの変数は飛ばさずに止まる） |
+| effort（`CLAUDE_CODE_EFFORT_LEVEL`） | `max` |
+| 出力上限（`CLAUDE_CODE_MAX_OUTPUT_TOKENS`） | 65,536 |
+| claude.ai の MCP コネクタ（`ENABLE_CLAUDEAI_MCP_SERVERS`） | `false` |
+| API キーの作成 | OpenCode Console |
+
+### tier とモデル
+
+| tier | モデル名 | model ID | context | output の上限 |
+| --- | --- | --- | --- | --- |
+| fable | Hy4 | `hy4[1m]` | 1,048,576 | 65,536 |
+| opus（起動時） | DeepSeek V4.1 Flash | `deepseek-v4.1-flash[1m]` | 1,000,000 | 384,000 |
+| sonnet | Muse Spark 1.3 Contributor | `muse-spark-1.3-contributor[1m]` | 1,048,576 | 131,072 |
+| haiku | GLM 5.3 Flash | `glm-5.3-flash[1m]` | 1,000,000 | 131,072 |
+
+起動時は opus（DeepSeek V4.1 Flash）を使う。`/model` でほかの tier に切り替えられる。
+`[1m]` は Claude Code に 1M のコンテキストとして扱わせる印で、OpenCode Go へ送るときは
+外れる（後述）。
+
+### 前提
+
+- OpenCode Go のサブスクリプションが必要である
+- Muse Spark 1.3 Contributor は提供地域が限られる。OpenCode のワークスペースで
+  「Allow paid endpoints that train on request data」を有効にする。無効だと Sonnet tier と、
+  それを使うサブエージェントの要求が失敗する
+- DeepSeek V4.1 Flash を中国から使う場合は、ワークスペースの Regions を Global にする
+
+### 起動
+
+```bash
+export OPENCODE_GO_CLAUDE_API_KEY="..."
+ccdgo
+```
+
+`-p` でプロンプトを渡す場合も同じである。
+
+```bash
+export OPENCODE_GO_CLAUDE_API_KEY="..."
+ccdgo -p "テストを実行して結果を要約して"
+```
+
+`zshrc.txt` は Dev Container の作成時に `install_beforehand.bash` が `~/.zshrc` に連結する。
+#867 より前に作ったコンテナには `claude-opencode-go` / `ccdgo` が無いので、
+Rebuild Container で反映する。
+
+`OPENCODE_GO_CLAUDE_API_KEY`・`OPENCODE_API_KEY`・`OPENCODE_GO_API_KEY` のどれにも
+有効なキーが無い（未設定・空、または見える ASCII 文字を含まない）ときは、値を表示せずに
+エラーを出して終了し、`claude` を起動しない（終了コード 1）。別の接続先で起動して
+成功扱いにはしない。空白だけの変数は飛ばさずに止まるので、`OPENCODE_GO_CLAUDE_API_KEY` に
+空白だけが入っていると、後ろの変数に有効なキーがあっても起動しない。
+
+親シェルの認証情報やモデルの指定は、`ccdd` / `ccddg` / `ccdol` と共通の
+`cc_launcher_unsets` で外してから起動する。`OPENCODE_GO_CLAUDE_API_KEY`・
+`OPENCODE_API_KEY`・`OPENCODE_GO_API_KEY` を含む親の値は子に届かず、選んだキーだけが
+`ANTHROPIC_API_KEY` と `ANTHROPIC_AUTH_TOKEN` として子に渡る。実ランチャーで、親の
+`ANTHROPIC_MODEL`・`DEEPINFRA_TOKEN`・`OLLAMA_API_KEY`・`ANTHROPIC_CUSTOM_HEADERS` と
+3 つのキーの変数が子の環境に無いことを確かめた。
+
+### 認証
+
+実 API で次を確かめた（2026-11-09、Claude Code 2.1.319）。
+
+| 送るヘッダー | 結果 |
+| --- | --- |
+| `Authorization: Bearer <key>` だけ（セッションのヘッダーなし） | 400 `MissingSessionID` |
+| `Authorization: Bearer <key>` だけ＋`x-claude-code-session-id` | 401 `Go requires a credential` |
+| `x-api-key` だけ＋`x-claude-code-session-id` | 200 |
+| Bearer と `x-api-key`（同じキー）＋`x-claude-code-session-id` | 200 |
+
+このため認証は `x-api-key`（`ANTHROPIC_API_KEY`）で行う。`ANTHROPIC_AUTH_TOKEN` にも
+同じキーを入れるのは、claude.ai のログインに戻らないようにするためである。Claude Code は
+両方のヘッダーを送り、OpenCode Go は `x-api-key` で受け付ける。Go のエンドポイントは
+`x-opencode-session` などのセッションのヘッダーを求めるが、Claude Code が送る
+`x-claude-code-session-id` を受理するので `ANTHROPIC_CUSTOM_HEADERS` は設定しない。
+
+Claude Code は `ANTHROPIC_AUTH_TOKEN` → `ANTHROPIC_API_KEY` → … → `/login` の順で
+認証を使う。`ANTHROPIC_AUTH_TOKEN` は保存済みのログインより直ちに優先される。
+`ANTHROPIC_API_KEY` だけだと、対話起動では 1 回承認するまで保存済みの claude.ai の
+OAuth トークンが使われるため、このランチャーは両方に同じキーを入れる。`-p` は承認なしで
+キーを使う。実際の `~/.claude`（claude.ai にログイン済み）で `-p` を実行し、キー以外の
+`Authorization` が送られないことを確かめた。ログインしたままの対話起動は確かめていない。
+
+初回の対話起動では「Detected a custom API key in your environment」
+「Do you want to use this API key?」と聞かれ、既定は「No (recommended)」。キーを使うには
+「Yes」へ移す。
+
+- 「Yes」: 要求は成功する。Claude Code は `Authorization: Bearer <key>` と
+  `x-api-key: <key>` の両方を送り、OpenCode Go は `x-api-key` で認証する
+- 「No」: `Authorization: Bearer <key>` だけを送り、すべての要求が
+  401 `Go requires a credential` で失敗する（最大 10 回再試行する）。選択は記憶され、
+  `/config` の「Use custom API key」で変えられる
+
+キーを承認すると、起動画面に
+`⚠ Both ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY set · auth may not work as expected`
+と、`ANTHROPIC_API_KEY` を外す案内が出る。このランチャーでは同じキーを意図して両方に
+入れており、要求は成功する。案内に従って `ANTHROPIC_API_KEY` を外すと Bearer だけになり、
+すべての要求が 401 になる。キーを断ったときはこの警告は出ない。
+
+OpenCode の手順は `/logout` を求めている。このランチャーは `ANTHROPIC_AUTH_TOKEN` があるので、
+ログインしたままでも OAuth は送られない（ドキュメントと `-p` の実測）。ただしログインした
+ままの対話起動は確かめていないので、`/logout` を勧める。
+
+### 接続先の確認
+
+起動したら `/status` で次を確かめる。
+
+- `Auth token: ANTHROPIC_AUTH_TOKEN`
+- `API key: ANTHROPIC_API_KEY`
+- `Anthropic base URL: https://opencode.ai/zen/go`
+- `Model: opus (deepseek-v4.1-flash[1m])`
+
+`~/.claude/settings.json` やプロジェクトの `.claude/settings.json`・`.claude/settings.local.json`
+の `env` に `ANTHROPIC_BASE_URL`・`ANTHROPIC_AUTH_TOKEN`・`ANTHROPIC_DEFAULT_*_MODEL` などが
+あると、シェルの値より優先される。`/status` が上と違うときは、まず `settings.json` の
+`env` を確かめる。
+
+### 1M のコンテキスト
+
+4 つの tier の model 変数すべてに `[1m]` を付けている。Claude Code は `[1m]` を 1M の
+コンテキストとして扱う印に使い、OpenCode Go へ送る model ID からは外す。`/status`・
+`/context`・`/model` に付く `[1m]` はこの印である。`/context` は 1M を分母にする
+（Fable で `44.8k/1m tokens (4%)`）。`/model` の一覧では fable と haiku に
+「(1M context)」の表示が無いが、Fable の `/context` は 1M だった。
+
+OpenCode Go の `/v1/models` の上限は、Hy4 が context 1,048,576・input 983,010・
+output 65,536、DeepSeek V4.1 Flash が context 1,000,000・output 384,000、
+Muse Spark 1.3 Contributor が context 1,048,576・output 131,072、GLM 5.3 Flash が
+context 1,000,000・output 131,072 である。Hy4 は入力の上限が 983,010 で 1M より少し小さい。
+
+1M に近い長さの会話は確かめていない（費用）。
+
+### effort と出力上限
+
+- effort は `max` で起動する。`/v1/models` の `capabilities.reasoning.effort` は
+  Hy4 が `none`・`high`、DeepSeek V4.1 Flash が `low`・`high`・`max`、
+  Muse Spark 1.3 Contributor が `minimal`〜`xhigh`、GLM 5.3 Flash が `low`・`high`・`max`。
+  Hy4 と Muse Spark の一覧に `max` は無いが、`max` を送った要求は 200 で受け付けられた。
+  どの段階に読み替えられるかは不明である
+- 出力上限 65,536 は Hy4 の出力上限に合わせた値である。Muse Spark と GLM は 131,072、
+  DeepSeek V4.1 Flash は 384,000 まで出せるが、tier を切り替えても同じ 65,536 を送る
+- どの要求も `max_tokens: 65536`・`output_config.effort: max`・`thinking.type: adaptive`・
+  `stream: true` で送られる
+
+### 400 MissingSessionID が出たとき
+
+Go のエンドポイントは `x-opencode-session` などのセッションのヘッダーを求めるが、
+Claude Code が送る `x-claude-code-session-id` を受理する。Claude Code が
+`x-claude-code-session-id` を送らなくなると `400 MissingSessionID` になる。
+親シェルの `ANTHROPIC_CUSTOM_HEADERS` は `cc_launcher_unsets` で外れるので、
+`zshrc.txt` の `claude-opencode-go ccdgo` の `env` に次を足す。
+
+```zsh
+ANTHROPIC_CUSTOM_HEADERS="x-opencode-session: $(cat /proc/sys/kernel/random/uuid)"
+```
+
+### 動作の確認（2026-11-09、Claude Code 2.1.319）
+
+実 API と stub で次を確かめた。
+
+- `/status` は上記の表示になった。初回の対話起動ではキーの承認を求められ、「Yes」で
+  要求が成功した
+- `-p` を tier ごとに 1 回ずつ実行し、opus → `deepseek-v4.1-flash`、fable → `hy4`、
+  sonnet → `muse-spark-1.3-contributor`、haiku → `glm-5.3-flash` がすべて 200 だった。
+  `/model` で fable・haiku・sonnet に切り替えて 1 通ずつ送るのも成功した
+- `ccdgo -p` で Read・`Bash(echo $((6*7)))`・general-purpose サブエージェントを使う要求を
+  実行し、期待どおりの答えになった。`/v1/messages` の 4 要求はすべて 200 で、
+  サブエージェントも `deepseek-v4.1-flash` を使った。応答には thinking・tool_use・text の
+  ブロックが入り、ツールの結果を載せた要求も 200 だった
+- すべての要求で `max_tokens: 65536`・`output_config.effort: max`・
+  `thinking.type: adaptive`・`stream: true`、`x-claude-code-session-id` ヘッダーがあり、
+  `anthropic-beta` に `context-1m-2025-08-07` が入っていた。model ID は `[1m]` を外して
+  送られた。Muse Spark と GLM は thinking のブロックを返さず、text だけだった
+- 対話セッションでツールを使わない GLM 5.3 Flash（Haiku tier）の要求（セッション名）が
+  200 になり、セッションに名前が付いた
+- `claude-opencode-go` は 2.1.319 の既定の permission mode（auto mode）で起動する。
+  セッションの最初の要求に beta の `dangerous-tool-use-2026-09-03` が付き、OpenCode Go が
+  `400 invalid_request_error: safeguards: requires a native Anthropic Messages target` で
+  拒否した。Claude Code はその beta を外して再試行し、画面にエラーを出さずに会話が続いた。
+  `/status` の `Auto mode server: Disabled` を確認した。`ccdgo`
+  （`--dangerously-skip-permissions`）の `-p` ではこの 400 は出なかった
+- `-p` は標準エラーに
+  `[claude-code:unrecognized_model] {"model":"deepseek-v4.1-flash[1m]",...}` を 1 行出す
+  （#852 と同じ通知で、応答は成功する）
+- 実ランチャーで、親の `ANTHROPIC_MODEL`・`DEEPINFRA_TOKEN`・`OLLAMA_API_KEY`・
+  `ANTHROPIC_CUSTOM_HEADERS` と 3 つのキーの変数が子の環境に無いことを確かめた
+- stub の `claude` で、改行・連続する空白・日本語を含む引数、`-p`、`--output-format json` が
+  それぞれ 1 つの引数として届くことを確かめた。`ccdgo` は `--dangerously-skip-permissions`
+  を付け、`claude-opencode-go` は付けない。後ろの `--model sonnet` はそのまま渡り、
+  Claude Code は最後の `--model` を使う。キーが未設定・空・空白だけのときは終了コード 1 で
+  `claude` を起動せず、呼び出し元のシェルは続く。メッセージは 3 つの変数名を出し、値は
+  表示しない
+
+確かめていないこと:
+
+- 1M に近い長さの会話（費用）
+- claude.ai にログインしたままの対話起動（上記）
+- Hy4 と Muse Spark で `effort: max` が何に読み替えられるか。OpenCode Go は `max` を
+  200 で受け付けた
+- Muse Spark 1.3 Contributor のプライバシー設定を無効にしたときの失敗（要件は OpenCode の
+  ドキュメントによる。確認に使ったワークスペースでは Sonnet tier が成功した）
 
 ## DSH からの移行（#800）
 
