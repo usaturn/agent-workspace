@@ -27,8 +27,9 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 
 1. 親の main worktree で `uv run --no-project python .agents/scripts/agent_tmp.py mkdir issue-draft` を実行し、出力のディレクトリを作る
 2. `uv run --project tools/devenv --locked python .agents/skills/issue-authoring/scripts/publish_issue.py draft {create|update|comment} ... --out-dir <そのディレクトリ>` を実行する（引数は各サブコマンドの `--help`）
-3. 出力の `preview` の `preview.md` を**全文**、`draft` のパス、`sha256` とともに利用者に見せ、承認を求めてターンを終える
-4. 承認の返答を受け取ったら `... publish_issue.py publish --draft <手順 1 のディレクトリ> --sha256 <見せた値>` を実行する（`--draft` はディレクトリで、`draft.json` ではない）
+3. **ターンを終える前には、問いを尋ねて終えるときも承認を求めて終えるときも、必ず手順 2 で案を保存する。** 問いがあっても先に尋ねず、その時点の根拠で案を作る（答えで決まる項目は `references/authoring.md` の 3 の未確定・未決事項で書く）。実行が対話か非対話かの判断に頼らない
+4. 承認を求めるなら、出力の `preview` の `preview.md` を**全文**、`draft` のパス、`sha256` とともに利用者に見せてターンを終える。問いを尋ねるなら、選択肢つきの問いに `draft` のパス・`sha256` を添えてターンを終える
+5. 返答を受け取ったら、問いへの答えなら案を直し、`draft` を作り直して（`sha256` も新しくなる）手順 4 に戻る。承認なら `... publish_issue.py publish --draft <手順 1 のディレクトリ> --sha256 <直近に見せた値>` を実行する（`--draft` はディレクトリで、`draft.json` ではない）
 
 案を見せた後に内容を変えたら、`draft` を作り直して改めて承認を得る。
 
@@ -48,13 +49,15 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 
 ## 非対話の実行
 
-案を見せた後に返答を受け取れない実行（`AskUserQuestion` が無い、`claude -p`、`pi -p`、agent-runner の担当、CI）では `publish` を実行しない。`draft` まで行い、`draft` のパス・`sha256`・尋ねたかった問い（選択肢つき）を報告して終える。helper は `CLAUDE_CODE_SESSION_ATTENDED=0`・`AGENT_RUNNER_DEPTH`・`CI` などで見分けられる実行の `publish` を `non_interactive` で拒否するが、`pi -p` は見分けられない。
+案を見せた後に返答を受け取れない実行（Claude Code で `AskUserQuestion` がツールの一覧に無い `claude -p`、`pi -p`、agent-runner の担当、CI）では `publish` を実行しない。`draft` まで行い、`draft` のパス・`sha256`・尋ねたかった問い（選択肢つき）を報告して終える。helper は `CLAUDE_CODE_SESSION_ATTENDED=0`・`AGENT_RUNNER_DEPTH`・`CI` などで見分けられる実行の `publish` を `non_interactive` で拒否するが、`pi -p` は見分けられない。
+
+`AskUserQuestion` が無いことは、Claude Code でだけ非対話の印になる。Pi は対話のセッションでも持たず、自分が `pi -p` かも観察できない。どのランタイムでも、`publish` は承認の返答を受け取った後にだけ実行する。
 
 ## helper の出力ごとの次の操作
 
 | 出力 | 次の操作 |
 |---|---|
-| `draft_saved` | 案を見せて承認を待つ |
+| `draft_saved` | 投稿の流れの手順 4 に進む（案を見せて承認を待つ、または問いを尋ねる） |
 | `published`・`already_published` | URL を報告し、後片付けをする |
 | 終了コード 2 | 標準エラー出力の理由を読んで入力を直す |
 | `check_failed`・`too_large`・`unknown_label`・`not_an_issue` | 出力の内容を読み、本文・ラベル・対象を直して `draft` から作り直す |
@@ -67,10 +70,10 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 
 ## 後片付け
 
-`published` を返したら、`draft` のディレクトリを消す（`rm` の対象に変数を使うなら `${VAR:?}` を付ける）。消せなければ完全パスを報告する。止まったとき・非対話の実行では残し、完全パスを報告する。
+`published` を返したら、`draft` のディレクトリを消す（`rm` の対象に変数を使うなら `${VAR:?}` を付ける）。消せなければ完全パスを報告する。問い・承認待ちでターンを終えるとき、止まったとき、非対話の実行では残し、完全パスを報告する。
 
 ## ランタイムごとの違い
 
-- **Claude Code:** 問いは `AskUserQuestion`（1 回にまとめ、各問いに 2〜4 個の選択肢。推奨を先頭にして「（推奨）」を付ける）。`claude -p` は非対話の実行で、helper が見分ける
-- **Pi:** 問いを尋ねるツールが無い。番号付きの選択肢を本文に書き、推奨を示してターンを終える。`pi -p` は非対話の実行だが、helper は見分けられない。`pi -p` では `publish` を実行しない
+- **Claude Code:** 問いは `AskUserQuestion`（1 回にまとめ、各問いに 2〜4 個の選択肢。推奨を先頭にして「（推奨）」を付ける）。`claude -p` は `AskUserQuestion` が無い非対話の実行で、helper が見分ける
+- **Pi:** 問いを尋ねるツールが無い（対話のセッションでも）。番号付きの選択肢を本文に書き、推奨を示してターンを終える。終える前に案を保存する。`pi -p` は非対話の実行だが、Pi 自身も helper も対話のセッションと見分けられない。承認の返答を受け取るまで `publish` を実行しない
 - **ほかのランタイム:** 問いのツールが無ければ Pi と同じ。helper が非対話の実行を見分けられないことがある
