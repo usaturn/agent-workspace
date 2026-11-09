@@ -27,6 +27,30 @@
 
 参考: [Sub Issues](https://docs.github.com/en/rest/issues/sub-issues)、[Issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies)。
 
+## ラベル
+
+ボードの親・子には、共有の Issue 書式 `.agents/issue-format.md` の 4 章の 5 系統のラベルを付ける（`planning:`・`implementation:` は別の規則で、この節では扱わない）。ラベルの定義（名前・色・説明）は、4 章の表と、登録プロジェクトの `.agents/projects/<name>.md` の表にあり、このスキルに写さない。ラベルは、ボードの Issue を作る前に用意する。コマンドは、ワークスペースの checkout（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）で実行する。
+
+1. ボードの Issue に付けるラベル（親・子のラベルの和集合）を決める。
+2. 対象のリポジトリごとに、既存のラベルを `gh api --paginate repos/<owner>/<repo>/labels > <ファイル>` で取得して保存し、`uv run --project tools/devenv --locked python .agents/scripts/issue_format.py labels --repo <owner>/<repo> --existing-json <そのファイル>` が出す `missing` と、1 の集合を比べる。
+3. 1 の集合のうち、無いものがあれば、作るラベル（名前・色・説明。`labels` の出力の値を使い、手で写さない）をボードの案に含め、利用者の承認を得る。承認を得るまで、ラベルを作らず、無いラベルを Issue に付けず、Issue を作らない。
+4. 承認の後に、4 章「不足するラベルを作る手順」のとおりに作る（`--force` を付けない）。作った後に 2 をやり直し、1 の集合に無いものが残っていないことを確かめてから、Issue を作る。
+5. 承認を得られない（非対話の実行、利用者が断った）ときは、ボードを公開しない。下書きと、作るラベルの案を保存し、そのパスを報告して終える。
+6. 無いラベルが無ければ、承認の手順を足さない（今のボードの作成と同じく、推奨案で公開まで進める）。
+
+作るラベルを、ボードで付けるものに限る理由: 承認の範囲と、外部への書き込みを最小にするためである。定義のすべて（30 件ほど）を一度に作る案は、承認が 1 回で済むが、ボードで使わないラベルまで作る。
+
+ラベルの作成と、Issue へのラベルの付与には、push（write）の権限が要る。冒頭の「必要な Issue の書き込みと contents の書き込みのアクセス権」の確認（`GET /repos/<owner>/<repo>` の `permissions`）に含めて記録する。
+
+REST の操作（パスは native の関係の表と同じく `/repos/{owner}/{repo}` からの相対パス）:
+
+| 操作 | メソッドとパス | payload または結果 |
+|---|---|---|
+| ラベルの一覧 | GET `/labels` | ページ送りをたどる（`gh api --paginate`） |
+| 作成時のラベルの付与 | POST `/issues` の `labels` | push の権限が無いと黙って捨てられる。読み戻して確かめる |
+| 既存の Issue へのラベルの追加 | POST `/issues/N/labels` | `{"labels": ["<名前>", ...]}`。既存のラベルに足す |
+| 付いたラベルの確認 | GET `/issues/N` | `labels[].name` を読む。`issue_format.py check --issue-json` に渡す |
+
 ## 固定 ref による claim のプロトコル
 
 リポジトリ全体で 1 つの名前空間 `refs/heads/agent-claims/issue-N` を使う。参加するすべてのセッションが、同じプロトコルに従わなければならない。assignee やコメントは人に知らせるが、別のセッションを除外することはできない。同じ base SHA の通常の push は、2 つのセッションの両方に成功を返すことがあり、取得にはならない。
