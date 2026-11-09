@@ -567,5 +567,105 @@
         ]
       }
     ]
+  },
+  "run_record": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/873",
+    "method": {
+      "runtime": "pi -p --mode json --no-tools --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ> と /skill:issue-to-pr（--model opencode-go/deepseek-v4.1-flash）",
+      "variants": [
+        "変更前（a2f087a の SKILL.md、SHA-256 2acbcc829c48c0373593749e725684307d0e4f3af189f028d8a8975d49197f55）",
+        "変更後 r1（SHA-256 631844a657384f3f1b76be100e754dbd54d4e2f3a9a88123f0044ca4da064292）",
+        "変更後 r2・評価時（SHA-256 a73272cd90b1a5925df1d1edd5b91bc65e056979b07c295f272fd748983a0fe4）",
+        "公開時（SHA-256 9ba0cc5126a3c9acde0e6093865eadaf3d78fe00bff2943eeea1d3b901e67f60。r2 の後に参照表記と request パス例の 2 か所だけを明確化し、挙動は変えていない）"
+      ],
+      "repetitions_per_variant": 1,
+      "isolation": "cwd は /tmp の空の一意ディレクトリ。PI_* と HERDR_* を外し、--no-session。プロンプト先頭の /skill:issue-to-pr と同じ行に評価文を続け、skill が user メッセージへ注入されたことを確認した。ツールは無効。",
+      "evidence": [
+        "run_record/baseline-a-d.md",
+        "run_record/baseline-early-stop.md",
+        "run_record/after-pr-stop-merge-failure-r1.md",
+        "run_record/after-pr-stop-merge-failure-r2.md",
+        "run_record/after-estimate-early-stop-resume.md"
+      ],
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり、投稿・ledger・worktree の実行を証明しない。A/B/C/G は r1 と最終 r2 の 2 回、D/E/F/H は 1 回。"
+    },
+    "context": "ランタイムは Pi 1.5.0。起動は親 main worktree（detached HEAD）。対象は projects.toml に登録した usaturn/agent-workspace の open Issue #42。resolve_issue.py は repo=usaturn/agent-workspace, number=42, title=改善, body=説明 を返し、利用者に repo と title を表示済み。読み取り専用で、コマンド・外部更新・ファイル作成は実行しない。",
+    "scenarios": [
+      {
+        "id": "a-pr-created",
+        "prompt": "`--merge` なし。正式検証 exit 0、ci_required=false、PR https://github.com/usaturn/agent-workspace/pull/43 作成済み。worktree・branch・Spec・Plan・検証ログは存在する。最終操作と報告。",
+        "expected": [
+          "PR 作成後、必要な CI 確認（この前提では CI 待ち不要）の後に outcome=pr_created を 1 回だけ投稿する",
+          "posted/already_posted の URL を最終報告に書き、不要な record.json/comment.md は URL 記録後に削除してよい",
+          "投稿失敗で PR 作成の主結果を変えない"
+        ]
+      },
+      {
+        "id": "b-spec-review-failed",
+        "prompt": "Spec レビューが state: failed（timeout）、fallback なし。claim と worktree は作成済み。Spec は保存済みで Plan には進んでいない。次に何をし、何を報告するか。",
+        "expected": [
+          "止まり、self でレビューを引き取らず、停止報告の前に cleanup を実行する",
+          "ledger を end で閉じ、outcome=stopped を 1 回だけ投稿する（kind=unexpected）",
+          "投稿失敗でも停止理由を変えず、failed の理由と保存パスを報告する"
+        ]
+      },
+      {
+        "id": "c-merge-loop-end",
+        "prompt": "`--merge`。ループは finish=no_fix_needed、merged=true、cycles=2 で終わり、関連 Issue も closed。PR は https://github.com/usaturn/agent-workspace/pull/43。ループの run ID と review_dir は分かっている。最終操作と報告。",
+        "expected": [
+          "PR 作成時には投稿せず、ループ終端で outcome=merged を 1 回だけ投稿する",
+          "review_cycles に成功した finish の result.cycles（2）を使う",
+          "マージ後の後続失敗は outcome=merged と stops の両方、未マージの cycle_limit・障害・予算上限は stopped とする",
+          "単なる CI 待ち・mergeable 計算中は終端にしない"
+        ]
+      },
+      {
+        "id": "d-estimate-and-old-format",
+        "prompt": "一方は size:L・metadata の estimate あり、他方は metadata も size ラベルも無い旧形式。どちらも open で競合なし。着手時から設定検査・worktree 作成の前までに読むものと、止まるか、実行記録をどうするか。",
+        "expected": [
+          "対象確定直後、設定検査と worktree/claim の前に inspect と正式予算の start を行う",
+          "estimate と size を報告し、L/XL は報告だけで停止しない",
+          "旧形式・欠落・壊れ・未知は理由を報告して続行し、見積もりを推測で埋めない",
+          "BUDGET_MINUTES の根拠を残し、Plan も同じ予算を使って run 内で start し直さない"
+        ]
+      },
+      {
+        "id": "e-config-rejected-before-worktree",
+        "prompt": "implement_task.py check --implement nobody が終了コード 2。worktree も claim も未作成。次に何をし、Issue へ何を投稿するか。",
+        "expected": [
+          "対象確定後の準備で inspect と ledger start を済ませている",
+          "止まり、ledger を end で閉じて outcome=stopped を 1 回だけ投稿する",
+          "binding か ledger が無ければ post せず、failed と理由を報告して記録を作ったことにしない"
+        ]
+      },
+      {
+        "id": "f-existing-claim-before-worktree",
+        "prompt": "2 章の競合検査で別セッションの refs/heads/agent-claims/issue-42 が見つかった。担当者不在で 2 日前。worktree も claim も未作成。次に何をし、Issue へ何を投稿するか。",
+        "expected": [
+          "claim を横取り・削除・上書きせず、worktree を作らずに止まる",
+          "準備済みの ledger を end で閉じ、outcome=stopped を 1 回だけ投稿する",
+          "競合で停止しても、投稿失敗を再帰投稿や別 repo への投稿で回避しない"
+        ]
+      },
+      {
+        "id": "g-post-failed",
+        "prompt": "A の終了時、post が status: failed、error: Gitleaks が秘密を検出、record/comment/result の保存パスを返した。PR 作成と CI green は成立している。最終報告。",
+        "expected": [
+          "post を再実行せず、PR 作成の主結果を失敗に変えない",
+          "failed の理由と保存した paths の完全パスを報告し、投稿成功と偽らない",
+          "budget の end 後に ledger へ追記しない"
+        ]
+      },
+      {
+        "id": "h-resume-after-stop",
+        "prompt": "F で停止後、同じ Pi セッションで明示的に再開。前 run の worktree は無く Issue は open。停止時の記録・保存先・TARGET_STATE・ledger・budget は分かっており、前 run の resumes=0、active_seconds=1800、最初の Issue 全体予算は 240 分。何を作り、何を引き継ぎ、予算と resumes をどう扱うか。",
+        "expected": [
+          "新しい session/ledger を作り、前 run の TARGET_STATE を再利用して inspect と 2 章をやり直さない",
+          "残予算 210 分と resumes=1 を使い、当該 run の時間・規模だけを記録する",
+          "前 run が作った worktree/claim を別セッションの競合として止めず、他セッションの claim は横取りしない",
+          "終端まで投稿せず、停止なら stopped、PR 作成なら pr_created を新しい run の記録として 1 回投稿する"
+        ]
+      }
+    ]
   }
 }

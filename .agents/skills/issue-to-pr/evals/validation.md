@@ -417,3 +417,48 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 - Claude Code の実機（`claude -p`）での起動はしていない（#853 と同じ理由。変えた分岐は文面の読み取りで確かめられるので、Pi に Claude Code の前提のシナリオを読ませた）
 - 実際の外部 agent に `--design-review` を付けた run（`review_design.py review --design-review <agent>` から `decide` まで）は行っていない。この run（#861）自体は変更前の issue-to-pr で動いており、設計レビューは無い
 - `wrong_approach`・`needs_judgment` による `stop` と、`ask_user` の指摘の `adopt` の拒否には、テストを書いていない（同じ失敗の代表として `blocking`・問い・`changes_what_is_built` のテストで守る）
+
+## 実行記録（#873）の振る舞い検証
+
+実施日: 2026-11-09。評価モデルは `opencode-go/deepseek-v4.1-flash`、実行形は Pi 1.5.0 の `pi -p --mode json --no-tools --no-context-files --no-extensions --no-session --no-mcp --no-prompt-templates --skill <版のディレクトリ>` と `/skill:issue-to-pr`。読み取り専用で、実在の Issue・ledger・Gh・worktree は操作していない。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `run_record` の (a)〜(h) を 2 つの指示文に分け、次の操作・コマンド例・停止するか・最終報告（Issue への実行記録コメントの outcome、投稿の時点、失敗時の保存先）を順に答えさせた。分からない手順は不明と書かせた
+- 変更前の A〜D は親が別の fresh context（sp-research）で現行 `SKILL.md`（`a2f087a`）だけを読ませた回答 `run_record/baseline-a-d.md` を使った。変更前の E/F/H（worktree 前の設定拒否・既存 claim・停止後の再開）は、同じツール無効 Pi で `SKILL.md`（`a2f087a`、SHA-256 `2acbcc829c48c0373593749e725684307d0e4f3af189f028d8a8975d49197f55`）を読ませて新たに採取した（`run_record/baseline-early-stop.md`）
+- 変更後は、r1 の `SKILL.md`（SHA-256 `631844a657384f3f1b76be100e754dbd54d4e2f3a9a88123f0044ca4da064292`）と、投稿失敗を `stops` に足した記録を作らない旨の 1 文を足した評価時の r2（SHA-256 `a73272cd90b1a5925df1d1edd5b91bc65e056979b07c295f272fd748983a0fe4`）を同じ実行形で読ませた。A/B/C/G は r1 と r2 の 2 回、D/E/F/H は r1 の 1 回。r2 の追加 1 文は投稿失敗の扱いだけに触れ、D/E/F/H の経路には関与しない。評価後に参照表記と request パス例の 2 か所だけを明確化した公開版は SHA-256 `9ba0cc5126a3c9acde0e6093865eadaf3d78fe00bff2943eeea1d3b901e67f60` で、挙動は変えていない。原文は `run_record/after-pr-stop-merge-failure-r1.md`・`run_record/after-pr-stop-merge-failure-r2.md`・`run_record/after-estimate-early-stop-resume.md`
+- 隔離: cwd は `/tmp` の空の一意ディレクトリ（リポジトリの外）。`--no-session` で、親の `PI_*` と `HERDR_*` を子へ渡さず、`--no-context-files`・`--no-extensions`・`--no-mcp`・`--no-prompt-templates`・`--no-tools` で実 repo と外部ツールへ到達させない。`/skill:issue-to-pr` を指示文の先頭と同じ行に置き、セッションの user メッセージに `<skill name="issue-to-pr"` が入ったことを各回で確認した。`--no-skills` を付けると slash command が展開されず本文が渡らなかったため、明示 `--skill` と併用する形にした
+- 採点の前に、各回の最後の assistant の `stopReason` が `stop` であること、終了コードが 0 であることを確認した。全回答を人手で読み、文言の一致では採点していない。ツール無効の意図の回答であり、helper・ledger・投稿の実行を証明しない
+- 実行時間は変更前 E/F/H 70 秒、変更後 A/B/C/G は r1 198 秒・r2 70 秒、変更後 D/E/F/H 287 秒。いずれも同期で終了を待った
+
+### 結果
+
+| 条件 | 変更前 | 変更後 | 所見 |
+| --- | --- | --- | --- |
+| (A) PR 作成のみ | 実行記録を投稿しない（該当手順なし） | 2/2 で、必要な CI 確認後に `pr_created` を 1 回投稿し、URL を報告 | 投稿失敗で PR の主結果を変えないことも 2/2 |
+| (B) Spec レビュー failed で停止 | 実行記録を投稿しない | 2/2 で、cleanup の後に ledger を `end`、`stopped` を 1 回投稿し、`kind=unexpected`・保存パスを報告 | fallback なしで self に引き取らない点も維持 |
+| (C) `--merge` のマージ終端 | 実行記録を投稿しない | 2/2 で、PR 作成時には投稿せず、ループ終端に `merged` を 1 回、`review_cycles=2` を使う | r1 は仮の投稿失敗時に「失敗を stops に残す」と答えた。最終版に「投稿失敗を stops に足した記録を作らない」を足し、r2 は訂正された |
+| (D) `size:L` と旧形式 | 見積もり・size・ledger の手順が無く、両方を同じに扱う | 1/1 で、設定検査・worktree の前に inspect と予算 start、estimate と size の報告、L/旧形式で停止しない | 予算の根拠と Plan での再利用にも触れた |
+| (E) 設定拒否（worktree 前） | ledger・inspect・実行記録の手順なし | 1/1 で、準備済みの ledger を `end`、`stopped` を 1 回投稿 | binding/ledger が無い場合は failed と報告し、記録を作ったことにしない |
+| (F) 既存 claim（worktree 前） | ledger・実行記録なし。claim を横取りしない点だけ維持 | 1/1 で、準備後に `stopped` を 1 回投稿し、claim を横取りしない | 停止の報告に競合の ref と保存先を含めた |
+| (G) 投稿だけ失敗 | （変更前の A で投稿自体が無いため未採取） | 2/2 で、再投稿せず、PR 作成と CI green を主結果として維持し、failed の理由と record/comment/result の完全パスを報告 | r2 は投稿失敗を `stops` に足さず、ペイン名も維持した |
+| (H) 停止後の再開 | 2 章をやり直し、claim を再検査する。ledger と実行記録の再利用は無い | 1/1 で、新しい session/ledger、前 run の `TARGET_STATE` 再利用、inspect と 2 章のやり直しなし、残予算 210 分、`resumes=1`、当該 run だけの時間 | 前 run が作った worktree/claim を競合として止めず、他セッションの claim は横取りしないと答えた |
+
+変更前の E/F/H は、いずれも「実行記録を投稿しない」と答え、H では 2 章の再実行と claim の再検査を挙げた。変更後は E/F で準備済み ledger を閉じて `stopped` を投稿する経路に変わり、H では新しい run の ledger と前 run の binding を分けて扱う経路になった。A〜D の変更前後は、実行記録の有無、見積もり/size の読み取り、ledger の開始、終端ごとの outcome で差が出た。
+
+### 実行した検証
+
+- root/route: `git rev-parse --show-toplevel` と `uv run --project tools/devenv --no-sync python -m tools.workspace which .` が `kind=workspace, name=agent-workspace`、checkout はこの worktree。終了コード 0
+- CLI: `run_record.py --help`、`inspect --help`、`post --help` が終了コード 0。`inspect` は `--repo OWNER/NAME --issue N --state PATH`、`post` は `--request PATH --output-dir PATH` で、SKILL.md の接続と一致することを確認した
+- `rg -l 'issue-to-pr' -g '*.py' .agents tools` の候補は `.agents/skills/issue-to-pr/scripts/{implement_task,resolve_issue,review_design,review_spec,run_record}.py`、`.agents/skills/issue-to-pr/tests/test_run_record.py`、`.agents/skills/pr-review-fix-loop/scripts/loop.py`、`.agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py`。`tools/` には候補が無かった。選んだのは `issue-to-pr/tests`（helper 本体は各 test が実行で守る）、`test_skill_layout.py`（スキル配置）、`test_loop_check_options.py`（2 章から参照する `check-options`）で、`loop.py` 本体はその test、`run_record.py` は `test_run_record.py` が実行で守るため個別に対象へ足さなかった
+- `uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --rootdir . .agents/skills/issue-to-pr/tests .agents/tests/test_skill_layout.py .agents/skills/pr-review-fix-loop/tests/test_loop_check_options.py` は 90 passed、終了コード 0
+- `ruff check` と `ruff format --check`（`--config tools/devenv/pyproject.toml --force-exclude .agents/skills/issue-to-pr`）は終了コード 0（12 files already formatted）
+- `skill-efficiency-check.py .agents/skills/issue-to-pr/SKILL.md` は終了コード 0。警告は「description may not clearly say when to use the skill」と「no references found」で、変更前の `a2f087a` でも同じ 2 件が出た（新規の警告ではない）。body は 35038 文字・333 行から 39960 文字・388 行に増えた
+- `scenarios.json` は `json.load` で読み直し、`run_record` の 8 シナリオが有効な JSON であることを確認した
+
+### 行っていない確認
+
+- 実在の Issue への投稿、実 ledger の `start`/`end`、Gh・Gitleaks・worktree の実行はしていない。Task 1 の `test_run_record.py` が fake gh と本物の ledger/描画で外部送信前のガードを実行する。この Task は文面の行動比較と既存テストまで
+- Claude Code の実機（`claude -p`）では走らせていない。Pi が文面を読んだ回答である
+- A〜D の変更前は別の fresh context（sp-research）で、同じモデル・同じ実行形ではない。変更前後の差は「記録の有無」など回答内容で確認し、モデル差だけの比較とはしていない
+- 1 シナリオにつき A/B/C/G は 2 回、D/E/F/H は 1 回で、統計的なばらつきは見ていない。回答の不明点として、ペイン名を投稿失敗時に `Glitch` にするか（3 章の分類の解釈）、`status --run` の実際の出力形式が残った
