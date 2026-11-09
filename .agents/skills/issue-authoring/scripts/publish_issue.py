@@ -4,7 +4,7 @@
 - ``draft``: GitHub を読むだけで、書き込まない。案（``draft.json``）と人が読む案（``preview.md``）を
   ``--out-dir`` に書く
 - ``publish``: 承認された ``--sha256`` と一致する案だけを送る。送る前に秘密情報を検査し直し、
-  読んだ後に本文・タイトルが変わっていれば上書きしない。結果の分からない作成・投稿は送り直さない
+  読んだ後に本文・タイトル・ラベルが変わっていれば上書きしない。結果の分からない作成・投稿は送り直さない
 
 標準出力に JSON を 1 つ出す（``status`` を必ず持つ）。入力・定義の誤りは標準エラー出力に
 ``publish_issue: <理由>`` を書いて終了コード 2、``check_failed`` などで止まるときは終了コード 1、成功は 0。
@@ -26,7 +26,7 @@ import string
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
@@ -48,7 +48,7 @@ REFERENCE = re.compile(r"(?:(?P<repo>[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 PIN_LINE = re.compile(r'^readonly GITLEAKS_VERSION="(?P<version>[^"]+)"$', re.MULTILINE)
 COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
-KNOWN_COMMENT = re.compile(r"^ {0,3}<!-- (?:issue-format:|planning-parallel-issues:)")
+KNOWN_COMMENT = re.compile(r"^ {0,3}<!-- (?:issue-format:|planning-parallel-issues(?::| board:))")
 OK_STATUSES = frozenset({"draft_saved", "published", "already_published"})
 NO_PARENT = "No parent issue found"
 URL_PARTS = 4
@@ -135,10 +135,14 @@ class IssueTarget(_Model):
 
 
 class Expected(_Model):
-    """読んだ時点の Issue。``updated_at`` は記録だけで、比べるのは本文の SHA-256 とタイトル。"""
+    """読んだ時点の Issue。``updated_at`` は記録だけで、比べるのは本文の SHA-256・タイトル・ラベル。
+
+    ``labels`` はラベル名を ``casefold`` して重複を除き、並べ替えた値（``_label_keys``）。
+    """
 
     title: str
     body_sha256: str
+    labels: tuple[str, ...]
     updated_at: str
 
 
@@ -322,6 +326,11 @@ def _sha256(data: bytes) -> str:
 def _body_sha256(body: str | None) -> str:
     """読んだ時点の本文の SHA-256。``null`` は空文字として扱い、改行は変換しない（API の文字列のまま）。"""
     return _sha256((body or "").encode("utf-8"))
+
+
+def _label_keys(names: Iterable[str]) -> tuple[str, ...]:
+    """ラベル名の集合を、大文字・小文字を区別せず比べられる並びにする。"""
+    return tuple(sorted({name.casefold() for name in names}))
 
 
 def _mapping(value: object) -> Mapping[str, object] | None:
@@ -655,8 +664,8 @@ def _preview(draft: Draft, before: str | None) -> str:
         lines.append(f"- ラベル（付ける）: {', '.join(draft.labels)}")
     if draft.remove_labels:
         lines.append(f"- ラベル（外す）: {', '.join(draft.remove_labels)}")
-    if draft.create_labels:
-        lines.append(f"- ラベル（新しく作る）: {', '.join(label.name for label in draft.create_labels)}")
+    for label in draft.create_labels:
+        lines.append(f"- ラベル（新しく作る）: {label.name}（色: {label.color}、説明: {label.description}）")
     if draft.parent is not None:
         lines.append(f"- 親: {draft.parent.repository}#{draft.parent.number}")
     for blocker in draft.blocked_by:
@@ -775,7 +784,7 @@ def draft_update(
     runner: Runner,
     scanner: Scanner,
 ) -> dict[str, object]:
-    """既存の Issue を更新する案を作る。読んだ時点の本文の SHA-256 を案に入れ、投稿の直前に比べられるようにする。"""
+    """既存の Issue を更新する案を作る。読んだ時点の本文の SHA-256・タイトル・ラベルを案に入れ、投稿の直前に比べる。"""
     try:
         rules = _rules(repo)
         repository: str = rules.repository
@@ -784,7 +793,11 @@ def draft_update(
         current = _get_issue(runner, repository, issue, step="issue")
         if current.is_pull_request:
             raise _not_an_issue(repository, issue)
-        if (current.body or "") != (read.body or "") or current.title != read.title:
+        if (
+            (current.body or "") != (read.body or "")
+            or current.title != read.title
+            or _label_keys(current.label_names) != _label_keys(read.label_names)
+        ):
             raise _Stop({"status": "conflict", "issue": issue, "reason": "changed_since_read"})
         text = _compose(body, metadata)
         new_title = title if title is not None else current.title
@@ -815,7 +828,12 @@ def draft_update(
             parent=None,
             blocked_by=(),
             target=IssueTarget(repository=repository, number=issue, id=current.id),
-            expected=Expected(title=read.title, body_sha256=_body_sha256(read.body), updated_at=read.updated_at),
+            expected=Expected(
+                title=read.title,
+                body_sha256=_body_sha256(read.body),
+                labels=_label_keys(read.label_names),
+                updated_at=read.updated_at,
+            ),
             warnings=_warnings(text),
         )
         return _save(draft, out_dir, before=read.body or "", undetermined=undetermined)
@@ -978,21 +996,36 @@ def _run_create(ctx: _Context) -> str:
     return url
 
 
-def _update_body(ctx: _Context, target: IssueTarget, expected: Expected) -> None:
-    """本文を更新する直前に読み直し、読んだ時点から変わっていれば上書きしない。"""
-    draft = ctx.draft
-    if ctx.journal.state("body") == "done":
-        return
+def _body_applied(ctx: _Context, target: IssueTarget, expected: Expected) -> bool:
+    """Issue を読み直し、本文の更新が済んでいれば ``True``、読んだ時点のままなら ``False``。それ以外は ``conflict``。
+
+    比べるのは本文の SHA-256・タイトル・ラベルの組。本文の更新はラベルを変えないので、ラベルは読んだ時点のまま。
+    ``True`` は、送った更新の応答を失った後の再実行と、既に同じ内容になっている場合。
+    """
     current = _get_issue(ctx.runner, target.repository, target.number, step="body")
     if current.is_pull_request:
         raise _not_an_issue(target.repository, target.number)
-    now = (_body_sha256(current.body), current.title)
-    after = (_body_sha256(draft.body), draft.title if draft.title is not None else expected.title)
-    if now == after:  # 送った更新の応答を失った後の再実行と、既に同じ内容になっている場合
+    now = (_body_sha256(current.body), current.title, _label_keys(current.label_names))
+    after = (
+        _body_sha256(ctx.draft.body),
+        ctx.draft.title if ctx.draft.title is not None else expected.title,
+        expected.labels,
+    )
+    if now == after:
+        return True
+    if now != (expected.body_sha256, expected.title, expected.labels):
+        raise _Stop({"status": "conflict", "issue": target.number, "reason": "changed_since_read"})
+    return False
+
+
+def _update_body(ctx: _Context, target: IssueTarget, expected: Expected) -> None:
+    """本文を更新する直前に読み直し、読んだ時点（本文・タイトル・ラベル）から変わっていれば上書きしない。"""
+    draft = ctx.draft
+    if ctx.journal.state("body") == "done":
+        return
+    if _body_applied(ctx, target, expected):
         ctx.journal.done("body")
         return
-    if now != (expected.body_sha256, expected.title):
-        raise _Stop({"status": "conflict", "issue": target.number, "reason": "changed_since_read"})
     ctx.journal.intent("body")
     payload: dict[str, object] = {"body": draft.body}
     if draft.title is not None:
@@ -1001,9 +1034,50 @@ def _update_body(ctx: _Context, target: IssueTarget, expected: Expected) -> None
     ctx.journal.done("body")
 
 
-def _update_labels(ctx: _Context, target: IssueTarget) -> None:
+def _label_path(draft: Draft, expected: Expected) -> tuple[list[str], list[tuple[str, ...]]]:
+    """ラベルの手順（名前）と、読んだ時点から手順を 1 つずつ当てたときのラベルの集合（先頭は読んだ時点）。"""
+    steps = ["add_labels"] if draft.labels else []
+    steps += [f"remove_label:{name}" for name in draft.remove_labels]
+    keys = set(expected.labels)
+    path = [_label_keys(keys)]
+    if draft.labels:
+        keys |= {name.casefold() for name in draft.labels}
+        path.append(_label_keys(keys))
+    for name in draft.remove_labels:
+        keys.discard(name.casefold())
+        path.append(_label_keys(keys))
+    return steps, path
+
+
+def _require_labels_on_path(ctx: _Context, target: IssueTarget, expected: Expected) -> None:
+    """ラベルを当てる前に、今のラベルが読んだ時点から最終までの手順の途中（記録の済んだ手順以降）にあると確かめる。
+
+    手順が途中で止まった後の再実行は、途中の集合になる。それ以外は、読んだ後に誰かが変えている。
+    """
+    steps, path = _label_path(ctx.draft, expected)
+    finished = 0
+    for step in steps:
+        if ctx.journal.state(step) != "done":
+            break
+        finished += 1
+    if finished == len(steps):
+        return
+    current = _get_issue(ctx.runner, target.repository, target.number, step="labels_state")
+    if _label_keys(current.label_names) not in path[finished:]:
+        raise _Stop(
+            {
+                "status": "conflict",
+                "issue": target.number,
+                "reason": "changed_since_read",
+                "completed": ctx.journal.done_steps(),
+            }
+        )
+
+
+def _update_labels(ctx: _Context, target: IssueTarget, expected: Expected) -> None:
     base = f"repos/{target.repository}/issues/{target.number}"
     draft = ctx.draft
+    _require_labels_on_path(ctx, target, expected)
     if draft.labels and ctx.journal.state("add_labels") != "done":
         ctx.journal.intent("add_labels")
         _call(ctx.runner, "POST", f"{base}/labels", step="add_labels", payload={"labels": list(draft.labels)})
@@ -1023,9 +1097,11 @@ def _run_update(ctx: _Context) -> str:
     target, expected = ctx.draft.target, ctx.draft.expected
     if target is None or expected is None:
         raise PublishError("the draft has no target")
+    if ctx.journal.state("body") != "done":
+        _body_applied(ctx, target, expected)  # 作るラベルの書き込みの前に、読んだ後に変わっていれば止める
     _ensure_labels(ctx)
     _update_body(ctx, target, expected)
-    _update_labels(ctx, target)
+    _update_labels(ctx, target, expected)
     return f"https://github.com/{target.repository}/issues/{target.number}"
 
 
