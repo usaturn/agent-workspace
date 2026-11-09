@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters.json_result import json_object
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
 
 _AUTH = re.compile(
@@ -28,7 +29,6 @@ _APPROVAL = re.compile(
     re.IGNORECASE,
 )
 _INTERRUPT = re.compile(r"interrupt|abort|cancel", re.IGNORECASE)
-_FENCE = re.compile(r"```(?:json|JSON)\b[^\n]*\n(.*?)```", re.DOTALL)
 _SKILL_FILE = "SKILL.md"
 _SKILL_ROOTS = (".claude/skills", ".agents/skills", ".devin/skills")
 
@@ -57,25 +57,10 @@ def _text(path: Path) -> str:
         return ""
 
 
-def _json_object(text: str) -> dict[str, object] | None:
-    candidates = [text.strip()]
-    candidates.extend(block.strip() for block in _FENCE.findall(text))
-    for candidate in candidates:
-        if not candidate:
-            continue
-        try:
-            value: object = json.loads(candidate)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            return cast(dict[str, object], value)
-    return None
-
-
 def _payload(text: str, shape: ResultShape) -> tuple[ReceiptStatus, Payload]:
     if shape == "text":
         return ("success", text) if text.strip() else ("response_failed", None)
-    parsed = _json_object(text)
+    parsed = json_object(text)
     return ("success", parsed) if parsed is not None else ("response_failed", None)
 
 
