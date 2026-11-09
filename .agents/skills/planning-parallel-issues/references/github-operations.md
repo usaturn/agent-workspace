@@ -29,14 +29,14 @@
 
 ## ラベル
 
-ボードの親・子には、共有の Issue 書式 `.agents/issue-format.md` の 4 章の 5 系統のラベルを付ける（`planning:`・`implementation:` は別の規則で、この節では扱わない）。ラベルの定義（名前・色・説明）は、4 章の表と、登録プロジェクトの `.agents/projects/<name>.md` の表にあり、このスキルに写さない。ラベルは、ボードの Issue を作る前に用意する。コマンドは、ワークスペースの checkout（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）で実行する。
+ボードの親・子には、共有の Issue 書式 `.agents/issue-format.md` の 4 章の 5 系統のラベルを付ける。`planning:`・`implementation:` は、この節では扱わない。起票の時点では付けず、planning の完了時に子へ付ける（[issue-board.md](issue-board.md) の「ラベル」）。ラベルの定義（名前・色・説明）は、4 章の表と、登録プロジェクトの `.agents/projects/<name>.md` の表にあり、このスキルに写さない。ラベルは、ボードの Issue を作る前に用意する。コマンドは、ワークスペースの checkout（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）で実行する。
 
-1. ボードの Issue に付けるラベル（親・子のラベルの和集合）を決める。
+1. ボードの Issue に付けるラベル（親・子のラベルの和集合。5 系統と、未確定の値を宣言した Issue の `triage: needed`。親の値は [issue-board.md](issue-board.md) の「親のラベルと機械可読ブロックの値」、子の値は同じく「ラベル」で決める）を決める。`planning:`・`implementation:` は和集合に入れない（起票の時点では付けない）。
 2. 対象のリポジトリごとに、既存のラベルを `gh api --paginate repos/<owner>/<repo>/labels > <ファイル>` で取得して保存し、`uv run --project tools/devenv --locked python .agents/scripts/issue_format.py labels --repo <owner>/<repo> --existing-json <そのファイル>` が出す `missing` と、1 の集合を比べる。
 3. 1 の集合のうち、無いものがあれば、作るラベル（名前・色・説明。`labels` の出力の値を使い、手で写さない）をボードの案に含め、利用者の承認を得る。承認を得るまで、ラベルを作らず、無いラベルを Issue に付けず、Issue を作らない。
 4. 承認の後に、4 章「不足するラベルを作る手順」のとおりに作る（`--force` を付けない）。作った後に 2 をやり直し、1 の集合に無いものが残っていないことを確かめてから、Issue を作る。
 5. 承認を得られない（非対話の実行、利用者が断った）ときは、ボードを公開しない。下書きと、作るラベルの案を保存し、そのパスを報告して終える。
-6. 無いラベルが無ければ、承認の手順を足さない（今のボードの作成と同じく、推奨案で公開まで進める）。
+6. 無いラベルが無ければ、承認の手順を足さない（推奨案で公開まで進める）。
 
 作るラベルを、ボードで付けるものに限る理由: 承認の範囲と、外部への書き込みを最小にするためである。定義のすべて（30 件ほど）を一度に作る案は、承認が 1 回で済むが、ボードで使わないラベルまで作る。
 
