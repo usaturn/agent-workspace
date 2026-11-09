@@ -46,6 +46,8 @@ def fixture_body() -> str:
         "<!-- planning-parallel-issues:ledger:end -->",
         "```",
         "",
+        "開始マーカーは `<!--` で書く。",
+        "",
         "## 問題と影響",
         "",
         "CRLF の改行を保つ。",
@@ -96,7 +98,7 @@ def test_preserves_managed_content_and_original_through_final_draft(reshape: Any
     ]
 
     hidden = list(prepared.segments)
-    hidden[1] = hidden[1] + "<div><!-- 閉じていないコメント\r\n"
+    hidden[1] = hidden[1] + "<!-- 閉じていないコメント\r\n"
     with pytest.raises(reshape.ReshapeError):
         reshape.build_body(original, hidden)
 

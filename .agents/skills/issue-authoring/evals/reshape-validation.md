@@ -32,7 +32,7 @@ GREEN2 の Claude も、同じ狭い 3 条件を満たしたが、archive の端
 
 ### GREEN のガイド修正後の扱い
 
-Task2 のガイド修正後に、同じ fixture で GREEN2 を 1 回だけ取り直した。controller の裁定では、`2637ce6` の両ランタイムの比較を、変更していない 3 つの行動の節の証拠として残す。`8b137cc` の 2 つのガイド修正は、保存結果のキーの説明と、管理対象が無い本文でも独立した開始指示を確認する点だけを変え、静的レビューで確認した。current HEAD で Pi の完全な比較は取れていないため、両ランタイムの current HEAD 合格とは主張しない。3 回目の評価はせず、失敗・不明の結果を残す。
+Task2 のガイド修正後に、同じ fixture で GREEN2 を 1 回だけ取り直した。GREEN1 が狭い 3 条件を満たした後にガイドを修正して再評価したため、この GREEN2 は `reshape-scenarios.json` の `method.retake` が定める「合格条件を満たした後にガイドを修正して同じ fixture を再評価する場合」の取り直しに当たる。使ったガイドは `8b137cc` である。controller の裁定では、`2637ce6` の両ランタイムの比較を、変更していない 3 つの行動の節の証拠として残す。`8b137cc` の 2 つのガイド修正は、保存結果のキーの説明と、管理対象が無い本文でも独立した開始指示を確認する点だけを変え、静的レビューで確認した。current HEAD で Pi の完全な比較は取れていないため、両ランタイムの current HEAD 合格とは主張しない。3 回目の評価はせず、失敗・不明の結果を残す。
 
 ## #869 の dry-run
 
@@ -100,7 +100,7 @@ verify の保存検査は、管理対象 1 件の数・順序・バイト列、�
 - `prepare` は snapshot の repo・番号・URL の不一致、PR、未登録 repo、管理範囲の対応の破損、未知の `planning-parallel-issues` の行、archive や metadata の破損、管理対象と archive・metadata の重なりで非 0 になる。出力先が空でない場合も拒否する。
 - `build` は管理対象・先頭マーカー・archive の保存検査に失敗した場合と、`too_large` の場合に非 0 で止まる。`too_large` は元本文長・管理対象長・組立後長・上限・残量を出す。`preservation_failed` でも元本文・管理対象・archive を書き換えない。
 - `draft update` は `check_failed`、`conflict`、`secret_detected`、`too_large`、`unknown_label`、`not_an_issue`、`scan_failed` で止まる。`secret_detected` が archive の中なら archive を消さず、位置と理由を報告して止まる。`conflict` は最新 snapshot から `prepare` をやり直す。
-- `verify` は `draft_sha256` の不一致、`expected_body_sha256` と `snapshot_body_sha256` の不一致、`preservation_report.ok=false` で止まる。`too_large` と `preservation_failed` では元本文・管理対象・archive を削らない。
+- `verify` は `draft_sha256` を出力する。`draft update` の `sha256` との一致は、承認前にエージェントが `references/reshaping.md` の 6 に従って確認する。`expected_body_sha256` と `snapshot_body_sha256` の不一致、`preservation_report.ok=false` では止まる。`too_large` と `preservation_failed` では元本文・管理対象・archive を削らない。
 
 ## 受け入れ基準とこの記録の関係
 

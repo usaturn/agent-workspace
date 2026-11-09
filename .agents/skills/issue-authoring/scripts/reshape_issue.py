@@ -39,7 +39,7 @@ _CHILD_MARKER = re.compile(
     r"^<!-- planning-parallel-issues board:(?P<board>\S+) child:(?P<child>\S+) parent:(?P<parent>[1-9][0-9]*) -->$"
 )
 _PLANNING_LINE = re.compile(r"^ {0,3}<!-- planning-parallel-issues")
-_COMMENT_TOKEN = re.compile(r"<!--|-->|--!>")
+_COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 _DETAILS_OPEN = re.compile(r"^<details><summary>[^<>]*</summary>$")
 _ORIGINAL_FENCE = re.compile(r"(?P<fence>`{3,}|~{3,})[ \t]*issue-format-original[ \t]*$")
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
@@ -255,20 +255,21 @@ def _fence_groups(lines: Sequence[Any]) -> list[tuple[int, int]]:
 
 
 def _comment_covered(lines: Sequence[Any]) -> set[int]:
-    """HTML コメントが開いたまま始まる行の添字（0 から数える）。開始は行内のどの位置でも数える。"""
+    """HTML コメントの中にある行の添字（0 から数える）。開始の行は含めない。
+
+    ``issue_format._excluded_numbers`` と同じく、コードブロックの外の行頭（空白 0〜3 個）の ``<!--`` だけを開始とし、
+    開始より後の最初に ``-->`` を含む行（無ければ本文の最後）までを返す。行の途中の ``<!--``（インラインコードなど）
+    は開始にしない。``--!>`` は閉じとして数えない。開始行を含めないのは、同じ行で閉じるマーカー行を飛ばさないため。
+    """
     covered: set[int] = set()
-    open_comment = False
-    for index, line in enumerate(lines):
-        if line.in_fence:
+    index = 0
+    while index < len(lines):
+        if lines[index].in_fence or not _COMMENT_OPEN.match(lines[index].text):
+            index += 1
             continue
-        if open_comment:
-            covered.add(index)
-        for token in _COMMENT_TOKEN.finditer(line.text):
-            if token.group() == "<!--":
-                if not open_comment:
-                    open_comment = True
-            elif open_comment:
-                open_comment = False
+        closing = next((i for i in range(index, len(lines)) if "-->" in lines[i].text), len(lines) - 1)
+        covered.update(range(index + 1, closing + 1))
+        index = closing + 1
     return covered
 
 
@@ -533,14 +534,14 @@ def _without_span(text: str, span: _Span | None) -> str:
 
 
 def _unified_diff(before: str, after: str, *, fromfile: str, tofile: str) -> str:
-    return "".join(
-        difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
-            fromfile=fromfile,
-            tofile=tofile,
-        )
+    """unified diff の文字列。改行で終わらない行は、次の行と連結せず ``\\ No newline at end of file`` を足す。"""
+    diff = difflib.unified_diff(
+        before.splitlines(keepends=True),
+        after.splitlines(keepends=True),
+        fromfile=fromfile,
+        tofile=tofile,
     )
+    return "".join(line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n" for line in diff)
 
 
 def _read_text(path: Path) -> str:

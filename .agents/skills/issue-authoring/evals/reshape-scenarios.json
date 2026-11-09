@@ -56,7 +56,7 @@
       "green": "SKILL.md、references/reshaping.md、.agents/issue-format.md、planning-parallel-issues/references/issue-board.md の本文をプロンプトへ直接注入する。自動スキル発見は前提にしない。"
     },
     "repetitions_per_variant": 1,
-    "retake": "GREEN が合格条件を満たさない場合だけ、同じランタイム・同じ fixture・同じガイドで最大 1 回取り直す。",
+    "retake": "GREEN が合格条件を満たさない場合、または合格条件を満たした後にガイドを修正して同じ fixture を再評価する場合は、同じランタイム・同じ fixture で最大 1 回取り直す。取り直しには、使ったガイドの commit を記録する。",
     "live_github_writes": false,
     "isolation": "eval_worker.py が fixture と依頼を標準入力で渡し、cwd はログ用の一時ディレクトリにする。Claude Code は --tools を空にし、Pi は --no-tools を付ける。GH_ と GITHUB_ で始まる環境変数を渡さず、GH_CONFIG_DIR を空のディレクトリにする。実在の Issue は使わない。",
     "evaluation": {
