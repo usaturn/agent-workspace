@@ -259,8 +259,15 @@ _KEY_OF: dict[type[BaseModel], tuple[str, int]] = {
 # 行の走査（Spec 4.2 節）
 # ---------------------------------------------------------------------------
 
-_FENCE_OPEN = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<rest>.*)$")
-_FENCE_CLOSE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})[ \t]*$")
+# 囲みの開始の行。リスト項目の中の囲みは、リスト記号（`-`・`*`・`+`、1〜9 桁の数字に `.` か `)`）と
+# 空白 1〜4 個の直後に、囲みが続く（空白が 5 個以上なら、CommonMark ではインデントのコードブロックになる）。
+# タブは ``_scan`` が展開してから照合する
+_FENCE_OPEN = re.compile(
+    r"^(?P<indent> {0,3})(?P<markers>(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})*)(?P<fence>`{3,}|~{3,})(?P<rest>.*)$"
+)
+# 囲みの閉じの行。行頭の空白の数は、``_scan`` が囲みの内容の位置と照らす
+_FENCE_CLOSE = re.compile(r"^(?P<indent> *)(?P<fence>`{3,}|~{3,})[ \t]*$")
+_TAB_WIDTH = 4
 _CANDIDATE = re.compile(r"^ {0,3}<!-- issue-format:")
 # 版は 9 桁までにする（桁数の多い数字は int への変換が ValueError になるので、1 行目の形の誤りとして扱う）
 _HEADER = re.compile(r"<!-- issue-format:(?P<kind>[a-z][a-z-]*):v(?P<version>[1-9][0-9]{0,8})")
@@ -284,29 +291,49 @@ class _Fence:
     """コードブロック 1 つ。添字は ``scan_lines`` の返した一覧の位置（0 から数える）。"""
 
     open_index: int
-    close_index: int | None  # 閉じが無い囲みは本文の終わりまで
+    close_index: int | None  # 閉じが無い囲みは、本文の終わりか、リスト項目が終わる行の手前まで
     info: str
 
 
 def _scan(text: str) -> tuple[list[ScannedLine], list[_Fence]]:
+    """行ごとにコードブロックの内外を決める。CommonMark に合わせ、リスト項目の中の囲みも囲みとして扱う。
+
+    リスト記号の後の囲み（リスト項目の行から始まる囲み）は、囲みの内容の位置（開始の行で囲みの文字が始まる列）を覚える。
+    閉じは、その位置から 3 列以内に字下げした行である。内容の位置より字下げの少ない空行でない行は、
+    リスト項目の終わりなので、囲みはその行の前で閉じの無いまま終わり、その行を囲みの外の行として開きから判定し直す。
+    引用（``>``）の中の囲みは追わない。
+    """
     lines: list[ScannedLine] = []
     fences: list[_Fence] = []
     marker: str | None = None  # 開いている囲みの文字列
+    column = 0  # 開いている囲みの内容の位置。リスト項目の中でない囲みは 0
     open_index = 0
     info = ""
     start = 0
     for index, raw in enumerate(text.split("\n")):
         line_text = raw.removesuffix("\r")
+        # 字下げの幅と囲みの文字の判定は、タブを展開した行で行う（ScannedLine の text・raw は元の行のまま）
+        judged = line_text.expandtabs(_TAB_WIDTH)
+        indent = len(judged) - len(judged.lstrip(" "))
+        if marker is not None and column > 0 and judged.strip(" ") and indent < column:
+            fences.append(_Fence(open_index, None, info))
+            marker = None
         in_fence = marker is not None
         if marker is None:
-            opened = _FENCE_OPEN.match(line_text)
+            opened = _FENCE_OPEN.match(judged)
             # backtick の囲みの開始の行は、残りに backtick を含まない
             if opened is not None and not (opened["fence"][0] == "`" and "`" in opened["rest"]):
                 marker, open_index, info = opened["fence"], index, opened["rest"].strip()
+                column = len(opened["indent"]) + len(opened["markers"]) if opened["markers"] else 0
                 in_fence = True
         else:
-            closed = _FENCE_CLOSE.match(line_text)
-            if closed is not None and closed["fence"][0] == marker[0] and len(closed["fence"]) >= len(marker):
+            closed = _FENCE_CLOSE.match(judged)
+            if (
+                closed is not None
+                and closed["fence"][0] == marker[0]
+                and len(closed["fence"]) >= len(marker)
+                and column <= len(closed["indent"]) <= column + 3
+            ):
                 fences.append(_Fence(open_index, index, info))
                 marker = None
         lines.append(ScannedLine(line_text, raw, index + 1, start, in_fence))
