@@ -18,12 +18,20 @@
 - rate_limits は初回の API 応答後にだけ含まれ、サブスクリプション以外では含まれない。
   含まれないときはリセット時刻が - になる。
   タイムゾーンは TZ があればそれを、無ければ Asia/Tokyo を使う。
+
+あわせて ~/.claude/settings.json の statusLine を設定する。変更するのは statusLine キーだけで、
+ほかのキーは残す。settings.json が存在するのに JSON として壊れている、または JSON の object で
+ないときは、~/.claude の作成を含めて何も書かずに終了コード 1 で終わる。
 """
 
+import json
 import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import cast
+
+STATUS_LINE: dict[str, str] = {"type": "command", "command": "bash ~/.claude/statusline-command.sh"}
 
 STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 # Claude Code のステータスライン。
@@ -154,10 +162,54 @@ def write_statusline_script(path: Path) -> None:
     replace_file(path, STATUSLINE_SCRIPT, 0o755)
 
 
+class SettingsError(Exception):
+    """settings.json を読めない（JSON として壊れている、または object でない）ときに送出する。"""
+
+
+def load_settings(settings_path: Path) -> dict[str, object]:
+    """settings_path を読んで dict で返す。何も書かず、ディレクトリも作らない。
+
+    存在しなければ空の dict を返す。JSON として壊れているとき、または JSON の object でない
+    ときは SettingsError を送出する。OSError はそのまま送出する。
+    """
+    try:
+        with settings_path.open(encoding="utf-8") as f:
+            loaded: object = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise SettingsError(f"{settings_path} が JSON として壊れています: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise SettingsError(f"{settings_path} が JSON の object ではありません")
+    # JSON の object のキーは必ず str になる。
+    return cast("dict[str, object]", loaded)
+
+
+def write_settings(settings_path: Path, settings: dict[str, object]) -> None:
+    """settings_path に settings を JSON で書く（新規の権限は 644）。"""
+    text = json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+    replace_file(settings_path, text, 0o644)
+
+
 def main() -> int:
+    settings_path = claude_dir() / "settings.json"
+
+    # 読み込みと検証を、すべての書き込みより先に行う。settings.json が壊れているときは、
+    # ~/.claude の作成も statusline-command.sh の置き換えもしないで止まる。
+    try:
+        settings = load_settings(settings_path)
+    except SettingsError as exc:
+        print(f"エラー: {exc}", file=sys.stderr)
+        return 1
+
     script_path = claude_dir() / "statusline-command.sh"
     write_statusline_script(script_path)
+
+    settings["statusLine"] = STATUS_LINE
+    write_settings(settings_path, settings)
+
     print(f"statusline-command.sh を置きました: {script_path}")
+    print(f"settings.json の statusLine を設定しました: {settings_path}")
     return 0
 
 
