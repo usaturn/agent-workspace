@@ -21,6 +21,9 @@ devin ランタイム（Devin CLI）
 
 ``--respect-workspace-trust false`` は、信頼設定の無い worktree で
 対話確認を出さずに実行するために必須。stdin としては空を渡す。
+``result_shape = "json"`` の役割では、依頼プロンプトの末尾に
+``Answer with a single JSON object as your final message.`` を付けてから
+``prompt.txt`` に書く。
 
 出力形式
 --------

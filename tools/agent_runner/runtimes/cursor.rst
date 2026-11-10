@@ -37,6 +37,8 @@ pr-review の helper（``review_run.py prepare``・``complete``）を実行で�
 ``writes`` は runner の指示であって sandbox ではない（``runner.py`` が依頼の冒頭にそう書く）。
 claude-code・devin・pi も、``writes`` によらずシェルを使える同じ起動にしている。
 
+``result_shape = "json"`` の役割では、依頼プロンプトの直後（スキル行より前）に
+``Answer with a single JSON object as your final message.`` を付ける。
 ``role.skills`` があるときは prompt に ``Use the following skills: <name>.`` 行を加える。
 ``agent.skill_sources`` を設定した場合は、設定順で最初に実在する
 ``<source>/<スキル名>/SKILL.md``（source は work_dir 相対または絶対）を解決し、

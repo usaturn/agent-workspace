@@ -12,6 +12,8 @@ codex ランタイムの観測記録
 argv は ``codex exec --json -s <sandbox> -m <model> [-c model_reasoning_effort=<effort>] [args...] -``。
 prompt は末尾の ``-`` 引数と組み合わせて stdin から渡し、argv には一切含めない。
 
+``result_shape = "json"`` の役割では、依頼プロンプトの直後（スキル行より前）に
+``Answer with a single JSON object as your final message.`` を付ける。
 ``role.skills`` があるときは prompt に ``Use the following skills: $<name>.`` 行を加える。
 ``agent.skill_sources`` を設定した場合は、設定順で最初に実在する
 ``<source>/<スキル名>/SKILL.md``（source は work_dir 相対または絶対）を解決し、
