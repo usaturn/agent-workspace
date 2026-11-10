@@ -136,6 +136,12 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class _ResultStrict(BaseModel):
+    """担当が返す結果だけ、未知の補足キーを無視する。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+
 class TaskRequest(_Strict):
     """司令塔が作る依頼の JSON。prompt は Plan のその Task の全文などを入れた、それだけで作業できる依頼。"""
 
@@ -180,12 +186,12 @@ class TaskRequest(_Strict):
         return _nonblank(value)
 
 
-class Command(_Strict):
+class Command(_ResultStrict):
     argv: list[str] = Field(min_length=1)
     exit_code: int
 
 
-class TaskResult(_Strict):
+class TaskResult(_ResultStrict):
     """担当が返す JSON（runner の receipt の payload）。"""
 
     status: Status

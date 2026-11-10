@@ -220,6 +220,24 @@ def test_blocked_asks_for_retry(fx: Fixture) -> None:
     assert fx.run(fx.scenario("a", done(None, [], status="BLOCKED")))["verdict"] == "retry"
 
 
+def test_result_with_unknown_keys_is_accepted(fx: Fixture) -> None:
+    result: dict[str, object] = {
+        **done(),
+        "commands": [{"argv": ["pytest", "-q"], "exit_code": 0, "note": "supplement"}],
+        "note": "supplement",
+    }
+    agent = fx.scenario("a", result, steps=[WRITE_A, COMMIT])
+
+    summary = fx.run(agent)
+
+    assert summary["verdict"] == "importable"
+    reported = git(Path(summary["work_dir"]), "rev-parse", "HEAD")
+    accepted = mod.accept(fx.output)
+    assert accepted["commit"] == reported
+    assert git(fx.feature, "rev-parse", "HEAD") == reported
+    assert (fx.feature / "src/a.py").read_text(encoding="utf-8") == "a = 2\n"
+
+
 def test_result_with_unknown_status_fails(fx: Fixture) -> None:
     # TaskResult に無い status を、変更が無いことから no_changes（変更不要）にしない
     agent = fx.scenario("a", {**done(None, []), "status": "FAILED"})
