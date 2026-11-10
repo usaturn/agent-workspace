@@ -664,6 +664,24 @@ runtime が `cursor` の担当（雛形の `cursor_auto_default`・`cursor_grok4
 監査できない登録は `outside_changes`、それ以外の checkout の内容の変化・登録ごとの回収は `unprotected_changes`）。
 Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/cursor.rst` に記録している。
 
+### Issue の実装の担当
+
+issue-to-pr は、Plan の Task を workflow `issue` の role `implement` に割り当てた担当へ 1 つずつ実装させる（#679）。
+雛形の既定は `self` で、issue-to-pr を実行しているセッション（司令塔）が自分で実装し、runner を起動しない。
+
+- 外部の担当に任せる: その回だけなら `/issue-to-pr #123 --implement claude-code_sonnet_xhigh` のように指定する。
+  いつも使うなら、個人設定の `[workflows.issue.assignments.implement]` の `agents` を書き換える。`agents` は 1 つだけ書ける。
+- `--implement self` は雛形の既定と同じで、司令塔が自分で実装する。
+
+```toml
+[workflows.issue.assignments.implement]
+agents = ["claude-code_sonnet_xhigh"]
+```
+
+個人設定は、導入時に雛形をコピーしたものを含め、雛形の変更では自動更新されない。
+以前の既定 `claude-code_sonnet_xhigh` を割り当てた個人設定は、`agents` を `["self"]` に変更するか、`[workflows.issue.assignments.implement]` 節を削除して雛形の既定を使う。
+この節は Plan の実装の担当で、PR レビュー修正の `[workflows.fix.assignments.implement]` とは別の設定である。
+
 ### Issue の Spec レビューの担当
 
 issue-to-pr は、引数 `--spec-review AGENT` を書いた run でだけ、Spec を保存した後、Plan を書く前に、workflow `issue` の role `spec-review` で Spec をレビューさせる（#848・#853）。

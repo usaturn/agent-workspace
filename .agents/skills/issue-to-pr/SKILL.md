@@ -31,7 +31,7 @@ argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-revi
 
 ### `--implement`
 
-Plan の Task を実装する担当は、agent-runner の `workflows.issue` の `implement` で決まる（雛形 `.devcontainer/agent-runner.toml` < 個人設定 < `--implement`）。雛形の既定は `claude-code_sonnet_xhigh`（runner を起動して実装する）。`--implement self` を書いた run では、このセッションが自分で実装する（runner を起動しない）。
+Plan の Task を実装する担当は、agent-runner の `workflows.issue` の `implement` で決まる（雛形 `.devcontainer/agent-runner.toml` < 個人設定 < `--implement`）。雛形の既定は `self` で、このセッション（司令塔）が自分で実装する（runner を起動しない）。外部の担当に任せるときは、`--implement <agent>` でその回だけ指定するか、個人設定の同じ節の `agents` を書き換える（外部の担当は runner を起動して実装する）。`--implement self` は既定と同じである。
 
 - `--implement AGENT` は、その回だけ一次担当を置き換える。値は agent-runner の設定にある agent 名か `self`。`fallback` は設定のものを保つ
 - `--merge` の有無と関係なく使え、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならない
