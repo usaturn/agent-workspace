@@ -68,13 +68,13 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - 関連検証が失敗したら、review-fix-planning の規則どおり原因を診断して直す。loop は計画の結果を待ち、サイクルを終えない。
    - 各 `run_roles.py` の出力は、結果の転記・取込・accept の後に review-fix-planning の `cleanup_roles.py` で worktree の登録だけを外す。`roles.json`・ログ・receipt・出力は `cycle-end` が読むので残す。retained/exit2/`roles.json` 不在のときは消さず、完全パスと理由を最終報告へ渡す。
    - review-fix-planning は、状況コメント（判断の記録）を投稿して、`fixes_pushed`・`no_fix_needed`・`stopped` のどれかで終わる。
-4. **`cycle-end`**: 呼ぶ前に、この計画の全 role-run の cleanup が済んだことを planner の報告で確認する。`ROUND_DIR` と role 出力はまだ消さない。次の引数を付けて呼ぶ。
+4. **`cycle-end`**: 呼ぶ前に、この計画の全 role-run の cleanup が済んだことを planner の報告で確認する（role-run が無いサイクルはこの確認を省略する）。`ROUND_DIR` と role 出力はまだ消さない。次の引数を付けて呼ぶ。
    - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、その完全パスを渡す。実際の割り当ての記録に使う。
    - `--finalize-result <file>` と `--round-dir <dir>`: 結果が `no_fix_needed` のとき。finalize.py の `--result-file` と、記録・本文・検証記録を置いたディレクトリ（`ROUND_DIR`）。
    - `--record-file <file>`: 状況コメントを投稿できなかったときだけ。投稿しようとした記録の JSON。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。
 
-`cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained: []` は loop 自身が作った資源の結果であり、role-run の片付けの証拠にしない。
+`cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained: []` は loop 自身が作った資源の結果であり、role-run の片付けの証拠にしない。
 
 `cycle-end` が返す主な拒否:
 
@@ -126,7 +126,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - 失敗した担当の診断のパスと試行ごとの原因の分類（`cause`）。保存できなかったときは理由（`diagnostic_error`）
 - 最終の結果、`ended_by`、マージしたか、`stop_reason`
 - 関連 Issue は、finalize の結果に含まれる、更新後に観測した state を書く。GitHub 側の自動 close を含め、Issue が閉じたことを要件が完了したことの証明として扱わない（要件の評価は review-fix-planning の記録に従う）
-- 残した資源（`retained`）の完全パスと、回収の操作。planner の role-run cleanup の exit・retained、`cycle-end` 後に削除した scratch も別に書く。`finish` の `retained: []` を role-run の片付けの証拠にしない
+- 残した資源（`retained`）の完全パスと、回収の操作。planner の role-run cleanup の exit・retained（role-run が無ければその旨）、`cycle-end` 後に削除した scratch も別に書く。`finish` の `retained: []` を role-run の片付けの証拠にしない
 - 所要時間（全体とサイクルごと）
 
 ## 記録

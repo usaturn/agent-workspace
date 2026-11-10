@@ -29,6 +29,12 @@ TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_targe
 - 任意オプション: `hold-action=fix|skip`（通常入口ではHoldだけへの利用者の明示選択）、runnerのtemplate/configと `implement` / `self-review` / `fix-check` の割当。空欄は設定どおり、未指定を名指し・選択に作り替えない。役割CLIは `references/execution.md`。
 - pr-review-fix-loop から呼ばれた場合は、helper が返した `planning.hold_action` をその run の実効方針として Hold にだけ適用する。ループの既定 `skip` を利用者の明示選択と記録しない。保存値が null の旧 run は未選択のまま扱う。単独の通常入口では、未指定の Hold を `skip` に補わない。
 
+対象のPRが確定したら、記録・最終化と役割の出力先に使う `ROUND_DIR` を、指摘の確認より前に一度だけ作る。役割を起動しない `no_fix_needed` や実装前の停止でも、そのサイクルの記録と最終化に使うため必ず作る。
+
+```bash
+ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "review-fix-planning-pr$PR_NUMBER")"
+```
+
 ## 1. 入力を全件読む
 
 runtimeのTask/Todo、無ければPlanのチェックボックスに作業順を置く。
@@ -106,11 +112,7 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 
 ## 5. 設定役割で実装し、1回レビューする
 
-最初の `run_roles.py` の前に `ROUND_DIR` を一度だけ作り、以後の役割の `--output-dir` はこの配下の依頼ごとに新しいディレクトリにする。既存の出力先を使い回したり作り直したりしない。出力先の一覧と後片付けは `references/execution.md` に従う。
-
-```bash
-ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "review-fix-planning-pr$PR_NUMBER")"
-```
+`ROUND_DIR` は通常入口で作った既存のディレクトリを使い、役割の `--output-dir` はこの配下の依頼ごとに新しいディレクトリにする。既存の出力先を使い回したり作り直したりしない。出力先の一覧と後片付けは `references/execution.md` に従う。
 
 `references/execution.md` を読み、既存runnerの `fix.implement` を通常requestで起動する。割当は設定・明示上書きのまま。selfなら司令塔が同じ完全依頼を実行する。外部担当は独立worktreeに限定し、元指摘/性質/Spec/Plan/担当ファイル/受け入れ条件を渡す。採否・統合・pushは司令塔が担当する。
 
