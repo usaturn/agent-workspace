@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters.json_result import first_json_object as _json_object
 from tools.agent_runner.adapters.json_result import request_prompt
 from tools.agent_runner.adapters.skills import prompt_lines, verified_versions
 from tools.agent_runner.models import Identity, Receipt, State
@@ -38,28 +39,6 @@ def _read(path: Path) -> str:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-
-
-def _json_object(text: str) -> dict[str, object] | None:
-    stripped = text.strip()
-    try:
-        whole: object = json.loads(stripped)
-    except json.JSONDecodeError:
-        pass
-    else:
-        if isinstance(whole, dict) and whole:
-            return cast(dict[str, object], whole)
-    decoder = json.JSONDecoder()
-    for index, character in enumerate(text):
-        if character != "{":
-            continue
-        try:
-            value, _end = decoder.raw_decode(text[index:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(value, dict) and value:
-            return cast(dict[str, object], value)
-    return None
 
 
 def _read_evidence(event: dict[str, object]) -> list[tuple[str, str]]:
