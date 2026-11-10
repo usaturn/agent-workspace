@@ -11,7 +11,8 @@
 #   - /tmp/review-fix-planning.XXXXXX の残骸は汎用 cleanup で安全条件を確認して掃除する。
 #     公式 mktemp のドット区切り（review-fix-planning.*）のみ対象。ハイフン区切りの歴史的残骸
 #     （-wt / -head.txt 等）は対象外で手動対応。
-#   - yarn キャッシュ（#147 で npm に一本化したため不要）
+#   - yarn キャッシュ（#147 で npm に一本化したため不要）。削除先は物理パスで HOME 自身、
+#     HOME の祖先、/ を拒否する。
 #
 # 汎用 cleanup の安全条件（Issue #152 共有仕様 §4。すべて AND で判断する）:
 #   - 未コミット変更のある git 作業ツリーを含むものは削除しない
@@ -37,7 +38,8 @@ set -u
 
 readonly TMP_ROOT="${AGENT_WORKSPACE_CLEANUP_TMP_ROOT:-/tmp}"
 readonly MIN_AGE_DAYS="${AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS:-1}"
-readonly YARN_CACHE_DIR="${AGENT_WORKSPACE_CLEANUP_YARN_CACHE_DIR:-${HOME:-/root}/.cache/yarn}"
+readonly ACTIVE_HOME="${HOME:-/root}"
+readonly YARN_CACHE_DIR="${AGENT_WORKSPACE_CLEANUP_YARN_CACHE_DIR:-${ACTIVE_HOME}/.cache/yarn}"
 readonly DRY_RUN="${AGENT_WORKSPACE_CLEANUP_DRY_RUN:-0}"
 SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || {
     echo "cannot resolve cleanup script path; refusing workspace cleanup" >&2
@@ -288,13 +290,38 @@ cleanup_review_fix_planning_dirs() {
 
 cleanup_yarn_cache() {
     if [ -d "$YARN_CACHE_DIR" ]; then
+        # YARN_CACHE_DIR の設定ミスで HOME・その祖先・/ を消さないよう、
+        # du や dry-run の表示より前に物理パスで削除先を検査する。
+        local cache_real home_real reason=""
+        if ! cache_real="$(readlink -f -- "$YARN_CACHE_DIR")" || [ -z "$cache_real" ]; then
+            echo "refusing yarn cache cleanup: cannot resolve cache path: ${YARN_CACHE_DIR}" >&2
+            return 1
+        fi
+        if ! home_real="$(readlink -f -- "$ACTIVE_HOME")" || [ -z "$home_real" ]; then
+            echo "refusing yarn cache cleanup: cannot resolve HOME: ${ACTIVE_HOME}" >&2
+            return 1
+        fi
+        if [ "$cache_real" = "/" ]; then
+            reason="the cache target is /"
+        elif [ "$cache_real" = "$home_real" ]; then
+            reason="the cache target is HOME itself"
+        else
+            case "$home_real" in
+                "$cache_real"/*) reason="the cache target is an ancestor of HOME" ;;
+            esac
+        fi
+        if [ -n "$reason" ]; then
+            echo "refusing yarn cache cleanup: ${YARN_CACHE_DIR} resolves to ${cache_real}; ${reason} (HOME=${home_real})" >&2
+            return 1
+        fi
+
         local size
         size="$(du -sh "$YARN_CACHE_DIR" 2>/dev/null | cut -f1)"
         if [ "$DRY_RUN" = "1" ]; then
             echo "dry-run: would remove yarn cache: ${YARN_CACHE_DIR} (${size:-unknown size})"
             return 0
         fi
-        if rm -rf -- "$YARN_CACHE_DIR"; then
+        if rm -rf -- "${YARN_CACHE_DIR:?}"; then
             echo "removed yarn cache: ${YARN_CACHE_DIR} (${size:-unknown size})"
         else
             echo "failed to remove yarn cache: ${YARN_CACHE_DIR}" >&2
