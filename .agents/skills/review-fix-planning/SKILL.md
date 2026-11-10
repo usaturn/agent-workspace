@@ -106,6 +106,12 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 
 ## 5. 設定役割で実装し、1回レビューする
 
+最初の `run_roles.py` の前に `ROUND_DIR` を一度だけ作り、以後の役割の `--output-dir` はこの配下の依頼ごとに新しいディレクトリにする。既存の出力先を使い回したり作り直したりしない。出力先の一覧と後片付けは `references/execution.md` に従う。
+
+```bash
+ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "review-fix-planning-pr$PR_NUMBER")"
+```
+
 `references/execution.md` を読み、既存runnerの `fix.implement` を通常requestで起動する。割当は設定・明示上書きのまま。selfなら司令塔が同じ完全依頼を実行する。外部担当は独立worktreeに限定し、元指摘/性質/Spec/Plan/担当ファイル/受け入れ条件を渡す。採否・統合・pushは司令塔が担当する。
 
 1. 対象PRがopen、計画HEADに基づくことを再確認。移動範囲は再確認し、証拠を再利用できなければ完了扱いにしない。新しいreview-fixes branch/PRを作らない。

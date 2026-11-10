@@ -2,6 +2,31 @@
 
 `TOPLEVEL` は読んだskillのsource checkout root、`TARGET_REPO_ROOT` は対象commitを持つcheckout。helperをpublicや外部repoから探さない。Python 3.14+、既存tools/devenv projectを使う。設定loaderの優先順はtemplate→personal→明示assign、fallbackは維持する。存在しないagentや投影できない同モデル制約をselfへ黙って変更しない。
 
+## 出力先と役割 worktree の後片付け
+
+`ROUND_DIR` は SKILL.md 5節で一度だけ作り、`run_roles.py` の `--output-dir` は依頼ごとにその配下の新しいディレクトリにする。既存の出力先を使い回さず、作り直さない。`<n>` は依頼ごとに増やし、失敗後の再依頼も新しい番号にする。
+
+| 依頼 | 変数 | 出力先 |
+| --- | --- | --- |
+| implement | `IMPLEMENT_RUN` | `$ROUND_DIR/implement-<n>` |
+| self-review（fix-checkを含む） | `REVIEW_RUN` | `$ROUND_DIR/self-review-<n>` |
+
+各依頼の結果を受け取ったら、`IMPLEMENT_RUN` または `REVIEW_RUN` を `RUN_DIR` にして次を実行する。順序は、結果（失敗なら失敗内容）を Spec/planning へ転記し、外部実装は対象差分を既存PR branchへ取り込み、self-review/fix-check は成果を確認して fix-check の accept/validator と REVIEW_DIR/verified への取込みを終えた後である。`RUN_DIR` はその依頼の絶対 `--output-dir` にする。
+
+```bash
+uv run --project "$TOPLEVEL/tools/devenv" --locked python \
+  "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/cleanup_roles.py" \
+  --run-dir "$RUN_DIR"
+```
+
+出力は `removed_worktrees` と `retained`（`path`・`reason`）の JSON。exit 0 は残りなし、1 は停止未確認・sensitive path・未commit/未追跡などで残した worktree あり、2 は入力/実行エラー。helper はこの run の出力と所有 attempt を検証してから、`implement_task.py` の `remove_attempts` を force なしで使う。`roles.json`・ログ・fix-check receipt・run ディレクトリは消さない。記録と合わない work_dir・symlink 経由のパス・別 Git の worktree は外さず、入力エラーとして exit 2 で止める。他 run・他セッション・主 checkout の worktree、既存残骸は prune せず、force も使わない。
+
+- `failed`・`response_failed` の試行も、結果または失敗内容を記録した後に cleanup する。停止確認済みの worktree だけが外れ、未確認は `retained` になる。
+- self のみの依頼は worktree を作らないので `removed_worktrees` は空でよい。出力と `roles.json` は cycle-end と再開の根拠として残す。
+- 停止時（未停止・領域変更など）は cleanup の `retained` を確認し、親領域を消さない。`roles.json` が無い出力は run_roles が記録を保存できていないので cleanup も exit 2 になり、消さずに完全パスを報告する。
+- exit 1（retained あり）・exit 2 では worktree の親、`ROUND_DIR`、`LAND_ROOT`、出力を含む scratch を消さない。force・prune・手作業の登録解除に切り替えない。
+- `LAND_ROOT/clone` と role 出力を含む scratch は、全 role-run の cleanup が終わるまで消さない。cleanup が exit 0 でも、run ディレクトリとログは loop の `cycle-end --role-run` が読むまで残す。
+
 ## 1. 修正の依頼
 
 採否は司令塔が決め、通常JSONを作る。以下の5項目以外は拒否される。
@@ -28,13 +53,15 @@
 - Request.work_dir内だけの対象編集、他worktree/未commitの使用禁止、nested agent/予約ref/Issue/PR更新/push/merge禁止。
 - 結果JSONに実行した操作、実commit、検証argv/HEAD/exit、未完了、残存パスを返す。実測できないidentityはunknown。実装者が司令塔の成功receiptを自作しない。
 
+`IMPLEMENT_RUN="$ROUND_DIR/implement-1"` とし、再依頼では番号を増やす。
+
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
-  --phase implement --request "$ROLE_INPUT" --output-dir "$NEW_IMPLEMENT_RUN"
+  --phase implement --request "$ROLE_INPUT" --output-dir "$IMPLEMENT_RUN"
 ```
 
-template/configを指定できる。例えば `--assign implement=self`。selfなら外部process/worktreeを起動せず、roles.jsonのself_prompts.implementを司令塔が実行する。外部成果は実Request/Resultのrole/agent/commit/work_dirと照合し、停止確認後に対象差分だけを確認して既存PR branchへ統合する。応答successをテスト合格/commit成功とみなさない。既存PR以外のbranch/PRを作ってpushしない。
+template/configを指定できる。例えば `--assign implement=self`。selfなら外部process/worktreeを起動せず、roles.jsonのself_prompts.implementを司令塔が実行する。外部成果は実Request/Resultのrole/agent/commit/work_dirと照合し、停止確認後に対象差分だけを確認して既存PR branchへ統合する。応答successをテスト合格/commit成功とみなさない。既存PR以外のbranch/PRを作ってpushしない。結果の転記と対象差分の取込後に、`$IMPLEMENT_RUN` を cleanup する。
 
 ## 2. 一度だけのレビュー・修正確認
 
@@ -62,14 +89,16 @@ Requestはそのattemptの実request.json、source_rootはcommitを持ちorigin�
 
 PR再レビューの保存とfix-check監査が混ざらないよう、司令塔が自分の一意なscratch内に **独立したfix-check stagingレビュー領域**を作る。必要な確認済み入力だけをコピーし、input/保存先のsymlinkを使わない。stagingはreview_dirとして渡す正式な保存先で、外部担当はそこへ直接書かない。変更が観測されたら消去せず、acceptedに見せない。accept/validator後に、司令塔が成果2件を同じ内容でREVIEW_DIR/verifiedへ取り込み、要約mdを作る。既存成果と同名で異なる内容なら無断上書きせず止める。
 
+`REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。
+
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
-  --phase self-review --request "$ROLE_INPUT" --output-dir "$NEW_REVIEW_RUN" \
+  --phase self-review --request "$ROLE_INPUT" --output-dir "$REVIEW_RUN" \
   --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT"
 ```
 
-任意: `--template <path>`、`--config <path>`、`--assign self-review=<agent|self>`、`--assign fix-check=<agent|self>`。役割は各1担当で明示fallbackだけ。review rolesのwrites=False/result_shape=jsonは必須。境界を保って投影できない設定はエラーで、同モデル除外を捨てたりfallbackを追加したりしない。
+任意: `--template <path>`、`--config <path>`、`--assign self-review=<agent|self>`、`--assign fix-check=<agent|self>`。役割は各1担当で明示fallbackだけ。review rolesのwrites=False/result_shape=jsonは必須。境界を保って投影できない設定はエラーで、同モデル除外を捨てたりfallbackを追加したりしない。accept/validatorと成果の取込み後に、`$REVIEW_RUN` を cleanup する。
 
 外部の担当（self以外）に割り当てた役割には、その役割の書き込みをrunnerの作業範囲の指示の例外（Caller-authorized exceptions）として渡す。self-reviewはpr-reviewのhelperの書き込み先（`pr-review/scripts/review_run.py` の `helper_write_exceptions`。保存先はブランチ名を使わず `#<PR>-*`、Gitの書き込み先はrequestの `repository` の共有ディレクトリ）、fix-checkは `review-verify/scripts/dispatch.py` の `fix_check_write_exceptions`。runnerは全役割に同じ一覧を付けるので、各行の末尾に `(self-review role only)` / `(fix-check role only)` を付ける。selfの役割には何も求めず渡さない。self-reviewの一覧を作れない（親のmain worktreeを解決できない）ときは、1回枠を予約する前にexit 2で止まる。
 
@@ -124,6 +153,6 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone \
   --target "$TARGET_JSON" --dest "$LAND_ROOT/clone" --checkout-branch
 ```
 
-fork拒否（exit12）を別のpush先で回避しない。修正commit→1回レビュー/修正確認→関連/必須検証→ `git -C "$LAND_ROOT/clone" push origin HEAD`、同じPRの状況投稿/読戻し。成功後だけ `rm -rf -- "${LAND_ROOT:?}"`。失敗時はlocal commit/worktree/cloneの完全パスを残す。review-fix用の第2PR、main直push、force push、勝手なbranch削除はしない。
+fork拒否（exit12）を別のpush先で回避しない。修正commit→1回レビュー/修正確認→関連/必須検証→ `git -C "$LAND_ROOT/clone" push origin HEAD`、同じPRの状況投稿/読戻し。成功後だけ `rm -rf -- "${LAND_ROOT:?}"`。ただし全 role-run の cleanup が終わるまでは `LAND_ROOT/clone` を消さない。ループ caller では `ROUND_DIR` と role 出力を残して返し、`LAND_ROOT` を消したかと残存 scratch の完全パスを報告する。失敗時はlocal commit/worktree/cloneの完全パスを残す。review-fix用の第2PR、main直push、force push、勝手なbranch削除はしない。
 
 全結果でSpec/Plan/planning/コメント/runner artifacts/未削除のscratchの絶対パスと実時間を報告する。第三者の資源を片付けず、消してよいと確認した自分のscratchだけ削除する。
