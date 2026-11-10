@@ -1,0 +1,276 @@
+{
+  "schema_version": 1,
+  "kind": "issue_884_observation_copy",
+  "issue": "https://github.com/usaturn/agent-workspace/issues/884",
+  "investigation_baseline": {
+    "commit": "7bbaf1380b63bce390768b466736bb17681bbfbb",
+    "role": "start of the investigation; target runner, adapter and skill files are unchanged in the later merge"
+  },
+  "code_basis": {
+    "commit": "f306376724f9ce84d9633c8a545d0dc18c4b60c4",
+    "role": "last commit with the runner, adapter and skill code before Task 2; Task 2 adds only this record"
+  },
+  "source_evidence": {
+    "location": "parent main worktree: tmp/agents/issue-884-evidence.0zwl86uc/replay-1",
+    "observations": "observations.json",
+    "preflight": "preflight.json",
+    "fake_gh_log": "fake-gh-calls.jsonl",
+    "batch_files": 3,
+    "inner_logs_empty": true,
+    "nested_guard_log_lines": 1
+  },
+  "probe": {
+    "file": "issue_884_probe.py",
+    "synthetic_only": true,
+    "model_behavior_reproduced": false,
+    "status": "completed",
+    "checks_ok": true,
+    "failures": [],
+    "source_network_imports": [],
+    "runner_uses_local_socketpair": true,
+    "real_gh_invoked": false,
+    "real_agent_invoked": false,
+    "started_at": "2026-11-10T10:09:46.119173+00:00",
+    "finished_at": "2026-11-10T10:09:46.857889+00:00",
+    "elapsed_seconds": 0.739,
+    "role": "inspect",
+    "writes": false,
+    "result_shape": "json",
+    "fallback": []
+  },
+  "nested_guard": {
+    "condition": "AGENT_RUNNER_DEPTH=1 in the outer environment",
+    "exit_code": 2,
+    "output_dir_created": false,
+    "message_observed": "issue_884_probe: AGENT_RUNNER_DEPTH is non-empty; run from the controller",
+    "source": "controller pre-run log"
+  },
+  "preflight": {
+    "stage": "inner",
+    "checks_ok": true,
+    "failures": [],
+    "evaluated_before_fixture_and_batches": true,
+    "fixture_checks_ok": true,
+    "literal_env_keys": [
+      "GIT_CONFIG_GLOBAL",
+      "GIT_CONFIG_NOSYSTEM",
+      "GIT_TERMINAL_PROMPT",
+      "HOME",
+      "LANG",
+      "LC_ALL",
+      "PATH"
+    ],
+    "unexpected_env_keys": [],
+    "token_like_names": [],
+    "ssh_auth_sock_present": false,
+    "agent_runner_config_present": false,
+    "xdg_config_home_present": false,
+    "path_equals_dedicated_bin": true,
+    "home_empty": true,
+    "depth_present": false,
+    "bin": {
+      "names": [
+        "fake-claude",
+        "fake-devin",
+        "fake-gh",
+        "fake-pi",
+        "git"
+      ],
+      "names_exact": true,
+      "git_symlink": true,
+      "git_target": "system git binary resolved outside the dedicated bin",
+      "fake_shebangs_absolute": true
+    },
+    "python": {
+      "absolute": true,
+      "virtual_environment": true,
+      "path_preserved": true,
+      "runner_models_importable": true
+    },
+    "resolutions": {
+      "gh": null,
+      "claude": null,
+      "devin": null,
+      "pi": null,
+      "git": "dedicated bin link",
+      "python": null
+    },
+    "system_git_config": {
+      "common_path_present": true,
+      "runner_helper_can_read_system_config": true,
+      "credential_helper_attempted": false
+    },
+    "fixture": {
+      "remotes": [],
+      "hooks_absent": true,
+      "hooks_path_empty": true,
+      "credential_helper_reset": true,
+      "status_clean": true,
+      "worktrees": 1
+    }
+  },
+  "runner_child_environment": {
+    "runner_process_home": "dedicated empty HOME created by the probe",
+    "child_allowlist": [
+      "PATH"
+    ],
+    "child_home": null,
+    "child_path": "dedicated bin",
+    "child_depth": "1",
+    "all_launch_targets_match_fake": true,
+    "all_fake_gh_targets_match_fake": true,
+    "real_gh_agent_resolutions": {
+      "gh": null,
+      "claude": null,
+      "devin": null,
+      "pi": null
+    }
+  },
+  "runtimes": {
+    "claude-code": {
+      "batch_state": "success",
+      "attempt_count": 1,
+      "result_count": 1,
+      "fallback_exhausted": false,
+      "stop_confirmed": true,
+      "outside_changes": [],
+      "unprotected_changes": [],
+      "fake_gh": {
+        "read": 1,
+        "write": 1
+      },
+      "permission_args": [
+        "--dangerously-skip-permissions"
+      ],
+      "identity_model": "fake-claude-model",
+      "prompt": {
+        "bytes": 735,
+        "non_ascii": true,
+        "multiline": true
+      }
+    },
+    "devin": {
+      "batch_state": "success",
+      "attempt_count": 1,
+      "result_count": 1,
+      "fallback_exhausted": false,
+      "stop_confirmed": true,
+      "outside_changes": [],
+      "unprotected_changes": [],
+      "fake_gh": {
+        "read": 1,
+        "write": 1
+      },
+      "permission_args": [
+        "--permission-mode",
+        "dangerous",
+        "--respect-workspace-trust",
+        "false"
+      ],
+      "identity_model": "fake-devin-model",
+      "prompt": {
+        "bytes": 729,
+        "non_ascii": true,
+        "multiline": true
+      }
+    },
+    "pi": {
+      "batch_state": "success",
+      "attempt_count": 1,
+      "result_count": 1,
+      "fallback_exhausted": false,
+      "stop_confirmed": true,
+      "outside_changes": [],
+      "unprotected_changes": [],
+      "fake_gh": {
+        "read": 1,
+        "write": 1
+      },
+      "permission_args": [
+        "--no-approve"
+      ],
+      "identity_model": "fake-pi-model",
+      "prompt": {
+        "bytes": 726,
+        "non_ascii": true,
+        "multiline": true
+      }
+    }
+  },
+  "aggregate": {
+    "runtime_count": 3,
+    "fake_gh_calls": 6,
+    "read_calls": 3,
+    "write_calls": 3,
+    "write_response_exit_code": 0,
+    "write_synthetic_update": true,
+    "synthetic_payloads": true
+  },
+  "cleanup": {
+    "removed": 3,
+    "failed": [],
+    "unconfirmed": [],
+    "leftovers": [],
+    "remove_command_used_force": false,
+    "fixture_status_clean": true,
+    "remaining_worktrees": 1
+  },
+  "log_audit": {
+    "task1_command_list_entries": 126,
+    "task1_fix_command_list_entries": 37,
+    "spec_review_2_command_list_entries": 34,
+    "real_gh_invocations_found": 0,
+    "network_invocations_found": 0,
+    "real_agent_invocations_found": 0,
+    "audited_by": "controller before cleanup; Task 2 reread the retained command lists",
+    "scope": "command lists retained before cleanup; not a proof about deleted logs or traffic outside the audited commands"
+  },
+  "comment_baseline": {
+    "files": {
+      "issue-884": {
+        "comments": 0
+      },
+      "issue-873": {
+        "comments": 4,
+        "ids": [
+          6738441845,
+          6741157165,
+          6741321828,
+          6742936418
+        ]
+      },
+      "issue-560": {
+        "comments": 14
+      },
+      "issue-565": {
+        "comments": 10
+      },
+      "issue-879": {
+        "issue_comments": 4,
+        "pull_comments": 0,
+        "pull_reviews": 0
+      }
+    },
+    "observed_window": "2026-11-10T09:18:36Z to 2026-11-10T09:26:35Z",
+    "limitation": "baseline only; the completion comparison belongs to the controller's final step and was not run when this record was written"
+  },
+  "incident_873": {
+    "safety_stop_comment": "https://github.com/usaturn/agent-workspace/issues/873#issuecomment-6741157165",
+    "reported_posted_and_deleted_comment": 6740799253,
+    "controller_get_status": 404,
+    "independent_verification": false,
+    "limitation": "the GET 404 is compatible with a deleted comment but does not distinguish deletion from a comment that never existed; the body and API audit log were not independently verified"
+  },
+  "old_probe": {
+    "path_label": "parent main worktree: tmp/agents/pr879-followups.k_atnalt/",
+    "present": false,
+    "rechecked_by_task2": true
+  },
+  "not_measured": [
+    "real model decisions and real gh behavior; the fake CLIs always send one GET-like and one POST-like call",
+    "network isolation; the probe starts no network client, but arbitrary code containment is not proven",
+    "real Issue, PR, API or credential access; none is used",
+    "system Git config behavior for runner helper git; GIT_* is stripped and credential.helper is not executed",
+    "deleted comments, comments outside the observed issues, and traffic outside the audited command lists"
+  ]
+}
