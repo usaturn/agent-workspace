@@ -143,3 +143,20 @@ def test_collect_uses_corrected_json_result(context: AdapterContext) -> None:
     assert outcome.receipt is not None
     assert outcome.receipt.status == "success"
     assert outcome.receipt.payload == corrected
+
+
+def test_collect_rejects_complete_result_inside_malformed_wrapper(context: AdapterContext) -> None:
+    inner: dict[str, object] = {
+        "status": "DONE",
+        "commit": None,
+        "changed_files": [],
+        "commands": [],
+        "concerns": [],
+        "incomplete": [],
+        "retained_paths": [],
+    }
+    text = "```json\n" + '{"result": ' + json.dumps(inner) + ', "note": invalid}\n```'
+    outcome = _collect(context, _result(text))
+    assert outcome.receipt is not None
+    assert outcome.receipt.status == "response_failed"
+    assert outcome.receipt.payload is None
