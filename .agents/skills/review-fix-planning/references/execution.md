@@ -51,7 +51,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 - Spec/Planの採用Fix節、同原因範囲/検索結果、violates/holds/inconsistent、変更対象としない対象。
 - 実行する関連/正式検証コマンドと、Taskごとのテスト要否/理由。AGENTS.mdを定義元として参照する。
 - Request.work_dir内だけの対象編集、他worktree/未commitの使用禁止、nested agent/予約ref/Issue/PR更新/push/merge禁止。
-- 結果JSONに実行した操作、実commit、検証argv/HEAD/exit、未完了、残存パスを返す。実測できないidentityはunknown。実装者が司令塔の成功receiptを自作しない。
+- 結果JSONに実行した操作、実commit、検証argv/HEAD/exit、未完了、残存パスを返す。実測できないidentityはunknown。実装者が司令塔の成功receiptを自作しない。`result_shape = "json"` の役割では、adapterがrequest promptの末尾に `Answer with a single JSON object as your final message.` を付ける。
 
 `IMPLEMENT_RUN="$ROUND_DIR/implement-1"` とし、再依頼では番号を増やす。
 

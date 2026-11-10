@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.adapters.json_result import json_object
+from tools.agent_runner.adapters.json_result import json_object, request_prompt
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
 
 _AUTH = re.compile(
@@ -229,7 +229,10 @@ class ClaudeCode:
         if agent.effort is not None:
             argv.extend(("--effort", agent.effort))
         argv.extend(("--dangerously-skip-permissions", *agent.args))
-        return LaunchSpec(argv=tuple(argv), stdin=context.request.prompt.encode("utf-8"))
+        return LaunchSpec(
+            argv=tuple(argv),
+            stdin=request_prompt(context.request.prompt, context.request.result_shape).encode("utf-8"),
+        )
 
     def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
         events = list(_events(stdout_path))

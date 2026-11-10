@@ -16,6 +16,9 @@ adapter が後置する同じオプションは「後の値が勝つ」ため、
 ----
 
 ``prepare`` は次の argv を組み立て、プロンプトは stdin へ渡す。argv に含めない。
+``result_shape = "json"`` の役割では、依頼プロンプトの末尾に
+``Answer with a single JSON object as your final message.`` を付けてから
+stdin へ渡す。
 
 .. code-block:: bash
 
@@ -24,8 +27,17 @@ adapter が後置する同じオプションは「後の値が勝つ」ため、
      [--thinking <agent.effort>] \
      [--skill <source>]... <agent.args...>
 
-``--print --mode json`` が非対話の JSON イベント出力、``--no-session`` と
-``--no-approve`` でセッション永続化と承認プロンプトを抑止する。
+``--print --mode json`` が非対話の JSON イベント出力、``--no-session`` が
+セッションを保存しない ephemeral な実行にする。``--no-approve`` は
+承認プロンプトの抑止ではなく、その run では project ローカルのファイル
+（``.pi/settings.json``・``.pi/APPEND_SYSTEM.md``・プロジェクトの
+スキル自動検出など）を読まない指定である。pi 1.5.1 の ``pi --help`` は
+``--no-approve, -na  Ignore project-local files for this run`` と説明する
+（上の実機観測は 1.0.4 由来だが、この項目は 1.5.1 で確認した）。
+project の設定を読まないので、project-local ファイルの有無は runner が
+起動する Pi には影響しない（``.devcontainer/README.md`` の Context7 拡張の
+節も同じ扱い）。スキルは adapter が ``--skill`` で明示して渡すので、
+``--no-approve`` でも担当には届く。
 ``agent.effort`` は ``--thinking`` に変換する。``agent.skill_sources`` は
 各要素を ``--skill`` で渡す。
 

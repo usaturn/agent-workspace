@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.adapters.json_result import json_object
+from tools.agent_runner.adapters.json_result import json_object, request_prompt
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
 
 _AUTH = re.compile(
@@ -197,7 +197,7 @@ class Devin:
         agent = context.agent
         attempt = context.receipt_path.parent
         prompt_file = attempt / _PROMPT_FILE
-        prompt_file.write_text(context.request.prompt, encoding="utf-8")
+        prompt_file.write_text(request_prompt(context.request.prompt, context.request.result_shape), encoding="utf-8")
         argv = (
             *agent.command,
             "-p",

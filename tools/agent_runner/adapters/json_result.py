@@ -1,7 +1,14 @@
-"""Extract the JSON object that an adapter response offers as its result."""
+"""JSON result helpers for both directions of an adapter exchange.
+
+``request_prompt`` appends the instruction a request asks for when the role's
+result shape is JSON; ``json_object`` extracts the JSON object a response
+offers as its result.
+"""
 
 import json
 from typing import cast
+
+from tools.agent_runner.models import ResultShape
 
 
 def json_object(text: str) -> dict[str, object] | None:
@@ -39,3 +46,12 @@ def json_object(text: str) -> dict[str, object] | None:
             candidate = cast(dict[str, object], value)
         index = end
     return candidate
+
+
+JSON_REQUEST = "Answer with a single JSON object as your final message."
+
+
+def request_prompt(prompt: str, shape: ResultShape) -> str:
+    if shape != "json":
+        return prompt
+    return f"{prompt}\n\n{JSON_REQUEST}"

@@ -18,6 +18,9 @@ claude-code ランタイム（Claude Code）
 ``-p`` は stdin からプロンプトを読み、応答し終わると終了する非対話モード。
 ``--dangerously-skip-permissions`` を常に付け、承認プロンプトを出さない。
 ``agent.effort`` は設定時だけ ``--effort`` に変換する。
+``result_shape = "json"`` の役割では、依頼プロンプトの末尾に
+``Answer with a single JSON object as your final message.`` を付けてから
+stdin へ渡す。
 
 出力形式
 --------

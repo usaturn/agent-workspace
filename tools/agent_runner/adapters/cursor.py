@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters.json_result import request_prompt
 from tools.agent_runner.adapters.skills import prompt_lines, verified_versions
 from tools.agent_runner.models import Identity, Receipt, State
 
@@ -18,9 +19,7 @@ _SKILL_FILE = re.compile(r"(/[^\s\"'\\]+/skills/[^\s\"'\\]+/SKILL\.md)")
 
 
 def _prompt(context: AdapterContext) -> str:
-    parts = [context.request.prompt]
-    if context.request.result_shape == "json":
-        parts.append("Answer with a single JSON object as your final message.")
+    parts = [request_prompt(context.request.prompt, context.request.result_shape)]
     parts.extend(prompt_lines(context.work_dir, context.agent.skill_sources, context.role.skills))
     return "\n\n".join(parts)
 
