@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +44,13 @@ def _make_old(path: Path, days: float = 2) -> None:
     os.utime(path, (old, old))
 
 
-def _run_cleanup(env_overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run_cleanup(env_overrides: Mapping[str, str | None]) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    env.update(env_overrides)
+    for name, value in env_overrides.items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
     return subprocess.run(
         ["bash", str(CLEANUP_SCRIPT)],
         env=env,
@@ -509,3 +514,51 @@ def test_ignores_hyphenated_review_fix_planning_names(isolated_root: Path, tmp_p
 
     assert result.returncode == 0, result.stderr
     assert hyphen_dir.exists()
+
+
+def test_yarn_cache_cleanup_preserves_home_and_allows_valid_targets(isolated_root: Path, tmp_path: Path) -> None:
+    sandbox = tmp_path / "yarn-sandbox"
+    home = sandbox / "home\n" / "user"
+    default_cache = home / ".cache" / "yarn"
+    default_cache.mkdir(parents=True)
+    (default_cache / "cache-entry").write_text("default cache\n", encoding="utf-8")
+    user_marker = home / "user-marker.txt"
+    user_marker.write_text("keep home\n", encoding="utf-8")
+    parent_marker = sandbox / "parent-marker.txt"
+    parent_marker.write_text("keep parent\n", encoding="utf-8")
+
+    def cleanup_env(cache: str | None) -> dict[str, str | None]:
+        return {
+            "HOME": str(home),
+            "AGENT_WORKSPACE_CLEANUP_TMP_ROOT": str(isolated_root),
+            "AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS": "1",
+            "AGENT_WORKSPACE_CLEANUP_DRY_RUN": "0",
+            "AGENT_WORKSPACE_CLEANUP_YARN_CACHE_DIR": cache,
+        }
+
+    default = _run_cleanup(cleanup_env(None))
+    assert default.returncode == 0, default.stderr
+    assert not default_cache.exists()
+    assert user_marker.read_text(encoding="utf-8") == "keep home\n"
+    assert parent_marker.exists()
+
+    override_cache = sandbox / "home-cache" / "yarn"
+    override_cache.mkdir(parents=True)
+    (override_cache / "cache-entry").write_text("override cache\n", encoding="utf-8")
+    override = _run_cleanup(cleanup_env(str(override_cache)))
+    assert override.returncode == 0, override.stderr
+    assert not override_cache.exists()
+    assert user_marker.read_text(encoding="utf-8") == "keep home\n"
+    assert parent_marker.exists()
+
+    redirect = tmp_path / "redirect"
+    redirect.symlink_to(sandbox, target_is_directory=True)
+    (sandbox / "alias").symlink_to("home\n", target_is_directory=True)
+    dangerous_cache = f"{redirect}/alias/"
+    dangerous = _run_cleanup(cleanup_env(dangerous_cache))
+    assert dangerous.returncode != 0
+    assert str(redirect / "alias") in dangerous.stderr
+    assert sandbox.is_dir()
+    assert home.is_dir()
+    assert user_marker.read_text(encoding="utf-8") == "keep home\n"
+    assert parent_marker.read_text(encoding="utf-8") == "keep parent\n"
