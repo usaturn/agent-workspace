@@ -8,6 +8,7 @@
 | --- | --- |
 | SKILL.md、references/decisions.md・execution.md・round-records.md | 採否、通常役割実行、結果と記録 |
 | scripts/upsert_pr_comment.py・run_roles.py・finalize.py | 安全な投稿、設定役割と1回枠、修正不要の最終化 |
+| scripts/cleanup_roles.py、.agents/skills/issue-to-pr/scripts/implement_task.py の remove_attempts | 停止確認済み role-run worktree の登録解除。`roles.json`・ログ・receipt・出力は残す |
 | tests/・evals/ | fake CLI/adapterと実Gitの挙動、構造、fresh行動評価 |
 | .agents/review-records.md、.agents/scripts/review_records.py・tests | v1/v2記録の検査・照合・集約・描画 |
 | .agents/review-findings.md、.agents/scripts/review_findings.py・tests | 候補/確認済み一覧/v2 planningの検査 |
@@ -16,7 +17,7 @@
 | tools/agent_runner/、.devcontainer/agent-runner.toml | 通常Request/Receipt/Result、役割割当/fallback |
 | .agents/scripts/review_target.py・agent_tmp.py | 対象route/clone、親main rootのscratch/Spec保存 |
 
-helperは位置をresolveして `parents[4]` から共通module/runnerを読む。相対構成を保つ。upsert/parserは標準library中心だがrun_roles/pr-review/review-verifyはpydantic等を使うので、既存tools/devenv projectからuvで実行する。
+helperは位置をresolveして `parents[4]` から共通module/runnerを読む。相対構成を保つ。upsert/parserは標準library中心だがrun_roles/pr-review/review-verifyはpydantic等を使うので、既存tools/devenv projectからuvで実行する。`cleanup_roles.py` は `run_roles.py` の `roles.json` を読み、`implement_task.py` の `remove_attempts` を force なしで使う。役割・assignment・schema・finish の新しい自動回収は作らず、この helper だけで role-run の worktree を片付ける。
 
 ## 必要環境・認可
 
