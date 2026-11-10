@@ -74,8 +74,9 @@ planning.jsonはreview-findings/v2。自己レビューの前に司令塔が仮�
 
 ## 5. ファイルを作り、検査する
 
+`ROUND_DIR` は SKILL.md の通常入口で作った既存のディレクトリを使い直す。ここで作り直さない。役割を起動しないサイクルでも同じディレクトリを使う。
+
 ```bash
-ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "review-fix-planning-pr$PR_NUMBER")"
 ROUND_JSON="$ROUND_DIR/round.json"
 COMMENTS_JSON="$ROUND_DIR/comments.json"
 ```
@@ -104,4 +105,4 @@ SKILL.md の「作業終了前のPR投稿」の雛形で、`--records-file "$ROU
 
 ## 7. 後片付け
 
-`ROUND_DIR` は最終投稿/最終化が成功し、Specへレビュアー表・plannerモデル・コメントURL・役割/回数/実時間を写した後だけ `rm -rf -- "${ROUND_DIR:?}"` で消す。失敗・復旧用の記録は残し、完全パスを最終報告へ書く。自己レビューの予約を持つplanning.jsonは回数の根拠なので、別ファイルで上限をリセットしない。
+`ROUND_DIR` は、レビュアー表・plannerモデル・コメントURL・役割/回数/実時間をSpec/planning/最終報告へ転記し、全 role-run の `cleanup_roles.py` を実行した後だけ `rm -rf -- "${ROUND_DIR:?}"` で消す。役割を起動しなかったサイクルでは role-run の cleanup がないため、この確認は不要。単独起動では最終投稿/最終化の成功も確認する。ループ caller からなら `ROUND_DIR` と role 出力を残して返し、記録の取込み（cycle-end）と scratch の削除は loop の司令塔が行う。cleanup が `retained`/exit2、最終投稿/最終化が失敗、復旧待ちなら消さず、完全パスを最終報告へ書く。自己レビューの予約を持つplanning.jsonは回数の根拠なので、別ファイルで上限をリセットしない。

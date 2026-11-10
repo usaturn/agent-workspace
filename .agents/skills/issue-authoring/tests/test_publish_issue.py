@@ -165,7 +165,9 @@ def conforming_update(pub: Any) -> tuple[list[str], str]:
     fmt = pub.fmt
     rules = fmt.load_rules(REPO)
     labels = [next(label.name for label in rules.labels if label.family == family) for family in fmt.REQUIRED_FAMILIES]
-    sections = "\n".join(f"## {rule.heading}\n\n本文\n" for rule in rules.sections if rule.required)
+    sections = "\n".join(
+        f"## {rule.heading}\n\n該当なし（このテストでは指標を扱わない）\n" for rule in rules.sections if rule.required
+    )
     metadata = fmt.IssueMetadata.model_validate_json(
         json.dumps(
             {
