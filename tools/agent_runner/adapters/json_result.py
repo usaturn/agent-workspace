@@ -5,8 +5,10 @@ result shape is JSON; ``json_object`` and ``first_json_object`` extract the
 JSON object a response offers as its result. Both reject a malformed object
 candidate instead of falling back to an earlier result or an object nested in
 the broken candidate. A closed inline code span or a closed code fence with an
-explicit non-JSON language is an example: object-shaped text inside it is not
-a candidate and cannot reject an independent result outside it.
+explicit non-JSON language is an example: a malformed object candidate inside
+it does not reject the response and an object nested in that broken candidate
+is not rescued, while a valid object inside the example remains a normal
+candidate.
 """
 
 import json
@@ -155,15 +157,50 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
+def _object_extent(text: str, index: int, limit: int) -> int:
+    """Return the end of the object-shaped text starting at *index*.
+
+    The text is not decoded; braces outside quoted strings are followed so a
+    malformed object example is skipped as a unit and an object nested inside
+    it is not picked up as an independent result. An unterminated object ends
+    at *limit*.
+    """
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    position = index
+    while position < limit:
+        character = text[position]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == quote:
+                quote = None
+        elif character in "\"'":
+            quote = character
+        elif character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return position + 1
+        position += 1
+    return limit
+
+
 def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     """Scan *text*, rejecting any malformed JSON object candidate.
 
     A closed inline code span or a closed code fence with an explicit non-JSON
-    language is an example: nothing inside it is a candidate or a reason to
-    reject a result outside it. JSON fences and fences without a language are
-    scanned as results, and a malformed candidate inside one still rejects the
-    response. Scan text is consumed one decoded JSON container at a time, so a
-    delimiter inside a decoded string does not start an example.
+    language is an example: a malformed object candidate inside it does not
+    reject the response, and an object nested in that broken candidate is not
+    rescued. A valid object inside the example is still a candidate, so the
+    usual first/last selection is unchanged. JSON fences and fences without a
+    language are scanned as results, and a malformed candidate inside one still
+    rejects the response. Scan text is consumed one decoded JSON container at a
+    time, so a delimiter inside a decoded string does not start an example.
 
     A successful object decode is consumed whole, including an empty object; a
     successful array is consumed whole too, except that the first policy reads
@@ -177,8 +214,16 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     index = 0
     result_fence_end: int | None = None
     result_fence_resume: int | None = None
+    example_end: int | None = None
+    example_resume: int | None = None
     while index < len(text):
-        if result_fence_end is not None:
+        if example_end is not None:
+            if index >= example_end:
+                index = example_resume if example_resume is not None else example_end
+                example_end = None
+                example_resume = None
+                continue
+        elif result_fence_end is not None:
             if index >= result_fence_end:
                 index = result_fence_resume if result_fence_resume is not None else len(text)
                 result_fence_end = None
@@ -189,17 +234,20 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
             if fence is not None:
                 close = _closed_fence_end(text, fence)
                 if close is not None and _example_fence(fence):
-                    index = close.end
+                    example_end = close.start
+                    example_resume = close.end
+                    index = min(fence.line_end + 1, len(text))
                     continue
                 if close is not None:
                     result_fence_end = close.start
                     result_fence_resume = close.end
                 index = min(fence.line_end + 1, len(text))
                 continue
-        if result_fence_end is None and text[index] == "`":
+        if example_end is None and result_fence_end is None and text[index] == "`":
             inline_end = _inline_code_end(text, index, decoder)
             if inline_end is not None:
-                index = inline_end
+                example_end = inline_end
+                index += _run_length(text, index, "`")
                 continue
         character = text[index]
         if character == "{":
@@ -209,6 +257,9 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
             try:
                 value, end = decoder.raw_decode(text, index)
             except json.JSONDecodeError:
+                if example_end is not None:
+                    index = _object_extent(text, index, example_end)
+                    continue
                 return None
             mapping = cast(dict[str, object], value)
             if not first:
@@ -247,13 +298,14 @@ def json_object(text: str) -> dict[str, object] | None:
     empty one.
 
     A closed inline code span or a closed code fence with an explicit non-JSON
-    language is an example. Object-shaped text inside an example is neither a
-    candidate nor a reason to reject a result outside it, and an object nested
-    in a broken example is not rescued. JSON fences, fences without a language,
-    and bare object candidates keep the rejection behavior: intent is not
-    inferred, so a malformed correction rejects even after a complete earlier
-    result. A broken array wrapper, an unquoted key, or a single-quoted pseudo
-    object gets no new meaning here.
+    language is an example. A malformed object candidate inside an example does
+    not reject a result outside it, and an object nested in that broken
+    candidate is not rescued; a valid object inside the example is still a
+    candidate, so the first/last selection is unchanged. JSON fences, fences
+    without a language, and bare object candidates keep the rejection behavior:
+    intent is not inferred, so a malformed correction rejects even after a
+    complete earlier result. A broken array wrapper, an unquoted key, or a
+    single-quoted pseudo object gets no new meaning here.
     """
     try:
         whole: object = json.loads(text)
