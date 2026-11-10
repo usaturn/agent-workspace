@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Claude Code のステータスラインを設定するスクリプト。
+
+~/.claude は Dev Container でホストの ~/.claude を bind mount しており、リポジトリに入らない。
+別のマシンや新しいホストで Dev Container を作り直したときに、手作業をせず設定し終えるため、
+このスクリプトを引数なしで 1 回実行する。手動で 1 回実行する作り捨てのスクリプトとして扱う。
+
+置く statusline-command.sh の仕様:
+
+- 表示する 4 項目を ` | ` で区切って 1 行に出す。
+  接続先プロバイダ | モデル名 | 5 時間制限のリセット時刻 | 週間制限のリセット日時
+- 接続先プロバイダは ANTHROPIC_BASE_URL のホスト名で決める。
+  - 未設定・空白のみ・anthropic.com 系: Anthropic
+  - opencode.ai 系: OpenCode Go
+  - ollama.com 系: Ollama Cloud
+  - deepinfra.com 系: deepinfra
+  - 知らないホスト: ホスト名をそのまま表示する
+- rate_limits は初回の API 応答後にだけ含まれ、サブスクリプション以外では含まれない。
+  含まれないときはリセット時刻が - になる。
+  タイムゾーンは TZ があればそれを、無ければ Asia/Tokyo を使う。
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
+# Claude Code のステータスライン。
+# 接続先のプロバイダ、現在のモデル、レート制限のリセット日時を表示する。
+# rate_limits は初回 API 応答後にだけ含まれる（サブスクリプション以外では含まれない）。
+#
+# 接続先は、Claude Code が接続先を切り替えるのに使う ANTHROPIC_BASE_URL で判定する。
+# zshrc.txt のランチャーとの対応:
+#   ANTHROPIC_BASE_URL なし                              → Anthropic 公式（ccd / ccdo / ccds）
+#   https://api.deepinfra.com/anthropic                  → deepinfra（ccdd / ccddg）
+#   https://opencode.ai/zen/go                           → OpenCode Go（ccdgo）
+#   https://ollama.com                                   → Ollama Cloud（ccdol / agent-runner の claude-code_ollama_*）
+set -u
+
+# システムのタイムゾーンが未設定の環境でも日本時間で表示する。
+# TZ が設定されていればそちらを優先する。
+export TZ="${TZ:-Asia/Tokyo}"
+
+input=$(cat)
+
+# フィールドをまとめて読むと空の項目が詰められるため、個別に取り出す。
+model=$(printf '%s' "$input" | jq -r '.model.display_name // .model.id // empty' 2>/dev/null) || model=""
+five_hour=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.resets_at // empty' 2>/dev/null) || five_hour=""
+seven_day=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.resets_at // empty' 2>/dev/null) || seven_day=""
+[ -n "$model" ] || model="model?"
+
+# プロバイダ名が前置されたモデル名（例: deepseek-ai/DeepSeek-V4.1-Flash）は、
+# 前置部分と区切りの / を落として表示する。落とすと空になる値はそのまま残す。
+stripped="${model##*/}"
+if [ -n "$stripped" ]; then
+  model="$stripped"
+fi
+
+weekdays=(日 月 火 水 木 金 土)
+
+# 5 時間制限は時刻のみ、週間制限は「11/14(土) 09:00」のように曜日を付ける。
+short_reset() {
+  local label=$1 epoch=$2 when=""
+  if [ -n "$epoch" ]; then
+    when=$(date -d "@$epoch" '+%H:%M' 2>/dev/null) || when=""
+  fi
+  printf '%s %s' "$label" "${when:--}"
+}
+
+weekly_reset() {
+  local label=$1 epoch=$2 when=""
+  if [ -n "$epoch" ]; then
+    local md wd
+    md=$(date -d "@$epoch" '+%m/%d' 2>/dev/null) || md=""
+    wd=$(date -d "@$epoch" '+%w' 2>/dev/null) || wd=""
+    if [ -n "$md" ] && [ -n "$wd" ]; then
+      when="$md(${weekdays[$wd]}) $(date -d "@$epoch" '+%H:%M')"
+    fi
+  fi
+  printf '%s %s' "$label" "${when:--}"
+}
+
+# 接続先のプロバイダ名を返す。ANTHROPIC_BASE_URL が未設定なら Anthropic 公式。
+# 知らない接続先はホスト名をそのまま出す。判定できないのに公式と表示して
+# 黙って誤らせないため、既知の 3 社に当てはまらない値はホスト名で見せる。
+provider_label() {
+  local url="${ANTHROPIC_BASE_URL-}" host=""
+
+  # 空白だけの値は未設定と同じ扱いにする。
+  if [ -z "${url//[[:space:]]/}" ]; then
+    printf '%s' "Anthropic"
+    return
+  fi
+
+  # scheme://host[:port]/path から host だけを取り出す。scheme の無い値も受け付ける。
+  host="${url#*://}"
+  host="${host%%/*}"
+  host="${host%%[?]*}"
+  host="${host%%#*}"
+  case "$host" in
+    \[*\]*) ;;                 # IPv6 リテラルはそのまま
+    *:*) host="${host%%:*}" ;; # ポートを落とす
+  esac
+  host="${host,,}"
+
+  case "$host" in
+    "" | anthropic.com | *.anthropic.com) printf '%s' "Anthropic" ;;
+    opencode.ai | *.opencode.ai) printf '%s' "OpenCode Go" ;;
+    ollama.com | *.ollama.com) printf '%s' "Ollama Cloud" ;;
+    deepinfra.com | *.deepinfra.com) printf '%s' "deepinfra" ;;
+    *) printf '%s' "$host" ;;
+  esac
+}
+
+printf '%s | %s | %s | %s\n' \
+  "$(provider_label)" \
+  "$model" \
+  "$(short_reset 5h "$five_hour")" \
+  "$(weekly_reset 週間 "$seven_day")"
+"""
+
+
+def claude_dir() -> Path:
+    """Claude Code の設定ディレクトリ（~/.claude）を返す。"""
+    return Path.home() / ".claude"
+
+
+def replace_file(path: Path, text: str, mode: int) -> None:
+    """path を、同じディレクトリの一時ファイル経由で text に置き換える。
+
+    path が既にあればその権限を引き継ぎ、無ければ mode を使う。
+    path の親ディレクトリが無ければ作る。途中で失敗しても一時ファイルを残さない。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        pass
+
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def write_statusline_script(path: Path) -> None:
+    """path に statusline-command.sh（実行権限 755）を置く。"""
+    replace_file(path, STATUSLINE_SCRIPT, 0o755)
+
+
+def main() -> int:
+    script_path = claude_dir() / "statusline-command.sh"
+    write_statusline_script(script_path)
+    print(f"statusline-command.sh を置きました: {script_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
