@@ -8,7 +8,14 @@
 置く statusline-command.sh の仕様:
 
 - 表示する 4 項目を ` | ` で区切って 1 行に出す。
-  接続先プロバイダ | モデル名 | 5 時間制限のリセット時刻 | 週間制限のリセット日時
+  接続先プロバイダ | モデル名 | 5 時間制限の使用率とリセット時刻 | 週間制限の使用率とリセット日時
+- 制限枠は使用率をリセット日時の手前に併記する
+  （例: `5h 42% (15:30)`、`週間 67% (11/14(土) 09:00)`）。
+  使用率は used_percentage（0〜100 の数値。小数を含む）を小数第 1 位で四捨五入して
+  % を付ける。欠落・非数値・0〜100 の範囲外のときは使用率の位置が - になる。
+  リセット日時は 5 時間制限が時刻のみ、週間制限が曜日付きの日時。
+  使用率とリセット日時の両方が取れない枠は `5h -`・`週間 -` のように - だけを出し、
+  片方だけ取れるときは取れない側を - で埋める（`5h - (15:30)`、`5h 42% (-)`）。
 - 接続先プロバイダは ANTHROPIC_BASE_URL のホスト名で決める。
   - 未設定・空白のみ・anthropic.com 系: Anthropic
   - opencode.ai 系: OpenCode Go
@@ -16,7 +23,7 @@
   - deepinfra.com 系: deepinfra
   - 知らないホスト: ホスト名をそのまま表示する
 - rate_limits は初回の API 応答後にだけ含まれ、サブスクリプション以外では含まれない。
-  含まれないときはリセット時刻が - になる。
+  含まれないときは使用率もリセット日時も取れず、枠は `5h -`・`週間 -` になる。
   タイムゾーンは TZ があればそれを、無ければ Asia/Tokyo を使う。
 
 あわせて ~/.claude/settings.json の statusLine を設定する。変更するのは statusLine キーだけで、
@@ -35,8 +42,9 @@ STATUS_LINE: dict[str, str] = {"type": "command", "command": "bash ~/.claude/sta
 
 STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 # Claude Code のステータスライン。
-# 接続先のプロバイダ、現在のモデル、レート制限のリセット日時を表示する。
+# 接続先のプロバイダ、現在のモデル、レート制限の使用率とリセット日時を表示する。
 # rate_limits は初回 API 応答後にだけ含まれる（サブスクリプション以外では含まれない）。
+# 使用率とリセット日時の両方が取れない枠は - だけを出し、片方が取れない側は - で埋める。
 #
 # 接続先は、Claude Code が接続先を切り替えるのに使う ANTHROPIC_BASE_URL で判定する。
 # zshrc.txt のランチャーとの対応:
@@ -56,6 +64,9 @@ input=$(cat)
 model=$(printf '%s' "$input" | jq -r '.model.display_name // .model.id // empty' 2>/dev/null) || model=""
 five_hour=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.resets_at // empty' 2>/dev/null) || five_hour=""
 seven_day=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.resets_at // empty' 2>/dev/null) || seven_day=""
+# 使用率は 0〜100 の数値だけを採用して整数に丸め、% を付ける。欠落・非数値・範囲外は空にする。
+five_hour_pct=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || five_hour_pct=""
+seven_day_pct=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || seven_day_pct=""
 [ -n "$model" ] || model="model?"
 
 # プロバイダ名が前置されたモデル名（例: deepseek-ai/DeepSeek-V4.1-Flash）は、
@@ -67,17 +78,24 @@ fi
 
 weekdays=(日 月 火 水 木 金 土)
 
-# 5 時間制限は時刻のみ、週間制限は「11/14(土) 09:00」のように曜日を付ける。
+# 使用率をリセット日時の手前に「使用率% (リセット日時)」の形で併記する。
+# 使用率とリセット日時の両方が取れないときは「ラベル -」だけを出し、
+# 片方だけ取れるときは取れない側を - で埋める。
+# 5 時間制限のリセットは時刻のみ、週間制限は「11/14(土) 09:00」のように曜日を付ける。
 short_reset() {
-  local label=$1 epoch=$2 when=""
+  local label=$1 epoch=$2 pct=$3 when=""
   if [ -n "$epoch" ]; then
     when=$(date -d "@$epoch" '+%H:%M' 2>/dev/null) || when=""
   fi
-  printf '%s %s' "$label" "${when:--}"
+  if [ -z "$pct" ] && [ -z "$when" ]; then
+    printf '%s -' "$label"
+    return
+  fi
+  printf '%s %s (%s)' "$label" "${pct:--}" "${when:--}"
 }
 
 weekly_reset() {
-  local label=$1 epoch=$2 when=""
+  local label=$1 epoch=$2 pct=$3 when=""
   if [ -n "$epoch" ]; then
     local md wd
     md=$(date -d "@$epoch" '+%m/%d' 2>/dev/null) || md=""
@@ -86,7 +104,11 @@ weekly_reset() {
       when="$md(${weekdays[$wd]}) $(date -d "@$epoch" '+%H:%M')"
     fi
   fi
-  printf '%s %s' "$label" "${when:--}"
+  if [ -z "$pct" ] && [ -z "$when" ]; then
+    printf '%s -' "$label"
+    return
+  fi
+  printf '%s %s (%s)' "$label" "${pct:--}" "${when:--}"
 }
 
 # 接続先のプロバイダ名を返す。ANTHROPIC_BASE_URL が未設定なら Anthropic 公式。
@@ -124,8 +146,8 @@ provider_label() {
 printf '%s | %s | %s | %s\n' \
   "$(provider_label)" \
   "$model" \
-  "$(short_reset 5h "$five_hour")" \
-  "$(weekly_reset 週間 "$seven_day")"
+  "$(short_reset 5h "$five_hour" "$five_hour_pct")" \
+  "$(weekly_reset 週間 "$seven_day" "$seven_day_pct")"
 """
 
 
