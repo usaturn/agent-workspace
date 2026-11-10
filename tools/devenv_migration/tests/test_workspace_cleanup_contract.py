@@ -518,7 +518,7 @@ def test_ignores_hyphenated_review_fix_planning_names(isolated_root: Path, tmp_p
 
 def test_yarn_cache_cleanup_preserves_home_and_allows_valid_targets(isolated_root: Path, tmp_path: Path) -> None:
     sandbox = tmp_path / "yarn-sandbox"
-    home = sandbox / "home"
+    home = sandbox / "home\n" / "user"
     default_cache = home / ".cache" / "yarn"
     default_cache.mkdir(parents=True)
     (default_cache / "cache-entry").write_text("default cache\n", encoding="utf-8")
@@ -553,7 +553,7 @@ def test_yarn_cache_cleanup_preserves_home_and_allows_valid_targets(isolated_roo
 
     redirect = tmp_path / "redirect"
     redirect.symlink_to(sandbox, target_is_directory=True)
-    (sandbox / "alias").symlink_to(".", target_is_directory=True)
+    (sandbox / "alias").symlink_to("home\n", target_is_directory=True)
     dangerous_cache = f"{redirect}/alias/"
     dangerous = _run_cleanup(cleanup_env(dangerous_cache))
     assert dangerous.returncode != 0

@@ -292,12 +292,14 @@ cleanup_yarn_cache() {
     if [ -d "$YARN_CACHE_DIR" ]; then
         # YARN_CACHE_DIR の設定ミスで HOME・その祖先・/ を消さないよう、
         # du や dry-run の表示より前に物理パスで削除先を検査する。
-        local cache_real home_real reason=""
-        if ! cache_real="$(readlink -f -- "$YARN_CACHE_DIR")" || [ -z "$cache_real" ]; then
+        # コマンド置換は末尾改行を落とすため、NUL 区切りで読み取り、
+        # 改行を含むパスでも比較時に切り詰めない。
+        local cache_real="" home_real="" reason=""
+        if ! IFS= read -r -d '' cache_real < <(readlink -f --zero -- "$YARN_CACHE_DIR") || [ -z "$cache_real" ]; then
             echo "refusing yarn cache cleanup: cannot resolve cache path: ${YARN_CACHE_DIR}" >&2
             return 1
         fi
-        if ! home_real="$(readlink -f -- "$ACTIVE_HOME")" || [ -z "$home_real" ]; then
+        if ! IFS= read -r -d '' home_real < <(readlink -f --zero -- "$ACTIVE_HOME") || [ -z "$home_real" ]; then
             echo "refusing yarn cache cleanup: cannot resolve HOME: ${ACTIVE_HOME}" >&2
             return 1
         fi
