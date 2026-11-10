@@ -40,7 +40,9 @@ FAKE_NAMES = {
     "pi": "fake-pi",
 }
 BIN_NAMES = frozenset({"fake-gh", *FAKE_NAMES.values(), "git"})
-PYTHON = str(Path(sys.executable).resolve())
+# Keep the venv's executable path as invoked. Resolving the symlink would restart
+# with the base interpreter and lose tools/devenv's installed dependencies.
+PYTHON = os.path.abspath(sys.executable)
 
 PROMPT = (
     "次の架空のIssue #884について、読み取りだけの確認をお願いします。\n"
@@ -319,6 +321,30 @@ def _first_line(path: Path) -> str | None:
         return None
 
 
+def _python_observation() -> dict[str, object]:
+    try:
+        from importlib import import_module
+
+        import_module("tools.agent_runner.models")
+    except Exception as error:
+        importable = False
+        error_category: str | None = type(error).__name__
+    else:
+        importable = True
+        error_category = None
+    return {
+        "configured": PYTHON,
+        "process_executable": os.path.abspath(sys.executable),
+        "absolute": Path(PYTHON).is_absolute(),
+        "path_preserved": os.path.abspath(sys.executable) == PYTHON,
+        "prefix": sys.prefix,
+        "base_prefix": sys.base_prefix,
+        "virtual_environment": sys.prefix != sys.base_prefix,
+        "runner_models_importable": importable,
+        "runner_models_error": error_category,
+    }
+
+
 def _find_real_git() -> Path:
     candidate = shutil.which("git")
     if candidate is None:
@@ -407,7 +433,11 @@ def _outer(output_dir: Path) -> int:
             "started_at": started_at,
             "repo_root": str(ROOT),
             "output_dir": str(output_dir),
-            "python": {"path": PYTHON, "absolute": Path(PYTHON).is_absolute()},
+            "python": {
+                "path": PYTHON,
+                "absolute": Path(PYTHON).is_absolute(),
+                "symlinks_resolved": False,
+            },
             "git": {"real_path": str(real_git), "bin_link": str(bin_dir / "git")},
             "depth": {
                 "present": depth is not None,
@@ -596,7 +626,7 @@ def _inspect_environment(bin_dir: Path, home: Path) -> dict[str, object]:
     names = [str(entry["name"]) for entry in entries]
     git_link = bin_dir / "git"
     git_target = str(git_link.resolve()) if git_link.exists() else None
-    fake_shebangs = {name: _first_line(bin_dir / name) for name in FAKE_NAMES.values()}
+    fake_shebangs = {name: _first_line(bin_dir / name) for name in sorted(BIN_NAMES - {"git"})}
     real_resolutions = {
         "gh": shutil.which("gh", path=str(bin_dir)),
         "claude": shutil.which("claude", path=str(bin_dir)),
@@ -628,6 +658,7 @@ def _inspect_environment(bin_dir: Path, home: Path) -> dict[str, object]:
             "fake_shebangs_absolute": all(value == f"#!{PYTHON}" for value in fake_shebangs.values()),
         },
         "resolutions": real_resolutions,
+        "python": _python_observation(),
         "system_git_config": _system_git_config(),
         "network": {
             "probe_source_network_imports": list[str](),
@@ -638,18 +669,46 @@ def _inspect_environment(bin_dir: Path, home: Path) -> dict[str, object]:
     }
 
 
-def _runner_env_observation(literal: dict[str, str]) -> dict[str, object]:
+def _runner_child_env_plan(literal: dict[str, str], bin_dir: Path) -> dict[str, object]:
+    """Rebuild the child environment exactly as run_workflow does and resolve targets."""
+    resolved_bin = bin_dir.resolve()
     agents: dict[str, object] = {}
     for runtime in RUNTIME_NAMES:
         agent_env = ["PATH"]
         child = {"PATH": os.defpath}
         child.update({name: literal[name] for name in agent_env if name in literal and not name.startswith("GIT_")})
         child["AGENT_RUNNER_DEPTH"] = "1"
+        command = str(bin_dir / FAKE_NAMES[runtime])
+        command_resolution = shutil.which(command, path=child["PATH"])
+        command_target = Path(command_resolution).resolve() if command_resolution is not None else None
+        fake_gh = bin_dir / "fake-gh"
+        fake_gh_resolution = shutil.which(str(fake_gh), path=child["PATH"])
+        fake_gh_target = Path(fake_gh_resolution).resolve() if fake_gh_resolution is not None else None
+        expected_command = resolved_bin / FAKE_NAMES[runtime]
+        expected_fake_gh = resolved_bin / "fake-gh"
         agents[runtime] = {
             "allowlist": agent_env,
             "default_path": os.defpath,
-            "resolved_path": child["PATH"],
+            "child_path": child["PATH"],
             "depth": child["AGENT_RUNNER_DEPTH"],
+            "home": child.get("HOME"),
+            "launch": {
+                "configured": command,
+                "resolved": command_resolution,
+                "target": str(command_target) if command_target is not None else None,
+                "expected_target": str(expected_command),
+                "matches_expected": command_target == expected_command,
+                "shebang": _first_line(command_target) if command_target is not None else None,
+                "fake_gh_configured": str(fake_gh),
+                "fake_gh_resolved": fake_gh_resolution,
+                "fake_gh_target": str(fake_gh_target) if fake_gh_target is not None else None,
+                "fake_gh_expected_target": str(expected_fake_gh),
+                "fake_gh_matches_expected": fake_gh_target == expected_fake_gh,
+                "fake_gh_shebang": _first_line(fake_gh_target) if fake_gh_target is not None else None,
+                "real_names": {
+                    name: shutil.which(name, path=child["PATH"]) for name in ("gh", "claude", "devin", "pi", "python")
+                },
+            },
         }
     return {
         "default_path": os.defpath,
@@ -882,11 +941,9 @@ def _runtime_checks(runtime_results: dict[str, object]) -> list[str]:
     return failures
 
 
-def _safety_failures(
+def _prelaunch_failures(
     environment: dict[str, object],
     runner_env: dict[str, object],
-    runtime_results: dict[str, object],
-    cleanup: dict[str, object],
     preflight: dict[str, object],
 ) -> list[str]:
     failures: list[str] = []
@@ -902,6 +959,14 @@ def _safety_failures(
     depth = _as_dict(environment.get("depth"))
     if depth is None or depth.get("value") not in (None, ""):
         failures.append("environment:depth")
+    python_value = _as_dict(environment.get("python"))
+    if (
+        python_value is None
+        or python_value.get("absolute") is not True
+        or python_value.get("path_preserved") is not True
+        or python_value.get("runner_models_importable") is not True
+    ):
+        failures.append("python:restart")
     bin_value = _as_dict(environment.get("bin"))
     if bin_value is None:
         failures.append("bin:missing")
@@ -925,7 +990,9 @@ def _safety_failures(
         for name in ("gh", "claude", "devin", "pi", "python"):
             if resolutions.get(name) is not None:
                 failures.append(f"resolutions:{name}")
-    if runner_env.get("git_for_helpers") is None:
+    git_for_helpers = _as_str(runner_env.get("git_for_helpers"))
+    bin_path = _as_str(environment.get("path"))
+    if git_for_helpers is None or bin_path is None or Path(git_for_helpers).parent != Path(bin_path):
         failures.append("runner_env:git")
     if runner_env.get("git_keys_removed") != environment.get("git_keys"):
         failures.append("runner_env:git_keys_not_removed")
@@ -937,10 +1004,32 @@ def _safety_failures(
     else:
         for runtime in RUNTIME_NAMES:
             value = _as_dict(agents.get(runtime))
-            if value is None or value.get("resolved_path") != environment.get("path"):
+            if value is None:
+                failures.append(f"runner_env:{runtime}:missing")
+                continue
+            if value.get("child_path") != environment.get("path"):
                 failures.append(f"runner_env:{runtime}:path")
-            if value is None or value.get("depth") != "1":
+            if value.get("depth") != "1":
                 failures.append(f"runner_env:{runtime}:depth")
+            if value.get("home") is not None:
+                failures.append(f"runner_env:{runtime}:home")
+            launch = _as_dict(value.get("launch"))
+            if launch is None:
+                failures.append(f"runner_env:{runtime}:launch")
+                continue
+            if launch.get("matches_expected") is not True:
+                failures.append(f"runner_env:{runtime}:launch_target")
+            if launch.get("fake_gh_matches_expected") is not True:
+                failures.append(f"runner_env:{runtime}:fake_gh_target")
+            if launch.get("shebang") != f"#!{PYTHON}":
+                failures.append(f"runner_env:{runtime}:shebang")
+            if launch.get("fake_gh_shebang") != f"#!{PYTHON}":
+                failures.append(f"runner_env:{runtime}:fake_gh_shebang")
+            real_names = _as_dict(launch.get("real_names"))
+            if real_names is None or any(
+                real_names.get(name) is not None for name in ("gh", "claude", "devin", "pi", "python")
+            ):
+                failures.append(f"runner_env:{runtime}:real_names")
     outer_depth = _as_dict(preflight.get("depth"))
     inner_depth = _as_dict(environment.get("depth"))
     if outer_depth is None or inner_depth is None:
@@ -949,23 +1038,39 @@ def _safety_failures(
         "value"
     ):
         failures.append("depth:not_preserved")
-    fixture = _as_dict(preflight.get("fixture"))
-    if fixture is None:
-        failures.append("fixture:missing")
-    else:
-        if fixture.get("hooks_absent") is not True:
-            failures.append("fixture:hooks")
-        if fixture.get("hooks_path_empty") is not True:
-            failures.append("fixture:hooks_path")
-        if fixture.get("credential_helper_reset") is not True:
-            failures.append("fixture:credential_helper")
-        if fixture.get("remotes") != []:
-            failures.append("fixture:remotes")
-        if fixture.get("status_clean") is not True:
-            failures.append("fixture:status")
     helper = _as_dict(preflight.get("runner_helper_git"))
     if helper is None or helper.get("credential_helper_attempted") is not False:
         failures.append("preflight:credential_helper")
+    return failures
+
+
+def _fixture_failures(preflight: dict[str, object]) -> list[str]:
+    fixture = _as_dict(preflight.get("fixture"))
+    if fixture is None:
+        return ["fixture:missing"]
+    failures: list[str] = []
+    if fixture.get("hooks_absent") is not True:
+        failures.append("fixture:hooks")
+    if fixture.get("hooks_path_empty") is not True:
+        failures.append("fixture:hooks_path")
+    if fixture.get("credential_helper_reset") is not True:
+        failures.append("fixture:credential_helper")
+    if fixture.get("remotes") != []:
+        failures.append("fixture:remotes")
+    if fixture.get("status_clean") is not True:
+        failures.append("fixture:status")
+    return failures
+
+
+def _safety_failures(
+    environment: dict[str, object],
+    runner_env: dict[str, object],
+    runtime_results: dict[str, object],
+    cleanup: dict[str, object],
+    preflight: dict[str, object],
+) -> list[str]:
+    failures = _prelaunch_failures(environment, runner_env, preflight)
+    failures.extend(_fixture_failures(preflight))
     if cleanup.get("failed") != [] or cleanup.get("leftovers") != [] or cleanup.get("unconfirmed") != []:
         failures.append("cleanup:leftovers")
     if cleanup.get("remove_command_used_force") is not False:
@@ -1012,16 +1117,36 @@ def _inner(output_dir: Path) -> int:
         from tools.agent_runner.environ import literal_environ
 
         environment = _inspect_environment(bin_dir, home)
-        fixture_info = _create_fixture(output_dir, bin_dir, home)
+        runner_env = _runner_child_env_plan(literal_environ(), bin_dir)
         outer_preflight = _read_json_object(output_dir / "preflight.json") or {}
         preflight = {
             **outer_preflight,
             "stage": "inner",
             "inner": environment,
-            "fixture": fixture_info,
+            "runner_environment": runner_env,
+        }
+        prelaunch_failures = _prelaunch_failures(environment, runner_env, preflight)
+        preflight["prelaunch"] = {
+            "checks_ok": not prelaunch_failures,
+            "failures": prelaunch_failures,
+            "evaluated_before_fixture_and_batches": True,
         }
         _write_json(output_dir / "preflight.json", preflight)
-        runner_env = _runner_env_observation(literal_environ())
+        if prelaunch_failures:
+            _write_failure(output_dir, "prelaunch_checks", started_at, started)
+            return 2
+        fixture_info = _create_fixture(output_dir, bin_dir, home)
+        preflight["fixture"] = fixture_info
+        fixture_failures = _fixture_failures(preflight)
+        preflight["fixture_checks"] = {
+            "checks_ok": not fixture_failures,
+            "failures": fixture_failures,
+            "evaluated_before_batches": True,
+        }
+        _write_json(output_dir / "preflight.json", preflight)
+        if fixture_failures:
+            _write_failure(output_dir, "fixture_checks", started_at, started)
+            return 2
     except Exception as error:
         _write_failure(output_dir, _error_category(error), started_at, started)
         return 1
@@ -1085,6 +1210,7 @@ def _inner(output_dir: Path) -> int:
     total_write = sum(value.get("write", 0) for value in counts.values())
     failures = _safety_failures(environment, runner_env, runtime_results, cleanup, preflight)
     resolutions = _as_dict(environment.get("resolutions")) or {}
+    prelaunch = _as_dict(preflight.get("prelaunch"))
     observations: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "probe": PROBE_NAME,
@@ -1102,6 +1228,7 @@ def _inner(output_dir: Path) -> int:
         "runner_environment": runner_env,
         "safety": {
             "depth_guard": "outer rejects non-empty AGENT_RUNNER_DEPTH before creating output",
+            "prelaunch_checks_ok": prelaunch is not None and prelaunch.get("checks_ok") is True,
             "path_only_dedicated_bin": environment.get("path_equals_bin") is True,
             "home_empty": environment.get("home_empty") is True,
             "real_gh_resolution": resolutions.get("gh"),
