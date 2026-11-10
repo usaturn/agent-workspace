@@ -4,15 +4,29 @@
 result shape is JSON; ``json_object`` and ``first_json_object`` extract the
 JSON object a response offers as its result. Both reject a malformed object
 candidate instead of falling back to an earlier result or an object nested in
-the broken candidate.
+the broken candidate. A closed inline code span or a closed code fence with an
+explicit non-JSON language is an example: object-shaped text inside it is not
+a candidate and cannot reject an independent result outside it.
 """
 
 import json
-from typing import cast
+from typing import NamedTuple, cast
 
 from tools.agent_runner.models import ResultShape
 
 _JSON_WHITESPACE = " \t\n\r"
+
+
+class _Fence(NamedTuple):
+    marker: str
+    size: int
+    info: str
+    line_end: int
+
+
+class _FenceClose(NamedTuple):
+    start: int
+    end: int
 
 
 def _object_candidate(text: str, index: int) -> bool:
@@ -41,20 +55,152 @@ def _first_object(value: object) -> dict[str, object] | None:
     return None
 
 
+def _run_length(text: str, index: int, character: str) -> int:
+    """Return the length of the run of *character* starting at *index*."""
+    end = index
+    while end < len(text) and text[end] == character:
+        end += 1
+    return end - index
+
+
+def _line_start(text: str, index: int) -> bool:
+    """Return whether *index* is the first character of a line."""
+    return index == 0 or text[index - 1] == "\n"
+
+
+def _fence_line(text: str, index: int) -> _Fence | None:
+    """Parse a code fence line at *index*, if one starts there."""
+    start = index
+    while start < len(text) and text[start] == " " and start - index < 3:
+        start += 1
+    if start >= len(text) or text[start] not in "`~":
+        return None
+    marker = text[start]
+    size = _run_length(text, start, marker)
+    if size < 3:
+        return None
+    line_end = text.find("\n", start + size)
+    if line_end == -1:
+        line_end = len(text)
+    info = text[start + size : line_end].strip()
+    if marker == "`" and "`" in info:
+        return None
+    return _Fence(marker, size, info, line_end)
+
+
+def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
+    """Return the closing fence position for *fence*, if it is closed."""
+    position = fence.line_end + 1
+    while position < len(text):
+        line_end = text.find("\n", position)
+        if line_end == -1:
+            line_end = len(text)
+        start = position
+        while start < line_end and text[start] == " " and start - position < 3:
+            start += 1
+        if start < line_end and text[start] == fence.marker:
+            size = _run_length(text, start, fence.marker)
+            if size >= fence.size and not text[start + size : line_end].strip():
+                end = line_end + 1 if line_end < len(text) else len(text)
+                return _FenceClose(position, end)
+        if line_end == len(text):
+            break
+        position = line_end + 1
+    return None
+
+
+def _example_fence(fence: _Fence) -> bool:
+    """Return whether *fence* explicitly names a non-JSON language."""
+    if not fence.info:
+        return False
+    language = fence.info.split(maxsplit=1)[0]
+    return not language.lower().startswith("json")
+
+
+def _blank_line_after(text: str, newline: int) -> bool:
+    """Return whether the line after the newline at *newline* is blank."""
+    start = newline + 1
+    end = text.find("\n", start)
+    if end == -1:
+        end = len(text)
+    return not text[start:end].strip()
+
+
+def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | None:
+    """Return the end of a closed inline code span starting at *index*.
+
+    Valid JSON containers are consumed whole while looking for the closing
+    backticks, so a backtick inside a decoded string does not end the span.
+    """
+    size = _run_length(text, index, "`")
+    position = index + size
+    while position < len(text):
+        if text[position] == "\n" and _blank_line_after(text, position):
+            return None
+        if text[position] == "`":
+            run = _run_length(text, position, "`")
+            if run == size:
+                return position + run
+            position += run
+            continue
+        if text[position] in "{[":
+            try:
+                _, end = decoder.raw_decode(text, position)
+            except json.JSONDecodeError:
+                pass
+            else:
+                position = end
+                continue
+        position += 1
+    return None
+
+
 def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     """Scan *text*, rejecting any malformed JSON object candidate.
+
+    A closed inline code span or a closed code fence with an explicit non-JSON
+    language is an example: nothing inside it is a candidate or a reason to
+    reject a result outside it. JSON fences and fences without a language are
+    scanned as results, and a malformed candidate inside one still rejects the
+    response. Scan text is consumed one decoded JSON container at a time, so a
+    delimiter inside a decoded string does not start an example.
 
     A successful object decode is consumed whole, including an empty object; a
     successful array is consumed whole too, except that the first policy reads
     its first non-empty object because that was the codex/cursor behavior. A
     failed array is skipped to the decoder's error position without rejecting
-    the response. A failed object candidate rejects the response even when an
-    earlier or nested object decoded successfully.
+    the response. A failed object candidate outside an example rejects the
+    response even when an earlier or nested object decoded successfully.
     """
     decoder = json.JSONDecoder()
     candidate: dict[str, object] | None = None
     index = 0
+    result_fence_end: int | None = None
+    result_fence_resume: int | None = None
     while index < len(text):
+        if result_fence_end is not None:
+            if index >= result_fence_end:
+                index = result_fence_resume if result_fence_resume is not None else len(text)
+                result_fence_end = None
+                result_fence_resume = None
+                continue
+        elif _line_start(text, index):
+            fence = _fence_line(text, index)
+            if fence is not None:
+                close = _closed_fence_end(text, fence)
+                if close is not None and _example_fence(fence):
+                    index = close.end
+                    continue
+                if close is not None:
+                    result_fence_end = close.start
+                    result_fence_resume = close.end
+                index = min(fence.line_end + 1, len(text))
+                continue
+        if result_fence_end is None and text[index] == "`":
+            inline_end = _inline_code_end(text, index, decoder)
+            if inline_end is not None:
+                index = inline_end
+                continue
         character = text[index]
         if character == "{":
             if not _object_candidate(text, index):
@@ -92,16 +238,22 @@ def json_object(text: str) -> dict[str, object] | None:
     value is not searched for nested objects. Otherwise an object candidate
     starts at a ``{`` whose next non-whitespace character is ``"``, ``}``, or
     the end of the text. Braces in prose such as ``{name}`` are ignored, but a
-    decode failure at a candidate rejects the whole response; the decoder does
-    not advance into the broken candidate, return to an earlier result, or
-    search past it. A failed array is not a rejection: scanning resumes at the
-    decoder's error position (at least one character later). A successful array
-    is consumed whole, so its members are not candidates. The last successfully
-    decoded object wins, including an empty one.
+    decode failure at a candidate outside an explicit example rejects the
+    whole response; the decoder does not advance into the broken candidate,
+    return to an earlier result, or search past it. A failed array is not a
+    rejection: scanning resumes at the decoder's error position (at least one
+    character later). A successful array is consumed whole, so its members are
+    not candidates. The last successfully decoded object wins, including an
+    empty one.
 
-    Intent is not inferred. A malformed JSON-shaped example in prose is rejected
-    just like a broken correction, while a broken array wrapper, an unquoted
-    key, or a single-quoted pseudo object gets no new meaning here.
+    A closed inline code span or a closed code fence with an explicit non-JSON
+    language is an example. Object-shaped text inside an example is neither a
+    candidate nor a reason to reject a result outside it, and an object nested
+    in a broken example is not rescued. JSON fences, fences without a language,
+    and bare object candidates keep the rejection behavior: intent is not
+    inferred, so a malformed correction rejects even after a complete earlier
+    result. A broken array wrapper, an unquoted key, or a single-quoted pseudo
+    object gets no new meaning here.
     """
     try:
         whole: object = json.loads(text)
@@ -119,9 +271,10 @@ def first_json_object(text: str) -> dict[str, object] | None:
     first non-empty object inside a valid array are accepted, while empty
     objects are skipped. The response is still scanned to its end, so a
     malformed object candidate after the selected result rejects the whole
-    response. Candidate detection and rejection follow :func:`json_object`;
-    intent is not inferred, and broken array wrappers, unquoted keys, and
-    single-quoted pseudo objects are outside this helper's guarantees.
+    response. Candidate detection, explicit examples, and rejection follow
+    :func:`json_object`; intent is not inferred, and broken array wrappers,
+    unquoted keys, and single-quoted pseudo objects are outside this helper's
+    guarantees.
     """
     return _extract_object(text, first=True)
 
