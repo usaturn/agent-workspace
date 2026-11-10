@@ -234,9 +234,9 @@ agents = ["self"]
 agents = ["self"]
 
 # issue-to-pr が Plan の Task を 1 つずつ実装させる担当（#679）。レビュー修正の fix.implement とは別に選ぶ。
-# 既定は claude-code_sonnet_xhigh（runner を起動して実装する）。self は issue-to-pr を実行している
-# セッション（司令塔）が自分で実装する（runner を起動しない）。
-# 別のエージェントに任せるときは、個人設定のこの節の agents を書き換え、代わりの候補を fallback に明示する。
-# agents は 1 つだけ。その回だけ変えるときは /issue-to-pr <Issue> --implement <agent> と書く（fallback は保つ）。
+# 既定は self。issue-to-pr を実行しているセッション（司令塔）が自分で実装し、runner を起動しない。
+# 外部の担当に任せるときは、個人設定のこの節の agents を書き換え、代わりの候補を fallback に明示する。
+# その回だけ変えるときは /issue-to-pr <Issue> --implement <agent> と書く（fallback は保つ）。
+# agents は 1 つだけ。
 [workflows.issue.assignments.implement]
-agents = ["claude-code_sonnet_xhigh"]
+agents = ["self"]
