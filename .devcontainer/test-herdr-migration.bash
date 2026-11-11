@@ -77,6 +77,14 @@ install_ollama_exec() {
     install -m 0755 "${REPO_ROOT}/.devcontainer/claude-ollama-exec" "$dir/.local/bin/claude-ollama-exec"
 }
 
+# agent-runner の claude-code_alibaba_opus_max が呼ぶ claude-alibaba-exec を、install_beforehand.bash と
+# 同じくテスト用 HOME の ~/.local/bin に置く。
+install_alibaba_exec() {
+    local dir="$1"
+    mkdir -p "$dir/.local/bin"
+    install -m 0755 "${REPO_ROOT}/.devcontainer/claude-alibaba-exec" "$dir/.local/bin/claude-alibaba-exec"
+}
+
 write_session_fixture() {
     local session_file="$1"
     local workspace_root="$2"
@@ -506,6 +514,31 @@ test_ollama_launcher_requires_key() {
     [ ! -s "$log" ] || fail 'claude-ollama-exec must not start claude when OLLAMA_API_KEY has no visible ASCII character'
 }
 
+# agent-runner の claude-code_alibaba_opus_max が呼ぶ claude-alibaba-exec は、MAAS_ANTHROPIC_TOKEN が
+# 見える ASCII 文字を含まないとき、子 claude を起動せずに失敗することを確かめる。
+# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
+# 接続先へ送る。このガードが外れると、claude.ai の認証情報が maas.aliyuncs.com に送られる。
+# 入力は全角空白 1 文字にする。locale に依存する判定・空だけを止める判定・ASCII の空白だけを除く判定の
+# どれも、この 1 件で止め損ねる誤りが分かる。ガードは claude-alibaba-exec にある。
+test_alibaba_exec_requires_key() {
+    local test_home="${TEST_ROOT}/home-alibaba-exec-key"
+    make_stub_home "$test_home"
+    install_alibaba_exec "$test_home"
+    local log="${TEST_ROOT}/alibaba-exec-key-claude.log"
+    : > "$log"
+    printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
+    chmod +x "$test_home/bin/claude"
+
+    # runner の子と同じく locale を渡さず、実行可能ファイルを直接起動する。入力は全角空白 1 文字。
+    # locale に依存する判定・空だけを止める判定・ASCII の空白だけを除く判定は、どれもこの key を通す。
+    local rc=0
+    env -i HOME="$test_home" PATH="$test_home/.local/bin:$test_home/bin:/usr/bin:/bin" \
+        HERDR_TEST_CLAUDE_DUMP="$log" MAAS_ANTHROPIC_TOKEN=$'\xe3\x80\x80' \
+        "$test_home/.local/bin/claude-alibaba-exec" probe 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || fail 'claude-alibaba-exec must fail when MAAS_ANTHROPIC_TOKEN has no visible ASCII character'
+    [ ! -s "$log" ] || fail 'claude-alibaba-exec must not start claude when MAAS_ANTHROPIC_TOKEN has no visible ASCII character'
+}
+
 # ccdd / ccddg は DEEPINFRA_TOKEN が空白だけのとき、子 claude を起動せずに失敗することを確かめる。
 # Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
 # 接続先へ送る。このガードが外れると、claude.ai の認証情報が api.deepinfra.com に送られる。
@@ -576,6 +609,7 @@ test_session_cwd_repair
 test_session_cwd_repair_multi_workspace
 test_cc_launcher_env_unsets
 test_ollama_launcher_requires_key
+test_alibaba_exec_requires_key
 test_deepinfra_launcher_requires_key
 test_opencode_go_launcher_requires_key
 test_alibaba_launcher_requires_key

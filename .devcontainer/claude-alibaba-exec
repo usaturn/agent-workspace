@@ -1,0 +1,49 @@
+#!/bin/bash -p
+# 特権モード（-p）の bash は、継承した BASH_ENV・ENV のファイルを読まず、環境から渡る関数
+# （BASH_FUNC_*）も取り込まない。呼び出し側が外した認証情報を、起動時に読まれるファイルが
+# 入れ直さないようにするための指定である。`#!/usr/bin/env bash` に戻すと、BASH_ENV を
+# export した対話シェルから起動したときに、外した変数が子の claude へ再注入される。
+#
+# Alibaba Cloud Model Studio の Token Plan の Anthropic 互換 API で Claude Code を起動する（#927）。
+# 呼び出し元は agent-runner の claude-code_alibaba_opus_max（.devcontainer/agent-runner.toml）である。
+# モデルの対応は zshrc.txt の claude-alibaba / ccda と揃える（fable・opus は qwen4-max-preview、
+# sonnet・haiku は qwen3.8-flash）。ccda はこの exec を使わないので、片方の対応を変えるときは
+# もう片方も揃える。
+#
+# 親の認証情報・モデルの指定を外すのは呼び出し側の役目である。agent-runner は agent.env に
+# 書いた名前だけを渡す。このファイルを直接実行すると、MAAS_ANTHROPIC_TOKEN 以外の親の環境が
+# そのまま claude に渡る。
+# --model と --dangerously-skip-permissions は呼び出し側が引数で渡す。
+set -euo pipefail
+
+# モデルに [1m] を付けないのは、1M のコンテキストの根拠が無いため（/v1/models は 404 で
+# 一覧を取れない）。付けない場合は 200K と見なされる。
+fable='qwen4-max-preview'
+opus='qwen4-max-preview'
+sonnet='qwen3.8-flash'
+haiku='qwen3.8-flash'
+
+# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の
+# OAuth トークンを接続先へ送る。見える ASCII 文字（0x21〜0x7E）を 1 つも含まない key は
+# claude を起動しない（値は表示しない）。agent-runner の子は LANG・LC_* を引き継がず、
+# [[:space:]] の分類が locale で変わる（C locale では全角空白を空白と見なさない）。
+# そのため空白の集合ではなく ASCII の文字の有無で判定する。全角空白などの Unicode の
+# 空白だけの key も止まる。判定は LC_ALL=C のサブシェルで行い、claude の環境は変えない。
+key="${MAAS_ANTHROPIC_TOKEN-}"
+if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
+    echo "claude-alibaba-exec: MAAS_ANTHROPIC_TOKEN is not set or empty; export the Alibaba Cloud Model Studio Token Plan key before starting agent-runner" >&2
+    exit 1
+fi
+
+# ANTHROPIC_API_KEY は渡さない。ccda が Bearer を使う ANTHROPIC_AUTH_TOKEN だけを渡すのと揃える。
+exec env -u MAAS_ANTHROPIC_TOKEN \
+    ANTHROPIC_BASE_URL=https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic \
+    ANTHROPIC_AUTH_TOKEN="$key" \
+    ANTHROPIC_DEFAULT_FABLE_MODEL="$fable" \
+    ANTHROPIC_DEFAULT_OPUS_MODEL="$opus" \
+    ANTHROPIC_DEFAULT_SONNET_MODEL="$sonnet" \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL="$haiku" \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_EFFORT_LEVEL=max \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
+    claude "$@"
