@@ -842,17 +842,18 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
 9. `install -m 0755 .devcontainer/pidid ~/.local/bin/pidid`
-10. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
-11. `install -m 0755 .devcontainer/pigt ~/.local/bin/pigt`
-12. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
-13. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
-14. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
-15. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
-16. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
-17. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
-18. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
-19. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
-20. `zsh scripts/setup_pi_superagents.zsh`
+10. `install -m 0755 .devcontainer/piaq ~/.local/bin/piaq`
+11. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
+12. `install -m 0755 .devcontainer/pigt ~/.local/bin/pigt`
+13. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
+14. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
+15. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
+16. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
+17. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
+18. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
+19. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
+20. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
+21. `zsh scripts/setup_pi_superagents.zsh`
 
 Command Code GOAT は契約停止中のため、`piccg`・`piccd` は通常の手順では配置しない。
 再契約し、有効な `COMMANDCODE_API_KEY` を用意したら、別途
@@ -1025,6 +1026,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
 - `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pidid` → `~/.local/bin/pidid`。pigo と同じ理由で毎回上書き
+- `.devcontainer/piaq` → `~/.local/bin/piaq`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piga`・`pigt`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
@@ -1093,7 +1095,7 @@ Windows の実ブラウザーでの閲覧と承認／修正要求の往復は利
 ### モデル定義の正
 
 独自のモデル定義は `.devcontainer/pi-models.json` を単一の情報源とする。
-`install_beforehand.bash` も 3 つの setup スクリプトも、定義を埋め込まずこの
+`install_beforehand.bash` も 4 つの setup スクリプトも、定義を埋め込まずこの
 ファイルから読む。定義を変更するときはこのファイルを編集してコミットする。
 `openai-codex` の GPT-6 モデル、`xai` の Grok 4.7、`google-vertex` の
 Gemini 3.8 Flash / Gemini 3.1 Pro Preview は Pi の組み込みカタログを使うため、
@@ -1274,6 +1276,164 @@ pidid
 他のランチャーの tier 設定は変えない。`pi --list-models deepinfra` に
 `deepseek-ai/DeepSeek-V4.1-Flash-1017` の行があれば反映できている
 （`authHeader: true` の provider は、トークンが無いと一覧に出ない）。
+
+### Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）
+
+| launcher | Provider / Model |
+|---|---|
+| `piaq` | `alibaba/qwen4-max-preview` |
+
+`piaq` は Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview で Pi を起動する
+ラッパーである。`ccda` と同じ Token Plan を使うが、接続先は OpenAI 互換 API
+（`https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`、
+`openai-completions`、Bearer 認証）にしている。alibaba は Pi の built-in provider ではない
+ため、`pi-models.json` の `providers.alibaba` に provider とモデルを定義している。
+
+Anthropic 互換 API（`.../apps/anthropic/v1/messages`、`x-api-key`、`thinking` の budget）も
+200 を返すが、thinking ブロックの `signature` が空文字列だった。OpenAI 互換 API は
+`reasoning_content` に推論が入り、Pi の組み込み provider（`qwen-token-plan`・
+`qwen-token-plan-individual`）も同じ接続先を `openai-completions`・
+`thinkingFormat: "qwen"` で使っているため、こちらを採用した。接続先のホスト直下の
+`/v1/chat/completions` と `/apps/openai/v1/chat/completions` は 404 である。
+
+定義するモデルは `qwen4-max-preview` と `qwen3.8-flash` の 2 つで、どちらも `reasoning: true`、
+`input: ["text"]`、`contextWindow: 991808`、`maxTokens: 65536` とする。`compat` は
+Pi の組み込みカタログが同じ接続先の Qwen に付けている値（`thinkingFormat: "qwen"`、
+`supportsDeveloperRole: false`、`supportsStore: false`、`supportsStrictMode: true`、
+`supportsReasoningEffort: true`）に合わせている。
+
+- `contextWindow` は実測の入力の上限 991,808。約 120 万 token の入力は 400
+  `Range of input length should be [1, 991808]` で拒否された。総コンテキスト
+  （入力と出力の合計）の公式値は確かめていない
+- `maxTokens` は 65,536。`ccda` の `CLAUDE_CODE_MAX_OUTPUT_TOKENS` と同じ運用上の上限で、
+  サービスの最大値ではない。`qwen4-max-preview` は `max_tokens` の 65,536・131,072・
+  262,144・400,000 を拒否しないが、上限の証明にはならない。Pi はリクエストのたびに
+  `maxTokens` を出力上限として送るため、無制限にはしない
+- `input` は `["text"]`。画像入力は確かめていない（`qwen3.8-flash` は Pi の組み込み
+  カタログでは画像に対応するが、この Issue では確かめない）
+- `qwen4-max-preview` の応答の `model` は `qwen4.0-max-preview` である（実測）。
+  Pi の組み込みカタログに `qwen4-max-preview` は無く、`qwen3.8-flash` は
+  `contextWindow: 1000000`・`maxTokens: 131072` で登録されている
+
+thinking は Token Plan が受け付ける `reasoning_effort` に合わせ、Pi の level の `minimal`・
+`low`・`medium`・`high`・`xhigh`・`max` を同名の値へ恒等に対応付けている。2 モデルとも
+`none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max` を 200 で受け付け、未知の値は
+400 になって受け付ける値を列挙する（`qwen4-max-preview` は `off` も列挙し、
+`qwen3.8-flash` は列挙しない）。`off` は `thinkingLevelMap` に書かない（Pi は
+`thinkingFormat: "qwen"` で `enable_thinking: false` を送る。`pidid` と同じく既定の扱いに
+任せる）。`piaq` は `--thinking max` で起動し、子 Pi も全 tier で `max` を使う。
+
+`piaq` は起動前に次を確かめ、満たさなければ原因と必要な操作を表示して終了する。
+別のモデルで起動して成功扱いにはしない。
+
+- `models.json`（`PI_CODING_AGENT_DIR` があればその下。`~` と `~/` は HOME へ展開する）が
+  無い、`alibaba` プロバイダが無い、`alibaba` に対象モデルが無い →
+  `zsh scripts/setup_pi_alibaba.zsh` を案内する。既存の `models.json` を持つ環境がこれに当たる
+- `MAAS_ANTHROPIC_TOKEN` が未設定・空、または見える ASCII 文字を含まない
+  （全角空白などの Unicode の空白だけを含む）→ export を案内して終了する。値は表示せず、
+  Pi を起動しない（`ccda` と同じ判定。終了コード 1）
+- pi-superagents の tier 設定（`~/.pi/agent/extensions/subagent.d/piaq/config.json`）が
+  無い → 共通ヘルパが setup を案内する
+
+`models.json` が JSON として壊れている、または `python3` が無い場合は確認を省き、
+Pi のエラーに任せる（`pidid` と同じ）。
+
+#### 新規環境
+
+Dev Container を作成（またはリビルド）すると、`install_beforehand.bash` が
+`models.json` の雛形（`alibaba` を含む）、`~/.local/bin/piaq`、`piaq` の tier 設定を置く。
+起動するシェルでトークンを export して起動する。
+
+```bash
+export MAAS_ANTHROPIC_TOKEN="..."
+piaq
+```
+
+#### 既存環境
+
+`~/.pi/agent/models.json` が既にある環境では、`install_beforehand.bash` は
+このファイルを上書きしないため、リビルドだけでは `alibaba` が入らない
+（`piaq` は setup の実行を案内して終了する）。親リポジトリのルートで一度 setup を実行する。
+
+```bash
+zsh scripts/setup_pi_alibaba.zsh
+pi --list-models alibaba
+piaq
+```
+
+`setup_pi_alibaba.zsh` は設定のコピーに key を使わないため、`MAAS_ANTHROPIC_TOKEN` が
+無くても止まらない（最後に export の案内を出す）。`models.json` をバックアップしてから
+`providers.alibaba` だけを置き換え（他のプロバイダはそのまま）、`~/.local/bin/piaq` を置き、
+`setup_pi_superagents.zsh --if-absent` で共通ヘルパと `piaq` の tier 設定を置く。
+同じ秒に再実行して退避名が重なる場合も、既存のバックアップは上書きせず、連番を付けた
+名前へ退避する。他のランチャーの tier 設定は変えない。`pi --list-models alibaba` に
+`qwen4-max-preview` と `qwen3.8-flash` の行があれば反映できている
+（`authHeader: true` の provider は、トークンが無いと一覧に出ない）。
+
+#### agent-runner から使う（#928）
+
+雛形の `pi_alibaba_qwen4-max_max` は `piaq` を呼び、同じ接続先へつなぐ。
+
+| 項目 | 値 |
+| --- | --- |
+| `command` | `piaq` |
+| `model` | `qwen4-max-preview` |
+| `provider` | `alibaba` |
+| `effort` | `max` |
+| `env` | `HOME`・`PATH`・`MAAS_ANTHROPIC_TOKEN` |
+
+`model_key` は付けない。`model` の `qwen4-max-preview` が `claude-code_alibaba_opus_max` の
+`model_key` と同じため、2 つは同じモデルとして扱われ、同じ役割に並べられない
+（`check` が `duplicate_model` で拒否する）。
+
+```bash
+export MAAS_ANTHROPIC_TOKEN="..."
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner run --workflow review --assign inspect=pi_alibaba_qwen4-max_max ...
+```
+
+`MAAS_ANTHROPIC_TOKEN` は、runner を起動するシェルで起動前に export する。ランチャー起動
+セッションでは、`with_keys.py` が `keys.env` または `~/.zshrc` にあるときだけ補う
+（「API トークン」節の「ランチャー起動セッションから runner を使う（#927）」）。
+`piaq` は未設定・空の key では Pi を起動せずに終了する（終了コード 1）。
+
+#### 動作の確認（2026-11-11、Pi 1.5.2）
+
+実 API へのリクエストは `curl` と Pi で行い、key の値は表示していない。
+
+- 接続先と認証: OpenAI 互換 API に Bearer で 200。Anthropic 互換 API（`x-api-key`）も 200
+- `reasoning_effort`: 上の値をモデルごとに 1 回ずつ送り、すべて 200。未知の値は 400 で、
+  受け付ける値の一覧が返る
+- 入力の上限: 約 120 万 token の入力で 400 `Range of input length should be [1, 991808]`（2 モデルとも）
+- 既存環境の反映: 既存の `~/.pi/agent/models.json`（`commandcode`・`deepinfra`・`opencode-go`）に
+  `zsh scripts/setup_pi_alibaba.zsh` を実行して終了コード 0。増えたのは `alibaba` だけで、
+  ほかの provider の中身は変わらず、更新前の `models.json.bak.<日時>` が作られた。
+  `pi --list-models alibaba` に 2 モデルが出る（context `991.8K`、max-out `65.5K`）
+- `piaq -p "1+1 の答えを数字だけで答えて" </dev/null`: 終了コード 0、出力 `2`。セッション
+  記録は provider `alibaba`、model `qwen4-max-preview`、`responseModel` `qwen4.0-max-preview`、
+  thinking `max`、`stopReason` `stop`
+- 対話起動: 疑似端末（`script`）で引数なしの `piaq` を起動し、`3+4 の答えを数字だけで答えて`
+  に `7` が返った。`/quit` で終了コード 0
+- agent-runner: 個人設定が無い環境と、個人設定を重ねた環境の両方で `check` が成功し、
+  `list` に `pi_alibaba_qwen4-max_max` が出る。`with_keys.py` 経由で
+  `run --workflow review --assign inspect=pi_alibaba_qwen4-max_max` に、改行と日本語を含む
+  短いプロンプトを 1 回渡した。結果は `success`、identity は model `qwen4-max-preview`・
+  provider `alibaba`・effort `max`、所要は約 9 秒だった
+- key の値は、`models.json`・`piaq` の出力と Pi のセッション記録・runner の result とログのどれにも
+  出ていない（key の値で検索し、一致は 0 件）
+
+`pi -p` は標準入力が閉じていないと入力を待ち続ける。runner はプロンプトを標準入力で
+渡すので影響しない。
+
+確かめていないこと:
+
+- 総コンテキスト（入力と出力の合計）の公式値と、`max_tokens` の実際の上限
+- 画像入力
+- 1M に近い長さの会話
+- リビルドした新規コンテナでの配置（`install_beforehand.bash` は sudo・apt を含むため、
+  配置の処理を読んで確かめた）
+- ランチャー起動セッション（`ccda` など）から `with_keys.py` が `keys.env`・`~/.zshrc` の
+  key を補う経路（この確認は key を export した通常のセッションから行った）
 
 ### ChatGPT Pro の GPT-6 ランチャー
 
@@ -1560,7 +1720,8 @@ pi remove npm:pi-lens
 ### setup スクリプトを使う場面
 
 `scripts/setup_pi.zsh`（deepinfra）、`scripts/setup_pi_opencode_go.zsh`
-（opencode-go）、`scripts/setup_pi_commandcode_goat.zsh`（commandcode）は、
+（opencode-go）、`scripts/setup_pi_alibaba.zsh`（alibaba）、
+`scripts/setup_pi_commandcode_goat.zsh`（commandcode）は、
 通常はリビルドのたびに実行するものではない。次の場面で使う。
 ただし commandcode は契約停止中であり、再契約して有効なキーを用意したときだけ
 `setup_pi_commandcode_goat.zsh` を使う。再有効化後のリビルドでは、
@@ -1577,11 +1738,16 @@ pi remove npm:pi-lens
 `setup_pi_opencode_go.zsh` は `.devcontainer/pigo` と `.devcontainer/pigod` を、
 `setup_pi_commandcode_goat.zsh` は
 `.devcontainer/piccg` と `.devcontainer/piccd` を、`setup_pi.zsh` は
-`.devcontainer/pidid` をそのまま配置する。
-`pigo`・`pigod`・`pidid` の内容は `install_beforehand.bash` の配置結果と一致する。
+`.devcontainer/pidid` を、`setup_pi_alibaba.zsh` は `.devcontainer/piaq` を
+そのまま配置する。
+`pigo`・`pigod`・`pidid`・`piaq` の内容は `install_beforehand.bash` の配置結果と一致する。
 `piccg`・`piccd` は再契約時の手動配置だけに使い、同インストーラでは配置しない。
 `setup_pi.zsh` は続けて `setup_pi_superagents.zsh --if-absent` を呼び、共通ヘルパと
 `pidid` の tier 設定を置く（既存の tier 設定は変えない）。
+`setup_pi_alibaba.zsh` も同じく `setup_pi_superagents.zsh --if-absent` を呼び、
+共通ヘルパと `piaq` の tier 設定を置く（既存の tier 設定は変えない）。
+`setup_pi_alibaba.zsh` は設定のコピーに key を使わないため、`MAAS_ANTHROPIC_TOKEN` が
+無くても実行できる（key は `piaq` の起動時だけ必要になる）。
 
 commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同居して
 受け持つのは、両者が同じ `providers.commandcode` エントリを共有するためで
@@ -1628,13 +1794,17 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   `https://ollama.com/settings/keys` で作る。詳しくは
   「Ollama Cloud の DeepSeek V4.1 Flash 1017 で Claude Code を起動する（#852）」を参照
 - `MAAS_ANTHROPIC_TOKEN` は `ccda` / `claude-alibaba` と、agent-runner の
-  `claude-code_alibaba_opus_max` が呼ぶ `claude-alibaba-exec` が読む。キーは Model Studio の
-  コンソールで作る。子の `claude` には `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、
-  `ANTHROPIC_API_KEY` には入れない。`cc_launcher_unsets` を使う `ccdd`・`ccddg`・`ccdol`・
-  `ccdgo` の子には渡らない。ランチャー起動セッションから runner を使うときは、
-  `with_keys.py` が `keys.env` または `~/.zshrc` から補う。未設定・空、または見える ASCII
-  文字を含まない（全角空白などの Unicode の空白だけを含む）なら、値を表示せずに終了する。詳しくは
-  「Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）」を参照
+  `claude-code_alibaba_opus_max` が呼ぶ `claude-alibaba-exec`、`piaq`（と agent-runner の
+  `pi_alibaba_qwen4-max_max`）が使う。`piaq` では `models.json` の `apiKey`
+  （`$MAAS_ANTHROPIC_TOKEN`）から解決する。キーは Model Studio の
+  コンソールで作る。`claude-alibaba-exec` の子の `claude` には `ANTHROPIC_AUTH_TOKEN`
+  としてだけ渡り、`ANTHROPIC_API_KEY` には入れない。`cc_launcher_unsets` を使う
+  `ccdd`・`ccddg`・`ccdol`・`ccdgo` の子には渡らない。ランチャー起動セッションから
+  runner を使うときは、`with_keys.py` が `keys.env` または `~/.zshrc` から補う。
+  未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを
+  含む）なら、値を表示せずに終了する。詳しくは
+  「Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）」と
+  「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
   使うシェルで export しておく必要がある。未設定のまま実行すると
@@ -1705,6 +1875,9 @@ runner と同じ規則で読み、補う名前を決める。
 | `~/.pi/agent/auth.json` | openai-codex・xai | Pi の `/login` で保存した OAuth |
 | HOME の資格情報 | claude-code・devin・codex・cursor | `~/.claude`・`~/.claude.json`、`~/.config/devin`、`~/.codex`、`~/.cursor`・`~/.config/cursor` など |
 
+`alibaba` の行は `claude-alibaba-exec` だけでなく、`piaq` と agent-runner の
+`pi_alibaba_qwen4-max_max` にも当たる（`piaq` は `models.json` の `apiKey` から解決する）。
+
 wrapper を経由したランチャー起動セッションでも、`env` に挙がった key は通常のシェルから
 起動したときと同じく子に届く。そのため pi の opencode-go と `pigs` の cheap tier は、
 `OPENCODE_API_KEY`・`OPENCODE_GO_API_KEY` が `keys.env` または `~/.zshrc` にあれば、
@@ -1718,10 +1891,10 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 代替画面を使って会話履歴を Pi 内で管理するため、Herdr の通常のスクロール履歴に
 過去の出力が残らず、コピーモードでさかのぼれない。
 
-このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`pidid`・`piga`・
-`pigt`・`pigs`・`pigl`・`pixg`・`pigemf`・`pigemp`・`pigema` は、共通ヘルパ `pi-superagents-exec.zsh` から
-`pi --tui-mode regular` を起動する。regular は通常画面と端末のスクロール履歴を
-使うため、画面高を超えた出力も Herdr のコピーモードで読める。
+このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`pidid`・`piaq`・
+`piga`・`pigt`・`pigs`・`pigl`・`pixg`・`pigemf`・`pigemp`・`pigema` は、共通ヘルパ
+`pi-superagents-exec.zsh` から `pi --tui-mode regular` を起動する。regular は通常画面と
+端末のスクロール履歴を使うため、画面高を超えた出力も Herdr のコピーモードで読める。
 ユーザー／プロジェクトの `settings.json` は書き換えず、起動引数で指定する。
 provider・model・thinking・認証確認・ランチャー別設定の分離は従来どおりで、
 `--resume`・`--session`・メッセージなどの追加引数もそのまま転送する。
@@ -1765,6 +1938,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `pidid` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` |
+| `piaq` | `alibaba/qwen3.8-flash` | `alibaba/qwen4-max-preview` | `alibaba/qwen4-max-preview` |
 | `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6-astra` |
 | `pigt` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-terra` |
 | `pigs` | `opencode-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
@@ -1780,6 +1954,8 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 `cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
 `pidid` の子 Pi は全 tier が `high`（DeepInfra の資料にある最大の値。
 「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
+`piaq` の子 Pi は全 tier が `max`（Token Plan が受け付ける最大の値。
+「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照）。
 `pigemf`・`pigemp`・`pigema` は全 tier が `high`。`pigema` は Gemini 4 Argon の単価が高いため、
 軽い子タスクの `cheap` だけを Gemini 3.8 Flash にしている。
 tier を変更するときは、リポジトリの `.devcontainer/pi-superagents/<launcher>.json` を編集してから次を実行する。`install_beforehand.bash` は既存の設定を保持するため、rebuild だけでは反映されない。

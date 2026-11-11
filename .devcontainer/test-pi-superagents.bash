@@ -27,20 +27,23 @@ mapfile -t LAUNCHERS < <(find "$CONFIG_DIR" -maxdepth 1 -name '*.json' -printf '
     | sed 's/\.json$//' | LC_ALL=C sort)
 [ "${#LAUNCHERS[@]}" -gt 0 ] || fail "no launcher configs in ${CONFIG_DIR}"
 
-# 各ランチャーを実際の bwrap で起動し、fake の pi に見える tier 設定・auth.json の書き込み可否・引数を確かめる。
+# ランチャーを fake の pi まで届かせる環境を $1 の下に作る。実物の SDK を再 export する fake の
+# パッケージ・pi-superagents の配置・tier を空にした設定を置き、起動前の tier の確認（#758・#764）を
+# 通す。fake の pi は PI_CALLED_MARK が設定されていればそのパスを作る。
 # 共有の場所には別の内容を置き、ランチャー固有の設定が重ならなければ見分けられるようにする。
 # auth.json と models.json は HOME とは別の agent dir に置く（bind 先が PI_CODING_AGENT_DIR に従えば共有の内容が見える）。
-test_launchers_run_pi_with_their_own_config() {
-    local home="${TEST_ROOT}/own" agent="${TEST_ROOT}/own-agent" pkg="${TEST_ROOT}/own-pi"
-    local bin="${TEST_ROOT}/own-bin" out="${TEST_ROOT}/own.out" launcher real_pkg provider i offset
+make_launcher_env() {
+    local root="$1"
+    local home="${root}/home" agent="${root}/agent" pkg="${root}/pi" bin="${root}/bin"
     local catalog="node_modules/@earendil-works/pi-ai/dist/providers/data/google-vertex.json"
-    local -a seen user_args=(--session 'session with spaces.jsonl' -- $'line one\nline two' '')
+    local real_pkg launcher superagents
     # Vertex の起動前の確認は pi の実体から catalog を辿るので、実物の catalog を fake の pi と同じ場所に置く。
     real_pkg="$(dirname "$(dirname "$(dirname "$(readlink -f "$(command -v pi)")")")")"
     mkdir -p "${pkg}/${catalog%/*}" "$bin" "$agent" "${home}/.pi/agent/extensions/subagent"
     cp "${real_pkg}/${catalog}" "${pkg}/${catalog}"
     cat > "${pkg}/cli" <<'PI_EOF'
 #!/bin/bash
+if [ -n "${PI_CALLED_MARK:-}" ]; then touch "${PI_CALLED_MARK}"; fi
 cat "${HOME}/.pi/agent/extensions/subagent/config.json"
 printf '\0'
 if [ -w "${PI_CODING_AGENT_DIR:?}/auth.json" ]; then printf 'writable\0'; else printf 'readonly\0'; fi
@@ -62,7 +65,7 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
 ' "$real_pkg" "$pkg"
     # 確認は親 Pi が読み込む pi-superagents の同梱の tier も確かめる（#764）。pi install と同じ配置に、
     # 同梱の tier が空のものを置く。
-    local superagents="${agent}/npm/node_modules/@teelicht/pi-superagents"
+    superagents="${agent}/npm/node_modules/@teelicht/pi-superagents"
     mkdir -p "$superagents"
     printf '%s\n' '{"packages":["npm:@teelicht/pi-superagents"]}' > "${agent}/settings.json"
     printf '%s\n' '{"name":"@teelicht/pi-superagents","version":"1.0.0","type":"module","pi":{"extensions":["./index.ts"]}}' \
@@ -80,11 +83,21 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
         '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
         > "${agent}/auth.json"
     cp "$PI_MODELS" "${agent}/models.json"
+}
+
+# 各ランチャーを実際の bwrap で起動し、fake の pi に見える tier 設定・auth.json の書き込み可否・引数を確かめる。
+test_launchers_run_pi_with_their_own_config() {
+    local root="${TEST_ROOT}/own"
+    local home="${root}/home" agent="${root}/agent" bin="${root}/bin"
+    local out="${TEST_ROOT}/own.out" launcher provider i offset
+    local -a seen user_args=(--session 'session with spaces.jsonl' -- $'line one\nline two' '')
+    make_launcher_env "$root"
 
     for launcher in "${LAUNCHERS[@]}"; do
         env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
             HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
             COMMANDCODE_API_KEY=dummy OPENCODE_API_KEY=dummy DEEPINFRA_TOKEN=dummy \
+            MAAS_ANTHROPIC_TOKEN=dummy \
             "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/${launcher}" "${user_args[@]}" > "$out" \
             || fail "${launcher} must start Pi"
         mapfile -d '' -t seen < "$out"
@@ -108,6 +121,36 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
             assert_eq "${seen[$((offset + i))]}" "${user_args[$i]}" "${launcher} user argument ${i}"
         done
     done
+}
+
+# key に可視文字が 1 つも無いまま Pi を起動すると、誤った認証のまま処理が進み、エラーで分からない。
+# piaq は値を表示せずに止まり、fake の pi を呼ばないことを確かめる。同じ環境で可視文字のある key なら
+# fake の pi まで届くことも先に確かめる（届かないと「起動しない」の確認が空振りになり、key の判定の
+# 退行を検出できない）。定義の確認を通して key の判定まで届かせるため、PI_CODING_AGENT_DIR には
+# リポジトリの models.json を置く。
+test_piaq_refuses_blank_key() {
+    local root="${TEST_ROOT}/piaq"
+    local home="${root}/home" agent="${root}/agent" bin="${root}/bin"
+    local err="${TEST_ROOT}/piaq.err" mark="${TEST_ROOT}/piaq-called" status
+    make_launcher_env "$root"
+    # 陽性の対照: key が正しければ、同じ環境で fake の pi まで届く。
+    env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
+        HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
+        PI_CALLED_MARK="$mark" MAAS_ANTHROPIC_TOKEN=dummy \
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/piaq" -p hi >/dev/null 2>&1 \
+        || fail "piaq must start Pi when the key has visible characters"
+    [ -e "$mark" ] || fail "piaq must reach Pi when the key has visible characters"
+    rm -f -- "${mark:?}"
+    set +e
+    env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
+        HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
+        PI_CALLED_MARK="$mark" MAAS_ANTHROPIC_TOKEN=$'\xe3\x80\x80' \
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/piaq" -p hi >/dev/null 2>"$err"
+    status=$?
+    set -e
+    [ ! -e "$mark" ] || fail "piaq must not start Pi with a key that has no visible characters"
+    [ "$status" -ne 0 ] || fail "piaq must refuse a key that has no visible characters"
+    grep -q 'MAAS_ANTHROPIC_TOKEN' "$err" || fail "piaq must tell which variable to export"
 }
 
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
@@ -155,43 +198,100 @@ test_setup_if_absent_preserves_user_edits() {
         || fail "--if-absent must refresh the tier guard while preserving configs"
 }
 
-SETUP_DEEPINFRA="${REPO_ROOT}/scripts/setup_pi.zsh"
-
-# 旧 DeepInfra モデルだけと別プロバイダを持つ既存環境の models.json と、
+# 置き換える provider の古い定義と、ほかのプロバイダを持つ既存環境の models.json と、
 # 利用者が編集した piccd の tier 設定を置く。
-make_existing_deepinfra_home() {
+make_existing_environment_home() {
     local home="${TEST_ROOT}/$1"
+    local provider="$2"
     mkdir -p "${home}/.pi/agent/extensions/subagent.d/piccd"
-    printf '%s\n' '{"providers":{"deepinfra":{"baseUrl":"https://api.deepinfra.com/v1/openai","apiKey":"$DEEPINFRA_TOKEN","api":"openai-completions","models":[{"id":"deepseek-ai/DeepSeek-V4-Flash-0731"}]},"deepinfra-distill":{"baseUrl":"https://api.deepinfra.com/v1/openai","models":[{"id":"openai/gpt-oss-20b"}]}}}' \
-        > "${home}/.pi/agent/models.json"
+    python3 - "${home}/.pi/agent/models.json" "$provider" <<'PY'
+import json
+import sys
+
+data = {
+    "providers": {
+        sys.argv[2]: {"models": [{"id": "old"}]},
+        "deepinfra-distill": {
+            "baseUrl": "https://api.deepinfra.com/v1/openai",
+            "models": [{"id": "openai/gpt-oss-20b"}],
+        },
+    }
+}
+with open(sys.argv[1], "w") as file:
+    json.dump(data, file)
+    file.write("\n")
+PY
     printf '%s\n' '{"user":"keep"}' > "${home}/.pi/agent/extensions/subagent.d/piccd/config.json"
     printf '%s' "$home"
 }
 
-# setup_pi.zsh は既存の models.json の deepinfra だけを置き換え、ほかのプロバイダと
+# setup スクリプトは既存の models.json の対象プロバイダだけを置き換え、ほかのプロバイダと
 # 他ランチャーの tier 設定を保ち、更新前の models.json を退避する。
-test_setup_pi_updates_existing_deepinfra_environment() {
+# key を使わない setup は、環境に key が無くても成功することを確かめる。
+test_setup_updates_existing_environment() {
+    local script="$1" provider="$2"
+    shift 2
     local home models original backups
-    home="$(make_existing_deepinfra_home setup-pi-existing)"
+    home="$(make_existing_environment_home "setup-existing-${provider}" "$provider")"
     models="${home}/.pi/agent/models.json"
     original="$(cat "$models")"
-    env -u PI_CODING_AGENT_DIR HOME="$home" DEEPINFRA_TOKEN=dummy zsh "$SETUP_DEEPINFRA" >/dev/null 2>&1 \
-        || fail "setup_pi.zsh must succeed on an existing environment"
-    python3 - "$models" "$original" <<'PY' || fail "setup_pi.zsh must keep the providers other than deepinfra"
+    env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN -u MAAS_ANTHROPIC_TOKEN \
+        HOME="$home" "$@" zsh "$script" >/dev/null 2>&1 \
+        || fail "${script##*/} must succeed on an existing environment"
+    python3 - "$models" "$original" "$provider" <<'PY' || fail "${script##*/} must keep the providers other than ${provider}"
 import json
 import sys
 
 actual = json.load(open(sys.argv[1]))["providers"]
 original = json.loads(sys.argv[2])["providers"]
-assert {name: value for name, value in actual.items() if name != "deepinfra"} == {
-    name: value for name, value in original.items() if name != "deepinfra"
+provider = sys.argv[3]
+assert {name: value for name, value in actual.items() if name != provider} == {
+    name: value for name, value in original.items() if name != provider
 }, actual
 PY
     backups="$(find "${home}/.pi/agent" -maxdepth 1 -name 'models.json.bak.*')"
-    [ -n "$backups" ] || fail "setup_pi.zsh must back up the existing models.json"
+    [ -n "$backups" ] || fail "${script##*/} must back up the existing models.json"
     assert_eq "$(cat "$backups")" "$original" "the backup must keep the previous models.json"
     assert_eq "$(cat "${home}/.pi/agent/extensions/subagent.d/piccd/config.json")" '{"user":"keep"}' \
-        "setup_pi.zsh must keep other launchers' tier configs"
+        "${script##*/} must keep other launchers' tier configs"
+}
+
+# setup を短い間隔で再実行すると、退避名（秒単位）が同じになることがある。2 回目が
+# 1 回目の退避を上書きすると、成功表示のまま更新前の models.json を失う。固定の時刻を返す
+# fake の date で同じ秒の再実行を作り、最初の更新前の内容がどれかの退避に残ることを確かめる。
+# 退避名の文字列は照合しない。
+test_setup_alibaba_keeps_backup_on_same_second_rerun() {
+    local home bin models original backup found
+    local -a backups
+    home="${TEST_ROOT}/setup-alibaba-same-second"
+    bin="${TEST_ROOT}/setup-alibaba-same-second-bin"
+    mkdir -p "${home}/.pi/agent" "$bin"
+    models="${home}/.pi/agent/models.json"
+    original="${TEST_ROOT}/setup-alibaba-same-second-original.json"
+    printf '%s\n' '{"providers":{"alibaba":{"models":[{"id":"user-original"}]},"deepinfra-distill":{"models":[{"id":"openai/gpt-oss-20b"}]}}}' > "$models"
+    cp "$models" "$original"
+    cat > "${bin}/date" <<'DATE_EOF'
+#!/bin/sh
+printf '%s\n' '20261111-120000'
+DATE_EOF
+    chmod +x "${bin}/date"
+    for _ in 1 2; do
+        env -u PI_CODING_AGENT_DIR -u MAAS_ANTHROPIC_TOKEN \
+            HOME="$home" PATH="${bin}:${PATH}" \
+            zsh "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" >/dev/null 2>&1 \
+            || fail "setup_pi_alibaba.zsh must succeed when it reruns in the same second"
+    done
+    mapfile -t backups < <(find "${home}/.pi/agent" -maxdepth 1 -name 'models.json.bak.*')
+    assert_eq "${#backups[@]}" 2 "each run must keep its own models.json backup"
+    found=0
+    for backup in "${backups[@]}"; do
+        if cmp -s "$backup" "$original"; then
+            found=1
+            break
+        fi
+    done
+    [ "$found" -eq 1 ] \
+        || fail "setup_pi_alibaba.zsh must keep the first models.json backup when it reruns in the same second"
 }
 
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
@@ -285,9 +385,12 @@ test_remove_distill_fails_when_still_registered() {
 }
 
 test_launchers_run_pi_with_their_own_config
+test_piaq_refuses_blank_key
 test_setup_backs_up_modified_config
 test_setup_if_absent_preserves_user_edits
-test_setup_pi_updates_existing_deepinfra_environment
+test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
+test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
+test_setup_alibaba_keeps_backup_on_same_second_rerun
 make_fake_pi
 test_remove_distill_fails_when_manifest_residue_remains
 test_remove_distill_fails_when_still_registered
