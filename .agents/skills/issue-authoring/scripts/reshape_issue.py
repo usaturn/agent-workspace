@@ -487,24 +487,53 @@ def _managed_header(payload: str) -> tuple[str, bool, str]:
     return delimiter, bool(separated), content
 
 
-def _restore_managed_archive(payload: str, managed: Sequence[tuple[str, str, str]]) -> str:
-    """位置マーカーを live の管理対象で戻す。欠落・重複・不一致・衝突は黙って通さない。"""
+def _match_managed_labels(payload: str, managed: Sequence[tuple[str, str, str]]) -> tuple[list[int], list[str]]:
+    """archive の位置マーカーを live の管理対象へ順序を保って一意に対応付ける。
+
+    対応する live の添字の列と、区切りで分割した parts を返す。archive に無い live（追加）は対応に使わない。
+    削除・順序違い・kind/name の違い・一意でない対応・構造不正は黙って通さない。
+    """
     if not managed:
         raise _ArchiveRestoreError("the managed archive has no live managed ranges")
     delimiter, _pad, content = _managed_header(payload)
-    expected = [f"{kind}:{name}" for kind, name, _text in managed]
-    # 区切りが本文に混ざると分割数が増える。マーカーを消すと通常の本文になり、数も合わない
-    if content.count(delimiter) != 2 * len(expected):
-        raise _ArchiveRestoreError("the managed archive markers do not match the live managed ranges")
     parts = content.split(delimiter)
-    if len(parts) != 2 * len(expected) + 1 or parts[1::2] != expected:
+    # 区切りが本文に混ざると分割数が増える。マーカーを全て消すと k = 0 になる
+    if len(parts) < 3 or len(parts) % 2 == 0:
         raise _ArchiveRestoreError("the managed archive markers do not match the live managed ranges")
-    unmanaged = parts[0::2]
+    labels = parts[1::2]
+    live = [f"{kind}:{name}" for kind, name, _text in managed]
+    left: list[int] = []
+    cursor = 0
+    for label in labels:
+        while cursor < len(live) and live[cursor] != label:
+            cursor += 1
+        if cursor == len(live):
+            raise _ArchiveRestoreError("the managed archive markers do not match the live managed ranges")
+        left.append(cursor)
+        cursor += 1
+    right: list[int] = []
+    cursor = len(live) - 1
+    for label in reversed(labels):
+        while cursor >= 0 and live[cursor] != label:
+            cursor -= 1
+        if cursor < 0:
+            raise _ArchiveRestoreError("the managed archive markers do not match the live managed ranges")
+        right.append(cursor)
+        cursor -= 1
+    right.reverse()
+    if left != right:
+        raise _ArchiveRestoreError("the managed archive markers do not match the live managed ranges uniquely")
+    return left, parts
+
+
+def _restore_managed_archive(payload: str, managed: Sequence[tuple[str, str, str]]) -> str:
+    """位置マーカーを live の管理対象で戻す。追加は復元に使わず許容する。欠落・不一致・衝突は黙って通さない。"""
+    matched, parts = _match_managed_labels(payload, managed)
     restored: list[str] = []
-    for index, (_kind, _name, text) in enumerate(managed):
-        restored.append(unmanaged[index])
-        restored.append(text)
-    restored.append(unmanaged[-1])
+    for index, live_index in enumerate(matched):
+        restored.append(parts[2 * index])
+        restored.append(managed[live_index][2])
+    restored.append(parts[-1])
     return "".join(restored)
 
 
@@ -615,21 +644,27 @@ def _separate_pad(
     """pad が示す LF だけを管理対象から外し、archive の範囲へ移す。
 
     直後が archive であることだけでは外さない。pad が無い本文の終端 LF や CRLF はそのまま残す。
+    pad の LF は archive の最後の位置マーカーの管理対象に帰属する。追加の範囲が引き受けるときは停止する。
     """
-    if (
-        archive_span is None
-        or archive_payload is None
-        or archive_info != fmt.MANAGED_ORIGINAL_INFO
-        or not _managed_header(archive_payload)[1]
-    ):
+    if archive_span is None or archive_payload is None or archive_info != fmt.MANAGED_ORIGINAL_INFO:
+        return archive_span, ranges, None
+    delimiter, pad, content = _managed_header(archive_payload)
+    if not pad:
         return archive_span, ranges, None
     if archive_span.start == 0 or body[archive_span.start - 1] != "\n":
         raise _ArchiveRestoreError("the managed archive pad is missing")
     pad_at = archive_span.start - 1
+    parts = content.split(delimiter)
+    # 構造不正でラベルを読めないときは、復元側の構造ガードに任せる
+    last_label = parts[-2] if len(parts) >= 3 and len(parts) % 2 == 1 else None
     adjusted: list[tuple[ManagedKind, str, _Span]] = []
     found = False
     for kind, name, span in ranges:
         if span.end == pad_at + 1 and span.start <= pad_at:
+            if last_label is not None and f"{kind}:{name}" != last_label:
+                raise _ArchiveRestoreError(
+                    "the managed archive pad does not belong to the last archived managed range"
+                )
             span = _Span(span.start, pad_at, span.start_line, span.end_line)
             found = True
         adjusted.append((kind, name, span))
@@ -761,9 +796,33 @@ def build_body(body: str, segments: Sequence[str]) -> str:
         )
     if prepared.child_marker is not None and segments[0] != "":
         raise ReshapeError("the child marker must stay on the first line; the first slot must be empty")
-    candidate = _join_segments(segments, prepared.managed_ranges)
-    wrapper, _saved, _reused = _plan_archive(prepared)
-    candidate = _append_archive(candidate, wrapper, prepared.managed_ranges)
+    wrapper, _saved, reused = _plan_archive(prepared)
+    reconnect_at: int | None = None
+    if reused:
+        payload = fmt.unwrap_original(wrapper, info=fmt.MANAGED_ORIGINAL_INFO)
+        if payload is not None and _managed_header(payload)[1]:
+            managed = [(item.kind, item.name, item.text) for item in prepared.managed_ranges]
+            matched, _parts = _match_managed_labels(payload, managed)
+            reconnect_at = matched[-1]
+    if reconnect_at is None:
+        candidate = _join_segments(segments, prepared.managed_ranges)
+        candidate = _append_archive(candidate, wrapper, prepared.managed_ranges)
+    else:
+        # pad 付きの再利用包みは、最後の archive 管理対象の直後に pad の LF 1 つを挟んで接続する。
+        # 被覆範囲が吸収した </details> 行の行末も再出力し、包みの後ろに続く内容を接着させない
+        covered = prepared.archive_span
+        if covered is None:
+            raise ReshapeError("the managed archive pad is missing")
+        # 被覆範囲は pad の LF から始まり、包みはその 1 つ後ろから行末を含まずに進む
+        ending = prepared.body[covered.start + 1 + len(wrapper) : covered.end]
+        pieces: list[str] = []
+        for index, item in enumerate(prepared.managed_ranges):
+            pieces.append(segments[index])
+            pieces.append(item.text)
+            if index == reconnect_at:
+                pieces.append("\n" + wrapper + ending)
+        pieces.append(segments[-1])
+        candidate = "".join(pieces)
     try:
         candidate_prepared = prepare_body(candidate)
     except ReshapeError as error:

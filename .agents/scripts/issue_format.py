@@ -533,7 +533,9 @@ def write_metadata(body: str, metadata: IssueMetadata) -> str:
         written = body[: first.start] + block + body[last.start + len(last.text) :]
     else:
         stripped = body.rstrip()
-        written = f"{stripped}\n\n{block}" if stripped else block
+        # 最終内容行の行末（CRLF か LF）を保ち、末尾の空行だけを畳む。末尾改行が無ければ従来どおり LF で区切る
+        ending = "\r\n" if body[len(stripped) :].startswith("\r\n") else "\n"
+        written = f"{stripped}{ending}\n{block}" if stripped else block
     _check_posted(written, "metadata", metadata)
     return written
 

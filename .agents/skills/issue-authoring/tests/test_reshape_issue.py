@@ -282,3 +282,119 @@ def test_preserves_managed_content_and_original_through_final_draft(reshape: Any
         problem.code == "section_empty" and problem.where == f"section:{required[-1].heading}"
         for problem in checked.problems
     )
+
+
+def test_managed_additions_restore_and_stop_boundaries(reshape: Any) -> None:
+    """新形式 archive への管理対象の追加は復元に使わず許容し、削除・不一致・曖昧さは黙って通さない。"""
+    fmt = reshape.fmt
+
+    def board(name: str, text: str) -> str:
+        return (
+            f"<!-- planning-parallel-issues:board:{name}:start -->\r\n"
+            f"{text}\r\n"
+            f"<!-- planning-parallel-issues:board:{name}:end -->\r\n"
+        )
+
+    def restore_ok(body: str, expected_saved: str) -> tuple[Any, Any]:
+        prepared = reshape.prepare_body(body)
+        built = reshape.build_body(body, list(prepared.segments))
+        view = reshape.prepare_body(built)
+        assert reshape.verify_body(body, built).ok
+        assert view.archive_body == expected_saved
+        return built, view
+
+    def restore_stops(body: str) -> None:
+        with pytest.raises(reshape.ReshapeError):
+            prepared = reshape.prepare_body(body)
+            reshape.build_body(body, list(prepared.segments))
+
+    addition = board("extra", "追加のボード β")
+
+    # pad なし・CRLF・非 ASCII・子マーカー＋ボード＋ledger・metadata 併存
+    old_block = fmt.render_block(metadata(reshape)).replace("\n", "\r\n")
+    original = fixture_body() + old_block + "\r\n"
+    prepared = reshape.prepare_body(original)
+    built = reshape.build_body(original, list(prepared.segments))
+    view = reshape.prepare_body(built)
+    archive = view.archive
+    assert archive is not None
+    assert view.archive_body == original
+
+    # 追加の成功: archive の後ろ（pad なし）
+    added, added_view = restore_ok(built + "\r\n" + addition, original)
+    assert ("board", "board:extra") in [(item.kind, item.name) for item in added_view.managed_ranges]
+    payload = fmt.unwrap_original(added, info=fmt.MANAGED_ORIGINAL_INFO)
+    assert payload is not None and addition not in payload
+    for item in prepared.managed_ranges:
+        assert item.text in [rng.text for rng in added_view.managed_ranges]
+    assert added_view.segments[0] == ""
+    assert old_block in (added_view.archive_body or "")
+    assert old_block not in "".join(added_view.segments)
+
+    # 追加の成功: archive の前（管理対象と archive の間）
+    added, added_view = restore_ok(built.replace(archive, addition + "\r\n" + archive, 1), original)
+    assert ("board", "board:extra") in [(item.kind, item.name) for item in added_view.managed_ranges]
+    payload = fmt.unwrap_original(added, info=fmt.MANAGED_ORIGINAL_INFO)
+    assert payload is not None and addition not in payload
+
+    # pad 付き（本文全体がボード範囲・末尾 LF なし）
+    whole = (
+        "<!-- planning-parallel-issues:board:eof:start -->\r\n"
+        "全体が管理対象 α\r\n"
+        "<!-- planning-parallel-issues:board:eof:end -->"
+    )
+    assert not whole.endswith(("\n", "\r"))
+    whole_prepared = reshape.prepare_body(whole)
+    whole_built = reshape.build_body(whole, list(whole_prepared.segments))
+    whole_view = reshape.prepare_body(whole_built)
+    whole_archive = whole_view.archive
+    assert whole_archive is not None
+
+    # 追加の成功: pad 付き・archive の後ろ
+    added, added_view = restore_ok(whole_built + "\r\n\r\n" + addition, whole)
+    assert ("board", "board:extra") in [(item.kind, item.name) for item in added_view.managed_ranges]
+    assert addition not in (fmt.unwrap_original(added, info=fmt.MANAGED_ORIGINAL_INFO) or "")
+
+    # 追加の成功: pad 付き・本文の先頭側
+    added, added_view = restore_ok(addition + "\r\n" + whole_built, whole)
+    assert ("board", "board:extra") in [(item.kind, item.name) for item in added_view.managed_ranges]
+
+    # 追加なしの pad 付き再利用は包みをバイト再利用する
+    _, reused_view = restore_ok(whole_built, whole)
+    assert reused_view.archive == whole_archive
+
+    # 停止: 削除（archive のマーカーに対応する管理対象を live から除く）
+    board_text = view.managed_ranges[1].text
+    restore_stops(built.replace(board_text, "", 1))
+
+    # 停止: kind/name の違い（live のボード名だけを変える）
+    prefix = built[: built.index(archive)]
+    renamed = prefix.replace("board:reshape-demo:start", "board:renamed:start").replace(
+        "board:reshape-demo:end", "board:renamed:end"
+    )
+    restore_stops(renamed + built[built.index(archive) :])
+
+    # 停止: 一意でない対応（archive のボードと同名のボードを live に追加）
+    restore_stops(built.replace(archive, board_text + "\r\n" + archive, 1))
+
+    # 停止: pad 付きで最後の archive 管理対象と包みの間への追加
+    restore_stops(whole + "\r\n" + addition + whole_archive)
+
+    # 停止: 区切りの混入（管理対象外の切り出しに区切りと同じ @ 並びを注入する）
+    payload = fmt.unwrap_original(built, info=fmt.MANAGED_ORIGINAL_INFO)
+    assert payload is not None
+    delimiter, _pad, content = reshape._managed_header(payload)
+    first = content.index(delimiter)
+    injected = content[:first] + delimiter + "混入" + content[first:]
+    new_payload = payload[: payload.index("\n") + 1] + injected
+    new_archive = fmt.wrap_original(new_payload, summary=reshape._summary_of(archive), info=fmt.MANAGED_ORIGINAL_INFO)
+    restore_stops(built.replace(archive, new_archive, 1))
+
+    # 停止: 順序違い（ボード 2 件の live 順序を archive と逆にする）
+    two = board("aaa", "ボード A α") + "\r\n" + board("bbb", "ボード B β")
+    two_prepared = reshape.prepare_body(two)
+    two_built = reshape.build_body(two, list(two_prepared.segments))
+    two_view = reshape.prepare_body(two_built)
+    first_board = two_view.managed_ranges[0].text
+    second_board = two_view.managed_ranges[1].text
+    restore_stops(two_built.replace(first_board + "\r\n" + second_board, second_board + "\r\n" + first_board, 1))
