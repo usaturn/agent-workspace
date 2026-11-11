@@ -808,13 +808,19 @@ def build_body(body: str, segments: Sequence[str]) -> str:
         candidate = _join_segments(segments, prepared.managed_ranges)
         candidate = _append_archive(candidate, wrapper, prepared.managed_ranges)
     else:
-        # pad 付きの再利用包みは、最後の archive 管理対象の直後に pad の LF 1 つを挟んで接続する
+        # pad 付きの再利用包みは、最後の archive 管理対象の直後に pad の LF 1 つを挟んで接続する。
+        # 被覆範囲が吸収した </details> 行の行末も再出力し、包みの後ろに続く内容を接着させない
+        covered = prepared.archive_span
+        if covered is None:
+            raise ReshapeError("the managed archive pad is missing")
+        # 被覆範囲は pad の LF から始まり、包みはその 1 つ後ろから行末を含まずに進む
+        ending = prepared.body[covered.start + 1 + len(wrapper) : covered.end]
         pieces: list[str] = []
         for index, item in enumerate(prepared.managed_ranges):
             pieces.append(segments[index])
             pieces.append(item.text)
             if index == reconnect_at:
-                pieces.append("\n" + wrapper)
+                pieces.append("\n" + wrapper + ending)
         pieces.append(segments[-1])
         candidate = "".join(pieces)
     try:
