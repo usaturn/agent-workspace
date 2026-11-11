@@ -647,7 +647,7 @@ if [ ! -f "${HOME}/.pi/agent/models.json" ]; then
     fi
 fi
 
-step "Placing the launchers (pigo / pigod / pidid / piga / pigt / pigs / pigl / pixg / pigemf / pigemp / pigema / claude-ollama-exec / claude-alibaba-exec)"
+step "Placing the launchers (pigo / pigod / pidid / piaq / piga / pigt / pigs / pigl / pixg / pigemf / pigemp / pigema / claude-ollama-exec / claude-alibaba-exec)"
 # Pi ランチャーと Claude Code のランチャー（claude-ollama-exec・claude-alibaba-exec）は
 # ~/.local/bin に置く。ここは bind mount の
 # 対象外でリビルドのたびに失われるため、models.json と違い毎回上書きで配置する。
@@ -662,6 +662,9 @@ if ! install -m 0755 .devcontainer/pigod "${HOME}/.local/bin/pigod"; then
 fi
 if ! install -m 0755 .devcontainer/pidid "${HOME}/.local/bin/pidid"; then
     fail "Failed to place pidid."
+fi
+if ! install -m 0755 .devcontainer/piaq "${HOME}/.local/bin/piaq"; then
+    fail "Failed to place piaq."
 fi
 if ! install -m 0755 .devcontainer/piga "${HOME}/.local/bin/piga"; then
     fail "Failed to place piga."

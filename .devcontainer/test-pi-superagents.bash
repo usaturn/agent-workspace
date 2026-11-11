@@ -198,43 +198,62 @@ test_setup_if_absent_preserves_user_edits() {
         || fail "--if-absent must refresh the tier guard while preserving configs"
 }
 
-SETUP_DEEPINFRA="${REPO_ROOT}/scripts/setup_pi.zsh"
-
-# 旧 DeepInfra モデルだけと別プロバイダを持つ既存環境の models.json と、
+# 置き換える provider の古い定義と、ほかのプロバイダを持つ既存環境の models.json と、
 # 利用者が編集した piccd の tier 設定を置く。
-make_existing_deepinfra_home() {
+make_existing_environment_home() {
     local home="${TEST_ROOT}/$1"
+    local provider="$2"
     mkdir -p "${home}/.pi/agent/extensions/subagent.d/piccd"
-    printf '%s\n' '{"providers":{"deepinfra":{"baseUrl":"https://api.deepinfra.com/v1/openai","apiKey":"$DEEPINFRA_TOKEN","api":"openai-completions","models":[{"id":"deepseek-ai/DeepSeek-V4-Flash-0731"}]},"deepinfra-distill":{"baseUrl":"https://api.deepinfra.com/v1/openai","models":[{"id":"openai/gpt-oss-20b"}]}}}' \
-        > "${home}/.pi/agent/models.json"
+    python3 - "${home}/.pi/agent/models.json" "$provider" <<'PY'
+import json
+import sys
+
+data = {
+    "providers": {
+        sys.argv[2]: {"models": [{"id": "old"}]},
+        "deepinfra-distill": {
+            "baseUrl": "https://api.deepinfra.com/v1/openai",
+            "models": [{"id": "openai/gpt-oss-20b"}],
+        },
+    }
+}
+with open(sys.argv[1], "w") as file:
+    json.dump(data, file)
+    file.write("\n")
+PY
     printf '%s\n' '{"user":"keep"}' > "${home}/.pi/agent/extensions/subagent.d/piccd/config.json"
     printf '%s' "$home"
 }
 
-# setup_pi.zsh は既存の models.json の deepinfra だけを置き換え、ほかのプロバイダと
+# setup スクリプトは既存の models.json の対象プロバイダだけを置き換え、ほかのプロバイダと
 # 他ランチャーの tier 設定を保ち、更新前の models.json を退避する。
-test_setup_pi_updates_existing_deepinfra_environment() {
+# key を使わない setup は、環境に key が無くても成功することを確かめる。
+test_setup_updates_existing_environment() {
+    local script="$1" provider="$2"
+    shift 2
     local home models original backups
-    home="$(make_existing_deepinfra_home setup-pi-existing)"
+    home="$(make_existing_environment_home "setup-existing-${provider}" "$provider")"
     models="${home}/.pi/agent/models.json"
     original="$(cat "$models")"
-    env -u PI_CODING_AGENT_DIR HOME="$home" DEEPINFRA_TOKEN=dummy zsh "$SETUP_DEEPINFRA" >/dev/null 2>&1 \
-        || fail "setup_pi.zsh must succeed on an existing environment"
-    python3 - "$models" "$original" <<'PY' || fail "setup_pi.zsh must keep the providers other than deepinfra"
+    env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN -u MAAS_ANTHROPIC_TOKEN \
+        HOME="$home" "$@" zsh "$script" >/dev/null 2>&1 \
+        || fail "${script##*/} must succeed on an existing environment"
+    python3 - "$models" "$original" "$provider" <<'PY' || fail "${script##*/} must keep the providers other than ${provider}"
 import json
 import sys
 
 actual = json.load(open(sys.argv[1]))["providers"]
 original = json.loads(sys.argv[2])["providers"]
-assert {name: value for name, value in actual.items() if name != "deepinfra"} == {
-    name: value for name, value in original.items() if name != "deepinfra"
+provider = sys.argv[3]
+assert {name: value for name, value in actual.items() if name != provider} == {
+    name: value for name, value in original.items() if name != provider
 }, actual
 PY
     backups="$(find "${home}/.pi/agent" -maxdepth 1 -name 'models.json.bak.*')"
-    [ -n "$backups" ] || fail "setup_pi.zsh must back up the existing models.json"
+    [ -n "$backups" ] || fail "${script##*/} must back up the existing models.json"
     assert_eq "$(cat "$backups")" "$original" "the backup must keep the previous models.json"
     assert_eq "$(cat "${home}/.pi/agent/extensions/subagent.d/piccd/config.json")" '{"user":"keep"}' \
-        "setup_pi.zsh must keep other launchers' tier configs"
+        "${script##*/} must keep other launchers' tier configs"
 }
 
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
@@ -331,7 +350,8 @@ test_launchers_run_pi_with_their_own_config
 test_piaq_refuses_blank_key
 test_setup_backs_up_modified_config
 test_setup_if_absent_preserves_user_edits
-test_setup_pi_updates_existing_deepinfra_environment
+test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
+test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
 make_fake_pi
 test_remove_distill_fails_when_manifest_residue_remains
 test_remove_distill_fails_when_still_registered
