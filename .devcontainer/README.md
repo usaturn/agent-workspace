@@ -1365,7 +1365,8 @@ piaq
 無くても止まらない（最後に export の案内を出す）。`models.json` をバックアップしてから
 `providers.alibaba` だけを置き換え（他のプロバイダはそのまま）、`~/.local/bin/piaq` を置き、
 `setup_pi_superagents.zsh --if-absent` で共通ヘルパと `piaq` の tier 設定を置く。
-他のランチャーの tier 設定は変えない。`pi --list-models alibaba` に
+同じ秒に再実行して退避名が重なる場合も、既存のバックアップは上書きせず、連番を付けた
+名前へ退避する。他のランチャーの tier 設定は変えない。`pi --list-models alibaba` に
 `qwen4-max-preview` と `qwen3.8-flash` の行があれば反映できている
 （`authHeader: true` の provider は、トークンが無いと一覧に出ない）。
 
