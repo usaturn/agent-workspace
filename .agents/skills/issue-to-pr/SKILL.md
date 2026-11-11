@@ -389,6 +389,8 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 不正入力（`resolve_issue.py`・`check-options`・`implement_task.py check`・`--spec-review` のときの `review_spec.py check`・`--design-review` のときの `review_design.py check` の終了コード 2 を含む）、設計レビューの失敗（`review`・`submit` の `failed`、`review` の終了コード 2）と `decide` の `stop`、Spec レビューの失敗（`review`・`submit` の `failed`、`review` の終了コード 2）と `decide` の `stop`、`--spec-review` の無い run の builder check（brainstorming）で仕様の意味を変える判断・明示承認・安全境界に当たる問い、Task の依頼の `failed`、再試行の上限に達した `retry`・`rejected`、route 確認失敗、競合、未完了依存、Issue の明示承認要求、禁止・取り消せない操作、想定外の外部送信、必要なツール/API の失敗、解消できない検証失敗、ループの停止・エラーでは停止する。停止条件は「途中で止めずに」の例外であり、省略・成功扱い・別 repo への切替で回避しない。
 
+`.agents/recoverable-failures.md` の「復旧してよい失敗」に当たる失敗は停止理由にせず、原因を確認して入力を直し、上限の中で続けて再実行する（復旧の時間も予算・期限に含め、延長しない）。利用者が指定したオプションの検査（`resolve_issue.py`・`check-options`・各 `check`）の拒否は、入力が利用者のものなので従来どおり止まる。
+
 ペイン名は 3 章で分類する。予期しない障害での中断なら `:Glitch`、想定された停止なら名前を維持する。入力・所有者・現在 pane が未確定なら操作せず、別 pane を推測しない。
 
 所有者が確定した run では、停止の直前に 4 章の「実行記録の準備」の ledger を `end` で閉じ、5 章の「実行記録の投稿」に従って 1 回だけ試みる。outcome は 5 章の「終端ごとの outcome」に従い、未マージなら `stopped`、マージ済みなら後続処理の失敗を `stops` に残した `merged` とし、作成済みの PR URL を `pr` に残す。投稿の `status` を停止の報告に書き、`posted`・`already_posted` は URL、`failed` は理由と保存した `paths` の完全パスを書く。準備（binding か ledger）が無いときは投稿せず、failed とその理由を書く。記録の失敗で停止理由を変えず、再帰投稿・別 repo への投稿をしない。入力・所有者が未確定の経路と、Pi の自然文から入口を案内するだけの経路では投稿しない。停止で run を閉じ、再開は 4 章のとおり新しい session/ledger と前 run の binding を使う（2 章 4・5 の最新状態・競合・所有権の再確認は省略しない）。
