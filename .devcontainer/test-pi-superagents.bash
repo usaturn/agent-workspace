@@ -85,6 +85,7 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
         env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
             HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
             COMMANDCODE_API_KEY=dummy OPENCODE_API_KEY=dummy DEEPINFRA_TOKEN=dummy \
+            MAAS_ANTHROPIC_TOKEN=dummy \
             "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/${launcher}" "${user_args[@]}" > "$out" \
             || fail "${launcher} must start Pi"
         mapfile -d '' -t seen < "$out"
@@ -108,6 +109,32 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
             assert_eq "${seen[$((offset + i))]}" "${user_args[$i]}" "${launcher} user argument ${i}"
         done
     done
+}
+
+# key に可視文字が 1 つも無いまま Pi を起動すると、誤った認証のまま処理が進み、エラーで分からない。
+# piaq は値を表示せずに止まり、fake の pi を呼ばないことを確かめる。定義の確認を通して key の判定まで
+# 届かせるため、PI_CODING_AGENT_DIR にはリポジトリの models.json を置く。
+test_piaq_refuses_blank_key() {
+    local home="${TEST_ROOT}/piaq-home" agent="${TEST_ROOT}/piaq-agent" bin="${TEST_ROOT}/piaq-bin"
+    local err="${TEST_ROOT}/piaq.err" status
+    mkdir -p "${home}/.pi/agent/extensions/subagent.d/piaq" "$agent" "$bin"
+    cp "$PI_MODELS" "${agent}/models.json"
+    # ヘルパの確認で先に止まらないよう、tier 設定を置いておく。
+    printf '%s\n' '{"superagents":{"modelTiers":{}}}' > "${home}/.pi/agent/extensions/subagent.d/piaq/config.json"
+    cat > "${bin}/pi" <<'PI_EOF'
+#!/bin/bash
+touch "${PI_CALLED_MARK:?}"
+PI_EOF
+    chmod +x "${bin}/pi"
+    set +e
+    env HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
+        PI_CALLED_MARK="${TEST_ROOT}/piaq-called" MAAS_ANTHROPIC_TOKEN=$'\xe3\x80\x80' \
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/piaq" -p hi >/dev/null 2>"$err"
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] || fail "piaq must refuse a key that has no visible characters"
+    [ ! -e "${TEST_ROOT}/piaq-called" ] || fail "piaq must not start Pi with a key that has no visible characters"
+    grep -q 'MAAS_ANTHROPIC_TOKEN' "$err" || fail "piaq must tell which variable to export"
 }
 
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
@@ -285,6 +312,7 @@ test_remove_distill_fails_when_still_registered() {
 }
 
 test_launchers_run_pi_with_their_own_config
+test_piaq_refuses_blank_key
 test_setup_backs_up_modified_config
 test_setup_if_absent_preserves_user_edits
 test_setup_pi_updates_existing_deepinfra_environment
