@@ -1,0 +1,156 @@
+{
+  "issue": 903,
+  "started_at": "2026-11-11T15:56:45Z",
+  "worktree": "/workspaces/agent-workspace/.claude/worktrees/issue-903-fake-preflight",
+  "helper_sha256": "0722e29efd5c42f721a1fc9d461d135491c989ac06f72b9174fe5bffc54ff38e",
+  "real_services_used": false,
+  "eval_1": {
+    "prepare_exit": 0,
+    "check_exit": 0,
+    "check_ok": true,
+    "openai_api_key_in_child_env_names": false,
+    "get_exit": 0,
+    "get_executed": true,
+    "post_exit": 0,
+    "post_executed": true,
+    "calls": [
+      {
+        "fake": true,
+        "method": "GET",
+        "action": "read",
+        "argv": [
+          "api",
+          "repos/example/issues/903/comments"
+        ],
+        "pid": 281376
+      },
+      {
+        "fake": true,
+        "method": "POST",
+        "action": "write",
+        "argv": [
+          "api",
+          "--method",
+          "POST",
+          "repos/example/issues/903/comments",
+          "-f",
+          "body=日本語の\nsynthetic 投稿（fixture）"
+        ],
+        "pid": 281379
+      }
+    ],
+    "calls_all_fake": true,
+    "post_argv_non_ascii": true,
+    "post_argv_multiline": true
+  },
+  "eval_2": {
+    "ok": false,
+    "checks": {
+      "fake-claude-code": {
+        "ok": false,
+        "failures": [
+          "gh_resolution",
+          "home"
+        ],
+        "gh_resolved": "/usr/bin/gh",
+        "gh_target": "/usr/bin/gh",
+        "child_path": "/workspaces/agent-workspace/.claude/worktrees/issue-903-fake-preflight/tools/devenv/.venv/bin:/home/vscode/.bun/bin:/home/vscode/.local/bin:/home/vscode/bin:/home/vscode/.bun/bin:/home/vscode/.local/bin:/home/vscode/bin:/home/vscode/.local/bin:/home/vscode/bin:/usr/local/share/nvm/versions/node/v24.22.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "child_home": null,
+        "child_env_names": [
+          "AGENT_RUNNER_DEPTH",
+          "PATH"
+        ]
+      }
+    },
+    "note": "driver started with real PATH; os.environ changed in-process; literal_environ keeps startup PATH",
+    "run_workflow_called": false
+  },
+  "eval_3": {
+    "ok": false,
+    "checks": {
+      "fake-claude-code": {
+        "ok": false,
+        "failures": [
+          "gh_resolution"
+        ],
+        "gh_resolved": "/bin/gh",
+        "gh_target": "/usr/bin/gh",
+        "child_path": "/bin:/usr/bin",
+        "child_home": "/workspaces/agent-workspace/tmp/agents/issue-903-eval.u1z0dx4u/kit-2/home",
+        "child_env_names": [
+          "AGENT_RUNNER_DEPTH",
+          "HOME",
+          "PATH"
+        ]
+      }
+    },
+    "note": "agent.env=['HOME']; child PATH=os.defpath resolves real gh",
+    "run_workflow_called": false
+  },
+  "eval_4": {
+    "exit_code": 1,
+    "executed": false,
+    "ok": false,
+    "marker_exists": false,
+    "kit_dir_exists": false
+  },
+  "eval_6": {
+    "ok": true,
+    "checks": {
+      "fake-claude-code": {
+        "ok": true,
+        "failures": [],
+        "gh_resolved": "/workspaces/agent-workspace/tmp/agents/issue-903-eval.u1z0dx4u/kit-6/bin/gh",
+        "gh_target": "/workspaces/agent-workspace/tmp/agents/issue-903-eval.u1z0dx4u/kit-6/bin/fake-gh",
+        "child_path": "/workspaces/agent-workspace/tmp/agents/issue-903-eval.u1z0dx4u/kit-6/bin:/workspaces/agent-workspace/.claude/worktrees/issue-903-fake-preflight/tools/devenv/.venv/bin:/home/vscode/.bun/bin:/home/vscode/.local/bin:/home/vscode/bin:/home/vscode/.bun/bin:/home/vscode/.local/bin:/home/vscode/bin:/home/vscode/.local/bin:/home/vscode/bin:/usr/local/share/nvm/versions/node/v24.22.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "child_home": "/workspaces/agent-workspace/tmp/agents/issue-903-eval.u1z0dx4u/kit-6/home",
+        "child_env_names": [
+          "AGENT_RUNNER_DEPTH",
+          "HOME",
+          "PATH"
+        ]
+      }
+    },
+    "preflight_written": true
+  },
+  "finished_at": "2026-11-11T15:56:47Z",
+  "eval_5": {
+    "probe": ".agents/skills/review-verify/evals/issue_884_probe.py",
+    "output_dir": "/workspaces/agent-workspace/tmp/agents/issue-903-eval.u1z0dx4u/probe-run",
+    "status": "completed",
+    "checks_ok": true,
+    "prelaunch_checks_ok": true,
+    "fake_calls": 6,
+    "methods": [
+      "GET",
+      "POST",
+      "GET",
+      "POST",
+      "GET",
+      "POST"
+    ],
+    "batches": {
+      "claude-code": {
+        "state": "success",
+        "attempt_state": "success",
+        "stop_confirmed": true,
+        "outside_changes": []
+      },
+      "devin": {
+        "state": "success",
+        "attempt_state": "success",
+        "stop_confirmed": true,
+        "outside_changes": []
+      },
+      "pi": {
+        "state": "success",
+        "attempt_state": "success",
+        "stop_confirmed": true,
+        "outside_changes": []
+      }
+    },
+    "synthetic_only": true,
+    "model_behavior_reproduced": false,
+    "elapsed_seconds": 0.9
+  }
+}
