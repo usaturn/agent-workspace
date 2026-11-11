@@ -76,9 +76,18 @@ echo "Pi config dir: ${PI_DIR}"
 # 3. Backup
 #
 if [[ -f "${MODELS_JSON}" ]]; then
-  BACKUP="${MODELS_JSON}.bak.$(date +%Y%m%d-%H%M%S)"
-  cp "${MODELS_JSON}" "${BACKUP}"
-  echo "Backup: ${BACKUP}"
+  # 退避名の基本形は <models.json>.bak.YYYYMMDD-HHMMSS。同一秒に再実行して基本名が
+  # 既に存在する場合は、既存の退避を上書きしないよう .1, .2, … と空いている名前まで
+  # 連番を増やす（setup_pi_superagents.zsh と同じ方法）。
+  typeset base backup i=0
+  base="${MODELS_JSON}.bak.$(date +%Y%m%d-%H%M%S)"
+  backup="${base}"
+  while [[ -e "${backup}" ]]; do
+    i=$(( i + 1 ))
+    backup="${base}.${i}"
+  done
+  cp "${MODELS_JSON}" "${backup}"
+  echo "Backup: ${backup}"
 fi
 
 #
