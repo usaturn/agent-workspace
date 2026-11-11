@@ -310,6 +310,8 @@ def _recover_review(
     既にある記録で失敗する（上限を守る側に倒れる）。planning は書き換えない。
     """
     _require_planning_path(planning_file)
+    if output_dir.absolute() == recover_from.absolute():
+        raise RoleInputError("--recover-from must name the failed run's output directory, not the new one")
     planning = _planning_document(planning_file)
     reserved = [activity for activity in planning["activities"] if activity["stage"] == "pre_push_review"]
     if len(reserved) != 1:
