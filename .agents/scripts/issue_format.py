@@ -46,6 +46,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BODY_LIMIT = 65536
 REQUIRED_FAMILIES = ("type", "area", "priority", "size", "source")
 ORIGINAL_INFO = "issue-format-original"
+MANAGED_ORIGINAL_INFO = "issue-format-original-managed-v1"
+_ARCHIVE_INFOS = frozenset({ORIGINAL_INFO, MANAGED_ORIGINAL_INFO})
 
 # JSON の文字列の中の < と > を置き換える 6 文字（バックスラッシュ・u・4 桁の 16 進）
 _LT_ESCAPE = "\\u003c"
@@ -553,25 +555,35 @@ def compose_comment(text: str, record: RunRecord | Evaluation) -> str:
 # ---------------------------------------------------------------------------
 
 
-def wrap_original(original: str, *, summary: str) -> str:
-    """元の本文を、info string が ``issue-format-original`` の backtick の囲みに入れ、``<details>`` に置く。"""
+def wrap_original(original: str, *, summary: str, info: str = ORIGINAL_INFO) -> str:
+    """元の本文を backtick の囲みに入れ、``<details>`` に置く。
+
+    ``info`` は ``ORIGINAL_INFO`` または ``MANAGED_ORIGINAL_INFO``。既定は旧形式で、既存の呼び出しは変わらない。
+    """
+    if info not in _ARCHIVE_INFOS:
+        raise FormatError("The original-body info string is not defined.")
     if any(char in summary for char in "\n\r<>"):
         raise FormatError("The summary must not contain line breaks, '<' or '>'.")
     # 元の本文の中の囲みで閉じないように、元の本文の最長の backtick の並びより長くする
     longest = max((len(run.group()) for run in re.finditer(r"`+", original)), default=0)
     fence = "`" * max(3, longest + 1)
     wrapped = "\n".join(
-        [f"<details><summary>{summary}</summary>", "", f"{fence}{ORIGINAL_INFO}", original, fence, "", "</details>"]
+        [f"<details><summary>{summary}</summary>", "", f"{fence}{info}", original, fence, "", "</details>"]
     )
-    if unwrap_original(wrapped) != original:
+    if unwrap_original(wrapped, info=info) != original:
         raise FormatError("The wrapped original body does not read back unchanged.")
     return wrapped
 
 
-def unwrap_original(body: str) -> str | None:
-    """``wrap_original`` の囲みから元の本文を返す（CR を落とさない）。囲みが無ければ ``None``。"""
+def unwrap_original(body: str, *, info: str = ORIGINAL_INFO) -> str | None:
+    """``wrap_original`` の囲みから中身を返す（CR を落とさない）。指定した info の囲みが無ければ ``None``。
+
+    ``info`` の既定は旧形式。既存の呼び出しは変わらない。
+    """
+    if info not in _ARCHIVE_INFOS:
+        raise FormatError("The original-body info string is not defined.")
     lines, fences = _scan(body)
-    found = [fence for fence in fences if fence.info == ORIGINAL_INFO]
+    found = [fence for fence in fences if fence.info == info]
     if not found:
         return None
     if len(found) > 1:
@@ -870,14 +882,14 @@ def _skip_blank(lines: list[ScannedLine], index: int, step: int) -> ScannedLine 
 
 
 def _original_wrapper_numbers(lines: list[ScannedLine], fences: list[_Fence]) -> set[int]:
-    """``wrap_original`` が ``issue-format-original`` の囲みの前後に付けた ``<details>`` の行の番号。
+    """``wrap_original`` が旧形式または新形式の囲みの前後に付けた ``<details>`` の行の番号。
 
     囲みの前後の空行を挟んで隣り合う行だけを数える。この行を内容として数えると、最後の必須の節が空でも、
     整形後の本文では ``section_empty`` にならない。
     """
     numbers: set[int] = set()
     for fence in fences:
-        if fence.info != ORIGINAL_INFO:
+        if fence.info not in _ARCHIVE_INFOS:
             continue
         before = _skip_blank(lines, fence.open_index - 1, -1)
         if before is not None and not before.in_fence and _DETAILS_OPEN.match(before.text):
@@ -891,7 +903,7 @@ def _original_wrapper_numbers(lines: list[ScannedLine], fences: list[_Fence]) ->
 def _excluded_numbers(lines: list[ScannedLine], fences: list[_Fence]) -> set[int]:
     """節の検査で読まない行の番号。
 
-    - コードブロック（``issue-format-original`` の囲みを含む）と、その囲みの前後の ``<details>`` の行
+    - コードブロック（旧形式と新形式の archive の囲みを含む）と、その囲みの前後の ``<details>`` の行
     - コードブロックの外の HTML コメント。行頭（空白 0〜3 個）の ``<!--`` から、最初に ``-->`` を含む行まで
       （無ければ本文の終わりまで）。GitHub の画面に出ないので、中の見出しは数えない。機械可読ブロックの範囲も
       この規則に含まれる（壊れたブロックも、表示されない範囲を除く）
