@@ -70,7 +70,7 @@ git -C "$TARGET_REPO_ROOT" worktree add --detach "$WT" "$REVIEWED_HEAD"
 test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse "$REVIEWED_HEAD^{commit}")"
 ```
 
-SHA不一致を証拠に使わない。検証ログ/中間ファイルは全部 `REPRO_ROOT` 内に置き、/tmp直下の固定名や独自のハイフン名を使わない。認証/環境の例はfakeコマンドとワンショットの一時HOME、Pythonは3.14以上。未実行・タイムアウト・失敗は「再現しない」ではない。
+SHA不一致を証拠に使わない。検証ログ/中間ファイルは全部 `REPRO_ROOT` 内に置き、/tmp直下の固定名や独自のハイフン名を使わない。認証/環境の例は[共有fake preflight手順](../../review-fake-preflight.md)に従いhelperで準備・起動前確認してから実行する（ワンショットの一時HOMEは同手順の一部）。不成立なら停止して未確認を記録し、実CLIへfallbackしない。Pythonは3.14以上。未実行・タイムアウト・失敗は「再現しない」ではない。
 
 全必要確認が終わったら、Spec待ちにせず登録解除→親ディレクトリ削除の順で片付ける。後で再確認するなら新しいmktempを使う。
 

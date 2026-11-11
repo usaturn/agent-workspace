@@ -67,6 +67,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 - SHA が一致しなければ止まり、その worktree を根拠に使わない。
 - 作業領域の名前は、review-fix-planning と同じ `review-fix-planning.XXXXXX` にする。このスキルは review-fix-planning の検証の工程を引き継いだもので、AGENTS.md の「コミットしないファイルの置き場所」と `.devcontainer/cleanup-workspace.bash` の片付けは、この名前の作業領域だけを対象にしている。
 - 再現に使う一時ファイル（スクリプト、ログ、出力）はすべて `$REPRO_ROOT` の下に置く。`$WT` の中にファイルを作らない（`__pycache__` を作らないよう、Python は `-B` か `PYTHONDONTWRITEBYTECODE=1` で動かす）。`${TMPDIR:-/tmp}` の直下に固定名で作らない。
+- gh・資格情報・環境変数の例を試す危険な最小再現は、[共有 fake preflight 手順](../../review-fake-preflight.md)に従い helper で kit を準備し、危険な子プロセスを起動する自分のプロセスで起動前確認してから実行する。不成立・未準備なら実行せず、同文書の「停止と未確認」に従って記録する（cycle は `unverified` + `missing_checks`、fix_check は `unchecked` + `coverage.remaining`）。実 CLI へ fallback しない。
 - 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。
 
 ```bash
@@ -160,7 +161,7 @@ dispatch の終了コードは次のとおり。出力の JSON 行は `state`・
 
 ### 読み取り専用の対象
 
-`writes=false` は呼び出し側 checkout と提供 worktree の変更を禁止する。**担当が作る一意の一時ディレクトリでの生成物・検査用ファイル・候補 JSON・validate ログの作成は禁止しない。** from/to のコミット済み内容をそこへ展開し、そこでビルド・lint・テストを実行する。生成物を要することを未実施の理由にしない。資格情報や環境変数の例は fake CLI と `env HOME="$TMP_HOME" ...` のワンショットだけで試す。実環境の資格情報や実サービスを使わない。uv は Python 3.14 以上で実行する。元 checkout の修正・commit・push や他者の作業領域への書き込みはしない。外部の担当には、dispatch（と review-fix-planning の `run_roles.py`）が、これらの書き込み（一意の一時ディレクトリ、再現用 worktree の登録、`tool_root` の helper の実行、uv の環境）を runner の作業範囲の指示の例外（`dispatch.py` の `fix_check_write_exceptions`）として渡す。例外の見出しは「only these」なので、許可は依頼の本文ではなくこの一覧に並べる。
+`writes=false` は呼び出し側 checkout と提供 worktree の変更を禁止する。**担当が作る一意の一時ディレクトリでの生成物・検査用ファイル・候補 JSON・validate ログの作成は禁止しない。** from/to のコミット済み内容をそこへ展開し、そこでビルド・lint・テストを実行する。生成物を要することを未実施の理由にしない。資格情報や環境変数の例は、[共有 fake preflight 手順](../../review-fake-preflight.md)に従い helper で準備・起動前確認してから実行する（ワンショットの一時 HOME は同手順の一部）。不成立・未準備なら実行せず、対象の claim・file を `unchecked` として `coverage.remaining` に残す（cycle の候補は `unverified` + `missing_checks`）。実 CLI へ fallback しない。実環境の資格情報や実サービスを使わない。uv は Python 3.14 以上で実行する。元 checkout の修正・commit・push や他者の作業領域への書き込みはしない。外部の担当には、dispatch（と review-fix-planning の `run_roles.py`）が、これらの書き込み（一意の一時ディレクトリ、再現用 worktree の登録、`tool_root` の helper の実行、uv の環境）を runner の作業範囲の指示の例外（`dispatch.py` の `fix_check_write_exceptions`）として渡す。例外の見出しは「only these」なので、許可は依頼の本文ではなくこの一覧に並べる。
 
 ### 主張と変更ファイルの一覧
 
