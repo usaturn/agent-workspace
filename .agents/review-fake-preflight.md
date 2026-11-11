@@ -70,8 +70,9 @@ uv run --project <tool_root>/tools/devenv --locked python <tool_root>/.agents/sc
 ```
 
 - 終了コードは `check`/`run` とも 0=ok / 1=不成立（kit 不存在・未準備を含む。ディレクトリ生成はしない）/ 2=入力誤り。
+- `kit_dir` は呼び出し時の cwd で絶対化され、子へ渡す PATH/HOME は常に絶対パスになる。子が cwd を変えても gh の解決先は変わらない。prepare と run で cwd が異なる場合は kit_missing で不成立になる（実行しない）。
 - `run` は拒否時も stdout に結果 JSON（`executed`/`ok`/`exit_code`）を出す。ガードの停止と子の終了コードを区別するためである。
-- **`run` の stdout の注意**: `run` がコマンドを実行すると、子の stdout/stderr を継承するため子出力と結果 JSON が混在する（結果 JSON は stdout の最終行）。拒否時は結果 JSON のみ。呼び出し側は最終行を parse する。
+- **`run` の stdout の注意**: `run` がコマンドを実行すると、子の stdout/stderr を継承するため子出力と結果 JSON が混在する。結果 JSON の前には必ず改行が 1 つ入る（子出力が改行で終われば空行を挟み、終わらなければ行境界を作る）。最終行は常に結果 JSON。拒否時は結果 JSON のみ。呼び出し側は最終行を parse する。
 
 ### runner 経由の子: 同一プロセスで check_runner_child_env を呼ぶ
 
@@ -80,6 +81,7 @@ uv run --project <tool_root>/tools/devenv --locked python <tool_root>/.agents/sc
 - **別プロセスの CLI `check` で代替しない。** 起動時環境が食い違い、黙って ok になり得る。
 - **allowlist を手で写さない。** Config から再構成する helper に任せる。
 - `run_workflow` に `environment` override を渡す場合は、同じ override を `check_runner_child_env` にも渡す。
+- **`kit_dir` と override の PATH/HOME は絶対パスで渡す。** helper は `kit_dir` を呼び出し時の cwd で絶対化するが、override の中の相対値は子の cwd に依存するため preflight が不成立にする（ok にしない）。
 
 import 使用例（`tools.*` の import は `sys.path.insert(0, str(ROOT))`。dispatch.py と同じ経路）:
 
@@ -104,7 +106,7 @@ from tools.agent_runner import load_config, run_workflow  # noqa: E402
 
 config = load_config(template, personal)  # run_workflow に実際に渡すのと同じ Config
 workflow = "fix"  # run_workflow に実際に渡すのと同じ workflow 名
-kit_dir = Path("<kit_dir>")  # prepare 済み
+kit_dir = Path("<kit_dir>")  # prepare 済み（絶対パス）
 # runner の子 env は os.defpath + Config の allowlist で構成されるため、
 # PATH・HOME を kit へ向ける override を run_workflow と同じものに渡す。
 # PATH の末尾は実 tool が解決できるパスを残す。
@@ -143,6 +145,10 @@ fake gh の呼出し記録は `fake-gh-calls.jsonl` に次の最小項目の JSO
 
 - `fake: true` で fixture 操作であることを明示し、実サービス操作の記録と混同しない。応答も synthetic である旨を `fake: true` で示す。
 - `method` は GET 相当 / POST 相当などの HTTP メソッド、`action` は `read`（GET・HEAD・OPTIONS）か `write`（それ以外）。`argv` は呼び出し引数（非 ASCII・改行を含んでよい）、`pid` は fake gh のプロセス ID。
+- 分類規則（実 gh の読取り/書込みの区別に合わせる）:
+  - 明示 `--method` / `-X` を優先する。分離形（`-X POST`）・`=` 形（`--method=POST`）・短縮形の結合（`-XPOST`・`-X=POST`）を受理する。
+  - `gh api` で明示 method が無い場合、`-f` / `--field` / `-F` / `--raw-field` / `--input`（`--input=FILE`・`-fKEY=VALUE` などの値付き形を含む）があれば暗黙 POST、なければ GET。
+  - api 以外のサブコマンドは、第 2 トークンが書込み動詞（`create`・`comment`・`edit`・`delete`・`close`・`reopen`・`merge`）なら POST 相当（write）、それ以外は GET（read）。
 - 汎用監査基盤は作らない。この記録は試験の証拠であり、実サービスの監査ログではない。
 
 ## 7. 限界

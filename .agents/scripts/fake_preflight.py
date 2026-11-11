@@ -42,6 +42,7 @@ STRIPPED_NAMES = frozenset({"SSH_AUTH_SOCK", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"}
 
 # kit の bin/fake-gh の実体。__PYTHON__ を絶対パスの Python に置換して書き出す。
 # 呼出し記録はスクリプト自身の解決パスから kit の位置を求める（argv[0] の表記に依存しない）。
+# method/action の分類は document 6 節の規則（明示 method・api の暗黙 POST・非 api の書込み動詞）に従う。
 # ネットワーク・実 credential は使わず、synthetic な応答だけを返す。
 FAKE_GH_SOURCE = r"""#!__PYTHON__
 import fcntl
@@ -51,12 +52,42 @@ import sys
 from pathlib import Path
 
 
-def _method(argv: list[str]) -> str:
+# 非 api サブコマンドの書込み動詞（第 2 トークン）。これ以外は読取りとして扱う。
+WRITE_VERBS = {"create", "comment", "edit", "delete", "close", "reopen", "merge"}
+# gh api のフィールド指定。明示 method が無いときは暗黙 POST を意味する。
+FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
+
+
+def _explicit_method(argv: list[str]) -> str:
     for index, value in enumerate(argv):
         if value in ("--method", "-X") and index + 1 < len(argv):
             return argv[index + 1].upper()
         if value.startswith("--method="):
             return value.split("=", 1)[1].upper()
+        # 結合形（-XPOST / -X=POST）。
+        if value.startswith("-X") and len(value) > 2:
+            return value[2:].lstrip("=").upper()
+    return ""
+
+
+def _has_field(argv: list[str]) -> bool:
+    for value in argv[1:]:
+        if value in FIELD_FLAGS or value.startswith(("--field=", "--raw-field=", "--input=")):
+            return True
+        # 短縮形の結合（-fKEY=VALUE / -FKEY=VALUE）。
+        if len(value) > 2 and value[0] == "-" and value[1] in "fF":
+            return True
+    return False
+
+
+def _method(argv: list[str]) -> str:
+    explicit = _explicit_method(argv)
+    if explicit:
+        return explicit
+    if argv and argv[0] == "api":
+        return "POST" if _has_field(argv) else "GET"
+    if len(argv) > 1 and argv[1] in WRITE_VERBS:
+        return "POST"
     return "GET"
 
 
@@ -123,9 +154,13 @@ class _InputError(Exception):
 
 
 def prepare_kit(kit_dir: Path) -> dict[str, str]:
-    """存在しない kit_dir に fake kit を作る。既存パス（symlink 含む）は拒否して上書きしない。"""
+    """存在しない kit_dir に fake kit を作る。既存パス（symlink 含む）は拒否して上書きしない。
+
+    kit_dir は呼び出し時の cwd で絶対化し、kit 内のパスと戻り値を cwd に依存しない絶対パスにする。
+    """
     if os.path.lexists(kit_dir):
         raise _InputError("kit_exists")
+    kit_dir = kit_dir.resolve()
     bin_dir = kit_dir / "bin"
     home = kit_dir / "home"
     # exist_ok なしの mkdir は既存ディレクトリと dangling symlink の両方を拒否する。
@@ -195,6 +230,9 @@ def check_env(child_env: Mapping[str, str], kit_dir: Path) -> EnvCheck:
         failures.append("gh_resolution")
     elif gh_target != os.path.realpath(fake_gh):
         failures.append("gh_symlink")
+    # import 経由の cwd 依存な相対解決を ok にしない防御（入口の kit 絶対化で保証される）。
+    if resolved is not None and not Path(resolved).is_absolute():
+        failures.append("gh_not_absolute")
 
     # fake-gh が実行可能で、shebang が絶対パスの Python であること。
     if not (fake_gh.is_file() and os.access(fake_gh, os.X_OK)):
@@ -215,6 +253,8 @@ def check_env(child_env: Mapping[str, str], kit_dir: Path) -> EnvCheck:
         failures.append("home")
     elif any(home.iterdir()):
         failures.append("home_not_empty")
+    if child_home is not None and not Path(child_home).is_absolute():
+        failures.append("home_not_absolute")
 
     # credential 様名・STRIPPED_NAMES が子 env に残っていないこと（名前の検査。値は出力しない）。
     if any(CREDENTIAL_PATTERN.search(name) or name in STRIPPED_NAMES for name in child_env):
@@ -249,6 +289,8 @@ def check_runner_child_env(
     workflow の全 assignment（全 role の一次担当 + fallback、self を除く）の子 env を runner と同じ規則で
     再構成して検査する。不成立なら呼び出し側は run_workflow を呼ばない。
     """
+    # 呼び出し時の cwd で絶対化し、検査と preflight.json の kit_dir を cwd に依存しない絶対パスにする。
+    kit_dir = kit_dir.resolve()
     depth_failed = False
     try:
         # runner 自身の gate をそのまま使う（非ゼロ値で失敗・"0" は許容・不正値は失敗）。
@@ -326,6 +368,8 @@ def _run(kit_dir: Path, command: list[str]) -> int:
         return 1
     # cwd・stdout・stderr は継承する。
     completed = subprocess.run(command, env=child_env, check=False)
+    # 子出力が末尾改行なしでも行境界を保証する（改行で終われば空行を挟む）。最終行は常に結果 JSON。
+    print()
     print(json.dumps({"executed": True, "ok": True, "exit_code": completed.returncode}))
     return completed.returncode
 
@@ -354,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command_name == "prepare":
             print(json.dumps(prepare_kit(kit_dir), ensure_ascii=False))
             return 0
+        # 相対 kit は呼び出し時の cwd で絶対化し、子へ渡す PATH/HOME を常に絶対パスにする。
+        kit_dir = kit_dir.resolve()
         if args.command_name == "check":
             return _check(kit_dir)
         command: list[str] = list(args.command)
