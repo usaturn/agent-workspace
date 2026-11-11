@@ -260,15 +260,17 @@ PY
 # 1 回目の退避を上書きすると、成功表示のまま更新前の models.json を失う。固定の時刻を返す
 # fake の date で同じ秒の再実行を作り、最初の更新前の内容がどれかの退避に残ることを確かめる。
 # 退避名の文字列は照合しない。
-test_setup_alibaba_keeps_backup_on_same_second_rerun() {
+test_setup_keeps_backup_on_same_second_rerun() {
+    local script="$1" provider="$2"
+    shift 2
     local home bin models original backup found
     local -a backups
-    home="${TEST_ROOT}/setup-alibaba-same-second"
-    bin="${TEST_ROOT}/setup-alibaba-same-second-bin"
+    home="${TEST_ROOT}/setup-same-second-${provider}"
+    bin="${TEST_ROOT}/setup-same-second-${provider}-bin"
     mkdir -p "${home}/.pi/agent" "$bin"
     models="${home}/.pi/agent/models.json"
-    original="${TEST_ROOT}/setup-alibaba-same-second-original.json"
-    printf '%s\n' '{"providers":{"alibaba":{"models":[{"id":"user-original"}]},"deepinfra-distill":{"models":[{"id":"openai/gpt-oss-20b"}]}}}' > "$models"
+    original="${TEST_ROOT}/setup-same-second-${provider}-original.json"
+    printf '{"providers":{"%s":{"models":[{"id":"user-original"}]},"deepinfra-distill":{"models":[{"id":"openai/gpt-oss-20b"}]}}}\n' "$provider" > "$models"
     cp "$models" "$original"
     cat > "${bin}/date" <<'DATE_EOF'
 #!/bin/sh
@@ -276,10 +278,9 @@ printf '%s\n' '20261111-120000'
 DATE_EOF
     chmod +x "${bin}/date"
     for _ in 1 2; do
-        env -u PI_CODING_AGENT_DIR -u MAAS_ANTHROPIC_TOKEN \
-            HOME="$home" PATH="${bin}:${PATH}" \
-            zsh "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" >/dev/null 2>&1 \
-            || fail "setup_pi_alibaba.zsh must succeed when it reruns in the same second"
+        env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN -u MAAS_ANTHROPIC_TOKEN \
+            HOME="$home" PATH="${bin}:${PATH}" "$@" zsh "$script" >/dev/null 2>&1 \
+            || fail "${script##*/} must succeed when it reruns in the same second"
     done
     mapfile -t backups < <(find "${home}/.pi/agent" -maxdepth 1 -name 'models.json.bak.*')
     assert_eq "${#backups[@]}" 2 "each run must keep its own models.json backup"
@@ -291,7 +292,7 @@ DATE_EOF
         fi
     done
     [ "$found" -eq 1 ] \
-        || fail "setup_pi_alibaba.zsh must keep the first models.json backup when it reruns in the same second"
+        || fail "${script##*/} must keep the first models.json backup when it reruns in the same second"
 }
 
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
@@ -390,7 +391,8 @@ test_setup_backs_up_modified_config
 test_setup_if_absent_preserves_user_edits
 test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
 test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
-test_setup_alibaba_keeps_backup_on_same_second_rerun
+test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
+test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
 make_fake_pi
 test_remove_distill_fails_when_manifest_residue_remains
 test_remove_distill_fails_when_still_registered

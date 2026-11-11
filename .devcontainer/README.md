@@ -1273,7 +1273,8 @@ pidid
 `setup_pi.zsh` は、`models.json` をバックアップしてから `providers.deepinfra` だけを
 置き換え（他のプロバイダはそのまま）、`~/.local/bin/pidid` を置き、
 `setup_pi_superagents.zsh --if-absent` で共通ヘルパと `pidid` の tier 設定を置く。
-他のランチャーの tier 設定は変えない。`pi --list-models deepinfra` に
+同じ秒に再実行して退避名が重なる場合も、既存のバックアップは上書きせず、連番を付けた
+名前へ退避する。他のランチャーの tier 設定は変えない。`pi --list-models deepinfra` に
 `deepseek-ai/DeepSeek-V4.1-Flash-1017` の行があれば反映できている
 （`authHeader: true` の provider は、トークンが無いと一覧に出ない）。
 
