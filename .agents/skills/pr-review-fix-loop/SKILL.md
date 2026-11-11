@@ -69,7 +69,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - 各 `run_roles.py` の出力は、結果の転記・取込・accept の後に review-fix-planning の `cleanup_roles.py` で worktree の登録だけを外す。`roles.json`・ログ・receipt・出力は `cycle-end` が読むので残す。retained/exit2/`roles.json` 不在のときは消さず、完全パスと理由を最終報告へ渡す。
    - review-fix-planning は、状況コメント（判断の記録）を投稿して、`fixes_pushed`・`no_fix_needed`・`stopped` のどれかで終わる。
 4. **`cycle-end`**: 呼ぶ前に、この計画の全 role-run の cleanup が済んだことを planner の報告で確認する（role-run が無いサイクルはこの確認を省略する）。`ROUND_DIR` と role 出力はまだ消さない。次の引数を付けて呼ぶ。
-   - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、その完全パスを渡す。実際の割り当ての記録に使う。
+   - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、その完全パスを渡す。実際の割り当ての記録に使う。self-review を復旧した run では、`roles.json` を持つ復旧側の出力先を渡す。失敗した元の出力先は復旧の記録（`<planning_file>.recovery`）の `previous.output_dir` で追える。
    - `--finalize-result <file>` と `--round-dir <dir>`: 結果が `no_fix_needed` のとき。finalize.py の `--result-file` と、記録・本文・検証記録を置いたディレクトリ（`ROUND_DIR`）。
    - `--record-file <file>`: 状況コメントを投稿できなかったときだけ。投稿しようとした記録の JSON。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。
@@ -101,6 +101,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 ## 止まったとき（中断・再開・回収）
 
+- 失敗を直して続けるか止まるかの分類は `.agents/recoverable-failures.md` に従う。復旧してよい失敗は停止理由にせず、上限の中で直して続ける。
 - **再開**: `status --run <run_dir>`（PR しか分からなければ `status <PR>`）の `next` を実行する。状態は `<review_dir>/loop/` にだけあり、会話の記憶に頼らない。保存済みの `options.hold_action`（旧 run の null を含む）を維持し、新規起動の既定値で上書きしない。
 - **`review` の終了コード 3（`interrupted_review`）**: 前のレビューが結果を残さずに止まった。レビュアーを起動し直さない。runner とレビュアーのプロセスが残っていないことを `ps` などで確かめ、その事実を `recover --run <run_dir> --operator-confirmed-stopped "<確かめた事実>"` に渡す。記録した資源だけを回収し、run は `abandoned` になる。続けるときは `start` からやり直す。
 - **終了コード 7（`resources`）**: 同じく、停止を確かめてから `recover` に事実を渡す。確かめられないときは、ロックと資源を残したまま、完全パスを利用者に報告して止まる。

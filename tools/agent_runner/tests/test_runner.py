@@ -68,12 +68,14 @@ class FakeAdapter:
         outcome_state: State | None = None,
         reported_state: State | None = None,
         identity: Identity | None = None,
+        denied_tools: list[str] | None = None,
     ) -> None:
         self.options = options or {}
         self.env = env or {}
         self.outcome_state: State | None = outcome_state
         self.reported_state: State | None = reported_state
         self.identity = identity or Identity()
+        self.denied_tools: list[str] = denied_tools or []
 
     def prepare(self, context: AdapterContext) -> LaunchSpec:
         return LaunchSpec(
@@ -93,7 +95,9 @@ class FakeAdapter:
         receipt = (
             Receipt.model_validate_json(context.receipt_path.read_bytes()) if context.receipt_path.exists() else None
         )
-        return AdapterOutcome(receipt, self.identity, self.outcome_state, self.reported_state)
+        return AdapterOutcome(
+            receipt, self.identity, self.outcome_state, self.reported_state, denied_tools=self.denied_tools
+        )
 
 
 @contextlib.contextmanager
@@ -318,6 +322,17 @@ def test_reported_state_survives_replacement_without_affecting_fallback(reposito
     assert replaced_by_runner.reported_state == "success"
     assert recovered.state == "success" and recovered.reported_state == "success"
     assert (batch.state, result.actual_agent) == ("success", "c")
+
+
+def test_denied_tools_are_kept_in_the_attempt_record(repository: Path) -> None:
+    batch = run_workflow(
+        configuration(),
+        "audit",
+        "prompt",
+        repository,
+        adapter_loader=lambda _: FakeAdapter(denied_tools=["Bash"]),
+    )
+    assert batch.results[0].attempts[0].denied_tools == ["Bash"]
 
 
 def _ok_flag(payload: object) -> bool:

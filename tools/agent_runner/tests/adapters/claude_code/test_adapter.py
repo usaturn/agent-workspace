@@ -91,10 +91,16 @@ def test_assistant_model_overrides_init_model(context: AdapterContext) -> None:
     assert outcome.identity.model == "claude-opus-5-5"
 
 
-def test_permission_denials_report_awaiting_approval(context: AdapterContext) -> None:
-    denials: list[dict[str, object]] = [{"tool": "Bash", "command": "rm -rf /"}]
+def test_permission_denials_do_not_discard_a_completed_result(context: AdapterContext) -> None:
+    denials: list[dict[str, object]] = [
+        {"tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": {"command": "rm -rf build"}},
+        {"tool_name": "Write", "tool_use_id": "toolu_2", "tool_input": {"file_path": "/x"}},
+    ]
     outcome = _collect(context, _init(), _result(denials=denials))
-    assert outcome.receipt is not None and outcome.receipt.status == "awaiting_approval"
+    receipt = outcome.receipt
+    assert receipt is not None and receipt.status == "success"
+    assert receipt.payload == {"ok": True}
+    assert outcome.denied_tools == ["Bash", "Write"]
 
 
 @pytest.mark.parametrize(

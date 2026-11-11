@@ -17,7 +17,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 
 from tools.agent_runner import (  # noqa: E402
+    Assignment,
     Config,
     ConfigError,
     RunnerError,
@@ -57,6 +58,9 @@ verifier = load_module("planning_fix_dispatch", ROOT / ".agents/skills/review-ve
 findings = verifier.load_review_findings()
 review_target = load_module("planning_review_target", ROOT / ".agents/scripts/review_target.py")
 review_entry = load_module("planning_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
+
+RESERVATION_SCHEMA = "review-fix-planning/self-review-reservation/v1"
+RECOVERY_SCHEMA = "review-fix-planning/self-review-recovery/v1"
 
 
 class RoleInputError(ValueError):
@@ -157,14 +161,82 @@ def read_json(path: Path) -> Any:
         raise RoleInputError("invalid JSON input") from None
 
 
-def reserve_review(path: Path, data: RoleInput) -> None:
-    """失敗も一度として残す。slotを戻す・別HEADで上限をリセットする操作はない。"""
+def _require_planning_path(path: Path) -> None:
     if not path.is_absolute() or path.is_symlink():
         raise RoleInputError("planning_file must be absolute and not a symlink")
     if not path.is_file():
         raise RoleInputError(
             "planning_file must be an existing file; create the provisional v2 planning before launching"
         )
+
+
+def _planning_document(path: Path) -> dict[str, Any]:
+    try:
+        planning = findings.validate_document(read_json(path))
+    except findings.FindingsError:
+        planning = None
+    if planning is None or planning.get("schema") != "review-findings/v2" or planning.get("kind") != "planning":
+        raise RoleInputError("planning_file must be a complete v2 planning document")
+    return planning
+
+
+def _json_object(value: Any) -> dict[str, Any] | None:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
+
+
+def _all_attempts_stopped(results: Any) -> bool:
+    """前回の roles.json の試行がすべて停止確認済みか。形が読めない場合も確認済みとしない。"""
+    if not isinstance(results, list):
+        return False
+    for raw_result in cast(list[Any], results):
+        result = _json_object(raw_result)
+        if result is None:
+            return False
+        attempts = result.get("attempts")
+        if not isinstance(attempts, list):
+            return False
+        for raw_attempt in cast(list[Any], attempts):
+            attempt = _json_object(raw_attempt)
+            if attempt is None or attempt.get("stop_confirmed") is not True:
+                return False
+    return True
+
+
+def _assignment_record(assignments: Mapping[str, Assignment]) -> dict[str, dict[str, list[str]]]:
+    return {
+        role: {"agents": list(assignments[role].agents), "fallback": list(assignments[role].fallback)}
+        for role in ("self-review", "fix-check")
+    }
+
+
+def _link_evidence(path: Path, record: Mapping[str, Any], *, prefix: str, exists_reason: str) -> None:
+    """JSON を一時ファイルに書いてから os.link で置く。置き先が既にあれば失敗する（途中状態を残さない）。"""
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=prefix, delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    except FileExistsError:
+        raise RoleInputError(exists_reason) from None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def reserve_review(path: Path, data: RoleInput, output_dir: Path, *, assignments: Mapping[str, Assignment]) -> None:
+    """失敗も一度として残す。slotを戻す・別HEADで上限をリセットする操作はない。
+
+    同じロックの中で、planning の書き換えが成功した後に予約の証跡を置く。間で落ちたときは
+    「予約あり・証跡なし」になり、--recover-from は証跡の検査で止まる（証跡を先に置くと、
+    予約が無いのに予約も復旧もできない状態が残る）。
+    """
+    _require_planning_path(path)
+    reservation = path.with_name(path.name + ".reservation")
     lock = path.with_suffix(path.suffix + ".review-lock")
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -173,12 +245,10 @@ def reserve_review(path: Path, data: RoleInput) -> None:
     identity = os.fstat(fd)
     temporary: Path | None = None
     try:
-        try:
-            planning = findings.validate_document(read_json(path))
-        except findings.FindingsError:
-            planning = None
-        if planning is None or planning.get("schema") != "review-findings/v2" or planning.get("kind") != "planning":
-            raise RoleInputError("planning_file must be a complete v2 planning document")
+        if os.path.lexists(reservation):
+            raise RoleInputError("self-review reservation evidence already exists; a reservation is never released")
+        before = path.read_bytes()
+        planning = _planning_document(path)
         if planning["pr"] != data.pr.model_dump() or planning["reviewed_head"] != data.source_head:
             raise RoleInputError("planning PR/source_head mismatch")
         if any(activity["stage"] == "pre_push_review" for activity in planning["activities"]):
@@ -189,15 +259,32 @@ def reserve_review(path: Path, data: RoleInput) -> None:
             {"stage": "pre_push_review", "actor": planning["planner"], "seconds": None, "waiting_seconds": None}
         )
         findings.validate_document(planning)
+        written = (json.dumps(planning, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=".review-reserve-", delete=False
+            mode="wb", dir=path.parent, prefix=".review-reserve-", delete=False
         ) as stream:
             temporary = Path(stream.name)
-            stream.write(json.dumps(planning, ensure_ascii=False, indent=2) + "\n")
+            stream.write(written)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
         temporary = None
+        _link_evidence(
+            reservation,
+            {
+                "schema": RESERVATION_SCHEMA,
+                "pr": data.pr.model_dump(),
+                "source_head": data.source_head,
+                "revision": data.revision,
+                "output_dir": str(output_dir.absolute()),
+                "planning_sha256_before": hashlib.sha256(before).hexdigest(),
+                "planning_sha256_after": hashlib.sha256(written).hexdigest(),
+                "assignments": _assignment_record(assignments),
+                "reserved_at": datetime.now(UTC).isoformat(),
+            },
+            prefix=".review-reservation-",
+            exists_reason="self-review reservation evidence already exists; a reservation is never released",
+        )
     finally:
         os.close(fd)
         if temporary is not None:
@@ -208,6 +295,103 @@ def reserve_review(path: Path, data: RoleInput) -> None:
             current = None
         if current is not None and (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
             lock.unlink()
+
+
+def _recover_review(
+    planning_file: Path,
+    data: RoleInput,
+    output_dir: Path,
+    recover_from: Path,
+    assignments: Mapping[str, Assignment],
+) -> Path:
+    """予約の証跡と前回の出力先から未実施と判定し、予約の代わりに復旧の記録を 1 回だけ残す。
+
+    判定のどれかに当たれば何も書かずに止まる。記録は os.link で置くので、2 回目の復旧は
+    既にある記録で失敗する（上限を守る側に倒れる）。planning は書き換えない。
+    """
+    _require_planning_path(planning_file)
+    if output_dir.absolute() == recover_from.absolute():
+        raise RoleInputError("--recover-from must name the failed run's output directory, not the new one")
+    planning = _planning_document(planning_file)
+    reserved = [activity for activity in planning["activities"] if activity["stage"] == "pre_push_review"]
+    if len(reserved) != 1:
+        raise RoleInputError("recovery requires exactly one pre_push_review reservation in planning_file")
+    reservation_path = planning_file.with_name(planning_file.name + ".reservation")
+    if not reservation_path.is_file():
+        raise RoleInputError("recovery requires the reservation evidence; records without it are not recovered")
+    evidence = _json_object(read_json(reservation_path))
+    if (
+        evidence is None
+        or evidence.get("schema") != RESERVATION_SCHEMA
+        or evidence.get("pr") != data.pr.model_dump()
+        or evidence.get("source_head") != data.source_head
+        or evidence.get("revision") != data.revision
+        or evidence.get("output_dir") != str(recover_from.absolute())
+        or evidence.get("assignments") != _assignment_record(assignments)
+    ):
+        raise RoleInputError("reservation evidence does not match this run; recovery is refused")
+    if hashlib.sha256(planning_file.read_bytes()).hexdigest() != evidence.get("planning_sha256_after"):
+        raise RoleInputError("planning_file changed after the reservation; recovery is refused")
+    recovery_path = planning_file.with_name(planning_file.name + ".recovery")
+    if os.path.lexists(recovery_path):
+        raise RoleInputError("a recovery record already exists; recovery is allowed only once per planning_file")
+    if any(recover_from.glob("*/attempt-*")):
+        raise RoleInputError("the previous run launched a reviewer; recovery is refused")
+    roles_bytes: bytes | None = None
+    previous_roles: dict[str, Any] | None = None
+    roles_path = recover_from / "roles.json"
+    if roles_path.exists():
+        try:
+            roles_bytes = roles_path.read_bytes()
+            document = json.loads(roles_bytes)
+        except OSError, ValueError:
+            raise RoleInputError("the previous roles.json cannot be read; recovery is refused") from None
+        if not isinstance(document, dict):
+            raise RoleInputError("the previous roles.json cannot be read; recovery is refused")
+        previous_roles = cast(dict[str, Any], document)
+        previous_request = _json_object(previous_roles.get("request"))
+        previous_batch = _json_object(previous_roles.get("batch"))
+        if (
+            previous_request is None
+            or previous_batch is None
+            or previous_request.get("pr") != data.pr.model_dump()
+            or previous_request.get("source_head") != data.source_head
+            or previous_request.get("revision") != data.revision
+            or previous_roles.get("review_changes") != []
+            or previous_batch.get("outside_changes") != []
+            or previous_batch.get("checkout_audit") != []
+        ):
+            raise RoleInputError(
+                "the previous roles.json does not describe an unperformed review; recovery is refused"
+            )
+        if not _all_attempts_stopped(previous_batch.get("results")):
+            raise RoleInputError("the previous run has an attempt whose stop is not confirmed; recovery is refused")
+    pending_self: list[str] | None = None
+    if previous_roles is not None:
+        self_prompts = _json_object(previous_roles.get("self_prompts"))
+        if self_prompts is not None:
+            pending_self = list(self_prompts)
+    _link_evidence(
+        recovery_path,
+        {
+            "schema": RECOVERY_SCHEMA,
+            "pr": data.pr.model_dump(),
+            "source_head": data.source_head,
+            "revision": data.revision,
+            "reservation": evidence,
+            "previous": {
+                "output_dir": str(recover_from.absolute()),
+                "roles_sha256": hashlib.sha256(roles_bytes).hexdigest() if roles_bytes is not None else None,
+                "pending_self": pending_self,
+            },
+            "reason": "not_launched",
+            "output_dir": str(output_dir.absolute()),
+            "recorded_at": datetime.now(UTC).isoformat(),
+        },
+        prefix=".review-recovery-",
+        exists_reason="a recovery record already exists; recovery is allowed only once per planning_file",
+    )
+    return recovery_path
 
 
 def write_exceptions(config: Config, data: RoleInput) -> tuple[str, ...]:
@@ -282,8 +466,11 @@ def run(
     *,
     planning_file: Path | None = None,
     fix_input: Mapping[str, Any] | None = None,
+    recover_from: Path | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> BatchResult:
+    if recover_from is not None and phase != "self-review":
+        raise RoleInputError("--recover-from is only valid with --phase self-review")
     selected = project(config, phase)
     if phase == "self-review":
         reject_codex_review_agents(selected, "fix", ("self-review", "fix-check"))
@@ -313,10 +500,26 @@ def run(
     # 1 回枠の予約より前に求める。求められなければ枠を消費せずに止まる
     exceptions = write_exceptions(selected, data) if phase == "self-review" else ()
     context = None
+    recovery: Path | None = None
     if phase == "self-review":
         if planning_file is None or fix_input is None:
             raise RoleInputError("self-review requires planning_file and fix_input")
         context = fix_context(fix_input, data, selected)
+        # 予約・復旧の記録の前に止める（#891）。planning も出力先も fix-check の review_dir の外に置く
+        review_root = Path(context["request"]["review_dir"]).resolve()
+        if any(
+            candidate == review_root or review_root in candidate.parents
+            for candidate in (planning_file.resolve(), output_dir.absolute().resolve())
+        ):
+            raise RoleInputError(
+                "planning_file and output_dir must be outside the fix-check review_dir; "
+                "create an independent fix-check staging (references/execution.md)"
+            )
+        role_prompts["self-review"] += (
+            f"\nReview the whole PR from its base to revision {data.revision} "
+            f"with pr-review --review-commit {data.revision}; do not narrow the review to the adopted fixes. "
+            "fix-check separately checks source_head..revision."
+        )
         attached = {key: value for key, value in context.items() if key not in {"review_snapshot", "skill_body"}}
         role_prompts["fix-check"] += (
             "\nUse review-verify mode fix_check with exactly the supplied seven input fields. "
@@ -335,7 +538,12 @@ def run(
             + "\nApplied skill:\n"
             + context["skill_body"]
         )
-        reserve_review(planning_file, data)
+        if recover_from is not None:
+            recovery = _recover_review(
+                planning_file, data, output_dir, recover_from, selected.workflows["fix"].assignments
+            )
+        else:
+            reserve_review(planning_file, data, output_dir, assignments=selected.workflows["fix"].assignments)
     prompt = (
         "Perform ONLY the instruction for your actual Request.role from role_prompts. "
         "Never execute another role or invoke another agent. These prompts are independent complete inputs. "
@@ -373,6 +581,7 @@ def run(
         "batch": batch.model_dump(mode="json"),
         "self_prompts": self_prompts,
         "review_changes": changes,
+        "recovery": str(recovery) if recovery is not None else None,
     }
     (batch.artifact_dir / "roles.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -430,6 +639,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--planning-file", type=Path)
     parser.add_argument("--fix-input", type=Path)
+    parser.add_argument("--recover-from", type=Path)
     parser.add_argument("--template", type=Path, default=ROOT / ".devcontainer/agent-runner.toml")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--assign", action="append", default=[], metavar="ROLE=AGENT")
@@ -482,6 +692,7 @@ def _execute(args: argparse.Namespace) -> int:
             args.output_dir,
             planning_file=args.planning_file,
             fix_input=read_json(args.fix_input) if args.fix_input else None,
+            recover_from=args.recover_from,
         )
         saved = read_json(batch.artifact_dir / "roles.json")
     except CheckoutAuditError as error:

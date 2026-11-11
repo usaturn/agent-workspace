@@ -224,6 +224,9 @@ class Attempt(StrictModel):
     request_path: Path | None = None
     sensitive_paths: list[Path] = Field(default_factory=list[Path])
     payload: Payload = None
+    # Tool names observed as denied; diagnostic only, never used for state or fallback.
+    # Records written before the field existed read as empty.
+    denied_tools: list[str] = Field(default_factory=list[str])
 
 
 class Result(StrictModel):

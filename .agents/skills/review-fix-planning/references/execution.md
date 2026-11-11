@@ -88,7 +88,7 @@ Requestはそのattemptの実request.json、source_rootはcommitを持ちorigin�
 
 ### 修正確認の固定入力
 
-`FIX_INPUT` は #562 の7項目だけ。repositoryはrequestと同じ修正のworktree（HEADがto）、from=source_head、to=local revision、fix_idsは採用した元ID、fix_sectionsは採用変更/検証を含むSpec Fix節の全文。verified_fileは確認済み一覧の絶対パス、review_dirは専用保存先の絶対パス。既存parserでv1/v2を検査し、一覧のpr/source HEADをrequestと照合してから1回枠を予約する。request・fix_input・確認済み一覧・planningの取り違えや不正では、起動も枠の消費もしない。review_dirの状態、`--output-dir` の親、入れ子の起動は予約前に確かめないので、下の独立stagingの手順に従い、出力先は既存の作業ディレクトリの中に新しく作る。
+`FIX_INPUT` は #562 の7項目だけ。repositoryはrequestと同じ修正のworktree（HEADがto）、from=source_head、to=local revision、fix_idsは採用した元ID、fix_sectionsは採用変更/検証を含むSpec Fix節の全文。verified_fileは確認済み一覧の絶対パス、review_dirは専用保存先の絶対パス。既存parserでv1/v2を検査し、一覧のpr/source HEADをrequestと照合してから1回枠を予約する。request・fix_input・確認済み一覧・planningの取り違えや不正では、起動も枠の消費もしない。予約の前に、planning・`--output-dir` が fix-check の `review_dir` の中にある（resolveした後）場合も終了コード 2 で止まり、planningも出力先も変えない（#891）。review_dirのほかの状態、`--output-dir` の親、入れ子の起動は予約前に確かめないので、下の独立stagingの手順に従い、出力先は既存の作業ディレクトリの中に新しく作る。自己レビューの範囲（baseからrevisionまでのPR全体。採用した修正だけに狭めない）は `run_roles.py` が依頼文の末尾に入れるので、司令塔は依頼文で範囲を狭めない。修正の確認（source_head → revision）は fix-check が行う。
 
 PR再レビューの保存とfix-check監査が混ざらないよう、司令塔が自分の一意なscratch内に **独立したfix-check stagingレビュー領域**を作る。必要な確認済み入力だけをコピーし、input/保存先のsymlinkを使わない。stagingはreview_dirとして渡す正式な保存先で、外部担当はそこへ直接書かない。変更が観測されたら消去せず、acceptedに見せない。accept/validator後に、司令塔が成果2件を同じ内容でREVIEW_DIR/verifiedへ取り込み、要約mdを作る。既存成果と同名で異なる内容なら無断上書きせず止める。
 
@@ -110,12 +110,28 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 self-review・fix-checkには、runtimeが `codex` の担当も、一次担当にもfallbackにも割り当てられない（#731）。codexは `writes=false` の役割を `-s read-only` のsandboxで起動し、uvのキャッシュ・一時ディレクトリ・保存先のどこにも書けないので、pr-review・review-verifyのhelperを起動できず、1回枠だけを消費する。run_rolesは設定を確認した段階で止まる。判定は `review-verify/scripts/dispatch.py` の `assigned_read_only_sandbox`（loopのinspectとdispatchのfix-checkも同じ判定を使う）。implementは対象外（`workspace-write` で起動する）。
 
+### 失敗した run からの復旧（1 回だけ）
+
+`run_roles.py` が失敗したら（終了コード 1 または 2）、終了コード 1 のときは `pending_self` を実行せず、復旧を試す前にplanningを更新しない（予約の後のハッシュが合わなくなる）。予約を消費した可能性があるなら、入力（新しいstagingの `--fix-input`・新しい `--output-dir`）を直して `--recover-from` に失敗した run の出力先を指定し、1 回だけ再実行する（利用者に尋ねない）。`PREVIOUS_REVIEW_RUN` は失敗した run の `--output-dir` とし、`--output-dir` に同じパスを渡さない。requestのrepository・source_head・revisionと担当は変えない。予約の前に止まった場合は、`--recover-from` を付けず入力を直して通常どおり再実行する。
+
+```bash
+REVIEW_RUN="$ROUND_DIR/self-review-2"
+uv run --project "$TOPLEVEL/tools/devenv" --locked python \
+  "$TOPLEVEL/tools/agent_runner/with_keys.py" -- \
+  python "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
+  --phase self-review --request "$ROLE_INPUT" --output-dir "$REVIEW_RUN" \
+  --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT" \
+  --recover-from "$PREVIOUS_REVIEW_RUN"
+```
+
+復旧してよいかはhelperが判定する（`.agents/recoverable-failures.md`）。予約の証跡 `<planning_file>.reservation` と前回の出力先から未実施と判定したときだけ、予約の代わりに復旧の記録 `<planning_file>.recovery` をplanningの隣に残して起動する。planningは書き換えず、予約は 1 件のまま。証跡と復旧の記録は中身がJSONでも名前に `.json` を付けない（`review_findings.py stats` は `verified/*.json` をすべて検査し、`kind` の無いJSONで止まる）。`--recover-from` が終了コード 2 で拒否したら、従来どおり止まり、`stop_reason` に拒否の理由と復旧を試みたことを書く。
+
 ### 回数と受け取り
 
 - PLANNING_JSONは司令塔が起動前に作る仮のv2 planning（SKILL.md 5節の手順5）。形は `.agents/review-findings.md` 6章のv2例と同じで、`outcome` は仮の `stopped`、`comment_id` はnull、`activities` に `pre_push_review` を入れない。共有定義の「サイクルの最後に書く」は、最後に同じファイルを更新することで満たす（共有定義は変えない）。
-- run_roles.pyがpr/source_headを照合し、起動前に排他lockと一括置換で `activities.stage=pre_push_review` を1枠予約する。司令塔は手で予約しない。**この件数が自己レビュー呼出数**。同時/2回目は拒否。失敗/中断でも枠を戻さず、時間は未計測nullから始める。最後の更新でも予約の行を消さない。
-- roles.json: request、実batch、self_prompts、review_changes。stdoutはstate/artifact_dir/pending_self/outside_changes/unprotected_changes/checkout_audit/review_changes。exit 0は依頼の回収（selfを含む）、1は失敗/未停止/領域変更、2は入力/設定/起動失敗（run_roles自身の入力の誤りはstderrに理由を出す）。exit 0はレビュー合格でない。領域変更はrunnerが保護するcheckout（requestの`repository`のcheckoutとmain worktree）の変化と監査できない登録（`outside_changes`）だけで、ほかのcheckoutの変化・回収（`unprotected_changes`。多くは他セッションのworktree）はexitに影響しない。
-- all-self/混合のself_promptsは司令塔が実行。実行していないものを完了にしない。レビューと修正確認の両方を回収する。
+- run_roles.pyがpr/source_headを照合し、起動前に排他lockと一括置換で `activities.stage=pre_push_review` を1枠予約する。司令塔は手で予約しない。**この件数が自己レビュー呼出数**。同時/2回目は拒否。失敗/中断でも枠を戻さず、時間は未計測nullから始める。最後の更新でも予約の行を消さない。`--recover-from` の復旧は予約を足さない（件数は 1 のまま）。復旧の記録も件数に足さない。
+- roles.json: request、実batch、self_prompts、review_changes、recovery（復旧の記録の絶対パス。復旧でなければnull）。stdoutはstate/artifact_dir/pending_self/outside_changes/unprotected_changes/checkout_audit/review_changes。exit 0は依頼の回収（selfを含む）、1は失敗/未停止/領域変更、2は入力/設定/起動失敗（run_roles自身の入力の誤りはstderrに理由を出す）。exit 0はレビュー合格でない。領域変更はrunnerが保護するcheckout（requestの`repository`のcheckoutとmain worktree）の変化と監査できない登録（`outside_changes`）だけで、ほかのcheckoutの変化・回収（`unprotected_changes`。多くは他セッションのworktree）はexitに影響しない。
+- all-self/混合のself_promptsは司令塔が実行（失敗した run の終了コード 1 のときは実行しない。上の復旧の手順）。実行していないものを完了にしない。レビューと修正確認の両方を回収する。
 - `fix-check-receipt/dispatch.json` は既存dispatcherの固定request/verified/skill/time_limits/snapshot/verifierと、同じbatchからfix-checkだけを抽出した実結果。誰かが停止未確認ならaccept可能なsuccessを作らない。外部結果は次で受け取る。
 
 ```bash

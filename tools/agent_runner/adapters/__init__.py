@@ -39,6 +39,8 @@ class AdapterOutcome:
     state: State | None = None
     # An earlier classification before adapter checks; never used to decide state.
     reported_state: State | None = None
+    # Tool names observed as denied; reference only, never used to decide state or fallback.
+    denied_tools: list[str] = field(default_factory=list[str])
 
 
 @runtime_checkable

@@ -70,7 +70,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 
 v2のplanner/各seatsに、共有形式のprovenance（agent/role/provider/effort/session/CLI/run/request/skills）を残す。既存runner/helperの実測を使い、unknown/nullを設定値や別attemptの成功で埋めない。hyphenの実Request役割と、共有形式のself_review/fix_checkを混同しない。識別情報の共通形式そのものは変えない。
 
-planning.jsonはreview-findings/v2。自己レビューの前に司令塔が仮の版を作り（SKILL.md 5節の手順5）、activitiesのstage=pre_push_review枠はrun_roles.pyが起動前に1件予約して、失敗でも残す。この件数と、自己レビュー/修正確認/待機の実時間は別に記録する。未実施を実測0にしない。
+planning.jsonはreview-findings/v2。自己レビューの前に司令塔が仮の版を作り（SKILL.md 5節の手順5）、activitiesのstage=pre_push_review枠はrun_roles.pyが起動前に1件予約して、失敗でも残す。この件数と、自己レビュー/修正確認/待機の実時間は別に記録する。未実施を実測0にしない。復旧の記録（`<planning_file>.recovery`）があれば、状況コメントにその完全パスと理由を書く。復旧でも予約の件数は 1 のままで、復旧の記録を件数に足さない。
 
 ## 5. ファイルを作り、検査する
 

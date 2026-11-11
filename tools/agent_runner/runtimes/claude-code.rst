@@ -42,16 +42,34 @@ stdin へ渡す。
 成功・失敗の判定
 ----------------
 
+上から順に判定する。
+
 - ``result`` イベントが無い → ``response_failed``（stderr・assistant 本文の
   認証・承認パターンがあれば ``awaiting_authentication`` / ``awaiting_approval``）。
+- ``subtype == "success"`` かつ ``is_error`` が偽で、最終テキストを
+  result_shape に従って payload にできる → ``success``。
+  json は全文または単一の `` ```json `` フェンスを object として parse、
+  text は非空白文字列。拒否の履歴（``permission_denials``）があっても、
+  完了した成果は捨てない。
 - ``result.permission_denials`` が非空 → ``awaiting_approval``。
-- ``subtype == "success"`` かつ ``is_error`` が偽 → 最終テキストを
-  result_shape に従って payload にする（json は全文または単一の
-  `` ```json `` フェンスを object として parse、text は非空白文字列）。
-  解釈できなければ ``response_failed``。
+- ``subtype == "success"`` かつ ``is_error`` が偽だが payload を解釈できない
+  → ``response_failed``。
 - ``subtype`` が interrupt / abort / cancel 系 → ``interrupted``。
 - それ以外の ``is_error`` / 非 success subtype → 本文・stderr の
   認証・承認パターンを優先し、無ければ ``response_failed``。
+
+拒否の記録
+----------
+
+``permission_denials`` の要素は
+``{tool_name: string, tool_use_id: string, tool_input: object}`` の形
+（CLI のスキーマ定義）。最後の ``result`` イベントの ``permission_denials`` が
+list のとき、各要素の ``tool_name`` だけを ``AdapterOutcome.denied_tools`` に
+並べる。要素が object でない・``tool_name`` が文字列でないときは ``"unknown"``
+を入れ、件数は拒否の件数と一致させる。list でなければ空。
+``tool_input`` は記録しない（コマンド本文などに秘密情報が混ざりうるため）。
+``denied_tools`` は参考の記録で、runner の state 判定や fallback の判断には
+使わない。判定が失敗でも、観測した拒否は残す。
 
 identity の取り出し
 -------------------

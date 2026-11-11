@@ -111,12 +111,14 @@ def _collect(
     stdout: Path,
     stderr: Path,
     payload_check: Callable[[Payload], bool] | None,
-) -> tuple[State, Identity, Payload, State | None]:
+) -> tuple[State, Identity, Payload, State | None, list[str]]:
     try:
         # Validate regular, bounded file content before a collector can open it.
         receipt = read_receipt(context.receipt_path)
         outcome = adapter.collect(context, stdout, stderr)
         identity = Identity.model_validate(outcome.identity.model_dump(warnings=False))
+        # Reference record only; ignore non-str entries like non-State reported_state.
+        denied = [name for name in cast(list[object], outcome.denied_tools) if isinstance(name, str)]
         failure = outcome.state
         if failure not in {
             None,
@@ -126,13 +128,13 @@ def _collect(
             "response_failed",
             "interrupted",
         }:
-            return "invalid_result", identity, None, None
+            return "invalid_result", identity, None, None, denied
         if receipt is None:
             if outcome.receipt is not None:
                 receipt = Receipt.model_validate(outcome.receipt.model_dump(warnings=False))
             else:
                 state = "missing_result" if failure is None or failure == "success" else failure
-                return state, identity, None, _reported(outcome, None)
+                return state, identity, None, _reported(outcome, None), denied
         reported = _reported(outcome, receipt)
         request = context.request
         if (receipt.run_id, receipt.request_id, receipt.agent_id, receipt.role) != (
@@ -141,7 +143,7 @@ def _collect(
             request.agent_id,
             request.role,
         ):
-            return "invalid_result", identity, None, reported
+            return "invalid_result", identity, None, reported, denied
         if receipt.status == "success":
             payload = receipt.payload
             valid = (
@@ -150,7 +152,7 @@ def _collect(
                 else isinstance(payload, str) and bool(payload.strip())
             )
             if not valid:
-                return "invalid_result", identity, None, reported
+                return "invalid_result", identity, None, reported, denied
             if payload_check is not None:
                 # A caller refusal is not an adapter failure: keep the observed
                 # identity, but never expose the check's exception text.
@@ -159,14 +161,14 @@ def _collect(
                 except Exception:
                     accepted = False
                 if not accepted:
-                    return "invalid_result", identity, None, reported
+                    return "invalid_result", identity, None, reported, denied
         state = receipt.status if failure is None or failure == "success" else failure
-        return state, identity, receipt.payload, reported
+        return state, identity, receipt.payload, reported, denied
     except FileNotFoundError:
-        return "missing_result", Identity(), None, None
+        return "missing_result", Identity(), None, None, []
     except Exception:
         # Includes adapter parsing/validation failures; never expose exception text.
-        return "invalid_result", Identity(), None, None
+        return "invalid_result", Identity(), None, None, []
 
 
 def run_workflow(
@@ -355,6 +357,7 @@ def run_workflow(
         )
         sensitive_paths: list[Path] = []
         reported: State | None = None
+        denied_tools: list[str] = []
         export_path = context.receipt_path.parent / "export.json" if agent.runtime == "devin" else None
         export_unsafe = False
         if process.stop_confirmed:
@@ -368,7 +371,7 @@ def run_workflow(
                 sensitive_paths.append(export_path)
                 state, identity, payload = "response_failed", Identity(), None
             else:
-                state, identity, payload, reported = _collect(
+                state, identity, payload, reported, denied_tools = _collect(
                     adapter, context, stdout_path, stderr_path, payload_check
                 )
             if not redact_file(context.receipt_path, tuple(secrets)):
@@ -395,6 +398,7 @@ def run_workflow(
             reported_state=reported,
             identity=identity,
             payload=payload,
+            denied_tools=denied_tools,
             elapsed_seconds=time.monotonic() - attempt_started,
             exit_code=process.exit_code,
             stop_confirmed=process.stop_confirmed,
@@ -463,6 +467,7 @@ def run_workflow(
         for item in result.attempts:
             item.identity = Identity.model_validate(_scrub(item.identity.model_dump(), secrets))
             item.payload = cast(Payload, _scrub(item.payload, secrets))
+            item.denied_tools = cast(list[str], _scrub(item.denied_tools, secrets))
     successful = sum(result.state in {"success", "self"} for result in results)
     state = (
         "self"
