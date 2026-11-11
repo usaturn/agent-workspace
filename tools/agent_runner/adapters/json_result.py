@@ -133,11 +133,16 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
 
     Valid JSON containers are consumed whole while looking for the closing
     backticks, so a backtick inside a decoded string does not end the span.
+    A line-start code fence is a boundary of the span search: it is block
+    structure that an inline span cannot cross, so the span stays unclosed
+    and the opening backticks remain literal characters.
     """
     size = _run_length(text, index, "`")
     position = index + size
     while position < len(text):
         if text[position] == "\n" and _blank_line_after(text, position):
+            return None
+        if _line_start(text, position) and _fence_line(text, position) is not None:
             return None
         if text[position] == "`":
             run = _run_length(text, position, "`")
