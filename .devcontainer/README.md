@@ -526,8 +526,8 @@ fallback は設定に列挙した場合だけ試し、役割内で一つの候�
 ```bash
 uv run --project tools/devenv python -m tools.agent_runner check
 uv run --project tools/devenv python -m tools.agent_runner list
-uv run --project tools/devenv python -m tools.agent_runner \
-  --config /path/to/personal.toml run --workflow audit \
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner --config /path/to/personal.toml run --workflow audit \
   --repository /path/to/repository --revision HEAD \
   --prompt-file /path/to/prompt.txt --concurrency 2 --assign inspect=agent-a
 ```
@@ -536,6 +536,20 @@ uv run --project tools/devenv python -m tools.agent_runner \
 未対応でも妥当な設定なら check/list は成功するが、run は unsupported で返す。
 プロンプトはファイルから読み、adapter が stdin または依頼ファイルで渡す。
 コマンド引数へ本文を埋め込まない。
+
+### ランチャー起動セッションから使う（#927）
+
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`）で起動したセッションは、
+`cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから runner を
+起動するときは、上の例のように `tools/agent_runner/with_keys.py` を経由させる。wrapper は
+runner と同じ設定を読んで補う名前を決め、未設定・空のものだけを `keys.env` と `~/.zshrc`
+から補ってから、`--` の後ろのコマンドを起動する。ランチャーを使わない通常のシェルからでも、
+補うものが無いだけで同じコマンドが動く。
+
+読み元・順序・補う名前・条件・`keys.env` の作り方は
+「API トークン」節の「ランチャー起動セッションから runner を使う（#927）」を参照する。
+`run` を起動するスキル（issue-to-pr・pr-review-fix-loop・review-fix-planning・review-verify）
+の helper も、同じ wrapper を経由する。
 
 ### agent の命名規則
 
@@ -643,6 +657,8 @@ agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 どちらも `model = "gpt-6.1-sol"` なので並べられない。effort の違いでは別モデルにしない。
 個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
 同じなら並べられない。DeepSeek V4.1 Flash の provider 別3 agent も、共通の `model_key` により並べられない。
+`claude-code_alibaba_opus_max` は `model = "opus"` なので、`claude-code_opus_xhigh`・
+`claude-code_ollama_opus_max` と同じ役割に並べられない。
 Devin の `devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、2 つは同じ役割に並べられない。
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
@@ -835,7 +851,8 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 16. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
 17. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
 18. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
-19. `zsh scripts/setup_pi_superagents.zsh`
+19. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
+20. `zsh scripts/setup_pi_superagents.zsh`
 
 Command Code GOAT は契約停止中のため、`piccg`・`piccd` は通常の手順では配置しない。
 再契約し、有効な `COMMANDCODE_API_KEY` を用意したら、別途
@@ -1012,6 +1029,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/claude-ollama-exec` → `~/.local/bin/claude-ollama-exec`。同様に毎回上書き
+- `.devcontainer/claude-alibaba-exec` → `~/.local/bin/claude-alibaba-exec`。同様に毎回上書き
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`、
   `.devcontainer/pi-superagents-tier-guard.ts` → `~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts`。
@@ -1573,7 +1591,9 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 ### API トークン
 
 `OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`MAAS_ANTHROPIC_TOKEN`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
-永続化せず、必要なときに手動で export する。
+永続化せず、必要なときに手動で export する。ただし、ランチャー起動セッションから runner を
+使う場合に限り、利用者が作る `keys.env` と `~/.zshrc` の `export NAME=VALUE` を wrapper が
+読む（後述の「ランチャー起動セッションから runner を使う（#927）」）。
 
 - `OPENCODE_API_KEY` は `pigo`・`pigod` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
@@ -1601,16 +1621,19 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 - `OLLAMA_API_KEY` は `claude-ollama-exec`（`claude-ollama` / `ccdol` と、agent-runner の
   `claude-code_ollama_*` が呼ぶ、Claude Code を Ollama Cloud の Anthropic
   互換 API へ向ける実行ファイル）だけが読む。使うシェルで export しておく。
-  agent-runner では runner を起動する前に export する。子の `claude` には
+  agent-runner では runner を起動する前に export する。ランチャー起動セッションでは
+  `with_keys.py` が `keys.env` または `~/.zshrc` から補う。子の `claude` には
   `ANTHROPIC_AUTH_TOKEN` としてだけ渡し、`ccdd` / `ccddg` の子には渡さない。
   未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、値を表示せずにエラーを出して終了する。キーは
   `https://ollama.com/settings/keys` で作る。詳しくは
   「Ollama Cloud の DeepSeek V4.1 Flash 1017 で Claude Code を起動する（#852）」を参照
-- `MAAS_ANTHROPIC_TOKEN` は `ccda` / `claude-alibaba` だけが読む。キーは Model Studio の
+- `MAAS_ANTHROPIC_TOKEN` は `ccda` / `claude-alibaba` と、agent-runner の
+  `claude-code_alibaba_opus_max` が呼ぶ `claude-alibaba-exec` が読む。キーは Model Studio の
   コンソールで作る。子の `claude` には `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、
   `ANTHROPIC_API_KEY` には入れない。`cc_launcher_unsets` を使う `ccdd`・`ccddg`・`ccdol`・
-  `ccdgo` の子には渡らない。未設定・空、または見える ASCII 文字を含まない（全角空白などの
-  Unicode の空白だけを含む）なら、値を表示せずに終了する。詳しくは
+  `ccdgo` の子には渡らない。ランチャー起動セッションから runner を使うときは、
+  `with_keys.py` が `keys.env` または `~/.zshrc` から補う。未設定・空、または見える ASCII
+  文字を含まない（全角空白などの Unicode の空白だけを含む）なら、値を表示せずに終了する。詳しくは
   「Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
@@ -1623,6 +1646,71 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   読む。未設定でも Dev Container の起動と `./scripts/ci/verify-devenv.sh` は成功し、
   client は通信せずに `no_key` を返す。キーの取得（waitlist・early access）は人間が行う。
   取得手順と疎通確認は `tools/review_triage/access.rst` に書いてある
+
+#### ランチャー起動セッションから runner を使う（#927）
+
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`）で起動したセッションは、
+`cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから
+agent-runner を使うときは、runner を起動するコマンドを `tools/agent_runner/with_keys.py`
+経由にする。
+
+```bash
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner run --workflow review --assign inspect=claude-code_opus_xhigh ...
+```
+
+wrapper は、自分と同じ checkout の `.devcontainer/agent-runner.toml`（雛形）と個人設定を
+runner と同じ規則で読み、補う名前を決める。
+
+- 補う名前: 全 agent の `env` の和集合から、`HOME`・`PATH`・`GIT_` で始まる名前を除いたもの。
+  `env` に書いていない名前は補わない。`--template`・`--config` で helper に別の設定を
+  渡しても、その設定だけにある名前は補わない
+- 補う条件: その名前が今の環境に無いか、値が空のときだけ。値があれば上書きしない
+  （通常のシェルからの起動は今と同じ）
+- 読み元（先に見つかったものを使う）:
+  1. 個人設定と同じディレクトリの `keys.env`。個人設定が `~/.config/agent-runner/config.toml`
+     なら `~/.config/agent-runner/keys.env`。無ければ飛ばす
+  2. `~/.zshrc`
+- 読み方: shell として実行しない。1 行ずつ静的に読み、`keys.env` は `NAME=VALUE`
+  （`export` の有無を問わない）、`~/.zshrc` は `export NAME=VALUE` だけを読む。値は
+  `$` の展開・コマンド置換・`\` を含まない二重引用符の文字列、単一引用符の文字列、
+  空白・引用符・`$`・`` ` ``・`\`・`;`・`|`・`&`・`<`・`>`・`(`・`)` を含まない裸の語だけを
+  使う。行末の空白と `#` で始まるコメントは付けられる。それ以外の行（`$` の展開を使う
+  値、関数の中の `X="${X-}"`、複数行）は無視する。
+  行の形だけを見て、`if`・関数・ループなどの制御構文の中にあるかは区別しない。
+  同じファイルで同じ名前が複数あれば最後の行を使う
+- 出力: 補った名前と読み元だけを stderr に 1 行で出す。値は出さない。補うものが
+  無ければ何も出さない
+- 起動: 補った環境で `--` の後ろのコマンドを起動する。`--` の後ろが空なら usage エラー
+  （終了コード 2）。runner の設定を読めないときも終了コード 2 で止まる。読み元の
+  ファイルを開けないときは、そのパスを stderr に出して次の読み元へ進む。key が
+  見つからない名前は補わずに起動し、agent の exec が今と同じエラーで失敗する
+
+`keys.env` は利用者が作り、管理する。`install_beforehand.bash` などのセットアップは
+作らない。`chmod 600 ~/.config/agent-runner/keys.env` のように、権限を 0600 にすることを
+推奨する。`AGENT_RUNNER_CONFIG` や絶対パスの `XDG_CONFIG_HOME` を設定している場合は、
+その個人設定と同じディレクトリに置く。
+
+プロバイダごとの key の解決経路は次のとおり。wrapper が補うのは env の key だけで、
+`~/.pi/agent/auth.json` や HOME の資格情報には触れない。
+
+| 経路 | provider | key |
+| --- | --- | --- |
+| env | ollama | `OLLAMA_API_KEY` |
+| env | deepinfra | `DEEPINFRA_TOKEN` |
+| env | commandcode | `COMMANDCODE_API_KEY` |
+| env | alibaba | `MAAS_ANTHROPIC_TOKEN` |
+| env | google-vertex | `GOOGLE_APPLICATION_CREDENTIALS`（ADC のパス）・`GOOGLE_CLOUD_PROJECT`・`GCLOUD_PROJECT`・`GOOGLE_CLOUD_LOCATION` |
+| env または `~/.pi/agent/auth.json` | opencode-go | `OPENCODE_API_KEY`・`OPENCODE_GO_API_KEY`、または `auth.json` に保存した api_key |
+| `~/.pi/agent/auth.json` | openai-codex・xai | Pi の `/login` で保存した OAuth |
+| HOME の資格情報 | claude-code・devin・codex・cursor | `~/.claude`・`~/.claude.json`、`~/.config/devin`、`~/.codex`、`~/.cursor`・`~/.config/cursor` など |
+
+wrapper を経由したランチャー起動セッションでも、`env` に挙がった key は通常のシェルから
+起動したときと同じく子に届く。そのため pi の opencode-go と `pigs` の cheap tier は、
+`OPENCODE_API_KEY`・`OPENCODE_GO_API_KEY` が `keys.env` または `~/.zshrc` にあれば、
+通常のシェルと同じく `~/.pi/agent/auth.json` との解決順で認証する（`pigs`・`pigod` は
+`OPENCODE_API_KEY` が空なら `OPENCODE_GO_API_KEY` を入れる）。`keys.env`・`~/.zshrc` の
+`OPENCODE_*` が古いと、通常のシェルと同じく認証に失敗しうる。
 
 ### pi の TUI モードと Herdr のスクロール履歴
 
@@ -1889,13 +1977,17 @@ OAuth トークンを接続先へ送るため、起動の前に止めている�
 
 ```bash
 export OLLAMA_API_KEY="..."
-uv run --project tools/devenv --locked python -m tools.agent_runner run --workflow review --assign inspect=claude-code_ollama_opus_max ...
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner run --workflow review --assign inspect=claude-code_ollama_opus_max ...
 ```
 
 - `OLLAMA_API_KEY` は、runner を起動するシェルで起動前に export する。runner は起動時の環境から
   `agent.env` に書いた名前の値だけを子に渡すので、起動後の export は渡らない。名前に `API_KEY` を
   含むため、値はログから redact される。未設定・空・見える ASCII 文字を含まない key なら、`claude-ollama-exec` が
   `claude` を起動せずに止まり、agent の run は success にならない
+- ランチャー起動セッションでは、`with_keys.py` 経由で起動すると `OLLAMA_API_KEY` が
+  `keys.env` または `~/.zshrc` から補われる。手順と読み元は「API トークン」節の
+  「ランチャー起動セッションから runner を使う（#927）」を参照する
 - runner の `PATH` に `~/.local/bin` が要る。Rebuild 前で `claude-ollama-exec` が無いときは
   `launch_failed` になる
 - 実行したモデルは、結果の identity の model（`deepseek-v4.1-flash:1017` を含む値）で確かめる。
@@ -2256,6 +2348,43 @@ Unicode の空白だけを含む）ときは、値を表示せずにエラーを
 親シェルの認証情報やモデルの指定は、`ccdd` / `ccddg` / `ccdgo` / `ccdol` と共通の
 `cc_launcher_unsets` で外してから起動する。`MAAS_ANTHROPIC_TOKEN` を含む親の値は子に
 届かず、このキーだけが `ANTHROPIC_AUTH_TOKEN` として子に渡る。
+
+### agent-runner から使う（#927）
+
+雛形の `claude-code_alibaba_opus_max` は `claude-alibaba-exec`
+（`.devcontainer/claude-alibaba-exec`）を呼び、同じ接続先へつなぐ。
+
+| 項目 | 値 |
+| --- | --- |
+| `command` | `claude-alibaba-exec` |
+| `model` | `opus` |
+| `model_key` | `qwen4-max-preview` |
+| `provider` | `alibaba` |
+| `effort` | `max` |
+| `env` | `HOME`・`PATH`・`MAAS_ANTHROPIC_TOKEN` |
+
+`claude-alibaba-exec` は `install_beforehand.bash` が `~/.local/bin` に置く。Rebuild 前は
+`~/.local/bin` に無いため、runner の run は `launch_failed` になる。
+モデルの対応（fable・opus は `qwen4-max-preview`、sonnet・haiku は `qwen3.8-flash`）は
+`ccda` と揃える。片方を変えるときは、もう片方も変える。
+
+```bash
+export MAAS_ANTHROPIC_TOKEN="..."
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner run --workflow review --assign inspect=claude-code_alibaba_opus_max ...
+```
+
+- `MAAS_ANTHROPIC_TOKEN` は、runner を起動するシェルで起動前に export する。runner は
+  `agent.env` に書いた名前の値だけを子に渡すので、起動後の export は渡らない。
+  ランチャー起動セッションでは、`with_keys.py` が `keys.env` または `~/.zshrc` から補う
+  （「API トークン」節の「ランチャー起動セッションから runner を使う（#927）」）
+- `claude-alibaba-exec` は、未設定・空、または見える ASCII 文字を含まない
+  `MAAS_ANTHROPIC_TOKEN` では `claude` を起動せずに終了する（終了コード 1）。
+  `ccda` と同じ判定で、`ANTHROPIC_API_KEY` は子に渡さない
+- 同じ役割に並べられない組み合わせ（`check` が `duplicate_model` で拒否する）:
+  `model` が `opus` の `claude-code_opus_xhigh`・`claude-code_ollama_opus_max`、
+  `model_key` が `qwen4-max-preview` の agent。DeepSeek V4.1 Flash の agent とは
+  `model`・`model_key` のどちらも同じでないため、同じ役割に並べられる
 
 ### 接続先の確認
 

@@ -206,9 +206,12 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 3. **依頼:** `--design-review` には 2 章の 2 の `check` と同じ値（`design_review` の値）を渡す。外部 agent なら同期で終わるまで待つ（期限は役割の `deadline_seconds`。`monitoring-long-tasks` で監視する）
 
    ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_design.py" review \
+   uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/tools/agent_runner/with_keys.py" -- \
+     python "$SKILL_DIR/scripts/review_design.py" review \
      --request "$REQUEST_JSON" --design-review <design_review の値> [--runner-dir "$RUNNER_DIR"]
    ```
+
+   `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
    | 出力の `state` | 次の操作 |
    | --- | --- |
@@ -246,9 +249,12 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 3. **依頼:** `--spec-review` には 2 章の 2 の `check` と同じ値（`spec_review` の値）を渡す。再レビューも同じ値で依頼する。外部 agent なら同期で終わるまで待つ（期限は役割の `deadline_seconds`。`monitoring-long-tasks` で監視する）
 
    ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_spec.py" review \
+   uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/tools/agent_runner/with_keys.py" -- \
+     python "$SKILL_DIR/scripts/review_spec.py" review \
      --request "$REQUEST_JSON" --spec-review <spec_review の値> [--runner-dir "$RUNNER_DIR"]
    ```
+
+   `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
    | 出力の `state` | 次の操作 |
    | --- | --- |
@@ -285,9 +291,12 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 3. **依頼:** 同期で終わるまで待つ（`implement` の役割の期限は 90 分。`monitoring-long-tasks` で監視する）。
 
    ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/implement_task.py" run \
+   uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/tools/agent_runner/with_keys.py" -- \
+     python "$SKILL_DIR/scripts/implement_task.py" run \
      --request "$REQUEST_JSON" --output-dir "$RUN_DIR" [--implement <値>]
    ```
+
+   `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
    出力の `verdict` で次を決める。どの `verdict` でも、次の依頼を出す前・止まる前に、その依頼の `RUN_DIR` を 5 のとおり片付ける。
 

@@ -121,6 +121,20 @@ provider = "ollama"
 effort = "max"
 env = ["HOME", "PATH", "OLLAMA_API_KEY"]
 
+# claude-alibaba-exec（.devcontainer/claude-alibaba-exec。Rebuild で ~/.local/bin に配置）で
+# Alibaba Cloud Model Studio の Token Plan につなぐ。モデルの対応は zshrc.txt の ccda と揃える
+# （fable・opus は qwen4-max-preview、sonnet・haiku は qwen3.8-flash）。tier のモデルを分けたら
+# model_key も分ける。model が opus なので、claude-code_opus_xhigh・claude-code_ollama_opus_max
+# と同じ役割に並べられない。
+[agents.claude-code_alibaba_opus_max]
+runtime = "claude-code"
+command = ["claude-alibaba-exec"]
+model = "opus"
+model_key = "qwen4-max-preview"
+provider = "alibaba"
+effort = "max"
+env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN"]
+
 [agents.pi_google-vertex_gemini4-argon_high]
 runtime = "pi"
 command = ["pigema"]
