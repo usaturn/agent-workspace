@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from tools.agent_runner import Config, ConfigError
+from tools.agent_runner import Config, ConfigError, RunnerError
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.models import Agent, Assignment, Identity, Receipt, Role, Runtime, Workflow
 from tools.agent_runner.runner import EXCEPTIONS_HEADING
@@ -456,6 +456,103 @@ def test_review_assignment_that_cannot_run_the_helpers_stops_before_reserving_th
     assert json.loads(inputs[1].read_text())["activities"] == []
     assert not (tmp_path / "run").exists()
     assert not inputs[1].with_suffix(".json.review-lock").exists()
+
+
+def test_planning_inside_fix_check_review_dir_stops_before_reserving(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    """#891 の構成（planning が fix-check の review_dir の中）は、1 回枠の予約の前に止まる。"""
+    request, planning, fix_input = inputs
+    verified = Path(fix_input["review_dir"]) / "verified"
+    verified.mkdir()
+    inside = verified / planning.name
+    planning.rename(inside)
+    with pytest.raises(mod.RoleInputError):
+        launch((request, inside, fix_input), tmp_path, config(), adapter_loader=FakeAdapter())
+    assert json.loads(inside.read_text())["activities"] == []
+    assert not (tmp_path / "run").exists()
+
+
+def restaged_inputs(inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path) -> dict[str, Any]:
+    """復旧の入力。review_dir を別の新しい staging にし、verified_file もそこへ写す。"""
+    fix_input = inputs[2]
+    staging = tmp_path / "recovery-staging"
+    staging.mkdir()
+    verified = staging / Path(fix_input["verified_file"]).name
+    shutil.copyfile(fix_input["verified_file"], verified)
+    return dict(fix_input, review_dir=str(staging), verified_file=str(verified))
+
+
+def test_recover_from_unperformed_reservation_runs_once(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """予約の後・起動の前に失敗した run は、正しい staging なら 1 回だけ復旧できる（無限の再試行にしない）。"""
+    request, planning, _ = inputs
+    first_output = tmp_path / "run"
+    original = mod.run_workflow
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RunnerError("output_io")
+
+    monkeypatch.setattr(mod, "run_workflow", broken)
+    with pytest.raises(RunnerError):
+        launch(inputs, tmp_path, config(), adapter_loader=FakeAdapter())
+    activities = json.loads(planning.read_text())["activities"]
+    assert len(activities) == 1 and activities[0]["stage"] == "pre_push_review"
+    assert planning.with_name(planning.name + ".reservation").is_file()
+    monkeypatch.setattr(mod, "run_workflow", original)
+    recovered_input = restaged_inputs(inputs, tmp_path)
+    batch = mod.run(
+        config(),
+        "self-review",
+        request,
+        tmp_path / "recovered",
+        planning_file=planning,
+        fix_input=recovered_input,
+        recover_from=first_output,
+        adapter_loader=FakeAdapter(),
+    )
+    activities = json.loads(planning.read_text())["activities"]
+    assert len(activities) == 1 and activities[0]["stage"] == "pre_push_review"
+    recovery = planning.with_name(planning.name + ".recovery")
+    record = json.loads(recovery.read_text())
+    assert record["previous"]["output_dir"] == str(first_output)
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text())
+    assert saved["recovery"] == str(recovery)
+    with pytest.raises(mod.RoleInputError):
+        mod.run(
+            config(),
+            "self-review",
+            request,
+            tmp_path / "third",
+            planning_file=planning,
+            fix_input=recovered_input,
+            recover_from=first_output,
+            adapter_loader=FakeAdapter(),
+        )
+    assert not (tmp_path / "third").exists()
+
+
+def test_recover_from_rejects_a_run_that_launched_a_reviewer(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path
+) -> None:
+    """試行のディレクトリがある（レビューが実施された可能性がある）run は未実施と判断しない。"""
+    request, planning, _ = inputs
+    first_output = tmp_path / "run"
+    launch(inputs, tmp_path, config("a", "self"), adapter_loader=FakeAdapter())
+    assert any(first_output.glob("*/attempt-*"))
+    with pytest.raises(mod.RoleInputError):
+        mod.run(
+            config("a", "self"),
+            "self-review",
+            request,
+            tmp_path / "recovered",
+            planning_file=planning,
+            fix_input=restaged_inputs(inputs, tmp_path),
+            recover_from=first_output,
+            adapter_loader=FakeAdapter(),
+        )
+    assert not planning.with_name(planning.name + ".recovery").exists()
 
 
 def test_review_directory_tampering_is_not_accepted_or_cleaned(inputs: Any, tmp_path: Path) -> None:
