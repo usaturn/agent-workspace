@@ -202,14 +202,34 @@ def _classify(context: AdapterContext, events: list[dict[str, object]], stderr: 
     result = next((event for event in reversed(events) if event.get("type") == "result"), None)
     if result is None:
         return _failure_status(stderr, _assistant_text(events)) or "response_failed", None
+    text = _str(result.get("result")) or ""
+    completed = result.get("subtype") == "success" and not result.get("is_error")
+    if completed:
+        status, payload = _payload(text, context.role.result_shape)
+        # A completed, well-shaped result is kept even when denials were observed.
+        if status == "success":
+            return status, payload
     if result.get("permission_denials"):
         return "awaiting_approval", None
-    text = _str(result.get("result")) or ""
-    if result.get("subtype") == "success" and not result.get("is_error"):
-        return _payload(text, context.role.result_shape)
+    if completed:
+        return "response_failed", None
     if _INTERRUPT.search(str(result.get("subtype", ""))):
         return "interrupted", None
     return _failure_status(text, stderr) or "response_failed", None
+
+
+def _denied_tools(events: list[dict[str, object]]) -> list[str]:
+    """Tool names from the last result's permission_denials; tool_input is never recorded."""
+    result = next((event for event in reversed(events) if event.get("type") == "result"), None)
+    denials = result.get("permission_denials") if result is not None else None
+    if not isinstance(denials, list):
+        return []
+    names: list[str] = []
+    for denial in cast(list[object], denials):
+        entry = cast(dict[str, object], denial) if isinstance(denial, dict) else {}
+        name = entry.get("tool_name")
+        names.append(name if isinstance(name, str) else "unknown")
+    return names
 
 
 class ClaudeCode:
@@ -241,6 +261,7 @@ class ClaudeCode:
         return AdapterOutcome(
             receipt=_receipt(context.request, status, payload),
             identity=_identity(events, names, context),
+            denied_tools=_denied_tools(events),
         )
 
 
