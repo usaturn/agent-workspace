@@ -777,17 +777,101 @@ def build_body(body: str, segments: Sequence[str]) -> str:
     return candidate
 
 
-def _unrestored_report(prepared: PreparedBody) -> PreservationReport:
-    """位置マーカーが無く通常の本文になった場合も含め、復元比較で落とす。"""
+@dataclass(frozen=True)
+class _CandidateFacts:
+    """復元せずに candidate から測れた診断値。"""
+
+    managed: tuple[tuple[str, str, str], ...]
+    first_slot_empty: bool
+    archive: str | None
+    metadata_present: bool
+
+
+def _observe_candidate(body: str) -> _CandidateFacts:
+    """復元せずに、candidate から測れる管理対象・先頭 slot・archive・metadata を返す。
+
+    ヘッダ不正と pad の位置違いでも、その前に走査できた範囲と包みの有無は残す。
+    マーカー不一致も同じ走査を使う。復元した本文の一致はここでは判定しない。
+    """
+    lines = fmt.scan_lines(body)
+    try:
+        extracted = fmt.extract_block(body, "metadata")
+    except fmt.FormatError as error:
+        raise _format_error("the metadata block cannot be read", error) from None
+    metadata_present = False
+    metadata_span: _Span | None = None
+    if extracted.status in ("broken", "unknown_version"):
+        raise ReshapeError(f"the metadata block cannot be read ({extracted.reason})")
+    if extracted.status == "ok":
+        if extracted.line is None or extracted.end_line is None:
+            raise ReshapeError("the metadata block has no position")
+        if extracted.line - 1 in _comment_covered(lines):
+            raise ReshapeError("the metadata block is inside an HTML comment")
+        metadata_present = True
+        metadata_span = _line_span(body, lines, extracted.line - 1, extracted.end_line - 1)
+
+    archive_result = _find_archive(body, lines)
+    archive: str | None = None
+    archive_payload: str | None = None
+    archive_info: str | None = None
+    archive_span: _Span | None = None
+    if archive_result is not None:
+        archive, archive_payload, archive_span, archive_info = archive_result
+
+    ranges, _child_marker = _managed_ranges(body, lines)
+    pad_at: int | None = None
+    try:
+        archive_span, ranges, pad_at = _separate_pad(body, archive_span, archive_payload, archive_info, ranges)
+    except _ArchiveRestoreError:
+        pad_at = None
+    managed = tuple((kind, name, body[span.start : span.end]) for kind, name, span in ranges)
+    appendix_spans = [
+        _cover_pad(_expanded_appendix_span(body, lines, span), pad_at)
+        if span is archive_span
+        else _expanded_appendix_span(body, lines, span)
+        for span in (archive_span, metadata_span)
+        if span is not None
+    ]
+    segments: list[str] = []
+    previous = 0
+    for _, _, span in ranges:
+        segments.append(_remove_spans(body[previous : span.start], previous, appendix_spans))
+        previous = span.end
+    segments.append(_remove_spans(body[previous:], previous, appendix_spans))
+    return _CandidateFacts(managed, segments[0] == "", archive, metadata_present)
+
+
+def _wrapper_matches(prepared: PreparedBody, archive: str | None) -> bool:
+    """包みのバイト列は復元なしで比べられる。比べられないときは一致したことにしない。"""
+    if archive is None:
+        return False
+    try:
+        expected_wrapper, _saved = _expected_archive(prepared, archive)
+    except ReshapeError, fmt.FormatError:
+        return False
+    return archive == expected_wrapper
+
+
+def _unrestored_report(prepared: PreparedBody, candidate: str) -> PreservationReport:
+    """復元できない本文は成功にしない。走査できる診断値は candidate の実態にする。
+
+    マーカーの欠落・不一致、ヘッダ不正、pad の位置違いは、この一つの報告で扱う。
+    戻した本文が保存すべき本文と一致するかは確かめられないので、``archive_matches`` は成功にしない。
+    """
+    observed = _observe_candidate(candidate)
+    expected = [(item.kind, item.name, item.text) for item in prepared.managed_ranges]
+    actual = observed.managed
+    actual_child = next((text for kind, _name, text in actual if kind == "child"), None)
+    child_first = actual_child == prepared.child_marker and (actual_child is None or observed.first_slot_empty)
     return PreservationReport(
-        managed_ranges_match=False,
-        expected_managed_count=len(prepared.managed_ranges),
-        actual_managed_count=0,
-        child_marker_first=False,
-        archive_present=False,
+        managed_ranges_match=list(actual) == expected,
+        expected_managed_count=len(expected),
+        actual_managed_count=len(actual),
+        child_marker_first=child_first,
+        archive_present=observed.archive is not None,
         archive_matches=False,
-        archive_wrapper_matches=False,
-        metadata_present=False,
+        archive_wrapper_matches=_wrapper_matches(prepared, observed.archive),
+        metadata_present=observed.metadata_present,
         problems=("the archive does not restore the original body",),
     )
 
@@ -798,7 +882,7 @@ def verify_body(original: str, candidate: str) -> PreservationReport:
     try:
         composed = prepare_body(candidate)
     except _ArchiveRestoreError:
-        return _unrestored_report(prepared)
+        return _unrestored_report(prepared, candidate)
     expected = [(item.kind, item.name, item.text) for item in prepared.managed_ranges]
     actual = [(item.kind, item.name, item.text) for item in composed.managed_ranges]
     problems: list[str] = []
