@@ -27,20 +27,23 @@ mapfile -t LAUNCHERS < <(find "$CONFIG_DIR" -maxdepth 1 -name '*.json' -printf '
     | sed 's/\.json$//' | LC_ALL=C sort)
 [ "${#LAUNCHERS[@]}" -gt 0 ] || fail "no launcher configs in ${CONFIG_DIR}"
 
-# 各ランチャーを実際の bwrap で起動し、fake の pi に見える tier 設定・auth.json の書き込み可否・引数を確かめる。
+# ランチャーを fake の pi まで届かせる環境を $1 の下に作る。実物の SDK を再 export する fake の
+# パッケージ・pi-superagents の配置・tier を空にした設定を置き、起動前の tier の確認（#758・#764）を
+# 通す。fake の pi は PI_CALLED_MARK が設定されていればそのパスを作る。
 # 共有の場所には別の内容を置き、ランチャー固有の設定が重ならなければ見分けられるようにする。
 # auth.json と models.json は HOME とは別の agent dir に置く（bind 先が PI_CODING_AGENT_DIR に従えば共有の内容が見える）。
-test_launchers_run_pi_with_their_own_config() {
-    local home="${TEST_ROOT}/own" agent="${TEST_ROOT}/own-agent" pkg="${TEST_ROOT}/own-pi"
-    local bin="${TEST_ROOT}/own-bin" out="${TEST_ROOT}/own.out" launcher real_pkg provider i offset
+make_launcher_env() {
+    local root="$1"
+    local home="${root}/home" agent="${root}/agent" pkg="${root}/pi" bin="${root}/bin"
     local catalog="node_modules/@earendil-works/pi-ai/dist/providers/data/google-vertex.json"
-    local -a seen user_args=(--session 'session with spaces.jsonl' -- $'line one\nline two' '')
+    local real_pkg launcher superagents
     # Vertex の起動前の確認は pi の実体から catalog を辿るので、実物の catalog を fake の pi と同じ場所に置く。
     real_pkg="$(dirname "$(dirname "$(dirname "$(readlink -f "$(command -v pi)")")")")"
     mkdir -p "${pkg}/${catalog%/*}" "$bin" "$agent" "${home}/.pi/agent/extensions/subagent"
     cp "${real_pkg}/${catalog}" "${pkg}/${catalog}"
     cat > "${pkg}/cli" <<'PI_EOF'
 #!/bin/bash
+if [ -n "${PI_CALLED_MARK:-}" ]; then touch "${PI_CALLED_MARK}"; fi
 cat "${HOME}/.pi/agent/extensions/subagent/config.json"
 printf '\0'
 if [ -w "${PI_CODING_AGENT_DIR:?}/auth.json" ]; then printf 'writable\0'; else printf 'readonly\0'; fi
@@ -62,7 +65,7 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
 ' "$real_pkg" "$pkg"
     # 確認は親 Pi が読み込む pi-superagents の同梱の tier も確かめる（#764）。pi install と同じ配置に、
     # 同梱の tier が空のものを置く。
-    local superagents="${agent}/npm/node_modules/@teelicht/pi-superagents"
+    superagents="${agent}/npm/node_modules/@teelicht/pi-superagents"
     mkdir -p "$superagents"
     printf '%s\n' '{"packages":["npm:@teelicht/pi-superagents"]}' > "${agent}/settings.json"
     printf '%s\n' '{"name":"@teelicht/pi-superagents","version":"1.0.0","type":"module","pi":{"extensions":["./index.ts"]}}' \
@@ -80,6 +83,15 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
         '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
         > "${agent}/auth.json"
     cp "$PI_MODELS" "${agent}/models.json"
+}
+
+# 各ランチャーを実際の bwrap で起動し、fake の pi に見える tier 設定・auth.json の書き込み可否・引数を確かめる。
+test_launchers_run_pi_with_their_own_config() {
+    local root="${TEST_ROOT}/own"
+    local home="${root}/home" agent="${root}/agent" bin="${root}/bin"
+    local out="${TEST_ROOT}/own.out" launcher provider i offset
+    local -a seen user_args=(--session 'session with spaces.jsonl' -- $'line one\nline two' '')
+    make_launcher_env "$root"
 
     for launcher in "${LAUNCHERS[@]}"; do
         env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
@@ -112,28 +124,32 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
 }
 
 # key に可視文字が 1 つも無いまま Pi を起動すると、誤った認証のまま処理が進み、エラーで分からない。
-# piaq は値を表示せずに止まり、fake の pi を呼ばないことを確かめる。定義の確認を通して key の判定まで
-# 届かせるため、PI_CODING_AGENT_DIR にはリポジトリの models.json を置く。
+# piaq は値を表示せずに止まり、fake の pi を呼ばないことを確かめる。同じ環境で可視文字のある key なら
+# fake の pi まで届くことも先に確かめる（届かないと「起動しない」の確認が空振りになり、key の判定の
+# 退行を検出できない）。定義の確認を通して key の判定まで届かせるため、PI_CODING_AGENT_DIR には
+# リポジトリの models.json を置く。
 test_piaq_refuses_blank_key() {
-    local home="${TEST_ROOT}/piaq-home" agent="${TEST_ROOT}/piaq-agent" bin="${TEST_ROOT}/piaq-bin"
-    local err="${TEST_ROOT}/piaq.err" status
-    mkdir -p "${home}/.pi/agent/extensions/subagent.d/piaq" "$agent" "$bin"
-    cp "$PI_MODELS" "${agent}/models.json"
-    # ヘルパの確認で先に止まらないよう、tier 設定を置いておく。
-    printf '%s\n' '{"superagents":{"modelTiers":{}}}' > "${home}/.pi/agent/extensions/subagent.d/piaq/config.json"
-    cat > "${bin}/pi" <<'PI_EOF'
-#!/bin/bash
-touch "${PI_CALLED_MARK:?}"
-PI_EOF
-    chmod +x "${bin}/pi"
+    local root="${TEST_ROOT}/piaq"
+    local home="${root}/home" agent="${root}/agent" bin="${root}/bin"
+    local err="${TEST_ROOT}/piaq.err" mark="${TEST_ROOT}/piaq-called" status
+    make_launcher_env "$root"
+    # 陽性の対照: key が正しければ、同じ環境で fake の pi まで届く。
+    env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
+        HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
+        PI_CALLED_MARK="$mark" MAAS_ANTHROPIC_TOKEN=dummy \
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/piaq" -p hi >/dev/null 2>&1 \
+        || fail "piaq must start Pi when the key has visible characters"
+    [ -e "$mark" ] || fail "piaq must reach Pi when the key has visible characters"
+    rm -f -- "${mark:?}"
     set +e
-    env HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
-        PI_CALLED_MARK="${TEST_ROOT}/piaq-called" MAAS_ANTHROPIC_TOKEN=$'\xe3\x80\x80' \
+    env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
+        HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
+        PI_CALLED_MARK="$mark" MAAS_ANTHROPIC_TOKEN=$'\xe3\x80\x80' \
         "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/piaq" -p hi >/dev/null 2>"$err"
     status=$?
     set -e
+    [ ! -e "$mark" ] || fail "piaq must not start Pi with a key that has no visible characters"
     [ "$status" -ne 0 ] || fail "piaq must refuse a key that has no visible characters"
-    [ ! -e "${TEST_ROOT}/piaq-called" ] || fail "piaq must not start Pi with a key that has no visible characters"
     grep -q 'MAAS_ANTHROPIC_TOKEN' "$err" || fail "piaq must tell which variable to export"
 }
 
