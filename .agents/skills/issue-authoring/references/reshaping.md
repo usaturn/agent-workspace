@@ -92,7 +92,7 @@ uv run --project tools/devenv --locked \
 
 整形後の本文には必ずこの archive を含める。`<details>` や囲みは手で書かず、`build` に作らせる。ツールを使えない出力評価などで本文だけを提案する場合も、archive を省略しない。管理対象のバイト列を archive に写さない。metadata を除いた編集用のスロットから archive を作らない。
 
-`preservation.ok` が `true` であることを確認する。成功判定は、管理対象の数・順序・バイト列、先頭の子マーカー、archive の復元結果が保存すべき本文（初回は snapshot 全体、移行は旧 archive の中身、再利用は既存の保存本文）と一致し、包みが期待する形（初回と移行は再構成した本文から一意に作った包み、再利用は既存の包み）と一致し、archive が 1 つだけであることによる。`metadata_present` は metadata の有無を示す情報で、`false` でも正常であり、成功判定に含めない。`diff.patch` は archive と metadata を除いた本文の差分で、archive の写しで本文の削除が隠れない。
+`preservation.ok` が `true` であることを確認する。成功判定は、管理対象の数・順序・バイト列、先頭の子マーカー、archive の復元結果が保存すべき本文（初回は snapshot 全体、移行は旧 archive の中身、再利用は既存の保存本文）と一致し、包みが期待する形（初回は再構成した本文と、包みに記録された保存日の summary から一意に作った包み。移行は再構成した本文と旧 summary から一意に作った包み。再利用は既存の包み）と一致し、archive が 1 つだけであることによる。初回の summary の日付は build を実行した日であり、verify を実行した日では判定しない。判定の定義は `.agents/issue-format.md` の「整形前の本文の保存」。`metadata_present` は metadata の有無を示す情報で、`false` でも正常であり、成功判定に含めない。`diff.patch` は archive と metadata を除いた本文の差分で、archive の写しで本文の削除が隠れない。
 
 `build` の `body.md` を手で直さない。内容を変えるときは、新しい snapshot で `prepare` からやり直す。
 

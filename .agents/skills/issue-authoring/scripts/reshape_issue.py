@@ -30,7 +30,17 @@ ManagedKind = Literal["board", "ledger", "child"]
 ROOT = Path(__file__).resolve().parents[4]
 FORMAT_MODULE = ROOT / ".agents/scripts/issue_format.py"
 FILE_MODE = 0o600
-ARCHIVE_SUMMARY = f"整形前の本文（{datetime.now(UTC).date().isoformat()} に issue-authoring が保存）"
+
+
+def _archive_summary() -> str:
+    """初回の summary。build を実行した日を記録し、verify の期待値には使わない。"""
+    recorded = datetime.now(UTC).date().isoformat()
+    return f"整形前の本文（{recorded} に issue-authoring が保存）"
+
+
+ARCHIVE_SUMMARY = _archive_summary()
+_PAD_MARK = "pad"
+_RECORDED_SUMMARY = re.compile(r"整形前の本文（\d{4}-\d{2}-\d{2} に issue-authoring が保存）")
 URL_PARTS = 4
 
 _BOARD_START = re.compile(r"^<!-- planning-parallel-issues:(?P<name>.+):start -->$")
@@ -219,27 +229,14 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _followed_by_archive_details(lines: Sequence[Any], index: int) -> bool:
-    """``index`` の次の行が、旧形式か新形式の archive の ``<details>`` である。"""
-    if index + 1 >= len(lines) or not _DETAILS_OPEN.match(lines[index + 1].text):
-        return False
-    opening = _skip_blank(lines, index + 2, 1)
-    if opening is None:
-        return False
-    return _archive_info(lines[opening].text) is not None
-
-
 def _line_end(body: str, lines: Sequence[Any], index: int) -> int:
     """``index`` の行の終わり。次の LF も含め、行の単位で切り出す。
 
-    ただし、行の raw が CR で終わらず、直後が archive の ``<details>`` である LF は含めない。
-    末尾改行の無い管理対象の直後へ archive を足すための区切りであり、範囲の終端ではない。
-    CR で終わる行の LF と、archive でない ``<details>`` の前の LF は今までどおり含める。
+    直後が archive でも、もともと範囲に含まれる LF や CRLF は外さない。末尾に LF が無い管理対象のために
+    足した区切りは、ここではなく新形式の pad だけが管理対象から外す。
     """
     end = lines[index].start + len(lines[index].raw)
     if end < len(body) and body[end] == "\n":
-        if _followed_by_archive_details(lines, index) and not str(lines[index].raw).endswith("\r"):
-            return end
         end += 1
     return end
 
@@ -446,7 +443,12 @@ def _choose_delimiter(parts: Sequence[str]) -> str:
     return "@" * (longest + 1)
 
 
-def _encode_managed_payload(saved: str, spans: Sequence[tuple[ManagedKind, str, _Span]]) -> str:
+def _needs_archive_pad(saved: str, spans: Sequence[tuple[ManagedKind, str, _Span]]) -> bool:
+    """保存本文の末尾が管理対象の中で、その末尾に LF が無い。"""
+    return bool(spans) and spans[-1][2].end == len(saved) and not saved.endswith("\n")
+
+
+def _encode_managed_payload(saved: str, spans: Sequence[tuple[ManagedKind, str, _Span]], *, pad: bool) -> str:
     """管理対象外の位置スライスと位置マーカーだけを持つ payload を作る。JSON にはしない。"""
     if not spans:
         raise ReshapeError("the managed archive requires at least one managed range")
@@ -466,13 +468,12 @@ def _encode_managed_payload(saved: str, spans: Sequence[tuple[ManagedKind, str, 
         pieces.append(slices[index])
         pieces.append(f"{delimiter}{label}{delimiter}")
     pieces.append(slices[-1])
-    return f"{fmt.MANAGED_ORIGINAL_INFO} {delimiter}\n{''.join(pieces)}"
+    mark = f" {_PAD_MARK}" if pad else ""
+    return f"{fmt.MANAGED_ORIGINAL_INFO} {delimiter}{mark}\n{''.join(pieces)}"
 
 
-def _restore_managed_archive(payload: str, managed: Sequence[tuple[str, str, str]]) -> str:
-    """位置マーカーを live の管理対象で戻す。欠落・重複・不一致・衝突は黙って通さない。"""
-    if not managed:
-        raise _ArchiveRestoreError("the managed archive has no live managed ranges")
+def _managed_header(payload: str) -> tuple[str, bool, str]:
+    """区切り、pad の有無、ヘッダの次の行以降。"""
     header, separator, content = payload.partition("\n")
     if not separator:
         raise _ArchiveRestoreError("the managed archive has no header")
@@ -480,9 +481,17 @@ def _restore_managed_archive(payload: str, managed: Sequence[tuple[str, str, str
     prefix = f"{fmt.MANAGED_ORIGINAL_INFO} "
     if not header.startswith(prefix):
         raise _ArchiveRestoreError("the managed archive header is not valid")
-    delimiter = header[len(prefix) :]
-    if len(delimiter) < 2 or any(char != "@" for char in delimiter):
-        raise _ArchiveRestoreError("the managed archive delimiter is not valid")
+    delimiter, separated, mark = header[len(prefix) :].partition(" ")
+    if (separated and mark != _PAD_MARK) or len(delimiter) < 2 or any(char != "@" for char in delimiter):
+        raise _ArchiveRestoreError("the managed archive header is not valid")
+    return delimiter, bool(separated), content
+
+
+def _restore_managed_archive(payload: str, managed: Sequence[tuple[str, str, str]]) -> str:
+    """位置マーカーを live の管理対象で戻す。欠落・重複・不一致・衝突は黙って通さない。"""
+    if not managed:
+        raise _ArchiveRestoreError("the managed archive has no live managed ranges")
+    delimiter, _pad, content = _managed_header(payload)
     expected = [f"{kind}:{name}" for kind, name, _text in managed]
     # 区切りが本文に混ざると分割数が増える。マーカーを消すと通常の本文になり、数も合わない
     if content.count(delimiter) != 2 * len(expected):
@@ -528,7 +537,7 @@ def _wrap_saved(saved: str, summary: str) -> str:
             return str(fmt.wrap_original(saved, summary=summary))
         except fmt.FormatError as error:
             raise _format_error("the original body cannot be wrapped", error) from None
-    payload = _encode_managed_payload(saved, spans)
+    payload = _encode_managed_payload(saved, spans, pad=_needs_archive_pad(saved, spans))
     identities = [(kind, name, saved[span.start : span.end]) for kind, name, span in spans]
     if _restore_managed_archive(payload, identities) != saved:
         raise ReshapeError("the managed archive does not restore the saved body")
@@ -558,10 +567,23 @@ def _migratable(prepared: PreparedBody, saved: str, wrapper: str) -> bool:
     return live_ids == saved_ids
 
 
+def _recorded_summary(wrapper: str | None) -> str | None:
+    """初回の包みに記録された保存日の summary。実行日では作らない。"""
+    if wrapper is None:
+        return None
+    summary = _summary_of(wrapper)
+    if summary is None or _RECORDED_SUMMARY.fullmatch(summary) is None:
+        return None
+    return summary
+
+
 def _plan_archive(prepared: PreparedBody) -> tuple[str, str, bool]:
-    """期待する包み・保存本文・既存包みを再利用するか。"""
+    """build が足す包み・保存本文・既存包みを再利用するか。
+
+    初回の summary は build を実行した日である。verify の期待値には使わない。
+    """
     if prepared.archive is None:
-        return _wrap_saved(prepared.body, ARCHIVE_SUMMARY), prepared.body, False
+        return _wrap_saved(prepared.body, _archive_summary()), prepared.body, False
     if prepared.archive_body is None:
         raise ReshapeError("the archive cannot be read")
     saved = prepared.archive_body
@@ -570,6 +592,58 @@ def _plan_archive(prepared: PreparedBody) -> tuple[str, str, bool]:
         if summary is not None:
             return _wrap_saved(saved, summary), saved, False
     return prepared.archive, saved, True
+
+
+def _expected_archive(prepared: PreparedBody, candidate_archive: str | None) -> tuple[str, str]:
+    """verify が比べる包みと保存本文。初回は候補に記録された summary を使う。"""
+    if prepared.archive is None:
+        summary = _recorded_summary(candidate_archive)
+        if summary is None:
+            summary = _archive_summary()
+        return _wrap_saved(prepared.body, summary), prepared.body
+    wrapper, saved, _reused = _plan_archive(prepared)
+    return wrapper, saved
+
+
+def _separate_pad(
+    body: str,
+    archive_span: _Span | None,
+    archive_payload: str | None,
+    archive_info: str | None,
+    ranges: list[tuple[ManagedKind, str, _Span]],
+) -> tuple[_Span | None, list[tuple[ManagedKind, str, _Span]], int | None]:
+    """pad が示す LF だけを管理対象から外し、archive の範囲へ移す。
+
+    直後が archive であることだけでは外さない。pad が無い本文の終端 LF や CRLF はそのまま残す。
+    """
+    if (
+        archive_span is None
+        or archive_payload is None
+        or archive_info != fmt.MANAGED_ORIGINAL_INFO
+        or not _managed_header(archive_payload)[1]
+    ):
+        return archive_span, ranges, None
+    if archive_span.start == 0 or body[archive_span.start - 1] != "\n":
+        raise _ArchiveRestoreError("the managed archive pad is missing")
+    pad_at = archive_span.start - 1
+    adjusted: list[tuple[ManagedKind, str, _Span]] = []
+    found = False
+    for kind, name, span in ranges:
+        if span.end == pad_at + 1 and span.start <= pad_at:
+            span = _Span(span.start, pad_at, span.start_line, span.end_line)
+            found = True
+        adjusted.append((kind, name, span))
+    if not found:
+        raise _ArchiveRestoreError("the managed archive pad is not at the end of a managed range")
+    covered = _Span(pad_at, archive_span.end, archive_span.start_line, archive_span.end_line)
+    return covered, adjusted, pad_at
+
+
+def _cover_pad(span: _Span, pad_at: int | None) -> _Span:
+    """付録の展開で行頭へ戻しても、pad の LF を編集スロットへ出さない。"""
+    if pad_at is None or span.start <= pad_at:
+        return span
+    return _Span(pad_at, span.end, span.start_line, span.end_line)
 
 
 def prepare_body(body: str) -> PreparedBody:
@@ -604,6 +678,7 @@ def prepare_body(body: str) -> PreparedBody:
         archive, archive_payload, archive_span, archive_info = archive_result
 
     raw_ranges, child_marker = _managed_ranges(body, lines)
+    archive_span, raw_ranges, pad_at = _separate_pad(body, archive_span, archive_payload, archive_info, raw_ranges)
     for _, name, span in raw_ranges:
         for appendix in (metadata_span, archive_span):
             if appendix is not None and _overlaps(span, appendix):
@@ -621,7 +696,11 @@ def prepare_body(body: str) -> PreparedBody:
         else:
             archive_body = archive_payload
     appendix_spans = [
-        _expanded_appendix_span(body, lines, span) for span in (archive_span, metadata_span) if span is not None
+        _cover_pad(_expanded_appendix_span(body, lines, span), pad_at)
+        if span is archive_span
+        else _expanded_appendix_span(body, lines, span)
+        for span in (archive_span, metadata_span)
+        if span is not None
     ]
     segments: list[str] = []
     previous = 0
@@ -660,7 +739,11 @@ def _append_appendix(prefix: str, appendix: str) -> str:
 
 
 def _append_archive(prefix: str, appendix: str, managed: Sequence[ManagedRange]) -> str:
-    """archive を末尾へ足す。末尾改行の無い管理対象には、CR を行へ混ぜない LF 区切りを使う。"""
+    """archive を末尾へ足す。末尾に LF が無い管理対象の直後には LF を 1 つ足す。
+
+    この LF を管理対象から外すのは、新形式の payload が pad を持つときだけである。
+    直後が archive であることだけでは、もともと範囲に含まれる LF や CRLF を外さない。
+    """
     if managed and not managed[-1].text.endswith("\n"):
         if prefix.endswith(managed[-1].text):
             return prefix + "\n" + appendix
@@ -727,7 +810,7 @@ def verify_body(original: str, candidate: str) -> PreservationReport:
     child_first = actual_child == expected_child and (actual_child is None or composed.segments[0] == "")
     if not child_first:
         problems.append("the child marker is missing, changed, or no longer on the first line")
-    expected_wrapper, saved_body, _reused = _plan_archive(prepared)
+    expected_wrapper, saved_body = _expected_archive(prepared, composed.archive)
     archive_present = composed.archive is not None
     archive_matches = archive_present and composed.archive_body == saved_body
     if not archive_matches:

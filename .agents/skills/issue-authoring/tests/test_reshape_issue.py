@@ -1,7 +1,9 @@
 """Issue #869: 整形の分割・合成・再検査で、管理対象と元本文を失わない。"""
 
 import importlib.util
+import re
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -214,6 +216,7 @@ def test_preserves_managed_content_and_original_through_final_draft(reshape: Any
     whole_view = reshape.prepare_body(whole_built)
     assert whole_view.archive_body == whole
     assert whole_view.managed_ranges[0].text == whole
+    assert "".join(whole_view.segments) == ""
     assert whole not in (whole_view.archive or "")
     assert reshape.verify_body(whole, whole_built).ok
     whole_again = reshape.build_body(whole_built, list(whole_view.segments))
@@ -236,6 +239,37 @@ def test_preserves_managed_content_and_original_through_final_draft(reshape: Any
     plain_kept_view = reshape.prepare_body(plain_kept)
     assert plain_kept_view.archive == plain_wrapped
     assert plain_kept_view.archive_body == plain
+
+    preserved = (
+        "<!-- planning-parallel-issues:board:keep-lf:start -->\n"
+        "保護された終端 α\n"
+        "<!-- planning-parallel-issues:board:keep-lf:end -->\n"
+    )
+    assert preserved.endswith("\n") and "\r" not in preserved
+    kept_summary = "終端を保持"
+    kept_wrapped = fmt.wrap_original(preserved, summary=kept_summary)
+    adjacent = preserved + kept_wrapped
+    adjacent_prepared = reshape.prepare_body(adjacent)
+    assert adjacent_prepared.managed_ranges[0].text == preserved
+    assert "".join(adjacent_prepared.segments) == ""
+    adjacent_built = reshape.build_body(adjacent, list(adjacent_prepared.segments))
+    adjacent_view = reshape.prepare_body(adjacent_built)
+    assert reshape.verify_body(adjacent, adjacent_built).ok
+    assert adjacent_view.archive_body == preserved
+    assert kept_summary in (adjacent_view.archive or "")
+    assert adjacent_view.archive != kept_wrapped
+    assert adjacent_view.managed_ranges[0].text == preserved
+    assert "".join(adjacent_view.segments) == ""
+
+    archive = built_view.archive or ""
+    first, sep, rest = archive.partition("\n")
+    found = re.search(r"\d{4}-\d{2}-\d{2}", first)
+    assert found is not None and sep
+    recorded = (date.fromisoformat(found.group(0)) - timedelta(days=1)).isoformat()
+    later_archive = first.replace(found.group(0), recorded, 1) + sep + rest
+    assert later_archive != archive
+    assert reshape.verify_body(original, built.replace(archive, later_archive, 1)).ok
+    assert reshape.verify_body(original, final.replace(archive, later_archive, 1)).ok
 
     rules = fmt.load_rules(REPO)
     labels = [next(label.name for label in rules.labels if label.family == family) for family in fmt.REQUIRED_FAMILIES]
