@@ -842,17 +842,18 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
 8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
 9. `install -m 0755 .devcontainer/pidid ~/.local/bin/pidid`
-10. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
-11. `install -m 0755 .devcontainer/pigt ~/.local/bin/pigt`
-12. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
-13. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
-14. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
-15. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
-16. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
-17. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
-18. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
-19. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
-20. `zsh scripts/setup_pi_superagents.zsh`
+10. `install -m 0755 .devcontainer/piaq ~/.local/bin/piaq`
+11. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
+12. `install -m 0755 .devcontainer/pigt ~/.local/bin/pigt`
+13. `install -m 0755 .devcontainer/pigs ~/.local/bin/pigs`
+14. `install -m 0755 .devcontainer/pigl ~/.local/bin/pigl`
+15. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
+16. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
+17. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
+18. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
+19. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
+20. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
+21. `zsh scripts/setup_pi_superagents.zsh`
 
 Command Code GOAT は契約停止中のため、`piccg`・`piccd` は通常の手順では配置しない。
 再契約し、有効な `COMMANDCODE_API_KEY` を用意したら、別途
@@ -1292,8 +1293,8 @@ Anthropic 互換 API（`.../apps/anthropic/v1/messages`、`x-api-key`、`thinkin
 200 を返すが、thinking ブロックの `signature` が空文字列だった。OpenAI 互換 API は
 `reasoning_content` に推論が入り、Pi の組み込み provider（`qwen-token-plan`・
 `qwen-token-plan-individual`）も同じ接続先を `openai-completions`・
-`thinkingFormat: "qwen"` で使っているため、こちらを採用した。`compatible-mode/v1` の
-`/v1` と `/apps/openai/v1` は 404 である。
+`thinkingFormat: "qwen"` で使っているため、こちらを採用した。接続先のホスト直下の
+`/v1/chat/completions` と `/apps/openai/v1/chat/completions` は 404 である。
 
 定義するモデルは `qwen4-max-preview` と `qwen3.8-flash` の 2 つで、どちらも `reasoning: true`、
 `input: ["text"]`、`contextWindow: 991808`、`maxTokens: 65536` とする。`compat` は
@@ -1395,9 +1396,43 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 （「API トークン」節の「ランチャー起動セッションから runner を使う（#927）」）。
 `piaq` は未設定・空の key では Pi を起動せずに終了する（終了コード 1）。
 
-#### 動作の確認
+#### 動作の確認（2026-11-11、Pi 1.5.2）
 
-実機の観測は PR の前に追記する。
+実 API へのリクエストは `curl` と Pi で行い、key の値は表示していない。
+
+- 接続先と認証: OpenAI 互換 API に Bearer で 200。Anthropic 互換 API（`x-api-key`）も 200
+- `reasoning_effort`: 上の値をモデルごとに 1 回ずつ送り、すべて 200。未知の値は 400 で、
+  受け付ける値の一覧が返る
+- 入力の上限: 約 120 万 token の入力で 400 `Range of input length should be [1, 991808]`（2 モデルとも）
+- 既存環境の反映: 既存の `~/.pi/agent/models.json`（`commandcode`・`deepinfra`・`opencode-go`）に
+  `zsh scripts/setup_pi_alibaba.zsh` を実行して終了コード 0。増えたのは `alibaba` だけで、
+  ほかの provider の中身は変わらず、更新前の `models.json.bak.<日時>` が作られた。
+  `pi --list-models alibaba` に 2 モデルが出る（context `991.8K`、max-out `65.5K`）
+- `piaq -p "1+1 の答えを数字だけで答えて" </dev/null`: 終了コード 0、出力 `2`。セッション
+  記録は provider `alibaba`、model `qwen4-max-preview`、`responseModel` `qwen4.0-max-preview`、
+  thinking `max`、`stopReason` `stop`
+- 対話起動: 疑似端末（`script`）で引数なしの `piaq` を起動し、`3+4 の答えを数字だけで答えて`
+  に `7` が返った。`/quit` で終了コード 0
+- agent-runner: 個人設定が無い環境と、個人設定を重ねた環境の両方で `check` が成功し、
+  `list` に `pi_alibaba_qwen4-max_max` が出る。`with_keys.py` 経由で
+  `run --workflow review --assign inspect=pi_alibaba_qwen4-max_max` に、改行と日本語を含む
+  短いプロンプトを 1 回渡した。結果は `success`、identity は model `qwen4-max-preview`・
+  provider `alibaba`・effort `max`、所要は約 9 秒だった
+- key の値は、`models.json`・`piaq` の出力と Pi のセッション記録・runner の result とログのどれにも
+  出ていない（key の値で検索し、一致は 0 件）
+
+`pi -p` は標準入力が閉じていないと入力を待ち続ける。runner はプロンプトを標準入力で
+渡すので影響しない。
+
+確かめていないこと:
+
+- 総コンテキスト（入力と出力の合計）の公式値と、`max_tokens` の実際の上限
+- 画像入力
+- 1M に近い長さの会話
+- リビルドした新規コンテナでの配置（`install_beforehand.bash` は sudo・apt を含むため、
+  配置の処理を読んで確かめた）
+- ランチャー起動セッション（`ccda` など）から `with_keys.py` が `keys.env`・`~/.zshrc` の
+  key を補う経路（この確認は key を export した通常のセッションから行った）
 
 ### ChatGPT Pro の GPT-6 ランチャー
 
