@@ -145,10 +145,12 @@ fake gh の呼出し記録は `fake-gh-calls.jsonl` に次の最小項目の JSO
 
 - `fake: true` で fixture 操作であることを明示し、実サービス操作の記録と混同しない。応答も synthetic である旨を `fake: true` で示す。
 - `method` は GET 相当 / POST 相当などの HTTP メソッド、`action` は `read`（GET・HEAD・OPTIONS）か `write`（それ以外）。`argv` は呼び出し引数（非 ASCII・改行を含んでよい）、`pid` は fake gh のプロセス ID。
-- 分類規則（実 gh の読取り/書込みの区別に合わせる）:
-  - 明示 `--method` / `-X` を優先する。分離形（`-X POST`）・`=` 形（`--method=POST`）・短縮形の結合（`-XPOST`・`-X=POST`）を受理する。
-  - `gh api` で明示 method が無い場合、`-f` / `--field` / `-F` / `--raw-field` / `--input`（`--input=FILE`・`-fKEY=VALUE` などの値付き形を含む）があれば暗黙 POST、なければ GET。
-  - api 以外のサブコマンドは、第 2 トークンが書込み動詞（`create`・`comment`・`edit`・`delete`・`close`・`reopen`・`merge`）なら POST 相当（write）、それ以外は GET（read）。
+- 分類規則（実 gh の読取り/書込みの区別に合わせる best-effort）:
+  - トークンは索引付きで走査し、値取りフラグの次トークン（値）は分類の対象から除外する。`--body -XGET` や `-H -Foo` のようなフラグの値を method / field 指定と誤解釈しないためである。値取りフラグ: method 系（`-X` / `--method`）・field 系（下記）・`-H` / `--header`・`-q` / `--jq`・`-t` / `--template`・`-b` / `--body`・`-R` / `--repo`・`--hostname`・`--title`・`--assignee`・`--label`・`--milestone`・`--reviewer`・`--base`・`--head`。
+  - 明示 `--method` / `-X` を優先する。分離形（`-X POST`）・`=` 形（`--method=POST`）・短縮形の結合（`-XPOST`・`-X=POST`）を受理する。複数あるときはトークン順で最初のものを優先する。
+  - `gh api` で明示 method が無い場合、`-f` / `--field` / `-F` / `--raw-field` / `--input`（`--input=FILE`・`-fKEY=VALUE` などの値付き形を含む）があれば暗黙 POST、なければ GET。field 系フラグの値はスキップされ、分類の対象にならない。
+  - api 以外のサブコマンドは、第 2 トークンが書込み動詞（`create`・`comment`・`edit`・`delete`・`close`・`reopen`・`merge`・`review`・`rerun`・`run`・`set`・`ready`・`pin`・`unpin`・`transfer`・`rename`・`upload`・`lock`・`unlock`・`dismiss`・`develop`・`restore`）なら POST 相当（write）、それ以外は GET（read）。
+  - 限界: 分類は一般形に対する best-effort である。列挙外の非 api 動詞は read と記録され、未知の値取りフラグの値は method / field 指定と誤解釈され得る。正確な method が必要な試験は明示 `--method` を使う。
 - 汎用監査基盤は作らない。この記録は試験の証拠であり、実サービスの監査ログではない。
 
 ## 7. 限界

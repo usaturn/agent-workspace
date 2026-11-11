@@ -53,39 +53,68 @@ from pathlib import Path
 
 
 # 非 api サブコマンドの書込み動詞（第 2 トークン）。これ以外は読取りとして扱う。
-WRITE_VERBS = {"create", "comment", "edit", "delete", "close", "reopen", "merge"}
+# 一般形に対する best-effort であり、列挙外の動詞は read になる（document 6 節の限界）。
+WRITE_VERBS = {
+    "create", "comment", "edit", "delete", "close", "reopen", "merge",
+    "review", "rerun", "run", "set", "ready", "pin", "unpin", "transfer",
+    "rename", "upload", "lock", "unlock", "dismiss", "develop", "restore",
+}
 # gh api のフィールド指定。明示 method が無いときは暗黙 POST を意味する。
 FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
+# method 指定フラグ。値は method そのもの。
+METHOD_FLAGS = ("-X", "--method")
+# 次のトークンを値として取るフラグ。値は分類の対象にしない
+# （--body -XGET や -H -Foo を method / field 指定と誤解釈しないため）。
+VALUE_FLAGS = METHOD_FLAGS + FIELD_FLAGS + (
+    "-H", "--header", "-q", "--jq", "-t", "--template", "-b", "--body",
+    "-R", "--repo", "--hostname", "--title", "--assignee", "--label",
+    "--milestone", "--reviewer", "--base", "--head",
+)
 
 
-def _explicit_method(argv: list[str]) -> str:
-    for index, value in enumerate(argv):
-        if value in ("--method", "-X") and index + 1 < len(argv):
-            return argv[index + 1].upper()
-        if value.startswith("--method="):
-            return value.split("=", 1)[1].upper()
-        # 結合形（-XPOST / -X=POST）。
-        if value.startswith("-X") and len(value) > 2:
-            return value[2:].lstrip("=").upper()
-    return ""
-
-
-def _has_field(argv: list[str]) -> bool:
-    for value in argv[1:]:
-        if value in FIELD_FLAGS or value.startswith(("--field=", "--raw-field=", "--input=")):
-            return True
-        # 短縮形の結合（-fKEY=VALUE / -FKEY=VALUE）。
-        if len(value) > 2 and value[0] == "-" and value[1] in "fF":
-            return True
-    return False
+def _scan(argv: list[str]) -> tuple[str, bool]:
+    # 索引付きで走査し、値トークンを除外して (明示 method, field 指定の有無) を返す。
+    # 結合形（-XPOST / -X=POST / -fKEY=VALUE / --method= など）は現行どおり受理する。
+    # method 指定が複数あるときはトークン順で最初のものを優先する。
+    method = ""
+    has_field = False
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token in METHOD_FLAGS:
+            if not method and index + 1 < len(argv):
+                method = argv[index + 1].upper()
+            index += 2  # 値トークンをスキップする。
+            continue
+        if token.startswith("--method="):
+            if not method:
+                method = token.split("=", 1)[1].upper()
+        elif token.startswith("-X") and len(token) > 2:
+            # 結合形（-XPOST / -X=POST）。
+            if not method:
+                method = token[2:].lstrip("=").upper()
+        elif token in FIELD_FLAGS:
+            has_field = True
+            index += 2  # 値トークンをスキップする。
+            continue
+        elif token.startswith(("--field=", "--raw-field=", "--input=")):
+            has_field = True
+        elif len(token) > 2 and token[0] == "-" and token[1] in "fF":
+            # 短縮形の結合（-fKEY=VALUE / -FKEY=VALUE）。
+            has_field = True
+        elif token in VALUE_FLAGS:
+            index += 2  # 値トークンをスキップする。
+            continue
+        index += 1
+    return method, has_field
 
 
 def _method(argv: list[str]) -> str:
-    explicit = _explicit_method(argv)
+    explicit, has_field = _scan(argv)
     if explicit:
         return explicit
     if argv and argv[0] == "api":
-        return "POST" if _has_field(argv) else "GET"
+        return "POST" if has_field else "GET"
     if len(argv) > 1 and argv[1] in WRITE_VERBS:
         return "POST"
     return "GET"
