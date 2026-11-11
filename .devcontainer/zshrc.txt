@@ -214,8 +214,8 @@ function claude-alibaba ccda () {
   cc_launcher_require_key MAAS_ANTHROPIC_TOKEN || return 1
   local fable=qwen4-max-preview
   local opus=qwen4-max-preview
-  local sonnet=qwen3.8-flash
-  local haiku=qwen3.8-flash
+  local sonnet=qwen4-max-preview
+  local haiku=qwen4-max-preview
   local -a opts
   [[ $funcstack[1] == ccda ]] && opts=(--dangerously-skip-permissions)
 
