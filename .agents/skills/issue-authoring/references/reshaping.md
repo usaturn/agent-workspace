@@ -59,7 +59,7 @@ helper が拒否する入力は終了コード 2 で止まる。`managed_count` 
 
 ### metadata
 
-`prepare` が `metadata.json` を出した場合は、それを基にする。`filed_on`・`bases`・`targets`・`baselines`・`discovery` などの事実は保持し、現在のラベルに合わせて `undetermined` などの必要な項目だけを直す。元の本文に旧 metadata がある場合も、archive が元の文字列を保持する。metadata は `draft update` の `--metadata-file` で渡し、既存の `write_metadata` の経路で archive の後ろに付ける。metadata のブロックをスロットや `body.md` に手で書かない。
+`prepare` が `metadata.json` を出した場合は、それを基にする。`filed_on`・`bases`・`targets`・`baselines`・`discovery` などの事実は保持し、現在のラベルに合わせて `undetermined` などの必要な項目だけを直す。元の本文に旧 metadata がある場合も、live のスロットから除いたあとで、archive の復元結果には残る（保存の意味は `.agents/issue-format.md` の「整形前の本文の保存」）。metadata は `draft update` の `--metadata-file` で渡し、既存の `write_metadata` の経路で archive の後ろに付ける。metadata のブロックをスロットや `body.md` に手で書かない。
 
 既存 metadata が無い場合は、共有書式の 5 章と `IssueMetadata` に合う JSON を、snapshot の `created_at`・base branch の SHA・現在のラベルなど、取得済みの事実から作る。必須の事実を作れないときは推測せず止まる。既存 metadata が壊れている・未知の版である場合は、削除や上書きをせず、`prepare` の理由を報告して止まる。
 
@@ -84,13 +84,19 @@ uv run --project tools/devenv --locked \
   --out-dir <build の空ディレクトリ>
 ```
 
-`status: built` で `body.md` と `diff.patch` ができる。`body.md` は metadata を含まず、元の本文の archive を 1 つだけ含む。archive が無かった初回は、起票の経路や metadata の有無にかかわらず、snapshot の本文全体が `wrap_original` で保存される。既存 archive がある場合は、その包みをそのまま一つだけ再利用する。整形後の本文には必ずこの archive を含める。archive の `<details>` や囲みは手で書かず、`build` に作らせる。ツールを使えない出力評価などで本文だけを提案する場合も、archive を省略しない。
+`status: built` で `body.md` と `diff.patch` ができる。`body.md` は metadata を含まず、archive を 1 つだけ含む。archive の形・3 つの使い分け・復元の意味は `.agents/issue-format.md` の「整形前の本文の保存」に定義する。helper はそこで判定し、ここでは手順だけを書く。
 
-`preservation.ok` が `true` であることを確認する。成功判定は、管理対象の数・順序・バイト列、先頭の子マーカー、archive が保存すべき元の本文（初回は snapshot の本文全体、既存 archive があればその中身）と一致し、archive が 1 つだけであることによる。`metadata_present` は metadata の有無を示す情報で、`false` でも正常であり、成功判定に含めない。`diff.patch` は archive と metadata を除いた本文の差分で、archive の写しで本文の削除が隠れない。
+- archive が無い初回は、管理対象が 0 件なら旧形式、1 件以上なら新形式を作る。復元は snapshot の本文全体と一致する。起票の経路や metadata の有無では分けない
+- 既存の旧形式は、同文書の移行条件（包みが `wrap_original` の旧形式とバイト単位で一致し、管理対象の数・順序・kind・name・text が live と一致し、1 件以上）を満たすときだけ新形式へ移す。summary は旧包みのものを残す。条件を満たさない包みはバイト単位で再利用し、移行として扱わない
+- 既存の新形式は、包みをバイト単位で再利用する
+
+整形後の本文には必ずこの archive を含める。`<details>` や囲みは手で書かず、`build` に作らせる。ツールを使えない出力評価などで本文だけを提案する場合も、archive を省略しない。管理対象のバイト列を archive に写さない。metadata を除いた編集用のスロットから archive を作らない。
+
+`preservation.ok` が `true` であることを確認する。成功判定は、管理対象の数・順序・バイト列、先頭の子マーカー、archive の復元結果が保存すべき本文（初回は snapshot 全体、移行は旧 archive の中身、再利用は既存の保存本文）と一致し、包みが期待する形（初回は再構成した本文と、包みに記録された保存日の summary から一意に作った包み。移行は再構成した本文と旧 summary から一意に作った包み。再利用は既存の包み）と一致し、archive が 1 つだけであることによる。初回の summary の日付は build を実行した日であり、verify を実行した日では判定しない。判定の定義は `.agents/issue-format.md` の「整形前の本文の保存」。`metadata_present` は metadata の有無を示す情報で、`false` でも正常であり、成功判定に含めない。`diff.patch` は archive と metadata を除いた本文の差分で、archive の写しで本文の削除が隠れない。
 
 `build` の `body.md` を手で直さない。内容を変えるときは、新しい snapshot で `prepare` からやり直す。
 
-`status: too_large`（終了コード 1）は、`original_length`・`managed_length`・`assembled_length`・`limit`・`remaining` を示して止まる。元の本文や管理対象を削って通さない。metadata を含めた最終的な長さは `draft update` と `verify` でも検査される。`preservation_failed` も、管理対象や archive を書き換えずに止まる。
+`status: too_large`（終了コード 1）は、`original_length`・`managed_length`・`assembled_length`・`limit`・`remaining` を示して止まる。元の本文・管理対象・archive を削って通さない。metadata を含めた最終的な長さは `draft update` と `verify` でも検査される。`preservation_failed` も、管理対象や archive を書き換えずに止まる。
 
 ## 5. 更新の案を作る（draft update）
 
