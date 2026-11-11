@@ -54,10 +54,10 @@ alias dev="devin --model swe-2-max --permission-mode dangerous"
 alias devs="devin --model gpt-6-1-sol-xhigh --permission-mode dangerous"
 alias devo="devin --model claude-opus-5-5-xhigh --permission-mode dangerous"
 
-# プロバイダ切替ランチャー（ccdd / ccddg / ccdol / ccdgo）共通の env -u リスト。
+# プロバイダ切替ランチャー（ccdd / ccddg / ccdol / ccdgo / ccda）共通の env -u リスト。
 # 親シェルで export された主要な認証材料・プロバイダ切替・モデルピン留系の値が
 # 第三者プロバイダの子プロセスへ漏れるのを防ぐ。test-herdr-migration.bash は、
-# このリストの各変数を親に置いて ccdd・ccddg・ccdol（claude-ollama-exec 経由の claude）・ccdgo を起動し、
+# このリストの各変数を親に置いて ccdd・ccddg・ccdol（claude-ollama-exec 経由の claude）・ccdgo・ccda を起動し、
 # 子に届かないことを確かめる。
 # どの変数を対象にするかはテストで固定しないので、追加・削除はレビューで確かめる。
 # 関数側で代入する変数は代入が優先されるため、共有リストから外す必要はない。
@@ -70,6 +70,7 @@ typeset -a cc_launcher_unsets=(
     -u OPENCODE_GO_CLAUDE_API_KEY
     -u OPENCODE_API_KEY
     -u OPENCODE_GO_API_KEY
+    -u MAAS_ANTHROPIC_TOKEN
     -u ANTHROPIC_AWS_API_KEY
     -u ANTHROPIC_FOUNDRY_API_KEY
     -u ANTHROPIC_FOUNDRY_AUTH_TOKEN
@@ -198,6 +199,33 @@ function claude-opencode-go ccdgo () {
     ANTHROPIC_DEFAULT_OPUS_MODEL="${opus}" \
     ANTHROPIC_DEFAULT_SONNET_MODEL="${sonnet}" \
     ANTHROPIC_DEFAULT_HAIKU_MODEL="${haiku}" \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_EFFORT_LEVEL=max \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
+    claude --model opus "${opts[@]}" "$@"
+}
+
+# Alibaba Cloud Model Studio の Token Plan の Qwen モデルで Claude Code を起動する（#923）。tier ごとのモデルを割り当てる。
+# 接続先と認証は 2026-11-11 に実 API へ 1 往復して確かめた（Bearer と x-api-key のどちらでも 200、
+# Claude Code 2.1.322）。Bearer を使う ANTHROPIC_AUTH_TOKEN だけを渡し、ANTHROPIC_API_KEY は渡さない。
+# キーが空のままだと claude.ai の OAuth でログインし直す経路に戻りうるので、cc_launcher_require_key で確かめる。
+# モデルに [1m] を付けないのは、1M のコンテキストの根拠が無いため（/v1/models は 404 で一覧を取れない）。
+function claude-alibaba ccda () {
+  cc_launcher_require_key MAAS_ANTHROPIC_TOKEN || return 1
+  local fable=qwen4-max-preview
+  local opus=qwen4-max-preview
+  local sonnet=qwen3.8-flash
+  local haiku=qwen3.8-flash
+  local -a opts
+  [[ $funcstack[1] == ccda ]] && opts=(--dangerously-skip-permissions)
+
+  env "${cc_launcher_unsets[@]}" \
+    ANTHROPIC_BASE_URL="https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic" \
+    ANTHROPIC_AUTH_TOKEN="${MAAS_ANTHROPIC_TOKEN}" \
+    ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
+    ANTHROPIC_DEFAULT_OPUS_MODEL=${opus} \
+    ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL=${haiku} \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
     CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \

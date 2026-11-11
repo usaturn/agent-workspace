@@ -411,12 +411,14 @@ test_installer_keeps_existing_herdr_config() {
     [ "$(cat "$config")" = '# user config' ] || fail 'installer must keep an existing herdr config'
 }
 
-# ccdd / ccddg / ccdol / ccdgo が、zshrc.txt の cc_launcher_unsets に載せた変数を子 claude へ渡さないことを確かめる。
+# ccdd / ccddg / ccdol / ccdgo / ccda が、zshrc.txt の cc_launcher_unsets に載せた変数を子 claude へ渡さないことを確かめる。
 # 一覧は期待値として写さず、zshrc.txt から取り出して入力に使う。各変数を親に POLLUTED_<名前> で置き、
 # 子の環境に同じ値のまま届いた変数が無いことを見る（関数が自分で代入する変数は別の値になる）。
 # ccdgo はさらに、子の ANTHROPIC_API_KEY・ANTHROPIC_AUTH_TOKEN が専用のキー（OPENCODE_GO_CLAUDE_API_KEY）の値に
 # なることも確かめる。別のキーが選ばれると別のワークスペースのキーが黙って使われうる。
 # ANTHROPIC_AUTH_TOKEN が空だと claude.ai の OAuth が接続先へ送られうる。
+# ccda も子の ANTHROPIC_AUTH_TOKEN が MAAS_ANTHROPIC_TOKEN の値になることを確かめる。空なら同じく
+# claude.ai の OAuth が接続先へ送られうる。
 # ccdol の子は claude-ollama-exec を経由するので、テスト用 HOME に実行可能ファイルを置く。
 test_cc_launcher_env_unsets() {
     local test_home="${TEST_ROOT}/home-cc-launcher"
@@ -440,11 +442,12 @@ test_cc_launcher_env_unsets() {
     for v in "${unset_vars[@]}"; do
         env_args+=("${v}=POLLUTED_${v}")
     done
-    # 3 つのキーの変数を必ず別々の値で置き、テストを起動したシェルの本物のキーが残らないようにする。
+    # キーの変数を必ず別々の値で置き、テストを起動したシェルの本物のキーが残らないようにする。
     env_args+=(
         OPENCODE_GO_CLAUDE_API_KEY=POLLUTED_OPENCODE_GO_CLAUDE_API_KEY
         OPENCODE_API_KEY=POLLUTED_OPENCODE_API_KEY
         OPENCODE_GO_API_KEY=POLLUTED_OPENCODE_GO_API_KEY
+        MAAS_ANTHROPIC_TOKEN=POLLUTED_MAAS_ANTHROPIC_TOKEN
     )
     # 親に BASH_ENV を置き、起動時に読まれるファイルが外した変数を export し直す状況にする。
     # claude-ollama-exec が bash -p で動かないと、外したはずの値が子に戻って検出される。
@@ -456,7 +459,7 @@ test_cc_launcher_env_unsets() {
     env_args+=("BASH_ENV=${bash_env_file}")
 
     local fn log leaked
-    for fn in ccdd ccddg ccdol ccdgo; do
+    for fn in ccdd ccddg ccdol ccdgo ccda; do
         log="${dump_dir}/${fn}.log"
         : > "$log"
         run_zshrc_code "$test_home" \
@@ -471,6 +474,10 @@ test_cc_launcher_env_unsets() {
                 grep -qxF "${v}=POLLUTED_OPENCODE_GO_CLAUDE_API_KEY" "$log" \
                     || fail "ccdgo must pass OPENCODE_GO_CLAUDE_API_KEY to the child as ${v}"
             done
+        fi
+        if [ "$fn" = ccda ]; then
+            grep -qxF "ANTHROPIC_AUTH_TOKEN=POLLUTED_MAAS_ANTHROPIC_TOKEN" "$log" \
+                || fail "ccda must pass MAAS_ANTHROPIC_TOKEN to the child as ANTHROPIC_AUTH_TOKEN"
         fi
     done
 }
@@ -541,6 +548,27 @@ test_opencode_go_launcher_requires_key() {
     [ ! -s "$log" ] || fail 'ccdgo must not start claude when the OpenCode Go key is whitespace only'
 }
 
+# ccda は MAAS_ANTHROPIC_TOKEN が空白だけのとき、子 claude を起動せずに失敗することを確かめる。
+# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
+# 接続先へ送る。このガードが外れると、claude.ai の認証情報が maas.aliyuncs.com に送られる。
+# 入力は ASCII 空白 1 文字にする。空だけを止める書き方の誤りも、この値で分かる。
+test_alibaba_launcher_requires_key() {
+    local test_home="${TEST_ROOT}/home-alibaba-key"
+    make_stub_home "$test_home"
+    local log="${TEST_ROOT}/alibaba-key-claude.log"
+    : > "$log"
+    printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
+    chmod +x "$test_home/bin/claude"
+
+    local rc=0
+    run_zshrc_code "$test_home" \
+        "source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ccda probe" \
+        HERDR_TEST_CLAUDE_DUMP="$log" \
+        MAAS_ANTHROPIC_TOKEN=' ' 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || fail 'ccda must fail when MAAS_ANTHROPIC_TOKEN is whitespace only'
+    [ ! -s "$log" ] || fail 'ccda must not start claude when MAAS_ANTHROPIC_TOKEN is whitespace only'
+}
+
 test_installer_keeps_existing_herdr_config
 test_launch_requires_tty
 test_launch_repairs_session_before_herdr
@@ -550,4 +578,5 @@ test_cc_launcher_env_unsets
 test_ollama_launcher_requires_key
 test_deepinfra_launcher_requires_key
 test_opencode_go_launcher_requires_key
+test_alibaba_launcher_requires_key
 printf 'PASS: herdr Dev Container migration\n'
