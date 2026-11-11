@@ -50,8 +50,9 @@ done
 
 ## agent-runner の同期実行と停止確認
 
-`uv run --project tools/devenv python -m tools.agent_runner run ...` は、
+`uv run --project tools/devenv python tools/agent_runner/with_keys.py -- python -m tools.agent_runner run ...` は、
 司令塔のランタイムによらず foreground の同期コマンドで待てる。
+`with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 完了・生存・進捗を分ける原則は `monitoring-long-tasks` のまま適用する。
 Herdr の pane・idle 判定や別ランタイムへの暗黙の切り替えは使わない。
 

@@ -467,7 +467,25 @@ def save_cycle(run_dir: Path, cycle: CycleRecord) -> None:
 
 
 def command(subcommand: str, *args: str) -> list[str]:
-    """この helper を同じ版で呼び直す完全なコマンド。"""
+    """この helper を同じ版で呼び直す完全なコマンド。
+
+    review は runner を起動するので、ランチャー起動セッションでも key を届けるため with_keys.py 経由にする。
+    """
+    if subcommand == "review":
+        return [
+            "uv",
+            "run",
+            "--project",
+            str(ROOT / "tools/devenv"),
+            "--locked",
+            "python",
+            str(ROOT / "tools/agent_runner/with_keys.py"),
+            "--",
+            "python",
+            str(HELPER),
+            "review",
+            *args,
+        ]
     return [
         "uv",
         "run",

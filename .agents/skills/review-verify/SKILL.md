@@ -127,9 +127,12 @@ git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_R
 固定仕様は [agent_runner のインターフェース](../../../tools/agent_runner/interfaces.rst)。工程名 `fix_check` に対応する設定の役割名は **`fix-check`**。`workflows.fix.assignments.fix-check` の一次担当 1 件と明示 fallback を使う。他の役割を一緒に起動しない。
 
 ```bash
-uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py" \
+uv run --project "$TOPLEVEL/tools/devenv" python "$TOPLEVEL/tools/agent_runner/with_keys.py" -- \
+  python "$SKILL_DIR/scripts/dispatch.py" \
   --request "$FIX_INPUT" --output-dir "$NEW_RUN_DIR"
 ```
+
+`with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
 `SKILL_DIR` はこのスキル本体の絶対パス。request は入口の 7 項目を持つ JSON、NEW_RUN_DIR は既存でない一意の保存先（親 main root の agent_tmp.py で作ったセッション領域の子）。template/config は既存実行器と同じ優先順位、必要なら `--template`/`--config`、担当だけ上書きする場合は `--assign <agent_id|self>`。書き込み役・複数一次担当・不完全入力は拒否する。runtime が `codex` の担当（一次担当・fallback）も、出力先を作る前に終了コード 2 で拒否する。codex は read-only の sandbox で起動し、uv と一時ディレクトリに書けず helper を起動できない（`scripts/dispatch.py` の `READ_ONLY_SANDBOX_RUNTIMES`、#731）。
 

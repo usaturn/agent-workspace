@@ -57,9 +57,12 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
-  "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
+  "$TOPLEVEL/tools/agent_runner/with_keys.py" -- \
+  python "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
   --phase implement --request "$ROLE_INPUT" --output-dir "$IMPLEMENT_RUN"
 ```
+
+`with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
 template/configを指定できる。例えば `--assign implement=self`。selfなら外部process/worktreeを起動せず、roles.jsonのself_prompts.implementを司令塔が実行する。外部成果は実Request/Resultのrole/agent/commit/work_dirと照合し、停止確認後に対象差分だけを確認して既存PR branchへ統合する。応答successをテスト合格/commit成功とみなさない。既存PR以外のbranch/PRを作ってpushしない。結果の転記と対象差分の取込後に、`$IMPLEMENT_RUN` を cleanup する。
 
@@ -93,10 +96,13 @@ PR再レビューの保存とfix-check監査が混ざらないよう、司令塔
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
-  "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
+  "$TOPLEVEL/tools/agent_runner/with_keys.py" -- \
+  python "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
   --phase self-review --request "$ROLE_INPUT" --output-dir "$REVIEW_RUN" \
   --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT"
 ```
+
+`with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
 任意: `--template <path>`、`--config <path>`、`--assign self-review=<agent|self>`、`--assign fix-check=<agent|self>`。役割は各1担当で明示fallbackだけ。review rolesのwrites=False/result_shape=jsonは必須。境界を保って投影できない設定はエラーで、同モデル除外を捨てたりfallbackを追加したりしない。accept/validatorと成果の取込み後に、`$REVIEW_RUN` を cleanup する。
 
