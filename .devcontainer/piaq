@@ -51,7 +51,7 @@ readonly MODEL="qwen4-max-preview"
 # provider 定義は models.json（bind mount した ~/.pi 側）にしか無い。
 # install_beforehand.bash は models.json を「無い場合のみ」配置する一方、
 # このランチャは毎回上書きで配置される。そのため既存の models.json を持つ
-# 環境では alibaba の定義が残らず、pi が対象モデルを解決できない。
+# 環境には alibaba の定義が最初から無く、pi が対象モデルを解決できない。
 #
 # piccd・pidid と同じく provider とモデルの有無を確かめ、無ければ setup を案内して
 # 止まる。models.json 自体が無いときも、alibaba を解決できないので止まる。
