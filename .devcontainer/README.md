@@ -1572,7 +1572,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 ### API トークン
 
-`OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
+`OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`MAAS_ANTHROPIC_TOKEN`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
 永続化せず、必要なときに手動で export する。
 
 - `OPENCODE_API_KEY` は `pigo`・`pigod` の実行には不要である。bind mount した
@@ -1606,6 +1606,12 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、値を表示せずにエラーを出して終了する。キーは
   `https://ollama.com/settings/keys` で作る。詳しくは
   「Ollama Cloud の DeepSeek V4.1 Flash 1017 で Claude Code を起動する（#852）」を参照
+- `MAAS_ANTHROPIC_TOKEN` は `ccda` / `claude-alibaba` だけが読む。キーは Model Studio の
+  コンソールで作る。子の `claude` には `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、
+  `ANTHROPIC_API_KEY` には入れない。`cc_launcher_unsets` を使う `ccdd`・`ccddg`・`ccdol`・
+  `ccdgo` の子には渡らない。未設定・空、または見える ASCII 文字を含まない（全角空白などの
+  Unicode の空白だけを含む）なら、値を表示せずに終了する。詳しくは
+  「Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
   使うシェルで export しておく必要がある。未設定のまま実行すると
@@ -2184,6 +2190,114 @@ ANTHROPIC_CUSTOM_HEADERS="x-opencode-session: $(cat /proc/sys/kernel/random/uuid
   200 で受け付けた
 - Muse Spark 1.3 Contributor のプライバシー設定を無効にしたときの失敗（要件は OpenCode の
   ドキュメントによる。確認に使ったワークスペースでは Sonnet tier が成功した）
+
+## Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）
+
+`claude-alibaba` / `ccda`（`zshrc.txt` の関数）は、Claude Code の接続先を Alibaba Cloud
+Model Studio の Token Plan の Anthropic 互換 API に切り替え、Qwen のモデルで起動する。
+`ccda` は `--dangerously-skip-permissions` を付けて起動し、`claude-alibaba` は付けない。
+後ろに書いた引数（`-p` やプロンプト、`--model` など）はそのまま `claude` に渡る。
+`--model` を後ろに書くと起動時の `--model opus` より後ろになるので、最後の指定が
+使われる（例: `ccda --model sonnet`）。
+
+| 項目 | 値 |
+| --- | --- |
+| 接続先（`ANTHROPIC_BASE_URL`） | `https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic` |
+| 認証 | `ANTHROPIC_AUTH_TOKEN` にだけキーを入れる（`ANTHROPIC_API_KEY` には入れない） |
+| キー | `MAAS_ANTHROPIC_TOKEN` |
+| effort（`CLAUDE_CODE_EFFORT_LEVEL`） | `max` |
+| 出力上限（`CLAUDE_CODE_MAX_OUTPUT_TOKENS`） | 65,536 |
+| claude.ai の MCP コネクタ（`ENABLE_CLAUDEAI_MCP_SERVERS`） | `false` |
+| API キーの作成 | Model Studio のコンソール |
+
+### tier とモデル
+
+| tier | model ID |
+| --- | --- |
+| fable | `qwen4-max-preview` |
+| opus（起動時） | `qwen4-max-preview` |
+| sonnet | `qwen3.8-flash` |
+| haiku | `qwen3.8-flash` |
+
+起動時は opus（`qwen4-max-preview`）を使う。`/model` でほかの tier に切り替えられる。
+`qwen4-max-preview` の応答の `model` は `qwen4.0-max-preview` である（実測）。
+
+4 つの tier の model 変数に `[1m]` は付けない。1M のコンテキストの根拠が無く、
+`/v1/models` は 404 を返してモデルの一覧を API から取れないためである。`[1m]` を付けると
+Claude Code は 1M のコンテキストとして扱うが、確かめていない上限を表示させることになる。
+
+### 前提
+
+- Alibaba Cloud Model Studio の Token Plan の契約が必要である
+- キーは Model Studio のコンソールで作る
+
+### 起動
+
+```bash
+export MAAS_ANTHROPIC_TOKEN="..."
+ccda
+```
+
+`-p` でプロンプトを渡す場合も同じである。
+
+```bash
+export MAAS_ANTHROPIC_TOKEN="..."
+ccda -p "テストを実行して結果を要約して"
+```
+
+`zshrc.txt` は Dev Container の作成時に `install_beforehand.bash` が `~/.zshrc` に連結する。
+#923 より前に作ったコンテナには `claude-alibaba` / `ccda` が無いので、Rebuild Container で
+反映する。
+
+`MAAS_ANTHROPIC_TOKEN` が未設定・空、または見える ASCII 文字を含まない（全角空白などの
+Unicode の空白だけを含む）ときは、値を表示せずにエラーを出して終了し、`claude` を起動しない
+（終了コード 1）。別の接続先で起動して成功扱いにはしない。
+
+親シェルの認証情報やモデルの指定は、`ccdd` / `ccddg` / `ccdgo` / `ccdol` と共通の
+`cc_launcher_unsets` で外してから起動する。`MAAS_ANTHROPIC_TOKEN` を含む親の値は子に
+届かず、このキーだけが `ANTHROPIC_AUTH_TOKEN` として子に渡る。
+
+### 接続先の確認
+
+起動したら `/status` で次を確かめる。
+
+- `Auth token: ANTHROPIC_AUTH_TOKEN`
+- `Anthropic base URL: https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic`
+- `Model: opus (qwen4-max-preview)`
+
+`API key:` の行は無い（`ANTHROPIC_API_KEY` を渡さないため）。`~/.claude/settings.json` や
+プロジェクトの `.claude/settings.json`・`.claude/settings.local.json` の `env` に
+`ANTHROPIC_BASE_URL`・`ANTHROPIC_AUTH_TOKEN`・`ANTHROPIC_DEFAULT_*_MODEL` などがあると、
+シェルの値より優先される。`/status` が上と違うときは、まず `settings.json` の `env` を
+確かめる。
+
+### 動作の確認（2026-11-11、Claude Code 2.1.322）
+
+curl で `/v1/messages` に 1 往復して次を確かめた。
+
+- 接続先 `https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic` は有効である
+  （#507 で撤去した旧ランチャーと同じ接続先）
+- 認証は `Authorization: Bearer <key>` と `x-api-key: <key>` のどちらでも 200 になる
+- `qwen4-max-preview` と `qwen3.8-flash` は 200 になる
+- 両モデルとも `max_tokens` の 65,536 と 131,072 を拒否しない
+- `/v1/models` は 404（`Not support`）を返す。モデル一覧は API から取れない
+
+`ccda -p "1+1 の答えを数字だけで答えて" --model <tier> --output-format json` を tier ごとに
+1 回ずつ実行し、4 つとも終了コード 0・`is_error: false`・結果は `2` だった。`modelUsage` の
+モデルは fable → `qwen4-max-preview`、opus → `qwen4-max-preview`、sonnet → `qwen3.8-flash`、
+haiku → `qwen3.8-flash` である。標準エラーには
+`[claude-code:unrecognized_model] {"model":"qwen4-max-preview",...}` のような通知が 1 行
+出る（#852・#867 と同じ通知で、応答は成功する）。
+
+Context7（`ctx7`）の Alibaba Model Studio の文書には、Token Plan の Claude Code 向けの
+接続先・ヘッダーの記述が見つからなかった（3 回の上限まで照会した）。接続先と認証は上の
+実測を根拠にする。
+
+確かめていないこと:
+
+- `/status` の表示（上記は確認する項目として書いた）
+- 対話起動（`-p` でのみ確かめた）
+- 1M に近い長さの会話と、モデルのコンテキストの上限（API からは取れない）
 
 ## DSH からの移行（#800）
 
