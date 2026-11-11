@@ -21,6 +21,7 @@
   - opencode.ai 系: OpenCode Go
   - ollama.com 系: Ollama Cloud
   - deepinfra.com 系: deepinfra
+  - maas.aliyuncs.com 系: Alibaba Token Plan
   - 知らないホスト: ホスト名をそのまま表示する
 - rate_limits は初回の API 応答後にだけ含まれ、サブスクリプション以外では含まれない。
   含まれないときは使用率もリセット日時も取れず、枠は `5h -`・`週間 -` になる。
@@ -52,6 +53,7 @@ STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 #   https://api.deepinfra.com/anthropic                  → deepinfra（ccdd / ccddg）
 #   https://opencode.ai/zen/go                           → OpenCode Go（ccdgo）
 #   https://ollama.com                                   → Ollama Cloud（ccdol / agent-runner の claude-code_ollama_*）
+#   https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic → Alibaba Token Plan（ccda / claude-alibaba）
 set -u
 
 # システムのタイムゾーンが未設定の環境でも日本時間で表示する。
@@ -65,8 +67,10 @@ model=$(printf '%s' "$input" | jq -r '.model.display_name // .model.id // empty'
 five_hour=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.resets_at // empty' 2>/dev/null) || five_hour=""
 seven_day=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.resets_at // empty' 2>/dev/null) || seven_day=""
 # 使用率は 0〜100 の数値だけを採用して整数に丸め、% を付ける。欠落・非数値・範囲外は空にする。
-five_hour_pct=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || five_hour_pct=""
-seven_day_pct=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || seven_day_pct=""
+five_hour_pct=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty
+  | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || five_hour_pct=""
+seven_day_pct=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty
+  | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || seven_day_pct=""
 [ -n "$model" ] || model="model?"
 
 # プロバイダ名が前置されたモデル名（例: deepseek-ai/DeepSeek-V4.1-Flash）は、
@@ -113,7 +117,7 @@ weekly_reset() {
 
 # 接続先のプロバイダ名を返す。ANTHROPIC_BASE_URL が未設定なら Anthropic 公式。
 # 知らない接続先はホスト名をそのまま出す。判定できないのに公式と表示して
-# 黙って誤らせないため、既知の 3 社に当てはまらない値はホスト名で見せる。
+# 黙って誤らせないため、既知の 4 社に当てはまらない値はホスト名で見せる。
 provider_label() {
   local url="${ANTHROPIC_BASE_URL-}" host=""
 
@@ -139,6 +143,7 @@ provider_label() {
     opencode.ai | *.opencode.ai) printf '%s' "OpenCode Go" ;;
     ollama.com | *.ollama.com) printf '%s' "Ollama Cloud" ;;
     deepinfra.com | *.deepinfra.com) printf '%s' "deepinfra" ;;
+    maas.aliyuncs.com | *.maas.aliyuncs.com) printf '%s' "Alibaba Token Plan" ;;
     *) printf '%s' "$host" ;;
   esac
 }
