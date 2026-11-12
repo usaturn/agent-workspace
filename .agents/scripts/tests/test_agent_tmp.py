@@ -105,3 +105,19 @@ def test_cli_root_is_independent_of_cwd(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == f"{expected}\n"
+
+
+def test_rm_refuses_home_and_keeps_contents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    main = make_repo(tmp_path / "main")
+    session = agent_tmp.make_session_dir(main, "issue-912")
+    (session / "record.txt").write_text("keep\n", encoding="utf-8")
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    (fake_home / "credential").write_text("secret\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    with pytest.raises(agent_tmp.AgentTmpError):
+        agent_tmp.remove_session_dirs(main, [str(fake_home)])
+
+    assert (fake_home / "credential").exists()
+    assert (session / "record.txt").exists()

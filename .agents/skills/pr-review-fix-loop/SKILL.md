@@ -74,7 +74,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - `--record-file <file>`: 状況コメントを投稿できなかったときだけ。投稿しようとした記録の JSON。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。
 
-`cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained: []` は loop 自身が作った資源の結果であり、role-run の片付けの証拠にしない。
+`cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを、AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained: []` は loop 自身が作った資源の結果であり、role-run の片付けの証拠にしない。
 
 `cycle-end` が返す主な拒否:
 

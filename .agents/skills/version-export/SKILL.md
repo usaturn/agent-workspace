@@ -216,7 +216,7 @@ Release 本文とローカルノートが一致することを確認した後だ
 # version-export notes cleanup
 : "${NOTES_DIR:?}" "${NOTES_FILE:?}" "${REPO:?}" "${VERSION:?}"
 gh release view "v$VERSION" --repo "$REPO" --json body --template '{{.body}}' \
-  | diff - "$NOTES_FILE" && rm -rf -- "${NOTES_DIR:?}"
+  | diff - "$NOTES_FILE" && uv run --no-project python "$TOOL_ROOT/.agents/scripts/agent_tmp.py" rm "${NOTES_DIR:?}"
 ```
 
 一致確認・削除の失敗では残した完全パスと理由を報告する。自分のディレクトリだと確認できない場合は削除しない。
