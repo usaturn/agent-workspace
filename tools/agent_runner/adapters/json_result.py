@@ -169,15 +169,61 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
+def _malformed_array_tail(text: str, position: int, limit: int) -> bool:
+    """Return whether a malformed array remainder holds an object candidate.
+
+    This is the fallback for an element that is not valid standard JSON. The
+    rest of its line is scanned outside double-quoted strings; the scan
+    continues to the next line only when the line ends with a comma. A
+    closing ``]`` or ``)`` ends the array attempt as prose before an object.
+    """
+    while position < limit:
+        line_end = text.find("\n", position, limit)
+        if line_end == -1:
+            line_end = limit
+        quote = False
+        escaped = False
+        for offset in range(position, line_end):
+            character = text[offset]
+            if quote:
+                if escaped:
+                    escaped = False
+                elif character == "\\":
+                    escaped = True
+                elif character == '"':
+                    quote = False
+            elif character == '"':
+                quote = True
+            elif character in "])":
+                return False
+            elif character == "{" and _object_candidate(text, offset):
+                return True
+        if not text[position:line_end].rstrip().endswith(","):
+            return False
+        position = line_end + 1
+    return False
+
+
+def _contains_object(value: object) -> bool:
+    """Return whether a decoded value contains an object."""
+    if isinstance(value, dict):
+        return True
+    if isinstance(value, list):
+        return any(_contains_object(item) for item in cast(list[object], value))
+    return False
+
+
 def _scalar_array_container(text: str, index: int, limit: int) -> bool:
     """Return whether a scalar-prefixed array holds a result candidate.
 
     A standard JSON scalar starts an array attempt when an object candidate
-    follows before the array closes or the line ends like prose. An object on a
-    continuation line whose preceding line ends with a comma is inside the
-    array too. The scan stops at ``]`` or ``)``: a closed range such as
-    ``[0, 1)`` and a bracketed note such as ``[27" monitor]`` end like prose
-    before an object and stay ordinary text.
+    follows before the array closes or the line ends like prose. Elements are
+    decoded as JSON while they are valid, so standard whitespace around commas
+    and the contents of strings do not change the decision. An element that is
+    not valid JSON is scanned to the end of its line, and to the next line only
+    when the line ends with a comma. The scan stops at an unquoted ``]`` or
+    ``)``: a closed range such as ``[0, 1)`` and a bracketed note such as
+    ``[27" monitor]`` end like prose before an object and stay ordinary text.
     """
     decoder = json.JSONDecoder()
     position = index + 1
@@ -191,20 +237,31 @@ def _scalar_array_container(text: str, index: int, limit: int) -> bool:
         return False
     if isinstance(value, (dict, list)):
         return False
-    while position < limit:
-        line_end = text.find("\n", position, limit)
-        if line_end == -1:
-            line_end = limit
-        for offset in range(position, line_end):
-            character = text[offset]
-            if character in "])":
-                return False
-            if character == "{" and _object_candidate(text, offset):
-                return True
-        if not text[position:line_end].rstrip().endswith(","):
+    while True:
+        while position < limit and text[position] in _JSON_WHITESPACE:
+            position += 1
+        if position >= limit:
             return False
-        position = line_end + 1
-    return False
+        character = text[position]
+        if character in "])":
+            return False
+        if character != ",":
+            return _malformed_array_tail(text, position, limit)
+        position += 1
+        while position < limit and text[position] in _JSON_WHITESPACE:
+            position += 1
+        if position >= limit:
+            return False
+        if text[position] in "])":
+            return False
+        if text[position] == "{" and _object_candidate(text, position):
+            return True
+        try:
+            value, position = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            return _malformed_array_tail(text, position, limit)
+        if _contains_object(value):
+            return True
 
 
 def _container_start(text: str, index: int, limit: int) -> bool:
