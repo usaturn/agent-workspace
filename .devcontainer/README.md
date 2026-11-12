@@ -824,7 +824,7 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
    rm -- ~/bin/herdr-pr-review ~/bin/herdr-pr-review-launch
    ```
 
-6. 旧ループの実行中の残り（`<親の main worktree>/.git/herdr-pr-review/locks/`、`tmp/agents/herdr-pr-review-*`、`/tmp/maatlog-pr-loop-*` のうち旧 run のもの）は自動では消えない。実行中の旧 run が無いことを確かめてから、中身を確認して手で片付ける。
+6. 旧ループの実行中の残り（`<親の main worktree>/.git/herdr-pr-review/locks/`、`tmp/agents/herdr-pr-review-*`、`/tmp/maatlog-pr-loop-*` のうち旧 run のもの）は自動では消えない。実行中の旧 run が無いことを確かめてから、中身を確認して手で片付ける。`tmp/agents/` のセッションの削除には AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）を使う。
 
 ## エージェント向けツールの導入
 

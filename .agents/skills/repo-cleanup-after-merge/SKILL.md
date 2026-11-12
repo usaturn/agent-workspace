@@ -198,7 +198,7 @@ diff -rq <残骸ディレクトリ>/review-backup <保存先ディレクトリ> 
 cat "$GATE_DIR/diff-<n>.out"; printf '%s\n' '--- stderr ---'; cat "$GATE_DIR/diff-<n>.err"
 ```
 
-手順 6 のすべての候補の判定を終えたら、`GATE_DIR=<表示された絶対パス>` を設定し直したうえで `rm -rf -- "${GATE_DIR:?}"` で消す。`GATE_DIR` が空なら `:?` が失敗し、何も消さない。判定の途中で停止した場合は、`$GATE_DIR` の完全パスを手順 11 で報告する。
+手順 6 のすべての候補の判定を終えたら、`GATE_DIR=<表示された絶対パス>` を設定し直したうえで `uv run --no-project python .agents/scripts/agent_tmp.py rm "${GATE_DIR:?}"` で消す。`GATE_DIR` が空なら `:?` が失敗し、何も消さない。ガードはセッションディレクトリ以外の削除先を拒否する（AGENTS.md「一時ファイル・ディレクトリの削除」）。判定の途中で停止した場合は、`$GATE_DIR` の完全パスを手順 11 で報告する。
 
 削除してよいのは、次をすべて満たすときだけである。空の `grep '^Only in .*review-backup'` だけを削除許可にしてはならない。
 
@@ -330,7 +330,7 @@ git branch -a
 ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent_tmp.py root)/tmp/agents/" 2>/dev/null
 ```
 
-各エントリの完全パスと最終更新日時を報告する。削除はユーザーが項目ごとに確認した場合だけ行う。`tmp/agents/` 以外の `tmp/` 直下は報告の対象外であり、触らない。
+各エントリの完全パスと最終更新日時を報告する。削除はユーザーが項目ごとに確認した場合だけ行う。削除には AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）を使う。`tmp/agents/` 以外の `tmp/` 直下は報告の対象外であり、触らない。
 
 ## Red Flags: 手を止めてワークフローに戻る
 
