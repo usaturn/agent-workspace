@@ -8,18 +8,20 @@ accept は判定を今の状態でやり直してから --ff-only で取り込�
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
@@ -225,6 +227,15 @@ class Assessment(_Strict):
     helper_commit: bool = False
     changed_files: list[str] = Field(default_factory=list[str])
     result: TaskResult | None = None
+
+
+class RunFile(_Strict):
+    """run が書いた task.json の読み取り形。"""
+
+    request: TaskRequest
+    assignment: Assignment
+    batch: BatchResult
+    assessment: Assessment
 
 
 def allowed(path: str, entries: Sequence[str]) -> bool:
@@ -505,6 +516,8 @@ def run(
     check_feature(repository, request.revision)
     if output_dir.exists() or output_dir.is_symlink():
         raise TaskInputError("output directory must be new")
+    if task_record_path(output_dir).exists() or task_record_path(output_dir).is_symlink():
+        raise TaskInputError("the output directory name is already used by a task record")
     require_auditable_checkouts(repository)
     batch = run_workflow(
         selected,
@@ -553,57 +566,151 @@ class AcceptRefused(TaskInputError):
     """取り込みの前の確認に反したので取り込まない（終了コード 1）。feature worktree は動かしていない。"""
 
 
-def load_record(run_dir: Path) -> tuple[TaskRequest, BatchResult]:
+class AcceptedRecord(_Strict):
+    """accept が取り込みを完了した結果。"""
+
+    state: Literal["accepted"]
+    commit: str
+    helper_commit: bool
+    changed_files: list[str]
+
+    @field_validator("commit")
+    @classmethod
+    def _commit(cls, value: str) -> str:
+        return _sha(value)
+
+
+class RefusedRecord(_Strict):
+    """accept が取り込みを拒否した結果。未実行（accept.json なし）と区別する。"""
+
+    state: Literal["refused"]
+    reason: str
+
+
+AcceptResult = Annotated[AcceptedRecord | RefusedRecord, Field(discriminator="state")]
+_ACCEPT_FILE = TypeAdapter[AcceptResult](AcceptResult)
+
+
+class CleanupRecord(_Strict):
+    removed_worktrees: list[str]
+    retained: list[dict[str, str]]
+
+
+class TaskRecord(_Strict):
+    """RUN_DIR の兄弟に残す Task の依頼記録。prompt 全文や生ログは複製しない。"""
+
+    schema_version: Literal[1]
+    task: str
+    run_dir: str
+    revision: str
+    summary: dict[str, Any]
+    accept: AcceptResult | None
+    cleanup: CleanupRecord
+
+    @field_validator("run_dir")
+    @classmethod
+    def _run_dir(cls, value: str) -> str:
+        if not Path(value).is_absolute():
+            raise ValueError("run_dir must be absolute")
+        return value
+
+    @field_validator("revision")
+    @classmethod
+    def _revision(cls, value: str) -> str:
+        return _sha(value)
+
+
+def task_record_path(run_dir: Path) -> Path:
+    """RUN_DIR の兄弟に置く Task 記録のパス。"""
+    return run_dir.with_name(run_dir.name + ".record.json")
+
+
+def _write_json_atomic(path: Path, payload: object) -> None:
+    """同じディレクトリの一意な一時ファイルに書いてから置き換える。失敗したら元のファイルを残す。"""
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temp = Path(temporary)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise
+
+
+def load_record(run_dir: Path) -> RunFile:
     path = run_dir / "task.json"
     if run_dir.is_symlink() or not run_dir.is_dir() or path.is_symlink() or not path.is_file():
         raise TaskInputError("run directory must be a real directory with task.json written by run")
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-        request = TaskRequest.model_validate_json(json.dumps(record["request"]))
-        batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
-    except ValueError, KeyError, TypeError:
+        return RunFile.model_validate_json(path.read_bytes())
+    except ValidationError:
         raise TaskInputError("task.json is not a record written by run") from None
-    return request, batch
+
+
+def _load_accept(run_dir: Path) -> AcceptResult | None:
+    path = run_dir / "accept.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise TaskInputError("accept.json must be a regular file written by accept")
+    try:
+        return _ACCEPT_FILE.validate_json(path.read_bytes())
+    except ValidationError:
+        raise TaskInputError("accept.json is not a record written by accept") from None
+
+
+def _write_accept(run_dir: Path, accepted: AcceptedRecord | RefusedRecord) -> dict[str, Any]:
+    value = accepted.model_dump(mode="json")
+    (run_dir / "accept.json").write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return value
 
 
 def accept(run_dir: Path) -> dict[str, Any]:
     """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。"""
-    request, batch = load_record(run_dir)
-    assessment = assess(request, batch)
-    if assessment.verdict != "importable" or assessment.work_dir is None:
-        raise AcceptRefused(f"not importable ({assessment.verdict}): {'; '.join(assessment.reasons)}")
-    repository = Path(request.repository)
+    record = load_record(run_dir)
+    request, batch = record.request, record.batch
     try:
-        check_feature(repository, request.revision)
-    except TaskInputError as error:
-        raise AcceptRefused(str(error)) from None
-    work = Path(assessment.work_dir)
-    commit = assessment.commit
-    try:
-        if assessment.helper_commit:
-            _git(work, "add", "-A")
-            staged = _git(work, "diff", "--cached", "--name-only", "-z", "--no-renames").stdout
-            if sorted(os.fsdecode(entry) for entry in staged.split(b"\x00") if entry) != assessment.changed_files:
-                raise AcceptRefused("the staged paths differ from the checked changes")
-            # hook は迂回しない。行頭の # を残すため、メッセージは空白の整理だけにする
-            _git(work, "commit", "-q", "--cleanup=whitespace", "-m", request.commit_message)
-            commit = head(work)
-            if diff_paths(work, request.revision, commit) != assessment.changed_files:
-                raise AcceptRefused("the helper commit differs from the checked changes")
-        assert commit is not None
-        _git(repository, "merge", "--ff-only", "-q", commit)
-        if head(repository) != commit:
-            raise AcceptRefused("the feature worktree HEAD is not the imported commit after the merge")
-    except subprocess.CalledProcessError as error:
-        raise AcceptRefused(f"git {error.cmd[3] if len(error.cmd) > 3 else ''} failed".strip()) from None
-    accepted = {
-        "state": "accepted",
-        "commit": commit,
-        "helper_commit": assessment.helper_commit,
-        "changed_files": assessment.changed_files,
-    }
-    (run_dir / "accept.json").write_text(json.dumps(accepted, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return accepted
+        assessment = assess(request, batch)
+        if assessment.verdict != "importable" or assessment.work_dir is None:
+            raise AcceptRefused(f"not importable ({assessment.verdict}): {'; '.join(assessment.reasons)}")
+        repository = Path(request.repository)
+        try:
+            check_feature(repository, request.revision)
+        except TaskInputError as error:
+            raise AcceptRefused(str(error)) from None
+        work = Path(assessment.work_dir)
+        commit = assessment.commit
+        try:
+            if assessment.helper_commit:
+                _git(work, "add", "-A")
+                staged = _git(work, "diff", "--cached", "--name-only", "-z", "--no-renames").stdout
+                if sorted(os.fsdecode(entry) for entry in staged.split(b"\x00") if entry) != assessment.changed_files:
+                    raise AcceptRefused("the staged paths differ from the checked changes")
+                # hook は迂回しない。行頭の # を残すため、メッセージは空白の整理だけにする
+                _git(work, "commit", "-q", "--cleanup=whitespace", "-m", request.commit_message)
+                commit = head(work)
+                if diff_paths(work, request.revision, commit) != assessment.changed_files:
+                    raise AcceptRefused("the helper commit differs from the checked changes")
+            assert commit is not None
+            _git(repository, "merge", "--ff-only", "-q", commit)
+            if head(repository) != commit:
+                raise AcceptRefused("the feature worktree HEAD is not the imported commit after the merge")
+        except subprocess.CalledProcessError as error:
+            raise AcceptRefused(f"git {error.cmd[3] if len(error.cmd) > 3 else ''} failed".strip()) from None
+        accepted = AcceptedRecord(
+            state="accepted",
+            commit=commit,
+            helper_commit=assessment.helper_commit,
+            changed_files=assessment.changed_files,
+        )
+    except AcceptRefused as error:
+        _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error)))
+        raise
+    return _write_accept(run_dir, accepted)
 
 
 def _registered(repository: Path) -> set[str]:
@@ -614,13 +721,30 @@ def _registered(repository: Path) -> set[str]:
 
 
 def cleanup(run_dir: Path) -> dict[str, Any]:
-    """停止を確認した試行の worktree の登録を外し（force しない）、何も残らなければ run_dir を消す。"""
-    request, batch = load_record(run_dir)
-    removed, retained = remove_attempts(Path(request.repository), batch)
+    """Task の記録を RUN_DIR の外へ保存してから、停止を確認した試行の worktree と RUN_DIR を片付ける。"""
+    record = load_record(run_dir)
+    accepted = _load_accept(run_dir)
+    removed, retained = remove_attempts(Path(record.request.repository), record.batch)
+    task_record = TaskRecord(
+        schema_version=1,
+        task=record.request.task,
+        run_dir=str(run_dir.absolute()),
+        revision=record.request.revision,
+        summary=summarize(record.assignment, record.batch, record.assessment),
+        accept=accepted,
+        cleanup=CleanupRecord(removed_worktrees=removed, retained=retained),
+    )
+    path = task_record_path(run_dir).absolute()
+    _write_json_atomic(path, task_record.model_dump(mode="json"))
     removed_run_dir = not retained
     if removed_run_dir:
         shutil.rmtree(run_dir)
-    return {"removed_worktrees": removed, "retained": retained, "removed_run_dir": removed_run_dir}
+    return {
+        "removed_worktrees": removed,
+        "retained": retained,
+        "removed_run_dir": removed_run_dir,
+        "task_record": str(path),
+    }
 
 
 def remove_attempts(repository: Path, batch: BatchResult) -> tuple[list[str], list[dict[str, str]]]:

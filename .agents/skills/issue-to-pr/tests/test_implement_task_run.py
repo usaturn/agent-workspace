@@ -26,6 +26,15 @@ mod: Any = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = mod
 SPEC.loader.exec_module(mod)
 
+ROOT = Path(__file__).resolve().parents[4]
+ISSUE_BUDGET = ROOT / ".agents" / "scripts" / "issue_budget.py"
+RUN_RECORD = Path(__file__).resolve().parents[1] / "scripts" / "run_record.py"
+RECORD_SPEC = importlib.util.spec_from_file_location("issue_run_record", RUN_RECORD)
+assert RECORD_SPEC is not None and RECORD_SPEC.loader is not None
+record_mod: Any = importlib.util.module_from_spec(RECORD_SPEC)
+sys.modules[RECORD_SPEC.name] = record_mod
+RECORD_SPEC.loader.exec_module(record_mod)
+
 # 偽の担当。runner の worktree でシナリオの手順を実行し、TaskResult を receipt の payload にする。
 # commit の "HEAD"・"HEAD~1" は、手順の後の worktree のその commit に置き換える
 PROGRAM = """
@@ -83,6 +92,10 @@ class FakeAdapter:
 
 def git(repo: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def budget(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(ISSUE_BUDGET), *args], capture_output=True, text=True, check=False)
 
 
 class Fixture:
@@ -302,6 +315,57 @@ def test_accept_refuses_non_importable(fx: Fixture) -> None:
         mod.accept(fx.output)
 
     assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+    refused = json.loads((fx.output / "accept.json").read_text(encoding="utf-8"))
+    assert refused["state"] == "refused"
+    assert refused["reason"]
+    cleaned = mod.cleanup(fx.output)
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["accept"] == refused
+
+
+def test_cleanup_preserves_task_record_without_corrupting_budget(fx: Fixture, tmp_path: Path) -> None:
+    request = fx.request()
+    ledger = tmp_path / "budget.jsonl"
+    started = budget("start", "--ledger", str(ledger), "--budget-minutes", "30")
+    assert started.returncode == 0
+    assert budget("show", "--ledger", str(ledger)).returncode == 0
+    summary = fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), request)
+    accepted = mod.accept(fx.output)
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert budget("show", "--ledger", str(ledger)).returncode == 0
+    ended = budget("mark", "--ledger", str(ledger), "--event", "end", "--reason", "Task 1 の確認")
+    assert ended.returncode == 0
+    assert budget("show", "--ledger", str(ledger)).returncode == 0
+    assert record_mod._show_budget(ledger).state == "ended"
+
+    record_path = Path(cleaned["task_record"])
+    assert record_path == mod.task_record_path(fx.output).absolute()
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert mod.TaskRecord.model_validate_json(record_path.read_bytes()).task == request.task
+    assert record["run_dir"] == str(fx.output)
+    assert record["revision"] == request.revision
+    assert record["summary"]["identity"] == summary["identity"]
+    assert record["summary"]["requested_agent"] == summary["requested_agent"]
+    assert record["summary"]["actual_agent"] == summary["actual_agent"]
+    assert [attempt["elapsed_seconds"] for attempt in record["summary"]["attempts"]] == [
+        attempt["elapsed_seconds"] for attempt in summary["attempts"]
+    ]
+    assert record["accept"]["state"] == "accepted"
+    assert record["accept"]["commit"] == accepted["commit"]
+    assert record["cleanup"] == {"removed_worktrees": [summary["work_dir"]], "retained": []}
+    assert not fx.output.exists()
+    assert git(fx.feature, "rev-parse", "HEAD") == accepted["commit"]
+
+
+def test_run_refuses_run_dir_name_used_by_a_task_record(fx: Fixture) -> None:
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))
+    mod.cleanup(fx.output)
+    assert not fx.output.exists()
+
+    with pytest.raises(mod.TaskInputError):
+        fx.run(fx.scenario("b", done(), steps=[WRITE_A, COMMIT]))
 
 
 def test_cleanup_retains_dirty_worktree(fx: Fixture, capsys: pytest.CaptureFixture[str]) -> None:
@@ -311,7 +375,11 @@ def test_cleanup_retains_dirty_worktree(fx: Fixture, capsys: pytest.CaptureFixtu
     code = mod.main(["cleanup", "--run-dir", str(fx.output)])
 
     assert code == 1
-    assert [item["path"] for item in json.loads(capsys.readouterr().out)["retained"]] == [summary["work_dir"]]
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["path"] for item in payload["retained"]] == [summary["work_dir"]]
+    assert payload["task_record"] == str(mod.task_record_path(fx.output))
+    record = json.loads(Path(payload["task_record"]).read_text(encoding="utf-8"))
+    assert record["cleanup"] == {"removed_worktrees": [], "retained": payload["retained"]}
     assert fx.output.is_dir()
     assert summary["work_dir"] in registered(fx.main)
 
@@ -332,5 +400,7 @@ def test_cleanup_retains_unstopped_or_sensitive_attempt(fx: Fixture, field: str)
 
     assert len(cleaned["retained"]) == 1
     assert cleaned["removed_worktrees"] == []
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["cleanup"] == {"removed_worktrees": [], "retained": cleaned["retained"]}
     assert fx.output.is_dir()
     assert summary["work_dir"] in registered(fx.main)

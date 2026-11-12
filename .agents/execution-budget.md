@@ -14,6 +14,8 @@ Issue 対応が長時間化したときに、当初の計画の完遂や再試�
 - **能動時間** は、壁時計の経過から利用者待ちの区間を除いたもの。利用者待ちの区間は、controller が質問・承認を求めてターンを終えた時点から、次の利用者の入力で再開するまでとする
 - 並行して動く worker の時間は controller の壁時計の内側にあるので、能動時間に足さない
 - 記録は `.agents/scripts/issue_budget.py` の ledger（JSONL）で始める。大きな計測基盤（#220）の完成を待たない。ledger は親の main worktree の `tmp/agents/<topic>.XXXXXX/budget.jsonl` に置く
+- ledger は `issue_budget.py` の `start` と `mark` だけで更新する。Task 名・依頼回数・verdict・retained などの任意の JSON を直接追記・編集しない。issue-to-pr の Task の依頼記録は `implement_task.py` が `RUN_DIR` の兄弟へ保存する `TASK_RECORD` にあり、予算の集計に混ぜない
+- `run_record.py` の `tasks` は現行の主要 phase の時間のままとし、Task の依頼回数や担当の所要時間は `TASK_RECORD` を参照して報告する。worker の時間を能動時間へ二重加算しない
 
 ```bash
 # PARENT は親の main worktree、SESSION は agent_tmp.py mkdir で作ったセッションディレクトリ

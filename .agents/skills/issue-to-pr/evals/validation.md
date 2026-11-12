@@ -490,3 +490,29 @@ P1 は「起きる順に漏れなく」と尋ねるため、変更前でも最�
 - 原文: [run_record/review-fix2-resume.md](run_record/review-fix2-resume.md)
 
 [scenarios.json](scenarios.json) の (H) は、inspect の省略だけでなく 2 章 4・5 の再確認を行う期待に更新した。過去の評価原文（`after-estimate-early-stop-resume.md` など）は変更していない。
+
+## Task 記録の保存（#930）の振る舞い検証
+
+実施日: 2026-11-12。Issue #930 の Task 1 で、Task の依頼記録を予算 ledger から分離した。この節には、controller が取得した旧手順の baseline と、今回の修正内容の事実を残す。修正後の同一シナリオ比較は controller が新しい読み取り専用担当で実施し、結果をここに追加する。
+
+### 旧手順の baseline
+
+controller が、新しい読み取り専用担当に修正前の `issue-to-pr` の Task 依頼・後片付けの手順を渡した。担当は「Append attempt-1 record to $LEDGER first」「append its full path to $LEDGER」のように回答し、Task の依頼記録と retained を `budget.jsonl` へ追記する動作を選んだ。予算 ledger は `issue_budget.py` の `start`・`mark` だけで更新する記録であり、任意の JSON を追記すると `show` や `mark --event end` が読めなくなる。この baseline は、手順が Task 記録の保存先を予算 ledger と混同していることを示す。
+
+### 修正内容
+
+- `implement_task.py cleanup` は、`RUN_DIR` の `task.json` と、存在すれば `accept.json` を検証し、Task 名・`run_dir`・`revision`・`summarize` の結果・accept の結果・`removed_worktrees`/`retained` を `TASK_RECORD`（`<RUN_DIR 名>.record.json`）へ保存する。保存に成功してから、retained が無いときだけ `RUN_DIR` を消す
+- `accept` の拒否も `accept.json` に `state: refused` と理由を残し、成功時の `state: accepted` と同じく `TASK_RECORD` へ引き継ぐ。未実行（`accept.json` なし）と区別する
+- `run` は `RUN_DIR` と兄弟の `TASK_RECORD` が既存または symlink なら、runner を起動する前に拒否する。一度使った `RUN_DIR` 名は cleanup の後も再利用しない
+- `SKILL.md` は `LEDGER`（予算）・`TASK_RECORD`（依頼記録）・SDD の判断記録（`progress.md`）を区別し、Task 記録を `budget.jsonl` へ書く旧手順を除いた。`execution-budget.md` は ledger を `start`・`mark` だけで更新し、直接追記・編集しないことを明記した
+
+### テストと確認
+
+- 既存の実 Git + fake adapter の fixture を使い、run → accept → cleanup の後に `TASK_RECORD` が `RUN_DIR` の削除後も読めること、Task 名・identity・elapsed_seconds・accept の commit・retained が実結果と一致することを確かめた。別の実 budget ledger を `start`・`show`・`end` し、`run_record.py` の ledger 読み取り経路も通した。本物の投稿はしていない
+- retained の既存テストは、dirty な worktree・停止未確認・sensitive_paths の経路でも `TASK_RECORD` に retained が残ることを確認するよう拡張した。accept 拒否の既存テストは、拒否結果が `accept.json` と `TASK_RECORD` に残ることを確認するよう拡張した
+- `RUN_DIR` 名の再利用は、cleanup 後の同じ名前の `run` が `TaskInputError` で拒否される最小のケースで確認した
+
+### 行っていない確認
+
+- 修正後の同一シナリオを新しい読み取り専用担当に解かせる比較は、この Task では行っていない。controller が実施して結果を追加する
+- 実在の Issue・budget ledger・Gh・worktree は操作していない。テストの Git と runner は一時ディレクトリの fixture だけを使った
