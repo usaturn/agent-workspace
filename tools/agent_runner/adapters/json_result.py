@@ -169,14 +169,53 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
+def _scalar_array_container(text: str, index: int, limit: int) -> bool:
+    """Return whether a scalar-prefixed array holds a result candidate.
+
+    A standard JSON scalar starts an array attempt when an object candidate
+    follows before the array closes or the line ends like prose. An object on a
+    continuation line whose preceding line ends with a comma is inside the
+    array too. The scan stops at ``]`` or ``)``: a closed range such as
+    ``[0, 1)`` and a bracketed note such as ``[27" monitor]`` end like prose
+    before an object and stay ordinary text.
+    """
+    decoder = json.JSONDecoder()
+    position = index + 1
+    while position < limit and text[position] in _JSON_WHITESPACE:
+        position += 1
+    if position >= limit:
+        return False
+    try:
+        value, position = decoder.raw_decode(text, position)
+    except json.JSONDecodeError:
+        return False
+    if isinstance(value, (dict, list)):
+        return False
+    while position < limit:
+        line_end = text.find("\n", position, limit)
+        if line_end == -1:
+            line_end = limit
+        for offset in range(position, line_end):
+            character = text[offset]
+            if character in "])":
+                return False
+            if character == "{" and _object_candidate(text, offset):
+                return True
+        if not text[position:line_end].rstrip().endswith(","):
+            return False
+        position = line_end + 1
+    return False
+
+
 def _container_start(text: str, index: int, limit: int) -> bool:
     """Return whether the bracket at *index* opens a result container.
 
     Only wrappers that start like a result container are scanned for a result:
     ``{`` followed by another brace, a comma, a slash, a single quote, or an
     unquoted key ending in a colon, and ``[`` followed by a brace, a bracket,
-    or a comma. A bare bracket in prose or an array of scalars is ordinary
-    text, so it does not consume a later result.
+    a comma, or a standard JSON scalar whose array attempt holds an object
+    candidate. A bare bracket in prose, an array of scalars, and a range such
+    as ``[0, 1)`` are ordinary text, so they do not consume a later result.
     """
     opening = text[index]
     position = index + 1
@@ -186,7 +225,7 @@ def _container_start(text: str, index: int, limit: int) -> bool:
         return False
     character = text[position]
     if opening == "[":
-        return character in "[{,"
+        return character in "[{," or _scalar_array_container(text, index, limit)
     if character in "{,'/":
         return True
     if not (character.isascii() and (character.isalpha() or character == "_")):
