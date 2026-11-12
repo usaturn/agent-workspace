@@ -24,9 +24,9 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 | --- | --- |
 | `review_file` | ファイル名から `.md` を除いたもの |
 | `model`・`runtime` | 先頭の `- レビュアー: <モデル>（ランタイム: <ランタイム>）` の行。行が無い旧形式・様式外は、`model` にファイル名、`runtime` に `unknown`、`note` に理由 |
-| `file_head` | `## Review history` の最後の行の HEAD（先頭 12 桁）。表の無いファイルは、ファイルが示す対象 HEAD。分からなければ `unknown` |
+| `file_head` | `## Review history` の最後の行の HEAD。13 桁以上なら、値全体が今回の `reviewed_head` の前置と一致することを確かめてから先頭 12 桁にする。13 桁以上で一致しない値・`reviewed_head` より長い値は `unknown` にし、その席の `note` に観測値と理由を書く。12 桁の 16 進の値は、`reviewed_head` の先頭 12 桁と違っても古い HEAD としてそのまま記録する（`rerun` は `false`）。12 桁未満の値は `unknown` にし、その席の `note` に観測値と理由を書く。表の無いファイルは、ファイルが示す対象 HEAD から同じ規則で求め、分からなければ `unknown` |
 | `mode` | 同じ行の Mode（`Initial`・`Update`）。表の無いファイルは `Initial` |
-| `rerun` | `file_head` が `reviewed_head` の先頭 12 桁と同じときだけ `true` |
+| `rerun` | `file_head` が `unknown` でなく、`reviewed_head` の先頭 12 桁と同じときだけ `true` |
 | `merge_recommendation` | `Request changes`・`Needs manual verification`・`Approve` のどれかをそのまま。無い・ほかの文言なら `null` にし、原文を `note` に書く |
 
 - `reviewed_head` は、この巡で再実行した席がレビューした HEAD（全 40 桁）である。`rerun` が `true` のレビュアーが無い場合、新しい結果は `stopped` だけ。旧 `stopped_*` はそのまま読む。
