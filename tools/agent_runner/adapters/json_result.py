@@ -3,12 +3,12 @@
 ``request_prompt`` appends the instruction a request asks for when the role's
 result shape is JSON; ``json_object`` and ``first_json_object`` extract the
 JSON object a response offers as its result. Both reject a malformed object
-candidate instead of falling back to an earlier result or an object nested in
-the broken candidate. A closed inline code span or a closed code fence with an
-explicit non-JSON language is an example: a malformed object candidate inside
-it does not reject the response and an object nested in that broken candidate
-is not rescued, while a valid object inside the example remains a normal
-candidate.
+candidate or a malformed array or pseudo object wrapper that contains one,
+instead of falling back to an earlier result or an object nested in the broken
+container. A closed inline code span or a closed code fence with an explicit
+non-JSON language is an example: a malformed container inside it does not
+reject the response and an object nested in that broken container is not
+rescued, while a valid object inside the example remains a normal candidate.
 """
 
 import json
@@ -29,6 +29,11 @@ class _Fence(NamedTuple):
 class _FenceClose(NamedTuple):
     start: int
     end: int
+
+
+class _ContainerExtent(NamedTuple):
+    end: int
+    contains_object: bool
 
 
 def _object_candidate(text: str, index: int) -> bool:
@@ -162,6 +167,44 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
+def _container_extent(text: str, index: int, limit: int) -> _ContainerExtent:
+    """Return the extent of the container starting at *index*.
+
+    The opening ``{`` or ``[`` is not decoded; braces and brackets outside
+    double-quoted strings are followed so a malformed result container is
+    consumed as a unit. *contains_object* reports whether an object candidate
+    starts inside it. Single quotes are ordinary characters; an unterminated
+    container ends at *limit*.
+    """
+    closers: list[str] = []
+    quote = False
+    escaped = False
+    contains_object = False
+    position = index
+    while position < limit:
+        character = text[position]
+        if quote:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                quote = False
+        elif character == '"':
+            quote = True
+        elif character in "{[":
+            if character == "{" and _object_candidate(text, position):
+                contains_object = True
+            closers.append("}" if character == "{" else "]")
+        elif character in "}]":
+            if closers and character == closers[-1]:
+                closers.pop()
+                if not closers:
+                    return _ContainerExtent(position + 1, contains_object)
+        position += 1
+    return _ContainerExtent(limit, contains_object)
+
+
 def _object_extent(text: str, index: int, limit: int) -> int:
     """Return the end of the object-shaped text starting at *index*.
 
@@ -210,9 +253,13 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     A successful object decode is consumed whole, including an empty object; a
     successful array is consumed whole too, except that the first policy reads
     its first non-empty object because that was the codex/cursor behavior. A
-    failed array is skipped to the decoder's error position without rejecting
-    the response. A failed object candidate outside an example rejects the
-    response even when an earlier or nested object decoded successfully.
+    failed object candidate outside an example rejects the response even when
+    an earlier or nested object decoded successfully. A failed array or a
+    pseudo object wrapper is consumed to its matching close, or to the end of
+    the enclosing text, example, or result fence. When that container holds an
+    object candidate outside an example, the whole response is rejected before
+    an earlier or nested result can be selected. Inside an example the
+    malformed container is skipped as a unit without rejecting the response.
     """
     decoder = json.JSONDecoder()
     candidate: dict[str, object] | None = None
@@ -254,10 +301,18 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
                 example_end = inline_end
                 index += _run_length(text, index, "`")
                 continue
+        limit = len(text)
+        if example_end is not None:
+            limit = example_end
+        elif result_fence_end is not None:
+            limit = result_fence_end
         character = text[index]
         if character == "{":
             if not _object_candidate(text, index):
-                index += 1
+                extent = _container_extent(text, index, limit)
+                if extent.contains_object and example_end is None:
+                    return None
+                index = extent.end
                 continue
             try:
                 value, end = decoder.raw_decode(text, index)
@@ -278,8 +333,11 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
             continue
         try:
             value, end = decoder.raw_decode(text, index)
-        except json.JSONDecodeError as error:
-            index = max(index + 1, error.pos)
+        except json.JSONDecodeError:
+            extent = _container_extent(text, index, limit)
+            if extent.contains_object and example_end is None:
+                return None
+            index = extent.end
             continue
         if first and candidate is None:
             candidate = _first_object(value)
@@ -296,11 +354,13 @@ def json_object(text: str) -> dict[str, object] | None:
     the end of the text. Braces in prose such as ``{name}`` are ignored, but a
     decode failure at a candidate outside an explicit example rejects the
     whole response; the decoder does not advance into the broken candidate,
-    return to an earlier result, or search past it. A failed array is not a
-    rejection: scanning resumes at the decoder's error position (at least one
-    character later). A successful array is consumed whole, so its members are
-    not candidates. The last successfully decoded object wins, including an
-    empty one.
+    return to an earlier result, or search past it. A malformed array or a
+    pseudo object wrapper that contains an object candidate rejects the whole
+    response for the same reason and is not searched for a nested result. A
+    malformed container without an object candidate is skipped to its matching
+    close or the end of the enclosing text. A successful array is consumed
+    whole, so its members are not candidates. The last successfully decoded
+    object wins, including an empty one.
 
     A closed inline code span or a closed code fence with an explicit non-JSON
     language is an example. A malformed object candidate inside an example does
@@ -309,8 +369,10 @@ def json_object(text: str) -> dict[str, object] | None:
     candidate, so the first/last selection is unchanged. JSON fences, fences
     without a language, and bare object candidates keep the rejection behavior:
     intent is not inferred, so a malformed correction rejects even after a
-    complete earlier result. A broken array wrapper, an unquoted key, or a
-    single-quoted pseudo object gets no new meaning here.
+    complete earlier result. A malformed array or pseudo object wrapper that
+    contains a result candidate is rejected as a broken result container; one
+    without a candidate is skipped, but scanning still stops at the end of an
+    enclosing result fence rather than consuming a later independent result.
     """
     try:
         whole: object = json.loads(text)
@@ -328,10 +390,9 @@ def first_json_object(text: str) -> dict[str, object] | None:
     first non-empty object inside a valid array are accepted, while empty
     objects are skipped. The response is still scanned to its end, so a
     malformed object candidate after the selected result rejects the whole
-    response. Candidate detection, explicit examples, and rejection follow
-    :func:`json_object`; intent is not inferred, and broken array wrappers,
-    unquoted keys, and single-quoted pseudo objects are outside this helper's
-    guarantees.
+    response. Candidate detection, malformed result containers, explicit
+    examples, and rejection follow :func:`json_object`; intent is not inferred,
+    and arbitrary pseudo-language syntax is outside this helper's guarantees.
     """
     return _extract_object(text, first=True)
 
