@@ -4,6 +4,7 @@ Issue #333。AGENTS.md の「コミットしないファイルの置き場所」
 
 - ``root``: 親リポジトリの main worktree の絶対パスを出力する
 - ``mkdir <topic>``: ``<main worktree>/tmp/agents/<topic>.XXXXXX`` を作り、その絶対パスを出力する
+- ``rm <path>...``: ``tmp/agents/`` のセッションディレクトリだけを作成時の形と照合して削除する（Issue #912）
 
 main worktree は呼び出し元の cwd ではなく、このスクリプト自身の置き場所から解決する。
 ``public/`` submodule の worktree やリリース worktree から呼ばれても、親の main worktree を返す。
@@ -12,7 +13,9 @@ main worktree は呼び出し元の cwd ではなく、このスクリプト自�
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +24,8 @@ from pathlib import Path
 
 AGENTS_DIR = Path("tmp/agents")
 TOPIC_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# tempfile.mkdtemp が生成する接尾辞（8 文字の [a-z0-9_]）を含む、作成時のセッション名。
+SESSION_NAME_PATTERN = re.compile(rf"{TOPIC_PATTERN.pattern}\.[a-z0-9_]{{8}}")
 
 
 class AgentTmpError(Exception):
@@ -64,18 +69,65 @@ def make_session_dir(main_root: Path, topic: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"{topic}.", dir=agents_dir)).resolve()
 
 
+def remove_session_dirs(main_root: Path, paths: Sequence[str]) -> list[Path]:
+    """``tmp/agents/`` のセッションディレクトリだけを作成時の形と照合して削除する。
+
+    削除の前にすべての引数を検証し、1 つでも拒否したら何も削除しない。
+    ``/``・HOME 自身・HOME の祖先・作成時の形でないパス・symlink を拒否する（Issue #912）。
+    削除した物理パスを stdout に 1 行ずつ出力し、その list を返す。
+    """
+    agents_dir = (main_root / AGENTS_DIR).resolve()
+    home_env = os.environ.get("HOME")
+    home = Path(home_env).resolve() if home_env else None
+    targets: list[Path] = []
+    for raw in paths:
+        if not raw.strip():
+            raise AgentTmpError(f"empty removal target: {raw!r}")
+        entry = Path(raw)
+        if not entry.exists():
+            raise AgentTmpError(f"removal target does not exist: {entry}")
+        if entry.is_symlink():
+            raise AgentTmpError(f"refusing symlink removal target: {entry}")
+        resolved = entry.resolve()
+        if resolved == Path("/"):
+            raise AgentTmpError(f"refusing to remove /: {entry}")
+        if home is not None and home.is_relative_to(resolved):
+            relation = "HOME itself" if resolved == home else "an ancestor of HOME"
+            raise AgentTmpError(f"refusing to remove {relation}: {entry} resolves to {resolved} (HOME={home})")
+        if resolved.parent != agents_dir or SESSION_NAME_PATTERN.fullmatch(resolved.name) is None:
+            raise AgentTmpError(
+                f"not a session directory created by agent_tmp.py mkdir: {entry} resolves to {resolved}"
+            )
+        if not resolved.is_dir():
+            raise AgentTmpError(f"removal target is not a directory: {entry} resolves to {resolved}")
+        targets.append(resolved)
+    for target in targets:
+        shutil.rmtree(target)
+        print(target)
+    return targets
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent_tmp.py",
-        description="Resolve the parent main worktree and create agent scratch directories under tmp/agents/.",
+        description=(
+            "Resolve the parent main worktree; create and safely remove agent scratch directories under tmp/agents/."
+        ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("root", help="print the parent repository's main worktree")
     mkdir_parser = commands.add_parser("mkdir", help="create tmp/agents/<topic>.XXXXXX and print its path")
     mkdir_parser.add_argument("topic")
+    rm_parser = commands.add_parser(
+        "rm", help="remove tmp/agents session directories checked against the created shape"
+    )
+    rm_parser.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)
     try:
         root = resolve_main_root(Path(__file__).resolve().parent)
+        if args.command == "rm":
+            remove_session_dirs(root, args.paths)
+            return 0
         path = root if args.command == "root" else make_session_dir(root, args.topic)
     except (AgentTmpError, OSError) as error:
         print(f"agent_tmp: {error}", file=sys.stderr)
