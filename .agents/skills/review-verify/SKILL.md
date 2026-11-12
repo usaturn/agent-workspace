@@ -96,7 +96,7 @@ git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_R
 
 1. **集める**
    - `gh pr view "$PR_URL" --json headRefOid,baseRefName` で PR の現在の head を確かめ、`VERIFY_HEAD` にする。base は `git -C "$TARGET_REPO_ROOT" merge-base "origin/<baseRefName>" "$VERIFY_HEAD"`。
-   - レビュアーはレビューディレクトリの直下の `<model>.md` だけで数える（`findings/` と `verified/` はレビュアーではない）。各レビューファイルの `## Review history` の最後の行の HEAD が `VERIFY_HEAD` と違うレビュアーは「古いレビュアー」として区別し（`inputs[].stale`）、その候補は確かめるが、見逃しの集計には入れない。
+   - レビュアーはレビューディレクトリの直下の `<model>.md` だけで数える（`findings/` と `verified/` はレビュアーではない）。各レビューファイルの `## Review history` の最後の行の HEAD は、値全体が `VERIFY_HEAD` の前置で 12 文字以上なら先頭 12 文字を `inputs[].reviewed_head` にする。12 文字未満・不一致は `unknown` として「古いレビュアー」にし（`inputs[].stale`）、観測値と理由を `coverage` と報告に残す。古いレビュアーの候補は確かめるが、見逃しの集計には入れない。
    - `findings/<model>-<VERIFY_HEAD 先頭 12 文字>.json` があれば、それを `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate <ファイル>` で検査し、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair <model>.md <ファイル>` でレビューファイルと一致することを確かめてから読む（`input_kind: json`）。一致しなければ、その候補一覧は使わず、レビューファイルを読む。無いレビュアーは、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" from-markdown <model>.md --review-file <model>.md --repo "$PR_REPO" --pr <PR> --model <モデル> --runtime <ランタイム>` で読み取る（`input_kind: markdown`。新しい項目は空なので、このスキルが補う）。`from-markdown` が読めなかった見出しや Summary の件数との食い違いを報告して止まったときは、そのレビューファイルの Markdown を直接読む: 指摘を 1 件ずつ拾い、読めなかった理由を `coverage` に書く。指摘を黙って落とさない。
    - レビュアーが Unverified candidates に挙げた候補も、確かめる対象に入れる。
 2. **まとめる**

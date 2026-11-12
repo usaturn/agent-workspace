@@ -156,6 +156,32 @@ def test_verify_reviewer_rejects_each_broken_condition(loop: Any, env: Any, tmp_
     assert entry.reason
 
 
+def test_reviewer_accepts_matching_long_history_and_rejects_same_short_prefix(
+    loop: Any, env: Any, tmp_path: Path
+) -> None:
+    result, head = accepted_result(env, tmp_path)
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+    payload = cast(dict[str, Any], result.attempts[-1].payload)
+    review = Path(payload["review_file"])
+    markdown = review.read_text(encoding="utf-8")
+    history_row = next(line for line in markdown.splitlines() if line.endswith("| Initial |"))
+    matching = head[:13]
+    review.write_text(
+        markdown.replace(history_row, history_row.replace(f"`{head[:12]}`", f"`{matching}`")), encoding="utf-8"
+    )
+
+    assert loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir).verdict == "accepted"
+    assert [Path(item.review_file) for item in loop.find_reusable(env.review_dir, pr, head)] == [review]
+
+    different = matching[:-1] + ("0" if matching[-1] != "0" else "1")
+    review.write_text(review.read_text(encoding="utf-8").replace(f"`{matching}`", f"`{different}`"), encoding="utf-8")
+
+    assert loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir).verdict == "rejected"
+    assert loop.find_reusable(env.review_dir, pr, head) == []
+
+
 def test_review_executes_after_run_against_saved_result(loop: Any, env: Any, tmp_path: Path) -> None:
     marker = tmp_path / "hook-result.json"
     program = f"import pathlib,sys; pathlib.Path({str(marker)!r}).write_bytes(pathlib.Path(sys.argv[1]).read_bytes())"

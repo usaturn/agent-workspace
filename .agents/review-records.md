@@ -240,9 +240,9 @@ v2 の識別情報は render → extract → fold の間で保持する。fold �
 | `review_file` | レビューファイル名（`.md` なし） | 必須 | 席ごとに一意 |
 | `model` | 1 行の文字列 | 必須 | レビューファイルの `レビュアー` の行のモデル識別子。旧形式はファイル名 |
 | `runtime` | `[a-z0-9][a-z0-9._-]*` | 必須 | `unknown` は旧形式・様式外だけ。そのときは `note` が必須 |
-| `file_head` | 12 桁の 16 進か `unknown` | 必須 | Review history の最後の行の HEAD。Review history の無い様式外のファイルは、ファイルが示す対象 HEAD |
+| `file_head` | 12 桁の 16 進か `unknown` | 必須 | Review history の最後の行の HEAD。値全体がその巡の `reviewed_head` の前置と一致することを確かめてから先頭 12 桁にする。12 桁未満・不一致は `unknown` とし、`note` に観測値と理由を書く。Review history の無い様式外のファイルは、ファイルが示す対象 HEAD（同じく値全体を確かめて先頭 12 桁） |
 | `mode` | `Initial`・`Update` | 必須 | 同じ行の Mode。Review history の無いファイルは `Initial` |
-| `rerun` | 真偽値 | 必須 | この巡で再実行したか。`file_head` が `reviewed_head` の先頭 12 桁と同じときだけ `true` |
+| `rerun` | 真偽値 | 必須 | この巡で再実行したか。`file_head` が `unknown` でなく、`reviewed_head` の先頭 12 桁と同じときだけ `true` |
 | `merge_recommendation` | `Request changes`・`Needs manual verification`・`Approve`・`null` | 必須 | レビューファイルの Merge recommendation。無いとき、または 3 つの値のどれでもないときは `null` にし、原文を `note` に書く（意味で読み替えない） |
 | `note` | 自由記述 | 任意（`runtime` が `unknown` なら必須） | 備考 |
 

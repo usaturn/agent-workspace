@@ -372,6 +372,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "pr_number": target["number"],
         "pr_url": target["url"],
         "base": base,
+        "short_head": state["commit"][:12],
         "started_at": started_at,
         "reviewer": reviewer,
         "records": decision_state,

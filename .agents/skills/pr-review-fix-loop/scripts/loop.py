@@ -67,9 +67,7 @@ TMP_PREFIX = "agent-workspace-pr-loop-"
 LEGACY_TMP_PREFIXES = ("maatlog-pr-loop-",)
 # start が現在の Herdr ペインの名前を変えるときの herdr の期限（秒）。応答が無くても start を待たせ続けない
 HERDR_TIMEOUT_SECONDS: float = 10
-_HISTORY_ROW = re.compile(
-    r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]{12})`?\s*\|\s*(?:Initial|Update)\s*\|\s*$", re.MULTILINE
-)
+_HISTORY_ROW = re.compile(r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]+)`?\s*\|\s*(?:Initial|Update)\s*\|\s*$", re.MULTILINE)
 
 
 def _load(name: str, path: Path) -> ModuleType:
@@ -846,6 +844,12 @@ def last_history_head(markdown: str) -> str | None:
     return cast(str, rows[-1]) if rows else None
 
 
+def history_matches_head(markdown: str, head: str) -> bool:
+    """最後の history 行の HEAD 全体が、対象の完全 SHA の前置になっているか。"""
+    history_head = last_history_head(markdown)
+    return history_head is not None and len(history_head) >= 12 and head.startswith(history_head)
+
+
 def find_reusable(review_dir: Path, pr: PrRef, head: str) -> list[ReusedReview]:
     """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。"""
     folder = review_dir / "findings"
@@ -864,7 +868,7 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str) -> list[ReusedReview]:
                 document["kind"] != "candidates"
                 or document["reviewed_head"] != head
                 or document["pr"] != pr.key()
-                or last_history_head(markdown) != head[:12]
+                or not history_matches_head(markdown, head)
             ):
                 continue
             findings.check_pair(markdown, document)
@@ -1039,7 +1043,7 @@ def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -
         markdown = review.read_text(encoding="utf-8")
         if document["kind"] != "candidates" or document["reviewed_head"] != head or document["pr"] != pr.key():
             return reject("artifacts", "候補一覧が別の対象を指す")
-        if last_history_head(markdown) != head[:12]:
+        if not history_matches_head(markdown, head):
             return reject("artifacts", "レビューファイルの最後の Review history の HEAD がサイクルの HEAD と違う")
         findings.check_pair(markdown, document)
     except (OSError, ValueError) as error:
