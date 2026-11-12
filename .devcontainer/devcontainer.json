@@ -26,7 +26,10 @@
         "PLANNOTATOR_PORT": "19432-19441",
         // #561: cwd に依存せず system Python を優先し、旧版の暗黙 download を止める。
         "UV_PYTHON_PREFERENCE": "system",
-        "UV_PYTHON_DOWNLOADS": "manual"
+        "UV_PYTHON_DOWNLOADS": "manual",
+        // #892: 全画面 TUI（代替画面）を無効にし、会話を端末のスクロール履歴に残して
+        // tmux や Herdr で遡れるようにする。理由・移行・確認手順は README を参照。
+        "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"
     },
 	"initializeCommand": "/bin/bash .devcontainer/initialize.bash",
 	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
