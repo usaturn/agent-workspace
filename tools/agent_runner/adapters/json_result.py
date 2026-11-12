@@ -3,12 +3,14 @@
 ``request_prompt`` appends the instruction a request asks for when the role's
 result shape is JSON; ``json_object`` and ``first_json_object`` extract the
 JSON object a response offers as its result. Both reject a malformed object
-candidate or a malformed array or pseudo object wrapper that contains one,
-instead of falling back to an earlier result or an object nested in the broken
-container. A closed inline code span or a closed code fence with an explicit
-non-JSON language is an example: a malformed container inside it does not
-reject the response and an object nested in that broken container is not
-rescued, while a valid object inside the example remains a normal candidate.
+candidate or a malformed array or pseudo object wrapper that starts like a
+result container and contains one, instead of falling back to an earlier result
+or an object nested in the broken container. A bare bracket in prose is
+ordinary text, so a later independent result stays visible. A closed inline
+code span or a closed code fence with an explicit non-JSON language is an
+example: a malformed container inside it does not reject the response and an
+object nested in that broken container is not rescued, while a valid object
+inside the example remains a normal candidate.
 """
 
 import json
@@ -167,20 +169,50 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
+def _container_start(text: str, index: int, limit: int) -> bool:
+    """Return whether the bracket at *index* opens a result container.
+
+    Only wrappers that start like a result container are scanned for a result:
+    ``{`` followed by another brace, a comma, a slash, a single quote, or an
+    unquoted key ending in a colon, and ``[`` followed by a brace, a bracket,
+    or a comma. A bare bracket in prose or an array of scalars is ordinary
+    text, so it does not consume a later result.
+    """
+    opening = text[index]
+    position = index + 1
+    while position < limit and text[position] in _JSON_WHITESPACE:
+        position += 1
+    if position >= limit:
+        return False
+    character = text[position]
+    if opening == "[":
+        return character in "[{,"
+    if character in "{,'/":
+        return True
+    if not (character.isascii() and (character.isalpha() or character == "_")):
+        return False
+    while position < limit and text[position].isascii() and (text[position].isalnum() or text[position] in "_$"):
+        position += 1
+    while position < limit and text[position] in _JSON_WHITESPACE:
+        position += 1
+    return position < limit and text[position] == ":"
+
+
 def _container_extent(text: str, index: int, limit: int) -> _ContainerExtent:
-    """Return the extent of the container starting at *index*.
+    """Return the extent of the result container starting at *index*.
 
     The opening ``{`` or ``[`` is not decoded; braces and brackets outside
     double-quoted strings are followed so a malformed result container is
     consumed as a unit. *contains_object* reports whether an object candidate
-    starts inside it. Single quotes are ordinary characters; an unterminated
-    container ends at *limit*.
+    starts anywhere in that range, including one hidden by a quote: a later
+    result is then rejected instead of being skipped. Single quotes are
+    ordinary characters; an unterminated container ends at *limit*.
     """
     closers: list[str] = []
     quote = False
     escaped = False
-    contains_object = False
     position = index
+    end = limit
     while position < limit:
         character = text[position]
         if quote:
@@ -193,16 +225,18 @@ def _container_extent(text: str, index: int, limit: int) -> _ContainerExtent:
         elif character == '"':
             quote = True
         elif character in "{[":
-            if character == "{" and _object_candidate(text, position):
-                contains_object = True
             closers.append("}" if character == "{" else "]")
         elif character in "}]":
             if closers and character == closers[-1]:
                 closers.pop()
                 if not closers:
-                    return _ContainerExtent(position + 1, contains_object)
+                    end = position + 1
+                    break
         position += 1
-    return _ContainerExtent(limit, contains_object)
+    contains_object = any(
+        text[position] == "{" and _object_candidate(text, position) for position in range(index + 1, end)
+    )
+    return _ContainerExtent(end, contains_object)
 
 
 def _object_extent(text: str, index: int, limit: int) -> int:
@@ -255,11 +289,15 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     its first non-empty object because that was the codex/cursor behavior. A
     failed object candidate outside an example rejects the response even when
     an earlier or nested object decoded successfully. A failed array or a
-    pseudo object wrapper is consumed to its matching close, or to the end of
-    the enclosing text, example, or result fence. When that container holds an
-    object candidate outside an example, the whole response is rejected before
-    an earlier or nested result can be selected. Inside an example the
-    malformed container is skipped as a unit without rejecting the response.
+    pseudo object wrapper that starts like a result container is consumed to
+    its matching close, or to the end of the enclosing text, example, or result
+    fence. When that container holds an object candidate outside an example,
+    including one hidden by an unterminated quote, the whole response is
+    rejected before an earlier or nested result can be selected. Inside an
+    example the malformed container is skipped as a unit without rejecting the
+    response. A bare bracket in prose is ordinary text: scanning resumes one
+    character later, or at the decoder's error position for a failed array, so
+    a later independent result remains visible.
     """
     decoder = json.JSONDecoder()
     candidate: dict[str, object] | None = None
@@ -309,6 +347,9 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
         character = text[index]
         if character == "{":
             if not _object_candidate(text, index):
+                if not _container_start(text, index, limit):
+                    index += 1
+                    continue
                 extent = _container_extent(text, index, limit)
                 if extent.contains_object and example_end is None:
                     return None
@@ -333,7 +374,10 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
             continue
         try:
             value, end = decoder.raw_decode(text, index)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as error:
+            if not _container_start(text, index, limit):
+                index = max(index + 1, error.pos)
+                continue
             extent = _container_extent(text, index, limit)
             if extent.contains_object and example_end is None:
                 return None
@@ -355,10 +399,12 @@ def json_object(text: str) -> dict[str, object] | None:
     decode failure at a candidate outside an explicit example rejects the
     whole response; the decoder does not advance into the broken candidate,
     return to an earlier result, or search past it. A malformed array or a
-    pseudo object wrapper that contains an object candidate rejects the whole
-    response for the same reason and is not searched for a nested result. A
-    malformed container without an object candidate is skipped to its matching
-    close or the end of the enclosing text. A successful array is consumed
+    pseudo object wrapper that starts like a result container and contains an
+    object candidate rejects the whole response for the same reason and is not
+    searched for a nested result. Such a container without an object candidate
+    is skipped to its matching close or the end of the enclosing text. A bare
+    bracket in prose is ordinary text, so scanning continues after it and a
+    later independent result stays a candidate. A successful array is consumed
     whole, so its members are not candidates. The last successfully decoded
     object wins, including an empty one.
 
