@@ -113,6 +113,18 @@ def _in_fence_marker(text: str, index: int) -> bool:
     return start <= index < start + fence.size
 
 
+def _fence_at(text: str, index: int) -> _Fence | None:
+    """Return the code fence whose marker starts at *index*, if one does."""
+    line_start = text.rfind("\n", 0, index) + 1
+    fence = _fence_line(text, line_start)
+    if fence is None:
+        return None
+    start = line_start
+    while start < index and text[start] == " " and start - line_start < 3:
+        start += 1
+    return fence if start == index else None
+
+
 def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
     """Return the closing fence position for *fence*, if it is closed."""
     position = fence.line_end + 1
@@ -193,7 +205,8 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
     continues to the next line only when the line ends with a comma. A
     closing ``]`` or ``)`` ends the array attempt as prose before an object.
     When *examples* is true, a closed inline code span is skipped so an object
-    inside an explicit example is not a malformed array candidate.
+    inside an explicit example is not a malformed array candidate. A span that
+    ends on a later line is skipped as a unit and scanning resumes after it.
     """
     decoder = json.JSONDecoder()
     while position < limit:
@@ -217,8 +230,11 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
             elif examples and character == "`" and not _in_fence_marker(text, offset):
                 inline_end = _inline_code_end(text, offset, decoder)
                 if inline_end is not None:
-                    if inline_end > line_end:
+                    if inline_end > limit:
                         return False
+                    if inline_end > line_end:
+                        position = inline_end
+                        break
                     offset = inline_end
                     continue
                 offset += 1
@@ -228,9 +244,10 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
             elif character == "{" and _object_candidate(text, offset):
                 return True
             offset += 1
-        if not text[position:line_end].rstrip().endswith(","):
-            return False
-        position = line_end + 1
+        else:
+            if not text[position:line_end].rstrip().endswith(","):
+                return False
+            position = line_end + 1
     return False
 
 
@@ -337,8 +354,8 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
     starts anywhere in that range, including one hidden by a quote: a later
     result is then rejected instead of being skipped. When *examples* is true,
     a closed inline code span or a closed code fence with an explicit non-JSON
-    language is skipped as an example and its object does not set
-    *contains_object*; *contains_example* then asks the caller to resume
+    language, including a fence indented by up to three spaces, is skipped as
+    an example and its object does not set *contains_object*; *contains_example* then asks the caller to resume
     ordinary scanning so a valid object inside the example stays a candidate.
     Single quotes are ordinary characters; an unterminated container ends at
     *limit*.
@@ -355,8 +372,8 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
         character = text[position]
         if character == "{" and _object_candidate(text, position):
             contains_object = True
-        if examples and not quote and character in "`~" and _line_start(text, position):
-            fence = _fence_line(text, position)
+        if examples and not quote and character in "`~":
+            fence = _fence_at(text, position)
             if fence is not None:
                 close = _closed_fence_end(text, fence)
                 if close is not None and _example_fence(fence):
