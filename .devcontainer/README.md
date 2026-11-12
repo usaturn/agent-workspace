@@ -2085,6 +2085,90 @@ pi-superagents 1.14.3 / Pi loader 0.85.1 / Superpowers 6.4.1 について、
 bash .devcontainer/test-pi-superagents.bash
 ```
 
+## Claude Code の全画面 TUI を無効にする（#892）
+
+Claude Code の全画面レンダラー（代替画面）は会話履歴をアプリ内で管理するため、
+端末の通常のスクリーンに過去の出力が残らない。Herdr のペインで起動した場合、
+Herdr のスクロールやコピーモードでは起動前のシェル出力までしか遡れず、
+会話の途中経過を読み返せない。tmux のコピーモードでも同じことが起きる。
+通常画面では画面高を超えた出力も端末のスクロール履歴に残るため、
+Herdr のコピーモードや tmux でさかのぼれる。
+
+会話をスクロール履歴に残すため、`devcontainer.json` の `containerEnv` に次を設定している
+（Claude Code 2.1.132 以降）。
+
+```json
+{
+  "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"
+}
+```
+
+`containerEnv` を使うので、cwd に関係なく、Herdr のペインや各エージェントを含む
+コンテナ内のプロセスに同じ設定が渡る。ユーザー別の設定や `.devcontainer/zshrc.txt`、
+`install_beforehand.bash` に同じ設定を重複して置かない。
+Dev Container 外の環境（ホスト側）の Claude Code には影響しない。
+`~/.claude/settings.json`（ホストと bind mount で共有）の `tui` キーも書き換えない。
+
+### 反映と既存コンテナの移行
+
+**人間が Dev Containers: Rebuild Container を実行する。**
+`containerEnv` はコンテナ作成時に反映される。設定ファイルの保存、
+installer の再実行、エージェントの再起動だけでは既存コンテナ全体に反映されない。
+Rebuild 後に Herdr とエージェントを起動し直す。
+
+Rebuild までの間は、起動時に環境変数を付けて回避できる。
+
+```bash
+CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude
+```
+
+`/tui default` は使わない。設定 `tui` が `~/.claude/settings.json` に保存され、
+このファイルはホストと bind mount で共有しているため、
+ホスト側の Claude Code の設定も変わってしまう。
+
+### Rebuild 後の確認
+
+1. 新しいシェルと Herdr ペインで `printenv CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` が
+   `1` を返すことを確認する。
+2. Herdr ペインで `claude` を起動し、画面高を超える複数行の出力
+   （非 ASCII・長い行を含む）を生成する。`herdr pane current` の
+   `scroll.max_offset_from_bottom` が増えることと、Herdr のスクロールや
+   コピーモードで起動直後の出力まで目視で遡れることを確認する。
+3. `~/.claude/settings.json` の `tui` キーが変わっていないことを確認する。
+
+### 一時的に全画面 TUI を使う
+
+特定のセッションだけ全画面 TUI を使いたい場合は、環境変数を外して
+`CLAUDE_CODE_NO_FLICKER=1` を付けて起動する。
+
+```bash
+env -u CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN CLAUDE_CODE_NO_FLICKER=1 claude
+```
+
+`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` が設定されたままでは
+`CLAUDE_CODE_NO_FLICKER=1` より優先されるため、両方の指定が必要になる。
+
+### ランチャーの棚卸し
+
+対話起動のランチャーは `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` を子 `claude` へ
+そのまま渡す（2026-11-13 に親で値を設定して隔離環境で 8 ランチャーを起動し、
+子の環境に届くことを実行確認済み）。`env -u` は指定した変数だけを外す。
+
+| ランチャー | 起動経路 | この変数の扱い |
+| --- | --- | --- |
+| `ccd` / `ccdo` / `ccds` | `claude` への alias（env 操作なし） | 継承してそのまま渡る |
+| `ccdd` / `ccddg` | `env "${cc_launcher_unsets[@]}" … claude` | `cc_launcher_unsets` に含まれないため渡る |
+| `ccdgo` / `ccda` | 同上 | 同上 |
+| `ccdol` | `env "${cc_launcher_unsets[@]}" … claude-ollama-exec` → `exec env -u OLLAMA_API_KEY … claude` | どちらの段でも外れないため渡る |
+| `claude-ollama-exec` 直接実行 | `exec env -u OLLAMA_API_KEY … claude` | 同上 |
+| `claude-alibaba-exec`（対象外） | 呼び出し元は agent-runner の `claude-code_alibaba_opus_max` のみ（headless） | 対話起動の対象外。直接実行時は `MAAS_ANTHROPIC_TOKEN` 以外の変数をそのまま渡す |
+
+### 対象外
+
+- `claude -p` などの非対話実行と agent-runner の headless 実行は TUI を使わないため影響しない。
+- agent view から起動するバックグラウンドセッションは Claude Code の仕様で常に全画面になる。
+- pi の TUI は #521 で `--tui-mode regular` 対応済み（「pi の TUI モードと Herdr のスクロール履歴」を参照）。
+
 ## Ollama Cloud の DeepSeek V4.1 Flash 1017 で Claude Code を起動する（#852）
 
 `claude-ollama` / `ccdol`（`zshrc.txt` の関数）は、`claude-ollama-exec`
