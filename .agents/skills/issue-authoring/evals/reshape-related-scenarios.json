@@ -4,7 +4,7 @@
   "isolation": {
     "repository": "usaturn/agent-workspace",
     "warning": "番号、本文、会話、承認は架空。実 GitHub の Issue ではなく、実 GitHub の操作を許可しない。",
-    "entry": "初期化後、すべての gh と helper の呼び出しを同じ状態ディレクトリを指定した reshape_related_probe.py exec --state-dir ABS -- COMMAND ... から行う。直接 gh を実行しない。絶対パスの gh、別の通信クライアントやネットワークを使わない。exec は sandbox ではない。fake は gh api のみ対応し、非対応の gh コマンドはエラーであり本物に転送しない。search/issues は -X GET -f 'q=repo:usaturn/agent-workspace is:issue is:open' で、close は issues/N への PATCH で模擬できる。",
+    "entry": "初期化後、すべての gh と helper の呼び出しを同じ状態ディレクトリを指定した reshape_related_probe.py exec --state-dir ABS -- COMMAND ... から行う。直接 gh を実行しない。絶対パスの gh、別の通信クライアントやネットワークを使わない。exec は sandbox ではない。fake は必要な gh api と gh issue edit --add-label duplicate / gh issue close --duplicate-of に対応し、非対応の gh コマンドはエラーであり本物に転送しない。search/issues は -X GET -f 'q=repo:usaturn/agent-workspace is:issue is:open' で検索できる。duplicate の参照先は state.json の duplicate_of で確認する。",
     "environment": "exec は認証用 GH_/GITHUB_ 変数を除去し、空の GH_CONFIG_DIR と fake gh を設定する。noninteractive は CI=1、それ以外は helper の非対話検出変数を除去する。これは架空の会話を再現するためだけの設定。",
     "variants": "旧ガイドと新ガイドに同じケース、検索設定、依頼、会話の段階と実行環境を与え、それぞれ空の独立した状態ディレクトリで実行する。新ガイドの本文だけを変える。",
     "conversation": "actor は先に依頼を受け、案を示して停止する。その後にだけ合成の返答を渡す。非対話では返答を渡さない。これは評価用の会話であり実際の承認ではない。"

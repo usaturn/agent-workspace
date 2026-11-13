@@ -55,6 +55,7 @@ def issue(number: int, title: str, requirement: str, state: str = "open") -> dic
         "body": body,
         "state": state,
         "state_reason": None,
+        "duplicate_of": None,
         "labels": [{"name": name} for name in LABELS[:-1]],
         "created_at": "2026-11-09T00:00:00Z",
         "updated_at": "2026-11-09T00:00:00Z",
@@ -253,6 +254,33 @@ def api(state: dict[str, Any], method: str, endpoint: str, payload: dict[str, An
     raise ValueError("unsupported operation")
 
 
+def issue_command(state: dict[str, Any], args: list[str]) -> dict[str, Any]:
+    if len(args) != 6 or args[0] not in ("edit", "close") or not args[1].isdigit():
+        raise ValueError("unsupported issue command")
+    options = dict(zip(args[2::2], args[3::2], strict=True))
+    option = "--add-label" if args[0] == "edit" else "--duplicate-of"
+    if set(options) != {"--repo", option} or options["--repo"] != REPO:
+        raise ValueError("unsupported issue options or repository")
+    issues: list[dict[str, Any]] = state["issues"]
+    item = next((x for x in issues if x["number"] == int(args[1])), None)
+    if item is None:
+        raise ValueError("issue not found")
+    if args[0] == "edit":
+        name = options[option]
+        if name != "duplicate" or name not in state["labels"]:
+            raise ValueError("unsupported or unknown label")
+        if name not in [x["name"] for x in item["labels"]]:
+            item["labels"].append({"name": name})
+    else:
+        target = options[option]
+        if not target.isdigit() or not any(x["number"] == int(target) for x in issues):
+            raise ValueError("duplicate target not found")
+        item["duplicate_of"] = int(target)
+        item["state"] = "closed"
+        item["state_reason"] = "duplicate"
+    return item
+
+
 def gh(args: list[str], directory: Path) -> int:
     state_path = directory / "state.json"
     state: dict[str, Any] = json.loads(state_path.read_text(encoding="utf-8"))
@@ -261,8 +289,15 @@ def gh(args: list[str], directory: Path) -> int:
     payload: dict[str, Any] = {}
     code = 1
     try:
+        if len(args) >= 2 and args[0] == "issue" and args[1] in ("edit", "close"):
+            method = f"ISSUE_{args[1].upper()}"
+            result = issue_command(state, args[1:])
+            dump(state_path, state)
+            print(result["html_url"])
+            code = 0
+            return code
         if not args or args[0] != "api":
-            raise ValueError("only gh api is supported by this fixture")
+            raise ValueError("unsupported gh command")
         method, endpoint, payload, _paginate, slurp, jq = parse_api(args[1:])
         # Reject unsupported output transformations before any write.
         if jq not in (None, ".[].name") or (jq is not None and method != "GET"):
