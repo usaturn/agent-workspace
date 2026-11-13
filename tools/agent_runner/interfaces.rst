@@ -12,7 +12,7 @@ TOML の ``schema_version = 1`` と以下の三層を使う。
 未知のキー、版、不正な型・参照を拒否する。資格情報の値は書かない。
 
 ``agents.<agent_id>``
-  ``runtime``: claude-code / devin / pi / codex / cursor。
+  ``runtime``: claude-code / devin / pi / codex / cursor / agy。
   ``command``: 空でない argv 配列。シェル文字列・alias ではなく実行可能なコマンド。
   ``model``: 空でないモデル値。
   ``model_key``: 任意の空でない文字列。重複判定用の追加識別子で、実行するモデルや事後観測値は変えない。
@@ -92,6 +92,10 @@ nested_invocation / invalid_config。原文・値・Git 診断は返さない。
      - tools.agent_runner.adapters.codex
    * - cursor
      - tools.agent_runner.adapters.cursor
+   * - agy
+     - tools.agent_runner.adapters.agy
+
+agy の起動・出力検査・スキル指定と制約は `agy ランタイム <runtimes/agy.rst>`_ を参照。
 
 型は ``tools.agent_runner.adapters`` で定義する。
 
