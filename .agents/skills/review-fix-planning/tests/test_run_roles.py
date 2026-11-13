@@ -587,6 +587,31 @@ candidates = review_dir / "findings" / (review.stem + "-" + scenario["revision"]
 candidates.parent.mkdir(parents=True, exist_ok=True)
 review.write_text(scenario["markdown"], encoding="utf-8")
 candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+# pr-review helper と同じく、保存成果を指す実行記録を残す（runner 欄は caller が追記する）
+import importlib.util
+spec = importlib.util.spec_from_file_location(
+    "self_review_run_record",
+    pathlib.Path(scenario["tool_root"]) / ".agents/skills/pr-review/scripts/review_run_record.py")
+record = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(record)
+parent = pathlib.Path(scenario["parent"])
+target = {"repository": scenario["repository"], "number": scenario["number"],
+          "head_ref": "self-review", "head_sha": scenario["source_head"]}
+reviewer_record = {key: document["reviewer"][key] for key in ("model", "runtime", "provenance")}
+record_path = review_dir / "runs" / "20261008T150000Z-agy-review-model-abcd1234.json"
+record.create(parent, record_path, record.started_document(
+    target=target, review_kind="commit", reviewed_head=scenario["revision"],
+    reviewer=reviewer_record, started_at=document["timing"]["started_at"]))
+record.update(parent, record_path, record.mark_prepared(
+    mode="Initial", base=scenario["source_head"],
+    inputs={"request": None, "previous_review": None,
+            "records": {"sha256": "0" * 64, "decisions": {}},
+            "diff": {"files": 0, "added": 0, "deleted": 0, "binary": 0}},
+    prepare_seconds=0.1))
+outputs = record.outputs_document(review_path=review, findings_path=candidates, document=document)
+record.update(parent, record_path, record.mark_success(
+    outputs, finished_at=document["timing"]["finished_at"],
+    seconds={key: 0.1 for key in ("review_seconds", "save_seconds", "cleanup_seconds", "total_seconds")}))
 payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
 payload.update(schema_version=1, status="success", repository=scenario["repository"], pr_number=scenario["number"],
                pr_head=scenario["source_head"], reviewed_head=scenario["revision"],
@@ -672,6 +697,8 @@ def agy_self_review_setup(
                 "source_head": request["source_head"],
                 "revision": revision,
                 "review_dir": str(review_dir),
+                "parent": str(parent),
+                "tool_root": str(mod.ROOT),
                 "conversation_id": "conversation-self-review",
                 "document": document,
                 "markdown": markdown,
@@ -728,6 +755,28 @@ def test_external_agy_self_review_is_accepted_when_identity_matches(
     reviewer = next(item for item in batch.results if item.role == "self-review")
     assert reviewer.state == "success" and reviewer.actual_agent == "reviewer"
     assert reviewer.attempts[-1].identity.session_id == "conversation-self-review"
+
+    # 同じ attempt の runner 観測が実行記録に追記され、受理した成果は再利用の照合も通る
+    assert saved["runner_attachment"]["status"] == "success"
+    scenario_values = json.loads((tmp_path / "run-check" / "agy-self-review.json").read_text())
+    records = sorted((Path(scenario_values["review_dir"]) / "runs").glob("*.json"))
+    assert len(records) == 1
+    runner = json.loads(records[0].read_text())["runner"]
+    assert runner is not None
+    attempt = reviewer.attempts[-1]
+    assert runner["identity"]["model"] == attempt.identity.model
+    assert runner["identity"]["session_id"] == attempt.identity.session_id
+    assert runner["attempt"]["state"] == "success"
+    assert runner["attempt"]["exit_code"] == 0
+    assert runner["attempt"]["stop_confirmed"] is True
+    payload = cast(dict[str, Any], attempt.payload)
+    mod.review_identity.validate_reusable(
+        json.loads(Path(payload["findings_file"]).read_text()),
+        findings_path=Path(payload["findings_file"]),
+        review_path=Path(payload["review_file"]),
+        review_dir=Path(payload["review_file"]).parent,
+        config=selected,
+    )
 
     # CLI の終了判定も同じ照合を通る（予約は 1 回だけなので、別の入力で実行する）
     request, planning, fix_input, selected, _ = agy_self_review_setup(
@@ -820,3 +869,8 @@ def test_external_agy_self_review_with_mismatched_session_fails_batch_and_exit(
     assert reported["state"] != "success"
     # 保存済み成果は書き換えない
     assert candidates.read_bytes() == before
+    # 却下した成果には runner 観測を追記しない（再利用の根拠を与えない）
+    scenario_values = json.loads((tmp_path / "run-check" / "agy-self-review.json").read_text())
+    records = sorted((Path(scenario_values["review_dir"]) / "runs").glob("*.json"))
+    assert len(records) == 1
+    assert json.loads(records[0].read_text())["runner"] is None

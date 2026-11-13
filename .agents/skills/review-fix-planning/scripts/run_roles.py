@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -509,6 +510,37 @@ def _validate_self_review(
     return batch.model_copy(update={"results": results, "state": state}), errors
 
 
+def _attach_self_review_runner(batch: BatchResult, errors: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """受理した外部 self-review の同じ attempt の runner 観測を pr-review の実行記録へ追記する。
+
+    受け入れは返却前の照合で決まっており、attach は受け入れ条件の代用ではない。追記の失敗で受理は覆らない
+    （観測の無い記録は再利用の照合で止まる）。却下した成果には追記せず、再利用の根拠を与えない。
+    """
+    rejected = {error["request_id"] for error in errors}
+    results = [
+        item
+        for item in batch.results
+        if item.role == "self-review" and item.state == "success" and item.request_id not in rejected
+    ]
+    if not results:
+        return None
+    try:
+        parent = review_target.default_parent_root()
+        result_path = batch.artifact_dir / "self-review-result.json"
+        result_path.write_text(batch.model_copy(update={"results": results}).model_dump_json(), encoding="utf-8")
+        return cast(dict[str, Any], review_identity.record.attach_runner(result_path, parent))
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        TypeError,
+        KeyError,
+        subprocess.SubprocessError,
+        review_target.TargetError,
+    ) as error:
+        return {"status": "failed", "reason": str(error)}
+
+
 def run(
     config: Config,
     phase: str,
@@ -621,8 +653,10 @@ def run(
         write_exceptions=exceptions,
     )
     identity_errors: list[dict[str, Any]] = []
+    attachment: dict[str, Any] | None = None
     if phase == "self-review":
         batch, identity_errors = _validate_self_review(batch, selected, data)
+        attachment = _attach_self_review_runner(batch, identity_errors)
     stopped = all(attempt.stop_confirmed for result in batch.results for attempt in result.attempts)
     changes = (
         verifier.review_changes(Path(context["request"]["review_dir"]), context["review_snapshot"])
@@ -637,6 +671,7 @@ def run(
         "review_changes": changes,
         "recovery": str(recovery) if recovery is not None else None,
         "review_identity": identity_errors,
+        "runner_attachment": attachment,
     }
     (batch.artifact_dir / "roles.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

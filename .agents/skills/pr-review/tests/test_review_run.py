@@ -1247,3 +1247,14 @@ def test_parallel_agy_attempts_keep_their_own_identity_from_prepare_to_acceptanc
             reviewed_head=prepared["head"],
             review_dir=review_dir,
         )
+        # attempt 一式が内部整合でも、外側の Result の request_id が別実行なら受け入れない（取り違え）
+        with pytest.raises(ValueError):
+            review_identity.validate_result(
+                result.model_copy(update={"request_id": "request-of-another-run"}),
+                runtime="agy",
+                repository=REPOSITORY,
+                pr_number=7,
+                pr_head=prepared["head"],
+                reviewed_head=prepared["head"],
+                review_dir=review_dir,
+            )

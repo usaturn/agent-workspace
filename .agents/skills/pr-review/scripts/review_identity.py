@@ -76,9 +76,18 @@ def _observed_identity(request_path: Path, request: Request) -> tuple[str, str]:
         observed = observe_agy_identity(request_path, work_dir=request.work_dir)
     except OSError as error:
         raise ValueError(f"agy attempt observation is unreadable: {error}") from error
-    if not observed.model or not observed.session_id:
-        raise ValueError("agy attempt observation is missing model or session_id")
-    return observed.model, observed.session_id
+    model, session_id = observed.model, observed.session_id
+    # 再利用の runner_success_identity と同じ強さの根拠を求める。unknown は必須識別値として受理しない
+    if (
+        not model
+        or not model.strip()
+        or model == "unknown"
+        or not session_id
+        or not session_id.strip()
+        or session_id == "unknown"
+    ):
+        raise ValueError("agy attempt observation has no usable model or session_id (missing or unknown)")
+    return model, session_id
 
 
 def validate_result(
@@ -116,6 +125,11 @@ def validate_result(
         request = Request.model_validate_json(attempt.request_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise ValueError(f"the successful attempt's request.json is unreadable: {error}") from error
+    # 読み込んだ Request が外側の Result / Attempt の識別情報と一致すること（別実行の attempt 一式の取り違えを防ぐ）
+    if request.request_id != result.request_id or request.role != result.role:
+        raise ValueError("the attempt request does not belong to this result")
+    if attempt.agent_id != result.actual_agent:
+        raise ValueError("the successful attempt's agent_id does not match the actual agent")
     for key in BINDING_KEYS:
         if payload.get(key) != getattr(request, key):
             raise ValueError(f"payload {key} does not match the attempt request")
@@ -218,10 +232,13 @@ def validate_reusable(
     agent_id = provenance.get("agent_id")
     agent = config.agents.get(agent_id) if isinstance(agent_id, str) else None
     runtime = agent.runtime if agent is not None else None
-    if runtime != "agy" and reviewer.get("runtime") != "agy":
-        return
     if runtime != "agy":
-        raise ValueError("reusable candidates claim agy but the provenance agent is not a configured agy agent")
+        if reviewer.get("runtime") == "agy":
+            raise ValueError("reusable candidates claim agy but the provenance agent is not a configured agy agent")
+        return
+    # 保存 reviewer.runtime も実担当の設定 runtime と一致させる（通常受け入れの照合と同じ規則）
+    if reviewer.get("runtime") != runtime:
+        raise ValueError("saved reviewer runtime does not match the provenance agent's configured runtime")
     expected_reviewer = {key: reviewer[key] for key in ("model", "runtime", "provenance")}
     runs = review_dir / "runs"
     matched: list[dict[str, Any]] = []

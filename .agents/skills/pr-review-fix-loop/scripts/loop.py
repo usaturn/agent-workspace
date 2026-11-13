@@ -243,7 +243,7 @@ class ReviewerEntry(StrictModel):
     retained_paths: list[str] = Field(default_factory=list[str])
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
-    # agy の必須照合（review_identity.validate_result）の失敗。他の成功レビューでも工程を止め、再実行しない
+    # agy の受け入れに必要な検査（runner 成功確認後の照合すべて）の失敗。他の成功レビューでも工程を止め、再実行しない
     identity_rejected: bool = False
     request_file: str | None = None
     request_sha256: str | None = None
@@ -856,11 +856,12 @@ def history_matches_head(markdown: str, head: str) -> bool:
     return history_head is not None and len(history_head) >= 12 and head.startswith(history_head)
 
 
-def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config) -> list[ReusedReview]:
+def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reuse: bool = True) -> list[ReusedReview]:
     """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
 
     agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
     全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
+    reuse=False（fresh_review）は再利用こそしないが、未照合成果の検出は同じく行う。
     """
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
@@ -895,6 +896,8 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config) -> 
                 f"agy の保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
+        if not reuse:
+            continue
         reviewer = cast(dict[str, Any], document["reviewer"])
         found.append(
             ReusedReview(
@@ -1016,12 +1019,17 @@ def verify_reviewer(result: Result, *, runtime: Runtime, pr: PrRef, head: str, r
     def reject(stage: RejectedStage, reason: str) -> ReviewerEntry:
         entry.rejected_stage = stage
         entry.reason = reason
+        # runner 成功確認後の却下は agy の受け入れに必要な検査の失敗。早期 return でも工程停止へ反映する
+        if acceptance_checks and runtime == "agy":
+            entry.identity_rejected = True
         return entry
 
+    acceptance_checks = False
     if attempt is None or not all(item.stop_confirmed for item in result.attempts):
         return reject("runner", "runner が試行の停止を確認できていない")
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
+    acceptance_checks = True
     if not isinstance(attempt.payload, dict):
         return reject("payload", "payload が JSON object ではない")
     payload = attempt.payload
@@ -1337,17 +1345,17 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     if existing and existing[-1].planning is not None and existing[-1].planning.commit not in (None, pull.head_sha):
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
     reused: list[ReusedReview]
-    if run.options.fresh_review:
-        reused = []
-    else:
-        config = load_review_config(run)
-        try:
-            reused = find_reusable(Path(run.review_dir), run.pr, pull.head_sha, config=config)
-        except LoopError as error:
-            error.next_command = command(
-                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
-            )
-            raise
+    # fresh_review（再利用しない）でも、未照合の保存済み agy 成果が全件収集へ混ざらないよう同じ検査を通す
+    config = load_review_config(run)
+    try:
+        reused = find_reusable(
+            Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=not run.options.fresh_review
+        )
+    except LoopError as error:
+        error.next_command = command(
+            "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+        )
+        raise
     prior = _read_records(github, run)[1]
     cycle = CycleRecord(
         run_id=run.run_id,
