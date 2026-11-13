@@ -1,0 +1,37 @@
+{
+  "number": 405,
+  "input": {
+    "repository": "usaturn/create-reso-world",
+    "title": "feat: launcher セッションから agent-runner へ key を届ける with_keys wrapper と Alibaba の runner agent (#401)",
+    "summary": "wrapperが現在の環境に無いkeyだけを静的envファイルから補い、runnerの子へ届ける。Alibabaのrunner agentも追加する。",
+    "issues": [{"repository": "usaturn/create-reso-world", "number": 401, "relation": "refs"}],
+    "checks": [
+      {
+        "id": "before-rebase", "kind": "formal", "issues": [],
+        "target": "rebase前の環境と関連スキルを検証",
+        "status": "passed", "result": "27 test、layoutとrunner check/list成功、関連241 passed",
+        "evidence": "b96bb0eで実行した記録 同期後の再検証は利用者指示により未実施",
+        "head": "b96bb0e", "head_unknown_reason": null, "reason": null, "next_step": null
+      },
+      {
+        "id": "review-fixes", "kind": "formal", "issues": [],
+        "target": "最終レビュー修正後のrunnerとスキルを検証",
+        "status": "passed", "result": "pytest終了コード0、残りの全体検証はmain追随のため中断",
+        "evidence": "de0f09eでtools/agent_runnerと.agents/skillsと.agents/scriptsとtests/skillsを実行",
+        "head": "de0f09e", "head_unknown_reason": null, "reason": null, "next_step": null
+      },
+      {
+        "id": "post-merge-device", "kind": "acceptance",
+        "issues": [{"repository": "usaturn/create-reso-world", "number": 401}],
+        "target": "マージ後の実機でlauncherからの起動とkey非漏洩を確認",
+        "status": "not_run", "result": null, "evidence": null,
+        "head": null, "head_unknown_reason": null,
+        "reason": "Rebuild済み環境とlauncher sessionが無くenvファイルも無い 前提作成には利用者のenvやHOMEの変更が必要",
+        "next_step": "マージ後にRebuildしたDev Containerのlauncher sessionからpi_openai-codex_gpt6-sol_xhighとclaude-code_opus_defaultとpi_deepinfra_deepseek4-flash_highとpi_opencode-go_deepseek4-flash_maxの4種のattemptを各1回実行しwrapperなしDeepInfraと比較する 通常シェルでMAAS_ANTHROPIC_TOKENをexportしてclaude-code_alibaba_opus_maxの起動とidentity.modelがqwen4-max-preview系になることを確認する stderrとrunnerログとresult.jsonとsummaryにkey値が無いことを確認する"
+      }
+    ],
+    "remaining": [],
+    "details": "実装はpi_xai_grok4_xhighへTaskごとに直列依頼、fallbackなし。main追随後の同期commitではbash構文検査のみ。",
+    "current_head": "f62c3327bb936611389c0d2cd47c12cedf387c46"
+  }
+}

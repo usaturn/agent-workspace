@@ -1,0 +1,41 @@
+{
+  "number": 419,
+  "input": {
+    "repository": "usaturn/create-reso-world",
+    "title": "fix(issue-to-pr): 出力先の事前検査とレビュー回収の追記障害からの復旧",
+    "summary": "不正な出力先を担当起動前に拒否する。削除成功後の証拠を保存し、cleanupの追記だけの障害は別CLIで復旧する。",
+    "issues": [
+      {"repository": "usaturn/create-reso-world", "number": 389, "relation": "closes"},
+      {"repository": "usaturn/create-reso-world", "number": 390, "relation": "closes"}
+    ],
+    "checks": [
+      {
+        "id": "preflight", "kind": "acceptance",
+        "issues": [{"repository": "usaturn/create-reso-world", "number": 389}],
+        "target": "..と祖先symlinkと読取不能の出力先を起動前に拒否",
+        "status": "passed", "result": "起動0、出力先不在、参照先と登録とHEAD不変",
+        "evidence": "一時Gitとfakeで起動前拒否と既存関連44テストを確認",
+        "head": "9eaa8eb6d8882413233a846a148ac88da61171ab", "head_unknown_reason": null,
+        "reason": null, "next_step": null
+      },
+      {
+        "id": "cleanup-recovery", "kind": "acceptance",
+        "issues": [{"repository": "usaturn/create-reso-world", "number": 390}],
+        "target": "削除後の追記障害を成功証拠から復旧",
+        "status": "passed", "result": "別CLIで欠落行を復旧、再実行はno-op",
+        "evidence": "実runnerとfakeの四対照で削除直後のcleanup.jsonlの最初のos.writeにEIOを注入",
+        "head": "9eaa8eb6d8882413233a846a148ac88da61171ab", "head_unknown_reason": null,
+        "reason": null, "next_step": null
+      }
+    ],
+    "remaining": [{
+      "description": "破損JSONやmodeとrunner_dirキーを欠くrequestでは構造化拒否でなくtracebackで削除前に停止する既知の制限",
+      "reason": null,
+      "next_step": "正常生成されたレビュー記録を使い破損時はreview_dir/request.jsonを手動照合する 対象を推測して削除したり記録を改変したりしない",
+      "evidence": "PRレビュー1回目で確認し対応しない判断を記録",
+      "head": null, "tracking": null
+    }],
+    "details": "#389→#390の順に外部runnerへ直列依頼。controllerが受領と再検証とTask reviewを担当。",
+    "current_head": "9126fda91c4f269d689b34387753538ade79ea2b"
+  }
+}
