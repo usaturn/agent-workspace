@@ -58,6 +58,7 @@ _MODULES = {
     "pi": "pi",
     "codex": "codex",
     "cursor": "cursor",
+    "agy": "agy",
 }
 
 

@@ -38,6 +38,15 @@ test_support: 実環境の形をした共有 fixture
     同梱の tier（ ``model_tiers`` ）を省くと空になり、確かめる tier を足さない。
     ``write_pi_sdk_package`` は、CLI は偽のまま、SDK だけを PATH の実物の Pi の再 export にした Pi のパッケージ（ ``package.json`` と ``sdk.mjs`` ）を書く。 ``overrides`` の export は再 export より優先されるので、Pi の更新で SDK の一部が変わった場合を作れる。
 
+``tools.test_support.agy``
+    ``write_agy_cli(directory, scenario="success")`` は、実 agy 1.5.8 の観測に沿う stream-json を返す Python CLI を一時ディレクトリに書き、そのパスを返す。
+    ``agent.command = [sys.executable, str(path)]`` で実プロセスとして起動し、一時 HOME とローカル repository の fixture を組み合わせる。実 agy・Google 認証・ネットワークは使わない。
+    stdin の 1 件の user.content を実際に読み、最終 result.response で返す。途中の agent_response、tool の ACTIVE / DONE、最後の応答を含む。
+    隣の ``scenario.json`` には scenario に加え、観測モデルを変える ``observed_model``、text 応答の ``result_shape``、指示されたファイルを読む ``skill_paths`` を渡せる。
+    ``skill_paths`` は絶対パスまたは CLI の cwd 相対で、解決した絶対パスが入力の指示に含まれるファイルだけを読み、内容を結果へ返す。
+    ``authentication`` は init の無い ERROR、``incomplete`` は未完了 tool、``malformed`` は破損行、``response_before_input`` / ``mixed_conversation`` / ``changed_step_type`` は stream の整合性違反を再現する。
+    ``receipt`` は runner の request.json から現在の ID を読み、正常 stream と異なる payload の success receipt を置く。余分な receipt が成功や payload を上書きする誤りの検証に使う。
+
 ``tools.test_support.plugin``
     pytest fixture ``outside_runner`` ・ ``outside_codex`` 。
     ``outside_runner`` は、テストの中だけ ``AGENT_RUNNER_DEPTH`` を外す。
