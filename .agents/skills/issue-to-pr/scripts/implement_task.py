@@ -672,6 +672,7 @@ def _write_accept(run_dir: Path, accepted: AcceptedRecord | RefusedRecord) -> di
 def accept(run_dir: Path) -> dict[str, Any]:
     """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。"""
     record = load_record(run_dir)
+    prior_accept = _load_accept(run_dir)
     request, batch = record.request, record.batch
     try:
         assessment = assess(request, batch)
@@ -708,7 +709,8 @@ def accept(run_dir: Path) -> dict[str, Any]:
             changed_files=assessment.changed_files,
         )
     except AcceptRefused as error:
-        _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error)))
+        if not isinstance(prior_accept, AcceptedRecord):
+            _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error)))
         raise
     return _write_accept(run_dir, accepted)
 
