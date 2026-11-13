@@ -197,25 +197,20 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
-def _lexical_span_end(
-    text: str, index: int, limit: int, *, previous: str, measurement_quote: int | None = None
-) -> int | None:
+def _lexical_span_end(text: str, index: int, limit: int, *, previous: str) -> int | None:
     """Return the end of a limited quote or block-comment span, if one starts here.
 
     Single quotes start only at a structural key/value position, not at an
     apostrophe in prose. *previous* is the last non-whitespace character outside
-    a comment. In array tails, *measurement_quote* identifies a quote
-    immediately after a decoded JSON number and followed by whitespace. A
-    closed block comment starts at any ``/*`` in the scanned container. An unclosed comment needs
-    a whitespace/structural opener and whitespace or the limit after it.
+    a comment. A closed block comment starts at any ``/*`` in the scanned
+    container. An unclosed comment needs a whitespace/structural opener and
+    whitespace or the limit after it.
     """
     character = text[index]
     if character in "\"'":
         if character == "'":
             if not previous or previous not in "{[,:":
                 return None
-        elif index == measurement_quote and index + 1 < limit and text[index + 1] in _JSON_WHITESPACE:
-            return None
         position = index + 1
         while position < limit:
             if text[position] == "\\":
@@ -243,16 +238,15 @@ def _span_contains_object(text: str, start: int, end: int) -> bool:
     return any(text[position] == "{" and _object_candidate(text, position) for position in range(start, end))
 
 
-def _malformed_array_tail(
-    text: str, position: int, limit: int, *, examples: bool = False, measurement_quote: int | None = None
-) -> bool:
+def _malformed_array_tail(text: str, position: int, limit: int, *, examples: bool = False) -> bool:
     """Return whether a malformed array remainder holds an object candidate.
 
     This is the fallback for an element that is not valid standard JSON. The
-    rest of its line is scanned for object candidates, including inside
-    quoted strings and block comments. Their closers and newlines do not end
-    the scan. Otherwise it continues to the next line only after a comma. A
-    structural ``]`` or ``)`` ends the array attempt as prose before an object.
+    Double quotes are tracked only to the end of the line; candidates inside
+    them do not establish an array wrapper. Single-quoted and block-comment
+    spans can cross lines and their object candidates do establish a wrapper.
+    Otherwise scanning continues to the next line only after a comma. A
+    ``]`` or ``)`` outside a recognized span ends the array attempt as prose.
     When *examples* is true, a closed inline code span is skipped so an object
     inside an explicit example is not a malformed array candidate. A span that
     ends on a later line is skipped as a unit and scanning resumes after it.
@@ -267,7 +261,13 @@ def _malformed_array_tail(
         offset = position
         while offset < line_end:
             character = text[offset]
-            span_end = _lexical_span_end(text, offset, limit, previous=previous, measurement_quote=measurement_quote)
+            if character == '"':
+                # Entry detection is deliberately line-limited, unlike the extent
+                # scan after a wrapper has been established.
+                offset = cast(int, _lexical_span_end(text, offset, line_end, previous=previous))
+                previous = character
+                continue
+            span_end = _lexical_span_end(text, offset, limit, previous=previous)
             if span_end is not None:
                 if character != "/":
                     previous = character
@@ -323,9 +323,9 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
     decoded as JSON while they are valid, so standard whitespace around commas
     and the contents of strings do not change the decision. An element that is
     not valid JSON is scanned to the end of its line, and to the next line only
-    when the line ends with a comma. Quoted and comment spans can cross lines,
-    and object candidates inside them are counted. The scan stops at a ``]``
-    or ``)`` outside a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
+    when the line ends with a comma. Double quotes are line-limited at this
+    entry stage; single quotes and comments can cross lines. The scan stops at
+    a ``]`` or ``)`` outside a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
     ``[27" monitor]`` end like prose before an object and stay ordinary text.
     A closed inline example is skipped when *examples* is true, so its object
     does not make the array a malformed result container.
@@ -342,7 +342,6 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
         return False
     if isinstance(value, (dict, list)):
         return False
-    number_end = position if type(value) in (int, float) else None
     while True:
         while position < limit and text[position] in _JSON_WHITESPACE:
             position += 1
@@ -352,7 +351,7 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
         if character in "])":
             return False
         if character != ",":
-            return _malformed_array_tail(text, position, limit, examples=examples, measurement_quote=number_end)
+            return _malformed_array_tail(text, position, limit, examples=examples)
         position += 1
         while position < limit and text[position] in _JSON_WHITESPACE:
             position += 1
@@ -368,7 +367,6 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
             return _malformed_array_tail(text, position, limit, examples=examples)
         if _contains_object(value):
             return True
-        number_end = position if type(value) in (int, float) else None
 
 
 def _container_start(text: str, index: int, limit: int, *, examples: bool = False) -> bool:

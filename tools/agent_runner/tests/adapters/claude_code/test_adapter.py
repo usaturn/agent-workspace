@@ -163,7 +163,10 @@ def test_collect_rejects_result_before_malformed_array(context: AdapterContext) 
     }
     blocked = {**done, "status": "BLOCKED", "incomplete": ["not complete"]}
     text = (
-        json.dumps(done) + '\nTested on the [27" monitor] only.\nCorrection:\n[1, 3"]", ' + json.dumps(blocked) + "]"
+        json.dumps(done)
+        + '\nTested on the [27" monitor] only.\nCorrection:\n[1, 3" label ]", '
+        + json.dumps(blocked)
+        + "]"
     )
     outcome = _collect(context, _result(text))
     assert outcome.receipt is not None
