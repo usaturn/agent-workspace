@@ -243,7 +243,8 @@ class ReviewerEntry(StrictModel):
     retained_paths: list[str] = Field(default_factory=list[str])
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
-    # agy の受け入れに必要な検査（runner 成功確認後の照合すべて）の失敗。他の成功レビューでも工程を止め、再実行しない
+    # agy の受け入れに必要な検査（runner の成功・停止・exit0 と帰属の照合すべて）の失敗。
+    # 他の成功レビューでも工程を止め、再実行しない
     identity_rejected: bool = False
     request_file: str | None = None
     request_sha256: str | None = None
@@ -1005,7 +1006,8 @@ def _artifact(review_dir: Path, value: object) -> Path | None:
 def verify_reviewer(result: Result, *, runtime: Runtime, pr: PrRef, head: str, review_dir: Path) -> ReviewerEntry:
     """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
 
-    runtime は実際の担当（actual_agent）の runner 設定。agy は受け入れ前に必須の identity 照合を行う。
+    runtime は実際の担当（actual_agent）の runner 設定。agy は受け入れ前に必須の照合（runner の成功・停止・exit0 と
+    identity・帰属の照合）を行い、どの失敗も工程停止へ反映する。
     """
     attempt = result.attempts[-1] if result.attempts else None
     entry = ReviewerEntry(
@@ -1019,7 +1021,8 @@ def verify_reviewer(result: Result, *, runtime: Runtime, pr: PrRef, head: str, r
     def reject(stage: RejectedStage, reason: str) -> ReviewerEntry:
         entry.rejected_stage = stage
         entry.reason = reason
-        # runner 成功確認後の却下は agy の受け入れに必要な検査の失敗。早期 return でも工程停止へ反映する
+        # agy の必須照合は runner の成功・停止・exit0 を含む。停止確認後の却下は早期 return でも工程停止へ反映する。
+        # 停止未確認は review の停止確認で hold になり、計画へ進まない
         if acceptance_checks and runtime == "agy":
             entry.identity_rejected = True
         return entry
@@ -1027,9 +1030,10 @@ def verify_reviewer(result: Result, *, runtime: Runtime, pr: PrRef, head: str, r
     acceptance_checks = False
     if attempt is None or not all(item.stop_confirmed for item in result.attempts):
         return reject("runner", "runner が試行の停止を確認できていない")
+    # runner は成果保存後の非0終了でも payload と成果を保持しうる（response_failed）。agy はこれも必須照合の失敗にする
+    acceptance_checks = True
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
-    acceptance_checks = True
     if not isinstance(attempt.payload, dict):
         return reject("payload", "payload が JSON object ではない")
     payload = attempt.payload

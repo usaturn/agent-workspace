@@ -867,6 +867,8 @@ emit({"event": "step_update", "step_update": {
 emit({"event": "result", "result": {
     "conversation_id": conversation, "status": "SUCCESS", "response": json.dumps(payload, ensure_ascii=False),
     "num_turns": 1}})
+# 成果と payload を出した後の非0終了（runner は payload を保持したまま response_failed を記録する）
+sys.exit(spec.get("exit_code", 0))
 """
 
 
@@ -1010,6 +1012,51 @@ def test_agy_binding_rejection_before_shared_check_stops_review(loop: Any, env: 
         loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
     assert (again.value.code, again.value.stage) == (4, "review")
     assert launches.count("agy") == 1
+
+
+def test_agy_nonzero_exit_after_save_stops_review_even_with_another_accepted_reviewer(loop: Any, env: Any) -> None:
+    """成果保存後に非0終了した agy は、payload が残っていても未照合として工程を止める。
+
+    runner は成果保存後の非0終了を response_failed としつつ payload を保持しうる。停止が確認できており
+    別のレビュアーが成功していても、未照合の agy 成果を残したまま計画へ進めない。
+    """
+    add_agy_agent(env, inspect_agents=["alpha", "beta"], fallback=["gamma"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"alpha": "success", "beta": "crash", "gamma": "success"})
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    scenario["agents"]["gamma"]["exit_code"] = 3
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+    candidates = Path(scenario["agents"]["gamma"]["findings_file"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    gamma = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "gamma")
+    assert gamma["verdict"] == "rejected" and gamma["identity_rejected"] is True
+    alpha = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "alpha")
+    assert alpha["verdict"] == "accepted"
+    # この経路の前提: runner は停止を確認し、payload を保持したまま非0終了を記録している
+    batch = read(Path(cycle["review"]["batch"]["result_file"]))
+    gamma_result = next(item for item in batch["results"] if item["actual_agent"] == "gamma")
+    attempt = gamma_result["attempts"][-1]
+    assert attempt["stop_confirmed"] is True
+    assert attempt["exit_code"] != 0 and attempt["payload"] is not None
+    # 再実行の対象にせず、再呼び出しでも同じ停止を返す。却下・停止で成果は書き換えない
+    assert cycle["review"].get("rerun") is None
+    saved = candidates.read_bytes()
+    with pytest.raises(loop.LoopError) as again:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+    assert (again.value.code, again.value.stage) == (4, "review")
+    assert launches.count("agy") == 1
+    assert candidates.read_bytes() == saved
+    finished = loop.finish(run_dir, abort="external: agy レビュアーの成果を照合できない")
+    assert finished["result"]["outcome"] == "stopped"
+    assert candidates.read_bytes() == saved
 
 
 def test_agy_unknown_session_observation_is_not_accepted(loop: Any, env: Any) -> None:
