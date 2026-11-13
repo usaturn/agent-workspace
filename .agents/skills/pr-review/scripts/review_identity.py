@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""pr-review の成果を受け入れる前の共有照合。agy だけ model/session の必須照合を行う。
+
+通常 inspect（loop の verify_reviewer）と外部 self-review（run_roles.py の caller 返却前）の両方が使う。
+比較する runtime は caller の runner 設定と実際の agent_id から決める。payload の runtime は検査方式の
+選択に使わない。他 runtime の既存の受け入れは変えない（agy 以外はここでは追加の要求をしない）。
+失敗は理由付きの ValueError。保存済みの Markdown・findings は書き換えない。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import re
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.agent_runner.agy_identity import observe_agy_identity  # noqa: E402
+from tools.agent_runner.models import Config, Request, Result, Runtime  # noqa: E402
+
+BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
+_HISTORY_ROW = re.compile(r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]+)`?\s*\|\s*(?:Initial|Update)\s*\|\s*$", re.MULTILINE)
+
+
+def _load(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+findings = _load("review_identity_findings", ROOT / ".agents/scripts/review_findings.py")
+record = _load("review_identity_run_record", Path(__file__).with_name("review_run_record.py"))
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _history_matches_head(markdown: str, head: str) -> bool:
+    rows = _HISTORY_ROW.findall(markdown)
+    history_head = rows[-1] if rows else None
+    return history_head is not None and len(history_head) >= 12 and head.startswith(history_head)
+
+
+def _artifact(review_dir: Path, value: object) -> Path | None:
+    """レビューディレクトリの中の通常のファイル（symlink でない絶対パス）だけを受け付ける。"""
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute() or path.is_symlink():
+        return None
+    resolved = path.resolve()
+    if not resolved.is_relative_to(review_dir.resolve()) or not resolved.is_file():
+        return None
+    return path
+
+
+def _observed_identity(request_path: Path, request: Request) -> tuple[str, str]:
+    """停止後の同じ attempt の init を読み直す。prepare の観測と同じ関数・同じ配置だけを使う。
+
+    呼び出し cwd の一致は prepare 時の検査なので、ここでは request と attempt の worktree の一致を見る
+    （observe_agy_identity の work_dir 引数には request の work_dir を渡す）。
+    """
+    try:
+        observed = observe_agy_identity(request_path, work_dir=request.work_dir)
+    except OSError as error:
+        raise ValueError(f"agy attempt observation is unreadable: {error}") from error
+    if not observed.model or not observed.session_id:
+        raise ValueError("agy attempt observation is missing model or session_id")
+    return observed.model, observed.session_id
+
+
+def validate_result(
+    result: Result,
+    *,
+    runtime: Runtime,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+    review_dir: Path,
+) -> None:
+    """成功した実 attempt の観測と payload・保存成果の帰属を照合する。agy 以外は既存挙動を維持する。
+
+    fallback 後は最後の（成功した）attempt と actual_agent の設定 runtime を使う。欠落・unknown・
+    読み取れない根拠・別 attempt・不一致は ValueError で返す。0 findings や応答 success で代用しない。
+    """
+    if runtime != "agy":
+        return
+    attempt = result.attempts[-1] if result.attempts else None
+    if (
+        attempt is None
+        or result.state != "success"
+        or attempt.state != "success"
+        or attempt.exit_code != 0
+        or not all(item.stop_confirmed for item in result.attempts)
+    ):
+        raise ValueError("runner did not confirm a stopped successful attempt")
+    payload = attempt.payload
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        raise ValueError("pr-review payload is not a success object")
+    if attempt.request_path is None:
+        raise ValueError("the successful attempt has no request.json")
+    try:
+        request = Request.model_validate_json(attempt.request_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"the successful attempt's request.json is unreadable: {error}") from error
+    for key in BINDING_KEYS:
+        if payload.get(key) != getattr(request, key):
+            raise ValueError(f"payload {key} does not match the attempt request")
+    if payload.get("agent_id") != result.actual_agent or request.agent_id != result.actual_agent:
+        raise ValueError("payload/request agent_id does not match the actual agent")
+    # request がこの attempt の worktree を指すこと（別 attempt の request の取り込みを防ぐ）
+    attempt_dir = attempt.request_path.parent
+    worktree = attempt_dir / "worktree"
+    try:
+        if worktree.is_symlink() or request.work_dir.resolve(strict=True) != worktree.resolve(strict=True):
+            raise ValueError("request work_dir is not this attempt's worktree")
+    except OSError as error:
+        raise ValueError(f"attempt worktree is unreadable: {error}") from error
+    if attempt.work_dir is not None and attempt.work_dir.resolve() != worktree.resolve():
+        raise ValueError("attempt work_dir is not this attempt's worktree")
+    if payload.get("repository") != repository or payload.get("pr_number") != pr_number:
+        raise ValueError("payload points at a different repository or PR")
+    if payload.get("pr_head") != pr_head or payload.get("reviewed_head") != reviewed_head:
+        raise ValueError("payload pr_head/reviewed_head does not match the reviewed target")
+    review = _artifact(review_dir, payload.get("review_file"))
+    candidates = _artifact(review_dir, payload.get("findings_file"))
+    if review is None or candidates is None:
+        raise ValueError("artifacts are not regular files inside the review directory")
+    if (
+        review.resolve().parent != review_dir.resolve()
+        or candidates.resolve().parent != (review_dir / "findings").resolve()
+        or candidates.name != f"{review.stem}-{reviewed_head[:12]}.json"
+    ):
+        raise ValueError("artifact placement or naming does not match the pr-review save rules")
+    try:
+        document = cast(dict[str, Any], findings.validate_document(json.loads(candidates.read_text(encoding="utf-8"))))
+        markdown = review.read_text(encoding="utf-8")
+    except (OSError, ValueError) as error:
+        raise ValueError(f"saved artifacts are unreadable: {error}") from error
+    if document["kind"] != "candidates" or document["reviewed_head"] != reviewed_head:
+        raise ValueError("candidates point at a different reviewed head")
+    if document["pr"] != {"repository": repository, "number": pr_number}:
+        raise ValueError("candidates point at a different repository or PR")
+    if not _history_matches_head(markdown, reviewed_head):
+        raise ValueError("review history does not end at the reviewed head")
+    findings.check_pair(markdown, document)
+    if payload.get("active_findings") != len(cast(list[Any], document["findings"])):
+        raise ValueError("payload active_findings does not match the candidates")
+    reviewer = payload.get("reviewer")
+    if not isinstance(reviewer, dict) or reviewer != document["reviewer"]:
+        raise ValueError("payload reviewer does not match the saved candidates reviewer")
+    reviewer = cast(dict[str, Any], reviewer)
+    if reviewer.get("runtime") != runtime:
+        raise ValueError("payload reviewer runtime does not match the actual agent's configured runtime")
+    provenance = reviewer.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError("payload reviewer provenance is missing")
+    provenance = cast(dict[str, Any], provenance)
+    for key in BINDING_KEYS:
+        if provenance.get(key) != getattr(request, key):
+            raise ValueError(f"reviewer provenance {key} does not match the attempt request")
+    model, session_id = _observed_identity(attempt.request_path, request)
+    identity = attempt.identity
+    if identity.model != model or identity.session_id != session_id:
+        raise ValueError("stopped attempt identity does not match this attempt's init observation")
+    if reviewer.get("model") != model or provenance.get("session_id") != session_id:
+        raise ValueError("saved reviewer model/session_id does not match this attempt's init observation")
+
+
+def self_review_dir(payload: Mapping[str, Any], *, reviews_root: Path, pr_number: int) -> Path:
+    """外部 self-review の保存先。helper は PR の review ディレクトリに保存するので、payload のパスから
+    ディレクトリを取り出し、親の reviews/<owner>/<repo> の直下の ``#<PR>-*`` であることを確かめる。
+    """
+    value = payload.get("review_file")
+    if not isinstance(value, str) or not value:
+        raise ValueError("self-review payload has no review_file")
+    directory = Path(value).parent
+    if (
+        not directory.is_absolute()
+        or directory.is_symlink()
+        or directory.resolve().parent != reviews_root.resolve()
+        or not directory.name.startswith(f"#{pr_number}-")
+        or not directory.is_dir()
+    ):
+        raise ValueError("self-review artifacts are not in this PR's review directory under the parent reviews root")
+    return directory
+
+
+def validate_reusable(
+    document: Mapping[str, Any],
+    *,
+    findings_path: Path,
+    review_path: Path,
+    review_dir: Path,
+    config: Config,
+) -> None:
+    """保存済み成果の再利用前に、同じ対象を指す実行記録の runner 欄を照合する。agy だけ必須。
+
+    runtime の選択は実担当（provenance.agent_id）の config と照合する。agy を名乗る成果も必須照合の対象。
+    対応する記録が無い・runner の観測が無い・不一致なら ValueError（caller は工程を止める）。
+    complete の status=success だけでは受け入れない。既存成果は改変・削除しない。
+    """
+    reviewer = cast(dict[str, Any], document["reviewer"])
+    provenance = cast(dict[str, Any], reviewer["provenance"])
+    agent_id = provenance.get("agent_id")
+    agent = config.agents.get(agent_id) if isinstance(agent_id, str) else None
+    runtime = agent.runtime if agent is not None else None
+    if runtime != "agy" and reviewer.get("runtime") != "agy":
+        return
+    if runtime != "agy":
+        raise ValueError("reusable candidates claim agy but the provenance agent is not a configured agy agent")
+    expected_reviewer = {key: reviewer[key] for key in ("model", "runtime", "provenance")}
+    runs = review_dir / "runs"
+    matched: list[dict[str, Any]] = []
+    if runs.is_dir() and not runs.is_symlink():
+        for path in sorted(runs.glob("*.json")):
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != runs.resolve():
+                continue
+            try:
+                document_value = record.read(path)
+            except OSError, ValueError, RuntimeError:
+                continue
+            if document_value["pr"] != document["pr"] or document_value["reviewed_head"] != document["reviewed_head"]:
+                continue
+            if document_value["reviewer"] != expected_reviewer:
+                continue
+            outputs = document_value["outputs"]
+            if not isinstance(outputs, dict):
+                continue
+            outputs = cast(dict[str, Any], outputs)
+            if outputs.get("review_file") != review_path.name:
+                continue
+            if outputs.get("findings_file") != f"findings/{findings_path.name}":
+                continue
+            try:
+                if outputs.get("review_sha256") != _sha256(review_path):
+                    continue
+                if outputs.get("findings_sha256") != _sha256(findings_path):
+                    continue
+            except OSError:
+                continue
+            matched.append(document_value)
+    if not matched:
+        raise ValueError("no run record points at these saved artifacts for the same PR, head, reviewer and binding")
+    model = reviewer.get("model")
+    session_id = provenance.get("session_id")
+    if not isinstance(model, str) or not isinstance(session_id, str):
+        raise ValueError("saved agy reviewer is missing model or session_id")
+    for document_value in matched:
+        identity = record.runner_success_identity(document_value)
+        if identity is not None and identity == (model, session_id):
+            return
+    raise ValueError(
+        "run records for these agy artifacts lack a stopped successful runner observation matching model/session_id"
+    )

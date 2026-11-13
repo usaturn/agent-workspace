@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 # このモジュールは、別のリポジトリのレビュー worktree から呼ばれることもある。
 ROOT = Path(__file__).resolve().parents[4]
@@ -233,6 +233,32 @@ def runner_block(attempt: Attempt) -> dict[str, Any]:
             "stop_confirmed": attempt.stop_confirmed,
         },
     }
+
+
+def runner_success_identity(document: Mapping[str, Any]) -> tuple[str, str] | None:
+    """runner 欄の停止確認済み成功 attempt の (model, session_id)。欠落・unknown・不一致の形は None。
+
+    再利用の照合（review_identity.validate_reusable）が使う。complete の status=success は見ない。
+    """
+    runner = document.get("runner")
+    if not isinstance(runner, dict):
+        return None
+    runner = cast(dict[str, Any], runner)
+    attempt = runner.get("attempt")
+    identity = runner.get("identity")
+    if not isinstance(attempt, dict) or not isinstance(identity, dict):
+        return None
+    attempt = cast(dict[str, Any], attempt)
+    identity = cast(dict[str, Any], identity)
+    if attempt.get("state") != "success" or attempt.get("exit_code") != 0 or attempt.get("stop_confirmed") is not True:
+        return None
+    model = identity.get("model")
+    session_id = identity.get("session_id")
+    if not isinstance(model, str) or not model.strip() or model == "unknown":
+        return None
+    if not isinstance(session_id, str) or not session_id.strip() or session_id == "unknown":
+        return None
+    return model, session_id
 
 
 def _indexed_records(parent: Path) -> tuple[dict[tuple[str, ...], list[tuple[Path, dict[str, Any]]]], int]:

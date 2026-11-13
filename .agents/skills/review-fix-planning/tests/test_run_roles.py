@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -567,3 +567,256 @@ def test_review_directory_tampering_is_not_accepted_or_cleaned(inputs: Any, tmp_
     with pytest.raises(mod.verifier.AcceptError):
         mod.verifier.accept(batch.artifact_dir / "fix-check-receipt")
     assert Path(inputs[2]["review_dir"], "external-change").read_text() == "do not erase"
+
+
+# --- 外部 self-review の agy 必須照合 ------------------------------------------------------------------------------
+
+# 偽の agy self-review レビュアー。pr-review の complete と同じ形の payload と成果 2 件を親の reviews/ に書き、
+# agy の stream-json を stdout に出す（実 agy adapter が stream から identity を観測する）。
+AGY_SELF_REVIEW_PROGRAM = r"""
+import json, pathlib, sys
+request = json.loads((pathlib.Path.cwd().parent / "request.json").read_text(encoding="utf-8"))
+scenario = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+message = json.load(sys.stdin)
+assert message["event"] == "user"
+document = scenario["document"]
+document["reviewer"]["provenance"].update({key: request[key] for key in ("run_id", "request_id", "agent_id", "role")})
+review_dir = pathlib.Path(scenario["review_dir"])
+review = review_dir / document["reviewer"]["review_file"]
+candidates = review_dir / "findings" / (review.stem + "-" + scenario["revision"][:12] + ".json")
+candidates.parent.mkdir(parents=True, exist_ok=True)
+review.write_text(scenario["markdown"], encoding="utf-8")
+candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
+payload.update(schema_version=1, status="success", repository=scenario["repository"], pr_number=scenario["number"],
+               pr_head=scenario["source_head"], reviewed_head=scenario["revision"],
+               review_file=str(review), findings_file=str(candidates), active_findings=0,
+               cleanup="success", cleanup_details={}, retained_paths=None, reason=None,
+               reviewer=document["reviewer"], timing=document["timing"])
+conversation = scenario["conversation_id"]
+model = document["reviewer"]["model"]
+
+def emit(event):
+    print(json.dumps(event, ensure_ascii=False))
+    sys.stdout.flush()
+
+emit({"event": "init", "conversation_id": conversation, "init": {"model": model}})
+emit({"event": "step_update", "step_update": {
+    "conversation_id": conversation, "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+emit({"event": "step_update", "step_update": {
+    "conversation_id": conversation, "step_index": 1, "state": "DONE", "step_type": "agent_response",
+    "text_delta": "review done"}})
+emit({"event": "result", "result": {
+    "conversation_id": conversation, "status": "SUCCESS", "response": json.dumps(payload, ensure_ascii=False),
+    "num_turns": 1}})
+"""
+
+
+def agy_self_review_setup(
+    tmp_path: Path, parent: Path, *, session_id: str
+) -> tuple[dict[str, Any], Path, dict[str, Any], Config, Path]:
+    """source_head と未 push の revision が異なる入力と、agy の外部 self-review 担当の設定を作る。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    request, planning, fix_input = make_inputs(tmp_path)
+    revision = request["revision"]
+    model = "agy-review-model"
+    stem = f"{model}-commit-{revision}"
+    review_dir = parent / "reviews" / "usaturn" / "maatlog-poc" / f"#900-{tmp_path.name}"
+    document: dict[str, Any] = {
+        "schema": "review-findings/v2",
+        "kind": "candidates",
+        "source": "reviewer",
+        "pr": request["pr"],
+        "reviewed_head": revision,
+        "base": request["source_head"],
+        "reviewer": {
+            "model": model,
+            "runtime": "agy",
+            "review_file": f"{stem}.md",
+            "provenance": {
+                "agent_id": "reviewer",
+                "role": "self-review",
+                "provider": "unknown",
+                "effort": "unknown",
+                "session_id": session_id,
+                "cli_version": "unknown",
+                "run_id": "unknown",
+                "request_id": "unknown",
+                "skills": [{"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64}],
+            },
+        },
+        "skill": {"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64},
+        "timing": {
+            "started_at": "2026-10-08T15:00:00Z",
+            "finished_at": "2026-10-08T15:01:00Z",
+            "seconds": 60,
+            "waiting_seconds": None,
+        },
+        "coverage": {"read": ["PR 全体の差分"], "checks": [], "declined": []},
+        "findings": [],
+        "unverified_candidates": [],
+    }
+    markdown = (
+        f"- 対象: PR #900 / head {revision[:12]} / 2026-10-08\n"
+        f"- レビュアー: {model}（ランタイム: agy）\n\n"
+        "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
+        f"| 2026-10-08T15:00:00Z | `{revision[:12]}` | Initial |\n\n"
+        "## Summary\n\n全体差分を確認した。\n"
+    )
+    scenario = tmp_path / "agy-self-review.json"
+    scenario.write_text(
+        json.dumps(
+            {
+                "repository": request["pr"]["repository"],
+                "number": request["pr"]["number"],
+                "source_head": request["source_head"],
+                "revision": revision,
+                "review_dir": str(review_dir),
+                "conversation_id": "conversation-self-review",
+                "document": document,
+                "markdown": markdown,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    program = tmp_path / "agy_self_review.py"
+    program.write_text(AGY_SELF_REVIEW_PROGRAM, encoding="utf-8")
+    selected = Config(
+        agents={
+            "a": Agent(runtime="pi", command=[sys.executable, "-c", PROGRAM], model="a"),
+            "reviewer": Agent(runtime="agy", command=[sys.executable, str(program), str(scenario)], model=model),
+        },
+        roles={
+            name: Role(writes=name == "implement", deadline_seconds=60.0, result_shape="json")
+            for name in ("implement", "self-review", "fix-check")
+        },
+        workflows={
+            "fix": Workflow(
+                assignments={
+                    "implement": Assignment(agents=["a"]),
+                    "self-review": Assignment(agents=["reviewer"]),
+                    "fix-check": Assignment(agents=["self"]),
+                }
+            )
+        },
+    )
+    return request, planning, fix_input, selected, scenario
+
+
+def test_external_agy_self_review_is_accepted_when_identity_matches(
+    tmp_path: Path, parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """未 push revision のレビューで、観測と成果が一致すれば caller は受け入れる（prepare→complete→caller）。"""
+    from tools.agent_runner.adapters import load_adapter
+
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "run-check", parent, session_id="conversation-self-review"
+    )
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        tmp_path / "run",
+        planning_file=planning,
+        fix_input=fix_input,
+        adapter_loader=load_adapter,
+    )
+    assert batch.state == "success"
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text())
+    assert saved["review_identity"] == []
+    reviewer = next(item for item in batch.results if item.role == "self-review")
+    assert reviewer.state == "success" and reviewer.actual_agent == "reviewer"
+    assert reviewer.attempts[-1].identity.session_id == "conversation-self-review"
+
+    # CLI の終了判定も同じ照合を通る（予約は 1 回だけなので、別の入力で実行する）
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "cli-check", parent, session_id="conversation-self-review"
+    )
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    fix_input_file = tmp_path / "fix-input.json"
+    fix_input_file.write_text(json.dumps(fix_input), encoding="utf-8")
+
+    def fixture_config(*args: Any, **kwargs: Any) -> Config:
+        return selected
+
+    monkeypatch.setattr(mod, "load_config", fixture_config)
+    status = mod.main(
+        [
+            "--phase",
+            "self-review",
+            "--request",
+            str(request_file),
+            "--output-dir",
+            str(tmp_path / "cli-run"),
+            "--planning-file",
+            str(planning),
+            "--fix-input",
+            str(fix_input_file),
+        ]
+    )
+    assert status == 0
+
+
+def test_external_agy_self_review_with_mismatched_session_fails_batch_and_exit(
+    tmp_path: Path, parent: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """runner が success でも session の不一致は受け入れず、返却 batch・roles.json・終了判定が失敗になる。"""
+    from tools.agent_runner.adapters import load_adapter
+
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "run-check", parent, session_id="another-attempt-session"
+    )
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        tmp_path / "run",
+        planning_file=planning,
+        fix_input=fix_input,
+        adapter_loader=load_adapter,
+    )
+    assert batch.state != "success"
+    reviewer = next(item for item in batch.results if item.role == "self-review")
+    assert reviewer.state == "invalid_result"
+    # 観測（attempts）は残し、成功を偽らない
+    assert reviewer.attempts[-1].identity.session_id == "conversation-self-review"
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text())
+    assert saved["batch"]["state"] == batch.state
+    assert saved["review_identity"] and saved["review_identity"][0]["reason"]
+    payload = cast(dict[str, Any], reviewer.attempts[-1].payload)
+    candidates = Path(str(payload["findings_file"]))
+    before = candidates.read_bytes()
+
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "cli-check", parent, session_id="another-attempt-session"
+    )
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    fix_input_file = tmp_path / "fix-input.json"
+    fix_input_file.write_text(json.dumps(fix_input), encoding="utf-8")
+
+    def fixture_config(*args: Any, **kwargs: Any) -> Config:
+        return selected
+
+    monkeypatch.setattr(mod, "load_config", fixture_config)
+    status = mod.main(
+        [
+            "--phase",
+            "self-review",
+            "--request",
+            str(request_file),
+            "--output-dir",
+            str(tmp_path / "cli-run"),
+            "--planning-file",
+            str(planning),
+            "--fix-input",
+            str(fix_input_file),
+        ]
+    )
+    assert status != 0
+    reported = json.loads(capsys.readouterr().out)
+    assert reported["state"] != "success"
+    # 保存済み成果は書き換えない
+    assert candidates.read_bytes() == before

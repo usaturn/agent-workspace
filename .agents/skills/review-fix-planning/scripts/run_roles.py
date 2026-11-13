@@ -36,7 +36,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
-from tools.agent_runner.models import BatchResult  # noqa: E402
+from tools.agent_runner.models import BatchResult, Result  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
@@ -58,6 +58,7 @@ verifier = load_module("planning_fix_dispatch", ROOT / ".agents/skills/review-ve
 findings = verifier.load_review_findings()
 review_target = load_module("planning_review_target", ROOT / ".agents/scripts/review_target.py")
 review_entry = load_module("planning_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
+review_identity = load_module("planning_review_identity", ROOT / ".agents/skills/pr-review/scripts/review_identity.py")
 
 RESERVATION_SCHEMA = "review-fix-planning/self-review-reservation/v1"
 RECOVERY_SCHEMA = "review-fix-planning/self-review-recovery/v1"
@@ -458,6 +459,56 @@ def fix_context(request: Mapping[str, Any], data: RoleInput, config: Config) -> 
     }
 
 
+def _validate_self_review(
+    batch: BatchResult, selected: Config, data: RoleInput
+) -> tuple[BatchResult, list[dict[str, Any]]]:
+    """caller が結果を受け取る前に、外部 self-review の agy 成果を照合する（after_run の attach だけに頼らない）。
+
+    必須照合の失敗は返却 batch の状態に反映し、成功を偽らない。他 runtime と self の既存の扱いは変えない。
+    失敗の理由は roles.json に残す。保存済み成果は改変・削除しない。
+    """
+    errors: list[dict[str, Any]] = []
+    results: list[Result] = []
+    for result in batch.results:
+        if result.role == "self-review" and result.state == "success":
+            runtime = selected.agents[result.actual_agent].runtime
+            if runtime == "agy":
+                try:
+                    payload = result.attempts[-1].payload if result.attempts else None
+                    if not isinstance(payload, dict):
+                        raise ValueError("self-review payload is not a success object")
+                    reviews_root = review_target.repository_reviews_root(
+                        review_target.default_parent_root(), data.pr.repository
+                    )
+                    review_dir = review_identity.self_review_dir(
+                        payload, reviews_root=reviews_root, pr_number=data.pr.number
+                    )
+                    review_identity.validate_result(
+                        result,
+                        runtime=runtime,
+                        repository=data.pr.repository,
+                        pr_number=data.pr.number,
+                        pr_head=data.source_head,
+                        reviewed_head=data.revision,
+                        review_dir=review_dir,
+                    )
+                except (ValueError, review_target.TargetError, WorkspaceError) as error:
+                    errors.append(
+                        {"request_id": result.request_id, "actual_agent": result.actual_agent, "reason": str(error)}
+                    )
+                    result = result.model_copy(update={"state": "invalid_result"})
+        results.append(result)
+    if not errors:
+        return batch, errors
+    successful = sum(item.state in {"success", "self"} for item in results)
+    state = (
+        "self"
+        if all(item.state == "self" for item in results)
+        else ("success" if successful == len(results) else "partial_success" if successful else "failed")
+    )
+    return batch.model_copy(update={"results": results, "state": state}), errors
+
+
 def run(
     config: Config,
     phase: str,
@@ -569,6 +620,9 @@ def run(
         adapter_loader=adapter_loader,
         write_exceptions=exceptions,
     )
+    identity_errors: list[dict[str, Any]] = []
+    if phase == "self-review":
+        batch, identity_errors = _validate_self_review(batch, selected, data)
     stopped = all(attempt.stop_confirmed for result in batch.results for attempt in result.attempts)
     changes = (
         verifier.review_changes(Path(context["request"]["review_dir"]), context["review_snapshot"])
@@ -582,6 +636,7 @@ def run(
         "self_prompts": self_prompts,
         "review_changes": changes,
         "recovery": str(recovery) if recovery is not None else None,
+        "review_identity": identity_errors,
     }
     (batch.artifact_dir / "roles.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
