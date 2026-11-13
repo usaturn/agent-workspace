@@ -29,11 +29,26 @@ class _Fence(NamedTuple):
     size: int
     info: str
     line_end: int
+    start: int
+    depth: int
+    indent: int
+
+
+class _FencePrefix(NamedTuple):
+    start: int
+    depth: int
+    indent: int
 
 
 class _FenceClose(NamedTuple):
     start: int
     end: int
+
+
+class _ContainerLine(NamedTuple):
+    depth: int
+    indent: int
+    content: bool
 
 
 class _ContainerExtent(NamedTuple):
@@ -81,63 +96,158 @@ def _line_start(text: str, index: int) -> bool:
     return index == 0 or text[index - 1] == "\n"
 
 
-def _fence_line(text: str, index: int) -> _Fence | None:
-    """Parse a code fence line at *index*, if one starts there."""
-    start = index
-    while start < len(text) and text[start] == " " and start - index < 3:
-        start += 1
-    if start >= len(text) or text[start] not in "`~":
+def _fence_prefix(text: str, index: int, line_end: int) -> _FencePrefix | None:
+    """Parse the whitespace and blockquote prefix of a fence line.
+
+    Return the marker start offset in the original text, the ``>`` quote
+    depth, and the effective indent in columns, or ``None`` when no fence
+    marker follows the prefix. Spaces and tabs before the first ``>`` and
+    between quote markers are unlimited, and a ``>`` needs no following
+    whitespace. The effective indent is the leading whitespace without
+    quotes, or the whitespace after the last ``>`` with quotes: one literal
+    space right after a ``>`` is the quote separator and does not count,
+    while a tab always counts, advancing to the next four-column tab stop.
+    """
+    position = index
+    depth = 0
+    indent = 0
+    after_quote = False
+    while position < line_end:
+        character = text[position]
+        if character == ">":
+            depth += 1
+            indent = 0
+            after_quote = True
+        elif character == " ":
+            if after_quote:
+                after_quote = False
+            else:
+                indent += 1
+        elif character == "\t":
+            after_quote = False
+            indent += 4 - indent % 4
+        else:
+            break
+        position += 1
+    if position >= line_end or text[position] not in "`~":
         return None
+    return _FencePrefix(position, depth, indent)
+
+
+def _fence_line(text: str, index: int) -> _Fence | None:
+    """Parse a code fence line at *index*, if one starts there.
+
+    The marker may follow leading whitespace and a blockquote prefix; the
+    original marker offset, quote depth, and effective indent are kept so
+    every fence consumer shares the same boundary.
+    """
+    line_end = text.find("\n", index)
+    if line_end == -1:
+        line_end = len(text)
+    prefix = _fence_prefix(text, index, line_end)
+    if prefix is None:
+        return None
+    start = prefix.start
     marker = text[start]
     size = _run_length(text, start, marker)
     if size < 3:
         return None
-    line_end = text.find("\n", start + size)
-    if line_end == -1:
-        line_end = len(text)
     info = text[start + size : line_end].strip()
     if marker == "`" and "`" in info:
         return None
-    return _Fence(marker, size, info, line_end)
+    return _Fence(marker, size, info, line_end, start, prefix.depth, prefix.indent)
 
 
 def _in_fence_marker(text: str, index: int) -> bool:
     """Return whether *index* is part of a line-start code fence marker."""
     line_start = text.rfind("\n", 0, index) + 1
     fence = _fence_line(text, line_start)
-    if fence is None:
-        return False
-    start = line_start
-    while start < index and text[start] == " " and start - line_start < 3:
-        start += 1
-    return start <= index < start + fence.size
+    return fence is not None and fence.start <= index < fence.start + fence.size
 
 
 def _fence_at(text: str, index: int) -> _Fence | None:
     """Return the code fence whose marker starts at *index*, if one does."""
     line_start = text.rfind("\n", 0, index) + 1
     fence = _fence_line(text, line_start)
-    if fence is None:
+    return fence if fence is not None and fence.start == index else None
+
+
+def _container_line(text: str, index: int, line_end: int, depth: int) -> _ContainerLine | None:
+    """Return the quote depth of a line and its indent at the opening's level.
+
+    The indent is measured where the prefix crosses the opening's quote
+    *depth*: the leading whitespace when *depth* is zero, or the whitespace
+    after the *depth*-th ``>`` and before a deeper ``>`` or the line content,
+    where one space right after that ``>`` is the quote separator and does
+    not count. *content* reports whether a character follows the prefix, so
+    quote markers that only continue the opening's level stay inside the
+    container. A whitespace-only line is ``None`` and never ends it.
+    """
+    if line_end > index and text[line_end - 1] == "\r":
+        line_end -= 1
+    position = index
+    current = 0
+    indent = 0
+    level: int | None = None
+    after_quote = False
+    while position < line_end:
+        character = text[position]
+        if character == ">":
+            if current == depth:
+                level = indent
+            current += 1
+            indent = 0
+            after_quote = True
+        elif character == " ":
+            if after_quote:
+                after_quote = False
+            else:
+                indent += 1
+        elif character == "\t":
+            after_quote = False
+            indent += 4 - indent % 4
+        else:
+            break
+        position += 1
+    if position >= line_end and current == 0:
         return None
-    start = line_start
-    while start < index and text[start] == " " and start - line_start < 3:
-        start += 1
-    return fence if start == index else None
+    return _ContainerLine(current, indent if level is None else level, position < line_end)
 
 
 def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
-    """Return the closing fence position for *fence*, if it is closed."""
+    """Return the closing fence position for *fence*, if it is closed.
+
+    The closing line keeps the opening quote depth and the original line
+    offsets. Its effective indent stays within three columns when the
+    opening indent is at most three columns, and within the opening indent
+    plus three columns for a deeper opening, so a more deeply indented or
+    quoted marker inside the example does not close it early. A fence opened
+    inside a quote or four or more columns deep ends with its container: a
+    line shallower than the opening quote depth, or content clearly
+    shallower than a deeply indented opening, ends the search without a
+    close instead of taking a marker outside the container.
+    """
+    max_indent = 3 if fence.indent <= 3 else fence.indent + 3
     position = fence.line_end + 1
     while position < len(text):
         line_end = text.find("\n", position)
         if line_end == -1:
             line_end = len(text)
-        start = position
-        while start < line_end and text[start] == " " and start - position < 3:
-            start += 1
-        if start < line_end and text[start] == fence.marker:
-            size = _run_length(text, start, fence.marker)
-            if size >= fence.size and not text[start + size : line_end].strip():
+        line = _container_line(text, position, line_end, fence.depth)
+        if line is not None:
+            if line.depth < fence.depth:
+                return None
+            if fence.indent > 3 and (line.content or line.depth > fence.depth) and line.indent < fence.indent - 3:
+                return None
+        prefix = _fence_prefix(text, position, line_end)
+        if (
+            prefix is not None
+            and prefix.depth == fence.depth
+            and prefix.indent <= max_indent
+            and text[prefix.start] == fence.marker
+        ):
+            size = _run_length(text, prefix.start, fence.marker)
+            if size >= fence.size and not text[prefix.start + size : line_end].strip():
                 end = line_end + 1 if line_end < len(text) else len(text)
                 return _FenceClose(position, end)
         if line_end == len(text):
@@ -410,7 +520,7 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
     starts anywhere in that range, including one hidden by a quote: a later
     result is then rejected instead of being skipped. When *examples* is true,
     a closed inline code span or a closed code fence with an explicit non-JSON
-    language, including a fence indented by up to three spaces, is skipped as
+    language, including an indented or blockquoted fence, is skipped as
     an example and its object does not set *contains_object*; *contains_example* then asks the caller to resume
     ordinary scanning so a valid object inside the example stays a candidate.
     Single-quoted spans start at structural key/value positions; comments and
