@@ -642,6 +642,7 @@ Rebuild 前の `~/.zshrc` には旧 `update()` の `grok update` が残るため
 PR レビュー（workflow `review` の role `inspect`）のレビュアーは固定しない。
 雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
 性能を評価して決めた順位ではない。
+runtime が `agy` の担当には[利用範囲の制限](#agy-の利用範囲)があるため、割り当て前に確認する。
 
 - 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2_max` を付ける
 - いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
@@ -991,6 +992,17 @@ uv run --project tools/devenv --no-sync python -m tools.agent_runner \
 uv run --project tools/devenv --no-sync python -m tools.agent_runner \
     --template .devcontainer/agent-runner.toml --config /dev/null list
 ```
+
+### agy の利用範囲
+
+pr-review の helper は runtime `agy` に未対応のため、agy agent は PR レビュー
+（workflow `review` の `inspect`。PR 修正ループからの割り当ても含む）と、
+review-fix-planning の外部 `self-review` に割り当てない。これらの経路では
+`review_run.py prepare` が `--runtime agy` を拒否し、レビューが停止する。
+
+6件の agy agent は、汎用 runner での単発利用・評価には使える。
+以下の独立した `agy-eval` workflow はそのための手順であり、PR レビューや
+外部 self-review への対応を意味しない。
 
 ### 単発利用・6件各1回の評価
 
