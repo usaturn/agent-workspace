@@ -171,6 +171,7 @@ def test_check_rejects_changed_generated_evidence_before_output(tmp_path: Path) 
         "<!-- 隠す\n" + body,
         "<details>\n" + body,
         "> - ## 先行見出し\n\n" + body,
+        "- 項目\n    ## 継続行の先行見出し\n\n" + body,
         "先行見出し\n---\n\n" + body,
     ):
         with pytest.raises(fmt.FormatError):

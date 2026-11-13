@@ -30,7 +30,8 @@ _HEADINGS = ("変更の要点", "検証結果", "レビューの焦点・残件"
 _MARKERS = (VISIBLE_START, VISIBLE_END, JSON_START)
 _CANDIDATE = re.compile(r"^[ \t]*<!--[ \t]*pr-format:")
 _COMMENT_END = re.compile(r"-->|--!>")
-_CONTAINER_PREFIX = re.compile(r"^ {0,3}(?:> ?|(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?! ))")
+_QUOTE_PREFIX = re.compile(r"^ {0,3}> ?")
+_LIST_PREFIX = re.compile(r"^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])(?: {1,4}(?=\S)| |$)")
 _KIND_ORDER = {"acceptance": 0, "formal": 1, "other": 2}
 
 
@@ -202,23 +203,71 @@ def _ranges(body: str) -> _Ranges:
     return _Ranges(first.start, last.start + len(last.raw) + 1, metadata.start, end, payload)
 
 
+def _manual_lines(text: str) -> list[str]:
+    """引用・リストの継続を解決し、囲みコード以外の内容を返す。
+
+    scan_lines は引用の囲みを追わないため、手書き領域だけコンテナを外して渡す。
+    コンテナを抜けたら囲みも終わる。囲みの開始・終了条件は共通 scanner に任せる。
+    """
+    # None は引用、それ以外はリスト内容までの字下げ幅（親コンテナからの相対値）。
+    containers: list[int | None] = []
+    opening: str | None = None
+    outside: list[str] = []
+    for raw in text.split("\n"):
+        line = raw.removesuffix("\r").expandtabs(4)
+        for index, indent in enumerate(containers):
+            if indent is None:
+                quote = _QUOTE_PREFIX.match(line)
+                if quote is not None:
+                    line = line[quote.end() :]
+                    continue
+            elif not line.strip() or line.startswith(" " * indent):
+                line = line[indent:]
+                continue
+            # 継続しないコンテナと、その内部の囲みを終了する。
+            containers = containers[:index]
+            opening = None
+            outside.append("")  # 別コンテナの段落と setext 下線を結び付けない。
+            break
+        if opening is not None:
+            # 最後の空行の状態から、共通 scanner が閉じを認識したかを読む。
+            if not scan_lines(opening + "\n" + line + "\n")[-1].in_fence:
+                opening = None
+            outside.append("")
+            continue
+        container_count = len(containers)
+        while True:
+            if quote := _QUOTE_PREFIX.match(line):
+                containers.append(None)
+                line = line[quote.end() :]
+            elif item := _LIST_PREFIX.match(line):
+                # 空の項目にも、継続内容にはリスト記号後の1空白が必要。
+                containers.append(item.end() if item[0].endswith(" ") else item.end() + 1)
+                line = line[item.end() :]
+            else:
+                break
+        if len(containers) != container_count:
+            outside.append("")
+        if scan_lines(line + "\n")[-1].in_fence:
+            opening = line
+            outside.append("")
+        else:
+            outside.append(line)
+    return outside
+
+
 def _manual_context(text: str, *, before: bool = False) -> None:
     """コード例を除外し、生成域を隠す HTML や先行 H2 を拒否する。
 
     任意 HTML の表示を推測せず、手書き領域の raw HTML は閉じたコメント以外を扱わない。
-    Markdown の fence 判定自体は issue_format と共通にする。
     """
-    outside = "\n".join("" if line.in_fence else line.text for line in scan_lines(text))
+    outside = "\n".join(_manual_lines(text))
     without_comments = re.sub(r"<!--.*?(?:-->|--!>)", "", outside, flags=re.DOTALL)
     if "<!--" in without_comments or re.search(r"<\s*[/!?]?[A-Za-z!]", without_comments):
         raise FormatError("unsafe_manual_context", "手書き領域の raw HTML・未閉鎖コメントは生成域を隠す恐れがあります")
     if before:
         previous = ""
         for line in without_comments.split("\n"):
-            # 引用・リスト（入れ子も含む）の内容にも ATX/setext の同じ判定を適用する。
-            line = line.expandtabs(4)
-            while prefix := _CONTAINER_PREFIX.match(line):
-                line = line[prefix.end() :]
             if re.match(r"^ {0,3}##(?:[ \t]+|$)", line) or (
                 previous.strip() and re.fullmatch(r" {0,3}-+[ \t]*", line)
             ):
