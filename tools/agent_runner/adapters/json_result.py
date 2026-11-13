@@ -45,6 +45,12 @@ class _FenceClose(NamedTuple):
     end: int
 
 
+class _ContainerLine(NamedTuple):
+    depth: int
+    indent: int
+    content: bool
+
+
 class _ContainerExtent(NamedTuple):
     end: int
     contains_object: bool
@@ -166,6 +172,46 @@ def _fence_at(text: str, index: int) -> _Fence | None:
     return fence if fence is not None and fence.start == index else None
 
 
+def _container_line(text: str, index: int, line_end: int, depth: int) -> _ContainerLine | None:
+    """Return the quote depth of a line and its indent at the opening's level.
+
+    The indent is measured where the prefix crosses the opening's quote
+    *depth*: the leading whitespace when *depth* is zero, or the whitespace
+    after the *depth*-th ``>`` and before a deeper ``>`` or the line content,
+    where one space right after that ``>`` is the quote separator and does
+    not count. *content* reports whether a character follows the prefix, so
+    quote markers that only continue the opening's level stay inside the
+    container. A whitespace-only line is ``None`` and never ends it.
+    """
+    position = index
+    current = 0
+    indent = 0
+    level: int | None = None
+    after_quote = False
+    while position < line_end:
+        character = text[position]
+        if character == ">":
+            if current == depth:
+                level = indent
+            current += 1
+            indent = 0
+            after_quote = True
+        elif character == " ":
+            if after_quote:
+                after_quote = False
+            else:
+                indent += 1
+        elif character == "\t":
+            after_quote = False
+            indent += 4 - indent % 4
+        else:
+            break
+        position += 1
+    if position >= line_end and current == 0:
+        return None
+    return _ContainerLine(current, indent if level is None else level, position < line_end)
+
+
 def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
     """Return the closing fence position for *fence*, if it is closed.
 
@@ -173,7 +219,11 @@ def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
     offsets. Its effective indent stays within three columns when the
     opening indent is at most three columns, and within the opening indent
     plus three columns for a deeper opening, so a more deeply indented or
-    quoted marker inside the example does not close it early.
+    quoted marker inside the example does not close it early. A fence opened
+    inside a quote or four or more columns deep ends with its container: a
+    line shallower than the opening quote depth, or content clearly
+    shallower than a deeply indented opening, ends the search without a
+    close instead of taking a marker outside the container.
     """
     max_indent = 3 if fence.indent <= 3 else fence.indent + 3
     position = fence.line_end + 1
@@ -181,6 +231,12 @@ def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
         line_end = text.find("\n", position)
         if line_end == -1:
             line_end = len(text)
+        line = _container_line(text, position, line_end, fence.depth)
+        if line is not None:
+            if line.depth < fence.depth:
+                return None
+            if fence.indent > 3 and (line.content or line.depth > fence.depth) and line.indent < fence.indent - 3:
+                return None
         prefix = _fence_prefix(text, position, line_end)
         if (
             prefix is not None
