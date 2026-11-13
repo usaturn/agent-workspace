@@ -82,9 +82,9 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --records-comments "$COMMENTS_JSON"
 ```
 
-Requestはそのattemptの実request.json、source_rootはcommitを持ちoriginがPR repoと一致するcheckout。外部担当はrunner worktreeを対象codeのrootにし、旧別attemptを探さない。正確なmodel指定はpr-reviewのruntime手順どおり（Piの実PI_PROVIDER/PI_MODEL、Codexは省略）。selfではrequestを省略し、取得不能をunknownにする。prepareのdiff_command/base/HEAD、destination/state/draftをそのまま使い、live gh pr diffを混ぜない。prepareだけのprepared objectを「指摘なし」にしない。
+Requestはそのattemptの実request.json、source_rootはcommitを持ちoriginがPR repoと一致するcheckout。未push commitのobjectはlinked worktreeと共有されるので、`--source-root` にはlinked worktreeではなくmain checkoutを渡す（linked worktreeからは `git worktree list` の先頭等の既存main確認手順で特定する）。外部担当はrunner worktreeを対象codeのrootにし、旧別attemptを探さない。正確なmodel指定はpr-reviewのruntime手順どおり（Piの実PI_PROVIDER/PI_MODEL、Codexは省略、agyは通常 `--model-name` を省略し `--request` が必須で、helperが同じattemptのinitからmodel/sessionを観測する）。agyは同じattemptの観測が必要なので外部担当に割り当てる。selfではrequestを省略し、取得不能をunknownにする。prepareのdiff_command/base/HEAD、destination/state/draftをそのまま使い、live gh pr diffを混ぜない。prepareだけのprepared objectを「指摘なし」にしない。
 
-自己レビュー担当にはpr-reviewの本体と `.agents/skills/pr-review/references/noninteractive.md` を読み、complete/fail/cleanupを通常入口で行うことまで明示する。出力はcompleteの実payload。司令塔がrunnerのstate/exit/stopとpayload.status、run/request/actual_agent/role、repo/PR/local commit、成果2件のschema/pair、active数、cleanup/残存pathを照合する。保存後の成果を直接修正せず、worker未観測値を設定から補わない。
+自己レビュー担当にはpr-reviewの本体と `.agents/skills/pr-review/references/noninteractive.md` を読み、complete/fail/cleanupを通常入口で行うことまで明示する。出力はcompleteの実payload。司令塔がrunnerのstate/exit/stopとpayload.status、run/request/actual_agent/role、repo/PR/local commit、成果2件のschema/pair、active数、cleanup/残存pathを照合する。agyに割り当てた外部self-reviewは、run_rolesがcaller返却前に必須の照合を行う（`review_identity.validate_result`。runnerの成功・停止・exit0、bindingと成果の帰属、同じattemptのinit観測（model/session）と保存reviewer・runner事後Identityの一致）。照合の失敗は返却batch・roles.json・終了判定に反映し（invalid_result）、成功にしない。受理した成果には同じattemptのrunner観測を実行記録の `runner` 欄へ追記する。追記の失敗で受理は覆らないが、観測の無い記録は再利用の照合で止まる。却下した成果には追記しない。保存後の成果を直接修正せず、worker未観測値を設定から補わない。
 
 ### 修正確認の固定入力
 
@@ -108,7 +108,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 外部の担当（self以外）に割り当てた役割には、その役割の書き込みをrunnerの作業範囲の指示の例外（Caller-authorized exceptions）として渡す。self-reviewはpr-reviewのhelperの書き込み先（`pr-review/scripts/review_run.py` の `helper_write_exceptions`。保存先はブランチ名を使わず `#<PR>-*`、Gitの書き込み先はrequestの `repository` の共有ディレクトリ）、fix-checkは `review-verify/scripts/dispatch.py` の `fix_check_write_exceptions`。runnerは全役割に同じ一覧を付けるので、各行の末尾に `(self-review role only)` / `(fix-check role only)` を付ける。selfの役割には何も求めず渡さない。self-reviewの一覧を作れない（親のmain worktreeを解決できない）ときは、1回枠を予約する前にexit 2で止まる。
 
-self-review・fix-checkには、runtimeが `codex` の担当も、一次担当にもfallbackにも割り当てられない（#731）。codexは `writes=false` の役割を `-s read-only` のsandboxで起動し、uvのキャッシュ・一時ディレクトリ・保存先のどこにも書けないので、pr-review・review-verifyのhelperを起動できず、1回枠だけを消費する。run_rolesは設定を確認した段階で止まる。判定は `review-verify/scripts/dispatch.py` の `assigned_read_only_sandbox`（loopのinspectとdispatchのfix-checkも同じ判定を使う）。implementは対象外（`workspace-write` で起動する）。
+self-review・fix-checkには、runtimeが `codex` の担当も、一次担当にもfallbackにも割り当てられない（#731）。codexは `writes=false` の役割を `-s read-only` のsandboxで起動し、uvのキャッシュ・一時ディレクトリ・保存先のどこにも書けないので、pr-review・review-verifyのhelperを起動できず、1回枠だけを消費する。run_rolesは設定を確認した段階で止まる。判定は `review-verify/scripts/dispatch.py` の `assigned_read_only_sandbox`（loopのinspectとdispatchのfix-checkも同じ判定を使う）。implementは対象外（`workspace-write` で起動する）。これとは独立に、inspect・外部self-reviewはpr-reviewのprepare対応（`review_run.py` の `PREPARE_RUNTIMES`）外のruntimeの担当を、一次担当・fallback（selfの後ろも含む）とも起動・予約の前に拒否する（#971）。fix-checkはこの検査の対象外。入口は `run_roles.py` の `reject_review_agents` で、loopのstart・check-optionsも同じ入口を使う。
 
 ### 失敗した run からの復旧（1 回だけ）
 

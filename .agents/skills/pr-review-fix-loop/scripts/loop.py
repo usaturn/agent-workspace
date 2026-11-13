@@ -725,6 +725,7 @@ def load_assignments(
     """雛形 < 個人設定 < --assign で読み込み、review の inspect と fix の各役割の有効な割り当てを返す。
 
     read-only の sandbox で helper を起動できない codex の担当は、レビュアー（inspect）にも割り当てられない（#731）。
+    inspect・self-review は pr-review の prepare 対応外の runtime の担当も、起動の前に拒否する（#971）。
     """
     personal = personal_config(config)
     inspect = {role: agents for role, agents in assign.items() if role == "inspect"}
@@ -739,7 +740,7 @@ def load_assignments(
     if "inspect" not in review_assignments or review_assignments["inspect"].agents == ["self"]:
         raise LoopError(2, "config", "workflows.review の inspect に runner で起動する agent が割り当てられていない")
     try:
-        run_roles.reject_codex_review_agents(review_config, "review", ("inspect",))
+        run_roles.reject_review_agents(review_config, "review", ("inspect",))
     except run_roles.RoleInputError as error:
         raise LoopError(
             2,
@@ -753,7 +754,7 @@ def load_assignments(
     try:
         run_roles.project(fix_config, "implement")
         review_roles = run_roles.project(fix_config, "self-review")
-        run_roles.reject_codex_review_agents(review_roles, "fix", ("self-review", "fix-check"))
+        run_roles.reject_review_agents(review_roles, "fix", ("self-review", "fix-check"))
     except (ConfigError, run_roles.RoleInputError) as error:
         raise LoopError(
             2,

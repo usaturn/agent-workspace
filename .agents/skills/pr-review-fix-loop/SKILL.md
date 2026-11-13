@@ -41,7 +41,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - `--hold-action skip|fix`: 利用者が指定したときだけ渡す。新規起動で未指定なら helper が `skip` を適用する。明示した `skip`・`fix` はそのまま適用する。
 - `--assign ROLE=AGENT[,AGENT]`（複数可）: `inspect`（レビュアー、複数可）と、`implement`・`self-review`・`fix-check`（各 1 つ。review-fix-planning の `run_roles.py` に渡す）。agent は agent-runner の設定に定義された名前。
   - `inspect`・`self-review`・`fix-check` には、runtime が `codex` の担当（`codex` など）を一次担当にも fallback にも割り当てられない。codex は read-only の sandbox で起動し、helper を起動できない（理由は `tools/agent_runner/runtimes/codex.rst` の「制約・既知の限界」）。`implement` には割り当てられる。
-  - `start` は、`run_roles.py` が設定だけで拒否する fix の割り当て（上の codex の担当のほか、一次担当が 2 つ以上、`self-review`・`fix-check` の `writes = true` など。個人設定で決まるものを含む）と、codex の担当を含む `inspect` の割り当てを、run を作る前に終了コード 2（`config`）で止める。`reason` を利用者に伝えて止まる。別の担当や `self` に自分で切り替えない。
+  - `inspect`・`self-review` には、pr-review の prepare 対応外の runtime の担当も、一次担当にも fallback（`self` の後ろも含む）にも割り当てられない（#971。検査は `run_roles.py` の `reject_review_agents`）。agy は対応済みで、受け入れ・再利用には下の必須照合がある。`fix-check` はこの検査の対象外。
+  - `start` は、`run_roles.py` が設定だけで拒否する fix の割り当て（上の codex の担当のほか、一次担当が 2 つ以上、`self-review`・`fix-check` の `writes = true` など。個人設定で決まるものを含む）と、完了できない `inspect` の割り当て（codex の担当、prepare 対応外の runtime）を、run を作る前に終了コード 2（`config`）で止める。`reason` を利用者に伝えて止まる。別の担当や `self` に自分で切り替えない。
 - `--template`・`--config`: agent-runner の雛形と個人設定。既定は雛形 `.devcontainer/agent-runner.toml` と既存の個人設定。
 - `--fresh-review`: 現在の HEAD のレビューの成果があっても、レビュアーを起動する。
 - `check-options`: `start` と同じオプション（`--fresh-review` を除く）と agent-runner の設定だけを、`start` と同じ関数で検査する。PR・ロック・run・GitHub・Herdr に触れず、記録を書かない。成功の出力の `options`・`assignments` は `start` が `run.json` に保存するものと同じで、`next` は null。issue-to-pr が `--merge` のとき、worktree を作る前に呼ぶ。終了コード 2 なら `reason` を利用者に伝えて止まる。
@@ -56,10 +57,11 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 1. **`cycle-begin`**: 返った `review.mode` を見る。
    - `run`: `next`（`review`）を実行する。
-   - `reuse`: 現在の HEAD のレビューの成果が、すでにレビューディレクトリにある（前のサイクルの push 前の PR 全体レビューなど）。レビュアーを起動せずに 3 へ進む。
+   - `reuse`: 現在の HEAD のレビューの成果が、すでにレビューディレクトリにある（前のサイクルの push 前の PR 全体レビューなど）。レビュアーを起動せずに 3 へ進む。保存済み agy 成果の再利用は、同じ成果を指す実行記録の `runner` 欄（runner の後処理 attach-runner が書く）に停止確認済みの成功観測があり、model/session が一致することを要求する。未照合の成果は再利用の前に終了コード 4（`reuse`）で工程を止め、計画へ渡さない（`next` は `finish --abort`）。成果は変更・削除しない。`--fresh-review`（再利用しない）でも同じ検査を行う。
 2. **`review`**: 全レビュアーが終わるまで同期で待つ（「監視」）。`accepted` と `rejected` を確かめる。`rejected` は失敗したレビュアーで、指摘 0 件ではない。`rejected_stage` は却下した段階（`runner`・`payload`・`binding`・`head`・`artifacts`）である。返った `next` が `review` のとき（再実行待ち。対象は `rerun.agents`）は、runner は成功したが結果を受け付けられなかったレビュアーを、同じサイクルで 1 回だけ起動し直す。次に何を実行するかは `next` だけで決める（`rerun` は再実行を終えた後の出力にも残る）。計画に進まず、その `next` を同じように同期で待って実行する。runner の失敗（期限切れ・認証待ち・起動失敗）は再実行しない。保存の後に失敗した（後片付けの失敗、期限切れなど）レビュアーの成果は、このサイクルの HEAD のままレビューディレクトリに残ることがあり、review-fix-planning はそれも読む。状況コメントには、loop の判定（`rejected` と理由）と、そのレビュアーの成果を計画の入力にしたかを書く。`retained` のパスは最終報告に書く。終了コード 6 は全員の失敗である（「終わり方」）。
    - 失敗した担当がいるレビュアーには、試行ごとの診断（`diagnostic_file`）がある。fallback が成功して受け付けたレビュアーや、終了コード 6 のエラー出力の `rejected` にも含まれる。runner のログは回収で消えるので、原因の分類（`cause`）・上書き前に観測した状態（`reported_state`）・取得できなかった情報（`unavailable`）は診断で調べる（[records.md](references/records.md) の 4.1 節）。`reported_state` は参考記録で、採否や再試行の判断には使わない。
    - `diagnostic_error` があれば診断を保存できなかった。その理由と、ログを含めて残した出力（`retained`。終了コード 6 では `run.json` の `resources`）を利用者に伝える。生ログやモデル本文、秘密値を報告に転載しない。
+   - agy のレビュアーは受け入れの前に必須の照合がある（runner の成功・停止・exit 0 と、同じ attempt の init 観測・成果の帰属の照合。fallback 後は最後の成功 attempt と実担当の設定 runtime を使う）。照合の失敗は `rejected`（`identity_rejected`）になり、他のレビュアーが成功しても終了コード 4（`review`）で工程を止め、計画へ進まない。再実行もしない（`next` は `finish --abort`）。保存済み成果は変更・削除しない。
 3. **計画**: review-fix-planning の SKILL.md を読み、`planning.review_dir`（レビューディレクトリの完全パス）を第 1 引数にして、その手順を最後まで行う。
    - `planning.hold_action` をこの run の Hold 方針として渡す。新規 run は未指定時の既定 `skip` または利用者の明示 `skip`・`fix` であり、既定の適用を利用者の明示選択と書かない。このループの既定 `skip` は Hold にだけ適用し、理由付き `Skip` として判断を残す（`Resolved` にしない）。必須修正や `Unverified` は、review-fix-planning の既存規則で扱う。
    - 旧 run の `planning.hold_action` が null なら未選択のまま扱い、Hold が残れば review-fix-planning の認可不足で `stopped` にする。単独の review-fix-planning の未指定時の規則は変えない。

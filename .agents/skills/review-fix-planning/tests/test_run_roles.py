@@ -458,6 +458,27 @@ def test_review_assignment_that_cannot_run_the_helpers_stops_before_reserving_th
     assert not inputs[1].with_suffix(".json.review-lock").exists()
 
 
+def test_prepare_unsupported_fallback_stops_before_reserving_the_review(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """prepare 非対応の fallback は、一次担当が self でも起動・1 回枠の予約の前に止める。
+
+    prepare 対応集合を狭めて非対応の担当を作る（現在の runtime 一覧は写さない）。
+    """
+    monkeypatch.setattr(
+        mod.review_entry, "PREPARE_RUNTIMES", tuple(r for r in mod.review_entry.PREPARE_RUNTIMES if r != "pi")
+    )
+    selected = config()
+    selected.workflows["fix"].assignments["self-review"].fallback = ["b"]
+    adapter = FakeAdapter()
+    with pytest.raises(mod.RoleInputError):
+        launch(inputs, tmp_path, selected, adapter_loader=adapter)
+    assert adapter.requests == []
+    assert json.loads(inputs[1].read_text())["activities"] == []
+    assert not (tmp_path / "run").exists()
+    assert not inputs[1].with_suffix(".json.review-lock").exists()
+
+
 def test_planning_inside_fix_check_review_dir_stops_before_reserving(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path
 ) -> None:

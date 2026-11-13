@@ -140,12 +140,30 @@ def project(config: Config, phase: str) -> Config:
     return validate_config(selected, "fix")
 
 
-def reject_codex_review_agents(config: Config, workflow: str, roles: Sequence[str]) -> None:
-    """helper を実行する役割を codex の担当に割り当てた設定を、起動・1 回枠の予約の前に拒否する（#731）。
+# pr-review の prepare を実行する役割。fix-check は review-verify の helper を使うので prepare 対応の検査の対象外
+PREPARE_REVIEW_ROLES = frozenset({"inspect", "self-review"})
 
-    codex は writes=false の役割を read-only の sandbox で起動し、uv のキャッシュ・一時ディレクトリ・保存先のどこにも
-    書けないので、pr-review・review-verify の helper を起動できない（判定は review-verify の dispatch.py）。fallback も
-    起動されうるので見る。loop の start も、inspect と self-review・fix-check の割り当てをこの関数で止める。
+
+def _prepare_unsupported_agents(config: Config, workflow: str, role: str) -> list[str]:
+    """役割の一次担当か fallback（self を除く）にいる、prepare 非対応 runtime の担当。fallback は self の後も見る。"""
+    assignment = config.workflows[workflow].assignments[role]
+    return [
+        name
+        for name in assignment.agents + assignment.fallback
+        if name != "self" and config.agents[name].runtime not in review_entry.PREPARE_RUNTIMES
+    ]
+
+
+def reject_review_agents(config: Config, workflow: str, roles: Sequence[str]) -> None:
+    """helper を実行する役割を、完了できない担当に割り当てた設定を、起動・1 回枠の予約の前に拒否する。
+
+    独立した 2 つの検査:
+    - codex は writes=false の役割を read-only の sandbox で起動し、uv のキャッシュ・一時ディレクトリ・保存先のどこにも
+      書けないので、pr-review・review-verify の helper を起動できない（#731、判定は review-verify の dispatch.py）。
+      渡されたすべての役割が対象。fallback も起動されうるので見る。
+    - inspect・self-review は pr-review の prepare を実行するので、helper の prepare 対応
+      （review_run.py の PREPARE_RUNTIMES）外の runtime の担当を一次担当・fallback とも拒否する（#971）。
+      fix-check はこの検査の対象外。loop の start も、inspect と self-review・fix-check の割り当てをこの関数で止める。
     """
     rejected = [role for role in roles if verifier.assigned_read_only_sandbox(config, workflow, role)]
     if rejected:
@@ -153,6 +171,17 @@ def reject_codex_review_agents(config: Config, workflow: str, roles: Sequence[st
             f"{'/'.join(rejected)} cannot be assigned to a codex runtime agent (primary or fallback): codex runs "
             "writes=false roles in its read-only sandbox, where uv and the pr-review/review-verify helpers cannot "
             "write their cache, temporary or output files"
+        )
+    unsupported = {
+        role: _prepare_unsupported_agents(config, workflow, role) for role in roles if role in PREPARE_REVIEW_ROLES
+    }
+    rejected = [role for role, agents in unsupported.items() if agents]
+    if rejected:
+        detail = "; ".join(f"{role}: {', '.join(unsupported[role])}" for role in rejected)
+        raise RoleInputError(
+            f"{'/'.join(rejected)} cannot be assigned to an agent whose runtime is outside pr-review prepare "
+            f"support (primary or fallback): {detail}. The review helper would stop after the run started or the "
+            "one-time reservation was consumed"
         )
 
 
@@ -556,7 +585,7 @@ def run(
         raise RoleInputError("--recover-from is only valid with --phase self-review")
     selected = project(config, phase)
     if phase == "self-review":
-        reject_codex_review_agents(selected, "fix", ("self-review", "fix-check"))
+        reject_review_agents(selected, "fix", ("self-review", "fix-check"))
     data = RoleInput.model_validate(request)
     repository = Path(data.repository)
     try:

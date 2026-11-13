@@ -39,3 +39,31 @@ def test_check_options_and_start_both_reject_an_unknown_role(
     assert output["next"] is None
     assert isolated.gh.calls == []
     assert not (isolated.parent / "reviews").exists()
+
+
+def test_check_options_and_start_reject_inspect_fallback_outside_prepare_support(
+    loop: Any, isolated: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """prepare 非対応の inspect fallback は、run 作成・GitHub より前に start と同じ検査で拒否する。
+
+    prepare 対応集合を狭めて非対応の担当を作る（現在の runtime 一覧は写さない）。
+    """
+    monkeypatch.setattr(
+        loop.run_roles.review_entry,
+        "PREPARE_RUNTIMES",
+        tuple(r for r in loop.run_roles.review_entry.PREPARE_RUNTIMES if r != "claude-code"),
+    )
+    config = isolated.root / "prepare-personal.toml"
+    config.write_text(
+        '[workflows.review.assignments.inspect]\nagents = ["alpha"]\nfallback = ["beta"]\n', encoding="utf-8"
+    )
+    code, output = check_options(loop, capsys, "--config", str(config), "--template", str(isolated.template))
+    with pytest.raises(loop.LoopError) as error:
+        isolated.start(config=config)
+
+    assert code == 2
+    assert output["status"] == "error"
+    assert output["stage"] == error.value.stage
+    assert output["next"] is None
+    assert isolated.gh.calls == []
+    assert not (isolated.parent / "reviews").exists()
