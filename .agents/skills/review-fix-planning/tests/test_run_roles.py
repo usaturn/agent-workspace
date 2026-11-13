@@ -652,6 +652,9 @@ emit({"event": "step_update", "step_update": {
 emit({"event": "step_update", "step_update": {
     "conversation_id": conversation, "step_index": 1, "state": "DONE", "step_type": "agent_response",
     "text_delta": "review done"}})
+# 成果を保存した後、最終 payload を出さずに終了する（runner が payload を持たない失敗の再現）
+if scenario.get("crash_after_save"):
+    sys.exit(scenario.get("exit_code", 3))
 emit({"event": "result", "result": {
     "conversation_id": conversation, "status": "SUCCESS", "response": json.dumps(payload, ensure_ascii=False),
     "num_turns": 1}})
@@ -944,6 +947,56 @@ def test_external_agy_self_review_fallback_does_not_hide_failed_agy_artifacts(tm
     assert candidates.exists() and review.exists()
     # 却下した成果には runner 観測を追記しない（再利用の根拠を与えない）
     records = sorted((Path(scenario["review_dir"]) / "runs").glob("*.json"))
+    assert len(records) == 1
+    assert json.loads(records[0].read_text())["runner"] is None
+    assert (candidates.read_bytes(), review.read_bytes()) == before
+
+
+def test_external_agy_self_review_fallback_catches_artifacts_without_payload(tmp_path: Path, parent: Path) -> None:
+    """agy が成果保存後に payload を出さず終了しても、fallback 成功なら未照合成果で受け入れない。
+
+    payload の欠落だけを根拠に成果なしと扱わないことの外部 self-review 版。成果は書き換えず、runner 観測も追記しない。
+    """
+    from tools.agent_runner.adapters import load_adapter
+
+    def loader(runtime: str) -> Any:
+        return load_adapter("agy") if runtime == "agy" else FakeAdapter()
+
+    request, planning, fix_input, selected, scenario_path = agy_self_review_setup(
+        tmp_path / "run-check", parent, session_id="conversation-self-review", fallback=["a"]
+    )
+    scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+    scenario["crash_after_save"] = True
+    scenario_path.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        tmp_path / "run",
+        planning_file=planning,
+        fix_input=fix_input,
+        adapter_loader=loader,
+    )
+
+    assert batch.state != "success"
+    reviewer = next(item for item in batch.results if item.role == "self-review")
+    assert reviewer.state == "invalid_result" and reviewer.actual_agent == "a"
+    assert [attempt.agent_id for attempt in reviewer.attempts] == ["reviewer", "a"]
+    # 先行 agy は成果を保存したが payload を出さずに終了している
+    assert reviewer.attempts[0].payload is None
+    assert reviewer.attempts[0].exit_code != 0
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text(encoding="utf-8"))
+    assert saved["batch"]["state"] == batch.state
+    assert saved["review_identity"] and saved["review_identity"][0]["reason"]
+    # payload が無くても成果は保存済み。書き換えない
+    review_dir = Path(scenario["review_dir"])
+    review = review_dir / scenario["document"]["reviewer"]["review_file"]
+    candidates = review_dir / "findings" / (review.stem + "-" + scenario["revision"][:12] + ".json")
+    assert candidates.exists() and review.exists()
+    before = candidates.read_bytes(), review.read_bytes()
+    # 却下した成果には runner 観測を追記しない（再利用の根拠を与えない）
+    records = sorted((review_dir / "runs").glob("*.json"))
     assert len(records) == 1
     assert json.loads(records[0].read_text())["runner"] is None
     assert (candidates.read_bytes(), review.read_bytes()) == before

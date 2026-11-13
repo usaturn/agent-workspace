@@ -490,28 +490,30 @@ def fix_context(request: Mapping[str, Any], data: RoleInput, config: Config) -> 
 
 
 def _self_review_leftover_agy(result: Result, runtimes: Mapping[str, Runtime], data: RoleInput) -> list[Path]:
-    """外部 self-review で失敗した agy 試行が残した未照合の成果。review_dir は失敗した agy 試行の payload から取る。
+    """外部 self-review で失敗した agy 試行が残した未照合の成果。PR のレビューディレクトリを走査して見つける。
 
-    fallback の実担当が agy でなくても先行する agy 試行の成果を見落とさない。成果を残さない失敗は空リストを返し、
-    正常な fallback を妨げない。保存済み成果は変更・削除しない。
+    fallback の実担当が agy でなくても先行する agy 試行の成果を見落とさない。payload が無い失敗（成果保存後に
+    payload を出さず終了）でも取りこぼさないよう、payload のパスではなく PR のレビューディレクトリ候補を対象にする。
+    成果を残さない失敗は空リストを返し、正常な fallback を妨げない。保存済み成果は変更・削除しない。
     """
-    for attempt in result.attempts:
-        if runtimes.get(attempt.agent_id) != "agy":
-            continue
-        if attempt.state == "success" and attempt.exit_code == 0:
-            continue
-        payload = attempt.payload
-        if not isinstance(payload, dict):
-            continue
-        try:
-            reviews_root = review_target.repository_reviews_root(
-                review_target.default_parent_root(), data.pr.repository
-            )
-            review_dir = review_identity.self_review_dir(payload, reviews_root=reviews_root, pr_number=data.pr.number)
-        except ValueError, review_target.TargetError, WorkspaceError:
-            continue
-        return review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
-    return []
+    if not any(
+        runtimes.get(attempt.agent_id) == "agy"
+        and not (attempt.state == "success" and attempt.exit_code == 0)
+        and attempt.stop_confirmed
+        for attempt in result.attempts
+    ):
+        return []
+    try:
+        reviews_root = review_target.repository_reviews_root(review_target.default_parent_root(), data.pr.repository)
+        directories = review_target.numbered_directories(reviews_root, data.pr.number)
+    except review_target.TargetError, WorkspaceError:
+        return []
+    leftover: list[Path] = []
+    for directory in directories:
+        for path in review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=directory):
+            if path not in leftover:
+                leftover.append(path)
+    return leftover
 
 
 def _validate_self_review(

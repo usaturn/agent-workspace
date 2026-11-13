@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.agent_runner.agy_identity import observe_agy_identity  # noqa: E402
-from tools.agent_runner.models import Config, Request, Result, Runtime  # noqa: E402
+from tools.agent_runner.models import Attempt, Config, Request, Result, Runtime  # noqa: E402
 
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
 _HISTORY_ROW = re.compile(r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]+)`?\s*\|\s*(?:Initial|Update)\s*\|\s*$", re.MULTILINE)
@@ -196,6 +196,62 @@ def validate_result(
         raise ValueError("saved reviewer model/session_id does not match this attempt's init observation")
 
 
+def _attempt_binding(attempt: Attempt) -> dict[str, str] | None:
+    """停止後の attempt の request.json から binding を読む。読めなければ None（成果の帰属を判定できない）。"""
+    if attempt.request_path is None:
+        return None
+    try:
+        request = Request.model_validate_json(attempt.request_path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return {key: getattr(request, key) for key in BINDING_KEYS}
+
+
+def _leftover_by_provenance(attempt: Attempt, review_dir: Path) -> list[Path]:
+    """payload が無くても、attempt の binding と一致する provenance を持つ保存成果を見つける。
+
+    成果を保存した後に最終 payload を出さず終了した失敗を取りこぼさないため。candidates の provenance は
+    helper が同じ attempt の request から書くので、run/request/agent/role の一致でその attempt の成果と分かる。
+    読めない・binding が一致しないファイルは対象にしない（別実行・別 attempt の成果を止めない）。
+    保存済み成果は変更・削除しない。
+    """
+    binding = _attempt_binding(attempt)
+    if binding is None:
+        return []
+    folder = review_dir / "findings"
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    found: list[Path] = []
+    for path in sorted(folder.glob("*.json")):
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+            continue
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            continue
+        if not isinstance(document, dict):
+            continue
+        document = cast(dict[str, Any], document)
+        reviewer = document.get("reviewer")
+        if not isinstance(reviewer, dict):
+            continue
+        reviewer = cast(dict[str, Any], reviewer)
+        provenance = reviewer.get("provenance")
+        if not isinstance(provenance, dict):
+            continue
+        provenance = cast(dict[str, Any], provenance)
+        if any(provenance.get(key) != value for key, value in binding.items()):
+            continue
+        if path not in found:
+            found.append(path)
+        review_name = reviewer.get("review_file")
+        if isinstance(review_name, str) and review_name:
+            review = _artifact(review_dir, str(review_dir / review_name))
+            if review is not None and review not in found:
+                found.append(review)
+    return found
+
+
 def failed_agy_artifacts(
     result: Result,
     *,
@@ -208,7 +264,9 @@ def failed_agy_artifacts(
     fallback が成功して実担当が agy でなくても、先行する agy 試行の成果を見落とさない。照合できるのは
     成功した実 attempt だけなので、失敗した agy 試行の成果は未照合のまま後続の全件収集に入り得る。caller は
     工程を止める。成果を残さない失敗（起動失敗・保存前の失敗）は空リストを返し、正常な fallback を妨げない。
-    停止を確認できない試行のファイルは生きた書き手が差し替えうるので見ない。保存済み成果は変更・削除しない。
+    payload が無い・成果を指さない失敗でも、同じ attempt の binding と一致する provenance の保存成果があれば
+    取りこぼさない（成果保存後に payload を出さず終了した失敗）。停止を確認できない試行のファイルは生きた
+    書き手が差し替えうるので見ない。保存済み成果は変更・削除しない。
     """
     leftover: list[Path] = []
     for attempt in result.attempts:
@@ -219,11 +277,13 @@ def failed_agy_artifacts(
         if not attempt.stop_confirmed:
             continue
         payload = attempt.payload
-        if not isinstance(payload, dict):
-            continue
-        for key in ("review_file", "findings_file"):
-            path = _artifact(review_dir, payload.get(key))
-            if path is not None and path not in leftover:
+        if isinstance(payload, dict):
+            for key in ("review_file", "findings_file"):
+                path = _artifact(review_dir, payload.get(key))
+                if path is not None and path not in leftover:
+                    leftover.append(path)
+        for path in _leftover_by_provenance(attempt, review_dir):
+            if path not in leftover:
                 leftover.append(path)
     return leftover
 

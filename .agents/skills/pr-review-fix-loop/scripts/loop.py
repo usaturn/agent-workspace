@@ -1011,7 +1011,7 @@ def verify_reviewer(
 
     runtimes は担当の ID から設定のランタイムへの対応。runtime は実際の担当（actual_agent）の runner 設定。
     agy は受け入れ前に必須の照合（runner の成功・停止・exit0 と identity・帰属の照合）を行い、どの失敗も工程停止へ
-    反映する。同じ実行で失敗した agy 試行が残した未照合の成果も、fallback の成功に関わらず工程停止へ反映する。
+    反映する。同じ実行で失敗した agy 試行が残した未照合の成果も、fallback の成否に関わらず工程停止へ反映する。
     """
     runtime = runtimes[result.actual_agent]
     attempt = result.attempts[-1] if result.attempts else None
@@ -1037,15 +1037,16 @@ def verify_reviewer(
         return reject("runner", "runner が試行の停止を確認できていない")
     # runner は成果保存後の非0終了でも payload と成果を保持しうる（response_failed）。agy はこれも必須照合の失敗にする
     acceptance_checks = True
-    if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
-        return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
-    # fallback が成功しても、同じ実行で失敗した agy 試行が残した未照合の成果は全件収集に入り得るので工程を止める。
+    # fallback の成否に関わらず、同じ実行で失敗した agy 試行が残した未照合の成果は全件収集に入り得るので工程を
+    # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。
     # 成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
     leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
     if leftover:
         entry.identity_rejected = True
         names = ", ".join(path.name for path in leftover)
         return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
+    if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
+        return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
     if not isinstance(attempt.payload, dict):
         return reject("payload", "payload が JSON object ではない")
     payload = attempt.payload
