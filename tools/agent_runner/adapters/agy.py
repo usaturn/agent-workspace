@@ -8,6 +8,7 @@ from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, skills
 from tools.agent_runner.adapters.json_result import json_object, request_prompt
+from tools.agent_runner.agy_identity import parse_init_identity
 from tools.agent_runner.models import Identity, Receipt, ResultShape, State
 
 _AUTH = re.compile(
@@ -55,8 +56,9 @@ class _Stream:
             case "init":
                 if self.conversation is not None:
                     raise ValueError("duplicate init")
-                self.conversation = _nonblank(event.get("conversation_id"))
-                self.model = _nonblank(_object(event.get("init")).get("model"))
+                identity = parse_init_identity(event)
+                self.conversation = identity.session_id
+                self.model = identity.model
             case "step_update":
                 if self.conversation is None:
                     raise ValueError("step before init")

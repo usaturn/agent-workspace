@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -286,6 +287,65 @@ def test_prepare_rejects_wrong_request_workdir_and_shape(prepared: dict[str, Any
     prepared["request_path"].write_text(json.dumps(value), encoding="utf-8")
     with pytest.raises(review_run.workspace.WorkspaceError):
         review_run.prepare(prepared["args"])
+
+
+def agy_attempt(root: Path, name: str, *, model: str, session: str) -> Path:
+    """runner の attempt と同じ配置で request.json/worktree/stdout.log を置く。"""
+    attempt = root / "artifacts" / name / "attempt-1"
+    worktree = attempt / "worktree"
+    worktree.mkdir(parents=True)
+    request = Request(
+        run_id="run-568",
+        request_id=f"request-{name}",
+        agent_id="fixture-reviewer",
+        role="inspect",
+        work_dir=worktree,
+        prompt="review",
+        deadline_seconds=600.0,
+        result_shape="json",
+    )
+    (attempt / "request.json").write_text(request.model_dump_json(), encoding="utf-8")
+    init = {"event": "init", "conversation_id": session, "init": {"model": model}}
+    # 先頭 init は完結。後続行は並行書き込み中で、途中の JSON のまま切れている。
+    (attempt / "stdout.log").write_text(json.dumps(init, ensure_ascii=False) + "\n" + '{"event":', encoding="utf-8")
+    return attempt
+
+
+def test_prepare_agy_observes_only_the_current_attempt(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 別 attempt の観測の取り込みや後続の不完全行での失敗は、誤った reviewer を黙って保存する。
+    identities = [(f"agy-model-{uuid.uuid4().hex}", f"conversation-{uuid.uuid4().hex}") for _ in range(2)]
+    attempts = [
+        agy_attempt(tmp_path, name, model=model, session=session)
+        for name, (model, session) in zip(("a", "b"), identities, strict=True)
+    ]
+    args = prepared["args"]
+    args.runtime = "agy"
+    for index, (attempt, (model, session)) in enumerate(zip(attempts, identities, strict=True)):
+        monkeypatch.chdir(attempt / "worktree")
+        args.request = str(attempt / "request.json")
+        # 1 回目は省略を通常の呼び方にし、2 回目は観測値と同じ指定だけを通す。
+        args.model_name = model if index else None
+        result = review_run.prepare(args)
+        assert result["status"] == "prepared"
+        assert result["reviewer"]["model"] == model
+        assert result["reviewer"]["provenance"]["session_id"] == session
+        mark_reviewed(result)
+        completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+        assert completed["status"] == "success"
+        document = json.loads(Path(completed["findings_file"]).read_text(encoding="utf-8"))
+        assert document["reviewer"]["model"] == model
+        assert document["reviewer"]["provenance"]["session_id"] == session
+    # 同じ cwd から別 attempt の request を渡したら、記録もセッションも作らない。
+    records_before = run_records(prepared["parent"])
+    sessions_before = sorted((tmp_path / "sessions").iterdir())
+    args.request = str(attempts[0] / "request.json")
+    args.model_name = None
+    with pytest.raises(review_run.workspace.WorkspaceError):
+        review_run.prepare(args)
+    assert run_records(prepared["parent"]) == records_before
+    assert sorted((tmp_path / "sessions").iterdir()) == sessions_before
 
 
 def test_prepare_nonrunner_marks_unobserved_identity_unknown(prepared: dict[str, Any]) -> None:
