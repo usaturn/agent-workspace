@@ -30,6 +30,7 @@ _HEADINGS = ("変更の要点", "検証結果", "レビューの焦点・残件"
 _MARKERS = (VISIBLE_START, VISIBLE_END, JSON_START)
 _CANDIDATE = re.compile(r"^[ \t]*<!--[ \t]*pr-format:")
 _COMMENT_END = re.compile(r"-->|--!>")
+_CONTAINER_PREFIX = re.compile(r"^ {0,3}(?:> ?|(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?! ))")
 _KIND_ORDER = {"acceptance": 0, "formal": 1, "other": 2}
 
 
@@ -214,6 +215,10 @@ def _manual_context(text: str, *, before: bool = False) -> None:
     if before:
         previous = ""
         for line in without_comments.split("\n"):
+            # 引用・リスト（入れ子も含む）の内容にも ATX/setext の同じ判定を適用する。
+            line = line.expandtabs(4)
+            while prefix := _CONTAINER_PREFIX.match(line):
+                line = line[prefix.end() :]
             if re.match(r"^ {0,3}##(?:[ \t]+|$)", line) or (
                 previous.strip() and re.fullmatch(r" {0,3}-+[ \t]*", line)
             ):

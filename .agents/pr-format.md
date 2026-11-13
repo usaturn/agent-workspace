@@ -18,10 +18,10 @@ Python 3.14以上と既存の `tools/devenv` のlocked環境（pydanticと標準
 ここでのパスは実際の入力・出力の保存先に置き換える。
 
 ```bash
-env HERDR_ENV=0 uv run --project tools/devenv --locked python .agents/scripts/pr_format.py render --input input.json --output body.md
-env HERDR_ENV=0 uv run --project tools/devenv --locked python .agents/scripts/pr_format.py render --input input.json --existing previous.md --output body.md
-env HERDR_ENV=0 uv run --project tools/devenv --locked python .agents/scripts/pr_format.py check --body body.md --head <full-sha> --title '<title>'
-env HERDR_ENV=0 uv run --project tools/devenv --locked python .agents/scripts/pr_format.py extract --input snapshots.jsonl --output records.jsonl
+uv run --project tools/devenv --locked python .agents/scripts/pr_format.py render --input input.json --output body.md
+uv run --project tools/devenv --locked python .agents/scripts/pr_format.py render --input input.json --existing previous.md --output body.md
+uv run --project tools/devenv --locked python .agents/scripts/pr_format.py check --body body.md --head <full-sha> --title '<title>'
+uv run --project tools/devenv --locked python .agents/scripts/pr_format.py extract --input snapshots.jsonl --output records.jsonl
 ```
 
 - `render`: 生成前にPR番号は不要。既存本文を渡したときは旧生成域を検査してから更新する。
@@ -161,6 +161,7 @@ JSON後の追記はそのままJSONの前へ移し、JSONを末尾へ戻す。
 
 - 手書きのコードフェンス内のマーカーは境界としない。fence判定は既存 `issue_format.scan_lines` を再利用する。
 - 生成域の前にATX/setextのH2を置いた本文、未閉鎖コメントやraw HTMLで表示を隠し得る手書き領域は拒否する。
+  引用・リスト内のH2（入れ子を含む）も先行見出しとして検査する。
   手書きHTMLの例はコードフェンスに入れる。閉じた通常コメントは利用できる。
   任意Markdown/HTMLの意図を推測するparserではない。
 - マーカー無しの旧PRやWeb手入力はv1と見なさず、自動変換しない。
