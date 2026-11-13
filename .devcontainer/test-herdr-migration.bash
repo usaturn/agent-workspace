@@ -85,6 +85,37 @@ install_alibaba_exec() {
     install -m 0755 "${REPO_ROOT}/.devcontainer/claude-alibaba-exec" "$dir/.local/bin/claude-alibaba-exec"
 }
 
+# cod が呼ぶ codex の fake。Codex の共有デーモン接続を模擬する（#963）。
+# --no-daemon が無いときは、事前に用意した古いデーモン側の環境（HERDR_TEST_DAEMON_ENV に書いた
+# HERDR_PANE_ID / HERDR_ENV）を報告し、あるときは起動元から継承した値を報告する。
+# 報告は HERDR_TEST_CODEX_DUMP へ追記する。CLI の意味を模擬するために関連オプションだけを読む。
+install_fake_codex() {
+    local dir="$1"
+    cat > "$dir/bin/codex" <<'FAKE_CODEX'
+#!/bin/sh
+no_daemon=0
+for arg in "$@"; do
+    if [ "$arg" = "--" ]; then
+        break
+    fi
+    if [ "$arg" = "--no-daemon" ]; then
+        no_daemon=1
+    fi
+done
+if [ "$no_daemon" -eq 1 ]; then
+    pane="${HERDR_PANE_ID-}"
+    herdr_env="${HERDR_ENV-}"
+else
+    pane="$(sed -n 's/^HERDR_PANE_ID=//p' "$HERDR_TEST_DAEMON_ENV")"
+    herdr_env="$(sed -n 's/^HERDR_ENV=//p' "$HERDR_TEST_DAEMON_ENV")"
+fi
+printf 'HERDR_PANE_ID=%s\n' "$pane" >> "$HERDR_TEST_CODEX_DUMP"
+printf 'HERDR_ENV=%s\n' "$herdr_env" >> "$HERDR_TEST_CODEX_DUMP"
+exit 0
+FAKE_CODEX
+    chmod +x "$dir/bin/codex"
+}
+
 write_session_fixture() {
     local session_file="$1"
     local workspace_root="$2"
@@ -602,6 +633,37 @@ test_alibaba_launcher_requires_key() {
     [ ! -s "$log" ] || fail 'ccda must not start claude when MAAS_ANTHROPIC_TOKEN is whitespace only'
 }
 
+# Herdr 内の cod は、共有デーモンの古い環境ではなく起動元の環境を codex へ渡すことを確かめる（#963）。
+# 共有デーモンはクライアント別の環境を分離しないため、--no-daemon が無いと古いペインの
+# HERDR_PANE_ID / HERDR_ENV がツールへ渡り、エラーなしに別ペインの操作へ進みうる。
+# fake codex は共有デーモン接続を模擬し、--no-daemon が無いときは事前に用意した古いデーモン側の値を、
+# あるときは起動元から継承した値を報告する。代表ケースは明示セッション ID での resume。
+# 起動元は HERDR_ENV=0（明示無効化）と非空の pane/socket マーカー、デーモン側は異なる pane と HERDR_ENV=1。
+# 期待するフラグ列は照合せず、報告された環境が起動元と一致することだけを見る。
+test_cod_preserves_launch_env() {
+    local test_home="${TEST_ROOT}/home-cod-env"
+    make_stub_home "$test_home"
+    install_fake_codex "$test_home"
+    local daemon_env="${test_home}/daemon.env"
+    printf '%s\n' 'HERDR_PANE_ID=pane-old' 'HERDR_ENV=1' > "$daemon_env"
+    local log="${TEST_ROOT}/cod-env.log"
+    : > "$log"
+    local launch_pane='pane-current' launch_herdr_env='0'
+    run_zshrc_code "$test_home" \
+        'source "$ZSHRC_TEMPLATE" >/dev/null 2>&1; cod resume session-current' \
+        HERDR_TEST_CODEX_DUMP="$log" \
+        HERDR_TEST_DAEMON_ENV="$daemon_env" \
+        CONTEXT7_API_KEY=cod-env-test \
+        HERDR_ENV="$launch_herdr_env" \
+        HERDR_SOCKET_PATH="${test_home}/herdr.sock" \
+        HERDR_PANE_ID="$launch_pane"
+    [ -s "$log" ] || fail 'cod must start the child codex'
+    grep -qxF "HERDR_PANE_ID=${launch_pane}" "$log" \
+        || fail 'cod must pass the launching pane to codex instead of the daemon pane'
+    grep -qxF "HERDR_ENV=${launch_herdr_env}" "$log" \
+        || fail 'cod must keep the launching HERDR_ENV instead of the daemon value'
+}
+
 test_installer_keeps_existing_herdr_config
 test_launch_requires_tty
 test_launch_repairs_session_before_herdr
@@ -613,4 +675,5 @@ test_alibaba_exec_requires_key
 test_deepinfra_launcher_requires_key
 test_opencode_go_launcher_requires_key
 test_alibaba_launcher_requires_key
+test_cod_preserves_launch_env
 printf 'PASS: herdr Dev Container migration\n'

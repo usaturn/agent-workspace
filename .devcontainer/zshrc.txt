@@ -250,7 +250,26 @@ function cod(){
         export CONTEXT7_API_KEY
         echo
     fi
-    codex --dangerously-bypass-approvals-and-sandbox "$@"
+    # Codex の共有デーモンはクライアント別の環境を分離しないため、Herdr 内で起動すると
+    # デーモンを起動した古いペインの環境がツールへ渡る（#963）。Herdr 由来のマーカーがある
+    # 起動だけ --no-daemon を補い、起動元の環境を保つ。HERDR_ENV=0 でも socket / pane の
+    # マーカーは残るので判定に使う。マーカーの ID で別ペインを選んだり補正したりはしない。
+    # -- より前の明示 --remote / 既存 --no-daemon はそのまま保ち、-- 以降の自由記述は走査しない。
+    local -a opts
+    if [[ ${HERDR_ENV:-} == 1 || -n ${HERDR_SOCKET_PATH:-} || -n ${HERDR_PANE_ID:-} ]]; then
+        local arg no_daemon=0 remote=0
+        for arg in "$@"; do
+            [[ $arg == -- ]] && break
+            case $arg in
+                --no-daemon) no_daemon=1 ;;
+                --remote|--remote=*) remote=1 ;;
+            esac
+        done
+        if (( ! no_daemon && ! remote )); then
+            opts=(--no-daemon)
+        fi
+    fi
+    codex --dangerously-bypass-approvals-and-sandbox "${opts[@]}" "$@"
 }
 
 # bun completions
