@@ -197,11 +197,14 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
-def _lexical_span_end(text: str, index: int, limit: int, *, structural_double: bool = False) -> int | None:
+def _lexical_span_end(
+    text: str, index: int, limit: int, *, previous: str, structural_double: bool = False
+) -> int | None:
     """Return the end of a limited quote or block-comment span, if one starts here.
 
     Single quotes start only at a structural key/value position, not at an
-    apostrophe in prose. In array tails, *structural_double* also excludes a
+    apostrophe in prose. *previous* is the last non-whitespace character outside
+    a comment. In array tails, *structural_double* also excludes a
     double quote attached to an alphanumeric token (such as a measurement).
     Glob tokens are excluded locally before looking for a comment closer; an
     unclosed comment needs a whitespace/structural opener and whitespace or
@@ -210,10 +213,7 @@ def _lexical_span_end(text: str, index: int, limit: int, *, structural_double: b
     character = text[index]
     if character in "\"'":
         if character == "'":
-            previous = index - 1
-            while previous >= 0 and text[previous] in _JSON_WHITESPACE:
-                previous -= 1
-            if previous < 0 or text[previous] not in "{[,:":
+            if not previous or previous not in "{[,:":
                 return None
         elif structural_double and index > 0 and text[index - 1].isalnum():
             # A measurement such as 27" is not the start of a string.
@@ -260,6 +260,8 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
     ends on a later line is skipped as a unit and scanning resumes after it.
     """
     decoder = json.JSONDecoder()
+    prefix = text[:position].rstrip(_JSON_WHITESPACE)
+    previous = prefix[-1:]  # The array scanner may already have consumed a comma or scalar.
     while position < limit:
         line_end = text.find("\n", position, limit)
         if line_end == -1:
@@ -267,8 +269,10 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
         offset = position
         while offset < line_end:
             character = text[offset]
-            span_end = _lexical_span_end(text, offset, limit, structural_double=True)
+            span_end = _lexical_span_end(text, offset, limit, previous=previous, structural_double=True)
             if span_end is not None:
+                if character != "/":
+                    previous = character
                 if _span_contains_object(text, offset, span_end):
                     return True
                 if span_end > line_end:
@@ -281,17 +285,21 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
                 if inline_end is not None:
                     if inline_end > limit:
                         return False
+                    previous = character
                     if inline_end > line_end:
                         position = inline_end
                         break
                     offset = inline_end
                     continue
+                previous = character
                 offset += 1
                 continue
             elif character in "])":
                 return False
             elif character == "{" and _object_candidate(text, offset):
                 return True
+            if character not in _JSON_WHITESPACE:
+                previous = character
             offset += 1
         else:
             if not text[position:line_end].rstrip().endswith(","):
@@ -415,13 +423,16 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
     contains_object = False
     contains_example = False
     position = index
+    previous = ""
     end = limit
     while position < limit:
         character = text[position]
         if character == "{" and _object_candidate(text, position):
             contains_object = True
-        span_end = _lexical_span_end(text, position, limit)
+        span_end = _lexical_span_end(text, position, limit, previous=previous)
         if span_end is not None:
+            if character != "/":
+                previous = character
             contains_object = contains_object or _span_contains_object(text, position, span_end)
             position = span_end
             continue
@@ -431,12 +442,14 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
                 close = _closed_fence_end(text, fence)
                 if close is not None and _example_fence(fence):
                     contains_example = True
+                    previous = character
                     position = min(close.end, limit)
                     continue
         if examples and character == "`" and not _in_fence_marker(text, position):
             inline_end = _inline_code_end(text, position, decoder)
             if inline_end is not None and inline_end <= limit:
                 contains_example = True
+                previous = character
                 position = inline_end
                 continue
         elif character in "{[":
@@ -447,6 +460,8 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
                 if not closers:
                     end = position + 1
                     break
+        if character not in _JSON_WHITESPACE:
+            previous = character
         position += 1
     return _ContainerExtent(end, contains_object, contains_example)
 
@@ -461,10 +476,13 @@ def _object_extent(text: str, index: int, limit: int) -> int:
     """
     depth = 0
     position = index
+    previous = ""
     while position < limit:
         character = text[position]
-        span_end = _lexical_span_end(text, position, limit)
+        span_end = _lexical_span_end(text, position, limit, previous=previous)
         if span_end is not None:
+            if character != "/":
+                previous = character
             position = span_end
             continue
         if character == "{":
@@ -473,6 +491,8 @@ def _object_extent(text: str, index: int, limit: int) -> int:
             depth -= 1
             if depth == 0:
                 return position + 1
+        if character not in _JSON_WHITESPACE:
+            previous = character
         position += 1
     return limit
 
