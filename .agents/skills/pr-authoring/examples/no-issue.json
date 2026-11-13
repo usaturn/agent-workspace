@@ -1,0 +1,37 @@
+{
+  "repository": "usaturn/agent-workspace",
+  "title": "docs: 一時ホームを使う検証手順を追記",
+  "summary": "一時ホームを使う検証をワンショットで実行する手順を追記する。\nHOME の永続変更を避け、「$HOME」「<path>」などの記号を含む例の読み方も示す。",
+  "issues": [],
+  "checks": [
+    {
+      "id": "temporary-home-procedure",
+      "kind": "acceptance",
+      "issues": [],
+      "target": "記載した手順で検証を終えても、通常の HOME と設定が変更されない",
+      "status": "not_run",
+      "result": null,
+      "evidence": null,
+      "head": null,
+      "head_unknown_reason": null,
+      "reason": "この入力例では対象環境で手順を実行していない",
+      "next_step": "対象の Dev Container で env HOME=一時ディレクトリ のワンショット検証を行い、前後の通常 HOME と設定を比較する"
+    },
+    {
+      "id": "formal-workspace",
+      "kind": "formal",
+      "issues": [],
+      "target": "ワークスペースの正式入口で変更全体を検証する",
+      "status": "not_run",
+      "result": null,
+      "evidence": null,
+      "head": null,
+      "head_unknown_reason": null,
+      "reason": "文書の入力例であり、実際の変更を検証した記録ではない。文書変更だけを理由に適用外とはしていない",
+      "next_step": "実際の変更用 worktree root で ./scripts/ci/verify-devenv.sh を実行し、結果・ログ・実測 HEAD を記録する"
+    }
+  ],
+  "remaining": [],
+  "details": "Issue を起点にしない直接作成の入力例。\nこの例には Spec/Plan・担当モデル・依頼時間の実行記録が無いため適用外。実 PR では観測した記録に置き換える。",
+  "current_head": null
+}

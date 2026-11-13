@@ -1,0 +1,31 @@
+{
+  "number": 947,
+  "input": {
+    "repository": "usaturn/agent-workspace",
+    "title": "fix: 壊れた配列と疑似 wrapper からの結果救出を防ぐ",
+    "summary": "不正配列と疑似object wrapperから内側の結果を救出してsuccessにしない。正常な配列とadapterごとの選択の差は維持する。",
+    "issues": [{"repository": "usaturn/agent-workspace", "number": 919, "relation": "closes"}],
+    "checks": [
+      {
+        "id": "malformed-containers", "kind": "acceptance",
+        "issues": [{"repository": "usaturn/agent-workspace", "number": 919}],
+        "target": "Issueの7入力×5 adapterで誤successを防ぐ",
+        "status": "passed", "result": "35組の誤successが35→0",
+        "evidence": "モデルCLIなしで実collectorからrunnerの収集とfirst partyの結果判定を実行",
+        "head": "6585ffd68bc8d309f8a07ca133d03f86e4715a78", "head_unknown_reason": null,
+        "reason": null, "next_step": null
+      },
+      {
+        "id": "formal", "kind": "formal", "issues": [],
+        "target": "正式入口で環境全体を検証",
+        "status": "passed", "result": "909 passed、終了コード0、ruffとPyright成功",
+        "evidence": "./scripts/ci/verify-devenv.sh 実行前後clean 2026-11-12 07:24:06Z〜07:30:22Z",
+        "head": "6585ffd68bc8d309f8a07ca133d03f86e4715a78", "head_unknown_reason": null,
+        "reason": null, "next_step": null
+      }
+    ],
+    "remaining": [],
+    "details": "実装指定・観測担当pi_opencode-go_deepseek4-flash_max、観測モデルopencode-go/deepseek-v4.1-flash、effort=max、fallbackなし、依頼1回575.97秒。",
+    "current_head": "187afe2f53779a71d943537dc85bbcab5599f724"
+  }
+}
