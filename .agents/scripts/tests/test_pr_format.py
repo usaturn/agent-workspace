@@ -74,9 +74,12 @@ def test_update_preserves_manual_text_and_stays_idempotent() -> None:
     data["summary"] = tricky
     data["details"] = tricky
     model = fmt.PRInput.model_validate(data)
-    body = fmt.render(model)
-    prefix = "人の前書き\r\n\r\n```md\n" + original + "```\n\n"
-    middle = "\r\n人の中間追記・記号 & <>\r\n"
+    body = fmt.render(model).replace("\n", "\r\n")
+    prefix = (
+        "人の前書き\r\n\r\n<!--\r\n~~~\r\n## 非表示\r\n-->\r\n"
+        "場所: ``reviews/<owner>/<repo>/``\r\n\r\n```md\n" + original + "```\n\n"
+    )
+    middle = "\r\n人の中間追記・記号 & <>\r\n<!--\n```\n-->\r\n"
     suffix = "人の末尾追記（JSONの後）\r\n最後の行には改行が無い"
     json_start = body.index(fmt.JSON_START)
     existing = prefix + body[:json_start] + middle + body[json_start:] + suffix
@@ -172,7 +175,7 @@ def test_check_rejects_changed_generated_evidence_before_output(tmp_path: Path) 
         "<details>\n" + body,
         "> - ## 先行見出し\n\n" + body,
         "- 項目\n    ## 継続行の先行見出し\n\n" + body,
-        "先行見出し\n---\n\n" + body,
+        "`先行見出し` <!-- 行をまたぐ注記\n内容\n-->\n---\n\n" + body,
     ):
         with pytest.raises(fmt.FormatError):
             fmt.check_body(damaged)

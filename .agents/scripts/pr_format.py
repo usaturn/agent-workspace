@@ -7,7 +7,7 @@ import re
 import string
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -33,6 +33,25 @@ _COMMENT_END = re.compile(r"-->|--!>")
 _QUOTE_PREFIX = re.compile(r"^ {0,3}> ?")
 _LIST_PREFIX = re.compile(r"^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])(?: {1,4}(?=\S)| |$)")
 _KIND_ORDER = {"acceptance": 0, "formal": 1, "other": 2}
+# HTML block の開始は段落を中断する。コードスパンを次の block まで伸ばさない。
+_HTML_BLOCK = (
+    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|"
+    r"dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|"
+    r"html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|"
+    r"summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|pre|script|style|textarea)(?=[ \t\r\n\f/>]|$)"
+)
+_RAW_HTML = re.compile(
+    _HTML_BLOCK
+    + r"|<\?|<!(?-i:[A-Z])|<!\[CDATA\["
+    + r"|</?[A-Za-z][A-Za-z0-9-]*(?:[ \t\r\n\f]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    + r"(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*[ \t\r\n\f]*/?>",
+    re.IGNORECASE,
+)
+_INLINE_BREAK = re.compile(
+    r"^[ \t]*$|^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|[-*+](?:[ \t]|$)|[0-9]{1,9}[.)][ \t]|"
+    r"`{3,}|~{3,}|(?:=+|-+)[ \t]*$|<!--|<\?|<!(?-i:[A-Z])|<!\[CDATA\[|" + _HTML_BLOCK + r")",
+    re.IGNORECASE,
+)
 
 
 class FormatError(ValueError):
@@ -172,8 +191,12 @@ class _Ranges:
 
 
 def _ranges(body: str) -> _Ranges:
-    lines = scan_lines(body)
-    candidates = [line for line in lines if not line.in_fence and _CANDIDATE.match(line.text)]
+    # 位置・raw は元本文から採り、コメント/コードの文脈だけ PR 側で解釈する。
+    candidates = [
+        line
+        for line, outside in zip(scan_lines(body), _manual_lines(body, keep_markers=True), strict=True)
+        if _CANDIDATE.match(line.text) and _CANDIDATE.match(outside)
+    ]
     if not candidates:
         raise FormatError("legacy_body", "v1 ブロックの無い本文は自動変換しません")
     for line in candidates:
@@ -203,18 +226,118 @@ def _ranges(body: str) -> _Ranges:
     return _Ranges(first.start, last.start + len(last.raw) + 1, metadata.start, end, payload)
 
 
-def _manual_lines(text: str) -> list[str]:
-    """引用・リストの継続を解決し、囲みコード以外の内容を返す。
+def _paragraph_tail(lines: list[str], index: int, containers: list[int | None]) -> Iterator[str]:
+    """コードスパン等の閉じは、同じコンテナ・段落内でだけ先読みする。"""
+    for number in range(index + 1, len(lines)):
+        line = lines[number].removesuffix("\r").expandtabs(4)
+        for indent in containers:
+            if indent is None:
+                quote = _QUOTE_PREFIX.match(line)
+                if quote is None:
+                    return
+                line = line[quote.end() :]
+            elif line.startswith(" " * indent):
+                line = line[indent:]
+            else:
+                return
+        if _INLINE_BREAK.match(line):
+            return
+        yield line
 
-    scan_lines は引用の囲みを追わないため、手書き領域だけコンテナを外して渡す。
-    コンテナを抜けたら囲みも終わる。囲みの開始・終了条件は共通 scanner に任せる。
+
+@dataclass
+class _InlineContext:
+    comment: bool = False
+    code: re.Pattern[str] | None = None
+    html: bool = False
+    quote: str | None = None
+
+    def mask(self, line: str, lines: list[str], index: int, containers: list[int | None]) -> str:
+        """コメントは空白、対応するコードスパン・エスケープは構文を持たない文字にする。"""
+        result: list[str] = []
+        position = 0
+        while position < len(line):
+            fill = "x"  # コード/escapeだけの段落も setext 見出しの本文になり得る。
+            if self.comment:
+                fill = " "
+                close = _COMMENT_END.search(line, position)
+                end = close.end() if close is not None else len(line)
+                self.comment = close is None
+            elif self.code is not None:
+                close = self.code.search(line, position)
+                end = close.end() if close is not None else len(line)
+                if close is not None:
+                    self.code = None
+            elif self.html:
+                # 複数行タグの属性中でも、コメント/コードの字句を解釈しない。
+                char = line[position]
+                if self.quote is not None:
+                    if char == self.quote:
+                        self.quote = None
+                elif char in "\"'":
+                    self.quote = char
+                elif char == ">":
+                    self.html = False
+                result.append(char)
+                position += 1
+                continue
+            elif line[position] == "\\" and position + 1 < len(line) and line[position + 1] in string.punctuation:
+                end = position + 2
+            elif line.startswith("<!--", position):
+                self.comment = True
+                continue
+            elif tag := _RAW_HTML.match(line, position):
+                # タグの属性中の backtick をコードスパンとして除去しない。
+                result.append(tag[0])
+                position = tag.end()
+                continue
+            elif re.match(r"</?[A-Za-z][A-Za-z0-9-]*(?:[ \t]|$)", line[position:]):
+                paragraph = "\n".join([line[position:], *_paragraph_tail(lines, index, containers)])
+                if _RAW_HTML.match(paragraph):
+                    self.html = True
+                    continue
+                result.append(line[position])
+                position += 1
+                continue
+            elif ticks := re.match(r"`+", line[position:]):
+                end = position + ticks.end()
+                closer = re.compile(r"(?<!`)" + re.escape(ticks[0]) + r"(?!`)")
+                found = closer.search(line, end) is not None
+                if not found:
+                    for following in _paragraph_tail(lines, index, containers):
+                        if closer.search(following) is not None:
+                            found = True
+                            break
+                if found:
+                    self.code = closer
+                else:
+                    result.append(line[position:end])
+                    position = end
+                    continue
+            else:
+                result.append(line[position])
+                position += 1
+                continue
+            result.append(fill * (end - position))
+            position = end
+        return "".join(result)
+
+
+def _manual_lines(text: str, *, keep_markers: bool = False) -> list[str]:
+    """1入力行につき1要素で、コメント・コード・コンテナを除いた内容を返す。
+
+    フェンスが先ならコメント文字列はコード、コメントが先ならフェンス文字列は非表示。
+    囲みの開始・終了条件は共通 scanner に任せ、元本文の位置やバイトは変更しない。
     """
     # None は引用、それ以外はリスト内容までの字下げ幅（親コンテナからの相対値）。
     containers: list[int | None] = []
     opening: str | None = None
     outside: list[str] = []
-    for raw in text.split("\n"):
+    inline = _InlineContext()
+    lines = text.split("\n")
+    for line_index, raw in enumerate(lines):
         line = raw.removesuffix("\r").expandtabs(4)
+        separator = ""
         for index, indent in enumerate(containers):
             if indent is None:
                 quote = _QUOTE_PREFIX.match(line)
@@ -227,7 +350,10 @@ def _manual_lines(text: str) -> list[str]:
             # 継続しないコンテナと、その内部の囲みを終了する。
             containers = containers[:index]
             opening = None
-            outside.append("")  # 別コンテナの段落と setext 下線を結び付けない。
+            if inline.comment:
+                raise FormatError("unsafe_manual_context", "手書きコンテナ内のコメントが閉じていません")
+            inline.code = None
+            separator = "\n"  # 別コンテナの段落と setext 下線を結び付けない。
             break
         if opening is not None:
             # 最後の空行の状態から、共通 scanner が閉じを認識したかを読む。
@@ -236,7 +362,7 @@ def _manual_lines(text: str) -> list[str]:
             outside.append("")
             continue
         container_count = len(containers)
-        while True:
+        while not inline.comment:
             if quote := _QUOTE_PREFIX.match(line):
                 containers.append(None)
                 line = line[quote.end() :]
@@ -247,12 +373,29 @@ def _manual_lines(text: str) -> list[str]:
             else:
                 break
         if len(containers) != container_count:
-            outside.append("")
-        if scan_lines(line + "\n")[-1].in_fence:
+            inline.code = None
+            separator = "\n"
+        if not inline.comment and scan_lines(line + "\n")[-1].in_fence:
             opening = line
+            inline.code = None
             outside.append("")
+        elif keep_markers and not inline.comment and _CANDIDATE.match(raw):
+            # 生成域の境界コメント自体は消さない。外側のコメント内ならこの分岐に来ない。
+            inline.code = None
+            outside.append(raw.removesuffix("\r"))
         else:
-            outside.append(line)
+            in_comment = inline.comment
+            if not in_comment and re.match(r"^ {0,3}<!--", line):
+                # 行頭コメントは HTML block として前の段落を中断する。
+                separator = "\n"
+            masked = inline.mask(line, lines, line_index, containers)
+            if not line.strip() and not in_comment:
+                masked = ""  # 実際の空行と、コメントで見えないだけの行を区別する。
+            elif not masked:
+                masked = " "
+            outside.append(separator + masked)
+    if inline.comment:
+        raise FormatError("unsafe_manual_context", "手書き領域のコメントが閉じていません")
     return outside
 
 
@@ -262,12 +405,14 @@ def _manual_context(text: str, *, before: bool = False) -> None:
     任意 HTML の表示を推測せず、手書き領域の raw HTML は閉じたコメント以外を扱わない。
     """
     outside = "\n".join(_manual_lines(text))
-    without_comments = re.sub(r"<!--.*?(?:-->|--!>)", "", outside, flags=re.DOTALL)
-    if "<!--" in without_comments or re.search(r"<\s*[/!?]?[A-Za-z!]", without_comments):
+    if _RAW_HTML.search(outside):
         raise FormatError("unsafe_manual_context", "手書き領域の raw HTML・未閉鎖コメントは生成域を隠す恐れがあります")
     if before:
         previous = ""
-        for line in without_comments.split("\n"):
+        for line in outside.split("\n"):
+            if line and not line.strip():
+                # インラインコメント内の改行は setext 見出しの段落を切らない。
+                continue
             if re.match(r"^ {0,3}##(?:[ \t]+|$)", line) or (
                 previous.strip() and re.fullmatch(r" {0,3}-+[ \t]*", line)
             ):
@@ -284,7 +429,7 @@ def _inspect(body: str, *, allow_json_suffix: bool = False) -> tuple[PRInput, _R
         data = PRInput.model_validate(payload)
     except ValidationError as error:
         raise FormatError("invalid_data", str(error)) from error
-    if body[ranges.visible_start : ranges.visible_end] != visible(data):
+    if body[ranges.visible_start : ranges.visible_end].replace("\r\n", "\n") != visible(data):
         raise FormatError("display_mismatch", "可視範囲が埋込データの正規描画と一致しません。手編集を確認してください")
     _manual_context(body[: ranges.visible_start], before=True)
     _manual_context(body[ranges.visible_end : ranges.json_start] + body[ranges.json_end :])
