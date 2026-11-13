@@ -11,7 +11,7 @@
 ## 合成実行で分かったこと
 
 - `runtimes` では 3 runtime とも通常読取り 3 件、更新相当 3 件を観測し、間接実行 1 件は total 1・unknown 1 とした。本文だけの言及は呼出しとして数えず、有効な空配列は total 0・分類 0・候補 `[]`。これはログ内の観測件数であり、外部での実行件数ではない。
-- `unavailable` の欠落、JSON 切断、不正構造、置換文字、64 MiB 超の末尾読み、Pi の完了情報欠落は `total`・`by_category`・`update_candidates` を null とし理由を残す。`read_log_tail` の partial を空履歴と解釈しない。`complex_shell` の区切り・パイプ・リダイレクト・コマンド置換は各 1 件の unknown で、更新なしと断定しない。
+- `unavailable` の欠落、JSON 切断、不正構造、置換文字、64 MiB 超の末尾読み、Pi の完了情報欠落は `total`・`by_category`・`update_candidates` を null とし理由を残す。Claude Code と Pi の content ブロックで type が欠落・型不正の例も、有効な空履歴とは区別する。`read_log_tail` の partial を空履歴と解釈しない。`complex_shell` の区切り・パイプ・リダイレクト・コマンド置換は各 1 件の unknown で、更新なしと断定しない。
 - `pi_duplicates` では同じ ID を一度だけ数え、ID の無い同一ブロックの反復は件数不明にする。途中の message_update は数えず、agent_end と後続 agent_settled を要求する。これは代表的な合成形式であり、Pi の実ログ全体を再現したものではない。
 - Devin は export の agent step の tool_calls を使い、平文 stdout は読まない。成功・停止確認を前提に有効な空履歴を 0 とするが、export 自体には独立した完全性の証拠がないため常に `history_completeness_unverifiable` を残す。構造が有効なまま履歴が欠けても検出できず、本文だけの step に tool_calls が無い場合などは保守的に unknown となる。
 - `preservation` では停止未確認・sensitive の読み取り拒否と保持、停止済み失敗の診断保存後の回収、保存失敗時の `keep` による保持を現行 API で確認した。保持された一時 fixture は probe 終了時にその所有ディレクトリ内だけを片付ける。実際の保持物の処分は停止・所有・秘密を確認してから行う必要がある。

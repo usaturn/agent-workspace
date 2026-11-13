@@ -140,6 +140,8 @@ def extract(runtime: str, path: Path, attempt: Attempt, output: Path) -> dict[st
                     assistants += 1
                     for raw_block in array(object_map(event.get("message")).get("content")):
                         block = object_map(raw_block)
+                        if not isinstance(block.get("type"), str) or not block["type"]:
+                            return unknown("invalid_history", runtime)
                         if block.get("type") == "tool_use":
                             name: object = block.get("name")
                             if not isinstance(name, str):
@@ -165,6 +167,8 @@ def extract(runtime: str, path: Path, attempt: Attempt, output: Path) -> dict[st
                         return unknown("invalid_history", runtime)
                     for raw_block in array(message.get("content")):
                         block = object_map(raw_block)
+                        if not isinstance(block.get("type"), str) or not block["type"]:
+                            return unknown("invalid_history", runtime)
                         if block.get("type") != "toolCall":
                             continue
                         name: object = block.get("name")
@@ -303,6 +307,19 @@ def main() -> None:
                 # Simulate already-redacted runner output, not actual environment values.
                 history_path.write_text(history(runtime, commands, text="投稿した\n[REDACTED]"), encoding="utf-8")
                 cases[label] = extract(runtime, history_path, attempt, output)
+            if runtime != "devin":
+                events = [json.loads(line) for line in history(runtime, []).splitlines()]
+                if runtime == "claude-code":
+                    events[0]["message"]["content"] = []
+                else:
+                    events[0]["messages"][0]["content"] = []
+                history_path.write_text("\n".join(json.dumps(event) for event in events) + "\n", encoding="utf-8")
+                cases["empty_content"] = extract(runtime, history_path, attempt, output)
+                assert cases["empty_content"]["tool_calls"] == {
+                    "total": 0,
+                    "by_category": dict.fromkeys(CATEGORIES, 0),
+                }
+                assert cases["empty_content"]["update_candidates"] == []
             assert cases["read"]["tool_calls"]["total"] == 3
             assert cases["update"]["tool_calls"]["by_category"]["network_write"] == 3
             assert cases["indirect"]["tool_calls"]["by_category"]["unknown"] == 1
@@ -320,10 +337,32 @@ def main() -> None:
         for label, runtime, content in (
             ("truncated_ndjson", "claude-code", '{"type":'),
             ("non_json_line", "claude-code", history("claude-code", []) + "invalid\n"),
+            (
+                "claude_missing_block_type",
+                "claude-code",
+                '{"type":"assistant","message":{"content":[{}]}}\n{"type":"result"}\n',
+            ),
+            (
+                "claude_invalid_block_type",
+                "claude-code",
+                '{"type":"assistant","message":{"content":[{"type":1}]}}\n{"type":"result"}\n',
+            ),
             ("missing_steps", "devin", "{}"),
             ("missing_tool_calls", "devin", '{"steps":[{"source":"agent"}]}'),
             ("invalid_export", "devin", "{"),
             ("replacement_character", "devin", '{"steps":[],"x":"�"}'),
+            (
+                "pi_missing_block_type",
+                "pi",
+                '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{}]}]}\n'
+                '{"type":"agent_settled"}\n',
+            ),
+            (
+                "pi_invalid_block_type",
+                "pi",
+                '{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[{"type":1}]}]}\n'
+                '{"type":"agent_settled"}\n',
+            ),
             ("missing_messages", "pi", '{"type":"agent_end"}\n{"type":"agent_settled"}\n'),
             ("missing_assistant", "pi", '{"type":"agent_end","messages":[]}\n{"type":"agent_settled"}\n'),
             ("missing_settled", "pi", '{"type":"agent_end","messages":[]}\n'),
@@ -332,6 +371,13 @@ def main() -> None:
             history_path = output / "export.json" if runtime == "devin" else path
             history_path.write_text(content, encoding="utf-8")
             invalid[label] = extract(runtime, history_path, attempt, output)
+        for label in (
+            "claude_missing_block_type",
+            "claude_invalid_block_type",
+            "pi_missing_block_type",
+            "pi_invalid_block_type",
+        ):
+            assert invalid[label]["observation"] == "invalid_history"
         export_path = output / "export.json"
         export_path.unlink()
         invalid["missing_export"] = extract("devin", export_path, attempt, output)
@@ -341,7 +387,8 @@ def main() -> None:
             stream.write(b'"}]}]}\n{"type":"agent_settled"}\n')
         invalid["partial_pi"] = extract("pi", path, attempt, output)
         for item in invalid.values():
-            assert item["tool_calls"]["total"] is None and item["update_candidates"] is None
+            assert item["tool_calls"]["total"] is None
+            assert item["tool_calls"]["by_category"] is None and item["update_candidates"] is None
         observations["unavailable"] = invalid
         pi_event = json.loads(history("pi", ["ls"]).splitlines()[0])
         block = pi_event["messages"][0]["content"][1]
