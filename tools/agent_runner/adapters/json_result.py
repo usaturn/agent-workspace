@@ -183,6 +183,8 @@ def _container_line(text: str, index: int, line_end: int, depth: int) -> _Contai
     quote markers that only continue the opening's level stay inside the
     container. A whitespace-only line is ``None`` and never ends it.
     """
+    if line_end > index and text[line_end - 1] == "\r":
+        line_end -= 1
     position = index
     current = 0
     indent = 0
