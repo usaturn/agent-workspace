@@ -7,7 +7,7 @@ set -u
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
 # 付けない。
-readonly STEP_TOTAL=30
+readonly STEP_TOTAL=31
 STEP_NUMBER=0
 
 step() {
@@ -173,6 +173,7 @@ for dir in \
     "${HOME}/.config/gcloud" \
     "${HOME}/.claude" \
     "${HOME}/.codex" \
+    "${HOME}/.gemini" \
     "${HOME}/.pi" \
     "${HOME}/.cursor"; do
     if ! ensure_user_writable_dir "$dir"; then
@@ -308,6 +309,31 @@ install_devin_cli() {
 }
 if ! install_devin_cli; then
     fail "Devin CLI installation failed."
+fi
+
+step "Installing the Antigravity CLI (agy)"
+install_agy_cli() (
+    # bootstrap は内部で agy install も呼ぶ。認証情報を含み得る診断は、version の
+    # 確認まで両出力を抑え、失敗した段階だけを知らせる。
+    local installer_dir
+    installer_dir="$(mktemp -d)" || fail "Failed to create the agy installer directory."
+    trap 'rm -rf -- "${installer_dir:?}"' EXIT
+    if ! curl -fsSL https://antigravity.google/cli/install.sh -o "${installer_dir}/install.sh" >/dev/null 2>&1; then
+        fail "Failed to download the agy installer."
+    fi
+    if ! bash "${installer_dir}/install.sh" --dir "${HOME}/.local/bin" </dev/null >/dev/null 2>&1; then
+        fail "agy bootstrap installation failed."
+    fi
+    # PATH 上の別の agy だけで成功にしない。
+    if [ ! -x "${HOME}/.local/bin/agy" ]; then
+        fail "agy installation did not place an executable in the requested directory."
+    fi
+    if ! "${HOME}/.local/bin/agy" --version </dev/null >/dev/null 2>&1; then
+        fail "agy version verification failed."
+    fi
+)
+if ! install_agy_cli; then
+    fail "Antigravity CLI installation failed."
 fi
 
 step "Installing pi"
@@ -834,7 +860,53 @@ fi
 
 step "Preparing the projects (clone and setup)"
 # 一覧のプロジェクトを projects/<name> に clone し、setup（Playwright の導入など）を実行する。
-# 取得が大きくネットワークの失敗が多いため、gitleaks 等の必須処理の後、スクリプト末尾で fail-loud にする。
+# 取得が大きくネットワークの失敗が多いため、gitleaks 等の必須処理の後で fail-loud にする。
 if ! prepare_projects; then
     fail "Preparing the projects failed."
 fi
+
+step "Installing the agy superpowers plugin (if signed in)"
+install_agy_superpowers() {
+    local models_output models_status=0
+    models_output="$(timeout 30s agy models </dev/null 2>&1)" || models_status=$?
+    if [ "$models_status" -ne 0 ]; then
+        # exit 1 かつ実 CLI の明確なサインイン要求の行がある場合だけ未認証とする。
+        # timeout・未知の診断を未認証と取り違えず、生の出力もログへ出さない。
+        if [ "$models_status" -eq 1 ] && grep -Fxq -- \
+            'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.' <<<"$models_output"; then
+            warn "agy is not signed in; skipping the superpowers plugin installation."
+            warn "Sign in by running agy, then re-run the plugin installation."
+            return 0
+        fi
+        fail "agy authentication check failed."
+    fi
+
+    # 公開仕様の plugin list --json で既存導入を確認する。無効化済みのものも保持し、
+    # Rebuild で既存プラグインの内容や設定を上書きしない。認証前には呼ばない。
+    local plugins plugin_state
+    if ! plugins="$(timeout 30s agy plugin list --json </dev/null 2>/dev/null)"; then
+        fail "Failed to list agy plugins."
+    fi
+    if ! plugin_state="$(printf '%s' "$plugins" | python3 -c '
+import json
+import sys
+
+plugins = json.load(sys.stdin)
+if not isinstance(plugins, list) or any(
+    not isinstance(plugin, dict) or not isinstance(plugin.get("name"), str)
+    for plugin in plugins
+):
+    sys.exit(1)
+print("installed" if any(plugin["name"] == "superpowers" for plugin in plugins) else "missing")
+' 2>/dev/null)"; then
+        fail "Failed to read the agy plugin list."
+    fi
+    if [ "$plugin_state" = installed ]; then
+        echo "agy superpowers is already installed; keeping the existing plugin."
+        return 0
+    fi
+    if ! timeout 120s agy --dangerously-skip-permissions plugin install https://github.com/obra/superpowers </dev/null >/dev/null 2>&1; then
+        fail "agy superpowers plugin installation failed."
+    fi
+}
+install_agy_superpowers

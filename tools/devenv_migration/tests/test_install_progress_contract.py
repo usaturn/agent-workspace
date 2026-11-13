@@ -132,6 +132,11 @@ case "${url}" in
 *claude.ai*) cat "${FAKE_STUB_DIR}/claude.sh" ;;
 *cursor.com*) cat "${FAKE_STUB_DIR}/cursor.sh" ;;
 *devin.ai*) cat "${FAKE_STUB_DIR}/devin.sh" > "${output}" ;;
+https://antigravity.google/cli/install.sh)
+    cat "${FAKE_STUB_DIR}/agy.sh" > "${output}"
+    printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
+    printf '%s\\n' "${FAKE_AGY_SENTINEL}"
+    ;;
 *herdr.dev*) cat "${FAKE_STUB_DIR}/herdr.sh" ;;
 *)
     if [ -n "${output}" ]; then
@@ -187,6 +192,59 @@ def test_gitleaks_rejects_unverified_archive(tmp_path: Path) -> None:
     assert not (home / ".local/bin/gitleaks").exists()
 
 
+# bootstrap と、その内部で呼ばれる native install も診断を出す。どの段階の出力も
+# postCreate のログへ漏らさないことを、同じ sentinel で確認する。
+AGY_BOOTSTRAP = """\
+#!/bin/bash
+[ "${1:-}" = --dir ] && [ "$#" -eq 2 ] || exit 64
+printf '%s\\n' "${FAKE_AGY_SENTINEL}"
+printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
+mkdir -p "$2" || exit 1
+cp "${FAKE_STUB_DIR}/agy" "$2/agy" || exit 1
+chmod +x "$2/agy" || exit 1
+"$2/agy" install
+"""
+
+AGY = (
+    "#!/bin/bash\n"
+    + """\
+while [ "${1:-}" = --dangerously-skip-permissions ]; do shift; done
+"""
+    + FAIL_HOOK
+    + """\
+case "${1:-}" in
+install | --version)
+    printf '%s\\n' "${FAKE_AGY_SENTINEL}"
+    printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
+    ;;
+models)
+    : > "${FAKE_AGY_MODELS_MARKER}"
+    printf '%s\\n' "${FAKE_AGY_SENTINEL}"
+    printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
+    case "${FAKE_AGY_AUTH}" in
+    authenticated) exit 0 ;;
+    unauthenticated)
+        printf '%s\\n' \\
+            'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.' >&2
+        exit 1 ;;
+    timeout) sleep 10 ;;
+    *) exit 1 ;;
+    esac
+    ;;
+plugin)
+    : > "${FAKE_AGY_PLUGIN_MARKER}"
+    case "${2:-}" in
+    list) printf '[]\\n' ;;
+    install) exit 0 ;;
+    *) exit 64 ;;
+    esac
+    ;;
+*) exit 64 ;;
+esac
+"""
+)
+
+
 def _stub(tool: str) -> str:
     # インストーラが置く CLI にも失敗注入を付ける（例: `claude plugin install`）。
     return (
@@ -210,6 +268,8 @@ def _run_installer(
     *,
     fail_on: str | None = None,
     sudo_fix_chown: bool = False,
+    agy_auth: str = "authenticated",
+    agy_sentinel: str = "",
 ) -> subprocess.CompletedProcess[str]:
     install_script = _fixture_root(tmp_path / "fixture") / ".devcontainer" / "install_beforehand.bash"
     bin_dir = tmp_path / "bin"
@@ -235,6 +295,8 @@ def _run_installer(
         ("npm", NOOP),
         ("pi", PI),
         ("ctx7", CTX7),
+        # bootstrap が配置しなくても実 HOME の agy には落とさない。
+        ("agy", AGY),
     ):
         _write_executable(bin_dir / name, body)
     for name, tool in (
@@ -244,6 +306,8 @@ def _run_installer(
         ("herdr.sh", "herdr"),
     ):
         (stub_dir / name).write_text(_stub(tool))
+    (stub_dir / "agy.sh").write_text(AGY_BOOTSTRAP)
+    _write_executable(stub_dir / "agy", AGY)
 
     env = {
         **os.environ,
@@ -253,6 +317,11 @@ def _run_installer(
         "XDG_CONFIG_HOME": str(home / ".config"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_STUB_DIR": str(stub_dir),
+        "HERDR_ENV": "0",
+        "FAKE_AGY_AUTH": agy_auth,
+        "FAKE_AGY_SENTINEL": agy_sentinel,
+        "FAKE_AGY_MODELS_MARKER": str(tmp_path / "agy-models-hit"),
+        "FAKE_AGY_PLUGIN_MARKER": str(tmp_path / "agy-plugin-hit"),
         # workspace cleanup は dry-run に固定し、テストから実ファイルを消させない。
         "AGENT_WORKSPACE_CLEANUP_TMP_ROOT": str(tmp_path / "cleanup"),
         "AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS": "0",
@@ -297,10 +366,22 @@ def test_run_isolates_pi_agent_dir_from_the_caller_environment(
     assert json.loads(isolated_settings.read_text()) == {"extensions": []}
 
 
+def test_run_skips_agy_plugins_when_signed_out_without_leaking_diagnostics(tmp_path: Path) -> None:
+    sentinel = f"private-diagnostic-{tmp_path.name}"
+    result = _run_installer(tmp_path, agy_auth="unauthenticated", agy_sentinel=sentinel)
+
+    assert (tmp_path / "agy-models-hit").exists()
+    assert not (tmp_path / "agy-plugin-hit").exists()
+    assert result.returncode == 0
+    assert sentinel not in result.stdout
+    assert sentinel not in result.stderr
+
+
 # 失敗しても後で気付けない導入物だけに、1 か所ずつ失敗を注入する。値は fake が受け取る「コマンド名 引数」の一部。
 # 使った時点の command not found や直後の確認で止まる導入物は対象にしない。
 FAIL_LOUD_INJECTIONS = (
     "claude plugin install",
+    "agy plugin install",
     "pi install --approve git:",
     "herdrdev/herdr",
     "vercel-labs/skills@find-skills",
@@ -356,25 +437,30 @@ def test_run_keeps_the_shared_configs_from_ctx7_setup(tmp_path: Path) -> None:
     os.geteuid() == 0,
     reason="test -w returns true regardless of mode under euid 0",
 )
-def test_run_recovers_a_non_writable_local_share(tmp_path: Path) -> None:
-    # 書き込めない ~/.local/share は、そのディレクトリだけを chown して回復する。再帰すると、配下の
-    # bind mount（ホスト側のデータ）の所有者まで変わる。fake の chown は再帰なら配下の mode も変える。
-    share = tmp_path / "home" / ".local" / "share"
-    host_data = share / "host-data"
-    host_data.mkdir(parents=True)
-    host_file = host_data / "data.txt"
-    host_file.write_text("host\n")
-    host_file.chmod(0o444)
-    host_data.chmod(0o555)
-    share.chmod(0o555)
+def test_run_recovers_non_writable_dirs_without_changing_children(tmp_path: Path) -> None:
+    # 対象ディレクトリだけを chown して回復する。再帰すると、配下のホスト側データの
+    # 所有者まで変わる。fake の chown は再帰なら配下の mode も変える。
+    directories = [tmp_path / "home/.local/share", tmp_path / "home/.gemini"]
+    for directory in directories:
+        host_data = directory / "host-data"
+        host_data.mkdir(parents=True)
+        host_file = host_data / "data.txt"
+        host_file.write_text("host\n")
+        host_file.chmod(0o444)
+        host_data.chmod(0o555)
+        directory.chmod(0o555)
     try:
         result = _run_installer(tmp_path, sudo_fix_chown=True)
         assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        assert stat.S_IMODE(host_data.stat().st_mode) == 0o555
-        assert stat.S_IMODE(host_file.stat().st_mode) == 0o444
+        for directory in directories:
+            assert os.access(directory, os.W_OK)
+            assert stat.S_IMODE((directory / "host-data").stat().st_mode) == 0o555
+            assert stat.S_IMODE((directory / "host-data/data.txt").stat().st_mode) == 0o444
+            assert (directory / "host-data/data.txt").read_text() == "host\n"
     finally:
-        host_data.chmod(0o755)
-        share.chmod(0o755)
+        for directory in directories:
+            (directory / "host-data").chmod(0o755)
+            directory.chmod(0o755)
 
 
 # --- pi-distill 撤去（関数単体 + fake pi） -------------------------------------

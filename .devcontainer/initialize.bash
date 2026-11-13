@@ -4,6 +4,7 @@ set -e
 # Create required directories
 mkdir -p \
   "${HOME}/.codex" \
+  "${HOME}/.gemini" \
   "${HOME}/.claude" \
   "${HOME}/.config/gh" \
   "${HOME}/.pi" \
