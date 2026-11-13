@@ -642,6 +642,7 @@ Rebuild 前の `~/.zshrc` には旧 `update()` の `grok update` が残るため
 PR レビュー（workflow `review` の role `inspect`）のレビュアーは固定しない。
 雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
 性能を評価して決めた順位ではない。
+runtime が `agy` の担当には[利用範囲の制限](#agy-の利用範囲)があるため、割り当て前に確認する。
 
 - 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2_max` を付ける
 - いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
@@ -854,6 +855,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 19. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
 20. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
 21. `zsh scripts/setup_pi_superagents.zsh`
+22. Antigravity CLI は次の「Antigravity CLI（agy）」節の導入・サインイン・plugin 確認を行う。
 
 Command Code GOAT は契約停止中のため、`piccg`・`piccd` は通常の手順では配置しない。
 再契約し、有効な `COMMANDCODE_API_KEY` を用意したら、別途
@@ -865,6 +867,264 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
+
+## Antigravity CLI（agy）（#958・#959・#960）
+
+### 導入・認証・plugin の保持
+
+`initialize.bash` は**ホスト側**で `mkdir -p ~/.gemini` を行う。
+`devcontainer.json` はその全体をコンテナの `/home/vscode/.gemini` へ bind mount する。
+認証・設定は `~/.gemini/antigravity-cli`、plugin は `~/.gemini/config/plugins` に保存される。
+一部のファイルだけでなく、この親ディレクトリ全体を Rebuild 後も引き継ぐ。
+認証情報をリポジトリや評価ログへコピーしない。
+
+`install_beforehand.bash` は [公式 bootstrap](https://antigravity.google/cli/install.sh) を
+`--dir "$HOME/.local/bin"` で実行し、配置された `agy` の実行権限と version を確認する。
+Dev Container では自動導入される。コンテナ外で手動導入する場合も、ワークスペースの
+root で次を実行する（Python は 3.14 以上）。一時領域は `agent_tmp.py` のガードで削除する。
+
+```bash
+(
+    set -eu
+    INSTALL_SESSION="$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir agy-install)"
+    trap 'uv run --no-project python .agents/scripts/agent_tmp.py rm "${INSTALL_SESSION:?}"' EXIT
+    mkdir -p "$HOME/.gemini" "$HOME/.local/bin"
+    curl -fsSL https://antigravity.google/cli/install.sh -o "$INSTALL_SESSION/install.sh"
+    bash "$INSTALL_SESSION/install.sh" --dir "$HOME/.local/bin" </dev/null
+    "$HOME/.local/bin/agy" --version
+)
+```
+
+`~/.local/bin` を PATH に含める。初回は**利用者が**通常のターミナルで `agy` を起動し、
+サインインを完了して終了する。下の6モデルすべての実機評価は **Google AI Ultra** を前提とする。
+契約・プランの変更やサインインをエージェントに代行させない。契約の前提を満たすことと、
+そのアカウントで各モデルが実際に提供されることは別である。
+
+セットアップは `agy models` で認証を確認する。exit 1 かつ CLI の明示的な未サインイン診断の
+場合だけ、警告して superpowers plugin 導入を skip する。timeout・通信障害・未知の診断などは
+未認証と決めつけず、セットアップ失敗にする。認証前に plugin 操作はしない。
+サインイン後に plugin 導入だけを再試行するには、root の Bash で次を実行する。
+既存の superpowers は **disabled のものも含めて**保持し、未導入のときだけ非対話で追加する。
+共有設定を更新する `install_beforehand.bash` 全体の再実行は不要である。
+
+```bash
+(
+    set -eu
+    timeout 30s agy models </dev/null
+    plugins="$(timeout 30s agy plugin list --json </dev/null)"
+    plugin_state="$(printf '%s' "$plugins" | uv run --no-project python -c '
+import json
+import sys
+
+plugins = json.load(sys.stdin)
+if not isinstance(plugins, list) or any(
+    not isinstance(plugin, dict) or not isinstance(plugin.get("name"), str)
+    for plugin in plugins
+):
+    raise SystemExit(1)
+print("installed" if any(plugin["name"] == "superpowers" for plugin in plugins) else "missing")
+')"
+    if [ "$plugin_state" = missing ]; then
+        timeout 120s agy --dangerously-skip-permissions plugin install \
+            https://github.com/obra/superpowers </dev/null
+    else
+        printf '%s\n' '既存の superpowers（有効・無効とも）を保持します。'
+    fi
+)
+```
+
+### 登録モデル・選択値の根拠・比較値
+
+雛形 `.devcontainer/agent-runner.toml` の6件はすべて `runtime = "agy"`、
+`command = ["agy"]`、`approval = "noninteractive"`、`env = ["HOME", "PATH"]`。
+`provider` と `skill_sources` は未設定で、既存 agent・roles・workflows の割り当ては変えない。
+high の5件だけ `effort = "high"` を持つ。ただし adapter は `--effort` を生成せず、
+表の完全な slug を `--model` へ渡し、常に `--dangerously-skip-permissions` を付ける。
+
+| agent | model（要求 slug） | model_key（追加の比較値） | effort |
+| --- | --- | --- | --- |
+| `agy_gemini4-argon_high` | `gemini-4-argon-high` | `gemini-4-argon` | `high` |
+| `agy_gemini4-hydrogen_high` | `gemini-4-hydrogen-high` | `gemini-4-hydrogen` | `high` |
+| `agy_orchestrator-argon_default` | `gemini-pro-orchestrator-g1-pro` | 未設定 | 未設定 |
+| `agy_claude5-opus_high` | `claude-opus-5-5-high` | `opus` | `high` |
+| `agy_claude5-sonnet_high` | `claude-sonnet-5-5-high` | `sonnet` | `high` |
+| `agy_gemini4-carbon_high` | `gemini-4-carbon-high` | `gemini-4-carbon` | `high` |
+
+**2026-11-13、CLI 1.5.8 の証拠:** 実 `agy models` が返した対象は Argon high・Hydrogen high・
+Opus 5.5 high・Sonnet 5.5 high・Orchestrator (Argon) の5モデル。
+Orchestrator は実一覧の `gemini-pro-orchestrator-g1-pro` を指定し、日本語・改行を含む
+単発 stream-json 入力で `init.model` の一致、`permission_mode=always-proceed`、
+`SUCCESS`、exit 0 を確認した。`gemini-pro-orchestrator-argon` へ読み替えない。
+
+Carbon high の選択値は、[公式 headless 文書の Select a model, effort, or agent](https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent)
+の `agy models` 出力例が `Gemini 4 Carbon (High)` と `gemini-4-carbon-high` を
+明示的に対応付け、その slug を `--model` に渡すよう説明していることを根拠とする
+（同日取得・照合）。一方、**現アカウントの一覧には Carbon は無く、実行は未知モデルで exit 1**
+だった。設定への登録は利用可能性の証明ではなく、未掲載理由をプラン不足と断定しない。
+公式配布物と導入済みバイナリの一致も確認済みだが、バイナリ内の文字列だけを根拠にはしない。
+
+提供範囲と Orchestrator の共同動作・effort 固定は [Models](https://antigravity.google/docs/models)、
+Claude high の識別子と Carbon の CLI/API 系列名は [Enterprise](https://antigravity.google/docs/enterprise)、
+版の情報は [CLI 1.5.8](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.8) と
+[Carbon 追加の 1.5.5](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.5) を参照する。
+上の実機観測は単発 CLI の証拠であり、6件すべての runner 評価や Rebuild 後の認証維持の合格ではない。
+
+同一モデルの判定は `model` と、設定されていれば `model_key` の集合に共通要素があるかで行う。
+provider・effort は区別に使わない。Argon は既存 Vertex の `gemini-4-argon` と同一、
+Claude は現在の Claude Code の `opus` / `sonnet` 別名と同一として扱う。
+別名が将来も同じ世代を指す保証はないので、Claude Code の世代更新時に対応を見直す。
+既存 Ollama / Alibaba wrapper も `model = "opus"` / `"sonnet"` を使うため、
+実際の接続先が異なっても保守的な重複拒否が及ぶ。既存 agent の比較値は変更しない。
+Orchestrator は Argon と Hydrogen の共同動作で、Argon 単体とは別モデル扱いである。
+これは別モデルへの自動 fallback を意味しない。
+
+個人設定を自動で上書きしない。設定は **雛形 < 個人設定 < `--assign`** の順で、
+table は統合、配列は置換する。個人設定の選択は明示 `--config`、未指定なら
+`AGENT_RUNNER_CONFIG`、絶対パスの `XDG_CONFIG_HOME/agent-runner/config.toml`、
+`~/.config/agent-runner/config.toml` の順。古い個人設定の同名 agent が新しい雛形を
+上書きすることもある。評価では必ず明示 template と隔離した config を使う。
+個人設定を一切読まない確認は、ワークスペース root で次のとおり。
+
+```bash
+uv sync --project tools/devenv --locked
+uv run --project tools/devenv --no-sync python -m tools.agent_runner \
+    --template .devcontainer/agent-runner.toml --config /dev/null check
+uv run --project tools/devenv --no-sync python -m tools.agent_runner \
+    --template .devcontainer/agent-runner.toml --config /dev/null list
+```
+
+### agy の利用範囲
+
+pr-review の helper は runtime `agy` に未対応のため、agy agent は PR レビュー
+（workflow `review` の `inspect`。PR 修正ループからの割り当ても含む）と、
+review-fix-planning の外部 `self-review` に割り当てない。これらの経路では
+`review_run.py prepare` が `--runtime agy` を拒否し、レビューが停止する。
+
+6件の agy agent は、汎用 runner での単発利用・評価には使える。
+以下の独立した `agy-eval` workflow はそのための手順であり、PR レビューや
+外部 self-review への対応を意味しない。
+
+### 単発利用・6件各1回の評価
+
+以下は**利用者が実機評価するとき**の手順で、課金され得る。上のサインイン後、
+ワークスペース root の同じ Bash セッションで順に実行する。既定の `review` は
+`after_run` フックで PR レビュー記録を処理するため流用せず、独立した workflow と role を
+一時 config に作る。`fallback = []`、`writes = false`、期限180秒で1件ずつ起動する。
+未提供・認証不足・観測欠落は未達として記録し、別 slug や別 agent で代替しない。
+
+```bash
+SESSION="$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir agy-eval)"
+printf '評価保存先: %s\n' "$SESSION"
+REPOSITORY="$(git rev-parse --show-toplevel)"
+cat > "${SESSION:?}/prompt.txt" <<'PROMPT'
+日本語と改行を含む入力の確認です。
+ファイル変更やコマンド実行はせず、「受信しました」と一行で答えてください。
+PROMPT
+cat > "$SESSION/eval.toml" <<'TOML'
+schema_version = 1
+
+[roles.agy-eval]
+skills = []
+writes = false
+deadline_seconds = 180
+result_shape = "text"
+
+[workflows.agy-eval.assignments.agy-eval]
+agents = ["agy_gemini4-argon_high"]
+fallback = []
+TOML
+uv run --project tools/devenv --no-sync python -m tools.agent_runner \
+    --template .devcontainer/agent-runner.toml --config "$SESSION/eval.toml" check
+
+run_agy_eval() {
+    local agent="$1" label="$2" output run_exit
+    output="${SESSION:?}/$label-$agent"
+    # output は未作成の新しいパス。失敗した run も上書きしない。
+    if uv run --project tools/devenv --no-sync python -m tools.agent_runner \
+        --template .devcontainer/agent-runner.toml --config "$SESSION/eval.toml" \
+        run --workflow agy-eval --repository "$REPOSITORY" --revision HEAD \
+        --prompt-file "$SESSION/prompt.txt" --concurrency 1 --output-dir "$output" \
+        --assign "agy-eval=$agent"; then
+        run_exit=0
+    else
+        run_exit=$?
+    fi
+    printf '%s\n' "$run_exit" > "$SESSION/$label-$agent.cli-exit"
+    uv run --project tools/devenv --no-sync python - "$agent" "$output/result.json" "$run_exit" <<'PY'
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+agent, result_path, run_exit = sys.argv[1:]
+with open(".devcontainer/agent-runner.toml", "rb") as stream:
+    expected = tomllib.load(stream)["agents"][agent]["model"]
+try:
+    batch = json.loads(Path(result_path).read_text(encoding="utf-8"))
+    [result] = batch["results"]
+    [attempt] = result["attempts"]
+    observed = attempt["identity"]["model"]
+    ok = (
+        run_exit == "0" and batch["state"] == result["state"] == attempt["state"] == "success"
+        and not batch["outside_changes"]
+        and result["requested_agent"] == result["actual_agent"] == attempt["agent_id"] == agent
+        and attempt["exit_code"] == 0 and attempt["stop_confirmed"] is True
+        and observed == expected
+    )
+    print(json.dumps({"agent": agent, "evaluation": "met" if ok else "unmet",
+                      "runner_exit": int(run_exit), "state": attempt["state"],
+                      "exit_code": attempt["exit_code"], "stop_confirmed": attempt["stop_confirmed"],
+                      "requested_model": expected, "identity.model": observed}, ensure_ascii=False))
+except (OSError, ValueError, KeyError, TypeError):
+    ok = False
+    print(json.dumps({"agent": agent, "evaluation": "unmet", "reason": "観測欠落・不正な結果"},
+                     ensure_ascii=False))
+sys.exit(0 if ok else 1)
+PY
+}
+
+# 単発利用。失敗時は未達とし、別モデルで再試行しない。
+if run_agy_eval agy_gemini4-argon_high single; then :; else printf '%s\n' '単発評価: 未達'; fi
+
+# 6件評価。単発とは別の新規 output-dir で各 agent を1回だけ選ぶ。
+for agent in \
+    agy_gemini4-argon_high \
+    agy_gemini4-hydrogen_high \
+    agy_orchestrator-argon_default \
+    agy_claude5-opus_high \
+    agy_claude5-sonnet_high \
+    agy_gemini4-carbon_high
+do
+    if run_agy_eval "$agent" catalog; then :; else printf '未達: %s\n' "$agent"; fi
+done
+```
+
+各新規 output-dir の `result.json` で `state`、CLI と attempt の exit code、
+`stop_confirmed`、要求 slug と `identity.model` の完全一致を確認する。
+上の判定は失敗時も6件を続け、未達を表示する。最後のシェル終了コードだけで全件成功と判断しない。
+結果・実際の CLI 版・日時・未達理由を記録し、再評価は新しい `SESSION` で行う。
+今回の登録作業の完了条件と、実機評価で6件すべてが成功する条件は分けて扱う。
+
+### Rebuild 後の認証維持と再評価・後片付け
+
+1. **サインイン済みの状態で**上の評価結果と SESSION の絶対パスを控えて、利用者が
+   **Dev Containers: Rebuild Container** を実行する。実 Rebuild は登録作業では未評価である。
+2. Rebuild 後は**再サインインせず** `command -v agy`、`agy --version`、`agy models` を実行する。
+   再認証が必要なら認証維持は未達と記録する。再サインインしてからの成功を認証維持の合格に数えない。
+3. 認証を維持したまま、上の check/list、単発利用、6件評価のブロックを新しい Bash セッションで
+   再実行する（新しい SESSION・config・output-dir）。同じ6 slug の runner/headless 成功を
+   同じ判定で確認し、Rebuild 前後を区別して記録する。未提供や失敗は未達のまま残す。
+4. 記録が不要になったら、`result.json` の各 attempt の `work_dir` と `git worktree list` を照合する。
+   対象プロセスの停止・所有・未保存の成果物が無いことを確かめ、**自分の評価が作った worktree だけ**を
+   `git worktree remove -- <確認したwork_dirの絶対パス>` で個別に削除する（force や一括 prune はしない）。
+   拒否されたものは残して絶対パスを報告する。全登録の削除を確認してから、作成時に控えた SESSION を
+   そのまま指定し、`uv run --no-project python .agents/scripts/agent_tmp.py rm "${SESSION:?}"` で
+   一時領域を削除する。Rebuild 前の SESSION も同じ手順で扱い、手書きの `rm -rf` は使わない。
+
+観測と制約の詳細は [agy runtime](../tools/agent_runner/runtimes/agy.rst) を参照する。
+各 run の `identity.provider` / `effort` / `cli_version` は観測できず null、`skill_versions` は空 map。
+`skill_sources` 未設定は CLI の native skill 探索に任せるが、読込みの完了・版は証明しない。
+`writes = false` は指示であり、読み取り専用 sandbox の保証ではない。
 
 ## CA 信頼ストアの確認（#815）
 
