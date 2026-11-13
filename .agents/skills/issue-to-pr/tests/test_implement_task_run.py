@@ -404,3 +404,27 @@ def test_cleanup_retains_unstopped_or_sensitive_attempt(fx: Fixture, field: str)
     assert record["cleanup"] == {"removed_worktrees": [], "retained": cleaned["retained"]}
     assert fx.output.is_dir()
     assert summary["work_dir"] in registered(fx.main)
+
+
+def test_accept_refusal_preserves_imported_task_record(fx: Fixture) -> None:
+    agent = fx.scenario(
+        "a", done(None, ["src/a.py", "src/new/c.py"]), steps=[WRITE_A, {"kind": "write", "path": "src/new/c.py"}]
+    )
+    fx.run(agent)
+
+    accepted = mod.accept(fx.output)
+    accept_file = fx.output / "accept.json"
+    first_accept_json = json.loads(accept_file.read_text(encoding="utf-8"))
+    assert accepted["helper_commit"] is True
+    assert first_accept_json == accepted
+    assert git(fx.feature, "rev-parse", "HEAD") == accepted["commit"]
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.feature, "rev-parse", "HEAD") == accepted["commit"]
+    assert json.loads(accept_file.read_text(encoding="utf-8")) == first_accept_json
+
+    cleaned = mod.cleanup(fx.output)
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["accept"] == first_accept_json
