@@ -197,52 +197,107 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
+def _lexical_span_end(text: str, index: int, limit: int, *, previous: str) -> int | None:
+    """Return the end of a limited quote or block-comment span, if one starts here.
+
+    Single quotes start only at a structural key/value position, not at an
+    apostrophe in prose. *previous* is the last non-whitespace character outside
+    a comment. A closed block comment starts at any ``/*`` in the scanned
+    container. An unclosed comment needs a whitespace/structural opener and
+    whitespace or the limit after it.
+    """
+    character = text[index]
+    if character in "\"'":
+        if character == "'":
+            if not previous or previous not in "{[,:":
+                return None
+        position = index + 1
+        while position < limit:
+            if text[position] == "\\":
+                position += 2
+            elif text[position] == character:
+                return position + 1
+            else:
+                position += 1
+        return limit
+    if not text.startswith("/*", index, limit):
+        return None
+    after = index + 2
+    close = text.find("*/", after, limit)
+    if close != -1:
+        return close + 2
+    if (index == 0 or text[index - 1].isspace() or text[index - 1] in "{}[],:") and (
+        after == limit or text[after].isspace()
+    ):
+        return limit
+    return None
+
+
+def _span_contains_object(text: str, start: int, end: int) -> bool:
+    """Find candidates inside a lexical span without interpreting its contents."""
+    return any(text[position] == "{" and _object_candidate(text, position) for position in range(start, end))
+
+
 def _malformed_array_tail(text: str, position: int, limit: int, *, examples: bool = False) -> bool:
     """Return whether a malformed array remainder holds an object candidate.
 
     This is the fallback for an element that is not valid standard JSON. The
-    rest of its line is scanned outside double-quoted strings; the scan
-    continues to the next line only when the line ends with a comma. A
-    closing ``]`` or ``)`` ends the array attempt as prose before an object.
+    Double quotes are tracked only to the end of the line; candidates inside
+    them do not establish an array wrapper. Single-quoted and block-comment
+    spans can cross lines and their object candidates do establish a wrapper.
+    Otherwise scanning continues to the next line only after a comma. A
+    ``]`` or ``)`` outside a recognized span ends the array attempt as prose.
     When *examples* is true, a closed inline code span is skipped so an object
     inside an explicit example is not a malformed array candidate. A span that
     ends on a later line is skipped as a unit and scanning resumes after it.
     """
     decoder = json.JSONDecoder()
+    prefix = text[:position].rstrip(_JSON_WHITESPACE)
+    previous = prefix[-1:]  # The array scanner may already have consumed a comma or scalar.
     while position < limit:
         line_end = text.find("\n", position, limit)
         if line_end == -1:
             line_end = limit
-        quote = False
-        escaped = False
         offset = position
         while offset < line_end:
             character = text[offset]
-            if quote:
-                if escaped:
-                    escaped = False
-                elif character == "\\":
-                    escaped = True
-                elif character == '"':
-                    quote = False
-            elif character == '"':
-                quote = True
-            elif examples and character == "`" and not _in_fence_marker(text, offset):
+            if character == '"':
+                # Entry detection is deliberately line-limited, unlike the extent
+                # scan after a wrapper has been established.
+                offset = cast(int, _lexical_span_end(text, offset, line_end, previous=previous))
+                previous = character
+                continue
+            span_end = _lexical_span_end(text, offset, limit, previous=previous)
+            if span_end is not None:
+                if character != "/":
+                    previous = character
+                if _span_contains_object(text, offset, span_end):
+                    return True
+                if span_end > line_end:
+                    position = span_end
+                    break
+                offset = span_end
+                continue
+            if examples and character == "`" and not _in_fence_marker(text, offset):
                 inline_end = _inline_code_end(text, offset, decoder)
                 if inline_end is not None:
                     if inline_end > limit:
                         return False
+                    previous = character
                     if inline_end > line_end:
                         position = inline_end
                         break
                     offset = inline_end
                     continue
+                previous = character
                 offset += 1
                 continue
             elif character in "])":
                 return False
             elif character == "{" and _object_candidate(text, offset):
                 return True
+            if character not in _JSON_WHITESPACE:
+                previous = character
             offset += 1
         else:
             if not text[position:line_end].rstrip().endswith(","):
@@ -268,8 +323,9 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
     decoded as JSON while they are valid, so standard whitespace around commas
     and the contents of strings do not change the decision. An element that is
     not valid JSON is scanned to the end of its line, and to the next line only
-    when the line ends with a comma. The scan stops at an unquoted ``]`` or
-    ``)``: a closed range such as ``[0, 1)`` and a bracketed note such as
+    when the line ends with a comma. Double quotes are line-limited at this
+    entry stage; single quotes and comments can cross lines. The scan stops at
+    a ``]`` or ``)`` outside a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
     ``[27" monitor]`` end like prose before an object and stay ordinary text.
     A closed inline example is skipped when *examples* is true, so its object
     does not make the array a malformed result container.
@@ -349,50 +405,50 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
     """Return the extent of the result container starting at *index*.
 
     The opening ``{`` or ``[`` is not decoded; braces and brackets outside
-    double-quoted strings are followed so a malformed result container is
-    consumed as a unit. *contains_object* reports whether an object candidate
+    recognized quoted strings and block comments are followed so a malformed
+    result container is consumed as a unit. *contains_object* reports whether an object candidate
     starts anywhere in that range, including one hidden by a quote: a later
     result is then rejected instead of being skipped. When *examples* is true,
     a closed inline code span or a closed code fence with an explicit non-JSON
     language, including a fence indented by up to three spaces, is skipped as
     an example and its object does not set *contains_object*; *contains_example* then asks the caller to resume
     ordinary scanning so a valid object inside the example stays a candidate.
-    Single quotes are ordinary characters; an unterminated container ends at
-    *limit*.
+    Single-quoted spans start at structural key/value positions; comments and
+    unterminated spans follow :func:`_lexical_span_end`. An unterminated
+    container ends at *limit*.
     """
     decoder = json.JSONDecoder()
     closers: list[str] = []
-    quote = False
-    escaped = False
     contains_object = False
     contains_example = False
     position = index
+    previous = ""
     end = limit
     while position < limit:
         character = text[position]
         if character == "{" and _object_candidate(text, position):
             contains_object = True
-        if examples and not quote and character in "`~":
+        span_end = _lexical_span_end(text, position, limit, previous=previous)
+        if span_end is not None:
+            if character != "/":
+                previous = character
+            contains_object = contains_object or _span_contains_object(text, position, span_end)
+            position = span_end
+            continue
+        if examples and character in "`~":
             fence = _fence_at(text, position)
             if fence is not None:
                 close = _closed_fence_end(text, fence)
                 if close is not None and _example_fence(fence):
                     contains_example = True
+                    previous = character
                     position = min(close.end, limit)
                     continue
-        if quote:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == '"':
-                quote = False
-        elif character == '"':
-            quote = True
-        elif examples and character == "`" and not _in_fence_marker(text, position):
+        if examples and character == "`" and not _in_fence_marker(text, position):
             inline_end = _inline_code_end(text, position, decoder)
             if inline_end is not None and inline_end <= limit:
                 contains_example = True
+                previous = character
                 position = inline_end
                 continue
         elif character in "{[":
@@ -403,6 +459,8 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
                 if not closers:
                     end = position + 1
                     break
+        if character not in _JSON_WHITESPACE:
+            previous = character
         position += 1
     return _ContainerExtent(end, contains_object, contains_example)
 
@@ -410,32 +468,30 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
 def _object_extent(text: str, index: int, limit: int) -> int:
     """Return the end of the object-shaped text starting at *index*.
 
-    The text is not decoded; braces outside quoted strings are followed so a
-    malformed object example is skipped as a unit and an object nested inside
+    The text is not decoded; braces outside recognized quotes and comments are
+    followed so a malformed object example is skipped as a unit and an object nested inside
     it is not picked up as an independent result. An unterminated object ends
     at *limit*.
     """
     depth = 0
-    quote: str | None = None
-    escaped = False
     position = index
+    previous = ""
     while position < limit:
         character = text[position]
-        if quote is not None:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == quote:
-                quote = None
-        elif character in "\"'":
-            quote = character
-        elif character == "{":
+        span_end = _lexical_span_end(text, position, limit, previous=previous)
+        if span_end is not None:
+            if character != "/":
+                previous = character
+            position = span_end
+            continue
+        if character == "{":
             depth += 1
         elif character == "}":
             depth -= 1
             if depth == 0:
                 return position + 1
+        if character not in _JSON_WHITESPACE:
+            previous = character
         position += 1
     return limit
 

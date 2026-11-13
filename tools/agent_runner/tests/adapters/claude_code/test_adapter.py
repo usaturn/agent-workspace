@@ -163,7 +163,10 @@ def test_collect_rejects_result_before_malformed_array(context: AdapterContext) 
     }
     blocked = {**done, "status": "BLOCKED", "incomplete": ["not complete"]}
     text = (
-        json.dumps(done) + '\nTested on the [27" monitor] only.\nCorrection:\n[1, `a\nb`, ' + json.dumps(blocked) + "]"
+        json.dumps(done)
+        + '\nTested on the [27" monitor] only.\nCorrection:\n[1, 3" label ]", '
+        + json.dumps(blocked)
+        + "]"
     )
     outcome = _collect(context, _result(text))
     assert outcome.receipt is not None
@@ -181,7 +184,7 @@ def test_collect_rejects_complete_result_inside_malformed_wrapper(context: Adapt
         "incomplete": [],
         "retained_paths": [],
     }
-    text = "```json\n" + '{"result": ' + json.dumps(inner) + ', "note": invalid}\n```'
+    text = "```json\n" + "{note: src/* c } */ result: " + json.dumps(inner) + "}\n```"
     outcome = _collect(context, _result(text))
     assert outcome.receipt is not None
     assert outcome.receipt.status == "response_failed"
