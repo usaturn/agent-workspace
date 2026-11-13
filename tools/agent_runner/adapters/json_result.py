@@ -204,8 +204,8 @@ def _lexical_span_end(
 
     Single quotes start only at a structural key/value position, not at an
     apostrophe in prose. *previous* is the last non-whitespace character outside
-    a comment. In array tails, *structural_double* also excludes a
-    double quote attached to an alphanumeric token (such as a measurement).
+    a comment. In array tails, *structural_double* excludes an unpaired
+    double quote after a digit when it resembles a measurement.
     Glob tokens are excluded locally before looking for a comment closer; an
     unclosed comment needs a whitespace/structural opener and whitespace or
     the limit immediately after it.
@@ -215,9 +215,13 @@ def _lexical_span_end(
         if character == "'":
             if not previous or previous not in "{[,:":
                 return None
-        elif structural_double and index > 0 and text[index - 1].isalnum():
-            # A measurement such as 27" is not the start of a string.
-            return None
+        elif structural_double and index > 0 and text[index - 1].isdigit():
+            following = text[index + 1 : index + 2]
+            line_end = text.find("\n", index + 1, limit)
+            if line_end == -1:
+                line_end = limit
+            if (not following or following.isspace() or following in "])") and '"' not in text[index + 1 : line_end]:
+                return None
         position = index + 1
         while position < limit:
             if text[position] == "\\":
@@ -231,6 +235,28 @@ def _lexical_span_end(
         return None
     after = index + 2
     if after < limit and text[after] in "./":
+        return None
+    # Recognize glob endings without searching into later prose for a closer.
+    # A single adjacent value (x/* ... */ or 1/* ... */) can be a comment.
+    token_start = index
+    while token_start > 0 and (text[token_start - 1].isalnum() or text[token_start - 1] in "_-./"):
+        token_start -= 1
+    path = text[token_start:index]
+    # A closer enclosed directly in a comment is not a glob ending.
+    content = after
+    while content < limit and text[content].isspace():
+        content += 1
+    if content < limit and text[content] in "}]":
+        end = content + 1
+        while end < limit and text[end].isspace():
+            end += 1
+        if text.startswith("*/", end, limit):
+            return end + 2
+    if after < limit and text[after] == "*" and not text.startswith("*/", after, limit):
+        return None
+    if after == limit or text[after] in "}]":
+        return None
+    if after < limit and text[after].isspace() and len(path) > 1 and not path.isdigit():
         return None
     close = text.find("*/", after, limit)
     if close != -1:
@@ -325,8 +351,8 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
     decoded as JSON while they are valid, so standard whitespace around commas
     and the contents of strings do not change the decision. An element that is
     not valid JSON is scanned to the end of its line, and to the next line only
-    when the line ends with a comma. The scan stops at an unquoted ``]`` or
-    ``)``: a closed range such as ``[0, 1)`` and a bracketed note such as
+    when the line ends with a comma. The scan stops at a ``]`` or ``)`` outside
+    a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
     ``[27" monitor]`` end like prose before an object and stay ordinary text.
     A closed inline example is skipped when *examples* is true, so its object
     does not make the array a malformed result container.
