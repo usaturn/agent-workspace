@@ -5,7 +5,7 @@ description: "GitHub の Issue を新しく起票するとき（「Issue を作�
 
 # Issue の起票・整形・評価
 
-Issue の書式は `.agents/issue-format.md` だけが定める。このスキルには写さない。GitHub への書き込みは、`scripts/publish_issue.py` の `draft` → 利用者の承認 → `publish` だけで行う。
+Issue の書式は `.agents/issue-format.md` だけが定める。このスキルには写さない。本文・タイトル・ラベル・コメントなどの通常投稿は `scripts/publish_issue.py` の `draft` → 利用者の承認 → `publish` で行い、直接書き込んで helper を迂回しない。既存 Issue の整理で承認された同一目的の統合元を閉じる場合に限り、`references/reshaping.md` の条件と順序を満たした後、重複ラベルの追加と duplicate close の 2 操作を行う。
 
 ## モードの選び方
 
@@ -33,11 +33,11 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 4. 承認を求めるなら、出力の `preview` の `preview.md` を**全文**、`draft` のパス、`sha256` とともに利用者に見せてターンを終える。問いを尋ねるなら、選択肢つきの問いに `draft` のパス・`sha256` を添えてターンを終える
 5. 返答を受け取ったら、問いへの答えなら案を直し、手順 2 に戻って新しい空のディレクトリへ `draft` を作り直して（`sha256` も新しくなる）手順 4 に戻る。承認なら `... publish_issue.py publish --draft <直近に見せた案のディレクトリ> --sha256 <直近に見せた値>` を実行する（`--draft` は、その `draft_saved` の `draft` の親のディレクトリで、`draft.json` ではない）
 
-案を見せた後に内容を変えたら、手順 5 のとおり `draft` を作り直して改めて承認を得る。
+案を見せた後に内容を変えたら、手順 5 のとおり `draft` を作り直して改めて承認を得る。ただし既存 Issue の新規分割で、承認案の指定箇所に新規先 URL を入れる場合だけ、`references/reshaping.md` の限定置換を承認済み操作として扱える。仮文字列入りの元 draft を作成前に verify して提示し、作成後は同じ segments の指定箇所だけを正しい登録先の実 URL に置き換え、新 draft を build・draft update・verify する。承認時の最終本文の指定箇所だけをその URL に置き換えたものと新本文が一致し、対象 repo/番号・操作・タイトル・ラベル・関係などの比較対象も一致することを機械的に確認する。それ以外の差は新しい preview・diff・SHA を提示し再承認を得る。公開には再 verify した新 draft の新 SHA を使い、古い SHA は使わない。新 SHA は利用者が直接承認した値ではなく承認済み限定置換から生成した値として示す。
 
 ## 承認
 
-**承認は、案を見せた後の利用者の返答だけ。** 最初の依頼は案の承認ではない。承認の前は、`publish`・`gh issue create`・`gh issue edit`・`gh issue comment`・`gh label create`・`gh api` の POST/PATCH/DELETE を実行しない。helper が止まっても、直接の書き込みで回避しない。
+**承認は、案を見せた後の対話での利用者の返答だけ。** 最初の依頼は案の承認ではない。複数 Issue の案も一回の返答でまとめて承認できる。承認の前は、`publish`・`gh issue create`・`gh issue edit`・`gh issue close`・`gh issue comment`・`gh label create`・`gh api` の POST/PATCH/DELETE を実行しない。helper が止まっても、直接の書き込みで回避しない。案変更の再承認には「投稿の流れ」の限定 URL 置換だけが例外となる。
 
 | よくある言い訳 | 実際 |
 |---|---|
@@ -45,13 +45,13 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 | 「非対話なので確認できないから起票する」 | 確認できないなら起票しない。`draft` まで行い、報告して終える |
 | 「書式に合っているので見せなくてよい」 | 書式に合うことは承認の代わりにならない。全文を見せる |
 | 「ラベルだけ先に作っておく」 | ラベルの作成も承認の対象。案に含め、`publish` に作らせる |
-| 「少し直しただけなので再承認は要らない」 | 変えたら `draft` を作り直し（投稿の流れの手順 5）、改めて承認を得る |
+| 「少し直しただけなので再承認は要らない」 | 限定 URL 置換を除き、`draft` を作り直し（投稿の流れの手順 5）、改めて承認を得る |
 
 次のどれかを考えたら止まる: 「承認済みとみなす」「作ってから見直してもらう」、案の要約だけで承認を求める、返答の前に `publish` を実行する。
 
 ## 非対話の実行
 
-案を見せた後に返答を受け取れない実行（Claude Code で `AskUserQuestion` がツールの一覧に無い `claude -p`、`pi -p`、agent-runner の担当、CI）では `publish` を実行しない。`draft` まで行い、`draft` のパス・`sha256`・尋ねたかった問い（選択肢つき）を報告して終える。helper は `CLAUDE_CODE_SESSION_ATTENDED=0`・`AGENT_RUNNER_DEPTH`・`CI` などで見分けられる実行の `publish` を `non_interactive` で拒否するが、`pi -p` は見分けられない。
+案を見せた後に返答を受け取れない実行（Claude Code で `AskUserQuestion` がツールの一覧に無い `claude -p`、`pi -p`、agent-runner の担当、CI）では `publish` も重複ラベル追加・close も実行しない。`draft` まで行い、`draft` のパス・`sha256`・尋ねたかった問い（選択肢つき）を報告して終える。helper は `CLAUDE_CODE_SESSION_ATTENDED=0`・`AGENT_RUNNER_DEPTH`・`CI` などで見分けられる実行の `publish` を `non_interactive` で拒否するが、`pi -p` は見分けられない。
 
 `AskUserQuestion` が無いことは、Claude Code でだけ非対話の印になる。Pi は対話のセッションでも持たず、自分が `pi -p` かも観察できない。どのランタイムでも、`publish` は承認の返答を受け取った後にだけ実行する。
 
@@ -72,7 +72,7 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 
 ## 後片付け
 
-`published` を返したら、この run で作った案のディレクトリ（作り直しで残った古い案も）と入力用のディレクトリをすべて消す（AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順 `agent_tmp.py rm` を使う。変数には `${VAR:?}` を付ける）。消せなければ完全パスを報告する。問い・承認待ちでターンを終えるとき、止まったとき、非対話の実行では残し、完全パスを報告する。
+通常の単票では `published` を返したら、この run で作った案のディレクトリ（作り直しで残った古い案も）と入力用のディレクトリをすべて消す（AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順 `agent_tmp.py rm` を使う。変数には `${VAR:?}` を付ける）。複数 Issue の整理では最初の `published` では消さず、承認済み案・snapshot・segments・URL 置換の比較元・実施結果を全操作完了まで保持し、完了時にその run の資料をまとめて同じガードで片付ける。消せなければ完全パスを報告する。問い・承認待ちでターンを終えるとき、途中停止時、非対話の実行では資料を残し、完全パスを報告する。途中停止からは現在の状態を読み、完了済みと未実施を区別して残りだけ進め、案の変化に必要な再承認を得る。
 
 ## ランタイムごとの違い
 

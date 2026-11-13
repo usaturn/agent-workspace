@@ -2,7 +2,7 @@
 
 既存の Issue を `.agents/issue-format.md` の書式へ組み直すときの手順。節・ラベル・機械可読ブロック・整形前の本文の保存の定義は同文書を読み、ここには写さない。投稿の流れ・承認・非対話・後片付けは `SKILL.md` に従う。ボードと子の管理対象、子の本文の節の置き場所は `planning-parallel-issues/references/issue-board.md` を読む。
 
-整形は、意味の整理をエージェントが行い、分割・合成・最終案の保存検査を `.agents/skills/issue-authoring/scripts/reshape_issue.py` が行う。この helper は GitHub へ接続も投稿もしない。GitHub への書き込みは、`publish_issue.py` の `draft update` → 承認 → `publish` だけを使う。`gh issue edit` や `gh api` の PATCH で迂回しない。
+整形は、意味の整理をエージェントが行い、分割・合成・最終案の保存検査を `.agents/skills/issue-authoring/scripts/reshape_issue.py` が行う。この helper は GitHub へ接続も投稿もしない。本文・タイトル・ラベルなどの通常投稿には既存の `publish_issue.py` の draft → 承認 → publish を使い、直接の編集や PATCH で迂回しない。同一目的の統合元を閉じるときだけ、下記 7 の条件を満たして重複ラベル追加と duplicate close を行う。
 
 ## 1. 対象を読む
 
@@ -19,6 +19,28 @@ gh api --paginate repos/<owner>/<repo>/labels > <入力ディレクトリ>/label
 - closed・空本文・HTML・CRLF・非 ASCII・コードの囲み・HTML コメントを含む本文も、そのまま snapshot に保存する。改行コードを変換しない。自分でファイルを読み書きするときも、`Path.read_text()` などの改行変換を使わず、UTF-8 のバイト列として読む
 - 現在のラベルは snapshot の `labels` を使う。本文の概要表より現在のラベルを優先し、昔の本文の分類へ戻さない。`planning:`・`implementation:` は変えない
 - 本文に管理対象があるかどうかにかかわらず、管理対象の外に独立した開始指示が無いか、`issue-board.md` の形に照らして確認する。既知の管理対象が無く、開始指示だけがある本文も通常の 1 スロットとして扱わない。境界が不明なら、推測して整形せず止まる
+
+### 関連 Issue の調査と整理の適格性
+
+snapshot 取得後、タイトルと通常本文から特徴語を選び、登録先を固定して軽く検索する。例えば次のように `is:issue` を付け、state は指定しない。全件収集は必須でない。結果が多ければ語を絞り、有力候補は `gh api repos/<owner>/<repo>/issues/<候補番号>` で現在の本文・state・番号・URL・`pull_request` を読み、対象自身と PR を除いて目的と受け入れ条件を比べる。
+
+```bash
+gh api -X GET search/issues -f q='<特徴語> repo:<owner>/<repo> is:issue' --jq '.items[] | [.number, .state, .title] | @tsv'
+```
+
+検索の終了状態も確認し、成功して候補が無い場合と、失敗して調査できなかった場合を区別する。検索語と候補番号、候補なし、または調査できずを「関連 Issue・依存関係」に短く記録する。失敗時も通常整形は続けられる。closed 候補は過去の類似としてのみ参照し、目的や関係を判断できなければ関連リンクに留める。
+
+統合・分割の参加者はすべて同じ登録 repo の open な通常 Issue に限る。各候補の repo・番号・`pull_request`・state と本文を確認する。対象自身が closed の場合は本文整形のみとし state を変えない。ボード・子マーカー・ledger・既存の管理対象を持つ Issue は整理の参加者から除き、この手順の既存の本文整形で保存する。管理対象の確認は 1 と 2 に従う。対象自身を同一目的の統合元として閉じる案なら本文保持を優先し、その調査記録は残す先の同欄に「元 #N の整形時の調査」と分かるように書く。
+
+### 整理案を決める
+
+prepare に進む前に、調査した目的と受け入れ条件を比較し、適格な候補があれば関連リンクだけで終わらせず、次の形を検討して具体案を作る。根拠が足りない関係は統合せず関連に留める。
+
+- **同一目的:** 例えば #101 と #102 が同じ目的なら、残す番号、閉じる番号、選んだ理由、引き継ぐ要件を示す。残す先の通常本文に元へのリンクと引き継ぐ要件を書く。閉じる元の現在の本文はそのまま保持し、整形も本文更新用 draft の作成もしない。元から先へのリンクは duplicate 記録に残す。archive に要件があるだけでは移動完了としない。
+- **部分重複:** A=X+Y、B=X+Z なら、例えば X を A の担当に集め、A の通常本文に X と固有 Y、B の通常本文に固有 Z を残す。B には X の担当先 A へのリンク、A には B へのリンクを書く。両方 open とし、固有要件を削らない。
+- **独立した目的の混在:** 移す目的に適切な既存 open Issue があれば優先し、無ければ新規分割を提案する。新規先の通常本文に元へのリンクと移す要件を書き、元の通常本文には残す固有要件と新規先へのリンクを残す。元の承認案では「新規 A の URL」など一意な仮文字列を使い、挿入箇所と対応先を明示する。分割だけを理由に元を閉じない。
+
+本文を更新する既存 Issue ごとに 1〜6 の snapshot、prepare、build、draft update、verify を行う。書式・archive・metadata・管理対象の保存は各節と `.agents/issue-format.md` に従う。新規先は `references/authoring.md` の既存の create 手順で元リンクを含む draft を作る。各 Issue の source ラベルは保持する。まとめて提示・承認する方法と公開順は 7 に従う。
 
 ## 2. 本文をスロットへ分ける（prepare）
 
@@ -109,7 +131,7 @@ uv run --project tools/devenv --locked \
 
 `preservation.ok` が `true` であることを確認する。成功判定は、管理対象の数・順序・バイト列、先頭の子マーカー、archive の復元結果が保存すべき本文（初回は snapshot 全体、移行は旧 archive の中身、再利用は既存の保存本文）と一致し、包みが期待する形（初回は再構成した本文と、包みに記録された保存日の summary から一意に作った包み。移行は再構成した本文と旧 summary から一意に作った包み。再利用は既存の包み）と一致し、archive が 1 つだけであることによる。初回の summary の日付は build を実行した日であり、verify を実行した日では判定しない。判定の定義は `.agents/issue-format.md` の「整形前の本文の保存」。`metadata_present` は metadata の有無を示す情報で、`false` でも正常であり、成功判定に含めない。`diff.patch` は archive と metadata を除いた本文の差分で、archive の写しで本文の削除が隠れない。
 
-`build` の `body.md` を手で直さない。内容を変えるときは、新しい snapshot で `prepare` からやり直す。
+`build` の `body.md` を手で直さない。内容を変えるときは、新しい snapshot で `prepare` からやり直す。ただし 7 の承認済み新規 URL の限定置換は、保存した同じ snapshot と segments を使い、指定箇所の置換後に新しい出力先で build からやり直す。
 
 `status: too_large`（終了コード 1）は、`original_length`・`managed_length`・`assembled_length`・`limit`・`remaining` を示して止まる。元の本文・管理対象・archive を削って通さない。metadata を含めた最終的な長さは `draft update` と `verify` でも検査される。`preservation_failed` も、管理対象や archive を書き換えずに止まる。
 
@@ -157,9 +179,11 @@ uv run --project tools/devenv --locked \
 - `too_large`・`preservation_failed` は、元の本文・管理対象・archive を削らずに止まる
 - `metadata` が `true` なら、最終 draft に metadata が入っている
 
-## 7. 見せる・承認・公開
+## 7. 整理案・承認・公開
 
-`verify` が成功してから、`SKILL.md` の投稿の流れに従って案を見せる。少なくとも次を全文で示す。
+### まとめて見せる・承認する
+
+`verify` が成功してから、`SKILL.md` の投稿の流れに従って各案をまとめて見せる。少なくとも次を全文で示す。
 
 - `preview.md` の全文（最終本文・タイトル・ラベル・警告を含む）
 - `verify` の `diff.patch` の全文（archive を除き、metadata を含む最終差分）
@@ -168,9 +192,39 @@ uv run --project tools/devenv --locked \
 - `draft.json` のパスと、archive に保存した元本文の存在
 - タイトル・ラベルを変える場合は、変更前と変更後
 
-承認は、この検査した案を見せた後の利用者の返答だけである。最初の依頼や「急いで」は承認ではない。非対話の実行では `draft` までで終わり、`publish` を実行しない。
+さらに、全対象の repo・番号・操作、タイトル/ラベルの変更、移す項目と担当、実行順、閉じる元と重複先を示す。閉じる元は現在本文の全文・番号・閉じる操作・重複先を示し、本文を変えないと明記する。新規分割の元も仮文字列入りで作成前に prepare → build → draft update → verify を済ませ、preview・diff・保存検査・SHA を他の案と一緒に示す。作成前に分かる書式・長さ・秘密・保存の問題を先に検出する。
 
-承認後にだけ、見せた SHA を渡して公開する。
+承認は、この一連の案を見せた後の対話での利用者の返答だけで、一回の返答でまとめて承認できる。最初の依頼や「急いで」は承認ではない。非対話では案と次の操作を提示して終わり、`publish` もラベル追加も close も実行しない。移動先の更新が不要な場合も close には承認が必要で、helper の非対話拒否だけに依存しない。
+
+### 新規先 URL の限定置換
+
+承認後に新規先を作成したら応答を読み、正しい登録 repo の Issue URL であることを確認する。承認時の draft、編集済み segments、snapshot、対象・操作と関係を比較元として保持する。同じ編集済み segments の指定箇所だけを承認された新規先の実 URL に置き換え、新しい空の出力先で build → draft update → verify を行う。新旧 draft の最終本文・対象 repo/番号・操作・タイトル/ラベル/関係を機械的に比較する。例えば仮文字列が本文中に 1 回だけ現れる場合、次で承認済み draft と新 draft の差がその置換だけか検査できる。引数は保存した `draft.json`、新しい `draft.json`、仮文字列、確認済み URL の順に渡す。
+
+```bash
+uv run --no-project python - '承認時のdraft.jsonのパス' '新draft.jsonのパス' '仮文字列' '確認済みURL' <<'PY'
+import json
+import sys
+from pathlib import Path
+
+old = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+new = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+placeholder, url = sys.argv[3:5]
+if not placeholder or old["body"].count(placeholder) != 1:
+    raise SystemExit("仮文字列が指定箇所に一意でない")
+old["body"] = old["body"].replace(placeholder, url, 1)
+# 作成日時だけは案の保存ごとに変わる。他のフィールドはすべて比較する。
+old.pop("created_at")
+new.pop("created_at")
+if old != new:
+    raise SystemExit("URL 置換以外の差がある")
+PY
+```
+
+複数の URL を入れる場合も、承認された各指定箇所と対応先だけを置換した結果と新 draft を比較する。一致しない場合は新しい preview・diff・SHA と変更分を示し再承認を得る。再 verify と比較に成功した新 draft は新 SHA で publish する。古い SHA を使わず、新 SHA は利用者が直接承認した値ではなく承認された限定置換から生成した値として示す。実 URL への置換で `too_large` になったら元本文を削らず、作成済み URL と未実施の操作を報告して止まる。
+
+### 公開順
+
+承認後にだけ、単票ごとに見せた SHA（限定置換は上記の新 SHA）を渡して公開する。移動元にも移動先の役割がある場合は、要件ごとに保存確認を先に行い、順序が循環して一括で安全に公開できなければ止まって案を分け、再承認を得る。
 
 ```bash
 uv run --project tools/devenv --locked \
@@ -178,7 +232,21 @@ uv run --project tools/devenv --locked \
   --draft <draft のディレクトリ> --sha256 <verify と一致した sha256>
 ```
 
-`published`・`already_published` なら URL を報告し、`SKILL.md` の後片付けを行う。`draft_changed`・`conflict`・`labels_changed` は、最新を取得して `prepare` から作り直し、`verify` と承認をやり直す。実 Issue で試す場合も `publish` まで進めず、`prepare` → `build` → `draft update` → `verify` で止める（dry-run）。`non_interactive` は報告して終える。`uncertain` は送り直さず、GitHub の画面で結果を確かめるよう伝えて止まる。state・native の親子関係・依存関係は変えない。
+複数 Issue では次の順に進める。各本文の投稿は上記 helper を使い、結果を記録する。
+
+1. 承認された移動先を先に create または update する。更新不要の既存先も対象とする。
+2. 移動先の現在本文を `gh api repos/<owner>/<repo>/issues/<N>` で読み戻し、移す要件が archive だけでなく通常本文に載り、元へのリンクがあると確認する。
+3. 部分重複・分割は、確認した移動先へのリンクと固有要件を残して元を更新する。複数の移動でも、各移動先の保存を確認してからその要件を元から外す。同一目的で閉じる元の本文は更新しない。
+4. 案に含まれる全本文更新の成功と移動先の読戻しを確認後、残す先と閉じる元の repo・番号・通常 Issue・open 状態、承認済みの対応と対話での承認を再確認する。元の現在本文を読み直し、引き継ぐ要件に取りこぼしがなく、案を変える競合がないことを確認する。そのうえで承認された統合元だけに、次の 2 操作を順に行う。source ラベルは外さない。部分重複・分割だけでは close しない。
+
+   ```bash
+   gh issue edit <元> --repo <owner>/<repo> --add-label duplicate
+   gh issue close <元> --repo <owner>/<repo> --duplicate-of <先>
+   ```
+
+5. 失敗・競合・結果不明なら停止し、済んだ操作・確認済み URL・未実施操作・次に確認するものを報告する。本文更新の失敗・競合・結果不明の後に close しない。作成結果が不明なら再送しない。再開時は現在の状態を読み、実施済みを繰り返さず残りだけ行い、案が変われば必要な再承認を得る。
+
+`published`・`already_published` は URL を記録する。複数 Issue では全操作完了まで資料を保持し、`SKILL.md` の後片付けに従う。`draft_changed`・`conflict`・`labels_changed` は、最新を取得して `prepare` から作り直し、`verify` と承認をやり直す。実 Issue で試す場合も `publish` まで進めず、`prepare` → `build` → `draft update` → `verify` で止める（dry-run）。`non_interactive` は報告して終える。`uncertain` は送り直さず、GitHub の画面で結果を確かめるよう伝えて止まる。上記の承認された duplicate close を除き、state・native の親子関係・依存関係は変えない。
 
 ## 停止時の報告
 
@@ -188,4 +256,5 @@ uv run --project tools/devenv --locked \
 - helper が出した理由、`problems`、`findings`、長さと残り文字数
 - 対象の `owner/repo#N` と snapshot の SHA
 - 管理対象・archive・metadata を変更していないこと
-- 再開に使う snapshot・segments・draft のパス
+- 再開に使う snapshot・segments・承認済み draft・URL 置換の比較元・実施結果の完全パス
+- 複数 Issue の整理では、完了済みと未実施の操作、確認済み URL、次に確認する現状
