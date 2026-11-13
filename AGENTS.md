@@ -92,6 +92,7 @@
 - 対象リポジトリ（上記の分担を参照）の `origin/main` 向けの変更は、最新の `origin/main` から feature branch の worktree を作り、PR で取り込む。`main` へ commit しない
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
+- route check が `kind=workspace`（`usaturn/agent-workspace`）の PR 新規作成・本文更新は、Issue 経由・Issue 無しの直接作成とも `pr-authoring`（`.agents/skills/pr-authoring/SKILL.md`）を使い、`.agents/pr-format.md` の render/check を通した本文を既存の公開手順へ渡す。登録プロジェクトには適用せず、そのプロジェクトの既存手順に従う。公開権限・競合確認・検証・マージ条件は変えない
 - `projects.toml` で `ci_required = false` の登録先は CI の確認が不要。ワークスペース自身は料金の問題で CI を停止している。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
 - デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する
 
