@@ -1004,12 +1004,16 @@ def _artifact(review_dir: Path, value: object) -> Path | None:
     return path
 
 
-def verify_reviewer(result: Result, *, runtime: Runtime, pr: PrRef, head: str, review_dir: Path) -> ReviewerEntry:
+def verify_reviewer(
+    result: Result, *, runtimes: Mapping[str, Runtime], pr: PrRef, head: str, review_dir: Path
+) -> ReviewerEntry:
     """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
 
-    runtime は実際の担当（actual_agent）の runner 設定。agy は受け入れ前に必須の照合（runner の成功・停止・exit0 と
-    identity・帰属の照合）を行い、どの失敗も工程停止へ反映する。
+    runtimes は担当の ID から設定のランタイムへの対応。runtime は実際の担当（actual_agent）の runner 設定。
+    agy は受け入れ前に必須の照合（runner の成功・停止・exit0 と identity・帰属の照合）を行い、どの失敗も工程停止へ
+    反映する。同じ実行で失敗した agy 試行が残した未照合の成果も、fallback の成功に関わらず工程停止へ反映する。
     """
+    runtime = runtimes[result.actual_agent]
     attempt = result.attempts[-1] if result.attempts else None
     entry = ReviewerEntry(
         requested_agent=result.requested_agent,
@@ -1035,6 +1039,13 @@ def verify_reviewer(result: Result, *, runtime: Runtime, pr: PrRef, head: str, r
     acceptance_checks = True
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
+    # fallback が成功しても、同じ実行で失敗した agy 試行が残した未照合の成果は全件収集に入り得るので工程を止める。
+    # 成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
+    leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+    if leftover:
+        entry.identity_rejected = True
+        names = ", ".join(path.name for path in leftover)
+        return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
     if not isinstance(attempt.payload, dict):
         return reject("payload", "payload が JSON object ではない")
     payload = attempt.payload
@@ -1836,10 +1847,11 @@ def _review_batch(
     if saved is None:
         raise LoopError(5, "after_run", f"後処理の後の結果 {output_dir / 'result.json'} を読めない。再実行しない")
     batch = saved
+    agent_runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in config.agents.items()}
     entries = [
         verify_reviewer(
             item,
-            runtime=config.agents[item.actual_agent].runtime,
+            runtimes=agent_runtimes,
             pr=run.pr,
             head=cycle.head,
             review_dir=review_dir,
@@ -1848,7 +1860,6 @@ def _review_batch(
     ]
     # 回収前に診断を保存する。保存不能ならログを含む出力を保持する。
     unsaved = False
-    agent_runtimes = {name: agent.runtime for name, agent in config.agents.items()}
     for item, entry in zip(batch.results, entries, strict=True):
         keep_rejected_request(item, entry, work / "requests")
         if not keep_diagnostic(item, entry, work / "diagnostics", output_dir, agent_runtimes):

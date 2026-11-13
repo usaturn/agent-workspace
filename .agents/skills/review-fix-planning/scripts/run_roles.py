@@ -37,7 +37,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
-from tools.agent_runner.models import BatchResult, Result  # noqa: E402
+from tools.agent_runner.models import BatchResult, Result, Runtime  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
@@ -489,6 +489,31 @@ def fix_context(request: Mapping[str, Any], data: RoleInput, config: Config) -> 
     }
 
 
+def _self_review_leftover_agy(result: Result, runtimes: Mapping[str, Runtime], data: RoleInput) -> list[Path]:
+    """外部 self-review で失敗した agy 試行が残した未照合の成果。review_dir は失敗した agy 試行の payload から取る。
+
+    fallback の実担当が agy でなくても先行する agy 試行の成果を見落とさない。成果を残さない失敗は空リストを返し、
+    正常な fallback を妨げない。保存済み成果は変更・削除しない。
+    """
+    for attempt in result.attempts:
+        if runtimes.get(attempt.agent_id) != "agy":
+            continue
+        if attempt.state == "success" and attempt.exit_code == 0:
+            continue
+        payload = attempt.payload
+        if not isinstance(payload, dict):
+            continue
+        try:
+            reviews_root = review_target.repository_reviews_root(
+                review_target.default_parent_root(), data.pr.repository
+            )
+            review_dir = review_identity.self_review_dir(payload, reviews_root=reviews_root, pr_number=data.pr.number)
+        except ValueError, review_target.TargetError, WorkspaceError:
+            continue
+        return review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+    return []
+
+
 def _validate_self_review(
     batch: BatchResult, selected: Config, data: RoleInput
 ) -> tuple[BatchResult, list[dict[str, Any]]]:
@@ -499,11 +524,17 @@ def _validate_self_review(
     """
     errors: list[dict[str, Any]] = []
     results: list[Result] = []
+    runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in selected.agents.items()}
     for result in batch.results:
         if result.role == "self-review" and result.state == "success":
-            runtime = selected.agents[result.actual_agent].runtime
-            if runtime == "agy":
-                try:
+            runtime = runtimes[result.actual_agent]
+            try:
+                # 実担当が agy でなくても、同じ実行で失敗した agy 試行が残した未照合の成果は受け入れない
+                leftover = _self_review_leftover_agy(result, runtimes, data)
+                if leftover:
+                    names = ", ".join(path.name for path in leftover)
+                    raise ValueError(f"failed agy attempt left unvalidated artifacts: {names}")
+                if runtime == "agy":
                     payload = result.attempts[-1].payload if result.attempts else None
                     if not isinstance(payload, dict):
                         raise ValueError("self-review payload is not a success object")
@@ -522,11 +553,11 @@ def _validate_self_review(
                         reviewed_head=data.revision,
                         review_dir=review_dir,
                     )
-                except (ValueError, review_target.TargetError, WorkspaceError) as error:
-                    errors.append(
-                        {"request_id": result.request_id, "actual_agent": result.actual_agent, "reason": str(error)}
-                    )
-                    result = result.model_copy(update={"state": "invalid_result"})
+            except (ValueError, review_target.TargetError, WorkspaceError) as error:
+                errors.append(
+                    {"request_id": result.request_id, "actual_agent": result.actual_agent, "reason": str(error)}
+                )
+                result = result.model_copy(update={"state": "invalid_result"})
         results.append(result)
     if not errors:
         return batch, errors

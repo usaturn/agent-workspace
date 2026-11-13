@@ -5,6 +5,8 @@
 比較する runtime は caller の runner 設定と実際の agent_id から決める。payload の runtime は検査方式の
 選択に使わない。他 runtime の既存の受け入れは変えない（agy 以外はここでは追加の要求をしない）。
 失敗は理由付きの ValueError。保存済みの Markdown・findings は書き換えない。
+成功した実 attempt の照合（validate_result）に加えて、同じ実行で失敗した agy 試行が残した未照合の成果を
+検出する検査（failed_agy_artifacts）も両方が使う。fallback の成功で先行 attempt の成果を見落とさないため。
 """
 
 from __future__ import annotations
@@ -192,6 +194,38 @@ def validate_result(
         raise ValueError("stopped attempt identity does not match this attempt's init observation")
     if reviewer.get("model") != model or provenance.get("session_id") != session_id:
         raise ValueError("saved reviewer model/session_id does not match this attempt's init observation")
+
+
+def failed_agy_artifacts(
+    result: Result,
+    *,
+    runtimes: Mapping[str, Runtime],
+    review_dir: Path,
+) -> list[Path]:
+    """同じ実行で失敗した agy 試行がレビューディレクトリに残した未照合の成果のパス。
+
+    runtime は各 attempt の agent_id の runner 設定から決める（実担当や payload の runtime ではない）。
+    fallback が成功して実担当が agy でなくても、先行する agy 試行の成果を見落とさない。照合できるのは
+    成功した実 attempt だけなので、失敗した agy 試行の成果は未照合のまま後続の全件収集に入り得る。caller は
+    工程を止める。成果を残さない失敗（起動失敗・保存前の失敗）は空リストを返し、正常な fallback を妨げない。
+    停止を確認できない試行のファイルは生きた書き手が差し替えうるので見ない。保存済み成果は変更・削除しない。
+    """
+    leftover: list[Path] = []
+    for attempt in result.attempts:
+        if runtimes.get(attempt.agent_id) != "agy":
+            continue
+        if attempt.state == "success" and attempt.exit_code == 0:
+            continue
+        if not attempt.stop_confirmed:
+            continue
+        payload = attempt.payload
+        if not isinstance(payload, dict):
+            continue
+        for key in ("review_file", "findings_file"):
+            path = _artifact(review_dir, payload.get(key))
+            if path is not None and path not in leftover:
+                leftover.append(path)
+    return leftover
 
 
 def self_review_dir(payload: Mapping[str, Any], *, reviews_root: Path, pr_number: int) -> Path:
