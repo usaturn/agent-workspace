@@ -192,6 +192,62 @@ approval = "noninteractive"
 skill_sources = [".cursor/skills", ".claude/skills", ".agents/skills", ".codex/skills"]
 env = ["HOME", "PATH"]
 
+# Antigravity CLI。--effort は生成せず、起動時は model slug をそのまま渡す。
+# provider・skill_sources は指定せず、認証とスキル探索は agy の設定を使う。
+[agents.agy_gemini4-argon_high]
+runtime = "agy"
+command = ["agy"]
+model = "gemini-4-argon-high"
+model_key = "gemini-4-argon"
+effort = "high"
+approval = "noninteractive"
+env = ["HOME", "PATH"]
+
+[agents.agy_gemini4-hydrogen_high]
+runtime = "agy"
+command = ["agy"]
+model = "gemini-4-hydrogen-high"
+model_key = "gemini-4-hydrogen"
+effort = "high"
+approval = "noninteractive"
+env = ["HOME", "PATH"]
+
+# Orchestrator (Argon) は Argon と Hydrogen の共同動作で、Argon 単体とは区別する。
+[agents.agy_orchestrator-argon_default]
+runtime = "agy"
+command = ["agy"]
+model = "gemini-pro-orchestrator-g1-pro"
+approval = "noninteractive"
+env = ["HOME", "PATH"]
+
+[agents.agy_claude5-opus_high]
+runtime = "agy"
+command = ["agy"]
+model = "claude-opus-5-5-high"
+model_key = "opus"
+effort = "high"
+approval = "noninteractive"
+env = ["HOME", "PATH"]
+
+[agents.agy_claude5-sonnet_high]
+runtime = "agy"
+command = ["agy"]
+model = "claude-sonnet-5-5-high"
+model_key = "sonnet"
+effort = "high"
+approval = "noninteractive"
+env = ["HOME", "PATH"]
+
+# Carbon high は公式 catalog の選択値。アカウントでの提供状況は別途確認する。
+[agents.agy_gemini4-carbon_high]
+runtime = "agy"
+command = ["agy"]
+model = "gemini-4-carbon-high"
+model_key = "gemini-4-carbon"
+effort = "high"
+approval = "noninteractive"
+env = ["HOME", "PATH"]
+
 # 役割の期限（#616）。pr-review の全体予算に合わせて 45 分とし、implement だけ 90 分にする。
 # fix-check は呼び出し側（review-verify の dispatch.py・review-fix-planning の run_roles.py）が 1800 秒に切り詰める。
 [roles.inspect]
