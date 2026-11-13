@@ -202,8 +202,8 @@ def test_collect_rejects_broken_correction_inside_fence_crossed_by_inline_span(c
         "retained_paths": [],
     }
     text = (
-        "```json\n" + json.dumps(done) + "\n```\n"
-        'Fix `name is required:\n```json\n{"status": 123\n```\n'
+        ">     ```json\n>     " + json.dumps(done) + "\n>     ```\n"
+        'Fix `name is required:\n>     ```json\n>     {"status": 123\n>     ```\n'
         "Then `pytest` later."
     )
     outcome = _collect(context, _result(text))
