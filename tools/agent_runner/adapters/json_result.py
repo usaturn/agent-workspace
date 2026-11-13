@@ -198,30 +198,24 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
 
 
 def _lexical_span_end(
-    text: str, index: int, limit: int, *, previous: str, structural_double: bool = False
+    text: str, index: int, limit: int, *, previous: str, measurement_quote: int | None = None
 ) -> int | None:
     """Return the end of a limited quote or block-comment span, if one starts here.
 
     Single quotes start only at a structural key/value position, not at an
     apostrophe in prose. *previous* is the last non-whitespace character outside
-    a comment. In array tails, *structural_double* excludes an unpaired
-    double quote after a digit when it resembles a measurement.
-    Glob tokens are excluded locally before looking for a comment closer; an
-    unclosed comment needs a whitespace/structural opener and whitespace or
-    the limit immediately after it.
+    a comment. In array tails, *measurement_quote* identifies a quote
+    immediately after a decoded JSON number and followed by whitespace. A
+    closed block comment starts at any ``/*`` in the scanned container. An unclosed comment needs
+    a whitespace/structural opener and whitespace or the limit after it.
     """
     character = text[index]
     if character in "\"'":
         if character == "'":
             if not previous or previous not in "{[,:":
                 return None
-        elif structural_double and index > 0 and text[index - 1].isdigit():
-            following = text[index + 1 : index + 2]
-            line_end = text.find("\n", index + 1, limit)
-            if line_end == -1:
-                line_end = limit
-            if (not following or following.isspace() or following in "])") and '"' not in text[index + 1 : line_end]:
-                return None
+        elif index == measurement_quote and index + 1 < limit and text[index + 1] in _JSON_WHITESPACE:
+            return None
         position = index + 1
         while position < limit:
             if text[position] == "\\":
@@ -234,30 +228,6 @@ def _lexical_span_end(
     if not text.startswith("/*", index, limit):
         return None
     after = index + 2
-    if after < limit and text[after] in "./":
-        return None
-    # Recognize glob endings without searching into later prose for a closer.
-    # A single adjacent value (x/* ... */ or 1/* ... */) can be a comment.
-    token_start = index
-    while token_start > 0 and (text[token_start - 1].isalnum() or text[token_start - 1] in "_-./"):
-        token_start -= 1
-    path = text[token_start:index]
-    # A closer enclosed directly in a comment is not a glob ending.
-    content = after
-    while content < limit and text[content].isspace():
-        content += 1
-    if content < limit and text[content] in "}]":
-        end = content + 1
-        while end < limit and text[end].isspace():
-            end += 1
-        if text.startswith("*/", end, limit):
-            return end + 2
-    if after < limit and text[after] == "*" and not text.startswith("*/", after, limit):
-        return None
-    if after == limit or text[after] in "}]":
-        return None
-    if after < limit and text[after].isspace() and len(path) > 1 and not path.isdigit():
-        return None
     close = text.find("*/", after, limit)
     if close != -1:
         return close + 2
@@ -273,7 +243,9 @@ def _span_contains_object(text: str, start: int, end: int) -> bool:
     return any(text[position] == "{" and _object_candidate(text, position) for position in range(start, end))
 
 
-def _malformed_array_tail(text: str, position: int, limit: int, *, examples: bool = False) -> bool:
+def _malformed_array_tail(
+    text: str, position: int, limit: int, *, examples: bool = False, measurement_quote: int | None = None
+) -> bool:
     """Return whether a malformed array remainder holds an object candidate.
 
     This is the fallback for an element that is not valid standard JSON. The
@@ -295,7 +267,7 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
         offset = position
         while offset < line_end:
             character = text[offset]
-            span_end = _lexical_span_end(text, offset, limit, previous=previous, structural_double=True)
+            span_end = _lexical_span_end(text, offset, limit, previous=previous, measurement_quote=measurement_quote)
             if span_end is not None:
                 if character != "/":
                     previous = character
@@ -351,8 +323,9 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
     decoded as JSON while they are valid, so standard whitespace around commas
     and the contents of strings do not change the decision. An element that is
     not valid JSON is scanned to the end of its line, and to the next line only
-    when the line ends with a comma. The scan stops at a ``]`` or ``)`` outside
-    a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
+    when the line ends with a comma. Quoted and comment spans can cross lines,
+    and object candidates inside them are counted. The scan stops at a ``]``
+    or ``)`` outside a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
     ``[27" monitor]`` end like prose before an object and stay ordinary text.
     A closed inline example is skipped when *examples* is true, so its object
     does not make the array a malformed result container.
@@ -369,6 +342,7 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
         return False
     if isinstance(value, (dict, list)):
         return False
+    number_end = position if type(value) in (int, float) else None
     while True:
         while position < limit and text[position] in _JSON_WHITESPACE:
             position += 1
@@ -378,7 +352,7 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
         if character in "])":
             return False
         if character != ",":
-            return _malformed_array_tail(text, position, limit, examples=examples)
+            return _malformed_array_tail(text, position, limit, examples=examples, measurement_quote=number_end)
         position += 1
         while position < limit and text[position] in _JSON_WHITESPACE:
             position += 1
@@ -394,6 +368,7 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
             return _malformed_array_tail(text, position, limit, examples=examples)
         if _contains_object(value):
             return True
+        number_end = position if type(value) in (int, float) else None
 
 
 def _container_start(text: str, index: int, limit: int, *, examples: bool = False) -> bool:
