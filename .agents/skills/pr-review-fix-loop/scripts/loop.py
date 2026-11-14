@@ -61,6 +61,8 @@ FIX_ROLES = ("implement", "self-review", "fix-check")
 ROLES = ("inspect", *FIX_ROLES)
 OUTCOMES = ("fixes_pushed", "no_fix_needed", "stopped")
 STOP_REASON = re.compile(r"(?:permission|environment|external): \S.*", re.DOTALL)
+# commit の完全な SHA（GitHub の REST が返す形）
+SHA_PATTERN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 MAX_CYCLES_LIMIT = 10
 # 使い捨ての runner の出力を置く /tmp のディレクトリ名（AGENTS.md の「PR 修正ループの所有 worktree」と同じ接頭辞）
 TMP_PREFIX = "agent-workspace-pr-loop-"
@@ -199,6 +201,13 @@ class HerdrPane(StrictModel):
     reason: str | None = None
 
 
+class BaseMerge(StrictModel):
+    """base を取り込んだ merge commit とその親。親は GitHub の順序のまま（1 つ目が feature 側、2 つ目が base 側）。"""
+
+    commit: str
+    parents: list[str]
+
+
 class RunRecord(StrictModel):
     schema_: Literal["pr-review-fix-loop/v1"] = Field(default="pr-review-fix-loop/v1", alias="schema")
     kind: Literal["run"] = "run"
@@ -219,6 +228,8 @@ class RunRecord(StrictModel):
     notes: list[str] = Field(default_factory=list[str])
     # この項目より前に作った run には無い
     herdr_pane: HerdrPane | None = None
+    # --base-merge で渡された merge commit。この run のすべてのサイクルの依頼文に入れる
+    base_merge: BaseMerge | None = None
 
 
 RejectedStage = Literal["runner", "payload", "binding", "head", "artifacts"]
@@ -582,6 +593,10 @@ class PullState(StrictModel):
     head_sha: str
     head_ref: str
     merged_at: str | None = None
+    # REST の mergeable・mergeable_state・base.ref。mergeable は計算中なら null
+    mergeable: bool | None = None
+    mergeable_state: str | None = None
+    base_ref: str | None = None
 
     @property
     def open(self) -> bool:
@@ -609,8 +624,9 @@ class GitHub:
         try:
             value = cast(dict[str, Any], data)
             head = cast(dict[str, Any], value["head"])
+            base = cast(dict[str, Any], value["base"])
             # 正式な名前（base 側の full_name）を使う。大文字小文字の違う指定で、ロックや保存先が分かれないようにする
-            canonical = cast(str, cast(dict[str, Any], cast(dict[str, Any], value["base"])["repo"])["full_name"])
+            canonical = cast(str, cast(dict[str, Any], base["repo"])["full_name"])
             state = PullState(
                 repository=canonical,
                 number=value["number"],
@@ -620,16 +636,40 @@ class GitHub:
                 head_sha=head["sha"],
                 head_ref=head["ref"],
                 merged_at=value.get("merged_at"),
+                mergeable=value.get("mergeable"),
+                mergeable_state=value.get("mergeable_state"),
+                base_ref=base.get("ref"),
             )
         except (KeyError, TypeError, ValidationError) as error:
             raise LoopError(5, "github", f"{repository}#{number} の PR の応答を読めない") from error
         if (
             state.number != number
             or state.repository.lower() != repository.lower()
-            or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", state.head_sha) is None
+            or SHA_PATTERN.fullmatch(state.head_sha) is None
         ):
             raise LoopError(5, "github", f"{repository}#{number} の PR の応答が依頼と食い違う")
         return state
+
+    def commit_parents(self, repository: str, sha: str) -> list[str]:
+        """commit の親の SHA（GitHub の順序）。親の checkout は対象の commit を持たないので API で読む。"""
+        data = self._api(f"repos/{repository}/commits/{sha}")
+        try:
+            value = cast(dict[str, Any], data)
+            if value["sha"] != sha:
+                raise LoopError(5, "github", f"{repository}@{sha} の commit の応答が依頼と食い違う")
+            parents = [cast(str, cast(dict[str, Any], item)["sha"]) for item in cast(list[Any], value["parents"])]
+        except (KeyError, TypeError) as error:
+            raise LoopError(5, "github", f"{repository}@{sha} の commit の応答を読めない") from error
+        if any(SHA_PATTERN.fullmatch(parent) is None for parent in parents):
+            raise LoopError(5, "github", f"{repository}@{sha} の commit の応答が依頼と食い違う")
+        return parents
+
+    def compare_status(self, repository: str, base: str, head: str) -> str:
+        """``compare/<base>...<head>`` の status（identical・ahead・behind・diverged）。"""
+        data = self._api(f"repos/{repository}/compare/{base}...{head}")
+        if not isinstance(data, dict) or not isinstance(cast(dict[str, Any], data).get("status"), str):
+            raise LoopError(5, "github", f"{repository} の compare {base}...{head} の応答を読めない")
+        return cast(str, cast(dict[str, Any], data)["status"])
 
     def comments(self, repository: str, number: int) -> Any:
         """``gh api --paginate --slurp`` の出力（ページの配列）をそのまま返す。"""
@@ -950,9 +990,10 @@ def reviewer_prompt(
     head: str,
     comments_file: Path,
     runtimes: Mapping[str, str],
+    base_merge: BaseMerge | None = None,
 ) -> str:
     """全レビュアーに同じものを渡す依頼文。値は末尾の JSON ブロックに置く。"""
-    parameters = {
+    parameters: dict[str, Any] = {
         "pr_url": pr.url,
         "pr_head": head,
         "records_comments": str(comments_file),
@@ -961,33 +1002,53 @@ def reviewer_prompt(
         "helper": str(tool_root / ".agents/skills/pr-review/scripts/review_run.py"),
         "runtimes": dict(sorted(runtimes.items())),
     }
-    return (
-        "あなたは PR 修正ループのレビュアーとして、pr-review を非対話で 1 回だけ実行する。"
-        "値は末尾の JSON ブロックを使う。\n\n"
-        "1. 最初に `skill`（pr-review の SKILL.md）と、その参照文書（references/time-budget.md・evidence.md・"
+    steps = [
+        "最初に `skill`（pr-review の SKILL.md）と、その参照文書（references/time-budget.md・evidence.md・"
         "noninteractive.md）を全文読み、その手順に従う。"
         "`tool_root` は skill と helper の置き場所（source checkout）で、起動した cwd（runner の worktree）とは"
         "別の checkout である。skill・参照文書・helper は `tool_root` の版だけを使い、起動した cwd や他の checkout に"
         "ある同名のものは使わない（版の混用を防ぐため。`tool_root` の版を使うことはこの禁止に当たらない）。"
-        "helper は `helper` を `uv run --project <tool_root>/tools/devenv --locked python` で実行する。\n"
-        "2. prepare には `--pr <pr_url>`、`--runtime <runtimes の、自分の Request.agent_id の値>`、"
+        "helper は `helper` を `uv run --project <tool_root>/tools/devenv --locked python` で実行する。",
+        "prepare には `--pr <pr_url>`、`--runtime <runtimes の、自分の Request.agent_id の値>`、"
         "`--request <起動した cwd の親にある request.json>`、`--records-comments <records_comments>` を渡す。"
         "モデル名は pr-review のランタイムごとの規則に従う"
         "（Codex は省略、Pi は PI_PROVIDER と PI_MODEL を確かめる）。"
-        "`--review-commit` は付けない。complete も起動した cwd から呼ぶ。\n"
-        "3. prepare が返した reviewed_head が pr_head と違うときは、レビューせずに fail で終える"
-        "（PR の HEAD が動いた）。\n"
-        "4. してはいけないこと: 別のエージェントの起動・再委譲、追跡ファイルの変更、commit・push、"
+        "`--review-commit` は付けない。complete も起動した cwd から呼ぶ。",
+        "prepare が返した reviewed_head が pr_head と違うときは、レビューせずに fail で終える"
+        "（PR の HEAD が動いた）。",
+    ]
+    if base_merge is not None:
+        parameters["base_merge"] = base_merge.model_dump(mode="json")
+        steps.append(
+            "`base_merge` はこの PR に base を取り込んだ merge commit とその 2 つの親である。"
+            "PR 全体の差分に加えて、`git show --remerge-diff <base_merge.commit>` と 2 つの親"
+            "（`base_merge.parents`。1 つ目が feature 側、2 つ目が base 側）を読み、"
+            "競合の箇所で両側の変更が残っているかを確かめる"
+            "（merge-base からの差分には、解消で落として base と同じになった変更が現れないため）。"
+            "落ちた変更・両側の変更の食い違いは通常の指摘として報告する。",
+        )
+    steps.append(
+        "してはいけないこと: 別のエージェントの起動・再委譲、追跡ファイルの変更、commit・push、"
         "GitHub への書き込み（コメントを含む）、他のレビュアーの成果を読むこと、"
         "`./scripts/ci/verify.sh`・`./scripts/ci/verify-devenv.sh` の実行。"
         "冒頭の runner の writes=False と「この worktree だけ」の指示は、"
         "レビュー対象（prepare が作る review worktree の追跡ファイルを含む）・どの checkout の追跡ファイル・"
         "他のレビュアーの成果を変えないという意味で、"
         "冒頭に列挙された例外（helper が管理する実行記録・セッション・保存・ロックなど）はこれに当たらない。\n"
-        "保存は通常の helper を bash から呼び、sandbox の拒否は設定変更や別経路で再試行しない。\n"
-        "5. 最後に complete か fail の JSON を 1 回だけ返す。途中に説明文を出さない。"
-        "ランタイムが devin のときだけ、その JSON を 1 つの json コードフェンスで囲む。\n\n"
-        "```json\n" + json.dumps(parameters, ensure_ascii=False, indent=2) + "\n```\n"
+        "保存は通常の helper を bash から呼び、sandbox の拒否は設定変更や別経路で再試行しない。",
+    )
+    steps.append(
+        "最後に complete か fail の JSON を 1 回だけ返す。途中に説明文を出さない。"
+        "ランタイムが devin のときだけ、その JSON を 1 つの json コードフェンスで囲む。",
+    )
+    body = "".join(f"{number}. {step}\n" for number, step in enumerate(steps, start=1))
+    return (
+        "あなたは PR 修正ループのレビュアーとして、pr-review を非対話で 1 回だけ実行する。"
+        "値は末尾の JSON ブロックを使う。\n\n"
+        + body
+        + "\n```json\n"
+        + json.dumps(parameters, ensure_ascii=False, indent=2)
+        + "\n```\n"
     )
 
 
@@ -1265,6 +1326,7 @@ def start(
     config: Path | None = None,
     fresh_review: bool = False,
     issue_number: int | None = None,
+    base_merge: str | None = None,
     github: GitHub | None = None,
     parent_root: Path | None = None,
     tool_root: Path = ROOT,
@@ -1275,6 +1337,8 @@ def start(
         )
     if issue_number is not None and issue_number < 1:
         raise LoopError(2, "arguments", "--issue-number は正整数にする")
+    if base_merge is not None and SHA_PATTERN.fullmatch(base_merge) is None:
+        raise LoopError(2, "arguments", "--base-merge は完全な SHA（40 桁か 64 桁の小文字の 16 進）にする")
     options, assignments = check_options(
         max_cycles=max_cycles,
         hold_action=hold_action,
@@ -1290,6 +1354,20 @@ def start(
         raise LoopError(
             4, "pr_not_open", f"{repository}#{number} は open ではない（state={pull.state}、merged={pull.merged}）"
         )
+    merge: BaseMerge | None = None
+    if base_merge is not None:
+        # 親の checkout は対象リポジトリの commit を持たないので、検査は GitHub API で行う
+        parents = github.commit_parents(pull.repository, base_merge)
+        if len(parents) != 2:
+            raise LoopError(2, "arguments", f"--base-merge {base_merge[:12]} は 2 つの親を持つ merge commit ではない")
+        status = github.compare_status(pull.repository, base_merge, pull.head_sha)
+        if status not in ("identical", "ahead"):
+            raise LoopError(
+                2,
+                "arguments",
+                f"--base-merge {base_merge[:12]} は PR の HEAD の祖先ではない（compare status={status}）",
+            )
+        merge = BaseMerge(commit=base_merge, parents=parents)
     review_dir = review_dir_for(root, pull)
     tool_commit = git_output(tool_root, "rev-parse", "HEAD")
     warnings: list[str] = []
@@ -1315,6 +1393,7 @@ def start(
             assignments=assignments,
             started_at=now(),
             state="running",
+            base_merge=merge,
         )
         save_run(run_dir, run)
         # run を始めた後だけ変える（失敗する start や、別の run が使っている PR では変えない）
@@ -1358,16 +1437,30 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     pull = github.pull(run.pr.repository, run.pr.number)
     if not pull.open:
         raise LoopError(4, "pr_not_open", f"PR は open ではない（state={pull.state}、merged={pull.merged}）")
+    if pull.mergeable is False and pull.mergeable_state == "dirty":
+        # 競合中のレビューはマージが必ず止まるため無駄になる。サイクルを作らず、取り込みの手順へ渡す
+        raise LoopError(
+            4,
+            "base_conflict",
+            f"PR が base（{pull.base_ref}）と競合している（mergeable_state=dirty）。"
+            "サイクルを始めず、base-conflict の手順で base を取り込んで解消する",
+            next_command=command(
+                "finish",
+                "--run",
+                str(run_dir),
+                f"--abort=external: PR が base（{pull.base_ref}）と競合している（mergeable_state=dirty）",
+            ),
+        )
     notes: list[str] = []
     if existing and existing[-1].planning is not None and existing[-1].planning.commit not in (None, pull.head_sha):
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
     reused: list[ReusedReview]
     # fresh_review（再利用しない）でも、未照合の保存済み agy 成果が全件収集へ混ざらないよう同じ検査を通す
     config = load_review_config(run)
+    # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる
+    reuse = not run.options.fresh_review and not (run.base_merge is not None and number == 1)
     try:
-        reused = find_reusable(
-            Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=not run.options.fresh_review
-        )
+        reused = find_reusable(Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=reuse)
     except LoopError as error:
         error.next_command = command(
             "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
@@ -1779,6 +1872,7 @@ def _review_batch(
             head=cycle.head,
             comments_file=comments_file,
             runtimes=runtimes,
+            base_merge=run.base_merge,
         )
         try:
             batch = run_workflow(
@@ -2407,6 +2501,11 @@ def parser() -> argparse.ArgumentParser:
     begin.add_argument("--controller-model", required=True, help="司令塔の正確なモデル ID")
     begin.add_argument("--controller-runtime", required=True, choices=RUNTIMES)
     begin.add_argument("--issue-number", type=int, help="issue-to-pr が解決済みの対象 Issue 番号（表示用）")
+    begin.add_argument(
+        "--base-merge",
+        metavar="SHA",
+        help="base を取り込んだ merge commit の完全な SHA（司令塔が渡す内部の文脈。check-options の対象外）",
+    )
     _add_option_arguments(begin)
     begin.add_argument("--fresh-review", action="store_true", help="現在の HEAD の成果があってもレビュアーを起動する")
     check = commands.add_parser(
@@ -2453,6 +2552,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             config=args.config.resolve() if args.config else None,
             fresh_review=args.fresh_review,
             issue_number=args.issue_number,
+            base_merge=args.base_merge,
         )
     if name == "check-options":
         options, assignments = check_options(

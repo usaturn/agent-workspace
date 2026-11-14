@@ -1421,3 +1421,22 @@ def test_fresh_review_cycle_begin_still_checks_saved_agy_artifacts(loop: Any, en
     begun = loop.cycle_begin(run_dir, github=env.github)
     assert begun["review"]["mode"] == "run"
     assert begun["review"]["reused"] == []
+
+
+# --- base の取り込み（--base-merge） -------------------------------------------------------------------------------
+
+
+def test_base_merge_run_reviews_merge_head_without_reuse_and_passes_base_merge(loop: Any, env: Any) -> None:
+    """base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても再利用せず、依頼文に base_merge を届ける。"""
+    merge = env.merge_base_into_feature()
+    env.place_review(merge, "alpha")
+    started = env.start(base_merge=merge)
+    run_dir = Path(started["run_dir"])
+
+    begun = loop.cycle_begin(run_dir, github=env.github)
+    assert begun["review"]["mode"] == "run"
+    loop.review(run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root)
+
+    parameters = read(env.root / "copies" / "alpha.parameters.json")
+    assert parameters["base_merge"]["commit"] == merge
+    assert len(parameters["base_merge"]["parents"]) == 2
