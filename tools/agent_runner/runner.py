@@ -19,6 +19,12 @@ from typing import TypedDict, cast, get_args
 
 from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, LaunchSpec, load_adapter
 from tools.agent_runner.config import check_depth, validate_config
+from tools.agent_runner.diagnostics import (
+    classify_directory_error,
+    classify_worktree_exception,
+    diagnose_preparation_worktree,
+    valid_preparation_diagnostic,
+)
 from tools.agent_runner.environ import literal_environ, secret_values
 from tools.agent_runner.models import (
     Attempt,
@@ -27,6 +33,7 @@ from tools.agent_runner.models import (
     Config,
     Identity,
     Payload,
+    PreparationDiagnostic,
     Receipt,
     Request,
     Result,
@@ -261,13 +268,20 @@ def run_workflow(
         attempt_started = time.monotonic()
         paths: _Paths = {}
 
-        def finished(state: State, *, stop: bool = True, exit_code: int | None = None) -> Attempt:
+        def finished(
+            state: State,
+            *,
+            stop: bool = True,
+            exit_code: int | None = None,
+            preparation_diagnostic: PreparationDiagnostic | None = None,
+        ) -> Attempt:
             return Attempt(
                 agent_id=agent_id,
                 state=state,
                 elapsed_seconds=time.monotonic() - attempt_started,
                 stop_confirmed=stop,
                 exit_code=exit_code,
+                preparation_diagnostic=preparation_diagnostic,
                 **paths,
             )
 
@@ -296,6 +310,9 @@ def run_workflow(
         )
         try:
             directory.mkdir(parents=True, mode=0o700)
+        except Exception as error:
+            return finished("launch_failed", preparation_diagnostic=classify_directory_error(error))
+        try:
             preparation = await prepare_worktree(
                 repository,
                 commit,
@@ -306,9 +323,16 @@ def run_workflow(
                 stderr_path=prep_stderr,
                 secrets=tuple(secrets),
             )
-            if preparation.state is not None or not preparation.stop_confirmed or preparation.exit_code != 0:
-                state = preparation.state or "response_failed"
-                return finished(state, stop=preparation.stop_confirmed, exit_code=preparation.exit_code)
+        except Exception as error:
+            return finished("launch_failed", preparation_diagnostic=classify_worktree_exception(error))
+        if preparation.state is not None or not preparation.stop_confirmed or preparation.exit_code != 0:
+            state = preparation.state or "response_failed"
+            candidate = finished(state, stop=preparation.stop_confirmed, exit_code=preparation.exit_code)
+            diagnostic = valid_preparation_diagnostic(
+                diagnose_preparation_worktree(candidate, artifact_dir, process_state=preparation.state)
+            )
+            return candidate.model_copy(update={"preparation_diagnostic": diagnostic})
+        try:
             remaining = until - time.monotonic()
             if event.is_set():
                 return finished("interrupted")

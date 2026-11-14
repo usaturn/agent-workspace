@@ -51,6 +51,19 @@ CollectionReason = Literal[
 # 生出力に現れた result の status 宣言の有限分類。検証済みの成功を意味しない。
 CollectionTerminal = Literal["success", "error", "other", "ambiguous", "absent", "unreadable"]
 
+PreparationStage = Literal["attempt_directory", "worktree"]
+# 準備失敗の有限分類。パス・stderr 本文・秘密・例外文は値にしない。
+PreparationReason = Literal[
+    "destination_exists",
+    "destination_invalid",
+    "already_registered",
+    "lock_held",
+    "permission_denied",
+    "revision_invalid",
+    "launch_failed",
+    "unknown",
+]
+
 
 def _identifier(value: object) -> object:
     if isinstance(value, str) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
@@ -137,6 +150,19 @@ class CollectionDiagnostic(StrictModel):
 
     reason: CollectionReason | None = None
     terminal: CollectionTerminal
+
+
+class PreparationDiagnostic(StrictModel):
+    """Finite preparation-boundary classifications; never paths, stderr text, or secrets.
+
+    Existing instances are revalidated too: model_copy and model_construct bypass
+    validation, so their values must still be one of the finite classifications.
+    """
+
+    model_config = ConfigDict(revalidate_instances="always")
+
+    stage: PreparationStage
+    reason: PreparationReason
 
 
 class Agent(StrictModel):
@@ -271,6 +297,9 @@ class Attempt(StrictModel):
     # Finite collector classifications; diagnostic only, never used for state or fallback.
     # Records written before the field existed read as None.
     collection_diagnostic: CollectionDiagnostic | None = None
+    # Finite preparation-boundary classifications; diagnostic only, never used for state or fallback.
+    # Records written before the field existed read as None.
+    preparation_diagnostic: PreparationDiagnostic | None = None
 
 
 class Result(StrictModel):

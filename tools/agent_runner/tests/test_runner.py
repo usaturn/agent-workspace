@@ -16,7 +16,7 @@ from typing import cast
 
 import pytest
 
-from tools.agent_runner import environ, runner, workspace
+from tools.agent_runner import diagnostics, environ, runner, workspace
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.config import ConfigError, check_depth
 from tools.agent_runner.models import (
@@ -25,6 +25,7 @@ from tools.agent_runner.models import (
     CollectionDiagnostic,
     Config,
     Identity,
+    PreparationDiagnostic,
     Receipt,
     Role,
     State,
@@ -903,3 +904,140 @@ def test_devin_export_redaction_fault_never_reaches_collection(
     assert attempt.sensitive_paths == [attempt.request_path.parent / "export.json"]
     # The unredactable managed file still holds values; only its path is reported.
     assert "synthetic-token-7890" in (attempt.request_path.parent / "export.json").read_text(encoding="utf-8")
+
+
+def test_preparation_failure_diagnoses_only_preparation_without_leaking_secrets(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    canary = "prep-canary-" + uuid.uuid4().hex
+    _literal_env(monkeypatch, canary)
+    # 1. Real Git preparation failure with auth-like path, non-ASCII/newline, canary, and unknown stderr.
+    hook = repository / ".git/hooks/post-checkout"
+    hook.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "token = os.environ.get('SERVICE_TOKEN', '')\n"
+        'sys.stderr.write(f"unrecognized hook failure at {os.getcwd()} token={token}\\n")\n'
+        "sys.exit(128)\n"
+    )
+    hook.chmod(0o755)
+    auth_dir = tmp_path / "認証\nauthentication HTTP 401 Unauthorized"
+    auth_dir.mkdir()
+    cfg = configuration()
+    cfg.agents["a"].env = ["SERVICE_TOKEN"]
+    prep_batch = run_workflow(
+        cfg,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=auth_dir / "prep-run",
+        adapter_loader=lambda _: FakeAdapter(),
+    )
+    prep_attempt = prep_batch.results[0].attempts[0]
+    assert (prep_attempt.state, prep_attempt.exit_code, prep_attempt.stop_confirmed) == ("response_failed", 128, True)
+    assert prep_attempt.preparation_diagnostic == PreparationDiagnostic(stage="worktree", reason="unknown")
+    assert canary not in prep_batch.model_dump_json()
+    hook.unlink()
+
+    # 2. Control: healthy preparation followed by CLI exiting 128 must NOT get preparation_diagnostic.
+    cli_batch = run_workflow(
+        cfg,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=auth_dir / "cli-128-run",
+        adapter_loader=lambda _: FakeAdapter({"a": {"exit": 128}}),
+    )
+    cli_attempt = cli_batch.results[0].attempts[0]
+    assert (cli_attempt.state, cli_attempt.exit_code) == ("response_failed", 128)
+    assert cli_attempt.preparation_diagnostic is None
+
+    # 3. Control: healthy preparation followed by adapter.prepare exception must NOT get preparation_diagnostic.
+    class FailingPrepareAdapter(FakeAdapter):
+        def prepare(self, context: AdapterContext) -> LaunchSpec:
+            raise RuntimeError("adapter prepare boom")
+
+    adapter_batch = run_workflow(
+        cfg,
+        "audit",
+        "prompt",
+        repository,
+        output_dir=auth_dir / "adapter-fail-run",
+        adapter_loader=lambda _: FailingPrepareAdapter(),
+    )
+    adapter_attempt = adapter_batch.results[0].attempts[0]
+    assert adapter_attempt.state == "launch_failed"
+    assert adapter_attempt.preparation_diagnostic is None
+
+
+def test_attempt_directory_and_unconfirmed_stop_preparation_boundaries(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # attempt_directory failure (read-only artifact_dir before attempt 2) gets attempt_directory stage.
+    run_out = tmp_path / "ro-artifact"
+
+    class LockingAdapter(FakeAdapter):
+        def prepare(self, context: AdapterContext) -> LaunchSpec:
+            run_out.chmod(0o555)
+            return super().prepare(context)
+
+    try:
+        ro_batch = run_workflow(
+            configuration(["a", "b"]),
+            "audit",
+            "prompt",
+            repository,
+            concurrency=1,
+            output_dir=run_out,
+            adapter_loader=lambda _: LockingAdapter(),
+        )
+    finally:
+        if run_out.exists():
+            run_out.chmod(0o700)
+    second_attempt = ro_batch.results[1].attempts[0]
+    assert second_attempt.state == "launch_failed"
+    assert second_attempt.preparation_diagnostic == PreparationDiagnostic(
+        stage="attempt_directory", reason="permission_denied"
+    )
+
+    # Unconfirmed stop during prepare_worktree must not read worktree.stderr.log to classify a reason.
+    def no_stop(_: object) -> bool:
+        return False
+
+    monkeypatch.setattr("tools.agent_runner.process._stop_confirmed", no_stop)
+    hook = repository / ".git/hooks/post-checkout"
+    hook.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stderr.write(\"fatal: '/tmp/wt' is a missing but already registered worktree;\\n\")\n"
+        "sys.exit(128)\n"
+    )
+    hook.chmod(0o755)
+    unconfirmed_batch = run_workflow(
+        configuration(),
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "unconfirmed-prep",
+        adapter_loader=lambda _: FakeAdapter(),
+    )
+    unconfirmed_attempt = unconfirmed_batch.results[0].attempts[0]
+    assert not unconfirmed_attempt.stop_confirmed
+    assert unconfirmed_attempt.preparation_diagnostic == PreparationDiagnostic(stage="worktree", reason="unknown")
+
+
+def test_ambiguous_or_auth_quoted_git_stderr_stays_safe() -> None:
+    # Auth-like text inside quoted path with a single valid registration error classifies accurately.
+    quoted = (
+        "Preparing worktree (detached HEAD abc1234)\n"
+        "fatal: '/tmp/認証\nHTTP 401 Unauthorized\nauthentication/worktree' "
+        "is a missing but already registered worktree;\n"
+        "use 'add -f' to override, or 'prune' or 'remove' to clear\n"
+    )
+    assert diagnostics.classify_preparation_stderr(quoted) == "already_registered"
+    # Multiple distinct causes in one stderr must not be guessed into a single specific reason.
+    ambiguous = (
+        "error: Unable to create '/tmp/repo/.git/packed-refs.lock': File exists.\n"
+        "fatal: could not create leading directories of '/tmp/wt/.git': Permission denied\n"
+    )
+    assert diagnostics.classify_preparation_stderr(ambiguous) == "unknown"

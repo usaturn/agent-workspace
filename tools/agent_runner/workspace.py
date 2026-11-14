@@ -22,16 +22,22 @@ from pathlib import Path
 
 from tools.agent_runner.adapters import LaunchSpec
 from tools.agent_runner.environ import literal_environ
-from tools.agent_runner.models import AuditReason, CheckoutAudit
+from tools.agent_runner.models import AuditReason, CheckoutAudit, PreparationReason
 from tools.agent_runner.process import ProcessResult, execute
 
 
 class WorkspaceError(Exception):
     """Workspace operation failed without exposing Git diagnostics."""
 
-    def __init__(self, reason: AuditReason = "audit_unavailable") -> None:
+    def __init__(
+        self,
+        reason: AuditReason = "audit_unavailable",
+        *,
+        preparation_reason: PreparationReason | None = None,
+    ) -> None:
         super().__init__("agent-runner workspace operation failed")
         self.reason: AuditReason = reason
+        self.preparation_reason: PreparationReason | None = preparation_reason
 
 
 class CheckoutSnapshot(dict[str, str | None]):
@@ -115,13 +121,12 @@ async def prepare_worktree(
     worker threads are used; deadline/cancellation and independent stop evidence
     have the same semantics as agent execution.
     """
-    if (
-        re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit) is None
-        or not repository.is_dir()
-        or destination.exists()
-        or destination.is_symlink()
-    ):
-        raise WorkspaceError()
+    if re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit) is None:
+        raise WorkspaceError(preparation_reason="revision_invalid")
+    if not repository.is_dir():
+        raise WorkspaceError(preparation_reason="unknown")
+    if destination.exists() or destination.is_symlink():
+        raise WorkspaceError(preparation_reason="destination_exists")
     return await execute(
         LaunchSpec(
             (
