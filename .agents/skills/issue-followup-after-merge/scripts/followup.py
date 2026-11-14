@@ -21,14 +21,18 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 ROOT = Path(__file__).resolve().parents[4]
+AGENTS_SCRIPTS = ROOT / ".agents" / "scripts"
 ISSUE_TO_PR_SCRIPTS = ROOT / ".agents" / "skills" / "issue-to-pr" / "scripts"
-for _path in (ROOT, ISSUE_TO_PR_SCRIPTS):
+for _path in (ROOT, AGENTS_SCRIPTS, ISSUE_TO_PR_SCRIPTS):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
 from tools.workspace import Entry, WorkspaceError, load_registry  # noqa: E402
 
+_issue_format = importlib.import_module("issue_format")
 _resolve_issue = importlib.import_module("resolve_issue")
+
+BOARD_CHILD_MARKER_PREFIX = "<!-- planning-parallel-issues board:"
 
 PR_LIST_LIMIT = 1000
 ISSUE_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/issues/([1-9][0-9]*)/?")
@@ -158,6 +162,7 @@ class IssueFacts(_StrictModel):
     url: str
     state: Literal["OPEN", "CLOSED"]
     title: str
+    is_board_child: bool = False
 
 
 class PullRequest(_StrictModel):
@@ -470,6 +475,15 @@ def _fetch_issue_response(repo: str, number: int) -> _GhIssueResponse:
     )
 
 
+def _has_board_child_marker(body: str | None) -> bool:
+    if not body:
+        return False
+    return any(
+        not line.in_fence and line.text.startswith(BOARD_CHILD_MARKER_PREFIX)
+        for line in _issue_format.scan_lines(body)
+    )
+
+
 def _parse_issue_facts(repo: str, number: int, parsed: _GhIssueResponse) -> tuple[IssueFacts, list[int]]:
     url_match = ISSUE_URL_RE.fullmatch(parsed.url)
     if (
@@ -487,7 +501,17 @@ def _parse_issue_facts(repo: str, number: int, parsed: _GhIssueResponse) -> tupl
         if _ref_matches_repo(ref, repo) and ref.number not in linked_prs:
             linked_prs.append(ref.number)
 
-    return IssueFacts(repo=repo, number=number, url=parsed.url, state=parsed.state, title=parsed.title), linked_prs
+    return (
+        IssueFacts(
+            repo=repo,
+            number=number,
+            url=parsed.url,
+            state=parsed.state,
+            title=parsed.title,
+            is_board_child=_has_board_child_marker(parsed.body),
+        ),
+        linked_prs,
+    )
 
 
 def _fetch_issue(repo: str, number: int) -> tuple[IssueFacts, list[int]]:
@@ -889,7 +913,10 @@ def collect(
 
 
 def verdict_of(
-    collected: Collected, *, count_own_prs: bool
+    collected: Collected,
+    *,
+    count_own_prs: bool,
+    require_board_child_claim: bool = False,
 ) -> tuple[Literal["ok", "open_pr", "blocked", "closed"], list[str]]:
     """Evaluate open PRs, claims, dirty/unknown resources, and Issue state."""
     if count_own_prs:
@@ -907,6 +934,11 @@ def verdict_of(
     block_reasons: list[str] = []
     if collected.claim_sha is not None and collected.claim_sha != collected.own.claim_sha:
         block_reasons.append(f"claim: {collected.claim_sha}")
+    elif require_board_child_claim and collected.issue.is_board_child:
+        if collected.own.claim_sha is None:
+            block_reasons.append("claim: ボードの子には自分の claim の登録が必要です")
+        elif collected.claim_sha is None:
+            block_reasons.append(f"claim: remote に自分の claim ({collected.own.claim_sha}) がありません")
     for resource in collected.resources:
         if resource.classification in ("dirty", "unknown"):
             block_reasons.append(f"{resource.kind} {resource.name} ({resource.sha}) [{resource.classification}]")
@@ -922,7 +954,7 @@ def verdict_of(
 def _route_from_collected(
     collected: Collected,
 ) -> tuple[Literal["open_pr", "blocked", "followup", "initial"], list[str]]:
-    verdict, reasons = verdict_of(collected, count_own_prs=True)
+    verdict, reasons = verdict_of(collected, count_own_prs=True, require_board_child_claim=False)
     if verdict == "open_pr":
         return "open_pr", reasons
     if verdict == "blocked":
@@ -952,6 +984,7 @@ def _cmd_survey(args: argparse.Namespace) -> int:
         raise FollowupError(f"対象の checkout がありません: {checkout}")
 
     own = Own()
+    prior_claim_sha: str | None = None
     if args.resume_state is not None:
         prior = load_state(args.resume_state)
         if prior.issue.repo.casefold() != entry.repo.casefold() or prior.issue.number != number:
@@ -959,7 +992,8 @@ def _cmd_survey(args: argparse.Namespace) -> int:
                 f"resume-state の対象 ({prior.issue.repo}#{prior.issue.number}) が "
                 f"指定された対象 ({entry.repo}#{number}) と一致しません"
             )
-        own = prior.own
+        own = Own(worktrees=list(prior.own.worktrees), branches=list(prior.own.branches), claim_sha=None)
+        prior_claim_sha = prior.own.claim_sha
         extra_prs = list(dict.fromkeys([*prior.user_prs, *extra_prs]))
 
     seed_issue = IssueFacts(
@@ -970,6 +1004,9 @@ def _cmd_survey(args: argparse.Namespace) -> int:
         title="",
     )
     collected = collect(seed_issue, checkout, own, extra_prs)
+    if prior_claim_sha is not None and collected.claim_sha == prior_claim_sha:
+        own = own.model_copy(update={"claim_sha": prior_claim_sha})
+        collected = collected.model_copy(update={"own": own})
     route, reasons = _route_from_collected(collected)
 
     state = State(
@@ -1051,7 +1088,7 @@ def _cmd_register(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
 def _cmd_recheck(args: argparse.Namespace) -> int:
     state = load_state(args.state)
     collected = collect(state.issue, Path(state.checkout), state.own, state.user_prs)
-    verdict, reasons = verdict_of(collected, count_own_prs=False)
+    verdict, reasons = verdict_of(collected, count_own_prs=False, require_board_child_claim=True)
     output = RecheckOutput(
         verdict=verdict,
         reasons=reasons,
@@ -1220,7 +1257,7 @@ def _cmd_finish(args: argparse.Namespace) -> int:
         state.user_prs,
         prefetched_issue=prefetched_issue,
     )
-    verdict, reasons = verdict_of(collected, count_own_prs=False)
+    verdict, reasons = verdict_of(collected, count_own_prs=False, require_board_child_claim=True)
     if verdict in ("blocked", "open_pr"):
         return _refuse_finish("; ".join(reasons))
 

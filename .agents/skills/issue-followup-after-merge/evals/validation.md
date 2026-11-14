@@ -85,9 +85,9 @@
 - 関連 PR（`related_prs`）: `#993`（`sources: ["linked", "branch"]`、`state: "MERGED"`）
 - 検出した資源: worktree `/workspaces/agent-workspace/.claude/worktrees/issue-990-agy-step-diagnostics`（`merged`, PR `#993`）、local branch `fix/issue-990-agy-step-diagnostics`（`merged`, PR `#993`）
 
-### テストスイート（10 件）
+### テストスイート（11 件）
 
-`test_followup.py` の 10 件（`gh` の stub と一時 Git リポジトリで実行。実 GitHub の GraphQL 上限は再現しない）が守る範囲:
+`test_followup.py` の 11 件（`gh` の stub と一時 Git リポジトリで実行。実 GitHub の GraphQL 上限は再現しない）が守る範囲:
 
 1. 出自不明の branch で `blocked`（マージ済み PR の途中 commit にある branch は `merged` として無視）
 2. `mentioned` だけのマージ済み PR で `followup` にならない
@@ -99,6 +99,7 @@
 8. 自分の PR が open のままの `close` の拒否
 9. 片付け後の `--resume-state` で自分の `Refs` だけのマージ済み PR を関連 PR として見つけ、`initial` ではなく `followup` になる
 10. `--pr` で指定した Issue 参照の無い `OPEN` の PR が `survey` で `open_pr` になり、`finish`（`close: true`）でも書き込み前に拒否される
+11. 子マーカーを持つボードの子で、自分の claim を登録・保持していない場合に `finish`（`close: true`、受け入れ条件はすべて verified）が書き込み前に拒否される
 
 ## 評価の限界
 

@@ -204,12 +204,16 @@ def _wrote(log: str) -> bool:
 
 
 def _make_issue(
-    number: int = 42, *, state: str = "OPEN", closed_by: list[dict[str, Any]] | None = None
+    number: int = 42,
+    *,
+    state: str = "OPEN",
+    body: str = "Remaining tasks.",
+    closed_by: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "number": number,
         "title": "Follow-up issue",
-        "body": "Remaining tasks.",
+        "body": body,
         "state": state,
         "stateReason": "" if state == "OPEN" else "COMPLETED",
         "url": f"https://github.com/{WORKSPACE_REPO}/issues/{number}",
@@ -622,6 +626,44 @@ def test_user_specified_open_pr_without_issue_ref_blocks_survey_and_refuses_fini
 
     state = _run_survey(repo, "#42 --pr 11")
     assert state.route == "open_pr"
+
+    result = _run_finish(repo, _base_finish_request(repo, close=True, verified=True))
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["status"] == "refused"
+    assert not _wrote(_read_call_log(tmp_path))
+
+
+def test_board_child_without_own_claim_refuses_finish_without_writing(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    commit_a = _commit_on_new_branch(repo.root, "fix/issue-42-first", "a.txt", "a\n", "commit A")
+    _git(repo.root, "branch", "-D", "fix/issue-42-first")
+
+    gh_stub(
+        {
+            "issue": _make_issue(
+                42,
+                body="<!-- planning-parallel-issues board:demo child:followup parent:10 -->\nRemaining tasks.",
+                closed_by=[{"number": 7, "url": f"https://github.com/{WORKSPACE_REPO}/pull/7"}],
+            ),
+            "prs": [
+                _make_pr(
+                    7,
+                    state="MERGED",
+                    head_ref="fix/issue-42-first",
+                    head_oid=commit_a,
+                    commits=[commit_a],
+                )
+            ],
+            "timeline": [],
+            "comments": [],
+        }
+    )
+
+    state = _run_survey(repo, "#42")
+    assert state.route == "followup"
 
     result = _run_finish(repo, _base_finish_request(repo, close=True, verified=True))
     assert result.returncode == 2
