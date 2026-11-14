@@ -21,7 +21,9 @@ object keeps the usual selection. A closed inline code span or a closed code
 fence with an explicit non-JSON language is an example: a malformed container
 inside it does not reject the response and an object nested in that broken
 container is not rescued, while a valid object inside the example remains a
-normal candidate.
+normal candidate. A code fence may also open on a list item line, after one
+bullet or ordered marker; the item's content column bounds its closing
+lines, and a line carrying a list marker never closes a fence.
 """
 
 import json
@@ -40,12 +42,15 @@ class _Fence(NamedTuple):
     start: int
     depth: int
     indent: int
+    item: bool
 
 
 class _FencePrefix(NamedTuple):
     start: int
     depth: int
     indent: int
+    column: int
+    item: bool
 
 
 class _FenceClose(NamedTuple):
@@ -57,6 +62,7 @@ class _ContainerLine(NamedTuple):
     depth: int
     indent: int
     content: bool
+    column: int
 
 
 class _ContainerExtent(NamedTuple):
@@ -105,20 +111,34 @@ def _line_start(text: str, index: int) -> bool:
 
 
 def _fence_prefix(text: str, index: int, line_end: int) -> _FencePrefix | None:
-    """Parse the whitespace and blockquote prefix of a fence line.
+    """Parse the whitespace, blockquote, and list marker prefix of a fence line.
 
     Return the marker start offset in the original text, the ``>`` quote
-    depth, and the effective indent in columns, or ``None`` when no fence
-    marker follows the prefix. Spaces and tabs before the first ``>`` and
-    between quote markers are unlimited, and a ``>`` needs no following
-    whitespace. The effective indent is the leading whitespace without
-    quotes, or the whitespace after the last ``>`` with quotes: one literal
-    space right after a ``>`` is the quote separator and does not count,
-    while a tab always counts, advancing to the next four-column tab stop.
+    depth, the effective indent in columns, the absolute-column indent, and
+    whether a list marker opened the fence, or ``None`` when no fence marker
+    follows the prefix. Spaces and tabs before the first ``>`` and between
+    quote markers are unlimited, and a ``>`` needs no following whitespace.
+    The effective indent is the leading whitespace without quotes, or the
+    whitespace after the last ``>`` with quotes: one literal space right
+    after a ``>`` is the quote separator and does not count, while a tab
+    always counts, advancing to the next four-column tab stop.
+
+    One list marker may follow the quote prefix: ``-``, ``*``, ``+``, or one
+    to nine digits with ``.`` or ``)``. One to four columns of whitespace
+    must separate it from the fence marker; a wider gap is indented code
+    inside the item, and no gap or a second marker is not a fence. With a
+    list marker, *column* is the item's content column ``W``; without one it
+    is the indent at the quote depth. Both count absolute columns from the
+    start of the original line, tabs advancing to the next four-column tab
+    stop, minus the quote content start: the column after the last ``>``
+    plus one separator column when a space or tab follows it (a tab spends
+    only one column on the separator).
     """
     position = index
     depth = 0
     indent = 0
+    column = 0
+    content_start = 0
     after_quote = False
     while position < line_end:
         character = text[position]
@@ -126,28 +146,60 @@ def _fence_prefix(text: str, index: int, line_end: int) -> _FencePrefix | None:
             depth += 1
             indent = 0
             after_quote = True
+            column += 1
+            content_start = column
+            if position + 1 < line_end and text[position + 1] in " \t":
+                content_start += 1
         elif character == " ":
             if after_quote:
                 after_quote = False
             else:
                 indent += 1
+            column += 1
         elif character == "\t":
             after_quote = False
             indent += 4 - indent % 4
+            column += 4 - column % 4
         else:
             break
         position += 1
-    if position >= line_end or text[position] not in "`~":
+    if position >= line_end:
         return None
-    return _FencePrefix(position, depth, indent)
+    if text[position] in "`~":
+        return _FencePrefix(position, depth, indent, column - content_start, False)
+    marker_end = position
+    if text[position] in "-*+":
+        marker_end += 1
+    else:
+        while marker_end < line_end and marker_end - position < 9 and text[marker_end] in "0123456789":
+            marker_end += 1
+        if marker_end == position or marker_end >= line_end or text[marker_end] not in ".)":
+            return None
+        marker_end += 1
+    if marker_end >= line_end or text[marker_end] not in " \t":
+        return None
+    gap_start = column + marker_end - position
+    gap_end = gap_start
+    scan = marker_end
+    while scan < line_end and text[scan] in " \t":
+        if text[scan] == "\t":
+            gap_end += 4 - gap_end % 4
+        else:
+            gap_end += 1
+        scan += 1
+    if not 1 <= gap_end - gap_start <= 4 or scan >= line_end or text[scan] not in "`~":
+        return None
+    return _FencePrefix(scan, depth, indent, gap_end - content_start, True)
 
 
 def _fence_line(text: str, index: int) -> _Fence | None:
     """Parse a code fence line at *index*, if one starts there.
 
-    The marker may follow leading whitespace and a blockquote prefix; the
-    original marker offset, quote depth, and effective indent are kept so
-    every fence consumer shares the same boundary.
+    The marker may follow leading whitespace, a blockquote prefix, and one
+    list marker; the original marker offset, quote depth, and effective
+    indent are kept so every fence consumer shares the same boundary. A
+    fence opened on a list item line keeps the item flag and the item's
+    content column ``W`` as its indent.
     """
     line_end = text.find("\n", index)
     if line_end == -1:
@@ -163,7 +215,8 @@ def _fence_line(text: str, index: int) -> _Fence | None:
     info = text[start + size : line_end].strip()
     if marker == "`" and "`" in info:
         return None
-    return _Fence(marker, size, info, line_end, start, prefix.depth, prefix.indent)
+    indent = prefix.column if prefix.item else prefix.indent
+    return _Fence(marker, size, info, line_end, start, prefix.depth, indent, prefix.item)
 
 
 def _in_fence_marker(text: str, index: int) -> bool:
@@ -181,13 +234,17 @@ def _fence_at(text: str, index: int) -> _Fence | None:
 
 
 def _container_line(text: str, index: int, line_end: int, depth: int) -> _ContainerLine | None:
-    """Return the quote depth of a line and its indent at the opening's level.
+    """Return the quote depth of a line and its indents at the opening's level.
 
     The indent is measured where the prefix crosses the opening's quote
     *depth*: the leading whitespace when *depth* is zero, or the whitespace
     after the *depth*-th ``>`` and before a deeper ``>`` or the line content,
     where one space right after that ``>`` is the quote separator and does
-    not count. *content* reports whether a character follows the prefix, so
+    not count. *column* measures the same indent in absolute columns from
+    the start of the original line, tabs advancing to the next four-column
+    tab stop, minus the quote content start: the column after the
+    *depth*-th ``>`` plus one separator column when a space or tab follows
+    it. *content* reports whether a character follows the prefix, so
     quote markers that only continue the opening's level stay inside the
     container. A whitespace-only line is ``None`` and never ends it.
     """
@@ -196,46 +253,69 @@ def _container_line(text: str, index: int, line_end: int, depth: int) -> _Contai
     position = index
     current = 0
     indent = 0
+    column = 0
+    content_start = 0
     level: int | None = None
+    column_level: int | None = None
     after_quote = False
     while position < line_end:
         character = text[position]
         if character == ">":
             if current == depth:
                 level = indent
+                column_level = column - content_start
             current += 1
             indent = 0
             after_quote = True
+            column += 1
+            if current == depth:
+                content_start = column
+                if position + 1 < line_end and text[position + 1] in " \t":
+                    content_start += 1
         elif character == " ":
             if after_quote:
                 after_quote = False
             else:
                 indent += 1
+            column += 1
         elif character == "\t":
             after_quote = False
             indent += 4 - indent % 4
+            column += 4 - column % 4
         else:
             break
         position += 1
     if position >= line_end and current == 0:
         return None
-    return _ContainerLine(current, indent if level is None else level, position < line_end)
+    return _ContainerLine(
+        current,
+        indent if level is None else level,
+        position < line_end,
+        column - content_start if column_level is None else column_level,
+    )
 
 
 def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
     """Return the closing fence position for *fence*, if it is closed.
 
     The closing line keeps the opening quote depth and the original line
-    offsets. Its effective indent stays within three columns when the
-    opening indent is at most three columns, and within the opening indent
-    plus three columns for a deeper opening, so a more deeply indented or
-    quoted marker inside the example does not close it early. A fence opened
-    inside a quote or four or more columns deep ends with its container: a
-    line shallower than the opening quote depth, or content clearly
-    shallower than a deeply indented opening, ends the search without a
-    close instead of taking a marker outside the container.
+    offsets, and never carries a list marker: such a line starts a new item
+    instead of closing any fence. Its effective indent stays within three
+    columns when the opening indent is at most three columns, and within
+    the opening indent plus three columns for a deeper opening, so a more
+    deeply indented or quoted marker inside the example does not close it
+    early. A fence opened inside a quote or four or more columns deep ends
+    with its container: a line shallower than the opening quote depth, or
+    content clearly shallower than a deeply indented opening, ends the
+    search without a close instead of taking a marker outside the container.
+
+    A fence opened on a list item line closes within the item: the closing
+    line's absolute-column indent is at most the content column ``W`` plus
+    three. Content at the opening depth, or a deeper quote, whose
+    absolute-column indent is below ``W`` ends the item and the search
+    without a close.
     """
-    max_indent = 3 if fence.indent <= 3 else fence.indent + 3
+    max_indent = fence.indent + 3 if fence.item or fence.indent > 3 else 3
     position = fence.line_end + 1
     while position < len(text):
         line_end = text.find("\n", position)
@@ -245,13 +325,17 @@ def _closed_fence_end(text: str, fence: _Fence) -> _FenceClose | None:
         if line is not None:
             if line.depth < fence.depth:
                 return None
-            if fence.indent > 3 and (line.content or line.depth > fence.depth) and line.indent < fence.indent - 3:
+            if fence.item:
+                if (line.content or line.depth > fence.depth) and line.column < fence.indent:
+                    return None
+            elif fence.indent > 3 and (line.content or line.depth > fence.depth) and line.indent < fence.indent - 3:
                 return None
         prefix = _fence_prefix(text, position, line_end)
         if (
             prefix is not None
+            and not prefix.item
             and prefix.depth == fence.depth
-            and prefix.indent <= max_indent
+            and (prefix.column if fence.item else prefix.indent) <= max_indent
             and text[prefix.start] == fence.marker
         ):
             size = _run_length(text, prefix.start, fence.marker)
