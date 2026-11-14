@@ -405,7 +405,7 @@ def _base_finish_request(repo: RepoFixture, *, close: bool, verified: bool = Tru
             {
                 "criterion": "All checks pass",
                 "status": "verified" if verified else "unverified",
-                "evidence": "pytest passed" if verified else "",
+                "evidence": "pytest passed" if verified else "未確認",
             }
         ],
         "options": [],
@@ -474,6 +474,41 @@ def test_nothing_is_written_when_the_issue_url_differs_from_state(
     fixture["issue"]["url"] = f"https://github.com/{WORKSPACE_REPO}/pull/42"
     gh_stub(fixture)
     result = _run_finish(repo, _base_finish_request(repo, close=False))
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["status"] == "refused"
+    assert not _wrote(_read_call_log(tmp_path))
+
+
+def test_close_is_refused_when_own_open_pr_is_not_merged_yet(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    fixture, _ = _setup_merged_followup(repo, gh_stub)
+    own_worktree = tmp_path / "agent-own"
+    _git(repo.root, "worktree", "add", "-q", "-b", "fix/issue-42-followup", str(own_worktree), "origin/main")
+    (own_worktree / "followup.txt").write_text("followup\n", encoding="utf-8")
+    _git(own_worktree, "add", "followup.txt")
+    _git(own_worktree, "commit", "-qm", "followup change")
+    own_sha = _git(own_worktree, "rev-parse", "HEAD")
+
+    reg = _run_cli(repo, "register", "--state", str(repo.state_path), "--worktree", str(own_worktree))
+    assert reg.returncode == 0, reg.stderr
+
+    fixture["prs"].append(
+        _make_pr(
+            12,
+            state="OPEN",
+            head_ref="fix/issue-42-followup",
+            head_oid=own_sha,
+            commits=[own_sha],
+            title="Follow-up change",
+            body="Closes #42",
+        )
+    )
+    gh_stub(fixture)
+
+    result = _run_finish(repo, _base_finish_request(repo, close=True))
     assert result.returncode == 2
     assert json.loads(result.stdout)["status"] == "refused"
     assert not _wrote(_read_call_log(tmp_path))

@@ -441,12 +441,15 @@ def _ref_matches_repo(ref: _GhRef, repo: str) -> bool:
     return True
 
 
-def _fetch_issue(repo: str, number: int) -> tuple[IssueFacts, list[int]]:
-    parsed = _validate_gh_model(
+def _fetch_issue_response(repo: str, number: int) -> _GhIssueResponse:
+    return _validate_gh_model(
         _GhIssueResponse,
         gh_json("issue", "view", str(number), "--repo", repo, "--json", ISSUE_FIELDS),
         "gh issue view の応答",
     )
+
+
+def _parse_issue_facts(repo: str, number: int, parsed: _GhIssueResponse) -> tuple[IssueFacts, list[int]]:
     url_match = ISSUE_URL_RE.fullmatch(parsed.url)
     if (
         parsed.number != number
@@ -464,6 +467,10 @@ def _fetch_issue(repo: str, number: int) -> tuple[IssueFacts, list[int]]:
             linked_prs.append(ref.number)
 
     return IssueFacts(repo=repo, number=number, url=parsed.url, state=parsed.state, title=parsed.title), linked_prs
+
+
+def _fetch_issue(repo: str, number: int) -> tuple[IssueFacts, list[int]]:
+    return _parse_issue_facts(repo, number, _fetch_issue_response(repo, number))
 
 
 def _parse_worktrees(checkout: Path, issue_re: re.Pattern[str]) -> list[tuple[Path, str, str | None]]:
@@ -791,9 +798,19 @@ def _classify_resources(
     return resources
 
 
-def collect(issue: IssueFacts, checkout: Path, own: Own, extra_prs: list[int]) -> Collected:
+def collect(
+    issue: IssueFacts,
+    checkout: Path,
+    own: Own,
+    extra_prs: list[int],
+    *,
+    prefetched_issue: tuple[IssueFacts, list[int]] | None = None,
+) -> Collected:
     """Collect current Issue, related PRs, open PRs, claim, and local/remote Git resources."""
-    updated_issue, linked_prs = _fetch_issue(issue.repo, issue.number)
+    if prefetched_issue is None:
+        updated_issue, linked_prs = _fetch_issue(issue.repo, issue.number)
+    else:
+        updated_issue, linked_prs = prefetched_issue
     issue_re = re.compile(rf"(?<![0-9A-Za-z])issue-{updated_issue.number}(?![0-9])")
 
     worktrees = _parse_worktrees(checkout, issue_re)
@@ -1134,23 +1151,14 @@ def _cmd_finish(args: argparse.Namespace) -> int:
         if url_match is None or url_match[1].casefold() != state.issue.repo.casefold():
             raise FollowupError(f"prs の URL が不正または対象リポジトリと一致しません: {pr_url}")
 
-    issue_resp = _validate_gh_model(
-        _GhIssueResponse,
-        gh_json("issue", "view", str(state.issue.number), "--repo", state.issue.repo, "--json", ISSUE_FIELDS),
-        "gh issue view の応答",
-    )
+    issue_resp = _fetch_issue_response(state.issue.repo, state.issue.number)
     if issue_resp.number != state.issue.number or issue_resp.url != state.issue.url:
         return _refuse_finish(
             f"Issue の URL または番号が state と一致しません: expected {state.issue.url}, got {issue_resp.url}"
         )
-    if issue_resp.state == "MERGED":
-        raise FollowupError(f"Issue の state が不正です: {issue_resp.state}")
+    prefetched_issue = _parse_issue_facts(state.issue.repo, state.issue.number, issue_resp)
 
-    collected = collect(state.issue, Path(state.checkout), state.own, [])
-    if collected.issue.url != state.issue.url:
-        return _refuse_finish(
-            f"Issue の URL が state と一致しません: expected {state.issue.url}, got {collected.issue.url}"
-        )
+    collected = collect(state.issue, Path(state.checkout), state.own, [], prefetched_issue=prefetched_issue)
     verdict, reasons = verdict_of(collected, count_own_prs=False)
     if verdict in ("blocked", "open_pr"):
         return _refuse_finish("; ".join(reasons))
