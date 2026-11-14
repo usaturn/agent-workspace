@@ -59,6 +59,9 @@ def _line(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+DEFAULT_RESPONSE = _line({"answer": True})
+
+
 def _step(index: int, state: str, kind: str, conversation: str = CONVERSATION) -> dict[str, object]:
     return {
         "event": "step_update",
@@ -71,11 +74,11 @@ def _step(index: int, state: str, kind: str, conversation: str = CONVERSATION) -
     }
 
 
-def _result(status: str, *, conversation: str = CONVERSATION) -> dict[str, object]:
+def _result(status: str, *, conversation: str = CONVERSATION, response: str = DEFAULT_RESPONSE) -> dict[str, object]:
     result: dict[str, object] = {
         "conversation_id": conversation,
         "status": status,
-        "response": _line({"answer": True}),
+        "response": response,
         "num_turns": 1,
     }
     if status == "ERROR":
@@ -100,10 +103,15 @@ SCENARIOS: dict[str, dict[str, object]] = {
         "exit_code": 0,
         "lines": [*_events(), _line(_result("SUCCESS"))],
     },
-    "invalid_json": {
-        "description": "不正な JSON 行の後ろに SUCCESS の終端",
+    "malformed_json_line": {
+        "description": "stream の行が不正な JSON（構文不正）の後ろに SUCCESS の終端",
         "exit_code": 0,
         "lines": [*_events(), '{"event":', _line(_result("SUCCESS"))],
+    },
+    "invalid_final_response": {
+        "description": "正常な stream で最終 result.response だけが不正な JSON",
+        "exit_code": 0,
+        "lines": [*_events(), _line(_result("SUCCESS", response="this is not JSON"))],
     },
     "truncated": {
         "description": "途中で切れた stream（終端なし）",

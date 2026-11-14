@@ -6,8 +6,8 @@
 
 ## 結論
 
-- 原試行の拒否理由は未確定。旧記録には collector の拒否分類が無く、生ログも残っていないため、
-  どの検査で落ちたかを後から復元できない。
+- 原試行の拒否理由と後続の終端は未確定。旧記録には collector の拒否分類が無く、生ログも
+  残っていないため、どの検査で落ちたか、後続の result が何を宣言したかを後から復元できない。
 - 実機の別試行 1 回は成功し、失敗は再現しなかった。これは原原因の証明にはならない。
 - #982（ツール ERROR の受理）との同一性は未確定。同一原因と確認できた場合だけ集約する。
 - 本変更は診断専用で、state、reported_state、fallback、payload の採否を変えない。
@@ -21,6 +21,9 @@
 - 旧 review.json と attempt には state、reported_state、exit_code、identity などが残るが、
   collector が最初にどの検査で拒否したか、後続の result が何を宣言したかは残っていない。
   本変更で追加する `reason` / `terminal` は、この不足を次回以降の失敗で埋めるためのもの。
+- 旧 review.json の reported_state は response_failed だった。これは後続の result が SUCCESS を
+  宣言していたことを示さない。result が無かった場合も、非 SUCCESS だった場合も、collector が
+  result に到達する前に拒否した場合も同じ値になる。
 - 実機の別試行（1 回、成功）で観測した値:
   - CLI 環境実測 1.5.9、観測 model は `gemini-4-hydrogen-high`、`Identity.cli_version` は null。
   - Spec hash は `76ad82baea31fbc9fc401ad9299f8aefc19346bc06c147eb3da620500d663083`、
@@ -34,7 +37,8 @@
 | 仮説 | 必要な証拠 | 現状 |
 | --- | --- | --- |
 | ツール ERROR の step（state = ERROR）を collector が拒否した（#982 と同型） | 原試行の step 状態の内訳と拒否分類 | 未確定。原ログは無く、旧記録に分類が無い |
-| 不正 JSON・途中切れなど stream の文法違反 | 原 stdout の末尾と壊れた行の位置 | 未確定 |
+| stream の行の不正 JSON・途中切れなど stream の文法違反 | 原 stdout の末尾と壊れた行の位置 | 未確定 |
+| 最終 result.response が JSON オブジェクトでない | 原 result.response と要求した result_shape | 未確定。response の本文は残っていない |
 | 非 SUCCESS の終端、または終端の欠落 | 原 result.status と件数 | 未確定。成功時の再試行では 1 件 SUCCESS |
 | モデル不一致 | 要求 model と init.model | 未確定。成功時の再試行では一致 |
 | 会話不一致・重複 result・result 後のイベント | conversation_id の分布と result の件数 | 未確定 |
@@ -49,7 +53,8 @@
 | ケース | 終了コード | state | reported_state | payload | reason | terminal |
 | --- | --- | --- | --- | --- | --- | --- |
 | 正常な最終 JSON | 0 | success | success | 採用 | null | success |
-| 不正 JSON の後に SUCCESS | 0 | response_failed | response_failed | 不採用 | malformed_json | success |
+| stream の行が不正な JSON（構文不正）の後に SUCCESS | 0 | response_failed | response_failed | 不採用 | malformed_json | success |
+| 正常な stream で最終 result.response だけが不正な JSON | 0 | response_failed | success | 不採用 | invalid_response | success |
 | 途中切れ（終端なし） | 1 | response_failed | response_failed | 不採用 | malformed_json | unreadable |
 | 非 SUCCESS の終端 | 1 | response_failed | response_failed | 不採用 | unsuccessful_result | error |
 | モデル不一致 | 0 | response_failed | success | 不採用 | model_mismatch | success |
@@ -61,6 +66,8 @@
 | result の後のイベント | 0 | response_failed | success | 不採用 | event_after_result | success |
 | 別会話の result | 0 | response_failed | success | 不採用 | conversation_mismatch | success |
 | 未知のイベント | 0 | response_failed | response_failed | 不採用 | unsupported_event | success |
+| 拒否の後に診断走査だけが読めない深い入れ子の行 | 0 | response_failed | response_failed | 不採用 | unsupported_event | success |
+| 検証を通らない診断インスタンス | 0 | success | success | 採用 | null | null |
 
 読み方:
 
@@ -68,8 +75,16 @@
   「adapter が後段の検査で置き換える前の観測」のままである。
 - `terminal` は拒否後に生出力を独立に走査した result.status の宣言であり、検証済みの成功ではない。
   重複 result は `ambiguous`、判読できない出力は `unreadable`、result が無ければ `absent` とする。
+- 「不正な JSON」は 2 種類に分かれる。stream の行が JSON として読めない場合は走査を止めて
+  `malformed_json` とする。stream の行と終端の envelope がすべて読めても、最終 result.response が
+  JSON オブジェクトでない場合は `_payload` が `invalid_response` とする。両者は拒否の起点が異なり、
+  後者では `terminal` が SUCCESS でも payload は採用しない。
+- 検証を通らない診断インスタンスを返しても、診断だけが落ちて採否は変わらない
+  （`unvalidated_diagnostic_instance`）。合成した不正値が batch に残らないことも probe が確認する。
 - ツール ERROR の 3 ケースは同じ `reason`（invalid_step）で `terminal` だけが success / error / absent に
-  分かれる。原試行のような「拒否されたが後続の終端は SUCCESS だった」形を、次回は記録から区別できる。
+  分かれる。これは模擬 stream で分岐を再現した観測であり、原試行がこの形だったという証拠ではない。
+  原試行は stdout が残っておらず、旧 review.json の reported_state は response_failed で、後続の
+  終端が SUCCESS だった証拠も無い。原試行の終端は未確定のままである。
 
 ## 実機 1 回の成功と未再現
 
@@ -90,8 +105,9 @@ step は DONE 35 / ACTIVE 211 / ERROR 0、終端は 1 件 SUCCESS、helper は c
 
 | reason / terminal | 対象ファイル | 検査 | 変更内容 |
 | --- | --- | --- | --- |
-| malformed_json / incomplete_stream / incomplete_steps / terminal = unreadable | `tools/agent_runner/adapters/agy.py`（`_Stream`、`_terminal`）、`tools/test_support/agy.py` | 行の JSON 解釈、step の完了、終端の有無 | 終端欠落・途中切れの fake scenario を追加して再現し、必要な場合だけ stream の受理条件を別 Issue で検討する |
-| unsuccessful_result / invalid_response / terminal = error | `tools/agent_runner/adapters/agy.py`（`_payload`）、`runtimes/agy.rst` | status / error / finished_reason / response | 実測した ERROR envelope の形を fake に追加し、成功・失敗の判定根拠を更新する |
+| malformed_json / incomplete_stream / incomplete_steps / terminal = unreadable | `tools/agent_runner/adapters/agy.py`（`_Stream`、`_terminal`）、`tools/test_support/agy.py` | stream 各行の JSON 構文、step の完了、終端の有無 | 終端欠落・途中切れの fake scenario を追加して再現し、必要な場合だけ stream の受理条件を別 Issue で検討する |
+| unsuccessful_result / terminal = error | `tools/agent_runner/adapters/agy.py`（`_payload`）、`runtimes/agy.rst` | status / error / finished_reason | 実測した ERROR envelope の形を fake に追加し、成功・失敗の判定根拠を更新する |
+| invalid_response（最終 response の JSON 不正。stream 構文は正常） | `tools/agent_runner/adapters/agy.py`（`_payload`）、`runtimes/agy.rst` | 最終 result.response が JSON オブジェクトかどうか | 実測した response の形を fake に追加し、受理条件を別 Issue で検討する |
 | model_mismatch | `tools/agent_runner/adapters/agy.py`（`collect`）、`runtimes/agy.rst` | 要求 model と init.model | 要求値の渡し方と観測値の対応を確認する |
 | conversation_mismatch / event_after_result / terminal = ambiguous | `tools/agent_runner/adapters/agy.py`（`_Stream.add`） | init・step・result の会話と順序、result の重複 | 重複 result と result 後イベントの fake scenario で再現する |
 | receipt_present / receipt_unavailable | `tools/agent_runner/adapters/agy.py`（`collect`）、`runtimes/agy.rst` | receipt_path の有無 | agy が receipt を書かない前提を再確認し、必要なら runtime の記述を直す |
