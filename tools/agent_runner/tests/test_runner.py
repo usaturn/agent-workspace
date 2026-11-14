@@ -1100,6 +1100,29 @@ def test_ambiguous_or_auth_quoted_git_stderr_stays_safe() -> None:
     assert diagnostics.classify_preparation_stderr(ambiguous) == "unknown"
 
 
+def test_nonfatal_lock_warning_with_unknown_fatal_stays_unknown(repository: Path, tmp_path: Path) -> None:
+    (repository / ".git/packed-refs.lock").write_text("", encoding="utf-8")
+    hook = repository / ".git/hooks/post-checkout"
+    hook.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        'sys.stderr.write("fatal: checkout policy rejected this tree\\n")\n'
+        "sys.exit(128)\n"
+    )
+    hook.chmod(0o755)
+    batch = run_workflow(
+        configuration(),
+        "audit",
+        "prompt",
+        repository,
+        output_dir=tmp_path / "lock-warning-unknown-fatal",
+        adapter_loader=lambda _: FakeAdapter(),
+    )
+    attempt = batch.results[0].attempts[0]
+    assert (attempt.state, attempt.exit_code, attempt.stop_confirmed) == ("response_failed", 128, True)
+    assert attempt.preparation_diagnostic == PreparationDiagnostic(stage="worktree", reason="unknown")
+
+
 def test_long_unknown_preparation_stderr_classifies_in_linear_time() -> None:
     for sample in ("fatal: " + "a" * 120_000, "fatal: " + " " * 120_000 + "x"):
         started = time.monotonic()

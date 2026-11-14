@@ -76,7 +76,7 @@ _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
 )
 
 _BENIGN_QUOTED_LINES: tuple[tuple[PreparationReason | None, re.Pattern[str]], ...] = (
-    (None, re.compile(r"^Preparing worktree \(checking out (?:''|\"\")\)[ \t\r]*+$")),
+    (None, re.compile(r"^Preparing worktree \((?:checking out|new branch) (?:''|\"\")\)[ \t\r]*+$")),
     (
         "already_registered",
         re.compile(r"^use '' to override, or (?:'' and )?'' or '' to clear[ \t\r]*+$"),
@@ -244,9 +244,10 @@ def classify_preparation_stderr(text: str) -> PreparationReason:
     if collapsed is None:
         return "unknown"
     matched: set[PreparationReason] = set()
-    unmatched_quoted_lines: list[str] = []
+    unmatched_lines: list[str] = []
     for line in collapsed.split("\n"):
-        if line.lstrip(" \t").startswith(_LOCK_OR_EMPTY_QUOTES):
+        stripped = line.lstrip(" \t")
+        if stripped.startswith(_LOCK_OR_EMPTY_QUOTES):
             return "unknown"
         line_matches: list[PreparationReason] = [
             reason for reason, pattern in _PREPARATION_PATTERNS if pattern.search(line)
@@ -255,12 +256,12 @@ def classify_preparation_stderr(text: str) -> PreparationReason:
             line_matches.append("permission_denied")
         if line_matches:
             matched.update(line_matches)
-        elif "'" in line or '"' in line:
-            unmatched_quoted_lines.append(line)
+        elif "'" in line or '"' in line or stripped[:6].lower() in ("fatal:", "error:"):
+            unmatched_lines.append(line)
     if len(matched) != 1:
         return "unknown"
     sole_reason = next(iter(matched))
-    for line in unmatched_quoted_lines:
+    for line in unmatched_lines:
         if not any(
             (required is None or required == sole_reason) and pattern.search(line)
             for required, pattern in _BENIGN_QUOTED_LINES
