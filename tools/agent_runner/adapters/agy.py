@@ -123,7 +123,9 @@ class _Stream:
         except ValueError:
             raise _Rejected("invalid_step") from None
         state = step.get("state")
-        if state not in ("ACTIVE", "DONE"):
+        if state not in ("ACTIVE", "DONE", "ERROR"):
+            raise _Rejected("invalid_step")
+        if state == "ERROR" and kind != "tool":
             raise _Rejected("invalid_step")
         previous = self.steps.get(index)
         if previous is None:
@@ -131,15 +133,20 @@ class _Stream:
                 raise _Rejected("invalid_step")
             if index <= max(self.steps, default=-1):
                 raise _Rejected("invalid_step")
-        elif previous[0] != kind or previous[1] == "DONE":
+        elif previous[0] != kind or previous[1] in ("DONE", "ERROR"):
             raise _Rejected("invalid_step")
         self.steps[index] = (kind, cast(str, state))
 
     def completed_result(self) -> dict[str, object]:
         if self.result is None or self.model is None or not self.steps:
             raise _Rejected("incomplete_stream")
-        kinds = [kind for kind, state in self.steps.values() if state == "DONE"]
-        if len(kinds) != len(self.steps) or kinds.count("user_input") != 1 or "agent_response" not in kinds:
+        done = {index: kind for index, (kind, state) in self.steps.items() if state == "DONE"}
+        errors = {index for index, (_, state) in self.steps.items() if state == "ERROR"}
+        kinds = list(done.values())
+        completed = len(done) + len(errors) == len(self.steps)
+        if not completed or kinds.count("user_input") != 1 or "agent_response" not in kinds:
+            raise _Rejected("incomplete_steps")
+        if errors and not any(kind == "agent_response" and index > max(errors) for index, kind in done.items()):
             raise _Rejected("incomplete_steps")
         return self.result
 

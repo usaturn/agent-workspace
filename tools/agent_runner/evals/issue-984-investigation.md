@@ -136,3 +136,30 @@ step は DONE 35 / ACTIVE 211 / ERROR 0、終端は 1 件 SUCCESS、helper は c
 - 未確定: 原試行の拒否分類、#982 との同一性、原試行の step 状態と終端。
 - 対象外: #983 の再開、#982 の受理条件緩和、設定変更、旧失敗の上書き、全 runtime の診断保存の改修、
   PR loop diagnostics の再構成、実機の再実行、他セッションの領域の回収。
+
+## 追記: #982 の復旧済み tool ERROR 受理後（2026-11-14）
+
+上の「模擬 stream の分岐比較」は #984 が診断だけを追加した時点の実測であり、書き換えない。
+#982 で tool の ERROR step（初出 ERROR と ACTIVE からの遷移）を受理し、ERROR より後の DONE
+agent_response を完了条件に加えた後の分類を、同じ probe で次に示す。
+
+| ケース | 終了コード | state | reported_state | payload | reason | terminal |
+| --- | --- | --- | --- | --- | --- | --- |
+| ツール ERROR の後に応答が復旧して SUCCESS | 0 | success | success | 採用 | null | success |
+| ツール ERROR の後に応答が無いまま SUCCESS | 0 | response_failed | success | 不採用 | incomplete_steps | success |
+| ツール ERROR と復旧応答の後に非 SUCCESS | 1 | response_failed | response_failed | 不採用 | unsuccessful_result | error |
+| ツール ERROR と復旧応答の後に終端なし | 1 | response_failed | response_failed | 不採用 | incomplete_stream | absent |
+
+- 復旧応答の有無だけが「応答が復旧して SUCCESS」と「応答が無いまま SUCCESS」の差である。
+  後続応答の有無は payload の採否を変えるが、diagnostic の terminal はどちらも success になる。
+- 上の過去表の「ツール ERROR の後に SUCCESS / 非 SUCCESS / 終端なし」は、いずれも ERROR step の
+  時点で `invalid_step` になった測定である。受理後は復旧応答の有無と終端の検査へ進むため、
+  reason が `incomplete_steps` / `unsuccessful_result` / `incomplete_stream` に変わる。
+- その他のケースの分類は変わらない。
+
+保存済みの実 stream（#971 の local-run、154 イベント、step 2 の `read_file` が ACTIVE から ERROR）を
+変更せずに collector へ通した再生では、JSON / text の 2 ケースとも success で、最終 payload と
+model / conversation の identity が一致した。6 対照（終端 ERROR、会話不一致、未完了 tool、
+不正 response、モデル不一致、result 後イベント）の誤成功は 0 件で、原本の SHA-256
+（`79c0e1946d7b14d7801b48c28ebd5a37dab2d845fb506d966f2c9da757066796`）は前後で変わらなかった。
+「未確定と対象外」に挙げた #982 の受理条件緩和は、この追記の変更で実施済みになった。

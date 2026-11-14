@@ -40,7 +40,7 @@ Google 認証は利用者が別途行う。adapter がログインや再試行�
 
 各非空行を厳密な UTF-8 の標準 JSON object として解釈する。
 壊れた行・不正な envelope を読み飛ばして成功を救済しない。未知の追加フィールドは許す。
-成功候補の最小構造は次のとおり。tool 使用や複数の agent_response は同じ依頼内で許す。
+成功候補の構造は次のとおり。tool 使用や複数の agent_response は同じ依頼内で許す。
 
 .. code-block:: json
 
@@ -50,6 +50,10 @@ Google 認証は利用者が別途行う。adapter がログインや再試行�
    {"event":"step_update","step_update":{"conversation_id":"conversation-a","step_index":2,"state":"ACTIVE","step_type":"tool"}}
    {"event":"step_update","step_update":{"conversation_id":"conversation-a","step_index":2,"state":"DONE","step_type":"tool"}}
    {"event":"step_update","step_update":{"conversation_id":"conversation-a","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"途中の観測"}}
+   {"event":"step_update","step_update":{"conversation_id":"conversation-a","step_index":4,"state":"ACTIVE","step_type":"tool"}}
+   {"event":"step_update","step_update":{"conversation_id":"conversation-a","step_index":4,"state":"ERROR","step_type":"tool"}}
+   {"event":"step_update","step_update":{"conversation_id":"conversation-a","step_index":5,"state":"ERROR","step_type":"tool"}}
+   {"event":"step_update","step_update":{"conversation_id":"conversation-a","step_index":6,"state":"DONE","step_type":"agent_response"}}
    {"event":"result","result":{"conversation_id":"conversation-a","status":"SUCCESS","response":"{\"answer\":true}","num_turns":1}}
 
 - 先頭の init は 1 件だけ。トップレベルの conversation_id と init.model は非空文字列であること。
@@ -58,9 +62,15 @@ Google 認証は利用者が別途行う。adapter がログインや再試行�
 - step_index は bool でない 0 以上の整数。新規 index は既出の最大値より大きいこと。
   連続性は要求しない。最初の step は user_input で、異なる index の入力はちょうど 1 件。
   agent_response が入力より後に少なくとも 1 件必要である。
-- step_type は非空文字列。同じ index の種類を変えず、状態は ACTIVE / DONE だけを受け付ける。
+- step_type は非空文字列。同じ index の種類を変えず、状態は ACTIVE / DONE / ERROR を受け付ける。
+  ERROR は step_type が tool と完全一致する場合だけ許す。tool は初出が ERROR の場合と
+  ACTIVE から ERROR へ遷移する場合の両方を受け付ける。
+  ERROR は DONE と同じく終端状態であり、同じ index の再更新・種類変更は拒否する。
   ACTIVE の繰り返しと DONE のみの出現は許し、DONE 後の更新は拒否する。
-  tool やその他の種類を含め、result の時点ですべて DONE であること。
+  result の時点で、すべての step が DONE または tool の ERROR であること。
+  ACTIVE のまま残る step があれば拒否する。
+- tool の ERROR を含む場合、最後の ERROR より大きい index の DONE agent_response を必要とする。
+  ERROR の後に応答が続かない stream は、終端 result が SUCCESS でも成功にしない。
 - text_delta は途中の観測であり、payload の組み立てには使わない。
   num_turns・duration_seconds・usage は統計情報で、単一依頼の判定根拠にしない。
 
@@ -82,6 +92,8 @@ Google 認証は利用者が別途行う。adapter がログインや再試行�
 awaiting_approval とする。成功回答や text_delta に現れる認証用語では分類しない。
 init が無い ERROR envelope も失敗情報として扱い、JSON に見える response があっても成功にしない。
 それ以外の不正出力・未完了・モデル欠落 / 不一致は response_failed。
+ここで扱う ERROR は result.status の ERROR であり、tool step の ERROR とは別である。
+tool step の ERROR は、その後に完了した agent_response がある場合だけ復旧として受理する。
 
 すべての失敗は AdapterOutcome.state に明示する。成功時だけ現在の request ID を持つ Receipt を
 最終 response から作り、返り値として渡す。receipt_path へは書かない。
@@ -154,6 +166,15 @@ stderr の authentication required、exit 1（約 0.7 秒）を観測した。
 ``-p`` を bool flag とみなす方式は次の flag を prompt として消費して exit 2 になり、採用していない。
 これは入出力のスモークであり、全モデルの評価や、この adapter 経由の全機能の実機検証ではない。
 通常の回帰検証は実測に沿った fake を使う。
+
+保存済みの実 stream（#971 の local-run、154 イベント）では、``read_file`` の tool step が
+ACTIVE から ERROR へ遷移した後、同じ会話で agent_response が続き、終端 result は SUCCESS だった。
+この stream を変更せずに collector へ通すと、JSON / text の両方で最終 payload を保持して受理し、
+ERROR の後の応答を欠く変形は受理しなかった。
+これは 1 件の保存 stream の観測であり、ERROR の発生理由や全モデルの挙動を網羅しない。
+公式資料は headless CLI の入出力と終端 status を説明するもので、この adapter の step 受理条件や
+tool ERROR 後の復旧条件を定義するものではない。状態遷移は実観測に合わせた collector の条件であり、
+公式仕様の保証ではない。
 
 ``writes = false`` は runner の指示であり、読み取り専用 sandbox を保証しない。
 CLI に sandbox flag があることも、その保証にはならない。review-verify の許可リストには追加しない。
