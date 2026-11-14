@@ -1,0 +1,328 @@
+"""Exercise followup.py survey, register, and recheck against real Git checkouts and a gh boundary double."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tools.test_support.repos import WORKSPACE_REPO, Workspace, create_workspace
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "followup.py"
+
+
+@dataclass(frozen=True, slots=True)
+class RepoFixture:
+    workspace: Workspace
+    root: Path
+    registry: Path
+    state_path: Path
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+def _commit_on_new_branch(repo: Path, branch: str, filename: str, content: str, message: str) -> str:
+    _git(repo, "checkout", "-q", "-b", branch, "origin/main")
+    (repo / filename).write_text(content, encoding="utf-8")
+    _git(repo, "add", filename)
+    _git(repo, "commit", "-qm", message)
+    sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "--detach", "origin/main")
+    return sha
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> RepoFixture:
+    ws = create_workspace(tmp_path / "ws", projects=())
+    return RepoFixture(
+        workspace=ws,
+        root=ws.root,
+        registry=ws.registry,
+        state_path=tmp_path / "state.json",
+    )
+
+
+@pytest.fixture
+def gh_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], None]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "args = sys.argv[1:]\n"
+        "with open(os.environ['GH_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(' '.join(args) + '\\n')\n"
+        "with open(os.environ['GH_FIXTURE'], 'r', encoding='utf-8') as fh:\n"
+        "    fixture = json.load(fh)\n"
+        "\n"
+        "def opt_value(flag: str) -> str | None:\n"
+        "    if flag in args:\n"
+        "        idx = args.index(flag)\n"
+        "        if idx + 1 < len(args):\n"
+        "            return args[idx + 1]\n"
+        "    return None\n"
+        "\n"
+        "def pick_fields(obj: dict, fields: list[str] | None) -> dict:\n"
+        "    if not fields:\n"
+        "        return obj\n"
+        "    return {k: obj[k] for k in fields if k in obj}\n"
+        "\n"
+        "json_spec = opt_value('--json')\n"
+        "fields = json_spec.split(',') if json_spec else None\n"
+        "if args[:2] == ['issue', 'view']:\n"
+        "    if '--repo' not in args:\n"
+        "        sys.exit(64)\n"
+        "    print(json.dumps(pick_fields(fixture['issue'], fields)))\n"
+        "elif args[:2] == ['pr', 'view']:\n"
+        "    if '--repo' not in args or len(args) < 3:\n"
+        "        sys.exit(64)\n"
+        "    num = int(args[2])\n"
+        "    match = next((p for p in fixture.get('prs', []) if p['number'] == num), None)\n"
+        "    if match is None:\n"
+        "        sys.stderr.write(f'PR #{num} not found\\n')\n"
+        "        sys.exit(1)\n"
+        "    print(json.dumps(pick_fields(match, fields)))\n"
+        "elif args[:2] == ['pr', 'list']:\n"
+        "    if '--repo' not in args:\n"
+        "        sys.exit(64)\n"
+        "    state_filter = opt_value('--state') or 'open'\n"
+        "    head_filter = opt_value('--head')\n"
+        "    limit = int(opt_value('--limit') or '30')\n"
+        "    prs = fixture.get('prs', [])\n"
+        "    if state_filter != 'all':\n"
+        "        prs = [p for p in prs if p['state'].lower() == state_filter.lower()]\n"
+        "    if head_filter is not None:\n"
+        "        prs = [p for p in prs if p['headRefName'] == head_filter]\n"
+        "    prs = prs[:limit]\n"
+        "    print(json.dumps([pick_fields(p, fields) for p in prs]))\n"
+        "elif args[:1] == ['api']:\n"
+        "    if '-X' in args and opt_value('-X') == 'POST':\n"
+        "        print('{}')\n"
+        "    else:\n"
+        "        endpoint = next((a for a in args[1:] if not a.startswith('-')), '')\n"
+        "        if endpoint.endswith('/timeline'):\n"
+        "            print(json.dumps(fixture.get('timeline', [])))\n"
+        "        elif endpoint.endswith('/comments'):\n"
+        "            print(json.dumps(fixture.get('comments', [])))\n"
+        "        else:\n"
+        "            sys.exit(64)\n"
+        "elif args[:2] in (['issue', 'comment'], ['issue', 'close']):\n"
+        "    if '--repo' not in args:\n"
+        "        sys.exit(64)\n"
+        "    print('{}')\n"
+        "else:\n"
+        "    sys.exit(64)\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GH_CALL_LOG", str(tmp_path / "gh-calls.log"))
+    fixture_path = tmp_path / "gh-fixture.json"
+    monkeypatch.setenv("GH_FIXTURE", str(fixture_path))
+
+    def _write(data: dict[str, Any]) -> None:
+        fixture_path.write_text(json.dumps(data), encoding="utf-8")
+
+    return _write
+
+
+def _run_cli(repo: RepoFixture, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        cwd=repo.root,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _parse_ns(text: str) -> Any:
+    return json.loads(text, object_hook=lambda d: SimpleNamespace(**d))
+
+
+def _run_survey(repo: RepoFixture, argument: str) -> Any:
+    result = _run_cli(
+        repo, "survey", "--state", str(repo.state_path), "--registry", str(repo.registry), "--", argument
+    )
+    assert result.returncode == 0, result.stderr
+    return _parse_ns(result.stdout)
+
+
+def _run_recheck(repo: RepoFixture) -> Any:
+    result = _run_cli(repo, "recheck", "--state", str(repo.state_path))
+    assert result.returncode == 0, result.stderr
+    return _parse_ns(result.stdout)
+
+
+def _make_issue(
+    number: int = 42, *, state: str = "OPEN", closed_by: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    return {
+        "number": number,
+        "title": "Follow-up issue",
+        "body": "Remaining tasks.",
+        "state": state,
+        "stateReason": "" if state == "OPEN" else "COMPLETED",
+        "url": f"https://github.com/{WORKSPACE_REPO}/issues/{number}",
+        "closedByPullRequestsReferences": closed_by or [],
+    }
+
+
+def _make_pr(
+    number: int,
+    *,
+    state: str,
+    head_ref: str,
+    head_oid: str,
+    commits: list[str],
+    is_cross_repository: bool = False,
+    title: str = "PR title",
+    body: str = "",
+    closing_issues: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return {
+        "number": number,
+        "title": title,
+        "body": body,
+        "state": state,
+        "headRefName": head_ref,
+        "headRefOid": head_oid,
+        "baseRefName": "main",
+        "isCrossRepository": is_cross_repository,
+        "mergeCommit": {"oid": "0" * 40} if state == "MERGED" else None,
+        "url": f"https://github.com/{WORKSPACE_REPO}/pull/{number}",
+        "commits": [{"oid": oid} for oid in commits],
+        "closingIssuesReferences": closing_issues or [],
+    }
+
+
+def test_branch_without_pr_commits_blocks_while_merged_pr_branch_is_ignored(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+) -> None:
+    _git(repo.root, "checkout", "-q", "-b", "fix/issue-42-first", "origin/main")
+    (repo.root / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(repo.root, "add", "a.txt")
+    _git(repo.root, "commit", "-qm", "commit A")
+    commit_a = _git(repo.root, "rev-parse", "HEAD")
+
+    (repo.root / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(repo.root, "add", "b.txt")
+    _git(repo.root, "commit", "-qm", "commit B")
+    commit_b = _git(repo.root, "rev-parse", "HEAD")
+
+    # ローカルの branch は A（PR の途中の commit）に置く
+    _git(repo.root, "checkout", "-q", "--detach", "origin/main")
+    _git(repo.root, "branch", "-f", "fix/issue-42-first", commit_a)
+    # origin/main の先端から作っただけで commit が無い
+    _git(repo.root, "branch", "fix/issue-42-second", "origin/main")
+
+    gh_stub(
+        {
+            "issue": _make_issue(42),
+            "prs": [
+                _make_pr(
+                    7,
+                    state="MERGED",
+                    head_ref="fix/issue-42-first",
+                    head_oid=commit_b,
+                    commits=[commit_a, commit_b],
+                )
+            ],
+            "timeline": [],
+            "comments": [],
+        }
+    )
+
+    state = _run_survey(repo, "#42")
+    by_name = {r.name: r.classification for r in state.resources if r.kind == "local_branch"}
+    assert by_name == {"fix/issue-42-first": "merged", "fix/issue-42-second": "unknown"}
+    assert state.route == "blocked"
+
+
+def test_mentioned_only_merged_pr_does_not_switch_to_followup(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+) -> None:
+    commit_c = _commit_on_new_branch(repo.root, "chore/cleanup", "c.txt", "c\n", "cleanup")
+    _git(repo.root, "branch", "-D", "chore/cleanup")
+
+    gh_stub(
+        {
+            "issue": _make_issue(42),
+            "prs": [
+                _make_pr(
+                    9,
+                    state="MERGED",
+                    head_ref="chore/cleanup",
+                    head_oid=commit_c,
+                    commits=[commit_c],
+                )
+            ],
+            "timeline": [
+                {
+                    "event": "cross-referenced",
+                    "source": {
+                        "type": "issue",
+                        "issue": {
+                            "number": 9,
+                            "repository": {"full_name": WORKSPACE_REPO},
+                            "pull_request": {"html_url": f"https://github.com/{WORKSPACE_REPO}/pull/9"},
+                        },
+                    },
+                }
+            ],
+            "comments": [],
+        }
+    )
+
+    state = _run_survey(repo, "#42")
+    assert state.route == "initial"
+    assert state.mentioned_prs == [9]
+
+
+def test_register_refuses_a_resource_that_existed_at_survey(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    commit_a = _commit_on_new_branch(repo.root, "fix/issue-42-first", "a.txt", "a\n", "commit A")
+    _git(repo.root, "branch", "-D", "fix/issue-42-first")
+
+    other_worktree = tmp_path / "issue-42-other"
+    _git(repo.root, "worktree", "add", "-q", "-b", "fix/issue-42-other", str(other_worktree), "origin/main")
+
+    gh_stub(
+        {
+            "issue": _make_issue(42, closed_by=[{"number": 7, "url": f"https://github.com/{WORKSPACE_REPO}/pull/7"}]),
+            "prs": [
+                _make_pr(
+                    7,
+                    state="MERGED",
+                    head_ref="fix/issue-42-first",
+                    head_oid=commit_a,
+                    commits=[commit_a],
+                )
+            ],
+            "timeline": [],
+            "comments": [],
+        }
+    )
+
+    state = _run_survey(repo, "#42")
+    assert state.route == "blocked"
+
+    result = _run_cli(repo, "register", "--state", str(repo.state_path), "--worktree", str(other_worktree))
+    assert result.returncode == 2
+    assert _run_recheck(repo).verdict == "blocked"
