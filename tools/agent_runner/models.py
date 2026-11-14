@@ -129,7 +129,11 @@ class CollectionDiagnostic(StrictModel):
     reason is the first check that rejected collection (None when it completed).
     terminal is the status declaration observed in the raw stream, whether before or
     after that rejection; it is not verified and never used for acceptance.
+    Existing instances are revalidated too: model_copy and model_construct bypass
+    validation, so their values must still be one of the finite classifications.
     """
+
+    model_config = ConfigDict(revalidate_instances="always")
 
     reason: CollectionReason | None = None
     terminal: CollectionTerminal

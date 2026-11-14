@@ -107,7 +107,11 @@ def _reported(outcome: AdapterOutcome, receipt: Receipt | None) -> State | None:
 
 
 def _collection_diagnostic(outcome: AdapterOutcome) -> CollectionDiagnostic | None:
-    """Keep only a well-formed finite diagnostic; an invalid one never changes acceptance."""
+    """Keep only a well-formed finite diagnostic; an invalid one never changes acceptance.
+
+    CollectionDiagnostic revalidates existing instances, so values set after
+    construction (model_copy, model_construct) are checked here too.
+    """
     if outcome.collection_diagnostic is None:
         return None
     try:

@@ -177,7 +177,9 @@ def _terminal(text: str | None) -> CollectionTerminal:
             continue
         try:
             raw = json.loads(line, parse_constant=_reject_constant)
-        except ValueError:
+        except ValueError, RecursionError:
+            # 深い入れ子は RecursionError になる。判読できない行は成功の証拠に
+            # しないが、診断用の走査をそこで止めない。
             uncertain = True
             continue
         if not isinstance(raw, dict):
@@ -204,6 +206,14 @@ def _terminal(text: str | None) -> CollectionTerminal:
     if observed:
         return observed[0]
     return "unreadable" if uncertain else "absent"
+
+
+def _observed_terminal(text: str | None) -> CollectionTerminal:
+    """診断用の走査だけを隔離し、その失敗を既存の collection 判定へ波及させない。"""
+    try:
+        return _terminal(text)
+    except Exception:
+        return "unreadable"
 
 
 def _diagnostic_state(result: dict[str, object] | None, stderr_path: Path) -> State | None:
@@ -336,7 +346,7 @@ class Agy:
             identity=Identity(model=stream.model, session_id=stream.conversation),
             state=state,
             reported_state=reported,
-            collection_diagnostic=CollectionDiagnostic(reason=reason, terminal=_terminal(text)),
+            collection_diagnostic=CollectionDiagnostic(reason=reason, terminal=_observed_terminal(text)),
         )
 
 

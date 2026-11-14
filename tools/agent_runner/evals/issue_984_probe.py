@@ -14,13 +14,45 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
+from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, load_adapter
 from tools.agent_runner.models import Agent, Assignment, Config, Role, Workflow
 from tools.agent_runner.runner import run_workflow
 
 MODEL = "probe-model"
 CONVERSATION = "conversation-a"
+# 有限分類の外にある値が診断へ残らないことを確かめるための合成値（秘密ではない）。
+SYNTHETIC_INVALID_REASON = "unvalidated-diagnostic-value"
+# json の入れ子が再帰上限を超え、診断用の走査だけが RecursionError になる行。
+_DEEPLY_NESTED_LINE = "[" * 100_000 + "]" * 100_000
+
+
+class _CorruptingAdapter:
+    """collect の診断だけを、検証を通らないインスタンスへ差し替える模擬アダプタ。"""
+
+    capabilities = Capabilities()
+
+    def __init__(self, inner: Adapter) -> None:
+        self._inner = inner
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        return self._inner.prepare(context)
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        outcome = self._inner.collect(context, stdout_path, stderr_path)
+        diagnostic = outcome.collection_diagnostic
+        if diagnostic is None:
+            return outcome
+        return AdapterOutcome(
+            outcome.receipt,
+            outcome.identity,
+            outcome.state,
+            outcome.reported_state,
+            denied_tools=outcome.denied_tools,
+            collection_diagnostic=diagnostic.model_copy(update={"reason": SYNTHETIC_INVALID_REASON}),
+        )
 
 
 def _line(value: object) -> str:
@@ -132,6 +164,17 @@ SCENARIOS: dict[str, dict[str, object]] = {
         "exit_code": 0,
         "lines": [*_events(), _line({"event": "mystery"}), _line(_result("SUCCESS"))],
     },
+    "rejected_then_deeply_nested_line": {
+        "description": "拒否の後に診断走査だけが読めない深い入れ子の行",
+        "exit_code": 0,
+        "lines": [*_events(), _line({"event": "mystery"}), _line(_result("SUCCESS")), _DEEPLY_NESTED_LINE],
+    },
+    "unvalidated_diagnostic_instance": {
+        "description": "検証を通らない診断インスタンスを返すアダプタ",
+        "exit_code": 0,
+        "lines": [*_events(), _line(_result("SUCCESS"))],
+        "corrupt_diagnostic": True,
+    },
 }
 
 # scenario の lines をそのまま標準出力へ書き、宣言した終了コードで終わる模擬 CLI。
@@ -173,6 +216,11 @@ def _run(repository: Path, base: Path, name: str, scenario: dict[str, object], c
     scenario_path = base / "scenarios" / f"{name}.json"
     scenario_path.parent.mkdir(parents=True, exist_ok=True)
     scenario_path.write_text(json.dumps(scenario), encoding="utf-8")
+    loader: Callable[[str], Adapter] = (
+        (lambda _runtime: _CorruptingAdapter(load_adapter("agy")))
+        if scenario.get("corrupt_diagnostic") is True
+        else load_adapter
+    )
     batch = run_workflow(
         _config([sys.executable, str(cli), str(scenario_path)]),
         "audit",
@@ -180,6 +228,7 @@ def _run(repository: Path, base: Path, name: str, scenario: dict[str, object], c
         repository,
         concurrency=1,
         output_dir=base / f"artifacts-{name}",
+        adapter_loader=loader,
     )
     attempt = batch.results[0].attempts[0]
     diagnostic = attempt.collection_diagnostic
@@ -193,6 +242,8 @@ def _run(repository: Path, base: Path, name: str, scenario: dict[str, object], c
         "identity": attempt.identity.model_dump(mode="json"),
         "payload_accepted": attempt.payload is not None,
         "diagnostic": diagnostic.model_dump(mode="json") if diagnostic is not None else None,
+        # 合成した不正値が batch（review.json と同じ形）へ残ったかどうか。
+        "invalid_value_retained": SYNTHETIC_INVALID_REASON in batch.model_dump_json(),
     }
 
 
