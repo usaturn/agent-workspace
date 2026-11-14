@@ -514,3 +514,116 @@ def test_close_is_refused_when_own_open_pr_is_not_merged_yet(
     assert result.returncode == 2
     assert json.loads(result.stdout)["status"] == "refused"
     assert not _wrote(_read_call_log(tmp_path))
+
+
+def test_resumed_survey_finds_own_merged_refs_only_pr_after_cleanup(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    commit_a = _commit_on_new_branch(repo.root, "fix/issue-42-first", "a.txt", "a\n", "commit A")
+    fixture: dict[str, Any] = {
+        "issue": _make_issue(42),
+        "prs": [
+            _make_pr(
+                7,
+                state="MERGED",
+                head_ref="fix/issue-42-first",
+                head_oid=commit_a,
+                commits=[commit_a],
+                body="Refs #42",
+            )
+        ],
+        "timeline": [],
+        "comments": [],
+    }
+    gh_stub(fixture)
+
+    initial_state = _run_survey(repo, "#42")
+    assert initial_state.route == "followup"
+
+    own_worktree = tmp_path / "agent-own"
+    _git(repo.root, "worktree", "add", "-q", "-b", "fix/issue-42-followup", str(own_worktree), "origin/main")
+    (own_worktree / "followup.txt").write_text("followup\n", encoding="utf-8")
+    _git(own_worktree, "add", "followup.txt")
+    _git(own_worktree, "commit", "-qm", "followup change")
+    own_sha = _git(own_worktree, "rev-parse", "HEAD")
+
+    reg = _run_cli(repo, "register", "--state", str(repo.state_path), "--worktree", str(own_worktree))
+    assert reg.returncode == 0, reg.stderr
+
+    fixture["prs"].append(
+        _make_pr(
+            12,
+            state="MERGED",
+            head_ref="fix/issue-42-followup",
+            head_oid=own_sha,
+            commits=[own_sha],
+            body="Refs #42",
+        )
+    )
+    gh_stub(fixture)
+
+    _git(repo.root, "worktree", "remove", "--force", str(own_worktree))
+    _git(repo.root, "branch", "-D", "fix/issue-42-first", "fix/issue-42-followup")
+
+    resumed_state_path = tmp_path / "resumed-state.json"
+    resumed_result = _run_cli(
+        repo,
+        "survey",
+        "--state",
+        str(resumed_state_path),
+        "--resume-state",
+        str(repo.state_path),
+        "--registry",
+        str(repo.registry),
+        "--",
+        "#42",
+    )
+    assert resumed_result.returncode == 0, resumed_result.stderr
+    resumed = _parse_ns(resumed_result.stdout)
+    assert resumed.route == "followup"
+    assert 12 in [pr.number for pr in resumed.related_prs]
+
+
+def test_user_specified_open_pr_without_issue_ref_blocks_survey_and_refuses_finish(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    commit_a = _commit_on_new_branch(repo.root, "fix/issue-42-first", "a.txt", "a\n", "commit A")
+    _git(repo.root, "branch", "-D", "fix/issue-42-first")
+
+    gh_stub(
+        {
+            "issue": _make_issue(42, closed_by=[{"number": 7, "url": f"https://github.com/{WORKSPACE_REPO}/pull/7"}]),
+            "prs": [
+                _make_pr(
+                    7,
+                    state="MERGED",
+                    head_ref="fix/issue-42-first",
+                    head_oid=commit_a,
+                    commits=[commit_a],
+                ),
+                _make_pr(
+                    11,
+                    state="OPEN",
+                    head_ref="chore/unrelated",
+                    head_oid="1" * 40,
+                    commits=["1" * 40],
+                    title="Unrelated follow-up",
+                    body="No issue reference here.",
+                ),
+            ],
+            "timeline": [],
+            "comments": [],
+        }
+    )
+
+    state = _run_survey(repo, "#42 --pr 11")
+    assert state.route == "open_pr"
+
+    result = _run_finish(repo, _base_finish_request(repo, close=True, verified=True))
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["status"] == "refused"
+    assert not _wrote(_read_call_log(tmp_path))

@@ -63,6 +63,8 @@
 
 ### 一時 Git リポジトリと `gh` の stub による実測（2026-11-14、commit `50a825e`）
 
+以下は `gh` の stub を使った実行結果であり、実 GitHub の GraphQL ノード数上限などの API 制約は stub では再現されない（実 GitHub での読み取り確認は次の節に記録する）。
+
 使い捨ての pytest（commit しない）とテストスイートで以下を実行して確かめた。
 
 | シナリオ | 状況 | 実測 |
@@ -73,9 +75,19 @@
 | G | head `chore/config-docs`、本文 `Refs #42` の OPEN の PR #58 | `route: open_pr` |
 | H | `acceptance` に `unverified` がある request を `close: true` で `finish` | 終了コード 2、`status: refused`、コメントも close も呼ばれない（テスト `test_close_is_refused_when_an_acceptance_criterion_is_unverified`） |
 
-### テストスイート（8 件）
+### 実 GitHub（読み取り専用）による `survey` 確認（2026-11-14、D-1 修正後）
 
-`test_followup.py` の 8 件（`--request` のファイルパス化に合わせて更新済み）が守る範囲:
+- 日付: 2026-11-14
+- `gh` バージョン: `gh version 2.104.0 (2026-11-12)`
+- コマンド: `uv run --project tools/devenv --no-sync python .agents/skills/issue-followup-after-merge/scripts/followup.py survey --state "$T/state.json" --registry /workspaces/agent-workspace/projects.toml -- https://github.com/usaturn/agent-workspace/issues/990`
+- 終了コード: `0`
+- `route`: `followup`
+- 関連 PR（`related_prs`）: `#993`（`sources: ["linked", "branch"]`、`state: "MERGED"`）
+- 検出した資源: worktree `/workspaces/agent-workspace/.claude/worktrees/issue-990-agy-step-diagnostics`（`merged`, PR `#993`）、local branch `fix/issue-990-agy-step-diagnostics`（`merged`, PR `#993`）
+
+### テストスイート（10 件）
+
+`test_followup.py` の 10 件（`gh` の stub と一時 Git リポジトリで実行。実 GitHub の GraphQL 上限は再現しない）が守る範囲:
 
 1. 出自不明の branch で `blocked`（マージ済み PR の途中 commit にある branch は `merged` として無視）
 2. `mentioned` だけのマージ済み PR で `followup` にならない
@@ -85,6 +97,8 @@
 6. 他者の claim が現れた後の記録の拒否
 7. Issue の URL が `state` と違うときに書き込まない
 8. 自分の PR が open のままの `close` の拒否
+9. 片付け後の `--resume-state` で自分の `Refs` だけのマージ済み PR を関連 PR として見つけ、`initial` ではなく `followup` になる
+10. `--pr` で指定した Issue 参照の無い `OPEN` の PR が `survey` で `open_pr` になり、`finish`（`close: true`）でも書き込み前に拒否される
 
 ## 評価の限界
 

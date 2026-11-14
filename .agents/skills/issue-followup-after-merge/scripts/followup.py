@@ -37,7 +37,8 @@ POSITIVE_INT_RE = re.compile(r"[1-9][0-9]*")
 FULL_SHA_RE = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 
 ISSUE_FIELDS = "number,title,body,state,stateReason,url,closedByPullRequestsReferences"
-PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit,url,commits"
+PR_LIST_FIELDS = "number,headRefName"
+PR_FIELDS = "number,title,state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit,url,commits"
 OPEN_PR_FIELDS = "number,title,body,headRefName,headRefOid,isCrossRepository,url,closingIssuesReferences"
 
 
@@ -84,8 +85,14 @@ class _GhIssueResponse(_GhModel):
     closed_by_refs: list[_GhRef] | None = Field(default=None, alias="closedByPullRequestsReferences")
 
 
+class _GhPullRequestListItem(_GhModel):
+    number: int = Field(gt=0)
+    head_ref_name: str = Field(alias="headRefName")
+
+
 class _GhPullRequestResponse(_GhModel):
     number: int = Field(gt=0)
+    title: str
     state: Literal["OPEN", "CLOSED", "MERGED"]
     head_ref_name: str = Field(alias="headRefName")
     head_ref_oid: str = Field(alias="headRefOid")
@@ -140,7 +147,7 @@ class _GhComment(_GhModel):
     url: str | None = None
 
 
-_PR_LIST_ADAPTER = TypeAdapter(list[_GhPullRequestResponse])
+_PR_LIST_ADAPTER = TypeAdapter(list[_GhPullRequestListItem])
 _OPEN_PR_LIST_ADAPTER = TypeAdapter(list[_GhOpenPullRequestResponse])
 _COMMENT_LIST_ADAPTER = TypeAdapter(list[_GhComment])
 
@@ -155,6 +162,7 @@ class IssueFacts(_StrictModel):
 
 class PullRequest(_StrictModel):
     number: int = Field(gt=0)
+    title: str = ""
     state: Literal["OPEN", "CLOSED", "MERGED"]
     head_ref_name: str
     head_ref_oid: str
@@ -173,7 +181,7 @@ class OpenPullRequest(_StrictModel):
     head_ref_name: str
     head_ref_oid: str
     is_cross_repository: bool
-    matched_by: list[Literal["closing", "branch", "mention"]]
+    matched_by: list[Literal["closing", "branch", "mention", "linked", "user"]]
 
 
 class Resource(_StrictModel):
@@ -206,6 +214,7 @@ class Collected(_MutableFacts):
 
 class State(Collected):
     checkout: str
+    user_prs: list[int] = Field(default_factory=list[int])
     route: Literal["open_pr", "blocked", "followup", "initial"]
     reasons: list[str]
 
@@ -573,6 +582,7 @@ def _to_pull_request(
     ]
     return PullRequest(
         number=pr.number,
+        title=pr.title,
         state=pr.state,
         head_ref_name=pr.head_ref_name,
         head_ref_oid=pr.head_ref_oid,
@@ -591,7 +601,6 @@ def _fetch_related_prs(
     linked_prs: Sequence[int],
     extra_prs: Sequence[int],
 ) -> list[PullRequest]:
-    pr_models: dict[int, _GhPullRequestResponse] = {}
     pr_sources: dict[int, set[Literal["linked", "branch", "user"]]] = {}
 
     for branch in branch_names:
@@ -609,7 +618,7 @@ def _fetch_related_prs(
                 "--limit",
                 str(PR_LIST_LIMIT),
                 "--json",
-                PR_FIELDS,
+                PR_LIST_FIELDS,
             ),
             "gh pr list の応答",
         )
@@ -618,7 +627,6 @@ def _fetch_related_prs(
         for item in items:
             if item.head_ref_name != branch:
                 continue
-            pr_models[item.number] = item
             pr_sources.setdefault(item.number, set()).add("branch")
 
     source_pairs: tuple[tuple[Literal["linked", "user"], Sequence[int]], ...] = (
@@ -628,14 +636,16 @@ def _fetch_related_prs(
     for source_name, numbers in source_pairs:
         for num in numbers:
             pr_sources.setdefault(num, set()).add(source_name)
-            if num not in pr_models:
-                pr_models[num] = _validate_gh_model(
-                    _GhPullRequestResponse,
-                    gh_json("pr", "view", str(num), "--repo", repo, "--json", PR_FIELDS),
-                    "gh pr view の応答",
-                )
 
-    return [_to_pull_request(pr_models[num], repo, pr_sources[num]) for num in sorted(pr_models)]
+    related: list[PullRequest] = []
+    for num in sorted(pr_sources):
+        pr_model = _validate_gh_model(
+            _GhPullRequestResponse,
+            gh_json("pr", "view", str(num), "--repo", repo, "--json", PR_FIELDS),
+            "gh pr view の応答",
+        )
+        related.append(_to_pull_request(pr_model, repo, pr_sources[num]))
+    return related
 
 
 def _fetch_mentioned_prs(repo: str, number: int, related_numbers: set[int]) -> list[int]:
@@ -701,7 +711,7 @@ def _fetch_open_prs(repo: str, number: int, issue_re: re.Pattern[str]) -> list[O
 
     matched: list[OpenPullRequest] = []
     for item in items:
-        reasons: list[Literal["closing", "branch", "mention"]] = []
+        reasons: list[Literal["closing", "branch", "mention", "linked", "user"]] = []
         if any(
             ref.number == number and _ref_matches_repo(ref, repo) for ref in (item.closing_issues_references or ())
         ):
@@ -810,6 +820,36 @@ def _classify_resources(
     return resources
 
 
+def _merge_open_prs(
+    searched_open_prs: Sequence[OpenPullRequest],
+    related_prs: Sequence[PullRequest],
+) -> list[OpenPullRequest]:
+    by_number: dict[int, OpenPullRequest] = {pr.number: pr for pr in searched_open_prs}
+    for pr in related_prs:
+        if pr.state != "OPEN":
+            continue
+        existing = by_number.get(pr.number)
+        if existing is None:
+            matched_by: list[Literal["closing", "branch", "mention", "linked", "user"]] = [*pr.sources]
+            by_number[pr.number] = OpenPullRequest(
+                number=pr.number,
+                title=pr.title,
+                url=pr.url,
+                head_ref_name=pr.head_ref_name,
+                head_ref_oid=pr.head_ref_oid,
+                is_cross_repository=pr.is_cross_repository,
+                matched_by=matched_by,
+            )
+        else:
+            merged_reasons = list(existing.matched_by)
+            for source in pr.sources:
+                if source not in merged_reasons:
+                    merged_reasons.append(source)
+            if len(merged_reasons) != len(existing.matched_by):
+                by_number[pr.number] = existing.model_copy(update={"matched_by": merged_reasons})
+    return list(by_number.values())
+
+
 def collect(
     issue: IssueFacts,
     checkout: Path,
@@ -827,12 +867,13 @@ def collect(
 
     worktrees = _parse_worktrees(checkout, issue_re)
     branches = _parse_branches(checkout, issue_re)
-    branch_names = list(dict.fromkeys(short for _, _, short, _ in branches))
+    branch_names = list(dict.fromkeys([*(short for _, _, short, _ in branches), *own.branches]))
 
     claim_sha = _fetch_claim_sha(checkout, updated_issue.number)
     related_prs = _fetch_related_prs(updated_issue.repo, branch_names, linked_prs, extra_prs)
     mentioned_prs = _fetch_mentioned_prs(updated_issue.repo, updated_issue.number, {pr.number for pr in related_prs})
-    open_prs = _fetch_open_prs(updated_issue.repo, updated_issue.number, issue_re)
+    searched_open_prs = _fetch_open_prs(updated_issue.repo, updated_issue.number, issue_re)
+    open_prs = _merge_open_prs(searched_open_prs, related_prs)
     resources = _classify_resources(worktrees, branches, related_prs, own)
 
     return Collected(
@@ -919,6 +960,7 @@ def _cmd_survey(args: argparse.Namespace) -> int:
                 f"指定された対象 ({entry.repo}#{number}) と一致しません"
             )
         own = prior.own
+        extra_prs = list(dict.fromkeys([*prior.user_prs, *extra_prs]))
 
     seed_issue = IssueFacts(
         repo=entry.repo,
@@ -933,6 +975,7 @@ def _cmd_survey(args: argparse.Namespace) -> int:
     state = State(
         issue=collected.issue,
         checkout=str(checkout),
+        user_prs=extra_prs,
         related_prs=collected.related_prs,
         mentioned_prs=collected.mentioned_prs,
         open_prs=collected.open_prs,
@@ -1007,7 +1050,7 @@ def _cmd_register(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
 
 def _cmd_recheck(args: argparse.Namespace) -> int:
     state = load_state(args.state)
-    collected = collect(state.issue, Path(state.checkout), state.own, [])
+    collected = collect(state.issue, Path(state.checkout), state.own, state.user_prs)
     verdict, reasons = verdict_of(collected, count_own_prs=False)
     output = RecheckOutput(
         verdict=verdict,
@@ -1170,7 +1213,13 @@ def _cmd_finish(args: argparse.Namespace) -> int:
         )
     prefetched_issue = _parse_issue_facts(state.issue.repo, state.issue.number, issue_resp)
 
-    collected = collect(state.issue, Path(state.checkout), state.own, [], prefetched_issue=prefetched_issue)
+    collected = collect(
+        state.issue,
+        Path(state.checkout),
+        state.own,
+        state.user_prs,
+        prefetched_issue=prefetched_issue,
+    )
     verdict, reasons = verdict_of(collected, count_own_prs=False)
     if verdict in ("blocked", "open_pr"):
         return _refuse_finish("; ".join(reasons))
