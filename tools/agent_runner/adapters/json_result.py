@@ -9,8 +9,11 @@ or an object nested in the broken container. Inside a scanned wrapper, a
 ``//`` line comment starts at the beginning of the text or after whitespace,
 ``{``, ``[``, or ``,`` and runs to the end of the line, and an unclosed ``/*``
 attached to the opening ``{`` runs to the end of the scanned range, so closers
-inside those comments do not end the wrapper. Ordinary prose scanning has no
-line-comment rule, so a URL in prose stays ordinary text. A bare bracket in prose is
+inside those comments do not end the wrapper. When a line comment leaves the
+wrapper open to the end of the scanned range and no object candidate is hidden
+inside a comment, the range is read again without the line-comment rule, so a
+result after a code-like fragment in prose stays visible. Ordinary prose
+scanning has no line-comment rule, so a URL in prose stays ordinary text. A bare bracket in prose is
 ordinary text, so a later independent result stays visible. A malformed
 container in prose that encloses only an explicit example is scanned as prose:
 its object candidates do not reject the response, and the example's valid
@@ -312,7 +315,7 @@ def _inline_code_end(text: str, index: int, decoder: json.JSONDecoder) -> int | 
     return None
 
 
-def _lexical_span_end(text: str, index: int, limit: int, *, previous: str) -> int | None:
+def _lexical_span_end(text: str, index: int, limit: int, *, previous: str, line_comments: bool = True) -> int | None:
     """Return the end of a limited quote or comment span, if one starts here.
 
     Single quotes start only at a structural key/value position, not at an
@@ -321,7 +324,9 @@ def _lexical_span_end(text: str, index: int, limit: int, *, previous: str) -> in
     right after whitespace, ``{``, ``[``, or ``,``; the character immediately
     before it decides, not *previous*, so the colon of ``scheme://`` never
     opens one. It ends at the next newline, which is not part of the span, or
-    at *limit* when the line has no newline. A closed block comment starts at
+    at *limit* when the line has no newline. When *line_comments* is false,
+    ``//`` does not start a span: the caller is re-reading a range without the
+    line-comment rule. A closed block comment starts at
     any ``/*`` in the scanned container. An unclosed ``/*`` attached to a ``{``
     runs to *limit* whatever follows it; any other unclosed comment needs a
     whitespace/structural opener and whitespace or the limit after it.
@@ -340,7 +345,7 @@ def _lexical_span_end(text: str, index: int, limit: int, *, previous: str) -> in
             else:
                 position += 1
         return limit
-    if text.startswith("//", index, limit):
+    if line_comments and text.startswith("//", index, limit):
         if index == 0 or text[index - 1].isspace() or text[index - 1] in "{[,":
             newline = text.find("\n", index, limit)
             return limit if newline == -1 else newline
@@ -374,9 +379,13 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
     spans can cross lines and their object candidates do establish a wrapper.
     A ``//`` line comment runs to the end of its line, and a line holding one
     continues to the next line only when the last non-whitespace character
-    before the comment, carried across lines, is a comma. Otherwise scanning
-    continues to the next line only after a line that ends with a comma. A
-    ``]`` or ``)`` outside a recognized span ends the array attempt as prose.
+    before the comment, carried across lines, is a comma. After such a
+    continuation, whitespace-only and comment-only lines keep the attempt
+    alive under the same comma condition, so a blank line between the comment
+    and the next element does not turn the array back into prose. Otherwise
+    scanning continues to the next line only after a line that ends with a
+    comma. A ``]`` or ``)`` outside a recognized span ends the array attempt
+    as prose.
     When *examples* is true, a closed inline code span is skipped so an object
     inside an explicit example is not a malformed array candidate. A span that
     ends on a later line is skipped as a unit and scanning resumes after it.
@@ -384,12 +393,14 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
     decoder = json.JSONDecoder()
     prefix = text[:position].rstrip(_JSON_WHITESPACE)
     previous = prefix[-1:]  # The array scanner may already have consumed a comma or scalar.
+    continued_by_comment = False
     while position < limit:
         line_end = text.find("\n", position, limit)
         if line_end == -1:
             line_end = limit
         offset = position
         line_comment = False
+        line_content = False
         while offset < line_end:
             character = text[offset]
             if character == '"':
@@ -397,11 +408,13 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
                 # scan after a wrapper has been established.
                 offset = cast(int, _lexical_span_end(text, offset, line_end, previous=previous))
                 previous = character
+                line_content = True
                 continue
             span_end = _lexical_span_end(text, offset, limit, previous=previous)
             if span_end is not None:
                 if character != "/":
                     previous = character
+                    line_content = True
                 elif text.startswith("//", offset, limit):
                     line_comment = True
                 if _span_contains_object(text, offset, span_end):
@@ -417,12 +430,14 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
                     if inline_end > limit:
                         return False
                     previous = character
+                    line_content = True
                     if inline_end > line_end:
                         position = inline_end
                         break
                     offset = inline_end
                     continue
                 previous = character
+                line_content = True
                 offset += 1
                 continue
             elif character in "])":
@@ -431,9 +446,14 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
                 return True
             if character not in _JSON_WHITESPACE:
                 previous = character
+                line_content = True
             offset += 1
         else:
             if line_comment:
+                if previous != ",":
+                    return False
+                continued_by_comment = True
+            elif continued_by_comment and not line_content:
                 if previous != ",":
                     return False
             elif not text[position:line_end].rstrip().endswith(","):
@@ -461,8 +481,10 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
     not valid JSON is scanned to the end of its line, and to the next line only
     when the line ends with a comma; a line with a ``//`` line comment
     continues only when the last non-whitespace character before the comment
-    is a comma. Double quotes are line-limited at this entry stage; single
-    quotes and block comments can cross lines. The scan stops at
+    is a comma, and whitespace-only or comment-only lines after such a
+    continuation keep the attempt alive under the same comma condition. Double
+    quotes are line-limited at this entry stage; single quotes and block
+    comments can cross lines. The scan stops at
     a ``]`` or ``)`` outside a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
     ``[27" monitor]`` end like prose before an object and stay ordinary text.
     A closed inline example is skipped when *examples* is true, so its object
@@ -539,7 +561,9 @@ def _container_start(text: str, index: int, limit: int, *, examples: bool = Fals
     return position < limit and text[position] == ":"
 
 
-def _container_extent(text: str, index: int, limit: int, *, examples: bool = False) -> _ContainerExtent:
+def _container_extent(
+    text: str, index: int, limit: int, *, examples: bool = False, line_comments: bool = True
+) -> _ContainerExtent:
     """Return the extent of the result container starting at *index*.
 
     The opening ``{`` or ``[`` is not decoded; braces and brackets outside
@@ -554,11 +578,20 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
     Single-quoted spans start at structural key/value positions; comments and
     unterminated spans follow :func:`_lexical_span_end`. An unterminated
     container ends at *limit*.
+
+    When a line comment was read as a span, the container stays open to
+    *limit*, and no object candidate sits inside a comment span, the range is
+    read once more with *line_comments* false: the closer hidden by the line
+    comment then ends the container, so a code-like fragment in prose does not
+    swallow a later independent result. A result hidden inside a comment keeps
+    the rejection, and the second read cannot trigger another fallback.
     """
     decoder = json.JSONDecoder()
     closers: list[str] = []
     contains_object = False
     contains_example = False
+    used_line_comment = False
+    object_in_comment = False
     position = index
     previous = ""
     end = limit
@@ -566,11 +599,16 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
         character = text[position]
         if character == "{" and _object_candidate(text, position):
             contains_object = True
-        span_end = _lexical_span_end(text, position, limit, previous=previous)
+        span_end = _lexical_span_end(text, position, limit, previous=previous, line_comments=line_comments)
         if span_end is not None:
+            span_object = _span_contains_object(text, position, span_end)
+            contains_object = contains_object or span_object
             if character != "/":
                 previous = character
-            contains_object = contains_object or _span_contains_object(text, position, span_end)
+            else:
+                object_in_comment = object_in_comment or span_object
+                if text.startswith("//", position, limit):
+                    used_line_comment = True
             position = span_end
             continue
         if examples and character in "`~":
@@ -600,6 +638,8 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
         if character not in _JSON_WHITESPACE:
             previous = character
         position += 1
+    if closers and used_line_comment and not object_in_comment:
+        return _container_extent(text, index, limit, examples=examples, line_comments=False)
     return _ContainerExtent(end, contains_object, contains_example)
 
 
