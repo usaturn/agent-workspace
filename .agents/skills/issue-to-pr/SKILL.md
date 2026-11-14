@@ -1,6 +1,6 @@
 ---
 name: issue-to-pr
-description: "Issue の URL・#番号を指定して『着手して』『実装して PR まで』『推奨案で進めて』と依頼されたときに使う。PR の番号・URL、PR レビュー・レビュー指摘の修正計画、ボードの親 Issue からの子の選択には使わない。"
+description: "Issue の URL・#番号を指定して『着手して』『実装して PR まで』『推奨案で進めて』と依頼されたときに使う。PR の番号・URL、PR レビュー・レビュー指摘の修正計画、ボードの親 Issue からの子の選択には使わない。対応する PR がマージ済みの Issue は、入力の確認の後で issue-followup-after-merge に引き継ぐ。"
 argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]]... [--template PATH] [--config PATH]]"
 ---
 
@@ -106,10 +106,28 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
      exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じモデルの agent、`design-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
    - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧でプロジェクトを検査したことにしない。
 3. 本文、全ページのコメント、依存関係を読む。Issue 本文が利用者の承認・判断を求めていれば、推奨案での委任では代用せず停止する。
-4. **worktree 作成（または引き継ぎ再利用）より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない。
+4. まず対象の checkout で remote 追跡 ref を更新してから `issue-followup-after-merge` の `survey` を実行し、既存の関連 PR（マージ済み・open）と資源を振り分ける。`STATE` の置き場所（`STATE_SESSION`）と `--resume-state` の規則は `.agents/skills/issue-followup-after-merge/SKILL.md` の 2 章に従う。
+
+   ```bash
+   git -C "$TARGET_ROOT" fetch origin --prune
+   uv run --project "$PARENT/tools/devenv" --locked python \
+     "$PARENT/.agents/skills/issue-followup-after-merge/scripts/followup.py" survey \
+     --state "$STATE" [--resume-state "$PRIOR_STATE"] -- "$INPUT"
+   ```
+
+   `survey` が終了コード 2 を返したら、判定できないまま進めず理由を報告して止まる（`STATE` が未作成で `STATE_SESSION` が空なら `agent_tmp.py rm` で削除し、何か残っていれば完全パスを報告する）。終了コード 0 のときは、上から最初に当たった `route` に従う。
+
+   | `route` | 次の操作 |
+   | --- | --- |
+   | `initial` | `STATE_SESSION` は以降使わないため `uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${STATE_SESSION:?}"` で削除し、従来どおり下の残りの検査（コメントの担当、未完了の先行 Issue など）を行って続ける |
+   | `open_pr` | 従来どおり止まり、`STATE` を残して完全パスと、下の案内のとおり PR の URL と base で再開を案内する |
+   | `blocked` | 従来どおり止まり、`STATE` を残して完全パスと `survey` の理由（資源のパス・branch・SHA・分類）を報告する。ただしボード子（`<!-- planning-parallel-issues board:... -->`）で、`survey` の `related_prs` に `MERGED` の PR が無く、`survey` の理由が既存の worktree・branch（`dirty`・`unknown`）だけで claim が無いときに限り、止まる前に下の検査の「既存 worktree、ローカル・remote branch」の再利用の判定に進み、安全に再利用できると確認できなければ止まる（確認できて続けるときは、`initial` の行と同じく `STATE_SESSION` を `uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${STATE_SESSION:?}"` で削除する）。`survey` の `related_prs` に `MERGED` の PR があるときは免除せず止まって理由を報告し、マージ後の残作業は資源を整理するか前の `STATE` を引き継いで `issue-followup-after-merge` で進めるよう案内する |
+   | `followup` | `.agents/skills/issue-followup-after-merge/SKILL.md` をファイルとして読み、3 章（残作業の切り分け）から続ける。解決・検査済みのオプション（`implement`・`spec_review`・`design_review`・`merge.loop_args`）と準備済みの実行記録をそのまま持ち込む。マージ済みの資源が残っていることを理由に止まらない。引き継ぎ先でも `issue-to-pr` の `$SKILL_DIR` は `ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）、`followup.py` は `FOLLOWUP_DIR`（`$PARENT/.agents/skills/issue-followup-after-merge`）として使い分ける |
+
+   **worktree 作成（または引き継ぎ再利用）より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない。
    - 同じ Issue に対応する open PR（linked Issue、本文、branch を確認。最初のページだけで判定しない）
    - 他セッションの `refs/heads/agent-claims/issue-N`、コメントに記録された未解放の担当（ただしこの run が取得して保存した同一 `(repo, Issue, ref, CLAIM_SHA)` だけは以降の再確認で他者 claim に数えない。remote の ref が保存した `CLAIM_SHA` と異なる SHA に変わっていた場合は失権として即停止し、再取得も削除もしない）
-   - 対象 repository の既存 worktree、ローカル・remote branch（`issue-N` は番号の境界で照合し、N=58 と N=580 を混同しない）。ただしボード子（`<!-- planning-parallel-issues board:... -->`）で、open PR・他者 claim・先行条件違反のいずれも無い場合に限り、既存 worktree/branch を検出した時点で一律停止せず、まず 2 章 5 の `BASE` および `session-workflow.md`「実行側の事前確認と claim」の 6 に従って状態（`git status`）・`HEAD`・差分・既存 handoff（あれば）との整合を確かめ、安全に引き継いで再利用できると確認できた場合だけ停止を免除して 3 章で再利用する（安全な再利用を確認できない場合、または一般 Issue の場合は従来どおり停止して状態を報告する）
+   - 対象 repository の既存 worktree、ローカル・remote branch（`issue-N` は番号の境界で照合し、N=58 と N=580 を混同しない。`survey` が `merged` と分類した資源は競合に数えない）。ただしボード子（`<!-- planning-parallel-issues board:... -->`）で、open PR・他者 claim・先行条件違反のいずれも無い場合に限り、既存 worktree/branch を検出した時点で一律停止せず、まず 2 章 5 の `BASE` および `session-workflow.md`「実行側の事前確認と claim」の 6 に従って状態（`git status`）・`HEAD`・差分・既存 handoff（あれば）との整合を確かめ、安全に引き継いで再利用できると確認できた場合だけ停止を免除して 3 章で再利用する（安全な再利用を確認できない場合、または一般 Issue の場合は従来どおり停止して状態を報告する）
    - 未完了の先行 Issue・必要な未マージ PR（ボード子は `session-workflow.md`「実行側の事前確認と claim」の厳密な先行条件を適用し、単なる `closed` ではなく `state_reason=completed`・対象 branch への必須 PR マージ・利用可能な入力を確認し、`not_planned`・`duplicate`（重複先を確認）・計画だけの早いゲートを実装の完了とみなさない）
    既存の open PR で止まるときは、その PR の URL と base（`gh pr view <PR> --repo "$REPO" --json url,baseRefName`）を報告に書き、再開の案内を base で分ける。案内には PR の URL を使う（番号だけでは、ループも pr-review も親の origin の PR として解決する）。base が既定の branch（`main`）なら、再開は利用者の `/pr-review-fix-loop <PR の URL>`（Pi は `/skill:pr-review-fix-loop <PR の URL>`）。それ以外（統合用の branch など）なら、ループでの再開を案内せず（1 章と同じく、ループと `finalize.py` は既定の branch へのマージを前提にする）、レビューだけなら `/pr-review <PR の URL>`（Pi は `/skill:pr-review <PR の URL>`。マージしない）で行えることを伝える。
    順序は「2 章 4 の競合・先行条件検査（ボード子の既存 worktree/branch は再利用可否の判定を含む）→ 2 章 5 の `BASE` 決定・権限等確認 →（ボード子なら）claim 取得と SHA 保存 → 取得後の前提・所有権再確認 → 3 章の worktree 作成（または確認済みの既存 worktree の再利用）」とする。worktree 作成直前と、編集・push・PR 作成前に最新の Issue 状態・競合・自分の所有権を再確認する。新規競合や closed 化、失権があれば停止し、自分がこの run で作った worktree/branch と他者の作業を区別する。
