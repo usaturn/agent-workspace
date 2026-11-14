@@ -186,7 +186,7 @@ def test_collect_rejects_complete_result_inside_malformed_wrapper(context: Adapt
     }
     result = json.dumps(inner)
     for text in (
-        "```json\n" + "{note: src/* c } */ result: " + result + "}\n```",
+        "```json\n" + "{note: src/* c } */ a:\u3000'}', result: " + result + "}\n```",
         "{// note: }\nresult: " + result + "}",
     ):
         outcome = _collect(context, _result(text))
