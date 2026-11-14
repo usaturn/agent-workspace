@@ -184,7 +184,7 @@ def test_collect_rejects_complete_result_inside_malformed_wrapper(context: Adapt
         "incomplete": [],
         "retained_paths": [],
     }
-    text = "```json\n" + "{note: src/* c } */ result: " + json.dumps(inner) + "}\n```"
+    text = "```json\n" + "{note: src/* c } */ a:\u3000'}', result: " + json.dumps(inner) + "}\n```"
     outcome = _collect(context, _result(text))
     assert outcome.receipt is not None
     assert outcome.receipt.status == "response_failed"

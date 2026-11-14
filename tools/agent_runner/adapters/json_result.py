@@ -24,6 +24,20 @@ from tools.agent_runner.models import ResultShape
 _JSON_WHITESPACE = " \t\n\r"
 
 
+def _layout_space(character: str) -> bool:
+    """Return whether *character* is whitespace for malformed-wrapper scanning.
+
+    Used only by the lexical checks for malformed wrappers: tracking
+    *previous*, skipping the whitespace right after ``{``/``[`` in
+    :func:`_container_start` and :func:`_scalar_array_container`, and counting
+    object candidates inside a wrapper with ``_object_candidate(layout=True)``.
+    The set of whitespace valid in JSON stays ``_JSON_WHITESPACE``; this is not
+    used for the top-level :func:`_object_candidate` check or for the text
+    passed to the JSON decoder.
+    """
+    return character.isspace()
+
+
 class _Fence(NamedTuple):
     marker: str
     size: int
@@ -57,16 +71,23 @@ class _ContainerExtent(NamedTuple):
     contains_example: bool
 
 
-def _object_candidate(text: str, index: int) -> bool:
+def _object_candidate(text: str, index: int, *, layout: bool = False) -> bool:
     """Return whether the ``{`` at *index* begins a JSON object candidate.
 
     A brace in prose such as ``{name}`` or ``{key: value}`` is not a candidate;
     the next non-whitespace character must be a quote, a closing brace, or the
-    end of the response.
+    end of the response. When *layout* is true, the skip after the brace also
+    treats non-JSON Unicode whitespace as whitespace; only the object-candidate
+    counts inside a malformed wrapper use it, while the top-level check keeps
+    the JSON whitespace set.
     """
     index += 1
-    while index < len(text) and text[index] in _JSON_WHITESPACE:
-        index += 1
+    if layout:
+        while index < len(text) and _layout_space(text[index]):
+            index += 1
+    else:
+        while index < len(text) and text[index] in _JSON_WHITESPACE:
+            index += 1
     return index == len(text) or text[index] in '"}'
 
 
@@ -311,10 +332,11 @@ def _lexical_span_end(text: str, index: int, limit: int, *, previous: str) -> in
     """Return the end of a limited quote or block-comment span, if one starts here.
 
     Single quotes start only at a structural key/value position, not at an
-    apostrophe in prose. *previous* is the last non-whitespace character outside
-    a comment. A closed block comment starts at any ``/*`` in the scanned
-    container. An unclosed comment needs a whitespace/structural opener and
-    whitespace or the limit after it.
+    apostrophe in prose. *previous* is the last character outside a comment
+    that is not whitespace, counting Unicode whitespace (``str.isspace()``).
+    A closed block comment starts at any ``/*`` in the scanned container. An
+    unclosed comment needs a whitespace/structural opener and whitespace or
+    the limit after it.
     """
     character = text[index]
     if character in "\"'":
@@ -345,7 +367,9 @@ def _lexical_span_end(text: str, index: int, limit: int, *, previous: str) -> in
 
 def _span_contains_object(text: str, start: int, end: int) -> bool:
     """Find candidates inside a lexical span without interpreting its contents."""
-    return any(text[position] == "{" and _object_candidate(text, position) for position in range(start, end))
+    return any(
+        text[position] == "{" and _object_candidate(text, position, layout=True) for position in range(start, end)
+    )
 
 
 def _malformed_array_tail(text: str, position: int, limit: int, *, examples: bool = False) -> bool:
@@ -362,7 +386,7 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
     ends on a later line is skipped as a unit and scanning resumes after it.
     """
     decoder = json.JSONDecoder()
-    prefix = text[:position].rstrip(_JSON_WHITESPACE)
+    prefix = text[:position].rstrip()
     previous = prefix[-1:]  # The array scanner may already have consumed a comma or scalar.
     while position < limit:
         line_end = text.find("\n", position, limit)
@@ -404,9 +428,9 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, examples: boo
                 continue
             elif character in "])":
                 return False
-            elif character == "{" and _object_candidate(text, offset):
+            elif character == "{" and _object_candidate(text, offset, layout=True):
                 return True
-            if character not in _JSON_WHITESPACE:
+            if not _layout_space(character):
                 previous = character
             offset += 1
         else:
@@ -442,7 +466,7 @@ def _scalar_array_container(text: str, index: int, limit: int, *, examples: bool
     """
     decoder = json.JSONDecoder()
     position = index + 1
-    while position < limit and text[position] in _JSON_WHITESPACE:
+    while position < limit and _layout_space(text[position]):
         position += 1
     if position >= limit:
         return False
@@ -483,30 +507,31 @@ def _container_start(text: str, index: int, limit: int, *, examples: bool = Fals
     """Return whether the bracket at *index* opens a result container.
 
     Only wrappers that start like a result container are scanned for a result:
-    ``{`` followed by another brace, a comma, a slash, a single quote, or an
-    unquoted key ending in a colon, and ``[`` followed by a brace, a bracket,
-    a comma, or a standard JSON scalar whose array attempt holds an object
-    candidate. A bare bracket in prose, an array of scalars, and a range such
-    as ``[0, 1)`` are ordinary text, so they do not consume a later result.
-    When *examples* is true, an object inside a closed inline example is not
-    a scalar array candidate.
+    ``{`` followed by another brace, a comma, a slash, a single quote, a double
+    quote, or an unquoted key ending in a colon, and ``[`` followed by a brace,
+    a bracket, a comma, or a standard JSON scalar whose array attempt holds an
+    object candidate. Right after the opening bracket and after an unquoted
+    key, non-JSON Unicode whitespace is skipped as well. A bare bracket in
+    prose, an array of scalars, and a range such as ``[0, 1)`` are ordinary
+    text, so they do not consume a later result. When *examples* is true, an
+    object inside a closed inline example is not a scalar array candidate.
     """
     opening = text[index]
     position = index + 1
-    while position < limit and text[position] in _JSON_WHITESPACE:
+    while position < limit and _layout_space(text[position]):
         position += 1
     if position >= limit:
         return False
     character = text[position]
     if opening == "[":
         return character in "[{," or _scalar_array_container(text, index, limit, examples=examples)
-    if character in "{,'/":
+    if character in "{,'/\"":
         return True
     if not (character.isascii() and (character.isalpha() or character == "_")):
         return False
     while position < limit and text[position].isascii() and (text[position].isalnum() or text[position] in "_$"):
         position += 1
-    while position < limit and text[position] in _JSON_WHITESPACE:
+    while position < limit and _layout_space(text[position]):
         position += 1
     return position < limit and text[position] == ":"
 
@@ -536,7 +561,7 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
     end = limit
     while position < limit:
         character = text[position]
-        if character == "{" and _object_candidate(text, position):
+        if character == "{" and _object_candidate(text, position, layout=True):
             contains_object = True
         span_end = _lexical_span_end(text, position, limit, previous=previous)
         if span_end is not None:
@@ -569,7 +594,7 @@ def _container_extent(text: str, index: int, limit: int, *, examples: bool = Fal
                 if not closers:
                     end = position + 1
                     break
-        if character not in _JSON_WHITESPACE:
+        if not _layout_space(character):
             previous = character
         position += 1
     return _ContainerExtent(end, contains_object, contains_example)
@@ -600,7 +625,7 @@ def _object_extent(text: str, index: int, limit: int) -> int:
             depth -= 1
             if depth == 0:
                 return position + 1
-        if character not in _JSON_WHITESPACE:
+        if not _layout_space(character):
             previous = character
         position += 1
     return limit
