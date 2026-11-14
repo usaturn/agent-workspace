@@ -1,7 +1,7 @@
 ---
 name: issue-followup-after-merge
 description: Issue に対応する PR がマージされた後、その Issue に残った作業（追加修正、マージ後の確認、受け入れ結果の記録、Issue の完了）を進めるときに使う。「#N は PR がマージ済みだが残作業がある」「マージ後の残りを片付けて Issue を閉じて」と依頼されたとき、または issue-to-pr がマージ済みの PR を見つけて引き継ぐときに使う。PR がまだ無い Issue の着手（issue-to-pr）、open の PR のレビュー修正（pr-review-fix-loop）、マージ済みの branch・worktree の削除（repo-cleanup-after-merge）には使わない。
-argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]]"
+argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]"
 ---
 
 # Issue Follow-up After Merge
@@ -29,7 +29,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 1. **所有者確認と `TARGET_ROOT` の確定:** `repository-ownership` と作業対象に適用される `AGENTS.md` を読む。`repository-ownership` の route check で作業場所の登録先を確認し、対象リポジトリの checkout（ワークスペースは親の main worktree、プロジェクトは登録された clone）を `TARGET_ROOT` とする。親の main worktree を `PARENT`（`.agents/scripts/agent_tmp.py root` で取得）、このスキルの実ディレクトリを `FOLLOWUP_DIR`、`issue-to-pr` の実ディレクトリ（`$PARENT/.agents/skills/issue-to-pr`）を `ISSUE_TO_PR_DIR` とする。
 2. **`INPUT` の切り出し:** `issue-to-pr` 2 章の 2 と同じ規則で、利用者が書いた引数の先頭から Issue の参照とオプション（`--pr` を含む）のうち最後のものまでを、書かれたまま切り出す。その後ろに続く自然文の追加指示は含めない（`issue-to-pr` からの引き継ぎでは `issue-to-pr` の `INPUT` をそのまま渡す）。
-3. **`STATE` の置き場所:** 親の main worktree で `uv run --no-project python .agents/scripts/agent_tmp.py mkdir issue-<N>-followup` を実行してセッションディレクトリ（`STATE_SESSION`）を作り、その中に `STATE`（および `finish` 用の `REQUEST_JSON`）を置く（feature worktree の中に置かない）。
+3. **`STATE` の置き場所:** 親の main worktree で `uv run --no-project python .agents/scripts/agent_tmp.py mkdir issue-<N>-followup` を実行してセッションディレクトリ（`STATE_SESSION`）を作り、その中に `STATE`（および `finish` 用の `FINISH_REQUEST`）を置く（feature worktree の中に置かない）。
    - 1 回の run は 1 つの新しい `STATE` を使う（`survey` は `--state` のパスに既にファイルがあると上書きせず終了コード 2 で拒否する）。
    - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では `agent_tmp.py rm` で `STATE_SESSION` を削除する。未確認・未完了を残して `finish`（`close: false`）で終える run と、止まる run では再開のために残し、`STATE` の完全パスを報告に書く（単独指定の `initial` で `own` が空のまま対象外として終える場合を除く）。
 4. **`--resume-state` の規則（停止後の再開）:** 止まった run を別セッションで再開するときは、新しいセッションディレクトリに新しい `STATE` を作り、`survey` に `--resume-state <前の run の STATE>` を渡す（`--resume-state` は helper の引数であり、`INPUT` には書かない）。
@@ -60,7 +60,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    | `open_pr` | `open_prs` が 1 件以上ある（`--resume-state` で再開した自分の open PR を含む） | `issue-to-pr` 2 章の 4 の既存の open PR の案内（URL と base を報告し、再開方法を案内する）に従って止まる。`STATE` は残して完全パスを報告する。このスキルは実行しない |
    | `blocked` | 上の `open_pr` に当たらず、他者の claim がある、または資源に `dirty`・`unknown` がある | 残作業の種類によらず止まる。理由と資源ごとの種別・パス/名前・SHA・分類、`STATE` の完全パスを報告する |
    | `followup` | 上の 2 つに当たらず、`MERGED` の関連 PR（`linked`・`branch`・`user` のどれか）が 1 件以上ある | 下の 7（実行記録の準備）と 8（オプションの検査）へ進む |
-   | `initial` | 関連するマージ済み PR が無い | 単独指定では、このスキルの対象でないことを報告して止まり、`issue-to-pr` の入口を案内する（`own` は空であり再開に使わないため `STATE_SESSION` は `agent_tmp.py rm` で削除する。`issue-to-pr` からの呼び出しでは `STATE_SESSION` を削除して通常の着手を続ける） |
+   | `initial` | 関連するマージ済み PR が無い | 単独指定では、このスキルの対象でないことを報告して止まり、`issue-to-pr` の入口を案内する（`own` が空のままであれば再開に使わないため `STATE_SESSION` は `agent_tmp.py rm` で削除し、`own` が空でなければ残して `STATE` の完全パスを報告する。`issue-to-pr` からの呼び出しでは `STATE_SESSION` を削除して通常の着手を続ける） |
 
    `open_pr`・`blocked`・`initial` で終える単独指定の run は、下の 7（実行記録の準備）の前なので、ledger も実行記録の投稿も無い。
 
@@ -160,15 +160,15 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 ## 6. 記録と完了
 
-1. **`finish` の実行:** 書き込みの直前に `TARGET_ROOT` で fetch を実行し、セッションディレクトリの `REQUEST_JSON` に以下の JSON を書いて `--request` にそのファイルパスを渡す（pydantic の厳格検証があり、未知のキーは拒否される）。
+1. **`finish` の実行:** 書き込みの直前に `TARGET_ROOT` で fetch を実行し、セッションディレクトリの `FINISH_REQUEST` に以下の JSON を書いて `--request` にそのファイルパスを渡す（pydantic の厳格検証があり、未知のキーは拒否される）。
 
    ```bash
    git -C "$TARGET_ROOT" fetch origin --prune
    uv run --project "$PARENT/tools/devenv" --locked python "$FOLLOWUP_DIR/scripts/followup.py" finish \
-     --request "$REQUEST_JSON"
+     --request "$FINISH_REQUEST"
    ```
 
-   `REQUEST_JSON` の構造:
+   `FINISH_REQUEST` の構造:
 
    ```json
    {
@@ -210,7 +210,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 3. **実行記録の投稿（`run_record.py post`）:**
    - `change` のある run は、`issue-to-pr` 5 章「実行記録の投稿」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" post`）の終端の規則のまま 1 回投稿する（`pr_created`・`merged`・`stopped`）。
    - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回投稿する（`outcome` は `"stopped"`、`pr` は `null`、`issue-to-pr` の「PR を作らずに終えた run」と同じ扱い）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
-   - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では、`STATE` と `REQUEST_JSON` を置いたセッションディレクトリ（`STATE_SESSION`）を `agent_tmp.py rm` で削除する。未確認・未完了を残して `finish`（`close: false`）で終える run と、7 章の止まる run では、再開のためにセッションディレクトリを残し、`STATE` の完全パスを報告する。
+   - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では、`STATE` と `FINISH_REQUEST` を置いたセッションディレクトリ（`STATE_SESSION`）を `agent_tmp.py rm` で削除する。未確認・未完了を残して `finish`（`close: false`）で終える run と、7 章の止まる run では、再開のためにセッションディレクトリを残し、`STATE` の完全パスを報告する。
 4. **報告:**
    - 残作業の一覧と結果、受け入れ条件ごとの確認結果、オプションと `base` の適用結果
    - 作った PR の URL（あれば）、Issue の状態（`OPEN` / `CLOSED`）と `finish` コメントの URL、実行記録の投稿結果

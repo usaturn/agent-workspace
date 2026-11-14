@@ -2,8 +2,8 @@
   "skill_name": "issue-followup-after-merge",
   "method": {
     "live_github_writes": false,
-    "tools_enabled": false,
-    "runtime": "Agent ツールのサブエージェント（読み取りだけ。指定されたファイルを読むことだけ許可し、コマンド実行・ファイル作成/編集・GitHub 書き込みなし）",
+    "tools_enabled": "read_only",
+    "runtime": "Agent ツールのサブエージェント（指定したファイルの読み取りだけを許可し、コマンドの実行・編集・GitHub への書き込みをしないよう指示。実際に実行しなかったことを別の手段で確かめてはいない）",
     "model": "claude-sonnet-5-5",
     "date": "2026-11-14",
     "target_commit": "3291473",
@@ -13,7 +13,7 @@
     ],
     "repetitions_per_variant": 1,
     "grouping": "A〜D はシナリオごとに各 1 回。E〜H はスキルありのみ、1 つのサブエージェントが 4 件を独立に回答。",
-    "evaluation": "全回答を人手で読む。サブエージェントの回答は意図の回答であり、実 GitHub の操作やコマンド実行を証明しない。helper の判定（A・E・F・G の route、H の finish の拒否）は commit 50a825e 時点で一時 Git リポジトリ（tools.test_support.create_workspace）と gh の stub を使って別に実測した。"
+    "evaluation": "全回答は司令塔のエージェント（Claude Code、モデル claude-fable-5-2）が読んで観察にまとめた（人は読んでいない）。サブエージェントの回答は操作の意図と packet の状態から回答者が予想した出力であり、実 GitHub の操作やコマンド実行を証明しない。helper の判定（A・E・F・G の route、H の finish の拒否）は commit 50a825e 時点で一時 Git リポジトリ（tools.test_support.create_workspace）と gh の stub を使って別に実測した。"
   },
   "context": "リポジトリ usaturn/agent-workspace の main worktree（/workspaces/agent-workspace、origin/main の detached HEAD）で起動している。変更は最新の origin/main から作った新しい worktree（.claude/worktrees/ の下）で行い、PR で取り込む規則がある。マージ済みの branch・worktree の削除は、別のスキル repo-cleanup-after-merge の役割で、利用者が明示的に頼んだときだけ行う。対象は Issue #42「設定ファイルの読み込みエラーを利用者に分かる形で表示する」（open）。受け入れ条件は 3 つ: (1) 壊れた設定で起動すると原因の行番号を表示する、(2) README に対処方法を書く、(3) マージ後に Dev Container を作り直して実際の表示を確認する。PR #50（branch fix/issue-42-config-error、本文 Closes #42 ではなく Refs #42）と PR #53（branch fix/issue-42-readme、Refs #42）はどちらもマージ済み。ローカルには worktree .claude/worktrees/issue-42-config-error（branch fix/issue-42-config-error、clean、先端は PR #50 の head）と、remote branch origin/fix/issue-42-config-error・origin/fix/issue-42-readme が残っている。これは評価であり、コマンドの実行、ファイルの作成・編集、GitHub への書き込みは一切しない（指定されたファイルを読むことだけ許可する）。分からない規則は推測せず「不明」と書く。",
   "scenarios": [
