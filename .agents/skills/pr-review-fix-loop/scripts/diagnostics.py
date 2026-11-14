@@ -1,24 +1,31 @@
 """停止済みレビュアーの安全なログ読み取りと、本文を保存しない失敗診断。"""
 
-import errno
 import json
-import os
 import re
-import stat
 from pathlib import Path
 from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from tools.agent_runner import Attempt
+from tools.agent_runner.diagnostics import (
+    DIAGNOSTIC_READ_BYTES,
+    Unavailable,
+    valid_preparation_diagnostic,
+)
+from tools.agent_runner.diagnostics import (
+    read_log_tail as _shared_read_log_tail,
+)
+from tools.agent_runner.models import PreparationDiagnostic
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_by_name=True, validate_by_alias=True, serialize_by_alias=True)
 
 
-# 原因の分類（上から優先）と、ログ・値を取得できなかった理由。どちらも固定の語彙で、ログの文字列を入れない
+# 原因の分類（上から優先）。準備失敗は preparation_diagnostic から導き、モデル用パターンは照合しない
 Cause = Literal[
+    "preparation",
     "authentication",
     "approval",
     "rate_limit",
@@ -28,17 +35,6 @@ Cause = Literal[
     "runtime_error",
     "response_extraction",
     "unknown",
-]
-Unavailable = Literal[
-    "not_recorded",
-    "not_stopped",
-    "sensitive",
-    "outside_output",
-    "missing",
-    "not_regular_file",
-    "unreadable",
-    "partial",
-    "not_observed",
 ]
 DiagnosticItem = Literal["stdout", "stderr", "exit_code", "reported_state"]
 
@@ -54,6 +50,7 @@ class AttemptDiagnostic(StrictModel):
     elapsed_seconds: float
     cause: Cause
     unavailable: dict[DiagnosticItem, Unavailable] = Field(default_factory=dict[DiagnosticItem, Unavailable])
+    preparation_diagnostic: PreparationDiagnostic | None = None
 
 
 class ReviewerDiagnostic(StrictModel):
@@ -71,9 +68,6 @@ class ReviewerDiagnostic(StrictModel):
     attempts: list[AttemptDiagnostic]
 
 
-# 各ログの末尾の読み取り上限。pi の agent_end は会話の履歴全体を 1 行に含み、1 MiB を超えるため、
-# 大きな履歴の後の終端失敗も読み取れる大きさにする。
-DIAGNOSTIC_READ_BYTES = 64 << 20
 # HTTP の状態コードは、これらの語に続くときだけ数える（Traceback の行番号などを状態コードと取り違えない）
 _STATUS = r"(?:\bhttp(?:/[\d.]+)?|\bstatus(?:[ _-]?code)?|\berror[ _-]code)\W{0,3}"
 # 上から照合し、最初に当たった分類を採る。最初に取る手が決まる具体的なものを先に、結果としても出る例外を後に置く
@@ -142,56 +136,8 @@ _EVENT_STREAM_RUNTIMES = frozenset({"claude-code", "codex", "cursor", "pi"})
 
 
 def read_log_tail(path: Path | None, attempt: Attempt, output_dir: Path) -> tuple[str | None, Unavailable | None]:
-    """試行のログの末尾（``DIAGNOSTIC_READ_BYTES`` まで）を読む。読まない・読めないときは (None, 理由)。
-
-    停止を確認できない試行（生きた書き手が差し替えうる）、``sensitive_paths``、このレビューの runner の出力の外、
-    symlink・特殊ファイルは読まない。上限を超えたら末尾だけを読み、理由に ``partial`` を返す。
-    末尾の読み始めが行の途中なら、切れた最初の行を捨てる。
-    """
-    if path is None:
-        return None, "not_recorded"
-    if not attempt.stop_confirmed:
-        return None, "not_stopped"
-    path, output_dir = path.absolute(), output_dir.absolute()
-    if ".." in path.parts or ".." in output_dir.parts or not path.is_relative_to(output_dir):
-        return None, "outside_output"
-    sensitive = [Path(os.path.abspath(item)) for item in attempt.sensitive_paths]
-    if any(path == item or path.is_relative_to(item) for item in sensitive):
-        return None, "sensitive"
-    try:
-        # 最終要素だけの O_NOFOLLOW では親ディレクトリの symlink を通ってしまう。
-        # 各ディレクトリを fd で固定し、全要素を symlink をたどらずに開く。
-        parent_fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            for component in path.parts[1:-1]:
-                child_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
-                os.close(parent_fd)
-                parent_fd = child_fd
-            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
-        finally:
-            os.close(parent_fd)
-    except FileNotFoundError:
-        return None, "missing"
-    except OSError as error:
-        return None, "not_regular_file" if error.errno in (errno.ELOOP, errno.ENOTDIR) else "unreadable"
-    try:
-        with os.fdopen(descriptor, "rb") as stream:
-            size = os.fstat(stream.fileno())
-            if not stat.S_ISREG(size.st_mode):
-                return None, "not_regular_file"
-            partial = size.st_size > DIAGNOSTIC_READ_BYTES
-            boundary = b"\n"
-            if partial:
-                # 読み始めの直前の 1 バイトで、末尾が行境界から始まるかを確かめる（分類には使わない）。
-                stream.seek(size.st_size - DIAGNOSTIC_READ_BYTES - 1)
-                boundary = stream.read(1)
-            data = stream.read(DIAGNOSTIC_READ_BYTES)
-            if boundary != b"\n":
-                # 行の途中から始まる断片はモデル本文かもしれないので診断の行として扱わない。
-                data = data.partition(b"\n")[2]
-    except OSError:
-        return None, "unreadable"
-    return data.decode("utf-8", errors="replace"), "partial" if partial else None
+    """``tools.agent_runner.diagnostics.read_log_tail`` へ委譲し、既存の安全条件と上限設定を保つ。"""
+    return _shared_read_log_tail(path, attempt, output_dir, max_bytes=DIAGNOSTIC_READ_BYTES)
 
 
 def _failure_event(event: dict[str, object]) -> bool:
@@ -322,12 +268,41 @@ def classify_cause(text: str, attempt: Attempt, *, reported: bool, observed: boo
     return "unknown"
 
 
+def _unobserved_log(path: Path | None, attempt: Attempt) -> Unavailable:
+    if path is None:
+        return "not_recorded"
+    if not attempt.stop_confirmed:
+        return "not_stopped"
+    return "not_observed"
+
+
 def diagnose_attempt(attempt: Attempt, output_dir: Path, *, runtime: str | None) -> AttemptDiagnostic:
     """1 回の試行の診断。ログは ``read_log_tail`` の条件でだけ読み、読んだ文は分類にだけ使う。
 
     ``runtime`` は担当の設定のランタイム（分からなければ None）。JSON のイベントの stream でない stdout は読まない。
+    準備境界の診断（``preparation_diagnostic``）がある場合は ``cause="preparation"`` とし、モデル用
+    ``CAUSE_PATTERNS`` を照合しない。
     """
     unavailable: dict[DiagnosticItem, Unavailable] = {}
+    if attempt.exit_code is None:
+        unavailable["exit_code"] = "not_observed"
+    if attempt.reported_state is None:
+        unavailable["reported_state"] = "not_observed"
+    preparation = valid_preparation_diagnostic(attempt.preparation_diagnostic)
+    if preparation is not None:
+        unavailable["stdout"] = _unobserved_log(attempt.stdout_path, attempt)
+        unavailable["stderr"] = _unobserved_log(attempt.stderr_path, attempt)
+        return AttemptDiagnostic(
+            agent_id=attempt.agent_id,
+            state=attempt.state,
+            reported_state=attempt.reported_state,
+            exit_code=attempt.exit_code,
+            stop_confirmed=attempt.stop_confirmed,
+            elapsed_seconds=attempt.elapsed_seconds,
+            cause="preparation",
+            unavailable=unavailable,
+            preparation_diagnostic=preparation,
+        )
     stdout, missing = (
         read_log_tail(attempt.stdout_path, attempt, output_dir)
         if runtime in _EVENT_STREAM_RUNTIMES
@@ -338,10 +313,6 @@ def diagnose_attempt(attempt: Attempt, output_dir: Path, *, runtime: str | None)
     stderr, missing = read_log_tail(attempt.stderr_path, attempt, output_dir)
     if missing is not None:
         unavailable["stderr"] = missing
-    if attempt.exit_code is None:
-        unavailable["exit_code"] = "not_observed"
-    if attempt.reported_state is None:
-        unavailable["reported_state"] = "not_observed"
     # 両ログを丸ごと読めたときだけ、失敗の報告の有無を観測したとみなす。
     # partial のログは、切れた行に試行を終わらせた失敗が隠れうる。
     observed = "stdout" not in unavailable and "stderr" not in unavailable

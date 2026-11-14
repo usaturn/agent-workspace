@@ -104,9 +104,11 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `request_id`・`role`・`requested_agent`・`actual_agent` | runner の `Result` の値 |
 | `verdict`・`stage` | loop の判定（`accepted`・`rejected`）と却下の段階（`rejected_stage`。受け付けた場合は null） |
 | `state` | runner の `Result.state` |
-| `attempts[]` | `agent_id`・`state`・`reported_state`・`exit_code`・`stop_confirmed`・`elapsed_seconds`・`cause`・`unavailable` |
+| `attempts[]` | `agent_id`・`state`・`reported_state`・`exit_code`・`stop_confirmed`・`elapsed_seconds`・`cause`・`unavailable`・`preparation_diagnostic` |
 
 `reported_state` は adapter/runner が状態を上書きする前に観測した値（`tools/agent_runner/interfaces.rst`）。未観測は null とし、設定などから補わない。参考記録であり、採否・fallback・再試行は変えない。
+
+`preparation_diagnostic` は、`attempt-<n>` ディレクトリ作成（`stage: "attempt_directory"`）または `prepare_worktree`（`stage: "worktree"`）の準備境界で失敗したときだけ付く有限分類（`{"stage", "reason"}`）で、正常準備後の CLI 失敗・旧記録では null とする。`reason` は `destination_exists`・`destination_invalid`・`already_registered`・`lock_held`・`permission_denied`・`revision_invalid`・`launch_failed`・`unknown` のいずれかで、パス・生 stderr・秘密値は保存しない。停止未確認・出力外・symlink・特殊ファイル・読取不能の `worktree.stderr.log` や、未知・複数解釈のメッセージは推測せず `unknown` とする。`preparation_diagnostic` がある試行は `cause: "preparation"` とし、モデル用の `CAUSE_PATTERNS` は照合しない。不正な値の診断インスタンスは落とし、採否・state・回収条件を変えない。
 
 各ログは、停止確認済みで `sensitive_paths`（配下も含む）の外にあり、同じ batch の出力内にある通常ファイルだけを読む。パスの途中にも symlink を許さず、FIFO などの特殊ファイル・出力外・別 run のログは読まない。読み取りは末尾 64 MiB までとし、読み始めが行の途中なら、切れた最初の行は本文の断片と区別できないので分類に使わない（行境界から始まる最初の行は完全な行として使う）。
 
@@ -116,6 +118,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 | `cause` | 意味 |
 | --- | --- |
+| `preparation` | `preparation_diagnostic` が記録された準備境界の失敗（`attempt_directory`・`worktree`）。モデル用パターンは照合しない |
 | `authentication` | 認証の失敗（資格情報が無い・無効・期限切れ） |
 | `approval` | 承認待ち・承認の拒否 |
 | `rate_limit` | 利用上限・残高不足 |
