@@ -93,6 +93,12 @@ def test_step_type_cannot_change(agy_run: AgyRun) -> None:
     _failed(agy_run.run())
 
 
+def test_tool_error_without_later_response_is_not_success(agy_run: AgyRun) -> None:
+    # tool/ERROR を受理しても、その後に完了した応答が無い stream は成功にしない。
+    agy_run.scenario("tool_error_without_response")
+    _failed(agy_run.run())
+
+
 def test_receipt_file_cannot_override_stream(agy_run: AgyRun) -> None:
     agy_run.scenario("receipt")
     attempt = agy_run.run()

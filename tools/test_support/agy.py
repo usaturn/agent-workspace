@@ -46,6 +46,10 @@ events = [
     step(2, "ACTIVE", "tool", tool_name="read_file"),
     step(2, "DONE", "tool", tool_name="read_file"),
     step(3, "DONE", "agent_response", text_delta="another partial delta"),
+    step(4, "ACTIVE", "tool", tool_name="read_file"),
+    step(4, "ERROR", "tool", tool_name="read_file"),
+    step(5, "ERROR", "tool", tool_name="read_file"),
+    step(6, "DONE", "agent_response", text_delta="recovered response"),
     {"event": "result", "result": {
         "conversation_id": conversation, "status": "SUCCESS", "response": response, "num_turns": 1,
     }},
@@ -58,6 +62,9 @@ elif scenario == "mixed_conversation":
     events[3]["step_update"]["conversation_id"] = "another-conversation"
 elif scenario == "changed_step_type":
     events[4]["step_update"]["step_type"] = "agent_response"
+elif scenario == "tool_error_without_response":
+    # 終端 SUCCESS は残し、最後の ERROR より後の DONE agent_response だけを除く。
+    del events[9]
 elif scenario == "authentication":
     events = [{"event": "result", "result": {
         "conversation_id": "", "status": "ERROR", "response": response,
@@ -82,10 +89,13 @@ def write_agy_cli(directory: Path, *, scenario: str = "success") -> Path:
     """CLI の Python ファイルを返す。隣の scenario.json に実行時の値を追加できる。
 
     ``scenario`` は success / authentication / incomplete / malformed /
-    response_before_input / mixed_conversation / changed_step_type / receipt。
+    response_before_input / mixed_conversation / changed_step_type /
+    tool_error_without_response / receipt。
     ``observed_model``、``result_shape``、``skill_paths`` はテストで設定する。
     stdin の user.content を最終 response に返し、skill_paths のうち指示に含まれる
     パスだけを実際に読む。receipt は runner の request.json から同じ ID を使って偽装する。
+    既定の success は、完了した tool に加え、ACTIVE から ERROR へ終わる tool、初出が
+    ERROR の tool、その後の DONE agent_response を含む。
     """
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "agy_cli.py"

@@ -138,19 +138,34 @@ SCENARIOS: dict[str, dict[str, object]] = {
         ],
     },
     "tool_error_then_success": {
-        "description": "ツール ERROR の後に SUCCESS の終端",
+        "description": "ツール ERROR の後に応答が復旧して SUCCESS の終端",
+        "exit_code": 0,
+        "lines": [
+            *_events(),
+            _line(_step(3, "ERROR", "tool")),
+            _line(_step(4, "DONE", "agent_response")),
+            _line(_result("SUCCESS")),
+        ],
+    },
+    "tool_error_without_response": {
+        "description": "ツール ERROR の後に応答が無いまま SUCCESS の終端",
         "exit_code": 0,
         "lines": [*_events(), _line(_step(3, "ERROR", "tool")), _line(_result("SUCCESS"))],
     },
     "tool_error_then_error": {
-        "description": "ツール ERROR の後に非 SUCCESS の終端",
+        "description": "ツール ERROR と復旧応答の後に非 SUCCESS の終端",
         "exit_code": 1,
-        "lines": [*_events(), _line(_step(3, "ERROR", "tool")), _line(_result("ERROR"))],
+        "lines": [
+            *_events(),
+            _line(_step(3, "ERROR", "tool")),
+            _line(_step(4, "DONE", "agent_response")),
+            _line(_result("ERROR")),
+        ],
     },
     "tool_error_then_absent": {
-        "description": "ツール ERROR の後に終端が無い",
+        "description": "ツール ERROR と復旧応答の後に終端が無い",
         "exit_code": 1,
-        "lines": [*_events(), _line(_step(3, "ERROR", "tool"))],
+        "lines": [*_events(), _line(_step(3, "ERROR", "tool")), _line(_step(4, "DONE", "agent_response"))],
     },
     "duplicate_result": {
         "description": "2 件の result",
