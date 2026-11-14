@@ -475,6 +475,59 @@ project_doc_fallback_filenames = ["CLAUDE.md"]
 この設定は Dev Container に bind mount された `~/.codex` に保存される。
 詳しくは [Codex の指示ファイルの説明](https://learn.chatgpt.com/docs/agent-configuration/agents-md)を参照する。
 
+## Herdr 内の cod で起動元の環境を保つ（#963）
+
+Codex の共有デーモン（app-server）はクライアント別の環境を分離しない。Herdr のペインで
+`cod` を起動して稼働中の共有デーモンへ接続すると、デーモンを起動した古いペインの環境
+（`HERDR_PANE_ID` / `HERDR_ENV` など）がツールへ渡り、エラーなしに別ペインの操作へ進みうる。
+
+このため `.devcontainer/zshrc.txt` の `cod` は、起動元に Herdr のマーカーがあるときだけ
+`--no-daemon` を補い、共有デーモンへ接続せず起動元の環境で Codex を起動する。
+
+- 適用条件は `HERDR_ENV=1`、または `HERDR_SOCKET_PATH` / `HERDR_PANE_ID` のいずれかが空でないこと。
+  Herdr のペイン内で `HERDR_ENV=0` にしても起動元の socket / pane マーカーは残るので適用される。
+  マーカーの ID で別ペインを選んだり補正したりはしない
+- Herdr のマーカーが無い起動は従来どおり共有デーモンを使う。`HERDR_ENV=0` だけの Herdr 外のシェルも変わらない
+- `--` より前に明示 `--remote` / `--remote=...` がある場合は補わない（Codex は `--no-daemon` との
+  同時指定を拒否する）。`--remote-auth-token-env` 単独は remote 指定ではない。
+  元からある `--no-daemon` は重複して補わない。`--` 以降の自由記述は走査せず、元の引数をそのまま渡す
+- 通常起動・`resume` のどちらでも同じように扱う
+
+### 適用方法
+
+変更は `cod` の新しい起動にだけ効く。現在動いているエージェントの環境は変わらず、
+新しく起動・再開してから有効になる。適用は人が次のいずれかで行う。
+
+1. Dev Containers: Rebuild Container を実行する。
+2. リビルドしない場合は、既存の `~/.zshrc` の `cod` の定義だけを最新の
+   `.devcontainer/zshrc.txt` の内容に置き換え、新しいシェルを開く。
+
+共有デーモンの停止・再起動や環境 ID の手動補正は対策にならない（次のペインで再発し、
+他セッションを巻き込むため）。既存の `CODEX_HOME` や永続設定は変更しない。
+
+### 既存セッションの再開
+
+既存のセッションは終了した後、対象を取り違えないよう同じセッション ID を明示して再開する。
+`--last` は使わない。
+
+```bash
+cod resume <session-id>
+```
+
+`cod` を通さず `codex` を直接使う場合は、自分で `--no-daemon` を付ける。
+
+```bash
+codex --no-daemon resume <session-id>
+```
+
+`<session-id>` は対象のセッションの ID を明示する。
+
+### 対象外の経路
+
+Herdr の自動再開や `herdr agent start --kind codex` は `cod` を通らないため、
+今回の自動適用の対象外。上の `cod` または `codex --no-daemon` で手動再開する。
+`codex` の PATH ラッパーや Herdr の起動定義は変更しない。
+
 ## Herdr サイドバーの設定移行
 
 `install_beforehand.bash` は `~/.config/herdr/config.toml` が存在しないときだけ

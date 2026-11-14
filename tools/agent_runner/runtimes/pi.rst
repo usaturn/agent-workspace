@@ -28,18 +28,39 @@ stdin へ渡す。
      [--skill <source>]... <agent.args...>
 
 ``--print --mode json`` が非対話の JSON イベント出力、``--no-session`` が
-セッションを保存しない ephemeral な実行にする。``--no-approve`` は
-承認プロンプトの抑止ではなく、その run では project ローカルのファイル
-（``.pi/settings.json``・``.pi/APPEND_SYSTEM.md``・プロジェクトの
-スキル自動検出など）を読まない指定である。pi 1.5.1 の ``pi --help`` は
-``--no-approve, -na  Ignore project-local files for this run`` と説明する
-（上の実機観測は 1.0.4 由来だが、この項目は 1.5.1 で確認した）。
-project の設定を読まないので、project-local ファイルの有無は runner が
-起動する Pi には影響しない（``.devcontainer/README.md`` の Context7 拡張の
-節も同じ扱い）。スキルは adapter が ``--skill`` で明示して渡すので、
-``--no-approve`` でも担当には届く。
-``agent.effort`` は ``--thinking`` に変換する。``agent.skill_sources`` は
-各要素を ``--skill`` で渡す。
+セッションを保存しない ephemeral な実行にする。``agent.effort`` は
+``--thinking`` に変換する。
+
+``--no-approve`` は、その run に限り project trust を拒否する指定である。
+ツール実行の承認プロンプトの抑止でも、sandbox のようなアクセス制限でもない。
+project trust が制御するのは working folder 由来の設定・資源の読み込みで、
+起動後のツールは Pi プロセスの OS ユーザー権限で動く。pi 1.5.2 の
+``pi --help`` は ``--no-approve, -na  Ignore project-local files for this run``
+と説明するが、実際に読み込まなくなるのは下記の trust 対象資源である
+（実機観測は 1.0.4 由来のまま、この意味付けを 1.5.2 の ``pi --help`` と
+同梱 docs の ``docs/security.md``・``docs/cli.md`` で再確認した）。
+
+trust 対象は ``.pi/settings.json``・``.pi/mcp.json``・``.pi/extensions``・
+``.pi/skills``・``.pi/prompts``・``.pi/themes``・``.pi/SYSTEM.md``・
+``.pi/APPEND_SYSTEM.md`` と、project の ``.agents/skills``（cwd と
+祖先ディレクトリが対象）である。trust を拒否するとこれらは読み込まれない。
+``.pi/settings.json`` による Context7 拡張のプロジェクト単位の無効化
+（``.devcontainer/README.md``）も、runner の起動には適用されない。
+
+例外として、project 設定の ``sessionDir`` は session の選択・作成時に
+trust の解決より先に参照される。「project 設定を一切読まない」わけではない。
+
+context file の ``AGENTS.override.md``・``AGENTS.md``・``CLAUDE.md`` は
+trust と無関係に読み込まれる。止めるには context 読み込みを無効にする
+``--no-context-files``（``-nc``）を別途渡す必要があり、adapter は渡さない。
+project-local ファイルの有無は、context file を通じて runner が起動する
+Pi に影響しうる。
+
+``agent.skill_sources`` は設定した agent だけ、各要素を ``--skill`` で渡す。
+雛形（``.devcontainer/agent-runner.toml``）の ``pi_*`` agent は
+``skill_sources`` を設定していないので、``--skill`` は渡らない。
+trust 拒否時は project のスキル自動検出（``.pi/skills``・project の
+``.agents/skills``）がスキップされる。
 
 出力形式
 --------

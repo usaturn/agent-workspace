@@ -6,7 +6,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from tools.agent_runner.models import Agent, Identity, Receipt, Request, Role, State
+from tools.agent_runner.models import Agent, CollectionDiagnostic, Identity, Receipt, Request, Role, State
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +41,8 @@ class AdapterOutcome:
     reported_state: State | None = None
     # Tool names observed as denied; reference only, never used to decide state or fallback.
     denied_tools: list[str] = field(default_factory=list[str])
+    # Finite collection classifications; reference only, never used to decide state or fallback.
+    collection_diagnostic: CollectionDiagnostic | None = None
 
 
 @runtime_checkable
