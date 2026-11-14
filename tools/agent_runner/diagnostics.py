@@ -48,8 +48,8 @@ _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
         "lock_held",
         re.compile(
             r"^(?:error|fatal):[ \t]++(?:Unable to create '\.lock':[ \t]*+File exists\.?[ \t\r]*+$"
-            r"|cannot lock ref[ \t]++'(?:\.lock)?':)"
-            r"|^Another git process seems to be running in this repository\b"
+            r"|cannot lock ref[ \t]++'(?:\.lock)?':[ \t]++Unable to create '\.lock':[ \t]*+File exists\.?[ \t\r]*+$)"
+            r"|^Another git process seems to be running in this repository(?:,[ \t]++e\.g\.)?[ \t\r]*+$"
         ),
     ),
     (
@@ -66,7 +66,11 @@ _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
     (
         "revision_invalid",
         re.compile(
-            r"^fatal:[ \t]++(?:invalid reference:|not a valid object name\b|bad object |reference is not a tree:)"
+            r"^fatal:[ \t]++(?:(?:invalid reference:|bad object|reference is not a tree:)[ \t]++"
+            r"[^\s'\"]++(?:[ \t]++[^\s'\"]++)*+"
+            r"|not a valid object name"
+            r"(?::[ \t]*+'(?:\.lock)?'\.?|(?::[ \t]*+|[ \t]++)[^\s'\"]++(?:[ \t]++[^\s'\"]++)*+))"
+            r"[ \t\r]*+$"
         ),
     ),
 )
@@ -101,9 +105,9 @@ def _collapse_quoted_spans(text: str) -> str | None:
         if match.group(3) is not None:
             raise _AmbiguousQuotes
         start, end = match.span()
-        if start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_/\\"):
+        if start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_/\\'\""):
             raise _AmbiguousQuotes
-        if end < len(text) and (text[end].isalnum() or text[end] in "_/\\"):
+        if end < len(text) and (text[end].isalnum() or text[end] in "_/\\'\""):
             raise _AmbiguousQuotes
         if match.group(1) is not None:
             return "'.lock'" if match.group(1).endswith(".lock") else "''"

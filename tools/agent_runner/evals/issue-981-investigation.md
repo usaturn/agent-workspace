@@ -72,7 +72,8 @@
 - **非 ASCII・改行を含むパス**: Git は `fatal: '<path>' ...` の引用内にパスをそのまま改行付きで出力する。
   分類器は照合前に平衡した単一・二重引用区間を単一行プレースホルダ（`.lock` 末尾のみ保持）へ畳み込むため、
   パス内の非 ASCII・改行・`fatal: invalid reference:`・`authentication`・`HTTP 401 Unauthorized` 等を診断行として誤分類しない。
-  未閉じ引用・語やパス区切りに直結した引用・行頭引用に加え、一致した準備分類行および既知の付随行（`Preparing worktree (checking out ...)` / `use '...' to override...` / `an editor opened by '...'`）以外の行に引用が残る場合も安全に分離できないとみなし、推測せず `"unknown"` を返す。
+  未閉じ引用・語やパス区切り・他引用に直結した引用・行頭引用に加え、一致した準備分類行および既知の付随行（`Preparing worktree (checking out ...)` / `use '...' to override...` / `an editor opened by '...'`）以外の行に引用が残る場合も安全に分離できないとみなし、推測せず `"unknown"` を返す。
+  あわせて全準備分類行（`cannot lock ref` の `Unable to create '...lock': File exists` 確認、`Another git process...`・`revision_invalid` の行末固定および引用拒否を含む）で末尾の未知エラー文や余剰引用を許容せず、引用境界の曖昧な複数行が同一分類へ誤一致しないようにしている。
 - **未知・複数解釈・長大行の stderr**: いずれの既知パターンにも一致しない場合、または複数の異なる分類に同時一致した場合は推測せず
   `"unknown"` を返す。終了コード 128 や `worktree.stderr.log` というファイル名だけから原因を決めない。
   `permission_denied` は重複する任意長量指定子を使わず線形の前後端照合で行い、他のパターンも単一行照合かつ空白反復を所有量指定子（possessive）に限定して、64 MiB 上限までの長い未知 stderr（空白・タブ反復を含む）でも二次時間のバックトラッキングで停止しない。

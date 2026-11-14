@@ -1068,6 +1068,23 @@ def test_ambiguous_or_auth_quoted_git_stderr_stays_safe() -> None:
         "segment 'b/worktree': No space left on device\n"
     )
     assert diagnostics.classify_preparation_stderr(spaced_split_with_outer_like_prefix) == "unknown"
+    split_lock_held = (
+        "fatal: Unable to create '/tmp/a.lock': File exists.\n"
+        "fatal: cannot lock ref 'b.lock': No space left on device\n"
+    )
+    assert diagnostics.classify_preparation_stderr(split_lock_held) == "unknown"
+    split_git_process_lock = (
+        "fatal: Unable to create '/tmp/a.lock': File exists.\n"
+        "Another git process seems to be running in this repository 'b': No space left on device\n"
+    )
+    assert diagnostics.classify_preparation_stderr(split_git_process_lock) == "unknown"
+    split_revision_quotes = "fatal: invalid reference: '/tmp/a'\nfatal: bad object 'b': No space left on device\n"
+    assert diagnostics.classify_preparation_stderr(split_revision_quotes) == "unknown"
+    valid_cannot_lock_ref = (
+        "error: cannot lock ref 'refs/heads/main': "
+        "Unable to create '/tmp/repo/.git/refs/heads/main.lock': File exists.\n"
+    )
+    assert diagnostics.classify_preparation_stderr(valid_cannot_lock_ref) == "lock_held"
     # Outer real failure with a multiline quoted path containing fake diagnostic lines keeps the outer reason.
     outer_permission = (
         "fatal: could not create leading directories of '/tmp/認証\n"
