@@ -27,46 +27,95 @@ Unavailable = Literal[
     "not_observed",
 ]
 
+_QUOTED_SPAN_OR_UNCLOSED = re.compile(r"'([^']*)'|\"([^\"]*)\"|(['\"])")
+_LEADING_QUOTED_LINE = re.compile(r"^[ \t]*(?:''|\"\"|'\.lock'|\"\.lock\")", re.MULTILINE)
+_TRAILING_QUOTED_FATAL_LINE = re.compile(r"^fatal:[^\n]*(?:''|\"\")[ \t\r]*$", re.MULTILINE)
+_ALREADY_USED_BY_WORKTREE = re.compile(r"^fatal:[ \t]+'(?:\.lock)?'[ \t]+is already used by worktree\b")
+
 _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
     (
         "already_registered",
         re.compile(
-            r"(?:^|\n)fatal:\s+'[^']*'\s+"
-            r"(?:is a missing but (?:already registered|locked) worktree|is already used by worktree)\b"
+            r"^fatal:[ \t]+'(?:\.lock)?'[ \t]+"
+            r"(?:is a missing but (?:already registered|locked) worktree|is already used by worktree)\b",
+            re.MULTILINE,
         ),
     ),
     (
         "lock_held",
         re.compile(
-            r"(?:^|\n)(?:error|fatal):\s+(?:Unable to create '[^']*\.lock': File exists\b|cannot lock ref\b)"
-            r"|(?:^|\n)Another git process seems to be running in this repository\b"
+            r"^(?:error|fatal):[ \t]+(?:Unable to create '\.lock':[ \t]*File exists\b|cannot lock ref\b)"
+            r"|^Another git process seems to be running in this repository\b",
+            re.MULTILINE,
         ),
     ),
     (
         "destination_exists",
-        re.compile(r"(?:^|\n)fatal:\s+'[^']*'\s+already exists\s*(?:\n|$)"),
+        re.compile(r"^fatal:[ \t]+'(?:\.lock)?'[ \t]+already exists[ \t\r]*$", re.MULTILINE),
     ),
     (
         "permission_denied",
         re.compile(
-            r"(?:^|\n)(?:fatal|error):\s+(?:[^\n]*|'[^']*')[^\n]*:\s+"
-            r"(?:Permission denied|Operation not permitted|Read-only file system)\s*(?:\n|$)"
+            r"^(?:fatal|error):[ \t]+[^\n]+:[ \t]+"
+            r"(?:Permission denied|Operation not permitted|Read-only file system)[ \t\r]*$",
+            re.MULTILINE,
         ),
     ),
     (
         "destination_invalid",
         re.compile(
-            r"(?:^|\n)(?:fatal|error):\s+could not create (?:leading )?director(?:y|ies) of '[^']*':\s+"
-            r"(?:Not a directory|No such file or directory|File name too long)\s*(?:\n|$)"
+            r"^(?:fatal|error):[ \t]+could not create (?:leading )?director(?:y|ies) of '(?:\.lock)?':[ \t]+"
+            r"(?:Not a directory|No such file or directory|File name too long)[ \t\r]*$",
+            re.MULTILINE,
         ),
     ),
     (
         "revision_invalid",
         re.compile(
-            r"(?:^|\n)fatal:\s+(?:invalid reference:|not a valid object name\b|bad object |reference is not a tree:)"
+            r"^fatal:[ \t]+(?:invalid reference:|not a valid object name\b|bad object |reference is not a tree:)",
+            re.MULTILINE,
         ),
     ),
 )
+
+
+class _AmbiguousQuotes(Exception):
+    pass
+
+
+def _collapse_quoted_spans(text: str) -> str | None:
+    """Replace balanced quoted spans with single-line tokens, or return None if ambiguous.
+
+    Only whether a quoted span ends with ``.lock`` is preserved so multiline quoted paths
+    cannot inject diagnostic lines; unclosed or unseparable quotes force ``unknown``.
+    """
+    if "'" not in text and '"' not in text:
+        return text
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group(3) is not None:
+            raise _AmbiguousQuotes
+        start, end = match.span()
+        if start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_/\\"):
+            raise _AmbiguousQuotes
+        if end < len(text) and (text[end].isalnum() or text[end] in "_/\\"):
+            raise _AmbiguousQuotes
+        if match.group(1) is not None:
+            return "'.lock'" if match.group(1).endswith(".lock") else "''"
+        inner = match.group(2) or ""
+        return '".lock"' if inner.endswith(".lock") else '""'
+
+    try:
+        collapsed = _QUOTED_SPAN_OR_UNCLOSED.sub(replace, text)
+    except _AmbiguousQuotes:
+        return None
+    if _LEADING_QUOTED_LINE.search(collapsed):
+        return None
+    if "''" in collapsed or '""' in collapsed:
+        for match in _TRAILING_QUOTED_FATAL_LINE.finditer(collapsed):
+            if not _ALREADY_USED_BY_WORKTREE.match(match.group(0)):
+                return None
+    return collapsed
 
 
 def valid_preparation_diagnostic(value: object) -> PreparationDiagnostic | None:
@@ -172,7 +221,12 @@ def classify_worktree_exception(error: BaseException) -> PreparationDiagnostic:
 
 def classify_preparation_stderr(text: str) -> PreparationReason:
     """Classify Git worktree stderr into a single finite reason, or unknown when unmatched/ambiguous."""
-    matched: list[PreparationReason] = [reason for reason, pattern in _PREPARATION_PATTERNS if pattern.search(text)]
+    collapsed = _collapse_quoted_spans(text)
+    if collapsed is None:
+        return "unknown"
+    matched: list[PreparationReason] = [
+        reason for reason, pattern in _PREPARATION_PATTERNS if pattern.search(collapsed)
+    ]
     return matched[0] if len(matched) == 1 else "unknown"
 
 

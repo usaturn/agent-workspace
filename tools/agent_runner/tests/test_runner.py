@@ -1035,9 +1035,46 @@ def test_ambiguous_or_auth_quoted_git_stderr_stays_safe() -> None:
         "use 'add -f' to override, or 'prune' or 'remove' to clear\n"
     )
     assert diagnostics.classify_preparation_stderr(quoted) == "already_registered"
+    # Diagnostic-looking lines inside a quoted multiline path must not trigger a classification.
+    quoted_diagnostic_in_unknown = (
+        "fatal: could not create leading directories of '/tmp/認証\n"
+        "fatal: invalid reference: x\n"
+        "/worktree': No space left on device\n"
+    )
+    assert diagnostics.classify_preparation_stderr(quoted_diagnostic_in_unknown) == "unknown"
+    double_quoted_diagnostic = (
+        'fatal: unable to access "/tmp/認証\nfatal: invalid reference: x\n/worktree": No space left on device\n'
+    )
+    assert diagnostics.classify_preparation_stderr(double_quoted_diagnostic) == "unknown"
+    # Unseparable quotes (unbalanced or internal quotes splitting around diagnostic-like lines) stay unknown.
+    unclosed_quote = (
+        "fatal: could not create leading directories of '/tmp/user's\n"
+        "fatal: invalid reference: x\n"
+        "/worktree': No space left on device\n"
+    )
+    assert diagnostics.classify_preparation_stderr(unclosed_quote) == "unknown"
+    split_quotes = (
+        "fatal: could not create directory of '/tmp/a'\nfatal: invalid reference: x\n'b': No space left on device\n"
+    )
+    assert diagnostics.classify_preparation_stderr(split_quotes) == "unknown"
+    # Outer real failure with a multiline quoted path containing fake diagnostic lines keeps the outer reason.
+    outer_permission = (
+        "fatal: could not create leading directories of '/tmp/認証\n"
+        "fatal: invalid reference: x\n"
+        "/worktree': Permission denied\n"
+    )
+    assert diagnostics.classify_preparation_stderr(outer_permission) == "permission_denied"
     # Multiple distinct causes in one stderr must not be guessed into a single specific reason.
     ambiguous = (
         "error: Unable to create '/tmp/repo/.git/packed-refs.lock': File exists.\n"
         "fatal: could not create leading directories of '/tmp/wt/.git': Permission denied\n"
     )
     assert diagnostics.classify_preparation_stderr(ambiguous) == "unknown"
+
+
+def test_long_unknown_preparation_stderr_classifies_in_linear_time() -> None:
+    started = time.monotonic()
+    reason = diagnostics.classify_preparation_stderr("fatal: " + "a" * 120_000)
+    elapsed = time.monotonic() - started
+    assert reason == "unknown"
+    assert elapsed < 1.0
