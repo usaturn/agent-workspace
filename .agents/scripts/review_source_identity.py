@@ -241,6 +241,44 @@ def _findings_stem(path: Path) -> str | None:
     return match.group("stem") if match is not None else None
 
 
+def _expected_stem(rec: _RunRecord) -> str | None:
+    model = rec.reviewer.get("model")
+    reviewed_head = rec.document.get("reviewed_head")
+    review_kind = rec.document.get("review_kind")
+    if not isinstance(model, str) or not model.strip() or not isinstance(reviewed_head, str) or not reviewed_head:
+        return None
+    if review_kind == "commit":
+        return f"{model}-commit-{reviewed_head}"
+    return model
+
+
+def _expected_markdown_name(rec: _RunRecord) -> str | None:
+    stem = _expected_stem(rec)
+    return f"{stem}.md" if stem is not None else None
+
+
+def _expected_findings_name(rec: _RunRecord) -> str | None:
+    stem = _expected_stem(rec)
+    reviewed_head = rec.document.get("reviewed_head")
+    if stem is None or not isinstance(reviewed_head, str) or len(reviewed_head) < 12:
+        return None
+    return f"{stem}-{reviewed_head[:12]}.json"
+
+
+def _md_matches_agy_record(md_path: Path, meta: _MarkdownMeta, rec: _RunRecord) -> bool:
+    unknown_runtime = _known_str(meta.runtime) is None
+    if rec.outputs is not None and rec.outputs.get("review_file") == md_path.name:
+        return unknown_runtime or rec.outputs.get("review_sha256") == _sha256(md_path)
+    if not unknown_runtime:
+        return False
+    if _expected_markdown_name(rec) == md_path.name:
+        return True
+    rec_model = _known_str(rec.reviewer.get("model"))
+    if rec_model is not None and _known_str(meta.model) == rec_model:
+        return True
+    return rec_model is None and meta.matches_head(str(rec.document.get("reviewed_head", "")))
+
+
 def _findings_is_agy(
     path: Path,
     raw_doc: Mapping[str, Any] | None,
@@ -252,28 +290,32 @@ def _findings_is_agy(
     rel = f"findings/{path.name}"
     if any(rec.outputs is not None and rec.outputs.get("findings_file") == rel for rec in agy_records):
         return True
+    reviewer = _as_dict(raw_doc.get("reviewer")) if raw_doc is not None else None
+    doc_runtime: str | None = None
+    if reviewer is not None:
+        if reviewer.get("runtime") == "agy":
+            return True
+        doc_runtime = _known_str(reviewer.get("runtime"))
+        provenance = _as_dict(reviewer.get("provenance"))
+        if provenance is not None:
+            agent_id = provenance.get("agent_id")
+            if isinstance(agent_id, str) and runtimes.get(agent_id) == "agy":
+                return True
+            binding = _extract_binding(provenance)
+            if binding is not None and any(rec.binding == binding for rec in agy_records):
+                return True
+    # 他 runtime（pi 等）が明示されている成果は、同名 <model>.md の存在だけで agy 扱いしない。
+    if doc_runtime is not None:
+        return False
+    if any(_expected_findings_name(rec) == path.name for rec in agy_records):
+        return True
     stem = _findings_stem(path)
     if stem is not None and f"{stem}.md" in agy_md_names:
         return True
-    if raw_doc is None:
-        return False
-    reviewer = _as_dict(raw_doc.get("reviewer"))
-    if reviewer is None:
-        return False
-    if reviewer.get("runtime") == "agy":
-        return True
-    review_file = reviewer.get("review_file")
-    if isinstance(review_file, str) and review_file in agy_md_names:
-        return True
-    provenance = _as_dict(reviewer.get("provenance"))
-    if provenance is None:
-        return False
-    agent_id = provenance.get("agent_id")
-    if isinstance(agent_id, str) and runtimes.get(agent_id) == "agy":
-        return True
-    binding = _extract_binding(provenance)
-    if binding is not None and any(rec.binding == binding for rec in agy_records):
-        return True
+    if reviewer is not None:
+        review_file = reviewer.get("review_file")
+        if isinstance(review_file, str) and review_file in agy_md_names:
+            return True
     return False
 
 
@@ -422,25 +464,42 @@ def validate_saved_sources(
             raw_doc, read_error = _json_object(f_path)
             findings_entries.append((f_path, raw_doc, read_error))
 
-    agy_md_names: set[str] = {md_path.name for md_path, meta, _ in md_files if meta.runtime == "agy"}
+    md_by_name = {md_path.name: (md_path, meta) for md_path, meta, _ in md_files}
+    agy_md_names: set[str] = {
+        md_path.name
+        for md_path, meta, _ in md_files
+        if meta.runtime == "agy" or any(_md_matches_agy_record(md_path, meta, rec) for rec in agy_records)
+    }
     for rec in agy_records:
         if rec.outputs is not None:
             name = rec.outputs.get("review_file")
-            if isinstance(name, str) and name:
+            if isinstance(name, str) and name and name not in md_by_name:
                 agy_md_names.add(name)
 
+    agy_findings_paths: set[Path] = set()
     agy_findings: list[tuple[Path, dict[str, Any] | None, str | None]] = []
-    for f_path, raw_doc, read_error in findings_entries:
-        if _findings_is_agy(
-            f_path, raw_doc, agy_records=agy_records, agy_md_names=agy_md_names, runtimes=runtimes_map
-        ):
+    while True:
+        added = False
+        for f_path, raw_doc, read_error in findings_entries:
+            if f_path in agy_findings_paths:
+                continue
+            if not _findings_is_agy(
+                f_path, raw_doc, agy_records=agy_records, agy_md_names=agy_md_names, runtimes=runtimes_map
+            ):
+                continue
+            agy_findings_paths.add(f_path)
             agy_findings.append((f_path, raw_doc, read_error))
-            if raw_doc is not None and isinstance(raw_doc.get("reviewer"), Mapping):
-                review_name = raw_doc["reviewer"].get("review_file")
-                if isinstance(review_name, str) and review_name:
+            added = True
+            reviewer = _as_dict(raw_doc.get("reviewer")) if raw_doc is not None else None
+            review_name = reviewer.get("review_file") if reviewer is not None else None
+            if isinstance(review_name, str) and review_name:
+                md_entry = md_by_name.get(review_name)
+                if md_entry is None or _known_str(md_entry[1].runtime) is None or md_entry[1].runtime == "agy":
                     agy_md_names.add(review_name)
+        if not added:
+            break
 
-    for f_path, raw_doc, read_error in agy_findings:
+    for f_path, raw_doc, read_error in sorted(agy_findings, key=lambda item: item[0]):
         _validate_agy_findings(
             f_path,
             raw_doc,

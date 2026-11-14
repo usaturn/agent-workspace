@@ -1349,12 +1349,13 @@ def agy_reuse_pair(
     env: Any,
     head: str,
     *,
+    model: str = "gamma-model",
     run_id: str = "run-reuse",
     request_id: str = "request-reuse",
     session_id: str = "conv-gamma",
 ) -> tuple[Path, Path, dict[str, Any]]:
     """現在の HEAD の agy 成果 2 件を置く。run record はまだ無い。"""
-    review, candidates = env.place_review(head, "gamma-model", runtime="agy")
+    review, candidates = env.place_review(head, model, runtime="agy")
     document = read(candidates)
     document["reviewer"]["runtime"] = "agy"
     document["reviewer"]["provenance"].update(
@@ -1372,6 +1373,7 @@ def agy_run_record(
     review: Path,
     candidates: Path,
     *,
+    model: str = "gamma-model",
     suffix: str = "abcd1234",
 ) -> Path:
     """同じ成果を指す実行記録を作る（complete の status=success、runner 欄はまだ無い）。"""
@@ -1379,7 +1381,7 @@ def agy_run_record(
     target = {"repository": "usaturn/maatlog-poc", "number": 900, "head_ref": "feature/demo", "head_sha": head}
     reviewer = {key: document["reviewer"][key] for key in ("model", "runtime", "provenance")}
     started_at = "2026-10-08T15:00:00Z"
-    relative = record_mod.record_relative(target, started_at, "gamma-model", suffix)
+    relative = record_mod.record_relative(target, started_at, model, suffix)
     path = record_mod.safe_record_path(env.parent, relative, "usaturn/maatlog-poc")
     record_mod.create(
         env.parent,
@@ -1523,17 +1525,8 @@ def test_fresh_review_cycle_begin_still_checks_saved_agy_artifacts(loop: Any, en
     assert begun["review"]["reused"] == []
 
 
-def test_old_head_unverified_agy_artifact_stops_later_head_run_and_for_planning(loop: Any, env: Any) -> None:
-    """旧 HEAD の未照合 agy 成果は、HEAD 更新後の agy 無し新規 run と通常 --for-planning 入口の両方を止める。
-
-    受入済み旧 HEAD 成果の JSON と後続 HEAD で上書きされた同モデル Markdown の組は、
-    各ファイルの対応記録で照合して通す。
-    """
-    target_mod = loop.review_entry.workspace.load_review_target()
-    record_mod = loop.review_entry.record
-    original_template = env.template.read_text(encoding="utf-8")
-
-    def target_gh(argv: Any) -> subprocess.CompletedProcess[str]:
+def _target_gh(env: Any) -> Any:
+    def runner(argv: Any) -> subprocess.CompletedProcess[str]:
         args = list(argv)
         if args[:2] == ["gh", "api"] and "repos/usaturn/maatlog-poc/pulls/900" in args:
             payload = {
@@ -1549,28 +1542,60 @@ def test_old_head_unverified_agy_artifact_stops_later_head_run_and_for_planning(
             return subprocess.CompletedProcess(args, 0, "HTTP/2 200\n\n" + json.dumps(payload), "")
         return subprocess.CompletedProcess(args, 1, "", f"unsupported: {args}")
 
-    def accept_saved_agy_pair(head: str, *, run_id: str, request_id: str, session_id: str, suffix: str) -> Path:
+    return runner
+
+
+def _attach_runner(loop: Any, env: Any, record_path: Path, attempt: Attempt) -> None:
+    record_mod = loop.review_entry.record
+
+    def attach(document_value: dict[str, Any]) -> dict[str, Any]:
+        document_value["runner"] = record_mod.runner_block(attempt)
+        return document_value
+
+    record_mod.update(env.parent, record_path, attach)
+
+
+def test_old_head_unverified_agy_artifact_stops_later_head_run_and_for_planning(loop: Any, env: Any) -> None:
+    """旧 HEAD の未照合 agy 成果は、HEAD 更新後の agy 無し新規 run と通常 --for-planning 入口の両方を止める。
+
+    受入済み旧 HEAD 成果の JSON と後続 HEAD で上書きされた同モデル Markdown の組（pi→agy・agy→pi を含む）は、
+    各ファイルの対応記録とランタイムで照合して通す。
+    """
+    target_mod = loop.review_entry.workspace.load_review_target()
+    target_gh = _target_gh(env)
+    original_template = env.template.read_text(encoding="utf-8")
+
+    def accept_saved_agy_pair(
+        head: str, *, model: str = "gamma-model", run_id: str, request_id: str, session_id: str, suffix: str
+    ) -> Path:
         review, candidates, document = agy_reuse_pair(
-            env, head, run_id=run_id, request_id=request_id, session_id=session_id
+            env, head, model=model, run_id=run_id, request_id=request_id, session_id=session_id
         )
-        rec_path = agy_run_record(loop, env, head, document, review, candidates, suffix=suffix)
+        rec_path = agy_run_record(loop, env, head, document, review, candidates, model=model, suffix=suffix)
         attempt = Attempt(
             agent_id="gamma",
             state="success",
-            identity=Identity(model="gamma-model", session_id=session_id),
+            identity=Identity(model=model, session_id=session_id),
             exit_code=0,
             elapsed_seconds=1.0,
             stop_confirmed=True,
         )
-        record_mod.update(
-            env.parent,
-            rec_path,
-            lambda doc: {**doc, "runner": record_mod.runner_block(attempt)},
-        )
+        _attach_runner(loop, env, rec_path, attempt)
         return candidates
 
-    # 対照: HEAD old で受入済み agy 成果を置き、次 HEAD で同じモデルの Markdown を上書きしても双方の対応記録で通る
-    head_old = env.gh.head()
+    # 対照: 同モデル名の pi→agy / agy→pi 切替と、agy 同士の Markdown 上書きは双方とも通る
+    head_pi = env.gh.head()
+    env.place_review(head_pi, "gamma-model", runtime="pi")
+    accept_saved_agy_pair(
+        head_pi,
+        model="alpha-model",
+        run_id="run-alpha-agy",
+        request_id="req-alpha-agy",
+        session_id="conv-alpha-agy",
+        suffix="alp00001",
+    )
+    head_old = env.push("accepted agy switch from pi")
+    env.place_review(head_old, "alpha-model", runtime="pi")
     old_candidates = accept_saved_agy_pair(
         head_old, run_id="run-old", request_id="req-old", session_id="conv-old", suffix="old00001"
     )
@@ -1656,3 +1681,67 @@ def test_review_stops_before_planning_when_agy_run_record_lacks_runner_observati
 
     assert (error.value.code, error.value.stage) == (4, "review")
     assert read(run_dir / "cycle-1.json")["state"] == "reviewing"
+
+
+def test_incomplete_agy_run_rejects_unknown_or_headerless_markdown_only(loop: Any, env: Any) -> None:
+    """outputs: null の未完了 agy 記録がある場合、unknown/ヘッダ欠落の Markdown 単独成果も通過させない。"""
+    target_mod = loop.review_entry.workspace.load_review_target()
+    record_mod = loop.review_entry.record
+    findings_mod = loop.findings
+    target_gh = _target_gh(env)
+    head = env.gh.head()
+    target = {"repository": "usaturn/maatlog-poc", "number": 900, "head_ref": "feature/demo", "head_sha": head}
+    started_at = "2026-10-08T15:00:00Z"
+    relative = record_mod.record_relative(target, started_at, "gamma-model", "inc00001")
+    rec_path = record_mod.safe_record_path(env.parent, relative, "usaturn/maatlog-poc")
+    reviewer: dict[str, Any] = {
+        "model": "gamma-model",
+        "runtime": "agy",
+        "provenance": {
+            "run_id": "run-inc",
+            "request_id": "req-inc",
+            "agent_id": "gamma",
+            "role": "inspect",
+            "provider": "unknown",
+            "effort": "unknown",
+            "session_id": "conv-inc",
+            "cli_version": "unknown",
+            "skills": [{"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64}],
+        },
+    }
+    record_mod.create(
+        env.parent,
+        rec_path,
+        record_mod.started_document(
+            target=target, review_kind="pr_head", reviewed_head=head, reviewer=reviewer, started_at=started_at
+        ),
+    )
+    assert findings_mod.validate_document(read(rec_path))["outputs"] is None
+
+    env.review_dir.mkdir(parents=True, exist_ok=True)
+    review_md = env.review_dir / "gamma-model.md"
+    for content in (
+        (
+            f"- 対象: PR #900 / head {head[:12]} / 2026-10-08\n"
+            "- レビュアー: gamma-model（ランタイム: unknown）\n\n"
+            "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
+            f"| 2026-10-08T15:00:00Z | `{head[:12]}` | Initial |\n\n"
+            "## Summary\n\nテスト\n"
+        ),
+        (
+            "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
+            f"| 2026-10-08T15:00:00Z | `{head[:12]}` | Initial |\n\n"
+            "## High\n\n### H-1: ヘッダ欠落の指摘\n"
+        ),
+    ):
+        review_md.write_text(content, encoding="utf-8")
+        before = review_md.read_bytes()
+        run_dir = Path(env.start()["run_dir"])
+        with pytest.raises(loop.LoopError) as blocked:
+            loop.cycle_begin(run_dir, github=env.github)
+        assert (blocked.value.code, blocked.value.stage) == (4, "reuse")
+        with pytest.raises(target_mod.TargetError) as planning_error:
+            target_mod.find_review_directory("#900", parent_root=env.parent, for_planning=True, runner=target_gh)
+        assert planning_error.value.code == target_mod.EXIT_PATH
+        assert review_md.read_bytes() == before
+        loop.finish(run_dir, abort="external: agy の保存済み成果を照合できない")
