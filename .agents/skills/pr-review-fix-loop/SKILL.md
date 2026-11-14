@@ -45,6 +45,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
   - `start` は、`run_roles.py` が設定だけで拒否する fix の割り当て（上の codex の担当のほか、一次担当が 2 つ以上、`self-review`・`fix-check` の `writes = true` など。個人設定で決まるものを含む）と、完了できない `inspect` の割り当て（codex の担当、prepare 対応外の runtime）を、run を作る前に終了コード 2（`config`）で止める。`reason` を利用者に伝えて止まる。別の担当や `self` に自分で切り替えない。
 - `--template`・`--config`: agent-runner の雛形と個人設定。既定は雛形 `.devcontainer/agent-runner.toml` と既存の個人設定。
 - `--fresh-review`: 現在の HEAD のレビューの成果があっても、レビュアーを起動する。
+- `--base-merge <SHA>`: `--issue-number` と同じく、司令塔が base の取り込みの手順（[base-conflict.md](references/base-conflict.md)）で新しい run を始めるときに渡す内部の文脈である。利用者のオプションではなく、issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。`start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめ、違えば終了コード 2 で止まる。`run.json` の `base_merge` に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる。
 - `check-options`: `start` と同じオプション（`--fresh-review` を除く）と agent-runner の設定だけを、`start` と同じ関数で検査する。PR・ロック・run・GitHub・Herdr に触れず、記録を書かない。成功の出力の `options`・`assignments` は `start` が `run.json` に保存するものと同じで、`next` は null。issue-to-pr が `--merge` のとき、worktree を作る前に呼ぶ。終了コード 2 なら `reason` を利用者に伝えて止まる。
 - 対象は `usaturn` 配下の open な PR だけ（review-fix-planning と同じ）。
 - 終了コード 3（`lock_held`）は、別の run がこの PR を使っていることを示す。`next`（`status`）で持ち主を確かめ、利用者に報告して止まる。古く見えても消さない。
@@ -58,6 +59,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 1. **`cycle-begin`**: 返った `review.mode` を見る。
    - `run`: `next`（`review`）を実行する。
    - `reuse`: 現在の HEAD のレビューの成果が、すでにレビューディレクトリにある（前のサイクルの push 前の PR 全体レビューなど）。レビュアーを起動せずに 3 へ進む。保存済み agy 成果の再利用は、同じ成果を指す実行記録の `runner` 欄（runner の後処理 attach-runner が書く）に停止確認済みの成功観測があり、model/session が一致することを要求する。未照合の成果は再利用の前に終了コード 4（`reuse`）で工程を止め、計画へ渡さない（`next` は `finish --abort`）。成果は変更・削除しない。`--fresh-review`（再利用しない）でも同じ検査を行う。
+   - 終了コード 4（`base_conflict`）: PR が base と競合している（`mergeable: false` かつ `mergeable_state: dirty`）。サイクルは作られない。`next` の `finish --abort` で終え、[base-conflict.md](references/base-conflict.md) の取り込みの手順に進む。レビュアーは起動しない。`mergeable` が `null`（計算中）・`true`、または `mergeable_state` がそれ以外なら、今までどおり進む。
+   - `base_merge` のある run（`run.json`）の 1 サイクル目は、同じ HEAD の成果がレビューディレクトリにあっても再利用しない（`review.mode` は `run`）。解消を必ずレビュアーに確かめさせるためである。
 2. **`review`**: 全レビュアーが終わるまで同期で待つ（「監視」）。`accepted` と `rejected` を確かめる。`rejected` は失敗したレビュアーで、指摘 0 件ではない。`rejected_stage` は却下した段階（`runner`・`payload`・`binding`・`head`・`artifacts`）である。返った `next` が `review` のとき（再実行待ち。対象は `rerun.agents`）は、runner は成功したが結果を受け付けられなかったレビュアーを、同じサイクルで 1 回だけ起動し直す。次に何を実行するかは `next` だけで決める（`rerun` は再実行を終えた後の出力にも残る）。計画に進まず、その `next` を同じように同期で待って実行する。runner の失敗（期限切れ・認証待ち・起動失敗）は再実行しない。保存の後に失敗した（後片付けの失敗、期限切れなど）レビュアーの成果は、このサイクルの HEAD のままレビューディレクトリに残ることがあり、review-fix-planning はそれも読む。状況コメントには、loop の判定（`rejected` と理由）と、そのレビュアーの成果を計画の入力にしたかを書く。`retained` のパスは最終報告に書く。終了コード 6 は全員の失敗である（「終わり方」）。
    - 失敗した担当がいるレビュアーには、試行ごとの診断（`diagnostic_file`）がある。fallback が成功して受け付けたレビュアーや、終了コード 6 のエラー出力の `rejected` にも含まれる。runner のログは回収で消えるので、原因の分類（`cause`）・上書き前に観測した状態（`reported_state`）・取得できなかった情報（`unavailable`）は診断で調べる（[records.md](references/records.md) の 4.1 節）。`reported_state` は参考記録で、採否や再試行の判断には使わない。
    - `diagnostic_error` があれば診断を保存できなかった。その理由と、ログを含めて残した出力（`retained`。終了コード 6 では `run.json` の `resources`）を利用者に伝える。生ログやモデル本文、秘密値を報告に転載しない。
@@ -98,6 +101,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない |
 
 - `next` の `finish` を実行する。ロックを解放し、要約を返す。
+- 結果が `stopped` で [base-conflict.md](references/base-conflict.md) の手順に入る条件（停止の原因が競合で、読み直した PR が `CONFLICTING`）を満たすときは、その手順で同じ起動の中で 1 回だけ新しい run を `start` から始める（`--base-merge` 付き）。同じ起動の中で 2 回目の競合が起きたら、止まって利用者に戻す。
 - サイクルの途中で続けられなくなったとき（全レビュアーの失敗、計画を実行できない障害など）は、`finish --run <run_dir> --abort "<permission|environment|external>: <具体的な障害>"` で終える。
 - `finish` の終了コード 7（`resources`）は、runner の試行の停止を確認できない資源があることを示す。ロックは保持される（「止まったとき」）。
 
@@ -109,7 +113,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - **終了コード 7（`resources`）**: 同じく、停止を確かめてから `recover` に事実を渡す。確かめられないときは、ロックと資源を残したまま、完全パスを利用者に報告して止まる。
 - **`review` の終了コード 4（`head_moved`）**: `cycle-begin` の後に PR の HEAD が動いた。`next` のとおり `finish --abort` で止め、新しい run を始める。
 - **`review` の終了コード 5（`runner`）**: runner がレビュアーを起動できなかった。何も起動していなければ `next` は `review` で、原因（agent-runner の設定、入れ子の起動など）を直してからやり直す。出力が残っているときは `status` で状態を確かめる。
-- **最終化の停止**: finalize.py が `stopped`（CI の完了待ち、mergeable の計算中、一時的な API の失敗など）で終わり、同じ HEAD のまま原因が解消したら、`cycle-end` に渡した `--round-dir` の記録・本文・検証記録で finalize.py を再実行する（`.agents/skills/review-fix-planning/references/execution.md` の 3 章。手動マージ済みでも Issue の更新だけを行う）。新しい commit が push されたら、新しい run を `start` から始める。
+- **最終化の停止**: finalize.py が `stopped`（CI の完了待ち、mergeable の計算中、一時的な API の失敗など）で終わり、同じ HEAD のまま原因が解消したら、`cycle-end` に渡した `--round-dir` の記録・本文・検証記録で finalize.py を再実行する（`.agents/skills/review-fix-planning/references/execution.md` の 3 章。手動マージ済みでも Issue の更新だけを行う）。`blocked_by: base_conflict` のときは、待っても解消しない base との競合なので finalize を再実行せず、[base-conflict.md](references/base-conflict.md) の手順に進む。新しい commit が push されたら、新しい run を `start` から始める。
 - 他の run のロック・資源・worktree を消さない。glob や `rm -rf` で推測して消さない。
 
 ## 監視
@@ -124,6 +128,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 ## 最終報告
 
 - PR の URL、run ID、`<review_dir>/loop/<run_id>/` の完全パス
+- base-conflict.md の手順で再開した場合は、両方の run ID と run のディレクトリ、merge commit の SHA、remerge-diff のログの完全パス
 - start 時点の Herdr ペイン名更新結果（`run.json` の `herdr_pane` の `state`。`skipped`・`failed` は `reason` も）。Issue 起点の終了時の更新結果とは区別する
 - サイクルごとに: HEAD、レビューの `mode`、レビュアーごとの状態・実際の担当・モデル、判断の記録（round とコメントの URL）、結果、push した commit
 - 失敗した担当の診断のパスと試行ごとの原因の分類（`cause`）。保存できなかったときは理由（`diagnostic_error`）
