@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--input-format", choices=["stream-json"], required=True)
@@ -22,7 +23,7 @@ assert len(messages) == 1 and messages[0]["event"] == "user"
 prompt = messages[0]["message"]["content"]
 assert isinstance(prompt, str)
 scenario = data["scenario"]
-conversation = "conversation-fake"
+conversation = data.get("conversation_id", "conversation-fake")
 model = data.get("observed_model", args.model)
 skill_paths = [Path(path).absolute() for path in data.get("skill_paths", [])]
 contents = [path.read_text(encoding="utf-8") for path in skill_paths if str(path) in prompt]
@@ -79,8 +80,28 @@ if scenario == "receipt":
     request_path.with_name("receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
 for index, event in enumerate(events):
     print(json.dumps(event, ensure_ascii=False))
+    sys.stdout.flush()
     if scenario == "malformed" and index == 0:
         print('{"event":')
+    if index == 0 and "hold" in data:
+        # init を出したあと、release が置かれるまで待つ。並行する attempt の観測を検査するための同期。
+        # 待機中も step の ACTIVE 更新を出し続ける（runner の redactor は次の出力が来るまで末尾を保持するため、
+        # 無音のままだと init 行が stdout.log に現れない。実際の CLI もイベントを出し続ける）
+        hold = data["hold"]
+        heartbeat = json.dumps(step(0, "ACTIVE", "user_input"), ensure_ascii=False)
+        print(heartbeat)
+        sys.stdout.flush()
+        Path(hold["ready"]).write_text(str(Path.cwd().parent), encoding="utf-8")
+        deadline = time.monotonic() + hold.get("timeout_seconds", 30)
+        while not Path(hold["release"]).exists():
+            if time.monotonic() > deadline:
+                print("hold release timed out", file=sys.stderr)
+                sys.exit(1)
+            time.sleep(0.05)
+            print(heartbeat)
+            sys.stdout.flush()
+        if "response_file" in data and events[-1]["event"] == "result":
+            events[-1]["result"]["response"] = Path(data["response_file"]).read_text(encoding="utf-8")
 sys.exit(1 if scenario == "authentication" else 0)
 """
 
@@ -91,9 +112,13 @@ def write_agy_cli(directory: Path, *, scenario: str = "success") -> Path:
     ``scenario`` は success / authentication / incomplete / malformed /
     response_before_input / mixed_conversation / changed_step_type /
     tool_error_without_response / receipt。
-    ``observed_model``、``result_shape``、``skill_paths`` はテストで設定する。
-    stdin の user.content を最終 response に返し、skill_paths のうち指示に含まれる
-    パスだけを実際に読む。receipt は runner の request.json から同じ ID を使って偽装する。
+    ``observed_model``、``conversation_id``、``result_shape``、``skill_paths`` はテストで設定する。
+    ``hold`` は ``{"ready": パス, "release": パス}`` で、init の出力後に ready へ attempt ディレクトリを書き、
+    release が置かれるまで後続のイベントを出さない（並行 attempt の同期用）。待機中も step 0 の ACTIVE 更新を
+    出し続ける（runner の redactor は次の出力まで末尾を保持するため、無音だと init が stdout.log に現れない）。
+    ``response_file`` は hold の解放後に最終 result の response として読む JSON ファイル。stdin の user.content を
+    最終 response に返し、skill_paths のうち指示に含まれるパスだけを実際に読む。receipt は runner の request.json から
+    同じ ID を使って偽装する。
     既定の success は、完了した tool に加え、ACTIVE から ERROR へ終わる tool、初出が
     ERROR の tool、その後の DONE agent_response を含む。
     """

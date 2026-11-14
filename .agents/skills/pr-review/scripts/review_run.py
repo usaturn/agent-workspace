@@ -21,9 +21,11 @@ from typing import Any, cast
 # This CLI can be invoked from a different repository's review worktree.
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
-from tools.agent_runner.models import Request, Runtime  # noqa: E402
+from tools.agent_runner.agy_identity import observe_agy_identity  # noqa: E402
+from tools.agent_runner.models import Identity, Request, Runtime  # noqa: E402
 
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
+PREPARE_RUNTIMES = ("claude-code", "devin", "pi", "codex", "cursor", "agy")
 SKILL_PATH = ".agents/skills/pr-review/SKILL.md"
 EXECUTION_SECTION = "\n## Review timing\n\n<!-- pr-review:execution -->\n"
 
@@ -88,6 +90,16 @@ def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, 
     if not supplied:
         raise workspace.WorkspaceError("exact runtime model is unavailable; fail without asking a question")
     return supplied, "unknown"
+
+
+def observed_agy_identity(request: str | None, supplied: str | None) -> Identity:
+    """agy は同じ attempt の init だけから model/session を観測する。--model-name は観測の代用にしない。"""
+    if request is None:
+        raise workspace.WorkspaceError("agy requires --request for the current attempt")
+    identity = observe_agy_identity(Path(request), work_dir=Path.cwd())
+    if supplied is not None and supplied != identity.model:
+        raise workspace.WorkspaceError("--model-name does not match the observed agy init model")
+    return identity
 
 
 def read_records(target: dict[str, Any], comments_path: str | None) -> dict[str, Any]:
@@ -199,7 +211,13 @@ def helper_write_exceptions(
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     started_at, started_monotonic = utc_now(), time.monotonic()
     binding = request_binding(args.request)
-    model, provider = observed_model(args.runtime, args.model_name)
+    session_id = "unknown"
+    if args.runtime == "agy":
+        observed = observed_agy_identity(args.request, args.model_name)
+        model, provider = observed.model, "unknown"
+        session_id = observed.session_id or "unknown"
+    else:
+        model, provider = observed_model(args.runtime, args.model_name)
     model_name, _source = workspace.resolve_runtime_model_name(model)
     parent = workspace._target_call("default_parent_root")
     target = workspace._target_call("resolve", args.pr, parent_root=parent)
@@ -208,7 +226,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         **binding,
         "provider": provider,
         "effort": "unknown",
-        "session_id": "unknown",
+        "session_id": session_id,
         "cli_version": "unknown",
         "skills": [skill],
     }
@@ -549,7 +567,7 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     start = commands.add_parser("prepare")
     start.add_argument("--pr", required=True)
-    start.add_argument("--runtime", required=True, choices=("claude-code", "devin", "pi", "codex", "cursor"))
+    start.add_argument("--runtime", required=True, choices=PREPARE_RUNTIMES)
     start.add_argument("--model-name")
     start.add_argument("--request")
     start.add_argument("--review-commit")

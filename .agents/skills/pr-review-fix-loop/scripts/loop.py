@@ -51,6 +51,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.hooks import run_after_run  # noqa: E402
+from tools.agent_runner.models import Runtime  # noqa: E402
 
 SCHEMA = "pr-review-fix-loop/v1"
 HELPER = Path(__file__).resolve()
@@ -86,6 +87,9 @@ target = _load("pr_review_fix_loop_review_target", ROOT / ".agents/scripts/revie
 records = _load("pr_review_fix_loop_review_records", ROOT / ".agents/scripts/review_records.py")
 findings = _load("pr_review_fix_loop_review_findings", ROOT / ".agents/scripts/review_findings.py")
 review_entry = _load("pr_review_fix_loop_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
+review_identity = _load(
+    "pr_review_fix_loop_review_identity", ROOT / ".agents/skills/pr-review/scripts/review_identity.py"
+)
 run_roles = _load("pr_review_fix_loop_run_roles", ROOT / ".agents/skills/review-fix-planning/scripts/run_roles.py")
 
 
@@ -239,6 +243,9 @@ class ReviewerEntry(StrictModel):
     retained_paths: list[str] = Field(default_factory=list[str])
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
+    # agy の受け入れに必要な検査（runner の成功・停止・exit0 と帰属の照合すべて）の失敗。
+    # 他の成功レビューでも工程を止め、再実行しない
+    identity_rejected: bool = False
     request_file: str | None = None
     request_sha256: str | None = None
     # 回収前に保存した診断への参照。保存不能なら diagnostic_error を返して出力を保持する。
@@ -718,6 +725,7 @@ def load_assignments(
     """雛形 < 個人設定 < --assign で読み込み、review の inspect と fix の各役割の有効な割り当てを返す。
 
     read-only の sandbox で helper を起動できない codex の担当は、レビュアー（inspect）にも割り当てられない（#731）。
+    inspect・self-review は pr-review の prepare 対応外の runtime の担当も、起動の前に拒否する（#971）。
     """
     personal = personal_config(config)
     inspect = {role: agents for role, agents in assign.items() if role == "inspect"}
@@ -732,7 +740,7 @@ def load_assignments(
     if "inspect" not in review_assignments or review_assignments["inspect"].agents == ["self"]:
         raise LoopError(2, "config", "workflows.review の inspect に runner で起動する agent が割り当てられていない")
     try:
-        run_roles.reject_codex_review_agents(review_config, "review", ("inspect",))
+        run_roles.reject_review_agents(review_config, "review", ("inspect",))
     except run_roles.RoleInputError as error:
         raise LoopError(
             2,
@@ -746,7 +754,7 @@ def load_assignments(
     try:
         run_roles.project(fix_config, "implement")
         review_roles = run_roles.project(fix_config, "self-review")
-        run_roles.reject_codex_review_agents(review_roles, "fix", ("self-review", "fix-check"))
+        run_roles.reject_review_agents(review_roles, "fix", ("self-review", "fix-check"))
     except (ConfigError, run_roles.RoleInputError) as error:
         raise LoopError(
             2,
@@ -850,8 +858,13 @@ def history_matches_head(markdown: str, head: str) -> bool:
     return history_head is not None and len(history_head) >= 12 and head.startswith(history_head)
 
 
-def find_reusable(review_dir: Path, pr: PrRef, head: str) -> list[ReusedReview]:
-    """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。"""
+def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reuse: bool = True) -> list[ReusedReview]:
+    """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
+
+    agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
+    全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
+    reuse=False（fresh_review）は再利用こそしないが、未照合成果の検出は同じく行う。
+    """
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
         return []
@@ -873,6 +886,19 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str) -> list[ReusedReview]:
                 continue
             findings.check_pair(markdown, document)
         except OSError, ValueError:
+            continue
+        try:
+            review_identity.validate_reusable(
+                document, findings_path=path, review_path=review, review_dir=review_dir, config=config
+            )
+        except ValueError as error:
+            raise LoopError(
+                4,
+                "reuse",
+                f"agy の保存済み成果 {path.name} を照合できない: {error}。"
+                "未照合の成果を計画へ渡さない。成果は変更・削除しない",
+            ) from error
+        if not reuse:
             continue
         reviewer = cast(dict[str, Any], document["reviewer"])
         found.append(
@@ -978,8 +1004,16 @@ def _artifact(review_dir: Path, value: object) -> Path | None:
     return path
 
 
-def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -> ReviewerEntry:
-    """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。"""
+def verify_reviewer(
+    result: Result, *, runtimes: Mapping[str, Runtime], pr: PrRef, head: str, review_dir: Path
+) -> ReviewerEntry:
+    """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
+
+    runtimes は担当の ID から設定のランタイムへの対応。runtime は実際の担当（actual_agent）の runner 設定。
+    agy は受け入れ前に必須の照合（runner の成功・停止・exit0 と identity・帰属の照合）を行い、どの失敗も工程停止へ
+    反映する。同じ実行で失敗した agy 試行が残した未照合の成果も、fallback の成否に関わらず工程停止へ反映する。
+    """
+    runtime = runtimes[result.actual_agent]
     attempt = result.attempts[-1] if result.attempts else None
     entry = ReviewerEntry(
         requested_agent=result.requested_agent,
@@ -992,10 +1026,25 @@ def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -
     def reject(stage: RejectedStage, reason: str) -> ReviewerEntry:
         entry.rejected_stage = stage
         entry.reason = reason
+        # agy の必須照合は runner の成功・停止・exit0 を含む。停止確認後の却下は早期 return でも工程停止へ反映する。
+        # 停止未確認は review の停止確認で hold になり、計画へ進まない
+        if acceptance_checks and runtime == "agy":
+            entry.identity_rejected = True
         return entry
 
+    acceptance_checks = False
     if attempt is None or not all(item.stop_confirmed for item in result.attempts):
         return reject("runner", "runner が試行の停止を確認できていない")
+    # runner は成果保存後の非0終了でも payload と成果を保持しうる（response_failed）。agy はこれも必須照合の失敗にする
+    acceptance_checks = True
+    # fallback の成否に関わらず、同じ実行で失敗した agy 試行が残した未照合の成果は全件収集に入り得るので工程を
+    # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。
+    # 成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
+    leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+    if leftover:
+        entry.identity_rejected = True
+        names = ", ".join(path.name for path in leftover)
+        return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
     if not isinstance(attempt.payload, dict):
@@ -1051,6 +1100,19 @@ def verify_reviewer(result: Result, *, pr: PrRef, head: str, review_dir: Path) -
     active = len(cast(list[Any], document["findings"]))
     if payload.get("active_findings") != active:
         return reject("artifacts", "payload の active_findings が候補一覧と一致しない")
+    try:
+        review_identity.validate_result(
+            result,
+            runtime=runtime,
+            repository=pr.repository,
+            pr_number=pr.number,
+            pr_head=head,
+            reviewed_head=head,
+            review_dir=review_dir,
+        )
+    except ValueError as error:
+        entry.identity_rejected = True
+        return reject("binding", f"agy の必須照合に失敗した: {error}")
     reviewer = payload.get("reviewer")
     timing = payload.get("timing")
     entry.verdict = "accepted"
@@ -1299,7 +1361,18 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     notes: list[str] = []
     if existing and existing[-1].planning is not None and existing[-1].planning.commit not in (None, pull.head_sha):
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
-    reused = [] if run.options.fresh_review else find_reusable(Path(run.review_dir), run.pr, pull.head_sha)
+    reused: list[ReusedReview]
+    # fresh_review（再利用しない）でも、未照合の保存済み agy 成果が全件収集へ混ざらないよう同じ検査を通す
+    config = load_review_config(run)
+    try:
+        reused = find_reusable(
+            Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=not run.options.fresh_review
+        )
+    except LoopError as error:
+        error.next_command = command(
+            "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+        )
+        raise
     prior = _read_records(github, run)[1]
     cycle = CycleRecord(
         run_id=run.run_id,
@@ -1775,9 +1848,11 @@ def _review_batch(
     if saved is None:
         raise LoopError(5, "after_run", f"後処理の後の結果 {output_dir / 'result.json'} を読めない。再実行しない")
     batch = saved
+    agent_runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in config.agents.items()}
     entries = [
         verify_reviewer(
             item,
+            runtimes=agent_runtimes,
             pr=run.pr,
             head=cycle.head,
             review_dir=review_dir,
@@ -1786,7 +1861,6 @@ def _review_batch(
     ]
     # 回収前に診断を保存する。保存不能ならログを含む出力を保持する。
     unsaved = False
-    agent_runtimes = {name: agent.runtime for name, agent in config.agents.items()}
     for item, entry in zip(batch.results, entries, strict=True):
         keep_rejected_request(item, entry, work / "requests")
         if not keep_diagnostic(item, entry, work / "diagnostics", output_dir, agent_runtimes):
@@ -1900,6 +1974,24 @@ def _review_stop_error(run_dir: Path) -> LoopError:
     )
 
 
+def _identity_stop(run_dir: Path, entries: Sequence[ReviewerEntry]) -> LoopError:
+    reasons = "; ".join(f"{entry.actual_agent}: {entry.reason}" for entry in entries)
+    return LoopError(
+        4,
+        "review",
+        f"agy の必須照合に失敗したレビュアーがいる: {reasons}。"
+        "他の成功レビューだけでは計画へ進まない。保存済み成果は変更・削除しない",
+        next_command=command("finish", "--run", str(run_dir), "--abort=external: agy レビュアーの成果を照合できない"),
+        details={"rejected": [_reviewer_summary(entry) for entry in entries]},
+    )
+
+
+def _raise_identity_stop(run_dir: Path, entries: Sequence[ReviewerEntry]) -> None:
+    failed = [entry for entry in entries if entry.identity_rejected]
+    if failed:
+        raise _identity_stop(run_dir, failed)
+
+
 def review(
     run_dir: Path,
     *,
@@ -1915,12 +2007,18 @@ def review(
     if not existing or existing[-1].state != "reviewing" or run.result is not None:
         raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
     cycle = existing[-1]
+    # 記録済みの agy 必須照合の失敗は、再実行や再呼び出しでも工程を止め続ける
+    _raise_identity_stop(run_dir, cycle.review.reviewers)
     if cycle.review.batch is None:
         batch, entries, retained = _review_batch(
             run_dir, run, cycle, cycle.review, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root
         )
         cycle.review.reviewers = entries
-        again = [entry for entry in entries if entry.verdict == "rejected" and entry.rejected_stage != "runner"]
+        again = [
+            entry
+            for entry in entries
+            if entry.verdict == "rejected" and entry.rejected_stage != "runner" and not entry.identity_rejected
+        ]
         # runner は成功したのに受け付けなかったレビュアー（レビューの未実施・成果の欠落・HEAD の不一致など）は、
         # 同じサイクルで 1 回だけ起動し直す。runner の失敗（期限切れ・認証待ち・起動失敗）は再実行しない。
         # 再実行は依存する仕事なので、別の担当でも停止を確かめられない試行があれば始めない（recover の経路に残す）
@@ -1942,6 +2040,11 @@ def review(
         save_run(run_dir, run)
         raise _review_stop_error(run_dir)
     entries = cycle.review.reviewers
+    # agy の必須照合の失敗は、他の成功レビューや再実行の有無に関わらず工程を止める。却下の記録は残す
+    if any(entry.identity_rejected for entry in entries):
+        save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+        _raise_identity_stop(run_dir, entries)
     accepted = [entry for entry in entries if entry.verdict == "accepted"]
     pending = cycle.review.rerun is not None and cycle.review.rerun.batch is None
     if accepted and not pending:

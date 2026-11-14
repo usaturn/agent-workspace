@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -36,7 +37,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
-from tools.agent_runner.models import BatchResult  # noqa: E402
+from tools.agent_runner.models import BatchResult, Result, Runtime  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
@@ -58,6 +59,7 @@ verifier = load_module("planning_fix_dispatch", ROOT / ".agents/skills/review-ve
 findings = verifier.load_review_findings()
 review_target = load_module("planning_review_target", ROOT / ".agents/scripts/review_target.py")
 review_entry = load_module("planning_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
+review_identity = load_module("planning_review_identity", ROOT / ".agents/skills/pr-review/scripts/review_identity.py")
 
 RESERVATION_SCHEMA = "review-fix-planning/self-review-reservation/v1"
 RECOVERY_SCHEMA = "review-fix-planning/self-review-recovery/v1"
@@ -138,12 +140,30 @@ def project(config: Config, phase: str) -> Config:
     return validate_config(selected, "fix")
 
 
-def reject_codex_review_agents(config: Config, workflow: str, roles: Sequence[str]) -> None:
-    """helper を実行する役割を codex の担当に割り当てた設定を、起動・1 回枠の予約の前に拒否する（#731）。
+# pr-review の prepare を実行する役割。fix-check は review-verify の helper を使うので prepare 対応の検査の対象外
+PREPARE_REVIEW_ROLES = frozenset({"inspect", "self-review"})
 
-    codex は writes=false の役割を read-only の sandbox で起動し、uv のキャッシュ・一時ディレクトリ・保存先のどこにも
-    書けないので、pr-review・review-verify の helper を起動できない（判定は review-verify の dispatch.py）。fallback も
-    起動されうるので見る。loop の start も、inspect と self-review・fix-check の割り当てをこの関数で止める。
+
+def _prepare_unsupported_agents(config: Config, workflow: str, role: str) -> list[str]:
+    """役割の一次担当か fallback（self を除く）にいる、prepare 非対応 runtime の担当。fallback は self の後も見る。"""
+    assignment = config.workflows[workflow].assignments[role]
+    return [
+        name
+        for name in assignment.agents + assignment.fallback
+        if name != "self" and config.agents[name].runtime not in review_entry.PREPARE_RUNTIMES
+    ]
+
+
+def reject_review_agents(config: Config, workflow: str, roles: Sequence[str]) -> None:
+    """helper を実行する役割を、完了できない担当に割り当てた設定を、起動・1 回枠の予約の前に拒否する。
+
+    独立した 2 つの検査:
+    - codex は writes=false の役割を read-only の sandbox で起動し、uv のキャッシュ・一時ディレクトリ・保存先のどこにも
+      書けないので、pr-review・review-verify の helper を起動できない（#731、判定は review-verify の dispatch.py）。
+      渡されたすべての役割が対象。fallback も起動されうるので見る。
+    - inspect・self-review は pr-review の prepare を実行するので、helper の prepare 対応
+      （review_run.py の PREPARE_RUNTIMES）外の runtime の担当を一次担当・fallback とも拒否する（#971）。
+      fix-check はこの検査の対象外。loop の start も、inspect と self-review・fix-check の割り当てをこの関数で止める。
     """
     rejected = [role for role in roles if verifier.assigned_read_only_sandbox(config, workflow, role)]
     if rejected:
@@ -151,6 +171,17 @@ def reject_codex_review_agents(config: Config, workflow: str, roles: Sequence[st
             f"{'/'.join(rejected)} cannot be assigned to a codex runtime agent (primary or fallback): codex runs "
             "writes=false roles in its read-only sandbox, where uv and the pr-review/review-verify helpers cannot "
             "write their cache, temporary or output files"
+        )
+    unsupported = {
+        role: _prepare_unsupported_agents(config, workflow, role) for role in roles if role in PREPARE_REVIEW_ROLES
+    }
+    rejected = [role for role, agents in unsupported.items() if agents]
+    if rejected:
+        detail = "; ".join(f"{role}: {', '.join(unsupported[role])}" for role in rejected)
+        raise RoleInputError(
+            f"{'/'.join(rejected)} cannot be assigned to an agent whose runtime is outside pr-review prepare "
+            f"support (primary or fallback): {detail}. The review helper would stop after the run started or the "
+            "one-time reservation was consumed"
         )
 
 
@@ -458,6 +489,120 @@ def fix_context(request: Mapping[str, Any], data: RoleInput, config: Config) -> 
     }
 
 
+def _self_review_leftover_agy(result: Result, runtimes: Mapping[str, Runtime], data: RoleInput) -> list[Path]:
+    """外部 self-review で失敗した agy 試行が残した未照合の成果。PR のレビューディレクトリを走査して見つける。
+
+    fallback の実担当が agy でなくても先行する agy 試行の成果を見落とさない。payload が無い失敗（成果保存後に
+    payload を出さず終了）でも取りこぼさないよう、payload のパスではなく PR のレビューディレクトリ候補を対象にする。
+    成果を残さない失敗は空リストを返し、正常な fallback を妨げない。保存済み成果は変更・削除しない。
+    """
+    if not any(
+        runtimes.get(attempt.agent_id) == "agy"
+        and not (attempt.state == "success" and attempt.exit_code == 0)
+        and attempt.stop_confirmed
+        for attempt in result.attempts
+    ):
+        return []
+    try:
+        reviews_root = review_target.repository_reviews_root(review_target.default_parent_root(), data.pr.repository)
+        directories = review_target.numbered_directories(reviews_root, data.pr.number)
+    except review_target.TargetError, WorkspaceError:
+        return []
+    leftover: list[Path] = []
+    for directory in directories:
+        for path in review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=directory):
+            if path not in leftover:
+                leftover.append(path)
+    return leftover
+
+
+def _validate_self_review(
+    batch: BatchResult, selected: Config, data: RoleInput
+) -> tuple[BatchResult, list[dict[str, Any]]]:
+    """caller が結果を受け取る前に、外部 self-review の agy 成果を照合する（after_run の attach だけに頼らない）。
+
+    必須照合の失敗は返却 batch の状態に反映し、成功を偽らない。他 runtime と self の既存の扱いは変えない。
+    失敗の理由は roles.json に残す。保存済み成果は改変・削除しない。
+    """
+    errors: list[dict[str, Any]] = []
+    results: list[Result] = []
+    runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in selected.agents.items()}
+    for result in batch.results:
+        if result.role == "self-review" and result.state == "success":
+            runtime = runtimes[result.actual_agent]
+            try:
+                # 実担当が agy でなくても、同じ実行で失敗した agy 試行が残した未照合の成果は受け入れない
+                leftover = _self_review_leftover_agy(result, runtimes, data)
+                if leftover:
+                    names = ", ".join(path.name for path in leftover)
+                    raise ValueError(f"failed agy attempt left unvalidated artifacts: {names}")
+                if runtime == "agy":
+                    payload = result.attempts[-1].payload if result.attempts else None
+                    if not isinstance(payload, dict):
+                        raise ValueError("self-review payload is not a success object")
+                    reviews_root = review_target.repository_reviews_root(
+                        review_target.default_parent_root(), data.pr.repository
+                    )
+                    review_dir = review_identity.self_review_dir(
+                        payload, reviews_root=reviews_root, pr_number=data.pr.number
+                    )
+                    review_identity.validate_result(
+                        result,
+                        runtime=runtime,
+                        repository=data.pr.repository,
+                        pr_number=data.pr.number,
+                        pr_head=data.source_head,
+                        reviewed_head=data.revision,
+                        review_dir=review_dir,
+                    )
+            except (ValueError, review_target.TargetError, WorkspaceError) as error:
+                errors.append(
+                    {"request_id": result.request_id, "actual_agent": result.actual_agent, "reason": str(error)}
+                )
+                result = result.model_copy(update={"state": "invalid_result"})
+        results.append(result)
+    if not errors:
+        return batch, errors
+    successful = sum(item.state in {"success", "self"} for item in results)
+    state = (
+        "self"
+        if all(item.state == "self" for item in results)
+        else ("success" if successful == len(results) else "partial_success" if successful else "failed")
+    )
+    return batch.model_copy(update={"results": results, "state": state}), errors
+
+
+def _attach_self_review_runner(batch: BatchResult, errors: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """受理した外部 self-review の同じ attempt の runner 観測を pr-review の実行記録へ追記する。
+
+    受け入れは返却前の照合で決まっており、attach は受け入れ条件の代用ではない。追記の失敗で受理は覆らない
+    （観測の無い記録は再利用の照合で止まる）。却下した成果には追記せず、再利用の根拠を与えない。
+    """
+    rejected = {error["request_id"] for error in errors}
+    results = [
+        item
+        for item in batch.results
+        if item.role == "self-review" and item.state == "success" and item.request_id not in rejected
+    ]
+    if not results:
+        return None
+    try:
+        parent = review_target.default_parent_root()
+        result_path = batch.artifact_dir / "self-review-result.json"
+        result_path.write_text(batch.model_copy(update={"results": results}).model_dump_json(), encoding="utf-8")
+        return cast(dict[str, Any], review_identity.record.attach_runner(result_path, parent))
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        TypeError,
+        KeyError,
+        subprocess.SubprocessError,
+        review_target.TargetError,
+    ) as error:
+        return {"status": "failed", "reason": str(error)}
+
+
 def run(
     config: Config,
     phase: str,
@@ -473,7 +618,7 @@ def run(
         raise RoleInputError("--recover-from is only valid with --phase self-review")
     selected = project(config, phase)
     if phase == "self-review":
-        reject_codex_review_agents(selected, "fix", ("self-review", "fix-check"))
+        reject_review_agents(selected, "fix", ("self-review", "fix-check"))
     data = RoleInput.model_validate(request)
     repository = Path(data.repository)
     try:
@@ -569,6 +714,11 @@ def run(
         adapter_loader=adapter_loader,
         write_exceptions=exceptions,
     )
+    identity_errors: list[dict[str, Any]] = []
+    attachment: dict[str, Any] | None = None
+    if phase == "self-review":
+        batch, identity_errors = _validate_self_review(batch, selected, data)
+        attachment = _attach_self_review_runner(batch, identity_errors)
     stopped = all(attempt.stop_confirmed for result in batch.results for attempt in result.attempts)
     changes = (
         verifier.review_changes(Path(context["request"]["review_dir"]), context["review_snapshot"])
@@ -582,6 +732,8 @@ def run(
         "self_prompts": self_prompts,
         "review_changes": changes,
         "recovery": str(recovery) if recovery is not None else None,
+        "review_identity": identity_errors,
+        "runner_attachment": attachment,
     }
     (batch.artifact_dir / "roles.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

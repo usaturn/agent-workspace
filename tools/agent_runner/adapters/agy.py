@@ -8,6 +8,7 @@ from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, skills
 from tools.agent_runner.adapters.json_result import json_object, request_prompt
+from tools.agent_runner.agy_identity import parse_init_identity
 from tools.agent_runner.models import (
     CollectionDiagnostic,
     CollectionReason,
@@ -74,14 +75,11 @@ class _Stream:
                 if self.conversation is not None:
                     raise _Rejected("duplicate_init")
                 try:
-                    conversation = _nonblank(event.get("conversation_id"))
+                    identity = parse_init_identity(event)
                 except ValueError:
                     raise _Rejected("invalid_init") from None
-                self.conversation = conversation
-                try:
-                    self.model = _nonblank(_object(event.get("init")).get("model"))
-                except ValueError:
-                    raise _Rejected("invalid_init") from None
+                self.conversation = identity.session_id
+                self.model = identity.model
             case "step_update":
                 if self.conversation is None:
                     raise _Rejected("step_before_init")

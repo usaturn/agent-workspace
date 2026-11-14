@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -16,14 +17,34 @@ from typing import Any
 import pytest
 
 from tools.agent_runner import hooks
-from tools.agent_runner.models import Attempt, BatchResult, Identity, Request, Result
+from tools.agent_runner.agy_identity import observe_agy_identity
+from tools.agent_runner.models import (
+    Agent,
+    Assignment,
+    Attempt,
+    BatchResult,
+    Config,
+    Identity,
+    Request,
+    Result,
+    Role,
+    Workflow,
+)
+from tools.agent_runner.runner import run_workflow
+from tools.test_support.agy import write_agy_cli
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "review_run.py"
 SPEC = importlib.util.spec_from_file_location("review_run", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 review_run = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(review_run)
+IDENTITY_SPEC = importlib.util.spec_from_file_location("review_identity", SCRIPT.with_name("review_identity.py"))
+assert IDENTITY_SPEC is not None and IDENTITY_SPEC.loader is not None
+review_identity = importlib.util.module_from_spec(IDENTITY_SPEC)
+IDENTITY_SPEC.loader.exec_module(review_identity)
 REPOSITORY = "example/syncer"
+
+pytest_plugins = ("tools.test_support.plugin",)
 
 
 def git(root: Path, *args: str) -> str:
@@ -286,6 +307,65 @@ def test_prepare_rejects_wrong_request_workdir_and_shape(prepared: dict[str, Any
     prepared["request_path"].write_text(json.dumps(value), encoding="utf-8")
     with pytest.raises(review_run.workspace.WorkspaceError):
         review_run.prepare(prepared["args"])
+
+
+def agy_attempt(root: Path, name: str, *, model: str, session: str) -> Path:
+    """runner の attempt と同じ配置で request.json/worktree/stdout.log を置く。"""
+    attempt = root / "artifacts" / name / "attempt-1"
+    worktree = attempt / "worktree"
+    worktree.mkdir(parents=True)
+    request = Request(
+        run_id="run-568",
+        request_id=f"request-{name}",
+        agent_id="fixture-reviewer",
+        role="inspect",
+        work_dir=worktree,
+        prompt="review",
+        deadline_seconds=600.0,
+        result_shape="json",
+    )
+    (attempt / "request.json").write_text(request.model_dump_json(), encoding="utf-8")
+    init = {"event": "init", "conversation_id": session, "init": {"model": model}}
+    # 先頭 init は完結。後続行は並行書き込み中で、途中の JSON のまま切れている。
+    (attempt / "stdout.log").write_text(json.dumps(init, ensure_ascii=False) + "\n" + '{"event":', encoding="utf-8")
+    return attempt
+
+
+def test_prepare_agy_observes_only_the_current_attempt(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 別 attempt の観測の取り込みや後続の不完全行での失敗は、誤った reviewer を黙って保存する。
+    identities = [(f"agy-model-{uuid.uuid4().hex}", f"conversation-{uuid.uuid4().hex}") for _ in range(2)]
+    attempts = [
+        agy_attempt(tmp_path, name, model=model, session=session)
+        for name, (model, session) in zip(("a", "b"), identities, strict=True)
+    ]
+    args = prepared["args"]
+    args.runtime = "agy"
+    for index, (attempt, (model, session)) in enumerate(zip(attempts, identities, strict=True)):
+        monkeypatch.chdir(attempt / "worktree")
+        args.request = str(attempt / "request.json")
+        # 1 回目は省略を通常の呼び方にし、2 回目は観測値と同じ指定だけを通す。
+        args.model_name = model if index else None
+        result = review_run.prepare(args)
+        assert result["status"] == "prepared"
+        assert result["reviewer"]["model"] == model
+        assert result["reviewer"]["provenance"]["session_id"] == session
+        mark_reviewed(result)
+        completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+        assert completed["status"] == "success"
+        document = json.loads(Path(completed["findings_file"]).read_text(encoding="utf-8"))
+        assert document["reviewer"]["model"] == model
+        assert document["reviewer"]["provenance"]["session_id"] == session
+    # 同じ cwd から別 attempt の request を渡したら、記録もセッションも作らない。
+    records_before = run_records(prepared["parent"])
+    sessions_before = sorted((tmp_path / "sessions").iterdir())
+    args.request = str(attempts[0] / "request.json")
+    args.model_name = None
+    with pytest.raises(review_run.workspace.WorkspaceError):
+        review_run.prepare(args)
+    assert run_records(prepared["parent"]) == records_before
+    assert sorted((tmp_path / "sessions").iterdir()) == sessions_before
 
 
 def test_prepare_nonrunner_marks_unobserved_identity_unknown(prepared: dict[str, Any]) -> None:
@@ -1047,3 +1127,134 @@ def test_after_run_does_not_block_reading_a_special_session_state(
     assert attached["status"] == "success" and attached["attached"]
     assert attached["retired"] == [] and attached["retained"][0]["reason"]
     assert state_path.exists() and Path(result["findings_draft"]).exists()
+
+
+# --- 並行する agy attempt の帰属 -----------------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("outside_runner")
+def test_parallel_agy_attempts_keep_their_own_identity_from_prepare_to_acceptance(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """異なる model/session の正常な 2 プロセスを runner で並行実行し、途中の prepare の観測と
+    停止後の identity が同じ attempt に帰属することを実行して確かめる。caller の照合も同じ値で通る。
+    """
+    import time
+
+    identities = [(f"agy-model-{uuid.uuid4().hex}", f"conversation-{uuid.uuid4().hex}") for _ in range(2)]
+    agents: dict[str, Agent] = {}
+    for index, (model, session) in enumerate(identities):
+        directory = tmp_path / f"cli-{index}"
+        cli = write_agy_cli(directory)
+        (directory / "scenario.json").write_text(
+            json.dumps(
+                {
+                    "scenario": "success",
+                    "observed_model": model,
+                    "conversation_id": session,
+                    "hold": {
+                        "ready": str(tmp_path / f"ready-{index}"),
+                        "release": str(tmp_path / f"release-{index}"),
+                    },
+                    "response_file": str(tmp_path / f"response-{index}.json"),
+                }
+            ),
+            encoding="utf-8",
+        )
+        agents[f"agy-{index}"] = Agent(runtime="agy", command=[sys.executable, str(cli)], model=model)
+    config = Config(
+        agents=agents,
+        roles={"inspect": Role(writes=False, deadline_seconds=120.0, result_shape="json")},
+        workflows={"review": Workflow(assignments={"inspect": Assignment(agents=["agy-0", "agy-1"])})},
+    )
+    batches: list[BatchResult] = []
+    errors: list[BaseException] = []
+
+    def run_batch() -> None:
+        try:
+            batches.append(
+                run_workflow(
+                    config,
+                    "review",
+                    "PR をレビューする",
+                    prepared["source"],
+                    concurrency=2,
+                    output_dir=tmp_path / "runner-output",
+                )
+            )
+        except BaseException as error:  # noqa: BLE001 - スレッドの失敗を本体で報告する
+            errors.append(error)
+
+    thread = threading.Thread(target=run_batch)
+    thread.start()
+    completed: dict[str, dict[str, Any]] = {}
+    try:
+        args = prepared["args"]
+        args.runtime = "agy"
+        args.model_name = None
+        deadline = time.monotonic() + 60
+        for index, (model, session) in enumerate(identities):
+            ready = tmp_path / f"ready-{index}"
+            while not ready.exists():
+                if not thread.is_alive():
+                    raise AssertionError(f"runner batch ended before init: {errors}")
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"agy attempt {index} did not reach init")
+                time.sleep(0.02)
+            attempt = Path(ready.read_text(encoding="utf-8"))
+            request = Request.model_validate_json((attempt / "request.json").read_text(encoding="utf-8"))
+            # 実行中の同じ attempt だけを prepare が観測する（並行する他 attempt の値を取り込まない）
+            monkeypatch.chdir(attempt / "worktree")
+            args.request = str(attempt / "request.json")
+            result = review_run.prepare(args)
+            assert result["status"] == "prepared", result
+            assert result["reviewer"]["model"] == model
+            assert result["reviewer"]["provenance"]["session_id"] == session
+            observed = observe_agy_identity(attempt / "request.json", work_dir=attempt / "worktree")
+            assert (observed.model, observed.session_id) == (model, session)
+            mark_reviewed(result)
+            done = review_run.complete(argparse.Namespace(state=result["state_file"]))
+            assert done["status"] == "success", done
+            assert done["agent_id"] == request.agent_id
+            (tmp_path / f"response-{index}.json").write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+            completed[request.agent_id] = done
+    finally:
+        for index in range(2):
+            (tmp_path / f"release-{index}").write_text("go", encoding="utf-8")
+        thread.join(timeout=120)
+    assert not thread.is_alive()
+    assert errors == []
+    batch = batches[0]
+    assert batch.state == "success"
+    review_dir = prepared["parent"] / "reviews" / "example" / "syncer" / "#7-feature"
+    for result in batch.results:
+        index = int(result.actual_agent.removeprefix("agy-"))
+        model, session = identities[index]
+        attempt = result.attempts[-1]
+        # 停止後の identity は同じ attempt の prepare の観測と一致する
+        assert (attempt.identity.model, attempt.identity.session_id) == (model, session)
+        assert attempt.payload == completed[result.actual_agent]
+        record = review_run.record.read(Path(completed[result.actual_agent]["run_record"]))
+        assert record["reviewer"]["model"] == model
+        assert record["reviewer"]["provenance"]["session_id"] == session
+        # caller の受け入れ照合も同じ attempt の観測と成果で通る
+        review_identity.validate_result(
+            result,
+            runtime="agy",
+            repository=REPOSITORY,
+            pr_number=7,
+            pr_head=prepared["head"],
+            reviewed_head=prepared["head"],
+            review_dir=review_dir,
+        )
+        # attempt 一式が内部整合でも、外側の Result の request_id が別実行なら受け入れない（取り違え）
+        with pytest.raises(ValueError):
+            review_identity.validate_result(
+                result.model_copy(update={"request_id": "request-of-another-run"}),
+                runtime="agy",
+                repository=REPOSITORY,
+                pr_number=7,
+                pr_head=prepared["head"],
+                reviewed_head=prepared["head"],
+                review_dir=review_dir,
+            )

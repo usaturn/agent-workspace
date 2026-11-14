@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import pytest
 
+from tools.agent_runner import load_config
 from tools.agent_runner.models import (
     Attempt,
     BatchResult,
@@ -37,6 +38,11 @@ def registered_worktrees(root: Path) -> list[str]:
 
 def read(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def review_config(env: Any) -> Any:
+    """find_reusable に渡す runner 設定（実担当の runtime の決定に使う）。"""
+    return load_config(env.template, None, workflow="review")
 
 
 # --- 結果の検査 ---------------------------------------------------------------------------------------------------
@@ -150,7 +156,13 @@ def test_verify_reviewer_rejects_each_broken_condition(loop: Any, env: Any, tmp_
         repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
     )
 
-    entry = loop.verify_reviewer(broken(result, case, tmp_path), pr=pr, head=head, review_dir=env.review_dir)
+    entry = loop.verify_reviewer(
+        broken(result, case, tmp_path),
+        runtimes={"alpha": "pi", "beta": "claude-code"},
+        pr=pr,
+        head=head,
+        review_dir=env.review_dir,
+    )
 
     assert entry.verdict == "rejected"
     assert entry.reason
@@ -172,14 +184,21 @@ def test_reviewer_accepts_matching_long_history_and_rejects_same_short_prefix(
         markdown.replace(history_row, history_row.replace(f"`{head[:12]}`", f"`{matching}`")), encoding="utf-8"
     )
 
-    assert loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir).verdict == "accepted"
-    assert [Path(item.review_file) for item in loop.find_reusable(env.review_dir, pr, head)] == [review]
+    entry = loop.verify_reviewer(
+        result, runtimes={"alpha": "pi", "beta": "claude-code"}, pr=pr, head=head, review_dir=env.review_dir
+    )
+    assert entry.verdict == "accepted"
+    reusable = loop.find_reusable(env.review_dir, pr, head, config=review_config(env))
+    assert [Path(item.review_file) for item in reusable] == [review]
 
     different = matching[:-1] + ("0" if matching[-1] != "0" else "1")
     review.write_text(review.read_text(encoding="utf-8").replace(f"`{matching}`", f"`{different}`"), encoding="utf-8")
 
-    assert loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir).verdict == "rejected"
-    assert loop.find_reusable(env.review_dir, pr, head) == []
+    entry = loop.verify_reviewer(
+        result, runtimes={"alpha": "pi", "beta": "claude-code"}, pr=pr, head=head, review_dir=env.review_dir
+    )
+    assert entry.verdict == "rejected"
+    assert loop.find_reusable(env.review_dir, pr, head, config=review_config(env)) == []
 
 
 def test_review_executes_after_run_against_saved_result(loop: Any, env: Any, tmp_path: Path) -> None:
@@ -216,8 +235,8 @@ def test_reuse_counts_only_pairs_for_the_current_head(loop: Any, env: Any, kit: 
     stale = env.review_dir / "findings" / f"gamma-{old[:12]}.json"
     assert stale.exists()
 
-    reused_new = loop.find_reusable(env.review_dir, pr, new)
-    reused_old = loop.find_reusable(env.review_dir, pr, old)
+    reused_new = loop.find_reusable(env.review_dir, pr, new, config=review_config(env))
+    reused_old = loop.find_reusable(env.review_dir, pr, old, config=review_config(env))
 
     assert sorted(Path(item.review_file).name for item in reused_new) == ["alpha-commit-" + new + ".md", "gamma.md"]
     assert reused_old == []
@@ -599,7 +618,9 @@ def test_verify_reviewer_rejects_artifacts_that_do_not_belong_to_this_head(
         repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
     )
 
-    entry = loop.verify_reviewer(result, pr=pr, head=head, review_dir=env.review_dir)
+    entry = loop.verify_reviewer(
+        result, runtimes={"alpha": "pi", "beta": "claude-code"}, pr=pr, head=head, review_dir=env.review_dir
+    )
 
     assert entry.verdict == "rejected", case
 
@@ -804,7 +825,599 @@ def test_request_is_kept_only_from_a_regular_file(loop: Any, env: Any, tmp_path:
     ):
         update = {"payload": payload, "request_path": request_path, "stop_confirmed": stopped}
         failed = result.model_copy(update={"attempts": [attempt.model_copy(update=update)]})
-        entry = loop.verify_reviewer(failed, pr=pr, head=head, review_dir=env.review_dir)
+        entry = loop.verify_reviewer(
+            failed, runtimes={"alpha": "pi", "beta": "claude-code"}, pr=pr, head=head, review_dir=env.review_dir
+        )
         loop.keep_rejected_request(failed, entry, kept)
         assert (entry.request_file is not None) is expected
     assert sorted(path.name for path in kept.iterdir()) == ["request-1.json"]
+
+
+# --- agy の必須照合 -----------------------------------------------------------------------------------------------
+
+# 偽の agy レビュアー。runner が起動する実プロセスで、pr-review の complete と同じ形の payload と成果 2 件を書き、
+# agy の stream-json（init / steps / result）を stdout に出す。実 agy adapter が stream から identity を観測する。
+# provenance の binding は自分の attempt の request.json から書く（prepare と同じ形）。session_id は scenario の値。
+AGY_REVIEWER_PROGRAM = r"""
+import json, pathlib, re, sys
+request = json.loads((pathlib.Path.cwd().parent / "request.json").read_text(encoding="utf-8"))
+scenario = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+agent = request["agent_id"]
+spec = scenario["agents"][agent]
+assert spec["behavior"] == "success"
+message = json.load(sys.stdin)
+prompt = message["message"]["content"]
+parameters = json.loads(re.search(r"```json\n(.*?)\n```", prompt, re.DOTALL).group(1))
+conversation = spec.get("conversation_id", f"fake-{agent}")
+model = spec["document"]["reviewer"]["model"]
+
+def emit(event):
+    print(json.dumps(event, ensure_ascii=False))
+    sys.stdout.flush()
+
+emit({"event": "init", "conversation_id": conversation, "init": {"model": model}})
+emit({"event": "step_update", "step_update": {
+    "conversation_id": conversation, "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+document = spec["document"]
+document["reviewer"]["provenance"].update({key: request[key] for key in ("run_id", "request_id", "agent_id", "role")})
+review = pathlib.Path(spec["review_file"])
+candidates = pathlib.Path(spec["findings_file"])
+candidates.parent.mkdir(parents=True, exist_ok=True)
+review.write_text(spec["markdown"], encoding="utf-8")
+candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+# 成果を保存した後、最終 payload を出さずに終了する（runner が payload を持たない失敗の再現）
+if spec.get("crash_after_save"):
+    sys.exit(spec.get("exit_code", 3))
+payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
+payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
+               pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"],
+               status="success", review_file=str(review), findings_file=str(candidates),
+               active_findings=len(document["findings"]), cleanup="success", cleanup_details={},
+               retained_paths=None, reason=None, reviewer=document["reviewer"],
+               timing=document["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
+payload.update(spec.get("payload_overrides", {}))
+emit({"event": "step_update", "step_update": {
+    "conversation_id": conversation, "step_index": 1, "state": "DONE", "step_type": "agent_response",
+    "text_delta": "review done"}})
+emit({"event": "result", "result": {
+    "conversation_id": conversation, "status": "SUCCESS", "response": json.dumps(payload, ensure_ascii=False),
+    "num_turns": 1}})
+# 成果と payload を出した後の非0終了（runner は payload を保持したまま response_failed を記録する）
+sys.exit(spec.get("exit_code", 0))
+"""
+
+
+def add_agy_agent(env: Any, *, inspect_agents: list[str], fallback: list[str]) -> None:
+    """雛形に agy の担当 gamma を足し、inspect の割り当てを置き換える。
+
+    実 agy adapter は agent.command をそのまま起動するので、偽レビュアーの実行ファイルを指定する。
+    """
+    scenario = env.root / f"scenario-{env.gh.head()[:12]}.json"
+    command = json.dumps([sys.executable, "-c", AGY_REVIEWER_PROGRAM, str(scenario)])
+    template = env.template.read_text(encoding="utf-8")
+    template = template.replace(
+        'agents = ["alpha", "beta"]',
+        "agents = " + json.dumps(inspect_agents) + "\nfallback = " + json.dumps(fallback),
+    )
+    template += f'\n[agents.gamma]\nruntime = "agy"\ncommand = {command}\nmodel = "gamma-model"\n'
+    env.template.write_text(template, encoding="utf-8")
+
+
+def agy_reviewers(env: Any, behaviors: dict[str, Any], *, findings: int = 0) -> Any:
+    """gamma の成果を agy の reviewer（runtime・provenance）に書き換えた偽レビュアー。"""
+    base = env.reviewers(behaviors, findings=findings)
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    reviewer = scenario["agents"]["gamma"]["document"]["reviewer"]
+    reviewer["runtime"] = "agy"
+    reviewer["provenance"]["agent_id"] = "gamma"
+    reviewer["provenance"]["session_id"] = "fake-gamma"
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    return base
+
+
+def agy_loader(base: Any, launches: list[str]) -> Any:
+    from tools.agent_runner.adapters import load_adapter
+
+    def loader(runtime: str) -> Any:
+        launches.append(runtime)
+        return load_adapter("agy") if runtime == "agy" else base
+
+    return loader
+
+
+def test_inspect_accepts_agy_fallback_when_observation_and_artifacts_match(loop: Any, env: Any) -> None:
+    """一次担当の失敗後に成功した agy fallback は、実担当の観測と成果が一致したときだけ受け入れる。"""
+    add_agy_agent(env, inspect_agents=["alpha", "beta"], fallback=["gamma"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"alpha": "success", "beta": "crash", "gamma": "success"}, findings=1)
+    launches: list[str] = []
+
+    reviewed = loop.review(
+        run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root
+    )
+
+    assert sorted(item["agent"] for item in reviewed["accepted"]) == ["alpha", "gamma"], reviewed["rejected"]
+    assert reviewed["rejected"] == []
+    cycle = loop.load_cycles(run_dir)[-1]
+    assert cycle.state == "planning"
+    gamma = next(entry for entry in cycle.review.reviewers if entry.actual_agent == "gamma")
+    assert gamma.verdict == "accepted" and not gamma.identity_rejected
+    assert gamma.identity["model"] == "gamma-model" and gamma.identity["session_id"] == "fake-gamma"
+    assert gamma.reviewer is not None and gamma.reviewer["provenance"]["session_id"] == "fake-gamma"
+    # fallback の実担当は最後に成功した attempt。一次担当の失敗も記録に残る
+    batch = read(Path(cycle.review.batch.result_file))
+    gamma_result = next(item for item in batch["results"] if item["actual_agent"] == "gamma")
+    assert [attempt["agent_id"] for attempt in gamma_result["attempts"]] == ["beta", "gamma"]
+
+
+@pytest.mark.parametrize("defect", ["session_mismatch", "other_runtime_claim"])
+def test_agy_identity_failure_stops_review_even_with_another_accepted_reviewer(
+    loop: Any, env: Any, defect: str
+) -> None:
+    """runner が success でも、session の不一致や他 runtime の自己申告は受け入れず、工程全体を止める。"""
+    add_agy_agent(env, inspect_agents=["alpha", "beta"], fallback=["gamma"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"alpha": "success", "beta": "crash", "gamma": "success"})
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    reviewer = scenario["agents"]["gamma"]["document"]["reviewer"]
+    if defect == "session_mismatch":
+        # 別の attempt の session を保存した成果（prepare の観測と停止後の identity が一致しない）
+        reviewer["provenance"]["session_id"] = "another-attempt-session"
+    else:
+        # 他 runtime を名乗って必須照合を避けようとする成果
+        reviewer["runtime"] = "pi"
+        reviewer["provenance"]["session_id"] = "unknown"
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+    candidates = Path(scenario["agents"]["gamma"]["findings_file"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    assert error.value.next_command is not None
+    assert error.value.next_command[-4:-1] == ["finish", "--run", str(run_dir)]
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    gamma = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "gamma")
+    assert gamma["verdict"] == "rejected" and gamma["identity_rejected"] is True
+    alpha = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "alpha")
+    assert alpha["verdict"] == "accepted"
+    # 却下した agy の成果は書き換えずに残る（全件収集へ渡さない）
+    saved = candidates.read_bytes()
+    assert json.loads(saved)["reviewer"]["provenance"]["session_id"] == reviewer["provenance"]["session_id"]
+    # 再呼び出しでも再実行せず、同じ停止を返す
+    with pytest.raises(loop.LoopError) as again:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+    assert (again.value.code, again.value.stage) == (4, "review")
+    assert launches.count("agy") == 1
+    finished = loop.finish(run_dir, abort="external: agy レビュアーの成果を照合できない")
+    assert finished["result"]["outcome"] == "stopped"
+    assert candidates.read_bytes() == saved
+
+
+def test_agy_binding_rejection_before_shared_check_stops_review(loop: Any, env: Any) -> None:
+    """共有照合の手前（payload と request の binding 不一致）の却下でも、agy は工程を止めて再実行しない。"""
+    add_agy_agent(env, inspect_agents=["alpha", "beta"], fallback=["gamma"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"alpha": "success", "beta": "crash", "gamma": "success"})
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    # 成果 2 件は正常でも、返した payload の request_id だけが別 attempt の値（偶発的な取り違え）
+    scenario["agents"]["gamma"]["payload_overrides"] = {"request_id": "another-attempt-request"}
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    gamma = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "gamma")
+    assert gamma["verdict"] == "rejected" and gamma["identity_rejected"] is True
+    alpha = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "alpha")
+    assert alpha["verdict"] == "accepted"
+    # 再実行の対象にせず、他の成功レビューがあっても計画へ進まない
+    assert cycle["review"].get("rerun") is None
+    assert launches.count("agy") == 1
+    with pytest.raises(loop.LoopError) as again:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+    assert (again.value.code, again.value.stage) == (4, "review")
+    assert launches.count("agy") == 1
+
+
+def test_agy_nonzero_exit_after_save_stops_review_even_with_another_accepted_reviewer(loop: Any, env: Any) -> None:
+    """成果保存後に非0終了した agy は、payload が残っていても未照合として工程を止める。
+
+    runner は成果保存後の非0終了を response_failed としつつ payload を保持しうる。停止が確認できており
+    別のレビュアーが成功していても、未照合の agy 成果を残したまま計画へ進めない。
+    """
+    add_agy_agent(env, inspect_agents=["alpha", "beta"], fallback=["gamma"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"alpha": "success", "beta": "crash", "gamma": "success"})
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    scenario["agents"]["gamma"]["exit_code"] = 3
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+    candidates = Path(scenario["agents"]["gamma"]["findings_file"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    gamma = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "gamma")
+    assert gamma["verdict"] == "rejected" and gamma["identity_rejected"] is True
+    alpha = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "alpha")
+    assert alpha["verdict"] == "accepted"
+    # この経路の前提: runner は停止を確認し、payload を保持したまま非0終了を記録している
+    batch = read(Path(cycle["review"]["batch"]["result_file"]))
+    gamma_result = next(item for item in batch["results"] if item["actual_agent"] == "gamma")
+    attempt = gamma_result["attempts"][-1]
+    assert attempt["stop_confirmed"] is True
+    assert attempt["exit_code"] != 0 and attempt["payload"] is not None
+    # 再実行の対象にせず、再呼び出しでも同じ停止を返す。却下・停止で成果は書き換えない
+    assert cycle["review"].get("rerun") is None
+    saved = candidates.read_bytes()
+    with pytest.raises(loop.LoopError) as again:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+    assert (again.value.code, again.value.stage) == (4, "review")
+    assert launches.count("agy") == 1
+    assert candidates.read_bytes() == saved
+    finished = loop.finish(run_dir, abort="external: agy レビュアーの成果を照合できない")
+    assert finished["result"]["outcome"] == "stopped"
+    assert candidates.read_bytes() == saved
+
+
+def test_failed_agy_artifacts_stop_review_even_when_fallback_succeeds(loop: Any, env: Any) -> None:
+    """fallback が成功しても、先行する失敗 agy が成果を残したら工程を止める（全件収集へ渡さない）。
+
+    runner 全体と fallback が success で、実担当の runtime が agy でないため先行 agy attempt の成果が
+    照合をすり抜ける残存経路の再現。却下した成果は書き換えず、再呼び出しでも再実行しない。
+    """
+    add_agy_agent(env, inspect_agents=["gamma"], fallback=["alpha"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"gamma": "success", "alpha": "success"}, findings=1)
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    scenario["agents"]["gamma"]["exit_code"] = 3
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+    candidates = Path(scenario["agents"]["gamma"]["findings_file"])
+    review = Path(scenario["agents"]["gamma"]["review_file"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    assert error.value.next_command is not None
+    cycle = read(run_dir / "cycle-1.json")
+    # 未照合の成果を残したまま planning へ進まない
+    assert cycle["state"] == "reviewing"
+    entry = cycle["review"]["reviewers"][0]
+    assert entry["requested_agent"] == "gamma" and entry["actual_agent"] == "alpha"
+    assert entry["verdict"] == "rejected" and entry["identity_rejected"] is True
+    assert entry["reason"]
+    # fallback の成功と先行 agy の失敗（成果保存後の非0終了）が記録されている
+    batch = read(Path(cycle["review"]["batch"]["result_file"]))
+    result = batch["results"][0]
+    assert result["state"] == "success"
+    assert [attempt["agent_id"] for attempt in result["attempts"]] == ["gamma", "alpha"]
+    assert result["attempts"][0]["exit_code"] != 0 and result["attempts"][0]["payload"] is not None
+    # 却下した成果は書き換えず、再実行の対象にせず、再呼び出しでも同じ停止を返す
+    saved = candidates.read_bytes(), review.read_bytes()
+    assert cycle["review"].get("rerun") is None
+    with pytest.raises(loop.LoopError) as again:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+    assert (again.value.code, again.value.stage) == (4, "review")
+    assert launches.count("agy") == 1
+    assert (candidates.read_bytes(), review.read_bytes()) == saved
+    finished = loop.finish(run_dir, abort="external: agy レビュアーの成果を照合できない")
+    assert finished["result"]["outcome"] == "stopped"
+    assert (candidates.read_bytes(), review.read_bytes()) == saved
+
+
+def test_agy_failure_without_artifacts_still_falls_back(loop: Any, env: Any) -> None:
+    """成果を残さず失敗した一次 agy からは、対応 runtime への正常な fallback を引き続き受け入れる。"""
+    add_agy_agent(env, inspect_agents=["gamma"], fallback=["alpha"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    # gamma は成果を保存する前に失敗する（偽 agy レビュアーは behavior が success でないと保存せず終了する）
+    base = agy_reviewers(env, {"gamma": "crash", "alpha": "success"}, findings=1)
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    launches: list[str] = []
+
+    reviewed = loop.review(
+        run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root
+    )
+
+    assert [item["agent"] for item in reviewed["accepted"]] == ["alpha"]
+    cycle = loop.load_cycles(run_dir)[-1]
+    assert cycle.state == "planning"
+    entry = cycle.review.reviewers[0]
+    assert entry.actual_agent == "alpha" and entry.verdict == "accepted" and not entry.identity_rejected
+    # 先行 agy の失敗は記録されるが、成果は残っていない
+    batch = read(Path(cycle.review.batch.result_file))
+    result = batch["results"][0]
+    assert [attempt["agent_id"] for attempt in result["attempts"]] == ["gamma", "alpha"]
+    assert result["attempts"][0]["state"] != "success"
+    assert not Path(scenario["agents"]["gamma"]["findings_file"]).exists()
+
+
+def test_failed_agy_artifacts_without_payload_stop_review(loop: Any, env: Any) -> None:
+    """成果を保存した後に payload を出さず終了した agy も、fallback 成功なら未照合成果で工程を止める。
+
+    payload の欠落だけを根拠に成果なしと扱わないことの再現。却下した成果は書き換えず、再実行しない。
+    """
+    add_agy_agent(env, inspect_agents=["gamma"], fallback=["alpha"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"gamma": "success", "alpha": "success"}, findings=1)
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    scenario["agents"]["gamma"]["crash_after_save"] = True
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+    candidates = Path(scenario["agents"]["gamma"]["findings_file"])
+    review = Path(scenario["agents"]["gamma"]["review_file"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    assert error.value.next_command is not None
+    cycle = read(run_dir / "cycle-1.json")
+    # 未照合の成果を残したまま planning へ進まない
+    assert cycle["state"] == "reviewing"
+    entry = cycle["review"]["reviewers"][0]
+    assert entry["requested_agent"] == "gamma" and entry["actual_agent"] == "alpha"
+    assert entry["verdict"] == "rejected" and entry["identity_rejected"] is True
+    assert entry["reason"]
+    batch = read(Path(cycle["review"]["batch"]["result_file"]))
+    result = batch["results"][0]
+    assert result["state"] == "success"
+    assert [attempt["agent_id"] for attempt in result["attempts"]] == ["gamma", "alpha"]
+    # 先行 agy は成果を保存したが payload を出さずに終了している
+    assert result["attempts"][0]["payload"] is None
+    assert result["attempts"][0]["exit_code"] != 0
+    # 却下した成果は書き換えず、再実行の対象にせず、再呼び出しでも同じ停止を返す
+    saved = candidates.read_bytes(), review.read_bytes()
+    assert cycle["review"].get("rerun") is None
+    with pytest.raises(loop.LoopError) as again:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+    assert (again.value.code, again.value.stage) == (4, "review")
+    assert launches.count("agy") == 1
+    assert (candidates.read_bytes(), review.read_bytes()) == saved
+    finished = loop.finish(run_dir, abort="external: agy レビュアーの成果を照合できない")
+    assert finished["result"]["outcome"] == "stopped"
+    assert (candidates.read_bytes(), review.read_bytes()) == saved
+
+
+def test_failed_agy_artifacts_stop_review_when_fallback_also_fails(loop: Any, env: Any) -> None:
+    """agy が成果を残して失敗し fallback も失敗しても、別レビュアーの成功で planning へ進めない。
+
+    runner 段階の失敗の早期 return で残存検査をすり抜ける経路の再現。止める理由は先行 agy の未照合成果。
+    """
+    add_agy_agent(env, inspect_agents=["gamma", "beta"], fallback=["alpha"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"gamma": "success", "alpha": "crash", "beta": "success"}, findings=1)
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    scenario["agents"]["gamma"]["exit_code"] = 3
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+    candidates = Path(scenario["agents"]["gamma"]["findings_file"])
+    review = Path(scenario["agents"]["gamma"]["review_file"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    assert error.value.next_command is not None
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    gamma = next(item for item in cycle["review"]["reviewers"] if item["requested_agent"] == "gamma")
+    assert gamma["verdict"] == "rejected" and gamma["identity_rejected"] is True
+    assert gamma["reason"]
+    # 別レビュアーは成功しているが、gamma の未照合成果があるので planning へ進まない
+    beta = next(item for item in cycle["review"]["reviewers"] if item["requested_agent"] == "beta")
+    assert beta["verdict"] == "accepted"
+    batch = read(Path(cycle["review"]["batch"]["result_file"]))
+    gamma_result = next(item for item in batch["results"] if item["requested_agent"] == "gamma")
+    assert gamma_result["state"] != "success"
+    assert [attempt["agent_id"] for attempt in gamma_result["attempts"]] == ["gamma", "alpha"]
+    # 却下した成果は書き換えず、再実行しない
+    saved = candidates.read_bytes(), review.read_bytes()
+    assert cycle["review"].get("rerun") is None
+    assert (candidates.read_bytes(), review.read_bytes()) == saved
+    finished = loop.finish(run_dir, abort="external: agy レビュアーの成果を照合できない")
+    assert finished["result"]["outcome"] == "stopped"
+    assert (candidates.read_bytes(), review.read_bytes()) == saved
+
+
+def test_agy_unknown_session_observation_is_not_accepted(loop: Any, env: Any) -> None:
+    """unknown が観測・停止後 identity・保存成果で一致していても、必須識別値として受け入れない。"""
+    add_agy_agent(env, inspect_agents=["alpha", "beta"], fallback=["gamma"])
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    base = agy_reviewers(env, {"alpha": "success", "beta": "crash", "gamma": "success"})
+    scenario = json.loads(base.scenario.read_text(encoding="utf-8"))
+    spec = scenario["agents"]["gamma"]
+    spec["conversation_id"] = "unknown"
+    spec["document"]["reviewer"]["provenance"]["session_id"] = "unknown"
+    base.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    launches: list[str] = []
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    cycle = read(run_dir / "cycle-1.json")
+    gamma = next(item for item in cycle["review"]["reviewers"] if item["actual_agent"] == "gamma")
+    assert gamma["verdict"] == "rejected" and gamma["identity_rejected"] is True
+
+
+def agy_reuse_pair(env: Any, head: str) -> tuple[Path, Path, dict[str, Any]]:
+    """現在の HEAD の agy 成果 2 件を置く。run record はまだ無い。"""
+    review, candidates = env.place_review(head, "gamma-model")
+    document = read(candidates)
+    document["reviewer"]["runtime"] = "agy"
+    document["reviewer"]["provenance"].update(
+        agent_id="gamma", role="inspect", session_id="conv-gamma", run_id="run-reuse", request_id="request-reuse"
+    )
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return review, candidates, document
+
+
+def agy_run_record(loop: Any, env: Any, head: str, document: dict[str, Any], review: Path, candidates: Path) -> Path:
+    """同じ成果を指す実行記録を作る（complete の status=success、runner 欄はまだ無い）。"""
+    record_mod = loop.review_entry.record
+    target = {"repository": "usaturn/maatlog-poc", "number": 900, "head_ref": "feature/demo", "head_sha": head}
+    reviewer = {key: document["reviewer"][key] for key in ("model", "runtime", "provenance")}
+    started_at = "2026-10-08T15:00:00Z"
+    relative = record_mod.record_relative(target, started_at, "gamma-model", "abcd1234")
+    path = record_mod.safe_record_path(env.parent, relative, "usaturn/maatlog-poc")
+    record_mod.create(
+        env.parent,
+        path,
+        record_mod.started_document(
+            target=target, review_kind="pr_head", reviewed_head=head, reviewer=reviewer, started_at=started_at
+        ),
+    )
+    inputs: dict[str, Any] = {
+        "request": None,
+        "previous_review": None,
+        "records": {"sha256": "0" * 64, "decisions": {}},
+        "diff": {"files": 0, "added": 0, "deleted": 0, "binary": 0},
+    }
+    record_mod.update(
+        env.parent,
+        path,
+        record_mod.mark_prepared(mode="Initial", base=env.base(), inputs=inputs, prepare_seconds=0.1),
+    )
+    outputs = record_mod.outputs_document(review_path=review, findings_path=candidates, document=document)
+    seconds = {key: 0.1 for key in ("review_seconds", "save_seconds", "cleanup_seconds", "total_seconds")}
+    record_mod.update(
+        env.parent, path, record_mod.mark_success(outputs, finished_at="2026-10-08T15:01:00Z", seconds=seconds)
+    )
+    return path
+
+
+def test_reuse_of_saved_agy_artifacts_requires_matching_runner_observation(loop: Any, env: Any) -> None:
+    """保存済みの未照合 agy 成果は再利用せず工程を止める。status=success だけでは不足。runner 欄の一致で進む。"""
+    add_agy_agent(env, inspect_agents=["alpha"], fallback=[])
+    head = env.gh.head()
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+    review, candidates, document = agy_reuse_pair(env, head)
+    before = candidates.read_bytes(), review.read_bytes()
+    config = review_config(env)
+
+    # 対応する実行記録が無い：再利用リストから省くだけでなく止まる
+    with pytest.raises(loop.LoopError) as missing:
+        loop.find_reusable(env.review_dir, pr, head, config=config)
+    assert missing.value.code == 4 and missing.value.reason
+
+    # complete の status=success だけでは受け入れない（runner の観測が無い）
+    record_path = agy_run_record(loop, env, head, document, review, candidates)
+    with pytest.raises(loop.LoopError) as unobserved:
+        loop.find_reusable(env.review_dir, pr, head, config=config)
+    assert unobserved.value.code == 4
+
+    # 同じ attempt の停止確認済み成功と model/session の一致で再利用できる
+    record_mod = loop.review_entry.record
+    attempt = Attempt(
+        agent_id="gamma",
+        state="success",
+        identity=Identity(model="gamma-model", session_id="conv-gamma"),
+        exit_code=0,
+        elapsed_seconds=1.0,
+        stop_confirmed=True,
+    )
+
+    def attach(document_value: dict[str, Any]) -> dict[str, Any]:
+        document_value["runner"] = record_mod.runner_block(attempt)
+        return document_value
+
+    record_mod.update(env.parent, record_path, attach)
+    reused = loop.find_reusable(env.review_dir, pr, head, config=config)
+    assert [Path(item.review_file) for item in reused] == [review]
+    assert reused[0].runtime == "agy"
+    # 既存成果は改変・削除しない
+    assert (candidates.read_bytes(), review.read_bytes()) == before
+
+    # runner 観測が一致しても、保存 reviewer.runtime が実担当の設定 runtime と違えば再利用しない
+    document["reviewer"]["runtime"] = "pi"
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+    def claim_pi(document_value: dict[str, Any]) -> dict[str, Any]:
+        document_value["reviewer"]["runtime"] = "pi"
+        document_value["outputs"] = record_mod.outputs_document(
+            review_path=review, findings_path=candidates, document=document
+        )
+        return document_value
+
+    record_mod.update(env.parent, record_path, claim_pi)
+    with pytest.raises(loop.LoopError) as runtime_mismatch:
+        loop.find_reusable(env.review_dir, pr, head, config=config)
+    assert runtime_mismatch.value.code == 4
+
+
+def test_cycle_begin_stops_on_unverified_saved_agy_artifacts(loop: Any, env: Any) -> None:
+    """サイクル開始の再利用入口でも、未照合の agy 成果は後続計画へ進めず停止理由を返す。"""
+    add_agy_agent(env, inspect_agents=["alpha"], fallback=[])
+    head = env.gh.head()
+    review, candidates, _ = agy_reuse_pair(env, head)
+    before = candidates.read_bytes(), review.read_bytes()
+    run_dir = Path(env.start()["run_dir"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_begin(run_dir, github=env.github)
+
+    assert (error.value.code, error.value.stage) == (4, "reuse")
+    assert error.value.next_command is not None
+    assert error.value.next_command[-4:-1] == ["finish", "--run", str(run_dir)]
+    assert not (run_dir / "cycle-1.json").exists()
+    assert (candidates.read_bytes(), review.read_bytes()) == before
+    finished = loop.finish(run_dir, abort="external: agy の保存済み成果を照合できない")
+    assert finished["result"]["outcome"] == "stopped"
+
+
+def test_fresh_review_cycle_begin_still_checks_saved_agy_artifacts(loop: Any, env: Any) -> None:
+    """fresh_review（再利用しない）でも、未照合の保存済み agy 成果は検出して止める。一致時は新規レビューで進む。"""
+    add_agy_agent(env, inspect_agents=["alpha"], fallback=[])
+    head = env.gh.head()
+    review, candidates, document = agy_reuse_pair(env, head)
+    run_dir = Path(env.start(fresh_review=True)["run_dir"])
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_begin(run_dir, github=env.github)
+
+    assert (error.value.code, error.value.stage) == (4, "reuse")
+    assert not (run_dir / "cycle-1.json").exists()
+
+    # runner 観測が一致したら止まらない。ただし fresh_review は再利用せず新規レビューにする
+    record_path = agy_run_record(loop, env, head, document, review, candidates)
+    record_mod = loop.review_entry.record
+    attempt = Attempt(
+        agent_id="gamma",
+        state="success",
+        identity=Identity(model="gamma-model", session_id="conv-gamma"),
+        exit_code=0,
+        elapsed_seconds=1.0,
+        stop_confirmed=True,
+    )
+
+    def attach(document_value: dict[str, Any]) -> dict[str, Any]:
+        document_value["runner"] = record_mod.runner_block(attempt)
+        return document_value
+
+    record_mod.update(env.parent, record_path, attach)
+    begun = loop.cycle_begin(run_dir, github=env.github)
+    assert begun["review"]["mode"] == "run"
+    assert begun["review"]["reused"] == []

@@ -695,7 +695,8 @@ Rebuild 前の `~/.zshrc` には旧 `update()` の `grok update` が残るため
 PR レビュー（workflow `review` の role `inspect`）のレビュアーは固定しない。
 雛形の `[workflows.review.assignments.inspect]` は、指定が無いときの既定値であり、
 性能を評価して決めた順位ではない。
-runtime が `agy` の担当には[利用範囲の制限](#agy-の利用範囲)があるため、割り当て前に確認する。
+runtime が `agy` の担当は、[利用範囲](#agy-の利用範囲)の条件（明示モデル・同じ attempt の識別照合）付きで
+`inspect` と外部 `self-review` に割り当てられる。割り当て前に確認する。
 
 - 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2_max` を付ける
 - いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
@@ -1048,14 +1049,26 @@ uv run --project tools/devenv --no-sync python -m tools.agent_runner \
 
 ### agy の利用範囲
 
-pr-review の helper は runtime `agy` に未対応のため、agy agent は PR レビュー
+pr-review の helper は runtime `agy` に対応している（#971）。agy agent は PR レビュー
 （workflow `review` の `inspect`。PR 修正ループからの割り当ても含む）と、
-review-fix-planning の外部 `self-review` に割り当てない。これらの経路では
-`review_run.py prepare` が `--runtime agy` を拒否し、レビューが停止する。
+review-fix-planning の外部 `self-review` に割り当てられる。条件は次のとおり。
 
-6件の agy agent は、汎用 runner での単発利用・評価には使える。
-以下の独立した `agy-eval` workflow はそのための手順であり、PR レビューや
-外部 self-review への対応を意味しない。
+- 担当は明示モデルで起動する（雛形の6件は `model` 設定済み）。prepare は `--request` が必須で、
+  model と会話 ID は同じ attempt の stdout 先頭 `init`（`init.model` と top-level `conversation_id`）から
+  helper が観測する。`--model-name` は通常省略し、明示する場合は観測値と一致しなければ拒否される。
+  呼び出しの手順は `.agents/skills/pr-review/references/noninteractive.md` を参照する。
+- 受け入れの前に必須の照合がある。loop の `verify_reviewer` と外部 self-review の `run_roles.py`（caller 返却前）が、
+  runner の成功・停止・exit 0 と、同じ attempt の観測・成果の帰属を照合する。不一致・観測欠落は工程を止め、
+  保存済み Markdown・findings は書き換え・自動削除しない。
+- 保存済み agy 成果の再利用は、同じ成果を指す実行記録の `runner` 欄に停止確認済みの成功観測があり、
+  model/session が一致することを要求する。未照合の成果は、再利用でも `--fresh-review` の全件収集でも工程を止める。
+- 起動・予約の前の検査: `inspect`・外部 `self-review` の一次担当・fallback（`self` の後ろも含む）は、
+  pr-review の prepare 対応 runtime でなければ拒否される（現在の雛形の runtime はすべて対応）。
+  codex の read-only 拒否（「レビュアーの選び方」を参照）は独立して維持される。
+
+既定の割り当て・fix-check の対応範囲・汎用 runner での利用は変えない。
+6件の agy agent は、汎用 runner での単発利用・評価にも使える。
+以下の独立した `agy-eval` workflow はそのための手順であり、PR レビューの経路とは別に評価する。
 
 ### 単発利用・6件各1回の評価
 

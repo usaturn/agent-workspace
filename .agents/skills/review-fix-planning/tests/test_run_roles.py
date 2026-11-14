@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -458,6 +458,27 @@ def test_review_assignment_that_cannot_run_the_helpers_stops_before_reserving_th
     assert not inputs[1].with_suffix(".json.review-lock").exists()
 
 
+def test_prepare_unsupported_fallback_stops_before_reserving_the_review(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """prepare 非対応の fallback は、一次担当が self でも起動・1 回枠の予約の前に止める。
+
+    prepare 対応集合を狭めて非対応の担当を作る（現在の runtime 一覧は写さない）。
+    """
+    monkeypatch.setattr(
+        mod.review_entry, "PREPARE_RUNTIMES", tuple(r for r in mod.review_entry.PREPARE_RUNTIMES if r != "pi")
+    )
+    selected = config()
+    selected.workflows["fix"].assignments["self-review"].fallback = ["b"]
+    adapter = FakeAdapter()
+    with pytest.raises(mod.RoleInputError):
+        launch(inputs, tmp_path, selected, adapter_loader=adapter)
+    assert adapter.requests == []
+    assert json.loads(inputs[1].read_text())["activities"] == []
+    assert not (tmp_path / "run").exists()
+    assert not inputs[1].with_suffix(".json.review-lock").exists()
+
+
 def test_planning_inside_fix_check_review_dir_stops_before_reserving(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path
 ) -> None:
@@ -567,3 +588,415 @@ def test_review_directory_tampering_is_not_accepted_or_cleaned(inputs: Any, tmp_
     with pytest.raises(mod.verifier.AcceptError):
         mod.verifier.accept(batch.artifact_dir / "fix-check-receipt")
     assert Path(inputs[2]["review_dir"], "external-change").read_text() == "do not erase"
+
+
+# --- 外部 self-review の agy 必須照合 ------------------------------------------------------------------------------
+
+# 偽の agy self-review レビュアー。pr-review の complete と同じ形の payload と成果 2 件を親の reviews/ に書き、
+# agy の stream-json を stdout に出す（実 agy adapter が stream から identity を観測する）。
+AGY_SELF_REVIEW_PROGRAM = r"""
+import json, pathlib, sys
+request = json.loads((pathlib.Path.cwd().parent / "request.json").read_text(encoding="utf-8"))
+scenario = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+message = json.load(sys.stdin)
+assert message["event"] == "user"
+document = scenario["document"]
+document["reviewer"]["provenance"].update({key: request[key] for key in ("run_id", "request_id", "agent_id", "role")})
+review_dir = pathlib.Path(scenario["review_dir"])
+review = review_dir / document["reviewer"]["review_file"]
+candidates = review_dir / "findings" / (review.stem + "-" + scenario["revision"][:12] + ".json")
+candidates.parent.mkdir(parents=True, exist_ok=True)
+review.write_text(scenario["markdown"], encoding="utf-8")
+candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+# pr-review helper と同じく、保存成果を指す実行記録を残す（runner 欄は caller が追記する）
+import importlib.util
+spec = importlib.util.spec_from_file_location(
+    "self_review_run_record",
+    pathlib.Path(scenario["tool_root"]) / ".agents/skills/pr-review/scripts/review_run_record.py")
+record = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(record)
+parent = pathlib.Path(scenario["parent"])
+target = {"repository": scenario["repository"], "number": scenario["number"],
+          "head_ref": "self-review", "head_sha": scenario["source_head"]}
+reviewer_record = {key: document["reviewer"][key] for key in ("model", "runtime", "provenance")}
+record_path = review_dir / "runs" / "20261008T150000Z-agy-review-model-abcd1234.json"
+record.create(parent, record_path, record.started_document(
+    target=target, review_kind="commit", reviewed_head=scenario["revision"],
+    reviewer=reviewer_record, started_at=document["timing"]["started_at"]))
+record.update(parent, record_path, record.mark_prepared(
+    mode="Initial", base=scenario["source_head"],
+    inputs={"request": None, "previous_review": None,
+            "records": {"sha256": "0" * 64, "decisions": {}},
+            "diff": {"files": 0, "added": 0, "deleted": 0, "binary": 0}},
+    prepare_seconds=0.1))
+outputs = record.outputs_document(review_path=review, findings_path=candidates, document=document)
+record.update(parent, record_path, record.mark_success(
+    outputs, finished_at=document["timing"]["finished_at"],
+    seconds={key: 0.1 for key in ("review_seconds", "save_seconds", "cleanup_seconds", "total_seconds")}))
+payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
+payload.update(schema_version=1, status="success", repository=scenario["repository"], pr_number=scenario["number"],
+               pr_head=scenario["source_head"], reviewed_head=scenario["revision"],
+               review_file=str(review), findings_file=str(candidates), active_findings=0,
+               cleanup="success", cleanup_details={}, retained_paths=None, reason=None,
+               reviewer=document["reviewer"], timing=document["timing"])
+conversation = scenario["conversation_id"]
+model = document["reviewer"]["model"]
+
+def emit(event):
+    print(json.dumps(event, ensure_ascii=False))
+    sys.stdout.flush()
+
+emit({"event": "init", "conversation_id": conversation, "init": {"model": model}})
+emit({"event": "step_update", "step_update": {
+    "conversation_id": conversation, "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+emit({"event": "step_update", "step_update": {
+    "conversation_id": conversation, "step_index": 1, "state": "DONE", "step_type": "agent_response",
+    "text_delta": "review done"}})
+# 成果を保存した後、最終 payload を出さずに終了する（runner が payload を持たない失敗の再現）
+if scenario.get("crash_after_save"):
+    sys.exit(scenario.get("exit_code", 3))
+emit({"event": "result", "result": {
+    "conversation_id": conversation, "status": "SUCCESS", "response": json.dumps(payload, ensure_ascii=False),
+    "num_turns": 1}})
+# Non-zero exit after saving artifacts and payload (runner keeps payload but records response_failed)
+sys.exit(scenario.get("exit_code", 0))
+"""
+
+
+def agy_self_review_setup(
+    tmp_path: Path, parent: Path, *, session_id: str, fallback: list[str] | None = None
+) -> tuple[dict[str, Any], Path, dict[str, Any], Config, Path]:
+    """source_head と未 push の revision が異なる入力と、agy の外部 self-review 担当の設定を作る。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    request, planning, fix_input = make_inputs(tmp_path)
+    revision = request["revision"]
+    model = "agy-review-model"
+    stem = f"{model}-commit-{revision}"
+    review_dir = parent / "reviews" / "usaturn" / "maatlog-poc" / f"#900-{tmp_path.name}"
+    document: dict[str, Any] = {
+        "schema": "review-findings/v2",
+        "kind": "candidates",
+        "source": "reviewer",
+        "pr": request["pr"],
+        "reviewed_head": revision,
+        "base": request["source_head"],
+        "reviewer": {
+            "model": model,
+            "runtime": "agy",
+            "review_file": f"{stem}.md",
+            "provenance": {
+                "agent_id": "reviewer",
+                "role": "self-review",
+                "provider": "unknown",
+                "effort": "unknown",
+                "session_id": session_id,
+                "cli_version": "unknown",
+                "run_id": "unknown",
+                "request_id": "unknown",
+                "skills": [{"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64}],
+            },
+        },
+        "skill": {"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64},
+        "timing": {
+            "started_at": "2026-10-08T15:00:00Z",
+            "finished_at": "2026-10-08T15:01:00Z",
+            "seconds": 60,
+            "waiting_seconds": None,
+        },
+        "coverage": {"read": ["PR 全体の差分"], "checks": [], "declined": []},
+        "findings": [],
+        "unverified_candidates": [],
+    }
+    markdown = (
+        f"- 対象: PR #900 / head {revision[:12]} / 2026-10-08\n"
+        f"- レビュアー: {model}（ランタイム: agy）\n\n"
+        "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
+        f"| 2026-10-08T15:00:00Z | `{revision[:12]}` | Initial |\n\n"
+        "## Summary\n\n全体差分を確認した。\n"
+    )
+    scenario = tmp_path / "agy-self-review.json"
+    scenario.write_text(
+        json.dumps(
+            {
+                "repository": request["pr"]["repository"],
+                "number": request["pr"]["number"],
+                "source_head": request["source_head"],
+                "revision": revision,
+                "review_dir": str(review_dir),
+                "parent": str(parent),
+                "tool_root": str(mod.ROOT),
+                "conversation_id": "conversation-self-review",
+                "document": document,
+                "markdown": markdown,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    program = tmp_path / "agy_self_review.py"
+    program.write_text(AGY_SELF_REVIEW_PROGRAM, encoding="utf-8")
+    selected = Config(
+        agents={
+            "a": Agent(runtime="pi", command=[sys.executable, "-c", PROGRAM], model="a"),
+            "reviewer": Agent(runtime="agy", command=[sys.executable, str(program), str(scenario)], model=model),
+        },
+        roles={
+            name: Role(writes=name == "implement", deadline_seconds=60.0, result_shape="json")
+            for name in ("implement", "self-review", "fix-check")
+        },
+        workflows={
+            "fix": Workflow(
+                assignments={
+                    "implement": Assignment(agents=["a"]),
+                    "self-review": Assignment(agents=["reviewer"], fallback=list(fallback) if fallback else []),
+                    "fix-check": Assignment(agents=["self"]),
+                }
+            )
+        },
+    )
+    return request, planning, fix_input, selected, scenario
+
+
+def test_external_agy_self_review_is_accepted_when_identity_matches(
+    tmp_path: Path, parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """未 push revision のレビューで、観測と成果が一致すれば caller は受け入れる（prepare→complete→caller）。"""
+    from tools.agent_runner.adapters import load_adapter
+
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "run-check", parent, session_id="conversation-self-review"
+    )
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        tmp_path / "run",
+        planning_file=planning,
+        fix_input=fix_input,
+        adapter_loader=load_adapter,
+    )
+    assert batch.state == "success"
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text())
+    assert saved["review_identity"] == []
+    reviewer = next(item for item in batch.results if item.role == "self-review")
+    assert reviewer.state == "success" and reviewer.actual_agent == "reviewer"
+    assert reviewer.attempts[-1].identity.session_id == "conversation-self-review"
+
+    # 同じ attempt の runner 観測が実行記録に追記され、受理した成果は再利用の照合も通る
+    assert saved["runner_attachment"]["status"] == "success"
+    scenario_values = json.loads((tmp_path / "run-check" / "agy-self-review.json").read_text())
+    records = sorted((Path(scenario_values["review_dir"]) / "runs").glob("*.json"))
+    assert len(records) == 1
+    runner = json.loads(records[0].read_text())["runner"]
+    assert runner is not None
+    attempt = reviewer.attempts[-1]
+    assert runner["identity"]["model"] == attempt.identity.model
+    assert runner["identity"]["session_id"] == attempt.identity.session_id
+    assert runner["attempt"]["state"] == "success"
+    assert runner["attempt"]["exit_code"] == 0
+    assert runner["attempt"]["stop_confirmed"] is True
+    payload = cast(dict[str, Any], attempt.payload)
+    mod.review_identity.validate_reusable(
+        json.loads(Path(payload["findings_file"]).read_text()),
+        findings_path=Path(payload["findings_file"]),
+        review_path=Path(payload["review_file"]),
+        review_dir=Path(payload["review_file"]).parent,
+        config=selected,
+    )
+
+    # CLI の終了判定も同じ照合を通る（予約は 1 回だけなので、別の入力で実行する）
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "cli-check", parent, session_id="conversation-self-review"
+    )
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    fix_input_file = tmp_path / "fix-input.json"
+    fix_input_file.write_text(json.dumps(fix_input), encoding="utf-8")
+
+    def fixture_config(*args: Any, **kwargs: Any) -> Config:
+        return selected
+
+    monkeypatch.setattr(mod, "load_config", fixture_config)
+    status = mod.main(
+        [
+            "--phase",
+            "self-review",
+            "--request",
+            str(request_file),
+            "--output-dir",
+            str(tmp_path / "cli-run"),
+            "--planning-file",
+            str(planning),
+            "--fix-input",
+            str(fix_input_file),
+        ]
+    )
+    assert status == 0
+
+
+def test_external_agy_self_review_with_mismatched_session_fails_batch_and_exit(
+    tmp_path: Path, parent: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """runner が success でも session の不一致は受け入れず、返却 batch・roles.json・終了判定が失敗になる。"""
+    from tools.agent_runner.adapters import load_adapter
+
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "run-check", parent, session_id="another-attempt-session"
+    )
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        tmp_path / "run",
+        planning_file=planning,
+        fix_input=fix_input,
+        adapter_loader=load_adapter,
+    )
+    assert batch.state != "success"
+    reviewer = next(item for item in batch.results if item.role == "self-review")
+    assert reviewer.state == "invalid_result"
+    # 観測（attempts）は残し、成功を偽らない
+    assert reviewer.attempts[-1].identity.session_id == "conversation-self-review"
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text())
+    assert saved["batch"]["state"] == batch.state
+    assert saved["review_identity"] and saved["review_identity"][0]["reason"]
+    payload = cast(dict[str, Any], reviewer.attempts[-1].payload)
+    candidates = Path(str(payload["findings_file"]))
+    before = candidates.read_bytes()
+
+    request, planning, fix_input, selected, _ = agy_self_review_setup(
+        tmp_path / "cli-check", parent, session_id="another-attempt-session"
+    )
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    fix_input_file = tmp_path / "fix-input.json"
+    fix_input_file.write_text(json.dumps(fix_input), encoding="utf-8")
+
+    def fixture_config(*args: Any, **kwargs: Any) -> Config:
+        return selected
+
+    monkeypatch.setattr(mod, "load_config", fixture_config)
+    status = mod.main(
+        [
+            "--phase",
+            "self-review",
+            "--request",
+            str(request_file),
+            "--output-dir",
+            str(tmp_path / "cli-run"),
+            "--planning-file",
+            str(planning),
+            "--fix-input",
+            str(fix_input_file),
+        ]
+    )
+    assert status != 0
+    reported = json.loads(capsys.readouterr().out)
+    assert reported["state"] != "success"
+    # 保存済み成果は書き換えない
+    assert candidates.read_bytes() == before
+    # 却下した成果には runner 観測を追記しない（再利用の根拠を与えない）
+    scenario_values = json.loads((tmp_path / "run-check" / "agy-self-review.json").read_text())
+    records = sorted((Path(scenario_values["review_dir"]) / "runs").glob("*.json"))
+    assert len(records) == 1
+    assert json.loads(records[0].read_text())["runner"] is None
+
+
+def test_external_agy_self_review_fallback_does_not_hide_failed_agy_artifacts(tmp_path: Path, parent: Path) -> None:
+    """fallback が成功しても、先行する失敗 agy が成果を残したら外部 self-review は受け入れない。
+
+    実担当の runtime が agy でないため先行 agy attempt の成果が照合をすり抜ける残存経路の再現。
+    必須照合の失敗は返却 batch の状態に反映し、成果は書き換えず、runner 観測も追記しない。
+    """
+    from tools.agent_runner.adapters import load_adapter
+
+    def loader(runtime: str) -> Any:
+        return load_adapter("agy") if runtime == "agy" else FakeAdapter()
+
+    request, planning, fix_input, selected, scenario_path = agy_self_review_setup(
+        tmp_path / "run-check", parent, session_id="conversation-self-review", fallback=["a"]
+    )
+    scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+    scenario["exit_code"] = 3
+    scenario_path.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        tmp_path / "run",
+        planning_file=planning,
+        fix_input=fix_input,
+        adapter_loader=loader,
+    )
+
+    assert batch.state != "success"
+    reviewer = next(item for item in batch.results if item.role == "self-review")
+    assert reviewer.state == "invalid_result" and reviewer.actual_agent == "a"
+    # fallback の成功と先行 agy の失敗（成果保存後の非0終了）が記録されている
+    assert [attempt.agent_id for attempt in reviewer.attempts] == ["reviewer", "a"]
+    assert reviewer.attempts[0].exit_code != 0 and reviewer.attempts[0].payload is not None
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text(encoding="utf-8"))
+    assert saved["batch"]["state"] == batch.state
+    assert saved["review_identity"] and saved["review_identity"][0]["reason"]
+    # 失敗した agy が残した成果は書き換えない
+    payload = cast(dict[str, Any], reviewer.attempts[0].payload)
+    candidates = Path(str(payload["findings_file"]))
+    review = Path(str(payload["review_file"]))
+    before = candidates.read_bytes(), review.read_bytes()
+    assert candidates.exists() and review.exists()
+    # 却下した成果には runner 観測を追記しない（再利用の根拠を与えない）
+    records = sorted((Path(scenario["review_dir"]) / "runs").glob("*.json"))
+    assert len(records) == 1
+    assert json.loads(records[0].read_text())["runner"] is None
+    assert (candidates.read_bytes(), review.read_bytes()) == before
+
+
+def test_external_agy_self_review_fallback_catches_artifacts_without_payload(tmp_path: Path, parent: Path) -> None:
+    """agy が成果保存後に payload を出さず終了しても、fallback 成功なら未照合成果で受け入れない。
+
+    payload の欠落だけを根拠に成果なしと扱わないことの外部 self-review 版。成果は書き換えず、runner 観測も追記しない。
+    """
+    from tools.agent_runner.adapters import load_adapter
+
+    def loader(runtime: str) -> Any:
+        return load_adapter("agy") if runtime == "agy" else FakeAdapter()
+
+    request, planning, fix_input, selected, scenario_path = agy_self_review_setup(
+        tmp_path / "run-check", parent, session_id="conversation-self-review", fallback=["a"]
+    )
+    scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+    scenario["crash_after_save"] = True
+    scenario_path.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        tmp_path / "run",
+        planning_file=planning,
+        fix_input=fix_input,
+        adapter_loader=loader,
+    )
+
+    assert batch.state != "success"
+    reviewer = next(item for item in batch.results if item.role == "self-review")
+    assert reviewer.state == "invalid_result" and reviewer.actual_agent == "a"
+    assert [attempt.agent_id for attempt in reviewer.attempts] == ["reviewer", "a"]
+    # 先行 agy は成果を保存したが payload を出さずに終了している
+    assert reviewer.attempts[0].payload is None
+    assert reviewer.attempts[0].exit_code != 0
+    saved = json.loads((batch.artifact_dir / "roles.json").read_text(encoding="utf-8"))
+    assert saved["batch"]["state"] == batch.state
+    assert saved["review_identity"] and saved["review_identity"][0]["reason"]
+    # payload が無くても成果は保存済み。書き換えない
+    review_dir = Path(scenario["review_dir"])
+    review = review_dir / scenario["document"]["reviewer"]["review_file"]
+    candidates = review_dir / "findings" / (review.stem + "-" + scenario["revision"][:12] + ".json")
+    assert candidates.exists() and review.exists()
+    before = candidates.read_bytes(), review.read_bytes()
+    # 却下した成果には runner 観測を追記しない（再利用の根拠を与えない）
+    records = sorted((review_dir / "runs").glob("*.json"))
+    assert len(records) == 1
+    assert json.loads(records[0].read_text())["runner"] is None
+    assert (candidates.read_bytes(), review.read_bytes()) == before

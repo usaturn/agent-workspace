@@ -7,11 +7,11 @@
 | 引数 | 意味 |
 |---|---|
 | `--pr` | 必須。番号・`#番号`は親origin、URLはそのrepo。非対話で欠けたらfailed。別repoの同じ番号を探さない |
-| `--runtime` | 必須。claude-code / devin / pi / codex / cursor |
-| `--model-name` | 現runtimeが提示した正確なモデルだけ。Codexは省略。Piは省略すれば実PI_MODELを使うがPI_PROVIDERも必須。指定値の不一致は拒否 |
-| `--request` | runnerが渡した実Request JSON。run_id/request_id/agent_id/roleを使用し、work_dir=cwd、result_shape=jsonを照合。非runnerなら省略し未観測をunknownにする |
+| `--runtime` | 必須。claude-code / devin / pi / codex / cursor / agy |
+| `--model-name` | 現runtimeが提示した正確なモデルだけ。Codexは省略。Piは省略すれば実PI_MODELを使うがPI_PROVIDERも必須。agyは通常省略（helperが同じattemptのinitから観測）。明示時は観測値との一致が必要。指定値の不一致は拒否 |
+| `--request` | runnerが渡した実Request JSON。run_id/request_id/agent_id/roleを使用し、work_dir=cwd、result_shape=jsonを照合。agyでは必須（model/sessionの観測元は同じattemptのstdout）。非runnerなら省略し未観測をunknownにする |
 | `--review-commit` | 任意の40桁SHA。省略はresolve時のPR head。明示指定はPR全体の対象commitであり、commit単体diffの指定ではない |
-| `--source-root` | 対象commitを持つmain checkout。origin設定がPR base repoと一致すること。linked worktreeのunpushed objectはmain checkoutで共有される。省略は登録checkoutか一時clone |
+| `--source-root` | 対象commitを持つmain checkout（linked worktreeではない）。origin設定がPR base repoと一致すること。linked worktreeの未push commitはGitオブジェクトを共有するmain checkoutから読む。linked worktreeからは`git worktree list`の先頭等の既存main確認手順でmain checkoutを特定して渡す。省略は登録checkoutか一時clone |
 | `--records-comments` | 任意。PRコメントの全ページJSON（`gh api --paginate --slurp`の結果）。ローカル判断の記録も渡せる。共有parserで対象PRを照合・集約。省略なら同じPRのコメントを全ページ取得する |
 | `--temp-root` | 任意のセッション親領域。セッション自体はhelperが一意に作り再利用しない |
 
@@ -36,7 +36,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" prepare 
   --records-comments "$COMMENTS_JSON"
 ```
 
-Codexはmodel-nameを省き、Piも現在envから読むときは省く。通常headならreview-commitを省く。非runnerならrequestを省く。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
+Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyはmodel-nameを省き、requestを必須で渡す。helperはrequestが属する同じattemptのstdout先頭init（`init.model`とtop-level `conversation_id`）からmodel/sessionを観測する。明示したmodel-nameは観測値と一致しなければならず、initを観測できなければprepareはfailedになる。通常headならreview-commitを省く。非runnerならrequestを省く（agyを除く）。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
 
 成功はexit0・`status: prepared`。返されたstate_file / worktree / draft / findings_draft / previous_review / destination / reviewer / reviewed_head / short_head / pr_head / base / records / diff_commandをそのまま使う。モデル名・パス・対象を作り直さない。`short_head` は `reviewed_head` の先頭 12 文字である。prepareはresolve、origin/commit object照合、PR head fetch、API head照合、fresh detached worktree、destination snapshot、merge-base、v2候補scaffoldを作る。merge-base用のbase fetchは、そのfresh worktreeの専用refに固定し、共有の追跡ref・tag・FETCH_HEADを更新しない。専用refは既存helperのworktree cleanupで一緒に消える。
 
@@ -103,6 +103,8 @@ stateがある場合は `--state "$STATE_FILE"` を追加する。非runnerな�
 3. payloadのrun/request/agent/roleを実Request/実担当Resultへ照合し、repo/PR/対象commitも依頼と一致することを確かめる。要求した担当とfallback後の実担当を混同しない。
 4. successだけ成果2件とschema/pairを回収する。active件数だけでは完了の根拠にならない。保存済み成果を後から直接書き換えない。
 5. provider/effort/session/CLIの未観測を設定で補わない。runnerが事後に観測したIdentityは外側結果として別に保持し、workerが観測できなかった欄を実測済みと扱わない。主要skillのpath/hashとprovenance.skillsは同じ値。runnerの観測値は、下の `attach-runner` が実行記録の `runner` 欄にだけ書く。
+6. agyは受け入れの前に必須の照合がある（loopの `verify_reviewer`、外部self-reviewは `run_roles.py` のcaller返却前）。照合に使うruntimeは実担当（actual_agent）のrunner設定で決め、payloadのruntime自己申告は検査の選択に使わない。上の照合に加え、成功した同じattemptの先頭initの観測（model/session）が、保存reviewerのmodel/provenance.session_idとrunnerの事後Identityに一致することを要求する。fallback後は最後の成功attemptと実担当の設定runtimeを使う。観測の欠落・unknown・不一致・停止未確認は受け入れを失敗にして工程を止め、全件収集へ渡さない。保存済みMarkdown/findingsは書き換え・自動削除しない。
+7. 保存済みagy成果の再利用は、同じPR/head/reviewer/成果を指す実行記録の `runner` 欄に、停止確認済みの成功観測（success・exit0・stop confirmed）がありmodel/sessionが一致することを要求する。completeのstatus=successだけでは不足。未照合の成果は再利用の前に工程を止める（再利用しない `--fresh-review` の全件収集でも同じ）。他runtimeの既存の受け入れ・再利用は変えない。
 
 ## ランナーの観測値の結び付け（attach-runner）
 
