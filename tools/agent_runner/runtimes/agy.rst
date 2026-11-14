@@ -122,6 +122,8 @@ collect は失敗を後から切り分けられるよう、``AdapterOutcome.coll
   未知・重複・他の会話の result は正常の証明として扱わない。
 
 この診断は ``Attempt.collection_diagnostic`` として review.json の batch に残る。
+実装 Task（issue-to-pr の ``implement_task.py``）では、cleanup が ``TASK_RECORD`` の
+``summary.attempts[]`` に ``collection_diagnostic`` と ``reported_state`` を残す。
 既存 cleanup は runner の worktree と出力先だけを削除するため、生ログを消した後も分類を読める。
 
 実観測の identity
