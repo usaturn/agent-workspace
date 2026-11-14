@@ -300,7 +300,7 @@ def test_register_refuses_a_resource_that_existed_at_survey(
     commit_a = _commit_on_new_branch(repo.root, "fix/issue-42-first", "a.txt", "a\n", "commit A")
     _git(repo.root, "branch", "-D", "fix/issue-42-first")
 
-    other_worktree = tmp_path / "issue-42-other"
+    other_worktree = tmp_path / "agent-other"
     _git(repo.root, "worktree", "add", "-q", "-b", "fix/issue-42-other", str(other_worktree), "origin/main")
 
     gh_stub(
@@ -322,7 +322,14 @@ def test_register_refuses_a_resource_that_existed_at_survey(
 
     state = _run_survey(repo, "#42")
     assert state.route == "blocked"
+    assert any(r.kind == "worktree" and Path(r.name) == other_worktree.resolve() for r in state.resources)
 
     result = _run_cli(repo, "register", "--state", str(repo.state_path), "--worktree", str(other_worktree))
     assert result.returncode == 2
+    assert "error" in json.loads(result.stdout)
+    assert json.loads(repo.state_path.read_text(encoding="utf-8"))["own"] == {
+        "worktrees": [],
+        "branches": [],
+        "claim_sha": None,
+    }
     assert _run_recheck(repo).verdict == "blocked"

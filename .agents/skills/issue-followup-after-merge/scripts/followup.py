@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import re
@@ -14,9 +15,9 @@ import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 ROOT = Path(__file__).resolve().parents[4]
 ISSUE_TO_PR_SCRIPTS = ROOT / ".agents" / "skills" / "issue-to-pr" / "scripts"
@@ -24,31 +25,19 @@ for _path in (ROOT, ISSUE_TO_PR_SCRIPTS):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from tools.workspace import Entry, Registry, WorkspaceError, load_registry  # noqa: E402
+from tools.workspace import Entry, WorkspaceError, load_registry  # noqa: E402
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    class ParsedInput(BaseModel):
-        reference: str
-        loop_args: list[str] | None
-        implement: str | None
-        spec_review: str | None
-        design_review: str | None
-
-    parse_input: Callable[[str, Path], ParsedInput]
-    resolve_target: Callable[[str, Registry, Path], tuple[Entry, int]]
-else:
-    from resolve_issue import ParsedInput, parse_input, resolve_target  # noqa: E402
+_resolve_issue = importlib.import_module("resolve_issue")
 
 PR_LIST_LIMIT = 1000
 ISSUE_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/issues/([1-9][0-9]*)/?")
 PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/pull/([1-9][0-9]*)/?")
 POSITIVE_INT_RE = re.compile(r"[1-9][0-9]*")
+FULL_SHA_RE = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 
 ISSUE_FIELDS = "number,title,body,state,stateReason,url,closedByPullRequestsReferences"
 PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit,url,commits"
-OPEN_PR_FIELDS = "number,title,body,headRefName,headRefOid,url,closingIssuesReferences"
+OPEN_PR_FIELDS = "number,title,body,headRefName,headRefOid,isCrossRepository,url,closingIssuesReferences"
 
 
 class FollowupError(Exception):
@@ -57,6 +46,91 @@ class FollowupError(Exception):
 
 class _StrictModel(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class _GhModel(BaseModel):
+    """External gh JSON response boundary model (ignores unrequested GraphQL/REST subfields)."""
+
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+
+class _GhOwner(_GhModel):
+    login: str | None = None
+
+
+class _GhRepo(_GhModel):
+    owner: _GhOwner | None = None
+    name: str | None = None
+
+
+class _GhRef(_GhModel):
+    number: int = Field(gt=0)
+    url: str | None = None
+    repository: _GhRepo | None = None
+
+
+class _GhOid(_GhModel):
+    oid: str
+
+
+class _GhIssueResponse(_GhModel):
+    number: int = Field(gt=0)
+    title: str
+    body: str | None = None
+    state: Literal["OPEN", "CLOSED", "MERGED"]
+    state_reason: str | None = Field(default=None, alias="stateReason")
+    url: str
+    closed_by_refs: list[_GhRef] | None = Field(default=None, alias="closedByPullRequestsReferences")
+
+
+class _GhPullRequestResponse(_GhModel):
+    number: int = Field(gt=0)
+    state: Literal["OPEN", "CLOSED", "MERGED"]
+    head_ref_name: str = Field(alias="headRefName")
+    head_ref_oid: str = Field(alias="headRefOid")
+    base_ref_name: str = Field(alias="baseRefName")
+    is_cross_repository: bool = Field(alias="isCrossRepository")
+    merge_commit: _GhOid | None = Field(default=None, alias="mergeCommit")
+    url: str
+    commits: list[_GhOid] = Field(default_factory=list[_GhOid])
+
+
+class _GhOpenPullRequestResponse(_GhModel):
+    number: int = Field(gt=0)
+    title: str
+    body: str | None = None
+    head_ref_name: str = Field(alias="headRefName")
+    head_ref_oid: str = Field(alias="headRefOid")
+    is_cross_repository: bool = Field(alias="isCrossRepository")
+    url: str
+    closing_issues_references: list[_GhRef] | None = Field(default=None, alias="closingIssuesReferences")
+
+
+class _GhTimelinePullRequest(_GhModel):
+    html_url: str | None = None
+
+
+class _GhTimelineRepo(_GhModel):
+    full_name: str | None = None
+
+
+class _GhTimelineIssue(_GhModel):
+    number: int = Field(gt=0)
+    pull_request: _GhTimelinePullRequest | None = None
+    repository: _GhTimelineRepo | None = None
+
+
+class _GhTimelineSource(_GhModel):
+    issue: _GhTimelineIssue | None = None
+
+
+class _GhTimelineEvent(_GhModel):
+    event: str | None = None
+    source: _GhTimelineSource | None = None
+
+
+_PR_LIST_ADAPTER = TypeAdapter(list[_GhPullRequestResponse])
+_OPEN_PR_LIST_ADAPTER = TypeAdapter(list[_GhOpenPullRequestResponse])
 
 
 class IssueFacts(_StrictModel):
@@ -86,6 +160,7 @@ class OpenPullRequest(_StrictModel):
     url: str
     head_ref_name: str
     head_ref_oid: str
+    is_cross_repository: bool
     matched_by: list[Literal["closing", "branch", "mention"]]
 
 
@@ -103,37 +178,29 @@ class Own(_StrictModel):
     claim_sha: str | None = None
 
 
-class State(_StrictModel):
-    issue: IssueFacts
-    checkout: str
-    related_prs: list[PullRequest]
-    mentioned_prs: list[int]
+class _MutableFacts(_StrictModel):
     open_prs: list[OpenPullRequest]
     claim_sha: str | None
     resources: list[Resource]
+
+
+class Collected(_MutableFacts):
+    issue: IssueFacts
+    related_prs: list[PullRequest]
+    mentioned_prs: list[int]
     own: Own
+    collected_at: str
+
+
+class State(Collected):
+    checkout: str
     route: Literal["open_pr", "blocked", "followup", "initial"]
     reasons: list[str]
-    collected_at: str
 
 
-class Collected(_StrictModel):
-    issue: IssueFacts
-    related_prs: list[PullRequest]
-    mentioned_prs: list[int]
-    open_prs: list[OpenPullRequest]
-    claim_sha: str | None
-    resources: list[Resource]
-    own: Own
-    collected_at: str
-
-
-class RecheckOutput(_StrictModel):
+class RecheckOutput(_MutableFacts):
     verdict: Literal["ok", "open_pr", "blocked", "closed"]
     reasons: list[str]
-    resources: list[Resource]
-    open_prs: list[OpenPullRequest]
-    claim_sha: str | None
 
 
 def git(checkout: Path, *args: str) -> str:
@@ -153,20 +220,18 @@ def git(checkout: Path, *args: str) -> str:
     return result.stdout.rstrip("\n")
 
 
-def _as_dict(value: object, context: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise FollowupError(f"{context} がオブジェクトではありません")
-    return cast(dict[str, Any], value)
+def _validate_gh_model[M: BaseModel](model: type[M], data: object, context: str) -> M:
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise FollowupError(f"{context}の形式が不正です: {exc}") from exc
 
 
-def _as_list(value: object, context: str) -> list[Any]:
-    if not isinstance(value, list):
-        raise FollowupError(f"{context} が配列ではありません")
-    return cast(list[Any], value)
-
-
-def _opt_dict(value: object) -> dict[str, Any] | None:
-    return cast(dict[str, Any], value) if isinstance(value, dict) else None
+def _validate_gh_list[M: BaseModel](adapter: TypeAdapter[list[M]], data: object, context: str) -> list[M]:
+    try:
+        return adapter.validate_python(data)
+    except ValidationError as exc:
+        raise FollowupError(f"{context}の形式が不正です: {exc}") from exc
 
 
 def _parse_paginated_json(text: str, args: tuple[str, ...]) -> list[Any]:
@@ -183,7 +248,9 @@ def _parse_paginated_json(text: str, args: tuple[str, ...]) -> list[Any]:
             chunk, end = decoder.raw_decode(text, idx)
         except json.JSONDecodeError as exc:
             raise FollowupError(f"gh {' '.join(args)} の JSON 解析に失敗: {exc}") from exc
-        items.extend(_as_list(chunk, f"gh {' '.join(args)} のページ出力"))
+        if not isinstance(chunk, list):
+            raise FollowupError(f"gh {' '.join(args)} のページ出力が配列ではありません")
+        items.extend(cast("list[Any]", chunk))
         idx = end
     return items
 
@@ -227,33 +294,36 @@ def load_state(path: Path) -> State:
 
 def save_state(path: Path, state: State, *, exclusive: bool) -> None:
     """Atomically write State JSON via a unique temporary file."""
+    tmp_path: Path | None = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = state.model_dump_json() + "\n"
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
-            tmp.write(payload)
-            tmp.flush()
-    except OSError as exc:
-        raise FollowupError(f"state ファイルを書き込めません: {path} ({exc})") from exc
-    try:
-        if exclusive:
-            os.link(tmp_path, path)
-        else:
-            os.replace(tmp_path, path)
-    except FileExistsError as exc:
-        raise FollowupError(f"state ファイルが既に存在します: {path}") from exc
-    except OSError as exc:
-        raise FollowupError(f"state ファイルを配置できません: {path} ({exc})") from exc
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = state.model_dump_json() + "\n"
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(payload)
+                tmp.flush()
+        except OSError as exc:
+            raise FollowupError(f"state ファイルを書き込めません: {path} ({exc})") from exc
+        try:
+            if exclusive:
+                os.link(tmp_path, path)
+            else:
+                os.replace(tmp_path, path)
+        except FileExistsError as exc:
+            raise FollowupError(f"state ファイルが既に存在します: {path}") from exc
+        except OSError as exc:
+            raise FollowupError(f"state ファイルを配置できません: {path} ({exc})") from exc
     finally:
-        tmp_path.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _extract_pr_args(text: str) -> tuple[str, list[str]]:
@@ -301,56 +371,45 @@ def _parse_pr_values(raw_prs: Sequence[str], repo: str) -> list[int]:
     return numbers
 
 
-def _ref_matches_repo(ref: dict[str, Any], repo: str) -> bool:
-    repository = _opt_dict(ref.get("repository"))
-    if repository is not None:
-        owner = _opt_dict(repository.get("owner"))
-        name = repository.get("name")
-        if owner is not None and isinstance(owner.get("login"), str) and isinstance(name, str):
-            return f"{owner['login']}/{name}".casefold() == repo.casefold()
-    url = ref.get("url")
-    if isinstance(url, str):
-        if m := PR_URL_RE.fullmatch(url):
+def _ref_matches_repo(ref: _GhRef, repo: str) -> bool:
+    if (
+        ref.repository is not None
+        and ref.repository.owner is not None
+        and ref.repository.owner.login is not None
+        and ref.repository.name is not None
+    ):
+        return f"{ref.repository.owner.login}/{ref.repository.name}".casefold() == repo.casefold()
+    if ref.url is not None:
+        if m := PR_URL_RE.fullmatch(ref.url):
             return m[1].casefold() == repo.casefold()
-        if m := ISSUE_URL_RE.fullmatch(url):
+        if m := ISSUE_URL_RE.fullmatch(ref.url):
             return m[1].casefold() == repo.casefold()
     return True
 
 
 def _fetch_issue(repo: str, number: int) -> tuple[IssueFacts, list[int]]:
-    raw = _as_dict(
+    parsed = _validate_gh_model(
+        _GhIssueResponse,
         gh_json("issue", "view", str(number), "--repo", repo, "--json", ISSUE_FIELDS),
         "gh issue view の応答",
     )
-    raw_number = raw.get("number")
-    url = raw.get("url")
-    state = raw.get("state")
-    title = raw.get("title")
-    if not isinstance(raw_number, int) or not isinstance(url, str) or not isinstance(title, str):
-        raise FollowupError("gh issue view の応答フィールドが不正です")
-    url_match = ISSUE_URL_RE.fullmatch(url)
+    url_match = ISSUE_URL_RE.fullmatch(parsed.url)
     if (
-        raw_number != number
+        parsed.number != number
         or url_match is None
         or url_match[1].casefold() != repo.casefold()
-        or url != f"https://github.com/{url_match[1]}/issues/{number}"
+        or parsed.url != f"https://github.com/{url_match[1]}/issues/{number}"
     ):
         raise FollowupError("応答は指定した Issue ではありません（PR または URL/番号の不一致）")
-    if state not in ("OPEN", "CLOSED"):
-        raise FollowupError(f"Issue の state が不正です: {state}")
+    if parsed.state == "MERGED":
+        raise FollowupError(f"Issue の state が不正です: {parsed.state}")
 
     linked_prs: list[int] = []
-    refs_raw = raw.get("closedByPullRequestsReferences")
-    if refs_raw is not None:
-        for raw_item in _as_list(refs_raw, "closedByPullRequestsReferences"):
-            item = _as_dict(raw_item, "closedByPullRequestsReferences の要素")
-            pr_num = item.get("number")
-            if not isinstance(pr_num, int) or pr_num <= 0:
-                raise FollowupError("closedByPullRequestsReferences の要素が不正です")
-            if _ref_matches_repo(item, repo) and pr_num not in linked_prs:
-                linked_prs.append(pr_num)
+    for ref in parsed.closed_by_refs or ():
+        if _ref_matches_repo(ref, repo) and ref.number not in linked_prs:
+            linked_prs.append(ref.number)
 
-    return IssueFacts(repo=repo, number=number, url=url, state=state, title=title), linked_prs
+    return IssueFacts(repo=repo, number=number, url=parsed.url, state=parsed.state, title=parsed.title), linked_prs
 
 
 def _parse_worktrees(checkout: Path, issue_re: re.Pattern[str]) -> list[tuple[Path, str, str | None]]:
@@ -387,7 +446,7 @@ def _parse_worktrees(checkout: Path, issue_re: re.Pattern[str]) -> list[tuple[Pa
         wt_path = Path(wt_path_str).resolve()
         if wt_path == checkout_resolved:
             continue
-        if issue_re.search(wt_path.name):
+        if issue_re.search(wt_path.name) or (branch_name is not None and issue_re.search(branch_name)):
             found.append((wt_path, head_sha, branch_name))
     return found
 
@@ -427,64 +486,28 @@ def _fetch_claim_sha(checkout: Path, number: int) -> str | None:
     return None
 
 
-def _parse_pr_record(
-    raw: dict[str, Any],
+def _to_pull_request(
+    pr: _GhPullRequestResponse,
     repo: str,
     sources: set[Literal["linked", "branch", "user"]],
 ) -> PullRequest:
-    number = raw.get("number")
-    state = raw.get("state")
-    head_ref_name = raw.get("headRefName")
-    head_ref_oid = raw.get("headRefOid")
-    base_ref_name = raw.get("baseRefName")
-    is_cross_repo = raw.get("isCrossRepository")
-    url = raw.get("url")
-    if (
-        not isinstance(number, int)
-        or number <= 0
-        or state not in ("OPEN", "CLOSED", "MERGED")
-        or not isinstance(head_ref_name, str)
-        or not isinstance(head_ref_oid, str)
-        or not isinstance(base_ref_name, str)
-        or not isinstance(is_cross_repo, bool)
-        or not isinstance(url, str)
-    ):
-        raise FollowupError("PR 応答のフィールドが不正です")
-    url_match = PR_URL_RE.fullmatch(url)
-    if url_match is None or url_match[1].casefold() != repo.casefold() or int(url_match[2]) != number:
-        raise FollowupError(f"PR URL が対象リポジトリと一致しません: {url}")
-
-    merge_commit_raw = raw.get("mergeCommit")
-    merge_commit: str | None = None
-    if merge_commit_raw is not None:
-        merge_dict = _as_dict(merge_commit_raw, "PR の mergeCommit")
-        oid = merge_dict.get("oid")
-        if not isinstance(oid, str):
-            raise FollowupError("PR の mergeCommit が不正です")
-        merge_commit = oid
-
-    commits_raw = _as_list(raw.get("commits"), "PR の commits")
-    commits: list[str] = []
-    for raw_item in commits_raw:
-        item = _as_dict(raw_item, "PR の commit 要素")
-        oid = item.get("oid")
-        if not isinstance(oid, str):
-            raise FollowupError("PR の commit 要素が不正です")
-        commits.append(oid)
+    url_match = PR_URL_RE.fullmatch(pr.url)
+    if url_match is None or url_match[1].casefold() != repo.casefold() or int(url_match[2]) != pr.number:
+        raise FollowupError(f"PR URL が対象リポジトリと一致しません: {pr.url}")
 
     ordered_sources: list[Literal["linked", "branch", "user"]] = [
         s for s in ("linked", "branch", "user") if s in sources
     ]
     return PullRequest(
-        number=number,
-        state=state,
-        head_ref_name=head_ref_name,
-        head_ref_oid=head_ref_oid,
-        base_ref_name=base_ref_name,
-        is_cross_repository=is_cross_repo,
-        merge_commit=merge_commit,
-        url=url,
-        commits=commits,
+        number=pr.number,
+        state=pr.state,
+        head_ref_name=pr.head_ref_name,
+        head_ref_oid=pr.head_ref_oid,
+        base_ref_name=pr.base_ref_name,
+        is_cross_repository=pr.is_cross_repository,
+        merge_commit=pr.merge_commit.oid if pr.merge_commit is not None else None,
+        url=pr.url,
+        commits=[commit.oid for commit in pr.commits],
         sources=ordered_sources,
     )
 
@@ -495,11 +518,12 @@ def _fetch_related_prs(
     linked_prs: Sequence[int],
     extra_prs: Sequence[int],
 ) -> list[PullRequest]:
-    pr_raw: dict[int, dict[str, Any]] = {}
+    pr_models: dict[int, _GhPullRequestResponse] = {}
     pr_sources: dict[int, set[Literal["linked", "branch", "user"]]] = {}
 
     for branch in branch_names:
-        items = _as_list(
+        items = _validate_gh_list(
+            _PR_LIST_ADAPTER,
             gh_json(
                 "pr",
                 "list",
@@ -518,15 +542,11 @@ def _fetch_related_prs(
         )
         if len(items) >= PR_LIST_LIMIT:
             raise FollowupError(f"gh pr list --head {branch} が上限 ({PR_LIST_LIMIT}) に達しました")
-        for raw_item in items:
-            item = _as_dict(raw_item, "gh pr list の要素")
-            if item.get("headRefName") != branch:
+        for item in items:
+            if item.head_ref_name != branch:
                 continue
-            num = item.get("number")
-            if not isinstance(num, int) or num <= 0:
-                raise FollowupError("PR の number が不正です")
-            pr_raw[num] = item
-            pr_sources.setdefault(num, set()).add("branch")
+            pr_models[item.number] = item
+            pr_sources.setdefault(item.number, set()).add("branch")
 
     source_pairs: tuple[tuple[Literal["linked", "user"], Sequence[int]], ...] = (
         ("linked", linked_prs),
@@ -535,50 +555,46 @@ def _fetch_related_prs(
     for source_name, numbers in source_pairs:
         for num in numbers:
             pr_sources.setdefault(num, set()).add(source_name)
-            if num not in pr_raw:
-                item = _as_dict(
+            if num not in pr_models:
+                pr_models[num] = _validate_gh_model(
+                    _GhPullRequestResponse,
                     gh_json("pr", "view", str(num), "--repo", repo, "--json", PR_FIELDS),
                     "gh pr view の応答",
                 )
-                pr_raw[num] = item
 
-    return [_parse_pr_record(pr_raw[num], repo, pr_sources[num]) for num in sorted(pr_raw)]
+    return [_to_pull_request(pr_models[num], repo, pr_sources[num]) for num in sorted(pr_models)]
 
 
 def _fetch_mentioned_prs(repo: str, number: int, related_numbers: set[int]) -> list[int]:
-    events = _as_list(
-        gh_json("api", f"repos/{repo}/issues/{number}/timeline", "--paginate"),
-        "timeline の応答",
-    )
+    events = gh_json("api", f"repos/{repo}/issues/{number}/timeline", "--paginate")
+    if not isinstance(events, list):
+        raise FollowupError("timeline の応答が配列ではありません")
     mentioned: list[int] = []
     seen: set[int] = set()
-    for raw_event in events:
-        event = _opt_dict(raw_event)
-        if event is None or event.get("event") != "cross-referenced":
+    for raw_event in cast("list[Any]", events):
+        if not isinstance(raw_event, dict) or cast("dict[str, Any]", raw_event).get("event") != "cross-referenced":
             continue
-        source = _opt_dict(event.get("source"))
-        if source is None:
+        try:
+            event = _GhTimelineEvent.model_validate(raw_event)
+        except ValidationError:
             continue
-        issue_obj = _opt_dict(source.get("issue"))
-        if issue_obj is None:
+        if event.source is None or event.source.issue is None:
             continue
-        pr_info = issue_obj.get("pull_request")
+        issue_obj = event.source.issue
+        pr_info = issue_obj.pull_request
         if pr_info is None:
             continue
-        repo_info = _opt_dict(issue_obj.get("repository"))
-        if repo_info is not None:
-            full_name = repo_info.get("full_name")
-            if isinstance(full_name, str) and full_name.casefold() != repo.casefold():
-                continue
-        pr_info_dict = _opt_dict(pr_info)
-        if pr_info_dict is not None:
-            html_url = pr_info_dict.get("html_url")
-            if isinstance(html_url, str) and (url_match := PR_URL_RE.fullmatch(html_url)):
-                if url_match[1].casefold() != repo.casefold():
-                    continue
-        pr_num = issue_obj.get("number")
-        if not isinstance(pr_num, int) or pr_num <= 0:
+        if (
+            issue_obj.repository is not None
+            and issue_obj.repository.full_name is not None
+            and issue_obj.repository.full_name.casefold() != repo.casefold()
+        ):
             continue
+        html_url = pr_info.html_url
+        if html_url is not None and (url_match := PR_URL_RE.fullmatch(html_url)):
+            if url_match[1].casefold() != repo.casefold():
+                continue
+        pr_num = issue_obj.number
         if pr_num in related_numbers or pr_num in seen:
             continue
         seen.add(pr_num)
@@ -587,7 +603,8 @@ def _fetch_mentioned_prs(repo: str, number: int, related_numbers: set[int]) -> l
 
 
 def _fetch_open_prs(repo: str, number: int, issue_re: re.Pattern[str]) -> list[OpenPullRequest]:
-    items = _as_list(
+    items = _validate_gh_list(
+        _OPEN_PR_LIST_ADAPTER,
         gh_json(
             "pr",
             "list",
@@ -610,47 +627,27 @@ def _fetch_open_prs(repo: str, number: int, issue_re: re.Pattern[str]) -> list[O
     bare_ref_re = re.compile(rf"(?<![A-Za-z0-9._/-])#{number}(?![0-9])")
 
     matched: list[OpenPullRequest] = []
-    for raw_item in items:
-        item = _as_dict(raw_item, "open PR 要素")
-        pr_num = item.get("number")
-        title = item.get("title")
-        body = item.get("body") if item.get("body") is not None else ""
-        head_ref_name = item.get("headRefName")
-        head_ref_oid = item.get("headRefOid")
-        url = item.get("url")
-        closing_refs = item.get("closingIssuesReferences")
-        if (
-            not isinstance(pr_num, int)
-            or pr_num <= 0
-            or not isinstance(title, str)
-            or not isinstance(body, str)
-            or not isinstance(head_ref_name, str)
-            or not isinstance(head_ref_oid, str)
-            or not isinstance(url, str)
-        ):
-            raise FollowupError("open PR 応答のフィールドが不正です")
-
+    for item in items:
         reasons: list[Literal["closing", "branch", "mention"]] = []
-        if isinstance(closing_refs, list):
-            for raw_ref in cast(list[Any], closing_refs):
-                ref = _opt_dict(raw_ref)
-                if ref is not None and ref.get("number") == number and _ref_matches_repo(ref, repo):
-                    reasons.append("closing")
-                    break
-        if issue_re.search(head_ref_name):
+        if any(
+            ref.number == number and _ref_matches_repo(ref, repo) for ref in (item.closing_issues_references or ())
+        ):
+            reasons.append("closing")
+        if issue_re.search(item.head_ref_name):
             reasons.append("branch")
-        text = f"{title}\n{body}"
+        text = f"{item.title}\n{item.body or ''}"
         if issue_url_re.search(text) or same_repo_ref_re.search(text) or bare_ref_re.search(text):
             reasons.append("mention")
 
         if reasons:
             matched.append(
                 OpenPullRequest(
-                    number=pr_num,
-                    title=title,
-                    url=url,
-                    head_ref_name=head_ref_name,
-                    head_ref_oid=head_ref_oid,
+                    number=item.number,
+                    title=item.title,
+                    url=item.url,
+                    head_ref_name=item.head_ref_name,
+                    head_ref_oid=item.head_ref_oid,
+                    is_cross_repository=item.is_cross_repository,
                     matched_by=reasons,
                 )
             )
@@ -775,7 +772,9 @@ def verdict_of(
         relevant_open_prs = collected.open_prs
     else:
         own_branches = set(collected.own.branches)
-        relevant_open_prs = [pr for pr in collected.open_prs if pr.head_ref_name not in own_branches]
+        relevant_open_prs = [
+            pr for pr in collected.open_prs if pr.is_cross_repository or pr.head_ref_name not in own_branches
+        ]
 
     if relevant_open_prs:
         reasons = [f"open_pr #{pr.number} ({pr.head_ref_name}): {pr.url}" for pr in relevant_open_prs]
@@ -817,9 +816,9 @@ def _cmd_survey(args: argparse.Namespace) -> int:
     remaining_input, raw_prs = _extract_pr_args(args.input)
     cwd = Path.cwd()
     try:
-        parsed: ParsedInput = parse_input(remaining_input, cwd)
+        parsed = _resolve_issue.parse_input(remaining_input, cwd)
         registry = load_registry(args.registry)
-        entry, number = resolve_target(parsed.reference, registry, cwd)
+        entry, number = cast("tuple[Entry, int]", _resolve_issue.resolve_target(parsed.reference, registry, cwd))
     except (ValueError, WorkspaceError) as exc:
         raise FollowupError(str(exc)) from exc
 
@@ -905,9 +904,13 @@ def _cmd_register(args: argparse.Namespace, parser: argparse.ArgumentParser) -> 
         claim_sha = args.claim_sha.strip()
         if not claim_sha:
             raise FollowupError("--claim-sha が空です")
+        if not FULL_SHA_RE.fullmatch(claim_sha):
+            raise FollowupError(f"--claim-sha の形式が不正です（完全な 16 進数 SHA を指定してください）: {claim_sha}")
         if state.claim_sha is not None:
             raise FollowupError(f"survey 時点に既に claim が存在します: {state.claim_sha}")
-        new_claim_sha = claim_sha
+        if state.own.claim_sha is not None:
+            raise FollowupError(f"own.claim_sha は既に登録されています: {state.own.claim_sha}")
+        new_claim_sha = claim_sha.lower()
 
     updated = state.model_copy(
         update={
@@ -966,7 +969,7 @@ def main() -> int:
         if args.command == "recheck":
             return _cmd_recheck(args)
         raise FollowupError(f"未知のコマンドです: {args.command}")
-    except FollowupError as exc:
+    except (FollowupError, ValidationError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         print(f"followup: {exc}", file=sys.stderr)
         return 2
