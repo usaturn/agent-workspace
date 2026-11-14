@@ -104,7 +104,7 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
      exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じモデルの agent、`design-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
    - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧でプロジェクトを検査したことにしない。
 3. 本文、全ページのコメント、依存関係を読む。Issue 本文が利用者の承認・判断を求めていれば、推奨案での委任では代用せず停止する。
-4. まず対象の checkout で remote 追跡 ref を更新してから `issue-followup-after-merge` の `survey` を実行し、既存の関連 PR（マージ済み・open）と資源を振り分ける。`STATE` の置き場所と `--resume-state` の規則は `.agents/skills/issue-followup-after-merge/SKILL.md` の 2 章に従う。
+4. まず対象の checkout で remote 追跡 ref を更新してから `issue-followup-after-merge` の `survey` を実行し、既存の関連 PR（マージ済み・open）と資源を振り分ける。`STATE` の置き場所（`STATE_SESSION`）と `--resume-state` の規則は `.agents/skills/issue-followup-after-merge/SKILL.md` の 2 章に従う。
 
    ```bash
    git -C "$TARGET_ROOT" fetch origin --prune
@@ -113,14 +113,14 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
      --state "$STATE" [--resume-state "$PRIOR_STATE"] -- "$INPUT"
    ```
 
-   `survey` が終了コード 2 を返したら、判定できないまま進めず理由を報告して止まる。終了コード 0 のときは `route` に従う。
+   `survey` が終了コード 2 を返したら、判定できないまま進めず理由を報告して止まる（`STATE` が未作成で `STATE_SESSION` が空なら `agent_tmp.py rm` で削除し、何か残っていれば完全パスを報告する）。終了コード 0 のときは、上から最初に当たった `route` に従う。
 
    | `route` | 次の操作 |
    | --- | --- |
-   | `initial` | 従来どおり下の残りの検査（コメントの担当、未完了の先行 Issue など）を行って続ける |
-   | `open_pr` | 従来どおり止まり、下の案内のとおり PR の URL と base で再開を案内する |
-   | `blocked` | 従来どおり止まり、`survey` の理由（資源のパス・branch・SHA・分類）を報告する |
-   | `followup` | `.agents/skills/issue-followup-after-merge/SKILL.md` をファイルとして読み、3 章（残作業の切り分け）から続ける。解決・検査済みのオプション（`implement`・`spec_review`・`design_review`・`merge.loop_args`）と準備済みの実行記録をそのまま持ち込む。マージ済みの資源が残っていることを理由に止まらない |
+   | `initial` | `STATE_SESSION` は以降使わないため `uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${STATE_SESSION:?}"` で削除し、従来どおり下の残りの検査（コメントの担当、未完了の先行 Issue など）を行って続ける |
+   | `open_pr` | 従来どおり止まり、`STATE` を残して完全パスと、下の案内のとおり PR の URL と base で再開を案内する |
+   | `blocked` | 従来どおり止まり、`STATE` を残して完全パスと `survey` の理由（資源のパス・branch・SHA・分類）を報告する |
+   | `followup` | `.agents/skills/issue-followup-after-merge/SKILL.md` をファイルとして読み、3 章（残作業の切り分け）から続ける。解決・検査済みのオプション（`implement`・`spec_review`・`design_review`・`merge.loop_args`）と準備済みの実行記録をそのまま持ち込む。マージ済みの資源が残っていることを理由に止まらない。引き継ぎ先でも `issue-to-pr` の `$SKILL_DIR` は `ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）、`followup.py` は `FOLLOWUP_DIR`（`$PARENT/.agents/skills/issue-followup-after-merge`）として使い分ける |
 
    **worktree 作成より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない。
    - 同じ Issue に対応する open PR（linked Issue、本文、branch を確認。最初のページだけで判定しない）

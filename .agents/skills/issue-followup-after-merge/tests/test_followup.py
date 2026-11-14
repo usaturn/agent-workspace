@@ -176,7 +176,9 @@ def _run_recheck(repo: RepoFixture) -> Any:
 
 
 def _run_finish(repo: RepoFixture, request: dict[str, Any]) -> subprocess.CompletedProcess[str]:
-    return _run_cli(repo, "finish", "--request", json.dumps(request, ensure_ascii=False))
+    request_path = repo.state_path.parent / "finish-request.json"
+    request_path.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+    return _run_cli(repo, "finish", "--request", str(request_path))
 
 
 def _read_call_log(tmp_path: Path) -> str:

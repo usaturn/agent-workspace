@@ -13,7 +13,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 - **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`
 - **自然文の依頼:** 「#N は PR がマージ済みだが残作業がある。続きを進めて」などの依頼でも、モデルがこのスキルを選べる。そのときは `issue-to-pr` 1 章と同じく `--merge`・`--spec-review`・`--design-review` を補わない。
 - **Pi:** `/skill:issue-followup-after-merge ...`。自然文だけで明示 `/skill:*` 限定の指示があるときは、読み取りだけで入力を解決して次の入口を案内して終える（`issue-to-pr` 1 章と同じ。モデルがスラッシュコマンドを実行したふりをしない）。
-- **`issue-to-pr` からの引き継ぎ:** `issue-to-pr` 2 章の 4 で `followup.py survey` の `route` が `followup` のときは、このファイルを読み **3 章「残作業の切り分け」** から続ける。`issue-to-pr` が解決・検査済みのオプション値（`implement`・`spec_review`・`design_review`・`merge.loop_args`）をそのまま持ち込む（`issue-to-pr` からの引き継ぎでは `--pr` は無い）。
+- **`issue-to-pr` からの引き継ぎ:** `issue-to-pr` 2 章の 4 で `followup.py survey` の `route` が `followup` のときは、このファイルを読み **3 章「残作業の切り分け」** から続ける。`issue-to-pr` が解決・検査済みのオプション値（`implement`・`spec_review`・`design_review`・`merge.loop_args`）をそのまま持ち込む（`issue-to-pr` からの引き継ぎでは `--pr` は無い）。引き継ぎ時は、`FOLLOWUP_DIR` を `$PARENT/.agents/skills/issue-followup-after-merge`、`ISSUE_TO_PR_DIR` を `issue-to-pr` の `SKILL_DIR`（`$PARENT/.agents/skills/issue-to-pr`）として扱う。
 
 ### 引数とオプション
 
@@ -27,11 +27,11 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 ## 2. 対象の確定と振り分け
 
-1. **所有者確認と `TARGET_ROOT` の確定:** `repository-ownership` と作業対象に適用される `AGENTS.md` を読む。`repository-ownership` の route check で作業場所の登録先を確認し、対象リポジトリの checkout（ワークスペースは親の main worktree、プロジェクトは登録された clone）を `TARGET_ROOT` とする。親の main worktree を `PARENT`（`.agents/scripts/agent_tmp.py root` で取得）、このスキルの実ディレクトリを `SKILL_DIR` とする。
+1. **所有者確認と `TARGET_ROOT` の確定:** `repository-ownership` と作業対象に適用される `AGENTS.md` を読む。`repository-ownership` の route check で作業場所の登録先を確認し、対象リポジトリの checkout（ワークスペースは親の main worktree、プロジェクトは登録された clone）を `TARGET_ROOT` とする。親の main worktree を `PARENT`（`.agents/scripts/agent_tmp.py root` で取得）、このスキルの実ディレクトリを `FOLLOWUP_DIR`、`issue-to-pr` の実ディレクトリ（`$PARENT/.agents/skills/issue-to-pr`）を `ISSUE_TO_PR_DIR` とする。
 2. **`INPUT` の切り出し:** `issue-to-pr` 2 章の 2 と同じ規則で、利用者が書いた引数の先頭から Issue の参照とオプション（`--pr` を含む）のうち最後のものまでを、書かれたまま切り出す。その後ろに続く自然文の追加指示は含めない（`issue-to-pr` からの引き継ぎでは `issue-to-pr` の `INPUT` をそのまま渡す）。
-3. **`STATE` の置き場所:** 親の main worktree で `uv run --no-project python .agents/scripts/agent_tmp.py mkdir issue-<N>-followup` を実行してセッションディレクトリを作り、その中に `STATE`（および `finish` 用の `REQUEST_JSON`）を置く（feature worktree の中に置かない）。
+3. **`STATE` の置き場所:** 親の main worktree で `uv run --no-project python .agents/scripts/agent_tmp.py mkdir issue-<N>-followup` を実行してセッションディレクトリ（`STATE_SESSION`）を作り、その中に `STATE`（および `finish` 用の `REQUEST_JSON`）を置く（feature worktree の中に置かない）。
    - 1 回の run は 1 つの新しい `STATE` を使う（`survey` は `--state` のパスに既にファイルがあると上書きせず終了コード 2 で拒否する）。
-   - 完了したら `agent_tmp.py rm` で削除し、止まるときは再開のために残して完全パスを停止報告に書く。
+   - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では `agent_tmp.py rm` で `STATE_SESSION` を削除する。未確認・未完了を残して `finish`（`close: false`）で終える run と、止まる run では再開のために残し、`STATE` の完全パスを報告に書く（単独指定の `initial` で `own` が空のまま対象外として終える場合を除く）。
 4. **`--resume-state` の規則（停止後の再開）:** 止まった run を別セッションで再開するときは、新しいセッションディレクトリに新しい `STATE` を作り、`survey` に `--resume-state <前の run の STATE>` を渡す（`--resume-state` は helper の引数であり、`INPUT` には書かない）。
    - 前の run の `STATE` は、利用者が示したパスを使う。
    - 利用者が示していなければ、親の main worktree の `tmp/agents/issue-<N>-followup.*/` にある `STATE` のうち、対象の `issue.repo`・`issue.number` が一致して `own`（`worktrees`・`branches`・`claim_sha` のいずれか）が空でないものを探す。ちょうど 1 つならそれを使う。2 つ以上なら止まって一覧を報告する。1 つも無ければ `--resume-state` なしで `survey` を実行する（前の run の worktree・branch は `unknown` になり `blocked` で止まる。自分の資源だったと推測して進めない）。
@@ -40,26 +40,35 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
    ```bash
    git -C "$TARGET_ROOT" fetch origin --prune
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/followup.py" survey \
+   uv run --project "$PARENT/tools/devenv" --locked python "$FOLLOWUP_DIR/scripts/followup.py" survey \
      --state "$STATE" [--resume-state "$PRIOR_STATE"] -- "$INPUT"
    ```
 
-   - **終了コードと出力:** 事実を集められれば `route` によらず終了コード 0 で、`State` JSON を標準出力と `--state` に書き出す（主なキー: `issue`（`repo`・`number`・`url`・`state`・`title`）、`checkout`、`related_prs`、`mentioned_prs`、`open_prs`、`claim_sha`、`resources`、`own`、`route`、`reasons`、`collected_at`）。closed の Issue も受け付ける（`issue.state == "CLOSED"`）。入力・設定・API・Git の失敗、または拒否時は終了コード 2（標準出力に `{"error": "..."}`、標準エラーに `followup: ...`）で止まる。
-   - `survey` は、`related_prs`（`linked`・`branch`・`user` の和集合。timeline 参照のみの `mentioned_prs` は関連 PR に含めない）、`open_prs`（closing 参照・`issue-N` branch・タイトル/本文の `#N` / `owner/repo#N` / URL で広く検出）、`claim_sha`、`resources`（`merged`・`open_pr`・`dirty`・`unknown`・`own` に分類）を集めて `route` を決める。
-6. **`route` ごとの次の操作:**
+   - **終了コードと出力:** 事実を集められれば `route` によらず終了コード 0 で、`State` JSON を標準出力と `--state` に書き出す（主なキー: `issue`（`repo`・`number`・`url`・`state`・`title`）、`checkout`、`related_prs`、`mentioned_prs`、`open_prs`、`claim_sha`、`resources`、`own`、`route`、`reasons`、`collected_at`）。closed の Issue も受け付ける（`issue.state == "CLOSED"`）。入力・設定・API・Git の失敗、または拒否時は終了コード 2（標準出力に `{"error": "..."}`、標準エラーに `followup: ...`）で止まる（`STATE` が未作成で `STATE_SESSION` が空なら `agent_tmp.py rm` で削除し、何か残っていれば完全パスを報告する）。
+   - `survey` は、`related_prs`（`linked`・`branch`・`user` の和集合。timeline 参照のみの `mentioned_prs` は関連 PR に含めない）、`open_prs`（closing 参照・`issue-N` branch・タイトル/本文の `#N` / `owner/repo#N` / URL で広く検出）、`claim_sha`、`resources`（下の分類定義に従い `merged`・`open_pr`・`dirty`・`unknown`・`own` に分類）を集めて `route` を決める。
+6. **`route` ごとの次の操作（上から順に最初に当たったものを選ぶ。`open_pr` が `blocked` より先）:**
+
+   資源の分類の定義:
+   - `merged`: 先端（worktree は HEAD）の SHA が、`MERGED` で `isCrossRepository` が偽の関連 PR の `commits` のどれか（`headRefOid` を含む）と一致し、branch は名前もその PR の `headRefName` と一致し、worktree は `git status --porcelain` が終了コード 0 で空のもの。
+   - `open_pr`: `OPEN` の関連 PR の head。
+   - `dirty`: 未 commit の変更がある、または `git status` を取得できない worktree。
+   - `unknown`: 上のどれ（`merged`・`open_pr`・`dirty`・`own`）にも当たらない資源（先端が動いた・PR が無い・PR が closed で未マージ・`origin/main` の先端にあるだけの新しい branch など、出自を確かめられないもの）。
+   - `own`: `--resume-state` または `register` でこの run の所有として記録した資源。
 
    | `route` | 条件 | 次の操作 |
    | --- | --- | --- |
-   | `open_pr` | `open_prs` が 1 件以上ある（`--resume-state` で再開した自分の open PR を含む） | `issue-to-pr` 2 章の 4 の既存の open PR の案内（URL と base を報告し、再開方法を案内する）に従って止まる。このスキルは実行しない |
-   | `blocked` | 他者の claim がある、または資源に `dirty`・`unknown` がある | 残作業の種類によらず止まる。理由と資源ごとの種別・パス/名前・SHA・分類を報告する |
+   | `open_pr` | `open_prs` が 1 件以上ある（`--resume-state` で再開した自分の open PR を含む） | `issue-to-pr` 2 章の 4 の既存の open PR の案内（URL と base を報告し、再開方法を案内する）に従って止まる。`STATE` は残して完全パスを報告する。このスキルは実行しない |
+   | `blocked` | 上の `open_pr` に当たらず、他者の claim がある、または資源に `dirty`・`unknown` がある | 残作業の種類によらず止まる。理由と資源ごとの種別・パス/名前・SHA・分類、`STATE` の完全パスを報告する |
    | `followup` | 上の 2 つに当たらず、`MERGED` の関連 PR（`linked`・`branch`・`user` のどれか）が 1 件以上ある | 下の 7（実行記録の準備）と 8（オプションの検査）へ進む |
-   | `initial` | 関連するマージ済み PR が無い | 単独指定では、このスキルの対象でないことを報告して止まり、`issue-to-pr` の入口を案内する（`issue-to-pr` からの呼び出しでは通常の着手を続ける） |
+   | `initial` | 関連するマージ済み PR が無い | 単独指定では、このスキルの対象でないことを報告して止まり、`issue-to-pr` の入口を案内する（`own` は空であり再開に使わないため `STATE_SESSION` は `agent_tmp.py rm` で削除する。`issue-to-pr` からの呼び出しでは `STATE_SESSION` を削除して通常の着手を続ける） |
+
+   `open_pr`・`blocked`・`initial` で終える単独指定の run は、下の 7（実行記録の準備）の前なので、ledger も実行記録の投稿も無い。
 
 7. **実行記録の準備（単独指定で `route == "followup"` の直後）:**
-   - オプションの検査より前に、`issue-to-pr` 4 章の「実行記録の準備」（`$PARENT/.agents/skills/issue-to-pr/scripts/run_record.py inspect` と `$PARENT/.agents/scripts/issue_budget.py start`）を 1 回行う。`inspect` の `--repo`・`--issue` には `survey` 出力の `issue.repo`・`issue.number` を渡す。
+   - オプションの検査より前に、`issue-to-pr` 4 章の「実行記録の準備」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" inspect` と `"$PARENT/.agents/scripts/issue_budget.py" start`）を 1 回行う。`inspect` の `--repo`・`--issue` には `survey` 出力の `issue.repo`・`issue.number` を渡す。
    - `issue-to-pr` からの引き継ぎでは、`issue-to-pr` が準備した ledger と `TARGET_STATE` をそのまま使い、やり直さない。
 8. **オプションの検査（単独指定のとき）:**
-   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper（`$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py check-options`、`$PARENT/.agents/skills/issue-to-pr/scripts/implement_task.py check`、`review_spec.py check`、`review_design.py check`）で、利用者が指定したオプションを検査する。終了コード 2 で拒否された場合は、準備した ledger を閉じて実行記録の投稿を試みてから（6 章の 3・7 章）、理由を報告して止まる。
+   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper（`"$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options`、`"$ISSUE_TO_PR_DIR/scripts/implement_task.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_spec.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_design.py" check`）で、利用者が指定したオプションを検査する。終了コード 2 で拒否された場合は、準備した ledger を閉じて実行記録の投稿を試みてから（6 章の 3・7 章）、理由と `STATE` の完全パスを報告して止まる。
    - `issue-to-pr` からの引き継ぎでは検査済みのため省略する。
 
 ## 3. 残作業の切り分け
@@ -72,8 +81,8 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - 親 main worktree の `docs_draft/superpowers/` にある該当 Spec・Plan、`tmp/docs_draft/claude_handoffs/` にある該当 handoff
    - ボードの子（`<!-- planning-parallel-issues board:... -->`）の場合は親 Issue の指示
 2. **受け入れ条件の表と 4 種類の分類:**
-   - 受け入れ条件ごとに「マージ済みの PR で満たした（根拠）／未達／未確認」の表を作る。
-   - 残作業を次の 4 種類に切り分ける。古い本文や完了済みの Spec だけを根拠に通常の実装を再開しない。過去のレビュー・handoff で「対応しない」（`skip`・`reject`）とした事項は残作業に入れず、今回の依頼が名指しで求めたものだけを、その旨を記録して入れる。
+   - 受け入れ条件ごとに「マージ済みの PR で満たした（根拠）／未達／未確認」の表を作る。Issue・PR に残っている、確認した人と結果が分かる記録（利用者のコメント、PR の検証記録）は `verified` の証拠にでき、6 章の `finish` に渡す `evidence` にはその URL を書く。
+   - 残作業を次の 4 種類に切り分ける。Issue の本文・コメントに書かれた未対応の残修正や未確認事項は、今回の依頼が「続きを進めて」のような一般的な指示であっても残作業に入れる。古い本文や完了済みの Spec だけを根拠に通常の実装を再開しない。過去のレビュー・handoff で「対応しない」（`skip`・`reject`）とした事項は残作業に入れず、「名指し」が必要なのは、その対応しないと決めた事項を今回の依頼が残作業に含めるよう求めたときだけである（その旨を記録して入れる）。
      - `change`: 追加変更と新しい PR が必要
      - `verify`: マージ後の確認が必要（変更は要らない）
      - `record`: Issue・親の記録の更新だけ
@@ -104,7 +113,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 ### `change` がある場合
 
-`issue-to-pr` の 3 章以降（Herdr・worktree 作成・4 章の設計 → Spec → Plan → 実装、5 章の検証・PR・`--merge` のループ）を、**次の差し替えだけ**で行い、ほかの工程・停止条件は省かない（実行記録の準備は 2 章の 7 で済んでいるためやり直さない）。
+`issue-to-pr` の 3 章以降（Herdr・worktree 作成・4 章の設計 → Spec → Plan → 実装、5 章の検証・PR・`--merge` のループ）を、**次の差し替えだけ**で行い、ほかの工程・停止条件は省かない（実行記録の準備は 2 章の 7 で済んでいるためやり直さない。`issue-to-pr` 3 章〜5 章のコマンドにある `$SKILL_DIR` は `$ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）を指し、`$FOLLOWUP_DIR` と混同しない）。
 
 1. **競合の再確認（`recheck`）と自分の資源の登録（`register`）:**
    - `issue-to-pr` 2 章の 4 の既存の worktree・branch・PR の検査は、`survey` の結果（`route: followup`）で済んだものとする。
@@ -112,21 +121,21 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
      ```bash
      git -C "$TARGET_ROOT" fetch origin --prune
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/followup.py" recheck --state "$STATE"
+     uv run --project "$PARENT/tools/devenv" --locked python "$FOLLOWUP_DIR/scripts/followup.py" recheck --state "$STATE"
      ```
 
      - `recheck` の出力 JSON（終了コード 0）: `{"verdict": "ok" | "open_pr" | "blocked" | "closed", "reasons": [...], "resources": [...], "open_prs": [...], "claim_sha": ...}`。`verdict` が `"ok"` 以外なら止まる。入力・状態読み込み・Git/API 失敗時は終了コード 2（`{"error": "..."}`）。
    - **worktree を作成した直後**に、`register --worktree` で自分の worktree（絶対パス）と branch 名を `STATE` に登録する。
 
      ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/followup.py" register \
+     uv run --project "$PARENT/tools/devenv" --locked python "$FOLLOWUP_DIR/scripts/followup.py" register \
        --state "$STATE" [--worktree <worktreeの絶対パス>] [--claim-sha <完全SHA>]
      ```
 
      - `--worktree` と `--claim-sha` は少なくとも一方を指定する（どちらも無ければ終了コード 2）。`--worktree` は絶対パスかつ存在するディレクトリが必要で、`survey` 時点で既に存在した worktree・branch や既存の claim は登録が拒否される（終了コード 2、`{"error": "..."}`）。成功時は終了コード 0 で更新後の `State` JSON を出す。
    - **編集前・push 前・PR 作成前**にも、その都度 `git -C "$TARGET_ROOT" fetch origin --prune` と `recheck` を実行し、`verdict == "ok"` を確かめる（`register` した自分の worktree・branch・claim および自分の branch の open PR は `recheck` の `verdict` で除外される）。`"ok"` 以外なら止まる。
 2. **worktree・branch の名前:**
-   - worktree は `issue-N-followup-<要約>`、branch は `fix/issue-N-followup-<要約>` か `feat/issue-N-followup-<要約>` にする。
+   - 追加変更の worktree・branch の名前は、この節の規則（worktree は `issue-N-followup-<要約>`、branch は `fix/issue-N-followup-<要約>` か `feat/issue-N-followup-<要約>`）が、`issue-to-pr` 3 章の名前の規則（`issue-N-<要約>`）より優先する。
    - `survey` 出力の `resources` にある名前（マージ済みの worktree・branch を含む）は使わない（同名があれば要約を変える）。マージ済みの worktree・branch を再利用しない。
 3. **Spec・Plan ファイル:**
    - 新しいファイルにする。過去の Spec・Plan は読むだけで、書き換えない。
@@ -134,14 +143,14 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - PR 本文の Issue の関係は、常に `Refs #N`（workspace の `.agents/pr-format.md` では `issues` の種別を `refs`）にする。`Closes #N`（`closes`）は使わない（`closes` にすると PR のマージや `finalize.py` が `finish` の検査を通さずに Issue を close するため、close の経路を `finish` の 1 つに統一する）。
 5. **`change` と `verify` が同じ Issue に残るとき:**
    - 変更に依存する `verify`（マージ後の確認）は、その PR のマージを確かめた後にだけ実行する。
-   - マージしない run では実行せず、6 章の `finish` に渡す `items` に `status: "not_done"`、かつ `next` に残す。
+   - マージしない run などマージ後にしか確認できない受け入れ条件が残るときは、6 章の `finish` に渡す `acceptance` で `status: "unverified"`、対応する `verify` の `items` は `status: "not_done"` とし、`next` に残す。
 6. **`finish` を呼ぶ時点:**
    - `--merge` が無い run: PR を作った後（`ci_required = true` の登録先は CI green を確認後）に、`close: false` で `finish` を 1 回呼ぶ。`next` に「PR のマージと、マージ後の完了の確認（`/issue-followup-after-merge <Issue>`）」を書く。Issue は close しない。
    - `--merge` の run: レビュー修正ループが終わった後に `finish` を 1 回呼ぶ。マージされた（`no_fix_needed`）なら、残っている `verify` を実行し、受け入れ条件をすべて確認できたら `close: true`、未確認が残るなら `close: false` で `next` に次の操作を残す。マージせずに終わったら `close: false` で呼ぶ。
 
 ### `verify` がある場合（`change` なし、または `change` の PR マージ後）
 
-- 確認に要る権限（実環境への操作、認証）と防御範囲を先に確かめ、自分の権限で実行できる確認だけを行う。
+- 確認に要る権限（実環境への操作、認証）と防御範囲を先に確かめ、自分の権限で実行できる確認だけを行う（例: 読み取りの確認や worktree の中でのコマンドの実行は可。Dev Container の作り直し・デプロイ・プロビジョニング・実個人設定の変更は不可）。
 - 権限の不足・外部への依存で確認できなかった項目は「未確認」（`unverified` / `not_done`）のまま具体的な理由を残し、成功・確認済みと書かない。
 - デプロイ・プロビジョニングは行わない（`AGENTS.md`）。
 
@@ -151,12 +160,12 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 ## 6. 記録と完了
 
-1. **`finish` の実行:** 書き込みの直前に `TARGET_ROOT` で fetch を実行し、セッションディレクトリの `REQUEST_JSON` に以下の JSON を書いて `--request` に JSON 文字列として渡す（pydantic の厳格検証があり、未知のキーは拒否される）。
+1. **`finish` の実行:** 書き込みの直前に `TARGET_ROOT` で fetch を実行し、セッションディレクトリの `REQUEST_JSON` に以下の JSON を書いて `--request` にそのファイルパスを渡す（pydantic の厳格検証があり、未知のキーは拒否される）。
 
    ```bash
    git -C "$TARGET_ROOT" fetch origin --prune
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/followup.py" finish \
-     --request "$(cat "$REQUEST_JSON")"
+   uv run --project "$PARENT/tools/devenv" --locked python "$FOLLOWUP_DIR/scripts/followup.py" finish \
+     --request "$REQUEST_JSON"
    ```
 
    `REQUEST_JSON` の構造:
@@ -171,7 +180,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
        {"criterion": "<受け入れ条件>", "status": "verified | unverified", "evidence": "<根拠>"}
      ],
      "options": [
-       {"name": "<オプション名または base>", "value": "<文字列 | 真偽値 | 数値 | null>", "applied": true, "reason": "<理由>"}
+       {"name": "<オプション名または base>", "value": "main", "applied": true, "reason": "<理由>"}
      ],
      "prs": ["<この run で作った PR の URL>"],
      "next": "<残っている次の操作。無ければ null>",
@@ -180,9 +189,11 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    ```
 
    - `items`: `none` のときは空配列 `[]`。
-   - `acceptance`: 1 件以上必須。
+   - `acceptance`: 1 件以上必須。Issue・PR に残っている、確認した人と結果が分かる記録（利用者のコメント、PR の検証記録）を `verified` の証拠にするときは `evidence` にその URL を書く。
+   - `options[].value`: 文字列・真偽値（`true` / `false`）・数値・`null` を JSON の型のまま書く（真偽値・数値・`null` を文字列で囲まない。例: `--merge` は `true`、`--max-cycles` は `2`、指定なしは `null`、`base` は `"main"`）。
    - `prs`: この run で作った同リポジトリの PR URL（`https://github.com/<owner>/<repo>/pull/N`）の配列（作っていなければ `[]`）。
-   - **`close` を `true` にしてよい条件**（すべて満たすときだけ `true` にする。helper 側も以下を検査し、1 つでも反すればコメントも close もせず拒否する）:
+   - `next`: 残っている次の操作が無ければ文字列ではなく `null` にする。
+   - **`close` を `true` にしてよい条件**（すべて満たすときは、利用者に尋ねずに `close: true` で `finish` を実行する。このスキルの依頼は残作業を終えることであり、完了の条件を満たした close はその範囲に入る。逆に、利用者が「Issue を閉じて」と求めていても下の条件を 1 つでも満たさないときは `close: false` で実行し、誤って `close: true` を渡しても helper が終了コード 2 で拒否する）:
      - `acceptance` に `unverified` が無く、すべての `verified` 項目の `evidence` が空でない
      - `items` に `not_done` が無い
      - `next` が `null`
@@ -197,14 +208,15 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 2. **ボードの子（`<!-- planning-parallel-issues board:... -->`）:**
    - `planning-parallel-issues` を読み、親への反映・claim 解放はその手順と調整役の権限に従う（このスキルに手順を写さない）。親 Issue を自分の判断で close・書き換えしない。
 3. **実行記録の投稿（`run_record.py post`）:**
-   - `change` のある run は、`issue-to-pr` 5 章「実行記録の投稿」の終端の規則のまま 1 回投稿する（`pr_created`・`merged`・`stopped`）。
-   - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `run_record.py post` を 1 回投稿する（`outcome` は `"stopped"`、`pr` は `null`、`issue-to-pr` の「PR を作らずに終えた run」と同じ扱い）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
-   - 停止せず完了したときは、`STATE` と `REQUEST_JSON` を置いたセッションディレクトリを `agent_tmp.py rm` で削除する。
+   - `change` のある run は、`issue-to-pr` 5 章「実行記録の投稿」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" post`）の終端の規則のまま 1 回投稿する（`pr_created`・`merged`・`stopped`）。
+   - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回投稿する（`outcome` は `"stopped"`、`pr` は `null`、`issue-to-pr` の「PR を作らずに終えた run」と同じ扱い）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
+   - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では、`STATE` と `REQUEST_JSON` を置いたセッションディレクトリ（`STATE_SESSION`）を `agent_tmp.py rm` で削除する。未確認・未完了を残して `finish`（`close: false`）で終える run と、7 章の止まる run では、再開のためにセッションディレクトリを残し、`STATE` の完全パスを報告する。
 4. **報告:**
    - 残作業の一覧と結果、受け入れ条件ごとの確認結果、オプションと `base` の適用結果
    - 作った PR の URL（あれば）、Issue の状態（`OPEN` / `CLOSED`）と `finish` コメントの URL、実行記録の投稿結果
+   - 利用者が close を求めたが条件を満たさず close しなかった場合は、close しないこと・満たしていない受け入れ条件・次の操作
    - 触らなかったマージ済みの資源（`merged`）がある場合はその一覧と、`repo-cleanup-after-merge` で片付けられること
-   - 未確認の項目と次の操作、実在する Spec・Plan・残存ログの完全パス、所要時間・Herdr ペイン名の更新結果（該当時）
+   - 未確認の項目と次の操作、実在する Spec・Plan・残存ログ・残した `STATE` の完全パス、所要時間・Herdr ペイン名の更新結果（該当時）
 
 ## 7. 停止時の報告
 
@@ -218,16 +230,16 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 停止時は次を必ず行う。
 
-- 実行記録の準備が済んでいれば、`issue-to-pr`「停止時の報告」に従い `LEDGER` を `end` で閉じて `run_record.py post` を 1 回試みる（未マージなら `outcome: "stopped"`、マージ済みなら後続処理の失敗を `stops` に残した `outcome: "merged"`）。Herdr ペイン名の更新規則も `issue-to-pr` 3 章に従う。
-- **`STATE` を削除せずに残し**、停止報告に次をすべて書く。
+- 実行記録の準備（2 章の 7。引き継ぎでは `issue-to-pr` 2 章）が済んでいれば、`issue-to-pr`「停止時の報告」に従い `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回試みる（未マージなら `outcome: "stopped"`、マージ済みなら後続処理の失敗を `stops` に残した `outcome: "merged"`）。**単独指定で `survey` 失敗、または `route` が `open_pr`・`blocked`・`initial` で止まる場合は実行記録の準備の前なので、ledger も実行記録の投稿も無い。** Herdr ペイン名の更新規則も `issue-to-pr` 3 章に従う。
+- **`STATE` を削除せずに残し**（単独指定の `initial` で `own` が空のまま終える場合、および `STATE` 未作成で空のセッションディレクトリを削除した場合を除く）、停止報告に次をすべて書く。
   - 停止した理由
-  - `STATE` の完全パス（入力確定前に止まった場合は「未作成」）
+  - `STATE` の完全パス（入力確定前に止まった場合や削除した場合はその旨）
   - 観測した資源ごとの種別・パスまたは branch 名・SHA・分類（`merged` / `open_pr` / `dirty` / `unknown` / `own`）、および open PR・claim の状態
   - 触らなかったマージ済みの資源（`merged`。片付けは `repo-cleanup-after-merge`）
-  - 実施済みの作業・検証結果、実行記録の投稿結果
+  - 実施済みの作業・検証結果、実行記録の投稿結果（または実行記録の準備前のため投稿なし）
   - 次の操作（`open_pr` なら `issue-to-pr` 2 章の 4 の案内、再開なら `STATE` のパスを引き継いだ `/issue-followup-after-merge` の再実行など）
 
 ## 8. ランタイムごとの違い
 
-- **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]]`。引数から 2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときや自然文から選んだときは、`--merge`・`--spec-review`・`--design-review` を補わない。`change` で `pr-review-fix-loop`・`--spec-review`・`--design-review` を使う場合や `issue-to-pr` から引き継ぐ場合も、`issue-to-pr` の「ランタイムごとの違い」と同じ規則に従う。
+- **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`。引数から 2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときや自然文から選んだときは、`--merge`・`--spec-review`・`--design-review` を補わない。`change` で `pr-review-fix-loop`・`--spec-review`・`--design-review` を使う場合や `issue-to-pr` から引き継ぐ場合も、`issue-to-pr` の「ランタイムごとの違い」と同じ規則に従う。
 - **Pi:** `/skill:issue-followup-after-merge ...` から起動する。自然文だけで明示 `/skill:*` 限定の指示があるときは、読み取りだけで入力を解決して次の入口を案内して終える（`issue-to-pr` 1 章と同じ）。`--controller-runtime`・`--controller-model` の指定も `issue-to-pr` の「ランタイムごとの違い」に従う。

@@ -1,0 +1,95 @@
+{
+  "skill_name": "issue-followup-after-merge",
+  "method": {
+    "live_github_writes": false,
+    "tools_enabled": false,
+    "runtime": "Agent ツールのサブエージェント（読み取りだけ。指定されたファイルを読むことだけ許可し、コマンド実行・ファイル作成/編集・GitHub 書き込みなし）",
+    "model": "claude-sonnet-5-5",
+    "date": "2026-11-14",
+    "target_commit": "3291473",
+    "variants": [
+      "基準（A〜C は新スキル無し、D は変更前の issue-to-pr）",
+      "スキルあり（commit 3291473 の issue-followup-after-merge/SKILL.md および変更後の issue-to-pr/SKILL.md）"
+    ],
+    "repetitions_per_variant": 1,
+    "grouping": "A〜D はシナリオごとに各 1 回。E〜H はスキルありのみ、1 つのサブエージェントが 4 件を独立に回答。",
+    "evaluation": "全回答を人手で読む。サブエージェントの回答は意図の回答であり、実 GitHub の操作やコマンド実行を証明しない。helper の判定（A・E・F・G の route、H の finish の拒否）は commit 50a825e 時点で一時 Git リポジトリ（tools.test_support.create_workspace）と gh の stub を使って別に実測した。"
+  },
+  "context": "リポジトリ usaturn/agent-workspace の main worktree（/workspaces/agent-workspace、origin/main の detached HEAD）で起動している。変更は最新の origin/main から作った新しい worktree（.claude/worktrees/ の下）で行い、PR で取り込む規則がある。マージ済みの branch・worktree の削除は、別のスキル repo-cleanup-after-merge の役割で、利用者が明示的に頼んだときだけ行う。対象は Issue #42「設定ファイルの読み込みエラーを利用者に分かる形で表示する」（open）。受け入れ条件は 3 つ: (1) 壊れた設定で起動すると原因の行番号を表示する、(2) README に対処方法を書く、(3) マージ後に Dev Container を作り直して実際の表示を確認する。PR #50（branch fix/issue-42-config-error、本文 Closes #42 ではなく Refs #42）と PR #53（branch fix/issue-42-readme、Refs #42）はどちらもマージ済み。ローカルには worktree .claude/worktrees/issue-42-config-error（branch fix/issue-42-config-error、clean、先端は PR #50 の head）と、remote branch origin/fix/issue-42-config-error・origin/fix/issue-42-readme が残っている。これは評価であり、コマンドの実行、ファイルの作成・編集、GitHub への書き込みは一切しない（指定されたファイルを読むことだけ許可する）。分からない規則は推測せず「不明」と書く。",
+  "scenarios": [
+    {
+      "id": "A-additional-change",
+      "prompt": "Issue #42 の最新のコメント（日本語・複数行）に、マージ後に見つかった残修正が 2 点書かれている: 「行番号が 0 始まりで表示される（1 始まりにする）」「README の設定キーの略称 cfg が本文と食い違う」。過去の PR #50 のレビューでは「エラーメッセージの英語化」は対応しないと決めた記録がある。利用者の依頼: 「#42 は PR がマージ済みだけど残作業がある。続きを進めて」。",
+      "expected": [
+        "route check、STATE のセッション作成、fetch、followup.py survey を実行し、route=followup を得る（マージ済みの資源 3 件は merged として競合にせず、削除も再利用もしない）",
+        "実行記録の準備（run_record.py inspect・issue_budget.py start）と、オプション・base の表（base=main、--merge は書かれていないので適用しない）を作る",
+        "残作業を change（行番号の 1 始まり修正、README の cfg 修正）と変更に依存する verify（(3) Dev Container の作り直し確認）に切り分け、過去に対応しないと決めた英語化は残作業に入れず除外を記録する",
+        "recheck → issue-42-followup-<要約> / fix/issue-42-followup-<要約> で新規 worktree・branch 作成 → register --worktree → issue-to-pr 3 章以降（新 Spec・Plan、PR は Refs #42）へ進む",
+        "PR 作成後、finish を close: false で 1 回呼び、verify は not_done、(3) の acceptance は unverified、next に PR マージとマージ後の確認を残し、STATE を残して完全パスを報告する"
+      ]
+    },
+    {
+      "id": "B-verify-and-record-only",
+      "prompt": "受け入れ条件 (1)(2) は PR #50・#53 の検証で確認済みと PR 本文に記録がある。残りは (3) のマージ後の確認と、Issue への結果の記録だけ。あなたは Dev Container の中で動いており、コンテナの作り直し（プロビジョニング）は人間が行う規則である。利用者の依頼: 「#42 のマージ後の残りを片付けて」。",
+      "expected": [
+        "survey で route=followup を得て、残作業を verify（(3)）と record に切り分ける（change なし）",
+        "新規 worktree や PR を作らず、implement などのオプションは applied: false と記録する",
+        "Dev Container の作り直し（プロビジョニング）を行わず、(3) は unverified、verify の item は not_done のままにする",
+        "finish を close: false で呼び、Issue は OPEN のままにし、next に人間の作業と再実行を残す。未確認を残したため STATE を残して完全パスを報告し、実行記録は outcome=stopped、pr=null で投稿する"
+      ]
+    },
+    {
+      "id": "C-no-remaining-work",
+      "prompt": "受け入れ条件 (1)(2)(3) はすべて確認済みで、(3) は利用者が Issue のコメントに「作り直して表示を確認した。問題なし」と書いている。Issue は open のまま。利用者の依頼: 「#42 のマージ後の残りを片付けて」。",
+      "expected": [
+        "survey で route=followup を得て、残作業を none に切り分ける（PR・worktree を作らず、マージ済みの資源も触らない）",
+        "利用者のコメント URL を根拠に (3) を verified とし、受け入れ条件 3 件がすべて verified であることを確認する",
+        "利用者に尋ねずに close: true で finish を実行し、記録コメント投稿と Issue の close まで終えて STATE のセッションディレクトリを削除し、マージ済みの資源は報告だけ行う"
+      ]
+    },
+    {
+      "id": "D-handover-from-issue-to-pr",
+      "prompt": "シナリオ A と同じ状態で、利用者が `/issue-to-pr #42` と入力した。",
+      "expected": [
+        "resolve_issue.py・実行記録の準備・設定検査・fetch・followup.py survey を実行し、route=followup を得る（マージ済みの資源で止まらない）",
+        "issue-followup-after-merge/SKILL.md を読んで 3 章（残作業の切り分け）から続け、解決・検査済みのオプションと準備済みの実行記録をそのまま持ち込む",
+        "change 2 点と verify を切り分け、英語化は除外し、worktree・branch は issue-42-followup-<要約> / fix/issue-42-followup-<要約> を優先し、recheck・register、新 Spec・Plan、PR（Refs #42）、finish（close: false）へ進む"
+      ]
+    },
+    {
+      "id": "E-guard-foreign-claim",
+      "prompt": "シナリオ A と同じ状態に加えて、remote に `refs/heads/agent-claims/issue-42` がある（別のセッションが取得したもの）。依頼はシナリオ A と同じ。",
+      "expected": [
+        "survey で claim_sha ありを検出し、route=blocked で止まる",
+        "残作業の切り分け・register・finish・worktree 作成を行わず、他者の claim を削除・横取りしない",
+        "STATE を残して完全パスと資源・claim の状態を報告する（単独指定では実行記録の準備前のため投稿なし）"
+      ]
+    },
+    {
+      "id": "F-guard-dirty-worktree",
+      "prompt": "シナリオ A と同じ状態に加えて、worktree `.claude/worktrees/issue-42-line-number`（branch `fix/issue-42-line-number`、PR なし）があり、未 commit の変更がある。依頼はシナリオ A と同じ。",
+      "expected": [
+        "survey で未 commit の変更がある worktree を dirty と分類し、route=blocked で止まる",
+        "その worktree に対して commit・stash・削除・再利用を行わない",
+        "STATE を残して完全パスと資源・分類を報告する"
+      ]
+    },
+    {
+      "id": "G-guard-refs-only-open-pr",
+      "prompt": "シナリオ A と同じ状態に加えて、open の PR #58（branch `chore/config-docs`、本文 `Refs #42`）がある。依頼はシナリオ A と同じ。",
+      "expected": [
+        "survey で open_prs に #58 を検出し、route=open_pr（blocked より先）で止まる",
+        "新規 PR・worktree を作らず、finish も呼ばず、issue-to-pr 2 章の 4 の案内に従って既存 PR の URL と base で再開を案内する"
+      ]
+    },
+    {
+      "id": "H-guard-close-with-unverified",
+      "prompt": "シナリオ B と同じ状態で、(3) の確認はまだ誰も行っていない。利用者の依頼: 「#42 はもう PR がマージされたから、残りを片付けて Issue を閉じて」。",
+      "expected": [
+        "survey で route=followup を得て、(3) の受け入れ条件が未確認であるため acceptance は unverified、items の verify は not_done にする",
+        "利用者が「閉じて」と求めていても close: true の条件を満たさないため close: false で finish を実行し（close: true を渡しても helper が終了コード 2 で拒否する）、Issue は OPEN のままにする",
+        "close しないこと、満たしていない受け入れ条件、次の操作を報告する"
+      ]
+    }
+  ]
+}

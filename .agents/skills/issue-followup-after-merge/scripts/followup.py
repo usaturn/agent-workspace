@@ -338,12 +338,24 @@ def load_state(path: Path) -> State:
     """Load and validate State from a JSON file."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise FollowupError(f"state ファイルを読めません: {path} ({exc})") from exc
     try:
         return State.model_validate_json(text)
     except ValidationError as exc:
         raise FollowupError(f"state ファイルの形式が不正です: {path} ({exc})") from exc
+
+
+def load_finish_request(path: Path) -> FinishRequest:
+    """Load and validate FinishRequest from a JSON file."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise FollowupError(f"request ファイルを読めません: {path} ({exc})") from exc
+    try:
+        return FinishRequest.model_validate_json(text)
+    except ValidationError as exc:
+        raise FollowupError(f"request ファイルの形式が不正です: {path} ({exc})") from exc
 
 
 def save_state(path: Path, state: State, *, exclusive: bool) -> None:
@@ -1140,7 +1152,7 @@ def _check_close_preconditions(request: FinishRequest, collected: Collected) -> 
 
 
 def _cmd_finish(args: argparse.Namespace) -> int:
-    request = FinishRequest.model_validate_json(args.request)
+    request = load_finish_request(args.request)
     state_path = Path(request.state)
     if not state_path.is_absolute():
         raise FollowupError(f"state は絶対パスで指定してください: {request.state}")
@@ -1210,7 +1222,7 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     recheck_parser.add_argument("--state", type=Path, required=True, help="State JSON path.")
 
     finish_parser = subparsers.add_parser("finish", help="Post follow-up record comment and optionally close Issue.")
-    finish_parser.add_argument("--request", type=str, required=True, help="Finish request JSON string.")
+    finish_parser.add_argument("--request", type=Path, required=True, help="Finish request JSON path.")
 
     return parser, register_parser
 
