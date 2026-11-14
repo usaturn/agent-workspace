@@ -43,6 +43,7 @@ def _load(name: str, path: Path) -> ModuleType:
 
 findings = _load("review_identity_findings", ROOT / ".agents/scripts/review_findings.py")
 record = _load("review_identity_run_record", Path(__file__).with_name("review_run_record.py"))
+source_identity = _load("review_identity_source_identity", ROOT / ".agents/scripts/review_source_identity.py")
 
 
 def _sha256(path: Path) -> str:
@@ -377,3 +378,9 @@ def validate_reusable(
     raise ValueError(
         "run records for these agy artifacts lack a stopped successful runner observation matching model/session_id"
     )
+
+
+def validate_saved_sources(review_dir: Path, *, repository: str, pr_number: int, config: Config | None = None) -> None:
+    """全 HEAD の保存済み agy 成果を実行記録・runner 観測と照合する（review_source_identity への薄い委譲）。"""
+    runtimes = {agent_id: agent.runtime for agent_id, agent in config.agents.items()} if config is not None else None
+    source_identity.validate_saved_sources(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes)

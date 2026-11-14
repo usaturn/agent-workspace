@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -96,7 +96,7 @@ def candidates_document(
     }
 
 
-def review_markdown(head: str, model: str, *, findings: int = 0) -> str:
+def review_markdown(head: str, model: str, *, findings: int = 0, runtime: str = "pi") -> str:
     """candidates_document と check_pair で一致する本文。"""
     sections = "".join(
         f"## High\n\n### H-{index}: テストの指摘 {index}【検証済み】\n\n"
@@ -105,7 +105,7 @@ def review_markdown(head: str, model: str, *, findings: int = 0) -> str:
     )
     return (
         f"- 対象: PR #{NUMBER} / head {head[:12]} / 2026-10-08\n"
-        f"- レビュアー: {model}（ランタイム: pi）\n\n"
+        f"- レビュアー: {model}（ランタイム: {runtime}）\n\n"
         "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
         f"| 2026-10-08T15:00:00Z | `{head[:12]}` | Initial |\n\n"
         f"## Summary\n\nテスト\n\n{sections}"
@@ -113,7 +113,14 @@ def review_markdown(head: str, model: str, *, findings: int = 0) -> str:
 
 
 def write_pair(
-    review_dir: Path, model: str, head: str, base: str, *, commit: bool = False, findings: int = 0
+    review_dir: Path,
+    model: str,
+    head: str,
+    base: str,
+    *,
+    commit: bool = False,
+    findings: int = 0,
+    runtime: str = "pi",
 ) -> tuple[Path, Path]:
     """レビューディレクトリに成果 2 件を置く。commit=True は指定 commit のレビューの保存名。"""
     stem = f"{model}-commit-{head}" if commit else model
@@ -121,8 +128,9 @@ def write_pair(
     candidates = review_dir / "findings" / f"{stem}-{head[:12]}.json"
     candidates.parent.mkdir(parents=True, exist_ok=True)
     document = candidates_document(head, base, model, review.name, findings=findings)
+    document["reviewer"]["runtime"] = runtime
     FINDINGS.validate_document(document)
-    markdown = review_markdown(head, model, findings=findings)
+    markdown = review_markdown(head, model, findings=findings, runtime=runtime)
     FINDINGS.check_pair(markdown, document)
     review.write_text(markdown, encoding="utf-8")
     candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
@@ -236,27 +244,32 @@ class LoopEnv:
         return git(self.remote, "rev-parse", "refs/heads/main")
 
     def place_review(
-        self, head: str, model: str = "alpha", *, commit: bool = False, findings: int = 0
+        self, head: str, model: str = "alpha", *, commit: bool = False, findings: int = 0, runtime: str = "pi"
     ) -> tuple[Path, Path]:
-        return write_pair(self.review_dir, model, head, self.base(), commit=commit, findings=findings)
+        return write_pair(self.review_dir, model, head, self.base(), commit=commit, findings=findings, runtime=runtime)
 
     @property
     def template(self) -> Path:
         return self.root / "agent-runner.toml"
 
-    def reviewers(self, behaviors: dict[str, str | list[str]], *, findings: int = 0) -> ReviewerAdapter:
+    def reviewers(
+        self, behaviors: dict[str, str | list[str]], *, findings: int = 0, runtimes: Mapping[str, str] | None = None
+    ) -> ReviewerAdapter:
         """現在の HEAD を対象にした偽のレビュアー（agent_id → success・failed・crash、または起動ごとの列）。"""
         head = self.gh.head()
         agents: dict[str, Any] = {}
         for agent, behavior in behaviors.items():
             model = f"{agent}-model"
+            runtime = (runtimes or {}).get(agent, "pi")
             review = self.review_dir / f"{model}.md"
+            document = candidates_document(head, self.base(), model, review.name, findings=findings)
+            document["reviewer"]["runtime"] = runtime
             agents[agent] = {
                 "behavior": behavior,
                 "review_file": str(review),
                 "findings_file": str(self.review_dir / "findings" / f"{model}-{head[:12]}.json"),
-                "document": candidates_document(head, self.base(), model, review.name, findings=findings),
-                "markdown": review_markdown(head, model, findings=findings),
+                "document": document,
+                "markdown": review_markdown(head, model, findings=findings, runtime=runtime),
             }
         scenario = self.root / f"scenario-{head[:12]}.json"
         scenario.write_text(

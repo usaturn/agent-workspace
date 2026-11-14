@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""保存済み agy レビュー成果（全 HEAD の JSON / Markdown）と実行記録の共通照合（標準ライブラリのみ）。
+
+通常入口（review_target --for-planning）と PR 修正ループ（cycle_begin・planning 移行前）の両方から呼ばれ、
+過去の HEAD を含む未照合の agy 成果を候補収集・計画へ通さずに停止する。保存済みファイルは変更・削除しない。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import re
+import stat
+from collections.abc import Mapping
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
+BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
+_REVIEWER_LINE = re.compile(
+    r"^-\s*レビュアー\s*[:：]\s*(?P<model>.+?)\s*[（(]ランタイム\s*[:：]\s*(?P<runtime>[^）)\s]+)\s*[）)]\s*$"
+)
+_HISTORY_ROW = re.compile(r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]+)`?\s*\|\s*(?:Initial|Update)\s*\|\s*$")
+_FINDINGS_FILENAME = re.compile(r"^(?P<stem>.+)-(?P<head>[0-9a-f]{12})\.json$")
+
+
+def _load_findings() -> ModuleType:
+    path = Path(__file__).with_name("review_findings.py")
+    spec = importlib.util.spec_from_file_location("review_source_identity_findings", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+findings = _load_findings()
+
+
+def runner_success_identity(document: Mapping[str, Any]) -> tuple[str, str] | None:
+    """runner 欄の停止確認済み成功 attempt の (model, session_id)。欠落・unknown・不一致の形は None。
+
+    complete の status=success は見ない。
+    """
+    runner = document.get("runner")
+    if not isinstance(runner, dict):
+        return None
+    runner_map = cast(dict[str, Any], runner)
+    attempt = runner_map.get("attempt")
+    identity = runner_map.get("identity")
+    if not isinstance(attempt, dict) or not isinstance(identity, dict):
+        return None
+    attempt_map = cast(dict[str, Any], attempt)
+    identity_map = cast(dict[str, Any], identity)
+    if (
+        attempt_map.get("state") != "success"
+        or attempt_map.get("exit_code") != 0
+        or attempt_map.get("stop_confirmed") is not True
+    ):
+        return None
+    model = _known_str(identity_map.get("model"))
+    session_id = _known_str(identity_map.get("session_id"))
+    if model is None or session_id is None:
+        return None
+    return model, session_id
+
+
+def _known_str(value: object) -> str | None:
+    if isinstance(value, str) and value.strip() and value != "unknown":
+        return value
+    return None
+
+
+def _same_repository(left: str, right: str) -> bool:
+    return left.casefold() == right.casefold()
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _require_regular_no_symlink(path: Path, *, parent: Path) -> None:
+    if path.is_symlink():
+        raise ValueError(f"{path}: symlink は許可されません")
+    try:
+        st = path.lstat()
+    except OSError as error:
+        raise ValueError(f"{path}: ファイル情報を読めません: {error}") from error
+    if not stat.S_ISREG(st.st_mode) or path.resolve().parent != parent.resolve():
+        raise ValueError(f"{path}: レビューディレクトリ直下の通常ファイルではありません")
+
+
+class _MarkdownMeta:
+    """レビュー Markdown から抽出したヘッダと履歴（sys.modules 未登録の importlib 読込のため dataclass 不使用）。"""
+
+    def __init__(self, *, model: str | None, runtime: str | None, history_heads: tuple[str, ...]) -> None:
+        self.model = model
+        self.runtime = runtime
+        self.history_heads = history_heads
+
+    def matches_head(self, head: str) -> bool:
+        if not self.history_heads:
+            return False
+        latest = self.history_heads[-1]
+        return len(latest) >= 12 and head.startswith(latest)
+
+
+def _parse_markdown_meta(text: str) -> _MarkdownMeta:
+    model: str | None = None
+    runtime: str | None = None
+    heads: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if model is None:
+            reviewer_match = _REVIEWER_LINE.match(line)
+            if reviewer_match is not None:
+                model = reviewer_match.group("model").strip()
+                runtime = reviewer_match.group("runtime").strip()
+                continue
+        row_match = _HISTORY_ROW.match(line)
+        if row_match is not None:
+            heads.append(row_match.group("head"))
+    return _MarkdownMeta(model=model, runtime=runtime, history_heads=tuple(heads))
+
+
+class _RunRecord:
+    """runs/*.json の検証済み実行記録（importlib で sys.modules に登録されない読み込みに対応）。"""
+
+    def __init__(
+        self,
+        *,
+        path: Path,
+        document: dict[str, Any],
+        reviewer: dict[str, Any],
+        provenance: dict[str, Any],
+        outputs: dict[str, Any] | None,
+        binding: tuple[str, ...] | None,
+        runner_identity: tuple[str, str] | None,
+        is_agy: bool,
+    ) -> None:
+        self.path = path
+        self.document = document
+        self.reviewer = reviewer
+        self.provenance = provenance
+        self.outputs = outputs
+        self.binding = binding
+        self.runner_identity = runner_identity
+        self.is_agy = is_agy
+
+
+def _extract_binding(provenance: Mapping[str, Any]) -> tuple[str, ...] | None:
+    values: list[str] = []
+    for key in BINDING_KEYS:
+        val = _known_str(provenance.get(key))
+        if val is None:
+            return None
+        values.append(val)
+    return tuple(values)
+
+
+def _as_dict(value: object) -> dict[str, Any] | None:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
+
+
+def _record_is_agy(reviewer: Mapping[str, Any], runtimes: Mapping[str, str]) -> bool:
+    if reviewer.get("runtime") == "agy":
+        return True
+    provenance = _as_dict(reviewer.get("provenance"))
+    if provenance is not None:
+        agent_id = provenance.get("agent_id")
+        if isinstance(agent_id, str) and runtimes.get(agent_id) == "agy":
+            return True
+    return False
+
+
+def _load_run_records(
+    review_dir: Path, *, repository: str, pr_number: int, runtimes: Mapping[str, str]
+) -> list[_RunRecord]:
+    runs_dir = review_dir / "runs"
+    if runs_dir.is_symlink():
+        raise ValueError(f"{runs_dir}: symlink の runs ディレクトリは許可されません")
+    if not runs_dir.is_dir():
+        return []
+    runs_resolved = runs_dir.resolve()
+    records: list[_RunRecord] = []
+    for path in sorted(runs_dir.iterdir()):
+        if path.suffix != ".json":
+            continue
+        if path.is_symlink() or path.resolve().parent != runs_resolved:
+            continue
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            doc = cast(dict[str, Any], findings.validate_document(raw))
+        except OSError, ValueError, RuntimeError:
+            continue
+        if doc.get("kind") != "review_run":
+            continue
+        pr = _as_dict(doc.get("pr"))
+        if pr is None or not _same_repository(str(pr.get("repository", "")), repository):
+            continue
+        if pr.get("number") != pr_number:
+            continue
+        reviewer = cast(dict[str, Any], doc["reviewer"])
+        provenance = cast(dict[str, Any], reviewer["provenance"])
+        outputs = _as_dict(doc.get("outputs"))
+        records.append(
+            _RunRecord(
+                path=path,
+                document=doc,
+                reviewer=reviewer,
+                provenance=provenance,
+                outputs=outputs,
+                binding=_extract_binding(provenance),
+                runner_identity=runner_success_identity(doc),
+                is_agy=_record_is_agy(reviewer, runtimes),
+            )
+        )
+    return records
+
+
+def _json_object(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return None, str(error)
+    if not isinstance(parsed, dict):
+        return None, "JSON object ではありません"
+    return cast(dict[str, Any], parsed), None
+
+
+def _findings_stem(path: Path) -> str | None:
+    match = _FINDINGS_FILENAME.match(path.name)
+    return match.group("stem") if match is not None else None
+
+
+def _findings_is_agy(
+    path: Path,
+    raw_doc: Mapping[str, Any] | None,
+    *,
+    agy_records: list[_RunRecord],
+    agy_md_names: set[str],
+    runtimes: Mapping[str, str],
+) -> bool:
+    rel = f"findings/{path.name}"
+    if any(rec.outputs is not None and rec.outputs.get("findings_file") == rel for rec in agy_records):
+        return True
+    stem = _findings_stem(path)
+    if stem is not None and f"{stem}.md" in agy_md_names:
+        return True
+    if raw_doc is None:
+        return False
+    reviewer = _as_dict(raw_doc.get("reviewer"))
+    if reviewer is None:
+        return False
+    if reviewer.get("runtime") == "agy":
+        return True
+    review_file = reviewer.get("review_file")
+    if isinstance(review_file, str) and review_file in agy_md_names:
+        return True
+    provenance = _as_dict(reviewer.get("provenance"))
+    if provenance is None:
+        return False
+    agent_id = provenance.get("agent_id")
+    if isinstance(agent_id, str) and runtimes.get(agent_id) == "agy":
+        return True
+    binding = _extract_binding(provenance)
+    if binding is not None and any(rec.binding == binding for rec in agy_records):
+        return True
+    return False
+
+
+def _validate_agy_findings(
+    path: Path,
+    raw_doc: dict[str, Any] | None,
+    read_error: str | None,
+    *,
+    repository: str,
+    pr_number: int,
+    records: list[_RunRecord],
+    runtimes: Mapping[str, str],
+) -> None:
+    if raw_doc is None:
+        raise ValueError(f"{path}: agy 候補一覧を読めません: {read_error}")
+    try:
+        doc = findings.validate_document(raw_doc)
+    except Exception as error:
+        raise ValueError(f"{path}: agy 候補一覧の形式が不正です: {error}") from error
+    if doc.get("kind") != "candidates" or doc.get("schema") != findings.PROVENANCE_SCHEMA_ID:
+        raise ValueError(f"{path}: agy 候補一覧の kind または schema が不正です")
+    if doc.get("source") != "reviewer":
+        raise ValueError(f"{path}: agy 候補一覧の source が reviewer ではありません")
+    pr = cast(dict[str, Any], doc["pr"])
+    if not _same_repository(str(pr["repository"]), repository) or pr["number"] != pr_number:
+        raise ValueError(f"{path}: 対象の PR（{repository} #{pr_number}）と一致しません")
+    reviewer = cast(dict[str, Any], doc["reviewer"])
+    provenance = cast(dict[str, Any], reviewer["provenance"])
+    model = _known_str(reviewer.get("model"))
+    if model is None:
+        raise ValueError(f"{path}: agy 成果に有効な reviewer.model がありません")
+    if reviewer.get("runtime") != "agy":
+        raise ValueError(f"{path}: agy 成果の reviewer.runtime が agy ではありません")
+    agent_id = _known_str(provenance.get("agent_id"))
+    if agent_id is None:
+        raise ValueError(f"{path}: agy 成果に有効な agent_id がありません")
+    if agent_id in runtimes and runtimes[agent_id] != "agy":
+        raise ValueError(f"{path}: 設定上の担当 {agent_id!r} は agy ではありません")
+    session_id = _known_str(provenance.get("session_id"))
+    if session_id is None:
+        raise ValueError(f"{path}: agy 成果に有効な session_id がありません")
+    if _extract_binding(provenance) is None:
+        raise ValueError(f"{path}: agy 成果に有効な request binding（run_id/request_id/agent_id/role）がありません")
+    review_file = reviewer.get("review_file")
+    reviewed_head = str(doc["reviewed_head"])
+    if not isinstance(review_file, str) or path.name != f"{Path(review_file).stem}-{reviewed_head[:12]}.json":
+        raise ValueError(f"{path}: ファイル名が review_file・reviewed_head と一致しません")
+
+    expected_reviewer = {key: reviewer[key] for key in ("model", "runtime", "provenance")}
+    digest = _sha256(path)
+    expected_rel = f"findings/{path.name}"
+    for rec in records:
+        if rec.document.get("reviewed_head") != reviewed_head:
+            continue
+        if rec.reviewer != expected_reviewer:
+            continue
+        if rec.outputs is None:
+            continue
+        if rec.outputs.get("review_file") != review_file:
+            continue
+        if rec.outputs.get("findings_file") != expected_rel:
+            continue
+        if rec.outputs.get("findings_sha256") != digest:
+            continue
+        if rec.runner_identity == (model, session_id):
+            return
+    raise ValueError(f"{path}: 対応する停止確認済み成功の agy 実行記録・ハッシュ・session の一致がありません")
+
+
+def _validate_agy_markdown(
+    path: Path,
+    meta: _MarkdownMeta,
+    text: str,
+    *,
+    records: list[_RunRecord],
+    runtimes: Mapping[str, str],
+) -> None:
+    del text  # meta carries parsed reviewer & Review history outside fences
+    if meta.runtime != "agy":
+        raise ValueError(f"{path}: agy レビューファイルのランタイム宣言が agy ではありません（{meta.runtime!r}）")
+    model = _known_str(meta.model)
+    if model is None:
+        raise ValueError(f"{path}: agy レビューファイルのモデル名が不足または unknown です")
+    digest = _sha256(path)
+    for rec in records:
+        if rec.outputs is None:
+            continue
+        if rec.outputs.get("review_file") != path.name:
+            continue
+        if rec.outputs.get("review_sha256") != digest:
+            continue
+        if rec.reviewer.get("runtime") != "agy" or rec.reviewer.get("model") != model:
+            continue
+        if rec.binding is None:
+            continue
+        agent_id = _known_str(rec.provenance.get("agent_id"))
+        session_id = _known_str(rec.provenance.get("session_id"))
+        if agent_id is None or session_id is None:
+            continue
+        if agent_id in runtimes and runtimes[agent_id] != "agy":
+            continue
+        if not meta.matches_head(str(rec.document["reviewed_head"])):
+            continue
+        if rec.runner_identity == (model, session_id):
+            return
+    raise ValueError(f"{path}: 対応する停止確認済み成功の agy 実行記録・ハッシュ・Review history の一致がありません")
+
+
+def validate_saved_sources(
+    review_dir: Path,
+    *,
+    repository: str,
+    pr_number: int,
+    runtimes: Mapping[str, str] | None = None,
+) -> None:
+    """レビューディレクトリ内の全 HEAD の保存済み agy 成果（JSON・Markdown）を実行記録・runner 観測と照合する。"""
+    if review_dir.is_symlink():
+        raise ValueError(f"{review_dir}: symlink のレビューディレクトリは許可されません")
+    if not review_dir.exists():
+        return
+    if not review_dir.is_dir():
+        raise ValueError(f"{review_dir}: レビューディレクトリがディレクトリではありません")
+
+    runtimes_map = dict(runtimes or {})
+    records = _load_run_records(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes_map)
+    agy_records = [rec for rec in records if rec.is_agy]
+
+    md_dir_entries = [entry for entry in sorted(review_dir.iterdir()) if entry.suffix == ".md"]
+    md_files: list[tuple[Path, _MarkdownMeta, str]] = []
+    for md_path in md_dir_entries:
+        _require_regular_no_symlink(md_path, parent=review_dir)
+        text = md_path.read_text(encoding="utf-8")
+        md_files.append((md_path, _parse_markdown_meta(text), text))
+
+    findings_dir = review_dir / "findings"
+    if findings_dir.is_symlink():
+        raise ValueError(f"{findings_dir}: symlink の findings ディレクトリは許可されません")
+    findings_entries: list[tuple[Path, dict[str, Any] | None, str | None]] = []
+    if findings_dir.exists():
+        if not findings_dir.is_dir():
+            raise ValueError(f"{findings_dir}: findings がディレクトリではありません")
+        for f_path in sorted(findings_dir.iterdir()):
+            if f_path.suffix != ".json":
+                continue
+            _require_regular_no_symlink(f_path, parent=findings_dir)
+            raw_doc, read_error = _json_object(f_path)
+            findings_entries.append((f_path, raw_doc, read_error))
+
+    agy_md_names: set[str] = {md_path.name for md_path, meta, _ in md_files if meta.runtime == "agy"}
+    for rec in agy_records:
+        if rec.outputs is not None:
+            name = rec.outputs.get("review_file")
+            if isinstance(name, str) and name:
+                agy_md_names.add(name)
+
+    agy_findings: list[tuple[Path, dict[str, Any] | None, str | None]] = []
+    for f_path, raw_doc, read_error in findings_entries:
+        if _findings_is_agy(
+            f_path, raw_doc, agy_records=agy_records, agy_md_names=agy_md_names, runtimes=runtimes_map
+        ):
+            agy_findings.append((f_path, raw_doc, read_error))
+            if raw_doc is not None and isinstance(raw_doc.get("reviewer"), Mapping):
+                review_name = raw_doc["reviewer"].get("review_file")
+                if isinstance(review_name, str) and review_name:
+                    agy_md_names.add(review_name)
+
+    for f_path, raw_doc, read_error in agy_findings:
+        _validate_agy_findings(
+            f_path,
+            raw_doc,
+            read_error,
+            repository=repository,
+            pr_number=pr_number,
+            records=records,
+            runtimes=runtimes_map,
+        )
+
+    for md_path, meta, text in md_files:
+        if md_path.name in agy_md_names:
+            _validate_agy_markdown(md_path, meta, text, records=records, runtimes=runtimes_map)
