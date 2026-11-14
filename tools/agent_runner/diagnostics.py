@@ -28,53 +28,58 @@ Unavailable = Literal[
 ]
 
 _QUOTED_SPAN_OR_UNCLOSED = re.compile(r"'([^']*)'|\"([^\"]*)\"|(['\"])")
-_LEADING_QUOTED_LINE = re.compile(r"^[ \t]*(?:''|\"\"|'\.lock'|\"\.lock\")", re.MULTILINE)
-_TRAILING_QUOTED_FATAL_LINE = re.compile(r"^fatal:[^\n]*(?:''|\"\")[ \t\r]*$", re.MULTILINE)
-_ALREADY_USED_BY_WORKTREE = re.compile(r"^fatal:[ \t]+'(?:\.lock)?'[ \t]+is already used by worktree\b")
+_LOCK_OR_EMPTY_QUOTES = ("''", '""', "'.lock'", '".lock"')
+_PERMISSION_SUFFIXES = (
+    "Permission denied",
+    "Operation not permitted",
+    "Read-only file system",
+)
 
 _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
     (
         "already_registered",
         re.compile(
-            r"^fatal:[ \t]+'(?:\.lock)?'[ \t]+"
-            r"(?:is a missing but (?:already registered|locked) worktree|is already used by worktree)\b",
-            re.MULTILINE,
+            r"^fatal:[ \t]++'(?:\.lock)?'[ \t]++"
+            r"(?:is a missing but (?:already registered|locked) worktree;?[ \t\r]*+$"
+            r"|is already used by worktree(?:[ \t]++at[ \t]++'(?:\.lock)?')?[ \t\r]*+$)"
         ),
     ),
     (
         "lock_held",
         re.compile(
-            r"^(?:error|fatal):[ \t]+(?:Unable to create '\.lock':[ \t]*File exists\b|cannot lock ref\b)"
-            r"|^Another git process seems to be running in this repository\b",
-            re.MULTILINE,
+            r"^(?:error|fatal):[ \t]++(?:Unable to create '\.lock':[ \t]*+File exists\.?[ \t\r]*+$"
+            r"|cannot lock ref[ \t]++'(?:\.lock)?':)"
+            r"|^Another git process seems to be running in this repository\b"
         ),
     ),
     (
         "destination_exists",
-        re.compile(r"^fatal:[ \t]+'(?:\.lock)?'[ \t]+already exists[ \t\r]*$", re.MULTILINE),
-    ),
-    (
-        "permission_denied",
-        re.compile(
-            r"^(?:fatal|error):[ \t]+[^\n]+:[ \t]+"
-            r"(?:Permission denied|Operation not permitted|Read-only file system)[ \t\r]*$",
-            re.MULTILINE,
-        ),
+        re.compile(r"^fatal:[ \t]++'(?:\.lock)?'[ \t]++already exists[ \t\r]*+$"),
     ),
     (
         "destination_invalid",
         re.compile(
-            r"^(?:fatal|error):[ \t]+could not create (?:leading )?director(?:y|ies) of '(?:\.lock)?':[ \t]+"
-            r"(?:Not a directory|No such file or directory|File name too long)[ \t\r]*$",
-            re.MULTILINE,
+            r"^(?:fatal|error):[ \t]++could not create (?:leading )?director(?:y|ies) of '(?:\.lock)?':[ \t]++"
+            r"(?:Not a directory|No such file or directory|File name too long)[ \t\r]*+$"
         ),
     ),
     (
         "revision_invalid",
         re.compile(
-            r"^fatal:[ \t]+(?:invalid reference:|not a valid object name\b|bad object |reference is not a tree:)",
-            re.MULTILINE,
+            r"^fatal:[ \t]++(?:invalid reference:|not a valid object name\b|bad object |reference is not a tree:)"
         ),
+    ),
+)
+
+_BENIGN_QUOTED_LINES: tuple[tuple[PreparationReason | None, re.Pattern[str]], ...] = (
+    (None, re.compile(r"^Preparing worktree \(checking out (?:''|\"\")\)[ \t\r]*+$")),
+    (
+        "already_registered",
+        re.compile(r"^use '' to override, or (?:'' and )?'' or '' to clear[ \t\r]*+$"),
+    ),
+    (
+        "lock_held",
+        re.compile(r"^an editor opened by ''\. Please make sure all processes[ \t\r]*+$"),
     ),
 )
 
@@ -106,16 +111,26 @@ def _collapse_quoted_spans(text: str) -> str | None:
         return '".lock"' if inner.endswith(".lock") else '""'
 
     try:
-        collapsed = _QUOTED_SPAN_OR_UNCLOSED.sub(replace, text)
+        return _QUOTED_SPAN_OR_UNCLOSED.sub(replace, text)
     except _AmbiguousQuotes:
         return None
-    if _LEADING_QUOTED_LINE.search(collapsed):
-        return None
-    if "''" in collapsed or '""' in collapsed:
-        for match in _TRAILING_QUOTED_FATAL_LINE.finditer(collapsed):
-            if not _ALREADY_USED_BY_WORKTREE.match(match.group(0)):
-                return None
-    return collapsed
+
+
+def _matches_permission_denied(line: str) -> bool:
+    """Match Git fatal/error permission-denied lines in linear time without regex backtracking."""
+    if not line.startswith(("fatal:", "error:")):
+        return False
+    rest = line[6:]
+    if not rest or rest[0] not in (" ", "\t"):
+        return False
+    body = rest.lstrip(" \t").rstrip(" \t\r")
+    for suffix in _PERMISSION_SUFFIXES:
+        if body.endswith(suffix):
+            before_suffix = body[: -len(suffix)]
+            before_spaces = before_suffix.rstrip(" \t")
+            if len(before_spaces) < len(before_suffix) and before_spaces.endswith(":"):
+                return bool(before_spaces[:-1].strip())
+    return False
 
 
 def valid_preparation_diagnostic(value: object) -> PreparationDiagnostic | None:
@@ -224,10 +239,30 @@ def classify_preparation_stderr(text: str) -> PreparationReason:
     collapsed = _collapse_quoted_spans(text)
     if collapsed is None:
         return "unknown"
-    matched: list[PreparationReason] = [
-        reason for reason, pattern in _PREPARATION_PATTERNS if pattern.search(collapsed)
-    ]
-    return matched[0] if len(matched) == 1 else "unknown"
+    matched: set[PreparationReason] = set()
+    unmatched_quoted_lines: list[str] = []
+    for line in collapsed.split("\n"):
+        if line.lstrip(" \t").startswith(_LOCK_OR_EMPTY_QUOTES):
+            return "unknown"
+        line_matches: list[PreparationReason] = [
+            reason for reason, pattern in _PREPARATION_PATTERNS if pattern.search(line)
+        ]
+        if _matches_permission_denied(line):
+            line_matches.append("permission_denied")
+        if line_matches:
+            matched.update(line_matches)
+        elif "'" in line or '"' in line:
+            unmatched_quoted_lines.append(line)
+    if len(matched) != 1:
+        return "unknown"
+    sole_reason = next(iter(matched))
+    for line in unmatched_quoted_lines:
+        if not any(
+            (required is None or required == sole_reason) and pattern.search(line)
+            for required, pattern in _BENIGN_QUOTED_LINES
+        ):
+            return "unknown"
+    return sole_reason
 
 
 def diagnose_preparation_worktree(

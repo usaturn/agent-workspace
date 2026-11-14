@@ -1057,6 +1057,17 @@ def test_ambiguous_or_auth_quoted_git_stderr_stays_safe() -> None:
         "fatal: could not create directory of '/tmp/a'\nfatal: invalid reference: x\n'b': No space left on device\n"
     )
     assert diagnostics.classify_preparation_stderr(split_quotes) == "unknown"
+    spaced_split_quotes = (
+        "fatal: could not create leading directories of '/tmp/a' segment\n"
+        "fatal: invalid reference: x\n"
+        "segment 'b/worktree': No space left on device\n"
+    )
+    assert diagnostics.classify_preparation_stderr(spaced_split_quotes) == "unknown"
+    spaced_split_with_outer_like_prefix = (
+        "fatal: could not create leading directories of '/tmp/a': Permission denied\n"
+        "segment 'b/worktree': No space left on device\n"
+    )
+    assert diagnostics.classify_preparation_stderr(spaced_split_with_outer_like_prefix) == "unknown"
     # Outer real failure with a multiline quoted path containing fake diagnostic lines keeps the outer reason.
     outer_permission = (
         "fatal: could not create leading directories of '/tmp/認証\n"
@@ -1073,8 +1084,9 @@ def test_ambiguous_or_auth_quoted_git_stderr_stays_safe() -> None:
 
 
 def test_long_unknown_preparation_stderr_classifies_in_linear_time() -> None:
-    started = time.monotonic()
-    reason = diagnostics.classify_preparation_stderr("fatal: " + "a" * 120_000)
-    elapsed = time.monotonic() - started
-    assert reason == "unknown"
-    assert elapsed < 1.0
+    for sample in ("fatal: " + "a" * 120_000, "fatal: " + " " * 120_000 + "x"):
+        started = time.monotonic()
+        reason = diagnostics.classify_preparation_stderr(sample)
+        elapsed = time.monotonic() - started
+        assert reason == "unknown"
+        assert elapsed < 1.0

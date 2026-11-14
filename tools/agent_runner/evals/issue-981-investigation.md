@@ -72,10 +72,10 @@
 - **非 ASCII・改行を含むパス**: Git は `fatal: '<path>' ...` の引用内にパスをそのまま改行付きで出力する。
   分類器は照合前に平衡した単一・二重引用区間を単一行プレースホルダ（`.lock` 末尾のみ保持）へ畳み込むため、
   パス内の非 ASCII・改行・`fatal: invalid reference:`・`authentication`・`HTTP 401 Unauthorized` 等を診断行として誤分類しない。
-  未閉じ引用や境界の曖昧な引用など引用を安全に分離できない場合は推測せず `"unknown"` を返す。
+  未閉じ引用・語やパス区切りに直結した引用・行頭引用に加え、一致した準備分類行および既知の付随行（`Preparing worktree (checking out ...)` / `use '...' to override...` / `an editor opened by '...'`）以外の行に引用が残る場合も安全に分離できないとみなし、推測せず `"unknown"` を返す。
 - **未知・複数解釈・長大行の stderr**: いずれの既知パターンにも一致しない場合、または複数の異なる分類に同時一致した場合は推測せず
   `"unknown"` を返す。終了コード 128 や `worktree.stderr.log` というファイル名だけから原因を決めない。
-  各パターンは隣接する任意長量指定子を持たない単一行照合とし、64 MiB 上限までの長い未知 stderr でも二次時間のバックトラッキングで停止しない。
+  `permission_denied` は重複する任意長量指定子を使わず線形の前後端照合で行い、他のパターンも単一行照合かつ空白反復を所有量指定子（possessive）に限定して、64 MiB 上限までの長い未知 stderr（空白・タブ反復を含む）でも二次時間のバックトラッキングで停止しない。
 - **秘密・停止未確認**: `prepare_worktree` は秘密環境変数を redact してログへ書き、診断読み取りは `read_log_tail` を通すため、
   `stop_confirmed=False`・出力外・symlink・特殊ファイル・`sensitive_paths` のファイルは読まず `"unknown"` とする。
   診断オブジェクトはパスや stderr 本文のフィールドを持たない。
