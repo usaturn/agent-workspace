@@ -124,7 +124,7 @@ git merge --no-ff origin/<baseRefName>
 
 push の前に、すべてを確かめる。
 
-1. **競合の印の残りが無いこと**: merge commit の前に、`git diff --name-only --diff-filter=U` が空であること（未解消のファイルが無い）と、5 節で控えた競合したファイルに対して `git grep -n -E '^(<<<<<<<|>>>>>>>) ' -- <競合したファイル>` が何も出さないことを確かめる。`=======` は reStructuredText の見出しにも使うので、印の検査に使わない。commit の後も、同じ `git grep` を merge commit の内容に対して行う（`git grep -n -E '^(<<<<<<<|>>>>>>>) ' HEAD -- <競合したファイル>`）。
+1. **競合の印の残りが無いこと**: merge commit の前に、`git diff --name-only --diff-filter=U` が空であること（未解消のファイルが無い）と、5 節で控えた競合したファイルに対して `git grep -n -E '^(<{7,}|>{7,}|\|{7,})( |$)' -- <競合したファイル>` が何も出さないことを確かめる。この検査は、diff3・zdiff3 の共通祖先の印 `|||||||` と、gitattributes の `conflict-marker-size` で長さが 7 でない印も対象にする。`=======` は reStructuredText の見出しにも使うので、印の検査に使わない。commit の後も、同じ `git grep` を merge commit の内容に対して行う（`git grep -n -E '^(<{7,}|>{7,}|\|{7,})( |$)' HEAD -- <競合したファイル>`）。
 2. **解消の内容の記録**: `git show --remerge-diff <merge commit>` の出力を親の `tmp/agents/` に保存する。セッションディレクトリは `agent_tmp.py mkdir` で作り、その中にログを置く。完全パスは最終報告まで残す。
 
 ```bash
