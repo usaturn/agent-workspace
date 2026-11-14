@@ -481,6 +481,12 @@ def summarize(assignment: Assignment, batch: BatchResult, assessment: Assessment
             {
                 "agent_id": attempt.agent_id,
                 "state": attempt.state,
+                "reported_state": attempt.reported_state,
+                "collection_diagnostic": (
+                    attempt.collection_diagnostic.model_dump(mode="json")
+                    if attempt.collection_diagnostic is not None
+                    else None
+                ),
                 "elapsed_seconds": attempt.elapsed_seconds,
                 "stop_confirmed": attempt.stop_confirmed,
                 "exit_code": attempt.exit_code,
