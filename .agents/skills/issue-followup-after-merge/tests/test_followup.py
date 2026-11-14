@@ -88,7 +88,8 @@ def gh_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[s
         "elif args[:2] == ['pr', 'view']:\n"
         "    if '--repo' not in args or len(args) < 3:\n"
         "        sys.exit(64)\n"
-        "    num = int(args[2])\n"
+        "    target = args[2].rstrip('/')\n"
+        "    num = int(target.rsplit('/', 1)[-1])\n"
         "    match = next((p for p in fixture.get('prs', []) if p['number'] == num), None)\n"
         "    if match is None:\n"
         "        sys.stderr.write(f'PR #{num} not found\\n')\n"
@@ -108,7 +109,8 @@ def gh_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[s
         "    prs = prs[:limit]\n"
         "    print(json.dumps([pick_fields(p, fields) for p in prs]))\n"
         "elif args[:1] == ['api']:\n"
-        "    if '-X' in args and opt_value('-X') == 'POST':\n"
+        "    method = (opt_value('-X') or opt_value('--method') or 'GET').upper()\n"
+        "    if method in ('POST', 'PATCH', 'PUT', 'DELETE'):\n"
         "        print('{}')\n"
         "    else:\n"
         "        endpoint = next((a for a in args[1:] if not a.startswith('-')), '')\n"
@@ -118,10 +120,18 @@ def gh_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[s
         "            print(json.dumps(fixture.get('comments', [])))\n"
         "        else:\n"
         "            sys.exit(64)\n"
-        "elif args[:2] in (['issue', 'comment'], ['issue', 'close']):\n"
+        "elif args[:2] == ['issue', 'comment']:\n"
         "    if '--repo' not in args:\n"
         "        sys.exit(64)\n"
-        "    print('{}')\n"
+        "    body_file = opt_value('--body-file')\n"
+        "    if body_file is not None:\n"
+        "        with open(body_file, encoding='utf-8') as bf:\n"
+        "            bf.read()\n"
+        "    print(fixture.get('comment_url', f\"{fixture['issue']['url']}#issuecomment-1\"))\n"
+        "elif args[:2] == ['issue', 'close']:\n"
+        "    if '--repo' not in args:\n"
+        "        sys.exit(64)\n"
+        "    print('')\n"
         "else:\n"
         "    sys.exit(64)\n",
         encoding="utf-8",
@@ -163,6 +173,32 @@ def _run_recheck(repo: RepoFixture) -> Any:
     result = _run_cli(repo, "recheck", "--state", str(repo.state_path))
     assert result.returncode == 0, result.stderr
     return _parse_ns(result.stdout)
+
+
+def _run_finish(repo: RepoFixture, request: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    return _run_cli(repo, "finish", "--request", json.dumps(request, ensure_ascii=False))
+
+
+def _read_call_log(tmp_path: Path) -> str:
+    log_path = tmp_path / "gh-calls.log"
+    return log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+
+
+def _wrote(log: str) -> bool:
+    for line in log.splitlines():
+        tokens = line.split()
+        if tokens[:2] in (["issue", "comment"], ["issue", "close"]):
+            return True
+        if tokens[:1] == ["api"]:
+            for idx, tok in enumerate(tokens[1:], start=1):
+                if tok in ("-X", "--method") and idx + 1 < len(tokens):
+                    if tokens[idx + 1].upper() in ("POST", "PATCH"):
+                        return True
+                elif tok.startswith("-X") and tok[2:].upper() in ("POST", "PATCH"):
+                    return True
+                elif tok.startswith("--method=") and tok.partition("=")[2].upper() in ("POST", "PATCH"):
+                    return True
+    return False
 
 
 def _make_issue(
@@ -333,3 +369,111 @@ def test_register_refuses_a_resource_that_existed_at_survey(
         "claim_sha": None,
     }
     assert _run_recheck(repo).verdict == "blocked"
+
+
+def _setup_merged_followup(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+) -> tuple[dict[str, Any], str]:
+    commit_a = _commit_on_new_branch(repo.root, "fix/issue-42-first", "a.txt", "a\n", "commit A")
+    _git(repo.root, "branch", "-D", "fix/issue-42-first")
+    fixture: dict[str, Any] = {
+        "issue": _make_issue(42, closed_by=[{"number": 7, "url": f"https://github.com/{WORKSPACE_REPO}/pull/7"}]),
+        "prs": [
+            _make_pr(
+                7,
+                state="MERGED",
+                head_ref="fix/issue-42-first",
+                head_oid=commit_a,
+                commits=[commit_a],
+            )
+        ],
+        "timeline": [],
+        "comments": [],
+    }
+    gh_stub(fixture)
+    state = _run_survey(repo, "#42")
+    assert state.route == "followup"
+    return fixture, commit_a
+
+
+def _base_finish_request(repo: RepoFixture, *, close: bool, verified: bool = True) -> dict[str, Any]:
+    return {
+        "state": str(repo.state_path),
+        "items": [{"title": "Verify output", "kind": "verify", "status": "done", "evidence": "pytest passed"}],
+        "acceptance": [
+            {
+                "criterion": "All checks pass",
+                "status": "verified" if verified else "unverified",
+                "evidence": "pytest passed" if verified else "",
+            }
+        ],
+        "options": [],
+        "prs": [],
+        "next": None,
+        "close": close,
+    }
+
+
+def test_close_is_refused_when_an_acceptance_criterion_is_unverified(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    _setup_merged_followup(repo, gh_stub)
+    result = _run_finish(repo, _base_finish_request(repo, close=True, verified=False))
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["status"] == "refused"
+    assert not _wrote(_read_call_log(tmp_path))
+
+
+def test_close_is_refused_when_a_refs_only_open_pr_appeared_after_survey(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    fixture, _ = _setup_merged_followup(repo, gh_stub)
+    fixture["prs"].append(
+        _make_pr(
+            11,
+            state="OPEN",
+            head_ref="chore/docs",
+            head_oid="1" * 40,
+            commits=["1" * 40],
+            title="Docs follow-up",
+            body="Refs #42",
+        )
+    )
+    gh_stub(fixture)
+    result = _run_finish(repo, _base_finish_request(repo, close=True))
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["status"] == "refused"
+    assert not _wrote(_read_call_log(tmp_path))
+
+
+def test_record_is_not_posted_when_another_claim_appeared_after_survey(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    _setup_merged_followup(repo, gh_stub)
+    origin_main = _git(repo.workspace.origin, "rev-parse", "refs/heads/main")
+    _git(repo.workspace.origin, "update-ref", "refs/heads/agent-claims/issue-42", origin_main)
+    result = _run_finish(repo, _base_finish_request(repo, close=False))
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["status"] == "refused"
+    assert not _wrote(_read_call_log(tmp_path))
+
+
+def test_nothing_is_written_when_the_issue_url_differs_from_state(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    fixture, _ = _setup_merged_followup(repo, gh_stub)
+    fixture["issue"]["url"] = f"https://github.com/{WORKSPACE_REPO}/pull/42"
+    gh_stub(fixture)
+    result = _run_finish(repo, _base_finish_request(repo, close=False))
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["status"] == "refused"
+    assert not _wrote(_read_call_log(tmp_path))

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Survey, register, and recheck follow-up state for Issues with merged PRs."""
+"""Survey, register, recheck, and finish follow-up state for Issues with merged PRs."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import os
@@ -129,8 +130,19 @@ class _GhTimelineEvent(_GhModel):
     source: _GhTimelineSource | None = None
 
 
+class _GhPullRequestStateResponse(_GhModel):
+    state: Literal["OPEN", "CLOSED", "MERGED"]
+
+
+class _GhComment(_GhModel):
+    body: str | None = None
+    html_url: str | None = None
+    url: str | None = None
+
+
 _PR_LIST_ADAPTER = TypeAdapter(list[_GhPullRequestResponse])
 _OPEN_PR_LIST_ADAPTER = TypeAdapter(list[_GhOpenPullRequestResponse])
+_COMMENT_LIST_ADAPTER = TypeAdapter(list[_GhComment])
 
 
 class IssueFacts(_StrictModel):
@@ -203,6 +215,43 @@ class RecheckOutput(_MutableFacts):
     reasons: list[str]
 
 
+class FinishItem(_StrictModel):
+    title: str
+    kind: Literal["change", "verify", "record"]
+    status: Literal["done", "not_done"]
+    evidence: str
+
+
+class FinishAcceptance(_StrictModel):
+    criterion: str
+    status: Literal["verified", "unverified"]
+    evidence: str
+
+
+class FinishOption(_StrictModel):
+    name: str
+    value: str | bool | int | float | None
+    applied: bool
+    reason: str
+
+
+class FinishRequest(_StrictModel):
+    state: str
+    items: list[FinishItem]
+    acceptance: list[FinishAcceptance] = Field(min_length=1)
+    options: list[FinishOption]
+    prs: list[str]
+    next: str | None
+    close: bool
+
+
+class FinishOutput(_StrictModel):
+    status: Literal["posted", "already_posted", "refused"]
+    comment_url: str | None
+    closed: bool
+    reason: str | None
+
+
 def git(checkout: Path, *args: str) -> str:
     """Run git against a checkout directory, raising FollowupError on failure."""
     try:
@@ -255,8 +304,8 @@ def _parse_paginated_json(text: str, args: tuple[str, ...]) -> list[Any]:
     return items
 
 
-def gh_json(*args: str) -> Any:
-    """Run gh and parse its JSON output, raising FollowupError on failure."""
+def _run_gh(*args: str) -> str:
+    """Run gh and return stdout, raising FollowupError on failure."""
     try:
         result = subprocess.run(
             ["gh", *args],
@@ -269,7 +318,12 @@ def gh_json(*args: str) -> Any:
     if result.returncode != 0:
         detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
         raise FollowupError(f"gh {' '.join(args)} に失敗: {detail}")
-    text = result.stdout.strip()
+    return result.stdout
+
+
+def gh_json(*args: str) -> Any:
+    """Run gh and parse its JSON output, raising FollowupError on failure."""
+    text = _run_gh(*args).strip()
     if not text:
         raise FollowupError(f"gh {' '.join(args)} の出力が空です")
     if "--paginate" in args:
@@ -937,6 +991,198 @@ def _cmd_recheck(args: argparse.Namespace) -> int:
     return 0
 
 
+def _refuse_finish(reason: str) -> int:
+    output = FinishOutput(status="refused", comment_url=None, closed=False, reason=reason)
+    print(output.model_dump_json())
+    print(f"followup: {reason}", file=sys.stderr)
+    return 2
+
+
+def _request_digest(request: FinishRequest) -> str:
+    canonical = json.dumps(request.model_dump(), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _escape_table_cell(value: str) -> str:
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.replace("|", "\\|").replace("\n", "<br>")
+
+
+def _format_option_value(value: str | bool | int | float | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _render_finish_comment(request: FinishRequest, marker: str) -> str:
+    lines: list[str] = ["## マージ後の残作業の記録", "", "### 残作業", ""]
+    if request.items:
+        lines.extend(["| 項目 | 種別 | 状態 | 根拠 |", "| --- | --- | --- | --- |"])
+        for item in request.items:
+            lines.append(
+                f"| {_escape_table_cell(item.title)} | {item.kind} | {item.status} "
+                f"| {_escape_table_cell(item.evidence)} |"
+            )
+    else:
+        lines.append("なし")
+
+    lines.extend(["", "### 受け入れ条件", "", "| 条件 | 状態 | 根拠 |", "| --- | --- | --- |"])
+    for acc in request.acceptance:
+        lines.append(f"| {_escape_table_cell(acc.criterion)} | {acc.status} | {_escape_table_cell(acc.evidence)} |")
+
+    lines.extend(["", "### オプション", ""])
+    if request.options:
+        lines.extend(["| オプション | 値 | 適用 | 理由 |", "| --- | --- | --- | --- |"])
+        for opt in request.options:
+            applied = "true" if opt.applied else "false"
+            val = _format_option_value(opt.value)
+            lines.append(
+                f"| {_escape_table_cell(opt.name)} | {_escape_table_cell(val)} "
+                f"| {applied} | {_escape_table_cell(opt.reason)} |"
+            )
+    else:
+        lines.append("なし")
+
+    lines.extend(["", "### 作成した PR", ""])
+    if request.prs:
+        lines.extend(f"- {pr_url}" for pr_url in request.prs)
+    else:
+        lines.append("なし")
+
+    lines.extend(["", "### 次の操作", "", request.next if request.next is not None else "なし", "", marker])
+    return "\n".join(lines) + "\n"
+
+
+def _find_existing_record_comment(repo: str, number: int, marker: str) -> str | None:
+    comments = _validate_gh_list(
+        _COMMENT_LIST_ADAPTER,
+        gh_json("api", f"repos/{repo}/issues/{number}/comments", "--paginate"),
+        "Issue コメント一覧の応答",
+    )
+    for comment in comments:
+        if comment.body is None:
+            continue
+        if any(line.rstrip("\r") == marker for line in comment.body.splitlines()):
+            url = comment.html_url or comment.url
+            if not url:
+                raise FollowupError("既存の記録コメントに URL がありません")
+            return url
+    return None
+
+
+def _post_finish_comment(repo: str, number: int, body: str) -> str:
+    tmp_path: Path | None = None
+    try:
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(body)
+                tmp.flush()
+        except OSError as exc:
+            raise FollowupError(f"コメント用一時ファイルを作成できません: {exc}") from exc
+        stdout = _run_gh("issue", "comment", str(number), "--repo", repo, "--body-file", str(tmp_path))
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        raise FollowupError("gh issue comment の出力に URL がありません")
+    return lines[-1]
+
+
+def _check_close_preconditions(request: FinishRequest, collected: Collected) -> str | None:
+    reasons: list[str] = []
+    for acc in request.acceptance:
+        if acc.status == "unverified":
+            reasons.append(f"受け入れ条件が unverified です: {acc.criterion}")
+        elif not acc.evidence.strip():
+            reasons.append(f"受け入れ条件の evidence が空です: {acc.criterion}")
+    for item in request.items:
+        if item.status == "not_done":
+            reasons.append(f"残作業が not_done です: {item.title}")
+    if request.next is not None:
+        reasons.append(f"次の操作が残っています: {request.next}")
+    if collected.issue.state != "OPEN":
+        reasons.append(f"Issue が OPEN ではありません: {collected.issue.state}")
+    for open_pr in collected.open_prs:
+        reasons.append(f"OPEN の PR が残っています (#{open_pr.number}): {open_pr.url}")
+    if reasons:
+        return "; ".join(reasons)
+
+    for pr_url in request.prs:
+        pr_state = _validate_gh_model(
+            _GhPullRequestStateResponse,
+            gh_json("pr", "view", pr_url, "--repo", collected.issue.repo, "--json", "state"),
+            "gh pr view の応答",
+        )
+        if pr_state.state != "MERGED":
+            reasons.append(f"PR が MERGED ではありません ({pr_state.state}): {pr_url}")
+    return "; ".join(reasons) if reasons else None
+
+
+def _cmd_finish(args: argparse.Namespace) -> int:
+    request = FinishRequest.model_validate_json(args.request)
+    state_path = Path(request.state)
+    if not state_path.is_absolute():
+        raise FollowupError(f"state は絶対パスで指定してください: {request.state}")
+    state = load_state(state_path)
+
+    for pr_url in request.prs:
+        url_match = PR_URL_RE.fullmatch(pr_url)
+        if url_match is None or url_match[1].casefold() != state.issue.repo.casefold():
+            raise FollowupError(f"prs の URL が不正または対象リポジトリと一致しません: {pr_url}")
+
+    issue_resp = _validate_gh_model(
+        _GhIssueResponse,
+        gh_json("issue", "view", str(state.issue.number), "--repo", state.issue.repo, "--json", ISSUE_FIELDS),
+        "gh issue view の応答",
+    )
+    if issue_resp.number != state.issue.number or issue_resp.url != state.issue.url:
+        return _refuse_finish(
+            f"Issue の URL または番号が state と一致しません: expected {state.issue.url}, got {issue_resp.url}"
+        )
+    if issue_resp.state == "MERGED":
+        raise FollowupError(f"Issue の state が不正です: {issue_resp.state}")
+
+    collected = collect(state.issue, Path(state.checkout), state.own, [])
+    if collected.issue.url != state.issue.url:
+        return _refuse_finish(
+            f"Issue の URL が state と一致しません: expected {state.issue.url}, got {collected.issue.url}"
+        )
+    verdict, reasons = verdict_of(collected, count_own_prs=False)
+    if verdict in ("blocked", "open_pr"):
+        return _refuse_finish("; ".join(reasons))
+
+    if request.close:
+        close_reason = _check_close_preconditions(request, collected)
+        if close_reason is not None:
+            return _refuse_finish(close_reason)
+
+    marker = f"<!-- issue-followup-after-merge:record {_request_digest(request)} -->"
+    existing_url = _find_existing_record_comment(state.issue.repo, state.issue.number, marker)
+    if existing_url is not None:
+        status: Literal["posted", "already_posted"] = "already_posted"
+        comment_url = existing_url
+    else:
+        body = _render_finish_comment(request, marker)
+        comment_url = _post_finish_comment(state.issue.repo, state.issue.number, body)
+        status = "posted"
+
+    closed = False
+    if request.close:
+        _run_gh("issue", "close", str(state.issue.number), "--repo", state.issue.repo, "--reason", "completed")
+        closed_issue, _ = _fetch_issue(state.issue.repo, state.issue.number)
+        if closed_issue.state != "CLOSED":
+            raise FollowupError(f"gh issue close 後も Issue が CLOSED ではありません: {closed_issue.state}")
+        closed = True
+
+    output = FinishOutput(status=status, comment_url=comment_url, closed=closed, reason=None)
+    print(output.model_dump_json())
+    return 0
+
+
 def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -955,6 +1201,9 @@ def _build_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     recheck_parser = subparsers.add_parser("recheck", help="Re-collect facts and check for conflicts.")
     recheck_parser.add_argument("--state", type=Path, required=True, help="State JSON path.")
 
+    finish_parser = subparsers.add_parser("finish", help="Post follow-up record comment and optionally close Issue.")
+    finish_parser.add_argument("--request", type=str, required=True, help="Finish request JSON string.")
+
     return parser, register_parser
 
 
@@ -968,6 +1217,8 @@ def main() -> int:
             return _cmd_register(args, register_parser)
         if args.command == "recheck":
             return _cmd_recheck(args)
+        if args.command == "finish":
+            return _cmd_finish(args)
         raise FollowupError(f"未知のコマンドです: {args.command}")
     except (FollowupError, ValidationError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
