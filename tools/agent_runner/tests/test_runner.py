@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,17 @@ import pytest
 from tools.agent_runner import environ, runner, workspace
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.config import ConfigError, check_depth
-from tools.agent_runner.models import Agent, Assignment, Config, Identity, Receipt, Role, State, Workflow
+from tools.agent_runner.models import (
+    Agent,
+    Assignment,
+    CollectionDiagnostic,
+    Config,
+    Identity,
+    Receipt,
+    Role,
+    State,
+    Workflow,
+)
 from tools.agent_runner.process import ProcessResult
 from tools.agent_runner.runner import RunnerError, run_workflow
 from tools.agent_runner.tests.test_process import alive
@@ -69,6 +80,7 @@ class FakeAdapter:
         reported_state: State | None = None,
         identity: Identity | None = None,
         denied_tools: list[str] | None = None,
+        collection_diagnostic: CollectionDiagnostic | None = None,
     ) -> None:
         self.options = options or {}
         self.env = env or {}
@@ -76,6 +88,7 @@ class FakeAdapter:
         self.reported_state: State | None = reported_state
         self.identity = identity or Identity()
         self.denied_tools: list[str] = denied_tools or []
+        self.collection_diagnostic = collection_diagnostic
 
     def prepare(self, context: AdapterContext) -> LaunchSpec:
         return LaunchSpec(
@@ -96,7 +109,12 @@ class FakeAdapter:
             Receipt.model_validate_json(context.receipt_path.read_bytes()) if context.receipt_path.exists() else None
         )
         return AdapterOutcome(
-            receipt, self.identity, self.outcome_state, self.reported_state, denied_tools=self.denied_tools
+            receipt,
+            self.identity,
+            self.outcome_state,
+            self.reported_state,
+            denied_tools=self.denied_tools,
+            collection_diagnostic=self.collection_diagnostic,
         )
 
 
@@ -333,6 +351,24 @@ def test_denied_tools_are_kept_in_the_attempt_record(repository: Path) -> None:
         adapter_loader=lambda _: FakeAdapter(denied_tools=["Bash"]),
     )
     assert batch.results[0].attempts[0].denied_tools == ["Bash"]
+
+
+def test_unvalidated_collection_diagnostic_is_dropped(repository: Path) -> None:
+    # アダプタが検証を通らない診断インスタンスを返しても、その値は記録へ残らない。
+    # 診断だけを落とし、既存の受理状態は変えない。
+    canary = "diagnostic-value-" + uuid.uuid4().hex
+    corrupt = CollectionDiagnostic(reason=None, terminal="success").model_copy(update={"reason": canary})
+    batch = run_workflow(
+        configuration(),
+        "audit",
+        "prompt",
+        repository,
+        adapter_loader=lambda _: FakeAdapter(collection_diagnostic=corrupt),
+    )
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "success"
+    assert attempt.collection_diagnostic is None
+    assert canary not in batch.model_dump_json()
 
 
 def _ok_flag(payload: object) -> bool:

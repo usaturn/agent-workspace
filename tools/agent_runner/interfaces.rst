@@ -122,7 +122,7 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   シェルは使用しない。env は明示的な追加だけ。
   入れ子防止の AGENT_RUNNER_DEPTH=1 と Git routing の除外は runner が強制する。
 
-``AdapterOutcome(receipt=None, identity=Identity(), state=None, reported_state=None, denied_tools=[])``
+``AdapterOutcome(receipt=None, identity=Identity(), state=None, reported_state=None, denied_tools=[], collection_diagnostic=None)``
   collect は CLI イベント・終了情報を解釈し、receipt と実測の identity を返す。
   receipt ファイルを使わず、CLI 出力から抽出した Receipt を返すことも可能。
   状態だけの success は受け入れない。
@@ -133,6 +133,17 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   参考記録に限り、runner の state 判定や fallback の判断には使わない。
   denied_tools は試行中に拒否を観測したツール名の一覧（既定は空）。
   reported_state と同じく参考記録に限り、runner の state 判定や fallback の判断には使わない。
+  collection_diagnostic は collector が付ける有限分類の診断（既定は null）。次の型を使う。
+
+``CollectionDiagnostic(reason=None, terminal=...)``
+  reason は collector が最初に拒否した検査の有限分類（成功時は null）、
+  terminal は生出力が宣言した終端 status の有限分類。
+  どちらも ``tools.agent_runner.models`` の Literal で定義した固定値だけで、
+  例外文・入力本文・stdout/stderr の本文・result.error の本文・JSON 断片を値にしない。
+  terminal は拒否の後に診断目的だけで観測する宣言であり、検証済みの成功ではない。
+  診断の形が不正な場合はその診断だけを落とし、receipt・state・payload の採否は変えない。
+  参考記録に限り、runner の state 判定や fallback の判断には使わない。
+  記録に無い場合は null として読む。
 
 ``Identity``
   model / provider / effort / session_id / cli_version は実測値または null。
@@ -194,7 +205,8 @@ Result
 
 Attempt
   agent_id / state / reported_state / identity / exit_code / elapsed_seconds / stop_confirmed /
-  work_dir / stdout_path / stderr_path / request_path / sensitive_paths / payload / denied_tools。
+  work_dir / stdout_path / stderr_path / request_path / sensitive_paths / payload / denied_tools /
+  collection_diagnostic。
   sensitive_paths は、停止未確認または安全な redact ができず、秘密が残る可能性のある
   receipt やランタイムの既知保持物（Devin の ``export.json`` など）のパス。
   プロセス作成前の unsupported などでは path が null の場合がある。
@@ -209,6 +221,11 @@ Attempt
   文字列の要素だけを残し、payload と同じ redact を通す。判定が失敗でも観測した拒否は残るが、
   収集の前に失敗した試行は空。参考記録に限り、state 判定や fallback の判断には使わない。
   denied_tools の無い古い記録は空として読む。
+  collection_diagnostic は collector が付ける有限分類の診断（既定は null）。
+  reason が最初に拒否した検査、terminal が生出力の終端 status の宣言を表す。
+  runner は診断の形が不正ならその診断だけを落とし、state や payload の採否を変えない。
+  参考記録に限り、state 判定や fallback の判断には使わない。
+  collection_diagnostic の無い古い記録は null として読む。
 
 Attempt / Result の state は success / self / unsupported / launch_failed /
 awaiting_authentication / awaiting_approval / response_failed / missing_result /
