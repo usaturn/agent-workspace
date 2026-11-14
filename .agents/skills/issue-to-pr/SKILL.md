@@ -161,7 +161,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 | PR 作成だけで完了、マージ未実施、通常の工程区切り・待機、想定された停止 | 名前を維持。`END`・`Glitch` を付けない |
 
 - **予期しない障害:** 必要なツール/API の失敗、担当の起動・結果形式の失敗（設計レビューの失敗も Spec レビューと同じくここに当たる）、全レビュアーの失敗、資源の停止未確認、解消できない検証失敗、後片付けなどの実行障害。helper の `stopped`・`error` という値だけで決めず、`stage`・`reason` と実際の原因で分類する。
-- **想定された停止:** 不正入力・設定の事前拒否、競合・claim/ロック、Issue の closed 化、未完了依存、明示承認待ち、許可されない操作・安全境界での停止、Spec レビューの `decide` の `stop`（`needs_judgment` の指摘）、設計レビューの `decide` の `stop`（`wrong_approach`・`blocking`・利用者への問い・`needs_judgment`）、`--spec-review` の無い run の builder check（brainstorming）で利用者の判断に当たる問い（4 章の 4）、PR の HEAD 移動、実行予算・サイクルの上限。CI 待ち・mergeable 計算中などの待機や、run を中断せず再試行・回復する一時的な失敗も `Glitch` にしない。
+- **想定された停止:** 不正入力・設定の事前拒否、競合・claim/ロック、Issue の closed 化、未完了依存、明示承認待ち、許可されない操作・安全境界での停止、Spec レビューの `decide` の `stop`（`needs_judgment` の指摘）、設計レビューの `decide` の `stop`（`wrong_approach`・`blocking`・利用者への問い・`needs_judgment`）、`--spec-review` の無い run の builder check（brainstorming）で利用者の判断に当たる問い（4 章の 4）、PR の HEAD 移動、実行予算・サイクルの上限、base との食い違う競合・2 回目の競合・取り込みの前の予算不足。CI 待ち・mergeable 計算中などの待機や、run を中断せず再試行・回復する一時的な失敗も `Glitch` にしない。
 - マージ後に関連 Issue 更新などが失敗し、その障害で中断する場合は **`Glitch` を優先**する。マージ済みの事実を取り消す意味ではなく、報告ではマージ成功と未完了の後続処理を分ける。通常の待機では `END` のままにする。
 - rename 自体が失敗しても、元の停止理由やマージ結果を隠さず、ペイン名が未更新であることも報告する。更新のために別 pane を探さず、rename の再帰的な再試行もしない。この表示処理で既存の停止・回収・マージ権限を変更しない。
 
@@ -373,7 +373,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    - `session`: ランタイムのセッション ID。取れなければ `null`
    - `outcome`: `pr_created`・`merged`・`stopped`
    - `tasks`: 計測した主要 Task/phase の `{"name": ..., "minutes": ...}` の配列。`TASK_RECORD` の依頼回数・担当の所要時間はここへ足さず、能動時間に二重加算しない。`stops`: 停止の `{"reason": ..., "kind": "expected" | "unexpected"}` の配列（停止が無ければ空）
-   - `resumes`: 4 章の準備で数えた累計。`review_cycles`: `--merge` の成功した finish の `result.cycles`（整数）。ループが無ければ `null`。finish 前の障害では `status --run` で観測したサイクル数、取れなければ `null` と取得不能の理由を最終報告に書く
+   - `resumes`: 4 章の準備で数えた累計。`review_cycles`: `--merge` の成功した finish の `result.cycles`（整数）。base-conflict.md の手順で新しい run を始めた run では、両方の run の成功した `finish` の `result.cycles` の和。ループが無ければ `null`。finish 前の障害では `status --run` で観測したサイクル数、取れなければ `null` と取得不能の理由を最終報告に書く
    - `pr`: PR が存在するとき（作成済みで未マージの停止を含む）はその URL、存在しない・観測できないときは `null`。`pr_created`・`merged` は URL が必須
 3. **post:** 出力先はまだ存在しないパスにする。post は 1 回だけ実行し、失敗しても再帰的に再実行しない。
 
@@ -404,14 +404,15 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    ```
 
 5. サイクルは、pr-review-fix-loop の SKILL.md の「サイクル」「終わり方」「止まったとき」「監視」に従う。対応 PR のマージ成功を確認した時点と、障害で中断する時点で、3 章の終了状態も適用する。ループの `run.json.herdr_pane` は start 時点の結果なので、終了時の更新結果は別に報告する。
-6. **検証記録の再利用:** 1 サイクル目で修正不要となり、HEAD が PR の作成時から変わっていなければ、上で記録した正式な検証を `finalize.py` の `--checks-file` に使ってよい。条件は、同じ HEAD、検証のときに未 commit の変更が無い、終了コード 0、ログを `tmp/agents/` に残してあること。どれかを確かめられなければ、ループの中で実行し直す。
-7. **終了:** ループの結果で、次のように報告する。ループの run ID、`<review_dir>/loop/<run_id>/` の完全パス、サイクルごとの結果、ループの段階の所要時間を報告に加える。
+6. **base の競合の後の再開:** ループが `stopped` で終わり、[base-conflict.md](../pr-review-fix-loop/references/base-conflict.md) の手順に入る条件に当たれば、その手順に従い、同じ issue-to-pr の run の中で新しいループの run を `start` から 1 回だけ始める。`start` は 4 のとおり実行し、`--issue-number "$NUMBER"` と `--base-merge <merge commit の完全な SHA>` を渡す。`loop_args` は最初と同じである。予算の確認は base-conflict.md の 3 節に従い取り込みの前に行う。同じ run の中で 2 回目の競合が起きたら、取り込まずに止まって利用者に戻す。新しい run のサイクルは 5、終了は 8 に従う。
+7. **検証記録の再利用:** 1 サイクル目で修正不要となり、HEAD が PR の作成時から変わっていなければ、上で記録した正式な検証を `finalize.py` の `--checks-file` に使ってよい。条件は、同じ HEAD、検証のときに未 commit の変更が無い、終了コード 0、ログを `tmp/agents/` に残してあること。どれかを確かめられなければ、ループの中で実行し直す。
+8. **終了:** ループの結果で、次のように報告する。ループの run ID、`<review_dir>/loop/<run_id>/` の完全パス、サイクルごとの結果、ループの段階の所要時間を報告に加える。6 で新しい run を始めた場合は、ループの終端は最後の run の `finish` とし、報告に両方の run ID と run のディレクトリを書く。
 
    | ループの結果 | 報告 | マージ |
    | --- | --- | --- |
    | `no_fix_needed` | 完了。関連 Issue は、finalize の結果に含まれる更新後に観測した state を書く | した |
    | `fixes_pushed`（`ended_by: cycle_limit`） | 未完了。修正は push 済みだが、サイクルの上限に達した。続けるなら `/pr-review-fix-loop <PR>` | していない |
-   | `stopped` | 停止。`stop_reason` を書く。`finalize.py` が `merged: true` の `stopped` を返した場合は、マージ済みであることを分けて書く | 結果のとおり |
+   | `stopped` | 停止。`stop_reason` を書く。`finalize.py` が `merged: true` の `stopped` を返した場合は、マージ済みであることを分けて書く。`base-conflict.md` の条件に当たれば、取り込んで新しい run で続ける（1 回だけ。6 に従う） | 結果のとおり |
    | ループのエラー（`lock_held`、全レビュアーの失敗、資源の停止を確認できない など） | 停止。ループの `stage`・`reason`・`next` と、残した資源の完全パスを書く | していない |
 
 ## 停止時の報告
