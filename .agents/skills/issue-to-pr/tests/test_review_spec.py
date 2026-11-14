@@ -15,7 +15,7 @@ import pytest
 
 from tools.agent_runner import Config
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, load_adapter
-from tools.agent_runner.models import Agent, Assignment, Identity, Receipt, Role, Workflow
+from tools.agent_runner.models import Agent, Assignment, CollectionDiagnostic, Identity, Receipt, Role, Workflow
 from tools.test_support.agy import write_agy_cli
 
 pytest_plugins = ("tools.test_support.plugin",)
@@ -283,38 +283,51 @@ def test_review_whose_reviewer_deleted_its_worktree_is_not_adopted(fx: Fixture) 
 
 def test_agy_diagnostic_survives_cleanup_without_input_text(fx: Fixture, tmp_path: Path) -> None:
     # agy の拒否理由と後続終端は有限分類だけを review.json に残し、入力本文は診断へ写さない。
-    canary = "agy-diagnostic-canary-" + uuid.uuid4().hex
-    cli = write_agy_cli(tmp_path / "agy-cli", scenario="malformed")
-    agent = Agent(runtime="agy", command=[sys.executable, str(cli)], model="model-a", env=["PATH"])
+    # 同じ成功宣言でも拒否の起点が異なれば別の分類が残り、cleanup で生ログを消した後も読める。
+    sentinel = "agy-diagnostic-sentinel-" + uuid.uuid4().hex
+    context = "文脈マーカー「非 ASCII」の 1 行目。\n改行した 2 行目。\n" + sentinel
     request = fx.request()
-    request.context = canary
-    runner_dir = fx.runner_dir()
+    request.context = context
+    diagnostics: list[dict[str, object]] = []
+    for scenario in ("response_before_input", "changed_step_type"):
+        cli = write_agy_cli(tmp_path / f"agy-cli-{scenario}", scenario=scenario)
+        agent = Agent(runtime="agy", command=[sys.executable, str(cli)], model="model-a", env=["PATH"])
+        runner_dir = fx.runner_dir()
 
-    summary = mod.review(
-        fx.config(Assignment(agents=["a"]), {"a": agent}), request, runner_dir, adapter_loader=load_adapter
-    )
+        summary = mod.review(
+            fx.config(Assignment(agents=["a"]), {"a": agent}), request, runner_dir, adapter_loader=load_adapter
+        )
 
-    assert summary["state"] == "failed", summary
-    review_dir = Path(summary["review_dir"])
-    before = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
-    stdout_path = Path(before["batch"]["results"][0]["attempts"][0]["stdout_path"])
-    # カナリアは collector が実際に読んだ生出力に含まれていた（空振りの診断を合格にしない）
-    assert canary in stdout_path.read_text(encoding="utf-8")
+        assert summary["state"] == "failed", summary
+        review_dir = Path(summary["review_dir"])
+        before = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+        stdout_path = Path(before["batch"]["results"][0]["attempts"][0]["stdout_path"])
+        # sentinel と非 ASCII の本文は collector が実際に読んだ生出力へ届いていた
+        # （空振りの診断を合格にしない）
+        stdout = stdout_path.read_text(encoding="utf-8")
+        assert sentinel in stdout and "文脈マーカー" in stdout
 
-    cleaned = mod.cleanup(review_dir)
+        cleaned = mod.cleanup(review_dir)
 
-    assert cleaned["removed_runner_dir"] is True and cleaned["retained"] == []
-    assert not runner_dir.exists()
-    # runner の出力先を消した後も、保存済みの review.json から診断を欠落なく読める
-    after = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
-    diagnostics = [
-        attempt["collection_diagnostic"] for result in after["batch"]["results"] for attempt in result["attempts"]
-    ]
-    assert len(diagnostics) == 1
-    diagnostic = cast(dict[str, object], diagnostics[0])
-    assert isinstance(diagnostic.get("reason"), str) and diagnostic["reason"]
-    assert isinstance(diagnostic.get("terminal"), str) and diagnostic["terminal"]
-    assert canary not in json.dumps(diagnostic, ensure_ascii=False)
+        assert cleaned["removed_runner_dir"] is True and cleaned["retained"] == []
+        assert not runner_dir.exists()
+        # runner の出力先を消した後も、保存済みの review.json から診断を欠落なく読める
+        after = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+        found = [
+            attempt["collection_diagnostic"] for result in after["batch"]["results"] for attempt in result["attempts"]
+        ]
+        assert len(found) == 1
+        diagnostic = cast(dict[str, object], found[0])
+        # cleanup の前後で分類が変わらず、有限の語彙の値として読める
+        assert diagnostic == before["batch"]["results"][0]["attempts"][0]["collection_diagnostic"]
+        CollectionDiagnostic.model_validate(diagnostic)
+        diagnostics.append(diagnostic)
+
+    # 両方とも終端の宣言は同じだが、拒否の起点が異なるため理由は別の有限分類になる
+    assert len({diagnostic["terminal"] for diagnostic in diagnostics}) == 1
+    assert len({diagnostic["reason"] for diagnostic in diagnostics}) == 2
+    saved = json.dumps(diagnostics, ensure_ascii=False)
+    assert sentinel not in saved and context not in saved
 
 
 def test_decide_refuses_missing_or_unreflected_decisions(fx: Fixture) -> None:

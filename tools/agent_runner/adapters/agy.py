@@ -88,7 +88,7 @@ class _Stream:
                 try:
                     step = _object(event.get("step_update"))
                 except ValueError:
-                    raise _Rejected("invalid_step") from None
+                    raise _Rejected("invalid_step_shape") from None
                 self._step(step)
             case "result":
                 # Keep typed error diagnostics even for the init-less ERROR envelope.
@@ -112,29 +112,29 @@ class _Stream:
         try:
             conversation = _nonblank(step.get("conversation_id"))
         except ValueError:
-            raise _Rejected("invalid_step") from None
+            raise _Rejected("invalid_step_shape") from None
         if conversation != self.conversation:
             raise _Rejected("conversation_mismatch")
         index = step.get("step_index")
         if type(index) is not int or index < 0:
-            raise _Rejected("invalid_step")
+            raise _Rejected("invalid_step_index")
         try:
             kind = _nonblank(step.get("step_type"))
         except ValueError:
-            raise _Rejected("invalid_step") from None
+            raise _Rejected("invalid_step_shape") from None
         state = step.get("state")
         if state not in ("ACTIVE", "DONE", "ERROR"):
-            raise _Rejected("invalid_step")
+            raise _Rejected("invalid_step_state")
         if state == "ERROR" and kind != "tool":
-            raise _Rejected("invalid_step")
+            raise _Rejected("invalid_step_error_type")
         previous = self.steps.get(index)
         if previous is None:
             if not self.steps and kind != "user_input":
-                raise _Rejected("invalid_step")
+                raise _Rejected("invalid_step_start")
             if index <= max(self.steps, default=-1):
-                raise _Rejected("invalid_step")
+                raise _Rejected("invalid_step_order")
         elif previous[0] != kind or previous[1] in ("DONE", "ERROR"):
-            raise _Rejected("invalid_step")
+            raise _Rejected("invalid_step_transition")
         self.steps[index] = (kind, cast(str, state))
 
     def completed_result(self) -> dict[str, object]:
