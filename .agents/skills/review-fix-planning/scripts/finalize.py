@@ -48,11 +48,14 @@ class Stop(Exception):
 
     wait_for は、待てば解消する状態（ci: 公開CIの実行中・待機中、mergeable: GitHubがマージ可否を計算中）。
     司令塔が待ってから同じ記録で再実行する。
+    blocked_by は、待っても解消しない停止の原因（base_conflict: PRがbaseと競合している）。
+    司令塔は同じ記録で再実行せず、ループの外のbase取り込みの手順に進む。
     """
 
-    def __init__(self, reason: str, *, wait_for: str | None = None) -> None:
+    def __init__(self, reason: str, *, wait_for: str | None = None, blocked_by: str | None = None) -> None:
         super().__init__(reason)
         self.wait_for = wait_for
+        self.blocked_by = blocked_by
 
 
 def check_evidence(checks: Mapping[str, Any], head: str) -> None:
@@ -125,6 +128,9 @@ def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False
     if view.get("mergeable") == "UNKNOWN":
         # GitHubはbaseが動くとmergeableを非同期に計算し直し、計算前の問い合わせにはUNKNOWNを返す。
         raise Stop("external: GitHubがマージ可否を計算中（mergeable=UNKNOWN）", wait_for="mergeable")
+    if view.get("mergeable") == "CONFLICTING":
+        # 競合は待っても解消しない。司令塔は同じ記録で再実行せず、base取り込みの手順に進む。
+        raise Stop("external: PRがbaseと競合している（mergeable=CONFLICTING）", blocked_by="base_conflict")
     if view.get("mergeable") != "MERGEABLE":
         raise Stop("external: PRがマージ可能ではない")
 
@@ -262,6 +268,8 @@ def finalize(
         result["stop_reason"] = str(error)
         if error.wait_for is not None:
             result["wait_for"] = error.wait_for
+        if error.blocked_by is not None:
+            result["blocked_by"] = error.blocked_by
     except poster.records.RecordError:
         result["stop_reason"] = "environment: 状況記録が不正で最終化を開始できない"
     except poster.CommentError:
