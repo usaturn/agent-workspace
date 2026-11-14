@@ -124,7 +124,7 @@ git merge --no-ff origin/<baseRefName>
 
 push の前に、すべてを確かめる。
 
-1. **競合の印の残りが無いこと**: merge commit の前に `git diff --check` を実行する。commit の後も `git diff --check HEAD^1 HEAD` で commit 済みの内容を確かめる。
+1. **競合の印の残りが無いこと**: merge commit の前に、`git diff --name-only --diff-filter=U` が空であること（未解消のファイルが無い）と、5 節で控えた競合したファイルに対して `git grep -n -E '^(<<<<<<<|>>>>>>>) ' -- <競合したファイル>` が何も出さないことを確かめる。`=======` は reStructuredText の見出しにも使うので、印の検査に使わない。commit の後も、同じ `git grep` を merge commit の内容に対して行う（`git grep -n -E '^(<<<<<<<|>>>>>>>) ' HEAD -- <競合したファイル>`）。
 2. **解消の内容の記録**: `git show --remerge-diff <merge commit>` の出力を親の `tmp/agents/` に保存する。セッションディレクトリは `agent_tmp.py mkdir` で作り、その中にログを置く。完全パスは最終報告まで残す。
 
 ```bash
@@ -149,7 +149,7 @@ git push origin HEAD:refs/heads/<headRefName>
 
 push の後は、同じ起動（issue-to-pr の run、または利用者が起動した `/pr-review-fix-loop` の 1 回の起動）の中で、新しい run を `start` から 1 回だけ始める。
 
-- オプションは最初の run と同じもの（利用者が書いたものだけ。issue-to-pr は `--issue-number` も同じ）に、`--base-merge <merge commit の完全な SHA>` を足す。`--max-cycles` を計算し直して足わない。利用者が書いていないオプションを足さない。
+- オプションは最初の run と同じもの（利用者が書いたものだけ。issue-to-pr は `--issue-number` も同じ）に、`--base-merge <merge commit の完全な SHA>` を足す。`--max-cycles` を計算し直して足さない。利用者が書いていないオプションを足さない。
 - `--base-merge` は `--issue-number` と同じく、司令塔がこの手順で渡す内部の文脈である。issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。
 - `start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめる（親の checkout は対象リポジトリの commit を持たないことがあるため、ローカルの git ではなく API で読む）。違えば終了コード 2 で止まる。`reason` を伝えて止まり、別の値を推測しない。
 - 検査を通った値は `run.json` の `base_merge`（`commit` と `parents`）に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる（merge commit は PR に残るため）。
