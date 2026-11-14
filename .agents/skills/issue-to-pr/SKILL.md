@@ -313,6 +313,11 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 5. **依頼ごとの記録と後片付け:** 依頼し直し（`retry`・`rejected`）も指摘の修正も、それぞれ 1 つの依頼として数える。1 つの依頼の `verdict` を処理し終えるたびに、その依頼の `RUN_DIR` について次の順に行う。依頼し直すときも、前の依頼の `RUN_DIR` を片付けてから新しい依頼を出す（Task の最後にまとめると、止まる経路で前の依頼の runner の worktree の登録が残る）
    1. `implement_task.py cleanup --run-dir "$RUN_DIR"` を実行する。時点は、`importable` は `accept` の後（取り込めなかった場合も）、`no_changes`・`retry`・`rejected` は verdict の処理の直後、止まるとき（`failed`、上限に達した `retry`・`rejected`）は停止の報告の前
    2. cleanup は `task.json` と、存在すれば `accept.json` を読み、必要な形を検証する。停止を確認した試行の worktree の登録を外し（force しない）、Task 名・`run_dir`・`revision`・`summarize` の結果・accept の結果・`removed_worktrees`/`retained` を `TASK_RECORD`（`RUN_DIR` の兄弟の `<RUN_DIR 名>.record.json`）へ一意な一時ファイル経由で保存する。保存に成功してから、何も残らなければ `RUN_DIR` を消す。保存に失敗したら `RUN_DIR` を消さず、非 0 で終わる
+
+      `summarize` の結果の `attempts[]` には、試行ごとに `state`・`exit_code`・`stop_confirmed` に加えて `reported_state` と `collection_diagnostic`（`reason`・`terminal`。有限の分類だけで、生ログ・モデル本文・stderr は含まない）が入る。`run` の stdout にも同じ項目が出る。これらは失敗の切り分けのための参考記録であり、`verdict`・取り込みの採否・再試行の判断には使わない。
+
+      - `collection_diagnostic: null` は診断が無いことを表す。診断を付けない runtime（agy 以外）、収集が中断した試行、停止未確認や Devin の export を redact できないなどで収集を実行しなかった試行（このとき `reported_state` も null）、項目の無い旧記録のどれか。
+      - 診断があって `reason: null` は、collector の検査がどれも拒否しなかったことを表す。このとき意味を持つのは `terminal` だけで、これは生出力の result が宣言した status の分類（未検証の宣言）であり、成功の根拠にしない。`reason: null` でも runner が `exit_code`・`stop_confirmed`・期限の検査で `state` を `response_failed` に置き換えることがあるので、`state` と `reported_state` の食い違いを見る。
    3. 終了コード 1 は、残したもの（`retained`。停止を確認できない試行、`sensitive_paths` のある試行など）があることを示す。それだけでは止まらない。`retained` は `TASK_RECORD` にも残る。完全パスを最終報告（止まるときは停止の報告）に含める。force・`rm -rf` で消さない
    4. stdout の `task_record` の絶対パスを読み、最終報告（止まるときは停止の報告）に書く。`TASK_RECORD` が残る実装セッションは `rmdir` で消さず、記録のある `SESSION` の完全パスを報告する。空になったセッションだけ `rmdir` で消してよい
 
