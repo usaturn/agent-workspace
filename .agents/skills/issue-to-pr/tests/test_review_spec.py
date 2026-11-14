@@ -7,14 +7,16 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from tools.agent_runner import Config
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, load_adapter
 from tools.agent_runner.models import Agent, Assignment, Identity, Receipt, Role, Workflow
+from tools.test_support.agy import write_agy_cli
 
 pytest_plugins = ("tools.test_support.plugin",)
 # 偽の担当（PROGRAM）だけを起動するので、runner の担当（AGENT_RUNNER_DEPTH=1）の中でもテストの中だけ depth を外す
@@ -277,6 +279,42 @@ def test_review_whose_reviewer_deleted_its_worktree_is_not_adopted(fx: Fixture) 
     scenario = fx.scenario("a", completed([]), [{"kind": "delete"}])
 
     assert fx.run_external(scenario)["state"] == "failed"
+
+
+def test_agy_diagnostic_survives_cleanup_without_input_text(fx: Fixture, tmp_path: Path) -> None:
+    # agy の拒否理由と後続終端は有限分類だけを review.json に残し、入力本文は診断へ写さない。
+    canary = "agy-diagnostic-canary-" + uuid.uuid4().hex
+    cli = write_agy_cli(tmp_path / "agy-cli", scenario="malformed")
+    agent = Agent(runtime="agy", command=[sys.executable, str(cli)], model="model-a", env=["PATH"])
+    request = fx.request()
+    request.context = canary
+    runner_dir = fx.runner_dir()
+
+    summary = mod.review(
+        fx.config(Assignment(agents=["a"]), {"a": agent}), request, runner_dir, adapter_loader=load_adapter
+    )
+
+    assert summary["state"] == "failed", summary
+    review_dir = Path(summary["review_dir"])
+    before = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    stdout_path = Path(before["batch"]["results"][0]["attempts"][0]["stdout_path"])
+    # カナリアは collector が実際に読んだ生出力に含まれていた（空振りの診断を合格にしない）
+    assert canary in stdout_path.read_text(encoding="utf-8")
+
+    cleaned = mod.cleanup(review_dir)
+
+    assert cleaned["removed_runner_dir"] is True and cleaned["retained"] == []
+    assert not runner_dir.exists()
+    # runner の出力先を消した後も、保存済みの review.json から診断を欠落なく読める
+    after = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    diagnostics = [
+        attempt["collection_diagnostic"] for result in after["batch"]["results"] for attempt in result["attempts"]
+    ]
+    assert len(diagnostics) == 1
+    diagnostic = cast(dict[str, object], diagnostics[0])
+    assert isinstance(diagnostic.get("reason"), str) and diagnostic["reason"]
+    assert isinstance(diagnostic.get("terminal"), str) and diagnostic["terminal"]
+    assert canary not in json.dumps(diagnostic, ensure_ascii=False)
 
 
 def test_decide_refuses_missing_or_unreflected_decisions(fx: Fixture) -> None:

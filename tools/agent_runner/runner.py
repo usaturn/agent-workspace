@@ -23,6 +23,7 @@ from tools.agent_runner.environ import literal_environ, secret_values
 from tools.agent_runner.models import (
     Attempt,
     BatchResult,
+    CollectionDiagnostic,
     Config,
     Identity,
     Payload,
@@ -105,13 +106,23 @@ def _reported(outcome: AdapterOutcome, receipt: Receipt | None) -> State | None:
     return receipt.status if receipt is not None else outcome.state
 
 
+def _collection_diagnostic(outcome: AdapterOutcome) -> CollectionDiagnostic | None:
+    """Keep only a well-formed finite diagnostic; an invalid one never changes acceptance."""
+    if outcome.collection_diagnostic is None:
+        return None
+    try:
+        return CollectionDiagnostic.model_validate(outcome.collection_diagnostic)
+    except Exception:
+        return None
+
+
 def _collect(
     adapter: Adapter,
     context: AdapterContext,
     stdout: Path,
     stderr: Path,
     payload_check: Callable[[Payload], bool] | None,
-) -> tuple[State, Identity, Payload, State | None, list[str]]:
+) -> tuple[State, Identity, Payload, State | None, list[str], CollectionDiagnostic | None]:
     try:
         # Validate regular, bounded file content before a collector can open it.
         receipt = read_receipt(context.receipt_path)
@@ -119,6 +130,7 @@ def _collect(
         identity = Identity.model_validate(outcome.identity.model_dump(warnings=False))
         # Reference record only; ignore non-str entries like non-State reported_state.
         denied = [name for name in cast(list[object], outcome.denied_tools) if isinstance(name, str)]
+        diagnostic = _collection_diagnostic(outcome)
         failure = outcome.state
         if failure not in {
             None,
@@ -128,13 +140,13 @@ def _collect(
             "response_failed",
             "interrupted",
         }:
-            return "invalid_result", identity, None, None, denied
+            return "invalid_result", identity, None, None, denied, diagnostic
         if receipt is None:
             if outcome.receipt is not None:
                 receipt = Receipt.model_validate(outcome.receipt.model_dump(warnings=False))
             else:
                 state = "missing_result" if failure is None or failure == "success" else failure
-                return state, identity, None, _reported(outcome, None), denied
+                return state, identity, None, _reported(outcome, None), denied, diagnostic
         reported = _reported(outcome, receipt)
         request = context.request
         if (receipt.run_id, receipt.request_id, receipt.agent_id, receipt.role) != (
@@ -143,7 +155,7 @@ def _collect(
             request.agent_id,
             request.role,
         ):
-            return "invalid_result", identity, None, reported, denied
+            return "invalid_result", identity, None, reported, denied, diagnostic
         if receipt.status == "success":
             payload = receipt.payload
             valid = (
@@ -152,7 +164,7 @@ def _collect(
                 else isinstance(payload, str) and bool(payload.strip())
             )
             if not valid:
-                return "invalid_result", identity, None, reported, denied
+                return "invalid_result", identity, None, reported, denied, diagnostic
             if payload_check is not None:
                 # A caller refusal is not an adapter failure: keep the observed
                 # identity, but never expose the check's exception text.
@@ -161,14 +173,14 @@ def _collect(
                 except Exception:
                     accepted = False
                 if not accepted:
-                    return "invalid_result", identity, None, reported, denied
+                    return "invalid_result", identity, None, reported, denied, diagnostic
         state = receipt.status if failure is None or failure == "success" else failure
-        return state, identity, receipt.payload, reported, denied
+        return state, identity, receipt.payload, reported, denied, diagnostic
     except FileNotFoundError:
-        return "missing_result", Identity(), None, None, []
+        return "missing_result", Identity(), None, None, [], None
     except Exception:
         # Includes adapter parsing/validation failures; never expose exception text.
-        return "invalid_result", Identity(), None, None, []
+        return "invalid_result", Identity(), None, None, [], None
 
 
 def run_workflow(
@@ -358,6 +370,7 @@ def run_workflow(
         sensitive_paths: list[Path] = []
         reported: State | None = None
         denied_tools: list[str] = []
+        collection_diagnostic: CollectionDiagnostic | None = None
         export_path = context.receipt_path.parent / "export.json" if agent.runtime == "devin" else None
         export_unsafe = False
         if process.stop_confirmed:
@@ -371,7 +384,7 @@ def run_workflow(
                 sensitive_paths.append(export_path)
                 state, identity, payload = "response_failed", Identity(), None
             else:
-                state, identity, payload, reported, denied_tools = _collect(
+                state, identity, payload, reported, denied_tools, collection_diagnostic = _collect(
                     adapter, context, stdout_path, stderr_path, payload_check
                 )
             if not redact_file(context.receipt_path, tuple(secrets)):
@@ -399,6 +412,7 @@ def run_workflow(
             identity=identity,
             payload=payload,
             denied_tools=denied_tools,
+            collection_diagnostic=collection_diagnostic,
             elapsed_seconds=time.monotonic() - attempt_started,
             exit_code=process.exit_code,
             stop_confirmed=process.stop_confirmed,

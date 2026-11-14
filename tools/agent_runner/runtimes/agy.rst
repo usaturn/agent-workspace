@@ -88,6 +88,30 @@ init が無い ERROR envelope も失敗情報として扱い、JSON に見える
 reported_state は CLI の分類を参考記録として残すもので、受け入れ条件を置き換えない。
 非 0 終了・停止未確認・期限切れの最終判定は既存 runner が行う。
 
+拒否理由と終端の診断
+--------------------
+
+collect は失敗を後から切り分けられるよう、``AdapterOutcome.collection_diagnostic`` に
+有限分類だけを付ける。``tools.agent_runner.models`` の Literal で定義した固定値だけで、
+例外文・入力本文・stdout/stderr の本文・result.error の本文・JSON 断片を含めない。
+この診断では state・reported_state・receipt・payload の採否を変えない。
+
+- ``reason`` は最初に拒否した検査の分類で、成功時は null。値は unreadable_output /
+  malformed_json / unsupported_event / event_after_result / duplicate_init /
+  step_before_init / missing_init / invalid_init / invalid_step / invalid_result /
+  conversation_mismatch / incomplete_stream / incomplete_steps / model_mismatch /
+  unsuccessful_result / unsupported_finished_reason / invalid_response /
+  receipt_present / receipt_unavailable のいずれか。
+- ``terminal`` は生出力の result が宣言した status の分類で、success / error / other /
+  ambiguous / absent / unreadable のいずれか。拒否の後も診断目的だけで走査し、
+  元の Stream・receipt・state・reported_state は更新しない。ambiguous は重複した result や
+  形の不正、unreadable は判読できない出力、absent は result が無いことを示す。
+- ``terminal`` はいずれも検証済みの成功ではなく、成功の根拠にしない。
+  未知・重複・他の会話の result は正常の証明として扱わない。
+
+この診断は ``Attempt.collection_diagnostic`` として review.json の batch に残る。
+既存 cleanup は runner の worktree と出力先だけを削除するため、生ログを消した後も分類を読める。
+
 実観測の identity
 -----------------
 

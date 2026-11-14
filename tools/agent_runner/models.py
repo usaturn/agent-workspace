@@ -26,6 +26,31 @@ ReceiptStatus = Literal["success", "awaiting_authentication", "awaiting_approval
 BatchState = Literal["success", "self", "partial_success", "failed"]
 Payload = dict[str, object] | str | None
 
+# 収集を最初に拒否した検査の有限分類。例外本文・入力・出力の本文は値にしない。
+CollectionReason = Literal[
+    "unreadable_output",
+    "malformed_json",
+    "unsupported_event",
+    "event_after_result",
+    "duplicate_init",
+    "step_before_init",
+    "missing_init",
+    "invalid_init",
+    "invalid_step",
+    "invalid_result",
+    "conversation_mismatch",
+    "incomplete_stream",
+    "incomplete_steps",
+    "model_mismatch",
+    "unsuccessful_result",
+    "unsupported_finished_reason",
+    "invalid_response",
+    "receipt_present",
+    "receipt_unavailable",
+]
+# 生出力に現れた result の status 宣言の有限分類。検証済みの成功を意味しない。
+CollectionTerminal = Literal["success", "error", "other", "ambiguous", "absent", "unreadable"]
+
 
 def _identifier(value: object) -> object:
     if isinstance(value, str) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
@@ -96,6 +121,18 @@ class StrictModel(BaseModel):
 
         visit(value)
         return value
+
+
+class CollectionDiagnostic(StrictModel):
+    """A collector's finite classifications; never input text, exception text, or model output.
+
+    reason is the first check that rejected collection (None when it completed).
+    terminal is the status declaration observed in the raw stream, whether before or
+    after that rejection; it is not verified and never used for acceptance.
+    """
+
+    reason: CollectionReason | None = None
+    terminal: CollectionTerminal
 
 
 class Agent(StrictModel):
@@ -227,6 +264,9 @@ class Attempt(StrictModel):
     # Tool names observed as denied; diagnostic only, never used for state or fallback.
     # Records written before the field existed read as empty.
     denied_tools: list[str] = Field(default_factory=list[str])
+    # Finite collector classifications; diagnostic only, never used for state or fallback.
+    # Records written before the field existed read as None.
+    collection_diagnostic: CollectionDiagnostic | None = None
 
 
 class Result(StrictModel):
