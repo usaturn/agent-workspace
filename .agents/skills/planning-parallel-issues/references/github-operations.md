@@ -29,9 +29,9 @@
 
 ## ラベル
 
-ボードの親・子には、共有の Issue 書式 `.agents/issue-format.md` の 4 章の 5 系統のラベルを付ける。`planning:`・`implementation:` は、この節では扱わない。起票の時点では付けず、planning の完了時に子へ付ける（[issue-board.md](issue-board.md) の「ラベル」）。ラベルの定義（名前・色・説明）は、4 章の表と、登録プロジェクトの `.agents/projects/<name>.md` の表にあり、このスキルに写さない。ラベルは、ボードの Issue を作る前に用意する。コマンドは、ワークスペースの checkout（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）で実行する。
+ボードの親・子には、共有の Issue 書式 `.agents/issue-format.md` の 4 章の 5 系統のラベルを付ける。`planning:`・`implementation:` は、この節では扱わない。起票の時点でも通常の実装進捗でも新規付与せず、利用者が明示的に計画・引き継ぎだけを依頼し、[session-workflow.md](session-workflow.md) の「明示された計画の引き継ぎ」を完了したときだけ子へ付ける（既存の `planning:`・`implementation:` ラベルは消さず、実装の許可や完了の証拠にしない。[issue-board.md](issue-board.md) の「ラベル」）。ラベルの定義（名前・色・説明）は、4 章の表と、登録プロジェクトの `.agents/projects/<name>.md` の表にあり、このスキルに写さない。ラベルは、ボードの Issue を作る前に用意する。コマンドは、ワークスペースの checkout（`uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するディレクトリ）で実行する。
 
-1. ボードの Issue に付けるラベル（親・子のラベルの和集合。5 系統と、未確定の値を宣言した Issue の `triage: needed`。親の値は [issue-board.md](issue-board.md) の「親のラベルと機械可読ブロックの値」、子の値は同じく「ラベル」で決める）を決める。`planning:`・`implementation:` は和集合に入れない（起票の時点では付けない）。
+1. ボードの Issue に付けるラベル（親・子のラベルの和集合。5 系統と、未確定の値を宣言した Issue の `triage: needed`。親の値は [issue-board.md](issue-board.md) の「親のラベルと機械可読ブロックの値」、子の値は同じく「ラベル」で決める）を決める。`planning:`・`implementation:` は和集合に入れない（起票の時点でも通常の実装進捗でも付けない）。
 2. 対象のリポジトリごとに、既存のラベルを `gh api --paginate repos/<owner>/<repo>/labels > <ファイル>` で取得して保存し（ファイルは、[issue-board.md](issue-board.md) の「作業ディレクトリと片付け」の作業ディレクトリに置く）、`uv run --project tools/devenv --locked python .agents/scripts/issue_format.py labels --repo <owner>/<repo> --existing-json <そのファイル>` が出す `missing` と、1 の集合を比べる。
 3. 1 の集合のうち、無いものがあれば、作るラベル（名前・色・説明。`labels` の出力の値を使い、手で写さない）をボードの案に含め、利用者の承認を得る。承認を得るまで、ラベルを作らず、無いラベルを Issue に付けず、Issue を作らない。
 4. 承認の後に、4 章「不足するラベルを作る手順」のとおりに作る（`--force` を付けない）。作った後に 2 をやり直し、1 の集合に無いものが残っていないことを確かめてから、Issue を作る。
@@ -53,13 +53,13 @@ REST の操作（パスは native の関係の表と同じく `/repos/{owner}/{r
 
 ## 固定 ref による claim のプロトコル
 
-リポジトリ全体で 1 つの名前空間 `refs/heads/agent-claims/issue-N` を使う。参加するすべてのセッションが、同じプロトコルに従わなければならない。assignee やコメントは人に知らせるが、別のセッションを除外することはできない。同じ base SHA の通常の push は、2 つのセッションの両方に成功を返すことがあり、取得にはならない。
+リポジトリ全体で 1 つの名前空間 `refs/heads/agent-claims/issue-N` を使う（ボードの子およびボード運用に適用し、一般の Issue へ claim の必須化は拡大しない）。参加するすべてのセッションが、同じプロトコルに従わなければならない。assignee やコメントは人に知らせるが、別のセッションを除外することはできない。同じ base SHA の通常の push は、2 つのセッションの両方に成功を返すことがあり、取得にはならない。
 
-1. 対象 branch を取得し直し、その commit SHA と tree SHA を得る。session UUID と UTC のタイムスタンプを生成する。`tree` をその tree、`parents` をその base commit を含むもの、message を Issue 番号・UUID・タイムスタンプを含むものにして、`/git/commits` に POST する。これはセッション固有の空の commit であり、ソースのツリーを何も変えない。
+1. PR の向き先である対象 branch（`BASE`、通常は `main`、統合用 branch ならその branch）の最新 remote commit を取得し直し、その commit SHA と tree SHA を得る（feature worktree の作成基準とは分ける）。session UUID と UTC のタイムスタンプを生成する。`tree` をその tree、`parents` をその base commit を含むもの、message を Issue 番号・UUID・タイムスタンプを含むものにして、`/git/commits` に POST する。これはセッション固有の空の commit であり、ソースのツリーを何も変えない。
 2. 返った claim の SHA を、リポジトリ、Issue、UUID、ref、base、時刻とともに、ref の作成を試みる**前に**保存する。この SHA は、claim の期間中ずっと変えない。作業の commit は、別の feature branch に置く。
 3. `ref` を claim ref の完全な名前、`sha` を保存した claim の SHA にして、`/git/refs` に POST する。新規の作成に成功すれば、claim を取得したことになる。エラーや応答の消失があれば、`/git/ref/heads/agent-claims/issue-N` を GET する。自分が保存した SHA なら、先の要求が成功している。別の SHA なら使用中である。ref が無ければ、再試行の前に実際のエラーを分類する。すべての 422 を競合と決めつけたり、既存の ref を上書きしたりしない。
-4. 着手の条件と ref の所有を確かめ直してから、所有者・セッション・ref・SHA・目的を子に記録する。以後の外部への書き込みやソースの編集の前にも確かめ直す。別の所有者の claim は、古さに関係なくそのまま残す。放置された claim を回復するには、タイムアウトによる推測ではなく、明示的に認可された、所有権を解決するための別の操作を使う。
-5. 公開を確かめた後、または途中までの handoff を記録した後に、保存した正確な SHA を使って、自分の ref を条件付きで削除する。
+4. 着手の条件と ref の所有を確かめ直してから、所有者・セッション・ref・SHA・目的を子に記録する。以後の外部への書き込みやソースの編集の前にも確かめ直す（自分のこの run が保存した同一 `(repo, Issue, ref, SHA)` だけは他者 claim に数えないが、remote が別 SHA に変わっていれば失権として書き込みを止め、再取得・削除をしない）。別の所有者の claim は、古さに関係なくそのまま残す。放置された claim を回復するには、タイムアウトによる推測ではなく、明示的に認可された、所有権を解決するための別の操作を使う。
+5. 解放の契機は依頼の経路ごとに [session-workflow.md](session-workflow.md)（「継続・公開・解放」または「明示された計画の引き継ぎ」）に従う。通常の実装は PR 作成と必要 CI 確認後・`--merge` のループ `finish` 後・停止時に子への結果記録（実行記録投稿不可時は短い状況コメントの読み戻し）を確認した後に解放し、状況も公開・確認できない場合は未解放のままローカル記録と未解放 ref を報告する。明示計画の引き継ぎは成果物公開と復元または途中の引き継ぎ記録の公開を確認した後に解放する。どちらの経路でも、保存した正確な SHA を使って、自分の ref を条件付きで削除する。
 
    ```sh
    git push --force-with-lease=refs/heads/agent-claims/issue-N:CLAIM_SHA origin :refs/heads/agent-claims/issue-N
