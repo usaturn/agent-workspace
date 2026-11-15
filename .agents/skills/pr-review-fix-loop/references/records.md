@@ -58,6 +58,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した）。診断を保存できなかった場合も、ログを含む出力を retained にする（4.1 節） |
 | `notes` | `recover` で受け取った確認の事実など |
 | `herdr_pane` | `{"state", "pane_id", "label", "reason"}`。`start` が現在の Herdr ペインの名前を変えた結果。この項目より前に作った run では `null` |
+| `base_merge` | `--base-merge` で渡された merge commit とその 2 つの親 `{"commit", "parents"}`（GitHub の順序のまま。1 つ目が feature 側、2 つ目が base 側）。その run のすべてのサイクルのレビュアーへの依頼文に入れる。無い run（この項目より前に作った run を含む）では `null` |
 
 `aborted_at` は `finish --abort` の受理時に結果とともに、資源監査より前に保存する。資源の停止を確認できず `held` になっても、後の `recover` や `finish` では変更しない。`ended_at` は回収などを終えて run が終了した時刻のままで、中断時刻の代わりには使わない。
 
@@ -80,7 +81,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `cycle`・`head` | サイクルの番号（run の中で 1 から）と、対象の PR HEAD |
 | `state` | `reviewing`・`planning`・`ended` |
 | `prior_round` | `cycle-begin` の時点で PR にあった判断の記録の最大の `round`。`cycle-end` はこれより後の記録だけをこのサイクルの記録として受け付ける（前の run の同じ HEAD の記録を拾わない） |
-| `review.mode` | `run`（レビュアーを起動した）・`reuse`（現在の HEAD の成果を使った） |
+| `review.mode` | `run`（レビュアーを起動した）・`reuse`（現在の HEAD の成果を使った）。`base_merge` のある run の 1 サイクル目は必ず `run`（同じ HEAD の成果を再利用しない） |
 | `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
 | `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings` |
@@ -104,9 +105,11 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `request_id`・`role`・`requested_agent`・`actual_agent` | runner の `Result` の値 |
 | `verdict`・`stage` | loop の判定（`accepted`・`rejected`）と却下の段階（`rejected_stage`。受け付けた場合は null） |
 | `state` | runner の `Result.state` |
-| `attempts[]` | `agent_id`・`state`・`reported_state`・`exit_code`・`stop_confirmed`・`elapsed_seconds`・`cause`・`unavailable` |
+| `attempts[]` | `agent_id`・`state`・`reported_state`・`exit_code`・`stop_confirmed`・`elapsed_seconds`・`cause`・`unavailable`・`preparation_diagnostic` |
 
 `reported_state` は adapter/runner が状態を上書きする前に観測した値（`tools/agent_runner/interfaces.rst`）。未観測は null とし、設定などから補わない。参考記録であり、採否・fallback・再試行は変えない。
+
+`preparation_diagnostic` は、`attempt-<n>` ディレクトリ作成（`stage: "attempt_directory"`）または `prepare_worktree`（`stage: "worktree"`）の準備境界で失敗したときだけ付く有限分類（`{"stage", "reason"}`）で、正常準備後の CLI 失敗・旧記録では null とする。`reason` は `destination_exists`・`destination_invalid`・`already_registered`・`lock_held`・`permission_denied`・`revision_invalid`・`launch_failed`・`unknown` のいずれかで、パス・生 stderr・秘密値は保存しない。停止未確認・出力外・symlink・特殊ファイル・読取不能の `worktree.stderr.log` や、未知・複数解釈のメッセージは推測せず `unknown` とする。`preparation_diagnostic` がある試行は `cause: "preparation"` とし、モデル用の `CAUSE_PATTERNS` は照合しない。不正な値の診断インスタンスは落とし、採否・state・回収条件を変えない。
 
 各ログは、停止確認済みで `sensitive_paths`（配下も含む）の外にあり、同じ batch の出力内にある通常ファイルだけを読む。パスの途中にも symlink を許さず、FIFO などの特殊ファイル・出力外・別 run のログは読まない。読み取りは末尾 64 MiB までとし、読み始めが行の途中なら、切れた最初の行は本文の断片と区別できないので分類に使わない（行境界から始まる最初の行は完全な行として使う）。
 
@@ -116,6 +119,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 | `cause` | 意味 |
 | --- | --- |
+| `preparation` | `preparation_diagnostic` が記録された準備境界の失敗（`attempt_directory`・`worktree`）。モデル用パターンは照合しない |
 | `authentication` | 認証の失敗（資格情報が無い・無効・期限切れ） |
 | `approval` | 承認待ち・承認の拒否 |
 | `rate_limit` | 利用上限・残高不足 |
@@ -148,10 +152,12 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | 1 | 想定外の内部エラー（stderr に traceback） | ― |
 | 2 | 引数・入力の誤り | `arguments`、`config` |
 | 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`、`interrupted_review` |
-| 4 | 対象の食い違い | `pr_not_open`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch` |
+| 4 | 対象の食い違い | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch` |
 | 5 | 外部（GitHub・git・runner）の失敗 | `github`、`git`、`parent`、`runner` |
 | 6 | 全レビュアーの結果を受け付けられなかった | `review` |
 | 7 | 資源の停止を確認できない（ロックを保持） | `resources` |
+
+`cycle-begin` の終了コード 4（`base_conflict`）は、PR が base と競合している（REST の `mergeable: false` かつ `mergeable_state: dirty`）ことを示す。サイクルを作らず、状況コメントも投稿せず、`next` は `finish --abort`（理由は base との競合）である。base の取り込みと新しい run の開始は [base-conflict.md](base-conflict.md) の手順に従う。`mergeable` が `null`（計算中）・`true`、または `mergeable_state` がそれ以外なら、`cycle-begin` は今までどおり進む。
 
 `check-options` は記録を書かない。成功の出力は `{"status": "ok", "options", "assignments", "next": null}` で、`options` は `run.json` の `options` から `fresh_review` を除いた形、`assignments` は `run.json` と同じ形である。失敗は終了コード 2（`arguments`・`config`）で、`run_dir` と `next` は null。
 

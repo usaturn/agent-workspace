@@ -156,6 +156,9 @@ class FakeGitHub:
         self.merged = False
         self.merged_head: str | None = None
         self.merged_at: str | None = None
+        # REST の mergeable・mergeable_state。テストが競合（False・dirty）や計算中（None）に書き換える
+        self.mergeable: bool | None = True
+        self.mergeable_state: str | None = "clean"
         self.comments: list[dict[str, Any]] = []
         self.calls: list[list[str]] = []
         self._next_id = 1000
@@ -198,10 +201,20 @@ class FakeGitHub:
                 "state": self.state,
                 "merged": self.merged,
                 "merged_at": self.merged_at,
+                "mergeable": self.mergeable,
+                "mergeable_state": self.mergeable_state,
                 "head": {"sha": self.head(), "ref": BRANCH},
                 "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
             }
             return subprocess.CompletedProcess(args, 0, json.dumps(body), "")
+        if args[:2] == ["gh", "api"] and len(args) == 3:
+            endpoint = args[-1]
+            commit_prefix = f"repos/{REPOSITORY}/commits/"
+            compare_prefix = f"repos/{REPOSITORY}/compare/"
+            if endpoint.lower().startswith(commit_prefix.lower()):
+                return self._commit(args, endpoint[len(commit_prefix) :])
+            if endpoint.lower().startswith(compare_prefix.lower()):
+                return self._compare(args, endpoint[len(compare_prefix) :])
         if (
             args[:2] == ["gh", "api"]
             and args[-1].lower() == comments.lower()
@@ -215,6 +228,56 @@ class FakeGitHub:
                 if args[-1].lower() == endpoint.lower():
                     return subprocess.CompletedProcess(args, 0, json.dumps(comment), "")
         return subprocess.CompletedProcess(args, 2, "", f"fake gh does not support {args}")
+
+    def _commit(self, args: list[str], sha: str) -> subprocess.CompletedProcess[str]:
+        """repos/<repo>/commits/<sha>。親は bare remote の git rev-list --parents から作る。"""
+        result = subprocess.run(
+            ["git", "-C", str(self.remote), "rev-list", "--parents", "-n", "1", sha],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            return subprocess.CompletedProcess(args, 2, "", f"fake gh: commit {sha} not found")
+        commit, *parents = result.stdout.split()
+        body = {"sha": commit, "parents": [{"sha": parent} for parent in parents]}
+        return subprocess.CompletedProcess(args, 0, json.dumps(body), "")
+
+    def _compare(self, args: list[str], refs: str) -> subprocess.CompletedProcess[str]:
+        """repos/<repo>/compare/<base>...<head>。status は git merge-base --is-ancestor から求める。"""
+        base, separator, head = refs.partition("...")
+
+        def resolve(ref: str) -> str | None:
+            result = subprocess.run(
+                ["git", "-C", str(self.remote), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return result.stdout.strip() if result.returncode == 0 else None
+
+        def ancestor(a: str, b: str) -> bool:
+            return (
+                subprocess.run(
+                    ["git", "-C", str(self.remote), "merge-base", "--is-ancestor", a, b],
+                    capture_output=True,
+                    check=False,
+                ).returncode
+                == 0
+            )
+
+        base_sha, head_sha = resolve(base), resolve(head)
+        if not separator or base_sha is None or head_sha is None:
+            return subprocess.CompletedProcess(args, 2, "", f"fake gh: compare {refs} not found")
+        if base_sha == head_sha:
+            status = "identical"
+        elif ancestor(base_sha, head_sha):
+            status = "ahead"
+        elif ancestor(head_sha, base_sha):
+            status = "behind"
+        else:
+            status = "diverged"
+        return subprocess.CompletedProcess(args, 0, json.dumps({"status": status}), "")
 
 
 @dataclass
@@ -237,6 +300,18 @@ class LoopEnv:
         (self.work / "change.txt").write_text(message + "\n", encoding="utf-8")
         git(self.work, "add", "change.txt")
         git(self.work, "commit", "-qm", message)
+        git(self.work, "push", "-q", str(self.remote), f"HEAD:refs/heads/{BRANCH}")
+        return git(self.work, "rev-parse", "HEAD")
+
+    def merge_base_into_feature(self) -> str:
+        """main に commit を足し、feature へ --no-ff で merge して push する。merge commit の SHA を返す。"""
+        git(self.work, "switch", "-q", "main")
+        (self.work / "base-change.txt").write_text("base の変更\n", encoding="utf-8")
+        git(self.work, "add", "base-change.txt")
+        git(self.work, "commit", "-qm", "base の変更")
+        git(self.work, "push", "-q", str(self.remote), "HEAD:refs/heads/main")
+        git(self.work, "switch", "-q", "feature")
+        git(self.work, "merge", "--no-ff", "-q", "-m", "base を取り込む", "main")
         git(self.work, "push", "-q", str(self.remote), f"HEAD:refs/heads/{BRANCH}")
         return git(self.work, "rev-parse", "HEAD")
 
@@ -367,7 +442,8 @@ def finalize_result(path: Path, outcome: str, *, merged: bool, stop_reason: str 
 
 
 # 偽のレビュアー。runner が起動する実行ファイルで、scenario の指示どおりに pr-review の complete と同じ形の
-# payload と成果 2 件（または失敗の payload）を書く。依頼文の JSON ブロックから records_comments を読み、写しを残す。
+# payload と成果 2 件（または失敗の payload）を書く。依頼文の JSON ブロックから records_comments を読んで写しを残し、
+# ブロック自体も <agent>.parameters.json に写す。
 REVIEWER_PROGRAM = r"""
 import json, pathlib, re, shutil, sys
 request = json.load(sys.stdin)
@@ -379,6 +455,7 @@ parameters = json.loads(block.group(1))
 copies = pathlib.Path(scenario["copies"])
 copies.mkdir(exist_ok=True)
 shutil.copyfile(parameters["records_comments"], copies / f"{agent}.json")
+(copies / f"{agent}.parameters.json").write_text(block.group(1), encoding="utf-8")
 spec = scenario["agents"][agent]
 behavior = spec["behavior"]
 if isinstance(behavior, list):

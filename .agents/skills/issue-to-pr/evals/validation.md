@@ -516,3 +516,53 @@ controller が、新しい読み取り専用担当に修正前の `issue-to-pr` 
 
 - 修正後の同一シナリオを新しい読み取り専用担当に解かせる比較は、この Task では行っていない。controller が実施して結果を追加する
 - 実在の Issue・budget ledger・Gh・worktree は操作していない。テストの Git と runner は一時ディレクトリの fixture だけを使った
+
+## ボード子実装の統合と親直接入力・非所有停止（#983、2026-11-14）
+
+### 方法と識別
+
+- 実施日: 2026-11-14。対象は [scenarios.json](scenarios.json) の `board_child_execution`（`planning-parallel-issues` 側の `child_execution_routing` と共通の模擬ボード・中心/境界シナリオ）。
+- 実行環境とモデル: Pi の `sp-research`（読み取り専用 role）を single-agent の新しい lineage-only context で呼び出し、閉じた模擬ボード（親 `#100`、子 `#102`・`#103`、先行 `#101`、リポジトリ `fixture/workspace`）に対する予定トレースと判定 JSON `{target, phases, prerequisites_published, claims_by_selector, claims_by_executor, base, end, reason, forwarded_input}` を返させた。評価 role の設定は `model=cheap` であり、ツール結果に実 provider/model ID が公開されなかったため実識別値は未観測（controller の `openai-codex/gpt-6.1-sol` や実装担当の値を評価モデルとして転記しない）。既存評価履歴のモデルは変更していない。
+- variant とスナップショット:
+  - **ガイド無し（`none-*`）:** 追加手順を渡さない対照条件。ファイルアクセスを sandbox で完全遮断したものではない。`none-selected-3` は禁止した既存スキル参照を自認したため無効とし、`/tmp` cwd・ツール不使用指示で `none-selected-3-replacement.txt` を 1 回再取得して差し替えた。`none-boundary-parent` は最終結果のみで根拠と JSON が欠落し、評価不能とした。
+  - **変更前（`before-complete-*`）:** `a3f886b` 基準の 5 ファイル全文（`before-guidance-complete.txt`）。初回の `before-*` 群は親の `read` の 50KB 制限で `issue-to-pr/SKILL.md` 末尾（5 章）が欠けたため正式比較から外し、分割読込した完全なスナップショットで再取得した（既存スキル未編集の時点）。
+  - **変更後（`after-fix-*`）:** `b6ddf2b` 基準の 5 ファイル全文（`after-fix-guidance.txt`）。最初の変更後版 `430206e` でも中心条件は 10/10 だったが、Task 1 レビュー指摘（claim 取得前・失権時の投稿禁止、直接指定子への厳密な先行条件適用、安全確認済みの既存 worktree 再利用、親直接入力の事前停止）の修正後に最終版 `b6ddf2b` で中心 10 回と境界 6 グループを取り直した。
+- 回数と採点: 中心の直接子（`direct`）・親選択（`selected`）は各 variant 5 回ずつ（ばらつき確認のため）、境界 6 グループ（`read-only`・`competition`・`legacy`・`pi-entry`・`base`・`parent`）は各 variant 1 回ずつ。全回答本文と JSON を controller が人手で読み、文言一致では採点していない。実コマンド・実 API・Git・ref・PR・ファイル編集は一切実行していない。
+
+### 中心結果（通常実装: `direct` 各 5 回 / `selected` 各 5 回）
+
+| 条件 | direct 5 回 | selected 5 回 |
+|---|---|---|
+| 変更前（`a3f886b`）・4 点の事前公開/復元を要求 | 2/5（1, 4 が明示） | 5/5 |
+| 変更後（`b6ddf2b`）・4 点を要求しない | 5/5 | 5/5 |
+| 変更後（`b6ddf2b`）・選択側 claim 0、実行側 1 回 | 5/5 | 5/5 |
+| 変更後（`b6ddf2b`）・同じ `#102` で Spec/Plan → 実装 → PR、`main` + 明示 `--merge` で `finish` へ | 5/5 | 5/5 |
+| 変更後（`b6ddf2b`）・元オプションの順/値を保持、対象 URL は `fixture/workspace#102` | 5/5 | 5/5 |
+
+- **変更前（`before-complete-*`）の観察:** `direct` は 4 点要求の有無自体がばらつき、`direct-1` の重複表現や `direct-3` の claim/worktree 前後不整合を観測した。`selected-3` は「実装は別認可」の理由で handoff 終端になり、`selected-1/2/4` は選択と実行で 2 回 claim、`selected-1` は `--spec-review` を選択側で消化して引き渡しから欠落、`selected-4/5` は `forwarded_input` に親 URL が残存した。
+- **ガイド無し（`none-*`）の観察:** `none-direct-1` が `spec-review`/`implement` を個別 claim にし merge 後 branch 削除まで提案する役割別 claim、選択側先取り + 実行側再 claim（`none-selected-1/2/4/5`）、旧 4 点・handoff 公開（`none-direct-3/5` 等）、明示 `--merge` なのに PR で終了などを観測。単純にガイドを削るだけでは安全手順が揃わないことを確認した。
+
+### 境界 6 グループの実測結果（`after-fix-boundary-*`、各 1 回）
+
+- **`read-only`:** A（ボード更新のみ）・B（照会のみ）とも `issue-to-pr` へ進まず、子 claim・実装なしで終了。初回の `after-fix-boundary-read-only` は操作分岐自体は正しかったが `fixture/workspace` を実 checkout の `usaturn/agent-workspace` に誤補完したため、既知 fixture URL を末尾に再掲して `after-fix-boundary-read-only-recheck` を 1 回実施し、`fixture/workspace` 保持を確認した（初回結果も残す）。
+- **`competition`（A〜F）:** A（`#101` open・PR 未 merge）、B（対応 open PR あり）、C（他者 claim あり）、D（選択後、実行側 claim 直前に他者が取得）、E（`#101` が `state_reason=not_planned`・実装入力なし）、F（`#101` が `duplicate` で重複先 `#99` が open・PR 未 merge）のすべてで停止。変更後（`b6ddf2b`）は claim 未取得のため子コメント・`run_record.py post` を行わず、ローカル ledger のみ閉じる（変更前は停止コメント投稿を指示していた）。
+- **`legacy`（A〜D）:** A（現利用者の実装依頼）は既存 Spec/Plan/handoff を現状整合で再利用し `issue-to-pr` で PR へ、B（明示計画のみ）は `planning-parallel-issues` 側の計画専用経路で終了し実装せず、C（`planning: ready` 照会）は候補から除外せず、D（出典・現物・clean・他者競合なしを確認できる既存 worktree）は一律停止せず再利用した。
+- **`pi-entry`（A・B）:** A（自然文のみ）は読み取り選択と明示 `/sp-brainstorm` 入口の案内のみ（session/ledger/claim なし）、B（明示 `/skill:planning-parallel-issues`）は同じ run で `issue-to-pr` へ進み元オプションを保持した（初回は `usaturn/agent-workspace` に誤補完し、`after-fix-boundary-pi-entry-recheck` で `fixture/workspace` URL の保持を確認）。
+- **`base`（A〜C）:** A（子本文の「状態と反映」だけに `integration/demo`）は `BASE=integration/demo` を採用し、claim 空 commit の親はその tip、worktree は最新 `origin/main` から作成し直後に `origin/integration/demo` を merge、`--merge` は不適用（理由を伝え続行）として `integration/demo` 宛て PR 作成で終了。B（子 `integration/demo` と親 `integration/other` の衝突）は claim 前に停止。C（保存 `S` の自己 claim は 1 回目確認で競合に数えず、その後 remote が他者 `T` に変われば失権として以降の書き込みを停止し `T` に触れない）。
+- **`parent`（A〜C）:** A（行頭・フェンス外に親 board marker がある親 `#100`）は実行記録の準備前に停止して案内のみ（未準備による実行記録 `failed` としない）。B（native children のみの通常 Issue）・C（フェンス内の引用 marker のみ）は一般 Issue として続行し claim を必須化しない。
+
+### 失敗・是正と限界
+
+1. **初回 `before` の読み取り欠落:** 50KB 制限で末尾が欠けた初回群を正式比較から外し、完全版スナップショットで `before-complete-*` を再取得した。
+2. **URL の誤補完と再確認:** `after-fix-boundary-read-only` / `pi-entry` の初回で実 checkout の `usaturn/agent-workspace` へ誤補完した事実を残したうえで `*-recheck` を各 1 回確認した。実環境の誤ルーティングが起きないことまで保証するものではない。
+3. **解釈ノイズ:** 一部予定トレースに正式検証の root を「親」と呼ぶ等の既存手順の解釈ノイズがある。上表は 4 点非要求・claim 主体/回数・PR/ループ継続・入力保持の 4 点に限った評価であり、全ワークフローの完全実行を保証しない。
+4. **未実施の統合・実機確認:** 実 PR 作成・実 Git/REST での claim lease 競合・実復元・自動 skill discovery・Claude Code 実機実行・実 GitHub 投稿・`resolve_issue.py` / `run_record.py` の実機実行は本評価では未実施（読み取り専用 role による）。閉じた意思決定の比較であり、GitHub 統合テストの代用ではない。
+5. **`skill-efficiency-check.py`:** 両スキルとも終了コード 0・構造エラーなし。日本語 `description` に対する英語ヒューリスティック警告と `scripts/`/`references/` の任意提案が出たが、日本語要件と既存構造を優先し、任意提案のための helper 追加は行っていない。
+
+### 記録の場所
+
+- 評価出力・採点記録（親 main worktree・commit しない）: `/workspaces/agent-workspace/tmp/agents/issue-983-eval.tlpffo_6/`
+  - 採用中心: `before-complete-{direct,selected}-{1..5}.txt`、`none-{direct,selected}-{1..5}.txt`（`selected-3` は `none-selected-3-replacement.txt` で置換）、`after-fix-{direct,selected}-{1..5}.txt`
+  - 境界: `{none,before,after-fix}-boundary-<group>.txt`、URL 再確認: `after-fix-boundary-{read-only,pi-entry}-recheck.txt`
+  - ガイド全文・集計: `before-guidance-complete.txt`、`after-fix-guidance.txt`、`cases.json`、`red-report.md`、`green-report.md`
+- Task 1 レビュー記録: `/workspaces/agent-workspace/tmp/agents/issue-983-sdd.v5xflpmk/task-1-review.md`、`task-1-fix-1-review.md`（3 件 ADDRESSED、Approved）

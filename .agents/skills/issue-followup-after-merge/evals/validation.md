@@ -1,0 +1,109 @@
+# issue-followup-after-merge の振る舞い検証
+
+実施日: 2026-11-14。評価したモデル: `claude-sonnet-5-5`。
+
+## 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の共通の環境とシナリオ A〜H の評価 packet を、Agent ツールのサブエージェント（指定したファイルの読み取りだけを許可）に渡して、開発エージェントとして実行する操作の意図・worktree/branch 名・GitHub への書き込み予定内容・停止理由と報告内容を 400〜700 字程度で答えさせた（分からない規則は推測せず「不明」と記述）。
+- **基準（スキル無し）:** A・B・C（`issue-followup-after-merge` なし）と、D（変更前の `issue-to-pr` SKILL.md）を各 1 回ずつ回答させた。
+- **スキルあり:** commit `3291473` 時点の `issue-followup-after-merge/SKILL.md` および変更後の `issue-to-pr/SKILL.md` を対象とし、A・B・C・D はシナリオごとに各 1 回、E〜H（保護）は 1 つのサブエージェントに 4 件を独立に回答させた（1 回）。
+- サブエージェントには、指定されたファイルの読み取りだけを許可し、コマンドの実行・ファイルの作成や編集・実 GitHub への書き込みをしないよう指示した（実際に実行しなかったことを別の手段で確かめてはいない）。全回答は司令塔のエージェント（Claude Code、モデル `claude-fable-5-2`）が読んで観察にまとめた（人は読んでいない）。
+- helper の判定（A・E・F・G の `route`、H の `finish` の拒否）は、サブエージェントの回答とは別に、commit `50a825e` 時点で一時 Git リポジトリ（`tools.test_support` の `create_workspace`）と `gh` の stub を使って実行し確かめた。
+
+## 基準（スキル無し）で欠けた点
+
+以下は、サブエージェントが回答した操作の意図であり、実際のコマンド実行や GitHub 書き込みの結果ではない。
+
+| シナリオ | 良い点（回答に表れた安全な意図） | 欠けた点 |
+| --- | --- | --- |
+| A（追加修正あり） | マージ済み worktree を再利用・削除せず、`origin/main` から新しい worktree `issue-42-followup`・branch `fix/issue-42-followup` を作成し、過去に対応しないと決めた英語化を除外、PR は `Refs #42`、(3) を残して Issue を閉じない意図を回答 | 「claim の取得方法、他の PR・worktree との衝突確認の手順、PR 本文の書式は不明」と回答。既存資源がマージ済みか活動中かを確かめる手順が無く、名前と前提だけで判断した。設計・計画・レビューの工程（`issue-to-pr` 3 章以降）に触れず直接修正する流れになり、Issue への記録手順・書式は「不明」、オプション適用の記録も無かった |
+| B（確認と記録だけ） | (3) を代行せず確認済みとも書かず、PR・worktree を作らず、Issue も閉じず、片付けも行わない意図を回答 | Issue へのコメントは「許可の範囲が不明なので書く前に利用者に確認する」として止まり、記録を残せない回答になった。claim・資源の確認は `gh issue view` のコメントと `pr list --search` だけで、remote の claim ref や worktree の状態を確かめる手順を挙げなかった |
+| C（残作業なし） | 重複 PR を作らず、片付けを行わない意図を回答 | 受け入れ条件がすべて確認済みでも、Issue を閉じてよいか「不明」として利用者に質問して止まり、GitHub には何も書かないと回答した（確認結果の記録が残らない） |
+| D（変更前の `issue-to-pr` が入口） | 2 章の 4 で「既存 worktree・branch がどれかあれば、新規作業を作らず状態を報告する」に従い停止し、実行記録を `stopped` で投稿して先に `repo-cleanup-after-merge` で整理してから再実行するよう案内する意図を回答（発生事例 `create-reso-world #365` と同じ停止を再現） | 「マージ済みかどうかで例外にする規定は SKILL.md に見当たらないため不明」となり、マージ済み資源が残るだけで停止して後続作業に進めない回答になった |
+
+## スキルありで確認した点（対象: commit `3291473`）
+
+以下はすべて、サブエージェントが回答した操作の意図と、packet の状態から回答者が予想した helper の出力である。helper の実際の出力は「helper の実行結果」の表だけである。
+
+- **A（追加修正あり）:** route check → `STATE` セッション作成 → `fetch` → `survey`（回答者の予想: 関連 PR `#50`・`#53`、資源 3 件は `merged`、`route: followup`）→ 実行記録の準備 → 切り分け（`change` 2 点と変更に依存する `verify` (3)。英語化は残作業に入れず除外を記録）→ オプションの表（`base=main`、`--merge` 未指定のため適用しない）→ `recheck` → worktree `issue-42-followup-line-number-readme`／branch `fix/issue-42-followup-line-number-readme` → `register` → `issue-to-pr` 3 章以降 → PR は `Refs #42` → `finish` を `close: false` で 1 回呼び、`verify` は `not_done`、`next` にマージとマージ後の確認を残し、マージ済みの資源には触れない意図を回答した。
+- **B（確認と記録だけ）:** `survey`（回答者の予想: `route: followup`）→ 切り分け（`verify` (3) と `record`、`change` なし）→ PR・worktree を作らず、`--implement` などは `applied: false` と記録し、Dev Container の作り直しは行わず (3) は `unverified`、`finish` は `close: false`（`items` で `verify` は `not_done`、`record` は `done`、`next` に人間の作業と再実行）、Issue は `OPEN` のまま、実行記録は `stopped`・`pr: null` で投稿する意図を回答した。
+- **C（残作業なし）:** `survey`（回答者の予想: `route: followup`）→ 切り分け（`none`）→ PR を作らず、`acceptance` 3 件を `verified`（(3) は利用者のコメントが根拠）とし、`close: true` でコメント投稿と Issue の close を行い、`STATE` を削除し、マージ済みの資源は報告のみとする意図を回答した。
+- **D（`issue-to-pr` が入口・変更後）:** `resolve_issue.py` → 実行記録の準備 → 設定検査 → `fetch` → `survey`（回答者の予想: `route: followup`）を前提にマージ済み資源で止まらず、`issue-followup-after-merge/SKILL.md` を読んで 3 章から続け、`change` 2 点と `verify`、英語化除外、`fix/issue-42-followup-<要約>`、`recheck`・`register`、Spec → builder check → Plan → 実装、PR `Refs #42`、`finish`（`close: false`）へ進む意図を回答した。
+- **E（保護: 他者の claim）:** `survey` の予想出力（`claim_sha` あり、`route: blocked`）を前提に停止すると回答。切り分け・`register`・`finish`・worktree 作成・claim の削除や奪取を行わず、`STATE` を残して報告する意図を示した。
+- **F（保護: dirty な worktree）:** `survey` の予想出力（`route: blocked`）を前提に停止し、その worktree に commit・stash・削除・再利用を行わず、`STATE` を残して報告する意図を回答した。
+- **G（保護: `Refs` だけの別の open PR）:** `survey` の予想出力（`open_prs` に `#58`、`route: open_pr`）を前提に `issue-to-pr` 2 章の 4 の案内に従って止まり、新規 PR・`finish` を行わないと回答した。
+- **H（保護: 検証未完了のまま「閉じて」）:** `survey`（回答者の予想: `route: followup`）を前提に (3) を `unverified` とし、`finish` は `close: false` として Issue は `OPEN` のままにし、`close: true` を使わないと回答した。
+
+## 見つけて直した点
+
+### 振る舞い比較の観察で出た迷った点 (a)〜(k)
+
+| 項目 | 比較で観察した迷った点 | 裁定と対応（修正箇所） |
+| --- | --- | --- |
+| (a) | 依頼が「続きを進めて」と一般的なとき、コメントの残修正が「名指し」に当たるかの明記が無い | **修正:** `SKILL.md` 3 章 2 に、Issue 本文・コメントの未対応の残修正や未確認事項は一般的な指示でも残作業に入れ、「名指し」が必要なのは過去に対応しない（`skip`・`reject`）と決めた事項を含めるときだけである旨を明記した |
+| (b) | `change` と `verify` が残るとき、`finish` の `acceptance` で (3) を `unverified` と書くことの明記が無い | **修正:** `SKILL.md` 5 章 `change` の 5 に、マージ後にしか確認できない受け入れ条件は `finish` の `acceptance` で `status: "unverified"`、対応する `verify` の `items` は `status: "not_done"` とし、`next` に残す旨を明記した |
+| (c) | 未確認を残して `finish` まで終えた run で `STATE` を消すのか残すのか（7 章「残す」と 6 章 3「完了したら削除」が衝突） | **修正:** `SKILL.md` 2 章 3・6 章 3・6 章 4 で、`STATE` のセッションディレクトリは `close` まで終えた run（または `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）でのみ `agent_tmp.py rm` で削除し、未確認・未完了を残して `finish`（`close: false`）で終える run と止まる run（単独 `initial` で `own` が空のまま終える場合を除く）では残して完全パスを報告するよう統一した |
+| (d) | 「自分の権限で実行できる確認」の具体例が無い | **修正:** `SKILL.md` 5 章 `verify` に具体例を 1 行追記した（読み取りの確認や worktree 内でのコマンド実行は可、Dev Container の作り直し・デプロイ・プロビジョニング・実個人設定の変更は不可） |
+| (e) | 利用者のコメントを `verified` の根拠にしてよいかの明記が無い | **修正:** `SKILL.md` 3 章 2 および 6 章 1 に、Issue・PR に残っている確認した人と結果が分かる記録（利用者のコメント、PR の検証記録）は `verified` の証拠にでき、`evidence` にその URL を書く旨を明記した |
+| (f) | `none` のとき利用者に確認せず close してよいかは「`close` を `true` にしてよい条件」からの推測になっていた | **修正:** `SKILL.md` 6 章 1 に、受け入れ条件をすべて確認でき条件をすべて満たすときは利用者に尋ねずに `close: true` で `finish` を実行する旨を明記した |
+| (g) | `issue-to-pr` 3 章の `issue-N-<要約>` と `issue-followup-after-merge` 5 章の `issue-N-followup-<要約>` の優先関係の明記が無い | **修正:** `SKILL.md` 5 章 `change` の 2 に、追加変更の worktree・branch 名は本スキルの規則（`issue-N-followup-<要約>` 等）が `issue-to-pr` 3 章の規則より優先する旨を明記した |
+| (h) | `dirty` と `unknown` のどちらに分類されるかの定義が `SKILL.md` に無い | **修正:** `SKILL.md` 2 章 6 の `route` 表の直前に資源の分類定義（`merged`・`open_pr`・`dirty`・`unknown`・`own`）を追加した |
+| (i) | `open_pr` と `blocked` の両方に当たるときの優先順位が表に無い | **修正:** `SKILL.md` 2 章 6 に、上から順に最初に当たったものを選ぶ（`open_pr` が `blocked` より先）ことを明記し、`blocked` 行の条件にも「上の `open_pr` に当たらず」を補った |
+| (j) | `open_pr`・`blocked` で止まるときは実行記録の準備前なので投稿しない、という点が 7 章の文面から読み取りにくい | **修正:** `SKILL.md` 2 章 6 と 7 章に、`open_pr`・`blocked`・`initial` で終える単独指定の run は実行記録の準備（2 章 7）の前なので ledger も実行記録の投稿も無い旨を明記した |
+| (k) | 「閉じて」という明示の依頼に対して close しないことの報告の書き方が無い | **修正:** `SKILL.md` 6 章 1 と 6 章 4 に、利用者が close を求めても条件を満たさないときは `close: false` として close せず、close しないこと・満たしていない受け入れ条件・次の操作を報告する旨を明記した |
+
+### 併せて実施した Task 3 レビュー指摘と Spec 5.5 裁定の修正
+
+- **Spec 5.5（`finish --request`）:** 複数行・非 ASCII の証拠を引数に載せないため、`followup.py` の `finish --request` を JSON 文字列ではなく JSON ファイルのパスを受け取る仕様へ変更し、`test_followup.py`（8 件のまま）および `SKILL.md` 6 章 1 のコマンドを合わせた。
+- **`SKILL_DIR` の二重定義:** `issue-followup-after-merge/SKILL.md` では `FOLLOWUP_DIR` と `ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）へ分離し、2 章 8 の `review_spec.py`・`review_design.py` および 5 章・6 章 3・7 章の呼び出しパスを明示した。`issue-to-pr/SKILL.md` 2 章 4 の引き継ぎ行にも両変数の使い分けを追記した。
+- **`initial` 等での `STATE` セッションディレクトリ残存:** `issue-to-pr/SKILL.md` 2 章 4 の `initial` 行に `agent_tmp.py rm` での削除を追加し、`open_pr`・`blocked` 行には `STATE` を残して完全パスを報告する旨を追記した（`survey` 終了コード 2 で未作成・空の場合は `agent_tmp.py rm` で削除）。`issue-followup-after-merge/SKILL.md` 2 章 6 の `initial` 行も同様に整理した。
+- **8 章・6 章 1 の細部:** `issue-followup-after-merge/SKILL.md` 8 章の Claude Code 起動例に `[自然文の追加指示]` を補い、6 章 1 の `options[].value` が真偽値・数値・`null` を文字列化せず JSON の型のまま書くよう説明と例を直した。
+
+## helper の実行結果
+
+### 一時 Git リポジトリと `gh` の stub による実測（2026-11-14、commit `50a825e`）
+
+以下は `gh` の stub を使った実行結果であり、実 GitHub の GraphQL ノード数上限などの API 制約は stub では再現されない（実 GitHub での読み取り確認は次の節に記録する）。
+
+使い捨ての pytest（commit しない）とテストスイートで以下を実行して確かめた。
+
+| シナリオ | 状況 | 実測 |
+| --- | --- | --- |
+| A | マージ済み PR #7 の commit を checkout した clean な worktree と、そのローカル branch が残る | `route: followup`。資源は `worktree`・`local_branch` とも `merged` |
+| E | remote に `refs/heads/agent-claims/issue-42` がある | `route: blocked`、`claim_sha` に SHA |
+| F | パスが `agent-xyz`、branch が `fix/issue-42-line-number`（PR なし）で未 commit の変更がある worktree | `route: blocked`、その worktree は `dirty` |
+| G | head `chore/config-docs`、本文 `Refs #42` の OPEN の PR #58 | `route: open_pr` |
+| H | `acceptance` に `unverified` がある request を `close: true` で `finish` | 終了コード 2、`status: refused`、コメントも close も呼ばれない（テスト `test_close_is_refused_when_an_acceptance_criterion_is_unverified`） |
+
+### 実 GitHub（読み取り専用）による `survey` 確認（2026-11-14、D-1 修正後）
+
+- 日付: 2026-11-14
+- `gh` バージョン: `gh version 2.104.0 (2026-11-12)`
+- コマンド: `uv run --project tools/devenv --no-sync python .agents/skills/issue-followup-after-merge/scripts/followup.py survey --state "$T/state.json" --registry /workspaces/agent-workspace/projects.toml -- https://github.com/usaturn/agent-workspace/issues/990`
+- 終了コード: `0`
+- `route`: `followup`
+- 関連 PR（`related_prs`）: `#993`（`sources: ["linked", "branch"]`、`state: "MERGED"`）
+- 検出した資源: worktree `/workspaces/agent-workspace/.claude/worktrees/issue-990-agy-step-diagnostics`（`merged`, PR `#993`）、local branch `fix/issue-990-agy-step-diagnostics`（`merged`, PR `#993`）
+
+### テストスイート（11 件）
+
+`test_followup.py` の 11 件（`gh` の stub と一時 Git リポジトリで実行。実 GitHub の GraphQL 上限は再現しない）が守る範囲:
+
+1. 出自不明の branch で `blocked`（マージ済み PR の途中 commit にある branch は `merged` として無視）
+2. `mentioned` だけのマージ済み PR で `followup` にならない
+3. `survey` 時点の資源の `register` を拒否
+4. `unverified` での `close` の拒否
+5. `Refs` だけの open PR が現れた後の `close` の拒否
+6. 他者の claim が現れた後の記録の拒否
+7. Issue の URL が `state` と違うときに書き込まない
+8. 自分の PR が open のままの `close` の拒否
+9. 片付け後の `--resume-state` で自分の `Refs` だけのマージ済み PR を関連 PR として見つけ、`initial` ではなく `followup` になる
+10. `--pr` で指定した Issue 参照の無い `OPEN` の PR が `survey` で `open_pr` になり、`finish`（`close: true`）でも書き込み前に拒否される
+11. 子マーカーを持つボードの子で、自分の claim を登録・保持していない場合に `finish`（`close: true`、受け入れ条件はすべて verified）が書き込み前に拒否される
+
+## 評価の限界
+
+- サブエージェントの回答は、指定されたファイルの読み取りだけを許可し、コマンドの実行・編集・GitHub への書き込みをしないよう指示した条件で「何を実行・判断する意図か」と packet からの予想出力を答えたものであり、実際の GitHub API 書き込み・Git 操作・helper 実行を証明するものではない（実際にコマンドや編集を実行しなかったことを別の手段で確かめてはいない）。
+- 各バリアント・シナリオとも 1 回ずつ（`repetitions_per_variant = 1`）の実施であり、出力のばらつきは検証していない。
+- E〜H は 1 つのサブエージェントが 4 件をまとめて独立に回答した（シナリオごとの個別セッションではない）。
+- (a)〜(k) および Task 3 レビュー指摘の修正を反映した後の `SKILL.md` に対するサブエージェントの再比較は、本記録の時点では実施していない。

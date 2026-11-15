@@ -307,3 +307,55 @@ def test_git_common_dir_ignores_ambient_git_routing(
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"GIT_DIR": str(other / ".git")})
     assert workspace.git_common_dir(repository) == (repository / ".git").resolve()
+
+
+def test_prepare_worktree_preflight_reports_finite_reasons_without_leaking_paths(
+    repository: Path, tmp_path: Path
+) -> None:
+    commit = resolve_revision(repository)
+    existing = tmp_path / "already-here-secret-path"
+    existing.mkdir()
+    with pytest.raises(WorkspaceError) as existing_error:
+        asyncio.run(
+            workspace.prepare_worktree(
+                repository,
+                commit,
+                existing,
+                deadline_seconds=3,
+                cancel=threading.Event(),
+                stdout_path=tmp_path / "existing.stdout.log",
+                stderr_path=tmp_path / "existing.stderr.log",
+            )
+        )
+    assert getattr(existing_error.value, "preparation_reason", None) == "destination_exists"
+    assert str(existing) not in str(existing_error.value)
+
+    with pytest.raises(WorkspaceError) as revision_error:
+        asyncio.run(
+            workspace.prepare_worktree(
+                repository,
+                "not-a-commit-sha",
+                tmp_path / "fresh",
+                deadline_seconds=3,
+                cancel=threading.Event(),
+                stdout_path=tmp_path / "rev.stdout.log",
+                stderr_path=tmp_path / "rev.stderr.log",
+            )
+        )
+    assert getattr(revision_error.value, "preparation_reason", None) == "revision_invalid"
+
+    # Real Git failure returns ProcessResult (exit_code=128) without raising.
+    stale = create_worktree(repository, "HEAD", tmp_path / "stale-worktree")
+    shutil.rmtree(stale)
+    result = asyncio.run(
+        workspace.prepare_worktree(
+            repository,
+            commit,
+            stale,
+            deadline_seconds=3,
+            cancel=threading.Event(),
+            stdout_path=tmp_path / "stale.stdout.log",
+            stderr_path=tmp_path / "stale.stderr.log",
+        )
+    )
+    assert result.state == "response_failed" and result.exit_code == 128 and result.stop_confirmed

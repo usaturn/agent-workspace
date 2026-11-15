@@ -184,11 +184,15 @@ def test_collect_rejects_complete_result_inside_malformed_wrapper(context: Adapt
         "incomplete": [],
         "retained_paths": [],
     }
-    text = "```json\n" + "{note: src/* c } */ result: " + json.dumps(inner) + "}\n```"
-    outcome = _collect(context, _result(text))
-    assert outcome.receipt is not None
-    assert outcome.receipt.status == "response_failed"
-    assert outcome.receipt.payload is None
+    result = json.dumps(inner)
+    for text in (
+        "```json\n" + "{note: src/* c } */ a:\u3000'}', result: " + result + "}\n```",
+        "{// note: }\nresult: " + result + "}",
+    ):
+        outcome = _collect(context, _result(text))
+        assert outcome.receipt is not None
+        assert outcome.receipt.status == "response_failed"
+        assert outcome.receipt.payload is None
 
 
 def test_collect_rejects_broken_correction_past_unclosed_quoted_example(context: AdapterContext) -> None:
@@ -221,6 +225,27 @@ def test_collect_rejects_broken_correction_inside_fence_crossed_by_inline_span(c
     text = (
         ">     ```json\n>     " + json.dumps(done) + "\n>     ```\n"
         'Fix `name is required:\n>     ```json\n>     {"status": 123\n>     ```\n'
+        "Then `pytest` later."
+    )
+    outcome = _collect(context, _result(text))
+    assert outcome.receipt is not None
+    assert outcome.receipt.status == "response_failed"
+    assert outcome.receipt.payload is None
+
+
+def test_collect_rejects_broken_correction_in_list_item_fence_crossed_by_inline_span(context: AdapterContext) -> None:
+    done: dict[str, object] = {
+        "status": "DONE",
+        "commit": None,
+        "changed_files": [],
+        "commands": [],
+        "concerns": [],
+        "incomplete": [],
+        "retained_paths": [],
+    }
+    text = (
+        "```json\n" + json.dumps(done) + "\n```\n"
+        'Fix `name is required:\n> - ```json\n>   {"status": `BLOCKED`}\n>   ```\n'
         "Then `pytest` later."
     )
     outcome = _collect(context, _result(text))

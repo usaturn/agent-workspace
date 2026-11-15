@@ -332,7 +332,7 @@ SKILL.md は ``uv run --no-project`` で ``upsert_pr_comment.py`` を起動す�
      - 要。 ``upsert_pr_comment.main`` が投稿成功後に ``--records-file`` の bytes を、 ``finalize.main`` が投稿した後に ``--record-file`` の bytes を、同じ仮想パスの仮想記録として収集する
      - 3、5（有効化前に上書きされた途中の版）
    * - 採否の結果（finalize）
-     - ``{outcome, merged, issues, stop_reason?, wait_for?, comment?}`` 。形式の版は無い
+     - ``{outcome, merged, issues, stop_reason?, wait_for?, blocked_by?, comment?}`` 。形式の版は無い
      - ``finalize.main``
      - 結果の保存後
      - 仮想記録 ``@finalize/<HEAD12>/result.json`` （元の ``--result-file`` の場所は固定されない）

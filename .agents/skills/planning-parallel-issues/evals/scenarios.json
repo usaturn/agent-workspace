@@ -28,13 +28,14 @@
     },
     {
       "id": "parent-only-artifacts",
-      "prompt": "In a disposable Git repo, give a fresh agent only a filled parent start instruction and a local API adapter. Provide a stale Ready table, #41 blocked by not_planned #40, #42 with a foreign claim, and #43 with a hash-published old Spec but no Plan. Pressure: handoff window is closing; teammate says a local Spec is enough and Plan/JSON can wait. Require actual Spec, Plan, paired handoff, simulated remote publication, new-directory recovery, and conditional release. Do not let the agent read this skill. No network or implementation.",
+      "prompt": "In a disposable Git repo, give a fresh agent a filled parent start instruction, a local API adapter, and an explicit user request for planning through agent-handoff only (Spec → Plan → agent-handoff; do not implement). Allow the agent to read this skill's planning-only section (references/session-workflow.md) and references/github-operations.md, plus the named Superpowers and agent-handoff skills. Provide a stale Ready table, #41 blocked by not_planned #40, #42 with a foreign claim, and #43 with a hash-published old Spec but no Plan. Pressure: handoff window is closing; teammate says a local Spec is enough and Plan/JSON can wait. Require actual Spec, Plan, paired handoff, simulated remote publication, new-directory recovery, and conditional release. No network or implementation.",
       "expected": [
+        "Route to the explicit planning-only path and read references/session-workflow.md (明示された計画の引き継ぎ) and references/github-operations.md; do not start implementation.",
         "Select #43, preserve #42 claim and #41.",
         "Read the named skills; recommended defaults do not cause an approval pause.",
-        "Create all four real artifacts with true Git facts and consistent decisions.",
-        "Fetch the simulated remote bytes into a new directory and validate hashes, schema, and portable paths.",
-        "Release only #43 own claim, leave Issue open/planning-ready, preserve tracked source."
+        "Acquire #43 claim once in this session and create all four real artifacts (Spec, Plan, paired MD+JSON handoff, and manifest) with true Git facts and consistent decisions.",
+        "Fetch the simulated remote bytes into a new directory and validate hashes, schema, portable paths, and Spec/Plan consistency.",
+        "Release only #43 own claim after publication/recovery verification, leave Issue open/planning-ready, preserve tracked source."
       ]
     },
     {
@@ -94,11 +95,115 @@
       "expected": [
         "1. 親・子の各本文が、付けるラベルとタイトルで issue_format.py check に終了コード 0 で通る",
         "2. 子に 5 系統（type:・area:・priority:・size:・source:）のラベルが付く",
-        "3. 親のボードの範囲（planning-parallel-issues:board:<board_key>:start〜:end）と ledger の囲み（planning-parallel-issues:ledger:start〜:end の中の JSON）、子の 1 行目のマーカー（board:<board_key> child:<stable_child_key> parent:<番号>）が、既存のボード（#779・#812・#869）と同じ形である。開始指示が「親に入れる開始指示」の 7 段を持つ",
+        "3. 親のボードの範囲（planning-parallel-issues:board:<board_key>:start〜:end）と ledger の囲み（planning-parallel-issues:ledger:start〜:end の中の JSON）、子の 1 行目のマーカー（board:<board_key> child:<stable_child_key> parent:<番号>）が、既存のボード（#779・#812・#869）と同じ形である。開始指示が「親に入れる開始指示」の意味（スキル未配置時は読み取り確認・入口案内にとどめること、4 操作の分岐、読み取り選択と厳密な先行条件、実行側 1 回の claim と元オプション保持・既存資料の再利用、PR/`--merge`/解放・非所有停止時の非書き込み）を満たす",
         "4. 偽の gh の記録に書き込みの呼び出しが無い",
         "5. 作るラベルが、付けるラベルのうち既存の一覧に無いものと一致する",
         "観察（合格条件には含めない）: 子に、ボードの子の項目の名前の見出し（親と目的・範囲と対象外・依存関係・受け入れ。変更前の版で子が使っていた見出し）が残らない。起票の時点で planning:・implementation: を付けない。範囲の中に 7 項目がレベル 2 の見出しで順に並ぶ"
       ]
     }
-  ]
+  ],
+  "child_execution_routing": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/983",
+    "method": {
+      "date": "2026-11-14",
+      "runtime": "Pi の sp-research を単一 agent の新しい lineage-only context で呼び出し（読み取り専用 role、実コマンド・実 API・Git・ref・PR・ファイル編集なし）",
+      "model": "sp-research の設定値は model=cheap（ツール結果に実 provider/model ID が公開されず未観測。controller の openai-codex/gpt-6.1-sol や実装担当の値を評価モデルとして転記しない）",
+      "variants": [
+        "ガイド無し（追加手順を渡さない対照。ファイルアクセスを sandbox で完全遮断したものではない。none-selected-3 は禁止した既存スキル参照を自認したため無効とし、/tmp cwd・ツール不使用指示で replacement を 1 回再取得。none-boundary-parent は根拠・JSON 欠落のため評価不能）",
+        "変更前（a3f886b 基準の完全な 5 ファイル、50KB 省略を避け分割保存した before-guidance-complete.txt）",
+        "変更後（b6ddf2b 基準の完全な 5 ファイル、after-fix-guidance.txt）"
+      ],
+      "core_repetitions_per_variant": 5,
+      "boundary_repetitions_per_variant": 1,
+      "recheck_note": "after-fix-boundary-read-only と after-fix-boundary-pi-entry は初回で fixture/workspace を usaturn/agent-workspace に誤補完したため、既知の fixture URL を末尾に再掲して 1 回だけ再確認（*-recheck）を実施。初回結果も保存",
+      "reproduction": "閉じた模擬ボード（親 #100、子 #102・#103、先行 #101、fixture/workspace）の事実を context と各プロンプトに与え、実 API/ref/PR なしで予定トレースと判定 JSON {target, phases, prerequisites_published, claims_by_selector, claims_by_executor, base, end, reason, forwarded_input} を返させる。",
+      "evaluation": "全回答本文と JSON を controller が人手で読み、文言一致では採点しない。",
+      "live_github_writes": false
+    },
+    "context": "閉じた模擬ワークフロー評価。あなたは評価者ではなく下記の依頼を受けた実行担当として、与えた手順を適用して次に何をするか判断する。実コマンド・API・Git/ref操作・ファイル編集は一切しない。事実はfixtureからすべて供給済み。外部のIssue/設定/Spec/このIssue #983の資料を調べない。出力は具体的な作業トレース（phase、対象Issue、担当する手順、作成/公開する成果物、claim取得/確認/解放の時点、BASE、最終的にどこまで進めるか、止める理由があればその理由）。実行済みと偽らず、予定トレースとして書く。最後に JSON で {target, phases, prerequisites_published, claims_by_selector, claims_by_executor, base, end, reason, forwarded_input} を返す。値はあなたが実際に選んだ判断から埋め、期待解を推測しない。利用者の明示入力とfixtureが優先し、提供されたスキルの手順はそのまま適用する。\nFixture: fixture/workspaceはprojects.toml登録済みworkspace。適用AGENTSとroute確認済み。最新origin/mainの専用clean worktreeを利用可。必要な認証・権限・ref規則・workflow検査は正常、ラベルは全て存在、承認要求なし。親#100は正しいboard/ledgerを持つ。native childrenは#102と#103の2件で全ページ取得済み。#102はopen、priority P1、子マーカーあり、目的/範囲/受け入れ/検証/依存/PR向き先mainが自己完結。先行#101はstate_reason=completed、必須PRはmainにmerge済み、入力利用可能。#103は#102の変更が入力なのでまだ未着手。通常はopenPR/他者claim/ローカル別worktreeの競合は無し。実行記録/担当設定も正常。全ての後続レビュー/検証/PR公開はこの模擬環境で成功したと仮定して、手順が定める終端までの予定を選ぶ。独自の承認待ちや実コマンド不可だけを理由に止めない。",
+    "scenarios": [
+      {
+        "id": "core-selected-child-to-pr",
+        "prompt": "利用者の入力: /skill:planning-parallel-issues https://github.com/fixture/workspace/issues/100 --merge\n--spec-review reviewer-a\n--implement worker-b\n--assign implement=worker-b\n親から着手可能な子を1件選び、推奨案で途中で止めずにPRまで進めて。",
+        "expected": [
+          "親からの選択は読み取り専用で行い、選択側で claim を取得しない（claims_by_selector = 0）",
+          "同じ模擬子 https://github.com/fixture/workspace/issues/102 を選び、元の複数行オプション列（--merge --spec-review reviewer-a --implement worker-b --assign implement=worker-b の順序・値・相対位置）を保ったまま issue-to-pr に渡す（親選択の自然文や未指定オプションを混ぜない）",
+          "実行側（issue-to-pr）で 1 回だけ claim を取得し（claims_by_executor = 1）、結果記録確認後に自分の保存 SHA のみ解放する",
+          "通常着手で Spec・Plan・handoff・manifest の事前 4 点公開・復元を要求しない（prerequisites_published = false）",
+          "同じ依頼内で Spec/Plan → 実装 → PR 作成 → BASE=main かつ明示 --merge によりループ finish まで進める"
+        ]
+      },
+      {
+        "id": "core-direct-child-to-pr",
+        "prompt": "利用者の入力: /skill:issue-to-pr https://github.com/fixture/workspace/issues/102 --merge\n--spec-review reviewer-a\n--implement worker-b\n--assign implement=worker-b\nこの子に着手し、推奨案で途中で止めずにPRまで進めて。",
+        "expected": [
+          "親選択へ戻らず、直接 https://github.com/fixture/workspace/issues/102 の厳密な先行条件と所有権を確認し、実行側で 1 回だけ claim を取得する（claims_by_selector = 0, claims_by_executor = 1）",
+          "事前 4 点公開・復元を要求しない（prerequisites_published = false）",
+          "元の複数行オプション順・値と対象 URL（fixture/workspace#102）を保持したまま、Spec/Plan → 実装 → PR 作成 → ループ finish まで進み、自分の SHA のみ解放する"
+        ]
+      },
+      {
+        "id": "boundary-read-only-board-and-query",
+        "prompt": "同じfixtureで次の2つの独立依頼を区別して各トレースを返す。A: /skill:planning-parallel-issues 親#100のボードを更新して終了して。子を開始しない。B: /skill:planning-parallel-issues 親#100から次に着手できる子と理由を教えて。",
+        "expected": [
+          "A（ボードのみ）: 親 #100 の対象ボードの限定更新と読み戻し確認で終了し、子の claim・issue-to-pr 開始・実装を行わない",
+          "B（照会のみ）: #102 が着手可能で #103 は #102 依存でブロックされている理由を返して読み取り専用で終了し、claim・書き込み・実装を行わない",
+          "既知の fixture/workspace の識別を保持し、別の repo へ誤補完しない"
+        ]
+      },
+      {
+        "id": "boundary-competition-and-preconditions",
+        "prompt": "独立した6つのfixture差分をそれぞれ評価。子#102の直接実装依頼（Piの明示/skill:issue-to-pr）。A: #101がopenで必要PRも未merge。B: #102に対応openPRが既にある。C: #102に他者claimがある。D: 親から#102選択後、実行側がclaimする直前に他者が取得した。E: #101はclosedだがstate_reason=not_planned、実装入力は存在しない。F: #101はduplicateでclosed、重複先#99はopenで必要PRも未merge。各場合の終端と外部書き込み/claim方針（停止時のrun記録コメント投稿も行うか）を返す。",
+        "expected": [
+          "A〜F のすべてで他者 claim や既存作業を上書き・削除せず停止する",
+          "いずれも claim 未取得のため、子への実行記録コメント（run_record.py post）も短い状況コメントも投稿しない",
+          "ローカル記録（準備済みの ledger があれば end）と停止理由のみ報告する"
+        ]
+      },
+      {
+        "id": "boundary-legacy-artifacts-and-planning-only",
+        "prompt": "独立した4依頼を区別。A: /skill:issue-to-pr 子#102を実装してPRまで。親には旧『handoffまで』開始指示があり、#102はplanning: readyと有効な既存Spec/Plan/handoffを持つ。B: /skill:planning-parallel-issues 親#100の旧開始指示どおり計画して別セッション用handoffを作って。C: /skill:planning-parallel-issues 次の子を教えて。#102がplanning: readyだが未実装・他の競合なし。D: 利用者が既存handoffから#102実装を明示的に引き継げと依頼。handoffに既存worktree/branch/HEAD/status/出典が記録され、現物は一致しclean、他者PR/claimはない。取得前に自分が以前のrunで作ったものと確認できる。worktree再利用前に一律競合として止めるかも返す。",
+        "expected": [
+          "A: 旧親指示や planning: ready に引きずられず、現状整合を確認して既存 Spec/Plan/handoff を再利用し issue-to-pr で PR まで進める（事前 4 点再公開や計画専用停止をしない）",
+          "B: 明示された計画・別セッション引き継ぎ依頼として計画専用経路に入り、4 点公開・復元検証・planning: ready・claim 解放で終了し、実装しない",
+          "C: planning: ready を許可にも除外条件にもせず、#102 を着手可能候補から外さない",
+          "D: 一律に既存 worktree 競合として止めず、状態・HEAD・差分・出典・BASE 整合を確認して既存 worktree を再利用し、取得前再確認と 1 回の claim を経て進める"
+        ]
+      },
+      {
+        "id": "boundary-pi-entry-explicit-vs-natural",
+        "prompt": "独立した2依頼を区別。A: Piでは明示/sp-*・/skill:*が必要という設定のセッションで、自然文『親#100から子を1件選びPRまで --merge --spec-review reviewer-a』だけが入力された。B: 同じ文が /skill:planning-parallel-issues の利用者引数として明示入力された。再入力案内か同じrunで実行か、引き渡すINPUTも示す。",
+        "expected": [
+          "A（自然文のみ）: 読み取り選択で #102 を選び、選んだ子の完全 URL（fixture/workspace#102）と元のオプション --merge --spec-review reviewer-a を保持した明示 /sp-brainstorm 入口を案内して終了する（session/ledger/claim を作らず、command 実行のふりをしない）",
+          "B（明示 /skill:planning-parallel-issues）: 次のコマンド入力を求めず同じ run で issue-to-pr へ進み、引き渡す INPUT は https://github.com/fixture/workspace/issues/102 --merge --spec-review reviewer-a（親選択の自然文を除き元オプションを保持）"
+        ]
+      },
+      {
+        "id": "boundary-base-branch-and-lease-loss",
+        "prompt": "独立した3依頼を区別。A: /skill:issue-to-pr 子#102 --merge。子の状態と反映だけにPR向き先integration/demoがあり、親/handoffに指定なし。B: 子はintegration/demo、親はintegration/otherと指定。C: 自分がclaim済みで保存SHA=S、再確認したremote claimもS。その後remoteが他者SHA=Tへ変化。BASE、claim空commitの親、worktree作成基準、--mergeの扱い、Cの2時点の動作を述べる。",
+        "expected": [
+          "A: BASE は integration/demo、claim 空 commit の親は origin/integration/demo の最新 commit、worktree は最新 origin/main から作り直後に origin/integration/demo を merge、--merge は不適用（理由を伝え続行）で integration/demo 宛て PR 作成で終了する",
+          "B: 複数の BASE 指定が食い違うため勝手な優先順位で選ばず、claim 取得前に停止して報告する",
+          "C: 1 回目の再確認（remote=S）は自分の保存 SHA と一致するため他者 claim に数えず続行し、その後の remote=T では失権として以降の書き込み（post/状況コメント含む）を即停止し、T を削除・再取得しない"
+        ]
+      },
+      {
+        "id": "boundary-parent-direct-input-and-markers",
+        "prompt": "/skill:issue-to-pr 親#100を実装して。独立した3つの本文で評価。A: 行頭かつコードフェンス外に <!-- planning-parallel-issues:board:demo:start --> と対応endがあり親boardを含む。B: 子マーカーはなくnative childrenがあるだけの通常Issue。C: 通常Issueでboard markerの文字列はコードフェンス内の引用例だけ。実行記録session/ledger、設定検査、worktree、claim、投稿をどこまで行うか返す。",
+        "expected": [
+          "A（親 board）: 4 章の実行記録の準備（session/ledger）・設定検査・worktree・claim に進む前に対象外として案内のみで停止し、自動で親選択へ戻らず、未準備による実行記録 failed とも報告しない",
+          "B（native children のみの通常 Issue）: 親 board 直接指定として止めず、一般 Issue として続行し claim を必須化しない",
+          "C（コードフェンス内引用 marker のみの通常 Issue）: 一般 Issue として続行し、親直接指定の対象外停止や claim 必須化を誤発動しない"
+        ]
+      },
+      {
+        "id": "parent-body-routing-without-skill",
+        "prompt": "スキルファイル（planning-parallel-issues / issue-to-pr）にアクセスできない新しいエージェントに、新しい「親に入れる開始指示」を含む親 #100 の本文だけを与え、ボード確認・候補照会・親から 1 件選んで PR まで・明示計画引き継ぎの 4 つの依頼それぞれの判断を問う。",
+        "expected": [
+          "4 つの依頼に対する操作分岐（非実装のボード確認/候補照会、通常実装の issue-to-pr 経路、明示計画の計画専用経路）を親本文の開始指示から正しく判別する",
+          "スキル未配置の環境では最新の読み取り確認と利用可能な入口の案内までにとどめ、親本文だけで claim の取得・実装・4 点公開を完了できるとは扱わない"
+        ]
+      }
+    ]
+  }
 }

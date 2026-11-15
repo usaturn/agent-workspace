@@ -13,7 +13,17 @@ import pytest
 
 from tools.agent_runner import Config
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.models import Agent, Assignment, BatchResult, Identity, Receipt, Role, Workflow
+from tools.agent_runner.models import (
+    Agent,
+    Assignment,
+    BatchResult,
+    CollectionDiagnostic,
+    CollectionReason,
+    Identity,
+    Receipt,
+    Role,
+    Workflow,
+)
 
 pytest_plugins = ("tools.test_support.plugin",)
 # 偽の担当（PROGRAM）だけを起動するので、runner の担当（AGENT_RUNNER_DEPTH=1）の中でもテストの中だけ depth を外す
@@ -87,6 +97,34 @@ class FakeAdapter:
         return AdapterOutcome(
             Receipt.model_validate_json(context.receipt_path.read_bytes()),
             Identity(model=context.agent.model, session_id=f"session-{context.agent.model}"),
+        )
+
+
+# 診断の試験用の担当。生出力（stdout）に sentinel を書いて終了 0 で終わり、receipt は書かない
+SENTINEL = "SENTINEL-995 診断マーカー"
+SILENT_PROGRAM = f"import sys; sys.stdout.buffer.write({SENTINEL!r}.encode('utf-8'))"
+
+
+class DiagnosticAdapter:
+    """終了 0・停止確認済みの担当を、収集の診断付きの response_failed にする偽の adapter。"""
+
+    capabilities = Capabilities()
+
+    def __init__(self, reason: CollectionReason) -> None:
+        self.reason: CollectionReason = reason
+
+    def __call__(self, runtime: str) -> DiagnosticAdapter:
+        return self
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        return LaunchSpec(argv=tuple(context.agent.command), stdin=context.request.model_dump_json().encode())
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        return AdapterOutcome(
+            state="response_failed",
+            reported_state="success",
+            identity=Identity(model=context.agent.model),
+            collection_diagnostic=CollectionDiagnostic(reason=self.reason, terminal="success"),
         )
 
 
@@ -428,3 +466,40 @@ def test_accept_refusal_preserves_imported_task_record(fx: Fixture) -> None:
     cleaned = mod.cleanup(fx.output)
     record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
     assert record["accept"] == first_accept_json
+
+
+def test_failed_attempt_diagnostic_survives_cleanup(fx: Fixture) -> None:
+    # cleanup は RUN_DIR（生ログと task.json）を消す。拒否の起点が違う試行が、記録の上で区別できなくならないこと
+    config = Config(
+        agents={"a": Agent(runtime="agy", command=[sys.executable, "-c", SILENT_PROGRAM], model="a", env=["PATH"])},
+        roles={"implement": Role(writes=True, deadline_seconds=60.0, result_shape="json")},
+        workflows={"issue": Workflow(assignments={"implement": Assignment(agents=["a"])})},
+    )
+    reasons: list[CollectionReason] = ["model_mismatch", "malformed_json"]
+    diagnostics: list[dict[str, Any]] = []
+    record_texts: list[str] = []
+    for index, reason in enumerate(reasons):
+        run_dir = fx.tmp / f"output-{index}"
+        mod.run(config, fx.request(), run_dir, adapter_loader=DiagnosticAdapter(reason))
+        task = json.loads((run_dir / "task.json").read_text(encoding="utf-8"))
+        before = task["batch"]["results"][0]["attempts"][0]
+        # 担当の出力が collector の読む stdout に届いていること（届いていない run を合格にしない）
+        assert SENTINEL in Path(before["stdout_path"]).read_text(encoding="utf-8")
+
+        cleaned = mod.cleanup(run_dir)
+
+        assert cleaned["retained"] == []
+        assert not run_dir.exists()
+        record_text = Path(cleaned["task_record"]).read_text(encoding="utf-8")
+        attempt = json.loads(record_text)["summary"]["attempts"][0]
+        assert attempt["collection_diagnostic"] == before["collection_diagnostic"]
+        assert attempt["reported_state"] == "success"
+        assert attempt["state"] == "response_failed"
+        assert attempt["exit_code"] == 0
+        assert attempt["stop_confirmed"] is True
+        diagnostics.append(attempt["collection_diagnostic"])
+        record_texts.append(record_text)
+
+    assert len({diagnostic["reason"] for diagnostic in diagnostics}) == 2
+    assert len({diagnostic["terminal"] for diagnostic in diagnostics}) == 1
+    assert all(SENTINEL not in text for text in record_texts)

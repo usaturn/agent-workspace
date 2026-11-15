@@ -1,0 +1,179 @@
+# base の取り込みの手順（base-conflict）
+
+PR が base と競合して止まったときに、司令塔が base の取り込み・解消・検証・push・新しい run の開始まで進む手順である。手順の本体はこのファイルに置き、呼ぶ側（pr-review-fix-loop の SKILL.md、issue-to-pr の SKILL.md、review-fix-planning の `references/execution.md`）は差分だけを書く。
+
+- 実行するのは司令塔（あなた）である。取り込み・解消を修正の runner 担当（`fix.implement`）に任せない。runner の取り込みは `allowed_files` の中の fast-forward commit を前提にし、base 側の変更を含む merge commit は担当ファイルの外の変更になるためである。
+- 解消の commit は、新しい run の 1 サイクル目のレビュアーを必ず通ってからマージされる（10 節）。これがマージの前の関門である。
+- base は PR の `baseRefName` を使う。`main` を決め打ちしない（統合用の branch に向けた PR でも成り立つ）。
+- 競合しない base の進み（`mergeable: true` で `mergeable_state` が `clean`・`behind`・`blocked` など）には取り込みを求めない。今までどおり進む。
+
+## 1. 手順に入る条件
+
+次の (1)・(2) の両方を満たすときだけ、この手順に入る。停止理由の文言で分岐しない。
+
+1. 停止の原因が競合である:
+   - `cycle-begin` が終了コード 4・`stage: base_conflict` を返した、または
+   - finalize の結果の `blocked_by` が `base_conflict` である（`mergeable: CONFLICTING` の停止だけがこの項目を持つ）。
+2. 停止の後に読み直した PR が競合している: 次の出力の `mergeable` が `CONFLICTING`。
+
+```bash
+gh pr view <PR> --repo <repo> --json mergeable,mergeStateStatus,baseRefName,baseRefOid,headRefOid
+```
+
+読み直しの結果ごとの扱い:
+
+| `mergeable` | 扱い |
+| --- | --- |
+| `CONFLICTING` | 条件 2 を満たす。`baseRefName`・`baseRefOid`・`headRefOid` を記録して進む |
+| `UNKNOWN` | GitHub が計算中である。少し待って読み直す（`monitoring-long-tasks` で期限を決める）。期限までに `UNKNOWN` が解消しなければ、手順に入らず停止として報告する |
+| `MERGEABLE` | 競合は解消している。手順に入らず、既存の停止の扱いのまま報告する |
+
+(1)・(2) を満たしても、次の場合は取り込まない:
+
+- 利用者が「マージ禁止」「編集禁止」を明示した起動である。取り込まずに止まる。
+- 最初の run が `fixes_pushed`（`ended_by: cycle_limit`）で終わった。競合していても手順に入らず、マージしていない未完了として既存どおり報告し、報告に `mergeable` を書く（続けるかは利用者が決める）。`cycle-begin` の上限の判定と競合の検出の順序は変えない。
+- 同じ起動の中の 2 回目である。止まっている run の `run.json` に `base_merge` がある（この手順で始めた run である）、または同じ起動の中で既に取り込みから新しい run の開始まで 1 回行っている場合は、取り込まずに止まって利用者に戻す。
+- その他の `stopped`（権限・環境の障害、全レビュアーの失敗など）。PR が競合していても取り込まない。
+
+## 2. finalize が止まったサイクルの記録
+
+finalize が `blocked_by: base_conflict` で止まった場合（`no_fix_needed` のサイクルが `stopped` になる）、結果の `comment` の有無で 2 つの経路に分ける。review-fix-planning はサイクルの中で base を取り込まず、`stopped` で終える。
+
+- **投稿の前に止まった（結果に `comment` が無い）**: このサイクルの判断の記録は PR にまだ無い。review-fix-planning の「作業終了前のPR投稿」の手順（`upsert_pr_comment.py`）で、同じ `round` の `stopped` の記録を投稿してから、`--finalize-result` を付けずに `cycle-end` を呼ぶ。
+  - `stop_reason`: `external: PR が base（<baseRefName> <baseRefOid の 12 桁>）と競合している（mergeable=CONFLICTING）`
+  - 「作業結果」に競合した base とファイルを書く。ファイルの一覧は 5 節の方法（`git fetch` と `git merge-tree`。作業ツリーを変えない）で求める。投稿の前に必要なら、5 節の fetch と `git merge-tree` を先に実行してよい。
+  - 投稿できなければ、その記録を `cycle-end --record-file` に渡す。
+- **投稿の後に止まった（結果に `comment` がある）**: `no_fix_needed` の記録は投稿済みである。既存どおり `cycle-end --finalize-result` がサイクルを `stopped` にする。投稿済みのコメントは書き換えない。競合した base とファイルは、新しい run の 1 サイクル目の状況コメントの「レビュー状況」に書く（10 節）。
+
+`cycle-begin` が `base_conflict` で止まった場合は、サイクルを作らず、このサイクルの判断が無いため状況コメントを投稿しない。`next` の `finish --abort` で終える。
+
+## 3. 予算の確認（issue-to-pr の run のときだけ）
+
+issue-to-pr の run では、取り込み（merge）を始める前に、残りの予算を 1 回だけ確認する。push の後に予算で止まらない。
+
+- 見込み = その run で記録した正式検証の所要時間 ＋ 15 分（取り込み・検証）＋ 60 分（1 サイクル分: レビュー 45 分＋計画・修正 15 分）。正式検証の所要時間は、PR の前の検証の記録またはループのサイクルの正式検証の記録から読む。記録から読めなければ、予算不足として扱う（レビュー前の merge commit を PR に残さない）。
+- 残りの予算は `.agents/execution-budget.md` の数え方（`issue_budget.py show --ledger <ledger>`）で求める。予算は最初の run と同じもので、延長しない。
+- 残りが見込みに満たなければ、取り込まず・push せずに止まって報告する（報告に見込みと残りの予算を書く）。
+- push の後は必ず新しい run を始める（push した merge commit をレビューに通すため）。取り込み・検証が見込みを超えて予算を超えたときは、新しい run を続け、予算の超過を最終報告に書く。
+
+単独起動の `/pr-review-fix-loop` に予算の確認は無い。
+
+## 4. 作業する worktree
+
+親の main worktree・登録された clone・レビュー用の detached worktree では merge しない。
+
+- **issue-to-pr の run**: その run の feature worktree を使う。
+- **単独起動**: 先に `repository-ownership` で PR のリポジトリの checkout（`TARGET_ROOT`。ワークスペースなら親の main worktree、プロジェクトなら `project_clone <name>` の登録された clone）を決める。下の探索・fetch・worktree の作成は、すべて `git -C "$TARGET_ROOT"` で行う。
+  1. `git worktree list --porcelain` から、branch が PR の head branch（`headRefName`）で、HEAD が PR の HEAD（`headRefOid`）と一致する linked worktree を探す。
+  2. 見つかり、`git status --porcelain` が空なら、それを使う。
+  3. branch と HEAD が一致するが `git status --porcelain` が空でない worktree は使わず、止まって報告する（他の作業の未 commit の変更を巻き込まない）。
+  4. 一致する worktree が無ければ、`git fetch origin <headRefName>` の後で、親の `.claude/worktrees/` の下の存在しないパスに `git worktree add --detach <path> origin/<headRefName>` で新しい worktree を作る。ローカル branch を作らないので、既存の同名の branch と衝突しない。
+
+作業する worktree が決まったら、その root に移って以降の工程を行う。取り込みの前に、その root で次を確かめる。どれかを満たさなければ止まる。
+
+```bash
+assert_working_root <name>   # repository-ownership の関数。name か owner/repo
+git rev-parse --show-toplevel
+git remote get-url origin
+git branch --show-current    # detached なら空
+git rev-parse HEAD           # headRefOid と一致する
+git status --porcelain       # 空
+```
+
+単独起動で作った worktreeは、ループの終わり（マージ・停止）の後も消さず、完全パスを報告する（片付けは repo-cleanup-after-merge が行う）。
+
+## 5. 競合するファイルと base の記録
+
+取り込み前の PR の HEAD（1 節の `headRefOid`）を記録する。7 節の戻し方の照合に使う。
+
+```bash
+git fetch origin <baseRefName>
+git merge-tree --write-tree --name-only HEAD origin/<baseRefName>
+```
+
+- `git merge-tree` は作業ツリーを変えない。終了コード 0 は競合なし、1 は競合ありで、出力に競合するファイルの一覧が含まれる。その他の終了コードは障害として止まる。ファイルの一覧を記録・報告用に控える。
+- base の ref と SHA は 1 節の `gh pr view` の `baseRefName`・`baseRefOid` を使う。
+
+## 6. 取り込みと解消
+
+```bash
+git merge --no-ff origin/<baseRefName>
+```
+
+競合の箇所（hunk）ごとに、次の 3 つに分類して解消する。どちらかの側の変更を黙って捨てない。
+
+| 分類 | 条件 | 扱い |
+| --- | --- | --- |
+| 機械的 | 両側の変更を、どちらの文・コードも書き換えずにそのまま残せる（並べる順序だけを決める。例: 同じ表に別々の行を足した、同じ節に別々の項目を足した） | 両方を残して解消する |
+| つなぎ | 両側の変更の意味をどちらも変えずに残すため、どちらの側にも無い文・コードを少し足す必要がある（例: 両側が同じ文の別々の箇所を書き換え、1 文にまとめ直す） | 行ってよい。足した箇所をすべて merge commit のメッセージと新しい run の 1 サイクル目の状況コメントに列挙する |
+| 食い違い | 次のどれかに当たる: 両側が同じ規則・条件・値を別々の意味に変えた。片側が消した・名前を変えた・移したものを、もう片側が変えた。どちらかの側の変更を捨てないと解消できない。解消の後の正式検証が、競合の箇所の外の修正を要する失敗をした | 止まる |
+
+食い違いが 1 箇所でもあれば push せず、競合のファイル・箇所・両側の変更の要点を報告して止まる（7 節・11 節）。
+
+すべて機械的・つなぎで解消できたら、解消したファイルを stage して merge commit を作る。メッセージにつなぎで足した箇所を列挙する。競合無く merge が完了した場合も merge commit は作られている（`--no-ff`）。
+
+## 7. 戻し方
+
+時点で分ける。`git reset --hard` は使わない。
+
+- **merge commit の前（`MERGE_HEAD` がある）**: `git merge --abort` で戻す。
+- **merge commit を作った後（正式検証の失敗など）**: `HEAD^1` が 5 節で記録した取り込み前の PR の HEAD と一致し、merge commit が未 push である（`git ls-remote origin refs/heads/<headRefName>` が取り込み前の HEAD のまま）ことを確かめてから、`git reset --keep <取り込み前の PR の HEAD>` で戻す。`--keep` は未 commit の変更があれば拒否する。戻した後の HEAD と `git status --porcelain` を報告に書く。確かめられなければ戻さず、merge commit の SHA と未 push であることを報告する。
+- **push の後に食い違いに気付いた**: 戻さない（force push をしない）。新しい run のレビューの指摘として扱う。
+
+## 8. push の前の確認
+
+push の前に、すべてを確かめる。
+
+1. **競合の印の残りが無いこと**: merge commit の前に、`git diff --name-only --diff-filter=U` が空であること（未解消のファイルが無い）と、5 節で控えた競合したファイルに対して `git grep -n -E '^(<{7,}|>{7,}|\|{7,})( |$)' -- <競合したファイル>` が何も出さないことを確かめる。この検査は、diff3・zdiff3 の共通祖先の印 `|||||||` と、gitattributes の `conflict-marker-size` で長さが 7 でない印も対象にする。`=======` は reStructuredText の見出しにも使うので、印の検査に使わない。commit の後も、同じ `git grep` を merge commit の内容に対して行う（`git grep -n -E '^(<{7,}|>{7,}|\|{7,})( |$)' HEAD -- <競合したファイル>`）。
+2. **解消の内容の記録**: `git show --remerge-diff <merge commit>` の出力を親の `tmp/agents/` に保存する。セッションディレクトリは `agent_tmp.py mkdir` で作り、その中にログを置く。完全パスは最終報告まで残す。
+
+```bash
+SESSION="$(uv run --no-project python "$TOOL_ROOT/.agents/scripts/agent_tmp.py" mkdir base-conflict-pr<PR>)"
+git show --remerge-diff <merge commit> > "$SESSION/remerge-diff.log"
+```
+
+3. **登録先の正式な検証**: worktree の root で実行し、終了コード 0 を確かめる。ワークスペースは `./scripts/ci/verify-devenv.sh`、プロジェクトは登録先の `verify`（選び方は `.agents/projects/<name>.md`）。検証した HEAD・終了コード・所要時間・ログの完全パス（親の `tmp/agents/` に置く）を記録する。失敗が競合の箇所の中の直しで解消できなければ食い違いである（6 節）。7 節で戻して止まる。
+4. **公開前の秘密検査（秘密検査を要する登録先だけ）**: commit 後・push 前に `repository-ownership` の `scan_before_push <name>` を実行する。マージ commit で入った内容も検査する。検査範囲は `origin/main..HEAD` である。統合用の branch は `main` から作られるので、この範囲は `origin/<base>..HEAD` を含み、検査の漏れは起きない。検査した commit SHA をそのまま push に使う。base 設定が無い登録先は、その規則の検査手順（`scan_commit_range` を使う）に従う。検査を緩めない。
+
+## 9. push
+
+```bash
+git push origin HEAD:refs/heads/<headRefName>
+```
+
+- fast-forward だけである。force push はしない。fast-forward でないと拒否されたら、止まって報告する。
+- 秘密検査を行った場合は、`scan_before_push` が返した SHA をそのまま push する（`git push origin <検査した SHA>:refs/heads/<headRefName>`）。検査後に変わった HEAD を push しない。
+- push の後、remote の HEAD を `git ls-remote origin refs/heads/<headRefName>` で読み戻し、push した merge commit と一致することを確かめる（`gh pr view <PR> --repo <repo> --json headRefOid` でも確かめられる）。
+
+## 10. 新しい run
+
+push の後は、同じ起動（issue-to-pr の run、または利用者が起動した `/pr-review-fix-loop` の 1 回の起動）の中で、新しい run を `start` から 1 回だけ始める。
+
+- オプションは最初の run と同じもの（利用者が書いたものだけ。issue-to-pr は `--issue-number` も同じ）に、`--base-merge <merge commit の完全な SHA>` を足す。`--max-cycles` を計算し直して足さない。利用者が書いていないオプションを足さない。
+- `--base-merge` は `--issue-number` と同じく、司令塔がこの手順で渡す内部の文脈である。issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。
+- `start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめる（親の checkout は対象リポジトリの commit を持たないことがあるため、ローカルの git ではなく API で読む）。違えば終了コード 2 で止まる。`reason` を伝えて止まり、別の値を推測しない。
+- 検査を通った値は `run.json` の `base_merge`（`commit` と `parents`）に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる（merge commit は PR に残るため）。
+- `base_merge` のある run の 1 サイクル目は、同じ HEAD のレビューの成果がレビューディレクトリにあっても再利用しない（`review.mode` は `run`）。未照合の agy の成果の検出は `--fresh-review` と同じく行う。レビュアーは PR 全体の差分に加えて、`git show --remerge-diff <base_merge.commit>` と 2 つの親（`parents` の 1 つ目が feature 側、2 つ目が base 側）を読み、競合の箇所で両側の変更が残っているかを確かめる。これがマージの前の関門である。
+- 新しい run の 1 サイクル目の状況コメントの「レビュー状況」に、merge commit・競合したファイル・つなぎで足した箇所を書く。前のサイクルの記録が投稿済みだった場合（2 節の後者の経路）は、競合した base の ref と SHA もここに書く。
+- CI が必須の登録先では、push の後の CI を新しい run の finalize がこれまでどおり確かめる（`wait_for: ci`）。省略しない。
+- issue-to-pr の run では、ループの終端は最後の run の `finish` とする。実行記録の投稿は run 全体で 1 回のまま、`review_cycles` は両方の run の成功した `finish` の `result.cycles` の和である。報告には両方の run ID と run のディレクトリを書く（詳細は issue-to-pr の SKILL.md に従う）。
+- 同じ起動の中で 2 回目の競合が起きたら、取り込まずに止まって利用者に戻す（1 節）。
+
+## 11. 止まるときの報告
+
+手順のどこかで止まるときは、次を報告する。停止理由は `.agents/review-records.md` の書式（`permission|environment|external: <具体的な障害>`）に従う。
+
+- 競合のファイル・箇所・両側の変更の要点（食い違いで止まるとき）
+- 現在の HEAD と `git status --porcelain`
+- merge commit を作った場合はその SHA と未 push かどうか。戻した場合は戻した後の HEAD と `git status --porcelain`
+- 残した worktree・ログ（セッションディレクトリ・remerge-diff のログ・検証のログ）の完全パス。単独起動で作った worktree は消さない
+- 予算で止まった場合は、見込みと残りの予算
+
+## 12. 禁止
+
+- force push・rebase・admin マージ・新しい PR の作成
+- 競合の解消を自動の解消（AI）に任せきりにすること。司令塔が 6 節の分類で解消し、食い違いは止まる
+- どちらかの側の変更を捨てて解消すること
+- 親の main worktree・登録された clone・レビュー用の detached worktree での merge
+- `git reset --hard`、push した merge commit を戻すこと
+- 競合しない PR への base の取り込み、同じ起動の中の 2 回目の取り込み、オプションの計算し直し・書き足し

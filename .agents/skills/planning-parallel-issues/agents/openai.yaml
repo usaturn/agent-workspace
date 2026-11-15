@@ -1,6 +1,6 @@
 interface:
   display_name: "Planning Parallel Issues"
-  short_description: "並行して進める Issue ボードを準備し、planning の handoff まで完了させる"
-  default_prompt: "$planning-parallel-issues を使い、親 Issue と並行して進める Sub Issue を準備するか、着手できる子を 1 つ選んで Spec、Plan、agent-handoff まで進めてください。"
+  short_description: "並行 Issue ボードの作成・候補照会、親からの子実装（issue-to-pr）や明示計画の引き継ぎを行う"
+  default_prompt: "$planning-parallel-issues を使い、Issue ボードの作成・更新、次に着手できる子の照会、親から 1 件選んで issue-to-pr で PR 作成までの実装、または明示された計画・別セッションへの引き継ぎのいずれかを行ってください。"
 policy:
   allow_implicit_invocation: true

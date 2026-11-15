@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from tools.agent_runner.adapters import AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.models import Attempt, BatchResult, Identity
+from tools.agent_runner.models import Attempt, BatchResult, Identity, PreparationDiagnostic
 
 pytest_plugins = ("tools.test_support.plugin",)
 pytestmark = pytest.mark.usefixtures("outside_runner")
@@ -376,3 +376,69 @@ def test_normal_pi_response_keeps_stderr_unless_it_discarded_a_failure(loop: Any
     attempt.stdout_path.write_text("\n".join(json.dumps(event) for event in (failure, normal)) + "\n")
     attempt.stderr_path.write_text("HTTP 401 Unauthorized\n")
     assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "unknown"
+
+
+def test_preparation_failure_with_auth_path_and_canary_survives_cleanup(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 準備失敗が cleanup 後も cause="preparation" として残り、パス内の認証風語や秘密が誤分類・複製されない。
+    env.template.write_text(
+        env.template.read_text().replace('agents = ["alpha", "beta"]', 'agents = ["alpha"]\nfallback = ["beta"]')
+    )
+    run_dir = started_cycle(loop, env)
+    canary = "prep-secret-" + uuid.uuid4().hex
+    monkeypatch.setenv("SERVICE_TOKEN", canary)
+    auth_tmp = env.tmp_root / "認証-authentication-HTTP-401-Unauthorized"
+    auth_tmp.mkdir()
+    marker = env.root / "prep-once.marker"
+    hook = env.parent / ".git" / "hooks" / "post-checkout"
+    hook.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, sys\n"
+        f"marker = pathlib.Path({str(marker)!r})\n"
+        "if not marker.exists():\n"
+        "    marker.write_text('1')\n"
+        "    sys.stderr.write(f\"fatal: '{os.getcwd()}' is a missing but already registered worktree;\\n\")\n"
+        f"    sys.stderr.write({canary!r} + '\\n')\n"
+        "    sys.exit(128)\n"
+    )
+    hook.chmod(0o755)
+    adapter = MixedReviewers(
+        env.reviewers({}),
+        {"beta": {"stderr": "unrecognized cli exit 128\n", "exit": 128}},
+    )
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=auth_tmp)
+    assert error.value.code == 6
+    (resource,) = loop.load_run(run_dir).resources
+    assert resource.state == "removed" and not Path(resource.path).exists()
+    (entry,) = loop.load_cycles(run_dir)[-1].review.reviewers
+    diagnostic = read_diagnostic(loop, entry)
+    prep_attempt, cli_attempt = diagnostic.attempts
+    assert prep_attempt.agent_id == "alpha"
+    assert prep_attempt.cause == "preparation"
+    assert prep_attempt.preparation_diagnostic == PreparationDiagnostic(stage="worktree", reason="already_registered")
+    assert cli_attempt.agent_id == "beta"
+    assert cli_attempt.exit_code == 128
+    assert cli_attempt.cause == "unknown"
+    assert cli_attempt.preparation_diagnostic is None
+    assert loop.main(["review", "--run", str(run_dir)]) == 6
+    controller = capsys.readouterr().out
+    assert canary not in controller
+    assert all(canary not in path.read_text() for path in env.review_dir.rglob("*") if path.is_file())
+
+
+def test_corrupted_preparation_diagnostic_is_dropped_and_legacy_reads_none(loop: Any, tmp_path: Path) -> None:
+    canary = "corrupt-prep-" + uuid.uuid4().hex
+    output = tmp_path / "batch"
+    corrupt = PreparationDiagnostic(stage="worktree", reason="unknown").model_copy(update={"reason": canary})
+    attempt = failed_attempt(output, stderr="connection refused\n", preparation_diagnostic=corrupt)
+    diagnostic = loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi")
+    assert diagnostic.preparation_diagnostic is None
+    assert canary not in diagnostic.model_dump_json()
+
+    # フィールド追加前の旧記録 JSON でも preparation_diagnostic=None として読める。
+    legacy = json.loads(diagnostic.model_dump_json())
+    del legacy["preparation_diagnostic"]
+    loaded = loop.diagnostics.AttemptDiagnostic.model_validate(legacy)
+    assert loaded.preparation_diagnostic is None
