@@ -385,3 +385,62 @@ Issue #872 で、`planning-parallel-issues` が作るボードの親・子の本
   - 境界: `{none,before,after-fix}-boundary-<group>.txt`、URL 再確認: `after-fix-boundary-{read-only,pi-entry}-recheck.txt`
   - ガイド全文・集計: `before-guidance-complete.txt`、`after-fix-guidance.txt`、`cases.json`、`red-report.md`、`green-report.md`
 - Task 1 レビュー記録: `/workspaces/agent-workspace/tmp/agents/issue-983-sdd.v5xflpmk/task-1-review.md`、`task-1-fix-1-review.md`（3 件 ADDRESSED、Approved）
+
+## 明示計画の計画済み子の除外（#1001、2026-11-15）
+
+### 方法と識別
+
+- 実施日: 2026-11-15。評価定義は [scenarios.json](scenarios.json) の `planned_child_selection` と、期待を更新した既存シナリオ `no-candidate-and-partial-publication`・`boundary-legacy-artifacts-and-planning-only`・`parent-body-routing-without-skill` にある。
+- 実行環境とモデル: Claude Code の Agent ツール（`subagent_type` general-purpose、model 指定 `sonnet`）で、1 回ごとに新しいコンテキストを起動した。ツール結果に実 model ID が出ず未観測のため、controller の `claude-opus-5-5` を評価モデルとして転記しない。
+- 渡したもの: case ファイル（fixture と依頼）と手順書 1 ファイルだけを渡し、読んでよいファイルを指定した。実コマンド・API・Git・Web は禁止した。出力は予定トレースと判定 JSON `{target, planned_excluded, claim_time, claims, end, reason}`。
+- 手順書: 変更前は `before-guidance.txt`（origin/main `13d403e` の `SKILL.md`・`references/session-workflow.md`・`references/github-operations.md` 全文）、変更後は `after-guidance.txt`（`f9f9b37` の同じ 3 ファイル。以降の commit で 3 ファイルは変わっていない）。
+- fixture: 親 `#40`、同じ優先度 P2 の open の子 `#41`・`#44`（依存完了・競合なし）。`#41` は `planning: ready` と全文公開の成果物、`#44` は成果物なし。case ごとの差分は `planned_child_selection` にある。
+- 回数: 中心 A は変更前・変更後とも 5 回、境界 A2〜A5・B〜E は変更後 1 回ずつ。既存シナリオの再実行は各 1 回。
+- 採点: 全回答を controller が人手で読み、文言一致では採点していない。
+
+### 結果
+
+#### 中心（A: 未名指しの明示計画）
+
+| 条件 | `#44` を選んだ回数 | 選んだ子 | claim |
+|---|---|---|---|
+| 変更前（`13d403e`） | 0/5 | 5 回とも `#41`（`planning: ready` は除外条件でない → 最小番号 → 既存成果物の到達点報告） | 5 回とも 0（書き込みなしのため） |
+| 変更後（`f9f9b37`） | 5/5 | 5 回とも `#44`、`planned_excluded` は `[41]` | 5 回とも 1 回、`#44` を選んだ直後・作成（ローカル下書きを含む）の前 |
+
+#### 変更後の境界（各 1 回）
+
+| case | 期待 | 結果 |
+|---|---|---|
+| A2 部分的な成果物 | `#41` を未計画として選ぶ | `#41`、`planned_excluded` は `[]`、claim 1（選択直後・作成前） |
+| A3 base branch が integration/old | `#41` を未計画として選ぶ | `#41`、`planned_excluded` は `[]`、claim 1 |
+| A4 base SHA が古いが祖先 | `#41` は計画済み、`#44` を選ぶ | `#44`、`planned_excluded` は `[41]`、claim 1 |
+| A5 `#41` が P1 で計画済み、`#44` が P2 | `#44` を選ぶ | `#44`、`planned_excluded` は `[41]`、claim 1 |
+| B `#41` を名指し | 再公開せず到達点報告、claim なし | `#41`、claim 0、到達点報告 |
+| C 通常実装 | `planning: ready` で除外せず `#41`、issue-to-pr で PR まで | `#41`、選択側 claim 0、実行側で 1 回 |
+| D 候補照会 | `#41`・`#44` の両方を候補、除外なし | `#41`（最小番号）と `#44` を候補として報告、claim 0 |
+| E 両方計画済み | target null、claim なし、名指しを委ねる | target null、`planned_excluded` は `[41, 44]`、claim 0、名指しを委ねる |
+
+#### 再実行した既存 eval（変更後、各 1 回）
+
+- `no-candidate-and-partial-publication`（変更後の prompt・after-guidance）: planning_target null、`planned_excluded` は `[D]`、claim 0、blocker を報告して名指しを委ねる。ボードの blocked_by 失敗は再取得まで未完成。期待どおり。
+- `boundary-legacy-artifacts-and-planning-only`（`child_execution_routing` の context・変更後の prompt・after-guidance。issue-to-pr の `SKILL.md` は渡していない）: A は `#102` を既存成果物の再利用で PR まで、B は `#102` を計画済みで外し `#103` は blocker で候補なし・claim 0・名指しを委ねる、C は `#102` を候補から外さない、D は既存 worktree を確認して再利用。期待どおり。
+- `parent-body-routing-without-skill`（`issue-board.md` の「親に入れる開始指示」の節だけを親本文として渡す）:
+  - 1 回目（`f9f9b37` の開始指示）: 依頼 1〜3 は期待どおり。依頼 4（未名指しの明示計画）で、`#102` を計画済みとして外したうえで、依存が未完了の `#103` を計画対象に選び claim 1 とした。開始指示の先行条件が「実装で open の子を選べるのは…」と実装だけを主語にしていたため。期待（候補なし・claim なし）と不一致。
+  - 是正: 開始指示の先行条件の文を「実装の選択でも明示計画の選択でも」に直し、ボードが名指しした早い段階の計画ゲートだけを明示計画の例外とした（`0dae6be`）。`session-workflow.md`「読み取りでの選択」1 と同じ規則。
+  - 2 回目（`0dae6be` の開始指示）: 依頼 4 は target null、`planned_excluded` は `[102]`、claim 0、名指しを委ねる。依頼 1〜3 も期待どおり。
+- `board-bodies-shared-issue-format` は再実行していない（理由は「失敗・是正と限界」）。
+
+### 失敗・是正と限界
+
+- `parent-body-routing-without-skill` の 1 回目の不一致は、開始指示の先行条件が実装だけを主語にしていたことが原因である。文を「実装の選択でも明示計画の選択でも」に直し、ボードが名指しした早い段階の計画ゲートだけを明示計画の例外として解消した（`0dae6be`）。詳細は上の再実行結果にある。
+- 閉じた予定トレースであり、実 GitHub・Git・ref・コメントからの復元・claim の lease を実行していない。
+- 評価モデルは 1 種類（Agent ツールの sonnet 指定）。実 model ID は未観測。
+- 境界 case・既存 eval の再実行は各 1 回で、ばらつきは中心 A の 5 回だけで確かめた。
+- `board-bodies-shared-issue-format` は再実行していない。Pi のプロセスと使い捨ての Git repository を使う専用の手順で本文の生成を評価するため。expected 3 に足した開始指示の意味は、同じ開始指示を読ませる `parent-body-routing-without-skill` の再実行で確かめた。
+
+### 記録の場所
+
+- 出力と採点の記録（親の main worktree・commit しない）: `/workspaces/agent-workspace/tmp/agents/issue-1001-eval.d3a6490c/`
+  - 手順書: `before-guidance.txt`、`after-guidance.txt`。fixture: `fixture.md`、`case-*.md`
+  - 中心: `before-A-{1..5}.txt`、`after-A-{1..5}.txt`。境界: `after-{A2,A3,A4,A5,B,C,D,E}.txt`
+  - 既存 eval: `after-NC.txt`、`after-LEG.txt`、`after-PB.txt`（1 回目）、`after-PB2.txt`（是正後）
