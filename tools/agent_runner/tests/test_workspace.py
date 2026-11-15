@@ -180,6 +180,22 @@ def test_audit_protects_only_the_target_and_the_main_worktree(
     assert workspace.blocks_acceptance(finding) is (protected or kind == "unavailable_after")
 
 
+def test_moved_main_with_hidden_tracked_edit_still_blocks(tmp_path: Path) -> None:
+    fixture = create_workspace(tmp_path / "case")
+    main = fixture.root
+    target = create_owned_worktree(main, tmp_path / "target", name="feature")
+    prep = create_owned_worktree(main, tmp_path / "prep", name="next")
+    (prep / "README.md").write_text("next commit\n")
+    git(prep, "commit", "-qam", "next")
+    commit = git(prep, "rev-parse", "HEAD")
+    before = snapshot_checkouts(target)
+    git(main, "checkout", "-q", "--detach", commit)
+    git(main, "update-index", "--assume-unchanged", "README.md")
+    (main / "README.md").write_text("hidden edit\n")
+    findings = workspace.audit_checkouts(before)
+    assert any(f.path == str(main) and workspace.blocks_acceptance(f) for f in findings)
+
+
 # Without the registrations after the run, a vanished checkout cannot be told apart from a
 # stale registration (#647), so it stays unauditable and blocking.
 def test_unlisted_registrations_keep_a_vanished_checkout_unauditable(
