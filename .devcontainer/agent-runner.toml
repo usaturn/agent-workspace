@@ -147,6 +147,25 @@ provider = "alibaba"
 effort = "max"
 env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN"]
 
+# OpenDesign Go の公称 context_limit は 1048000。Pi は保守的に 328000 を使う。
+[agents.pi_opendesign-go_deepseek4-flash_low]
+runtime = "pi"
+command = ["piodg"]
+model = "deepseek-v4.1-flash"
+model_key = "deepseek-v4.1-flash"
+provider = "opendesign-go"
+effort = "low"
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
+
+[agents.claude-code_opendesign-go_deepseek4-flash_low]
+runtime = "claude-code"
+command = ["claude-opendesign-go-exec"]
+model = "deepseek-v4.1-flash"
+model_key = "deepseek-v4.1-flash"
+provider = "opendesign-go"
+effort = "low"
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
+
 [agents.pi_google-vertex_gemini4-argon_high]
 runtime = "pi"
 command = ["pigema"]
