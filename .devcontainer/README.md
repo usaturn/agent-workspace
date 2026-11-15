@@ -1883,11 +1883,18 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 | runner → Claude | `claude-code_opendesign-go_deepseek4-flash_low`、success / exit 0、model `deepseek-v4.1-flash`、identity の provider / effort は null（`low` は設定・argv で確認） |
 
 4経路とも日本語・改行のプロンプト、ストリーム、読取ツールの後の応答を確認した。
-空白を含む追加 CLI 引数については、この実測記録には各経路での結果が明記されていない。
 直接起動は隔離 HOME で日本語名ファイルを読み、プロンプトにない marker を
 最終 JSON に返した。runner は既存の利用者管理の読み元から `with_keys.py` でキーを補い、
 隔離 HOME の各 attempt で `pi-models.json` を読み baseUrl を返した。全 attempt は停止確認済みで、
 試行 worktree は回収済み。CLI ログ・設定にキー値が残っていないことも確認した。
+
+追加 CLI 引数は同日、HEAD `2405df6806a303e7b2106fc0a23cf19457bc4bd3` で4経路を別途確認した。
+日本語と ASCII 空白を含む `--append-system-prompt` の値を JSON 文字列として明示し、
+プロンプト本文や読取ファイルにない nonce を最終 JSON に返させた。4経路とも追加引数の保持、
+ストリーム、読取ツールとその後の応答を確認し、exit 0。runner の2経路は success で、
+全 attempt の停止を確認して試行 worktree を回収した。最初は値を引用せずに指示したところ
+日本語ラベルが省略されたため、値の引用を明確化して再確認した。実装コードは変更していない。
+
 キーなし setup も確認済みだが、実コンテナの Rebuild、大容量・出力上限の境界、画像入力、
 障害や残高不足からの復旧は確認していない。
 
