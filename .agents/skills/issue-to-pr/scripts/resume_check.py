@@ -549,14 +549,16 @@ def _previous_sessions(state_root: Path, repository: str, number: int) -> tuple[
     newest: tuple[int, str] | None = None
     for session in sessions:
         target = session / "target.json"
+        ledger = session / "budget.jsonl"
         target_binding = _session_binding(target)
         binding = target_binding if target_binding is not None else _session_binding(session / "request.json")
         if binding is None:
-            skipped.append(str(session.resolve()))
+            # ledger の無い session は能動時間を落とさないので、報告する対象にしない
+            if ledger.is_file():
+                skipped.append(str(session.resolve()))
             continue
         if binding.repository.casefold() != repository.casefold() or binding.number != number:
             continue
-        ledger = session / "budget.jsonl"
         if ledger.is_file():
             ledgers.append(str(ledger.resolve()))
         if target_binding is None:
