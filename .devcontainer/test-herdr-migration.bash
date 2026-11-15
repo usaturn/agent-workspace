@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ZSHRC_TEMPLATE="${REPO_ROOT}/.devcontainer/zshrc.txt"
 INSTALLER="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
 TEST_ROOT="$(mktemp -d)"
-trap 'rm -rf "${TEST_ROOT}"' EXIT
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 # herdrstart が選ぶワークスペースのルート。実在の /workspaces の中身に左右されないよう、
 # 子ディレクトリが 1 つだけのルートを使う（複数あると fzf の選択待ちになる）。
 LAUNCH_WORKSPACE_ROOT="${TEST_ROOT}/launch-workspaces"
@@ -54,7 +54,8 @@ run_zshrc_tty() {
 # herdr のスタブは、起動された時点の session.json を herdr.log.session へ写す。
 make_stub_home() {
     local dir="$1"
-    mkdir -p "$dir/bin"
+    mkdir -p "$dir/bin" "$dir/.local/bin"
+    install -m 0644 "${REPO_ROOT}/.devcontainer/claude-launcher-env.sh" "$dir/.local/bin/claude-launcher-env.sh"
     printf '%s\n' '#!/bin/sh' 'exit 0' > "$dir/bin/starship"
     printf '%s\n' '#!/bin/sh' \
         'if [ "${1:-} ${2:-} ${3:-}" = "status server --json" ]; then' \
@@ -75,14 +76,6 @@ install_ollama_exec() {
     local dir="$1"
     mkdir -p "$dir/.local/bin"
     install -m 0755 "${REPO_ROOT}/.devcontainer/claude-ollama-exec" "$dir/.local/bin/claude-ollama-exec"
-}
-
-# agent-runner の claude-code_alibaba_opus_max が呼ぶ claude-alibaba-exec を、install_beforehand.bash と
-# 同じくテスト用 HOME の ~/.local/bin に置く。
-install_alibaba_exec() {
-    local dir="$1"
-    mkdir -p "$dir/.local/bin"
-    install -m 0755 "${REPO_ROOT}/.devcontainer/claude-alibaba-exec" "$dir/.local/bin/claude-alibaba-exec"
 }
 
 # cod が呼ぶ codex の fake。Codex の共有デーモン接続を模擬する（#963）。
@@ -463,18 +456,20 @@ test_cc_launcher_env_unsets() {
     local test_home="${TEST_ROOT}/home-cc-launcher"
     make_stub_home "$test_home"
     install_ollama_exec "$test_home"
+    install -m 0755 "${REPO_ROOT}/.devcontainer/claude-opendesign-go-exec" "$test_home/.local/bin/claude-opendesign-go-exec"
     local dump_dir="${TEST_ROOT}/cc-launcher-env"
     mkdir -p "$dump_dir"
 
     printf '%s\n' \
         '#!/bin/sh' \
         'env | sort >> "$HERDR_TEST_CLAUDE_DUMP"' \
+        'if [ -n "${HERDR_TEST_ARGS_DUMP:-}" ]; then printf "%s\\0" "$@" > "$HERDR_TEST_ARGS_DUMP"; fi' \
         > "$test_home/bin/claude"
     chmod +x "$test_home/bin/claude"
 
     local -a unset_vars
-    mapfile -t unset_vars < <(extract_cc_launcher_unsets "$ZSHRC_TEMPLATE")
-    [ "${#unset_vars[@]}" -gt 0 ] || fail 'no cc_launcher_unsets entries found in zshrc.txt'
+    mapfile -t unset_vars < <(extract_cc_launcher_unsets "${REPO_ROOT}/.devcontainer/claude-launcher-env.sh")
+    [ "${#unset_vars[@]}" -gt 0 ] || fail 'no cc_launcher_unsets entries found in shared list'
 
     local -a env_args=()
     local v
@@ -487,6 +482,7 @@ test_cc_launcher_env_unsets() {
         OPENCODE_API_KEY=POLLUTED_OPENCODE_API_KEY
         OPENCODE_GO_API_KEY=POLLUTED_OPENCODE_GO_API_KEY
         MAAS_ANTHROPIC_TOKEN=POLLUTED_MAAS_ANTHROPIC_TOKEN
+        OPENDESIGN_GO_API_KEY=POLLUTED_OPENDESIGN_GO_API_KEY
     )
     # 親に BASH_ENV を置き、起動時に読まれるファイルが外した変数を export し直す状況にする。
     # claude-ollama-exec が bash -p で動かないと、外したはずの値が子に戻って検出される。
@@ -497,14 +493,21 @@ test_cc_launcher_env_unsets() {
     done
     env_args+=("BASH_ENV=${bash_env_file}")
 
-    local fn log leaked
-    for fn in ccdd ccddg ccdol ccdgo ccda; do
+    local fn log leaked code args_dump="${dump_dir}/args" offset
+    local -a args_seen
+    for fn in ccdd ccddg ccdol ccdgo ccda ccdog claude-opendesign-go claude-opendesign-go-exec; do
         log="${dump_dir}/${fn}.log"
         : > "$log"
-        run_zshrc_code "$test_home" \
-            "source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} probe" \
-            HERDR_TEST_CLAUDE_DUMP="$log" \
+        code="source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} \"\$HERDR_TEST_ARG\" \"\$HERDR_TEST_EXTRA\""
+        run_zshrc_code "$test_home" "$code" \
+            HERDR_TEST_CLAUDE_DUMP="$log" HERDR_TEST_ARGS_DUMP="$args_dump" \
+            HERDR_TEST_ARG=$'日本語\n次の行' HERDR_TEST_EXTRA='argument with spaces' \
             "${env_args[@]}"
+        mapfile -d '' -t args_seen < "$args_dump"
+        offset=$(( ${#args_seen[@]} - 2 ))
+        [ "$offset" -ge 0 ] && [ "${args_seen[$offset]}" = $'日本語\n次の行' ] && \
+            [ "${args_seen[$((offset + 1))]}" = 'argument with spaces' ] \
+            || fail "${fn} must preserve user arguments"
         [ -s "$log" ] || fail "${fn} must start the child claude"
         leaked="$(awk '{ i = index($0, "="); if (i && substr($0, i + 1) == "POLLUTED_" substr($0, 1, i - 1)) print substr($0, 1, i - 1) }' "$log")"
         [ -z "$leaked" ] || fail "${fn} passed parent values to the child: ${leaked}"
@@ -513,6 +516,10 @@ test_cc_launcher_env_unsets() {
                 grep -qxF "${v}=POLLUTED_OPENCODE_GO_CLAUDE_API_KEY" "$log" \
                     || fail "ccdgo must pass OPENCODE_GO_CLAUDE_API_KEY to the child as ${v}"
             done
+        fi
+        if [[ "$fn" = ccdog || "$fn" = claude-opendesign-go || "$fn" = claude-opendesign-go-exec ]]; then
+            grep -qxF 'ANTHROPIC_AUTH_TOKEN=POLLUTED_OPENDESIGN_GO_API_KEY' "$log" \
+                || fail 'ccdog must pass its key as Bearer token'
         fi
         if [ "$fn" = ccda ]; then
             grep -qxF "ANTHROPIC_AUTH_TOKEN=POLLUTED_MAAS_ANTHROPIC_TOKEN" "$log" \
@@ -545,17 +552,14 @@ test_ollama_launcher_requires_key() {
     [ ! -s "$log" ] || fail 'claude-ollama-exec must not start claude when OLLAMA_API_KEY has no visible ASCII character'
 }
 
-# agent-runner の claude-code_alibaba_opus_max が呼ぶ claude-alibaba-exec は、MAAS_ANTHROPIC_TOKEN が
-# 見える ASCII 文字を含まないとき、子 claude を起動せずに失敗することを確かめる。
-# Claude Code は ANTHROPIC_AUTH_TOKEN が空か空白だけだと、保存済みの claude.ai の OAuth トークンを
-# 接続先へ送る。このガードが外れると、claude.ai の認証情報が maas.aliyuncs.com に送られる。
-# 入力は全角空白 1 文字にする。locale に依存する判定・空だけを止める判定・ASCII の空白だけを除く判定の
-# どれも、この 1 件で止め損ねる誤りが分かる。ガードは claude-alibaba-exec にある。
-test_alibaba_exec_requires_key() {
-    local test_home="${TEST_ROOT}/home-alibaba-exec-key"
+# runner から直接起動する exec は Unicode 空白のキーを拒否する。空の Bearer で保存済み OAuth に
+# 切り替わり、接続先へ認証情報が送られることを防ぐ。
+test_exec_requires_key() {
+    local executable="$1" key="$2"
+    local test_home="${TEST_ROOT}/home-${executable}-key"
     make_stub_home "$test_home"
-    install_alibaba_exec "$test_home"
-    local log="${TEST_ROOT}/alibaba-exec-key-claude.log"
+    install -m 0755 "${REPO_ROOT}/.devcontainer/${executable}" "$test_home/.local/bin/${executable}"
+    local log="${TEST_ROOT}/${executable}-key-claude.log"
     : > "$log"
     printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
     chmod +x "$test_home/bin/claude"
@@ -564,10 +568,10 @@ test_alibaba_exec_requires_key() {
     # locale に依存する判定・空だけを止める判定・ASCII の空白だけを除く判定は、どれもこの key を通す。
     local rc=0
     env -i HOME="$test_home" PATH="$test_home/.local/bin:$test_home/bin:/usr/bin:/bin" \
-        HERDR_TEST_CLAUDE_DUMP="$log" MAAS_ANTHROPIC_TOKEN=$'\xe3\x80\x80' \
-        "$test_home/.local/bin/claude-alibaba-exec" probe 2>/dev/null || rc=$?
-    [ "$rc" -ne 0 ] || fail 'claude-alibaba-exec must fail when MAAS_ANTHROPIC_TOKEN has no visible ASCII character'
-    [ ! -s "$log" ] || fail 'claude-alibaba-exec must not start claude when MAAS_ANTHROPIC_TOKEN has no visible ASCII character'
+        HERDR_TEST_CLAUDE_DUMP="$log" "${key}=$(printf '\xe3\x80\x80')" \
+        "$test_home/.local/bin/${executable}" probe 2>/dev/null || rc=$?
+    [ "$rc" -ne 0 ] || fail "${executable} must fail when the key has no visible ASCII character"
+    [ ! -s "$log" ] || fail "${executable} must not start claude when the key has no visible ASCII character"
 }
 
 # ccdd / ccddg は DEEPINFRA_TOKEN が空白だけのとき、子 claude を起動せずに失敗することを確かめる。
@@ -633,13 +637,7 @@ test_alibaba_launcher_requires_key() {
     [ ! -s "$log" ] || fail 'ccda must not start claude when MAAS_ANTHROPIC_TOKEN is whitespace only'
 }
 
-# Herdr 内の cod は、共有デーモンの古い環境ではなく起動元の環境を codex へ渡すことを確かめる（#963）。
-# 共有デーモンはクライアント別の環境を分離しないため、--no-daemon が無いと古いペインの
-# HERDR_PANE_ID / HERDR_ENV がツールへ渡り、エラーなしに別ペインの操作へ進みうる。
-# fake codex は共有デーモン接続を模擬し、--no-daemon が無いときは事前に用意した古いデーモン側の値を、
-# あるときは起動元から継承した値を報告する。代表ケースは明示セッション ID での resume。
-# 起動元は HERDR_ENV=0（明示無効化）と非空の pane/socket マーカー、デーモン側は異なる pane と HERDR_ENV=1。
-# 期待するフラグ列は照合せず、報告された環境が起動元と一致することだけを見る。
+# Herdr 内の cod は共有デーモンの古い環境ではなく起動元の環境を渡す（#963）。
 test_cod_preserves_launch_env() {
     local test_home="${TEST_ROOT}/home-cod-env"
     make_stub_home "$test_home"
@@ -671,7 +669,8 @@ test_session_cwd_repair
 test_session_cwd_repair_multi_workspace
 test_cc_launcher_env_unsets
 test_ollama_launcher_requires_key
-test_alibaba_exec_requires_key
+test_exec_requires_key claude-alibaba-exec MAAS_ANTHROPIC_TOKEN
+test_exec_requires_key claude-opendesign-go-exec OPENDESIGN_GO_API_KEY
 test_deepinfra_launcher_requires_key
 test_opencode_go_launcher_requires_key
 test_alibaba_launcher_requires_key

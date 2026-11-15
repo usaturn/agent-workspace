@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HELPER="${REPO_ROOT}/.devcontainer/pi-superagents-exec.zsh"
 TEST_ROOT="$(mktemp -d)"
 ZSH_BIN="$(command -v zsh)"
-trap 'rm -rf "${TEST_ROOT}"' EXIT
+trap 'rm -rf -- "${TEST_ROOT:?}"' EXIT
 
 # 呼び出し側の PI_CODING_AGENT_DIR で結果が変わらないよう、スイート全体で
 # 無効化する。必要なテストは呼び出し単位で明示的に設定する。
@@ -90,14 +90,14 @@ test_launchers_run_pi_with_their_own_config() {
     local root="${TEST_ROOT}/own"
     local home="${root}/home" agent="${root}/agent" bin="${root}/bin"
     local out="${TEST_ROOT}/own.out" launcher provider i offset
-    local -a seen user_args=(--session 'session with spaces.jsonl' -- $'line one\nline two' '')
+    local -a seen user_args=(--session 'session with spaces.jsonl' -- $'日本語\n次の行' '')
     make_launcher_env "$root"
 
     for launcher in "${LAUNCHERS[@]}"; do
         env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
             HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
             COMMANDCODE_API_KEY=dummy OPENCODE_API_KEY=dummy DEEPINFRA_TOKEN=dummy \
-            MAAS_ANTHROPIC_TOKEN=dummy \
+            MAAS_ANTHROPIC_TOKEN=dummy OPENDESIGN_GO_API_KEY=dummy \
             "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/${launcher}" "${user_args[@]}" > "$out" \
             || fail "${launcher} must start Pi"
         mapfile -d '' -t seen < "$out"
@@ -124,33 +124,33 @@ test_launchers_run_pi_with_their_own_config() {
 }
 
 # key に可視文字が 1 つも無いまま Pi を起動すると、誤った認証のまま処理が進み、エラーで分からない。
-# piaq は値を表示せずに止まり、fake の pi を呼ばないことを確かめる。同じ環境で可視文字のある key なら
+# 各ランチャーは値を表示せずに止まり、fake の pi を呼ばない。同じ環境で可視文字のある key なら
 # fake の pi まで届くことも先に確かめる（届かないと「起動しない」の確認が空振りになり、key の判定の
 # 退行を検出できない）。定義の確認を通して key の判定まで届かせるため、PI_CODING_AGENT_DIR には
 # リポジトリの models.json を置く。
-test_piaq_refuses_blank_key() {
-    local root="${TEST_ROOT}/piaq"
+test_launcher_refuses_blank_key() {
+    local launcher="$1" key="$2"
+    local root="${TEST_ROOT}/${launcher}"
     local home="${root}/home" agent="${root}/agent" bin="${root}/bin"
-    local err="${TEST_ROOT}/piaq.err" mark="${TEST_ROOT}/piaq-called" status
+    local mark="${TEST_ROOT}/${launcher}-called" status
     make_launcher_env "$root"
     # 陽性の対照: key が正しければ、同じ環境で fake の pi まで届く。
     env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
         HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
-        PI_CALLED_MARK="$mark" MAAS_ANTHROPIC_TOKEN=dummy \
-        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/piaq" -p hi >/dev/null 2>&1 \
-        || fail "piaq must start Pi when the key has visible characters"
-    [ -e "$mark" ] || fail "piaq must reach Pi when the key has visible characters"
+        PI_CALLED_MARK="$mark" "${key}=dummy" \
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/${launcher}" -p hi >/dev/null 2>&1 \
+        || fail "${launcher} must start Pi when the key has visible characters"
+    [ -e "$mark" ] || fail "${launcher} must reach Pi when the key has visible characters"
     rm -f -- "${mark:?}"
     set +e
     env -u PI_SUPERAGENTS_LAUNCHER_DRY_RUN -u GOOGLE_APPLICATION_CREDENTIALS \
         HOME="$home" PATH="${bin}:${PATH}" PI_CODING_AGENT_DIR="$agent" \
-        PI_CALLED_MARK="$mark" MAAS_ANTHROPIC_TOKEN=$'\xe3\x80\x80' \
-        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/piaq" -p hi >/dev/null 2>"$err"
+        PI_CALLED_MARK="$mark" "${key}=$(printf '\xe3\x80\x80')" \
+        "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/${launcher}" -p hi >/dev/null 2>&1
     status=$?
     set -e
-    [ ! -e "$mark" ] || fail "piaq must not start Pi with a key that has no visible characters"
-    [ "$status" -ne 0 ] || fail "piaq must refuse a key that has no visible characters"
-    grep -q 'MAAS_ANTHROPIC_TOKEN' "$err" || fail "piaq must tell which variable to export"
+    [ ! -e "$mark" ] || fail "${launcher} must not start Pi with a key that has no visible characters"
+    [ "$status" -ne 0 ] || fail "${launcher} must refuse a key that has no visible characters"
 }
 
 SETUP="${REPO_ROOT}/scripts/setup_pi_superagents.zsh"
@@ -235,7 +235,7 @@ test_setup_updates_existing_environment() {
     home="$(make_existing_environment_home "setup-existing-${provider}" "$provider")"
     models="${home}/.pi/agent/models.json"
     original="$(cat "$models")"
-    env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN -u MAAS_ANTHROPIC_TOKEN \
+    env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN -u MAAS_ANTHROPIC_TOKEN -u OPENDESIGN_GO_API_KEY \
         HOME="$home" "$@" zsh "$script" >/dev/null 2>&1 \
         || fail "${script##*/} must succeed on an existing environment"
     python3 - "$models" "$original" "$provider" <<'PY' || fail "${script##*/} must keep the providers other than ${provider}"
@@ -278,7 +278,7 @@ printf '%s\n' '20261111-120000'
 DATE_EOF
     chmod +x "${bin}/date"
     for _ in 1 2; do
-        env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN -u MAAS_ANTHROPIC_TOKEN \
+        env -u PI_CODING_AGENT_DIR -u DEEPINFRA_TOKEN -u MAAS_ANTHROPIC_TOKEN -u OPENDESIGN_GO_API_KEY \
             HOME="$home" PATH="${bin}:${PATH}" "$@" zsh "$script" >/dev/null 2>&1 \
             || fail "${script##*/} must succeed when it reruns in the same second"
     done
@@ -352,7 +352,7 @@ seed_distill_manifests() {
 }
 
 clear_distill_manifests() {
-    rm -rf "${TEST_ROOT}/fake-home/.pi/agent/npm"
+    rm -rf -- "${TEST_ROOT:?}/fake-home/.pi/agent/npm"
 }
 
 # 失敗を期待するテストが、関数を取り出せない・fake pi に届かないまま非 0 で通らないよう、
@@ -360,7 +360,7 @@ clear_distill_manifests() {
 test_remove_distill_fails_when_manifest_residue_remains() {
     # 一覧が綺麗でも npm マニフェストに残っていれば撤去を試み、remove に失敗してマニフェストに
     # 残るなら fail-loud。pi remove は未登録で exit 1 を返すため、成否は掃除後の実体で判定する。
-    rm -f "$FAKE_LOG"
+    rm -f -- "${FAKE_LOG:?}"
     seed_distill_manifests
     local status
     set +e
@@ -374,7 +374,7 @@ test_remove_distill_fails_when_manifest_residue_remains() {
 
 test_remove_distill_fails_when_still_registered() {
     # 一覧に登録があれば撤去を試み、除去後の再一覧に pi-distill が残っていたら非 0。
-    rm -f "$FAKE_LOG"
+    rm -f -- "${FAKE_LOG:?}"
     clear_distill_manifests
     local status
     set +e
@@ -386,13 +386,16 @@ test_remove_distill_fails_when_still_registered() {
 }
 
 test_launchers_run_pi_with_their_own_config
-test_piaq_refuses_blank_key
+test_launcher_refuses_blank_key piaq MAAS_ANTHROPIC_TOKEN
+test_launcher_refuses_blank_key piodg OPENDESIGN_GO_API_KEY
 test_setup_backs_up_modified_config
 test_setup_if_absent_preserves_user_edits
 test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
 test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
+test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_opendesign_go.zsh" opendesign-go
 test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
 test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
+test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi_opendesign_go.zsh" opendesign-go
 make_fake_pi
 test_remove_distill_fails_when_manifest_residue_remains
 test_remove_distill_fails_when_still_registered

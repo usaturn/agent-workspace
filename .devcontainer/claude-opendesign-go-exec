@@ -1,0 +1,22 @@
+#!/bin/bash -p
+# bash -p は BASH_ENV や環境から渡る関数を読み込まない。
+set -euo pipefail
+key="${OPENDESIGN_GO_API_KEY-}"
+if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
+    echo 'claude-opendesign-go-exec: OPENDESIGN_GO_API_KEY を設定してください。' >&2
+    exit 1
+fi
+# 実行ファイルの隣に配置された共通リストを必ず使う。
+source "$(dirname "$0")/claude-launcher-env.sh"
+model='deepseek-v4.1-flash'
+exec env "${cc_launcher_unsets[@]}" \
+    ANTHROPIC_BASE_URL='https://amr-link.open-design.ai' \
+    ANTHROPIC_AUTH_TOKEN="$key" \
+    ANTHROPIC_DEFAULT_FABLE_MODEL="$model" \
+    ANTHROPIC_DEFAULT_OPUS_MODEL="$model" \
+    ANTHROPIC_DEFAULT_SONNET_MODEL="$model" \
+    ANTHROPIC_DEFAULT_HAIKU_MODEL="$model" \
+    ENABLE_CLAUDEAI_MCP_SERVERS=false \
+    CLAUDE_CODE_EFFORT_LEVEL=low \
+    CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000 \
+    claude "$@"

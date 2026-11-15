@@ -692,6 +692,9 @@ fi
 if ! install -m 0755 .devcontainer/piaq "${HOME}/.local/bin/piaq"; then
     fail "Failed to place piaq."
 fi
+if ! install -m 0755 .devcontainer/piodg "${HOME}/.local/bin/piodg"; then
+    fail "Failed to place piodg."
+fi
 if ! install -m 0755 .devcontainer/piga "${HOME}/.local/bin/piga"; then
     fail "Failed to place piga."
 fi
@@ -722,6 +725,12 @@ if ! install -m 0755 .devcontainer/claude-ollama-exec "${HOME}/.local/bin/claude
 fi
 if ! install -m 0755 .devcontainer/claude-alibaba-exec "${HOME}/.local/bin/claude-alibaba-exec"; then
     fail "Failed to place claude-alibaba-exec."
+fi
+if ! install -m 0644 .devcontainer/claude-launcher-env.sh "${HOME}/.local/bin/claude-launcher-env.sh"; then
+    fail "Failed to place claude-launcher-env.sh."
+fi
+if ! install -m 0755 .devcontainer/claude-opendesign-go-exec "${HOME}/.local/bin/claude-opendesign-go-exec"; then
+    fail "Failed to place claude-opendesign-go-exec."
 fi
 
 step "Writing the pi-superagents launcher configs"
