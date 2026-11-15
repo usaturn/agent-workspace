@@ -298,7 +298,7 @@ def _read_records(repository: str, number: int) -> RecordView:
 
     record, url = latest[0]
     state: RecordState = "stopped" if record.outcome == "stopped" else "other"
-    resumes = record.resumes + 1 if state == "stopped" else record.resumes
+    resumes = record.resumes
     return RecordView(
         state=state,
         url=url,
