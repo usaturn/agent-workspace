@@ -92,9 +92,9 @@ _SECRET_MARKER = "[issue-stop-eval:secret-suspected]"
 
 def split_sentences(text: str) -> list[tuple[str, bool]]:
     """段落・項目・引用・コードフェンスを文に分ける。秘密があれば除外用の印だけを返す。"""
+    text = _HTML_COMMENT.sub("", text)
     if secret_suspected(text):
         return [(_SECRET_MARKER, False)]
-    text = _HTML_COMMENT.sub("", text)
     result: list[tuple[str, bool]] = []
     paragraph: list[str] = []
     fence: list[str] = []
@@ -148,13 +148,13 @@ _SECRET_PATTERNS = (
     re.compile(r"(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20,}"),
     re.compile(r"(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36,}"),
     re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}"),
-    # AWS secret access key と同じ形の単独の 40 文字も安全側に倒す。
-    re.compile(r"(?<![A-Za-z0-9/+=])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])"),
+    # AWS secret access key と同じ形を検出するが、完全な Git SHA は除く。
+    re.compile(r"(?<![A-Za-z0-9/+=])(?!(?i:[0-9a-f]{40})(?![A-Za-z0-9/+=]))[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])"),
     re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     re.compile(r"(?i)authorization[\"']?\s*:\s*[\"']?bearer\s+[A-Za-z0-9._~+/-]{16,}"),
     re.compile(
         r"(?i)(?:api[_-]?key|secret(?:[_-]?(?:access[_-]?)?key)?|token|passw(?:or)?d)"
-        r"[\"']?\s*[:=]\s*(?:([\"'])[^\"'\s]{12,}\1|[^\"'\s,;]{12,})"
+        r"[\"']?\s*[:=]\s*(?:([\"'])[^\"'\s]{12,}\1|[A-Za-z0-9_./+=-]{12,})"
     ),
 )
 
@@ -190,9 +190,9 @@ def build_requests(point: JudgmentPoint, *, model: str) -> tuple[SystemOneReques
     def exclude(reason: str) -> Exclusion:
         return Exclusion(issue_number=point.issue_number, point_id=point.point_id, reason=reason)
 
-    # 既に分割された入力についても、区切りを除いた全文でドットを含む token を検査する。
+    # 既に分割された入力についても、state と同じ改行区切りの全文を検査する。
     if any(secret_suspected(sentence.text) for sentence in point.sentences) or secret_suspected(
-        "".join(sentence.text for sentence in point.sentences)
+        "\n".join(sentence.text for sentence in point.sentences)
     ):
         return exclude("secret_suspected")
     state = build_state(point)

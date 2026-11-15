@@ -35,6 +35,7 @@ def test_secret_point_is_excluded_from_payloads() -> None:
         "password=" + "i" * 20,
         "token: " + "j" * 20,
         "aB3/" * 10,
+        "aws_secret_access_key=" + "abcdef0123" * 4,
         "z" * 990 + " token=" + "k" * 24,
     )
     sentinel = "SECRET-SENTINEL-9c1"
@@ -56,11 +57,24 @@ def test_secret_point_is_excluded_from_payloads() -> None:
         )
 
     secret_points = tuple(point(index, f"{sentinel} {token}") for index, token in enumerate(tokens, 1))
-    safe_point = point(len(tokens) + 1, "確認をお願いします。")
+    comment_secret = "ghp_" + "Z9" * 18
+    safe_points = (
+        point(len(tokens) + 1, "コミット " + "abcdef0123" * 4 + " を確認。"),
+        point(len(tokens) + 2, f"<!-- {comment_secret} --> 確認をお願いします。"),
+        point(len(tokens) + 3, "認証のtoken: 取得後のリクエスト内容について確認をお願いします。"),
+        point(len(tokens) + 4, "確認をお願いします。").model_copy(
+            update={
+                "sentences": (
+                    Sentence(id="body:0", speaker="author", text="m" * 20, truncated=False),
+                    Sentence(id="body:1", speaker="author", text="n" * 20, truncated=False),
+                )
+            }
+        ),
+    )
     collected = Collected(
         repository="usaturn/agent-workspace",
         collected_at=now,
-        points=(*secret_points, safe_point),
+        points=(*secret_points, *safe_points),
         excluded=(),
         untrusted_records=0,
     )
@@ -72,9 +86,10 @@ def test_secret_point_is_excluded_from_payloads() -> None:
         assert any(
             item.point_id == secret_point.point_id and item.reason == "secret_suspected" for item in prepared.excluded
         )
-    assert safe_point.point_id in prepared_ids
+    assert all(point.point_id in prepared_ids for point in safe_points)
     for item in prepared.points:
         for request in item.requests:
             payload = json.dumps(request.to_api_payload(), ensure_ascii=False)
             assert sentinel not in payload
+            assert comment_secret not in payload
             assert all(token not in payload for token in tokens)
