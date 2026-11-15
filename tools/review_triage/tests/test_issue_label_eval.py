@@ -83,8 +83,39 @@ def sample_questions() -> dict[str, Question]:
     return build_questions(definitions)
 
 
-def test_state_keeps_body_but_not_labels_summary_table_or_metadata() -> None:
-    record = record_with_body((FIXTURES / "formatted_body.md").read_text(encoding="utf-8"))
+def test_state_keeps_body_but_not_labels_summary_table_or_metadata(tmp_path: Path) -> None:
+    body = (FIXTURES / "formatted_body.md").read_text(encoding="utf-8")
+    body += """
+## 概要
+表以外の説明。
+| 項目 | 内容 |
+|-|-|
+| 種別 | feature |
+
+| 優先度 | P2 |
+| 起票の契機 | planned |
+| 項目 | 内容 |
+|--|--|
+| 優先度 | P2 |
+| 項目 | 内容 |
+|:---|:---:|
+| 種別 | feature |
+項目 | 内容
+---|---
+優先度 | P2
+| 項目 | 内容 |
+| --- | --- |
+| 種別 | feature |
+```
+code | remains
+```
+## 詳細
+| 基準 | 値 |
+|---|---|
+| A | B |
+type: `feature`、priority : P2、priority：P2、source: `planned`
+"""
+    record = record_with_body(body)
     prepared = prepare(record, sample_questions(), scan=lambda _text: False)
     assert prepared.request is not None
     state = prepared.request.state
@@ -97,7 +128,18 @@ def test_state_keeps_body_but_not_labels_summary_table_or_metadata() -> None:
     assert "概要の説明は残す" in body and "問題の詳細" in body
     assert "非公開の注記" not in body
     assert "```" in body
+    assert "feature" not in body and "P2" not in body and "planned" not in body
+    assert "表以外の説明。" in body and "code | remains" in body and "| A | B |" in body
     assert prepared.request.state_sha256 == state_digest(state)[0]
+
+    class CapturingEvaluator(FakeEvaluator):
+        def evaluate(self, request: SystemOneRequest) -> ClientOutcome:
+            assert request.state == state
+            return super().evaluate(request)
+
+    evaluator = CapturingEvaluator()
+    summary = run([record], SendLedger(tmp_path, cap=1), evaluator, sample_questions(), scan=lambda _text: False)
+    assert evaluator.calls == 1 and summary.evaluated == [record.number]
 
 
 def test_detected_secret_is_not_sent() -> None:

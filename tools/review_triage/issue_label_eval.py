@@ -111,21 +111,22 @@ def gitleaks_scan(text: str) -> bool:
 
 
 _COMMENT = re.compile(r"<!--[\s\S]*?(?:-->|\Z)")
-_LABEL = re.compile(r"(?i)(?:type|priority|source|size|area|triage):[ \t]*[a-z0-9_][a-z0-9_.-]*")
+_LABEL = re.compile(
+    r"\b(?P<family>type|priority|source|size|area|triage)[ \t]*[:：][ \t]*`*"
+    r"(?P<value>[a-z0-9_][a-z0-9_.-]*)`*",
+    re.IGNORECASE,
+)
 _HEADING = re.compile(r"^ {0,3}(#{1,2})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_TABLE_DIVIDER = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 
 
 def sanitize_body(body: str) -> str:
-    """コメントと概要の表を除き、残るラベル名を伏せる。"""
+    """コメントと概要節のコードブロック外のパイプ行を除き、ラベル名を伏せる。"""
     lines = _COMMENT.sub("", body).splitlines(keepends=True)
     kept: list[str] = []
     summary = False
     fence: str | None = None
-    index = 0
-    while index < len(lines):
-        line = lines[index]
+    for line in lines:
         match = _FENCE.match(line)
         if match:
             marker = match.group(1)
@@ -134,19 +135,14 @@ def sanitize_body(body: str) -> str:
             elif marker[0] == fence[0] and len(marker) >= len(fence) and not line[match.end() :].strip():
                 fence = None
             kept.append(line)
-            index += 1
             continue
         if fence is None:
             heading = _HEADING.match(line.rstrip("\r\n"))
-            if heading:
-                summary = heading.group(1) == "##" and heading.group(2).strip() == "概要"
-            if summary and index + 1 < len(lines) and "|" in line and _TABLE_DIVIDER.fullmatch(lines[index + 1]):
-                index += 2
-                while index < len(lines) and "|" in lines[index] and lines[index].strip():
-                    index += 1
+            if heading and heading.group(1) == "##":
+                summary = heading.group(2).strip() == "概要"
+            if summary and "|" in line:
                 continue
         kept.append(line)
-        index += 1
     return _LABEL.sub("[label]", "".join(kept))
 
 
@@ -204,9 +200,14 @@ def prepare(
     body = sanitize_body(record.original_body)
     if scan(body):
         return Prepared(number=record.number, request=None, exclusion="secret_suspected")
-    for labels in (record.filing_labels, record.final_labels):
-        for family, value in labels.items():
-            if value and re.search(rf"{family}:[ \t]*{re.escape(value)}", body, re.IGNORECASE):
+    for match in _LABEL.finditer(body):
+        for labels in (record.filing_labels, record.final_labels):
+            if any(
+                value
+                and match.group("family").casefold() == family.casefold()
+                and match.group("value").casefold() == value.casefold()
+                for family, value in labels.items()
+            ):
                 return Prepared(number=record.number, request=None, exclusion="leak_detected")
     if "issue-format:metadata" in body.casefold():
         return Prepared(number=record.number, request=None, exclusion="leak_detected")
