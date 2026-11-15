@@ -218,7 +218,7 @@ class _Reserved(BaseModel):
 
     event: Literal["reserved"]
     number: int = Field(ge=1)
-    attempt: int = Field(ge=1, le=2)
+    attempt: int = Field(ge=1)
     payload_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     state_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     timestamp: str
@@ -229,12 +229,13 @@ class _Result(BaseModel):
 
     event: Literal["result"]
     number: int = Field(ge=1)
-    attempt: int = Field(ge=1, le=2)
+    attempt: int = Field(ge=1)
     ok: bool
     error_kind: str | None
     request_id: str | None
     model: str
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    calls_made: int = Field(default=1, ge=0)
 
 
 def _read_budget(stream: IO[str]) -> list[_Reserved | _Result]:
@@ -245,7 +246,7 @@ def _read_budget(stream: IO[str]) -> list[_Reserved | _Result]:
     rows: list[_Reserved | _Result] = []
     reservations: dict[tuple[int, int], _Reserved] = {}
     results: set[tuple[int, int]] = set()
-    for line in text.splitlines():
+    for line in text.split("\n")[:-1]:
         data: object = json.loads(line)
         if not isinstance(data, dict):
             raise ValueError("invalid budget record")
@@ -253,7 +254,9 @@ def _read_budget(stream: IO[str]) -> list[_Reserved | _Result]:
         if data.get("event") == "reserved":
             reservation = _Reserved.model_validate(data)
             key = (reservation.number, reservation.attempt)
-            if key in reservations or (reservation.attempt == 2 and (reservation.number, 1) not in results):
+            if key in reservations or (
+                reservation.attempt > 1 and (reservation.number, reservation.attempt - 1) not in results
+            ):
                 raise ValueError("duplicate or out-of-order reservation")
             reservations[key] = reservation
             rows.append(reservation)
@@ -272,6 +275,17 @@ def _read_budget(stream: IO[str]) -> list[_Reserved | _Result]:
         else:
             raise ValueError("unknown budget record")
     return rows
+
+
+def _consumed_reservations(rows: Sequence[_Reserved | _Result]) -> list[_Reserved]:
+    not_sent = {(row.number, row.attempt) for row in rows if isinstance(row, _Result) and row.calls_made == 0}
+    return [row for row in rows if isinstance(row, _Reserved) and (row.number, row.attempt) not in not_sent]
+
+
+class LedgerUnavailable(Exception):
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
 
 
 def _append_json(stream: IO[str], data: Mapping[str, object]) -> None:
@@ -314,35 +328,46 @@ class SendLedger:
             os.close(fd)
             raise
 
+    def _open_checked(self) -> IO[str]:
+        try:
+            return self._open()
+        except BlockingIOError as exc:
+            raise LedgerUnavailable("ledger_locked") from exc
+        except OSError as exc:
+            raise LedgerUnavailable("ledger_unreadable") from exc
+
+    @staticmethod
+    def _read_checked(stream: IO[str]) -> list[_Reserved | _Result]:
+        try:
+            return _read_budget(stream)
+        except (OSError, ValueError) as exc:
+            raise LedgerUnavailable("ledger_unreadable") from exc
+
     def attempted_issues(self) -> set[int]:
-        with self._open() as stream:
-            return {row.number for row in _read_budget(stream) if isinstance(row, _Reserved)}
+        with self._open_checked() as stream:
+            return {row.number for row in _consumed_reservations(self._read_checked(stream))}
 
     def send(self, number: int, attempt: int, request: SystemOneRequest, client: Evaluator) -> ClientOutcome | None:
         if number < 1 or attempt not in (1, 2) or request.finding_ids != (f"issue-{number}",):
             raise ValueError("invalid issue or attempt")
-        try:
-            stream = self._open()
-        except OSError:
-            return None
-        with stream:
-            try:
-                rows = _read_budget(stream)
-            except OSError, ValueError:
-                return None
+        with self._open_checked() as stream:
+            rows = self._read_checked(stream)
             reservations = [row for row in rows if isinstance(row, _Reserved)]
-            if len(reservations) >= self.cap:
+            consumed = _consumed_reservations(rows)
+            if len(consumed) >= self.cap:
                 return None
             previous = [row for row in reservations if row.number == number]
-            if (attempt == 1 and previous) or (
-                attempt == 2 and (number not in self._retryable or len(previous) != 1 or previous[0].attempt != 1)
+            if (attempt == 1 and any(row.number == number for row in consumed)) or (
+                attempt == 2 and (number not in self._retryable or not previous)
             ):
                 return None
+            # ファイルと result 行を対応させ、未送信の試行も上書きせず残す。
+            ledger_attempt = previous[-1].attempt + 1 if previous else 1
             payload = request.to_api_payload()
             encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             payload_hash = hashlib.sha256(encoded).hexdigest()
             state_hash = state_digest(request.state)[0]
-            if attempt == 2 and previous[0].payload_sha256 != payload_hash:
+            if attempt == 2 and previous[-1].payload_sha256 != payload_hash:
                 raise ValueError("retry payload mismatch")
             if state_hash != request.state_sha256:
                 raise ValueError("state hash mismatch")
@@ -352,7 +377,7 @@ class SendLedger:
             _private_directory(outcome_dir)
             scope = {
                 "number": number,
-                "attempt": attempt,
+                "attempt": ledger_attempt,
                 "payload_sha256": payload_hash,
                 "state_sha256": state_hash,
                 "question_set_version": request.question_set_version,
@@ -360,14 +385,14 @@ class SendLedger:
                     name: hashlib.sha256(value.encode("utf-8")).hexdigest() for name, value in request.state.items()
                 },
             }
-            _write_new_json(payload_dir / f"issue-{number}-{attempt}.json", {"payload": payload, **scope})
+            _write_new_json(payload_dir / f"issue-{number}-{ledger_attempt}.json", {"payload": payload, **scope})
             fd = os.open(self.private_dir / "hashes.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as hashes:
                 _append_json(hashes, scope)
             reservation = _Reserved(
                 event="reserved",
                 number=number,
-                attempt=attempt,
+                attempt=ledger_attempt,
                 payload_sha256=payload_hash,
                 state_sha256=state_hash,
                 timestamp=datetime.now(UTC).isoformat(),
@@ -380,15 +405,16 @@ class SendLedger:
             result = _Result(
                 event="result",
                 number=number,
-                attempt=attempt,
+                attempt=ledger_attempt,
                 ok=outcome.ok,
                 error_kind=outcome.error.kind.value if outcome.error else None,
                 request_id=outcome.response.request_id if outcome.response else None,
                 model=outcome.response.model if outcome.response else outcome.model_requested,
                 request_sha256=outcome.request_sha256,
+                calls_made=outcome.calls_made,
             )
             _append_json(stream, result.model_dump(mode="json"))
-            _write_new_json(outcome_dir / f"issue-{number}-{attempt}.json", outcome.model_dump(mode="json"))
+            _write_new_json(outcome_dir / f"issue-{number}-{ledger_attempt}.json", outcome.model_dump(mode="json"))
             if (
                 outcome.error
                 and outcome.error.retryable
@@ -435,11 +461,11 @@ def run(
     summary = RunSummary(selected=selected, evaluated=[], failed={}, not_sent={}, excluded={})
     try:
         attempted = ledger.attempted_issues()
-    except OSError, ValueError:
-        summary.not_sent.update(dict.fromkeys(selected, "cap_reached"))
+    except LedgerUnavailable as exc:
+        summary.not_sent.update(dict.fromkeys(selected, exc.reason))
         return summary
     stopped = False
-    for number in selected:
+    for index, number in enumerate(selected):
         if number in attempted:
             summary.not_sent[number] = "already_attempted"
             continue
@@ -450,14 +476,15 @@ def run(
         if prepared.request is None:
             summary.excluded[number] = prepared.exclusion or "original_body_unavailable"
             continue
-        outcome = ledger.send(number, 1, prepared.request, client)
-        if outcome is None:
-            try:
+        try:
+            outcome = ledger.send(number, 1, prepared.request, client)
+            if outcome is None:
                 already_attempted = number in ledger.attempted_issues()
-            except OSError, ValueError:
-                already_attempted = False
-            summary.not_sent[number] = "already_attempted" if already_attempted else "cap_reached"
-            continue
+                summary.not_sent[number] = "already_attempted" if already_attempted else "cap_reached"
+                continue
+        except LedgerUnavailable as exc:
+            summary.not_sent.update(dict.fromkeys(selected[index:], exc.reason))
+            break
         if (
             outcome.error
             and outcome.error.retryable
@@ -469,7 +496,13 @@ def run(
                 ErrorKind.SERVICE,
             }
         ):
-            retry = ledger.send(number, 2, prepared.request, client)
+            try:
+                retry = ledger.send(number, 2, prepared.request, client)
+            except LedgerUnavailable as exc:
+                assert outcome.error is not None
+                summary.failed[number] = outcome.error.kind.value
+                summary.not_sent.update(dict.fromkeys(selected[index + 1 :], exc.reason))
+                break
             if retry is not None:
                 outcome = retry
         if outcome.ok:

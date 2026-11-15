@@ -162,6 +162,36 @@ def test_cap_holds_across_retries_and_restart(tmp_path: Path) -> None:
     assert not (runs[0] & runs[1]) and not (runs[0] & runs[2]) and not (runs[1] & runs[2])
 
 
+def test_pre_send_rejection_does_not_consume_budget_or_block_restart(tmp_path: Path) -> None:
+    class NoKeyEvaluator(FakeEvaluator):
+        def evaluate(self, request: SystemOneRequest) -> ClientOutcome:
+            outcome = super().evaluate(request)
+            return outcome.model_copy(
+                update={
+                    "ok": False,
+                    "response": None,
+                    "error": ClientError(kind=ErrorKind.NO_KEY, message="no key", retryable=False),
+                    "calls_made": 0,
+                }
+            )
+
+    records = [record_with_body("本文", number=n) for n in (1, 2)]
+    rejected = NoKeyEvaluator()
+    first = run(records, SendLedger(tmp_path, cap=1), rejected, sample_questions(), scan=lambda _t: False)
+    assert rejected.issue_numbers == [2]
+    assert first.not_sent[1] == "stopped_access"
+
+    rejected_again = NoKeyEvaluator()
+    run(records, SendLedger(tmp_path, cap=1), rejected_again, sample_questions(), scan=lambda _t: False)
+    assert rejected_again.issue_numbers == [2]
+
+    again = FakeEvaluator()
+    second = run(records, SendLedger(tmp_path, cap=1), again, sample_questions(), scan=lambda _t: False)
+    assert again.issue_numbers == [2]
+    assert second.evaluated == [2]
+    assert second.not_sent[1] == "cap_reached"
+
+
 def test_unavailable_scanner_stops_instead_of_sending() -> None:
     def broken(_text: str) -> bool:
         raise ScanUnavailable("gitleaks not found")
