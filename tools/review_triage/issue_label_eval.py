@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import hashlib
 import importlib.util
@@ -18,14 +19,18 @@ from typing import IO, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tools.review_triage.client import SystemOneClient, api_key_from_env
 from tools.review_triage.models import (
     DEFAULT_MODEL_ID,
     STATE_CHAR_LIMIT,
+    ChoiceAnswer,
     ChoiceQuestion,
     ClientOutcome,
     ErrorKind,
+    NoulAnswer,
     NoulQuestion,
     Question,
+    ScoreAnswer,
     ScoreQuestion,
     SystemOneRequest,
     state_digest,
@@ -59,6 +64,7 @@ class IssueRecord(BaseModel):
     final_labels: dict[Family, str | None]
     corrected: dict[Family, bool]
     added_later: dict[Family, bool]
+    triage_needed: bool = False
 
 
 class ScanUnavailable(Exception):
@@ -357,9 +363,12 @@ class SendLedger:
         except (OSError, ValueError) as exc:
             raise LedgerUnavailable("ledger_unreadable") from exc
 
-    def attempted_issues(self) -> set[int]:
+    def read_rows(self) -> list[_Reserved | _Result]:
         with self._open_checked() as stream:
-            return {row.number for row in _consumed_reservations(self._read_checked(stream))}
+            return self._read_checked(stream)
+
+    def attempted_issues(self) -> set[int]:
+        return {row.number for row in _consumed_reservations(self.read_rows())}
 
     def send(self, number: int, attempt: int, request: SystemOneRequest, client: Evaluator) -> ClientOutcome | None:
         if number < 1 or attempt not in (1, 2) or request.finding_ids != (f"issue-{number}",):
@@ -479,11 +488,18 @@ def run(
     by_number = {record.number: record for record in records}
     if len(by_number) != len(records):
         raise ValueError("duplicate issue number")
+    selection_path = ledger.private_dir / "selection.json"
+    if selection_path.exists():
+        if json.loads(selection_path.read_text(encoding="utf-8")) != selected:
+            raise ValueError("selection differs from previous run")
+    else:
+        _write_new_json(selection_path, selected)
     summary = RunSummary(selected=selected, evaluated=[], failed={}, not_sent={}, excluded={})
     try:
         attempted = ledger.attempted_issues()
     except LedgerUnavailable as exc:
         summary.not_sent.update(dict.fromkeys(selected, exc.reason))
+        _save_summary(ledger.private_dir, summary)
         return summary
     stopped = False
     for index, number in enumerate(selected):
@@ -543,7 +559,12 @@ def run(
             summary.failed[number] = outcome.error.kind.value
             if outcome.error.kind in (ErrorKind.AUTH, ErrorKind.NO_KEY):
                 stopped = True
+    _save_summary(ledger.private_dir, summary)
     return summary
+
+
+def _save_summary(private_dir: Path, summary: RunSummary) -> None:
+    _write_new_json(private_dir / f"run-{datetime.now(UTC):%Y%m%dT%H%M%S.%fZ}.json", summary.model_dump(mode="json"))
 
 
 class _PageInfo(BaseModel):
@@ -653,6 +674,7 @@ def build_record(node: Mapping[str, object]) -> IssueRecord:
         final_labels=final,
         corrected={f: filing[f] is not None and final[f] is not None and filing[f] != final[f] for f in FAMILIES},
         added_later={f: filing[f] is None and final[f] is not None for f in FAMILIES},
+        triage_needed=any(label.name == "triage: needed" for label in issue.labels.nodes),
     )
 
 
@@ -729,3 +751,263 @@ def collect(
         json.dump(records, stream, ensure_ascii=False, indent=2)
         stream.write("\n")
     return path
+
+
+Band = Literal["high", "mid", "low"]
+BANDS: tuple[Band, ...] = ("high", "mid", "low")
+Verdict = Literal["Go", "No-go", "insufficient_data", "blocked_access"]
+
+
+def band_of(confidence: float) -> Band:
+    return "high" if confidence >= 0.9 else "mid" if confidence >= 0.6 else "low"
+
+
+def predicted_priority(answer: ScoreAnswer) -> str:
+    if answer.probabilities:
+        levels = {int(key): value for key, value in answer.probabilities.items()}
+        if not levels or any(level not in range(4) for level in levels):
+            raise ValueError("invalid priority probability levels")
+        level = min(levels, key=lambda item: (-levels[item], abs(item - answer.score), item))
+    else:
+        if not 0 <= answer.score <= 3:
+            raise ValueError("invalid priority score")
+        level = int(answer.score + 0.5)
+    if level not in range(4):
+        raise ValueError("invalid priority score")
+    return f"P{3 - level}"
+
+
+class BandStat(BaseModel):
+    count: int = 0
+    matched: int = 0
+    rate: float | None = None
+
+
+class FamilyReport(BaseModel):
+    bands: dict[Band, BandStat]
+    excluded: dict[str, int] = Field(default_factory=dict)
+    abstained: int = 0
+    abstained_matched: int = 0
+    corrected_bands: dict[Band, int]
+    corrected_not_evaluated: int = 0
+    verdict: Verdict = "insufficient_data"
+    reasons: list[str] = Field(default_factory=list)
+
+
+class Report(BaseModel):
+    families: dict[Family, FamilyReport]
+    verdict: Verdict
+    counts: dict[str, int]
+    models: list[str]
+    question_set_version: str
+    input_gaps: list[str]
+
+
+def aggregate(records: Sequence[IssueRecord], private_dir: Path) -> Report:
+    by_number = {record.number: record for record in records}
+    if len(by_number) != len(records):
+        raise ValueError("duplicate issue number")
+    selected = select_targets(records, ISSUE_CAP)
+    selection_path = private_dir / "selection.json"
+    if selection_path.exists() and json.loads(selection_path.read_text(encoding="utf-8")) != selected:
+        raise ValueError("selection differs from dataset")
+    summaries = [
+        RunSummary.model_validate_json(path.read_text(encoding="utf-8"))
+        for path in sorted(private_dir.glob("run-*.json"))
+    ]
+    if any(summary.selected != selected for summary in summaries):
+        raise ValueError("run selection differs from dataset")
+    reasons: dict[int, str] = {}
+    exclusions = {record.number: record.exclusion for record in records if record.exclusion is not None}
+    for summary in summaries:
+        reasons.update(summary.not_sent)
+        reasons.update(summary.excluded)
+        reasons.update(summary.failed)
+        for number in (*summary.evaluated, *summary.failed):
+            exclusions.pop(number, None)
+        exclusions.update(summary.excluded)
+    ledger = SendLedger(private_dir)
+    rows = ledger.read_rows()
+    consumed = _consumed_reservations(rows)
+    if any(row.number not in selected for row in rows):
+        raise ValueError("ledger contains an unselected issue")
+    results = {(row.number, row.attempt): row for row in rows if isinstance(row, _Result)}
+    attempts: dict[int, list[_Reserved]] = {}
+    for row in consumed:
+        attempts.setdefault(row.number, []).append(row)
+    successes: dict[int, ClientOutcome] = {}
+    models: set[str] = set()
+    failed: dict[int, str] = {}
+    for number, reservations in attempts.items():
+        latest = reservations[-1]
+        result = results.get((number, latest.attempt))
+        if result is None:
+            failed[number] = "unknown_result"
+        elif not result.ok:
+            failed[number] = result.error_kind or "unknown_result"
+        else:
+            path = private_dir / "outcomes" / f"issue-{number}-{latest.attempt}.json"
+            outcome = ClientOutcome.model_validate_json(path.read_text(encoding="utf-8"))
+            if (
+                not outcome.ok
+                or outcome.response is None
+                or outcome.request_sha256 != result.request_sha256
+                or outcome.finding_ids != (f"issue-{number}",)
+                or outcome.response.model != result.model
+            ):
+                raise ValueError("outcome does not match ledger")
+            payload_path = private_dir / "payloads" / f"issue-{number}-{latest.attempt}.json"
+            payload_info = json.loads(payload_path.read_text(encoding="utf-8"))
+            if payload_info.get("question_set_version") != QUESTION_SET_VERSION:
+                raise ValueError("question set version mismatch")
+            successes[number] = outcome
+            models.add(outcome.response.model)
+    not_sent = {number: reasons.get(number, "not_sent") for number in selected if number not in attempts}
+    for row in rows:
+        if isinstance(row, _Result) and row.calls_made == 0 and row.number in not_sent:
+            not_sent[row.number] = row.error_kind or "not_sent"
+    counts = {
+        "collected": len(records),
+        "excluded": len(exclusions),
+        "selected": len(selected),
+        "evaluated": len(successes),
+        "failed": len(failed),
+        "not_sent": len(not_sent),
+        "sends": len(consumed),
+    }
+    for reason in set(not_sent.values()):
+        counts[f"not_sent:{reason}"] = sum(value == reason for value in not_sent.values())
+    for reason in set(failed.values()):
+        counts[f"failed:{reason}"] = sum(value == reason for value in failed.values())
+    for reason in set(exclusions.values()):
+        counts[f"excluded:{reason}"] = sum(value == reason for value in exclusions.values())
+    for family in FAMILIES:
+        counts[f"added_later:{family}"] = sum(record.added_later[family] for record in records)
+    if counts["selected"] != counts["evaluated"] + counts["failed"] + counts["not_sent"]:
+        raise ValueError("selected issue counts do not add up")
+    families: dict[Family, FamilyReport] = {}
+    access_errors = {"auth", "no_key", "connection", "timeout", "tls"}
+    blocked = not successes and bool(access_errors & (set(failed.values()) | set(not_sent.values())))
+    for family in FAMILIES:
+        fam = FamilyReport(bands={b: BandStat() for b in BANDS}, corrected_bands=dict.fromkeys(BANDS, 0))
+        for record in records:
+            outcome = successes.get(record.number)
+            if outcome is None or record.final_labels[family] is None:
+                if record.corrected[family]:
+                    fam.corrected_not_evaluated += 1
+                if outcome is not None:
+                    fam.excluded["no_single_final_label"] = fam.excluded.get("no_single_final_label", 0) + 1
+                continue
+            assert outcome.response is not None
+            answers = outcome.response.answers
+            answer = answers.get(family)
+            abstention = answers.get("none_fit")
+            if (
+                not isinstance(abstention, NoulAnswer)
+                or (family == "priority" and not isinstance(answer, ScoreAnswer))
+                or (family != "priority" and not isinstance(answer, ChoiceAnswer))
+            ):
+                raise ValueError("missing or invalid answer")
+            assert isinstance(answer, (ScoreAnswer, ChoiceAnswer))
+            prediction = predicted_priority(answer) if isinstance(answer, ScoreAnswer) else answer.choice
+            band = band_of(answer.confidence)
+            stat = fam.bands[band]
+            stat.count += 1
+            matched = prediction == record.final_labels[family]
+            stat.matched += int(matched)
+            if abstention.noul >= 0.5:
+                fam.abstained += 1
+                fam.abstained_matched += int(matched)
+            if record.corrected[family]:
+                fam.corrected_bands[band] += 1
+        if sum(stat.count for stat in fam.bands.values()) + sum(fam.excluded.values()) != len(successes):
+            raise ValueError("family counts do not add up")
+        for stat in fam.bands.values():
+            stat.rate = stat.matched / stat.count if stat.count else None
+        corrected = sum(fam.corrected_bands.values())
+        if blocked:
+            fam.verdict = "blocked_access"
+            fam.reasons.append("評価できた件がなく、認証または接続に失敗")
+        elif fam.bands["high"].count < 10 or corrected < 3:
+            fam.verdict = "insufficient_data"
+            fam.reasons.append("高い帯または評価できた直した件が不足")
+        elif cast(float, fam.bands["high"].rate) < 0.9 or fam.corrected_bands["low"] * 2 <= corrected:
+            fam.verdict = "No-go"
+            fam.reasons.append("高い帯の一致率または直した件の低い帯の割合が基準未達")
+        else:
+            fam.verdict = "Go"
+            fam.reasons.append("高い帯の一致率と直した件の低い帯の割合が基準を満たす")
+        families[family] = fam
+    rank: dict[Verdict, int] = {"Go": 0, "No-go": 1, "insufficient_data": 2, "blocked_access": 3}
+    triage_count = sum(record.triage_needed for record in records)
+    gaps = (
+        ["収集された priority ラベル付き Issue に triage: needed が 0 件のため評価対象に含められない"]
+        if not triage_count
+        else []
+    )
+    return Report(
+        families=families,
+        verdict=max((f.verdict for f in families.values()), key=rank.__getitem__),
+        counts=counts,
+        models=sorted(models),
+        question_set_version=QUESTION_SET_VERSION,
+        input_gaps=gaps,
+    )
+
+
+def render_markdown(report: Report) -> str:
+    lines = [f"## Issue ラベル評価: {report.verdict}", "", "### 件数"]
+    lines.extend(f"- {key}: {value}" for key, value in sorted(report.counts.items()))
+    for family, fam in report.families.items():
+        lines.extend(["", f"### {family}: {fam.verdict}", *[f"- 根拠: {reason}" for reason in fam.reasons]])
+        for band, stat in fam.bands.items():
+            rate = f"{stat.rate:.1%}" if stat.rate is not None else "—"
+            lines.append(f"- {band}: {stat.count} 件、一致 {stat.matched} 件、{rate}")
+        lines.append(f"- 系統の除外: {fam.excluded}")
+        lines.append(f"- 直した件: {fam.corrected_bands}、評価できなかった件: {fam.corrected_not_evaluated}")
+        lines.append(f"- 棄権: {fam.abstained} 件（一致 {fam.abstained_matched} 件）")
+    lines.extend(["", f"モデル: {', '.join(report.models) or 'なし'}", f"質問の版: {report.question_set_version}"])
+    lines.extend(f"入力の不足: {gap}" for gap in report.input_gaps)
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Issue ラベルの評価")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("collect", "run", "report"):
+        command = sub.add_parser(name)
+        command.add_argument("--private-dir", type=Path, required=True)
+        if name != "collect":
+            command.add_argument("--dataset", type=Path, required=True)
+        if name == "run":
+            command.add_argument("--cap", type=int, default=ISSUE_CAP)
+    args = parser.parse_args(argv)
+    if args.command == "collect":
+        print(collect(args.private_dir))
+        return 0
+    records = [IssueRecord.model_validate(item) for item in json.loads(args.dataset.read_text(encoding="utf-8"))]
+    if args.command == "run":
+        ledger = SendLedger(args.private_dir, cap=args.cap)
+        root = Path(__file__).resolve().parents[2]
+        questions = build_questions(load_label_definitions(root))
+        client = SystemOneClient(api_key=api_key_from_env(), model=DEFAULT_MODEL_ID)
+        run(records, ledger, client, questions, scan=gitleaks_scan)
+    else:
+        report = aggregate(records, args.private_dir)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        for name, content in (
+            ("report.json", report.model_dump_json(indent=2) + "\n"),
+            ("report.md", render_markdown(report)),
+        ):
+            path = args.private_dir / name
+            if path.exists():
+                path = args.private_dir / f"{path.stem}-{stamp}{path.suffix}"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(content)
+            print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

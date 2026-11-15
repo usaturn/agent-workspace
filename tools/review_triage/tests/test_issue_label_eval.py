@@ -12,16 +12,20 @@ from tools.review_triage.issue_label_eval import (
     IssueRecord,
     ScanUnavailable,
     SendLedger,
+    aggregate,
     build_questions,
     build_record,
     prepare,
     run,
 )
 from tools.review_triage.models import (
+    ChoiceAnswer,
     ClientError,
     ClientOutcome,
     ErrorKind,
+    NoulAnswer,
     Question,
+    ScoreAnswer,
     SystemOneRequest,
     SystemOneResponse,
     Usage,
@@ -206,6 +210,45 @@ def test_pre_send_rejection_does_not_consume_budget_or_block_restart(tmp_path: P
     assert again.issue_numbers == [2]
     assert second.evaluated == [2]
     assert second.not_sent[1] == "cap_reached"
+
+
+def test_aggregate_accounts_for_every_selected_issue(tmp_path: Path) -> None:
+    class MixedEvaluator(FakeEvaluator):
+        def evaluate(self, request: SystemOneRequest) -> ClientOutcome:
+            outcome = super().evaluate(request)
+            number = int(request.finding_ids[0].removeprefix("issue-"))
+            if number == 3:
+                return outcome.model_copy(
+                    update={
+                        "ok": False,
+                        "response": None,
+                        "error": ClientError(kind=ErrorKind.SERVICE, message="failure", retryable=True),
+                    }
+                )
+            assert outcome.response is not None
+            answers = {
+                "type": ChoiceAnswer(type="choice", choice="feature", confidence=0.95),
+                "source": ChoiceAnswer(type="choice", choice="planned", confidence=0.7),
+                "priority": ScoreAnswer(type="score", score=1, confidence=0.4 if number == 2 else 0.95),
+                "none_fit": NoulAnswer(type="noul", noul=1 if number == 2 else 0),
+            }
+            return outcome.model_copy(update={"response": outcome.response.model_copy(update={"answers": answers})})
+
+    records = [record_with_body("本文", number=n) for n in range(1, 6)]
+    records[0] = records[0].model_copy(update={"corrected": {**records[0].corrected, "priority": True}})
+    records[1] = records[1].model_copy(update={"final_labels": {**records[1].final_labels, "type": None}})
+    records[4] = records[4].model_copy(update={"original_body": None, "exclusion": "original_body_unavailable"})
+    summary = run(records, SendLedger(tmp_path, cap=33), MixedEvaluator(), sample_questions(), scan=lambda _t: False)
+    report = aggregate(records, tmp_path)
+    assert report.counts["selected"] == len(summary.selected)
+    assert (
+        report.counts["selected"] == report.counts["evaluated"] + report.counts["failed"] + report.counts["not_sent"]
+    )
+    for family, fam in report.families.items():
+        assert (
+            sum(stat.count for stat in fam.bands.values()) + sum(fam.excluded.values()) == report.counts["evaluated"]
+        ), family
+    assert report.families["priority"].abstained == 1
 
 
 def test_unavailable_scanner_stops_instead_of_sending() -> None:
