@@ -150,6 +150,23 @@ def _load_agent_tmp() -> ModuleType:
     return module
 
 
+def _load_source_identity() -> ModuleType:
+    path = Path(__file__).resolve().parent / "review_source_identity.py"
+    spec = importlib.util.spec_from_file_location("review_source_identity", path)
+    if spec is None or spec.loader is None:
+        raise TargetError(EXIT_PARENT, f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _require_planning_sources(directory: Path, pr: PullRequest) -> None:
+    try:
+        _load_source_identity().validate_saved_sources(directory, repository=pr.repository, pr_number=pr.number)
+    except ValueError as error:
+        raise TargetError(EXIT_PATH, str(error)) from error
+
+
 def require_parent_root(path: Path) -> Path:
     """親の main worktree（linked worktree・submodule でない）で、``reviews/`` が git に無視されていること。"""
     root = path.resolve()
@@ -525,6 +542,10 @@ def _from_path(argument: str, *, parent_root: Path, for_planning: bool, runner: 
             f"ディレクトリ名 {directory.name} が {pr.repository} の PR #{pr.number}"
             f"（head ブランチ {pr.head_ref}）と一致しません",
         )
+    if for_planning:
+        if path.is_symlink():
+            raise TargetError(EXIT_PATH, f"{path}: symlink のレビューディレクトリは許可されません")
+        _require_planning_sources(directory, pr)
     return describe(parent_root, pr, directory, target_checkout(parent_root, pr.repository))
 
 
@@ -564,6 +585,8 @@ def find_review_directory(
             EXIT_AMBIGUOUS,
             "候補が複数あります。レビューディレクトリのパスを指定してください: " + ", ".join(map(str, candidates)),
         )
+    if for_planning:
+        _require_planning_sources(candidates[0], pr)
     return describe(parent_root, pr, candidates[0], target_checkout(parent_root, pr.repository))
 
 

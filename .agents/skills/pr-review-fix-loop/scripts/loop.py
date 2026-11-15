@@ -1422,6 +1422,23 @@ def start(
     }
 
 
+def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> None:
+    """保存済み agy 成果の共通照合を実行し、違反時は finish --abort を案内して停止する。"""
+    try:
+        review_identity.validate_saved_sources(
+            Path(run.review_dir), repository=run.pr.repository, pr_number=run.pr.number, config=load_review_config(run)
+        )
+    except ValueError as error:
+        raise LoopError(
+            4,
+            stage,
+            f"保存済み agy 成果の共通照合に失敗した（{error}）",
+            next_command=command(
+                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+            ),
+        ) from error
+
+
 def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
     run = load_run(run_dir)
     require_owner(run)
@@ -1456,6 +1473,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
     reused: list[ReusedReview]
     # fresh_review（再利用しない）でも、未照合の保存済み agy 成果が全件収集へ混ざらないよう同じ検査を通す
+    _validate_saved_sources(run_dir, run, stage="reuse")
     config = load_review_config(run)
     # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる
     reuse = not run.options.fresh_review and not (run.base_merge is not None and number == 1)
@@ -2125,6 +2143,8 @@ def review(
         rerun_entries = {entry.actual_agent: entry for entry in entries}
         cycle.review.reviewers = [rerun_entries.get(entry.actual_agent, entry) for entry in cycle.review.reviewers]
     else:
+        if any(entry.verdict == "accepted" for entry in cycle.review.reviewers):
+            _validate_saved_sources(run_dir, run, stage="review")
         # 前の review（と再実行）が全レビュアーの失敗で終わった。レビュアーを起動し直さず、同じ結果を返す
         raise _all_failed(run_dir, cycle.review.reviewers)
     # 初回・再実行とも、成果の採否とは別に全 attempt の停止を確認する。部分成功でも計画へ進めない。
@@ -2142,6 +2162,12 @@ def review(
     accepted = [entry for entry in entries if entry.verdict == "accepted"]
     pending = cycle.review.rerun is not None and cycle.review.rerun.batch is None
     if accepted and not pending:
+        try:
+            _validate_saved_sources(run_dir, run, stage="review")
+        except LoopError:
+            save_cycle(run_dir, cycle)
+            save_run(run_dir, run)
+            raise
         cycle.state = "planning"
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)

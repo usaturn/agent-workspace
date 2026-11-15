@@ -44,6 +44,7 @@ def _load(name: str, path: Path) -> ModuleType:
 
 workspace = _load("review_run_record_workspace", Path(__file__).with_name("pr_review_workspace.py"))
 findings = workspace.load_review_findings()
+source_identity = _load("review_run_record_source_identity", ROOT / ".agents/scripts/review_source_identity.py")
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
 # complete の拒否（failed_at: complete）の後に complete を呼び直したときだけ、終わった失敗を書き換えてよい
 FINISHABLE_AFTER_REFUSAL = ("complete", "save", "cleanup")
@@ -238,27 +239,9 @@ def runner_block(attempt: Attempt) -> dict[str, Any]:
 def runner_success_identity(document: Mapping[str, Any]) -> tuple[str, str] | None:
     """runner 欄の停止確認済み成功 attempt の (model, session_id)。欠落・unknown・不一致の形は None。
 
-    再利用の照合（review_identity.validate_reusable）が使う。complete の status=success は見ない。
+    共通判定（review_source_identity.runner_success_identity）へ委譲する。complete の status=success は見ない。
     """
-    runner = document.get("runner")
-    if not isinstance(runner, dict):
-        return None
-    runner = cast(dict[str, Any], runner)
-    attempt = runner.get("attempt")
-    identity = runner.get("identity")
-    if not isinstance(attempt, dict) or not isinstance(identity, dict):
-        return None
-    attempt = cast(dict[str, Any], attempt)
-    identity = cast(dict[str, Any], identity)
-    if attempt.get("state") != "success" or attempt.get("exit_code") != 0 or attempt.get("stop_confirmed") is not True:
-        return None
-    model = identity.get("model")
-    session_id = identity.get("session_id")
-    if not isinstance(model, str) or not model.strip() or model == "unknown":
-        return None
-    if not isinstance(session_id, str) or not session_id.strip() or session_id == "unknown":
-        return None
-    return model, session_id
+    return cast(tuple[str, str] | None, source_identity.runner_success_identity(document))
 
 
 def _indexed_records(parent: Path) -> tuple[dict[tuple[str, ...], list[tuple[Path, dict[str, Any]]]], int]:
