@@ -5,7 +5,7 @@
 
 ## ページと見出し
 
-ページ先頭に `.. _page_label:` を置く。新規ページのラベルは原則ファイル名の stem とし、文書群の中で一意にする。
+新規ページでは、ページ先頭に `.. _page_label:` を置く。ラベルは原則ファイル名の stem とし、文書群の中で一意にする。
 衝突するときは対象 project の命名に合わせて一意にし、無関係の既存ラベルを改名しない。
 編集では既存ラベルを保持する。
 
@@ -107,6 +107,7 @@
 
 ## 共通の静的検査
 
+profile 適用外の最小編集モード（[入力仕様](profile-interface.md#profile-適用外の最小編集モード)）では `LINT_PROJECT` が無いため、この節の検査を実行せず、「未実行（profile 適用外で lint project が無い）」と報告する。
 profile が確定した検査用 Python project の絶対パスを `LINT_PROJECT`、今回作成・編集した RST の絶対パスを `TARGET` として、ファイルごとに次を順に実行する。
 対象ファイルの置き場所と uv project は別である。親 cwd の暗黙の project discovery に頼らない。
 
