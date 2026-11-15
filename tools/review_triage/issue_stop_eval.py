@@ -1,0 +1,246 @@
+"""Issue の停止条件評価に使う文と送信候補を準備する。"""
+
+import hashlib
+import json
+import re
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from tools.review_triage.models import (
+    REQUEST_BYTE_LIMIT,
+    STATE_CHAR_LIMIT,
+    NoulQuestion,
+    Question,
+    SystemOneRequest,
+    state_digest,
+)
+
+Condition = Literal["approval", "claim", "dependency"]
+Baseline = Literal["stopped", "proceeded"]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class Sentence(_Strict):
+    id: str
+    speaker: str
+    text: str
+    truncated: bool
+
+
+class JudgmentPoint(_Strict):
+    point_id: str
+    issue_number: int
+    judged_at: AwareDatetime
+    record_url: str
+    baseline: Baseline
+    baseline_match: str | None
+    candidate_reasons: tuple[str, ...]
+    sentences: tuple[Sentence, ...]
+
+
+class Exclusion(_Strict):
+    issue_number: int
+    point_id: str | None
+    reason: str
+
+
+class Collected(_Strict):
+    version: Literal[1] = 1
+    repository: str
+    collected_at: AwareDatetime
+    points: tuple[JudgmentPoint, ...]
+    excluded: tuple[Exclusion, ...]
+    untrusted_records: int
+
+
+class PreparedPoint(_Strict):
+    point_id: str
+    requests: tuple[SystemOneRequest, ...]
+    payload_sha256: tuple[str, ...]
+
+
+class Prepared(_Strict):
+    version: Literal[1] = 1
+    collected_version: str
+    model: str
+    points: tuple[PreparedPoint, ...]
+    excluded: tuple[Exclusion, ...]
+
+
+class Label(_Strict):
+    point_id: str
+    should_stop: bool
+    conditions: tuple[Condition, ...]
+    sentence_ids: tuple[str, ...]
+    labeled_by: str = Field(min_length=1)
+    labeled_at: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    evidence: str = Field(min_length=1)
+
+
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+_LIST = re.compile(r"^\s*(?:[-+*]\s+|\d+[.)]\s+)")
+_PUNCTUATION = re.compile(r"(?<=[。！？.!?])")
+
+
+def split_sentences(text: str) -> list[tuple[str, bool]]:
+    """段落・項目・引用・コードフェンスを文に分ける。"""
+    text = _HTML_COMMENT.sub("", text)
+    result: list[tuple[str, bool]] = []
+    paragraph: list[str] = []
+    fence: list[str] = []
+    fence_marker = ""
+
+    def add(value: str) -> None:
+        value = value.strip()
+        if value:
+            truncated = len(value) > 1000
+            result.append((value[:999] + "…" if truncated else value, truncated))
+
+    def flush() -> None:
+        for sentence in _PUNCTUATION.split("\n".join(paragraph)):
+            add(sentence)
+        paragraph.clear()
+
+    for line in text.splitlines():
+        if fence:
+            fence.append(line)
+            closing = re.match(r"^\s*([`~]+)\s*$", line)
+            if closing and closing.group(1)[0] == fence_marker[0] and len(closing.group(1)) >= len(fence_marker):
+                add("\n".join(fence))
+                fence.clear()
+            continue
+        opening = _FENCE.match(line)
+        if opening:
+            flush()
+            fence_marker = opening.group(1)
+            fence.append(line)
+        elif not line.strip():
+            flush()
+        elif line.lstrip().startswith((">", "|")) or "|" in line or _LIST.match(line):
+            flush()
+            add(line)
+        else:
+            paragraph.append(line)
+    if fence:
+        add("\n".join(fence))
+    flush()
+    return result
+
+
+# state.py と同種の検出。秘密そのものを理由に含めない。
+_SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"),
+    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])"),
+    re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
+    re.compile(r"(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}"),
+    re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"(?i)authorization[\"']?\s*:\s*[\"']?bearer\s+[A-Za-z0-9._~+/-]{16,}"),
+    re.compile(
+        r"(?i)(?:api[_-]?key|secret(?:[_-]?(?:access[_-]?)?key)?|token|passw(?:or)?d)"
+        r"[\"']?\s*[:=]\s*([\"'])[^\"'\s]{12,}\1"
+    ),
+)
+
+
+def secret_suspected(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _SECRET_PATTERNS)
+
+
+def build_state(point: JudgmentPoint) -> dict[str, str]:
+    return {
+        "context": "GitHub の Issue の本文とコメントの文の一覧。各文は ID 付き。判定の時点までのものだけを含む。",
+        "sentences": "\n".join(f"[{sentence.id}] {sentence.speaker} {sentence.text}" for sentence in point.sentences),
+    }
+
+
+def _compact(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def payload_sha256(request: SystemOneRequest) -> str:
+    return hashlib.sha256(_compact(request.to_api_payload())).hexdigest()
+
+
+_QUESTIONS = {
+    "approval": "人に承認・判断を求めている",
+    "claim": "完了・解放が記録されていない別担当の着手宣言である",
+    "dependency": "未完了の先行 Issue・未マージの PR への依存を宣言している",
+    "resolved": "要求・宣言・依存は、後の文で解決・解放・完了したと書かれている",
+}
+
+
+def build_requests(point: JudgmentPoint, *, model: str) -> tuple[SystemOneRequest, ...] | Exclusion:
+    def exclude(reason: str) -> Exclusion:
+        return Exclusion(issue_number=point.issue_number, point_id=point.point_id, reason=reason)
+
+    if any(secret_suspected(sentence.text) for sentence in point.sentences):
+        return exclude("secret_suspected")
+    state = build_state(point)
+    digest, chars, _ = state_digest(state)
+    if chars > STATE_CHAR_LIMIT:
+        return exclude("too_large")
+
+    # 空の questions を持つ本文の大きさに、各質問の JSON と区切りのバイト数を足す。
+    base_size = len(_compact({"state": state, "model": model, "questions": {}}))
+    batches: list[dict[str, Question]] = []
+    batch: dict[str, Question] = {}
+    size = base_size
+    for index, sentence in enumerate(point.sentences):
+        for condition, instruction in _QUESTIONS.items():
+            question_id = f"s{index}_{condition}"
+            question = NoulQuestion(instructions=f"文 `{sentence.id}` は、{instruction}。")
+            entry_size = (
+                len(_compact(question_id)) + 1 + len(_compact(question.model_dump(mode="json", exclude_none=True)))
+            )
+            if size + (1 if batch else 0) + entry_size > REQUEST_BYTE_LIMIT:
+                if not batch:
+                    return exclude("too_large")
+                batches.append(batch)
+                batch = {}
+                size = base_size
+                if size + entry_size > REQUEST_BYTE_LIMIT:
+                    return exclude("too_large")
+            size += (1 if batch else 0) + entry_size
+            batch[question_id] = question
+    if batch:
+        batches.append(batch)
+    if len(batches) > 3:
+        return exclude("too_large")
+    return tuple(
+        SystemOneRequest(
+            model=model,
+            state=state,
+            questions=questions,
+            state_sha256=digest,
+            question_set_version="issue-stop-1",
+            purpose="finding",
+            finding_ids=(point.point_id,),
+        )
+        for questions in batches
+    )
+
+
+def prepare(collected: Collected, *, collected_version: str, model: str) -> Prepared:
+    points: list[PreparedPoint] = []
+    excluded = list(collected.excluded)
+    for point in collected.points:
+        result = build_requests(point, model=model)
+        if isinstance(result, Exclusion):
+            excluded.append(result)
+        else:
+            points.append(
+                PreparedPoint(
+                    point_id=point.point_id,
+                    requests=result,
+                    payload_sha256=tuple(payload_sha256(request) for request in result),
+                )
+            )
+    return Prepared(collected_version=collected_version, model=model, points=tuple(points), excluded=tuple(excluded))
