@@ -140,6 +140,7 @@ class Report(BaseModel):
     record: RecordView
     previous_target: str | None
     previous_ledgers: list[str]
+    skipped_sessions: list[str]
     checks: Checks
     resources: list[Resource]
     candidates: list[Candidate]
@@ -526,28 +527,39 @@ def _select(candidates: list[Candidate]) -> tuple[Candidate | None, list[Dropped
     return None, dropped, reasons
 
 
-def _previous_sessions(state_root: Path, repository: str, number: int) -> tuple[str | None, list[str]]:
+def _session_binding(path: Path) -> Any | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError, UnicodeError:
+        return None
+    try:
+        return run_record.Binding.model_validate_json(text)
+    except ValidationError:
+        return None
+
+
+def _previous_sessions(state_root: Path, repository: str, number: int) -> tuple[str | None, list[str], list[str]]:
     sessions = sorted(
         (path for path in state_root.glob(f"issue-{number}-run-record.*") if path.is_dir()),
         key=lambda path: path.name,
     )
     ledgers: list[str] = []
+    skipped: list[str] = []
     previous: str | None = None
     newest: tuple[int, str] | None = None
     for session in sessions:
+        target = session / "target.json"
+        target_binding = _session_binding(target)
+        binding = target_binding if target_binding is not None else _session_binding(session / "request.json")
+        if binding is None:
+            skipped.append(str(session.resolve()))
+            continue
+        if binding.repository.casefold() != repository.casefold() or binding.number != number:
+            continue
         ledger = session / "budget.jsonl"
         if ledger.is_file():
             ledgers.append(str(ledger.resolve()))
-        target = session / "target.json"
-        try:
-            text = target.read_text(encoding="utf-8")
-        except OSError, UnicodeError:
-            continue
-        try:
-            binding = run_record.Binding.model_validate_json(text)
-        except ValidationError:
-            continue
-        if binding.repository.casefold() != repository.casefold() or binding.number != number:
+        if target_binding is None:
             continue
         try:
             key = (target.stat().st_mtime_ns, str(target))
@@ -556,7 +568,7 @@ def _previous_sessions(state_root: Path, repository: str, number: int) -> tuple[
         if newest is None or key > newest:
             newest = key
             previous = str(target.resolve())
-    return previous, ledgers
+    return previous, ledgers, skipped
 
 
 def _run_check(args: argparse.Namespace) -> Report:
@@ -594,8 +606,8 @@ def _run_check(args: argparse.Namespace) -> Report:
 
     candidate_entries = [entry for entry in enumeration.worktrees if not entry.resource.problems]
     candidates = [_candidate_view(entry) for entry in candidate_entries]
-    previous_target, previous_ledgers = (
-        _previous_sessions(state_root, repository, number) if state_root is not None else (None, [])
+    previous_target, previous_ledgers, skipped_sessions = (
+        _previous_sessions(state_root, repository, number) if state_root is not None else (None, [], [])
     )
 
     reasons: list[str] = []
@@ -646,6 +658,7 @@ def _run_check(args: argparse.Namespace) -> Report:
         record=record,
         previous_target=previous_target,
         previous_ledgers=previous_ledgers,
+        skipped_sessions=skipped_sessions,
         checks=Checks(
             remote_branches=sorted(enumeration.remote_branches),
             open_prs=sorted(open_prs),
