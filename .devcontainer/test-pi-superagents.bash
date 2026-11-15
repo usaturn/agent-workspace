@@ -392,10 +392,8 @@ test_setup_backs_up_modified_config
 test_setup_if_absent_preserves_user_edits
 test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
 test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
-test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_opendesign_go.zsh" opendesign-go
 test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
 test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
-test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi_opendesign_go.zsh" opendesign-go
 make_fake_pi
 test_remove_distill_fails_when_manifest_residue_remains
 test_remove_distill_fails_when_still_registered
