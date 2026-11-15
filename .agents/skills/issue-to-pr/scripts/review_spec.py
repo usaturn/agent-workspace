@@ -870,32 +870,32 @@ def start(
 def _same_round_format_failure(
     ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, revision: str
 ) -> bool:
-    """最新のレビューが同じ回・同じ担当・同じ依頼（Spec と HEAD）の形式だけの失敗か。
+    """最新のレビューから遡って同じ回・同じ担当・同じ依頼（Spec と HEAD）が続く間に形式だけの失敗があるか。
 
-    あれば通常の review ではなく retry を使う。retry は最新のレビューだけを対象にするため、
-    最新以外の古い失敗には適用しない。
+    あれば通常の review ではなく retry を使う（retry が形式以外で失敗しても同じ依頼が続く間は拒否する）。
+    別の依頼を挟めばそこで遡るのを止め、それ以前の失敗は対象にしない。
     """
-    reviews = _reviews(ledger)
-    if not reviews:
-        return False
-    review_dir = reviews[-1]
-    request_path = review_dir / "request.json"
-    review_path = review_dir / "review.json"
-    if not request_path.is_file() or not review_path.is_file():
-        return False
-    request: dict[str, Any] = _read(request_path)
-    if request.get("round") != round_ or request.get("assignment") != assignment.model_dump(mode="json"):
-        return False
-    if request.get("spec_sha256") != spec_sha256:
-        return False
-    stored = request.get("request")
-    if not isinstance(stored, dict):
-        return False
-    stored_request = cast(dict[str, Any], stored)
-    if stored_request.get("revision") != revision:
-        return False
-    record: dict[str, Any] = _read(review_path)
-    return record.get("state") == "failed" and record.get("recovery") is not None
+    wanted = assignment.model_dump(mode="json")
+    for review_dir in reversed(_reviews(ledger)):
+        request_path = review_dir / "request.json"
+        review_path = review_dir / "review.json"
+        if not request_path.is_file() or not review_path.is_file():
+            break
+        request: dict[str, Any] = _read(request_path)
+        if request.get("round") != round_ or request.get("assignment") != wanted:
+            break
+        if request.get("spec_sha256") != spec_sha256:
+            break
+        stored = request.get("request")
+        if not isinstance(stored, dict):
+            break
+        stored_request = cast(dict[str, Any], stored)
+        if stored_request.get("revision") != revision:
+            break
+        record: dict[str, Any] = _read(review_path)
+        if record.get("state") == "failed" and record.get("recovery") is not None:
+            return True
+    return False
 
 
 def review(

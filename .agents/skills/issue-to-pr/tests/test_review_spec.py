@@ -487,6 +487,30 @@ def test_second_failure_after_retry_stops_without_launching(fx: Fixture) -> None
     assert not (mod.ledger_dir(fx.spec) / "review-3").exists()
 
 
+def test_non_format_failure_after_retry_blocks_same_request_review(fx: Fixture) -> None:
+    counter = fx.tmp / "launches"
+    steps = [{"kind": "append", "path": str(counter), "content": "x"}]
+    first = fx.run_external(fx.scenario("first", completed([]), steps, raw="not JSON"))
+    assert first["state"] == "failed"
+    assert first["recovery"] == "repairable"
+    retry_scenario = fx.scenario("retry", {}, steps, status="response_failed")
+    retried = mod.retry(
+        fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", retry_scenario)}),
+        Path(first["review_dir"]),
+        fx.runner_dir(),
+        adapter_loader=FakeAdapter(),
+    )
+    assert retried["state"] == "failed"
+    assert retried["recovery"] is None
+    assert counter.read_text(encoding="utf-8") == "xx"
+
+    with pytest.raises(mod.ReviewInputError):
+        fx.run_external(fx.scenario("again", completed([]), steps))
+
+    assert counter.read_text(encoding="utf-8") == "xx"
+    assert not (mod.ledger_dir(fx.spec) / "review-3").exists()
+
+
 def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:
     first = fx.run_external(fx.scenario("first", completed([]), raw="not JSON"))
     assert first["recovery"] == "repairable"
