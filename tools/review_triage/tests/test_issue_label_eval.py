@@ -144,7 +144,11 @@ priority: 'P2'、priority:　P2、ラベルはpriority: P2
 
     leaking = record_with_body("", number=2)
     leaking = leaking.model_copy(
-        update={"original_body": f"## 詳細\n| **`priority`**       | **`{leaking.filing_labels['priority']}`** |\n"}
+        update={
+            "original_body": (
+                f"## 詳細\n| 項目 | 値 |\n|---|---|\n| 優先度 | 新機能（`{leaking.filing_labels['type']}`） |\n"
+            )
+        }
     )
     rejected = prepare(leaking, sample_questions(), scan=lambda _text: False)
     assert rejected.request is None and rejected.exclusion == "leak_detected"

@@ -116,11 +116,11 @@ _LABEL = re.compile(
     r"[ \t\u3000]*[:：][ \t\u3000]*[`*_'\"]*[a-z0-9_][a-z0-9_.-]*[`*_'\"]*",
     re.IGNORECASE,
 )
-_LEAK_FAMILIES: dict[Family, str] = {
-    "type": r"(?<![A-Za-z0-9_])type|種別",
-    "priority": r"(?<![A-Za-z0-9_])priority|優先度",
-    "source": r"(?<![A-Za-z0-9_])source|起票の契機",
-}
+_LEAK_FAMILY = re.compile(
+    r"(?<![A-Za-z0-9_])(?:type|priority|source|size|area|triage)(?![A-Za-z0-9_])"
+    r"|種別|優先度|起票の契機|規模|対象領域",
+    re.IGNORECASE,
+)
 _HEADING = re.compile(r"^ {0,3}(#{1,2})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
@@ -205,14 +205,11 @@ def prepare(
     body = sanitize_body(record.original_body)
     if scan(body):
         return Prepared(number=record.number, request=None, exclusion="secret_suspected")
-    for labels in (record.filing_labels, record.final_labels):
-        for family, value in labels.items():
-            if value and re.search(
-                rf"(?:{_LEAK_FAMILIES[family]})[^\w\r\n]*(?<!\w){re.escape(value)}(?!\w)",
-                body,
-                re.IGNORECASE,
-            ):
-                return Prepared(number=record.number, request=None, exclusion="leak_detected")
+    values = {value for labels in (record.filing_labels, record.final_labels) for value in labels.values() if value}
+    value_patterns = [re.compile(rf"(?<!\w){re.escape(value)}(?!\w)", re.IGNORECASE) for value in values]
+    for line in body.splitlines():
+        if _LEAK_FAMILY.search(line) and any(pattern.search(line) for pattern in value_patterns):
+            return Prepared(number=record.number, request=None, exclusion="leak_detected")
     if "issue-format:metadata" in body.casefold():
         return Prepared(number=record.number, request=None, exclusion="leak_detected")
     if len(body) > STATE_CHAR_LIMIT:
