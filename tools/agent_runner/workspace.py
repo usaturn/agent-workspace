@@ -7,8 +7,8 @@ this boundary. A changed fingerprint is evidence of change, not attribution.
 
 A run protects the checkout it was given and the repository's main worktree.
 Changes there, and registrations that cannot be audited, count against the run;
-a proven clean detached main HEAD movement is non-blocking. Content changes in
-other registered checkouts and their removal are also reported without blocking.
+a proven clean detached main HEAD movement to origin/main's history is non-blocking.
+Content changes in other registered checkouts and their removal are also reported without blocking.
 """
 
 import hashlib
@@ -298,6 +298,16 @@ def _clean_detached_head(checkout: Path, fingerprint: str) -> str | None:
         return None
 
 
+def _in_origin_main_history(checkout: Path, head: str) -> bool:
+    """Prove the destination is reachable from the current remote-tracking ref."""
+    try:
+        origin_head = resolve_revision(checkout, "refs/remotes/origin/main")
+        _git(checkout, "merge-base", "--is-ancestor", head, origin_head)
+    except WorkspaceError:
+        return False
+    return True
+
+
 def _toplevel(repository: Path) -> str | None:
     """The real path of the checkout holding repository; None without one (a bare repository)."""
     try:
@@ -427,6 +437,7 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
                     moved = (
                         head is not None
                         and head != snapshot.clean_main_head
+                        and _in_origin_main_history(Path(path), head)
                         and registered is not None
                         and path in registered
                         and snapshot.target is not None
@@ -454,7 +465,7 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
 def blocks_acceptance(finding: CheckoutAudit) -> bool:
     """Whether strict consumers reject a run on this finding.
 
-    A proven clean detached main HEAD movement is non-blocking despite protection.
+    A proven clean detached main HEAD movement to origin/main's history is non-blocking despite protection.
     Otherwise protected findings and unauditable registrations block acceptance;
     changes or removal of another checkout do not.
     """

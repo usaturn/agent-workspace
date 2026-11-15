@@ -275,7 +275,10 @@ path / kind / reason / locked / prunable / protected を返す。kind は次の�
 - removed: 終了後に読めず、登録も無くなった（``git worktree remove`` などで回収された）
 
 head_moved は、対象と異なる main の登録を識別でき、開始前と停止確認後の双方で detached、
-index と tracked の実体がそれぞれの HEAD に一致し、非 ignored untracked が無い場合に限る。
+index と tracked の実体がそれぞれの HEAD に一致し、非 ignored untracked が無く、
+移動先の HEAD が停止確認後の ``refs/remotes/origin/main`` の先端または祖先の場合に限る。
+監査は fetch や index の更新を行わない。ref が無い・読めないなど出どころを確認できない場合や、
+main で作成されたローカル commit がその履歴に無い場合は content_changed として扱う。
 status だけでなく実体を照合し、観測中の HEAD の安定も再確認する。証跡が不足する場合や、
 initialized submodule など一致を証明できない場合は content_changed として扱う。
 旧 dict や bare・対象不明、対象自身の移動には適用しない。実行中に変更して元に戻した行為の

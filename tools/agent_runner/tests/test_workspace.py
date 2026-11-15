@@ -180,6 +180,18 @@ def test_audit_protects_only_the_target_and_the_main_worktree(
     assert workspace.blocks_acceptance(finding) is (protected or kind == "unavailable_after")
 
 
+def test_local_commit_in_protected_main_blocks_acceptance(tmp_path: Path) -> None:
+    fixture = create_workspace(tmp_path / "case")
+    main = fixture.root
+    target = create_owned_worktree(main, tmp_path / "target", name="feature")
+    before = snapshot_checkouts(target)
+    (main / "README.md").write_text("worker edit\n")
+    git(main, "commit", "-qam", "worker commit")
+    [finding] = workspace.audit_checkouts(before)
+    assert finding.path == str(main)
+    assert workspace.blocks_acceptance(finding)
+
+
 def test_moved_main_with_hidden_tracked_edit_still_blocks(tmp_path: Path) -> None:
     fixture = create_workspace(tmp_path / "case")
     main = fixture.root
@@ -188,8 +200,12 @@ def test_moved_main_with_hidden_tracked_edit_still_blocks(tmp_path: Path) -> Non
     (prep / "README.md").write_text("next commit\n")
     git(prep, "commit", "-qam", "next")
     commit = git(prep, "rev-parse", "HEAD")
+    git(prep, "push", "origin", "HEAD:main")
+    git(main, "fetch", "origin", "main")
     before = snapshot_checkouts(target)
     git(main, "checkout", "-q", "--detach", commit)
+    [clean_movement] = workspace.audit_checkouts(before)
+    assert not workspace.blocks_acceptance(clean_movement)
     git(main, "update-index", "--assume-unchanged", "README.md")
     (main / "README.md").write_text("hidden edit\n")
     findings = workspace.audit_checkouts(before)
