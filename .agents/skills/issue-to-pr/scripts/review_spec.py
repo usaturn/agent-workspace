@@ -16,15 +16,17 @@ import difflib
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -174,9 +176,11 @@ class Kind:
     result: type[Any]
     counted: str
     scalars: tuple[str, ...] = ()
+    text_response: bool = False
 
 
-SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counted="findings")
+SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counted="findings", text_response=True)
+RESPONSE_LIMIT = 1024 * 1024
 
 
 def load(template: Path, config: Path | None, agent: str, kind: Kind = SPEC_REVIEW) -> Config:
@@ -381,6 +385,8 @@ def next_round(ledger: Path) -> int:
 
 
 def _new_review_dir(ledger: Path) -> Path:
+    if ledger.is_symlink():
+        raise ReviewInputError("the review directory must not be a symbolic link")
     ledger.mkdir(parents=True, exist_ok=True)
     last = max((index for index, _ in _indexed(ledger)), default=0)
     review_dir = ledger / f"review-{last + 1}"
@@ -388,10 +394,120 @@ def _new_review_dir(ledger: Path) -> Path:
     return review_dir
 
 
+def _object_end(text: str, start: int) -> int:
+    """開始位置の `{` に対応する `}` の次を返す。対応が取れなければ本文の終わりを返す。"""
+    depth = 0
+    in_string = False
+    escaped = False
+    index = start
+    while index < len(text):
+        character = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+        elif character == '"':
+            in_string = True
+        elif character in "{[":
+            depth += 1
+        elif character in "}]":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return len(text)
+
+
+def count_candidates(text: str) -> tuple[Literal["one", "unreadable", "ambiguous"], dict[str, object] | None]:
+    """回答の object 候補を数える。読めた候補がちょうど 1 つのときだけ、その object を返す。"""
+    try:
+        whole: object = json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    else:
+        if isinstance(whole, dict) and whole:
+            return "one", cast(dict[str, object], whole)
+        return "ambiguous", None
+    decoder = json.JSONDecoder()
+    found: list[dict[str, object]] = []
+    broken = 0
+    index = 0
+    while index < len(text):
+        if text[index] != "{":
+            index += 1
+            continue
+        after = index + 1
+        while after < len(text) and text[after].isspace():
+            after += 1
+        if after >= len(text) or text[after] not in '"}':
+            index += 1
+            continue
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            # 壊れた候補の内側を別の候補として数えない（末尾カンマの 1 つの回答を候補の混在にしない）
+            broken += 1
+            index = max(index + 1, _object_end(text, index))
+            continue
+        if isinstance(value, dict):
+            found.append(cast(dict[str, object], value))
+        index = end
+    if not found:
+        return "unreadable", None
+    if len(found) > 1 or broken or not found[0]:
+        return "ambiguous", None
+    return "one", found[0]
+
+
+def _real_directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def save_response(review_dir: Path, text: str) -> tuple[dict[str, object] | None, str | None, list[str]]:
+    """回答の本文を response.txt に新規作成で保存する。既存のファイルは上書きしない。"""
+    data = text.encode("utf-8")
+    if len(data) > RESPONSE_LIMIT:
+        return None, "response_too_large", []
+    if not _real_directory(review_dir.parent) or not _real_directory(review_dir):
+        return None, "response_unsaved", []
+    target = review_dir / "response.txt"
+    temporary = review_dir / f".response-{uuid.uuid4().hex}.tmp"
+    descriptor = -1
+    linked = False
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        view = memoryview(data)
+        while view:
+            written = os.write(descriptor, view)
+            view = view[written:]
+        os.fsync(descriptor)
+        os.close(descriptor)
+        descriptor = -1
+        os.link(temporary, target)
+        linked = True
+        os.unlink(temporary)
+    except OSError:
+        if descriptor >= 0:
+            os.close(descriptor)
+        leftover = [str(temporary)] if temporary.exists() or temporary.is_symlink() else []
+        if linked:
+            # 公開後の後片付けだけが失敗した。保存自体は成功している
+            return {"path": str(target), "sha256": _sha256(data), "bytes": len(data)}, None, leftover
+        return None, "response_unsaved", leftover
+    return {"path": str(target), "sha256": _sha256(data), "bytes": len(data)}, None, []
+
+
 def _summary(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
     result = record["result"]
-    request = _read(review_dir / "request.json")
+    request: dict[str, Any] = _read(review_dir / "request.json")
     scalars = {name: result[name] if result is not None else None for name in kind.scalars}
+    response = cast(dict[str, Any] | None, record.get("response"))
     return {
         "state": record["state"],
         "reasons": record["reasons"],
@@ -408,6 +524,11 @@ def _summary(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC_REVIEW)
         "elapsed_seconds": record["elapsed_seconds"],
         "outside_changes": record["outside_changes"],
         "unprotected_changes": record["unprotected_changes"],
+        "recovery": record.get("recovery"),
+        "response_path": response.get("path") if response is not None else None,
+        "retry_of": request.get("retry_of"),
+        "repaired": bool(record.get("repaired", False)),
+        "result_path": str(review_dir / "review.json"),
     }
 
 
@@ -439,6 +560,9 @@ def start(
     compose は (review_id, 回数, Spec の全文, Spec の SHA-256) から依頼文を作る。
     """
     selected: Config = implement.project(config, kind.role, writes=False)
+    if kind.text_response:
+        selected = selected.model_copy(deep=True)
+        selected.roles[kind.role] = selected.roles[kind.role].model_copy(update={"result_shape": "text"})
     assignment = assignment_of(selected, kind)
     is_self = assignment.agents == ["self"]
     spec_path = Path(request.spec_path)
@@ -502,7 +626,7 @@ def start(
             concurrency=1,
             output_dir=runner_dir,
             adapter_loader=adapter_loader,
-            payload_check=matches,
+            payload_check=None if kind.text_response else matches,
         )
     except Exception as error:
         record = _record(
@@ -512,7 +636,50 @@ def start(
         )
         _write_new(review_dir / "review.json", record)
         return _summary(review_dir, record, kind)
-    reasons, result = assess(batch, spec_path, request.revision, expected, kind)
+    response: dict[str, object] | None = None
+    response_reason: str | None = None
+    text_result: tuple[Any | None, str | None] | None = None
+    if kind.text_response:
+        payload: object = None
+        if len(batch.results) == 1 and batch.results[0].state == "success" and batch.results[0].attempts:
+            payload = batch.results[0].attempts[-1].payload
+        if isinstance(payload, str):
+            response, response_reason, _leftover = save_response(review_dir, payload)
+            if response is not None:
+                response["agent_id"] = batch.results[0].attempts[-1].agent_id
+            if response_reason is None:
+                classification, candidate = count_candidates(payload)
+                if classification == "unreadable":
+                    text_result = (None, "unreadable_response")
+                elif classification == "ambiguous":
+                    text_result = (None, "ambiguous_response")
+                else:
+                    try:
+                        text_result = (kind.result.model_validate(candidate), None)
+                    except ValidationError as error:
+                        text_result = (None, f"invalid_result: {_fields(error)}")
+            else:
+                text_result = (None, None)
+        elif len(batch.results) == 1 and batch.results[0].state == "success":
+            response_reason = "invalid_result: the text response is missing"
+            text_result = (None, None)
+        else:
+            text_result = (None, None)
+    reasons, format_reason, result = assess(
+        batch, spec_path, request.revision, expected, kind, text_result=text_result
+    )
+    if response_reason is not None:
+        reasons.insert(0, response_reason)
+    if format_reason is not None:
+        reasons.insert(0, format_reason)
+    recovery: str | None = None
+    if kind.text_response and format_reason is not None and len(reasons) == 1:
+        recovery = "repairable" if format_reason == "unreadable_response" else "retryable"
+    batch_data = batch.model_dump(mode="json")
+    if kind.text_response:
+        for item in batch_data["results"]:
+            for attempt in item["attempts"]:
+                attempt["payload"] = None
     outcome = batch.results[0] if len(batch.results) == 1 else None
     attempts = [attempt for item in batch.results for attempt in item.attempts]
     record = _record(
@@ -537,7 +704,9 @@ def start(
         outside_changes=batch.outside_changes,
         unprotected_changes=batch.unprotected_changes,
         result=result.model_dump(mode="json") if result is not None else None,
-        batch=batch.model_dump(mode="json"),
+        batch=batch_data,
+        response=response,
+        recovery=recovery,
     )
     _write_new(review_dir / "review.json", record)
     return _summary(review_dir, record, kind)
@@ -594,16 +763,26 @@ def _record(
         "finished_at": _now(),
         "result": None,
         "batch": None,
+        "response": None,
+        "recovery": None,
     }
     record.update(fields)
     return record
 
 
 def assess(
-    batch: BatchResult, spec_path: Path, revision: str, expected: tuple[str, str], kind: Kind = SPEC_REVIEW
-) -> tuple[list[str], Any | None]:
+    batch: BatchResult,
+    spec_path: Path,
+    revision: str,
+    expected: tuple[str, str],
+    kind: Kind = SPEC_REVIEW,
+    *,
+    text_result: tuple[Any | None, str | None] | None = None,
+) -> tuple[list[str], str | None, Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
+    text_result は text 経路で保存・抽出した結果（ReviewResult か None）と形式の失敗理由。None なら
+    json 経路として payload を検証する。形式の失敗理由は、形式以外の理由が無いときだけ recovery に使う。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -615,11 +794,20 @@ def assess(
     if unstopped:
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
     result: Any = None
+    format_reason: str | None = None
+    if text_result is not None:
+        result, format_reason = text_result
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")
     elif batch.results[0].state != "success" or not batch.results[0].attempts:
         outcome = batch.results[0]
         reasons.append(f"runner: {outcome.state}{'; fallback exhausted' if outcome.fallback_exhausted else ''}")
+    elif text_result is not None:
+        if result is not None:
+            if (result.review_id, result.spec_sha256) != expected:
+                reasons.append("the result does not match the review request")
+            if result.status != "completed":
+                reasons.append("incomplete: the reviewer could not finish")
     else:
         # runner の payload_check で検査済み。記録の取り違えへの防御として、戻った後にもう一度確かめる
         try:
@@ -656,7 +844,7 @@ def assess(
             continue
         if moved or changed:
             reasons.append(f"{attempt.agent_id} changed its worktree although the role does not write")
-    return reasons, result
+    return reasons, format_reason, result
 
 
 def _fields(error: ValidationError) -> str:
@@ -808,10 +996,19 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
         )
         return {"removed_worktrees": [], "retained": retained, "removed_runner_dir": False}
     batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+    reasons = cast(list[Any], record.get("reasons") or [])
+    first_reason = str(reasons[0]).split(":", 1)[0] if reasons else ""
+    retain_runner = first_reason in {"response_too_large", "response_unsaved"}
     removed, retained = implement.remove_attempts(Path(request["request"]["repository"]), batch)
-    removed_runner_dir = not retained and runner_dir.is_dir() and not runner_dir.is_symlink()
+    if retain_runner and (runner_dir.exists() or runner_dir.is_symlink()):
+        retained.append({"path": str(runner_dir), "reason": str(reasons[0])})
+        removed_runner_dir = False
+    else:
+        removed_runner_dir = not retained and runner_dir.is_dir() and not runner_dir.is_symlink()
     if removed_runner_dir:
         shutil.rmtree(runner_dir)
+    for temporary in sorted(review_dir.glob(".response-*.tmp")):
+        retained.append({"path": str(temporary), "reason": "the response was not saved; check it by hand"})
     return {"removed_worktrees": removed, "retained": retained, "removed_runner_dir": removed_runner_dir}
 
 

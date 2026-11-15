@@ -30,7 +30,8 @@ sys.modules[SPEC.name] = mod
 SPEC.loader.exec_module(mod)
 
 # 偽の reviewer。受け取った Request をシナリオの隣に写し、シナリオの手順（runner の worktree への書き込み・削除、
-# 絶対パスのファイルへの追記）を行ってから、payload の "ECHO" をプロンプトの review_id・spec_sha256 の行の値にする
+# 絶対パスのファイルへの追記）を行ってから、payload の "ECHO" をプロンプトの review_id・spec_sha256 の行の値にする。
+# text 経路では receipt の payload を文字列にし、raw があればその本文を、無ければ JSON にした payload を使う
 PROGRAM = r"""
 import json, pathlib, re, shutil, sys
 request = json.load(sys.stdin)
@@ -49,8 +50,15 @@ for step in scenario.get('steps', []):
 keys = ('review_id', 'spec_sha256')
 echo = {key: re.search('^' + key + r': (\S+)$', request['prompt'], re.M).group(1) for key in keys}
 payload = {key: echo[key] if value == 'ECHO' else value for key, value in scenario['payload'].items()}
+if request['result_shape'] == 'text':
+    if 'raw' in scenario:
+        payload = scenario['raw'].replace('ECHO_REVIEW_ID', echo['review_id']).replace(
+            'ECHO_SPEC_SHA256', echo['spec_sha256']
+        )
+    else:
+        payload = json.dumps(payload, ensure_ascii=False)
 receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
-receipt.update(status='success', payload=payload)
+receipt.update(status=scenario.get('status', 'success'), payload=payload)
 pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt), encoding='utf-8')
 """
 
@@ -114,6 +122,13 @@ def finding(identifier: str, severity: str) -> dict[str, str]:
     }
 
 
+def raw_result(findings: list[dict[str, str]]) -> str:
+    payload = completed(findings)
+    payload["review_id"] = "ECHO_REVIEW_ID"
+    payload["spec_sha256"] = "ECHO_SPEC_SHA256"
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
 def adopt(identifier: str) -> dict[str, object]:
     return {"id": identifier, "decision": "adopt", "reason": "Issue の受け入れ基準と照合した", "reflected_in": "4 節"}
 
@@ -142,9 +157,22 @@ class Fixture:
         self.implement_marker = tmp_path / "implement-launched"
         self.runs = 0
 
-    def scenario(self, name: str, payload: dict[str, object], steps: list[dict[str, str]] | None = None) -> Path:
+    def scenario(
+        self,
+        name: str,
+        payload: dict[str, object],
+        steps: list[dict[str, str]] | None = None,
+        *,
+        raw: str | None = None,
+        status: str | None = None,
+    ) -> Path:
         path = self.tmp / f"{name}.json"
-        path.write_text(json.dumps({"payload": payload, "steps": steps or []}), encoding="utf-8")
+        data: dict[str, object] = {"payload": payload, "steps": steps or []}
+        if raw is not None:
+            data["raw"] = raw
+        if status is not None:
+            data["status"] = status
+        path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
     def agent(self, model: str, scenario: Path) -> Agent:
@@ -254,7 +282,80 @@ def test_external_review_runs_only_spec_review_and_keeps_spec_bytes(fx: Fixture)
 def test_result_for_another_spec_version_is_not_adopted(fx: Fixture) -> None:
     payload = {**completed([]), "spec_sha256": "0" * 64}
 
-    assert fx.run_external(fx.scenario("a", payload))["state"] == "failed"
+    summary = fx.run_external(fx.scenario("a", payload))
+
+    assert summary["state"] == "failed"
+    assert summary["recovery"] is None
+
+
+def test_trailing_comma_response_is_saved_and_marked_repairable(fx: Fixture) -> None:
+    item = finding("S1", "minor")
+    item["problem"] = '受け入れ基準が「無い」\n引用符 " を含む'
+    raw = raw_result([item])
+    marker = '\n  ],\n  "incomplete"'
+    assert marker in raw
+    raw = raw.replace(marker, ',\n  ],\n  "incomplete"', 1)
+
+    summary = fx.run_external(fx.scenario("a", completed([]), raw=raw))
+
+    assert summary["state"] == "failed"
+    assert summary["recovery"] == "repairable"
+    review_dir = Path(summary["review_dir"])
+    expected = raw.replace("ECHO_REVIEW_ID", summary["review_id"]).replace("ECHO_SPEC_SHA256", summary["spec_sha256"])
+    assert Path(summary["response_path"]).read_text(encoding="utf-8") == expected
+    record = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    assert all(attempt["payload"] is None for result in record["batch"]["results"] for attempt in result["attempts"])
+    mod.cleanup(review_dir)
+    assert (review_dir / "response.txt").is_file()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"review_id": "a", "value": 1}\n{"review_id": "b", "value": 2}',
+        '{"review_id": "a"}\n{"review_id": "b"}\n{"review_id": "a"}',
+        json.dumps([completed([]), completed([])], ensure_ascii=False),
+    ],
+)
+def test_ambiguous_response_is_not_completed(fx: Fixture, raw: str) -> None:
+    summary = fx.run_external(fx.scenario("a", completed([]), raw=raw))
+
+    assert summary["state"] == "failed"
+    assert summary["recovery"] == "retryable"
+
+
+def test_secret_in_response_is_not_saved(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = "secret-" + uuid.uuid4().hex
+    monkeypatch.setenv("REVIEW_SPEC_TEST_TOKEN", secret)
+    item = finding("S1", "minor")
+    item["problem"] = f"回答に {secret} が入る"
+
+    summary = fx.run_external(fx.scenario("a", completed([]), raw=raw_result([item])))
+
+    assert summary["state"] == "completed", summary
+    response = Path(summary["response_path"]).read_text(encoding="utf-8")
+    record = (Path(summary["review_dir"]) / "review.json").read_text(encoding="utf-8")
+    assert secret not in response
+    assert secret not in record
+
+
+def test_unsaved_response_keeps_runner_dir(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod, "RESPONSE_LIMIT", 8)
+
+    summary = fx.run_external(fx.scenario("a", completed([]), raw=raw_result([finding("S1", "minor")])))
+
+    assert summary["state"] == "failed"
+    assert summary["recovery"] is None
+    review_dir = Path(summary["review_dir"])
+    assert not (review_dir / "response.txt").exists()
+    request = json.loads((review_dir / "request.json").read_text(encoding="utf-8"))
+    runner_dir = Path(request["runner_dir"])
+
+    cleaned = mod.cleanup(review_dir)
+
+    assert cleaned["removed_runner_dir"] is False
+    assert runner_dir.is_dir()
+    assert any(item["path"] == str(runner_dir) for item in cleaned["retained"])
 
 
 def test_spec_changed_during_review_is_not_adopted(fx: Fixture) -> None:
@@ -264,8 +365,8 @@ def test_spec_changed_during_review_is_not_adopted(fx: Fixture) -> None:
 
 
 def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixture) -> None:
-    # 一次担当は自分の worktree を変えて形の誤った結果を返し、fallback は正しく終える
-    primary = fx.scenario("a", {"unexpected": True}, [{"kind": "write", "path": "src/a.py"}])
+    # 一次担当は自分の worktree を変えて実行に失敗し、fallback は正しく終える
+    primary = fx.scenario("a", {}, [{"kind": "write", "path": "src/a.py"}], status="response_failed")
     fallback = fx.scenario("c", completed([]))
 
     summary = fx.run_external_with_fallback(primary, fallback)
