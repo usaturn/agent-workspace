@@ -114,6 +114,10 @@ code | remains
 |---|---|
 | A | B |
 type: `feature`、priority : P2、priority：P2、source: `planned`
+`type`: `feature`、`priority`: `P2`、`source`: `planned`
+type: **feature**、priority: **P2**、source: **planned**
+priority: 'P2'、priority:　P2、ラベルはpriority: P2
+優先度: P3、resource: x、datatype: int
 """
     record = record_with_body(body)
     prepared = prepare(record, sample_questions(), scan=lambda _text: False)
@@ -130,6 +134,7 @@ type: `feature`、priority : P2、priority：P2、source: `planned`
     assert "```" in body
     assert "feature" not in body and "P2" not in body and "planned" not in body
     assert "表以外の説明。" in body and "code | remains" in body and "| A | B |" in body
+    assert "優先度: P3" in body and "resource: x" in body and "datatype: int" in body
     assert prepared.request.state_sha256 == state_digest(state)[0]
 
     class CapturingEvaluator(FakeEvaluator):
@@ -137,8 +142,14 @@ type: `feature`、priority : P2、priority：P2、source: `planned`
             assert request.state == state
             return super().evaluate(request)
 
+    leaking = record_with_body("## 詳細\n| 優先度 | P2 |\n", number=2)
+    rejected = prepare(leaking, sample_questions(), scan=lambda _text: False)
+    assert rejected.request is None and rejected.exclusion == "leak_detected"
+
     evaluator = CapturingEvaluator()
-    summary = run([record], SendLedger(tmp_path, cap=1), evaluator, sample_questions(), scan=lambda _text: False)
+    summary = run(
+        [record, leaking], SendLedger(tmp_path, cap=2), evaluator, sample_questions(), scan=lambda _text: False
+    )
     assert evaluator.calls == 1 and summary.evaluated == [record.number]
 
 

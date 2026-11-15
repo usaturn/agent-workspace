@@ -112,16 +112,21 @@ def gitleaks_scan(text: str) -> bool:
 
 _COMMENT = re.compile(r"<!--[\s\S]*?(?:-->|\Z)")
 _LABEL = re.compile(
-    r"(?<![A-Za-z0-9_])(?P<family>type|priority|source|size|area|triage)[ \t]*[:：][ \t]*`*"
-    r"(?P<value>[a-z0-9_][a-z0-9_.-]*)`*",
+    r"(?<![A-Za-z0-9_])[`*_'\"]*(?:type|priority|source|size|area|triage)[`*_'\"]*"
+    r"[ \t\u3000]*[:：][ \t\u3000]*[`*_'\"]*[a-z0-9_][a-z0-9_.-]*[`*_'\"]*",
     re.IGNORECASE,
 )
+_LEAK_FAMILIES: dict[Family, str] = {
+    "type": r"(?<![A-Za-z0-9_])type|種別",
+    "priority": r"(?<![A-Za-z0-9_])priority|優先度",
+    "source": r"(?<![A-Za-z0-9_])source|起票の契機",
+}
 _HEADING = re.compile(r"^ {0,3}(#{1,2})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def sanitize_body(body: str) -> str:
-    """コメントと概要節のコードブロック外のパイプ行を除き、ラベル名を伏せる。"""
+    """コメントと概要の表を除き、装飾された英語のラベル表記を伏せる。"""
     lines = _COMMENT.sub("", body).splitlines(keepends=True)
     kept: list[str] = []
     summary = False
@@ -200,13 +205,12 @@ def prepare(
     body = sanitize_body(record.original_body)
     if scan(body):
         return Prepared(number=record.number, request=None, exclusion="secret_suspected")
-    for match in _LABEL.finditer(body):
-        for labels in (record.filing_labels, record.final_labels):
-            if any(
-                value
-                and match.group("family").casefold() == family.casefold()
-                and match.group("value").casefold() == value.casefold()
-                for family, value in labels.items()
+    for labels in (record.filing_labels, record.final_labels):
+        for family, value in labels.items():
+            if value and re.search(
+                rf"(?:{_LEAK_FAMILIES[family]})[^\w\r\n]{{0,8}}(?<!\w){re.escape(value)}(?!\w)",
+                body,
+                re.IGNORECASE,
             ):
                 return Prepared(number=record.number, request=None, exclusion="leak_detected")
     if "issue-format:metadata" in body.casefold():
