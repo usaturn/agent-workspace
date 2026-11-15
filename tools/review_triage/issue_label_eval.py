@@ -112,7 +112,7 @@ def gitleaks_scan(text: str) -> bool:
 
 _COMMENT = re.compile(r"<!--[\s\S]*?(?:-->|\Z)")
 _LABEL = re.compile(
-    r"\b(?P<family>type|priority|source|size|area|triage)[ \t]*[:：][ \t]*`*"
+    r"(?<![A-Za-z0-9_])(?P<family>type|priority|source|size|area|triage)[ \t]*[:：][ \t]*`*"
     r"(?P<value>[a-z0-9_][a-z0-9_.-]*)`*",
     re.IGNORECASE,
 )
