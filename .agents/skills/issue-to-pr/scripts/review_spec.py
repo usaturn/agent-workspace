@@ -802,6 +802,9 @@ def start(
                 classification, candidate = count_candidates(payload)
                 if classification == "unreadable":
                     text_result = (None, "unreadable_response")
+                    normalized = normalize(payload)
+                    if normalized is not None:
+                        text_candidate = normalized[0]
                 elif classification == "ambiguous":
                     text_result = (None, "ambiguous_response")
                 else:
@@ -867,31 +870,32 @@ def start(
 def _same_round_format_failure(
     ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, revision: str
 ) -> bool:
-    """同じ回・同じ担当・同じ依頼（Spec と HEAD）で、形式だけの失敗が既にあるか。
+    """最新のレビューが同じ回・同じ担当・同じ依頼（Spec と HEAD）の形式だけの失敗か。
 
-    あれば通常の review ではなく retry を使う。Spec か HEAD が変われば別の依頼として扱う。
+    あれば通常の review ではなく retry を使う。retry は最新のレビューだけを対象にするため、
+    最新以外の古い失敗には適用しない。
     """
-    wanted = assignment.model_dump(mode="json")
-    for review_dir in _reviews(ledger):
-        request_path = review_dir / "request.json"
-        review_path = review_dir / "review.json"
-        if not request_path.is_file() or not review_path.is_file():
-            continue
-        request: dict[str, Any] = _read(request_path)
-        if request.get("round") != round_ or request.get("assignment") != wanted:
-            continue
-        if request.get("spec_sha256") != spec_sha256:
-            continue
-        stored = request.get("request")
-        if not isinstance(stored, dict):
-            continue
-        stored_request = cast(dict[str, Any], stored)
-        if stored_request.get("revision") != revision:
-            continue
-        record: dict[str, Any] = _read(review_path)
-        if record.get("state") == "failed" and record.get("recovery") is not None:
-            return True
-    return False
+    reviews = _reviews(ledger)
+    if not reviews:
+        return False
+    review_dir = reviews[-1]
+    request_path = review_dir / "request.json"
+    review_path = review_dir / "review.json"
+    if not request_path.is_file() or not review_path.is_file():
+        return False
+    request: dict[str, Any] = _read(request_path)
+    if request.get("round") != round_ or request.get("assignment") != assignment.model_dump(mode="json"):
+        return False
+    if request.get("spec_sha256") != spec_sha256:
+        return False
+    stored = request.get("request")
+    if not isinstance(stored, dict):
+        return False
+    stored_request = cast(dict[str, Any], stored)
+    if stored_request.get("revision") != revision:
+        return False
+    record: dict[str, Any] = _read(review_path)
+    return record.get("state") == "failed" and record.get("recovery") is not None
 
 
 def review(

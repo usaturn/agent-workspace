@@ -367,11 +367,17 @@ def test_duplicate_keys_are_not_completed_or_repaired(fx: Fixture, trailing_comm
             mod.repair(Path(summary["review_dir"]), fx.result(summary, []), "重複キーを残した")
 
 
-def test_mismatched_id_with_a_missing_key_is_not_a_format_only_failure(fx: Fixture) -> None:
-    payload = {key: value for key, value in completed([]).items() if key != "incomplete"}
-    payload["review_id"] = "another-review"
+@pytest.mark.parametrize("shape", ["missing_key", "trailing_comma"])
+def test_mismatched_id_with_a_format_error_is_not_a_format_only_failure(fx: Fixture, shape: str) -> None:
+    if shape == "missing_key":
+        payload = {key: value for key, value in completed([]).items() if key != "incomplete"}
+        payload["review_id"] = "another-review"
+        scenario = fx.scenario("a", payload)
+    else:
+        raw = raw_result([]).replace("ECHO_REVIEW_ID", "another-review").replace("\n}", ",\n}", 1)
+        scenario = fx.scenario("a", completed([]), raw=raw)
 
-    summary = fx.run_external(fx.scenario("a", payload))
+    summary = fx.run_external(scenario)
 
     assert summary["state"] == "failed"
     assert summary["recovery"] is None
@@ -499,13 +505,20 @@ def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:
     assert not runner_dir.exists()
 
 
-@pytest.mark.parametrize("changed", ["spec", "head"])
+@pytest.mark.parametrize("changed", ["spec", "head", "spec_reverted"])
 def test_a_changed_request_is_not_blocked_by_a_format_only_failure(fx: Fixture, changed: str) -> None:
     first = fx.run_external(fx.scenario("first", completed([]), raw="not JSON"))
     assert first["state"] == "failed"
     assert first["recovery"] == "repairable"
     if changed == "spec":
         fx.spec.write_bytes(fx.spec.read_bytes() + "改訂\n".encode())
+    elif changed == "spec_reverted":
+        original = fx.spec.read_bytes()
+        fx.spec.write_bytes(original + "改訂\n".encode())
+        middle = fx.run_external(fx.scenario("middle", completed([]), raw="not JSON"))
+        assert middle["state"] == "failed"
+        assert middle["recovery"] == "repairable"
+        fx.spec.write_bytes(original)
     else:
         (fx.feature / "src/a.py").write_text("a = 2\n", encoding="utf-8")
         git(fx.feature, "add", "-A")
