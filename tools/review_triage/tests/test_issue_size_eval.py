@@ -1,13 +1,96 @@
+import hashlib
 import json
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tools.review_triage.issue_size_eval import CollectError, build_state, collect
-from tools.review_triage.models import state_digest
+import pytest
+
+from tools.review_triage.client import SystemOneClient
+from tools.review_triage.issue_size_eval import (
+    CallLedger,
+    CollectError,
+    FakeTransport,
+    Item,
+    LedgerError,
+    build_state,
+    collect,
+    send,
+    size_levels,
+)
+from tools.review_triage.models import API_ENDPOINT, DEFAULT_MODEL_ID, HttpResponse, state_digest
 
 FIXTURES = Path(__file__).parent / "fixtures" / "issue_size_eval"
 SINCE = datetime(2026, 10, 1, tzinfo=timezone.utc)
+LEVELS = size_levels("usaturn/agent-workspace")
+
+
+def make_collected(tmp_path: Path, count: int) -> Path:
+    out = tmp_path / "out"
+    (out / "bodies").mkdir(parents=True)
+    body = "| 規模 | estimate |\nA Japanese issue 本文\n"
+    state = build_state(body)
+    assert state is not None
+    items: list[str] = []
+    for number in range(1, count + 1):
+        item = Item(
+            number=number,
+            issue_created_at=SINCE,
+            record_comment_created_at=SINCE,
+            record_started_at=SINCE,
+            label_at_run=f"size: {LEVELS[0]}",
+            label_now=None,
+            actual_size=LEVELS[0],
+            origin="unedited",
+            body_sha256=hashlib.sha256(body.encode()).hexdigest(),
+            state_sha256=state_digest(state.sections)[0],
+            removed=state.removed,
+        )
+        items.append(item.model_dump_json())
+        (out / "bodies" / f"{number}.md").write_text(body, encoding="utf-8")
+    (out / "items.jsonl").write_text("\n".join(items) + "\n", encoding="utf-8")
+    return out
+
+
+def fake_client(transport: FakeTransport) -> SystemOneClient:
+    return SystemOneClient(api_key="fake-key", model=DEFAULT_MODEL_ID, transport=transport, max_calls=1000)
+
+
+def test_send_never_exceeds_limit_across_retries_and_restart(tmp_path: Path) -> None:
+    out = make_collected(tmp_path, 40)
+    ledger_path = tmp_path / "calls.jsonl"
+    flaky = FakeTransport([TimeoutError()] * 100)
+    send(out, client=fake_client(flaky), ledger=CallLedger(ledger_path, limit=5), levels=LEVELS)
+    restarted = FakeTransport([TimeoutError()] * 100)
+    send(out, client=fake_client(restarted), ledger=CallLedger(ledger_path, limit=5), levels=LEVELS)
+    assert flaky.calls + restarted.calls == 5
+    assert CallLedger(ledger_path, limit=5).used() == 5
+
+
+def test_send_refuses_when_ledger_is_unreadable(tmp_path: Path) -> None:
+    out = make_collected(tmp_path, 1)
+    path = tmp_path / "calls.jsonl"
+    path.write_text('{"type":"reserved"', encoding="utf-8")
+    transport = FakeTransport([TimeoutError()])
+    with pytest.raises(LedgerError):
+        send(out, client=fake_client(transport), ledger=CallLedger(path), levels=LEVELS)
+    assert transport.calls == 0
+
+
+def test_send_skips_items_with_ok_outcome(tmp_path: Path) -> None:
+    out = make_collected(tmp_path, 1)
+    response = {
+        "model": "fake",
+        "answers": {"size": {"type": "score", "score": 0, "confidence": 0.5}},
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    transport = FakeTransport(
+        [HttpResponse(status=200, headers={}, body=json.dumps(response).encode(), final_url=API_ENDPOINT)]
+    )
+    path = tmp_path / "calls.jsonl"
+    send(out, client=fake_client(transport), ledger=CallLedger(path), levels=LEVELS)
+    send(out, client=fake_client(transport), ledger=CallLedger(path), levels=LEVELS)
+    assert transport.calls == 1
 
 
 def fake_gh(path: Path):
