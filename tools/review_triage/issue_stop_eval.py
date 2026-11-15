@@ -1,25 +1,30 @@
 """Issue の停止条件評価に使う文と送信候補を準備する。"""
 
+import fcntl
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal
+from typing import Any, Literal, TextIO, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from tools.review_triage.client import SystemOneClient
 from tools.review_triage.models import (
     REQUEST_BYTE_LIMIT,
     STATE_CHAR_LIMIT,
+    ClientOutcome,
     NoulQuestion,
     Question,
     SystemOneRequest,
+    Transport,
     state_digest,
 )
 
@@ -490,3 +495,192 @@ def prepare(collected: Collected, *, collected_version: str, model: str) -> Prep
                 )
             )
     return Prepared(collected_version=collected_version, model=model, points=tuple(points), excluded=tuple(excluded))
+
+
+BUDGET_LIMIT = 33
+
+
+class BudgetError(Exception):
+    """枠の記録を検証できないか、残枠がない。"""
+
+
+class BudgetLedger:
+    """予約を送信前に永続化し、未完了の予約も消費に数える。"""
+
+    def __init__(self, path: Path, *, limit: int = BUDGET_LIMIT) -> None:
+        if isinstance(limit, bool) or not 0 <= limit <= BUDGET_LIMIT:
+            raise ValueError("invalid budget limit")
+        self.path = path
+        self.limit = limit
+
+    @staticmethod
+    def _read(file: TextIO) -> tuple[int, set[int]]:
+        file.seek(0)
+        content = file.read()
+        if content and not content.endswith("\n"):
+            raise BudgetError("incomplete budget record")
+        count = 0
+        pending: set[int] = set()
+        try:
+            for line in content.splitlines():
+                loaded: object = json.loads(line)
+                if not isinstance(loaded, dict):
+                    raise ValueError
+                entry = cast(dict[str, object], loaded)
+                event = entry.get("event")
+                attempt = entry.get("attempt")
+                if not isinstance(attempt, int) or isinstance(attempt, bool):
+                    raise ValueError
+                if event == "reserved":
+                    digest = entry.get("payload_sha256")
+                    if (
+                        set(entry) != {"event", "attempt", "payload_sha256"}
+                        or attempt != count + 1
+                        or not isinstance(digest, str)
+                        or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    ):
+                        raise ValueError
+                    count += 1
+                    pending.add(attempt)
+                elif event == "completed":
+                    if (
+                        set(entry) != {"event", "attempt", "result"}
+                        or attempt not in pending
+                        or not isinstance(entry.get("result"), str)
+                        or not entry["result"]
+                    ):
+                        raise ValueError
+                    pending.remove(attempt)
+                else:
+                    raise ValueError
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise BudgetError("invalid budget record") from exc
+        return count, pending
+
+    def _access(self, event: str, *, digest: str = "", attempt: int = 0, result: str = "") -> int:
+        try:
+            with self.path.open("a+", encoding="utf-8") as file:
+                fcntl.flock(file, fcntl.LOCK_EX)
+                count, pending = self._read(file)
+                if event == "remaining":
+                    return max(0, self.limit - count)
+                if event == "reserved":
+                    if count >= self.limit:
+                        raise BudgetError("budget exhausted")
+                    if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                        raise BudgetError("invalid payload hash")
+                    attempt = count + 1
+                    entry: dict[str, object] = {"event": event, "attempt": attempt, "payload_sha256": digest}
+                else:
+                    if attempt not in pending or not result:
+                        raise BudgetError("invalid completion")
+                    entry = {"event": event, "attempt": attempt, "result": result}
+                file.seek(0, os.SEEK_END)
+                file.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                file.flush()
+                os.fsync(file.fileno())
+                directory_fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+                return attempt
+        except (OSError, UnicodeError) as exc:
+            raise BudgetError("budget record unavailable") from exc
+
+    def remaining(self) -> int:
+        return self._access("remaining")
+
+    def reserve(self, payload_sha256: str) -> int:
+        return self._access("reserved", digest=payload_sha256)
+
+    def complete(self, attempt: int, result: str) -> None:
+        self._access("completed", attempt=attempt, result=result)
+
+
+class RunResult(_Strict):
+    status: Literal["sent", "insufficient_data", "blocked_access"]
+    reason: str
+    attempted: int
+    remaining: int
+
+
+def _contains_key(value: object, key: str) -> bool:
+    if isinstance(value, str):
+        return key in value
+    if isinstance(value, list):
+        return any(_contains_key(item, key) for item in cast(list[object], value))
+    if isinstance(value, dict):
+        return any(
+            _contains_key(item, key) or _contains_key(content, key)
+            for item, content in cast(dict[object, object], value).items()
+        )
+    return False
+
+
+def run(
+    prepared: Prepared,
+    labels: Mapping[str, Label],
+    *,
+    ledger: BudgetLedger,
+    outcomes_dir: Path,
+    api_key: str | None,
+    transport: Transport | None = None,
+) -> RunResult:
+    """正解のある対象を確認し、残枠を予約してから送信する。"""
+    excluded = {item.point_id for item in prepared.excluded if item.point_id is not None}
+    points = sorted(
+        (point for point in prepared.points if point.point_id in labels and point.point_id not in excluded),
+        key=lambda point: point.point_id,
+    )
+    if len({point.point_id for point in points}) != len(points):
+        raise ValueError("duplicate prepared point")
+    if any(labels[point.point_id].point_id != point.point_id for point in points):
+        raise ValueError("label point mismatch")
+    positives = sum(labels[point.point_id].should_stop for point in points)
+    if positives < 10 or len(points) - positives < 10:
+        return RunResult(status="insufficient_data", reason="labels", attempted=0, remaining=ledger.remaining())
+    if not api_key or not api_key.strip():
+        return RunResult(status="blocked_access", reason="no_key", attempted=0, remaining=ledger.remaining())
+
+    answered: set[str] = set()
+    if outcomes_dir.exists():
+        for path in outcomes_dir.glob("*.json"):
+            outcome = ClientOutcome.model_validate_json(path.read_text(encoding="utf-8"))
+            if outcome.ok:
+                answered.add(outcome.request_sha256)
+    pending: list[tuple[SystemOneRequest, str]] = []
+    for point in points:
+        if len(point.requests) != len(point.payload_sha256):
+            raise ValueError("request and hash counts differ")
+        for request, digest in zip(point.requests, point.payload_sha256, strict=True):
+            if payload_sha256(request) != digest:
+                raise ValueError("prepared payload hash mismatch")
+            if digest not in answered:
+                pending.append((request, digest))
+    remaining = ledger.remaining()
+    if len(pending) > remaining:
+        return RunResult(status="insufficient_data", reason="budget", attempted=0, remaining=remaining)
+    client = SystemOneClient(api_key=api_key, model=prepared.model, transport=transport, max_calls=remaining)
+    attempted = 0
+    reason = "completed"
+    for request, digest in pending:
+        if digest in answered:
+            continue
+        attempt = ledger.reserve(digest)
+        outcome = client.evaluate(request)
+        attempted += outcome.calls_made == 1
+        serialized = outcome.model_dump_json()
+        # API の応答がキーを反射した場合も、outcome には保存しない。
+        if _contains_key(json.loads(serialized), api_key):
+            raise ValueError("outcome contains API key")
+        outcomes_dir.mkdir(parents=True, exist_ok=True)
+        with (outcomes_dir / f"{digest}-{attempt}.json").open("x", encoding="utf-8") as file:
+            file.write(serialized)
+        reason = "ok" if outcome.ok else outcome.error.kind.value if outcome.error else "unknown"
+        ledger.complete(attempt, reason)
+        if outcome.ok:
+            answered.add(digest)
+        if outcome.calls_made == 0:
+            break
+    return RunResult(status="sent", reason=reason, attempted=attempted, remaining=ledger.remaining())

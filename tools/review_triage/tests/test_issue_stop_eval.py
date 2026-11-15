@@ -4,12 +4,25 @@ import json
 import socket
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tools.review_triage.issue_stop_eval import Collected, JudgmentPoint, Sentence, collect, prepare, split_sentences
-from tools.review_triage.models import DEFAULT_MODEL_ID
+from tools.review_triage.issue_stop_eval import (
+    BUDGET_LIMIT,
+    BudgetLedger,
+    Collected,
+    JudgmentPoint,
+    Label,
+    Prepared,
+    Sentence,
+    collect,
+    prepare,
+    run,
+    split_sentences,
+)
+from tools.review_triage.models import API_ENDPOINT, DEFAULT_MODEL_ID, HttpRequest, HttpResponse
 
 
 @pytest.fixture(autouse=True)
@@ -203,3 +216,139 @@ def test_collect_drops_later_and_edited_comments_and_untrusted_records() -> None
     secret_prepared = prepare(secret, collected_version="test", model=DEFAULT_MODEL_ID)
     assert any(item.point_id == "42-101" and item.reason == "secret_suspected" for item in secret_prepared.excluded)
     assert not secret_prepared.points
+
+
+class _RunTransport:
+    def __init__(self, status: int) -> None:
+        self.status = status
+        self.requests: list[HttpRequest] = []
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        self.requests.append(request)
+        payload = json.loads(request.body)
+        body = json.dumps(
+            {
+                "model": payload["model"],
+                "answers": {key: {"type": "noul", "noul": 0.5} for key in payload["questions"]},
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        ).encode()
+        return HttpResponse(status=self.status, headers={}, body=body, final_url=API_ENDPOINT)
+
+
+def _run_data(count: int) -> tuple[Prepared, dict[str, Label]]:
+    now = datetime.now(UTC)
+    points = tuple(
+        JudgmentPoint(
+            point_id=f"{number}-1",
+            issue_number=number,
+            judged_at=now,
+            record_url="https://example.org/record",
+            baseline="proceeded",
+            baseline_match=None,
+            candidate_reasons=(),
+            sentences=(Sentence(id="body:0", speaker="author", text=f"Issue {number}", truncated=False),),
+        )
+        for number in range(count)
+    )
+    collected = Collected(
+        repository="usaturn/agent-workspace", collected_at=now, points=points, excluded=(), untrusted_records=0
+    )
+    labels = {
+        point.point_id: Label(
+            point_id=point.point_id,
+            should_stop=index % 2 == 0,
+            conditions=(),
+            sentence_ids=(),
+            labeled_by="reviewer",
+            labeled_at="now",
+            source="source",
+            evidence="LABEL-SENTINEL",
+        )
+        for index, point in enumerate(points)
+    }
+    return prepare(collected, collected_version="test", model=DEFAULT_MODEL_ID), labels
+
+
+def test_run_never_exceeds_budget_across_failures_and_restarts(tmp_path: Path) -> None:
+    prepared, labels = _run_data(40)
+    path = tmp_path / "budget.jsonl"
+    ledger = BudgetLedger(path)
+    ledger.reserve("0" * 64)
+    ledger.reserve("1" * 64)
+    transport = _RunTransport(503)
+    for _ in range(3):
+        run(
+            prepared,
+            labels,
+            ledger=BudgetLedger(path),
+            outcomes_dir=tmp_path / "outcomes",
+            api_key="test-key",
+            transport=transport,
+        )
+    assert not transport.requests  # 全件を送れないなら一部も送らない
+    prepared, labels = _run_data(20)
+    for _ in range(3):
+        run(
+            prepared,
+            labels,
+            ledger=BudgetLedger(path),
+            outcomes_dir=tmp_path / "outcomes",
+            api_key="test-key",
+            transport=transport,
+        )
+    assert len(transport.requests) <= BUDGET_LIMIT - 2
+    entries = [json.loads(line) for line in path.read_text().splitlines()]
+    assert sum(entry["event"] == "reserved" for entry in entries) <= BUDGET_LIMIT
+    assert transport.requests
+
+
+def test_run_without_key_spends_no_budget(tmp_path: Path) -> None:
+    prepared, labels = _run_data(20)
+    path = tmp_path / "budget.jsonl"
+    transport = _RunTransport(200)
+    result = run(
+        prepared,
+        labels,
+        ledger=BudgetLedger(path),
+        outcomes_dir=tmp_path / "outcomes",
+        api_key=None,
+        transport=transport,
+    )
+    assert result.status == "blocked_access"
+    assert not path.exists() or not path.read_text()
+    assert not transport.requests
+
+
+def test_rerun_skips_requests_already_answered(tmp_path: Path) -> None:
+    prepared, labels = _run_data(20)
+    transport = _RunTransport(200)
+    path = tmp_path / "budget.jsonl"
+    for _ in range(2):
+        run(
+            prepared,
+            labels,
+            ledger=BudgetLedger(path),
+            outcomes_dir=tmp_path / "outcomes",
+            api_key="test-key",
+            transport=transport,
+        )
+        if _ == 0:
+            assert len(transport.requests) == 20
+            transport.requests.clear()
+    assert not transport.requests
+
+
+def test_labels_never_reach_the_request_body(tmp_path: Path) -> None:
+    prepared, labels = _run_data(20)
+    transport = _RunTransport(200)
+    run(
+        prepared,
+        labels,
+        ledger=BudgetLedger(tmp_path / "budget.jsonl"),
+        outcomes_dir=tmp_path / "outcomes",
+        api_key="test-key",
+        transport=transport,
+    )
+    assert transport.requests
+    assert all(b"LABEL-SENTINEL" not in request.body for request in transport.requests)
