@@ -592,7 +592,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 
 ### ランチャー起動セッションから使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdog`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから runner を
 起動するときは、上の例のように `tools/agent_runner/with_keys.py` を経由させる。wrapper は
 runner と同じ設定を読んで補う名前を決め、未設定・空のものだけを `keys.env` と `~/.zshrc`
@@ -632,7 +632,8 @@ effort を後から指定する場合は、名の effort の段も合わせて�
 `model` が同じ agent は `model_key` の有無にかかわらず同じモデルになる。
 同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
-commandcode・opencode-go・deepinfra の3 agent に加え、Ollama Cloud 経由の `claude-code_ollama_opus_max`・`claude-code_ollama_sonnet_max` にも同じ `model_key` を設定している。
+commandcode・opencode-go・deepinfra の3 agent、OpenDesign Go の Pi・Claude Code の2 agent、
+Ollama Cloud 経由の `claude-code_ollama_opus_max`・`claude-code_ollama_sonnet_max` にも同じ `model_key` を設定している。
 SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
 `model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
 
@@ -711,7 +712,7 @@ agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh` は、
 どちらも `model = "gpt-6.1-sol"` なので並べられない。effort の違いでは別モデルにしない。
 個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
-同じなら並べられない。DeepSeek V4.1 Flash の provider 別3 agent も、共通の `model_key` により並べられない。
+同じなら並べられない。DeepSeek V4.1 Flash の provider 別 agent と OpenDesign Go の2 agent も、共通の `model_key` により並べられない。
 `claude-code_alibaba_opus_max` は `model = "opus"` なので、`claude-code_opus_xhigh`・
 `claude-code_ollama_opus_max` と同じ役割に並べられない。
 Devin の `devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、2 つは同じ役割に並べられない。
@@ -1352,12 +1353,13 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
 - `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pidid` → `~/.local/bin/pidid`。pigo と同じ理由で毎回上書き
-- `.devcontainer/piaq` → `~/.local/bin/piaq`。pigo と同じ理由で毎回上書き
+- `.devcontainer/piaq`・`piodg` → `~/.local/bin/`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piga`・`pigt`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/claude-ollama-exec` → `~/.local/bin/claude-ollama-exec`。同様に毎回上書き
 - `.devcontainer/claude-alibaba-exec` → `~/.local/bin/claude-alibaba-exec`。同様に毎回上書き
+- `.devcontainer/claude-opendesign-go-exec`・`claude-launcher-env.sh` → `~/.local/bin/`。同様に毎回配置
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`、
   `.devcontainer/pi-superagents-tier-guard.ts` → `~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts`。
@@ -1421,7 +1423,7 @@ Windows の実ブラウザーでの閲覧と承認／修正要求の往復は利
 ### モデル定義の正
 
 独自のモデル定義は `.devcontainer/pi-models.json` を単一の情報源とする。
-`install_beforehand.bash` も 4 つの setup スクリプトも、定義を埋め込まずこの
+`install_beforehand.bash` も provider 用の setup スクリプトも、定義を埋め込まずこの
 ファイルから読む。定義を変更するときはこのファイルを編集してコミットする。
 `openai-codex` の GPT-6 モデル、`xai` の Grok 4.7、`google-vertex` の
 Gemini 3.8 Flash / Gemini 3.1 Pro Preview は Pi の組み込みカタログを使うため、
@@ -1762,6 +1764,133 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 - ランチャー起動セッション（`ccda` など）から `with_keys.py` が `keys.env`・`~/.zshrc` の
   key を補う経路（この確認は key を export した通常のセッションから行った）
 
+### OpenDesign Go の DeepSeek V4.1 Flash
+
+Pi の `piodg` と Claude Code の `claude-opendesign-go` / `ccdog` は、別 provider の
+OpenCode Go ではなく OpenDesign Go の `deepseek-v4.1-flash` を使う。接続先は Pi の
+Chat Completions が `https://amr-link.open-design.ai/v1`、Claude Code の Messages が
+origin `https://amr-link.open-design.ai`。どちらも `OPENDESIGN_GO_API_KEY` の Bearer 認証である。
+
+Pi の `.devcontainer/pi-models.json` は `openai-completions`、`authHeader: true`、
+`thinkingFormat: openai`、`supportsDeveloperRole: false`、`supportsStore: false`、
+`supportsReasoningEffort: true` を設定する。テキスト入力、`contextWindow: 328000`、
+`maxTokens: 128000`。API モデル一覧の公称値は `context_limit=1048000`、
+`context_budget=328000`、`output_budget=128000` である。`context_budget` の厳密な意味は
+未確認なので、小さい 328000 を保守的な Pi の運用上限にしている。Claude の4 tier は同じモデル、
+出力上限設定は 128000、`[1m]` は付けない。`piodg` の親と全子 tier は `low`、Claude は
+`CLAUDE_CODE_EFFORT_LEVEL=low` を指定する。API 単体で `reasoning_effort=low` に対する
+`reasoning_content` を含む SSE を受信したが、backend の推論強度を測定したわけではない。
+
+両ランチャーは未設定・空・空白だけ（Unicode 空白を含む）など見える ASCII 文字のないキーを
+CLI 起動前に拒否する。Claude の exec は親の別 provider の認証・OAuth・ルーティングを除き、
+専用キーを `ANTHROPIC_AUTH_TOKEN` として子に渡す。既存の Claude ランチャーも専用キーを
+子に渡さない。`claude-opendesign-go` は通常の権限確認を使い、`ccdog` は
+`--dangerously-skip-permissions` を追加する。
+
+#### 導入とキー
+
+初回の Dev Container 作成・Rebuild は利用者が行う。`install_beforehand.bash` はキーなしで
+モデル雛形（未作成時のみ）、`piodg`、Claude exec と共通環境リスト、共通ヘルパと未作成の
+ランチャー別 tier を配置する。既存 `models.json`・tier・runner 個人設定は上書きしないため、
+以前から `models.json` がある環境では Rebuild 後も次の追加手順が必要である。
+
+Rebuild しない既存環境でも、更新済みワークスペースの root で次を実行する。Pi の既存定義を
+退避し、`opendesign-go` だけを追加・更新する。他 provider と既存 tier を残し、同一秒の
+再実行でも退避名に連番を付けて既存の退避を保持する。`PI_CODING_AGENT_DIR` 指定時はその
+`models.json` が対象。Claude の共通リストは他の Claude ランチャーも使うため、一緒に更新する。
+
+```bash
+zsh scripts/setup_pi_opendesign_go.zsh
+mkdir -p ~/.local/bin
+install -m 0644 .devcontainer/claude-launcher-env.sh ~/.local/bin/claude-launcher-env.sh
+install -m 0755 .devcontainer/claude-opendesign-go-exec ~/.local/bin/claude-opendesign-go-exec
+```
+
+既存の `~/.zshrc` には、最新の `.devcontainer/zshrc.txt` の `claude-launcher-env.sh` の
+`source` と `claude-opendesign-go` / `ccdog` 関数を、既存の個人設定を残して反映する。
+古い `cc_launcher_unsets` のインライン定義があれば `source` に置き換え、重複定義を避けてから新しい zsh を開く。`~/.local/bin` が PATH にあることも確認する。
+Rebuild では `zshrc.txt` が導入時に反映される。共有環境やデプロイ先への適用も利用者が判断する。
+
+起動時には、利用者が安全な方法でキーをシェルへ設定し export する。値をコマンド履歴、設定の
+共有先、ログ、Issue に残さない。setup はキーを保存しない。
+
+```bash
+# OPENDESIGN_GO_API_KEY に値を安全に設定した後
+export OPENDESIGN_GO_API_KEY
+piodg
+# または新しい zsh で
+claude-opendesign-go
+```
+
+runner 用に利用者が `keys.env` または `~/.zshrc` を管理している場合、`with_keys.py` は
+環境に未設定・空の値だけを補う。読み元の優先順位、対応する書式と権限は「API トークン」節を
+参照する。ファイルはセットアップが作らない。空白だけの環境値は補完で上書きせず起動時に拒否する。
+
+runner の雛形には `pi_opendesign-go_deepseek4-flash_low` と
+`claude-code_opendesign-go_deepseek4-flash_low` がある。両方とも provider `opendesign-go`、
+model と `model_key` は `deepseek-v4.1-flash`、effort `low`、env は `HOME`・`PATH`・
+`OPENDESIGN_GO_API_KEY`。同一モデルなので同じ役割に並べられない。既定 workflow の割り当ては
+変わらず、`--assign` で一方ずつ選ぶ。個人設定は消さずに使えるが、同名 agent を個人設定で
+上書きしている場合はその内容が優先される。`check` / `list` で読み込みを確認する。
+
+#### 疎通確認と実測
+
+以下は利用者が実行する確認例であり、API 利用料が発生し得る。ワークスペースの root で、
+上記のキーを用意してから実行する。直接起動は読み取りだけを依頼し、ストリームと結果を確認する。
+追加引数に空白がある場合は引用して一つの引数として渡す。ファイルの中身や認証情報を公開しない。
+
+```bash
+PROMPT=$'複数行の確認です。\n.devcontainer/pi-models.json を read ツールで読み、opendesign-go の baseUrl を JSON で返してください。'
+piodg --print --mode json "$PROMPT" </dev/null
+claude-opendesign-go-exec -p "$PROMPT" --model deepseek-v4.1-flash --output-format stream-json \
+  --verbose --include-partial-messages --allowedTools Read </dev/null
+```
+
+runner は実リポジトリの一時 worktree を作る。`PROMPT_FILE` は上の依頼を保存したファイル、
+`SMOKE_CONFIG` は別途作る確認用 TOML の絶対パス、`RESULT_ROOT` は新しい出力先の絶対パスとする。
+既存の個人設定を上書きしないよう、確認用 TOML には以下だけを書く（雛形に重なる）。
+必要なら個人設定の他の差分も確認用ファイルに写す。`with_keys.py` の読み元は `--config` ではなく
+通常の個人設定の場所で決まる（「API トークン」節を参照）。出力先にはログが残るため利用者が管理する。
+
+```toml
+[workflows.odg-smoke.assignments.inspect]
+agents = ["pi_opendesign-go_deepseek4-flash_low"]
+```
+
+```bash
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner --config "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
+  --repository "$PWD" --revision HEAD --prompt-file "${PROMPT_FILE:?}" \
+  --concurrency 1 --output-dir "${RESULT_ROOT:?}/pi" --assign inspect=pi_opendesign-go_deepseek4-flash_low
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner --config "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
+  --repository "$PWD" --revision HEAD --prompt-file "${PROMPT_FILE:?}" \
+  --concurrency 1 --output-dir "${RESULT_ROOT:?}/claude" --assign inspect=claude-code_opendesign-go_deepseek4-flash_low
+```
+
+各 `result.json` の state・attempt・終了コードとモデル、出力中の読取ツール・ツール結果後の応答を
+確認する。確認用 workflow は既定 workflow を変更しない。既存個人設定の環境で試す場合は、その設定を
+保持したまま同じ workflow 節を追加し、適切な設定パスを指定する。
+
+2026-11-15、HEAD `78dfe3c472a5f563de369a91c353b577296f0a5b`、Pi 1.5.2 / Claude Code
+2.1.325 で4経路を実測した。上のコマンドは再確認用の例であり、実測のログやキーは転記しない。
+
+| 経路 | 実測 |
+| --- | --- |
+| Pi 直接 | `piodg --print --mode json`、Chat Completions、exit 0 |
+| Claude 直接 | `claude-opendesign-go-exec -p --output-format stream-json`、Messages、exit 0 |
+| runner → Pi | `pi_opendesign-go_deepseek4-flash_low`、success / exit 0、identity は provider `opendesign-go`・model `deepseek-v4.1-flash`・effort `low` |
+| runner → Claude | `claude-code_opendesign-go_deepseek4-flash_low`、success / exit 0、model `deepseek-v4.1-flash`、identity の provider / effort は null（`low` は設定・argv で確認） |
+
+4経路とも日本語・改行のプロンプト、ストリーム、読取ツールの後の応答を確認した。
+空白を含む追加 CLI 引数については、この実測記録には各経路での結果が明記されていない。
+直接起動は隔離 HOME で日本語名ファイルを読み、プロンプトにない marker を
+最終 JSON に返した。runner は既存の利用者管理の読み元から `with_keys.py` でキーを補い、
+隔離 HOME の各 attempt で `pi-models.json` を読み baseUrl を返した。全 attempt は停止確認済みで、
+試行 worktree は回収済み。CLI ログ・設定にキー値が残っていないことも確認した。
+キーなし setup も確認済みだが、実コンテナの Rebuild、大容量・出力上限の境界、画像入力、
+障害や残高不足からの復旧は確認していない。
+
 ### ChatGPT Pro の GPT-6 ランチャー
 
 | launcher | Provider / Model |
@@ -2048,6 +2177,7 @@ pi remove npm:pi-lens
 
 `scripts/setup_pi.zsh`（deepinfra）、`scripts/setup_pi_opencode_go.zsh`
 （opencode-go）、`scripts/setup_pi_alibaba.zsh`（alibaba）、
+`scripts/setup_pi_opendesign_go.zsh`（opendesign-go）、
 `scripts/setup_pi_commandcode_goat.zsh`（commandcode）は、
 通常はリビルドのたびに実行するものではない。次の場面で使う。
 ただし commandcode は契約停止中であり、再契約して有効なキーを用意したときだけ
@@ -2075,6 +2205,8 @@ pi remove npm:pi-lens
 共通ヘルパと `piaq` の tier 設定を置く（既存の tier 設定は変えない）。
 `setup_pi_alibaba.zsh` は設定のコピーに key を使わないため、`MAAS_ANTHROPIC_TOKEN` が
 無くても実行できる（key は `piaq` の起動時だけ必要になる）。
+`setup_pi_opendesign_go.zsh` もキーなしで対象 provider と `piodg` を配置し、
+同じ `--if-absent` で tier と共通ヘルパを置く。
 
 commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同居して
 受け持つのは、両者が同じ `providers.commandcode` エントリを共有するためで
@@ -2083,7 +2215,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 ### API トークン
 
-`OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`MAAS_ANTHROPIC_TOKEN`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
+`OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`MAAS_ANTHROPIC_TOKEN`、`OPENDESIGN_GO_API_KEY`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
 永続化せず、必要なときに手動で export する。ただし、ランチャー起動セッションから runner を
 使う場合に限り、利用者が作る `keys.env` と `~/.zshrc` の `export NAME=VALUE` を wrapper が
 読む（後述の「ランチャー起動セッションから runner を使う（#927）」）。
@@ -2132,6 +2264,10 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   含む）なら、値を表示せずに終了する。詳しくは
   「Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）」と
   「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照
+- `OPENDESIGN_GO_API_KEY` は `piodg`・`claude-opendesign-go-exec` と対応 runner が使う。
+  setup には不要で、起動するシェルで export する。未設定・空・Unicode 空白だけなど
+  見える ASCII 文字を含まない値では CLI 起動前に止まる。詳細は
+  「OpenDesign Go の DeepSeek V4.1 Flash」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
   使うシェルで export しておく必要がある。未設定のまま実行すると
@@ -2146,7 +2282,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 #### ランチャー起動セッションから runner を使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdog`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから
 agent-runner を使うときは、runner を起動するコマンドを `tools/agent_runner/with_keys.py`
 経由にする。
@@ -2197,6 +2333,7 @@ runner と同じ規則で読み、補う名前を決める。
 | env | deepinfra | `DEEPINFRA_TOKEN` |
 | env | commandcode | `COMMANDCODE_API_KEY` |
 | env | alibaba | `MAAS_ANTHROPIC_TOKEN` |
+| env | opendesign-go | `OPENDESIGN_GO_API_KEY` |
 | env | google-vertex | `GOOGLE_APPLICATION_CREDENTIALS`（ADC のパス）・`GOOGLE_CLOUD_PROJECT`・`GCLOUD_PROJECT`・`GOOGLE_CLOUD_LOCATION` |
 | env または `~/.pi/agent/auth.json` | opencode-go | `OPENCODE_API_KEY`・`OPENCODE_GO_API_KEY`、または `auth.json` に保存した api_key |
 | `~/.pi/agent/auth.json` | openai-codex・xai | Pi の `/login` で保存した OAuth |
@@ -2218,7 +2355,7 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 代替画面を使って会話履歴を Pi 内で管理するため、Herdr の通常のスクロール履歴に
 過去の出力が残らず、コピーモードでさかのぼれない。
 
-このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`pidid`・`piaq`・
+このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`pidid`・`piaq`・`piodg`・
 `piga`・`pigt`・`pigs`・`pigl`・`pixg`・`pigemf`・`pigemp`・`pigema` は、共通ヘルパ
 `pi-superagents-exec.zsh` から `pi --tui-mode regular` を起動する。regular は通常画面と
 端末のスクロール履歴を使うため、画面高を超えた出力も Herdr のコピーモードで読める。
@@ -2266,6 +2403,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `pidid` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` |
 | `piaq` | `alibaba/qwen3.8-flash` | `alibaba/qwen4-max-preview` | `alibaba/qwen4-max-preview` |
+| `piodg` | `opendesign-go/deepseek-v4.1-flash` | `opendesign-go/deepseek-v4.1-flash` | `opendesign-go/deepseek-v4.1-flash` |
 | `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6-astra` |
 | `pigt` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-terra` |
 | `pigs` | `opencode-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
@@ -2281,6 +2419,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 `cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
 `pidid` の子 Pi は全 tier が `high`（DeepInfra の資料にある最大の値。
 「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
+`piodg` の子 Pi は全 tier が `low`。
 `piaq` の子 Pi は全 tier が `max`（Token Plan が受け付ける最大の値。
 「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照）。
 `pigemf`・`pigemp`・`pigema` は全 tier が `high`。`pigema` は Gemini 4 Argon の単価が高いため、
@@ -2486,6 +2625,7 @@ env -u CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN CLAUDE_CODE_NO_FLICKER=1 claude
 | `ccdd` / `ccddg` | `env "${cc_launcher_unsets[@]}" … claude` | `cc_launcher_unsets` に含まれないため渡る |
 | `ccdgo` / `ccda` | 同上 | 同上 |
 | `ccdol` | `env "${cc_launcher_unsets[@]}" … claude-ollama-exec` → `exec env -u OLLAMA_API_KEY … claude` | どちらの段でも外れないため渡る |
+| `ccdog` / `claude-opendesign-go` | `claude-opendesign-go-exec` → `exec env "${cc_launcher_unsets[@]}" … claude` | 除外リストに含まれないため渡る（上記8ランチャーの実測には含まない） |
 | `claude-ollama-exec` 直接実行 | `exec env -u OLLAMA_API_KEY … claude` | 同上 |
 | `claude-alibaba-exec`（対象外） | 呼び出し元は agent-runner の `claude-code_alibaba_opus_max` のみ（headless） | 対話起動の対象外。直接実行時は `MAAS_ANTHROPIC_TOKEN` 以外の変数をそのまま渡す |
 
