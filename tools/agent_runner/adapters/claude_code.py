@@ -15,6 +15,7 @@ from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.adapters.json_result import json_object, request_prompt
+from tools.agent_runner.adapters.ndjson import lines
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
 
 _AUTH = re.compile(
@@ -38,7 +39,7 @@ def _events(path: Path) -> Iterator[dict[str, object]]:
         data = path.read_bytes()
     except OSError:
         return
-    for line in data.decode("utf-8", errors="replace").splitlines():
+    for line in lines(data.decode("utf-8", errors="replace")):
         line = line.strip()
         if not line.startswith("{"):
             continue
