@@ -1,12 +1,13 @@
 # 文書種別とリソース
 
 `profile` と `document_type` の組で選ぶ。入力の解決と停止条件は [入力仕様](profile-interface.md) に従う。ただし OSS の統合待ち・未接続を理由とする停止とリソースの読み込み・生成禁止は適用しない。
+profile 適用外の最小編集モード（[入力仕様](profile-interface.md#profile-適用外の最小編集モード)）は、この表の document_type と template を使わない。
 **available は MaatLog の3種と、明示 `profile=oss-python-extension` の14種**である。未知の組や不足したリソースを別 profile で代用しない。
 OSS の `document_type` は `target_path` のファイル名や既存ページから推定せず、依頼に明示がなければ不足として停止する。
 
 ## MaatLog — available
 
-`profile` 省略時と明示 `maatlog` は同じ表を使う。
+`profile` 省略時に規則ファイルが `maatlog` を指定する場合と、明示 `maatlog` は同じ表を使う。
 共通 guide と [MaatLog profile](profiles/maatlog.md) を読み、該当する template を選ぶ。
 
 | document_type | 選択基準・構造 | template（skill root 基準） |
