@@ -236,3 +236,27 @@ def test_collect_skill_version_stays_unknown_when_observed_content_differs(
     outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
     assert outcome.receipt is not None
     assert outcome.identity.skill_versions == {}
+
+
+def test_collect_keeps_skill_evidence_with_raw_unicode_line_separator(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "alpha" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    body = "skill a\u2028b\n"
+    skill.write_text(body, encoding="utf-8")
+    events = [
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "command_execution",
+                "command": f"/bin/bash -lc 'cat {skill}'",
+                "aggregated_output": body,
+                "exit_code": 0,
+                "status": "completed",
+            },
+        },
+        {"type": "item.completed", "item": {"type": "agent_message", "text": '{"ok": true}'}},
+    ]
+    stdout = _write(tmp_path / "stdout.log", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events))
+    outcome = ADAPTER.collect(_context(tmp_path), stdout, _write(tmp_path / "stderr.log", ""))
+    assert outcome.receipt is not None and outcome.receipt.status == "success"
+    assert outcome.identity.skill_versions == {"alpha": hashlib.sha256(body.encode()).hexdigest()}
