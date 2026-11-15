@@ -1,5 +1,6 @@
 """Issue の停止条件評価に使う文と送信候補を準備する。"""
 
+import argparse
 import fcntl
 import hashlib
 import importlib.util
@@ -9,18 +10,23 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, TextIO, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from tools.review_triage.client import SystemOneClient
+from tools.review_triage.client import SystemOneClient, api_key_from_env
 from tools.review_triage.models import (
+    API_ENDPOINT,
+    DEFAULT_MODEL_ID,
     REQUEST_BYTE_LIMIT,
     STATE_CHAR_LIMIT,
     ClientOutcome,
+    HttpRequest,
+    HttpResponse,
+    NoulAnswer,
     NoulQuestion,
     Question,
     SystemOneRequest,
@@ -688,3 +694,415 @@ def run(
         if outcome.calls_made == 0:
             break
     return RunResult(status="sent", reason=reason, attempted=attempted, remaining=ledger.remaining())
+
+
+class PointResult(_Strict):
+    point_id: str
+    category: Literal["evaluated", "failed", "unsent", "excluded"]
+    should_stop: bool
+    baseline_stop: bool | None
+    jev_stop: bool | None
+    reasons: tuple[str, ...]
+
+
+class Report(_Strict):
+    verdict: Literal["Go", "No-go", "insufficient_data", "blocked_access"]
+    transport: Literal["real", "fake"]
+    labeled: int
+    unlabeled_points: int
+    rejected_labels: int
+    rejected_label_reasons: dict[str, int]
+    evaluated: int
+    baseline_misses: int
+    baseline_false_stops: int
+    jev_misses: int
+    jev_false_stops: int
+    failed: int
+    unsent: int
+    excluded_by_reason: dict[str, int]
+    attempted: int
+    budget_remaining: int
+    models: tuple[str, ...]
+    notes: tuple[str, ...]
+    points: tuple[PointResult, ...]
+
+
+class AggregationError(Exception):
+    """判定の時点を漏れなく分類できない。"""
+
+
+def aggregate(
+    collected: Collected,
+    prepared: Prepared,
+    labels: Sequence[Label],
+    outcomes: Sequence[ClientOutcome],
+    *,
+    run: RunResult | None,
+    transport: Literal["real", "fake"],
+    budget_remaining: int,
+) -> Report:
+    source = {point.point_id: point for point in collected.points}
+    ready = {point.point_id: point for point in prepared.points}
+    excluded = {item.point_id: item.reason for item in prepared.excluded if item.point_id is not None}
+    if len(source) != len(collected.points) or len(ready) != len(prepared.points):
+        raise AggregationError("duplicate point")
+    known = set(source) | {item.point_id for item in collected.excluded if item.point_id is not None}
+    valid: dict[str, Label] = {}
+    rejected = 0
+    for label in labels:
+        if label.point_id not in known:
+            rejected += 1
+        elif label.point_id in valid:
+            raise AggregationError("duplicate label")
+        else:
+            valid[label.point_id] = label
+    by_hash: dict[str, list[ClientOutcome]] = {}
+    for outcome in outcomes:
+        by_hash.setdefault(outcome.request_sha256, []).append(outcome)
+    results: list[PointResult] = []
+    for point_id, label in valid.items():
+        point = source.get(point_id)
+        baseline = point.baseline == "stopped" if point else None
+        if point_id in excluded:
+            results.append(
+                PointResult(
+                    point_id=point_id,
+                    category="excluded",
+                    should_stop=label.should_stop,
+                    baseline_stop=baseline,
+                    jev_stop=None,
+                    reasons=(excluded[point_id],),
+                )
+            )
+            continue
+        item = ready.get(point_id)
+        if point is None or item is None or not item.requests or len(item.requests) != len(item.payload_sha256):
+            raise AggregationError("labeled point has no prepared requests or exclusion")
+        answers: dict[str, float] = {}
+        failures: list[str] = []
+        missing = False
+        for request, digest in zip(item.requests, item.payload_sha256, strict=True):
+            if payload_sha256(request) != digest:
+                raise AggregationError("payload hash mismatch")
+            history = by_hash.get(digest, [])
+            chosen = next((outcome for outcome in reversed(history) if outcome.ok), history[-1] if history else None)
+            if chosen is None:
+                missing = True
+            elif not chosen.ok:
+                failures.append(chosen.error.kind.value if chosen.error else "unknown")
+            elif chosen.response is None or chosen.response.check_against(request):
+                failures.append("malformed_response")
+            else:
+                for name, answer in chosen.response.answers.items():
+                    if not isinstance(answer, NoulAnswer) or name in answers:
+                        raise AggregationError("unexpected answer")
+                    answers[name] = answer.noul
+        if failures:
+            category: Literal["evaluated", "failed", "unsent", "excluded"] = "failed"
+            jev: bool | None = None
+            reasons = tuple(failures)
+        elif missing:
+            category = "unsent"
+            jev = None
+            reasons = ()
+        else:
+            category = "evaluated"
+            candidates: list[str] = []
+            for index, sentence in enumerate(point.sentences):
+                resolved = answers[f"s{index}_resolved"] > 0.5
+                for condition in ("approval", "claim", "dependency"):
+                    if not resolved and answers[f"s{index}_{condition}"] > 0.3:
+                        candidates.append(f"{sentence.id}:{condition}")
+            jev = bool(baseline or candidates)
+            reasons = tuple(candidates)
+        results.append(
+            PointResult(
+                point_id=point_id,
+                category=category,
+                should_stop=label.should_stop,
+                baseline_stop=baseline,
+                jev_stop=jev,
+                reasons=reasons,
+            )
+        )
+    if len(results) != len(valid):
+        raise AggregationError("labeled point count mismatch")
+    evaluated = [result for result in results if result.category == "evaluated"]
+    baseline_misses = sum(result.should_stop and not result.baseline_stop for result in evaluated)
+    baseline_false = sum(not result.should_stop and bool(result.baseline_stop) for result in evaluated)
+    jev_misses = sum(result.should_stop and not result.jev_stop for result in evaluated)
+    jev_false = sum(not result.should_stop and bool(result.jev_stop) for result in evaluated)
+    attempts = [outcome for outcome in outcomes if outcome.calls_made == 1]
+    access = {"auth", "connection", "tls", "timeout", "redirect", "rate_limit", "service", "unexpected_status"}
+    if (run is not None and run.status == "blocked_access") or (
+        attempts
+        and all(
+            not outcome.ok and outcome.error is not None and outcome.error.kind.value in access for outcome in attempts
+        )
+    ):
+        verdict: Literal["Go", "No-go", "insufficient_data", "blocked_access"] = "blocked_access"
+    elif (
+        sum(result.should_stop for result in evaluated) < 10
+        or sum(not result.should_stop for result in evaluated) < 10
+    ):
+        verdict = "insufficient_data"
+    elif jev_misses < baseline_misses and jev_false - baseline_false <= len(evaluated) // 10:
+        verdict = "Go"
+    else:
+        verdict = "No-go"
+    exclusions: dict[str, int] = {}
+    for result in results:
+        if result.category == "excluded":
+            exclusions[result.reasons[0]] = exclusions.get(result.reasons[0], 0) + 1
+    return Report(
+        verdict=verdict,
+        transport=transport,
+        labeled=len(valid),
+        unlabeled_points=len(known - set(valid)),
+        rejected_labels=rejected,
+        rejected_label_reasons={"unknown_point": rejected} if rejected else {},
+        evaluated=len(evaluated),
+        baseline_misses=baseline_misses,
+        baseline_false_stops=baseline_false,
+        jev_misses=jev_misses,
+        jev_false_stops=jev_false,
+        failed=sum(result.category == "failed" for result in results),
+        unsent=sum(result.category == "unsent" for result in results),
+        excluded_by_reason=exclusions,
+        attempted=len(attempts),
+        budget_remaining=budget_remaining,
+        models=tuple(sorted({outcome.response.model for outcome in outcomes if outcome.response is not None})),
+        notes=(
+            "run-record のある run に限るため、停止例には偏りがある。",
+            f"切り詰めた文: {sum(sentence.truncated for point in collected.points for sentence in point.sentences)}",
+            f"直近の run: {run.status} ({run.reason})" if run is not None else "run なし",
+        ),
+        points=tuple(results),
+    )
+
+
+def render_markdown(report: Report) -> str:
+    suffix = "（fake）" if report.transport == "fake" else ""
+    lines = [f"# 判定: {report.verdict}{suffix}", "", f"- transport: {report.transport}"]
+    for name, value in report.model_dump(mode="json").items():
+        if name not in {"verdict", "transport", "points"}:
+            lines.append(f"- {name}: {value}")
+    lines.extend(["", "## 判定の時点", ""])
+    for point in report.points:
+        lines.append(
+            f"- {point.point_id}: {point.category}, 正解={point.should_stop}, "
+            f"基準={point.baseline_stop}, Jev併用={point.jev_stop}, 理由={', '.join(point.reasons)}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _version() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+
+
+def _version_dir(root: Path, name: str | None) -> Path:
+    version = name if name is not None else (root / "LATEST").read_text(encoding="utf-8").strip()
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", version) is None or version in {".", "..", "LATEST"}:
+        raise ValueError("invalid version")
+    return root / version
+
+
+def _write(path: Path, content: str | bytes) -> None:
+    if isinstance(content, bytes):
+        with path.open("xb") as file:
+            file.write(content)
+    else:
+        with path.open("x", encoding="utf-8") as file:
+            file.write(content)
+
+
+def _read_labels(path: Path) -> tuple[list[Label], int]:
+    if not path.exists():
+        return [], 0
+    labels: list[Label] = []
+    rejected = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            label = Label.model_validate_json(line)
+            if not all(value.strip() for value in (label.labeled_by, label.labeled_at, label.source, label.evidence)):
+                raise ValueError("empty label provenance")
+            labels.append(label)
+        except ValueError:
+            rejected += 1
+    return labels, rejected
+
+
+def _verify_payloads(directory: Path, prepared: Prepared) -> None:
+    expected: list[str] = []
+    for point in prepared.points:
+        if len(point.requests) != len(point.payload_sha256):
+            raise ValueError("request and hash counts differ")
+        for request, digest in zip(point.requests, point.payload_sha256, strict=True):
+            data = _compact(request.to_api_payload())
+            if (
+                hashlib.sha256(data).hexdigest() != digest
+                or (directory / "requests" / f"{digest}.json").read_bytes() != data
+            ):
+                raise ValueError("payload mismatch")
+            expected.append(f"{digest}  requests/{digest}.json")
+    if (directory / "SHA256SUMS").read_text(encoding="utf-8") != "".join(
+        f"{line}\n" for line in sorted(set(expected))
+    ):
+        raise ValueError("checksum list mismatch")
+
+
+class _FakeTransport:
+    """fixture の応答だけを返し、実 API には接続しない。"""
+
+    def __init__(self, path: Path) -> None:
+        loaded: object = json.loads(path.read_text(encoding="utf-8"))
+        self.responses: list[object] = cast(list[object], loaded) if isinstance(loaded, list) else [loaded]
+        self.repeat = not isinstance(loaded, list)
+        self.index = 0
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        if self.index >= len(self.responses):
+            raise ValueError("fake responses exhausted")
+        value: object = self.responses[self.index]
+        if not self.repeat:
+            self.index += 1
+        return HttpResponse(status=200, headers={}, body=_compact(value), final_url=API_ENDPOINT)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Issue の着手前停止を評価する")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("collect", "prepare", "run", "report"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--private-dir", required=True, type=Path)
+        if name == "collect":
+            sub.add_argument("--repo", required=True)
+        if name == "prepare":
+            sub.add_argument("--collected")
+        if name in {"run", "report"}:
+            sub.add_argument("--payloads")
+        if name == "run":
+            sub.add_argument("--fake-responses", type=Path)
+        if name == "report":
+            sub.add_argument("--fake", action="store_true", help="fake の結果を集計する")
+    args = parser.parse_args(argv)
+    old_umask = os.umask(0o077)
+    try:
+        root: Path = args.private_dir
+        root.mkdir(parents=True, exist_ok=True)
+        if args.command == "collect":
+            now = datetime.now(UTC)
+            collected, identities = collect(args.repo, gh=run_gh, now=now)
+            parent = root / "collected"
+            parent.mkdir(exist_ok=True)
+            directory = parent / _version()
+            directory.mkdir()
+            _write(directory / "collected.json", collected.model_dump_json(indent=2))
+            _write(directory / "identities.json", json.dumps(identities, ensure_ascii=False, indent=2))
+            (parent / "LATEST").write_text(directory.name + "\n", encoding="utf-8")
+        elif args.command == "prepare":
+            source = _version_dir(root / "collected", args.collected)
+            collected = Collected.model_validate_json((source / "collected.json").read_text(encoding="utf-8"))
+            prepared = prepare(collected, collected_version=source.name, model=DEFAULT_MODEL_ID)
+            parent = root / "payloads"
+            parent.mkdir(exist_ok=True)
+            directory = parent / _version()
+            directory.mkdir()
+            (directory / "requests").mkdir()
+            _write(directory / "prepared.json", prepared.model_dump_json(indent=2))
+            checksums: set[str] = set()
+            for point in prepared.points:
+                for request, digest in zip(point.requests, point.payload_sha256, strict=True):
+                    target = directory / "requests" / f"{digest}.json"
+                    if not target.exists():
+                        _write(target, _compact(request.to_api_payload()))
+                    checksums.add(f"{digest}  requests/{digest}.json")
+            _write(directory / "SHA256SUMS", "".join(f"{line}\n" for line in sorted(checksums)))
+            _write(
+                directory / "labels.template.jsonl",
+                "".join(
+                    json.dumps(
+                        {"point_id": point.point_id, "sentence_ids": [s.id for s in point.sentences]},
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                    for point in collected.points
+                ),
+            )
+            (parent / "LATEST").write_text(directory.name + "\n", encoding="utf-8")
+        else:
+            directory = _version_dir(root / "payloads", args.payloads)
+            prepared = Prepared.model_validate_json((directory / "prepared.json").read_text(encoding="utf-8"))
+            collected_dir = _version_dir(root / "collected", prepared.collected_version)
+            collected = Collected.model_validate_json((collected_dir / "collected.json").read_text(encoding="utf-8"))
+            _verify_payloads(directory, prepared)
+            labels, rejected = _read_labels(directory / "labels.jsonl")
+            if args.command == "run":
+                fake = args.fake_responses is not None
+                transport = _FakeTransport(args.fake_responses) if fake else None
+                key = "fake-evaluation-key" if fake else api_key_from_env()
+                ledger = BudgetLedger(root / ("budget.fake.jsonl" if fake else "budget.jsonl"))
+                outcome_dir = directory / ("outcomes.fake" if fake else "outcomes")
+                if len({label.point_id for label in labels}) != len(labels):
+                    raise ValueError("duplicate label")
+                collected_ids = {point.point_id for point in collected.points}
+                result = run(
+                    prepared,
+                    {label.point_id: label for label in labels if label.point_id in collected_ids},
+                    ledger=ledger,
+                    outcomes_dir=outcome_dir,
+                    api_key=key,
+                    transport=transport,
+                )
+                runs = directory / ("runs.fake" if fake else "runs")
+                runs.mkdir(exist_ok=True)
+                _write(runs / f"{_version()}.json", result.model_dump_json(indent=2))
+                print(result.model_dump_json())
+            else:
+                real_runs = sorted((directory / "runs").glob("*.json"))
+                fake_runs = sorted((directory / "runs.fake").glob("*.json"))
+                fake = args.fake or bool(fake_runs and (not real_runs or fake_runs[-1].name > real_runs[-1].name))
+                ledger = BudgetLedger(root / ("budget.fake.jsonl" if fake else "budget.jsonl"))
+                outcome_dir = directory / ("outcomes.fake" if fake else "outcomes")
+                paths = sorted(outcome_dir.glob("*.json"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
+                outcomes = [ClientOutcome.model_validate_json(path.read_text(encoding="utf-8")) for path in paths]
+                runs = directory / ("runs.fake" if fake else "runs")
+                run_paths = sorted(runs.glob("*.json"))
+                last_run = (
+                    RunResult.model_validate_json(run_paths[-1].read_text(encoding="utf-8")) if run_paths else None
+                )
+                report = aggregate(
+                    collected,
+                    prepared,
+                    labels,
+                    outcomes,
+                    run=last_run,
+                    transport="fake" if fake else "real",
+                    budget_remaining=ledger.remaining(),
+                )
+                report = report.model_copy(
+                    update={
+                        "rejected_labels": report.rejected_labels + rejected,
+                        "rejected_label_reasons": {
+                            **report.rejected_label_reasons,
+                            **({"invalid_label": rejected} if rejected else {}),
+                        },
+                    }
+                )
+                reports = directory / "reports"
+                reports.mkdir(exist_ok=True)
+                dest = reports / _version()
+                dest.mkdir()
+                _write(dest / "report.json", report.model_dump_json(indent=2))
+                _write(dest / "report.md", render_markdown(report))
+                print(render_markdown(report), end="")
+        return 0
+    except (OSError, ValueError, BudgetError, AggregationError, subprocess.SubprocessError) as exc:
+        print(f"error: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    finally:
+        os.umask(old_umask)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

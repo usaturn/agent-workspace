@@ -9,15 +9,21 @@ from typing import Any
 
 import pytest
 
+from tools.review_triage.client import SystemOneClient
 from tools.review_triage.issue_stop_eval import (
     BUDGET_LIMIT,
+    AggregationError,
     BudgetLedger,
     Collected,
+    Exclusion,
     JudgmentPoint,
     Label,
     Prepared,
+    RunResult,
     Sentence,
+    aggregate,
     collect,
+    payload_sha256,
     prepare,
     run,
     split_sentences,
@@ -377,3 +383,111 @@ def test_labels_never_reach_the_request_body(tmp_path: Path) -> None:
     )
     assert transport.requests
     assert all(b"LABEL-SENTINEL" not in request.body for request in transport.requests)
+
+
+def _aggregation_data() -> tuple[Collected, Prepared, list[Label]]:
+    now = datetime.now(UTC)
+    points = tuple(
+        JudgmentPoint(
+            point_id=f"{i}-1",
+            issue_number=i,
+            judged_at=now,
+            record_url="https://example.org",
+            baseline="stopped" if i == 0 else "proceeded",
+            baseline_match=None,
+            candidate_reasons=(),
+            sentences=(Sentence(id="body:0", speaker="author", text=f"case {i}", truncated=False),),
+        )
+        for i in range(5)
+    )
+    collected = Collected(
+        repository="usaturn/agent-workspace", collected_at=now, points=points, excluded=(), untrusted_records=0
+    )
+    prepared = prepare(collected, collected_version="test", model=DEFAULT_MODEL_ID)
+    excluded = Exclusion(issue_number=3, point_id="3-1", reason="too_large")
+    prepared = prepared.model_copy(
+        update={"points": tuple(p for p in prepared.points if p.point_id != "3-1"), "excluded": (excluded,)}
+    )
+    labels = [
+        Label(
+            point_id=p.point_id,
+            should_stop=True,
+            conditions=(),
+            sentence_ids=(),
+            labeled_by="human",
+            labeled_at="now",
+            source="source",
+            evidence="evidence",
+        )
+        for p in points
+    ]
+    return collected, prepared, labels
+
+
+def test_aggregate_counts_every_labeled_point() -> None:
+    collected, prepared, labels = _aggregation_data()
+    original = prepared.points[1]
+    request = original.requests[0]
+    questions = list(request.questions.items())
+    split = (
+        request.model_copy(update={"questions": dict(questions[:2])}),
+        request.model_copy(update={"questions": dict(questions[2:])}),
+    )
+    replacement = original.model_copy(update={"requests": split, "payload_sha256": tuple(map(payload_sha256, split))})
+    prepared = prepared.model_copy(update={"points": (prepared.points[0], replacement, *prepared.points[2:])})
+    client = SystemOneClient(api_key="test", model=DEFAULT_MODEL_ID, transport=_RunTransport(200))
+    failed_client = SystemOneClient(api_key="test", model=DEFAULT_MODEL_ID, transport=_RunTransport(503))
+    outcomes = [
+        client.evaluate(prepared.points[0].requests[0]),
+        failed_client.evaluate(prepared.points[1].requests[0]),
+        client.evaluate(prepared.points[3].requests[0]),
+    ]
+    labels.append(labels[0].model_copy(update={"point_id": "unknown"}))
+
+    def report() -> Any:
+        return aggregate(collected, prepared, labels, outcomes, run=None, transport="fake", budget_remaining=20)
+
+    result = report()
+    assert (result.evaluated, result.failed, result.unsent, sum(result.excluded_by_reason.values())) == (2, 1, 1, 1)
+    assert result.rejected_labels == 1
+    outcomes.pop()
+    assert report().unsent == 2
+    prepared = prepared.model_copy(update={"points": prepared.points[1:]})
+    with pytest.raises(AggregationError):
+        report()
+
+
+def test_jev_never_releases_a_baseline_stop() -> None:
+    collected, prepared, labels = _aggregation_data()
+
+    class ResolvedTransport:
+        def send(self, request: HttpRequest) -> HttpResponse:
+            payload = json.loads(request.body)
+            body = {
+                "model": payload["model"],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "answers": {
+                    key: {"type": "noul", "noul": float(key.endswith("_resolved"))} for key in payload["questions"]
+                },
+            }
+            return HttpResponse(status=200, headers={}, body=json.dumps(body).encode(), final_url=API_ENDPOINT)
+
+    outcome = SystemOneClient(api_key="test", model=DEFAULT_MODEL_ID, transport=ResolvedTransport()).evaluate(
+        prepared.points[0].requests[0]
+    )
+    report = aggregate(collected, prepared, labels, [outcome], run=None, transport="fake", budget_remaining=20)
+    assert next(p for p in report.points if p.point_id == labels[0].point_id).jev_stop is True
+
+
+def test_no_attempt_is_not_blocked_access() -> None:
+    collected, prepared, _ = _aggregation_data()
+    result = aggregate(
+        collected,
+        prepared,
+        [],
+        [],
+        run=RunResult(status="insufficient_data", reason="labels", attempted=0, remaining=33),
+        transport="fake",
+        budget_remaining=33,
+    )
+    assert result.verdict == "insufficient_data"
