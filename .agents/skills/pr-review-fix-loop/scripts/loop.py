@@ -282,7 +282,7 @@ class BatchInfo(StrictModel):
     assignments: dict[str, list[str]]
     result_file: str
     outside_changes: list[str]
-    # runner が保護しない checkout の変化・回収（多くはほかのセッションの worktree）。警告だけ。古い記録は空
+    # 非 blocking な観測。ほかの checkout の変化・回収と clean な main HEAD の移動。古い記録は空
     unprotected_changes: list[str] = Field(default_factory=list[str])
 
 
