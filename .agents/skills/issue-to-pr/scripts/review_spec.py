@@ -16,15 +16,17 @@ import difflib
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -34,6 +36,7 @@ if str(ROOT) not in sys.path:
 
 from tools.agent_runner import Config, ConfigError, RunnerError, load_config, run_workflow  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
+from tools.agent_runner.adapters.json_result import first_json_object, json_object  # noqa: E402
 from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
 
@@ -174,9 +177,11 @@ class Kind:
     result: type[Any]
     counted: str
     scalars: tuple[str, ...] = ()
+    text_response: bool = False
 
 
-SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counted="findings")
+SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counted="findings", text_response=True)
+RESPONSE_LIMIT = 1024 * 1024
 
 
 def load(template: Path, config: Path | None, agent: str, kind: Kind = SPEC_REVIEW) -> Config:
@@ -331,6 +336,12 @@ def _write_new(path: Path, data: object) -> None:
         stream.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
+def _write_new_bytes(path: Path, data: bytes) -> None:
+    """バイト列の記録も上書きしない。"""
+    with path.open("xb") as stream:
+        stream.write(data)
+
+
 def _now() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat()
 
@@ -368,7 +379,8 @@ def next_round(ledger: Path) -> int:
         record = _read(review_dir / "review.json")
         if record["stop_unconfirmed"]:
             raise ReviewInputError("a previous review has attempts whose stop is not confirmed")
-        if record["state"] != "completed":
+        state, _result = effective(review_dir)
+        if state != "completed":
             continue
         if not (review_dir / "decisions.json").is_file():
             raise ReviewInputError("record the decisions on the completed review first")
@@ -381,6 +393,8 @@ def next_round(ledger: Path) -> int:
 
 
 def _new_review_dir(ledger: Path) -> Path:
+    if ledger.is_symlink():
+        raise ReviewInputError("the review directory must not be a symbolic link")
     ledger.mkdir(parents=True, exist_ok=True)
     last = max((index for index, _ in _indexed(ledger)), default=0)
     review_dir = ledger / f"review-{last + 1}"
@@ -388,19 +402,269 @@ def _new_review_dir(ledger: Path) -> Path:
     return review_dir
 
 
-def _summary(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
-    result = record["result"]
-    request = _read(review_dir / "request.json")
-    scalars = {name: result[name] if result is not None else None for name in kind.scalars}
+def _object_end(text: str, start: int) -> int:
+    """開始位置の `{` に対応する `}` の次を返す。対応が取れなければ本文の終わりを返す。"""
+    depth = 0
+    in_string = False
+    escaped = False
+    index = start
+    while index < len(text):
+        character = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+        elif character == '"':
+            in_string = True
+        elif character in "{[":
+            depth += 1
+        elif character in "}]":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return len(text)
+
+
+class _DuplicateKey(ValueError):
+    """同じ JSON object に同じキーが複数ある。"""
+
+
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise _DuplicateKey
+    return dict(pairs)
+
+
+def _has_duplicate_keys(text: str) -> bool:
+    """フェンス・末尾カンマを整えても残る重複キーがあるか。"""
+    body, _ = _outer_fence(text)
+    normalized, _ = _drop_trailing_commas(body)
+    try:
+        json.loads(normalized, object_pairs_hook=_unique_pairs)
+    except _DuplicateKey:
+        return True
+    except json.JSONDecodeError:
+        return False
+    return False
+
+
+def count_candidates(text: str) -> tuple[Literal["one", "unreadable", "ambiguous"], dict[str, object] | None]:
+    """回答の object 候補を数える。読めた候補がちょうど 1 つのときだけ、その object を返す。"""
+    try:
+        whole: object = json.loads(text, object_pairs_hook=_unique_pairs)
+    except _DuplicateKey:
+        return "ambiguous", None
+    except json.JSONDecodeError:
+        pass
+    else:
+        if isinstance(whole, dict) and whole:
+            return "one", cast(dict[str, object], whole)
+        return "ambiguous", None
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs)
+    found: list[dict[str, object]] = []
+    broken = 0
+    index = 0
+    while index < len(text):
+        if text[index] != "{":
+            index += 1
+            continue
+        after = index + 1
+        while after < len(text) and text[after].isspace():
+            after += 1
+        if after >= len(text):
+            # 本文の終わりで切れた候補。共有抽出と同じく、回答として採用しない
+            broken += 1
+            index += 1
+            continue
+        if text[after] not in '"}':
+            index += 1
+            continue
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except _DuplicateKey:
+            return "ambiguous", None
+        except json.JSONDecodeError:
+            # 壊れた候補の内側を別の候補として数えない（末尾カンマの 1 つの回答を候補の混在にしない）
+            broken += 1
+            end = _object_end(text, index)
+            if _has_duplicate_keys(text[index:end]):
+                return "ambiguous", None
+            index = max(index + 1, end)
+            continue
+        if isinstance(value, dict):
+            found.append(cast(dict[str, object], value))
+        index = end
+    if not found:
+        return "unreadable", None
+    if len(found) > 1 or broken or not found[0]:
+        return "ambiguous", None
+    candidate = found[0]
+    # 配列・壊れた container・途中で切れた候補を、adapter の共有抽出と同じ基準で拒否する
+    try:
+        shared = json_object(text)
+        first = first_json_object(text)
+    except Exception:
+        return "ambiguous", None
+    if shared != candidate or first != candidate:
+        return "ambiguous", None
+    return "one", candidate
+
+
+def _outer_fence(text: str) -> tuple[str, bool]:
+    """本文全体が 1 つのフェンスなら中身を返す。開始と終了の両方が揃っているときだけ外す。"""
+    stripped = text.strip()
+    for opening in ("```json", "```"):
+        if not stripped.startswith(opening):
+            continue
+        rest = stripped[len(opening) :]
+        if rest and not rest[0].isspace():
+            continue
+        if "\n" not in rest:
+            continue
+        body = rest.split("\n", 1)[1]
+        without_trailing = body.rstrip()
+        if not without_trailing.endswith("```"):
+            continue
+        if len(without_trailing) > 3 and without_trailing[-4] not in "\r\n":
+            continue
+        return without_trailing[:-3].rstrip("\r\n"), True
+    return stripped, False
+
+
+def _drop_trailing_commas(text: str) -> tuple[str, bool]:
+    """文字列リテラルの外にある、直後が } か ] のカンマを除く。"""
+    output: list[str] = []
+    removed = False
+    in_string = False
+    escaped = False
+    for index, character in enumerate(text):
+        if in_string:
+            output.append(character)
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+            output.append(character)
+            continue
+        if character == ",":
+            after = index + 1
+            while after < len(text) and text[after].isspace():
+                after += 1
+            if after < len(text) and text[after] in "}]":
+                removed = True
+                continue
+        output.append(character)
+    return "".join(output), removed
+
+
+def normalize(text: str) -> tuple[dict[str, object], list[str]] | None:
+    """原文から機械的に作れる正規形。適用した整形の名前も返す（整形なしなら空）。
+
+    前後の空白と、全体を囲む 1 つのフェンスを取り、文字列の外の末尾カンマを除く。
+    結果が 1 つの object にならなければ None。
+    """
+    body, fenced = _outer_fence(text)
+    normalized, commas = _drop_trailing_commas(body)
+    try:
+        value: object = json.loads(normalized, object_pairs_hook=_unique_pairs)
+    except json.JSONDecodeError, _DuplicateKey:
+        return None
+    if not isinstance(value, dict):
+        return None
+    applied: list[str] = []
+    if fenced:
+        applied.append("outer_fence")
+    if commas:
+        applied.append("trailing_commas")
+    return cast(dict[str, object], value), applied
+
+
+def _read_regular(path: Path, limit: int) -> bytes | None:
+    """symlink でない通常ファイルを上限付きで読む。読めなければ None。"""
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _real_directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def save_response(review_dir: Path, text: str) -> tuple[dict[str, object] | None, str | None, list[str]]:
+    """回答の本文を response.txt に新規作成で保存する。既存のファイルは上書きしない。"""
+    data = text.encode("utf-8")
+    if len(data) > RESPONSE_LIMIT:
+        return None, "response_too_large", []
+    if not _real_directory(review_dir.parent) or not _real_directory(review_dir):
+        return None, "response_unsaved", []
+    target = review_dir / "response.txt"
+    temporary = review_dir / f".response-{uuid.uuid4().hex}.tmp"
+    descriptor = -1
+    linked = False
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        view = memoryview(data)
+        while view:
+            written = os.write(descriptor, view)
+            view = view[written:]
+        os.fsync(descriptor)
+        os.close(descriptor)
+        descriptor = -1
+        os.link(temporary, target)
+        linked = True
+        os.unlink(temporary)
+    except OSError:
+        if descriptor >= 0:
+            os.close(descriptor)
+        leftover = [str(temporary)] if temporary.exists() or temporary.is_symlink() else []
+        if linked:
+            # 公開後の後片付けだけが失敗した。保存自体は成功している
+            return {"path": str(target), "sha256": _sha256(data), "bytes": len(data)}, None, leftover
+        return None, "response_unsaved", leftover
+    return {"path": str(target), "sha256": _sha256(data), "bytes": len(data)}, None, []
+
+
+def _summary(
+    review_dir: Path,
+    record: dict[str, Any],
+    kind: Kind = SPEC_REVIEW,
+    *,
+    state: str | None = None,
+    result: Any | None = None,
+    reasons: list[str] | None = None,
+    repaired: bool = False,
+    result_path: Path | None = None,
+) -> dict[str, Any]:
+    effective_result = record["result"] if result is None else result
+    request: dict[str, Any] = _read(review_dir / "request.json")
+    scalars = {name: effective_result[name] if effective_result is not None else None for name in kind.scalars}
+    response = cast(dict[str, Any] | None, record.get("response"))
     return {
-        "state": record["state"],
-        "reasons": record["reasons"],
+        "state": record["state"] if state is None else state,
+        "reasons": record["reasons"] if reasons is None else reasons,
         "review_dir": str(review_dir),
         "review_id": request["review_id"],
         "spec_sha256": request["spec_sha256"],
         "round": request["round"],
         **scalars,
-        kind.counted: len(result[kind.counted]) if result is not None else None,
+        kind.counted: len(effective_result[kind.counted]) if effective_result is not None else None,
         "mode": record["mode"],
         "requested_agent": record["requested_agent"],
         "actual_agent": record["actual_agent"],
@@ -408,6 +672,11 @@ def _summary(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC_REVIEW)
         "elapsed_seconds": record["elapsed_seconds"],
         "outside_changes": record["outside_changes"],
         "unprotected_changes": record["unprotected_changes"],
+        "recovery": record.get("recovery"),
+        "response_path": response.get("path") if response is not None else None,
+        "retry_of": request.get("retry_of"),
+        "repaired": repaired or bool(record.get("repaired", False)),
+        "result_path": str(result_path if result_path is not None else review_dir / "review.json"),
     }
 
 
@@ -431,6 +700,7 @@ def start(
     *,
     admit: Callable[[Path, Assignment], int],
     compose: Callable[[str, int, str, str], str],
+    retry_of: str | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """記録を作る前の検査をすべて済ませてから、写しと依頼文を記録する。self なら依頼文のパスを返す。
@@ -439,6 +709,9 @@ def start(
     compose は (review_id, 回数, Spec の全文, Spec の SHA-256) から依頼文を作る。
     """
     selected: Config = implement.project(config, kind.role, writes=False)
+    if kind.text_response:
+        selected = selected.model_copy(deep=True)
+        selected.roles[kind.role] = selected.roles[kind.role].model_copy(update={"result_shape": "text"})
     assignment = assignment_of(selected, kind)
     is_self = assignment.agents == ["self"]
     spec_path = Path(request.spec_path)
@@ -463,6 +736,7 @@ def start(
             "request": request.model_dump(mode="json"),
             "review_id": review_id,
             "round": round_,
+            "retry_of": retry_of,
             "spec_sha256": spec_sha256,
             "created_at": _now(),
             "assignment": assignment.model_dump(mode="json"),
@@ -502,7 +776,7 @@ def start(
             concurrency=1,
             output_dir=runner_dir,
             adapter_loader=adapter_loader,
-            payload_check=matches,
+            payload_check=None if kind.text_response else matches,
         )
     except Exception as error:
         record = _record(
@@ -512,7 +786,55 @@ def start(
         )
         _write_new(review_dir / "review.json", record)
         return _summary(review_dir, record, kind)
-    reasons, result = assess(batch, spec_path, request.revision, expected, kind)
+    response: dict[str, object] | None = None
+    response_reason: str | None = None
+    text_result: tuple[Any | None, str | None] | None = None
+    text_candidate: dict[str, object] | None = None
+    if kind.text_response:
+        payload: object = None
+        if len(batch.results) == 1 and batch.results[0].state == "success" and batch.results[0].attempts:
+            payload = batch.results[0].attempts[-1].payload
+        if isinstance(payload, str):
+            response, response_reason, _leftover = save_response(review_dir, payload)
+            if response is not None:
+                response["agent_id"] = batch.results[0].attempts[-1].agent_id
+            if response_reason is None:
+                classification, candidate = count_candidates(payload)
+                if classification == "unreadable":
+                    text_result = (None, "unreadable_response")
+                    normalized = normalize(payload)
+                    if normalized is not None:
+                        text_candidate = normalized[0]
+                elif classification == "ambiguous":
+                    text_result = (None, "ambiguous_response")
+                else:
+                    text_candidate = candidate
+                    try:
+                        text_result = (kind.result.model_validate(candidate), None)
+                    except ValidationError as error:
+                        text_result = (None, f"invalid_result: {_fields(error)}")
+            else:
+                text_result = (None, None)
+        elif len(batch.results) == 1 and batch.results[0].state == "success":
+            response_reason = "invalid_result: the text response is missing"
+            text_result = (None, None)
+        else:
+            text_result = (None, None)
+    reasons, format_reason, result = assess(
+        batch, spec_path, request.revision, expected, kind, text_result=text_result, text_candidate=text_candidate
+    )
+    if response_reason is not None:
+        reasons.insert(0, response_reason)
+    if format_reason is not None:
+        reasons.insert(0, format_reason)
+    recovery: str | None = None
+    if kind.text_response and format_reason is not None and len(reasons) == 1:
+        recovery = "repairable" if format_reason == "unreadable_response" else "retryable"
+    batch_data = batch.model_dump(mode="json")
+    if kind.text_response:
+        for item in batch_data["results"]:
+            for attempt in item["attempts"]:
+                attempt["payload"] = None
     outcome = batch.results[0] if len(batch.results) == 1 else None
     attempts = [attempt for item in batch.results for attempt in item.attempts]
     record = _record(
@@ -537,10 +859,43 @@ def start(
         outside_changes=batch.outside_changes,
         unprotected_changes=batch.unprotected_changes,
         result=result.model_dump(mode="json") if result is not None else None,
-        batch=batch.model_dump(mode="json"),
+        batch=batch_data,
+        response=response,
+        recovery=recovery,
     )
     _write_new(review_dir / "review.json", record)
     return _summary(review_dir, record, kind)
+
+
+def _same_round_format_failure(
+    ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, revision: str
+) -> bool:
+    """最新のレビューから遡って同じ回・同じ担当・同じ依頼（Spec と HEAD）が続く間に形式だけの失敗があるか。
+
+    あれば通常の review ではなく retry を使う（retry が形式以外で失敗しても同じ依頼が続く間は拒否する）。
+    別の依頼を挟めばそこで遡るのを止め、それ以前の失敗は対象にしない。
+    """
+    wanted = assignment.model_dump(mode="json")
+    for review_dir in reversed(_reviews(ledger)):
+        request_path = review_dir / "request.json"
+        review_path = review_dir / "review.json"
+        if not request_path.is_file() or not review_path.is_file():
+            break
+        request: dict[str, Any] = _read(request_path)
+        if request.get("round") != round_ or request.get("assignment") != wanted:
+            break
+        if request.get("spec_sha256") != spec_sha256:
+            break
+        stored = request.get("request")
+        if not isinstance(stored, dict):
+            break
+        stored_request = cast(dict[str, Any], stored)
+        if stored_request.get("revision") != revision:
+            break
+        record: dict[str, Any] = _read(review_path)
+        if record.get("state") == "failed" and record.get("recovery") is not None:
+            return True
+    return False
 
 
 def review(
@@ -555,6 +910,9 @@ def review(
     def admit(spec_path: Path, assignment: Assignment) -> int:
         ledger = ledger_dir(spec_path)
         round_ = next_round(ledger)
+        current_sha256 = _sha256(_read_spec(spec_path))
+        if _same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
+            raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
         if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
             mode="json"
         ):
@@ -573,6 +931,67 @@ def review(
         )
 
     return start(SPEC_REVIEW, config, request, runner_dir, admit=admit, compose=compose, adapter_loader=adapter_loader)
+
+
+def retry(
+    config: Config,
+    review_dir: Path,
+    runner_dir: Path,
+    *,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    """形式だけの失敗を、同じ依頼・同じ担当で 1 回だけ再試行する。"""
+    stored = _request_of(review_dir)
+    if stored.get("mode") != "external":
+        raise ReviewInputError("retry is only for external reviews")
+    try:
+        request = ReviewRequest.model_validate(stored["request"])
+    except KeyError, ValidationError:
+        raise ReviewInputError("the review request is not readable") from None
+    ledger = ledger_dir(Path(request.spec_path))
+    reviews = _reviews(ledger)
+    if not reviews or review_dir.resolve() != reviews[-1].resolve():
+        raise ReviewInputError("a later review of this Spec exists")
+    if stored.get("retry_of") is not None:
+        raise ReviewInputError("a retry cannot be retried")
+    review_path = review_dir / "review.json"
+    if review_path.is_symlink() or not review_path.is_file():
+        raise ReviewInputError("the review has no result")
+    record: dict[str, Any] = _read(review_path)
+    if record.get("state") != "failed" or record.get("recovery") not in {"repairable", "retryable"}:
+        raise ReviewInputError("this review cannot be retried")
+    repair_path = review_dir / "repair.json"
+    if repair_path.exists() or repair_path.is_symlink():
+        raise ReviewInputError("this review already has a repaired candidate")
+
+    def admit(spec_path: Path, assignment: Assignment) -> int:
+        if _sha256(_read_spec(spec_path)) != stored["spec_sha256"]:
+            raise ReviewInputError("the Spec changed after the review")
+        _check_repository(Path(request.repository), request.revision)
+        if stored.get("assignment") != assignment.model_dump(mode="json"):
+            raise ReviewInputError("a retry must use the same assignment as the failed review")
+        return int(stored["round"])
+
+    def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
+        return compose_prompt(
+            request,
+            review_id=review_id,
+            round_=round_,
+            spec_text=spec_text,
+            spec_sha256=spec_sha256,
+            previous=_previous(ledger, spec_text.encode("utf-8")) if round_ > 1 else None,
+        )
+
+    return start(
+        SPEC_REVIEW,
+        config,
+        request,
+        runner_dir,
+        admit=admit,
+        compose=compose,
+        retry_of=review_dir.name,
+        adapter_loader=adapter_loader,
+    )
 
 
 def _record(
@@ -594,16 +1013,29 @@ def _record(
         "finished_at": _now(),
         "result": None,
         "batch": None,
+        "response": None,
+        "recovery": None,
     }
     record.update(fields)
     return record
 
 
 def assess(
-    batch: BatchResult, spec_path: Path, revision: str, expected: tuple[str, str], kind: Kind = SPEC_REVIEW
-) -> tuple[list[str], Any | None]:
+    batch: BatchResult,
+    spec_path: Path,
+    revision: str,
+    expected: tuple[str, str],
+    kind: Kind = SPEC_REVIEW,
+    *,
+    text_result: tuple[Any | None, str | None] | None = None,
+    text_candidate: dict[str, object] | None = None,
+) -> tuple[list[str], str | None, Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
+    text_result は text 経路で保存・抽出した結果（ReviewResult か None）と形式の失敗理由。None なら
+    json 経路として payload を検証する。text_candidate は形式の検証に失敗したときに読めた object で、
+    形式以外の不一致・未完了を失わないために使う。形式の失敗理由は、形式以外の理由が無いときだけ
+    recovery に使う。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -615,11 +1047,22 @@ def assess(
     if unstopped:
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
     result: Any = None
+    format_reason: str | None = None
+    if text_result is not None:
+        result, format_reason = text_result
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")
     elif batch.results[0].state != "success" or not batch.results[0].attempts:
         outcome = batch.results[0]
         reasons.append(f"runner: {outcome.state}{'; fallback exhausted' if outcome.fallback_exhausted else ''}")
+    elif text_result is not None:
+        if result is not None:
+            if (result.review_id, result.spec_sha256) != expected:
+                reasons.append("the result does not match the review request")
+            if result.status != "completed":
+                reasons.append("incomplete: the reviewer could not finish")
+        elif text_candidate is not None:
+            reasons.extend(_reported_failures(text_candidate, expected))
     else:
         # runner の payload_check で検査済み。記録の取り違えへの防御として、戻った後にもう一度確かめる
         try:
@@ -656,7 +1099,7 @@ def assess(
             continue
         if moved or changed:
             reasons.append(f"{attempt.agent_id} changed its worktree although the role does not write")
-    return reasons, result
+    return reasons, format_reason, result
 
 
 def _fields(error: ValidationError) -> str:
@@ -668,12 +1111,106 @@ def _fields(error: ValidationError) -> str:
     return ", ".join(sorted(locations))
 
 
+def _reported_failures(candidate: dict[str, object], expected: tuple[str, str]) -> list[str]:
+    """形式の誤りと併存していても読める、依頼との不一致と未完了を返す。
+
+    値が文字列でない・欠けている項目は、形式の誤りとして扱う。
+    """
+    reasons: list[str] = []
+    review_id = candidate.get("review_id")
+    spec_sha256 = candidate.get("spec_sha256")
+    if (isinstance(review_id, str) and review_id != expected[0]) or (
+        isinstance(spec_sha256, str) and spec_sha256 != expected[1]
+    ):
+        reasons.append("the result does not match the review request")
+    status = candidate.get("status")
+    if isinstance(status, str) and status != "completed":
+        reasons.append("incomplete: the reviewer could not finish")
+    return reasons
+
+
 def _request_of(review_dir: Path) -> dict[str, Any]:
     path = review_dir / "request.json"
     if review_dir.is_symlink() or path.is_symlink() or not path.is_file():
         raise ReviewInputError("review directory must be a real directory with request.json written by review")
     record: dict[str, Any] = _read(path)
     return record
+
+
+def _verified_candidate(
+    candidate_bytes: bytes, request: dict[str, Any], response_text: str
+) -> tuple[ReviewResult, list[str]]:
+    """候補が依頼に合う完成した結果で、原文の正規形と値が一致することを確かめる。"""
+    try:
+        candidate_value = json.loads(candidate_bytes, object_pairs_hook=_unique_pairs)
+    except _DuplicateKey:
+        raise ReviewInputError("the candidate has duplicate keys") from None
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise ReviewInputError("invalid candidate") from None
+    try:
+        result = ReviewResult.model_validate(candidate_value)
+    except ValidationError as error:
+        raise ReviewInputError(f"invalid candidate: {_fields(error)}") from None
+    if result.review_id != request["review_id"] or result.spec_sha256 != request["spec_sha256"]:
+        raise ReviewInputError("the candidate does not match the review request")
+    if result.status != "completed":
+        raise ReviewInputError("the candidate is not a completed review")
+    normalized = normalize(response_text)
+    if normalized is None:
+        raise ReviewInputError("the saved response is not one JSON object")
+    source, normalization = normalized
+    if not normalization:
+        raise ReviewInputError("the candidate does not change the format")
+    if candidate_value != source:
+        raise ReviewInputError("the candidate changes the review")
+    return result, normalization
+
+
+def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
+    """review.json と、あれば repair.json の差し替えを照合した実効の状態と結果。崩れていれば ReviewInputError。"""
+    request = _request_of(review_dir)
+    review_path = review_dir / "review.json"
+    if review_path.is_symlink() or not review_path.is_file():
+        raise ReviewInputError("the review has no result")
+    record: dict[str, Any] = _read(review_path)
+    if record["state"] == "completed":
+        try:
+            result = ReviewResult.model_validate(record["result"])
+        except ValidationError as error:
+            raise ReviewInputError(f"invalid result: {_fields(error)}") from None
+        return "completed", result
+    if record["state"] != "failed":
+        raise ReviewInputError("the review has an unknown state")
+    repair_path = review_dir / "repair.json"
+    if not (repair_path.exists() or repair_path.is_symlink()):
+        return "failed", None
+    if repair_path.is_symlink() or not repair_path.is_file():
+        raise ReviewInputError("repair.json must be a regular file")
+    repair_record: dict[str, Any] = _read(repair_path)
+    if repair_record.get("by") != "controller":
+        raise ReviewInputError("repair.json was not written by the controller")
+    response_record = record.get("response")
+    if not isinstance(response_record, dict):
+        raise ReviewInputError("the saved response is missing")
+    response_record = cast(dict[str, Any], response_record)
+    response_bytes = _read_regular(review_dir / "response.txt", RESPONSE_LIMIT)
+    if response_bytes is None or _sha256(response_bytes) != response_record.get("sha256"):
+        raise ReviewInputError("response.txt does not match the recorded response")
+    if _sha256(response_bytes) != repair_record.get("response_sha256"):
+        raise ReviewInputError("response.txt does not match the repair record")
+    candidate_bytes = _read_regular(review_dir / "candidate.json", RESPONSE_LIMIT)
+    if candidate_bytes is None or _sha256(candidate_bytes) != repair_record.get("candidate_sha256"):
+        raise ReviewInputError("candidate.json does not match the repair record")
+    try:
+        response_text = response_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ReviewInputError("the saved response is not UTF-8") from None
+    result, normalization = _verified_candidate(candidate_bytes, request, response_text)
+    if normalization != repair_record.get("normalization"):
+        raise ReviewInputError("the repair record does not match the saved response")
+    # Spec の版と HEAD は repair の時点でだけ照合する。decide は採用分を Spec に反映した後に呼ばれ、
+    # 再レビューの next_round・_previous は反映後の Spec を読むので、ここで照合すると repair 済みの結果を使えない。
+    return "completed", result
 
 
 def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
@@ -708,7 +1245,68 @@ def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dic
     return _summary(review_dir, record, kind)
 
 
-# --- decide・cleanup ----------------------------------------------------------------------------------------------
+# --- repair・decide・cleanup ---------------------------------------------------------------------------------------
+
+
+def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any]:
+    """形式だけを整えた候補を検証して記録する。review.json は書き換えない。"""
+    request = _request_of(review_dir)
+    if request.get("mode") != "external":
+        raise ReviewInputError("repair is only for external reviews")
+    if not reason.strip() or any(character in reason for character in "\r\n\x00"):
+        raise ReviewInputError("reason must be one nonblank line")
+    review_path = review_dir / "review.json"
+    if review_path.is_symlink() or not review_path.is_file():
+        raise ReviewInputError("the review has no result")
+    record: dict[str, Any] = _read(review_path)
+    if record["state"] != "failed" or record.get("recovery") != "repairable":
+        raise ReviewInputError("this review cannot be repaired")
+    repair_path = review_dir / "repair.json"
+    candidate_target = review_dir / "candidate.json"
+    if any(path.exists() or path.is_symlink() for path in (repair_path, candidate_target)):
+        raise ReviewInputError("this review already has a repaired candidate")
+    reviews = _reviews(ledger_dir(Path(request["request"]["spec_path"])))
+    if not reviews or review_dir.resolve() != reviews[-1].resolve():
+        raise ReviewInputError("a later review of this Spec exists")
+    response_record = record.get("response")
+    if not isinstance(response_record, dict):
+        raise ReviewInputError("the response of this review was not saved")
+    response_record = cast(dict[str, Any], response_record)
+    response_bytes = _read_regular(review_dir / "response.txt", RESPONSE_LIMIT)
+    if response_bytes is None or _sha256(response_bytes) != response_record.get("sha256"):
+        raise ReviewInputError("response.txt does not match the recorded response")
+    candidate_bytes = _read_regular(candidate_path, RESPONSE_LIMIT)
+    if candidate_bytes is None:
+        raise ReviewInputError("candidate must be a regular file of at most 1 MiB")
+    try:
+        response_text = response_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ReviewInputError("the saved response is not UTF-8") from None
+    result, normalization = _verified_candidate(candidate_bytes, request, response_text)
+    if _sha256(_read_spec(Path(request["request"]["spec_path"]))) != request["spec_sha256"]:
+        raise ReviewInputError("the Spec changed after the review")
+    _check_repository(Path(request["request"]["repository"]), request["request"]["revision"])
+    _write_new_bytes(candidate_target, candidate_bytes)
+    _write_new(
+        repair_path,
+        {
+            "reason": reason,
+            "by": "controller",
+            "normalization": normalization,
+            "response_sha256": _sha256(response_bytes),
+            "candidate_sha256": _sha256(candidate_bytes),
+            "created_at": _now(),
+        },
+    )
+    return _summary(
+        review_dir,
+        record,
+        state="completed",
+        result=result.model_dump(mode="json"),
+        reasons=[],
+        repaired=True,
+        result_path=candidate_target,
+    )
 
 
 def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
@@ -718,8 +1316,8 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     この時点の Spec を反映後の版として記録する。
     """
     request = _request_of(review_dir)
-    review_path = review_dir / "review.json"
-    if not review_path.is_file() or _read(review_path)["state"] != "completed":
+    state, result = effective(review_dir)
+    if state != "completed" or result is None:
         raise ReviewInputError("decisions need a completed review")
     if (review_dir / "decisions.json").exists():
         raise ReviewInputError("this review already has decisions")
@@ -727,7 +1325,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         decisions = Decisions.model_validate_json(decisions_path.read_bytes()).decisions
     except ValidationError as error:
         raise ReviewInputError(f"invalid decisions: {_fields(error)}") from None
-    findings = {finding.id: finding for finding in ReviewResult.model_validate(_read(review_path)["result"]).findings}
+    findings = {finding.id: finding for finding in result.findings}
     identifiers = [decision.id for decision in decisions]
     if len(identifiers) != len(set(identifiers)) or set(identifiers) != set(findings):
         raise ReviewInputError("decisions must cover every finding exactly once")
@@ -776,8 +1374,11 @@ def _last_decided(ledger: Path) -> Path:
 def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     """再レビューに渡す、直前の採否のあるレビューの指摘・採否と、その版から今の版への差分。"""
     review_dir = _last_decided(ledger)
+    state, result = effective(review_dir)
+    if state != "completed" or result is None:
+        raise ReviewInputError("the previous review has no effective result")
     decided = {item["id"]: item for item in _read(review_dir / "decisions.json")["decisions"]}
-    findings = _read(review_dir / "review.json")["result"]["findings"]
+    findings = [finding.model_dump(mode="json") for finding in result.findings]
     reviewed = (review_dir / "spec.md").read_bytes().decode("utf-8")
     diff = difflib.unified_diff(
         reviewed.splitlines(keepends=True),
@@ -808,10 +1409,19 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
         )
         return {"removed_worktrees": [], "retained": retained, "removed_runner_dir": False}
     batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+    reasons = cast(list[Any], record.get("reasons") or [])
+    first_reason = str(reasons[0]).split(":", 1)[0] if reasons else ""
+    retain_runner = first_reason in {"response_too_large", "response_unsaved"}
     removed, retained = implement.remove_attempts(Path(request["request"]["repository"]), batch)
-    removed_runner_dir = not retained and runner_dir.is_dir() and not runner_dir.is_symlink()
+    if retain_runner and (runner_dir.exists() or runner_dir.is_symlink()):
+        retained.append({"path": str(runner_dir), "reason": str(reasons[0])})
+        removed_runner_dir = False
+    else:
+        removed_runner_dir = not retained and runner_dir.is_dir() and not runner_dir.is_symlink()
     if removed_runner_dir:
         shutil.rmtree(runner_dir)
+    for temporary in sorted(review_dir.glob(".response-*.tmp")):
+        retained.append({"path": str(temporary), "reason": "the response was not saved; check it by hand"})
     return {"removed_worktrees": removed, "retained": retained, "removed_runner_dir": removed_runner_dir}
 
 
@@ -856,6 +1466,14 @@ def parser() -> argparse.ArgumentParser:
     decided = commands.add_parser("decide", help="採否を検証して記録し、次工程を返す")
     decided.add_argument("--review-dir", type=Path, required=True)
     decided.add_argument("--decisions", type=Path, required=True, help="Decisions の JSON")
+    repaired = commands.add_parser("repair", help="形式だけを整えた候補を検証して記録する")
+    repaired.add_argument("--review-dir", type=Path, required=True)
+    repaired.add_argument("--candidate", type=Path, required=True, help="ReviewResult の JSON")
+    repaired.add_argument("--reason", required=True, help="整形の理由（1 行）")
+    retried = commands.add_parser("retry", help="形式だけの失敗を同じ担当に 1 回だけ再試行する")
+    retried.add_argument("--review-dir", type=Path, required=True)
+    retried.add_argument("--runner-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
+    _add_config_arguments(retried)
     commands.add_parser("cleanup", help="runner の worktree の登録を外し、出力先を片付ける").add_argument(
         "--review-dir", type=Path, required=True
     )
@@ -894,9 +1512,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "decide":
             payload = decide(args.review_dir.absolute(), args.decisions)
             code = 1 if payload["next"] == "stop" else 0
-        else:
+        elif args.command == "repair":
+            payload = repair(args.review_dir.absolute(), args.candidate.absolute(), args.reason)
+            code = 0
+        elif args.command == "retry":
+            config = args.config.resolve() if args.config else None
+            payload = retry(
+                load(args.template.resolve(), config, args.spec_review),
+                args.review_dir.absolute(),
+                args.runner_dir.absolute(),
+            )
+            code = 0 if payload["state"] == "completed" else 1
+        elif args.command == "cleanup":
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0
+        else:
+            raise AssertionError(args.command)
     except CheckoutAuditError as error:
         return _error(
             "checkout_audit: registered checkouts cannot be audited before launch",

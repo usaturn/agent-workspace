@@ -277,6 +277,7 @@ result_shape = "json"
 # issue-to-pr の `--spec-review AGENT` を書いた run だけ、Spec を保存した後・Plan の前に Spec をレビューする役割（#848・#853）。ファイルを書かない。
 # 担当は引数で決まり、雛形に割り当ては置かない（個人設定に fallback を書くときは同じ節に agents も書く。agents は引数で置き換わる）。
 # xhigh の reviewer が既存のコードを確かめながら読む時間を見て 30 分とする（期限切れは issue-to-pr の run の停止になる）。
+# 実行時に review_spec.py が text で受け取り、保存してから検証する（#991）。
 [roles.spec-review]
 skills = []
 writes = false
