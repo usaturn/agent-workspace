@@ -1,0 +1,19 @@
+{
+  "number": 123,
+  "createdAt": "2026-01-01T00:00:00Z",
+  "lastEditedAt": "2026-01-02T12:00:00Z",
+  "body": "## 概要\n\n設定を安全に確認できるようにする。\n\n| 項目 | 内容 |\n| --- | --- |\n| 種別 | 機能追加（`type: feature`） |\n| 優先度 | `priority: P2` |\n| 起票の契機 | 計画（`source: planned`） |\n\n## 問題と影響\n\n確認手順が分かりにくい。\n\n```bash\nexample --check\n```\n\n追記しました。\n\n<!-- issue-format:metadata:v1\n{\"discovery\": {\"links\": []}}\n-->\n",
+  "labels": {"nodes": [{"name": "type: feature"}, {"name": "priority: P2"}, {"name": "source: planned"}]},
+  "userContentEdits": {
+    "totalCount": 2,
+    "nodes": [
+      {"editedAt": "2026-01-01T00:00:00Z", "deletedAt": null, "diff": "## 概要\n\n設定を安全に確認できるようにする。\n\n| 項目 | 内容 |\n| --- | --- |\n| 種別 | 機能追加（`type: feature`） |\n| 優先度 | `priority: P2` |\n| 起票の契機 | 計画（`source: planned`） |\n\n## 問題と影響\n\n確認手順が分かりにくい。\n\n```bash\nexample --check\n```\n\n<!-- issue-format:metadata:v1\n{\"discovery\": {\"links\": []}}\n-->\n"},
+      {"editedAt": "2026-01-02T12:00:00Z", "deletedAt": null, "diff": "## 概要\n\n設定を安全に確認できるようにする。\n\n| 項目 | 内容 |\n| --- | --- |\n| 種別 | 機能追加（`type: feature`） |\n| 優先度 | `priority: P2` |\n| 起票の契機 | 計画（`source: planned`） |\n\n## 問題と影響\n\n確認手順が分かりにくい。\n\n```bash\nexample --check\n```\n\n追記しました。\n\n<!-- issue-format:metadata:v1\n{\"discovery\": {\"links\": []}}\n-->\n"}
+    ]
+  },
+  "timelineItems": {"nodes": [
+    {"__typename": "LabeledEvent", "createdAt": "2026-01-01T00:00:03Z", "label": {"name": "type: feature"}},
+    {"__typename": "LabeledEvent", "createdAt": "2026-01-01T00:00:04Z", "label": {"name": "priority: P2"}},
+    {"__typename": "LabeledEvent", "createdAt": "2026-01-01T00:00:05Z", "label": {"name": "source: planned"}}
+  ]}
+}
