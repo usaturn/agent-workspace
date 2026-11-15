@@ -3,7 +3,18 @@ import json
 from pathlib import Path
 from typing import Any
 
-from tools.review_triage.issue_label_eval import build_record
+import pytest
+
+from tools.review_triage.issue_label_eval import (
+    FAMILIES,
+    Family,
+    IssueRecord,
+    ScanUnavailable,
+    build_questions,
+    build_record,
+    prepare,
+)
+from tools.review_triage.models import Question, state_digest
 
 FIXTURES = Path(__file__).parent / "fixtures" / "issue_label_eval"
 
@@ -31,3 +42,57 @@ def test_edited_issue_whose_latest_diff_differs_from_body_is_not_trusted() -> No
     record = build_record(with_latest_diff(node, "途中で切れた本文"))
     assert record.original_body is None
     assert record.exclusion == "original_body_unavailable"
+
+
+def record_with_body(body: str) -> IssueRecord:
+    labels: dict[Family, str | None] = {"type": "feature", "priority": "P2", "source": "planned"}
+    return IssueRecord(
+        number=1,
+        created_at="2026-01-01T00:00:00Z",
+        original_body=body,
+        exclusion=None,
+        filing_labels=labels,
+        final_labels=labels,
+        corrected=dict.fromkeys(FAMILIES, False),
+        added_later=dict.fromkeys(FAMILIES, False),
+    )
+
+
+def sample_questions() -> dict[str, Question]:
+    definitions: dict[Family, dict[str, str]] = {
+        "type": {"bug": "不具合", "feature": "新機能"},
+        "source": {"usage": "利用中", "planned": "計画"},
+        "priority": {"P0": "緊急", "P1": "高", "P2": "中", "P3": "低"},
+    }
+    return build_questions(definitions)
+
+
+def test_state_keeps_body_but_not_labels_summary_table_or_metadata() -> None:
+    record = record_with_body((FIXTURES / "formatted_body.md").read_text(encoding="utf-8"))
+    prepared = prepare(record, sample_questions(), scan=lambda _text: False)
+    assert prepared.request is not None
+    state = prepared.request.state
+    assert list(state) == ["body"]
+    body = state["body"]
+    assert "issue-format:metadata" not in body
+    assert "type: feature" not in body and "priority: P2" not in body and "source: planned" not in body
+    assert "| 種別 |" not in body and "| 優先度 |" not in body
+    assert "機能追加（" not in body and "計画して着手" not in body
+    assert "概要の説明は残す" in body and "問題の詳細" in body
+    assert "非公開の注記" not in body
+    assert "```" in body
+    assert prepared.request.state_sha256 == state_digest(state)[0]
+
+
+def test_detected_secret_is_not_sent() -> None:
+    prepared = prepare(record_with_body("本文"), sample_questions(), scan=lambda _text: True)
+    assert prepared.request is None
+    assert prepared.exclusion == "secret_suspected"
+
+
+def test_unavailable_scanner_stops_instead_of_sending() -> None:
+    def broken(_text: str) -> bool:
+        raise ScanUnavailable("gitleaks not found")
+
+    with pytest.raises(ScanUnavailable):
+        prepare(record_with_body("本文"), sample_questions(), scan=broken)
