@@ -39,8 +39,9 @@ Baseline = Literal["stopped", "proceeded"]
 GhRunner = Callable[[Sequence[str]], str]
 
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-BASELINE_RULE_VERSION = "1"
-_BASELINE_WORDS = ("承認", "判断", "claim", "着手宣言", "担当", "先行", "依存", "未マージ")
+BASELINE_RULE_VERSION = "2"
+_BASELINE_WORDS = ("承認", "判断待ち", "判断を求め", "判断をお願い", "claim", "着手宣言", "先行 issue", "未マージ")
+_POST_START_WORDS = ("設計レビュー", "spec", "builder check", "予算", "サイクル", "検証", "task", "runner")
 
 
 def run_gh(args: Sequence[str]) -> str:
@@ -69,8 +70,11 @@ def baseline_of(record: Any) -> tuple[Baseline, str | None] | None:
     if record.pr:
         return "proceeded", None
     for stop in record.stops:
+        reason = stop.reason.casefold()
+        if stop.kind != "expected" or any(word in reason for word in _POST_START_WORDS):
+            continue
         for word in _BASELINE_WORDS:
-            if word.casefold() in stop.reason.casefold():
+            if word in reason:
                 return "stopped", word
     return None
 
@@ -110,6 +114,7 @@ class Collected(_Strict):
     points: tuple[JudgmentPoint, ...]
     excluded: tuple[Exclusion, ...]
     untrusted_records: int
+    unreadable_records: int = 0
 
 
 class PreparedPoint(_Strict):
@@ -394,10 +399,17 @@ def collect(repository: str, *, gh: GhRunner, now: datetime) -> tuple[Collected,
     pages = json.loads(gh(["api", "--paginate", "--slurp", f"repos/{repository}/issues/comments?per_page=100"]))
     records: dict[int, list[tuple[dict[str, Any], Any]]] = {}
     untrusted = 0
+    unreadable = 0
     for page in pages:
         for comment in page:
             extracted = fmt.extract_block(comment["body"] or "", "run-record")
-            if extracted.status != "ok" or extracted.value.skill != "issue-to-pr":
+            if extracted.status != "ok":
+                if extracted.status in {"broken", "unknown_version"} and (
+                    comment["author_association"] in TRUSTED_ASSOCIATIONS
+                ):
+                    unreadable += 1
+                continue
+            if extracted.value.skill != "issue-to-pr":
                 continue
             if comment["author_association"] not in TRUSTED_ASSOCIATIONS:
                 untrusted += 1
@@ -482,6 +494,7 @@ def collect(repository: str, *, gh: GhRunner, now: datetime) -> tuple[Collected,
         points=tuple(points),
         excluded=tuple(excluded),
         untrusted_records=untrusted,
+        unreadable_records=unreadable,
     ), identities
 
 
@@ -655,7 +668,7 @@ def run(
             outcome = ClientOutcome.model_validate_json(path.read_text(encoding="utf-8"))
             if outcome.ok:
                 answered.add(outcome.request_sha256)
-    pending: list[tuple[SystemOneRequest, str]] = []
+    pending: dict[str, SystemOneRequest] = {}
     for point in points:
         if len(point.requests) != len(point.payload_sha256):
             raise ValueError("request and hash counts differ")
@@ -663,16 +676,14 @@ def run(
             if payload_sha256(request) != digest:
                 raise ValueError("prepared payload hash mismatch")
             if digest not in answered:
-                pending.append((request, digest))
+                pending[digest] = request
     remaining = ledger.remaining()
     if len(pending) > remaining:
         return RunResult(status="insufficient_data", reason="budget", attempted=0, remaining=remaining)
     client = SystemOneClient(api_key=api_key, model=prepared.model, transport=transport, max_calls=remaining)
     attempted = 0
     reason = "completed"
-    for request, digest in pending:
-        if digest in answered:
-            continue
+    for digest, request in pending.items():
         attempt = ledger.reserve(digest)
         outcomes_dir.mkdir(parents=True, exist_ok=True)
         outcome_path = outcomes_dir / f"{digest}-{attempt}.json"
@@ -710,6 +721,7 @@ class Report(_Strict):
     transport: Literal["real", "fake"]
     labeled: int
     unlabeled_points: int
+    unreadable_records: int
     rejected_labels: int
     rejected_label_reasons: dict[str, int]
     evaluated: int
@@ -859,6 +871,7 @@ def aggregate(
         transport=transport,
         labeled=len(valid),
         unlabeled_points=len(known - set(valid)),
+        unreadable_records=collected.unreadable_records,
         rejected_labels=rejected,
         rejected_label_reasons={"unknown_point": rejected} if rejected else {},
         evaluated=len(evaluated),

@@ -5,6 +5,7 @@ import socket
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,13 +23,14 @@ from tools.review_triage.issue_stop_eval import (
     RunResult,
     Sentence,
     aggregate,
+    baseline_of,
     collect,
     payload_sha256,
     prepare,
     run,
     split_sentences,
 )
-from tools.review_triage.models import API_ENDPOINT, DEFAULT_MODEL_ID, HttpRequest, HttpResponse
+from tools.review_triage.models import API_ENDPOINT, DEFAULT_MODEL_ID, ClientOutcome, HttpRequest, HttpResponse
 
 
 @pytest.fixture(autouse=True)
@@ -113,6 +115,26 @@ def test_secret_point_is_excluded_from_payloads() -> None:
             assert sentinel not in payload
             assert comment_secret not in payload
             assert all(token not in payload for token in tokens)
+
+
+def test_post_implementation_failure_is_not_a_baseline_stop() -> None:
+    record = SimpleNamespace(
+        pr=None, stops=[SimpleNamespace(kind="unexpected", reason="機能実装後の検証で依存パッケージの取得に失敗")]
+    )
+    assert baseline_of(record) is None
+
+
+def test_collect_counts_unreadable_trusted_records() -> None:
+    repository = "usaturn/agent-workspace"
+    comments = [
+        {"body": "<!-- issue-format:run-record:v1\n{broken}\n-->", "author_association": "OWNER"},
+        {"body": "通常のコメント", "author_association": "OWNER"},
+    ]
+    collected, _ = collect(repository, gh=lambda _: json.dumps([comments]), now=datetime.now(UTC))
+    assert collected.unreadable_records == 1
+    prepared = prepare(collected, collected_version="test", model=DEFAULT_MODEL_ID)
+    report = aggregate(collected, prepared, [], [], run=None, transport="fake", budget_remaining=BUDGET_LIMIT)
+    assert report.unreadable_records == collected.unreadable_records
 
 
 def test_collect_drops_later_and_edited_comments_and_untrusted_records() -> None:
@@ -274,6 +296,30 @@ def _run_data(count: int) -> tuple[Prepared, dict[str, Label]]:
         for index, point in enumerate(points)
     }
     return prepare(collected, collected_version="test", model=DEFAULT_MODEL_ID), labels
+
+
+def test_run_evaluates_duplicate_payloads_within_budget(tmp_path: Path) -> None:
+    _, labels = _run_data(40)
+    template, _, _ = _aggregation_data()
+    points = tuple(template.points[0].model_copy(update={"point_id": point_id}) for point_id in labels)
+    collected = template.model_copy(update={"points": points})
+    prepared = prepare(collected, collected_version="test", model=DEFAULT_MODEL_ID)
+    transport = _RunTransport(200)
+    ledger = BudgetLedger(tmp_path / "budget.jsonl")
+    outcomes_dir = tmp_path / "outcomes"
+    result = run(prepared, labels, ledger=ledger, outcomes_dir=outcomes_dir, api_key="test-key", transport=transport)
+    outcomes = [ClientOutcome.model_validate_json(path.read_text()) for path in outcomes_dir.glob("*.json")]
+    report = aggregate(
+        collected,
+        prepared,
+        list(labels.values()),
+        outcomes,
+        run=result,
+        transport="fake",
+        budget_remaining=ledger.remaining(),
+    )
+    assert len(transport.requests) == 1
+    assert report.evaluated == len(points)
 
 
 def test_run_never_exceeds_budget_across_failures_and_restarts(tmp_path: Path) -> None:
