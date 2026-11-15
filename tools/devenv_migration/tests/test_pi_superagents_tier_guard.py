@@ -85,7 +85,9 @@ def providers() -> Iterator[FakeProviders]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            fake.requests.append({"provider": self.path.split("/")[1]})
+            fake.requests.append(
+                {"provider": self.path.split("/")[1], "reasoning_effort": str(body.get("reasoning_effort", ""))}
+            )
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -195,6 +197,26 @@ def _run_child(
         timeout=60,
         check=False,
     )
+
+
+# Break caught: piodg's configured tier thinking silently being clamped to a different
+# level by Pi before the request is sent, despite the child completing successfully.
+def test_piodg_child_preserves_the_tier_thinking_in_the_request(sandbox: Sandbox, providers: FakeProviders) -> None:
+    config = json.loads((DEVCONTAINER / "pi-superagents/piodg.json").read_text(encoding="utf-8"))
+    tier = next(iter(config["superagents"]["modelTiers"].values()))
+    provider, _, _ = tier["model"].partition("/")
+    definition = json.loads(PI_MODELS.read_text(encoding="utf-8"))["providers"][provider]
+    models = {
+        "providers": {provider: {**definition, "baseUrl": providers.url(provider), "apiKey": "synthetic-secret-tier"}}
+    }
+    (sandbox.home / ".pi/agent/models.json").write_text(json.dumps(models), encoding="utf-8")
+
+    result = _run_child(sandbox, guard=True, models=f"{tier['model']}:{tier['thinking']}")
+
+    assert result.returncode == 0, result.stderr
+    assert providers.requests
+    assert {request["provider"] for request in providers.requests} == {provider}
+    assert {request["reasoning_effort"] for request in providers.requests} == {tier["thinking"]}
 
 
 # 合成の秘密。Pi の API の変化を模す拡張の fail が、投げる例外の本文に入れる。
