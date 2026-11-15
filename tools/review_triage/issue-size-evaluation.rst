@@ -25,15 +25,18 @@ README と hash 一覧を保存する。ディレクトリは 0700、ファイ�
 
    uv run --project tools/devenv --no-sync python -m tools.review_triage.issue_size_eval collect --repo usaturn/agent-workspace --since 2026-10-01 --out-dir DIR
    uv run --project tools/devenv --no-sync python -m tools.review_triage.issue_size_eval send --out-dir DIR --ledger DIR/calls.jsonl --live
-   uv run --project tools/devenv --no-sync python -m tools.review_triage.issue_size_eval evaluate --out-dir DIR --report-dir REPORT --mode live
+   uv run --project tools/devenv --no-sync python -m tools.review_triage.issue_size_eval evaluate --out-dir DIR --report-dir REPORT
 
 送信前に ``hashes.txt`` に payload の hash と対象番号が追記される。既存の
 ``calls.jsonl`` を再開時も同じ ledger に指定する。失敗・再試行・結果不明の予約も含め
 34 回までで、再試行は同じ件につき最大 2 回。アクセス失敗時は送信を停止する。
 壊れた ledger では送信しない。疎通確認の通信は行わない。
 
-実キーを使わない確認には ``--live`` の代わりに ``--fake-responses fake.json`` を指定し、
-evaluate に ``--mode fake`` を付ける。fake ファイルは ``[{"status": 200, "body": {...}}]``
+実キーを使わない確認には ``--live`` の代わりに ``--fake-responses fake.json`` を指定する。
+送信方法は ``DIR/send-mode.json`` に記録され、同じ DIR で異なる方法には切り替えられない。
+evaluate は記録から mode を決め、記録がない場合は fake とし、send 未実行と注記する。
+記録のない既存の送信結果や ledger は送信元を判別できないため再利用できない。
+fake ファイルは ``[{"status": 200, "body": {...}}]``
 形式の配列で、応答は実 API の応答形式に従う。``{"raise": "timeout"}`` や
 ``{"raise": "connection"}`` で失敗も再現できる。fake の報告は精度として扱わない。
 

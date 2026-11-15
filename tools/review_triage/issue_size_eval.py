@@ -666,7 +666,37 @@ class SendSummary(BaseModel):
     unsent: dict[int, Literal["stopped_by_access", "budget_exhausted"]]
 
 
+def _read_send_mode(out_dir: Path) -> Literal["live", "fake"] | None:
+    try:
+        value: object = json.loads((out_dir / "send-mode.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if value == {"mode": "live"}:
+        return "live"
+    if value == {"mode": "fake"}:
+        return "fake"
+    raise ValueError("invalid send mode")
+
+
+def _record_send_mode(out_dir: Path, ledger: CallLedger, mode: Literal["live", "fake"]) -> None:
+    path = out_dir / "send-mode.json"
+    if not path.exists():
+        # 以前の記録の送信元は判別できないため、後から live と決めない。
+        for existing in (out_dir / "outcomes.jsonl", out_dir / "hashes.txt", ledger.path):
+            if existing.exists() and existing.stat().st_size:
+                raise LedgerError("send mode missing from existing records")
+        try:
+            _write(path, json.dumps({"mode": mode}) + "\n")
+        except FileExistsError:
+            pass  # 同時起動した送信処理が先に作成した。
+    if _read_send_mode(out_dir) != mode:
+        raise LedgerError("send mode differs from existing records")
+
+
 def send(out_dir: Path, *, client: SystemOneClient, ledger: CallLedger, levels: Sequence[str]) -> SendSummary:
+    # 明示的な transport はテスト用や差し替えの可能性があるため fake とする。
+    mode: Literal["live", "fake"] = "live" if client._transport is None else "fake"  # pyright: ignore[reportPrivateUsage]
+    _record_send_mode(out_dir, ledger, mode)
     items = load_items(out_dir)
     assignment = split(items)
     by_number = {item.number: item for item in items}
@@ -786,7 +816,8 @@ def _answer(outcome: ClientOutcome, levels: Sequence[str]) -> tuple[str, float] 
     return levels[index], answer.confidence
 
 
-def evaluate(out_dir: Path, *, mode: Literal["live", "fake"], levels: Sequence[str]) -> Report:
+def evaluate(out_dir: Path, *, levels: Sequence[str]) -> Report:
+    recorded_mode = _read_send_mode(out_dir)
     if not levels or len(set(levels)) != len(levels):
         raise ValueError("invalid levels")
     items = load_items(out_dir)
@@ -913,8 +944,10 @@ def evaluate(out_dir: Path, *, mode: Literal["live", "fake"], levels: Sequence[s
         ]
     else:
         notes = ["collect の since が記録されていないため、開始日時との差は集計できない。"]
+    if recorded_mode is None:
+        notes.append("send が未実行のため、実 API の精度として扱わない。")
     return Report(
-        mode=mode,
+        mode=recorded_mode or "fake",
         verdict=verdict,
         reasons=reasons,
         threshold=threshold,
@@ -993,7 +1026,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     eval_parser = commands.add_parser("evaluate")
     eval_parser.add_argument("--out-dir", required=True, type=Path)
     eval_parser.add_argument("--report-dir", required=True, type=Path)
-    eval_parser.add_argument("--mode", choices=("live", "fake"), default="live")
     args = parser.parse_args(argv)
     try:
         levels = size_levels("usaturn/agent-workspace")
@@ -1010,7 +1042,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             send(args.out_dir, client=client, ledger=CallLedger(args.ledger), levels=levels)
         else:
-            report = evaluate(args.out_dir, mode=args.mode, levels=levels)
+            report = evaluate(args.out_dir, levels=levels)
             args.report_dir.mkdir(mode=0o700)
             _write(args.report_dir / "report.json", report.model_dump_json(indent=2) + "\n")
             _write(args.report_dir / "report.md", render_markdown(report))

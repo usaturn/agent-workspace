@@ -16,6 +16,7 @@ from tools.review_triage.issue_size_eval import (
     build_state,
     collect,
     evaluate,
+    main,
     send,
     size_levels,
 )
@@ -52,6 +53,47 @@ def make_collected(tmp_path: Path, count: int) -> Path:
     (out / "items.jsonl").write_text("\n".join(items) + "\n", encoding="utf-8")
     (out / "excluded.jsonl").write_text("", encoding="utf-8")
     return out
+
+
+def test_fake_send_evaluates_as_fake(tmp_path: Path) -> None:
+    out = make_collected(tmp_path, 1)
+    fake_path = tmp_path / "fake.json"
+    fake_path.write_text(
+        json.dumps(
+            [
+                {
+                    "status": 200,
+                    "body": {
+                        "model": "fake",
+                        "answers": {
+                            "size": {"type": "score", "score": 0, "confidence": 0.5, "probabilities": {"0": 1.0}}
+                        },
+                        "usage": {"input_tokens": 1, "output_tokens": 1},
+                    },
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    report_dir = tmp_path / "report"
+    assert (
+        main(
+            [
+                "send",
+                "--out-dir",
+                str(out),
+                "--ledger",
+                str(tmp_path / "calls.jsonl"),
+                "--fake-responses",
+                str(fake_path),
+            ]
+        )
+        == 0
+    )
+    assert main(["evaluate", "--out-dir", str(out), "--report-dir", str(report_dir)]) == 0
+    report = json.loads((report_dir / "report.json").read_text(encoding="utf-8"))
+    assert report["mode"] == "fake"
+    assert report["counts"]["success"] == 1
 
 
 def test_evaluate_counts_every_assigned_item(tmp_path: Path) -> None:
@@ -95,7 +137,7 @@ def test_evaluate_counts_every_assigned_item(tmp_path: Path) -> None:
             )
         )
     (out / "outcomes.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    report = evaluate(out, mode="fake", levels=LEVELS)
+    report = evaluate(out, levels=LEVELS)
     c = report.counts
     assert c["candidates"] == c["excluded"] + c["unselected"] + c["calibration"] + c["heldout"] == 32
     assert c["calibration"] + c["heldout"] == c["success"] + c["failure"] + c["abstained"] + c["unsent"]
@@ -107,7 +149,7 @@ def test_evaluate_reports_blocked_access_after_no_key_stop(tmp_path: Path) -> No
     out = make_collected(tmp_path, 3)
     client = SystemOneClient(api_key=None, model=DEFAULT_MODEL_ID, transport=FakeTransport([]), max_calls=1000)
     send(out, client=client, ledger=CallLedger(tmp_path / "calls.jsonl"), levels=LEVELS)
-    report = evaluate(out, mode="fake", levels=LEVELS)
+    report = evaluate(out, levels=LEVELS)
     assert report.verdict == "blocked_access"
     assert sum(item.unsent_reason == "stopped_by_access" for item in report.items) == 2
 
