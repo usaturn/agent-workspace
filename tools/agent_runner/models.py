@@ -326,6 +326,7 @@ AuditReason = Literal[
     "filesystem_unavailable",
     "audit_unavailable",
     "content_changed",
+    "head_moved",
 ]
 
 
@@ -333,12 +334,12 @@ class CheckoutAudit(StrictModel):
     """Observations only: fixed reasons, no Git stderr or attribution to a worker.
 
     protected marks the checkout given to the run and the repository's main worktree.
-    Records written before the field existed read as protected, so re-reading them
-    still blocks strict consumers.
+    A proven clean main HEAD movement remains protected but does not block acceptance.
+    Records written before the field existed read as protected.
     """
 
     path: str
-    kind: Literal["unavailable_before", "unavailable_after", "content_changed", "removed"]
+    kind: Literal["unavailable_before", "unavailable_after", "content_changed", "removed", "head_moved"]
     reason: AuditReason
     locked: bool = False
     prunable: bool = False
@@ -346,8 +347,9 @@ class CheckoutAudit(StrictModel):
 
 
 class BatchResult(StrictModel):
-    """outside_changes blocks strict consumers; unprotected_changes is only reported.
+    """outside_changes blocks strict consumers; unprotected_changes is non-blocking.
 
+    The latter also includes proven clean movements of protected main HEAD.
     Both come from checkout_audit (workspace.blocks_acceptance). Records written
     before unprotected_changes existed read it as empty.
     """
