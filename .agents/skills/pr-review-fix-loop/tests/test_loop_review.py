@@ -1692,10 +1692,13 @@ def test_incomplete_agy_run_rejects_unknown_or_headerless_markdown_only(loop: An
     head = env.gh.head()
     target = {"repository": "usaturn/maatlog-poc", "number": 900, "head_ref": "feature/demo", "head_sha": head}
     started_at = "2026-10-08T15:00:00Z"
-    relative = record_mod.record_relative(target, started_at, "gamma-model", "inc00001")
+    # 実行記録は観測したモデル名、保存名は review_target.validate_model_name で正規化する。
+    model = "vendor/model"
+    saved_model = "vendor-model"
+    relative = record_mod.record_relative(target, started_at, saved_model, "inc00001")
     rec_path = record_mod.safe_record_path(env.parent, relative, "usaturn/maatlog-poc")
     reviewer: dict[str, Any] = {
-        "model": "gamma-model",
+        "model": model,
         "runtime": "agy",
         "provenance": {
             "run_id": "run-inc",
@@ -1719,11 +1722,11 @@ def test_incomplete_agy_run_rejects_unknown_or_headerless_markdown_only(loop: An
     assert findings_mod.validate_document(read(rec_path))["outputs"] is None
 
     env.review_dir.mkdir(parents=True, exist_ok=True)
-    review_md = env.review_dir / "gamma-model.md"
+    review_md = env.review_dir / f"{saved_model}.md"
     for content in (
         (
             f"- 対象: PR #900 / head {head[:12]} / 2026-10-08\n"
-            "- レビュアー: gamma-model（ランタイム: unknown）\n\n"
+            f"- レビュアー: {model}（ランタイム: unknown）\n\n"
             "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
             f"| 2026-10-08T15:00:00Z | `{head[:12]}` | Initial |\n\n"
             "## Summary\n\nテスト\n"

@@ -241,11 +241,19 @@ def _findings_stem(path: Path) -> str | None:
     return match.group("stem") if match is not None else None
 
 
+def _saved_model_stem(value: object) -> str | None:
+    """保存名に使うモデル stem。review_target.validate_model_name と同じ変換にそろえる。"""
+    model = _known_str(value)
+    if model is None or model != model.strip():
+        return None
+    return re.sub(r"\s+", "-", model.replace("/", "-"))
+
+
 def _expected_stem(rec: _RunRecord) -> str | None:
-    model = rec.reviewer.get("model")
+    model = _saved_model_stem(rec.reviewer.get("model"))
     reviewed_head = rec.document.get("reviewed_head")
     review_kind = rec.document.get("review_kind")
-    if not isinstance(model, str) or not model.strip() or not isinstance(reviewed_head, str) or not reviewed_head:
+    if model is None or not isinstance(reviewed_head, str) or not reviewed_head:
         return None
     if review_kind == "commit":
         return f"{model}-commit-{reviewed_head}"
@@ -273,8 +281,8 @@ def _md_matches_agy_record(md_path: Path, meta: _MarkdownMeta, rec: _RunRecord) 
         return False
     if _expected_markdown_name(rec) == md_path.name:
         return True
-    rec_model = _known_str(rec.reviewer.get("model"))
-    if rec_model is not None and _known_str(meta.model) == rec_model:
+    rec_model = _saved_model_stem(rec.reviewer.get("model"))
+    if rec_model is not None and _saved_model_stem(meta.model) == rec_model:
         return True
     return rec_model is None and meta.matches_head(str(rec.document.get("reviewed_head", "")))
 
