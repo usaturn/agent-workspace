@@ -1,12 +1,12 @@
 ---
 name: rst-writer
-description: 単一の reStructuredText（.rst）文書を作成・編集するときに使う。手順書・解説・短い運用ガイドも対象に含む。文書群全体の構成ではなく、単一の RST ページの作成・追記・修正が対象。
+description: 単一の reStructuredText（.rst）文書を作成・編集するときに使う。手順書・解説・短い運用ガイドも対象に含む。MaatLog・OSS Python Extension の profile による作成・編集に加え、ワークスペース（agent-workspace）の既存・新規 RST は profile を使わない最小編集モードで扱う。文書群全体の構成ではなく、単一の RST ページの作成・追記・修正が対象。
 ---
 
 # RST の作成・編集
 
-単一ページを、入力仕様と選択した profile に従って書く。
-`profile` 省略時は、対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の `.agents/projects/<name>.md` の「rst-writer の profile」が指定する profile（MaatLog は `maatlog` の3種）を使う。明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
+単一ページを、入力仕様と選択した profile に従って書く。profile を使わない場合は、[profile 適用外の最小編集モード](references/profile-interface.md#profile-適用外の最小編集モード)に従う。
+`profile` 省略時は、変更先を repository-ownership の route check で調べ、workspace なら最小編集モード、project なら対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の `.agents/projects/<name>.md` の「rst-writer の profile」が指定する profile（MaatLog は `maatlog` の3種）を使う。明示 `profile=oss-python-extension` のときだけ OSS Python Extension の14種を利用する。
 利用可能な組み合わせと実在する template の定義元は [文書種別表](references/document-types.md) である。
 
 ## 入力を確認する
@@ -17,7 +17,7 @@ description: 単一の reStructuredText（.rst）文書を作成・編集する�
 
 入力仕様の順に、明示値の整合、必要情報、profile の利用可能性、root と変更対象、必要なリソースを確認する。
 **最初に明示値を検査する。** `profile=''`、空白だけ、`null` は「省略」ではない。`document_type=procedure` や MaatLog の依頼文が同時にあっても `maatlog` を選ばず、必要な値を確認してここで停止する。`document_type` / `target_path` / `language` の明示空値も同じである。停止時は root 確認・リソース読込・生成・用語集更新・lint/build を行わない。
-`profile` が**指定されていない場合だけ**、対象プロジェクトの `.agents/projects/<name>.md` の「rst-writer の profile」を使う。対象プロジェクトが決まらない、またはその節が無い場合は、確認して停止する。未知値も省略扱いしない。
+`profile` が**指定されていない場合だけ**、変更先を route check で調べ、workspace なら[最小編集モード](references/profile-interface.md#profile-適用外の最小編集モード)に従う。workspace 以外は対象プロジェクトの `.agents/projects/<name>.md` の「rst-writer の profile」を使い、対象プロジェクトが決まらない、またはその節が無い場合は、確認して停止する。未知値も省略扱いしない。
 OSS の `document_type` は必須の明示値であり、`target_path` のファイル名・既存ページ・docs 内のページ名から推定しない。依頼に明示がなければ不足として停止する。
 [入力仕様](references/profile-interface.md) に残る「OSS は #393 の統合待ち」「未接続」は統合前の記述であり、確認順 3 のその理由による停止と「リソースの参照先」の OSS 読み込み・生成禁止は適用しない。
 現在の利用可能性は文書種別表に従い、それ以外の入力名・必須値・停止条件・root の確認順は入力仕様に従う。
@@ -31,6 +31,8 @@ OSS の `document_type` は必須の明示値であり、`target_path` のファ
 2. 選択した [MaatLog profile](references/profiles/maatlog.md) または [OSS Python Extension profile](references/profiles/oss-python-extension.md): 出力先、文体、用語集、検査・build の方針
 3. OSS の場合だけ [Sphinx semantic markup](references/sphinx-semantic-markup.md): 有効な role/directive の選択と fallback
 4. [文書種別表](references/document-types.md) が選択した profile と document_type に対応づける template
+
+最小編集モードでは 1 の共通 RST guide だけを読み、2〜4 の profile・semantic markup・template は読まない。
 
 MaatLog の `procedure` と `operational` は手順書 template、`explanation` は解説書 template を使う。
 OSS の `landing-page` は `assets/oss-python-extension/template-index.rst` を使うが `index` は document_type の別名ではない。
@@ -47,6 +49,7 @@ Git 管理外の root では `git status` に頼らず、予定する作成・li
 既存ファイルの一覧と作業前の状態を記録する。
 未追跡・ignored ディレクトリの中も確認し、予定するコマンドで既存ファイルの内容が変わり得る場合は元の内容も控える。
 作業前の状態を確認・記録できない場合は実行前に停止し、未検証として報告する。
+最小編集モードでも作業前の記録と最終差分の確認は行う。用語集の照合・更新と lint/build は行わず、「未実行（profile 適用外で lint project が無い）」と理由を報告する。
 
 1. 確定した言語・種別・対象パスに従って作成または編集する。
    MaatLog の新規・出力先省略時の draft は選択した **親 checkout** の `docs_draft/`、明示された既存アプリ文書は選択した **プロジェクトの checkout** に置く。
@@ -80,5 +83,6 @@ Git 管理外の root では `git status` に頼らず、予定する作成・li
 | 親 cwd から呼び出された | draft の親 root と用語集・lint の公開 root を分けて確認する |
 | 出力先や言語が明示された | profile の既定値で置換しない |
 | OSS を明示された | 入力仕様の必須値と対象 project の条件を確認し、OSS profile と対応 template を使う |
+| workspace の RST で profile が省略された | route check が `kind=workspace` なら[最小編集モード](references/profile-interface.md#profile-適用外の最小編集モード)で扱い、project の規則ファイルを探さない。`kind=project` ならその規則ファイルに従う |
 | lint の backup や lint/build が作った物を掃除する | 作業前の記録と照合し、今回の作業が新たに作った物だけを消す。作業前からの再生成可能な build 出力は上書きを報告して削除せず、その他の既存ファイルは untracked でも削除・変更しない |
 | 旧 guide を指定された | [移行案内](references/rst-style-guide.md) から共通 guide と MaatLog profile を読む |

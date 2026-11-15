@@ -10,7 +10,7 @@
 
 | 入力名 | MaatLog | OSS Python Extension（予約仕様） |
 |---|---|---|
-| `profile` | **省略時だけ**、対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の規則ファイルが指定する profile（MaatLog は `maatlog`）。決まらなければ確認して停止 | 明示値 `oss-python-extension`。現在は未接続 |
+| `profile` | **省略時だけ**、route check で変更先が workspace なら[最小編集モード](#profile-適用外の最小編集モード)、project なら対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の規則ファイルが指定する profile（MaatLog は `maatlog`）。決まらなければ確認して停止 | 明示値 `oss-python-extension`。現在は未接続 |
 | `document_type` | 明示値を優先。省略時は依頼から procedure / explanation / operational のいずれかに一意に判断できれば採用、曖昧なら確認 | 必須。種別表の14値を依頼の明示値で指定する。推定で補わない |
 | `target_path` | 新規・省略時は選択した親の `docs_draft/<目的に合う名前>.rst`。明示値は新規・既存とも尊重 | 必須。出力先を推測したり MaatLog の既定先に置換したりしない |
 | `language` | 省略時 `ja`。明示言語で執筆する | 必須。明示言語と対象設定が矛盾すれば報告 |
@@ -24,7 +24,7 @@
 
 ## 書き込み前の確認順
 
-生成・既存編集・用語集更新・lint は、次の全段階を通ったあとに行う。
+生成・既存編集・用語集更新・lint は、次の全段階を通ったあとに行う。profile 適用外の最小編集モードでは、確認順 1 の profile/type の組の検査、3、5 を適用せず、4 は「profile 適用外の最小編集モード」の判定で代える。
 
 1. **明示値と組み合わせ**: 受け取った値と自然言語の条件を整理し、profile/type の組を種別表で確認する。
    たとえば `target_path=a.rst` と「b.rst を編集」が併記されていれば不整合である。
@@ -42,6 +42,65 @@
 途中で不足・未知値・不整合・未接続・リソースの欠落が分かった場合は、ファイル作成、用語集更新、lint（`--fix` や `.bak` 作成を含む）へ進まない。
 受け取った値、具体的な不足または不整合、次に必要な入力・修復を報告する。
 OSS の停止時は MaatLog のリソースを読み込んで代替生成しない。
+
+## profile 適用外の最小編集モード
+
+`profile` を指定しない依頼で、変更先がワークスペース（`usaturn/agent-workspace` の checkout）の RST なら、profile を使わない最小編集モードで扱う。新しい profile ではなく、プロジェクトの規則ファイルを必要としない入力の扱いである。
+
+### 入る条件と判定順
+
+既存の確認順 1（明示値と組み合わせ）・2（必要な情報）のうち、明示値の空値・未知値・矛盾の検査を先に行う。そのうえで次の順に判定する。最小編集モードに入った場合は、確認順 1 の profile/type の組の検査、3（利用可能性）、5（profile・template・用語集の実在）を適用しない。確認順 4（root と変更対象）はこの節の判定で代える。`document_type` の扱いは「使うもの・使わないもの」に従う。
+
+1. `profile` が明示されている（`maatlog`・`oss-python-extension`）場合は従来どおりで、最小編集モードには入らない。明示空値（`''`・空白だけ・`null`）と未知値は従来どおり停止する。明示した profile が対象に適用できない場合も停止し、最小編集モードへ落とさない。適用可否は各 profile の既存の規則（[MaatLog の root と所有関係](#maatlog-の-root-と所有関係)、OSS の必須値と対象 project の条件）で判定し、ここでは新しい判定を足さない。
+2. `profile` が省略されている場合は、変更先を repository-ownership の route check（`route_of`、`TOOL_ROOT` は親 main worktree）で調べる。`route_of` は存在しないパスを拒否し、対象へ `cd` するのでディレクトリだけを受け付ける。調べるパスは次のとおり、存在するディレクトリにする。
+
+   - 既存編集: `target_path` の親ディレクトリ
+   - 新規で `target_path` 明示: その祖先のうち存在する最も近いディレクトリ
+   - 新規で `target_path` 省略: 親 main worktree の root（`agent_tmp.py root` の出力）
+
+   `route_of` が `kind=project` を返したら、従来どおりそのプロジェクトの `.agents/projects/<name>.md` の「rst-writer の profile」に従う。節が無い、または profile を指定しない規則なら停止する。依頼が登録プロジェクトを明示している場合も同じで、新規で `target_path` を省略していてもそのプロジェクトの規則に従う。
+3. `route_of` が `kind=workspace` を返したら最小編集モードに入る。ただし、変更先の実体パス（symlink を解決した物理パス）が、`route_of` が返す `checkout` の root からの相対で `.agents/skills/*/assets/**` または `.agents/skills/*/evals/fixtures/**` に当たる場合は、書く前に停止し、対象外であることとパスを報告する。`.claude/skills/<name>` のような symlink 経由の指定も、実体パスで判定する。
+4. `route_of` が失敗した場合（一覧に無い origin、所属先が決まらない、別 repository へ出るなど）は従来どおり停止する。
+
+新規で `target_path` を省略し、依頼がプロジェクトを示さない場合は、親 main worktree（`agent_tmp.py root` の出力）を workspace として扱い、`docs_draft/<目的に合う名前>.rst` に作る。`docs_draft/` が無ければ、書く直前に作る。明示された `target_path` は尊重し、`route_of` が `kind=workspace` を返せば最小編集モードで扱う。
+
+### 使うもの・使わないもの
+
+使うのは[共通 RST guide](rst-core-style-guide.md) の「ページと見出し」「参照とリンク」「インライン記法とブロック」「表とリスト」である。
+
+使わないのは、profile（MaatLog/OSS）、template（`assets/**`）、Sphinx semantic markup、glossary の照合・更新、`LINT_PROJECT` を前提とする静的検査（共通 guide の「共通の静的検査」）と build である。lint/build は実行せず、「未実行（profile 適用外で lint project が無い）」と報告し、成功として扱わない。
+
+`document_type` は使わない。明示空値（`''`・空白だけ・`null`）と未知値（[文書種別表](document-types.md) のどの profile にも無い値）は、従来の確認順 1・2 のとおり停止する。表にある非空の値は停止せず、「最小編集モードでは未使用」と報告して続ける。
+
+`language` は明示値を優先する。省略時は、既存編集なら対象ファイルの主言語、新規なら `ja` とする。明示空値は従来どおり停止する。`audience` と `package_name` は任意で、本文の粒度に反映する。
+
+### 既存 RST の編集範囲
+
+保持するのは、既存の見出し（文言・装飾）、節の構成と順序、ラベル、directive（名前・引数・オプション・本文）、指定外の段落・文である。
+
+共通 guide の「新規ページでは、ページ先頭に `.. _page_label:` を置く」は新規ページの規則であり、既存 RST には適用しない。既存に無いページラベル・節ラベルを足さない。追加する段落にもラベル・directive を含めない。
+
+許可するのは、既存の段落・文の修正と、既存の節の中への段落の追加である。依頼が新しい節・ラベル・directive の追加、見出しの変更、対象ファイル以外の変更を必要とする場合は、書く前に停止し、最小編集モードの範囲外である部分と必要な判断を報告する。一部だけ書いて終えない。
+
+「既存編集」で対象のファイルが存在しない場合は、従来どおり停止する。
+
+### 新規 RST
+
+共通 guide に従い、ページラベル（原則ファイル名の stem）・タイトル・依頼に必要な節を作る。profile の template や文書種別の固定構成は使わない。
+
+作成先に既存ファイルがあれば無断で置換しない（従来の規則）。
+
+### 作業前後の確認と報告
+
+作業前の記録（`git status --porcelain --ignored` など）と最終差分の確認には、従来の「作成・編集と検査」の規則をそのまま適用する。差分が残ってよいのは対象パスだけである。
+
+報告には次を含める。
+
+- 最小編集モードで扱ったこと（profile 適用外）
+- route check の結果（`kind`・`checkout`）
+- 対象の絶対パスと変更の内容
+- 未使用にした入力（`document_type` など）
+- lint/build を実行しなかったことと理由
 
 ## MaatLog の root と所有関係
 
