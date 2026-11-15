@@ -1,0 +1,50 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+
+# 実環境とリポジトリからの実行の両方に対応する。
+typeset helper=""
+for candidate in "${0:A:h}/pi-superagents-exec.zsh" "${HOME}/.local/bin/pi-superagents-exec.zsh"; do
+    if [[ -f "${candidate}" ]]; then
+        helper="${candidate}"
+        break
+    fi
+done
+if [[ -z "${helper}" ]]; then
+    print -ru2 -- '[piodg] setup が必要です: zsh scripts/setup_pi_opendesign_go.zsh'
+    exit 1
+fi
+source "${helper}"
+
+typeset pi_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+if [[ "${pi_dir}" == '~' ]]; then
+    pi_dir="${HOME}"
+elif [[ "${pi_dir}" == '~/'* ]]; then
+    pi_dir="${HOME}/${pi_dir#'~/'}"
+fi
+# 設定が不足していれば別モデルへフォールバックせず setup を案内する。
+if ! python3 - "${pi_dir}/models.json" <<'PY'
+import json
+import sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as file:
+        models = json.load(file)["providers"]["opendesign-go"]["models"]
+    if not isinstance(models, list) or not any(
+        isinstance(model, dict) and model.get("id") == "deepseek-v4.1-flash" for model in models
+    ):
+        sys.exit(1)
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+PY
+then
+    print -ru2 -- '[piodg] models.json の設定を確認してください: zsh scripts/setup_pi_opendesign_go.zsh'
+    exit 1
+fi
+
+typeset key="${OPENDESIGN_GO_API_KEY-}"
+if ! (LC_ALL=C; [[ "${key}" == *[[:graph:]]* ]]); then
+    print -ru2 -- '[piodg] OPENDESIGN_GO_API_KEY を設定してください。'
+    exit 1
+fi
+unset key
+pi_superagents_exec piodg --provider opendesign-go --model deepseek-v4.1-flash \
+    --models deepseek-v4.1-flash --thinking low "$@" || exit 1
