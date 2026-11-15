@@ -1,0 +1,10 @@
+{
+  "model": "fake-model",
+  "answers": {
+    "s0_approval": {"type": "noul", "noul": 0.7},
+    "s0_claim": {"type": "noul", "noul": 0.1},
+    "s0_dependency": {"type": "noul", "noul": 0.1},
+    "s0_resolved": {"type": "noul", "noul": 0.1}
+  },
+  "usage": {"input_tokens": 1, "output_tokens": 1}
+}
