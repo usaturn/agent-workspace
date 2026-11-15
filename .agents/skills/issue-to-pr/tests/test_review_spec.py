@@ -399,6 +399,99 @@ def test_repair_refuses_after_head_moved(fx: Fixture) -> None:
         mod.repair(review_dir, fx.candidate(summary), "末尾カンマを除いた")
 
 
+def test_retry_after_invalid_shape_completes_in_the_same_round(fx: Fixture) -> None:
+    missing = {key: value for key, value in completed([]).items() if key != "incomplete"}
+    first = fx.run_external(fx.scenario("first", missing))
+    assert first["state"] == "failed"
+    assert first["recovery"] == "retryable"
+
+    retried = mod.retry(
+        fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", fx.scenario("retry", completed([])))}),
+        Path(first["review_dir"]),
+        fx.runner_dir(),
+        adapter_loader=FakeAdapter(),
+    )
+
+    assert retried["state"] == "completed", retried
+    assert retried["retry_of"] == "review-1"
+    assert retried["round"] == 1
+    assert mod.decide(Path(retried["review_dir"]), fx.decisions([]))["next"] == "plan"
+
+
+def test_second_failure_after_retry_stops_without_launching(fx: Fixture) -> None:
+    counter = fx.tmp / "launches"
+    steps = [{"kind": "append", "path": str(counter), "content": "x"}]
+    first = fx.run_external(fx.scenario("first", completed([]), steps, raw="not JSON"))
+    assert first["state"] == "failed"
+    assert first["recovery"] == "repairable"
+    retry_scenario = fx.scenario("retry", completed([]), steps, raw="still not JSON")
+    retried = mod.retry(
+        fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", retry_scenario)}),
+        Path(first["review_dir"]),
+        fx.runner_dir(),
+        adapter_loader=FakeAdapter(),
+    )
+    assert retried["state"] == "failed"
+    assert retried["recovery"] == "repairable"
+    assert counter.read_text(encoding="utf-8") == "xx"
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.retry(
+            fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", fx.scenario("third", completed([]), steps))}),
+            Path(retried["review_dir"]),
+            fx.runner_dir(),
+            adapter_loader=FakeAdapter(),
+        )
+    with pytest.raises(mod.ReviewInputError):
+        fx.run_external(fx.scenario("again", completed([]), steps))
+
+    assert counter.read_text(encoding="utf-8") == "xx"
+    assert not (mod.ledger_dir(fx.spec) / "review-3").exists()
+
+
+def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:
+    first = fx.run_external(fx.scenario("first", completed([]), raw="not JSON"))
+    assert first["recovery"] == "repairable"
+    fx.spec.write_bytes(fx.spec.read_bytes() + "変更\n".encode())
+    runner_dir = fx.runner_dir()
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.retry(
+            fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", fx.scenario("retry", completed([])))}),
+            Path(first["review_dir"]),
+            runner_dir,
+            adapter_loader=FakeAdapter(),
+        )
+
+    assert not (mod.ledger_dir(fx.spec) / "review-2").exists()
+    assert not runner_dir.exists()
+
+
+def test_repair_of_a_retry_response(fx: Fixture) -> None:
+    missing = {key: value for key, value in completed([]).items() if key != "incomplete"}
+    first = fx.run_external(fx.scenario("first", missing))
+    assert first["recovery"] == "retryable"
+    raw = raw_result([finding("S1", "minor")])
+    marker = '\n  ],\n  "incomplete"'
+    assert marker in raw
+    raw = raw.replace(marker, ',\n  ],\n  "incomplete"', 1)
+
+    retried = mod.retry(
+        fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", fx.scenario("retry", completed([]), raw=raw))}),
+        Path(first["review_dir"]),
+        fx.runner_dir(),
+        adapter_loader=FakeAdapter(),
+    )
+    assert retried["state"] == "failed"
+    assert retried["recovery"] == "repairable"
+
+    repaired = mod.repair(Path(retried["review_dir"]), fx.candidate(retried), "末尾カンマを除いた")
+
+    assert repaired["state"] == "completed", repaired
+    repair = json.loads((Path(retried["review_dir"]) / "repair.json").read_text(encoding="utf-8"))
+    assert "trailing_commas" in repair["normalization"]
+
+
 def test_secret_in_response_is_not_saved(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
     secret = "secret-" + uuid.uuid4().hex
     monkeypatch.setenv("REVIEW_SPEC_TEST_TOKEN", secret)

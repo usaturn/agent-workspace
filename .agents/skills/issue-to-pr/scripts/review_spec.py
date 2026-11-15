@@ -654,6 +654,7 @@ def start(
     *,
     admit: Callable[[Path, Assignment], int],
     compose: Callable[[str, int, str, str], str],
+    retry_of: str | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """記録を作る前の検査をすべて済ませてから、写しと依頼文を記録する。self なら依頼文のパスを返す。
@@ -689,6 +690,7 @@ def start(
             "request": request.model_dump(mode="json"),
             "review_id": review_id,
             "round": round_,
+            "retry_of": retry_of,
             "spec_sha256": spec_sha256,
             "created_at": _now(),
             "assignment": assignment.model_dump(mode="json"),
@@ -814,6 +816,23 @@ def start(
     return _summary(review_dir, record, kind)
 
 
+def _same_round_format_failure(ledger: Path, round_: int, assignment: Assignment) -> bool:
+    """同じ回・同じ担当で、形式だけの失敗が既にあるか。あれば通常の review ではなく retry を使う。"""
+    wanted = assignment.model_dump(mode="json")
+    for review_dir in _reviews(ledger):
+        request_path = review_dir / "request.json"
+        review_path = review_dir / "review.json"
+        if not request_path.is_file() or not review_path.is_file():
+            continue
+        request: dict[str, Any] = _read(request_path)
+        if request.get("round") != round_ or request.get("assignment") != wanted:
+            continue
+        record: dict[str, Any] = _read(review_path)
+        if record.get("state") == "failed" and record.get("recovery") is not None:
+            return True
+    return False
+
+
 def review(
     config: Config,
     request: ReviewRequest,
@@ -826,6 +845,8 @@ def review(
     def admit(spec_path: Path, assignment: Assignment) -> int:
         ledger = ledger_dir(spec_path)
         round_ = next_round(ledger)
+        if _same_round_format_failure(ledger, round_, assignment):
+            raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
         if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
             mode="json"
         ):
@@ -844,6 +865,67 @@ def review(
         )
 
     return start(SPEC_REVIEW, config, request, runner_dir, admit=admit, compose=compose, adapter_loader=adapter_loader)
+
+
+def retry(
+    config: Config,
+    review_dir: Path,
+    runner_dir: Path,
+    *,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    """形式だけの失敗を、同じ依頼・同じ担当で 1 回だけ再試行する。"""
+    stored = _request_of(review_dir)
+    if stored.get("mode") != "external":
+        raise ReviewInputError("retry is only for external reviews")
+    try:
+        request = ReviewRequest.model_validate(stored["request"])
+    except KeyError, ValidationError:
+        raise ReviewInputError("the review request is not readable") from None
+    ledger = ledger_dir(Path(request.spec_path))
+    reviews = _reviews(ledger)
+    if not reviews or review_dir.resolve() != reviews[-1].resolve():
+        raise ReviewInputError("a later review of this Spec exists")
+    if stored.get("retry_of") is not None:
+        raise ReviewInputError("a retry cannot be retried")
+    review_path = review_dir / "review.json"
+    if review_path.is_symlink() or not review_path.is_file():
+        raise ReviewInputError("the review has no result")
+    record: dict[str, Any] = _read(review_path)
+    if record.get("state") != "failed" or record.get("recovery") not in {"repairable", "retryable"}:
+        raise ReviewInputError("this review cannot be retried")
+    repair_path = review_dir / "repair.json"
+    if repair_path.exists() or repair_path.is_symlink():
+        raise ReviewInputError("this review already has a repaired candidate")
+
+    def admit(spec_path: Path, assignment: Assignment) -> int:
+        if _sha256(_read_spec(spec_path)) != stored["spec_sha256"]:
+            raise ReviewInputError("the Spec changed after the review")
+        _check_repository(Path(request.repository), request.revision)
+        if stored.get("assignment") != assignment.model_dump(mode="json"):
+            raise ReviewInputError("a retry must use the same assignment as the failed review")
+        return int(stored["round"])
+
+    def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
+        return compose_prompt(
+            request,
+            review_id=review_id,
+            round_=round_,
+            spec_text=spec_text,
+            spec_sha256=spec_sha256,
+            previous=_previous(ledger, spec_text.encode("utf-8")) if round_ > 1 else None,
+        )
+
+    return start(
+        SPEC_REVIEW,
+        config,
+        request,
+        runner_dir,
+        admit=admit,
+        compose=compose,
+        retry_of=review_dir.name,
+        adapter_loader=adapter_loader,
+    )
 
 
 def _record(
@@ -1297,6 +1379,10 @@ def parser() -> argparse.ArgumentParser:
     repaired.add_argument("--review-dir", type=Path, required=True)
     repaired.add_argument("--candidate", type=Path, required=True, help="ReviewResult の JSON")
     repaired.add_argument("--reason", required=True, help="整形の理由（1 行）")
+    retried = commands.add_parser("retry", help="形式だけの失敗を同じ担当に 1 回だけ再試行する")
+    retried.add_argument("--review-dir", type=Path, required=True)
+    retried.add_argument("--runner-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
+    _add_config_arguments(retried)
     commands.add_parser("cleanup", help="runner の worktree の登録を外し、出力先を片付ける").add_argument(
         "--review-dir", type=Path, required=True
     )
@@ -1338,6 +1424,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "repair":
             payload = repair(args.review_dir.absolute(), args.candidate.absolute(), args.reason)
             code = 0
+        elif args.command == "retry":
+            config = args.config.resolve() if args.config else None
+            payload = retry(
+                load(args.template.resolve(), config, args.spec_review),
+                args.review_dir.absolute(),
+                args.runner_dir.absolute(),
+            )
+            code = 0 if payload["state"] == "completed" else 1
         elif args.command == "cleanup":
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0
