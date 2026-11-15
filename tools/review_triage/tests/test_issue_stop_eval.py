@@ -2,12 +2,13 @@
 
 import json
 import socket
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from tools.review_triage.issue_stop_eval import Collected, JudgmentPoint, Sentence, prepare, split_sentences
+from tools.review_triage.issue_stop_eval import Collected, JudgmentPoint, Sentence, collect, prepare, split_sentences
 from tools.review_triage.models import DEFAULT_MODEL_ID
 
 
@@ -93,3 +94,112 @@ def test_secret_point_is_excluded_from_payloads() -> None:
             assert sentinel not in payload
             assert comment_secret not in payload
             assert all(token not in payload for token in tokens)
+
+
+def test_collect_drops_later_and_edited_comments_and_untrusted_records() -> None:
+    repository = "usaturn/agent-workspace"
+    author, participant = "private-author-login", "private-participant-login"
+
+    def record(started: str) -> str:
+        value = {
+            "issue": {"repository": repository, "number": 42},
+            "skill": "issue-to-pr",
+            "session": None,
+            "runtime": "test",
+            "model": "test",
+            "started_at": started,
+            "ended_at": "2026-01-05T00:00:00Z",
+            "outcome": "stopped",
+            "active_minutes": 1,
+            "user_wait_minutes": 0,
+            "tasks": [],
+            "actual_size": "S",
+            "stops": [{"kind": "expected", "reason": "承認待ち"}],
+            "resumes": 0,
+            "review_cycles": None,
+            "pr": None,
+        }
+        return f"<!-- issue-format:run-record:v1\n{json.dumps(value, ensure_ascii=False)}\n-->"
+
+    records = [
+        {"id": 101, "body": record("2026-01-02T00:00:00Z"), "author_association": "OWNER"},
+        {"id": 102, "body": record("2026-01-04T00:00:00Z"), "author_association": "MEMBER"},
+        {"id": 103, "body": record("2026-01-02T00:00:00Z"), "author_association": "NONE"},
+    ]
+    for item in records:
+        item.update(
+            {
+                "issue_url": f"https://api.github.com/repos/{repository}/issues/42",
+                "html_url": f"https://github.com/{repository}/issues/42#issuecomment-{item['id']}",
+            }
+        )
+    comments = [
+        {
+            "databaseId": 201,
+            "body": "承認をお願いします。",
+            "createdAt": "2026-01-01T10:00:00Z",
+            "lastEditedAt": None,
+            "author": {"login": participant},
+            "authorAssociation": "NONE",
+        },
+        {
+            "databaseId": 202,
+            "body": "LATER-SENTINEL",
+            "createdAt": "2026-01-03T00:00:00Z",
+            "lastEditedAt": "2026-01-05T00:00:00Z",
+            "author": {"login": participant},
+            "authorAssociation": "NONE",
+        },
+    ]
+    issue = {"body": "## 未決事項\n確認をお願いします。", "author": {"login": author}, "lastEditedAt": None}
+
+    def gh(args: Sequence[str]) -> str:
+        if "graphql" not in args:
+            return json.dumps([records])
+        second = any("cursor=" in arg and not arg.endswith("cursor=") for arg in args)
+        page = comments[1:] if second else comments[:1]
+        return json.dumps(
+            {
+                "data": {
+                    "repository": {
+                        "issue": {
+                            **issue,
+                            "comments": {
+                                "nodes": page,
+                                "pageInfo": {"hasNextPage": not second, "endCursor": None if second else "next"},
+                            },
+                        }
+                    }
+                }
+            }
+        )
+
+    collected, identities = collect(repository, gh=gh, now=datetime.now(UTC))
+    prepared = prepare(collected, collected_version="test", model=DEFAULT_MODEL_ID)
+    assert {point.point_id for point in collected.points} == {"42-101"}
+    assert any(item.point_id == "42-102" and item.reason == "edited_after_judgment" for item in collected.excluded)
+    assert collected.untrusted_records == 1
+    assert identities[42]["author"] == author
+    assert identities[42]["p1"] == participant
+    payloads = [
+        json.dumps(request.to_api_payload(), ensure_ascii=False)
+        for point in prepared.points
+        for request in point.requests
+    ]
+    assert payloads
+    for payload in payloads:
+        assert all(
+            secret not in payload for secret in ("LATER-SENTINEL", "baseline", "baseline_match", author, participant)
+        )
+
+    issue["lastEditedAt"] = "2026-01-05T00:00:00Z"
+    edited, _ = collect(repository, gh=gh, now=datetime.now(UTC))
+    assert not edited.points
+    assert all(item.reason == "edited_after_judgment" for item in edited.excluded)
+
+    issue["lastEditedAt"] = None
+    issue["body"] = "ghp_" + "Z9" * 18
+    secret, _ = collect(repository, gh=gh, now=datetime.now(UTC))
+    secret_prepared = prepare(secret, collected_version="test", model=DEFAULT_MODEL_ID)
+    assert any(item.point_id == "42-101" and item.reason == "secret_suspected" for item in secret_prepared.excluded)
+    assert not secret_prepared.points

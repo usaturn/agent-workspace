@@ -1,9 +1,16 @@
 """Issue の停止条件評価に使う文と送信候補を準備する。"""
 
 import hashlib
+import importlib.util
 import json
 import re
-from typing import Literal
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -18,6 +25,43 @@ from tools.review_triage.models import (
 
 Condition = Literal["approval", "claim", "dependency"]
 Baseline = Literal["stopped", "proceeded"]
+GhRunner = Callable[[Sequence[str]], str]
+
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+BASELINE_RULE_VERSION = "1"
+_BASELINE_WORDS = ("承認", "判断", "claim", "着手宣言", "担当", "先行", "依存", "未マージ")
+
+
+def run_gh(args: Sequence[str]) -> str:
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+
+def load_issue_format() -> ModuleType:
+    name = "issue_stop_eval_issue_format"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parents[2] / ".agents/scripts/issue_format.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError("issue_format could not be loaded")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
+    return module
+
+
+def baseline_of(record: Any) -> tuple[Baseline, str | None] | None:
+    if record.pr:
+        return "proceeded", None
+    for stop in record.stops:
+        for word in _BASELINE_WORDS:
+            if word.casefold() in stop.reason.casefold():
+                return "stopped", word
+    return None
 
 
 class _Strict(BaseModel):
@@ -238,6 +282,196 @@ def build_requests(point: JudgmentPoint, *, model: str) -> tuple[SystemOneReques
         )
         for questions in batches
     )
+
+
+_ISSUE_QUERY = """query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      body author { login } lastEditedAt
+      comments(first: 100, after: $cursor) {
+        nodes { databaseId body createdAt lastEditedAt author { login } authorAssociation }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}"""
+
+
+def _timestamp(value: str) -> datetime:
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if result.utcoffset() is None:
+        raise ValueError("GitHub timestamp must have a timezone")
+    return result
+
+
+def _issue_data(repository: str, number: int, gh: GhRunner) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    owner, name = repository.split("/")
+    cursor: str | None = None
+    seen: set[str] = set()
+    comments: list[dict[str, Any]] = []
+    first_issue: dict[str, Any] | None = None
+    while True:
+        args = [
+            "api",
+            "graphql",
+            "-f",
+            f"query={_ISSUE_QUERY}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+            "-F",
+            f"number={number}",
+        ]
+        if cursor is not None:
+            args += ["-f", f"cursor={cursor}"]
+        response = json.loads(gh(args))
+        if response.get("errors"):
+            raise ValueError("GitHub GraphQL returned errors")
+        issue = response["data"]["repository"]["issue"]
+        if issue is None:
+            raise ValueError("GitHub issue not found")
+        if first_issue is None:
+            first_issue = issue
+        elif any(issue[key] != first_issue[key] for key in ("body", "author", "lastEditedAt")):
+            raise ValueError("GitHub issue changed while reading comment pages")
+        connection = issue["comments"]
+        comments.extend(connection["nodes"])
+        info = connection["pageInfo"]
+        if not info["hasNextPage"]:
+            assert first_issue is not None
+            return first_issue, comments
+        cursor = info["endCursor"]
+        if not isinstance(cursor, str) or not cursor or cursor in seen:
+            raise ValueError("GitHub comment pagination did not advance")
+        seen.add(cursor)
+
+
+def _unresolved(body: str, fmt: ModuleType) -> bool:
+    # コードや HTML コメント中の見出しを節として扱わない。
+    lines = fmt.scan_lines(_HTML_COMMENT.sub("", body))
+    in_section = False
+    content: list[str] = []
+    for line in lines:
+        if line.in_fence:
+            if in_section:
+                content.append(line.text)
+            continue
+        heading = re.match(r"^#{1,2}\s+(.+?)\s*#*\s*$", line.text)
+        if heading:
+            if in_section:
+                break
+            in_section = heading.group(1) == "未決事項"
+        elif in_section:
+            content.append(line.text)
+    text = "\n".join(content).strip()
+    return in_section and bool(text) and not text.startswith("なし")
+
+
+def _sentences(source: str, speaker: str, text: str) -> list[Sentence]:
+    return [
+        Sentence(id=f"{source}:{index}", speaker=speaker, text=sentence, truncated=truncated)
+        for index, (sentence, truncated) in enumerate(split_sentences(text))
+    ]
+
+
+def collect(repository: str, *, gh: GhRunner, now: datetime) -> tuple[Collected, dict[int, dict[str, str]]]:
+    """信頼できる記録を起点に、その時点で確認できる本文とコメントを集める。"""
+    if repository != "usaturn/agent-workspace":
+        raise ValueError("unsupported repository")
+    fmt = load_issue_format()
+    pages = json.loads(gh(["api", "--paginate", "--slurp", f"repos/{repository}/issues/comments?per_page=100"]))
+    records: dict[int, list[tuple[dict[str, Any], Any]]] = {}
+    untrusted = 0
+    for page in pages:
+        for comment in page:
+            extracted = fmt.extract_block(comment["body"] or "", "run-record")
+            if extracted.status != "ok" or extracted.value.skill != "issue-to-pr":
+                continue
+            if comment["author_association"] not in TRUSTED_ASSOCIATIONS:
+                untrusted += 1
+                continue
+            record = extracted.value
+            number = record.issue.number
+            if (
+                record.issue.repository != repository
+                or comment["issue_url"] != f"https://api.github.com/repos/{repository}/issues/{number}"
+            ):
+                raise ValueError("run record does not match its issue")
+            records.setdefault(number, []).append((comment, record))
+
+    points: list[JudgmentPoint] = []
+    excluded: list[Exclusion] = []
+    identities: dict[int, dict[str, str]] = {}
+    for number, issue_records in sorted(records.items()):
+        issue, comments = _issue_data(repository, number, gh)
+        comments.sort(key=lambda comment: (_timestamp(comment["createdAt"]), comment["databaseId"]))
+        author = issue["author"]["login"] if issue["author"] else f"deleted-issue-author-{number}"
+        mapping = {"author": author}
+        names = {author: "author"}
+        identities[number] = mapping
+        for rest, record in sorted(issue_records, key=lambda item: (item[1].started_at, item[0]["id"])):
+            point_id = f"{number}-{rest['id']}"
+            judged_at = record.started_at
+            before = [comment for comment in comments if _timestamp(comment["createdAt"]) <= judged_at]
+            # 編集後に機械向けブロックへ変わったコメントも、元は通常のコメントかもしれない。
+            if (issue["lastEditedAt"] and _timestamp(issue["lastEditedAt"]) > judged_at) or any(
+                comment["lastEditedAt"] and _timestamp(comment["lastEditedAt"]) > judged_at for comment in before
+            ):
+                excluded.append(Exclusion(issue_number=number, point_id=point_id, reason="edited_after_judgment"))
+                continue
+            selected = [
+                comment
+                for comment in before
+                if all(
+                    fmt.extract_block(comment["body"] or "", kind).status == "missing"
+                    for kind in ("run-record", "metadata", "evaluation")
+                )
+            ]
+            baseline = baseline_of(record)
+            if baseline is None:
+                excluded.append(Exclusion(issue_number=number, point_id=point_id, reason="baseline_unknown"))
+                continue
+            reasons: list[str] = []
+            if record.outcome == "stopped" and any(stop.kind == "expected" for stop in record.stops):
+                reasons.append("expected_stop")
+            if _unresolved(issue["body"] or "", fmt):
+                reasons.append("unresolved")
+            if any("agent-claims/" in (comment["body"] or "") for comment in selected):
+                reasons.append("claim")
+            sentences: list[Sentence] = []
+
+            sentences.extend(_sentences("body", "author", issue["body"] or ""))
+            for comment in selected:
+                login = (
+                    comment["author"]["login"]
+                    if comment["author"]
+                    else f"deleted-comment-author-{comment['databaseId']}"
+                )
+                if login not in names:
+                    alias = f"p{len(names)}"
+                    names[login] = alias
+                    mapping[alias] = login
+                sentences.extend(_sentences(f"comment-{comment['databaseId']}", names[login], comment["body"] or ""))
+            points.append(
+                JudgmentPoint(
+                    point_id=point_id,
+                    issue_number=number,
+                    judged_at=judged_at,
+                    record_url=rest["html_url"],
+                    baseline=baseline[0],
+                    baseline_match=baseline[1],
+                    candidate_reasons=tuple(reasons),
+                    sentences=tuple(sentences),
+                )
+            )
+    return Collected(
+        repository=repository,
+        collected_at=now,
+        points=tuple(points),
+        excluded=tuple(excluded),
+        untrusted_records=untrusted,
+    ), identities
 
 
 def prepare(collected: Collected, *, collected_version: str, model: str) -> Prepared:
