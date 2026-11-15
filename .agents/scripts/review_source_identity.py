@@ -273,11 +273,37 @@ def _expected_findings_name(rec: _RunRecord) -> str | None:
     return f"{stem}-{reviewed_head[:12]}.json"
 
 
+def _output_matches_agy_record(
+    rec: _RunRecord,
+    *,
+    output_key: str,
+    sha_key: str,
+    saved_path: Path,
+    saved_name: str,
+    runtime: str | None,
+) -> bool:
+    """パス名の一致だけで現在の成果を agy に帰属させない。
+
+    runtime が不明な成果は従来どおりパス名で帰属させる。runtime が既知の成果は、
+    記録のハッシュが現在のファイルと一致するときだけ帰属させる。
+    """
+    if rec.outputs is None or rec.outputs.get(output_key) != saved_name:
+        return False
+    return runtime is None or rec.outputs.get(sha_key) == _sha256(saved_path)
+
+
 def _md_matches_agy_record(md_path: Path, meta: _MarkdownMeta, rec: _RunRecord) -> bool:
-    unknown_runtime = _known_str(meta.runtime) is None
-    if rec.outputs is not None and rec.outputs.get("review_file") == md_path.name:
-        return unknown_runtime or rec.outputs.get("review_sha256") == _sha256(md_path)
-    if not unknown_runtime:
+    runtime = _known_str(meta.runtime)
+    if _output_matches_agy_record(
+        rec,
+        output_key="review_file",
+        sha_key="review_sha256",
+        saved_path=md_path,
+        saved_name=md_path.name,
+        runtime=runtime,
+    ):
+        return True
+    if runtime is not None:
         return False
     if _expected_markdown_name(rec) == md_path.name:
         return True
@@ -296,14 +322,23 @@ def _findings_is_agy(
     runtimes: Mapping[str, str],
 ) -> bool:
     rel = f"findings/{path.name}"
-    if any(rec.outputs is not None and rec.outputs.get("findings_file") == rel for rec in agy_records):
-        return True
     reviewer = _as_dict(raw_doc.get("reviewer")) if raw_doc is not None else None
-    doc_runtime: str | None = None
+    doc_runtime = _known_str(reviewer.get("runtime")) if reviewer is not None else None
+    if any(
+        _output_matches_agy_record(
+            rec,
+            output_key="findings_file",
+            sha_key="findings_sha256",
+            saved_path=path,
+            saved_name=rel,
+            runtime=doc_runtime,
+        )
+        for rec in agy_records
+    ):
+        return True
     if reviewer is not None:
         if reviewer.get("runtime") == "agy":
             return True
-        doc_runtime = _known_str(reviewer.get("runtime"))
         provenance = _as_dict(reviewer.get("provenance"))
         if provenance is not None:
             agent_id = provenance.get("agent_id")
