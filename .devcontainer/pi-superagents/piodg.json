@@ -2,9 +2,9 @@
   "superagents": {
     "extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"],
     "modelTiers": {
-      "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "low" },
-      "balanced": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "low" },
-      "max": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "low" }
+      "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "max" },
+      "balanced": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "max" },
+      "max": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "max" }
     }
   }
 }
