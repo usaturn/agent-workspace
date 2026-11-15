@@ -668,14 +668,18 @@ def run(
         if digest in answered:
             continue
         attempt = ledger.reserve(digest)
+        outcomes_dir.mkdir(parents=True, exist_ok=True)
+        outcome_path = outcomes_dir / f"{digest}-{attempt}.json"
+        if os.path.lexists(outcome_path):
+            raise FileExistsError("outcome already exists for reserved attempt")
         outcome = client.evaluate(request)
         attempted += outcome.calls_made == 1
         serialized = outcome.model_dump_json()
         # API の応答がキーを反射した場合も、outcome には保存しない。
         if _contains_key(json.loads(serialized), api_key):
+            ledger.complete(attempt, "key_reflected")
             raise ValueError("outcome contains API key")
-        outcomes_dir.mkdir(parents=True, exist_ok=True)
-        with (outcomes_dir / f"{digest}-{attempt}.json").open("x", encoding="utf-8") as file:
+        with outcome_path.open("x", encoding="utf-8") as file:
             file.write(serialized)
         reason = "ok" if outcome.ok else outcome.error.kind.value if outcome.error else "unknown"
         ledger.complete(attempt, reason)

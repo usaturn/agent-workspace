@@ -302,6 +302,25 @@ def test_run_never_exceeds_budget_across_failures_and_restarts(tmp_path: Path) -
     assert sum(entry["event"] == "reserved" for entry in entries) <= BUDGET_LIMIT
     assert transport.requests
 
+    # 未完了の予約だけで残枠が必要数を下回る境界。数え漏らすと送信が始まる。
+    boundary_path = tmp_path / "boundary-budget.jsonl"
+    boundary_ledger = BudgetLedger(boundary_path)
+    request_count = sum(len(point.requests) for point in prepared.points)
+    for _ in range(BUDGET_LIMIT - request_count + 1):
+        boundary_ledger.reserve("2" * 64)
+    boundary_transport = _RunTransport(503)
+    for _ in range(3):
+        result = run(
+            prepared,
+            labels,
+            ledger=BudgetLedger(boundary_path),
+            outcomes_dir=tmp_path / "boundary-outcomes",
+            api_key="test-key",
+            transport=boundary_transport,
+        )
+        assert result.status == "insufficient_data"
+    assert not boundary_transport.requests
+
 
 def test_run_without_key_spends_no_budget(tmp_path: Path) -> None:
     prepared, labels = _run_data(20)
@@ -324,18 +343,24 @@ def test_rerun_skips_requests_already_answered(tmp_path: Path) -> None:
     prepared, labels = _run_data(20)
     transport = _RunTransport(200)
     path = tmp_path / "budget.jsonl"
-    for _ in range(2):
-        run(
-            prepared,
-            labels,
-            ledger=BudgetLedger(path),
-            outcomes_dir=tmp_path / "outcomes",
-            api_key="test-key",
-            transport=transport,
-        )
-        if _ == 0:
-            assert len(transport.requests) == 20
-            transport.requests.clear()
+    run(
+        prepared,
+        labels,
+        ledger=BudgetLedger(path),
+        outcomes_dir=tmp_path / "outcomes",
+        api_key="test-key",
+        transport=transport,
+    )
+    assert len(transport.requests) == len(prepared.points)
+    transport.requests.clear()
+    run(
+        prepared,
+        labels,
+        ledger=BudgetLedger(path),
+        outcomes_dir=tmp_path / "outcomes",
+        api_key="test-key",
+        transport=transport,
+    )
     assert not transport.requests
 
 
