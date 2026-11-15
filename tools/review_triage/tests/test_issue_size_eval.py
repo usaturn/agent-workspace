@@ -169,6 +169,24 @@ def test_send_never_exceeds_limit_across_retries_and_restart(tmp_path: Path) -> 
     assert CallLedger(ledger_path, limit=5).used() == 5
 
 
+def test_send_stops_when_ledger_is_lost_after_sending(tmp_path: Path) -> None:
+    out = make_collected(tmp_path, 2)
+    path = tmp_path / "calls.jsonl"
+    first = FakeTransport([TimeoutError()] * 4)
+    send(out, client=fake_client(first), ledger=CallLedger(path, limit=2), levels=LEVELS)
+    assert first.calls == 2
+    original = path.read_text(encoding="utf-8")
+    for damaged in (None, "", "\n".join(original.splitlines()[:2]) + "\n"):
+        if damaged is None:
+            path.unlink()
+        else:
+            path.write_text(damaged, encoding="utf-8")
+        restarted = FakeTransport([TimeoutError()] * 4)
+        with pytest.raises(LedgerError):
+            send(out, client=fake_client(restarted), ledger=CallLedger(path, limit=2), levels=LEVELS)
+        assert restarted.calls == 0
+
+
 def test_send_refuses_when_ledger_is_unreadable(tmp_path: Path) -> None:
     out = make_collected(tmp_path, 1)
     path = tmp_path / "calls.jsonl"
@@ -193,6 +211,16 @@ def test_send_skips_items_with_ok_outcome(tmp_path: Path) -> None:
     send(out, client=fake_client(transport), ledger=CallLedger(path), levels=LEVELS)
     send(out, client=fake_client(transport), ledger=CallLedger(path), levels=LEVELS)
     assert transport.calls == 1
+
+
+def test_build_state_rejects_estimates_outside_the_standard_rows() -> None:
+    metadata = "<!-- issue-format:metadata:v1 {} -->\n"
+    for row in ("| 優先度・規模 | P2／M。能動時間 2〜5 時間 |", "｜ 規模 ｜ M ｜"):
+        state = build_state(metadata + row + "\n大規模な変更\n")
+        assert state is None or (row not in state.sections["issue"] and "能動時間 2" not in state.sections["issue"])
+    standard = build_state(metadata + "| 規模 | M |\n大規模な変更\n")
+    assert standard is not None and "大規模な変更" in standard.sections["issue"]
+    assert build_state(metadata + "本文で能動時間 2〜5 時間を見込む\n") is None
 
 
 def fake_gh(path: Path):

@@ -144,14 +144,15 @@ def build_state(original_body: str) -> BuiltState | None:
     # An unclosed metadata comment must not pass through to a payload.
     if re.search(r"<!--\s*issue-format:(?:metadata:v|run-record)", body):
         return None
-    rows: tuple[tuple[str, Literal["size_row", "next_action_row"]], ...] = (
-        ("規模", "size_row"),
-        ("次の操作", "next_action_row"),
-    )
-    for name, key in rows:
-        body, count = re.subn(rf"(?m)^[ \t]*\|[ \t]*{name}[ \t]*\|[^\n]*(?:\n|$)", "", body)
-        if count:
-            removed.append(key)
+    size_row = r"(?m)^[ \t]*[|｜][^|｜\n]*規模[^|｜\n]*[|｜][^\n]*(?:\n|$)"
+    body, count = re.subn(size_row, "", body)
+    if count:
+        removed.append("size_row")
+    body, count = re.subn(r"(?m)^[ \t]*\|[ \t]*次の操作[ \t]*\|[^\n]*(?:\n|$)", "", body)
+    if count:
+        removed.append("next_action_row")
+    if re.search(size_row, body) or re.search(r"能動時間\s*\d", body):
+        return None
     if "metadata" not in removed and "size_row" not in removed:
         return None
     return BuiltState(sections={"issue": body}, removed=tuple(removed))
@@ -538,40 +539,41 @@ class CallLedger:
             raise ValueError("invalid call limit")
         self.path = path
         self.limit = limit
+        self._fresh = False
 
-    def _open(self) -> Any:
+    def _open(self, *, create: bool = False) -> Any:
+        flags = os.O_RDWR | os.O_APPEND
+        if create:
+            flags |= os.O_CREAT | os.O_EXCL
+        fd = os.open(self.path, flags, 0o600)
+        stream = os.fdopen(fd, "r+", encoding="utf-8")
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        return stream
+
+    def _read_rows(self) -> list[_Reservation | _Result]:
         try:
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
-            stream = os.fdopen(fd, "r+", encoding="utf-8")
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            return stream
-        except OSError as exc:
-            raise LedgerError("cannot open ledger") from exc
+            with self._open() as stream:
+                return _ledger_rows(stream)
+        except FileNotFoundError as exc:
+            if self._fresh:
+                return []
+            raise LedgerError("cannot read ledger") from exc
+        except (OSError, UnicodeError) as exc:
+            raise LedgerError("cannot read ledger") from exc
 
     def used(self) -> int:
-        try:
-            with self._open() as stream:
-                return sum(isinstance(row, _Reservation) for row in _ledger_rows(stream))
-        except (OSError, UnicodeError) as exc:
-            raise LedgerError("cannot read ledger") from exc
+        return sum(isinstance(row, _Reservation) for row in self._read_rows())
 
     def attempts(self, number: int) -> list[dict[str, object]]:
-        try:
-            with self._open() as stream:
-                return _attempts(_ledger_rows(stream), number)
-        except (OSError, UnicodeError) as exc:
-            raise LedgerError("cannot read ledger") from exc
+        return _attempts(self._read_rows(), number)
 
     def access_stopped(self) -> bool:
-        try:
-            with self._open() as stream:
-                return any(isinstance(row, _Result) and row.error_kind in _ACCESS for row in _ledger_rows(stream))
-        except (OSError, UnicodeError) as exc:
-            raise LedgerError("cannot read ledger") from exc
+        return any(isinstance(row, _Result) and row.error_kind in _ACCESS for row in self._read_rows())
 
     def reserve(self, number: int, payload_sha256: str, state_sha256: str) -> str | None:
         try:
-            with self._open() as stream:
+            with self._open(create=self._fresh) as stream:
+                self._fresh = False
                 rows = _ledger_rows(stream)
                 if sum(isinstance(row, _Reservation) for row in rows) >= self.limit:
                     return None
@@ -693,7 +695,31 @@ def _record_send_mode(out_dir: Path, ledger: CallLedger, mode: Literal["live", "
         raise LedgerError("send mode differs from existing records")
 
 
+def _check_send_records(out_dir: Path, ledger: CallLedger) -> None:
+    mode = out_dir / "send-mode.json"
+    outcomes = out_dir / "outcomes.jsonl"
+    hashes = out_dir / "hashes.txt"
+    traces = any(path.exists() for path in (mode, outcomes, hashes))
+    if not ledger.path.exists():
+        if traces:
+            raise LedgerError("ledger missing from existing records")
+        ledger._fresh = True  # 初回の予約だけが ledger を作成する。  # pyright: ignore[reportPrivateUsage]
+        return
+    used = ledger.used()
+    if traces and not used:
+        raise LedgerError("empty ledger with existing records")
+    try:
+        counts = [
+            len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0 for path in (outcomes, hashes)
+        ]
+    except (OSError, UnicodeError) as exc:
+        raise LedgerError("cannot read send records") from exc
+    if any(count > used for count in counts):
+        raise LedgerError("ledger has fewer reservations than send records")
+
+
 def send(out_dir: Path, *, client: SystemOneClient, ledger: CallLedger, levels: Sequence[str]) -> SendSummary:
+    _check_send_records(out_dir, ledger)
     # 明示的な transport はテスト用や差し替えの可能性があるため fake とする。
     mode: Literal["live", "fake"] = "live" if client._transport is None else "fake"  # pyright: ignore[reportPrivateUsage]
     _record_send_mode(out_dir, ledger, mode)
@@ -724,14 +750,14 @@ def send(out_dir: Path, *, client: SystemOneClient, ledger: CallLedger, levels: 
         payload = json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         payload_hash = hashlib.sha256(payload).hexdigest()
         while _eligible(attempts):
-            # 予約前に記録し、hash の保存に失敗した場合は送らない。
-            _append_line(out_dir / "hashes.txt", f"{number} {payload_hash}")
             attempt_id = ledger.reserve(number, payload_hash, item.state_sha256)
             if attempt_id is None:
                 attempts = ledger.attempts(number)
                 if not attempts:
                     unsent[number] = "stopped_by_access" if ledger.access_stopped() else "budget_exhausted"
                 break
+            # 予約後、送信前に記録する。保存に失敗しても予約は消費済みとする。
+            _append_line(out_dir / "hashes.txt", f"{number} {payload_hash}")
             outcome = client.evaluate(request)
             sent += 1
             _append_line(out_dir / "outcomes.jsonl", outcome.model_dump_json())
