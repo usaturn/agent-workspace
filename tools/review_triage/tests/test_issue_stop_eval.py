@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from tools.review_triage.issue_stop_eval import Collected, JudgmentPoint, Sentence, prepare
+from tools.review_triage.issue_stop_eval import Collected, JudgmentPoint, Sentence, prepare, split_sentences
 from tools.review_triage.models import DEFAULT_MODEL_ID
 
 
@@ -25,7 +25,18 @@ def no_external_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_secret_point_is_excluded_from_payloads() -> None:
-    token = "ghp_" + "A1" * 18
+    tokens = (
+        "ghp_" + "A1" * 18,
+        "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + "." + "c" * 15,
+        "Authorization: Bearer " + "d" * 16 + "." + "e" * 16,
+        "sk_live_" + "f" * 24,
+        "glpat-" + "g" * 24,
+        "npm_" + "h" * 36,
+        "password=" + "i" * 20,
+        "token: " + "j" * 20,
+        "aB3/" * 10,
+        "z" * 990 + " token=" + "k" * 24,
+    )
     sentinel = "SECRET-SENTINEL-9c1"
     now = datetime.now(UTC)
 
@@ -38,27 +49,32 @@ def test_secret_point_is_excluded_from_payloads() -> None:
             baseline="proceeded",
             baseline_match=None,
             candidate_reasons=(),
-            sentences=(Sentence(id="body:0", speaker="author", text=text, truncated=False),),
+            sentences=tuple(
+                Sentence(id=f"body:{index}", speaker="author", text=sentence, truncated=truncated)
+                for index, (sentence, truncated) in enumerate(split_sentences(text))
+            ),
         )
 
-    secret_point = point(1, f"{sentinel} {token}")
-    safe_point = point(2, "確認をお願いします。")
+    secret_points = tuple(point(index, f"{sentinel} {token}") for index, token in enumerate(tokens, 1))
+    safe_point = point(len(tokens) + 1, "確認をお願いします。")
     collected = Collected(
         repository="usaturn/agent-workspace",
         collected_at=now,
-        points=(secret_point, safe_point),
+        points=(*secret_points, safe_point),
         excluded=(),
         untrusted_records=0,
     )
     prepared = prepare(collected, collected_version="test", model=DEFAULT_MODEL_ID)
 
-    assert secret_point.point_id not in {item.point_id for item in prepared.points}
-    assert any(
-        item.point_id == secret_point.point_id and item.reason == "secret_suspected" for item in prepared.excluded
-    )
-    assert safe_point.point_id in {item.point_id for item in prepared.points}
+    prepared_ids = {item.point_id for item in prepared.points}
+    for secret_point in secret_points:
+        assert secret_point.point_id not in prepared_ids
+        assert any(
+            item.point_id == secret_point.point_id and item.reason == "secret_suspected" for item in prepared.excluded
+        )
+    assert safe_point.point_id in prepared_ids
     for item in prepared.points:
         for request in item.requests:
             payload = json.dumps(request.to_api_payload(), ensure_ascii=False)
             assert sentinel not in payload
-            assert token not in payload
+            assert all(token not in payload for token in tokens)
