@@ -237,6 +237,27 @@ class Fixture:
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return path
 
+    def repairable_review(self, item: dict[str, str]) -> tuple[dict[str, Any], Path]:
+        raw = raw_result([item])
+        marker = '\n  ],\n  "incomplete"'
+        assert marker in raw
+        raw = raw.replace(marker, ',\n  ],\n  "incomplete"', 1)
+        summary = self.run_external(self.scenario("repair", completed([]), raw=raw))
+        assert summary["state"] == "failed", summary
+        assert summary["recovery"] == "repairable", summary
+        return summary, Path(summary["review_dir"])
+
+    def candidate(self, summary: dict[str, Any], *, problem: str | None = None, severity: str | None = None) -> Path:
+        response = Path(summary["response_path"]).read_text(encoding="utf-8")
+        payload = json.loads(response.replace(',\n  ],\n  "incomplete"', '\n  ],\n  "incomplete"', 1))
+        if problem is not None:
+            payload["findings"][0]["problem"] = problem
+        if severity is not None:
+            payload["findings"][0]["severity"] = severity
+        path = self.tmp / "candidate.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
 
 @pytest.fixture
 def fx(tmp_path: Path) -> Fixture:
@@ -322,6 +343,53 @@ def test_ambiguous_response_is_not_completed(fx: Fixture, raw: str) -> None:
 
     assert summary["state"] == "failed"
     assert summary["recovery"] == "retryable"
+
+
+def test_repaired_trailing_comma_reaches_decide(fx: Fixture) -> None:
+    summary, review_dir = fx.repairable_review(finding("S1", "minor"))
+
+    repaired = mod.repair(review_dir, fx.candidate(summary), "末尾カンマを除いた")
+
+    assert repaired["state"] == "completed", repaired
+    assert repaired["repaired"] is True
+    repair = json.loads((review_dir / "repair.json").read_text(encoding="utf-8"))
+    assert repair["normalization"] == ["trailing_commas"]
+    assert json.loads((review_dir / "review.json").read_text(encoding="utf-8"))["state"] == "failed"
+    assert mod.decide(review_dir, fx.decisions([reject("S1")]))["next"] == "plan"
+
+
+def test_repair_refuses_a_changed_finding(fx: Fixture) -> None:
+    summary, review_dir = fx.repairable_review(finding("S1", "minor"))
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.repair(review_dir, fx.candidate(summary, severity="important"), "重要度を変えた")
+
+    assert not (review_dir / "candidate.json").exists()
+    assert not (review_dir / "repair.json").exists()
+
+
+def test_replaced_candidate_is_refused_by_decide(fx: Fixture) -> None:
+    summary, review_dir = fx.repairable_review(finding("S1", "minor"))
+    mod.repair(review_dir, fx.candidate(summary), "末尾カンマを除いた")
+    candidate_path = review_dir / "candidate.json"
+    changed = json.loads(candidate_path.read_text(encoding="utf-8"))
+    changed["findings"][0]["problem"] = "差し替えた指摘"
+    candidate_path.write_text(json.dumps(changed, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.decide(review_dir, fx.decisions([reject("S1")]))
+
+    assert not (review_dir / "decisions.json").exists()
+
+
+def test_repair_refuses_after_head_moved(fx: Fixture) -> None:
+    summary, review_dir = fx.repairable_review(finding("S1", "minor"))
+    (fx.feature / "src/a.py").write_text("a = 2\n", encoding="utf-8")
+    git(fx.feature, "add", "-A")
+    git(fx.feature, "commit", "-qm", "moved")
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.repair(review_dir, fx.candidate(summary), "末尾カンマを除いた")
 
 
 def test_secret_in_response_is_not_saved(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
