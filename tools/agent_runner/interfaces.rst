@@ -271,13 +271,25 @@ path / kind / reason / locked / prunable / protected を返す。kind は次の�
 - unavailable_before: 開始前から監査できない
 - unavailable_after: 終了後に読めず、登録は残っている（または登録を一覧できない）
 - content_changed: 内容が変わった
+- head_moved: 保護する main の clean な detached HEAD の移動を確認した
 - removed: 終了後に読めず、登録も無くなった（``git worktree remove`` などで回収された）
 
-outside_changes は、保護する checkout の観測と、どの checkout でも監査できない登録
-（unavailable_before・unavailable_after）のパス。unprotected_changes は、保護しない
-checkout の content_changed と removed のパスで、多くはほかのセッションが自分の worktree を
-変えた・回収したものである。どちらも警告として返し、runner の処理自体は止めない。
-厳密な利用側（issue-to-pr の implement_task、review-verify の dispatch の accept、
+head_moved は、対象と異なる main の登録を識別でき、開始前と停止確認後の双方で detached、
+index と tracked の実体がそれぞれの HEAD に一致し、非 ignored untracked が無く、
+移動先の HEAD が停止確認後の ``refs/remotes/origin/main`` の先端または祖先の場合に限る。
+監査は fetch や index の更新を行わない。ref が無い・読めないなど出どころを確認できない場合や、
+main で作成されたローカル commit がその履歴に無い場合は content_changed として扱う。
+status だけでなく実体を照合し、観測中の HEAD の安定も再確認する。証跡が不足する場合や、
+initialized submodule など一致を証明できない場合は content_changed として扱う。
+旧 dict や bare・対象不明、対象自身の移動には適用しない。実行中に変更して元に戻した行為の
+帰属は前後の観測から保証できない。
+
+outside_changes は、head_moved 以外の保護する checkout の観測と、どの checkout でも監査できない登録
+（unavailable_before・unavailable_after）のパス。unprotected_changes は非 blocking な観測の集合で、
+保護しない checkout の content_changed・removed と、protected のままの head_moved を含む。
+前者の多くはほかのセッションが自分の worktree を変えた・回収したものである。
+どちらも警告として返し、runner の処理自体は止めない。
+厳密な利用側（issue-to-pr の implement_task・review_spec、review-verify の dispatch の accept、
 review-fix-planning の run_roles）は outside_changes があれば受け取らず、
 unprotected_changes は理由にしない。判定は ``workspace.blocks_acceptance`` の 1 か所にある。
 protected の無い古い checkout_audit は保護として読み、unprotected_changes の無い古い結果は
