@@ -336,6 +336,9 @@ def test_trailing_comma_response_is_saved_and_marked_repairable(fx: Fixture) -> 
         '{"review_id": "a", "value": 1}\n{"review_id": "b", "value": 2}',
         '{"review_id": "a"}\n{"review_id": "b"}\n{"review_id": "a"}',
         json.dumps([completed([]), completed([])], ensure_ascii=False),
+        f"```json\n[{raw_result([])}]\n```",
+        f"[{raw_result([])},",
+        f"{raw_result([])}\n{{",
     ],
 )
 def test_ambiguous_response_is_not_completed(fx: Fixture, raw: str) -> None:
@@ -343,6 +346,35 @@ def test_ambiguous_response_is_not_completed(fx: Fixture, raw: str) -> None:
 
     assert summary["state"] == "failed"
     assert summary["recovery"] == "retryable"
+
+
+@pytest.mark.parametrize("trailing_comma", [False, True])
+def test_duplicate_keys_are_not_completed_or_repaired(fx: Fixture, trailing_comma: bool) -> None:
+    raw = raw_result([finding("S1", "important")])
+    marker = '\n  "incomplete"'
+    assert marker in raw
+    duplicated = raw.replace(marker, '\n  "findings": [],\n  "incomplete"', 1)
+    if trailing_comma:
+        duplicated = duplicated.replace("\n}", ",\n}", 1)
+
+    summary = fx.run_external(fx.scenario("a", completed([]), raw=duplicated))
+
+    assert summary["state"] == "failed"
+    assert summary["recovery"] == "retryable"
+    assert summary["findings"] is None
+    if trailing_comma:
+        with pytest.raises(mod.ReviewInputError):
+            mod.repair(Path(summary["review_dir"]), fx.result(summary, []), "重複キーを残した")
+
+
+def test_mismatched_id_with_a_missing_key_is_not_a_format_only_failure(fx: Fixture) -> None:
+    payload = {key: value for key, value in completed([]).items() if key != "incomplete"}
+    payload["review_id"] = "another-review"
+
+    summary = fx.run_external(fx.scenario("a", payload))
+
+    assert summary["state"] == "failed"
+    assert summary["recovery"] is None
 
 
 def test_repaired_trailing_comma_reaches_decide_and_rereview(fx: Fixture) -> None:
@@ -465,6 +497,24 @@ def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:
 
     assert not (mod.ledger_dir(fx.spec) / "review-2").exists()
     assert not runner_dir.exists()
+
+
+@pytest.mark.parametrize("changed", ["spec", "head"])
+def test_a_changed_request_is_not_blocked_by_a_format_only_failure(fx: Fixture, changed: str) -> None:
+    first = fx.run_external(fx.scenario("first", completed([]), raw="not JSON"))
+    assert first["state"] == "failed"
+    assert first["recovery"] == "repairable"
+    if changed == "spec":
+        fx.spec.write_bytes(fx.spec.read_bytes() + "改訂\n".encode())
+    else:
+        (fx.feature / "src/a.py").write_text("a = 2\n", encoding="utf-8")
+        git(fx.feature, "add", "-A")
+        git(fx.feature, "commit", "-qm", "moved")
+        fx.revision = git(fx.feature, "rev-parse", "HEAD")
+
+    second = fx.run_external(fx.scenario("second", completed([])))
+
+    assert second["state"] == "completed", second
 
 
 def test_repair_of_a_retry_response(fx: Fixture) -> None:

@@ -36,6 +36,7 @@ if str(ROOT) not in sys.path:
 
 from tools.agent_runner import Config, ConfigError, RunnerError, load_config, run_workflow  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
+from tools.agent_runner.adapters.json_result import first_json_object, json_object  # noqa: E402
 from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
 
@@ -428,17 +429,43 @@ def _object_end(text: str, start: int) -> int:
     return len(text)
 
 
+class _DuplicateKey(ValueError):
+    """同じ JSON object に同じキーが複数ある。"""
+
+
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise _DuplicateKey
+    return dict(pairs)
+
+
+def _has_duplicate_keys(text: str) -> bool:
+    """フェンス・末尾カンマを整えても残る重複キーがあるか。"""
+    body, _ = _outer_fence(text)
+    normalized, _ = _drop_trailing_commas(body)
+    try:
+        json.loads(normalized, object_pairs_hook=_unique_pairs)
+    except _DuplicateKey:
+        return True
+    except json.JSONDecodeError:
+        return False
+    return False
+
+
 def count_candidates(text: str) -> tuple[Literal["one", "unreadable", "ambiguous"], dict[str, object] | None]:
     """回答の object 候補を数える。読めた候補がちょうど 1 つのときだけ、その object を返す。"""
     try:
-        whole: object = json.loads(text)
+        whole: object = json.loads(text, object_pairs_hook=_unique_pairs)
+    except _DuplicateKey:
+        return "ambiguous", None
     except json.JSONDecodeError:
         pass
     else:
         if isinstance(whole, dict) and whole:
             return "one", cast(dict[str, object], whole)
         return "ambiguous", None
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs)
     found: list[dict[str, object]] = []
     broken = 0
     index = 0
@@ -449,15 +476,25 @@ def count_candidates(text: str) -> tuple[Literal["one", "unreadable", "ambiguous
         after = index + 1
         while after < len(text) and text[after].isspace():
             after += 1
-        if after >= len(text) or text[after] not in '"}':
+        if after >= len(text):
+            # 本文の終わりで切れた候補。共有抽出と同じく、回答として採用しない
+            broken += 1
+            index += 1
+            continue
+        if text[after] not in '"}':
             index += 1
             continue
         try:
             value, end = decoder.raw_decode(text, index)
+        except _DuplicateKey:
+            return "ambiguous", None
         except json.JSONDecodeError:
             # 壊れた候補の内側を別の候補として数えない（末尾カンマの 1 つの回答を候補の混在にしない）
             broken += 1
-            index = max(index + 1, _object_end(text, index))
+            end = _object_end(text, index)
+            if _has_duplicate_keys(text[index:end]):
+                return "ambiguous", None
+            index = max(index + 1, end)
             continue
         if isinstance(value, dict):
             found.append(cast(dict[str, object], value))
@@ -466,7 +503,16 @@ def count_candidates(text: str) -> tuple[Literal["one", "unreadable", "ambiguous
         return "unreadable", None
     if len(found) > 1 or broken or not found[0]:
         return "ambiguous", None
-    return "one", found[0]
+    candidate = found[0]
+    # 配列・壊れた container・途中で切れた候補を、adapter の共有抽出と同じ基準で拒否する
+    try:
+        shared = json_object(text)
+        first = first_json_object(text)
+    except Exception:
+        return "ambiguous", None
+    if shared != candidate or first != candidate:
+        return "ambiguous", None
+    return "one", candidate
 
 
 def _outer_fence(text: str) -> tuple[str, bool]:
@@ -530,8 +576,8 @@ def normalize(text: str) -> tuple[dict[str, object], list[str]] | None:
     body, fenced = _outer_fence(text)
     normalized, commas = _drop_trailing_commas(body)
     try:
-        value: object = json.loads(normalized)
-    except json.JSONDecodeError:
+        value: object = json.loads(normalized, object_pairs_hook=_unique_pairs)
+    except json.JSONDecodeError, _DuplicateKey:
         return None
     if not isinstance(value, dict):
         return None
@@ -743,6 +789,7 @@ def start(
     response: dict[str, object] | None = None
     response_reason: str | None = None
     text_result: tuple[Any | None, str | None] | None = None
+    text_candidate: dict[str, object] | None = None
     if kind.text_response:
         payload: object = None
         if len(batch.results) == 1 and batch.results[0].state == "success" and batch.results[0].attempts:
@@ -758,6 +805,7 @@ def start(
                 elif classification == "ambiguous":
                     text_result = (None, "ambiguous_response")
                 else:
+                    text_candidate = candidate
                     try:
                         text_result = (kind.result.model_validate(candidate), None)
                     except ValidationError as error:
@@ -770,7 +818,7 @@ def start(
         else:
             text_result = (None, None)
     reasons, format_reason, result = assess(
-        batch, spec_path, request.revision, expected, kind, text_result=text_result
+        batch, spec_path, request.revision, expected, kind, text_result=text_result, text_candidate=text_candidate
     )
     if response_reason is not None:
         reasons.insert(0, response_reason)
@@ -816,8 +864,13 @@ def start(
     return _summary(review_dir, record, kind)
 
 
-def _same_round_format_failure(ledger: Path, round_: int, assignment: Assignment) -> bool:
-    """同じ回・同じ担当で、形式だけの失敗が既にあるか。あれば通常の review ではなく retry を使う。"""
+def _same_round_format_failure(
+    ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, revision: str
+) -> bool:
+    """同じ回・同じ担当・同じ依頼（Spec と HEAD）で、形式だけの失敗が既にあるか。
+
+    あれば通常の review ではなく retry を使う。Spec か HEAD が変われば別の依頼として扱う。
+    """
     wanted = assignment.model_dump(mode="json")
     for review_dir in _reviews(ledger):
         request_path = review_dir / "request.json"
@@ -826,6 +879,14 @@ def _same_round_format_failure(ledger: Path, round_: int, assignment: Assignment
             continue
         request: dict[str, Any] = _read(request_path)
         if request.get("round") != round_ or request.get("assignment") != wanted:
+            continue
+        if request.get("spec_sha256") != spec_sha256:
+            continue
+        stored = request.get("request")
+        if not isinstance(stored, dict):
+            continue
+        stored_request = cast(dict[str, Any], stored)
+        if stored_request.get("revision") != revision:
             continue
         record: dict[str, Any] = _read(review_path)
         if record.get("state") == "failed" and record.get("recovery") is not None:
@@ -845,7 +906,8 @@ def review(
     def admit(spec_path: Path, assignment: Assignment) -> int:
         ledger = ledger_dir(spec_path)
         round_ = next_round(ledger)
-        if _same_round_format_failure(ledger, round_, assignment):
+        current_sha256 = _sha256(_read_spec(spec_path))
+        if _same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
             raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
         if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
             mode="json"
@@ -962,11 +1024,14 @@ def assess(
     kind: Kind = SPEC_REVIEW,
     *,
     text_result: tuple[Any | None, str | None] | None = None,
+    text_candidate: dict[str, object] | None = None,
 ) -> tuple[list[str], str | None, Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
     text_result は text 経路で保存・抽出した結果（ReviewResult か None）と形式の失敗理由。None なら
-    json 経路として payload を検証する。形式の失敗理由は、形式以外の理由が無いときだけ recovery に使う。
+    json 経路として payload を検証する。text_candidate は形式の検証に失敗したときに読めた object で、
+    形式以外の不一致・未完了を失わないために使う。形式の失敗理由は、形式以外の理由が無いときだけ
+    recovery に使う。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -992,6 +1057,8 @@ def assess(
                 reasons.append("the result does not match the review request")
             if result.status != "completed":
                 reasons.append("incomplete: the reviewer could not finish")
+        elif text_candidate is not None:
+            reasons.extend(_reported_failures(text_candidate, expected))
     else:
         # runner の payload_check で検査済み。記録の取り違えへの防御として、戻った後にもう一度確かめる
         try:
@@ -1040,6 +1107,24 @@ def _fields(error: ValidationError) -> str:
     return ", ".join(sorted(locations))
 
 
+def _reported_failures(candidate: dict[str, object], expected: tuple[str, str]) -> list[str]:
+    """形式の誤りと併存していても読める、依頼との不一致と未完了を返す。
+
+    値が文字列でない・欠けている項目は、形式の誤りとして扱う。
+    """
+    reasons: list[str] = []
+    review_id = candidate.get("review_id")
+    spec_sha256 = candidate.get("spec_sha256")
+    if (isinstance(review_id, str) and review_id != expected[0]) or (
+        isinstance(spec_sha256, str) and spec_sha256 != expected[1]
+    ):
+        reasons.append("the result does not match the review request")
+    status = candidate.get("status")
+    if isinstance(status, str) and status != "completed":
+        reasons.append("incomplete: the reviewer could not finish")
+    return reasons
+
+
 def _request_of(review_dir: Path) -> dict[str, Any]:
     path = review_dir / "request.json"
     if review_dir.is_symlink() or path.is_symlink() or not path.is_file():
@@ -1053,7 +1138,13 @@ def _verified_candidate(
 ) -> tuple[ReviewResult, list[str]]:
     """候補が依頼に合う完成した結果で、原文の正規形と値が一致することを確かめる。"""
     try:
-        result = ReviewResult.model_validate_json(candidate_bytes)
+        candidate_value = json.loads(candidate_bytes, object_pairs_hook=_unique_pairs)
+    except _DuplicateKey:
+        raise ReviewInputError("the candidate has duplicate keys") from None
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise ReviewInputError("invalid candidate") from None
+    try:
+        result = ReviewResult.model_validate(candidate_value)
     except ValidationError as error:
         raise ReviewInputError(f"invalid candidate: {_fields(error)}") from None
     if result.review_id != request["review_id"] or result.spec_sha256 != request["spec_sha256"]:
@@ -1066,10 +1157,6 @@ def _verified_candidate(
     source, normalization = normalized
     if not normalization:
         raise ReviewInputError("the candidate does not change the format")
-    try:
-        candidate_value = json.loads(candidate_bytes)
-    except json.JSONDecodeError:
-        raise ReviewInputError("invalid candidate") from None
     if candidate_value != source:
         raise ReviewInputError("the candidate changes the review")
     return result, normalization
