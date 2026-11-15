@@ -1,11 +1,14 @@
 """Issue の起票時点の本文と実行記録から評価用データを収集する。"""
 
+import argparse
 import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
+import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Sequence
@@ -15,7 +18,7 @@ from typing import Any, Literal, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from tools.review_triage.client import SystemOneClient
+from tools.review_triage.client import SystemOneClient, api_key_from_env
 from tools.review_triage.models import (
     API_ENDPOINT,
     DEFAULT_MODEL_ID,
@@ -24,6 +27,7 @@ from tools.review_triage.models import (
     ErrorKind,
     HttpRequest,
     HttpResponse,
+    ScoreAnswer,
     ScoreQuestion,
     SystemOneRequest,
     state_digest,
@@ -232,7 +236,7 @@ def _pages(gh: GhRunner, repo: str, number: int, field: str) -> list[dict[str, A
 
 
 def _choose_record(
-    comments: list[_Comment], repo: str, number: int, since: datetime
+    comments: list[_Comment], repo: str, number: int, since: datetime, *, by_start: bool = False
 ) -> tuple[Any | None, _Comment | None, ExclusionReason]:
     valid: list[tuple[datetime, Any, _Comment]] = []
     broken = False
@@ -250,7 +254,11 @@ def _choose_record(
         record = extracted.value
         if record.issue.repository != repo or record.issue.number != number:
             broken = True
-        elif record.skill == "issue-to-pr" and record.outcome == "merged" and comment.created_at >= since:
+        elif (
+            record.skill == "issue-to-pr"
+            and record.outcome == "merged"
+            and (record.started_at if by_start else comment.created_at) >= since
+        ):
             valid.append((comment.created_at, record, comment))
     if valid:
         _, record, comment = max(valid, key=lambda value: value[0])
@@ -267,6 +275,7 @@ def collect(repo: str, since: datetime, out_dir: Path, *, gh: GhRunner) -> tuple
     items: list[Item] = []
     excluded: list[Excluded] = []
     bodies: dict[int, str] = {}
+    comment_records = start_records = 0
     try:
         for raw in _rest(gh, f"repos/{repo}/issues?state=all&per_page=100"):
             issue = _Issue.model_validate(raw)
@@ -276,6 +285,9 @@ def collect(repo: str, since: datetime, out_dir: Path, *, gh: GhRunner) -> tuple
             if not any(_format.extract_block(c.body, "run-record").status != "missing" for c in comments):
                 continue
             record, comment, reason = _choose_record(comments, repo, issue.number, since)
+            start_record, _, _ = _choose_record(comments, repo, issue.number, since, by_start=True)
+            comment_records += record is not None
+            start_records += start_record is not None
             if record is None or comment is None:
                 excluded.append(Excluded(number=issue.number, reason=reason))
                 continue
@@ -346,6 +358,13 @@ def collect(repo: str, since: datetime, out_dir: Path, *, gh: GhRunner) -> tuple
             _write(out_dir / "bodies" / f"{number}.md", body)
         _write(out_dir / "items.jsonl", "".join(item.model_dump_json() + "\n" for item in items))
         _write(out_dir / "excluded.jsonl", "".join(item.model_dump_json() + "\n" for item in excluded))
+        _write(
+            out_dir / "collect.json",
+            json.dumps(
+                {"since": since.isoformat(), "comment_records": comment_records, "start_records": start_records}
+            )
+            + "\n",
+        )
     except (OSError, ValueError, KeyError, TypeError, ValidationError) as exc:
         raise CollectError("could not collect evaluation data") from exc
     return items, excluded
@@ -689,3 +708,326 @@ def send(out_dir: Path, *, client: SystemOneClient, ledger: CallLedger, levels: 
             ledger.record_result(attempt_id, outcome)
             attempts = ledger.attempts(number)
     return SendSummary(sent=sent, skipped_existing=skipped, unsent=unsent)
+
+
+Verdict = Literal["Go", "No-go", "insufficient_data", "blocked_access"]
+
+
+class ItemResult(BaseModel):
+    number: int
+    split: Literal["calibration", "heldout"]
+    status: Literal["success", "failure", "abstained", "unsent"]
+    unsent_reason: str | None = None
+    jev_level: str | None = None
+    confidence: float | None = None
+    label: str
+    actual: str
+
+
+class Metrics(BaseModel):
+    total: int
+    agree: int
+    under: int
+    over: int
+
+
+class Report(BaseModel):
+    mode: Literal["live", "fake"]
+    verdict: Verdict
+    reasons: list[str]
+    threshold: float | None
+    counts: dict[str, int]
+    heldout_label: Metrics
+    heldout_combined: Metrics
+    heldout_success_only_label: Metrics
+    heldout_success_only_combined: Metrics
+    heldout_jev_only: Metrics
+    models: list[str]
+    items: list[ItemResult]
+    notes: list[str]
+    issue_proposal: str | None
+
+
+def _prediction(result: ItemResult, threshold: float | None) -> str:
+    if threshold is not None and result.jev_level is not None and result.confidence is not None:
+        if result.confidence >= threshold:
+            return result.jev_level
+    return result.label
+
+
+def _metrics(
+    results: Sequence[ItemResult], levels: Sequence[str], threshold: float | None, *, jev: bool = False
+) -> Metrics:
+    agree = under = over = 0
+    for result in results:
+        prediction = result.jev_level if jev else _prediction(result, threshold)
+        if prediction is None:
+            raise ValueError("missing Jev prediction")
+        difference = levels.index(result.actual) - levels.index(prediction)
+        agree += difference == 0
+        under += difference > 0
+        over += difference < 0
+    return Metrics(total=len(results), agree=agree, under=under, over=over)
+
+
+def _answer(outcome: ClientOutcome, levels: Sequence[str]) -> tuple[str, float] | None:
+    if outcome.response is None:
+        return None
+    answer = outcome.response.answers.get("size")
+    if not isinstance(answer, ScoreAnswer) or not answer.probabilities:
+        return None
+    probabilities = answer.probabilities
+    if any(
+        key not in {str(i) for i in range(len(levels))} or not math.isfinite(value) or not 0 <= value <= 1
+        for key, value in probabilities.items()
+    ):
+        return None
+    index = min((int(key) for key in probabilities), key=lambda i: (-probabilities[str(i)], i))
+    return levels[index], answer.confidence
+
+
+def evaluate(out_dir: Path, *, mode: Literal["live", "fake"], levels: Sequence[str]) -> Report:
+    if not levels or len(set(levels)) != len(levels):
+        raise ValueError("invalid levels")
+    items = load_items(out_dir)
+    excluded = load_excluded(out_dir)
+    assignment = split(items)
+    numbers = [item.number for item in items] + [item.number for item in excluded]
+    if len(numbers) != len(set(numbers)):
+        raise ValueError("duplicate candidate")
+    path = out_dir / "outcomes.jsonl"
+    outcomes = (
+        [ClientOutcome.model_validate_json(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        if path.exists()
+        else []
+    )
+    selected = set(assignment.calibration + assignment.heldout)
+    latest: dict[int, ClientOutcome] = {}
+    for outcome in outcomes:
+        match = re.fullmatch(r"issue-([1-9][0-9]*)", outcome.finding_ids[0]) if outcome.purpose == "finding" else None
+        if match is None or int(match.group(1)) not in selected:
+            raise ValueError("outcome does not match assignment")
+        latest[int(match.group(1))] = outcome
+    access_stopped = any(outcome.error is not None and outcome.error.kind in _ACCESS for outcome in outcomes)
+    unsent_reason = (
+        "stopped_by_access" if access_stopped else "budget_exhausted" if len(outcomes) >= CALL_LIMIT else "not_run"
+    )
+    results: list[ItemResult] = []
+    for item in items:
+        if item.number not in selected:
+            continue
+        label = item.label_at_run.removeprefix("size: ")
+        if not item.label_at_run.startswith("size: ") or label not in levels or item.actual_size not in levels:
+            raise ValueError("invalid item size")
+        outcome = latest.get(item.number)
+        answer = _answer(outcome, levels) if outcome is not None and outcome.ok else None
+        status: Literal["success", "failure", "abstained", "unsent"] = (
+            "unsent" if outcome is None else "failure" if not outcome.ok else "success" if answer else "abstained"
+        )
+        results.append(
+            ItemResult(
+                number=item.number,
+                split="calibration" if item.number in assignment.calibration else "heldout",
+                status=status,
+                unsent_reason=unsent_reason if outcome is None else None,
+                jev_level=answer[0] if answer else None,
+                confidence=answer[1] if answer else None,
+                label=label,
+                actual=item.actual_size,
+            )
+        )
+    calibration = [r for r in results if r.split == "calibration"]
+    heldout = [r for r in results if r.split == "heldout"]
+    base = _metrics(calibration, levels, None)
+    threshold: float | None = None
+    best = base.agree
+    for candidate in (0.9, 0.8, 0.7, 0.6, 0.5, 0.0):
+        metric = _metrics(calibration, levels, candidate)
+        if metric.under <= base.under and metric.agree > best:
+            best, threshold = metric.agree, candidate
+    label_metric = _metrics(heldout, levels, None)
+    combined = _metrics(heldout, levels, threshold)
+    successful = [r for r in heldout if r.status == "success"]
+    attempted = [latest[r.number] for r in results if r.number in latest]
+    access_kinds = _ACCESS | _RETRYABLE
+    blocked = (
+        bool(attempted)
+        and all(o.error is not None and o.error.kind in access_kinds for o in attempted)
+        and all(r.unsent_reason in {"stopped_by_access", "budget_exhausted"} for r in results if r.status == "unsent")
+    )
+    reasons: list[str] = []
+    if blocked:
+        verdict: Verdict = "blocked_access"
+        client_count = sum(
+            o.error is not None
+            and o.error.kind in {ErrorKind.NO_KEY, ErrorKind.AUTH, ErrorKind.TLS, ErrorKind.REDIRECT}
+            for o in attempted
+        )
+        reasons.append(
+            f"アクセス失敗: クライアント側 {client_count} 件、接続・サーバ側 {len(attempted) - client_count} 件"
+        )
+    elif sum(r.status == "success" for r in calibration) < 8 or len(successful) < 15:
+        verdict = "insufficient_data"
+        reasons.append("成功件数が較正 8 件または held-out 15 件に満たない")
+    elif (
+        combined.agree * 100 >= 57 * combined.total
+        and (combined.agree - label_metric.agree) * 100 >= 15 * combined.total
+        and combined.under <= label_metric.under
+        and combined.under * 50 <= 7 * combined.total
+    ):
+        verdict = "Go"
+        reasons.append("一致率と過小の条件をすべて満たした")
+    else:
+        verdict = "No-go"
+        reasons.append("一致率または過小の条件を満たさない")
+    counts = {
+        "candidates": len(numbers),
+        "excluded": len(excluded),
+        "unselected": len(assignment.unselected),
+        "calibration": len(assignment.calibration),
+        "heldout": len(assignment.heldout),
+    }
+    for status_name in ("success", "failure", "abstained", "unsent"):
+        counts[status_name] = sum(r.status == status_name for r in results)
+    for entry in excluded:
+        counts[entry.reason] = counts.get(entry.reason, 0) + 1
+    if counts["candidates"] != counts["excluded"] + counts["unselected"] + counts["calibration"] + counts[
+        "heldout"
+    ] or counts["calibration"] + counts["heldout"] != sum(
+        counts[s] for s in ("success", "failure", "abstained", "unsent")
+    ):
+        raise ValueError("candidate counts do not balance")
+    metadata_path = out_dir / "collect.json"
+    if metadata_path.exists():
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        since = datetime.fromisoformat(metadata["since"])
+        if since.tzinfo is None:
+            raise ValueError("naive collection date")
+        comment_count = metadata["comment_records"]
+        start_count = metadata["start_records"]
+        if not isinstance(comment_count, int) or not isinstance(start_count, int):
+            raise ValueError("invalid collection counts")
+        notes = [
+            f"対象記録のある候補: コメント投稿日時 {comment_count} 件、実行開始日時 {start_count} 件"
+            f"（差 {comment_count - start_count:+d} 件）。"
+        ]
+    else:
+        notes = ["collect の since が記録されていないため、開始日時との差は集計できない。"]
+    return Report(
+        mode=mode,
+        verdict=verdict,
+        reasons=reasons,
+        threshold=threshold,
+        counts=counts,
+        heldout_label=label_metric,
+        heldout_combined=combined,
+        heldout_success_only_label=_metrics(successful, levels, None),
+        heldout_success_only_combined=_metrics(successful, levels, threshold),
+        heldout_jev_only=_metrics(successful, levels, 0.0, jev=True),
+        models=sorted({o.response.model for o in outcomes if o.response is not None}),
+        items=results,
+        notes=notes,
+        issue_proposal=(
+            "目的: 規模見積もりの補助。作るもの: issue-authoring の既定 OFF の助言。"
+            "対象外: 自動ラベル変更。受け入れ条件: 明示時のみ助言し、既存の起票を妨げない。"
+            if verdict == "Go"
+            else None
+        ),
+    )
+
+
+def render_markdown(report: Report) -> str:
+    lines = [
+        f"## Jev 規模見積もり評価: {report.verdict}",
+        "",
+        *report.reasons,
+        f"mode: {report.mode}",
+        f"閾値: {report.threshold if report.threshold is not None else '常にラベル'}",
+        "",
+        "### 件数",
+    ]
+    lines.extend(f"- {key}: {value}" for key, value in report.counts.items())
+    lines += ["", "### held-out 指標", "| 指標 | 一致 | 過小 | 過大 | 件数 |", "| --- | --- | --- | --- | --- |"]
+    for name, metric in (
+        ("ラベル", report.heldout_label),
+        ("併用", report.heldout_combined),
+        ("成功のみ ラベル", report.heldout_success_only_label),
+        ("成功のみ 併用", report.heldout_success_only_combined),
+        ("Jev 単独", report.heldout_jev_only),
+    ):
+        rate = f"{metric.agree / metric.total:.1%}" if metric.total else "—"
+        lines.append(f"| {name} | {metric.agree} ({rate}) | {metric.under} | {metric.over} | {metric.total} |")
+    lines += ["", "基準: 一致 21/50 (42%)、過小 7/50 (14%)。", f"モデル: {', '.join(report.models) or 'なし'}"]
+    for result in report.items:
+        if result.status != "success":
+            lines.append(
+                f"- issue-{result.number}: {result.status}"
+                + (f" ({result.unsent_reason})" if result.unsent_reason else "")
+            )
+    lines.extend(report.notes)
+    if report.mode == "fake":
+        lines.append("fake の応答は精度として扱わない。")
+    if report.issue_proposal:
+        lines += ["", "### 別 Issue 案", report.issue_proposal]
+    return "\n".join(lines) + "\n"
+
+
+def _gh(args: Sequence[str]) -> str:
+    result = subprocess.run(["gh", *args], check=True, capture_output=True, text=True)
+    return result.stdout
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Issue 規模見積もりの評価")
+    commands = parser.add_subparsers(dest="command", required=True)
+    collect_parser = commands.add_parser("collect")
+    collect_parser.add_argument("--repo", required=True)
+    collect_parser.add_argument("--since", required=True)
+    collect_parser.add_argument("--out-dir", required=True, type=Path)
+    send_parser = commands.add_parser("send")
+    send_parser.add_argument("--out-dir", required=True, type=Path)
+    send_parser.add_argument("--ledger", required=True, type=Path)
+    transport = send_parser.add_mutually_exclusive_group(required=True)
+    transport.add_argument("--live", action="store_true")
+    transport.add_argument("--fake-responses", type=Path)
+    eval_parser = commands.add_parser("evaluate")
+    eval_parser.add_argument("--out-dir", required=True, type=Path)
+    eval_parser.add_argument("--report-dir", required=True, type=Path)
+    eval_parser.add_argument("--mode", choices=("live", "fake"), default="live")
+    args = parser.parse_args(argv)
+    try:
+        levels = size_levels("usaturn/agent-workspace")
+        if args.command == "collect":
+            since = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            collect(args.repo, since, args.out_dir, gh=_gh)
+        elif args.command == "send":
+            fake = args.fake_responses is not None
+            client = SystemOneClient(
+                api_key="fake-key" if fake else api_key_from_env(),
+                model=DEFAULT_MODEL_ID,
+                transport=FakeTransport(load_fake_responses(args.fake_responses)) if fake else None,
+                max_calls=CALL_LIMIT,
+            )
+            send(args.out_dir, client=client, ledger=CallLedger(args.ledger), levels=levels)
+        else:
+            report = evaluate(args.out_dir, mode=args.mode, levels=levels)
+            args.report_dir.mkdir(mode=0o700)
+            _write(args.report_dir / "report.json", report.model_dump_json(indent=2) + "\n")
+            _write(args.report_dir / "report.md", render_markdown(report))
+        return 0
+    except (
+        CollectError,
+        LedgerError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.SubprocessError,
+        StopIteration,
+    ) as exc:
+        print(f"error: {type(exc).__name__}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

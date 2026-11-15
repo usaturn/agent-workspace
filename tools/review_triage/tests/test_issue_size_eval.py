@@ -15,6 +15,7 @@ from tools.review_triage.issue_size_eval import (
     LedgerError,
     build_state,
     collect,
+    evaluate,
     send,
     size_levels,
 )
@@ -49,7 +50,66 @@ def make_collected(tmp_path: Path, count: int) -> Path:
         items.append(item.model_dump_json())
         (out / "bodies" / f"{number}.md").write_text(body, encoding="utf-8")
     (out / "items.jsonl").write_text("\n".join(items) + "\n", encoding="utf-8")
+    (out / "excluded.jsonl").write_text("", encoding="utf-8")
     return out
+
+
+def test_evaluate_counts_every_assigned_item(tmp_path: Path) -> None:
+    out = make_collected(tmp_path, 30)
+    (out / "excluded.jsonl").write_text(
+        "\n".join(
+            json.dumps({"number": n, "reason": reason})
+            for n, reason in [(900, "origin_unavailable"), (901, "secret_suspected")]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rows: list[str] = []
+    for number in range(1, 24):
+        response = {
+            "model": "fake",
+            "answers": {
+                "size": {
+                    "type": "score",
+                    "score": 0,
+                    "confidence": 0.8,
+                    "probabilities": None if number == 23 else {"0": 1.0},
+                }
+            },
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        rows.append(
+            json.dumps(
+                {
+                    "ok": number not in (21, 22),
+                    "response": response if number not in (21, 22) else None,
+                    "error": {"kind": "invalid_request", "message": "failure", "retryable": False}
+                    if number in (21, 22)
+                    else None,
+                    "model_requested": DEFAULT_MODEL_ID,
+                    "request_sha256": "0" * 64,
+                    "purpose": "finding",
+                    "finding_ids": [f"issue-{number}"],
+                    "calls_made": 1,
+                }
+            )
+        )
+    (out / "outcomes.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    report = evaluate(out, mode="fake", levels=LEVELS)
+    c = report.counts
+    assert c["candidates"] == c["excluded"] + c["unselected"] + c["calibration"] + c["heldout"] == 32
+    assert c["calibration"] + c["heldout"] == c["success"] + c["failure"] + c["abstained"] + c["unsent"]
+    assert (c["failure"], c["abstained"], c["unsent"]) == (2, 1, 7)
+    assert report.heldout_combined.total == c["heldout"]
+
+
+def test_evaluate_reports_blocked_access_after_no_key_stop(tmp_path: Path) -> None:
+    out = make_collected(tmp_path, 3)
+    client = SystemOneClient(api_key=None, model=DEFAULT_MODEL_ID, transport=FakeTransport([]), max_calls=1000)
+    send(out, client=client, ledger=CallLedger(tmp_path / "calls.jsonl"), levels=LEVELS)
+    report = evaluate(out, mode="fake", levels=LEVELS)
+    assert report.verdict == "blocked_access"
+    assert sum(item.unsent_reason == "stopped_by_access" for item in report.items) == 2
 
 
 def fake_client(transport: FakeTransport) -> SystemOneClient:
