@@ -200,7 +200,7 @@ def prepare(
     model: str = DEFAULT_MODEL_ID,
 ) -> Prepared:
     if record.exclusion is not None or record.original_body is None:
-        return Prepared(number=record.number, request=None, exclusion="original_body_unavailable")
+        return Prepared(number=record.number, request=None, exclusion=record.exclusion or "original_body_unavailable")
     body = sanitize_body(record.original_body)
     if scan(body):
         return Prepared(number=record.number, request=None, exclusion="secret_suspected")
@@ -471,8 +471,9 @@ class RunSummary(BaseModel):
 def select_targets(records: Sequence[IssueRecord], limit: int) -> list[int]:
     if limit < 0:
         raise ValueError("negative selection limit")
+    eligible = (record for record in records if record.exclusion is None and record.original_body is not None)
     return [
-        record.number for record in sorted(records, key=lambda r: (not any(r.corrected.values()), -r.number))[:limit]
+        record.number for record in sorted(eligible, key=lambda r: (not any(r.corrected.values()), -r.number))[:limit]
     ]
 
 
@@ -484,17 +485,24 @@ def run(
     *,
     scan: SecretScanner,
 ) -> RunSummary:
-    selected = select_targets(records, ISSUE_CAP)
     by_number = {record.number: record for record in records}
     if len(by_number) != len(records):
         raise ValueError("duplicate issue number")
+    prepared = {record.number: prepare(record, questions, scan=scan) for record in records}
+    excluded = {
+        number: item.exclusion or "original_body_unavailable"
+        for number, item in prepared.items()
+        if item.request is None
+    }
+    selected = select_targets([record for record in records if record.number not in excluded], ISSUE_CAP)
     selection_path = ledger.private_dir / "selection.json"
     if selection_path.exists():
         if json.loads(selection_path.read_text(encoding="utf-8")) != selected:
             raise ValueError("selection differs from previous run")
     else:
         _write_new_json(selection_path, selected)
-    summary = RunSummary(selected=selected, evaluated=[], failed={}, not_sent={}, excluded={})
+    summary = RunSummary(selected=selected, evaluated=[], failed={}, not_sent={}, excluded=excluded)
+    _save_summary(ledger.private_dir, summary)
     try:
         attempted = ledger.attempted_issues()
     except LedgerUnavailable as exc:
@@ -509,12 +517,10 @@ def run(
         if stopped:
             summary.not_sent[number] = "stopped_access"
             continue
-        prepared = prepare(by_number[number], questions, scan=scan)
-        if prepared.request is None:
-            summary.excluded[number] = prepared.exclusion or "original_body_unavailable"
-            continue
+        request = prepared[number].request
+        assert request is not None
         try:
-            outcome = ledger.send(number, 1, prepared.request, client)
+            outcome = ledger.send(number, 1, request, client)
             if outcome is None:
                 already_attempted = number in ledger.attempted_issues()
                 summary.not_sent[number] = "already_attempted" if already_attempted else "cap_reached"
@@ -539,7 +545,7 @@ def run(
             }
         ):
             try:
-                retry = ledger.send(number, 2, prepared.request, client)
+                retry = ledger.send(number, 2, request, client)
             except LedgerUnavailable as exc:
                 assert outcome.error is not None
                 summary.failed[number] = outcome.error.kind.value
@@ -556,7 +562,10 @@ def run(
             summary.evaluated.append(number)
         else:
             assert outcome.error is not None
-            summary.failed[number] = outcome.error.kind.value
+            if outcome.calls_made == 0:
+                summary.not_sent[number] = outcome.error.kind.value
+            else:
+                summary.failed[number] = outcome.error.kind.value
             if outcome.error.kind in (ErrorKind.AUTH, ErrorKind.NO_KEY):
                 stopped = True
     _save_summary(ledger.private_dir, summary)
@@ -807,25 +816,27 @@ def aggregate(records: Sequence[IssueRecord], private_dir: Path) -> Report:
     by_number = {record.number: record for record in records}
     if len(by_number) != len(records):
         raise ValueError("duplicate issue number")
-    selected = select_targets(records, ISSUE_CAP)
     selection_path = private_dir / "selection.json"
-    if selection_path.exists() and json.loads(selection_path.read_text(encoding="utf-8")) != selected:
-        raise ValueError("selection differs from dataset")
     summaries = [
         RunSummary.model_validate_json(path.read_text(encoding="utf-8"))
         for path in sorted(private_dir.glob("run-*.json"))
     ]
+    exclusions = {
+        record.number: record.exclusion or "original_body_unavailable"
+        for record in records
+        if record.exclusion is not None or record.original_body is None
+    }
+    for summary in summaries:
+        exclusions.update(summary.excluded)
+    selected = select_targets([record for record in records if record.number not in exclusions], ISSUE_CAP)
+    if selection_path.exists() and json.loads(selection_path.read_text(encoding="utf-8")) != selected:
+        raise ValueError("selection differs from dataset")
     if any(summary.selected != selected for summary in summaries):
         raise ValueError("run selection differs from dataset")
     reasons: dict[int, str] = {}
-    exclusions = {record.number: record.exclusion for record in records if record.exclusion is not None}
     for summary in summaries:
         reasons.update(summary.not_sent)
-        reasons.update(summary.excluded)
         reasons.update(summary.failed)
-        for number in (*summary.evaluated, *summary.failed):
-            exclusions.pop(number, None)
-        exclusions.update(summary.excluded)
     ledger = SendLedger(private_dir)
     rows = ledger.read_rows()
     consumed = _consumed_reservations(rows)
@@ -864,7 +875,7 @@ def aggregate(records: Sequence[IssueRecord], private_dir: Path) -> Report:
             models.add(outcome.response.model)
     not_sent = {number: reasons.get(number, "not_sent") for number in selected if number not in attempts}
     for row in rows:
-        if isinstance(row, _Result) and row.calls_made == 0 and row.number in not_sent:
+        if isinstance(row, _Result) and row.calls_made == 0 and row.number in not_sent and row.number not in reasons:
             not_sent[row.number] = row.error_kind or "not_sent"
     counts = {
         "collected": len(records),
@@ -925,18 +936,24 @@ def aggregate(records: Sequence[IssueRecord], private_dir: Path) -> Report:
         for stat in fam.bands.values():
             stat.rate = stat.matched / stat.count if stat.count else None
         corrected = sum(fam.corrected_bands.values())
+        high = fam.bands["high"]
+        low_corrected = fam.corrected_bands["low"]
         if blocked:
             fam.verdict = "blocked_access"
-            fam.reasons.append("評価できた件がなく、認証または接続に失敗")
-        elif fam.bands["high"].count < 10 or corrected < 3:
+            fam.reasons.append("評価できた件が 0 件で、認証または接続に失敗")
+        elif high.count < 10 or corrected < 3:
             fam.verdict = "insufficient_data"
-            fam.reasons.append("高い帯または評価できた直した件が不足")
-        elif cast(float, fam.bands["high"].rate) < 0.9 or fam.corrected_bands["low"] * 2 <= corrected:
+        elif cast(float, high.rate) < 0.9 or low_corrected * 2 <= corrected:
             fam.verdict = "No-go"
-            fam.reasons.append("高い帯の一致率または直した件の低い帯の割合が基準未達")
         else:
             fam.verdict = "Go"
-            fam.reasons.append("高い帯の一致率と直した件の低い帯の割合が基準を満たす")
+        rate = f"{high.rate:.1%}" if high.rate is not None else "算出不可"
+        fam.reasons.extend(
+            [
+                f"高い帯: {high.count} 件（必要 10 件以上）、一致率 {rate}（必要 90% 以上）",
+                f"評価できた直した件: {corrected} 件（必要 3 件以上）、低い帯 {low_corrected} 件（必要 過半数）",
+            ]
+        )
         families[family] = fam
     rank: dict[Verdict, int] = {"Go": 0, "No-go": 1, "insufficient_data": 2, "blocked_access": 3}
     triage_count = sum(record.triage_needed for record in records)
@@ -963,8 +980,10 @@ def render_markdown(report: Report) -> str:
         for band, stat in fam.bands.items():
             rate = f"{stat.rate:.1%}" if stat.rate is not None else "—"
             lines.append(f"- {band}: {stat.count} 件、一致 {stat.matched} 件、{rate}")
-        lines.append(f"- 系統の除外: {fam.excluded}")
-        lines.append(f"- 直した件: {fam.corrected_bands}、評価できなかった件: {fam.corrected_not_evaluated}")
+        excluded = "、".join(f"{reason}: {count} 件" for reason, count in sorted(fam.excluded.items())) or "なし"
+        corrected = "、".join(f"{band}: {count} 件" for band, count in fam.corrected_bands.items())
+        lines.append(f"- 系統の除外: {excluded}")
+        lines.append(f"- 直した件: {corrected}、評価できなかった件: {fam.corrected_not_evaluated} 件")
         lines.append(f"- 棄権: {fam.abstained} 件（一致 {fam.abstained_matched} 件）")
     lines.extend(["", f"モデル: {', '.join(report.models) or 'なし'}", f"質問の版: {report.question_set_version}"])
     lines.extend(f"入力の不足: {gap}" for gap in report.input_gaps)
@@ -991,7 +1010,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         root = Path(__file__).resolve().parents[2]
         questions = build_questions(load_label_definitions(root))
         client = SystemOneClient(api_key=api_key_from_env(), model=DEFAULT_MODEL_ID)
-        run(records, ledger, client, questions, scan=gitleaks_scan)
+        summary = run(records, ledger, client, questions, scan=gitleaks_scan)
+        print(
+            f"選択: {len(summary.selected)} 件、評価: {len(summary.evaluated)} 件、"
+            f"失敗: {len(summary.failed)} 件、未送信: {len(summary.not_sent)} 件"
+        )
+        for label, entries in (("失敗", summary.failed), ("未送信", summary.not_sent)):
+            for reason in sorted(set(entries.values())):
+                print(f"  {label} {reason}: {sum(value == reason for value in entries.values())} 件")
+        if summary.failed or {"stopped_access", "auth", "no_key"} & set(summary.not_sent.values()):
+            return 1
     else:
         report = aggregate(records, args.private_dir)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")

@@ -241,6 +241,10 @@ def test_aggregate_accounts_for_every_selected_issue(tmp_path: Path) -> None:
     summary = run(records, SendLedger(tmp_path, cap=33), MixedEvaluator(), sample_questions(), scan=lambda _t: False)
     report = aggregate(records, tmp_path)
     assert report.counts["selected"] == len(summary.selected)
+    assert report.counts["excluded"] == 1
+    assert report.counts["excluded:original_body_unavailable"] == 1
+    assert records[4].number not in summary.selected
+    assert records[4].number not in summary.not_sent
     assert (
         report.counts["selected"] == report.counts["evaluated"] + report.counts["failed"] + report.counts["not_sent"]
     )
