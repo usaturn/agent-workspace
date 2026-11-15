@@ -142,7 +142,10 @@ priority: 'P2'、priority:　P2、ラベルはpriority: P2
             assert request.state == state
             return super().evaluate(request)
 
-    leaking = record_with_body("## 詳細\n| 優先度 | P2 |\n", number=2)
+    leaking = record_with_body("", number=2)
+    leaking = leaking.model_copy(
+        update={"original_body": f"## 詳細\n| **`priority`**       | **`{leaking.filing_labels['priority']}`** |\n"}
+    )
     rejected = prepare(leaking, sample_questions(), scan=lambda _text: False)
     assert rejected.request is None and rejected.exclusion == "leak_detected"
 

@@ -208,7 +208,7 @@ def prepare(
     for labels in (record.filing_labels, record.final_labels):
         for family, value in labels.items():
             if value and re.search(
-                rf"(?:{_LEAK_FAMILIES[family]})[^\w\r\n]{{0,8}}(?<!\w){re.escape(value)}(?!\w)",
+                rf"(?:{_LEAK_FAMILIES[family]})[^\w\r\n]*(?<!\w){re.escape(value)}(?!\w)",
                 body,
                 re.IGNORECASE,
             ):
