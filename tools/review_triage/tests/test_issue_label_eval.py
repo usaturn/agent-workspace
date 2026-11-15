@@ -162,6 +162,22 @@ def test_cap_holds_across_retries_and_restart(tmp_path: Path) -> None:
     assert not (runs[0] & runs[1]) and not (runs[0] & runs[2]) and not (runs[1] & runs[2])
 
 
+def test_contradictory_zero_calls_keeps_reservation_across_restart(tmp_path: Path) -> None:
+    class ContradictoryEvaluator(FakeEvaluator):
+        def evaluate(self, request: SystemOneRequest) -> ClientOutcome:
+            return super().evaluate(request).model_copy(update={"calls_made": 0})
+
+    records = [record_with_body("本文", number=n) for n in (1, 2)]
+    sent = ContradictoryEvaluator()
+    with pytest.raises(RuntimeError):
+        run(records, SendLedger(tmp_path, cap=1), sent, sample_questions(), scan=lambda _t: False)
+
+    again = FakeEvaluator()
+    run(records, SendLedger(tmp_path, cap=1), again, sample_questions(), scan=lambda _t: False)
+    assert sent.calls == 1
+    assert again.calls == 0
+
+
 def test_pre_send_rejection_does_not_consume_budget_or_block_restart(tmp_path: Path) -> None:
     class NoKeyEvaluator(FakeEvaluator):
         def evaluate(self, request: SystemOneRequest) -> ClientOutcome:

@@ -36,6 +36,16 @@ FAMILIES: tuple[Family, ...] = ("type", "priority", "source")
 FILING_WINDOW_SECONDS = 600
 QUESTION_SET_VERSION = "issue-label-v1"
 ISSUE_CAP = 33
+_PRE_SEND_ERRORS = frozenset(
+    kind.value
+    for kind in (
+        ErrorKind.NO_KEY,
+        ErrorKind.TOO_LARGE,
+        ErrorKind.INVALID_REQUEST,
+        ErrorKind.NOT_ALLOWED,
+        ErrorKind.CALL_BUDGET,
+    )
+)
 
 
 class IssueRecord(BaseModel):
@@ -268,6 +278,10 @@ def _read_budget(stream: IO[str]) -> list[_Reserved | _Result]:
                 or key in results
                 or reservations[key].payload_sha256 != result.request_sha256
                 or result.ok != (result.error_kind is None)
+                or (
+                    result.calls_made == 0
+                    and (result.ok or result.request_id is not None or result.error_kind not in _PRE_SEND_ERRORS)
+                )
             ):
                 raise ValueError("invalid result for reservation")
             results.add(key)
@@ -402,6 +416,13 @@ class SendLedger:
             outcome = client.evaluate(request)
             if outcome.request_sha256 != payload_hash:
                 raise RuntimeError("client request hash mismatch")
+            if outcome.calls_made == 0 and (
+                outcome.ok
+                or outcome.response is not None
+                or outcome.error is None
+                or outcome.error.kind.value not in _PRE_SEND_ERRORS
+            ):
+                raise RuntimeError("contradictory zero-call outcome")
             result = _Result(
                 event="result",
                 number=number,
@@ -483,7 +504,12 @@ def run(
                 summary.not_sent[number] = "already_attempted" if already_attempted else "cap_reached"
                 continue
         except LedgerUnavailable as exc:
-            summary.not_sent.update(dict.fromkeys(selected[index:], exc.reason))
+            summary.not_sent.update(
+                {
+                    remaining: "already_attempted" if remaining in attempted else exc.reason
+                    for remaining in selected[index:]
+                }
+            )
             break
         if (
             outcome.error
@@ -501,7 +527,12 @@ def run(
             except LedgerUnavailable as exc:
                 assert outcome.error is not None
                 summary.failed[number] = outcome.error.kind.value
-                summary.not_sent.update(dict.fromkeys(selected[index + 1 :], exc.reason))
+                summary.not_sent.update(
+                    {
+                        remaining: "already_attempted" if remaining in attempted else exc.reason
+                        for remaining in selected[index + 1 :]
+                    }
+                )
                 break
             if retry is not None:
                 outcome = retry
