@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -10,11 +11,22 @@ from tools.review_triage.issue_label_eval import (
     Family,
     IssueRecord,
     ScanUnavailable,
+    SendLedger,
     build_questions,
     build_record,
     prepare,
+    run,
 )
-from tools.review_triage.models import Question, state_digest
+from tools.review_triage.models import (
+    ClientError,
+    ClientOutcome,
+    ErrorKind,
+    Question,
+    SystemOneRequest,
+    SystemOneResponse,
+    Usage,
+    state_digest,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "issue_label_eval"
 
@@ -44,10 +56,10 @@ def test_edited_issue_whose_latest_diff_differs_from_body_is_not_trusted() -> No
     assert record.exclusion == "original_body_unavailable"
 
 
-def record_with_body(body: str) -> IssueRecord:
+def record_with_body(body: str, *, number: int = 1) -> IssueRecord:
     labels: dict[Family, str | None] = {"type": "feature", "priority": "P2", "source": "planned"}
     return IssueRecord(
-        number=1,
+        number=number,
         created_at="2026-01-01T00:00:00Z",
         original_body=body,
         exclusion=None,
@@ -88,6 +100,66 @@ def test_detected_secret_is_not_sent() -> None:
     prepared = prepare(record_with_body("本文"), sample_questions(), scan=lambda _text: True)
     assert prepared.request is None
     assert prepared.exclusion == "secret_suspected"
+
+
+class SimulatedCrash(Exception):
+    pass
+
+
+class FakeEvaluator:
+    def __init__(self, *, fail_first_with: ErrorKind | None = None, raise_on_call: int | None = None) -> None:
+        self.fail_first_with = fail_first_with
+        self.raise_on_call = raise_on_call
+        self.issue_numbers: list[int] = []
+        self.calls = 0
+
+    def evaluate(self, request: SystemOneRequest) -> ClientOutcome:
+        number = int(request.finding_ids[0].removeprefix("issue-"))
+        self.calls += 1
+        previous = number in self.issue_numbers
+        self.issue_numbers.append(number)
+        if self.calls == self.raise_on_call:
+            raise SimulatedCrash
+        digest = hashlib.sha256(
+            json.dumps(request.to_api_payload(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        error = (
+            ClientError(kind=self.fail_first_with, message="failure", retryable=True)
+            if self.fail_first_with is not None and not previous
+            else None
+        )
+        return ClientOutcome(
+            ok=error is None,
+            response=SystemOneResponse(model=request.model, answers={}, usage=Usage(input_tokens=0, output_tokens=0))
+            if error is None
+            else None,
+            error=error,
+            model_requested=request.model,
+            request_sha256=digest,
+            purpose=request.purpose,
+            finding_ids=request.finding_ids,
+            calls_made=1,
+        )
+
+
+def test_cap_holds_across_retries_and_restart(tmp_path: Path) -> None:
+    records = [record_with_body(f"本文 {n}", number=n) for n in range(1, 41)]
+    flaky = FakeEvaluator(fail_first_with=ErrorKind.TIMEOUT)
+    run(records, SendLedger(tmp_path, cap=2), flaky, sample_questions(), scan=lambda _t: False)
+
+    crash = FakeEvaluator(raise_on_call=1)
+    with pytest.raises(SimulatedCrash):
+        run(records, SendLedger(tmp_path, cap=4), crash, sample_questions(), scan=lambda _t: False)
+
+    again = FakeEvaluator()
+    run(records, SendLedger(tmp_path, cap=5), again, sample_questions(), scan=lambda _t: False)
+
+    total_calls = flaky.calls + crash.calls + again.calls
+    assert total_calls == 5
+    lines = (tmp_path / "budget.jsonl").read_text(encoding="utf-8").splitlines()
+    assert sum(json.loads(line)["event"] == "reserved" for line in lines) == total_calls
+    runs = [set(flaky.issue_numbers), set(crash.issue_numbers), set(again.issue_numbers)]
+    assert not (runs[0] & runs[1]) and not (runs[0] & runs[2]) and not (runs[1] & runs[2])
 
 
 def test_unavailable_scanner_stops_instead_of_sending() -> None:

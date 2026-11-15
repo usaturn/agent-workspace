@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -13,7 +14,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import IO, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,6 +22,8 @@ from tools.review_triage.models import (
     DEFAULT_MODEL_ID,
     STATE_CHAR_LIMIT,
     ChoiceQuestion,
+    ClientOutcome,
+    ErrorKind,
     NoulQuestion,
     Question,
     ScoreQuestion,
@@ -32,6 +35,7 @@ Family = Literal["type", "priority", "source"]
 FAMILIES: tuple[Family, ...] = ("type", "priority", "source")
 FILING_WINDOW_SECONDS = 600
 QUESTION_SET_VERSION = "issue-label-v1"
+ISSUE_CAP = 33
 
 
 class IssueRecord(BaseModel):
@@ -203,6 +207,279 @@ def prepare(
         finding_ids=(f"issue-{record.number}",),
     )
     return Prepared(number=record.number, request=request, exclusion=None)
+
+
+class Evaluator(Protocol):
+    def evaluate(self, request: SystemOneRequest) -> ClientOutcome: ...
+
+
+class _Reserved(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    event: Literal["reserved"]
+    number: int = Field(ge=1)
+    attempt: int = Field(ge=1, le=2)
+    payload_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    state_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    timestamp: str
+
+
+class _Result(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    event: Literal["result"]
+    number: int = Field(ge=1)
+    attempt: int = Field(ge=1, le=2)
+    ok: bool
+    error_kind: str | None
+    request_id: str | None
+    model: str
+    request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _read_budget(stream: IO[str]) -> list[_Reserved | _Result]:
+    stream.seek(0)
+    text = stream.read()
+    if text and not text.endswith("\n"):
+        raise ValueError("incomplete budget record")
+    rows: list[_Reserved | _Result] = []
+    reservations: dict[tuple[int, int], _Reserved] = {}
+    results: set[tuple[int, int]] = set()
+    for line in text.splitlines():
+        data: object = json.loads(line)
+        if not isinstance(data, dict):
+            raise ValueError("invalid budget record")
+        data = cast(dict[str, object], data)
+        if data.get("event") == "reserved":
+            reservation = _Reserved.model_validate(data)
+            key = (reservation.number, reservation.attempt)
+            if key in reservations or (reservation.attempt == 2 and (reservation.number, 1) not in results):
+                raise ValueError("duplicate or out-of-order reservation")
+            reservations[key] = reservation
+            rows.append(reservation)
+        elif data.get("event") == "result":
+            result = _Result.model_validate(data)
+            key = (result.number, result.attempt)
+            if (
+                key not in reservations
+                or key in results
+                or reservations[key].payload_sha256 != result.request_sha256
+                or result.ok != (result.error_kind is None)
+            ):
+                raise ValueError("invalid result for reservation")
+            results.add(key)
+            rows.append(result)
+        else:
+            raise ValueError("unknown budget record")
+    return rows
+
+
+def _append_json(stream: IO[str], data: Mapping[str, object]) -> None:
+    stream.seek(0, os.SEEK_END)
+    stream.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+
+
+def _private_directory(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+def _write_new_json(path: Path, data: object) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(data, stream, ensure_ascii=False, separators=(",", ":"))
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+class SendLedger:
+    def __init__(self, private_dir: Path, *, cap: int = ISSUE_CAP) -> None:
+        if type(cap) is not int or not 1 <= cap <= ISSUE_CAP:
+            raise ValueError("invalid send cap")
+        self.private_dir = private_dir
+        self.cap = cap
+        self._retryable: set[int] = set()
+        _private_directory(private_dir)
+
+    def _open(self) -> IO[str]:
+        fd = os.open(self.private_dir / "budget.jsonl", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return os.fdopen(fd, "r+", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def attempted_issues(self) -> set[int]:
+        with self._open() as stream:
+            return {row.number for row in _read_budget(stream) if isinstance(row, _Reserved)}
+
+    def send(self, number: int, attempt: int, request: SystemOneRequest, client: Evaluator) -> ClientOutcome | None:
+        if number < 1 or attempt not in (1, 2) or request.finding_ids != (f"issue-{number}",):
+            raise ValueError("invalid issue or attempt")
+        try:
+            stream = self._open()
+        except OSError:
+            return None
+        with stream:
+            try:
+                rows = _read_budget(stream)
+            except OSError, ValueError:
+                return None
+            reservations = [row for row in rows if isinstance(row, _Reserved)]
+            if len(reservations) >= self.cap:
+                return None
+            previous = [row for row in reservations if row.number == number]
+            if (attempt == 1 and previous) or (
+                attempt == 2 and (number not in self._retryable or len(previous) != 1 or previous[0].attempt != 1)
+            ):
+                return None
+            payload = request.to_api_payload()
+            encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            payload_hash = hashlib.sha256(encoded).hexdigest()
+            state_hash = state_digest(request.state)[0]
+            if attempt == 2 and previous[0].payload_sha256 != payload_hash:
+                raise ValueError("retry payload mismatch")
+            if state_hash != request.state_sha256:
+                raise ValueError("state hash mismatch")
+            payload_dir = self.private_dir / "payloads"
+            outcome_dir = self.private_dir / "outcomes"
+            _private_directory(payload_dir)
+            _private_directory(outcome_dir)
+            scope = {
+                "number": number,
+                "attempt": attempt,
+                "payload_sha256": payload_hash,
+                "state_sha256": state_hash,
+                "question_set_version": request.question_set_version,
+                "sections": {
+                    name: hashlib.sha256(value.encode("utf-8")).hexdigest() for name, value in request.state.items()
+                },
+            }
+            _write_new_json(payload_dir / f"issue-{number}-{attempt}.json", {"payload": payload, **scope})
+            fd = os.open(self.private_dir / "hashes.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as hashes:
+                _append_json(hashes, scope)
+            reservation = _Reserved(
+                event="reserved",
+                number=number,
+                attempt=attempt,
+                payload_sha256=payload_hash,
+                state_sha256=state_hash,
+                timestamp=datetime.now(UTC).isoformat(),
+            )
+            _append_json(stream, reservation.model_dump(mode="json"))
+            self._retryable.discard(number)
+            outcome = client.evaluate(request)
+            if outcome.request_sha256 != payload_hash:
+                raise RuntimeError("client request hash mismatch")
+            result = _Result(
+                event="result",
+                number=number,
+                attempt=attempt,
+                ok=outcome.ok,
+                error_kind=outcome.error.kind.value if outcome.error else None,
+                request_id=outcome.response.request_id if outcome.response else None,
+                model=outcome.response.model if outcome.response else outcome.model_requested,
+                request_sha256=outcome.request_sha256,
+            )
+            _append_json(stream, result.model_dump(mode="json"))
+            _write_new_json(outcome_dir / f"issue-{number}-{attempt}.json", outcome.model_dump(mode="json"))
+            if (
+                outcome.error
+                and outcome.error.retryable
+                and outcome.error.kind
+                in {
+                    ErrorKind.TIMEOUT,
+                    ErrorKind.CONNECTION,
+                    ErrorKind.RATE_LIMIT,
+                    ErrorKind.SERVICE,
+                }
+            ):
+                self._retryable.add(number)
+            return outcome
+
+
+class RunSummary(BaseModel):
+    selected: list[int]
+    evaluated: list[int]
+    failed: dict[int, str]
+    not_sent: dict[int, str]
+    excluded: dict[int, str]
+
+
+def select_targets(records: Sequence[IssueRecord], limit: int) -> list[int]:
+    if limit < 0:
+        raise ValueError("negative selection limit")
+    return [
+        record.number for record in sorted(records, key=lambda r: (not any(r.corrected.values()), -r.number))[:limit]
+    ]
+
+
+def run(
+    records: Sequence[IssueRecord],
+    ledger: SendLedger,
+    client: Evaluator,
+    questions: Mapping[str, Question],
+    *,
+    scan: SecretScanner,
+) -> RunSummary:
+    selected = select_targets(records, ISSUE_CAP)
+    by_number = {record.number: record for record in records}
+    if len(by_number) != len(records):
+        raise ValueError("duplicate issue number")
+    summary = RunSummary(selected=selected, evaluated=[], failed={}, not_sent={}, excluded={})
+    try:
+        attempted = ledger.attempted_issues()
+    except OSError, ValueError:
+        summary.not_sent.update(dict.fromkeys(selected, "cap_reached"))
+        return summary
+    stopped = False
+    for number in selected:
+        if number in attempted:
+            summary.not_sent[number] = "already_attempted"
+            continue
+        if stopped:
+            summary.not_sent[number] = "stopped_access"
+            continue
+        prepared = prepare(by_number[number], questions, scan=scan)
+        if prepared.request is None:
+            summary.excluded[number] = prepared.exclusion or "original_body_unavailable"
+            continue
+        outcome = ledger.send(number, 1, prepared.request, client)
+        if outcome is None:
+            try:
+                already_attempted = number in ledger.attempted_issues()
+            except OSError, ValueError:
+                already_attempted = False
+            summary.not_sent[number] = "already_attempted" if already_attempted else "cap_reached"
+            continue
+        if (
+            outcome.error
+            and outcome.error.retryable
+            and outcome.error.kind
+            in {
+                ErrorKind.TIMEOUT,
+                ErrorKind.CONNECTION,
+                ErrorKind.RATE_LIMIT,
+                ErrorKind.SERVICE,
+            }
+        ):
+            retry = ledger.send(number, 2, prepared.request, client)
+            if retry is not None:
+                outcome = retry
+        if outcome.ok:
+            summary.evaluated.append(number)
+        else:
+            assert outcome.error is not None
+            summary.failed[number] = outcome.error.kind.value
+            if outcome.error.kind in (ErrorKind.AUTH, ErrorKind.NO_KEY):
+                stopped = True
+    return summary
 
 
 class _PageInfo(BaseModel):
