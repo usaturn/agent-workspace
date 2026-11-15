@@ -345,8 +345,8 @@ def test_ambiguous_response_is_not_completed(fx: Fixture, raw: str) -> None:
     assert summary["recovery"] == "retryable"
 
 
-def test_repaired_trailing_comma_reaches_decide(fx: Fixture) -> None:
-    summary, review_dir = fx.repairable_review(finding("S1", "minor"))
+def test_repaired_trailing_comma_reaches_decide_and_rereview(fx: Fixture) -> None:
+    summary, review_dir = fx.repairable_review(finding("S1", "important"))
 
     repaired = mod.repair(review_dir, fx.candidate(summary), "末尾カンマを除いた")
 
@@ -355,7 +355,14 @@ def test_repaired_trailing_comma_reaches_decide(fx: Fixture) -> None:
     repair = json.loads((review_dir / "repair.json").read_text(encoding="utf-8"))
     assert repair["normalization"] == ["trailing_commas"]
     assert json.loads((review_dir / "review.json").read_text(encoding="utf-8"))["state"] == "failed"
-    assert mod.decide(review_dir, fx.decisions([reject("S1")]))["next"] == "plan"
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    assert mod.decide(review_dir, fx.decisions([adopt("S1")]))["next"] == "rereview"
+
+    second = fx.run_external(fx.scenario("second", completed([])))
+
+    assert second["state"] == "completed", second
+    assert second["round"] == 2
+    assert mod.decide(Path(second["review_dir"]), fx.decisions([]))["next"] == "plan"
 
 
 def test_repair_refuses_a_changed_finding(fx: Fixture) -> None:

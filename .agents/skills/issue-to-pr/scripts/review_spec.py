@@ -994,7 +994,7 @@ def _verified_candidate(
 
 
 def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
-    """review.json と、あれば repair.json を照合した実効の状態と結果。崩れていれば ReviewInputError。"""
+    """review.json と、あれば repair.json の差し替えを照合した実効の状態と結果。崩れていれば ReviewInputError。"""
     request = _request_of(review_dir)
     review_path = review_dir / "review.json"
     if review_path.is_symlink() or not review_path.is_file():
@@ -1035,9 +1035,8 @@ def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
     result, normalization = _verified_candidate(candidate_bytes, request, response_text)
     if normalization != repair_record.get("normalization"):
         raise ReviewInputError("the repair record does not match the saved response")
-    if _sha256(_read_spec(Path(request["request"]["spec_path"]))) != request["spec_sha256"]:
-        raise ReviewInputError("the Spec changed after the review")
-    _check_repository(Path(request["request"]["repository"]), request["request"]["revision"])
+    # Spec の版と HEAD は repair の時点でだけ照合する。decide は採用分を Spec に反映した後に呼ばれ、
+    # 再レビューの next_round・_previous は反映後の Spec を読むので、ここで照合すると repair 済みの結果を使えない。
     return "completed", result
 
 
