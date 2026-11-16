@@ -46,5 +46,30 @@ if ! (LC_ALL=C; [[ "${key}" == *[[:graph:]]* ]]); then
     exit 1
 fi
 unset key
-pi_superagents_exec piodg --provider opendesign-go --model deepseek-v4.1-flash \
+
+# OpenDesign Go は過去の assistant の思考を reasoning_content でしか受け付けない。Pi 1.5.2 は
+# reasoning のまま再送するので、付け替える拡張を必ず読む。
+# Pi 1.5.2 は --extension の読み込みに失敗すると終了コード 1 で止まる（--list-models を除く）が、
+# setup を案内しない。そのため Pi を起動する前に、Pi と同じ Node で拡張を読み込んで確かめる。
+# この事前確認はこの拡張専用で、import なし・同期の factory・型注釈の除去だけで動く書き方を前提に
+# する（Pi が一般に受け付ける拡張を検査するものではない）。
+typeset extension=""
+for candidate in "${0:A:h}/pi-opendesign-go-reasoning.ts" "${HOME}/.local/bin/pi-opendesign-go-reasoning.ts"; do
+    if [[ -f "${candidate}" ]]; then
+        extension="${candidate}"
+        break
+    fi
+done
+if [[ -z "${extension}" ]] || ! node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const mod = await import(pathToFileURL(process.argv[1]).href);
+if (typeof mod.default !== "function") process.exit(1);
+let registered = 0;
+mod.default({ on(name, handler) { if (name === "before_provider_request" && typeof handler === "function") registered += 1; } });
+process.exit(registered > 0 ? 0 : 1);
+' "${extension}" >/dev/null 2>&1; then
+    print -ru2 -- '[piodg] setup が必要です: zsh scripts/setup_pi_opendesign_go.zsh'
+    exit 1
+fi
+pi_superagents_exec piodg --extension "${extension}" --provider opendesign-go --model deepseek-v4.1-flash \
     --models deepseek-v4.1-flash --thinking low "$@" || exit 1
