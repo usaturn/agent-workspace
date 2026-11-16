@@ -193,6 +193,53 @@ def test_piodg_resends_past_reasoning_as_reasoning_content(sandbox: Sandbox, pro
     assert all("reasoning" not in message for message in assistants)
 
 
+# Break caught: the installed tier configuration omitting the extension, so a child Pi silently
+# sends past reasoning under the wrong field name.
+def test_piodg_child_resends_past_reasoning_as_reasoning_content(tmp_path: Path, providers: FakeProviders) -> None:
+    pi = shutil.which("pi")
+    assert pi is not None
+    child = Sandbox(home=tmp_path / "child home with spaces", cwd=tmp_path / "child working directory")
+    child.cwd.mkdir()
+    root = DEVCONTAINER.parent
+    for script in ("setup_pi_superagents.zsh", "setup_pi_opendesign_go.zsh"):
+        setup = _run(["zsh", str(root / "scripts" / script)], child)
+        assert setup.returncode == 0, setup.stderr
+
+    agent = child.home / ".pi/agent"
+    models_file = agent / "models.json"
+    models = json.loads(models_file.read_text(encoding="utf-8"))
+    models["providers"][TARGET] = {**_definition(providers, TARGET), "apiKey": "synthetic-secret"}
+    models_file.write_text(json.dumps(models), encoding="utf-8")
+
+    config_file = agent / "extensions/subagent.d/piodg/config.json"
+    config = json.loads(config_file.read_text(encoding="utf-8"))["superagents"]
+    tier = next(iter(config["modelTiers"].values()))
+    extensions: list[str] = []
+    for path in config["extensions"]:
+        expanded = str(child.home / path[2:]) if path.startswith("~/") else path
+        extensions.extend(["--extension", expanded])
+    result = _run(
+        [
+            pi,
+            "--no-extensions",
+            *extensions,
+            "--mode",
+            "json",
+            "-p",
+            "--no-session",
+            "--models",
+            f"{tier['model']}:{tier['thinking']}",
+            "Task: reply with ok",
+        ],
+        child,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(providers.requests) >= 2
+    assistants = _assistants(providers.messages[0])
+    assert [message.get("reasoning_content") for message in assistants] == [THOUGHT]
+    assert all("reasoning" not in message for message in assistants)
+
+
 # Break caught: the extension renaming the reasoning of every provider, silently changing what
 # other providers receive.
 def test_extension_leaves_other_providers_reasoning_unchanged(tmp_path: Path, providers: FakeProviders) -> None:
