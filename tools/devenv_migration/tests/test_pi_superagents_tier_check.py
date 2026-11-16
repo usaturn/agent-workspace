@@ -121,7 +121,10 @@ def _tier_guard_entry() -> str:
     """リポジトリの全 tier 設定が `superagents.extensions` に挙げる tier guard（~/ で始まる 1 つだけ）。"""
     entries: set[str] = set()
     for config in CONFIG_DIR.glob("*.json"):
-        entries.update(json.loads(config.read_text(encoding="utf-8"))["superagents"].get("extensions", []))
+        extensions = json.loads(config.read_text(encoding="utf-8"))["superagents"].get("extensions", [])
+        guards = {entry for entry in extensions if Path(entry).name == TIER_GUARD.name}
+        assert len(guards) == 1, (config, guards)
+        entries.update(guards)
     assert len(entries) == 1, entries
     (entry,) = entries
     assert entry.startswith("~/"), entry
