@@ -141,9 +141,15 @@ def _write_agent(sandbox: Sandbox, models: dict[str, Any]) -> None:
     """piodg が要る models.json・tier 設定と、親 Pi が読む pi-superagents の配置を作る。"""
     agent = sandbox.home / ".pi/agent"
     (agent / "extensions/subagent.d/piodg").mkdir(parents=True)
+    config = json.loads((DEVCONTAINER / "pi-superagents/piodg.json").read_text(encoding="utf-8"))
+    extensions = config["superagents"]["extensions"]
     (agent / "extensions/subagent.d/piodg/config.json").write_text(
-        json.dumps({"superagents": {"modelTiers": {}}}), encoding="utf-8"
+        json.dumps({"superagents": {"modelTiers": {}, "extensions": extensions}}), encoding="utf-8"
     )
+    installed = next(path for path in extensions if Path(path).name == EXTENSION.name)
+    destination = sandbox.home / installed.removeprefix("~/")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(EXTENSION, destination)
     (agent / "models.json").write_text(json.dumps({"providers": models}), encoding="utf-8")
     install_pi_superagents(agent)
 
@@ -191,6 +197,24 @@ def test_piodg_resends_past_reasoning_as_reasoning_content(sandbox: Sandbox, pro
     assistants = _assistants(providers.messages[0])
     assert [message.get("reasoning_content") for message in assistants] == [THOUGHT]
     assert all("reasoning" not in message for message in assistants)
+
+
+# Break caught: an old tier configuration silently starting children without the reasoning extension.
+def test_piodg_refuses_tier_config_without_the_reasoning_extension(sandbox: Sandbox, providers: FakeProviders) -> None:
+    config_file = sandbox.home / ".pi/agent/extensions/subagent.d/piodg/config.json"
+    config = json.loads(config_file.read_text(encoding="utf-8"))
+    extensions = config["superagents"].pop("extensions")
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    args = ["zsh", str(PIODG), "--print", "--mode", "json", "--no-session", "Task: reply with ok"]
+    result = _run(args, sandbox)
+    assert result.returncode != 0
+    assert not providers.requests
+
+    config["superagents"]["extensions"] = extensions
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    result = _run(args, sandbox)
+    assert result.returncode == 0, result.stderr
+    assert providers.requests
 
 
 # Break caught: the installed tier configuration omitting the extension, so a child Pi silently

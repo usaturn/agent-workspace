@@ -1809,14 +1809,27 @@ setup を案内しないため、`piodg` 自身がこの確認を行う。
 `.devcontainer/pi-opendesign-go-reasoning.ts` を読む。
 
 pi-superagents が起動する子 Pi は、tier 設定の `superagents.extensions` に挙げた拡張だけを
-読む。リポジトリの `.devcontainer/pi-superagents/piodg.json` が挙げるのは tier guard だけなので、
-この拡張は子 Pi には効かず、子 Pi が provider `opendesign-go` を使う場合も思考は `reasoning`
-のまま再送される。
+読む。リポジトリの `.devcontainer/pi-superagents/piodg.json` は tier guard とこの拡張を挙げ、
+子 Pi の `opendesign-go` への送信でも思考を付け替える。`piodg` は起動前に配置済みの tier
+設定と子 Pi 用の拡張を確かめ、不足や読み込みの失敗があれば止まる。
+
+既存環境で tier 設定が古い場合は、`~/.pi/agent/extensions/subagent.d/piodg/config.json` の
+`superagents.extensions` に `"~/.local/bin/pi-opendesign-go-reasoning.ts"` を加える。代わりに
+更新済みワークスペースの root で `zsh scripts/setup_pi_superagents.zsh` を実行することもできるが、
+全ランチャーの tier 設定がリポジトリの内容に置き換わり、それまでの設定は退避される。
+子 Pi 用の拡張が無い・読めない場合は、更新済みワークスペースの root で次を実行する。
+`models.json` は変更しない。
+
+```bash
+install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts
+```
 
 Pi 本体が `opencode-go` 限定の付け替えを一般化したら、この拡張は外せる。外すときは、拡張の
-ファイルだけを消さずに、`piodg` の事前確認と `--extension` の付与、
+ファイルだけを消さずに、`piodg` の親・子の事前確認と `--extension` の付与、
+`.devcontainer/pi-superagents/piodg.json` の拡張の項目、
 `scripts/setup_pi_opendesign_go.zsh` と `.devcontainer/install_beforehand.bash` の配置を
-まとめて外す。ファイルだけを消すと、`piodg` は setup を案内して起動しなくなる。
+まとめて外し、配置済みの tier 設定からも項目を外す。ファイルだけを消すと、`piodg` は
+起動しなくなる。
 
 #### 導入とキー
 
@@ -2459,7 +2472,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 `cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
 `pidid` の子 Pi は全 tier が `high`（DeepInfra の資料にある最大の値。
 「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
-`piodg` の子 Pi は全 tier が `low`。
+`piodg` の子 Pi は全 tier が `max`。
 `piaq` の子 Pi は全 tier が `max`（Token Plan が受け付ける最大の値。
 「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照）。
 `pigemf`・`pigemp`・`pigema` は全 tier が `high`。`pigema` は Gemini 4 Argon の単価が高いため、
