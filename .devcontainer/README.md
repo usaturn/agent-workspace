@@ -1786,7 +1786,10 @@ Pi の `.devcontainer/pi-models.json` は `openai-completions`、`authHeader: tr
 両ランチャーは未設定・空・空白だけ（Unicode 空白を含む）など見える ASCII 文字のないキーを
 CLI 起動前に拒否する。Claude の exec は親の別 provider の認証・OAuth・ルーティングを除き、
 専用キーをローカル中継に渡す。中継は実キーを Claude Code に渡さず、使い捨てのトークンを
-子に渡す。既存の Claude ランチャーも専用キーを子に渡さない。
+子に渡す。トークンを持たない要求（他のユーザーのプロセスなど）は 401 で拒否し、上流に送らない。
+同じユーザーの別プロセスは子の環境からトークンを読めるため防御範囲外である（実キー自体も同じ
+ユーザーのシェルの環境や `keys.env`・`~/.zshrc` から読める）。この仕組みは実キーを Claude Code
+とその道具の環境から外すものである。既存の Claude ランチャーも専用キーを子に渡さない。
 `claude-opendesign-go` は通常の権限確認を使い、`ccdog` は
 `--dangerously-skip-permissions` を追加する。
 
@@ -1801,6 +1804,21 @@ OpenDesign Go の Anthropic 互換の窓口は、Claude Code が送る過去の 
 場合も同じディレクトリの中継を使う。既存環境では、下記「導入とキー」の手順で中継も配置する。
 OpenDesign Go が思考ブロックを入力に入れるよう修正したら中継は外せる。その際は中継だけを
 消さず、ランチャーの中継利用、`install_beforehand.bash` の配置、README とテストもまとめて外す。
+
+2026-11-16、HEAD `4f9346b61dd2f73140839278c819b1bb18e51a1c`、Claude Code 2.1.325 で、
+隔離 HOME から中継を通した `claude-opendesign-go-exec -p --effort max --output-format stream-json`
+を 1 回実行し、ファイルを 1 つずつ読む、読み取りだけの依頼をした。6 ターンのうち思考が 2000 トークンを超えた
+ターンと次のターンの組は 1 組で、前ターンの出力は 8,379 トークン、次の入力は 13,998 トークン
+増え、思考が次の入力に含まれないものは 0 件であった。判定は #1047 と同じく、次ターンの入力
+`input + cache_read + cache_creation` の増分が前ターンの出力より小さいものを数えた。中継前の
+基準値は #1049 の Spec レビュー（effort max）の Claude Code セッションで 18 組中 16 組であった。
+同じ依頼を中継の無いランチャーで実行したときは、思考が 2000 トークンを超えたターンが出ず、
+比較できなかった。
+
+中継を入れる前に OpenDesign Go の `/v1/messages` に直接送った確認では、約 3,000 字の思考
+ブロックを付けても入力は 88 → 88 であった。署名の有無、要求の `thinking` の指定、ツールの
+ターンかどうかに関係なく同じであった。同じ思考を text にすると、ツールのターンの入力は
+82 → 3,094 に増えた。
 
 Pi 1.5.2 は provider から受け取った思考を `reasoning` という項目名で保持し、次の要求でもその
 名前のまま再送する。OpenDesign Go は過去の assistant メッセージの思考を `reasoning_content`
