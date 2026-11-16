@@ -157,13 +157,13 @@ provider = "opendesign-go"
 effort = "max"
 env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
 
-[agents.claude-code_opendesign-go_deepseek4-flash_low]
+[agents.claude-code_opendesign-go_deepseek4-flash_max]
 runtime = "claude-code"
 command = ["claude-opendesign-go-exec"]
 model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opendesign-go"
-effort = "low"
+effort = "max"
 env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
 
 [agents.pi_google-vertex_gemini4-argon_high]
