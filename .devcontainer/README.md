@@ -1354,6 +1354,8 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pidid` → `~/.local/bin/pidid`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piaq`・`piodg` → `~/.local/bin/`。pigo と同じ理由で毎回上書き
+- `.devcontainer/pi-opendesign-go-reasoning.ts` → `~/.local/bin/pi-opendesign-go-reasoning.ts`。
+  `piodg` が必ず読む拡張で、同様に毎回上書き（mode 0644）
 - `.devcontainer/piga`・`pigt`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
@@ -1787,12 +1789,42 @@ CLI 起動前に拒否する。Claude の exec は親の別 provider の認証�
 子に渡さない。`claude-opendesign-go` は通常の権限確認を使い、`ccdog` は
 `--dangerously-skip-permissions` を追加する。
 
+Pi 1.5.2 は provider から受け取った思考を `reasoning` という項目名で保持し、次の要求でもその
+名前のまま再送する。OpenDesign Go は過去の assistant メッセージの思考を `reasoning_content`
+でしか受け付けないため、`piodg` の対話では Pi が受け取った思考が黙って捨てられる。これを直す
+のが `.devcontainer/pi-opendesign-go-reasoning.ts` である。provider が `opendesign-go` の送信
+だけを対象に、`reasoning_content` を持たない assistant メッセージの文字列の `reasoning` を
+`reasoning_content` に付け替える。ほかの provider への送信、既に `reasoning_content` を持つ
+メッセージ、assistant 以外のメッセージ、思考以外の項目は変えない。
+
+`piodg` は Pi を起動する前にこの拡張を Node で読み、`before_provider_request` のハンドラが
+登録されることを確かめてから `--extension` で渡す。拡張が見つからない、または読み込めない
+ときは setup を案内して終了コード 1 で止まる。Pi 1.5.2 は `--extension` の読み込みに失敗しても
+setup を案内しないため、`piodg` 自身がこの確認を行う。
+
+配置先は `~/.local/bin/pi-opendesign-go-reasoning.ts`（mode 0644）である。
+`scripts/setup_pi_opendesign_go.zsh` が `models.json` と `piodg` を置いた後に同じ先へ置き、
+`install_beforehand.bash` もリビルドのたびに `piodg` の直後へ置く。リポジトリの
+`.devcontainer/piodg` を直接起動した場合は、同じディレクトリの
+`.devcontainer/pi-opendesign-go-reasoning.ts` を読む。
+
+pi-superagents が起動する子 Pi は、tier 設定の `superagents.extensions` に挙げた拡張だけを
+読む。リポジトリの `.devcontainer/pi-superagents/piodg.json` が挙げるのは tier guard だけなので、
+この拡張は子 Pi には効かず、子 Pi が provider `opendesign-go` を使う場合も思考は `reasoning`
+のまま再送される。
+
+Pi 本体が `opencode-go` 限定の付け替えを一般化したら、この拡張は外せる。外すときは、拡張の
+ファイルだけを消さずに、`piodg` の事前確認と `--extension` の付与、
+`scripts/setup_pi_opendesign_go.zsh` と `.devcontainer/install_beforehand.bash` の配置を
+まとめて外す。ファイルだけを消すと、`piodg` は setup を案内して起動しなくなる。
+
 #### 導入とキー
 
 初回の Dev Container 作成・Rebuild は利用者が行う。`install_beforehand.bash` はキーなしで
-モデル雛形（未作成時のみ）、`piodg`、Claude exec と共通環境リスト、共通ヘルパと未作成の
-ランチャー別 tier を配置する。既存 `models.json`・tier・runner 個人設定は上書きしないため、
-以前から `models.json` がある環境では Rebuild 後も次の追加手順が必要である。
+モデル雛形（未作成時のみ）、`piodg` と `pi-opendesign-go-reasoning.ts`、Claude exec と
+共通環境リスト、共通ヘルパと未作成のランチャー別 tier を配置する。既存 `models.json`・
+tier・runner 個人設定は上書きしないため、以前から `models.json` がある環境では Rebuild 後も
+次の追加手順が必要である。
 
 Rebuild しない既存環境でも、更新済みワークスペースの root で次を実行する。Pi の既存定義を
 退避し、`opendesign-go` だけを追加・更新する。他 provider と既存 tier を残し、同一秒の
@@ -2213,6 +2245,7 @@ pi remove npm:pi-lens
 `setup_pi_alibaba.zsh` は設定のコピーに key を使わないため、`MAAS_ANTHROPIC_TOKEN` が
 無くても実行できる（key は `piaq` の起動時だけ必要になる）。
 `setup_pi_opendesign_go.zsh` もキーなしで対象 provider と `piodg` を配置し、
+`piodg` が読む `pi-opendesign-go-reasoning.ts` を `~/.local/bin/` に置き、
 同じ `--if-absent` で tier と共通ヘルパを置く。
 
 commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同居して

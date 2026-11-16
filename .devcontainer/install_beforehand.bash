@@ -695,6 +695,9 @@ fi
 if ! install -m 0755 .devcontainer/piodg "${HOME}/.local/bin/piodg"; then
     fail "Failed to place piodg."
 fi
+if ! install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts "${HOME}/.local/bin/pi-opendesign-go-reasoning.ts"; then
+    fail "Failed to place pi-opendesign-go-reasoning.ts."
+fi
 if ! install -m 0755 .devcontainer/piga "${HOME}/.local/bin/piga"; then
     fail "Failed to place piga."
 fi
