@@ -79,6 +79,18 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
         printf '{"superagents":{"modelTiers":{}},"launcher":"%s"}\n' "$launcher" \
             > "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json"
     done
+    # piodg の子 Pi は配置先の reasoning 拡張を読む。
+    python3 - "${CONFIG_DIR}/piodg.json" "${home}/.pi/agent/extensions/subagent.d/piodg/config.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source, open(sys.argv[2], "w") as target:
+    extensions = json.load(source)["superagents"]["extensions"]
+    json.dump({"superagents": {"modelTiers": {}, "extensions": extensions}, "launcher": "piodg"}, target)
+    target.write("\n")
+PY
+    mkdir -p "${home}/.local/bin"
+    cp "${REPO_ROOT}/.devcontainer/pi-opendesign-go-reasoning.ts" "${home}/.local/bin/"
     printf '%s\n' \
         '{"openai-codex":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999},"xai":{"type":"oauth","access":"test-access","refresh":"test-refresh","expires":9999999999999}}' \
         > "${agent}/auth.json"
@@ -89,7 +101,7 @@ fs.writeFileSync(path.join(out, "sdk.mjs"), `export * from ${JSON.stringify(path
 test_launchers_run_pi_with_their_own_config() {
     local root="${TEST_ROOT}/own"
     local home="${root}/home" agent="${root}/agent" bin="${root}/bin"
-    local out="${TEST_ROOT}/own.out" launcher provider i offset
+    local out="${TEST_ROOT}/own.out" launcher provider i offset expected
     local -a seen user_args=(--session 'session with spaces.jsonl' -- $'日本語\n次の行' '')
     make_launcher_env "$root"
 
@@ -101,8 +113,12 @@ test_launchers_run_pi_with_their_own_config() {
             "${ZSH_BIN}" "${REPO_ROOT}/.devcontainer/${launcher}" "${user_args[@]}" > "$out" \
             || fail "${launcher} must start Pi"
         mapfile -d '' -t seen < "$out"
-        assert_eq "${seen[0]}" "{\"superagents\":{\"modelTiers\":{}},\"launcher\":\"${launcher}\"}"$'\n' \
-            "${launcher} must show Pi its own tier config"
+        if [ "$launcher" = piodg ]; then
+            expected="$(< "${home}/.pi/agent/extensions/subagent.d/${launcher}/config.json")"$'\n'
+        else
+            expected="{\"superagents\":{\"modelTiers\":{}},\"launcher\":\"${launcher}\"}"$'\n'
+        fi
+        assert_eq "${seen[0]}" "$expected" "${launcher} must show Pi its own tier config"
         provider=""
         for i in "${!seen[@]}"; do
             if [ "$i" -ge 2 ] && [ "${seen[$i]}" = --provider ]; then

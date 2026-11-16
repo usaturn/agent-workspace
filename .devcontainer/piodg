@@ -60,16 +60,50 @@ for candidate in "${0:A:h}/pi-opendesign-go-reasoning.ts" "${HOME}/.local/bin/pi
         break
     fi
 done
-if [[ -z "${extension}" ]] || ! node --input-type=module -e '
+check_reasoning_extension() {
+    node --input-type=module -e '
 import { pathToFileURL } from "node:url";
 const mod = await import(pathToFileURL(process.argv[1]).href);
 if (typeof mod.default !== "function") process.exit(1);
 let registered = 0;
 mod.default({ on(name, handler) { if (name === "before_provider_request" && typeof handler === "function") registered += 1; } });
 process.exit(registered > 0 ? 0 : 1);
-' "${extension}" >/dev/null 2>&1; then
-    print -ru2 -- '[piodg] setup が必要です: zsh scripts/setup_pi_opendesign_go.zsh'
+' "$1" >/dev/null 2>&1
+}
+if [[ -z "${extension}" ]] || ! check_reasoning_extension "${extension}"; then
+    print -ru2 -- '[piodg] 親 Pi 用の拡張が見つからないか、読み込めません。'
+    print -ru2 -- '[piodg] 更新済みのワークスペースの root で次を実行してください:'
+    print -ru2 -- '[piodg] install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts'
     exit 1
+fi
+
+# 子 Pi は HOME に配置された tier 設定と拡張を読む。親がリポジトリの拡張を使う場合も別に確かめる。
+typeset tier_config="${HOME}/.pi/agent/extensions/subagent.d/piodg/config.json"
+typeset child_extension="${HOME}/.local/bin/pi-opendesign-go-reasoning.ts"
+if [[ "${PI_SUPERAGENTS_LAUNCHER_DRY_RUN:-0}" != 1 && -e "${tier_config}" ]]; then
+    if ! node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import path from "node:path";
+const [configPath, home, target] = process.argv.slice(1);
+try {
+    const extensions = JSON.parse(readFileSync(configPath, "utf8"))?.superagents?.extensions;
+    if (!Array.isArray(extensions) || !extensions.some(entry => {
+        if (typeof entry !== "string") return false;
+        const expanded = entry.startsWith("~/") ? path.join(home, entry.slice(2)) : entry;
+        return path.isAbsolute(expanded) && path.resolve(expanded) === path.resolve(target);
+    })) process.exit(1);
+} catch { process.exit(1); }
+' "${tier_config}" "${HOME}" "${child_extension}" >/dev/null 2>&1; then
+        print -ru2 -- "[piodg] tier 設定を読めないか、子 Pi 用の拡張が指定されていません: ${tier_config}"
+        print -ru2 -- '[piodg] JSON を確認し、superagents.extensions の配列に "~/.local/bin/pi-opendesign-go-reasoning.ts" を加えてください。'
+        exit 1
+    fi
+    if ! check_reasoning_extension "${child_extension}"; then
+        print -ru2 -- "[piodg] 子 Pi 用の拡張を読み込めません: ${child_extension}"
+        print -ru2 -- '[piodg] 更新済みのワークスペースの root で次を実行してください:'
+        print -ru2 -- '[piodg] install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts'
+        exit 1
+    fi
 fi
 pi_superagents_exec piodg --extension "${extension}" --provider opendesign-go --model deepseek-v4.1-flash \
     --models deepseek-v4.1-flash --thinking low "$@" || exit 1
