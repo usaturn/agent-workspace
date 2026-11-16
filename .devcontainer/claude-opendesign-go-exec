@@ -8,10 +8,14 @@ if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
 fi
 # 実行ファイルの隣に配置された共通リストを必ず使う。
 source "$(dirname "$0")/claude-launcher-env.sh"
+relay="$(dirname "$0")/claude-opendesign-go-relay.py"
+if [[ ! -r "$relay" ]]; then
+    echo 'claude-opendesign-go-exec: 中継を配置してください: install -m 0644 .devcontainer/claude-opendesign-go-relay.py ~/.local/bin/claude-opendesign-go-relay.py' >&2
+    exit 1
+fi
 model='deepseek-v4.1-flash'
 exec env "${cc_launcher_unsets[@]}" \
-    ANTHROPIC_BASE_URL='https://amr-link.open-design.ai' \
-    ANTHROPIC_AUTH_TOKEN="$key" \
+    CLAUDE_ODG_RELAY_KEY="$key" \
     ANTHROPIC_DEFAULT_FABLE_MODEL="$model" \
     ANTHROPIC_DEFAULT_OPUS_MODEL="$model" \
     ANTHROPIC_DEFAULT_SONNET_MODEL="$model" \
@@ -19,4 +23,4 @@ exec env "${cc_launcher_unsets[@]}" \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
     CLAUDE_CODE_EFFORT_LEVEL=low \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000 \
-    claude "$@"
+    /usr/bin/python3 -I "$relay" --upstream 'https://amr-link.open-design.ai' -- claude "$@"
