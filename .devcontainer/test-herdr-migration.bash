@@ -457,6 +457,8 @@ test_cc_launcher_env_unsets() {
     make_stub_home "$test_home"
     install_ollama_exec "$test_home"
     install -m 0755 "${REPO_ROOT}/.devcontainer/claude-opendesign-go-exec" "$test_home/.local/bin/claude-opendesign-go-exec"
+    install -m 0644 "${REPO_ROOT}/.devcontainer/claude-launcher-env.sh" "$test_home/.local/bin/claude-launcher-env.sh"
+    install -m 0644 "${REPO_ROOT}/.devcontainer/claude-opendesign-go-relay.py" "$test_home/.local/bin/claude-opendesign-go-relay.py"
     local dump_dir="${TEST_ROOT}/cc-launcher-env"
     mkdir -p "$dump_dir"
 
@@ -518,8 +520,12 @@ test_cc_launcher_env_unsets() {
             done
         fi
         if [[ "$fn" = ccdog || "$fn" = claude-opendesign-go || "$fn" = claude-opendesign-go-exec ]]; then
-            grep -qxF 'ANTHROPIC_AUTH_TOKEN=POLLUTED_OPENDESIGN_GO_API_KEY' "$log" \
-                || fail 'ccdog must pass its key as Bearer token'
+            ! grep -qF 'POLLUTED_OPENDESIGN_GO_API_KEY' "$log" \
+                || fail "${fn} leaked the OpenDesign Go key to the child"
+            grep -qE '^ANTHROPIC_AUTH_TOKEN=.+' "$log" \
+                || fail "${fn} must pass a nonempty token to the child"
+            grep -q '^ANTHROPIC_BASE_URL=http://127\.0\.0\.1:' "$log" \
+                || fail "${fn} must route the child through the local relay"
         fi
         if [ "$fn" = ccda ]; then
             grep -qxF "ANTHROPIC_AUTH_TOKEN=POLLUTED_MAAS_ANTHROPIC_TOKEN" "$log" \

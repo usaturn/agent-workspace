@@ -1361,7 +1361,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/claude-ollama-exec` → `~/.local/bin/claude-ollama-exec`。同様に毎回上書き
 - `.devcontainer/claude-alibaba-exec` → `~/.local/bin/claude-alibaba-exec`。同様に毎回上書き
-- `.devcontainer/claude-opendesign-go-exec`・`claude-launcher-env.sh` → `~/.local/bin/`。同様に毎回配置
+- `.devcontainer/claude-opendesign-go-exec`・`claude-opendesign-go-relay.py`・`claude-launcher-env.sh` → `~/.local/bin/`。同様に毎回配置
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`、
   `.devcontainer/pi-superagents-tier-guard.ts` → `~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts`。
@@ -1785,9 +1785,22 @@ Pi の `.devcontainer/pi-models.json` は `openai-completions`、`authHeader: tr
 
 両ランチャーは未設定・空・空白だけ（Unicode 空白を含む）など見える ASCII 文字のないキーを
 CLI 起動前に拒否する。Claude の exec は親の別 provider の認証・OAuth・ルーティングを除き、
-専用キーを `ANTHROPIC_AUTH_TOKEN` として子に渡す。既存の Claude ランチャーも専用キーを
-子に渡さない。`claude-opendesign-go` は通常の権限確認を使い、`ccdog` は
+専用キーをローカル中継に渡す。中継は実キーを Claude Code に渡さず、使い捨てのトークンを
+子に渡す。既存の Claude ランチャーも専用キーを子に渡さない。
+`claude-opendesign-go` は通常の権限確認を使い、`ccdog` は
 `--dangerously-skip-permissions` を追加する。
+
+OpenDesign Go の Anthropic 互換の窓口は、Claude Code が送る過去の thinking ブロックを、
+署名や tool_use の有無にかかわらず入力に入れない。同じ思考を text にすると入力に入るため、
+`.devcontainer/claude-opendesign-go-relay.py` はツールを使う assistant のターンの thinking を
+同じ位置の text に変えて送る。ツールの無いターンは変えない。Pi の経路の OpenAI 互換の窓口も
+ツールのターンの思考だけを残すため、モデルに届く範囲を PR #1051 と合わせている。
+中継はそれ以外の対象外の本文を変更せず、応答はそのまま流す。
+
+ランチャーは自分の隣の中継を `/usr/bin/python3 -I` で起動する。リポジトリから直接起動する
+場合も同じディレクトリの中継を使う。既存環境では、下記「導入とキー」の手順で中継も配置する。
+OpenDesign Go が思考ブロックを入力に入れるよう修正したら中継は外せる。その際は中継だけを
+消さず、ランチャーの中継利用、`install_beforehand.bash` の配置、README とテストもまとめて外す。
 
 Pi 1.5.2 は provider から受け取った思考を `reasoning` という項目名で保持し、次の要求でもその
 名前のまま再送する。OpenDesign Go は過去の assistant メッセージの思考を `reasoning_content`
@@ -1835,7 +1848,7 @@ Pi 本体が `opencode-go` 限定の付け替えを一般化したら、この�
 
 初回の Dev Container 作成・Rebuild は利用者が行う。`install_beforehand.bash` はキーなしで
 モデル雛形（未作成時のみ）、`piodg` と `pi-opendesign-go-reasoning.ts`、Claude exec と
-共通環境リスト、共通ヘルパと未作成のランチャー別 tier を配置する。既存 `models.json`・
+中継・共通環境リスト、共通ヘルパと未作成のランチャー別 tier を配置する。既存 `models.json`・
 tier・runner 個人設定は上書きしないため、以前から `models.json` がある環境では Rebuild 後も
 次の追加手順が必要である。
 
@@ -1849,6 +1862,7 @@ zsh scripts/setup_pi_opendesign_go.zsh
 mkdir -p ~/.local/bin
 install -m 0644 .devcontainer/claude-launcher-env.sh ~/.local/bin/claude-launcher-env.sh
 install -m 0755 .devcontainer/claude-opendesign-go-exec ~/.local/bin/claude-opendesign-go-exec
+install -m 0644 .devcontainer/claude-opendesign-go-relay.py ~/.local/bin/claude-opendesign-go-relay.py
 ```
 
 既存の `~/.zshrc` には、最新の `.devcontainer/zshrc.txt` の `claude-launcher-env.sh` の
@@ -2678,7 +2692,7 @@ env -u CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN CLAUDE_CODE_NO_FLICKER=1 claude
 | `ccdd` / `ccddg` | `env "${cc_launcher_unsets[@]}" … claude` | `cc_launcher_unsets` に含まれないため渡る |
 | `ccdgo` / `ccda` | 同上 | 同上 |
 | `ccdol` | `env "${cc_launcher_unsets[@]}" … claude-ollama-exec` → `exec env -u OLLAMA_API_KEY … claude` | どちらの段でも外れないため渡る |
-| `ccdog` / `claude-opendesign-go` | `claude-opendesign-go-exec` → `exec env "${cc_launcher_unsets[@]}" … claude` | 除外リストに含まれないため渡る（上記8ランチャーの実測には含まない） |
+| `ccdog` / `claude-opendesign-go` | `claude-opendesign-go-exec` → `exec env "${cc_launcher_unsets[@]}" …` → 中継 → `claude` | 除外リストに含まれないため渡る（上記8ランチャーの実測には含まない） |
 | `claude-ollama-exec` 直接実行 | `exec env -u OLLAMA_API_KEY … claude` | 同上 |
 | `claude-alibaba-exec`（対象外） | 呼び出し元は agent-runner の `claude-code_alibaba_opus_max` のみ（headless） | 対話起動の対象外。直接実行時は `MAAS_ANTHROPIC_TOKEN` 以外の変数をそのまま渡す |
 

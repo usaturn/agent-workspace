@@ -735,6 +735,9 @@ fi
 if ! install -m 0755 .devcontainer/claude-opendesign-go-exec "${HOME}/.local/bin/claude-opendesign-go-exec"; then
     fail "Failed to place claude-opendesign-go-exec."
 fi
+if ! install -m 0644 .devcontainer/claude-opendesign-go-relay.py "${HOME}/.local/bin/claude-opendesign-go-relay.py"; then
+    fail "Failed to place claude-opendesign-go-relay.py."
+fi
 
 step "Writing the pi-superagents launcher configs"
 # pi-superagents のランチャー別 model tier 設定を配置する。既存の config は

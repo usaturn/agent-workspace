@@ -1,5 +1,14 @@
 #!/usr/bin/python3
-"""Claude Code のツールターンの思考を OpenDesign Go に中継する。"""
+"""Claude Code のツールターンの思考を OpenDesign Go に中継する（#1052）。
+
+OpenDesign Go の Anthropic 互換の窓口は過去の思考ブロックを入力に入れない。
+この中継はツールのターンの思考だけを text に変える。Pi の経路の OpenAI 互換の窓口と
+同じ範囲で思考を届けるためである（PR #1051）。実キーは中継だけが持ち、子の Claude Code
+には使い捨てのトークンを渡す。
+
+OpenDesign Go が問題を直したら、この中継は外せる。外すときは、ランチャーの中継の利用、
+install_beforehand.bash の配置、README とテストもまとめて外す。
+"""
 
 import argparse
 import http.client
