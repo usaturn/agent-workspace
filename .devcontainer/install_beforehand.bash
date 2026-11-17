@@ -24,6 +24,23 @@ warn() {
     printf '[install_beforehand] WARN: %s\n' "$@" >&2
 }
 
+# --after-create は devcontainer.json の postCreateCommand だけが付ける（#1087）。
+# 手で再実行するときは付けない。それ以外の引数は usage を出して何もせず終了する。
+AFTER_CREATE=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --after-create)
+            AFTER_CREATE=1
+            ;;
+        *)
+            echo "usage: install_beforehand.bash [--after-create]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+readonly AFTER_CREATE
+
 # 段階 2（#628）より前の public/ submodule の checkout を、失うものが無い場合だけ消す。
 # 消さない場合は理由を WARN で出して残す（後続の prepare は止めない）。手で消す手順は .devcontainer/README.md。
 remove_legacy_public_checkout() {
@@ -834,7 +851,14 @@ step "Cleaning up stale workspace debris"
 # コンテナ作成時点のディスクを圧迫する使い捨て debris を掃除する（#146。詳細は
 # cleanup-workspace.bash を参照）。定期的な再発防止は zshrc.txt 側の間引き実行が
 # 担う。失敗しても以降の必須処理は続ける（唯一の意図的なベストエフォート）。
-if ! bash .devcontainer/cleanup-workspace.bash; then
+# --after-create は devcontainer.json の postCreateCommand だけが付ける。手で
+# 再実行するときは付けない（stop/start の後の再実行を作成直後と取り違えて、
+# /tmp の worktree 登録を外さないため）。
+cleanup_args=()
+if [ "$AFTER_CREATE" = "1" ]; then
+    cleanup_args+=(--after-create)
+fi
+if ! bash .devcontainer/cleanup-workspace.bash "${cleanup_args[@]}"; then
     warn "Workspace cleanup reported a problem; continuing."
 fi
 

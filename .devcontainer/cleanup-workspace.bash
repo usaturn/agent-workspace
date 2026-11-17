@@ -11,6 +11,17 @@
 #   - /tmp/review-fix-planning.XXXXXX の残骸は汎用 cleanup で安全条件を確認して掃除する。
 #     公式 mktemp のドット区切り（review-fix-planning.*）のみ対象。ハイフン区切りの歴史的残骸
 #     （-wt / -head.txt 等）は対象外で手動対応。
+#   - --after-create を付けた実行のときだけ、本体の無い git worktree の登録のうち、
+#     コンテナの作り直しで本体が消えたと分かるものを `git worktree remove` で外す。
+#     外す条件（すべて AND。Issue #1087）: 登録先のパスにある checkout の origin が
+#     projects.toml のその登録先の repo と一致する（tools.workspace which で照合）ことが
+#     前提で、TMP_ROOT が overlay か tmpfs にあり、登録パスがその物理パスの下にあり、
+#     登録パスと TMP_ROOT 直下の最上位のエントリがどちらも無く、locked でなく、
+#     管理側のディレクトリ（<common-dir>/worktrees/<id>/ の中身を含む）に今のコンテナの
+#     起動より新しいものが無い。origin が一致しない登録先（別のリポジトリ・origin 未設定
+#     の checkout）は登録に触れずに飛ばす。それ以外の本体の無い登録（ワークスペースの
+#     中・TMP_ROOT の外・同じセッション内で移動だけされたものなど）は理由を出して残す。
+#     引数なしではこの段階は動かさない。未知の引数は usage を出して何もせず終了コード 2。
 #   - yarn キャッシュ（#147 で npm に一本化したため不要）。削除先は物理パスで HOME 自身、
 #     HOME の祖先、/ を拒否する。
 #
@@ -28,9 +39,12 @@
 # verify.sh のログ rotation はこのスクリプトの対象外（#150 の責務）。
 #
 # 環境変数（既定値はコンテナの実運用、テストでは差し替える）:
-#   AGENT_WORKSPACE_CLEANUP_TMP_ROOT       pr-review-* / review-fix-planning.* を探すルート（既定 /tmp）
+#   AGENT_WORKSPACE_CLEANUP_TMP_ROOT       pr-review-* / review-fix-planning.* を探し、
+#                                  --after-create の登録の外し対象とするルート（既定 /tmp）
 #   AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS   最終更新からの最小経過日数。0 以下で無効化（既定 1）
 #   AGENT_WORKSPACE_CLEANUP_YARN_CACHE_DIR yarn キャッシュのパス（既定 $HOME/.cache/yarn）
+#   AGENT_WORKSPACE_CLEANUP_REGISTRY       --after-create で調べる登録先の一覧 projects.toml
+#                                  （既定 ${SCRIPT_ROOT}/projects.toml）
 #   AGENT_WORKSPACE_CLEANUP_DRY_RUN        1 で実際には削除・git worktree remove をせず
 #                                  対象だけ表示する（既定 0）
 
@@ -55,6 +69,9 @@ SCRIPT_ROOT="$(cd -- "$(dirname -- "$SCRIPT_PATH")/.." && pwd -P)" || {
 }
 readonly SCRIPT_PATH SCRIPT_ROOT
 readonly PR_REVIEW_HELPER="${SCRIPT_ROOT}/.agents/skills/pr-review/scripts/pr_review_workspace.py"
+readonly REGISTRY="${AGENT_WORKSPACE_CLEANUP_REGISTRY:-${SCRIPT_ROOT}/projects.toml}"
+# --after-create が渡されたときだけ main が 1 にする。stale worktree 登録の段階の起動条件。
+AFTER_CREATE=0
 
 # $1 配下に実行中プロセスの cwd があれば真を返す（現在使用中の判定）。
 path_is_in_use() {
@@ -288,6 +305,226 @@ cleanup_review_fix_planning_dirs() {
     cleanup_tmp_dirs "review-fix-planning" "${TMP_ROOT}"/review-fix-planning.*
 }
 
+# 今のコンテナ（PID 1）の起動時刻を epoch 秒で stdout に出す。
+# /proc/stat の btime + /proc/1/stat の starttime（最後の ") " の後の 20 番目のフィールド）
+# ÷ CLK_TCK（切り捨て）。どれかが取れない・数字でなければ 1 を返す。
+container_started_epoch() {
+    local btime stat rest clk_tck start_ticks
+    local -a fields
+    btime="$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)" || return 1
+    [[ "$btime" =~ ^[0-9]+$ ]] || return 1
+    stat="$(< /proc/1/stat)" || return 1
+    # comm 自体に ')' を含み得るので、最後の ") " の後ろをフィールド 3 以降として数える。
+    rest="${stat##*) }"
+    [ "$rest" != "$stat" ] || return 1
+    read -r -a fields <<<"$rest"
+    start_ticks="${fields[19]:-}"
+    [[ "$start_ticks" =~ ^[0-9]+$ ]] || return 1
+    clk_tck="$(getconf CLK_TCK 2>/dev/null)" || return 1
+    [[ "$clk_tck" =~ ^[0-9]+$ ]] || return 1
+    printf '%d\n' $((btime + start_ticks / clk_tck))
+}
+
+# projects.toml の登録先（ワークスペースの main worktree と各プロジェクトの clone）の
+# 種別（workspace・project）・repo（owner/name）・checkout の絶対パスを、タブ区切りの
+# 1 レコードを NUL 区切りにして stdout に出す。一覧の取得か JSON の解析に失敗したら
+# 1 を返す（何もせず成功扱いにしない）。
+list_registered_checkouts() {
+    local json
+    json="$(cd -- "$SCRIPT_ROOT" \
+        && uv run --project tools/devenv --locked --quiet \
+            python -m tools.workspace --registry "$REGISTRY" list)" || return 1
+    python3 -c '
+import json
+import sys
+
+for entry in json.load(sys.stdin):
+    sys.stdout.write(entry["kind"] + "\t" + entry["repo"] + "\t" + entry["path"] + "\0")
+' <<<"$json"
+}
+
+# --after-create のときだけ動く段階。コンテナの作り直しで本体が消えた git worktree の
+# 登録を外す。外す条件（すべて AND。Issue #1087）:
+#   - 登録先のパスにある checkout の origin が projects.toml のその登録先の repo と
+#     一致する（tools.workspace which で照合。別のリポジトリの登録は外さない）
+#   - TMP_ROOT が overlay か tmpfs にある（作り直しで中身が消える）
+#   - 登録パスが TMP_ROOT の物理パスの下にある
+#   - 登録パスにも TMP_ROOT 直下の最上位のエントリにもエントリが無い
+#   - locked でなく、管理側のディレクトリに今のコンテナの起動より新しいものが無い
+# それ以外の本体の無い登録は理由を出して残す。TMP_ROOT・fstype・起動時刻・一覧を
+# 取れないときと git worktree remove の失敗はこの段階の失敗（1 を返す）。
+cleanup_stale_tmp_worktree_registrations() {
+    local stage_failed=0 removed=0 kept=0
+    local tmp_phys fstype epoch record kind rest repo checkout toplevel checkout_phys toplevel_phys common_dir
+    local which_json which_fields which_repo which_checkout
+    local admin gitdir_file gitdir_content reg_path rel top newer reason err
+
+    if [ "$AFTER_CREATE" != "1" ]; then
+        echo "stale worktree registration cleanup: skipped (runs only after container creation: --after-create)"
+        return 0
+    fi
+
+    if ! tmp_phys="$(cd -- "$TMP_ROOT" 2>/dev/null && pwd -P)"; then
+        echo "stale worktree registration cleanup: cannot resolve TMP_ROOT: ${TMP_ROOT}" >&2
+        return 1
+    fi
+    if ! fstype="$(findmnt -n -o FSTYPE -T "$tmp_phys" 2>/dev/null)"; then
+        echo "stale worktree registration cleanup: cannot determine filesystem type of ${tmp_phys}" >&2
+        return 1
+    fi
+    fstype="${fstype%%$'\n'*}"
+    case "$fstype" in
+        overlay | tmpfs) ;;
+        *)
+            echo "stale worktree registration cleanup: skipped (${tmp_phys} is on ${fstype}, which container recreation does not discard)"
+            return 0
+            ;;
+    esac
+    if ! epoch="$(container_started_epoch)"; then
+        echo "stale worktree registration cleanup: cannot determine container start time" >&2
+        return 1
+    fi
+
+    local -a checkouts=()
+    mapfile -d '' -t checkouts < <(list_registered_checkouts)
+    if ! wait "$!"; then
+        echo "stale worktree registration cleanup: cannot list registered checkouts (registry: ${REGISTRY})" >&2
+        return 1
+    fi
+
+    for record in "${checkouts[@]}"; do
+        [ -n "$record" ] || continue
+        kind="${record%%$'\t'*}"
+        rest="${record#*$'\t'}"
+        repo="${rest%%$'\t'*}"
+        checkout="${rest#*$'\t'}"
+        # clone が無い・git の checkout でない登録先は飛ばす。projects/<name> が無くて
+        # git -C がワークスペースに上がったときは、--show-toplevel の一致で見分ける
+        # （同じ repo を 2 回処理しない）。ワークスペース自身を飛ばすときは段階の失敗
+        # にする（必ず存在する登録先なので、読めないまま成功扱いにしない）。
+        if [ ! -d "$checkout" ] \
+            || ! toplevel="$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null)" \
+            || ! checkout_phys="$(cd -- "$checkout" 2>/dev/null && pwd -P)" \
+            || ! toplevel_phys="$(cd -- "$toplevel" 2>/dev/null && pwd -P)" \
+            || [ "$checkout_phys" != "$toplevel_phys" ]; then
+            echo "stale worktree registration cleanup: no checkout at ${checkout}; skipping"
+            [ "$kind" = "workspace" ] && stage_failed=1
+            continue
+        fi
+        # 登録先のパスにある checkout の origin がその登録先の repo と一致することを、
+        # route check（tools.workspace which）と同じ origin の解析で確かめる。別の
+        # リポジトリ・origin 未設定の checkout の登録は外さない（AGENTS.md「一覧に
+        # 無い origin なら作業を始めない」）。which の stderr は理由が分かるよう
+        # そのまま出す。ワークスペース自身で一致しないときは段階の失敗にする
+        # （必ず照合できる登録先なので、黙って成功扱いにしない）。
+        which_json=""
+        which_fields=""
+        if which_json="$(cd -- "$SCRIPT_ROOT" \
+            && uv run --project tools/devenv --locked --quiet \
+                python -m tools.workspace --registry "$REGISTRY" which "$checkout")"; then
+            which_fields="$(python3 -c '
+import json
+import sys
+
+entry = json.load(sys.stdin)
+sys.stdout.write(entry["repo"] + "\t" + entry["checkout"])
+' <<<"$which_json")" || which_fields=""
+        fi
+        which_repo="${which_fields%%$'\t'*}"
+        which_checkout="${which_fields#*$'\t'}"
+        if [ "${which_repo,,}" != "${repo,,}" ] || [ "$which_checkout" != "$checkout_phys" ]; then
+            echo "stale worktree registration cleanup: ${checkout} is not a checkout of ${repo}; skipping"
+            [ "$kind" = "workspace" ] && stage_failed=1
+            continue
+        fi
+        if ! common_dir="$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+            echo "stale worktree registration cleanup: cannot inspect worktree registrations for ${checkout}; skipping"
+            [ "$kind" = "workspace" ] && stage_failed=1
+            continue
+        fi
+
+        for admin in "$common_dir"/worktrees/*; do
+            [ -d "$admin" ] && [ ! -L "$admin" ] || continue
+            gitdir_file="$admin/gitdir"
+
+            # gitdir を読む。読めない・空・絶対パスでない・/.git で終わらない・
+            # /./ ・ /../ ・ // を含む・/. ・ /.. で終わる（正規化されていない）なら、
+            # 本体の有無を確かめられないので外さない。
+            if [ ! -f "$gitdir_file" ] \
+                || ! gitdir_content="$(< "$gitdir_file")" \
+                || [ -z "$gitdir_content" ] \
+                || [[ "$gitdir_content" != /* ]] \
+                || [[ "$gitdir_content" != */.git ]] \
+                || [[ "$gitdir_content" == *//* ]] \
+                || [[ "$gitdir_content" == */./* || "$gitdir_content" == */../* ]] \
+                || [[ "$gitdir_content" == */. || "$gitdir_content" == */.. ]]; then
+                echo "kept worktree registration without its directory: ${admin} (repository: ${checkout}): gitdir is unreadable or not a normalized absolute .git path"
+                kept=$((kept + 1))
+                continue
+            fi
+            reg_path="${gitdir_content%/.git}"
+            if [ -z "$reg_path" ]; then
+                echo "kept worktree registration without its directory: ${admin} (repository: ${checkout}): gitdir does not name a worktree path"
+                kept=$((kept + 1))
+                continue
+            fi
+
+            # 本体のある登録はこの段階の対象ではない（出力しない）。
+            if [ -e "$reg_path" ] || [ -L "$reg_path" ]; then
+                continue
+            fi
+
+            # 本体の無い登録。次のどれかに当たれば外さず、最初に当たった理由を出す。
+            reason=""
+            case "$reg_path" in
+                "$tmp_phys"/*) ;;
+                *) reason="registration path is not under ${tmp_phys}" ;;
+            esac
+            if [ -z "$reason" ] && { [ -e "$admin/locked" ] || [ -L "$admin/locked" ]; }; then
+                reason="worktree is locked"
+            fi
+            if [ -z "$reason" ]; then
+                rel="${reg_path#"$tmp_phys"/}"
+                top="${rel%%/*}"
+                if [ -e "${tmp_phys}/${top}" ] || [ -L "${tmp_phys}/${top}" ]; then
+                    reason="top-level entry still exists: ${tmp_phys}/${top}"
+                fi
+            fi
+            if [ -z "$reason" ]; then
+                if ! newer="$(find "$admin" -newermt "@${epoch}" -print -quit 2>/dev/null)"; then
+                    reason="cannot verify registration metadata timestamps"
+                elif [ -n "$newer" ]; then
+                    reason="registration metadata changed after container start"
+                fi
+            fi
+            if [ -n "$reason" ]; then
+                echo "kept worktree registration without its directory: ${reg_path} (repository: ${checkout}): ${reason}"
+                kept=$((kept + 1))
+                continue
+            fi
+
+            # コンテナの作り直しで本体が消えた登録。外すのは登録だけで、force・
+            # prune・管理側ディレクトリの rm は使わない。
+            if [ "$DRY_RUN" = "1" ]; then
+                echo "dry-run: would remove stale worktree registration: ${reg_path} (repository: ${checkout})"
+                removed=$((removed + 1))
+                continue
+            fi
+            if err="$(git -C "$checkout" worktree remove -- "$reg_path" 2>&1)"; then
+                echo "removed stale worktree registration: ${reg_path} (repository: ${checkout})"
+                removed=$((removed + 1))
+            else
+                echo "kept worktree registration without its directory: ${reg_path} (repository: ${checkout}): git worktree remove failed: ${err}" >&2
+                kept=$((kept + 1))
+                stage_failed=1
+            fi
+        done
+    done
+
+    echo "stale worktree registration cleanup: removed=${removed} kept=${kept}"
+    return "$stage_failed"
+}
+
 cleanup_yarn_cache() {
     if [ -d "$YARN_CACHE_DIR" ]; then
         # YARN_CACHE_DIR の設定ミスで HOME・その祖先・/ を消さないよう、
@@ -334,11 +571,26 @@ cleanup_yarn_cache() {
 }
 
 main() {
+    local rc=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --after-create)
+                AFTER_CREATE=1
+                ;;
+            *)
+                echo "usage: cleanup-workspace.bash [--after-create]" >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
     echo "=== workspace cleanup: $(date -u +%Y-%m-%dT%H:%M:%SZ) (root=${TMP_ROOT}) ==="
     cleanup_pr_review_dirs
     cleanup_orphaned_pr_session_files
     cleanup_review_fix_planning_dirs
-    cleanup_yarn_cache
+    cleanup_stale_tmp_worktree_registrations || rc=1
+    cleanup_yarn_cache || rc=1
+    return "$rc"
 }
 
 main "$@"

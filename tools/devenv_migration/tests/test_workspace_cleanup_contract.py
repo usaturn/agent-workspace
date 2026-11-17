@@ -14,6 +14,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Mapping
@@ -44,7 +45,7 @@ def _make_old(path: Path, days: float = 2) -> None:
     os.utime(path, (old, old))
 
 
-def _run_cleanup(env_overrides: Mapping[str, str | None]) -> subprocess.CompletedProcess[str]:
+def _run_cleanup(env_overrides: Mapping[str, str | None], *args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     for name, value in env_overrides.items():
         if value is None:
@@ -52,7 +53,7 @@ def _run_cleanup(env_overrides: Mapping[str, str | None]) -> subprocess.Complete
         else:
             env[name] = value
     return subprocess.run(
-        ["bash", str(CLEANUP_SCRIPT)],
+        ["bash", str(CLEANUP_SCRIPT), *args],
         env=env,
         check=False,
         text=True,
@@ -562,3 +563,77 @@ def test_yarn_cache_cleanup_preserves_home_and_allows_valid_targets(isolated_roo
     assert home.is_dir()
     assert user_marker.read_text(encoding="utf-8") == "keep home\n"
     assert parent_marker.read_text(encoding="utf-8") == "keep parent\n"
+
+
+def _fstype(path: Path) -> str:
+    return subprocess.run(
+        ["findmnt", "-n", "-o", "FSTYPE", "-T", str(path)], check=True, text=True, capture_output=True
+    ).stdout.strip()
+
+
+def _age_registration_metadata(repo: Path) -> None:
+    """管理側の <common-dir>/worktrees/<id>/ の中身をすべて、今のコンテナの起動より前の時刻にする。"""
+    common = Path(
+        subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout.strip()
+    )
+    old = 946_684_800  # 2000-01-01T00:00:00Z
+    for admin in (common / "worktrees").iterdir():
+        for entry in [*admin.rglob("*"), admin]:
+            os.utime(entry, (old, old), follow_symlinks=False)
+
+
+def test_after_create_removes_only_tmp_registrations_lost_with_the_container(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    if _fstype(isolated_root) not in {"overlay", "tmpfs"}:
+        pytest.skip("TMP_ROOT が overlay・tmpfs でないと、作り直しで消えることを前提にできない")
+    workspace = create_workspace(tmp_path / "ws", projects=("demo", "foreign"))
+    clone = workspace.projects["demo"].path
+    foreign_clone = workspace.projects["foreign"].path
+    # 登録先のパスに、一覧に無いリポジトリの checkout がある状態を作る
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(foreign_clone),
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/unregistered/example.git",
+        ],
+        check=True,
+    )
+    create_owned_worktree(workspace.root, isolated_root / "lost-ws")
+    create_owned_worktree(clone, isolated_root / "lost-project")
+    lost_foreign = create_owned_worktree(foreign_clone, isolated_root / "lost-foreign")
+    inside = create_owned_worktree(workspace.root, workspace.root / ".claude" / "worktrees", name="inside")
+    moved_from = create_owned_worktree(workspace.root, isolated_root / "moved")
+    moved_to = moved_from.with_name("moved-here")
+    shutil.rmtree(isolated_root / "lost-ws")
+    shutil.rmtree(isolated_root / "lost-project")
+    shutil.rmtree(isolated_root / "lost-foreign")
+    shutil.rmtree(inside)
+    moved_from.rename(moved_to)
+    _age_registration_metadata(workspace.root)
+    _age_registration_metadata(clone)
+    _age_registration_metadata(foreign_clone)
+
+    result = _run_cleanup(
+        {
+            **_env_for(isolated_root, tmp_path / "no-yarn-cache"),
+            "AGENT_WORKSPACE_CLEANUP_REGISTRY": str(workspace.registry),
+        },
+        "--after-create",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert set(_registered_worktrees(workspace.root)) == {str(workspace.root), str(inside), str(moved_from)}
+    assert _registered_worktrees(clone) == [str(clone)]
+    assert str(lost_foreign) in _registered_worktrees(foreign_clone)
+    subprocess.run(["git", "-C", str(workspace.root), "worktree", "repair", str(moved_to)], check=True)
+    assert str(moved_to) in _registered_worktrees(workspace.root)

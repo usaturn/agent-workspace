@@ -10,7 +10,11 @@
 root で `setup`（MaatLog では、clone の locked な依存を使った Playwright の導入）を実行する。
 登録された clone を通常の開発作業ツリーにはしない（作業は clone から作った worktree で行う）。
 
-`postCreateCommand` は `/bin/bash .devcontainer/install_beforehand.bash` である。
+`postCreateCommand` は `/bin/bash .devcontainer/install_beforehand.bash --after-create` である。
+`--after-create` はコンテナの作成直後だけの片付け（下の
+「コンテナの作り直しで本体が消えた `/tmp` の worktree の登録（#1087）」を参照）を
+有効にする引数で、`install_beforehand.bash` はこれだけを受け付ける。手で
+`install_beforehand.bash` を再実行するときは付けない。
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
@@ -206,6 +210,9 @@ Codex の trust、Pi の trust と既存セッションが新パスから使え�
 - 親ディレクトリが消失していても Git 登録が残る場合は、回収済みとはしない。loop は残存登録を
   `retained` として報告する。保存済み run/result と実プロセスの停止、登録と所有資源の対応を確認し、
   所有者が対象パスだけの回収を判断する。ディレクトリ不在や `prunable` だけを根拠に削除しない。
+  コンテナの作成直後の片付けが外す `/tmp` の登録は、この章の後の
+  「コンテナの作り直しで本体が消えた `/tmp` の worktree の登録（#1087）」の節の条件で
+  本体の消失を示した場合に限る。
 - locked、権限不足、壊れた gitdir、未知の所有、別 run の登録は保護する。監査範囲や sandbox を
   狭めて進めず、照合できない対象は残存パスと理由を記録する。
 
@@ -263,6 +270,86 @@ uv run --project tools/devenv --locked python -m tools.devenv_migration.workspac
 バックアップの破損、異なる HOME、許可範囲外の manifest、symlink / special file では停止する。
 ホストのフォルダ名・GitHub 名・origin・registry の切替はこの CLI では戻さない。
 それらを戻す場合も人が順序を確認し、origin と registry を揃える。
+
+## コンテナの作り直しで本体が消えた `/tmp` の worktree の登録（#1087）
+
+pr-review・review-fix-planning・PR 修正ループなどの使い捨て worktree は `/tmp` の下に作る。
+コンテナの作り直しでは、`/tmp` を置く overlay の書き込み層が初期化されて本体は消えるが、
+管理側の登録（`<repo>/.git/worktrees/<id>/`）はワークスペースの bind mount に残る。
+残った登録は `git worktree list` に `prunable` として現れ続ける。`postCreateCommand`
+（`install_beforehand.bash --after-create`）から `cleanup-workspace.bash --after-create`
+が走り、作り直し直後の一度だけこの登録を外す。zshrc の定期実行と引数なしの手動実行では
+この段階は動かず、skipped の 1 行だけを出す。`install_beforehand.bash` を手で再実行するときも
+`--after-create` を付けない（stop/start の後の再実行を作成直後と取り違えて `/tmp` の
+登録を外さないため。stop/start では overlay の書き込み層が残り `/tmp` は消えない）。
+
+対象は `projects.toml` の各登録先（ワークスペースの main worktree と `projects/<name>`
+の clone）の管理側ディレクトリ `<common-dir>/worktrees/<id>/` を 1 つずつ調べる。
+clone の無い・git の checkout として読めないプロジェクトの登録先は 1 行出して飛ばす。
+登録先のパスにある checkout の origin が `projects.toml` のその登録先の repo と
+一致するかは `tools.workspace which`（route check と同じ origin の解析）で照合し、
+一致しない checkout（別のリポジトリ・origin 未設定）の登録には触れずに飛ばす。
+ワークスペースの main worktree を読めないとき、または origin が一致しないときは
+飛ばさず、この段階の失敗とする。
+外すのは次の条件をすべて満たす登録だけである。
+
+- `/tmp`（`AGENT_WORKSPACE_CLEANUP_TMP_ROOT` で差し替え可）が `overlay` か `tmpfs` にある。
+  それ以外（ホストの bind mount・volume など、作り直しで消えないもの）なら段階全体を
+  理由を出して実行しない
+- 登録パス（管理側の `gitdir` が指す先）が `/tmp` の物理パスの下にあり、登録パスにも
+  `/tmp` 直下の最上位のエントリ（`/tmp/pr-review-1061-7655bd6b/worktree` なら
+  `/tmp/pr-review-1061-7655bd6b`）にもエントリが無い。最上位のエントリが残る登録は、
+  本体が同じセッションの中で移動したか今のコンテナで作り直されたものなので外さない
+  （`git worktree repair <移動先>` で戻せる）
+- locked でない
+- 管理側のディレクトリ（中身を含む）に、今のコンテナ（PID 1）の起動より新しいものが無い。
+  同じコンテナで作って消した・移動した登録を、同じコンテナでの手動の再実行が外さない
+  ための条件である
+
+これらがそろった登録は「作り直しで本体が消えた」とみなし、
+`git -C <repo> worktree remove -- <登録パス>` で 1 件ずつ外す。
+force・`git worktree prune`・管理側ディレクトリの `rm` は使わない。
+本体が残る登録、ワークスペースの中（`.claude/worktrees/`・`tmp/agents/` など
+bind mount の上）の本体の無い登録、`gitdir` が正規化された絶対パスとして読めない登録は
+対象外である。本体の無いまま残す登録には理由を出す。
+
+前の章の「ディレクトリ不在や `prunable` だけを根拠に削除しない」と矛盾しない。`prunable`
+は登録パスに接続できないという情報にすぎないが、ここでは overlay/tmpfs の初期化・
+最上位のエントリの不在・管理側の更新時刻という別の事実で本体の消失を示した場合に限って
+外す。
+
+作り直しでは、`/tmp` の下に一時的に作ったものは消える前提である。作り直しの前に
+`git worktree move` を使わずに永続的な場所へ手で移して repair していない本体は保護せず、
+その登録は外れる（移動先は探さない）。残したい worktree は作り直しの前に
+`git worktree move` で移すか、移した直後に `git worktree repair` する。また、
+ワークスペースは bind mount なので、WSL の host 側や同じ bind mount を開いた別のコンテナで
+`git worktree add /tmp/...` した登録は、このコンテナからは本体の有無を区別できず
+外されうる。残したい登録は `git worktree lock` で守る（locked な登録は外さない）。
+
+出力の行は次のとおりである。
+
+- `removed stale worktree registration: <登録パス> (repository: <repo>)`: 外した登録
+- `dry-run: would remove stale worktree registration: <登録パス> (repository: <repo>)`:
+  dry-run で外す予定の登録
+- `kept worktree registration without its directory: <登録パス> (repository: <repo>): <理由>`:
+  本体が無いが外さなかった登録と理由。管理側の `gitdir` から登録パスを取り出せない登録は、
+  `<登録パス>` の位置に管理側のディレクトリ（`<common-dir>/worktrees/<id>`）が出る
+- `stale worktree registration cleanup: removed=<N> kept=<M>`: 段階の要約
+- `stale worktree registration cleanup: skipped (<理由>)`: 段階を実行しなかった
+  （`--after-create` なし、`/tmp` が overlay・tmpfs 以外）
+
+段階の失敗（`/tmp`（`AGENT_WORKSPACE_CLEANUP_TMP_ROOT`）を解決できない、登録先の一覧・
+コンテナの起動時刻・fstype を取れない、ワークスペースの main worktree を読めない、
+ワークスペースの main worktree の origin が `projects.toml` の `[workspace]` の repo と
+一致しない、`git worktree remove` の失敗）は残りの片付けを続けたうえで
+`cleanup-workspace.bash` の終了コードを 1 にし、`install_beforehand.bash` は WARN にして
+続ける。
+手で確かめるときは次を実行する（`AGENT_WORKSPACE_CLEANUP_DRY_RUN=1` は全段階で
+削除せず、対象だけを表示する）。
+
+```bash
+AGENT_WORKSPACE_CLEANUP_DRY_RUN=1 bash .devcontainer/cleanup-workspace.bash --after-create
+```
 
 ## uv の Python 実行環境（#561）
 
