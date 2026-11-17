@@ -70,7 +70,7 @@
 
 	// Use 'postCreateCommand' to run commands after the container is created.
 	// "postCreateCommand": "uname -a",
-	"postCreateCommand": "/bin/bash .devcontainer/install_beforehand.bash",
+	"postCreateCommand": "/bin/bash .devcontainer/install_beforehand.bash --after-create",
 
 	// Configure tool-specific properties.
 	// "customizations": {},
