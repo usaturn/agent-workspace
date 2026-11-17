@@ -31,10 +31,11 @@
 - 2 行目に、コンテキスト使用率・コスト・effort・PR の状態を
   `ctx 8% | $0.012 | effort high | PR #1234 pending` の形で常に 1 行出す。
   項目は ctx・cost・effort・PR の順に ` | ` で区切る。
-  - ctx は context_window.used_percentage（0〜100 の数値。null を含む）を
+  - ctx は context_window.used_percentage（0〜100 の数値）を
     既存の使用率と同じく四捨五入した整数に % を付ける。
+    null が渡されることがあり、そのときは - にする。
   - cost は cost.total_cost_usd（0 以上の数値）を小数 3 桁の `$0.012` 形式で出す
-    （`$0.100` のように桁数を固定する）。
+    （`$0.100` のように桁数を固定する）。値が取れないときは $ を付けずに - を出す。
   - effort は effort.level（文字列）をそのまま `effort <値>` に出す。
   - PR は pr.number（正の整数）と pr.review_state を `PR #1234 pending` の形で出す。
     review_state が欠落・null のときは `PR #1234`、空文字列・文字列以外のときは
@@ -65,6 +66,7 @@ STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 # 2 行目は、コンテキスト使用率・コスト・effort・PR の状態を
 #   ctx 8% | $0.012 | effort high | PR #1234 pending
 # の形で常に 1 行出す。値が欠落・null・型違い・範囲外の項目は - にし、行の形は変えない。
+# cost が取れないときは $ を付けずに - を出す。
 # PR は review_state が欠落・null なら番号だけ（PR #1234）、空文字列・型違いなら
 # PR #1234 - にし、pr.number が正の整数でなければ PR - にする。
 #
@@ -213,8 +215,6 @@ if [ -n "$pr_number" ]; then
     pr="$pr $pr_state"
   fi
 fi
-# コストが取れないときも、行の形を変えずに $ の位置を残す。
-[ -n "$cost" ] || cost="$ -"
 
 printf 'ctx %s | %s | effort %s | PR %s\n' \
   "${ctx_pct:--}" "${cost:--}" "${effort:--}" "${pr:--}"
