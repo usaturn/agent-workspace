@@ -28,6 +28,20 @@
 - rate_limits は初回の API 応答後にだけ含まれ、サブスクリプション以外では含まれない。
   含まれないときは使用率もリセット日時も取れず、枠は `5h -`・`週間 -` になる。
   タイムゾーンは TZ があればそれを、無ければ Asia/Tokyo を使う。
+- 2 行目に、コンテキスト使用率・コスト・effort・PR の状態を
+  `ctx 8% | $0.012 | effort high | PR #1234 pending` の形で常に 1 行出す。
+  項目は ctx・cost・effort・PR の順に ` | ` で区切る。
+  - ctx は context_window.used_percentage（0〜100 の数値）を
+    既存の使用率と同じく四捨五入した整数に % を付ける。
+    null が渡されることがあり、そのときは - にする。
+  - cost は cost.total_cost_usd（0 以上の数値）を小数 3 桁の `$0.012` 形式で出す
+    （`$0.100` のように桁数を固定する）。値が取れないときは $ を付けずに - を出す。
+  - effort は effort.level（文字列）をそのまま `effort <値>` に出す。
+  - PR は pr.number（正の整数）と pr.review_state を `PR #1234 pending` の形で出す。
+    review_state が欠落・null のときは `PR #1234`、空文字列・文字列以外のときは
+    `PR #1234 -` にする。pr.number が正の整数でなければ `PR -`。
+  - 値が欠落・null・型違い・範囲外（ctx が 0〜100 の外、cost が負）のときは
+    その項目を - にし、推定値や既定値で埋めない。2 行目は常に 1 行出し、行の形は変えない。
 
 あわせて ~/.claude/settings.json の statusLine を設定する。変更するのは statusLine キーだけで、
 ほかのキーは残す。settings.json が存在するのに JSON として壊れている、または JSON の object で
@@ -48,6 +62,13 @@ STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 # 接続先のプロバイダ、現在のモデル、レート制限の使用率とリセット日時を表示する。
 # rate_limits は初回 API 応答後にだけ含まれる（サブスクリプション以外では含まれない）。
 # 使用率とリセット日時の両方が取れない枠は - だけを出し、片方が取れない側は - で埋める。
+#
+# 2 行目は、コンテキスト使用率・コスト・effort・PR の状態を
+#   ctx 8% | $0.012 | effort high | PR #1234 pending
+# の形で常に 1 行出す。値が欠落・null・型違い・範囲外の項目は - にし、行の形は変えない。
+# cost が取れないときは $ を付けずに - を出す。
+# PR は review_state が欠落・null なら番号だけ（PR #1234）、空文字列・型違いなら
+# PR #1234 - にし、pr.number が正の整数でなければ PR - にする。
 #
 # 接続先は、Claude Code が接続先を切り替えるのに使う ANTHROPIC_BASE_URL で判定する。
 # zshrc.txt のランチャーとの対応:
@@ -76,6 +97,25 @@ five_hour_pct=$(printf '%s' "$input" | jq -r '.rate_limits.five_hour.used_percen
   | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || five_hour_pct=""
 seven_day_pct=$(printf '%s' "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty
   | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || seven_day_pct=""
+
+# 2 行目の各項目も、既定値で埋めずに取れた値だけを採用する。
+# 欠落・null・型違い・範囲外は空にし、表示時に - で埋める。
+ctx_pct=$(printf '%s' "$input" | jq -r '.context_window.used_percentage // empty
+  | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"' 2>/dev/null) || ctx_pct=""
+cost=$(printf '%s' "$input" | jq -r '.cost.total_cost_usd // empty
+  | select(type == "number" and . >= 0)
+  | (.*1000|round) as $m
+  | ($m%1000|tostring) as $frac
+  | (if ($frac|length)==1 then "00"+$frac
+     elif ($frac|length)==2 then "0"+$frac
+     else $frac end) as $frac3
+  | "$\(($m/1000)|floor).\($frac3)"' 2>/dev/null) || cost=""
+effort=$(printf '%s' "$input" | jq -r '.effort.level // empty
+  | select(type == "string" and length > 0)' 2>/dev/null) || effort=""
+pr_number=$(printf '%s' "$input" | jq -r '.pr.number // empty
+  | select(type == "number" and . > 0 and . == floor) | "#\(.)"' 2>/dev/null) || pr_number=""
+pr_state=$(printf '%s' "$input" | jq -r '.pr.review_state
+  | if . == null then "" elif (type == "string" and length > 0) then . else "-" end' 2>/dev/null) || pr_state=""
 [ -n "$model" ] || model="model?"
 
 # プロバイダ名が前置されたモデル名（例: deepseek-ai/DeepSeek-V4.1-Flash）は、
@@ -167,6 +207,17 @@ printf '%s | %s | %s | %s\n' \
   "$model" \
   "$(short_reset 5h "$five_hour" "$five_hour_pct")" \
   "$(weekly_reset 週間 "$seven_day" "$seven_day_pct")"
+
+pr=""
+if [ -n "$pr_number" ]; then
+  pr="$pr_number"
+  if [ -n "$pr_state" ]; then
+    pr="$pr $pr_state"
+  fi
+fi
+
+printf 'ctx %s | %s | effort %s | PR %s\n' \
+  "${ctx_pct:--}" "${cost:--}" "${effort:--}" "${pr:--}"
 """
 
 
