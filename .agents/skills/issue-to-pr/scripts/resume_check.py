@@ -3,6 +3,7 @@
 The helper only reads GitHub and Git. It never fetches, merges, creates a worktree, updates a ref, or writes a
 file. ``check`` prints one JSON object and exits 0 when it can decide, or exits 2 with a reason on stderr when it
 cannot decide (bad arguments, a closed Issue or Pull Request, a board child, or a Git/GitHub failure).
+``--state-root`` の TASK_RECORD を読み（書かない）、accept の連鎖で確かめた commit のある worktree を候補にする。
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 ROOT = Path(__file__).resolve().parents[4]
 RUN_RECORD = Path(__file__).resolve().parent / "run_record.py"
+IMPLEMENT_TASK = Path(__file__).resolve().parent / "implement_task.py"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -48,6 +50,7 @@ def _load_module(name: str, path: Path) -> ModuleType:
 
 
 run_record: Any = _load_module("issue_to_pr_run_record_for_resume_check", RUN_RECORD)
+implement_task: Any = _load_module("issue_to_pr_implement_task_for_resume_check", IMPLEMENT_TASK)
 fmt: Any = run_record.fmt
 
 
@@ -95,6 +98,16 @@ class Resource(BaseModel):
     problems: list[Problem] = Field(default_factory=list[Problem])
 
 
+class ChainLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_record: str
+    task: str
+    revision: str
+    commit: str
+    commits: list[str]
+
+
 class Candidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -104,6 +117,7 @@ class Candidate(BaseModel):
     committer_date: int
     reflog_updated: int | None
     mtime_ns: int
+    chain: list[ChainLink]
 
 
 class Selected(BaseModel):
@@ -112,6 +126,7 @@ class Selected(BaseModel):
     worktree: str
     branch: str
     head: str
+    chain: list[ChainLink]
 
 
 class Dropped(BaseModel):
@@ -149,11 +164,21 @@ class Report(BaseModel):
 
 
 @dataclass
+class AcceptedTask:
+    path: Path
+    task: str
+    revision: str
+    commit: str
+
+
+@dataclass
 class WorktreeEntry:
     path: Path
     head: str | None
     branch: str | None
     resource: Resource
+    chain: list[ChainLink] = field(default_factory=list[ChainLink])
+    chain_error: str | None = None
 
 
 @dataclass
@@ -390,6 +415,85 @@ def _is_ancestor(path: Path, ancestor: str, commit: str) -> bool:
     raise Failure(f"git の merge-base に失敗しました（終了コード {result.returncode}: {_failure_detail(result)}）")
 
 
+def _accepted_tasks(state_root: Path | None, number: int) -> dict[str, list[AcceptedTask]]:
+    """session の直下にある accepted の TASK_RECORD を、accept の commit で引けるようにする。"""
+    accepted: dict[str, list[AcceptedTask]] = {}
+    if state_root is None:
+        return accepted
+    for session in sorted(state_root.glob(f"issue-{number}-implement.*")):
+        if session.is_symlink() or not session.is_dir():
+            continue
+        physical = session.resolve()
+        for path in sorted(session.glob("*.record.json")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                record = implement_task.TaskRecord.model_validate_json(path.read_bytes())
+            except OSError, ValidationError:
+                continue
+            run_dir = Path(record.run_dir)
+            if run_dir.parent.resolve() != physical or run_dir.name + ".record.json" != path.name:
+                continue
+            accept = record.accept
+            if not isinstance(accept, implement_task.AcceptedRecord):
+                continue
+            accepted.setdefault(accept.commit, []).append(
+                AcceptedTask(path=path.resolve(), task=record.task, revision=record.revision, commit=accept.commit)
+            )
+    return accepted
+
+
+def _verify_chain(
+    path: Path,
+    head: str,
+    base: str,
+    accepted: Mapping[str, Sequence[AcceptedTask]],
+) -> tuple[list[ChainLink], str | None]:
+    """HEAD までの直線の commit を、accepted の TASK_RECORD の連鎖で確かめる。"""
+    raw = _git(path, "rev-list", "--parents", f"origin/{base}..HEAD").stdout
+    rows = [line.split() for line in raw.splitlines() if line]
+    for row in rows:
+        if len(row) != 2:
+            return [], f"範囲 origin/{base}..{head} の commit {row[0]} に親が 1 つではありません"
+    parent_of = {row[0]: row[1] for row in rows}
+    linear: list[str] = []
+    current = head
+    while current in parent_of:
+        linear.append(current)
+        current = parent_of[current]
+    boundary = current
+    if len(linear) != len(parent_of):
+        return [], f"HEAD {head} から親をたどる直線の列が範囲 origin/{base}..HEAD のすべての commit を覆っていません"
+    position = {sha: index for index, sha in enumerate(linear)}
+    i = 0
+    links: list[ChainLink] = []
+    while i < len(linear):
+        commit = linear[i]
+        found = accepted.get(commit, [])
+        if not found:
+            return [], f"commit {commit} を取り込んだ accepted の TASK_RECORD がありません"
+        if len(found) > 1:
+            return [], f"commit {commit} を取り込んだ accepted の TASK_RECORD が一意に決まりません"
+        task = found[0]
+        j = len(linear) if task.revision == boundary else position.get(task.revision)
+        if j is None or j <= i:
+            return [], (
+                f"TASK_RECORD {task.path} の revision {task.revision} が commit {commit} より古い列の位置にも"
+                f"境界 {boundary} にもありません"
+            )
+        links.append(
+            ChainLink(
+                task_record=str(task.path),
+                task=task.task,
+                revision=task.revision,
+                commit=commit,
+                commits=list(reversed(linear[i:j])),
+            )
+        )
+        i = j
+    return list(reversed(links)), None
+
+
 def _open_prs(repository: str, branch: str, cache: dict[str, list[int]]) -> list[int]:
     if branch in cache:
         return cache[branch]
@@ -420,6 +524,7 @@ def _check_worktree(
     remote_branches: Mapping[str, str],
     pr_cache: dict[str, list[int]],
     open_prs: set[int],
+    accepted: Mapping[str, Sequence[AcceptedTask]],
 ) -> list[Problem]:
     problems: list[Problem] = []
     path = entry.path
@@ -435,7 +540,15 @@ def _check_worktree(
     if _git(path, "status", "--porcelain").stdout:
         problems.append("dirty")
     if not _is_ancestor(path, "HEAD", f"origin/{base}"):
-        problems.append("ahead")
+        if entry.head is None:
+            problems.append("ahead")
+        else:
+            chain, chain_error = _verify_chain(path, entry.head, base, accepted)
+            if chain_error is None:
+                entry.chain = chain
+            else:
+                problems.append("ahead")
+                entry.chain_error = chain_error
     if branch is not None and branch in remote_branches:
         problems.append("remote_branch")
     if branch is not None:
@@ -474,6 +587,7 @@ def _candidate_view(entry: WorktreeEntry) -> Candidate:
         committer_date=committer_date,
         reflog_updated=_reflog_updated(entry.path, branch),
         mtime_ns=mtime_ns,
+        chain=entry.chain,
     )
 
 
@@ -586,6 +700,7 @@ def _run_check(args: argparse.Namespace) -> Report:
         raise Failure("ボードの子 Issue のため再開を判定しません")
     record = _read_records(repository, number)
     enumeration = _enumerate(checkout, number)
+    accepted = _accepted_tasks(state_root, number)
     pr_cache: dict[str, list[int]] = {}
     open_prs: set[int] = set()
     for entry in enumeration.worktrees:
@@ -599,6 +714,7 @@ def _run_check(args: argparse.Namespace) -> Report:
                 remote_branches=enumeration.remote_branches,
                 pr_cache=pr_cache,
                 open_prs=open_prs,
+                accepted=accepted,
             )
         )
     checked_out = {entry.branch for entry in enumeration.worktrees if entry.branch is not None}
@@ -628,6 +744,11 @@ def _run_check(args: argparse.Namespace) -> Report:
     for resource in enumeration.resources:
         if resource.problems:
             reasons.append(f"資源 {resource.name} は条件 {', '.join(resource.problems)} を満たしません")
+    for entry in enumeration.worktrees:
+        if entry.chain_error is not None:
+            reasons.append(
+                f"資源 {entry.resource.name} の commit を TASK_RECORD の連鎖で確かめられません: {entry.chain_error}"
+            )
 
     selected: Selected | None = None
     dropped: list[Dropped] = []
@@ -650,7 +771,7 @@ def _run_check(args: argparse.Namespace) -> Report:
             decision = "stop"
         else:
             decision = "inherit"
-            selected = Selected(worktree=chosen.worktree, branch=chosen.branch, head=chosen.head)
+            selected = Selected(worktree=chosen.worktree, branch=chosen.branch, head=chosen.head, chain=chosen.chain)
 
     return Report(
         decision=decision,

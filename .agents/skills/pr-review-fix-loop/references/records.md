@@ -165,11 +165,11 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 `repair --run` は、`pending` の修復だけを受け付ける（`review` は `pending` の修復がある間は終了コード 3 `state` で止まる）。担当ごとに次を行う。
 
-1. 修復を実行する。コマンドを起動する前に `repairs` に `started` を保存し、終わったら結果で更新する。同じ鍵の結果がこの run にあれば実行し直さずにその結果を使う。許可リストは `zsh scripts/setup_pi_superagents.zsh`（引数なし）・`install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts`・`zsh scripts/<setup_script>` で、cwd は `tool_root`、期限は 600 秒。stdout は捨て、stderr はメモリでだけ読んで、非 0 のときの `next_action`（`install_bwrap`・`inspect_launcher`）にだけ使う。`forward_env` はコマンドを実行せず、名前の値が現在の環境か `with_keys.py` の読み元に空でなくあることを確かめて `env_overrides` に足す（値は書かない）。
+1. 修復を実行する。コマンドを起動する前に `repairs` に `started` を保存し、終わったら結果で更新する。同じ鍵の結果がこの run にあれば実行し直さずにその結果を使う。対象の状態を保存する前に止まった run を再開した `repair` も `repairs` の結果から対象の状態を決め直す。`forward_env` は `repairs` の `succeeded` と担当の `env_overrides` にある名前で成功とし、`env_overrides` を足した後の担当の `env` は判定に使わない。許可リストは `zsh scripts/setup_pi_superagents.zsh`（引数なし）・`install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts`・`zsh scripts/<setup_script>` で、cwd は `tool_root`、期限は 600 秒。stdout は捨て、stderr はメモリでだけ読んで、非 0 のときの `next_action`（`install_bwrap`・`inspect_launcher`）にだけ使う。`forward_env` はコマンドを実行せず、名前の値が現在の環境か `with_keys.py` の読み元に空でなくあることを確かめて `env_overrides` に足す（値は書かない）。
 2. コマンドが終了コード 0 なら、担当の `command` に `--version` を付けた probe を、runner と同じ子の環境で起動する（期限 60 秒、出力は記録しない）。0 なら成功。非 0 で、起動前確認の新しい既知の不足を示せば、その修復をして 2 に戻る（担当ごとに 3 種類まで）。
 3. それ以外は失敗で、`next_action` を `review.repair.targets[]` に残す。
 
-全対象を処理したら `review.repair.state` を `done` にする。成功した担当は `review.rerun` の `agents`・`replaced`・`repaired` に入り、`next` は `review` になる。成功した担当が無ければ、受け付けたレビュアーで計画へ進む（`next` は `cycle-end`）。`env_overrides` は、その後の同じ run のすべての batch（初回・再実行）で担当の転送に足し、値は `with_keys.py` の読み元から補う。
+`done` と次の段（再実行の対象、または `cycle.state = "planning"`）は同じ保存で書く。成功した担当は `review.rerun` の `agents`・`replaced`・`repaired` に入り、`next` は `review` になる。成功した担当が無ければ、保存済み agy 成果の照合を通してから受け付けたレビュアーで計画へ進む（`next` は `cycle-end`）。照合で止まったときは `review.repair.state` が `pending` のまま残り（`status` の `next` は `repair`）、再開した `repair` は処理済みの対象を実行し直さず照合からやり直す。`env_overrides` は、その後の同じ run のすべての batch（初回・再実行）で担当の転送に足し、値は `with_keys.py` の読み元から補う。
 
 `rewrote_all_tiers` は `setup_pi_superagents` が終了コード 0 で終わったときだけ真。このとき全ランチャーの tier 設定がリポジトリの定義で置き直されている（既存スクリプトは差分があった設定だけを `.bak.<日時>` に退避する）。
 

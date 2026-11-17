@@ -2192,6 +2192,14 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 _fail_target(target, record.next_action or target.preflight.next_action, probes)
                 return
             if repair_name == "forward_env":
+                # forward_env の成功の保存の後、対象の状態の保存の前で止まった run を再開すると、
+                # 直前の _apply_env_overrides が担当の env に名前を足しているので、担当の設定は判定に使えない。
+                # 転送した名前は env_overrides に残っているので、そこで決め直す（書き込みと保存は要らない）
+                if missing_env is not None and missing_env in run.env_overrides.get(target.agent, []):
+                    target.state = "succeeded"
+                    target.next_action = None
+                    target.probes = probes
+                    return
                 agent_config = config.agents.get(target.agent)
                 if agent_config is None or missing_env is None or missing_env in agent_config.env:
                     _fail_target(target, "provide_credential", probes)
@@ -2785,7 +2793,6 @@ def repair(run_dir: Path) -> dict[str, Any]:
         _repair_target(run_dir, run, cycle, target, config)
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)
-    part.state = "done"
     succeeded = [target for target in part.targets if target.state == "succeeded"]
     if succeeded:
         rerun = cycle.review.rerun
@@ -2800,30 +2807,30 @@ def repair(run_dir: Path) -> dict[str, Any]:
                 rerun.replaced.append(original)
             if target.agent not in rerun.repaired:
                 rerun.repaired.append(target.agent)
-    save_cycle(run_dir, cycle)
-    save_run(run_dir, run)
     output: dict[str, Any] = {
         "status": "ok",
         "cycle": cycle.cycle,
         "head": cycle.head,
-        "repair": _repair_summary(part),
     }
     rerun = cycle.review.rerun
     if rerun is not None and rerun.batch is None and rerun.agents:
+        part.state = "done"
+        save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+        output["repair"] = _repair_summary(part)
         output["rerun"] = {"agents": list(rerun.agents)}
         output["next"] = command("review", "--run", str(run_dir))
         return output
     accepted = [entry for entry in cycle.review.reviewers if entry.verdict == "accepted"]
     if accepted:
-        try:
-            _validate_saved_sources(run_dir, run, stage="review")
-        except LoopError:
-            save_cycle(run_dir, cycle)
-            save_run(run_dir, run)
-            raise
+        # 照合で止まったときは pending のまま保存せずに例外を伝える。再開した repair は
+        # 処理済みの対象を実行し直さず（pending でないため）、この照合からやり直す
+        _validate_saved_sources(run_dir, run, stage="review")
+        part.state = "done"
         cycle.state = "planning"
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)
+        output["repair"] = _repair_summary(part)
         output["accepted"] = [_reviewer_summary(entry) for entry in accepted]
         output["rejected"] = [
             _reviewer_summary(entry) for entry in cycle.review.reviewers if entry.verdict == "rejected"
@@ -2831,6 +2838,9 @@ def repair(run_dir: Path) -> dict[str, Any]:
         output["planning"] = planning_guidance(run)
         output["next"] = command("cycle-end", "--run", str(run_dir))
         return output
+    part.state = "done"
+    save_cycle(run_dir, cycle)
+    save_run(run_dir, run)
     raise _all_failed(run_dir, cycle.review.reviewers)
 
 

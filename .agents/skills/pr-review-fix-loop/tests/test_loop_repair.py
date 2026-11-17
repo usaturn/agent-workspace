@@ -394,3 +394,34 @@ def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
     loop.review(run_dir, github=env.github, adapter_loader=adapter2, tmp_root=env.tmp_root)
     # 転送の上書きは run 全体に効き、次のサイクルの初回 batch にも渡る
     assert adapter2.environments[("alpha", 1)]["DUMMY_API_KEY"] == "dummy-value"
+
+
+def test_resumed_repair_reruns_the_reviewer_whose_forwarded_env_was_saved_before_the_stop(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DUMMY_API_KEY", raising=False)
+    (env.root / "keys.env").write_text("DUMMY_API_KEY=dummy-value\n", encoding="utf-8")
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": [CREDENTIAL_FAILURE, "success"], "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    class Stopped(Exception):
+        pass
+
+    def stop(*_: object) -> None:
+        raise Stopped
+
+    # forward_env の結果（repairs・env_overrides）を run.json に保存した後、対象の状態を cycle に保存する前に止める
+    save_cycle = loop.save_cycle
+    monkeypatch.setattr(loop, "save_cycle", stop)
+    with pytest.raises(Stopped):
+        loop.repair(run_dir)
+    monkeypatch.setattr(loop, "save_cycle", save_cycle)
+    assert [record.state for record in loop.load_run(run_dir).repairs] == ["succeeded"]
+
+    resumed = loop.repair(run_dir)
+
+    assert resumed["next"][-3:] == ["review", "--run", str(run_dir)]
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert "alpha" in [item["agent"] for item in reviewed["accepted"]]
