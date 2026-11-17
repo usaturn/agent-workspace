@@ -163,11 +163,18 @@ def remove_session_dirs(main_root: Path, paths: Sequence[str]) -> list[Path]:
         targets.append(resolved)
     found = registered_worktrees_inside(main_root, targets)
     if found:
-        details = "; ".join(
-            f"{path} (remove with: git -C {repo} worktree {'prune' if prunable else f'remove {path}'})"
-            for repo, path, prunable in found
-        )
-        raise AgentTmpError(f"registered git worktrees inside removal targets: {details}")
+        hints: list[str] = []
+        for repo, path, prunable in found:
+            if prunable:
+                hints.append(
+                    f"{path} (prunable: check whether the worktree moved; "
+                    f"if moved run: git -C {repo} worktree repair <new-location>; "
+                    f"if gone remove only this registration with: git -C {repo} worktree remove {path}; "
+                    "do not run git worktree prune, which removes unrelated registrations)"
+                )
+            else:
+                hints.append(f"{path} (remove with: git -C {repo} worktree remove {path})")
+        raise AgentTmpError(f"registered git worktrees inside removal targets: {'; '.join(hints)}")
     for target in targets:
         shutil.rmtree(target)
         print(target)
