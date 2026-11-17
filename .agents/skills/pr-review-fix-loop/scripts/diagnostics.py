@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Literal, cast
 
@@ -26,6 +27,7 @@ class StrictModel(BaseModel):
 # 原因の分類（上から優先）。準備失敗は preparation_diagnostic から導き、モデル用パターンは照合しない
 Cause = Literal[
     "preparation",
+    "launcher_setup",
     "authentication",
     "approval",
     "rate_limit",
@@ -37,6 +39,21 @@ Cause = Literal[
     "unknown",
 ]
 DiagnosticItem = Literal["stdout", "stderr", "exit_code", "reported_state"]
+Repair = Literal["setup_pi_superagents", "install_opendesign_go_reasoning", "setup_provider", "forward_env"]
+NextAction = Literal[
+    "run_setup", "forward_env", "provide_credential", "install_bwrap", "update_pi", "inspect_launcher"
+]
+
+
+class LauncherPreflight(StrictModel):
+    """ランチャーが Pi を起動する前に止まった理由（列挙値と識別子だけ）。"""
+
+    launcher: str
+    kind: Literal["setup", "credential"]
+    repair: Repair | None = None
+    setup_script: str | None = None
+    missing_env: str | None = None
+    next_action: NextAction
 
 
 class AttemptDiagnostic(StrictModel):
@@ -51,6 +68,7 @@ class AttemptDiagnostic(StrictModel):
     cause: Cause
     unavailable: dict[DiagnosticItem, Unavailable] = Field(default_factory=dict[DiagnosticItem, Unavailable])
     preparation_diagnostic: PreparationDiagnostic | None = None
+    launcher_preflight: LauncherPreflight | None = None
 
 
 class ReviewerDiagnostic(StrictModel):
@@ -276,12 +294,126 @@ def _unobserved_log(path: Path | None, attempt: Attempt) -> Unavailable:
     return "not_observed"
 
 
-def diagnose_attempt(attempt: Attempt, output_dir: Path, *, runtime: str | None) -> AttemptDiagnostic:
+# 資格情報の不足は、環境変数の名前と不足の句の組、または共通ヘルパが明示した文言で判定する
+_CREDENTIAL_ENV = re.compile(r"\b[A-Z][A-Z0-9_]*(?:_API_KEY|_TOKEN|_KEY)\b")
+_CREDENTIAL_MISSING = re.compile(
+    r"is not set|を設定してください|を export してください|環境変数が空|contains no visible characters"
+)
+_HELPER_CREDENTIAL_MISSING = "の資格情報がありません"
+# 修復方法は、原因を確認できた既知の不足を述べる文言にだけ割り当てる。案内の行だけでは決めない
+_TIER_SETUP_MESSAGES = (
+    "tier 設定を読めないか",
+    "tier のモデルを確かめる拡張を、tier 設定が読み込みません",
+    "tier 設定を JSON として読み取れません",
+    "superagents.modelTiers が object ではありません",
+    "pi-superagents の設定が見つかりません",
+    "pi-superagents-exec.zsh が見つかりません",
+)
+_EXTENSION_SETUP_MESSAGES = (
+    "親 Pi 用の拡張が見つからないか",
+    "子 Pi 用の拡張を読み込めません",
+)
+_MODELS_JSON_SETUP_MESSAGES = ("models.json の設定を確認してください", "is not defined in")
+_MODELS_JSON_MISSING = re.compile(r"models\.json[^\n]*が見つかりません")
+_HELPER_SETUP_MESSAGE = "setup が必要です"
+_PROVIDER_SETUP_SCRIPT = re.compile(r"zsh\s+scripts/(setup_pi_[a-z_]+\.zsh)\b")
+_NOT_PROVIDER_SETUP_SCRIPTS = frozenset({"setup_pi_superagents.zsh", "setup_pi_provider.zsh"})
+_BWRAP_MISSING = "bwrap (bubblewrap) が見つかりません"
+_UPDATE_PI = "Pi を更新してください"
+
+
+def launcher_preflight(
+    stdout: str, stderr: str, *, launcher: str, tool_root: Path, agent_env: Collection[str]
+) -> LauncherPreflight | None:
+    """Pi を起動する前のランチャーと共通ヘルパの失敗だけを分類する。
+
+    stdout にイベントや本文があれば Pi が起動しているので対象外。stderr の最初の空でない行の
+    ``[<launcher>] `` 接頭辞は発信元の確認だけに使い、修復は既知の不足を述べる文言でだけ決める。
+    """
+    if launcher == "pi" or stdout.strip():
+        return None
+    first = next((line for line in stderr.splitlines() if line.strip()), "")
+    if not first.startswith(f"[{launcher}] "):
+        return None
+    names = set(agent_env)
+    missing = _CREDENTIAL_ENV.search(stderr)
+    if missing is not None and _CREDENTIAL_MISSING.search(stderr):
+        name = missing.group(0)
+        if name in names:
+            return LauncherPreflight(
+                launcher=launcher,
+                kind="credential",
+                repair=None,
+                missing_env=name,
+                next_action="provide_credential",
+            )
+        return LauncherPreflight(
+            launcher=launcher,
+            kind="credential",
+            repair="forward_env",
+            missing_env=name,
+            next_action="forward_env",
+        )
+    if _HELPER_CREDENTIAL_MISSING in stderr:
+        return LauncherPreflight(
+            launcher=launcher,
+            kind="credential",
+            repair=None,
+            next_action="provide_credential",
+        )
+    repair: Repair | None = None
+    setup_script: str | None = None
+    if any(message in stderr for message in _TIER_SETUP_MESSAGES):
+        repair = "setup_pi_superagents"
+    elif any(message in stderr for message in _EXTENSION_SETUP_MESSAGES):
+        repair = "install_opendesign_go_reasoning"
+    elif (
+        any(message in stderr for message in _MODELS_JSON_SETUP_MESSAGES)
+        or _MODELS_JSON_MISSING.search(stderr)
+        or _HELPER_SETUP_MESSAGE in stderr
+    ):
+        for name in _PROVIDER_SETUP_SCRIPT.findall(stderr):
+            script = tool_root / "scripts" / name
+            if name not in _NOT_PROVIDER_SETUP_SCRIPTS and script.is_file() and not script.is_symlink():
+                repair, setup_script = "setup_provider", name
+                break
+    if repair is not None:
+        next_action: NextAction = "run_setup"
+    elif _BWRAP_MISSING in stderr:
+        next_action = "install_bwrap"
+    elif _UPDATE_PI in stderr:
+        next_action = "update_pi"
+    else:
+        next_action = "inspect_launcher"
+    return LauncherPreflight(
+        launcher=launcher,
+        kind="setup",
+        repair=repair,
+        setup_script=setup_script,
+        next_action=next_action,
+    )
+
+
+def preflight_cause(preflight: LauncherPreflight) -> Cause:
+    """起動前確認の分類を、既存の診断の原因に写す。"""
+    return "authentication" if preflight.kind == "credential" else "launcher_setup"
+
+
+def diagnose_attempt(
+    attempt: Attempt,
+    output_dir: Path,
+    *,
+    runtime: str | None,
+    launcher: str | None = None,
+    tool_root: Path | None = None,
+    agent_env: Collection[str] = (),
+) -> AttemptDiagnostic:
     """1 回の試行の診断。ログは ``read_log_tail`` の条件でだけ読み、読んだ文は分類にだけ使う。
 
     ``runtime`` は担当の設定のランタイム（分からなければ None）。JSON のイベントの stream でない stdout は読まない。
     準備境界の診断（``preparation_diagnostic``）がある場合は ``cause="preparation"`` とし、モデル用
-    ``CAUSE_PATTERNS`` を照合しない。
+    ``CAUSE_PATTERNS`` を照合しない。``launcher`` は担当の ``command[0]`` の basename で、runtime が pi のときに
+    起動前確認の失敗を分類する。
     """
     unavailable: dict[DiagnosticItem, Unavailable] = {}
     if attempt.exit_code is None:
@@ -317,6 +449,25 @@ def diagnose_attempt(attempt: Attempt, output_dir: Path, *, runtime: str | None)
     # partial のログは、切れた行に試行を終わらせた失敗が隠れうる。
     observed = "stdout" not in unavailable and "stderr" not in unavailable
     text, reported = diagnostic_text(stdout, stderr, runtime=runtime, successful=attempt.state == "success")
+    cause = classify_cause(text, attempt, reported=reported, observed=observed)
+    preflight: LauncherPreflight | None = None
+    if (
+        runtime == "pi"
+        and launcher is not None
+        and launcher != "pi"
+        and attempt.stop_confirmed
+        and attempt.exit_code not in (None, 0)
+        and observed
+    ):
+        preflight = launcher_preflight(
+            stdout or "",
+            stderr or "",
+            launcher=launcher,
+            tool_root=tool_root if tool_root is not None else Path(),
+            agent_env=agent_env,
+        )
+        if preflight is not None:
+            cause = preflight_cause(preflight)
     return AttemptDiagnostic(
         agent_id=attempt.agent_id,
         state=attempt.state,
@@ -324,6 +475,7 @@ def diagnose_attempt(attempt: Attempt, output_dir: Path, *, runtime: str | None)
         exit_code=attempt.exit_code,
         stop_confirmed=attempt.stop_confirmed,
         elapsed_seconds=attempt.elapsed_seconds,
-        cause=classify_cause(text, attempt, reported=reported, observed=observed),
+        cause=cause,
         unavailable=unavailable,
+        launcher_preflight=preflight,
     )

@@ -378,6 +378,63 @@ def test_normal_pi_response_keeps_stderr_unless_it_discarded_a_failure(loop: Any
     assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "unknown"
 
 
+def test_launcher_text_in_model_output_is_not_a_preflight_failure(loop: Any, tmp_path: Path) -> None:
+    # stdout のイベントがある試行を起動前確認にすると、モデル本文の引用で全 tier を上書きする。
+    output = tmp_path / "batch"
+    text = "[piodg] tier 設定を読めないか、子 Pi 用の拡張が指定されていません: x"
+    event = {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+    attempt = failed_attempt(output, stdout=json.dumps(event) + "\n", stderr=text + "\n")
+    diagnostic = loop.diagnostics.diagnose_attempt(
+        attempt, output, runtime="pi", launcher="piodg", tool_root=tmp_path, agent_env=[]
+    )
+    assert diagnostic.launcher_preflight is None
+    assert diagnostic.cause != "launcher_setup"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "agent_env", "missing_env"),
+    [
+        pytest.param(
+            "[pigs] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+            "  OPENDESIGN_GO_API_KEY を export してください。\n"
+            "  zsh scripts/setup_pi_superagents.zsh\n",
+            ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"],
+            "OPENDESIGN_GO_API_KEY",
+            id="env-name",
+        ),
+        pytest.param(
+            "[pigs] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+            "\n"
+            '  provider "anthropic" の資格情報がありません（auth.json に OAuth の認証がありません）。\n'
+            "  素の pi で /login anthropic を実行してください。\n",
+            ["HOME", "PATH"],
+            None,
+            id="helper-message-without-env-name",
+        ),
+    ],
+)
+def test_missing_credential_is_authentication_without_setup_repair(
+    loop: Any, tmp_path: Path, stderr: str, agent_env: list[str], missing_env: str | None
+) -> None:
+    # 資格情報不足を設定の不足として修復すると、setup を実行しても直らない失敗を繰り返す。
+    output = tmp_path / "batch"
+    attempt = failed_attempt(output, stderr=stderr)
+    diagnostic = loop.diagnostics.diagnose_attempt(
+        attempt,
+        output,
+        runtime="pi",
+        launcher="pigs",
+        tool_root=tmp_path,
+        agent_env=agent_env,
+    )
+    assert diagnostic.cause == "authentication"
+    assert diagnostic.launcher_preflight is not None
+    assert diagnostic.launcher_preflight.kind == "credential"
+    assert diagnostic.launcher_preflight.missing_env == missing_env
+    assert diagnostic.launcher_preflight.repair is None
+    assert diagnostic.launcher_preflight.next_action == "provide_credential"
+
+
 def test_preparation_failure_with_auth_path_and_canary_survives_cleanup(
     loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

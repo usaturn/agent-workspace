@@ -15,7 +15,7 @@ from tools.agent_runner.models import (
     State,
     Workflow,
 )
-from tools.agent_runner.runner import RunnerError, run_workflow
+from tools.agent_runner.runner import RunnerError, agent_environment, run_workflow
 
 __all__ = [
     "Agent",
@@ -32,6 +32,7 @@ __all__ = [
     "RunnerError",
     "State",
     "Workflow",
+    "agent_environment",
     "check_depth",
     "load_config",
     "resolve_config_path",

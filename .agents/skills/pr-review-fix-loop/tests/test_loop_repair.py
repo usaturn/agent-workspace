@@ -1,0 +1,396 @@
+"""起動前の設定不足の修復と、修復したレビュアーの 1 回だけの再実行を確かめる。
+
+修復のコマンドと probe は monkeypatch で差し替え、どこをどの環境で起動したかだけを記録する。レビュアーは
+conftest の偽の CLI、PR は bare remote と偽の gh で動かす。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tools.test_support.pi import install_pi_superagents
+
+pytest_plugins = ("tools.test_support.plugin",)
+pytestmark = pytest.mark.usefixtures("outside_runner")
+
+TIER_FAILURE = {
+    "stdout": "",
+    "stderr": "[fake-alpha] tier 設定を読めないか、tier のモデルを確かめる拡張を読み込みません\n",
+    "exit": 1,
+}
+EXTENSION_FAILURE = {
+    "stdout": "",
+    "stderr": "[fake-alpha] 子 Pi 用の拡張を読み込めません: pi-opendesign-go-reasoning\n",
+    "exit": 1,
+}
+CREDENTIAL_FAILURE = {
+    "stdout": "",
+    "stderr": "[fake-alpha] DUMMY_API_KEY を設定してください。\n",
+    "exit": 1,
+}
+
+
+def read(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def started_cycle(loop: Any, env: Any) -> Path:
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    return run_dir
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(command) for command in ("zsh", "node", "bwrap", "pi")),
+    reason="piodg needs zsh/node/bwrap/pi",
+)
+def test_old_piodg_tier_config_is_repaired_and_the_reviewer_is_rerun(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    piodg = repo_root / ".devcontainer/piodg"
+    home = tmp_path / "home"
+    agent = home / ".pi/agent"
+    tier_config = agent / "extensions/subagent.d/piodg/config.json"
+    tier_config.parent.mkdir(parents=True)
+    provider = json.loads((repo_root / ".devcontainer/pi-models.json").read_text(encoding="utf-8"))["providers"][
+        "opendesign-go"
+    ]
+    (agent / "models.json").write_text(
+        json.dumps({"providers": {"opendesign-go": provider}}, ensure_ascii=False), encoding="utf-8"
+    )
+    tier_config.write_text(
+        json.dumps(
+            {"superagents": {"extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"]}}
+        ),
+        encoding="utf-8",
+    )
+    install_pi_superagents(agent)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("OPENDESIGN_GO_API_KEY", "dummy")
+    actual = subprocess.run(
+        ["zsh", str(piodg), "-p", "ok"],
+        env={**os.environ, "HOME": str(home), "OPENDESIGN_GO_API_KEY": "dummy"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            'command = ["fake-alpha"]',
+            f'command = [{json.dumps(str(piodg))}]\nenv = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]',
+        ),
+        encoding="utf-8",
+    )
+    run_dir = Path(env.start()["run_dir"])
+    run = loop.load_run(run_dir)
+    run.tool_root = str(repo_root)
+    run.tool_commit = loop.git_output(repo_root, "rev-parse", "HEAD")
+    loop.save_run(run_dir, run)
+    loop.cycle_begin(run_dir, github=env.github)
+
+    adapter = env.reviewers(
+        {
+            "alpha": [
+                {"stdout": actual.stdout, "stderr": actual.stderr, "exit": actual.returncode},
+                "success",
+            ],
+            "beta": "success",
+        }
+    )
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    result = loop.repair(run_dir)
+    saved = read(run_dir / "run.json")
+    assert [record["repair"] for record in saved["repairs"]] == [
+        "setup_pi_superagents",
+        "install_opendesign_go_reasoning",
+    ]
+    assert saved["repairs"][0]["rewrote_all_tiers"] is True
+    assert result["next"][-3:] == ["review", "--run", str(run_dir)]
+
+    second = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert "alpha" in [item["agent"] for item in second["accepted"]]
+    assert second["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+
+
+def test_failed_repair_command_skips_probe_and_rerun(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    commands: list[list[str]] = []
+    probes: list[list[str]] = []
+
+    def failed_command(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
+    ) -> tuple[int | None, str]:
+        commands.append(list(argv))
+        return 1, ""
+
+    def unexpected_probe(
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float
+    ) -> tuple[int | None, str, str]:
+        probes.append(list(argv))
+        return 0, "", ""
+
+    monkeypatch.setattr(loop, "run_repair_command", failed_command)
+    monkeypatch.setattr(loop, "probe_launcher", unexpected_probe)
+
+    result = loop.repair(run_dir)
+
+    assert commands
+    assert probes == []
+    assert sorted(adapter.launched) == ["alpha", "beta"]
+    assert result["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+    cycle = loop.load_cycles(run_dir)[-1]
+    assert [(entry.actual_agent, entry.verdict) for entry in cycle.review.reviewers] == [
+        ("alpha", "rejected"),
+        ("beta", "accepted"),
+    ]
+    assert cycle.review.repair is not None and cycle.review.repair.state == "done"
+
+
+def test_probe_uses_the_agent_environment_like_the_runner(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ALLOWED_PROVIDER_KEY", raising=False)
+    (env.root / "keys.env").write_text("ALLOWED_PROVIDER_KEY=dummy-allowed\n", encoding="utf-8")
+    monkeypatch.setenv("UNRELATED_PROVIDER_TOKEN", "dummy-unrelated")
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            '[agents.alpha]\nruntime = "pi"',
+            '[agents.alpha]\nruntime = "pi"\nenv = ["ALLOWED_PROVIDER_KEY"]',
+        ),
+        encoding="utf-8",
+    )
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    commands: list[list[str]] = []
+    probes: list[dict[str, str]] = []
+
+    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        commands.append(list(argv))
+        return 0, ""
+
+    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+        probes.append(dict(env))
+        return 0, "", ""
+
+    monkeypatch.setattr(loop, "run_repair_command", repaired)
+    monkeypatch.setattr(loop, "probe_launcher", probe)
+
+    loop.repair(run_dir)
+
+    assert commands
+    assert probes
+    forwarded = probes[0]
+    assert forwarded.get("ALLOWED_PROVIDER_KEY") == "dummy-allowed"
+    assert "UNRELATED_PROVIDER_TOKEN" not in forwarded
+
+
+def test_repaired_reviewer_is_not_repaired_again_in_the_run(
+    loop: Any, env: Any, kit: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": [TIER_FAILURE, "failed"], "beta": ["failed", "success"]})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    commands: list[list[str]] = []
+    probes: list[list[str]] = []
+
+    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        commands.append(list(argv))
+        return 0, ""
+
+    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+        probes.append(list(argv))
+        return 0, "", ""
+
+    monkeypatch.setattr(loop, "run_repair_command", repaired)
+    monkeypatch.setattr(loop, "probe_launcher", probe)
+
+    after_repair = loop.repair(run_dir)
+    assert commands and probes
+    # payload で却下された beta の既存の再実行と、修復した alpha の再実行が同じ batch に入る
+    assert sorted(after_repair["rerun"]["agents"]) == ["alpha", "beta"]
+
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert reviewed["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+
+    head1 = first["head"]
+    head2 = env.push("cycle 2")
+    env.gh.post_record(
+        kit.round_record(
+            1,
+            head1,
+            "fixes_pushed",
+            [kit.decision(f"alpha-model#H-1@{head1[:12]}", "fix", "new")],
+            commit=head2,
+        )
+    )
+    assert loop.cycle_end(run_dir, github=env.github)["next"][-3:] == ["cycle-begin", "--run", str(run_dir)]
+    second_begin = loop.cycle_begin(run_dir, github=env.github)
+    assert second_begin["head"] == head2
+
+    adapter2 = env.reviewers({"alpha": EXTENSION_FAILURE, "beta": "success"})
+    second_review = loop.review(run_dir, github=env.github, adapter_loader=adapter2, tmp_root=env.tmp_root)
+
+    # 別の鍵の不足でも、この run で修復済みの alpha は再度修復しない
+    assert second_review["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+    assert read(run_dir / "run.json")["repaired_agents"] == ["alpha"]
+
+
+def test_started_repair_without_result_is_not_run_again(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    run = loop.load_run(run_dir)
+    run.repairs.append(
+        loop.RepairRecord(
+            cycle=1,
+            repair="setup_pi_superagents",
+            setup_script=None,
+            missing_env=None,
+            agent="alpha",
+            state="started",
+            exit_code=None,
+            started_at=loop.now(),
+            ended_at=None,
+            seconds=None,
+            tool_commit=run.tool_commit,
+            rewrote_all_tiers=False,
+            next_action=None,
+        )
+    )
+    loop.save_run(run_dir, run)
+
+    commands: list[list[str]] = []
+
+    def command(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        commands.append(list(argv))
+        return 0, ""
+
+    monkeypatch.setattr(loop, "run_repair_command", command)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.repair(run_dir)
+
+    assert (error.value.code, error.value.stage) == (3, "interrupted_repair")
+    assert commands == []
+
+
+def test_recover_requires_stop_confirmation_for_a_started_repair(loop: Any, env: Any) -> None:
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    run = loop.load_run(run_dir)
+    run.repairs.append(
+        loop.RepairRecord(
+            cycle=1,
+            repair="setup_pi_superagents",
+            setup_script=None,
+            missing_env=None,
+            agent="alpha",
+            state="started",
+            exit_code=None,
+            started_at=loop.now(),
+            ended_at=None,
+            seconds=None,
+            tool_commit=run.tool_commit,
+            rewrote_all_tiers=False,
+            next_action=None,
+        )
+    )
+    loop.save_run(run_dir, run)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.recover(run_dir)
+
+    assert (error.value.code, error.value.stage) == (3, "interrupted_repair")
+    assert error.value.next_command[-3:] == ["recover", "--run", str(run_dir)]
+    assert error.value.requires_input
+    assert (env.review_dir / "loop/lock.json").exists()
+    assert read(run_dir / "run.json")["state"] != "abandoned"
+
+    recovered = loop.recover(run_dir, operator_confirmed_stopped="修復のプロセスが無いことを ps で確かめた")
+
+    assert recovered["lock_released"] is True
+    saved = read(run_dir / "run.json")
+    assert saved["state"] == "abandoned"
+    assert any("修復のプロセスが無いことを ps で確かめた" in note for note in saved["notes"])
+
+
+def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
+    loop: Any, env: Any, kit: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DUMMY_API_KEY", raising=False)
+    # with_keys.py の読み元（個人設定と同じディレクトリの keys.env）にだけ値を置く
+    (env.root / "keys.env").write_text("DUMMY_API_KEY=dummy-value\n", encoding="utf-8")
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": [CREDENTIAL_FAILURE, "success"], "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    commands: list[list[str]] = []
+    probes: list[list[str]] = []
+
+    def command(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        commands.append(list(argv))
+        return 0, ""
+
+    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+        probes.append(list(argv))
+        return 0, "", ""
+
+    monkeypatch.setattr(loop, "run_repair_command", command)
+    monkeypatch.setattr(loop, "probe_launcher", probe)
+
+    repaired = loop.repair(run_dir)
+    assert commands == [] and probes == []
+    assert repaired["next"][-3:] == ["review", "--run", str(run_dir)]
+    assert "DUMMY_API_KEY" in loop.load_run(run_dir).env_overrides["alpha"]
+
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert reviewed["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+    # 修復後の再実行（alpha の 2 回目の起動）に、読み元から補った値が渡る
+    assert adapter.environments[("alpha", 2)]["DUMMY_API_KEY"] == "dummy-value"
+
+    head1 = first["head"]
+    head2 = env.push("cycle 2")
+    env.gh.post_record(
+        kit.round_record(
+            1,
+            head1,
+            "fixes_pushed",
+            [kit.decision(f"alpha-model#H-1@{head1[:12]}", "fix", "new")],
+            commit=head2,
+        )
+    )
+    loop.cycle_end(run_dir, github=env.github)
+    loop.cycle_begin(run_dir, github=env.github)
+    adapter2 = env.reviewers({"alpha": "success", "beta": "success"})
+    loop.review(run_dir, github=env.github, adapter_loader=adapter2, tmp_root=env.tmp_root)
+    # 転送の上書きは run 全体に効き、次のサイクルの初回 batch にも渡る
+    assert adapter2.environments[("alpha", 1)]["DUMMY_API_KEY"] == "dummy-value"

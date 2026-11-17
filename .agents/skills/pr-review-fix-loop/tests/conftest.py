@@ -491,6 +491,11 @@ if isinstance(behavior, list):
     launches = int(counter.read_text()) if counter.exists() else 0
     counter.write_text(str(launches + 1))
     behavior = behavior[min(launches, len(behavior) - 1)]
+if isinstance(behavior, dict):
+    # stdout 空・指定の stderr・指定の終了コードで、receipt を書かずに終わる（起動前の失敗を模す）
+    sys.stdout.write(behavior.get("stdout", ""))
+    sys.stderr.write(behavior.get("stderr", ""))
+    sys.exit(behavior.get("exit", 1))
 if behavior == "crash":
     sys.exit(3)  # receipt を書かずに異常終了する（runner の失敗）
 payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
@@ -526,6 +531,8 @@ class ReviewerAdapter:
         self.capabilities = Capabilities()
         self.scenario = scenario
         self.launched: list[str] = []
+        # 起動した担当ごとの子の環境（担当, 何回目の起動か）。値は記録に写さないテスト専用の観測
+        self.environments: dict[tuple[str, int], dict[str, str]] = {}
 
     def __call__(self, runtime: str) -> ReviewerAdapter:
         return self
@@ -533,7 +540,10 @@ class ReviewerAdapter:
     def prepare(self, context: Any) -> Any:
         from tools.agent_runner.adapters import LaunchSpec
 
-        self.launched.append(context.request.agent_id)
+        agent = context.request.agent_id
+        self.launched.append(agent)
+        launch = 1 + sum(1 for name, _ in self.environments if name == agent)
+        self.environments[(agent, launch)] = dict(context.environment or {})
         return LaunchSpec(
             argv=(sys.executable, "-c", REVIEWER_PROGRAM, str(context.receipt_path), str(self.scenario)),
             stdin=context.request.model_dump_json().encode(),

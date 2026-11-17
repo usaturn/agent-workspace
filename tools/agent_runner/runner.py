@@ -27,6 +27,7 @@ from tools.agent_runner.diagnostics import (
 )
 from tools.agent_runner.environ import literal_environ, secret_values
 from tools.agent_runner.models import (
+    Agent,
     Attempt,
     BatchResult,
     CollectionDiagnostic,
@@ -194,6 +195,13 @@ def _collect(
         return "invalid_result", Identity(), None, None, [], None
 
 
+def agent_environment(ambient: Mapping[str, str], agent: Agent) -> dict[str, str]:
+    """The agent's child environment: PATH and the allowlisted names that are set."""
+    environment = {"PATH": os.defpath}
+    environment.update({name: ambient[name] for name in agent.env if name in ambient and not name.startswith("GIT_")})
+    return environment
+
+
 def run_workflow(
     config: Config,
     workflow: str,
@@ -358,8 +366,7 @@ def run_workflow(
                 result_shape=role.result_shape,
             )
             request_path.write_text(request.model_dump_json(), encoding="utf-8")
-            env = {"PATH": os.defpath}
-            env.update({name: ambient[name] for name in agent.env if name in ambient and not name.startswith("GIT_")})
+            env = agent_environment(ambient, agent)
             context = AdapterContext(
                 request,
                 agent,

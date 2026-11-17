@@ -444,6 +444,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    ```
 
 5. サイクルは、pr-review-fix-loop の SKILL.md の「サイクル」「終わり方」「止まったとき」「監視」に従う。対応 PR のマージ成功を確認した時点と、障害で中断する時点で、3 章の終了状態も適用する。ループの `run.json.herdr_pane` は start 時点の結果なので、終了時の更新結果は別に報告する。
+   - レビュアーが Pi のランチャーの起動前の設定不足で止まると、ループの `next` が `repair` になることがある。利用者に確認せずに実行し、ループの後の工程（計画・修正・再レビュー・マージの判断・Issue の更新）をそのまま続ける（`--merge` の無い run はループを使わないので、自動マージもしない）。`repair` は `setup_pi_superagents.zsh` で全ランチャーの tier 設定を上書きしうる。最終報告には、`run.json` の `repairs` の修復の内容と、tier 設定を置き直したときは既存スクリプトが差分のあった設定を `.bak.<日時>` に退避したこと、修復できなかった担当の `next_action` を書く（pr-review-fix-loop の SKILL.md の「最終報告」）。
 6. **base の競合の後の再開:** ループが `stopped` で終わり、[base-conflict.md](../pr-review-fix-loop/references/base-conflict.md) の手順に入る条件に当たれば、その手順に従い、同じ issue-to-pr の run の中で新しいループの run を `start` から 1 回だけ始める。`start` は 4 のとおり実行し、`--issue-number "$NUMBER"` と `--base-merge <merge commit の完全な SHA>` を渡す。`loop_args` は最初と同じである。予算の確認は base-conflict.md の 3 節に従い取り込みの前に行う。同じ run の中で 2 回目の競合が起きたら、取り込まずに止まって利用者に戻す。新しい run のサイクルは 5、終了は 8 に従う。
 7. **検証記録の再利用:** 1 サイクル目で修正不要となり、HEAD が PR の作成時から変わっていなければ、上で記録した正式な検証を `finalize.py` の `--checks-file` に使ってよい。条件は、同じ HEAD、検証のときに未 commit の変更が無い、終了コード 0、ログを `tmp/agents/` に残してあること。どれかを確かめられなければ、ループの中で実行し直す。
 8. **終了:** ループの結果で、次のように報告する。ループの run ID、`<review_dir>/loop/<run_id>/` の完全パス、サイクルごとの結果、ループの段階の所要時間を報告に加える。6 で新しい run を始めた場合は、ループの終端は最後の run の `finish` とし、報告に両方の run ID と run のディレクトリを書く。

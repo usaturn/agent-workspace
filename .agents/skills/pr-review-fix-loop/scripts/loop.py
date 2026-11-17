@@ -25,14 +25,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
@@ -45,9 +46,11 @@ from tools.agent_runner import (  # noqa: E402
     Request,
     Result,
     RunnerError,
+    agent_environment,
     load_config,
     resolve_config_path,
     run_workflow,
+    with_keys,  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.hooks import run_after_run  # noqa: E402
@@ -143,6 +146,37 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_by_name=True, validate_by_alias=True, serialize_by_alias=True)
 
 
+# diagnostics.py と同じ列挙値。diagnostics は実行時に読み込むため、型検査のためにここでも定義する
+Cause = Literal[
+    "preparation",
+    "launcher_setup",
+    "authentication",
+    "approval",
+    "rate_limit",
+    "sandbox",
+    "timeout",
+    "connection",
+    "runtime_error",
+    "response_extraction",
+    "unknown",
+]
+Repair = Literal["setup_pi_superagents", "install_opendesign_go_reasoning", "setup_provider", "forward_env"]
+NextAction = Literal[
+    "run_setup", "forward_env", "provide_credential", "install_bwrap", "update_pi", "inspect_launcher"
+]
+
+
+class LauncherPreflight(StrictModel):
+    """ランチャーが Pi を起動する前に止まった理由（diagnostics.LauncherPreflight と同じ形）。"""
+
+    launcher: str
+    kind: Literal["setup", "credential"]
+    repair: Repair | None = None
+    setup_script: str | None = None
+    missing_env: str | None = None
+    next_action: NextAction
+
+
 class PrRef(StrictModel):
     repository: str
     number: int
@@ -208,6 +242,59 @@ class BaseMerge(StrictModel):
     parents: list[str]
 
 
+class RepairRecord(StrictModel):
+    """1 回の修復の実行。stdout・stderr の本文と値は記録しない。"""
+
+    cycle: int
+    repair: Repair
+    setup_script: str | None
+    missing_env: str | None
+    agent: str
+    state: Literal["started", "succeeded", "failed", "timed_out", "unavailable"]
+    exit_code: int | None
+    started_at: str
+    ended_at: str | None
+    seconds: float | None
+    tool_commit: str
+    rewrote_all_tiers: bool
+    next_action: NextAction | None
+
+
+class RepairProbe(StrictModel):
+    """修復した担当のランチャーを ``--version`` で確かめた結果。"""
+
+    exit_code: int | None
+    cause: Cause | None
+
+
+class RepairTarget(StrictModel):
+    """修復の対象の担当と、その試行の診断への参照。"""
+
+    agent: str
+    request_id: str
+    diagnostic_file: str | None
+    preflight: LauncherPreflight
+    state: Literal["pending", "succeeded", "failed"]
+    next_action: NextAction | None
+    probes: list[RepairProbe]
+
+    @field_validator("preflight", mode="before")
+    @classmethod
+    def _preflight(cls, value: object) -> object:
+        """diagnostics.LauncherPreflight のインスタンスも、同じ形の model として受け付ける。"""
+        if isinstance(value, LauncherPreflight):
+            return value
+        dump = getattr(value, "model_dump", None)
+        return cast(Any, dump)(mode="json") if callable(dump) else value
+
+
+class RepairPart(StrictModel):
+    """レビューの 1 回目の batch の後に提案した修復と、その結果。"""
+
+    state: Literal["pending", "done"]
+    targets: list[RepairTarget]
+
+
 class RunRecord(StrictModel):
     schema_: Literal["pr-review-fix-loop/v1"] = Field(default="pr-review-fix-loop/v1", alias="schema")
     kind: Literal["run"] = "run"
@@ -230,6 +317,10 @@ class RunRecord(StrictModel):
     herdr_pane: HerdrPane | None = None
     # --base-merge で渡された merge commit。この run のすべてのサイクルの依頼文に入れる
     base_merge: BaseMerge | None = None
+    # 修復の実行結果と、転送した環境変数の名前（値は持たない）。この項目より前に作った run には無い
+    repairs: list[RepairRecord] = Field(default_factory=list[RepairRecord])
+    env_overrides: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
+    repaired_agents: list[str] = Field(default_factory=list[str])
 
 
 RejectedStage = Literal["runner", "payload", "binding", "head", "artifacts"]
@@ -297,6 +388,8 @@ class RerunPart(StrictModel):
     agents: list[str]
     # 再実行で置き換えた 1 回目の記録
     replaced: list[ReviewerEntry]
+    # 修復して再実行に載せた担当（既存の再実行に足した分を含む）
+    repaired: list[str] = Field(default_factory=list[str])
     output_dir: str | None = None
     started_at: str | None = None
     ended_at: str | None = None
@@ -321,6 +414,7 @@ class ReviewPart(StrictModel):
     reused: list[ReusedReview] = Field(default_factory=list[ReusedReview])
     cleanup: CleanupInfo | None = None
     rerun: RerunPart | None = None
+    repair: RepairPart | None = None
 
 
 class RoleRun(StrictModel):
@@ -520,6 +614,71 @@ def git_output(root: Path, *args: str) -> str:
     if result.returncode:
         raise LoopError(5, "git", f"git {' '.join(args[:2])} が失敗した: {result.stderr.strip()[:300]}")
     return result.stdout.strip()
+
+
+# 修復に使える provider の setup スクリプト（setup_pi_superagents.zsh・setup_pi_provider.zsh は別の修復で扱う）
+_SETUP_PROVIDER_SCRIPT = re.compile(r"setup_pi_[a-z_]+\.zsh")
+_NOT_PROVIDER_SCRIPTS = frozenset({"setup_pi_superagents.zsh", "setup_pi_provider.zsh"})
+_REPAIR_TIMEOUT_SECONDS = 600.0
+_PROBE_TIMEOUT_SECONDS = 60.0
+_BWRAP_MISSING = "bwrap (bubblewrap) が見つかりません"
+
+
+def child_environment(config: Config, agents: Iterable[str], overrides: Mapping[str, Sequence[str]]) -> dict[str, str]:
+    """runner と probe の子に渡す元の環境。担当の env と転送の上書きの不足だけを with_keys の読み元から補う。"""
+    names: set[str] = set()
+    for agent in agents:
+        agent_config = config.agents.get(agent)
+        if agent_config is not None:
+            names.update(agent_config.env)
+        names.update(overrides.get(agent, ()))
+    personal = resolve_config_path()
+    environment, _ = with_keys.fill_environment(
+        os.environ, names, (personal.parent / "keys.env", Path.home() / ".zshrc")
+    )
+    return environment
+
+
+def run_repair_command(
+    argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
+) -> tuple[int | None, str]:
+    """許可した修復のコマンドを起動する。stdout は捨て、stderr はメモリでだけ読む。"""
+    try:
+        result = subprocess.run(
+            list(argv),
+            cwd=cwd,
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None, ""
+    except OSError:
+        return 127, ""
+    return result.returncode, result.stderr or ""
+
+
+def probe_launcher(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+    """ランチャーを ``--version`` で起動し、終了コード・stdout・stderr をメモリだけで返す。"""
+    try:
+        result = subprocess.run(
+            list(argv),
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", ""
+    except OSError:
+        return 127, "", ""
+    return result.returncode, result.stdout or "", result.stderr or ""
 
 
 # --- ロック -------------------------------------------------------------------------------------------------------
@@ -1761,6 +1920,326 @@ def _all_failed(run_dir: Path, entries: Sequence[ReviewerEntry]) -> LoopError:
     )
 
 
+def _apply_env_overrides(config: Config, run: RunRecord) -> None:
+    """設定ファイルを書き換えず、run に記録した転送の上書きを担当の env に足す。"""
+    for agent, names in run.env_overrides.items():
+        agent_config = config.agents.get(agent)
+        if agent_config is None:
+            continue
+        for name in names:
+            if name not in agent_config.env:
+                agent_config.env.append(name)
+
+
+def _repair_key(repair: str, setup_script: str | None, missing_env: str | None) -> tuple[str, str | None, str | None]:
+    return repair, setup_script, missing_env
+
+
+def _find_repair(run: RunRecord, key: tuple[str, str | None, str | None]) -> RepairRecord | None:
+    """この run で同じ鍵の修復を実行した記録（成否によらず）。"""
+    return next(
+        (
+            record
+            for record in run.repairs
+            if _repair_key(record.repair, record.setup_script, record.missing_env) == key
+        ),
+        None,
+    )
+
+
+def _has_started_repair(run: RunRecord) -> bool:
+    """結果を保存する前に止まった修復があるか。"""
+    return any(record.state == "started" for record in run.repairs)
+
+
+def _saved_diagnostic(entry: ReviewerEntry) -> Any | None:
+    if entry.diagnostic_file is None:
+        return None
+    try:
+        return read_model(Path(entry.diagnostic_file), diagnostics.ReviewerDiagnostic)
+    except LoopError:
+        return None
+
+
+def _repair_targets(run: RunRecord, cycle: CycleRecord) -> list[RepairTarget]:
+    """1 回目の batch の後、修復を提案できる担当。全員が runner で失敗したサイクルでは提案しない。"""
+    rerun = cycle.review.rerun
+    if not any(entry.verdict == "accepted" for entry in cycle.review.reviewers) and (
+        rerun is None or not rerun.agents
+    ):
+        return []
+    executed = {_repair_key(record.repair, record.setup_script, record.missing_env) for record in run.repairs}
+    repaired = set(run.repaired_agents)
+    targets: list[RepairTarget] = []
+    for entry in cycle.review.reviewers:
+        if entry.verdict != "rejected" or entry.rejected_stage != "runner" or entry.identity_rejected:
+            continue
+        if entry.actual_agent in repaired:
+            continue
+        diagnostic = _saved_diagnostic(entry)
+        if diagnostic is None or not diagnostic.attempts:
+            continue
+        preflight = diagnostic.attempts[-1].launcher_preflight
+        if preflight is None or preflight.repair is None:
+            continue
+        key = _repair_key(preflight.repair, preflight.setup_script, preflight.missing_env)
+        if key in executed:
+            continue
+        targets.append(
+            RepairTarget(
+                agent=entry.actual_agent,
+                request_id=diagnostic.request_id,
+                diagnostic_file=entry.diagnostic_file,
+                preflight=preflight,
+                state="pending",
+                next_action=None,
+                probes=[],
+            )
+        )
+    return targets
+
+
+def _repair_argv(run: RunRecord, repair: str, setup_script: str | None) -> list[str] | None:
+    """修復の許可リストから argv を作る。実行の直前にも条件を確かめ、使えなければ None。"""
+    if repair == "setup_pi_superagents":
+        return ["zsh", "scripts/setup_pi_superagents.zsh"]
+    if repair == "install_opendesign_go_reasoning":
+        home = os.environ.get("HOME", "")
+        if not home:
+            return None
+        target = Path(home) / ".local/bin/pi-opendesign-go-reasoning.ts"
+        return ["install", "-m", "0644", ".devcontainer/pi-opendesign-go-reasoning.ts", str(target)]
+    if repair == "setup_provider":
+        if (
+            setup_script is None
+            or _SETUP_PROVIDER_SCRIPT.fullmatch(setup_script) is None
+            or setup_script in _NOT_PROVIDER_SCRIPTS
+        ):
+            return None
+        path = Path(run.tool_root) / "scripts" / setup_script
+        if not path.is_file() or path.is_symlink():
+            return None
+        return ["zsh", f"scripts/{setup_script}"]
+    return None
+
+
+def _repair_summary(part: RepairPart) -> dict[str, Any]:
+    return {
+        "state": part.state,
+        "targets": [
+            {
+                "agent": target.agent,
+                "cause": diagnostics.preflight_cause(target.preflight),
+                "repair": target.preflight.repair,
+                "setup_script": target.preflight.setup_script,
+                "missing_env": target.preflight.missing_env,
+                "state": target.state,
+                "next_action": target.next_action,
+                "probes": [probe.model_dump(mode="json") for probe in target.probes],
+            }
+            for target in part.targets
+        ],
+    }
+
+
+def _add_env_override(run: RunRecord, agent: str, name: str) -> None:
+    names = run.env_overrides.setdefault(agent, [])
+    if name not in names:
+        names.append(name)
+
+
+def _complete_repair(
+    run_dir: Path,
+    run: RunRecord,
+    record: RepairRecord,
+    *,
+    state: Literal["succeeded", "failed", "timed_out", "unavailable"],
+    exit_code: int | None,
+    next_action: str | None,
+    started: float,
+    rewrote_all_tiers: bool = False,
+) -> None:
+    record.state = state
+    record.exit_code = exit_code
+    record.ended_at = now()
+    record.seconds = max(0.0, time.monotonic() - started)
+    record.rewrote_all_tiers = rewrote_all_tiers
+    record.next_action = cast(Any, next_action)
+    save_run(run_dir, run)
+
+
+def _fail_target(target: RepairTarget, next_action: str | None, probes: Sequence[RepairProbe]) -> None:
+    target.state = "failed"
+    target.next_action = cast(Any, next_action)
+    target.probes = list(probes)
+
+
+def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: RepairTarget, config: Config) -> None:
+    """1 人の担当の修復を最大 3 種類まで行い、コマンドが成功したときだけ probe する。"""
+    current = _repair_key(
+        cast(str, target.preflight.repair), target.preflight.setup_script, target.preflight.missing_env
+    )
+    probes: list[RepairProbe] = []
+    last_next: str | None = None
+    for attempt in range(3):
+        repair_name, setup_script, missing_env = current
+        record = _find_repair(run, current)
+        if record is None:
+            started = time.monotonic()
+            record = RepairRecord(
+                cycle=cycle.cycle,
+                repair=cast(Any, repair_name),
+                setup_script=setup_script,
+                missing_env=missing_env,
+                agent=target.agent,
+                state="started",
+                exit_code=None,
+                started_at=now(),
+                ended_at=None,
+                seconds=None,
+                tool_commit=run.tool_commit,
+                rewrote_all_tiers=False,
+                next_action=None,
+            )
+            run.repairs.append(record)
+            save_run(run_dir, run)
+            if repair_name == "forward_env":
+                agent_config = config.agents.get(target.agent)
+                names = list(run.env_overrides.get(target.agent, []))
+                if missing_env is not None and missing_env not in names:
+                    names.append(missing_env)
+                environment = child_environment(config, [target.agent], {**run.env_overrides, target.agent: names})
+                if (
+                    agent_config is None
+                    or missing_env is None
+                    or missing_env in agent_config.env
+                    or not environment.get(missing_env)
+                ):
+                    unavailable = agent_config is None or missing_env is None or missing_env in agent_config.env
+                    _complete_repair(
+                        run_dir,
+                        run,
+                        record,
+                        state="unavailable" if unavailable else "failed",
+                        exit_code=None,
+                        next_action="provide_credential",
+                        started=started,
+                    )
+                    _fail_target(target, record.next_action, probes)
+                    return
+                _add_env_override(run, target.agent, missing_env)
+                _complete_repair(
+                    run_dir, run, record, state="succeeded", exit_code=None, next_action=None, started=started
+                )
+                target.state = "succeeded"
+                target.next_action = None
+                target.probes = probes
+                return
+            argv = _repair_argv(run, repair_name, setup_script)
+            if argv is None:
+                _complete_repair(
+                    run_dir,
+                    run,
+                    record,
+                    state="unavailable",
+                    exit_code=None,
+                    next_action=target.preflight.next_action,
+                    started=started,
+                )
+                _fail_target(target, record.next_action, probes)
+                return
+            exit_code, stderr = run_repair_command(
+                argv, cwd=Path(run.tool_root), env=os.environ, timeout=_REPAIR_TIMEOUT_SECONDS
+            )
+            if exit_code is None:
+                _complete_repair(
+                    run_dir,
+                    run,
+                    record,
+                    state="timed_out",
+                    exit_code=None,
+                    next_action="inspect_launcher",
+                    started=started,
+                )
+            elif exit_code != 0:
+                next_action = "install_bwrap" if _BWRAP_MISSING in stderr else "inspect_launcher"
+                _complete_repair(
+                    run_dir,
+                    run,
+                    record,
+                    state="failed",
+                    exit_code=exit_code,
+                    next_action=next_action,
+                    started=started,
+                )
+            else:
+                _complete_repair(
+                    run_dir,
+                    run,
+                    record,
+                    state="succeeded",
+                    exit_code=0,
+                    next_action=None,
+                    started=started,
+                    rewrote_all_tiers=repair_name == "setup_pi_superagents",
+                )
+            if record.state != "succeeded":
+                _fail_target(target, record.next_action, probes)
+                return
+            last_next = None
+        else:
+            if record.state != "succeeded":
+                _fail_target(target, record.next_action or target.preflight.next_action, probes)
+                return
+            if repair_name == "forward_env":
+                agent_config = config.agents.get(target.agent)
+                if agent_config is None or missing_env is None or missing_env in agent_config.env:
+                    _fail_target(target, "provide_credential", probes)
+                    return
+                _add_env_override(run, target.agent, missing_env)
+                save_run(run_dir, run)
+                target.state = "succeeded"
+                target.next_action = None
+                target.probes = probes
+                return
+        agent_config = config.agents.get(target.agent)
+        if agent_config is None:
+            _fail_target(target, "inspect_launcher", probes)
+            return
+        environment = agent_environment(child_environment(config, [target.agent], run.env_overrides), agent_config)
+        exit_code, stdout, stderr = probe_launcher(
+            [*agent_config.command, "--version"], env=environment, timeout=_PROBE_TIMEOUT_SECONDS
+        )
+        if exit_code is None:
+            probes.append(RepairProbe(exit_code=None, cause=None))
+            _fail_target(target, "inspect_launcher", probes)
+            return
+        if exit_code == 0:
+            probes.append(RepairProbe(exit_code=0, cause=None))
+            target.state = "succeeded"
+            target.next_action = None
+            target.probes = probes
+            return
+        preflight = diagnostics.launcher_preflight(
+            stdout,
+            stderr,
+            launcher=Path(agent_config.command[0]).name,
+            tool_root=Path(run.tool_root),
+            agent_env=agent_config.env,
+        )
+        cause = diagnostics.preflight_cause(preflight) if preflight is not None else None
+        probes.append(RepairProbe(exit_code=exit_code, cause=cause))
+        last_next = preflight.next_action if preflight is not None else "inspect_launcher"
+        if preflight is not None and preflight.repair is not None and attempt < 2:
+            candidate = _repair_key(preflight.repair, preflight.setup_script, preflight.missing_env)
+            if candidate != current and _find_repair(run, candidate) is None:
+                current = candidate
+                continue
+        _fail_target(target, last_next, probes)
+        return
+    _fail_target(target, last_next or target.preflight.next_action, probes)
+
+
 def keep_rejected_request(result: Result, entry: ReviewerEntry, directory: Path) -> None:
     """却下した試行に実際に渡した指示（runner が書いた request.json）を ``<request_id>.json`` に写す。
 
@@ -1788,13 +2267,22 @@ def _error_name(error: Exception) -> str:
 
 
 def keep_diagnostic(
-    result: Result, entry: ReviewerEntry, directory: Path, output_dir: Path, runtimes: Mapping[str, str]
+    result: Result,
+    entry: ReviewerEntry,
+    directory: Path,
+    output_dir: Path,
+    runtimes: Mapping[str, str],
+    *,
+    launchers: Mapping[str, str] = {},
+    agent_envs: Mapping[str, Collection[str]] = {},
+    tool_root: Path | None = None,
 ) -> bool:
     """失敗した担当のいるレビュアーの診断を、回収の前に ``<request_id>.json`` に保存する（#789）。
 
     対象は却下したレビュアーと、success 以外の試行（fallback で失敗した担当）があるレビュアーで、ほかは何も書かずに
     True を返す。生の stdout・stderr・session は写さない。保存できなければ理由を ``entry.diagnostic_error`` に書いて
     False を返す（呼び出し側はログを含む出力を消さずに残す）。``runtimes`` は担当の ID から設定のランタイムへの対応。
+    ``launchers`` は担当の ID から ``command[0]`` の basename、``agent_envs`` は担当の ID から env の名前の集合。
     """
     if entry.verdict != "rejected" and all(attempt.state == "success" for attempt in result.attempts):
         return True
@@ -1810,7 +2298,14 @@ def keep_diagnostic(
             stage=entry.rejected_stage,
             state=result.state,
             attempts=[
-                diagnostics.diagnose_attempt(attempt, output_dir, runtime=runtimes.get(attempt.agent_id))
+                diagnostics.diagnose_attempt(
+                    attempt,
+                    output_dir,
+                    runtime=runtimes.get(attempt.agent_id),
+                    launcher=launchers.get(attempt.agent_id),
+                    tool_root=tool_root,
+                    agent_env=agent_envs.get(attempt.agent_id, ()),
+                )
                 for attempt in result.attempts
             ],
         )
@@ -1873,6 +2368,7 @@ def _review_batch(
                 ),
             )
         config = load_review_config(run)
+        _apply_env_overrides(config, run)
         if rerun is not None:
             # 受け付けなかった実担当だけを、同じ role の期限で起動し直す。fallback や別モデルへは切り替えない
             config.workflows["review"].assignments["inspect"] = Assignment(agents=list(rerun.agents), fallback=[])
@@ -1902,6 +2398,7 @@ def _review_batch(
             runtimes=runtimes,
             base_merge=run.base_merge,
         )
+        inspect_agents = [*inspect.agents, *inspect.fallback]
         try:
             batch = run_workflow(
                 config,
@@ -1912,6 +2409,7 @@ def _review_batch(
                 concurrency=len(inspect.agents),
                 output_dir=output_dir,
                 adapter_loader=adapter_loader,
+                environment=child_environment(config, inspect_agents, run.env_overrides),
                 write_exceptions=review_write_exceptions(run),
             )
         except (ConfigError, RunnerError) as error:
@@ -1940,6 +2438,7 @@ def _review_batch(
         # 親の確定より前に runner の結果を残す。途中で止まっても、再開が同じ親の確定から続ける
         write_json(output_dir / "result.json", batch)
     config = load_review_config(run)
+    _apply_env_overrides(config, run)
     if part.after_run is None:
         if part.after_run_started:
             raise LoopError(7, "after_run", "前回の後処理の停止・結果が未確認。再実行せず recover で回収する")
@@ -1971,6 +2470,8 @@ def _review_batch(
         raise LoopError(5, "after_run", f"後処理の後の結果 {output_dir / 'result.json'} を読めない。再実行しない")
     batch = saved
     agent_runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in config.agents.items()}
+    agent_launchers = {name: Path(agent.command[0]).name for name, agent in config.agents.items()}
+    agent_envs = {name: agent.env for name, agent in config.agents.items()}
     entries = [
         verify_reviewer(
             item,
@@ -1985,7 +2486,16 @@ def _review_batch(
     unsaved = False
     for item, entry in zip(batch.results, entries, strict=True):
         keep_rejected_request(item, entry, work / "requests")
-        if not keep_diagnostic(item, entry, work / "diagnostics", output_dir, agent_runtimes):
+        if not keep_diagnostic(
+            item,
+            entry,
+            work / "diagnostics",
+            output_dir,
+            agent_runtimes,
+            launchers=agent_launchers,
+            agent_envs=agent_envs,
+            tool_root=Path(run.tool_root),
+        ):
             unsaved = True
     result_copy = work / f"{prefix or 'review-'}result.json"
     write_json(result_copy, batch)
@@ -2131,7 +2641,27 @@ def review(
     cycle = existing[-1]
     # 記録済みの agy 必須照合の失敗は、再実行や再呼び出しでも工程を止め続ける
     _raise_identity_stop(run_dir, cycle.review.reviewers)
-    if cycle.review.batch is None:
+    # 修復の結果を保存する前に止まっている。修復を起動し直さず、停止の確認へ渡す
+    if _has_started_repair(run):
+        raise LoopError(
+            3,
+            "interrupted_repair",
+            "結果の無い修復が残っている。修復のコマンドを実行し直さず、"
+            "修復のプロセスが残っていないことを確かめて recover で回収する",
+            next_command=command("recover", "--run", str(run_dir)),
+            requires_input=CONFIRM_STOPPED,
+        )
+    # 修復の提案が残っている間に review を受け付けると、修復より先に再実行を始めたり、
+    # 受け付けたレビューがあるのに全員失敗として止めたりする。必ず repair を先に終える
+    if cycle.review.repair is not None and cycle.review.repair.state == "pending":
+        raise LoopError(
+            3,
+            "state",
+            "修復の提案がまだ実行されていない。review を始めず、先に repair で修復を終える",
+            next_command=command("repair", "--run", str(run_dir)),
+        )
+    first_batch = cycle.review.batch is None
+    if first_batch:
         batch, entries, retained = _review_batch(
             run_dir, run, cycle, cycle.review, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root
         )
@@ -2171,7 +2701,16 @@ def review(
         _raise_identity_stop(run_dir, entries)
     accepted = [entry for entry in entries if entry.verdict == "accepted"]
     pending = cycle.review.rerun is not None and cycle.review.rerun.batch is None
-    if accepted and not pending:
+    repair_pending = False
+    if first_batch:
+        targets = _repair_targets(run, cycle)
+        if targets:
+            cycle.review.repair = RepairPart(state="pending", targets=targets)
+            for target in targets:
+                if target.agent not in run.repaired_agents:
+                    run.repaired_agents.append(target.agent)
+            repair_pending = True
+    if accepted and not pending and not repair_pending:
         try:
             _validate_saved_sources(run_dir, run, stage="review")
         except LoopError:
@@ -2182,7 +2721,7 @@ def review(
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)
     collect_records("review", run_dir, run, cycle)
-    if not accepted and not pending:
+    if not accepted and not pending and not repair_pending:
         raise _all_failed(run_dir, entries)
     reviewer_retained = [path for entry in entries for path in entry.retained_paths]
     output: dict[str, Any] = {
@@ -2197,12 +2736,102 @@ def review(
     }
     if cycle.review.rerun is not None:
         output["rerun"] = {"agents": list(cycle.review.rerun.agents)}
+    if repair_pending:
+        assert cycle.review.repair is not None
+        output["repair"] = _repair_summary(cycle.review.repair)
+        output["next"] = command("repair", "--run", str(run_dir))
+        return output
     if pending:
         output["next"] = command("review", "--run", str(run_dir))
         return output
     output["planning"] = planning_guidance(run)
     output["next"] = command("cycle-end", "--run", str(run_dir))
     return output
+
+
+def repair(run_dir: Path) -> dict[str, Any]:
+    """提案済みの修復を実行し、成功した担当を 1 回だけ再実行の対象にする。"""
+    run = load_run(run_dir)
+    require_owner(run)
+    existing = load_cycles(run_dir)
+    if run.state != "running" or run.result is not None or not existing:
+        raise LoopError(3, "state", "修復の段階のサイクルが無い（review が修復を提案していない）")
+    cycle = existing[-1]
+    part = cycle.review.repair
+    if cycle.state != "reviewing" or part is None or part.state != "pending":
+        raise LoopError(3, "state", "修復の段階のサイクルが無い（review が修復を提案していない）")
+    # 前回の修復が結果を残さずに終わっている。コマンドを実行し直さず、停止の確認へ渡す
+    if _has_started_repair(run):
+        raise LoopError(
+            3,
+            "interrupted_repair",
+            "結果の無い修復が残っている。修復のコマンドを実行し直さず、"
+            "修復のプロセスが残っていないことを確かめて recover で回収する",
+            next_command=command("recover", "--run", str(run_dir)),
+            requires_input=CONFIRM_STOPPED,
+        )
+    # 修復の前から再実行が終わっている記録は矛盾している。終わった再実行の記録を上書きしない
+    if cycle.review.rerun is not None and cycle.review.rerun.batch is not None:
+        raise LoopError(
+            4,
+            "record_inconsistent",
+            "修復の提案が残ったまま、同じサイクルの再実行が終わっている。記録が矛盾している",
+        )
+    config = load_review_config(run)
+    _apply_env_overrides(config, run)
+    for target in part.targets:
+        if target.state != "pending":
+            continue
+        _repair_target(run_dir, run, cycle, target, config)
+        save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+    part.state = "done"
+    succeeded = [target for target in part.targets if target.state == "succeeded"]
+    if succeeded:
+        rerun = cycle.review.rerun
+        if rerun is None:
+            rerun = RerunPart(agents=[], replaced=[])
+            cycle.review.rerun = rerun
+        for target in succeeded:
+            if target.agent not in rerun.agents:
+                rerun.agents.append(target.agent)
+            original = next((entry for entry in cycle.review.reviewers if entry.actual_agent == target.agent), None)
+            if original is not None and all(entry.actual_agent != target.agent for entry in rerun.replaced):
+                rerun.replaced.append(original)
+            if target.agent not in rerun.repaired:
+                rerun.repaired.append(target.agent)
+    save_cycle(run_dir, cycle)
+    save_run(run_dir, run)
+    output: dict[str, Any] = {
+        "status": "ok",
+        "cycle": cycle.cycle,
+        "head": cycle.head,
+        "repair": _repair_summary(part),
+    }
+    rerun = cycle.review.rerun
+    if rerun is not None and rerun.batch is None and rerun.agents:
+        output["rerun"] = {"agents": list(rerun.agents)}
+        output["next"] = command("review", "--run", str(run_dir))
+        return output
+    accepted = [entry for entry in cycle.review.reviewers if entry.verdict == "accepted"]
+    if accepted:
+        try:
+            _validate_saved_sources(run_dir, run, stage="review")
+        except LoopError:
+            save_cycle(run_dir, cycle)
+            save_run(run_dir, run)
+            raise
+        cycle.state = "planning"
+        save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+        output["accepted"] = [_reviewer_summary(entry) for entry in accepted]
+        output["rejected"] = [
+            _reviewer_summary(entry) for entry in cycle.review.reviewers if entry.verdict == "rejected"
+        ]
+        output["planning"] = planning_guidance(run)
+        output["next"] = command("cycle-end", "--run", str(run_dir))
+        return output
+    raise _all_failed(run_dir, cycle.review.reviewers)
 
 
 def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> dict[str, Any]:
@@ -2217,15 +2846,21 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
         else None
     )
     unconfirmed = audit_resources(run)
+    interrupted = _has_started_repair(run)
     retained: list[str] = []
-    if unconfirmed:
+    if unconfirmed or interrupted:
         if confirmation is None:
             save_run(run_dir, run)
+            reasons: list[str] = []
+            if unconfirmed:
+                reasons.append("停止を確認できない資源がある: " + ", ".join(unconfirmed))
+            if interrupted:
+                reasons.append("結果の無い修復が残っている")
             raise LoopError(
-                7,
-                "resources",
-                "停止を確認できない資源がある: " + ", ".join(unconfirmed) + "。runner とレビュアーのプロセスが"
-                "残っていないことを確かめ、その事実を --operator-confirmed-stopped で渡す",
+                7 if unconfirmed else 3,
+                "resources" if unconfirmed else "interrupted_repair",
+                "。".join(reasons) + "。runner・レビュアー・修復のプロセスが残っていないことを確かめ、"
+                "その事実を --operator-confirmed-stopped で渡す",
                 next_command=command("recover", "--run", str(run_dir)),
                 requires_input=CONFIRM_STOPPED,
             )
@@ -2295,6 +2930,17 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
             7,
             "resources",
             "停止を確認できない資源があるので、ロックを保持する: " + ", ".join(unconfirmed),
+            next_command=command("recover", "--run", str(run_dir)),
+            requires_input=CONFIRM_STOPPED,
+        )
+    if _has_started_repair(run):
+        run.state = "held"
+        save_run(run_dir, run)
+        raise LoopError(
+            3,
+            "interrupted_repair",
+            "結果の無い修復が残っているので、ロックを保持する。修復のプロセスが残っていないことを確かめ、"
+            "recover にその事実を渡す",
             next_command=command("recover", "--run", str(run_dir)),
             requires_input=CONFIRM_STOPPED,
         )
@@ -2462,9 +3108,14 @@ def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -
         return command("recover", "--run", str(run_dir))
     if run.result is not None:
         return command("finish", "--run", str(run_dir))
+    if _has_started_repair(run):
+        return command("recover", "--run", str(run_dir))
     if not existing or existing[-1].state == "ended":
         return command("cycle-begin", "--run", str(run_dir))
     if existing[-1].state == "reviewing":
+        repair = existing[-1].review.repair
+        if repair is not None and repair.state == "pending":
+            return command("repair", "--run", str(run_dir))
         rerun = existing[-1].review.rerun
         if existing[-1].review.batch is not None and (rerun is None or rerun.batch is not None):
             # 全レビュアーが失敗したサイクル（再実行の後を含む）。review をやり直さずに止める
@@ -2571,6 +3222,8 @@ def parser() -> argparse.ArgumentParser:
     rescue = commands.add_parser("recover")
     rescue.add_argument("--run", type=Path, required=True)
     rescue.add_argument("--operator-confirmed-stopped", help="停止を確かめた事実（記録に残す）")
+    repair_command = commands.add_parser("repair", help="提案された起動前の設定不足を修復する")
+    repair_command.add_argument("--run", type=Path, required=True)
     return root
 
 
@@ -2623,6 +3276,8 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
         return status(args.run.resolve() if args.run else None, argument=args.pr)
     if name == "review":
         return review(args.run.resolve())
+    if name == "repair":
+        return repair(args.run.resolve())
     if name == "recover":
         return recover(args.run.resolve(), operator_confirmed_stopped=args.operator_confirmed_stopped)
     raise LoopError(2, "arguments", f"未対応のサブコマンド: {name}")
