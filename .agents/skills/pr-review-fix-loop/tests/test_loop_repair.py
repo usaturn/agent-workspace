@@ -7,11 +7,16 @@ conftest の偽の CLI、PR は bare remote と偽の gh で動かす。
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tools.test_support.pi import install_pi_superagents
 
 pytest_plugins = ("tools.test_support.plugin",)
 pytestmark = pytest.mark.usefixtures("outside_runner")
@@ -41,6 +46,83 @@ def started_cycle(loop: Any, env: Any) -> Path:
     run_dir = Path(env.start()["run_dir"])
     loop.cycle_begin(run_dir, github=env.github)
     return run_dir
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(command) for command in ("zsh", "node", "bwrap", "pi")),
+    reason="piodg needs zsh/node/bwrap/pi",
+)
+def test_old_piodg_tier_config_is_repaired_and_the_reviewer_is_rerun(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    piodg = repo_root / ".devcontainer/piodg"
+    home = tmp_path / "home"
+    agent = home / ".pi/agent"
+    tier_config = agent / "extensions/subagent.d/piodg/config.json"
+    tier_config.parent.mkdir(parents=True)
+    provider = json.loads((repo_root / ".devcontainer/pi-models.json").read_text(encoding="utf-8"))["providers"][
+        "opendesign-go"
+    ]
+    (agent / "models.json").write_text(
+        json.dumps({"providers": {"opendesign-go": provider}}, ensure_ascii=False), encoding="utf-8"
+    )
+    tier_config.write_text(
+        json.dumps(
+            {"superagents": {"extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"]}}
+        ),
+        encoding="utf-8",
+    )
+    install_pi_superagents(agent)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("OPENDESIGN_GO_API_KEY", "dummy")
+    actual = subprocess.run(
+        ["zsh", str(piodg), "-p", "ok"],
+        env={**os.environ, "HOME": str(home), "OPENDESIGN_GO_API_KEY": "dummy"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            'command = ["fake-alpha"]', f"command = [{json.dumps(str(piodg))}]"
+        ),
+        encoding="utf-8",
+    )
+    run_dir = Path(env.start()["run_dir"])
+    run = loop.load_run(run_dir)
+    run.tool_root = str(repo_root)
+    run.tool_commit = loop.git_output(repo_root, "rev-parse", "HEAD")
+    loop.save_run(run_dir, run)
+    loop.cycle_begin(run_dir, github=env.github)
+
+    adapter = env.reviewers(
+        {
+            "alpha": [
+                {"stdout": actual.stdout, "stderr": actual.stderr, "exit": actual.returncode},
+                "success",
+            ],
+            "beta": "success",
+        }
+    )
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    result = loop.repair(run_dir)
+    saved = read(run_dir / "run.json")
+    assert [record["repair"] for record in saved["repairs"]] == [
+        "setup_pi_superagents",
+        "install_opendesign_go_reasoning",
+    ]
+    assert saved["repairs"][0]["rewrote_all_tiers"] is True
+    assert result["next"][-3:] == ["review", "--run", str(run_dir)]
+
+    second = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert "alpha" in [item["agent"] for item in second["accepted"]]
+    assert second["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
 
 
 def test_failed_repair_command_skips_probe_and_rerun(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
