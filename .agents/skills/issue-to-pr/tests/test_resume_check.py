@@ -1,4 +1,6 @@
-"""Exercise resume_check.py: a stopped run must not inherit a worktree that has commits."""
+"""Exercise resume_check.py: a stopped run must not inherit a worktree whose commits the TASK_RECORD accept chain
+does not cover.
+"""
 
 from __future__ import annotations
 
@@ -17,12 +19,19 @@ from tools.test_support.repos import WORKSPACE_REPO, create_workspace
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "resume_check.py"
 ISSUE_FORMAT = ROOT / ".agents" / "scripts" / "issue_format.py"
+IMPLEMENT_TASK = Path(__file__).resolve().parents[1] / "scripts" / "implement_task.py"
 
 SPEC = importlib.util.spec_from_file_location("issue_format_resume_check_test", ISSUE_FORMAT)
 assert SPEC is not None and SPEC.loader is not None
 fmt: Any = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = fmt
 SPEC.loader.exec_module(fmt)
+
+IMPLEMENT_SPEC = importlib.util.spec_from_file_location("issue_to_pr_implement_task_resume_check_test", IMPLEMENT_TASK)
+assert IMPLEMENT_SPEC is not None and IMPLEMENT_SPEC.loader is not None
+implement_task: Any = importlib.util.module_from_spec(IMPLEMENT_SPEC)
+sys.modules[IMPLEMENT_SPEC.name] = implement_task
+IMPLEMENT_SPEC.loader.exec_module(implement_task)
 
 FAKE_GH = r"""#!/usr/bin/env python3
 import json
@@ -80,18 +89,50 @@ def snapshot(paths: list[Path]) -> tuple[dict[str, str], dict[str, str]]:
     )
 
 
-def test_stopped_record_does_not_inherit_worktree_with_commits(tmp_path: Path) -> None:
+def commit_file(repo: Path, name: str, text: str, message: str) -> str:
+    (repo / name).write_text(text, encoding="utf-8")
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def write_task_record(session: Path, name: str, revision: str, commit: str) -> None:
+    record = implement_task.TaskRecord(
+        schema_version=1,
+        task=name,
+        run_dir=str(session / name),
+        revision=revision,
+        summary={},
+        accept=implement_task.AcceptedRecord(state="accepted", commit=commit, helper_commit=False, changed_files=[]),
+        cleanup=implement_task.CleanupRecord(removed_worktrees=[], retained=[]),
+    )
+    session.mkdir(parents=True, exist_ok=True)
+    (session / f"{name}.record.json").write_text(
+        json.dumps(record.model_dump(mode="json"), ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def test_stopped_record_inherits_only_worktree_whose_commits_match_task_record_chain(tmp_path: Path) -> None:
     workspace = create_workspace(tmp_path / "fixture", projects=())
     root = workspace.root
     worktrees = root / ".claude" / "worktrees"
     worktrees.mkdir(parents=True)
-    clean = worktrees / "issue-944-a"
-    ahead = worktrees / "issue-944-b"
-    git(root, "worktree", "add", "-b", "feat/issue-944-a", str(clean), "origin/main")
-    git(root, "worktree", "add", "-b", "feat/issue-944-b", str(ahead), "origin/main")
-    (ahead / "note.txt").write_text("work in progress\n", encoding="utf-8")
-    git(ahead, "add", "note.txt")
-    git(ahead, "commit", "-qm", "work in progress")
+    chained = worktrees / "issue-944-a"
+    extra = worktrees / "issue-944-b"
+    git(root, "worktree", "add", "-b", "feat/issue-944-a", str(chained), "origin/main")
+    base = git(chained, "rev-parse", "HEAD")
+    c1 = commit_file(chained, "task.txt", "task 1\n", "task 1")
+    c2 = commit_file(chained, "task.txt", "task 1 fixed\n", "fix task 1")
+    git(root, "worktree", "add", "-b", "feat/issue-944-b", str(extra), c2)
+    commit_file(extra, "note.txt", "work in progress\n", "work in progress")
+    # 前回の run の着手の後に origin/main が進んだ状態にする
+    git(root, "commit", "--allow-empty", "-qm", "advance main")
+    git(root, "push", "-q", "origin", "HEAD:main")
+    git(root, "fetch", "-q", "origin")
+
+    session = tmp_path / "agents" / "issue-944-implement.previous"
+    write_task_record(session, "task-1-attempt-1", base, c1)
+    write_task_record(session, "task-1-fix-1", c1, c2)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -125,7 +166,7 @@ def test_stopped_record_does_not_inherit_worktree_with_commits(tmp_path: Path) -
         "FAKE_GH_CONFIG": str(config),
     }
 
-    heads_before, statuses_before = snapshot([clean, ahead])
+    heads_before, statuses_before = snapshot([chained, extra])
     completed = subprocess.run(
         [
             sys.executable,
@@ -141,13 +182,15 @@ def test_stopped_record_does_not_inherit_worktree_with_commits(tmp_path: Path) -
             str(worktrees),
             "--base",
             "main",
+            "--state-root",
+            str(tmp_path / "agents"),
         ],
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    heads_after, statuses_after = snapshot([clean, ahead])
+    heads_after, statuses_after = snapshot([chained, extra])
 
     assert completed.returncode == 0, completed.stderr
     out = json.loads(completed.stdout)
@@ -159,6 +202,8 @@ def test_stopped_record_does_not_inherit_worktree_with_commits(tmp_path: Path) -
     }
     assert "ahead" in by_name["issue-944-b"]["problems"]
     assert by_name["issue-944-a"]["problems"] == []
+    candidate = next(c for c in out["candidates"] if Path(c["worktree"]).name == "issue-944-a")
+    assert [sha for link in candidate["chain"] for sha in link["commits"]] == [c1, c2]
     assert heads_after == heads_before and statuses_after == statuses_before
 
 
