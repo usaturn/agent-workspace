@@ -2793,7 +2793,6 @@ def repair(run_dir: Path) -> dict[str, Any]:
         _repair_target(run_dir, run, cycle, target, config)
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)
-    part.state = "done"
     succeeded = [target for target in part.targets if target.state == "succeeded"]
     if succeeded:
         rerun = cycle.review.rerun
@@ -2808,30 +2807,30 @@ def repair(run_dir: Path) -> dict[str, Any]:
                 rerun.replaced.append(original)
             if target.agent not in rerun.repaired:
                 rerun.repaired.append(target.agent)
-    save_cycle(run_dir, cycle)
-    save_run(run_dir, run)
     output: dict[str, Any] = {
         "status": "ok",
         "cycle": cycle.cycle,
         "head": cycle.head,
-        "repair": _repair_summary(part),
     }
     rerun = cycle.review.rerun
     if rerun is not None and rerun.batch is None and rerun.agents:
+        part.state = "done"
+        save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+        output["repair"] = _repair_summary(part)
         output["rerun"] = {"agents": list(rerun.agents)}
         output["next"] = command("review", "--run", str(run_dir))
         return output
     accepted = [entry for entry in cycle.review.reviewers if entry.verdict == "accepted"]
     if accepted:
-        try:
-            _validate_saved_sources(run_dir, run, stage="review")
-        except LoopError:
-            save_cycle(run_dir, cycle)
-            save_run(run_dir, run)
-            raise
+        # 照合で止まったときは pending のまま保存せずに例外を伝える。再開した repair は
+        # 処理済みの対象を実行し直さず（pending でないため）、この照合からやり直す
+        _validate_saved_sources(run_dir, run, stage="review")
+        part.state = "done"
         cycle.state = "planning"
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)
+        output["repair"] = _repair_summary(part)
         output["accepted"] = [_reviewer_summary(entry) for entry in accepted]
         output["rejected"] = [
             _reviewer_summary(entry) for entry in cycle.review.reviewers if entry.verdict == "rejected"
@@ -2839,6 +2838,9 @@ def repair(run_dir: Path) -> dict[str, Any]:
         output["planning"] = planning_guidance(run)
         output["next"] = command("cycle-end", "--run", str(run_dir))
         return output
+    part.state = "done"
+    save_cycle(run_dir, cycle)
+    save_run(run_dir, run)
     raise _all_failed(run_dir, cycle.review.reviewers)
 
 
