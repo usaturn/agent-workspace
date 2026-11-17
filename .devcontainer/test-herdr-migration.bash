@@ -497,7 +497,7 @@ test_cc_launcher_env_unsets() {
 
     local fn log leaked code args_dump="${dump_dir}/args" offset
     local -a args_seen
-    for fn in ccdd ccddg ccdol ccdgo ccda ccdog claude-opendesign-go claude-opendesign-go-exec; do
+    for fn in ccdd ccddg ccdol ccdgo ccda ccdodg claude-opendesign-go claude-opendesign-go-exec; do
         log="${dump_dir}/${fn}.log"
         : > "$log"
         code="source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} \"\$HERDR_TEST_ARG\" \"\$HERDR_TEST_EXTRA\""
@@ -519,7 +519,7 @@ test_cc_launcher_env_unsets() {
                     || fail "ccdgo must pass OPENCODE_GO_CLAUDE_API_KEY to the child as ${v}"
             done
         fi
-        if [[ "$fn" = ccdog || "$fn" = claude-opendesign-go || "$fn" = claude-opendesign-go-exec ]]; then
+        if [[ "$fn" = ccdodg || "$fn" = claude-opendesign-go || "$fn" = claude-opendesign-go-exec ]]; then
             ! grep -qF 'POLLUTED_OPENDESIGN_GO_API_KEY' "$log" \
                 || fail "${fn} leaked the OpenDesign Go key to the child"
             grep -qE '^ANTHROPIC_AUTH_TOKEN=.+' "$log" \

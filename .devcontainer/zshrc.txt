@@ -193,9 +193,9 @@ function claude-ollama ccdol () {
     claude-ollama-exec --model opus "${opts[@]}" "$@"
 }
 
-function claude-opendesign-go ccdog () {
+function claude-opendesign-go ccdodg () {
   local -a opts
-  [[ $funcstack[1] == ccdog ]] && opts=(--dangerously-skip-permissions)
+  [[ $funcstack[1] == ccdodg ]] && opts=(--dangerously-skip-permissions)
   claude-opendesign-go-exec --model deepseek-v4.1-flash "${opts[@]}" "$@"
 }
 
