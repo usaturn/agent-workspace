@@ -1,6 +1,9 @@
 {
   "superagents": {
-    "extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"],
+    "extensions": [
+      "~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts",
+      "~/.local/bin/pi-opendesign-go-reasoning.ts"
+    ],
     "modelTiers": {
       "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "high" },
       "balanced": { "model": "openai-codex/gpt-6.1-sol", "thinking": "xhigh" },

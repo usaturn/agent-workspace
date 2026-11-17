@@ -27,18 +27,12 @@ source "${PI_SUPERAGENTS_HELPER}"
 pi_openai_codex_require_oauth || exit 1
 
 #
-# Compatibility with the environment variable used by an older setup.
-#
-if [[ -z "${OPENCODE_API_KEY:-}" && -n "${OPENCODE_GO_API_KEY:-}" ]]; then
-    export OPENCODE_API_KEY="${OPENCODE_GO_API_KEY}"
-fi
-
-#
-# cheap tier の子 Pi は opencode-go/deepseek-v4.1-flash を使う。
-# opencode-go の資格情報は auth.json の api_key または OPENCODE_API_KEY で
-# 解決される。どちらも無ければ、共通ヘルパの起動前の tier の確認が案内を
-# 出して起動を止める（#758）。親 Pi と balanced / max tier は openai-codex
-# のままなので、上の Codex OAuth チェックは維持する。
+# cheap tier の子 Pi は opendesign-go/deepseek-v4.1-flash を使う。
+# opendesign-go の資格情報は models.json の apiKey が参照する
+# OPENDESIGN_GO_API_KEY で解決され、auth.json には無い。空なら共通ヘルパの
+# 起動前の tier の確認が案内を出して起動を止める（#758）。親 Pi と
+# balanced / max tier は openai-codex のままなので、上の Codex OAuth
+# チェックは維持する。
 #
 pi_superagents_exec pigs \
     --provider openai-codex \
