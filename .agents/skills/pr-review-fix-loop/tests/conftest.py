@@ -42,7 +42,14 @@ FINDINGS: Any = _load("pr_review_fix_loop_findings", REPO_ROOT / ".agents/script
 
 
 def candidates_document(
-    head: str, base: str, model: str, review_file: str, *, findings: int = 0, agent_id: str = "unknown"
+    head: str,
+    base: str,
+    model: str,
+    review_file: str,
+    *,
+    findings: int = 0,
+    agent_id: str = "alpha",
+    role: str = "inspect",
 ) -> dict[str, Any]:
     """review_findings.validate_document を通る v2 の候補一覧（pr-review の complete が保存する形）。"""
     items = [
@@ -73,7 +80,7 @@ def candidates_document(
             "review_file": review_file,
             "provenance": {
                 "agent_id": agent_id,
-                "role": "inspect",
+                "role": role,
                 "provider": "unknown",
                 "effort": "unknown",
                 "session_id": "unknown",
@@ -121,13 +128,15 @@ def write_pair(
     commit: bool = False,
     findings: int = 0,
     runtime: str = "pi",
+    agent_id: str = "alpha",
+    role: str = "inspect",
 ) -> tuple[Path, Path]:
     """レビューディレクトリに成果 2 件を置く。commit=True は指定 commit のレビューの保存名。"""
     stem = f"{model}-commit-{head}" if commit else model
     review = review_dir / f"{stem}.md"
     candidates = review_dir / "findings" / f"{stem}-{head[:12]}.json"
     candidates.parent.mkdir(parents=True, exist_ok=True)
-    document = candidates_document(head, base, model, review.name, findings=findings)
+    document = candidates_document(head, base, model, review.name, findings=findings, agent_id=agent_id, role=role)
     document["reviewer"]["runtime"] = runtime
     FINDINGS.validate_document(document)
     markdown = review_markdown(head, model, findings=findings, runtime=runtime)
@@ -319,9 +328,27 @@ class LoopEnv:
         return git(self.remote, "rev-parse", "refs/heads/main")
 
     def place_review(
-        self, head: str, model: str = "alpha", *, commit: bool = False, findings: int = 0, runtime: str = "pi"
+        self,
+        head: str,
+        model: str = "alpha",
+        *,
+        commit: bool = False,
+        findings: int = 0,
+        runtime: str = "pi",
+        agent_id: str = "alpha",
+        role: str = "inspect",
     ) -> tuple[Path, Path]:
-        return write_pair(self.review_dir, model, head, self.base(), commit=commit, findings=findings, runtime=runtime)
+        return write_pair(
+            self.review_dir,
+            model,
+            head,
+            self.base(),
+            commit=commit,
+            findings=findings,
+            runtime=runtime,
+            agent_id=agent_id,
+            role=role,
+        )
 
     @property
     def template(self) -> Path:
@@ -337,7 +364,7 @@ class LoopEnv:
             model = f"{agent}-model"
             runtime = (runtimes or {}).get(agent, "pi")
             review = self.review_dir / f"{model}.md"
-            document = candidates_document(head, self.base(), model, review.name, findings=findings)
+            document = candidates_document(head, self.base(), model, review.name, findings=findings, agent_id=agent)
             document["reviewer"]["runtime"] = runtime
             agents[agent] = {
                 "behavior": behavior,
