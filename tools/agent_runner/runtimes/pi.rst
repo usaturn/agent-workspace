@@ -66,7 +66,11 @@ trust 拒否時は project のスキル自動検出（``.pi/skills``・project �
 --------
 
 stdout は NDJSON。``{`` で始まらない行（OSC 777 の通知など、launcher が
-混ぜる非 JSON 出力）は無視する。確認したイベント系列:
+混ぜる非 JSON 出力）はイベントとしては読まないが、CLI・launcher 自身の
+出力として失敗の判定の入力に入れる（「成功・失敗の判定」を参照）。
+``{`` で始まるが JSON として読めない行（kill や切断で途中で切れた
+イベントの断片）はモデルの本文を含みうるため、判定の入力にも入れない。
+確認したイベント系列:
 
 ``session`` → ``agent_start`` → ``turn_start`` → ``message_start`` →
 ``message_update``* → ``message_end`` → ``turn_end`` → ``agent_end`` →
@@ -81,14 +85,32 @@ stdout は NDJSON。``{`` で始まらない行（OSC 777 の通知など、laun
 成功・失敗の判定
 ----------------
 
+認証・承認の判定（``awaiting_authentication`` / ``awaiting_approval``）の
+入力は次の 3 つだけ。モデルの本文（assistant の content の text）・
+ツールの出力・利用者の入力は照合しない。
+
+- stderr
+- ``{`` で始まらない stdout の行（CLI・launcher 自身の出力）
+- 終端のエラー文字列。stdout のイベントを順に読み、最後に残った失敗を
+  取る。assistant message（イベントの ``message``、または ``messages``
+  の最後の assistant）は ``stopReason``（無ければ ``rawStopReason``）が
+  正常系ならそれまでの失敗を捨て、それ以外なら ``errorMessage`` を
+  終端の失敗にする。``type: error`` のイベントは ``error`` が object
+  ならその ``message``、そうでなければイベントの ``message`` を終端の
+  失敗にする。``type``・``subtype`` に ``retry`` を含む通知
+  （``auto_retry_start``・``auto_retry_end`` など）はそれまでの失敗を
+  捨て、``success`` が false なら ``finalError`` を終端の失敗にする。
+
 - ``agent_end`` と ``agent_settled`` の両方が無い → ``response_failed``
-  （終了コード 0 でも成立しない）。stderr・stdout 全体の認証・承認
-  パターンがあれば ``awaiting_authentication`` / ``awaiting_approval``。
+  （終了コード 0 でも成立しない）。上の入力に認証・承認パターンが
+  あれば ``awaiting_authentication`` / ``awaiting_approval``。
 - ``agent_end`` に最終 assistant message が無い → ``response_failed``。
 - ``stopReason`` が正常系（stop / endturn / completed 等）→ 最終テキストを
-  result_shape に従って payload にする。
+  result_shape に従って payload にする。payload を取り出せないときは
+  上の入力の判定を使う。
 - interrupt / abort / cancel 系 → ``interrupted``。
-- それ以外 → 本文・stderr の認証・承認パターンを優先し、無ければ
+- それ以外 → 上の入力に認証・承認パターンがあれば
+  ``awaiting_authentication`` / ``awaiting_approval``、無ければ
   ``response_failed``。
 
 identity の取り出し

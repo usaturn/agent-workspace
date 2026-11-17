@@ -60,6 +60,51 @@ def _text(path: Path) -> str:
         return ""
 
 
+def _cli_lines(text: str) -> str:
+    """stdout の行のうち、JSON のイベントでない行（CLI・launcher 自身の出力）。"""
+    return "\n".join(stripped for raw in lines(text) if (stripped := raw.strip()) and not stripped.startswith("{"))
+
+
+def _event_assistant(event: dict[str, object]) -> dict[str, object] | None:
+    """イベントの ``message``、または ``messages`` の最後の assistant message。"""
+    message = event.get("message")
+    if isinstance(message, dict) and cast(dict[str, object], message).get("role") == "assistant":
+        return cast(dict[str, object], message)
+    return _last_assistant(event.get("messages"))
+
+
+def _terminal_error(events: list[dict[str, object]]) -> str:
+    """イベント列を順に読み、最後に残った失敗の文字列を返す（無ければ空文字列）。
+
+    正常系の assistant・再試行の通知は、それまでの失敗を回復したものとして捨てる。
+    モデルの本文・ツールの出力・利用者の入力はここに入らない。
+    """
+    terminal = ""
+    for event in events:
+        kind, subtype = event.get("type"), event.get("subtype")
+        if (message := _event_assistant(event)) is not None:
+            reason = str(message.get("stopReason") or message.get("rawStopReason") or "").lower()
+            error = message.get("errorMessage")
+            terminal = "" if reason in _STOP_OK else error if isinstance(error, str) else ""
+        elif kind == "error":
+            error = event.get("error")
+            candidate = (
+                cast(dict[str, object], error).get("message") if isinstance(error, dict) else event.get("message")
+            )
+            terminal = candidate if isinstance(candidate, str) else ""
+        elif (
+            isinstance(kind, str)
+            and "retry" in kind.lower()
+            or isinstance(subtype, str)
+            and "retry" in subtype.lower()
+        ):
+            terminal = ""
+            if event.get("success") is False:
+                error = event.get("finalError")
+                terminal = error if isinstance(error, str) else ""
+    return terminal
+
+
 def _payload(text: str, shape: ResultShape) -> tuple[ReceiptStatus, Payload]:
     if shape == "text":
         return ("success", text) if text.strip() else ("response_failed", None)
@@ -179,7 +224,7 @@ def _str(value: object) -> str | None:
 
 
 def _classify(
-    context: AdapterContext, events: list[dict[str, object]], stderr: str, hint: ReceiptStatus | None
+    context: AdapterContext, events: list[dict[str, object]], hint: ReceiptStatus | None
 ) -> tuple[ReceiptStatus, Payload, dict[str, object] | None]:
     types = {event.get("type") for event in events}
     if "agent_end" not in types or "agent_settled" not in types:
@@ -196,7 +241,7 @@ def _classify(
         return status, payload, message
     if "interrupt" in reason or "abort" in reason or "cancel" in reason:
         return "interrupted", None, message
-    return _failure_status(_final_text(message)) or hint or "response_failed", None, message
+    return hint or "response_failed", None, message
 
 
 def _identity(events: list[dict[str, object]], message: dict[str, object] | None, context: AdapterContext) -> Identity:
@@ -236,10 +281,10 @@ class Pi:
         )
 
     def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        stdout_text = _text(stdout_path)
         events = list(_events(stdout_path))
-        stderr = _text(stderr_path)
-        hint = _failure_status(stderr, _text(stdout_path))
-        status, payload, message = _classify(context, events, stderr, hint)
+        hint = _failure_status(_text(stderr_path), _cli_lines(stdout_text), _terminal_error(events))
+        status, payload, message = _classify(context, events, hint)
         return AdapterOutcome(
             receipt=_receipt(context.request, status, payload),
             identity=_identity(events, message, context),

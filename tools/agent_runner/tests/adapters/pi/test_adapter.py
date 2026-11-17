@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
+from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.pi import ADAPTER
@@ -85,6 +86,32 @@ def test_unknown_stop_reason_is_response_failed(context: AdapterContext) -> None
         [_session(), _agent_end([_assistant(stop_reason="length")]), {"type": "agent_settled"}],
     )
     assert outcome.receipt is not None and outcome.receipt.status == "response_failed"
+
+
+def test_failure_state_comes_from_the_terminal_error_not_the_body(context: AdapterContext) -> None:
+    def run(tool_text: str, error: str):
+        tool: dict[str, object] = {
+            "type": "tool_execution_end",
+            "toolName": "read",
+            "result": {"content": [{"type": "text", "text": tool_text}], "isError": False},
+        }
+        failed = _assistant("", stop_reason="error") | {"errorMessage": error, "content": cast(list[object], [])}
+        outcome = _collect(context, [_session(), tool, _agent_end([failed]), {"type": "agent_settled"}])
+        assert outcome.receipt is not None
+        return outcome.receipt.status
+
+    ordinary = run("ordinary source file", "429 Too Many Requests")
+    # 本文の語だけでは状態を変えない（改行・日本語を含む）
+    assert (
+        run(
+            "authentication implementation\n権限の説明: permission denied is a documented example",
+            "429 Too Many Requests",
+        )
+        == ordinary
+        == "response_failed"
+    )
+    # 終端の真正な認証要求は隠さない
+    assert run("ordinary source file", "401 Unauthorized") == "awaiting_authentication"
 
 
 def test_skill_source_and_observed_skill_md_are_hashed(context: AdapterContext, tmp_path: Path) -> None:
