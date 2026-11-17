@@ -592,7 +592,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 
 ### ランチャー起動セッションから使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdog`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから runner を
 起動するときは、上の例のように `tools/agent_runner/with_keys.py` を経由させる。wrapper は
 runner と同じ設定を読んで補う名前を決め、未設定・空のものだけを `keys.env` と `~/.zshrc`
@@ -1768,7 +1768,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 
 ### OpenDesign Go の DeepSeek V4.1 Flash
 
-Pi の `piodg` と Claude Code の `claude-opendesign-go` / `ccdog` は、別 provider の
+Pi の `piodg` と Claude Code の `claude-opendesign-go` / `ccdodg` は、別 provider の
 OpenCode Go ではなく OpenDesign Go の `deepseek-v4.1-flash` を使う。接続先は Pi の
 Chat Completions が `https://amr-link.open-design.ai/v1`、Claude Code の Messages が
 origin `https://amr-link.open-design.ai`。どちらも `OPENDESIGN_GO_API_KEY` の Bearer 認証である。
@@ -1790,7 +1790,7 @@ CLI 起動前に拒否する。Claude の exec は親の別 provider の認証�
 同じユーザーの別プロセスは子の環境からトークンを読めるため防御範囲外である（実キー自体も同じ
 ユーザーのシェルの環境や `keys.env`・`~/.zshrc` から読める）。この仕組みは実キーを Claude Code
 とその道具の環境から外すものである。既存の Claude ランチャーも専用キーを子に渡さない。
-`claude-opendesign-go` は通常の権限確認を使い、`ccdog` は
+`claude-opendesign-go` は通常の権限確認を使い、`ccdodg` は
 `--dangerously-skip-permissions` を追加する。
 
 OpenDesign Go の Anthropic 互換の窓口は、Claude Code が送る過去の thinking ブロックを、
@@ -1804,6 +1804,12 @@ OpenDesign Go の Anthropic 互換の窓口は、Claude Code が送る過去の 
 場合も同じディレクトリの中継を使う。既存環境では、下記「導入とキー」の手順で中継も配置する。
 OpenDesign Go が思考ブロックを入力に入れるよう修正したら中継は外せる。その際は中継だけを
 消さず、ランチャーの中継利用、`install_beforehand.bash` の配置、README とテストもまとめて外す。
+
+Claude の起動は中継を通すため、子の `ANTHROPIC_BASE_URL` は `http://127.0.0.1:<port>` を
+指す。ランチャーは `CLAUDE_STATUSLINE_PROVIDER=OpenDesign Go` を子へ渡すため、
+ステータスラインの 1 項目目は `OpenDesign Go` になる。配置済みの
+`~/.claude/statusline-command.sh` に反映するには、ワークスペースの root で
+`python3 scripts/setup_claude_statusline.py` を再実行する。
 
 2026-11-16、HEAD `4f9346b61dd2f73140839278c819b1bb18e51a1c`、Claude Code 2.1.325 で、
 隔離 HOME から中継を通した `claude-opendesign-go-exec -p --effort max --output-format stream-json`
@@ -1884,7 +1890,7 @@ install -m 0644 .devcontainer/claude-opendesign-go-relay.py ~/.local/bin/claude-
 ```
 
 既存の `~/.zshrc` には、最新の `.devcontainer/zshrc.txt` の `claude-launcher-env.sh` の
-`source` と `claude-opendesign-go` / `ccdog` 関数を、既存の個人設定を残して反映する。
+`source` と `claude-opendesign-go` / `ccdodg` 関数を、既存の個人設定を残して反映する。
 古い `cc_launcher_unsets` のインライン定義があれば `source` に置き換え、重複定義を避けてから新しい zsh を開く。`~/.local/bin` が PATH にあることも確認する。
 Rebuild では `zshrc.txt` が導入時に反映される。共有環境やデプロイ先への適用も利用者が判断する。
 
@@ -2367,7 +2373,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 #### ランチャー起動セッションから runner を使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdog`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから
 agent-runner を使うときは、runner を起動するコマンドを `tools/agent_runner/with_keys.py`
 経由にする。
@@ -2710,7 +2716,7 @@ env -u CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN CLAUDE_CODE_NO_FLICKER=1 claude
 | `ccdd` / `ccddg` | `env "${cc_launcher_unsets[@]}" … claude` | `cc_launcher_unsets` に含まれないため渡る |
 | `ccdgo` / `ccda` | 同上 | 同上 |
 | `ccdol` | `env "${cc_launcher_unsets[@]}" … claude-ollama-exec` → `exec env -u OLLAMA_API_KEY … claude` | どちらの段でも外れないため渡る |
-| `ccdog` / `claude-opendesign-go` | `claude-opendesign-go-exec` → `exec env "${cc_launcher_unsets[@]}" …` → 中継 → `claude` | 除外リストに含まれないため渡る（上記8ランチャーの実測には含まない） |
+| `ccdodg` / `claude-opendesign-go` | `claude-opendesign-go-exec` → `exec env "${cc_launcher_unsets[@]}" …` → 中継 → `claude` | 除外リストに含まれないため渡る（上記8ランチャーの実測には含まない） |
 | `claude-ollama-exec` 直接実行 | `exec env -u OLLAMA_API_KEY … claude` | 同上 |
 | `claude-alibaba-exec`（対象外） | 呼び出し元は agent-runner の `claude-code_alibaba_opus_max` のみ（headless） | 対話起動の対象外。直接実行時は `MAAS_ANTHROPIC_TOKEN` 以外の変数をそのまま渡す |
 

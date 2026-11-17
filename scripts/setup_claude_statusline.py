@@ -16,7 +16,9 @@
   リセット日時は 5 時間制限が時刻のみ、週間制限が曜日付きの日時。
   使用率とリセット日時の両方が取れない枠は `5h -`・`週間 -` のように - だけを出し、
   片方だけ取れるときは取れない側を - で埋める（`5h - (15:30)`、`5h 42% (-)`）。
-- 接続先プロバイダは ANTHROPIC_BASE_URL のホスト名で決める。
+- 接続先プロバイダは、CLAUDE_STATUSLINE_PROVIDER に空白以外の値があればその値を
+  そのまま表示する（OpenDesign Go のランチャーが中継経由の起動で設定する）。
+  無ければ ANTHROPIC_BASE_URL のホスト名で決める。
   - 未設定・空白のみ・anthropic.com 系: Anthropic
   - opencode.ai 系: OpenCode Go
   - ollama.com 系: Ollama Cloud
@@ -54,6 +56,9 @@ STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 #   https://opencode.ai/zen/go                           → OpenCode Go（ccdgo）
 #   https://ollama.com                                   → Ollama Cloud（ccdol / agent-runner の claude-code_ollama_*）
 #   https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic → Alibaba Token Plan（ccda / claude-alibaba）
+#   CLAUDE_STATUSLINE_PROVIDER=OpenDesign Go           → OpenDesign Go（ccdodg / claude-opendesign-go）
+#     （中継経由のため ANTHROPIC_BASE_URL は http://127.0.0.1:<port> を指す）
+# CLAUDE_STATUSLINE_PROVIDER に空白以外の値があれば、ホスト名の判定よりその値を優先する。
 set -u
 
 # システムのタイムゾーンが未設定の環境でも日本時間で表示する。
@@ -115,11 +120,20 @@ weekly_reset() {
   printf '%s %s (%s)' "$label" "${pct:--}" "${when:--}"
 }
 
-# 接続先のプロバイダ名を返す。ANTHROPIC_BASE_URL が未設定なら Anthropic 公式。
+# 接続先のプロバイダ名を返す。CLAUDE_STATUSLINE_PROVIDER に空白以外の値があれば
+# その値をそのまま返す（OpenDesign Go のように中継経由で ANTHROPIC_BASE_URL が
+# 127.0.0.1 を指す起動で、ランチャーが設定する）。無ければ ANTHROPIC_BASE_URL で
+# 判定し、未設定なら Anthropic 公式。
 # 知らない接続先はホスト名をそのまま出す。判定できないのに公式と表示して
 # 黙って誤らせないため、既知の 4 社に当てはまらない値はホスト名で見せる。
 provider_label() {
-  local url="${ANTHROPIC_BASE_URL-}" host=""
+  local name="${CLAUDE_STATUSLINE_PROVIDER-}" url="${ANTHROPIC_BASE_URL-}" host=""
+
+  # ランチャーが明示した名前はホスト判定より優先する。空白だけの値は未設定と同じ扱いにする。
+  if [ -n "${name//[[:space:]]/}" ]; then
+    printf '%s' "$name"
+    return
+  fi
 
   # 空白だけの値は未設定と同じ扱いにする。
   if [ -z "${url//[[:space:]]/}" ]; then
