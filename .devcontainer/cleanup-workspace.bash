@@ -13,7 +13,7 @@
 #     （-wt / -head.txt 等）は対象外で手動対応。
 #   - --after-create を付けた実行のときだけ、本体の無い git worktree の登録のうち、
 #     コンテナの作り直しで本体が消えたと分かるものを `git worktree remove` で外す。
-#     外す条件（すべて AND。Spec #1087 §4.1/4.3）: TMP_ROOT が overlay か tmpfs にあり、
+#     外す条件（すべて AND。Issue #1087）: TMP_ROOT が overlay か tmpfs にあり、
 #     登録パスがその物理パスの下にあり、登録パスと TMP_ROOT 直下の最上位のエントリが
 #     どちらも無く、locked でなく、管理側のディレクトリ（<common-dir>/worktrees/<id>/ の
 #     中身を含む）に今のコンテナの起動より新しいものが無い。それ以外の本体の無い登録
@@ -308,14 +308,15 @@ cleanup_review_fix_planning_dirs() {
 # ÷ CLK_TCK（切り捨て）。どれかが取れない・数字でなければ 1 を返す。
 container_started_epoch() {
     local btime stat rest clk_tck start_ticks
+    local -a fields
     btime="$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)" || return 1
     [[ "$btime" =~ ^[0-9]+$ ]] || return 1
     stat="$(< /proc/1/stat)" || return 1
     # comm 自体に ')' を含み得るので、最後の ") " の後ろをフィールド 3 以降として数える。
     rest="${stat##*) }"
     [ "$rest" != "$stat" ] || return 1
-    set -- $rest
-    start_ticks="${20:-}"
+    read -r -a fields <<<"$rest"
+    start_ticks="${fields[19]:-}"
     [[ "$start_ticks" =~ ^[0-9]+$ ]] || return 1
     clk_tck="$(getconf CLK_TCK 2>/dev/null)" || return 1
     [[ "$clk_tck" =~ ^[0-9]+$ ]] || return 1
@@ -323,7 +324,8 @@ container_started_epoch() {
 }
 
 # projects.toml の登録先（ワークスペースの main worktree と各プロジェクトの clone）の
-# checkout の絶対パスを NUL 区切りで stdout に出す。一覧の取得か JSON の解析に失敗したら
+# 種別（workspace・project）と checkout の絶対パスを、タブ区切りの 1 レコードを
+# NUL 区切りにして stdout に出す。一覧の取得か JSON の解析に失敗したら
 # 1 を返す（何もせず成功扱いにしない）。
 list_registered_checkouts() {
     local json
@@ -335,12 +337,12 @@ import json
 import sys
 
 for entry in json.load(sys.stdin):
-    sys.stdout.write(entry["path"] + "\0")
+    sys.stdout.write(entry["kind"] + "\t" + entry["path"] + "\0")
 ' <<<"$json"
 }
 
 # --after-create のときだけ動く段階。コンテナの作り直しで本体が消えた git worktree の
-# 登録を外す。外す条件（すべて AND。Spec #1087 §4.1/4.3）:
+# 登録を外す。外す条件（すべて AND。Issue #1087）:
 #   - TMP_ROOT が overlay か tmpfs にある（作り直しで中身が消える）
 #   - 登録パスが TMP_ROOT の物理パスの下にある
 #   - 登録パスにも TMP_ROOT 直下の最上位のエントリにもエントリが無い
@@ -349,7 +351,7 @@ for entry in json.load(sys.stdin):
 # 取れないときと git worktree remove の失敗はこの段階の失敗（1 を返す）。
 cleanup_stale_tmp_worktree_registrations() {
     local stage_failed=0 removed=0 kept=0
-    local tmp_phys fstype epoch checkout toplevel checkout_phys toplevel_phys common_dir
+    local tmp_phys fstype epoch record kind checkout toplevel checkout_phys toplevel_phys common_dir
     local admin gitdir_file gitdir_content reg_path rel top newer reason err
 
     if [ "$AFTER_CREATE" != "1" ]; then
@@ -385,21 +387,26 @@ cleanup_stale_tmp_worktree_registrations() {
         return 1
     fi
 
-    for checkout in "${checkouts[@]}"; do
-        [ -n "$checkout" ] || continue
+    for record in "${checkouts[@]}"; do
+        [ -n "$record" ] || continue
+        kind="${record%%$'\t'*}"
+        checkout="${record#*$'\t'}"
         # clone が無い・git の checkout でない登録先は飛ばす。projects/<name> が無くて
         # git -C がワークスペースに上がったときは、--show-toplevel の一致で見分ける
-        # （同じ repo を 2 回処理しない）。
+        # （同じ repo を 2 回処理しない）。ワークスペース自身を飛ばすときは段階の失敗
+        # にする（必ず存在する登録先なので、読めないまま成功扱いにしない）。
         if [ ! -d "$checkout" ] \
             || ! toplevel="$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null)" \
             || ! checkout_phys="$(cd -- "$checkout" 2>/dev/null && pwd -P)" \
             || ! toplevel_phys="$(cd -- "$toplevel" 2>/dev/null && pwd -P)" \
             || [ "$checkout_phys" != "$toplevel_phys" ]; then
             echo "stale worktree registration cleanup: no checkout at ${checkout}; skipping"
+            [ "$kind" = "workspace" ] && stage_failed=1
             continue
         fi
         if ! common_dir="$(git -C "$checkout" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
             echo "stale worktree registration cleanup: cannot inspect worktree registrations for ${checkout}; skipping"
+            [ "$kind" = "workspace" ] && stage_failed=1
             continue
         fi
 
