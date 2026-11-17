@@ -294,11 +294,12 @@ def _unobserved_log(path: Path | None, attempt: Attempt) -> Unavailable:
     return "not_observed"
 
 
-# 資格情報の不足は、環境変数の名前と不足の句が同じ stderr にあるときだけ判定する
+# 資格情報の不足は、環境変数の名前と不足の句の組、または共通ヘルパが明示した文言で判定する
 _CREDENTIAL_ENV = re.compile(r"\b[A-Z][A-Z0-9_]*(?:_API_KEY|_TOKEN|_KEY)\b")
 _CREDENTIAL_MISSING = re.compile(
     r"is not set|を設定してください|を export してください|環境変数が空|contains no visible characters"
 )
+_HELPER_CREDENTIAL_MISSING = "の資格情報がありません"
 # 修復方法は、原因を確認できた既知の不足を述べる文言にだけ割り当てる。案内の行だけでは決めない
 _TIER_SETUP_MESSAGES = (
     "tier 設定を読めないか",
@@ -352,6 +353,13 @@ def launcher_preflight(
             repair="forward_env",
             missing_env=name,
             next_action="forward_env",
+        )
+    if _HELPER_CREDENTIAL_MISSING in stderr:
+        return LauncherPreflight(
+            launcher=launcher,
+            kind="credential",
+            repair=None,
+            next_action="provide_credential",
         )
     repair: Repair | None = None
     setup_script: str | None = None

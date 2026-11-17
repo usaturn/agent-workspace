@@ -391,14 +391,33 @@ def test_launcher_text_in_model_output_is_not_a_preflight_failure(loop: Any, tmp
     assert diagnostic.cause != "launcher_setup"
 
 
-def test_missing_credential_is_authentication_without_setup_repair(loop: Any, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("stderr", "agent_env", "missing_env"),
+    [
+        pytest.param(
+            "[pigs] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+            "  OPENDESIGN_GO_API_KEY を export してください。\n"
+            "  zsh scripts/setup_pi_superagents.zsh\n",
+            ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"],
+            "OPENDESIGN_GO_API_KEY",
+            id="env-name",
+        ),
+        pytest.param(
+            "[pigs] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+            "\n"
+            '  provider "anthropic" の資格情報がありません（auth.json に OAuth の認証がありません）。\n'
+            "  素の pi で /login anthropic を実行してください。\n",
+            ["HOME", "PATH"],
+            None,
+            id="helper-message-without-env-name",
+        ),
+    ],
+)
+def test_missing_credential_is_authentication_without_setup_repair(
+    loop: Any, tmp_path: Path, stderr: str, agent_env: list[str], missing_env: str | None
+) -> None:
     # 資格情報不足を設定の不足として修復すると、setup を実行しても直らない失敗を繰り返す。
     output = tmp_path / "batch"
-    stderr = (
-        "[pigs] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
-        "  OPENDESIGN_GO_API_KEY を export してください。\n"
-        "  zsh scripts/setup_pi_superagents.zsh\n"
-    )
     attempt = failed_attempt(output, stderr=stderr)
     diagnostic = loop.diagnostics.diagnose_attempt(
         attempt,
@@ -406,10 +425,12 @@ def test_missing_credential_is_authentication_without_setup_repair(loop: Any, tm
         runtime="pi",
         launcher="pigs",
         tool_root=tmp_path,
-        agent_env=["HOME", "PATH", "OPENDESIGN_GO_API_KEY"],
+        agent_env=agent_env,
     )
     assert diagnostic.cause == "authentication"
     assert diagnostic.launcher_preflight is not None
+    assert diagnostic.launcher_preflight.kind == "credential"
+    assert diagnostic.launcher_preflight.missing_env == missing_env
     assert diagnostic.launcher_preflight.repair is None
     assert diagnostic.launcher_preflight.next_action == "provide_credential"
 

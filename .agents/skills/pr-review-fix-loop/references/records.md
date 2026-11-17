@@ -137,7 +137,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 `launcher_preflight` は、Pi のランチャーの起動前確認の失敗だけに付く有限の分類（`{"launcher", "kind", "repair", "setup_script", "missing_env", "next_action"}`）で、それ以外は null。対象は、担当の runtime が `pi` で `command[0]` の basename（launcher）が `pi` 以外、停止確認済み・終了コード 0 以外・準備境界の診断なし、stdout・stderr を丸ごと観測でき、stdout が空白だけ（Pi が起動していない）で、stderr の最初の空でない行が `[<launcher>] ` で始まる試行だけである。stdout にイベントがあれば、本文や stderr に `[piodg]` などがあっても対象にしない。
 
-- `kind: "credential"`（`cause: authentication`）: stderr に環境変数の名前（`_API_KEY`・`_TOKEN`・`_KEY` で終わる）と資格情報不足の句がある。先に判定し、設定の修復は割り当てない。名前が担当の転送（設定の `env` と run の `env_overrides`）に無ければ `repair: "forward_env"`、あれば `repair: null`・`next_action: "provide_credential"`。`missing_env` は名前だけで、値は読まない
+- `kind: "credential"`（`cause: authentication`）: stderr に環境変数の名前（`_API_KEY`・`_TOKEN`・`_KEY` で終わる）と資格情報不足の句がある、または共通ヘルパが `の資格情報がありません` と明示している。先に判定し、設定の修復は割り当てない。名前が担当の転送（設定の `env` と run の `env_overrides`）に無ければ `repair: "forward_env"`、あれば `repair: null`・`next_action: "provide_credential"`。名前が無ければ `missing_env: null`・`repair: null`・`next_action: "provide_credential"`。`missing_env` は名前だけで、値は読まない
 - `kind: "setup"`（`cause: launcher_setup`）: stderr の中の既知の不足を述べる文言で `repair` を決める（`setup_pi_superagents`・`install_opendesign_go_reasoning`・`setup_provider` と `setup_script`）。`zsh scripts/...` のような案内の行だけでは決めない。当たらなければ `repair: null` で、`next_action` は `install_bwrap`・`update_pi`・`inspect_launcher` のどれか
 
 `unavailable` は取得できなかった情報（キーは `stdout`・`stderr`・`exit_code`・`reported_state`）と、その理由である。
