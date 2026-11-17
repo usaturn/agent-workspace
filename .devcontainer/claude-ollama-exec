@@ -35,7 +35,9 @@ if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
     exit 1
 fi
 
-exec env -u OLLAMA_API_KEY \
+# effort は --effort high を既定にし、利用者が後ろに書いた --effort を優先する。
+# 親の CLAUDE_CODE_EFFORT_LEVEL は --effort より優先されるため外す。
+exec env -u OLLAMA_API_KEY -u CLAUDE_CODE_EFFORT_LEVEL \
     ANTHROPIC_BASE_URL=https://ollama.com \
     ANTHROPIC_AUTH_TOKEN="$key" \
     ANTHROPIC_DEFAULT_FABLE_MODEL="$fable" \
@@ -43,6 +45,5 @@ exec env -u OLLAMA_API_KEY \
     ANTHROPIC_DEFAULT_SONNET_MODEL="$sonnet" \
     ANTHROPIC_DEFAULT_HAIKU_MODEL="$haiku" \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
-    CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
-    claude "$@"
+    claude --effort high "$@"

@@ -2,8 +2,8 @@
   "superagents": {
     "extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"],
     "modelTiers": {
-      "cheap": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "max" },
-      "balanced": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "max" },
+      "cheap": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "high" },
+      "balanced": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "high" },
       "max": { "model": "xai/grok-4.7", "thinking": "xhigh" }
     }
   }

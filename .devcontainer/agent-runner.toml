@@ -25,13 +25,13 @@ model = "swe-2-medium"
 model_key = "swe-2"
 env = ["HOME", "PATH"]
 
-[agents.pi_commandcode_deepseek4-flash_max]
+[agents.pi_commandcode_deepseek4-flash_high]
 runtime = "pi"
 command = ["piccd"]
 model = "deepseek/deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "commandcode"
-effort = "max"
+effort = "high"
 env = ["HOME", "PATH", "COMMANDCODE_API_KEY"]
 
 [agents.pi_openai-codex_gpt6-sol_xhigh]
@@ -58,13 +58,13 @@ provider = "opencode-go"
 effort = "max"
 env = ["HOME", "PATH", "OPENCODE_API_KEY"]
 
-[agents.pi_opencode-go_deepseek4-flash_max]
+[agents.pi_opencode-go_deepseek4-flash_high]
 runtime = "pi"
 command = ["pigod"]
 model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opencode-go"
-effort = "max"
+effort = "high"
 env = ["HOME", "PATH", "OPENCODE_GO_API_KEY"]
 
 [agents.pi_google-vertex_gemini3-flash_high]
@@ -103,28 +103,28 @@ env = ["HOME", "PATH"]
 # 3 agent と同じ model_key にしている。tier のモデルを分けたら model_key も分ける。
 # model が opus・sonnet なので、claude-code_opus_xhigh・claude-code_sonnet_xhigh とは
 # 同じ役割に並べられない。
-[agents.claude-code_ollama_opus_max]
+[agents.claude-code_ollama_opus_high]
 runtime = "claude-code"
 command = ["claude-ollama-exec"]
 model = "opus"
 model_key = "deepseek-v4.1-flash"
 provider = "ollama"
-effort = "max"
+effort = "high"
 env = ["HOME", "PATH", "OLLAMA_API_KEY"]
 
-[agents.claude-code_ollama_sonnet_max]
+[agents.claude-code_ollama_sonnet_high]
 runtime = "claude-code"
 command = ["claude-ollama-exec"]
 model = "sonnet"
 model_key = "deepseek-v4.1-flash"
 provider = "ollama"
-effort = "max"
+effort = "high"
 env = ["HOME", "PATH", "OLLAMA_API_KEY"]
 
 # claude-alibaba-exec（.devcontainer/claude-alibaba-exec。Rebuild で ~/.local/bin に配置）で
 # Alibaba Cloud Model Studio の Token Plan につなぐ。モデルの対応は zshrc.txt の ccda と揃える
 # （fable・opus は qwen4-max-preview、sonnet・haiku は qwen3.8-flash）。tier のモデルを分けたら
-# model_key も分ける。model が opus なので、claude-code_opus_xhigh・claude-code_ollama_opus_max
+# model_key も分ける。model が opus なので、claude-code_opus_xhigh・claude-code_ollama_opus_high
 # と同じ役割に並べられない。
 [agents.claude-code_alibaba_opus_max]
 runtime = "claude-code"
@@ -148,22 +148,22 @@ effort = "max"
 env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN"]
 
 # OpenDesign Go の公称 context_limit は 1048000。Pi は保守的に 328000 を使う。
-[agents.pi_opendesign-go_deepseek4-flash_max]
+[agents.pi_opendesign-go_deepseek4-flash_high]
 runtime = "pi"
 command = ["piodg"]
 model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opendesign-go"
-effort = "max"
+effort = "high"
 env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
 
-[agents.claude-code_opendesign-go_deepseek4-flash_max]
+[agents.claude-code_opendesign-go_deepseek4-flash_high]
 runtime = "claude-code"
 command = ["claude-opendesign-go-exec"]
 model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opendesign-go"
-effort = "max"
+effort = "high"
 env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
 
 [agents.pi_google-vertex_gemini4-argon_high]
@@ -324,7 +324,7 @@ after_run = [[
 # いつも使う構成は、個人設定のこの節の agents を書き換える。
 # 下の 3 人は指定が無いときの既定値で、#616 で利用者が個人設定で使っている構成に合わせた。性能の順位ではない。
 [workflows.review.assignments.inspect]
-agents = ["claude-code_opus_xhigh", "devin_swe2_max", "pi_opencode-go_deepseek4-flash_max"]
+agents = ["claude-code_opus_xhigh", "devin_swe2_max", "pi_opencode-go_deepseek4-flash_high"]
 
 [workflows.fix.assignments.implement]
 agents = ["self"]

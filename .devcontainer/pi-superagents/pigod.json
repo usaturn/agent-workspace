@@ -3,8 +3,8 @@
     "extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"],
     "modelTiers": {
       "cheap": { "model": "opencode-go/muse-spark-1.3-contributor", "thinking": "max" },
-      "balanced": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "max" },
-      "max": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "max" }
+      "balanced": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "high" },
+      "max": { "model": "opencode-go/deepseek-v4.1-flash", "thinking": "high" }
     }
   }
 }

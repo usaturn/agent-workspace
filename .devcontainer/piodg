@@ -106,4 +106,4 @@ try {
     fi
 fi
 pi_superagents_exec piodg --extension "${extension}" --provider opendesign-go --model deepseek-v4.1-flash \
-    --models deepseek-v4.1-flash --thinking low "$@" || exit 1
+    --models deepseek-v4.1-flash --thinking high "$@" || exit 1
