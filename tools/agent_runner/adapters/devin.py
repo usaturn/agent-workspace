@@ -3,8 +3,11 @@
 ``devin -p`` does not read stdin, so ``prepare`` writes the prompt into the
 attempt directory and passes it by path. The run's stdout is the final answer;
 ``--export`` leaves an ATIF export that reports the observed model, CLI
-version, and session id. Only local parsing happens here; this module never
-starts a process.
+version, and session id. Devin CLI defaults to ``--process-model daemon``,
+which runs the agent in a background daemon shared by ``devin`` commands; when
+a concurrent Devin exits and stops that daemon, this run is terminated too, so
+``prepare`` passes ``--process-model in-process`` (Issue #1062). Only local
+parsing happens here; this module never starts a process.
 """
 
 import hashlib
@@ -211,6 +214,8 @@ class Devin:
             "dangerous",
             "--respect-workspace-trust",
             "false",
+            "--process-model",
+            "in-process",
             *agent.args,
         )
         return LaunchSpec(argv=argv, stdin=b"")

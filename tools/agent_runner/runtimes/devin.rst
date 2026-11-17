@@ -17,13 +17,27 @@ devin ランタイム（Devin CLI）
    devin -p --prompt-file <attempt>/prompt.txt \
      --export <attempt>/export.json \
      --model <agent.model> --permission-mode dangerous \
-     --respect-workspace-trust false <agent.args...>
+     --respect-workspace-trust false --process-model in-process \
+     <agent.args...>
 
 ``--respect-workspace-trust false`` は、信頼設定の無い worktree で
 対話確認を出さずに実行するために必須。stdin としては空を渡す。
 ``result_shape = "json"`` の役割では、依頼プロンプトの末尾に
 ``Answer with a single JSON object as your final message.`` を付けてから
 ``prompt.txt`` に書く。
+
+Devin CLI の ``--process-model`` の既定は ``daemon`` で、``devin`` コマンドが
+共有するバックグラウンドの daemon の中で agent を動かす。先に起動した別セッションの
+Devin が終わると、この daemon が ``devin daemon shutting down`` で止まり、
+相乗りしていた runner の Devin も終了コード 1 で終わって ``response_failed`` に
+なる（Issue #1062。PR #1061・#1056 と Issue #1012 の run で観測）。
+``--process-model in-process`` はこのコマンドの中で agent を動かし、daemon を
+使わない。対話で起動する ``devin`` の設定は変えない。
+
+``command``・``args`` に ``--process-model``・``--cloud`` を書かない。
+``--process-model`` を書くと、adapter が付ける値と重複して CLI が起動を拒否する
+（終了コード 2）。runner の devin はローカルの agent を前提にし、``--cloud`` は
+使わない。
 
 出力形式
 --------
@@ -89,6 +103,43 @@ run_workflow 経由（雛形 ``workflows.review`` の inspect を
 - session_id: ``frill-slug``
 - 結果: success（exit_code 0、stop_confirmed true、elapsed 約 15.7 秒）
 - payload: 依頼した JSON object が返った。認証・承認待ちは発生しなかった。
+
+in-process の観測（3000.13.4）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+2026-11-17 に Devin CLI 3000.13.4 で、``--process-model in-process`` を付けた
+``devin -p --prompt-file ... --export ... --model swe-2-medium
+--permission-mode dangerous --respect-workspace-trust false`` を実行した。
+
+- 終了コード: 0
+- stdout: 依頼した JSON object が返った。
+- export: ``session_id`` は ``vaulted-canary``、``agent.version`` は
+  ``3000.13.4``、``agent.model_name`` は ``SWE-2 Medium``。最後の step の
+  ``source`` は ``agent``。
+- ``collect`` の成功判定と識別情報の取り出しは、この export でもそのまま動いた。
+
+同じ日に、daemon を使う別の Devin と並行させた代表例を実行した。
+
+- A（別セッションの代わり）: ``devin -p ... --process-model=daemon`` を
+  11:45:31Z に起動した。daemon は無かったので A が起動した
+  （pid 1054812、session ``freckle-ball``）。A は 11:45:41Z に終了コード 0 で
+  終わった。``--process-model daemon`` と空白で区切ると、``daemon`` が
+  サブコマンドとして解釈され、``devin daemon`` のヘルプを出して終わる。
+  daemon を明示するときは ``=`` でつなぐ（adapter の ``in-process`` は
+  サブコマンド名ではないので影響しない）
+- B（runner の担当）: daemon の起動を確かめた後の 11:45:32Z に、
+  feature worktree の runner（``python -m tools.agent_runner run``、
+  ``result_shape = "json"`` の inspect）で起動した。A の終了の後も続き、
+  11:46:25Z に ``success``（exit_code 0、stop_confirmed true、約 50 秒）で
+  終わった。identity は model ``SWE-2 Medium``、session_id
+  ``endurable-duckling``、cli_version ``3000.13.4``
+- daemon のログ（``devin daemon ... listening`` を含む
+  ``devin_20261117-204531_1054812.log``）に出たセッションは A だけで、
+  B の session は B 自身のプロセスのログ（``..._1055272.log``）にだけ出た
+- A の終了で daemon は止まらなかった（B の終了後もセッション 0 件で
+  動いていた）ため、B の実行中の ``devin daemon shutting down`` は
+  観測できなかった。巻き込まれないことは、B が daemon を使っていない
+  ことで判定した
 
 既知の制限
 ----------
