@@ -53,7 +53,7 @@ env = ["HOME", "PATH", "COMMANDCODE_API_KEY"]
 [agents.pi_openai-codex_gpt6-sol_xhigh]
 runtime = "pi"
 command = ["pigs"]
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 provider = "openai-codex"
 effort = "xhigh"
 env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
@@ -111,7 +111,7 @@ env = ["HOME", "PATH"]
 [agents.pi_openai-codex_gpt6-astra_xhigh]
 runtime = "pi"
 command = ["piga"]
-model = "gpt-6-astra"
+model = "gpt-6.2-astra"
 provider = "openai-codex"
 effort = "xhigh"
 env = ["HOME", "PATH"]
@@ -218,11 +218,11 @@ provider = "deepinfra"
 effort = "high"
 env = ["HOME", "PATH", "DEEPINFRA_TOKEN"]
 
-# codex exec --json。実測既定モデルは gpt-6.1-sol（openai）。
+# codex exec --json。model は runner が -m で渡す。Codex CLI のモデル一覧に gpt-6.2-sol がある（2026-11-18）。
 [agents.codex_openai_gpt6-sol_default]
 runtime = "codex"
 command = ["codex", "exec"]
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 provider = "openai"
 approval = "noninteractive"
 skill_sources = [".agents/skills", ".codex/skills"]

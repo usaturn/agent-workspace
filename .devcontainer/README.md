@@ -791,7 +791,7 @@ agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 
 同じ役割に、比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent は並べられない。
 たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh` は、
-どちらも `model = "gpt-6.1-sol"` なので並べられない。effort の違いでは別モデルにしない。
+どちらも `model = "gpt-6.2-sol"` なので並べられない。effort の違いでは別モデルにしない。
 個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
 同じなら並べられない。DeepSeek V4.1 Flash の provider 別 agent、effort だけが違う `_high` と `_max`、OpenDesign Go の Pi・Claude Code の agent も、共通の `model_key` により並べられない。
 `claude-code_alibaba_opus_max` は `model = "opus"` なので、`claude-code_opus_xhigh`・
@@ -2072,9 +2072,9 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 
 | launcher | Provider / Model |
 |---|---|
-| `piga` | `openai-codex/gpt-6-astra` |
+| `piga` | `openai-codex/gpt-6.2-astra` |
 | `pigt` | `openai-codex/gpt-6.1-terra` |
-| `pigs` | `openai-codex/gpt-6.1-sol` |
+| `pigs` | `openai-codex/gpt-6.2-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` |
 
 4 つとも親 Pi は ChatGPT Pro サブスクリプションの Codex OAuth 認証を使う。
@@ -2119,53 +2119,90 @@ jq '.superagents' ~/.pi/agent/extensions/subagent.d/pigs/config.json
 grep -n -A6 'pi_openai-codex_gpt6-sol_xhigh' ~/.config/agent-runner/config.toml
 ```
 
-GPT-6.1 Sol には Pi 0.99.1 以上が必要（GPT-6 Astra / Luna もこの版に含まれる）。
-GPT-6.1 Terra は Pi 1.4.0 の同梱カタログ（bundled catalog）に無く、`pi update --models` で
-取得する pi.dev のカタログにある（下の「`pigt` を初めて使う前に」を参照）。
+GPT-6 Luna には Pi 0.99.1 以上が必要。
+GPT-6.2 Sol / Astra は Pi 1.5.2 の同梱カタログ（bundled catalog）に無く、`pi update --models` で
+取得する pi.dev のカタログにある（2026-11-18 に確認。下の「GPT-6 ランチャーを初めて使う前に」を参照）。
+GPT-6.1 Terra は Pi 1.5.2 の同梱カタログにある（Pi 1.4.0 の同梱カタログには無かった）。
 利用前に `pi --version` を確認し、ログイン後に各モデルが `openai-codex` 行にあることを確認する。
 
 ```bash
 pi --version
-pi --list-models gpt-6-astra
+pi --list-models gpt-6.2-astra
 pi --list-models gpt-6.1-terra
-pi --list-models gpt-6.1-sol
+pi --list-models gpt-6.2-sol
 pi --list-models gpt-6-luna
 ```
 
-モデル行が無い場合は Pi を更新する（GPT-6.1 Terra の行が無い場合は、下のカタログの更新を先に行う）。
+モデル行が無い場合は、カタログの更新（`pi update --models`）を先に行う。
 `pi --list-models` は利用可能なモデルを表示するため、未認証時には Pi がモデル定義を
 持っていても `openai-codex` 行は表示されない。4 ランチャーは `--thinking xhigh` で起動する。子 Pi の
-`cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.1
-Sol / GPT-6 Astra / GPT-6.1 Terra を割り当てる（`pigs` の `cheap` だけは OpenDesign Go の
+`cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.2
+Sol / GPT-6.2 Astra / GPT-6.1 Terra を割り当てる（`pigs` の `cheap` だけは OpenDesign Go の
 `deepseek-v4.1-flash`。下表を参照）。
 
-#### `pigt` を初めて使う前に
+agent-runner の Pi・Codex の担当は、agent 設定の `model` を Pi の `--model` と Codex の `-m` に
+渡す。個人設定 `~/.config/agent-runner/config.toml` に同名の
+`[agents.pi_openai-codex_gpt6-sol_xhigh]`・`[agents.pi_openai-codex_gpt6-astra_xhigh]`・
+`[agents.codex_openai_gpt6-sol_default]` があると、雛形を更新してもその `model`（旧 ID）で動く。
+新しいモデルを使うには、個人設定の `model` を書き換えるか、その節を削除して雛形を継承する。
+次のコマンドで個人設定の該当 agent の `model` を確認する。
 
-`pigt` は Pi の同梱カタログに無いモデルを使うため、ランチャーと tier 設定に加えて
-モデルカタログを用意する。共通ヘルパの起動前の tier の確認は通信せず、手元のモデル定義
+```bash
+grep -n -A6 -E 'pi_openai-codex_gpt6-(sol|astra)_xhigh|codex_openai_gpt6-sol_default' \
+    ~/.config/agent-runner/config.toml
+```
+
+個人設定は自動で書き換えない。
+
+#### GPT-6 ランチャーを初めて使う前に
+
+`pigs` の親 Pi と 4 ランチャーの `balanced` tier（`pigs`・`pigl` は `max` tier も）は
+`openai-codex/gpt-6.2-sol`、`piga` の親 Pi と `max` tier は `openai-codex/gpt-6.2-astra` を使う。
+どちらも Pi 1.5.2 の同梱カタログに無いモデルなので、ランチャーと tier 設定に加えて
+モデルカタログを用意する。`pigt` の親 Pi は `gpt-6.1-terra`、`pigl` の親 Pi は `gpt-6-luna` のままで変わらない。
+共通ヘルパの起動前の tier の確認は通信せず、手元のモデル定義
 （同梱カタログ・`models.json`・保存済みのカタログ `~/.pi/agent/models-store.json`）だけを読む。
-保存済みのカタログが無い、または Terra の追加前に保存したものだと、`pigt` は `max` tier の
-`openai-codex/gpt-6.1-terra` を解決できないと表示し、Pi を起動せずに終了コード 1 で終わる。
+保存済みのカタログが無い、または GPT-6.2 の追加前に保存したものだと、4 ランチャーは
+`openai-codex/gpt-6.2-sol` などを解決できないと表示し、Pi を起動せずに終了コード 1 で終わる。
 既存の OAuth 認証を引き継いだ環境がこれに当たる。
 
-1. ランチャー `~/.local/bin/pigt`: コンテナ作成／リビルド時に `install_beforehand.bash` が置く。
-   リビルドしない既存環境では、更新済みの親リポジトリのルートで下の `install` を実行する
-2. tier 設定 `~/.pi/agent/extensions/subagent.d/pigt/config.json`: リビルド時と、
-   下の `setup_pi_superagents.zsh --if-absent` が置く（既存ランチャーの tier 設定は保持する）
+1. ランチャー `~/.local/bin/pigs`・`piga`（`pigl`・`pigt` も使う場合はそれらも）:
+   コンテナ作成／リビルド時に `install_beforehand.bash` が置く。リビルドしない既存環境では、
+   更新済みの親リポジトリのルートで下の `install` を実行する
+2. tier 設定 `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`: リビルド時に置く。
+   既存環境では `setup_pi_superagents.zsh` を `--if-absent` を付けずに実行して置き直す
+   （既存の tier 設定はバックアップしてから置き直す。`--if-absent` では既存の tier 設定が
+   更新されない）
+   置き換わるのはモデルを変えた 4 ランチャーだけではない。リポジトリの
+   `.devcontainer/pi-superagents/<launcher>.json` と内容が違うすべてのランチャー
+   （例: `pigod`）が退避してから置き換わる。設定画面で自分が足した `modelTiers` 以外の
+   項目（`superagents.commands` など）は置き換えた後の `config.json` から消えるので、
+   退避した `config.json.bak.<日時>` から書き戻す（`modelTiers` は置き換えた後の値のまま
+   にする）。退避と置き換えた後の設定は、次のように `jq` で比べられる。
+
+   ```bash
+   d=~/.pi/agent/extensions/subagent.d/pigod
+   diff <(jq -S 'del(.superagents.modelTiers)' "$d/config.json.bak.<日時>") \
+        <(jq -S 'del(.superagents.modelTiers)' "$d/config.json")
+   ```
+
 3. モデルカタログ: `pi update --models` で pi.dev のカタログを取得し、`models-store.json` に
    保存する。対象を付けない `pi update` は Pi 本体だけを更新し、カタログは更新しない。
-   リビルドした環境でも、保存済みのカタログに Terra が無ければ必要である
+   リビルドした環境でも、保存済みのカタログに GPT-6.2 が無ければ必要である
 
 ```bash
 mkdir -p ~/.local/bin
-install -m 0755 .devcontainer/pigt ~/.local/bin/pigt
-zsh scripts/setup_pi_superagents.zsh --if-absent
+install -m 0755 .devcontainer/pigs ~/.local/bin/pigs
+install -m 0755 .devcontainer/piga ~/.local/bin/piga
+zsh scripts/setup_pi_superagents.zsh
 pi update --models
-pi --list-models gpt-6.1-terra
+pi --list-models gpt-6.2-sol
+pi --list-models gpt-6.2-astra
 ```
 
 `pi --list-models` の検索は fuzzy search なので、provider が `openai-codex`、ID が
-`gpt-6.1-terra` と完全に一致する行があることを確かめる。起動前の確認は ID の部分一致を
+`gpt-6.2-sol`・`gpt-6.2-astra` と完全に一致する行があることを確かめる（`pigt` も使う場合は、
+同じ手順で `gpt-6.1-terra` の行を確かめる）。起動前の確認は ID の部分一致を
 成功にしないので、似た ID の行では足りない。行が無い場合は、ログイン（`/login openai-codex`）と
 Pi の版を確かめる。
 
@@ -2610,10 +2647,10 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 | `pidid` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` |
 | `piaq` | `alibaba/qwen3.8-flash` | `alibaba/qwen4-max-preview` | `alibaba/qwen4-max-preview` |
 | `piodg` | `opendesign-go/deepseek-v4.1-flash` | `opendesign-go/deepseek-v4.1-flash` | `opendesign-go/deepseek-v4.1-flash` |
-| `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6-astra` |
-| `pigt` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-terra` |
-| `pigs` | `opendesign-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
-| `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.1-sol` | `openai-codex/gpt-6.1-sol` |
+| `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.2-astra` |
+| `pigt` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.1-terra` |
+| `pigs` | `opendesign-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.2-sol` |
+| `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.2-sol` |
 | `pixg` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` | `xai/grok-4.7` |
 | `pigemf` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.8-flash` |
 | `pigemp` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.1-pro-preview` | `google-vertex/gemini-3.1-pro-preview` |

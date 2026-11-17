@@ -6,8 +6,8 @@
     ],
     "modelTiers": {
       "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "high" },
-      "balanced": { "model": "openai-codex/gpt-6.1-sol", "thinking": "xhigh" },
-      "max": { "model": "openai-codex/gpt-6.1-sol", "thinking": "max" }
+      "balanced": { "model": "openai-codex/gpt-6.2-sol", "thinking": "xhigh" },
+      "max": { "model": "openai-codex/gpt-6.2-sol", "thinking": "max" }
     }
   }
 }
