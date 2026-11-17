@@ -633,7 +633,7 @@ effort を後から指定する場合は、名の effort の段も合わせて�
 同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
 commandcode・opencode-go・deepinfra の3 agent、OpenDesign Go の Pi・Claude Code の2 agent、
-Ollama Cloud 経由の `claude-code_ollama_opus_max`・`claude-code_ollama_sonnet_max` にも同じ `model_key` を設定している。
+Ollama Cloud 経由の `claude-code_ollama_opus_high`・`claude-code_ollama_sonnet_high` にも同じ `model_key` を設定している。
 SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
 `model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
 
@@ -657,11 +657,17 @@ SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe
 | `claude-code_sonnet_default` | `claude-code_sonnet_xhigh` |
 | `devin-swe` | `devin_swe2_max` |
 | `devin_swe2-max_default` | `devin_swe2_max` |
-| `pi-deepseek` | `pi_commandcode_deepseek4-flash_max` |
+| `pi-deepseek` | `pi_commandcode_deepseek4-flash_high` |
 | `pi-gpt` | `pi_openai-codex_gpt6-sol_xhigh` |
 | `pixg` | `pi_xai_grok4_xhigh` |
 | `pi-go-glmf` | `pi_opencode-go_glm5-flash_max` |
-| `pigod` | `pi_opencode-go_deepseek4-flash_max` |
+| `pigod` | `pi_opencode-go_deepseek4-flash_high` |
+| `pi_commandcode_deepseek4-flash_max` | `pi_commandcode_deepseek4-flash_high` |
+| `pi_opencode-go_deepseek4-flash_max` | `pi_opencode-go_deepseek4-flash_high` |
+| `claude-code_ollama_opus_max` | `claude-code_ollama_opus_high` |
+| `claude-code_ollama_sonnet_max` | `claude-code_ollama_sonnet_high` |
+| `pi_opendesign-go_deepseek4-flash_max` | `pi_opendesign-go_deepseek4-flash_high` |
+| `claude-code_opendesign-go_deepseek4-flash_max` | `claude-code_opendesign-go_deepseek4-flash_high` |
 | `pi-gemf` | `pi_google-vertex_gemini3-flash_high` |
 | `codex` | `codex_openai_gpt6-sol_default` |
 | `cursor` | `cursor_auto_default` |
@@ -671,6 +677,46 @@ SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe
 
 ランチャーのコマンド名（`pixg`・`pigod` など）は変更しない。
 過去のレビュー・実行記録・runtime の観測記録の agent 名も書き換えない。
+
+### DeepSeek V4.1 Flash の推論強度（#1069）
+
+DeepSeek V4.1 Flash を既定で使う経路は、すべて既定の推論強度を `high` にする。
+対象は runner の 6 定義（`pi_commandcode_deepseek4-flash_high`・
+`pi_opencode-go_deepseek4-flash_high`・`claude-code_ollama_opus_high`・
+`claude-code_ollama_sonnet_high`・`pi_opendesign-go_deepseek4-flash_high`・
+`claude-code_opendesign-go_deepseek4-flash_high`）と `pi_deepinfra_deepseek4-flash_high`、
+親 Pi の `piccd`・`pigod`・`piodg`、子 Pi の DeepSeek の tier、Claude Code の 3 関数と 2 ラッパーである。
+
+`ccdd`・`ccddg`・`ccdgo` は、他のモデルを `max` に保つため `--effort max` で起動し、
+`--settings` の `modelSettings.<DeepSeek の ID>.maxEffortLevel = "high"` で DeepSeek だけを
+`high` に抑える。DeepSeek の ID は、`ccdd`・`ccddg` が `deepseek-ai/DeepSeek-V4.1-Flash`、
+`ccdgo` が `[1m]` を外した `deepseek-v4.1-flash` である。`--effort`・`/effort` は効き、
+上限より下の値はそのまま、上の値は `high` に丸められる。DeepSeek を `high` より上にするには、
+利用者が後ろに `--settings '{"modelSettings":{"<DeepSeek の ID>":{"maxEffortLevel":"max"}}}'`
+を書いて上限を外す（例: `ccdd --settings '{"modelSettings":{"deepseek-ai/DeepSeek-V4.1-Flash":{"maxEffortLevel":"max"}}}'`）。
+`ccdol`・`ccdodg` と runner の Claude Code の 2 ラッパー（`claude-ollama-exec`・
+`claude-opendesign-go-exec`）は `--effort high` が既定で、後ろに書いた `--effort` が効く。
+
+Pi の親でセッション中に `/model` で切り替えたときの thinking は、Pi のユーザ設定と
+セッションの値で決まる（ランチャーの `--thinking` は起動時の既定モデルにだけ効く）。
+DeepSeek を常に `high` にしたい場合は、`~/.pi/agent/settings.json` の
+`modelThinkingLevels` に次のキーで `"high"` を書く。リポジトリはユーザ設定を書き換えない。
+
+- `commandcode/deepseek/deepseek-v4.1-flash`
+- `opencode-go/deepseek-v4.1-flash`
+- `opendesign-go/deepseek-v4.1-flash`
+- `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017`
+
+既存環境の更新:
+
+- `zshrc.txt` の関数、`install_beforehand.bash` が配置する実行ラッパーと Pi のランチャー
+  （`pigod`・`piodg` など）は Rebuild Container で更新する。Rebuild しない場合は、
+  「エージェント向けツールの導入」にある `install` の手順で置き直す
+- `piccd`・`piccg` は `install_beforehand.bash` が配置しないため、Rebuild では更新されない。
+  `zsh scripts/setup_pi_commandcode_goat.zsh` を再実行する
+- 子 Pi の tier 設定は Rebuild では更新されない（`--if-absent` が既存の設定を残す）。
+  `zsh scripts/setup_pi_superagents.zsh` を実行し、既存の設定をバックアップして置き直す
+- agent-runner の個人設定は、上の「旧 agent 名を使っていた個人設定の移行」の表に従う
 
 ### Grok Build を使っていた個人設定の移行
 
@@ -714,7 +760,7 @@ agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
 同じなら並べられない。DeepSeek V4.1 Flash の provider 別 agent と OpenDesign Go の2 agent も、共通の `model_key` により並べられない。
 `claude-code_alibaba_opus_max` は `model = "opus"` なので、`claude-code_opus_xhigh`・
-`claude-code_ollama_opus_max` と同じ役割に並べられない。
+`claude-code_ollama_opus_high` と同じ役割に並べられない。
 Devin の `devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、2 つは同じ役割に並べられない。
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
@@ -866,7 +912,7 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 | `planner = "..."` | `[workflows.fix.assignments.implement]` の `agents` |
 | `detect_timeout_seconds` / `review_timeout_seconds` | `[roles.<role>]` の `deadline_seconds` |
 | `[loop]` の `max_iterations` / `hold_action` | `pr-review-fix-loop` のオプション `--max-cycles` / `--hold-action` |
-| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_xhigh`・`devin_swe2_max`・`pi_commandcode_deepseek4-flash_max`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
+| 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_xhigh`・`devin_swe2_max`・`pi_commandcode_deepseek4-flash_high`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
 
 ### 移行の手順
 
@@ -1471,9 +1517,10 @@ ID と表示名が一致しないモデルなので注意する。カタログ�
 `deepseek-v4-flash`（表示名 `DeepSeek V4 Flash`、テキスト入力のみ）と
 `deepseek-v4-pro` は別のモデルである。
 
-`--thinking max` はこのモデルでも有効である。pi は `thinkingLevelMap` の
-`max -> "max"` をそのまま `reasoning_effort` として送り、opencode-go はそれを
-受理する。このエンドポイントが受け付ける `reasoning_effort` は `none` /
+`pigod` は `--thinking high` で起動する。pi は `thinkingLevelMap` に対応する値が無い `high`
+もそのまま `reasoning_effort` として送り、opencode-go はそれを受理する。`max` も
+`thinkingLevelMap` の `max -> "max"` をそのまま送り、受理される。このエンドポイントが
+受け付ける `reasoning_effort` は `none` /
 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` の文字列だけで、数値は
 受け付けない（`50` や `100` を送ると 400 になる）。許容値は不正値を送ったときに
 エンドポイント自身が返す検証エラーで確認できる。
@@ -1779,8 +1826,9 @@ Pi の `.devcontainer/pi-models.json` は `openai-completions`、`authHeader: tr
 `maxTokens: 128000`。API モデル一覧の公称値は `context_limit=1048000`、
 `context_budget=328000`、`output_budget=128000` である。`context_budget` の厳密な意味は
 未確認なので、小さい 328000 を保守的な Pi の運用上限にしている。Claude の4 tier は同じモデル、
-出力上限設定は 128000、`[1m]` は付けない。`piodg` の親と全子 tier は `low`、Claude は
-`CLAUDE_CODE_EFFORT_LEVEL=low` を指定する。API 単体で `reasoning_effort=low` に対する
+出力上限設定は 128000、`[1m]` は付けない。`piodg` の親と全子 tier、Claude の 4 tier は
+`high` を既定にする（Claude は `claude-opendesign-go-exec` が `--effort high` を付ける）。
+API 単体で `reasoning_effort=low` に対する
 `reasoning_content` を含む SSE を受信したが、backend の推論強度を測定したわけではない。
 
 両ランチャーは未設定・空・空白だけ（Unicode 空白を含む）など見える ASCII 文字のないキーを
@@ -1909,9 +1957,9 @@ runner 用に利用者が `keys.env` または `~/.zshrc` を管理している�
 環境に未設定・空の値だけを補う。読み元の優先順位、対応する書式と権限は「API トークン」節を
 参照する。ファイルはセットアップが作らない。空白だけの環境値は補完で上書きせず起動時に拒否する。
 
-runner の雛形には `pi_opendesign-go_deepseek4-flash_low` と
-`claude-code_opendesign-go_deepseek4-flash_low` がある。両方とも provider `opendesign-go`、
-model と `model_key` は `deepseek-v4.1-flash`、effort `low`、env は `HOME`・`PATH`・
+runner の雛形には `pi_opendesign-go_deepseek4-flash_high` と
+`claude-code_opendesign-go_deepseek4-flash_high` がある。両方とも provider `opendesign-go`、
+model と `model_key` は `deepseek-v4.1-flash`、effort `high`、env は `HOME`・`PATH`・
 `OPENDESIGN_GO_API_KEY`。同一モデルなので同じ役割に並べられない。既定 workflow の割り当ては
 変わらず、`--assign` で一方ずつ選ぶ。個人設定は消さずに使えるが、同名 agent を個人設定で
 上書きしている場合はその内容が優先される。`check` / `list` で読み込みを確認する。
@@ -1937,18 +1985,18 @@ runner は実リポジトリの一時 worktree を作る。`PROMPT_FILE` は上�
 
 ```toml
 [workflows.odg-smoke.assignments.inspect]
-agents = ["pi_opendesign-go_deepseek4-flash_low"]
+agents = ["pi_opendesign-go_deepseek4-flash_high"]
 ```
 
 ```bash
 uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
   python -m tools.agent_runner --config "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
   --repository "$PWD" --revision HEAD --prompt-file "${PROMPT_FILE:?}" \
-  --concurrency 1 --output-dir "${RESULT_ROOT:?}/pi" --assign inspect=pi_opendesign-go_deepseek4-flash_low
+  --concurrency 1 --output-dir "${RESULT_ROOT:?}/pi" --assign inspect=pi_opendesign-go_deepseek4-flash_high
 uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
   python -m tools.agent_runner --config "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
   --repository "$PWD" --revision HEAD --prompt-file "${PROMPT_FILE:?}" \
-  --concurrency 1 --output-dir "${RESULT_ROOT:?}/claude" --assign inspect=claude-code_opendesign-go_deepseek4-flash_low
+  --concurrency 1 --output-dir "${RESULT_ROOT:?}/claude" --assign inspect=claude-code_opendesign-go_deepseek4-flash_high
 ```
 
 各 `result.json` の state・attempt・終了コードとモデル、出力中の読取ツール・ツール結果後の応答を
@@ -2091,7 +2139,7 @@ pi --list-models deepseek-v4.1-flash
 プロバイダの行は表示されない。`pixg` は `--thinking xhigh` で起動する。
 Grok 4.7 の thinking level は `low` / `medium` / `high` / `xhigh` で、
 `xhigh` が実際の最大値である。子 Pi は `cheap` / `balanced` が
-`opencode-go/deepseek-v4.1-flash` の `max`、`max` が `xai/grok-4.7` の
+`opencode-go/deepseek-v4.1-flash` の `high`、`max` が `xai/grok-4.7` の
 `xhigh` を使う。未認証時に別モデルへ自動フォールバックはしない。
 
 ### Vertex AI の Gemini ランチャー（#578・#680）
@@ -2505,12 +2553,12 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 | `pigema` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-4-argon` | `google-vertex/gemini-4-argon` |
 
 `piga`・`pigt` の子 Pi は `cheap` / `balanced` が `xhigh`、`max` が `max`。
-`pigs` の子 Pi は `cheap` が `max`、`balanced` が `xhigh`、`max` が `max`。
+`pigs` の子 Pi は `cheap` が `high`、`balanced` が `xhigh`、`max` が `max`。
 `pigl` の子 Pi は全 tier が `xhigh`。`pixg` の子 Pi は DeepSeek の
-`cheap` / `balanced` が `max`、Grok の `max` が `xhigh`。
+`cheap` / `balanced` が `high`、Grok の `max` が `xhigh`。
 `pidid` の子 Pi は全 tier が `high`（DeepInfra の資料にある最大の値。
 「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
-`piodg` の子 Pi は全 tier が `max`。
+`piodg` の子 Pi は全 tier が `high`。
 `piaq` の子 Pi は全 tier が `max`（Token Plan が受け付ける最大の値。
 「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照）。
 `pigemf`・`pigemp`・`pigema` は全 tier が `high`。`pigema` は Gemini 4 Argon の単価が高いため、
@@ -2542,7 +2590,7 @@ pi-superagents は tier のモデルを `--models <provider>/<id>:<thinking>` �
 - dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では確かめない。同梱の既定値を探すため、tier の無い設定でも SDK を読み込む
 - 起動ごとに Pi の SDK を読み込むため、起動が 1 秒ほど遅くなる
 
-agent-runner がランチャーを起動するエージェント（`pi_openai-codex_gpt6-sol_xhigh`・`pi_xai_grok4_xhigh`・`pi_opencode-go_deepseek4-flash_max`・`pi_google-vertex_gemini3-flash_high` など）も、同じ確認を通る。runner は `agent-runner.toml` の `env` に挙げた環境変数だけを渡すので、tier の provider の資格情報は `auth.json` に保存しておくか、`env` に挙げた変数で見えるようにする。止まった試行を runner は失敗として報告する（案内に `/login` や `OAuth` を含むときは `awaiting_authentication`、それ以外は `response_failed`）。
+agent-runner がランチャーを起動するエージェント（`pi_openai-codex_gpt6-sol_xhigh`・`pi_xai_grok4_xhigh`・`pi_opencode-go_deepseek4-flash_high`・`pi_google-vertex_gemini3-flash_high` など）も、同じ確認を通る。runner は `agent-runner.toml` の `env` に挙げた環境変数だけを渡すので、tier の provider の資格情報は `auth.json` に保存しておくか、`env` に挙げた変数で見えるようにする。止まった試行を runner は失敗として報告する（案内に `/login` や `OAuth` を含むときは `awaiting_authentication`、それ以外は `response_failed`）。
 
 確かめるのは起動の時点の状態で、次は確かめない。
 
@@ -2740,7 +2788,7 @@ Claude Code の接続先を Ollama Cloud の Anthropic 互換 API に切り替�
 | 接続先（`ANTHROPIC_BASE_URL`） | `https://ollama.com` |
 | 認証 | `ANTHROPIC_AUTH_TOKEN` に `OLLAMA_API_KEY` を入れる（Bearer 認証。cloud endpoint は `x-api-key` だけでは受け付けない） |
 | model ID | `deepseek-v4.1-flash:1017`（fable・opus・sonnet・haiku の 4 つの tier すべて。`claude-ollama-exec` が tier ごとに別の変数で持ち、今は 4 つとも同じ値） |
-| effort（`CLAUDE_CODE_EFFORT_LEVEL`） | `max` |
+| effort（`--effort`） | `high`（既定。後ろの `--effort` で変えられる） |
 | 出力上限（`CLAUDE_CODE_MAX_OUTPUT_TOKENS`） | 65,536 |
 | claude.ai の MCP コネクタ（`ENABLE_CLAUDEAI_MCP_SERVERS`） | `false` |
 | API キーの作成 | `https://ollama.com/settings/keys` |
@@ -2779,24 +2827,24 @@ OAuth トークンを接続先へ送るため、起動の前に止めている�
 `claude-ollama-exec` にあり、関数経由でも agent-runner 経由でも同じに止まる。
 
 `claude-ollama-exec` は `#!/bin/bash -p` で起動し、`BASH_ENV`・`ENV` のファイルを読まない。
-直接実行しても親の環境（`OLLAMA_API_KEY` 以外）は外さないので、認証情報や
+直接実行しても親の環境（`OLLAMA_API_KEY` と `CLAUDE_CODE_EFFORT_LEVEL` 以外）は外さないので、認証情報や
 モデルの指定を export したシェルからは直接使わず、`ccdol` / `claude-ollama`
 （関数が `cc_launcher_unsets` で外してから呼ぶ）か agent-runner から使う。
 
 ### agent-runner から使う（#860）
 
-雛形に次の 2 agent がある。どちらも `command` は `claude-ollama-exec`、effort は `max` で、
+雛形に次の 2 agent がある。どちらも `command` は `claude-ollama-exec`、effort は `high` で、
 `--model` に渡す別名だけが違う。今は同じ DeepSeek V4.1 Flash 1017 を使う。
 
 | agent | `--model` |
 | --- | --- |
-| `claude-code_ollama_opus_max` | `opus` |
-| `claude-code_ollama_sonnet_max` | `sonnet` |
+| `claude-code_ollama_opus_high` | `opus` |
+| `claude-code_ollama_sonnet_high` | `sonnet` |
 
 ```bash
 export OLLAMA_API_KEY="..."
 uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
-  python -m tools.agent_runner run --workflow review --assign inspect=claude-code_ollama_opus_max ...
+  python -m tools.agent_runner run --workflow review --assign inspect=claude-code_ollama_opus_high ...
 ```
 
 - `OLLAMA_API_KEY` は、runner を起動するシェルで起動前に export する。runner は起動時の環境から
@@ -2848,12 +2896,13 @@ Claude Code は知らないモデル名を 200K と見なすため、4 つの ti
 
 ### effort と出力上限
 
-- effort は `max` で起動する。Ollama は、モデルのメタデータにある名前（このモデルは
+- effort は `high` で起動する。`claude-ollama-exec` が `--effort high` を付け、後ろに書いた
+  `--effort` で変えられる。Ollama は、モデルのメタデータにある名前（このモデルは
   `low`・`high`・`max`）ならそのまま適用し、無い名前はモデルの既定（`high`）にする。
   `/effort` で `medium`・`xhigh` などに変えると、`high` として扱われる
 - 出力上限 65,536 は運用上の上限で、サービスの最大値ではない。モデルの最大出力トークン数は
   `/api/show` に無く、確かめられていない。指定しないと Claude Code は 32,000 を送るが、
-  `max` の effort では thinking も上限に数えるため、長い出力が途中で切れうる。
+  effort を上げると thinking も上限に数えるため、長い出力が途中で切れうる。
   65,536 が実 API で受け付けられることは確かめてある
 
 ### 対応していない機能
@@ -2901,7 +2950,7 @@ OpenCode Go の Anthropic 互換 API に切り替えて起動する。`ccdgo` �
 | 接続先（`ANTHROPIC_BASE_URL`） | `https://opencode.ai/zen/go` |
 | 認証 | `ANTHROPIC_API_KEY` と `ANTHROPIC_AUTH_TOKEN` に同じキーを入れる（`x-api-key` で通り、Bearer だけでは 401。`ANTHROPIC_AUTH_TOKEN` は claude.ai のログインに戻らないための保険） |
 | キーの解決順 | `OPENCODE_GO_CLAUDE_API_KEY` → `OPENCODE_API_KEY` → `OPENCODE_GO_API_KEY`（空・未設定の変数は飛ばし、空白だけの変数は飛ばさずに止まる） |
-| effort（`CLAUDE_CODE_EFFORT_LEVEL`） | `max` |
+| effort（`--effort`） | `max`（DeepSeek は `modelSettings` の上限で `high`） |
 | 出力上限（`CLAUDE_CODE_MAX_OUTPUT_TOKENS`） | 65,536 |
 | claude.ai の MCP コネクタ（`ENABLE_CLAUDEAI_MCP_SERVERS`） | `false` |
 | API キーの作成 | OpenCode Console |
@@ -3033,15 +3082,18 @@ context 1,000,000・output 131,072 である。Hy4 は入力の上限が 983,010
 
 ### effort と出力上限
 
-- effort は `max` で起動する。`/v1/models` の `capabilities.reasoning.effort` は
+- `--effort max` で起動し、`--settings` の `modelSettings.deepseek-v4.1-flash.maxEffortLevel = "high"`
+  で opus（DeepSeek V4.1 Flash）だけを `high` に抑える。`/model` で切り替えた他の tier は
+  `max` のまま。DeepSeek を `high` より上にするには、後ろの `--settings` で上限を外す
+  （「DeepSeek V4.1 Flash の推論強度（#1069）」を参照）。`/v1/models` の `capabilities.reasoning.effort` は
   Hy4 が `none`・`high`、DeepSeek V4.1 Flash が `low`・`high`・`max`、
   Muse Spark 1.3 Contributor が `minimal`〜`xhigh`、GLM 5.3 Flash が `low`・`high`・`max`。
   Hy4 と Muse Spark の一覧に `max` は無いが、`max` を送った要求は 200 で受け付けられた。
   どの段階に読み替えられるかは不明である
 - 出力上限 65,536 は Hy4 の出力上限に合わせた値である。Muse Spark と GLM は 131,072、
   DeepSeek V4.1 Flash は 384,000 まで出せるが、tier を切り替えても同じ 65,536 を送る
-- どの要求も `max_tokens: 65536`・`output_config.effort: max`・`thinking.type: adaptive`・
-  `stream: true` で送られる
+- 要求は `max_tokens: 65536`・`thinking.type: adaptive`・`stream: true` で送られ、
+  `output_config.effort` は DeepSeek が `high`、他の tier が `max` になる
 
 ### 400 MissingSessionID が出たとき
 
@@ -3200,7 +3252,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
   `MAAS_ANTHROPIC_TOKEN` では `claude` を起動せずに終了する（終了コード 1）。
   `ccda` と同じ判定で、`ANTHROPIC_API_KEY` は子に渡さない
 - 同じ役割に並べられない組み合わせ（`check` が `duplicate_model` で拒否する）:
-  `model` が `opus` の `claude-code_opus_xhigh`・`claude-code_ollama_opus_max`、
+  `model` が `opus` の `claude-code_opus_xhigh`・`claude-code_ollama_opus_high`、
   `model_key` が `qwen4-max-preview` の agent。DeepSeek V4.1 Flash の agent とは
   `model`・`model_key` のどちらも同じでないため、同じ役割に並べられる
 
@@ -3253,7 +3305,7 @@ DSH の導入、`dsh` runtime、PR レビューの専用経路を撤去した。
 以前の雛形をコピーした設定を使っている場合は、次の項目を手で確認する。
 
 - `[agents.dsh-ccd]`・`[agents.dsh-go]`・`[agents.dsh-di]` など、`runtime = "dsh"` の agent 定義を削除する。
-- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューの既定は `pi_openai-codex_gpt6-sol_xhigh`・`devin_swe2_max`・`pi_opencode-go_deepseek4-flash_max` の 3 人である。
+- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューの既定は `pi_openai-codex_gpt6-sol_xhigh`・`devin_swe2_max`・`pi_opencode-go_deepseek4-flash_high` の 3 人である。
 - `[workflows.review]` の `after_run` に `review_run.py finalize-parent` があれば、その hook を削除する。`attach-runner` は実行記録の追記に使うため残す。
 
 変更後、作業する checkout の root で `uv run --project tools/devenv --locked python -m tools.agent_runner check` と
