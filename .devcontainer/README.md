@@ -1897,6 +1897,8 @@ pi-superagents が起動する子 Pi は、tier 設定の `superagents.extension
 読む。リポジトリの `.devcontainer/pi-superagents/piodg.json` は tier guard とこの拡張を挙げ、
 子 Pi の `opendesign-go` への送信でも思考を付け替える。`piodg` は起動前に配置済みの tier
 設定と子 Pi 用の拡張を確かめ、不足や読み込みの失敗があれば止まる。
+`.devcontainer/pi-superagents/pigs.json` も同じ拡張を挙げ、`cheap` tier の子 Pi の
+`opendesign-go` への送信でも思考を付け替える。
 
 既存環境で tier 設定が古い場合は、`~/.pi/agent/extensions/subagent.d/piodg/config.json` の
 `superagents.extensions` に `"~/.local/bin/pi-opendesign-go-reasoning.ts"` を加える。代わりに
@@ -2046,7 +2048,10 @@ OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Con
 `postCreateCommand` から自動ログインしない。未認証のままランチャーを起動した
 場合は、このログイン手順を表示して終了する。
 `pigs` の `cheap` tier の子 Pi は OpenDesign Go の `deepseek-v4.1-flash` を
-使う。子 Pi が使う OpenDesign Go の資格情報は、`setup_pi_opendesign_go.zsh` が
+使う。子 Pi は `superagents.extensions` に挙げた拡張だけを読むため、`pigs.json` は
+OpenDesign Go の思考を付け替える `~/.local/bin/pi-opendesign-go-reasoning.ts` も挙げる。
+この拡張は `setup_pi_opendesign_go.zsh` と `install_beforehand.bash` が配置する。
+子 Pi が使う OpenDesign Go の資格情報は、`setup_pi_opendesign_go.zsh` が
 `models.json` に置いた `opendesign-go` の `apiKey`（`$OPENDESIGN_GO_API_KEY`）で
 解決される。`auth.json` には保存しないため、`pigs` を起動するシェルで
 `OPENDESIGN_GO_API_KEY` を export する。`models.json` に `opendesign-go` が無い
@@ -2059,6 +2064,16 @@ tier の確認（「pi-superagents のランチャー別 model tier」）が `ch
 `opencode-go/deepseek-v4.1-flash` のままなら、
 `zsh scripts/setup_pi_superagents.zsh` で置き直すまで `cheap` は OpenCode Go
 （`auth.json` の opencode-go）を使う。
+
+既存環境の runner 個人設定 `~/.config/agent-runner/config.toml` に
+`[agents.pi_openai-codex_gpt6-sol_xhigh]` がある場合（`install_beforehand.bash` が
+以前の雛形をコピーした環境）は、その `env` の `"OPENCODE_GO_API_KEY"` を
+`"OPENDESIGN_GO_API_KEY"` に替える。雛形の配列は個人設定の同名 agent の配列を置換するため、
+雛形だけを直しても個人設定には届かない。次のコマンドで確認する。
+
+```bash
+grep -n -A6 'pi_openai-codex_gpt6-sol_xhigh' ~/.config/agent-runner/config.toml
+```
 
 GPT-6.1 Sol には Pi 0.99.1 以上が必要（GPT-6 Astra / Luna もこの版に含まれる）。
 GPT-6.1 Terra は Pi 1.4.0 の同梱カタログ（bundled catalog）に無く、`pi update --models` で
@@ -2491,8 +2506,9 @@ wrapper を経由したランチャー起動セッションでも、`env` に挙
 起動したときと同じく子に届く。そのため pi の opencode-go は、`OPENCODE_API_KEY`・
 `OPENCODE_GO_API_KEY` が `keys.env` または `~/.zshrc` にあれば、通常のシェルと同じく
 `~/.pi/agent/auth.json` との解決順で認証する（`pigod` は `OPENCODE_API_KEY` が空なら
-`OPENCODE_GO_API_KEY` を入れる）。`pigs` の cheap tier は、`OPENDESIGN_GO_API_KEY` が
-`keys.env` または `~/.zshrc` にあれば認証する。`keys.env`・`~/.zshrc` の
+`OPENCODE_GO_API_KEY` を入れる）。`pigs` の cheap tier は、個人設定の
+`[agents.pi_openai-codex_gpt6-sol_xhigh]` の `env` に `OPENDESIGN_GO_API_KEY` が挙がっており、
+その値が `keys.env` または `~/.zshrc` にあれば認証する。`keys.env`・`~/.zshrc` の
 `OPENCODE_*`・`OPENDESIGN_GO_API_KEY` が古いと、通常のシェルと同じく認証に失敗しうる。
 
 ### pi の TUI モードと Herdr のスクロール履歴
