@@ -434,21 +434,27 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
     Ordinary historical dictionaries remain accepted with an unknown fixed reason,
     every checkout protected and no removal told apart. Flags describe the captured
     registration, not permission to delete it. A checkout unreadable after the run
-    was removed only if its registration is gone too; the registrations are listed
-    once, after every fingerprint, giving a concurrent removal the most time to finish.
+    was removed only if its registration is gone too; a non-protected checkout that
+    was already unreadable before the run is reclassified the same way, while a
+    protected one stays unavailable. The registrations are listed once, after every
+    fingerprint, giving a concurrent removal the most time to finish.
     """
     snapshot = before if isinstance(before, CheckoutSnapshot) else None
     findings: list[CheckoutAudit] = []
     unreadable: list[CheckoutAudit] = []
+    missing_before: list[CheckoutAudit] = []
     for path, fingerprint in sorted(before.items()):
         locked, prunable = snapshot.flags.get(path, (False, False)) if snapshot is not None else (False, False)
         protected = snapshot is None or path in snapshot.protected
         if fingerprint is None:
             failure = snapshot.failures.get(path) if snapshot is not None else None
-            findings.append(
-                failure
-                or CheckoutAudit(path=path, kind="unavailable_before", reason="audit_unavailable", protected=protected)
+            finding = failure or CheckoutAudit(
+                path=path, kind="unavailable_before", reason="audit_unavailable", protected=protected
             )
+            if snapshot is not None and path not in snapshot.protected:
+                missing_before.append(finding)
+            else:
+                findings.append(finding)
             continue
         try:
             current = _fingerprint(Path(path))
@@ -488,11 +494,15 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
                         protected=protected,
                     )
                 )
-    if unreadable:
+    if unreadable or missing_before:
         registered = _registered(snapshot.common_dir) if snapshot is not None and snapshot.common_dir else None
         for finding in unreadable:
             if registered is not None and finding.path not in registered:
                 finding.kind = "removed"
+        for finding in missing_before:
+            if registered is not None and finding.path not in registered:
+                finding = finding.model_copy(update={"kind": "removed"})
+            findings.append(finding)
         findings.extend(unreadable)
     return sorted(findings, key=lambda finding: finding.path)
 

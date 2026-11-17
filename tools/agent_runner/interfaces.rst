@@ -268,11 +268,11 @@ runner は、渡された repository の checkout（対象）と、その reposi
 ときは、登録されたすべての checkout を保護する。checkout_audit は観測ごとに
 path / kind / reason / locked / prunable / protected を返す。kind は次のどれか。
 
-- unavailable_before: 開始前から監査できない
+- unavailable_before: 開始前から監査できず、終了後も登録が残っている（保護対象は登録の有無にかかわらずこれ）
 - unavailable_after: 終了後に読めず、登録は残っている（または登録を一覧できない）
 - content_changed: 内容が変わった
 - head_moved: 保護する main の clean な detached HEAD の移動を確認した
-- removed: 終了後に読めず、登録も無くなった（``git worktree remove`` などで回収された）
+- removed: 開始前または終了後に読めず、登録も無くなった（``git worktree remove`` などで回収された）
 
 head_moved は、対象と異なる main の登録を識別でき、開始前と停止確認後の双方で detached、
 index と tracked の実体がそれぞれの HEAD に一致し、非 ignored untracked が無く、

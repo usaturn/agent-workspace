@@ -201,6 +201,44 @@ def test_checkout_recovered_after_snapshot_is_still_reported(repository: Path, t
     assert changed_checkouts(before) == [str(external)]
 
 
+# A linked worktree removed by another session can lose its directory before the snapshot and
+# its registration only afterwards (#1025). Only a registration that is gone proves removal.
+def test_unavailable_before_is_removed_only_when_registration_is_gone(repository: Path, tmp_path: Path) -> None:
+    gone = create_worktree(repository, "HEAD", tmp_path / "帰属不明 checkout\n改行")
+    kept = create_worktree(repository, "HEAD", tmp_path / "kept checkout")
+    shutil.rmtree(gone)
+    shutil.rmtree(kept)
+    before = snapshot_checkouts(repository)
+    git(repository, "worktree", "remove", "--force", str(gone))
+    findings = {finding.path: finding for finding in workspace.audit_checkouts(before)}
+    assert (findings[str(gone)].kind, findings[str(gone)].protected) == ("removed", False)
+    assert not workspace.blocks_acceptance(findings[str(gone)])
+    assert (findings[str(kept)].kind, findings[str(kept)].protected) == ("unavailable_before", False)
+    assert workspace.blocks_acceptance(findings[str(kept)])
+    assert before.failures[str(gone)].kind == "unavailable_before"
+
+
+# A bare repository has no checkout of its own, so every registration is protected (#1004).
+def test_protected_unavailable_before_is_not_reclassified_after_removal(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init", "-q")
+    git(source, "config", "user.name", "Test")
+    git(source, "config", "user.email", "test@example.invalid")
+    (source / "tracked.txt").write_text("committed\n")
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "initial")
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "clone", "-q", "--bare", str(source), str(bare))
+    linked = create_worktree(bare, "HEAD", tmp_path / "linked")
+    shutil.rmtree(linked)
+    before = snapshot_checkouts(bare)
+    git(bare, "worktree", "remove", "--force", str(linked))
+    [finding] = workspace.audit_checkouts(before)
+    assert (finding.path, finding.kind, finding.protected) == (str(linked), "unavailable_before", True)
+    assert workspace.blocks_acceptance(finding)
+
+
 # Other sessions change and clean up their own worktrees while a run is going (#756). Only the
 # checkout given to the run and the main worktree may block it; a checkout that vanished while
 # still registered stays unauditable (#647). The workspace has the real shape: an origin/main
