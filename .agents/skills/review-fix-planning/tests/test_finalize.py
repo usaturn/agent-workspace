@@ -92,6 +92,7 @@ class FakeGh:
         self.issue_state = "OPEN"
         self.post_fails = False
         self.issue_fails = False
+        self.close_races_auto_close = False
         self.merge_stays_open = False
         self.list_fails = False
 
@@ -120,7 +121,11 @@ class FakeGh:
         elif argv[1:3] == ("issue", "view"):
             value = {"url": f"https://github.com/{self.repo}/issues/901", "number": 901, "state": self.issue_state}
         elif argv[1:3] == ("issue", "close"):
-            if self.issue_fails:
+            if self.close_races_auto_close:
+                # GitHub の自動 close が先に入り、close の要求自体は失敗した状態。
+                self.issue_state = "CLOSED"
+                code = 1
+            elif self.issue_fails:
                 code = 1
             else:
                 self.issue_state = "CLOSED"
@@ -144,6 +149,18 @@ def test_no_fix_result_requires_post_merge_confirmation_and_issue_update() -> No
     assert merge[merge.index("--match-head-commit") + 1] == HEAD
     assert not {"--admin", "--auto", "--delete-branch"} & set(merge)
     assert issue[1:3] == ("issue", "close")
+    assert gh.calls[-1][1:3] == ("issue", "view")
+
+
+def test_close_failure_after_concurrent_auto_close_completes() -> None:
+    gh = FakeGh()
+    gh.close_races_auto_close = True
+    result = mod.finalize(record(), "## マージ前の状況\n検証済み。追加修正なし。最終化を開始。", checks(), runner=gh)
+
+    assert result["outcome"] == "no_fix_needed"
+    assert result["merged"] is True
+    assert result["issues"] == [901]
+    assert "stop_reason" not in result
     assert gh.calls[-1][1:3] == ("issue", "view")
 
 
