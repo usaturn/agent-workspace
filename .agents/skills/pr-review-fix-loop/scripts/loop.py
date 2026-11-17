@@ -903,11 +903,18 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
 
     agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
     全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
+    再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
+    （司令塔の自己レビューなどはレビュアーの代わりにしない）。
     reuse=False（fresh_review）は再利用こそしないが、未照合成果の検出は同じく行う。
     """
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
         return []
+    review_workflow = config.workflows.get("review")
+    inspect = review_workflow.assignments.get("inspect") if review_workflow is not None else None
+    inspect_agents: set[str] = set()
+    if inspect is not None:
+        inspect_agents = set(inspect.agents) | set(inspect.fallback)
     suffix = f"-{head[:12]}.json"
     found: list[ReusedReview] = []
     for path in sorted(folder.glob(f"*{suffix}")):
@@ -941,6 +948,9 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
         if not reuse:
             continue
         reviewer = cast(dict[str, Any], document["reviewer"])
+        provenance = cast(dict[str, Any], reviewer["provenance"])
+        if provenance.get("role") != "inspect" or provenance.get("agent_id") not in inspect_agents:
+            continue
         found.append(
             ReusedReview(
                 model=reviewer["model"],

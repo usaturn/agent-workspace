@@ -293,7 +293,9 @@ def test_review_with_no_accepted_reviewer_fails_with_code_6(loop: Any, env: Any)
 # --- 2 サイクル以上 -----------------------------------------------------------------------------------------------
 
 
-def test_two_cycles_reuse_the_pre_push_review_and_end_merged(loop: Any, env: Any, kit: Any, tmp_path: Path) -> None:
+def test_two_cycles_run_reviewers_when_only_the_pre_push_self_review_exists(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
     started = env.start()
     run_dir = Path(started["run_dir"])
 
@@ -307,8 +309,9 @@ def test_two_cycles_reuse_the_pre_push_review_and_end_merged(loop: Any, env: Any
     skip_ref = f"alpha-model#M-1@{head1[:12]}"
     fix_ref = f"alpha-model#H-1@{head1[:12]}"
     head2 = env.push("H-1 の修正")
-    # 計画の push 前の PR 全体レビュー（指定 commit のレビュー）の成果が、レビューディレクトリに残る
-    env.place_review(head2, "planner-model", commit=True)
+    # 計画の push 前の PR 全体レビュー（指定 commit のレビュー）の成果が、レビューディレクトリに残る。
+    # 司令塔が runner を通さずに置いた自己レビューで、provenance の agent_id・role は unknown
+    env.place_review(head2, "planner-model", commit=True, agent_id="unknown", role="unknown")
     env.gh.post_record(
         kit.round_record(
             1,
@@ -322,16 +325,13 @@ def test_two_cycles_reuse_the_pre_push_review_and_end_merged(loop: Any, env: Any
     ended1 = loop.cycle_end(run_dir, github=env.github)
     assert ended1["next"][-3:] == ["cycle-begin", "--run", str(run_dir)]
 
-    # サイクル 2: HEAD は push した commit。レビュアーを起動せずに push 前のレビューを使う
+    # サイクル 2: HEAD は push した commit。残っているのは自己レビューだけなので、レビュアーを起動する
     adapter2 = env.reviewers({"alpha": "success", "beta": "success"})
     second = loop.cycle_begin(run_dir, github=env.github)
-    assert second["review"]["mode"] == "reuse"
-    assert [Path(item["review_file"]).name for item in second["review"]["reused"]] == [
-        f"planner-model-commit-{head2}.md"
-    ]
-    with pytest.raises(loop.LoopError):
-        loop.review(run_dir, github=env.github, adapter_loader=adapter2, tmp_root=env.tmp_root)
-    assert adapter2.launched == []
+    assert second["review"]["mode"] == "run"
+    assert second["review"]["reused"] == []
+    loop.review(run_dir, github=env.github, adapter_loader=adapter2, tmp_root=env.tmp_root)
+    assert adapter2.launched  # 設定された inspect のレビュアーが起動した
     env.gh.post_record(
         kit.round_record(
             2,
@@ -341,7 +341,7 @@ def test_two_cycles_reuse_the_pre_push_review_and_end_merged(loop: Any, env: Any
                 kit.decision(skip_ref, "skip", "inherited"),
                 kit.decision(fix_ref, "resolved", "changed", previous_state="fix"),
             ],
-            seats=[kit.seat(head1, "alpha-model", rerun=False), kit.seat(head2, f"planner-model-commit-{head2}")],
+            seats=[kit.seat(head2, "alpha-model"), kit.seat(head2, "beta-model")],
         )
     )
     final = kit.finalize_result(tmp_path / "final.json", "no_fix_needed", merged=True)
@@ -364,7 +364,8 @@ def test_two_cycles_reuse_the_pre_push_review_and_end_merged(loop: Any, env: Any
     assert alpha["findings_sha256"] == loop.sha256_file(Path(alpha["findings_file"]))
     assert alpha["identity"]["model"] == "alpha-model"
     assert cycle1["planning"]["decisions"]["state"] == {"skip": 1, "fix": 1}
-    assert cycle2["review"]["reused"][0]["reviewed_head"] == head2
+    assert cycle2["review"]["mode"] == "run"
+    assert sorted(item["actual_agent"] for item in cycle2["review"]["reviewers"]) == ["alpha", "beta"]
     assert cycle2["planning"]["decisions"]["change"] == {"inherited": 1, "changed": 1}
     assert cycle2["planning"]["finalize"]["round_dir"] == str(tmp_path.resolve())
 
@@ -1411,7 +1412,7 @@ def agy_run_record(
 
 def test_reuse_of_saved_agy_artifacts_requires_matching_runner_observation(loop: Any, env: Any) -> None:
     """保存済みの未照合 agy 成果は再利用せず工程を止める。status=success だけでは不足。runner 欄の一致で進む。"""
-    add_agy_agent(env, inspect_agents=["alpha"], fallback=[])
+    add_agy_agent(env, inspect_agents=["alpha"], fallback=["gamma"])
     head = env.gh.head()
     pr = loop.PrRef(
         repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
@@ -1472,7 +1473,7 @@ def test_reuse_of_saved_agy_artifacts_requires_matching_runner_observation(loop:
 
 def test_cycle_begin_stops_on_unverified_saved_agy_artifacts(loop: Any, env: Any) -> None:
     """サイクル開始の再利用入口でも、未照合の agy 成果は後続計画へ進めず停止理由を返す。"""
-    add_agy_agent(env, inspect_agents=["alpha"], fallback=[])
+    add_agy_agent(env, inspect_agents=["alpha"], fallback=["gamma"])
     head = env.gh.head()
     review, candidates, _ = agy_reuse_pair(env, head)
     before = candidates.read_bytes(), review.read_bytes()
@@ -1492,7 +1493,7 @@ def test_cycle_begin_stops_on_unverified_saved_agy_artifacts(loop: Any, env: Any
 
 def test_fresh_review_cycle_begin_still_checks_saved_agy_artifacts(loop: Any, env: Any) -> None:
     """fresh_review（再利用しない）でも、未照合の保存済み agy 成果は検出して止める。一致時は新規レビューで進む。"""
-    add_agy_agent(env, inspect_agents=["alpha"], fallback=[])
+    add_agy_agent(env, inspect_agents=["alpha"], fallback=["gamma"])
     head = env.gh.head()
     review, candidates, document = agy_reuse_pair(env, head)
     run_dir = Path(env.start(fresh_review=True)["run_dir"])
