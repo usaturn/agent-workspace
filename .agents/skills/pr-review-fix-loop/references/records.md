@@ -58,6 +58,9 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した）。診断を保存できなかった場合も、ログを含む出力を retained にする（4.1 節） |
 | `notes` | `recover` で受け取った確認の事実など |
 | `herdr_pane` | `{"state", "pane_id", "label", "reason"}`。`start` が現在の Herdr ペインの名前を変えた結果。この項目より前に作った run では `null` |
+| `repairs` | 起動前の設定不足の修復の実行（4.2 節）。`[{"cycle", "repair", "setup_script", "missing_env", "agent", "state", "exit_code", "started_at", "ended_at", "seconds", "tool_commit", "rewrote_all_tiers", "next_action"}]`。`state` は `started`（実行の前に保存し、結果で更新する）・`succeeded`・`failed`・`timed_out`・`unavailable`。この項目より前に作った run では空 |
+| `env_overrides` | `{<agent>: [<環境変数の名前>]}`。修復（`forward_env`）で、この run の間だけ担当の転送に足す名前。値は書かない。設定ファイルは変えない。無ければ空 |
+| `repaired_agents` | この run で修復の対象にしたレビュアー（`actual_agent`）。修復による再実行はレビュアーごとに run で 1 回まで。無ければ空 |
 | `base_merge` | `--base-merge` で渡された merge commit とその 2 つの親 `{"commit", "parents"}`（GitHub の順序のまま。1 つ目が feature 側、2 つ目が base 側）。その run のすべてのサイクルのレビュアーへの依頼文に入れる。無い run（この項目より前に作った run を含む）では `null` |
 
 `aborted_at` は `finish --abort` の受理時に結果とともに、資源監査より前に保存する。資源の停止を確認できず `held` になっても、後の `recover` や `finish` では変更しない。`ended_at` は回収などを終えて run が終了した時刻のままで、中断時刻の代わりには使わない。
@@ -83,7 +86,8 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `prior_round` | `cycle-begin` の時点で PR にあった判断の記録の最大の `round`。`cycle-end` はこれより後の記録だけをこのサイクルの記録として受け付ける（前の run の同じ HEAD の記録を拾わない） |
 | `review.mode` | `run`（レビュアーを起動した）・`reuse`（現在の HEAD の成果を使った。対象は `review.reused[]` の条件に合う成果だけで、1 件も無ければ `run`）。`base_merge` のある run の 1 サイクル目は必ず `run`（同じ HEAD の成果を再利用しない） |
 | `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
-| `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
+| `review.repair` | 起動前の設定不足の修復を提案したときだけ。`state`（`pending`・`done`。`repair` が全対象を処理したら成否によらず `done`）と `targets[]`（`agent`・`request_id`・`diagnostic_file`（元の失敗の診断）・`preflight`（診断の `launcher_preflight`）・`state`（`pending`・`succeeded`・`failed`）・`next_action`・`probes[]`（`<launcher> --version` の `exit_code`・`cause`））。4.2 節 |
+| `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録。修復で再実行した担当の元の記録も入る）、`repaired`（修復で再実行に載せた担当）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings`。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` が実効 inspect（`assignments` の `review.inspect` の `agents`・`fallback`）にあるものだけ。司令塔の自己レビューなど条件に合わない同じ HEAD の成果は再利用しない（残った成果を計画の入力として読むのは変わらない） |
 | `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（runner が保護する checkout の変化と監査できない登録）・`unprotected_changes`（ほかの checkout の変化・回収。多くはほかのセッションの worktree。古い記録には無い） |
 | `review.output_dir`・`comments_file`・`started_at`・`ended_at`・`seconds`・`cleanup` | レビューの実行と回収 |
@@ -91,7 +95,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 レビュー・確認・判断の中身は写さない。参考データ（`.agents/review-findings.md` の識別情報・時間）は、パスで参照する成果の側にある。
 
-再実行の対象は、runner は成功（停止確認済み・終了コード 0）したのに loop が受け付けなかったレビュアー（`rejected_stage` が `runner` 以外）だけで、1 サイクルに 1 回まで。1 回目の runner の結果に、別の担当でも停止を確かめられない試行があれば再実行しない（資源を残し、`finish` と `recover` の停止確認の経路に返す）。最初の `review` はサイクルを `reviewing` のまま `review.rerun` を保存し、`next` に `review` を返す。2 回目の `review` は PR の HEAD を確かめてから、その実担当だけを fallback 無し・同じ role の期限で起動し、同じ検査を行う。却下した試行の `request.json` は runner の仕様で環境の値を含まない（`tools/agent_runner/interfaces.rst`）。停止を確かめられない試行の `request.json` は読まない。秘密が残りうる stdout・stderr は写さない。
+再実行の対象は、runner は成功（停止確認済み・終了コード 0）したのに loop が受け付けなかったレビュアー（`rejected_stage` が `runner` 以外）と、起動前の設定不足を `repair` で修復できたレビュアー（`rejected_stage` が `runner`。4.2 節）だけで、1 サイクルに 1 回まで（両方があれば同じ再実行の batch に入る）。1 回目の runner の結果に、別の担当でも停止を確かめられない試行があれば再実行しない（資源を残し、`finish` と `recover` の停止確認の経路に返す）。最初の `review` はサイクルを `reviewing` のまま `review.rerun` を保存し、`next` に `review` を返す。2 回目の `review` は PR の HEAD を確かめてから、その実担当だけを fallback 無し・同じ role の期限で起動し、同じ検査を行う。却下した試行の `request.json` は runner の仕様で環境の値を含まない（`tools/agent_runner/interfaces.rst`）。停止を確かめられない試行の `request.json` は読まない。秘密が残りうる stdout・stderr は写さない。
 
 ### 4.1 失敗した担当の診断（`cycle-<n>/diagnostics/<request_id>.json`）
 
@@ -105,7 +109,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `request_id`・`role`・`requested_agent`・`actual_agent` | runner の `Result` の値 |
 | `verdict`・`stage` | loop の判定（`accepted`・`rejected`）と却下の段階（`rejected_stage`。受け付けた場合は null） |
 | `state` | runner の `Result.state` |
-| `attempts[]` | `agent_id`・`state`・`reported_state`・`exit_code`・`stop_confirmed`・`elapsed_seconds`・`cause`・`unavailable`・`preparation_diagnostic` |
+| `attempts[]` | `agent_id`・`state`・`reported_state`・`exit_code`・`stop_confirmed`・`elapsed_seconds`・`cause`・`unavailable`・`preparation_diagnostic`・`launcher_preflight` |
 
 `reported_state` は adapter/runner が状態を上書きする前に観測した値（`tools/agent_runner/interfaces.rst`）。未観測は null とし、設定などから補わない。参考記録であり、採否・fallback・再試行は変えない。
 
@@ -120,6 +124,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `cause` | 意味 |
 | --- | --- |
 | `preparation` | `preparation_diagnostic` が記録された準備境界の失敗（`attempt_directory`・`worktree`）。モデル用パターンは照合しない |
+| `launcher_setup` | Pi のランチャーが Pi を起動する前の確認で止まった設定不足（tier 設定・拡張・`models.json`・共通ヘルパ）。下の `launcher_preflight` の条件に当たる試行だけ。資格情報不足は `authentication` |
 | `authentication` | 認証の失敗（資格情報が無い・無効・期限切れ） |
 | `approval` | 承認待ち・承認の拒否 |
 | `rate_limit` | 利用上限・残高不足 |
@@ -129,6 +134,11 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `runtime_error` | CLI 自身の例外・異常終了 |
 | `response_extraction` | ログの照合がどれにも当たらず、両ログを丸ごと観測でき、停止確認済み・終了コード 0 で、終端失敗の報告が無いのに結果を得られなかった（`response_failed`・`missing_result`・`invalid_result`）。`reported_state` が `success` でなく、`sensitive_paths` が無いことも必要 |
 | `unknown` | どれにも当たらない。未観測の情報を状態から推測しない |
+
+`launcher_preflight` は、Pi のランチャーの起動前確認の失敗だけに付く有限の分類（`{"launcher", "kind", "repair", "setup_script", "missing_env", "next_action"}`）で、それ以外は null。対象は、担当の runtime が `pi` で `command[0]` の basename（launcher）が `pi` 以外、停止確認済み・終了コード 0 以外・準備境界の診断なし、stdout・stderr を丸ごと観測でき、stdout が空白だけ（Pi が起動していない）で、stderr の最初の空でない行が `[<launcher>] ` で始まる試行だけである。stdout にイベントがあれば、本文や stderr に `[piodg]` などがあっても対象にしない。
+
+- `kind: "credential"`（`cause: authentication`）: stderr に環境変数の名前（`_API_KEY`・`_TOKEN`・`_KEY` で終わる）と資格情報不足の句がある。先に判定し、設定の修復は割り当てない。名前が担当の転送（設定の `env` と run の `env_overrides`）に無ければ `repair: "forward_env"`、あれば `repair: null`・`next_action: "provide_credential"`。`missing_env` は名前だけで、値は読まない
+- `kind: "setup"`（`cause: launcher_setup`）: stderr の中の既知の不足を述べる文言で `repair` を決める（`setup_pi_superagents`・`install_opendesign_go_reasoning`・`setup_provider` と `setup_script`）。`zsh scripts/...` のような案内の行だけでは決めない。当たらなければ `repair: null` で、`next_action` は `install_bwrap`・`update_pi`・`inspect_launcher` のどれか
 
 `unavailable` は取得できなかった情報（キーは `stdout`・`stderr`・`exit_code`・`reported_state`）と、その理由である。
 
@@ -144,6 +154,27 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 診断のパスと SHA-256 は `review.reviewers[]` の `diagnostic_file`・`diagnostic_sha256` で参照する。成功出力の `accepted`・`rejected` と終了コード 6 の `rejected` には `diagnostic_file`・`diagnostic_error` を返す。保存不能なら参照とハッシュは null、`diagnostic_error` は errno の名前か例外の型の名前だけを含む理由とする。採否や再試行は変えず、停止済みの所有 worktree の登録だけを安全条件に従って外し、ログを含む出力は消さずに `resources` の `retained` として残す。通常の成功出力には残したパスも `retained` に入る。
 
+### 4.2 起動前の設定不足の修復（`repair`）
+
+`review` の 1 回目の batch の後、次をすべて満たすレビュアーがいれば、サイクルを `reviewing` のまま `review.repair`（`pending`）を保存し、`repaired_agents` に足して、出力の `repair` と `next` に `repair --run <run_dir>` を返す。計画へは進めない。
+
+- runner の結果の全試行の停止を確認できた
+- そのレビュアーは `rejected`・`rejected_stage: runner`・`identity_rejected` が偽で、診断を保存でき、最後の試行の `launcher_preflight.repair` が null でない
+- ほかに `accepted` のレビュアーか、既存の再実行の対象がいる（全員が runner で失敗したサイクルでは修復しない）
+- 修復の鍵（`repair`・`setup_script`・`missing_env` の組）がこの run の `repairs` に無く、レビュアーが `repaired_agents` に無い
+
+`repair --run` は、`pending` の修復だけを受け付ける（`review` は `pending` の修復がある間は終了コード 3 `state` で止まる）。担当ごとに次を行う。
+
+1. 修復を実行する。コマンドを起動する前に `repairs` に `started` を保存し、終わったら結果で更新する。同じ鍵の結果がこの run にあれば実行し直さずにその結果を使う。許可リストは `zsh scripts/setup_pi_superagents.zsh`（引数なし）・`install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts`・`zsh scripts/<setup_script>` で、cwd は `tool_root`、期限は 600 秒。stdout は捨て、stderr はメモリでだけ読んで、非 0 のときの `next_action`（`install_bwrap`・`inspect_launcher`）にだけ使う。`forward_env` はコマンドを実行せず、名前の値が現在の環境か `with_keys.py` の読み元に空でなくあることを確かめて `env_overrides` に足す（値は書かない）。
+2. コマンドが終了コード 0 なら、担当の `command` に `--version` を付けた probe を、runner と同じ子の環境で起動する（期限 60 秒、出力は記録しない）。0 なら成功。非 0 で、起動前確認の新しい既知の不足を示せば、その修復をして 2 に戻る（担当ごとに 3 種類まで）。
+3. それ以外は失敗で、`next_action` を `review.repair.targets[]` に残す。
+
+全対象を処理したら `review.repair.state` を `done` にする。成功した担当は `review.rerun` の `agents`・`replaced`・`repaired` に入り、`next` は `review` になる。成功した担当が無ければ、受け付けたレビュアーで計画へ進む（`next` は `cycle-end`）。`env_overrides` は、その後の同じ run のすべての batch（初回・再実行）で担当の転送に足し、値は `with_keys.py` の読み元から補う。
+
+`rewrote_all_tiers` は `setup_pi_superagents` が終了コード 0 で終わったときだけ真。このとき全ランチャーの tier 設定がリポジトリの定義で置き直されている（既存スクリプトは差分があった設定だけを `.bak.<日時>` に退避する）。
+
+結果の無い `started` の修復がある run では、`repair`・`review` は修復を実行せず終了コード 3（`interrupted_repair`）で止まり、`next` は `recover`。`recover` と `finish` は、修復のプロセスが残っていないことを確かめた事実（`--operator-confirmed-stopped`）が無ければ run を終えない。渡した事実は `notes` に残る。
+
 ## 5. 終了コードと `stage`
 
 | コード | 意味 | 主な `stage` |
@@ -151,7 +182,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | 0 | 成功 | ― |
 | 1 | 想定外の内部エラー（stderr に traceback） | ― |
 | 2 | 引数・入力の誤り | `arguments`、`config` |
-| 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`、`interrupted_review` |
+| 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`、`interrupted_review`、`interrupted_repair` |
 | 4 | 対象の食い違い | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch` |
 | 5 | 外部（GitHub・git・runner）の失敗 | `github`、`git`、`parent`、`runner` |
 | 6 | 全レビュアーの結果を受け付けられなかった | `review` |
