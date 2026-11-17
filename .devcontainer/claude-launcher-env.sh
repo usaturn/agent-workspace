@@ -49,4 +49,5 @@ typeset -a cc_launcher_unsets=(
     -u CLAUDE_CODE_AUTO_MODE_MODEL
     -u CLAUDE_CODE_BG_CLASSIFIER_MODEL
     -u ANTHROPIC_BETAS
+    -u CLAUDE_STATUSLINE_PROVIDER
 )

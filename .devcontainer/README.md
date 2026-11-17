@@ -1805,6 +1805,12 @@ OpenDesign Go の Anthropic 互換の窓口は、Claude Code が送る過去の 
 OpenDesign Go が思考ブロックを入力に入れるよう修正したら中継は外せる。その際は中継だけを
 消さず、ランチャーの中継利用、`install_beforehand.bash` の配置、README とテストもまとめて外す。
 
+Claude の起動は中継を通すため、子の `ANTHROPIC_BASE_URL` は `http://127.0.0.1:<port>` を
+指す。ランチャーは `CLAUDE_STATUSLINE_PROVIDER=OpenDesign Go` を子へ渡すため、
+ステータスラインの 1 項目目は `OpenDesign Go` になる。配置済みの
+`~/.claude/statusline-command.sh` に反映するには、ワークスペースの root で
+`python3 scripts/setup_claude_statusline.py` を再実行する。
+
 2026-11-16、HEAD `4f9346b61dd2f73140839278c819b1bb18e51a1c`、Claude Code 2.1.325 で、
 隔離 HOME から中継を通した `claude-opendesign-go-exec -p --effort max --output-format stream-json`
 を 1 回実行し、ファイルを 1 つずつ読む、読み取りだけの依頼をした。6 ターンのうち思考が 2000 トークンを超えた
