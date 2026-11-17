@@ -118,6 +118,29 @@ in-process の観測（3000.13.4）
   ``source`` は ``agent``。
 - ``collect`` の成功判定と識別情報の取り出しは、この export でもそのまま動いた。
 
+同じ日に、daemon を使う別の Devin と並行させた代表例を実行した。
+
+- A（別セッションの代わり）: ``devin -p ... --process-model=daemon`` を
+  11:45:31Z に起動した。daemon は無かったので A が起動した
+  （pid 1054812、session ``freckle-ball``）。A は 11:45:41Z に終了コード 0 で
+  終わった。``--process-model daemon`` と空白で区切ると、``daemon`` が
+  サブコマンドとして解釈され、``devin daemon`` のヘルプを出して終わる。
+  daemon を明示するときは ``=`` でつなぐ（adapter の ``in-process`` は
+  サブコマンド名ではないので影響しない）
+- B（runner の担当）: daemon の起動を確かめた後の 11:45:32Z に、
+  feature worktree の runner（``python -m tools.agent_runner run``、
+  ``result_shape = "json"`` の inspect）で起動した。A の終了の後も続き、
+  11:46:25Z に ``success``（exit_code 0、stop_confirmed true、約 50 秒）で
+  終わった。identity は model ``SWE-2 Medium``、session_id
+  ``endurable-duckling``、cli_version ``3000.13.4``
+- daemon のログ（``devin daemon ... listening`` を含む
+  ``devin_20261117-204531_1054812.log``）に出たセッションは A だけで、
+  B の session は B 自身のプロセスのログ（``..._1055272.log``）にだけ出た
+- A の終了で daemon は止まらなかった（B の終了後もセッション 0 件で
+  動いていた）ため、B の実行中の ``devin daemon shutting down`` は
+  観測できなかった。巻き込まれないことは、B が daemon を使っていない
+  ことで判定した
+
 既知の制限
 ----------
 
