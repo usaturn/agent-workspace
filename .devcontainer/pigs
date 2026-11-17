@@ -36,6 +36,6 @@ pi_openai_codex_require_oauth || exit 1
 #
 pi_superagents_exec pigs \
     --provider openai-codex \
-    --model gpt-6.1-sol \
+    --model gpt-6.2-sol \
     --thinking xhigh \
     "$@" || exit 1
