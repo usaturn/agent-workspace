@@ -17,12 +17,17 @@ import re
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
+from typing import NoReturn
 
 from tools.agent_runner.adapters import LaunchSpec
 from tools.agent_runner.environ import literal_environ
 from tools.agent_runner.models import AuditReason, CheckoutAudit, PreparationReason
 from tools.agent_runner.process import ProcessResult, execute
+
+_REMOVAL_SETTLE_SECONDS = 30.0
+_REMOVAL_POLL_SECONDS = 1.0
 
 
 class WorkspaceError(Exception):
@@ -379,17 +384,47 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
     return result
 
 
+def _reject_unavailable(snapshot: CheckoutSnapshot) -> NoReturn:
+    """Reject the failures still recorded in the snapshot, in path order."""
+    raise CheckoutAuditError([snapshot.failures[path] for path in sorted(snapshot.failures)])
+
+
 def require_auditable_checkouts(repository: Path) -> CheckoutSnapshot:
-    """Preflight for strict consumers; never repair, prune, reserve or launch."""
+    """Preflight for strict consumers; never repair, prune, reserve or launch.
+
+    A non-protected registration that cannot be fingerprinted is listed again
+    immediately and then at intervals, because another session's
+    ``git worktree remove`` deletes the directory before its registration. A
+    registration that disappears within the wait is dropped from the snapshot,
+    as it did not exist when the run started. Protected failures, registrations
+    that remain, and a listing that cannot be read are still rejected.
+    """
     try:
         snapshot = snapshot_checkouts(repository)
     except WorkspaceError as error:
         raise CheckoutAuditError(
             [CheckoutAudit(path=str(repository), kind="unavailable_before", reason=error.reason)]
         ) from None
-    if snapshot.failures:
-        raise CheckoutAuditError([snapshot.failures[path] for path in sorted(snapshot.failures)])
-    return snapshot
+    if not snapshot.failures:
+        return snapshot
+    if any(failure.protected for failure in snapshot.failures.values()):
+        _reject_unavailable(snapshot)
+    deadline = time.monotonic() + _REMOVAL_SETTLE_SECONDS
+    while True:
+        registered = _registered(snapshot.common_dir) if snapshot.common_dir is not None else None
+        if registered is None:
+            _reject_unavailable(snapshot)
+        for path in sorted(snapshot.failures):
+            if path not in registered:
+                del snapshot.failures[path]
+                snapshot.flags.pop(path, None)
+                snapshot.pop(path, None)
+        if not snapshot.failures:
+            return snapshot
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _reject_unavailable(snapshot)
+        time.sleep(min(_REMOVAL_POLL_SECONDS, remaining))
 
 
 def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:

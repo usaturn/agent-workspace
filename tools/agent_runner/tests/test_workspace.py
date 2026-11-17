@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -125,7 +126,11 @@ def test_audit_detects_submodule_dirty_content(tmp_path: Path) -> None:
     assert changed_checkouts(before) == [str(parent.root)]
 
 
-def test_missing_registered_checkout_blocks_the_preflight(repository: Path, tmp_path: Path) -> None:
+def test_missing_registered_checkout_blocks_the_preflight(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workspace, "_REMOVAL_SETTLE_SECONDS", 0.05)
+    monkeypatch.setattr(workspace, "_REMOVAL_POLL_SECONDS", 0.01)
     external = create_worktree(repository, "HEAD", tmp_path / "登録 checkout\n新しい場所")
     shutil.rmtree(external)
     before = snapshot_checkouts(repository)
@@ -135,6 +140,52 @@ def test_missing_registered_checkout_blocks_the_preflight(repository: Path, tmp_
         workspace.require_auditable_checkouts(repository)
     assert [item.path for item in caught.value.findings] == [str(external)]
     assert all(workspace.blocks_acceptance(item) for item in caught.value.findings)
+
+
+# A protected checkout cannot be dropped, so its failure must be rejected before any
+# registration read or wait, even when a later list would show the registration gone.
+def test_protected_checkout_failure_is_rejected_without_waiting(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repository), str(bare))
+    linked = create_worktree(bare, "HEAD", tmp_path / "linked")
+    shutil.rmtree(linked)
+
+    def forbidden(*_: object) -> None:
+        raise AssertionError("a protected failure must be rejected before listing or waiting")
+
+    monkeypatch.setattr(workspace, "_REMOVAL_SETTLE_SECONDS", 0.05)
+    monkeypatch.setattr(workspace, "_REMOVAL_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(workspace, "_registered", forbidden)
+    monkeypatch.setattr(workspace, "time", SimpleNamespace(monotonic=forbidden, sleep=forbidden))
+    with pytest.raises(workspace.CheckoutAuditError) as caught:
+        workspace.require_auditable_checkouts(bare)
+    assert [item.path for item in caught.value.findings] == [str(linked)]
+    assert all(item.protected for item in caught.value.findings)
+
+
+# An unlistable registration set cannot prove a missing checkout was removed, so the
+# remaining failures must still reject the run instead of being treated as gone.
+def test_unlistable_registrations_reject_the_remaining_failures(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    external = create_worktree(repository, "HEAD", tmp_path / "external")
+    shutil.rmtree(external)
+    calls: list[Path] = []
+
+    def unlistable(common_dir: Path) -> set[str] | None:
+        calls.append(common_dir)
+        return None
+
+    monkeypatch.setattr(workspace, "_REMOVAL_SETTLE_SECONDS", 0.05)
+    monkeypatch.setattr(workspace, "_REMOVAL_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(workspace, "_registered", unlistable)
+    with pytest.raises(workspace.CheckoutAuditError) as caught:
+        workspace.require_auditable_checkouts(repository)
+    assert calls
+    [finding] = caught.value.findings
+    assert (finding.path, finding.kind) == (str(external), "unavailable_before")
 
 
 def test_checkout_recovered_after_snapshot_is_still_reported(repository: Path, tmp_path: Path) -> None:
