@@ -5,9 +5,9 @@
       "~/.local/bin/pi-opendesign-go-reasoning.ts"
     ],
     "modelTiers": {
-      "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "max" },
-      "balanced": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "max" },
-      "max": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "max" }
+      "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "high" },
+      "balanced": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "high" },
+      "max": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "high" }
     }
   }
 }

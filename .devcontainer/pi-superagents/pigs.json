@@ -2,7 +2,7 @@
   "superagents": {
     "extensions": ["~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts"],
     "modelTiers": {
-      "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "max" },
+      "cheap": { "model": "opendesign-go/deepseek-v4.1-flash", "thinking": "high" },
       "balanced": { "model": "openai-codex/gpt-6.1-sol", "thinking": "xhigh" },
       "max": { "model": "openai-codex/gpt-6.1-sol", "thinking": "max" }
     }

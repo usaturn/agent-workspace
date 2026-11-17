@@ -82,10 +82,11 @@ function claude-deepinfra ccdd () {
   local opus=deepseek-ai/DeepSeek-V4.1-Flash
   local sonnet=deepseek-ai/DeepSeek-V4-Flash-0731
   local haiku=openai/gpt-oss-20b
+  local effort_cap="{\"modelSettings\":{\"${opus}\":{\"maxEffortLevel\":\"high\"}}}"
   local -a opts
   [[ $funcstack[1] == ccdd ]] && opts=(--dangerously-skip-permissions)
 
-  env "${cc_launcher_unsets[@]}" \
+  env "${cc_launcher_unsets[@]}" -u CLAUDE_CODE_EFFORT_LEVEL \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
@@ -93,9 +94,8 @@ function claude-deepinfra ccdd () {
     ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
     ANTHROPIC_DEFAULT_HAIKU_MODEL=${haiku} \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
-    CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
-    claude --model opus "${opts[@]}" "$@"
+    claude --effort max --settings "${effort_cap}" --model opus "${opts[@]}" "$@"
 }
 
 function claude-deepinfra-glm ccddg () {
@@ -104,10 +104,11 @@ function claude-deepinfra-glm ccddg () {
   local opus=zai-org/GLM-5.3-Flash
   local sonnet=deepseek-ai/DeepSeek-V4-Flash-0731
   local haiku=openai/gpt-oss-20b
+  local effort_cap="{\"modelSettings\":{\"${fable}\":{\"maxEffortLevel\":\"high\"}}}"
   local -a opts
   [[ $funcstack[1] == ccddg ]] && opts=(--dangerously-skip-permissions)
 
-  env "${cc_launcher_unsets[@]}" \
+  env "${cc_launcher_unsets[@]}" -u CLAUDE_CODE_EFFORT_LEVEL \
     ANTHROPIC_BASE_URL="https://api.deepinfra.com/anthropic" \
     ANTHROPIC_AUTH_TOKEN="${DEEPINFRA_TOKEN}" \
     ANTHROPIC_DEFAULT_FABLE_MODEL=${fable} \
@@ -115,9 +116,8 @@ function claude-deepinfra-glm ccddg () {
     ANTHROPIC_DEFAULT_SONNET_MODEL=${sonnet} \
     ANTHROPIC_DEFAULT_HAIKU_MODEL=${haiku} \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
-    CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
-    claude --model opus "${opts[@]}" "$@"
+    claude --effort max --settings "${effort_cap}" --model opus "${opts[@]}" "$@"
 }
 
 # OpenCode Go のモデルで Claude Code を起動する（#867）。tier ごとのモデルを割り当てる。
@@ -137,10 +137,11 @@ function claude-opencode-go ccdgo () {
   local opus='deepseek-v4.1-flash[1m]'
   local sonnet='muse-spark-1.3-contributor[1m]'
   local haiku='glm-5.3-flash[1m]'
+  local effort_cap="{\"modelSettings\":{\"${opus%\[1m\]}\":{\"maxEffortLevel\":\"high\"}}}"
   local -a opts
   [[ $funcstack[1] == ccdgo ]] && opts=(--dangerously-skip-permissions)
 
-  env "${cc_launcher_unsets[@]}" \
+  env "${cc_launcher_unsets[@]}" -u CLAUDE_CODE_EFFORT_LEVEL \
     ANTHROPIC_BASE_URL="https://opencode.ai/zen/go" \
     ANTHROPIC_API_KEY="${opencode_go_key}" \
     ANTHROPIC_AUTH_TOKEN="${opencode_go_key}" \
@@ -149,9 +150,8 @@ function claude-opencode-go ccdgo () {
     ANTHROPIC_DEFAULT_SONNET_MODEL="${sonnet}" \
     ANTHROPIC_DEFAULT_HAIKU_MODEL="${haiku}" \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
-    CLAUDE_CODE_EFFORT_LEVEL=max \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536 \
-    claude --model opus "${opts[@]}" "$@"
+    claude --effort max --settings "${effort_cap}" --model opus "${opts[@]}" "$@"
 }
 
 # Alibaba Cloud Model Studio の Token Plan の Qwen モデルで Claude Code を起動する（#923）。tier ごとのモデルを割り当てる。

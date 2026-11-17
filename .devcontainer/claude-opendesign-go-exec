@@ -14,7 +14,9 @@ if [[ ! -r "$relay" ]]; then
     exit 1
 fi
 model='deepseek-v4.1-flash'
-exec env "${cc_launcher_unsets[@]}" \
+# effort は --effort high を既定にし、利用者が後ろに書いた --effort を優先する。
+# 親の CLAUDE_CODE_EFFORT_LEVEL は --effort より優先されるため外す。
+exec env "${cc_launcher_unsets[@]}" -u CLAUDE_CODE_EFFORT_LEVEL \
     CLAUDE_STATUSLINE_PROVIDER='OpenDesign Go' \
     CLAUDE_ODG_RELAY_KEY="$key" \
     ANTHROPIC_DEFAULT_FABLE_MODEL="$model" \
@@ -22,6 +24,5 @@ exec env "${cc_launcher_unsets[@]}" \
     ANTHROPIC_DEFAULT_SONNET_MODEL="$model" \
     ANTHROPIC_DEFAULT_HAIKU_MODEL="$model" \
     ENABLE_CLAUDEAI_MCP_SERVERS=false \
-    CLAUDE_CODE_EFFORT_LEVEL=low \
     CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000 \
-    /usr/bin/python3 -I "$relay" --upstream 'https://amr-link.open-design.ai' -- claude "$@"
+    /usr/bin/python3 -I "$relay" --upstream 'https://amr-link.open-design.ai' -- claude --effort high "$@"
