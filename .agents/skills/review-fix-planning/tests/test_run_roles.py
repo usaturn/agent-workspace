@@ -319,9 +319,14 @@ def test_existing_lock_does_not_start_or_erase_another_call(inputs: Any, tmp_pat
     assert json.loads(inputs[1].read_text())["activities"] == []
 
 
-def test_environment_preflight_does_not_launch_or_consume_review(inputs: Any, tmp_path: Path) -> None:
+def test_environment_preflight_does_not_launch_or_consume_review(
+    inputs: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.agent_runner import workspace
     from tools.agent_runner.workspace import CheckoutAuditError, create_worktree
 
+    monkeypatch.setattr(workspace, "_REMOVAL_SETTLE_SECONDS", 0.05)
+    monkeypatch.setattr(workspace, "_REMOVAL_POLL_SECONDS", 0.01)
     request, planning, fix_input = inputs
     root = Path(request["repository"])
     external = create_worktree(root, "HEAD", tmp_path / "旧 checkout\n移動前")

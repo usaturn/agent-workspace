@@ -295,6 +295,12 @@ unprotected_changes は理由にしない。判定は ``workspace.blocks_accepta
 protected の無い古い checkout_audit は保護として読み、unprotected_changes の無い古い結果は
 空として読む（古い outside_changes は全件なので、読み直しても受け取りを止める側になる）。
 
+厳密な利用側は起動前に ``workspace.require_auditable_checkouts`` で全登録の指紋を取る。
+保護対象でない登録の指紋を取れないときは、登録の一覧を上限 30 秒まで読み直し、
+登録が消えたもの（ほかのセッションの ``git worktree remove`` の途中）は起動前から
+存在しなかったものとして対象から外す。登録が残るもの、保護対象の指紋を取れないもの、
+登録を一覧できないものは、これまでどおり起動を拒否する。
+
 環境変数は agent.env の名前だけ引き継ぎ、PATH が無ければ os.defpath を使う。
 引き継ぐ値は runner プロセスの起動時環境から読み、
 起動後に os.environ へ加えた変更は渡さない。
