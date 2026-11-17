@@ -330,7 +330,7 @@ def test_environment_preflight_does_not_launch_or_consume_review(
     request, planning, fix_input = inputs
     root = Path(request["repository"])
     external = create_worktree(root, "HEAD", tmp_path / "旧 checkout\n移動前")
-    shutil.rmtree(external)
+    (external / ".git").write_text(f"gitdir: {tmp_path / 'absent'}\n")
     before = planning.read_bytes()
     adapter = FakeAdapter()
     output = tmp_path / "run"

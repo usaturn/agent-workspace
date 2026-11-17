@@ -99,9 +99,6 @@ def test_repair_of_moved_main_and_linked_worktree_preserves_all_resources(reposi
     moved_parent = tmp_path / "new-root"
     old_parent.rename(moved_parent)
     moved = moved_parent / external.name
-    before = snapshot_checkouts(moved_repository)
-    assert workspace.audit_checkouts(before)[0].kind == "unavailable_before"
-    assert before[str(external)] is None
     git(moved_repository, "worktree", "repair", str(moved))
     assert git(moved, "rev-parse", "HEAD") == head
     assert git(moved, "rev-parse", "--git-common-dir") == str(moved_repository / ".git")
@@ -113,7 +110,6 @@ def test_repair_of_moved_main_and_linked_worktree_preserves_all_resources(reposi
     fresh = workspace.require_auditable_checkouts(moved_repository)
     assert set(fresh) == {str(moved_repository), str(moved)}
     assert workspace.audit_checkouts(fresh) == []
-    assert changed_checkouts(before) == [str(external)]
 
 
 # Initialized submodule working files remain tracked/nonignored checkout content.
@@ -126,20 +122,16 @@ def test_audit_detects_submodule_dirty_content(tmp_path: Path) -> None:
     assert changed_checkouts(before) == [str(parent.root)]
 
 
-def test_missing_registered_checkout_blocks_the_preflight(
-    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(workspace, "_REMOVAL_SETTLE_SECONDS", 0.05)
-    monkeypatch.setattr(workspace, "_REMOVAL_POLL_SECONDS", 0.01)
-    external = create_worktree(repository, "HEAD", tmp_path / "登録 checkout\n新しい場所")
-    shutil.rmtree(external)
-    before = snapshot_checkouts(repository)
-    assert before[str(external)] is None
-    # An unauditable registration still counts against the run, protected or not (#647).
-    with pytest.raises(workspace.CheckoutAuditError) as caught:
-        workspace.require_auditable_checkouts(repository)
-    assert [item.path for item in caught.value.findings] == [str(external)]
-    assert all(workspace.blocks_acceptance(item) for item in caught.value.findings)
+# A non-protected registration whose checkout is absent at the start has nothing a worker
+# could change, so the preflight records the absence instead of rejecting every run (#1080).
+# A checkout that appears there during the run must still be reported.
+def test_checkout_absent_at_start_is_reported_when_it_appears(repository: Path, tmp_path: Path) -> None:
+    external = create_worktree(repository, "HEAD", tmp_path / "登録 checkout\n消えた場所")
+    parked = tmp_path / "parked"
+    external.rename(parked)
+    before = workspace.require_auditable_checkouts(repository)
+    parked.rename(external)
+    assert [finding.path for finding in workspace.audit_checkouts(before)] == [str(external)]
 
 
 # A protected checkout cannot be dropped, so its failure must be rejected before any
@@ -171,7 +163,7 @@ def test_unlistable_registrations_reject_the_remaining_failures(
     repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     external = create_worktree(repository, "HEAD", tmp_path / "external")
-    shutil.rmtree(external)
+    (external / ".git").write_text(f"gitdir: {tmp_path / 'absent'}\n")
     calls: list[Path] = []
 
     def unlistable(common_dir: Path) -> set[str] | None:
@@ -201,14 +193,17 @@ def test_checkout_recovered_after_snapshot_is_still_reported(repository: Path, t
     assert changed_checkouts(before) == [str(external)]
 
 
-# A linked worktree removed by another session can lose its directory before the snapshot and
-# its registration only afterwards (#1025). Only a registration that is gone proves removal.
+# A linked worktree removed by another session can be unreadable at the snapshot and lose its
+# registration only afterwards (#1025). Only a registration that is gone proves removal. An
+# entirely absent directory is recorded as absent instead (#1080), so the checkouts here still
+# exist with a stale .git link.
 def test_unavailable_before_is_removed_only_when_registration_is_gone(repository: Path, tmp_path: Path) -> None:
     gone = create_worktree(repository, "HEAD", tmp_path / "帰属不明 checkout\n改行")
     kept = create_worktree(repository, "HEAD", tmp_path / "kept checkout")
-    shutil.rmtree(gone)
-    shutil.rmtree(kept)
+    for checkout in (gone, kept):
+        (checkout / ".git").write_text(f"gitdir: {tmp_path / 'absent'}\n")
     before = snapshot_checkouts(repository)
+    shutil.rmtree(gone)
     git(repository, "worktree", "remove", "--force", str(gone))
     findings = {finding.path: finding for finding in workspace.audit_checkouts(before)}
     assert (findings[str(gone)].kind, findings[str(gone)].protected) == ("removed", False)
