@@ -252,3 +252,24 @@ def test_collect_rejects_broken_correction_in_list_item_fence_crossed_by_inline_
     assert outcome.receipt is not None
     assert outcome.receipt.status == "response_failed"
     assert outcome.receipt.payload is None
+
+
+def test_collect_rejects_broken_correction_in_fence_after_unclosed_array_line(context: AdapterContext) -> None:
+    done: dict[str, object] = {
+        "status": "DONE",
+        "commit": None,
+        "changed_files": [],
+        "commands": [],
+        "concerns": [],
+        "incomplete": [],
+        "retained_paths": [],
+    }
+    text = (
+        "```json\n" + json.dumps(done) + "\n```\n"
+        'Fix `name is required:\n[\n1. ```json\n   {"status": `BLOCKED`}\n   ```\n'
+        "Then `pytest` later."
+    )
+    outcome = _collect(context, _result(text))
+    assert outcome.receipt is not None
+    assert outcome.receipt.status == "response_failed"
+    assert outcome.receipt.payload is None
