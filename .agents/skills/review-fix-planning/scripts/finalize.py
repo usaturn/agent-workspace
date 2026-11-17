@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -41,6 +42,23 @@ FIELDS = (
 )
 GREEN_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 PENDING_STATUSES = frozenset({"PENDING", "EXPECTED"})
+_SECRET_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
+    re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/-]{16,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}"),
+)
+_DETAIL_LIMIT = 500
+
+
+def _detail(text: str) -> str:
+    """gh の失敗の内容を、秘密を除いた 1 行（500 文字以内）にする。"""
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    # 改行・タブなどの制御文字は空白にし、連続する空白は 1 つにまとめる。
+    text = " ".join("".join(" " if unicodedata.category(char).startswith("C") else char for char in text).split())
+    if len(text) > _DETAIL_LIMIT:
+        text = text[: _DETAIL_LIMIT - 1] + "…"
+    return text
 
 
 class Stop(Exception):
@@ -50,12 +68,21 @@ class Stop(Exception):
     司令塔が待ってから同じ記録で再実行する。
     blocked_by は、待っても解消しない停止の原因（base_conflict: PRがbaseと競合している）。
     司令塔は同じ記録で再実行せず、ループの外のbase取り込みの手順に進む。
+    detail は gh の失敗の内容など、原因を後から調べるための補足（結果の stop_detail）。
     """
 
-    def __init__(self, reason: str, *, wait_for: str | None = None, blocked_by: str | None = None) -> None:
+    def __init__(
+        self,
+        reason: str,
+        *,
+        wait_for: str | None = None,
+        blocked_by: str | None = None,
+        detail: str | None = None,
+    ) -> None:
         super().__init__(reason)
         self.wait_for = wait_for
         self.blocked_by = blocked_by
+        self.detail = detail
 
 
 def check_evidence(checks: Mapping[str, Any], head: str) -> None:
@@ -258,22 +285,41 @@ def finalize(
             issue = view_issue(active, repo, number)
             if issue.get("state") == "OPEN":
                 step = f"Issue #{number} close"
-                poster.run_gh(["issue", "close", str(number), "--repo", repo], runner=active)
-                issue = view_issue(active, repo, number)
+                try:
+                    poster.run_gh(["issue", "close", str(number), "--repo", repo], runner=active)
+                except poster.CommentError as close_error:
+                    # GitHub の自動 close との競合。1 回だけ読み直し、CLOSED なら更新済みとして続ける。
+                    try:
+                        issue = view_issue(active, repo, number)
+                    except poster.CommentError as reread_error:
+                        raise Stop(
+                            f"external: {step} の取得・検査・書込みに失敗した",
+                            detail=f"close: {close_error} / reread: {reread_error}",
+                        ) from None
+                    if issue.get("state") != "CLOSED":
+                        raise Stop(
+                            "external: 関連IssueがCLOSEDになったことを確認できない",
+                            detail=f"close: {close_error}",
+                        ) from None
+                else:
+                    issue = view_issue(active, repo, number)
             if issue.get("state") != "CLOSED":
                 raise Stop("external: 関連IssueがCLOSEDになったことを確認できない")
             result["issues"].append(number)
         result["outcome"] = "no_fix_needed"
     except Stop as error:
         result["stop_reason"] = str(error)
+        if error.detail is not None:
+            result["stop_detail"] = _detail(error.detail)
         if error.wait_for is not None:
             result["wait_for"] = error.wait_for
         if error.blocked_by is not None:
             result["blocked_by"] = error.blocked_by
     except poster.records.RecordError:
         result["stop_reason"] = "environment: 状況記録が不正で最終化を開始できない"
-    except poster.CommentError:
+    except poster.CommentError as error:
         result["stop_reason"] = f"external: {step} の取得・検査・書込みに失敗した"
+        result["stop_detail"] = _detail(str(error))
     except OSError, ValueError:
         result["stop_reason"] = f"environment: {step} の実行に必要な入力・コマンドを利用できない"
     result["merged"] = merged
