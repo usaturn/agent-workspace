@@ -10,11 +10,18 @@ effort = "xhigh"
 env = ["HOME", "PATH"]
 
 # Devin の SWE-2 は tier（medium・high・max）を --model の UID で選ぶ。tier は effort の軸なので名の effort の段に置く。
-# 2 つは同じ model_key で同じモデルとして扱う（同じ役割に並べられない）。
+# 3 つは同じ model_key で同じモデルとして扱う（同じ役割に並べられない）。
 [agents.devin_swe2_max]
 runtime = "devin"
 command = ["devin"]
 model = "swe-2-max"
+model_key = "swe-2"
+env = ["HOME", "PATH"]
+
+[agents.devin_swe2_high]
+runtime = "devin"
+command = ["devin"]
+model = "swe-2-high"
 model_key = "swe-2"
 env = ["HOME", "PATH"]
 
@@ -32,6 +39,15 @@ model = "deepseek/deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "commandcode"
 effort = "high"
+env = ["HOME", "PATH", "COMMANDCODE_API_KEY"]
+
+[agents.pi_commandcode_deepseek4-flash_max]
+runtime = "pi"
+command = ["piccd"]
+model = "deepseek/deepseek-v4.1-flash"
+model_key = "deepseek-v4.1-flash"
+provider = "commandcode"
+effort = "max"
 env = ["HOME", "PATH", "COMMANDCODE_API_KEY"]
 
 [agents.pi_openai-codex_gpt6-sol_xhigh]
@@ -65,6 +81,15 @@ model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opencode-go"
 effort = "high"
+env = ["HOME", "PATH", "OPENCODE_GO_API_KEY"]
+
+[agents.pi_opencode-go_deepseek4-flash_max]
+runtime = "pi"
+command = ["pigod"]
+model = "deepseek-v4.1-flash"
+model_key = "deepseek-v4.1-flash"
+provider = "opencode-go"
+effort = "max"
 env = ["HOME", "PATH", "OPENCODE_GO_API_KEY"]
 
 [agents.pi_google-vertex_gemini3-flash_high]
@@ -157,6 +182,15 @@ provider = "opendesign-go"
 effort = "high"
 env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
 
+[agents.pi_opendesign-go_deepseek4-flash_max]
+runtime = "pi"
+command = ["piodg"]
+model = "deepseek-v4.1-flash"
+model_key = "deepseek-v4.1-flash"
+provider = "opendesign-go"
+effort = "max"
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
+
 [agents.claude-code_opendesign-go_deepseek4-flash_high]
 runtime = "claude-code"
 command = ["claude-opendesign-go-exec"]
@@ -174,6 +208,7 @@ provider = "google-vertex"
 effort = "high"
 env = ["HOME", "PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]
 
+# DeepInfra の reasoning_effort の上限は high で、Pi は --thinking max を high に丸めるため _max は置かない（README の「DeepSeek V4.1 Flash の推論強度」）。
 [agents.pi_deepinfra_deepseek4-flash_high]
 runtime = "pi"
 command = ["pidid"]

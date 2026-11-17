@@ -625,6 +625,8 @@ runner と同じ設定を読んで補う名前を決め、未設定・空のも�
 たとえば `claude-code_opus_xhigh` は Claude Code / Opus / xhigh、
 `codex_openai_gpt6-sol_default` は Codex / OpenAI / GPT-6 Sol / effort 未指定、
 `devin_swe2_max` は Devin / SWE-2 / max（`model = "swe-2-max"` の slug の実効値）を表す。
+effort だけが違う agent は名の effort の段で区別する（`pi_opencode-go_deepseek4-flash_high` と
+`pi_opencode-go_deepseek4-flash_max`、`devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium`）。
 effort を後から指定する場合は、名の effort の段も合わせて改名する。
 
 同一モデルかの比較には、agent の任意項目 `model_key` を使える。
@@ -633,9 +635,10 @@ effort を後から指定する場合は、名の effort の段も合わせて�
 `model` が同じ agent は `model_key` の有無にかかわらず同じモデルになる。
 同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
-commandcode・opencode-go・deepinfra の3 agent、OpenDesign Go の Pi・Claude Code の2 agent、
+commandcode・opencode-go・deepinfra の agent、OpenDesign Go の Pi・Claude Code の agent、
 Ollama Cloud 経由の `claude-code_ollama_opus_high`・`claude-code_ollama_sonnet_high` にも同じ `model_key` を設定している。
-SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
+effort だけが違う `_high` と `_max`（commandcode・opencode-go・opendesign-go の Pi）も同じ `model_key` を持つ。
+SWE-2 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
 `model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
 
 ### 旧 agent 名を使っていた個人設定の移行
@@ -663,11 +666,8 @@ SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe
 | `pixg` | `pi_xai_grok4_xhigh` |
 | `pi-go-glmf` | `pi_opencode-go_glm5-flash_max` |
 | `pigod` | `pi_opencode-go_deepseek4-flash_high` |
-| `pi_commandcode_deepseek4-flash_max` | `pi_commandcode_deepseek4-flash_high` |
-| `pi_opencode-go_deepseek4-flash_max` | `pi_opencode-go_deepseek4-flash_high` |
 | `claude-code_ollama_opus_max` | `claude-code_ollama_opus_high` |
 | `claude-code_ollama_sonnet_max` | `claude-code_ollama_sonnet_high` |
-| `pi_opendesign-go_deepseek4-flash_max` | `pi_opendesign-go_deepseek4-flash_high` |
 | `claude-code_opendesign-go_deepseek4-flash_max` | `claude-code_opendesign-go_deepseek4-flash_high` |
 | `pi-gemf` | `pi_google-vertex_gemini3-flash_high` |
 | `codex` | `codex_openai_gpt6-sol_default` |
@@ -675,6 +675,25 @@ SWE-2 の `devin_swe2_max`・`devin_swe2_medium` にも同じ `model_key`（`swe
 | `cursor-grok47` | `cursor_grok4_xhigh` |
 
 旧名（`devin-swe`・`devin_swe2-max_default`）の `[agents.*]` を個人設定に残すと、雛形の `model_key = "swe-2"` を継承しないため、`devin_swe2_medium` と同じ役割に並べても同じモデルとして拒否されない。手順 1 のとおり旧名の節を削除して新名の雛形を継承する。
+
+`pi_commandcode_deepseek4-flash_max`・`pi_opencode-go_deepseek4-flash_max`・
+`pi_opendesign-go_deepseek4-flash_max` は、#1069 で `_high` に改名した後、#1082 で
+`effort = "max"` の定義として雛形に戻した（上の表には載せない）。個人設定にこの名前の
+`[agents.*]` の節があると、雛形の定義に重なる（table は統合される）。
+
+- 雛形をコピーしたまま書き換えていない節は、雛形と同じ値なので挙動は変わらない
+  （#1069 より前の雛形の `_max` は、今の雛形の `_max` と同じ値である）。節を削除して雛形を継承する
+- 値を書き換えた節は、書き換えた値が雛形より優先される。残したい差分だけを残す
+- `list` は agent の名前しか出さないので、重なりは `list` では分からない。
+  個人設定（場所は「設定と確認」の順で決まる。既定は `~/.config/agent-runner/config.toml`）を次のコマンドで確かめる
+
+```bash
+grep -n -A8 -E '^\[agents\.pi_(commandcode|opencode-go|opendesign-go)_deepseek4-flash_max\]' \
+  ~/.config/agent-runner/config.toml
+```
+
+#1069 の移行で割り当てを `_high` に書き換えた設定は、そのまま `_high` を使う。
+割り当てに `_max` の名前が残っている設定は、雛形の `max` の定義に解決される。
 
 ランチャーのコマンド名（`pixg`・`pigod` など）は変更しない。
 過去のレビュー・実行記録・runtime の観測記録の agent 名も書き換えない。
@@ -717,7 +736,22 @@ DeepSeek を常に `high` にしたい場合は、`~/.pi/agent/settings.json` �
   `zsh scripts/setup_pi_commandcode_goat.zsh` を再実行する
 - 子 Pi の tier 設定は Rebuild では更新されない（`--if-absent` が既存の設定を残す）。
   `zsh scripts/setup_pi_superagents.zsh` を実行し、既存の設定をバックアップして置き直す
-- agent-runner の個人設定は、上の「旧 agent 名を使っていた個人設定の移行」の表に従う
+- agent-runner の個人設定は、上の「旧 agent 名を使っていた個人設定の移行」に従う（雛形に戻した pi の `_max` 3 名は、表の後の説明を参照）
+
+#### `max` の agent（#1082）
+
+既定の推論強度は `high` のままにし、`max` で動かす agent を別に用意している。
+`pi_commandcode_deepseek4-flash_max`・`pi_opencode-go_deepseek4-flash_max`・
+`pi_opendesign-go_deepseek4-flash_max` は、同じ provider の `_high` と `effort` だけが違う
+（`effort = "max"`。runner は `--thinking max` を渡す）。既定の割り当てには入っていないので、
+`run` の `--assign` か個人設定の `workflows.*.assignments.*` で選ぶ。
+`_high` と同じ `model_key`（`deepseek-v4.1-flash`）なので、同じ役割に `_high` と並べると
+`check` が `duplicate_model` で拒否する（#986）。
+
+DeepInfra には `_max` を置かない。DeepInfra の資料では `reasoning_effort` の上限が `high` で、
+`pi-models.json` の `thinkingLevelMap` は `max` を `null` にしている。Pi は未対応のレベルを
+対応する最大のレベルへ丸めるので、`max` の定義を作っても送られるのは `high` になる
+（「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
 
 ### Grok Build を使っていた個人設定の移行
 
@@ -759,10 +793,10 @@ agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh` は、
 どちらも `model = "gpt-6.1-sol"` なので並べられない。effort の違いでは別モデルにしない。
 個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
-同じなら並べられない。DeepSeek V4.1 Flash の provider 別 agent と OpenDesign Go の2 agent も、共通の `model_key` により並べられない。
+同じなら並べられない。DeepSeek V4.1 Flash の provider 別 agent、effort だけが違う `_high` と `_max`、OpenDesign Go の Pi・Claude Code の agent も、共通の `model_key` により並べられない。
 `claude-code_alibaba_opus_max` は `model = "opus"` なので、`claude-code_opus_xhigh`・
 `claude-code_ollama_opus_high` と同じ役割に並べられない。
-Devin の `devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、2 つは同じ役割に並べられない。
+Devin の `devin_swe2_high`（SWE-2 High）・`devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、3 つのうち 2 つ以上を同じ役割に並べられない。
 雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
 雛形の既定値を変えても、既存の個人設定には反映されない。
 
@@ -1964,8 +1998,9 @@ runner 用に利用者が `keys.env` または `~/.zshrc` を管理している�
 runner の雛形には `pi_opendesign-go_deepseek4-flash_high` と
 `claude-code_opendesign-go_deepseek4-flash_high` がある。両方とも provider `opendesign-go`、
 model と `model_key` は `deepseek-v4.1-flash`、effort `high`、env は `HOME`・`PATH`・
-`OPENDESIGN_GO_API_KEY`。同一モデルなので同じ役割に並べられない。既定 workflow の割り当ては
-変わらず、`--assign` で一方ずつ選ぶ。個人設定は消さずに使えるが、同名 agent を個人設定で
+`OPENDESIGN_GO_API_KEY`。Pi には effort だけを `max` にした `pi_opendesign-go_deepseek4-flash_max`
+もある（#1082）。3 つは同一モデルなので同じ役割に並べられない。既定 workflow の割り当ては
+変わらず、`--assign` で 1 つずつ選ぶ。個人設定は消さずに使えるが、同名 agent を個人設定で
 上書きしている場合はその内容が優先される。`check` / `list` で読み込みを確認する。
 
 #### 疎通確認と実測
@@ -2892,7 +2927,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
   `~/.claude/settings.json` などの `env` が `ANTHROPIC_DEFAULT_*_MODEL` を上書きしていると、
   別のモデルで動きうる
 - 同じ役割に並べられない組み合わせ（`check` が `duplicate_model` で拒否する）:
-  - DeepSeek V4.1 Flash の既存の 3 agent（`model_key` が同じ）と、この 2 agent
+  - `model_key` が `deepseek-v4.1-flash` のほかの DeepSeek V4.1 Flash の agent と、この 2 agent
   - この 2 agent 同士（`model_key` が同じ）
   - `claude-code_opus_xhigh`・`claude-code_sonnet_xhigh`（`model` が同じ。`opus` 同士、`sonnet` 同士）、
     個人設定で `model` が同じ別の agent
