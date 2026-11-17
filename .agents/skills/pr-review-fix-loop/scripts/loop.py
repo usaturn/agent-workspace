@@ -2192,6 +2192,14 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 _fail_target(target, record.next_action or target.preflight.next_action, probes)
                 return
             if repair_name == "forward_env":
+                # forward_env の成功の保存の後、対象の状態の保存の前で止まった run を再開すると、
+                # 直前の _apply_env_overrides が担当の env に名前を足しているので、担当の設定は判定に使えない。
+                # 転送した名前は env_overrides に残っているので、そこで決め直す（書き込みと保存は要らない）
+                if missing_env is not None and missing_env in run.env_overrides.get(target.agent, []):
+                    target.state = "succeeded"
+                    target.next_action = None
+                    target.probes = probes
+                    return
                 agent_config = config.agents.get(target.agent)
                 if agent_config is None or missing_env is None or missing_env in agent_config.env:
                     _fail_target(target, "provide_credential", probes)
