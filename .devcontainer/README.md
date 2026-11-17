@@ -1900,7 +1900,8 @@ pi-superagents が起動する子 Pi は、tier 設定の `superagents.extension
 `.devcontainer/pi-superagents/pigs.json` も同じ拡張を挙げ、`cheap` tier の子 Pi の
 `opendesign-go` への送信でも思考を付け替える。
 
-既存環境で tier 設定が古い場合は、`~/.pi/agent/extensions/subagent.d/piodg/config.json` の
+既存環境で tier 設定が古い場合は、`~/.pi/agent/extensions/subagent.d/piodg/config.json`
+（`pigs` は `subagent.d/pigs/config.json`）の
 `superagents.extensions` に `"~/.local/bin/pi-opendesign-go-reasoning.ts"` を加える。代わりに
 更新済みワークスペースの root で `zsh scripts/setup_pi_superagents.zsh` を実行することもできるが、
 全ランチャーの tier 設定がリポジトリの内容に置き換わり、それまでの設定は退避される。
@@ -2060,10 +2061,17 @@ OpenDesign Go の思考を付け替える `~/.local/bin/pi-opendesign-go-reasoni
 tier の確認（「pi-superagents のランチャー別 model tier」）が `cheap` tier の
 資格情報が無いことを表示し、`pigs` は起動しない（確認が無ければ、子 Pi は警告だけを
 出して別の provider のモデルで動く）。配置済みの
-`~/.pi/agent/extensions/subagent.d/pigs/config.json` が旧い
-`opencode-go/deepseek-v4.1-flash` のままなら、
-`zsh scripts/setup_pi_superagents.zsh` で置き直すまで `cheap` は OpenCode Go
+`~/.pi/agent/extensions/subagent.d/pigs/config.json` の `superagents.extensions` が
+`"~/.local/bin/pi-opendesign-go-reasoning.ts"` を挙げていない場合は、その配列にこの
+拡張を加えるか、`zsh scripts/setup_pi_superagents.zsh` で置き直す。`cheap` が
+`opendesign-go` で拡張の無い配置済みの設定でも `pigs` は起動前の確認を通って起動し、
+子 Pi の過去の思考が黙って捨てられる。`cheap` が旧い
+`opencode-go/deepseek-v4.1-flash` のままなら、置き直すまで `cheap` は OpenCode Go
 （`auth.json` の opencode-go）を使う。
+
+```bash
+jq '.superagents' ~/.pi/agent/extensions/subagent.d/pigs/config.json
+```
 
 既存環境の runner 個人設定 `~/.config/agent-runner/config.toml` に
 `[agents.pi_openai-codex_gpt6-sol_xhigh]` がある場合（`install_beforehand.bash` が
