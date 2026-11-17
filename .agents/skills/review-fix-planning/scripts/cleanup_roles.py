@@ -1,7 +1,8 @@
 """review-fix-planning の role-run が残した worktree を、停止確認済みのものだけ登録解除する。
 
 run_roles.py が書いた roles.json を読み、この run の出力配下にある linked worktree だけを
-implement_task.py の remove_attempts で外す。roles.json・ログ・receiver の記録・出力ディレクトリは消さない。
+implement_task.py の remove_attempts で外す。外す前に、どの ref からも辿れない commit は ref に残す。
+roles.json・ログ・receiver の記録・出力ディレクトリは消さない。
 """
 
 from __future__ import annotations
@@ -188,9 +189,13 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         removable.append(result.model_copy(update={"attempts": attempts}))
 
     filtered = batch.model_copy(update={"results": removable})
-    removed, kept = remove_attempts(repository, filtered)
-    retained.extend(kept)
-    return {"removed_worktrees": removed, "retained": retained}
+    cleaned = remove_attempts(repository, filtered)
+    retained.extend(cleaned.retained)
+    return {
+        "removed_worktrees": cleaned.removed_worktrees,
+        "retained": retained,
+        "preserved_commits": [item.model_dump(mode="json") for item in cleaned.preserved_commits],
+    }
 
 
 def parser() -> argparse.ArgumentParser:

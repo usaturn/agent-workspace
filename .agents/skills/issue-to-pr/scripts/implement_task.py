@@ -3,6 +3,7 @@
 check は設定（雛形 < 個人設定 < --implement）だけを検査し、worktree・runner・GitHub に触れない。
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
 accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
+cleanup は worktree を外す前に、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
 """
 
 from __future__ import annotations
@@ -597,9 +598,26 @@ AcceptResult = Annotated[AcceptedRecord | RefusedRecord, Field(discriminator="st
 _ACCEPT_FILE = TypeAdapter[AcceptResult](AcceptResult)
 
 
+class PreservedCommit(_Strict):
+    """cleanup が worktree を外す前に ref に残した、試行の commit。"""
+
+    path: str
+    commit: str
+    ref: str
+
+    @field_validator("commit")
+    @classmethod
+    def _commit(cls, value: str) -> str:
+        return _sha(value)
+
+
 class CleanupRecord(_Strict):
+    """cleanup が worktree を外した結果と、外す前に ref に残した commit。"""
+
     removed_worktrees: list[str]
     retained: list[dict[str, str]]
+    # この項目の無い既存の記録も読める
+    preserved_commits: list[PreservedCommit] = Field(default_factory=list[PreservedCommit])
 
 
 class TaskRecord(_Strict):
@@ -729,10 +747,13 @@ def _registered(repository: Path) -> set[str]:
 
 
 def cleanup(run_dir: Path) -> dict[str, Any]:
-    """Task の記録を RUN_DIR の外へ保存してから、停止を確認した試行の worktree と RUN_DIR を片付ける。"""
+    """Task の記録を RUN_DIR の外へ保存してから、停止を確認した試行の worktree と RUN_DIR を片付ける。
+
+    外す前に、どの ref からも辿れない試行の commit を ref に残して記録する。
+    """
     record = load_record(run_dir)
     accepted = _load_accept(run_dir)
-    removed, retained = remove_attempts(Path(record.request.repository), record.batch)
+    cleaned = remove_attempts(Path(record.request.repository), record.batch)
     task_record = TaskRecord(
         schema_version=1,
         task=record.request.task,
@@ -740,44 +761,121 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         revision=record.request.revision,
         summary=summarize(record.assignment, record.batch, record.assessment),
         accept=accepted,
-        cleanup=CleanupRecord(removed_worktrees=removed, retained=retained),
+        cleanup=cleaned,
     )
     path = task_record_path(run_dir).absolute()
     _write_json_atomic(path, task_record.model_dump(mode="json"))
-    removed_run_dir = not retained
+    removed_run_dir = not cleaned.retained
     if removed_run_dir:
         shutil.rmtree(run_dir)
     return {
-        "removed_worktrees": removed,
-        "retained": retained,
+        "removed_worktrees": cleaned.removed_worktrees,
+        "retained": cleaned.retained,
+        "preserved_commits": [item.model_dump(mode="json") for item in cleaned.preserved_commits],
         "removed_run_dir": removed_run_dir,
         "task_record": str(path),
     }
 
 
-def remove_attempts(repository: Path, batch: BatchResult) -> tuple[list[str], list[dict[str, str]]]:
-    """停止を確認した試行の worktree の登録を外す（force しない）。外したパスと、残したパス・理由を返す。
+class PreservationFailed(RuntimeError):
+    """試行の commit を ref に残せなかった（git は失敗していない）。"""
 
+
+def _attempt_ref(batch: BatchResult, request_id: str, work: Path) -> str | None:
+    """試行の commit を残す ref 名。親ディレクトリ名が attempt-<n> でなければ None。"""
+    name = work.parent.name
+    if re.fullmatch(r"attempt-[1-9][0-9]*", name) is None:
+        return None
+    return f"refs/agent-attempts/{batch.run_id}/{request_id}/{name}"
+
+
+def _ref_commit(repository: Path, ref: str) -> str | None:
+    """ref が指す commit。ref が無ければ None。git の失敗は例外。"""
+    result = _git(repository, "rev-parse", "--verify", "--quiet", ref, check=False)
+    if result.returncode == 0:
+        return _text(result.stdout)
+    if result.returncode == 1:
+        return None
+    raise subprocess.CalledProcessError(result.returncode, "git rev-parse --verify --quiet")
+
+
+def _in_some_ref(repository: Path, commit: str) -> bool:
+    """commit がどの ref からも辿れるか。"""
+    output = _git(repository, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", commit).stdout
+    return bool(output.strip())
+
+
+def _preserve(repository: Path, work: Path, ref: str | None) -> PreservedCommit | None:
+    """worktree を外す前に commit を ref に残す。保存も記録も要らなければ None。失敗は例外。"""
+    commit = head(work)
+    if ref is not None:
+        existing = _ref_commit(repository, ref)
+        if existing is not None:
+            if existing != commit:
+                raise PreservationFailed("the attempt's ref points at another commit")
+            return PreservedCommit(path=str(work), commit=commit, ref=ref)
+    if _in_some_ref(repository, commit):
+        return None
+    if ref is None:
+        raise PreservationFailed("the attempt's path has no ref name")
+    # 作成専用にする（既存の ref を上書きしない）
+    _git(repository, "update-ref", ref, commit, "0" * len(commit))
+    return PreservedCommit(path=str(work), commit=commit, ref=ref)
+
+
+def remove_attempts(repository: Path, batch: BatchResult) -> CleanupRecord:
+    """停止を確認した試行の worktree の登録を外す（force しない）。
+
+    外す前に、どの ref からも辿れない試行の commit を ref に残して記録する。
+    ref に残せない試行は worktree を残し、理由を retained に足す。
     review_spec.py の cleanup も同じ規則で使う。
     """
     removed: list[str] = []
     retained: list[dict[str, str]] = []
-    for attempt in (attempt for outcome in batch.results for attempt in outcome.attempts):
-        if attempt.work_dir is None:
-            continue
-        work = str(attempt.work_dir)
-        if not attempt.stop_confirmed:
-            retained.append({"path": str(attempt.work_dir.parent), "reason": "stop not confirmed"})
-        elif attempt.sensitive_paths:
-            retained.append({"path": str(attempt.work_dir.parent), "reason": "sensitive paths may hold secrets"})
-        elif not attempt.work_dir.exists():
-            if work in _registered(repository):
-                retained.append({"path": work, "reason": "registered but missing; remove the registration by hand"})
-        elif _git(repository, "worktree", "remove", "--", work, check=False).returncode == 0:
-            removed.append(work)
-        else:
-            retained.append({"path": work, "reason": "git worktree remove refused (uncommitted or untracked files)"})
-    return removed, retained
+    preserved: list[PreservedCommit] = []
+    for outcome in batch.results:
+        for attempt in outcome.attempts:
+            if attempt.work_dir is None:
+                continue
+            work = attempt.work_dir
+            path = str(work)
+            if not attempt.stop_confirmed:
+                retained.append({"path": str(work.parent), "reason": "stop not confirmed"})
+                continue
+            if attempt.sensitive_paths:
+                retained.append({"path": str(work.parent), "reason": "sensitive paths may hold secrets"})
+                continue
+            ref = _attempt_ref(batch, outcome.request_id, work)
+            if not work.exists():
+                if path in _registered(repository):
+                    retained.append(
+                        {"path": path, "reason": "registered but missing; remove the registration by hand"}
+                    )
+                    continue
+                if ref is not None:
+                    existing = _ref_commit(repository, ref)
+                    if existing is not None:
+                        preserved.append(PreservedCommit(path=path, commit=existing, ref=ref))
+                continue
+            try:
+                kept = _preserve(repository, work, ref)
+            except subprocess.SubprocessError, OSError, PreservationFailed:
+                retained.append(
+                    {
+                        "path": path,
+                        "reason": "the attempt's commits could not be saved to a ref; check them by hand",
+                    }
+                )
+                continue
+            if kept is not None:
+                preserved.append(kept)
+            if _git(repository, "worktree", "remove", "--", path, check=False).returncode == 0:
+                removed.append(path)
+            else:
+                retained.append(
+                    {"path": path, "reason": "git worktree remove refused (uncommitted or untracked files)"}
+                )
+    return CleanupRecord(removed_worktrees=removed, retained=retained, preserved_commits=preserved)
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------

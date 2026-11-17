@@ -1396,7 +1396,12 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
     """外部実行の runner の worktree の登録を外し、何も残らなければ runner の出力先を消す。記録は消さない。"""
     request = _request_of(review_dir)
     if request["mode"] == "self":
-        return {"removed_worktrees": [], "retained": [], "removed_runner_dir": False}
+        return {
+            "removed_worktrees": [],
+            "retained": [],
+            "preserved_commits": [],
+            "removed_runner_dir": False,
+        }
     if not (review_dir / "review.json").is_file():
         raise ReviewInputError("the review has no result: confirm that its runner stopped before cleaning up")
     record = _read(review_dir / "review.json")
@@ -1407,12 +1412,19 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
         retained = (
             [{"path": str(runner_dir), "reason": "the runner did not finish; check it by hand"}] if present else []
         )
-        return {"removed_worktrees": [], "retained": retained, "removed_runner_dir": False}
+        return {
+            "removed_worktrees": [],
+            "retained": retained,
+            "preserved_commits": [],
+            "removed_runner_dir": False,
+        }
     batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
     reasons = cast(list[Any], record.get("reasons") or [])
     first_reason = str(reasons[0]).split(":", 1)[0] if reasons else ""
     retain_runner = first_reason in {"response_too_large", "response_unsaved"}
-    removed, retained = implement.remove_attempts(Path(request["request"]["repository"]), batch)
+    cleaned = implement.remove_attempts(Path(request["request"]["repository"]), batch)
+    removed = cleaned.removed_worktrees
+    retained = list(cleaned.retained)
     if retain_runner and (runner_dir.exists() or runner_dir.is_symlink()):
         retained.append({"path": str(runner_dir), "reason": str(reasons[0])})
         removed_runner_dir = False
@@ -1422,7 +1434,12 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
         shutil.rmtree(runner_dir)
     for temporary in sorted(review_dir.glob(".response-*.tmp")):
         retained.append({"path": str(temporary), "reason": "the response was not saved; check it by hand"})
-    return {"removed_worktrees": removed, "retained": retained, "removed_runner_dir": removed_runner_dir}
+    return {
+        "removed_worktrees": removed,
+        "retained": retained,
+        "preserved_commits": [item.model_dump(mode="json") for item in cleaned.preserved_commits],
+        "removed_runner_dir": removed_runner_dir,
+    }
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------
