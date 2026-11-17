@@ -9,6 +9,10 @@ A run protects the checkout it was given and the repository's main worktree.
 Changes there, and registrations that cannot be audited, count against the run;
 a proven clean detached main HEAD movement to origin/main's history is non-blocking.
 Content changes in other registered checkouts and their removal are also reported without blocking.
+
+A non-protected registration whose path is absent is recorded as absent at the
+start; still absent after the run it reports no finding, while a path that has
+appeared counts as a change.
 """
 
 import hashlib
@@ -19,7 +23,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import NoReturn
+from typing import Final, NoReturn
 
 from tools.agent_runner.adapters import LaunchSpec
 from tools.agent_runner.environ import literal_environ
@@ -28,6 +32,9 @@ from tools.agent_runner.process import ProcessResult, execute
 
 _REMOVAL_SETTLE_SECONDS = 30.0
 _REMOVAL_POLL_SECONDS = 1.0
+# Recorded instead of a fingerprint when a non-protected registration's path is
+# absent; a marker value can never collide with a hexadecimal digest.
+_ABSENT: Final = "absent"
 
 
 class WorkspaceError(Exception):
@@ -49,6 +56,8 @@ class CheckoutSnapshot(dict[str, str | None]):
 
     protected holds the registered paths the run protects. common_dir lists the
     registrations again after the run, even when the given checkout is gone.
+    A value is a fingerprint, None for an unreadable checkout, or the ``_ABSENT``
+    marker for a non-protected registration whose path was missing at the start.
     """
 
     def __init__(self, common_dir: Path | None = None) -> None:
@@ -334,11 +343,24 @@ def _registered(common_dir: Path) -> set[str] | None:
     }
 
 
+def _absent(checkout: Path) -> bool:
+    """Whether the path entry itself is missing; any other ``lstat`` outcome is not absent."""
+    try:
+        checkout.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
     """Fingerprint all registered checkouts, retaining None and safe failure metadata.
 
     The checkout holding repository and the main worktree (listed first) are protected;
     when repository has no checkout of its own, every registered checkout is.
+    A non-protected registration whose path is absent is recorded as ``_ABSENT``
+    without fingerprinting or failing.
     """
     records = _git(repository, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00")
     result = CheckoutSnapshot(git_common_dir(repository))
@@ -359,6 +381,9 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
                 if protected:
                     result.protected.add(path)
                 result.flags[path] = (locked, prunable)
+                if not protected and _absent(Path(path)):
+                    result[path] = _ABSENT
+                    continue
                 try:
                     result[path] = _fingerprint(Path(path))
                 except WorkspaceError as error:
@@ -392,12 +417,14 @@ def _reject_unavailable(snapshot: CheckoutSnapshot) -> NoReturn:
 def require_auditable_checkouts(repository: Path) -> CheckoutSnapshot:
     """Preflight for strict consumers; never repair, prune, reserve or launch.
 
-    A non-protected registration that cannot be fingerprinted is listed again
-    immediately and then at intervals, because another session's
-    ``git worktree remove`` deletes the directory before its registration. A
-    registration that disappears within the wait is dropped from the snapshot,
-    as it did not exist when the run started. Protected failures, registrations
-    that remain, and a listing that cannot be read are still rejected.
+    A non-protected registration whose path is absent is recorded as absent
+    without waiting or rejecting. A non-protected registration that cannot be
+    fingerprinted is listed again immediately and then at intervals, because
+    another session's ``git worktree remove`` deletes the directory before its
+    registration. A registration that disappears within the wait is dropped
+    from the snapshot, as it did not exist when the run started. Protected
+    failures, registrations that remain, and a listing that cannot be read are
+    still rejected.
     """
     try:
         snapshot = snapshot_checkouts(repository)
@@ -438,6 +465,9 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
     was already unreadable before the run is reclassified the same way, while a
     protected one stays unavailable. The registrations are listed once, after every
     fingerprint, giving a concurrent removal the most time to finish.
+    A non-protected registration recorded as absent reports no finding while the
+    path stays absent; a path that has appeared is a content change, or the usual
+    unreadable outcome when it still cannot be fingerprinted.
     """
     snapshot = before if isinstance(before, CheckoutSnapshot) else None
     findings: list[CheckoutAudit] = []
@@ -455,6 +485,8 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
                 missing_before.append(finding)
             else:
                 findings.append(finding)
+            continue
+        if fingerprint == _ABSENT and not protected and _absent(Path(path)):
             continue
         try:
             current = _fingerprint(Path(path))

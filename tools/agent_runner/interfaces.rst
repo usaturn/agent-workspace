@@ -270,7 +270,7 @@ path / kind / reason / locked / prunable / protected を返す。kind は次の�
 
 - unavailable_before: 開始前から監査できず、終了後も登録が残っている（保護対象は登録の有無にかかわらずこれ）
 - unavailable_after: 終了後に読めず、登録は残っている（または登録を一覧できない）
-- content_changed: 内容が変わった
+- content_changed: 内容が変わった（開始前に無かったパスが現れた場合を含む）
 - head_moved: 保護する main の clean な detached HEAD の移動を確認した
 - removed: 開始前または終了後に読めず、登録も無くなった（``git worktree remove`` などで回収された）
 
@@ -284,6 +284,10 @@ initialized submodule など一致を証明できない場合は content_changed
 旧 dict や bare・対象不明、対象自身の移動には適用しない。実行中に変更して元に戻した行為の
 帰属は前後の観測から保証できない。
 
+保護対象でない登録のパスのエントリが開始前に無いときは、指紋の代わりに開始前に無いと記録する。
+終了後もパスが無ければ、その登録は所見に出さない。開始後にパスが現れたときは、読めれば
+content_changed、読めなければ unavailable_after（登録も消えていれば removed）とする。
+
 outside_changes は、head_moved 以外の保護する checkout の観測と、どの checkout でも監査できない登録
 （unavailable_before・unavailable_after）のパス。unprotected_changes は非 blocking な観測の集合で、
 保護しない checkout の content_changed・removed と、protected のままの head_moved を含む。
@@ -296,6 +300,7 @@ protected の無い古い checkout_audit は保護として読み、unprotected_
 空として読む（古い outside_changes は全件なので、読み直しても受け取りを止める側になる）。
 
 厳密な利用側は起動前に ``workspace.require_auditable_checkouts`` で全登録の指紋を取る。
+パスのエントリが無い保護対象でない登録は、待たずに不在として記録し、起動を拒否しない。
 保護対象でない登録の指紋を取れないときは、登録の一覧を上限 30 秒まで読み直し、
 登録が消えたもの（ほかのセッションの ``git worktree remove`` の途中）は起動前から
 存在しなかったものとして対象から外す。登録が残るもの、保護対象の指紋を取れないもの、

@@ -199,7 +199,8 @@ Codex の trust、Pi の trust と既存セッションが新パスから使え�
 監査不能、`content_changed` は内容の変化、`removed` は実行中に登録ごと回収されたことを示す。
 いずれも worker が変更したという帰属ではない。`protected` は runner が保護する checkout（依頼の
 `repository` の checkout と main worktree）かどうか、`locked`/`prunable` は観測した登録の情報であり、
-ロック理由や Git stderr は出力しない。
+ロック理由や Git stderr は出力しない。保護対象でない登録は、パスのエントリが無いだけなら
+不在として記録され、`checkout_audit` では止まらない。
 
 - 本体が移動済みなら、上の所有・停止・metadata 照合と資源保全を行って個別に repair する。
 - 親ディレクトリが消失していても Git 登録が残る場合は、回収済みとはしない。loop は残存登録を
