@@ -40,7 +40,7 @@ command = ["pigs"]
 model = "gpt-6.1-sol"
 provider = "openai-codex"
 effort = "xhigh"
-env = ["HOME", "PATH", "OPENCODE_GO_API_KEY"]
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]
 
 [agents.pi_xai_grok4_xhigh]
 runtime = "pi"
