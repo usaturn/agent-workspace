@@ -17,13 +17,27 @@ devin ランタイム（Devin CLI）
    devin -p --prompt-file <attempt>/prompt.txt \
      --export <attempt>/export.json \
      --model <agent.model> --permission-mode dangerous \
-     --respect-workspace-trust false <agent.args...>
+     --respect-workspace-trust false --process-model in-process \
+     <agent.args...>
 
 ``--respect-workspace-trust false`` は、信頼設定の無い worktree で
 対話確認を出さずに実行するために必須。stdin としては空を渡す。
 ``result_shape = "json"`` の役割では、依頼プロンプトの末尾に
 ``Answer with a single JSON object as your final message.`` を付けてから
 ``prompt.txt`` に書く。
+
+Devin CLI の ``--process-model`` の既定は ``daemon`` で、``devin`` コマンドが
+共有するバックグラウンドの daemon の中で agent を動かす。先に起動した別セッションの
+Devin が終わると、この daemon が ``devin daemon shutting down`` で止まり、
+相乗りしていた runner の Devin も終了コード 1 で終わって ``response_failed`` に
+なる（Issue #1062。PR #1061・#1056 と Issue #1012 の run で観測）。
+``--process-model in-process`` はこのコマンドの中で agent を動かし、daemon を
+使わない。対話で起動する ``devin`` の設定は変えない。
+
+``command``・``args`` に ``--process-model``・``--cloud`` を書かない。
+``--process-model`` を書くと、adapter が付ける値と重複して CLI が起動を拒否する
+（終了コード 2）。runner の devin はローカルの agent を前提にし、``--cloud`` は
+使わない。
 
 出力形式
 --------
@@ -89,6 +103,20 @@ run_workflow 経由（雛形 ``workflows.review`` の inspect を
 - session_id: ``frill-slug``
 - 結果: success（exit_code 0、stop_confirmed true、elapsed 約 15.7 秒）
 - payload: 依頼した JSON object が返った。認証・承認待ちは発生しなかった。
+
+in-process の観測（3000.13.4）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+2026-11-17 に Devin CLI 3000.13.4 で、``--process-model in-process`` を付けた
+``devin -p --prompt-file ... --export ... --model swe-2-medium
+--permission-mode dangerous --respect-workspace-trust false`` を実行した。
+
+- 終了コード: 0
+- stdout: 依頼した JSON object が返った。
+- export: ``session_id`` は ``vaulted-canary``、``agent.version`` は
+  ``3000.13.4``、``agent.model_name`` は ``SWE-2 Medium``。最後の step の
+  ``source`` は ``agent``。
+- ``collect`` の成功判定と識別情報の取り出しは、この export でもそのまま動いた。
 
 既知の制限
 ----------
