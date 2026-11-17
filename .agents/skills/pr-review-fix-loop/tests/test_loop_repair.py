@@ -175,6 +175,49 @@ def test_started_repair_without_result_is_not_run_again(loop: Any, env: Any, mon
     assert commands == []
 
 
+def test_recover_requires_stop_confirmation_for_a_started_repair(loop: Any, env: Any) -> None:
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    run = loop.load_run(run_dir)
+    run.repairs.append(
+        loop.RepairRecord(
+            cycle=1,
+            repair="setup_pi_superagents",
+            setup_script=None,
+            missing_env=None,
+            agent="alpha",
+            state="started",
+            exit_code=None,
+            started_at=loop.now(),
+            ended_at=None,
+            seconds=None,
+            tool_commit=run.tool_commit,
+            rewrote_all_tiers=False,
+            next_action=None,
+        )
+    )
+    loop.save_run(run_dir, run)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.recover(run_dir)
+
+    assert (error.value.code, error.value.stage) == (3, "interrupted_repair")
+    assert error.value.next_command[-3:] == ["recover", "--run", str(run_dir)]
+    assert error.value.requires_input
+    assert (env.review_dir / "loop/lock.json").exists()
+    assert read(run_dir / "run.json")["state"] != "abandoned"
+
+    recovered = loop.recover(run_dir, operator_confirmed_stopped="修復のプロセスが無いことを ps で確かめた")
+
+    assert recovered["lock_released"] is True
+    saved = read(run_dir / "run.json")
+    assert saved["state"] == "abandoned"
+    assert any("修復のプロセスが無いことを ps で確かめた" in note for note in saved["notes"])
+
+
 def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
     loop: Any, env: Any, kit: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

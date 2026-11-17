@@ -1946,6 +1946,11 @@ def _find_repair(run: RunRecord, key: tuple[str, str | None, str | None]) -> Rep
     )
 
 
+def _has_started_repair(run: RunRecord) -> bool:
+    """結果を保存する前に止まった修復があるか。"""
+    return any(record.state == "started" for record in run.repairs)
+
+
 def _saved_diagnostic(entry: ReviewerEntry) -> Any | None:
     if entry.diagnostic_file is None:
         return None
@@ -2635,6 +2640,25 @@ def review(
     cycle = existing[-1]
     # 記録済みの agy 必須照合の失敗は、再実行や再呼び出しでも工程を止め続ける
     _raise_identity_stop(run_dir, cycle.review.reviewers)
+    # 修復の結果を保存する前に止まっている。修復を起動し直さず、停止の確認へ渡す
+    if _has_started_repair(run):
+        raise LoopError(
+            3,
+            "interrupted_repair",
+            "結果の無い修復が残っている。修復のコマンドを実行し直さず、"
+            "修復のプロセスが残っていないことを確かめて recover で回収する",
+            next_command=command("recover", "--run", str(run_dir)),
+            requires_input=CONFIRM_STOPPED,
+        )
+    # 修復の提案が残っている間に review を受け付けると、修復より先に再実行を始めたり、
+    # 受け付けたレビューがあるのに全員失敗として止めたりする。必ず repair を先に終える
+    if cycle.review.repair is not None and cycle.review.repair.state == "pending":
+        raise LoopError(
+            3,
+            "state",
+            "修復の提案がまだ実行されていない。review を始めず、先に repair で修復を終える",
+            next_command=command("repair", "--run", str(run_dir)),
+        )
     first_batch = cycle.review.batch is None
     if first_batch:
         batch, entries, retained = _review_batch(
@@ -2676,8 +2700,8 @@ def review(
         _raise_identity_stop(run_dir, entries)
     accepted = [entry for entry in entries if entry.verdict == "accepted"]
     pending = cycle.review.rerun is not None and cycle.review.rerun.batch is None
-    repair_pending = cycle.review.repair is not None and cycle.review.repair.state == "pending"
-    if first_batch and not repair_pending:
+    repair_pending = False
+    if first_batch:
         targets = _repair_targets(run, cycle)
         if targets:
             cycle.review.repair = RepairPart(state="pending", targets=targets)
@@ -2736,14 +2760,21 @@ def repair(run_dir: Path) -> dict[str, Any]:
     if cycle.state != "reviewing" or part is None or part.state != "pending":
         raise LoopError(3, "state", "修復の段階のサイクルが無い（review が修復を提案していない）")
     # 前回の修復が結果を残さずに終わっている。コマンドを実行し直さず、停止の確認へ渡す
-    if any(record.state == "started" for record in run.repairs):
+    if _has_started_repair(run):
         raise LoopError(
             3,
             "interrupted_repair",
             "結果の無い修復が残っている。修復のコマンドを実行し直さず、"
-            "プロセスが残っていないことを確かめて recover で回収する",
+            "修復のプロセスが残っていないことを確かめて recover で回収する",
             next_command=command("recover", "--run", str(run_dir)),
             requires_input=CONFIRM_STOPPED,
+        )
+    # 修復の前から再実行が終わっている記録は矛盾している。終わった再実行の記録を上書きしない
+    if cycle.review.rerun is not None and cycle.review.rerun.batch is not None:
+        raise LoopError(
+            4,
+            "record_inconsistent",
+            "修復の提案が残ったまま、同じサイクルの再実行が終わっている。記録が矛盾している",
         )
     config = load_review_config(run)
     _apply_env_overrides(config, run)
@@ -2757,7 +2788,7 @@ def repair(run_dir: Path) -> dict[str, Any]:
     succeeded = [target for target in part.targets if target.state == "succeeded"]
     if succeeded:
         rerun = cycle.review.rerun
-        if rerun is None or rerun.batch is not None:
+        if rerun is None:
             rerun = RerunPart(agents=[], replaced=[])
             cycle.review.rerun = rerun
         for target in succeeded:
@@ -2814,15 +2845,21 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
         else None
     )
     unconfirmed = audit_resources(run)
+    interrupted = _has_started_repair(run)
     retained: list[str] = []
-    if unconfirmed:
+    if unconfirmed or interrupted:
         if confirmation is None:
             save_run(run_dir, run)
+            reasons: list[str] = []
+            if unconfirmed:
+                reasons.append("停止を確認できない資源がある: " + ", ".join(unconfirmed))
+            if interrupted:
+                reasons.append("結果の無い修復が残っている")
             raise LoopError(
-                7,
-                "resources",
-                "停止を確認できない資源がある: " + ", ".join(unconfirmed) + "。runner とレビュアーのプロセスが"
-                "残っていないことを確かめ、その事実を --operator-confirmed-stopped で渡す",
+                7 if unconfirmed else 3,
+                "resources" if unconfirmed else "interrupted_repair",
+                "。".join(reasons) + "。runner・レビュアー・修復のプロセスが残っていないことを確かめ、"
+                "その事実を --operator-confirmed-stopped で渡す",
                 next_command=command("recover", "--run", str(run_dir)),
                 requires_input=CONFIRM_STOPPED,
             )
@@ -2892,6 +2929,17 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
             7,
             "resources",
             "停止を確認できない資源があるので、ロックを保持する: " + ", ".join(unconfirmed),
+            next_command=command("recover", "--run", str(run_dir)),
+            requires_input=CONFIRM_STOPPED,
+        )
+    if _has_started_repair(run):
+        run.state = "held"
+        save_run(run_dir, run)
+        raise LoopError(
+            3,
+            "interrupted_repair",
+            "結果の無い修復が残っているので、ロックを保持する。修復のプロセスが残っていないことを確かめ、"
+            "recover にその事実を渡す",
             next_command=command("recover", "--run", str(run_dir)),
             requires_input=CONFIRM_STOPPED,
         )
@@ -3059,7 +3107,7 @@ def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -
         return command("recover", "--run", str(run_dir))
     if run.result is not None:
         return command("finish", "--run", str(run_dir))
-    if any(record.state == "started" for record in run.repairs):
+    if _has_started_repair(run):
         return command("recover", "--run", str(run_dir))
     if not existing or existing[-1].state == "ended":
         return command("cycle-begin", "--run", str(run_dir))
