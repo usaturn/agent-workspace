@@ -2068,7 +2068,7 @@ tier の確認（「pi-superagents のランチャー別 model tier」）が `ch
 既存環境の runner 個人設定 `~/.config/agent-runner/config.toml` に
 `[agents.pi_openai-codex_gpt6-sol_xhigh]` がある場合（`install_beforehand.bash` が
 以前の雛形をコピーした環境）は、その `env` の `"OPENCODE_GO_API_KEY"` を
-`"OPENDESIGN_GO_API_KEY"` に替える。雛形の配列は個人設定の同名 agent の配列を置換するため、
+`"OPENDESIGN_GO_API_KEY"` に替える。個人設定の同名 agent の配列は雛形の配列を置換するため、
 雛形だけを直しても個人設定には届かない。次のコマンドで確認する。
 
 ```bash
@@ -2506,7 +2506,7 @@ wrapper を経由したランチャー起動セッションでも、`env` に挙
 起動したときと同じく子に届く。そのため pi の opencode-go は、`OPENCODE_API_KEY`・
 `OPENCODE_GO_API_KEY` が `keys.env` または `~/.zshrc` にあれば、通常のシェルと同じく
 `~/.pi/agent/auth.json` との解決順で認証する（`pigod` は `OPENCODE_API_KEY` が空なら
-`OPENCODE_GO_API_KEY` を入れる）。`pigs` の cheap tier は、個人設定の
+`OPENCODE_GO_API_KEY` を入れる）。`pigs` の cheap tier は、実効設定（雛形と個人設定）の
 `[agents.pi_openai-codex_gpt6-sol_xhigh]` の `env` に `OPENDESIGN_GO_API_KEY` が挙がっており、
 その値が `keys.env` または `~/.zshrc` にあれば認証する。`keys.env`・`~/.zshrc` の
 `OPENCODE_*`・`OPENDESIGN_GO_API_KEY` が古いと、通常のシェルと同じく認証に失敗しうる。
