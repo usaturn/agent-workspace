@@ -8,7 +8,7 @@
 | --- | --- |
 | SKILL.md、references/decisions.md・execution.md・round-records.md | 採否、通常役割実行、結果と記録 |
 | scripts/upsert_pr_comment.py・run_roles.py・finalize.py | 安全な投稿、設定役割と1回枠、修正不要の最終化 |
-| scripts/cleanup_roles.py、.agents/skills/issue-to-pr/scripts/implement_task.py の remove_attempts | 停止確認済み role-run worktree の登録解除。`roles.json`・ログ・receipt・出力は残す |
+| scripts/cleanup_roles.py、.agents/skills/issue-to-pr/scripts/implement_task.py の remove_attempts | 停止確認済み role-run worktree の登録解除。外す前に、どの ref からも辿れない commit を `refs/agent-attempts/...` に残す。`roles.json`・ログ・receipt・出力は残す |
 | tests/・evals/ | fake CLI/adapterと実Gitの挙動、構造、fresh行動評価 |
 | .agents/review-records.md、.agents/scripts/review_records.py・tests | v1/v2記録の検査・照合・集約・描画 |
 | .agents/review-findings.md、.agents/scripts/review_findings.py・tests | 候補/確認済み一覧/v2 planningの検査 |

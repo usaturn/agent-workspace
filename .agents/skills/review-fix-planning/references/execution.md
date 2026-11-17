@@ -19,7 +19,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --run-dir "$RUN_DIR"
 ```
 
-出力は `removed_worktrees` と `retained`（`path`・`reason`）の JSON。exit 0 は残りなし、1 は停止未確認・sensitive path・未commit/未追跡などで残した worktree あり、2 は入力/実行エラー。helper はこの run の出力と所有 attempt を検証してから、`implement_task.py` の `remove_attempts` を force なしで使う。`roles.json`・ログ・fix-check receipt・run ディレクトリは消さない。記録と合わない work_dir・symlink 経由のパス・別 Git の worktree は外さず、入力エラーとして exit 2 で止める。他 run・他セッション・主 checkout の worktree、既存残骸は prune せず、force も使わない。
+出力は `removed_worktrees`・`retained`（`path`・`reason`）・`preserved_commits`（`path`・`commit`・`ref`）の JSON。exit 0 は残りなし、1 は停止未確認・sensitive path・未commit/未追跡・commit を ref に残せないなどで残した worktree あり、2 は入力/実行エラー。helper はこの run の出力と所有 attempt を検証してから、`implement_task.py` の `remove_attempts` を force なしで使う。`remove_attempts` は worktree を外す前に、どの ref からも辿れない試行の commit を `refs/agent-attempts/...` に残し、ref を残せなければ worktree を `retained` にする。`roles.json`・ログ・fix-check receipt・run ディレクトリは消さない。記録と合わない work_dir・symlink 経由のパス・別 Git の worktree は外さず、入力エラーとして exit 2 で止める。他 run・他セッション・主 checkout の worktree、既存残骸は prune せず、force も使わない。
 
 - `failed`・`response_failed` の試行も、結果または失敗内容を記録した後に cleanup する。停止確認済みの worktree だけが外れ、未確認は `retained` になる。
 - self のみの依頼は worktree を作らないので `removed_worktrees` は空でよい。出力と `roles.json` は cycle-end と再開の根拠として残す。

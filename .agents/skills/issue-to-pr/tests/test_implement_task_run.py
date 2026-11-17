@@ -392,7 +392,11 @@ def test_cleanup_preserves_task_record_without_corrupting_budget(fx: Fixture, tm
     ]
     assert record["accept"]["state"] == "accepted"
     assert record["accept"]["commit"] == accepted["commit"]
-    assert record["cleanup"] == {"removed_worktrees": [summary["work_dir"]], "retained": []}
+    assert record["cleanup"] == {
+        "removed_worktrees": [summary["work_dir"]],
+        "retained": [],
+        "preserved_commits": [],
+    }
     assert not fx.output.exists()
     assert git(fx.feature, "rev-parse", "HEAD") == accepted["commit"]
 
@@ -417,9 +421,41 @@ def test_cleanup_retains_dirty_worktree(fx: Fixture, capsys: pytest.CaptureFixtu
     assert [item["path"] for item in payload["retained"]] == [summary["work_dir"]]
     assert payload["task_record"] == str(mod.task_record_path(fx.output))
     record = json.loads(Path(payload["task_record"]).read_text(encoding="utf-8"))
-    assert record["cleanup"] == {"removed_worktrees": [], "retained": payload["retained"]}
+    assert record["cleanup"] == {
+        "removed_worktrees": [],
+        "retained": payload["retained"],
+        "preserved_commits": payload["preserved_commits"],
+    }
+    # commit 済みで未 commit の変更も残る試行は、ref に残したうえで worktree を残す
+    assert [item["commit"] for item in payload["preserved_commits"]] == [
+        git(Path(summary["work_dir"]), "rev-parse", "HEAD")
+    ]
     assert fx.output.is_dir()
     assert summary["work_dir"] in registered(fx.main)
+
+
+def test_cleanup_keeps_unimported_commit_in_a_ref(fx: Fixture) -> None:
+    # 担当が commit した後で failed と判定された試行（#956）。cleanup が worktree を外しても commit を失わない
+    summary = fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))
+    work = Path(summary["work_dir"])
+    commit = git(work, "rev-parse", "HEAD")
+    task = fx.output / "task.json"
+    record = json.loads(task.read_text(encoding="utf-8"))
+    record["assessment"] = {"verdict": "failed", "reasons": ["runner: awaiting_authentication"]}
+    task.write_text(json.dumps(record), encoding="utf-8")
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert cleaned["retained"] == []
+    assert cleaned["removed_worktrees"] == [str(work)]
+    assert str(work) not in registered(fx.main)
+    [kept] = cleaned["preserved_commits"]
+    assert kept["commit"] == commit
+    assert kept["path"] == str(work)
+    assert git(fx.main, "rev-parse", "--verify", kept["ref"]) == commit
+    saved = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert saved["summary"]["commit"] is None
+    assert saved["cleanup"]["preserved_commits"] == cleaned["preserved_commits"]
 
 
 @pytest.mark.parametrize("field", ["stop_confirmed", "sensitive_paths"])
@@ -439,7 +475,11 @@ def test_cleanup_retains_unstopped_or_sensitive_attempt(fx: Fixture, field: str)
     assert len(cleaned["retained"]) == 1
     assert cleaned["removed_worktrees"] == []
     record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
-    assert record["cleanup"] == {"removed_worktrees": [], "retained": cleaned["retained"]}
+    assert record["cleanup"] == {
+        "removed_worktrees": [],
+        "retained": cleaned["retained"],
+        "preserved_commits": [],
+    }
     assert fx.output.is_dir()
     assert summary["work_dir"] in registered(fx.main)
 
