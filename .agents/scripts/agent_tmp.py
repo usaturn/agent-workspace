@@ -4,7 +4,8 @@ Issue #333。AGENTS.md の「コミットしないファイルの置き場所」
 
 - ``root``: 親リポジトリの main worktree の絶対パスを出力する
 - ``mkdir <topic>``: ``<main worktree>/tmp/agents/<topic>.XXXXXX`` を作り、その絶対パスを出力する
-- ``rm <path>...``: ``tmp/agents/`` のセッションディレクトリだけを作成時の形と照合して削除する（Issue #912）
+- ``rm <path>...``: ``tmp/agents/`` のセッションディレクトリだけを作成時の形と照合して削除する（Issue #912）。
+  対象の中（どの深さでも）に git worktree の登録があるときは拒否する（Issue #1078）
 
 main worktree は呼び出し元の cwd ではなく、このスクリプト自身の置き場所から解決する。
 ``public/`` submodule の worktree やリリース worktree から呼ばれても、親の main worktree を返す。
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -69,11 +71,69 @@ def make_session_dir(main_root: Path, topic: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"{topic}.", dir=agents_dir)).resolve()
 
 
+def _registered_repos(main_root: Path) -> list[Path]:
+    """worktree 登録を調べるリポジトリ: ``main_root`` と、projects.toml の clone（``.git`` があるもの）。"""
+    repos = [main_root]
+    projects_file = main_root / "projects.toml"
+    if not projects_file.exists():
+        return repos
+    try:
+        data = tomllib.loads(projects_file.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise AgentTmpError(f"cannot read {projects_file} to check worktree registrations: {exc}") from exc
+    try:
+        for name, project in data.get("projects", {}).items():
+            clone = Path(project.get("path") or f"projects/{name}")
+            if not clone.is_absolute():
+                clone = main_root / clone
+            if (clone / ".git").exists():
+                repos.append(clone)
+    except (AttributeError, TypeError) as exc:
+        raise AgentTmpError(f"unexpected projects table in {projects_file}: {exc}") from exc
+    return repos
+
+
+def _worktree_list(repo: Path) -> bytes:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"],
+            check=False,
+            capture_output=True,
+        )
+    except OSError as exc:
+        raise AgentTmpError(f"cannot run git worktree list in {repo}: {exc}") from exc
+    if result.returncode != 0:
+        raise AgentTmpError(f"git worktree list failed in {repo}: {os.fsdecode(result.stderr).strip()}")
+    return result.stdout
+
+
+def registered_worktrees_inside(main_root: Path, targets: Sequence[Path]) -> list[tuple[Path, Path, bool]]:
+    """``targets`` の中（どの深さでも）にある git worktree 登録の (リポジトリ, 登録パス, prunable) を返す。
+
+    ``main_root`` と clone のある登録プロジェクトの ``git worktree list`` を調べる。
+    列挙や TOML の読み取りに失敗して確かめられないときは ``AgentTmpError`` を送出する。
+    """
+    resolved_targets = [target.resolve() for target in targets]
+    found: list[tuple[Path, Path, bool]] = []
+    for repo in _registered_repos(main_root):
+        for record in _worktree_list(repo).split(b"\x00\x00"):
+            fields = record.split(b"\x00")
+            for field in fields:
+                if field.startswith(b"worktree "):
+                    path = Path(os.fsdecode(field[len(b"worktree ") :])).resolve()
+                    if any(path.is_relative_to(target) for target in resolved_targets):
+                        prunable = any(f == b"prunable" or f.startswith(b"prunable ") for f in fields)
+                        found.append((repo, path, prunable))
+                    break
+    return found
+
+
 def remove_session_dirs(main_root: Path, paths: Sequence[str]) -> list[Path]:
     """``tmp/agents/`` のセッションディレクトリだけを作成時の形と照合して削除する。
 
     削除の前にすべての引数を検証し、1 つでも拒否したら何も削除しない。
     ``/``・HOME 自身・HOME の祖先・作成時の形でないパス・symlink を拒否する（Issue #912）。
+    対象の中に git worktree の登録があるときも拒否する（Issue #1078）。
     削除した物理パスを stdout に 1 行ずつ出力し、その list を返す。
     """
     agents_dir = (main_root / AGENTS_DIR).resolve()
@@ -101,6 +161,20 @@ def remove_session_dirs(main_root: Path, paths: Sequence[str]) -> list[Path]:
         if not resolved.is_dir():
             raise AgentTmpError(f"removal target is not a directory: {entry} resolves to {resolved}")
         targets.append(resolved)
+    found = registered_worktrees_inside(main_root, targets)
+    if found:
+        hints: list[str] = []
+        for repo, path, prunable in found:
+            if prunable:
+                hints.append(
+                    f"{path} (prunable: check whether the worktree moved; "
+                    f"if moved run: git -C {repo} worktree repair <new-location>; "
+                    f"if gone remove only this registration with: git -C {repo} worktree remove {path}; "
+                    "do not run git worktree prune, which removes unrelated registrations)"
+                )
+            else:
+                hints.append(f"{path} (remove with: git -C {repo} worktree remove {path})")
+        raise AgentTmpError(f"registered git worktrees inside removal targets: {'; '.join(hints)}")
     for target in targets:
         shutil.rmtree(target)
         print(target)

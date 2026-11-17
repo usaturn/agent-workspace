@@ -107,6 +107,23 @@ def test_cli_root_is_independent_of_cwd(tmp_path: Path) -> None:
     assert result.stdout == f"{expected}\n"
 
 
+def test_rm_refuses_sessions_containing_registered_worktree(tmp_path: Path) -> None:
+    main = make_repo(tmp_path / "main")
+    clean = agent_tmp.make_session_dir(main, "clean")
+    dirty = agent_tmp.make_session_dir(main, "dirty")
+    nested = dirty / "out" / "attempt-1" / "worktree"
+    nested.parent.mkdir(parents=True)
+    git(main, "worktree", "add", "--detach", str(nested), "HEAD")
+
+    with pytest.raises(agent_tmp.AgentTmpError):
+        agent_tmp.remove_session_dirs(main, [str(clean), str(dirty)])
+
+    assert clean.is_dir() and nested.is_dir()
+    listing = git(main, "worktree", "list", "--porcelain")
+    assert f"worktree {nested}" in listing
+    assert "prunable" not in listing
+
+
 def test_rm_refuses_home_and_keeps_contents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     main = make_repo(tmp_path / "main")
     session = agent_tmp.make_session_dir(main, "issue-912")
