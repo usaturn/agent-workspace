@@ -88,7 +88,8 @@ def test_old_piodg_tier_config_is_repaired_and_the_reviewer_is_rerun(
 
     env.template.write_text(
         env.template.read_text(encoding="utf-8").replace(
-            'command = ["fake-alpha"]', f"command = [{json.dumps(str(piodg))}]"
+            'command = ["fake-alpha"]',
+            f'command = [{json.dumps(str(piodg))}]\nenv = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"]',
         ),
         encoding="utf-8",
     )
@@ -161,6 +162,47 @@ def test_failed_repair_command_skips_probe_and_rerun(loop: Any, env: Any, monkey
         ("beta", "accepted"),
     ]
     assert cycle.review.repair is not None and cycle.review.repair.state == "done"
+
+
+def test_probe_uses_the_agent_environment_like_the_runner(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ALLOWED_PROVIDER_KEY", raising=False)
+    (env.root / "keys.env").write_text("ALLOWED_PROVIDER_KEY=dummy-allowed\n", encoding="utf-8")
+    monkeypatch.setenv("UNRELATED_PROVIDER_TOKEN", "dummy-unrelated")
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            '[agents.alpha]\nruntime = "pi"',
+            '[agents.alpha]\nruntime = "pi"\nenv = ["ALLOWED_PROVIDER_KEY"]',
+        ),
+        encoding="utf-8",
+    )
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    commands: list[list[str]] = []
+    probes: list[dict[str, str]] = []
+
+    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        commands.append(list(argv))
+        return 0, ""
+
+    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+        probes.append(dict(env))
+        return 0, "", ""
+
+    monkeypatch.setattr(loop, "run_repair_command", repaired)
+    monkeypatch.setattr(loop, "probe_launcher", probe)
+
+    loop.repair(run_dir)
+
+    assert commands
+    assert probes
+    forwarded = probes[0]
+    assert forwarded.get("ALLOWED_PROVIDER_KEY") == "dummy-allowed"
+    assert "UNRELATED_PROVIDER_TOKEN" not in forwarded
 
 
 def test_repaired_reviewer_is_not_repaired_again_in_the_run(

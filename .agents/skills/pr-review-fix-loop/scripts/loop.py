@@ -46,6 +46,7 @@ from tools.agent_runner import (  # noqa: E402
     Request,
     Result,
     RunnerError,
+    agent_environment,
     load_config,
     resolve_config_path,
     run_workflow,
@@ -2205,7 +2206,7 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
         if agent_config is None:
             _fail_target(target, "inspect_launcher", probes)
             return
-        environment = child_environment(config, [target.agent], run.env_overrides)
+        environment = agent_environment(child_environment(config, [target.agent], run.env_overrides), agent_config)
         exit_code, stdout, stderr = probe_launcher(
             [*agent_config.command, "--version"], env=environment, timeout=_PROBE_TIMEOUT_SECONDS
         )
