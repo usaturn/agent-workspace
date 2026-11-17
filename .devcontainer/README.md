@@ -2173,6 +2173,19 @@ grep -n -A6 -E 'pi_openai-codex_gpt6-(sol|astra)_xhigh|codex_openai_gpt6-sol_def
    既存環境では `setup_pi_superagents.zsh` を `--if-absent` を付けずに実行して置き直す
    （既存の tier 設定はバックアップしてから置き直す。`--if-absent` では既存の tier 設定が
    更新されない）
+   置き換わるのはモデルを変えた 4 ランチャーだけではない。リポジトリの
+   `.devcontainer/pi-superagents/<launcher>.json` と内容が違うすべてのランチャー
+   （例: `pigod`）が退避してから置き換わる。設定画面で自分が足した `modelTiers` 以外の
+   項目（`superagents.commands` など）は置き換えた後の `config.json` から消えるので、
+   退避した `config.json.bak.<日時>` から書き戻す（`modelTiers` は置き換えた後の値のまま
+   にする）。退避と置き換えた後の設定は、次のように `jq` で比べられる。
+
+   ```bash
+   d=~/.pi/agent/extensions/subagent.d/pigod
+   diff <(jq -S 'del(.superagents.modelTiers)' "$d/config.json.bak.<日時>") \
+        <(jq -S 'del(.superagents.modelTiers)' "$d/config.json")
+   ```
+
 3. モデルカタログ: `pi update --models` で pi.dev のカタログを取得し、`models-store.json` に
    保存する。対象を付けない `pi update` は Pi 本体だけを更新し、カタログは更新しない。
    リビルドした環境でも、保存済みのカタログに GPT-6.2 が無ければ必要である
