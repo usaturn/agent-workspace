@@ -13,13 +13,15 @@
 #     （-wt / -head.txt 等）は対象外で手動対応。
 #   - --after-create を付けた実行のときだけ、本体の無い git worktree の登録のうち、
 #     コンテナの作り直しで本体が消えたと分かるものを `git worktree remove` で外す。
-#     外す条件（すべて AND。Issue #1087）: TMP_ROOT が overlay か tmpfs にあり、
-#     登録パスがその物理パスの下にあり、登録パスと TMP_ROOT 直下の最上位のエントリが
-#     どちらも無く、locked でなく、管理側のディレクトリ（<common-dir>/worktrees/<id>/ の
-#     中身を含む）に今のコンテナの起動より新しいものが無い。それ以外の本体の無い登録
-#     （ワークスペースの中・TMP_ROOT の外・同じセッション内で移動だけされたものなど）は
-#     理由を出して残す。引数なしではこの段階は動かさない。未知の引数は usage を出して
-#     何もせず終了コード 2。
+#     外す条件（すべて AND。Issue #1087）: 登録先のパスにある checkout の origin が
+#     projects.toml のその登録先の repo と一致する（tools.workspace which で照合）ことが
+#     前提で、TMP_ROOT が overlay か tmpfs にあり、登録パスがその物理パスの下にあり、
+#     登録パスと TMP_ROOT 直下の最上位のエントリがどちらも無く、locked でなく、
+#     管理側のディレクトリ（<common-dir>/worktrees/<id>/ の中身を含む）に今のコンテナの
+#     起動より新しいものが無い。origin が一致しない登録先（別のリポジトリ・origin 未設定
+#     の checkout）は登録に触れずに飛ばす。それ以外の本体の無い登録（ワークスペースの
+#     中・TMP_ROOT の外・同じセッション内で移動だけされたものなど）は理由を出して残す。
+#     引数なしではこの段階は動かさない。未知の引数は usage を出して何もせず終了コード 2。
 #   - yarn キャッシュ（#147 で npm に一本化したため不要）。削除先は物理パスで HOME 自身、
 #     HOME の祖先、/ を拒否する。
 #
@@ -324,8 +326,8 @@ container_started_epoch() {
 }
 
 # projects.toml の登録先（ワークスペースの main worktree と各プロジェクトの clone）の
-# 種別（workspace・project）と checkout の絶対パスを、タブ区切りの 1 レコードを
-# NUL 区切りにして stdout に出す。一覧の取得か JSON の解析に失敗したら
+# 種別（workspace・project）・repo（owner/name）・checkout の絶対パスを、タブ区切りの
+# 1 レコードを NUL 区切りにして stdout に出す。一覧の取得か JSON の解析に失敗したら
 # 1 を返す（何もせず成功扱いにしない）。
 list_registered_checkouts() {
     local json
@@ -337,12 +339,14 @@ import json
 import sys
 
 for entry in json.load(sys.stdin):
-    sys.stdout.write(entry["kind"] + "\t" + entry["path"] + "\0")
+    sys.stdout.write(entry["kind"] + "\t" + entry["repo"] + "\t" + entry["path"] + "\0")
 ' <<<"$json"
 }
 
 # --after-create のときだけ動く段階。コンテナの作り直しで本体が消えた git worktree の
 # 登録を外す。外す条件（すべて AND。Issue #1087）:
+#   - 登録先のパスにある checkout の origin が projects.toml のその登録先の repo と
+#     一致する（tools.workspace which で照合。別のリポジトリの登録は外さない）
 #   - TMP_ROOT が overlay か tmpfs にある（作り直しで中身が消える）
 #   - 登録パスが TMP_ROOT の物理パスの下にある
 #   - 登録パスにも TMP_ROOT 直下の最上位のエントリにもエントリが無い
@@ -351,7 +355,8 @@ for entry in json.load(sys.stdin):
 # 取れないときと git worktree remove の失敗はこの段階の失敗（1 を返す）。
 cleanup_stale_tmp_worktree_registrations() {
     local stage_failed=0 removed=0 kept=0
-    local tmp_phys fstype epoch record kind checkout toplevel checkout_phys toplevel_phys common_dir
+    local tmp_phys fstype epoch record kind rest repo checkout toplevel checkout_phys toplevel_phys common_dir
+    local which_json which_fields which_repo which_checkout
     local admin gitdir_file gitdir_content reg_path rel top newer reason err
 
     if [ "$AFTER_CREATE" != "1" ]; then
@@ -390,7 +395,9 @@ cleanup_stale_tmp_worktree_registrations() {
     for record in "${checkouts[@]}"; do
         [ -n "$record" ] || continue
         kind="${record%%$'\t'*}"
-        checkout="${record#*$'\t'}"
+        rest="${record#*$'\t'}"
+        repo="${rest%%$'\t'*}"
+        checkout="${rest#*$'\t'}"
         # clone が無い・git の checkout でない登録先は飛ばす。projects/<name> が無くて
         # git -C がワークスペースに上がったときは、--show-toplevel の一致で見分ける
         # （同じ repo を 2 回処理しない）。ワークスペース自身を飛ばすときは段階の失敗
@@ -401,6 +408,32 @@ cleanup_stale_tmp_worktree_registrations() {
             || ! toplevel_phys="$(cd -- "$toplevel" 2>/dev/null && pwd -P)" \
             || [ "$checkout_phys" != "$toplevel_phys" ]; then
             echo "stale worktree registration cleanup: no checkout at ${checkout}; skipping"
+            [ "$kind" = "workspace" ] && stage_failed=1
+            continue
+        fi
+        # 登録先のパスにある checkout の origin がその登録先の repo と一致することを、
+        # route check（tools.workspace which）と同じ origin の解析で確かめる。別の
+        # リポジトリ・origin 未設定の checkout の登録は外さない（AGENTS.md「一覧に
+        # 無い origin なら作業を始めない」）。which の stderr は理由が分かるよう
+        # そのまま出す。ワークスペース自身で一致しないときは段階の失敗にする
+        # （必ず照合できる登録先なので、黙って成功扱いにしない）。
+        which_json=""
+        which_fields=""
+        if which_json="$(cd -- "$SCRIPT_ROOT" \
+            && uv run --project tools/devenv --locked --quiet \
+                python -m tools.workspace --registry "$REGISTRY" which "$checkout")"; then
+            which_fields="$(python3 -c '
+import json
+import sys
+
+entry = json.load(sys.stdin)
+sys.stdout.write(entry["repo"] + "\t" + entry["checkout"])
+' <<<"$which_json")" || which_fields=""
+        fi
+        which_repo="${which_fields%%$'\t'*}"
+        which_checkout="${which_fields#*$'\t'}"
+        if [ "${which_repo,,}" != "${repo,,}" ] || [ "$which_checkout" != "$checkout_phys" ]; then
+            echo "stale worktree registration cleanup: ${checkout} is not a checkout of ${repo}; skipping"
             [ "$kind" = "workspace" ] && stage_failed=1
             continue
         fi

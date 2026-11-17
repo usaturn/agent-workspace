@@ -286,7 +286,11 @@ pr-review・review-fix-planning・PR 修正ループなどの使い捨て worktr
 対象は `projects.toml` の各登録先（ワークスペースの main worktree と `projects/<name>`
 の clone）の管理側ディレクトリ `<common-dir>/worktrees/<id>/` を 1 つずつ調べる。
 clone の無い・git の checkout として読めないプロジェクトの登録先は 1 行出して飛ばす。
-ワークスペースの main worktree を読めないときは飛ばさず、この段階の失敗とする。
+登録先のパスにある checkout の origin が `projects.toml` のその登録先の repo と
+一致するかは `tools.workspace which`（route check と同じ origin の解析）で照合し、
+一致しない checkout（別のリポジトリ・origin 未設定）の登録には触れずに飛ばす。
+ワークスペースの main worktree を読めないとき、または origin が一致しないときは
+飛ばさず、この段階の失敗とする。
 外すのは次の条件をすべて満たす登録だけである。
 
 - `/tmp`（`AGENT_WORKSPACE_CLEANUP_TMP_ROOT` で差し替え可）が `overlay` か `tmpfs` にある。
@@ -336,8 +340,10 @@ bind mount の上）の本体の無い登録、`gitdir` が正規化された絶
 
 段階の失敗（`/tmp`（`AGENT_WORKSPACE_CLEANUP_TMP_ROOT`）を解決できない、登録先の一覧・
 コンテナの起動時刻・fstype を取れない、ワークスペースの main worktree を読めない、
-`git worktree remove` の失敗）は残りの片付けを続けたうえで `cleanup-workspace.bash`
-の終了コードを 1 にし、`install_beforehand.bash` は WARN にして続ける。
+ワークスペースの main worktree の origin が `projects.toml` の `[workspace]` の repo と
+一致しない、`git worktree remove` の失敗）は残りの片付けを続けたうえで
+`cleanup-workspace.bash` の終了コードを 1 にし、`install_beforehand.bash` は WARN にして
+続ける。
 手で確かめるときは次を実行する（`AGENT_WORKSPACE_CLEANUP_DRY_RUN=1` は全段階で
 削除せず、対象だけを表示する）。
 

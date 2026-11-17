@@ -592,19 +592,36 @@ def test_after_create_removes_only_tmp_registrations_lost_with_the_container(
 ) -> None:
     if _fstype(isolated_root) not in {"overlay", "tmpfs"}:
         pytest.skip("TMP_ROOT が overlay・tmpfs でないと、作り直しで消えることを前提にできない")
-    workspace = create_workspace(tmp_path / "ws", projects=("demo",))
+    workspace = create_workspace(tmp_path / "ws", projects=("demo", "foreign"))
     clone = workspace.projects["demo"].path
+    foreign_clone = workspace.projects["foreign"].path
+    # 登録先のパスに、一覧に無いリポジトリの checkout がある状態を作る
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(foreign_clone),
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/unregistered/example.git",
+        ],
+        check=True,
+    )
     create_owned_worktree(workspace.root, isolated_root / "lost-ws")
     create_owned_worktree(clone, isolated_root / "lost-project")
+    lost_foreign = create_owned_worktree(foreign_clone, isolated_root / "lost-foreign")
     inside = create_owned_worktree(workspace.root, workspace.root / ".claude" / "worktrees", name="inside")
     moved_from = create_owned_worktree(workspace.root, isolated_root / "moved")
     moved_to = moved_from.with_name("moved-here")
     shutil.rmtree(isolated_root / "lost-ws")
     shutil.rmtree(isolated_root / "lost-project")
+    shutil.rmtree(isolated_root / "lost-foreign")
     shutil.rmtree(inside)
     moved_from.rename(moved_to)
     _age_registration_metadata(workspace.root)
     _age_registration_metadata(clone)
+    _age_registration_metadata(foreign_clone)
 
     result = _run_cleanup(
         {
@@ -617,5 +634,6 @@ def test_after_create_removes_only_tmp_registrations_lost_with_the_container(
     assert result.returncode == 0, result.stdout + result.stderr
     assert set(_registered_worktrees(workspace.root)) == {str(workspace.root), str(inside), str(moved_from)}
     assert _registered_worktrees(clone) == [str(clone)]
+    assert str(lost_foreign) in _registered_worktrees(foreign_clone)
     subprocess.run(["git", "-C", str(workspace.root), "worktree", "repair", str(moved_to)], check=True)
     assert str(moved_to) in _registered_worktrees(workspace.root)
