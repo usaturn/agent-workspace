@@ -26,7 +26,7 @@ import sys
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -1788,13 +1788,22 @@ def _error_name(error: Exception) -> str:
 
 
 def keep_diagnostic(
-    result: Result, entry: ReviewerEntry, directory: Path, output_dir: Path, runtimes: Mapping[str, str]
+    result: Result,
+    entry: ReviewerEntry,
+    directory: Path,
+    output_dir: Path,
+    runtimes: Mapping[str, str],
+    *,
+    launchers: Mapping[str, str] = {},
+    agent_envs: Mapping[str, Collection[str]] = {},
+    tool_root: Path | None = None,
 ) -> bool:
     """失敗した担当のいるレビュアーの診断を、回収の前に ``<request_id>.json`` に保存する（#789）。
 
     対象は却下したレビュアーと、success 以外の試行（fallback で失敗した担当）があるレビュアーで、ほかは何も書かずに
     True を返す。生の stdout・stderr・session は写さない。保存できなければ理由を ``entry.diagnostic_error`` に書いて
     False を返す（呼び出し側はログを含む出力を消さずに残す）。``runtimes`` は担当の ID から設定のランタイムへの対応。
+    ``launchers`` は担当の ID から ``command[0]`` の basename、``agent_envs`` は担当の ID から env の名前の集合。
     """
     if entry.verdict != "rejected" and all(attempt.state == "success" for attempt in result.attempts):
         return True
@@ -1810,7 +1819,14 @@ def keep_diagnostic(
             stage=entry.rejected_stage,
             state=result.state,
             attempts=[
-                diagnostics.diagnose_attempt(attempt, output_dir, runtime=runtimes.get(attempt.agent_id))
+                diagnostics.diagnose_attempt(
+                    attempt,
+                    output_dir,
+                    runtime=runtimes.get(attempt.agent_id),
+                    launcher=launchers.get(attempt.agent_id),
+                    tool_root=tool_root,
+                    agent_env=agent_envs.get(attempt.agent_id, ()),
+                )
                 for attempt in result.attempts
             ],
         )
@@ -1971,6 +1987,8 @@ def _review_batch(
         raise LoopError(5, "after_run", f"後処理の後の結果 {output_dir / 'result.json'} を読めない。再実行しない")
     batch = saved
     agent_runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in config.agents.items()}
+    agent_launchers = {name: Path(agent.command[0]).name for name, agent in config.agents.items()}
+    agent_envs = {name: agent.env for name, agent in config.agents.items()}
     entries = [
         verify_reviewer(
             item,
@@ -1985,7 +2003,16 @@ def _review_batch(
     unsaved = False
     for item, entry in zip(batch.results, entries, strict=True):
         keep_rejected_request(item, entry, work / "requests")
-        if not keep_diagnostic(item, entry, work / "diagnostics", output_dir, agent_runtimes):
+        if not keep_diagnostic(
+            item,
+            entry,
+            work / "diagnostics",
+            output_dir,
+            agent_runtimes,
+            launchers=agent_launchers,
+            agent_envs=agent_envs,
+            tool_root=Path(run.tool_root),
+        ):
             unsaved = True
     result_copy = work / f"{prefix or 'review-'}result.json"
     write_json(result_copy, batch)
