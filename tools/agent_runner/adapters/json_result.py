@@ -218,9 +218,11 @@ def _fence_line(text: str, index: int) -> _Fence | None:
 
     The marker may follow leading whitespace, a blockquote prefix, and one
     list marker; the original marker offset, quote depth, and effective
-    indent are kept so every fence consumer shares the same boundary. A
-    fence opened on a list item line keeps the item flag and the item's
-    content column ``W`` as its indent.
+    indent are kept so every fence consumer shares the same boundary. The
+    failed-array resume is the one scan path that can land past a line
+    start, and it moves back to the line start whenever the line parses
+    here as a fence. A fence opened on a list item line keeps the item
+    flag and the item's content column ``W`` as its indent.
     """
     line_end = text.find("\n", index)
     if line_end == -1:
@@ -812,7 +814,9 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     candidate and a later independent result is selected as before. A bare
     bracket in prose is ordinary text: scanning resumes one character later, or
     at the decoder's error position for a failed array, so a later independent
-    result remains visible.
+    result remains visible. When that error position lands inside a fence
+    line, the resume moves back to the line start so the line is still read
+    as a fence.
     """
     decoder = json.JSONDecoder()
     candidate: dict[str, object] | None = None
@@ -895,7 +899,11 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
             value, end = decoder.raw_decode(text, index)
         except json.JSONDecodeError as error:
             if not _container_start(text, index, limit, examples=scan_examples):
-                index = max(index + 1, error.pos)
+                resume = max(index + 1, error.pos)
+                line = text.rfind("\n", index, resume) + 1
+                if line > index and _fence_line(text, line) is not None:
+                    resume = line
+                index = resume
                 continue
             extent = _container_extent(text, index, limit, examples=scan_examples)
             if extent.contains_object and example_end is None:
