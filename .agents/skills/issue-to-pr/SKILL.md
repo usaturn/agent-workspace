@@ -275,7 +275,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
    `decide` の終了コード 2（採否の漏れ・重複、採用したのに Spec が変わっていない、`changes_what_is_built` が真または `ask_user` の指摘の `adopt` など）は何も記録されていない。直して出し直す。
 6. **再開:** 利用者が `stop` の問いに答えたら、回答を決定記録の「設計レビュー」の節に**利用者の判断**として書き、Spec を直してから 4 章の 4 に進む。設計レビューはやり直さない（helper も 2 回目を拒否する）
-7. **後片付け:** 外部 agent のレビューごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_design.py cleanup --review-dir <review_dir>` を実行する。終了コード 1 の残したもの（`retained`）は完全パスを最終報告（止まるときは停止の報告）に書き、force・`rm -rf` で消さない。`continue` で次に進むときは、`SESSION` に書いた JSON（中身は記録の場所に写されている）を消し、空になった `SESSION` を `rmdir` で消す。中身が残れば消さずに完全パスを報告する。止まるときは `SESSION` を残し、完全パスを報告する
+7. **後片付け:** 外部 agent のレビューごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_design.py cleanup --review-dir <review_dir>` を実行する。終了コード 1 の残したもの（`retained`）は完全パスを最終報告（止まるときは停止の報告）に書き、force・`rm -rf` で消さない。出力の `preserved_commits` があれば、SHA と ref も最終報告（止まるときは停止の報告）に書く。`continue` で次に進むときは、`SESSION` に書いた JSON（中身は記録の場所に写されている）を消し、空になった `SESSION` を `rmdir` で消す。中身が残れば消さずに完全パスを報告する。止まるときは `SESSION` を残し、完全パスを報告する
 
 ### Spec のレビュー
 
@@ -337,7 +337,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    | `stop`（終了コード 1） | 止まり、`needs_judgment` の指摘を停止時の報告で利用者に尋ねる |
 
    `decide` の終了コード 2（採否の漏れ・重複、採用したのに Spec が変わっていない など）は何も記録されていない。直して出し直す。
-6. **後片付け:** 外部 agent のレビュー（`retry` で作った再試行の記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_spec.py cleanup --review-dir <review_dir>` を実行する。元の失敗の記録と再試行の記録は別の `review_dir` なので、それぞれについて実行する。終了コード 1 の残したもの（`retained`）は完全パスを最終報告（止まるときは停止の報告）に書き、force・`rm -rf` で消さない。`next: plan` で writing-plans に進むときは、`SESSION` に書いた JSON（中身は記録の場所に写されている）を消し、空になった `SESSION` を `rmdir` で消す。中身が残れば消さずに完全パスを報告する。止まるときは `SESSION` を残し、完全パスを報告する
+6. **後片付け:** 外部 agent のレビュー（`retry` で作った再試行の記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_spec.py cleanup --review-dir <review_dir>` を実行する。元の失敗の記録と再試行の記録は別の `review_dir` なので、それぞれについて実行する。終了コード 1 の残したもの（`retained`）は完全パスを最終報告（止まるときは停止の報告）に書き、force・`rm -rf` で消さない。出力の `preserved_commits` があれば、SHA と ref も最終報告（止まるときは停止の報告）に書く。`next: plan` で writing-plans に進むときは、`SESSION` に書いた JSON（中身は記録の場所に写されている）を消し、空になった `SESSION` を `rmdir` で消す。中身が残れば消さずに完全パスを報告する。止まるときは `SESSION` を残し、完全パスを報告する
 
 ### Task の実装を runner の担当に依頼する（`self` 以外のとき）
 
@@ -372,14 +372,15 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 4. **確認とレビュー:** 取り込んだ後、feature worktree で関連テストと静的チェックを実行し、SDD の Task のレビューを行う。指摘の修正も同じ担当に新しい依頼として出す（新しい `RUN_DIR`。`revision` は取り込んだ後の HEAD）
 5. **依頼ごとの記録と後片付け:** 依頼し直し（`retry`・`rejected`）も指摘の修正も、それぞれ 1 つの依頼として数える。1 つの依頼の `verdict` を処理し終えるたびに、その依頼の `RUN_DIR` について次の順に行う。依頼し直すときも、前の依頼の `RUN_DIR` を片付けてから新しい依頼を出す（Task の最後にまとめると、止まる経路で前の依頼の runner の worktree の登録が残る）
    1. `implement_task.py cleanup --run-dir "$RUN_DIR"` を実行する。時点は、`importable` は `accept` の後（取り込めなかった場合も）、`no_changes`・`retry`・`rejected` は verdict の処理の直後、止まるとき（`failed`、上限に達した `retry`・`rejected`）は停止の報告の前
-   2. cleanup は `task.json` と、存在すれば `accept.json` を読み、必要な形を検証する。停止を確認した試行の worktree の登録を外し（force しない）、Task 名・`run_dir`・`revision`・`summarize` の結果・accept の結果・`removed_worktrees`/`retained` を `TASK_RECORD`（`RUN_DIR` の兄弟の `<RUN_DIR 名>.record.json`）へ一意な一時ファイル経由で保存する。保存に成功してから、何も残らなければ `RUN_DIR` を消す。保存に失敗したら `RUN_DIR` を消さず、非 0 で終わる
+   2. cleanup は `task.json` と、存在すれば `accept.json` を読み、必要な形を検証する。停止を確認した試行の worktree を外す前に、試行の HEAD がどの ref からも辿れなければ（担当が commit したが取り込んでいないとき）、`refs/agent-attempts/<run_id>/<request_id>/attempt-<n>` を作って残し、`TASK_RECORD` の `cleanup.preserved_commits`（`path`・`commit`・`ref`）と stdout に記録する。取り込み済み・commit なしの試行では作らない。ref を残せなければ worktree を外さず `retained` に理由を残す。停止を確認した試行の worktree の登録を外し（force しない）、Task 名・`run_dir`・`revision`・`summarize` の結果・accept の結果・`removed_worktrees`/`retained`/`preserved_commits` を `TASK_RECORD`（`RUN_DIR` の兄弟の `<RUN_DIR 名>.record.json`）へ一意な一時ファイル経由で保存する。保存に成功してから、何も残らなければ `RUN_DIR` を消す。保存に失敗したら `RUN_DIR` を消さず、非 0 で終わる
 
       `summarize` の結果の `attempts[]` には、試行ごとに `state`・`exit_code`・`stop_confirmed` に加えて `reported_state` と `collection_diagnostic`（`reason`・`terminal`。有限の分類だけで、生ログ・モデル本文・stderr は含まない）が入る。`run` の stdout にも同じ項目が出る。これらは失敗の切り分けのための参考記録であり、`verdict`・取り込みの採否・再試行の判断には使わない。
 
       - `collection_diagnostic: null` は診断が無いことを表す。診断を付けない runtime（agy 以外）、収集が中断した試行、停止未確認や Devin の export を redact できないなどで収集を実行しなかった試行（このとき `reported_state` も null）、項目の無い旧記録のどれか。
       - 診断があって `reason: null` は、collector の検査がどれも拒否しなかったことを表す。このとき意味を持つのは `terminal` だけで、これは生出力の result が宣言した status の分類（未検証の宣言）であり、成功の根拠にしない。`reason: null` でも runner が `exit_code`・`stop_confirmed`・期限の検査で `state` を `response_failed` に置き換えることがあるので、`state` と `reported_state` の食い違いを見る。
    3. 終了コード 1 は、残したもの（`retained`。停止を確認できない試行、`sensitive_paths` のある試行など）があることを示す。それだけでは止まらない。`retained` は `TASK_RECORD` にも残る。完全パスを最終報告（止まるときは停止の報告）に含める。force・`rm -rf` で消さない
-   4. stdout の `task_record` の絶対パスを読み、最終報告（止まるときは停止の報告）に書く。`TASK_RECORD` が残る実装セッションは `rmdir` で消さず、記録のある `SESSION` の完全パスを報告する。空になったセッションだけ `rmdir` で消してよい
+   4. `preserved_commits` があれば、SHA と ref を最終報告（止まるときは停止の報告）に書く。取り出しは `git -C <repository> log <ref>`（`cherry-pick` など）。採るか消すかは利用者が決め、不要なら利用者が `git -C <repository> update-ref -d <ref>` で消す。司令塔は ref を消さず、自動で取り込まない。終了コードの意味（1 は `retained` があるとき）は変わらない
+   5. stdout の `task_record` の絶対パスを読み、最終報告（止まるときは停止の報告）に書く。`TASK_RECORD` が残る実装セッションは `rmdir` で消さず、記録のある `SESSION` の完全パスを報告する。空になったセッションだけ `rmdir` で消してよい
 
    `run` が終了コード 2（`status: error`）で終わったときは `task.json` が無く、`cleanup` を使えない。`RUN_DIR` が存在すれば、その完全パスを停止の報告に書く。`cleanup` が `TASK_RECORD` の保存に失敗したときも、`RUN_DIR` と `task.json`・`accept.json` を残して停止し、完全パスを報告する（`rm -rf` で消すと runner の worktree の登録だけが残り、`implement_task.py run`・`run_roles.py`・`dispatch.py` が起動の前の監査で止まる）
 
@@ -468,7 +469,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 所有者が確定した run（2 章 2 でボードの親 Issue として対象外停止した経路を除く）では、停止の直前に 4 章の「実行記録の準備」の ledger があれば `end` で閉じる。そのうえで、**ボード子で自分の `CLAIM_SHA` を保持していない停止（claim 取得前の設定検査拒否・2 章 4 の他者 claim・open PR・再利用不可の既存 worktree/branch・厳密な先行条件未達・明示承認待ち、2 章 5 の `BASE` 食い違い・権限未確認、claim 取得競合、または取得後に remote ref が別 SHA に変わった失権）**では、子への書き込みを止めるため 5 章の `run_record.py post` も短い状況コメントも投稿せず、他者 SHA を削除・変更しない。この場合は停止理由、存在するローカルの `RECORD_SESSION`・`LEDGER` 等の完全パス、および claim 未取得または失権のため GitHub 投稿を省略したことを報告する（投稿を行っていないため `posted` とも `failed` とも偽らない）。一般 Issue の停止、および自分の `CLAIM_SHA` を依然として保持しているボード子の停止（ボード子は投稿直前にも remote の所有を確認し、失権していれば上の非所有停止として投稿を止める）では、5 章の「実行記録の投稿」に従って 1 回だけ試みる。outcome は 5 章の「終端ごとの outcome」に従い、未マージなら `stopped`、マージ済みなら後続処理の失敗を `stops` に残した `merged` とし、作成済みの PR URL を `pr` に残す。投稿の `status` を停止の報告に書き、`posted`・`already_posted` は URL、`failed` は理由と保存した `paths` の完全パスを書く。準備（binding か ledger）が無いときは投稿せず、failed とその理由を書く。記録の失敗で停止理由を変えず、再帰投稿・別 repo への投稿をしない。自分の `CLAIM_SHA` を保持しているボード子では、停止記録の確認後（投稿不可時は 5 章の 1 回限りの短い状況コメントの読み戻し確認後）に自分の SHA のみ解放し、どちらも確認できない場合は解放せず未解放 ref を報告する。入力・所有者が未確定の経路、Pi の自然文から入口を案内するだけの経路、および 2 章 2 でボードの親 Issue を対象外として案内のみで停止する経路では、session/ledger を作らず投稿せず、未準備による実行記録 `failed` とも報告しない。停止で run を閉じ、再開は 4 章のとおり新しい session/ledger と前 run の binding（あれば）を使う（2 章 4・5 の最新状態・競合・厳密な先行条件・所有権の再確認は省略しない）。
 
-**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）、`TASK_RECORD` の完全パス、記録のある `SESSION`、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。設計レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_design.py cleanup` が残したものの完全パスと、`stop` の理由の指摘・問い（`wrong_approach`・`blocking` の指摘・`questions_for_user`・`needs_judgment` の指摘）も書く。Spec レビューで止まったときは、レビューの記録（元の失敗と `retry` の `review_dir`）・`SESSION`・`RUNNER_DIR`・`response_path`・`review_spec.py cleanup` が残したもの、および `response.txt`・`candidate.json`・`repair.json` などの残した記録の完全パスと、`needs_judgment` の指摘（`stop` のとき）も書く。builder check（brainstorming）の問いで止まったときは、その問いと Spec の完全パスを書き、Spec レビューの記録とは書かない（ペイン名は 3 章の想定された停止として維持する）。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
+**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）、`cleanup` が残した commit（`preserved_commits` の SHA と ref）、`TASK_RECORD` の完全パス、記録のある `SESSION`、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。設計レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_design.py cleanup` が残したものの完全パスと、`stop` の理由の指摘・問い（`wrong_approach`・`blocking` の指摘・`questions_for_user`・`needs_judgment` の指摘）も書く。Spec レビューで止まったときは、レビューの記録（元の失敗と `retry` の `review_dir`）・`SESSION`・`RUNNER_DIR`・`response_path`・`review_spec.py cleanup` が残したもの、および `response.txt`・`candidate.json`・`repair.json` などの残した記録の完全パスと、`needs_judgment` の指摘（`stop` のとき）も書く。builder check（brainstorming）の問いで止まったときは、その問いと Spec の完全パスを書き、Spec レビューの記録とは書かない（ペイン名は 3 章の想定された停止として維持する）。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
 
 ## ランタイムごとの違い
 
