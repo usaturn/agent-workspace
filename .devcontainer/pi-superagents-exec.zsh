@@ -579,6 +579,7 @@ for (const item of wanted) {
                 : item.id;
             if (!has(defined, provider.id, target)) {
                 failure.cause = "no-such-model";
+                failure.refreshable = typeof provider.refreshModels === "function";
             } else if (!(await runtime.checkAuth(provider.id))) {
                 failure.cause = "no-credentials";
             } else if (target !== item.id) {
@@ -648,6 +649,14 @@ const explain = (failure) => {
                 "models.json に provider の定義を反映する setup スクリプトを実行するか、tier 設定を直してください。",
             ];
         case "no-such-model":
+            if (failure.refreshable) {
+                return [
+                    `provider "${providerId}" にモデル "${id}" がありません（Pi の同梱のカタログにも、保存済みのカタログ（models-store.json）にも、models.json にもありません）。`,
+                    `保存済みのカタログが古い可能性があります。pi update --models でカタログを更新してから、pi --list-models ${providerId} で確かめてください。`,
+                    "カタログを更新しても無ければ、ID を確かめて tier 設定を直すか、Pi を更新してください。",
+                    "models.json で定義するモデルなら、setup スクリプトで定義を反映してください。",
+                ];
+            }
             return [
                 `provider "${providerId}" にモデル "${id}" がありません（Pi のモデルカタログにも models.json にもありません）。`,
                 `pi --list-models ${providerId} で ID を確かめて tier 設定を直すか、Pi を更新してください。`,

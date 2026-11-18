@@ -160,9 +160,21 @@ Cause = Literal[
     "response_extraction",
     "unknown",
 ]
-Repair = Literal["setup_pi_superagents", "install_opendesign_go_reasoning", "setup_provider", "forward_env"]
+Repair = Literal[
+    "setup_pi_superagents",
+    "install_opendesign_go_reasoning",
+    "setup_provider",
+    "forward_env",
+    "refresh_pi_models",
+]
 NextAction = Literal[
-    "run_setup", "forward_env", "provide_credential", "install_bwrap", "update_pi", "inspect_launcher"
+    "run_setup",
+    "forward_env",
+    "provide_credential",
+    "install_bwrap",
+    "update_pi",
+    "inspect_launcher",
+    "refresh_pi_models",
 ]
 
 

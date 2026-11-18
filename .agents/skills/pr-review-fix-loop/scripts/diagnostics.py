@@ -39,9 +39,21 @@ Cause = Literal[
     "unknown",
 ]
 DiagnosticItem = Literal["stdout", "stderr", "exit_code", "reported_state"]
-Repair = Literal["setup_pi_superagents", "install_opendesign_go_reasoning", "setup_provider", "forward_env"]
+Repair = Literal[
+    "setup_pi_superagents",
+    "install_opendesign_go_reasoning",
+    "setup_provider",
+    "forward_env",
+    "refresh_pi_models",
+]
 NextAction = Literal[
-    "run_setup", "forward_env", "provide_credential", "install_bwrap", "update_pi", "inspect_launcher"
+    "run_setup",
+    "forward_env",
+    "provide_credential",
+    "install_bwrap",
+    "update_pi",
+    "inspect_launcher",
+    "refresh_pi_models",
 ]
 
 
@@ -320,6 +332,8 @@ _PROVIDER_SETUP_SCRIPT = re.compile(r"zsh\s+scripts/(setup_pi_[a-z_]+\.zsh)\b")
 _NOT_PROVIDER_SETUP_SCRIPTS = frozenset({"setup_pi_superagents.zsh", "setup_pi_provider.zsh"})
 _BWRAP_MISSING = "bwrap (bubblewrap) が見つかりません"
 _UPDATE_PI = "Pi を更新してください"
+# 取り直せる provider の不足を述べる 1 行目（pi-superagents-exec.zsh の案内）にだけある語
+_CATALOG_SHORTAGE = "保存済みのカタログ（models-store.json）にも"
 
 
 def launcher_preflight(
@@ -377,8 +391,10 @@ def launcher_preflight(
             if name not in _NOT_PROVIDER_SETUP_SCRIPTS and script.is_file() and not script.is_symlink():
                 repair, setup_script = "setup_provider", name
                 break
+    elif _CATALOG_SHORTAGE in stderr:
+        repair = "refresh_pi_models"
     if repair is not None:
-        next_action: NextAction = "run_setup"
+        next_action: NextAction = "refresh_pi_models" if repair == "refresh_pi_models" else "run_setup"
     elif _BWRAP_MISSING in stderr:
         next_action = "install_bwrap"
     elif _UPDATE_PI in stderr:
