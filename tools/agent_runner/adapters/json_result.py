@@ -25,16 +25,19 @@ object keeps the usual selection. A closed inline code span or a closed code
 fence with an explicit non-JSON language is an example: a malformed container
 inside it does not reject the response and an object nested in that broken
 container is not rescued, while a valid object inside the example remains a
-normal candidate. Inside an example, when a broken object or a malformed wrapper
-does not close before the example ends, its range is read again with quotes
-paired only within their own line, so an inch mark or an apostrophe does not
-swallow a later independent result in the same example. Scanning outside
-examples is unchanged. Inside an example neither line-comment
-extension applies: a
-``//`` after ``]`` or ``}`` does not start a comment and a separator does not
-skip one. A code fence may also open on a list item line, after one
-bullet or ordered marker; the item's content column bounds its closing
-lines, and a line carrying a list marker never closes a fence.
+normal candidate. Inside an example, when a broken object or a malformed
+wrapper does not close before the example ends, its range is read again with
+quotes paired only within their own line, so an inch mark or an apostrophe
+does not swallow a later independent result in the same example. The re-read
+range is used only when the next non-whitespace character after it starts
+another object candidate or reaches the end of the example, so an object
+nested inside the broken example stays unrecovered. Outside an example, quote
+spans still cross lines and no quote re-read happens. Inside an example
+neither line-comment extension applies: a ``//`` after ``]`` or ``}`` does not
+start a comment and a separator does not skip one. A code fence may also open
+on a list item line, after one bullet or ordered marker; the item's content
+column bounds its closing lines, and a line carrying a list marker never
+closes a fence.
 """
 
 import json
@@ -163,6 +166,23 @@ def _object_candidate(text: str, index: int, *, layout: bool = False) -> bool:
         while index < len(text) and text[index] in _JSON_WHITESPACE:
             index += 1
     return index == len(text) or text[index] in '"}'
+
+
+def _independent_after(text: str, end: int, limit: int) -> bool:
+    """Return whether an independent object starts after a re-read range.
+
+    The range read again with line-local quotes may close before a later line
+    that the first scan kept inside a line-spanning string. Such a range is
+    used only when the next non-whitespace character after it starts another
+    object candidate or reaches *limit*: that is the shape of a broken example
+    followed by an independent result. When a key, comma, or prose follows,
+    the first scan read the text more faithfully and the later object is
+    nested inside the broken example, so it must not be rescued as a result.
+    """
+    position = end
+    while position < limit and text[position].isspace():
+        position += 1
+    return position >= limit or (text[position] == "{" and _object_candidate(text, position))
 
 
 def _first_object(value: object) -> dict[str, object] | None:
@@ -515,9 +535,9 @@ def _lexical_span_end(
     on its own line and is no span at all when that line holds none: JSON
     strings cannot contain a newline, so the example re-read treats an
     unpaired quote as ordinary text instead of letting it hide the rest of
-    the example. The escape rule is unchanged; only the search for the
-    closing quote stops at the newline, or at *limit* when there is none.
-    Line and block comments ignore *line_quotes*.
+    the example. An escape (a backslash) still skips the next character; only
+    the search for the closing quote stops at the newline, or at *limit* when
+    there is none. Line and block comments ignore *line_quotes*.
     """
     character = text[index]
     if character in "\"'":
@@ -821,15 +841,20 @@ def _container_extent(
     read once more with *line_comments* false: the closer hidden by the line
     comment then ends the container, so a code-like fragment in prose does not
     swallow a later independent result. A result hidden inside a comment keeps
-    the rejection, and the second read cannot trigger another fallback.
+    the rejection, and the second read cannot trigger another line-comment
+    re-read; inside an example it can still be followed by a quote re-read.
 
     When *in_example* is true — the range starts inside an explicit example —
     a container still open at *limit* is read once more with *line_quotes*
     true, so an unpaired quote on one line does not hide the rest of the
     example. The line-comment re-read is judged first and each re-read happens
-    at most once, inheriting the other rule from the scan it replaces, so a
-    call scans at most three times. A range outside an example keeps the
-    quote spans that cross lines.
+    at most once, so a line-comment re-read can be followed by a quote re-read
+    inside an example and a call scans at most three times. The quote re-read
+    is used only when the next non-whitespace character after it starts
+    another object candidate or reaches the end of the example; otherwise the
+    first scan's extent is kept, so an object nested inside the broken example
+    stays unrecovered. A range outside an example keeps the quote spans that
+    cross lines.
     """
     decoder = json.JSONDecoder()
     closers: list[str] = []
@@ -903,7 +928,7 @@ def _container_extent(
             line_quotes=line_quotes,
         )
     if closers and in_example and not line_quotes:
-        return _container_extent(
+        reread = _container_extent(
             text,
             index,
             limit,
@@ -913,6 +938,8 @@ def _container_extent(
             in_example=True,
             line_quotes=True,
         )
+        if reread.end < limit and _independent_after(text, reread.end, limit):
+            return reread
     return _ContainerExtent(end, contains_object, contains_example)
 
 
@@ -927,7 +954,11 @@ def _object_extent(text: str, index: int, limit: int, *, line_quotes: bool = Fal
     This is called only for an object inside an explicit example. When the
     braces do not close before *limit*, the range is read once more with
     *line_quotes* true, so a quote unpaired on its line cannot hide the rest
-    of the example; a still-unclosed object then ends at *limit*.
+    of the example. The re-read range is used only when the next
+    non-whitespace character after it starts another object candidate or
+    reaches *limit*; otherwise the object still ends at *limit*, so an object
+    nested inside the broken example stays unrecovered and a still-unclosed
+    object also ends at *limit*.
     """
     depth = 0
     position = index
@@ -951,7 +982,10 @@ def _object_extent(text: str, index: int, limit: int, *, line_quotes: bool = Fal
         position += 1
     if line_quotes:
         return limit
-    return _object_extent(text, index, limit, line_quotes=True)
+    reread = _object_extent(text, index, limit, line_quotes=True)
+    if reread < limit and _independent_after(text, reread, limit):
+        return reread
+    return limit
 
 
 def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
@@ -963,10 +997,13 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     rescued. A valid object inside the example is still a candidate, so the
     usual first/last selection is unchanged. Inside an example, when a broken
     object or a malformed wrapper does not close before the example ends, the
-    range is read again with quotes paired only
-    within their own line, so an inch mark or an apostrophe does not swallow a
-    later independent result in the same example. Scanning outside examples is
-    unchanged. JSON fences and fences without a
+    range is read again with quotes paired only within their own line, so an
+    inch mark or an apostrophe does not swallow a later independent result in
+    the same example. The re-read range is used only when the next
+    non-whitespace character after it starts another object candidate or
+    reaches the end of the example, so an object nested inside the broken
+    example stays unrecovered. Outside an example, quote spans still cross
+    lines and no quote re-read happens. JSON fences and fences without a
     language are scanned as results, and a malformed candidate inside one still
     rejects the response. Scan text is consumed one decoded JSON container at a
     time, so a delimiter inside a decoded string does not start an example.
@@ -1134,11 +1171,14 @@ def json_object(text: str) -> dict[str, object] | None:
     not reject a result outside it, and an object nested in that broken
     candidate is not rescued; a valid object inside the example is still a
     candidate, so the first/last selection is unchanged. Inside an example,
-    when a broken object or a malformed wrapper does not close before the example
-    ends, its range is read again with
-    quotes paired only within their own line, so an inch mark or an apostrophe
-    does not swallow a later independent result in the same example; scanning
-    outside examples is unchanged. JSON fences, fences
+    when a broken object or a malformed wrapper does not close before the
+    example ends, its range is read again with quotes paired only within their
+    own line, so an inch mark or an apostrophe does not swallow a later
+    independent result in the same example. The re-read range is used only
+    when the next non-whitespace character after it starts another object
+    candidate or reaches the end of the example, so an object nested inside
+    the broken example stays unrecovered. Outside an example, quote spans
+    still cross lines and no quote re-read happens. JSON fences, fences
     without a language, and bare object candidates keep the rejection behavior:
     intent is not inferred, so a malformed correction rejects even after a
     complete earlier result. A malformed array or pseudo object wrapper that

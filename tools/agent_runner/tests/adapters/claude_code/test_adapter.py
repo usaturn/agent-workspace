@@ -274,3 +274,20 @@ def test_collect_rejects_broken_correction_in_fence_after_unclosed_array_line(co
     assert outcome.receipt is not None
     assert outcome.receipt.status == "response_failed"
     assert outcome.receipt.payload is None
+
+
+def test_collect_rejects_result_nested_after_line_spanning_string_in_example(context: AdapterContext) -> None:
+    done: dict[str, object] = {
+        "status": "DONE",
+        "commit": None,
+        "changed_files": [],
+        "commands": [],
+        "concerns": [],
+        "incomplete": [],
+        "retained_paths": [],
+    }
+    text = 'Example:\n\n```text\n{"a": "line one }\nline two", "inner": ' + json.dumps(done) + ' 27"\n}\n```\n'
+    outcome = _collect(context, _result(text))
+    assert outcome.receipt is not None
+    assert outcome.receipt.status == "response_failed"
+    assert outcome.receipt.payload is None
