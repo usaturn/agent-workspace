@@ -25,22 +25,22 @@ object keeps the usual selection. A closed inline code span or a closed code
 fence with an explicit non-JSON language is an example: a malformed container
 inside it does not reject the response and an object nested in that broken
 container is not rescued, while a valid object inside the example remains a
-normal candidate. Inside an example, when a broken object or a malformed
-wrapper does not close before the example ends and the scan ended inside a
-quote span whose closing quote is missing, its range is read again with
-quotes paired only within their own line, so an inch mark or an apostrophe
-does not swallow a later independent result in the same example. When every
-quote is paired, the open range is caused by a bracket and no quote re-read
-happens, so an object inside a line-spanning quoted value stays unrecovered.
-The re-read range is used only when the next non-whitespace character after
-it starts another object candidate or reaches the end of the example, so an
-object nested inside the broken example stays unrecovered. Outside an
-example, quote spans still cross lines and no quote re-read happens. Inside
-an example neither line-comment extension applies: a ``//`` after ``]`` or ``}`` does not
-start a comment and a separator does not skip one. A code fence may also open
-on a list item line, after one bullet or ordered marker; the item's content
-column bounds its closing lines, and a line carrying a list marker never
-closes a fence.
+normal candidate. Inside an example, a broken object or malformed wrapper that
+stays open to the end of the example because of an unpaired double quote (an
+inch mark or a forgotten closing quote) is read again with quotes paired only
+within their own line, so the quote does not swallow a later independent
+result in the same example. The re-read range is used only when an object
+candidate starts right after it, that candidate's brace was hidden only
+because the unpaired quote ran to the end or closed at the candidate's own
+first quote, and the broken range has no single quote or triple quote, whose
+strings an unpaired double quote cannot be told apart from; otherwise the
+example is skipped to its end, so a sample inside a quoted value or nested in
+the broken example is not rescued. Outside an example, quote spans still cross
+lines and no quote re-read happens. Inside an example neither line-comment
+extension applies: a ``//`` after ``]`` or ``}`` does not start a comment and a
+separator does not skip one. A code fence may also open on a list item line,
+after one bullet or ordered marker; the item's content column bounds its
+closing lines, and a line carrying a list marker never closes a fence.
 """
 
 import json
@@ -171,25 +171,44 @@ def _object_candidate(text: str, index: int, *, layout: bool = False) -> bool:
     return index == len(text) or text[index] in '"}'
 
 
-def _independent_after(text: str, end: int, limit: int) -> bool:
-    """Return whether a re-read range is followed by an independent object.
+def _reread_frees_result(text: str, start: int, end: int, limit: int, quote_spans: list[tuple[int, int]]) -> bool:
+    """Return whether a line-local quote re-read ending at *end* may be used.
 
-    The caller re-reads a range only when the first scan ended inside a quote
-    span whose closing quote is missing. This check keeps that re-read from
-    being used when the text after it does not look like a later result. Such
-    a range is used only when the next non-whitespace character after it
-    starts another object candidate or reaches *limit*: that is the shape of a
-    broken example followed by an independent result. When a key, comma, or
-    prose follows, the first scan read the text more faithfully and the later
-    object is nested inside the broken example, so it must not be rescued as a
-    result. A next object candidate alone does not prove independence: it may
-    sit inside a quoted value the first scan kept line-spanning, which is why
-    the caller also requires that unpaired quote.
+    The caller re-reads the broken range starting at *start* only after its
+    scan ran into an unpaired quote; *quote_spans* are the ``(start, end)``
+    quote spans of that scan. The re-read moves the end of the range forward
+    to *end*, and the text after it becomes visible to the normal scan, so the
+    re-read is used only for the shape of a stray quote followed by an
+    independent result:
+
+    - the broken range from *start* to *end* has no single quote and no
+      triple quote: with those strings in the range, an unpaired double quote
+      cannot be told apart from the delimiter of another string style;
+    - the next non-whitespace character after *end* starts an object
+      candidate, or nothing follows before *limit*: a key, a comma, or prose
+      after the range means the later object belongs to the broken example;
+    - that candidate's ``{`` was hidden in the scan by a quote span that
+      either never closed or closed at the candidate's own first quote. Only
+      then did the stray quote hide the candidate; a candidate inside a quote
+      span that closes later, or one visible to the scan as a nested object,
+      is part of the broken example and is not rescued.
     """
+    if end >= limit or "'" in text[start:end] or '"""' in text[start:end]:
+        return False
     position = end
     while position < limit and text[position].isspace():
         position += 1
-    return position >= limit or (text[position] == "{" and _object_candidate(text, position))
+    if position >= limit:
+        return True
+    if text[position] != "{" or not _object_candidate(text, position):
+        return False
+    first = position + 1
+    while first < limit and text[first] in _JSON_WHITESPACE:
+        first += 1
+    return any(
+        begin < position < stop and (stop - 1 == first or (stop == limit and text[limit - 1] != text[begin]))
+        for begin, stop in quote_spans
+    )
 
 
 def _first_object(value: object) -> dict[str, object] | None:
@@ -852,19 +871,14 @@ def _container_extent(
     re-read; inside an example it can still be followed by a quote re-read.
 
     When *in_example* is true — the range starts inside an explicit example —
-    a container still open at *limit* is read once more with *line_quotes*
-    true, so an unpaired quote on one line does not hide the rest of the
-    example. The quote re-read happens only when that scan ended inside a
-    quote span whose closing quote is missing; when every quote is paired, the
-    open range is caused by a bracket, so an object inside a line-spanning
-    quoted value is not rescued. The line-comment re-read is judged first and
-    each re-read happens at most once, so a line-comment re-read can be
-    followed by a quote re-read inside an example and a call scans at most
-    three times. The quote re-read is used only when the next non-whitespace
-    character after it starts another object candidate or reaches the end of
-    the example; otherwise the first scan's extent is kept, so an object
-    nested inside the broken example stays unrecovered. A range outside an
-    example keeps the quote spans that cross lines.
+    a container that stays open at *limit* while its scan ran into an unpaired
+    quote is read once more with *line_quotes* true, and the re-read extent is
+    used only when :func:`_reread_frees_result` accepts it; otherwise the
+    scan's extent is kept. When every quote is paired, the open range is
+    caused by a bracket and no quote re-read happens. The line-comment re-read
+    is judged first and each re-read happens at most once, so a call scans at
+    most three times. A range outside an example keeps the quote spans that
+    cross lines.
     """
     decoder = json.JSONDecoder()
     closers: list[str] = []
@@ -873,6 +887,7 @@ def _container_extent(
     used_line_comment = False
     object_in_comment = False
     unpaired_quote = False
+    quote_spans: list[tuple[int, int]] = []
     position = index
     previous = ""
     end = limit
@@ -890,8 +905,10 @@ def _container_extent(
             line_quotes=line_quotes,
         )
         if span_end is not None:
-            if character in "\"'" and span_end == limit and text[limit - 1] != character:
-                unpaired_quote = True
+            if character in "\"'":
+                quote_spans.append((position, span_end))
+                if span_end == limit and text[limit - 1] != character:
+                    unpaired_quote = True
             span_object = _span_contains_object(text, position, span_end)
             contains_object = contains_object or span_object
             if character != "/":
@@ -951,7 +968,7 @@ def _container_extent(
             in_example=True,
             line_quotes=True,
         )
-        if reread.end < limit and _independent_after(text, reread.end, limit):
+        if _reread_frees_result(text, index, reread.end, limit, quote_spans):
             return reread
     return _ContainerExtent(end, contains_object, contains_example)
 
@@ -965,27 +982,25 @@ def _object_extent(text: str, index: int, limit: int, *, line_quotes: bool = Fal
     result. An unterminated object ends at *limit*.
 
     This is called only for an object inside an explicit example. When the
-    braces do not close before *limit* and the scan ended inside a quote span
-    whose closing quote is missing, the range is read once more with
-    *line_quotes* true, so a quote unpaired on its line cannot hide the rest
-    of the example. When every quote is paired, the open range is caused by a
-    bracket and no quote re-read happens, so an object inside a line-spanning
-    quoted value stays unrecovered. The re-read range is used only when the
-    next non-whitespace character after it starts another object candidate or
-    reaches *limit*; otherwise the object still ends at *limit*, so an object
-    nested inside the broken example stays unrecovered and a still-unclosed
-    object also ends at *limit*.
+    braces do not close before *limit* and the scan ran into an unpaired
+    quote, the range is read once more with *line_quotes* true, and the
+    re-read end is used only when :func:`_reread_frees_result` accepts it.
+    Otherwise, including when every quote is paired, the object ends at
+    *limit*.
     """
     depth = 0
     position = index
     previous = ""
     unpaired_quote = False
+    quote_spans: list[tuple[int, int]] = []
     while position < limit:
         character = text[position]
         span_end = _lexical_span_end(text, position, limit, previous=previous, line_quotes=line_quotes)
         if span_end is not None:
-            if character in "\"'" and span_end == limit and text[limit - 1] != character:
-                unpaired_quote = True
+            if character in "\"'":
+                quote_spans.append((position, span_end))
+                if span_end == limit and text[limit - 1] != character:
+                    unpaired_quote = True
             if character != "/":
                 previous = character
             position = span_end
@@ -1003,7 +1018,7 @@ def _object_extent(text: str, index: int, limit: int, *, line_quotes: bool = Fal
         return limit
     if unpaired_quote:
         reread = _object_extent(text, index, limit, line_quotes=True)
-        if reread < limit and _independent_after(text, reread, limit):
+        if _reread_frees_result(text, index, reread, limit, quote_spans):
             return reread
     return limit
 
@@ -1015,21 +1030,15 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
     language is an example: a malformed object candidate inside it does not
     reject the response, and an object nested in that broken candidate is not
     rescued. A valid object inside the example is still a candidate, so the
-    usual first/last selection is unchanged. Inside an example, when a broken
-    object or a malformed wrapper does not close before the example ends and
-    the scan ended inside a quote span whose closing quote is missing, the
-    range is read again with quotes paired only within their own line, so an
-    inch mark or an apostrophe does not swallow a later independent result in
-    the same example. When every quote is paired, the open range is caused by
-    a bracket and no quote re-read happens, so an object inside a
-    line-spanning quoted value stays unrecovered. The re-read range is used
-    only when the next non-whitespace character after it starts another object
-    candidate or reaches the end of the example, so an object nested inside
-    the broken example stays unrecovered. Outside an example, quote spans
-    still cross lines and no quote re-read happens. JSON fences and fences
-    without a language are scanned as results, and a malformed candidate
-    inside one still rejects the response. Scan text is consumed one decoded JSON container at a
-    time, so a delimiter inside a decoded string does not start an example.
+    usual first/last selection is unchanged. Inside an example, a broken
+    object or malformed wrapper that stays open because of an unpaired quote
+    may end at the end of its line instead (see the module docstring and
+    :func:`_reread_frees_result`), so a stray quote does not swallow a later
+    independent result in the same example. JSON fences and fences without a
+    language are scanned as results, and a malformed candidate inside one
+    still rejects the response. Scan text is consumed one decoded JSON
+    container at a time, so a delimiter inside a decoded string does not start
+    an example.
 
     A successful object decode is consumed whole, including an empty object; a
     successful array is consumed whole too, except that the first policy reads
@@ -1193,21 +1202,11 @@ def json_object(text: str) -> dict[str, object] | None:
     language is an example. A malformed object candidate inside an example does
     not reject a result outside it, and an object nested in that broken
     candidate is not rescued; a valid object inside the example is still a
-    candidate, so the first/last selection is unchanged. Inside an example,
-    when a broken object or a malformed wrapper does not close before the
-    example ends and the scan ended inside a quote span whose closing quote is
-    missing, its range is read again with quotes paired only within their own
-    line, so an inch mark or an apostrophe does not swallow a later
-    independent result in the same example. When every quote is paired, the
-    open range is caused by a bracket and no quote re-read happens, so an
-    object inside a line-spanning quoted value stays unrecovered. The re-read
-    range is used only when the next non-whitespace character after it starts
-    another object candidate or reaches the end of the example, so an object
-    nested inside the broken example stays unrecovered. Outside an example,
-    quote spans still cross lines and no quote re-read happens. JSON fences,
-    fences without a language, and bare object candidates keep the rejection
-    behavior:
-    intent is not inferred, so a malformed correction rejects even after a
+    candidate, so the first/last selection is unchanged. Inside an example, a
+    stray quote in a broken object does not swallow a later independent
+    result, under the conditions in the module docstring. JSON fences, fences
+    without a language, and bare object candidates keep the rejection
+    behavior: intent is not inferred, so a malformed correction rejects even after a
     complete earlier result. A malformed array or pseudo object wrapper that
     contains a result candidate is rejected as a broken result container; one
     without a candidate is skipped, but scanning still stops at the end of an
