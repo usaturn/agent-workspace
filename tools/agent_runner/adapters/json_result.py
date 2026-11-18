@@ -32,8 +32,8 @@ quote does not swallow a later independent result in the same example. The
 re-read range is used only when an object candidate starts right after it,
 that candidate's brace was hidden only because the unpaired quote ran to the
 end or closed at the candidate's own first quote, the quote that opened the
-hiding span does not start a key or value string (the non-whitespace character
-before it is not ``{``, ``[``, ``,``, or ``:``), and the broken range has no
+hiding span directly follows a letter or digit, as an inch mark or a shifted
+closing quote does, and the broken range has no
 single quote or triple quote, whose strings an unpaired double quote cannot be
 told apart from; otherwise the example is skipped to its end, so a sample
 inside a quoted value or nested in the broken example is not rescued. Outside
@@ -193,12 +193,12 @@ def _reread_frees_result(text: str, start: int, end: int, limit: int, quote_span
       then did the stray quote hide the candidate; a candidate inside a quote
       span that closes later, or one visible to the scan as a nested object,
       is part of the broken example and is not rescued;
-    - the quote that opened that span does not start a key or value string:
-      such a quote follows ``{``, ``[``, ``,``, or ``:`` (ignoring
-      whitespace) and is the beginning of a real string, so a sample it hides
-      is not rescued. The stray quote the re-read recovers follows a word or a
-      number, like an inch mark. A quote with no such character before it in
-      the broken range does not count either.
+    - the quote that opened that span directly follows a letter or digit,
+      the way an inch mark or a shifted closing quote does. Any other
+      position, including after whitespace, a comment, a closed string,
+      ``=``, ``{``, ``[``, ``,``, or ``:``, may be the start of a real string,
+      so a sample it hides is not rescued. A quote with no such character
+      before it in the broken range does not count either.
     """
     if end >= limit or "'" in text[start:end] or '"""' in text[start:end]:
         return False
@@ -215,22 +215,20 @@ def _reread_frees_result(text: str, start: int, end: int, limit: int, quote_span
     return any(
         begin < position < stop
         and (stop - 1 == first or (stop == limit and text[limit - 1] != text[begin]))
-        and not _opens_key_or_value_string(text, start, begin)
+        and _follows_word(text, start, begin)
         for begin, stop in quote_spans
     )
 
 
-def _opens_key_or_value_string(text: str, start: int, begin: int) -> bool:
-    """Return whether the quote at *begin* starts a key or value string.
+def _follows_word(text: str, start: int, begin: int) -> bool:
+    """Return whether the quote at *begin* directly follows a letter or digit.
 
-    The quote starts a string when the non-whitespace character before it, at
-    or after *start*, is ``{``, ``[``, ``,``, or ``:``. A quote with no such
-    character in the range does not count.
+    The stray quote the re-read recovers is an inch mark or a shifted closing
+    quote, so a letter or digit follows it with no whitespace between. A quote
+    at or before *start*, or one after any other character, may be the start
+    of a real string and does not count.
     """
-    position = begin - 1
-    while position >= start and text[position].isspace():
-        position -= 1
-    return position >= start and text[position] in "{[,:"
+    return begin - 1 >= start and text[begin - 1].isalnum()
 
 
 def _first_object(value: object) -> dict[str, object] | None:

@@ -303,7 +303,7 @@ def test_collect_rejects_sample_inside_line_spanning_quoted_value_in_example(con
         "incomplete": [],
         "retained_paths": [],
     }
-    text = 'Example:\n\n```text\n{"note": \'本文 }\n' + json.dumps(done) + '\n以上\', "size": 27"\n```\n'
+    text = 'Example:\n\n```text\n{"note": /* 注記 */ "本文 }\n' + json.dumps(done) + '\n以上", "size": 27"\n```\n'
     outcome = _collect(context, _result(text))
     assert outcome.receipt is not None
     assert outcome.receipt.status == "response_failed"
