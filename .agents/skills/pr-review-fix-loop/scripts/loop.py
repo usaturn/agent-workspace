@@ -628,12 +628,14 @@ def git_output(root: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-# 修復に使える provider の setup スクリプト（setup_pi_superagents.zsh・setup_pi_provider.zsh は別の修復で扱う）
-_SETUP_PROVIDER_SCRIPT = re.compile(r"setup_pi_[a-z_]+\.zsh")
-_NOT_PROVIDER_SCRIPTS = frozenset({"setup_pi_superagents.zsh", "setup_pi_provider.zsh"})
 _REPAIR_TIMEOUT_SECONDS = 600.0
 _PROBE_TIMEOUT_SECONDS = 60.0
 _BWRAP_MISSING = "bwrap (bubblewrap) が見つかりません"
+
+
+def _with_keys_sources() -> tuple[Path, ...]:
+    """with_keys が資格情報を補う読み元（個人設定の隣の keys.env と ~/.zshrc）。"""
+    return (resolve_config_path().parent / "keys.env", Path.home() / ".zshrc")
 
 
 def child_environment(config: Config, agents: Iterable[str], overrides: Mapping[str, Sequence[str]]) -> dict[str, str]:
@@ -644,10 +646,7 @@ def child_environment(config: Config, agents: Iterable[str], overrides: Mapping[
         if agent_config is not None:
             names.update(agent_config.env)
         names.update(overrides.get(agent, ()))
-    personal = resolve_config_path()
-    environment, _ = with_keys.fill_environment(
-        os.environ, names, (personal.parent / "keys.env", Path.home() / ".zshrc")
-    )
+    environment, _ = with_keys.fill_environment(os.environ, names, _with_keys_sources())
     return environment
 
 
@@ -2011,7 +2010,7 @@ def _repair_targets(run: RunRecord, cycle: CycleRecord) -> list[RepairTarget]:
     return targets
 
 
-def _repair_argv(run: RunRecord, repair: str, setup_script: str | None) -> list[str] | None:
+def _repair_argv(run: RunRecord, repair: str, setup_script: str | None, *, launcher: str | None) -> list[str] | None:
     """修復の許可リストから argv を作る。実行の直前にも条件を確かめ、使えなければ None。"""
     if repair == "setup_pi_superagents":
         return ["zsh", "scripts/setup_pi_superagents.zsh"]
@@ -2023,9 +2022,9 @@ def _repair_argv(run: RunRecord, repair: str, setup_script: str | None) -> list[
         return ["install", "-m", "0644", ".devcontainer/pi-opendesign-go-reasoning.ts", str(target)]
     if repair == "setup_provider":
         if (
-            setup_script is None
-            or _SETUP_PROVIDER_SCRIPT.fullmatch(setup_script) is None
-            or setup_script in _NOT_PROVIDER_SCRIPTS
+            launcher is None
+            or setup_script is None
+            or not diagnostics.is_provider_setup_script(setup_script, launcher=launcher)
         ):
             return None
         path = Path(run.tool_root) / "scripts" / setup_script
@@ -2037,18 +2036,26 @@ def _repair_argv(run: RunRecord, repair: str, setup_script: str | None) -> list[
     return None
 
 
-def _catalog_refresh_environment(config: Config, run: RunRecord, agent: str) -> dict[str, str] | None:
-    """``pi update --models`` を実行する、probe と同じ担当の環境。
+def _agent_pi_environment(
+    config: Config, run: RunRecord, agent: str, *, extra_names: Sequence[str] = ()
+) -> dict[str, str] | None:
+    """``pi update --models`` と、担当の環境で実行する provider の setup の環境。
 
-    カタログの書き換え先が利用者の許可した ``<HOME>/.pi/agent/models-store.json`` の中に
-    あるときだけ環境を返す。担当の環境に ``HOME`` が無い、または agent dir
-    （``PI_CODING_AGENT_DIR`` があれば、Pi と同じく ``~``・``~/`` を ``HOME`` へ展開したもの、
-    無ければ ``HOME/.pi/agent``）が ``HOME/.pi/agent`` でないときは ``None``。
+    書き換え先が利用者の許可した ``<HOME>/.pi/agent`` の中にあるときだけ環境を返す。担当の環境に
+    ``HOME`` が無い、または agent dir（``PI_CODING_AGENT_DIR`` があれば、Pi と同じく ``~``・``~/``
+    を ``HOME`` へ展開したもの、無ければ ``HOME/.pi/agent``）が ``HOME/.pi/agent`` でないときは ``None``。
+    ``extra_names`` は担当の ``env`` に無くても ``child_environment`` と同じ読み元から補い、返す環境に
+    足す（``agent_environment`` は担当の ``env`` の名前だけを転送するため）。
     """
     agent_config = config.agents.get(agent)
     if agent_config is None:
         return None
-    environment = agent_environment(child_environment(config, [agent], run.env_overrides), agent_config)
+    names = [*run.env_overrides.get(agent, ()), *extra_names]
+    ambient = child_environment(config, [agent], {**run.env_overrides, agent: names})
+    environment = agent_environment(ambient, agent_config)
+    for name in extra_names:
+        if ambient.get(name):
+            environment[name] = ambient[name]
     home = environment.get("HOME", "")
     if not home:
         return None
@@ -2178,11 +2185,21 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 target.next_action = None
                 target.probes = probes
                 return
-            argv = _repair_argv(run, repair_name, setup_script)
+            agent_config = config.agents.get(target.agent)
+            launcher = Path(agent_config.command[0]).name if agent_config is not None else None
+            argv = _repair_argv(run, repair_name, setup_script, launcher=launcher)
+            credentials = (
+                diagnostics.PROVIDER_SETUP_EXCEPTIONS.get((launcher, setup_script))
+                if repair_name == "setup_provider" and launcher is not None and setup_script is not None
+                else None
+            )
             environment: Mapping[str, str] | None = os.environ
             if repair_name == "refresh_pi_models":
                 # 失敗した担当が実際に読むカタログを更新するため、probe と同じ担当の環境で実行する
-                environment = _catalog_refresh_environment(config, run, target.agent)
+                environment = _agent_pi_environment(config, run, target.agent)
+            elif credentials is not None:
+                # setup_pi.zsh の書き先を probe・レビュアーが読む models.json に合わせる
+                environment = _agent_pi_environment(config, run, target.agent, extra_names=credentials)
             if argv is None or environment is None:
                 _complete_repair(
                     run_dir,
@@ -2191,6 +2208,18 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                     state="unavailable",
                     exit_code=None,
                     next_action=target.preflight.next_action,
+                    started=started,
+                )
+                _fail_target(target, record.next_action, probes)
+                return
+            if any(not environment.get(name) for name in credentials or ()):
+                _complete_repair(
+                    run_dir,
+                    run,
+                    record,
+                    state="failed",
+                    exit_code=None,
+                    next_action="provide_credential",
                     started=started,
                 )
                 _fail_target(target, record.next_action, probes)
