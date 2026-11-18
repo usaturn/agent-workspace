@@ -28,10 +28,11 @@ devin ランタイム（Devin CLI）
 
 ``--process-model daemon`` は、``devin`` コマンドが共有するバックグラウンドの
 daemon の中で agent を動かす。daemon が無ければ、それを必要とした Devin が
-自分で起動する。runner の Devin が daemon を使う起動の形だと、daemon は
-runner の Devin の子孫として観測される。runner は担当の CLI の本体が終わった後、
-観測した子孫を SIGTERM → SIGKILL で止めるため、担当の終了時に runner の
-後片付けが daemon を止める（``tools/agent_runner/process.py`` の ``_Tree``・
+自分で起動する。runner の Devin が、daemon が無く自分で起動したときは、
+daemon は runner の Devin の子孫として観測される。既にある daemon に接続した
+場合は子孫にならない。runner は担当の CLI の本体が終わった後、観測した子孫を
+SIGTERM → SIGKILL で止めるため、担当の終了時に runner の後片付けが、担当が
+起動した daemon を止める（``tools/agent_runner/process.py`` の ``_Tree``・
 ``_stop``。Issue #1071）。その daemon に相乗りしていたほかの Devin（別の
 runner の担当、利用者が対話で起動した ``devin``）は出力なしで終わる。相乗りして
 いた runner の Devin は終了コード 1 で終わって ``response_failed`` になる
@@ -45,8 +46,9 @@ daemon を起動した Devin が普通に終わっただけでは daemon は止�
 起動も利用もしない。runner の Devin が daemon を使わなければ、後片付けが止める
 daemon は無く、ほかの daemon の停止にも巻き込まれない。対話で起動する
 ``devin`` の設定は変えない。``--process-model`` を付けないときの daemon の
-利用有無は 2026-11-17 と 2026-11-18 の観測の間で変わったため、adapter は
-常に ``in-process`` を明示する（「共有のバックグラウンドのプロセス」の節）。
+利用有無は 2026-11-17 と 2026-11-18 の観測の間で変わった。adapter は
+PR #1070 から常に ``in-process`` を明示するので、既定に依存しない
+（「共有のバックグラウンドのプロセス」の節）。
 
 ``command``・``args`` に ``--process-model``・``--cloud`` を書かない。
 ``--process-model`` を書くと、adapter が付ける値と重複して CLI が起動を拒否する
@@ -153,7 +155,7 @@ in-process の観測（3000.13.4）
 - A の終了で daemon は止まらなかった（B の終了後もセッション 0 件で
   動いていた）ため、B の実行中の ``devin daemon shutting down`` は
   観測できなかった。巻き込まれないことは、B が daemon を使っていない
-  ことで判定した。A の daemon は runner の外で起動した A の子であり、
+  ことで判定した。A の daemon は runner の外で起動した A の子孫であり、
   runner の担当（B）の子孫ではないので、runner の後片付けの対象ではない。
   これは「起動」の節の原因の訂正と矛盾しない（daemon を起動した Devin が
   普通に終わっただけでは daemon は止まらない）
@@ -161,9 +163,10 @@ in-process の観測（3000.13.4）
 共有のバックグラウンドのプロセス
 --------------------------------
 
-2026-11-17〜19 に Issue #1071 の観測をした。方法は probe
+2026-11-18〜19 に Issue #1071 の観測をした。方法は probe
 （``tools.agent_runner.evals.issue_1071_probe``）で runner の CLI を包み、
-runner が送った signal と supervisor の子孫を記録する。起動の例は
+runner が送った signal と supervisor の子孫を記録する。この方法での観測は
+陽性対照と今の adapter の節に限る。起動の例は
 `「期限と保持」 <../interfaces.rst>`_ にある。依頼は ``roles.inspect``
 （``result_shape = "json"``、読み取りだけ）で、``git rev-parse HEAD`` を 1 回
 実行させた。観測の間隔は 10ms、``--linger`` は 3 秒。各試行の直前に
@@ -173,6 +176,7 @@ Issue #1071 の再現（2026-11-17、1 回中 1 回）
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 修正前の adapter（``092fd9c``、``--process-model`` なし）、Devin CLI 3000.13.4。
+probe ではなく、Issue #1062 の調査の timeline・poll と devin のログで観測した。
 
 - runner の Devin（B、session ``acute-hero``、success、約 5 秒）が 12:20:31Z に
   daemon（pid 1125007）を起動した
@@ -236,7 +240,7 @@ setsid した子孫なし。listen なし。
 起動されることは無く、該当しない。対策は ``--process-model in-process``
 （PR #1070 で実装済み）。runner の Devin が daemon を起動も利用もしないので、
 後片付けが止める daemon が無く、ほかの daemon の停止にも巻き込まれない。
-未観測の起動経路は無い。
+devin のほかの agent も同じ ``command`` で起動するので、未観測の起動経路は無い。
 
 既知の制限
 ----------

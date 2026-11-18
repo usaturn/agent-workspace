@@ -126,9 +126,9 @@ runner が送った signal と supervisor の子孫を記録する。起動の�
 
 runner の送信はどの試行も 0 件。listen している socket を持つ子孫（CLI の本体の
 PID 名の socket、relay の起動ごとの TCP の port）は、起動した CLI の本体かその
-親であり、CLI とともに終わり、ほかのクライアントが再利用することは無い。
-担当専用。runner の外の claude が終了時も生きていたことも、巻き込まれていない
-根拠になる。
+親であり、自分の PID 名・起動ごとの port で、CLI とともに終わった。runner の
+送信は受けていない（担当専用）。runner の外の claude が終了時も生きていたことも、
+巻き込まれていない根拠になる。
 
 ヘルプには ``--bg``（バックグラウンドのセッション）と ``claude agents``・
 ``attach``・``stop`` などがある。adapter は ``claude -p ...`` を使い、``--bg`` を

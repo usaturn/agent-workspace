@@ -122,9 +122,9 @@ even if it is already running」）、
 がある。``codex exec --help`` に daemon の選択肢は無い。adapter は
 ``codex exec --json ...`` を使い、daemon の選択肢を使わない。
 
-未観測の起動経路: runner の起動（``codex exec``）には無い。daemon を使う
-TUI・``codex remote-control`` などは adapter が使わない起動経路で、観測して
-いない。
+未観測の起動経路: runner の起動（``codex exec``）には無い。ヘルプに daemon・
+共有 server の選択肢がある TUI・``codex remote-control`` などは adapter が
+使わない起動経路で、観測していない。
 
 制約・既知の限界
 ----------------
