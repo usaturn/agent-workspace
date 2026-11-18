@@ -2381,6 +2381,27 @@ def keep_diagnostic(
     return True
 
 
+def _require_open_pull_at(run_dir: Path, run: RunRecord, cycle: CycleRecord, github: GitHub | None) -> None:
+    """レビューを始める・計画へ進める前に、対象の PR が open でサイクルと同じ HEAD であることを確かめる。
+
+    計画の工程（修正の push と最終化）は取り消せないので、古い HEAD のサイクルを計画へ進めない。
+    """
+    github = github or GitHub()
+    pull = github.pull(run.pr.repository, run.pr.number)
+    if not pull.open:
+        raise LoopError(4, "pr_not_open", f"PR は open ではない（state={pull.state}、merged={pull.merged}）")
+    if pull.head_sha != cycle.head:
+        raise LoopError(
+            4,
+            "head_moved",
+            f"cycle-begin の後に PR の HEAD が {cycle.head[:12]} から {pull.head_sha[:12]} に動いた。"
+            "この run を止め、新しい run で始め直す",
+            next_command=command(
+                "finish", "--run", str(run_dir), "--abort=external: レビュー前に PR の HEAD が動いた"
+            ),
+        )
+
+
 def _review_batch(
     run_dir: Path,
     run: RunRecord,
@@ -2414,19 +2435,7 @@ def _review_batch(
             )
     else:
         github = github or GitHub()
-        pull = github.pull(run.pr.repository, run.pr.number)
-        if not pull.open:
-            raise LoopError(4, "pr_not_open", f"PR は open ではない（state={pull.state}、merged={pull.merged}）")
-        if pull.head_sha != cycle.head:
-            raise LoopError(
-                4,
-                "head_moved",
-                f"cycle-begin の後に PR の HEAD が {cycle.head[:12]} から {pull.head_sha[:12]} に動いた。"
-                "この run を止め、新しい run で始め直す",
-                next_command=command(
-                    "finish", "--run", str(run_dir), "--abort=external: レビュー前に PR の HEAD が動いた"
-                ),
-            )
+        _require_open_pull_at(run_dir, run, cycle, github)
         config = load_review_config(run)
         _apply_env_overrides(config, run)
         if rerun is not None:
@@ -2765,6 +2774,8 @@ def review(
             raise _all_failed(run_dir, entries)
         # 照合の失敗は保存せずに伝える。前の review が保存したサイクルと run を変えない
         _validate_saved_sources(run_dir, run, stage="review")
+        # 照合で止まっている間に PR が変わっていれば、古い HEAD のサイクルを計画へ進めない
+        _require_open_pull_at(run_dir, run, cycle, github)
         cycle.state = "planning"
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)

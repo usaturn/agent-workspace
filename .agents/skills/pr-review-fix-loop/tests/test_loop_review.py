@@ -521,6 +521,40 @@ def test_review_resumed_after_saved_source_check_failure_plans_with_accepted_rev
     assert sorted(adapter.launched) == ["alpha", "beta"]
 
 
+def test_review_resumed_after_the_pr_head_moved_does_not_plan(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    real = loop.review_identity.validate_saved_sources
+    failures = {"left": 1}
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        if failures["left"]:
+            failures["left"] -= 1
+            raise ValueError("照合の失敗の注入")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(loop.review_identity, "validate_saved_sources", flaky)
+    adapter = env.reviewers({"alpha": "success", "beta": "success"})
+
+    with pytest.raises(loop.LoopError) as first:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert (first.value.code, first.value.stage) == (4, "review")
+    assert loop.status(run_dir=run_dir)["next"][-3:] == ["review", "--run", str(run_dir)]
+
+    # 照合で止まっている間に、別の作業が PR の HEAD を進める
+    env.push("照合の失敗の後に HEAD が動いた")
+
+    with pytest.raises(loop.LoopError) as resumed:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert (resumed.value.code, resumed.value.stage) == (4, "head_moved")
+    assert read(run_dir / "cycle-1.json")["state"] == "reviewing"
+    assert read(run_dir / "run.json")["state"] == "running"
+    assert sorted(adapter.launched) == ["alpha", "beta"]
+
+
 def test_review_resumed_before_held_was_saved_does_not_plan(
     loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
