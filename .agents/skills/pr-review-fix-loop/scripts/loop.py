@@ -2032,7 +2032,38 @@ def _repair_argv(run: RunRecord, repair: str, setup_script: str | None) -> list[
         if not path.is_file() or path.is_symlink():
             return None
         return ["zsh", f"scripts/{setup_script}"]
+    if repair == "refresh_pi_models":
+        return ["pi", "update", "--models"]
     return None
+
+
+def _catalog_refresh_environment(config: Config, run: RunRecord, agent: str) -> dict[str, str] | None:
+    """``pi update --models`` を実行する、probe と同じ担当の環境。
+
+    カタログの書き換え先が利用者の許可した ``<HOME>/.pi/agent/models-store.json`` の中に
+    あるときだけ環境を返す。担当の環境に ``HOME`` が無い、または agent dir
+    （``PI_CODING_AGENT_DIR`` があれば、Pi と同じく ``~``・``~/`` を ``HOME`` へ展開したもの、
+    無ければ ``HOME/.pi/agent``）が ``HOME/.pi/agent`` でないときは ``None``。
+    """
+    agent_config = config.agents.get(agent)
+    if agent_config is None:
+        return None
+    environment = agent_environment(child_environment(config, [agent], run.env_overrides), agent_config)
+    home = environment.get("HOME", "")
+    if not home:
+        return None
+    configured = environment.get("PI_CODING_AGENT_DIR")
+    if not configured:
+        agent_dir = Path(home) / ".pi/agent"
+    elif configured == "~":
+        agent_dir = Path(home)
+    elif configured.startswith("~/"):
+        agent_dir = Path(home) / configured[2:]
+    else:
+        agent_dir = Path(configured)
+    if agent_dir.resolve() != (Path(home) / ".pi/agent").resolve():
+        return None
+    return environment
 
 
 def _repair_summary(part: RepairPart) -> dict[str, Any]:
@@ -2148,7 +2179,11 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 target.probes = probes
                 return
             argv = _repair_argv(run, repair_name, setup_script)
-            if argv is None:
+            environment: Mapping[str, str] | None = os.environ
+            if repair_name == "refresh_pi_models":
+                # 失敗した担当が実際に読むカタログを更新するため、probe と同じ担当の環境で実行する
+                environment = _catalog_refresh_environment(config, run, target.agent)
+            if argv is None or environment is None:
                 _complete_repair(
                     run_dir,
                     run,
@@ -2161,7 +2196,7 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 _fail_target(target, record.next_action, probes)
                 return
             exit_code, stderr = run_repair_command(
-                argv, cwd=Path(run.tool_root), env=os.environ, timeout=_REPAIR_TIMEOUT_SECONDS
+                argv, cwd=Path(run.tool_root), env=environment, timeout=_REPAIR_TIMEOUT_SECONDS
             )
             if exit_code is None:
                 _complete_repair(
@@ -2250,6 +2285,11 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
         cause = diagnostics.preflight_cause(preflight) if preflight is not None else None
         probes.append(RepairProbe(exit_code=exit_code, cause=cause))
         last_next = preflight.next_action if preflight is not None else "inspect_launcher"
+        if preflight is not None and preflight.repair == "refresh_pi_models":
+            refreshed = _find_repair(run, _repair_key("refresh_pi_models", None, None))
+            if refreshed is not None and refreshed.state == "succeeded":
+                # カタログを更新してもモデルが無い。再度の更新は勧めず、案内の後段へ回す
+                last_next = "inspect_launcher"
         if preflight is not None and preflight.repair is not None and attempt < 2:
             candidate = _repair_key(preflight.repair, preflight.setup_script, preflight.missing_env)
             if candidate != current and _find_repair(run, candidate) is None:
