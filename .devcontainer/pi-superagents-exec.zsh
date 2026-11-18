@@ -769,8 +769,10 @@ if (failures.length > 0) {
     lines.push(`[${launcher}] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。`, `  tier 設定: ${configFile}`);
     for (const failure of failures) {
         // tier 名の先頭の空白は取り除いて出す（表示だけ。照合には元の名前を使う）。
-        // tier 名で修復の記録の行と同じ形の行を作れないようにする。
-        lines.push("", `  ${failure.tier.replace(/^\s+/u, "")}: ${failure.label}`);
+        // tier 名で修復の記録の行と同じ形の行を作れないようにする。say が空白に置き換える
+        // 制御文字（C0・U+007F・C1）も先頭からまとめて除く。\s だけだと U+0001〜U+0008・
+        // U+000E〜U+001F・U+0085 などが先頭に残り、say の置き換えで空白が戻って記録の行になる。
+        lines.push("", `  ${failure.tier.replace(/^[\s\u0000-\u001f\u007f-\u009f]+/u, "")}: ${failure.label}`);
         if (failure.from) {
             lines.push(
                 `    tier 設定に無いため、pi-superagents が同梱の既定値（${failure.from}）で補う tier です。`,
