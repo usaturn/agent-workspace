@@ -32,16 +32,18 @@ runner の対象の選び方と送る順は変えない。調査用の道具で�
 
 - ``probe``: ``interval``・``linger``・``started_at``・``ended_at``・``runner_exit_code``。
 - ``supervisors``: supervisor ごと（worktree の準備の ``git``・担当の試行・after_run など）。
-  ``pid``・``starttime``・``phase``（直接の子の exe の basename。``git`` なら worktree の準備）・
+  ``pid``・``starttime``・``phase``（直接の子の最新の exe の basename。exec で exe が変わったら
+  それに合わせる。``git`` なら worktree の準備）・
   ``cli``（直接の子の identity）・``cli_last_seen``（最後に見た時刻）。
 - ``processes``: runner に関係する identity ごと。``first_parent``・``pgid``・``sid`` は初めて見たときの値。
   ``comm``・``exe``（basename）・``tokens``（起動の形を表す既知の語。生の argv は保存しない）・
   ``first_seen``・``last_seen``・``listen``（listen している unix の path と tcp の port。観測の間の和集合。
   不明は null）・
   ``supervisor``（属する supervisor の PID。supervisor 自身は自分の PID）・``category``。
-  ``category`` は ``signaled``（runner が signal を送った）・``exited``（signal を受ける前に消えた）・
-  ``unobserved``（送信の記録にだけ出た。一度も観測していなければ signal を受けていてもこちら）・
-  ``outside_runner``（runner が送らず ``--linger`` の後も生きていた）。
+  ``category`` は ``signaled``（runner の送信が成功した。``result`` が ``ok``）・
+  ``exited``（送信が成功しないまま消えた。``ESRCH`` などの送信失敗を含む）・
+  ``unobserved``（送信の記録にだけ出た。一度も観測していなければ送信の成否によらずこちら）・
+  ``outside_runner``（送信が成功せず ``--linger`` の後も生きていた。``EPERM`` などの送信失敗を含む）。
 - ``signals``: supervisor の後片付けに付けられた送信。runner の後片付け（``process._Tree.signal``）の送信は
   probe が観測したかどうかによらずここに入る。``stat`` は送る直前の値（読めなければ null）、``result`` は
   ``ok`` か errno 名、``phase`` は supervisor のフェーズ、``after_cli_exit`` は CLI の本体の終了の後の送信か。
@@ -495,7 +497,10 @@ class _Probe:
     def _update_cli(
         self, supervisor: _Supervisor, snapshot: dict[int, _Stat], children: dict[int, list[int]], now: float
     ) -> None:
-        """直接の子（CLI の本体。git なら worktree の準備）の identity とフェーズを覚える。"""
+        """直接の子（CLI の本体。git なら worktree の準備）の identity とフェーズを覚える。
+
+        フェーズは、同じ identity の exe が exec で変わったら最新の exe に合わせる。
+        """
         if supervisor.cli_pid is None:
             for pid in sorted(children.get(supervisor.pid, ())):
                 stat = snapshot[pid]
@@ -508,8 +513,10 @@ class _Probe:
             stat = snapshot.get(supervisor.cli_pid)
             if stat is not None and stat.starttime == supervisor.cli_starttime:
                 supervisor.cli_last_seen = now
-                if supervisor.phase is None:
-                    supervisor.phase = self._exe.get((supervisor.cli_pid, stat.starttime))
+                exe = self._exe.get((supervisor.cli_pid, stat.starttime))
+                if exe is not None and exe != supervisor.phase:
+                    # exec で同じ identity の exe が変わるので、phase も最新の exe に更新する。
+                    supervisor.phase = exe
 
     def _update_listen(
         self,
@@ -714,7 +721,10 @@ class _Probe:
                         observed=False,
                     )
                     self._processes[identity] = process
-                process.signaled = True
+                # 送信が成功したものだけ signaled に数える。失敗（ESRCH・EPERM など）は
+                # 観測の記録どおりの分類にし、送信の記録そのものは signals に残す。
+                if record["result"] == "ok":
+                    process.signaled = True
             processes: list[dict[str, object]] = []
             ordered = sorted(
                 self._processes.items(),
