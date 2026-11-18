@@ -2,8 +2,11 @@ r"""Issue #1071 の調査 probe。runner の後片付けが送る signal と、�
 
 runner の CLI（``tools.agent_runner.cli.main``）を同じプロセスの中で呼ぶ。``os.kill`` を包む関数に
 置き換えて、送信ごと（時刻・PID・signal・送る直前の ``/proc/<pid>/stat`` と exe・送信の結果）を記録する。
-並行する daemon スレッドが ``--interval`` 秒ごとに ``/proc`` を読み、supervisor（argv に
-``_supervisor.py`` を含むプロセス）の子孫を identity（PID, starttime）で追う。親が消えた後も identity を
+並行する daemon スレッドが ``--interval`` 秒ごとに ``/proc`` を読み、supervisor の子孫を identity
+（PID, starttime）で追う。supervisor は、最初に見たときの親が probe 自身で、argv が
+``-I -S <…/_supervisor.py>`` の形のプロセスである（runner が直接起動する）。ほかのセッションの runner の
+supervisor や、引数に ``_supervisor.py`` を含むだけのコマンドは登録しない。fork から exec の間は cmdline が
+probe のものなので、probe の直接の子は supervisor の印が確かまるまで毎回読み直す。親が消えた後も identity を
 保持し、supervisor と同じ process group・session のプロセスも拾う。probe 自身は signal を送らない。
 runner の対象の選び方と送る順は変えない。調査用の道具で、ワークスペースの処理の流れからは呼ばれない。
 
@@ -18,7 +21,7 @@ runner の対象の選び方と送る順は変えない。調査用の道具で�
 
     uv run --project tools/devenv --no-sync python tools/agent_runner/with_keys.py -- \
         uv run --project tools/devenv --no-sync python -m tools.agent_runner.evals.issue_1071_probe \
-        --output tmp/agents/<観測のセッション>/devin-before.json --watch-exe agy \
+        --output tmp/agents/<観測のセッション>/devin-before.json --watch-exe devin \
         -- run --workflow <workflow> --repository <repository> --prompt-file <prompt> \
         --assign inspect=<修正前の Devin の agent>
 
@@ -33,7 +36,8 @@ runner の対象の選び方と送る順は変えない。調査用の道具で�
   ``cli``（直接の子の identity）・``cli_last_seen``（最後に見た時刻）。
 - ``processes``: runner に関係する identity ごと。``first_parent``・``pgid``・``sid`` は初めて見たときの値。
   ``comm``・``exe``（basename）・``tokens``（起動の形を表す既知の語。生の argv は保存しない）・
-  ``first_seen``・``last_seen``・``listen``（listen している unix の path と tcp の port。不明は null）・
+  ``first_seen``・``last_seen``・``listen``（listen している unix の path と tcp の port。観測の間の和集合。
+  不明は null）・
   ``supervisor``（属する supervisor の PID。supervisor 自身は自分の PID）・``category``。
   ``category`` は ``signaled``（runner が signal を送った）・``exited``（signal を受ける前に消えた）・
   ``unobserved``（送信の記録にだけ出た。一度も観測していなければ signal を受けていてもこちら）・
@@ -70,6 +74,7 @@ from tools.agent_runner import cli
 
 # argv から tokens に残す既知の語。この 1 か所の定数だけで定義する。
 # 完全一致の語と、値ごと残す接頭辞（末尾が =）と、部分一致で残す supervisor の目印を含む。
+# --process-model は完全一致の語にも置き、この語に限って次の要素を値として残す（--process-model <値> の形）。
 # これ以外の要素（env KEY=VALUE・--api-key VALUE など）は保存しない。
 _SUPERVISOR_MARKER = "_supervisor.py"
 _ARGV_TOKENS: tuple[str, ...] = (
@@ -83,6 +88,7 @@ _ARGV_TOKENS: tuple[str, ...] = (
     "remote-control",
     "-p",
     "--print",
+    "--process-model",
     "--process-model=",
     _SUPERVISOR_MARKER,
 )
@@ -194,9 +200,18 @@ def _read_argv(pid: int) -> list[str] | None:
     return [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
 
 
+def _supervisor_argv(argv: list[str]) -> bool:
+    """runner が起動する supervisor の形（<python> -I -S <…/_supervisor.py> <fd> …）か。
+
+    process.py の execute と同じ形に完全一致で合わせる。引数のどこかに目印を含むだけでは
+    supervisor と判定しない（ほかのセッションの supervisor や rg の誤検出を防ぐ）。
+    """
+    return len(argv) >= 4 and argv[1] == "-I" and argv[2] == "-S" and os.path.basename(argv[3]) == _SUPERVISOR_MARKER
+
+
 def _argv_tokens(argv: list[str]) -> list[str]:
     tokens: list[str] = []
-    for argument in argv:
+    for index, argument in enumerate(argv):
         token: str | None = None
         if argument in _ARGV_TOKENS:
             token = argument
@@ -210,6 +225,11 @@ def _argv_tokens(argv: list[str]) -> list[str]:
             token = _SUPERVISOR_MARKER
         if token is not None and token not in tokens:
             tokens.append(token)
+        if argument == "--process-model" and index + 1 < len(argv):
+            # --process-model <値> の形は、この語に限って次の要素を値として残す。
+            value = argv[index + 1]
+            if value not in tokens:
+                tokens.append(value)
     return tokens
 
 
@@ -343,7 +363,7 @@ class _Probe:
             if argv is None:
                 details[pid] = (exe, [], False)
             else:
-                details[pid] = (exe, _argv_tokens(argv), any(_SUPERVISOR_MARKER in arg for arg in argv))
+                details[pid] = (exe, _argv_tokens(argv), _supervisor_argv(argv))
         fds = {pid: _read_socket_inodes(pid) for pid in fd_pids}
         tables = _listen_tables() if fd_pids else None
         with self._lock:
@@ -355,7 +375,10 @@ class _Probe:
         fd_pids: list[int] = []
         for pid, stat in snapshot.items():
             identity = (pid, stat.starttime)
-            if identity not in self._argv_read or self._last_comm.get(identity) != stat.comm:
+            # probe の直接の子は、supervisor の印が確かまるまで毎回 cmdline を読み直す
+            # （fork から exec の間は cmdline が probe のもので、comm も変わらないことがある）。
+            unconfirmed_child = stat.parent == os.getpid() and identity not in self._supervisors
+            if identity not in self._argv_read or self._last_comm.get(identity) != stat.comm or unconfirmed_child:
                 refresh.append(pid)
             record = self._processes.get(identity)
             if record is not None and record.supervisor is not None:
@@ -395,8 +418,12 @@ class _Probe:
                 record.tokens = details[pid][1]
         for pid, stat in snapshot.items():
             identity = (pid, stat.starttime)
-            if self._is_supervisor.get(identity, False) and identity not in self._supervisors:
-                self._supervisors[identity] = _Supervisor(pid=pid, starttime=stat.starttime, first_seen=now)
+            if identity in self._supervisors or not self._is_supervisor.get(identity, False):
+                continue
+            # 最初に見たときの親が probe 自身のものだけ登録する（ほかのセッションの supervisor を弾く）。
+            if self._first[identity][1].parent != os.getpid():
+                continue
+            self._supervisors[identity] = _Supervisor(pid=pid, starttime=stat.starttime, first_seen=now)
         children: dict[int, list[int]] = {}
         for pid, stat in snapshot.items():
             children.setdefault(stat.parent, []).append(pid)
@@ -499,10 +526,13 @@ class _Probe:
             record = self._processes.get((pid, stat.starttime))
             if record is None:
                 continue
-            record.listen = {
-                "unix": sorted({unix_table[inode] for inode in inodes if inode in unix_table}),
-                "tcp": sorted({tcp_table[inode] for inode in inodes if inode in tcp_table}),
-            }
+            # graceful shutdown で socket を先に閉じても手掛かりが消えないよう、観測の間の和集合を残す。
+            unix_paths = {unix_table[inode] for inode in inodes if inode in unix_table}
+            tcp_ports = {tcp_table[inode] for inode in inodes if inode in tcp_table}
+            if record.listen is not None:
+                unix_paths.update(record.listen["unix"])
+                tcp_ports.update(record.listen["tcp"])
+            record.listen = {"unix": sorted(unix_paths), "tcp": sorted(tcp_ports)}
 
     def _update_watched(self, snapshot: dict[int, _Stat], now: float, *, initial: bool) -> None:
         if not self._watch:
