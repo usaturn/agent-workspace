@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Literal, cast
 
@@ -328,8 +328,23 @@ _EXTENSION_SETUP_MESSAGES = (
 _MODELS_JSON_SETUP_MESSAGES = ("models.json の設定を確認してください", "is not defined in")
 _MODELS_JSON_MISSING = re.compile(r"models\.json[^\n]*が見つかりません")
 _HELPER_SETUP_MESSAGE = "setup が必要です"
-_PROVIDER_SETUP_SCRIPT = re.compile(r"zsh\s+scripts/(setup_pi_[a-z_]+\.zsh)\b")
+_PROVIDER_SETUP_SCRIPT = re.compile(r"zsh\s+scripts/(setup_pi(?:_[a-z_]+)?\.zsh)\b")
+_PROVIDER_SETUP_SCRIPT_NAME = re.compile(r"setup_pi_[a-z_]+\.zsh")
 _NOT_PROVIDER_SETUP_SCRIPTS = frozenset({"setup_pi_superagents.zsh", "setup_pi_provider.zsh"})
+# setup_pi.zsh は名前の形に合わないが、DeepInfra（pidid）の setup で DEEPINFRA_TOKEN が無いと止まる。
+# 例外はランチャーと組でだけ許し、ほかのランチャーが同じ案内を出しても修復には使わない。
+PROVIDER_SETUP_EXCEPTIONS: Mapping[tuple[str, str], tuple[str, ...]] = {
+    ("pidid", "setup_pi.zsh"): ("DEEPINFRA_TOKEN",)
+}
+
+
+def is_provider_setup_script(name: str, *, launcher: str) -> bool:
+    """provider の setup として実行してよいスクリプトか。ファイルの確認はしない。"""
+    if (launcher, name) in PROVIDER_SETUP_EXCEPTIONS:
+        return True
+    return _PROVIDER_SETUP_SCRIPT_NAME.fullmatch(name) is not None and name not in _NOT_PROVIDER_SETUP_SCRIPTS
+
+
 _BWRAP_MISSING = "bwrap (bubblewrap) が見つかりません"
 _UPDATE_PI = "Pi を更新してください"
 # 取り直せる provider の不足を述べる 1 行目（pi-superagents-exec.zsh の案内）にだけある語
@@ -388,7 +403,7 @@ def launcher_preflight(
     ):
         for name in _PROVIDER_SETUP_SCRIPT.findall(stderr):
             script = tool_root / "scripts" / name
-            if name not in _NOT_PROVIDER_SETUP_SCRIPTS and script.is_file() and not script.is_symlink():
+            if is_provider_setup_script(name, launcher=launcher) and script.is_file() and not script.is_symlink():
                 repair, setup_script = "setup_provider", name
                 break
     elif _CATALOG_SHORTAGE in stderr:
