@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT))
 from tools.agent_runner.config import ConfigError, check_depth  # noqa: E402
 from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.models import Config  # noqa: E402
+from tools.agent_runner.runner import agent_environment  # noqa: E402
 
 # runner の secret_values() と同じ規則（大文字小文字を区別しない）。
 CREDENTIAL_PATTERN = re.compile(r"SECRET|TOKEN|CREDENTIAL|PASSWORD|API_KEY", re.IGNORECASE)
@@ -315,8 +316,8 @@ def check_runner_child_env(
     """run_workflow を呼ぶのと同じプロセスから import して使う runner 子 env の確認。
 
     呼び出し元の起動時環境と run_workflow に渡すのと同じ Config・workflow・environment override を受け取り、
-    workflow の全 assignment（全 role の一次担当 + fallback、self を除く）の子 env を runner と同じ規則で
-    再構成して検査する。不成立なら呼び出し側は run_workflow を呼ばない。
+    workflow の全 assignment（全 role の一次担当 + fallback、self を除く）の子 env を runner の
+    agent_environment で再構成して検査する。不成立なら呼び出し側は run_workflow を呼ばない。
     """
     # 呼び出し時の cwd で絶対化し、検査と preflight.json の kit_dir を cwd に依存しない絶対パスにする。
     kit_dir = kit_dir.resolve()
@@ -341,16 +342,10 @@ def check_runner_child_env(
 
     checks: dict[str, EnvCheck] = {}
     for agent_id in agent_ids:
-        # runner.py の子 env 構成と同一（PATH は os.defpath 始まり・allowlist は Config から・
-        # GIT_* 除外・depth=呼び出し元 + 1）。
-        child: dict[str, str] = {"PATH": os.defpath}
-        child.update(
-            {
-                name: ambient[name]
-                for name in config.agents[agent_id].env
-                if name in ambient and not name.startswith("GIT_")
-            }
-        )
+        # runner の agent_environment で子 env を作る（PATH は os.defpath 始まり・allowlist は
+        # Config から・GIT_* 除外・runner を動かす venv の bin を PATH から外す）。
+        # depth は runner と同じく呼び出し元 + 1 を足す。
+        child = agent_environment(ambient, config.agents[agent_id])
         child["AGENT_RUNNER_DEPTH"] = str(depth + 1)
         if depth_failed:
             checks[agent_id] = EnvCheck(
