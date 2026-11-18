@@ -543,3 +543,35 @@ def test_failed_attempt_diagnostic_survives_cleanup(fx: Fixture) -> None:
     assert len({diagnostic["reason"] for diagnostic in diagnostics}) == 2
     assert len({diagnostic["terminal"] for diagnostic in diagnostics}) == 1
     assert all(SENTINEL not in text for text in record_texts)
+
+
+PREP_SENTINEL = "SENTINEL-1003 準備の hook"
+
+
+def test_preparation_diagnostic_survives_cleanup(fx: Fixture) -> None:
+    # runner が CLI の起動前（git worktree add）の失敗に付けた有限の診断が、要約と回収後の記録から消えないこと
+    hook = fx.main / ".git" / "hooks" / "post-checkout"
+    hook.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"sys.stderr.write('fatal: {PREP_SENTINEL}: Permission denied\\n')\n"
+        "sys.exit(128)\n",
+        encoding="utf-8",
+    )
+    hook.chmod(0o755)
+
+    summary = fx.run(fx.scenario("a", done()))
+
+    task = json.loads((fx.output / "task.json").read_text(encoding="utf-8"))
+    before = task["batch"]["results"][0]["attempts"][0]["preparation_diagnostic"]
+    # 準備の失敗の診断が付いた run であること（付いていない run を合格にしない）
+    assert before is not None
+    assert summary["attempts"][0]["preparation_diagnostic"] == before
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert cleaned["retained"] == []
+    assert not fx.output.exists()
+    record_text = Path(cleaned["task_record"]).read_text(encoding="utf-8")
+    assert json.loads(record_text)["summary"]["attempts"][0]["preparation_diagnostic"] == before
+    assert PREP_SENTINEL not in record_text
