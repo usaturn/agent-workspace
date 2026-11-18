@@ -2775,12 +2775,20 @@ pi-superagents は tier のモデルを `--models <provider>/<id>:<thinking>` �
 - 子 Pi と同じ材料で確かめる。Pi の公開 SDK（`ModelRuntime`）に、agent dir（`PI_CODING_AGENT_DIR`。無ければ `~/.pi/agent`）の `models.json`・`models-store.json`（`pi update --models` で保存したカタログ）と資格情報（`auth.json` と環境変数）を読ませ、利用できるモデルの一覧に tier の `provider/id` と一致するもの（大文字小文字は区別しない）があるかを見る。末尾の `:<thinking>` は外す。ID の部分一致は別のモデルへの切り替えなので、成功にしない
 - thinking（tier の `thinking`、または model の末尾の `:<thinking>`）が Pi の level（`off`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`）でないときも止める。子 Pi は警告だけを出して既定の thinking にし、level でない接尾辞が ID の一部として無ければ、外したモデルに解決するため
 - 解決できない tier が 1 つでもあれば、tier ごとに原因（資格情報が無い、モデル ID が無い、provider が無い、資格情報はあるがそのモデルを使えない、thinking が Pi の level でない、model が provider/ID の形でない）と必要な操作を表示し、Pi を起動せずに終了する
-- モデル ID が無いときの案内は、provider がカタログを取り直せるかで分かれる。Pi の組み込みの provider（`refreshModels` を持つ）なら、保存済みのカタログが古い可能性を示し、`pi update --models` でカタログを更新してから `pi --list-models <provider>` で確かめるよう案内し、更新しても無い場合の手当て（ID を確かめて tier 設定を直す・Pi を更新する）をその後に書く。`models.json` だけで定義した provider は、今までどおり `pi --list-models` と setup スクリプトの案内になる
+- モデル ID が無いときの案内は、provider がカタログを取り直せるかで分かれる
+  - Pi の組み込みの provider（`refreshModels` を持つ）: 今までどおり、保存済みのカタログが古い可能性を示し、`pi update --models` でカタログを更新してから `pi --list-models <provider>` で確かめるよう案内し、更新しても無い場合の手当て（ID を確かめて tier 設定を直す・Pi を更新する）をその後に書く
+  - `models.json` だけで定義した provider で setup スクリプトの表にあるもの: この provider は `models.json` だけで定義していて、その定義にこのモデルが無いことを示し、リポジトリのルートで setup スクリプトを実行してリポジトリの `.devcontainer/pi-models.json` の定義を `models.json` に反映するよう案内する。スクリプト名は固定形式の行（`    setup スクリプト: zsh scripts/<スクリプト>`）で出す。反映しても無ければ、`pi --list-models <provider>` で ID を確かめて tier 設定を直すよう案内する
+  - `models.json` だけで定義した provider で表に無いもの: スクリプト名と「Pi を更新」は出さず、`models.json` の定義を確かめる案内にする（ID の定義があれば ID を確かめて tier 設定を直す、無ければ定義を足すか ID を確かめて tier 設定を直す）。表にも `models.json` にも無い provider は今までどおり（ID を確かめて tier 設定を直す・Pi を更新する）
+  - provider が無いとき: 表にあれば同じ setup スクリプトと固定形式の行で `models.json` への反映を案内する。表に無ければ今までどおり（`models.json` に provider の定義を反映する setup スクリプトを実行するか、tier 設定を直す）
+- setup スクリプトの表（`SETUP_SCRIPTS`）は共通ヘルパの JS（`.devcontainer/pi-superagents-exec.zsh`）にあり、`opendesign-go`・`alibaba`・`commandcode`・`deepinfra` をそれぞれの setup スクリプトに対応付ける。`.devcontainer/pi-models.json` に `models.json` だけで定義する provider を足したら、この表にも setup スクリプトを足す。`opencode-go` はカタログを取り直せる組み込みの provider で、その setup スクリプトは `auth.json` に資格情報を書くので載せない
+- 共通ヘルパの出力は、各行の制御文字（C0・U+007F・C1）と行区切り（U+2028・U+2029）を空白に置き換え、tier 名は先頭の空白と制御文字を取り除いて出す
 - 外部に通信しない（課金 API の呼び出し・OAuth の更新・カタログの取得・package の導入をしない）。子プロセスを起動しない（package の解決は、user の npm の package が標準の配置先に無いと旧 global の配置を `npm root -g` で探し、npm が `~/.npm/_logs/` にログを作るため、確認の中では起動を塞ぐ。旧 global の配置の pi-superagents は見つからないものとして止まる）。資格情報は有無だけを見て、値を表示・保存しない。`auth.json` の key の `!command` は実行せず、key があるものとして扱う（`!command` の key を使う tier の provider には、子 Pi の tier guard を求める。「子 Pi の tier guard（#765）」を参照）。`$VAR` を含む key は、その環境変数が空なら保存済みの key が無いものとして扱う（Pi が key を解決した結果と同じ）。ファイル（lock を含む）を作らない
 - Vertex ランチャーでは、子 Pi が読む `auth.json` の overlay（OAuth を外し、google-vertex を marker にしたもの）で確かめる。google-vertex の tier は marker により、ADC を調べずに資格情報ありになる。OAuth で認証する provider の tier は、このランチャーでは資格情報なしになる
 - Pi の SDK を読み込めない、SDK が渡した資格情報・カタログを使わない（Pi の更新で API が変わったなど）、tier 設定や `auth.json` を JSON として読めないときは、確かめられないので起動しない。素の `pi` はこの確認をしない
 - dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では確かめない。同梱の既定値を探すため、tier の無い設定でも SDK を読み込む
 - 起動ごとに Pi の SDK を読み込むため、起動が 1 秒ほど遅くなる
+
+ランチャーはリポジトリのファイルではなく、配置済みの `~/.local/bin/pi-superagents-exec.zsh`（ランチャーと同じディレクトリのもの）を読む。共通ヘルパの変更を効かせるには、リポジトリのルートで `zsh scripts/setup_pi_superagents.zsh` を 1 回実行する（またはこのスクリプトを呼ぶ provider の setup。共通ヘルパは毎回置き直される）。
 
 agent-runner がランチャーを起動するエージェント（`pi_openai-codex_gpt6-sol_xhigh`・`pi_xai_grok4_xhigh`・`pi_opencode-go_deepseek4-flash_high`・`pi_google-vertex_gemini3-flash_high` など）も、同じ確認を通る。runner は `agent-runner.toml` の `env` に挙げた環境変数だけを渡すので、tier の provider の資格情報は `auth.json` に保存しておくか、`env` に挙げた変数で見えるようにする。止まった試行を runner は失敗として報告する（案内に `/login` や `OAuth` を含むときは `awaiting_authentication`、それ以外は `response_failed`）。
 

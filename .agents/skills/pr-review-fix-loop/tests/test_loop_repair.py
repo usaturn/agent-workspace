@@ -43,6 +43,12 @@ CATALOG_FAILURE = {
     "保存済みのカタログ（models-store.json）にも、models.json にもありません）。\n",
     "exit": 1,
 }
+SETUP_PROVIDER_FAILURE = {
+    "stdout": "",
+    "stderr": "[fake-alpha] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+    "    setup スクリプト: zsh scripts/setup_pi_opendesign_go.zsh\n",
+    "exit": 1,
+}
 
 
 def read(path: Path) -> Any:
@@ -247,6 +253,47 @@ def test_catalog_refresh_does_not_inherit_the_controllers_agent_dir(
     assert len(commands) == 1
     assert "PI_CODING_AGENT_DIR" not in commands[0]
     assert commands[0].get("HOME") == str(home)
+
+
+def test_setup_provider_writes_the_checked_agent_dir_even_with_a_tilde_value(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    tool_root = env.parent
+    setup = tool_root / "scripts" / "setup_pi_opendesign_go.zsh"
+    setup.parent.mkdir(parents=True, exist_ok=True)
+    setup.write_text("", encoding="utf-8")
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            '[agents.alpha]\nruntime = "pi"',
+            '[agents.alpha]\nruntime = "pi"\nenv = ["HOME", "PATH", "PI_CODING_AGENT_DIR"]',
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/.pi/agent")
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": SETUP_PROVIDER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        # Command Code の setup を模す: PI_CODING_AGENT_DIR を展開せず cwd から解決したディレクトリに書く
+        directory = cwd / env["PI_CODING_AGENT_DIR"]
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "models.json").write_text("{}\n", encoding="utf-8")
+        return 0, ""
+
+    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+        return 0, "", ""
+
+    monkeypatch.setattr(loop, "run_repair_command", repaired)
+    monkeypatch.setattr(loop, "probe_launcher", probe)
+
+    loop.repair(run_dir)
+
+    assert (home / ".pi/agent/models.json").is_file()
+    assert not (tool_root / "~").exists()
 
 
 def test_repaired_reviewer_is_not_repaired_again_in_the_run(
