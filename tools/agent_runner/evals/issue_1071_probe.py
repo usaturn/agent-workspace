@@ -42,11 +42,13 @@ runner の対象の選び方と送る順は変えない。調査用の道具で�
   ``category`` は ``signaled``（runner が signal を送った）・``exited``（signal を受ける前に消えた）・
   ``unobserved``（送信の記録にだけ出た。一度も観測していなければ signal を受けていてもこちら）・
   ``outside_runner``（runner が送らず ``--linger`` の後も生きていた）。
-- ``signals``: supervisor の後片付けに付けられた送信。``stat`` は送る直前の値（読めなければ null）、
-  ``result`` は ``ok`` か errno 名、``phase`` は supervisor のフェーズ、``after_cli_exit`` は CLI の本体の
-  終了の後の送信か（不明は null）。
-- ``unattributed_signals``: どの supervisor の子孫でもない相手への送信（``workspace._git`` の
-  ``subprocess.run(timeout=10)`` が期限を過ぎた ``git`` に送る signal など）。共有の判定には使わない。
+- ``signals``: supervisor の後片付けに付けられた送信。runner の後片付け（``process._Tree.signal``）の送信は
+  probe が観測したかどうかによらずここに入る。``stat`` は送る直前の値（読めなければ null）、``result`` は
+  ``ok`` か errno 名、``phase`` は supervisor のフェーズ、``after_cli_exit`` は CLI の本体の終了の後の送信か。
+  送る直前の CLI の本体の状態で決め、その送信で CLI が終わっても後にはならない（不明は null）。
+- ``unattributed_signals``: 帰属を確かめられなかった送信（``workspace._git`` の
+  ``subprocess.run(timeout=10)`` が期限を過ぎた ``git`` に送る signal など）。runner の後片付けの送信は
+  ``signals`` に入る。ここに 1 件でもあれば、その run から「runner は送っていない」とは言えない。
 - ``watched``: ``--watch-exe`` の basename のプロセスのうち runner の子孫の外のもの。``at_start``
   （開始時にいた）・``appeared``（観測の間に新しく現れた。相乗りの候補）・``at_end``（終了時にいた）・
   ``vanished``（開始時にいて終了時にいない。``last_seen`` 付き）。
@@ -61,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import inspect
 import json
 import os
 import sys
@@ -591,50 +594,80 @@ class _Probe:
             return False
         return True
 
+    def _tree_supervisor(self) -> int | None:
+        """os.kill の呼び出し元が runner の ``_Tree.signal`` なら、その ``self.group``（supervisor の PID）を返す。
+
+        runner の ``_Tree`` は probe と独立に子孫を観測して送るので、probe が観測したかどうかによらず、
+        送った tree の supervisor に帰属させる。``_Tree.signal`` 以外の呼び出し元では None を返す。
+        """
+        # currentframe() はこのメソッド。f_back が _recording_kill、その f_back が os.kill の呼び出し元。
+        frame = inspect.currentframe()
+        if frame is None:
+            return None
+        recording = frame.f_back
+        if recording is None:
+            return None
+        caller = recording.f_back
+        if caller is None:
+            return None
+        if caller.f_code.co_name != "signal" or caller.f_globals.get("__name__") != "tools.agent_runner.process":
+            return None
+        tree_type = caller.f_globals.get("_Tree")
+        tree = caller.f_locals.get("self")
+        if not isinstance(tree_type, type) or not isinstance(tree, tree_type):
+            return None
+        group = getattr(tree, "group", None)
+        return group if isinstance(group, int) else None
+
     def _recording_kill(self, pid: int, sig: int) -> None:
-        """os.kill の置き換え。送る直前に stat と exe を読み、記録してから元の os.kill を呼ぶ。"""
+        """os.kill の置き換え。送る直前に stat・exe・帰属・after_cli_exit を決め、送信後は結果だけを記録する。"""
         now = time.time()
         stat = _read_stat(pid)
         exe = _read_exe(pid)
-        result = "unknown"
-        try:
-            self._original_kill(pid, sig)
-            result = "ok"
-        except OSError as error:
-            code = error.errno
-            result = errno.errorcode.get(code, f"errno_{code}") if code is not None else "unknown"
-            raise
-        finally:
-            stat_payload: _SignalStat | None = None
-            if stat is not None:
-                stat_payload = {
-                    "starttime": stat.starttime,
-                    "parent": stat.parent,
-                    "pgid": stat.pgid,
-                    "sid": stat.sid,
-                    "comm": stat.comm,
-                }
-            with self._lock:
+        stat_payload: _SignalStat | None = None
+        if stat is not None:
+            stat_payload = {
+                "starttime": stat.starttime,
+                "parent": stat.parent,
+                "pgid": stat.pgid,
+                "sid": stat.sid,
+                "comm": stat.comm,
+            }
+        with self._lock:
+            # runner の後片付けの送信は、送った _Tree の supervisor に帰属させる（probe の観測の有無によらない）。
+            supervisor = self._tree_supervisor()
+            if supervisor is None:
                 supervisor = self._resolve_supervisor(
                     pid,
                     stat.starttime if stat is not None else None,
                     stat.pgid if stat is not None else None,
                     stat.sid if stat is not None else None,
                 )
-                owner = self._supervisor_by_pid(supervisor) if supervisor is not None else None
-                self._signals.append(
-                    {
-                        "time": now,
-                        "pid": pid,
-                        "signal": int(sig),
-                        "stat": stat_payload,
-                        "exe": exe,
-                        "result": result,
-                        "supervisor": supervisor,
-                        "phase": owner.phase if owner is not None else None,
-                        "after_cli_exit": self._after_cli_exit(supervisor),
-                    }
-                )
+            owner = self._supervisor_by_pid(supervisor) if supervisor is not None else None
+            # after_cli_exit は送信の前に決める。その送信で CLI が終わっても「終了の後」にしない。
+            after_cli_exit = self._after_cli_exit(supervisor)
+            phase = owner.phase if owner is not None else None
+        record: _Signal = {
+            "time": now,
+            "pid": pid,
+            "signal": int(sig),
+            "stat": stat_payload,
+            "exe": exe,
+            "result": "unknown",
+            "supervisor": supervisor,
+            "phase": phase,
+            "after_cli_exit": after_cli_exit,
+        }
+        try:
+            self._original_kill(pid, sig)
+            record["result"] = "ok"
+        except OSError as error:
+            code = error.errno
+            record["result"] = errno.errorcode.get(code, f"errno_{code}") if code is not None else "unknown"
+            raise
+        finally:
+            with self._lock:
+                self._signals.append(record)
 
     def _signal_identity(self, record: _Signal) -> _Identity | None:
         stat = record["stat"]
