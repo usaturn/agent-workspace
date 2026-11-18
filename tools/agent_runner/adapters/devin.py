@@ -3,11 +3,12 @@
 ``devin -p`` does not read stdin, so ``prepare`` writes the prompt into the
 attempt directory and passes it by path. The run's stdout is the final answer;
 ``--export`` leaves an ATIF export that reports the observed model, CLI
-version, and session id. Devin CLI defaults to ``--process-model daemon``,
-which runs the agent in a background daemon shared by ``devin`` commands; when
-a concurrent Devin exits and stops that daemon, this run is terminated too, so
-``prepare`` passes ``--process-model in-process`` (Issue #1062). Only local
-parsing happens here; this module never starts a process.
+version, and session id. With ``--process-model daemon``, Devin runs the agent in a
+background daemon shared by ``devin`` commands. When no daemon exists, this run's Devin
+starts one itself, and after the CLI exits the runner's cleanup stops that daemon as an
+observed descendant of this run, killing other Devins sharing it. So ``prepare`` passes
+``--process-model in-process``, which starts and uses no daemon (Issue #1062, #1071).
+Only local parsing happens here; this module never starts a process.
 """
 
 import hashlib

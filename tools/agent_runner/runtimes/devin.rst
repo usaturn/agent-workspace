@@ -26,13 +26,29 @@ devin ランタイム（Devin CLI）
 ``Answer with a single JSON object as your final message.`` を付けてから
 ``prompt.txt`` に書く。
 
-Devin CLI の ``--process-model`` の既定は ``daemon`` で、``devin`` コマンドが
-共有するバックグラウンドの daemon の中で agent を動かす。先に起動した別セッションの
-Devin が終わると、この daemon が ``devin daemon shutting down`` で止まり、
-相乗りしていた runner の Devin も終了コード 1 で終わって ``response_failed`` に
-なる（Issue #1062。PR #1061・#1056 と Issue #1012 の run で観測）。
+``--process-model daemon`` は、``devin`` コマンドが共有するバックグラウンドの
+daemon の中で agent を動かす。daemon が無ければ、それを必要とした Devin が
+自分で起動する。runner の Devin が、daemon が無く自分で起動したときは、
+daemon は runner の Devin の子孫として観測される。既にある daemon に接続した
+場合は子孫にならない。runner は担当の CLI の本体が終わった後、観測した子孫を
+SIGTERM → SIGKILL で止めるため、担当の終了時に runner の後片付けが、担当が
+起動した daemon を止める（``tools/agent_runner/process.py`` の ``_Tree``・
+``_stop``。Issue #1071）。その daemon に相乗りしていたほかの Devin（別の
+runner の担当、利用者が対話で起動した ``devin``）は出力なしで終わる。相乗りして
+いた runner の Devin は終了コード 1 で終わって ``response_failed`` になる
+（Issue #1062 の症状。PR #1061・#1056 と Issue #1012 の run で観測）。
+Issue #1062 では「先に起動した別セッションの Devin が終わると daemon が止まる」
+と説明していたが、実際に daemon を止めていたのは runner の後片付けだった。
+daemon を起動した Devin が普通に終わっただけでは daemon は止まらない
+（PR #1070 の観測）。
+
 ``--process-model in-process`` はこのコマンドの中で agent を動かし、daemon を
-使わない。対話で起動する ``devin`` の設定は変えない。
+起動も利用もしない。runner の Devin が daemon を使わなければ、後片付けが止める
+daemon は無く、ほかの daemon の停止にも巻き込まれない。対話で起動する
+``devin`` の設定は変えない。``--process-model`` を付けないときの daemon の
+利用有無は 2026-11-17 と 2026-11-18 の観測の間で変わった。adapter は
+PR #1070 から常に ``in-process`` を明示するので、既定に依存しない
+（「共有のバックグラウンドのプロセス」の節）。
 
 ``command``・``args`` に ``--process-model``・``--cloud`` を書かない。
 ``--process-model`` を書くと、adapter が付ける値と重複して CLI が起動を拒否する
@@ -139,7 +155,92 @@ in-process の観測（3000.13.4）
 - A の終了で daemon は止まらなかった（B の終了後もセッション 0 件で
   動いていた）ため、B の実行中の ``devin daemon shutting down`` は
   観測できなかった。巻き込まれないことは、B が daemon を使っていない
-  ことで判定した
+  ことで判定した。A の daemon は runner の外で起動した A の子孫であり、
+  runner の担当（B）の子孫ではないので、runner の後片付けの対象ではない。
+  これは「起動」の節の原因の訂正と矛盾しない（daemon を起動した Devin が
+  普通に終わっただけでは daemon は止まらない）
+
+共有のバックグラウンドのプロセス
+--------------------------------
+
+2026-11-18〜19 に Issue #1071 の観測をした。方法は probe
+（``tools.agent_runner.evals.issue_1071_probe``）で runner の CLI を包み、
+runner が送った signal と supervisor の子孫を記録する。この方法での観測は
+陽性対照と今の adapter の節に限る。起動の例は
+`「期限と保持」 <../interfaces.rst>`_ にある。依頼は ``roles.inspect``
+（``result_shape = "json"``、読み取りだけ）で、``git rev-parse HEAD`` を 1 回
+実行させた。観測の間隔は 10ms、``--linger`` は 3 秒。各試行の直前に
+``devin daemon status`` で daemon が動いていないことを確かめた。
+
+Issue #1071 の再現（2026-11-17、1 回中 1 回）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+修正前の adapter（``092fd9c``、``--process-model`` なし）、Devin CLI 3000.13.4。
+probe ではなく、Issue #1062 の調査の timeline・poll と devin のログで観測した。
+
+- runner の Devin（B、session ``acute-hero``、success、約 5 秒）が 12:20:31Z に
+  daemon（pid 1125007）を起動した
+- ``--process-model=daemon`` の ``devin -p``（C、session ``jungle-bearskin``）が
+  12:20:32Z に相乗りした
+- B の後片付けの 12:20:36.027Z に ``devin daemon shutting down``。C は stdout が
+  空、stderr が ``Error: Operation canceled by user`` で終わった（Issue #1062 の
+  コメントの事例と同じ）
+- データ源: ``~/.local/share/devin/cli/logs/devin_20261117-122031_1125007.log``、
+  ``tmp/agents/issue-1062-rootcause._4waewf7/`` の timeline・poll
+
+陽性対照（2026-11-18、修正前の adapter ``092fd9c``）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- A（``--process-model`` なし、CLI 3000.14.30821）: ``devin -p`` は子に
+  ``devin acp --process-model=in-process`` を起動し、daemon を使わなかった。
+  runner の送信 0 件。success、stop_confirmed true、5.4 秒
+- B（A と同じで、CLI だけ Issue の基準値の版の 3000.13.4 の実行ファイル）:
+  A と同じ
+- C（A の agent の args に ``--process-model=daemon`` を足し、#1062 の起動の形を
+  明示。CLI 3000.14.30821）: ``devin daemon``（setsid で自分の session を作る。
+  共有の socket ``~/.local/share/devin/cli/daemon/daemon.sock`` を listen）が
+  runner の Devin の子孫として観測された。CLI の本体の終了後に runner が
+  SIGTERM を送り（送信の結果 ok）、daemon は止まった。run の後
+  ``devin daemon status`` は ``no devin daemon is running``。success、
+  stop_confirmed true、5.3 秒。2026-11-18T20:00:00Z〜20:00:15Z
+
+C は「runner の後片付けが共有の daemon を止める」既知の陽性を記録できた。
+共有の根拠は ``devin --help`` の「daemon: In the background daemon, shared by
+``devin`` commands and started if needed」と、``devin daemon --help`` の
+「Manage the background agent daemon that ``acp`` clients share」。
+
+A・B は daemon を使わなかった。2026-11-17 の再現（同じ 3000.13.4・同じ修正前の
+adapter）では、``devin -p`` の子の ``devin acp`` が daemon（pid 1125007）を
+起動して中継していた（``~/.local/share/devin/cli/logs/devin_20261117-122031_1124907.log``
+の ``devin acp: relaying to daemon``）。2026-11-18 は同じ版でも daemon を
+使わなかった。Devin の設定ファイル（``~/.config/devin/config.json``）・
+``app_state.json``・ログの unleash flags に差は無く、``--process-model`` を
+付けないときの既定が変わった原因は手元では確かめられない。今の adapter は
+``--process-model in-process`` を明示するので、CLI の既定がどちらでも daemon を
+起動・利用しない。
+
+今の adapter（2026-11-18〜19、CLI 3000.14.30821）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``devin_swe2_medium``（command ``devin``）。success、exit 0、stop_confirmed true、
+7.9 秒（session ``small-akubra``、SWE-2 Medium）。runner の送信 0 件。
+``devin -p --process-model in-process`` → ``devin acp --process-model=in-process``
+（同じ session）→ シェル。すべて CLI の本体の終了までに自分で終わった。
+setsid した子孫なし。listen なし。
+
+ヘルプの選択肢と判定
+~~~~~~~~~~~~~~~~~~~~
+
+ヘルプには ``--process-model <daemon|in-process>``（daemon は「shared by
+``devin`` commands and started if needed」）と ``devin daemon start/stop/status``
+（「that ``acp`` clients share」）がある。adapter は ``--process-model in-process``
+を明示する（PR #1070）。
+
+今の adapter・既定の設定では、担当の子孫として共有のバックグラウンドのプロセスが
+起動されることは無く、該当しない。対策は ``--process-model in-process``
+（PR #1070 で実装済み）。runner の Devin が daemon を起動も利用もしないので、
+後片付けが止める daemon が無く、ほかの daemon の停止にも巻き込まれない。
+devin のほかの agent も同じ ``command`` で起動するので、未観測の起動経路は無い。
 
 既知の制限
 ----------

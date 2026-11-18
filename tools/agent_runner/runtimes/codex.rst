@@ -96,6 +96,36 @@ identity
 - 書き込みロールでは ``RESULT.txt`` の期待した生バイトと ``written: true`` を確認。
   所要31.0秒、exit 0。全 run で終了確認済み、他 checkout の変更なし。
 
+共有のバックグラウンドのプロセス
+--------------------------------
+
+2026-11-18〜19 に Issue #1071 の観測をした（codex-cli 0.170.0）。方法は probe
+（``tools.agent_runner.evals.issue_1071_probe``）で runner の CLI を包み、
+runner が送った signal と supervisor の子孫を記録する。起動の例は
+`「期限と保持」 <../interfaces.rst>`_ にある。依頼は ``roles.inspect``
+（``result_shape = "json"``、読み取りだけ）で、``git rev-parse HEAD`` を 1 回
+実行させた。
+
+観測した起動経路は ``codex_openai_gpt6-sol_default``（``codex exec``）。
+success、exit 0、stop_confirmed true、18.2 秒（gpt-6.2-sol）。runner の送信は
+0 件。子孫は ``node``（codex.js）→ ``codex``（native）→ シェル・
+``codex-code-mode-host``（自分の process group）・``bwrap`` で、すべて自分で
+終わった。共有のバックグラウンドのプロセスは現れなかった。
+
+試行の前後とも app-server の daemon は動いていない
+（``codex app-server daemon version`` は control socket に接続できない）。
+``codex exec`` は共有の app-server daemon を起動も利用もしなかった。
+
+ヘルプには TUI の ``--no-daemon``（「Run without the shared background server,
+even if it is already running」）、
+``codex app-server daemon start/stop/restart/...``、``codex remote-control``
+がある。``codex exec --help`` に daemon の選択肢は無い。adapter は
+``codex exec --json ...`` を使い、daemon の選択肢を使わない。
+
+未観測の起動経路: runner の起動（``codex exec``）には無い。ヘルプに daemon・
+共有 server の選択肢がある TUI・``codex remote-control`` などは adapter が
+使わない起動経路で、観測していない。
+
 制約・既知の限界
 ----------------
 

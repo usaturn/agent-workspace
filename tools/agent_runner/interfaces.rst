@@ -256,6 +256,22 @@ PID/starttime が一致する場合だけ追加の group member を観測する�
 これは sandbox ではなく、観測を逃れる悪意ある二重 fork/setsid の封じ込めは保証しない。
 停止未確認・失敗・成功を問わず、ログと worktree を自動では削除しない。
 
+runner の後片付けは、担当が起動した、ほかのプロセスと共有するバックグラウンドの
+プロセス（Devin の daemon など）も、担当の子孫として止める。それに相乗りしていた
+ほかのセッション（別の runner の担当、利用者が対話で起動した CLI）も落ちる。
+``stop_confirmed`` の条件は変えない。ランタイムごとの有無と観測の記録は
+``runtimes/<name>.rst`` の「共有のバックグラウンドのプロセス」の節にある。
+観測をやり直すときは、probe（``tools.agent_runner.evals.issue_1071_probe``）で
+runner の CLI を包んで起動する。引数と出力の詳細は probe の docstring にある。
+起動の例:
+
+.. code-block:: bash
+
+   uv run --project tools/devenv --no-sync python -m tools.agent_runner.evals.issue_1071_probe \
+     --output <JSON のパス> [--interval 0.01] [--linger 3] [--watch-exe <basename>]... \
+     -- run --workflow <workflow> --repository <repository> \
+     --prompt-file <prompt> --assign inspect=<agent>
+
 監査は開始前から登録されていた checkout の HEAD・index・tracked ファイル・
 非 ignored untracked ファイルの内容を比較する。initialized submodule も含む。
 Gitignored 資源、symlink の参照先、Git 外の任意のディレクトリ、実行中に登録された
