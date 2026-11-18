@@ -345,8 +345,9 @@ Python API の run_workflow は起動しない（result.json の保存が CLI �
 - シェルを介さず、試行と同じ監督プロセス（独立 process group、期限、停止確認、ログの redact）で動かす。
   期限は 1 件 60 秒（``tools.agent_runner.hooks.AFTER_RUN_DEADLINE_SECONDS``）
 - cwd は runner のある checkout の root（既定の雛形と同じ基準）
-- 環境変数は runner の起動時の環境から ``GIT_*`` を除いたもの。``AGENT_RUNNER_DEPTH=1`` を付け、
-  後処理から runner を入れ子に起動させない
+- 環境変数は runner の起動時の環境から ``GIT_*`` を除いたもの。``AGENT_RUNNER_DEPTH`` には
+  ``MAX_DEPTH`` を付け、どの深度の run の後処理からも runner を起動させない
+  （「入れ子の深さ」を参照）
 - ログは artifact_dir の ``after-run-<番号>.stdout.log`` / ``after-run-<番号>.stderr.log``
 - 失敗・期限切れでも、CLI の終了コードと result.json の state は変えない。結果は summary の after_run にだけ出す。
   state は success / failed / timed_out / interrupted / launch_failed / response_failed
