@@ -188,6 +188,29 @@ allowlist は ``Shell(ls)`` だけで、実行の前後で ``sandbox``・``appro
   prepare に渡したモデル名は ``Grok 4.7``、指摘 0 件。cleanup は ``success``、``outside_changes`` は空、
   残した資源は無し。確認のための run なので、計画の前に ``finish --abort`` で終えた。
 
+共有のバックグラウンドのプロセス
+--------------------------------
+
+2026-11-18〜19 に Issue #1071 の観測を試みた（``2026.11.17-f532c45``）。方法は
+probe（``tools.agent_runner.evals.issue_1071_probe``）で runner の CLI を包み、
+runner が送った signal と supervisor の子孫を記録する。起動の例は
+`「期限と保持」 <../interfaces.rst>`_ にある。依頼は ``roles.inspect``
+（``result_shape = "json"``、読み取りだけ）で、``git rev-parse HEAD`` を 1 回
+実行させた。
+
+``cursor_auto_default``（``agent``）は awaiting_authentication、exit 1、
+stop_confirmed true、1.9 秒。CLI が認証されていない（``agent status`` は
+``Not logged in``）。認証の失敗までに観測できた範囲は ``bash``（cursor-agent の
+起動スクリプト）→ ``node``・``rg`` で、すべて自分で終わった。runner の送信は
+0 件。同じ CLI の ``cursor_grok4_xhigh`` も同じ認証の状態なので試していない。
+
+ヘルプに daemon・共有 server の選択肢は無い。adapter は
+``agent -p --output-format stream-json ...`` を使う。
+
+未観測の起動経路: cursor のすべての agent（認証されていない）。共有の
+バックグラウンドのプロセスの有無は未確認。ログインした後に、この probe で
+1 回観測し直す。
+
 制約・既知の限界
 ----------------
 

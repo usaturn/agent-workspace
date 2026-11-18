@@ -97,6 +97,45 @@ run_workflow 経由（雛形 ``workflows.review`` の inspect を
 - payload: 依頼した JSON object（repository / top_level_entries /
   readme_first_line）が返った。認証・承認待ちは発生しなかった。
 
+共有のバックグラウンドのプロセス
+--------------------------------
+
+2026-11-18〜19 に Issue #1071 の観測をした（Claude Code 2.1.327）。方法は probe
+（``tools.agent_runner.evals.issue_1071_probe``）で runner の CLI を包み、
+runner が送った signal と supervisor の子孫を記録する。起動の例は
+`「期限と保持」 <../interfaces.rst>`_ にある。依頼は ``roles.inspect``
+（``result_shape = "json"``、読み取りだけ）で、``git rev-parse HEAD`` を 1 回
+実行させた。試行の前に、その CLI の daemon・共有 server が動いていないことを
+確かめた。
+
+観測した起動経路と結果:
+
+- ``claude-code_sonnet_xhigh``（``claude`` の直接起動）: success、exit 0、
+  stop_confirmed true、6.5 秒（claude-sonnet-5-5）。CLI の本体は自分の PID 名の
+  unix socket（``/tmp/cc-socks/<pid>.sock``）を listen し、CLI とともに終わった。
+  Bash ツールのシェルは setsid（``sh`` → ``bash``）で、すぐ終わった。開始時に
+  いた runner の外の claude（対話のセッション 6 つ）は終了時もすべて生きていた
+- ``claude-code_opendesign-go_deepseek4-flash_high``（``claude-opendesign-go-exec``:
+  relay を親にして claude を起動）: success、exit 0、stop_confirmed true、
+  16.1 秒（deepseek-v4.1-flash）。relay（``claude-opendesign-go-relay.py``）が
+  起動ごとに TCP の port を 1 つ listen し、claude の親になる。relay も claude も
+  自分で終わった。runner の外の claude 6 つは終了時も生きていた
+- ``claude-ollama-exec``・``claude-alibaba-exec`` は、最後に
+  ``exec env ... claude ...`` で claude に置き換わるだけなので、``claude`` の
+  直接起動と同じプロセスの形になる
+
+runner の送信はどの試行も 0 件。listen している socket を持つ子孫（CLI の本体の
+PID 名の socket、relay の起動ごとの TCP の port）は、起動した CLI の本体かその
+親であり、CLI とともに終わり、ほかのクライアントが再利用することは無い。
+担当専用。runner の外の claude が終了時も生きていたことも、巻き込まれていない
+根拠になる。
+
+ヘルプには ``--bg``（バックグラウンドのセッション）と ``claude agents``・
+``attach``・``stop`` などがある。adapter は ``claude -p ...`` を使い、``--bg`` を
+使わない。観測でもバックグラウンドのセッションを起動しなかった。
+
+未観測の起動経路は無い。
+
 既知の制限
 ----------
 

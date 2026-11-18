@@ -137,7 +137,7 @@ collect は失敗を後から切り分けられるよう、``AdapterOutcome.coll
 - denied_tools は対応する確かな観測が無いため空。成功判定には使わない。
 
 スキルの指定と native 探索
--------------------------
+--------------------------
 
 公式資料は ``.agents/skills``、親ディレクトリから repository root まで、個人・plugin の配置を探索すると説明する。
 ``agent.skill_sources`` の既定は空のままで、adapter 独自の native 探索・コピー・hash 推測は行わない。
@@ -181,6 +181,33 @@ tool ERROR 後の復旧条件を定義するものではない。状態遷移は
 ``writes = false`` は runner の指示であり、読み取り専用 sandbox を保証しない。
 CLI に sandbox flag があることも、その保証にはならない。review-verify の許可リストには追加しない。
 新 sandbox、CLI/backend の虚偽報告、回答の意味的な正しさ、意図的な command / args 差替えは防御範囲外。
+
+共有のバックグラウンドのプロセス
+--------------------------------
+
+2026-11-18〜19 に Issue #1071 の観測をした（agy 1.5.11）。方法は probe
+（``tools.agent_runner.evals.issue_1071_probe``）で runner の CLI を包み、
+runner が送った signal と supervisor の子孫を記録する。起動の例は
+`「期限と保持」 <../interfaces.rst>`_ にある。依頼は ``roles.inspect``
+（``result_shape = "json"``、読み取りだけ）で、``git rev-parse HEAD`` を 1 回
+実行させた。
+
+観測した起動経路は ``agy_gemini4-argon_high``（``agy``）。agy のほかの agent も
+同じ ``command`` で起動する。success、exit 0、stop_confirmed true、52.4 秒
+（gemini-4-argon-high）。runner の送信は 0 件。CLI の本体が TCP の port を 2 つ
+listen し、CLI とともに終わった。MCP server（``npm exec @upsta…`` → ``node``。
+stdio で CLI の子）も CLI とともに終わった。短命の setsid の ``agy`` の補助
+（約 0.9 秒）も自分で終わった。listen している TCP の port は CLI の本体自身
+のもので、CLI とともに終わり、runner の送信は受けていない。担当専用。
+
+試行の前後とも remote-control の daemon は動いていない。
+
+ヘルプには ``agy remote-control start/status/stop``（remote-control の daemon。
+この container では systemd が無いので status も取れない）がある。adapter は
+``agy ...`` を使い、remote-control を使わない。
+
+未観測の起動経路: runner の起動（``agy``）には無い。daemon を使う
+remote-control は adapter が使わない起動経路で、観測していない。
 
 公式資料
 --------

@@ -141,6 +141,44 @@ detached worktree）で完走した。
   の読み込みが観測され、``sha256:22b4307a…`` が記録された。
 - payload: 依頼した JSON object が返った。認証・承認待ちは発生しなかった。
 
+共有のバックグラウンドのプロセス
+--------------------------------
+
+2026-11-18〜19 に Issue #1071 の観測をした（pi 1.5.2）。方法は probe
+（``tools.agent_runner.evals.issue_1071_probe``）で runner の CLI を包み、
+runner が送った signal と supervisor の子孫を記録する。起動の例は
+`「期限と保持」 <../interfaces.rst>`_ にある。依頼は ``roles.inspect``
+（``result_shape = "json"``、読み取りだけ）で、``git rev-parse HEAD`` を 1 回
+実行させた。試行の前に、その CLI の daemon・共有 server が動いていないことを
+確かめた。
+
+観測した起動経路と結果（すべて success、exit 0、stop_confirmed true、
+runner の送信 0 件）:
+
+- ``pi_opencode-go_glm5-flash_max``（``pi`` の直接起動）: 6.3 秒
+  （glm-5.3-flash）。``node`` の本体だけが観測された。bash ツールは使って
+  いた（stdout の ``toolName: bash``）が、その子は観測の間隔より短く終わった。
+  CLI の終了後まで残れば runner の送信の記録に出る
+- ``pi_opencode-go_deepseek4-flash_high``（``pigod``: ``pi_superagents_exec`` が
+  ``bwrap --die-with-parent`` を挟む）: 15.2 秒（deepseek-v4.1-flash）。
+  ``bwrap`` → ``node``（2 つ）。すべて自分で終わった
+- ``pi_opendesign-go_deepseek4-flash_high``（``piodg``: ``--extension`` を
+  足す）: 9.1 秒（deepseek-v4.1-flash）。``bwrap`` → ``node``（5 つ）。すべて
+  自分で終わった。runner の外の ``node`` が 1 つ消えたが、この run の runner の
+  送信は 0 件なので、ほかのセッションの終了とみられる
+
+launcher の ``piccd``・``pigs``・``pixg``・``pigemf``・``pigt``・``piga``・
+``piaq``・``pigema``・``pidid`` は、``pigod`` と同じ形で
+``pi_superagents_exec <名前> --provider ... --model ... "$@"`` を呼ぶので、
+``pigod`` の観測に含まれる。
+
+listen している socket を持つ子孫は観測されず、共有のバックグラウンドの
+プロセスは現れなかった。ヘルプに daemon・共有 server の選択肢は無い
+（``--no-mcp`` は組み込みの MCP を止める）。adapter は
+``pi --print --mode json --no-session ...`` を使う。
+
+未観測の起動経路は無い。
+
 既知の制限
 ----------
 
