@@ -76,7 +76,7 @@ uv run --project <tool_root>/tools/devenv --locked python <tool_root>/.agents/sc
 
 ### runner 経由の子: 同一プロセスで check_runner_child_env を呼ぶ
 
-`run_workflow`・runner・probe 経由で子を起動する試験（controller 専用 probe など）は、**`run_workflow` を呼ぶのと同じプロセスで** helper の `check_runner_child_env` を import して呼ぶ。実際に渡す Config の `agent.env` と呼び出し元の `literal_environ()` から、runner と同じ規則（`os.defpath` + Config の allowlist + depth=1）で workflow の全 assignment（全 role の一次担当 + fallback、`self` を除く）の子 env を再構成して確認する。不成立なら `run_workflow` を呼ばない。
+`run_workflow`・runner・probe 経由で子を起動する試験（controller 専用 probe など）は、**`run_workflow` を呼ぶのと同じプロセスで** helper の `check_runner_child_env` を import して呼ぶ。実際に渡す Config の `agent.env` と呼び出し元の `literal_environ()` から、runner と同じ関数（`agent_environment`。`os.defpath` + Config の allowlist、`GIT_*` 除外、runner を動かす venv（`VIRTUAL_ENV`）の `bin` を PATH から外す）と depth=1 で workflow の全 assignment（全 role の一次担当 + fallback、`self` を除く）の子 env を再構成して確認する。不成立なら `run_workflow` を呼ばない。
 
 - **別プロセスの CLI `check` で代替しない。** 起動時環境が食い違い、黙って ok になり得る。
 - **allowlist を手で写さない。** Config から再構成する helper に任せる。
