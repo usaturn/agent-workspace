@@ -345,11 +345,11 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 
 - **実装セッション（`IMPLEMENT_SESSION`）:** Plan を書いた後、実装を始める前（実装スキルの Setup）に、親の main worktree で `agent_tmp.py mkdir issue-<N>-implement` を 1 回実行し、そのセッションディレクトリを `IMPLEMENT_SESSION` とする。1 つの run に 1 つ。runner への依頼の `RUN_DIR`・`TASK_RECORD` も `IMPLEMENT_SESSION` の直下に置く
 - **作業領域:** 実装スキル（SDD・executing-plans）が `sdd-workspace` で作る作業領域の代わりに、`IMPLEMENT_SESSION` を Plan の作業領域として使い、`sdd-workspace` は実行しない（feature worktree に `.superpowers/sdd/` を作り、AGENTS.md の「コミットしないファイルの置き場所」に反するため）。台帳は `<IMPLEMENT_SESSION>/progress.md` とし、1 行目は `# SDD ledger — plan: <Plan の絶対パス>`、ほかの行も SDD の書式に従う。`task-brief`・`review-package` には OUTFILE を必ず渡し、`<IMPLEMENT_SESSION>/` の下に出す（`review-package` は `-C <feature worktree>` で working tree を指定する）。SDD の担当（implementer・reviewer の subagent）に書かせる報告・資料も `<IMPLEMENT_SESSION>/` の下に置く
-- **台帳の書き方:** 書くのは司令塔で、runner に依頼する run でも `self` の run と同じ時点で書き足す
+- **台帳の書き方:** `self` の run は、選んだ実装スキル（SDD・executing-plans）の標準の手順で `<IMPLEMENT_SESSION>/progress.md` に書く。runner に依頼する run では、書くのは司令塔で、`self` の run と同じ時点で書き足す
   - runner に依頼するたびに、依頼の前に `- Task <n> dispatched: RUN_DIR <RUN_DIR の絶対パス>` を書く（指摘の修正・依頼し直しも同じ）
   - runner の依頼の `verdict` の処理の後に、その結果（`importable` を accept した commit、`no_changes`、`retry`・`rejected`・`failed` と理由）を書く
   - Task のレビューが済んだら、完了の行を書く。commit がある Task は `Task <n>: complete (commits <base7>..<head7>, review clean)`、`no_changes` の Task は `Task <n>: complete (no changes, review clean)`。担当ファイルの無い Task（司令塔が行う確認など）も、済んだら `Task <n>: complete (...)` を書く
-- **`plan.json`:** `IMPLEMENT_SESSION` を作った直後に、`<IMPLEMENT_SESSION>/plan.json` に次の object を書く。再開の run も、自分の新しい実装セッションに、引き継いだ Spec・Plan のパスで同じ形を書く
+- **`plan.json`:** `IMPLEMENT_SESSION` を作った直後に、司令塔が `<IMPLEMENT_SESSION>/plan.json` に次の object を書く（feature worktree・branch・Spec・Plan はこの時点で確定済みの値を書く）。再開の run も、自分の新しい実装セッションに、引き継いだ Spec・Plan のパスで同じ形を書く
 
   ```json
   {"repository": "<owner/repo>", "issue": <N>, "worktree": "<feature worktree の絶対パス>", "branch": "<branch>", "spec": "<Spec の絶対パス>", "plan": "<Plan の絶対パス>"}
