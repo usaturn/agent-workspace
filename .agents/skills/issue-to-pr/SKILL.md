@@ -185,7 +185,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 明示入口から入った run で、2 章の対象と所有者が確定（およびボード親でないと確認）した直後、2 章の設定検査（`loop.py check-options`・`implement_task.py check`・`review_spec.py check`・`review_design.py check`）と worktree・claim より前に 1 回行う。Pi の自然文から入力だけを解決して入口を案内する経路、2 章 2 でボードの親 Issue を対象外として停止する経路、および入力・所有者が未確定の経路では、session も ledger も作らず投稿しない（未準備による実行記録 `failed` とも報告しない）。
 
 - **session と保存先:** 親の main worktree で `agent_tmp.py mkdir issue-<N>-run-record` を実行し、`RECORD_SESSION` を得る。`TARGET_STATE="$RECORD_SESSION/target.json"`、`LEDGER="$RECORD_SESSION/budget.jsonl"`、`RECORD_OUT="$RECORD_SESSION/record"`、`RECORD_REQUEST="$RECORD_SESSION/request.json"` とする。これらはこの run の間保持する。
-- **記録の種類:** `LEDGER` は `issue_budget.py` で作る予算記録で、更新は `start`・`mark` だけにする。Task の依頼結果（Task 名、依頼回数、`requested_agent`・`actual_agent`・`identity`・`elapsed_seconds`、verdict、accept、retained）を `budget.jsonl` に手書きしない。Task の依頼記録は `implement_task.py cleanup` が `RUN_DIR` の兄弟の `TASK_RECORD`（`<RUN_DIR 名>.record.json`）へ保存する。`TASK_RECORD` は、再開の判定（`resume_check.py`）でも、前回までの run が取り込んだ commit の連鎖の確認に使う。SDD の設計判断・contingency・deferred は SDD の plan workspace の `progress.md` に残す既存の意味のままとし、`LEDGER`・`TASK_RECORD` と混同しない。
+- **記録の種類:** `LEDGER` は `issue_budget.py` で作る予算記録で、更新は `start`・`mark` だけにする。Task の依頼結果（Task 名、依頼回数、`requested_agent`・`actual_agent`・`identity`・`elapsed_seconds`、verdict、accept、retained）を `budget.jsonl` に手書きしない。Task の依頼記録は `implement_task.py cleanup` が `RUN_DIR` の兄弟の `TASK_RECORD`（`<RUN_DIR 名>.record.json`）へ保存する。`TASK_RECORD` は、再開の判定（`resume_check.py`）でも、前回までの run が取り込んだ commit の連鎖の確認に使う。SDD の設計判断・contingency・deferred は実装セッションの台帳（`<IMPLEMENT_SESSION>/progress.md`。4 章の「実装の作業領域」）に残す既存の意味のままとし、`LEDGER`・`TASK_RECORD` と混同しない。
 - **再開の判定（一般 Issue だけ）:** `inspect` の前に、2 章の 2 で求めた `TARGET_ROOT` で `git -C "$TARGET_ROOT" fetch origin --prune` を実行し、`resume_check.py check` を 1 回実行する。一般 Issue の `BASE` は 2 章の 5 のとおり `main` である。ボードの子では呼ばない（既存の手順のまま）。
 
    ```bash
@@ -217,8 +217,8 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    この値は 4 章の 5（Plan）の実行予算にもそのまま使い、同じ run で `start` し直さない（計測をリセットしない）。`start` に失敗しても run 本体をその理由だけで止めず、終了時は実行記録 failed（ledger なし）と理由を報告する。時間を 0 と偽らない。
 - **停止と再開:** 停止する run では、停止の報告の前に `issue_budget.py mark --ledger "$LEDGER" --event end --reason "<理由>"` で ledger を閉じ、5 章の「終端ごとの outcome」に従って 1 回だけ投稿する（未マージなら `stopped`、マージ済みなら後続処理の失敗を `stops` に残した `merged`。作成済みの PR URL は `pr` に残す）。end の後に ledger へ追記しない。利用者の再開とは、最新の信頼できる issue-to-pr の実行記録が `stopped` であること（`resume_check.py check` の `resume`）をいう。資源の扱い（`inherit`・`new`・`stop`）は 2 章の 4 と 3 章に従い、資源で `stop` になった再開も再開として `resumes` を数える。再開では新しい `RECORD_SESSION` と `LEDGER` を作り、`previous_target` があれば前 run の `TARGET_STATE` をそのまま `target` に再利用する（`inspect` をやり直さない）。`previous_target` が無ければ `inspect` で新しい binding を作る。ただし、2 章 4 の worktree 作成直前と編集・push・PR 作成前の最新 Issue 状態と競合の確認、および 2 章 5 の所有権の再確認（`planning-parallel-issues` を含む）は再開でも行い、前 run の worktree・claim があることを理由に省略しない。予算と `resumes` は「再開の予算と `resumes`」に従う。同じ run の Task 再試行・CI 待ち・工程移動は数えない。各 RunRecord の時間・規模はその run だけの実績で、Issue 全体の合計は記録を集める側で合算する（このスキルでは合算しない）。
 
-1. **`superpowers:brainstorming` 必須。** 意図・受け入れ条件・編集禁止を整理し、推奨案を選ぶ。Spec は規模にかかわらず、親 main worktree の `docs_draft/superpowers/` に Markdown で保存する。`docs/superpowers/` に置かず、commit しない。
-2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。`--merge` の有無と、渡すループ用オプション（`check-options` の `options`）、Plan の実装の担当（`implement_task.py check` の `assignment`。`--implement` で変えたか）、Spec レビューの有効／無効（無効なら「無効（`--spec-review` なし）」、有効なら指定した `--spec-review` の値と `review_spec.py check` の `assignment`）、設計レビューの有効／無効（無効なら「無効（`--design-review` なし）」、有効なら指定した `--design-review` の値と `review_design.py check` の `assignment`）も書く。既定値（Hold の `skip`、雛形の implement の担当など）は既定の適用として書き、利用者の指定と書かない。引き継いだときは、前回の実行記録の URL、worktree、branch、HEAD SHA、`BASE`、`git status` が空だったこと、remote branch・open PR・claim が無いこと、fast-forward の前後の SHA（連鎖で引き継いだときは、fast-forward をしなかったこと、`selected.chain` の各 TASK_RECORD の絶対パス・Task 名・`revision` → `commit`、連鎖の commit の一覧、連鎖の起点（最初の `revision`）と今の `origin/<BASE>` の SHA）、複数候補なら選んだ候補と落とした候補・理由も書く。
+1. **`superpowers:brainstorming` 必須。** 意図・受け入れ条件・編集禁止を整理し、推奨案を選ぶ。Spec は規模にかかわらず、親 main worktree の `docs_draft/superpowers/` に `<日付>-issue-<N>-<要約>-design.md` の名前で Markdown で保存する。`docs/superpowers/` に置かず、commit しない。
+2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。`--merge` の有無と、渡すループ用オプション（`check-options` の `options`）、Plan の実装の担当（`implement_task.py check` の `assignment`。`--implement` で変えたか）、Spec レビューの有効／無効（無効なら「無効（`--spec-review` なし）」、有効なら指定した `--spec-review` の値と `review_spec.py check` の `assignment`）、設計レビューの有効／無効（無効なら「無効（`--design-review` なし）」、有効なら指定した `--design-review` の値と `review_design.py check` の `assignment`）も書く。既定値（Hold の `skip`、雛形の implement の担当など）は既定の適用として書き、利用者の指定と書かない。作業する worktree の絶対パスと branch は、引き継ぎでない run も書く。引き継いだときは、前回の実行記録の URL、worktree、branch、HEAD SHA、`BASE`、`git status` が空だったこと、remote branch・open PR・claim が無いこと、fast-forward の前後の SHA（連鎖で引き継いだときは、fast-forward をしなかったこと、`selected.chain` の各 TASK_RECORD の絶対パス・Task 名・`revision` → `commit`、連鎖の commit の一覧、連鎖の起点（最初の `revision`）と今の `origin/<BASE>` の SHA）、複数候補なら選んだ候補と落とした候補・理由も書く。
 3. **設計レビューは `--design-review` のときだけ行う。** 決定記録まで保存したら、Spec レビュー・builder check・writing-plans の前に、下の「設計のレビュー」の手順で行う。`review_design.py decide` が `continue` を返すまで次に進まない。`stop` なら止まる。`--design-review` が無いときは `review_design.py` を起動しない。設計レビューは Spec レビューも builder check も代えない。
 4. **Spec レビューは `--spec-review` のときだけ行う。** 設計レビューを行った run では、その反映後の Spec を対象にする。決定記録まで保存したら、writing-plans の前に、`--spec-review` の有無で次のどちらか一方だけを行う。builder check と Spec レビューの両方は行わない。
    - **`--spec-review` のとき:** 下の「Spec のレビュー」の手順で、指定した担当に Spec をレビューさせ、採否を記録して採用分を反映する。Spec の規模、`--merge` の有無、Plan の実装の担当にかかわらず行う。brainstorming の builder check（新しい subagent に設計書を読ませる確認）はこの工程で代え、別に起動しない。`review_spec.py decide` が `next: plan` を返すまで writing-plans に進まない。
@@ -226,7 +226,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
      - 回答済み（会話・Issue・リポジトリで答えが出ている）: Spec に書く
      - minor（作るものを変えずに決められる）: このセッションが決め、決定記録に自分の判断として書く
      - 利用者の判断（答えで作るものが変わる）: 仕様の意味を変える判断・明示承認・安全境界に当たるときだけ止まり、停止時の報告で尋ねる。それ以外は推奨案で決め、決定記録に書く（1 章の委任の範囲）
-5. **`superpowers:writing-plans` 必須。** 同じ保存先に Plan を作り、実在する Spec パス、Task、担当ファイル、検証入口、実行方式・理由、contingency を記録する。AGENTS.md の SDD 実行運用に従う。`--merge` のときは、実行予算にループの段階を含める（目安はサイクルの上限 ×（レビュー最大 45 分＋計画・修正））。
+5. **`superpowers:writing-plans` 必須。** 同じ保存先に `<日付>-issue-<N>-<要約>-plan.md` の名前で Plan を作り、実在する Spec パス、Task、担当ファイル、検証入口、実行方式・理由、contingency を記録する。AGENTS.md の SDD 実行運用に従う。`--merge` のときは、実行予算にループの段階を含める（目安はサイクルの上限 ×（レビュー最大 45 分＋計画・修正））。
 6. 実行方式は次で決める。ランタイムのツール仕様を確認し、存在しない一覧操作や同期フラグを渡さない。リポジトリが要求する起動条件を満たせなければ inline を選ぶ。
 
    | 条件 | 選ぶ方式 |
@@ -236,8 +236,8 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    | `self` が true で、同じファイルの逐次変更、1–2 Task、委譲不可 | `superpowers:executing-plans` |
 
    Pi の `/sp-implement` は直列実行、`/sp-implement-parallel` は依存を満たした独立 Task を別 worktree で並列実行する入口。SDD なら常に parallel という対応ではない。同じファイルを同時に書かせない。run 中は選んだスキルで続け、コマンド再入力待ちにしない。
-7. 選んだスキルの実装・TDD・レビューに従う。スキルを作る場合は `superpowers:writing-skills` の無し/ありの振る舞い比較を行う。固定文言の検査テストで代用しない。検証の失敗は `systematic-debugging` で調べ、解消できなければ停止する。ただし @AGENTS.md を読み直し不必要なテストは書かない。テストを書くときは本当に必要かよく考えて。迷ったらテストを書かない。
-8. **`--merge` のときは、実装スキルの最終の全体レビュー（全 Task の後のブランチ全体のレビュー）を行わず、ループの 1 サイクル目で代える。**Task ごとのレビューは残す。最終レビューに回すはずだった minor の指摘（SDD の判断記録（`progress.md`）の `deferred`）は、PR 本文に一覧で書く。`--merge` が無ければ、最終の全体レビューを省かない。
+7. 選んだスキルの実装・TDD・レビューに従う。実装の作業領域（実装セッション・台帳・`plan.json`）は下の「実装の作業領域」に従う。スキルを作る場合は `superpowers:writing-skills` の無し/ありの振る舞い比較を行う。固定文言の検査テストで代用しない。検証の失敗は `systematic-debugging` で調べ、解消できなければ停止する。ただし @AGENTS.md を読み直し不必要なテストは書かない。テストを書くときは本当に必要かよく考えて。迷ったらテストを書かない。
+8. **`--merge` のときは、実装スキルの最終の全体レビュー（全 Task の後のブランチ全体のレビュー）を行わず、ループの 1 サイクル目で代える。**Task ごとのレビューは残す。最終レビューに回すはずだった minor の指摘（実装セッションの台帳（`<IMPLEMENT_SESSION>/progress.md`）の `deferred`）は、PR 本文に一覧で書く。`--merge` が無ければ、最終の全体レビューを省かない。
 
 ### 設計のレビュー
 
@@ -339,17 +339,36 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    `decide` の終了コード 2（採否の漏れ・重複、採用したのに Spec が変わっていない など）は何も記録されていない。直して出し直す。
 6. **後片付け:** 外部 agent のレビュー（`retry` で作った再試行の記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_spec.py cleanup --review-dir <review_dir>` を実行する。元の失敗の記録と再試行の記録は別の `review_dir` なので、それぞれについて実行する。終了コード 1 の残したもの（`retained`）は完全パスを最終報告（止まるときは停止の報告）に書き、force・`rm -rf` で消さない。出力の `preserved_commits` があれば、SHA と ref も最終報告（止まるときは停止の報告）に書く。`next: plan` で writing-plans に進むときは、`SESSION` に書いた JSON（中身は記録の場所に写されている）を消し、空になった `SESSION` を `rmdir` で消す。中身が残れば消さずに完全パスを報告する。止まるときは `SESSION` を残し、完全パスを報告する
 
+### 実装の作業領域
+
+issue-to-pr のすべての run の実装に適用する（`self`・runner の担当、`superpowers:subagent-driven-development`・`superpowers:executing-plans` のどれでも。引き継ぎかどうかによらない）。
+
+- **実装セッション（`IMPLEMENT_SESSION`）:** Plan を書いた後、実装を始める前（実装スキルの Setup）に、親の main worktree で `agent_tmp.py mkdir issue-<N>-implement` を 1 回実行し、そのセッションディレクトリを `IMPLEMENT_SESSION` とする。1 つの run に 1 つ。runner への依頼の `RUN_DIR`・`TASK_RECORD` も `IMPLEMENT_SESSION` の直下に置く
+- **作業領域:** 実装スキル（SDD・executing-plans）が `sdd-workspace` で作る作業領域の代わりに、`IMPLEMENT_SESSION` を Plan の作業領域として使い、`sdd-workspace` は実行しない（feature worktree に `.superpowers/sdd/` を作り、AGENTS.md の「コミットしないファイルの置き場所」に反するため）。台帳は `<IMPLEMENT_SESSION>/progress.md` とし、1 行目は `# SDD ledger — plan: <Plan の絶対パス>`、ほかの行も SDD の書式に従う。`task-brief`・`review-package` には OUTFILE を必ず渡し、`<IMPLEMENT_SESSION>/` の下に出す（`review-package` は `-C <feature worktree>` で working tree を指定する）。SDD の担当（implementer・reviewer の subagent）に書かせる報告・資料も `<IMPLEMENT_SESSION>/` の下に置く
+- **台帳の書き方:** 書くのは司令塔で、runner に依頼する run でも `self` の run と同じ時点で書き足す
+  - runner に依頼するたびに、依頼の前に `- Task <n> dispatched: RUN_DIR <RUN_DIR の絶対パス>` を書く（指摘の修正・依頼し直しも同じ）
+  - runner の依頼の `verdict` の処理の後に、その結果（`importable` を accept した commit、`no_changes`、`retry`・`rejected`・`failed` と理由）を書く
+  - Task のレビューが済んだら、完了の行を書く。commit がある Task は `Task <n>: complete (commits <base7>..<head7>, review clean)`、`no_changes` の Task は `Task <n>: complete (no changes, review clean)`。担当ファイルの無い Task（司令塔が行う確認など）も、済んだら `Task <n>: complete (...)` を書く
+- **`plan.json`:** `IMPLEMENT_SESSION` を作った直後に、`<IMPLEMENT_SESSION>/plan.json` に次の object を書く。再開の run も、自分の新しい実装セッションに、引き継いだ Spec・Plan のパスで同じ形を書く
+
+  ```json
+  {"repository": "<owner/repo>", "issue": <N>, "worktree": "<feature worktree の絶対パス>", "branch": "<branch>", "spec": "<Spec の絶対パス>", "plan": "<Plan の絶対パス>"}
+  ```
+
+- **後片付け:** 実装スキルの最終レビューの後の「作業領域を消す」は行わない。台帳と `TASK_RECORD` が残る `IMPLEMENT_SESSION` は消さず、「Task の実装を runner の担当に依頼する」の 5 のとおり完全パスを報告する
+- **既存の `.superpowers/sdd/`:** この変更より前の run が feature worktree に作った `.superpowers/sdd/` は移さず消さない
+
 ### Task の実装を runner の担当に依頼する（`self` 以外のとき）
 
 `superpowers:subagent-driven-development` を読み、Task を実装するサブエージェントの代わりに、`implement_task.py` で runner の担当に Task を 1 つずつ順に依頼する（並行しない）。runner の担当は入れ子に agent を起動できないので、Plan 全体を 1 回で渡さない。
 
-1. **出力先:** 親の main worktree で `agent_tmp.py mkdir issue-<N>-implement` のセッションディレクトリを作り、依頼ごとにその直下の存在しないパス（例: `<SESSION>/task-2-attempt-1`）を `RUN_DIR` にする（`TASK_RECORD` は `RUN_DIR` の兄弟として `SESSION` の直下に残る。再開のとき、`resume_check.py` は `--state-root` の下の `issue-<N>-implement.*` の直下の `*.record.json` を読み、取り込んだ commit の連鎖を確かめる）。同じ `RUN_DIR` 名は cleanup で消した後も再利用しない（`TASK_RECORD` が残り、`run` が runner を起動する前に拒否する）。ログを後で参照するため `/tmp` の下には置かない
+1. **出力先:** 「実装の作業領域」で作った `IMPLEMENT_SESSION` を使い、依頼ごとにその直下の存在しないパス（例: `<IMPLEMENT_SESSION>/task-2-attempt-1`）を `RUN_DIR` にする（`TASK_RECORD` は `RUN_DIR` の兄弟として `IMPLEMENT_SESSION` の直下に残る。再開のとき、`resume_check.py` は `--state-root` の下の `issue-<N>-implement.*` の直下の `*.record.json` を読み、取り込んだ commit の連鎖を確かめる）。同じ `RUN_DIR` 名は cleanup で消した後も再利用しない（`TASK_RECORD` が残り、`run` が runner を起動する前に拒否する）。ログを後で参照するため `/tmp` の下には置かない
 2. **依頼の JSON（`REQUEST_JSON`）:** 次の 6 項目だけを書く。
    - `repository`: feature worktree の root の絶対パス。`revision`: その HEAD の完全な SHA（未 commit の変更を残さない）
-   - `task`: 1 行の Task 名。`allowed_files`: Plan のその Task の担当ファイル（root からの相対パス。`/` で終わればディレクトリ）
+   - `task`: Plan のその Task の見出し（`Task <n>: <名前>`）で始める 1 行の Task 名。指摘の修正・依頼し直しの依頼も同じ見出しで始め、後ろに区別（`（指摘の修正）` など）を足してよい。`allowed_files`: Plan のその Task の担当ファイル（root からの相対パス。`/` で終わればディレクトリ）
    - `commit_message`: Plan の commit の手順のメッセージ（担当が commit できなかったときに helper が使う）
    - `prompt`: 担当がそれだけで作業できる依頼。Plan のその Task の全文、Spec の関係する節、受け入れ基準（Task をレビューする担当と同じもの）、実行する関連テストと静的チェック、テストの要否と理由。担当がどのスキルを読めるかはランタイムで違うので、スキルを前提にしない。作業範囲・禁止事項・返す JSON の形は helper が足す
-3. **依頼:** 同期で終わるまで待つ（`implement` の役割の期限は 90 分。`monitoring-long-tasks` で監視する）。
+3. **依頼:** 依頼を出す前に、台帳（`<IMPLEMENT_SESSION>/progress.md`）に `- Task <n> dispatched: RUN_DIR <RUN_DIR の絶対パス>` を書く（指摘の修正・依頼し直しも同じ。「実装の作業領域」の「台帳の書き方」）。依頼は同期で終わるまで待つ（`implement` の役割の期限は 90 分。`monitoring-long-tasks` で監視する）。
 
    ```bash
    uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/tools/agent_runner/with_keys.py" -- \
@@ -359,7 +378,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
    `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
-   出力の `verdict` で次を決める。どの `verdict` でも、次の依頼を出す前・止まる前に、その依頼の `RUN_DIR` を 5 のとおり片付ける。
+   出力の `verdict` で次を決める。どの `verdict` でも、次の依頼を出す前・止まる前に、その依頼の `RUN_DIR` を 5 のとおり片付ける。verdict の処理を終えたら、その結果を台帳に書く（「実装の作業領域」の「台帳の書き方」）。
 
    | `verdict` | 次の操作 |
    | --- | --- |
@@ -369,7 +388,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
    | `rejected`（`outside_changes`、取り込みの前の確認に反した） | 取り込まない。再試行の上限の中で依頼し直すか止まるかを決める。`reasons` と判断の理由は最終報告に書き、依頼の記録は 5 の cleanup が `TASK_RECORD` に残す |
    | `failed`（停止を確認できない、期限切れ・認証待ち・起動の失敗、`fallback` が尽きた。結果の形の誤り（`TaskResult` に合わない）は runner が `fallback` の次の候補を試し、候補が無いか尽きたらここに入る） | その Task で止まる |
 
-4. **確認とレビュー:** 取り込んだ後、feature worktree で関連テストと静的チェックを実行し、SDD の Task のレビューを行う。指摘の修正も同じ担当に新しい依頼として出す（新しい `RUN_DIR`。`revision` は取り込んだ後の HEAD）
+4. **確認とレビュー:** 取り込んだ後、feature worktree で関連テストと静的チェックを実行し、SDD の Task のレビューを行う。Task のレビューが済んだら、台帳に完了の行を書く（「実装の作業領域」の「台帳の書き方」）。指摘の修正も同じ担当に新しい依頼として出す（新しい `RUN_DIR`。`revision` は取り込んだ後の HEAD）
 5. **依頼ごとの記録と後片付け:** 依頼し直し（`retry`・`rejected`）も指摘の修正も、それぞれ 1 つの依頼として数える。1 つの依頼の `verdict` を処理し終えるたびに、その依頼の `RUN_DIR` について次の順に行う。依頼し直すときも、前の依頼の `RUN_DIR` を片付けてから新しい依頼を出す（Task の最後にまとめると、止まる経路で前の依頼の runner の worktree の登録が残る）
    1. `implement_task.py cleanup --run-dir "$RUN_DIR"` を実行する。時点は、`importable` は `accept` の後（取り込めなかった場合も）、`no_changes`・`retry`・`rejected` は verdict の処理の直後、止まるとき（`failed`、上限に達した `retry`・`rejected`）は停止の報告の前
    2. cleanup は `task.json` と、存在すれば `accept.json` を読み、必要な形を検証する。停止を確認した試行の worktree を外す前に、試行の HEAD がどの ref からも辿れなければ（担当が commit したが取り込んでいないとき）、`refs/agent-attempts/<run_id>/<request_id>/attempt-<n>` を作って残し、`TASK_RECORD` の `cleanup.preserved_commits`（`path`・`commit`・`ref`）と stdout に記録する。取り込み済み・commit なしの試行では作らない。ref を残せなければ worktree を外さず `retained` に理由を残す。停止を確認した試行の worktree の登録を外し（force しない）、Task 名・`run_dir`・`revision`・`summarize` の結果・accept の結果・`removed_worktrees`/`retained`/`preserved_commits` を `TASK_RECORD`（`RUN_DIR` の兄弟の `<RUN_DIR 名>.record.json`）へ一意な一時ファイル経由で保存する。保存に成功してから、何も残らなければ `RUN_DIR` を消す。保存に失敗したら `RUN_DIR` を消さず、非 0 で終わる
@@ -380,7 +399,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
       - 診断があって `reason: null` は、collector の検査がどれも拒否しなかったことを表す。このとき意味を持つのは `terminal` だけで、これは生出力の result が宣言した status の分類（未検証の宣言）であり、成功の根拠にしない。`reason: null` でも runner が `exit_code`・`stop_confirmed`・期限の検査で `state` を `response_failed` に置き換えることがあるので、`state` と `reported_state` の食い違いを見る。
    3. 終了コード 1 は、残したもの（`retained`。停止を確認できない試行、`sensitive_paths` のある試行など）があることを示す。それだけでは止まらない。`retained` は `TASK_RECORD` にも残る。完全パスを最終報告（止まるときは停止の報告）に含める。force・`rm -rf` で消さない
    4. `preserved_commits` があれば、SHA と ref を最終報告（止まるときは停止の報告）に書く。取り出しは `git -C <repository> log <ref>`（`cherry-pick` など）。採るか消すかは利用者が決め、不要なら利用者が `git -C <repository> update-ref -d <ref>` で消す。司令塔は ref を消さず、自動で取り込まない。終了コードの意味（1 は `retained` があるとき）は変わらない
-   5. stdout の `task_record` の絶対パスを読み、最終報告（止まるときは停止の報告）に書く。`TASK_RECORD` が残る実装セッションは `rmdir` で消さず、記録のある `SESSION` の完全パスを報告する。空になったセッションだけ `rmdir` で消してよい
+   5. stdout の `task_record` の絶対パスを読み、最終報告（止まるときは停止の報告）に書く。`TASK_RECORD` が残る `IMPLEMENT_SESSION` は `rmdir` で消さず、記録のある `IMPLEMENT_SESSION` の完全パスを報告する。空になったセッションだけ `rmdir` で消してよい
 
    `run` が終了コード 2（`status: error`）で終わったときは `task.json` が無く、`cleanup` を使えない。`RUN_DIR` が存在すれば、その完全パスを停止の報告に書く。`cleanup` が `TASK_RECORD` の保存に失敗したときも、`RUN_DIR` と `task.json`・`accept.json` を残して停止し、完全パスを報告する（`rm -rf` で消すと runner の worktree の登録だけが残り、`implement_task.py run`・`run_roles.py`・`dispatch.py` が起動の前の監査で止まる）
 
@@ -469,7 +488,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 所有者が確定した run（2 章 2 でボードの親 Issue として対象外停止した経路を除く）では、停止の直前に 4 章の「実行記録の準備」の ledger があれば `end` で閉じる。そのうえで、**ボード子で自分の `CLAIM_SHA` を保持していない停止（claim 取得前の設定検査拒否・2 章 4 の他者 claim・open PR・再利用不可の既存 worktree/branch・厳密な先行条件未達・明示承認待ち、2 章 5 の `BASE` 食い違い・権限未確認、claim 取得競合、または取得後に remote ref が別 SHA に変わった失権）**では、子への書き込みを止めるため 5 章の `run_record.py post` も短い状況コメントも投稿せず、他者 SHA を削除・変更しない。この場合は停止理由、存在するローカルの `RECORD_SESSION`・`LEDGER` 等の完全パス、および claim 未取得または失権のため GitHub 投稿を省略したことを報告する（投稿を行っていないため `posted` とも `failed` とも偽らない）。一般 Issue の停止、および自分の `CLAIM_SHA` を依然として保持しているボード子の停止（ボード子は投稿直前にも remote の所有を確認し、失権していれば上の非所有停止として投稿を止める）では、5 章の「実行記録の投稿」に従って 1 回だけ試みる。outcome は 5 章の「終端ごとの outcome」に従い、未マージなら `stopped`、マージ済みなら後続処理の失敗を `stops` に残した `merged` とし、作成済みの PR URL を `pr` に残す。投稿の `status` を停止の報告に書き、`posted`・`already_posted` は URL、`failed` は理由と保存した `paths` の完全パスを書く。準備（binding か ledger）が無いときは投稿せず、failed とその理由を書く。記録の失敗で停止理由を変えず、再帰投稿・別 repo への投稿をしない。自分の `CLAIM_SHA` を保持しているボード子では、停止記録の確認後（投稿不可時は 5 章の 1 回限りの短い状況コメントの読み戻し確認後）に自分の SHA のみ解放し、どちらも確認できない場合は解放せず未解放 ref を報告する。入力・所有者が未確定の経路、Pi の自然文から入口を案内するだけの経路、および 2 章 2 でボードの親 Issue を対象外として案内のみで停止する経路では、session/ledger を作らず投稿せず、未準備による実行記録 `failed` とも報告しない。停止で run を閉じ、再開は 4 章のとおり新しい session/ledger と前 run の binding（あれば）を使う（2 章 4・5 の最新状態・競合・厳密な先行条件・所有権の再確認は省略しない）。
 
-**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）、`cleanup` が残した commit（`preserved_commits` の SHA と ref）、`TASK_RECORD` の完全パス、記録のある `SESSION`、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。連鎖で引き継いだ run では、引き継ぎの根拠にした TASK_RECORD の絶対パスと連鎖の commit の一覧も書く。設計レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_design.py cleanup` が残したものの完全パスと、`stop` の理由の指摘・問い（`wrong_approach`・`blocking` の指摘・`questions_for_user`・`needs_judgment` の指摘）も書く。Spec レビューで止まったときは、レビューの記録（元の失敗と `retry` の `review_dir`）・`SESSION`・`RUNNER_DIR`・`response_path`・`review_spec.py cleanup` が残したもの、および `response.txt`・`candidate.json`・`repair.json` などの残した記録の完全パスと、`needs_judgment` の指摘（`stop` のとき）も書く。builder check（brainstorming）の問いで止まったときは、その問いと Spec の完全パスを書き、Spec レビューの記録とは書かない（ペイン名は 3 章の想定された停止として維持する）。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
+**理由 / 現在の状態 / 実施済み検証と終了コード / 存在する worktree・branch・Spec・Plan・ログ / 次の操作 / ペイン名の更新結果（未更新なら理由）** を報告する。Task を runner の担当に依頼した run では、`cleanup` が残したもの（`retained`）、`cleanup` が残した commit（`preserved_commits` の SHA と ref）、`TASK_RECORD` の完全パス、記録のある `IMPLEMENT_SESSION`、`cleanup` を使えなかった `RUN_DIR` の完全パスも書く。連鎖で引き継いだ run では、引き継ぎの根拠にした TASK_RECORD の絶対パスと連鎖の commit の一覧も書く。設計レビューで止まったときは、レビューの記録（`review_dir`）・`SESSION`・`RUNNER_DIR`・`review_design.py cleanup` が残したものの完全パスと、`stop` の理由の指摘・問い（`wrong_approach`・`blocking` の指摘・`questions_for_user`・`needs_judgment` の指摘）も書く。Spec レビューで止まったときは、レビューの記録（元の失敗と `retry` の `review_dir`）・`SESSION`・`RUNNER_DIR`・`response_path`・`review_spec.py cleanup` が残したもの、および `response.txt`・`candidate.json`・`repair.json` などの残した記録の完全パスと、`needs_judgment` の指摘（`stop` のとき）も書く。builder check（brainstorming）の問いで止まったときは、その問いと Spec の完全パスを書き、Spec レビューの記録とは書かない（ペイン名は 3 章の想定された停止として維持する）。ループで止まったときは、ループの `stage`・`reason`・`next`・run のディレクトリ・残した資源の完全パスも書く。作っていないパスは「未作成」と書く。通常の工程区切り、推奨案の選択、実装方式の選択は停止理由にしない。
 
 ## ランタイムごとの違い
 
