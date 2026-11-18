@@ -27,16 +27,17 @@ inside it does not reject the response and an object nested in that broken
 container is not rescued, while a valid object inside the example remains a
 normal candidate. Inside an example, a broken object or malformed wrapper that
 stays open to the end of the example because of an unpaired double quote (an
-inch mark or a forgotten closing quote) is read again with quotes paired only
-within their own line, so the quote does not swallow a later independent
-result in the same example. The re-read range is used only when an object
-candidate starts right after it, that candidate's brace was hidden only
-because the unpaired quote ran to the end or closed at the candidate's own
-first quote, and the broken range has no single quote or triple quote, whose
-strings an unpaired double quote cannot be told apart from; otherwise the
-example is skipped to its end, so a sample inside a quoted value or nested in
-the broken example is not rescued. Outside an example, quote spans still cross
-lines and no quote re-read happens. Inside an example neither line-comment
+inch mark) is read again with quotes paired only within their own line, so the
+quote does not swallow a later independent result in the same example. The
+re-read range is used only when an object candidate starts right after it,
+that candidate's brace was hidden only because the unpaired quote ran to the
+end or closed at the candidate's own first quote, the quote that opened the
+hiding span does not start a key or value string (the non-whitespace character
+before it is not ``{``, ``[``, ``,``, or ``:``), and the broken range has no
+single quote or triple quote, whose strings an unpaired double quote cannot be
+told apart from; otherwise the example is skipped to its end, so a sample
+inside a quoted value or nested in the broken example is not rescued. Outside
+an example, quote spans still cross lines and no quote re-read happens. Inside an example neither line-comment
 extension applies: a ``//`` after ``]`` or ``}`` does not start a comment and a
 separator does not skip one. A code fence may also open on a list item line,
 after one bullet or ordered marker; the item's content column bounds its
@@ -191,7 +192,13 @@ def _reread_frees_result(text: str, start: int, end: int, limit: int, quote_span
       either never closed or closed at the candidate's own first quote. Only
       then did the stray quote hide the candidate; a candidate inside a quote
       span that closes later, or one visible to the scan as a nested object,
-      is part of the broken example and is not rescued.
+      is part of the broken example and is not rescued;
+    - the quote that opened that span does not start a key or value string:
+      such a quote follows ``{``, ``[``, ``,``, or ``:`` (ignoring
+      whitespace) and is the beginning of a real string, so a sample it hides
+      is not rescued. The stray quote the re-read recovers follows a word or a
+      number, like an inch mark. A quote with no such character before it in
+      the broken range does not count either.
     """
     if end >= limit or "'" in text[start:end] or '"""' in text[start:end]:
         return False
@@ -206,9 +213,24 @@ def _reread_frees_result(text: str, start: int, end: int, limit: int, quote_span
     while first < limit and text[first] in _JSON_WHITESPACE:
         first += 1
     return any(
-        begin < position < stop and (stop - 1 == first or (stop == limit and text[limit - 1] != text[begin]))
+        begin < position < stop
+        and (stop - 1 == first or (stop == limit and text[limit - 1] != text[begin]))
+        and not _opens_key_or_value_string(text, start, begin)
         for begin, stop in quote_spans
     )
+
+
+def _opens_key_or_value_string(text: str, start: int, begin: int) -> bool:
+    """Return whether the quote at *begin* starts a key or value string.
+
+    The quote starts a string when the non-whitespace character before it, at
+    or after *start*, is ``{``, ``[``, ``,``, or ``:``. A quote with no such
+    character in the range does not count.
+    """
+    position = begin - 1
+    while position >= start and text[position].isspace():
+        position -= 1
+    return position >= start and text[position] in "{[,:"
 
 
 def _first_object(value: object) -> dict[str, object] | None:
