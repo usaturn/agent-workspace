@@ -2389,7 +2389,12 @@ def _require_open_pull_at(run_dir: Path, run: RunRecord, cycle: CycleRecord, git
     github = github or GitHub()
     pull = github.pull(run.pr.repository, run.pr.number)
     if not pull.open:
-        raise LoopError(4, "pr_not_open", f"PR は open ではない（state={pull.state}、merged={pull.merged}）")
+        raise LoopError(
+            4,
+            "pr_not_open",
+            f"PR は open ではない（state={pull.state}、merged={pull.merged}）",
+            next_command=command("finish", "--run", str(run_dir), "--abort=external: PR が open ではない"),
+        )
     if pull.head_sha != cycle.head:
         raise LoopError(
             4,
