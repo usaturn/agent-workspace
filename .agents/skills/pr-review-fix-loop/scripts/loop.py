@@ -2045,6 +2045,8 @@ def _agent_pi_environment(
     書き換え先が利用者の許可した ``<HOME>/.pi/agent`` の中にあるときだけ環境を返す。担当の環境に
     ``HOME`` が無い、または agent dir（``PI_CODING_AGENT_DIR`` があれば、Pi と同じく ``~``・``~/``
     を ``HOME`` へ展開したもの、無ければ ``HOME/.pi/agent``）が ``HOME/.pi/agent`` でないときは ``None``。
+    ``PI_CODING_AGENT_DIR`` が設定されていれば、検査した agent dir の絶対パスに置き換えて返す。setup や
+    ``pi update --models`` がコマンドの cwd に依らず検査した場所を書くため（未設定なら足さない）。
     ``extra_names`` は担当の ``env`` に無くても ``child_environment`` と同じ読み元から補い、返す環境に
     足す（``agent_environment`` は担当の ``env`` の名前だけを転送するため）。
     """
@@ -2071,6 +2073,8 @@ def _agent_pi_environment(
         agent_dir = Path(configured)
     if agent_dir.resolve() != (Path(home) / ".pi/agent").resolve():
         return None
+    if configured:
+        environment["PI_CODING_AGENT_DIR"] = str(agent_dir.resolve())
     return environment
 
 
