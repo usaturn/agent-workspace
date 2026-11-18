@@ -1,6 +1,7 @@
 """TOML overlays and semantic validation without exposing configuration values."""
 
 import os
+import re
 import tomllib
 from copy import deepcopy
 from pathlib import Path
@@ -45,17 +46,20 @@ def resolve_config_path() -> Path:
     return Path.home() / ".config/agent-runner/config.toml"
 
 
-def check_depth() -> None:
-    """Fail closed for nested or malformed depth; the runner sets child depth to 1."""
+# controller=0, child=1, grandchild=2. An agent at this depth cannot start the runner.
+MAX_DEPTH = 2
+
+
+def check_depth() -> int:
+    """Return the caller's depth; depths that cannot start and malformed values fail closed."""
     depth = os.environ.get("AGENT_RUNNER_DEPTH", "")
     if not depth:
-        return
-    try:
-        nested = int(depth) != 0
-    except ValueError:
-        raise ConfigError("nested_invocation") from None
-    if nested:
+        return 0
+    if re.fullmatch(r"[0-9]+", depth) is None:
         raise ConfigError("nested_invocation")
+    if int(depth) >= MAX_DEPTH:
+        raise ConfigError("nested_invocation")
+    return int(depth)
 
 
 def _read(path: Path) -> dict[str, object]:

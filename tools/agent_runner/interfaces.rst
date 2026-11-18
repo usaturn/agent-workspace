@@ -120,7 +120,7 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
 ``LaunchSpec(argv: tuple[str, ...], stdin: bytes, env: dict[str, str] = {})``
   プロンプトは stdin または request ファイルで渡す。argv に埋め込まない。
   シェルは使用しない。env は明示的な追加だけ。
-  入れ子防止の AGENT_RUNNER_DEPTH=1 と Git routing の除外は runner が強制する。
+  入れ子の深さ（下の「入れ子の深さ」）と Git routing の除外は runner が強制する。
 
 ``AdapterOutcome(receipt=None, identity=Identity(), state=None, reported_state=None, denied_tools=[], collection_diagnostic=None)``
   collect は CLI イベント・終了情報を解釈し、receipt と実測の identity を返す。
@@ -319,6 +319,21 @@ stdout/stderr・返す payload/identity から redact する。
 そのパスの内容をログやレビュー資料へ転載しない。
 意図的に保存する prompt は資格情報を含めないこと。
 値の変形・エンコード、名前から秘密と判別できない値までは自動で検出できない。
+
+入れ子の深さ
+------------
+
+- 起動できる深さの上限は ``tools.agent_runner.config.MAX_DEPTH``（2）で管理する。
+  controller=0、子=1、孫=2 で、深度 2 の担当は runner を起動できない。
+- ``AGENT_RUNNER_DEPTH`` が未設定・空なら深度 0（controller）として扱う。
+- runner は担当に呼び出し元の深度 + 1 を付け、adapter の ``LaunchSpec.env``・
+  ``agents.<agent_id>.env``・API の ``environment`` の値より優先する。
+  これらの設定から子の深度を下げることはできない。
+- CLI の ``run`` と ``run_workflow`` は深度 0・1 のときだけ起動する。
+  ``MAX_DEPTH`` 以上と ASCII の数字以外の値は、出力先・worktree を作る前に
+  ``nested_invocation`` で拒否する。
+- 後処理には ``MAX_DEPTH`` を付ける（後処理の節を参照）。
+- 担当のプロセスが自分で変数を外す・書き換えることは防がない（sandbox ではない）。
 
 後処理
 ------

@@ -221,7 +221,7 @@ def run_workflow(
 
     Only named environment variables are inherited (excluding Git routing), with
     os.defpath as the PATH default. Adapter additions are explicit; child depth
-    is always forced to 1. Caller-chosen paths and request prompts are intentional
+    is always forced to the caller's depth + 1. Caller-chosen paths and request prompts are intentional
     artifacts; environment values never enter request.json or error diagnostics.
     write_exceptions are caller-authorized exceptions listed verbatim under the
     work-scope lines, one per line; the runner neither interprets nor enforces them.
@@ -230,7 +230,7 @@ def run_workflow(
     to the next explicit fallback.
     """
     started = time.monotonic()
-    check_depth()
+    depth = check_depth()
     config = validate_config(config, workflow)
     # A bare string is also a Sequence[str]; never list it one character per line.
     exceptions = () if isinstance(write_exceptions, str) else tuple(write_exceptions)
@@ -382,7 +382,7 @@ def run_workflow(
                 return finished("launch_failed")
             env.update({name: value for name, value in spec.env.items() if not name.startswith("GIT_")})
             secrets.update(secret_values(spec.env))
-            env["AGENT_RUNNER_DEPTH"] = "1"
+            env["AGENT_RUNNER_DEPTH"] = str(depth + 1)
             # execute merges spec.env last; consume additions here to forbid a depth override.
             safe_spec = LaunchSpec(spec.argv, spec.stdin)
         except Exception:
