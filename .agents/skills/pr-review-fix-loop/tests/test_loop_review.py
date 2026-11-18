@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 import pytest
 
@@ -416,13 +416,8 @@ def test_reviewers_receive_the_previous_round_when_the_head_moved(loop: Any, env
 # --- 排他の保持・中断と再開 ---------------------------------------------------------------------------------------
 
 
-def test_unconfirmed_stop_holds_the_lock_until_operator_recovery(
-    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    started = env.start()
-    run_dir = Path(started["run_dir"])
-    loop.cycle_begin(run_dir, github=env.github)
-    real = loop.run_workflow
+def alpha_unconfirmed(real: Callable[..., BatchResult]) -> Callable[..., BatchResult]:
+    """alpha の試行を停止未確認の期限切れにし、batch を部分成功にする。"""
 
     def unconfirmed(*args: Any, **kwargs: Any) -> BatchResult:
         batch: BatchResult = real(*args, **kwargs)
@@ -442,7 +437,16 @@ def test_unconfirmed_stop_holds_the_lock_until_operator_recovery(
         ]
         return batch.model_copy(update={"state": "partial_success", "results": results})
 
-    monkeypatch.setattr(loop, "run_workflow", unconfirmed)
+    return unconfirmed
+
+
+def test_unconfirmed_stop_holds_the_lock_until_operator_recovery(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = env.start()
+    run_dir = Path(started["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    monkeypatch.setattr(loop, "run_workflow", alpha_unconfirmed(loop.run_workflow))
     adapter = env.reviewers({"alpha": "success", "beta": "success"})
     with pytest.raises(loop.LoopError) as review_error:
         loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
@@ -480,6 +484,74 @@ def test_unconfirmed_stop_holds_the_lock_until_operator_recovery(
     run = read(run_dir / "run.json")
     assert run["state"] == "ended"
     assert run["resources"][0]["state"] == "removed"
+
+
+def test_review_resumed_after_saved_source_check_failure_plans_with_accepted_reviewers(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    real = loop.review_identity.validate_saved_sources
+    failures = {"left": 2}
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        if failures["left"]:
+            failures["left"] -= 1
+            raise ValueError("照合の失敗の注入")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(loop.review_identity, "validate_saved_sources", flaky)
+    adapter = env.reviewers({"alpha": "success", "beta": "success"})
+
+    with pytest.raises(loop.LoopError) as first:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert (first.value.code, first.value.stage) == (4, "review")
+    assert loop.status(run_dir=run_dir)["next"][-3:] == ["review", "--run", str(run_dir)]
+
+    with pytest.raises(loop.LoopError) as still:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert (still.value.code, still.value.stage) == (4, "review")
+    assert read(run_dir / "cycle-1.json")["state"] == "reviewing"
+
+    resumed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert resumed["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+    assert sorted(item["agent"] for item in resumed["accepted"]) == ["alpha", "beta"]
+    assert read(run_dir / "cycle-1.json")["state"] == "planning"
+    assert sorted(adapter.launched) == ["alpha", "beta"]
+
+
+def test_review_resumed_before_held_was_saved_does_not_plan(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    monkeypatch.setattr(loop, "run_workflow", alpha_unconfirmed(loop.run_workflow))
+    save_run = loop.save_run
+
+    class Stopped(Exception):
+        pass
+
+    def stop_before_held(target: Path, run: Any) -> None:
+        if run.state == "held":
+            raise Stopped
+        save_run(target, run)
+
+    # 停止未確認の batch で、サイクルを保存した後・held を run.json に保存する前に止める
+    monkeypatch.setattr(loop, "save_run", stop_before_held)
+    adapter = env.reviewers({"alpha": "success", "beta": "success"})
+    with pytest.raises(Stopped):
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    monkeypatch.setattr(loop, "save_run", save_run)
+    assert read(run_dir / "run.json")["state"] == "running"
+    assert "accepted" in {item["verdict"] for item in read(run_dir / "cycle-1.json")["review"]["reviewers"]}
+
+    with pytest.raises(loop.LoopError) as resumed:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert (resumed.value.code, resumed.value.stage) == (7, "resources")
+    assert read(run_dir / "run.json")["state"] == "held"
+    assert read(run_dir / "cycle-1.json")["state"] == "reviewing"
 
 
 def test_interrupted_review_without_result_is_not_rerun(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:

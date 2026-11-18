@@ -2743,10 +2743,52 @@ def review(
         rerun_entries = {entry.actual_agent: entry for entry in entries}
         cycle.review.reviewers = [rerun_entries.get(entry.actual_agent, entry) for entry in cycle.review.reviewers]
     else:
-        if any(entry.verdict == "accepted" for entry in cycle.review.reviewers):
-            _validate_saved_sources(run_dir, run, stage="review")
-        # 前の review（と再実行）が全レビュアーの失敗で終わった。レビュアーを起動し直さず、同じ結果を返す
-        raise _all_failed(run_dir, cycle.review.reviewers)
+        # 前の review が照合で止まった（または停止未確認のまま held を保存する前に中断した）サイクルを再開する。
+        # レビュアーは起動し直さず、保存済みの runner の結果で停止と照合をやり直す
+        parts: list[ReviewPart | RerunPart] = [cycle.review]
+        if cycle.review.rerun is not None:
+            parts.append(cycle.review.rerun)
+        stopped = True
+        for part in parts:
+            assert part.batch is not None
+            saved_batch = _read_batch(Path(part.batch.result_file))
+            if saved_batch is None or not _stopped(saved_batch):
+                stopped = False
+                break
+        if not stopped:
+            run.state = "held"
+            save_run(run_dir, run)
+            raise _review_stop_error(run_dir)
+        entries = cycle.review.reviewers
+        if not any(entry.verdict == "accepted" for entry in entries):
+            # 前の review（と再実行）が全レビュアーの失敗で終わった。同じ結果を返す
+            raise _all_failed(run_dir, entries)
+        # 照合の失敗は保存せずに伝える。前の review が保存したサイクルと run を変えない
+        _validate_saved_sources(run_dir, run, stage="review")
+        cycle.state = "planning"
+        save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+        collect_records("review", run_dir, run, cycle)
+        last = cycle.review.rerun if cycle.review.rerun is not None else cycle.review
+        assert last.batch is not None
+        accepted = [entry for entry in entries if entry.verdict == "accepted"]
+        reviewer_retained = [path for entry in entries for path in entry.retained_paths]
+        retained = list(last.cleanup.retained) if last.cleanup is not None else []
+        output: dict[str, Any] = {
+            "status": "ok",
+            "cycle": cycle.cycle,
+            "head": cycle.head,
+            "accepted": [_reviewer_summary(entry) for entry in accepted],
+            "rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"],
+            "outside_changes": last.batch.outside_changes,
+            "unprotected_changes": last.batch.unprotected_changes,
+            "retained": retained + reviewer_retained,
+        }
+        if cycle.review.rerun is not None:
+            output["rerun"] = {"agents": list(cycle.review.rerun.agents)}
+        output["planning"] = planning_guidance(run)
+        output["next"] = command("cycle-end", "--run", str(run_dir))
+        return output
     # 初回・再実行とも、成果の採否とは別に全 attempt の停止を確認する。部分成功でも計画へ進めない。
     if not _stopped(batch):
         run.state = "held"
@@ -3180,10 +3222,14 @@ def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -
             return command("repair", "--run", str(run_dir))
         rerun = existing[-1].review.rerun
         if existing[-1].review.batch is not None and (rerun is None or rerun.batch is not None):
-            # 全レビュアーが失敗したサイクル（再実行の後を含む）。review をやり直さずに止める
-            return command(
-                "finish", "--run", str(run_dir), f"--abort={_failed_review_reason(existing[-1].review.reviewers)}"
-            )
+            reviewers = existing[-1].review.reviewers
+            # 照合（または held の保存）で止まったサイクルは、review が停止と照合を確かめ直す。
+            # 受け付けたレビュアーがいない（全員の失敗）サイクルは review をやり直さずに止める
+            if any(entry.verdict == "accepted" for entry in reviewers) and not any(
+                entry.identity_rejected for entry in reviewers
+            ):
+                return command("review", "--run", str(run_dir))
+            return command("finish", "--run", str(run_dir), f"--abort={_failed_review_reason(reviewers)}")
         return command("review", "--run", str(run_dir))
     return command("cycle-end", "--run", str(run_dir))
 
