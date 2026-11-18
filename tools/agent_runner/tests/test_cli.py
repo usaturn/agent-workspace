@@ -214,3 +214,25 @@ def test_after_run_timeout_is_reported_without_changing_the_exit_code(
     assert code == 0
     report = cast(list[dict[str, object]], document(capsys.readouterr().out)["after_run"])[0]
     assert report["state"] == "timed_out" and report["stop_confirmed"] is True
+
+
+_REFUSED_ONLY = (
+    "import sys\n"
+    "from tools.agent_runner.config import ConfigError, check_depth\n"
+    "try:\n"
+    "    check_depth()\n"
+    "except ConfigError:\n"
+    "    sys.exit(0)\n"
+    "sys.exit(3)\n"
+)
+
+
+def test_after_run_cannot_start_a_nested_runner(
+    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The hook exits 0 only when the runner would refuse to start.
+    add_after_run(template, [sys.executable, "-c", _REFUSED_ONLY])
+    code, _artifact = run_audit(template, tmp_path, monkeypatch)
+    assert code == 0
+    report = cast(list[dict[str, object]], document(capsys.readouterr().out)["after_run"])[0]
+    assert report["state"] == "success"

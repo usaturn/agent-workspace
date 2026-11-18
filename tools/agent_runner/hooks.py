@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 
 from tools.agent_runner.adapters import LaunchSpec
+from tools.agent_runner.config import MAX_DEPTH
 from tools.agent_runner.environ import literal_environ, secret_values
 from tools.agent_runner.process import execute
 
@@ -31,13 +32,13 @@ def run_after_run(
     """Run each command in order, replacing {result} with the saved result path.
 
     The environment is the runner's startup environment without Git routing, with
-    AGENT_RUNNER_DEPTH=1 so a command cannot start a nested run. Logs are kept next
-    to result.json; argument values are never reported.
+    AGENT_RUNNER_DEPTH set to MAX_DEPTH so a command cannot start a run at any caller
+    depth. Logs are kept next to result.json; argument values are never reported.
     """
     ambient = literal_environ()
     env = {name: value for name, value in ambient.items() if not name.startswith("GIT_")}
     env.setdefault("PATH", os.defpath)
-    env["AGENT_RUNNER_DEPTH"] = "1"
+    env["AGENT_RUNNER_DEPTH"] = str(MAX_DEPTH)
     secrets = tuple(secret_values(ambient))
     reports: list[dict[str, object]] = []
     for index, command in enumerate(commands):

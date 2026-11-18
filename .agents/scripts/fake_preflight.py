@@ -320,10 +320,11 @@ def check_runner_child_env(
     """
     # 呼び出し時の cwd で絶対化し、検査と preflight.json の kit_dir を cwd に依存しない絶対パスにする。
     kit_dir = kit_dir.resolve()
+    depth = 0
     depth_failed = False
     try:
-        # runner 自身の gate をそのまま使う（非ゼロ値で失敗・"0" は許容・不正値は失敗）。
-        check_depth()
+        # runner 自身の gate をそのまま使う（MAX_DEPTH 以上と不正値で失敗）。
+        depth = check_depth()
     except ConfigError:
         depth_failed = True
 
@@ -340,7 +341,8 @@ def check_runner_child_env(
 
     checks: dict[str, EnvCheck] = {}
     for agent_id in agent_ids:
-        # runner.py の子 env 構成と同一（PATH は os.defpath 始まり・allowlist は Config から・GIT_* 除外・depth=1）。
+        # runner.py の子 env 構成と同一（PATH は os.defpath 始まり・allowlist は Config から・
+        # GIT_* 除外・depth=呼び出し元 + 1）。
         child: dict[str, str] = {"PATH": os.defpath}
         child.update(
             {
@@ -349,7 +351,7 @@ def check_runner_child_env(
                 if name in ambient and not name.startswith("GIT_")
             }
         )
-        child["AGENT_RUNNER_DEPTH"] = "1"
+        child["AGENT_RUNNER_DEPTH"] = str(depth + 1)
         if depth_failed:
             checks[agent_id] = EnvCheck(
                 ok=False,

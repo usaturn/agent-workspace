@@ -51,7 +51,7 @@ test_support: 実環境の形をした共有 fixture
 ``tools.test_support.plugin``
     pytest fixture ``outside_runner`` ・ ``outside_codex`` 。
     ``outside_runner`` は、テストの中だけ ``AGENT_RUNNER_DEPTH`` を外す。
-    runner の担当（ ``AGENT_RUNNER_DEPTH=1`` ）が関連テストを実行しても、偽の adapter・偽の CLI だけを起動するテストが ``nested_invocation`` で落ちないようにする。
+    runner の担当（ ``AGENT_RUNNER_DEPTH`` が 1 以上）が関連テストを実行しても、偽の adapter・偽の CLI だけを起動するテストが ``nested_invocation`` で落ちないようにする。
     本物の担当を起動しうるテストには使わない。
     ``outside_codex`` は、テストの中だけ ``CODEX_THREAD_ID`` と ``CODEX_HOME`` を外す（Issue #761）。
     Codex から検証入口を実行しても、明示したモデル名で pr-review の helper を呼ぶテストが、実セッションのモデル名との不一致（ ``explicit model does not match Codex runtime model`` ）で落ちないようにする。

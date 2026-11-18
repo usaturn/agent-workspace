@@ -554,19 +554,47 @@ def test_only_allowlisted_environment_and_redacted_results(
     )
     payload = cast(dict[str, object], environment.results[0].attempts[0].payload)
     assert payload["ambient"] is None and payload["git"] is None
-    # The child saw a nested depth, so a runner started inside it is refused.
-    monkeypatch.setenv("AGENT_RUNNER_DEPTH", cast(str, payload["depth"]))
-    with pytest.raises(ConfigError):
-        check_depth()
+    # The adapter asked for depth 0, but a controller's child is always at depth 1.
+    assert payload["depth"] == "1"
 
 
-def test_nested_invocation_and_invalid_inputs_fail_closed(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENT_RUNNER_DEPTH", "1")
-    with pytest.raises(ConfigError):
-        run_workflow(configuration(), "audit", "prompt", repository)
+def test_nested_invocation_and_invalid_inputs_fail_closed(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for depth in ("2", "-1"):
+        monkeypatch.setenv("AGENT_RUNNER_DEPTH", depth)
+        output = tmp_path / f"output-{depth}"
+        with pytest.raises(ConfigError) as error:
+            run_workflow(configuration(), "audit", "prompt", repository, output_dir=output)
+        assert error.value.category == "nested_invocation"
+        assert not output.exists()
     monkeypatch.delenv("AGENT_RUNNER_DEPTH")
     with pytest.raises(RunnerError):
         run_workflow(configuration(), "audit", "prompt", repository, concurrency=0)
+
+
+def test_child_depth_is_caller_depth_plus_one_and_cannot_be_lowered(
+    repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_RUNNER_DEPTH", "1")
+    cfg = configuration()
+    cfg.agents["a"].env = ["AGENT_RUNNER_DEPTH"]
+    batch = run_workflow(
+        cfg,
+        "audit",
+        "prompt",
+        repository,
+        adapter_loader=lambda _: FakeAdapter(env={"AGENT_RUNNER_DEPTH": "0"}),
+        environment={"AGENT_RUNNER_DEPTH": "0"},
+    )
+    assert batch.state == "success"
+    payload = cast(dict[str, object], batch.results[0].attempts[0].payload)
+    assert payload["depth"] == "2"
+    # A grandchild may not start another level.
+    monkeypatch.setenv("AGENT_RUNNER_DEPTH", cast(str, payload["depth"]))
+    with pytest.raises(ConfigError) as error:
+        check_depth()
+    assert error.value.category == "nested_invocation"
 
 
 def test_invalid_write_exceptions_are_rejected_before_any_output(repository: Path, tmp_path: Path) -> None:

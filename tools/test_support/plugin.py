@@ -16,9 +16,10 @@ import pytest
 def outside_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """テストの中だけ ``AGENT_RUNNER_DEPTH`` を外し、runner の担当の中でもテストを実行できるようにする。
 
-    runner は担当に ``AGENT_RUNNER_DEPTH=1`` を付け、``run_workflow`` と CLI はそれを見て
+    runner は担当に呼び出し元の深度 + 1 を付け、深度 2（孫）以上では ``run_workflow`` と CLI が
     ``nested_invocation`` で止まる（入れ子の防止）。偽の adapter・偽の CLI だけを起動するテストも
     本物の ``run_workflow`` を通るので、担当が関連テストを実行すると検査したい挙動の前に落ちる。
+    子（深度 1）の中で実行すると、偽の担当に付く深度も controller から起動したときと変わる。
 
     偽の担当だけを起動する test module が、モジュール単位で明示して使う::
 
