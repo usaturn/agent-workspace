@@ -254,7 +254,11 @@ const [piBin, launcher, configFile, agentDir, authSource, guardFile] = process.a
 const overlay = authSource === "-";
 // overlay は早く終わるときも読み切り、書き手を SIGPIPE で落とさない。
 const overlayText = overlay ? fs.readFileSync(0, "utf8") : undefined;
-const say = (lines) => process.stderr.write(lines.map((line) => `${line}\n`).join(""));
+// 自由記述（tier 名・model の文字列など）の制御文字・行区切りで出力の行の形（修復の記録の行など）を
+// 作れないよう、書き出す各行の C0・U+007F・C1・U+2028・U+2029 を空白に置き換える。
+// 正しい出力の行はこれらを含まないので、表示は変わらない。
+const say = (lines) =>
+    process.stderr.write(lines.map((line) => `${line.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ")}\n`).join(""));
 const SDK_HINTS = [
     "Pi の更新で API が変わった場合は、pi-superagents-exec.zsh の確認を新しい Pi に合わせる必要があります。",
     "素の pi はこの確認をしません。",
@@ -633,6 +637,23 @@ const variablesFor = (providerId) => {
     const names = envNames(apiKey).filter((name) => !process.env[name]);
     return names.length ? { source: "models.json の apiKey", names } : undefined;
 };
+// models.json に provider の定義を反映する setup スクリプトの表。pi-models.json に models.json だけで
+// 定義する provider を足したら、ここにもスクリプトを足すこと。opencode-go は組み込みの provider
+// （カタログを取り直せる）で、そのスクリプトは auth.json に資格情報を書くので載せないこと。
+const SETUP_SCRIPTS = new Map([
+    ["opendesign-go", "setup_pi_opendesign_go.zsh"],
+    ["alibaba", "setup_pi_alibaba.zsh"],
+    ["commandcode", "setup_pi_commandcode_goat.zsh"],
+    ["deepinfra", "setup_pi.zsh"],
+]);
+const setupScript = (providerId) => {
+    for (const [name, script] of SETUP_SCRIPTS) {
+        if (same(name, providerId)) return script;
+    }
+    return undefined;
+};
+const definedInModelsJson = (providerId) =>
+    Object.keys(isObject(modelsConfig) ? modelsConfig : {}).some((name) => same(name, providerId));
 const explain = (failure) => {
     const { providerId, id } = failure;
     switch (failure.cause) {
@@ -643,12 +664,22 @@ const explain = (failure) => {
                 "provider/ID の形ではありません。",
                 "provider を付けてください（付けないと、同じ ID を持つ別の provider に解決されることがあります）。",
             ];
-        case "no-such-provider":
+        case "no-such-provider": {
+            const script = setupScript(failure.provider);
+            if (script !== undefined) {
+                return [
+                    `provider "${failure.provider}" がありません（Pi の組み込みにも models.json の定義にもありません）。`,
+                    "リポジトリのルートで次の setup スクリプトを実行し、models.json に provider の定義を反映してください。",
+                    `setup スクリプト: zsh scripts/${script}`,
+                    "この provider を使わないなら、tier 設定を直してください。",
+                ];
+            }
             return [
                 `provider "${failure.provider}" がありません（Pi の組み込みにも models.json の定義にもありません）。`,
                 "models.json に provider の定義を反映する setup スクリプトを実行するか、tier 設定を直してください。",
             ];
-        case "no-such-model":
+        }
+        case "no-such-model": {
             if (failure.refreshable) {
                 return [
                     `provider "${providerId}" にモデル "${id}" がありません（Pi の同梱のカタログにも、保存済みのカタログ（models-store.json）にも、models.json にもありません）。`,
@@ -657,11 +688,33 @@ const explain = (failure) => {
                     "models.json で定義するモデルなら、setup スクリプトで定義を反映してください。",
                 ];
             }
+            const script = setupScript(providerId);
+            if (script !== undefined) {
+                return [
+                    `provider "${providerId}" にモデル "${id}" がありません（この provider は models.json だけで定義していて、models.json の定義にこのモデルがありません）。`,
+                    "リポジトリのルートで次の setup スクリプトを実行し、リポジトリの .devcontainer/pi-models.json の定義を models.json に反映してください。",
+                    `setup スクリプト: zsh scripts/${script}`,
+                    `反映しても無ければ、pi --list-models ${providerId} で ID を確かめて tier 設定を直してください。`,
+                ];
+            }
+            if (definedInModelsJson(providerId)) {
+                const entry = Object.entries(isObject(modelsConfig) ? modelsConfig : {})
+                    .find(([name]) => same(name, providerId))?.[1];
+                const models = isObject(entry) && Array.isArray(entry.models) ? entry.models : [];
+                const defined = models.some((model) => isObject(model) && same(model.id, id));
+                return [
+                    `provider "${providerId}" にモデル "${id}" がありません（この provider は models.json だけで定義していて、models.json の定義にこのモデルがありません）。`,
+                    defined
+                        ? `models.json の "${providerId}" の models に定義があります。pi --list-models ${providerId} で ID を確かめて tier 設定を直してください。`
+                        : `models.json の "${providerId}" の models に定義がありません。定義を足すか、pi --list-models ${providerId} で ID を確かめて tier 設定を直してください。`,
+                ];
+            }
             return [
                 `provider "${providerId}" にモデル "${id}" がありません（Pi のモデルカタログにも models.json にもありません）。`,
                 `pi --list-models ${providerId} で ID を確かめて tier 設定を直すか、Pi を更新してください。`,
                 "models.json で定義するモデルなら、setup スクリプトで定義を反映してください。",
             ];
+        }
         case "no-credentials": {
             const variables = variablesFor(providerId);
             if (variables) {
@@ -715,7 +768,9 @@ const lines = [];
 if (failures.length > 0) {
     lines.push(`[${launcher}] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。`, `  tier 設定: ${configFile}`);
     for (const failure of failures) {
-        lines.push("", `  ${failure.tier}: ${failure.label}`);
+        // tier 名の先頭の空白は取り除いて出す（表示だけ。照合には元の名前を使う）。
+        // tier 名で修復の記録の行と同じ形の行を作れないようにする。
+        lines.push("", `  ${failure.tier.replace(/^\s+/u, "")}: ${failure.label}`);
         if (failure.from) {
             lines.push(
                 `    tier 設定に無いため、pi-superagents が同梱の既定値（${failure.from}）で補う tier です。`,

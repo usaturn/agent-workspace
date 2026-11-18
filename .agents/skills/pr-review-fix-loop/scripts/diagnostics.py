@@ -312,7 +312,16 @@ _CREDENTIAL_MISSING = re.compile(
     r"is not set|を設定してください|を export してください|環境変数が空|contains no visible characters"
 )
 _HELPER_CREDENTIAL_MISSING = "の資格情報がありません"
-# 修復方法は、原因を確認できた既知の不足を述べる文言にだけ割り当てる。案内の行だけでは決めない
+# 共通ヘルパ（pi-superagents-exec.zsh）の tier の確認の失敗の見出し（出力の最初の空でない行）。
+# 見出しが一致する出力は、下の固定形式の行だけを根拠に分類する（_helper_repair）。
+_HELPER_TIER_HEADER = "ERROR: pi-superagents の子 Pi が tier のモデルを使えません。"
+# 共通ヘルパの tier guard の不足の見出し（tier の失敗の段落の後ろに続くことがある）。行全体で照合する。
+_HELPER_GUARD_HEADER = "ERROR: pi-superagents の子 Pi で tier のモデルを確かめる拡張を、tier 設定が読み込みません。"
+# 共通ヘルパの修復の記録の行（4 文字の空白で始まり、スクリプト名で終わる行全体）。スクリプト名は
+# ヘルパの表の値だけで、tier 名・model の文字列などの自由記述を含まない。\n で区切った行に fullmatch で使う。
+_HELPER_SETUP_RECORD = re.compile(r" {4}setup スクリプト: zsh scripts/(setup_pi(?:_[a-z_]+)?\.zsh)")
+# 修復方法は、原因を確認できた既知の不足を述べる文言にだけ割り当てる。案内の行だけでは決めない。
+# 共通ヘルパの出力は見出しで判別して固定形式の行だけを根拠にする（_helper_repair）
 _TIER_SETUP_MESSAGES = (
     "tier 設定を読めないか",
     "tier のモデルを確かめる拡張を、tier 設定が読み込みません",
@@ -351,13 +360,35 @@ _UPDATE_PI = "Pi を更新してください"
 _CATALOG_SHORTAGE = "保存済みのカタログ（models-store.json）にも"
 
 
+def _helper_repair(lines: list[str], *, launcher: str, tool_root: Path) -> tuple[Repair | None, str | None]:
+    """共通ヘルパの出力の修復。tier guard の不足の見出しと修復の記録の行だけを根拠にする。
+
+    stderr のほかの場所（tier の model の文字列など）にある ``zsh scripts/...`` は使わない。
+    記録の行は出てきた順に見て、既存の許可と実在の確認を満たす最初のスクリプトを採る。
+    """
+    if f"[{launcher}] {_HELPER_GUARD_HEADER}" in lines:
+        return "setup_pi_superagents", None
+    for line in lines:
+        record = _HELPER_SETUP_RECORD.fullmatch(line)
+        if record is None:
+            continue
+        name = record.group(1)
+        script = tool_root / "scripts" / name
+        if is_provider_setup_script(name, launcher=launcher) and script.is_file() and not script.is_symlink():
+            return "setup_provider", name
+    if _CATALOG_SHORTAGE in "\n".join(lines):
+        return "refresh_pi_models", None
+    return None, None
+
+
 def launcher_preflight(
     stdout: str, stderr: str, *, launcher: str, tool_root: Path, agent_env: Collection[str]
 ) -> LauncherPreflight | None:
     """Pi を起動する前のランチャーと共通ヘルパの失敗だけを分類する。
 
     stdout にイベントや本文があれば Pi が起動しているので対象外。stderr の最初の空でない行の
-    ``[<launcher>] `` 接頭辞は発信元の確認だけに使い、修復は既知の不足を述べる文言でだけ決める。
+    ``[<launcher>] `` 接頭辞は発信元の確認だけに使う。見出しが共通ヘルパの tier の確認と一致すれば
+    修復は固定形式の行だけで決め、それ以外（個別ランチャー）は既知の不足を述べる文言でだけ決める。
     """
     if launcher == "pi" or stdout.strip():
         return None
@@ -392,7 +423,10 @@ def launcher_preflight(
         )
     repair: Repair | None = None
     setup_script: str | None = None
-    if any(message in stderr for message in _TIER_SETUP_MESSAGES):
+    lines = stderr.split("\n")
+    if first == f"[{launcher}] {_HELPER_TIER_HEADER}":
+        repair, setup_script = _helper_repair(lines, launcher=launcher, tool_root=tool_root)
+    elif any(message in stderr for message in _TIER_SETUP_MESSAGES):
         repair = "setup_pi_superagents"
     elif any(message in stderr for message in _EXTENSION_SETUP_MESSAGES):
         repair = "install_opendesign_go_reasoning"

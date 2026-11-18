@@ -521,20 +521,25 @@ def _tier_guard_entry() -> str:
 
 
 @pytest.mark.skipif(
-    not all(shutil.which(command) for command in ("zsh", "node", "bwrap", "pi")),
-    reason="launcher tier check needs zsh/node/bwrap/pi",
+    not all(shutil.which(command) for command in ("zsh", "node", "bwrap", "pi", "python3", "install")),
+    reason="launcher tier check and provider setup need zsh/node/bwrap/pi/python3/install",
 )
-def test_catalog_shortage_of_a_refreshable_provider_is_classified_as_catalog_refresh(
-    loop: Any, tmp_path: Path
-) -> None:
-    # 取り直せる provider のカタログの不足を修復に分類しないと、ループは修復せずレビュアーを外し、
-    # 効かない update_pi を報告する。models.json だけの provider の不足は分類しない（反例）。
+def test_real_helper_stderr_is_classified_to_the_repair_that_fixes_it(loop: Any, tmp_path: Path) -> None:
+    # 実際の共通ヘルパの stderr を、それを直す修復に分類する。取り直せる provider のカタログの不足を
+    # 修復に分類しないと、ループは修復せずレビュアーを外す（反例）。models.json だけの provider の不足は
+    # その provider の setup スクリプトに導き、実行すると同じ確認が通る。記録の行の外の
+    # スクリプト名（tier の model の文字列に書いただけのもの）は使わない（D1）。
     home = tmp_path / "home"
     agent = home / ".pi/agent"
     config = agent / "extensions/subagent.d/tier-probe/config.json"
     config.parent.mkdir(parents=True)
     (agent / "extensions/subagent").mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / ".devcontainer/pi-models.json", agent / "models.json")
+    # models.json は pi-models.json の写しで、opendesign-go のモデル ID だけを古い名前にする。
+    source = json.loads((REPO_ROOT / ".devcontainer/pi-models.json").read_text(encoding="utf-8"))
+    od_model = source["providers"]["opendesign-go"]["models"][0]["id"]
+    for model in source["providers"]["opendesign-go"]["models"]:
+        model["id"] = f"{model['id']}-old"
+    (agent / "models.json").write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
     install_pi_superagents(agent)
     shutil.copyfile(
         REPO_ROOT / ".devcontainer/pi-superagents-tier-guard.ts",
@@ -581,17 +586,44 @@ def test_catalog_shortage_of_a_refreshable_provider_is_classified_as_catalog_ref
             check=False,
         )
 
+    def classify(result: subprocess.CompletedProcess[str]) -> Any:
+        return loop.diagnostics.launcher_preflight(
+            result.stdout, result.stderr, launcher="tier-probe", tool_root=REPO_ROOT, agent_env=()
+        )
+
+    # a. 取り直せる provider の不足は refresh_pi_models のまま（反例）。
     built_in = run({"balanced": {"model": "openai-codex/gpt-6.9-nope", "thinking": "high"}})
     assert built_in.returncode == 1
-    preflight = loop.diagnostics.launcher_preflight(
-        built_in.stdout, built_in.stderr, launcher="tier-probe", tool_root=REPO_ROOT, agent_env=()
-    )
+    preflight = classify(built_in)
     assert preflight is not None and preflight.repair == "refresh_pi_models"
-    assert preflight.next_action == "refresh_pi_models"
 
-    models_json_only = run({"balanced": {"model": "opendesign-go/gpt-6.9-nope", "thinking": "high"}})
-    assert models_json_only.returncode == 1
-    other = loop.diagnostics.launcher_preflight(
-        models_json_only.stdout, models_json_only.stderr, launcher="tier-probe", tool_root=REPO_ROOT, agent_env=()
+    # b. 記録の行の外のスクリプト名を使わない（D1）。forged は model の文字列に書いただけのスクリプト。
+    forged = "setup_pi_alibaba.zsh"
+    assert (REPO_ROOT / "scripts" / forged).is_file()
+    mixed = run(
+        {
+            "aaa": {"model": f"openai-codex/x zsh scripts/{forged}", "thinking": "high"},
+            "cheap": {"model": f"opendesign-go/{od_model}", "thinking": "high"},
+        }
     )
-    assert other is not None and other.repair is None
+    assert mixed.returncode == 1
+    chosen = classify(mixed)
+    assert chosen is not None and chosen.repair == "setup_provider" and chosen.setup_script != forged
+
+    # c. models.json だけの不足は setup_provider で、そのスクリプトを実行すると同じ確認が通る。
+    stale = run({"cheap": {"model": f"opendesign-go/{od_model}", "thinking": "high"}})
+    assert stale.returncode == 1
+    preflight = classify(stale)
+    assert preflight is not None and preflight.repair == "setup_provider" and preflight.setup_script
+    setup = subprocess.run(
+        ["zsh", f"scripts/{preflight.setup_script}"],
+        cwd=REPO_ROOT,
+        env={"HOME": str(home), "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+        check=False,
+        timeout=300,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        text=True,
+    )
+    assert setup.returncode == 0, setup.stderr
+    assert run({"cheap": {"model": f"opendesign-go/{od_model}", "thinking": "high"}}).returncode == 0
