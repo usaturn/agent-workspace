@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import uuid
@@ -15,9 +17,12 @@ import pytest
 
 from tools.agent_runner.adapters import AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.models import Attempt, BatchResult, Identity, PreparationDiagnostic
+from tools.test_support.pi import install_pi_superagents
 
 pytest_plugins = ("tools.test_support.plugin",)
 pytestmark = pytest.mark.usefixtures("outside_runner")
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 class MixedReviewers:
@@ -499,3 +504,94 @@ def test_corrupted_preparation_diagnostic_is_dropped_and_legacy_reads_none(loop:
     del legacy["preparation_diagnostic"]
     loaded = loop.diagnostics.AttemptDiagnostic.model_validate(legacy)
     assert loaded.preparation_diagnostic is None
+
+
+def _tier_guard_entry() -> str:
+    """リポジトリの tier 設定が `superagents.extensions` に挙げる tier guard（~/ で始まる 1 つだけ）。"""
+    entries: set[str] = set()
+    for config in (REPO_ROOT / ".devcontainer/pi-superagents").glob("*.json"):
+        extensions = json.loads(config.read_text(encoding="utf-8"))["superagents"].get("extensions", [])
+        guards = {entry for entry in extensions if Path(entry).name == "pi-superagents-tier-guard.ts"}
+        assert len(guards) == 1, (config, guards)
+        entries.update(guards)
+    assert len(entries) == 1, entries
+    (entry,) = entries
+    assert entry.startswith("~/"), entry
+    return entry
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(command) for command in ("zsh", "node", "bwrap", "pi")),
+    reason="launcher tier check needs zsh/node/bwrap/pi",
+)
+def test_catalog_shortage_of_a_refreshable_provider_is_classified_as_catalog_refresh(
+    loop: Any, tmp_path: Path
+) -> None:
+    # 取り直せる provider のカタログの不足を修復に分類しないと、ループは修復せずレビュアーを外し、
+    # 効かない update_pi を報告する。models.json だけの provider の不足は分類しない（反例）。
+    home = tmp_path / "home"
+    agent = home / ".pi/agent"
+    config = agent / "extensions/subagent.d/tier-probe/config.json"
+    config.parent.mkdir(parents=True)
+    (agent / "extensions/subagent").mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / ".devcontainer/pi-models.json", agent / "models.json")
+    install_pi_superagents(agent)
+    shutil.copyfile(
+        REPO_ROOT / ".devcontainer/pi-superagents-tier-guard.ts",
+        agent / "extensions/subagent.d/pi-superagents-tier-guard.ts",
+    )
+    (agent / "auth.json").write_text(
+        json.dumps(
+            {
+                "openai-codex": {
+                    "type": "oauth",
+                    "access": "synthetic-secret-access",
+                    "refresh": "synthetic-secret-refresh",
+                    "expires": 9999999999999,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    bwrap = fake_bin / "bwrap"
+    bwrap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    bwrap.chmod(0o755)
+
+    def run(tiers: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        config.write_text(
+            json.dumps(
+                {"superagents": {"extensions": [_tier_guard_entry()], "modelTiers": tiers}},
+            ),
+            encoding="utf-8",
+        )
+        helper = REPO_ROOT / ".devcontainer/pi-superagents-exec.zsh"
+        return subprocess.run(
+            ["zsh", "-c", f"source {shlex.quote(str(helper))}; pi_superagents_exec tier-probe"],
+            env={
+                "HOME": str(home),
+                "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                "OPENDESIGN_GO_API_KEY": "dummy",
+            },
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    built_in = run({"balanced": {"model": "openai-codex/gpt-6.9-nope", "thinking": "high"}})
+    assert built_in.returncode == 1
+    preflight = loop.diagnostics.launcher_preflight(
+        built_in.stdout, built_in.stderr, launcher="tier-probe", tool_root=REPO_ROOT, agent_env=()
+    )
+    assert preflight is not None and preflight.repair == "refresh_pi_models"
+    assert preflight.next_action == "refresh_pi_models"
+
+    models_json_only = run({"balanced": {"model": "opendesign-go/gpt-6.9-nope", "thinking": "high"}})
+    assert models_json_only.returncode == 1
+    other = loop.diagnostics.launcher_preflight(
+        models_json_only.stdout, models_json_only.stderr, launcher="tier-probe", tool_root=REPO_ROOT, agent_env=()
+    )
+    assert other is not None and other.repair is None

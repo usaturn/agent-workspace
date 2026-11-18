@@ -36,6 +36,13 @@ CREDENTIAL_FAILURE = {
     "stderr": "[fake-alpha] DUMMY_API_KEY を設定してください。\n",
     "exit": 1,
 }
+CATALOG_FAILURE = {
+    "stdout": "",
+    "stderr": "[fake-alpha] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+    '    provider "openai-codex" にモデル "gpt-6.9-nope" がありません（Pi の同梱のカタログにも、'
+    "保存済みのカタログ（models-store.json）にも、models.json にもありません）。\n",
+    "exit": 1,
+}
 
 
 def read(path: Path) -> Any:
@@ -203,6 +210,43 @@ def test_probe_uses_the_agent_environment_like_the_runner(
     forwarded = probes[0]
     assert forwarded.get("ALLOWED_PROVIDER_KEY") == "dummy-allowed"
     assert "UNRELATED_PROVIDER_TOKEN" not in forwarded
+
+
+def test_catalog_refresh_does_not_inherit_the_controllers_agent_dir(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            '[agents.alpha]\nruntime = "pi"',
+            '[agents.alpha]\nruntime = "pi"\nenv = ["HOME", "PATH"]',
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "controller-agent"))
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": CATALOG_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+
+    commands: list[dict[str, str]] = []
+
+    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        commands.append(dict(env))
+        return 0, ""
+
+    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+        return 0, "", ""
+
+    monkeypatch.setattr(loop, "run_repair_command", repaired)
+    monkeypatch.setattr(loop, "probe_launcher", probe)
+
+    loop.repair(run_dir)
+
+    assert len(commands) == 1
+    assert "PI_CODING_AGENT_DIR" not in commands[0]
+    assert commands[0].get("HOME") == str(home)
 
 
 def test_repaired_reviewer_is_not_repaired_again_in_the_run(
