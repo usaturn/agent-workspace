@@ -59,7 +59,7 @@ print(os.environ.get('SERVICE_TOKEN', 'no-token'))
 print(os.environ.get('Extra_Password', 'no-password'), file=sys.stderr)
 payload = options.get('payload', {'prompt': request['prompt'], 'depth': os.environ.get('AGENT_RUNNER_DEPTH'),
     'ambient': os.environ.get('UNCONFIGURED_SECRET'), 'git': os.environ.get('GIT_DIR'),
-    'skills': incoming['skills'], 'sources': incoming['sources']})
+    'skills': incoming['skills'], 'sources': incoming['sources'], 'path': os.environ.get('PATH')})
 receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
 receipt.update(status=options.get('status', 'success'), payload=payload)
 receipt.update(options.get('receipt_changes', {}))
@@ -556,6 +556,25 @@ def test_only_allowlisted_environment_and_redacted_results(
     assert payload["ambient"] is None and payload["git"] is None
     # The adapter asked for depth 0, but a controller's child is always at depth 1.
     assert payload["depth"] == "1"
+
+
+def test_runner_venv_bin_is_not_inherited_on_path(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # uv run --project <parent>/tools/devenv puts the runner's venv bin first on PATH;
+    # an agent must not inherit it, or `uv run --no-sync` in a .venv-less worktree
+    # silently runs the parent's pytest/ruff/pyright (#1112).
+    venv = tmp_path / "runner-venv"
+    venv_bin = str(venv / "bin")
+    kept = [str(tmp_path / "launchers"), "", "/usr/bin"]
+    inherited = os.pathsep.join([venv_bin, kept[0], venv_bin + os.sep, *kept[1:]])
+    monkeypatch.setattr(environ, "_literal", environ.literal_environ() | {"VIRTUAL_ENV": str(venv), "PATH": inherited})
+    cfg = configuration()
+    cfg.agents["a"].env = ["PATH"]
+    batch = run_workflow(cfg, "audit", "prompt", repository, adapter_loader=lambda _: FakeAdapter())
+    assert batch.state == "success"
+    payload = cast(dict[str, object], batch.results[0].attempts[0].payload)
+    assert payload["path"] == os.pathsep.join(kept)
 
 
 def test_nested_invocation_and_invalid_inputs_fail_closed(

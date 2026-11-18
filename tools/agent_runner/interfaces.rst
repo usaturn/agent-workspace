@@ -307,6 +307,10 @@ protected の無い古い checkout_audit は保護として読み、unprotected_
 登録を一覧できないものは、これまでどおり起動を拒否する。
 
 環境変数は agent.env の名前だけ引き継ぎ、PATH が無ければ os.defpath を使う。
+PATH を引き継ぐとき、runner を動かす venv（起動時の環境の ``VIRTUAL_ENV``）の ``bin`` と
+一致する項目は外し、ほかの項目と順序は保つ。``VIRTUAL_ENV`` が無ければ PATH は変えない。
+これは、``uv run --project`` で起動した runner の venv の実行ファイルを、``.venv`` の無い
+worktree の担当が黙って使わないようにするためである。
 引き継ぐ値は runner プロセスの起動時環境から読み、
 起動後に os.environ へ加えた変更は渡さない。
 SECRET / TOKEN / CREDENTIAL / PASSWORD / API_KEY を含む名前の環境値を

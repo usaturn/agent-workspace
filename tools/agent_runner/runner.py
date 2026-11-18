@@ -195,10 +195,23 @@ def _collect(
         return "invalid_result", Identity(), None, None, [], None
 
 
+def _without_venv_bin(path: str, virtual_env: str) -> str:
+    """Drop every PATH entry naming the venv's bin, keeping the other entries and their order."""
+    venv_bin = os.path.normpath(os.path.join(virtual_env, "bin"))
+    return os.pathsep.join(part for part in path.split(os.pathsep) if os.path.normpath(part) != venv_bin)
+
+
 def agent_environment(ambient: Mapping[str, str], agent: Agent) -> dict[str, str]:
-    """The agent's child environment: PATH and the allowlisted names that are set."""
+    """The agent's child environment: PATH and the allowlisted names that are set.
+
+    An inherited PATH loses the bin of the venv that runs the runner (VIRTUAL_ENV),
+    so an agent in a worktree without a .venv does not silently use its tools.
+    """
     environment = {"PATH": os.defpath}
     environment.update({name: ambient[name] for name in agent.env if name in ambient and not name.startswith("GIT_")})
+    venv = ambient.get("VIRTUAL_ENV")
+    if venv and "PATH" in agent.env and "PATH" in ambient:
+        environment["PATH"] = _without_venv_bin(environment["PATH"], venv)
     return environment
 
 
@@ -220,7 +233,8 @@ def run_workflow(
     """Execute a batch synchronously; keep every artifact/worktree, even on failure.
 
     Only named environment variables are inherited (excluding Git routing), with
-    os.defpath as the PATH default. Adapter additions are explicit; child depth
+    os.defpath as the PATH default; an inherited PATH loses the bin of the venv that
+    runs the runner (VIRTUAL_ENV). Adapter additions are explicit; child depth
     is always forced to the caller's depth + 1. Caller-chosen paths and request prompts are intentional
     artifacts; environment values never enter request.json or error diagnostics.
     write_exceptions are caller-authorized exceptions listed verbatim under the
