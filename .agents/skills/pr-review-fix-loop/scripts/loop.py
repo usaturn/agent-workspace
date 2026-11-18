@@ -2039,8 +2039,9 @@ def _repair_argv(run: RunRecord, repair: str, setup_script: str | None, *, launc
 def _agent_pi_environment(
     config: Config, run: RunRecord, agent: str, *, extra_names: Sequence[str] = ()
 ) -> dict[str, str] | None:
-    """``pi update --models`` と、担当の環境で実行する provider の setup の環境。
+    """``refresh_pi_models``（``pi update --models``）と ``setup_provider`` の修復の環境。
 
+    どちらも失敗した担当が読む ``models.json``・カタログを書くため、probe と同じ担当の環境で実行する。
     書き換え先が利用者の許可した ``<HOME>/.pi/agent`` の中にあるときだけ環境を返す。担当の環境に
     ``HOME`` が無い、または agent dir（``PI_CODING_AGENT_DIR`` があれば、Pi と同じく ``~``・``~/``
     を ``HOME`` へ展開したもの、無ければ ``HOME/.pi/agent``）が ``HOME/.pi/agent`` でないときは ``None``。
@@ -2194,12 +2195,9 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 else None
             )
             environment: Mapping[str, str] | None = os.environ
-            if repair_name == "refresh_pi_models":
-                # 失敗した担当が実際に読むカタログを更新するため、probe と同じ担当の環境で実行する
-                environment = _agent_pi_environment(config, run, target.agent)
-            elif credentials is not None:
-                # setup_pi.zsh の書き先を probe・レビュアーが読む models.json に合わせる
-                environment = _agent_pi_environment(config, run, target.agent, extra_names=credentials)
+            if repair_name in ("refresh_pi_models", "setup_provider"):
+                # 失敗した担当が読む models.json・カタログを書くため、probe と同じ担当の環境で実行する
+                environment = _agent_pi_environment(config, run, target.agent, extra_names=credentials or ())
             if argv is None or environment is None:
                 _complete_repair(
                     run_dir,
@@ -2314,10 +2312,10 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
         cause = diagnostics.preflight_cause(preflight) if preflight is not None else None
         probes.append(RepairProbe(exit_code=exit_code, cause=cause))
         last_next = preflight.next_action if preflight is not None else "inspect_launcher"
-        if preflight is not None and preflight.repair == "refresh_pi_models":
-            refreshed = _find_repair(run, _repair_key("refresh_pi_models", None, None))
-            if refreshed is not None and refreshed.state == "succeeded":
-                # カタログを更新してもモデルが無い。再度の更新は勧めず、案内の後段へ回す
+        if preflight is not None and preflight.repair in ("refresh_pi_models", "setup_provider"):
+            repaired = _find_repair(run, _repair_key(preflight.repair, preflight.setup_script, preflight.missing_env))
+            if repaired is not None and repaired.state == "succeeded":
+                # 修復が成功してもモデルが無い。同じ修復を再び勧めず、案内の後段へ回す
                 last_next = "inspect_launcher"
         if preflight is not None and preflight.repair is not None and attempt < 2:
             candidate = _repair_key(preflight.repair, preflight.setup_script, preflight.missing_env)
