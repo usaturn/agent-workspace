@@ -149,7 +149,7 @@
 
 回避しても毎回の復旧作業や誤りが続くときは、残る影響を上の表に当てはめる（多くは `priority: P1`）。データや秘密情報を失う・漏らすなど重大な影響が残るときは、回避策があることを理由に下げず、上の表に当てはめる。
 
-P3 にする Issue の本文には回避手順を書く。書き方は `issue-authoring` の起票手順（`.agents/skills/issue-authoring/references/authoring.md`）に従う。
+この基準で P3 にするのは、回避手順を根拠で確かめられるときに限る。この基準で P3 にした Issue の本文には回避手順を書く。書き方は `issue-authoring` の起票手順（`.agents/skills/issue-authoring/references/authoring.md`）に従う。
 
 **`size:`**（能動時間の目安。L の「2 日」を能動時間 16 時間とした）
 
