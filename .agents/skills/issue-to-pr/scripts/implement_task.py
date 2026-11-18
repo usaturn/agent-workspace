@@ -39,6 +39,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
+from tools.agent_runner.diagnostics import valid_preparation_diagnostic  # noqa: E402
 from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
@@ -486,6 +487,11 @@ def summarize(assignment: Assignment, batch: BatchResult, assessment: Assessment
                 "collection_diagnostic": (
                     attempt.collection_diagnostic.model_dump(mode="json")
                     if attempt.collection_diagnostic is not None
+                    else None
+                ),
+                "preparation_diagnostic": (
+                    diagnostic.model_dump(mode="json")
+                    if (diagnostic := valid_preparation_diagnostic(attempt.preparation_diagnostic)) is not None
                     else None
                 ),
                 "elapsed_seconds": attempt.elapsed_seconds,
