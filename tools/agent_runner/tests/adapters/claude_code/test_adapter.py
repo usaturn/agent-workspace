@@ -189,6 +189,7 @@ def test_collect_rejects_complete_result_inside_malformed_wrapper(context: Adapt
         "```json\n" + "{note: src/* c } */ a:\u3000'}', result: " + result + "}\n```",
         "{// note: }\nresult: " + result + "}",
         "[1 // note\n" + result + "]",
+        "[1\u3000\n,\u3000\n2\n, ']',\n\n" + result + "]",
     ):
         outcome = _collect(context, _result(text))
         assert outcome.receipt is not None

@@ -11,9 +11,10 @@ or an object nested in the broken container. Inside a scanned wrapper, a
 after ``]`` or ``}`` as well — and runs to the end of the line, and an unclosed ``/*``
 attached to the opening ``{`` runs to the end of the scanned range, so closers
 inside those comments do not end the wrapper. Inside an array attempt the
-separators — the gap after ``[``, after an element, and after ``,`` — treat a
-line comment like whitespace, and an object candidate inside a skipped
-separator comment already makes the array a wrapper. When a line comment leaves the
+separators — the gap after ``[``, after an element, and after ``,`` — skip
+non-JSON Unicode whitespace as well as JSON whitespace and treat a line
+comment like whitespace, and an object candidate inside a skipped separator
+comment already makes the array a wrapper. When a line comment leaves the
 wrapper open to the end of the scanned range and no object candidate is hidden
 inside a comment, the range is read again without the line-comment rule, so a
 result after a code-like fragment in prose stays visible. Ordinary prose
@@ -57,8 +58,10 @@ def _layout_space(character: str) -> bool:
 
     Used only by the lexical checks for malformed wrappers: tracking
     *previous*, skipping the whitespace right after ``{``/``[`` in
-    :func:`_container_start` and :func:`_scalar_array_container`, and counting
-    object candidates inside a wrapper with ``_object_candidate(layout=True)``.
+    :func:`_container_start` and :func:`_scalar_array_container` and the
+    separators between elements of a scalar array (after an element and after
+    a comma) in :func:`_skip_array_layout`, and counting object candidates
+    inside a wrapper with ``_object_candidate(layout=True)``.
     The set of whitespace valid in JSON stays ``_JSON_WHITESPACE``; this is not
     used for the top-level :func:`_object_candidate` check or for the text
     passed to the JSON decoder.
@@ -82,37 +85,34 @@ def _line_comment_at(text: str, index: int, limit: int, *, after_closer: bool) -
 
 class _ArrayLayout(NamedTuple):
     end: int
-    commented: bool
     hidden_object: bool
 
 
-def _skip_array_layout(text: str, position: int, limit: int, *, layout: bool, comments: bool = True) -> _ArrayLayout:
+def _skip_array_layout(text: str, position: int, limit: int, *, comments: bool = True) -> _ArrayLayout:
     """Skip whitespace and line comments at an array separator.
 
-    With *layout* true the skip uses :func:`_layout_space` (Unicode
-    whitespace); otherwise it uses ``_JSON_WHITESPACE``, keeping the existing
-    distinction between the gap right after ``[`` and the separators between
-    elements. When *comments* is true, a ``//`` line comment — including one
-    right after ``]`` or ``}`` — is skipped to the end of its line like
-    whitespace. The result reports the position after the run, whether a line
-    comment was skipped, and whether a skipped comment hid an object
-    candidate, which already makes the array a wrapper.
+    Every separator — the gap right after ``[`` and the gaps between elements
+    (after an element and after ``,``) — skips Unicode whitespace with
+    :func:`_layout_space`. The set of whitespace valid in JSON stays
+    ``_JSON_WHITESPACE`` and the text passed to the JSON decoder is unchanged.
+    When *comments* is true, a ``//`` line comment — including one right after
+    ``]`` or ``}`` — is skipped to the end of its line like whitespace. The
+    result reports the position after the run and whether a skipped comment
+    hid an object candidate, which already makes the array a wrapper.
     """
-    commented = False
     hidden = False
     while position < limit:
         character = text[position]
-        if _layout_space(character) if layout else character in _JSON_WHITESPACE:
+        if _layout_space(character):
             position += 1
         elif comments and _line_comment_at(text, position, limit, after_closer=True):
-            commented = True
             newline = text.find("\n", position, limit)
             end = limit if newline == -1 else newline
             hidden = hidden or _span_contains_object(text, position, end)
             position = end
         else:
             break
-    return _ArrayLayout(position, commented, hidden)
+    return _ArrayLayout(position, hidden)
 
 
 class _Fence(NamedTuple):
@@ -631,36 +631,32 @@ def _span_contains_object(text: str, start: int, end: int) -> bool:
     )
 
 
-def _malformed_array_tail(
-    text: str, position: int, limit: int, *, previous: str, continued: bool, examples: bool = False
-) -> bool:
+def _malformed_array_tail(text: str, position: int, limit: int, *, previous: str, examples: bool = False) -> bool:
     """Return whether a malformed array remainder holds an object candidate.
 
     This is the fallback for an element that is not valid standard JSON.
     *previous* is the last significant character before *position* — the
     decoded element's last character or ``,`` — supplied by the caller so a
     separator comment skipped by :func:`_skip_array_layout` is not mistaken
-    for the line's last character. *continued* seeds the comment-continuation
-    state with whether that separator skipped a line comment, so a comment
-    between elements keeps the same comma condition as one inside the tail.
-    Double quotes are tracked only to the end of the line; candidates inside
-    them do not establish an array wrapper. Single-quoted and block-comment
-    spans can cross lines and their object candidates do establish a wrapper.
+    for the line's last character. Double quotes are tracked only to the end
+    of the line; candidates inside them do not establish an array wrapper.
+    Single-quoted and block-comment spans can cross lines and their object
+    candidates do establish a wrapper.
     A ``//`` line comment runs to the end of its line, and a line holding one
     continues to the next line only when the last non-whitespace character
-    before the comment, carried across lines, is a comma. After such a
-    continuation, whitespace-only and comment-only lines keep the attempt
-    alive under the same comma condition, so a blank line between the comment
-    and the next element does not turn the array back into prose. Otherwise
-    scanning continues to the next line only after a line that ends with a
-    comma. A ``]`` or ``)`` outside a recognized span ends the array attempt
-    as prose.
+    before the comment, carried across lines, is a comma. Whether or not a
+    comment continued the attempt, a line with no content (whitespace-only or
+    comment-only) keeps the attempt alive under the same comma condition: it
+    advances to the next line when the last significant character is a comma
+    and ends the attempt otherwise, so a blank line after a comma does not
+    turn the array back into prose. Otherwise scanning continues to the next
+    line only after a line that ends with a comma. A ``]`` or ``)`` outside a
+    recognized span ends the array attempt as prose.
     When *examples* is true, a closed inline code span is skipped so an object
     inside an explicit example is not a malformed array candidate. A span that
     ends on a later line is skipped as a unit and scanning resumes after it.
     """
     decoder = json.JSONDecoder()
-    continued_by_comment = continued
     while position < limit:
         line_end = text.find("\n", position, limit)
         if line_end == -1:
@@ -716,11 +712,7 @@ def _malformed_array_tail(
                 line_content = True
             offset += 1
         else:
-            if line_comment:
-                if previous != ",":
-                    return False
-                continued_by_comment = True
-            elif continued_by_comment and not line_content:
+            if line_comment or not line_content:
                 if previous != ",":
                     return False
             elif not text[position:line_end].rstrip().endswith(","):
@@ -744,20 +736,22 @@ def _scalar_array_container(
     """Return whether a scalar-prefixed array holds a result candidate.
 
     A standard JSON scalar starts an array attempt when an object candidate
-    follows before the array closes or the line ends like prose. Elements are
-    decoded as JSON while they are valid, so standard whitespace around commas
-    and the contents of strings do not change the decision. When *comments* is
-    true, each separator — the gap after ``[``, after an element, and after
-    ``,`` — also skips a ``//`` line comment like whitespace, and an object
-    candidate inside a skipped separator comment makes the array a wrapper on
-    the spot. An element that is
+    follows before the array closes or the line ends like prose. Each
+    separator — the gap after ``[``, after an element, and after ``,`` — skips
+    non-JSON Unicode whitespace (``str.isspace()``) as well as JSON
+    whitespace, and the element after the skip is read as JSON from the
+    original text, so the contents of strings do not change the decision.
+    When *comments* is true, each separator also skips a ``//`` line comment
+    like whitespace, and an object candidate inside a skipped separator
+    comment makes the array a wrapper on the spot. An element that is
     not valid JSON is scanned to the end of its line, and to the next line only
     when the line ends with a comma; a line with a ``//`` line comment
     continues only when the last non-whitespace character before the comment
-    is a comma, and whitespace-only or comment-only lines after such a
-    continuation keep the attempt alive under the same comma condition. Double
-    quotes are line-limited at this entry stage; single quotes and block
-    comments can cross lines. The scan stops at
+    is a comma. Whether or not a comment continued the attempt, a line with
+    no content (whitespace-only or comment-only) advances to the next line
+    when the last significant character is a comma and ends the attempt
+    otherwise. Double quotes are line-limited at this entry stage; single
+    quotes and block comments can cross lines. The scan stops at
     a ``]`` or ``)`` outside a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
     ``[27" monitor]`` end like prose before an object and stay ordinary text.
     A closed inline example is skipped when *examples* is true, so its object
@@ -766,7 +760,7 @@ def _scalar_array_container(
     line-comment rule.
     """
     decoder = json.JSONDecoder()
-    skipped = _skip_array_layout(text, index + 1, limit, layout=True, comments=comments)
+    skipped = _skip_array_layout(text, index + 1, limit, comments=comments)
     if skipped.hidden_object:
         return True
     position = skipped.end
@@ -780,23 +774,21 @@ def _scalar_array_container(
         return False
     while True:
         previous = text[position - 1]
-        skipped = _skip_array_layout(text, position, limit, layout=False, comments=comments)
+        skipped = _skip_array_layout(text, position, limit, comments=comments)
         if skipped.hidden_object:
             return True
-        position, commented = skipped.end, skipped.commented
+        position = skipped.end
         if position >= limit:
             return False
         character = text[position]
         if character in "])":
             return False
         if character != ",":
-            return _malformed_array_tail(
-                text, position, limit, previous=previous, continued=commented, examples=examples
-            )
-        skipped = _skip_array_layout(text, position + 1, limit, layout=False, comments=comments)
+            return _malformed_array_tail(text, position, limit, previous=previous, examples=examples)
+        skipped = _skip_array_layout(text, position + 1, limit, comments=comments)
         if skipped.hidden_object:
             return True
-        position, commented = skipped.end, skipped.commented
+        position = skipped.end
         if position >= limit:
             return False
         if text[position] in "])":
@@ -806,7 +798,7 @@ def _scalar_array_container(
         try:
             value, position = decoder.raw_decode(text, position)
         except json.JSONDecodeError:
-            return _malformed_array_tail(text, position, limit, previous=",", continued=commented, examples=examples)
+            return _malformed_array_tail(text, position, limit, previous=",", examples=examples)
         if _contains_object(value):
             return True
 
@@ -832,7 +824,7 @@ def _container_start(text: str, index: int, limit: int, *, examples: bool = Fals
     while position < limit and _layout_space(text[position]):
         position += 1
     if opening == "[":
-        skipped = _skip_array_layout(text, position, limit, layout=True, comments=comments)
+        skipped = _skip_array_layout(text, position, limit, comments=comments)
         if skipped.hidden_object:
             return True
         position = skipped.end
