@@ -258,13 +258,26 @@ def test_reported_commit_other_than_head_is_rejected(fx: Fixture) -> None:
     assert fx.run(fx.scenario("a", done(commit="HEAD~1"), steps=steps))["verdict"] == "rejected"
 
 
-def test_change_in_the_main_worktree_is_rejected(fx: Fixture) -> None:
-    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT, {"kind": "outside", "path": str(fx.main / "stray.txt")}])
+def test_changes_in_the_main_worktree_do_not_reject_the_task(fx: Fixture) -> None:
+    # 対象でない main worktree への未追跡・追跡・index・commit の変化は拒否の理由にしない（#1099）
+    agent = fx.scenario(
+        "a",
+        done(),
+        steps=[
+            WRITE_A,
+            COMMIT,
+            {"kind": "outside", "path": str(fx.main / "stray.txt")},
+            {"kind": "delete", "path": str(fx.main / "stray.txt")},
+            {"kind": "outside", "path": str(fx.main / "docs/x.md")},
+            {"kind": "git", "args": ["-C", str(fx.main), "add", "docs/x.md"]},
+            {"kind": "git", "args": ["-C", str(fx.main), "commit", "-qm", "outside"]},
+        ],
+    )
 
     summary = fx.run(agent)
 
-    assert summary["verdict"] == "rejected"
-    assert str(fx.main) in summary["outside_changes"]
+    assert summary["verdict"] == "importable"
+    assert summary["outside_changes"] == []
 
 
 def test_blocked_asks_for_retry(fx: Fixture) -> None:

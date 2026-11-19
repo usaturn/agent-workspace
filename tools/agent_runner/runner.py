@@ -537,6 +537,9 @@ def run_workflow(
         if all(result.state == "self" for result in results)
         else ("success" if successful == len(results) else "partial_success" if successful else "failed")
     )
+    # outside_changes: acceptance-blocking findings (unauditable registrations other
+    # than the identified target). unprotected_changes: non-blocking observations
+    # (content changes, removals, and the target's own audit failures).
     checkout_audit = audit_checkouts(before)
     return BatchResult(
         run_id=run_id,

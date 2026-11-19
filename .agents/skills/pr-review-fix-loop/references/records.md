@@ -89,7 +89,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `review.repair` | 起動前の設定不足の修復を提案したときだけ。`state`（`pending`・`done`。`done` は次の段（再実行の対象、または `cycle.state = "planning"`）と同じ保存で書く。計画へ進む前の照合で止まったときは、全対象を処理済みでも `pending` が残る。4.2 節）と `targets[]`（`agent`・`request_id`・`diagnostic_file`（元の失敗の診断）・`preflight`（診断の `launcher_preflight`）・`state`（`pending`・`succeeded`・`failed`）・`next_action`・`probes[]`（`<launcher> --version` の `exit_code`・`cause`））。4.2 節 |
 | `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録。修復で再実行した担当の元の記録も入る）、`repaired`（修復で再実行に載せた担当）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings`。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` が実効 inspect（`assignments` の `review.inspect` の `agents`・`fallback`）にあるものだけ。司令塔の自己レビューなど条件に合わない同じ HEAD の成果は再利用しない（残った成果を計画の入力として読むのは変わらない） |
-| `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（runner が保護する checkout の変化と監査できない登録）・`unprotected_changes`（ほかの checkout の変化・回収。多くはほかのセッションの worktree。古い記録には無い） |
+| `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（識別した対象以外の監査できない登録）・`unprotected_changes`（対象とそれ以外の checkout の変化・回収と対象自身の監査の失敗。多くはほかのセッションの worktree。古い記録には無い） |
 | `review.output_dir`・`comments_file`・`started_at`・`ended_at`・`seconds`・`cleanup` | レビューの実行と回収 |
 | `planning` | `round`・`comment_id`・`posted`、`outcome`・`commit`・`stop_reason`・`merged`、判断の件数（`state` 別・`change` 別）、`planning_file`・`verified_file` とその SHA-256、`finalize`（結果の内容・`result_file`・`round_dir`）、`role_runs[]`（`run_roles.py` の出力ごとの実際の担当と状態）、`ended_at` |
 

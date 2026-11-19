@@ -411,42 +411,6 @@ def test_repository_whose_head_is_not_revision_is_refused(
     assert batch.state == "success"
 
 
-def test_change_in_the_fix_worktree_is_refused_by_cli(
-    inputs: tuple[dict[str, Any], Path, dict[str, Any]],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """担当が修正を commit する worktree を書き換えたら、CLI が報告し成功扱いしない（#756）。"""
-    request = inputs[0]
-    worktree = fix_worktree(inputs, tmp_path)
-    request["repository"] = str(worktree)
-
-    class Stray(FakeAdapter):
-        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
-            (worktree / "stray.txt").write_text("written outside the runner worktree")
-            return super().collect(context, stdout_path, stderr_path)
-
-    original_run = mod.run
-
-    def run_with_stray(*args: Any, **kwargs: Any) -> Any:
-        return original_run(*args, adapter_loader=Stray(), **kwargs)
-
-    def load_fixture_config(*args: Any, **kwargs: Any) -> Config:
-        return config()
-
-    monkeypatch.setattr(mod, "load_config", load_fixture_config)
-    monkeypatch.setattr(mod, "run", run_with_stray)
-    request_file = tmp_path / "request.json"
-    request_file.write_text(json.dumps(request))
-    status = mod.main(
-        ["--phase", "implement", "--request", str(request_file), "--output-dir", str(tmp_path / "implement")]
-    )
-    reported = json.loads(capsys.readouterr().out)
-    assert reported["outside_changes"] == [str(worktree)]
-    assert status != 0
-
-
 # codex は read-only の sandbox で helper を起動できない（#731）
 def test_review_assignment_that_cannot_run_the_helpers_stops_before_reserving_the_review(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path

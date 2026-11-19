@@ -278,49 +278,45 @@ Gitignored 資源、symlink の参照先、Git 外の任意のディレクトリ
 checkout（runner の試行を含む）は監査範囲外。
 外部セッションによる変更と委譲先による変更の因果までは断定しない。
 
-runner は、渡された repository の checkout（対象）と、その repository の main worktree
+runner は、渡された repository の checkout（対象）を保護する。main worktree
 （``git worktree list`` の先頭。ワークスペースなら親の main worktree、プロジェクトなら
-登録された clone）を保護する。repository に自身の checkout が無い（bare repository など）
-ときは、登録されたすべての checkout を保護する。checkout_audit は観測ごとに
-path / kind / reason / locked / prunable / protected を返す。kind は次のどれか。
+登録された clone）は、対象と異なるときは監査しない。repository に自身の checkout が無い
+（bare repository など）ときは、登録されたすべての checkout を保護する。checkout_audit は
+観測ごとに path / kind / reason / locked / prunable / protected / target を返す。
+target は識別した対象の所見だけ真。kind は次のどれか。
 
 - unavailable_before: 開始前から監査できず、終了後も登録が残っている（保護対象は登録の有無にかかわらずこれ）
 - unavailable_after: 終了後に読めず、登録は残っている（または登録を一覧できない）
 - content_changed: 内容が変わった（開始前に無かったパスが現れた場合を含む）
-- head_moved: 保護する main の clean な detached HEAD の移動を確認した
 - removed: 開始前または終了後に読めず、登録も無くなった（``git worktree remove`` などで回収された）
 
-head_moved は、対象と異なる main の登録を識別でき、開始前と停止確認後の双方で detached、
-index と tracked の実体がそれぞれの HEAD に一致し、非 ignored untracked が無く、
-移動先の HEAD が停止確認後の ``refs/remotes/origin/main`` の先端または祖先の場合に限る。
-監査は fetch や index の更新を行わない。ref が無い・読めないなど出どころを確認できない場合や、
-main で作成されたローカル commit がその履歴に無い場合は content_changed として扱う。
-status だけでなく実体を照合し、観測中の HEAD の安定も再確認する。証跡が不足する場合や、
-initialized submodule など一致を証明できない場合は content_changed として扱う。
-旧 dict や bare・対象不明、対象自身の移動には適用しない。実行中に変更して元に戻した行為の
-帰属は前後の観測から保証できない。
+head_moved は古い記録を読むために kind の値として残るが、監査は新しく出さない。
+実行中に変更して元に戻した行為の帰属は前後の観測から保証できない。
 
 保護対象でない登録のパスのエントリが開始前に無いときは、指紋の代わりに開始前に無いと記録する。
 終了後もパスが無ければ、その登録は所見に出さない。開始後にパスが現れたときは、読めれば
 content_changed、読めなければ unavailable_after（登録も消えていれば removed）とする。
 
-outside_changes は、head_moved 以外の保護する checkout の観測と、どの checkout でも監査できない登録
-（unavailable_before・unavailable_after）のパス。unprotected_changes は非 blocking な観測の集合で、
-保護しない checkout の content_changed・removed と、protected のままの head_moved を含む。
-前者の多くはほかのセッションが自分の worktree を変えた・回収したものである。
+outside_changes は、識別した対象以外の監査できない登録（unavailable_before・unavailable_after）
+のパス。unprotected_changes は非 blocking な観測の集合で、対象とそれ以外の checkout の内容の変化・
+回収と、対象自身の監査の失敗を含む。前者の多くはほかのセッションの worktree が読めなくなった
+（接続の破損・回収の途中など）ものである。
 どちらも警告として返し、runner の処理自体は止めない。
 厳密な利用側（issue-to-pr の implement_task・review_spec、review-verify の dispatch の accept、
 review-fix-planning の run_roles）は outside_changes があれば受け取らず、
 unprotected_changes は理由にしない。判定は ``workspace.blocks_acceptance`` の 1 か所にある。
-protected の無い古い checkout_audit は保護として読み、unprotected_changes の無い古い結果は
-空として読む（古い outside_changes は全件なので、読み直しても受け取りを止める側になる）。
+protected の無い古い checkout_audit は保護として読み、target の無い古い記録は対象以外として読む
+（古い unavailable_* の記録は受け取りを止める側になる）。unprotected_changes の無い古い結果は
+空として読む。
 
 厳密な利用側は起動前に ``workspace.require_auditable_checkouts`` で全登録の指紋を取る。
 パスのエントリが無い保護対象でない登録は、待たずに不在として記録し、起動を拒否しない。
 保護対象でない登録の指紋を取れないときは、登録の一覧を上限 30 秒まで読み直し、
 登録が消えたもの（ほかのセッションの ``git worktree remove`` の途中）は起動前から
-存在しなかったものとして対象から外す。登録が残るもの、保護対象の指紋を取れないもの、
-登録を一覧できないものは、これまでどおり起動を拒否する。
+存在しなかったものとして対象から外す。登録が残るもの、登録を一覧できないものは、
+これまでどおり起動を拒否する。対象が分からないときは、保護対象の失敗は待たずに拒否する。
+識別した対象自身の失敗は起動を拒否せず、回収待ちの対象からも外し、
+unavailable_before（target: true）として記録して続ける。
 
 環境変数は agent.env の名前だけ引き継ぎ、PATH が無ければ os.defpath を使う。
 PATH を引き継ぐとき、runner を動かす venv（起動時の環境の ``VIRTUAL_ENV``）の ``bin`` と

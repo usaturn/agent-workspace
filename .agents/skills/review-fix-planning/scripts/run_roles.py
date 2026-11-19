@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
@@ -37,10 +37,11 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
-from tools.agent_runner.models import BatchResult, Result, Runtime  # noqa: E402
+from tools.agent_runner.models import BatchResult, CheckoutAudit, Result, Runtime  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
+    blocks_acceptance,
     git_common_dir,
     require_auditable_checkouts,
     resolve_revision,
@@ -328,6 +329,16 @@ def reserve_review(path: Path, data: RoleInput, output_dir: Path, *, assignments
             lock.unlink()
 
 
+def _has_blocking_audit(raw: object) -> bool:
+    """前回の batch の checkout_audit に受け取りを止める所見があるか。読めない記録は止める側にする。"""
+    if not isinstance(raw, list):
+        return True
+    try:
+        return any(blocks_acceptance(CheckoutAudit.model_validate(item)) for item in cast(list[object], raw))
+    except ValidationError:
+        return True
+
+
 def _recover_review(
     planning_file: Path,
     data: RoleInput,
@@ -390,7 +401,7 @@ def _recover_review(
             or previous_request.get("revision") != data.revision
             or previous_roles.get("review_changes") != []
             or previous_batch.get("outside_changes") != []
-            or previous_batch.get("checkout_audit") != []
+            or _has_blocking_audit(previous_batch.get("checkout_audit"))
         ):
             raise RoleInputError(
                 "the previous roles.json does not describe an unperformed review; recovery is refused"

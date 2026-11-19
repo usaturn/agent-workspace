@@ -202,7 +202,8 @@ Codex の trust、Pi の trust と既存セッションが新パスから使え�
 全登録の接続を確認する。`unavailable_before` は開始前からの監査不能、`unavailable_after` は実行中の
 監査不能、`content_changed` は内容の変化、`removed` は実行中に登録ごと回収されたことを示す。
 いずれも worker が変更したという帰属ではない。`protected` は runner が保護する checkout（依頼の
-`repository` の checkout と main worktree）かどうか、`locked`/`prunable` は観測した登録の情報であり、
+`repository` の checkout。対象が分からないときは全登録。main worktree は対象でなければ監査しない）
+かどうか、`target` は識別した対象自身の所見かどうか、`locked`/`prunable` は観測した登録の情報であり、
 ロック理由や Git stderr は出力しない。保護対象でない登録は、パスのエントリが無いだけなら
 不在として記録され、`checkout_audit` では止まらない。
 
@@ -247,9 +248,9 @@ PY
 
 成功した場合だけ、新しい run で role/fix-check を再実行する。開始時に監査不能だった古い run の
 警告は、途中で接続が回復しても無変更として追認せず、停止記録や消費済みのレビュー予約を上書きしない。
-汎用 runner の子の成功と監査警告は別であり、厳格な受け取り入口は監査不能も拒否する。
-保護しない checkout の内容の変化と登録ごとの回収（`unprotected_changes`。多くはほかのセッションの
-worktree）は拒否の理由にしない（`tools/agent_runner/interfaces.rst`）。
+汎用 runner の子の成功と監査警告は別であり、厳格な受け取り入口は識別した対象以外の監査できない登録を拒否する。
+対象とそれ以外の checkout の内容の変化・登録ごとの回収と、対象自身の監査の失敗
+（`unprotected_changes`。多くはほかのセッションの worktree）は拒否の理由にしない（`tools/agent_runner/interfaces.rst`）。
 
 ### 4. 元に戻す場合
 
@@ -900,8 +901,8 @@ runtime が `cursor` の担当（雛形の `cursor_auto_default`・`cursor_grok4
 （`inspect`・`self-review`・`fix-check`）を `-f --sandbox disabled` で起動する（#752。`writes = true` の役割は
 今までどおり `-f` だけ）。シェルを使えるので、PR レビューの役割でも pr-review・review-verify の helper を実行できる。
 `writes = false` は claude-code・devin・pi と同じく runner の指示であって sandbox ではない。
-ほかの checkout の変更は、runner が報告する（依頼の `repository` の checkout と main worktree の変更、
-監査できない登録は `outside_changes`、それ以外の checkout の内容の変化・登録ごとの回収は `unprotected_changes`）。
+ほかの checkout の変更は、runner が報告する（識別した対象以外の監査できない登録は `outside_changes`、
+対象とそれ以外の checkout の内容の変化・登録ごとの回収と対象自身の監査の失敗は `unprotected_changes`）。
 Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/cursor.rst` に記録している。
 
 ### Issue の実装の担当

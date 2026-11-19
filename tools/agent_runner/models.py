@@ -319,6 +319,7 @@ class Result(StrictModel):
     fallback_exhausted: bool = False
 
 
+# head_moved は古い記録の読み取りのために残す。監査は新しく出さない（#1099）。
 AuditReason = Literal[
     "checkout_missing",
     "not_directory",
@@ -333,9 +334,11 @@ AuditReason = Literal[
 class CheckoutAudit(StrictModel):
     """Observations only: fixed reasons, no Git stderr or attribution to a worker.
 
-    protected marks the checkout given to the run and the repository's main worktree.
-    A proven clean main HEAD movement remains protected but does not block acceptance.
-    Records written before the field existed read as protected.
+    protected marks the checkout given to the run (every registration when the
+    target is unknown). target marks a finding about the identified target itself;
+    only unauditable registrations that are not the target block acceptance.
+    Records written before protected existed read as protected; records written
+    before target existed read as non-target, so they keep blocking acceptance.
     """
 
     path: str
@@ -344,14 +347,17 @@ class CheckoutAudit(StrictModel):
     locked: bool = False
     prunable: bool = False
     protected: bool = True
+    target: bool = False
 
 
 class BatchResult(StrictModel):
     """outside_changes blocks strict consumers; unprotected_changes is non-blocking.
 
-    The latter also includes proven clean movements of protected main HEAD.
-    Both come from checkout_audit (workspace.blocks_acceptance). Records written
-    before unprotected_changes existed read it as empty.
+    outside_changes holds unauditable registrations other than the identified
+    target. unprotected_changes holds every other observation: content changes
+    and removals of the target and other checkouts, and the target's own audit
+    failures. Both come from checkout_audit (workspace.blocks_acceptance).
+    Records written before unprotected_changes existed read it as empty.
     """
 
     schema_version: Literal[1] = 1
