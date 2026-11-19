@@ -48,7 +48,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 | 採否の理由 | `reason`。`fix` は先頭に基準ラベル（`H:`・`D1:`・`N:`）。利用者が選んだ Hold を実装するなら `Hold:` |
 | 見直す条件 | `revisit_when`（`skip` のとき必須） |
 | 足りない確認 | `unverified_reason`（`unverified` のとき必須） |
-| D1 | `d1`: `reproduced_by`（`sources` の参照、`planner`、または review-verify の確認担当 `verifier`）・`usage_path`・`result_kind`（`stop`・`wrong_result`）。planner か確認担当が再現したら `reproduction`（`commands`・`place`・`conditions`・`result`。確認担当の再現は確認済みの一覧から写す） |
+| D1 | `d1`: `reproduced_by`（`sources` の参照、`planner`、または review-verify の確認担当 `verifier`）・`usage_path`（新しく書く `d1` には `.agents/review-records.md` 6.2 節の入力の根拠の行を含める）・`result_kind`（`stop`・`wrong_result`）。planner か確認担当が再現したら `reproduction`（`commands`・`place`・`conditions`・`result`。確認担当の再現は確認済みの一覧から写す） |
 | 持ち越し | `carry_over`（`skip` のときだけ）: 既存の Issue があれば `issue`、無ければ `candidate`（一行） |
 
 - 前の巡で `fix` の判断は、修正後の HEAD で確かめ、解消していれば `resolved`（`changed`、`previous_state: fix`）、していなければ `fix`（`inherited`、前の `d1` をそのまま）にする。
