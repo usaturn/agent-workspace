@@ -43,8 +43,9 @@ stdin に渡す。スクリプトは次の 3 行（知らない枠があれば 4
 - 値が欠落・null・型違い・範囲外のときはその項目を - にし、推定値や既定値で埋めない。
   1〜3 行目は常に出し、行の形は変えない。
 
-あわせて ~/.gemini/antigravity-cli/settings.json の statusLine を設定する。agy 標準のステータスラインは
-置き換える（stack_with_default は設定しない）。変更するのは statusLine キーだけで、ほかのキーは残す。
+あわせて ~/.gemini/antigravity-cli/settings.json の statusLine を設定する（enabled は true にする）。
+agy 標準のステータスラインは置き換える（stack_with_default は設定しない）。
+変更するのは statusLine キーだけで、ほかのキーは残す。
 settings.json は BOM 付きの UTF-8 でも読み、書き出しは BOM なしにする。settings.json が存在するのに
 JSON として壊れている、または JSON の object でないときは、ディレクトリの作成を含めて何も書かずに
 終了コード 1 で終わる。
@@ -57,7 +58,13 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-STATUS_LINE: dict[str, str] = {"type": "command", "command": "bash ~/.gemini/antigravity-cli/statusline-command.sh"}
+# enabled は既定でも true だが、agy で描画を確かめたのと同じ形にするため明示する。
+# agy が失敗続きで止めたステータスラインを、再実行で有効に戻す役目もある。
+STATUS_LINE: dict[str, object] = {
+    "type": "command",
+    "command": "bash ~/.gemini/antigravity-cli/statusline-command.sh",
+    "enabled": True,
+}
 
 STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 # Antigravity CLI（agy）のステータスライン。
