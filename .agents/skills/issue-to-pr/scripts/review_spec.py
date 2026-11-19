@@ -1776,9 +1776,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             code = 0 if payload["state"] == "completed" else 1
         elif args.command == "rerequest":
-            config = args.config.resolve() if args.config else None
             payload = rerequest(
-                load(args.template.resolve(), config, args.spec_review),
+                load(args.template.resolve(), args.spec_review),
                 args.review_dir.absolute(),
                 read_request(args.request),
                 args.runner_dir.absolute(),
