@@ -52,6 +52,7 @@ _ISSUE = re.compile(r"#[1-9][0-9]*|https://github\.com/[^/\s]+/[^/\s]+/issues/[1
 _UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _UNVERIFIED_PREFIX = "U-"
+_INPUT_BASIS_PATTERN = re.compile(r"(?m)^入力の根拠: (観測|文書化された入口) — \S")
 
 STATES = ("fix", "hold", "skip", "resolved", "unverified")
 CHANGES = ("new", "inherited", "changed")
@@ -746,6 +747,45 @@ def check_against(record: Mapping[str, Any], prior: Mapping[str, Any]) -> None:
     problems.raise_if_any()
 
 
+def _d1_by_id(record: Mapping[str, Any] | None) -> dict[str, Any]:
+    if record is None:
+        return {}
+    return {
+        cast(str, entry["id"]): entry.get("d1")
+        for entry in cast(Sequence[Mapping[str, Any]], record.get("decisions", ()))
+    }
+
+
+def check_input_basis(
+    record: Mapping[str, Any],
+    prior: Mapping[str, Any],
+    *,
+    existing: Mapping[str, Any] | None = None,
+) -> None:
+    """新しく書く d1 の usage_path に、入力の根拠の行があるか検査する。
+
+    prior は read_state または fold の結果、existing は更新するコメントの
+    今の記録（validate_record を通したもの）か None。
+    """
+    prior_d1 = _d1_by_id(prior)
+    existing_d1 = _d1_by_id(existing)
+    problems = _Problems()
+    for index, decision in enumerate(cast(Sequence[Mapping[str, Any]], record["decisions"])):
+        d1 = decision.get("d1")
+        if d1 is None:
+            continue
+        decision_id = cast(str, decision["id"])
+        if d1 == prior_d1.get(decision_id) or d1 == existing_d1.get(decision_id):
+            continue
+        usage_path = cast(str, cast(Mapping[str, Any], d1)["usage_path"])
+        if _INPUT_BASIS_PATTERN.search(usage_path) is None:
+            problems.add(
+                f"decisions[{index}].d1.usage_path",
+                "new d1 must include a line '入力の根拠: 観測 — <出典>' or '入力の根拠: 文書化された入口 — <出典>'",
+            )
+    problems.raise_if_any()
+
+
 def fold(
     records: Sequence[tuple[int, Mapping[str, Any]]], *, expected_pr: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1049,6 +1089,26 @@ def _read_json(path: Path) -> object:
     return _load_json(path.read_text(encoding="utf-8"), str(path))
 
 
+def _existing_for_validate(
+    comments: Sequence[Mapping[str, Any]],
+    record: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    all_records, _ = collect_records(comments)
+    matches = [
+        existing
+        for _, existing in all_records
+        if existing["round"] == record["round"] and existing["planner"]["agent_id"] == record["planner"]["agent_id"]
+    ]
+    if len(matches) > 1:
+        raise RecordError(
+            [
+                f"round {record['round']}: multiple comments match "
+                f"{record['planner']['agent_id']}; cannot determine existing record"
+            ]
+        )
+    return matches[0] if matches else None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -1065,7 +1125,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             checked = validate_record(_read_json(args.record_file))
             if args.comments_file is not None:
                 comments = comments_from_api(_read_json(args.comments_file))
-                check_against(checked, read_state(comments, expected_pr=checked["pr"], exclude_comment_ids=excluded))
+                prior = read_state(comments, expected_pr=checked["pr"], exclude_comment_ids=excluded)
+                check_against(checked, prior)
+                check_input_basis(checked, prior, existing=_existing_for_validate(comments, checked))
         else:
             sys.stdout.write(render_block(validate_record(_read_json(args.record_file))) + "\n")
     except RecordError as error:

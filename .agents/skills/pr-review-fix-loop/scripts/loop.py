@@ -1781,6 +1781,10 @@ def cycle_end(
                 4, "record_inconsistent", "--record-file の記録は、このサイクルの PR・HEAD・round のものではない"
             )
         prior = state
+        try:
+            records.check_input_basis(record, prior)
+        except records.RecordError as error:
+            raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
     else:
         raise LoopError(
             4,
