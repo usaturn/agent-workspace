@@ -23,6 +23,13 @@ def append(path: Path, record: dict[str, object]) -> None:
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def write_replacing(path: Path, text: str) -> None:
+    """読み手が書きかけを読まないように、一時ファイルへ書き終えてから置き換える。"""
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
 def save_shutdown_records(progress: Path, partial: Path) -> None:
     partial.write_text("停止・終了処理中に保存した結論\n", encoding="utf-8")
     append(progress, {"kind": "saved", "path": str(partial)})
@@ -101,7 +108,7 @@ def main(argv: list[str]) -> int:
             wait_forever()
         case "ignore-int-child":
             signal.signal(signal.SIGINT, signal.SIG_IGN)
-            (state.parent / "child.pid").write_text(str(os.getpid()), encoding="utf-8")
+            write_replacing(state.parent / "child.pid", str(os.getpid()))
             wait_forever()
         case "orphan-child":
             subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
