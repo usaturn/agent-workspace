@@ -653,7 +653,7 @@ herdr server reload-config
 設定は雛形 `.devcontainer/agent-runner.toml`（または `--template` に渡した設定）だけから読む。
 個人設定は #1139 で廃止しており、`AGENT_RUNNER_CONFIG`・`XDG_CONFIG_HOME`・`~/.config/agent-runner/config.toml` は読まない。
 既存環境に残った `~/.config/agent-runner/config.toml`・`keys.env`（絶対パスの `XDG_CONFIG_HOME` を使っている場合はその下の同名の 2 ファイル）は、導入処理（`postCreateCommand` の Rebuild・手での再実行）が消す（symlink はリンク自身だけを消し、ディレクトリやほかのファイルには触れない）。
-`agent-runner` のディレクトリが symlink のときは、中を消さずにエラーで止まる。
+`agent-runner` のディレクトリが symlink のとき、または削除対象の 2 つの名前に通常ファイル・symlink 以外のパス（ディレクトリなど）があるときは、対象を消さずにエラーで止まる。
 `XDG_CONFIG_HOME` は導入処理を実行した環境の値を使うので、`~/.zshrc` だけで設定しているなら、値を export したシェルから導入処理を手で再実行する。
 雛形に定義された agent・role・workflow は、`.devcontainer/agent-runner.toml` で確認する。
 
@@ -951,7 +951,7 @@ fallback = ["claude-code_opus_xhigh"]
 ランナーが観測した model・effort・session・CLI の版と試行の結果を書く（#601）。
 後処理が失敗・期限切れになっても run の終了コード・プロセスの実測 state は変わらず、
 標準出力の JSON summary の `after_run` に結果とログのパスが出る。
-観測値の追記を止めるときは、雛形を複製して次を書いた設定ファイルを `--template` に渡す。
+観測値の追記を止めるときは、雛形を複製した設定ファイルで、既存の `[workflows.review]` にある `after_run` の値を次のように `[]` へ置き換えて `--template` に渡す（末尾へ追記すると表の重複で TOML エラーになる）。
 
 ```toml
 [workflows.review]
@@ -2027,7 +2027,7 @@ install -m 0644 .devcontainer/claude-opendesign-go-relay.py ~/.local/bin/claude-
 ```
 
 既存の `~/.zshrc` には、最新の `.devcontainer/zshrc.txt` の `claude-launcher-env.sh` の
-`source` と `claude-opendesign-go` / `ccdodg` 関数を、既存の個人設定を残して反映する。
+`source` と `claude-opendesign-go` / `ccdodg` 関数を、既存の `~/.zshrc` の独自設定を残して反映する。
 古い `cc_launcher_unsets` のインライン定義があれば `source` に置き換え、重複定義を避けてから新しい zsh を開く。`~/.local/bin` が PATH にあることも確認する。
 Rebuild では `zshrc.txt` が導入時に反映される。共有環境やデプロイ先への適用も利用者が判断する。
 
