@@ -232,8 +232,10 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     }
     identity = {"model": model or model_name, "runtime": args.runtime, "provenance": provenance}
     review_kind = "commit" if args.review_commit else "pr_head"
+    agent = binding["agent_id"] if args.request else None
     # 記録の reviewed_head は完全なハッシュなので、create と同じ検査を記録より先に行う
-    workspace.artifact_model(model_name, args.review_commit)
+    workspace.artifact_model(model_name, args.review_commit, agent)
+    workspace.require_new_artifact_names(model_name, agent)
     # 記録の名前にセッションの接尾辞を使うので、セッションの名前を先に決めて create に渡す
     session_name, suffix = record.new_session_name(int(target["number"]))
     temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
@@ -273,6 +275,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
                 source_root=args.source_root,
                 temp_root=str(temp_root),
                 session_dir=str(temp_root / session_name),
+                artifact_agent=agent,
             )
         )
     except FAILURES as error:
@@ -458,6 +461,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             commit=state["commit"],
             repository=state["pr_repo"],
             review_commit=state.get("review_commit"),
+            agent_id=state.get("artifact_agent"),
         )
         document_value = read_json(findings)
         if not isinstance(document_value, dict):
