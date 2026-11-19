@@ -5,7 +5,8 @@ check は設定（雛形 < 個人設定）と指定の担当を検査し、workt
 review は Spec の写しと依頼文を記録し、外部の担当なら runner で依頼して結果を検証・記録する。
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。
-cleanup は runner の worktree と出力先を片付ける。記録は Spec の隣の <stem>.spec-review/review-<k>/ に置き、消さない。
+cleanup は runner の worktree と出力先を片付ける（診断が要るのに保存されていなければ出力先を残す）。
+記録は Spec の隣の <stem>.spec-review/review-<k>/ に置き、消さない。
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import difflib
+import errno
 import hashlib
 import importlib.util
 import json
@@ -53,6 +55,9 @@ def _load_module(name: str, path: Path) -> Any:
 
 # 設定の投影・git の読み取り・試行の worktree の後片付けは implement_task.py と同じ規則を使う
 implement = _load_module("issue_review_spec_implement_task", Path(__file__).with_name("implement_task.py"))
+diagnostics = _load_module(
+    "issue_review_spec_diagnostics", ROOT / ".agents/skills/pr-review-fix-loop/scripts/diagnostics.py"
+)
 
 WORKFLOW = "issue"
 ROLE = "spec-review"
@@ -673,6 +678,8 @@ def _summary(
         "outside_changes": record["outside_changes"],
         "unprotected_changes": record["unprotected_changes"],
         "recovery": record.get("recovery"),
+        "diagnostics": record.get("diagnostics"),
+        "diagnostic_error": record.get("diagnostic_error"),
         "response_path": response.get("path") if response is not None else None,
         "retry_of": request.get("retry_of"),
         "repaired": repaired or bool(record.get("repaired", False)),
@@ -830,6 +837,10 @@ def start(
     recovery: str | None = None
     if kind.text_response and format_reason is not None and len(reasons) == 1:
         recovery = "repairable" if format_reason == "unreadable_response" else "retryable"
+    state = "failed" if reasons else "completed"
+    diagnostic_items, diagnostic_error = (
+        _diagnose(selected, batch, runner_dir) if _needs_diagnostics(state, batch) else ([], None)
+    )
     batch_data = batch.model_dump(mode="json")
     if kind.text_response:
         for item in batch_data["results"]:
@@ -862,6 +873,8 @@ def start(
         batch=batch_data,
         response=response,
         recovery=recovery,
+        diagnostics=diagnostic_items,
+        diagnostic_error=diagnostic_error,
     )
     _write_new(review_dir / "review.json", record)
     return _summary(review_dir, record, kind)
@@ -1015,9 +1028,62 @@ def _record(
         "batch": None,
         "response": None,
         "recovery": None,
+        "diagnostics": [],
+        "diagnostic_error": None,
     }
     record.update(fields)
     return record
+
+
+def _needs_diagnostics(state: str, batch: BatchResult) -> bool:
+    """失敗したレビュー、または success 以外の試行があるレビューなら真。"""
+    return state == "failed" or any(
+        attempt.state != "success" for result in batch.results for attempt in result.attempts
+    )
+
+
+def _error_name(error: BaseException) -> str:
+    """errno の名前か例外の型の名前。パスや例外の文を記録に入れない。"""
+    number = getattr(error, "errno", None)
+    return errno.errorcode.get(number, type(error).__name__) if isinstance(number, int) else type(error).__name__
+
+
+def _diagnose(config: Config, batch: BatchResult, runner_dir: Path) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """全試行の失敗診断を作る。1 つでも失敗したら診断は残さず、エラー名だけを返す。"""
+    items: list[dict[str, Any]] = []
+    try:
+        for result in batch.results:
+            for attempt in result.attempts:
+                agent = config.agents.get(attempt.agent_id)
+                if agent is not None:
+                    runtime: str | None = agent.runtime
+                    launcher: str | None = Path(agent.command[0]).name
+                    agent_env: Sequence[str] = agent.env
+                else:
+                    runtime = None
+                    launcher = None
+                    agent_env = ()
+                diagnostic = diagnostics.diagnose_attempt(
+                    attempt,
+                    runner_dir,
+                    runtime=runtime,
+                    launcher=launcher,
+                    tool_root=ROOT,
+                    agent_env=agent_env,
+                )
+                preflight = diagnostic.launcher_preflight
+                if (
+                    preflight is not None
+                    and preflight.missing_env is not None
+                    and preflight.missing_env not in set(agent_env)
+                ):
+                    diagnostic = diagnostic.model_copy(
+                        update={"launcher_preflight": preflight.model_copy(update={"missing_env": None})}
+                    )
+                items.append(diagnostic.model_dump(mode="json", by_alias=True))
+    except Exception as error:
+        return None, _error_name(error)
+    return items, None
 
 
 def assess(
@@ -1393,7 +1459,10 @@ def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
 
 
 def cleanup(review_dir: Path) -> dict[str, Any]:
-    """外部実行の runner の worktree の登録を外し、何も残らなければ runner の出力先を消す。記録は消さない。"""
+    """外部実行の runner の worktree の登録を外し、何も残らなければ runner の出力先を消す。
+
+    診断が要るのに保存されていなければ出力先を残し、記録は消さない。
+    """
     request = _request_of(review_dir)
     if request["mode"] == "self":
         return {
@@ -1422,11 +1491,22 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
     reasons = cast(list[Any], record.get("reasons") or [])
     first_reason = str(reasons[0]).split(":", 1)[0] if reasons else ""
     retain_runner = first_reason in {"response_too_large", "response_unsaved"}
+    attempt_count = sum(len(result.attempts) for result in batch.results)
+    saved_diagnostics = record.get("diagnostics")
+    missing_diagnostics = _needs_diagnostics(record["state"], batch) and not (
+        isinstance(saved_diagnostics, list) and len(cast(list[object], saved_diagnostics)) == attempt_count
+    )
+    runner_reason = (
+        str(reasons[0])
+        if retain_runner
+        else ("the diagnostic was not saved; check the logs by hand" if missing_diagnostics else None)
+    )
     cleaned = implement.remove_attempts(Path(request["request"]["repository"]), batch)
     removed = cleaned.removed_worktrees
     retained = list(cleaned.retained)
-    if retain_runner and (runner_dir.exists() or runner_dir.is_symlink()):
-        retained.append({"path": str(runner_dir), "reason": str(reasons[0])})
+    if runner_reason is not None:
+        if runner_dir.exists() or runner_dir.is_symlink():
+            retained.append({"path": str(runner_dir), "reason": runner_reason})
         removed_runner_dir = False
     else:
         removed_runner_dir = not retained and runner_dir.is_dir() and not runner_dir.is_symlink()
