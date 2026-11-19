@@ -36,7 +36,6 @@ OPTIONS: dict[str, Kind] = {
     "--hold-action": "loop",
     "--assign": "loop",
     "--template": "loop",
-    "--config": "loop",
     "--implement": "implement",
     "--spec-review": "spec_review",
     "--design-review": "design_review",
@@ -44,7 +43,7 @@ OPTIONS: dict[str, Kind] = {
 # 値を 1 つだけ取り、重複を拒否する種類（担当の指定）
 SINGLE_VALUE_KINDS: frozenset[Kind] = frozenset({"implement", "spec_review", "design_review"})
 # 起動したときの cwd を基準に絶対パスにするオプション（引数はシェルを通らないので ~ も展開する）
-PATH_OPTIONS = frozenset({"--template", "--config"})
+PATH_OPTIONS = frozenset({"--template"})
 # start にはあるが issue-to-pr では受け付けないオプションと、その理由
 REFUSED_OPTIONS = {"--fresh-review": "PR を作ったばかりで、再利用するレビュー結果が無い"}
 

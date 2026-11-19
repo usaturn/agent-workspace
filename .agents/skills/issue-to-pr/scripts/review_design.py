@@ -137,13 +137,13 @@ DESIGN_REVIEW = review_spec.Kind(
 )
 
 
-def load(template: Path, config: Path | None, agent: str) -> Config:
-    loaded: Config = review_spec.load(template, config, agent, DESIGN_REVIEW)
+def load(template: Path, agent: str) -> Config:
+    loaded: Config = review_spec.load(template, agent, DESIGN_REVIEW)
     return loaded
 
 
-def check(template: Path, config: Path | None, agent: str) -> dict[str, Any]:
-    payload: dict[str, Any] = review_spec.check(template, config, agent, DESIGN_REVIEW)
+def check(template: Path, agent: str) -> dict[str, Any]:
+    payload: dict[str, Any] = review_spec.check(template, agent, DESIGN_REVIEW)
     return payload
 
 
@@ -376,9 +376,6 @@ def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
         help="その run の設計レビューの担当（agent-runner の agent 名か self）。設定だけでは担当を選ばない",
     )
     parser.add_argument("--template", type=Path, default=review_spec.implement.DEFAULT_TEMPLATE)
-    parser.add_argument(
-        "--config", type=Path, help="個人設定（既定は AGENT_RUNNER_CONFIG・XDG_CONFIG_HOME・~/.config）"
-    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -405,14 +402,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         if args.command == "check":
-            config = args.config.resolve() if args.config else None
-            payload = check(args.template.resolve(), config, args.design_review)
+            payload = check(args.template.resolve(), args.design_review)
             code = 0
         elif args.command == "review":
-            config = args.config.resolve() if args.config else None
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
             payload = review(
-                load(args.template.resolve(), config, args.design_review),
+                load(args.template.resolve(), args.design_review),
                 review_spec.read_request(args.request),
                 runner_dir,
             )

@@ -1,6 +1,6 @@
 """issue-to-pr の Plan の Task を、agent-runner の workflow issue の implement に割り当てた担当に依頼する。
 
-check は設定（雛形 < 個人設定 < --implement）だけを検査し、worktree・runner・GitHub に触れない。
+check は設定（雛形（`--template`） < --implement）だけを検査し、worktree・runner・GitHub に触れない。
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
 accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
 cleanup は worktree を外す前に、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
@@ -36,7 +36,6 @@ from tools.agent_runner import (  # noqa: E402
     RunnerError,
     Workflow,
     load_config,
-    resolve_config_path,
     run_workflow,
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
@@ -99,32 +98,23 @@ def project(config: Config, role_name: str = ROLE, *, writes: bool = True) -> Co
     return validate_config(selected, WORKFLOW)
 
 
-def personal_config(config: Path | None) -> Path | None:
-    if config is not None:
-        return config
-    candidate = resolve_config_path()
-    return candidate if candidate.exists() else None
-
-
-def load(template: Path, config: Path | None, implement: str | None) -> Config:
-    """雛形 < 個人設定 < --implement で読み込み、投影する。--implement は agents を置き換え、fallback を保つ。"""
+def load(template: Path, implement: str | None) -> Config:
+    """雛形（`--template`） < --implement で読み込み、投影する。--implement は agents を置き換え、fallback を保つ。"""
     assignments = {ROLE: [implement]} if implement is not None else None
-    return project(load_config(template, personal_config(config), assignments=assignments, workflow=WORKFLOW))
+    return project(load_config(template, assignments=assignments, workflow=WORKFLOW))
 
 
 def assignment_of(config: Config) -> Assignment:
     return config.workflows[WORKFLOW].assignments[ROLE]
 
 
-def check(template: Path, config: Path | None, implement: str | None) -> dict[str, Any]:
-    assignment = assignment_of(load(template, config, implement))
-    personal = personal_config(config)
+def check(template: Path, implement: str | None) -> dict[str, Any]:
+    assignment = assignment_of(load(template, implement))
     return {
         "status": "ok",
         "assignment": assignment.model_dump(mode="json"),
         "self": assignment.agents == ["self"],
         "template": str(template),
-        "config": str(personal) if personal is not None else None,
     }
 
 
@@ -1107,9 +1097,6 @@ def failure_reason(error: Exception) -> str:
 def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
     """check と run が同じ定義で受け付ける設定の引数。"""
     parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE)
-    parser.add_argument(
-        "--config", type=Path, help="個人設定（既定は AGENT_RUNNER_CONFIG・XDG_CONFIG_HOME・~/.config）"
-    )
     parser.add_argument("--implement", metavar="AGENT", help="その回だけ issue.implement の一次担当を置き換える")
 
 
@@ -1188,13 +1175,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             code = 1 if payload.get("retained") else 0
         else:
             template = args.template.resolve()
-            config = args.config.resolve() if args.config else None
             if args.command == "check":
-                payload = check(template, config, args.implement)
+                payload = check(template, args.implement)
                 code = 0
             else:
                 request = read_request(args.request)
-                payload = run(load(template, config, args.implement), request, args.output_dir.absolute())
+                payload = run(load(template, args.implement), request, args.output_dir.absolute())
                 code = exit_code_for(payload["verdict"])
     except AcceptRefused as error:
         refused: dict[str, Any] = {"status": "refused", "reason": str(error)}

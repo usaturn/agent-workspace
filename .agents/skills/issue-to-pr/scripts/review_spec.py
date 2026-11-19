@@ -1,7 +1,7 @@
 """issue-to-pr の Spec を、--spec-review で指定した担当にレビューさせる。
 
 check・review は --spec-review で指定した担当だけを使い、設定だけでは担当を選ばない（設定の fallback は保つ）。
-check は設定（雛形 < 個人設定）と指定の担当を検査し、worktree・runner・GitHub に触れない。
+check は設定（雛形（`--template`））と指定の担当を検査し、worktree・runner・GitHub に触れない。
 review は Spec の写しと依頼文を記録し、外部の担当なら runner で依頼して結果を検証・記録する。
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。
@@ -189,11 +189,9 @@ SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counte
 RESPONSE_LIMIT = 1024 * 1024
 
 
-def load(template: Path, config: Path | None, agent: str, kind: Kind = SPEC_REVIEW) -> Config:
-    """雛形 < 個人設定で読み込み、担当を agent に置き換えて kind.role（writes = false）だけに投影する。"""
-    loaded = load_config(
-        template, implement.personal_config(config), assignments={kind.role: [agent]}, workflow=WORKFLOW
-    )
+def load(template: Path, agent: str, kind: Kind = SPEC_REVIEW) -> Config:
+    """雛形（`--template`）で読み込み、担当を agent に置き換えて kind.role（writes = false）だけに投影する。"""
+    loaded = load_config(template, assignments={kind.role: [agent]}, workflow=WORKFLOW)
     projected: Config = implement.project(loaded, kind.role, writes=False)
     return projected
 
@@ -202,15 +200,13 @@ def assignment_of(config: Config, kind: Kind = SPEC_REVIEW) -> Assignment:
     return config.workflows[WORKFLOW].assignments[kind.role]
 
 
-def check(template: Path, config: Path | None, agent: str, kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
-    assignment = assignment_of(load(template, config, agent, kind), kind)
-    personal: Path | None = implement.personal_config(config)
+def check(template: Path, agent: str, kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
+    assignment = assignment_of(load(template, agent, kind), kind)
     return {
         "status": "ok",
         "assignment": assignment.model_dump(mode="json"),
         "self": assignment.agents == ["self"],
         "template": str(template),
-        "config": str(personal) if personal is not None else None,
     }
 
 
@@ -1544,9 +1540,6 @@ def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
         help="その run の Spec レビューの担当（agent-runner の agent 名か self）。設定だけでは担当を選ばない",
     )
     parser.add_argument("--template", type=Path, default=implement.DEFAULT_TEMPLATE)
-    parser.add_argument(
-        "--config", type=Path, help="個人設定（既定は AGENT_RUNNER_CONFIG・XDG_CONFIG_HOME・~/.config）"
-    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -1593,15 +1586,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         if args.command == "check":
-            config = args.config.resolve() if args.config else None
-            payload = check(args.template.resolve(), config, args.spec_review)
+            payload = check(args.template.resolve(), args.spec_review)
             code = 0
         elif args.command == "review":
-            config = args.config.resolve() if args.config else None
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
-            payload = review(
-                load(args.template.resolve(), config, args.spec_review), read_request(args.request), runner_dir
-            )
+            payload = review(load(args.template.resolve(), args.spec_review), read_request(args.request), runner_dir)
             code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "submit":
             payload = submit(args.review_dir.absolute(), args.result)
@@ -1613,9 +1602,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             payload = repair(args.review_dir.absolute(), args.candidate.absolute(), args.reason)
             code = 0
         elif args.command == "retry":
-            config = args.config.resolve() if args.config else None
             payload = retry(
-                load(args.template.resolve(), config, args.spec_review),
+                load(args.template.resolve(), args.spec_review),
                 args.review_dir.absolute(),
                 args.runner_dir.absolute(),
             )

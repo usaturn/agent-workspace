@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -45,18 +44,14 @@ def template(tmp_path: Path, assignment: str) -> Path:
     return path
 
 
-def check(tmp_path: Path, template_path: Path, *args: str, personal: Path | None = None) -> tuple[int, Any]:
-    """helper を実際に起動する。個人設定は一時パスに向け、利用者の設定を読まない。"""
+def check(template_path: Path, *args: str) -> tuple[int, Any]:
+    """helper を実際に起動する。"""
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "check", "--template", str(template_path), *args],
         capture_output=True,
         text=True,
-        env={**os.environ, "AGENT_RUNNER_CONFIG": str(personal or tmp_path / "no-personal.toml")},
     )
     return result.returncode, json.loads(result.stdout) if result.stdout else result.stderr
-
-
-SELF = '\n[workflows.issue.assignments.implement]\nagents = ["self"]\n'
 
 
 def test_check_implement_replaces_primary(tmp_path: Path) -> None:
@@ -64,21 +59,10 @@ def test_check_implement_replaces_primary(tmp_path: Path) -> None:
         tmp_path, '\n[workflows.issue.assignments.implement]\nagents = ["codex"]\nfallback = ["pi-deepseek"]\n'
     )
 
-    code, payload = check(tmp_path, path, "--implement", "claude-opus")
+    code, payload = check(path, "--implement", "claude-opus")
 
     assert code == 0, payload
     assert payload["assignment"]["agents"] == ["claude-opus"]
-    assert payload["self"] is False
-
-
-def test_check_personal_config_overrides_template(tmp_path: Path) -> None:
-    personal = tmp_path / "personal.toml"
-    personal.write_text('[workflows.issue.assignments.implement]\nagents = ["codex"]\n', encoding="utf-8")
-
-    code, payload = check(tmp_path, template(tmp_path, SELF), personal=personal)
-
-    assert code == 0, payload
-    assert payload["assignment"]["agents"] == ["codex"]
     assert payload["self"] is False
 
 
