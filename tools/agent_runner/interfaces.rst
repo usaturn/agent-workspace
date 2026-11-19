@@ -372,11 +372,19 @@ CLI と API
 
    uv run --project tools/devenv python -m tools.agent_runner check
    uv run --project tools/devenv python -m tools.agent_runner list
-   uv run --project tools/devenv python -m tools.agent_runner \
+   # 雛形の workflow は review・fix・issue だけなので、例の workflow audit を足した設定を作って --template で渡す
+   d="$(mktemp -d)"
+   cat .devcontainer/agent-runner.toml > "$d/audit.toml"
+   cat >> "$d/audit.toml" <<'TOML'
+
+   [workflows.audit.assignments.inspect]
+   agents = ["claude-code_opus_xhigh"]
+   TOML
+   uv run --project tools/devenv python -m tools.agent_runner --template "$d/audit.toml" \
      run --workflow audit \
      --repository /path/to/repository --revision HEAD \
      --prompt-file /path/to/prompt.txt --concurrency 2 \
-     --assign inspect=agent-a,agent-b --output-dir /tmp/unique-new-directory \
+     --assign inspect=claude-code_opus_xhigh,devin_swe2_max --output-dir "$d/run" \
      --write-exception '/path/to/notes: the notes this run may write'
 
 グローバルの --template はサブコマンドの前に置く。
@@ -396,7 +404,8 @@ run は同期で全依頼の終了・停止確認まで待つ。
 
    from tools.agent_runner import load_config, run_workflow
 
-   config = load_config(template, assignments={"inspect": ["agent-a"]}, workflow="audit")
+   # template は上の CLI の例で作った audit.toml のパス
+   config = load_config(template, assignments={"inspect": ["devin_swe2_max"]}, workflow="audit")
    result = run_workflow(config, "audit", prompt, repository,
                          revision="HEAD", concurrency=2, output_dir=None, cancel=None)
 

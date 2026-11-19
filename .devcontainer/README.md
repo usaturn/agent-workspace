@@ -669,10 +669,18 @@ fallback は設定に列挙した場合だけ試し、役割内で一つの候�
 ```bash
 uv run --project tools/devenv python -m tools.agent_runner check
 uv run --project tools/devenv python -m tools.agent_runner list
+# 雛形の workflow は review・fix・issue だけなので、例の workflow audit を足した設定を作って --template で渡す
+d="$(mktemp -d)"
+cat .devcontainer/agent-runner.toml > "$d/audit.toml"
+cat >> "$d/audit.toml" <<'TOML'
+
+[workflows.audit.assignments.inspect]
+agents = ["claude-code_opus_xhigh"]
+TOML
 uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
-  python -m tools.agent_runner run --workflow audit \
+  python -m tools.agent_runner --template "$d/audit.toml" run --workflow audit \
   --repository /path/to/repository --revision HEAD \
-  --prompt-file /path/to/prompt.txt --concurrency 2 --assign inspect=agent-a
+  --prompt-file /path/to/prompt.txt --concurrency 2 --assign inspect=devin_swe2_max
 ```
 
 `--template` はサブコマンドの前に置く。
