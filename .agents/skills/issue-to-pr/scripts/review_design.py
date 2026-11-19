@@ -9,7 +9,7 @@ decide は司令塔の採否を検証して記録し、次工程（continue・st
 採否を記録したレビューがあれば、2 回目は始めない（1 回で終える。失敗したレビューは数えない）。
 作るものが変わる別案（changes_what_is_built が真）と、レビュアーが利用者に尋ねるべきとした指摘（ask_user）は
 adopt できない。wrong_approach・blocking の指摘・利用者への問い・needs_judgment があれば、採否に依らず stop を返す。
-cleanup は runner の worktree と出力先を片付ける。
+cleanup は runner の worktree と出力先を片付ける（診断が要るのに保存されていなければ出力先を残す）。
 記録は Spec の隣の <stem>.design-review/review-<k>/ に置き、消さない。
 """
 
