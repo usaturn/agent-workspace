@@ -281,6 +281,19 @@ def test_records_post_rejects_markers_in_the_body() -> None:
     assert_rejected(FakeGh(pr_view=pr_view(), comments=[]), awaiting_record(), body=body)
 
 
+def test_records_post_rejects_a_new_d1_without_input_basis() -> None:
+    # 根拠の行の無い新しい d1 を、投稿の前に止める（Issue #1116）
+    value = pushed_record()
+    value["decisions"][0]["d1"] = {
+        "reproduced_by": FIX_REF,
+        "usage_path": "文書化された CLI の通常の実行",
+        "result_kind": "stop",
+    }
+    gh = FakeGh(pr_view=pr_view(head=COMMIT), comments=[])
+    assert_rejected(gh, value)
+    assert gh.writes() == []
+
+
 # --- CLI ---
 
 

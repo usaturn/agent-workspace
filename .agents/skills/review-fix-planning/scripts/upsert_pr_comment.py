@@ -274,6 +274,14 @@ def _round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, An
     try:
         prior = records.read_state(comments, expected_pr=checked["pr"], exclude_comment_ids=excluded)
         records.check_against(checked, prior)
+        existing_record: Mapping[str, Any] | None = None
+        if existing is not None:
+            body = next(cast(str, comment["body"]) for comment in comments if comment["id"] == existing)
+            try:
+                existing_record = cast(Mapping[str, Any] | None, records.extract_record(body))
+            except records.RecordError:
+                existing_record = None
+        records.check_input_basis(checked, prior, existing=existing_record)
     except records.RecordError as error:
         raise _record_problems(error) from error
     return existing
