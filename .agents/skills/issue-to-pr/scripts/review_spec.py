@@ -943,8 +943,18 @@ def _same_round_format_failure(
     return False
 
 
-def _rerequest_pending(ledger: Path, round_: int, assignment: Assignment) -> bool:
-    """最後のレビューが同じ回・同じ担当の rerequestable な失敗なら真。どれかが欠ければ偽。"""
+def _same_request_values(left: ReviewRequest, right: ReviewRequest) -> bool:
+    """2 つの依頼の値が同じか。repository は isolate で差し替わるので比べない。"""
+    return (
+        left.spec_path == right.spec_path
+        and left.revision == right.revision
+        and left.issue == right.issue
+        and left.context == right.context
+    )
+
+
+def _rerequest_pending(ledger: Path, round_: int, assignment: Assignment, request: ReviewRequest) -> bool:
+    """最後のレビューが同じ回・同じ担当・同じ依頼の rerequestable な失敗なら真。どれかが欠ければ偽。"""
     reviews = _reviews(ledger)
     if not reviews:
         return False
@@ -965,11 +975,16 @@ def _rerequest_pending(ledger: Path, round_: int, assignment: Assignment) -> boo
         return False
     stored_request = cast(dict[str, Any], raw_request)
     record = cast(dict[str, Any], raw_record)
+    try:
+        failed_request = ReviewRequest.model_validate(stored_request.get("request"))
+    except ValidationError:
+        return False
     return (
         record.get("state") == "failed"
         and record.get("recovery") == "rerequestable"
         and stored_request.get("round") == round_
         and stored_request.get("assignment") == assignment.model_dump(mode="json")
+        and _same_request_values(failed_request, request)
     )
 
 
@@ -1005,7 +1020,7 @@ def review(
             mode="json"
         ):
             raise ReviewInputError("a re-review must use the same assignment as the first review")
-        if _rerequest_pending(ledger, round_, assignment):
+        if _rerequest_pending(ledger, round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
         if _same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
             raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
@@ -1104,12 +1119,7 @@ def rerequest_review(
         raise ReviewInputError("this review cannot be rerequested")
     if _rerequest_used(review_dir):
         raise ReviewInputError("rerequest has already been used")
-    if (
-        request.spec_path != stored_request.spec_path
-        or request.revision != stored_request.revision
-        or request.issue != stored_request.issue
-        or request.context != stored_request.context
-    ):
+    if not _same_request_values(request, stored_request):
         raise ReviewInputError("rerequest must use the same request as the failed review")
 
     def rerequest_admit(spec_path: Path, assignment: Assignment) -> int:

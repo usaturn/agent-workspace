@@ -291,7 +291,7 @@ def review(
 
     def admit(spec_path: Path, assignment: Assignment) -> int:
         round_ = _admit(spec_path, assignment)
-        if review_spec._rerequest_pending(ledger_dir(spec_path), 1, assignment):
+        if review_spec._rerequest_pending(ledger_dir(spec_path), 1, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
         return round_
 
