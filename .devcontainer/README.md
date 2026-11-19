@@ -1162,6 +1162,26 @@ print("installed" if any(plugin["name"] == "superpowers" for plugin in plugins) 
 )
 ```
 
+### ステータスライン
+
+`scripts/setup_agy_statusline.py` は、`~/.gemini/antigravity-cli/statusline-command.sh` を置き、
+同じディレクトリの `settings.json` の `statusLine` だけを書き換える（ほかのキーは残す）。
+`~/.gemini` は bind mount なので、Rebuild 後も設定は残る。別のホストで作り直したときは、
+agy を終了してから、ワークスペースの root で `python3 scripts/setup_agy_statusline.py` を実行する。
+settings.json が JSON として壊れているときは、何も書かずに終了コード 1 で止まる。
+
+```text
+Google AI Pro | Gemini 4 Hydrogen | effort medium | ctx 0% | -
+Gemini 5h 15% (06:31) | 週間 6% (11/26(木) 18:27) | Argon 週間 0% (11/26(木) 05:04)
+3p 5h 0% (07:51) | 週間 0% (11/27(金) 02:51)
+```
+
+1 行目は契約プラン・モデル・effort・コンテキスト使用率・コスト（定価からの見積もり）、
+2〜3 行目は Gemini と 3p（他社モデル）の利用制限の使用率とリセット日時である。
+今のモデルに関係なく両系統の枠を出す。枠の ID（`gemini-5h` など）は公式文書に無く、
+agy 1.5.12 の実機で確かめたもの。ほかの ID の枠が届いたときは、4 行目に「その他」として ID のまま出す。
+agy 標準のステータスラインは置き換えるので、標準の行にあるモード（auto・plan）の表示は消える。
+
 ### 登録モデル・選択値の根拠・比較値
 
 雛形 `.devcontainer/agent-runner.toml` の6件はすべて `runtime = "agy"`、

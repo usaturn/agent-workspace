@@ -60,6 +60,139 @@ from typing import cast
 STATUS_LINE: dict[str, str] = {"type": "command", "command": "bash ~/.gemini/antigravity-cli/statusline-command.sh"}
 
 STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
+# Antigravity CLI（agy）のステータスライン。
+# 1 行目に契約プラン・モデル・effort・コンテキスト使用率・コストを、
+# 2〜3 行目に利用制限の枠を Gemini と 3p（他社モデル）の系統ごとに出す。
+#   Google AI Pro | Gemini 4 Hydrogen | effort medium | ctx 0% | $0.012
+#   Gemini 5h 15% (06:31) | 週間 6% (11/26(木) 18:27) | Argon 週間 0% (11/26(木) 05:04)
+#   3p 5h 0% (07:51) | 週間 0% (11/27(金) 02:51)
+# 上の 5 つ以外の ID の枠があれば、4 行目に「その他」として ID のまま出す。
+#
+# 枠の ID は公式文書に無く、agy 1.5.12 の実機で確かめたもの。使用率は 1 − remaining_fraction。
+# 値が欠落・null・型違い・範囲外の項目は - にし、推定値で埋めない。1〜3 行目の形は変えない。
+# 起動直後は quota が無く、枠はすべて「ラベル -」になる。
+set -u
+
+# システムのタイムゾーンが未設定の環境でも日本時間で表示する。
+# TZ が設定されていればそちらを優先する。
+export TZ="${TZ:-Asia/Tokyo}"
+
+input=$(cat)
+
+# input に jq のフィルタを当てる。失敗したときは呼び出し側で空にする。
+jq_input() {
+  printf '%s' "$input" | jq -r "$@" 2>/dev/null
+}
+
+# フィールドをまとめて読むと空の項目が詰められるため、1 行目の値は個別に取り出す。
+plan=$(jq_input '.plan_tier // empty
+  | select(type == "string") | gsub("[[:cntrl:]]"; "") | select(length > 0)') || plan=""
+effort=$(jq_input '.model.effort // empty
+  | select(type == "string") | gsub("[[:cntrl:]]"; "") | select(length > 0)') || effort=""
+# モデル名の末尾の「 (<effort>)」は、effort と大文字小文字を無視して一致するときだけ外す。
+model=$(jq_input '.model as $m
+  | ($m.display_name // $m.id // empty) | select(type == "string")
+  | gsub("[[:cntrl:]]"; "") | select(length > 0) | . as $name
+  | ($m.effort // null) as $e
+  | if ($e | type) == "string" and ($e | length) > 0
+       and ($name | ascii_downcase | endswith(" (" + ($e | ascii_downcase) + ")"))
+    then $name[0:(($name | length) - ($e | length) - 3)] | if length > 0 then . else $name end
+    else $name end') || model=""
+ctx_pct=$(jq_input '.context_window.used_percentage // empty
+  | select(type == "number" and . >= 0 and . <= 100) | round | "\(.)%"') || ctx_pct=""
+cost=$(jq_input '.cost.total_usd // empty
+  | select(type == "number" and . >= 0)
+  | (.*1000|round) as $m
+  | ($m%1000|tostring) as $frac
+  | (if ($frac|length)==1 then "00"+$frac
+     elif ($frac|length)==2 then "0"+$frac
+     else $frac end) as $frac3
+  | "$\(($m/1000)|floor).\($frac3)"') || cost=""
+[ -n "$model" ] || model="model?"
+
+weekdays=(日 月 火 水 木 金 土)
+
+# 枠 $1 の「無効か・使用率・リセット日時」を、空白類でない区切り（0x1f）でつないで返す。
+# 空白類で区切ると空の項目が詰められるため、区切りに 0x1f を使う。
+# 使用率は remaining_fraction（0〜1）から、無ければ remaining_amount から作る。どちらも無ければ空。
+bucket_fields() {
+  jq_input --arg id "$1" '
+    (.quota // null) as $q
+    | (if ($q | type) == "object" then $q[$id] else null end) as $b
+    | if ($b | type) != "object" then "\u001f\u001f"
+      else
+        (if $b.disabled == true then "1" else "" end) as $dis
+        | $b.remaining_fraction as $f
+        | $b.remaining_amount as $a
+        | (if ($f | type) == "number" and $f >= 0 and $f <= 1
+             then "\(((1 - $f) * 100) | round)%"
+           elif ($a | type) == "number"
+             then "残 \($a)"
+           elif ($a | type) == "string" and ($a | gsub("[[:cntrl:]]"; "") | length) > 0
+             then "残 \($a | gsub("[[:cntrl:]]"; ""))"
+           else "" end) as $pct
+        | (if ($b.reset_time | type) == "string" then $b.reset_time | gsub("[[:cntrl:]]"; "") else "" end) as $reset
+        | "\($dis)\u001f\($pct)\u001f\($reset)"
+      end'
+}
+
+# ISO 8601 のリセット日時 $1 を、$2 が short なら「09:00」、long なら「11/14(土) 09:00」にする。
+# ISO 8601 でない値は date が別の日時として解釈しうるため、渡さずに空を返す。
+format_reset() {
+  local t=$1 out md rest wd hm
+  [[ $t =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || return 0
+  if [ "$2" = short ]; then
+    date -d "$t" '+%H:%M' 2>/dev/null || true
+    return 0
+  fi
+  out=$(date -d "$t" '+%m/%d %w %H:%M' 2>/dev/null) || return 0
+  md=${out%% *}
+  rest=${out#* }
+  wd=${rest%% *}
+  hm=${rest#* }
+  printf '%s(%s) %s' "$md" "${weekdays[$wd]}" "$hm"
+}
+
+# 枠 $2 を「ラベル 使用率 (リセット日時)」の形で出す。$1 はラベル、$3 は short / long。
+# 無効な枠は「ラベル 無効」、使用率とリセット日時の両方が取れないときは「ラベル -」だけを出し、
+# 片方だけ取れるときは取れない側を - で埋める。
+bucket() {
+  local label=$1 rec dis="" pct="" reset="" when
+  rec=$(bucket_fields "$2") || rec=""
+  IFS=$'\x1f' read -r dis pct reset <<<"$rec"
+  if [ "$dis" = 1 ]; then
+    printf '%s 無効' "$label"
+    return
+  fi
+  when=$(format_reset "$reset" "$3")
+  if [ -z "$pct" ] && [ -z "$when" ]; then
+    printf '%s -' "$label"
+    return
+  fi
+  printf '%s %s (%s)' "$label" "${pct:--}" "${when:--}"
+}
+
+printf '%s | %s | effort %s | ctx %s | %s\n' \
+  "${plan:--}" "$model" "${effort:--}" "${ctx_pct:--}" "${cost:--}"
+printf '%s | %s | %s\n' \
+  "$(bucket 'Gemini 5h' gemini-5h short)" \
+  "$(bucket 週間 gemini-weekly long)" \
+  "$(bucket 'Argon 週間' gemini-argon-wtu-weekly long)"
+printf '%s | %s\n' \
+  "$(bucket '3p 5h' 3p-5h short)" \
+  "$(bucket 週間 3p-weekly long)"
+
+# 既知の 5 つ以外の枠は、黙って捨てずに ID のまま 4 行目に出す。窓の長さが分からないので曜日付きにする。
+others=""
+while IFS= read -r id; do
+  case "$id" in
+    "" | gemini-5h | gemini-weekly | gemini-argon-wtu-weekly | 3p-5h | 3p-weekly) continue ;;
+  esac
+  others="${others:+$others | }$(bucket "$id" "$id" long)"
+done < <(jq_input '.quota | if type == "object" then keys[] else empty end' || true)
+if [ -n "$others" ]; then
+  printf 'その他 %s\n' "$others"
+fi
 """
 
 
