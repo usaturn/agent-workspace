@@ -23,7 +23,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - 保存先は親の main worktree の `reviews/<owner>/<repo>/#<PR>-<branch>/`。PR 番号は親 origin の repo、URL はその repo を使う。別 repo の同じ番号を探さない。プロジェクト・外部の PR も保存先と対象 checkout を混同しない。
 - 自モデルの既存レビューは `previous_review` の snapshot だけを読む。ライブ destination、他モデルのレビュー本文は、重複確認・重点観点・反証を含むどんな目的でも読まない。親の旧配置・旧配置の `public/reviews/`・PR に同梱された reviews も同じ。
 - PR head と reviewed commit を区別する。通常は同じ SHA。明示 `--review-commit` は未 push でもよいが full SHA を渡し、その object を持つ main checkout を `--source-root` に指定する。linked worktree の object はmain checkoutと共有される。
-- 通常は `<model>.md`、明示 commit は `<model>-commit-<fullSHA>.md`。同じ PR・model・モード・対象の更新は同じファイルを上書きする。通常 head・指定 commit・別 commit の結果は混ぜない。パスを手で組み立てない。
+- 単独実行（`--request` なし）は `<model>.md`（明示 commit は `<model>-commit-<fullSHA>.md`）、runner 経由（`--request`）は `<model>--<agent_id>.md`（明示 commit は `<model>--<agent_id>--commit-<fullSHA>.md`）。同じ PR・model・担当（runner 経由）・モード・対象の更新は同じファイルを上書きする。区切り `--` は予約しており、新しく作るセッションではモデル名・`agent_id` に含められない。変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める。通常 head・指定 commit・別 commit の結果は混ぜない。パスを手で組み立てない。
 - 初回も更新も、prepare が返した merge-base から reviewed commit までの**全体 diff**を読む。commit 単体差分、前回からの増分、動いている PR の live diff を代用しない。rebase 後も同じ。
 - 継続指摘は ID・タイトル・検出時 HEAD を保持する。解消を確かめたものだけ Resolved へ、未再検証は Pending previous findings へ。既存 history / Resolved は順序を保持する。旧形式の不明 SHA を推測せず、安全に解釈できなければ上書きしない。
 - 実コードパス・依存関係・既存のガードを読み、報告前に反証する。推測・非現実的なエッジケース・好み・大規模改変の提案ではなく、具体的で実行可能な欠陥を報告する。

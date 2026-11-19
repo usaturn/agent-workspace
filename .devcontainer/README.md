@@ -659,7 +659,7 @@ herdr server reload-config
 
 設定は雛形（または `--template`）< `--assign role=agent1,agent2` の順で上書きする。
 `--assign role=agent1,agent2` はその役割の `agents` を置換し、設定済みの `fallback` は保つ。割り当てに `self` だけを指定すると外部起動しない。
-同じ役割のモデル重複、未知キー・版、不正な参照を拒否する。
+同じ役割での agent 名の重複（`duplicate_agent`）、`exclude_same_model_as` を明示した役割間のモデル重複（`duplicate_model`）、未知キー・版、不正な参照を拒否する。同じ役割に同じモデルを使う別の agent は並べられる。
 fallback は設定に列挙した場合だけ試し、役割内で一つの候補を複数の担当に重複使用しない。
 候補切れは fallback_exhausted と元の失敗を返す。権限設定は非対話実行だけに限定する。
 資格情報の値は書かず、`env` に変数の名前を指定する。
@@ -722,7 +722,8 @@ effort を後から指定する場合は、名の effort の段も合わせて�
 比較値は `model` と、指定があれば `model_key` の両方で、2 つの agent の比較値が
 1 つでも同じなら同じモデルとする。`model_key` は比較値を足すだけで `model` の比較を外さないので、
 `model` が同じ agent は `model_key` の有無にかかわらず同じモデルになる。
-同じ役割の `agents`・`fallback` の全候補と `exclude_same_model_as` に同じ規則を適用する。
+同じ役割の `agents`・`fallback` では同じ agent 名の重複だけを拒否し（`duplicate_agent`）、同じモデルの別 agent は並べられる。
+同一モデルの比較は `exclude_same_model_as` を明示した役割間の `agents`・`fallback` の全候補に適用する（`duplicate_model`）。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
 commandcode・opencode-go・deepinfra の agent、OpenDesign Go の Pi・Claude Code の agent、
 Ollama Cloud 経由の `claude-code_ollama_opus_high`・`claude-code_ollama_sonnet_high` にも同じ `model_key` を設定している。
@@ -809,8 +810,7 @@ DeepSeek を常に `high` にしたい場合は、`~/.pi/agent/settings.json` �
 `pi_opendesign-go_deepseek4-flash_max` は、同じ provider の `_high` と `effort` だけが違う
 （`effort = "max"`。runner は `--thinking max` を渡す）。既定の割り当てには入っていないので、
 `run` の `--assign`（または `--template` で渡す設定の `workflows.*.assignments.*`）で選ぶ。
-`_high` と同じ `model_key`（`deepseek-v4.1-flash`）なので、同じ役割に `_high` と並べると
-`check` が `duplicate_model` で拒否する（#986）。
+`_high` と同じ `model_key`（`deepseek-v4.1-flash`）だが、同じ役割へのモデル重複が許可されているため、同じ役割に `_high` と並べて割り当てられる（#986。`exclude_same_model_as` を明示した役割間では同じモデルとして拒否される）。
 
 DeepInfra には `_max` を置かない。DeepInfra の資料では `reasoning_effort` の上限が `high` で、
 `pi-models.json` の `thinkingLevelMap` は `max` を `null` にしている。Pi は未対応のレベルを
@@ -845,14 +845,11 @@ runtime が `agy` の担当は、[利用範囲](#agy-の利用範囲)の条件�
 agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 ```
 
-同じ役割に、比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent は並べられない。
-たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh` は、
-どちらも `model = "gpt-6.2-sol"` なので並べられない。effort の違いでは別モデルにしない。
-`--template` で渡す設定や雛形に `model_key` を書かずに effort 違いの agent を足しても、`model` が
-同じなら並べられない。DeepSeek V4.1 Flash の provider 別 agent、effort だけが違う `_high` と `_max`、OpenDesign Go の Pi・Claude Code の agent も、共通の `model_key` により並べられない。
-`claude-code_alibaba_opus_max` は `model = "opus"` なので、`claude-code_opus_xhigh`・
-`claude-code_ollama_opus_high` と同じ役割に並べられない。
-Devin の `devin_swe2_high`（SWE-2 High）・`devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、3 つのうち 2 つ以上を同じ役割に並べられない。
+同じ役割の `agents`・`fallback` に、比較値（`model` と、指定があれば `model_key`）が同じ別の agent を並べられる（#986 で同じ役割のモデル重複を許可）。
+ただし同じ agent 名を同じ役割の `agents`・`fallback` に重複して書くと、`check` が `duplicate_agent` で拒否する。
+比較値による同一モデルの判定は `exclude_same_model_as` を明示した役割間で効き、両役割の `agents`・`fallback` に比較値が 1 つでも同じ agent があると `check` が `duplicate_model` で拒否する。
+たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh`（どちらも `model = "gpt-6.2-sol"`。effort の違いでは別モデルにせず、`--template` や雛形に `model_key` を書かなくても `model` が同じなら同一モデル）、DeepSeek V4.1 Flash の provider 別 agent、effort だけが違う `_high` と `_max`、OpenDesign Go の Pi・Claude Code の agent（共通の `model_key`）、`claude-code_alibaba_opus_max` と `claude-code_opus_xhigh`・`claude-code_ollama_opus_high`（`model = "opus"`）は、同じ役割には並べられるが `exclude_same_model_as` を指定した役割間では同一モデルとして拒否される。
+Devin の `devin_swe2_high`（SWE-2 High）・`devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、同じ役割に並べられる一方、`exclude_same_model_as` を指定した役割間では同一モデルとして扱われる。
 雛形に無い agent を使う場合は、雛形に `[agents.<name>]` を PR で追加するか、その定義を含めた設定ファイルを `--template` に渡して指定する。
 
 runtime が `codex` の担当（雛形の `codex_openai_gpt6-sol_default` など）は、PR レビューの `inspect` と、
@@ -1007,7 +1004,7 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 ### 移行の手順
 
 1. agent-runner は雛形 `.devcontainer/agent-runner.toml` だけを読む。既定の構成のままでよければ、変えるものは無い。
-2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、実行ごとに `--assign inspect=agent-a,agent-b` で選ぶか、上の表に対応する節を書いた設定ファイルを `--template` に渡す（いつも使う構成を変えるなら雛形 `.devcontainer/agent-runner.toml` を PR で書き換える）。同じ役割には比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
+2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、実行ごとに `--assign inspect=agent-a,agent-b` で選ぶか、上の表に対応する節を書いた設定ファイルを `--template` に渡す（いつも使う構成を変えるなら雛形 `.devcontainer/agent-runner.toml` を PR で書き換える）。同じ役割には同じ agent 名を重複して書けない（`duplicate_agent`）。`model` や `model_key` が同じ別の agent は同じ役割に並べられ、`exclude_same_model_as` を明示した役割間だけで同一モデルの重複を拒否する（`duplicate_model`）。詳しくは「レビュアーの選び方」を参照する。
 3. 雛形（または `--template` に渡した設定）で足りることを確かめる。`uv run --project tools/devenv python -m tools.agent_runner check` が成功し、`list` で使う agent が見える。
 4. 旧個人設定のディレクトリ `~/.config/herdr-pr-review/` は、導入処理も移行手順も上書きも削除もしない。不要になったら自分で消す。
 5. 旧ラッパーの symlink は、導入処理が作らなくなっただけで、既存のものは消えない。リンク先が無くなっているので、不要なら次で消す。
@@ -1180,12 +1177,13 @@ Claude high の識別子と Carbon の CLI/API 系列名は [Enterprise](https:/
 [Carbon 追加の 1.5.5](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.5) を参照する。
 上の実機観測は単発 CLI の証拠であり、6件すべての runner 評価や Rebuild 後の認証維持の合格ではない。
 
-同一モデルの判定は `model` と、設定されていれば `model_key` の集合に共通要素があるかで行う。
+同一モデルの判定は `model` と、設定されていれば `model_key` の集合に共通要素があるかで行い、
+`exclude_same_model_as` を明示した役割間で重複を拒否する（同じ役割では別 agent であれば並べられる）。
 provider・effort は区別に使わない。Argon は既存 Vertex の `gemini-4-argon` と同一、
 Claude は現在の Claude Code の `opus` / `sonnet` 別名と同一として扱う。
 別名が将来も同じ世代を指す保証はないので、Claude Code の世代更新時に対応を見直す。
 既存 Ollama / Alibaba wrapper も `model = "opus"` / `"sonnet"` を使うため、
-実際の接続先が異なっても保守的な重複拒否が及ぶ。既存 agent の比較値は変更しない。
+`exclude_same_model_as` を指定した役割間では実際の接続先が異なっても保守的な重複拒否が及ぶ。既存 agent の比較値は変更しない。
 Orchestrator は Argon と Hydrogen の共同動作で、Argon 単体とは別モデル扱いである。
 これは別モデルへの自動 fallback を意味しない。
 
@@ -1867,8 +1865,8 @@ piaq
 | `env` | `HOME`・`PATH`・`MAAS_ANTHROPIC_TOKEN` |
 
 `model_key` は付けない。`model` の `qwen4-max-preview` が `claude-code_alibaba_opus_max` の
-`model_key` と同じため、2 つは同じモデルとして扱われ、同じ役割に並べられない
-（`check` が `duplicate_model` で拒否する）。
+`model_key` と同じため、2 つは同じモデルとして扱われる。同じ役割には並べて割り当てられるが、
+`exclude_same_model_as` を明示した役割間では `check` が `duplicate_model` で拒否する。
 
 ```bash
 export MAAS_ANTHROPIC_TOKEN="..."
@@ -2070,8 +2068,8 @@ runner の雛形には `pi_opendesign-go_deepseek4-flash_high` と
 `claude-code_opendesign-go_deepseek4-flash_high` がある。両方とも provider `opendesign-go`、
 model と `model_key` は `deepseek-v4.1-flash`、effort `high`、env は `HOME`・`PATH`・
 `OPENDESIGN_GO_API_KEY`。Pi には effort だけを `max` にした `pi_opendesign-go_deepseek4-flash_max`
-もある（#1082）。3 つは同一モデルなので同じ役割に並べられない。既定 workflow の割り当ては
-変わらず、`--assign` で 1 つずつ選ぶ。`check` / `list` で読み込みを確認する。
+もある（#1082）。3 つは同一モデルとして扱われるため、`exclude_same_model_as` を明示した役割間では重複拒否される一方、同じ役割には並べて割り当てられる。既定 workflow の割り当ては
+変わらず、`--assign` で選べる。`check` / `list` で読み込みを確認する。
 
 #### 疎通確認と実測
 
@@ -3011,7 +3009,8 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 - 実行したモデルは、結果の identity の model（`deepseek-v4.1-flash:1017` を含む値）で確かめる。
   `~/.claude/settings.json` などの `env` が `ANTHROPIC_DEFAULT_*_MODEL` を上書きしていると、
   別のモデルで動きうる
-- 同じ役割に並べられない組み合わせ（`check` が `duplicate_model` で拒否する）:
+- 同じ役割にはどの組み合わせも並べられる（同一 agent 名の重複だけが `duplicate_agent`）。
+  `exclude_same_model_as` を明示した役割間では同一モデルとして `check` が `duplicate_model` で拒否する組み合わせ:
   - `model_key` が `deepseek-v4.1-flash` のほかの DeepSeek V4.1 Flash の agent と、この 2 agent
   - この 2 agent 同士（`model_key` が同じ）
   - `claude-code_opus_xhigh`・`claude-code_sonnet_xhigh`（`model` が同じ。`opus` 同士、`sonnet` 同士）、
@@ -3403,10 +3402,11 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 - `claude-alibaba-exec` は、未設定・空、または見える ASCII 文字を含まない
   `MAAS_ANTHROPIC_TOKEN` では `claude` を起動せずに終了する（終了コード 1）。
   `ccda` と同じ判定で、`ANTHROPIC_API_KEY` は子に渡さない
-- 同じ役割に並べられない組み合わせ（`check` が `duplicate_model` で拒否する）:
+- 同じ役割にはどの組み合わせも並べられる（同一 agent 名の重複だけが `duplicate_agent`）。
+  `exclude_same_model_as` を明示した役割間では同一モデルとして `check` が `duplicate_model` で拒否する組み合わせ:
   `model` が `opus` の `claude-code_opus_xhigh`・`claude-code_ollama_opus_high`、
   `model_key` が `qwen4-max-preview` の agent。DeepSeek V4.1 Flash の agent とは
-  `model`・`model_key` のどちらも同じでないため、同じ役割に並べられる
+  `model`・`model_key` のどちらも同じでないため、`exclude_same_model_as` を指定した役割間でも重複にならない
 
 ### 接続先の確認
 

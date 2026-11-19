@@ -10,7 +10,7 @@ effort = "xhigh"
 env = ["HOME", "PATH"]
 
 # Devin の SWE-2 は tier（medium・high・max）を --model の UID で選ぶ。tier は effort の軸なので名の effort の段に置く。
-# 3 つは同じ model_key で同じモデルとして扱う（同じ役割に並べられない）。
+# 3 つは同じ model_key で同じモデルとして扱う（同じ役割には並べられるが、exclude_same_model_as の役割間では重複拒否する）。
 [agents.devin_swe2_max]
 runtime = "devin"
 command = ["devin"]
@@ -126,8 +126,8 @@ env = ["HOME", "PATH"]
 # claude-ollama-exec（.devcontainer/claude-ollama-exec。Rebuild で ~/.local/bin に配置）で
 # Ollama Cloud につなぐ。Ollama の実体は 2 つとも DeepSeek V4.1 Flash 1017 なので、既存の
 # 3 agent と同じ model_key にしている。tier のモデルを分けたら model_key も分ける。
-# model が opus・sonnet なので、claude-code_opus_xhigh・claude-code_sonnet_xhigh とは
-# 同じ役割に並べられない。
+# model が opus・sonnet なので、exclude_same_model_as を指定した役割間では
+# claude-code_opus_xhigh・claude-code_sonnet_xhigh と重複扱いになる（同じ役割には並べられる）。
 [agents.claude-code_ollama_opus_high]
 runtime = "claude-code"
 command = ["claude-ollama-exec"]
@@ -149,8 +149,8 @@ env = ["HOME", "PATH", "OLLAMA_API_KEY"]
 # claude-alibaba-exec（.devcontainer/claude-alibaba-exec。Rebuild で ~/.local/bin に配置）で
 # Alibaba Cloud Model Studio の Token Plan につなぐ。モデルの対応は zshrc.txt の ccda と揃える
 # （fable・opus は qwen4-max-preview、sonnet・haiku は qwen3.8-flash）。tier のモデルを分けたら
-# model_key も分ける。model が opus なので、claude-code_opus_xhigh・claude-code_ollama_opus_high
-# と同じ役割に並べられない。
+# model_key も分ける。model が opus なので、exclude_same_model_as を指定した役割間では
+# claude-code_opus_xhigh・claude-code_ollama_opus_high と重複扱いになる（同じ役割には並べられる）。
 [agents.claude-code_alibaba_opus_max]
 runtime = "claude-code"
 command = ["claude-alibaba-exec"]
@@ -163,7 +163,7 @@ env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN"]
 # piaq（.devcontainer/piaq。Rebuild で ~/.local/bin に配置）で Alibaba Cloud Model Studio の
 # Token Plan につなぐ。piaq は models.json の alibaba 定義と MAAS_ANTHROPIC_TOKEN を確かめ、
 # key が無ければ Pi を起動しない。model の qwen4-max-preview が claude-code_alibaba_opus_max の
-# model_key と同じなので、2 つは同じモデルとして扱われ、同じ役割に並べられない。
+# model_key と同じなので、2 つは同じモデルとして扱われる（同じ役割には並べられるが、exclude_same_model_as の役割間では重複拒否する）。
 [agents.pi_alibaba_qwen4-max_max]
 runtime = "pi"
 command = ["piaq"]

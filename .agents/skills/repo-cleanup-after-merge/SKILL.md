@@ -208,12 +208,12 @@ cat "$GATE_DIR/diff-<n>.out"; printf '%s\n' '--- stderr ---'; cat "$GATE_DIR/dif
 
 どれか一つでも欠ければ削除しない。
 
-- `Only in ...review-backup` の対象が `<model>.md` なら保存先へ `cp` する。コピーは非破壊であり、AskUserQuestion は不要。コピー後に述語を再実行する
+- `Only in ...review-backup` の対象がレビューファイル（`<model>.md` や `<model>--<agent_id>.md` などの `*.md`。`previous-review.md` を除く）なら保存先へ `cp` する。コピーは非破壊であり、AskUserQuestion は不要。コピー後に述語を再実行する
 - `previous-review.md` は保存先へコピーしない
-- `Files ... differ` の `<model>.md` は保存先のファイルを上書きしない。残すか別名退避するかをユーザーに確認し、確認が終わるまで残骸は消さない
+- `Files ... differ` のレビューファイルは保存先のファイルを上書きしない。残すか別名退避するかをユーザーに確認し、確認が終わるまで残骸は消さない
 
 ```bash
-cp <残骸ディレクトリ>/review-backup/<model>.md <保存先ディレクトリ>/
+cp <残骸ディレクトリ>/review-backup/<レビューファイル>.md <保存先ディレクトリ>/
 ```
 
 `reviews/` は `.gitignore` 対象であり、git は一切保護しない。

@@ -17,7 +17,7 @@ set -euo pipefail
 # [1m] は Claude Code に 1M のコンテキストとして扱わせる印で、Ollama へ送る model ID からは外れる。
 # 付けないと未知のモデルとして 200K と見なす。変数ごとに読まれるので 4 つの tier すべてに付ける。
 # opus と sonnet を別のモデルにしたら、agent-runner.toml の claude-code_ollama_* の
-# model_key も分ける（同じ model_key の agent は同じ役割に並べられない）。
+# model_key も分ける（同じ model_key の agent は exclude_same_model_as の役割間で同じモデルとして扱われる）。
 fable='deepseek-v4.1-flash:1017[1m]'
 opus='deepseek-v4.1-flash:1017[1m]'
 sonnet='deepseek-v4.1-flash:1017[1m]'

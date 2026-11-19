@@ -45,8 +45,10 @@ TOML の ``schema_version = 1`` と以下の三層を使う。
   各要素は空でない argv の配列で、先頭は空白だけでない文字列。詳細は「後処理」の節。
 
 各 agent は ``model`` と、指定されていれば ``model_key`` の両方を比較用の識別子として持つ。
-同じ役割の agents と fallback の全候補で、識別子が一つでも共通する agent があれば拒否する。
-``exclude_same_model_as`` で指定した役割間も、両役割の agents と fallback の全候補に同じ比較を適用する。
+同じ役割の agents と fallback の全候補では、同じ agent 名の重複を ``duplicate_agent`` として拒否し、
+識別子（``model``・``model_key``）が同じ別の agent は並べてよい。
+``exclude_same_model_as`` で指定した役割間には、両役割の agents と fallback の全候補に同じ比較を適用し、
+識別子が一つでも共通する agent があれば ``duplicate_model`` として拒否する。
 command や provider が違っても同じ識別子なら重複とする。
 ``model_key`` は ``model`` を置き換えないため、片方だけに指定されていても ``model`` が同じなら拒否する。
 比較は識別子の文字列の完全一致。別名の自動解決やモデル名の正規化は行わない。
@@ -62,7 +64,7 @@ Python の ``load_config(template, *, assignments=None, workflow=None)``
 は、``template`` に ``assignments`` の上書きを適用し、検証済みの設定を返す。
 ``validate_config(config, workflow=None)`` は直接 API に渡す設定も同じルールで検証する。
 ``ConfigError.category`` は schema_version / unknown_key / invalid_type /
-invalid_value / invalid_reference / duplicate_model / config_io / invalid_toml /
+invalid_value / invalid_reference / duplicate_agent / duplicate_model / config_io / invalid_toml /
 nested_invocation / invalid_config。原文・値・Git 診断は返さない。
 
 ランタイム別モジュール
