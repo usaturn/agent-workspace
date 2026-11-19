@@ -87,11 +87,15 @@ for index, event in enumerate(events):
         # init を出したあと、release が置かれるまで待つ。並行する attempt の観測を検査するための同期。
         # 待機中も step の ACTIVE 更新を出し続ける（runner の redactor は次の出力が来るまで末尾を保持するため、
         # 無音のままだと init 行が stdout.log に現れない。実際の CLI もイベントを出し続ける）
+        # ready は一時ファイルに書き終えてから os.replace で置く（有無だけ待つテストが書きかけを読まないため）
         hold = data["hold"]
         heartbeat = json.dumps(step(0, "ACTIVE", "user_input"), ensure_ascii=False)
         print(heartbeat)
         sys.stdout.flush()
-        Path(hold["ready"]).write_text(str(Path.cwd().parent), encoding="utf-8")
+        ready = Path(hold["ready"])
+        ready_tmp = ready.with_name(f"{ready.name}.{os.getpid()}.tmp")
+        ready_tmp.write_text(str(Path.cwd().parent), encoding="utf-8")
+        os.replace(ready_tmp, ready)
         deadline = time.monotonic() + hold.get("timeout_seconds", 30)
         while not Path(hold["release"]).exists():
             if time.monotonic() > deadline:
@@ -113,7 +117,8 @@ def write_agy_cli(directory: Path, *, scenario: str = "success") -> Path:
     response_before_input / mixed_conversation / changed_step_type /
     tool_error_without_response / receipt。
     ``observed_model``、``conversation_id``、``result_shape``、``skill_paths`` はテストで設定する。
-    ``hold`` は ``{"ready": パス, "release": パス}`` で、init の出力後に ready へ attempt ディレクトリを書き、
+    ``hold`` は ``{"ready": パス, "release": パス}`` で、init の出力後に同じディレクトリの一時ファイルへ
+    attempt ディレクトリを書き終えてから ready に置き換える（ready があれば中身は書き終わっている）。
     release が置かれるまで後続のイベントを出さない（並行 attempt の同期用）。待機中も step 0 の ACTIVE 更新を
     出し続ける（runner の redactor は次の出力まで末尾を保持するため、無音だと init が stdout.log に現れない）。
     ``response_file`` は hold の解放後に最終 result の response として読む JSON ファイル。stdin の user.content を
