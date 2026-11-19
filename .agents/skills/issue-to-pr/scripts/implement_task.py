@@ -745,11 +745,12 @@ def _write_accept(run_dir: Path, accepted: AcceptedRecord | RefusedRecord) -> di
 
 
 def _import_target(
-    run_dir: Path, request: TaskRequest, work: Path, commit: str, branch: str
+    run_dir: Path, request: TaskRequest, work: Path, task_paths: Sequence[str], branch: str
 ) -> tuple[Path, dict[str, Any]]:
     """branch のある依頼の取り込み先。plan.json と branch を照合し、isolate（Spec 5.2）でずれを調べる。
 
-    ずれが無ければ今の worktree、ずれていれば外部の変更を残して隔離した新しい worktree を返す。
+    helper の commit の前に呼ぶ。ずれが無ければ今の worktree、ずれていれば外部の変更を残して隔離した
+    新しい worktree を返す。
     隔離の失敗は AcceptRefused（.result を拒否の記録に入れる）。
     """
     plan_path = run_dir.parent / "plan.json"
@@ -768,7 +769,7 @@ def _import_target(
             request.revision,
             branch,
             git_root=work,
-            task_paths=range_paths(work, request.revision, commit),
+            task_paths=task_paths,
             implement_session=run_dir.parent,
         )
     except worktree_isolation.IsolationFailed as error:
@@ -780,7 +781,9 @@ def accept(run_dir: Path) -> dict[str, Any]:
     """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。
 
     branch があれば、採用した SHA（revision）と今の worktree のずれを isolate で調べ、ずれていれば
-    外部の変更を残して隔離した新しい worktree に取り込む。取り込み済みの Task のやり直しは拒否する。
+    外部の変更を残して隔離した新しい worktree に取り込む。plan.json の照合と隔離（branch が null なら
+    check_feature）は helper の commit の前に行い、拒否の後のやり直しを assess と D の使い直しで続けられるようにする。
+    取り込み済みの Task のやり直しは拒否する。
     """
     record = load_record(run_dir)
     prior_accept = _load_accept(run_dir)
@@ -793,7 +796,24 @@ def accept(run_dir: Path) -> dict[str, Any]:
             raise AcceptRefused(f"not importable ({assessment.verdict}): {'; '.join(assessment.reasons)}")
         work = Path(assessment.work_dir)
         commit = assessment.commit
+        isolation_result: dict[str, Any] | None = None
         try:
+            # plan.json の照合と隔離（branch が null なら check_feature）を helper の commit の前に。
+            # 後ろで拒否すると試行の worktree の HEAD が動き、やり直しが assess で rejected になる
+            if request.branch is not None:
+                # helper が commit する経路の task_paths は、後段の diff_paths の照合で commit の範囲と一致する
+                task_paths = (
+                    assessment.changed_files
+                    if assessment.helper_commit
+                    else range_paths(work, request.revision, cast(str, commit))
+                )
+                target, isolation_result = _import_target(run_dir, request, work, task_paths, request.branch)
+            else:
+                target = Path(request.repository)
+                try:
+                    check_feature(target, request.revision)
+                except TaskInputError as error:
+                    raise AcceptRefused(str(error)) from None
             if assessment.helper_commit:
                 _git(work, "add", "-A")
                 staged = _git(work, "diff", "--cached", "--name-only", "-z", "--no-renames").stdout
@@ -805,20 +825,18 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 if diff_paths(work, request.revision, commit) != assessment.changed_files:
                     raise AcceptRefused("the helper commit differs from the checked changes")
             assert commit is not None
-            if request.branch is not None:
-                target, isolation_result = _import_target(run_dir, request, work, commit, request.branch)
-            else:
-                target = Path(request.repository)
-                try:
-                    check_feature(target, request.revision)
-                except TaskInputError as error:
-                    raise AcceptRefused(str(error)) from None
-                isolation_result = None
             _git(target, "merge", "--ff-only", "-q", commit)
             if head(target) != commit:
                 raise AcceptRefused("the feature worktree HEAD is not the imported commit after the merge")
         except subprocess.CalledProcessError as error:
-            raise AcceptRefused(f"git {error.cmd[3] if len(error.cmd) > 3 else ''} failed".strip()) from None
+            raise AcceptRefused(
+                f"git {error.cmd[3] if len(error.cmd) > 3 else ''} failed".strip(), isolation=isolation_result
+            ) from None
+        except AcceptRefused as error:
+            # isolate の後の失敗（helper の commit・D への取り込み）にも隔離の結果を記録する
+            if error.isolation is None:
+                error.isolation = isolation_result
+            raise
         accepted = AcceptedRecord(
             state="accepted",
             commit=commit,

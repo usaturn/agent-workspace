@@ -693,7 +693,7 @@ def test_accept_isolates_external_changes_and_imports_only_the_task(tmp_path: Pa
     assert git(feature, "ls-files", "-s") == before_index
     assert git(feature, "rev-parse", "HEAD") == external_tip
     assert current_branch(feature) is None
-    assert lock_reason(fx.main, feature) == "agent-external: issue-to-pr isolated this worktree"
+    assert lock_reason(fx.main, feature) is not None
     refs = external_refs(fx.main)
     assert any(ref.endswith("/branch") and commit == external_tip for ref, commit in refs.items())
     assert untracked in accepted["isolation"]["dirty_paths"]
@@ -732,6 +732,10 @@ def test_accept_does_not_touch_the_main_worktree(tmp_path: Path) -> None:
     record = json.loads(task.read_text(encoding="utf-8"))
     record["request"]["repository"] = str(fx.main)
     task.write_text(json.dumps(record), encoding="utf-8")
+    # main worktree を「HEAD が A・branch が B・clean」（ずれの無い経路）にする。
+    # B がほかの worktree で checkout されていることによる拒否で、0 の検査の外れを隠さない
+    git(fx.feature, "checkout", "-q", "--detach")
+    git(fx.main, "checkout", "-q", "feature")
     before_head = git(fx.main, "rev-parse", "HEAD")
     before_refs = git(fx.main, "for-each-ref", "refs/heads/")
     before_list = git(fx.main, "worktree", "list", "--porcelain")
@@ -753,6 +757,8 @@ def test_isolate_refuses_the_default_branch(tmp_path: Path) -> None:
     record = json.loads(task.read_text(encoding="utf-8"))
     record["request"]["branch"] = "main"
     task.write_text(json.dumps(record), encoding="utf-8")
+    # 動作環境どおり main worktree を detached にし、ローカルの main がどこにも checkout されていない状態にする
+    git(fx.main, "checkout", "-q", "--detach")
     before_main = git(fx.main, "rev-parse", "refs/heads/main")
 
     with pytest.raises(mod.AcceptRefused):

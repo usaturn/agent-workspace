@@ -51,8 +51,8 @@ class WorktreeEntry:
 class IsolationFailed(Exception):
     """隔離の途中で止めた。作業ツリー・index・ignore されたファイルは変えていない。
 
-    result に、その時点の W の HEAD・branch・ロック、``refs/heads/B`` の先端、作った ref と D、失敗した stage を持つ。
-    HEAD の detach と branch の移動は起こり得る（result に記録）。
+    result に status="failed" と、その時点の W の HEAD・branch・ロック、``refs/heads/B`` の先端、作った ref と D、
+    失敗した stage を持つ。HEAD の detach と branch の移動は起こり得る（result に記録）。
     """
 
     def __init__(self, result: dict[str, Any]) -> None:
@@ -346,7 +346,11 @@ def _failure_result(
     refs: dict[str, str],
     new_worktree: Path | None,
 ) -> dict[str, Any]:
-    """失敗の時点の W の HEAD・branch・ロック、refs/heads/B の先端、作った ref と D、失敗した段。"""
+    """status="failed" を持つ失敗の結果。失敗の時点の W の HEAD・branch・ロック、refs/heads/B の先端、
+    作った ref と D、失敗した段。
+
+    ずれ無しの成功（isolated=False）と、isolated と worktree だけを読む呼び出し側でも区別できる。
+    """
     head_obs: str | None = None
     branch_obs: str | None = None
     locked: str | None = None
@@ -369,6 +373,7 @@ def _failure_result(
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         tip = _ref_tip(git_root, f"refs/heads/{branch}")
     return {
+        "status": "failed",
         "isolated": False,
         "stage": stage,
         "reason": reason,
@@ -395,7 +400,8 @@ def isolate(
 ) -> dict[str, Any]:
     """Spec 5.2 の 0〜10。ずれが無ければ ``{"isolated": False, ...}``、隔離すれば 9 の項目を持つ dict。
 
-    失敗は IsolationFailed（.result に失敗の段落の項目と stage）。入力の誤り（SHA の形・branch 名）は ValueError。
+    失敗は IsolationFailed（.result に status="failed" と失敗の段落の項目と stage）。
+    入力の誤り（SHA の形・branch 名）は ValueError。
     作業ツリー・index・ignore されたファイルには触れない。HEAD の detach は ``update-ref --no-deref`` だけ。
     """
     if _SHA.fullmatch(adopted) is None:
@@ -409,6 +415,9 @@ def isolate(
         entries = list_worktrees(git_root)
         entry = _check_checkout(worktree, git_root, entries)
         removed = entry is None
+        # 既定の branch の拒否は、ずれの判定（2）より前。ずれが無い経路でも既定の branch は動かさない
+        if branch == _default_branch(git_root):
+            raise _StageError(3, "branch is the default branch")
         ref_name = f"refs/heads/{branch}"
         reused: Path | None = None
         preserved_branch: set[str] = set()
@@ -437,9 +446,7 @@ def isolate(
             if not removed and head_obs == adopted and branch_obs == ref_name and not dirty:
                 return {"isolated": False, "worktree": str(worktree), "adopted": adopted}
             stage = 3
-            # 3 安全の確認（何かを動かす前）
-            if branch == _default_branch(git_root):
-                raise _StageError(3, "branch is the default branch")
+            # 3 安全の確認（何かを動かす前。既定の branch の拒否は 0 の直後に済み）
             current = next(
                 (item for item in entries if os.path.realpath(item.path) == os.path.realpath(worktree)), None
             )
@@ -473,7 +480,10 @@ def isolate(
             # 5 W を空ける（Bw == B のときだけ detached にする。作業ツリー・index には触れない）
             if not removed and branch_obs == ref_name:
                 assert head_obs is not None
-                _git(worktree, "update-ref", "--no-deref", "HEAD", head_obs)
+                # 観測した HEAD を旧値の条件に渡す。観測の後に外部の commit があれば、黙って戻さずに拒否する
+                detached = _git(worktree, "update-ref", "--no-deref", "HEAD", head_obs, head_obs, check=False)
+                if detached.returncode != 0:
+                    raise _StageError(5, "worktree HEAD moved before detaching")
                 if _head(worktree) != head_obs or _status_raw(worktree) != status_raw:
                     raise _StageError(5, "worktree HEAD or status changed while detaching")
             stage = 6
