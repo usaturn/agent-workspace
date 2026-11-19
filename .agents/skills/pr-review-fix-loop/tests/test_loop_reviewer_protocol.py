@@ -279,10 +279,10 @@ def test_literal_reviewer_completes_the_real_helper_within_the_declared_exceptio
 
 
 def _configure_two_pi_agents(env: Any) -> list[str]:
-    agents = ["alpha", "alpha-second"]
+    agents = ["alpha", "gamma"]
     template = env.template.read_text(encoding="utf-8")
     template = template.replace('agents = ["alpha", "beta"]', f"agents = {json.dumps(agents)}")
-    template += '\n[agents.alpha-second]\nruntime = "pi"\ncommand = ["fake-alpha-second"]\nmodel = "alpha-model"\n'
+    template += '\n[agents.gamma]\nruntime = "pi"\ncommand = ["fake-gamma"]\nmodel = "alpha-model"\n'
     env.template.write_text(template, encoding="utf-8")
     return agents
 
@@ -319,7 +319,7 @@ def test_two_reviewers_with_the_same_observed_model_keep_their_own_artifacts(
         }
         assert provenance["agent_id"] == agent
         markdown = Path(entry.review_file).read_text(encoding="utf-8")
-        assert agent in markdown.split("## Summary", 1)[1]
+        assert any(line.startswith(f"{agent}: ") for line in markdown.split("## Summary", 1)[1].splitlines())
 
         helper_calls = [
             json.loads(line)
