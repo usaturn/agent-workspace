@@ -35,8 +35,7 @@ fallback = ["b"]
 
 
 @pytest.fixture
-def template(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(tmp_path / "absent-personal.toml"))
+def template(tmp_path: Path) -> Path:
     path = tmp_path / "template.toml"
     path.write_text(_TEMPLATE)
     return path
@@ -71,14 +70,68 @@ def document(output: str) -> dict[str, object]:
     return cast(dict[str, object], json.loads(output))
 
 
-def test_explicit_missing_and_auto_broken_personal_are_errors(
-    template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert cli.main(["--template", str(template), "--config", str(tmp_path / "missing"), "check"]) == 2
-    broken = tmp_path / "broken"
-    broken.symlink_to(tmp_path / "missing")
-    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(broken))
-    assert cli.main(["--template", str(template), "list"]) == 2
+def test_run_ignores_retired_personal_configs(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    retired = (
+        "[roles.inspect]\n"
+        "deadline_seconds = 999\n"
+        "[workflows.audit.assignments.inspect]\n"
+        'agents = ["b"]\n'
+        "fallback = []\n"
+    )
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    explicit = tmp_path / "explicit.toml"
+    for path in (
+        home / ".config/agent-runner/config.toml",
+        xdg / "agent-runner/config.toml",
+        explicit,
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(retired)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(explicit))
+
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("task")
+    artifact = tmp_path / "new-run"
+    seen: list[Config] = []
+
+    def fake_run(config: Config, workflow: str, text: str, repository: Path, **kwargs: object) -> BatchResult:
+        seen.append(config)
+        artifact.mkdir()
+        return BatchResult(
+            run_id="test-run",
+            state="success",
+            assignments={"inspect": ["a"]},
+            results=[],
+            outside_changes=[],
+            elapsed_seconds=0.0,
+            artifact_dir=artifact,
+        )
+
+    monkeypatch.setattr(cli, "run_workflow", fake_run)
+    code = cli.main(
+        [
+            "--template",
+            str(template),
+            "run",
+            "--workflow",
+            "audit",
+            "--repository",
+            str(tmp_path),
+            "--prompt-file",
+            str(prompt),
+            "--output-dir",
+            str(artifact),
+        ]
+    )
+    assert code == 0
+    assert len(seen) == 1
+    config = seen[0]
+    assert config.roles["inspect"].deadline_seconds == 5
+    assert config.workflows["audit"].assignments["inspect"].agents == ["a"]
+    assert config.workflows["audit"].assignments["inspect"].fallback == ["b"]
 
 
 def test_partial_success_run_exits_with_one(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,14 +170,12 @@ def test_partial_success_run_exits_with_one(template: Path, tmp_path: Path, monk
     assert code == 1
 
 
-def test_cli_overlay_assignment_priority_preserves_fallback(
+def test_cli_assignment_override_preserves_template_fallback(
     template: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    personal = tmp_path / "personal.toml"
-    personal.write_text('[workflows.audit.assignments.inspect]\nagents = ["b"]\nfallback = ["a"]\n')
     prompt = tmp_path / "prompt"
     prompt.write_text("task")
     seen: list[list[str]] = []
@@ -132,7 +183,7 @@ def test_cli_overlay_assignment_priority_preserves_fallback(
     def fake_run(config: Config, workflow: str, text: str, repository: Path, **kwargs: object) -> BatchResult:
         assignment = config.workflows[workflow].assignments["inspect"]
         seen.append(assignment.agents)
-        assert assignment.fallback == ["a"]
+        assert assignment.fallback == ["b"]
         artifact = tmp_path / f"run-{len(seen)}"
         artifact.mkdir()
         return BatchResult(
@@ -149,8 +200,6 @@ def test_cli_overlay_assignment_priority_preserves_fallback(
     base = [
         "--template",
         str(template),
-        "--config",
-        str(personal),
         "run",
         "--workflow",
         "audit",
@@ -161,7 +210,7 @@ def test_cli_overlay_assignment_priority_preserves_fallback(
     ]
     assert cli.main(base) == 0
     assert cli.main([*base, "--assign", "inspect=self"]) == 0
-    assert seen == [["b"], ["self"]]
+    assert seen == [["a"], ["self"]]
     assert len(capsys.readouterr().out.splitlines()) == 2
 
 

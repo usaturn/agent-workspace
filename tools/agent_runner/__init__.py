@@ -1,6 +1,6 @@
 """Noninteractive agent runner: configuration and adapter interface foundation."""
 
-from tools.agent_runner.config import ConfigError, check_depth, load_config, resolve_config_path
+from tools.agent_runner.config import ConfigError, check_depth, load_config
 from tools.agent_runner.models import (
     Agent,
     Assignment,
@@ -35,6 +35,5 @@ __all__ = [
     "agent_environment",
     "check_depth",
     "load_config",
-    "resolve_config_path",
     "run_workflow",
 ]
