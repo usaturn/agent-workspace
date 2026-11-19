@@ -211,11 +211,13 @@ def test_immediate_exit_before_ownership_observation_stops_children(
 
 # A normal leader exit is not completion when live children still hold the log pipes.
 def test_leader_exit_stops_observed_descendants(tmp_path: Path) -> None:
+    # Stage child.pid via os.replace so os.path.exists never exposes an empty file.
     code = """import os, signal, subprocess, sys, time
 child = subprocess.Popen([sys.executable, '-u', '-c',
-    'import os,signal,time; os.setsid(); ' +
+    'import os,pathlib,signal,time; os.setsid(); ' +
     'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
-    'open("child.pid", "w").write(str(os.getpid())); time.sleep(60)'])
+    'pathlib.Path("child.pid.tmp").write_text(str(os.getpid())); '
+    'os.replace("child.pid.tmp", "child.pid"); time.sleep(60)'])
 while not os.path.exists('child.pid'):
     time.sleep(0.01)
 # Give observation multiple scheduling opportunities before the leader exits.
