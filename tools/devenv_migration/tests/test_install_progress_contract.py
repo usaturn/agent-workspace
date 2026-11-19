@@ -263,14 +263,7 @@ def _fixture_root(base: Path) -> Path:
     return root
 
 
-def _run_installer(
-    tmp_path: Path,
-    *,
-    fail_on: str | None = None,
-    sudo_fix_chown: bool = False,
-    agy_auth: str = "authenticated",
-    agy_sentinel: str = "",
-) -> subprocess.CompletedProcess[str]:
+def _prepare_installer(tmp_path: Path) -> Path:
     install_script = _fixture_root(tmp_path / "fixture") / ".devcontainer" / "install_beforehand.bash"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -308,12 +301,27 @@ def _run_installer(
         (stub_dir / name).write_text(_stub(tool))
     (stub_dir / "agy.sh").write_text(AGY_BOOTSTRAP)
     _write_executable(stub_dir / "agy", AGY)
+    return install_script
+
+
+def _exec_installer(
+    tmp_path: Path,
+    install_script: Path,
+    *,
+    fail_on: str | None = None,
+    sudo_fix_chown: bool = False,
+    agy_auth: str = "authenticated",
+    agy_sentinel: str = "",
+) -> subprocess.CompletedProcess[str]:
+    bin_dir = tmp_path / "bin"
+    stub_dir = tmp_path / "stubs"
+    home = tmp_path / "home"
 
     env = {
         **os.environ,
         "HOME": str(home),
         "PI_CODING_AGENT_DIR": str(home / ".pi" / "agent"),
-        # agent-runner の雛形の配置先を一時 HOME に固定する（呼び出し元の XDG_CONFIG_HOME へ書かない）。
+        # 削除先を一時 HOME に固定する（呼び出し元の XDG の下を消させない）。
         "XDG_CONFIG_HOME": str(home / ".config"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_STUB_DIR": str(stub_dir),
@@ -338,6 +346,25 @@ def _run_installer(
         env=env,
         capture_output=True,
         text=True,
+    )
+
+
+def _run_installer(
+    tmp_path: Path,
+    *,
+    fail_on: str | None = None,
+    sudo_fix_chown: bool = False,
+    agy_auth: str = "authenticated",
+    agy_sentinel: str = "",
+) -> subprocess.CompletedProcess[str]:
+    install_script = _prepare_installer(tmp_path)
+    return _exec_installer(
+        tmp_path,
+        install_script,
+        fail_on=fail_on,
+        sudo_fix_chown=sudo_fix_chown,
+        agy_auth=agy_auth,
+        agy_sentinel=agy_sentinel,
     )
 
 
@@ -640,3 +667,35 @@ def test_remove_pi_lens_fails_when_pi_list_fails(tmp_path: Path) -> None:
     after = _run_remove_pi_lens(tmp_path, registry=["npm:pi-lens"], manifests=False, fail_list=True)
 
     assert after.result.returncode != 0, after.result.stderr
+
+
+def test_run_removes_the_retired_agent_runner_files(tmp_path: Path) -> None:
+    agent_runner_dir = tmp_path / "home" / ".config" / "agent-runner"
+    agent_runner_dir.mkdir(parents=True)
+    external_toml = tmp_path / "external.toml"
+    external_toml.write_text("sentinel")
+    config_toml = agent_runner_dir / "config.toml"
+    keys_env = agent_runner_dir / "keys.env"
+    other_txt = agent_runner_dir / "other.txt"
+    config_toml.symlink_to(external_toml)
+    keys_env.symlink_to(tmp_path / "missing.env")
+    other_txt.write_text("keep\n")
+
+    install_script = _prepare_installer(tmp_path)
+    first = _exec_installer(tmp_path, install_script)
+
+    assert first.returncode == 0, f"stdout:\n{first.stdout}\nstderr:\n{first.stderr}"
+    assert not os.path.lexists(config_toml)
+    assert not os.path.lexists(keys_env)
+    assert external_toml.read_text() == "sentinel"
+    assert other_txt.read_text() == "keep\n"
+    assert agent_runner_dir.is_dir()
+
+    second = _exec_installer(tmp_path, install_script)
+
+    assert second.returncode == 0, f"stdout:\n{second.stdout}\nstderr:\n{second.stderr}"
+    assert not os.path.lexists(config_toml)
+    assert not os.path.lexists(keys_env)
+    assert external_toml.read_text() == "sentinel"
+    assert other_txt.read_text() == "keep\n"
+    assert agent_runner_dir.is_dir()
