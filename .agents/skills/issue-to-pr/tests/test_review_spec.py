@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import uuid
@@ -789,14 +788,13 @@ result_shape = "json"
 
 
 def run_cli(tmp_path: Path, assignment: str, *args: str) -> subprocess.CompletedProcess[str]:
-    """helper を実際に起動する。個人設定は存在しないパスに向け、利用者の設定を読まない。"""
+    """helper を実際に起動する。"""
     template = tmp_path / "agent-runner.toml"
     template.write_text(AGENT_TOML + assignment, encoding="utf-8")
     return subprocess.run(
         [sys.executable, str(SCRIPT), args[0], "--template", str(template), *args[1:]],
         capture_output=True,
         text=True,
-        env={**os.environ, "AGENT_RUNNER_CONFIG": str(tmp_path / "no-personal.toml")},
     )
 
 

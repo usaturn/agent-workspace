@@ -181,7 +181,10 @@ def test_probe_uses_the_agent_environment_like_the_runner(
     loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ALLOWED_PROVIDER_KEY", raising=False)
-    (env.root / "keys.env").write_text("ALLOWED_PROVIDER_KEY=dummy-allowed\n", encoding="utf-8")
+    home = env.root / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    (home / ".zshrc").write_text("export ALLOWED_PROVIDER_KEY=dummy-allowed\n", encoding="utf-8")
     monkeypatch.setenv("UNRELATED_PROVIDER_TOKEN", "dummy-unrelated")
     env.template.write_text(
         env.template.read_text(encoding="utf-8").replace(
@@ -437,8 +440,23 @@ def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
     loop: Any, env: Any, kit: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("DUMMY_API_KEY", raising=False)
-    # with_keys.py の読み元（個人設定と同じディレクトリの keys.env）にだけ値を置く
-    (env.root / "keys.env").write_text("DUMMY_API_KEY=dummy-value\n", encoding="utf-8")
+    monkeypatch.delenv("RETIRED_KEYS_ENV_ONLY", raising=False)
+    monkeypatch.delenv("AGENT_RUNNER_CONFIG", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    home = env.root / "home"
+    (home / ".config/agent-runner").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    (home / ".zshrc").write_text("export DUMMY_API_KEY=dummy-value\n", encoding="utf-8")
+    (home / ".config/agent-runner/keys.env").write_text(
+        "export RETIRED_KEYS_ENV_ONLY=dummy-retired\n", encoding="utf-8"
+    )
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            '[agents.alpha]\nruntime = "pi"',
+            '[agents.alpha]\nruntime = "pi"\nenv = ["RETIRED_KEYS_ENV_ONLY"]',
+        ),
+        encoding="utf-8",
+    )
     run_dir = started_cycle(loop, env)
     adapter = env.reviewers({"alpha": [CREDENTIAL_FAILURE, "success"], "beta": "success"})
     first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
@@ -465,8 +483,9 @@ def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
 
     reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
     assert reviewed["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
-    # 修復後の再実行（alpha の 2 回目の起動）に、読み元から補った値が渡る
+    # 修復後の再実行（alpha の 2 回目の起動）に、読み元から補った値が渡り、keys.env の値は渡らない
     assert adapter.environments[("alpha", 2)]["DUMMY_API_KEY"] == "dummy-value"
+    assert "RETIRED_KEYS_ENV_ONLY" not in adapter.environments[("alpha", 2)]
 
     head1 = first["head"]
     head2 = env.push("cycle 2")
@@ -491,7 +510,10 @@ def test_resumed_repair_reruns_the_reviewer_whose_forwarded_env_was_saved_before
     loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("DUMMY_API_KEY", raising=False)
-    (env.root / "keys.env").write_text("DUMMY_API_KEY=dummy-value\n", encoding="utf-8")
+    home = env.root / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    (home / ".zshrc").write_text("export DUMMY_API_KEY=dummy-value\n", encoding="utf-8")
     run_dir = started_cycle(loop, env)
     adapter = env.reviewers({"alpha": [CREDENTIAL_FAILURE, "success"], "beta": "success"})
     first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)

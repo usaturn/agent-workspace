@@ -104,7 +104,7 @@ spec.loader.exec_module(fake_preflight)
 
 from tools.agent_runner import load_config, run_workflow  # noqa: E402
 
-config = load_config(template, personal)  # run_workflow に実際に渡すのと同じ Config
+config = load_config(template)  # run_workflow に実際に渡すのと同じ Config
 workflow = "fix"  # run_workflow に実際に渡すのと同じ workflow 名
 kit_dir = Path("<kit_dir>")  # prepare 済み（絶対パス）
 # runner の子 env は os.defpath + Config の allowlist で構成されるため、

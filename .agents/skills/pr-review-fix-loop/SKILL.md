@@ -2,7 +2,7 @@
 name: pr-review-fix-loop
 description: 利用者が `/pr-review-fix-loop <PR>`（Pi は `/skill:pr-review-fix-loop <PR>`）で明示的に起動したとき、または issue-to-pr が利用者の明示した `--merge` で PR を作った後に呼ぶときだけ使う。runner で並行に起動したレビュアーのレビューと、review-fix-planning による修正・push・最終化を、マージか停止かサイクルの上限まで繰り返す。通常の PR レビューや修正計画の依頼からは起動しない。
 disable-model-invocation: true
-argument-hint: "<PR番号またはURL> [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]] [--template PATH] [--config PATH] [--fresh-review]"
+argument-hint: "<PR番号またはURL> [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]] [--template PATH] [--fresh-review]"
 ---
 
 # PR 修正ループ
@@ -42,8 +42,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - `--assign ROLE=AGENT[,AGENT]`（複数可）: `inspect`（レビュアー、複数可）と、`implement`・`self-review`・`fix-check`（各 1 つ。review-fix-planning の `run_roles.py` に渡す）。agent は agent-runner の設定に定義された名前。
   - `inspect`・`self-review`・`fix-check` には、runtime が `codex` の担当（`codex` など）を一次担当にも fallback にも割り当てられない。codex は read-only の sandbox で起動し、helper を起動できない（理由は `tools/agent_runner/runtimes/codex.rst` の「制約・既知の限界」）。`implement` には割り当てられる。
   - `inspect`・`self-review` には、pr-review の prepare 対応外の runtime の担当も、一次担当にも fallback（`self` の後ろも含む）にも割り当てられない（#971。検査は `run_roles.py` の `reject_review_agents`）。agy は対応済みで、受け入れ・再利用には下の必須照合がある。`fix-check` はこの検査の対象外。
-  - `start` は、`run_roles.py` が設定だけで拒否する fix の割り当て（上の codex の担当のほか、一次担当が 2 つ以上、`self-review`・`fix-check` の `writes = true` など。個人設定で決まるものを含む）と、完了できない `inspect` の割り当て（codex の担当、prepare 対応外の runtime）を、run を作る前に終了コード 2（`config`）で止める。`reason` を利用者に伝えて止まる。別の担当や `self` に自分で切り替えない。
-- `--template`・`--config`: agent-runner の雛形と個人設定。既定は雛形 `.devcontainer/agent-runner.toml` と既存の個人設定。
+  - `start` は、`run_roles.py` が設定だけで拒否する fix の割り当て（上の codex の担当のほか、一次担当が 2 つ以上、`self-review`・`fix-check` の `writes = true` など）と、完了できない `inspect` の割り当て（codex の担当、prepare 対応外の runtime）を、run を作る前に終了コード 2（`config`）で止める。`reason` を利用者に伝えて止まる。別の担当や `self` に自分で切り替えない。
+- `--template`: agent-runner の設定（既定は雛形 `.devcontainer/agent-runner.toml`）。
 - `--fresh-review`: 現在の HEAD のレビューの成果があっても、レビュアーを起動する。
 - `--base-merge <SHA>`: `--issue-number` と同じく、司令塔が base の取り込みの手順（[base-conflict.md](references/base-conflict.md)）で新しい run を始めるときに渡す内部の文脈である。利用者のオプションではなく、issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。`start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめ、違えば終了コード 2 で止まる。`run.json` の `base_merge` に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる。
 - `check-options`: `start` と同じオプション（`--fresh-review` を除く）と agent-runner の設定だけを、`start` と同じ関数で検査する。PR・ロック・run・GitHub・Herdr に触れず、記録を書かない。成功の出力の `options`・`assignments` は `start` が `run.json` に保存するものと同じで、`next` は null。issue-to-pr が `--merge` のとき、worktree を作る前に呼ぶ。終了コード 2 なら `reason` を利用者に伝えて止まる。
@@ -110,6 +110,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - 失敗を直して続けるか止まるかの分類は `.agents/recoverable-failures.md` に従う。復旧してよい失敗は停止理由にせず、上限の中で直して続ける。
 - **再開**: `status --run <run_dir>`（PR しか分からなければ `status <PR>`）の `next` を実行する。状態は `<review_dir>/loop/` にだけあり、会話の記憶に頼らない。保存済みの `options.hold_action`（旧 run の null を含む）を維持し、新規起動の既定値で上書きしない。
+- **廃止した `--config` で始めた旧 run（終了コード 2 `config`）**: 続けられないため、`finish --abort` で終えてから `start` し直す（`status`・`finish --abort`・`recover` は使える）。
 - **`review` の終了コード 3（`interrupted_review`）**: 前のレビューが結果を残さずに止まった。レビュアーを起動し直さない。runner とレビュアーのプロセスが残っていないことを `ps` などで確かめ、その事実を `recover --run <run_dir> --operator-confirmed-stopped "<確かめた事実>"` に渡す。記録した資源だけを回収し、run は `abandoned` になる。続けるときは `start` からやり直す。
 - **終了コード 3（`interrupted_repair`）**: 前の `repair` が結果を残さずに止まった（`repairs` に `started` のままの修復がある）。修復を実行し直さない。修復のコマンド（setup のスクリプトなど）のプロセスが残っていないことを確かめ、その事実を `recover --run <run_dir> --operator-confirmed-stopped "<確かめた事実>"` に渡す。確認なしの `recover`・`finish` は拒否される。
 - **終了コード 7（`resources`）**: 同じく、停止を確かめてから `recover` に事実を渡す。確かめられないときは、ロックと資源を残したまま、完全パスを利用者に報告して止まる。

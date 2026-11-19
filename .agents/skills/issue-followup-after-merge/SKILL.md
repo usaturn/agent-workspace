@@ -17,7 +17,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 ### 引数とオプション
 
-- Issue の参照（`https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`、`#N`）と `--implement`・`--spec-review`・`--design-review`・`--merge`・ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`・`--config`）の書式・意味は `issue-to-pr` 1 章・2 章と同じである。
+- Issue の参照（`https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`、`#N`）と `--implement`・`--spec-review`・`--design-review`・`--merge`・ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`）の書式・意味は `issue-to-pr` 1 章・2 章と同じである。
 - **`--pr`:** このスキルだけのオプションで、利用者が名指しした関連 PR を渡す（複数指定可、`--pr <値>` または `--pr=<値>`）。値は正の整数（`#` は付けない）か、対象 Issue と同じリポジトリの `https://github.com/<owner>/<repo>/pull/N` に限る。別リポジトリの PR、値の無い `--pr`、空の値は `survey` が拒否する（終了コード 2）。指定した PR 番号は `STATE` の `user_prs` に保存され、`recheck`・`finish`・`--resume-state` による再開でも関連 PR（`OPEN` なら `open_prs` にも含む）として引き継がれる。
 - **`base`:** 引数にはしない。PR の向き先（`BASE`）は `issue-to-pr` 2 章の 5 の `BASE` の規則を参照して決める（指定同士が食い違う場合は勝手に選ばず停止する）。利用者がこの run の追加指示（自然文）で base を書いたときは、その規則で決まる `BASE` を基準に次のように扱う。
   - 上の規則で決まる `BASE` と一致する: 適用する。

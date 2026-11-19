@@ -1,4 +1,4 @@
-"""TOML overlays and semantic validation without exposing configuration values."""
+"""TOML configuration loading and semantic validation without exposing configuration values."""
 
 import os
 import re
@@ -35,17 +35,6 @@ class ConfigError(Exception):
         super().__init__(f"agent-runner configuration error: {self.category}")
 
 
-def resolve_config_path() -> Path:
-    """Explicit path, absolute XDG_CONFIG_HOME, then the user's .config directory."""
-    explicit = os.environ.get("AGENT_RUNNER_CONFIG", "")
-    if explicit:
-        return Path(explicit).expanduser()
-    xdg = os.environ.get("XDG_CONFIG_HOME", "")
-    if xdg and Path(xdg).is_absolute():
-        return Path(xdg) / "agent-runner/config.toml"
-    return Path.home() / ".config/agent-runner/config.toml"
-
-
 # controller=0, child=1, grandchild=2. An agent at this depth cannot start the runner.
 MAX_DEPTH = 2
 
@@ -70,17 +59,6 @@ def _read(path: Path) -> dict[str, object]:
         raise ConfigError("invalid_toml") from None
     except OSError:
         raise ConfigError("config_io") from None
-
-
-def _merge(base: dict[str, object], overlay: dict[str, object]) -> dict[str, object]:
-    merged = deepcopy(base)
-    for key, value in overlay.items():
-        inherited = merged.get(key)
-        if isinstance(inherited, dict) and isinstance(value, dict):
-            merged[key] = _merge(cast(dict[str, object], inherited), cast(dict[str, object], value))
-        else:
-            merged[key] = deepcopy(value)
-    return merged
 
 
 def _override(data: dict[str, object], assignments: dict[str, list[str]], workflow: str | None) -> None:
@@ -169,18 +147,12 @@ def validate_config(config: Config, workflow: str | None = None) -> Config:
 
 def load_config(
     template: Path,
-    personal: Path | None = None,
+    *,
     assignments: dict[str, list[str]] | None = None,
     workflow: str | None = None,
 ) -> Config:
-    """Load template < personal < assignment overrides, then validate the final form.
-
-    None means no personal overlay; callers resolve/choose that path explicitly so
-    check/list and tests need not touch a live user's configuration.
-    """
+    """Load template < assignment overrides, then validate the final form."""
     data = _read(template)
-    if personal is not None:
-        data = _merge(data, _read(personal))
     if assignments:
         _override(data, assignments, workflow)
     try:

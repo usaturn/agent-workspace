@@ -42,7 +42,7 @@ def read(path: Path) -> Any:
 
 def review_config(env: Any) -> Any:
     """find_reusable に渡す runner 設定（実担当の runtime の決定に使う）。"""
-    return load_config(env.template, None, workflow="review")
+    return load_config(env.template, workflow="review")
 
 
 # --- 結果の検査 ---------------------------------------------------------------------------------------------------
@@ -1874,3 +1874,19 @@ def test_base_merge_run_reviews_merge_head_without_reuse_and_passes_base_merge(l
     parameters = read(env.root / "copies" / "alpha.parameters.json")
     assert parameters["base_merge"]["commit"] == merge
     assert len(parameters["base_merge"]["parents"]) == 2
+
+
+def test_review_refuses_a_run_started_with_the_retired_config(loop: Any, env: Any, tmp_path: Path) -> None:
+    """options.config にパスを持つ旧 run は、廃止した個人設定を黙って外したまま続けず拒否する。"""
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    saved = read(run_dir / "run.json")
+    saved["options"]["config"] = str(tmp_path / "retired-personal.toml")
+    (run_dir / "run.json").write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    adapter = env.reviewers({"alpha": "success", "beta": "success"})
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert error.value.stage == "config"
+    assert adapter.launched == []

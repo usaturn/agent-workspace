@@ -650,14 +650,15 @@ herdr server reload-config
 
 ### 設定と確認
 
-個人設定は `AGENT_RUNNER_CONFIG`、絶対パスの
-`XDG_CONFIG_HOME/agent-runner/config.toml`、`~/.config/agent-runner/config.toml` の順。
-導入処理は後二者の場所に設定が無いときだけ
-`.devcontainer/agent-runner.toml` をコピーする。既存設定は更新しない。
-雛形に定義された agent・role・workflow は、雛形のファイルで確認する。
+設定は雛形 `.devcontainer/agent-runner.toml`（または `--template` に渡した設定）だけから読む。
+個人設定は #1139 で廃止しており、`AGENT_RUNNER_CONFIG`・`XDG_CONFIG_HOME`・`~/.config/agent-runner/config.toml` は読まない。
+既存環境に残った `~/.config/agent-runner/config.toml`・`keys.env`（絶対パスの `XDG_CONFIG_HOME` を使っている場合はその下の同名の 2 ファイル）は、導入処理（`postCreateCommand` の Rebuild・手での再実行）が消す（symlink はリンク自身だけを消し、ディレクトリやほかのファイルには触れない）。
+`agent-runner` のディレクトリが symlink のとき、または削除対象の 2 つの名前に通常ファイル・symlink 以外のパス（ディレクトリなど）があるときは、対象を消さずにエラーで止まる。
+`XDG_CONFIG_HOME` は導入処理を実行した環境の値を使うので、`~/.zshrc` だけで設定しているなら、値を export したシェルから導入処理を手で再実行する。
+雛形に定義された agent・role・workflow は、`.devcontainer/agent-runner.toml` で確認する。
 
-設定は雛形 < 個人設定 < `--assign role=agent1,agent2` の順で上書きする。
-table は統合、配列は置換。割り当てに `self` だけを指定すると外部起動しない。
+設定は雛形（または `--template`）< `--assign role=agent1,agent2` の順で上書きする。
+`--assign role=agent1,agent2` はその役割の `agents` を置換し、設定済みの `fallback` は保つ。割り当てに `self` だけを指定すると外部起動しない。
 同じ役割のモデル重複、未知キー・版、不正な参照を拒否する。
 fallback は設定に列挙した場合だけ試し、役割内で一つの候補を複数の担当に重複使用しない。
 候補切れは fallback_exhausted と元の失敗を返す。権限設定は非対話実行だけに限定する。
@@ -669,12 +670,12 @@ fallback は設定に列挙した場合だけ試し、役割内で一つの候�
 uv run --project tools/devenv python -m tools.agent_runner check
 uv run --project tools/devenv python -m tools.agent_runner list
 uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
-  python -m tools.agent_runner --config /path/to/personal.toml run --workflow audit \
+  python -m tools.agent_runner run --workflow audit \
   --repository /path/to/repository --revision HEAD \
   --prompt-file /path/to/prompt.txt --concurrency 2 --assign inspect=agent-a
 ```
 
-`--template` / `--config` はサブコマンドの前に置く。
+`--template` はサブコマンドの前に置く。
 未対応でも妥当な設定なら check/list は成功するが、run は unsupported で返す。
 プロンプトはファイルから読み、adapter が stdin または依頼ファイルで渡す。
 コマンド引数へ本文を埋め込まない。
@@ -684,11 +685,11 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから runner を
 起動するときは、上の例のように `tools/agent_runner/with_keys.py` を経由させる。wrapper は
-runner と同じ設定を読んで補う名前を決め、未設定・空のものだけを `keys.env` と `~/.zshrc`
+雛形設定の全 agent の `env` から補う名前を決め、未設定・空のものだけを `~/.zshrc` の `export`
 から補ってから、`--` の後ろのコマンドを起動する。ランチャーを使わない通常のシェルからでも、
 補うものが無いだけで同じコマンドが動く。
 
-読み元・順序・補う名前・条件・`keys.env` の作り方は
+読み元・補う名前・条件・解析のしかたは
 「API トークン」節の「ランチャー起動セッションから runner を使う（#927）」を参照する。
 `run` を起動するスキル（issue-to-pr・pr-review-fix-loop・review-fix-planning・review-verify）
 の helper も、同じ wrapper を経由する。
@@ -696,7 +697,7 @@ runner と同じ設定を読んで補う名前を決め、未設定・空のも�
 ### agent の命名規則
 
 雛形の agent 名は `<runtime>_<provider>_<model>_<effort>` とする。段の区切りは `_`、
-段の中は `-` を使う。個人設定の agent 名にはこの規則を強制しない。
+段の中は `-` を使う。
 
 - runtime は設定の `runtime` の値をそのまま使う。
 - provider は設定されているときだけ、その値をそのまま使う。未指定なら段を省く。
@@ -729,18 +730,10 @@ effort だけが違う `_high` と `_max`（commandcode・opencode-go・opendesi
 SWE-2 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
 `model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
 
-### 旧 agent 名を使っていた個人設定の移行
+### 旧 agent 名の変更（経緯）
 
-雛形は個人設定に重なるため、旧名の `[agents.*]` を書いた個人設定は、改名後も
-その旧名を個人定義として残せる。alias ではなく、雛形も個人設定を自動では書き換えない。
-旧名の定義を持たず割り当てだけを保存した個人設定では、新名への変更が必要である。
-
-設定ファイルをバックアップしてから、次の順に移行する。
-
-1. 下表の旧名の `[agents.*]` の節を削除し、新名の雛形を継承する。
-   独自の command・env などを設定している場合は、新名の節へ必要な差分だけ移す。
-2. `workflows.*.assignments.*` の `agents` と `fallback` を下表の新名に書き換える。
-3. 上記の `check` と `list` を実行し、読み込み成功と使う agent の表示を確認する。
+雛形 `.devcontainer/agent-runner.toml` の agent 名は、上の命名規則に合わせて改名済みで、
+下の表の旧名は雛形に無い（alias も無い）。
 
 | 旧名 | 新名 |
 |---|---|
@@ -762,26 +755,9 @@ SWE-2 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同�
 | `cursor` | `cursor_auto_default` |
 | `cursor-grok47` | `cursor_grok4_xhigh` |
 
-旧名（`devin-swe`・`devin_swe2-max_default`）の `[agents.*]` を個人設定に残すと、雛形の `model_key = "swe-2"` を継承しないため、`devin_swe2_medium` と同じ役割に並べても同じモデルとして拒否されない。手順 1 のとおり旧名の節を削除して新名の雛形を継承する。
-
 `pi_commandcode_deepseek4-flash_max`・`pi_opencode-go_deepseek4-flash_max`・
 `pi_opendesign-go_deepseek4-flash_max` は、#1069 で `_high` に改名した後、#1082 で
-`effort = "max"` の定義として雛形に戻した（上の表には載せない）。個人設定にこの名前の
-`[agents.*]` の節があると、雛形の定義に重なる（table は統合される）。
-
-- 雛形をコピーしたまま書き換えていない節は、雛形と同じ値なので挙動は変わらない
-  （#1069 より前の雛形の `_max` は、今の雛形の `_max` と同じ値である）。節を削除して雛形を継承する
-- 値を書き換えた節は、書き換えた値が雛形より優先される。残したい差分だけを残す
-- `list` は agent の名前しか出さないので、重なりは `list` では分からない。
-  個人設定（場所は「設定と確認」の順で決まる。既定は `~/.config/agent-runner/config.toml`）を次のコマンドで確かめる
-
-```bash
-grep -n -A8 -E '^\[agents\.pi_(commandcode|opencode-go|opendesign-go)_deepseek4-flash_max\]' \
-  ~/.config/agent-runner/config.toml
-```
-
-#1069 の移行で割り当てを `_high` に書き換えた設定は、そのまま `_high` を使う。
-割り当てに `_max` の名前が残っている設定は、雛形の `max` の定義に解決される。
+`effort = "max"` の定義として雛形に戻した（上の表には載せない）。
 
 ランチャーのコマンド名（`pixg`・`pigod` など）は変更しない。
 過去のレビュー・実行記録・runtime の観測記録の agent 名も書き換えない。
@@ -824,7 +800,7 @@ DeepSeek を常に `high` にしたい場合は、`~/.pi/agent/settings.json` �
   `zsh scripts/setup_pi_commandcode_goat.zsh` を再実行する
 - 子 Pi の tier 設定は Rebuild では更新されない（`--if-absent` が既存の設定を残す）。
   `zsh scripts/setup_pi_superagents.zsh` を実行し、既存の設定をバックアップして置き直す
-- agent-runner の個人設定は、上の「旧 agent 名を使っていた個人設定の移行」に従う（雛形に戻した pi の `_max` 3 名は、表の後の説明を参照）
+- agent-runner は雛形 `.devcontainer/agent-runner.toml` だけを読むため、個別の再設定は不要である（雛形に戻した pi の `_max` 3 名は、下の「`max` の agent（#1082）」を参照）
 
 #### `max` の agent（#1082）
 
@@ -832,7 +808,7 @@ DeepSeek を常に `high` にしたい場合は、`~/.pi/agent/settings.json` �
 `pi_commandcode_deepseek4-flash_max`・`pi_opencode-go_deepseek4-flash_max`・
 `pi_opendesign-go_deepseek4-flash_max` は、同じ provider の `_high` と `effort` だけが違う
 （`effort = "max"`。runner は `--thinking max` を渡す）。既定の割り当てには入っていないので、
-`run` の `--assign` か個人設定の `workflows.*.assignments.*` で選ぶ。
+`run` の `--assign`（または `--template` で渡す設定の `workflows.*.assignments.*`）で選ぶ。
 `_high` と同じ `model_key`（`deepseek-v4.1-flash`）なので、同じ役割に `_high` と並べると
 `check` が `duplicate_model` で拒否する（#986）。
 
@@ -841,20 +817,12 @@ DeepInfra には `_max` を置かない。DeepInfra の資料では `reasoning_e
 対応する最大のレベルへ丸めるので、`max` の定義を作っても送られるのは `high` になる
 （「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
 
-### Grok Build を使っていた個人設定の移行
+### Grok Build の撤去
 
-Grok Build（`grok` コマンド、runtime `grok-build`）の導入・更新・対応は撤去した。
-既存の個人設定は自動更新されないため、上記の場所に保存した設定をバックアップしてから、次を変更する。
-
-1. `[agents.grok-build]` のテーブル全体を削除する。別の名前でも `runtime = "grok-build"` を使う agent は削除する。
-2. `workflows.*.assignments.*` の `agents` と `fallback` から、削除した agent の名前を除く。
-   `agents` が空になる役割は、残っている agent または `["self"]`（呼び出し側が対応する役割のみ）へ明示的に割り当て直す。
-   使わない `fallback` は空配列にしてよい。
-3. 上記の `check` と `list` を実行し、設定が読み込めることを確認する。
-
-旧 runtime の互換処理は無い。定義が残っていると設定の読み込みが `invalid_value` で失敗し、
-PR レビュー・レビュー修正・Issue 実装の委任を起動できない。
-Pi の `pi_xai_grok4_xhigh` と Cursor CLI の `cursor_grok4_xhigh` は Grok のモデルを使う別経路なので、削除しない。
+Grok Build（`grok` コマンド、runtime `grok-build`）の導入・更新・対応は撤去し、雛形にも定義は無い。
+旧 runtime の互換処理は無く、`--template` で渡す設定に `runtime = "grok-build"` が残っていると
+設定の読み込みが `invalid_value` で失敗する。
+Pi の `pi_xai_grok4_xhigh` と Cursor CLI の `cursor_grok4_xhigh` は Grok のモデルを使う別経路として残っている。
 
 Dev Container の導入処理と bind mount の変更は、利用者が Rebuild Container を実行して反映する。
 Rebuild 前の `~/.zshrc` には旧 `update()` の `grok update` が残るため、Rebuild しない場合はその行を手動で外す。
@@ -868,9 +836,9 @@ PR レビュー（workflow `review` の role `inspect`）のレビュアーは�
 runtime が `agy` の担当は、[利用範囲](#agy-の利用範囲)の条件（明示モデル・同じ attempt の識別照合）付きで
 `inspect` と外部 `self-review` に割り当てられる。割り当て前に確認する。
 
-- 依頼ごとに選ぶ: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2_max` を付ける
-- いつも使う構成を変える: 個人設定の同じ節の `agents` を書き換える。
-  個人設定を新しく書く場合は、この節だけ書けば雛形に重なる（配列は置換）
+- その回だけ変える: `run --workflow review` に `--assign inspect=claude-code_opus_xhigh,devin_swe2_max` を付ける
+- いつも使う構成を変える: 雛形 `.devcontainer/agent-runner.toml` の同じ節の `agents` を PR で書き換える
+  （一時的に別構成で試す場合は、その内容を含めた設定ファイルを `--template` に渡す）
 
 ```toml
 [workflows.review.assignments.inspect]
@@ -880,13 +848,12 @@ agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 同じ役割に、比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent は並べられない。
 たとえば `codex_openai_gpt6-sol_default` と `pi_openai-codex_gpt6-sol_xhigh` は、
 どちらも `model = "gpt-6.2-sol"` なので並べられない。effort の違いでは別モデルにしない。
-個人設定で `model_key` を書かずに effort 違いの agent を足しても、`model` が雛形の agent と
+`--template` で渡す設定や雛形に `model_key` を書かずに effort 違いの agent を足しても、`model` が
 同じなら並べられない。DeepSeek V4.1 Flash の provider 別 agent、effort だけが違う `_high` と `_max`、OpenDesign Go の Pi・Claude Code の agent も、共通の `model_key` により並べられない。
 `claude-code_alibaba_opus_max` は `model = "opus"` なので、`claude-code_opus_xhigh`・
 `claude-code_ollama_opus_high` と同じ役割に並べられない。
 Devin の `devin_swe2_high`（SWE-2 High）・`devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。`devin_swe2_max` と同じ `model_key` なので、3 つのうち 2 つ以上を同じ役割に並べられない。
-雛形に無い agent は、個人設定の `[agents.<name>]` に定義してから指定する。
-雛形の既定値を変えても、既存の個人設定には反映されない。
+雛形に無い agent を使う場合は、雛形に `[agents.<name>]` を PR で追加するか、その定義を含めた設定ファイルを `--template` に渡して指定する。
 
 runtime が `codex` の担当（雛形の `codex_openai_gpt6-sol_default` など）は、PR レビューの `inspect` と、
 レビュー修正の `self-review`・`fix-check` に、一次担当にも fallback にも割り当てられない（#731）。
@@ -910,8 +877,8 @@ Cursor の sandbox の範囲と実機の確認は `tools/agent_runner/runtimes/c
 issue-to-pr は、Plan の Task を workflow `issue` の role `implement` に割り当てた担当へ 1 つずつ実装させる（#679）。
 雛形の既定は `self` で、issue-to-pr を実行しているセッション（司令塔）が自分で実装し、runner を起動しない。
 
-- 外部の担当に任せる: その回だけなら `/issue-to-pr #123 --implement claude-code_sonnet_xhigh` のように指定する。
-  いつも使うなら、個人設定の `[workflows.issue.assignments.implement]` の `agents` を書き換える。`agents` は 1 つだけ書ける。
+- 外部の担当に任せる: その回だけなら `/issue-to-pr #123 --implement claude-code_sonnet_xhigh` のように指定する（`fallback` は保つ）。
+  いつも使う構成を変えるなら、雛形 `.devcontainer/agent-runner.toml` の `[workflows.issue.assignments.implement]` の `agents` を PR で書き換える（またはその設定ファイルを `--template` に渡す）。`agents` は 1 つだけ書ける。
 - `--implement self` は雛形の既定と同じで、司令塔が自分で実装する。
 
 ```toml
@@ -919,8 +886,6 @@ issue-to-pr は、Plan の Task を workflow `issue` の role `implement` に割
 agents = ["claude-code_sonnet_xhigh"]
 ```
 
-個人設定は、導入時に雛形をコピーしたものを含め、雛形の変更では自動更新されない。
-以前の既定 `claude-code_sonnet_xhigh` を割り当てた個人設定は、`agents` を `["self"]` に変更するか、`[workflows.issue.assignments.implement]` 節を削除して雛形の既定を使う。
 この節は Plan の実装の担当で、PR レビュー修正の `[workflows.fix.assignments.implement]` とは別の設定である。
 
 ### Issue の Spec レビューの担当
@@ -930,12 +895,12 @@ issue-to-pr は、引数 `--spec-review AGENT` を書いた run でだけ、Spec
 `--spec-review` を書かない run では Spec レビューを行わず、brainstorming 自身の確認（builder check）を brainstorming の手順どおり行う。
 
 - 値は agent-runner の設定にある agent 名か `self`（issue-to-pr を実行しているセッション（司令塔）が自分でレビューし、runner を起動しない）
-- 値はその run の一次担当（`agents`）を置き換えるだけで、設定ファイルは書き換えない。
+- 値はその run の一次担当（`agents`）を置き換えるだけで、設定ファイルは書き換えない（設定の `fallback` は保つ）。
   Plan の実装の担当（`--implement`）、PR 修正ループのレビュアー・修正の担当（`--assign`）とは別に選ぶ
 
 雛形に `[workflows.issue.assignments.spec-review]` の割り当ては無い（`[roles.spec-review]` だけがある）。
-個人設定にこの節を書いても、それだけでは Spec レビューは有効にならない。
-外部 agent の代わりの候補（`fallback`）を使うときは、個人設定のこの節に `agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
+雛形や `--template` の設定にこの節を書いても、それだけでは Spec レビューは有効にならない。
+いつも使う構成として外部 agent の代わりの候補（`fallback`）を使うときは、雛形のこの節を PR で追加し（または `--template` の設定に書き）、`agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
 `agents` は `--spec-review` の値で置き換わるが、省けない。
 
 ```toml
@@ -952,9 +917,6 @@ fallback = ["devin_swe2_max"]
 `fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を Spec の決定記録と PR 本文に書く。
 
 Spec レビューの期限は役割 `spec-review` の `deadline_seconds` で決まり、雛形の値は 2700 秒（45 分）である（#1136）。
-個人設定の `[roles.spec-review]` に `deadline_seconds` があると、その値が雛形より優先し、雛形の変更は効かない。
-導入時に雛形をコピーした個人設定には、コピーしたときの値（2026-11-19 より前の雛形なら 1800 秒）が書かれている。
-雛形の値を使うには、個人設定（場所は「設定と確認」の節の順で決まる）のその `deadline_seconds` の行（または `[roles.spec-review]` の節）を削除するか、値を書き換える。
 
 ### Issue の設計レビューの担当
 
@@ -963,12 +925,12 @@ issue-to-pr は、引数 `--design-review AGENT` を書いた run でだけ、Sp
 `--design-review` を書かない run では設計レビューを行わない。
 
 - 値は agent-runner の設定にある agent 名か `self`（issue-to-pr を実行しているセッション（司令塔）が自分でレビューし、runner を起動しない）
-- 値はその run の一次担当（`agents`）を置き換えるだけで、設定ファイルは書き換えない。個人設定の `fallback` は保つ。
+- 値はその run の一次担当（`agents`）を置き換えるだけで、設定ファイルは書き換えない（設定の `fallback` は保つ）。
   `--spec-review`、Plan の実装の担当（`--implement`）、PR 修正ループのレビュアー・修正の担当（`--assign`）とは別に選ぶ
 
 雛形に `[workflows.issue.assignments.design-review]` の割り当ては無い（`[roles.design-review]` だけがある）。
-個人設定にこの節を書いても、それだけでは設計レビューは有効にならない。
-外部 agent の代わりの候補（`fallback`）を使うときは、個人設定のこの節に `agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
+雛形や `--template` の設定にこの節を書いても、それだけでは設計レビューは有効にならない。
+いつも使う構成として外部 agent の代わりの候補（`fallback`）を使うときは、雛形のこの節を PR で追加し（または `--template` の設定に書き）、`agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
 `agents` は `--design-review` の値で置き換わるが、省けない。
 
 ```toml
@@ -989,7 +951,7 @@ fallback = ["claude-code_opus_xhigh"]
 ランナーが観測した model・effort・session・CLI の版と試行の結果を書く（#601）。
 後処理が失敗・期限切れになっても run の終了コード・プロセスの実測 state は変わらず、
 標準出力の JSON summary の `after_run` に結果とログのパスが出る。
-観測値の追記を止めるときは個人設定に次を書く。
+観測値の追記を止めるときは、雛形を複製した設定ファイルで、既存の `[workflows.review]` にある `after_run` の値を次のように `[]` へ置き換えて `--template` に渡す（末尾へ追記すると表の重複で TOML エラーになる）。
 
 ```toml
 [workflows.review]
@@ -1036,17 +998,17 @@ PR レビューは agent-runner と `pr-review`、修正ループは `pr-review-
 
 | 旧個人設定 | 新しい設定 |
 |---|---|
-| `reviewers = [...]` | 個人設定 `~/.config/agent-runner/config.toml` の `[workflows.review.assignments.inspect]` の `agents`。実行ごとに変えるときは `--assign inspect=agent-a,agent-b` |
-| `planner = "..."` | `[workflows.fix.assignments.implement]` の `agents` |
-| `detect_timeout_seconds` / `review_timeout_seconds` | `[roles.<role>]` の `deadline_seconds` |
+| `reviewers = [...]` | 実行ごとに変えるときは `--assign inspect=agent-a,agent-b`（または `--template` に渡す設定の `[workflows.review.assignments.inspect]` の `agents`）。既定値は雛形 `.devcontainer/agent-runner.toml` に定義済み |
+| `planner = "..."` | 雛形（または `--template` の設定）の `[workflows.fix.assignments.implement]` の `agents` |
+| `detect_timeout_seconds` / `review_timeout_seconds` | 雛形（または `--template` の設定）の `[roles.<role>]` の `deadline_seconds` |
 | `[loop]` の `max_iterations` / `hold_action` | `pr-review-fix-loop` のオプション `--max-cycles` / `--hold-action` |
 | 起動コマンド（`ccdo`・`dev`・`piccd`・`pigs` など） | `[agents.<id>]`。雛形に `claude-code_opus_xhigh`・`devin_swe2_max`・`pi_commandcode_deepseek4-flash_high`・`pi_openai-codex_gpt6-sol_xhigh` などが定義済み |
 
 ### 移行の手順
 
-1. 新しい個人設定を用意する。`install_beforehand.bash` は `~/.config/agent-runner/config.toml` が無いときだけ、雛形 `.devcontainer/agent-runner.toml` をコピーする。既にあれば更新しない。既定の構成のままでよければ、書くものは無い。
-2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、上の表に従って新しい個人設定の該当する節を書く。同じ役割には比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
-3. 新しい設定で足りることを確かめる。`uv run --project tools/devenv python -m tools.agent_runner check` が成功し、`list` で使う agent が見える。
+1. agent-runner は雛形 `.devcontainer/agent-runner.toml` だけを読む。既定の構成のままでよければ、変えるものは無い。
+2. 旧個人設定のレビュアーの構成を引き継ぎたいときは、実行ごとに `--assign inspect=agent-a,agent-b` で選ぶか、上の表に対応する節を書いた設定ファイルを `--template` に渡す（いつも使う構成を変えるなら雛形 `.devcontainer/agent-runner.toml` を PR で書き換える）。同じ役割には比較値（`model` と、指定があれば `model_key`）が 1 つでも同じ agent を並べられない。詳しくは「レビュアーの選び方」を参照する。
+3. 雛形（または `--template` に渡した設定）で足りることを確かめる。`uv run --project tools/devenv python -m tools.agent_runner check` が成功し、`list` で使う agent が見える。
 4. 旧個人設定のディレクトリ `~/.config/herdr-pr-review/` は、導入処理も移行手順も上書きも削除もしない。不要になったら自分で消す。
 5. 旧ラッパーの symlink は、導入処理が作らなくなっただけで、既存のものは消えない。リンク先が無くなっているので、不要なら次で消す。
 
@@ -1162,6 +1124,26 @@ print("installed" if any(plugin["name"] == "superpowers" for plugin in plugins) 
 )
 ```
 
+### ステータスライン
+
+`scripts/setup_agy_statusline.py` は、`~/.gemini/antigravity-cli/statusline-command.sh` を置き、
+同じディレクトリの `settings.json` の `statusLine` だけを書き換える（ほかのキーは残す）。
+`~/.gemini` は bind mount なので、Rebuild 後も設定は残る。別のホストで作り直したときは、
+agy を終了してから、ワークスペースの root で `python3 scripts/setup_agy_statusline.py` を実行する。
+settings.json が JSON として壊れているときは、何も書かずに終了コード 1 で止まる。
+
+```text
+Google AI Pro | Gemini 4 Hydrogen | effort medium | ctx 0% | -
+Gemini 5h 15% (06:31) | 週間 6% (11/26(木) 18:27) | Argon 週間 0% (11/26(木) 05:04)
+3p 5h 0% (07:51) | 週間 0% (11/27(金) 02:51)
+```
+
+1 行目は契約プラン・モデル・effort・コンテキスト使用率・コスト（定価からの見積もり）、
+2〜3 行目は Gemini と 3p（他社モデル）の利用制限の使用率とリセット日時である。
+今のモデルに関係なく両系統の枠を出す。枠の ID（`gemini-5h` など）は公式文書に無く、
+agy 1.5.12 の実機で確かめたもの。ほかの ID の枠が届いたときは、4 行目に「その他」として ID のまま出す。
+agy 標準のステータスラインは置き換えるので、標準の行にあるモード（auto・plan）の表示は消える。
+
 ### 登録モデル・選択値の根拠・比較値
 
 雛形 `.devcontainer/agent-runner.toml` の6件はすべて `runtime = "agy"`、
@@ -1207,19 +1189,15 @@ Claude は現在の Claude Code の `opus` / `sonnet` 別名と同一として�
 Orchestrator は Argon と Hydrogen の共同動作で、Argon 単体とは別モデル扱いである。
 これは別モデルへの自動 fallback を意味しない。
 
-個人設定を自動で上書きしない。設定は **雛形 < 個人設定 < `--assign`** の順で、
-table は統合、配列は置換する。個人設定の選択は明示 `--config`、未指定なら
-`AGENT_RUNNER_CONFIG`、絶対パスの `XDG_CONFIG_HOME/agent-runner/config.toml`、
-`~/.config/agent-runner/config.toml` の順。古い個人設定の同名 agent が新しい雛形を
-上書きすることもある。評価では必ず明示 template と隔離した config を使う。
-個人設定を一切読まない確認は、ワークスペース root で次のとおり。
+設定は雛形（または `--template` に渡した設定）だけから読み、**雛形 < `--assign`** の順で
+上書きする。雛形 `.devcontainer/agent-runner.toml` の確認は、ワークスペース root で次のとおり。
 
 ```bash
 uv sync --project tools/devenv --locked
 uv run --project tools/devenv --no-sync python -m tools.agent_runner \
-    --template .devcontainer/agent-runner.toml --config /dev/null check
+    --template .devcontainer/agent-runner.toml check
 uv run --project tools/devenv --no-sync python -m tools.agent_runner \
-    --template .devcontainer/agent-runner.toml --config /dev/null list
+    --template .devcontainer/agent-runner.toml list
 ```
 
 ### agy の利用範囲
@@ -1249,8 +1227,8 @@ review-fix-planning の外部 `self-review` に割り当てられる。条件は
 
 以下は**利用者が実機評価するとき**の手順で、課金され得る。上のサインイン後、
 ワークスペース root の同じ Bash セッションで順に実行する。既定の `review` は
-`after_run` フックで PR レビュー記録を処理するため流用せず、独立した workflow と role を
-一時 config に作る。`fallback = []`、`writes = false`、期限180秒で1件ずつ起動する。
+`after_run` フックで PR レビュー記録を処理するため流用せず、雛形の写しに独立した workflow と role を
+足した設定ファイルを作る。`fallback = []`、`writes = false`、期限180秒で1件ずつ起動する。
 未提供・認証不足・観測欠落は未達として記録し、別 slug や別 agent で代替しない。
 
 ```bash
@@ -1261,8 +1239,8 @@ cat > "${SESSION:?}/prompt.txt" <<'PROMPT'
 日本語と改行を含む入力の確認です。
 ファイル変更やコマンド実行はせず、「受信しました」と一行で答えてください。
 PROMPT
-cat > "$SESSION/eval.toml" <<'TOML'
-schema_version = 1
+cat .devcontainer/agent-runner.toml > "$SESSION/eval.toml"
+cat >> "$SESSION/eval.toml" <<'TOML'
 
 [roles.agy-eval]
 skills = []
@@ -1275,14 +1253,14 @@ agents = ["agy_gemini4-argon_high"]
 fallback = []
 TOML
 uv run --project tools/devenv --no-sync python -m tools.agent_runner \
-    --template .devcontainer/agent-runner.toml --config "$SESSION/eval.toml" check
+    --template "$SESSION/eval.toml" check
 
 run_agy_eval() {
     local agent="$1" label="$2" output run_exit
     output="${SESSION:?}/$label-$agent"
     # output は未作成の新しいパス。失敗した run も上書きしない。
     if uv run --project tools/devenv --no-sync python -m tools.agent_runner \
-        --template .devcontainer/agent-runner.toml --config "$SESSION/eval.toml" \
+        --template "$SESSION/eval.toml" \
         run --workflow agy-eval --repository "$REPOSITORY" --revision HEAD \
         --prompt-file "$SESSION/prompt.txt" --concurrency 1 --output-dir "$output" \
         --assign "agy-eval=$agent"; then
@@ -1899,7 +1877,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 ```
 
 `MAAS_ANTHROPIC_TOKEN` は、runner を起動するシェルで起動前に export する。ランチャー起動
-セッションでは、`with_keys.py` が `keys.env` または `~/.zshrc` にあるときだけ補う
+セッションでは、`with_keys.py` が `~/.zshrc` の `export` にあるときだけ補う
 （「API トークン」節の「ランチャー起動セッションから runner を使う（#927）」）。
 `piaq` は未設定・空の key では Pi を起動せずに終了する（終了コード 1）。
 
@@ -1964,7 +1942,7 @@ CLI 起動前に拒否する。Claude の exec は親の別 provider の認証�
 専用キーをローカル中継に渡す。中継は実キーを Claude Code に渡さず、使い捨てのトークンを
 子に渡す。トークンを持たない要求（他のユーザーのプロセスなど）は 401 で拒否し、上流に送らない。
 同じユーザーの別プロセスは子の環境からトークンを読めるため防御範囲外である（実キー自体も同じ
-ユーザーのシェルの環境や `keys.env`・`~/.zshrc` から読める）。この仕組みは実キーを Claude Code
+ユーザーのシェルの環境や `~/.zshrc` から読める）。この仕組みは実キーを Claude Code
 とその道具の環境から外すものである。既存の Claude ランチャーも専用キーを子に渡さない。
 `claude-opendesign-go` は通常の権限確認を使い、`ccdodg` は
 `--dangerously-skip-permissions` を追加する。
@@ -2052,7 +2030,7 @@ Pi 本体が `opencode-go` 限定の付け替えを一般化したら、この�
 初回の Dev Container 作成・Rebuild は利用者が行う。`install_beforehand.bash` はキーなしで
 モデル雛形（未作成時のみ）、`piodg` と `pi-opendesign-go-reasoning.ts`、Claude exec と
 中継・共通環境リスト、共通ヘルパと未作成のランチャー別 tier を配置する。既存 `models.json`・
-tier・runner 個人設定は上書きしないため、以前から `models.json` がある環境では Rebuild 後も
+tier は上書きしないため、以前から `models.json` がある環境では Rebuild 後も
 次の追加手順が必要である。
 
 Rebuild しない既存環境でも、更新済みワークスペースの root で次を実行する。Pi の既存定義を
@@ -2069,7 +2047,7 @@ install -m 0644 .devcontainer/claude-opendesign-go-relay.py ~/.local/bin/claude-
 ```
 
 既存の `~/.zshrc` には、最新の `.devcontainer/zshrc.txt` の `claude-launcher-env.sh` の
-`source` と `claude-opendesign-go` / `ccdodg` 関数を、既存の個人設定を残して反映する。
+`source` と `claude-opendesign-go` / `ccdodg` 関数を、既存の `~/.zshrc` の独自設定を残して反映する。
 古い `cc_launcher_unsets` のインライン定義があれば `source` に置き換え、重複定義を避けてから新しい zsh を開く。`~/.local/bin` が PATH にあることも確認する。
 Rebuild では `zshrc.txt` が導入時に反映される。共有環境やデプロイ先への適用も利用者が判断する。
 
@@ -2084,8 +2062,8 @@ piodg
 claude-opendesign-go
 ```
 
-runner 用に利用者が `keys.env` または `~/.zshrc` を管理している場合、`with_keys.py` は
-環境に未設定・空の値だけを補う。読み元の優先順位、対応する書式と権限は「API トークン」節を
+runner 用に利用者が `~/.zshrc` に `export` を書いている場合、`with_keys.py` は
+環境に未設定・空の値だけを補う。読み元、対応する書式は「API トークン」節を
 参照する。ファイルはセットアップが作らない。空白だけの環境値は補完で上書きせず起動時に拒否する。
 
 runner の雛形には `pi_opendesign-go_deepseek4-flash_high` と
@@ -2093,8 +2071,7 @@ runner の雛形には `pi_opendesign-go_deepseek4-flash_high` と
 model と `model_key` は `deepseek-v4.1-flash`、effort `high`、env は `HOME`・`PATH`・
 `OPENDESIGN_GO_API_KEY`。Pi には effort だけを `max` にした `pi_opendesign-go_deepseek4-flash_max`
 もある（#1082）。3 つは同一モデルなので同じ役割に並べられない。既定 workflow の割り当ては
-変わらず、`--assign` で 1 つずつ選ぶ。個人設定は消さずに使えるが、同名 agent を個人設定で
-上書きしている場合はその内容が優先される。`check` / `list` で読み込みを確認する。
+変わらず、`--assign` で 1 つずつ選ぶ。`check` / `list` で読み込みを確認する。
 
 #### 疎通確認と実測
 
@@ -2111,9 +2088,10 @@ claude-opendesign-go-exec -p "$PROMPT" --model deepseek-v4.1-flash --output-form
 
 runner は実リポジトリの一時 worktree を作る。`PROMPT_FILE` は上の依頼を保存したファイル、
 `SMOKE_CONFIG` は別途作る確認用 TOML の絶対パス、`RESULT_ROOT` は新しい出力先の絶対パスとする。
-既存の個人設定を上書きしないよう、確認用 TOML には以下だけを書く（雛形に重なる）。
-必要なら個人設定の他の差分も確認用ファイルに写す。`with_keys.py` の読み元は `--config` ではなく
-通常の個人設定の場所で決まる（「API トークン」節を参照）。出力先にはログが残るため利用者が管理する。
+確認用 TOML には、`cat .devcontainer/agent-runner.toml > "${SMOKE_CONFIG:?}"` の後ろに次の
+節を足す（`schema_version` は雛形にあるので重ねない）。`with_keys.py` が補う名前は
+雛形 `.devcontainer/agent-runner.toml` から決まり、読み元は `~/.zshrc` の `export` になる
+（「API トークン」節を参照）。出力先にはログが残るため利用者が管理する。
 
 ```toml
 [workflows.odg-smoke.assignments.inspect]
@@ -2122,18 +2100,17 @@ agents = ["pi_opendesign-go_deepseek4-flash_high"]
 
 ```bash
 uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
-  python -m tools.agent_runner --config "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
+  python -m tools.agent_runner --template "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
   --repository "$PWD" --revision HEAD --prompt-file "${PROMPT_FILE:?}" \
   --concurrency 1 --output-dir "${RESULT_ROOT:?}/pi" --assign inspect=pi_opendesign-go_deepseek4-flash_high
 uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
-  python -m tools.agent_runner --config "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
+  python -m tools.agent_runner --template "${SMOKE_CONFIG:?}" run --workflow odg-smoke \
   --repository "$PWD" --revision HEAD --prompt-file "${PROMPT_FILE:?}" \
   --concurrency 1 --output-dir "${RESULT_ROOT:?}/claude" --assign inspect=claude-code_opendesign-go_deepseek4-flash_high
 ```
 
 各 `result.json` の state・attempt・終了コードとモデル、出力中の読取ツール・ツール結果後の応答を
-確認する。確認用 workflow は既定 workflow を変更しない。既存個人設定の環境で試す場合は、その設定を
-保持したまま同じ workflow 節を追加し、適切な設定パスを指定する。
+確認する。確認用 workflow は既定 workflow を変更しない。
 
 2026-11-15、HEAD `78dfe3c472a5f563de369a91c353b577296f0a5b`、Pi 1.5.2 / Claude Code
 2.1.325 で4経路を実測した。上のコマンドは再確認用の例であり、実測のログやキーは転記しない。
@@ -2202,16 +2179,6 @@ tier の確認（「pi-superagents のランチャー別 model tier」）が `ch
 jq '.superagents' ~/.pi/agent/extensions/subagent.d/pigs/config.json
 ```
 
-既存環境の runner 個人設定 `~/.config/agent-runner/config.toml` に
-`[agents.pi_openai-codex_gpt6-sol_xhigh]` がある場合（`install_beforehand.bash` が
-以前の雛形をコピーした環境）は、その `env` の `"OPENCODE_GO_API_KEY"` を
-`"OPENDESIGN_GO_API_KEY"` に替える。個人設定の同名 agent の配列は雛形の配列を置換するため、
-雛形だけを直しても個人設定には届かない。次のコマンドで確認する。
-
-```bash
-grep -n -A6 'pi_openai-codex_gpt6-sol_xhigh' ~/.config/agent-runner/config.toml
-```
-
 GPT-6 Luna には Pi 0.99.1 以上が必要。
 GPT-6.2 Sol / Astra は Pi 1.5.2 の同梱カタログ（bundled catalog）に無く、`pi update --models` で
 取得する pi.dev のカタログにある（2026-11-18 に確認。下の「GPT-6 ランチャーを初めて使う前に」を参照）。
@@ -2233,19 +2200,7 @@ pi --list-models gpt-6-luna
 Sol / GPT-6.2 Astra / GPT-6.1 Terra を割り当てる（`pigs` の `cheap` だけは OpenDesign Go の
 `deepseek-v4.1-flash`。下表を参照）。
 
-agent-runner の Pi・Codex の担当は、agent 設定の `model` を Pi の `--model` と Codex の `-m` に
-渡す。個人設定 `~/.config/agent-runner/config.toml` に同名の
-`[agents.pi_openai-codex_gpt6-sol_xhigh]`・`[agents.pi_openai-codex_gpt6-astra_xhigh]`・
-`[agents.codex_openai_gpt6-sol_default]` があると、雛形を更新してもその `model`（旧 ID）で動く。
-新しいモデルを使うには、個人設定の `model` を書き換えるか、その節を削除して雛形を継承する。
-次のコマンドで個人設定の該当 agent の `model` を確認する。
-
-```bash
-grep -n -A6 -E 'pi_openai-codex_gpt6-(sol|astra)_xhigh|codex_openai_gpt6-sol_default' \
-    ~/.config/agent-runner/config.toml
-```
-
-個人設定は自動で書き換えない。
+agent-runner の Pi・Codex の担当は、雛形 `.devcontainer/agent-runner.toml` の agent 設定の `model` を Pi の `--model` と Codex の `-m` に渡す。
 
 #### GPT-6 ランチャーを初めて使う前に
 
@@ -2551,8 +2506,8 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 `OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`MAAS_ANTHROPIC_TOKEN`、`OPENDESIGN_GO_API_KEY`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
 永続化せず、必要なときに手動で export する。ただし、ランチャー起動セッションから runner を
-使う場合に限り、利用者が作る `keys.env` と `~/.zshrc` の `export NAME=VALUE` を wrapper が
-読む（後述の「ランチャー起動セッションから runner を使う（#927）」）。
+使う場合に限り、`~/.zshrc` の `export NAME=VALUE` を wrapper が読む
+（後述の「ランチャー起動セッションから runner を使う（#927）」）。
 
 - `OPENCODE_API_KEY` は `pigo`・`pigod` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
@@ -2581,7 +2536,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   `claude-code_ollama_*` が呼ぶ、Claude Code を Ollama Cloud の Anthropic
   互換 API へ向ける実行ファイル）だけが読む。使うシェルで export しておく。
   agent-runner では runner を起動する前に export する。ランチャー起動セッションでは
-  `with_keys.py` が `keys.env` または `~/.zshrc` から補う。子の `claude` には
+  `with_keys.py` が `~/.zshrc` の `export` から補う。子の `claude` には
   `ANTHROPIC_AUTH_TOKEN` としてだけ渡し、`ccdd` / `ccddg` の子には渡さない。
   未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、値を表示せずにエラーを出して終了する。キーは
   `https://ollama.com/settings/keys` で作る。詳しくは
@@ -2593,7 +2548,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   コンソールで作る。`claude-alibaba-exec` の子の `claude` には `ANTHROPIC_AUTH_TOKEN`
   としてだけ渡り、`ANTHROPIC_API_KEY` には入れない。`cc_launcher_unsets` を使う
   `ccdd`・`ccddg`・`ccdol`・`ccdgo` の子には渡らない。ランチャー起動セッションから
-  runner を使うときは、`with_keys.py` が `keys.env` または `~/.zshrc` から補う。
+  runner を使うときは、`with_keys.py` が `~/.zshrc` の `export` から補う。
   未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを
   含む）なら、値を表示せずに終了する。詳しくは
   「Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）」と
@@ -2626,20 +2581,16 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
   python -m tools.agent_runner run --workflow review --assign inspect=claude-code_opus_xhigh ...
 ```
 
-wrapper は、自分と同じ checkout の `.devcontainer/agent-runner.toml`（雛形）と個人設定を
-runner と同じ規則で読み、補う名前を決める。
+wrapper は、自分と同じ checkout の `.devcontainer/agent-runner.toml`（雛形）を読み、
+補う名前を決める。
 
-- 補う名前: 全 agent の `env` の和集合から、`HOME`・`PATH`・`GIT_` で始まる名前を除いたもの。
-  `env` に書いていない名前は補わない。`--template`・`--config` で helper に別の設定を
+- 補う名前: 雛形の全 agent の `env` の和集合から、`HOME`・`PATH`・`GIT_` で始まる名前を除いたもの。
+  `env` に書いていない名前は補わない。`with_keys.py` 単体では、`--template` で helper に別の設定を
   渡しても、その設定だけにある名前は補わない
 - 補う条件: その名前が今の環境に無いか、値が空のときだけ。値があれば上書きしない
   （通常のシェルからの起動は今と同じ）
-- 読み元（先に見つかったものを使う）:
-  1. 個人設定と同じディレクトリの `keys.env`。個人設定が `~/.config/agent-runner/config.toml`
-     なら `~/.config/agent-runner/keys.env`。無ければ飛ばす
-  2. `~/.zshrc`
-- 読み方: shell として実行しない。1 行ずつ静的に読み、`keys.env` は `NAME=VALUE`
-  （`export` の有無を問わない）、`~/.zshrc` は `export NAME=VALUE` だけを読む。値は
+- 読み元: `~/.zshrc`
+- 読み方: shell として実行しない。1 行ずつ静的に読み、`export NAME=VALUE` だけを読む。値は
   `$` の展開・コマンド置換・`\` を含まない二重引用符の文字列、単一引用符の文字列、
   空白・引用符・`$`・`` ` ``・`\`・`;`・`|`・`&`・`<`・`>`・`(`・`)` を含まない裸の語だけを
   使う。行末の空白と `#` で始まるコメントは付けられる。それ以外の行（`$` の展開を使う
@@ -2649,14 +2600,9 @@ runner と同じ規則で読み、補う名前を決める。
 - 出力: 補った名前と読み元だけを stderr に 1 行で出す。値は出さない。補うものが
   無ければ何も出さない
 - 起動: 補った環境で `--` の後ろのコマンドを起動する。`--` の後ろが空なら usage エラー
-  （終了コード 2）。runner の設定を読めないときも終了コード 2 で止まる。読み元の
-  ファイルを開けないときは、そのパスを stderr に出して次の読み元へ進む。key が
+  （終了コード 2）。runner の設定を読めないときも終了コード 2 で止まる。`~/.zshrc` を
+  開けないときは、そのパスを stderr に出す。key が
   見つからない名前は補わずに起動し、agent の exec が今と同じエラーで失敗する
-
-`keys.env` は利用者が作り、管理する。`install_beforehand.bash` などのセットアップは
-作らない。`chmod 600 ~/.config/agent-runner/keys.env` のように、権限を 0600 にすることを
-推奨する。`AGENT_RUNNER_CONFIG` や絶対パスの `XDG_CONFIG_HOME` を設定している場合は、
-その個人設定と同じディレクトリに置く。
 
 プロバイダごとの key の解決経路は次のとおり。wrapper が補うのは env の key だけで、
 `~/.pi/agent/auth.json` や HOME の資格情報には触れない。
@@ -2678,11 +2624,11 @@ runner と同じ規則で読み、補う名前を決める。
 
 wrapper を経由したランチャー起動セッションでも、`env` に挙がった key は通常のシェルから
 起動したときと同じく子に届く。そのため pi の opencode-go は、`OPENCODE_API_KEY`・
-`OPENCODE_GO_API_KEY` が `keys.env` または `~/.zshrc` にあれば、通常のシェルと同じく
+`OPENCODE_GO_API_KEY` が `~/.zshrc` の `export` にあれば、通常のシェルと同じく
 `~/.pi/agent/auth.json` との解決順で認証する（`pigod` は `OPENCODE_API_KEY` が空なら
-`OPENCODE_GO_API_KEY` を入れる）。`pigs` の cheap tier は、実効設定（雛形と個人設定）の
+`OPENCODE_GO_API_KEY` を入れる）。`pigs` の cheap tier は、雛形 `.devcontainer/agent-runner.toml` の
 `[agents.pi_openai-codex_gpt6-sol_xhigh]` の `env` に `OPENDESIGN_GO_API_KEY` が挙がっており、
-その値が `keys.env` または `~/.zshrc` にあれば認証する。`keys.env`・`~/.zshrc` の
+その値が `~/.zshrc` の `export` にあれば認証する。`~/.zshrc` の
 `OPENCODE_*`・`OPENDESIGN_GO_API_KEY` が古いと、通常のシェルと同じく認証に失敗しうる。
 
 ### pi の TUI モードと Herdr のスクロール履歴
@@ -3058,7 +3004,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
   含むため、値はログから redact される。未設定・空・見える ASCII 文字を含まない key なら、`claude-ollama-exec` が
   `claude` を起動せずに止まり、agent の run は success にならない
 - ランチャー起動セッションでは、`with_keys.py` 経由で起動すると `OLLAMA_API_KEY` が
-  `keys.env` または `~/.zshrc` から補われる。手順と読み元は「API トークン」節の
+  `~/.zshrc` の `export` から補われる。手順と読み元は「API トークン」節の
   「ランチャー起動セッションから runner を使う（#927）」を参照する
 - runner の `PATH` に `~/.local/bin` が要る。Rebuild 前で `claude-ollama-exec` が無いときは
   `launch_failed` になる
@@ -3069,7 +3015,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
   - `model_key` が `deepseek-v4.1-flash` のほかの DeepSeek V4.1 Flash の agent と、この 2 agent
   - この 2 agent 同士（`model_key` が同じ）
   - `claude-code_opus_xhigh`・`claude-code_sonnet_xhigh`（`model` が同じ。`opus` 同士、`sonnet` 同士）、
-    個人設定で `model` が同じ別の agent
+    または `--template` で渡す設定に定義した `model` が同じ別の agent
 
 ### 接続先の確認
 
@@ -3452,7 +3398,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 
 - `MAAS_ANTHROPIC_TOKEN` は、runner を起動するシェルで起動前に export する。runner は
   `agent.env` に書いた名前の値だけを子に渡すので、起動後の export は渡らない。
-  ランチャー起動セッションでは、`with_keys.py` が `keys.env` または `~/.zshrc` から補う
+  ランチャー起動セッションでは、`with_keys.py` が `~/.zshrc` の `export` から補う
   （「API トークン」節の「ランチャー起動セッションから runner を使う（#927）」）
 - `claude-alibaba-exec` は、未設定・空、または見える ASCII 文字を含まない
   `MAAS_ANTHROPIC_TOKEN` では `claude` を起動せずに終了する（終了コード 1）。
@@ -3507,16 +3453,15 @@ Context7（`ctx7`）の Alibaba Model Studio の文書には、Token Plan の Cl
 ## DSH からの移行（#800）
 
 DSH の導入、`dsh` runtime、PR レビューの専用経路を撤去した。
-個人設定 `~/.config/agent-runner/config.toml` は自動で書き換えない。
-以前の雛形をコピーした設定を使っている場合は、次の項目を手で確認する。
+雛形 `.devcontainer/agent-runner.toml` からは、`[agents.dsh-ccd]`・`[agents.dsh-go]`・
+`[agents.dsh-di]` などの `runtime = "dsh"` の agent 定義と、
+`[workflows.review]` の `after_run` にあった `review_run.py finalize-parent` の hook を削除している
+（実行記録の追記に使う `attach-runner` は残る）。
 
-- `[agents.dsh-ccd]`・`[agents.dsh-go]`・`[agents.dsh-di]` など、`runtime = "dsh"` の agent 定義を削除する。
-- `[workflows.*.assignments.*]` の `agents` と `fallback` にある DSH agent 名を、利用可能な agent に変更する。標準の PR レビューの既定は `pi_openai-codex_gpt6-sol_xhigh`・`devin_swe2_max`・`pi_opencode-go_deepseek4-flash_high` の 3 人である。
-- `[workflows.review]` の `after_run` に `review_run.py finalize-parent` があれば、その hook を削除する。`attach-runner` は実行記録の追記に使うため残す。
-
-変更後、作業する checkout の root で `uv run --project tools/devenv --locked python -m tools.agent_runner check` と
+古い `runtime = "dsh"` の定義や DSH agent 名を `--template` で渡す設定に残していると、設定エラーになる
+（別の担当へ自動で切り替える処理はない）。
+作業する checkout の root で `uv run --project tools/devenv --locked python -m tools.agent_runner check` と
 `uv run --project tools/devenv --locked python -m tools.agent_runner list` を実行し、設定を確認する。
-古い `runtime = "dsh"` は設定エラーになる。個人設定を変更せずに別の担当へ切り替える処理はない。
 
 Dev Container の Rebuild は利用者が行う。Rebuild 後に `dsh` が新たにインストールされないことと、
 レビューの担当・hook が意図した構成になっていることを確認する。

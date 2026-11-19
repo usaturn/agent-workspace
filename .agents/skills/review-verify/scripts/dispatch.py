@@ -32,7 +32,6 @@ from tools.agent_runner import (  # noqa: E402
     RunnerError,
     Workflow,
     load_config,
-    resolve_config_path,
     run_workflow,
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
@@ -605,18 +604,13 @@ def main(argv: list[str] | None = None, *, adapter_loader: Callable[[str], Adapt
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--template", type=Path, default=ROOT / ".devcontainer/agent-runner.toml")
-    parser.add_argument("--config", type=Path)
     parser.add_argument("--request", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--assign", help="fix-checkの担当agent_idかself。fallbackは設定のまま")
     args = parser.parse_args(arguments)
-    personal = args.config
-    if personal is None:
-        candidate = resolve_config_path()
-        personal = candidate if candidate.exists() else None
     try:
         config = load_config(
-            args.template, personal, assignments={"fix-check": [args.assign]} if args.assign else None, workflow="fix"
+            args.template, assignments={"fix-check": [args.assign]} if args.assign else None, workflow="fix"
         )
         request = json.loads(args.request.read_text(encoding="utf-8"))
         result = dispatch(config, request, args.output_dir, adapter_loader=adapter_loader)

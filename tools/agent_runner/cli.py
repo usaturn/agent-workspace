@@ -1,4 +1,4 @@
-"""JSON check/list/run commands; global --template/--config precede the command."""
+"""JSON check/list/run commands; global --template precedes the command."""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ from types import FrameType
 from typing import NoReturn, cast, get_args
 
 from tools.agent_runner.adapters import load_adapter
-from tools.agent_runner.config import ConfigError, check_depth, load_config, resolve_config_path
+from tools.agent_runner.config import ConfigError, check_depth, load_config
 from tools.agent_runner.hooks import run_after_run
 from tools.agent_runner.models import BatchResult, Config, Runtime
 from tools.agent_runner.runner import RunnerError, run_workflow
@@ -28,7 +28,6 @@ class _Parser(argparse.ArgumentParser):
 
 class _Arguments(argparse.Namespace):
     template: Path | None
-    config: Path | None
     command: str
     workflow: str
     repository: Path
@@ -43,7 +42,6 @@ class _Arguments(argparse.Namespace):
 def _parse(argv: list[str] | None) -> _Arguments:
     parser = _Parser(description=__doc__)
     parser.add_argument("--template", type=Path)
-    parser.add_argument("--config", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check")
     commands.add_parser("list")
@@ -168,17 +166,11 @@ def main(argv: list[str] | None = None) -> int:
         arguments = _parse(argv)
         check_depth()
         template = arguments.template or _ROOT / ".devcontainer/agent-runner.toml"
-        personal = arguments.config
-        if personal is None:
-            candidate = resolve_config_path()
-            if candidate.exists() or candidate.is_symlink():
-                personal = candidate
         is_run = arguments.command == "run"
         config = load_config(
             template,
-            personal,
-            _assignments(arguments.assign) if is_run else None,
-            arguments.workflow if is_run else None,
+            assignments=_assignments(arguments.assign) if is_run else None,
+            workflow=arguments.workflow if is_run else None,
         )
         if is_run:
             return _run(arguments, config)
