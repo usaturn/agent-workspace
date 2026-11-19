@@ -985,6 +985,10 @@ def comments_from_api(payload: object) -> list[dict[str, Any]]:
     return comments
 
 
+def _body_lines(body: str) -> list[str]:
+    return body.replace("\r\n", "\n").split("\n")
+
+
 def _marker_problems(record: Mapping[str, Any], agent: re.Match[str], round_match: re.Match[str]) -> list[str]:
     problems: list[str] = []
     if agent["agent_id"] != record["planner"]["agent_id"]:
@@ -1022,7 +1026,7 @@ def collect_records(
         if association not in TRUSTED_ASSOCIATIONS:
             ignored.append({**note, "reason": "the author is not trusted"})
             continue
-        lines = body.replace("\r\n", "\n").split("\n")
+        lines = _body_lines(body)
         agent = AGENT_MARKER_PATTERN.fullmatch(lines[0])
         round_match = ROUND_MARKER_PATTERN.fullmatch(lines[1]) if len(lines) > 1 else None
         if agent is None or round_match is None:
@@ -1093,11 +1097,16 @@ def _existing_for_validate(
     comments: Sequence[Mapping[str, Any]],
     record: Mapping[str, Any],
 ) -> dict[str, Any] | None:
-    all_records, _ = collect_records(comments)
+    """更新するコメントの今の記録。壊れた記録では免除せず None を返す。"""
+    if not any("d1" in decision for decision in cast(Sequence[Mapping[str, Any]], record["decisions"])):
+        return None
+    own = f"{AGENT_MARKER_PREFIX}{record['planner']['agent_id']} -->"
+    round_line = round_marker(record["round"], record["reviewed_head"])
     matches = [
-        existing
-        for _, existing in all_records
-        if existing["round"] == record["round"] and existing["planner"]["agent_id"] == record["planner"]["agent_id"]
+        comment
+        for comment in comments
+        if comment.get("author_association") in TRUSTED_ASSOCIATIONS
+        and _body_lines(cast(str, comment["body"]))[:2] == [own, round_line]
     ]
     if len(matches) > 1:
         raise RecordError(
@@ -1106,7 +1115,12 @@ def _existing_for_validate(
                 f"{record['planner']['agent_id']}; cannot determine existing record"
             ]
         )
-    return matches[0] if matches else None
+    if not matches:
+        return None
+    try:
+        return extract_record(cast(str, matches[0]["body"]))
+    except RecordError:
+        return None
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -314,8 +314,8 @@ v1 の記録に無い項目（#485 が Spec に残す「変更の種類」「比
 - **新しく書く `d1`**: `d1` を持ち、前の状態（`prior`。更新するコメントを除いたほかの記録の集約）の同じ判断の `d1` と違い（前の状態に無い場合を含む）、かつ、更新するコメントの今の記録（`existing`）の同じ判断の `d1` とも違うもの（`new` の `d1`、`changed` で `fix` に戻した判断の `d1`、前の状態に `d1` が無かった `inherited` の判断に足した `d1`）。
 - **対象にしない**: 前の状態と同じ `d1` を引き継ぐ判断（規則の前に書いた D1 を含む）と、同じ巡のコメントの更新で更新前の記録と同じまま残す `d1`。`validate_record`・`check_against`・`fold` は変えないため、規則の前に投稿した記録の読み取りと照合はそのまま通る。
 - **呼ぶ経路**:
-  - `upsert_pr_comment.py`（`_round_target` で、更新するコメントがあればその記録を `existing` に渡す）
-  - `review_records.py validate --comments-file`（`existing` は、コメント一覧から記録と同じ巡・同じ `planner.agent_id` のコメントを探して決める。見つからなければ `None`、2 件以上なら拒否する。`--exclude-comment` は従来どおり `prior` から除くためだけに使う）
+  - `upsert_pr_comment.py`（`_round_target` で、更新するコメントがあればその記録を `existing` に渡す。その記録の `extract_record` が失敗すれば `existing` なしで続け、更新前のコメントの破損では投稿を止めない）
+  - `review_records.py validate --comments-file`（記録が `d1` を 1 つも持たなければ `existing` を探さず `None`。持つときは、コメント一覧から、記録と同じ `planner.agent_id` のマーカー（1 行目）と同じ巡のマーカー（2 行目。巡の番号と `reviewed_head`）を持ち、書き込み権限のある投稿者のコメントだけを候補にする。見つからなければ `None`、2 件以上なら拒否する。候補の記録が壊れていれば `existing` を `None` にして新しい記録の `d1` の根拠行を検査し、そのコメントの破損では止めない。`--exclude-comment` は従来どおり `prior` から除くためだけに使う）
   - `pr-review-fix-loop/scripts/loop.py` の cycle-end の `--record-file` の取り込み（`existing` なし、`prior` は今の状態。投稿できなかった記録が入る経路のため検査する。cycle-end が PR から読む投稿済みの記録には呼ばない）
 
 手で確かめるときは、次のように実行する。一時ファイルの置き場所は、各スキルの規則に従う。
