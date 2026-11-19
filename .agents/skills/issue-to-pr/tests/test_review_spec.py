@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -795,3 +796,86 @@ def test_rereview_with_another_assignment_is_refused(fx: Fixture) -> None:
         mod.review(other, fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter())
 
     assert [path.name for path in mod.ledger_dir(fx.spec).iterdir()] == ["review-1"]
+
+
+# stdout を空にし、stderr に argv[1] の文を書いて、receipt を書かずに終了コード 1 で終わる担当
+FAILING = "import sys; sys.stderr.write(sys.argv[1]); sys.exit(1)"
+
+
+def failing_agent(message: str) -> Agent:
+    return Agent(runtime="pi", command=[sys.executable, "-c", FAILING, message], model="a", env=["PATH"])
+
+
+def preflight_message(name: str) -> str:
+    """Pi のランチャーの起動前確認（資格情報の不足）に当たる stderr。name は設定の env に無い名前。"""
+    return f"[{Path(sys.executable).name}] {name} is not set\n非 ASCII の 2 行目「設定」\n"
+
+
+def test_failed_review_diagnostic_survives_cleanup_without_log_text(fx: Fixture) -> None:
+    secret = "X" + uuid.uuid4().hex.upper() + "_TOKEN"
+    config = fx.config(Assignment(agents=["a"]), {"a": failing_agent(preflight_message(secret))})
+
+    summary = mod.review(config, fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter())
+
+    assert summary["state"] == "failed", summary
+    review_dir = Path(summary["review_dir"])
+    before = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    stderr_path = Path(before["batch"]["results"][0]["attempts"][0]["stderr_path"])
+    assert secret in stderr_path.read_text(encoding="utf-8")
+
+    cleaned = mod.cleanup(review_dir)
+
+    assert cleaned["removed_runner_dir"] is True
+    runner_dir = Path(json.loads((review_dir / "request.json").read_text(encoding="utf-8"))["runner_dir"])
+    assert not runner_dir.exists()
+    record = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    assert [d["cause"] for d in record["diagnostics"]] == ["authentication"]
+    assert [d["cause"] for d in summary["diagnostics"]] == ["authentication"]
+    for path in review_dir.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            assert secret not in path.read_text(encoding="utf-8")
+    assert secret not in json.dumps(summary, ensure_ascii=False)
+
+
+def test_unsaved_diagnostic_keeps_runner_logs_and_review_result(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    baseline_config = fx.config(
+        Assignment(agents=["a"]),
+        {"a": failing_agent(preflight_message("X" + uuid.uuid4().hex.upper() + "_TOKEN"))},
+    )
+    baseline_summary = mod.review(baseline_config, fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter())
+    baseline_dir = Path(baseline_summary["review_dir"])
+    baseline_record = json.loads((baseline_dir / "review.json").read_text(encoding="utf-8"))
+    mod.cleanup(baseline_dir)
+
+    hidden = "diagnostic-error-sentinel-" + uuid.uuid4().hex
+
+    def fail_diagnose(*_args: object, **_kwargs: object) -> Any:
+        raise OSError(errno.EACCES, f"{hidden} {fx.tmp}")
+
+    monkeypatch.setattr(mod.diagnostics, "diagnose_attempt", fail_diagnose)
+    config = fx.config(
+        Assignment(agents=["a"]),
+        {"a": failing_agent(preflight_message("X" + uuid.uuid4().hex.upper() + "_TOKEN"))},
+    )
+    runner_dir = fx.runner_dir()
+    summary = mod.review(config, fx.request(), runner_dir, adapter_loader=FakeAdapter())
+
+    review_dir = Path(summary["review_dir"])
+    record = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    assert record["diagnostics"] is None
+    assert isinstance(record["diagnostic_error"], str) and record["diagnostic_error"]
+    assert record["batch"] is not None
+    assert {k: record[k] for k in ("state", "reasons", "recovery")} == {
+        k: baseline_record[k] for k in ("state", "reasons", "recovery")
+    }
+    assert summary["diagnostic_error"] == record["diagnostic_error"]
+    for path in review_dir.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            assert hidden not in path.read_text(encoding="utf-8")
+    assert hidden not in json.dumps(summary, ensure_ascii=False)
+
+    cleaned = mod.cleanup(review_dir)
+
+    assert runner_dir.is_dir()
+    assert cleaned["removed_runner_dir"] is False
+    assert str(runner_dir) in [item["path"] for item in cleaned["retained"]]
