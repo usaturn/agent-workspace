@@ -18,6 +18,7 @@ _CATEGORIES = frozenset(
         "invalid_type",
         "invalid_value",
         "invalid_reference",
+        "duplicate_agent",
         "duplicate_model",
         "config_io",
         "invalid_toml",
@@ -102,7 +103,7 @@ def _validation_category(error: ValidationError) -> str:
 
 
 def _model_identities(agent: Agent) -> set[str]:
-    # model_key adds a match without replacing model, so the same model stays a duplicate either way.
+    # model_key adds a match without replacing model, so cross-role exclusions still detect the same model.
     if agent.model_key is None:
         return {agent.model}
     return {agent.model, agent.model_key}
@@ -114,17 +115,18 @@ def _validate_references(config: Config) -> None:
         for role, assignment in workflow.assignments.items():
             if role not in config.roles:
                 raise ConfigError("invalid_reference")
+            seen_agents: set[str] = set()
             models: set[str] = set()
             for agent_name in assignment.agents + assignment.fallback:
                 if agent_name == "self":
                     continue
+                if agent_name in seen_agents:
+                    raise ConfigError("duplicate_agent")
+                seen_agents.add(agent_name)
                 agent = config.agents.get(agent_name)
                 if agent is None:
                     raise ConfigError("invalid_reference")
-                identities = _model_identities(agent)
-                if identities & models:
-                    raise ConfigError("duplicate_model")
-                models |= identities
+                models |= _model_identities(agent)
             models_by_role[role] = models
         for role, other in workflow.exclude_same_model_as.items():
             if role not in models_by_role or other not in models_by_role:
