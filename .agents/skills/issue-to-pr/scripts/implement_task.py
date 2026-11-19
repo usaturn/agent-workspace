@@ -4,6 +4,7 @@ check は設定（雛形 < 個人設定 < --implement）だけを検査し、wor
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
 accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
 cleanup は worktree を外す前に、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
+isolate は採用した SHA とのずれを調べ、ずれていれば外部の変更を残して隔離する（runner・GitHub に触れない）。
 """
 
 from __future__ import annotations
@@ -700,6 +701,66 @@ def task_record_path(run_dir: Path) -> Path:
     return run_dir.with_name(run_dir.name + ".record.json")
 
 
+# --- 採用した SHA（Spec 4.4） -------------------------------------------------------------------------------------
+
+
+def _session_task_records(session: Path) -> list[TaskRecord]:
+    """実装セッションの直下にある TASK_RECORD（RUN_DIR の兄弟）。読めない記録は ValueError。
+
+    採用した SHA の計算に使う記録が壊れていると、たどれる途中より古い SHA を採用して、
+    この run が取り込んだ commit を外部の commit として PR から外してしまうので、読み飛ばさない。
+    """
+    physical = session.resolve()
+    records: list[TaskRecord] = []
+    for path in sorted(session.glob("*.record.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            record = TaskRecord.model_validate_json(path.read_bytes())
+        except OSError, ValidationError:
+            raise ValueError("a task record of the implement session could not be read") from None
+        if Path(record.run_dir).parent.resolve() != physical:
+            continue
+        records.append(record)
+    return records
+
+
+def adopted_from_session(session: Path) -> tuple[str, str, Path]:
+    """実装セッションの採用した SHA（Spec 4.4 の PR の作成前）と branch・worktree。
+
+    plan.json の base（最初の採用した SHA）から、同じセッションの accepted の TASK_RECORD を
+    revision → commit の順にたどった先端を返す。plan.json が読めない・base が無い・同じ revision の
+    accepted が 2 つ以上・連鎖が輪になっているときは ValueError（呼び出し側は何も動かさない）。
+    """
+    try:
+        plan: object = json.loads((session / "plan.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        raise ValueError("plan.json could not be read") from None
+    if not isinstance(plan, dict):
+        raise ValueError("plan.json is not an object")
+    data = cast(dict[str, Any], plan)
+    base = data.get("base")
+    if not isinstance(base, str) or SHA.fullmatch(base) is None:
+        raise ValueError("plan.json must have base (the first adopted SHA); use --adopted instead")
+    branch, worktree = data.get("branch"), data.get("worktree")
+    if not isinstance(branch, str) or not isinstance(worktree, str) or not Path(worktree).is_absolute():
+        raise ValueError("plan.json must have branch and an absolute worktree")
+    by_revision: dict[str, list[str]] = {}
+    for record in _session_task_records(session):
+        if isinstance(record.accept, AcceptedRecord):
+            by_revision.setdefault(record.revision, []).append(record.accept.commit)
+    adopted = base
+    seen = {base}
+    while (commits := by_revision.get(adopted)) is not None:
+        if len(commits) > 1:
+            raise ValueError("more than one accepted task record has the same revision")
+        adopted = commits[0]
+        if adopted in seen:
+            raise ValueError("the accepted task records do not form a linear chain")
+        seen.add(adopted)
+    return adopted, branch, Path(worktree)
+
+
 def _write_json_atomic(path: Path, payload: object) -> None:
     """同じディレクトリの一意な一時ファイルに書いてから置き換える。失敗したら元のファイルを残す。"""
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -1013,6 +1074,25 @@ def _add_config_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--implement", metavar="AGENT", help="その回だけ issue.implement の一次担当を置き換える")
 
 
+def _isolate_arguments(args: argparse.Namespace) -> tuple[Path, str, str, Path | None]:
+    """isolate の 2 つの形（Spec 5.3）を解釈し、作業 worktree・採用した SHA・branch・実装セッションを返す。
+
+    入力の誤りは TaskInputError（終了コード 2）。--implement-session の形では branch を plan.json から読む。
+    """
+    session: Path | None = args.implement_session.absolute() if args.implement_session is not None else None
+    if session is not None:
+        if args.repository is not None or args.adopted is not None or args.branch is not None:
+            raise TaskInputError("--implement-session cannot be combined with --repository, --adopted or --branch")
+        try:
+            adopted, branch, worktree = adopted_from_session(session)
+        except ValueError as error:
+            raise TaskInputError(str(error)) from None
+        return worktree, adopted, branch, session
+    if args.repository is None or args.adopted is None or args.branch is None:
+        raise TaskInputError("isolate needs --implement-session, or --repository with --adopted and --branch")
+    return args.repository.absolute(), args.adopted, args.branch, None
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="implement_task.py", description=__doc__)
     commands = root.add_subparsers(dest="command", required=True)
@@ -1026,6 +1106,23 @@ def parser() -> argparse.ArgumentParser:
         ("cleanup", "runner の worktree の登録を外し、何も残らなければ出力先を消す"),
     ):
         commands.add_parser(name, help=help_text).add_argument("--run-dir", type=Path, required=True)
+    isolation = commands.add_parser(
+        "isolate", help="採用した SHA と作業 worktree のずれを調べ、ずれていれば外部の変更を残して隔離する"
+    )
+    isolation.add_argument(
+        "--implement-session",
+        type=Path,
+        help="実装セッション（plan.json の base と accepted の TASK_RECORD から採用した SHA を計算する）",
+    )
+    isolation.add_argument("--repository", type=Path, help="作業 worktree（--adopted・--branch と一緒に指定する）")
+    isolation.add_argument("--adopted", help="採用した SHA（完全な SHA）")
+    isolation.add_argument("--branch", help="この run の branch")
+    isolation.add_argument(
+        "--git-root",
+        type=Path,
+        required=True,
+        help="作業 worktree が無くなっていても git を実行できる同じリポジトリの checkout",
+    )
     return root
 
 
@@ -1037,7 +1134,16 @@ def _error(reason: str, **extra: object) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        if args.command in {"accept", "cleanup"}:
+        if args.command == "isolate":
+            worktree, adopted, branch, session = _isolate_arguments(args)
+            try:
+                payload = worktree_isolation.isolate(
+                    worktree, adopted, branch, git_root=args.git_root.absolute(), implement_session=session
+                )
+            except ValueError as error:
+                raise TaskInputError(str(error)) from None
+            code = 0
+        elif args.command in {"accept", "cleanup"}:
             run_dir = args.run_dir.absolute()
             payload = accept(run_dir) if args.command == "accept" else cleanup(run_dir)
             code = 1 if payload.get("retained") else 0
@@ -1056,6 +1162,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if error.isolation is not None:
             refused["isolation"] = error.isolation
         print(json.dumps(refused, ensure_ascii=False))
+        return 1
+    except worktree_isolation.IsolationFailed as error:
+        # 隔離の失敗（status="failed"・stage・作った ref と D）をそのまま出す。終了コード 1
+        print(json.dumps(error.result, ensure_ascii=False))
         return 1
     except CheckoutAuditError as error:
         return _error(

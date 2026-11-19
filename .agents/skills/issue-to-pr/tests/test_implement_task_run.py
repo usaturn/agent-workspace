@@ -807,3 +807,61 @@ def test_accept_after_acceptance_moves_nothing(tmp_path: Path) -> None:
     assert lock_reason(fx.main, feature) is None
     assert git(fx.main, "worktree", "list", "--porcelain") == before_list
     assert accept_file.read_text(encoding="utf-8") == before_accept
+
+
+def test_isolate_session_keeps_the_commits_this_run_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    session = tmp_path / "agents" / "issue-1099-implement.session"
+    session.mkdir(parents=True)
+    spec = tmp_path / "spec.md"
+    plan = tmp_path / "plan.md"
+    spec.write_text("# Spec\n", encoding="utf-8")
+    plan.write_text("# Plan\n", encoding="utf-8")
+    (session / "plan.json").write_text(
+        json.dumps(
+            {
+                "repository": "usaturn/agent-workspace",
+                "issue": 1099,
+                "worktree": str(fx.feature),
+                "branch": "feature",
+                "spec": str(spec),
+                "plan": str(plan),
+                "base": fx.revision,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # 2 つの Task を順に run・accept・cleanup する（TASK_RECORD は実装セッションの直下に残る）
+    for number, (path, content) in enumerate((("src/a.py", "a = 2\n"), ("docs/x.md", "x2\n")), start=1):
+        run_dir = session / f"task-{number}-attempt-1"
+        request = fx.request(
+            revision=git(fx.feature, "rev-parse", "HEAD"),
+            task=f"Task {number}: {path} を直す",
+            allowed_files=[path],
+            branch="feature",
+        )
+        agent = fx.scenario(
+            f"a{number}", done(files=[path]), steps=[{"kind": "write", "path": path, "content": content}, COMMIT]
+        )
+        mod.run(fx.config(agent), request, run_dir, adapter_loader=FakeAdapter())
+        mod.accept(run_dir)
+        mod.cleanup(run_dir)
+    before_head = git(fx.feature, "rev-parse", "HEAD")
+    before_branch = current_branch(fx.feature)
+    before_list = git(fx.main, "worktree", "list", "--porcelain")
+
+    code = mod.main(["isolate", "--implement-session", str(session), "--git-root", str(fx.main)])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    # 採用した SHA は取り込んだ 2 つの commit の先端。base のままだとこの run の commit を外部として外してしまう
+    assert payload["adopted"] == before_head
+    assert payload["isolated"] is False
+    assert payload["worktree"] == str(fx.feature)
+    assert git(fx.feature, "rev-parse", "HEAD") == before_head
+    assert current_branch(fx.feature) == before_branch
+    assert external_refs(fx.main) == {}
+    assert git(fx.main, "worktree", "list", "--porcelain") == before_list
