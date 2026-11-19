@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -278,6 +279,24 @@ def test_changes_in_the_main_worktree_do_not_reject_the_task(fx: Fixture) -> Non
 
     assert summary["verdict"] == "importable"
     assert summary["outside_changes"] == []
+
+
+def test_disappeared_registration_outside_the_target_rejects_the_task(fx: Fixture) -> None:
+    # 対象でない登録が担当の実行中に消えたら、監査できない登録として assess が拒否する（#1099）
+    from tools.agent_runner.workspace import create_worktree
+
+    external = create_worktree(fx.feature, "HEAD", fx.tmp / "external")
+
+    class Disappearing(FakeAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            shutil.rmtree(external)
+            return super().collect(context, stdout_path, stderr_path)
+
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT])
+    summary = mod.run(fx.config(agent), fx.request(), fx.output, adapter_loader=Disappearing())
+
+    assert summary["verdict"] == "rejected"
+    assert summary["outside_changes"] == [str(external)]
 
 
 def test_blocked_asks_for_retry(fx: Fixture) -> None:
