@@ -619,6 +619,45 @@ def test_spec_changed_during_review_is_not_adopted(fx: Fixture) -> None:
     assert fx.run_external(fx.scenario("a", completed([]), steps))["state"] == "failed"
 
 
+def test_rerequest_after_a_spec_change_is_limited_to_once(fx: Fixture) -> None:
+    counter = fx.tmp / "launches"
+    steps = [
+        {"kind": "append", "path": str(fx.spec), "content": "追記\n"},
+        {"kind": "append", "path": str(counter), "content": "x"},
+    ]
+    first = fx.run_external(fx.scenario("first", completed([]), steps))
+    assert first["state"] == "failed"
+    assert first["recovery"] == "rerequestable"
+
+    # 同じ担当の通常の review は、記録の付かない新しい依頼で上限を迂回できない
+    with pytest.raises(mod.ReviewInputError):
+        fx.run_external(fx.scenario("again", completed([]), steps))
+    assert counter.read_text(encoding="utf-8") == "x"
+
+    config = fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", fx.scenario("second", completed([]), steps))})
+    second = mod.rerequest(
+        config, Path(first["review_dir"]), fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter()
+    )
+    assert second["state"] == "failed"
+    assert second["rerequest_of"] == Path(first["review_dir"]).name
+    assert second["recovery"] is None
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.rerequest(config, Path(second["review_dir"]), fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter())
+    assert counter.read_text(encoding="utf-8") == "xx"
+
+
+def test_spec_change_with_another_failure_is_not_rerequestable(fx: Fixture) -> None:
+    steps = [
+        {"kind": "append", "path": str(fx.spec), "content": "追記\n"},
+        {"kind": "write", "path": "src/a.py"},
+    ]
+    summary = fx.run_external(fx.scenario("a", completed([]), steps))
+    assert summary["state"] == "failed"
+    assert len(summary["reasons"]) > 1
+    assert summary["recovery"] is None
+
+
 def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixture) -> None:
     # 一次担当は自分の worktree を変えて実行に失敗し、fallback は正しく終える
     primary = fx.scenario("a", {}, [{"kind": "write", "path": "src/a.py"}], status="response_failed")

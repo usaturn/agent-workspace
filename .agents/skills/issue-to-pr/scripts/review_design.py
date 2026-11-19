@@ -4,6 +4,7 @@ check・review は --design-review で指定した担当だけを使い、設定
 設計レビューは Spec と決定記録を保存した後、Spec レビュー・builder check・Plan の前に行う。
 同じ Spec の Spec レビューの記録（<stem>.spec-review/）があれば始めない（その結果が古い版のものになるため）。
 review は Spec の写しと依頼文を記録し、外部の担当なら runner で依頼して結果を検証・記録する。
+rerequest は Spec 変更失敗を同じ依頼・担当・未使用・開始条件と照合し 1 回だけ依頼し直して rerequest_of を記録する。
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（continue・stop）を返す。
 採否を記録したレビューがあれば、2 回目は始めない（1 回で終える。失敗したレビューは数えない）。
@@ -272,6 +273,13 @@ def _admit(spec_path: Path, assignment: Assignment) -> int:
     return 1
 
 
+def _design_composer(request: Any) -> Callable[[str, int, str, str], str]:
+    def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
+        return compose_prompt(request, review_id=review_id, spec_text=spec_text, spec_sha256=spec_sha256)
+
+    return compose
+
+
 def review(
     config: Config,
     request: Any,
@@ -281,11 +289,42 @@ def review(
 ) -> dict[str, Any]:
     """設計レビューを始める。1 回だけ行う。"""
 
-    def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
-        return compose_prompt(request, review_id=review_id, spec_text=spec_text, spec_sha256=spec_sha256)
+    def admit(spec_path: Path, assignment: Assignment) -> int:
+        round_ = _admit(spec_path, assignment)
+        if review_spec._rerequest_pending(ledger_dir(spec_path), 1, assignment, request):
+            raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
+        return round_
 
     summary: dict[str, Any] = review_spec.start(
-        DESIGN_REVIEW, config, request, runner_dir, admit=_admit, compose=compose, adapter_loader=adapter_loader
+        DESIGN_REVIEW,
+        config,
+        request,
+        runner_dir,
+        admit=admit,
+        compose=_design_composer(request),
+        adapter_loader=adapter_loader,
+    )
+    return summary
+
+
+def rerequest(
+    config: Config,
+    review_dir: Path,
+    request: Any,
+    runner_dir: Path,
+    *,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    """レビュー中の Spec 変更だけで失敗した外部設計レビューを、同じ依頼・担当で 1 回だけ依頼し直す。"""
+    summary: dict[str, Any] = review_spec.rerequest_review(
+        DESIGN_REVIEW,
+        config,
+        review_dir,
+        request,
+        runner_dir,
+        admit=_admit,
+        compose=_design_composer(request),
+        adapter_loader=adapter_loader,
     )
     return summary
 
@@ -386,6 +425,13 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     launch.add_argument("--runner-dir", type=Path, help="runner の出力先（外部の担当のとき。存在しないパス）")
     _add_config_arguments(launch)
+    rerequested = commands.add_parser(
+        "rerequest", help="レビュー中の Spec 変更だけで失敗した外部レビューを同じ担当に 1 回だけ依頼し直す"
+    )
+    rerequested.add_argument("--review-dir", type=Path, required=True)
+    rerequested.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
+    rerequested.add_argument("--runner-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
+    _add_config_arguments(rerequested)
     submitted = commands.add_parser("submit", help="self のレビューの結果を検証して記録する")
     submitted.add_argument("--review-dir", type=Path, required=True)
     submitted.add_argument("--result", type=Path, required=True, help="DesignReviewResult の JSON")
@@ -412,6 +458,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 runner_dir,
             )
             code = 0 if payload["state"] in {"self", "completed"} else 1
+        elif args.command == "rerequest":
+            payload = rerequest(
+                load(args.template.resolve(), args.design_review),
+                args.review_dir.absolute(),
+                review_spec.read_request(args.request),
+                args.runner_dir.absolute(),
+            )
+            code = 0 if payload["state"] == "completed" else 1
         elif args.command == "submit":
             payload = submit(args.review_dir.absolute(), args.result)
             code = 0 if payload["state"] == "completed" else 1

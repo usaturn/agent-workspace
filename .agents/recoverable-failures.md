@@ -4,10 +4,11 @@ Issue 対応やレビュー修正の途中で helper・worker が失敗したと
 
 ## 復旧してよい失敗
 
-controller 自身が組み立てた入力・引数・保存先・前処理の誤り、または環境の一時的な失敗で、次のどちらかに当たるもの:
+controller 自身が組み立てた入力・引数・保存先・前処理の誤り、または環境の一時的な失敗で、次のどれかに当たるもの:
 
 - (a) helper が副作用の前に終了コード 2 で拒否し、何も記録・起動していないもの。入力を直して通常どおり再実行する。
 - (b) helper の復旧の経路（`run_roles.py --recover-from`）が、予約の証跡と前回の出力先から未実施と判定したもの。復旧の経路で再実行する。
+- (c) helper が失敗の記録に `recovery: rerequestable` を付けたもの（issue-to-pr の Spec レビュー・設計レビューで、依頼の後に Spec が変わったことだけが理由の失敗）のうち、controller が依頼を出した後に自分で Spec を変えたと確かめたもの（再開の run では、利用者が依頼し直してよいと答えたもの）。同じ目的・対象・担当・権限と、作業場所（`repository`。`isolate` の出力に限る）を除く同じ依頼の値（`spec_path`・`revision`・`issue`・`context`）で、helper の `rerequest` で新しい依頼を 1 回出す。出した後は、戻るまで入力を変えない。
 
 判定の誤りで成果が捨てられたものはこの分類に入れない。claude-code が権限の拒否を含む完了結果を失敗として扱う問題は adapter で直しており、結果の形が role に合う success は拒否があっても success として回収する。
 
@@ -21,6 +22,7 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
 
 - 同じ helper の同じ失敗の是正は 1 回まで（Plan の再試行の上限、`issue_budget.py` の `retry_limit` と同じ）。
 - `--recover-from` は planning 1 つにつき 1 回。2 回目は helper が拒否する。
+- `rerequest` は依頼の連鎖（形式の再試行と依頼し直しでつながる記録）につき 1 回。依頼し直しを使った後の失敗には helper が `rerequestable` を付けず、`rerequest` は拒否する。
 - 復旧の時間も能動時間の予算・担当の期限に含め、延長しない。
 - 上限に達したら、元の停止の規則で止まる。
 
@@ -34,6 +36,8 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
 - 前回の `roles.json` があるのに読めない、またはその pr・source_head・revision が今回と違う。
 - 前回の `roles.json` の `review_changes` が空でない（`<review snapshot unavailable>` を含む。根拠の無い差分）、`batch` の `outside_changes` が空でない、`checkout_audit` に受け取りを止める所見がある（識別した対象以外の監査できない登録。読めない記録も止める）、または試行に停止を確認できないものがある。
 - 復旧の記録が既にある（上限に達した）。
+- 依頼し直し（`rerequest`）を使った後に、同じ理由でまた失敗した（helper が `recovery` を付けない）。
+- controller が変えていないのに入力（Spec）が変わった（担当・ほかのセッションの書き込みの疑い）。
 - claude-code の `is_error: true`・非 success の `subtype`・結果の形が role に合わない試行（今までどおり失敗。拒否があれば `awaiting_approval`）。
 - 人の認証・ログイン・追加の権限が実際に要る、仕様・作業範囲・担当の変更の判断が要る、秘密情報の漏えい、対象外の変更、監査できない状態、worker の停止を確認できない状態。
 - 利用者が指定したオプションの検査（`resolve_issue.py`・`check-options`・各 `check`）の拒否。入力が利用者のものなので止まる。
