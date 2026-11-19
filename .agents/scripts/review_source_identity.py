@@ -25,9 +25,9 @@ _HISTORY_ROW = re.compile(r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]+)`?\s*\|\s*(?:Ini
 _FINDINGS_FILENAME = re.compile(r"^(?P<stem>.+)-(?P<head>[0-9a-f]{12})\.json$")
 
 
-def _load_findings() -> ModuleType:
-    path = Path(__file__).with_name("review_findings.py")
-    spec = importlib.util.spec_from_file_location("review_source_identity_findings", path)
+def _load_sibling(filename: str, module_name: str) -> ModuleType:
+    path = Path(__file__).with_name(filename)
+    spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -35,7 +35,8 @@ def _load_findings() -> ModuleType:
     return module
 
 
-findings = _load_findings()
+findings = _load_sibling("review_findings.py", "review_source_identity_findings")
+target = _load_sibling("review_target.py", "review_source_identity_target")
 
 
 def runner_success_identity(document: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -249,28 +250,34 @@ def _saved_model_stem(value: object) -> str | None:
     return re.sub(r"\s+", "-", model.replace("/", "-"))
 
 
-def _expected_stem(rec: _RunRecord) -> str | None:
+def _expected_stems(rec: _RunRecord) -> set[str]:
     model = _saved_model_stem(rec.reviewer.get("model"))
     reviewed_head = rec.document.get("reviewed_head")
     review_kind = rec.document.get("review_kind")
     if model is None or not isinstance(reviewed_head, str) or not reviewed_head:
-        return None
-    if review_kind == "commit":
-        return f"{model}-commit-{reviewed_head}"
-    return model
+        return set()
+    review_commit = reviewed_head if review_kind == "commit" else None
+    agent_id = _known_str(rec.provenance.get("agent_id"))
+    stems: set[str] = set()
+    for candidate_agent in (None,) if agent_id is None else (None, agent_id):
+        try:
+            stems.add(
+                cast(str, target.review_artifact_stem(model, agent_id=candidate_agent, review_commit=review_commit))
+            )
+        except target.TargetError:
+            continue
+    return stems
 
 
-def _expected_markdown_name(rec: _RunRecord) -> str | None:
-    stem = _expected_stem(rec)
-    return f"{stem}.md" if stem is not None else None
+def _expected_markdown_names(rec: _RunRecord) -> set[str]:
+    return {f"{stem}.md" for stem in _expected_stems(rec)}
 
 
-def _expected_findings_name(rec: _RunRecord) -> str | None:
-    stem = _expected_stem(rec)
+def _expected_findings_names(rec: _RunRecord) -> set[str]:
     reviewed_head = rec.document.get("reviewed_head")
-    if stem is None or not isinstance(reviewed_head, str) or len(reviewed_head) < 12:
-        return None
-    return f"{stem}-{reviewed_head[:12]}.json"
+    if not isinstance(reviewed_head, str) or len(reviewed_head) < 12:
+        return set()
+    return {f"{stem}-{reviewed_head[:12]}.json" for stem in _expected_stems(rec)}
 
 
 def _output_matches_agy_record(
@@ -305,7 +312,7 @@ def _md_matches_agy_record(md_path: Path, meta: _MarkdownMeta, rec: _RunRecord) 
         return True
     if runtime is not None:
         return False
-    if _expected_markdown_name(rec) == md_path.name:
+    if md_path.name in _expected_markdown_names(rec):
         return True
     rec_model = _saved_model_stem(rec.reviewer.get("model"))
     if rec_model is not None and _saved_model_stem(meta.model) == rec_model:
@@ -350,7 +357,7 @@ def _findings_is_agy(
     # 他 runtime（pi 等）が明示されている成果は、同名 <model>.md の存在だけで agy 扱いしない。
     if doc_runtime is not None:
         return False
-    if any(_expected_findings_name(rec) == path.name for rec in agy_records):
+    if any(path.name in _expected_findings_names(rec) for rec in agy_records):
         return True
     stem = _findings_stem(path)
     if stem is not None and f"{stem}.md" in agy_md_names:

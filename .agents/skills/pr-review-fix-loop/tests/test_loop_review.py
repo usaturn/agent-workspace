@@ -1857,6 +1857,70 @@ def test_incomplete_agy_run_rejects_unknown_or_headerless_markdown_only(loop: An
         loop.finish(run_dir, abort="external: agy の保存済み成果を照合できない")
 
 
+def test_incomplete_agy_run_attributes_unknown_findings_by_the_runner_name(loop: Any, env: Any) -> None:
+    """outputs: null の未完了 agy 記録がある場合、runner 形式の保存名でも runtime=unknown 候補一覧を止める。"""
+    record_mod = loop.review_entry.record
+    findings_mod = loop.findings
+    head = env.gh.head()
+    target = {"repository": "usaturn/maatlog-poc", "number": 900, "head_ref": "feature/demo", "head_sha": head}
+    started_at = "2026-10-08T15:00:00Z"
+    model = "vendor/model"
+    saved_model = "vendor-model"
+    relative = record_mod.record_relative(target, started_at, saved_model, "inc00002")
+    rec_path = record_mod.safe_record_path(env.parent, relative, "usaturn/maatlog-poc")
+    reviewer: dict[str, Any] = {
+        "model": model,
+        "runtime": "agy",
+        "provenance": {
+            "run_id": "run-inc-runner",
+            "request_id": "req-inc-runner",
+            "agent_id": "gamma",
+            "role": "inspect",
+            "provider": "unknown",
+            "effort": "unknown",
+            "session_id": "conv-inc-runner",
+            "cli_version": "unknown",
+            "skills": [{"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64}],
+        },
+    }
+    record_mod.create(
+        env.parent,
+        rec_path,
+        record_mod.started_document(
+            target=target, review_kind="commit", reviewed_head=head, reviewer=reviewer, started_at=started_at
+        ),
+    )
+    assert findings_mod.validate_document(read(rec_path))["outputs"] is None
+
+    findings_dir = env.review_dir / "findings"
+    findings_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{saved_model}--gamma--commit-{head}"
+    candidates_path = findings_dir / f"{stem}-{head[:12]}.json"
+    v1_candidates: dict[str, Any] = {
+        "schema": findings_mod.SCHEMA_ID,
+        "kind": "candidates",
+        "source": "reviewer",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 900},
+        "reviewed_head": head,
+        "base": env.base(),
+        "reviewer": {"model": model, "runtime": "unknown", "review_file": f"{stem}.md"},
+        "skill": {"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64},
+        "timing": {"started_at": "2026-10-08T15:00:00Z", "finished_at": "2026-10-08T15:01:00Z", "seconds": 60},
+        "coverage": {"read": ["PR 全体の差分"], "checks": [], "declined": []},
+        "findings": [],
+        "unverified_candidates": [],
+    }
+    findings_mod.validate_document(v1_candidates)
+    candidates_path.write_text(json.dumps(v1_candidates, ensure_ascii=False), encoding="utf-8")
+    before = candidates_path.read_bytes()
+
+    run_dir = Path(env.start()["run_dir"])
+    with pytest.raises(loop.LoopError) as blocked:
+        loop.cycle_begin(run_dir, github=env.github)
+    assert (blocked.value.code, blocked.value.stage) == (4, "reuse")
+    assert candidates_path.read_bytes() == before
+
+
 # --- base の取り込み（--base-merge） -------------------------------------------------------------------------------
 
 
