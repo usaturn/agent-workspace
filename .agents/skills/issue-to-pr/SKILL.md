@@ -97,14 +97,14 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
      uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_spec.py" check --spec-review <spec_review の値>
      ```
 
-     exit 0 なら、指定した値と、出力の `assignment`（`agents` は指定した値、`fallback` は雛形にあればその値）と `self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じモデルの agent、`spec-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
+     exit 0 なら、指定した値と、出力の `assignment`（`agents` は指定した値、`fallback` は雛形にあればその値）と `self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じ名前の agent、`spec-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
    - 続けて、`--merge` の有無と関係なく、設計レビュー（1 章の `--design-review`）の有効／無効を決める。`design_review` が `null` なら `review_design.py` を実行せず、Spec の決定記録に「設計レビュー: 無効（`--design-review` なし）」と書く。雛形に `design-review` の節があっても有効にしない。`null` でなければ、`--design-review <design_review の値>` を付けて設計レビューの担当（`workflows.issue` の `design-review`）を検査する。
 
      ```bash
      uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_design.py" check --design-review <design_review の値>
      ```
 
-     exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じモデルの agent、`design-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
+     exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じ名前の agent、`design-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
 3. 本文、全ページのコメント、依存関係を読む。Issue 本文が利用者の承認・判断を求めていれば、推奨案での委任では代用せず停止する。
 4. まず対象の checkout で remote 追跡 ref を更新してから `issue-followup-after-merge` の `survey` を実行し、既存の関連 PR（マージ済み・open）と資源を振り分ける。`STATE` の置き場所（`STATE_SESSION`）と `--resume-state` の規則は `.agents/skills/issue-followup-after-merge/SKILL.md` の 2 章に従う。
 

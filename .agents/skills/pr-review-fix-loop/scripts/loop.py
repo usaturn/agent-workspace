@@ -1108,7 +1108,9 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
         if not reuse:
             continue
         reviewer = cast(dict[str, Any], document["reviewer"])
-        provenance = cast(dict[str, Any], reviewer["provenance"])
+        if reviewer.get("review_file") != review.name:
+            continue
+        provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
         if provenance.get("role") != "inspect" or provenance.get("agent_id") not in inspect_agents:
             continue
         found.append(
@@ -1331,6 +1333,18 @@ def verify_reviewer(
     active = len(cast(list[Any], document["findings"]))
     if payload.get("active_findings") != active:
         return reject("artifacts", "payload の active_findings が候補一覧と一致しない")
+    document_reviewer = cast(dict[str, Any], document["reviewer"])
+    if document_reviewer.get("review_file") != review.name:
+        return reject("binding", "候補一覧の reviewer.review_file が本文のファイル名と一致しない")
+    provenance = document_reviewer.get("provenance")
+    if not isinstance(provenance, dict):
+        return reject("binding", "候補一覧の reviewer.provenance が無い")
+    provenance_map = cast(dict[str, Any], provenance)
+    for key in ("run_id", "request_id", "agent_id", "role"):
+        if provenance_map.get(key) != getattr(request, key):
+            return reject("binding", f"候補一覧の reviewer.provenance.{key} が依頼と一致しない")
+    if provenance_map.get("agent_id") != result.actual_agent:
+        return reject("binding", "候補一覧の reviewer.provenance.agent_id が実際の担当と一致しない")
     try:
         review_identity.validate_result(
             result,

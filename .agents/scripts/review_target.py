@@ -127,6 +127,34 @@ def validate_model_name(value: str) -> str:
     return sanitized
 
 
+def review_artifact_stem(model_name: str, *, agent_id: str | None = None, review_commit: str | None = None) -> str:
+    """レビュー本文・指摘一覧の保存名の stem を返す。
+
+    The rule lives in review_target.py so every reader and writer of reviews/ shares it.
+    既存セッションの互換のため ``--`` はここでは検査しない（新規作成時は ``require_new_artifact_names`` を使う）。
+    """
+    if type(model_name) is not str or _MODEL_FILENAME.fullmatch(model_name) is None:
+        raise TargetError(EXIT_USAGE, "model identifier is not a safe filename")
+    if agent_id is not None and (type(agent_id) is not str or _MODEL_FILENAME.fullmatch(agent_id) is None):
+        raise TargetError(EXIT_USAGE, "agent identifier is not a safe filename")
+    if review_commit is not None and (type(review_commit) is not str or _SHA.fullmatch(review_commit) is None):
+        raise TargetError(EXIT_USAGE, "review commit must be a full 40-character SHA")
+    if agent_id is None:
+        return model_name if review_commit is None else f"{model_name}-commit-{review_commit}"
+    if review_commit is None:
+        return f"{model_name}--{agent_id}"
+    return f"{model_name}--{agent_id}--commit-{review_commit}"
+
+
+def require_new_artifact_names(model_name: str, agent_id: str | None) -> None:
+    """新規セッションの保存名で区切り ``--`` を予約するため、``model_name``・``agent_id`` の ``--`` を拒否する。
+
+    The rule lives in review_target.py so every reader and writer of reviews/ shares it.
+    """
+    if "--" in model_name or (agent_id is not None and "--" in agent_id):
+        raise TargetError(EXIT_USAGE, "model_name and agent_id must not contain '--'")
+
+
 def repository_reviews_root(parent_root: Path, repository: str) -> Path:
     """``<親>/reviews/<owner>/<repo>``。"""
     owner, name = validate_repository(repository).split("/")

@@ -39,7 +39,7 @@ ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py"
 
 runtimeのTask/Todo、無ければPlanのチェックボックスに作業順を置く。
 
-1. `REVIEW_DIR` 直下の全 `<model>.md` を読む。`findings/`（候補）と `verified/`（確認済み）はレビュアーではない。レビュー成果はgitignored/未commitでも、このディレクトリ内なら有効な入力。
+1. `REVIEW_DIR` 直下の全レビューファイル（`*.md`。単独は `<model>.md`、runner 経由は `<model>--<agent_id>.md`）を読む。`findings/`（候補）と `verified/`（確認済み）はレビュアーではない。レビュー成果はgitignored/未commitでも、このディレクトリ内なら有効な入力。
 2. ファイル名、レビュアー行のmodel/runtime、最後のReview historyのHEAD/Mode、Merge recommendationを表にする。旧形式はファイル名・runtime=unknown・理由を記録。HEADの違う版を黙って混ぜない。
 3. PRの現行HEADとbaseをGit/ghで確認し、前の判断を読む。
 

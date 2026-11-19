@@ -24,9 +24,9 @@
 
 ```text
 reviews/<owner>/<repo>/#<PR>-<ブランチ>/
-├── <model>.md                                  # レビューファイル（今までと同じ）
+├── <stem>.md                                   # レビューファイル（単独は <model>.md、runner 経由は <model>--<agent_id>.md）
 ├── findings/
-│   └── <model>-<HEAD 先頭 12 文字>.json          # 候補一覧
+│   └── <stem>-<HEAD 先頭 12 文字>.json           # 候補一覧
 ├── runs/
 │   └── <開始時刻>-<model>-<接尾辞>.json         # 実行記録（1 実行 1 ファイル。4.1 節）
 └── verified/
@@ -38,8 +38,9 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
     └── <HEAD 先頭 12 文字>.planning.json         # 工程の記録
 ```
 
-- 保存先のパスは、短く書くとき `findings/<model>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
-- 直下には `<model>.md` 以外のファイルを置かない。旧 PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`。#571 で削除）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/`・`runs/` はその動きを変えない（`review_triage` はディレクトリを読み飛ばした項目として数える）。保存前の検査（`<model>.md` の fingerprint）もファイル単位なので、`runs/` が増えても保存先の変化とはみなさない。新しい PR 修正ループは、自分の記録（ロック・run・サイクル）を `loop/` の下に置く（形式は `.agents/skills/pr-review-fix-loop/references/records.md`）。
+- 保存名 `<stem>` の規則は `review_target.py` の `review_artifact_stem` が定める。単独実行（`--request` なし）は `<model>`（明示 commit は `<model>-commit-<fullSHA>`）、runner 経由（`--request` あり）は `<model>--<agent_id>`（明示 commit は `<model>--<agent_id>--commit-<fullSHA>`）で、新規セッションでは `--` をモデル名・`agent_id` に含められない。変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める。
+- 保存先のパスは、短く書くとき `findings/<stem>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
+- 直下にはレビューファイル（`<stem>.md`）以外のファイルを置かない。旧 PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`。#571 で削除）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/`・`runs/` はその動きを変えない（`review_triage` はディレクトリを読み飛ばした項目として数える）。保存前の検査（レビューファイルの fingerprint）もファイル単位なので、`runs/` が増えても保存先の変化とはみなさない。新しい PR 修正ループは、自分の記録（ロック・run・サイクル）を `loop/` の下に置く（形式は `.agents/skills/pr-review-fix-loop/references/records.md`）。
 - 候補一覧はサイクルごとに別のファイルになる（HEAD が名前に入る）。レビューファイルは今までどおり上書きする。
 - 旧配置（親の PR は `reviews/#<PR>-<ブランチ>/`、公開側の PR は `public/reviews/#<PR>-<ブランチ>/`）は移さずに残す。中の `findings/`・`verified/` の形は同じで、明示したパスでだけ読む。旧 PR 修正ループ（#571 で削除）は旧配置（`--repo` の checkout の `reviews/#<PR>-<ブランチ>/`）に保存していた。新しい PR 修正ループは、通常の pr-review と同じ `reviews/<owner>/<repo>/#<PR>-<ブランチ>/` を使う。
 
@@ -111,7 +112,7 @@ pr-review のレビュアーが、レビューファイルと同じ指摘を書�
 | `source` | ○ | `"reviewer"` か `"markdown"` |
 | `pr`・`reviewed_head` | ○ | 対象の PR と HEAD（`reviewer` では 40 文字） |
 | `base` | reviewer で ○ | merge-base |
-| `reviewer` | ○ | `{"model", "runtime", "review_file"}`。v2 は `provenance`（3.1節）も必須。`review_file` は `<model>.md` |
+| `reviewer` | ○ | `{"model", "runtime", "review_file"}`。v2 は `provenance`（3.1節）も必須。`review_file` は `<stem>.md`（2 章） |
 | `skill` | reviewer で ○ | その実行で読んだ SKILL.md の `{"path"（リポジトリ相対）, "sha256"}`。レビュアーが自分で求める |
 | `timing` | reviewer で ○ | `{"started_at", "finished_at", "seconds"}`。レビューファイルの `Review timing` と同じ値 |
 | `coverage` | reviewer で ○ | `{"read": [読んだ範囲], "checks": [{"command", "result"}], "declined": [{"target", "reason"}]}`。`declined` は判断しなかったもの（読まなかった・確かめなかった範囲）で、無ければ空の配列（「無し」と明示したことになる） |
@@ -281,7 +282,7 @@ pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、
 | `status` | `"started"`・`"success"`・`"failed"` |
 | `failed_at` | 失敗した工程。`"prepare"`・`"review"`（モデルが `fail` で止めた）・`"complete"`（complete の検査が拒否した）・`"save"`・`"cleanup"`。失敗の種類は固定の値で分けず、`reason` に書く |
 | `reason` | 失敗の理由 |
-| `outputs` | `{"review_file", "review_sha256", "findings_file", "findings_sha256", "active_findings", "by_severity", "unverified"}`。パスはレビューディレクトリからの相対（`<model>.md`、`findings/<model>-<HEAD 先頭 12 文字>.json`）。`by_severity` は `critical`・`high`・`medium`・`low`・`info` の件数で、合計は `active_findings` |
+| `outputs` | `{"review_file", "review_sha256", "findings_file", "findings_sha256", "active_findings", "by_severity", "unverified"}`。パスはレビューディレクトリからの相対（`<stem>.md`、`findings/<stem>-<HEAD 先頭 12 文字>.json`）。`by_severity` は `critical`・`high`・`medium`・`low`・`info` の件数で、合計は `active_findings` |
 | `timing` | `{"started_at", "finished_at", "prepare_seconds", "review_seconds", "save_seconds", "cleanup_seconds", "total_seconds"}`。秒数は有限の非負数か null（未計測） |
 | `runner` | ランナーが観測した値。`attach-runner` が書くまでは null（下の「ランナーの観測値」） |
 
@@ -313,7 +314,7 @@ pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、
 
 ランナーの観測値: `review_run.py attach-runner --result <result.json>` が、ランナーの `result.json` の各試行を、`run_id`・`request_id`・`agent_id`・`role` が `reviewer.provenance` と一致する記録と突き合わせ、`runner` に `{"identity": {"model", "provider", "effort", "session_id", "cli_version"}, "attempt": {"state", "exit_code", "elapsed_seconds", "stop_confirmed"}}` を書く。Identity の null は 3.1 節と同じく `unknown` にする。`reviewer.provenance` は書き換えない（観測元ごとに別に持つ）。書き先は親の main worktree の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/runs/*.json` のうち、この形式を満たす記録だけ。同じ値が既にあれば何もせず、違う値が既にあればどのファイルにも書かずに失敗する。一致する記録が無い試行（PR が決まる前の失敗など）は件数と ID を出すだけにする。タイムアウトした試行には `started` のままの記録が対応するので、集計でほかの未完了と区別できる。ランナーは、workflow `review` の後処理（`tools/agent_runner/interfaces.rst` の `after_run`）でこのコマンドを呼ぶ。
 
-保存済み `agy` 成果の照合と停止: `agy` に帰属する保存済み成果（過去の HEAD を含む `findings/*.json` とレビューディレクトリ直下の `*.md`）は、通常の計画・検証入口（`review_target.py review-dir ... --for-planning` の番号・URL・明示パスのすべて）および PR 修正ループ（サイクル開始時の再利用・新規実行判定前と、レビュー完了後の `planning` 移行前）で共通照合（`.agents/scripts/review_source_identity.py`）を行う。各 `agy` 成果には、同じ PR・`reviewed_head`・`reviewer`（`model`・`runtime: "agy"`・4 値の request binding・`unknown` でない `session_id`）・当該ファイルの SHA-256 ハッシュが一致し、かつ `runner` 欄が停止確認済みの成功（`attempt.state == "success"`・`exit_code == 0`・`stop_confirmed == true`）と一致する `model` / `session_id` を持つ実行記録が必要となる（後続 HEAD で同モデルの `<model>.md` が更新されても、旧 HEAD の `findings/*.json` はその JSON 自身の記録とハッシュで照合し、更新済み Markdown の旧ハッシュは要求しない）。`after_run`（`attach-runner`）の未設定・失敗・未完了などにより `runner` 欄が欠落したままの `agy` 成果や、失敗試行が残した未照合の `agy` 成果は、現在サイクルも含めて例外扱いせず停止し、保存済みの Markdown・候補一覧・実行記録は変更・削除しない。`for_planning=False`（`pr-review` の `resolve` 等）および他ランタイムの従来入力にはこの照合を拡大しない。
+保存済み `agy` 成果の照合と停止: `agy` に帰属する保存済み成果（過去の HEAD を含む `findings/*.json` とレビューディレクトリ直下の `*.md`）は、通常の計画・検証入口（`review_target.py review-dir ... --for-planning` の番号・URL・明示パスのすべて）および PR 修正ループ（サイクル開始時の再利用・新規実行判定前と、レビュー完了後の `planning` 移行前）で共通照合（`.agents/scripts/review_source_identity.py`）を行う。各 `agy` 成果には、同じ PR・`reviewed_head`・`reviewer`（`model`・`runtime: "agy"`・4 値の request binding・`unknown` でない `session_id`）・当該ファイルの SHA-256 ハッシュが一致し、かつ `runner` 欄が停止確認済みの成功（`attempt.state == "success"`・`exit_code == 0`・`stop_confirmed == true`）と一致する `model` / `session_id` を持つ実行記録が必要となる（後続 HEAD で同担当のレビューファイルが更新されても、旧 HEAD の `findings/*.json` はその JSON 自身の記録とハッシュで照合し、更新済み Markdown の旧ハッシュは要求しない）。`after_run`（`attach-runner`）の未設定・失敗・未完了などにより `runner` 欄が欠落したままの `agy` 成果や、失敗試行が残した未照合の `agy` 成果は、現在サイクルも含めて例外扱いせず停止し、保存済みの Markdown・候補一覧・実行記録は変更・削除しない。`for_planning=False`（`pr-review` の `resolve` 等）および他ランタイムの従来入力にはこの照合を拡大しない。
 
 架空の記入例（成功した実行に、ランナーの観測値を結び付けた後）:
 

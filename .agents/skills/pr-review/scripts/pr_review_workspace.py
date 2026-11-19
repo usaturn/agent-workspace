@@ -159,15 +159,14 @@ def reviews_prefix(repository: str | None) -> str:
     return f"reviews/{_target_call('validate_repository', repository)}"
 
 
-def artifact_model(model_name: str, review_commit: str | None = None) -> str:
-    """Keep explicit-commit reviews separate from live-head reviews, including equal SHAs."""
-    if MODEL_FILENAME.fullmatch(model_name) is None:
-        raise WorkspaceError("model identifier is not a safe filename")
-    if review_commit is None:
-        return model_name
-    if re.fullmatch(r"[0-9a-f]{40}", review_commit) is None:
-        raise WorkspaceError("review commit must be a full 40-character SHA")
-    return f"{model_name}-commit-{review_commit}"
+def artifact_model(model_name: str, review_commit: str | None = None, agent_id: str | None = None) -> str:
+    """Keep explicit-commit and runner-agent reviews separate; the rule lives in review_target.py."""
+    return cast(str, _target_call("review_artifact_stem", model_name, agent_id=agent_id, review_commit=review_commit))
+
+
+def require_new_artifact_names(model_name: str, agent_id: str | None) -> None:
+    """Reserve '--' as separator in new sessions; the rule lives in review_target.py."""
+    _target_call("require_new_artifact_names", model_name, agent_id)
 
 
 def review_artifact_paths(
@@ -178,9 +177,10 @@ def review_artifact_paths(
     pr_number: int,
     repository: str | None = None,
     review_commit: str | None = None,
+    agent_id: str | None = None,
 ) -> tuple[Path, str]:
     directory = review_directory_name(pr_number, head_branch)
-    filename = f"{artifact_model(model_name, review_commit)}.md"
+    filename = f"{artifact_model(model_name, review_commit, agent_id)}.md"
     return backup_dir / filename, f"{reviews_prefix(repository)}/{directory}/{filename}"
 
 
@@ -193,9 +193,10 @@ def findings_artifact_paths(
     commit: str,
     repository: str | None = None,
     review_commit: str | None = None,
+    agent_id: str | None = None,
 ) -> tuple[Path, str]:
     """候補一覧の下書きと保存先。指定commitの候補も通常headと区別する。"""
-    model = artifact_model(model_name, review_commit)
+    model = artifact_model(model_name, review_commit, agent_id)
     directory = review_directory_name(pr_number, head_branch)
     findings = f"{reviews_prefix(repository)}/{directory}/findings/{model}-{commit[:12]}.json"
     return backup_dir / f"{model}.findings.json", findings
@@ -491,7 +492,9 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     head_branch = str(clone.head_ref)
     pr_head = str(clone.head_sha)
     review_commit = getattr(args, "review_commit", None)
-    artifact_model(model_name, review_commit)
+    artifact_agent = getattr(args, "artifact_agent", None)
+    artifact_model(model_name, review_commit, artifact_agent)
+    require_new_artifact_names(model_name, artifact_agent)
     commit = review_commit or pr_head
     review_directory_name(number, head_branch)
     source_root = getattr(args, "source_root", None) or target["target_root"]
@@ -504,7 +507,13 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
         backup_dir = session_dir / "review-backup"
         backup_dir.mkdir()
         draft, destination = review_artifact_paths(
-            backup_dir, head_branch, model_name, pr_number=number, repository=repository, review_commit=review_commit
+            backup_dir,
+            head_branch,
+            model_name,
+            pr_number=number,
+            repository=repository,
+            review_commit=review_commit,
+            agent_id=artifact_agent,
         )
         destination_path = safe_destination(parent, destination, repository=repository)
         require_destination_parent(destination_path)
@@ -516,6 +525,7 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
             commit=commit,
             repository=repository,
             review_commit=review_commit,
+            agent_id=artifact_agent,
         )
         if checkout is None:
             source = session_dir / "repo"
@@ -553,6 +563,7 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
                 "pr_number": number,
                 "model_name": model_name,
                 "model_source": model_source,
+                "artifact_agent": artifact_agent,
                 "preserve_unowned_ref": False,
                 "draft": str(draft.resolve(strict=False)),
                 "previous_review": (str(previous.resolve(strict=True)) if previous is not None else None),
@@ -568,6 +579,8 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
 def create_from_repository(args: argparse.Namespace) -> dict[str, str | None]:
     """今の呼び方（PR 修正ループ）。--repo の checkout の reviews/ に保存する。"""
     model_name, model_source = resolve_runtime_model_name(args.model_name)
+    artifact_model(model_name)
+    require_new_artifact_names(model_name, None)
     review_directory_name(args.pr_number, args.head_branch)
     repo = require_main_checkout(args.repo)
     commit = str(git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}"))
@@ -654,7 +667,7 @@ def _load_state(state_value: str, *, allow_missing_worktree: bool = False) -> tu
     if "pr_head" in state:
         if re.fullmatch(r"[0-9a-f]{40}", str(state["pr_head"])) is None:
             raise WorkspaceError("invalid pinned PR head")
-        artifact_model(state["model_name"], state.get("review_commit"))
+        artifact_model(state["model_name"], state.get("review_commit"), state.get("artifact_agent"))
         if state.get("review_commit") is not None and state["review_commit"] != state["commit"]:
             raise WorkspaceError("review commit does not match the pinned commit")
     if state_file.name != "session.json":
@@ -802,7 +815,8 @@ def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, 
             raise WorkspaceError("findings draft reviewed_head does not match the pinned commit")
         if value["pr"]["number"] != state["pr_number"]:
             raise WorkspaceError("findings draft PR number does not match the pinned review")
-        if value["reviewer"]["review_file"] != f"{artifact_model(model_name, state.get('review_commit'))}.md":
+        expected_stem = artifact_model(model_name, state.get("review_commit"), state.get("artifact_agent"))
+        if value["reviewer"]["review_file"] != f"{expected_stem}.md":
             raise WorkspaceError("findings draft review_file does not match the pinned review file")
         if session_repository(state) is not None and value["pr"]["repository"] != session_repository(state):
             raise WorkspaceError("findings draft repository does not match the pinned review")
@@ -843,6 +857,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
 
         backup_dir = Path(state["backup_dir"]).resolve(strict=True)
         repository = session_repository(state)
+        artifact_agent = state.get("artifact_agent")
         expected_draft, expected_destination = review_artifact_paths(
             backup_dir,
             state["head_branch"],
@@ -850,6 +865,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             pr_number=state["pr_number"],
             repository=repository,
             review_commit=state.get("review_commit"),
+            agent_id=artifact_agent,
         )
         if str(expected_draft) != state["draft"]:
             raise WorkspaceError("draft does not match the pinned review path")
@@ -869,6 +885,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
             commit=state["commit"],
             repository=repository,
             review_commit=state.get("review_commit"),
+            agent_id=artifact_agent,
         )
         findings_destination = safe_findings_destination(repo, findings_value, repository=repository)
         if not getattr(args, "findings", False):
@@ -1157,6 +1174,7 @@ def _validate_reapable_session(
         if {entry.name for entry in session_dir.iterdir()} != expected_entries:
             raise WorkspaceError("session contains unaccounted-for files")
 
+        artifact_agent = state.get("artifact_agent")
         expected_draft, expected_destination = review_artifact_paths(
             backup_dir,
             state["head_branch"],
@@ -1164,6 +1182,7 @@ def _validate_reapable_session(
             pr_number=pr_number,
             repository=repository,
             review_commit=state.get("review_commit"),
+            agent_id=artifact_agent,
         )
         if state["draft"] != str(expected_draft) or state["destination"] != expected_destination:
             raise WorkspaceError("session artifact paths do not match the pinned review")
@@ -1184,6 +1203,7 @@ def _validate_reapable_session(
             commit=state["commit"],
             repository=repository,
             review_commit=state.get("review_commit"),
+            agent_id=artifact_agent,
         )
         if findings_draft.name in {entry.name for entry in backup_dir.iterdir()}:
             _require_regular_file(findings_draft, "findings draft")

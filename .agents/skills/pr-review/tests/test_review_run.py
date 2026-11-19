@@ -385,6 +385,37 @@ def test_prepare_nonrunner_marks_unobserved_identity_unknown(prepared: dict[str,
     assert len(unobserved) == 1
 
 
+def test_rereview_inherits_only_its_own_agents_previous_review(prepared: dict[str, Any], tmp_path: Path) -> None:
+    a_result = review_run.prepare(review_run.parser().parse_args(prepared["argv"]))
+    mark_reviewed(a_result)
+    a_completed = review_run.complete(argparse.Namespace(state=a_result["state_file"]))
+    assert a_completed["status"] == "success"
+    a_saved_bytes = Path(a_completed["review_file"]).read_bytes()
+
+    b_request = json.loads(prepared["request_path"].read_text(encoding="utf-8"))
+    b_request["request_id"] = "request-8"
+    b_request["agent_id"] = "second-reviewer"
+    b_request_path = tmp_path / "request-b.json"
+    b_request_path.write_text(json.dumps(b_request), encoding="utf-8")
+    b_argv = list(prepared["argv"])
+    b_argv[b_argv.index("--request") + 1] = str(b_request_path)
+    b_result = review_run.prepare(review_run.parser().parse_args(b_argv))
+    assert b_result["previous_review"] is None
+    assert b_result["destination"] != a_result["destination"]
+
+    a2_result = review_run.prepare(review_run.parser().parse_args(prepared["argv"]))
+    assert a2_result["previous_review"] is not None
+    assert Path(a2_result["previous_review"]).read_bytes() == a_saved_bytes
+
+
+def test_new_session_rejects_the_reserved_separator_in_the_model_name(prepared: dict[str, Any]) -> None:
+    argv = list(prepared["argv"])
+    argv[argv.index("--model-name") + 1] = "observed--model"
+    with pytest.raises(review_run.workspace.WorkspaceError):
+        review_run.prepare(review_run.parser().parse_args(argv))
+    assert not (prepared["parent"] / "reviews").exists()
+
+
 def test_complete_reports_saved_but_uncleaned_result_as_failure(
     prepared: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,

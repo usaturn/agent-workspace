@@ -65,6 +65,15 @@ def accepted_result(env: Any, tmp_path: Path) -> tuple[Result, str]:
     request_path = tmp_path / "request.json"
     request_path.write_text(request.model_dump_json(), encoding="utf-8")
     document = read(candidates)
+    document["reviewer"]["provenance"].update(
+        {
+            "run_id": request.run_id,
+            "request_id": request.request_id,
+            "agent_id": request.agent_id,
+            "role": request.role,
+        }
+    )
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
     payload: dict[str, Any] = {
         "schema_version": 1,
         "status": "success",
@@ -132,6 +141,11 @@ def broken(result: Result, case: str, tmp_path: Path) -> Result:
     elif case == "pair_mismatch":
         review = Path(payload["review_file"])
         review.write_text(review.read_text(encoding="utf-8").split("## High")[0], encoding="utf-8")
+    elif case == "reviewer_review_file_mismatch":
+        candidates = Path(payload["findings_file"])
+        document = read(candidates)
+        document["reviewer"]["review_file"] = "other-reviewer.md"
+        candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
     attempt_update["payload"] = payload
     attempts = [attempt.model_copy(update=attempt_update)]
     return result.model_copy(update={**result_update, "attempts": attempts})
@@ -148,6 +162,7 @@ def broken(result: Result, case: str, tmp_path: Path) -> Result:
         "reviewed_head_mismatch",
         "review_outside_dir",
         "pair_mismatch",
+        "reviewer_review_file_mismatch",
     ],
 )
 def test_verify_reviewer_rejects_each_broken_condition(loop: Any, env: Any, tmp_path: Path, case: str) -> None:
@@ -240,6 +255,19 @@ def test_reuse_counts_only_pairs_for_the_current_head(loop: Any, env: Any, kit: 
 
     assert sorted(Path(item.review_file).name for item in reused_new) == ["alpha-commit-" + new + ".md", "gamma.md"]
     assert reused_old == []
+
+
+def test_reuse_skips_pair_whose_reviewer_review_file_differs(loop: Any, env: Any) -> None:
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+    head = env.gh.head()
+    _, candidates = env.place_review(head, "alpha-model", agent_id="alpha")
+    document = read(candidates)
+    document["reviewer"]["review_file"] = "other-reviewer.md"
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+    assert loop.find_reusable(env.review_dir, pr, head, config=review_config(env)) == []
 
 
 # --- レビューの起動 -----------------------------------------------------------------------------------------------
@@ -1855,6 +1883,70 @@ def test_incomplete_agy_run_rejects_unknown_or_headerless_markdown_only(loop: An
         assert planning_error.value.code == target_mod.EXIT_PATH
         assert review_md.read_bytes() == before
         loop.finish(run_dir, abort="external: agy の保存済み成果を照合できない")
+
+
+def test_incomplete_agy_run_attributes_unknown_findings_by_the_runner_name(loop: Any, env: Any) -> None:
+    """outputs: null の未完了 agy 記録がある場合、runner 形式の保存名でも runtime=unknown 候補一覧を止める。"""
+    record_mod = loop.review_entry.record
+    findings_mod = loop.findings
+    head = env.gh.head()
+    target = {"repository": "usaturn/maatlog-poc", "number": 900, "head_ref": "feature/demo", "head_sha": head}
+    started_at = "2026-10-08T15:00:00Z"
+    model = "vendor/model"
+    saved_model = "vendor-model"
+    relative = record_mod.record_relative(target, started_at, saved_model, "inc00002")
+    rec_path = record_mod.safe_record_path(env.parent, relative, "usaturn/maatlog-poc")
+    reviewer: dict[str, Any] = {
+        "model": model,
+        "runtime": "agy",
+        "provenance": {
+            "run_id": "run-inc-runner",
+            "request_id": "req-inc-runner",
+            "agent_id": "gamma",
+            "role": "inspect",
+            "provider": "unknown",
+            "effort": "unknown",
+            "session_id": "conv-inc-runner",
+            "cli_version": "unknown",
+            "skills": [{"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64}],
+        },
+    }
+    record_mod.create(
+        env.parent,
+        rec_path,
+        record_mod.started_document(
+            target=target, review_kind="commit", reviewed_head=head, reviewer=reviewer, started_at=started_at
+        ),
+    )
+    assert findings_mod.validate_document(read(rec_path))["outputs"] is None
+
+    findings_dir = env.review_dir / "findings"
+    findings_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{saved_model}--gamma--commit-{head}"
+    candidates_path = findings_dir / f"{stem}-{head[:12]}.json"
+    v1_candidates: dict[str, Any] = {
+        "schema": findings_mod.SCHEMA_ID,
+        "kind": "candidates",
+        "source": "reviewer",
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 900},
+        "reviewed_head": head,
+        "base": env.base(),
+        "reviewer": {"model": model, "runtime": "unknown", "review_file": f"{stem}.md"},
+        "skill": {"path": ".agents/skills/pr-review/SKILL.md", "sha256": "0" * 64},
+        "timing": {"started_at": "2026-10-08T15:00:00Z", "finished_at": "2026-10-08T15:01:00Z", "seconds": 60},
+        "coverage": {"read": ["PR 全体の差分"], "checks": [], "declined": []},
+        "findings": [],
+        "unverified_candidates": [],
+    }
+    findings_mod.validate_document(v1_candidates)
+    candidates_path.write_text(json.dumps(v1_candidates, ensure_ascii=False), encoding="utf-8")
+    before = candidates_path.read_bytes()
+
+    run_dir = Path(env.start()["run_dir"])
+    with pytest.raises(loop.LoopError) as blocked:
+        loop.cycle_begin(run_dir, github=env.github)
+    assert (blocked.value.code, blocked.value.stage) == (4, "reuse")
+    assert candidates_path.read_bytes() == before
 
 
 # --- base の取り込み（--base-merge） -------------------------------------------------------------------------------

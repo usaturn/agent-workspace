@@ -26,7 +26,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
                 └── <request_id>.json  # 失敗した担当がいるレビュアーの試行ごとの診断（4.1 節）
 ```
 
-- レビューディレクトリの直下には `<model>.md` 以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
+- レビューディレクトリの直下にはレビューファイル（単独実行は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き）以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
 - runner の worktree と出力は、`${TMPDIR:-/tmp}/agent-workspace-pr-loop-XXXXXX/cycle-<n>-review/` に一意に作る。停止を確認した後に helper が回収する（`run.json` の `resources`）。
 
 ## 2. ロック（`lock.json`）

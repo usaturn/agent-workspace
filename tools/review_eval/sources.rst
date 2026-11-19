@@ -67,10 +67,10 @@ pr-review
 
 関数とファイルは ``.agents/skills/pr-review/scripts/`` の ``review_run.py``・ ``review_run_record.py``・ ``pr_review_workspace.py`` である。
 収集の接続は ``review_run.collect_outputs`` で、 ``main()`` の最後（ ``prepare`` ・ ``complete`` ・ ``fail`` ・ ``attach-runner`` ）から呼ぶ。
-``prepare`` は上書きの前に呼ばれるため、sweep（同じ review_dir の未観測のファイルを取る処理）だけを行い、上書きされる前の ``<model>.md`` を保存する。
+``prepare`` は上書きの前に呼ばれるため、sweep（同じ review_dir の未観測のファイルを取る処理）だけを行い、上書きされる前のレビューファイル（ ``<stem>.md`` ）を保存する。
 runner を使ったレビューでは、レビュアーが runner の子（ ``AGENT_RUNNER_DEPTH`` が空でない）なので、 ``prepare`` ・ ``complete`` ・ ``fail`` では収集しない。
-runner の after_run が起動する ``attach-runner`` は、depth が付いていても収集し、実行記録と review_dir の sweep で、子が保存した ``<model>.md`` ・findings・実行記録を取る。
-同じモデルの次のレビューが上書きする前の版も、この sweep で取れる
+runner の after_run が起動する ``attach-runner`` は、depth が付いていても収集し、実行記録と review_dir の sweep で、子が保存したレビューファイル・findings・実行記録を取る。
+同じ保存名（単独実行では同じモデル、runner 経由では同じモデルと担当）の次のレビューが上書きする前の版も、この sweep で取れる
 
 .. list-table::
    :header-rows: 1
@@ -89,8 +89,8 @@ runner の after_run が起動する ``attach-runner`` は、depth が付いて�
      - Markdown（版の欄なし、review-records v1 の 4 章）。指摘の本文は ``### <ID>:`` の節にだけある
      - ``pr_review_workspace.save`` が ``atomic_copy`` で書く。呼び出しは ``review_run.complete`` だけ
      - ``complete``
-     - ``<model>.md`` 、指定 commit は ``<model>-commit-<40桁>.md``
-     - 同じ PR・モデル・モードで毎回上書きする。前の版は作業 session の ``previous-review.md`` にだけ残り、session の cleanup で消える
+     - 単独実行は ``<model>.md`` （指定 commit は ``<model>-commit-<40桁>.md`` ）、runner 経由は ``<model>--<agent_id>.md`` （指定 commit は ``<model>--<agent_id>--commit-<40桁>.md`` ）
+     - 同じ PR・モデル・担当（runner 経由）・モードで毎回上書きする。前の版は作業 session の ``previous-review.md`` にだけ残り、session の cleanup で消える
      - 有効化前に上書きされた版は取れない
      - 要。 ``prepare`` の sweep で上書き前の版を保存し、 ``complete`` の保存後にも取る
      - 1（現行の版）、3（上書きされる版）、5（有効化前の上書き済み）
@@ -98,7 +98,7 @@ runner の after_run が起動する ``attach-runner`` は、depth が付いて�
      - ``review-findings/v2`` 、 ``kind: candidates`` 、 ``source: reviewer``
      - ``prepare`` が雛形を作り、 ``complete`` が timing を入れて書き直し、 ``save`` が保存する
      - ``complete``
-     - ``findings/<model>-<HEAD12>.json``
+     - ``findings/<stem>-<HEAD12>.json`` （ ``<stem>`` は上の保存名の拡張子なし）
      - 同じ HEAD の再レビューで上書きする
      - title・locations・detected_head などはあるが、内容と根拠の文章は持たない（上の Markdown が持つ）
      - 要。 ``complete`` と ``prepare`` の sweep で取る
@@ -107,7 +107,7 @@ runner の after_run が起動する ``attach-runner`` は、depth が付いて�
      - ``reviewed_head`` ・ ``base`` ・ ``pr_head`` は 40 桁。 ``detected_head`` ・ファイル名・Review history は 12 桁
      - 同上（findings）、 ``complete`` が Markdown 末尾の ``## Review timing`` に JSON で付ける
      - ``complete``
-     - findings と ``<model>.md`` の末尾
+     - findings とレビューファイル（ ``<stem>.md`` ）の末尾
      - 上書きと同じ
      - 12 桁だけの箇所からは 40 桁へ戻せない（読み取り側は ``not_full_sha`` と記録する）
      - 不要。40 桁が findings と Markdown の末尾にある
@@ -214,7 +214,7 @@ pr-review-fix-loop
      - ``cycle-begin`` ・ ``review`` ・ ``cycle-end``
      - ``loop/<run_id>/cycle-<n>.json``
      - サイクルごとに別ファイル。同じファイルは更新で置き換わる
-     - ``review_sha256`` は記録した時点のディスクのファイルの bytes の hash。 ``<model>.md`` は後のサイクルで上書きされ、実ファイルと合わなくなる
+     - ``review_sha256`` は記録した時点のディスクのファイルの bytes の hash。レビューファイル（ ``<stem>.md`` ）は後のサイクルで上書きされ、実ファイルと合わなくなる
      - 要。各接続点で記録を取り、 ``finish`` ・ ``recover`` で参照の欠落を検出する
      - 1（記録）、5（参照先がすでに上書きされた版）
    * - 再利用と新規の区別
@@ -489,7 +489,7 @@ review-verify
 収集を有効にする前に失われた版と、記録に出ない情報は復元できない。
 読み取り側は推測で埋めず、 ``null`` と理由で残す
 
-- 有効化前に上書きされた ``<model>.md`` と findings の前の版（作業 session の ``previous-review.md`` は cleanup で消える）
+- 有効化前に上書きされたレビューファイル（ ``<stem>.md`` ）と findings の前の版（作業 session の ``previous-review.md`` は cleanup で消える）
 - review-fix-planning の round の途中の版（PR コメントの PATCH による上書き）と、 ROUND_DIR ・ LAND_ROOT ・ REPRO_ROOT の中身
 - 有効化前に同じ HEAD でやり直した ``verified/<HEAD12>.json`` の前の版と、再現の作業ログ
 - loop の記録が参照する ``review_sha256`` などのうち、参照先がすでに上書きされた版（ ``lost_revision`` として検出するだけで、復元はできない）

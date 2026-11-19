@@ -128,7 +128,7 @@ blob と observation は一時ファイルと ``os.link`` で作り、既存を�
      - 取るもの
    * - pr-review
      - ``review_run.py`` の ``main()`` の最後（ ``prepare`` ・ ``complete`` ・ ``fail`` ・ ``attach-runner`` ）
-     - ``<model>.md`` 、 ``findings/*.json`` 、 ``runs/*.json`` 。 ``prepare`` は上書き前の版を保存する。runner を使ったレビューでは、レビュアー（runner の子）の ``prepare`` ・ ``complete`` ・ ``fail`` は収集せず、runner の after_run が起動する ``attach-runner`` が実行記録と review_dir の sweep で取る
+     - レビューファイル（ ``<stem>.md`` ：単独実行は ``<model>.md`` 、runner 経由は ``<model>--<agent_id>.md`` 等）、 ``findings/*.json`` 、 ``runs/*.json`` 。 ``prepare`` は上書き前の版を保存する。runner を使ったレビューでは、レビュアー（runner の子）の ``prepare`` ・ ``complete`` ・ ``fail`` は収集せず、runner の after_run が起動する ``attach-runner`` が実行記録と review_dir の sweep で取る
    * - pr-review-fix-loop
      - ``loop.py`` の ``review`` ・ ``cycle_end`` ・ ``finish`` ・ ``recover`` の最後
      - ``loop/<run_id>/`` の記録、判断の記録と finalize の結果の仮想記録。 ``finish`` ・ ``recover`` で失われた版を検出する

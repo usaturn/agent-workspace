@@ -9,7 +9,7 @@
 
 ## 1. 用語と、誰が何を読み書きするか
 
-- **レビュアー**: pr-review を実行するエージェント。1 つのレビューファイル `<model>.md` を書く。
+- **レビュアー**: pr-review を実行するエージェント。1 つのレビューファイル（単独実行は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き）を書く。
 - **席**: 1 つの巡でレビューしたレビュアーと、そのレビューファイルの組。
 - **planner**: review-fix-planning を実行するエージェント。指摘を判断し、判断の記録を書く。
 - **巡（round）**: レビューと判断の対象にした 1 つの HEAD に対する、レビューと計画のひとまとまり。1 から数える。
@@ -17,7 +17,7 @@
 
 | 情報 | 書く | 読む | 置き場所 |
 | --- | --- | --- | --- |
-| 指摘と根拠の項目（4 章） | レビュアー | planner | レビューファイル `<model>.md`。`reviews/` は gitignored で、ローカルにしか無い |
+| 指摘と根拠の項目（4 章） | レビュアー | planner | レビューファイル（`<stem>.md`）。`reviews/` は gitignored で、ローカルにしか無い |
 | 判断の記録（6 章） | planner | レビュアーと、次の巡の planner | PR の状況コメント（7 章）。`gh` で読める |
 | 席構成とモデル情報（3 章） | planner | 人と、次の巡の planner | 判断の記録と状況コメント |
 
@@ -836,7 +836,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 
 | 対象 | 保つこと |
 | --- | --- |
-| `tools/herdr_pr_review/artifacts.py`（#571 で削除） | レビューディレクトリの直下には `<model>.md` 以外のファイルを置かない。機械向けの記録は `findings/`・`verified/` の下に置く（形式は [review-findings](review-findings.md)）。新しい PR 修正ループの記録は `loop/` の下に置く。レビューファイル名は `<model>.md` のまま |
+| `tools/herdr_pr_review/artifacts.py`（#571 で削除） | レビューディレクトリの直下にはレビューファイル（`*.md`）以外のファイルを置かない。機械向けの記録は `findings/`・`verified/` の下に置く（形式は [review-findings](review-findings.md)）。新しい PR 修正ループの記録は `loop/` の下に置く。レビューファイル名は単独実行が `<model>.md`、runner 経由が `<model>--<agent_id>.md`（明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き） |
 | 旧 PR 修正ループ（#571 で削除）の `_preserve_review_history` | `## Review history` の見出しと 3 つの列を変えない。足す行と節（レビュアーの行、根拠の項目、Decided findings、`U-<n>` の ID）は、表の外に置く |
 | 旧 PR 修正ループ（#571 で削除）のレビュアー・planner の入力 | JSON のキーを足さない。根拠は `content` の本文に、判断の理由は `reason`・`decision_reason` の本文に書く |
 | 旧 PR 修正ループ（#571 で削除）の進捗コメント | 記録なしの投稿の規則を保ち、`upsert()` の呼び出し方を変えない |

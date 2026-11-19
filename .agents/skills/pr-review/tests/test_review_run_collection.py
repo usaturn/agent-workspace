@@ -90,7 +90,8 @@ def test_rereview_keeps_previous_review_revision(
     _review_once(prepared, "2 回目: 指摘はない。\n別の本文。")
     capsys.readouterr()
 
-    revisions = [o for o in store.observations() if o.path == "observed-model.md"]
+    expected_name = f"{review_run.workspace.artifact_model('observed-model', agent_id='fixture-reviewer')}.md"
+    revisions = [o for o in store.observations() if o.path == expected_name]
     assert len(revisions) == 2
     assert first_bytes in [store.read_blob(o.sha256) for o in revisions]
     assert review_file.read_bytes() != first_bytes

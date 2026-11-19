@@ -1,7 +1,7 @@
 ---
 name: review-verify
 description: >-
-  レビューディレクトリ（親の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。パス・PR 番号・PR の URL で指定）にある全レビュアーの候補（`findings/` の候補一覧、無ければ `<model>.md`）を、現在の HEAD のコミット済みの内容と隔離した worktree で確かめてまとめ、確認済みの一覧（`verified/<HEAD>.json`）を作るときに使う。review-fix-planning が計画の前に呼ぶほか、「レビュー結果が本当か確かめて」「指摘を再現して確認済みの一覧を作って」で使う。push 前の修正の確認（`mode: fix_check`）にも使う。採否は決めない
+  レビューディレクトリ（親の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。パス・PR 番号・PR の URL で指定）にある全レビュアーの候補（`findings/` の候補一覧、無ければ直下のレビューファイル `*.md`）を、現在の HEAD のコミット済みの内容と隔離した worktree で確かめてまとめ、確認済みの一覧（`verified/<HEAD>.json`）を作るときに使う。review-fix-planning が計画の前に呼ぶほか、「レビュー結果が本当か確かめて」「指摘を再現して確認済みの一覧を作って」で使う。push 前の修正の確認（`mode: fix_check`）にも使う。採否は決めない
 allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(date *), Bash(tar *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/*/*/verified/**), Edit(reviews/*/*/*/verified/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
 ---
 
@@ -11,7 +11,7 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
 
 | 工程 | 担当 | 出すもの |
 | --- | --- | --- |
-| 探す | pr-review（レビュアーごと） | レビューファイル `<model>.md` と候補一覧 `findings/<model>-<HEAD>.json` |
+| 探す | pr-review（レビュアーごと） | レビューファイル `<stem>.md`（単独は `<model>.md`、runner 経由は `<model>--<agent_id>.md`）と候補一覧 `findings/<stem>-<HEAD>.json` |
 | **確かめてまとめる** | **review-verify（このスキル）** | **確認済みの一覧 `verified/<HEAD>.json` と要約** |
 | 決めて直す | review-fix-planning | Spec、修正、判断の記録 |
 
@@ -96,8 +96,8 @@ git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_R
 
 1. **集める**
    - `gh pr view "$PR_URL" --json headRefOid,baseRefName` で PR の現在の head を確かめ、`VERIFY_HEAD` にする。base は `git -C "$TARGET_REPO_ROOT" merge-base "origin/<baseRefName>" "$VERIFY_HEAD"`。
-   - レビュアーはレビューディレクトリの直下の `<model>.md` だけで数える（`findings/` と `verified/` はレビュアーではない）。各レビューファイルの `## Review history` の最後の行の HEAD から `inputs[].reviewed_head` を次のように求める。13 文字以上なら、値全体が `VERIFY_HEAD` の前置と一致することを確かめて先頭 12 文字にする。13 文字以上で一致しない値・`VERIFY_HEAD` より長い値・12 文字未満の値は `unknown` とし、観測値と理由を `coverage` と報告に残す。12 文字の 16 進の値は、`VERIFY_HEAD` の先頭 12 文字と違っても古い HEAD としてそのまま記録する。`inputs[].reviewed_head` が `VERIFY_HEAD` の先頭 12 文字と違うレビュアーは「古いレビュアー」として区別し（`inputs[].stale`）、観測値と理由を `coverage` と報告に残す。古いレビュアーの候補は確かめるが、見逃しの集計には入れない。
-   - `findings/<model>-<VERIFY_HEAD 先頭 12 文字>.json` があれば、それを `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate <ファイル>` で検査し、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair <model>.md <ファイル>` でレビューファイルと一致することを確かめてから読む（`input_kind: json`）。一致しなければ、その候補一覧は使わず、レビューファイルを読む。無いレビュアーは、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" from-markdown <model>.md --review-file <model>.md --repo "$PR_REPO" --pr <PR> --model <モデル> --runtime <ランタイム>` で読み取る（`input_kind: markdown`。新しい項目は空なので、このスキルが補う）。`from-markdown` が読めなかった見出しや Summary の件数との食い違いを報告して止まったときは、そのレビューファイルの Markdown を直接読む: 指摘を 1 件ずつ拾い、読めなかった理由を `coverage` に書く。指摘を黙って落とさない。
+   - レビュアーはレビューディレクトリの直下のレビューファイル（`<stem>.md`。単独は `<model>.md`、runner 経由は `<model>--<agent_id>.md`）だけで数える（`findings/` と `verified/` はレビュアーではない）。各レビューファイルの `## Review history` の最後の行の HEAD から `inputs[].reviewed_head` を次のように求める。13 文字以上なら、値全体が `VERIFY_HEAD` の前置と一致することを確かめて先頭 12 文字にする。13 文字以上で一致しない値・`VERIFY_HEAD` より長い値・12 文字未満の値は `unknown` とし、観測値と理由を `coverage` と報告に残す。12 文字の 16 進の値は、`VERIFY_HEAD` の先頭 12 文字と違っても古い HEAD としてそのまま記録する。`inputs[].reviewed_head` が `VERIFY_HEAD` の先頭 12 文字と違うレビュアーは「古いレビュアー」として区別し（`inputs[].stale`）、観測値と理由を `coverage` と報告に残す。古いレビュアーの候補は確かめるが、見逃しの集計には入れない。
+   - `findings/<stem>-<VERIFY_HEAD 先頭 12 文字>.json`（`<stem>` はレビューファイル名から `.md` を除いたもの）があれば、それを `uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" validate <ファイル>` で検査し、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" check-pair <stem>.md <ファイル>` でレビューファイルと一致することを確かめてから読む（`input_kind: json`）。一致しなければ、その候補一覧は使わず、レビューファイルを読む。無いレビュアーは、`uv run --no-project python "$TOPLEVEL/.agents/scripts/review_findings.py" from-markdown <stem>.md --review-file <stem>.md --repo "$PR_REPO" --pr <PR> --model <モデル> --runtime <ランタイム>` で読み取る（`input_kind: markdown`。新しい項目は空なので、このスキルが補う）。`from-markdown` が読めなかった見出しや Summary の件数との食い違いを報告して止まったときは、そのレビューファイルの Markdown を直接読む: 指摘を 1 件ずつ拾い、読めなかった理由を `coverage` に書く。指摘を黙って落とさない。
    - レビュアーが Unverified candidates に挙げた候補も、確かめる対象に入れる。
 2. **まとめる**
    - 守るべき性質と位置が同じ候補を 1 件にまとめる。元の指摘の参照（`<レビューファイル名から .md を除いたもの>#<ID>@<検出 HEAD>`。判断の記録と同じ書き方）をすべて `sources` に残し、元の重大度を `reported_severities` に残す。

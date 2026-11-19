@@ -505,12 +505,16 @@ if behavior == "success":
     review = pathlib.Path(spec["review_file"])
     candidates = pathlib.Path(spec["findings_file"])
     candidates.parent.mkdir(parents=True, exist_ok=True)
+    document = spec["document"]
+    document["reviewer"]["provenance"].update(
+        {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
+    )
     review.write_text(spec["markdown"], encoding="utf-8")
-    candidates.write_text(json.dumps(spec["document"], ensure_ascii=False), encoding="utf-8")
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
     payload.update(status="success", review_file=str(review), findings_file=str(candidates),
-                   active_findings=len(spec["document"]["findings"]), cleanup="success", cleanup_details={},
-                   retained_paths=None, reason=None, reviewer=spec["document"]["reviewer"],
-                   timing=spec["document"]["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
+                   active_findings=len(document["findings"]), cleanup="success", cleanup_details={},
+                   retained_paths=None, reason=None, reviewer=document["reviewer"],
+                   timing=document["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
 else:
     payload.update(status="failed", review_file=None, findings_file=None, active_findings=None,
                    cleanup="not_attempted", cleanup_details={}, retained_paths=None,
