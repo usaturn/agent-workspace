@@ -3,6 +3,8 @@
 Issue #1099 の Spec 5.2。作業ツリー・index・ignore されたファイルには触れず、HEAD の detach
 （``update-ref --no-deref``）・branch の移動・保全 ref の作成・新しい worktree の作成・ロックだけを行う。
 外部の変更は元の worktree と ``refs/agent-external/`` に残し、取り込みには採用した commit だけを載せる。
+Task が新しく追跡するパスと重なる ignore されたファイルもずれとして扱い、
+取り込みは ignore されたファイルを上書きしない。
 """
 
 from __future__ import annotations
@@ -162,6 +164,40 @@ def _status_raw(cwd: Path) -> bytes:
 
 def _status_paths(cwd: Path) -> list[str]:
     return sorted(os.fsdecode(entry[3:]) for entry in _status_raw(cwd).split(b"\x00") if entry)
+
+
+def ignored_overlap(worktree: Path, added_paths: Sequence[str]) -> list[str]:
+    """Task が新しく追跡するパス（ファイル・親パス・ディレクトリ）と重なる ignore された未追跡パスを返す。"""
+    if not added_paths:
+        return []
+    added_set = set(added_paths)
+    ancestors: set[str] = set()
+    for path in added_set:
+        parts = path.split("/")
+        for index in range(1, len(parts)):
+            ancestor = "/".join(parts[:index])
+            candidate = worktree / ancestor
+            if os.path.lexists(candidate) and (os.path.islink(candidate) or not os.path.isdir(candidate)):
+                ancestors.add(ancestor)
+    specs = sorted(added_set | ancestors)
+    output = _git(
+        worktree,
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "-z",
+        "--",
+        *[f":(literal){path}" for path in specs],
+    ).stdout
+    matched: set[str] = set()
+    for raw in output.split(b"\x00"):
+        if not raw:
+            continue
+        found = os.fsdecode(raw)
+        if found in added_set or found in ancestors or any(found.startswith(path + "/") for path in added_set):
+            matched.add(found)
+    return sorted(matched)
 
 
 def _ref_tip(git_root: Path, ref: str) -> str | None:
@@ -396,10 +432,12 @@ def isolate(
     git_root: Path,
     *,
     task_paths: Sequence[str] | None = None,
+    added_paths: Sequence[str] | None = None,
     implement_session: Path | None = None,
 ) -> dict[str, Any]:
     """Spec 5.2 の 0〜10。ずれが無ければ ``{"isolated": False, ...}``、隔離すれば 9 の項目を持つ dict。
 
+    ``added_paths`` を渡すと、Task が新しく追跡するパスと重なる ignore されたファイルもずれとして扱う。
     失敗は IsolationFailed（.result に status="failed" と失敗の段落の項目と stage）。
     入力の誤り（SHA の形・branch 名）は ValueError。
     作業ツリー・index・ignore されたファイルには触れない。HEAD の detach は ``update-ref --no-deref`` だけ。
@@ -425,6 +463,7 @@ def isolate(
         head_obs: str | None = None
         branch_obs: str | None = None
         dirty: list[str] = []
+        ignored: list[str] = []
         status_raw = b""
         tip: str | None = None
         zero = "0" * len(adopted)
@@ -436,14 +475,16 @@ def isolate(
             if removed:
                 head_obs = branch_obs = None
                 dirty = []
+                ignored = []
             else:
                 head_obs = _head(worktree)
                 branch_obs = _symbolic_ref(worktree)
                 status_raw = _status_raw(worktree)
                 dirty = sorted(os.fsdecode(entry[3:]) for entry in status_raw.split(b"\x00") if entry)
+                ignored = ignored_overlap(worktree, added_paths) if added_paths is not None else []
             tip = _ref_tip(git_root, ref_name)
             # 2 ずれの判定
-            if not removed and head_obs == adopted and branch_obs == ref_name and not dirty:
+            if not removed and head_obs == adopted and branch_obs == ref_name and not dirty and not ignored:
                 return {"isolated": False, "worktree": str(worktree), "adopted": adopted}
             stage = 3
             # 3 安全の確認（何かを動かす前。既定の branch の拒否は 0 の直後に済み）
@@ -518,7 +559,9 @@ def isolate(
                 for group in external.values():
                     for item in group:
                         external_paths.update(item["paths"])
-            overlap = sorted(set(task_paths) & (set(dirty) | external_paths))
+            overlap = sorted((set(task_paths) & (set(dirty) | external_paths)) | set(ignored))
+        elif ignored:
+            overlap = sorted(ignored)
         result: dict[str, Any] = {
             "isolated": True,
             "worktree": str(new_worktree),
