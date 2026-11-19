@@ -164,6 +164,8 @@ def _fatal_body(line: str) -> str | None:
 
 def _matches_registration_unreadable(line: str) -> bool:
     """Match Git fatal lines where an in-flight worktree registration file could not be read."""
+    if _matches_permission_denied(line):
+        return False
     body = _fatal_body(line)
     if body is None:
         return False
