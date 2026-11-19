@@ -951,6 +951,11 @@ fallback = ["devin_swe2_max"]
 `review_spec.py check` だけを実行すると、`agents` を引数で補うので通る。
 `fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を Spec の決定記録と PR 本文に書く。
 
+Spec レビューの期限は役割 `spec-review` の `deadline_seconds` で決まり、雛形の値は 2700 秒（45 分）である（#1136）。
+個人設定の `[roles.spec-review]` に `deadline_seconds` があると、その値が雛形より優先し、雛形の変更は効かない。
+導入時に雛形をコピーした個人設定には、コピーしたときの値（2026-11-19 より前の雛形なら 1800 秒）が書かれている。
+雛形の値を使うには、個人設定（場所は「設定と確認」の節の順で決まる）のその `deadline_seconds` の行（または `[roles.spec-review]` の節）を削除するか、値を書き換える。
+
 ### Issue の設計レビューの担当
 
 issue-to-pr は、引数 `--design-review AGENT` を書いた run でだけ、Spec と決定記録を保存した後、Spec レビュー（`--spec-review`）・builder check・Plan の前に、workflow `issue` の role `design-review` で設計の妥当性と別案をレビューさせる（#861）。
