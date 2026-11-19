@@ -52,20 +52,14 @@ command や provider が違っても同じ識別子なら重複とする。
 比較は識別子の文字列の完全一致。別名の自動解決やモデル名の正規化は行わない。
 ``self`` は予約名で、agent として定義できない。
 
-上書きの優先順位は、雛形 < 個人設定 < CLI/API の割り当て。
-table は再帰的に統合、配列は置換する。``--assign role=a,b`` は agents を置換し、
+上書きの優先順位は、雛形 < CLI/API の割り当て。
+``--assign role=a,b`` は agents を置換し、
 その役割の明示済み fallback は保持する。最終形の参照・重複を検証する。
 
-個人設定の場所は、``AGENT_RUNNER_CONFIG``、絶対パスの
-``XDG_CONFIG_HOME/agent-runner/config.toml``、
-``~/.config/agent-runner/config.toml`` の順。
-CLI は既存の個人設定を雛形に重ねる。明示された ``--config`` が読めなければエラー。
-雛形をコピーした後も、既存個人設定を導入処理で更新しない。
+後処理を止めるには、``after_run = []`` を書いた設定を ``--template`` に渡す。
 
-``after_run`` も配列なので、個人設定の ``after_run = []`` で雛形の後処理を止められる。
-
-Python の ``load_config(template, personal=None, assignments=None, workflow=None)``
-は、personal=None のとき個人設定を自動では読まない。
+Python の ``load_config(template, *, assignments=None, workflow=None)``
+は、``template`` に ``assignments`` の上書きを適用し、検証済みの設定を返す。
 ``validate_config(config, workflow=None)`` は直接 API に渡す設定も同じルールで検証する。
 ``ConfigError.category`` は schema_version / unknown_key / invalid_type /
 invalid_value / invalid_reference / duplicate_model / config_io / invalid_toml /
@@ -379,13 +373,13 @@ CLI と API
    uv run --project tools/devenv python -m tools.agent_runner check
    uv run --project tools/devenv python -m tools.agent_runner list
    uv run --project tools/devenv python -m tools.agent_runner \
-     --config /path/to/personal.toml run --workflow audit \
+     run --workflow audit \
      --repository /path/to/repository --revision HEAD \
      --prompt-file /path/to/prompt.txt --concurrency 2 \
      --assign inspect=agent-a,agent-b --output-dir /tmp/unique-new-directory \
      --write-exception '/path/to/notes: the notes this run may write'
 
-グローバルの --template / --config はサブコマンドの前に置く。
+グローバルの --template はサブコマンドの前に置く。
 output-dir は既存 directory/symlink を拒否する。省略時は /tmp 内の一意の directory。
 ``--write-exception`` は API の ``write_exceptions`` の 1 件にあたる。繰り返し指定でき、指定した順に並ぶ。
 workflow のすべての役割に同じ例外が付く（役割ごとには分けない）。
@@ -402,7 +396,7 @@ run は同期で全依頼の終了・停止確認まで待つ。
 
    from tools.agent_runner import load_config, run_workflow
 
-   config = load_config(template, personal, assignments={"inspect": ["agent-a"]}, workflow="audit")
+   config = load_config(template, assignments={"inspect": ["agent-a"]}, workflow="audit")
    result = run_workflow(config, "audit", prompt, repository,
                          revision="HEAD", concurrency=2, output_dir=None, cancel=None)
 

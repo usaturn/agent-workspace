@@ -32,7 +32,6 @@ from tools.agent_runner import (  # noqa: E402
     RunnerError,
     Workflow,
     load_config,
-    resolve_config_path,
     run_workflow,
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
@@ -804,7 +803,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fix-input", type=Path)
     parser.add_argument("--recover-from", type=Path)
     parser.add_argument("--template", type=Path, default=ROOT / ".devcontainer/agent-runner.toml")
-    parser.add_argument("--config", type=Path)
     parser.add_argument("--assign", action="append", default=[], metavar="ROLE=AGENT")
     args = parser.parse_args(argv)
     try:
@@ -843,11 +841,7 @@ def _execute(args: argparse.Namespace) -> int:
             ):
                 raise RoleInputError("invalid role assignment")
             assignments[role] = [agent]
-        personal = args.config
-        if personal is None:
-            candidate = resolve_config_path()
-            personal = candidate if candidate.exists() else None
-        config = load_config(args.template, personal, assignments=assignments or None, workflow="fix")
+        config = load_config(args.template, assignments=assignments or None, workflow="fix")
         batch = run(
             config,
             args.phase,

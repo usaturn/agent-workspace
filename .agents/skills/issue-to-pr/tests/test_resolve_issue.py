@@ -171,17 +171,13 @@ def test_merge_arguments_are_passed_in_the_written_order(checkout: Path, registr
     assert json.loads(result.stdout)["merge"] == {"loop_args": loop_args}
 
 
-def test_template_and_config_become_absolute_from_the_starting_directory(
-    checkout: Path, registry: Path, gh_stub: None
-) -> None:
-    result = resolve(checkout, registry, "#42 --merge --template sub/a.toml --config c.toml")
+def test_template_becomes_absolute_from_the_starting_directory(checkout: Path, registry: Path, gh_stub: None) -> None:
+    result = resolve(checkout, registry, "#42 --merge --template sub/a.toml")
 
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["merge"]["loop_args"] == [
         "--template",
         str((checkout / "sub" / "a.toml").resolve()),
-        "--config",
-        str((checkout / "c.toml").resolve()),
     ]
 
 

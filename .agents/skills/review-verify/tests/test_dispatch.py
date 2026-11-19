@@ -540,13 +540,9 @@ agents = ["probe"]
 def main_argv(tmp_path: Path, request: dict[str, Any], assign: str | None = None) -> list[str]:
     request_file = tmp_path / "request.json"
     request_file.write_text(json.dumps(request), encoding="utf-8")
-    personal = tmp_path / "personal.toml"
-    personal.write_text("", encoding="utf-8")
     argv = [
         "--template",
         str(toml_config(tmp_path / "template.toml")),
-        "--config",
-        str(personal),
         "--request",
         str(request_file),
         "--output-dir",

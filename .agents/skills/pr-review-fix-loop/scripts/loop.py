@@ -48,7 +48,6 @@ from tools.agent_runner import (  # noqa: E402
     RunnerError,
     agent_environment,
     load_config,
-    resolve_config_path,
     run_workflow,
     with_keys,  # noqa: E402
 )
@@ -218,6 +217,7 @@ class Options(StrictModel):
     hold_action: Literal["skip", "fix"] | None
     assign: dict[str, list[str]]
     template: str
+    # 旧 run の履歴。新しい run は None。ファイルは開かない
     config: str | None
     fresh_review: bool
 
@@ -633,11 +633,6 @@ _PROBE_TIMEOUT_SECONDS = 60.0
 _BWRAP_MISSING = "bwrap (bubblewrap) が見つかりません"
 
 
-def _with_keys_sources() -> tuple[Path, ...]:
-    """with_keys が資格情報を補う読み元（個人設定の隣の keys.env と ~/.zshrc）。"""
-    return (resolve_config_path().parent / "keys.env", Path.home() / ".zshrc")
-
-
 def child_environment(config: Config, agents: Iterable[str], overrides: Mapping[str, Sequence[str]]) -> dict[str, str]:
     """runner と probe の子に渡す元の環境。担当の env と転送の上書きの不足だけを with_keys の読み元から補う。"""
     names: set[str] = set()
@@ -646,7 +641,7 @@ def child_environment(config: Config, agents: Iterable[str], overrides: Mapping[
         if agent_config is not None:
             names.update(agent_config.env)
         names.update(overrides.get(agent, ()))
-    environment, _ = with_keys.fill_environment(os.environ, names, _with_keys_sources())
+    environment, _ = with_keys.fill_environment(os.environ, names, with_keys.key_sources())
     return environment
 
 
@@ -912,37 +907,35 @@ def parse_assign(entries: Sequence[str]) -> dict[str, list[str]]:
     return result
 
 
-def personal_config(config: Path | None) -> Path | None:
-    """明示した設定、無ければ既存の個人設定（無ければ雛形だけ）。"""
-    if config is not None:
-        return config
-    candidate = resolve_config_path()
-    return candidate if candidate.exists() else None
+def _refuse_retired_config(run: RunRecord) -> None:
+    if run.options.config is not None:
+        raise LoopError(
+            2,
+            "config",
+            "廃止した --config で始めた run のため続けられない。finish --abort で終えてから start し直す",
+        )
 
 
 def load_review_config(run: RunRecord) -> Config:
+    _refuse_retired_config(run)
     inspect = {"inspect": run.options.assign["inspect"]} if "inspect" in run.options.assign else None
-    config = Path(run.options.config) if run.options.config is not None else None
     try:
-        return load_config(Path(run.options.template), personal_config(config), assignments=inspect, workflow="review")
+        return load_config(Path(run.options.template), assignments=inspect, workflow="review")
     except ConfigError as error:
         raise LoopError(2, "config", f"agent-runner の設定を使えない（{error.category}）") from error
 
 
-def load_assignments(
-    template: Path, config: Path | None, assign: Mapping[str, list[str]]
-) -> dict[str, dict[str, Any]]:
-    """雛形 < 個人設定 < --assign で読み込み、review の inspect と fix の各役割の有効な割り当てを返す。
+def load_assignments(template: Path, assign: Mapping[str, list[str]]) -> dict[str, dict[str, Any]]:
+    """雛形 < --assign で読み込み、review の inspect と fix の各役割の有効な割り当てを返す。
 
     read-only の sandbox で helper を起動できない codex の担当は、レビュアー（inspect）にも割り当てられない（#731）。
     inspect・self-review は pr-review の prepare 対応外の runtime の担当も、起動の前に拒否する（#971）。
     """
-    personal = personal_config(config)
     inspect = {role: agents for role, agents in assign.items() if role == "inspect"}
     fix = {role: agents for role, agents in assign.items() if role in FIX_ROLES}
     try:
-        review_config = load_config(template, personal, assignments=inspect or None, workflow="review")
-        fix_config = load_config(template, personal, assignments=fix or None, workflow="fix")
+        review_config = load_config(template, assignments=inspect or None, workflow="review")
+        fix_config = load_config(template, assignments=fix or None, workflow="fix")
     except ConfigError as error:
         raise LoopError(2, "config", f"agent-runner の設定を使えない（{error.category}）") from error
     review_assignments = review_config.workflows["review"].assignments
@@ -955,8 +948,7 @@ def load_assignments(
         raise LoopError(
             2,
             "config",
-            f"レビュアー（inspect）に使えない担当（{error}）。"
-            "--assign inspect=… か、個人設定の workflows.review を直す",
+            f"レビュアー（inspect）に使えない担当（{error}）。--assign inspect=… か --template の設定を直す",
         ) from error
     missing = [role for role in FIX_ROLES if role not in fix_assignments]
     if missing:
@@ -970,7 +962,7 @@ def load_assignments(
             2,
             "config",
             f"run_roles.py が拒否する fix の割り当て（{run_roles.failure_reason(error)}）。"
-            "--assign か、個人設定の workflows.fix・roles を直す",
+            "--assign か --template の設定を直す",
         ) from error
     return {
         "review": {"inspect": review_assignments["inspect"].model_dump(mode="json")},
@@ -984,7 +976,6 @@ def check_options(
     hold_action: str | None,
     assign: Sequence[str],
     template: Path,
-    config: Path | None,
     fresh_review: bool = False,
 ) -> tuple[Options, dict[str, dict[str, Any]]]:
     """start のオプションと agent-runner の設定を検査し、run に保存する options と有効な割り当てを返す。
@@ -996,13 +987,13 @@ def check_options(
     if hold_action not in (None, "skip", "fix"):
         raise LoopError(2, "arguments", "--hold-action は skip か fix")
     requested = parse_assign(assign)
-    assignments = load_assignments(template, config, requested)
+    assignments = load_assignments(template, requested)
     options = Options(
         max_cycles=max_cycles,
         hold_action="skip" if hold_action is None else hold_action,
         assign=requested,
         template=str(template),
-        config=str(config) if config is not None else None,
+        config=None,
         fresh_review=fresh_review,
     )
     return options, assignments
@@ -1010,9 +1001,8 @@ def check_options(
 
 def planning_guidance(run: RunRecord) -> dict[str, Any]:
     """司令塔が review-fix-planning と run_roles.py に渡す値（組み立て直させない）。"""
+    _refuse_retired_config(run)
     options: list[str] = ["--template", run.options.template]
-    if run.options.config is not None:
-        options += ["--config", run.options.config]
     for role in FIX_ROLES:
         if role in run.options.assign:
             options += ["--assign", f"{role}={run.options.assign[role][0]}"]
@@ -1503,7 +1493,6 @@ def start(
     hold_action: str | None = None,
     assign: Sequence[str] = (),
     template: Path = DEFAULT_TEMPLATE,
-    config: Path | None = None,
     fresh_review: bool = False,
     issue_number: int | None = None,
     base_merge: str | None = None,
@@ -1524,7 +1513,6 @@ def start(
         hold_action=hold_action,
         assign=assign,
         template=template,
-        config=config,
         fresh_review=fresh_review,
     )
     github = github or GitHub()
@@ -3332,7 +3320,6 @@ def _add_option_arguments(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--hold-action", choices=("skip", "fix"), default="skip", help="Hold の方針（既定: skip）")
     sub.add_argument("--assign", action="append", default=[], metavar="ROLE=AGENT[,AGENT]")
     sub.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE)
-    sub.add_argument("--config", type=Path)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -3393,7 +3380,6 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             hold_action=args.hold_action,
             assign=args.assign,
             template=args.template.resolve(),
-            config=args.config.resolve() if args.config else None,
             fresh_review=args.fresh_review,
             issue_number=args.issue_number,
             base_merge=args.base_merge,
@@ -3404,7 +3390,6 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             hold_action=args.hold_action,
             assign=args.assign,
             template=args.template.resolve(),
-            config=args.config.resolve() if args.config else None,
         )
         # PR がまだ無いので、次に実行するループのコマンドは無い（記録も書かない）
         return {

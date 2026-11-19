@@ -1,4 +1,4 @@
-"""Behavior at the runner's configuration merge and validation boundary."""
+"""Behavior at the runner's configuration loading and validation boundary."""
 
 from pathlib import Path
 
@@ -6,7 +6,6 @@ import pytest
 
 from tools.agent_runner.config import ConfigError, load_config
 
-# A shallow merge or array append loses inherited fields or keeps removed agents.
 TEMPLATE = """schema_version = 1
 [agents.first]
 runtime = "pi"
@@ -42,88 +41,60 @@ agents = ["second"]
 """
 
 
-@pytest.fixture
-def template(tmp_path: Path) -> Path:
+def test_assignment_override_keeps_template_fallback(tmp_path: Path) -> None:
     path = tmp_path / "template.toml"
-    path.write_text(TEMPLATE)
-    return path
-
-
-def personal_config(tmp_path: Path, content: str) -> Path:
-    path = tmp_path / "personal.toml"
-    path.write_text(content)
-    return path
-
-
-def test_recursive_overlay_replaces_arrays_and_preserves_other_fields(template: Path, tmp_path: Path) -> None:
-    personal = personal_config(
-        tmp_path,
-        """[agents.first]
-command = ["personal-cli"]
-args = []
-env = ["PATH"]
-[roles.inspect]
-deadline_seconds = 30.5
-[workflows.audit.assignments.inspect]
-agents = ["third"]
-fallback = ["second"]
-""",
-    )
-    config = load_config(template, personal)
-    assert config.agents["first"].command == ["personal-cli"]
-    assert config.agents["first"].model == "model-one"
-    assert config.agents["first"].skill_sources == ["/template/skills"]
-    assert config.agents["first"].args == []
-    assert config.agents["first"].env == ["PATH"]
-    assert config.roles["inspect"].deadline_seconds == 30.5
-    assert config.roles["inspect"].skills == ["inspect"]
-    assert config.workflows["audit"].assignments["inspect"].agents == ["third"]
-    assert config.workflows["audit"].assignments["inspect"].fallback == ["second"]
-
-
-def test_assignment_override_is_last_and_keeps_explicit_fallback(template: Path, tmp_path: Path) -> None:
-    personal = personal_config(
-        tmp_path,
-        '[workflows.audit.assignments.inspect]\nagents = ["third"]\nfallback = ["second"]\n',
-    )
-    config = load_config(template, personal, {"inspect": ["first"]}, "audit")
+    path.write_text(TEMPLATE.replace('fallback = ["second", "third"]', 'fallback = ["second"]'))
+    config = load_config(path, assignments={"inspect": ["third"]}, workflow="audit")
     assignment = config.workflows["audit"].assignments["inspect"]
-    assert assignment.agents == ["first"]
+    assert assignment.agents == ["third"]
     assert assignment.fallback == ["second"]
-    assert load_config(template).workflows["audit"].assignments["inspect"].fallback == ["second", "third"]
+    assert load_config(path).workflows["audit"].assignments["inspect"].agents == ["first"]
 
 
-def test_reserved_self_cannot_hide_a_real_agent_definition(template: Path, tmp_path: Path) -> None:
-    personal = personal_config(
-        tmp_path,
-        '[agents.self]\nruntime = "pi"\ncommand = ["fake"]\nmodel = "hidden-model"\n',
-    )
+def test_reserved_self_cannot_hide_a_real_agent_definition(tmp_path: Path) -> None:
+    path = tmp_path / "template.toml"
+    path.write_text(TEMPLATE + '[agents.self]\nruntime = "pi"\ncommand = ["fake"]\nmodel = "hidden-model"\n')
     with pytest.raises(ConfigError):
-        load_config(template, personal)
+        load_config(path)
 
 
-def test_duplicate_models_are_rejected_across_different_agents(template: Path, tmp_path: Path) -> None:
-    # Only one of the same-model agents has a model_key, as when a personal overlay adds an effort variant.
-    overlay = (
-        '[agents.first]\nmodel_key = "identity-one"\n'
-        '[agents.second]\nmodel = "model-one"\nprovider = "different-provider"\n'
+def test_duplicate_models_are_rejected_across_different_agents(tmp_path: Path) -> None:
+    # Only one of the same-model agents has a model_key, as when an agent defines an effort variant.
+    content = TEMPLATE.replace(
+        'model = "model-one"\n',
+        'model = "model-one"\nmodel_key = "identity-one"\n',
+    ).replace(
+        'model = "model-two"\n',
+        'model = "model-one"\nprovider = "different-provider"\n',
     )
+    path = tmp_path / "template.toml"
+    path.write_text(content)
     with pytest.raises(ConfigError) as error:
-        load_config(template, personal_config(tmp_path, overlay))
+        load_config(path)
     assert error.value.category == "duplicate_model"
 
 
-def test_model_identity_key_rejects_provider_aliases(template: Path, tmp_path: Path) -> None:
-    overlay = '[agents.first]\nprovider = "provider-one"\n[agents.second]\nprovider = "provider-two"\n'
-    load_config(template, personal_config(tmp_path, overlay))
+def test_model_identity_key_rejects_provider_aliases(tmp_path: Path) -> None:
+    distinct = TEMPLATE.replace(
+        'model = "model-one"\n',
+        'model = "model-one"\nprovider = "provider-one"\n',
+    ).replace(
+        'model = "model-two"\n',
+        'model = "model-two"\nprovider = "provider-two"\n',
+    )
+    path = tmp_path / "template.toml"
+    path.write_text(distinct)
+    load_config(path)
     # Put the same identity on both agents without changing their provider/model values.
-    shared_identity = overlay.replace("provider =", 'model_key = "shared-model"\nprovider =')
+    shared_identity = distinct.replace("provider =", 'model_key = "shared-model"\nprovider =')
+    path.write_text(shared_identity)
     with pytest.raises(ConfigError) as error:
-        load_config(template, personal_config(tmp_path, shared_identity))
+        load_config(path)
     assert error.value.category == "duplicate_model"
 
 
-def test_diversity_constraint_checks_fallback_candidates(template: Path, tmp_path: Path) -> None:
-    personal = personal_config(tmp_path, '[workflows.audit.exclude_same_model_as]\ninspect = "implement"\n')
+def test_diversity_constraint_checks_fallback_candidates(tmp_path: Path) -> None:
+    path = tmp_path / "template.toml"
+    path.write_text(TEMPLATE + '[workflows.audit.exclude_same_model_as]\ninspect = "implement"\n')
     with pytest.raises(ConfigError):
-        load_config(template, personal)
+        load_config(path)

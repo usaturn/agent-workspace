@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -229,7 +228,6 @@ def test_review_without_design_review_creates_no_record(fx: Fixture) -> None:
         [sys.executable, str(SCRIPT), "review", "--template", str(template), "--request", str(request)],
         capture_output=True,
         text=True,
-        env={**os.environ, "AGENT_RUNNER_CONFIG": str(fx.tmp / "no-personal.toml")},
     )
 
     assert result.returncode != 0

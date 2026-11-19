@@ -19,7 +19,11 @@ def test_wrapper_fills_only_listed_names(tmp_path: Path) -> None:
         'export OLLAMA_API_KEY="fake-ollama-value"\n'
         'export MESHY_API_KEY="fake-meshy-value"\n'
     )
-    # 個人設定は置かない。雛形の claude-code_ollama_* が OLLAMA_API_KEY を env に持つ。
+    # 廃止された旧設定ファイルがあっても読まない。
+    legacy_dir = home / ".config/agent-runner"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "keys.env").write_text("OPENCODE_GO_API_KEY=fake-keys-env-value\n")
+    # 雛形の claude-code_ollama_* が OLLAMA_API_KEY を env に持つ。
     child = "import json, os; print(json.dumps(dict(os.environ)))"
     completed = subprocess.run(
         [sys.executable, str(WRAPPER), "--", sys.executable, "-c", child],
@@ -32,5 +36,8 @@ def test_wrapper_fills_only_listed_names(tmp_path: Path) -> None:
     assert environment["OLLAMA_API_KEY"] == "fake-ollama-value"
     # どの agent の env にも無い名前は、読み元にあっても子に渡さない。
     assert "MESHY_API_KEY" not in environment
+    # 廃止された旧ファイルの値は、agent の env にある名前でも子に渡さない。
+    assert "OPENCODE_GO_API_KEY" not in environment
     # stderr には補った名前と読み元だけを出し、値は出さない。
     assert "fake-ollama-value" not in completed.stderr
+    assert "fake-keys-env-value" not in completed.stderr

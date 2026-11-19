@@ -158,20 +158,47 @@ WORKSPACE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)" || fa
 readonly WORKSPACE_ROOT
 cd -- "$WORKSPACE_ROOT" || fail "Cannot enter workspace root."
 
-# 汎用の非対話実行器。既存設定（壊れた symlink も含む）は上書きしない。
-# AGENT_RUNNER_CONFIG は個別実行の指定なので、導入時の保存先には使わない。
-place_agent_runner_config() {
-    local config_home="${XDG_CONFIG_HOME:-}"
-    case "$config_home" in
-    /*) ;;
-    *) config_home="${HOME}/.config" ;;
+# #1139 で廃止した個人設定の 2 ファイル（config.toml・keys.env）だけを消す。
+# 壊れた symlink を含むリンク自身だけを対象にし、ディレクトリ本体・参照先・ほかのファイルは触らない。
+remove_retired_agent_runner_files() {
+    local default_dir="${HOME%/}/.config"
+    local -a config_dirs=("$default_dir")
+    local xdg_config_home="${XDG_CONFIG_HOME:-}"
+    case "$xdg_config_home" in
+    /*)
+        while [ "$xdg_config_home" != "/" ] && [ "${xdg_config_home%/}" != "$xdg_config_home" ]; do
+            xdg_config_home="${xdg_config_home%/}"
+        done
+        if [ "$xdg_config_home" != "$default_dir" ]; then
+            config_dirs+=("$xdg_config_home")
+        fi
+        ;;
     esac
-    local config="${config_home}/agent-runner/config.toml"
-    if [ -e "$config" ] || [ -L "$config" ]; then
-        return 0
-    fi
-    mkdir -p "${config_home}/agent-runner" || return 1
-    cp .devcontainer/agent-runner.toml "$config" || return 1
+
+    local config_dir dir name target
+    for config_dir in "${config_dirs[@]}"; do
+        dir="${config_dir%/}/agent-runner"
+        if [ -L "$dir" ]; then
+            printf 'Refusing to inspect symlinked agent-runner directory: %s\n' "$dir" >&2
+            return 1
+        fi
+        if [ ! -d "$dir" ]; then
+            continue
+        fi
+        for name in config.toml keys.env; do
+            target="${dir}/${name}"
+            if [ -L "$target" ] || [ -f "$target" ]; then
+                if ! rm -f -- "${target:?}"; then
+                    printf 'Failed to remove retired agent-runner file: %s\n' "$target" >&2
+                    return 1
+                fi
+                printf 'Removed retired agent-runner file: %s\n' "$target"
+            elif [ -e "$target" ]; then
+                printf 'Refusing to remove non-file retired agent-runner path: %s\n' "$target" >&2
+                return 1
+            fi
+        done
+    done
 }
 step "Ensuring user-writable directories under ~"
 # bind mount target の中間ディレクトリ（~/.local/share 等）と target 自体は、
@@ -198,8 +225,8 @@ for dir in \
     fi
 done
 
-if ! place_agent_runner_config; then
-    fail "Failed to place the agent-runner config."
+if ! remove_retired_agent_runner_files; then
+    fail "Failed to remove the retired agent-runner files."
 fi
 
 step "Rewriting the apt sources to HTTPS and updating the package index"
