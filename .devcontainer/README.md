@@ -878,8 +878,10 @@ issue-to-pr は、Plan の Task を workflow `issue` の role `implement` に割
 雛形の既定は `self` で、issue-to-pr を実行しているセッション（司令塔）が自分で実装し、runner を起動しない。
 
 - 外部の担当に任せる: その回だけなら `/issue-to-pr #123 --implement claude-code_sonnet_xhigh` のように指定する（`fallback` は保つ）。
-  いつも使う構成を変えるなら、雛形 `.devcontainer/agent-runner.toml` の `[workflows.issue.assignments.implement]` の `agents` を PR で書き換える（またはその設定ファイルを `--template` に渡す）。`agents` は 1 つだけ書ける。
+  いつも使う構成を変えるなら、雛形 `.devcontainer/agent-runner.toml` の `[workflows.issue.assignments.implement]` の `agents` を PR で書き換える。`agents` は 1 つだけ書ける。
 - `--implement self` は雛形の既定と同じで、司令塔が自分で実装する。
+
+`/issue-to-pr` の `--template` は、`--merge` と一緒のときだけ受け付けるループ用オプションで、PR 修正ループ（`loop.py` の `check-options` と `start`）にだけ渡り、この節と次の 2 節（Spec レビュー・設計レビュー）の担当には効かない（`--merge` が無いと拒否される）。
 
 ```toml
 [workflows.issue.assignments.implement]
@@ -899,8 +901,8 @@ issue-to-pr は、引数 `--spec-review AGENT` を書いた run でだけ、Spec
   Plan の実装の担当（`--implement`）、PR 修正ループのレビュアー・修正の担当（`--assign`）とは別に選ぶ
 
 雛形に `[workflows.issue.assignments.spec-review]` の割り当ては無い（`[roles.spec-review]` だけがある）。
-雛形や `--template` の設定にこの節を書いても、それだけでは Spec レビューは有効にならない。
-いつも使う構成として外部 agent の代わりの候補（`fallback`）を使うときは、雛形のこの節を PR で追加し（または `--template` の設定に書き）、`agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
+雛形にこの節を書いても、それだけでは Spec レビューは有効にならない。
+いつも使う構成として外部 agent の代わりの候補（`fallback`）を使うときは、雛形のこの節を PR で追加し、`agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
 `agents` は `--spec-review` の値で置き換わるが、省けない。
 
 ```toml
@@ -929,8 +931,8 @@ issue-to-pr は、引数 `--design-review AGENT` を書いた run でだけ、Sp
   `--spec-review`、Plan の実装の担当（`--implement`）、PR 修正ループのレビュアー・修正の担当（`--assign`）とは別に選ぶ
 
 雛形に `[workflows.issue.assignments.design-review]` の割り当ては無い（`[roles.design-review]` だけがある）。
-雛形や `--template` の設定にこの節を書いても、それだけでは設計レビューは有効にならない。
-いつも使う構成として外部 agent の代わりの候補（`fallback`）を使うときは、雛形のこの節を PR で追加し（または `--template` の設定に書き）、`agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
+雛形にこの節を書いても、それだけでは設計レビューは有効にならない。
+いつも使う構成として外部 agent の代わりの候補（`fallback`）を使うときは、雛形のこの節を PR で追加し、`agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
 `agents` は `--design-review` の値で置き換わるが、省けない。
 
 ```toml
