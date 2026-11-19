@@ -234,66 +234,38 @@ def test_protected_unavailable_before_is_not_reclassified_after_removal(tmp_path
     assert workspace.blocks_acceptance(finding)
 
 
-# Other sessions change and clean up their own worktrees while a run is going (#756). Only the
-# checkout given to the run and the main worktree may block it; a checkout that vanished while
-# still registered stays unauditable (#647). The workspace has the real shape: an origin/main
-# detached main worktree with linked worktrees beside it.
+# Other sessions change and clean up their own worktrees while a run is going (#756, #1099).
+# The main worktree is not audited when it is not the target; the target's content changes are
+# non-blocking observations; a checkout that vanished while still registered stays unauditable
+# (#647) and blocks. The workspace has the real shape: an origin/main detached main worktree
+# with linked worktrees beside it.
 @pytest.mark.parametrize(
-    ("which", "mutation", "kind", "protected"),
+    ("which", "kind", "protected"),
     [
-        ("target", "change", "content_changed", True),
-        ("main", "change", "content_changed", True),
-        ("other", "vanish", "unavailable_after", False),
+        ("target", "content_changed", True),
+        ("other", "unavailable_after", False),
     ],
 )
-def test_audit_protects_only_the_target_and_the_main_worktree(
-    tmp_path: Path, which: str, mutation: str, kind: str, protected: bool
+def test_audit_skips_the_main_worktree_and_blocks_only_unauditable_others(
+    tmp_path: Path, which: str, kind: str, protected: bool
 ) -> None:
     fixture = create_workspace(tmp_path / "case")
     main = fixture.root
     target = create_owned_worktree(main, tmp_path / "対象 checkout\n改行", name="feature")
     other = create_owned_worktree(main, tmp_path / "other session", name="worktree")
     before = snapshot_checkouts(target)
-    checkout = {"target": target, "main": main, "other": other}[which]
-    if mutation == "change":
+    assert str(main) not in before
+    assert str(main) not in before.protected
+    (main / "README.md").write_text("changed by another session\n")
+    checkout = {"target": target, "other": other}[which]
+    if which == "target":
         (checkout / "README.md").write_text("changed by another session\n")
     else:
         shutil.rmtree(checkout)
     [finding] = workspace.audit_checkouts(before)
     assert (finding.path, finding.kind, finding.protected) == (str(checkout), kind, protected)
-    assert workspace.blocks_acceptance(finding) is (protected or kind == "unavailable_after")
-
-
-def test_local_commit_in_protected_main_blocks_acceptance(tmp_path: Path) -> None:
-    fixture = create_workspace(tmp_path / "case")
-    main = fixture.root
-    target = create_owned_worktree(main, tmp_path / "target", name="feature")
-    before = snapshot_checkouts(target)
-    (main / "README.md").write_text("worker edit\n")
-    git(main, "commit", "-qam", "worker commit")
-    [finding] = workspace.audit_checkouts(before)
-    assert finding.path == str(main)
-    assert workspace.blocks_acceptance(finding)
-
-
-def test_moved_main_with_hidden_tracked_edit_still_blocks(tmp_path: Path) -> None:
-    fixture = create_workspace(tmp_path / "case")
-    main = fixture.root
-    target = create_owned_worktree(main, tmp_path / "target", name="feature")
-    prep = create_owned_worktree(main, tmp_path / "prep", name="next")
-    (prep / "README.md").write_text("next commit\n")
-    git(prep, "commit", "-qam", "next")
-    commit = git(prep, "rev-parse", "HEAD")
-    git(prep, "push", "origin", "HEAD:main")
-    git(main, "fetch", "origin", "main")
-    before = snapshot_checkouts(target)
-    git(main, "checkout", "-q", "--detach", commit)
-    [clean_movement] = workspace.audit_checkouts(before)
-    assert not workspace.blocks_acceptance(clean_movement)
-    git(main, "update-index", "--assume-unchanged", "README.md")
-    (main / "README.md").write_text("hidden edit\n")
-    findings = workspace.audit_checkouts(before)
-    assert any(f.path == str(main) and workspace.blocks_acceptance(f) for f in findings)
+    assert finding.target is (which == "target")
+    assert workspace.blocks_acceptance(finding) is (kind == "unavailable_after")
 
 
 # Without the registrations after the run, a vanished checkout cannot be told apart from a
@@ -325,8 +297,8 @@ def test_target_given_through_a_symlink_is_protected(tmp_path: Path) -> None:
     before = snapshot_checkouts(link)
     (target / "README.md").write_text("changed through the link\n")
     [finding] = workspace.audit_checkouts(before)
-    assert (finding.path, finding.protected) == (str(target), True)
-    assert workspace.blocks_acceptance(finding)
+    assert (finding.path, finding.protected, finding.target) == (str(target), True, True)
+    assert not workspace.blocks_acceptance(finding)
 
 
 # Without a known target (a bare repository has no checkout of its own), protect every checkout.
@@ -338,6 +310,10 @@ def test_unidentified_target_protects_every_checkout(repository: Path, tmp_path:
     (linked / "tracked.txt").write_text("changed")
     [finding] = workspace.audit_checkouts(before)
     assert (finding.path, finding.kind, finding.protected) == (str(linked), "content_changed", True)
+    assert not workspace.blocks_acceptance(finding)
+    (linked / ".git").write_text(f"gitdir: {tmp_path / 'absent'}\n")
+    [finding] = workspace.audit_checkouts(before)
+    assert (finding.path, finding.kind, finding.protected) == (str(linked), "unavailable_after", True)
     assert workspace.blocks_acceptance(finding)
 
 

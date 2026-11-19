@@ -451,8 +451,9 @@ def read_dispatch(run_dir: Path) -> dict[str, Any]:
 def check_batch(batch: Mapping[str, Any]) -> None:
     """停止確認前には保存先も読み直さない。
 
-    runner が保護しない checkout の内容の変化・登録ごとの回収（ほかのセッションの worktree）は理由にしない。
-    判定は runner と同じ ``blocks_acceptance``。
+    対象の checkout の内容の変化・回収や、runner が保護しない checkout の変化・登録ごとの回収
+    （ほかのセッションの worktree）は理由にしない。判定は runner と同じ ``blocks_acceptance`` で、
+    識別した対象以外の監査できない登録だけを受け取りを止める理由にする。
     """
     if batch.get("state") != "success":
         raise AcceptError(f"batch state is {batch.get('state')}, not success")
@@ -466,10 +467,8 @@ def check_batch(batch: Mapping[str, Any]) -> None:
         diagnostics = [CheckoutAudit.model_validate(item) for item in cast(list[object], raw_diagnostics)]
     except ValidationError:
         raise AcceptError("invalid checkout audit diagnostics") from None
-    if any(item.kind in {"unavailable_before", "unavailable_after"} for item in diagnostics):
-        raise AcceptError("a checkout registered before the run cannot be audited; see batch.checkout_audit")
     if any(blocks_acceptance(item) for item in diagnostics) or batch.get("outside_changes"):
-        raise AcceptError("a checkout that the run protects was changed or removed; see batch.checkout_audit")
+        raise AcceptError("a checkout registered before the run cannot be audited; see batch.checkout_audit")
 
 
 def final_payload(batch: Mapping[str, Any]) -> dict[str, Any]:

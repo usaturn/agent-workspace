@@ -5,10 +5,12 @@ Audits cover HEAD, index entries, tracked files and nonignored untracked files
 referents, and arbitrary directories outside registered checkouts are outside
 this boundary. A changed fingerprint is evidence of change, not attribution.
 
-A run protects the checkout it was given and the repository's main worktree.
-Changes there, and registrations that cannot be audited, count against the run;
-a proven clean detached main HEAD movement to origin/main's history is non-blocking.
-Content changes in other registered checkouts and their removal are also reported without blocking.
+A run audits the checkout it was given (the target). The repository's main
+worktree is not audited when it is not the target; when the target cannot be
+identified (a bare repository), every registered checkout is protected.
+Only registrations that cannot be audited block acceptance, and only when they
+are not the identified target. Content changes and removals, including the
+target's, and the target's own audit failures are non-blocking observations.
 
 A non-protected registration whose path is absent is recorded as absent at the
 start; still absent after the run it reports no finding, while a path that has
@@ -54,8 +56,10 @@ class WorkspaceError(Exception):
 class CheckoutSnapshot(dict[str, str | None]):
     """Keep the historical mapping API while preserving checkout-local diagnostics.
 
-    protected holds the registered paths the run protects. common_dir lists the
-    registrations again after the run, even when the given checkout is gone.
+    protected holds the registered paths the run protects: the target, or every
+    registration when the target is unknown. The main worktree is not listed at
+    all when it is not the target. common_dir lists the registrations again after
+    the run, even when the given checkout is gone.
     A value is a fingerprint, None for an unreadable checkout, or the ``_ABSENT``
     marker for a non-protected registration whose path was missing at the start.
     """
@@ -66,9 +70,7 @@ class CheckoutSnapshot(dict[str, str | None]):
         self.flags: dict[str, tuple[bool, bool]] = {}
         self.protected: set[str] = set()
         self.common_dir = common_dir
-        self.main: str | None = None
         self.target: str | None = None
-        self.clean_main_head: str | None = None
 
 
 class CheckoutAuditError(Exception):
@@ -217,109 +219,20 @@ def _fingerprint(checkout: Path) -> str:
             elif stat.S_ISREG(mode):
                 # Stream content; timestamps and porcelain status are insufficient.
                 content = hashlib.sha256()
-                with path.open("rb") as stream:
-                    while chunk := stream.read(65536):
-                        content.update(chunk)
+                try:
+                    with path.open("rb") as stream:
+                        while chunk := stream.read(65536):
+                            content.update(chunk)
+                except FileNotFoundError, NotADirectoryError:
+                    # Vanished between lstat and open: a content change, like a missing lstat.
+                    add(b"missing")
+                    continue
                 add(content.digest())
             elif stat.S_ISDIR(mode) and (path / ".git").exists():
                 add(_fingerprint(path).encode())
     except OSError:
         raise WorkspaceError("filesystem_unavailable") from None
     return digest.hexdigest()
-
-
-def _clean_detached_head(checkout: Path, fingerprint: str) -> str | None:
-    """Prove a stable, raw HEAD match without refreshing or writing the index.
-
-    Unsupported modes, filters, sparse checkouts and submodules fail closed. Raw
-    comparison deliberately avoids Git's status shortcuts and clean filters.
-    """
-    try:
-        head = resolve_revision(checkout)
-        if _git(checkout, "rev-parse", "--abbrev-ref", "HEAD").strip() != b"HEAD":
-            return None
-        index = _git(checkout, "ls-files", "--stage", "-z")
-        tree = _git(checkout, "ls-tree", "-r", "-z", "--full-tree", head)
-        entries: dict[bytes, tuple[bytes, bytes]] = {}
-        for entry in tree.split(b"\0"):
-            if not entry:
-                continue
-            header, name = entry.split(b"\t", 1)
-            mode, kind, oid = header.split(b" ")
-            if kind != b"blob" or mode not in (b"100644", b"100755", b"120000"):
-                return None
-            entries[name] = (mode, oid)
-        staged: dict[bytes, tuple[bytes, bytes]] = {}
-        for entry in index.split(b"\0"):
-            if not entry:
-                continue
-            header, name = entry.split(b"\t", 1)
-            mode, oid, stage = header.split(b" ")
-            if stage != b"0" or name in staged:
-                return None
-            staged[name] = (mode, oid)
-        flags = _git(checkout, "ls-files", "-v", "-z")
-        if (
-            entries != staged
-            or any(not entry.startswith(b"H ") for entry in flags.split(b"\0") if entry)
-            or _git(checkout, "ls-files", "--others", "--exclude-standard", "-z")
-        ):
-            return None
-        for name, (mode, oid) in entries.items():
-            relative = Path(os.fsdecode(name))
-            parent = checkout
-            for part in relative.parts[:-1]:
-                parent /= part
-                if parent.is_symlink():
-                    return None
-            path = checkout / relative
-            info = path.lstat()
-            algorithm = "sha1" if len(oid) == 40 else "sha256" if len(oid) == 64 else ""
-            if not algorithm:
-                return None
-            digest = hashlib.new(algorithm)
-            if mode == b"120000":
-                if not stat.S_ISLNK(info.st_mode):
-                    return None
-                content = os.fsencode(os.readlink(path))
-                digest.update(b"blob " + str(len(content)).encode() + b"\0" + content)
-            else:
-                permissions = 0o755 if mode == b"100755" else 0o644
-                if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != permissions:
-                    return None
-                digest.update(b"blob " + str(info.st_size).encode() + b"\0")
-                with path.open("rb") as stream:
-                    while chunk := stream.read(65536):
-                        digest.update(chunk)
-            if digest.hexdigest().encode() != oid:
-                return None
-        if (
-            resolve_revision(checkout) != head
-            or _git(checkout, "rev-parse", "--abbrev-ref", "HEAD").strip() != b"HEAD"
-        ):
-            return None
-        if (
-            _fingerprint(checkout) != fingerprint
-            or resolve_revision(checkout) != head
-            or _git(checkout, "rev-parse", "--abbrev-ref", "HEAD").strip() != b"HEAD"
-            or _git(checkout, "ls-files", "-v", "-z") != flags
-        ):
-            return None
-        return head
-    except WorkspaceError, OSError, ValueError:
-        # Supplemental evidence is optional; fingerprint failures retain their
-        # existing preflight and audit behavior.
-        return None
-
-
-def _in_origin_main_history(checkout: Path, head: str) -> bool:
-    """Prove the destination is reachable from the current remote-tracking ref."""
-    try:
-        origin_head = resolve_revision(checkout, "refs/remotes/origin/main")
-        _git(checkout, "merge-base", "--is-ancestor", head, origin_head)
-    except WorkspaceError:
-        return False
-    return True
 
 
 def _toplevel(repository: Path) -> str | None:
@@ -355,12 +268,13 @@ def _absent(checkout: Path) -> bool:
 
 
 def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
-    """Fingerprint all registered checkouts, retaining None and safe failure metadata.
+    """Fingerprint registered checkouts, retaining None and safe failure metadata.
 
-    The checkout holding repository and the main worktree (listed first) are protected;
-    when repository has no checkout of its own, every registered checkout is.
-    A non-protected registration whose path is absent is recorded as ``_ABSENT``
-    without fingerprinting or failing.
+    The checkout holding repository (the target) is protected. The main worktree
+    (listed first) is not fingerprinted or protected when it is not the target;
+    when repository has no checkout of its own, every registered checkout is
+    protected. A non-protected registration whose path is absent is recorded as
+    ``_ABSENT`` without fingerprinting or failing.
     """
     records = _git(repository, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00")
     result = CheckoutSnapshot(git_common_dir(repository))
@@ -375,8 +289,8 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
         for field in fields:
             if field.startswith(b"worktree "):
                 path = os.fsdecode(field[len(b"worktree ") :])
-                if index == 0:
-                    result.main = path
+                if index == 0 and target is not None and os.path.realpath(path) != target:
+                    continue
                 protected = target is None or index == 0 or os.path.realpath(path) == target
                 if protected:
                     result.protected.add(path)
@@ -395,17 +309,8 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
                         locked=locked,
                         prunable=prunable,
                         protected=protected,
+                        target=target is not None and os.path.realpath(path) == target,
                     )
-    if (
-        result.main is not None
-        and target is not None
-        and os.path.realpath(result.main) != target
-        and any(os.path.realpath(path) == target for path in result)
-        and result.get(result.main) is not None
-    ):
-        fingerprint = result[result.main]
-        if fingerprint is not None:
-            result.clean_main_head = _clean_detached_head(Path(result.main), fingerprint)
     return result
 
 
@@ -422,9 +327,11 @@ def require_auditable_checkouts(repository: Path) -> CheckoutSnapshot:
     fingerprinted is listed again immediately and then at intervals, because
     another session's ``git worktree remove`` deletes the directory before its
     registration. A registration that disappears within the wait is dropped
-    from the snapshot, as it did not exist when the run started. Protected
-    failures, registrations that remain, and a listing that cannot be read are
-    still rejected.
+    from the snapshot, as it did not exist when the run started. The identified
+    target's own failure never rejects or waits; it stays in the snapshot as an
+    unavailable_before observation with target set. When the target is unknown,
+    protected failures still reject immediately. Registrations that remain and
+    a listing that cannot be read are still rejected.
     """
     try:
         snapshot = snapshot_checkouts(repository)
@@ -434,19 +341,23 @@ def require_auditable_checkouts(repository: Path) -> CheckoutSnapshot:
         ) from None
     if not snapshot.failures:
         return snapshot
-    if any(failure.protected for failure in snapshot.failures.values()):
+    waiting = {path: failure for path, failure in snapshot.failures.items() if not failure.target}
+    if any(failure.protected for failure in waiting.values()):
         _reject_unavailable(snapshot)
+    if not waiting:
+        return snapshot
     deadline = time.monotonic() + _REMOVAL_SETTLE_SECONDS
     while True:
         registered = _registered(snapshot.common_dir) if snapshot.common_dir is not None else None
         if registered is None:
             _reject_unavailable(snapshot)
-        for path in sorted(snapshot.failures):
+        for path in sorted(waiting):
             if path not in registered:
                 del snapshot.failures[path]
+                del waiting[path]
                 snapshot.flags.pop(path, None)
                 snapshot.pop(path, None)
-        if not snapshot.failures:
+        if not waiting:
             return snapshot
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -468,14 +379,18 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
     A non-protected registration recorded as absent reports no finding while the
     path stays absent; a path that has appeared is a content change, or the usual
     unreadable outcome when it still cannot be fingerprinted.
+    Findings about the identified target carry target=True; with blocks_acceptance
+    they are observations, not acceptance blockers.
     """
     snapshot = before if isinstance(before, CheckoutSnapshot) else None
+    target = snapshot.target if snapshot is not None else None
     findings: list[CheckoutAudit] = []
     unreadable: list[CheckoutAudit] = []
     missing_before: list[CheckoutAudit] = []
     for path, fingerprint in sorted(before.items()):
         locked, prunable = snapshot.flags.get(path, (False, False)) if snapshot is not None else (False, False)
         protected = snapshot is None or path in snapshot.protected
+        is_target = target is not None and os.path.realpath(path) == target
         if fingerprint is None:
             failure = snapshot.failures.get(path) if snapshot is not None else None
             finding = failure or CheckoutAudit(
@@ -499,31 +414,20 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
                     locked=locked,
                     prunable=prunable,
                     protected=protected,
+                    target=is_target,
                 )
             )
         else:
             if current != fingerprint:
-                moved = False
-                if snapshot is not None and path == snapshot.main and snapshot.clean_main_head is not None:
-                    head = _clean_detached_head(Path(path), current)
-                    registered = _registered(snapshot.common_dir) if snapshot.common_dir else None
-                    moved = (
-                        head is not None
-                        and head != snapshot.clean_main_head
-                        and _in_origin_main_history(Path(path), head)
-                        and registered is not None
-                        and path in registered
-                        and snapshot.target is not None
-                        and any(os.path.realpath(item) == snapshot.target for item in registered)
-                    )
                 findings.append(
                     CheckoutAudit(
                         path=path,
-                        kind="head_moved" if moved else "content_changed",
-                        reason="head_moved" if moved else "content_changed",
+                        kind="content_changed",
+                        reason="content_changed",
                         locked=locked,
                         prunable=prunable,
                         protected=protected,
+                        target=is_target,
                     )
                 )
     if unreadable or missing_before:
@@ -542,13 +446,12 @@ def audit_checkouts(before: dict[str, str | None]) -> list[CheckoutAudit]:
 def blocks_acceptance(finding: CheckoutAudit) -> bool:
     """Whether strict consumers reject a run on this finding.
 
-    A proven clean detached main HEAD movement to origin/main's history is non-blocking despite protection.
-    Otherwise protected findings and unauditable registrations block acceptance;
-    changes or removal of another checkout do not.
+    Only registrations that cannot be audited block acceptance, and only when
+    they are not the identified target. Content changes, removals, and the
+    target's own audit failures are non-blocking observations; consumers that
+    import results verify the target's state separately.
     """
-    return finding.kind != "head_moved" and (
-        finding.protected or finding.kind in ("unavailable_before", "unavailable_after")
-    )
+    return finding.kind in ("unavailable_before", "unavailable_after") and not finding.target
 
 
 def changed_checkouts(before: dict[str, str | None]) -> list[str]:

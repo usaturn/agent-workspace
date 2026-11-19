@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -137,7 +139,7 @@ def budget(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 class Fixture:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, feature_name: str = "feature") -> None:
         self.tmp = tmp_path
         self.main = tmp_path / "repo"
         self.main.mkdir()
@@ -150,7 +152,7 @@ class Fixture:
             path.write_text(content, encoding="utf-8")
         git(self.main, "add", "-A")
         git(self.main, "commit", "-qm", "base")
-        self.feature = tmp_path / "feature"
+        self.feature = tmp_path / feature_name
         git(self.main, "worktree", "add", "-q", "-b", "feature", str(self.feature))
         self.revision = git(self.feature, "rev-parse", "HEAD")
         self.output = tmp_path / "output"
@@ -258,13 +260,44 @@ def test_reported_commit_other_than_head_is_rejected(fx: Fixture) -> None:
     assert fx.run(fx.scenario("a", done(commit="HEAD~1"), steps=steps))["verdict"] == "rejected"
 
 
-def test_change_in_the_main_worktree_is_rejected(fx: Fixture) -> None:
-    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT, {"kind": "outside", "path": str(fx.main / "stray.txt")}])
+def test_changes_in_the_main_worktree_do_not_reject_the_task(fx: Fixture) -> None:
+    # 対象でない main worktree への未追跡・追跡・index・commit の変化は拒否の理由にしない（#1099）
+    agent = fx.scenario(
+        "a",
+        done(),
+        steps=[
+            WRITE_A,
+            COMMIT,
+            {"kind": "outside", "path": str(fx.main / "stray.txt")},
+            {"kind": "delete", "path": str(fx.main / "stray.txt")},
+            {"kind": "outside", "path": str(fx.main / "docs/x.md")},
+            {"kind": "git", "args": ["-C", str(fx.main), "add", "docs/x.md"]},
+            {"kind": "git", "args": ["-C", str(fx.main), "commit", "-qm", "outside"]},
+        ],
+    )
 
     summary = fx.run(agent)
 
+    assert summary["verdict"] == "importable"
+    assert summary["outside_changes"] == []
+
+
+def test_disappeared_registration_outside_the_target_rejects_the_task(fx: Fixture) -> None:
+    # 対象でない登録が担当の実行中に消えたら、監査できない登録として assess が拒否する（#1099）
+    from tools.agent_runner.workspace import create_worktree
+
+    external = create_worktree(fx.feature, "HEAD", fx.tmp / "external")
+
+    class Disappearing(FakeAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            shutil.rmtree(external)
+            return super().collect(context, stdout_path, stderr_path)
+
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT])
+    summary = mod.run(fx.config(agent), fx.request(), fx.output, adapter_loader=Disappearing())
+
     assert summary["verdict"] == "rejected"
-    assert str(fx.main) in summary["outside_changes"]
+    assert summary["outside_changes"] == [str(external)]
 
 
 def test_blocked_asks_for_retry(fx: Fixture) -> None:
@@ -575,3 +608,260 @@ def test_preparation_diagnostic_survives_cleanup(fx: Fixture) -> None:
     record_text = Path(cleaned["task_record"]).read_text(encoding="utf-8")
     assert json.loads(record_text)["summary"]["attempts"][0]["preparation_diagnostic"] == before
     assert PREP_SENTINEL not in record_text
+
+
+# --- isolate と accept の隔離（#1099） ------------------------------------------------------------------------------
+
+
+def tree_bytes(root: Path) -> dict[str, bytes]:
+    """作業ツリーの全ファイル（ignore されたファイルを含む）の内容。.git は除く。"""
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and ".git" not in path.relative_to(root).parts
+    }
+
+
+def current_branch(repo: Path) -> str | None:
+    result = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"], capture_output=True, check=False)
+    return os.fsdecode(result.stdout).strip() if result.returncode == 0 else None
+
+
+def lock_reason(repo: Path, worktree: Path) -> str | None:
+    """git worktree list --porcelain -z から worktree のロックの理由を読む（ロック無しは None）。"""
+    raw = subprocess.check_output(["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"])
+    for record in raw.split(b"\x00\x00"):
+        fields = record.split(b"\x00")
+        if os.fsencode(f"worktree {worktree}") not in fields:
+            continue
+        for field in fields:
+            if field == b"locked":
+                return ""
+            if field.startswith(b"locked "):
+                return os.fsdecode(field[len(b"locked ") :])
+        return None
+    return None
+
+
+def external_refs(repo: Path) -> dict[str, str]:
+    output = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/agent-external/")
+    return dict(line.split(" ", 1) for line in output.splitlines())
+
+
+def test_accept_isolates_external_changes_and_imports_only_the_task(tmp_path: Path) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), fx.request(branch="feature"))
+    feature = fx.feature
+    # B への外部の commit 2 つ（1 つ目は別の branch との衝突の元になる）
+    (feature / "src/a.py").write_text("a = 2\n", encoding="utf-8")
+    git(feature, "add", "src/a.py")
+    git(feature, "commit", "-qm", "external 1")
+    (feature / "external.txt").write_text("external\n", encoding="utf-8")
+    git(feature, "add", "external.txt")
+    git(feature, "commit", "-qm", "external 2")
+    external_tip = git(feature, "rev-parse", "HEAD")
+    git(feature, "branch", "side", fx.revision)
+    git(feature, "checkout", "-q", "side")
+    (feature / "src/a.py").write_text("a = 3\n", encoding="utf-8")
+    git(feature, "add", "src/a.py")
+    git(feature, "commit", "-qm", "side")
+    git(feature, "checkout", "-q", "feature")
+    # 別の branch との衝突の merge を途中で止める（unmerged の index）
+    merge = subprocess.run(["git", "-C", str(feature), "merge", "side"], capture_output=True, check=False)
+    assert merge.returncode != 0
+    assert git(feature, "ls-files", "-u")
+    # 追跡ファイルの編集と、別の内容の git add（index と作業ツリーの食い違い）
+    (feature / "docs/x.md").write_text("staged\n", encoding="utf-8")
+    git(feature, "add", "docs/x.md")
+    (feature / "docs/x.md").write_text("worktree\n", encoding="utf-8")
+    # 名前に空白・改行・非 ASCII を含む未追跡ファイルと、ignore されたファイル
+    untracked = "un tracked-é\nfile.txt"
+    (feature / untracked).write_text("untracked\n", encoding="utf-8")
+    (feature / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    (feature / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+    before_tree = tree_bytes(feature)
+    before_index = git(feature, "ls-files", "-s")
+
+    accepted = mod.accept(fx.output)
+
+    isolated = Path(accepted["worktree"])
+    assert isolated == feature.parent / f"{feature.name}-2"
+    assert git(isolated, "rev-parse", "HEAD") == accepted["commit"]
+    assert git(isolated, "rev-list", f"{fx.revision}..HEAD").splitlines() == [accepted["commit"]]
+    # 外部の変更（ignore されたファイルを含む）は 1 バイトも変わらず、index もそのまま残る
+    assert tree_bytes(feature) == before_tree
+    assert git(feature, "ls-files", "-s") == before_index
+    assert git(feature, "rev-parse", "HEAD") == external_tip
+    assert current_branch(feature) is None
+    assert lock_reason(fx.main, feature) is not None
+    refs = external_refs(fx.main)
+    assert any(ref.endswith("/branch") and commit == external_tip for ref, commit in refs.items())
+    assert untracked in accepted["isolation"]["dirty_paths"]
+
+
+def test_isolate_does_not_take_a_branch_checked_out_elsewhere(tmp_path: Path) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), fx.request(branch="feature"))
+    feature = fx.feature
+    (feature / "external.txt").write_text("external\n", encoding="utf-8")
+    git(feature, "add", "external.txt")
+    git(feature, "commit", "-qm", "external")
+    git(feature, "checkout", "-q", "--detach")
+    # <W の名前>-2 の名前で、A でない commit を checkout した別の worktree
+    other = feature.parent / f"{feature.name}-2"
+    git(fx.main, "worktree", "add", "-q", str(other), "feature")
+    before_tip = git(fx.main, "rev-parse", "refs/heads/feature")
+    before_heads = (git(feature, "rev-parse", "HEAD"), git(other, "rev-parse", "HEAD"))
+    before_list = git(fx.main, "worktree", "list", "--porcelain")
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.main, "rev-parse", "refs/heads/feature") == before_tip
+    assert (git(feature, "rev-parse", "HEAD"), git(other, "rev-parse", "HEAD")) == before_heads
+    assert lock_reason(fx.main, feature) is None
+    assert lock_reason(fx.main, other) is None
+    assert external_refs(fx.main) == {}
+    assert git(fx.main, "worktree", "list", "--porcelain") == before_list
+
+
+def test_accept_does_not_touch_the_main_worktree(tmp_path: Path) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), fx.request(branch="feature"))
+    task = fx.output / "task.json"
+    record = json.loads(task.read_text(encoding="utf-8"))
+    record["request"]["repository"] = str(fx.main)
+    task.write_text(json.dumps(record), encoding="utf-8")
+    # main worktree を「HEAD が A・branch が B・clean」（ずれの無い経路）にする。
+    # B がほかの worktree で checkout されていることによる拒否で、0 の検査の外れを隠さない
+    git(fx.feature, "checkout", "-q", "--detach")
+    git(fx.main, "checkout", "-q", "feature")
+    before_head = git(fx.main, "rev-parse", "HEAD")
+    before_refs = git(fx.main, "for-each-ref", "refs/heads/")
+    before_list = git(fx.main, "worktree", "list", "--porcelain")
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.main, "rev-parse", "HEAD") == before_head
+    assert lock_reason(fx.main, fx.main) is None
+    assert git(fx.main, "for-each-ref", "refs/heads/") == before_refs
+    assert git(fx.main, "worktree", "list", "--porcelain") == before_list
+    assert external_refs(fx.main) == {}
+
+
+def test_isolate_refuses_the_default_branch(tmp_path: Path) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), fx.request(branch="feature"))
+    task = fx.output / "task.json"
+    record = json.loads(task.read_text(encoding="utf-8"))
+    record["request"]["branch"] = "main"
+    task.write_text(json.dumps(record), encoding="utf-8")
+    # 動作環境どおり main worktree を detached にし、ローカルの main がどこにも checkout されていない状態にする
+    git(fx.main, "checkout", "-q", "--detach")
+    before_main = git(fx.main, "rev-parse", "refs/heads/main")
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.main, "rev-parse", "refs/heads/main") == before_main
+    assert external_refs(fx.main) == {}
+
+
+def test_accept_continues_after_the_worktree_was_removed(tmp_path: Path) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), fx.request(branch="feature"))
+    feature = fx.feature
+    (feature / "external.txt").write_text("external\n", encoding="utf-8")
+    git(feature, "add", "external.txt")
+    git(feature, "commit", "-qm", "external")
+    external_tip = git(feature, "rev-parse", "HEAD")
+    git(fx.main, "worktree", "remove", "--force", str(feature))
+
+    accepted = mod.accept(fx.output)
+
+    isolated = Path(accepted["worktree"])
+    assert isolated == feature.parent / f"{feature.name}-2"
+    assert git(isolated, "rev-parse", "HEAD") == accepted["commit"]
+    assert git(isolated, "rev-list", f"{fx.revision}..HEAD").splitlines() == [accepted["commit"]]
+    refs = external_refs(fx.main)
+    assert any(ref.endswith("/branch") and commit == external_tip for ref, commit in refs.items())
+    assert accepted["isolation"]["previous_removed"] is True
+
+
+def test_accept_after_acceptance_moves_nothing(tmp_path: Path) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), fx.request(branch="feature"))
+    first = mod.accept(fx.output)
+    feature = fx.feature
+    before_head = git(feature, "rev-parse", "HEAD")
+    before_list = git(fx.main, "worktree", "list", "--porcelain")
+    accept_file = fx.output / "accept.json"
+    before_accept = accept_file.read_text(encoding="utf-8")
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(feature, "rev-parse", "HEAD") == before_head == first["commit"]
+    assert current_branch(feature) == "refs/heads/feature"
+    assert lock_reason(fx.main, feature) is None
+    assert git(fx.main, "worktree", "list", "--porcelain") == before_list
+    assert accept_file.read_text(encoding="utf-8") == before_accept
+
+
+def test_isolate_session_keeps_the_commits_this_run_accepted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    session = tmp_path / "agents" / "issue-1099-implement.session"
+    session.mkdir(parents=True)
+    spec = tmp_path / "spec.md"
+    plan = tmp_path / "plan.md"
+    spec.write_text("# Spec\n", encoding="utf-8")
+    plan.write_text("# Plan\n", encoding="utf-8")
+    (session / "plan.json").write_text(
+        json.dumps(
+            {
+                "repository": "usaturn/agent-workspace",
+                "issue": 1099,
+                "worktree": str(fx.feature),
+                "branch": "feature",
+                "spec": str(spec),
+                "plan": str(plan),
+                "base": fx.revision,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # 2 つの Task を順に run・accept・cleanup する（TASK_RECORD は実装セッションの直下に残る）
+    for number, (path, content) in enumerate((("src/a.py", "a = 2\n"), ("docs/x.md", "x2\n")), start=1):
+        run_dir = session / f"task-{number}-attempt-1"
+        request = fx.request(
+            revision=git(fx.feature, "rev-parse", "HEAD"),
+            task=f"Task {number}: {path} を直す",
+            allowed_files=[path],
+            branch="feature",
+        )
+        agent = fx.scenario(
+            f"a{number}", done(files=[path]), steps=[{"kind": "write", "path": path, "content": content}, COMMIT]
+        )
+        mod.run(fx.config(agent), request, run_dir, adapter_loader=FakeAdapter())
+        mod.accept(run_dir)
+        mod.cleanup(run_dir)
+    before_head = git(fx.feature, "rev-parse", "HEAD")
+    before_branch = current_branch(fx.feature)
+    before_list = git(fx.main, "worktree", "list", "--porcelain")
+
+    code = mod.main(["isolate", "--implement-session", str(session), "--git-root", str(fx.main)])
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    # 採用した SHA は取り込んだ 2 つの commit の先端。base のままだとこの run の commit を外部として外してしまう
+    assert payload["adopted"] == before_head
+    assert payload["isolated"] is False
+    assert payload["worktree"] == str(fx.feature)
+    assert git(fx.feature, "rev-parse", "HEAD") == before_head
+    assert current_branch(fx.feature) == before_branch
+    assert external_refs(fx.main) == {}
+    assert git(fx.main, "worktree", "list", "--porcelain") == before_list

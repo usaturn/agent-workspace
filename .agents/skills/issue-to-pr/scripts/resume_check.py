@@ -4,6 +4,8 @@ The helper only reads GitHub and Git. It never fetches, merges, creates a worktr
 file. ``check`` prints one JSON object and exits 0 when it can decide, or exits 2 with a reason on stderr when it
 cannot decide (bad arguments, a closed Issue or Pull Request, a board child, or a Git/GitHub failure).
 ``--state-root`` の TASK_RECORD を読み（書かない）、accept の連鎖で確かめた commit のある worktree を候補にする。
+外部の変更を残すために隔離した worktree（``agent-external:`` のロック）は資源・候補に数えず、reasons に隔離した
+worktree として書く（Issue #1099 の Spec 5.4）。
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 ROOT = Path(__file__).resolve().parents[4]
 RUN_RECORD = Path(__file__).resolve().parent / "run_record.py"
 IMPLEMENT_TASK = Path(__file__).resolve().parent / "implement_task.py"
+WORKTREE_ISOLATION = Path(__file__).resolve().parent / "worktree_isolation.py"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -51,6 +54,7 @@ def _load_module(name: str, path: Path) -> ModuleType:
 
 run_record: Any = _load_module("issue_to_pr_run_record_for_resume_check", RUN_RECORD)
 implement_task: Any = _load_module("issue_to_pr_implement_task_for_resume_check", IMPLEMENT_TASK)
+worktree_isolation: Any = _load_module("issue_to_pr_worktree_isolation_for_resume_check", WORKTREE_ISOLATION)
 fmt: Any = run_record.fmt
 
 
@@ -188,6 +192,8 @@ class Enumeration:
     local_resources: dict[str, Resource] = field(default_factory=dict[str, Resource])
     remote_branches: dict[str, str] = field(default_factory=dict[str, str])
     claim_sha: str | None = None
+    # 外部の変更を残すために隔離した worktree（資源・候補に数えない）
+    isolated: list[str] = field(default_factory=list[str])
 
 
 def _failure_detail(result: subprocess.CompletedProcess[str]) -> str:
@@ -335,26 +341,6 @@ def _read_records(repository: str, number: int) -> RecordView:
     )
 
 
-def _worktree_values(raw: str) -> list[tuple[Path, str | None, str | None]]:
-    entries: list[tuple[Path, str | None, str | None]] = []
-    values: dict[str, str] = {}
-
-    def flush() -> None:
-        path = values.get("worktree")
-        if path is not None:
-            entries.append((Path(path), values.get("HEAD"), values.get("branch")))
-
-    for line in raw.splitlines():
-        if not line:
-            flush()
-            values = {}
-            continue
-        key, _, value = line.partition(" ")
-        values[key] = value
-    flush()
-    return entries
-
-
 def _refs(checkout: Path, prefix: str) -> dict[str, str]:
     output = _git(checkout, "for-each-ref", "--format=%(refname)%09%(objectname)", prefix).stdout
     refs: dict[str, str] = {}
@@ -369,17 +355,24 @@ def _enumerate(checkout: Path, number: int) -> Enumeration:
     pattern = re.compile(rf"(?<![0-9A-Za-z])issue-{number}(?![0-9])")
     target = checkout.resolve()
     enumeration = Enumeration()
-    raw = _git(checkout, "worktree", "list", "--porcelain").stdout
-    for path, head, branch_ref in _worktree_values(raw):
-        physical = path.resolve()
+    try:
+        entries = worktree_isolation.list_worktrees(checkout)
+    except OSError, subprocess.SubprocessError:
+        raise Failure("worktree の一覧を読めませんでした") from None
+    for entry in entries:
+        physical = entry.path.resolve()
         if physical == target:
             continue
-        branch = branch_ref.removeprefix(LOCAL_BRANCH_PREFIX) if branch_ref is not None else None
+        branch = entry.branch.removeprefix(LOCAL_BRANCH_PREFIX) if entry.branch is not None else None
         if not (pattern.search(physical.name) or (branch is not None and pattern.search(branch))):
             continue
-        resource = Resource(kind="worktree", name=str(physical), branch=branch, head=head)
+        # 隔離した worktree は detached・dirty でも stop の理由にしない（Spec 5.4）
+        if entry.locked is not None and entry.locked.startswith(worktree_isolation.LOCK_PREFIX):
+            enumeration.isolated.append(str(physical))
+            continue
+        resource = Resource(kind="worktree", name=str(physical), branch=branch, head=entry.head)
         enumeration.resources.append(resource)
-        enumeration.worktrees.append(WorktreeEntry(path=physical, head=head, branch=branch, resource=resource))
+        enumeration.worktrees.append(WorktreeEntry(path=physical, head=entry.head, branch=branch, resource=resource))
 
     for ref, sha in _refs(checkout, LOCAL_BRANCH_PREFIX).items():
         branch = ref.removeprefix(LOCAL_BRANCH_PREFIX)
@@ -749,6 +742,8 @@ def _run_check(args: argparse.Namespace) -> Report:
             reasons.append(
                 f"資源 {entry.resource.name} の commit を TASK_RECORD の連鎖で確かめられません: {entry.chain_error}"
             )
+    for path in enumeration.isolated:
+        reasons.append(f"外部の変更を残すために隔離した worktree: {path}")
 
     selected: Selected | None = None
     dropped: list[Dropped] = []

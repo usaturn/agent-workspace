@@ -62,7 +62,7 @@ issue-to-pr の run では、取り込み（merge）を始める前に、残り�
 
 親の main worktree・登録された clone・レビュー用の detached worktree では merge しない。
 
-- **issue-to-pr の run**: その run の feature worktree を使う。
+- **issue-to-pr の run**: その run の feature worktree を使う。取り込みの前に、`implement_task.py isolate --repository <feature worktree> --adopted <PR の HEAD（headRefOid）> --branch <headRefName> --git-root <対象の checkout（TARGET_ROOT）>` で採用した SHA と照合し、出力の `worktree` を作業する worktree にする（ずれが無ければ今の worktree のまま。外部の変更は隔離して残す）。`--adopted` の PR の HEAD は `PUSHED_SHA` と一致することを確かめた値である。隔離に失敗したら（exit 1）安全境界として止まる。単独起動ではこの照合を行わない。helper は issue-to-pr の `.agents/skills/issue-to-pr/scripts/implement_task.py`（親の main worktree）を使う。
 - **単独起動**: 先に `repository-ownership` で PR のリポジトリの checkout（`TARGET_ROOT`。ワークスペースなら親の main worktree、プロジェクトなら `project_clone <name>` の登録された clone）を決める。下の探索・fetch・worktree の作成は、すべて `git -C "$TARGET_ROOT"` で行う。
   1. `git worktree list --porcelain` から、branch が PR の head branch（`headRefName`）で、HEAD が PR の HEAD（`headRefOid`）と一致する linked worktree を探す。
   2. 見つかり、`git status --porcelain` が空なら、それを使う。
@@ -144,6 +144,7 @@ git push origin HEAD:refs/heads/<headRefName>
 - fast-forward だけである。force push はしない。fast-forward でないと拒否されたら、止まって報告する。
 - 秘密検査を行った場合は、`scan_before_push` が返した SHA をそのまま push する（`git push origin <検査した SHA>:refs/heads/<headRefName>`）。検査後に変わった HEAD を push しない。
 - push の後、remote の HEAD を `git ls-remote origin refs/heads/<headRefName>` で読み戻し、push した merge commit と一致することを確かめる（`gh pr view <PR> --repo <repo> --json headRefOid` でも確かめられる）。
+- issue-to-pr の run では、push した SHA を `PUSHED_SHA` として記録する（issue-to-pr の SKILL.md の 5 章）。
 
 ## 10. 新しい run
 

@@ -74,8 +74,8 @@ Herdr の pane・idle 判定や別ランタイムへの暗黙の切り替えは�
 
 role の期限は実行枠を得た時点から準備・明示 fallback を含めて数え、
 停止確認の猶予で超過することがある。既存 checkout の外部変更のうち、
-runner が保護する checkout（対象と main worktree）の変化と監査できない登録は outside_changes、
-それ以外の checkout の変化・回収は unprotected_changes として報告されるが、
+識別した対象以外の監査できない登録は outside_changes、対象とそれ以外の checkout の変化・回収と
+対象自身の監査の失敗は unprotected_changes として報告されるが、
 どちらも他セッションの変更との因果は断定しない。
 ランタイムの adapter はローカルの準備・出力解析だけを短時間で行う。
 

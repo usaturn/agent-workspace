@@ -32,7 +32,7 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
 - 今の planning の内容のハッシュが、証跡に記録した予約の後のハッシュと違う（予約の後に planning が変わった）。
 - 前回の出力先に試行のディレクトリが 1 つ以上ある（レビューが実施された可能性がある）。
 - 前回の `roles.json` があるのに読めない、またはその pr・source_head・revision が今回と違う。
-- 前回の `roles.json` の `review_changes` が空でない（`<review snapshot unavailable>` を含む。根拠の無い差分）、`batch` の `outside_changes`・`checkout_audit` が空でない、または試行に停止を確認できないものがある。
+- 前回の `roles.json` の `review_changes` が空でない（`<review snapshot unavailable>` を含む。根拠の無い差分）、`batch` の `outside_changes` が空でない、`checkout_audit` に受け取りを止める所見がある（識別した対象以外の監査できない登録。読めない記録も止める）、または試行に停止を確認できないものがある。
 - 復旧の記録が既にある（上限に達した）。
 - claude-code の `is_error: true`・非 success の `subtype`・結果の形が role に合わない試行（今までどおり失敗。拒否があれば `awaiting_approval`）。
 - 人の認証・ログイン・追加の権限が実際に要る、仕様・作業範囲・担当の変更の判断が要る、秘密情報の漏えい、対象外の変更、監査できない状態、worker の停止を確認できない状態。

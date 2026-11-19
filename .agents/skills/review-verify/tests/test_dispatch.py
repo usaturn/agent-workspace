@@ -334,17 +334,15 @@ def scenario(tmp_path: Path, findings_helpers: Any) -> Scenario:
 
 
 class PayloadAdapter(ReceiptAdapter):
-    def __init__(self, payload: Any, exit_code: int = 0, touch: Path | None = None) -> None:
+    def __init__(self, payload: Any, exit_code: int = 0) -> None:
         super().__init__(exit_code)
         self.payload = payload
-        self.touch = touch
 
     def prepare(self, context: AdapterContext) -> LaunchSpec:
         code = (
             "import json,pathlib,sys; r=json.load(sys.stdin); "
             "receipt={k:r[k] for k in ('schema_version','run_id','request_id','agent_id','role')}; "
             f"receipt.update(status='success',payload=json.loads({json.dumps(json.dumps(self.payload))})); "
-            f"touch={str(self.touch)!r}; touch and pathlib.Path(touch).write_text('x'); "
             f"pathlib.Path(sys.argv[1]).write_text(json.dumps(receipt)); sys.exit({self.exit_code})"
         )
         return LaunchSpec(
@@ -471,20 +469,7 @@ def test_accept_does_not_attribute_a_disappeared_checkout_to_content_changes(
     assert written(scenario.review_dir) == []
 
 
-def test_accept_rejects_outside_changes_and_dispatch_exits_1_for_them(
-    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # 開始前から登録されていた checkout（呼び出し元の repository）へ外部担当が書き込む。
-    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload(), touch=scenario.root / "stray")
-    saved = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))
-    assert saved["batch"]["state"] == "success"
-    assert saved["batch"]["outside_changes"]
-    capsys.readouterr()
-    assert accept(dispatch, run_dir) == 1
-    assert written(scenario.review_dir) == []
-
-
-# repository は to を HEAD に持つ checkout（修正を commit した worktree）。runner はそれと main worktree を
+# repository は to を HEAD に持つ checkout（修正を commit した worktree）。runner はその checkout（対象）を
 # 保護するので、別の checkout を渡すと修正の worktree が保護されない（#756）。
 def test_repository_whose_head_is_not_to_is_refused(dispatch: Any, scenario: Scenario, tmp_path: Path) -> None:
     from tools.agent_runner.workspace import create_worktree
@@ -497,26 +482,6 @@ def test_repository_whose_head_is_not_to_is_refused(dispatch: Any, scenario: Sce
     assert not (tmp_path / "refused").exists()
     assert dispatch.main(main_argv(tmp_path, request, "probe"), adapter_loader=loader) == 2
     assert not (tmp_path / "main-run").exists()
-
-
-# この変更より前の記録（protected の無い checkout_audit）は、保護する checkout の観測として読む。
-def test_accept_counts_an_old_record_without_protection_as_blocking(
-    dispatch: Any, scenario: Scenario, tmp_path: Path
-) -> None:
-    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
-    saved = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))
-    saved["batch"]["checkout_audit"] = [
-        {
-            "path": str(tmp_path / "other session"),
-            "kind": "content_changed",
-            "reason": "content_changed",
-            "locked": False,
-            "prunable": False,
-        }
-    ]
-    (run_dir / "dispatch.json").write_text(json.dumps(saved), encoding="utf-8")
-    assert accept(dispatch, run_dir) == 1
-    assert written(scenario.review_dir) == []
 
 
 def test_accept_rejects_malformed_checkout_diagnostics(dispatch: Any, scenario: Scenario, tmp_path: Path) -> None:
