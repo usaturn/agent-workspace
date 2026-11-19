@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -150,7 +151,7 @@ def test_protected_checkout_failure_is_rejected_without_waiting(
     monkeypatch.setattr(workspace, "_REMOVAL_SETTLE_SECONDS", 0.05)
     monkeypatch.setattr(workspace, "_REMOVAL_POLL_SECONDS", 0.01)
     monkeypatch.setattr(workspace, "_registered", forbidden)
-    monkeypatch.setattr(workspace, "time", SimpleNamespace(monotonic=forbidden, sleep=forbidden))
+    monkeypatch.setattr(workspace, "time", SimpleNamespace(monotonic=time.monotonic, sleep=forbidden))
     with pytest.raises(workspace.CheckoutAuditError) as caught:
         workspace.require_auditable_checkouts(bare)
     assert [item.path for item in caught.value.findings] == [str(linked)]
@@ -166,7 +167,7 @@ def test_unlistable_registrations_reject_the_remaining_failures(
     (external / ".git").write_text(f"gitdir: {tmp_path / 'absent'}\n")
     calls: list[Path] = []
 
-    def unlistable(common_dir: Path) -> set[str] | None:
+    def unlistable(common_dir: Path, until: float | None = None) -> set[str] | None:
         calls.append(common_dir)
         return None
 
@@ -277,10 +278,10 @@ def test_unlisted_registrations_keep_a_vanished_checkout_unauditable(
     before = snapshot_checkouts(repository)
     git(repository, "worktree", "remove", "--force", str(other))
 
-    def listing_fails(checkout: Path, *arguments: str) -> bytes:
+    def listing_fails(checkout: Path, *arguments: str, **options: float) -> bytes:
         if arguments[:2] == ("worktree", "list"):
             raise WorkspaceError()
-        return _git(checkout, *arguments)
+        return _git(checkout, *arguments, **options)
 
     monkeypatch.setattr(workspace, "_git", listing_fails)
     [finding] = workspace.audit_checkouts(before)
@@ -318,7 +319,7 @@ def test_unidentified_target_protects_every_checkout(repository: Path, tmp_path:
 
 
 def test_registration_list_failure_still_stops_snapshot(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def unavailable(*_: object) -> bytes:
+    def unavailable(*_: object, **__: object) -> bytes:
         raise WorkspaceError()
 
     monkeypatch.setattr(workspace, "_git", unavailable)
@@ -388,6 +389,48 @@ def test_async_preparation_uses_pinned_commit_and_safe_environment(
     monkeypatch.delenv("GIT_DIR")
     assert git(destination, "rev-parse", "HEAD") == commit
     assert subprocess.run(["git", "-C", str(destination), "symbolic-ref", "-q", "HEAD"]).returncode != 0
+
+
+# A git that keeps reporting another registration as unreadable must not keep an
+# unattended preparation retrying until the role deadline.
+def test_preparation_retry_on_unreadable_registration_stops_at_its_own_bound(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit = resolve_revision(repository)
+    calls = tmp_path / "calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_git = bin_dir / "git"
+    fake_git.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"open({str(calls)!r}, 'a').write('x')\n"
+        "sys.stderr.write('fatal: failed to read .git/worktrees/worktree/commondir: Success\\n')\n"
+        "sys.exit(128)\n"
+    )
+    fake_git.chmod(0o755)
+    monkeypatch.setattr(
+        environ, "_literal", environ.literal_environ() | {"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+    )
+    attempt = tmp_path / "attempt"
+    attempt.mkdir()
+    deadline = 60.0
+    started = time.monotonic()
+    result = asyncio.run(
+        workspace.prepare_worktree(
+            repository,
+            commit,
+            attempt / "worktree",
+            deadline_seconds=deadline,
+            cancel=threading.Event(),
+            stdout_path=attempt / "worktree.stdout.log",
+            stderr_path=attempt / "worktree.stderr.log",
+        )
+    )
+    elapsed = time.monotonic() - started
+    assert result.state == "response_failed" and result.exit_code not in (0, None) and result.stop_confirmed
+    assert len(calls.read_text()) > 1
+    assert elapsed < deadline / 2
 
 
 def test_git_common_dir_ignores_ambient_git_routing(
