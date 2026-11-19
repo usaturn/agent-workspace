@@ -392,18 +392,18 @@ def _fingerprint_listed(checkout: Path, *, in_progress: bool) -> str:
 def _list_registrations(repository: Path, until: float | None = None) -> bytes:
     """List worktree registrations, retrying transient ``registration_unreadable`` failures.
 
-    Retries ``git worktree list --porcelain -z`` up to ``_RACE_ATTEMPTS`` total
+    Runs the first ``git worktree list --porcelain -z`` with
+    ``_GIT_TIMEOUT_SECONDS`` regardless of ``until``, then retries transient
+    ``registration_unreadable`` failures up to ``_RACE_ATTEMPTS`` total
     executions within ``_RACE_WINDOW_SECONDS`` (or ``until`` when earlier),
-    bounding each call's timeout to the remaining window.
+    bounding each retry's timeout to the remaining window.
     """
     deadline = time.monotonic() + _RACE_WINDOW_SECONDS
     if until is not None:
         deadline = min(deadline, until)
     tries = 0
+    timeout = _GIT_TIMEOUT_SECONDS
     while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise WorkspaceError("git_unavailable")
         tries += 1
         try:
             return _git(
@@ -412,7 +412,7 @@ def _list_registrations(repository: Path, until: float | None = None) -> bytes:
                 "list",
                 "--porcelain",
                 "-z",
-                timeout=min(_GIT_TIMEOUT_SECONDS, remaining),
+                timeout=timeout,
             )
         except WorkspaceError as error:
             if error.stderr_form != "registration_unreadable":
@@ -421,6 +421,10 @@ def _list_registrations(repository: Path, until: float | None = None) -> bytes:
             if delay is None:
                 raise
             time.sleep(delay)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            timeout = min(_GIT_TIMEOUT_SECONDS, remaining)
 
 
 def _toplevel(repository: Path) -> str | None:
