@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import tempfile
 import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
@@ -43,6 +44,21 @@ from tools.agent_runner.diagnostics import valid_preparation_diagnostic  # noqa:
 from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
+
+
+def _load_module(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # pydantic のモデルが自分のモジュールで型を解決できるように、実行の前に登録する
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+worktree_isolation: Any = _load_module(
+    "issue_to_pr_worktree_isolation", Path(__file__).with_name("worktree_isolation.py")
+)
 
 DEFAULT_TEMPLATE = ROOT / ".devcontainer/agent-runner.toml"
 WORKFLOW = "issue"
@@ -155,6 +171,7 @@ class TaskRequest(_Strict):
     allowed_files: list[str] = Field(min_length=1)
     commit_message: str
     prompt: str
+    branch: str | None = None
 
     @field_validator("repository")
     @classmethod
@@ -188,6 +205,13 @@ class TaskRequest(_Strict):
     @classmethod
     def _text(cls, value: str) -> str:
         return _nonblank(value)
+
+    @field_validator("branch")
+    @classmethod
+    def _branch(cls, value: str | None) -> str | None:
+        if value is not None:
+            worktree_isolation.check_branch(value)
+        return value
 
 
 class Command(_ResultStrict):
@@ -322,8 +346,13 @@ def head(cwd: Path) -> str:
 
 
 def status_paths(cwd: Path) -> list[str]:
-    """未 commit の変更（untracked を含み、ignored を除く）。リネームは元と先の 2 件に分ける。"""
-    output = _git(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").stdout
+    """未 commit の変更（untracked を含み、ignored を除く）。リネームは元と先の 2 件に分ける。
+
+    index の stat を書き戻さない（--no-optional-locks）。ずれた worktree を調べるときにも状態を変えない。
+    """
+    output = _git(
+        cwd, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"
+    ).stdout
     return sorted(os.fsdecode(entry[3:]) for entry in output.split(b"\x00") if entry)
 
 
@@ -527,6 +556,10 @@ def run(
         raise TaskInputError("issue.implement is self: the controller implements the Task itself (no runner launch)")
     repository = Path(request.repository)
     check_feature(repository, request.revision)
+    if request.branch is not None:
+        current = _git(repository, "symbolic-ref", "-q", "HEAD", check=False)
+        if current.returncode != 0 or _text(current.stdout) != f"refs/heads/{request.branch}":
+            raise TaskInputError("branch must be the current branch of the feature worktree")
     if output_dir.exists() or output_dir.is_symlink():
         raise TaskInputError("output directory must be new")
     if task_record_path(output_dir).exists() or task_record_path(output_dir).is_symlink():
@@ -576,7 +609,15 @@ def read_request(path: Path) -> TaskRequest:
 
 
 class AcceptRefused(TaskInputError):
-    """取り込みの前の確認に反したので取り込まない（終了コード 1）。feature worktree は動かしていない。"""
+    """取り込みの前の確認に反したので取り込まない（終了コード 1）。
+
+    feature worktree の作業ツリー・index は変えていない。隔離の途中で HEAD を detached にし、
+    branch を動かしたことがある（isolation に記録）。
+    """
+
+    def __init__(self, message: str, *, isolation: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.isolation = isolation
 
 
 class AcceptedRecord(_Strict):
@@ -586,6 +627,8 @@ class AcceptedRecord(_Strict):
     commit: str
     helper_commit: bool
     changed_files: list[str]
+    worktree: str | None = None
+    isolation: dict[str, Any] | None = None
 
     @field_validator("commit")
     @classmethod
@@ -598,6 +641,8 @@ class RefusedRecord(_Strict):
 
     state: Literal["refused"]
     reason: str
+    worktree: str | None = None
+    isolation: dict[str, Any] | None = None
 
 
 AcceptResult = Annotated[AcceptedRecord | RefusedRecord, Field(discriminator="state")]
@@ -699,20 +744,53 @@ def _write_accept(run_dir: Path, accepted: AcceptedRecord | RefusedRecord) -> di
     return value
 
 
+def _import_target(
+    run_dir: Path, request: TaskRequest, work: Path, commit: str, branch: str
+) -> tuple[Path, dict[str, Any]]:
+    """branch のある依頼の取り込み先。plan.json と branch を照合し、isolate（Spec 5.2）でずれを調べる。
+
+    ずれが無ければ今の worktree、ずれていれば外部の変更を残して隔離した新しい worktree を返す。
+    隔離の失敗は AcceptRefused（.result を拒否の記録に入れる）。
+    """
+    plan_path = run_dir.parent / "plan.json"
+    if plan_path.is_file():
+        try:
+            plan: object = json.loads(plan_path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            raise AcceptRefused("plan.json could not be read") from None
+        if not isinstance(plan, dict):
+            raise AcceptRefused("plan.json is not an object")
+        if cast(dict[str, Any], plan).get("branch") != branch:
+            raise AcceptRefused("branch does not match plan.json")
+    try:
+        result = worktree_isolation.isolate(
+            Path(request.repository),
+            request.revision,
+            branch,
+            git_root=work,
+            task_paths=range_paths(work, request.revision, commit),
+            implement_session=run_dir.parent,
+        )
+    except worktree_isolation.IsolationFailed as error:
+        raise AcceptRefused("isolation failed", isolation=error.result) from None
+    return Path(result["worktree"]), result
+
+
 def accept(run_dir: Path) -> dict[str, Any]:
-    """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。"""
+    """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。
+
+    branch があれば、採用した SHA（revision）と今の worktree のずれを isolate で調べ、ずれていれば
+    外部の変更を残して隔離した新しい worktree に取り込む。取り込み済みの Task のやり直しは拒否する。
+    """
     record = load_record(run_dir)
     prior_accept = _load_accept(run_dir)
     request, batch = record.request, record.batch
     try:
+        if isinstance(prior_accept, AcceptedRecord):
+            raise AcceptRefused("the task was already accepted")
         assessment = assess(request, batch)
         if assessment.verdict != "importable" or assessment.work_dir is None:
             raise AcceptRefused(f"not importable ({assessment.verdict}): {'; '.join(assessment.reasons)}")
-        repository = Path(request.repository)
-        try:
-            check_feature(repository, request.revision)
-        except TaskInputError as error:
-            raise AcceptRefused(str(error)) from None
         work = Path(assessment.work_dir)
         commit = assessment.commit
         try:
@@ -727,8 +805,17 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 if diff_paths(work, request.revision, commit) != assessment.changed_files:
                     raise AcceptRefused("the helper commit differs from the checked changes")
             assert commit is not None
-            _git(repository, "merge", "--ff-only", "-q", commit)
-            if head(repository) != commit:
+            if request.branch is not None:
+                target, isolation_result = _import_target(run_dir, request, work, commit, request.branch)
+            else:
+                target = Path(request.repository)
+                try:
+                    check_feature(target, request.revision)
+                except TaskInputError as error:
+                    raise AcceptRefused(str(error)) from None
+                isolation_result = None
+            _git(target, "merge", "--ff-only", "-q", commit)
+            if head(target) != commit:
                 raise AcceptRefused("the feature worktree HEAD is not the imported commit after the merge")
         except subprocess.CalledProcessError as error:
             raise AcceptRefused(f"git {error.cmd[3] if len(error.cmd) > 3 else ''} failed".strip()) from None
@@ -737,10 +824,12 @@ def accept(run_dir: Path) -> dict[str, Any]:
             commit=commit,
             helper_commit=assessment.helper_commit,
             changed_files=assessment.changed_files,
+            worktree=str(target),
+            isolation=isolation_result if isolation_result is not None and isolation_result.get("isolated") else None,
         )
     except AcceptRefused as error:
         if not isinstance(prior_accept, AcceptedRecord):
-            _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error)))
+            _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error), isolation=error.isolation))
         raise
     return _write_accept(run_dir, accepted)
 
@@ -945,7 +1034,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 payload = run(load(template, config, args.implement), request, args.output_dir.absolute())
                 code = exit_code_for(payload["verdict"])
     except AcceptRefused as error:
-        print(json.dumps({"status": "refused", "reason": str(error)}, ensure_ascii=False))
+        refused: dict[str, Any] = {"status": "refused", "reason": str(error)}
+        if error.isolation is not None:
+            refused["isolation"] = error.isolation
+        print(json.dumps(refused, ensure_ascii=False))
         return 1
     except CheckoutAuditError as error:
         return _error(
