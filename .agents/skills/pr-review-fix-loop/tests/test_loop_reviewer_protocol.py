@@ -14,9 +14,12 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
+
+from tools.agent_runner import load_config
+from tools.agent_runner.models import BatchResult
 
 pytest_plugins = ("tools.test_support.plugin",)
 # 偽の担当だけを起動するので、runner の担当（AGENT_RUNNER_DEPTH=1）の中でもテストの中だけ depth を外す
@@ -55,7 +58,8 @@ import json, os, pathlib, re, subprocess, sys
 request = json.load(sys.stdin)
 receipt_path, scenario = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
 copies = pathlib.Path(scenario["copies"])
-(copies / "request.json").write_text(json.dumps(request), encoding="utf-8")
+agent = request["agent_id"]
+(copies / f"request-{agent}.json").write_text(json.dumps(request), encoding="utf-8")
 prompt = request["prompt"]
 scope = prompt.split("\n\n", 1)[0].splitlines()
 parameters = json.loads(re.search(r"```json\n(.*?)\n```", prompt, re.DOTALL).group(1))
@@ -63,6 +67,10 @@ tool_root, helper = parameters["tool_root"], parameters["helper"]
 granted = [line[2:].split(": ", 1)[0] for line in scope if line.startswith("- /")]
 read_only = any(line.startswith("writes=False") for line in scope)
 request_file = str(pathlib.Path.cwd().parent / "request.json")
+(copies / f"attempt-request-{agent}.json").write_text(
+    json.dumps({"path": request_file, "content": json.loads(pathlib.Path(request_file).read_text(encoding="utf-8"))}),
+    encoding="utf-8",
+)
 env = {
     "PATH": scenario["fake_bin"] + os.pathsep + os.defpath,
     "HOME": scenario["home"],
@@ -80,7 +88,7 @@ def helper_call(*args):
     # 指定された source（tool_root）の helper だけを使う。起動した cwd（runner の worktree）の版は使わない
     assert pathlib.Path(helper).is_relative_to(tool_root) and not pathlib.Path.cwd().is_relative_to(tool_root)
     result = subprocess.run([sys.executable, helper, *args], env=env, capture_output=True, text=True)
-    with (copies / "helper.log").open("a", encoding="utf-8") as log:
+    with (copies / f"helper-{agent}.log").open("a", encoding="utf-8") as log:
         log.write(json.dumps({"args": list(args), "exit": result.returncode, "stderr": result.stderr}) + "\n")
     return json.loads(result.stdout)
 
@@ -97,7 +105,7 @@ else:
             f"- 対象: PR #{scenario['number']} / head {head} / 2026-10-16\n"
             f"- レビュアー: {scenario['model']}（ランタイム: pi）\n\n"
             "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
-            f"| 2026-10-16T00:00:00Z | `{head}` | Initial |\n\n## Summary\n\n全体差分を確認した。\n",
+            f"| 2026-10-16T00:00:00Z | `{head}` | Initial |\n\n## Summary\n\n{agent}: 全体差分を確認した。\n",
             encoding="utf-8",
         )
         findings = pathlib.Path(payload["findings_draft"])
@@ -106,7 +114,7 @@ else:
         findings.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
         payload = helper_call("complete", "--state", payload["state_file"])
 status = subprocess.run(["git", "status", "--porcelain", "--ignored"], capture_output=True, text=True, check=True)
-(copies / "status.txt").write_text(status.stdout, encoding="utf-8")
+(copies / f"status-{agent}.txt").write_text(status.stdout, encoding="utf-8")
 receipt = {key: request[key] for key in ("schema_version", "run_id", "request_id", "agent_id", "role")}
 receipt.update(status="success", payload=payload)
 receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
@@ -248,7 +256,7 @@ def test_literal_reviewer_completes_the_real_helper_within_the_declared_exceptio
     after = _tree_state(env.root)
 
     assert [item["agent"] for item in reviewed["accepted"]] == ["alpha"], reviewed["rejected"]
-    request = json.loads((protocol.copies / "request.json").read_text(encoding="utf-8"))
+    request = json.loads((protocol.copies / "request-alpha.json").read_text(encoding="utf-8"))
     candidates = json.loads(Path(loop.load_cycles(run_dir)[-1].review.reviewers[0].findings_file).read_text())
     provenance = candidates["reviewer"]["provenance"]
     assert {key: provenance[key] for key in ("run_id", "request_id", "agent_id", "role")} == {
@@ -257,7 +265,7 @@ def test_literal_reviewer_completes_the_real_helper_within_the_declared_exceptio
     assert candidates["reviewed_head"] == env.gh.head()
     # レビュー対象・追跡ファイル・runner の worktree は変わらない
     assert reviewed["outside_changes"] == []
-    assert (protocol.copies / "status.txt").read_text(encoding="utf-8") == ""
+    assert (protocol.copies / "status-alpha.txt").read_text(encoding="utf-8") == ""
     # ファイルシステム上の変更は、指示が宣言した例外・runner の出力・セッション用の一時領域・テストの補助の中だけ
     scope = request["prompt"].split("\n\n", 1)[0].splitlines()
     tool_root = json.loads(request["prompt"].rsplit("```json\n", 1)[1].split("\n```", 1)[0])["tool_root"]
@@ -268,3 +276,127 @@ def test_literal_reviewer_completes_the_real_helper_within_the_declared_exceptio
     changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
     assert changed, "helper が何も書かなかった（レビューが行われていない）"
     assert [path for path in changed if not _covered(path, allowed)] == []
+
+
+def _configure_two_pi_agents(env: Any) -> list[str]:
+    agents = ["alpha", "alpha-second"]
+    template = env.template.read_text(encoding="utf-8")
+    template = template.replace('agents = ["alpha", "beta"]', f"agents = {json.dumps(agents)}")
+    template += '\n[agents.alpha-second]\nruntime = "pi"\ncommand = ["fake-alpha-second"]\nmodel = "alpha-model"\n'
+    env.template.write_text(template, encoding="utf-8")
+    return agents
+
+
+def test_two_reviewers_with_the_same_observed_model_keep_their_own_artifacts(
+    loop: Any, env: Any, kit: Any, protocol: Protocol
+) -> None:
+    agents = _configure_two_pi_agents(env)
+    run_dir = Path(env.start(assign=[f"inspect={','.join(agents)}"])["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=protocol.adapter, tmp_root=env.tmp_root)
+
+    assert sorted(item["agent"] for item in reviewed["accepted"]) == sorted(agents), reviewed["rejected"]
+    assert reviewed["rejected"] == []
+
+    cycle = loop.load_cycles(run_dir)[-1]
+    entries = {entry.actual_agent: entry for entry in cycle.review.reviewers}
+    assert len({entry.review_file for entry in entries.values()}) == 2
+    assert len({entry.findings_file for entry in entries.values()}) == 2
+
+    batch = BatchResult.model_validate_json(
+        Path(cast(str, cycle.review.batch.result_file)).read_text(encoding="utf-8")
+    )
+    results = {item.actual_agent: item for item in batch.results}
+
+    for agent in agents:
+        entry = entries[agent]
+        assert entry.review_file is not None and entry.findings_file is not None
+        request = json.loads((protocol.copies / f"request-{agent}.json").read_text(encoding="utf-8"))
+        candidates = json.loads(Path(entry.findings_file).read_text(encoding="utf-8"))
+        provenance = candidates["reviewer"]["provenance"]
+        assert {key: provenance[key] for key in ("run_id", "request_id", "agent_id", "role")} == {
+            key: request[key] for key in ("run_id", "request_id", "agent_id", "role")
+        }
+        assert provenance["agent_id"] == agent
+        markdown = Path(entry.review_file).read_text(encoding="utf-8")
+        assert agent in markdown.split("## Summary", 1)[1]
+
+        helper_calls = [
+            json.loads(line)
+            for line in (protocol.copies / f"helper-{agent}.log").read_text(encoding="utf-8").splitlines()
+        ]
+        assert [call["args"][0] for call in helper_calls] == ["prepare", "complete"]
+        assert all(call["exit"] == 0 for call in helper_calls)
+
+        attempt_request = results[agent].attempts[-1].request_path
+        assert attempt_request is not None
+        assert attempt_request.parent.name == "attempt-1"
+        assert attempt_request.parent.parent.name == results[agent].request_id
+        captured = json.loads((protocol.copies / f"attempt-request-{agent}.json").read_text(encoding="utf-8"))
+        assert Path(captured["path"]) == attempt_request
+        assert captured["content"]["agent_id"] == agent
+        assert captured["content"]["request_id"] == results[agent].request_id
+
+    run_records = [
+        json.loads(path.read_text(encoding="utf-8")) for path in sorted((env.review_dir / "runs").glob("*.json"))
+    ]
+    assert len(run_records) == 2
+    assert sorted(record["reviewer"]["provenance"]["agent_id"] for record in run_records) == sorted(agents)
+
+    pr = loop.PrRef(
+        repository=kit.repository, number=kit.number, url=f"https://github.com/{kit.repository}/pull/{kit.number}"
+    )
+    reused = loop.find_reusable(env.review_dir, pr, env.gh.head(), config=load_config(env.template, workflow="review"))
+    assert len(reused) == 2
+    assert {Path(item.review_file) for item in reused} == {Path(cast(str, entries[a].review_file)) for a in agents}
+    assert {Path(item.findings_file) for item in reused} == {Path(cast(str, entries[a].findings_file)) for a in agents}
+
+
+def test_payload_pointing_at_another_reviewers_artifacts_is_rejected(
+    loop: Any, env: Any, kit: Any, protocol: Protocol
+) -> None:
+    agents = _configure_two_pi_agents(env)
+    run_dir = Path(env.start(assign=[f"inspect={','.join(agents)}"])["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=protocol.adapter, tmp_root=env.tmp_root)
+    assert sorted(item["agent"] for item in reviewed["accepted"]) == sorted(agents)
+
+    cycle = loop.load_cycles(run_dir)[-1]
+    batch = BatchResult.model_validate_json(
+        Path(cast(str, cycle.review.batch.result_file)).read_text(encoding="utf-8")
+    )
+    results = {item.actual_agent: item for item in batch.results}
+    agent_a, agent_b = agents
+    result_a, result_b = results[agent_a], results[agent_b]
+    attempt_a, attempt_b = result_a.attempts[-1], result_b.attempts[-1]
+    payload_b = dict(cast(dict[str, Any], attempt_b.payload))
+    payload_a = {
+        **cast(dict[str, Any], attempt_a.payload),
+        "review_file": payload_b["review_file"],
+        "findings_file": payload_b["findings_file"],
+    }
+    tampered_a = result_a.model_copy(
+        update={
+            "attempts": [
+                attempt_a.model_copy(
+                    update={"request_path": protocol.copies / f"request-{agent_a}.json", "payload": payload_a}
+                )
+            ]
+        }
+    )
+    intact_b = result_b.model_copy(
+        update={
+            "attempts": [attempt_b.model_copy(update={"request_path": protocol.copies / f"request-{agent_b}.json"})]
+        }
+    )
+    pr = loop.PrRef(
+        repository=kit.repository, number=kit.number, url=f"https://github.com/{kit.repository}/pull/{kit.number}"
+    )
+    runtimes = {agent_a: "pi", agent_b: "pi"}
+    head = env.gh.head()
+
+    entry_a = loop.verify_reviewer(tampered_a, runtimes=runtimes, pr=pr, head=head, review_dir=env.review_dir)
+    assert entry_a.verdict == "rejected" and entry_a.rejected_stage == "binding"
+
+    entry_b = loop.verify_reviewer(intact_b, runtimes=runtimes, pr=pr, head=head, review_dir=env.review_dir)
+    assert entry_b.verdict == "accepted"

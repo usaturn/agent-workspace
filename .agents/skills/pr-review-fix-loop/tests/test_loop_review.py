@@ -65,6 +65,15 @@ def accepted_result(env: Any, tmp_path: Path) -> tuple[Result, str]:
     request_path = tmp_path / "request.json"
     request_path.write_text(request.model_dump_json(), encoding="utf-8")
     document = read(candidates)
+    document["reviewer"]["provenance"].update(
+        {
+            "run_id": request.run_id,
+            "request_id": request.request_id,
+            "agent_id": request.agent_id,
+            "role": request.role,
+        }
+    )
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
     payload: dict[str, Any] = {
         "schema_version": 1,
         "status": "success",
@@ -132,6 +141,11 @@ def broken(result: Result, case: str, tmp_path: Path) -> Result:
     elif case == "pair_mismatch":
         review = Path(payload["review_file"])
         review.write_text(review.read_text(encoding="utf-8").split("## High")[0], encoding="utf-8")
+    elif case == "reviewer_review_file_mismatch":
+        candidates = Path(payload["findings_file"])
+        document = read(candidates)
+        document["reviewer"]["review_file"] = "other-reviewer.md"
+        candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
     attempt_update["payload"] = payload
     attempts = [attempt.model_copy(update=attempt_update)]
     return result.model_copy(update={**result_update, "attempts": attempts})
@@ -148,6 +162,7 @@ def broken(result: Result, case: str, tmp_path: Path) -> Result:
         "reviewed_head_mismatch",
         "review_outside_dir",
         "pair_mismatch",
+        "reviewer_review_file_mismatch",
     ],
 )
 def test_verify_reviewer_rejects_each_broken_condition(loop: Any, env: Any, tmp_path: Path, case: str) -> None:
@@ -240,6 +255,19 @@ def test_reuse_counts_only_pairs_for_the_current_head(loop: Any, env: Any, kit: 
 
     assert sorted(Path(item.review_file).name for item in reused_new) == ["alpha-commit-" + new + ".md", "gamma.md"]
     assert reused_old == []
+
+
+def test_reuse_skips_pair_whose_reviewer_review_file_differs(loop: Any, env: Any) -> None:
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+    head = env.gh.head()
+    _, candidates = env.place_review(head, "alpha-model", agent_id="alpha")
+    document = read(candidates)
+    document["reviewer"]["review_file"] = "other-reviewer.md"
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+    assert loop.find_reusable(env.review_dir, pr, head, config=review_config(env)) == []
 
 
 # --- レビューの起動 -----------------------------------------------------------------------------------------------
