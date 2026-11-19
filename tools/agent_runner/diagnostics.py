@@ -27,8 +27,10 @@ Unavailable = Literal[
     "not_observed",
 ]
 
+RegistrationStderr = Literal["registration_unreadable", "incomplete_registration"]
+
 _QUOTED_SPAN_OR_UNCLOSED = re.compile(r"'([^']*)'|\"([^\"]*)\"|(['\"])")
-_LOCK_OR_EMPTY_QUOTES = ("''", '""', "'.lock'", '".lock"')
+_LOCK_OR_EMPTY_QUOTES = ("''", '""', "'.lock'", '".lock"', "'/locked'", '"/locked"')
 _PERMISSION_SUFFIXES = (
     "Permission denied",
     "Operation not permitted",
@@ -39,9 +41,9 @@ _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
     (
         "already_registered",
         re.compile(
-            r"^fatal:[ \t]++'(?:\.lock)?'[ \t]++"
+            r"^fatal:[ \t]++'(?:\.lock|/locked)?'[ \t]++"
             r"(?:is a missing but (?:already registered|locked) worktree;?[ \t\r]*+$"
-            r"|is already used by worktree(?:[ \t]++at[ \t]++'(?:\.lock)?')?[ \t\r]*+$)"
+            r"|is already used by worktree(?:[ \t]++at[ \t]++'(?:\.lock|/locked)?')?[ \t\r]*+$)"
         ),
     ),
     (
@@ -54,12 +56,12 @@ _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
     ),
     (
         "destination_exists",
-        re.compile(r"^fatal:[ \t]++'(?:\.lock)?'[ \t]++already exists[ \t\r]*+$"),
+        re.compile(r"^fatal:[ \t]++'(?:\.lock|/locked)?'[ \t]++already exists[ \t\r]*+$"),
     ),
     (
         "destination_invalid",
         re.compile(
-            r"^(?:fatal|error):[ \t]++could not create (?:leading )?director(?:y|ies) of '(?:\.lock)?':[ \t]++"
+            r"^(?:fatal|error):[ \t]++could not create (?:leading )?director(?:y|ies) of '(?:\.lock|/locked)?':[ \t]++"
             r"(?:Not a directory|No such file or directory|File name too long)[ \t\r]*+$"
         ),
     ),
@@ -69,14 +71,19 @@ _PREPARATION_PATTERNS: tuple[tuple[PreparationReason, re.Pattern[str]], ...] = (
             r"^fatal:[ \t]++(?:(?:invalid reference:|bad object|reference is not a tree:)[ \t]++"
             r"[^\s'\"]++(?:[ \t]++[^\s'\"]++)*+"
             r"|not a valid object name"
-            r"(?::[ \t]*+'(?:\.lock)?'\.?|(?::[ \t]*+|[ \t]++)[^\s'\"]++(?:[ \t]++[^\s'\"]++)*+))"
+            r"(?::[ \t]*+'(?:\.lock|/locked)?'\.?|(?::[ \t]*+|[ \t]++)[^\s'\"]++(?:[ \t]++[^\s'\"]++)*+))"
             r"[ \t\r]*+$"
         ),
     ),
 )
 
 _BENIGN_QUOTED_LINES: tuple[tuple[PreparationReason | None, re.Pattern[str]], ...] = (
-    (None, re.compile(r"^Preparing worktree \((?:checking out|new branch) (?:''|\"\")\)[ \t\r]*+$")),
+    (
+        None,
+        re.compile(
+            r"^Preparing worktree \((?:checking out|new branch) (?:'(?:/locked)?'|\"(?:/locked)?\")\)[ \t\r]*+$"
+        ),
+    ),
     (
         "already_registered",
         re.compile(r"^use '' to override, or (?:'' and )?'' or '' to clear[ \t\r]*+$"),
@@ -95,8 +102,8 @@ class _AmbiguousQuotes(Exception):
 def _collapse_quoted_spans(text: str) -> str | None:
     """Replace balanced quoted spans with single-line tokens, or return None if ambiguous.
 
-    Only whether a quoted span ends with ``.lock`` is preserved so multiline quoted paths
-    cannot inject diagnostic lines; unclosed or unseparable quotes force ``unknown``.
+    Only whether a quoted span ends with ``.lock`` or ``/locked`` is preserved so multiline quoted
+    paths cannot inject diagnostic lines; unclosed or unseparable quotes force ``unknown``.
     """
     if "'" not in text and '"' not in text:
         return text
@@ -110,9 +117,18 @@ def _collapse_quoted_spans(text: str) -> str | None:
         if end < len(text) and (text[end].isalnum() or text[end] in "_/\\'\""):
             raise _AmbiguousQuotes
         if match.group(1) is not None:
-            return "'.lock'" if match.group(1).endswith(".lock") else "''"
+            inner = match.group(1)
+            if inner.endswith(".lock"):
+                return "'.lock'"
+            if inner.endswith("/locked"):
+                return "'/locked'"
+            return "''"
         inner = match.group(2) or ""
-        return '".lock"' if inner.endswith(".lock") else '""'
+        if inner.endswith(".lock"):
+            return '".lock"'
+        if inner.endswith("/locked"):
+            return '"/locked"'
+        return '""'
 
     try:
         return _QUOTED_SPAN_OR_UNCLOSED.sub(replace, text)
@@ -135,6 +151,45 @@ def _matches_permission_denied(line: str) -> bool:
             if len(before_spaces) < len(before_suffix) and before_spaces.endswith(":"):
                 return bool(before_spaces[:-1].strip())
     return False
+
+
+def _fatal_body(line: str) -> str | None:
+    if not line.startswith("fatal:"):
+        return None
+    rest = line[6:]
+    if not rest or rest[0] not in (" ", "\t"):
+        return None
+    return rest.lstrip(" \t").rstrip(" \t\r")
+
+
+def _matches_registration_unreadable(line: str) -> bool:
+    """Match Git fatal lines where an in-flight worktree registration file could not be read."""
+    body = _fatal_body(line)
+    if body is None:
+        return False
+    prefix = "failed to read "
+    if not body.startswith(prefix):
+        return False
+    remainder = body[len(prefix) :]
+    if remainder in ("'/locked': No such file or directory", '"/locked": No such file or directory'):
+        return True
+    path_part, sep, err_part = remainder.rpartition(": ")
+    if not sep or not err_part.strip():
+        return False
+    parts = path_part.split("/")
+    return len(parts) >= 3 and parts[-3] == "worktrees" and bool(parts[-2]) and parts[-1] == "commondir"
+
+
+def _matches_incomplete_registration(line: str) -> bool:
+    """Match Git fatal lines where a worktree gitfile points to an incomplete registration."""
+    body = _fatal_body(line)
+    if body is None:
+        return False
+    prefix = "gitfile does not point to a valid repository: "
+    if not body.startswith(prefix):
+        return False
+    path = body[len(prefix) :]
+    return path.split("/")[-1] == ".git"
 
 
 def valid_preparation_diagnostic(value: object) -> PreparationDiagnostic | None:
@@ -254,6 +309,8 @@ def classify_preparation_stderr(text: str) -> PreparationReason:
         ]
         if _matches_permission_denied(line):
             line_matches.append("permission_denied")
+        if _matches_registration_unreadable(line):
+            line_matches.append("registration_unreadable")
         if line_matches:
             matched.update(line_matches)
         elif "'" in line or '"' in line or stripped[:6].lower() in ("fatal:", "error:"):
@@ -268,6 +325,25 @@ def classify_preparation_stderr(text: str) -> PreparationReason:
         ):
             return "unknown"
     return sole_reason
+
+
+def classify_registration_stderr(text: str) -> RegistrationStderr | None:
+    """Classify Git stderr from registration listing or HEAD verification."""
+    collapsed = _collapse_quoted_spans(text)
+    if collapsed is None:
+        return None
+    if classify_preparation_stderr(text) == "registration_unreadable":
+        return "registration_unreadable"
+    diagnostic_lines: list[str] = []
+    for line in collapsed.split("\n"):
+        if not line.strip():
+            continue
+        stripped = line.lstrip(" \t")
+        if "'" in line or '"' in line or stripped[:6].lower() in ("fatal:", "error:"):
+            diagnostic_lines.append(line)
+    if len(diagnostic_lines) == 1 and _matches_incomplete_registration(diagnostic_lines[0]):
+        return "incomplete_registration"
+    return None
 
 
 def diagnose_preparation_worktree(
