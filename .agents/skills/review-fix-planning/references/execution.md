@@ -53,16 +53,16 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 - Request.work_dir内だけの対象編集、他worktree/未commitの使用禁止、nested agent/予約ref/Issue/PR更新/push/merge禁止。
 - 結果JSONに実行した操作、実commit、検証argv/HEAD/exit、未完了、残存パスを返す。実測できないidentityはunknown。実装者が司令塔の成功receiptを自作しない。`result_shape = "json"` の役割では、adapterがrequest promptの末尾に `Answer with a single JSON object as your final message.` を付ける。
 
-**issue-to-pr の run のときだけ、role-run・fix-check の依頼を作る前と、PR の worktree に取り込む前に、採用した SHA との照合を行う。**次のコマンドで照合し、出力の `worktree` を依頼の `repository`・取り込み先に使う（ずれが無ければ今の worktree のまま。外部の変更は隔離して残す）。
+**issue-to-pr の run のときだけ、role-run・fix-check の依頼を作る前と、PR の worktree に取り込む前と、push の前に、採用した SHA との照合を行う。**次のコマンドで照合し、出力の `worktree` を依頼の `repository`・取り込み先・検証と push の作業 worktree に使う（ずれが無ければ今の worktree のまま。外部の変更は隔離して残す）。
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   "$TOPLEVEL/.agents/skills/issue-to-pr/scripts/implement_task.py" isolate \
-  --repository <PR の worktree> --adopted <PR の HEAD> --branch <head branch> \
+  --repository <PR の worktree> --adopted <採用した SHA> --branch <head branch> \
   --git-root "$TARGET_REPO_ROOT"
 ```
 
-`--adopted` には、その依頼・取り込みの基準にする採用した SHA を渡す。implement の依頼と取り込みでは `PUSHED_SHA` と一致することを確かめた PR の HEAD（`headRefOid`）、fix-check の依頼では確認する revision（local HEAD）である（fix-check に PR の HEAD を渡すと、取り込んだ修正を外部の commit として外してしまう）。exit 0 はずれ無し・隔離できた、1 は隔離の失敗（安全境界として止まる）、2 は入力の誤り。単独起動（pr-review-fix-loop から呼ばれていない review-fix-planning）ではこの照合を行わず、既存の手順のまま。
+`--adopted` には、その依頼・取り込み・照合の基準にする採用した SHA を渡す。`PUSHED_SHA` と一致することを確かめた PR の HEAD（`headRefOid`）は、implement の依頼と取り込み前の照合だけである。修正 commit を作った後（自己レビュー・fix-check の依頼の前、push の前）は、この run が作った最後の commit を渡す。自己レビューの依頼では依頼の `revision`、fix-check の依頼では `to`（`FIX_INPUT` の `to` と同じ。どちらも修正 commit 後の local HEAD）、push の前の照合では検証した SHA である（PR の HEAD を渡すと、この run が取り込んだ修正 commit を外部の commit として branch から外してしまう）。exit 0 はずれ無し・隔離できた、1 は隔離の失敗（安全境界として止まる）、2 は入力の誤り。単独起動（pr-review-fix-loop から呼ばれていない review-fix-planning）ではこの照合を行わず、既存の手順のまま。
 
 `IMPLEMENT_RUN="$ROUND_DIR/implement-1"` とし、再依頼では番号を増やす。
 
