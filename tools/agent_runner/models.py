@@ -68,6 +68,7 @@ PreparationReason = Literal[
     "permission_denied",
     "revision_invalid",
     "launch_failed",
+    "registration_unreadable",
     "unknown",
 ]
 

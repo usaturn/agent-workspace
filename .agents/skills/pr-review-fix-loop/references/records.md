@@ -115,7 +115,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 `reported_state` は adapter/runner が状態を上書きする前に観測した値（`tools/agent_runner/interfaces.rst`）。未観測は null とし、設定などから補わない。参考記録であり、採否・fallback・再試行は変えない。
 
-`preparation_diagnostic` は、`attempt-<n>` ディレクトリ作成（`stage: "attempt_directory"`）または `prepare_worktree`（`stage: "worktree"`）の準備境界で失敗したときだけ付く有限分類（`{"stage", "reason"}`）で、正常準備後の CLI 失敗・旧記録では null とする。`reason` は `destination_exists`・`destination_invalid`・`already_registered`・`lock_held`・`permission_denied`・`revision_invalid`・`launch_failed`・`unknown` のいずれかで、パス・生 stderr・秘密値は保存しない。停止未確認・出力外・symlink・特殊ファイル・読取不能の `worktree.stderr.log` や、未知・複数解釈のメッセージは推測せず `unknown` とする。`preparation_diagnostic` がある試行は `cause: "preparation"` とし、モデル用の `CAUSE_PATTERNS` は照合しない。不正な値の診断インスタンスは落とし、採否・state・回収条件を変えない。
+`preparation_diagnostic` は、`attempt-<n>` ディレクトリ作成（`stage: "attempt_directory"`）または `prepare_worktree`（`stage: "worktree"`）の準備境界で失敗したときだけ付く有限分類（`{"stage", "reason"}`）で、正常準備後の CLI 失敗・旧記録では null とする。`reason` は `destination_exists`・`destination_invalid`・`already_registered`・`lock_held`・`permission_denied`・`revision_invalid`・`launch_failed`・`registration_unreadable`・`unknown` のいずれかで、パス・生 stderr・秘密値は保存しない。`registration_unreadable` は、git がほかの登録の管理ファイル（`commondir`・`locked`）を読めずに終わった形で、runner が上限まで再試行しても通らなかった（ほかの git の書き込み・削除の途中でも、管理ファイルの破損でも起きる）。停止未確認・出力外・symlink・特殊ファイル・読取不能の `worktree.stderr.log` や、未知・複数解釈のメッセージは推測せず `unknown` とする。`preparation_diagnostic` がある試行は `cause: "preparation"` とし、モデル用の `CAUSE_PATTERNS` は照合しない。不正な値の診断インスタンスは落とし、採否・state・回収条件を変えない。
 
 各ログは、停止確認済みで `sensitive_paths`（配下も含む）の外にあり、同じ batch の出力内にある通常ファイルだけを読む。パスの途中にも symlink を許さず、FIFO などの特殊ファイル・出力外・別 run のログは読まない。読み取りは末尾 64 MiB までとし、読み始めが行の途中なら、切れた最初の行は本文の断片と区別できないので分類に使わない（行境界から始まる最初の行は完全な行として使う）。
 

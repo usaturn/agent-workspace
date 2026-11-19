@@ -17,8 +17,11 @@ start; still absent after the run it reports no finding, while a path that has
 appeared counts as a change.
 """
 
+import asyncio
+import dataclasses
 import hashlib
 import os
+import random
 import re
 import stat
 import subprocess
@@ -28,12 +31,23 @@ from pathlib import Path
 from typing import Final, NoReturn
 
 from tools.agent_runner.adapters import LaunchSpec
+from tools.agent_runner.diagnostics import (
+    RegistrationStderr,
+    classify_preparation_stderr,
+    classify_registration_stderr,
+)
 from tools.agent_runner.environ import literal_environ
 from tools.agent_runner.models import AuditReason, CheckoutAudit, PreparationReason
 from tools.agent_runner.process import ProcessResult, execute
 
 _REMOVAL_SETTLE_SECONDS = 30.0
 _REMOVAL_POLL_SECONDS = 1.0
+_RACE_ATTEMPTS: Final = 5
+_RACE_BASE_DELAY_SECONDS: Final = 0.1
+_RACE_WINDOW_SECONDS: Final = 10.0
+_GIT_TIMEOUT_SECONDS: Final = 10.0
+_PREPARATION_STDERR_READ_BYTES: Final = 1 << 20
+_RETRY_POLL_SECONDS: Final = 0.05
 # Recorded instead of a fingerprint when a non-protected registration's path is
 # absent; a marker value can never collide with a hexadecimal digest.
 _ABSENT: Final = "absent"
@@ -47,10 +61,14 @@ class WorkspaceError(Exception):
         reason: AuditReason = "audit_unavailable",
         *,
         preparation_reason: PreparationReason | None = None,
+        stderr_form: RegistrationStderr | None = None,
+        incomplete_registration: bool = False,
     ) -> None:
         super().__init__("agent-runner workspace operation failed")
         self.reason: AuditReason = reason
         self.preparation_reason: PreparationReason | None = preparation_reason
+        self.stderr_form: RegistrationStderr | None = stderr_form
+        self.incomplete_registration: bool = incomplete_registration
 
 
 class CheckoutSnapshot(dict[str, str | None]):
@@ -81,17 +99,35 @@ class CheckoutAuditError(Exception):
         self.findings = findings
 
 
-def _git(repository: Path, *arguments: str) -> bytes:
+def _next_race_delay(tries: int, until: float) -> float | None:
+    """Return the jittered backoff delay before the next retry, or None when bounded out."""
+    if tries >= _RACE_ATTEMPTS:
+        return None
+    delay = _RACE_BASE_DELAY_SECONDS * 2 ** (tries - 1) * random.uniform(0.5, 1.5)
+    if time.monotonic() + delay >= until:
+        return None
+    return delay
+
+
+def _git(repository: Path, *arguments: str, timeout: float = _GIT_TIMEOUT_SECONDS) -> bytes:
     try:
         return subprocess.run(
             ["git", "-C", str(repository), *arguments],
             check=True,
-            timeout=10,
+            timeout=timeout,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             # Ambient Git routing must not redirect the requested repository.
             env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
         ).stdout
+    except subprocess.CalledProcessError as error:
+        if isinstance(error.stderr, bytes):
+            stderr = error.stderr.decode("utf-8", errors="replace")
+        elif isinstance(error.stderr, str):
+            stderr = error.stderr
+        else:
+            stderr = ""
+        raise WorkspaceError("git_unavailable", stderr_form=classify_registration_stderr(stderr)) from None
     except OSError, ValueError, subprocess.SubprocessError:
         raise WorkspaceError("git_unavailable") from None
 
@@ -122,6 +158,59 @@ def create_worktree(repository: Path, revision: str, destination: Path) -> Path:
     return destination
 
 
+def _read_preparation_stderr(path: Path) -> str | None:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            return stream.read(_PREPARATION_STDERR_READ_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _archived_log_path(path: Path, attempt_number: int) -> Path:
+    return path.with_name(f"{path.stem}.try-{attempt_number}{path.suffix}")
+
+
+def _archive_logs_exist(stdout_path: Path, stderr_path: Path, attempt_number: int) -> bool:
+    for original in (stdout_path, stderr_path):
+        archived = _archived_log_path(original, attempt_number)
+        if archived.exists() or archived.is_symlink():
+            return True
+    return False
+
+
+def _archive_attempt_logs(stdout_path: Path, stderr_path: Path, attempt_number: int) -> bool:
+    if _archive_logs_exist(stdout_path, stderr_path, attempt_number):
+        return False
+    if stdout_path.is_symlink() or stderr_path.is_symlink():
+        return False
+    archived_stdout = _archived_log_path(stdout_path, attempt_number)
+    archived_stderr = _archived_log_path(stderr_path, attempt_number)
+    try:
+        os.link(stdout_path, archived_stdout, follow_symlinks=False)
+    except OSError:
+        return False
+    try:
+        os.link(stderr_path, archived_stderr, follow_symlinks=False)
+    except OSError:
+        try:
+            archived_stdout.unlink()
+        except OSError:
+            pass
+        return False
+    for original in (stdout_path, stderr_path):
+        try:
+            original.unlink()
+        except OSError:
+            pass
+    return True
+
+
 async def prepare_worktree(
     repository: Path,
     commit: str,
@@ -138,6 +227,14 @@ async def prepare_worktree(
     Accept only an already-resolved full commit ID. No synchronous Git calls or
     worker threads are used; deadline/cancellation and independent stop evidence
     have the same semantics as agent execution.
+
+    Retries ``git worktree add`` up to ``_RACE_ATTEMPTS`` total executions within
+    ``deadline_seconds`` only when ``execute`` returns a stop-confirmed non-zero
+    ``response_failed``, ``destination`` does not exist, and ``stderr_path``
+    (opened with ``O_NOFOLLOW``, up to 1 MiB) classifies as
+    ``registration_unreadable``. Before each retry, moves ``stdout_path`` and
+    ``stderr_path`` to ``<stem>.try-<k><suffix>`` without overwriting existing
+    files; cancels during the backoff sleep return ``interrupted``.
     """
     if re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit) is None:
         raise WorkspaceError(preparation_reason="revision_invalid")
@@ -145,32 +242,65 @@ async def prepare_worktree(
         raise WorkspaceError(preparation_reason="unknown")
     if destination.exists() or destination.is_symlink():
         raise WorkspaceError(preparation_reason="destination_exists")
-    return await execute(
-        LaunchSpec(
-            (
-                "git",
-                "-C",
-                str(repository.absolute()),
-                "worktree",
-                "add",
-                "--detach",
-                "--",
-                str(destination.absolute()),
-                commit,
-            ),
-            b"",
+
+    started = time.monotonic()
+    deadline = started + deadline_seconds
+    spec = LaunchSpec(
+        (
+            "git",
+            "-C",
+            str(repository.absolute()),
+            "worktree",
+            "add",
+            "--detach",
+            "--",
+            str(destination.absolute()),
+            commit,
         ),
-        cwd=repository.absolute(),
-        env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
-        deadline_seconds=deadline_seconds,
-        cancel=cancel,
-        stdout_path=stdout_path,
-        stderr_path=stderr_path,
-        secrets=secrets,
+        b"",
     )
+    cwd = repository.absolute()
+    env = {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
+    tries = 0
+    while True:
+        tries += 1
+        result = await execute(
+            spec,
+            cwd=cwd,
+            env=env,
+            deadline_seconds=max(0.0, deadline - time.monotonic()),
+            cancel=cancel,
+            stdout_path=stdout_path,
+            stderr_path=stderr_path,
+            secrets=secrets,
+        )
+        if result.state != "response_failed" or not result.stop_confirmed or result.exit_code in (0, None):
+            return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
+        if destination.exists() or destination.is_symlink():
+            return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
+        stderr_text = _read_preparation_stderr(stderr_path)
+        if stderr_text is None or classify_preparation_stderr(stderr_text) != "registration_unreadable":
+            return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
+        delay = _next_race_delay(tries, deadline)
+        if delay is None or _archive_logs_exist(stdout_path, stderr_path, tries):
+            return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
+        wait_until = time.monotonic() + delay
+        while True:
+            if cancel.is_set():
+                return ProcessResult("interrupted", None, True, time.monotonic() - started)
+            remaining_wait = wait_until - time.monotonic()
+            if remaining_wait <= 0:
+                break
+            await asyncio.sleep(min(_RETRY_POLL_SECONDS, remaining_wait))
+        if cancel.is_set():
+            return ProcessResult("interrupted", None, True, time.monotonic() - started)
+        if destination.exists() or destination.is_symlink() or deadline - time.monotonic() <= 0:
+            return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
+        if not _archive_attempt_logs(stdout_path, stderr_path, tries):
+            return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
 
 
-def _fingerprint(checkout: Path) -> str:
+def _fingerprint(checkout: Path, *, mark_incomplete: bool = False) -> str:
     digest = hashlib.sha256()
 
     def add(data: bytes) -> None:
@@ -185,7 +315,13 @@ def _fingerprint(checkout: Path) -> str:
         raise WorkspaceError("filesystem_unavailable") from None
     if not stat.S_ISDIR(mode):
         raise WorkspaceError("not_directory")
-    add(_git(checkout, "rev-parse", "--verify", "HEAD"))
+    try:
+        head = _git(checkout, "rev-parse", "--verify", "HEAD")
+    except WorkspaceError as error:
+        if mark_incomplete and error.stderr_form is not None:
+            raise WorkspaceError("git_unavailable", incomplete_registration=True) from None
+        raise
+    add(head)
     index = _git(checkout, "ls-files", "--stage", "-z")
     add(index)
     paths = {entry.split(b"\t", 1)[1] for entry in index.split(b"\x00") if entry}
@@ -235,6 +371,62 @@ def _fingerprint(checkout: Path) -> str:
     return digest.hexdigest()
 
 
+def _fingerprint_listed(checkout: Path, *, in_progress: bool) -> str:
+    if not in_progress:
+        return _fingerprint(checkout)
+    deadline = time.monotonic() + _RACE_WINDOW_SECONDS
+    tries = 0
+    while True:
+        tries += 1
+        try:
+            return _fingerprint(checkout, mark_incomplete=True)
+        except WorkspaceError as error:
+            if not error.incomplete_registration:
+                raise
+            delay = _next_race_delay(tries, deadline)
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def _list_registrations(repository: Path, until: float | None = None) -> bytes:
+    """List worktree registrations, retrying transient ``registration_unreadable`` failures.
+
+    Runs the first ``git worktree list --porcelain -z`` with
+    ``_GIT_TIMEOUT_SECONDS`` regardless of ``until``, then retries transient
+    ``registration_unreadable`` failures up to ``_RACE_ATTEMPTS`` total
+    executions within ``_RACE_WINDOW_SECONDS`` (or ``until`` when earlier),
+    bounding each retry's timeout to the remaining window.
+    """
+    deadline = time.monotonic() + _RACE_WINDOW_SECONDS
+    if until is not None:
+        deadline = min(deadline, until)
+    tries = 0
+    timeout = _GIT_TIMEOUT_SECONDS
+    while True:
+        tries += 1
+        try:
+            return _git(
+                repository,
+                "worktree",
+                "list",
+                "--porcelain",
+                "-z",
+                timeout=timeout,
+            )
+        except WorkspaceError as error:
+            if error.stderr_form != "registration_unreadable":
+                raise
+            delay = _next_race_delay(tries, deadline)
+            if delay is None:
+                raise
+            time.sleep(delay)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            timeout = min(_GIT_TIMEOUT_SECONDS, remaining)
+
+
 def _toplevel(repository: Path) -> str | None:
     """The real path of the checkout holding repository; None without one (a bare repository)."""
     try:
@@ -245,10 +437,10 @@ def _toplevel(repository: Path) -> str | None:
     return os.path.realpath(os.fsdecode(output.removesuffix(b"\n")))
 
 
-def _registered(common_dir: Path) -> set[str] | None:
+def _registered(common_dir: Path, until: float | None = None) -> set[str] | None:
     """The checkout paths registered now; None when they cannot be listed."""
     try:
-        output = _git(common_dir, "worktree", "list", "--porcelain", "-z")
+        output = _list_registrations(common_dir, until)
     except WorkspaceError:
         return None
     return {
@@ -275,8 +467,14 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
     when repository has no checkout of its own, every registered checkout is
     protected. A non-protected registration whose path is absent is recorded as
     ``_ABSENT`` without fingerprinting or failing.
+
+    Registration listing retries ``registration_unreadable`` via
+    ``_list_registrations`` (up to ``_RACE_ATTEMPTS`` executions within
+    ``_RACE_WINDOW_SECONDS``). A ``locked`` registration whose listed ``HEAD``
+    is all zeros retries initial ``HEAD`` failures caused by an incomplete
+    registration via ``_fingerprint_listed`` under the same bounds.
     """
-    records = _git(repository, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00")
+    records = _list_registrations(repository).split(b"\x00\x00")
     result = CheckoutSnapshot(git_common_dir(repository))
     target = _toplevel(repository)
     result.target = target
@@ -286,6 +484,10 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
             continue
         locked = any(field == b"locked" or field.startswith(b"locked ") for field in fields)
         prunable = any(field == b"prunable" or field.startswith(b"prunable ") for field in fields)
+        null_head = any(
+            field.startswith(b"HEAD ") and (oid := field[len(b"HEAD ") :]) and oid == b"0" * len(oid)
+            for field in fields
+        )
         for field in fields:
             if field.startswith(b"worktree "):
                 path = os.fsdecode(field[len(b"worktree ") :])
@@ -299,7 +501,7 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
                     result[path] = _ABSENT
                     continue
                 try:
-                    result[path] = _fingerprint(Path(path))
+                    result[path] = _fingerprint_listed(Path(path), in_progress=locked and null_head)
                 except WorkspaceError as error:
                     result[path] = None
                     result.failures[path] = CheckoutAudit(
@@ -348,7 +550,7 @@ def require_auditable_checkouts(repository: Path) -> CheckoutSnapshot:
         return snapshot
     deadline = time.monotonic() + _REMOVAL_SETTLE_SECONDS
     while True:
-        registered = _registered(snapshot.common_dir) if snapshot.common_dir is not None else None
+        registered = _registered(snapshot.common_dir, deadline) if snapshot.common_dir is not None else None
         if registered is None:
             _reject_unavailable(snapshot)
         for path in sorted(waiting):
