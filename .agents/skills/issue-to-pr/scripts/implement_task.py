@@ -370,6 +370,24 @@ def range_paths(cwd: Path, base: str, commit: str) -> list[str]:
     return sorted({os.fsdecode(entry) for entry in output.split(b"\x00") if entry})
 
 
+def added_paths(cwd: Path, revision: str, changed_files: Sequence[str]) -> list[str]:
+    """changed_files のうち revision のツリーに非ディレクトリとして無いパス（新しく追跡するパス）を返す。"""
+    if not changed_files:
+        return []
+    output = _git(
+        cwd,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        revision,
+        "--",
+        *[f":(literal){path}" for path in changed_files],
+    ).stdout
+    existing = {os.fsdecode(entry) for entry in output.split(b"\x00") if entry}
+    return sorted(set(changed_files) - existing)
+
+
 def merge_commits(cwd: Path, base: str, commit: str) -> list[str]:
     return _text(_git(cwd, "rev-list", "--merges", f"{base}..{commit}", "--").stdout).split()
 
@@ -806,7 +824,12 @@ def _write_accept(run_dir: Path, accepted: AcceptedRecord | RefusedRecord) -> di
 
 
 def _import_target(
-    run_dir: Path, request: TaskRequest, work: Path, task_paths: Sequence[str], branch: str
+    run_dir: Path,
+    request: TaskRequest,
+    work: Path,
+    task_paths: Sequence[str],
+    branch: str,
+    added: Sequence[str],
 ) -> tuple[Path, dict[str, Any]]:
     """branch のある依頼の取り込み先。plan.json と branch を照合し、isolate（Spec 5.2）でずれを調べる。
 
@@ -831,6 +854,7 @@ def _import_target(
             branch,
             git_root=work,
             task_paths=task_paths,
+            added_paths=added,
             implement_session=run_dir.parent,
         )
     except worktree_isolation.IsolationFailed as error:
@@ -842,7 +866,9 @@ def accept(run_dir: Path) -> dict[str, Any]:
     """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。
 
     branch があれば、採用した SHA（revision）と今の worktree のずれを isolate で調べ、ずれていれば
-    外部の変更を残して隔離した新しい worktree に取り込む。plan.json の照合と隔離（branch が null なら
+    外部の変更を残して隔離した新しい worktree に取り込む。Task が新しく追跡するパスと重なる ignore されたファイルも
+    ずれとして扱い、取り込みは ``--no-overwrite-ignore`` で ignore されたファイルを上書きしない（検査の後に置かれて
+    取り込みが止まったときは、観測し直して隔離する）。plan.json の照合と隔離（branch が null なら
     check_feature）は helper の commit の前に行い、拒否の後のやり直しを assess と D の使い直しで続けられるようにする。
     取り込み済みの Task のやり直しは拒否する。
     """
@@ -861,6 +887,8 @@ def accept(run_dir: Path) -> dict[str, Any]:
         try:
             # plan.json の照合と隔離（branch が null なら check_feature）を helper の commit の前に。
             # 後ろで拒否すると試行の worktree の HEAD が動き、やり直しが assess で rejected になる
+            added = added_paths(work, request.revision, assessment.changed_files)
+            task_paths: Sequence[str] = ()
             if request.branch is not None:
                 # helper が commit する経路の task_paths は、後段の diff_paths の照合で commit の範囲と一致する
                 task_paths = (
@@ -868,7 +896,9 @@ def accept(run_dir: Path) -> dict[str, Any]:
                     if assessment.helper_commit
                     else range_paths(work, request.revision, cast(str, commit))
                 )
-                target, isolation_result = _import_target(run_dir, request, work, task_paths, request.branch)
+                target, isolation_result = _import_target(run_dir, request, work, task_paths, request.branch, added)
+                if not isolation_result.get("isolated"):
+                    isolation_result = None
             else:
                 target = Path(request.repository)
                 try:
@@ -886,7 +916,16 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 if diff_paths(work, request.revision, commit) != assessment.changed_files:
                     raise AcceptRefused("the helper commit differs from the checked changes")
             assert commit is not None
-            _git(target, "merge", "--ff-only", "-q", commit)
+            try:
+                _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
+            except subprocess.CalledProcessError:
+                if request.branch is None or isolation_result is not None or head(target) != request.revision:
+                    raise
+                target, isolation_result = _import_target(run_dir, request, work, task_paths, request.branch, added)
+                if not isolation_result.get("isolated"):
+                    isolation_result = None
+                    raise
+                _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
             if head(target) != commit:
                 raise AcceptRefused("the feature worktree HEAD is not the imported commit after the merge")
         except subprocess.CalledProcessError as error:

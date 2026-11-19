@@ -865,3 +865,46 @@ def test_isolate_session_keeps_the_commits_this_run_accepted(
     assert current_branch(fx.feature) == before_branch
     assert external_refs(fx.main) == {}
     assert git(fx.main, "worktree", "list", "--porcelain") == before_list
+
+
+def test_accept_does_not_overwrite_an_ignored_file_placed_before_the_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """検査の後・merge の前に Task の新しいパスへ置かれた ignore されたファイルを上書きせず、
+    隔離して取り込む（#1135）。
+    """
+    fx = Fixture(tmp_path)
+    new = "src/new/p q é.py"
+    fx.run(
+        fx.scenario("a", done(files=[new]), steps=[{"kind": "write", "path": new, "content": "task\n"}, COMMIT]),
+        fx.request(branch="feature"),
+    )
+    feature = fx.feature
+    exclude = Path(git(feature, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude"
+    original = mod.worktree_isolation.isolate
+    observed: list[bool] = []
+
+    def isolate_then_place(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = original(*args, **kwargs)
+        observed.append(result["isolated"])
+        if len(observed) == 1:
+            # 最初の観測の後・merge の前に、別セッションが Task の新しいパスに ignore されたファイルを置く
+            (feature / new).parent.mkdir(parents=True, exist_ok=True)
+            (feature / new).write_bytes(b"external\n")
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as stream:
+                stream.write(f"/{new}\n")
+        return result
+
+    monkeypatch.setattr(mod.worktree_isolation, "isolate", isolate_then_place)
+
+    accepted = mod.accept(fx.output)
+
+    assert observed == [False, True]
+    assert (feature / new).read_bytes() == b"external\n"
+    assert git(feature, "rev-parse", "HEAD") == fx.revision
+    isolated = Path(accepted["worktree"])
+    assert isolated == feature.parent / f"{feature.name}-2"
+    assert git(isolated, "rev-parse", "HEAD") == accepted["commit"]
+    assert (isolated / new).read_bytes() == b"task\n"
+    assert new in accepted["isolation"]["overlapping_paths"]
