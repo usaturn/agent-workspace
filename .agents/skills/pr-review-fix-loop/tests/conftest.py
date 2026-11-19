@@ -697,9 +697,7 @@ def loop() -> Any:
 
 
 @pytest.fixture
-def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoopEnv:
-    # 利用者の個人設定（~/.config/agent-runner/config.toml）を読ませない。存在しないパスは「個人設定なし」になる
-    monkeypatch.setenv("AGENT_RUNNER_CONFIG", str(tmp_path / "no-personal-config.toml"))
+def env(tmp_path: Path) -> LoopEnv:
     parent = tmp_path / "parent"
     init_repo(parent)
     git(parent, "remote", "add", "origin", f"https://github.com/{REPOSITORY}.git")

@@ -53,13 +53,17 @@ def test_check_options_and_start_reject_inspect_fallback_outside_prepare_support
         "PREPARE_RUNTIMES",
         tuple(r for r in loop.run_roles.review_entry.PREPARE_RUNTIMES if r != "claude-code"),
     )
-    config = isolated.root / "prepare-personal.toml"
-    config.write_text(
-        '[workflows.review.assignments.inspect]\nagents = ["alpha"]\nfallback = ["beta"]\n', encoding="utf-8"
+    template = isolated.root / "prepare-template.toml"
+    template.write_text(
+        isolated.template.read_text(encoding="utf-8").replace(
+            '[workflows.review.assignments.inspect]\nagents = ["alpha", "beta"]',
+            '[workflows.review.assignments.inspect]\nagents = ["alpha"]\nfallback = ["beta"]',
+        ),
+        encoding="utf-8",
     )
-    code, output = check_options(loop, capsys, "--config", str(config), "--template", str(isolated.template))
+    code, output = check_options(loop, capsys, "--template", str(template))
     with pytest.raises(loop.LoopError) as error:
-        isolated.start(config=config)
+        isolated.start(template=template)
 
     assert code == 2
     assert output["status"] == "error"
