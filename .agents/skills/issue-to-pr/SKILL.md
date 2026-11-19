@@ -1,7 +1,7 @@
 ---
 name: issue-to-pr
 description: "Issue の URL・#番号を指定して『着手して』『実装して PR まで』『推奨案で進めて』と依頼されたときに使う。PR の番号・URL、PR レビュー・レビュー指摘の修正計画、ボードの親 Issue からの子の選択には使わない。対応する PR がマージ済みの Issue は、入力の確認の後で issue-followup-after-merge に引き継ぐ。"
-argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]]... [--template PATH] [--config PATH]]"
+argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]]... [--template PATH]]"
 ---
 
 # Issue to PR
@@ -25,17 +25,17 @@ argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-revi
 `--merge` は、PR を作った後にレビュー修正ループ（pr-review-fix-loop）を回し、修正不要と確かめられたらマージと関連 Issue の更新まで進める指示である。
 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--merge` という語が書かれているときだけ**。自然文の「マージまで」「マージして」は `--merge` として扱わない。モデルが自分でこのスキルを選んだ run で、`--merge` を補わない。
-- ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`・`--config`）は、pr-review-fix-loop の `start` と名前・値・意味が同じで、`--merge` と一緒のときだけ受け付ける。**利用者が書いたものだけを、書いた順に渡す。**既定値を足さない（ループの既定はサイクルの上限 3、Hold は `skip`、レビュアーは agent-runner の設定どおり）。
+- ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`）は、pr-review-fix-loop の `start` と名前・値・意味が同じで、`--merge` と一緒のときだけ受け付ける。**利用者が書いたものだけを、書いた順に渡す。**既定値を足さない（ループの既定はサイクルの上限 3、Hold は `skip`、レビュアーは agent-runner の設定どおり）。
 - 統合用の branch に向けるボードの子では、`--merge` を適用しない。worktree の作成前に 2 章の 5 で決めて利用者に伝え、`--merge` が無い run として続ける。以降の「`--merge` のとき」は、この run を含まない。
 - `--merge` が無い run は、PR の作成（`ci_required = true` の登録先は CI green の確認）で終わる。ループもマージもしない。最終報告で、`/pr-review-fix-loop <PR>`（Pi は `/skill:pr-review-fix-loop <PR>`）で続けられることを 1 行で伝える。尋ねて止まらない。統合用の branch に向けた PR では、この案内をしない（ループと `finalize.py` は既定の branch へのマージを前提にする）。
 
 ### `--implement`
 
-Plan の Task を実装する担当は、agent-runner の `workflows.issue` の `implement` で決まる（雛形 `.devcontainer/agent-runner.toml` < 個人設定 < `--implement`）。雛形の既定は `self` で、このセッション（司令塔）が自分で実装する（runner を起動しない）。外部の担当に任せるときは、`--implement <agent>` でその回だけ指定するか、個人設定の同じ節の `agents` を書き換える（外部の担当は runner を起動して実装する）。`--implement self` は既定と同じである。
+Plan の Task を実装する担当は、agent-runner の `workflows.issue` の `implement` で決まる（雛形 `.devcontainer/agent-runner.toml` < `--implement`）。雛形の既定は `self` で、このセッション（司令塔）が自分で実装する（runner を起動しない）。外部の担当に任せるときは、`--implement <agent>` でその回だけ指定するか、いつも使う構成として PR で雛形の同じ節の `agents` を書き換える（外部の担当は runner を起動して実装する）。`--implement self` は既定と同じである。
 
 - `--implement AGENT` は、その回だけ一次担当を置き換える。値は agent-runner の設定にある agent 名か `self`。`fallback` は設定のものを保つ
 - `--merge` の有無と関係なく使え、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならない
-- ループ用オプションの `--assign implement=...` はレビュー修正の担当（`workflows.fix` の `implement`）であり、Plan の実装の担当ではない。ループ用オプションの `--template`・`--config` も Plan の実装の担当の決定には使わない
+- ループ用オプションの `--assign implement=...` はレビュー修正の担当（`workflows.fix` の `implement`）であり、Plan の実装の担当ではない。ループ用オプションの `--template` も Plan の実装の担当の決定には使わない
 
 ### `--spec-review`
 
@@ -43,9 +43,9 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--spec-review` という語と値が書かれているときだけ**（`--merge` と同じ規則）。自然文のレビュー依頼（「Spec を X にレビューさせて」など）は `--spec-review` として扱わず、Pi の入口を案内するときにも足さない。モデルが自分でこのスキルを選んだ run で、`--spec-review` を補わない。
 - 値は agent-runner の設定にある agent 名か `self`（このセッション自身がレビューする）。その run だけに効き、設定ファイルは書き換えない。
-- 雛形 `.devcontainer/agent-runner.toml` に `spec-review` の割り当ては無い。個人設定に `[workflows.issue.assignments.spec-review]` があっても、それだけでは Spec レビューは有効にならない。個人設定のこの節に `fallback` が明示されていれば保つ（`--implement` と同じ）。
+- 雛形 `.devcontainer/agent-runner.toml` に `spec-review` の割り当ては無い。雛形に `[workflows.issue.assignments.spec-review]` があっても、それだけでは Spec レビューは有効にならない。雛形のこの節に `fallback` が明示されていれば保つ（`--implement` と同じ）。
 - `--merge`・`--implement` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、`--implement` の値にもならない。
-- ループ用オプションの `--assign` は PR レビュー・レビュー修正の担当であり、Spec レビューの担当ではない。ループ用オプションの `--template`・`--config` も Spec レビューの担当の決定には使わない。
+- ループ用オプションの `--assign` は PR レビュー・レビュー修正の担当であり、Spec レビューの担当ではない。ループ用オプションの `--template` も Spec レビューの担当の決定には使わない。
 - `--spec-review` が無い run は、Spec レビューを行わない。代わりに brainstorming の builder check を brainstorming の手順どおり行う（4 章の 4）。
 
 ### `--design-review`
@@ -53,10 +53,10 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
 `--design-review AGENT` は、Spec を保存した後、Spec レビュー・builder check・Plan の前に、設計の妥当性と別案を指定した担当にレビューさせる指示である（以下、設計レビュー。手順は 4 章の 3 と「設計のレビュー」）。担当は agent-runner の `workflows.issue` の `design-review` で、一次担当（`agents`）を `--design-review` の値で置き換える。
 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--design-review` という語と値が書かれているときだけ**（`--merge` と同じ規則）。自然文のレビュー依頼（「設計もレビューして」など）は `--design-review` として扱わず、Pi の入口を案内するときにも足さない。モデルが自分でこのスキルを選んだ run で、`--design-review` を補わない。
-- 値は agent-runner の設定にある agent 名か `self`（このセッション自身がレビューする）。その run だけに効き、設定ファイルは書き換えない。個人設定にある `fallback` は保つ。
-- 雛形 `.devcontainer/agent-runner.toml` に `design-review` の割り当ては無い。個人設定に `[workflows.issue.assignments.design-review]` があっても、それだけでは設計レビューは有効にならない。
+- 値は agent-runner の設定にある agent 名か `self`（このセッション自身がレビューする）。その run だけに効き、設定ファイルは書き換えない。雛形に `fallback` が明示されていれば保つ。
+- 雛形 `.devcontainer/agent-runner.toml` に `design-review` の割り当ては無い。雛形に `[workflows.issue.assignments.design-review]` があっても、それだけでは設計レビューは有効にならない。
 - `--merge`・`--implement`・`--spec-review` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、`--implement`・`--spec-review` の値にもならない。
-- ループ用オプションの `--assign`・`--template`・`--config` は、設計レビューの担当の決定に使わない。
+- ループ用オプションの `--assign`・`--template` は、設計レビューの担当の決定に使わない。
 - `--design-review` が無い run は、設計レビューを行わない。
 
 ## 2. 入力・所有者・競合の確認
@@ -83,7 +83,7 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
        "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options <loop_args の各要素>
      ```
 
-     `loop_args` が空なら引数なしで実行する（既定の雛形と既存の個人設定を検査する）。exit 0 なら、出力の `options`・`assignments` を Spec の決定記録に写す。exit 2 なら `reason`（argparse の拒否は stderr）を利用者に伝えて止まる。worktree・Herdr・claim のどれにも触れない。
+     `loop_args` が空なら引数なしで実行する（既定の雛形を検査する）。exit 0 なら、出力の `options`・`assignments` を Spec の決定記録に写す。exit 2 なら `reason`（argparse の拒否は stderr）を利用者に伝えて止まる。worktree・Herdr・claim のどれにも触れない。
    - `--merge` の有無と関係なく、続けて Plan の実装の担当を検査する。`implement` が `null` でなければ `--implement <implement の値>` を付け、`null` なら付けない。
 
      ```bash
@@ -91,14 +91,14 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
      ```
 
      exit 0 なら、出力の `assignment`（`agents`・`fallback`）と `self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`agents` が 2 つ以上、`implement` の役割の `writes = false` など）。worktree・Herdr・claim のどれにも触れない。
-   - 続けて、`--merge` の有無と関係なく、Spec レビュー（1 章の `--spec-review`）の有効／無効を決める。`spec_review` が `null` なら `review_spec.py` を実行せず、Spec の決定記録に「Spec レビュー: 無効（`--spec-review` なし）」と書く。雛形や個人設定に `spec-review` の節があっても有効にしない。`null` でなければ、`--spec-review <spec_review の値>` を付けて Spec レビューの担当（`workflows.issue` の `spec-review`）を検査する。
+   - 続けて、`--merge` の有無と関係なく、Spec レビュー（1 章の `--spec-review`）の有効／無効を決める。`spec_review` が `null` なら `review_spec.py` を実行せず、Spec の決定記録に「Spec レビュー: 無効（`--spec-review` なし）」と書く。雛形に `spec-review` の節があっても有効にしない。`null` でなければ、`--spec-review <spec_review の値>` を付けて Spec レビューの担当（`workflows.issue` の `spec-review`）を検査する。
 
      ```bash
      uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_spec.py" check --spec-review <spec_review の値>
      ```
 
-     exit 0 なら、指定した値と、出力の `assignment`（`agents` は指定した値、`fallback` は個人設定にあればその値）と `self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じモデルの agent、`spec-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
-   - 続けて、`--merge` の有無と関係なく、設計レビュー（1 章の `--design-review`）の有効／無効を決める。`design_review` が `null` なら `review_design.py` を実行せず、Spec の決定記録に「設計レビュー: 無効（`--design-review` なし）」と書く。雛形や個人設定に `design-review` の節があっても有効にしない。`null` でなければ、`--design-review <design_review の値>` を付けて設計レビューの担当（`workflows.issue` の `design-review`）を検査する。
+     exit 0 なら、指定した値と、出力の `assignment`（`agents` は指定した値、`fallback` は雛形にあればその値）と `self` を Spec の決定記録に写す。exit 2 なら `reason` を利用者に伝えて止まる（設定に無い agent、`fallback` と同じモデルの agent、`spec-review` の役割の `writes = true` など）。worktree・Herdr・claim のどれにも触れない。
+   - 続けて、`--merge` の有無と関係なく、設計レビュー（1 章の `--design-review`）の有効／無効を決める。`design_review` が `null` なら `review_design.py` を実行せず、Spec の決定記録に「設計レビュー: 無効（`--design-review` なし）」と書く。雛形に `design-review` の節があっても有効にしない。`null` でなければ、`--design-review <design_review の値>` を付けて設計レビューの担当（`workflows.issue` の `design-review`）を検査する。
 
      ```bash
      uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_design.py" check --design-review <design_review の値>
@@ -419,7 +419,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
    - `adopt`: 照合して正しく、Spec を直す。反映した節を `reflected_in` に書く。`changes_what_is_built` が真の指摘と、レビュアーの `recommendation` が `ask_user` の指摘は `adopt` できない（`decide` が拒否する）
    - `reject`: 照合して当たらない。理由に照合の結果を書く。作るものが変わる指摘は、指摘自体が当たらない（事実の誤り・Issue の対象外）と示せるときだけ `reject` にする
    - `needs_judgment`: 別案のほうが良く、作るものが変わる。利用者しか決められない。`worth_considering` で作るものが変わらない（内部構造・実装の詳細）指摘は、委任の範囲で `adopt`／`reject` を決め、理由を決定記録に残して続行する
-5. **反映と記録:** 採用分を Spec に反映し、Spec の決定記録に「設計レビュー」の節を書く（有効であること、指定した値（`--design-review`）と `check` の `assignment`、`self` か外部か、外部なら runner が観測した agent・モデル（出力の `actual_agent`・`identity`）、`verdict`、各指摘の採否・`changes_what_is_built`・理由・反映先、利用者への問い、レビューした版の SHA-256（出力の `spec_sha256`）と記録の場所（`review_dir`）。`actual_agent` が指定した値と異なる（個人設定の `fallback` が動いた）ときは、指定した担当と実際の担当の両方と、fallback が動いたことを書く。reviewer の評価を利用者の承認と書かない）。それを済ませてから、`{"decisions": [{"id": ..., "decision": ..., "changes_what_is_built": true | false, "reason": ..., "reflected_in": ... | null}]}` を書いて `review_design.py decide --review-dir <review_dir> --decisions <JSON>` を実行する（その時点の Spec を反映後の版として記録する）。指摘が 0 件でも `{"decisions": []}` で実行する
+5. **反映と記録:** 採用分を Spec に反映し、Spec の決定記録に「設計レビュー」の節を書く（有効であること、指定した値（`--design-review`）と `check` の `assignment`、`self` か外部か、外部なら runner が観測した agent・モデル（出力の `actual_agent`・`identity`）、`verdict`、各指摘の採否・`changes_what_is_built`・理由・反映先、利用者への問い、レビューした版の SHA-256（出力の `spec_sha256`）と記録の場所（`review_dir`）。`actual_agent` が指定した値と異なる（設定の `fallback` が動いた）ときは、指定した担当と実際の担当の両方と、fallback が動いたことを書く。reviewer の評価を利用者の承認と書かない）。それを済ませてから、`{"decisions": [{"id": ..., "decision": ..., "changes_what_is_built": true | false, "reason": ..., "reflected_in": ... | null}]}` を書いて `review_design.py decide --review-dir <review_dir> --decisions <JSON>` を実行する（その時点の Spec を反映後の版として記録する）。指摘が 0 件でも `{"decisions": []}` で実行する
 
    | `next` | 次の操作 |
    | --- | --- |
@@ -481,7 +481,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
    - `adopt`: 照合して正しく、Spec を直す。反映した節を `reflected_in` に書く
    - `reject`: 照合して当たらない。理由に照合の結果（Issue・制約・コードの事実）を書く
    - `needs_judgment`: 利用者しか決められず、答えで作るものが変わる（仕様の意味を変える判断・明示承認・安全境界）。通常の設計判断は委任の範囲で決め、ここに入れない
-5. **反映と記録:** 採用分を Spec に反映し、Spec の決定記録に「Spec レビュー」の節を書く（有効であること、指定した値（`--spec-review`）と `check` の `assignment`、外部なら runner が観測した agent・モデル（出力の `actual_agent`・`identity`）、回数、元の失敗・`repair`/`retry` の有無と理由、各指摘の採否・理由・反映先、レビューした版の SHA-256（出力の `spec_sha256`）と記録の場所（`review_dir`）。`actual_agent` が指定した値と異なる（個人設定の `fallback` が動いた）ときは、指定した担当と実際の担当の両方と、fallback が動いたことを書く。reviewer の評価を利用者の承認と書かない）。それを済ませてから、`{"decisions": [{"id": ..., "decision": ..., "reason": ..., "reflected_in": ... | null}]}` を書いて `review_spec.py decide --review-dir <review_dir> --decisions <JSON>` を実行する（その時点の Spec を反映後の版として記録する）。指摘が 0 件でも `{"decisions": []}` で実行する
+5. **反映と記録:** 採用分を Spec に反映し、Spec の決定記録に「Spec レビュー」の節を書く（有効であること、指定した値（`--spec-review`）と `check` の `assignment`、外部なら runner が観測した agent・モデル（出力の `actual_agent`・`identity`）、回数、元の失敗・`repair`/`retry` の有無と理由、各指摘の採否・理由・反映先、レビューした版の SHA-256（出力の `spec_sha256`）と記録の場所（`review_dir`）。`actual_agent` が指定した値と異なる（設定の `fallback` が動いた）ときは、指定した担当と実際の担当の両方と、fallback が動いたことを書く。reviewer の評価を利用者の承認と書かない）。それを済ませてから、`{"decisions": [{"id": ..., "decision": ..., "reason": ..., "reflected_in": ... | null}]}` を書いて `review_spec.py decide --review-dir <review_dir> --decisions <JSON>` を実行する（その時点の Spec を反映後の版として記録する）。指摘が 0 件でも `{"decisions": []}` で実行する
 
    | `next` | 次の操作 |
    | --- | --- |

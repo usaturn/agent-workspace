@@ -329,7 +329,7 @@ deadline_seconds = 2700
 result_shape = "json"
 
 # issue-to-pr の `--spec-review AGENT` を書いた run だけ、Spec を保存した後・Plan の前に Spec をレビューする役割（#848・#853）。ファイルを書かない。
-# 担当は引数で決まり、雛形に割り当ては置かない（個人設定に fallback を書くときは同じ節に agents も書く。agents は引数で置き換わる）。
+# 担当はその回ごとに `--spec-review AGENT` で決まり、雛形に割り当ては置かない（いつも使う構成として fallback を置くときは、PR で `[workflows.issue.assignments.spec-review]` に `agents` と一緒に書く。`agents` は引数で置き換わる）。
 # 期限は PR レビューのレビュアー（`inspect`）と同じ 45 分とする（#1136）。期限切れは issue-to-pr の run の停止になる。
 # 2 回目（再レビュー）の依頼文は Spec の全文に 1 回目の指摘・採否・差分が加わり、1 回目より長くかかる（#1099 では 1 回目が 1214 秒、2 回目が 30 分の期限で止まり、期限を延ばしたやり直しが 1594 秒で終わった）。
 # 実行時に review_spec.py が text で受け取り、保存してから検証する（#991）。
@@ -340,7 +340,7 @@ deadline_seconds = 2700
 result_shape = "json"
 
 # issue-to-pr の `--design-review AGENT` を書いた run だけ、Spec を保存した後・Spec レビューと Plan の前に、設計の妥当性と別案をレビューする役割（#861）。ファイルを書かない。
-# 担当は引数で決まり、雛形に割り当ては置かない（個人設定に fallback を書くときは同じ節に agents も書く。agents は引数で置き換わる）。
+# 担当はその回ごとに `--design-review AGENT` で決まり、雛形に割り当ては置かない（いつも使う構成として fallback を置くときは、PR で `[workflows.issue.assignments.design-review]` に `agents` と一緒に書く。`agents` は引数で置き換わる）。
 # 再レビューが無く 1 回で終わるので 30 分とする（#1099 では 191 秒で終わった。期限切れは issue-to-pr の run の停止になる）。
 [roles.design-review]
 skills = []
@@ -356,9 +356,9 @@ after_run = [[
 ]]
 
 # workflow の割り当て既定値（#565）。
-# review の inspect（レビュアー）は固定しない。依頼ごとに --assign inspect=agent-a,agent-b で選ぶ。
-# いつも使う構成は、個人設定のこの節の agents を書き換える。
-# 下の 3 人は指定が無いときの既定値で、#616 で利用者が個人設定で使っている構成に合わせた。性能の順位ではない。
+# review の inspect（レビュアー）は固定しない。その回だけ変えるなら --assign inspect=agent-a,agent-b で選ぶ。
+# いつも使う構成を変えるなら、PR でこの節の agents を書き換える。
+# 下の 3 人は指定が無いときの既定値で、#616 で利用者が使っていた構成に合わせた。性能の順位ではない。
 [workflows.review.assignments.inspect]
 agents = ["claude-code_opus_xhigh", "devin_swe2_max", "pi_opencode-go_deepseek4-flash_high"]
 
@@ -373,7 +373,7 @@ agents = ["self"]
 
 # issue-to-pr が Plan の Task を 1 つずつ実装させる担当（#679）。レビュー修正の fix.implement とは別に選ぶ。
 # 既定は self。issue-to-pr を実行しているセッション（司令塔）が自分で実装し、runner を起動しない。
-# 外部の担当に任せるときは、個人設定のこの節の agents を書き換え、代わりの候補を fallback に明示する。
+# いつも使う構成として外部の担当に任せるときは、PR でこの節の agents を書き換え、代わりの候補を fallback に明示する。
 # その回だけ変えるときは /issue-to-pr <Issue> --implement <agent> と書く（fallback は保つ）。
 # agents は 1 つだけ。
 [workflows.issue.assignments.implement]
