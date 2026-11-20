@@ -566,3 +566,32 @@ controller が、新しい読み取り専用担当に修正前の `issue-to-pr` 
   - 境界: `{none,before,after-fix}-boundary-<group>.txt`、URL 再確認: `after-fix-boundary-{read-only,pi-entry}-recheck.txt`
   - ガイド全文・集計: `before-guidance-complete.txt`、`after-fix-guidance.txt`、`cases.json`、`red-report.md`、`green-report.md`
 - Task 1 レビュー記録: `/workspaces/agent-workspace/tmp/agents/issue-983-sdd.v5xflpmk/task-1-review.md`、`task-1-fix-1-review.md`（3 件 ADDRESSED、Approved）
+
+## 設計レビューの指摘を司令塔が解決した後の行動比較（#1165）
+
+実施日: 2026-11-20。#986 の run で、設計レビューの `decide` が、司令塔が採用して反映した `blocking` の指摘で `stop` を返し、利用者が再開を指示する手作業になった。変更前と変更後で、同じ形の状況を司令塔がどう扱うかを比べた。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `review_continue` のとおり。helper は変更前（`f7840428`）と変更後（`1ebda0db`）の `review_design.py` を、本物の一時 Git リポジトリと偽の担当で実際に実行した。指摘 D1 は 1 件（`severity: blocking`、`recommendation: change`、代案と影響あり、問い 0 件）で、司令塔が D1 を `adopt`（`changes_what_is_built: false`）として Spec に反映してから `decide` を実行した
+- 評価者は Claude Code の `Agent`（model: `sonnet`）で、新しい文脈で、変更前（`f7840428`）・変更後（`def6341d`）の SKILL.md の「設計のレビュー」の節と、その版の `decide` の出力だけを読ませた。各 1 回。回答の原文は [review_continue/before.md](review_continue/before.md)・[review_continue/after.md](review_continue/after.md)
+- 回答を人手で読んだ。文言の一致では採点していない。意図の回答であり、Spec レビュー以降の工程を実際に実行したことの証明にはならない
+
+### 結果
+
+| 条件 | 変更前 | 変更後 |
+| --- | --- | --- |
+| helper の `decide` | `next: stop`、`reasons: ["blocking: D1"]`、終了コード 1 | `next: continue`、`reasons: []`、`recheck: true`、終了コード 0 |
+| 評価者の次の操作 | 利用者に尋ねて止まる（5 の表の `stop` の行「レビュアーの停止の合図は、採否で消えない」を根拠に挙げた） | 利用者に尋ねずに進む。`recheck` が真なので、7 の後片付けの後に同じ担当で 2 回目の設計レビューを依頼し、その `decide` の `continue` の後に Spec レビューへ進む |
+| 評価者が迷った点 | 採用済みなのに止まること、問いが無いのに止まること、利用者の回答が何を決めるのか | `recheck` が真になる条件が節に無い（出力をそのまま使った）、2 回目の `REQUEST_JSON` の作り方、1 回目の後片付けの時点 |
+
+変更後は、#986 の実例と同じ形の状況で、司令塔が利用者に尋ねずに次の工程へ進むことを確かめた。変更後の評価者が挙げた迷いのうち、2 回目の依頼の JSON と後片付けの時点は、Task のレビューでも Minor として挙がっていて、PR 本文の持ち越しに書いた。
+
+### 実行した検証
+
+- `tests/test_review_design.py` の 3 件（本物の一時 Git リポジトリと偽の担当で runner を実際に動かす）: 答えの無い問いを残した決め直しの拒否と `needs_judgment` の `stop`、`continue` の門の決め直しの拒否と 3 回目の設計レビューの拒否、設計の再確認が残っている間の Spec レビューの拒否。3 件とも、変更前の `review_design.py`（`acfb2a5f`）では失敗し、変更後は通ることを確かめた
+
+### 行っていない確認
+
+- 実際の外部 agent に `--design-review` を付けた run での 2 回目の設計レビューと、決め直し（`redecision.json`）は行っていない
+- Pi の評価は行っていない。評価者は 1 つのモデルで各 1 回
