@@ -13,7 +13,7 @@ import importlib.util
 import json
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -24,6 +24,7 @@ _REVIEWER_LINE = re.compile(
 )
 _HISTORY_ROW = re.compile(r"^\|[^|\n]*\|\s*`?(?P<head>[0-9a-f]+)`?\s*\|\s*(?:Initial|Update)\s*\|\s*$")
 _FINDINGS_FILENAME = re.compile(r"^(?P<stem>.+)-(?P<head>[0-9a-f]{12})\.json$")
+_FULL_HEAD = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def _load_sibling(filename: str, module_name: str) -> ModuleType:
@@ -686,19 +687,146 @@ def _saved_review_markdown(review_dir: Path, review_name: object) -> Path | None
     return review
 
 
-def _same_review_generation(markdown: str, reviewed_head: object) -> bool:
-    """本文の最後の Review history の HEAD が、候補一覧の reviewed_head と同じ世代か。
+def _load_run_outputs(review_dir: Path) -> list[_RunRecord]:
+    """runs/*.json から outputs を持つ検証済み実行記録を読む（生成元の照合の補助用）。"""
+    runs_dir = review_dir / "runs"
+    if runs_dir.is_symlink() or not runs_dir.is_dir():
+        return []
+    runs_resolved = runs_dir.resolve()
+    records: list[_RunRecord] = []
+    for path in sorted(runs_dir.iterdir()):
+        if path.suffix != ".json" or path.is_symlink() or path.resolve().parent != runs_resolved:
+            continue
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            doc = cast(dict[str, Any], findings.validate_document(raw))
+        except OSError, ValueError, RuntimeError:
+            continue
+        if doc.get("kind") != "review_run":
+            continue
+        outputs = _as_dict(doc.get("outputs"))
+        if outputs is None:
+            continue
+        reviewer = cast(dict[str, Any], doc["reviewer"])
+        provenance = cast(dict[str, Any], reviewer["provenance"])
+        records.append(
+            _RunRecord(
+                path=path,
+                document=doc,
+                reviewer=reviewer,
+                provenance=provenance,
+                outputs=outputs,
+                binding=_extract_binding(provenance),
+                runner_identity=None,
+                is_agy=False,
+            )
+        )
+    return records
 
-    判定できないときは True（従来どおり SHA-256 の照合に進む）を返す。通常の更新では本文が新しい HEAD に
-    置き換わり、前の HEAD の候補一覧が履歴として残る。その候補一覧を現在の本文と組にして照合しない。
+
+def _same_review_generation(
+    markdown: str,
+    document: Mapping[str, Any],
+    *,
+    review_path: Path | None = None,
+    records: Sequence[_RunRecord] = (),
+) -> bool:
+    """レビュー本文と候補一覧が同じ世代・実行に対応するか。
+
+    判定できない場合や矛盾がある場合は保全側に倒して True（pinned_acceptance へ進む）を返す。
+    1. helper が生成した ``<!-- pr-review:execution -->`` がある現行形式では、手書きの Review history 行だけで
+       別世代と判定せず、実行情報の reviewed_head・provenance・timing を使う。
+    2. 実行情報が無く、同じ本文の SHA-256 を持つ ``runs/*.json`` がある場合はその記録を参照する。
+    3. どちらも無い旧形式・既存 fixture では、最後の Review history 行の HEAD との一致を見る。
     """
+    blocks, has_invalid = findings.parse_execution_blocks(markdown)
+    if has_invalid or len(blocks) > 1:
+        return True
+
+    doc_head = document.get("reviewed_head")
+    doc_reviewer = _as_dict(document.get("reviewer"))
+    doc_prov = _as_dict(doc_reviewer.get("provenance")) if doc_reviewer else None
+    doc_review_file = doc_reviewer.get("review_file") if doc_reviewer else None
+    doc_run_id = _known_str(doc_prov.get("run_id")) if doc_prov else None
+    doc_req_id = _known_str(doc_prov.get("request_id")) if doc_prov else None
+
+    def review_digest() -> str | None:
+        if review_path is None:
+            return None
+        try:
+            return _sha256(review_path)
+        except OSError:
+            return None
+
+    if len(blocks) == 1:
+        execution = blocks[0]
+        exec_head = execution.get("reviewed_head")
+        exec_reviewer = _as_dict(execution.get("reviewer"))
+        exec_prov = _as_dict(exec_reviewer.get("provenance")) if exec_reviewer else None
+        exec_timing = _as_dict(execution.get("timing"))
+        if (
+            not isinstance(exec_head, str)
+            or _FULL_HEAD.fullmatch(exec_head) is None
+            or exec_reviewer is None
+            or exec_prov is None
+            or exec_timing is None
+            or exec_reviewer.get("review_file") != doc_review_file
+            or any(
+                not isinstance(exec_prov.get(key), str) or not str(exec_prov.get(key)).strip() for key in BINDING_KEYS
+            )
+        ):
+            return True
+        if not isinstance(doc_head, str) or exec_head == doc_head:
+            return True
+        exec_run_id = _known_str(exec_prov.get("run_id"))
+        exec_req_id = _known_str(exec_prov.get("request_id"))
+        if doc_run_id is not None and exec_run_id == doc_run_id:
+            return True
+        if doc_req_id is not None and exec_req_id == doc_req_id:
+            return True
+        if review_path is not None and records:
+            digest = review_digest()
+            if digest is None:
+                return True
+            for rec in records:
+                if (
+                    rec.outputs is not None
+                    and rec.outputs.get("review_file") == review_path.name
+                    and rec.outputs.get("review_sha256") == digest
+                ):
+                    if rec.document.get("reviewed_head") == doc_head or (
+                        doc_run_id is not None and _known_str(rec.provenance.get("run_id")) == doc_run_id
+                    ):
+                        return True
+        return False
+
+    if review_path is not None and records:
+        digest = review_digest()
+        if digest is None:
+            return True
+        for rec in records:
+            if (
+                rec.outputs is not None
+                and rec.outputs.get("review_file") == review_path.name
+                and rec.outputs.get("review_sha256") == digest
+            ):
+                rec_head = rec.document.get("reviewed_head")
+                if rec_head == doc_head or (
+                    doc_run_id is not None and _known_str(rec.provenance.get("run_id")) == doc_run_id
+                ):
+                    return True
+                if isinstance(rec_head, str) and rec_head != doc_head:
+                    return False
+
     heads = _parse_markdown_meta(markdown).history_heads
-    if not isinstance(reviewed_head, str) or not heads:
+    if not isinstance(doc_head, str) or not heads:
         return True
     history_head = heads[-1]
-    if len(history_head) < 12 or len(reviewed_head) < 12:
+    if len(history_head) < 12 or len(doc_head) < 12:
         return True
-    return reviewed_head.startswith(history_head) or history_head.startswith(reviewed_head)
+    return doc_head.startswith(history_head) or history_head.startswith(doc_head)
 
 
 def rejected_pinned_artifact(review_dir: Path) -> Path | None:
@@ -712,6 +840,7 @@ def rejected_pinned_artifact(review_dir: Path) -> Path | None:
     if folder.is_symlink() or not folder.is_dir():
         return None
     batches = pinned_batches(review_dir)
+    records = _load_run_outputs(review_dir)
     for path in sorted(folder.glob("*.json")):
         if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
             continue
@@ -731,7 +860,7 @@ def rejected_pinned_artifact(review_dir: Path) -> Path | None:
             markdown = review.read_text(encoding="utf-8")
         except OSError:
             continue
-        if not _same_review_generation(markdown, document.get("reviewed_head")):
+        if not _same_review_generation(markdown, document, review_path=review, records=records):
             continue
         try:
             review_sha256 = _sha256(review)
@@ -752,4 +881,8 @@ def validate_pinned_sources(review_dir: Path) -> None:
     """固定した run の未受け付けの保存成果があれば止める（計画・確認の入口から呼ぶ）。"""
     rejected = rejected_pinned_artifact(review_dir)
     if rejected is not None:
-        raise ValueError(f"{rejected}: 固定した run の保存済み成果が、その run のサイクル記録で受け付けられていない")
+        raise ValueError(
+            f"{rejected}: 固定した run の保存済み成果が、その run のサイクル記録で受け付けられていない"
+            "（pr-review-fix-loop で同じ担当を再実行して置き換えるか、新しい run でレビュー起動前に "
+            f"archive-rejected --run <run_dir> --findings {rejected} で本文を保全する）"
+        )

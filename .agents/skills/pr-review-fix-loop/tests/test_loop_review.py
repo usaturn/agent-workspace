@@ -2258,3 +2258,236 @@ def test_review_refuses_a_run_started_with_the_retired_config(loop: Any, env: An
 
     assert error.value.stage == "config"
     assert adapter.launched == []
+
+
+def test_pinned_rejected_artifact_with_stale_history_row_is_still_rejected(loop: Any, env: Any) -> None:
+    """実行情報が未受理の固定 run を指すとき、本文の履歴行だけが旧 HEAD でも計画の入力にしない。"""
+    commit_pinned_skill(env)
+    target_mod = loop.review_entry.workspace.load_review_target()
+    target_gh = _target_gh(env)
+    head_prev = env.gh.head()
+    head_curr = env.push("現行 HEAD")
+
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    adapter = env.reviewers({"alpha": "success", "beta": "success"})
+    scenario = read(adapter.scenario)
+    beta_spec = scenario["agents"]["beta"]
+    # beta は現行 HEAD の JSON と実行情報（pr-review:execution）を持つが、手書きの Review history 行だけ旧 HEAD
+    beta_spec["markdown"] = beta_spec["markdown"].replace(head_curr[:12], head_prev[:12])
+    beta_spec["with_execution"] = True
+    adapter.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+
+    # 1 回目と再実行の 2 回とも beta の履歴行が旧 HEAD のため却下される。
+    # alpha が成功していても、beta の未受理成果が直下に残るため計画へ進まない。
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["review", "--run", str(run_dir)]
+    with pytest.raises(loop.LoopError) as blocked:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert (blocked.value.code, blocked.value.stage) == (4, "review")
+    loop.finish(run_dir, abort="external: 履歴行の不整合による未受理成果")
+
+    with pytest.raises(target_mod.TargetError) as standalone_error:
+        target_mod.find_review_directory(
+            str(env.review_dir), parent_root=env.parent, for_planning=True, runner=target_gh
+        )
+    assert standalone_error.value.code == target_mod.EXIT_PATH
+
+    # 反例: 別の実行（新しい HEAD の受理済み run）で beta-model.md が置き換われば、旧候補は履歴として通り計画へ進める
+    head_next = env.push("正常に置き換える HEAD")
+    next_run = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(next_run, github=env.github)
+    next_adapter = env.reviewers({"alpha": "success", "beta": "success"})
+    next_scenario = read(next_adapter.scenario)
+    for agent_name in ("alpha", "beta"):
+        next_scenario["agents"][agent_name]["with_execution"] = True
+    next_adapter.scenario.write_text(json.dumps(next_scenario, ensure_ascii=False), encoding="utf-8")
+
+    accepted = loop.review(next_run, github=env.github, adapter_loader=next_adapter, tmp_root=env.tmp_root)
+    assert accepted["next"][-3:] == ["cycle-end", "--run", str(next_run)]
+    assert read(next_run / "cycle-1.json")["state"] == "planning"
+    assert (env.review_dir / "findings" / f"beta-model-{head_curr[:12]}.json").exists()
+    resolved = target_mod.find_review_directory(
+        str(env.review_dir), parent_root=env.parent, for_planning=True, runner=target_gh
+    )
+    assert Path(resolved["review_dir"]) == env.review_dir
+    assert head_next != head_curr
+
+
+def test_excluded_reviewer_artifact_allows_new_run_and_archive_rejected_enables_planning(loop: Any, env: Any) -> None:
+    """割り当て外・fallback の未受理成果で起動前に誤停止せず、明示保全で計画へ進める（通常置換も維持）。"""
+    commit_pinned_skill(env)
+    target_mod = loop.review_entry.workspace.load_review_target()
+    target_gh = _target_gh(env)
+    head1 = env.gh.head()
+
+    # 1) beta の未受理成果だけが残り、alpha の再利用成果が無い場合（L-1 の対象）
+    only_beta_run = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(only_beta_run, github=env.github)
+    with pytest.raises(loop.LoopError) as rejected:
+        loop.review(
+            only_beta_run,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "crash", "beta": "saved_then_crash"}),
+            tmp_root=env.tmp_root,
+        )
+    assert (rejected.value.code, rejected.value.stage) == (4, "review")
+    beta_findings = env.review_dir / "findings" / f"beta-model-{head1[:12]}.json"
+    beta_review = env.review_dir / "beta-model.md"
+    original_beta_bytes = beta_review.read_bytes()
+    original_findings_bytes = beta_findings.read_bytes()
+    loop.finish(only_beta_run, abort="external: beta が未照合の成果を残した")
+
+    # beta を割り当てから外した run は、同じ HEAD（既定・--fresh-review）・別 HEAD のいずれでも起動前に止まらない
+    for use_fresh, push_commit in ((False, False), (True, False), (False, True)):
+        if push_commit:
+            env.push("新しい HEAD で担当変更")
+        candidate_run = Path(env.start(pinned=True, assign=["inspect=alpha"], fresh_review=use_fresh)["run_dir"])
+        begun = loop.cycle_begin(candidate_run, github=env.github)
+        assert begun["review"]["mode"] == "run"
+        # 保全せずに review を進めると、beta の未受理本文が直下に残るため計画の直前で止まる
+        with pytest.raises(loop.LoopError) as pre_plan:
+            loop.review(
+                candidate_run,
+                github=env.github,
+                adapter_loader=env.reviewers({"alpha": "success"}),
+                tmp_root=env.tmp_root,
+            )
+        assert (pre_plan.value.code, pre_plan.value.stage) == (4, "review")
+        loop.finish(candidate_run, abort="external: 未保全の成果が残っている")
+
+    # 2) fallback だけに残した場合: --fresh-review では起動前に止まらず、明示保全で計画へ進める
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            'agents = ["alpha", "beta"]',
+            'agents = ["alpha"]\nfallback = ["beta"]',
+        ),
+        encoding="utf-8",
+    )
+    head2 = env.gh.head()
+    fb_run = Path(env.start(pinned=True, fresh_review=True)["run_dir"])
+    assert loop.cycle_begin(fb_run, github=env.github)["review"]["mode"] == "run"
+    loop.finish(fb_run, abort="external: fallback 起動前確認")
+
+    # 3) 明示操作 archive-rejected で beta の未受理本文だけを履歴へ保全すると、再利用および新規レビューから計画へ進める
+    clean_run = Path(env.start(pinned=True, assign=["inspect=alpha"])["run_dir"])
+    archived = loop.archive_rejected(clean_run, findings_file=beta_findings)
+    archived_path = Path(archived["archived_review_file"])
+    assert archived_path.is_file()
+    assert archived_path.read_bytes() == original_beta_bytes
+    assert not beta_review.exists()
+    assert beta_findings.read_bytes() == original_findings_bytes
+    begun_clean = loop.cycle_begin(clean_run, github=env.github)
+    assert begun_clean["review"]["mode"] == "reuse"
+    assert read(clean_run / "cycle-1.json")["state"] == "planning"
+    assert (
+        Path(
+            target_mod.find_review_directory(
+                str(env.review_dir), parent_root=env.parent, for_planning=True, runner=target_gh
+            )["review_dir"]
+        )
+        == env.review_dir
+    )
+    loop.finish(clean_run, abort="external: 再利用確認完了")
+
+    fresh_after_archive = Path(env.start(pinned=True, assign=["inspect=alpha"], fresh_review=True)["run_dir"])
+    assert loop.cycle_begin(fresh_after_archive, github=env.github)["review"]["mode"] == "run"
+    reviewed = loop.review(
+        fresh_after_archive,
+        github=env.github,
+        adapter_loader=env.reviewers({"alpha": "success"}),
+        tmp_root=env.tmp_root,
+    )
+    assert reviewed["next"][-3:] == ["cycle-end", "--run", str(fresh_after_archive)]
+    assert read(fresh_after_archive / "cycle-1.json")["state"] == "planning"
+    loop.finish(fresh_after_archive, abort="external: 新規レビュー確認完了")
+
+    # 4) 通常の回復: beta を割り当てに残して新しい HEAD で置き換えれば、archive-rejected なしで計画へ進める
+    env.push("通常回復の HEAD")
+    replace_run = Path(env.start(pinned=True)["run_dir"])
+    assert loop.cycle_begin(replace_run, github=env.github)["review"]["mode"] == "run"
+    replaced = loop.review(
+        replace_run,
+        github=env.github,
+        adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}),
+        tmp_root=env.tmp_root,
+    )
+    assert replaced["next"][-3:] == ["cycle-end", "--run", str(replace_run)]
+    assert head2 != head1
+
+
+def test_archive_rejected_guards_against_wrong_target_overwrite_and_scope_escapes(
+    loop: Any, env: Any, tmp_path: Path
+) -> None:
+    """保全操作が受理済み・置換済み・旧形式・別PR・symlink・既存保全先・進行中 run を誤って退避・上書きしない。"""
+    commit_pinned_skill(env)
+    head1 = env.gh.head()
+
+    first = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(first, github=env.github)
+    with pytest.raises(loop.LoopError):
+        loop.review(
+            first,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_crash"}),
+            tmp_root=env.tmp_root,
+        )
+    alpha_findings = env.review_dir / "findings" / f"alpha-model-{head1[:12]}.json"
+    alpha_review = env.review_dir / "alpha-model.md"
+    beta_findings = env.review_dir / "findings" / f"beta-model-{head1[:12]}.json"
+    beta_review = env.review_dir / "beta-model.md"
+    alpha_bytes = alpha_review.read_bytes()
+    beta_bytes = beta_review.read_bytes()
+    # 1. 終了していない元の run 自身からは保全できない
+    with pytest.raises(loop.LoopError) as active_err:
+        loop.archive_rejected(first, findings_file=beta_findings)
+    assert active_err.value.code == 3
+    loop.finish(first, abort="external: 停止")
+
+    # 旧形式・standalone 相当の候補（run_id が unknown）
+    standalone_review, standalone_findings = env.place_review(head1, "gamma")
+    standalone_bytes = standalone_review.read_bytes()
+    # 別 PR 相当の外部ファイルと symlink
+    outside_json = tmp_path / "outside.json"
+    outside_json.write_bytes(beta_findings.read_bytes())
+    symlink_json = env.review_dir / "findings" / "link.json"
+    symlink_json.symlink_to(beta_findings)
+
+    second = Path(env.start(pinned=True, assign=["inspect=alpha"])["run_dir"])
+    for bad_target in (alpha_findings, standalone_findings, outside_json, symlink_json):
+        with pytest.raises(loop.LoopError):
+            loop.archive_rejected(second, findings_file=bad_target)
+    symlink_json.unlink()
+    assert alpha_review.read_bytes() == alpha_bytes
+    assert standalone_review.read_bytes() == standalone_bytes
+    assert beta_review.read_bytes() == beta_bytes
+
+    # 既存保全先がある場合は上書きしない
+    collision = env.review_dir / "loop" / "rejected" / Path(first).name / "cycle-1" / beta_review.name
+    collision.parent.mkdir(parents=True, exist_ok=True)
+    collision.write_text("existing archived content\n", encoding="utf-8")
+    with pytest.raises(loop.LoopError) as collision_err:
+        loop.archive_rejected(second, findings_file=beta_findings)
+    assert collision_err.value.code == 4
+    assert collision.read_text(encoding="utf-8") == "existing archived content\n"
+    assert beta_review.read_bytes() == beta_bytes
+
+    # 別世代（新しい HEAD）へ置き換わった後の古い未受理 JSON では、現行本文を退避しない
+    env.push("置換後の HEAD")
+    beta_review.write_text(
+        beta_review.read_text(encoding="utf-8").replace(head1[:12], env.gh.head()[:12]),
+        encoding="utf-8",
+    )
+    replaced_bytes = beta_review.read_bytes()
+    collision.unlink()
+    with pytest.raises(loop.LoopError) as replaced_err:
+        loop.archive_rejected(second, findings_file=beta_findings)
+    assert replaced_err.value.code == 4
+    assert beta_review.read_bytes() == replaced_bytes
+
+    # レビュー試行が始まった後は保全できない
+    loop.cycle_begin(second, github=env.github)
+    loop.review(second, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root)
+    with pytest.raises(loop.LoopError) as started_err:
+        loop.archive_rejected(second, findings_file=beta_findings)
+    assert started_err.value.code == 3

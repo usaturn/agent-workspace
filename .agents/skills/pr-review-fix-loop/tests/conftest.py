@@ -553,7 +553,22 @@ def save_artifacts():
     document["reviewer"]["provenance"].update(
         {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
     )
-    review.write_text(spec["markdown"], encoding="utf-8")
+    markdown = spec["markdown"]
+    if spec.get("with_execution"):
+        execution = {
+            "reviewer": document["reviewer"],
+            "timing": document["timing"],
+            "pr_head": parameters["pr_head"],
+            "reviewed_head": document["reviewed_head"],
+            "review_kind": "pr_head",
+        }
+        markdown = (
+            markdown.rstrip()
+            + "\n\n## Review timing\n\n<!-- pr-review:execution -->\n```json\n"
+            + json.dumps(execution, ensure_ascii=False, indent=2)
+            + "\n```\n"
+        )
+    review.write_text(markdown, encoding="utf-8")
     candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
     return review, candidates, document
 

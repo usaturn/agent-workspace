@@ -1494,6 +1494,61 @@ _ID_HEADING = re.compile(r"### [A-Z]+-[0-9]+\b")
 _SUMMARY_ROW = re.compile(r"\|\s*(Critical|High|Medium|Low|Info)\s*\|\s*([0-9]+)\s*\|")
 # 指摘を意図して数えない節（判断済み・解消済み・前回の未再検証）
 _EXCLUDED_SECTIONS = ("## Decided findings", "## Resolved findings", "## Pending previous findings")
+_EXECUTION_MARKER = "<!-- pr-review:execution -->"
+
+
+def parse_execution_blocks(markdown: str) -> tuple[list[dict[str, Any]], bool]:
+    """Markdown からコードブロック外の ``<!-- pr-review:execution -->`` 直後の JSON ブロックを取り出す。
+
+    戻り値は ``(解析できた object の一覧, 形式不正・未閉鎖ブロック・行内埋め込み等の異常があったか)``。
+    """
+    lines = markdown.splitlines()
+    blocks: list[dict[str, Any]] = []
+    has_invalid = False
+    in_fence = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            index += 1
+            continue
+        if in_fence:
+            index += 1
+            continue
+        if line.strip() == _EXECUTION_MARKER:
+            cursor = index + 1
+            while cursor < len(lines) and not lines[cursor].strip():
+                cursor += 1
+            if cursor >= len(lines) or not lines[cursor].lstrip().startswith("```"):
+                has_invalid = True
+                index = cursor
+                continue
+            fence_info = lines[cursor].lstrip()[3:].strip().lower()
+            if fence_info not in ("", "json"):
+                has_invalid = True
+            end = cursor + 1
+            while end < len(lines) and not lines[end].lstrip().startswith("```"):
+                end += 1
+            if end >= len(lines):
+                has_invalid = True
+                index = end
+                continue
+            try:
+                parsed: object = json.loads("\n".join(lines[cursor + 1 : end]))
+            except ValueError:
+                has_invalid = True
+            else:
+                if isinstance(parsed, dict):
+                    blocks.append(cast(dict[str, Any], parsed))
+                else:
+                    has_invalid = True
+            index = end + 1
+            continue
+        if _EXECUTION_MARKER in line:
+            has_invalid = True
+        index += 1
+    return blocks, has_invalid
 
 
 class ParsedFinding:

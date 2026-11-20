@@ -582,6 +582,42 @@ def result_fields(state: dict[str, Any] | None = None) -> dict[str, Any]:
     return fields
 
 
+def _strip_execution_section(markdown: str) -> str:
+    """コードブロック外の末尾にある自動生成 Review timing 節だけを取り除く。手書きのマーカーは拒否する。"""
+    lines = markdown.splitlines()
+    in_fence = False
+    heading_index: int | None = None
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            index += 1
+            continue
+        if not in_fence and line.strip() == "## Review timing":
+            cursor = index + 1
+            while cursor < len(lines) and not lines[cursor].strip():
+                cursor += 1
+            if cursor < len(lines) and lines[cursor].strip() == "<!-- pr-review:execution -->":
+                fence = cursor + 1
+                while fence < len(lines) and not lines[fence].strip():
+                    fence += 1
+                if fence < len(lines) and lines[fence].lstrip().startswith("```"):
+                    end = fence + 1
+                    while end < len(lines) and not lines[end].lstrip().startswith("```"):
+                        end += 1
+                    if end < len(lines) and all(not tail.strip() for tail in lines[end + 1 :]):
+                        heading_index = index
+                        break
+        index += 1
+    prefix = "\n".join(lines[:heading_index]) if heading_index is not None else markdown
+    review_findings = workspace.load_review_findings()
+    blocks, has_invalid = review_findings.parse_execution_blocks(prefix)
+    if blocks or has_invalid:
+        raise workspace.WorkspaceError("draft must not contain a hand-written pr-review:execution marker")
+    return prefix
+
+
 def complete(args: argparse.Namespace) -> dict[str, Any]:
     parent, state = workspace.load_state(args.state)
     context_value = state.get("run_context")
@@ -640,7 +676,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             "review_kind": "commit" if state.get("review_commit") else "pr_head",
         }
         # Repeating a refused completion must not accumulate misleading timing blocks.
-        markdown = markdown.split(EXECUTION_SECTION, 1)[0].rstrip() + EXECUTION_SECTION
+        markdown = _strip_execution_section(markdown).rstrip() + EXECUTION_SECTION
         markdown += "```json\n" + json.dumps(execution, ensure_ascii=False, indent=2) + "\n```\n"
         workspace.write_json(findings, document)
         draft.write_text(markdown, encoding="utf-8")

@@ -948,3 +948,28 @@ def test_target_commit_save_and_cleanup_keep_head_review(tmp_path: Path, monkeyp
     assert head_review.read_text(encoding="utf-8") == "live head review\n"
     assert not Path(result["state_file"]).parent.exists()
     assert git(source, "rev-parse", "HEAD") == commit
+
+
+def test_save_with_findings_rejects_mismatched_execution_metadata(
+    created_session: dict[str, Any],
+) -> None:
+    result = created_session["result"]
+    draft, _ = write_findings_pair(created_session)
+    commit = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["commit"]
+    execution = {
+        "reviewer": findings_document(commit)["reviewer"],
+        "timing": findings_document(commit)["timing"],
+        "pr_head": commit,
+        "reviewed_head": "0" * 40,
+        "review_kind": "pr_head",
+    }
+    draft.write_text(
+        draft.read_text(encoding="utf-8")
+        + "\n## Review timing\n\n<!-- pr-review:execution -->\n```json\n"
+        + json.dumps(execution)
+        + "\n```\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.save(argparse.Namespace(state=result["state_file"], findings=True))

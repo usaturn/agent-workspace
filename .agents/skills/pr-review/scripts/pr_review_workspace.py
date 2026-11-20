@@ -855,7 +855,19 @@ def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, 
             raise WorkspaceError("findings draft review_file does not match the pinned review file")
         if session_repository(state) is not None and value["pr"]["repository"] != session_repository(state):
             raise WorkspaceError("findings draft repository does not match the pinned review")
-        review_findings.check_pair(draft.read_text(encoding="utf-8"), value)
+        markdown = draft.read_text(encoding="utf-8")
+        review_findings.check_pair(markdown, value)
+        blocks, has_invalid = review_findings.parse_execution_blocks(markdown)
+        if has_invalid or len(blocks) > 1:
+            raise WorkspaceError("draft contains invalid or duplicate pr-review:execution metadata")
+        if blocks:
+            execution = blocks[0]
+            if (
+                execution.get("reviewed_head") != value.get("reviewed_head")
+                or execution.get("reviewer") != value.get("reviewer")
+                or execution.get("timing") != value.get("timing")
+            ):
+                raise WorkspaceError("draft pr-review:execution metadata does not match findings draft")
     except json.JSONDecodeError as error:
         raise WorkspaceError(f"findings draft is not valid JSON: {error.msg}") from error
     except review_findings.FindingsError as error:
