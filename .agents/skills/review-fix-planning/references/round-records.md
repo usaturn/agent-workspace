@@ -76,7 +76,7 @@ planning.jsonはreview-findings/v2。自己レビューの前に司令塔が仮�
 
 - 判断の記録: その指摘を今の参照（`fix-check#V-<n>@<to の先頭 12 桁>` など）の `fix` にし、`reason` の基準ラベル（`H:`・`D1:`）の後に、追加のレビューなしでpushしたこと、自己レビューの対象HEAD（`revision`）と最終HEAD、条件ごとの根拠（1: 修正の性質、2: 最終HEADで実行した確認と結果、3: サイクルの番号と上限）を書く。`outcome` は `fixes_pushed`、`commit` は最終HEAD。
 - 状況コメントの「作業結果」: 同じ内容と、最終HEADの全体のレビューを次のサイクルで行うこと。最終HEADをレビュー済みと書かない。
-- planning.json: `comment_id` で上の状況コメントを参照する。`rework`・`fix_checks.blocking_fixes`・`activities` は実測のまま書き（司令塔の追加の修正は `activities` の `implement`。`blocking_fixes` は確かめたrevisionのpushを止めた必須Fixの数で、直してpushしても数える。`rework` は因果を確認できたものだけ）、例外の目印に使わない。投稿できず `comment_id` がnullなら、根拠を書いた `round.json` を残し、planningから参照できないことを最終報告に書く。
+- planning.json: `comment_id` で上の状況コメントを参照する。`rework`・`fix_checks.blocking_fixes`・`activities` は実測のまま書き（司令塔の追加の修正は `activities` の `implement`。`fix_checks[]` の `blocking_fixes` はその修正確認（`file`）が見つけ、確かめた revision（`to`）の push を止めた必須 Fix の数で、その修正を直して最終 HEAD を push した場合も数える。自己レビューが見つけた Fix は数えない。`rework` は因果を確認できたものだけ）、例外の目印に使わない。投稿できず `comment_id` がnullなら、根拠を書いた `round.json` を残し、planningから参照できないことを最終報告に書く。
 - 条件を満たさずに止まったときは `outcome: stopped` と、SKILL.md 5章の7の `stop_reason`。状況コメントに、満たさない条件と未pushのlocal commitを書く。
 
 ## 5. ファイルを作り、検査する
