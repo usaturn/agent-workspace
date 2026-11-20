@@ -1016,14 +1016,18 @@ def review(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    """Spec レビューを始める。設計の門が閉じていない間は始めない。再レビューは 1 回まで、同じ担当で行う。"""
+    """Spec レビューを始める。最初のレビューは設計の門が閉じていない間は始めない。
+
+    再レビューは 1 回まで、同じ担当で行う。
+    """
 
     def admit(spec_path: Path, assignment: Assignment) -> int:
-        if design_gate_unresolved(spec_path):
-            raise ReviewInputError(
-                "the design review gate is not resolved: a recheck is pending or the stopped review is not redecided"
-            )
         ledger = ledger_dir(spec_path)
+        if not _reviews(ledger) and design_gate_unresolved(spec_path):
+            raise ReviewInputError(
+                "the design review gate is not resolved: the last design review has no decisions, "
+                "a recheck is pending, or the stopped review is not redecided"
+            )
         round_ = next_round(ledger)
         current_sha256 = _sha256(_read_spec(spec_path))
         if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
@@ -1583,15 +1587,32 @@ def effective_decisions(review_dir: Path) -> dict[str, Any] | None:
 
 
 def design_gate_unresolved(spec_path: Path) -> bool:
-    """設計レビュー（<stem>.design-review/）の門が閉じていないか（再確認が残っている、または止まったレビューを決め直していない）を返す。"""
+    """最初の Spec レビューを始められるか、最後の設計レビュー（`<stem>.design-review/`）から判定する。
+
+    設計レビューの記録が無ければ門は開いている。最後の設計レビューに実効の採否があり、その next が
+    continue で recheck が偽のときだけ閉じている。stop・再確認が残る・採否の無い完了したレビュー・
+    結果の無いレビュー・失敗したレビューが最後なら閉じていない。
+    """
     design_ledger = spec_path.parent / f"{spec_path.stem}{DESIGN_REVIEW_SUFFIX}"
     if design_ledger.is_symlink():
         raise ReviewInputError("the design review directory must not be a symbolic link")
-    for review_dir in reversed(_reviews(design_ledger)):
-        decisions = effective_decisions(review_dir)
-        if decisions is not None:
-            return decisions.get("next") == "stop" or bool(decisions.get("recheck", False))
-    return False
+    reviews = _reviews(design_ledger)
+    if not reviews:
+        return False
+    last = reviews[-1]
+    review_path = last / "review.json"
+    if review_path.is_symlink() or not review_path.is_file():
+        return True
+    record: Any = _read(review_path)
+    if not isinstance(record, dict):
+        raise ReviewInputError("review.json must be a JSON object")
+    stored = cast(dict[str, Any], record)
+    if stored.get("state") != "completed" or bool(stored.get("stop_unconfirmed")):
+        return True
+    decisions = effective_decisions(last)
+    if decisions is None:
+        return True
+    return decisions.get("next") != "continue" or bool(decisions.get("recheck", False))
 
 
 def stopped_decisions(review_dir: Path) -> dict[str, Any]:
@@ -1619,21 +1640,21 @@ def adopted_ids(record: dict[str, Any] | None) -> set[str]:
     return identifiers
 
 
-def reflected_questions(record: dict[str, Any] | None) -> set[int]:
-    """採否の記録で反映先付きの answered だった問いの番号を返す（answers の欄が無ければ空）。"""
+def reflected_questions(record: dict[str, Any] | None) -> dict[int, tuple[str, str]]:
+    """採否の記録で反映先付きの answered だった問いの、番号ごとの（答えの文、反映先）を返す。"""
     if record is None:
-        return set()
+        return {}
     entries = record.get("answers")
     if not isinstance(entries, list):
-        return set()
-    positions: set[int] = set()
+        return {}
+    reflected: dict[int, tuple[str, str]] = {}
     for entry in cast(list[Any], entries):
         if not isinstance(entry, dict):
             continue
         item = cast(dict[str, Any], entry)
         if item.get("decision") == "answered" and item.get("reflected_in") is not None:
-            positions.add(int(item["question"]))
-    return positions
+            reflected[int(item["question"])] = (str(item["answer"]), str(item["reflected_in"]))
+    return reflected
 
 
 def check_redecision_reflection(
@@ -1641,7 +1662,11 @@ def check_redecision_reflection(
     stopped: dict[str, Any] | None,
     reflected_sha256: str,
 ) -> None:
-    """決め直しで新たに反映が要る項目があるとき、Spec が停止の時点の版から変わっていなければ拒否する。"""
+    """決め直しで新たに反映が要る項目があるとき、Spec が停止の時点の版から変わっていなければ拒否する。
+
+    新たに反映が要る項目は、新たに採用した指摘、新たに反映先付きで答えた問い、停止の時点で反映先付き
+    だった答えを変えた問い。理由だけの追記は含めない。
+    """
     if not newly_reflected or stopped is None:
         return
     baseline = stopped.get("reflected_spec_sha256")

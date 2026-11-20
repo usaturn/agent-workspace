@@ -494,11 +494,24 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     if (adopted or reflected_answers) and reflected_sha256 == request["spec_sha256"]:
         raise ReviewInputError("adopted concerns or reflected answers are not reflected in the Spec")
     stopped = review_spec.stopped_decisions(review_dir) if is_redecision else None
-    newly_reflected = [identifier for identifier in adopted if identifier not in review_spec.adopted_ids(stopped)] + [
-        f"question {position}"
-        for position in reflected_answers
-        if position not in review_spec.reflected_questions(stopped)
-    ]
+    stopped_reflected = review_spec.reflected_questions(stopped)
+    current_reflected = review_spec.reflected_questions(
+        {"answers": [answer.model_dump(mode="json") for answer in answers]}
+    )
+    answered = {answer.question: answer.answer for answer in answers}
+    newly_reflected = (
+        [identifier for identifier in adopted if identifier not in review_spec.adopted_ids(stopped)]
+        + [
+            f"question {position}"
+            for position, reflected in current_reflected.items()
+            if stopped_reflected.get(position) != reflected
+        ]
+        + [
+            f"question {position}"
+            for position, (answer_text, _reflected_in) in stopped_reflected.items()
+            if answered.get(position) != answer_text
+        ]
+    )
     review_spec.check_redecision_reflection(newly_reflected, stopped, reflected_sha256)
     judgment = [decision.id for decision in decisions if decision.decision == "needs_judgment"]
     judgment_questions = [answer.question for answer in answers if answer.decision == "needs_judgment"]
