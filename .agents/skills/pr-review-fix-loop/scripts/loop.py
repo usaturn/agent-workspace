@@ -602,7 +602,19 @@ def load_cycles(run_dir: Path) -> list[CycleRecord]:
 
 
 def save_cycle(run_dir: Path, cycle: CycleRecord) -> None:
-    write_json(cycle_path(run_dir, cycle.cycle), cycle)
+    """cycle を保存する。予約の無い run・part では起動前の run ID を書き足さない（旧 run を旧版で読める形に保つ）。"""
+    data: dict[str, Any] = cycle.model_dump(mode="json")
+    review = data.get("review")
+    if isinstance(review, dict):
+        review = cast(dict[str, Any], review)
+        parts: list[dict[str, Any]] = [review]
+        rerun = review.get("rerun")
+        if isinstance(rerun, dict):
+            parts.append(cast(dict[str, Any], rerun))
+        for part in parts:
+            if part.get("reserved_run_id") is None:
+                part.pop("reserved_run_id", None)
+    write_json(cycle_path(run_dir, cycle.cycle), data)
 
 
 def command(subcommand: str, *args: str) -> list[str]:
@@ -2706,8 +2718,9 @@ def _review_batch(
         cycle.review.comments_file = str(comments_file)
         part.started_at = now()
         # 実際に使う batch の run ID をこの時点で決めて保存する。成果が最初に保存されるより前なので、
-        # 後処理や照合の前に止まっても、保存された成果の provenance を固定した run のものと区別できる
-        reserved_run_id = uuid.uuid4().hex
+        # 後処理や照合の前に止まっても、保存された成果の provenance を固定した run のものと区別できる。
+        # 固定した run だけが予約を持ち、旧 run は従来どおり runner の既定の run ID を使う（記録の形も変えない）
+        reserved_run_id = uuid.uuid4().hex if run.pinned_review_tools else None
         part.reserved_run_id = reserved_run_id
         save_cycle(run_dir, cycle)
         prompt = reviewer_prompt(

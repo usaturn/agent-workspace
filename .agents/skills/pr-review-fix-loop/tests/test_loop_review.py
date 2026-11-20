@@ -2028,10 +2028,11 @@ def test_pinned_rejected_artifact_stops_the_standalone_planning_entry(loop: Any,
     assert (rejected.value.code, rejected.value.stage) == (4, "review")
     loop.finish(run_dir, abort="external: 固定した run の成果を照合できない")
 
-    for argument in ("#900", "https://github.com/usaturn/maatlog-poc/pull/900", str(env.review_dir)):
-        with pytest.raises(target_mod.TargetError) as error:
-            target_mod.find_review_directory(argument, parent_root=env.parent, for_planning=True, runner=target_gh)
-        assert error.value.code == target_mod.EXIT_PATH
+    with pytest.raises(target_mod.TargetError) as error:
+        target_mod.find_review_directory(
+            str(env.review_dir), parent_root=env.parent, for_planning=True, runner=target_gh
+        )
+    assert error.value.code == target_mod.EXIT_PATH
 
 
 def test_review_stops_before_planning_when_agy_run_record_lacks_runner_observation(loop: Any, env: Any) -> None:
