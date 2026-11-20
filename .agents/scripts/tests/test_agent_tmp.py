@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -138,3 +141,46 @@ def test_rm_refuses_home_and_keeps_contents(tmp_path: Path, monkeypatch: pytest.
 
     assert (fake_home / "credential").exists()
     assert (session / "record.txt").exists()
+
+
+def test_rm_keeps_session_when_worktree_list_keeps_failing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    main = make_repo(tmp_path / "main")
+    session = agent_tmp.make_session_dir(main, "issue-1160")
+    (session / "record.txt").write_text("keep\n", encoding="utf-8")
+    real_git = shutil.which("git")
+    assert real_git is not None
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.txt"
+    fake_git = bin_dir / "git"
+    fake_git.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        "if 'worktree' in args and 'list' in args:\n"
+        f"    with open({str(calls)!r}, 'a', encoding='utf-8') as f:\n"
+        "        f.write('x')\n"
+        "    sys.stderr.write('fatal: failed to read .git/worktrees/x/commondir: Success\\n')\n"
+        "    raise SystemExit(128)\n"
+        f"os.execv({real_git!r}, [{real_git!r}, *args])\n",
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    outcome: dict[str, BaseException] = {}
+
+    def run() -> None:
+        try:
+            agent_tmp.remove_session_dirs(main, [str(session)])
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(60)
+
+    assert not thread.is_alive()
+    assert isinstance(outcome.get("error"), agent_tmp.AgentTmpError)
+    assert (session / "record.txt").read_text(encoding="utf-8") == "keep\n"
+    assert len(calls.read_text(encoding="utf-8")) > 1
