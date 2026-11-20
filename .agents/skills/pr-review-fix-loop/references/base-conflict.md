@@ -17,22 +17,24 @@ PR が base と競合して止まったときに、司令塔が base の取り�
 2. 停止の後に読み直した PR が競合している: 次の出力の `mergeable` が `CONFLICTING`。
 
 ```bash
-gh pr view <PR> --repo <repo> --json mergeable,mergeStateStatus,baseRefName,baseRefOid,headRefOid
+gh pr view <PR> --repo <repo> --json mergeable,mergeStateStatus,baseRefName,headRefOid
 ```
 
 読み直しの結果ごとの扱い:
 
 | `mergeable` | 扱い |
 | --- | --- |
-| `CONFLICTING` | 条件 2 を満たす。`baseRefName`・`baseRefOid`・`headRefOid` を記録して進む |
+| `CONFLICTING` | 条件 2 を満たす。`baseRefName`・`headRefOid` を記録して進む |
 | `UNKNOWN` | GitHub が計算中である。少し待って読み直す（`monitoring-long-tasks` で期限を決める）。期限までに `UNKNOWN` が解消しなければ、手順に入らず停止として報告する |
 | `MERGEABLE` | 競合は解消している。手順に入らず、既存の停止の扱いのまま報告する |
+
+競合した base の SHA はここでは読まない。`baseRefOid` は base の今の先端ではなく、PR の head を最後に push した時点の base のままのことがあるため（PR #1093・#1147 で観測）、5 節で fetch した `origin/<baseRefName>` から読む。
 
 (1)・(2) を満たしても、次の場合は取り込まない:
 
 - 利用者が「マージ禁止」「編集禁止」を明示した起動である。取り込まずに止まる。
 - 最初の run が `fixes_pushed`（`ended_by: cycle_limit`）で終わった。競合していても手順に入らず、マージしていない未完了として既存どおり報告し、報告に `mergeable` を書く（続けるかは利用者が決める）。`cycle-begin` の上限の判定と競合の検出の順序は変えない。
-- 同じ起動の中の 2 回目である。止まっている run の `run.json` に `base_merge` がある（この手順で始めた run である）、または同じ起動の中で既に取り込みから新しい run の開始まで 1 回行っている場合は、取り込まずに止まって利用者に戻す。
+- 同じ起動の中の 2 回目である。止まっている run の `run.json` に `base_merge` がある（この手順で始めた run である）、または同じ起動の中で既に取り込みから新しい run の開始まで 1 回行っている場合は、取り込まずに止まって利用者に戻す。ただし、6 節で取り込みの途中で base が進んでいたために解消の前に戻して 5 節から 1 回だけやり直す場合は、merge commit を残しても push してもいないため、これには当たらない。
 - その他の `stopped`（権限・環境の障害、全レビュアーの失敗など）。PR が競合していても取り込まない。
 
 ## 2. finalize が止まったサイクルの記録
@@ -40,8 +42,13 @@ gh pr view <PR> --repo <repo> --json mergeable,mergeStateStatus,baseRefName,base
 finalize が `blocked_by: base_conflict` で止まった場合（`no_fix_needed` のサイクルが `stopped` になる）、結果の `comment` の有無で 2 つの経路に分ける。review-fix-planning はサイクルの中で base を取り込まず、`stopped` で終える。
 
 - **投稿の前に止まった（結果に `comment` が無い）**: このサイクルの判断の記録は PR にまだ無い。review-fix-planning の「作業終了前のPR投稿」の手順（`upsert_pr_comment.py`）で、同じ `round` の `stopped` の記録を投稿してから、`--finalize-result` を付けずに `cycle-end` を呼ぶ。
-  - `stop_reason`: `external: PR が base（<baseRefName> <baseRefOid の 12 桁>）と競合している（mergeable=CONFLICTING）`
-  - 「作業結果」に競合した base とファイルを書く。ファイルの一覧は 5 節の方法（`git fetch` と `git merge-tree`。作業ツリーを変えない）で求める。投稿の前に必要なら、5 節の fetch と `git merge-tree` を先に実行してよい。
+  - `stop_reason`: `external: PR が base（<baseRefName> <記録した base の SHA の 12 桁>）と競合している（mergeable=CONFLICTING）`
+  - 「作業結果」に競合した base とファイルを書く。投稿の前に次の先行の調査で base の SHA と競合するファイルの一覧を調べる。
+    1. `repository-ownership` で PR のリポジトリの checkout（`TARGET_ROOT`。issue-to-pr の run ではその `TARGET_ROOT`、単独起動では 4 節と同じ決め方）を決めてから調べる。現在地の checkout で調べない。
+    2. `git -C "$TARGET_ROOT" fetch origin <baseRefName>` の後、`git -C "$TARGET_ROOT" rev-parse --verify refs/remotes/origin/<baseRefName>` の結果を `BASE_SHA` として記録する（5 節と同じ取り方）。
+    3. 競合するファイルは、現在地の `HEAD` ではなく 1 節で読んだ `headRefOid` に対して `git -C "$TARGET_ROOT" merge-tree --write-tree --name-only <headRefOid> "$BASE_SHA"` で求める。`headRefOid` の commit が `TARGET_ROOT` に無ければ、先に `git -C "$TARGET_ROOT" fetch origin <headRefName>` で取る。
+    4. どれかが失敗したら、取れた値と取れなかった理由で停止の記録を投稿し、`cycle-end` まで進めてサイクルを終える（先行の調査の失敗で、停止したサイクルの記録と終了を妨げない）。SHA が取れなかったときの `stop_reason` は `external: PR が base（<baseRefName>、SHA は未取得: <理由>）と競合している（mergeable=CONFLICTING）` とし、古い SHA などで埋めない。接頭辞は `external:` のままにする（止まった原因は PR と base の競合であり、SHA が取れなかったことは記録の補足であるため）。
+  - 投稿した停止理由の SHA は、`STOP_BASE_SHA` として `BASE_SHA` とは別に控える（6 節のやり直しで `BASE_SHA` を読み直しても、投稿済みの値を失わないため）。先行の調査で記録した `BASE_SHA` と競合するファイルの一覧は、5 節でそのまま使い、5 節では fetch し直さない（例外は 6 節のやり直しだけで、そのときは fetch して `BASE_SHA` と一覧を読み直し、`STOP_BASE_SHA` は保持する）。SHA を取れなかった場合は 5 節で取り直し、そこでも取れなければ取り込みに進まずに止まる。
   - 投稿できなければ、その記録を `cycle-end --record-file` に渡す。
 - **投稿の後に止まった（結果に `comment` がある）**: `no_fix_needed` の記録は投稿済みである。既存どおり `cycle-end --finalize-result` がサイクルを `stopped` にする。投稿済みのコメントは書き換えない。競合した base とファイルは、新しい run の 1 サイクル目の状況コメントの「レビュー状況」に書く（10 節）。
 
@@ -88,17 +95,29 @@ git status --porcelain       # 空
 
 ```bash
 git fetch origin <baseRefName>
-git merge-tree --write-tree --name-only HEAD origin/<baseRefName>
+BASE_SHA="$(git rev-parse --verify refs/remotes/origin/<baseRefName>)"
+git merge-tree --write-tree --name-only HEAD "$BASE_SHA"
 ```
 
-- `git merge-tree` は作業ツリーを変えない。終了コード 0 は競合なし、1 は競合ありで、出力に競合するファイルの一覧が含まれる。その他の終了コードは障害として止まる。ファイルの一覧を記録・報告用に控える。
-- base の ref と SHA は 1 節の `gh pr view` の `baseRefName`・`baseRefOid` を使う。
+- `git merge-tree` には `BASE_SHA` を渡し、記録した SHA に対する競合するファイルの一覧を求める。作業ツリーは変えない。終了コード 0 は競合なし、1 は競合ありで、出力に競合するファイルの一覧が含まれる。その他の終了コードは障害として止まる。ファイルの一覧を記録・報告用に控える。
+- 競合した base の ref は `baseRefName`、SHA は fetch の直後に読んだ `BASE_SHA`（完全な SHA）である。2 節の停止理由・10 節の状況コメント・11 節の報告は、この記録を使う。2 節の先行の調査で記録した場合は、fetch・`git merge-tree` をやり直さずにその記録を使う（先行の調査は 4 節で確かめた worktree の HEAD と同じ `headRefOid` に対して求めている）。先行の調査で SHA を取れなかった場合はここで取り直し、それでも取れなければ取り込みに進まずに止まる。例外として 6 節のやり直しでは、必ず fetch して `BASE_SHA` と一覧を読み直す。
+- `refs/remotes/origin/<baseRefName>` と完全な名前で読むのは、`origin/<baseRefName>` と同じ名前のローカルの branch・tag があると短い名前がそちらに解決されるためである（`repository-ownership` の `scan_before_push` と同じ扱い）。
 
 ## 6. 取り込みと解消
+
+merge の直前に `git rev-parse --verify origin/<baseRefName>`（merge と同じ短い名前）と `git rev-parse --verify refs/remotes/origin/<baseRefName>` を読み、記録した `BASE_SHA` と比べる。
+
+- 短い名前と完全な名前が違う場合は、同名のローカルの branch・tag がある。fetch し直しても直らないため、merge せずに止まる（11 節）。
+- 両方が同じで `BASE_SHA` と違う場合は、5 節（または 2 節の先行の調査）の後にほかの fetch が `origin/<baseRefName>` を進めている（remote-tracking ref は同じリポジトリのすべての worktree で共有される）。merge せずに、下の「base が進んでいたとき」に従う。
 
 ```bash
 git merge --no-ff origin/<baseRefName>
 ```
+
+merge の直後に、取り込むものの有無と取り込んだ base を照合する。
+
+- **取り込むものが無かったとき**: `MERGE_HEAD` が無く、HEAD が 5 節で記録した取り込み前の PR の HEAD のまま（`git merge` が「Already up to date」で終わり、`--no-ff` でも merge commit を作らないため `HEAD^2` は読めない）なら、`BASE_SHA` は既に PR の HEAD に含まれている。競合は残っていないため、戻すものも push するものも無い。取り込みを終え、1 節の `MERGEABLE` と同じく既存の停止の扱いのまま報告する（記録した `BASE_SHA` と、取り込むものが無かったことを書く）。
+- **取り込むものがあったとき**: 解消を始める前に、競合で止まったときは `git rev-parse MERGE_HEAD`、競合無く完了したときは `git rev-parse HEAD^2` を `BASE_SHA` と比べる。違えば（直前の照合と merge の間に進んだ）、解消を始めずに 7 節の戻し方で戻し、下の「base が進んでいたとき」に従う。
 
 競合の箇所（hunk）ごとに、次の 3 つに分類して解消する。どちらかの側の変更を黙って捨てない。
 
@@ -110,7 +129,13 @@ git merge --no-ff origin/<baseRefName>
 
 食い違いが 1 箇所でもあれば push せず、競合のファイル・箇所・両側の変更の要点を報告して止まる（7 節・11 節）。
 
-すべて機械的・つなぎで解消できたら、解消したファイルを stage して merge commit を作る。メッセージにつなぎで足した箇所を列挙する。競合無く merge が完了した場合も merge commit は作られている（`--no-ff`）。
+すべて機械的・つなぎで解消できたら、解消したファイルを stage して merge commit を作る。メッセージにつなぎで足した箇所を列挙する。取り込む変更があれば、競合無く完了した場合も `--no-ff` で merge commit が作られる。取り込むものが無い（Already up to date）ときは作られない（上の分岐）。
+
+**base が進んでいたとき**: 5 節（fetch・記録・`git merge-tree`）から 1 回だけやり直し、新しい先端を取り込む。このやり直しは、5 節の「2 節の先行の調査の記録を再利用し、fetch し直さない」の例外である。必ず fetch し、`BASE_SHA` と競合するファイルの一覧を読み直す（読み直さないと古い `BASE_SHA` のまま照合して再び一致しない）。2 節で控えた `STOP_BASE_SHA` は読み直さずに保持する。2 回目も一致しなければ止まる（11 節）。
+
+- このやり直しは、1 回目の取り込みを解消の前に戻しており merge commit を残しても push してもいないため、1 節と 12 節の「同じ起動の中の 2 回目の取り込み」には当たらない。
+- 停止理由をまだ投稿していない（2 節の「投稿の後に止まった」経路と、`cycle-begin` の停止の経路）場合は、やり直した記録をそのまま使う。
+- 2 節の先行の調査の SHA を停止理由として投稿済みの場合は、投稿済みの停止理由は書き換えず、10 節の状況コメントに、停止理由に書いた SHA（`STOP_BASE_SHA`）と取り込んだ SHA（やり直した後の `BASE_SHA`）の両方を書き、停止理由の後に base が進んだことを明示する。競合するファイルの一覧は、実際に取り込んだ `BASE_SHA` に対するもの（やり直した 5 節の `git merge-tree` の一覧）を書き、停止理由の時点の一覧と違えばその違いも書く。
 
 ## 7. 戻し方
 
@@ -155,7 +180,7 @@ push の後は、同じ起動（issue-to-pr の run、または利用者が起�
 - `start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめる（親の checkout は対象リポジトリの commit を持たないことがあるため、ローカルの git ではなく API で読む）。違えば終了コード 2 で止まる。`reason` を伝えて止まり、別の値を推測しない。
 - 検査を通った値は `run.json` の `base_merge`（`commit` と `parents`）に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる（merge commit は PR に残るため）。
 - `base_merge` のある run の 1 サイクル目は、同じ HEAD のレビューの成果がレビューディレクトリにあっても再利用しない（`review.mode` は `run`）。未照合の agy の成果の検出は `--fresh-review` と同じく行う。レビュアーは PR 全体の差分に加えて、`git show --remerge-diff <base_merge.commit>` と 2 つの親（`parents` の 1 つ目が feature 側、2 つ目が base 側）を読み、競合の箇所で両側の変更が残っているかを確かめる。これがマージの前の関門である。
-- 新しい run の 1 サイクル目の状況コメントの「レビュー状況」に、merge commit・競合したファイル・つなぎで足した箇所を書く。前のサイクルの記録が投稿済みだった場合（2 節の後者の経路）は、競合した base の ref と SHA もここに書く。
+- 新しい run の 1 サイクル目の状況コメントの「レビュー状況」に、merge commit・競合したファイル・つなぎで足した箇所を書く。前のサイクルの記録が投稿済みだった場合（2 節の後者の経路）は、競合した base の ref と SHA（5 節の記録）もここに書く。2 節の先行の調査で停止理由を投稿した後に 6 節でやり直した場合は、停止理由に書いた SHA（`STOP_BASE_SHA`）と取り込んだ SHA（やり直した後の `BASE_SHA`）の両方を書き、停止理由の後に base が進んだことを明示する（競合するファイルの一覧は `BASE_SHA` に対するものを書き、停止理由の時点と違えばその違いも書く）。2 節の先行の調査で SHA を取れずに停止理由を投稿した場合は、5 節で取り直した SHA をここに書く。
 - CI が必須の登録先では、push の後の CI を新しい run の finalize がこれまでどおり確かめる（`wait_for: ci`）。省略しない。
 - issue-to-pr の run では、ループの終端は最後の run の `finish` とする。実行記録の投稿は run 全体で 1 回のまま、`review_cycles` は両方の run の成功した `finish` の `result.cycles` の和である。報告には両方の run ID と run のディレクトリを書く（詳細は issue-to-pr の SKILL.md に従う）。
 - 同じ起動の中で 2 回目の競合が起きたら、取り込まずに止まって利用者に戻す（1 節）。
@@ -164,6 +189,7 @@ push の後は、同じ起動（issue-to-pr の run、または利用者が起�
 
 手順のどこかで止まるときは、次を報告する。停止理由は `.agents/review-records.md` の書式（`permission|environment|external: <具体的な障害>`）に従う。
 
+- 競合した base の ref と SHA（5 節の記録。記録の前に止まったときは未記録と書く）。6 節の照合で止まったときは、記録した SHA と、短い名前（`origin/<baseRefName>`）・完全な名前（`refs/remotes/origin/<baseRefName>`）・取り込もうとした SHA（`MERGE_HEAD`・`HEAD^2`）のうち読めた値を書く
 - 競合のファイル・箇所・両側の変更の要点（食い違いで止まるとき）
 - 現在の HEAD と `git status --porcelain`
 - merge commit を作った場合はその SHA と未 push かどうか。戻した場合は戻した後の HEAD と `git status --porcelain`
@@ -177,4 +203,4 @@ push の後は、同じ起動（issue-to-pr の run、または利用者が起�
 - どちらかの側の変更を捨てて解消すること
 - 親の main worktree・登録された clone・レビュー用の detached worktree での merge
 - `git reset --hard`、push した merge commit を戻すこと
-- 競合しない PR への base の取り込み、同じ起動の中の 2 回目の取り込み、オプションの計算し直し・書き足し
+- 競合しない PR への base の取り込み、同じ起動の中の 2 回目の取り込み（6 節で取り込みの途中で base が進んでいたために解消の前に戻して 5 節から 1 回だけやり直す場合は除く）、オプションの計算し直し・書き足し
