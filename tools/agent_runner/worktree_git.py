@@ -288,12 +288,14 @@ def retry_git[R: subprocess.CompletedProcess[Any]](
     tries = 1
     result = run(None)
     while result.returncode != 0:
-        if not may_retry(result, deadline):
-            return result
         delay = next_delay(tries, deadline)
         if delay is None:
             return result
         time.sleep(delay)
+        if deadline - time.monotonic() <= 0:
+            return result
+        if not may_retry(result, deadline):
+            return result
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return result
@@ -427,12 +429,14 @@ def add_guard(
     """Return a retry predicate confirming ``destination`` stays absent and unregistered."""
 
     def may_retry(result: subprocess.CompletedProcess[Any], deadline: float) -> bool:
-        if result.stderr is None or not _is_absent(destination):
+        if result.stderr is None:
             return False
         if not is_race_failure(result.stderr, git_root, env=env, deadline=deadline):
             return False
         regs = registrations(git_root, env=env, deadline=deadline)
-        return regs is not None and os.path.realpath(destination) not in regs
+        if regs is None or os.path.realpath(destination) in regs:
+            return False
+        return _is_absent(destination)
 
     return may_retry
 
@@ -482,16 +486,14 @@ def _existing_worktree_guard(
     def may_retry(result: subprocess.CompletedProcess[Any], deadline: float) -> bool:
         if result.stderr is None:
             return False
-        if _worktree_identity(worktree) != baseline:
-            return False
-        if os.path.realpath(worktree) != target_real:
-            return False
         if not is_race_failure(result.stderr, git_root, env=env, deadline=deadline):
             return False
         regs = registrations(git_root, env=env, deadline=deadline)
         if regs is None or target_real not in regs:
             return False
-        return not require_unlocked or not regs[target_real]
+        if require_unlocked and regs[target_real]:
+            return False
+        return _worktree_identity(worktree) == baseline and os.path.realpath(worktree) == target_real
 
     return may_retry
 
