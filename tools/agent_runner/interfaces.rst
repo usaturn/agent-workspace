@@ -335,15 +335,18 @@ stdout/stderr・返す payload/identity から redact する。
 入れ子の深さ
 ------------
 
-- 起動できる深さの上限は ``tools.agent_runner.config.MAX_DEPTH``（2）で管理する。
-  controller=0、子=1、孫=2 で、深度 2 の担当は runner を起動できない。
+- 深度は controller が 0、子が 1、孫が 2。
+  ``tools.agent_runner.config.MAX_DEPTH``（2）に達した担当は runner を起動できない。
 - ``AGENT_RUNNER_DEPTH`` が未設定・空なら深度 0（controller）として扱う。
 - runner は担当に呼び出し元の深度 + 1 を付け、adapter の ``LaunchSpec.env``・
   ``agents.<agent_id>.env``・API の ``environment`` の値より優先する。
   これらの設定から子の深度を下げることはできない。
 - CLI の ``run`` と ``run_workflow`` は深度 0・1 のときだけ起動する。
-  ``MAX_DEPTH`` 以上と ASCII の数字以外の値は、出力先・worktree を作る前に
-  ``nested_invocation`` で拒否する。
+  深度 2 以上（``MAX_DEPTH`` 以上）、ASCII の数字以外を含む値、整数変換の桁数上限を超える値は、
+  出力先・worktree を作る前に ``nested_invocation`` で拒否する。
+  CLI の ``run`` は設定を読む前に深度を検査する。
+- CLI の ``check``・``list`` は担当を起動しないので、
+  ``AGENT_RUNNER_DEPTH`` の値（未設定・数字以外を含む）にかかわらず使える。
 - 後処理には ``MAX_DEPTH`` を付ける（後処理の節を参照）。
 - 担当のプロセスが自分で変数を外す・書き換えることは防がない（sandbox ではない）。
 

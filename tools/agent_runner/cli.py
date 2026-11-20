@@ -1,4 +1,4 @@
-"""JSON check/list/run commands; global --template precedes the command."""
+"""JSON check/list (any depth) and run commands; global --template precedes the command."""
 
 import argparse
 import json
@@ -164,9 +164,11 @@ def main(argv: list[str] | None = None) -> int:
     """Return a CLI status, printing only JSON (apart from explicit --help)."""
     try:
         arguments = _parse(argv)
-        check_depth()
-        template = arguments.template or _ROOT / ".devcontainer/agent-runner.toml"
         is_run = arguments.command == "run"
+        if is_run:
+            # Read-only check/list do not start agents or check depth. run_workflow checks depth again.
+            check_depth()
+        template = arguments.template or _ROOT / ".devcontainer/agent-runner.toml"
         config = load_config(
             template,
             assignments=_assignments(arguments.assign) if is_run else None,

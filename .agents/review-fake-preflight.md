@@ -10,8 +10,8 @@
 
 | 分類 | 実行する担当 | 条件 |
 | --- | --- | --- |
-| 一般の fake CLI 試験（`run_workflow` を起動しない） | 担当（worker） | 担当の通常の一時領域で実行できる。kit の置き場所は 2 節。`AGENT_RUNNER_DEPTH=1` は維持する |
-| `run_workflow`・runner・probe・入れ子 agent を起動する試験 | controller だけ | 非 nested 環境（`AGENT_RUNNER_DEPTH` が空）で実行する。既存の controller 専用 probe（`.agents/skills/review-verify/evals/issue_884_probe.py`）を使う。担当は実行しない |
+| 一般の fake CLI 試験（`run_workflow` を起動しない） | 担当（worker） | 担当の通常の一時領域で実行できる。kit の置き場所は 2 節。`AGENT_RUNNER_DEPTH` は担当が受け取った値のまま維持する（担当の深度は 1 とは限らない。5 節参照） |
+| `run_workflow`・runner・probe・入れ子 agent を起動する試験 | controller だけ | 深度 0 の controller が `AGENT_RUNNER_DEPTH` が空の環境で実行する。深度 1 の担当も runner を起動できる（`tools/agent_runner/interfaces.rst` の「入れ子の深さ」を参照）が、担当が起動すると controller の管理外で孫の agent が動き、追加の費用がかかるうえ、書き込みも controller の管理外になる。既存の controller 専用 probe（`.agents/skills/review-verify/evals/issue_884_probe.py`）を使う。この probe は `AGENT_RUNNER_DEPTH` が空でないと停止する。担当は実行しない |
 | 実 gh・実 API・実 credential を使う試験 | — | 行わない |
 
 ## 2. 分担と kit の置き場所
@@ -76,7 +76,7 @@ uv run --project <tool_root>/tools/devenv --locked python <tool_root>/.agents/sc
 
 ### runner 経由の子: 同一プロセスで check_runner_child_env を呼ぶ
 
-`run_workflow`・runner・probe 経由で子を起動する試験（controller 専用 probe など）は、**`run_workflow` を呼ぶのと同じプロセスで** helper の `check_runner_child_env` を import して呼ぶ。実際に渡す Config の `agent.env` と呼び出し元の `literal_environ()` から、runner と同じ関数（`agent_environment`。`os.defpath` + Config の allowlist、`GIT_*` 除外、runner を動かす venv（`VIRTUAL_ENV`）の `bin` を PATH から外す）と depth=1 で workflow の全 assignment（全 role の一次担当 + fallback、`self` を除く）の子 env を再構成して確認する。不成立なら `run_workflow` を呼ばない。
+`run_workflow`・runner・probe 経由で子を起動する試験（controller 専用 probe など）は、**`run_workflow` を呼ぶのと同じプロセスで** helper の `check_runner_child_env` を import して呼ぶ。実際に渡す Config の `agent.env` と呼び出し元の `literal_environ()` から、runner と同じ関数（`agent_environment`。`os.defpath` + Config の allowlist、`GIT_*` 除外、runner を動かす venv（`VIRTUAL_ENV`）の `bin` を PATH から外す）で workflow の全 assignment（全 role の一次担当 + fallback、`self` を除く）の子 env を再構成して確認する。子の深度は runner と同じく、呼び出し元の深度 + 1（controller からなら 1）にする。不成立なら `run_workflow` を呼ばない。
 
 - **別プロセスの CLI `check` で代替しない。** 起動時環境が食い違い、黙って ok になり得る。
 - **allowlist を手で写さない。** Config から再構成する helper に任せる。
@@ -120,7 +120,7 @@ if not result.ok:
 batch = run_workflow(config, workflow, prompt, repository, environment=environment)
 ```
 
-`check_runner_child_env(config, workflow, kit_dir, environment=None)` は `CheckResult`（`ok`・`mode`・`kit_dir`・`checks`）を返す。`checks` は agent_id ごとの検査結果で、failures は短いコードのみ（秘密値や環境変数の値は書かない）。runner の depth gate（`check_depth`）も同じ関数の中で検査する。
+`check_runner_child_env(config, workflow, kit_dir, environment=None)` は `CheckResult`（`ok`・`mode`・`kit_dir`・`checks`）を返す。`checks` は agent_id ごとの検査結果で、failures は短いコードのみ（秘密値や環境変数の値は書かない）。runner の depth gate（`check_depth`）も同じ関数の中で検査する。深度の検査に失敗したら、子の件数にかかわらず `ok` は偽になる。
 
 ## 5. 停止と未確認
 

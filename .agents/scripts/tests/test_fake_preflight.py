@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+
+from tools.agent_runner.models import Assignment, Config, Role, Workflow
 
 SCRIPT = Path(__file__).resolve().parents[1] / "fake_preflight.py"
 
@@ -127,3 +132,29 @@ def test_fake_gh_records_implicit_post_as_write(tmp_path: Path) -> None:
     record = json.loads((kit / "fake-gh-calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     assert record["method"] == "POST"
     assert record["action"] == "write"
+
+
+def test_runner_child_env_fails_on_depth_even_without_children(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = importlib.util.spec_from_file_location("fake_preflight", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    fake_preflight = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, fake_preflight)
+    # helper が読み込み時に sys.path へ足したパスをテスト後に残さない。
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    spec.loader.exec_module(fake_preflight)
+
+    config = Config(
+        roles={"implement": Role(writes=False, deadline_seconds=60, result_shape="json")},
+        workflows={"issue": Workflow(assignments={"implement": Assignment(agents=["self"])})},
+    )
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    monkeypatch.setenv("AGENT_RUNNER_DEPTH", "2")
+
+    result = fake_preflight.check_runner_child_env(config, "issue", kit)
+    assert result.checks == {}  # 子が 0 件の経路であることを固定する
+    assert result.ok is False
+    saved = json.loads((kit / "preflight.json").read_text(encoding="utf-8"))
+    assert saved["ok"] is False

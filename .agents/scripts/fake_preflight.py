@@ -318,6 +318,7 @@ def check_runner_child_env(
     呼び出し元の起動時環境と run_workflow に渡すのと同じ Config・workflow・environment override を受け取り、
     workflow の全 assignment（全 role の一次担当 + fallback、self を除く）の子 env を runner の
     agent_environment で再構成して検査する。不成立なら呼び出し側は run_workflow を呼ばない。
+    深度の検査に失敗した場合は、子の件数にかかわらず不成立になる。
     """
     # 呼び出し時の cwd で絶対化し、検査と preflight.json の kit_dir を cwd に依存しない絶対パスにする。
     kit_dir = kit_dir.resolve()
@@ -361,7 +362,7 @@ def check_runner_child_env(
             checks[agent_id] = check_env(child, kit_dir)
 
     result = CheckResult(
-        ok=all(check.ok for check in checks.values()),
+        ok=not depth_failed and all(check.ok for check in checks.values()),
         mode="runner",
         kit_dir=str(kit_dir),
         checks=checks,
