@@ -266,6 +266,10 @@ def protocol(env: Any, kit: Any, tmp_path: Path) -> Protocol:
         ),
         encoding="utf-8",
     )
+    # 子の一時 HOME に切り替える前に、正式検証と同じ uv から実際のキャッシュの場所を取る。
+    # uv は UV_CACHE_DIR・XDG_CACHE_HOME で変わるので、パスを組み立てずに uv 自身に答えさせる
+    uv = shutil.which("uv") or "uv"
+    uv_cache = subprocess.run([uv, "cache", "dir"], check=True, capture_output=True, text=True).stdout.strip()
     scenario = tmp_path / "literal-reviewer.json"
     scenario.write_text(
         json.dumps(
@@ -279,8 +283,8 @@ def protocol(env: Any, kit: Any, tmp_path: Path) -> Protocol:
                 "clone_url": clone_url,
                 "model": "alpha-model",
                 "number": kit.number,
-                "uv": shutil.which("uv") or "uv",
-                "uv_cache": os.environ.get("UV_CACHE_DIR") or str(Path.home() / ".cache/uv"),
+                "uv": uv,
+                "uv_cache": uv_cache,
                 "version_files": list(VERSION_FILES),
             }
         ),
