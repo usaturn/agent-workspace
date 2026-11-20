@@ -122,16 +122,24 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 4. `run_roles.py --phase self-review` **1回**でPR全体のローカルcommit再レビュー（pr-reviewの通常指定commit入口）と修正確認（review-verifyのfix_check）をconcurrency=2で動かす。再レビューは初回検出base→local HEAD、修正確認はpush済みHEAD→local HEADで、範囲が異なる。全入力/全変更ファイル全文/関連コード/関連テストを確認する。設定がself/混合なら未実行の依頼を司令塔が実行する。
 5. 起動前に司令塔がv2 planningの仮の版を `REVIEW_DIR/verified/<source HEAD12>.planning.json` に作る。必須キーを全部入れ、`outcome` は仮に `stopped`、`comment_id` はnull、`activities` は実施済みの工程だけ（`pre_push_review` は入れない）。`stage=pre_push_review` の呼出枠1件は `run_roles.py` が起動前に予約する。手で書き足さない（予約済みとして拒否され、その枠は消せない）。この件数を回数として記録する。失敗/中断でも消さず、別モデル・別HEAD・別phase名で2回目を起動しない。サイクルの最後に同じファイルを更新し、予約を消さない。fix-checkの `review_dir` は `references/execution.md` の独立staging（REVIEW_DIRではない）。`run_roles.py` は予約の前に、planning・出力先が fix-check の `review_dir` の中にあれば終了コード 2 で止める（planningも出力先も変えない）。自己レビューの範囲（baseからrevisionまでのPR全体）はhelperが依頼文に入れるので、司令塔は依頼文で範囲を狭めない。`run_roles.py` が失敗したら（終了コード 1 または 2）、終了コード 1 のときは `pending_self` を実行せず、復旧を試す前にplanningを更新しない。予約を消費した可能性があるなら、入力（staging・出力先）を直して `--recover-from <失敗した run の --output-dir>` で 1 回だけ再実行する（利用者に尋ねない）。予約の前に止まった場合は入力を直して通常どおり再実行する。復旧してよいかはhelperが判定し、拒否されたら従来どおり stopped とし、`stop_reason` に拒否の理由と復旧を試みたことを書く。分類と上限は `.agents/recoverable-failures.md` に従う。
 6. receiptを読み、実測identity/role/from/to、stop_confirmed、outside_changes、保存先監査、JSON/pair、全残件を確認する。runnerのsuccessは修正合格ではない。fix-checkの既存acceptを通し、selfの結果も正式validatorで確認する。未停止を成功とせず、他担当の変更を削除しない。
-7. 指摘を同じ採否規則で判定。H/D1必須Fixは必ず対処し、名指しN/明示Holdも維持する。Skipまで直すループにしない。問題は司令塔が自力で診断・関連検証まで進める。修正でレビューの根拠が失われて最終HEADを確認できなくなる場合は、2回目で埋めず `permission: 1回枠を消費済みで追加レビューの認可が無い` と未完了にする。
-8. 全条件が同じ最終HEADで揃ったら、通常pushで既存PRへ反映しremote HEADを読み戻す。issue-to-pr の run では、push した SHA を `PUSHED_SHA` として記録する（push のたびに更新する。issue-to-pr の SKILL.md の 5 章）。拒否は原因を調べる。rebase/mergeがレビューHEADを変えるなら無条件再pushしない。open PRが無ければPRを増やさず、状況投稿もせず障害を報告する。
+7. 指摘を同じ採否規則で判定。H/D1必須Fixは必ず対処し、名指しN/明示Holdも維持する。Skipまで直すループにしない。問題は司令塔が自力で診断・関連検証まで進める。自己レビュー・修正確認の後に足した必須Fixで、pushするHEAD（最終HEAD）が自己レビューの `revision`・修正確認の `to` と変わるときは、最終HEADを自己レビューで確かめていない。2回目で埋めず、次の3条件を**すべて**満たすときだけ、利用者に尋ねずに追加のレビューなしでpushし、最終HEADの全体のレビューを次のサイクルに回す。この規則を使うのは、1回枠の自己レビューと修正確認がどちらも完了して回収・検証済み（成果の照合、fix-checkのaccept/validator）のときだけで、失敗・未停止・未回収なら今の失敗・復旧の手順に従う。
+   1. **修正が既存の判定を狭めるか正すだけで、新しい経路を足さない。**
+      - 当たる: 既存の分岐の条件を厳しくする（ANDを足す、受け付ける範囲を減らす）。同じ呼出箇所で同じ役割の既存の判定関数を、より厳しい判定の関数に置き換える・名前を変える。既存の分岐の中の誤った値・比較・パターンを正す（その分岐が本来受け付けるべき入力＝Spec・文書・既存テストが定めた形を、誤って拒否・誤分類しなくなる場合を含む。同じ処理の流れの中で値を正規化してから同じ判定をする条件文は、新しい経路に数えない）。指摘の欠陥と同じ規則・パターンの箇所を同じ直し方で直す。修正を守る回帰テストを足す、修正で変わった期待値・テストの入力を検査を弱めずに直す。
+      - 当たらない: テスト以外のコードに、入力・状態に応じて今までに無い処理の流れに進む分岐（別の処理・フォールバック・再試行）を足す。ほかの処理で失敗した入力を別の方法で受け付け直す処理（入力の救出）や、受け付けると定めていなかった形の入力を受け付ける処理を足す。新しい処理の流れ・受け付ける経路を持つ関数、新しいファイル・CLI引数・設定・依存を足す。外部への操作（push・投稿・API呼出）やファイルの書き込み・削除を足す。既存のガード・拒否・検査が拒むと定めた入力・状態を通す、またはガード・検査を外す。テストを消す、テストの検査を弱める（期待値を緩める、assertを外す、skipにする）。直す範囲が、指摘の欠陥（と同じ欠陥クラス）の箇所の外に広がる。
+      - 決められないときは当たらないとする。当たらない直し方しか無さそうなときも、まず判定を狭める直し方で同じ必須Fixを解消でき、受け付け続けるべき実入力を拒まないかを確かめ、できればそれを選ぶ。
+   2. **守る性質を最終HEADで実行して確かめた。** 指摘の再現（自己レビュー・修正確認が示した入力と手順。D1なら記録した再現）で欠陥が解消した。修正で狭めた判定が、受け付け続けるべき実入力（Specの列挙、既存テストの入力）を拒まない。関連テスト・静的検査とrepository規則の正式入口が終了コード0。未実行の確認は最終HEADで実行する。未実行・タイムアウト・失敗・別HEADでの実行は確かめたことにならない。
+   3. **次のサイクルの全体のレビューが残っている。** pr-review-fix-loopから呼ばれ、このサイクルの番号がrunの上限より小さい。判定は読み取りだけで行う。`<review_dir>/loop/lock.json` の `run_dir` の `run.json` の `state` が `running`、同じrunの番号の最も大きい `cycle-<n>.json` の `state` が `planning` で `head` がこのサイクルの `reviewed_head` と一致するとき、番号は `n`、上限は `run.json` の `options.max_cycles`。どれかが無い・違う・読めないなら単独の実行として扱い、満たさない。単独のreview-fix-planningとループの最後のサイクルでは満たさない。次の `cycle-begin` がbaseとの競合で止まっても、base-conflictの手順の新しいrunの1サイクル目がレビュアーを起動して最終HEADを含むmerge commitをレビューするので、push前に競合は確かめない。
 
-`fixes_pushed` はレビュー/修正確認を完了してpushし、状況記録も残した結果。これをマージ完了と呼ばない。自己レビュー無し・2回目・未確認のままpushは禁止。finishing-a-development-branchのメニューや2度目のcommit/push確認は不要。
+   満たさないときは、追加の修正をpushせず（local commitは残す）、2回目の自己レビュー・修正確認（別model・別HEAD・別phase名を含む）を起動せずに止まる。`stop_reason` は `permission: 1回枠を消費済みで追加レビューの認可が無い（<満たさない条件>）`。条件2の確認を実行環境の障害で実行できないときだけ `environment: <実行できない確認と理由>` とし、実行して失敗し条件1の範囲で直せないときは `permission: 1回枠を消費済みで追加レビューの認可が無い（条件2: <失敗した確認>を条件1の範囲で直せない）` とする。状況コメントと最終報告に、満たさない条件、未pushのlocal commitのSHAとworktree、最終HEADに要るレビュー（PR全体の再レビューと修正の確認）を書く。同じpush済みHEADのplanningには予約が残り `run_roles.py` は2回目の予約を拒否するので、追加の認可やサイクルの追加だけで再開できるとは書かず、予約を保ったまま実行できると確かめた手順だけを案内する。記録の書き方は `references/round-records.md` 4章。
+8. 全条件が同じ最終HEADで揃ったら（7の3条件で追加の修正を足したときは、最終HEADの自己レビュー・修正確認の代わりにその3条件を使う）、通常pushで既存PRへ反映しremote HEADを読み戻す。issue-to-pr の run では、push した SHA を `PUSHED_SHA` として記録する（push のたびに更新する。issue-to-pr の SKILL.md の 5 章）。拒否は原因を調べる。rebase/mergeがレビューHEADを変えるなら無条件再pushしない。open PRが無ければPRを増やさず、状況投稿もせず障害を報告する。
+
+`fixes_pushed` はレビュー/修正確認を完了してpushし、状況記録も残した結果（7の3条件で追加の修正を足したときは、最終HEADの全体のレビューは次のサイクル）。これをマージ完了と呼ばない。自己レビュー無し・2回目は禁止。自己レビューで確かめていないHEADのpushは、7の3条件をすべて満たすときだけ。finishing-a-development-branchのメニューや2度目のcommit/push確認は不要。
 
 ## 6. 3結果で終了する
 
 | `outcome` | 終点 |
 | --- | --- |
-| `fixes_pushed` | 採用した修正、関連/必須検証、1回のPR全体レビューと修正確認を完了し、既存PRへpush、状況投稿を確認 |
+| `fixes_pushed` | 採用した修正、関連/必須検証、1回のPR全体レビューと修正確認を完了し、既存PRへpush、状況投稿を確認。5章の7の3条件で自己レビューの後に必須Fixを足したときは、最終HEADの全体のレビューを次のサイクルに回す |
 | `no_fix_needed` | Fix/Hold/Unverified無し、全件精読/関連確認/正式検証、最終状況投稿、同HEADのマージ確認、関連Issue更新まで完了 |
 | `stopped` | 自力で解消できないpermission/environment/externalの具体的障害。未完了項目・現在HEAD・local commit・未push/マージ状況・再開条件を報告 |
 

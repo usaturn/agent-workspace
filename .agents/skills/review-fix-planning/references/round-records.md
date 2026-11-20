@@ -72,6 +72,13 @@ v2のplanner/各seatsに、共有形式のprovenance（agent/role/provider/effor
 
 planning.jsonはreview-findings/v2。自己レビューの前に司令塔が仮の版を作り（SKILL.md 5節の手順5）、activitiesのstage=pre_push_review枠はrun_roles.pyが起動前に1件予約して、失敗でも残す。この件数と、自己レビュー/修正確認/待機の実時間は別に記録する。未実施を実測0にしない。復旧の記録（`<planning_file>.recovery`）があれば、状況コメントにその完全パスと理由を書く。復旧でも予約の件数は 1 のままで、復旧の記録を件数に足さない。
 
+自己レビュー・修正確認の後に足した必須Fixを、SKILL.md 5章の7の3条件で追加のレビューなしにpushしたときは、新しい欄を足さずに次のとおり残す。
+
+- 判断の記録: その指摘を今の参照（`fix-check#V-<n>@<to の先頭 12 桁>` など）の `fix` にし、`reason` の基準ラベル（`H:`・`D1:`）の後に、追加のレビューなしでpushしたこと、自己レビューの対象HEAD（`revision`）と最終HEAD、条件ごとの根拠（1: 修正の性質、2: 最終HEADで実行した確認と結果、3: サイクルの番号と上限）を書く。`outcome` は `fixes_pushed`、`commit` は最終HEAD。
+- 状況コメントの「作業結果」: 同じ内容と、最終HEADの全体のレビューを次のサイクルで行うこと。最終HEADをレビュー済みと書かない。
+- planning.json: `comment_id` で上の状況コメントを参照する。`rework`・`fix_checks.blocking_fixes`・`activities` は実測のまま書き（司令塔の追加の修正は `activities` の `implement`。`blocking_fixes` は確かめたrevisionのpushを止めた必須Fixの数で、直してpushしても数える。`rework` は因果を確認できたものだけ）、例外の目印に使わない。投稿できず `comment_id` がnullなら、根拠を書いた `round.json` を残し、planningから参照できないことを最終報告に書く。
+- 条件を満たさずに止まったときは `outcome: stopped` と、SKILL.md 5章の7の `stop_reason`。状況コメントに、満たさない条件と未pushのlocal commitを書く。
+
 ## 5. ファイルを作り、検査する
 
 `ROUND_DIR` は SKILL.md の通常入口で作った既存のディレクトリを使い直す。ここで作り直さない。役割を起動しないサイクルでも同じディレクトリを使う。
