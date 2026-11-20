@@ -185,9 +185,12 @@ class Fixture:
         assert summary["state"] == "completed", summary
         return Path(summary["review_dir"])
 
-    def decisions(self, items: list[dict[str, object]]) -> Path:
+    def decisions(self, items: list[dict[str, object]], *, answers: list[dict[str, object]] | None = None) -> Path:
         path = self.tmp / f"decisions-{len(list(self.tmp.glob('decisions-*.json')))}.json"
-        path.write_text(json.dumps({"decisions": items}, ensure_ascii=False), encoding="utf-8")
+        payload: dict[str, object] = {"decisions": items}
+        if answers is not None:
+            payload["answers"] = answers
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return path
 
     def reflect(self) -> None:
@@ -265,25 +268,57 @@ def test_unadoptable_results_are_not_decided(fx: Fixture, kind: str) -> None:
     assert not (review_dir / "decisions.json").exists()
 
 
-def test_reviewer_stop_signals_are_not_overridden(fx: Fixture) -> None:
-    blocking = fx.completed_review(completed("concerns", [concern("D1", "blocking")]))
-    assert mod.decide(blocking, fx.decisions([decision("D1", "reject")]))["next"] == "stop"
-
-
-def test_reviewer_question_stops_without_concerns(fx: Fixture) -> None:
-    asked = fx.completed_review(completed("concerns", [], ["移行は自動か手動か"]))
-
-    assert mod.decide(asked, fx.decisions([]))["next"] == "stop"
-
-
-def test_adopting_a_change_to_what_is_built_is_refused(fx: Fixture) -> None:
-    review_dir = fx.completed_review(completed("concerns", [concern("D1", "worth_considering")]))
+def test_unresolved_question_does_not_pass_the_gate(fx: Fixture) -> None:
+    review_dir = fx.completed_review(completed("concerns", [concern("D1", "blocking")], ["移行は自動か手動か"]))
     fx.reflect()
+    held: dict[str, object] = {
+        "question": 1,
+        "decision": "needs_judgment",
+        "answer": None,
+        "reason": "権限が要る",
+        "reflected_in": None,
+    }
+    assert mod.decide(review_dir, fx.decisions([decision("D1", "adopt")], answers=[held]))["next"] == "stop"
+    with pytest.raises(mod.ReviewInputError):  # 問いに答えない決め直し
+        mod.decide(review_dir, fx.decisions([decision("D1", "adopt")]))
+    assert not (review_dir / "redecision.json").exists()
+    answered: dict[str, object] = {
+        "question": 1,
+        "decision": "answered",
+        "answer": "自動\n（Issue の目的）",
+        "reason": "Issue の作るもの 2",
+        "reflected_in": "4 節",
+    }
+    assert mod.decide(review_dir, fx.decisions([decision("D1", "adopt")], answers=[answered]))["next"] == "continue"
 
+
+def test_recheck_runs_once_and_a_closed_gate_is_not_redecided(fx: Fixture) -> None:
+    first = fx.completed_review(completed("concerns", [concern("D1", "blocking")]))
+    fx.reflect()
+    outcome = mod.decide(first, fx.decisions([decision("D1", "adopt")]))
+    assert (outcome["next"], outcome["recheck"]) == ("continue", True)
+    with pytest.raises(mod.ReviewInputError):  # continue の門は決め直せない
+        mod.decide(first, fx.decisions([decision("D1", "adopt")]))
+    assert not (first / "redecision.json").exists()
+    second = fx.completed_review(completed("sound", []))
+    assert mod.decide(second, fx.decisions([]))["recheck"] is False
+    with pytest.raises(mod.ReviewInputError):  # 3 回目は始めない
+        fx.run_external(fx.scenario("third", completed("sound", [])))
+    assert sorted(path.name for path in mod.ledger_dir(fx.spec).iterdir()) == ["review-1", "review-2"]
+
+
+def test_spec_review_does_not_start_while_the_design_recheck_is_pending(fx: Fixture) -> None:
+    first = fx.completed_review(completed("concerns", [concern("D1", "blocking")]))
+    fx.reflect()
+    assert mod.decide(first, fx.decisions([decision("D1", "adopt")]))["recheck"] is True
+    spec_config = Config(
+        agents={"a": fx.agent("a", fx.scenario("spec", completed("sound", [])))},
+        roles={"spec-review": Role(writes=False, deadline_seconds=60.0, result_shape="json")},
+        workflows={"issue": Workflow(assignments={"spec-review": Assignment(agents=["a"])})},
+    )
     with pytest.raises(mod.ReviewInputError):
-        mod.decide(review_dir, fx.decisions([decision("D1", "adopt", changes=True)]))
-
-    assert not (review_dir / "decisions.json").exists()
+        mod.review_spec.review(spec_config, fx.request(), fx.tmp / "spec-runner", adapter_loader=FakeAdapter())
+    assert not mod.review_spec.ledger_dir(fx.spec).exists()
 
 
 def test_design_review_does_not_start_after_the_spec_review(fx: Fixture) -> None:

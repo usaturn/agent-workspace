@@ -1,4 +1,4 @@
-"""issue-to-pr の設計を、--design-review で指定した担当にレビューさせる（Spec レビューより前に 1 回だけ行う）。
+"""issue-to-pr の設計を、--design-review で指定した担当にレビューさせる（Spec レビューより前に行う）。
 
 check・review は --design-review で指定した担当だけを使い、設定だけでは担当を選ばない（設定の fallback は保つ）。
 設計レビューは Spec と決定記録を保存した後、Spec レビュー・builder check・Plan の前に行う。
@@ -6,10 +6,13 @@ check・review は --design-review で指定した担当だけを使い、設定
 review は Spec の写しと依頼文を記録し、外部の担当なら runner で依頼して結果を検証・記録する。
 rerequest は Spec 変更失敗を同じ依頼・担当・未使用・開始条件と照合し 1 回だけ依頼し直して rerequest_of を記録する。
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
-decide は司令塔の採否を検証して記録し、次工程（continue・stop）を返す。
-採否を記録したレビューがあれば、2 回目は始めない（1 回で終える。失敗したレビューは数えない）。
-作るものが変わる別案（changes_what_is_built が真）と、レビュアーが利用者に尋ねるべきとした指摘（ask_user）は
-adopt できない。wrong_approach・blocking の指摘・利用者への問い・needs_judgment があれば、採否に依らず stop を返す。
+decide は司令塔の採否と問いへの答えを検証して記録し、次工程（continue・stop）と再確認の要否（recheck）を返す。
+changes_what_is_built が真の指摘や ask_user の指摘も、根拠を持って決められれば adopt できる。
+stop を返すのは、decisions または answers に needs_judgment があるときだけである。
+next が stop のレビューは、同じレビューのディレクトリに 1 回だけ決め直し
+（redecision.json、needs_judgment 不可）を記録できる。
+設計レビューは 1 回を基本とし、1 回目の実効の採否で recheck が真のときだけ同じ担当で 2 回目を行える
+（失敗したレビューは数えない）。
 cleanup は runner の worktree と出力先を片付ける（診断が要るのに保存されていなければ出力先を残す）。
 記録は Spec の隣の <stem>.design-review/review-<k>/ に置き、消さない。
 """
@@ -17,6 +20,7 @@ cleanup は runner の worktree と出力先を片付ける（診断が要るの
 from __future__ import annotations
 
 import argparse
+import difflib
 import importlib.util
 import json
 import subprocess
@@ -120,18 +124,33 @@ class DesignDecision(_Strict):
     def _consistent(self) -> DesignDecision:
         if self.decision == "adopt" and self.reflected_in is None:
             raise ValueError("an adopted concern needs reflected_in")
-        if self.decision == "adopt" and self.changes_what_is_built:
-            raise ValueError("a change to what is built needs the user's judgment, not adopt")
+        return self
+
+
+class QuestionAnswer(_Strict):
+    question: Annotated[int, Field(ge=1)]
+    decision: Literal["answered", "needs_judgment"]
+    answer: Text | None
+    reason: Text
+    reflected_in: Text | None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> QuestionAnswer:
+        if self.decision == "answered" and self.answer is None:
+            raise ValueError("an answered question needs answer")
+        if self.decision == "needs_judgment" and self.answer is not None:
+            raise ValueError("needs_judgment must leave answer null")
         return self
 
 
 class DesignDecisions(_Strict):
     decisions: list[DesignDecision]
+    answers: list[QuestionAnswer] = Field(default_factory=list[QuestionAnswer])
 
 
 DESIGN_REVIEW = review_spec.Kind(
     role="design-review",
-    suffix=".design-review",
+    suffix=review_spec.DESIGN_REVIEW_SUFFIX,
     result=DesignReviewResult,
     counted="concerns",
     scalars=("verdict",),
@@ -182,7 +201,15 @@ RESULT_SHAPE = json.dumps(
 )
 
 
-def compose_prompt(request: Any, *, review_id: str, spec_text: str, spec_sha256: str) -> str:
+def compose_prompt(
+    request: Any,
+    *,
+    review_id: str,
+    round_: int,
+    spec_text: str,
+    spec_sha256: str,
+    previous: dict[str, Any] | None,
+) -> str:
     """担当への依頼文（self の司令塔も同じ文を読む）。runner はこの前に作業範囲の指示（writes=False）を付ける。"""
     begin, end = f"----- BEGIN SPEC {review_id} -----", f"----- END SPEC {review_id} -----"
     lines = [
@@ -231,6 +258,7 @@ def compose_prompt(request: Any, *, review_id: str, spec_text: str, spec_sha256:
         "",
         f"review_id: {review_id}",
         f"spec_sha256: {spec_sha256}",
+        f"round: {round_}",
         f"repository: {request.issue.repo}",
         f"issue: #{request.issue.number} {request.issue.url}",
         f"issue title: {request.issue.title}",
@@ -242,21 +270,73 @@ def compose_prompt(request: Any, *, review_id: str, spec_text: str, spec_sha256:
         "",
         "Context from the caller:",
         request.context,
-        "",
-        begin,
-        spec_text,
-        end,
     ]
+    if previous is not None:
+        lines += [
+            "",
+            f"This is round {round_}: a design recheck after the caller applied its decisions on the previous review. "
+            "Report only problems that remain or that the changes introduced. Report a concern that was rejected "
+            "with a reason again only when that reason is wrong.",
+            f"Previous verdict: {previous['verdict']}",
+            "Previous concerns and decisions:",
+            json.dumps(previous["decisions"], ensure_ascii=False),
+            "Previous questions_for_user and answers:",
+            json.dumps(previous["answers"], ensure_ascii=False),
+            "Changes from the previously reviewed version to this version (unified diff):",
+            previous["diff"],
+        ]
+    lines += ["", begin, spec_text, end]
     return "\n".join(lines)
 
 
 # --- review・submit -----------------------------------------------------------------------------------------------
 
 
+def _last_decided(ledger: Path) -> tuple[Path, dict[str, Any]]:
+    """実効の採否を記録した最後のレビューと、その採否を返す。無ければ ReviewInputError。"""
+    for review_dir in reversed(review_spec._reviews(ledger)):
+        decisions = review_spec.effective_decisions(review_dir)
+        if decisions is not None:
+            return review_dir, decisions
+    raise ReviewInputError("a design recheck needs a decided previous review")
+
+
+def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
+    """2 回目の再確認に渡す、1 回目の判定・指摘と実効の採否・問いと答え・Spec の差分。"""
+    review_dir, decisions_record = _last_decided(ledger)
+    review_path = review_dir / "review.json"
+    if not review_path.is_file():
+        raise ReviewInputError("the previous review has no result")
+    record: dict[str, Any] = review_spec._read(review_path)
+    if record.get("state") != "completed" or record.get("result") is None:
+        raise ReviewInputError("the previous review has no completed result")
+    result = DesignReviewResult.model_validate(record["result"])
+    decided: dict[str, Any] = {item["id"]: item for item in decisions_record["decisions"]}
+    answered: dict[int, Any] = {item["question"]: item for item in decisions_record.get("answers", [])}
+    concerns = [concern.model_dump(mode="json") for concern in result.concerns]
+    reviewed = (review_dir / "spec.md").read_bytes().decode("utf-8")
+    diff = difflib.unified_diff(
+        reviewed.splitlines(keepends=True),
+        spec_bytes.decode("utf-8").splitlines(keepends=True),
+        fromfile="previously reviewed",
+        tofile="current",
+    )
+    return {
+        "verdict": result.verdict,
+        "decisions": [{"concern": concern, "decision": decided[concern["id"]]} for concern in concerns],
+        "answers": [
+            {"question": index, "question_text": text, "answer": answered.get(index)}
+            for index, text in enumerate(result.questions_for_user, start=1)
+        ],
+        "diff": "".join(diff),
+    }
+
+
 def _admit(spec_path: Path, assignment: Assignment) -> int:
-    """設計レビューを始められるかを決める。始められなければ ReviewInputError。設計レビューは 1 回で終える。"""
+    """設計レビューを始められるかを決める（1 または 2 を返す）。始められなければ ReviewInputError。"""
     if review_spec.ledger_dir(spec_path).exists():
         raise ReviewInputError("the Spec review has already started: the design review comes before it")
+    last_decided: tuple[Path, dict[str, Any]] | None = None
     for review_dir in review_spec._reviews(ledger_dir(spec_path)):
         if not (review_dir / "review.json").is_file():
             raise ReviewInputError(
@@ -267,15 +347,36 @@ def _admit(spec_path: Path, assignment: Assignment) -> int:
             raise ReviewInputError("a previous review has attempts whose stop is not confirmed")
         if record["state"] != "completed":
             continue
-        if not (review_dir / "decisions.json").is_file():
+        decisions = review_spec.effective_decisions(review_dir)
+        if decisions is None:
             raise ReviewInputError("record the decisions on the completed review first")
-        raise ReviewInputError("the design review is already done: it runs once")
-    return 1
+        last_decided = (review_dir, decisions)
+    if last_decided is None:
+        return 1
+    review_dir, decisions = last_decided
+    stored_request: dict[str, Any] = review_spec._read(review_dir / "request.json")
+    if int(stored_request["round"]) >= 2:
+        raise ReviewInputError("the design review is already done: only one recheck is allowed")
+    if decisions.get("next") == "stop":
+        raise ReviewInputError("the stopped review must be redecided before starting a recheck")
+    if not decisions.get("recheck", False):
+        raise ReviewInputError("the design review is already done: no recheck is needed")
+    if stored_request["assignment"] != assignment.model_dump(mode="json"):
+        raise ReviewInputError("a design recheck must use the same assignment as the first review")
+    return 2
 
 
 def _design_composer(request: Any) -> Callable[[str, int, str, str], str]:
     def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
-        return compose_prompt(request, review_id=review_id, spec_text=spec_text, spec_sha256=spec_sha256)
+        ledger = ledger_dir(Path(request.spec_path))
+        return compose_prompt(
+            request,
+            review_id=review_id,
+            round_=round_,
+            spec_text=spec_text,
+            spec_sha256=spec_sha256,
+            previous=_previous(ledger, spec_text.encode("utf-8")) if round_ > 1 else None,
+        )
 
     return compose
 
@@ -287,11 +388,11 @@ def review(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    """設計レビューを始める。1 回だけ行う。"""
+    """設計レビューを始める。再確認が要るときだけ同じ担当で 2 回目を行う。"""
 
     def admit(spec_path: Path, assignment: Assignment) -> int:
         round_ = _admit(spec_path, assignment)
-        if review_spec._rerequest_pending(ledger_dir(spec_path), 1, assignment, request):
+        if review_spec._rerequest_pending(ledger_dir(spec_path), round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
         return round_
 
@@ -337,61 +438,92 @@ def submit(review_dir: Path, result_path: Path) -> dict[str, Any]:
 # --- decide・cleanup ----------------------------------------------------------------------------------------------
 
 
-def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
-    """司令塔の採否を検証して記録し、次工程（continue・stop）を返す。拒否のときは何も記録しない。
+def needs_recheck(
+    result: DesignReviewResult,
+    decisions: list[DesignDecision],
+    answers: list[QuestionAnswer],
+) -> bool:
+    """1 回目の設計レビューで next が continue のとき、再確認が要るかを返す。"""
+    concerns = {concern.id: concern for concern in result.concerns}
+    adopted = [decision for decision in decisions if decision.decision == "adopt"]
+    if any(concerns[decision.id].severity == "blocking" for decision in adopted):
+        return True
+    if any(decision.changes_what_is_built for decision in adopted):
+        return True
+    if result.verdict == "wrong_approach" and (
+        bool(adopted) or any(answer.decision == "answered" and answer.reflected_in is not None for answer in answers)
+    ):
+        return True
+    return False
 
-    採用した指摘を Spec に反映した後（決定記録の設計レビューの節を書くならそれも済ませた後）に呼ぶ。
-    この時点の Spec を反映後の版として記録する。
+
+def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
+    """司令塔の採否と問いへの答えを検証して記録し、次工程（continue・stop）を返す。拒否のときは何も記録しない。
+
+    採用した指摘や問いへの答えを Spec に反映した後（決定記録の設計レビューの節を書くならそれも済ませた後）に呼ぶ。
+    この時点の Spec を反映後の版として記録する。next が stop のレビューは、同じディレクトリに
+    1 回だけ決め直し（redecision.json、needs_judgment 不可、reflected.md は書かない）を記録できる。
     """
     request = review_spec._request_of(review_dir)
     review_path = review_dir / "review.json"
     if not review_path.is_file() or review_spec._read(review_path)["state"] != "completed":
         raise ReviewInputError("decisions need a completed review")
-    if (review_dir / "decisions.json").exists():
-        raise ReviewInputError("this review already has decisions")
+    target = review_spec.decision_target(review_dir)
+    is_redecision = target.name == "redecision.json"
     try:
-        decisions = DesignDecisions.model_validate_json(decisions_path.read_bytes()).decisions
+        parsed = DesignDecisions.model_validate_json(decisions_path.read_bytes())
     except ValidationError as error:
         raise ReviewInputError(f"invalid decisions: {review_spec._fields(error)}") from None
+    decisions = parsed.decisions
+    answers = parsed.answers
     result = DesignReviewResult.model_validate(review_spec._read(review_path)["result"])
     concerns = {concern.id: concern for concern in result.concerns}
     identifiers = [decision.id for decision in decisions]
     if len(identifiers) != len(set(identifiers)) or set(identifiers) != set(concerns):
         raise ReviewInputError("decisions must cover every concern exactly once")
+    question_positions = [answer.question for answer in answers]
+    expected_questions = set(range(1, len(result.questions_for_user) + 1))
+    if len(question_positions) != len(set(question_positions)) or set(question_positions) != expected_questions:
+        raise ReviewInputError("answers must cover every question_for_user exactly once")
     current: bytes = review_spec._read_spec(Path(request["request"]["spec_path"]))
     reflected_sha256: str = review_spec._sha256(current)
     adopted = [decision.id for decision in decisions if decision.decision == "adopt"]
-    if adopted and reflected_sha256 == request["spec_sha256"]:
-        raise ReviewInputError("adopted concerns are not reflected in the Spec")
-    if any(concerns[identifier].recommendation == "ask_user" for identifier in adopted):
-        raise ReviewInputError("a concern the reviewer left to the user cannot be adopted")
-    reasons: list[str] = []
-    if result.verdict == "wrong_approach":
-        reasons.append("wrong_approach: the reviewer judged the approach itself to be wrong")
-    blocking = [concern.id for concern in result.concerns if concern.severity == "blocking"]
-    if blocking:
-        reasons.append(f"blocking: {', '.join(blocking)}")
-    if result.questions_for_user:
-        reasons.append(f"questions_for_user: {len(result.questions_for_user)}")
+    reflected_answers = [
+        answer.question for answer in answers if answer.decision == "answered" and answer.reflected_in is not None
+    ]
+    if (adopted or reflected_answers) and reflected_sha256 == request["spec_sha256"]:
+        raise ReviewInputError("adopted concerns or reflected answers are not reflected in the Spec")
     judgment = [decision.id for decision in decisions if decision.decision == "needs_judgment"]
+    judgment_questions = [answer.question for answer in answers if answer.decision == "needs_judgment"]
+    if is_redecision and (judgment or judgment_questions):
+        raise ReviewInputError("redecision cannot leave any concern or question as needs_judgment")
+    reasons: list[str] = []
     if judgment:
         reasons.append(f"needs_judgment: {', '.join(judgment)}")
+    if judgment_questions:
+        reasons.append(f"needs_judgment_questions: {', '.join(str(position) for position in judgment_questions)}")
     next_step = "stop" if reasons else "continue"
-    (review_dir / "reflected.md").write_bytes(current)
+    recheck = next_step == "continue" and request["round"] == 1 and needs_recheck(result, decisions, answers)
+    if not is_redecision:
+        (review_dir / "reflected.md").write_bytes(current)
     review_spec._write_new(
-        review_dir / "decisions.json",
+        target,
         {
             "decisions": [decision.model_dump(mode="json") for decision in decisions],
+            "answers": [answer.model_dump(mode="json") for answer in answers],
             "reviewed_spec_sha256": request["spec_sha256"],
             "reflected_spec_sha256": reflected_sha256,
             "decided_at": review_spec._now(),
             "next": next_step,
             "reasons": reasons,
+            "recheck": recheck,
         },
     )
     return {
         "next": next_step,
         "reasons": reasons,
+        "recheck": recheck,
+        "redecision": is_redecision,
         "review_dir": str(review_dir),
         "reviewed_spec_sha256": request["spec_sha256"],
         "reflected_spec_sha256": reflected_sha256,
