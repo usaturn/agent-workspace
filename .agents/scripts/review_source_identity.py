@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""保存済み agy レビュー成果（全 HEAD の JSON / Markdown）と実行記録の共通照合（標準ライブラリのみ）。
+"""保存済みレビュー成果と実行記録の共通照合（標準ライブラリのみ）。
 
 通常入口（review_target --for-planning）と PR 修正ループ（cycle_begin・planning 移行前）の両方から呼ばれ、
-過去の HEAD を含む未照合の agy 成果を候補収集・計画へ通さずに停止する。保存済みファイルは変更・削除しない。
+過去の HEAD を含む未照合の agy 成果と、固定した run の batch が残した未受け付けの成果を候補収集・計画へ
+通さずに停止する。保存済みファイルは変更・削除しない。
 """
 
 from __future__ import annotations
@@ -563,3 +564,192 @@ def validate_saved_sources(
     for md_path, meta, text in md_files:
         if md_path.name in agy_md_names:
             _validate_agy_markdown(md_path, meta, text, records=records, runtimes=runtimes_map)
+
+
+# --- 固定した run の batch と保存成果の対応（pr-review-fix-loop） ---------------------------------------------------
+
+
+def _cycle_documents(run_dir: Path) -> list[dict[str, Any]]:
+    """cycle-<n>.json を 1 から順に読む。読めない記録が出たら、そこまでを返す（内容の破損は検知しない）。"""
+    documents: list[dict[str, Any]] = []
+    number = 1
+    while True:
+        path = run_dir / f"cycle-{number}.json"
+        if not path.exists():
+            return documents
+        document, error = _json_object(path)
+        if document is None or error is not None:
+            return documents
+        documents.append(document)
+        number += 1
+
+
+def _part_batch_ids(part: Mapping[str, Any]) -> set[str]:
+    """レビューの記録（1 回目・再実行）が持つ runner の run ID。起動前の予約と実行後の batch の両方。"""
+    ids: set[str] = set()
+    reserved = part.get("reserved_run_id")
+    if isinstance(reserved, str) and reserved:
+        ids.add(reserved)
+    batch = _as_dict(part.get("batch"))
+    if batch is not None:
+        run_id = batch.get("run_id")
+        if isinstance(run_id, str) and run_id:
+            ids.add(run_id)
+    return ids
+
+
+def _accepted_pairs(part: Mapping[str, Any]) -> set[tuple[str | None, str]]:
+    """そのサイクルが受け付けた成果 2 件の SHA-256 の組。"""
+    reviewers = part.get("reviewers")
+    if not isinstance(reviewers, list):
+        return set()
+    pairs: set[tuple[str | None, str]] = set()
+    for entry in cast(list[Any], reviewers):
+        if not isinstance(entry, dict):
+            continue
+        entry = cast(dict[str, Any], entry)
+        if entry.get("verdict") != "accepted":
+            continue
+        findings_sha256 = _known_str(entry.get("findings_sha256"))
+        if findings_sha256 is None:
+            continue
+        pairs.add((_known_str(entry.get("review_sha256")), findings_sha256))
+    return pairs
+
+
+def pinned_batches(review_dir: Path) -> dict[str, frozenset[tuple[str | None, str]]]:
+    """固定した run の batch の run ID ごとに、そのサイクルが受け付けた成果 2 件の SHA-256 の組を返す。
+
+    run ID は、レビュー成果が最初に保存されるより前に cycle 記録へ保存した予約（`reserved_run_id`）と、
+    実行後に記録する batch の `run_id` の両方から集める。予約だけで batch の記録が無い run の成果も、
+    その run のものとして区別できる（受け付けの組は空なので、未照合として止まる）。固定の印の無い旧 run は
+    含めない。読めない記録は読み飛ばし、その先のサイクルも読まない。
+    """
+    batches: dict[str, set[tuple[str | None, str]]] = {}
+    folder = review_dir / "loop"
+    if folder.is_symlink() or not folder.is_dir():
+        return {}
+    for run_dir in sorted(folder.iterdir()):
+        if run_dir.is_symlink() or not run_dir.is_dir():
+            continue
+        run, error = _json_object(run_dir / "run.json")
+        if run is None or error is not None or run.get("pinned_review_tools") is not True:
+            continue
+        for cycle in _cycle_documents(run_dir):
+            review = _as_dict(cycle.get("review"))
+            if review is None:
+                continue
+            accepted = _accepted_pairs(review)
+            parts = [review, _as_dict(review.get("rerun"))]
+            for part in parts:
+                if part is None:
+                    continue
+                for run_id in _part_batch_ids(part):
+                    batches.setdefault(run_id, set()).update(accepted)
+    return {run_id: frozenset(pairs) for run_id, pairs in batches.items()}
+
+
+def pinned_acceptance(
+    batches: Mapping[str, frozenset[tuple[str | None, str]]],
+    batch_run_id: object,
+    *,
+    review_sha256: str,
+    findings_sha256: str,
+) -> bool | None:
+    """成果を残した batch が固定した run のものなら、その run のサイクル記録が受け付けた成果かを返す。
+
+    対応する batch が無い成果（固定の印の無い旧 run を含む）は None（従来の照合だけを行う）。固定した run の
+    batch の成果は、そのサイクルで `accepted` になり、成果 2 件の SHA-256 が一致するものだけを受け付ける。
+    """
+    if not isinstance(batch_run_id, str) or not batch_run_id:
+        return None
+    accepted = batches.get(batch_run_id)
+    if accepted is None:
+        return None
+    return any(
+        saved_findings == findings_sha256 and saved_review in (None, review_sha256)
+        for saved_review, saved_findings in accepted
+    )
+
+
+def _saved_review_markdown(review_dir: Path, review_name: object) -> Path | None:
+    """候補一覧の review_file から、レビュー直下の通常の Markdown だけを返す。"""
+    if not isinstance(review_name, str) or not review_name.endswith(".md"):
+        return None
+    if "/" in review_name or "\\" in review_name:
+        return None
+    review = review_dir / review_name
+    if review.is_symlink() or not review.is_file():
+        return None
+    if review.resolve().parent != review_dir.resolve():
+        return None
+    return review
+
+
+def _same_review_generation(markdown: str, reviewed_head: object) -> bool:
+    """本文の最後の Review history の HEAD が、候補一覧の reviewed_head と同じ世代か。
+
+    判定できないときは True（従来どおり SHA-256 の照合に進む）を返す。通常の更新では本文が新しい HEAD に
+    置き換わり、前の HEAD の候補一覧が履歴として残る。その候補一覧を現在の本文と組にして照合しない。
+    """
+    heads = _parse_markdown_meta(markdown).history_heads
+    if not isinstance(reviewed_head, str) or not heads:
+        return True
+    history_head = heads[-1]
+    if len(history_head) < 12 or len(reviewed_head) < 12:
+        return True
+    return reviewed_head.startswith(history_head) or history_head.startswith(reviewed_head)
+
+
+def rejected_pinned_artifact(review_dir: Path) -> Path | None:
+    """固定した run が残した保存成果のうち、その run のサイクル記録で受け付けられていないものを探す。
+
+    計画担当は review ディレクトリ直下のレビュー本文をすべて読むので、現在の HEAD 以外の成果も
+    収集の前に止める。ただし、計画が読む本文と対応する世代の候補一覧だけを調べる（更新で本文が
+    新しい HEAD に置き換わった古い候補一覧は履歴で、計画の入力ではない）。固定の印の無い旧 run は見ない。
+    """
+    folder = review_dir / "findings"
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    batches = pinned_batches(review_dir)
+    for path in sorted(folder.glob("*.json")):
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+            continue
+        document, error = _json_object(path)
+        if document is None or error is not None:
+            continue
+        reviewer = _as_dict(document.get("reviewer"))
+        if reviewer is None:
+            continue
+        review = _saved_review_markdown(review_dir, reviewer.get("review_file"))
+        if review is None:
+            continue
+        provenance = _as_dict(reviewer.get("provenance"))
+        if provenance is None:
+            continue
+        try:
+            markdown = review.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not _same_review_generation(markdown, document.get("reviewed_head")):
+            continue
+        try:
+            review_sha256 = _sha256(review)
+            findings_sha256 = _sha256(path)
+        except OSError:
+            continue
+        if (
+            pinned_acceptance(
+                batches, provenance.get("run_id"), review_sha256=review_sha256, findings_sha256=findings_sha256
+            )
+            is False
+        ):
+            return path
+    return None
+
+
+def validate_pinned_sources(review_dir: Path) -> None:
+    """固定した run の未受け付けの保存成果があれば止める（計画・確認の入口から呼ぶ）。"""
+    rejected = rejected_pinned_artifact(review_dir)
+    if rejected is not None:
+        raise ValueError(f"{rejected}: 固定した run の保存済み成果が、その run のサイクル記録で受け付けられていない")

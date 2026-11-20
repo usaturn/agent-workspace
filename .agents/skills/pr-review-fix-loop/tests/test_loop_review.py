@@ -338,6 +338,48 @@ def test_pinned_run_stops_when_a_successful_receipt_reports_a_failed_cleanup(loo
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
 
 
+def test_pinned_run_stops_before_recording_the_batch_and_the_next_run_does_not_reuse(loop: Any, env: Any) -> None:
+    """固定した run が batch を記録する前に止まっても、その run の成果を次の run が再利用しない。
+
+    後処理（after_run）の失敗で batch の記録に到らない run でも、保存された成果の帰属は起動前に決めた
+    run ID で決まる。照合できない成果を、同じ HEAD の新しい run の既定の再利用が計画へ渡さない。
+    """
+    commit_pinned_skill(env)
+    head = env.gh.head()
+    with env.template.open("a") as stream:
+        stream.write(
+            "\n[workflows.review]\nafter_run = "
+            + json.dumps([[sys.executable, "-c", "import sys; sys.exit(1)"]])
+            + "\n"
+        )
+    first = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(first, github=env.github)
+
+    with pytest.raises(loop.LoopError) as failed:
+        loop.review(
+            first,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}),
+            tmp_root=env.tmp_root,
+        )
+
+    assert (failed.value.code, failed.value.stage) == (5, "after_run")
+    cycle = read(first / "cycle-1.json")
+    # batch の記録には到らないが、起動の前に決めた run ID は残っている
+    assert cycle["review"]["batch"] is None
+    assert cycle["review"]["reserved_run_id"]
+    assert (env.review_dir / "findings" / f"beta-model-{head[:12]}.json").exists()
+    loop.finish(first, abort="external: レビュー後処理が失敗した")
+
+    second = Path(env.start(pinned=True)["run_dir"])
+    with pytest.raises(loop.LoopError) as blocked:
+        loop.cycle_begin(second, github=env.github)
+
+    assert (blocked.value.code, blocked.value.stage) == (4, "reuse")
+    assert not (second / "cycle-1.json").exists()
+    assert (env.review_dir / "findings" / f"beta-model-{head[:12]}.json").exists()
+
+
 def test_stopped_pinned_run_artifacts_do_not_reach_the_next_run_plan(loop: Any, env: Any, tmp_path: Path) -> None:
     """固定した run が照合できずに止めた成果を、次の run の既定の再利用が計画へ渡さない。"""
     commit_pinned_skill(env)
@@ -1965,6 +2007,31 @@ def test_old_head_unverified_agy_artifact_stops_later_head_run_and_for_planning(
     assert old_candidates.read_bytes() == saved_bytes["old"]
     assert head_a_candidates.read_bytes() == saved_bytes["a_json"]
     assert head_a_review.read_bytes() == saved_bytes["a_md"]
+
+
+def test_pinned_rejected_artifact_stops_the_standalone_planning_entry(loop: Any, env: Any) -> None:
+    """固定した run が却下した成果は、ループを通らない --for-planning の入口も計画の入力にしない。"""
+    commit_pinned_skill(env)
+    target_mod = loop.review_entry.workspace.load_review_target()
+    target_gh = _target_gh(env)
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as rejected:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_crash"}),
+            tmp_root=env.tmp_root,
+        )
+
+    assert (rejected.value.code, rejected.value.stage) == (4, "review")
+    loop.finish(run_dir, abort="external: 固定した run の成果を照合できない")
+
+    for argument in ("#900", "https://github.com/usaturn/maatlog-poc/pull/900", str(env.review_dir)):
+        with pytest.raises(target_mod.TargetError) as error:
+            target_mod.find_review_directory(argument, parent_root=env.parent, for_planning=True, runner=target_gh)
+        assert error.value.code == target_mod.EXIT_PATH
 
 
 def test_review_stops_before_planning_when_agy_run_record_lacks_runner_observation(loop: Any, env: Any) -> None:

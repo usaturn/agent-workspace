@@ -189,8 +189,11 @@ def _load_source_identity() -> ModuleType:
 
 
 def _require_planning_sources(directory: Path, pr: PullRequest) -> None:
+    """計画・確認の入力にする保存成果を照合する（agy の実行記録と、固定した run の受け付け）。"""
+    module = _load_source_identity()
     try:
-        _load_source_identity().validate_saved_sources(directory, repository=pr.repository, pr_number=pr.number)
+        module.validate_saved_sources(directory, repository=pr.repository, pr_number=pr.number)
+        module.validate_pinned_sources(directory)
     except ValueError as error:
         raise TargetError(EXIT_PATH, str(error)) from error
 

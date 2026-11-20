@@ -229,6 +229,7 @@ def run_workflow(
     environment: Mapping[str, str] | None = None,
     write_exceptions: Sequence[str] = (),
     payload_check: Callable[[Payload], bool] | None = None,
+    run_id: str | None = None,
 ) -> BatchResult:
     """Execute a batch synchronously; keep every artifact/worktree, even on failure.
 
@@ -242,6 +243,9 @@ def run_workflow(
     payload_check, when given, also checks each well-shaped success payload (before
     redaction); anything but True, or an exception, is invalid_result and moves on
     to the next explicit fallback.
+    run_id, when given, is used as the batch identifier (Request.run_id and
+    BatchResult.run_id) so a caller can record its own durable attribution before
+    launching; the default stays a fresh uuid4 hex.
     """
     started = time.monotonic()
     depth = check_depth()
@@ -254,6 +258,9 @@ def run_workflow(
         or type(prompt) is not str
         or isinstance(write_exceptions, str)
         or not all(_single_line(item) for item in exceptions)
+        or (
+            run_id is not None and (type(run_id) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", run_id))
+        )
     ):
         raise RunnerError()
     try:
@@ -277,7 +284,7 @@ def run_workflow(
             artifact_dir.mkdir(mode=0o700)
     except OSError:
         raise RunnerError("output_io") from None
-    run_id = uuid.uuid4().hex
+    batch_run_id = uuid.uuid4().hex if run_id is None else run_id
     event = cancel if cancel is not None else threading.Event()
     selected = config.workflows[workflow]
     # Checkout helpers inherit the safe Git environment, not the agent's
@@ -370,7 +377,7 @@ def run_workflow(
                 instructions += EXCEPTIONS_HEADING + "\n" + "".join(f"- {item}\n" for item in exceptions)
             instructions += "\n"
             request = Request(
-                run_id=run_id,
+                run_id=batch_run_id,
                 request_id=request_id,
                 agent_id=agent_id,
                 role=role_name,
@@ -542,7 +549,7 @@ def run_workflow(
     # (content changes, removals, and the target's own audit failures).
     checkout_audit = audit_checkouts(before)
     return BatchResult(
-        run_id=run_id,
+        run_id=batch_run_id,
         state=state,
         assignments={role: list(assigned.agents) for role, assigned in selected.assignments.items()},
         results=results,
