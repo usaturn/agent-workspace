@@ -560,6 +560,10 @@ def save_artifacts():
 if behavior == "saved_then_crash":
     save_artifacts()
     sys.exit(3)  # 成果を保存した後に receipt を書かずに終わる（応答を失った失敗）
+saved = None
+if behavior == "saved_then_failed":
+    # 成果を保存した後、cleanup で失敗して payload を failed にする。receipt は success・終了コード 0
+    saved = save_artifacts()
 payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
 payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
                pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
@@ -571,6 +575,13 @@ if behavior == "success":
                    timing=document["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
     if scenario.get("pinned") and not spec.get("old_helper"):
         payload["review_tools"] = {"commit": scenario["tool_commit"], "worktree": request["work_dir"]}
+elif saved is not None:
+    review, candidates, document = saved
+    payload.update(status="failed", review_file=str(review), findings_file=str(candidates),
+                   active_findings=len(document["findings"]), cleanup="failed", cleanup_details={},
+                   retained_paths=None, reason="テスト: 成果の保存後に cleanup で失敗した",
+                   reviewer=document["reviewer"], timing=document["timing"],
+                   save_seconds=0.1, cleanup_seconds=None, total_seconds=60.1)
 else:
     payload.update(status="failed", review_file=None, findings_file=None, active_findings=None,
                    cleanup="not_attempted", cleanup_details={}, retained_paths=None,

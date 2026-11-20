@@ -30,16 +30,29 @@ helperの実行にはpydanticを持つ既存の `tools/devenv` projectを使用�
 
 ```bash
 TOOL_ROOT="$TOPLEVEL"
-HELPER_ROOT="$TOOL_ROOT"  # PR 修正ループの新しい run の inspect では、起動した cwd（runner の attempt worktree）
-UV_PROJECT="$TOOL_ROOT/tools/devenv"
+if [ -n "${TOOL_COMMIT:-}" ]; then
+  # PR 修正ループの新しい run の inspect。起動した cwd（runner の attempt worktree）を skill・参照文書・helper の基準にする
+  HELPER_ROOT="$PWD"
+else
+  # 旧 run・単独レビュー。skill を読んだ source checkout を基準にする
+  HELPER_ROOT="$TOOL_ROOT"
+fi
+UV_PROJECT="$TOOL_ROOT/tools/devenv"  # 固定 run でも Python 環境だけは親の tools/devenv を使う
 RUN_HELPER="$HELPER_ROOT/.agents/skills/pr-review/scripts/review_run.py"
-uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" prepare \
+prepare_args=(
+  prepare \
   --pr "$PR_ARG" --runtime "$RUNTIME" --model-name "$MODEL_NAME" \
   --request "$REQUEST" \
   --review-commit "$REVIEW_COMMIT" --source-root "$SOURCE_ROOT" \
   --records-comments "$COMMENTS_JSON"
-# PR 修正ループの新しい run の inspect では、上の引数に加えて --tool-commit "$TOOL_COMMIT" を渡す
+)
+if [ -n "${TOOL_COMMIT:-}" ]; then
+  prepare_args+=(--tool-commit "$TOOL_COMMIT")
+fi
+uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" "${prepare_args[@]}"
 ```
+
+固定した run では、prepare も complete も `HELPER_ROOT="$PWD"`（起動した cwd）の helper を、`TOOL_ROOT` の `tools/devenv` で実行する。旧 run と単独レビューは `HELPER_ROOT="$TOOL_ROOT"` のまま。
 
 Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyはmodel-nameを省き、requestを必須で渡す。helperはrequestが属する同じattemptのstdout先頭init（`init.model`とtop-level `conversation_id`）からmodel/sessionを観測する。明示したmodel-nameは観測値と一致しなければならず、initを観測できなければprepareはfailedになる。通常headならreview-commitを省く。非runnerならrequestを省く（agyを除く）。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
 

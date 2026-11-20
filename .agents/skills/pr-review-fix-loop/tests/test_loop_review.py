@@ -312,6 +312,32 @@ def test_pinned_run_stops_when_a_stopped_attempt_saved_artifacts_without_a_paylo
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
 
 
+def test_pinned_run_stops_when_a_successful_receipt_reports_a_failed_cleanup(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    head = env.gh.head()
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_failed"}, old_helpers={"beta"}),
+            tmp_root=env.tmp_root,
+        )
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    # 旧 helper は成果を保存した後、receipt を success のまま payload を failed にする。runner の成功だけを見ると
+    # 未照合の成果が計画へ混ざるので、payload の結果も含めて照合し、再実行せず工程を止める
+    assert (env.review_dir / "findings" / f"beta-model-{head[:12]}.json").exists()
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    assert cycle["review"].get("rerun") is None
+    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
+    assert entries["alpha"]["verdict"] == "accepted"
+    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+
+
 def test_new_run_is_rejected_by_the_old_record_shape_and_old_runs_stay_unpinned(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     new_dir = Path(env.start(pinned=True)["run_dir"])
