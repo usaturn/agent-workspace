@@ -21,7 +21,6 @@ import asyncio
 import dataclasses
 import hashlib
 import os
-import random
 import re
 import stat
 import subprocess
@@ -31,20 +30,24 @@ from pathlib import Path
 from typing import Final, NoReturn
 
 from tools.agent_runner.adapters import LaunchSpec
-from tools.agent_runner.diagnostics import (
+from tools.agent_runner.environ import literal_environ
+from tools.agent_runner.models import AuditReason, CheckoutAudit
+from tools.agent_runner.process import ProcessResult, execute
+from tools.agent_runner.worktree_git import (
+    WINDOW_SECONDS as _RACE_WINDOW_SECONDS,
+)
+from tools.agent_runner.worktree_git import (
+    PreparationReason,
     RegistrationStderr,
     classify_preparation_stderr,
     classify_registration_stderr,
 )
-from tools.agent_runner.environ import literal_environ
-from tools.agent_runner.models import AuditReason, CheckoutAudit, PreparationReason
-from tools.agent_runner.process import ProcessResult, execute
+from tools.agent_runner.worktree_git import (
+    next_delay as _next_race_delay,
+)
 
 _REMOVAL_SETTLE_SECONDS = 30.0
 _REMOVAL_POLL_SECONDS = 1.0
-_RACE_ATTEMPTS: Final = 5
-_RACE_BASE_DELAY_SECONDS: Final = 0.1
-_RACE_WINDOW_SECONDS: Final = 10.0
 _GIT_TIMEOUT_SECONDS: Final = 10.0
 _PREPARATION_STDERR_READ_BYTES: Final = 1 << 20
 _RETRY_POLL_SECONDS: Final = 0.05
@@ -97,16 +100,6 @@ class CheckoutAuditError(Exception):
     def __init__(self, findings: list[CheckoutAudit]) -> None:
         super().__init__("registered checkouts cannot be audited before execution")
         self.findings = findings
-
-
-def _next_race_delay(tries: int, until: float) -> float | None:
-    """Return the jittered backoff delay before the next retry, or None when bounded out."""
-    if tries >= _RACE_ATTEMPTS:
-        return None
-    delay = _RACE_BASE_DELAY_SECONDS * 2 ** (tries - 1) * random.uniform(0.5, 1.5)
-    if time.monotonic() + delay >= until:
-        return None
-    return delay
 
 
 def _git(repository: Path, *arguments: str, timeout: float = _GIT_TIMEOUT_SECONDS) -> bytes:
