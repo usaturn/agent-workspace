@@ -54,6 +54,7 @@ from tools.agent_runner import (  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.hooks import run_after_run  # noqa: E402
 from tools.agent_runner.models import Runtime  # noqa: E402
+from tools.agent_runner.worktree_git import remove_guard, retry_any, retry_git  # noqa: E402
 
 SCHEMA = "pr-review-fix-loop/v1"
 HELPER = Path(__file__).resolve()
@@ -621,11 +622,15 @@ def command(subcommand: str, *args: str) -> list[str]:
     ]
 
 
-def git_output(root: Path, *args: str) -> str:
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+def _check_git_result(args: tuple[str, ...], result: subprocess.CompletedProcess[str]) -> str:
     if result.returncode:
         raise LoopError(5, "git", f"git {' '.join(args[:2])} が失敗した: {result.stderr.strip()[:300]}")
     return result.stdout.strip()
+
+
+def git_output(root: Path, *args: str) -> str:
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    return _check_git_result(args, result)
 
 
 _REPAIR_TIMEOUT_SECONDS = 600.0
@@ -1395,8 +1400,33 @@ def _stopped(batch: BatchResult) -> bool:
 
 
 def _registered_worktrees(root: Path) -> list[Path]:
-    listing = git_output(root, "worktree", "list", "--porcelain", "-z")
+    args = ("worktree", "list", "--porcelain", "-z")
+    result = retry_git(
+        lambda remaining: subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=remaining,
+        ),
+        retry_any,
+    )
+    listing = _check_git_result(args, result)
     return [Path(field.removeprefix("worktree ")) for field in listing.split("\x00") if field.startswith("worktree ")]
+
+
+def _remove_worktree(root: Path, worktree: Path, *, force: bool) -> None:
+    args = ("worktree", "remove", *(["--force"] if force else []), str(worktree))
+    result = retry_git(
+        lambda _remaining: subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        ),
+        remove_guard(root, worktree),
+    )
+    _check_git_result(args, result)
 
 
 def cleanup_output(
@@ -1451,7 +1481,7 @@ def cleanup_output(
         if not worktree.resolve().is_relative_to(owned):
             continue
         try:
-            git_output(tool_root, "worktree", "remove", *(["--force"] if force else []), str(worktree))
+            _remove_worktree(tool_root, worktree, force=force)
         except LoopError:
             retained.append(str(worktree))
     if batch is not None:

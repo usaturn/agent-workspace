@@ -27,6 +27,7 @@ for _path in (ROOT, AGENTS_SCRIPTS, ISSUE_TO_PR_SCRIPTS):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from tools.agent_runner.worktree_git import retry_any, retry_git  # noqa: E402
 from tools.workspace import Entry, WorkspaceError, load_registry  # noqa: E402
 
 _issue_format = importlib.import_module("issue_format")
@@ -266,6 +267,13 @@ class FinishOutput(_StrictModel):
     reason: str | None
 
 
+def _git_output_or_raise(args: tuple[str, ...], result: subprocess.CompletedProcess[str]) -> str:
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+        raise FollowupError(f"git {' '.join(args)} に失敗: {detail}")
+    return result.stdout.rstrip("\n")
+
+
 def git(checkout: Path, *args: str) -> str:
     """Run git against a checkout directory, raising FollowupError on failure."""
     try:
@@ -277,10 +285,7 @@ def git(checkout: Path, *args: str) -> str:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise FollowupError(f"git {' '.join(args)} の実行に失敗: {exc}") from exc
-    if result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
-        raise FollowupError(f"git {' '.join(args)} に失敗: {detail}")
-    return result.stdout.rstrip("\n")
+    return _git_output_or_raise(args, result)
 
 
 def _validate_gh_model[M: BaseModel](model: type[M], data: object, context: str) -> M:
@@ -520,7 +525,21 @@ def _fetch_issue(repo: str, number: int) -> tuple[IssueFacts, list[int]]:
 
 def _parse_worktrees(checkout: Path, issue_re: re.Pattern[str]) -> list[tuple[Path, str, str | None]]:
     checkout_resolved = checkout.resolve()
-    raw = git(checkout, "worktree", "list", "--porcelain")
+    args = ("worktree", "list", "--porcelain")
+
+    def _run(remaining: float | None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(checkout), *args],
+            capture_output=True,
+            text=True,
+            timeout=60 if remaining is None else min(60.0, remaining),
+        )
+
+    try:
+        result = retry_git(_run, retry_any)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise FollowupError(f"git {' '.join(args)} の実行に失敗: {exc}") from exc
+    raw = _git_output_or_raise(args, result)
     blocks: list[list[str]] = []
     current: list[str] = []
     for line in raw.splitlines():
