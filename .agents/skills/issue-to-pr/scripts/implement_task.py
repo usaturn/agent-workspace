@@ -73,6 +73,17 @@ WORKFLOW = "issue"
 ROLE = "implement"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 RETRY_STATUSES = frozenset({"BLOCKED", "NEEDS_CONTEXT"})
+RECOVERABLE_VERDICTS = frozenset({"retry", "rejected", "failed"})
+RECOVERY_BLOCKERS = (
+    "stop_unconfirmed",
+    "sensitive_paths",
+    "awaiting_authentication",
+    "awaiting_approval",
+    "outside_changes",
+    "unsupported",
+    "interrupted",
+    "pinned",
+)
 
 Status = Literal["DONE", "DONE_WITH_CONCERNS", "BLOCKED", "NEEDS_CONTEXT"]
 Verdict = Literal["importable", "no_changes", "retry", "rejected", "failed"]
@@ -563,12 +574,36 @@ def summarize(assignment: Assignment, batch: BatchResult, assessment: Assessment
     }
 
 
+def recovery_of(batch: BatchResult, assessment: Assessment, *, pinned: bool) -> dict[str, Any]:
+    """停止確認・安全条件・担当の固定から、再依頼（retry）と引き取り（takeover）の可否を返す。"""
+    found: set[str] = set()
+    for outcome in batch.results:
+        if outcome.state in {"unsupported", "interrupted"}:
+            found.add(outcome.state)
+        for attempt in outcome.attempts:
+            if not attempt.stop_confirmed:
+                found.add("stop_unconfirmed")
+            if attempt.sensitive_paths:
+                found.add("sensitive_paths")
+            if attempt.state in {"awaiting_authentication", "awaiting_approval"}:
+                found.add(attempt.state)
+    if batch.outside_changes:
+        found.add("outside_changes")
+    if pinned:
+        found.add("pinned")
+    blockers = [name for name in RECOVERY_BLOCKERS if name in found]
+    retry = assessment.verdict in RECOVERABLE_VERDICTS and not any(name != "pinned" for name in blockers)
+    takeover = retry and "pinned" not in found
+    return {"retry": retry, "takeover": takeover, "blockers": blockers}
+
+
 def run(
     config: Config,
     request: TaskRequest,
     output_dir: Path,
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
+    pinned: bool = False,
 ) -> dict[str, Any]:
     """Task 1 つを runner で依頼し（concurrency 1）、判定と記録を output_dir/task.json に残す。"""
     selected = project(config)
@@ -607,7 +642,9 @@ def run(
     (batch.artifact_dir / "task.json").write_text(
         json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    return summarize(assignment, batch, assessment)
+    summary = summarize(assignment, batch, assessment)
+    summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
+    return summary
 
 
 def _fields(error: ValidationError) -> str:
@@ -1233,7 +1270,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 code = 0
             else:
                 request = read_request(args.request)
-                payload = run(load(template, args.implement), request, args.output_dir.absolute())
+                payload = run(
+                    load(template, args.implement),
+                    request,
+                    args.output_dir.absolute(),
+                    pinned=args.implement is not None,
+                )
                 code = exit_code_for(payload["verdict"])
     except AcceptRefused as error:
         refused: dict[str, Any] = {"status": "refused", "reason": str(error)}
