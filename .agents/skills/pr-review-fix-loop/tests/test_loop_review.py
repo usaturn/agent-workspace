@@ -2314,7 +2314,9 @@ def test_pinned_rejected_artifact_with_stale_history_row_is_still_rejected(loop:
     assert head_next != head_curr
 
 
-def test_excluded_reviewer_artifact_allows_new_run_and_archive_rejected_enables_planning(loop: Any, env: Any) -> None:
+def test_excluded_reviewer_artifact_allows_new_run_and_archive_rejected_enables_planning(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """割り当て外・fallback の未受理成果で起動前に誤停止せず、明示保全で計画へ進める（通常置換も維持）。"""
     commit_pinned_skill(env)
     target_mod = loop.review_entry.workspace.load_review_target()
@@ -2370,16 +2372,43 @@ def test_excluded_reviewer_artifact_allows_new_run_and_archive_rejected_enables_
     loop.finish(fb_run, abort="external: fallback 起動前確認")
 
     # 3) 明示操作 archive-rejected で beta の未受理本文だけを履歴へ保全すると、再利用および新規レビューから計画へ進める
+    #    保全リンク作成後・元本文削除前の中断があっても、同一操作の再試行で完了できる
     clean_run = Path(env.start(pinned=True, assign=["inspect=alpha"])["run_dir"])
+    expected_archived = env.review_dir / "loop" / "rejected" / only_beta_run.name / "cycle-1" / beta_review.name
+    real_unlink = Path.unlink
+    interrupted = False
+
+    def interrupt_active_unlink(self: Path, missing_ok: bool = False) -> None:
+        nonlocal interrupted
+        if not interrupted and self == beta_review:
+            interrupted = True
+            raise KeyboardInterrupt("simulated interrupt before active unlink")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt_active_unlink)
+        with pytest.raises(KeyboardInterrupt):
+            loop.archive_rejected(clean_run, findings_file=beta_findings)
+    assert interrupted
+    assert expected_archived.is_file()
+    assert expected_archived.read_bytes() == original_beta_bytes
+    assert beta_review.read_bytes() == original_beta_bytes
+    assert beta_findings.read_bytes() == original_findings_bytes
+    assert read(only_beta_run / "run.json")["state"] == "ended"
+    assert read(clean_run / "run.json")["state"] == "running"
+
     archived = loop.archive_rejected(clean_run, findings_file=beta_findings)
     archived_path = Path(archived["archived_review_file"])
+    assert archived_path == expected_archived
     assert archived_path.is_file()
     assert archived_path.read_bytes() == original_beta_bytes
     assert not beta_review.exists()
     assert beta_findings.read_bytes() == original_findings_bytes
     begun_clean = loop.cycle_begin(clean_run, github=env.github)
     assert begun_clean["review"]["mode"] == "reuse"
-    assert read(clean_run / "cycle-1.json")["state"] == "planning"
+    clean_cycle = read(clean_run / "cycle-1.json")
+    assert clean_cycle["state"] == "planning"
+    assert [entry["model"] for entry in clean_cycle["review"]["reused"]] == ["alpha-model"]
     assert (
         Path(
             target_mod.find_review_directory(
@@ -2399,7 +2428,9 @@ def test_excluded_reviewer_artifact_allows_new_run_and_archive_rejected_enables_
         tmp_root=env.tmp_root,
     )
     assert reviewed["next"][-3:] == ["cycle-end", "--run", str(fresh_after_archive)]
-    assert read(fresh_after_archive / "cycle-1.json")["state"] == "planning"
+    fresh_cycle = read(fresh_after_archive / "cycle-1.json")
+    assert fresh_cycle["state"] == "planning"
+    assert [entry["actual_agent"] for entry in fresh_cycle["review"]["reviewers"]] == ["alpha"]
     loop.finish(fresh_after_archive, abort="external: 新規レビュー確認完了")
 
     # 4) 通常の回復: beta を割り当てに残して新しい HEAD で置き換えれば、archive-rejected なしで計画へ進める
@@ -2462,7 +2493,7 @@ def test_archive_rejected_guards_against_wrong_target_overwrite_and_scope_escape
     assert standalone_review.read_bytes() == standalone_bytes
     assert beta_review.read_bytes() == beta_bytes
 
-    # 既存保全先がある場合は上書きしない
+    # 既存保全先（別ファイル・同内容の別 inode・symlink）がある場合は上書きしない
     collision = env.review_dir / "loop" / "rejected" / Path(first).name / "cycle-1" / beta_review.name
     collision.parent.mkdir(parents=True, exist_ok=True)
     collision.write_text("existing archived content\n", encoding="utf-8")
@@ -2470,6 +2501,19 @@ def test_archive_rejected_guards_against_wrong_target_overwrite_and_scope_escape
         loop.archive_rejected(second, findings_file=beta_findings)
     assert collision_err.value.code == 4
     assert collision.read_text(encoding="utf-8") == "existing archived content\n"
+    assert beta_review.read_bytes() == beta_bytes
+
+    collision.write_bytes(beta_bytes)
+    with pytest.raises(loop.LoopError) as same_bytes_err:
+        loop.archive_rejected(second, findings_file=beta_findings)
+    assert same_bytes_err.value.code == 4
+    assert beta_review.read_bytes() == beta_bytes
+
+    collision.unlink()
+    collision.symlink_to(beta_review)
+    with pytest.raises(loop.LoopError) as link_err:
+        loop.archive_rejected(second, findings_file=beta_findings)
+    assert link_err.value.code == 4
     assert beta_review.read_bytes() == beta_bytes
 
     # 別世代（新しい HEAD）へ置き換わった後の古い未受理 JSON では、現行本文を退避しない

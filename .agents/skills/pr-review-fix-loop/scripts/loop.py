@@ -3441,15 +3441,28 @@ def archive_rejected(run_dir: Path, *, findings_file: Path) -> dict[str, Any]:
             else:
                 current_dir.mkdir()
         archived_path = current_dir / review_path.name
-        if archived_path.exists() or archived_path.is_symlink():
+        if archived_path.is_symlink():
             raise LoopError(4, "archive", f"保全先 {archived_path} が既に存在するため上書きしない")
-        try:
-            os.link(review_path, archived_path)
-        except FileExistsError:
-            raise LoopError(4, "archive", f"保全先 {archived_path} が既に存在するため上書きしない") from None
-        if sha256_file(archived_path) != review_sha256:
-            archived_path.unlink(missing_ok=True)
-            raise LoopError(4, "archive", f"保全した本文のハッシュが一致しない: {archived_path}")
+        if archived_path.exists():
+            try:
+                archived_st = archived_path.lstat()
+                review_st = review_path.lstat()
+            except OSError as error:
+                raise LoopError(4, "archive", f"保全先 {archived_path} を参照できない: {error}") from error
+            if (
+                not stat.S_ISREG(archived_st.st_mode)
+                or not os.path.samestat(archived_st, review_st)
+                or sha256_file(archived_path) != review_sha256
+            ):
+                raise LoopError(4, "archive", f"保全先 {archived_path} が既に存在するため上書きしない")
+        else:
+            try:
+                os.link(review_path, archived_path)
+            except FileExistsError:
+                raise LoopError(4, "archive", f"保全先 {archived_path} が既に存在するため上書きしない") from None
+            if sha256_file(archived_path) != review_sha256:
+                archived_path.unlink(missing_ok=True)
+                raise LoopError(4, "archive", f"保全した本文のハッシュが一致しない: {archived_path}")
         review_path.unlink()
         run.notes.append(
             f"{now()} archive-rejected: {review_path.name} ({target_findings.name}, source_run={source_run.run_id}) "
