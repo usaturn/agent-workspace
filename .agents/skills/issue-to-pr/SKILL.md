@@ -433,8 +433,8 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 4. **採否:** `<review_dir>/review.json` の `result.concerns` と `result.questions_for_user` を 1 件ずつ、Issue の目的・明示の制約・既存の根拠（リポジトリの規則・コード・決定済みの事項）と照合して司令塔が決める。`concerns` には `adopt`・`reject`・`needs_judgment` と `changes_what_is_built`（その別案を採ると、スコープ・利用者に見える挙動・安全・互換性・移行のどれかが変わるか）を決め、`questions_for_user` には `answers` で 1 件ずつ答える。指摘をすべて機械的に採用せず、理由なく拒否しない
    - `adopt`: 照合して正しく、Spec を直す。反映した節を `reflected_in` に書く。作るものが変わる指摘（`changes_what_is_built` が真）やレビュアーが利用者に任せた指摘（`recommendation` が `ask_user`）も、Issue の目的・明示の制約・既存の根拠で決められれば `adopt`（または `reject`）にし、根拠を `reason` に書く（`changes_what_is_built` は必須のまま記録する）
    - `reject`: 照合して当たらない。理由に照合の結果（Issue の目的・制約・既存の根拠）を書く
-   - `answers`（`questions_for_user` への答え）: 位置 1 から順に 1 件ずつ、`answered` または `needs_judgment` を決める。根拠で答えられれば `answered` とし、答え（`answer`）・根拠（`reason`）・反映した節（`reflected_in`、Spec を直す場合は必須で反映する）を書く。委任の範囲で答えられないものだけ `needs_judgment`（`answer` は `null`、`reason` に決められない理由）にする
-   - `needs_judgment`: 人にしか出せない認証・追加の権限・明示的に人に留保された承認が要るもの（Issue・親 Issue・AGENTS.md が利用者の判断に留保したもの）に限る。迷うだけのものは、1 章の委任の範囲で推奨案に決め、ここに入れない
+   - `answers`（`questions_for_user` への答え）: 位置 1 から順に 1 件ずつ、`answered` または `needs_judgment` を決める。根拠で答えられれば `answered` とし、答え（`answer`）・根拠（`reason`）・反映した節（`reflected_in`、Spec を直す場合は必須で反映する）を書く。下の `needs_judgment` の範囲に当たるものだけ `needs_judgment`（`answer` は `null`、`reason` に決められない理由）にする
+   - `needs_judgment`: 人にしか出せない認証・追加の権限・明示的に人に留保された承認が要るもの（Issue・親 Issue・AGENTS.md が利用者の判断に留保したもの）に限る。迷うだけのものは、Issue の目的・明示の制約・既存の根拠に照らして推奨案に決め、ここに入れない
 5. **反映と記録:** 採用分と反映先のある問いへの答えを Spec に反映し、Spec の決定記録に「設計レビュー」の節を書く（有効であること、指定した値（`--design-review`）と `check` の `assignment`、`self` か外部か、外部なら runner が観測した agent・モデル（出力の `actual_agent`・`identity`）、回数（1 回目・2 回目）、`verdict`、元の失敗と依頼し直し（`rerequest`）の有無と理由、各指摘の採否・`changes_what_is_built`・理由・反映先、利用者への問いと答え（`answers`）、`recheck` による再確認の有無、決め直しの有無と誰の判断か、レビューした版の SHA-256（出力の `spec_sha256`）と記録の場所（`review_dir`）。`actual_agent` が指定した値と異なる（設定の `fallback` が動いた）ときは、指定した担当と実際の担当の両方と、fallback が動いたことを書く。reviewer の評価を利用者の承認と書かない）。それを済ませてから、`{"decisions": [{"id": ..., "decision": ..., "changes_what_is_built": true | false, "reason": ..., "reflected_in": ... | null}], "answers": [{"question": 1, "decision": "answered" | "needs_judgment", "answer": ... | null, "reason": ..., "reflected_in": ... | null}]}` を書いて `review_design.py decide --review-dir <review_dir> --decisions <JSON>` を実行する（その時点の Spec を反映後の版として記録する）。指摘も問いも 0 件なら `{"decisions": [], "answers": []}`（`answers` は省略時は空の配列）で実行する
 
    | `next` | 次の操作 |
@@ -445,10 +445,10 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
    `decide` の終了コード 2（指摘の採否または問いの答えの漏れ・重複、採用または反映先のある答えがあるのに Spec が変わっていない、決め直しで `needs_judgment` を残した、既に決め直し済みまたは `continue` で確定済みのレビューへの実行 など）は何も記録されていない。直して出し直す。
 6. **再開:** 停止すると run は閉じるので、回答の後の続きは新しい run になる。その run は「連鎖が空の再開」で前回の Spec を見つけてからこの 6 を行い、新しい Spec を作らない。`stop` で止まったレビューは、次のいずれかで扱う
    - **利用者が回答した:** 回答に合わせて Spec を直し、決定記録の「設計レビュー」の節に回答・決め直しの有無・**利用者の判断**であることを書く
-   - **回答が無くても、止まった理由が 1 章の委任の範囲で答えられる（この変更より前の記録で、レビュアーの分類だけで止まった門など）:** Spec を直し、決定記録の「設計レビュー」の節に答え・決め直しの有無・**司令塔の判断**であることを書く
+   - **回答が無くても、止まった項目が 4 の `needs_judgment` の範囲に当たらない（この変更より前の記録で、レビュアーの分類だけで止まった門など）:** Spec を直し、決定記録の「設計レビュー」の節に答え・決め直しの有無・**司令塔の判断**であることを書く
    - **どちらでもない（人にしか決められないものが残る）:** 決め直しをせずに止まって利用者に尋ねる
 
-   上の最初の 2 つの場合は、Spec と決定記録の更新を済ませてから、**同じレビューのディレクトリ**に `review_design.py decide --review-dir <review_dir> --decisions <JSON>` を実行して決め直す（`redecision.json` に記録される）。決め直しでは全項目（指摘と問い）をもう一度扱い、`needs_judgment` を含めない。1 つのレビューに 1 回だけで、レビューの回数（上限 2 回）は使わない。決め直しの後のレビューを新しく依頼して門を開けない。決め直しの `decide` が返した `next` に従い、`continue` かつ `recheck` が真なら 3 から 2 回目の設計レビューを依頼し、`recheck` が偽なら 4 章の 4 に進む
+   上の最初の 2 つの場合は、Spec と決定記録の更新を済ませてから、**同じレビューのディレクトリ**に `review_design.py decide --review-dir <review_dir> --decisions <JSON>` を実行して決め直す（`redecision.json` に記録される）。決め直しでは全項目（指摘と問い）をもう一度扱い、`needs_judgment` を含めない。1 つのレビューに 1 回だけで、レビューの回数（上限 2 回）は使わない。`stop` の門は決め直しで開け、新しいレビューを依頼して開けようとしない。決め直しの `decide` が返した `next` に従い、`continue` かつ `recheck` が真なら 3 から 2 回目の設計レビューを依頼し、`recheck` が偽なら 4 章の 4 に進む
 7. **後片付け:** 外部 agent のレビュー（`rerequest` で作った依頼し直しの記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_design.py cleanup --review-dir <review_dir>` を実行する。元の失敗の記録と依頼し直しの記録は別の `review_dir` なので、それぞれについて実行する。終了コード 1 の残したもの（`retained`）は完全パスを最終報告（止まるときは停止の報告）に書き、force・`rm -rf` で消さない。診断が要るのに全試行分が保存されていないときは、runner の出力先も消さずに `retained` に入る。出力の `preserved_commits` があれば、SHA と ref も最終報告（止まるときは停止の報告）に書く。`continue` かつ `recheck` が偽で 4 章の 4 に進むときは、`SESSION` に書いた JSON（中身は記録の場所に写されている）を消し、空になった `SESSION` を `rmdir` で消す。中身が残れば消さずに完全パスを報告する。`recheck` が真で 2 回目を行うときは、1 回目の JSON を残すか消して同じ `SESSION` を使い続け、2 回目の後に消す。止まるときは `SESSION` を残し、完全パスを報告する
 
 ### Spec のレビュー
@@ -510,7 +510,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 4. **採否:** 要約の `result_path` のファイルの指摘を 1 件ずつ、Issue の目的・明示の制約・既存の根拠（リポジトリの規則・コード・決定済みの事項）と照合して司令塔が決める。`review.json` なら `result.findings`、`candidate.json` なら最上位の `findings` を読む（`repaired` が真なら `candidate.json`。`review.json` は `failed` のまま残り、`decide` が候補を検証して使う）。指摘をすべて機械的に採用せず、理由なく拒否しない
    - `adopt`: 照合して正しく、Spec を直す。反映した節を `reflected_in` に書く
    - `reject`: 照合して当たらない。理由に照合の結果（Issue の目的・制約・既存の根拠）を書く
-   - `needs_judgment`: 人にしか出せない認証・追加の権限・明示的に人に留保された承認が要るもの（Issue・親 Issue・AGENTS.md が利用者の判断に留保したもの）に限る。迷うだけのものは、1 章の委任の範囲で推奨案に決め、ここに入れない
+   - `needs_judgment`: 人にしか出せない認証・追加の権限・明示的に人に留保された承認が要るもの（Issue・親 Issue・AGENTS.md が利用者の判断に留保したもの）に限る。迷うだけのものは、Issue の目的・明示の制約・既存の根拠に照らして推奨案に決め、ここに入れない
 5. **反映と記録:** 採用分を Spec に反映し、Spec の決定記録に「Spec レビュー」の節を書く（有効であること、指定した値（`--spec-review`）と `check` の `assignment`、外部なら runner が観測した agent・モデル（出力の `actual_agent`・`identity`）、回数（1 回目・2 回目）、元の失敗・`repair`/`retry`/`rerequest` の有無と理由、各指摘の採否・理由・反映先、決め直しの有無と誰の判断か、レビューした版の SHA-256（出力の `spec_sha256`）と記録の場所（`review_dir`）。`actual_agent` が指定した値と異なる（設定の `fallback` が動いた）ときは、指定した担当と実際の担当の両方と、fallback が動いたことを書く。reviewer の評価を利用者の承認と書かない）。それを済ませてから、`{"decisions": [{"id": ..., "decision": ..., "reason": ..., "reflected_in": ... | null}]}` を書いて `review_spec.py decide --review-dir <review_dir> --decisions <JSON>` を実行する（その時点の Spec を反映後の版として記録する）。指摘が 0 件でも `{"decisions": []}` で実行する
 
    | `next` | 次の操作 |
@@ -522,10 +522,10 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
    `decide` の終了コード 2（採否の漏れ・重複、採用したのに Spec が変わっていない、決め直しで `needs_judgment` を残した、既に決め直し済みまたは `stop` 以外で確定済みのレビューへの実行 など）は何も記録されていない。直して出し直す。
 6. **再開:** 停止すると run は閉じるので、回答の後の続きは新しい run になる。その run は「連鎖が空の再開」で前回の Spec を見つけてからこの 6 を行い、新しい Spec を作らない。`stop` で止まったレビューは、次のいずれかで扱う
    - **利用者が回答した:** 回答に合わせて Spec を直し、決定記録の「Spec レビュー」の節に回答・決め直しの有無・**利用者の判断**であることを書く
-   - **回答が無くても、止まった理由が 1 章の委任の範囲で答えられる（この変更より前の記録で、委任の範囲の項目で止まった門など）:** Spec を直し、決定記録の「Spec レビュー」の節に答え・決め直しの有無・**司令塔の判断**であることを書く
+   - **回答が無くても、止まった項目が 4 の `needs_judgment` の範囲に当たらない（この変更より前の記録で、推奨案で決められる項目で止まった門など）:** Spec を直し、決定記録の「Spec レビュー」の節に答え・決め直しの有無・**司令塔の判断**であることを書く
    - **どちらでもない（人にしか決められないものが残る）:** 決め直しをせずに止まって利用者に尋ねる
 
-   上の最初の 2 つの場合は、Spec と決定記録の更新を済ませてから、**同じレビューのディレクトリ**に `review_spec.py decide --review-dir <review_dir> --decisions <JSON>` を実行して決め直す（`redecision.json` に記録される）。決め直しは 1 つのレビューに 1 回だけで、全項目をもう一度扱い、`needs_judgment` を含めない。レビューの回数（上限 2 回）は使わない。決め直しの後のレビューを新しく依頼して門を開けない。決め直しの `decide` が返した `next` に従い、`rereview` なら 3 から 2 回目の Spec レビューを依頼し、`plan` なら 7 の後片付けを経て writing-plans に進む（決定記録・PR 本文には、決め直しを経て進んだ結果と誰の判断かを事実どおりに書く）
+   上の最初の 2 つの場合は、Spec と決定記録の更新を済ませてから、**同じレビューのディレクトリ**に `review_spec.py decide --review-dir <review_dir> --decisions <JSON>` を実行して決め直す（`redecision.json` に記録される）。決め直しは 1 つのレビューに 1 回だけで、全項目をもう一度扱い、`needs_judgment` を含めない。レビューの回数（上限 2 回）は使わない。`stop` の門は決め直しで開け、新しいレビューを依頼して開けようとしない。決め直しの `decide` が返した `next` に従い、`rereview` なら 3 から 2 回目の Spec レビューを依頼し、`plan` なら 7 の後片付けを経て writing-plans に進む（決定記録・PR 本文には、決め直しを経て進んだ結果と誰の判断かを事実どおりに書く）
 7. **後片付け:** 外部 agent のレビュー（`retry` で作った再試行の記録と `rerequest` で作った依頼し直しの記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_spec.py cleanup --review-dir <review_dir>` を実行する。元の失敗の記録と再試行・依頼し直しの記録は別の `review_dir` なので、それぞれについて実行する。終了コード 1 の残したもの（`retained`）は完全パスを最終報告（止まるときは停止の報告）に書き、force・`rm -rf` で消さない。診断が要るのに全試行分が保存されていないときは、runner の出力先も消さずに `retained` に入る。出力の `preserved_commits` があれば、SHA と ref も最終報告（止まるときは停止の報告）に書く。`next: plan` で writing-plans に進むときは、`SESSION` に書いた JSON（中身は記録の場所に写されている）を消し、空になった `SESSION` を `rmdir` で消す。中身が残れば消さずに完全パスを報告する。止まるときは `SESSION` を残し、完全パスを報告する
 
 ### 実装の作業領域
