@@ -305,6 +305,37 @@ def test_pinned_review_refuses_a_changed_tracked_tool_file_before_saving(
     assert len(run_records(prepared["parent"])) == 1
 
 
+def test_verify_review_tools_keeps_the_index_and_sees_tracked_changes(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    runner = startup["runner"]
+    index = (runner / git(runner, "rev-parse", "--git-path", "index")).resolve()
+    # 内容は同じで stat だけ古い追跡ファイルを置き、Git の index 更新を誘う
+    os.utime(runner / startup["reference"], (1_000_000_000, 1_000_000_000))
+    before = index.read_bytes()
+    review_run.verify_review_tools(runner, startup["commit"])
+    assert index.read_bytes() == before
+    (runner / startup["reference"]).write_text("changed by another process\n", encoding="utf-8")
+    with pytest.raises(review_run.ReviewToolChanged):
+        review_run.verify_review_tools(runner, startup["commit"])
+
+
+def test_missing_skill_during_a_single_review_is_a_review_tool_change(
+    prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared"
+    mark_reviewed(result)
+    # レビュー中に SKILL.md が削除・移動され、成果の保存時には読めない
+    monkeypatch.setattr(review_run, "SKILL_PATH", ".agents/skills/pr-review/missing-skill.md")
+    assert review_run.main(["complete", "--state", result["state_file"]]) != 0
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "failed"
+    assert failed["reason_code"] == "review_tool_changed"
+    assert failed["review_file"] is None and failed["findings_file"] is None
+
+
 def configure_base_fetch(prepared: dict[str, Any], tmp_path: Path) -> tuple[Path, str, str]:
     """base が diverged（利用者の追跡 ref が PR の head）で、未 push の commit をレビューする状態を作る。"""
     source, remote = prepared["source"], prepared["remote"]

@@ -72,18 +72,39 @@ def _startup_root() -> Path:
     return root
 
 
-def _tracked_tool_changes(root: Path, commit: str) -> bool:
-    """index と作業ツリーを commit と比べ、追跡差分の有無を返す。"""
-    for argv in (
-        ["git", "-C", str(root), "diff", "--quiet", "--no-ext-diff", commit, "--"],
-        ["git", "-C", str(root), "diff", "--quiet", "--cached", "--no-ext-diff", commit, "--"],
-    ):
-        result = subprocess.run(argv, check=False, capture_output=True, text=True)
-        if result.returncode == 1:
-            return True
-        if result.returncode:
-            raise ReviewToolChanged(f"cannot inspect the review tool checkout {root}: {result.stderr.strip()}")
-    return False
+def skill_digest(path: Path) -> str:
+    """SKILL.md を読み、読めないときも版の不一致として扱う。"""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as error:
+        raise ReviewToolChanged(f"cannot read the review skill {path}: {error}") from error
+
+
+def _tracked_tool_changes(root: Path) -> bool:
+    """index と作業ツリーを読み取りだけで調べ、HEAD に対する追跡差分の有無を返す。
+
+    `git diff <commit>` は既定で stat 情報を index へ書き戻すため使わない。
+    `GIT_OPTIONAL_LOCKS=0` で追加のロックを禁じ、`--porcelain` で利用者の設定に
+    影響されずに index と作業ツリーの両方の追跡差分を読む。
+    """
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+    )
+    if result.returncode:
+        raise ReviewToolChanged(f"cannot inspect the review tool checkout {root}: {result.stderr.strip()}")
+    return bool(result.stdout.strip())
 
 
 def verify_review_tools(root: Path, commit: str) -> None:
@@ -104,7 +125,7 @@ def verify_review_tools(root: Path, commit: str) -> None:
         raise ReviewToolChanged(f"review tool checkout {checkout} is not a Git worktree root")
     if head != commit or target != commit:
         raise ReviewToolChanged(f"review tool checkout {checkout} is not at {commit}: HEAD is {head}")
-    if _tracked_tool_changes(checkout, commit):
+    if _tracked_tool_changes(checkout):
         raise ReviewToolChanged(f"review tool checkout {checkout} has tracked changes")
 
 
@@ -327,7 +348,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     model_name, _source = workspace.resolve_runtime_model_name(model)
     parent = workspace._target_call("default_parent_root")
     target = workspace._target_call("resolve", args.pr, parent_root=parent)
-    skill = {"path": SKILL_PATH, "sha256": hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest()}
+    skill = {"path": SKILL_PATH, "sha256": skill_digest(ROOT / SKILL_PATH)}
     provenance = {
         **binding,
         "provider": provider,
@@ -565,7 +586,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             or request_binding(request_path) != context["binding"]
         ):
             raise workspace.WorkspaceError("request binding changed during review")
-        if hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest() != context["skill"]["sha256"]:
+        if skill_digest(ROOT / SKILL_PATH) != context["skill"]["sha256"]:
             raise ReviewToolChanged("loaded review skill changed during review")
         draft = Path(state["draft"])
         markdown = draft.read_text(encoding="utf-8")
