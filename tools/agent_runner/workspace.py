@@ -27,7 +27,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Final, Literal, NoReturn, overload
 
 from tools.agent_runner.adapters import LaunchSpec
 from tools.agent_runner.environ import literal_environ
@@ -41,6 +41,8 @@ from tools.agent_runner.worktree_git import (
     RegistrationStderr,
     classify_preparation_stderr,
     classify_registration_stderr,
+    is_race_failure,
+    retry_git,
 )
 from tools.agent_runner.worktree_git import (
     next_delay as _next_race_delay,
@@ -102,17 +104,36 @@ class CheckoutAuditError(Exception):
         self.findings = findings
 
 
-def _git(repository: Path, *arguments: str, timeout: float = _GIT_TIMEOUT_SECONDS) -> bytes:
+def _git_environment() -> dict[str, str]:
+    """The environment for Git calls: ambient Git routing must not redirect the requested repository."""
+    return {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
+
+
+@overload
+def _git(
+    repository: Path, *arguments: str, timeout: float = _GIT_TIMEOUT_SECONDS, raw: Literal[False] = False
+) -> bytes: ...
+
+
+@overload
+def _git(
+    repository: Path, *arguments: str, timeout: float = _GIT_TIMEOUT_SECONDS, raw: Literal[True]
+) -> subprocess.CompletedProcess[bytes]: ...
+
+
+def _git(
+    repository: Path, *arguments: str, timeout: float = _GIT_TIMEOUT_SECONDS, raw: bool = False
+) -> bytes | subprocess.CompletedProcess[bytes]:
+    """Run Git in the requested repository; optionally return the result even when it fails."""
     try:
-        return subprocess.run(
+        result = subprocess.run(
             ["git", "-C", str(repository), *arguments],
-            check=True,
+            check=not raw,
             timeout=timeout,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            # Ambient Git routing must not redirect the requested repository.
-            env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
-        ).stdout
+            env=_git_environment(),
+        )
     except subprocess.CalledProcessError as error:
         if isinstance(error.stderr, bytes):
             stderr = error.stderr.decode("utf-8", errors="replace")
@@ -123,6 +144,9 @@ def _git(repository: Path, *arguments: str, timeout: float = _GIT_TIMEOUT_SECOND
         raise WorkspaceError("git_unavailable", stderr_form=classify_registration_stderr(stderr)) from None
     except OSError, ValueError, subprocess.SubprocessError:
         raise WorkspaceError("git_unavailable") from None
+    if raw:
+        return result
+    return result.stdout
 
 
 def resolve_revision(repository: Path, revision: str = "HEAD") -> str:
@@ -383,41 +407,40 @@ def _fingerprint_listed(checkout: Path, *, in_progress: bool) -> str:
 
 
 def _list_registrations(repository: Path, until: float | None = None) -> bytes:
-    """List worktree registrations, retrying transient ``registration_unreadable`` failures.
+    """List worktree registrations, retrying transient concurrent-registration failures.
 
     Runs the first ``git worktree list --porcelain -z`` with
-    ``_GIT_TIMEOUT_SECONDS`` regardless of ``until``, then retries transient
-    ``registration_unreadable`` failures up to ``_RACE_ATTEMPTS`` total
-    executions within ``_RACE_WINDOW_SECONDS`` (or ``until`` when earlier),
-    bounding each retry's timeout to the remaining window.
+    ``_GIT_TIMEOUT_SECONDS`` regardless of ``until``, then retries the race forms
+    (``registration_unreadable`` while another git is adding a registration, and
+    ``Invalid path`` under ``<common dir>/worktrees[/<id>]`` while another git is
+    removing one) up to ``worktree_git.ATTEMPTS`` total executions within
+    ``worktree_git.WINDOW_SECONDS`` from the start of the loop (or ``until`` when
+    earlier), bounding each retry's timeout to the remaining window.
     """
-    deadline = time.monotonic() + _RACE_WINDOW_SECONDS
-    if until is not None:
-        deadline = min(deadline, until)
-    tries = 0
-    timeout = _GIT_TIMEOUT_SECONDS
-    while True:
-        tries += 1
-        try:
-            return _git(
-                repository,
-                "worktree",
-                "list",
-                "--porcelain",
-                "-z",
-                timeout=timeout,
-            )
-        except WorkspaceError as error:
-            if error.stderr_form != "registration_unreadable":
-                raise
-            delay = _next_race_delay(tries, deadline)
-            if delay is None:
-                raise
-            time.sleep(delay)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise
-            timeout = min(_GIT_TIMEOUT_SECONDS, remaining)
+    env = _git_environment()
+
+    def run(timeout: float | None) -> subprocess.CompletedProcess[bytes]:
+        return _git(
+            repository,
+            "worktree",
+            "list",
+            "--porcelain",
+            "-z",
+            timeout=_GIT_TIMEOUT_SECONDS if timeout is None else min(_GIT_TIMEOUT_SECONDS, timeout),
+            raw=True,
+        )
+
+    def may_retry(result: subprocess.CompletedProcess[bytes], deadline: float) -> bool:
+        return is_race_failure(result.stderr, repository, env=env, deadline=deadline)
+
+    try:
+        result = retry_git(run, may_retry, until=until)
+    except OSError, ValueError, subprocess.SubprocessError:
+        raise WorkspaceError("git_unavailable") from None
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        raise WorkspaceError("git_unavailable", stderr_form=classify_registration_stderr(stderr))
+    return result.stdout
 
 
 def _toplevel(repository: Path) -> str | None:
@@ -461,11 +484,12 @@ def snapshot_checkouts(repository: Path) -> CheckoutSnapshot:
     protected. A non-protected registration whose path is absent is recorded as
     ``_ABSENT`` without fingerprinting or failing.
 
-    Registration listing retries ``registration_unreadable`` via
-    ``_list_registrations`` (up to ``_RACE_ATTEMPTS`` executions within
-    ``_RACE_WINDOW_SECONDS``). A ``locked`` registration whose listed ``HEAD``
-    is all zeros retries initial ``HEAD`` failures caused by an incomplete
-    registration via ``_fingerprint_listed`` under the same bounds.
+    Registration listing retries the race forms (``registration_unreadable`` and
+    ``Invalid path`` while another git removes a worktree) via
+    ``_list_registrations`` (up to ``worktree_git.ATTEMPTS`` executions within
+    ``worktree_git.WINDOW_SECONDS``). A ``locked`` registration whose listed
+    ``HEAD`` is all zeros retries initial ``HEAD`` failures caused by an
+    incomplete registration via ``_fingerprint_listed`` under the same bounds.
     """
     records = _list_registrations(repository).split(b"\x00\x00")
     result = CheckoutSnapshot(git_common_dir(repository))
