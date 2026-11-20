@@ -544,10 +544,8 @@ if isinstance(behavior, dict):
     sys.exit(behavior.get("exit", 1))
 if behavior == "crash":
     sys.exit(3)  # receipt を書かずに異常終了する（runner の失敗）
-payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
-payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
-               pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
-if behavior == "success":
+
+def save_artifacts():
     review = pathlib.Path(spec["review_file"])
     candidates = pathlib.Path(spec["findings_file"])
     candidates.parent.mkdir(parents=True, exist_ok=True)
@@ -557,6 +555,16 @@ if behavior == "success":
     )
     review.write_text(spec["markdown"], encoding="utf-8")
     candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return review, candidates, document
+
+if behavior == "saved_then_crash":
+    save_artifacts()
+    sys.exit(3)  # 成果を保存した後に receipt を書かずに終わる（応答を失った失敗）
+payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
+payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
+               pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
+if behavior == "success":
+    review, candidates, document = save_artifacts()
     payload.update(status="success", review_file=str(review), findings_file=str(candidates),
                    active_findings=len(document["findings"]), cleanup="success", cleanup_details={},
                    retained_paths=None, reason=None, reviewer=document["reviewer"],

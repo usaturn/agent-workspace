@@ -288,6 +288,30 @@ def test_pinned_run_stops_when_an_old_helper_artifact_would_reach_the_plan(loop:
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
 
 
+def test_pinned_run_stops_when_a_stopped_attempt_saved_artifacts_without_a_payload(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    head = env.gh.head()
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_crash"}, old_helpers={"beta"}),
+            tmp_root=env.tmp_root,
+        )
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    # 応答を失っても成果は残り、固定した版を照合できないので計画へ進めない
+    assert (env.review_dir / "findings" / f"beta-model-{head[:12]}.json").exists()
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
+    assert entries["alpha"]["verdict"] == "accepted"
+    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+
+
 def test_new_run_is_rejected_by_the_old_record_shape_and_old_runs_stay_unpinned(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     new_dir = Path(env.start(pinned=True)["run_dir"])

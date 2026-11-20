@@ -64,6 +64,9 @@ prompt = request["prompt"]
 scope = prompt.split("\n\n", 1)[0].splitlines()
 parameters = json.loads(re.search(r"```json\n(.*?)\n```", prompt, re.DOTALL).group(1))
 tool_root, helper = parameters["tool_root"], parameters["helper"]
+tool_commit = parameters.get("tool_commit")
+pinned = isinstance(tool_commit, str)
+helper_path = pathlib.Path.cwd() / helper if pinned else pathlib.Path(helper)
 granted = [line[2:].split(": ", 1)[0] for line in scope if line.startswith("- /")]
 read_only = any(line.startswith("writes=False") for line in scope)
 request_file = str(pathlib.Path.cwd().parent / "request.json")
@@ -85,20 +88,38 @@ env = {
 }
 
 def helper_call(*args):
-    # 指定された source（tool_root）の helper だけを使う。起動した cwd（runner の worktree）の版は使わない
-    assert pathlib.Path(helper).is_relative_to(tool_root) and not pathlib.Path.cwd().is_relative_to(tool_root)
-    result = subprocess.run([sys.executable, helper, *args], env=env, capture_output=True, text=True)
+    # 旧 run は指定された source（tool_root）の helper、固定した run は起動した cwd の helper だけを使う
+    if pinned:
+        assert helper_path.is_relative_to(pathlib.Path.cwd())
+        assert not pathlib.Path.cwd().is_relative_to(tool_root)
+    else:
+        assert pathlib.Path(helper).is_relative_to(tool_root) and not pathlib.Path.cwd().is_relative_to(tool_root)
+    result = subprocess.run([sys.executable, str(helper_path), *args], env=env, capture_output=True, text=True)
     with (copies / f"helper-{agent}.log").open("a", encoding="utf-8") as log:
-        log.write(json.dumps({"args": list(args), "exit": result.returncode, "stderr": result.stderr}) + "\n")
+        log.write(
+            json.dumps(
+                {
+                    "args": list(args),
+                    "helper": str(helper_path),
+                    "cwd": str(pathlib.Path.cwd()),
+                    "exit": result.returncode,
+                    "stderr": result.stderr,
+                }
+            )
+            + "\n"
+        )
     return json.loads(result.stdout)
 
-if read_only and tool_root not in granted:
+if read_only and not pinned and tool_root not in granted:
     payload = helper_call("fail", "--request", request_file, "--reason", "writes=False forbids the helper's writes")
 else:
-    payload = helper_call(
+    prepare_args = [
         "prepare", "--pr", parameters["pr_url"], "--runtime", parameters["runtimes"][request["agent_id"]],
         "--request", request_file, "--records-comments", parameters["records_comments"],
-    )
+    ]
+    if pinned:
+        prepare_args.extend(["--tool-commit", tool_commit])
+    payload = helper_call(*prepare_args)
     if payload.get("status") == "prepared":
         head = payload["reviewed_head"][:12]
         pathlib.Path(payload["draft"]).write_text(
@@ -276,6 +297,30 @@ def test_literal_reviewer_completes_the_real_helper_within_the_declared_exceptio
     changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
     assert changed, "helper が何も書かなかった（レビューが行われていない）"
     assert [path for path in changed if not _covered(path, allowed)] == []
+
+
+def test_pinned_literal_reviewer_uses_the_attempt_worktree_after_the_parent_moves(
+    loop: Any, env: Any, kit: Any, protocol: Protocol
+) -> None:
+    run_dir = Path(env.start(assign=["inspect=alpha"], pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    pinned = loop.load_run(run_dir).tool_commit
+    skill = env.parent / ".agents/skills/pr-review/SKILL.md"
+    skill.write_text("parent moved after the run started\n", encoding="utf-8")
+    kit.git(env.parent, "add", "-A")
+    kit.git(env.parent, "commit", "-qm", "parent moved after the run started")
+    assert kit.git(env.parent, "rev-parse", "HEAD") != pinned
+
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=protocol.adapter, tmp_root=env.tmp_root)
+
+    assert [item["agent"] for item in reviewed["accepted"]] == ["alpha"], reviewed["rejected"]
+    calls = [
+        json.loads(line) for line in (protocol.copies / "helper-alpha.log").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [call["args"][0] for call in calls] == ["prepare", "complete"]
+    # 親 checkout を切り替えても、起動した cwd（固定版の attempt worktree）の helper で prepare と complete を通す
+    assert all(Path(call["helper"]).is_relative_to(Path(call["cwd"])) for call in calls)
+    assert all(not Path(call["helper"]).is_relative_to(env.parent) for call in calls)
 
 
 def _configure_two_pi_agents(env: Any) -> list[str]:

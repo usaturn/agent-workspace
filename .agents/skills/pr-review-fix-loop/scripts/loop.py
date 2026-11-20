@@ -1358,14 +1358,22 @@ def verify_reviewer(
         return reject("runner", "runner が試行の停止を確認できていない")
     # runner は成果保存後の非0終了でも payload と成果を保持しうる（response_failed）。agy はこれも必須照合の失敗にする
     acceptance_checks = True
-    # fallback の成否に関わらず、同じ実行で失敗した agy 試行が残した未照合の成果は全件収集に入り得るので工程を
-    # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。
-    # 成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
-    leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
-    if leftover:
-        entry.identity_rejected = True
-        names = ", ".join(path.name for path in leftover)
-        return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
+    # fallback の成否に関わらず、同じ実行で失敗した試行が残した未照合の成果は全件収集に入り得るので工程を
+    # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。固定した版の
+    # run は、payload の有無にかかわらず停止確認済み試行の保存成果を照合し、固定版を確かめられないもの（旧 helper
+    # を含む）を止める。成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
+    if pinned_tool_commit is not None:
+        leftover = review_identity.stopped_failed_artifacts(result, review_dir=review_dir)
+        if leftover:
+            entry.identity_rejected = True
+            names = ", ".join(path.name for path in leftover)
+            return reject("artifacts", f"固定した run の停止確認済み試行が未照合の成果を残している: {names}")
+    else:
+        leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+        if leftover:
+            entry.identity_rejected = True
+            names = ", ".join(path.name for path in leftover)
+            return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
     if not isinstance(attempt.payload, dict):

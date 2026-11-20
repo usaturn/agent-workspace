@@ -16,7 +16,7 @@ import importlib.util
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -253,6 +253,33 @@ def _leftover_by_provenance(attempt: Attempt, review_dir: Path) -> list[Path]:
     return found
 
 
+def _stopped_failed_artifacts(
+    result: Result,
+    *,
+    review_dir: Path,
+    include: Callable[[Attempt], bool],
+) -> list[Path]:
+    """停止確認済みで成功していない試行が残した、レビューディレクトリ内の成果のパス。"""
+    leftover: list[Path] = []
+    for attempt in result.attempts:
+        if not include(attempt):
+            continue
+        if attempt.state == "success" and attempt.exit_code == 0:
+            continue
+        if not attempt.stop_confirmed:
+            continue
+        payload = attempt.payload
+        if isinstance(payload, dict):
+            for key in ("review_file", "findings_file"):
+                path = _artifact(review_dir, payload.get(key))
+                if path is not None and path not in leftover:
+                    leftover.append(path)
+        for path in _leftover_by_provenance(attempt, review_dir):
+            if path not in leftover:
+                leftover.append(path)
+    return leftover
+
+
 def failed_agy_artifacts(
     result: Result,
     *,
@@ -269,24 +296,20 @@ def failed_agy_artifacts(
     取りこぼさない（成果保存後に payload を出さず終了した失敗）。停止を確認できない試行のファイルは生きた
     書き手が差し替えうるので見ない。保存済み成果は変更・削除しない。
     """
-    leftover: list[Path] = []
-    for attempt in result.attempts:
-        if runtimes.get(attempt.agent_id) != "agy":
-            continue
-        if attempt.state == "success" and attempt.exit_code == 0:
-            continue
-        if not attempt.stop_confirmed:
-            continue
-        payload = attempt.payload
-        if isinstance(payload, dict):
-            for key in ("review_file", "findings_file"):
-                path = _artifact(review_dir, payload.get(key))
-                if path is not None and path not in leftover:
-                    leftover.append(path)
-        for path in _leftover_by_provenance(attempt, review_dir):
-            if path not in leftover:
-                leftover.append(path)
-    return leftover
+    return _stopped_failed_artifacts(
+        result, review_dir=review_dir, include=lambda attempt: runtimes.get(attempt.agent_id) == "agy"
+    )
+
+
+def stopped_failed_artifacts(result: Result, *, review_dir: Path) -> list[Path]:
+    """停止確認済みで成功していない全試行が残した未照合の成果のパス。
+
+    payload が無い・成果を指さない失敗でも、同じ attempt の request と一致する provenance の保存成果を
+    取りこぼさない。固定した版の run は、成功した結果だけでなく、この成果も run の tool_commit と照合できなければ
+    後続の全件収集に入れない。停止を確認できない試行のファイルは生きた書き手が差し替えうるので見ない。
+    保存済み成果は変更・削除しない。
+    """
+    return _stopped_failed_artifacts(result, review_dir=review_dir, include=lambda _attempt: True)
 
 
 def self_review_dir(payload: Mapping[str, Any], *, reviews_root: Path, pr_number: int) -> Path:
