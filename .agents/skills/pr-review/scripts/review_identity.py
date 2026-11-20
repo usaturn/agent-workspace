@@ -16,7 +16,7 @@ import importlib.util
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -253,28 +253,24 @@ def _leftover_by_provenance(attempt: Attempt, review_dir: Path) -> list[Path]:
     return found
 
 
-def failed_agy_artifacts(
+def _stopped_failed_artifacts(
     result: Result,
     *,
-    runtimes: Mapping[str, Runtime],
     review_dir: Path,
+    include: Callable[[Attempt], bool],
 ) -> list[Path]:
-    """同じ実行で失敗した agy 試行がレビューディレクトリに残した未照合の成果のパス。
-
-    runtime は各 attempt の agent_id の runner 設定から決める（実担当や payload の runtime ではない）。
-    fallback が成功して実担当が agy でなくても、先行する agy 試行の成果を見落とさない。照合できるのは
-    成功した実 attempt だけなので、失敗した agy 試行の成果は未照合のまま後続の全件収集に入り得る。caller は
-    工程を止める。成果を残さない失敗（起動失敗・保存前の失敗）は空リストを返し、正常な fallback を妨げない。
-    payload が無い・成果を指さない失敗でも、同じ attempt の binding と一致する provenance の保存成果があれば
-    取りこぼさない（成果保存後に payload を出さず終了した失敗）。停止を確認できない試行のファイルは生きた
-    書き手が差し替えうるので見ない。保存済み成果は変更・削除しない。
-    """
+    """停止確認済みで成功していない試行が残した、レビューディレクトリ内の成果のパス。"""
     leftover: list[Path] = []
     for attempt in result.attempts:
-        if runtimes.get(attempt.agent_id) != "agy":
+        if not include(attempt):
             continue
         if attempt.state == "success" and attempt.exit_code == 0:
-            continue
+            # runner が成功と終了コード 0 を記録していても、payload が success でなければ成果の
+            # 照合を受けていない。旧 helper は成果を保存した後に cleanup で失敗すると、receipt を
+            # success のまま payload を failed にするので、runner の状態だけで飛ばさない
+            payload = attempt.payload
+            if isinstance(payload, Mapping) and payload.get("status") == "success":
+                continue
         if not attempt.stop_confirmed:
             continue
         payload = attempt.payload
@@ -287,6 +283,42 @@ def failed_agy_artifacts(
             if path not in leftover:
                 leftover.append(path)
     return leftover
+
+
+def failed_agy_artifacts(
+    result: Result,
+    *,
+    runtimes: Mapping[str, Runtime],
+    review_dir: Path,
+) -> list[Path]:
+    """同じ実行で失敗した agy 試行がレビューディレクトリに残した未照合の成果のパス。
+
+    runtime は各 attempt の agent_id の runner 設定から決める（実担当や payload の runtime ではない）。
+    fallback が成功して実担当が agy でなくても、先行する agy 試行の成果を見落とさない。照合できるのは
+    成功した実 attempt だけなので、失敗した agy 試行の成果は未照合のまま後続の全件収集に入り得る。caller は
+    工程を止める。runner が success・終了コード 0 でも payload が success でない試行は、成果の照合を
+    受けていないので失敗として扱う。成果を残さない失敗（起動失敗・保存前の失敗）は空リストを返し、正常な
+    fallback を妨げない。
+    payload が無い・成果を指さない失敗でも、同じ attempt の binding と一致する provenance の保存成果があれば
+    取りこぼさない（成果保存後に payload を出さず終了した失敗）。停止を確認できない試行のファイルは生きた
+    書き手が差し替えうるので見ない。保存済み成果は変更・削除しない。
+    """
+    return _stopped_failed_artifacts(
+        result, review_dir=review_dir, include=lambda attempt: runtimes.get(attempt.agent_id) == "agy"
+    )
+
+
+def stopped_failed_artifacts(result: Result, *, review_dir: Path) -> list[Path]:
+    """停止確認済みで成功していない全試行が残した未照合の成果のパス。
+
+    payload が無い・成果を指さない失敗でも、同じ attempt の request と一致する provenance の保存成果を
+    取りこぼさない。runner が success・終了コード 0 でも payload が success でない試行は、成果の照合を
+    受けていないので失敗として扱う（旧 helper が成果の保存後に cleanup で失敗した場合）。固定した版の run は、
+    成功した結果だけでなく、この成果も run の tool_commit と照合できなければ後続の全件収集に入れない。
+    停止を確認できない試行のファイルは生きた書き手が差し替えうるので見ない。
+    保存済み成果は変更・削除しない。
+    """
+    return _stopped_failed_artifacts(result, review_dir=review_dir, include=lambda _attempt: True)
 
 
 def self_review_dir(payload: Mapping[str, Any], *, reviews_root: Path, pr_number: int) -> Path:

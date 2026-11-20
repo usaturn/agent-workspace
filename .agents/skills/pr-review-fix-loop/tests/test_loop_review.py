@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, cast
 
 import pytest
+from pydantic import ValidationError, create_model
 
 from tools.agent_runner import load_config
 from tools.agent_runner.models import (
@@ -235,6 +236,132 @@ def test_review_executes_after_run_against_saved_result(loop: Any, env: Any, tmp
     assert read(marker)["state"] == "success"
     reports = read(run_dir / "cycle-1.json")["review"]["after_run"]
     assert reports[0]["state"] == "success" and reports[0]["stop_confirmed"]
+
+
+def commit_pinned_skill(env: Any) -> str:
+    """新 run が固定する親 checkout に、レビュアーが読む主スキルを commit する。"""
+    skill = env.parent / ".agents/skills/pr-review/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("pinned review skill\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(env.parent), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(env.parent), "commit", "-qm", "review skill"], check=True)
+    return subprocess.run(
+        ["git", "-C", str(env.parent), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_pinned_run_accepts_the_attempt_worktrees_tool_commit(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    reviewed = loop.review(
+        run_dir,
+        github=env.github,
+        adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}),
+        tmp_root=env.tmp_root,
+    )
+
+    assert sorted(item["agent"] for item in reviewed["accepted"]) == ["alpha", "beta"]
+    assert reviewed["rejected"] == []
+    assert read(run_dir / "run.json")["pinned_review_tools"] is True
+
+
+def test_pinned_run_stops_when_an_old_helper_artifact_would_reach_the_plan(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}, old_helpers={"beta"}),
+            tmp_root=env.tmp_root,
+        )
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
+    assert entries["alpha"]["verdict"] == "accepted"
+    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+
+
+def test_pinned_run_stops_when_a_stopped_attempt_saved_artifacts_without_a_payload(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    head = env.gh.head()
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_crash"}, old_helpers={"beta"}),
+            tmp_root=env.tmp_root,
+        )
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    # 応答を失っても成果は残り、固定した版を照合できないので計画へ進めない
+    assert (env.review_dir / "findings" / f"beta-model-{head[:12]}.json").exists()
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
+    assert entries["alpha"]["verdict"] == "accepted"
+    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+
+
+def test_pinned_run_stops_when_a_successful_receipt_reports_a_failed_cleanup(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    head = env.gh.head()
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_failed"}, old_helpers={"beta"}),
+            tmp_root=env.tmp_root,
+        )
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    # 旧 helper は成果を保存した後、receipt を success のまま payload を failed にする。runner の成功だけを見ると
+    # 未照合の成果が計画へ混ざるので、payload の結果も含めて照合し、再実行せず工程を止める
+    assert (env.review_dir / "findings" / f"beta-model-{head[:12]}.json").exists()
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    assert cycle["review"].get("rerun") is None
+    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
+    assert entries["alpha"]["verdict"] == "accepted"
+    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+
+
+def test_new_run_is_rejected_by_the_old_record_shape_and_old_runs_stay_unpinned(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    new_dir = Path(env.start(pinned=True)["run_dir"])
+    pinned = read(new_dir / "run.json")
+    old_version: Any = cast(Any, create_model)(
+        "OldRunRecord",
+        __base__=loop.StrictModel,
+        **{
+            name: (field.annotation, field)
+            for name, field in loop.RunRecord.model_fields.items()
+            if name != "pinned_review_tools"
+        },
+    )
+    with pytest.raises(ValidationError):
+        old_version.model_validate(pinned)
+    loop.finish(new_dir, abort="external: 互換性の確認")
+
+    old_dir = Path(env.start(pinned=False)["run_dir"])
+    loop.cycle_begin(old_dir, github=env.github)
+    assert "pinned_review_tools" not in read(old_dir / "run.json")
+    loaded = loop.load_run(old_dir)
+    assert loaded.pinned_review_tools is None
+    loop.save_run(old_dir, loaded)
+    assert "pinned_review_tools" not in read(old_dir / "run.json")
 
 
 def test_reuse_counts_only_pairs_for_the_current_head(loop: Any, env: Any, kit: Any) -> None:

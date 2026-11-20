@@ -29,7 +29,7 @@ import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, Literal, cast
 
@@ -158,6 +158,7 @@ Cause = Literal[
     "connection",
     "runtime_error",
     "response_extraction",
+    "review_tool_changed",
     "unknown",
 ]
 Repair = Literal[
@@ -316,6 +317,9 @@ class RunRecord(StrictModel):
     review_dir: str
     tool_root: str
     tool_commit: str
+    # この印がある run は、レビュアーの skill・参照文書・helper を tool_commit に固定する。
+    # 印の無い旧 run では項目を保存しない（新 run を旧版が厳格検証で拒否できるようにする）
+    pinned_review_tools: Literal[True] | None = None
     controller: Controller
     options: Options
     assignments: dict[str, dict[str, Any]]
@@ -358,8 +362,8 @@ class ReviewerEntry(StrictModel):
     retained_paths: list[str] = Field(default_factory=list[str])
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
-    # agy の受け入れに必要な検査（runner の成功・停止・exit0 と帰属の照合すべて）の失敗。
-    # 他の成功レビューでも工程を止め、再実行しない
+    # 受け入れに必要な検査（agy の runner の成功・停止・exit0 と帰属の照合、新しい run の固定した
+    # レビュー用 checkout の照合）の失敗。他の成功レビューでも工程を止め、再実行しない
     identity_rejected: bool = False
     request_file: str | None = None
     request_sha256: str | None = None
@@ -573,7 +577,11 @@ def load_run(run_dir: Path) -> RunRecord:
 
 
 def save_run(run_dir: Path, run: RunRecord) -> None:
-    write_json(run_dir / "run.json", run)
+    """run を保存する。旧 run では固定の印を書き足さない（読み取り後の更新でも省く）。"""
+    data = run.model_dump(mode="json")
+    if data.get("pinned_review_tools") is None:
+        data.pop("pinned_review_tools", None)
+    write_json(run_dir / "run.json", data)
 
 
 def load_cycles(run_dir: Path) -> list[CycleRecord]:
@@ -1153,6 +1161,7 @@ def review_write_exceptions(run: RunRecord) -> tuple[str, ...]:
             parent_git=Path(common),
             review_dir=str(review_dir),
             number=run.pr.number,
+            pinned=bool(run.pinned_review_tools),
         ),
         "files that the agent runtime or its extensions create by themselves in the directory you were launched in: "
         "they belong to the runtime, not to you. Do not edit or delete them, and do not count them as your "
@@ -1168,32 +1177,67 @@ def reviewer_prompt(
     comments_file: Path,
     runtimes: Mapping[str, str],
     base_merge: BaseMerge | None = None,
+    tool_commit: str | None = None,
 ) -> str:
-    """全レビュアーに同じものを渡す依頼文。値は末尾の JSON ブロックに置く。"""
+    """全レビュアーに同じものを渡す依頼文。値は末尾の JSON ブロックに置く。
+
+    tool_commit がある新 run では、起動した cwd（runner の attempt worktree）の skill・参照文書・helper を
+    その commit に固定する。無い旧 run は従来の source checkout（tool_root）を指す。
+    """
+    pinned = tool_commit is not None
     parameters: dict[str, Any] = {
         "pr_url": pr.url,
         "pr_head": head,
         "records_comments": str(comments_file),
         "tool_root": str(tool_root),
-        "skill": str(tool_root / ".agents/skills/pr-review/SKILL.md"),
-        "helper": str(tool_root / ".agents/skills/pr-review/scripts/review_run.py"),
+        "skill": (
+            ".agents/skills/pr-review/SKILL.md" if pinned else str(tool_root / ".agents/skills/pr-review/SKILL.md")
+        ),
+        "helper": (
+            ".agents/skills/pr-review/scripts/review_run.py"
+            if pinned
+            else str(tool_root / ".agents/skills/pr-review/scripts/review_run.py")
+        ),
         "runtimes": dict(sorted(runtimes.items())),
     }
-    steps = [
-        "最初に `skill`（pr-review の SKILL.md）と、その参照文書（references/time-budget.md・evidence.md・"
-        "noninteractive.md）を全文読み、その手順に従う。"
-        "`tool_root` は skill と helper の置き場所（source checkout）で、起動した cwd（runner の worktree）とは"
-        "別の checkout である。skill・参照文書・helper は `tool_root` の版だけを使い、起動した cwd や他の checkout に"
-        "ある同名のものは使わない（版の混用を防ぐため。`tool_root` の版を使うことはこの禁止に当たらない）。"
-        "helper は `helper` を `uv run --project <tool_root>/tools/devenv --locked python` で実行する。",
-        "prepare には `--pr <pr_url>`、`--runtime <runtimes の、自分の Request.agent_id の値>`、"
-        "`--request <起動した cwd の親にある request.json>`、`--records-comments <records_comments>` を渡す。"
-        "モデル名は pr-review のランタイムごとの規則に従う"
-        "（Codex は省略、Pi は PI_PROVIDER と PI_MODEL を確かめる）。"
-        "`--review-commit` は付けない。complete も起動した cwd から呼ぶ。",
-        "prepare が返した reviewed_head が pr_head と違うときは、レビューせずに fail で終える"
-        "（PR の HEAD が動いた）。",
-    ]
+    if pinned:
+        parameters["tool_commit"] = tool_commit
+        steps = [
+            "最初に、起動した cwd（runner の worktree）にある `skill`（pr-review の SKILL.md）と、"
+            "その参照文書（references/time-budget.md・evidence.md・noninteractive.md）を全文読み、その手順に従う。"
+            "`skill`・`helper` は起動した cwd からの相対パスで、その cwd は `tool_commit` の checkout である。"
+            "skill・参照文書・helper は起動した cwd の版だけを使い、"
+            "`tool_root`（親の main checkout）や他の checkout にある同名のものは使わない"
+            "（版の混用を防ぐため）。`tool_root` は Python 環境"
+            "（`uv run --project <tool_root>/tools/devenv --locked`）のためだけに使う。"
+            "helper は `helper` を `uv run --project <tool_root>/tools/devenv --locked python` で実行する。",
+            "prepare には `--pr <pr_url>`、`--runtime <runtimes の、自分の Request.agent_id の値>`、"
+            "`--request <起動した cwd の親にある request.json>`、`--records-comments <records_comments>`、"
+            "`--tool-commit <tool_commit>` を渡す。"
+            "モデル名は pr-review のランタイムごとの規則に従う"
+            "（Codex は省略、Pi は PI_PROVIDER と PI_MODEL を確かめる）。"
+            "`--review-commit` は付けない。complete も起動した cwd から呼ぶ。"
+            "state を作る前の fail には `--tool-commit <tool_commit>` を渡し、state がある fail には付けない。",
+            "prepare が返した reviewed_head が pr_head と違うときは、レビューせずに fail で終える"
+            "（PR の HEAD が動いた）。",
+        ]
+    else:
+        steps = [
+            "最初に `skill`（pr-review の SKILL.md）と、その参照文書（references/time-budget.md・evidence.md・"
+            "noninteractive.md）を全文読み、その手順に従う。"
+            "`tool_root` は skill と helper の置き場所（source checkout）で、起動した cwd（runner の worktree）とは"
+            "別の checkout である。skill・参照文書・helper は `tool_root` の版だけを使い、"
+            "起動した cwd や他の checkout にある同名のものは使わない"
+            "（版の混用を防ぐため。`tool_root` の版を使うことはこの禁止に当たらない）。"
+            "helper は `helper` を `uv run --project <tool_root>/tools/devenv --locked python` で実行する。",
+            "prepare には `--pr <pr_url>`、`--runtime <runtimes の、自分の Request.agent_id の値>`、"
+            "`--request <起動した cwd の親にある request.json>`、`--records-comments <records_comments>` を渡す。"
+            "モデル名は pr-review のランタイムごとの規則に従う"
+            "（Codex は省略、Pi は PI_PROVIDER と PI_MODEL を確かめる）。"
+            "`--review-commit` は付けない。complete も起動した cwd から呼ぶ。",
+            "prepare が返した reviewed_head が pr_head と違うときは、レビューせずに fail で終える"
+            "（PR の HEAD が動いた）。",
+        ]
     if base_merge is not None:
         parameters["base_merge"] = base_merge.model_dump(mode="json")
         steps.append(
@@ -1249,14 +1293,41 @@ def _artifact(review_dir: Path, value: object) -> Path | None:
     return path
 
 
+def _tool_blob_sha256(worktree: Path, commit: str, path: str) -> str | None:
+    """固定した commit にあるファイルの SHA-256。パスを commit の外へ解釈させない。"""
+    relative = PurePosixPath(path)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "cat-file", "blob", f"{commit}:{relative}"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode:
+        return None
+    return hashlib.sha256(result.stdout).hexdigest()
+
+
 def verify_reviewer(
-    result: Result, *, runtimes: Mapping[str, Runtime], pr: PrRef, head: str, review_dir: Path
+    result: Result,
+    *,
+    runtimes: Mapping[str, Runtime],
+    pr: PrRef,
+    head: str,
+    review_dir: Path,
+    pinned_tool_commit: str | None = None,
 ) -> ReviewerEntry:
     """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
 
     runtimes は担当の ID から設定のランタイムへの対応。runtime は実際の担当（actual_agent）の runner 設定。
     agy は受け入れ前に必須の照合（runner の成功・停止・exit0 と identity・帰属の照合）を行い、どの失敗も工程停止へ
     反映する。同じ実行で失敗した agy 試行が残した未照合の成果も、fallback の成否に関わらず工程停止へ反映する。
+    pinned_tool_commit がある新 run は、payload の review_tools を停止確認済みの attempt.work_dir とこの commit に
+    照合し、worktree の実状態と候補の主スキル path/hash（その commit の blob）も確かめる。旧 helper の成果や
+    照合できない成果は工程停止へ反映し、全件収集で計画へ混ざらないようにする。
     """
     runtime = runtimes[result.actual_agent]
     attempt = result.attempts[-1] if result.attempts else None
@@ -1277,19 +1348,32 @@ def verify_reviewer(
             entry.identity_rejected = True
         return entry
 
+    def reject_pinned(stage: RejectedStage, reason: str) -> ReviewerEntry:
+        """固定した版を照合できない成果は、他のレビューが成功しても計画へ進めない。"""
+        entry.identity_rejected = True
+        return reject(stage, reason)
+
     acceptance_checks = False
     if attempt is None or not all(item.stop_confirmed for item in result.attempts):
         return reject("runner", "runner が試行の停止を確認できていない")
     # runner は成果保存後の非0終了でも payload と成果を保持しうる（response_failed）。agy はこれも必須照合の失敗にする
     acceptance_checks = True
-    # fallback の成否に関わらず、同じ実行で失敗した agy 試行が残した未照合の成果は全件収集に入り得るので工程を
-    # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。
-    # 成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
-    leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
-    if leftover:
-        entry.identity_rejected = True
-        names = ", ".join(path.name for path in leftover)
-        return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
+    # fallback の成否に関わらず、同じ実行で失敗した試行が残した未照合の成果は全件収集に入り得るので工程を
+    # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。固定した版の
+    # run は、payload の有無にかかわらず停止確認済み試行の保存成果を照合し、固定版を確かめられないもの（旧 helper
+    # を含む）を止める。成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
+    if pinned_tool_commit is not None:
+        leftover = review_identity.stopped_failed_artifacts(result, review_dir=review_dir)
+        if leftover:
+            entry.identity_rejected = True
+            names = ", ".join(path.name for path in leftover)
+            return reject("artifacts", f"固定した run の停止確認済み試行が未照合の成果を残している: {names}")
+    else:
+        leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+        if leftover:
+            entry.identity_rejected = True
+            names = ", ".join(path.name for path in leftover)
+            return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
     if not isinstance(attempt.payload, dict):
@@ -1322,6 +1406,28 @@ def verify_reviewer(
         return reject("binding", "payload が別の PR を指す")
     if payload.get("pr_head") != head or payload.get("reviewed_head") != head:
         return reject("head", "レビューした HEAD がサイクルの HEAD と一致しない")
+    pinned_worktree: Path | None = None
+    if pinned_tool_commit is not None:
+        tools = payload.get("review_tools")
+        if not isinstance(tools, dict):
+            return reject_pinned("artifacts", "固定した run の結果に review_tools が無い（旧 helper の成果）")
+        tools_map = cast(dict[str, Any], tools)
+        commit, worktree = tools_map.get("commit"), tools_map.get("worktree")
+        if commit != pinned_tool_commit:
+            return reject_pinned("artifacts", "結果の review_tools.commit が run の tool_commit と違う")
+        if not isinstance(worktree, str) or not worktree or attempt.work_dir is None:
+            return reject_pinned("artifacts", "結果の review_tools.worktree を試行の work_dir と照合できない")
+        try:
+            pinned_worktree = Path(worktree).resolve(strict=True)
+            attempt_worktree = attempt.work_dir.resolve(strict=True)
+        except OSError as error:
+            return reject_pinned("artifacts", f"固定したレビュー用 checkout を読めない: {error}")
+        if pinned_worktree != attempt_worktree:
+            return reject_pinned("artifacts", "結果の review_tools.worktree が試行の work_dir と違う")
+        try:
+            review_entry.verify_review_tools(pinned_worktree, pinned_tool_commit)
+        except (OSError, ValueError, RuntimeError) as error:
+            return reject_pinned("artifacts", f"固定したレビュー用 checkout の版を照合できない: {str(error)[:200]}")
     review = _artifact(review_dir, payload.get("review_file"))
     candidates = _artifact(review_dir, payload.get("findings_file"))
     if review is None or candidates is None:
@@ -1352,6 +1458,16 @@ def verify_reviewer(
     if not isinstance(provenance, dict):
         return reject("binding", "候補一覧の reviewer.provenance が無い")
     provenance_map = cast(dict[str, Any], provenance)
+    if pinned_worktree is not None and pinned_tool_commit is not None:
+        skill = document.get("skill")
+        expected_path = review_entry.SKILL_PATH
+        expected_digest = _tool_blob_sha256(pinned_worktree, pinned_tool_commit, expected_path)
+        expected = {"path": expected_path, "sha256": expected_digest}
+        if expected_digest is None or skill != expected:
+            return reject_pinned("artifacts", "候補一覧の主スキル path/hash が固定した tool_commit と違う")
+        provenance_skills = provenance_map.get("skills")
+        if not isinstance(provenance_skills, list) or expected not in provenance_skills:
+            return reject_pinned("artifacts", "候補一覧の provenance.skills が主スキルの path/hash を含まない")
     for key in ("run_id", "request_id", "agent_id", "role"):
         if provenance_map.get(key) != getattr(request, key):
             return reject("binding", f"候補一覧の reviewer.provenance.{key} が依頼と一致しない")
@@ -1550,6 +1666,7 @@ def start(
     github: GitHub | None = None,
     parent_root: Path | None = None,
     tool_root: Path = ROOT,
+    pin_review_tools: bool = True,
 ) -> dict[str, Any]:
     if controller_runtime not in RUNTIMES or not controller_model.strip():
         raise LoopError(
@@ -1591,10 +1708,16 @@ def start(
     tool_commit = git_output(tool_root, "rev-parse", "HEAD")
     warnings: list[str] = []
     if git_output(tool_root, "status", "--porcelain", "--untracked-files=no"):
-        warnings.append(
-            f"{tool_root} に未 commit の変更がある。レビュアーは commit {tool_commit[:12]} の worktree で動くが、"
-            f"スキルと helper は {tool_root} の作業ツリーのもの（未 commit の変更を含む）を読む"
-        )
+        if pin_review_tools:
+            warnings.append(
+                f"{tool_root} に未 commit の変更がある。レビュアーは commit {tool_commit[:12]} の worktree で動き、"
+                "スキル・参照文書・helper もその commit のものを使う。未 commit の変更はレビュー用の版に含まれない"
+            )
+        else:
+            warnings.append(
+                f"{tool_root} に未 commit の変更がある。レビュアーは commit {tool_commit[:12]} の worktree で動くが、"
+                f"スキルと helper は {tool_root} の作業ツリーのもの（未 commit の変更を含む）を読む"
+            )
     run_id = uuid.uuid4().hex
     run_dir = loop_dir(review_dir) / run_id
     pr = PrRef(repository=pull.repository, number=pull.number, url=pull.url)
@@ -1607,6 +1730,7 @@ def start(
             review_dir=str(review_dir),
             tool_root=str(tool_root),
             tool_commit=tool_commit,
+            pinned_review_tools=True if pin_review_tools else None,
             controller=Controller(model=controller_model, runtime=controller_runtime),
             options=options,
             assignments=assignments,
@@ -2545,6 +2669,7 @@ def _review_batch(
             comments_file=comments_file,
             runtimes=runtimes,
             base_merge=run.base_merge,
+            tool_commit=run.tool_commit if run.pinned_review_tools else None,
         )
         inspect_agents = [*inspect.agents, *inspect.fallback]
         try:
@@ -2627,6 +2752,7 @@ def _review_batch(
             pr=run.pr,
             head=cycle.head,
             review_dir=review_dir,
+            pinned_tool_commit=run.tool_commit if run.pinned_review_tools else None,
         )
         for item in batch.results
     ]
@@ -2759,9 +2885,11 @@ def _identity_stop(run_dir: Path, entries: Sequence[ReviewerEntry]) -> LoopError
     return LoopError(
         4,
         "review",
-        f"agy の必須照合に失敗したレビュアーがいる: {reasons}。"
+        f"レビュー成果の必須照合に失敗したレビュアーがいる: {reasons}。"
         "他の成功レビューだけでは計画へ進まない。保存済み成果は変更・削除しない",
-        next_command=command("finish", "--run", str(run_dir), "--abort=external: agy レビュアーの成果を照合できない"),
+        next_command=command(
+            "finish", "--run", str(run_dir), "--abort=external: レビュー成果の版または帰属を照合できない"
+        ),
         details={"rejected": [_reviewer_summary(entry) for entry in entries]},
     )
 
@@ -2787,7 +2915,7 @@ def review(
     if not existing or existing[-1].state != "reviewing" or run.result is not None:
         raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
     cycle = existing[-1]
-    # 記録済みの agy 必須照合の失敗は、再実行や再呼び出しでも工程を止め続ける
+    # 記録済みの必須照合（agy の帰属・固定したレビュー用 checkout）の失敗は、再実行や再呼び出しでも工程を止め続ける
     _raise_identity_stop(run_dir, cycle.review.reviewers)
     # 修復の結果を保存する前に止まっている。修復を起動し直さず、停止の確認へ渡す
     if _has_started_repair(run):
@@ -2886,7 +3014,7 @@ def review(
         save_run(run_dir, run)
         raise _review_stop_error(run_dir)
     entries = cycle.review.reviewers
-    # agy の必須照合の失敗は、他の成功レビューや再実行の有無に関わらず工程を止める。却下の記録は残す
+    # 必須照合の失敗は、他の成功レビューや再実行の有無に関わらず工程を止める。却下の記録は残す
     if any(entry.identity_rejected for entry in entries):
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)

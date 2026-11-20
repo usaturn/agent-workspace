@@ -8,9 +8,11 @@ PR は bare remote と偽の ``gh`` 実行ファイルで、GitHub には触れ�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,15 @@ pytest_plugins = ("tools.test_support.plugin",)
 pytestmark = pytest.mark.usefixtures("outside_runner")
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+# 固定した版の照合に使う、レビュアーが読む skill・参照文書・規約・helper
+VERSION_FILES = (
+    ".agents/skills/pr-review/SKILL.md",
+    ".agents/skills/pr-review/references/evidence.md",
+    ".agents/skills/pr-review/references/noninteractive.md",
+    ".agents/skills/pr-review/references/time-budget.md",
+    ".agents/review-findings.md",
+    ".agents/skills/pr-review/scripts/review_run.py",
+)
 
 # 偽の gh。``api -i repos/<repo>/pulls/<N>`` にだけ、bare remote の PR branch の head で答える。
 FAKE_GH = r"""
@@ -54,7 +65,7 @@ print("HTTP/2 200 OK\n\n" + json.dumps(body))
 
 # 偽の Pi CLI。stdin の Request を読み、最初の空行までを runner の作業範囲の指示として字義どおりに解釈する。
 LITERAL_REVIEWER = r"""
-import json, os, pathlib, re, subprocess, sys
+import hashlib, json, os, pathlib, re, subprocess, sys
 request = json.load(sys.stdin)
 receipt_path, scenario = pathlib.Path(sys.argv[1]), json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
 copies = pathlib.Path(scenario["copies"])
@@ -64,6 +75,9 @@ prompt = request["prompt"]
 scope = prompt.split("\n\n", 1)[0].splitlines()
 parameters = json.loads(re.search(r"```json\n(.*?)\n```", prompt, re.DOTALL).group(1))
 tool_root, helper = parameters["tool_root"], parameters["helper"]
+tool_commit = parameters.get("tool_commit")
+pinned = isinstance(tool_commit, str)
+helper_path = pathlib.Path.cwd() / helper if pinned else pathlib.Path(helper)
 granted = [line[2:].split(": ", 1)[0] for line in scope if line.startswith("- /")]
 read_only = any(line.startswith("writes=False") for line in scope)
 request_file = str(pathlib.Path.cwd().parent / "request.json")
@@ -75,6 +89,8 @@ env = {
     "PATH": scenario["fake_bin"] + os.pathsep + os.defpath,
     "HOME": scenario["home"],
     "TMPDIR": scenario["session_tmp"],
+    "UV_CACHE_DIR": scenario["uv_cache"],
+    "UV_NO_PROGRESS": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
     "PI_PROVIDER": "fake-provider",
     "PI_MODEL": scenario["model"],
@@ -84,21 +100,64 @@ env = {
     "GIT_CONFIG_VALUE_0": scenario["clone_url"],
 }
 
+def git_head(root):
+    return subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+version = {
+    "cwd": str(pathlib.Path.cwd()),
+    "cwd_head": git_head(pathlib.Path.cwd()),
+    "parent_head": git_head(tool_root),
+    "parent_detached": subprocess.run(
+        ["git", "-C", str(tool_root), "symbolic-ref", "-q", "HEAD"], capture_output=True, text=True
+    ).returncode != 0,
+    "files": {
+        relative: hashlib.sha256((pathlib.Path.cwd() / relative).read_bytes()).hexdigest()
+        for relative in scenario["version_files"]
+    },
+}
+(copies / f"version-{agent}.json").write_text(json.dumps(version), encoding="utf-8")
+
 def helper_call(*args):
-    # 指定された source（tool_root）の helper だけを使う。起動した cwd（runner の worktree）の版は使わない
-    assert pathlib.Path(helper).is_relative_to(tool_root) and not pathlib.Path.cwd().is_relative_to(tool_root)
-    result = subprocess.run([sys.executable, helper, *args], env=env, capture_output=True, text=True)
+    # 旧 run は指定された source（tool_root）の helper、固定した run は起動した cwd の helper を使い、
+    # Python は依頼文の tool_root にある親の tools/devenv project から取る
+    if pinned:
+        assert helper_path.is_relative_to(pathlib.Path.cwd())
+        assert not pathlib.Path.cwd().is_relative_to(tool_root)
+        command = [
+            scenario["uv"], "run", "--project", str(pathlib.Path(tool_root) / "tools/devenv"),
+            "--locked", "--offline", "python", str(helper_path),
+        ]
+    else:
+        assert pathlib.Path(helper).is_relative_to(tool_root) and not pathlib.Path.cwd().is_relative_to(tool_root)
+        command = [sys.executable, str(helper_path)]
+    result = subprocess.run([*command, *args], env=env, capture_output=True, text=True)
     with (copies / f"helper-{agent}.log").open("a", encoding="utf-8") as log:
-        log.write(json.dumps({"args": list(args), "exit": result.returncode, "stderr": result.stderr}) + "\n")
+        log.write(
+            json.dumps(
+                {
+                    "args": list(args),
+                    "helper": str(helper_path),
+                    "cwd": str(pathlib.Path.cwd()),
+                    "exit": result.returncode,
+                    "stderr": result.stderr,
+                }
+            )
+            + "\n"
+        )
     return json.loads(result.stdout)
 
-if read_only and tool_root not in granted:
+if read_only and not pinned and tool_root not in granted:
     payload = helper_call("fail", "--request", request_file, "--reason", "writes=False forbids the helper's writes")
 else:
-    payload = helper_call(
+    prepare_args = [
         "prepare", "--pr", parameters["pr_url"], "--runtime", parameters["runtimes"][request["agent_id"]],
         "--request", request_file, "--records-comments", parameters["records_comments"],
-    )
+    ]
+    if pinned:
+        prepare_args.extend(["--tool-commit", tool_commit])
+    payload = helper_call(*prepare_args)
     if payload.get("status") == "prepared":
         head = payload["reviewed_head"][:12]
         pathlib.Path(payload["draft"]).write_text(
@@ -168,12 +227,17 @@ def protocol(env: Any, kit: Any, tmp_path: Path) -> Protocol:
     """tool_root（env.parent）に実際の helper とその依存を置き、偽の gh・レビュアーの設定を作る。"""
     parent = env.parent
     _copy_tree(REPO_ROOT / ".agents/skills/pr-review", parent / ".agents/skills/pr-review")
+    shutil.copyfile(REPO_ROOT / ".agents/review-findings.md", parent / ".agents/review-findings.md")
     (parent / ".agents/scripts").mkdir(parents=True)
     for script in (REPO_ROOT / ".agents/scripts").glob("*.py"):
         shutil.copyfile(script, parent / ".agents/scripts" / script.name)
     (parent / "tools").mkdir()
     shutil.copyfile(REPO_ROOT / "tools/__init__.py", parent / "tools/__init__.py")
     _copy_tree(REPO_ROOT / "tools/agent_runner", parent / "tools/agent_runner")
+    # 固定した run のレビュアーは、helper の Python 環境だけを親の tools/devenv から取る
+    (parent / "tools/devenv").mkdir()
+    for name in ("pyproject.toml", "uv.lock"):
+        shutil.copyfile(REPO_ROOT / "tools/devenv" / name, parent / "tools/devenv" / name)
     # 実際の親と同じく、helper の bytecode・スクラッチ・仮想環境は Git に無視される
     with (parent / ".gitignore").open("a", encoding="utf-8") as stream:
         stream.write("__pycache__/\ntmp\n.venv/\n")
@@ -202,6 +266,10 @@ def protocol(env: Any, kit: Any, tmp_path: Path) -> Protocol:
         ),
         encoding="utf-8",
     )
+    # 子の一時 HOME に切り替える前に、正式検証と同じ uv から実際のキャッシュの場所を取る。
+    # uv は UV_CACHE_DIR・XDG_CACHE_HOME で変わるので、パスを組み立てずに uv 自身に答えさせる
+    uv = shutil.which("uv") or "uv"
+    uv_cache = subprocess.run([uv, "cache", "dir"], check=True, capture_output=True, text=True).stdout.strip()
     scenario = tmp_path / "literal-reviewer.json"
     scenario.write_text(
         json.dumps(
@@ -215,6 +283,9 @@ def protocol(env: Any, kit: Any, tmp_path: Path) -> Protocol:
                 "clone_url": clone_url,
                 "model": "alpha-model",
                 "number": kit.number,
+                "uv": uv,
+                "uv_cache": uv_cache,
+                "version_files": list(VERSION_FILES),
             }
         ),
         encoding="utf-8",
@@ -276,6 +347,59 @@ def test_literal_reviewer_completes_the_real_helper_within_the_declared_exceptio
     changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
     assert changed, "helper が何も書かなかった（レビューが行われていない）"
     assert [path for path in changed if not _covered(path, allowed)] == []
+
+
+def _blob_sha256(root: Path, revision: str, relative: str) -> str:
+    data = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "blob", f"{revision}:{relative}"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    return hashlib.sha256(data).hexdigest()
+
+
+def _detached(root: Path) -> bool:
+    return subprocess.run(["git", "-C", str(root), "symbolic-ref", "-q", "HEAD"], capture_output=True).returncode != 0
+
+
+def test_pinned_literal_reviewer_uses_the_attempt_worktree_after_the_parent_moves(
+    loop: Any, env: Any, kit: Any, protocol: Protocol
+) -> None:
+    pinned = kit.git(env.parent, "rev-parse", "HEAD")
+    kit.git(env.parent, "checkout", "--detach", pinned)
+    run_dir = Path(env.start(assign=["inspect=alpha"], pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    assert loop.load_run(run_dir).tool_commit == pinned
+    # レビュー開始後、親 checkout を別の commit へ切り替える。SKILL.md・参照文書・規約・helper をすべて変える
+    for relative in VERSION_FILES:
+        path = env.parent / relative
+        marker = "# parent moved after the run started\n" if relative.endswith(".py") else "親 checkout の別版\n"
+        path.write_text(path.read_text(encoding="utf-8") + "\n" + marker, encoding="utf-8")
+    kit.git(env.parent, "add", "-A")
+    kit.git(env.parent, "commit", "-qm", "parent moved after the run started")
+    moved = kit.git(env.parent, "rev-parse", "HEAD")
+    assert moved != pinned
+    assert _detached(env.parent)
+
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=protocol.adapter, tmp_root=env.tmp_root)
+
+    assert [item["agent"] for item in reviewed["accepted"]] == ["alpha"], reviewed["rejected"]
+    calls = [
+        json.loads(line) for line in (protocol.copies / "helper-alpha.log").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [call["args"][0] for call in calls] == ["prepare", "complete"]
+    # 親 checkout を切り替えても、起動した cwd（固定版の attempt worktree）の helper で prepare と complete を通す
+    assert all(Path(call["helper"]).is_relative_to(Path(call["cwd"])) for call in calls)
+    assert all(not Path(call["helper"]).is_relative_to(env.parent) for call in calls)
+    # レビュアーが見た版は run の tool_commit。親の現在の commit ではない
+    evidence = json.loads((protocol.copies / "version-alpha.json").read_text(encoding="utf-8"))
+    assert evidence["cwd"] == calls[0]["cwd"]
+    assert evidence["cwd_head"] == pinned
+    assert evidence["parent_head"] == moved
+    assert evidence["parent_detached"] is True
+    for relative in VERSION_FILES:
+        assert evidence["files"][relative] == _blob_sha256(env.parent, pinned, relative)
+        assert evidence["files"][relative] != _blob_sha256(env.parent, moved, relative)
 
 
 def _configure_two_pi_agents(env: Any) -> list[str]:

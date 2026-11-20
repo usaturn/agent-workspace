@@ -174,6 +174,200 @@ def test_prepare_binds_request_and_local_records(prepared: dict[str, Any]) -> No
     assert result["diff_command"][-1] == f"{result['base']}..{prepared['head']}"
 
 
+def pinned_tool_startup(prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """runner の linked worktree を起動 checkout にし、親 main checkout が動く一時 repo を作る。"""
+    tool = tmp_path / "tool-repo"
+    subprocess.run(["git", "init", "-b", "main", str(tool)], check=True, capture_output=True)
+    git(tool, "config", "user.name", "Test")
+    git(tool, "config", "user.email", "test@example.com")
+    skill = tool / review_run.SKILL_PATH
+    skill.parent.mkdir(parents=True)
+    skill.write_text("pinned review skill\n", encoding="utf-8")
+    reference = skill.parent / "references" / "noninteractive.md"
+    reference.parent.mkdir()
+    reference.write_text("pinned reference\n", encoding="utf-8")
+    git(tool, "add", ".")
+    git(tool, "commit", "-m", "pinned tools")
+    commit = git(tool, "rev-parse", "HEAD")
+    runner = tmp_path / "runner worktree"
+    git(tool, "worktree", "add", "--detach", str(runner), commit)
+    skill.write_text("parent moved on\n", encoding="utf-8")
+    git(tool, "add", ".")
+    git(tool, "commit", "-m", "parent moves on")
+    request = Request(
+        run_id="run-568",
+        request_id="request-7",
+        agent_id="fixture-reviewer",
+        role="inspect",
+        work_dir=runner,
+        prompt="review",
+        deadline_seconds=600.0,
+        result_shape="json",
+    )
+    request_path = tmp_path / "pinned-request.json"
+    request_path.write_text(request.model_dump_json(), encoding="utf-8")
+    argv = list(prepared["argv"])
+    argv[argv.index("--request") + 1] = str(request_path)
+    argv.extend(["--tool-commit", commit])
+    monkeypatch.setattr(review_run, "ROOT", runner)
+    monkeypatch.chdir(runner)
+    return {
+        "args": review_run.parser().parse_args(argv),
+        "tool": tool,
+        "runner": runner,
+        "commit": commit,
+        "reference": reference.relative_to(tool).as_posix(),
+        "request": str(request_path),
+    }
+
+
+def blob_content(root: Path, revision: str, path: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(root), "cat-file", "blob", f"{revision}:{path}"], check=True, capture_output=True
+    ).stdout
+
+
+def blob_digest(root: Path, revision: str, path: str) -> str:
+    return hashlib.sha256(blob_content(root, revision, path)).hexdigest()
+
+
+def test_pinned_prepare_and_complete_keep_the_startup_checkout_version(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    result = review_run.prepare(startup["args"])
+    assert result["status"] == "prepared"
+    tools = {"commit": startup["commit"], "worktree": str(startup["runner"])}
+    assert result["review_tools"] == tools
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["run_context"]["review_tools"] == tools
+    # レビュー中に親 main checkout が次の commit へ切り替わる
+    (startup["tool"] / "moved.txt").write_text("parent moved during review\n", encoding="utf-8")
+    git(startup["tool"], "add", "moved.txt")
+    git(startup["tool"], "commit", "-m", "parent moved during review")
+    moved = git(startup["tool"], "rev-parse", "HEAD")
+    assert moved != startup["commit"]
+    # 未追跡のキャッシュ・ログは固定版の追跡差分に含めない
+    (startup["runner"] / "review-cache.log").write_text("scratch\n", encoding="utf-8")
+    mark_reviewed(result)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success"
+    document = json.loads(Path(completed["findings_file"]).read_text(encoding="utf-8"))
+    saved_skill = document["reviewer"]["provenance"]["skills"][0]
+    assert saved_skill["sha256"] == hashlib.sha256((startup["runner"] / saved_skill["path"]).read_bytes()).hexdigest()
+    assert saved_skill["sha256"] == blob_digest(startup["runner"], startup["commit"], saved_skill["path"])
+    assert saved_skill["sha256"] != blob_digest(startup["tool"], moved, saved_skill["path"])
+    assert completed["review_tools"] == result["review_tools"] == tools
+
+
+def test_pinned_review_refuses_a_changed_tracked_tool_file_before_saving(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    result = review_run.prepare(startup["args"])
+    assert result["status"] == "prepared"
+    mark_reviewed(result)
+    reference = startup["runner"] / startup["reference"]
+    reference.write_text("changed while the review was running\n", encoding="utf-8")
+    assert review_run.main(["complete", "--state", result["state_file"]]) != 0
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "failed"
+    assert failed["reason_code"] == "review_tool_changed"
+    assert failed["review_file"] is None and failed["findings_file"] is None
+    assert not (prepared["parent"] / result["destination"]).exists()
+    assert Path(result["state_file"]).exists()
+    # index だけが commit と違い、作業ツリーが commit と同じ状態も拒否する
+    git(startup["runner"], "add", startup["reference"])
+    reference.write_bytes(blob_content(startup["runner"], startup["commit"], startup["reference"]))
+    # 固定付き state の fail も、実行記録を更新する前に同じ版を再検査する
+    before = Path(result["run_record"]).read_bytes()
+    assert review_run.main(["fail", "--state", result["state_file"], "--reason", "review interrupted"]) != 0
+    stopped = json.loads(capsys.readouterr().out)
+    assert stopped["reason_code"] == "review_tool_changed"
+    assert Path(result["run_record"]).read_bytes() == before
+    # state を作る前の fail も、依頼された版の不一致を同じ分類で返し、記録を作らない
+    assert (
+        review_run.main(
+            [
+                "fail",
+                "--request",
+                startup["request"],
+                "--tool-commit",
+                startup["commit"],
+                "--reason",
+                "review interrupted before prepare",
+            ]
+        )
+        != 0
+    )
+    unprepared = json.loads(capsys.readouterr().out)
+    assert unprepared["reason_code"] == "review_tool_changed"
+    assert len(run_records(prepared["parent"])) == 1
+
+
+def test_verify_review_tools_keeps_the_index_and_sees_tracked_changes(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    runner = startup["runner"]
+    index = (runner / git(runner, "rev-parse", "--git-path", "index")).resolve()
+    # 内容は同じで stat だけ古い追跡ファイルを置き、Git の index 更新を誘う
+    os.utime(runner / startup["reference"], (1_000_000_000, 1_000_000_000))
+    before = index.read_bytes()
+    review_run.verify_review_tools(runner, startup["commit"])
+    assert index.read_bytes() == before
+    (runner / startup["reference"]).write_text("changed by another process\n", encoding="utf-8")
+    with pytest.raises(review_run.ReviewToolChanged):
+        review_run.verify_review_tools(runner, startup["commit"])
+
+
+def test_verify_review_tools_sees_a_staged_gitlink(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    runner = startup["runner"]
+    embedded = runner / "embedded"
+    subprocess.run(["git", "init", "-b", "main", str(embedded)], check=True, capture_output=True)
+    (embedded / "cache.txt").write_text("nested repository\n", encoding="utf-8")
+    git(embedded, "add", "cache.txt")
+    git(embedded, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "nested")
+    # レビュー中に埋め込みリポジトリを誤って stage しても、index は固定した HEAD と違う
+    git(runner, "add", "embedded")
+    with pytest.raises(review_run.ReviewToolChanged):
+        review_run.verify_review_tools(runner, startup["commit"])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read directories regardless of their permissions")
+def test_verify_review_tools_rejects_a_tracked_path_it_cannot_inspect(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    runner = startup["runner"]
+    references = (runner / startup["reference"]).parent
+    # git status は追跡パスの lstat に失敗しても stderr へ出すだけで 0 で終わる
+    references.chmod(0)
+    try:
+        with pytest.raises(review_run.ReviewToolChanged):
+            review_run.verify_review_tools(runner, startup["commit"])
+    finally:
+        references.chmod(0o700)
+
+
+def test_missing_skill_during_a_single_review_is_a_review_tool_change(
+    prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = review_run.prepare(prepared["args"])
+    assert result["status"] == "prepared"
+    mark_reviewed(result)
+    # レビュー中に SKILL.md が削除・移動され、成果の保存時には読めない
+    monkeypatch.setattr(review_run, "SKILL_PATH", ".agents/skills/pr-review/missing-skill.md")
+    assert review_run.main(["complete", "--state", result["state_file"]]) != 0
+    failed = json.loads(capsys.readouterr().out)
+    assert failed["status"] == "failed"
+    assert failed["reason_code"] == "review_tool_changed"
+    assert failed["review_file"] is None and failed["findings_file"] is None
+
+
 def configure_base_fetch(prepared: dict[str, Any], tmp_path: Path) -> tuple[Path, str, str]:
     """base が diverged（利用者の追跡 ref が PR の head）で、未 push の commit をレビューする状態を作る。"""
     source, remote = prepared["source"], prepared["remote"]

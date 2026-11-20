@@ -47,7 +47,8 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | キー | 値 |
 | --- | --- |
 | `run_id`・`pr`・`review_dir` | 対象 |
-| `tool_root`・`tool_commit` | helper とスキルを読んだ checkout と、その commit（レビュアーの worktree はこの commit から作る） |
+| `tool_root`・`tool_commit` | helper とスキルを読んだ親 checkout と、その commit（レビュアーの worktree はこの commit から作る） |
+| `pinned_review_tools` | 新しい run だけ `true`。レビュアーの skill・参照文書・helper を `tool_commit` に固定し、起動 cwd（attempt worktree）の版を使う。この項目より前に作った旧 run では項目自体が無く、読み取り後に状態を更新しても書き足さない。旧版の司令塔は厳格な形式検証でこの run を開けない |
 | `controller` | `{"model", "runtime"}`（司令塔） |
 | `options` | `max_cycles`、`hold_action`、`assign`（`--assign` の値）、`template`、`config`、`fresh_review` |
 | `assignments` | 読み込んだ設定の有効な割り当て。`review.inspect` と `fix.implement`・`fix.self-review`・`fix.fix-check`（`agents`・`fallback`） |
@@ -85,7 +86,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `state` | `reviewing`・`planning`・`ended` |
 | `prior_round` | `cycle-begin` の時点で PR にあった判断の記録の最大の `round`。`cycle-end` はこれより後の記録だけをこのサイクルの記録として受け付ける（前の run の同じ HEAD の記録を拾わない） |
 | `review.mode` | `run`（レビュアーを起動した）・`reuse`（現在の HEAD の成果を使った。対象は `review.reused[]` の条件に合う成果だけで、1 件も無ければ `run`）。`base_merge` のある run の 1 サイクル目は必ず `run`（同じ HEAD の成果を再利用しない） |
-| `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
+| `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合・固定したレビュー用 checkout の照合失敗）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。`identity_rejected` は agy の帰属照合または新しい run の固定した checkout の照合に失敗し、他の成功レビューがあっても工程を止める記録。新しい run では、停止確認済みで payload が success でない試行（runner が success・終了コード 0 でも payload が failed のものを含む）が残した保存成果も、固定した版と照合できなければここに入る。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
 | `review.repair` | 起動前の設定不足の修復を提案したときだけ。`state`（`pending`・`done`。`done` は次の段（再実行の対象、または `cycle.state = "planning"`）と同じ保存で書く。計画へ進む前の照合で止まったときは、全対象を処理済みでも `pending` が残る。4.2 節）と `targets[]`（`agent`・`request_id`・`diagnostic_file`（元の失敗の診断）・`preflight`（診断の `launcher_preflight`）・`state`（`pending`・`succeeded`・`failed`）・`next_action`・`probes[]`（`<launcher> --version` の `exit_code`・`cause`））。4.2 節 |
 | `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録。修復で再実行した担当の元の記録も入る）、`repaired`（修復で再実行に載せた担当）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings`。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` が実効 inspect（`assignments` の `review.inspect` の `agents`・`fallback`）にあるものだけ。司令塔の自己レビューなど条件に合わない同じ HEAD の成果は再利用しない（残った成果を計画の入力として読むのは変わらない） |
@@ -135,6 +136,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `connection` | 提供元への接続の失敗、一時的な障害（5xx・過負荷） |
 | `runtime_error` | CLI 自身の例外・異常終了 |
 | `response_extraction` | ログの照合がどれにも当たらず、両ログを丸ごと観測でき、停止確認済み・終了コード 0 で、終端失敗の報告が無いのに結果を得られなかった（`response_failed`・`missing_result`・`invalid_result`）。`reported_state` が `success` でなく、`sensitive_paths` が無いことも必要 |
+| `review_tool_changed` | 失敗 payload の `reason_code` が `review_tool_changed`、または旧 helper が SKILL.md の不一致で止めた既知の reason。固定したレビュー用 checkout の版が prepare の後に変わった失敗。ログの見かけの文言では上書きしない |
 | `unknown` | どれにも当たらない。未観測の情報を状態から推測しない |
 
 `launcher_preflight` は、Pi のランチャーの起動前確認の失敗だけに付く有限の分類（`{"launcher", "kind", "repair", "setup_script", "missing_env", "next_action"}`）で、それ以外は null。対象は、担当の runtime が `pi` で `command[0]` の basename（launcher）が `pi` 以外、停止確認済み・終了コード 0 以外・準備境界の診断なし、stdout・stderr を丸ごと観測でき、stdout が空白だけ（Pi が起動していない）で、stderr の最初の空でない行が `[<launcher>] ` で始まる試行だけである。stdout にイベントがあれば、本文や stderr に `[piodg]` などがあっても対象にしない。

@@ -13,6 +13,7 @@
 | `--review-commit` | 任意の40桁SHA。省略はresolve時のPR head。明示指定はPR全体の対象commitであり、commit単体diffの指定ではない |
 | `--source-root` | 対象commitを持つmain checkout（linked worktreeではない）。origin設定がPR base repoと一致すること。linked worktreeの未push commitはGitオブジェクトを共有するmain checkoutから読む。linked worktreeからは`git worktree list`の先頭等の既存main確認手順でmain checkoutを特定して渡す。省略は登録checkoutか一時clone |
 | `--records-comments` | 任意。PRコメントの全ページJSON（`gh api --paginate --slurp`の結果）。ローカル判断の記録も渡せる。共有parserで対象PRを照合・集約。省略なら同じPRのコメントを全ページ取得する |
+| `--tool-commit` | PR 修正ループの新しい run が固定した完全な SHA。実際の `--request` と、helper 自身の checkout かつ起動 cwd であることを確かめ、state に固定値を保存する。complete と state のある fail は保存値を再検査し、呼び出し側の上書きを受け付けない。state を作る前の fail にも同じ値を渡す |
 | `--temp-root` | 任意のセッション親領域。セッション自体はhelperが一意に作り再利用しない |
 
 非対話の自然言語出力は最終JSON1回だけ。挨拶、作業前の宣言、途中説明、JSON後の解説を出さず、ツール呼び出しだけでレビューを進める。Devin headlessのstdoutは途中assistant textも連結する。抑止漏れへの防御としてDevinだけは最終JSONを1つの `json` コードフェンスに載せる（既存adapterが対応済み）。途中にJSONフェンスを出さず、JSONの外に説明を付けない。回収されるobjectの内容は同じ。phaseはdraftのcoverageへ記録する。
@@ -21,20 +22,37 @@ runnerのrequestはそのattemptに渡されたものだけを読む。callerが
 
 runnerの役割が `writes=false`（`inspect` など）のとき、その指示はレビュー対象（review用WTの追跡ファイルを含む）・どのcheckoutの追跡ファイル・他担当の成果を変更しないという意味である。helperが管理する実行記録・セッション（WT・backup・draft・state）・正式保存・保存ロック・Gitのworktree登録とref・uvの環境への書き込みはこれに当たらず、callerがrunnerの作業範囲の指示に「Caller-authorized exceptions」として列挙する。列挙は `scripts/review_run.py` の `helper_write_exceptions` にだけ定義し、loop（inspect）とreview-fix-planningの `run_roles.py`（外部に割り当てたself-review）はそれを使って自動で列挙する。追加スクラッチは親の `tmp/agents/pr-review-scratch-<PR>.*` に置く。`--source-root` のcheckoutが親と別のrepositoryなら、helperはreview用WT・ref・objectをそのcheckoutのGit共有ディレクトリに書き、親のGitディレクトリには保存ロックだけを書く。
 
-helperの実行にはpydanticを持つ既存の `tools/devenv` projectを使用する。`TOPLEVEL` は**読んだskillのsource checkoutのroot**、`RUN_HELPER`も同じ版。レビュー対象repoや今のcwdからhelperの置き場所を推測しない。例えばcallerがfeature版skillを指定したときは、そのfeature版のhelperを使う。uvのPythonは3.14以上、lockを変更しない。
+helperの実行にはpydanticを持つ既存の `tools/devenv` projectを使用する。通常は `TOPLEVEL` を**読んだskillのsource checkoutのroot**にし、`HELPER_ROOT="$TOPLEVEL"`・`UV_PROJECT="$TOPLEVEL/tools/devenv"`・`RUN_HELPER="$HELPER_ROOT/.agents/skills/pr-review/scripts/review_run.py"` とする。PR 修正ループの新しい run の inspect では、依頼文に `tool_commit` があるときだけ、起動した cwd（runner の attempt worktree）を `HELPER_ROOT` にして skill・参照文書・helper の基準とし、`TOPLEVEL` には依頼文の親 checkout を `UV_PROJECT` の Python 環境としてだけ使う。`tool_commit` が無い旧 run は `HELPER_ROOT="$TOPLEVEL"` のまま、依頼文の `tool_root` の版を使う。レビュー対象repoや、指定の無い checkout からhelperやskillの置き場所を推測しない。例えばcallerがfeature版skillを指定したときは、そのfeature版のhelperを使う。uvのPythonは3.14以上、lockを変更しない。
 
 ## prepare
 
 読み込んだskillのsource root・PR・runtime・正確なmodelを具体値へ設定して呼ぶ。非対話の例（不要な任意引数は行ごと省く。空の文字列を渡さない）:
 
 ```bash
-RUN_HELPER="$TOPLEVEL/.agents/skills/pr-review/scripts/review_run.py"
-uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" prepare \
+TOOL_ROOT="$TOPLEVEL"
+if [ -n "${TOOL_COMMIT:-}" ]; then
+  # PR 修正ループの新しい run の inspect。起動した cwd（runner の attempt worktree）を skill・参照文書・helper の基準にする
+  HELPER_ROOT="$PWD"
+else
+  # 旧 run・単独レビュー。skill を読んだ source checkout を基準にする
+  HELPER_ROOT="$TOOL_ROOT"
+fi
+UV_PROJECT="$TOOL_ROOT/tools/devenv"  # 固定 run でも Python 環境だけは親の tools/devenv を使う
+RUN_HELPER="$HELPER_ROOT/.agents/skills/pr-review/scripts/review_run.py"
+prepare_args=(
+  prepare \
   --pr "$PR_ARG" --runtime "$RUNTIME" --model-name "$MODEL_NAME" \
   --request "$REQUEST" \
   --review-commit "$REVIEW_COMMIT" --source-root "$SOURCE_ROOT" \
   --records-comments "$COMMENTS_JSON"
+)
+if [ -n "${TOOL_COMMIT:-}" ]; then
+  prepare_args+=(--tool-commit "$TOOL_COMMIT")
+fi
+uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" "${prepare_args[@]}"
 ```
+
+固定した run では、prepare も complete も `HELPER_ROOT="$PWD"`（起動した cwd）の helper を、`TOOL_ROOT` の `tools/devenv` で実行する。旧 run と単独レビューは `HELPER_ROOT="$TOOL_ROOT"` のまま。
 
 Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyはmodel-nameを省き、requestを必須で渡す。helperはrequestが属する同じattemptのstdout先頭init（`init.model`とtop-level `conversation_id`）からmodel/sessionを観測する。明示したmodel-nameは観測値と一致しなければならず、initを観測できなければprepareはfailedになる。通常headならreview-commitを省く。非runnerならrequestを省く（agyを除く）。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
 
@@ -59,7 +77,7 @@ helperは、resolveの後の実行ごとに、親の `reviews/<owner>/<repo>/#<P
 ## complete
 
 ```bash
-uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" complete --state "$STATE_FILE"
+uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" complete --state "$STATE_FILE"
 ```
 
 completeはrequestのbytes/hashとbinding、読んだ主要skillのhash、候補の固定項目とcoverageを検査する。同じv2 reviewer/provenance/timingを候補と本文の自動生成 `Review timing` に記録してから、既存helperのsave --findingsを呼ぶ。lock内でworktree commit、現在のPR head、destination fingerprint、候補schema/pairを検査し、両ファイルを保存する。候補コピー後に本文保存が失敗すれば既存のrollbackを使う。成功後だけhelperのcleanupを呼ぶ。
@@ -90,7 +108,7 @@ completeはrequestのbytes/hashとbinding、読んだ主要skillのhash、候補
 prepare前やレビュー途中に終了するときは、同じ通常入口でfailed objectを作る:
 
 ```bash
-uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" fail \
+uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" fail \
   --request "$REQUEST" --reason "$REASON"
 ```
 
@@ -109,7 +127,7 @@ stateがある場合は `--state "$STATE_FILE"` を追加する。非runnerな�
 ## ランナーの観測値の結び付け（attach-runner）
 
 ```bash
-uv run --project "$TOPLEVEL/tools/devenv" --locked python "$RUN_HELPER" attach-runner --result "$RESULT_JSON"
+uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" attach-runner --result "$RESULT_JSON"
 ```
 
 runnerの `result.json` の各試行を、run_id/request_id/agent_id/roleが `reviewer.provenance` と一致する実行記録と突き合わせ、Identity（null は unknown）と試行のstate/exit_code/elapsed_seconds/stop_confirmedを `runner` 欄に書く。provenanceのunknownは書き換えない。

@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,16 @@ def write_pair(
 
 def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def blob_sha256(root: Path, revision: str, path: str) -> str:
+    """Git の blob から求めた SHA-256。成果の期待値を実装の写しにしないために使う。"""
+    data = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "blob", f"{revision}:{path}"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    return hashlib.sha256(data).hexdigest()
 
 
 def init_repo(path: Path) -> None:
@@ -354,11 +365,34 @@ class LoopEnv:
     def template(self) -> Path:
         return self.root / "agent-runner.toml"
 
+    def tool_commit(self) -> str:
+        """最後に start した run の tool_commit。まだ run が無ければ親の HEAD。"""
+        if self.run_dirs:
+            saved = json.loads((self.run_dirs[-1] / "run.json").read_text(encoding="utf-8"))
+            return str(saved["tool_commit"])
+        return git(self.parent, "rev-parse", "HEAD")
+
+    def pinned(self) -> bool:
+        """最後に start した run がレビュー用 checkout を固定しているか。"""
+        if not self.run_dirs:
+            return False
+        return (
+            json.loads((self.run_dirs[-1] / "run.json").read_text(encoding="utf-8")).get("pinned_review_tools") is True
+        )
+
     def reviewers(
-        self, behaviors: dict[str, str | list[str]], *, findings: int = 0, runtimes: Mapping[str, str] | None = None
+        self,
+        behaviors: dict[str, str | list[str]],
+        *,
+        findings: int = 0,
+        runtimes: Mapping[str, str] | None = None,
+        old_helpers: Collection[str] = (),
     ) -> ReviewerAdapter:
         """現在の HEAD を対象にした偽のレビュアー（agent_id → success・failed・crash、または起動ごとの列）。"""
         head = self.gh.head()
+        commit = self.tool_commit()
+        pinned = self.pinned()
+        skill_sha256 = blob_sha256(self.parent, commit, ".agents/skills/pr-review/SKILL.md") if pinned else None
         agents: dict[str, Any] = {}
         for agent, behavior in behaviors.items():
             model = f"{agent}-model"
@@ -366,24 +400,35 @@ class LoopEnv:
             review = self.review_dir / f"{model}.md"
             document = candidates_document(head, self.base(), model, review.name, findings=findings, agent_id=agent)
             document["reviewer"]["runtime"] = runtime
+            if skill_sha256 is not None:
+                document["skill"]["sha256"] = skill_sha256
+                document["reviewer"]["provenance"]["skills"][0]["sha256"] = skill_sha256
             agents[agent] = {
                 "behavior": behavior,
                 "review_file": str(review),
                 "findings_file": str(self.review_dir / "findings" / f"{model}-{head[:12]}.json"),
                 "document": document,
                 "markdown": review_markdown(head, model, findings=findings, runtime=runtime),
+                "old_helper": agent in old_helpers,
             }
         scenario = self.root / f"scenario-{head[:12]}.json"
         scenario.write_text(
             json.dumps(
-                {"repository": REPOSITORY, "number": NUMBER, "copies": str(self.root / "copies"), "agents": agents},
+                {
+                    "repository": REPOSITORY,
+                    "number": NUMBER,
+                    "copies": str(self.root / "copies"),
+                    "agents": agents,
+                    "tool_commit": commit,
+                    "pinned": pinned,
+                },
                 ensure_ascii=False,
             ),
             encoding="utf-8",
         )
         return ReviewerAdapter(scenario)
 
-    def start(self, argument: str = f"#{NUMBER}", **options: Any) -> dict[str, Any]:
+    def start(self, argument: str = f"#{NUMBER}", *, pinned: bool = False, **options: Any) -> dict[str, Any]:
         result: dict[str, Any] = LOOP.start(
             argument,
             controller_model=PLANNER_MODEL,
@@ -391,6 +436,7 @@ class LoopEnv:
             github=self.github,
             parent_root=self.parent,
             tool_root=self.parent,
+            pin_review_tools=pinned,
             **{"template": self.template, **options},
         )
         self.run_dirs.append(Path(result["run_dir"]))
@@ -498,10 +544,8 @@ if isinstance(behavior, dict):
     sys.exit(behavior.get("exit", 1))
 if behavior == "crash":
     sys.exit(3)  # receipt を書かずに異常終了する（runner の失敗）
-payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
-payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
-               pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
-if behavior == "success":
+
+def save_artifacts():
     review = pathlib.Path(spec["review_file"])
     candidates = pathlib.Path(spec["findings_file"])
     candidates.parent.mkdir(parents=True, exist_ok=True)
@@ -511,10 +555,33 @@ if behavior == "success":
     )
     review.write_text(spec["markdown"], encoding="utf-8")
     candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    return review, candidates, document
+
+if behavior == "saved_then_crash":
+    save_artifacts()
+    sys.exit(3)  # 成果を保存した後に receipt を書かずに終わる（応答を失った失敗）
+saved = None
+if behavior == "saved_then_failed":
+    # 成果を保存した後、cleanup で失敗して payload を failed にする。receipt は success・終了コード 0
+    saved = save_artifacts()
+payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
+payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
+               pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
+if behavior == "success":
+    review, candidates, document = save_artifacts()
     payload.update(status="success", review_file=str(review), findings_file=str(candidates),
                    active_findings=len(document["findings"]), cleanup="success", cleanup_details={},
                    retained_paths=None, reason=None, reviewer=document["reviewer"],
                    timing=document["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
+    if scenario.get("pinned") and not spec.get("old_helper"):
+        payload["review_tools"] = {"commit": scenario["tool_commit"], "worktree": request["work_dir"]}
+elif saved is not None:
+    review, candidates, document = saved
+    payload.update(status="failed", review_file=str(review), findings_file=str(candidates),
+                   active_findings=len(document["findings"]), cleanup="failed", cleanup_details={},
+                   retained_paths=None, reason="テスト: 成果の保存後に cleanup で失敗した",
+                   reviewer=document["reviewer"], timing=document["timing"],
+                   save_seconds=0.1, cleanup_seconds=None, total_seconds=60.1)
 else:
     payload.update(status="failed", review_file=None, findings_file=None, active_findings=None,
                    cleanup="not_attempted", cleanup_details={}, retained_paths=None,
