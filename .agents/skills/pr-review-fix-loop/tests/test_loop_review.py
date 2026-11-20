@@ -338,6 +338,43 @@ def test_pinned_run_stops_when_a_successful_receipt_reports_a_failed_cleanup(loo
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
 
 
+def test_stopped_pinned_run_artifacts_do_not_reach_the_next_run_plan(loop: Any, env: Any, tmp_path: Path) -> None:
+    """固定した run が照合できずに止めた成果を、次の run の既定の再利用が計画へ渡さない。"""
+    commit_pinned_skill(env)
+    head = env.gh.head()
+    first = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(first, github=env.github)
+    with pytest.raises(loop.LoopError) as rejected:
+        loop.review(
+            first,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_crash"}),
+            tmp_root=env.tmp_root,
+        )
+    assert (rejected.value.code, rejected.value.stage) == (4, "review")
+    beta = env.review_dir / "findings" / f"beta-model-{head[:12]}.json"
+    assert beta.exists()
+    loop.finish(first, abort="external: 固定した run の成果を照合できない")
+
+    second = Path(env.start(pinned=True)["run_dir"])
+    with pytest.raises(loop.LoopError) as stopped:
+        loop.cycle_begin(second, github=env.github)
+
+    # 前の run が却下した成果を、新しい run の既定の再利用（--fresh-review 無し）で計画の入力にしない
+    assert (stopped.value.code, stopped.value.stage) == (4, "reuse")
+    assert not (second / "cycle-1.json").exists()
+    assert beta.exists()
+
+    # 反例: 同じ run が受け付けた成果だけが残っていれば、同じ既定の再利用で計画へ進める
+    shutil.move(str(beta), str(tmp_path / beta.name))
+    shutil.move(str(env.review_dir / "beta-model.md"), str(tmp_path / "beta-model.md"))
+    begun = loop.cycle_begin(second, github=env.github)
+    assert begun["review"]["mode"] == "reuse"
+    assert [Path(item["findings_file"]) for item in begun["review"]["reused"]] == [
+        env.review_dir / "findings" / f"alpha-model-{head[:12]}.json"
+    ]
+
+
 def test_new_run_is_rejected_by_the_old_record_shape_and_old_runs_stay_unpinned(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     new_dir = Path(env.start(pinned=True)["run_dir"])

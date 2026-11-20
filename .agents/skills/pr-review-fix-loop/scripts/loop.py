@@ -1071,10 +1071,67 @@ def history_matches_head(markdown: str, head: str) -> bool:
     return history_head is not None and len(history_head) >= 12 and head.startswith(history_head)
 
 
+def _pinned_batches(review_dir: Path) -> dict[str, set[tuple[str | None, str]]]:
+    """固定した run の batch run ID ごとに、その run が受け付けた成果 2 件の SHA-256 の組を返す。
+
+    provenance の run_id は runner の batch の run ID で、run の cycle 記録の review.batch・
+    review.rerun.batch と対応する。固定の印の無い旧 run は含めない。
+    """
+    batches: dict[str, set[tuple[str | None, str]]] = {}
+    folder = loop_dir(review_dir)
+    if folder.is_symlink() or not folder.is_dir():
+        return batches
+    for run_dir in sorted(folder.iterdir()):
+        if run_dir.is_symlink() or not run_dir.is_dir():
+            continue
+        try:
+            run = load_run(run_dir)
+            if run.pinned_review_tools is not True:
+                continue
+            cycles = load_cycles(run_dir)
+        except LoopError:
+            continue
+        accepted = {
+            (entry.review_sha256, entry.findings_sha256)
+            for cycle in cycles
+            for entry in cycle.review.reviewers
+            if entry.verdict == "accepted" and entry.findings_sha256 is not None
+        }
+        for cycle in cycles:
+            for part in (cycle.review, cycle.review.rerun):
+                if part is not None and part.batch is not None:
+                    batches.setdefault(part.batch.run_id, set()).update(accepted)
+    return batches
+
+
+def _pinned_acceptance(
+    batches: Mapping[str, set[tuple[str | None, str]]],
+    batch_run_id: object,
+    *,
+    review_sha256: str,
+    findings_sha256: str,
+) -> bool | None:
+    """成果を残した batch が固定した run のものなら、その run の cycle 記録が受け付けた成果かを返す。
+
+    対応する batch が無い成果（固定の印の無い旧 run を含む）は None（従来の照合だけを行う）。固定した run の
+    batch の成果は、その run の accepted の記録と成果 2 件の SHA-256 が一致するものだけを受け付ける。
+    """
+    if not isinstance(batch_run_id, str) or not batch_run_id:
+        return None
+    accepted = batches.get(batch_run_id)
+    if accepted is None:
+        return None
+    for saved_review, saved_findings in accepted:
+        if saved_findings == findings_sha256 and saved_review in (None, review_sha256):
+            return True
+    return False
+
+
 def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reuse: bool = True) -> list[ReusedReview]:
     """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
 
-    agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
+    agy の成果は対応する実行記録の runner 欄を照合する。固定した run の成果は、その run の cycle 記録で
+    受け付けたものだけを使う。未照合・不一致の成果は再利用リストから省くだけでなく、
     全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
     再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
     （司令塔の自己レビューなどはレビュアーの代わりにしない）。
@@ -1089,6 +1146,7 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
     if inspect is not None:
         inspect_agents = set(inspect.agents) | set(inspect.fallback)
     suffix = f"-{head[:12]}.json"
+    pinned = _pinned_batches(review_dir)
     found: list[ReusedReview] = []
     for path in sorted(folder.glob(f"*{suffix}")):
         review = review_dir / (path.name.removesuffix(suffix) + ".md")
@@ -1118,12 +1176,26 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
                 f"agy の保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
+        reviewer = cast(dict[str, Any], document["reviewer"])
+        provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
+        review_sha256 = sha256_file(review)
+        findings_sha256 = sha256_file(path)
+        if (
+            _pinned_acceptance(
+                pinned, provenance.get("run_id"), review_sha256=review_sha256, findings_sha256=findings_sha256
+            )
+            is False
+        ):
+            raise LoopError(
+                4,
+                "reuse",
+                f"固定した run の保存済み成果 {path.name} は、その run のサイクル記録で受け付けられていない。"
+                "未照合の成果を計画へ渡さない。成果は変更・削除しない",
+            )
         if not reuse:
             continue
-        reviewer = cast(dict[str, Any], document["reviewer"])
         if reviewer.get("review_file") != review.name:
             continue
-        provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
         if provenance.get("role") != "inspect" or provenance.get("agent_id") not in inspect_agents:
             continue
         found.append(
@@ -1131,9 +1203,9 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
                 model=reviewer["model"],
                 runtime=reviewer["runtime"],
                 review_file=str(review),
-                review_sha256=sha256_file(review),
+                review_sha256=review_sha256,
                 findings_file=str(path),
-                findings_sha256=sha256_file(path),
+                findings_sha256=findings_sha256,
                 reviewed_head=head,
                 active_findings=len(cast(list[Any], document["findings"])),
             )
@@ -1765,8 +1837,92 @@ def start(
     }
 
 
+def _saved_review_markdown(review_dir: Path, review_name: object) -> Path | None:
+    """候補一覧の review_file から、レビュー直下の通常の Markdown だけを返す。"""
+    if not isinstance(review_name, str) or not review_name.endswith(".md"):
+        return None
+    if PurePosixPath(review_name).name != review_name or "\\" in review_name:
+        return None
+    review = review_dir / review_name
+    if review.is_symlink() or not review.is_file():
+        return None
+    if review.resolve().parent != review_dir.resolve():
+        return None
+    return review
+
+
+def _same_review_generation(markdown: str, reviewed_head: object) -> bool:
+    """本文の最後の Review history の HEAD が、候補一覧の reviewed_head と同じ世代か。
+
+    判定できないときは True（従来どおり SHA-256 の照合に進む）を返す。通常の更新では本文が新しい HEAD に
+    置き換わり、前の HEAD の候補一覧が履歴として残る。その候補一覧を現在の本文と組にして照合しない。
+    """
+    history_head = last_history_head(markdown)
+    if not isinstance(reviewed_head, str) or history_head is None:
+        return True
+    if len(history_head) < 12 or len(reviewed_head) < 12:
+        return True
+    return reviewed_head.startswith(history_head) or history_head.startswith(reviewed_head)
+
+
+def _rejected_pinned_artifact(review_dir: Path) -> Path | None:
+    """固定した run が残した保存成果のうち、その run の cycle 記録で受け付けられていないものを探す。
+
+    計画担当は review ディレクトリ直下のレビュー本文をすべて読むので、現在の HEAD 以外の成果も
+    収集の前に止める。ただし、計画が読む本文と対応する世代の候補一覧だけを調べる（更新で本文が
+    新しい HEAD に置き換わった古い候補一覧は履歴で、計画の入力ではない）。固定の印の無い旧 run は見ない。
+    """
+    folder = review_dir / "findings"
+    if not folder.is_dir() or folder.is_symlink():
+        return None
+    pinned = _pinned_batches(review_dir)
+    for path in sorted(folder.glob("*.json")):
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+            continue
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            continue
+        if not isinstance(document, dict):
+            continue
+        document = cast(dict[str, Any], document)
+        reviewer = document.get("reviewer")
+        if not isinstance(reviewer, dict):
+            continue
+        reviewer = cast(dict[str, Any], reviewer)
+        review = _saved_review_markdown(review_dir, reviewer.get("review_file"))
+        if review is None:
+            continue
+        provenance = reviewer.get("provenance")
+        if not isinstance(provenance, dict):
+            continue
+        provenance = cast(dict[str, Any], provenance)
+        try:
+            markdown = review.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not _same_review_generation(markdown, document.get("reviewed_head")):
+            continue
+        try:
+            review_sha256 = sha256_file(review)
+            findings_sha256 = sha256_file(path)
+        except OSError:
+            continue
+        if (
+            _pinned_acceptance(
+                pinned, provenance.get("run_id"), review_sha256=review_sha256, findings_sha256=findings_sha256
+            )
+            is False
+        ):
+            return path
+    return None
+
+
 def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> None:
-    """保存済み agy 成果の共通照合を実行し、違反時は finish --abort を案内して停止する。"""
+    """保存済み成果の共通照合を実行し、違反時は finish --abort を案内して停止する。
+
+    agy の実行記録の照合に加え、固定した run が残した未受け付けの成果も、計画の全件収集へ渡す前に止める。
+    """
     try:
         review_identity.validate_saved_sources(
             Path(run.review_dir), repository=run.pr.repository, pr_number=run.pr.number, config=load_review_config(run)
@@ -1776,10 +1932,17 @@ def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> Non
             4,
             stage,
             f"保存済み agy 成果の共通照合に失敗した（{error}）",
-            next_command=command(
-                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
-            ),
+            next_command=command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"),
         ) from error
+    rejected = _rejected_pinned_artifact(Path(run.review_dir))
+    if rejected is not None:
+        raise LoopError(
+            4,
+            stage,
+            f"固定した run の保存済み成果 {rejected.name} は、その run のサイクル記録で受け付けられていない。"
+            "未照合の成果を計画へ渡さない。成果は変更・削除しない",
+            next_command=command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"),
+        )
 
 
 def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
@@ -1823,9 +1986,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     try:
         reused = find_reusable(Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=reuse)
     except LoopError as error:
-        error.next_command = command(
-            "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
-        )
+        error.next_command = command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない")
         raise
     prior = _read_records(github, run)[1]
     cycle = CycleRecord(

@@ -89,7 +89,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合・固定したレビュー用 checkout の照合失敗）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。`identity_rejected` は agy の帰属照合または新しい run の固定した checkout の照合に失敗し、他の成功レビューがあっても工程を止める記録。新しい run では、停止確認済みで payload が success でない試行（runner が success・終了コード 0 でも payload が failed のものを含む）が残した保存成果も、固定した版と照合できなければここに入る。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
 | `review.repair` | 起動前の設定不足の修復を提案したときだけ。`state`（`pending`・`done`。`done` は次の段（再実行の対象、または `cycle.state = "planning"`）と同じ保存で書く。計画へ進む前の照合で止まったときは、全対象を処理済みでも `pending` が残る。4.2 節）と `targets[]`（`agent`・`request_id`・`diagnostic_file`（元の失敗の診断）・`preflight`（診断の `launcher_preflight`）・`state`（`pending`・`succeeded`・`failed`）・`next_action`・`probes[]`（`<launcher> --version` の `exit_code`・`cause`））。4.2 節 |
 | `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録。修復で再実行した担当の元の記録も入る）、`repaired`（修復で再実行に載せた担当）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
-| `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings`。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` が実効 inspect（`assignments` の `review.inspect` の `agents`・`fallback`）にあるものだけ。司令塔の自己レビューなど条件に合わない同じ HEAD の成果は再利用しない（残った成果を計画の入力として読むのは変わらない） |
+| `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings`。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` が実効 inspect（`assignments` の `review.inspect` の `agents`・`fallback`）にあるものだけ。固定した run（`pinned_review_tools: true`）の batch が残した成果は、`review.batch`・`review.rerun.batch` の `run_id` が対応し、`review.reviewers[]` で `accepted` になり、成果 2 件の SHA-256 が一致するものだけを受け付ける。本文の最後の Review history の HEAD と候補一覧の `reviewed_head` が同じ世代の成果だけを対象にし、更新で本文が新しい HEAD に置き換わった古い候補一覧は履歴として残す。司令塔の自己レビューなど条件に合わない同じ HEAD の成果は再利用しない（残った成果を計画の入力として読むのは変わらない） |
 | `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（識別した対象以外の監査できない登録）・`unprotected_changes`（対象とそれ以外の checkout の変化・回収と対象自身の監査の失敗。多くはほかのセッションの worktree。古い記録には無い） |
 | `review.output_dir`・`comments_file`・`started_at`・`ended_at`・`seconds`・`cleanup` | レビューの実行と回収 |
 | `planning` | `round`・`comment_id`・`posted`、`outcome`・`commit`・`stop_reason`・`merged`、判断の件数（`state` 別・`change` 別）、`planning_file`・`verified_file` とその SHA-256、`finalize`（結果の内容・`result_file`・`round_dir`）、`role_runs[]`（`run_roles.py` の出力ごとの実際の担当と状態）、`ended_at` |
@@ -187,10 +187,12 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | 1 | 想定外の内部エラー（stderr に traceback） | ― |
 | 2 | 引数・入力の誤り | `arguments`、`config` |
 | 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`、`interrupted_review`、`interrupted_repair` |
-| 4 | 対象の食い違い | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch` |
+| 4 | 対象の食い違い | `reuse`、`pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch` |
 | 5 | 外部（GitHub・git・runner）の失敗 | `github`、`git`、`parent`、`runner` |
 | 6 | 全レビュアーの結果を受け付けられなかった | `review` |
 | 7 | 資源の停止を確認できない（ロックを保持） | `resources` |
+
+`cycle-begin` の終了コード 4（`reuse`）は、保存済み成果を再利用・全件収集の前に照合できなかったことを示す。対象は agy の実行記録の `runner` 欄が一致しない成果と、固定した run の batch が残した成果のうち、その run の cycle 記録で `accepted` になっていない（却下された・受け入れの記録が無い）成果である。`cycle-begin` と `review`・`repair` の計画へ進む直前の照合は、計画担当が読む review ディレクトリ直下の本文と対応する世代の成果を、現在の HEAD 以外も含めて調べる。更新で本文が新しい HEAD に置き換わった古い候補一覧は調べない（古い HEAD の本文がまだ直下に残っている場合は、その本文の世代で調べる）。サイクルを作らず、`next` は `finish --abort`。成果は変更・削除しない。`--fresh-review` でも同じ検査を行う。
 
 `cycle-begin` の終了コード 4（`base_conflict`）は、PR が base と競合している（REST の `mergeable: false` かつ `mergeable_state: dirty`）ことを示す。サイクルを作らず、状況コメントも投稿せず、`next` は `finish --abort`（理由は base との競合）である。base の取り込みと新しい run の開始は [base-conflict.md](base-conflict.md) の手順に従う。`mergeable` が `null`（計算中）・`true`、または `mergeable_state` がそれ以外なら、`cycle-begin` は今までどおり進む。
 
