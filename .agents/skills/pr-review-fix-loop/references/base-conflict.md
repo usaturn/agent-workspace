@@ -105,10 +105,10 @@ git merge-tree --write-tree --name-only HEAD "$BASE_SHA"
 
 ## 6. 取り込みと解消
 
-merge の直前に `git rev-parse --verify origin/<baseRefName>`（merge と同じ短い名前）と `git rev-parse --verify refs/remotes/origin/<baseRefName>` を読み、記録した `BASE_SHA` と比べる。
+merge の直前に `git rev-parse --symbolic-full-name origin/<baseRefName>`（merge と同じ短い名前）を読み、出力が `refs/remotes/origin/<baseRefName>` そのものかを確かめる。一致したら `git rev-parse --verify refs/remotes/origin/<baseRefName>` を読み、記録した `BASE_SHA` と比べる。
 
-- 短い名前と完全な名前が違う場合は、同名のローカルの branch・tag がある。fetch し直しても直らないため、merge せずに止まる（11 節）。
-- 両方が同じで `BASE_SHA` と違う場合は、5 節（または 2 節の先行の調査）の後にほかの fetch が `origin/<baseRefName>` を進めている（remote-tracking ref は同じリポジトリのすべての worktree で共有される）。merge せずに、下の「base が進んでいたとき」に従う。
+- 出力が `refs/remotes/origin/<baseRefName>` でない場合（別の ref 名になる、または同名の ref があって ambiguous のエラーになる。ambiguous のときは標準エラーに警告とエラーを出し、標準出力は空で終了コードは 0 のままなので、終了コードではなく出力で判定する）は、同名のローカルの branch・tag（`refs/origin/<baseRefName>` など、短い名前を別の ref に解決させるものを含む）がある。fetch し直しても直らないため、merge せずに止まる（11 節）。
+- 出力が一致し、完全な名前の値が `BASE_SHA` と違う場合は、5 節（または 2 節の先行の調査）の後にほかの fetch が `origin/<baseRefName>` を進めている（remote-tracking ref は同じリポジトリのすべての worktree で共有される）。merge せずに、下の「base が進んでいたとき」に従う。
 
 ```bash
 git merge --no-ff origin/<baseRefName>
@@ -189,7 +189,7 @@ push の後は、同じ起動（issue-to-pr の run、または利用者が起�
 
 手順のどこかで止まるときは、次を報告する。停止理由は `.agents/review-records.md` の書式（`permission|environment|external: <具体的な障害>`）に従う。
 
-- 競合した base の ref と SHA（5 節の記録。記録の前に止まったときは未記録と書く）。6 節の照合で止まったときは、記録した SHA と、短い名前（`origin/<baseRefName>`）・完全な名前（`refs/remotes/origin/<baseRefName>`）・取り込もうとした SHA（`MERGE_HEAD`・`HEAD^2`）のうち読めた値を書く
+- 競合した base の ref と SHA（5 節の記録。記録の前に止まったときは未記録と書く）。6 節の照合で止まったときは、記録した SHA と、`git rev-parse --symbolic-full-name origin/<baseRefName>` の出力（またはエラー）・完全な名前（`refs/remotes/origin/<baseRefName>`）の値・取り込もうとした SHA（`MERGE_HEAD`・`HEAD^2`）のうち読めた値を書く
 - 競合のファイル・箇所・両側の変更の要点（食い違いで止まるとき）
 - 現在の HEAD と `git status --porcelain`
 - merge commit を作った場合はその SHA と未 push かどうか。戻した場合は戻した後の HEAD と `git status --porcelain`
