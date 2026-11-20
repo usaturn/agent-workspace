@@ -678,7 +678,7 @@ def test_review_whose_reviewer_deleted_its_worktree_is_not_adopted(fx: Fixture) 
 
 def test_agy_diagnostic_survives_cleanup_without_input_text(fx: Fixture, tmp_path: Path) -> None:
     # agy の拒否理由と後続終端は有限分類だけを review.json に残し、入力本文は診断へ写さない。
-    # 同じ成功宣言でも拒否の起点が異なれば別の分類が残り、cleanup で生ログを消した後も読める。
+    # 同じ成功宣言でも拒否の起点が異なれば別の分類が残り、cleanup の後も review.json から読める。
     sentinel = "agy-diagnostic-sentinel-" + uuid.uuid4().hex
     context = "文脈マーカー「非 ASCII」の 1 行目。\n改行した 2 行目。\n" + sentinel
     request = fx.request()
@@ -702,11 +702,9 @@ def test_agy_diagnostic_survives_cleanup_without_input_text(fx: Fixture, tmp_pat
         stdout = stdout_path.read_text(encoding="utf-8")
         assert sentinel in stdout and "文脈マーカー" in stdout
 
-        cleaned = mod.cleanup(review_dir)
+        mod.cleanup(review_dir)
 
-        assert cleaned["removed_runner_dir"] is True and cleaned["retained"] == []
-        assert not runner_dir.exists()
-        # runner の出力先を消した後も、保存済みの review.json から診断を欠落なく読める
+        # cleanup の後も、保存済みの review.json から診断を欠落なく読める
         after = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
         found = [
             attempt["collection_diagnostic"] for result in after["batch"]["results"] for attempt in result["attempts"]
@@ -916,3 +914,25 @@ def test_unsaved_diagnostic_keeps_runner_logs_and_review_result(fx: Fixture, mon
     assert runner_dir.is_dir()
     assert cleaned["removed_runner_dir"] is False
     assert str(runner_dir) in [item["path"] for item in cleaned["retained"]]
+
+
+def test_unclassified_failure_keeps_runner_logs(fx: Fixture) -> None:
+    message = "Error: Operation canceled by user\n非 ASCII の 2 行目「中断」\n"
+    config = fx.config(Assignment(agents=["a"]), {"a": failing_agent(message)})
+    runner_dir = fx.runner_dir()
+
+    summary = mod.review(config, fx.request(), runner_dir, adapter_loader=FakeAdapter())
+
+    assert summary["state"] == "failed", summary
+    review_dir = Path(summary["review_dir"])
+    record = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    assert [(d["state"] != "success", d["cause"]) for d in record["diagnostics"]] == [(True, "unknown")]
+    stderr_path = Path(record["batch"]["results"][0]["attempts"][0]["stderr_path"])
+
+    cleaned = mod.cleanup(review_dir)
+
+    assert cleaned["removed_runner_dir"] is False
+    assert runner_dir.is_dir()
+    reasons = [item["reason"] for item in cleaned["retained"] if item["path"] == str(runner_dir)]
+    assert len(reasons) == 1 and reasons[0]
+    assert "Operation canceled by user" in stderr_path.read_text(encoding="utf-8")

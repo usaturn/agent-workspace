@@ -13,7 +13,7 @@ next が stop のレビューは、同じレビューのディレクトリに 1 
 （redecision.json、needs_judgment 不可）を記録できる。
 設計レビューは 1 回を基本とし、1 回目の実効の採否で recheck が真のときだけ同じ担当で 2 回目を行える
 （失敗したレビューは数えない）。
-cleanup は runner の worktree と出力先を片付ける（診断が要るのに保存されていなければ出力先を残す）。
+cleanup は runner を片付ける（診断が不足するか、失敗原因を分類できない試行があれば出力先を残す）。
 記録は Spec の隣の <stem>.design-review/review-<k>/ に置き、消さない。
 """
 
