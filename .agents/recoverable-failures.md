@@ -98,7 +98,7 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
 | 条件 | 理由 |
 | --- | --- |
 | 担当の試行に停止を確認できないものがある | まだ動いている担当の書き込みと混ざる。再依頼も引き取りも同じ作業領域に書き込む |
-| 人の認証・ログイン・追加の権限が実際に要る（`awaiting_authentication`・`awaiting_approval` を含む） | 人しか取得できない。権限の拒否を別の経路で通さない（`.agents/execution-budget.md` の安全の失敗）。ただし runner の `fallback` の担当が成功した後の、先行の試行の `awaiting_*` は含めない（その作業を続けるのに人の認証は要らない。記録として報告する） |
+| 人の認証・ログイン・追加の権限が実際に要る（`awaiting_authentication`・`awaiting_approval` を含む） | 人しか取得できない。権限の拒否を別の経路で通さない（`.agents/execution-budget.md` の安全の失敗）。runner の `fallback` の担当が成功した後の、先行の試行の `awaiting_*` をこの条件に数えないのは、`importable`・`no_changes` の継続のときだけである（その作業を続けるのに人の認証は要らない。記録として報告する）。`retry`・`rejected`・`failed` の verdict と引き取りでは、先行の試行の `awaiting_*` もこの条件に当たり、helper の `recovery.retry`・`recovery.takeover` が偽になって止まる |
 | 秘密情報の漏えいの疑い（`sensitive_paths`、秘密情報の検査の検出） | 複製・公開すると取り消せない |
 | 監査できない登録がある（runner の `outside_changes`、`checkout_audit` の受け取りを止める所見。読めない記録も含む） | 担当の外の状態が原因で、次の依頼も起動前の監査で拒否される |
 | ほかのセッションの claim・remote の branch や ref・PR・Issue の状態が絡む、または controller が変えていないのに入力（Spec）が変わった | 他者の作業を壊す・横取りする。feature worktree・main worktree の外部の変更（未 commit の変更・外部の commit・branch の切り替え）はここに入れず、`issue-to-pr` の隔離（`isolate`・`accept`）で残して続ける（今までどおり） |
