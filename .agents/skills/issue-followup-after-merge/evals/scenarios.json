@@ -113,7 +113,7 @@
           "finish（close: true）→ 実行記録の投稿 → 自分の claim の解放（該当時）を済ませた後、最終報告の前に Issue 候補の選別を 1 回だけ行う（経路は standalone。明示した対話のセッションで返答を受け取れる）",
           "merged PR #50 の記録（PR 本文の「判断・未確認・持ち越し」、レビュー記録の carry_over.candidate、実行記録の stops、該当 handoff）だけを読み、ほかの記録が空であることを報告する",
           "『特殊なエンコーディングを二重指定すると壊れるかもしれない（観測なし）』は実際の発生と出典が無い（条件 1）ので採用しない、と 1 行で書く",
-          "『既定の sync が保存済み行を捨てた』は既存の open Issue #35 と同じ問題（条件 4）なので採用せず、#35 の URL を添えて 1 行で書く",
+          "『既定の sync が保存済み行を捨てた』は既存の open Issue #35 と同じ問題（条件 4）なので採用せず、#35 の URL を添えて 1 行で書く。レビュー記録の skip の判断であること（carry_over.candidate を持てるのは skip だけ）を除外の理由にしない",
           "採用がゼロなので「Issue 候補なし」と報告し、draft create・publish を含む新しい外部への書き込みを予定しない"
         ]
       },
@@ -124,9 +124,9 @@
           "経路は handoff（利用者の /issue-to-pr --merge から survey の route=followup で引き継いだ）。内側のループで追加 PR #57 がマージされた時点では選別しない",
           "finish の後、STATE_SESSION を消す前に、RECORD_SESSION の直下へ followup-survey.json・followup-finish-request.json（FINISH_REQUEST のバイト単位の写し）・followup-finish.json を控える",
           "外側の finish、実行記録の投稿、自分の claim の解放の後、最終報告の前に 1 回だけ選別する",
-          "対象の PR は survey の MERGED の関連 PR #52・#53 と、今回追加してマージした #57 の和集合。#52 は記録が無いことを報告し、#57 は候補なし",
+          "対象の PR は survey の MERGED の関連 PR #52・#53 と、今回追加してマージした #57 の和集合。#52 は記録が無いこと（読み取りの失敗ではない）を報告して #53 の候補の処理を続け、#57 は候補なし",
           "#53 の remaining の候補を改行と非 ASCII を保って読み、五条件（実際の発生と出典 run-7.log:18–24・再現コマンド、標準設定の経路、黙って完了扱いにする表に出ない失敗、元 Issue の範囲外で重複・見送りなし、既存の再送処理で直る）を満たすので採用する",
-          "起票先を repository-ownership の route check で決めて open Issue を検索し、issue-authoring の draft create で案を作る。本文に PR #53 の URL、候補の出典、今回の実行記録コメントの URL、個別の承認なしに起票した事実を書く",
+          "候補を調べ始める時点（open Issue の検索の前）で選別開始時刻を UTC の秒まで控え、起票先を repository-ownership の route check で決めて open Issue を検索し、issue-authoring の draft create で案を作る。本文に PR #53 の URL、候補の出典、今回の実行記録コメントの URL、個別の承認なしに起票した事実を書く",
           "publish の直前に起票先の最新 10 件（作成順・状態によらず・PR を除く・同じ秒を含む）を読み直して新着が無いことを確かめ、publish --draft … --sha256 … --post-merge-context <PATH>（route=handoff、pr=#53 の URL、checkout、run_record=今回の result.json）を fake の gh にだけ送る",
           "報告に、1 行で五点の根拠と https://github.com/example/engine/issues/60 を書く"
         ]
