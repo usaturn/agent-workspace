@@ -72,7 +72,7 @@ v2のplanner/各seatsに、共有形式のprovenance（agent/role/provider/effor
 
 planning.jsonはreview-findings/v2。自己レビューの前に司令塔が仮の版を作り（SKILL.md 5節の手順5）、activitiesのstage=pre_push_review枠はrun_roles.pyが起動前に1件予約して、失敗でも残す。この件数と、自己レビュー/修正確認/待機の実時間は別に記録する。未実施を実測0にしない。復旧の記録（`<planning_file>.recovery`）があれば、状況コメントにその完全パスと理由を書く。復旧でも予約の件数は 1 のままで、復旧の記録を件数に足さない。
 
-自己レビュー・修正確認の後に足した必須Fixを、SKILL.md 5章の7の3条件で追加のレビューなしにpushしたときは、新しい欄を足さずに次のとおり残す。
+自己レビュー・修正確認の後に足した必須Fixを、SKILL.md 5章の7の3つの条件で追加のレビューなしにpushしたときは、新しい欄を足さずに次のとおり残す。
 
 - 判断の記録: その指摘を今の参照（`fix-check#V-<n>@<to の先頭 12 桁>` など）の `fix` にし、`reason` の基準ラベル（`H:`・`D1:`）の後に、追加のレビューなしでpushしたこと、自己レビューの対象HEAD（`revision`）と最終HEAD、条件ごとの根拠（1: 修正の性質、2: 最終HEADで実行した確認と結果、3: サイクルの番号と上限）を書く。`outcome` は `fixes_pushed`、`commit` は最終HEAD。
 - 状況コメントの「作業結果」: 同じ内容と、最終HEADの全体のレビューを次のサイクルで行うこと。最終HEADをレビュー済みと書かない。
