@@ -33,7 +33,7 @@ import sys
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePath
 from typing import Any, Literal, NoReturn, Protocol, Self, cast
 from urllib.parse import quote, urlparse
@@ -1259,6 +1259,11 @@ class _LedgerStart(_Evidence):
     at: AwareDatetime
 
 
+class _LedgerEnd(_Evidence):
+    event: Literal["end"]
+    at: AwareDatetime
+
+
 class _Comment(_Evidence):
     html_url: str
     issue_url: str
@@ -1398,13 +1403,21 @@ def _record_session(result: Path, agents_dir: Path) -> tuple[Path, Path, int]:
     return resolved, session, int(matched["number"])
 
 
-def _ledger_start(ledger: Path) -> datetime:
+def _ledger_span(ledger: Path) -> tuple[datetime, datetime]:
+    """閉じた ledger から、公開された実行記録の ``started_at`` と ``ended_at`` になる時刻を求める。
+
+    ``issue_budget.py`` の ledger は ``start`` で始まり、最後の行が ``end``（``end`` の後に追記しない。
+    行の区切りは LF だけ）。``run_record.py`` は ``ended_at`` を ``started_at`` に ``wall_seconds``（``end`` と
+    ``start`` の差）を足して書くので、同じ式で求める。``session`` の無い記録でも、開始・終了の両方の時刻で
+    今回の run と結び付ける。
+    """
     try:
-        with ledger.open("rb") as handle:
-            first = handle.readline()
-        return _LedgerStart.model_validate_json(first).at
-    except OSError, ValidationError:
+        lines = ledger.read_text(encoding="utf-8").removesuffix("\n").split("\n")
+        start = _LedgerStart.model_validate_json(lines[0])
+        end = _LedgerEnd.model_validate_json(lines[-1])
+    except OSError, ValueError:
         raise _unverified("run_record_mismatch") from None
+    return start.at, start.at + timedelta(seconds=(end.at - start.at).total_seconds())
 
 
 def _trusted_comment(runner: Runner, url: str, repository: str, issue: int, *, step: str) -> str:
@@ -1490,7 +1503,7 @@ def _verify_origin(context: PostMergeContext, draft: Draft, runner: Runner, agen
         or ledger.resolve().parent != session
     ):
         raise _unverified("run_record_mismatch")
-    started = _ledger_start(ledger)
+    started, ended = _ledger_span(ledger)
 
     body = _trusted_comment(runner, result.url, repository, issue, step="run_record")
     extracted = fmt.extract_block(body, "run-record")
@@ -1505,6 +1518,7 @@ def _verify_origin(context: PostMergeContext, draft: Draft, runner: Runner, agen
         or record.outcome != request.outcome
         or record.pr != request.pr
         or record.started_at != started
+        or record.ended_at != ended
     ):
         raise _unverified("run_record_mismatch")
 
@@ -1521,7 +1535,11 @@ def _verify_origin(context: PostMergeContext, draft: Draft, runner: Runner, agen
         merged = _Pull.model_validate_json(out)
     except ValidationError:
         raise _unverified("pr_mismatch") from None
-    if not merged.merged or merged.base.ref != "main" or not _same(merged.html_url, context.pr):
+    if not merged.merged or not _same(merged.html_url, context.pr):
+        raise _unverified("pr_not_merged")
+    # 統合ブランチ向けの PR を除くのは、通常の issue-to-pr の ``--merge`` だけ。followup の出典（survey の
+    # ``MERGED`` の関連 PR と、この run で追加してマージした PR）は、マージ済みであれば向け先を問わない
+    if context.route == "merge" and merged.base.ref != "main":
         raise _unverified("pr_not_merged")
 
 
