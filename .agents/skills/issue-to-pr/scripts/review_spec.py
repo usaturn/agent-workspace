@@ -8,7 +8,7 @@ rerequest は Spec 変更失敗を同じ依頼・担当・回・未使用と照�
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。next が stop のレビューは
 同じディレクトリに対して 1 回だけ（needs_judgment 無しで）決め直し（redecision.json）を記録できる。
-cleanup は runner の worktree と出力先を片付ける（診断が要るのに保存されていなければ出力先を残す）。
+cleanup は runner を片付ける（診断が不足するか、失敗原因を分類できない試行があれば出力先を残す）。
 記録は Spec の隣の <stem>.spec-review/review-<k>/ に置き、消さない。
 """
 
@@ -1768,10 +1768,33 @@ def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     }
 
 
-def cleanup(review_dir: Path) -> dict[str, Any]:
-    """外部実行の runner の worktree の登録を外し、何も残らなければ runner の出力先を消す。
+def _runner_retention_reason(record: dict[str, Any], batch: BatchResult) -> str | None:
+    reasons = cast(list[Any], record.get("reasons") or [])
+    if reasons and str(reasons[0]).split(":", 1)[0] in {"response_too_large", "response_unsaved"}:
+        return str(reasons[0])
+    if not _needs_diagnostics(record["state"], batch):
+        return None
 
-    診断が要るのに保存されていなければ出力先を残し、記録は消さない。
+    attempt_count = sum(len(result.attempts) for result in batch.results)
+    saved_diagnostics = record.get("diagnostics")
+    items = cast(list[object], saved_diagnostics) if isinstance(saved_diagnostics, list) else None
+    if items is None or len(items) != attempt_count:
+        return "the diagnostic was not saved; check the logs by hand"
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        fields = cast(dict[str, object], item)
+        state = fields.get("state")
+        if isinstance(state, str) and state != "success" and fields.get("cause") == "unknown":
+            return "the failure cause was not classified; check the logs by hand"
+    return None
+
+
+def cleanup(review_dir: Path) -> dict[str, Any]:
+    """外部実行の runner の worktree の登録を外し、保持する理由がなければ runner の出力先を消す。
+
+    必要な診断がそろっていないか、成功しなかった試行の原因を分類できなければ出力先を残す。
+    レビューの記録は消さない。
     """
     request = _request_of(review_dir)
     if request["mode"] == "self":
@@ -1798,19 +1821,7 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
             "removed_runner_dir": False,
         }
     batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
-    reasons = cast(list[Any], record.get("reasons") or [])
-    first_reason = str(reasons[0]).split(":", 1)[0] if reasons else ""
-    retain_runner = first_reason in {"response_too_large", "response_unsaved"}
-    attempt_count = sum(len(result.attempts) for result in batch.results)
-    saved_diagnostics = record.get("diagnostics")
-    missing_diagnostics = _needs_diagnostics(record["state"], batch) and not (
-        isinstance(saved_diagnostics, list) and len(cast(list[object], saved_diagnostics)) == attempt_count
-    )
-    runner_reason = (
-        str(reasons[0])
-        if retain_runner
-        else ("the diagnostic was not saved; check the logs by hand" if missing_diagnostics else None)
-    )
+    runner_reason = _runner_retention_reason(record, batch)
     cleaned = implement.remove_attempts(Path(request["request"]["repository"]), batch)
     removed = cleaned.removed_worktrees
     retained = list(cleaned.retained)
