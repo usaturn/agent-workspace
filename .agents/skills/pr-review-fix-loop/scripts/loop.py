@@ -1192,12 +1192,19 @@ def reviewer_prompt(
     if base_merge is not None:
         parameters["base_merge"] = base_merge.model_dump(mode="json")
         steps.append(
-            "`base_merge` はこの PR に base を取り込んだ merge commit とその 2 つの親である。"
-            "PR 全体の差分に加えて、`git show --remerge-diff <base_merge.commit>` と 2 つの親"
-            "（`base_merge.parents`。1 つ目が feature 側、2 つ目が base 側）を読み、"
+            "`base_merge` はこの PR に base を取り込んだ最新の merge commit とその 2 つの親である。"
+            "PR 全体の差分に加えて、"
+            "`git rev-list --first-parent --merges <base_merge.commit> --not <base_merge.parents[1]>` が出す"
+            " merge commit のすべて（PR の first-parent の履歴にある merge commit。最新の `base_merge.commit`、"
+            "前の run がレビューを経ずに終わった取り込み、前の起動の取り込みを含む。件数は決まっていないので、"
+            "出力をすべて読む）について、`git show --remerge-diff <commit>` と 2 つの親"
+            "（1 つ目が feature 側、2 つ目が base 側）を読み、"
             "競合の箇所で両側の変更が残っているかを確かめる"
             "（merge-base からの差分には、解消で落として base と同じになった変更が現れないため）。"
-            "落ちた変更・両側の変更の食い違いは通常の指摘として報告する。",
+            "remerge-diff に競合の箇所の外の変更（base 側の変更に PR 側を合わせる追随）があれば、"
+            "PR の差分の行だけを base の新しい形に合わせたもので、"
+            "base 側が入れた変更と PR の差分に無い箇所を変えていないかも確かめる。"
+            "落ちた変更・両側の変更の食い違い・追随の範囲の外の変更は、通常の指摘として報告する。",
         )
     steps.append(
         "してはいけないこと: 別のエージェントの起動・再委譲、追跡ファイルの変更、commit・push、"

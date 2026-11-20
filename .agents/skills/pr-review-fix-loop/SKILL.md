@@ -60,7 +60,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - `run`: `next`（`review`）を実行する。
    - `reuse`: 現在の HEAD の成果のうち、実効 inspect の担当（一次担当・fallback。`run.json` の `assignments` の `review.inspect`）が残したものがレビューディレクトリに 1 件以上ある。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` がこの担当の ID の成果だけである。レビュアーを起動せずに 3 へ進む。司令塔の push 前の自己レビューはレビュアーの代わりにしない（成果は残り、計画の入力として読むのは今までどおり）。条件に合う成果が無ければ `run` になる。保存済み agy 成果の再利用は、同じ成果を指す実行記録の `runner` 欄（runner の後処理 attach-runner が書く）に停止確認済みの成功観測があり、model/session が一致することを要求する。未照合の成果は再利用の前に終了コード 4（`reuse`）で工程を止め、計画へ渡さない（`next` は `finish --abort`）。成果は変更・削除しない。`--fresh-review`（再利用しない）でも同じ検査を行う。
    - 終了コード 4（`base_conflict`）: PR が base と競合している（`mergeable: false` かつ `mergeable_state: dirty`）。サイクルは作られない。`next` の `finish --abort` で終え、[base-conflict.md](references/base-conflict.md) の取り込みの手順に進む。レビュアーは起動しない。`mergeable` が `null`（計算中）・`true`、または `mergeable_state` がそれ以外なら、今までどおり進む。
-   - `base_merge` のある run（`run.json`）の 1 サイクル目は、同じ HEAD の成果がレビューディレクトリにあっても再利用しない（`review.mode` は `run`）。解消を必ずレビュアーに確かめさせるためである。
+   - `base_merge` のある run（`run.json`）の 1 サイクル目は、同じ HEAD の成果がレビューディレクトリにあっても再利用しない（`review.mode` は `run`）。解消を必ずレビュアーに確かめさせるためである。レビュアーは、PR の履歴にあるすべての取り込みの merge commit（前の run がレビューを経ずに終わった取り込みを含む）と、追随で直した箇所を確かめる（[base-conflict.md](references/base-conflict.md) の 10 節）。
 2. **`review`**: 全レビュアーが終わるまで同期で待つ（「監視」）。`accepted` と `rejected` を確かめる。`rejected` は失敗したレビュアーで、指摘 0 件ではない。`rejected_stage` は却下した段階（`runner`・`payload`・`binding`・`head`・`artifacts`）である。返った `next` が `review` のとき（再実行待ち。対象は `rerun.agents`）は、runner は成功したが結果を受け付けられなかったレビュアーを、同じサイクルで 1 回だけ起動し直す。次に何を実行するかは `next` だけで決める（`rerun` は再実行を終えた後の出力にも残る）。計画に進まず、その `next` を同じように同期で待って実行する。runner の失敗（期限切れ・認証待ち・起動失敗）は再実行しない。ただし、起動前の設定不足を修復できたレビュアーだけは、下の `repair` の後に同じサイクルで 1 回再実行する。保存の後に失敗した（後片付けの失敗、期限切れなど）レビュアーの成果は、このサイクルの HEAD のままレビューディレクトリに残ることがあり、review-fix-planning はそれも読む。状況コメントには、loop の判定（`rejected` と理由）と、そのレビュアーの成果を計画の入力にしたかを書く。`retained` のパスは最終報告に書く。終了コード 6 は全員の失敗である（「終わり方」）。
    - 失敗した担当がいるレビュアーには、試行ごとの診断（`diagnostic_file`）がある。fallback が成功して受け付けたレビュアーや、終了コード 6 のエラー出力の `rejected` にも含まれる。runner のログは回収で消えるので、原因の分類（`cause`）・上書き前に観測した状態（`reported_state`）・取得できなかった情報（`unavailable`）は診断で調べる（[records.md](references/records.md) の 4.1 節）。`reported_state` は参考記録で、採否や再試行の判断には使わない。
    - **起動前の設定不足の修復**: Pi のランチャー（`piodg` など）が Pi を起動する前の確認で止まったレビュアーは、診断の `cause` が `launcher_setup`（設定不足）か `authentication`（資格情報不足）になり、`launcher_preflight` に修復の方法と次の操作（`next_action`）が入る。修復できる見込みがあると、`review` は計画へ進まず、出力の `repair` と `next` に `repair --run <run_dir>` を返す。そのときは追加の確認をせずに `next` を実行する。`repair` は許可リストの修復（`zsh scripts/setup_pi_superagents.zsh`（`--if-absent` なし。**全ランチャーの tier 設定をリポジトリの定義で置き直す**）、`pi-opendesign-go-reasoning.ts` の `install`、provider の `zsh scripts/setup_pi_<provider>.zsh`（**担当の環境で実行し、担当の agent dir が `~/.pi/agent` のときだけ**）、`pidid` の `zsh scripts/setup_pi.zsh`（DeepInfra。**担当の環境で実行し、`DEEPINFRA_TOKEN` を補って渡す。担当の agent dir が `~/.pi/agent` のときだけ**）、`pi update --models`（**レビュアーの担当の環境で実行し、担当の agent dir が `~/.pi/agent` のときだけ**。`~/.pi/agent/models-store.json` を pi.dev のカタログで書き換える）、または run の間だけ転送する環境変数の名前の追加）を `tool_root` で実行し、`<launcher> --version` で確かめてから、成功した担当を再実行に載せる（`next` は `review`）。修復は鍵ごとに run で 1 回、修復による再実行はレビュアーごとに run で 1 回までで、全員が runner で失敗したサイクルでは修復しない。修復できなかった担当は `rejected` のまま計画へ進み（指摘 0 件として扱わない）、`next_action`（`refresh_pi_models`・`provide_credential`・`install_bwrap`・`update_pi`・`inspect_launcher` など）を最終報告に書く。記録は `run.json` の `repairs`・`env_overrides`・`repaired_agents` と、サイクルの `review.repair`（[records.md](references/records.md) の 3 章・4 章）。状況コメントのレビュアーの欄には、修復と再実行の結果を書く。
@@ -102,7 +102,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない |
 
 - `next` の `finish` を実行する。ロックを解放し、要約を返す。
-- 結果が `stopped` で [base-conflict.md](references/base-conflict.md) の手順に入る条件（停止の原因が競合で、読み直した PR が `CONFLICTING`）を満たすときは、その手順で同じ起動の中で 1 回だけ新しい run を `start` から始める（`--base-merge` 付き）。同じ起動の中で 2 回目の競合が起きたら、止まって利用者に戻す。
+- 結果が `stopped` で [base-conflict.md](references/base-conflict.md) の手順に入る条件（停止の原因が競合で、読み直した PR が `CONFLICTING`）を満たすときは、その手順で取り込み、新しい run を `start` から始める（`--base-merge` 付き）。競合のたびに、base-conflict.md 1 節の取り込みの回数の上限まで繰り返す。上限に達した後の競合では、取り込まずに止まって利用者に戻す。
 - サイクルの途中で続けられなくなったとき（全レビュアーの失敗、計画を実行できない障害など）は、`finish --run <run_dir> --abort "<permission|environment|external>: <具体的な障害>"` で終える。
 - `finish` の終了コード 7（`resources`）は、runner の試行の停止を確認できない資源があることを示す。ロックは保持される（「止まったとき」）。
 
@@ -131,7 +131,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 ## 最終報告
 
 - PR の URL、run ID、`<review_dir>/loop/<run_id>/` の完全パス
-- base-conflict.md の手順で再開した場合は、両方の run ID と run のディレクトリ、merge commit の SHA、remerge-diff のログの完全パス
+- base-conflict.md の手順で再開した場合は、すべての run ID と run のディレクトリ、各取り込みの merge commit の SHA と remerge-diff のログの完全パス、つなぎ・追随で直した箇所
 - start 時点の Herdr ペイン名更新結果（`run.json` の `herdr_pane` の `state`。`skipped`・`failed` は `reason` も）。Issue 起点の終了時の更新結果とは区別する
 - サイクルごとに: HEAD、レビューの `mode`、レビュアーごとの状態・実際の担当・モデル、判断の記録（round とコメントの URL）、結果、push した commit
 - 失敗した担当の診断のパスと試行ごとの原因の分類（`cause`）。保存できなかったときは理由（`diagnostic_error`）
