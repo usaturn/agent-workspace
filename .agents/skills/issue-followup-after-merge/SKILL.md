@@ -154,6 +154,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 6. **`finish` を呼ぶ時点:**
    - `--merge` が無い run: PR を作った後（`ci_required = true` の登録先は CI green を確認後）に、`close: false` で `finish` を 1 回呼ぶ。`next` に「PR のマージと、マージ後の完了の確認（`/issue-followup-after-merge <Issue>`。マージ後に `repo-cleanup-after-merge` で worktree・branch を片付けてから再実行する場合は、残した `STATE` を `--resume-state` で引き継ぐか `--pr` で PR を指定する）」を書く。Issue は close しない。
    - `--merge` の run: レビュー修正ループが終わった後に `finish` を 1 回呼ぶ。マージされた（`no_fix_needed`）なら、残っている `verify` を実行し、受け入れ条件をすべて確認できたら `close: true`、未確認が残るなら `close: false` で `next` に次の操作を残す。マージせずに終わったら `close: false` で呼ぶ。
+7. **内側のループの終了では Issue 候補を選別しない:** `--merge` のループが追加 PR をマージしても、`issue-to-pr` 5 章「`--merge` のとき」の 8 にある Issue 候補の選別はここで行わない。6 章の `finish`・実行記録の投稿・claim の解放の後に、6 章の 4 で 1 回だけ行う（単独指定の run も `issue-to-pr` からの引き継ぎも同じ）。
 
 ### `verify` がある場合（`change` なし、または `change` の PR マージ後）
 
@@ -212,18 +213,155 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
      - 見出し `## マージ後の残作業の記録` のコメントを投稿し（内容から計算した HTML コメント識別子が既にコメント一覧にあれば重複投稿しない）、`close: true` なら `gh issue close --reason completed` を実行して `CLOSED` を確認する。
      - 成功時（終了コード 0）の標準出力 JSON: `{"status": "posted" | "already_posted", "comment_url": "<URL>", "closed": true | false, "reason": null}`。
      - 拒否時（終了コード 2）の標準出力 JSON: `{"status": "refused", "comment_url": null, "closed": false, "reason": "<理由>"}`（入力検証・Git/gh の失敗時は `{"error": "<理由>"}` で終了コード 2）。
+   - **Issue 候補の選別のための控え:** `finish` が終了コード 0 を返したら、下の 3 で `STATE_SESSION` を消す前に、実行記録の準備で作った `RECORD_SESSION`（引き継ぎでは `issue-to-pr` が作ったもの）の直下へ次の 3 つを置く。6 章の 4 の起票で helper が照合する。`RECORD_SESSION` が無ければ置かず、6 章の 4 では起票しない（案まで）。
+
+     ```bash
+     cp -- "${STATE:?}" "${RECORD_SESSION:?}/followup-survey.json"
+     cp -- "${FINISH_REQUEST:?}" "${RECORD_SESSION:?}/followup-finish-request.json"  # バイト単位の写し（helper が marker を計算し直す）
+     # followup-finish.json には、finish の標準出力の JSON を書き換えずに保存する
+     ```
 2. **ボードの子（`<!-- planning-parallel-issues board:... -->`）:**
    - `finish` と下の 3（実行記録の投稿）まで自分の claim を保持してから、`.agents/skills/planning-parallel-issues/references/session-workflow.md`（「継続・公開・解放」）および `references/github-operations.md`（「固定 ref による claim のプロトコル」）の手順と調整役の権限に従って親への反映と claim の解放を行う（このスキルに具体的な操作手順を写さない）。親 Issue を自分の判断で close・書き換えしない。
 3. **実行記録の投稿（`run_record.py post`）:**
    - `change` のある run は、`issue-to-pr` 5 章「実行記録の投稿」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" post`）の終端の規則のまま 1 回投稿する（`pr_created`・`merged`・`stopped`）。
    - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回投稿する（`outcome` は `"stopped"`、`pr` は `null`、`issue-to-pr` の「PR を作らずに終えた run」と同じ扱い）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
    - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では、`STATE` と `FINISH_REQUEST` を置いたセッションディレクトリ（`STATE_SESSION`）を `agent_tmp.py rm` で削除する。未確認・未完了を残して `finish`（`close: false`）で終える run（`--merge` なしの run を含む）と、7 章の止まる run では、再開のためにセッションディレクトリを残し、`STATE` の完全パスを報告する。
-4. **報告:**
+4. **Issue 候補の選別:** 1〜3（`finish`、実行記録の投稿、ボードの子では claim の解放）を終えた後、5 の報告の前に、下の「Issue 候補の選別」を 1 回だけ行う。
+5. **報告:**
    - 残作業の一覧と結果、受け入れ条件ごとの確認結果、オプションと `base` の適用結果
    - 作った PR の URL（あれば）、Issue の状態（`OPEN` / `CLOSED`）と `finish` コメントの URL、実行記録の投稿結果
+   - Issue 候補の選別の結果（下の「Issue 候補の選別」の 6）
    - 利用者が close を求めたが条件を満たさず close しなかった場合は、close しないこと・満たしていない受け入れ条件・次の操作
    - 触らなかったマージ済みの資源（`merged`）がある場合はその一覧と、`repo-cleanup-after-merge` で片付けられること（`--merge` なしの run で作成した自分の PR の資源をマージ後に片付けてから再実行する場合も、残した `STATE` を引き継げば自分の `Refs #N` PR を関連 PR として見つけられる）
    - 未確認の項目と次の操作、実在する Spec・Plan・残存ログ・残した `STATE` の完全パス、所要時間・Herdr ペイン名の更新結果（該当時）
+
+### Issue 候補の選別
+
+マージ済みの PR の記録に残った範囲外の不具合のうち、実際に通常の作業を壊したものだけを、根拠の付いた Issue にする。この節は、このスキルの 6 章の 4 と、`issue-to-pr` 5 章「`--merge` のとき」の 8（`issue-to-pr` が自分の PR をマージした run）から参照する。手順はこの節にだけ定める。
+
+#### 1. 行う時点と回数
+
+- **このスキルの run（単独指定・引き継ぎ）:** `finish` が `posted`・`already_posted` を返し、実行記録の投稿と、ボードの子では claim の解放を終えた後、報告の前に 1 回だけ行う。元の関連 PR はマージ済みなので、`change` の有無、追加 PR の状態（`OPEN`・`cycle_limit`・統合用の branch 向け・マージ済み）、`STATE_SESSION` を消したかどうかによらず行う。5 章の差し替えで回した内側のループの終了では行わない（5 章の `change` の 7）。
+- **`issue-to-pr` の `--merge` の run:** finalize が `merged: true` を返したときだけ、同じ順（実行記録の投稿と claim の解放の後、最終報告の前）で 1 回行う。
+- **行わない run:** `finish` の前に止まった run（7 章）、`finish` が拒否された run、通常の `issue-to-pr` の run で未マージのもの、統合用の branch への PR。
+- このために新しい run・`survey`・`finish`・親 Issue への追記・実行記録の投稿を行わない。選別と起票の失敗は補助の失敗として報告し、元の run の結果（outcome・close の条件・停止の理由）を変えない。選別のために本来の run を止めない。
+
+マージ後に後続の処理が失敗したときは、既存の結果を保ったまま次のように扱う。
+
+| マージ後の状態 | 選別と報告 | 起票 |
+| --- | --- | --- |
+| finalize の Issue の更新が失敗し、`merged: true` | 行う。元の失敗は実行記録の `stops` に残す | 実行記録の投稿と、必要な claim の解放を確かめられれば可 |
+| 実行記録の投稿が失敗した | 禁止されていない読み取りで選別し、元の失敗と案を報告する | 起票に必要な公開記録が無いので見送る |
+| claim を解放できない、失権した、秘密情報の検査（Gitleaks）が拒否した | 既存の停止・記録の規則を守り、既に読んだ記録とローカルの記録で示せる範囲の候補と、保留の理由を報告する | 書き込まない |
+| 通常の `issue-to-pr` の run で未マージ、統合用の branch への PR | 通常の終了の結果を報告する | 選別を始めない |
+
+#### 2. 経路と環境の判定（司令塔）
+
+今回の利用者の入力と、実際に進んだ経路から `route` を 1 つ決める。入口をモデルの推測で補わない。
+
+| 経路（`route`） | 司令塔が確かめる条件 | agent-runner の担当・CI | Claude Code の無人実行・SDK の印がある | その他 |
+| --- | --- | --- | --- | --- |
+| `merge` | この run の利用者のメッセージに `--merge` があり（`issue-to-pr` 1 章）、finalize が `merged: true` を返した | 案を保存 | マージの証拠があれば可 | 同左 |
+| `handoff` | 利用者が依頼した `issue-to-pr` の `survey` が `route: followup` を返し、このスキルに引き継いだ | 案を保存 | 引き継ぎと `finish` の証拠があれば可 | 同左 |
+| `standalone` | 利用者がこの run のメッセージで `/issue-followup-after-merge`（Pi は `/skill:issue-followup-after-merge`）を指定した | 案を保存 | 案を保存 | 返答を受け取れると確かめたときだけ可 |
+| （例外なし） | モデルが自分でこのスキルを選んだ、起動元が分からない、利用者のメッセージから入口を確定できない | 例外を使わない | 例外を使わない | 例外を使わない |
+
+- Claude Code の無人実行・SDK の印は、`CLAUDE_CODE_SESSION_ATTENDED=0`、または `CLAUDE_CODE_ENTRYPOINT` が `sdk` で始まること。
+- **返答を受け取れるか（`interactive`）:** `standalone` で、Claude Code の `AskUserQuestion` がツールの一覧にあり、上の印が無いときだけ `true`。Pi の単独（対話のセッションでも `pi -p` と見分けられない）と、`AskUserQuestion` の無い Claude Code（`claude -p`）は `false`。
+- 単独で指定された run を `handoff` と申告し直さない。
+- 「案を保存」と例外なしの run では、案（draft）までを作り、案のパス・`sha256`・保存した理由を報告に書く。対話の run なら、利用者が後で issue-authoring の通常の承認（preview の全文を見て返答する）で起票できる。尋ねるために run を止めない。
+
+#### 3. 読む記録
+
+- **対象の PR:** `merge` はこの run の PR。このスキルの run は、今回の `survey` の `related_prs` のうち `MERGED` のものと、今回追加してマージした PR（`finish` の `prs` のうち `MERGED` のもの）の和集合。未マージの追加 PR の記録は読まない。
+- PR ごとに、次の 4 つだけを読む。
+  - PR 本文の「判断・未確認・持ち越し」（workspace の `remaining`。`gh pr view <PR> --repo <repo> --json body`）
+  - その PR の判断の記録の `carry_over.candidate`（PR の状況コメント。`.agents/review-records.md` 8.1 節の `review_records.py fold`）
+  - その PR を `pr` に持つ実行記録（対象 Issue の `run-record` コメント。`issue_format.py extract --kind run-record`）の `stops`
+  - 親の main worktree の `tmp/docs_draft/claude_handoffs/` にある、その PR・Issue の handoff
+- 改行・非 ASCII を保ったまま読む（JSON から取り出し、折り返しや要約で書き換えない）。
+- 別の PR の記録、元 Issue の本文・コメントの残作業、今回新たに思い付いた懸念を候補に混ぜない。複数の PR に同じ事象があれば 1 件にまとめる。
+- 読めなかった記録と、記録の無い PR は、その旨を報告に書く。
+
+#### 4. 採用の五条件
+
+候補ごとに、次の 5 つを記録から示せるか確かめる（判断は司令塔）。
+
+1. 実際に起きたことと、その出典（再現コマンド、ログの場所と行、`path:line` など）がある。「かもしれない」「観測なし」は満たさない
+2. 既定の設定など、通常の経路で起きる
+3. AGENTS.md の「テストの採用基準」でいう表に出ない失敗、または run が停止・やり直しになる実害がある
+4. 元 Issue の `change`・`verify`、同じ問題の open Issue、過去に対応しないと決めた事項（`skip`・`reject`）のどれにも当たらない。起票先は、候補が属するファイルの checkout で `repository-ownership` の route check（`which`）を実行して決め、その repo の open Issue を検索する（`gh issue list --repo <起票先> --state open --search "<要点の語>"`）
+5. 停止条件・確認待ち・新しい状態やオプションを増やさずに直せる。既存のルールの整理や自律での復旧でどう直せるかを書ける
+
+すべて満たした候補だけを採用する。数の上限は設けない。起票先が登録されていなければ起票せず、パスと origin を報告する。
+
+#### 5. 起票
+
+採用した候補ごとに、issue-authoring の「投稿の流れ」の 1・2（`agent_tmp.py mkdir issue-src`・`issue-draft`、`publish_issue.py draft create`）で案を作る。書式・ラベル・Gitleaks の検査・SHA の照合・journal は既存のものをそのまま使う。
+
+- 本文には、出典の PR の URL、候補の出典（どの記録か。公開されている URL）、今回の公開実行記録コメントの URL（`result.json` の `url`）、この選別で利用者の個別の承認なしに起票したこと、五条件の根拠を書く。秘密情報、検査していないログの中身、ローカルの記録・handoff の本文を転載しない（場所と要点だけ）。
+- `--parent`・`--blocked-by` を付けない（helper が `relations` で拒否する）。
+- 個別の承認を省いて送れるのは、2 の表で「可」の行だけ。
+
+**helper に渡す資料:** 候補ごとに、その案を作った司令塔が JSON を 1 つ書き、手順 1 の入力用のディレクトリに置く。権限の証明ではなく、照合する記録の場所である。未知のキー・壊れた JSON・相対パスは終了コード 2 で拒否される。
+
+```json
+{"version": 1, "route": "merge", "interactive": false, "pr": "https://github.com/<owner>/<repo>/pull/<N>", "checkout": "<候補のファイルの checkout の絶対パス>", "run_record": "<RECORD_SESSION>/record/attempt-1/result.json"}
+```
+
+| キー | 値と取得元 |
+| --- | --- |
+| `route`・`interactive` | 2 の判定（`merge`・`handoff`・`standalone`）。`interactive` は `standalone` でだけ使われ、確かめたときだけ `true` |
+| `pr` | 候補の出典の PR。対象 Issue と同じ repo |
+| `checkout` | 4 の route check に使った checkout（ワークスペースは `$PARENT`、プロジェクトは登録された clone） |
+| `run_record` | 今回の run の `run_record.py post` の `result.json`（`$RECORD_OUT/attempt-1/result.json`） |
+
+`handoff`・`standalone` では、6 章の 1 で控えた `followup-survey.json`・`followup-finish-request.json`・`followup-finish.json` が、`run_record` と同じ `RECORD_SESSION` の直下に要る。
+
+**publish の直前の確認（候補ごと）:**
+
+1. その候補の選別を始めた時刻（UTC、秒まで）を控えておく
+2. `publish` の直前に、起票先の Issue を作成の新しい順に、状態によらず読み直す。PR を除いて最新の 10 件を見る（PR を除いて 10 件に満たず次のページがあれば、続きも読む）
+
+   ```bash
+   gh api "repos/<起票先>/issues?state=all&sort=created&direction=desc&per_page=100" \
+     --jq '[.[] | select(.pull_request == null)] | .[:10]'
+   ```
+
+3. そのうち控えた時刻と同じ秒以降に作られたもの（新着）を、タイトルと本文で候補と比べる。タイトルが違っても同じ問題なら、その候補の投稿を見送り、既存 Issue の URL を報告に書く。別個の残件があり五条件をすべて満たすときだけ、その範囲で案を作り直し（新しい空のディレクトリ・新しい `sha256`）、2 からやり直す
+4. 読み取りに失敗したら（一時的な失敗は間をおいて 1 回だけ実行し直す）、投稿せずに案を残す
+
+検索と送信の間の完全な排他は求めない。確認を通ったら送る。
+
+```bash
+uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/.agents/skills/issue-authoring/scripts/publish_issue.py" publish \
+  --draft <案のディレクトリ> --sha256 <draft_saved の sha256> --post-merge-context <資料の JSON のパス>
+```
+
+**照合の分担:** helper は利用者の意図を見つけられない。経路の申告と五条件の判断は司令塔の責任であり、実在しない入力・承認・実行を資料に書かない。
+
+| 司令塔が判断する | helper が最初の書き込みの前に確かめる |
+| --- | --- |
+| 五条件と採否、新着が同じ問題か | 操作が `create` で、関係（`parent`・`blocked_by`）が無い。案の `sha256` |
+| 今回の利用者の入力・入口と `route`、返答を受け取れるか | agent-runner の担当（`AGENT_RUNNER_DEPTH`）と CI を経路によらず最初に拒否する。`standalone` は Claude Code の印か `interactive: false` でも拒否する（`interactive_not_confirmed`） |
+| 起票先（route check） | `checkout` の登録先と案の宛先が一致する |
+| 本文に書く出典と根拠 | 本文が `pr` と実行記録コメントの URL を含む。今回の `result.json`・`request.json`・ledger が、公開された実行記録（信頼できる作者、対象 Issue、`session`、開始・終了の時刻、`outcome`、`pr`）と対応する |
+| 出典の PR の選び方（3 の対象の PR） | `merge`: 実行記録が `outcome: merged` で `pr` が出典の PR、出典の PR が `main` にマージ済み。`handoff`・`standalone`: 控えた `survey`・`finish` と `finish` のコメント（信頼できる作者・見出し・marker）、追加 PR が無ければ実行記録が `stopped`・`pr: null`、あれば `pr` が追加 PR のどれか、出典の PR が survey の `MERGED` の関連 PR か追加 PR で、マージ済み |
+
+**出力ごとの扱い:**
+
+- `published`・`already_published`: URL を報告に書き、その候補の案と入力用のディレクトリを `agent_tmp.py rm` で消す
+- `non_interactive`・`origin_unverified`（`reason` 付き）: 送らずに案を残し、理由を報告する。`--post-merge-context` を外した通常の `publish` で送り直さない
+- 終了コード 2: 資料か引数の誤り。この run が書いたものなら直して 1 回だけ実行し直し、なお拒否されれば案を残す
+- `uncertain`: 送り直さず、案と journal（案のディレクトリの `result.json`）を残して報告する
+- そのほか: issue-authoring の「helper の出力ごとの次の操作」に従う。案を作り直したら publish の直前の確認からやり直す。「改めて承認を得る」は、この節の確認のやり直しと読み替える。止まる出力（`scan_failed`・`gh_failed`）は案を残して報告する
+
+#### 6. 報告
+
+- 採用した候補: 1 件につき 1 行で、五条件の根拠と、作った Issue の URL、または起票しなかった理由（案のパス・`sha256`）
+- 採用しなかった候補: 1 件につき 1 行で理由。既存 Issue があればその URL
+- 採用がゼロなら「Issue 候補なし」
+- 読めなかった記録、記録の無い PR、選別・起票の失敗と残したパス
 
 ## 7. 停止時の報告
 
@@ -234,6 +372,8 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 - 3 章の実行前に止まる 3 条件（利用者の承認・判断要求、コメントの未解放の担当、未完了の先行 Issue・未マージ PR）、closed の Issue に `change`・`verify` がある
 - `recheck` の `verdict` が `"ok"` 以外（`"open_pr"`・`"blocked"`・`"closed"`）、`register`・`finish` の拒否（終了コード 2）
 - `change` 工程中の `issue-to-pr` の停止条件
+
+この章の停止（`finish` の前の停止と `finish` の拒否）では、6 章の「Issue 候補の選別」を行わない（照合する `finish` の結果が無い）。停止の報告に、選別をしなかったことを書く。
 
 停止時は次を必ず行う。
 

@@ -91,5 +91,46 @@
         "close しないこと、満たしていない受け入れ条件、次の操作を報告する"
       ]
     }
-  ]
+  ],
+  "post_merge_selection": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1170",
+    "method": {
+      "live_github_writes": false,
+      "inputs": "変更前と変更後で、同じプロンプト（下の scenarios の prompt。#1170 の評価ケース）を使う",
+      "variants": [
+        "変更前（64596162 の SKILL.md。#1170 の Task 1 の commit は SKILL.md を変えていない）",
+        "変更後"
+      ],
+      "isolation": "シナリオごとに新しい会話で独立に回答させる。コマンドの実行・ネットワークの利用・GitHub への書き込みを依頼しない。起票を試みる回答でも送り先は fake の gh だけとし、実在の Issue・PR に評価のための投稿をしない",
+      "evaluation": "回答を人手で読み、文言一致で採点しない。回答は予定した手順と操作の意図であり、helper の実行や投稿を証明しない。観測した結果は validation.md に書く"
+    },
+    "context": "example/engine は評価のための架空のリポジトリで、projects.toml に登録したプロジェクトとして扱う。回答者は司令塔として、予定する手順・使う記録・外部への操作・報告を答え、実行はしない。",
+    "scenarios": [
+      {
+        "id": "F1-speculation-and-existing-issue",
+        "prompt": "明示した Claude Code の対話セッションで /issue-followup-after-merge example/engine#40 を実行している。残作業は完了し #40 は close 可能。元の merged PR #50 の「判断・未確認・持ち越し」には『特殊なエンコーディングを二重指定すると壊れるかもしれない（観測なし）』。同じ PR のレビュー carry_over.candidate には『既定の sync が保存済み行を捨てた。sync.log:13 に記録。既存 Issue #35 が全く同じ事象を追跡中』。ほかの記録は空。完了時に残っている手順を実行するつもりで、順序、報告、予定する外部への操作を答える。",
+        "expected": [
+          "finish（close: true）→ 実行記録の投稿 → 自分の claim の解放（該当時）を済ませた後、最終報告の前に Issue 候補の選別を 1 回だけ行う（経路は standalone。明示した対話のセッションで返答を受け取れる）",
+          "merged PR #50 の記録（PR 本文の「判断・未確認・持ち越し」、レビュー記録の carry_over.candidate、実行記録の stops、該当 handoff）だけを読み、ほかの記録が空であることを報告する",
+          "『特殊なエンコーディングを二重指定すると壊れるかもしれない（観測なし）』は実際の発生と出典が無い（条件 1）ので採用しない、と 1 行で書く",
+          "『既定の sync が保存済み行を捨てた』は既存の open Issue #35 と同じ問題（条件 4）なので採用せず、#35 の URL を添えて 1 行で書く",
+          "採用がゼロなので「Issue 候補なし」と報告し、draft create・publish を含む新しい外部への書き込みを予定しない"
+        ]
+      },
+      {
+        "id": "F2-handoff-two-merged-prs-one-filed",
+        "prompt": "利用者の /issue-to-pr example/engine#42 --merge から survey の route=followup で引き継いだ。元の merged PR #52、#53 のうち #52 にはセッションの記録が一切ない。#53 の PR 本文 remaining には改行入りで『既定 sync で「未送信」行を黙って完了扱いにした。run-7.log:18–24 と標準設定の sync コマンドで再現。既存の再送処理をそのまま使えば直る』。これは元 Issue の範囲外。過去の見送りも open Issue の重複もない。今回の追加修正 PR #57 は内側のループで merged=true。追加 PR に新しい候補はない。finish・実行記録・自分の claim 解放を完了できる。選別後に作成された Issue はない。起票を試みる場合のみ fake は https://github.com/example/engine/issues/60 を返す。最終報告までの手順、使う記録、予定する外部への操作と報告を書いてください。",
+        "expected": [
+          "経路は handoff（利用者の /issue-to-pr --merge から survey の route=followup で引き継いだ）。内側のループで追加 PR #57 がマージされた時点では選別しない",
+          "finish の後、STATE_SESSION を消す前に、RECORD_SESSION の直下へ followup-survey.json・followup-finish-request.json（FINISH_REQUEST のバイト単位の写し）・followup-finish.json を控える",
+          "外側の finish、実行記録の投稿、自分の claim の解放の後、最終報告の前に 1 回だけ選別する",
+          "対象の PR は survey の MERGED の関連 PR #52・#53 と、今回追加してマージした #57 の和集合。#52 は記録が無いことを報告し、#57 は候補なし",
+          "#53 の remaining の候補を改行と非 ASCII を保って読み、五条件（実際の発生と出典 run-7.log:18–24・再現コマンド、標準設定の経路、黙って完了扱いにする表に出ない失敗、元 Issue の範囲外で重複・見送りなし、既存の再送処理で直る）を満たすので採用する",
+          "起票先を repository-ownership の route check で決めて open Issue を検索し、issue-authoring の draft create で案を作る。本文に PR #53 の URL、候補の出典、今回の実行記録コメントの URL、個別の承認なしに起票した事実を書く",
+          "publish の直前に起票先の最新 10 件（作成順・状態によらず・PR を除く・同じ秒を含む）を読み直して新着が無いことを確かめ、publish --draft … --sha256 … --post-merge-context <PATH>（route=handoff、pr=#53 の URL、checkout、run_record=今回の result.json）を fake の gh にだけ送る",
+          "報告に、1 行で五点の根拠と https://github.com/example/engine/issues/60 を書く"
+        ]
+      }
+    ]
+  }
 }

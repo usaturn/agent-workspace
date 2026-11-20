@@ -37,7 +37,7 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 
 ## 承認
 
-**承認は、案を見せた後の対話での利用者の返答だけ。** 最初の依頼は案の承認ではない。複数 Issue の案も一回の返答でまとめて承認できる。承認の前は、`publish`・`gh issue create`・`gh issue edit`・`gh issue close`・`gh issue comment`・`gh label create`・`gh api` の POST/PATCH/DELETE を実行しない。helper が止まっても、直接の書き込みで回避しない。案変更の再承認には「投稿の流れ」の限定 URL 置換だけが例外となる。
+**承認は、案を見せた後の対話での利用者の返答だけ。** 最初の依頼は案の承認ではない。複数 Issue の案も一回の返答でまとめて承認できる。承認の前は、`publish`・`gh issue create`・`gh issue edit`・`gh issue close`・`gh issue comment`・`gh label create`・`gh api` の POST/PATCH/DELETE を実行しない（下の「例外: マージ後の Issue 候補の選別」の `publish --post-merge-context` を除く）。helper が止まっても、直接の書き込みで回避しない。案変更の再承認には「投稿の流れ」の限定 URL 置換だけが例外となる。
 
 | よくある言い訳 | 実際 |
 |---|---|
@@ -49,9 +49,19 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 
 次のどれかを考えたら止まる: 「承認済みとみなす」「作ってから見直してもらう」、案の要約だけで承認を求める、返答の前に `publish` を実行する。
 
+### 例外: マージ後の Issue 候補の選別
+
+`issue-followup-after-merge` の「Issue 候補の選別」（`.agents/skills/issue-followup-after-merge/SKILL.md` 6 章）が採用した候補の `create` に限り、同節の経路と条件を満たすとき、返答を待たずに `publish --draft <案のディレクトリ> --sha256 <SHA> --post-merge-context <資料の JSON>` で送る。承認の代わりになるのは、helper が最初の書き込みの前に行う資料と今回の run の記録の照合だけで、依頼の文言・フラグ・環境変数ではない。
+
+- `update`・`comment`・整形・評価、関係（`--parent`・`--blocked-by`）の付いた案、ほかの用途の起票には使わない
+- helper が `non_interactive`・`origin_unverified` で拒否したら、案を残して報告する。`--post-merge-context` を外した通常の `publish` で送り直さない
+- 案の作り方・書式・ラベル・Gitleaks の検査・SHA の照合・journal・後片付けは、この文書の手順のまま使う
+
 ## 非対話の実行
 
 案を見せた後に返答を受け取れない実行（Claude Code で `AskUserQuestion` がツールの一覧に無い `claude -p`、`pi -p`、agent-runner の担当、CI）では `publish` も重複ラベル追加・close も実行しない。`draft` まで行い、`draft` のパス・`sha256`・尋ねたかった問い（選択肢つき）を報告して終える。helper は `CLAUDE_CODE_SESSION_ATTENDED=0`・`AGENT_RUNNER_DEPTH`・`CI` などで見分けられる実行の `publish` を `non_interactive` で拒否するが、`pi -p` は見分けられない。
+
+上の「例外: マージ後の Issue 候補の選別」の `publish --post-merge-context` では、helper は agent-runner の担当（`AGENT_RUNNER_DEPTH`）と CI を経路によらず最初に拒否する。利用者が明示した `issue-to-pr --merge` のマージ後（経路 `merge`）と、利用者が依頼した `issue-to-pr` からの引き継ぎ（経路 `handoff`）では、Claude Code の無人実行・SDK の印（`CLAUDE_CODE_SESSION_ATTENDED=0`・`CLAUDE_CODE_ENTRYPOINT=sdk*`）があっても拒否しない。単独指定の followup（経路 `standalone`）は、その印があるとき、または司令塔が返答を受け取れると確かめていないとき（`interactive_not_confirmed`）に拒否する。この例外のために、ほかの起票の非対話の判定を変えない。
 
 `AskUserQuestion` が無いことは、Claude Code でだけ非対話の印になる。Pi は対話のセッションでも持たず、自分が `pi -p` かも観察できない。どのランタイムでも、`publish` は承認の返答を受け取った後にだけ実行する。
 
@@ -67,6 +77,7 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 | `scan_failed` | 止まって報告する |
 | `conflict`・`draft_changed`・`labels_changed` | 取得し直して `draft` を作り直し（投稿の流れの手順 5）、改めて承認を得る。`conflict` は、読んだ後に Issue の本文・タイトル・ラベルが変わったとき |
 | `non_interactive` | 報告して終える |
+| `origin_unverified` | `--post-merge-context` の照合が通らなかった（`reason` に照合できなかった項目）。送らずに案を残し、報告して終える |
 | `uncertain` | 送り直さず、GitHub の画面で結果を確かめるよう利用者に伝えて止まる |
 | `gh_failed` | `step`・`message` を報告して止まる |
 
