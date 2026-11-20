@@ -1587,32 +1587,27 @@ def effective_decisions(review_dir: Path) -> dict[str, Any] | None:
 
 
 def design_gate_unresolved(spec_path: Path) -> bool:
-    """最初の Spec レビューを始められるか、最後の設計レビュー（`<stem>.design-review/`）から判定する。
+    """最初の Spec レビューの前に、設計レビュー（`<stem>.design-review/`）の門が閉じていないかを返す。
 
-    設計レビューの記録が無ければ門は開いている。最後の設計レビューに実効の採否があり、その next が
-    continue で recheck が偽のときだけ閉じている。stop・再確認が残る・採否の無い完了したレビュー・
-    結果の無いレビュー・失敗したレビューが最後なら閉じていない。
+    新しい順に見て、最初に採否のあるレビューが continue で recheck が偽なら閉じている（偽）。stop か
+    recheck が真なら閉じていない（真）。それより新しい完了したレビューに採否が無ければ閉じていない。
+    結果の無いレビュー・失敗したレビューは飛ばす（異常に止まった後の記録の扱いは #1151 の範囲）。
+    設計レビューの記録が無い、または採否のあるレビューが無ければ偽。
     """
     design_ledger = spec_path.parent / f"{spec_path.stem}{DESIGN_REVIEW_SUFFIX}"
     if design_ledger.is_symlink():
         raise ReviewInputError("the design review directory must not be a symbolic link")
-    reviews = _reviews(design_ledger)
-    if not reviews:
-        return False
-    last = reviews[-1]
-    review_path = last / "review.json"
-    if review_path.is_symlink() or not review_path.is_file():
-        return True
-    record: Any = _read(review_path)
-    if not isinstance(record, dict):
-        raise ReviewInputError("review.json must be a JSON object")
-    stored = cast(dict[str, Any], record)
-    if stored.get("state") != "completed" or bool(stored.get("stop_unconfirmed")):
-        return True
-    decisions = effective_decisions(last)
-    if decisions is None:
-        return True
-    return decisions.get("next") != "continue" or bool(decisions.get("recheck", False))
+    for review_dir in reversed(_reviews(design_ledger)):
+        decisions = effective_decisions(review_dir)
+        if decisions is not None:
+            return decisions.get("next") != "continue" or bool(decisions.get("recheck", False))
+        review_path = review_dir / "review.json"
+        if review_path.is_symlink() or not review_path.is_file():
+            continue
+        record: Any = _read(review_path)
+        if isinstance(record, dict) and cast(dict[str, Any], record).get("state") == "completed":
+            return True
+    return False
 
 
 def stopped_decisions(review_dir: Path) -> dict[str, Any]:
