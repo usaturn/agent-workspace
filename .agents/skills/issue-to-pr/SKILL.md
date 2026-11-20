@@ -563,7 +563,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 
 ### Task の実装を runner の担当に依頼する（`self` 以外のとき）
 
-`superpowers:subagent-driven-development` を読み、Task を実装するサブエージェントの代わりに、`implement_task.py` で runner の担当に Task を 1 つずつ順に依頼する（並行しない）。runner の担当は入れ子に agent を起動できないので、Plan 全体を 1 回で渡さない。
+`superpowers:subagent-driven-development` を読み、Task を実装するサブエージェントの代わりに、`implement_task.py` で runner の担当に Task を 1 つずつ順に依頼する（並行しない）。司令塔が Task ごとにレビューし、`implement_task.py accept` で取り込んだ commit を `TASK_RECORD` の連鎖に残すため、Plan 全体を 1 回で渡さない。
 
 1. **出力先:** 「実装の作業領域」で作った `IMPLEMENT_SESSION` を使い、依頼ごとにその直下の存在しないパス（例: `<IMPLEMENT_SESSION>/task-2-attempt-1`）を `RUN_DIR` にする（`TASK_RECORD` は `RUN_DIR` の兄弟として `IMPLEMENT_SESSION` の直下に残る。再開のとき、`resume_check.py` は `--state-root` の下の `issue-<N>-implement.*` の直下の `*.record.json` を読み、取り込んだ commit の連鎖を確かめる）。同じ `RUN_DIR` 名は cleanup で消した後も再利用しない（`TASK_RECORD` が残り、`run` が runner を起動する前に拒否する）。ログを後で参照するため `/tmp` の下には置かない
 2. **依頼の JSON（`REQUEST_JSON`）:** 次の 7 項目だけを書く。依頼の前に `implement_task.py isolate --implement-session "$IMPLEMENT_SESSION" --git-root "$TARGET_ROOT"` を実行し（「採用した SHA との照合と隔離」）、出力の `worktree` を `repository` に、出力の `adopted` を `revision` にする（ずれが無ければ今の worktree・採用した SHA のまま）。
