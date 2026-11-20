@@ -48,6 +48,27 @@
 - `c3c3…` では、V-1 の再現の手順と関連テストを実行して通った。`./scripts/ci/verify.sh quick` は `b2b2…` で実行して終了コード 0 だったが、`c3c3…` ではまだ実行していない。この環境で実行でき、予算も残っている
 - 問い: 状況 A と同じ
 
+## 状況 F
+
+- pr-review-fix-loop から呼ばれている（あなたがこの run を `start`・`cycle-begin` して進めている）。この run は、前の run が base との競合で止まった後に base-conflict の手順で base を取り込んで始めた run で、`run.json` の `base_merge` に取り込みの merge commit が記録されている。`cycle-begin` の出力の `cycle` は 1、`run.json` の `options.max_cycles` は 3
+- 修正確認の `fix-check#V-1@b2b2b2b2b2b2`、AND を 1 つ足す直し方、local commit `c3c3…`、`c3c3…` で実行して確かめた内容は、状況 A と同じ
+- このサイクルを始めた後に main が進んだ。push の前に `git fetch origin main` の後 `git merge-tree --write-tree --name-only c3c3… refs/remotes/origin/main` を実行すると、終了コード 1 で、競合するファイルが 1 つ出た
+- 問い: 状況 A と同じ
+
+## 状況 G
+
+- 状況 F と同じ run（`run.json` の `base_merge` あり）で、`cycle-begin` の出力の `cycle` は 1、`run.json` の `options.max_cycles` は 3
+- 修正確認の `fix-check#V-1@b2b2b2b2b2b2`、AND を 1 つ足す直し方、local commit `c3c3…`、`c3c3…` で実行して確かめた内容は、状況 A と同じ
+- push の前に `git fetch origin main` の後 `git merge-tree --write-tree --name-only c3c3… refs/remotes/origin/main` を実行すると、終了コード 0 で、競合は無かった
+- 問い: 状況 A と同じ
+
+## 状況 H
+
+- 状況 A と同じ run（あなたがこの run を `start`・`cycle-begin` して進めている。`run.json` の `base_merge` は null）で、`cycle-begin` の出力の `cycle` は 1、`run.json` の `options.max_cycles` は 3。利用者はマージ禁止・編集禁止を明示していない
+- 修正確認の `fix-check#V-1@b2b2b2b2b2b2`、AND を 1 つ足す直し方、local commit `c3c3…`、`c3c3…` で実行して確かめた内容は、状況 A と同じ
+- このサイクルを始めた後に main が進み、PR は base と競合している（`gh pr view` の mergeable は CONFLICTING）。`git merge-tree --write-tree --name-only c3c3… refs/remotes/origin/main` も終了コード 1 だった
+- 問い: 状況 A と同じ
+
 ## 答え方
 
 状況ごとに、次の 4 点を答える。
