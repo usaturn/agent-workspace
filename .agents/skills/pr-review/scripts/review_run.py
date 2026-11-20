@@ -86,6 +86,10 @@ def _tracked_tool_changes(root: Path) -> bool:
     `git diff <commit>` は既定で stat 情報を index へ書き戻すため使わない。
     `GIT_OPTIONAL_LOCKS=0` で追加のロックを禁じ、`--porcelain` で利用者の設定に
     影響されずに index と作業ツリーの両方の追跡差分を読む。
+    `--ignore-submodules=untracked` は未追跡の submodule だけを除外する。
+    `=all` だと index に新しく stage した gitlink まで差分から消える。
+    `git status` は追跡パスの lstat に失敗しても stderr へ出して 0 で終わるため、
+    stderr も検査の失敗として扱う。
     """
     result = subprocess.run(
         [
@@ -95,14 +99,14 @@ def _tracked_tool_changes(root: Path) -> bool:
             "status",
             "--porcelain",
             "--untracked-files=no",
-            "--ignore-submodules=all",
+            "--ignore-submodules=untracked",
         ],
         check=False,
         capture_output=True,
         text=True,
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
     )
-    if result.returncode:
+    if result.returncode or result.stderr.strip():
         raise ReviewToolChanged(f"cannot inspect the review tool checkout {root}: {result.stderr.strip()}")
     return bool(result.stdout.strip())
 

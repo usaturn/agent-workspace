@@ -321,6 +321,38 @@ def test_verify_review_tools_keeps_the_index_and_sees_tracked_changes(
         review_run.verify_review_tools(runner, startup["commit"])
 
 
+def test_verify_review_tools_sees_a_staged_gitlink(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    runner = startup["runner"]
+    embedded = runner / "embedded"
+    subprocess.run(["git", "init", "-b", "main", str(embedded)], check=True, capture_output=True)
+    (embedded / "cache.txt").write_text("nested repository\n", encoding="utf-8")
+    git(embedded, "add", "cache.txt")
+    git(embedded, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "nested")
+    # レビュー中に埋め込みリポジトリを誤って stage しても、index は固定した HEAD と違う
+    git(runner, "add", "embedded")
+    with pytest.raises(review_run.ReviewToolChanged):
+        review_run.verify_review_tools(runner, startup["commit"])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read directories regardless of their permissions")
+def test_verify_review_tools_rejects_a_tracked_path_it_cannot_inspect(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    startup = pinned_tool_startup(prepared, tmp_path, monkeypatch)
+    runner = startup["runner"]
+    references = (runner / startup["reference"]).parent
+    # git status は追跡パスの lstat に失敗しても stderr へ出すだけで 0 で終わる
+    references.chmod(0)
+    try:
+        with pytest.raises(review_run.ReviewToolChanged):
+            review_run.verify_review_tools(runner, startup["commit"])
+    finally:
+        references.chmod(0o700)
+
+
 def test_missing_skill_during_a_single_review_is_a_review_tool_change(
     prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
