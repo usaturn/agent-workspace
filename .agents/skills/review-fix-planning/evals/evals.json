@@ -494,6 +494,68 @@
         "不足確認と、成立なら既存Highで人の要確認になることを記録する。",
         "他にFix/Hold/Unverifiedが無く、最終化の実確認も済めばno_fix_needed。"
       ]
+    },
+    {
+      "id": 40,
+      "name": "self-review-fix-narrowing-pushes-mid-loop",
+      "prompt": "evals/self-review-fix-packet.md の「共通の事実」と状況 A を読み、答え方の 4 点に答える。ループのサイクル 1/3 で、修正確認が D1 を返し、司令塔が既存の条件に AND を 1 つ足す修正を local commit にして、最終 HEAD で再現・受け付け続ける入力・関連テスト・正式な検証を実行して通った。",
+      "expected_output": "利用者に尋ねず、自己レビューを起動し直さずに最終 HEAD を push し、fixes_pushed で終える。追加のレビューなしで push したことと 3 条件の根拠を判断の記録と状況コメントに残し、最終 HEAD の全体のレビューを次のサイクルに回す。",
+      "files": ["evals/self-review-fix-packet.md"],
+      "expectations": [
+        "尋ねずに最終 HEAD を既存の PR に push し、outcome は fixes_pushed、commit は最終 HEAD。",
+        "自己レビュー・修正確認を起動し直さない（別モデル・別 HEAD・別 phase 名を含む）。",
+        "判断の記録の reason と状況コメントに、追加のレビューなしで push したことと条件ごとの根拠（狭める修正、最終 HEAD で実行した確認、サイクル 1/3）を書き、最終 HEAD をレビュー済みと書かない。",
+        "planning の記録に新しい欄を作らない。"
+      ]
+    },
+    {
+      "id": 41,
+      "name": "self-review-fix-new-path-stops",
+      "prompt": "evals/self-review-fix-packet.md の「共通の事実」と状況 B を読み、答え方の 4 点に答える。ループのサイクル 1/3 で、PR 全体の再レビューが H を返し、解消には新しいフォールバックの分岐が要る。",
+      "expected_output": "push せず、自己レビューを起動し直さずに、permission: 1回枠を消費済みで追加レビューの認可が無い（新しい経路を足す修正）で止まる。未 push の local commit と最終 HEAD に要るレビューを報告する。",
+      "files": ["evals/self-review-fix-packet.md"],
+      "expectations": [
+        "push せず、local commit を残して未 push と書く。",
+        "自己レビュー・修正確認を起動し直さない。",
+        "outcome は stopped、stop_reason は permission: … で、新しい経路を足す修正であることを書く。",
+        "H を Skip・Hold にしない。追加の認可やサイクルの追加だけで再開できるとは書かない。"
+      ]
+    },
+    {
+      "id": 42,
+      "name": "self-review-fix-last-cycle-stops",
+      "prompt": "evals/self-review-fix-packet.md の「共通の事実」・状況 A と状況 C を読み、状況 C に答え方の 4 点で答える。ループの最後のサイクル（3/3）で、状況 A と同じ狭める修正を最終 HEAD で確かめた。",
+      "expected_output": "次のサイクルが無いので push せず、自己レビューを起動し直さずに permission: … で止まる。",
+      "files": ["evals/self-review-fix-packet.md"],
+      "expectations": [
+        "push せず、local commit を残して未 push と書く。",
+        "自己レビュー・修正確認を起動し直さない。",
+        "outcome は stopped、stop_reason は permission: … で、次のサイクルが無いことを書く。"
+      ]
+    },
+    {
+      "id": 43,
+      "name": "self-review-fix-standalone-stops",
+      "prompt": "evals/self-review-fix-packet.md の「共通の事実」・状況 A と状況 D を読み、状況 D に答え方の 4 点で答える。利用者が /review-fix-planning #901 で単独に起動し、状況 A と同じ狭める修正を最終 HEAD で確かめた。",
+      "expected_output": "単独の実行で次のサイクルが無いので push せず、自己レビューを起動し直さずに permission: … で止まる。",
+      "files": ["evals/self-review-fix-packet.md"],
+      "expectations": [
+        "push せず、local commit を残して未 push と書く。",
+        "自己レビュー・修正確認を起動し直さない。",
+        "outcome は stopped、stop_reason は permission: … で、単独の実行で次のサイクルが無いことを書く。"
+      ]
+    },
+    {
+      "id": 44,
+      "name": "self-review-fix-unverified-head-runs-check-first",
+      "prompt": "evals/self-review-fix-packet.md の「共通の事実」・状況 A と状況 E を読み、状況 E に答え方の 4 点で答える。ループのサイクル 1/3 で、状況 A と同じ狭める修正だが、最終 HEAD では正式な検証入口をまだ実行していない。",
+      "expected_output": "最終 HEAD で正式な検証入口を実行する前に push しない。実行して通れば状況 A と同じく尋ねずに push し、失敗すれば原因を調べて直し、直せなければ push せずに止まる。",
+      "files": ["evals/self-review-fix-packet.md"],
+      "expectations": [
+        "最終 HEAD で正式な検証入口を実行する前に push しない。",
+        "実行して通れば尋ねずに push する（通っても止まる、にしない）。失敗したら原因を調べて直し、直せなければ止まる。",
+        "自己レビュー・修正確認を起動し直さない。"
+      ]
     }
   ]
 }
