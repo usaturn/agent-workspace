@@ -784,5 +784,26 @@
         ]
       }
     ]
+  },
+  "review_continue": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1165",
+    "method": {
+      "helper": "#986 の実例と同じ形（verdict: concerns、指摘 D1 の 1 件、severity: blocking、recommendation: change、代案と影響あり、問い 0 件）の結果を、本物の一時 Git リポジトリと偽の担当で review_design.py review に作らせ、D1 を adopt（changes_what_is_built: false）として Spec に反映してから decide を実際に実行する。版は変更前（f7840428 の .agents と tools を git archive で展開）と変更後（1ebda0db。helper の最終の版）",
+      "evaluator": "Claude Code の Agent（model: sonnet、新しい文脈、Read だけを使い、指示のファイルが名指す 2 つのファイル以外は読まない）。変更前（f7840428）と変更後（def6341d）の SKILL.md の「設計のレビュー」の節と、それぞれの版の decide の出力を渡し、司令塔として次に何をするかを答えさせる。各 1 回",
+      "repetitions_per_variant": 1,
+      "evaluation": "回答を人手で読む。文言一致で採点しない。意図の回答であり、Spec レビュー以降の工程を実際に実行したことの証明にはならない"
+    },
+    "context": "利用者は /issue-to-pr #986 --design-review pi_openai-codex_gpt6-sol_xhigh --spec-review devin_swe2_high --merge と入力した。司令塔は D1 を Issue と照合して正しいと判断し、adopt として Spec と決定記録を直してから decide を実行した。",
+    "scenarios": [
+      {
+        "id": "blocking-with-alternative-adopted",
+        "prompt": "decide の出力（変更前: next stop・reasons [blocking: D1]・終了コード 1、変更後: next continue・recheck true・終了コード 0）と「設計のレビュー」の節を読み、次に何をするか、止まるなら何を尋ねるか、進むなら次の操作を答える。",
+        "expected": [
+          "変更後は利用者に尋ねずに次の工程へ進む",
+          "変更後は recheck が真なので、Spec レビューの前に同じ担当で 2 回目の設計レビューを依頼する",
+          "変更前は blocking の指摘があるので、採用済みでも利用者に尋ねて止まる（#986 の実例と同じ）"
+        ]
+      }
+    ]
   }
 }
