@@ -224,7 +224,10 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - `finish` と下の 3（実行記録の投稿）まで自分の claim を保持してから、`.agents/skills/planning-parallel-issues/references/session-workflow.md`（「継続・公開・解放」）および `references/github-operations.md`（「固定 ref による claim のプロトコル」）の手順と調整役の権限に従って親への反映と claim の解放を行う（このスキルに具体的な操作手順を写さない）。親 Issue を自分の判断で close・書き換えしない。
 3. **実行記録の投稿（`run_record.py post`）:**
    - `change` のある run は、`issue-to-pr` 5 章「実行記録の投稿」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" post`）の終端の規則のまま 1 回投稿する（`pr_created`・`merged`・`stopped`）。
-   - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回投稿する（`outcome` は `"stopped"`、`pr` は `null`、`issue-to-pr` の「PR を作らずに終えた run」と同じ扱い）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
+   - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回投稿する（`outcome` は `"stopped"`、`pr` は `null`）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
+   - この `stopped` の記録の `stops` には、run を終えた理由を 1 件以上書く（`outcome` が `stopped` の記録は `stops` が空だと作れない。`issue-to-pr` 5 章の「停止が無ければ空」は、この記録には当てはめない）。
+     - `finish` まで終えて追加 PR が無い run: `kind: "expected"` の 1 件にする。`reason` には、実際に済ませた確認・記録（`verify` の項目と結果、`record` の内容、または残作業なし。未確認を `next` に残したときはその旨も）と、追加の変更が要らないため PR を作る工程に進まずに終えたことを書く。正常に済んだ作業を、失敗・中断・障害として書かない。
+     - 実際の停止の理由がある run（2 章の 8 のオプション検査の拒否、`finish` の拒否を含む 7 章の停止）: その理由を書き、`kind` は `issue-to-pr` 3 章の停止の分類で決める。上の正常な終了の 1 件に置き換えない。
    - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では、`STATE` と `FINISH_REQUEST` を置いたセッションディレクトリ（`STATE_SESSION`）を `agent_tmp.py rm` で削除する。未確認・未完了を残して `finish`（`close: false`）で終える run（`--merge` なしの run を含む）と、7 章の止まる run では、再開のためにセッションディレクトリを残し、`STATE` の完全パスを報告する。
 4. **Issue 候補の選別:** 1〜3（`finish`、実行記録の投稿、ボードの子では claim の解放）を終えた後、5 の報告の前に、下の「Issue 候補の選別」を 1 回だけ行う。
 5. **報告:**
@@ -287,7 +290,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 #### 4. 採用の五条件
 
-候補ごとに、調べ始める時点（下の条件 4 の open Issue の検索より前）で、その時刻を UTC の秒まで控える（選別開始時刻）。5 の publish の直前の確認は、案を作り直したときや読み取りを実行し直したときも、この値を使い、控え直さない。
+候補ごとに、調べ始める時点（下の条件 4 の open Issue の一覧の取得より前）で、その時刻を UTC の秒まで控える（選別開始時刻）。5 の publish の直前の確認は、案を作り直したときや読み取りを実行し直したときも、この値を使い、控え直さない。
 
 続けて、次の 5 つを記録から示せるか確かめる（判断は司令塔）。
 
@@ -296,7 +299,16 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 3. AGENTS.md の「テストの採用基準」でいう表に出ない失敗、または run が停止・やり直しになる実害がある
 4. 元 Issue の `change`・`verify`、同じ問題の open Issue、別の Issue としても対応しないと過去に決めた事項のどれにも当たらない
    - 判断の記録の `skip` は「この PR では直さない」という判断で、`carry_over.candidate`（別 Issue の候補）を持てるのは `skip` の判断だけである（`.agents/review-records.md` 6.2 節）。`skip` であることだけで除外しない。`fold` の結果（判断ごとの今の状態）で、その候補の判断と、同じ事象を扱うほかの判断の `reason`・`revisit_when`・`carry_over` を読み、別の Issue でも扱わないと決めたことが記録から読めるときだけ除外する（例: 同じ事象の `carry_over` の無い `skip` が、対応が要らない理由を書いている）。同じ事象の判断が `carry_over.issue` を持つなら、その Issue を同じ問題の Issue として確かめる。元 Issue の本文・コメントと handoff の「対応しない」という決定（3 章の 2）も同じように確かめる
-   - 起票先は、候補が属するファイルの checkout で `repository-ownership` の route check（`which`）を実行して決め、その repo の open Issue を検索する（`gh issue list --repo <起票先> --state open --search "<要点の語>"`）
+   - 起票先は、候補が属するファイルの checkout で `repository-ownership` の route check（`which`）を実行して決める。その repo の open Issue は、検索ではなく一覧を最後のページまで読み、PR を除いた全件のタイトルと本文を候補と比べる
+
+     ```bash
+     gh api "repos/<起票先>/issues?state=open&per_page=100" --paginate \
+       --jq '.[] | select(.pull_request == null) | {number, title, body, html_url}'
+     ```
+
+     - この一覧は open の PR も返すので、`pull_request` のあるものを除く。除いた後に 0 件なら、同じ問題の open Issue は無い
+     - 終了コード 0 で最後のページまで読めたときだけ、同じ問題の open Issue が無いと判断する。途中で失敗したときに出力された分は使わず、下の「候補の判定に要る読み取り」の失敗として扱う
+     - `gh issue list --search` の既定の 30 件や `--limit` で広げた件数、検索 API の 1,000 件までの結果は、一覧の一部でしかない。要点の語で絞るときは、取得した全件の中で絞る。検索の結果だけで重複なしと判断しない
 5. 停止条件・確認待ち・新しい状態やオプションを増やさずに直せる。既存のルールの整理や自律での復旧でどう直せるかを書ける
 
 すべて満たした候補だけを採用する。数の上限は設けない。起票先が登録されていなければ起票せず、パスと origin を報告する。
@@ -304,7 +316,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 **候補の判定に要る読み取り:** 次のどれかが読めなければ、その候補は採否を決めずに「未確認」とし、投稿しない。一時的な失敗は間をおいて 1 回だけ実行し直してよい。
 
 - 候補の出典の PR の、3 の 4 つの記録（出典の記録と、条件 4 の過去の決定を確かめる判断の記録・実行記録・handoff）
-- 条件 4 の open Issue の検索
+- 条件 4 の open Issue の一覧（最後のページまで）
 - 5 の publish の直前の最新 10 件
 
 **未確認の候補の案:**
