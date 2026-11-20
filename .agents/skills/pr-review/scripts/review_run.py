@@ -295,6 +295,7 @@ def helper_write_exceptions(
     review_dir: str,
     number: int,
     source_git: Path | None = None,
+    pinned: bool = False,
 ) -> tuple[str, ...]:
     """この helper が管理する書き込み先。呼び出し側が runner の作業範囲の指示に、許可する例外として載せる。
 
@@ -305,6 +306,8 @@ def helper_write_exceptions(
     review_dir は保存先のディレクトリで、ブランチ名を知らない呼び出し側は ``#<PR>-*`` のパターンを渡す。
     source_git は ``--source-root`` の checkout の Git の共有ディレクトリ。親（parent_git）と違えば、
     helper は review 用の worktree・ref・オブジェクトをそちらに書き、親には保存ロックだけを書く。
+    pinned は新しい run の inspect で、レビュアーが起動した cwd（runner の attempt worktree）の
+    skill・参照文書・helper を使う場合に真にする。そのときは tool_root を読む場所として挙げない。
     """
     worktree_data = (
         "the Git objects, refs and worktree registrations that the helper adds and removes for its review worktree"
@@ -323,9 +326,18 @@ def helper_write_exceptions(
         f"{parent / 'tmp/agents'}/pr-review-scratch-{number}.*: one scratch directory created with "
         "agent_tmp.py mkdir as pr-review allows; remove it when it is no longer needed"
     )
+    if pinned:
+        skill_location = (
+            "the directory you were launched in (the runner's worktree) that holds the pinned pr-review skill, "
+            "its references and its helper at run.tool_commit: read them there and do not edit them"
+        )
+    else:
+        skill_location = (
+            f"{tool_root}: the source checkout (tool_root) that holds the pr-review skill, its references and its "
+            "helper. Read them and run the helper from there; do not edit it"
+        )
     return (
-        f"{tool_root}: the source checkout (tool_root) that holds the pr-review skill, its references and its "
-        "helper. Read them and run the helper from there; do not edit it",
+        skill_location,
         f"{review_dir}: the run records and the saved review and candidates that the helper writes; "
         "do not edit them by hand",
         *git_data,

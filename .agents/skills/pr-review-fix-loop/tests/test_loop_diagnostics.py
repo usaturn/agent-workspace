@@ -154,6 +154,21 @@ def test_unsafe_logs_are_neither_read_nor_removed(loop: Any, tmp_path: Path, gua
     assert Path(updates["stderr_path"]).exists()
 
 
+def test_review_tool_change_comes_from_the_payload_and_wins_over_log_text(loop: Any, tmp_path: Path) -> None:
+    output = tmp_path / "batch"
+    for payload in (
+        {"status": "failed", "reason_code": "review_tool_changed"},
+        {"status": "failed", "reason": "loaded review skill changed during review"},
+    ):
+        attempt = failed_attempt(output, stderr="connection refused\n", payload=payload)
+        assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "review_tool_changed"
+    # ログに見える文言だけでは版の変化にしない
+    attempt = failed_attempt(
+        output, stderr="connection refused\n", payload={"status": "failed", "reason": "review interrupted"}
+    )
+    assert loop.diagnostics.diagnose_attempt(attempt, output, runtime="pi").cause == "connection"
+
+
 def test_tail_limit_keeps_terminal_pi_failure_but_does_not_infer_missing_history(loop: Any, tmp_path: Path) -> None:
     # 全量読み込みなら古い認証失敗を拾い、小さすぎる上限なら大きい agent_end の終端失敗を落とす。
     output = tmp_path / "batch"

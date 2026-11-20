@@ -36,6 +36,7 @@ Cause = Literal[
     "connection",
     "runtime_error",
     "response_extraction",
+    "review_tool_changed",
     "unknown",
 ]
 DiagnosticItem = Literal["stdout", "stderr", "exit_code", "reported_state"]
@@ -159,6 +160,21 @@ _DIAGNOSTIC_LINE = re.compile(
     re.IGNORECASE,
 )
 _EXTRACTION_STATES = frozenset({"response_failed", "missing_result", "invalid_result"})
+# 旧 helper が SKILL.md の不一致で complete を止めたときの理由。reason_code を付ける前の記録も分類する
+_LEGACY_SKILL_CHANGE_REASON = "loaded review skill changed during review"
+
+
+def review_tool_changed(attempt: Attempt) -> bool:
+    """失敗 payload が、固定したレビュー用 checkout の版の変化を示すか。"""
+    payload = attempt.payload
+    if not isinstance(payload, Mapping):
+        return False
+    data = cast(Mapping[str, object], payload)
+    if data.get("reason_code") == "review_tool_changed":
+        return True
+    return data.get("reason") == _LEGACY_SKILL_CHANGE_REASON
+
+
 # stdout が JSON のイベントの stream のランタイム。モデルの発言は JSON の文字列の中にだけあり、
 # JSON でない行は CLI の出力である。Devin はモデルの発言を平文で stdout に書くため、
 # 行の形ではランタイムの診断と区別できない。runtime 未確認の stdout も読まない
@@ -533,6 +549,9 @@ def diagnose_attempt(
         )
         if preflight is not None:
             cause = preflight_cause(preflight)
+    # 版の変化は失敗 payload の分類で示す。ログの見かけの文言で上書きしない
+    if review_tool_changed(attempt):
+        cause = "review_tool_changed"
     return AttemptDiagnostic(
         agent_id=attempt.agent_id,
         state=attempt.state,
