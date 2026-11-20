@@ -2,10 +2,12 @@
 
 check・review は --spec-review で指定した担当だけを使い、設定だけでは担当を選ばない（設定の fallback は保つ）。
 check は設定（雛形（`--template`））と指定の担当を検査し、worktree・runner・GitHub に触れない。
-review は Spec の写しと依頼文を記録し、外部の担当なら runner で依頼して結果を検証・記録する。
+review は設計の再確認が残っていないことを確かめてから Spec の写しと依頼文を記録し、外部の担当なら runner で
+依頼して結果を検証・記録する。再レビューは 1 回まで（stop で閉じたレビューは先に決め直す）。
 rerequest は Spec 変更失敗を同じ依頼・担当・回・未使用と照合し 1 回だけ依頼し直して rerequest_of を記録する。
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
-decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。
+decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。next が stop のレビューは
+同じディレクトリに対して 1 回だけ（needs_judgment 無しで）決め直し（redecision.json）を記録できる。
 cleanup は runner の worktree と出力先を片付ける（診断が要るのに保存されていなければ出力先を残す）。
 記録は Spec の隣の <stem>.spec-review/review-<k>/ に置き、消さない。
 """
@@ -62,6 +64,7 @@ diagnostics = _load_module(
 
 WORKFLOW = "issue"
 ROLE = "spec-review"
+DESIGN_REVIEW_SUFFIX: str = ".design-review"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
@@ -372,7 +375,10 @@ def _read_spec(path: Path) -> bytes:
 
 
 def next_round(ledger: Path) -> int:
-    """何回目のレビューかを決める。始められなければ ReviewInputError。失敗したレビューは数えない。"""
+    """何回目のレビューかを決める。stop 後の決め直しを含む実効の採否を見て、始められなければ ReviewInputError。
+
+    失敗したレビューは数えない。
+    """
     round_ = 1
     for review_dir in _reviews(ledger):
         if not (review_dir / "review.json").is_file():
@@ -385,10 +391,14 @@ def next_round(ledger: Path) -> int:
         state, _result = effective(review_dir)
         if state != "completed":
             continue
-        if not (review_dir / "decisions.json").is_file():
+        decisions = effective_decisions(review_dir)
+        if decisions is None:
             raise ReviewInputError("record the decisions on the completed review first")
-        if _read(review_dir / "decisions.json")["next"] != "rereview":
-            raise ReviewInputError("the review gate is already closed (plan or stop)")
+        next_step = decisions.get("next")
+        if next_step == "stop":
+            raise ReviewInputError("the stopped review must be redecided before starting another review")
+        if next_step != "rereview":
+            raise ReviewInputError("the review gate is already closed (plan)")
         round_ = _read(review_dir / "request.json")["round"] + 1
     if round_ > 2:
         raise ReviewInputError("only one re-review is allowed")
@@ -1006,9 +1016,11 @@ def review(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    """Spec レビューを始める。再レビューは 1 回まで、同じ担当で行う。"""
+    """Spec レビューを始める。設計の再確認が残っている間は始めない。再レビューは 1 回まで、同じ担当で行う。"""
 
     def admit(spec_path: Path, assignment: Assignment) -> int:
+        if design_recheck_pending(spec_path):
+            raise ReviewInputError("a design recheck is still pending")
         ledger = ledger_dir(spec_path)
         round_ = next_round(ledger)
         current_sha256 = _sha256(_read_spec(spec_path))
@@ -1531,18 +1543,68 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
     )
 
 
+def decision_target(review_dir: Path) -> Path:
+    """採否を書く先（decisions.json、または next が stop 後の決め直しなら redecision.json）を返す。"""
+    decisions_path = review_dir / "decisions.json"
+    redecision_path = review_dir / "redecision.json"
+    if decisions_path.is_symlink() or redecision_path.is_symlink():
+        raise ReviewInputError("decision records must not be symbolic links")
+    if not decisions_path.exists():
+        return decisions_path
+    if not decisions_path.is_file():
+        raise ReviewInputError("decisions.json must be a regular file")
+    record: Any = _read(decisions_path)
+    if (
+        isinstance(record, dict)
+        and cast(dict[str, Any], record).get("next") == "stop"
+        and not redecision_path.exists()
+    ):
+        return redecision_path
+    raise ReviewInputError("this review already has decisions")
+
+
+def effective_decisions(review_dir: Path) -> dict[str, Any] | None:
+    """実効の採否（redecision.json があればそれ、無ければ decisions.json、どちらも無ければ None）を返す。"""
+    decisions_path = review_dir / "decisions.json"
+    redecision_path = review_dir / "redecision.json"
+    if decisions_path.is_symlink() or redecision_path.is_symlink():
+        raise ReviewInputError("decision records must not be symbolic links")
+    for path in (redecision_path, decisions_path):
+        if path.exists():
+            if not path.is_file():
+                raise ReviewInputError(f"{path.name} must be a regular file")
+            data: Any = _read(path)
+            if not isinstance(data, dict):
+                raise ReviewInputError(f"{path.name} must be a JSON object")
+            return cast(dict[str, Any], data)
+    return None
+
+
+def design_recheck_pending(spec_path: Path) -> bool:
+    """設計レビュー（<stem>.design-review/）の最後の採否に recheck が残っていれば真を返す。"""
+    design_ledger = spec_path.parent / f"{spec_path.stem}{DESIGN_REVIEW_SUFFIX}"
+    if design_ledger.is_symlink():
+        raise ReviewInputError("the design review directory must not be a symbolic link")
+    for review_dir in reversed(_reviews(design_ledger)):
+        decisions = effective_decisions(review_dir)
+        if decisions is not None:
+            return bool(decisions.get("recheck", False))
+    return False
+
+
 def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     """司令塔の採否を検証して記録し、次工程を返す。拒否のときは何も記録しない。
 
     採用した指摘を Spec に反映した後（Spec に採否の節を書くならそれも済ませた後）に呼ぶ。
-    この時点の Spec を反映後の版として記録する。
+    この時点の Spec を反映後の版として記録する。next が stop のレビューは、同じディレクトリに
+    1 回だけ決め直し（redecision.json、needs_judgment 不可、reflected.md は書かない）を記録できる。
     """
     request = _request_of(review_dir)
     state, result = effective(review_dir)
     if state != "completed" or result is None:
         raise ReviewInputError("decisions need a completed review")
-    if (review_dir / "decisions.json").exists():
-        raise ReviewInputError("this review already has decisions")
+    target = decision_target(review_dir)
+    is_redecision = target.name == "redecision.json"
     try:
         decisions = Decisions.model_validate_json(decisions_path.read_bytes()).decisions
     except ValidationError as error:
@@ -1557,6 +1619,8 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     if adopted and reflected_sha256 == request["spec_sha256"]:
         raise ReviewInputError("adopted findings are not reflected in the Spec")
     judgment = [decision.id for decision in decisions if decision.decision == "needs_judgment"]
+    if is_redecision and judgment:
+        raise ReviewInputError("redecision cannot leave any finding as needs_judgment")
     important = [identifier for identifier in adopted if findings[identifier].severity == "important"]
     if judgment:
         next_step, reasons = "stop", [f"needs_judgment: {', '.join(judgment)}"]
@@ -1564,9 +1628,10 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         next_step, reasons = "rereview", [f"important findings adopted: {', '.join(important)}"]
     else:
         next_step, reasons = "plan", []
-    (review_dir / "reflected.md").write_bytes(current)
+    if not is_redecision:
+        (review_dir / "reflected.md").write_bytes(current)
     _write_new(
-        review_dir / "decisions.json",
+        target,
         {
             "decisions": [decision.model_dump(mode="json") for decision in decisions],
             "reviewed_spec_sha256": request["spec_sha256"],
@@ -1582,6 +1647,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         "review_dir": str(review_dir),
         "reviewed_spec_sha256": request["spec_sha256"],
         "reflected_spec_sha256": reflected_sha256,
+        "redecision": is_redecision,
     }
 
 
@@ -1594,12 +1660,15 @@ def _last_decided(ledger: Path) -> Path:
 
 
 def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
-    """再レビューに渡す、直前の採否のあるレビューの指摘・採否と、その版から今の版への差分。"""
+    """再レビューに渡す、直前の採否のあるレビューの指摘・実効の採否と、その版から今の版への差分。"""
     review_dir = _last_decided(ledger)
     state, result = effective(review_dir)
     if state != "completed" or result is None:
         raise ReviewInputError("the previous review has no effective result")
-    decided = {item["id"]: item for item in _read(review_dir / "decisions.json")["decisions"]}
+    decisions_record = effective_decisions(review_dir)
+    if decisions_record is None:
+        raise ReviewInputError("the previous review has no effective decisions")
+    decided = {item["id"]: item for item in decisions_record["decisions"]}
     findings = [finding.model_dump(mode="json") for finding in result.findings]
     reviewed = (review_dir / "spec.md").read_bytes().decode("utf-8")
     diff = difflib.unified_diff(
