@@ -338,6 +338,24 @@ def test_unconfirmed_stop_fails(fx: Fixture) -> None:
     assert mod.assess(fx.request(), batch).verdict == "failed"
 
 
+def test_unconfirmed_stop_forbids_takeover(fx: Fixture) -> None:
+    # 停止を確かめられない担当がいるのに引き取りを許すと、まだ動いている担当と同じ作業を書き込む
+    summary = fx.run(fx.scenario("a", {**done(None, []), "status": "FAILED"}))
+    record = json.loads((fx.output / "task.json").read_text(encoding="utf-8"))
+    batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+
+    stopped = mod.recovery_of(batch, mod.assess(fx.request(), batch), pinned=False)
+    batch.results[0].attempts[0].stop_confirmed = False
+    unstopped = mod.recovery_of(batch, mod.assess(fx.request(), batch), pinned=False)
+
+    assert summary["verdict"] == "failed"
+    assert summary["recovery"] == stopped
+    assert stopped["takeover"] is True
+    assert unstopped["retry"] is False
+    assert unstopped["takeover"] is False
+    assert "stop_unconfirmed" in unstopped["blockers"]
+
+
 def test_run_refuses_main_checkout(fx: Fixture) -> None:
     with pytest.raises(mod.TaskInputError):
         fx.run(fx.scenario("a", done()), fx.request(repository=str(fx.main)))
