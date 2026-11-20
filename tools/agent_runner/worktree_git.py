@@ -378,15 +378,39 @@ def _extract_race_worktree_path(text: str) -> tuple[str, bool] | None:
     return None
 
 
+def _race_path_matches(path_text: str, allow_worktrees_dir: bool, git_root: Path, common_dir: Path) -> bool:
+    resolved = Path(path_text) if os.path.isabs(path_text) else git_root / path_text
+    resolved_str = os.fspath(resolved)
+    expected_worktrees = os.path.realpath(os.path.join(common_dir, "worktrees"))
+    if os.path.realpath(os.path.dirname(resolved_str)) == expected_worktrees:
+        return True
+    return allow_worktrees_dir and os.path.realpath(resolved_str) == expected_worktrees
+
+
+def is_race_stderr(stderr: bytes | str, git_root: Path, common_dir: Path | None) -> bool:
+    """Return True when stderr shows a concurrent worktree registration change, without running git.
+
+    ``common_dir`` is the common directory of the repository at ``git_root`` (the value of
+    ``git rev-parse --path-format=absolute --git-common-dir``) supplied by the caller. When it
+    is None, only the ``registration_unreadable`` form is treated as a race.
+    """
+    text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
+    if classify_registration_stderr(text) == "registration_unreadable":
+        return True
+    extracted = _extract_race_worktree_path(text)
+    if extracted is None or common_dir is None:
+        return False
+    path_text, allow_worktrees_dir = extracted
+    return _race_path_matches(path_text, allow_worktrees_dir, git_root, common_dir)
+
+
 def is_race_failure(stderr: bytes | str, git_root: Path, *, env: Environ, deadline: float) -> bool:
     """Return True when git failed due to a concurrent worktree registration change."""
     text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
     if classify_registration_stderr(text) == "registration_unreadable":
         return True
-    extracted = _extract_race_worktree_path(text)
-    if extracted is None:
+    if _extract_race_worktree_path(text) is None:
         return False
-    path_text, allow_worktrees_dir = extracted
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return False
@@ -405,12 +429,7 @@ def is_race_failure(stderr: bytes | str, git_root: Path, *, env: Environ, deadli
     common_dir = os.fsdecode(rev_parse.stdout.removesuffix(b"\n"))
     if not common_dir:
         return False
-    resolved = Path(path_text) if os.path.isabs(path_text) else git_root / path_text
-    resolved_str = os.fspath(resolved)
-    expected_worktrees = os.path.realpath(os.path.join(common_dir, "worktrees"))
-    if os.path.realpath(os.path.dirname(resolved_str)) == expected_worktrees:
-        return True
-    return allow_worktrees_dir and os.path.realpath(resolved_str) == expected_worktrees
+    return is_race_stderr(text, git_root, Path(common_dir))
 
 
 def _is_absent(path: Path) -> bool:
