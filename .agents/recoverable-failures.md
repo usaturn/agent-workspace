@@ -31,7 +31,7 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
   | push | `git ls-remote origin refs/heads/<branch>` | 先端が push した SHA | 先端が push の前の SHA のまま（同じ SHA の非 force の push は重ねても結果が変わらない） |
   | PR の作成 | `gh pr list --repo <repo> --head <branch> --state all --json number,url,state,baseRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository` | `isCrossRepository` が偽で、head のリポジトリ・branch・SHA と base が自分の操作と一致する open の PR がある | 一致する PR が無い（fork の同名 branch の PR は数えない） |
   | PR の本文の更新 | `gh pr view <PR> --repo <repo> --json body` | 本文が送った内容 | 本文が送る前の内容のまま |
-  | マージ | `gh pr view <PR> --repo <repo> --json state,mergedAt,mergeCommit` | `state` が `MERGED` | 再実行しない（上の一般の表の「同じ操作を 1 回だけ実行し直す」の例外）。マージは `finalize.py` が行い、司令塔はその結果とこの照合に従う。照合でも `MERGED` と分からなければ止まる |
+  | マージ | `gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid` | `state` が `MERGED` で、`mergedAt` があり、`headRefOid` がこの run が検証した SHA（`finalize.py` に渡した HEAD）と同じ | 再実行しない（上の一般の表の「同じ操作を 1 回だけ実行し直す」の例外）。マージは `finalize.py` が行い、司令塔はその結果とこの照合に従う。`MERGED` でも `headRefOid` が違えば、この run の操作の成功とせず、観測した事実（マージ済みであること、HEAD が違うこと）とこの run の未確認の結果を分けて記録して止まる（再マージしない）。照合でも `MERGED` と分からなければ止まる |
   | コメントの投稿 | `gh api --paginate repos/<owner>/<repo>/issues/<N>/comments` | 本文に入れた一意の識別情報（`run_record.py` の `run-record` ブロック、claim の記録のセッション UUID など）を持つコメントがある | 一意の識別情報を入れた投稿で、間をおいた照合（下の「上限」の回数）でも見つからない。識別情報の無い投稿は、見えないことを未実施の証拠にせず、再投稿しないで止まる |
   | claim の ref | `planning-parallel-issues` の `references/github-operations.md` の「固定 ref による claim のプロトコル」の手順 3 | ref が保存した SHA | 同じ手順 3 のとおり |
 
@@ -98,7 +98,7 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
 | 条件 | 理由 |
 | --- | --- |
 | 担当の試行に停止を確認できないものがある | まだ動いている担当の書き込みと混ざる。再依頼も引き取りも同じ作業領域に書き込む |
-| 人の認証・ログイン・追加の権限が実際に要る（`awaiting_authentication`・`awaiting_approval` を含む） | 人しか取得できない。権限の拒否を別の経路で通さない（`.agents/execution-budget.md` の安全の失敗） |
+| 人の認証・ログイン・追加の権限が実際に要る（`awaiting_authentication`・`awaiting_approval` を含む） | 人しか取得できない。権限の拒否を別の経路で通さない（`.agents/execution-budget.md` の安全の失敗）。ただし runner の `fallback` の担当が成功した後の、先行の試行の `awaiting_*` は含めない（その作業を続けるのに人の認証は要らない。記録として報告する） |
 | 秘密情報の漏えいの疑い（`sensitive_paths`、秘密情報の検査の検出） | 複製・公開すると取り消せない |
 | 監査できない登録がある（runner の `outside_changes`、`checkout_audit` の受け取りを止める所見。読めない記録も含む） | 担当の外の状態が原因で、次の依頼も起動前の監査で拒否される |
 | ほかのセッションの claim・remote の branch や ref・PR・Issue の状態が絡む、または controller が変えていないのに入力（Spec）が変わった | 他者の作業を壊す・横取りする。feature worktree・main worktree の外部の変更（未 commit の変更・外部の commit・branch の切り替え）はここに入れず、`issue-to-pr` の隔離（`isolate`・`accept`）で残して続ける（今までどおり） |
