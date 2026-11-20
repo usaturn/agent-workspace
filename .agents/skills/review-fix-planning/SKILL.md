@@ -24,7 +24,7 @@ TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_targe
 - JSONの `.review_dir` → `REVIEW_DIR`、`.repository` → `PR_REPO`、`.number` → `PR_NUMBER`、`.url` → `PR_URL`、`.target_root` → `TARGET_REPO_ROOT`。repoをディレクトリ名から独自に推測しない。helperは親の `TOPLEVEL` から使う。
 - 番号/URLは親main rootの `reviews/<owner>/<repo>/#<number>-*` だけを探索する。1件なら採用。無し（exit 8）は保存レビュー無し、複数（9）は完全パス一覧を報告し対象指定が不足したpermission障害とする。新規レビュー・修正を始めない。
 - 旧 `reviews/#<number>-*` / `public/reviews/#<number>-*` は利用者がそのパスを渡した場合だけ扱う。パスの識別・head branch不一致はexit 11で停止。
-- exit 10は対象外owner、3〜7は存在・アクセス・認証・API・親rootの障害。stderrと具体的な不足を報告する。API失敗を「PRが存在しない」にしない。exit 11 には、パスの識別の食い違いのほか、保存済み成果を照合できない場合を含む。対象は agy の実行記録と一致しない成果と、固定した PR 修正ループの run が却下した・受け付けていない成果である。そのディレクトリを計画の入力にせず、成果を手で変更・削除しない（固定 run の未受理成果を退避して再開するには、前の run の停止確定後に `pr-review-fix-loop` の次の run でレビュー起動前に `archive-rejected` を使う）。
+- exit 10は対象外owner、3〜7は存在・アクセス・認証・API・親rootの障害。stderrと具体的な不足を報告する。API失敗を「PRが存在しない」にしない。
 - `TARGET_REPO_ROOT` は親、確認済みpublic checkout、または他repoならnull。対象repositoryのroot/remoteを確認してから検証する。入力helperの成功はcommit/push/mergeの認可ではない。
 - 任意オプション: `hold-action=fix|skip`（通常入口ではHoldだけへの利用者の明示選択）、runnerのtemplateと `implement` / `self-review` / `fix-check` の割当。空欄は設定どおり、未指定を名指し・選択に作り替えない。役割CLIは `references/execution.md`。
 - pr-review-fix-loop から呼ばれた場合は、helper が返した `planning.hold_action` をその run の実効方針として Hold にだけ適用する。ループの既定 `skip` を利用者の明示選択と記録しない。保存値が null の旧 run は未選択のまま扱う。単独の通常入口では、未指定の Hold を `skip` に補わない。

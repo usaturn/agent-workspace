@@ -104,10 +104,6 @@ def classify(relpath: str) -> Route | None:
             _RUN_ID.fullmatch(run_id) and _CYCLE_DIR.fullmatch(cycle) and name.endswith(".json")
         ):
             return "pr-review-fix-loop"
-        case ("loop", "rejected", run_id, cycle, str()) if (
-            _RUN_ID.fullmatch(run_id) and _CYCLE_DIR.fullmatch(cycle) and name.endswith(".md")
-        ):
-            return "pr-review-fix-loop"
         case _:
             return None
 

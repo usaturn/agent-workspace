@@ -445,10 +445,6 @@ CLI からは指定できない。関数には redact の前の payload が渡�
 試行を進める event loop の中で同期に呼ぶので、短いローカル処理に限る。
 
 ``adapter_loader`` はテスト用に差し替えられる。既定は固定モジュールの loader。
-``run_id`` は、呼び出し側が起動の前に決めた batch の識別子（英数字で始まる 1 文字以上の ``[A-Za-z0-9_.-]``）。
-指定しなければ従来どおり新しい uuid4 の hex を使う。指定した値は ``Request.run_id`` と ``BatchResult.run_id``
-の両方に同じ値で入る。呼び出し側が成果の帰属を起動前に記録しておくためのもので、監査（``outside_changes``・
-``unprotected_changes``・``checkout_audit``）の内容と対象は変えない。
 run_workflow は外部 checkout の警告を含む完全な結果を返すが、自動保存は CLI の責務。
 
 停止を確認し、成果物を保存した後の回収は、個々の worktree を対象 repository から

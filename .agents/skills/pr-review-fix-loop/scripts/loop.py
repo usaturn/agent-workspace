@@ -21,7 +21,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -90,10 +89,6 @@ diagnostics = _load("pr_review_fix_loop_diagnostics", HELPER.with_name("diagnost
 
 
 target = _load("pr_review_fix_loop_review_target", ROOT / ".agents/scripts/review_target.py")
-# 固定した run の batch と保存成果の対応。通常入口（review_target --for-planning）と共有する
-source_identity = _load(
-    "pr_review_fix_loop_review_source_identity", ROOT / ".agents/scripts/review_source_identity.py"
-)
 records = _load("pr_review_fix_loop_review_records", ROOT / ".agents/scripts/review_records.py")
 findings = _load("pr_review_fix_loop_review_findings", ROOT / ".agents/scripts/review_findings.py")
 review_entry = _load("pr_review_fix_loop_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
@@ -413,8 +408,6 @@ class RerunPart(StrictModel):
     # 修復して再実行に載せた担当（既存の再実行に足した分を含む）
     repaired: list[str] = Field(default_factory=list[str])
     output_dir: str | None = None
-    # 起動の前に決めて保存した runner の run ID。成果の provenance の run_id と対応する
-    reserved_run_id: str | None = None
     started_at: str | None = None
     ended_at: str | None = None
     seconds: float | None = None
@@ -427,8 +420,6 @@ class RerunPart(StrictModel):
 class ReviewPart(StrictModel):
     mode: Literal["run", "reuse"]
     output_dir: str | None = None
-    # 起動の前に決めて保存した runner の run ID。成果の provenance の run_id と対応する
-    reserved_run_id: str | None = None
     comments_file: str | None = None
     started_at: str | None = None
     ended_at: str | None = None
@@ -603,19 +594,7 @@ def load_cycles(run_dir: Path) -> list[CycleRecord]:
 
 
 def save_cycle(run_dir: Path, cycle: CycleRecord) -> None:
-    """cycle を保存する。予約の無い run・part では起動前の run ID を書き足さない（旧 run を旧版で読める形に保つ）。"""
-    data: dict[str, Any] = cycle.model_dump(mode="json")
-    review = data.get("review")
-    if isinstance(review, dict):
-        review = cast(dict[str, Any], review)
-        parts: list[dict[str, Any]] = [review]
-        rerun = review.get("rerun")
-        if isinstance(rerun, dict):
-            parts.append(cast(dict[str, Any], rerun))
-        for part in parts:
-            if part.get("reserved_run_id") is None:
-                part.pop("reserved_run_id", None)
-    write_json(cycle_path(run_dir, cycle.cycle), data)
+    write_json(cycle_path(run_dir, cycle.cycle), cycle)
 
 
 def command(subcommand: str, *args: str) -> list[str]:
@@ -1095,14 +1074,11 @@ def history_matches_head(markdown: str, head: str) -> bool:
 def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reuse: bool = True) -> list[ReusedReview]:
     """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
 
-    agy の成果は対応する実行記録の runner 欄を照合する。固定した run の成果は、その run のサイクル記録で
-    受け付けたものだけを使う。未照合・不一致の agy 成果は再利用リストから省くだけでなく、
+    agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
     全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
     再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
     （司令塔の自己レビューなどはレビュアーの代わりにしない）。
-    reuse=False（fresh_review）は再利用こそしないが、agy 成果の未照合の検出は同じく行う。固定した run の
-    受け付けの照合は再利用するときだけ行い、そうでないときはレビュアーを起動して成果を置き換えさせる
-    （置き換えられなかったときは計画の直前の照合が止める）。
+    reuse=False（fresh_review）は再利用こそしないが、未照合成果の検出は同じく行う。
     """
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
@@ -1113,7 +1089,6 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
     if inspect is not None:
         inspect_agents = set(inspect.agents) | set(inspect.fallback)
     suffix = f"-{head[:12]}.json"
-    pinned = source_identity.pinned_batches(review_dir)
     found: list[ReusedReview] = []
     for path in sorted(folder.glob(f"*{suffix}")):
         review = review_dir / (path.name.removesuffix(suffix) + ".md")
@@ -1143,48 +1118,22 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
                 f"agy の保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
-        reviewer = cast(dict[str, Any], document["reviewer"])
-        provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
         if not reuse:
             continue
+        reviewer = cast(dict[str, Any], document["reviewer"])
         if reviewer.get("review_file") != review.name:
             continue
+        provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
         if provenance.get("role") != "inspect" or provenance.get("agent_id") not in inspect_agents:
             continue
-        blocks, has_invalid = findings.parse_execution_blocks(markdown)
-        if has_invalid or len(blocks) > 1:
-            continue
-        if blocks and (
-            blocks[0].get("reviewed_head") != head
-            or blocks[0].get("reviewer") != document.get("reviewer")
-            or blocks[0].get("timing") != document.get("timing")
-        ):
-            continue
-        review_sha256 = sha256_file(review)
-        findings_sha256 = sha256_file(path)
-        if (
-            source_identity.pinned_acceptance(
-                pinned, provenance.get("run_id"), review_sha256=review_sha256, findings_sha256=findings_sha256
-            )
-            is False
-        ):
-            raise LoopError(
-                4,
-                "reuse",
-                f"固定した run の保存済み成果 {path} は、その run のサイクル記録で受け付けられていない。"
-                "未照合の成果を計画へ渡さない。手で変更・削除しない。"
-                "同じ担当を残して新しい HEAD または --fresh-review で置き換えるか、"
-                "担当を外す場合はこの run を止めた後、次の run でレビューを起動する前に "
-                f"archive-rejected --run <次のrun_dir> --findings {path} で本文を履歴へ保全する",
-            )
         found.append(
             ReusedReview(
                 model=reviewer["model"],
                 runtime=reviewer["runtime"],
                 review_file=str(review),
-                review_sha256=review_sha256,
+                review_sha256=sha256_file(review),
                 findings_file=str(path),
-                findings_sha256=findings_sha256,
+                findings_sha256=sha256_file(path),
                 reviewed_head=head,
                 active_findings=len(cast(list[Any], document["findings"])),
             )
@@ -1497,15 +1446,6 @@ def verify_reviewer(
         if not history_matches_head(markdown, head):
             return reject("artifacts", "レビューファイルの最後の Review history の HEAD がサイクルの HEAD と違う")
         findings.check_pair(markdown, document)
-        blocks, has_invalid = findings.parse_execution_blocks(markdown)
-        if has_invalid or len(blocks) > 1:
-            return reject("artifacts", "レビューファイルの実行情報（pr-review:execution）の形式が不正")
-        if blocks and (
-            blocks[0].get("reviewed_head") != head
-            or blocks[0].get("reviewer") != document.get("reviewer")
-            or blocks[0].get("timing") != document.get("timing")
-        ):
-            return reject("artifacts", "レビューファイルの実行情報（pr-review:execution）が候補一覧と一致しない")
     except (OSError, ValueError) as error:
         return reject("artifacts", f"成果 2 件の検査に失敗した: {str(error)[:200]}")
     active = len(cast(list[Any], document["findings"]))
@@ -1825,13 +1765,8 @@ def start(
     }
 
 
-def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str, pinned: bool = True) -> None:
-    """保存済み成果の共通照合を実行し、違反時は finish --abort を案内して停止する。
-
-    agy の実行記録の照合に加え、固定した run が残した未受け付けの成果も、計画の全件収集へ渡す前に止める。
-    pinned=False は、cycle-begin でレビュアーを起動する前に agy の照合だけを行う場合（固定した run の
-    受け付けの照合は、計画へ進む直前と、再利用で計画へ進む cycle-begin で行う）。
-    """
+def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> None:
+    """保存済み agy 成果の共通照合を実行し、違反時は finish --abort を案内して停止する。"""
     try:
         review_identity.validate_saved_sources(
             Path(run.review_dir), repository=run.pr.repository, pr_number=run.pr.number, config=load_review_config(run)
@@ -1841,22 +1776,10 @@ def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str, pinned
             4,
             stage,
             f"保存済み agy 成果の共通照合に失敗した（{error}）",
-            next_command=command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"),
+            next_command=command(
+                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+            ),
         ) from error
-    if not pinned:
-        return
-    rejected = source_identity.rejected_pinned_artifact(Path(run.review_dir))
-    if rejected is not None:
-        raise LoopError(
-            4,
-            stage,
-            f"固定した run の保存済み成果 {rejected} は、その run のサイクル記録で受け付けられていない。"
-            "未照合の成果を計画へ渡さない。手で変更・削除しない。"
-            "同じ担当を残して新しい HEAD または --fresh-review で置き換えるか、"
-            "担当を外す場合はこの run を止めた後、次の run でレビューを起動する前に "
-            f"archive-rejected --run <次のrun_dir> --findings {rejected} で本文を履歴へ保全する",
-            next_command=command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"),
-        )
 
 
 def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
@@ -1892,21 +1815,18 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     if existing and existing[-1].planning is not None and existing[-1].planning.commit not in (None, pull.head_sha):
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
     reused: list[ReusedReview]
-    # fresh_review（再利用しない）でも、未照合の保存済み agy 成果が全件収集へ混ざらないよう同じ検査を通す。
-    # 固定した run の未受け付けの成果は、再利用で計画へ進む場合と、計画へ進む直前（review・repair）で止める。
-    # cycle-begin でレビュアーを起動する場合は、新しい HEAD で成果を置き換えられるよう、起動の前に止めない
-    _validate_saved_sources(run_dir, run, stage="reuse", pinned=False)
+    # fresh_review（再利用しない）でも、未照合の保存済み agy 成果が全件収集へ混ざらないよう同じ検査を通す
+    _validate_saved_sources(run_dir, run, stage="reuse")
     config = load_review_config(run)
     # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる
     reuse = not run.options.fresh_review and not (run.base_merge is not None and number == 1)
     try:
         reused = find_reusable(Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=reuse)
     except LoopError as error:
-        error.next_command = command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない")
+        error.next_command = command(
+            "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+        )
         raise
-    if reused:
-        # 再利用はレビュアーを起動せずに計画へ進む。計画担当が読む本文と対応する世代の成果を、すべて照合する
-        _validate_saved_sources(run_dir, run, stage="reuse")
     prior = _read_records(github, run)[1]
     cycle = CycleRecord(
         run_id=run.run_id,
@@ -2741,11 +2661,6 @@ def _review_batch(
         part.output_dir = str(output_dir)
         cycle.review.comments_file = str(comments_file)
         part.started_at = now()
-        # 実際に使う batch の run ID をこの時点で決めて保存する。成果が最初に保存されるより前なので、
-        # 後処理や照合の前に止まっても、保存された成果の provenance を固定した run のものと区別できる。
-        # 固定した run だけが予約を持ち、旧 run は従来どおり runner の既定の run ID を使う（記録の形も変えない）
-        reserved_run_id = uuid.uuid4().hex if run.pinned_review_tools else None
-        part.reserved_run_id = reserved_run_id
         save_cycle(run_dir, cycle)
         prompt = reviewer_prompt(
             tool_root=Path(run.tool_root),
@@ -2769,7 +2684,6 @@ def _review_batch(
                 adapter_loader=adapter_loader,
                 environment=child_environment(config, inspect_agents, run.env_overrides),
                 write_exceptions=review_write_exceptions(run),
-                run_id=reserved_run_id,
             )
         except (ConfigError, RunnerError) as error:
             if output_dir.exists():
@@ -2784,7 +2698,6 @@ def _review_batch(
             resource.state = "removed"
             resource.reason = f"runner が起動の前に拒否した（{type(error).__name__}）"
             part.output_dir = None
-            part.reserved_run_id = None
             part.started_at = None
             save_run(run_dir, run)
             save_cycle(run_dir, cycle)
@@ -3029,8 +2942,6 @@ def review(
             run_dir, run, cycle, cycle.review, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root
         )
         cycle.review.reviewers = entries
-        # 受け付けた成果と、この batch に対する次の状態（再実行・修復・停止）は、決定をすべて終えた
-        # 同じ保存で書く。ここで先に保存すると、直後に中断した再開が「この batch の判断は済み」と取り違える
         again = [
             entry
             for entry in entries
@@ -3120,12 +3031,10 @@ def review(
                     run.repaired_agents.append(target.agent)
             repair_pending = True
     if accepted and not pending and not repair_pending:
-        # 受け付けた成果と、この batch に対する次の状態（再実行・修復）を、計画へ進む条件を評価した後で
-        # 同じ保存で書く。記録を読み直す照合はこの保存を根拠にし、直後に中断しても再開が判断を落とさない
-        save_cycle(run_dir, cycle)
         try:
             _validate_saved_sources(run_dir, run, stage="review")
         except LoopError:
+            save_cycle(run_dir, cycle)
             save_run(run_dir, run)
             raise
         cycle.state = "planning"
@@ -3245,251 +3154,6 @@ def repair(run_dir: Path) -> dict[str, Any]:
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)
     raise _all_failed(run_dir, cycle.review.reviewers)
-
-
-def _require_real_dir(path: Path, label: str) -> Path:
-    if path.is_symlink():
-        raise LoopError(4, "archive", f"{label} に symlink は許可されない: {path}")
-    try:
-        st = path.lstat()
-    except OSError as error:
-        raise LoopError(4, "archive", f"{label} を開けない: {path}: {error}") from error
-    if not stat.S_ISDIR(st.st_mode):
-        raise LoopError(4, "archive", f"{label} がディレクトリではない: {path}")
-    return path
-
-
-def _cycle_batch_ids(cycle: CycleRecord) -> set[str]:
-    ids: set[str] = set()
-    for part in (cycle.review, cycle.review.rerun):
-        if part is None:
-            continue
-        if part.reserved_run_id:
-            ids.add(part.reserved_run_id)
-        if part.batch is not None and part.batch.run_id:
-            ids.add(part.batch.run_id)
-    return ids
-
-
-def _find_pinned_source_run(review_dir: Path, batch_run_id: str) -> tuple[Path, RunRecord, CycleRecord] | None:
-    root = loop_dir(review_dir)
-    if root.is_symlink() or not root.is_dir():
-        return None
-    for entry in sorted(root.iterdir()):
-        if entry.is_symlink() or not entry.is_dir():
-            continue
-        run_file = entry / "run.json"
-        if run_file.is_symlink() or not run_file.is_file():
-            continue
-        source_run = load_run(entry)
-        if source_run.pinned_review_tools is not True:
-            continue
-        for cycle in load_cycles(entry):
-            if batch_run_id in _cycle_batch_ids(cycle):
-                return entry, source_run, cycle
-    return None
-
-
-def archive_rejected(run_dir: Path, *, findings_file: Path) -> dict[str, Any]:
-    """停止確認済みの固定 run が残した未受理のレビュー本文 1 件を、新しい run でレビューを起動する前に保全する。"""
-    run = load_run(run_dir)
-    require_owner(run)
-    if run.state != "running" or run.result is not None:
-        raise LoopError(3, "state", f"run {run.run_id} は {run.state}。保全は実行中の新しい run で行う")
-    existing = load_cycles(run_dir)
-    if existing:
-        last = existing[-1]
-        if last.state == "planning" or (
-            last.state == "reviewing"
-            and (
-                last.review.output_dir is not None
-                or last.review.batch is not None
-                or last.review.reserved_run_id is not None
-                or last.review.rerun is not None
-                or last.review.repair is not None
-            )
-        ):
-            raise LoopError(
-                3, "state", "現在の run は既にレビューまたは計画を始めているため、未受理成果を保全できない"
-            )
-    if _has_started_repair(run) or any(resource.state == "created" for resource in run.resources):
-        raise LoopError(3, "state", "現在の run に進行中または未回収の資源があるため、保全できない")
-
-    review_dir = _require_real_dir(Path(run.review_dir), "レビューディレクトリ")
-    if len(review_dir.parents) < 4 or review_dir.parents[2].name != "reviews":
-        raise LoopError(5, "parent", f"レビューディレクトリの配置が不正です: {review_dir}")
-    parent = review_dir.parents[3]
-    _require_real_dir(parent, "親リポジトリ")
-    findings_dir = _require_real_dir(review_dir / "findings", "候補一覧ディレクトリ")
-    _require_real_dir(loop_dir(review_dir), "loop ディレクトリ")
-
-    if any(part == ".." for part in findings_file.parts):
-        raise LoopError(2, "arguments", f"--findings に '..' を含むパスは使えない: {findings_file}")
-    candidate = findings_file if findings_file.is_absolute() else Path.cwd() / findings_file
-    if candidate.is_symlink():
-        raise LoopError(4, "archive", f"symlink の候補一覧は保全の対象にしない: {findings_file}")
-    try:
-        candidate_parent = candidate.parent.resolve(strict=True)
-        findings_resolved = findings_dir.resolve(strict=True)
-    except OSError as error:
-        raise LoopError(4, "archive", f"候補一覧 {findings_file} を参照できない: {error}") from error
-    if candidate_parent != findings_resolved or candidate.suffix != ".json":
-        raise LoopError(4, "archive", f"候補一覧 {findings_file} は対象 PR の findings/ 直下の .json ではない")
-    target_findings = findings_dir / candidate.name
-    if target_findings.is_symlink():
-        raise LoopError(4, "archive", f"symlink の候補一覧は保全の対象にしない: {target_findings}")
-    try:
-        st = target_findings.lstat()
-    except OSError as error:
-        raise LoopError(4, "archive", f"候補一覧 {target_findings} を読めない: {error}") from error
-    if not stat.S_ISREG(st.st_mode):
-        raise LoopError(4, "archive", f"候補一覧 {target_findings} が通常ファイルではない")
-
-    with review_entry.workspace.review_save_lock(parent):
-        raw_doc = read_json(target_findings, stage="archive")
-        if not isinstance(raw_doc, dict):
-            raise LoopError(4, "archive", f"{target_findings} は候補一覧（kind=candidates）ではない")
-        document = cast(dict[str, Any], raw_doc)
-        if document.get("kind") != "candidates":
-            raise LoopError(4, "archive", f"{target_findings} は候補一覧（kind=candidates）ではない")
-        pr_info = document.get("pr")
-        if (
-            not isinstance(pr_info, dict)
-            or str(cast(dict[str, Any], pr_info).get("repository", "")).casefold() != run.pr.repository.casefold()
-            or cast(dict[str, Any], pr_info).get("number") != run.pr.number
-        ):
-            raise LoopError(
-                4, "archive", f"{target_findings} は対象 PR（{run.pr.repository} #{run.pr.number}）ではない"
-            )
-        reviewer = document.get("reviewer")
-        if not isinstance(reviewer, dict):
-            raise LoopError(4, "archive", f"{target_findings} に reviewer が無い")
-        reviewer_map = cast(dict[str, Any], reviewer)
-        review_path = source_identity._saved_review_markdown(review_dir, reviewer_map.get("review_file"))
-        if review_path is None:
-            raise LoopError(
-                4,
-                "archive",
-                f"{target_findings} が指すレビュー本文がレビューディレクトリ直下の通常ファイルとして存在しない",
-            )
-        reviewed_head = document.get("reviewed_head")
-        if (
-            not isinstance(reviewed_head, str)
-            or len(reviewed_head) < 12
-            or target_findings.name != f"{review_path.stem}-{reviewed_head[:12]}.json"
-        ):
-            raise LoopError(4, "archive", f"{target_findings.name} のファイル名が reviewed_head・本文と一致しない")
-        provenance = reviewer_map.get("provenance")
-        if not isinstance(provenance, dict):
-            raise LoopError(4, "archive", f"{target_findings} に reviewer.provenance が無い")
-        batch_run_id = cast(dict[str, Any], provenance).get("run_id")
-        if not isinstance(batch_run_id, str) or not batch_run_id.strip() or batch_run_id == "unknown":
-            raise LoopError(4, "archive", f"{target_findings} は固定 run の帰属（run_id）を持たないため対象外")
-
-        markdown = review_path.read_text(encoding="utf-8")
-        records_list = source_identity._load_run_outputs(review_dir)
-        if not source_identity._same_review_generation(
-            markdown, document, review_path=review_path, records=records_list
-        ):
-            raise LoopError(
-                4,
-                "archive",
-                f"レビュー本文 {review_path.name} は既に別の世代に置き換わっているため保全しない",
-            )
-
-        matched = _find_pinned_source_run(review_dir, batch_run_id)
-        if matched is None:
-            raise LoopError(4, "archive", f"{target_findings.name} に対応する固定した run の記録が見つからない")
-        _source_dir, source_run, source_cycle = matched
-        if source_run.run_id == run.run_id:
-            raise LoopError(3, "state", "現在の run 自身の成果は保全できない")
-        if (
-            source_run.pr.repository.casefold() != run.pr.repository.casefold()
-            or source_run.pr.number != run.pr.number
-        ):
-            raise LoopError(4, "archive", "別の PR の run に属する成果は保全できない")
-        if source_run.state not in ("ended", "abandoned"):
-            raise LoopError(
-                3,
-                "state",
-                f"元の run {source_run.run_id} はまだ停止確定・終了していない（state={source_run.state}）",
-            )
-        if _has_started_repair(source_run) or any(res.state == "created" for res in source_run.resources):
-            raise LoopError(
-                3,
-                "state",
-                f"元の run {source_run.run_id} に停止未確認の資源または修復が残っているため保全できない",
-            )
-
-        review_sha256 = sha256_file(review_path)
-        findings_sha256 = sha256_file(target_findings)
-        batches = source_identity.pinned_batches(review_dir)
-        acceptance = source_identity.pinned_acceptance(
-            batches, batch_run_id, review_sha256=review_sha256, findings_sha256=findings_sha256
-        )
-        if acceptance is not False:
-            raise LoopError(4, "archive", f"{target_findings.name} は未受理の固定 run 成果ではない")
-
-        current_dir = loop_dir(review_dir)
-        for part_name in ("rejected", source_run.run_id, f"cycle-{source_cycle.cycle}"):
-            current_dir = current_dir / part_name
-            if current_dir.is_symlink():
-                raise LoopError(4, "archive", f"保全先に symlink がある: {current_dir}")
-            if current_dir.exists():
-                if not current_dir.is_dir():
-                    raise LoopError(4, "archive", f"保全先がディレクトリではない: {current_dir}")
-            else:
-                current_dir.mkdir()
-        archived_path = current_dir / review_path.name
-        if archived_path.is_symlink():
-            raise LoopError(4, "archive", f"保全先 {archived_path} が既に存在するため上書きしない")
-        if archived_path.exists():
-            try:
-                archived_st = archived_path.lstat()
-                review_st = review_path.lstat()
-            except OSError as error:
-                raise LoopError(4, "archive", f"保全先 {archived_path} を参照できない: {error}") from error
-            if (
-                not stat.S_ISREG(archived_st.st_mode)
-                or not os.path.samestat(archived_st, review_st)
-                or sha256_file(archived_path) != review_sha256
-            ):
-                raise LoopError(4, "archive", f"保全先 {archived_path} が既に存在するため上書きしない")
-        else:
-            try:
-                os.link(review_path, archived_path)
-            except FileExistsError:
-                raise LoopError(4, "archive", f"保全先 {archived_path} が既に存在するため上書きしない") from None
-            if sha256_file(archived_path) != review_sha256:
-                archived_path.unlink(missing_ok=True)
-                raise LoopError(4, "archive", f"保全した本文のハッシュが一致しない: {archived_path}")
-        review_path.unlink()
-        run.notes.append(
-            f"{now()} archive-rejected: {review_path.name} ({target_findings.name}, source_run={source_run.run_id}) "
-            f"-> {archived_path}"
-        )
-        save_run(run_dir, run)
-
-    collect_records("archive_rejected", run_dir, run)
-    next_cmd = (
-        command("cycle-begin", "--run", str(run_dir))
-        if not existing or existing[-1].state == "ended"
-        else command("review", "--run", str(run_dir))
-    )
-    return {
-        "status": "ok",
-        "run_id": run.run_id,
-        "pr": run.pr.model_dump(mode="json"),
-        "source_run_id": source_run.run_id,
-        "source_cycle": source_cycle.cycle,
-        "batch_run_id": batch_run_id,
-        "findings_file": str(target_findings),
-        "findings_sha256": findings_sha256,
-        "original_review_file": str(review_path),
-        "archived_review_file": str(archived_path),
-        "review_sha256": review_sha256,
-        "next": next_cmd,
-    }
 
 
 def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> dict[str, Any]:
@@ -3885,12 +3549,6 @@ def parser() -> argparse.ArgumentParser:
     rescue.add_argument("--operator-confirmed-stopped", help="停止を確かめた事実（記録に残す）")
     repair_command = commands.add_parser("repair", help="提案された起動前の設定不足を修復する")
     repair_command.add_argument("--run", type=Path, required=True)
-    archive = commands.add_parser(
-        "archive-rejected",
-        help="停止確認済みの固定 run が残した未受理のレビュー本文 1 件を、新しい run でレビューを起動する前に保全する",
-    )
-    archive.add_argument("--run", type=Path, required=True)
-    archive.add_argument("--findings", type=Path, required=True, help="未受理の候補一覧 JSON のパス")
     return root
 
 
@@ -3945,8 +3603,6 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
         return repair(args.run.resolve())
     if name == "recover":
         return recover(args.run.resolve(), operator_confirmed_stopped=args.operator_confirmed_stopped)
-    if name == "archive-rejected":
-        return archive_rejected(args.run.resolve(), findings_file=args.findings)
     raise LoopError(2, "arguments", f"未対応のサブコマンド: {name}")
 
 

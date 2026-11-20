@@ -174,15 +174,6 @@ def validate_result(
     if not _history_matches_head(markdown, reviewed_head):
         raise ValueError("review history does not end at the reviewed head")
     findings.check_pair(markdown, document)
-    blocks, has_invalid = findings.parse_execution_blocks(markdown)
-    if has_invalid or len(blocks) > 1:
-        raise ValueError("review markdown contains invalid or duplicate pr-review:execution metadata")
-    if blocks and (
-        blocks[0].get("reviewed_head") != reviewed_head
-        or blocks[0].get("reviewer") != document.get("reviewer")
-        or blocks[0].get("timing") != document.get("timing")
-    ):
-        raise ValueError("review markdown pr-review:execution metadata does not match saved candidates")
     if payload.get("active_findings") != len(cast(list[Any], document["findings"])):
         raise ValueError("payload active_findings does not match the candidates")
     reviewer = payload.get("reviewer")
