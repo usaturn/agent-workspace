@@ -344,6 +344,7 @@ def run_workflow(
                 stdout_path=prep_stdout,
                 stderr_path=prep_stderr,
                 secrets=tuple(secrets),
+                common_dir=before.common_dir,
             )
         except Exception as error:
             return finished("launch_failed", preparation_diagnostic=classify_worktree_exception(error))

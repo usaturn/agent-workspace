@@ -42,6 +42,7 @@ from tools.agent_runner.worktree_git import (
     classify_preparation_stderr,
     classify_registration_stderr,
     is_race_failure,
+    is_race_stderr,
     retry_git,
 )
 from tools.agent_runner.worktree_git import (
@@ -238,6 +239,7 @@ async def prepare_worktree(
     stdout_path: Path,
     stderr_path: Path,
     secrets: tuple[str, ...] = (),
+    common_dir: Path | None = None,
 ) -> ProcessResult:
     """Supervise checkout and its helpers; retain partial directories and logs.
 
@@ -245,13 +247,24 @@ async def prepare_worktree(
     worker threads are used; deadline/cancellation and independent stop evidence
     have the same semantics as agent execution.
 
-    Retries ``git worktree add`` up to ``_RACE_ATTEMPTS`` total executions within
-    ``deadline_seconds`` only when ``execute`` returns a stop-confirmed non-zero
-    ``response_failed``, ``destination`` does not exist, and ``stderr_path``
-    (opened with ``O_NOFOLLOW``, up to 1 MiB) classifies as
-    ``registration_unreadable``. Before each retry, moves ``stdout_path`` and
-    ``stderr_path`` to ``<stem>.try-<k><suffix>`` without overwriting existing
-    files; cancels during the backoff sleep return ``interrupted``.
+    ``common_dir`` is the common directory of ``repository`` (the value of
+    ``git_common_dir``); when it is None, only ``registration_unreadable`` counts
+    as a race form.
+
+    Retries ``git worktree add`` up to ``worktree_git.ATTEMPTS`` total executions
+    only when ``execute`` returns a stop-confirmed non-zero ``response_failed``,
+    ``destination`` does not exist, and ``stderr_path`` (opened with
+    ``O_NOFOLLOW``, up to 1 MiB) shows a concurrent registration change: either
+    ``registration_unreadable`` (a registration another git is adding), or, given
+    ``common_dir``, ``Invalid path`` under ``<common dir>/worktrees`` or a failed
+    ``could not create directory`` of a path there (another git is removing one).
+    A retry for the removing form limits the retry window to
+    ``min(deadline_seconds, worktree_git.WINDOW_SECONDS from the start)`` and
+    never widens it again; a retry only for ``registration_unreadable`` keeps the
+    role deadline. Each execution, which writes, still receives the role's
+    remaining time. Before each retry, moves ``stdout_path`` and ``stderr_path`` to
+    ``<stem>.try-<k><suffix>`` without overwriting existing files; cancels during
+    the backoff sleep return ``interrupted``.
     """
     if re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit) is None:
         raise WorkspaceError(preparation_reason="revision_invalid")
@@ -279,6 +292,9 @@ async def prepare_worktree(
     cwd = repository.absolute()
     env = {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
     tries = 0
+    # A retry only for registration_unreadable keeps the role deadline; the
+    # removing form shortens it to the race window and never widens it again.
+    retry_until = deadline
     while True:
         tries += 1
         result = await execute(
@@ -296,9 +312,13 @@ async def prepare_worktree(
         if destination.exists() or destination.is_symlink():
             return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
         stderr_text = _read_preparation_stderr(stderr_path)
-        if stderr_text is None or classify_preparation_stderr(stderr_text) != "registration_unreadable":
+        if stderr_text is None:
             return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
-        delay = _next_race_delay(tries, deadline)
+        if classify_preparation_stderr(stderr_text) != "registration_unreadable":
+            if not is_race_stderr(stderr_text, repository.absolute(), common_dir):
+                return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
+            retry_until = min(retry_until, started + _RACE_WINDOW_SECONDS)
+        delay = _next_race_delay(tries, retry_until)
         if delay is None or _archive_logs_exist(stdout_path, stderr_path, tries):
             return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
         wait_until = time.monotonic() + delay
@@ -311,7 +331,7 @@ async def prepare_worktree(
             await asyncio.sleep(min(_RETRY_POLL_SECONDS, remaining_wait))
         if cancel.is_set():
             return ProcessResult("interrupted", None, True, time.monotonic() - started)
-        if destination.exists() or destination.is_symlink() or deadline - time.monotonic() <= 0:
+        if destination.exists() or destination.is_symlink() or retry_until - time.monotonic() <= 0:
             return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
         if not _archive_attempt_logs(stdout_path, stderr_path, tries):
             return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
@@ -433,10 +453,9 @@ def _list_registrations(repository: Path, until: float | None = None) -> bytes:
     def may_retry(result: subprocess.CompletedProcess[bytes], deadline: float) -> bool:
         return is_race_failure(result.stderr, repository, env=env, deadline=deadline)
 
-    try:
-        result = retry_git(run, may_retry, until=until)
-    except OSError, ValueError, subprocess.SubprocessError:
-        raise WorkspaceError("git_unavailable") from None
+    # _git turns both the initial launch failure/timeout and a retry's into
+    # WorkspaceError("git_unavailable"), so nothing here has to catch them again.
+    result = retry_git(run, may_retry, until=until)
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", errors="replace")
         raise WorkspaceError("git_unavailable", stderr_form=classify_registration_stderr(stderr))
