@@ -104,8 +104,8 @@ _BENIGN_QUOTED_LINES: tuple[tuple[PreparationReason | None, re.Pattern[str]], ..
 
 _RACE_PATH_SUFFIX: Final = "': No such file or directory"
 _RACE_PATH_PREFIXES: Final = (
-    "fatal: Invalid path '",
-    "fatal: could not create directory of '",
+    ("fatal: Invalid path '", True),
+    ("fatal: could not create directory of '", False),
 )
 
 
@@ -351,7 +351,7 @@ def registrations(git_root: Path, *, env: Environ, deadline: float) -> dict[str,
     return entries
 
 
-def _extract_race_worktree_path(text: str) -> str | None:
+def _extract_race_worktree_path(text: str) -> tuple[str, bool] | None:
     fatal_lines: list[str] = []
     for raw_line in text.split("\n"):
         stripped = raw_line.lstrip(" \t").rstrip(" \t\r")
@@ -363,7 +363,7 @@ def _extract_race_worktree_path(text: str) -> str | None:
     if len(fatal_lines) != 1:
         return None
     sole_fatal = fatal_lines[0]
-    for prefix in _RACE_PATH_PREFIXES:
+    for prefix, allow_worktrees_dir in _RACE_PATH_PREFIXES:
         if (
             len(sole_fatal) > len(prefix) + len(_RACE_PATH_SUFFIX)
             and sole_fatal.startswith(prefix)
@@ -374,7 +374,7 @@ def _extract_race_worktree_path(text: str) -> str | None:
                 return None
             if os.path.basename(path_text) in ("", ".", ".."):
                 return None
-            return path_text
+            return path_text, allow_worktrees_dir
     return None
 
 
@@ -383,9 +383,10 @@ def is_race_failure(stderr: bytes | str, git_root: Path, *, env: Environ, deadli
     text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
     if classify_registration_stderr(text) == "registration_unreadable":
         return True
-    path_text = _extract_race_worktree_path(text)
-    if path_text is None:
+    extracted = _extract_race_worktree_path(text)
+    if extracted is None:
         return False
+    path_text, allow_worktrees_dir = extracted
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return False
@@ -405,9 +406,11 @@ def is_race_failure(stderr: bytes | str, git_root: Path, *, env: Environ, deadli
     if not common_dir:
         return False
     resolved = Path(path_text) if os.path.isabs(path_text) else git_root / path_text
-    parent_real = os.path.realpath(os.path.dirname(os.fspath(resolved)))
+    resolved_str = os.fspath(resolved)
     expected_worktrees = os.path.realpath(os.path.join(common_dir, "worktrees"))
-    return parent_real == expected_worktrees
+    if os.path.realpath(os.path.dirname(resolved_str)) == expected_worktrees:
+        return True
+    return allow_worktrees_dir and os.path.realpath(resolved_str) == expected_worktrees
 
 
 def _is_absent(path: Path) -> bool:
