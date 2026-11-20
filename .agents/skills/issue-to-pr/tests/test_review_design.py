@@ -289,6 +289,10 @@ def test_unresolved_question_does_not_pass_the_gate(fx: Fixture) -> None:
         "reason": "Issue の作るもの 2",
         "reflected_in": "4 節",
     }
+    with pytest.raises(mod.ReviewInputError):  # 決め直しで新たに答えた問いを、停止の時点から Spec に反映していない
+        mod.decide(review_dir, fx.decisions([decision("D1", "adopt")], answers=[answered]))
+    assert not (review_dir / "redecision.json").exists()
+    fx.reflect()
     assert mod.decide(review_dir, fx.decisions([decision("D1", "adopt")], answers=[answered]))["next"] == "continue"
 
 
@@ -307,7 +311,7 @@ def test_recheck_runs_once_and_a_closed_gate_is_not_redecided(fx: Fixture) -> No
     assert sorted(path.name for path in mod.ledger_dir(fx.spec).iterdir()) == ["review-1", "review-2"]
 
 
-def test_spec_review_does_not_start_while_the_design_recheck_is_pending(fx: Fixture) -> None:
+def test_spec_review_does_not_start_while_the_design_gate_is_unresolved(fx: Fixture) -> None:
     first = fx.completed_review(completed("concerns", [concern("D1", "blocking")]))
     fx.reflect()
     assert mod.decide(first, fx.decisions([decision("D1", "adopt")]))["recheck"] is True
@@ -317,6 +321,11 @@ def test_spec_review_does_not_start_while_the_design_recheck_is_pending(fx: Fixt
         workflows={"issue": Workflow(assignments={"spec-review": Assignment(agents=["a"])})},
     )
     with pytest.raises(mod.ReviewInputError):
+        mod.review_spec.review(spec_config, fx.request(), fx.tmp / "spec-runner", adapter_loader=FakeAdapter())
+    assert not mod.review_spec.ledger_dir(fx.spec).exists()
+    second = fx.completed_review(completed("concerns", [concern("D1", "blocking")]))
+    assert mod.decide(second, fx.decisions([decision("D1", "needs_judgment")]))["next"] == "stop"
+    with pytest.raises(mod.ReviewInputError):  # 再確認の結果が stop のまま
         mod.review_spec.review(spec_config, fx.request(), fx.tmp / "spec-runner", adapter_loader=FakeAdapter())
     assert not mod.review_spec.ledger_dir(fx.spec).exists()
 

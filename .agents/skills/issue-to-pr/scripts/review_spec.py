@@ -1016,11 +1016,13 @@ def review(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    """Spec レビューを始める。設計の再確認が残っている間は始めない。再レビューは 1 回まで、同じ担当で行う。"""
+    """Spec レビューを始める。設計の門が閉じていない間は始めない。再レビューは 1 回まで、同じ担当で行う。"""
 
     def admit(spec_path: Path, assignment: Assignment) -> int:
-        if design_recheck_pending(spec_path):
-            raise ReviewInputError("a design recheck is still pending")
+        if design_gate_unresolved(spec_path):
+            raise ReviewInputError(
+                "the design review gate is not resolved: recheck is pending or the stop is redecided"
+            )
         ledger = ledger_dir(spec_path)
         round_ = next_round(ledger)
         current_sha256 = _sha256(_read_spec(spec_path))
@@ -1580,16 +1582,72 @@ def effective_decisions(review_dir: Path) -> dict[str, Any] | None:
     return None
 
 
-def design_recheck_pending(spec_path: Path) -> bool:
-    """設計レビュー（<stem>.design-review/）の最後の採否に recheck が残っていれば真を返す。"""
+def design_gate_unresolved(spec_path: Path) -> bool:
+    """設計レビュー（<stem>.design-review/）の門が閉じていないか（再確認が残っている、または止まったレビューを決め直していない）を返す。"""
     design_ledger = spec_path.parent / f"{spec_path.stem}{DESIGN_REVIEW_SUFFIX}"
     if design_ledger.is_symlink():
         raise ReviewInputError("the design review directory must not be a symbolic link")
     for review_dir in reversed(_reviews(design_ledger)):
         decisions = effective_decisions(review_dir)
         if decisions is not None:
-            return bool(decisions.get("recheck", False))
+            return decisions.get("next") == "stop" or bool(decisions.get("recheck", False))
     return False
+
+
+def stopped_decisions(review_dir: Path) -> dict[str, Any]:
+    """決め直しの基準にする、停止の時点の採否（decisions.json）を返す。"""
+    record: Any = _read(review_dir / "decisions.json")
+    if not isinstance(record, dict):
+        raise ReviewInputError("decisions.json must be a JSON object")
+    return cast(dict[str, Any], record)
+
+
+def adopted_ids(record: dict[str, Any] | None) -> set[str]:
+    """採否の記録で adopt だった指摘の識別子を返す。"""
+    if record is None:
+        return set()
+    entries = record.get("decisions")
+    if not isinstance(entries, list):
+        return set()
+    identifiers: set[str] = set()
+    for entry in cast(list[Any], entries):
+        if not isinstance(entry, dict):
+            continue
+        item = cast(dict[str, Any], entry)
+        if item.get("decision") == "adopt":
+            identifiers.add(str(item["id"]))
+    return identifiers
+
+
+def reflected_questions(record: dict[str, Any] | None) -> set[int]:
+    """採否の記録で反映先付きの answered だった問いの番号を返す（answers の欄が無ければ空）。"""
+    if record is None:
+        return set()
+    entries = record.get("answers")
+    if not isinstance(entries, list):
+        return set()
+    positions: set[int] = set()
+    for entry in cast(list[Any], entries):
+        if not isinstance(entry, dict):
+            continue
+        item = cast(dict[str, Any], entry)
+        if item.get("decision") == "answered" and item.get("reflected_in") is not None:
+            positions.add(int(item["question"]))
+    return positions
+
+
+def check_redecision_reflection(
+    newly_reflected: list[str],
+    stopped: dict[str, Any] | None,
+    reflected_sha256: str,
+) -> None:
+    """決め直しで新たに反映が要る項目があるとき、Spec が停止の時点の版から変わっていなければ拒否する。"""
+    if not newly_reflected or stopped is None:
+        return
+    baseline = stopped.get("reflected_spec_sha256")
+    if baseline is not None and baseline != reflected_sha256:
+        return
+    raise ReviewInputError("items newly adopted in a redecision are not reflected in the Spec")
 
 
 def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
@@ -1618,6 +1676,12 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     adopted = [decision.id for decision in decisions if decision.decision == "adopt"]
     if adopted and reflected_sha256 == request["spec_sha256"]:
         raise ReviewInputError("adopted findings are not reflected in the Spec")
+    stopped = stopped_decisions(review_dir) if is_redecision else None
+    check_redecision_reflection(
+        [identifier for identifier in adopted if identifier not in adopted_ids(stopped)],
+        stopped,
+        reflected_sha256,
+    )
     judgment = [decision.id for decision in decisions if decision.decision == "needs_judgment"]
     if is_redecision and judgment:
         raise ReviewInputError("redecision cannot leave any finding as needs_judgment")
