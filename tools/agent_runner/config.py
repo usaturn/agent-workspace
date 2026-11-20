@@ -41,15 +41,19 @@ MAX_DEPTH = 2
 
 
 def check_depth() -> int:
-    """Return the caller's depth; depths that cannot start and malformed values fail closed."""
+    """Return the caller's depth; reject disallowed or malformed values, including those beyond the int digit limit."""
     depth = os.environ.get("AGENT_RUNNER_DEPTH", "")
     if not depth:
         return 0
     if re.fullmatch(r"[0-9]+", depth) is None:
         raise ConfigError("nested_invocation")
-    if int(depth) >= MAX_DEPTH:
+    try:
+        caller_depth = int(depth)
+    except ValueError:
+        raise ConfigError("nested_invocation") from None
+    if caller_depth >= MAX_DEPTH:
         raise ConfigError("nested_invocation")
-    return int(depth)
+    return caller_depth
 
 
 def _read(path: Path) -> dict[str, object]:
