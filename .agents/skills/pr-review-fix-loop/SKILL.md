@@ -125,7 +125,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - 完了通知のあるランタイム（Claude Code の `run_in_background` など）は、`review` をバックグラウンドで実行し、終了コード付きの通知を待つ。
 - 完了通知の無いランタイム（Pi など）は、前景で実行する。期限は runner が守る。
-- stall は、`cycle-<n>.json` の `review.output_dir` の下のログの更新時刻で判定する。再実行の間（`review.rerun` があり、その `batch` が無い）は `review.rerun.output_dir` の下を見る（1 回目の出力は回収済み）。10 分間隔の確認で 2 回続けて変わらなければ stall を疑い、プロセスを止めずに利用者へ報告する。
+- stall は、`cycle-<n>.json` の `review.output_dir` の下のログの更新時刻で判定する。再実行の間（`review.rerun` があり、その `batch` が無い）は `review.rerun.output_dir` の下を見る（1 回目の出力は回収済み）。10 分間隔の確認で 2 回続けて変わらなければ stall を疑い、プロセスを止めずに利用者へ報告し、ターンを終えずに待ち続ける（期限は runner が守る。stall の報告を、利用者の応答を待つ停止にしない）。
 - 計画の工程はあなた自身の作業である。その中で起動する `run_roles.py` の待ち方は review-fix-planning に従う。
 
 ## 最終報告

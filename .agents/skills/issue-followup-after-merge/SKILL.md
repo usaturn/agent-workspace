@@ -8,7 +8,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 ## 1. 入口と委任の範囲
 
-通常の判断（追加変更が必要になった場合の設計判断や推奨案の選択、確認・記録の進め方）は、`issue-to-pr`（`.agents/skills/issue-to-pr/SKILL.md`）1 章の委任の範囲に従い、途中で確認を求めず最後まで進める。ただし、後述の停止条件・仕様の意味を変える判断・安全境界に当たるときは停止する。実在しない承認や検証結果を記録しない。
+通常の判断（追加変更が必要になった場合の設計判断や推奨案の選択、確認・記録の進め方）は、`issue-to-pr`（`.agents/skills/issue-to-pr/SKILL.md`）1 章の委任の範囲に従い、途中で確認を求めず最後まで進める。ただし、後述の停止条件・利用者に留保された判断（`issue-to-pr` 1 章）・安全境界に当たるときは停止する。実在しない承認や検証結果を記録しない。
 
 - **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`
 - **自然文の依頼:** 「#N は PR がマージ済みだが残作業がある。続きを進めて」などの依頼でも、モデルがこのスキルを選べる。そのときは `issue-to-pr` 1 章と同じく `--merge`・`--spec-review`・`--design-review` を補わない。
