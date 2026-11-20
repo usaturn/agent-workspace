@@ -278,10 +278,14 @@ def test_unlisted_registrations_keep_a_vanished_checkout_unauditable(
     before = snapshot_checkouts(repository)
     git(repository, "worktree", "remove", "--force", str(other))
 
-    def listing_fails(checkout: Path, *arguments: str, **options: float) -> bytes:
+    def listing_fails(
+        checkout: Path, *arguments: str, timeout: float = 10.0, raw: bool = False
+    ) -> bytes | subprocess.CompletedProcess[bytes]:
         if arguments[:2] == ("worktree", "list"):
             raise WorkspaceError()
-        return _git(checkout, *arguments, **options)
+        if raw:
+            return _git(checkout, *arguments, timeout=timeout, raw=True)
+        return _git(checkout, *arguments, timeout=timeout)
 
     monkeypatch.setattr(workspace, "_git", listing_fails)
     [finding] = workspace.audit_checkouts(before)
