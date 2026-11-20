@@ -1618,56 +1618,57 @@ def stopped_decisions(review_dir: Path) -> dict[str, Any]:
     return cast(dict[str, Any], record)
 
 
-def adopted_ids(record: dict[str, Any] | None) -> set[str]:
-    """採否の記録で adopt だった指摘の識別子を返す。"""
+def reflected_items(record: dict[str, Any] | None) -> set[tuple[str, ...]]:
+    """採否の記録で Spec に反映した内容の集合を返す。
+
+    指摘は `("finding", 識別子)`、問いは `("question", 番号, 答えの文, 反映先)`。反映先の無い答えと
+    理由だけの追記は含めない。
+    """
     if record is None:
         return set()
+    items: set[tuple[str, ...]] = set()
     entries = record.get("decisions")
-    if not isinstance(entries, list):
-        return set()
-    identifiers: set[str] = set()
-    for entry in cast(list[Any], entries):
-        if not isinstance(entry, dict):
-            continue
-        item = cast(dict[str, Any], entry)
-        if item.get("decision") == "adopt":
-            identifiers.add(str(item["id"]))
-    return identifiers
-
-
-def reflected_questions(record: dict[str, Any] | None) -> dict[int, tuple[str, str]]:
-    """採否の記録で反映先付きの answered だった問いの、番号ごとの（答えの文、反映先）を返す。"""
-    if record is None:
-        return {}
-    entries = record.get("answers")
-    if not isinstance(entries, list):
-        return {}
-    reflected: dict[int, tuple[str, str]] = {}
-    for entry in cast(list[Any], entries):
-        if not isinstance(entry, dict):
-            continue
-        item = cast(dict[str, Any], entry)
-        if item.get("decision") == "answered" and item.get("reflected_in") is not None:
-            reflected[int(item["question"])] = (str(item["answer"]), str(item["reflected_in"]))
-    return reflected
+    if isinstance(entries, list):
+        for entry in cast(list[Any], entries):
+            if not isinstance(entry, dict):
+                continue
+            item = cast(dict[str, Any], entry)
+            if item.get("decision") == "adopt":
+                items.add(("finding", str(item["id"])))
+    answers = record.get("answers")
+    if isinstance(answers, list):
+        for entry in cast(list[Any], answers):
+            if not isinstance(entry, dict):
+                continue
+            item = cast(dict[str, Any], entry)
+            if item.get("decision") == "answered" and item.get("reflected_in") is not None:
+                items.add(
+                    (
+                        "question",
+                        str(item["question"]),
+                        str(item["answer"]),
+                        str(item["reflected_in"]),
+                    )
+                )
+    return items
 
 
 def check_redecision_reflection(
-    newly_reflected: list[str],
+    current: dict[str, Any] | None,
     stopped: dict[str, Any] | None,
     reflected_sha256: str,
 ) -> None:
-    """決め直しで新たに反映が要る項目があるとき、Spec が停止の時点の版から変わっていなければ拒否する。
+    """決め直しで Spec に反映した内容が停止の時点から変わったのに、Spec が停止の時点の版のままなら拒否する。
 
-    新たに反映が要る項目は、新たに採用した指摘、新たに反映先付きで答えた問い、停止の時点で反映先付き
-    だった答えを変えた問い。理由だけの追記は含めない。
+    反映した内容は、採用した指摘と反映先付きで答えた問いの集合。集合を足した・外した・変えたのどれでも、
+    停止の時点の版（decisions.json の reflected_spec_sha256）から Spec が変わっていなければ拒否する。
     """
-    if not newly_reflected or stopped is None:
+    if stopped is None or reflected_items(current) == reflected_items(stopped):
         return
     baseline = stopped.get("reflected_spec_sha256")
     if baseline is not None and baseline != reflected_sha256:
         return
-    raise ReviewInputError("items newly adopted in a redecision are not reflected in the Spec")
+    raise ReviewInputError("the reflected items changed in a redecision but the Spec is the stopped version")
 
 
 def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
@@ -1698,7 +1699,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         raise ReviewInputError("adopted findings are not reflected in the Spec")
     stopped = stopped_decisions(review_dir) if is_redecision else None
     check_redecision_reflection(
-        [identifier for identifier in adopted if identifier not in adopted_ids(stopped)],
+        {"decisions": [decision.model_dump(mode="json") for decision in decisions]},
         stopped,
         reflected_sha256,
     )
