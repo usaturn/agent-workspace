@@ -4,7 +4,7 @@ Issue 対応やレビュー修正の途中で helper・worker が失敗したと
 
 ## 復旧してよい失敗
 
-controller 自身が組み立てた入力・引数・保存先・前処理の誤り、環境の一時的な失敗、担当の失敗、検証の失敗、または成否の分からない外部の操作が対象である。適用の範囲として、(d)(e) の具体的な手順はそれを参照するスキルの手順（今は `issue-to-pr` の Task の実装と検証）が定め、参照していない場面（レビュー修正ループのレビュアー・修正の担当など）の担当の失敗はそのスキルの手順に従う。(f) はどのスキルにも適用する（照合してから操作するだけで、既存の手順を緩めない）。
+controller 自身が組み立てた入力・引数・保存先・前処理の誤り、環境の一時的な失敗、担当の失敗、検証の失敗、または成否の分からない外部の操作が対象である。適用の範囲として、(d)(e) の具体的な手順はそれを参照するスキルの手順（今は `issue-to-pr` の設計レビュー・Spec レビュー・Task の実装と検証）が定め、参照していない場面（レビュー修正ループのレビュアー・修正の担当など）の担当の失敗はそのスキルの手順に従う。(f) はどのスキルにも適用する（照合してから操作するだけで、既存の手順を緩めない）。
 
 復旧してよい失敗は、次のどれかに当たるもの:
 
@@ -28,7 +28,7 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
 
   | 操作 | 照合 | 済んだと判断する状態 | 操作の前のままと判断して再実行してよい条件 |
   | --- | --- | --- | --- |
-  | push | `git ls-remote origin refs/heads/<branch>` | 先端が push した SHA | 先端が push の前の SHA のまま（同じ SHA の非 force の push は重ねても結果が変わらない） |
+  | push | `git ls-remote origin refs/heads/<branch>` | 先端が push した SHA | 先端が push の前の SHA のまま、または初めての push で ref が無いまま（同じ SHA の非 force の push は重ねても結果が変わらない） |
   | PR の作成 | `gh pr list --repo <repo> --head <branch> --state all --json number,url,state,baseRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository` | `isCrossRepository` が偽で、head のリポジトリ・branch・SHA と base が自分の操作と一致する open の PR がある | 一致する PR が無い（fork の同名 branch の PR は数えない） |
   | PR の本文の更新 | `gh pr view <PR> --repo <repo> --json body` | 本文が送った内容 | 本文が送る前の内容のまま |
   | マージ | `gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid` | `state` が `MERGED` で、`mergedAt` があり、`headRefOid` がこの run が検証した SHA（`finalize.py` に渡した HEAD）と同じ | 再実行しない（上の一般の表の「同じ操作を 1 回だけ実行し直す」の例外）。マージは `finalize.py` が行い、司令塔はその結果とこの照合に従う。`MERGED` でも `headRefOid` が違えば、この run の操作の成功とせず、観測した事実（マージ済みであること、HEAD が違うこと）とこの run の未確認の結果を分けて記録して止まる（再マージしない）。照合でも `MERGED` と分からなければ止まる |
@@ -69,7 +69,7 @@ controller 自身が組み立てた入力・引数・保存先・前処理の誤
 ## 上限
 
 - 同じ失敗とは、分類・対象（Task・検証の入口・操作）・失敗の要点（失敗した検査、エラーの種類）が同じものを指す。是正の前後で成果（通った検査、満たした受け入れ条件）が増えていないもの（無進捗）も同じ失敗として数える。
-- 失敗のたびに `issue_budget.py mark --event failure --failure-class reliability --signature <分類>:<対象>:<要点>` を残し、`show` の `retry_limit_reached` で上限を判断する。`signature` は改行を含まない 1 行にする。`<要点>` には自由記述の理由（`reasons`・ログの文）を入れず、有限の分類（runner の `state`、`verdict`、ruff の規則の ID、失敗したテストの ID など）を入れる。自由記述の理由は、改行を空白に置き換えた 1 行にして台帳・記録に書く（日本語はそのまま）。
+- 失敗のたびに `issue_budget.py mark --ledger <LEDGER> --event failure --failure-class reliability --signature <分類>:<対象>:<要点>` を残し、`show` の `retry_limit_reached` で上限を判断する。`signature` は改行を含まない 1 行にする。`<要点>` には自由記述の理由（`reasons`・ログの文）を入れず、有限の分類（runner の `state`、`verdict`、ruff の規則の ID、失敗したテストの ID など）を入れる。自由記述の理由は、改行を空白に置き換えた 1 行にして台帳・記録に書く（日本語はそのまま）。
 - 同じ helper の同じ失敗の是正は 1 回まで（Plan の再試行の上限、`issue_budget.py` の `retry_limit` と同じ）。
 - `--recover-from` は planning 1 つにつき 1 回。2 回目は helper が拒否する。
 - `rerequest` は依頼の連鎖（形式の再試行と依頼し直しでつながる記録）につき 1 回。依頼し直しを使った後の失敗には helper が `rerequestable` を付けず、`rerequest` は拒否する。
