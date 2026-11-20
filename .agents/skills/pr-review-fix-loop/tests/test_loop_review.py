@@ -1112,6 +1112,50 @@ def test_reviewer_rejected_after_runner_success_is_rerun_once(loop: Any, env: An
     assert registered_worktrees(env.parent) == [str(env.parent)]
 
 
+def test_interrupted_batch_save_keeps_the_rerun_that_resume_has_to_start(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一部だけ受け付けた batch を記録した直後に止まっても、再開した review が再実行を落とさない。
+
+    alpha は受け付け、beta は runner の成功後に payload を残さずに失敗する（同じサイクルで 1 回だけ再実行する）。
+    batch を最初に保存した直後に止め、再開した review が beta を起動し直し、置き換えてから計画へ進むことを確かめる。
+    """
+    run_dir = started_cycle(loop, env)
+    save_cycle = loop.save_cycle
+    interrupts: list[int] = []
+
+    def save_then_interrupt(target: Path, cycle: Any) -> None:
+        save_cycle(target, cycle)
+        if cycle.review.batch is not None and not interrupts:
+            interrupts.append(1)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(loop, "save_cycle", save_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "failed"}),
+            tmp_root=env.tmp_root,
+        )
+    monkeypatch.setattr(loop, "save_cycle", save_cycle)
+
+    stalled = read(run_dir / "cycle-1.json")
+    assert stalled["review"]["batch"]
+    assert stalled["review"]["rerun"]["agents"] == ["beta"]
+    assert stalled["review"]["rerun"]["batch"] is None
+
+    resumed = env.reviewers({"beta": "success"})
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=resumed, tmp_root=env.tmp_root)
+
+    # 再実行を落とさずに beta を起動し直し、置き換えた結果で計画へ進む
+    assert resumed.launched == ["beta"]
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["review"]["rerun"]["batch"]
+    assert cycle["state"] == "planning"
+    assert reviewed["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+
+
 def test_rerun_is_not_started_while_another_attempt_is_unconfirmed(
     loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -3005,8 +3005,8 @@ def review(
             run_dir, run, cycle, cycle.review, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root
         )
         cycle.review.reviewers = entries
-        # 受け付けた成果の記録を先に保存する。計画へ進む直前の照合は、この記録を根拠にする
-        save_cycle(run_dir, cycle)
+        # 受け付けた成果と、この batch に対する次の状態（再実行・修復・停止）は、決定をすべて終えた
+        # 同じ保存で書く。ここで先に保存すると、直後に中断した再開が「この batch の判断は済み」と取り違える
         again = [
             entry
             for entry in entries
@@ -3023,7 +3023,6 @@ def review(
         )
         rerun_entries = {entry.actual_agent: entry for entry in entries}
         cycle.review.reviewers = [rerun_entries.get(entry.actual_agent, entry) for entry in cycle.review.reviewers]
-        save_cycle(run_dir, cycle)
     else:
         # 前の review が照合で止まった（または停止未確認のまま held を保存する前に中断した）サイクルを再開する。
         # レビュアーは起動し直さず、保存済みの runner の結果で停止と照合をやり直す
@@ -3097,10 +3096,12 @@ def review(
                     run.repaired_agents.append(target.agent)
             repair_pending = True
     if accepted and not pending and not repair_pending:
+        # 受け付けた成果と、この batch に対する次の状態（再実行・修復）を、計画へ進む条件を評価した後で
+        # 同じ保存で書く。記録を読み直す照合はこの保存を根拠にし、直後に中断しても再開が判断を落とさない
+        save_cycle(run_dir, cycle)
         try:
             _validate_saved_sources(run_dir, run, stage="review")
         except LoopError:
-            save_cycle(run_dir, cycle)
             save_run(run_dir, run)
             raise
         cycle.state = "planning"
