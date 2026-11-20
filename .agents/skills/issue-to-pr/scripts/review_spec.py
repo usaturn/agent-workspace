@@ -1021,7 +1021,7 @@ def review(
     def admit(spec_path: Path, assignment: Assignment) -> int:
         if design_gate_unresolved(spec_path):
             raise ReviewInputError(
-                "the design review gate is not resolved: recheck is pending or the stop is redecided"
+                "the design review gate is not resolved: a recheck is pending or the stopped review is not redecided"
             )
         ledger = ledger_dir(spec_path)
         round_ = next_round(ledger)
