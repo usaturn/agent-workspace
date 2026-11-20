@@ -14,6 +14,8 @@ main worktree は呼び出し元の cwd ではなく、このスクリプト自�
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.util
 import os
 import re
 import shutil
@@ -21,8 +23,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any, Protocol, cast
 
 AGENTS_DIR = Path("tmp/agents")
 TOPIC_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -93,13 +96,42 @@ def _registered_repos(main_root: Path) -> list[Path]:
     return repos
 
 
+class _WorktreeGit(Protocol):
+    def retry_git[R: subprocess.CompletedProcess[Any]](
+        self,
+        run: Callable[[float | None], R],
+        may_retry: Callable[[R, float], bool],
+        *,
+        until: float | None = None,
+    ) -> R: ...
+
+    def retry_any(self, result: subprocess.CompletedProcess[Any], deadline: float) -> bool: ...
+
+
+@functools.cache
+def _worktree_git() -> _WorktreeGit:
+    path = Path(__file__).resolve().parents[2] / "tools" / "agent_runner" / "worktree_git.py"
+    spec = importlib.util.spec_from_file_location("worktree_git", path)
+    if spec is None or spec.loader is None:
+        raise AgentTmpError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return cast(_WorktreeGit, module)
+
+
 def _worktree_list(repo: Path) -> bytes:
-    try:
-        result = subprocess.run(
+    worktree_git = _worktree_git()
+
+    def run(timeout: float | None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
             ["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"],
             check=False,
             capture_output=True,
+            timeout=timeout,
         )
+
+    try:
+        result = worktree_git.retry_git(run, worktree_git.retry_any)
     except OSError as exc:
         raise AgentTmpError(f"cannot run git worktree list in {repo}: {exc}") from exc
     if result.returncode != 0:

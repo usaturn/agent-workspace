@@ -18,11 +18,11 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 
 class WorkspaceError(RuntimeError):
@@ -38,6 +38,7 @@ MODEL_SOURCES = {MODEL_SOURCE_CODEX, MODEL_SOURCE_EXPLICIT}
 REVIEW_FINDINGS_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "review_findings.py"
 # PR の解決と保存先の名前の規則。親リポジトリの .agents/scripts にある（Issue #483）
 REVIEW_TARGET_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "review_target.py"
+WORKTREE_GIT_SCRIPT = Path(__file__).resolve().parents[4] / "tools" / "agent_runner" / "worktree_git.py"
 STATE_VERSION_REPOSITORY = 6
 STATE_VERSION_TARGET = 7
 TARGET_KINDS = {"checkout", "clone"}
@@ -57,6 +58,40 @@ def _load_script(name: str, path: Path) -> ModuleType:
 def load_review_target() -> ModuleType:
     """review_target.py を一度だけ読み込む（TargetError の型を呼び出しの間で同じにする）。"""
     return _load_script("review_target", REVIEW_TARGET_SCRIPT)
+
+
+class _WorktreeGit(Protocol):
+    def retry_git[R: subprocess.CompletedProcess[Any]](
+        self,
+        run: Callable[[float | None], R],
+        may_retry: Callable[[R, float], bool],
+        *,
+        until: float | None = None,
+    ) -> R: ...
+
+    def retry_any(self, result: subprocess.CompletedProcess[Any], deadline: float) -> bool: ...
+
+    def add_guard(
+        self,
+        git_root: Path,
+        destination: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> Callable[[subprocess.CompletedProcess[Any], float], bool]: ...
+
+    def remove_guard(
+        self,
+        git_root: Path,
+        worktree: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> Callable[[subprocess.CompletedProcess[Any], float], bool]: ...
+
+
+@functools.cache
+def load_worktree_git() -> _WorktreeGit:
+    """worktree_git.py を一度だけ読み込む。"""
+    return cast(_WorktreeGit, _load_script("worktree_git", WORKTREE_GIT_SCRIPT))
 
 
 @contextmanager
@@ -532,13 +567,13 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
             with target_errors() as review_target:
                 review_target.clone_repository(clone, source, checkout_branch=False)
             require_review_commit(source, commit)
-            git(source, "worktree", "add", "--detach", str(worktree), commit)
+            add_detached_worktree(source, worktree, commit)
         else:
             source = checkout
             before = snapshot(source)
             with target_errors() as review_target:
                 review_target.fetch_pull_head(source, number, pr_head)
-            git(source, "worktree", "add", "--detach", str(worktree), commit)
+            add_detached_worktree(source, worktree, commit)
             if snapshot(source) != before:
                 raise WorkspaceError("creating the review worktree changed the target checkout")
         if current_pr_head(repository, number) != pr_head:
@@ -605,7 +640,7 @@ def create_from_repository(args: argparse.Namespace) -> dict[str, str | None]:
     )
 
     before = snapshot(repo)
-    git(repo, "worktree", "add", "--detach", str(worktree), commit)
+    add_detached_worktree(repo, worktree, commit)
 
     require_created_worktree(worktree, commit)
     if snapshot(repo) != before:
@@ -960,6 +995,70 @@ def read_only_git(repo: Path, *args: str) -> str:
     return result.stdout.decode("utf-8", errors="strict")
 
 
+def _read_only_worktree_list(repo: Path) -> str:
+    """List registered worktrees with GIT_OPTIONAL_LOCKS=0, retrying transient failures."""
+    worktree_git = load_worktree_git()
+    args = ("worktree", "list", "--porcelain", "-z")
+    environment = os.environ.copy()
+    environment["GIT_OPTIONAL_LOCKS"] = "0"
+
+    def run(timeout: float | None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=False,
+            capture_output=True,
+            env=environment,
+            timeout=timeout,
+        )
+
+    result = worktree_git.retry_git(run, worktree_git.retry_any)
+    if result.returncode:
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        raise WorkspaceError(f"git {' '.join(args)} failed: {message}")
+    return result.stdout.decode("utf-8", errors="strict")
+
+
+def _run_mutating_worktree_git(
+    repo: Path,
+    args: tuple[str, ...],
+    may_retry: Callable[[subprocess.CompletedProcess[bytes], float], bool],
+) -> None:
+    """Run a mutating worktree git command without timeout changes, retrying guarded races."""
+    worktree_git = load_worktree_git()
+
+    def run(_timeout: float | None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=False,
+            capture_output=True,
+        )
+
+    result = worktree_git.retry_git(run, may_retry)
+    if result.returncode:
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        raise WorkspaceError(f"git {' '.join(args)} failed: {message}")
+
+
+def add_detached_worktree(repo: Path, worktree: Path, commit: str) -> None:
+    """Create a detached worktree, retrying transient concurrent-registration failures."""
+    worktree_git = load_worktree_git()
+    _run_mutating_worktree_git(
+        repo,
+        ("worktree", "add", "--detach", str(worktree), commit),
+        worktree_git.add_guard(repo, worktree),
+    )
+
+
+def remove_review_worktree(target: Path, worktree: Path) -> None:
+    """Force-remove a review worktree, retrying transient concurrent-registration failures."""
+    worktree_git = load_worktree_git()
+    _run_mutating_worktree_git(
+        target,
+        ("worktree", "remove", "--force", str(worktree)),
+        worktree_git.remove_guard(target, worktree),
+    )
+
+
 def _has_hidden_tracked_index_entries(listed_files: str) -> bool:
     """Detect index flags that can hide modified tracked files from status."""
     return any(entry and (entry[0].islower() or entry[0] == "S") for entry in listed_files.split("\0"))
@@ -1106,7 +1205,7 @@ def _failed_stop_evidence(document: Mapping[str, Any], reason: str | None) -> di
 
 def _require_unregistered_worktree(worktree: Path, target: Path) -> None:
     """Even a locked or prunable registration blocks the absent-worktree exception."""
-    for field in read_only_git(target, "worktree", "list", "--porcelain", "-z").split("\0"):
+    for field in _read_only_worktree_list(target).split("\0"):
         if field.startswith("worktree ") and Path(field[len("worktree ") :]).resolve(strict=False) == worktree:
             raise WorkspaceError("absent session worktree is still registered with Git")
 
@@ -1116,7 +1215,7 @@ def _require_exclusive_session_clone(state: Mapping[str, Any], worktree: Path) -
     if state["version"] != STATE_VERSION_TARGET or state["target_kind"] != "clone":
         return
     target = session_target(state)
-    for field in read_only_git(target, "worktree", "list", "--porcelain", "-z").split("\0"):
+    for field in _read_only_worktree_list(target).split("\0"):
         if field.startswith("worktree "):
             registered = Path(field[len("worktree ") :]).resolve(strict=False)
             if registered not in {target, worktree}:
@@ -1371,7 +1470,7 @@ def cleanup(args: argparse.Namespace) -> dict[str, Any]:
             else delete_pinned_ref(target, pr_ref, state.get("pr_head", state["commit"]))
         )
         if worktree.exists():
-            git(target, "worktree", "remove", "--force", str(worktree))
+            remove_review_worktree(target, worktree)
         if worktree.exists():
             raise WorkspaceError(f"git did not remove the review worktree: {worktree}")
         shutil.rmtree(session_dir)

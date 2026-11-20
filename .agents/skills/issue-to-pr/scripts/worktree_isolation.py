@@ -27,6 +27,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.agent_runner.environ import literal_environ  # noqa: E402
+from tools.agent_runner.worktree_git import (  # noqa: E402
+    add_guard,
+    lock_guard,
+    retry_any,
+    retry_git,
+)
 
 LOCK_REASON = "agent-external: issue-to-pr isolated this worktree"
 LOCK_PREFIX = "agent-external:"
@@ -71,6 +77,10 @@ class _StageError(Exception):
         self.reason = reason
 
 
+def _git_env() -> dict[str, str]:
+    return {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
+
+
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
     """GIT_* の経路指定を除いた環境で git を呼ぶ（implement_task.py と同じ）。"""
     return subprocess.run(
@@ -78,7 +88,7 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
         capture_output=True,
         check=check,
         timeout=60,
-        env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
+        env=_git_env(),
     )
 
 
@@ -96,7 +106,7 @@ def check_branch(branch: str) -> None:
             capture_output=True,
             check=False,
             timeout=60,
-            env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
+            env=_git_env(),
         )
     except OSError, subprocess.SubprocessError:
         raise ValueError("branch must be a valid branch name") from None
@@ -106,7 +116,19 @@ def check_branch(branch: str) -> None:
 
 def list_worktrees(git_root: Path) -> list[WorktreeEntry]:
     """``git worktree list --porcelain -z`` を NUL 区切りで読む（改行を含むパス・ロックの理由を正しく扱う）。"""
-    raw = _git(git_root, "worktree", "list", "--porcelain", "-z").stdout
+    env = _git_env()
+    result = retry_git(
+        lambda remaining: subprocess.run(
+            ["git", "-C", str(git_root), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            check=False,
+            timeout=60 if remaining is None else min(60.0, remaining),
+            env=env,
+        ),
+        retry_any,
+    )
+    result.check_returncode()
+    raw = result.stdout
     entries: list[WorktreeEntry] = []
     for record in raw.split(b"\x00\x00"):
         path: Path | None = None
@@ -425,6 +447,21 @@ def _failure_result(
     }
 
 
+def _lock_worktree(git_root: Path, worktree: Path) -> None:
+    env = _git_env()
+    result = retry_git(
+        lambda _remaining: subprocess.run(
+            ["git", "-C", str(git_root), "worktree", "lock", "--reason", LOCK_REASON, "--", str(worktree)],
+            capture_output=True,
+            check=False,
+            timeout=60,
+            env=env,
+        ),
+        lock_guard(git_root, worktree, env=env),
+    )
+    result.check_returncode()
+
+
 def isolate(
     worktree: Path,
     adopted: str,
@@ -539,12 +576,23 @@ def isolate(
             new_worktree = reused
         else:
             new_worktree = _next_destination(worktree, entries)
-            _git(git_root, "worktree", "add", "--", str(new_worktree), branch)
+            env = _git_env()
+            add_result = retry_git(
+                lambda _remaining: subprocess.run(
+                    ["git", "-C", str(git_root), "worktree", "add", "--", str(new_worktree), branch],
+                    capture_output=True,
+                    check=False,
+                    timeout=60,
+                    env=env,
+                ),
+                add_guard(git_root, new_worktree, env=env),
+            )
+            add_result.check_returncode()
         stage = 7
         # 7 W を残す（agent-external: 以外のロックは 3 で拒否済み。既に agent-external: なら変えない）
         locked = False
         if current is not None and current.locked is None:
-            _git(git_root, "worktree", "lock", "--reason", LOCK_REASON, "--", str(worktree))
+            _lock_worktree(git_root, worktree)
             locked = True
         stage = 8
         # 8 確認

@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
 
 from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.models import Attempt, BatchResult, Result  # noqa: E402
+from tools.agent_runner.worktree_git import retry_any, retry_git  # noqa: E402
 
 ATTEMPT = re.compile(r"attempt-(?P<number>[1-9][0-9]*)")
 
@@ -77,12 +78,26 @@ def common_dir(repository: Path) -> Path | None:
 
 
 def registered(repository: Path) -> set[str]:
-    output = git(repository, "worktree", "list", "--porcelain", "-z")
-    if output is None:
+    env = {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
+
+    def _run(remaining: float | None) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            ["git", "-C", str(repository), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            check=False,
+            timeout=60 if remaining is None else min(60.0, remaining),
+            env=env,
+        )
+
+    try:
+        result = retry_git(_run, retry_any)
+    except OSError, ValueError, subprocess.SubprocessError:
+        raise CleanupInputError("git cannot be executed") from None
+    if result.returncode != 0:
         raise CleanupInputError("registered worktrees cannot be read")
     return {
         os.path.realpath(os.fsdecode(field[len(b"worktree ") :]))
-        for field in output.split(b"\x00")
+        for field in result.stdout.split(b"\x00")
         if field.startswith(b"worktree ")
     }
 

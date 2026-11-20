@@ -7,6 +7,8 @@ from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
+from tools.agent_runner.worktree_git import PreparationReason as PreparationReason
+
 Runtime = Literal["claude-code", "devin", "pi", "codex", "cursor", "agy"]
 ResultShape = Literal["json", "text"]
 State = Literal[
@@ -59,18 +61,6 @@ CollectionReason = Literal[
 CollectionTerminal = Literal["success", "error", "other", "ambiguous", "absent", "unreadable"]
 
 PreparationStage = Literal["attempt_directory", "worktree"]
-# 準備失敗の有限分類。パス・stderr 本文・秘密・例外文は値にしない。
-PreparationReason = Literal[
-    "destination_exists",
-    "destination_invalid",
-    "already_registered",
-    "lock_held",
-    "permission_denied",
-    "revision_invalid",
-    "launch_failed",
-    "registration_unreadable",
-    "unknown",
-]
 
 
 def _identifier(value: object) -> object:
