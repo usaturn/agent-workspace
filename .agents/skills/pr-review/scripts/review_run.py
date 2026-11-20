@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,110 @@ workspace = _workspace()
 records = workspace._load_script("review_records", ROOT / ".agents/scripts/review_records.py")
 record = workspace._load_script("review_run_record", Path(__file__).with_name("review_run_record.py"))
 FAILURES = (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError)
+TOOL_COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
+
+
+class ReviewToolChanged(workspace.WorkspaceError):
+    """固定したレビュー用 checkout の版が、prepare の時点から変わった。"""
+
+
+def failure_fields(error: BaseException) -> dict[str, str]:
+    return {"reason_code": "review_tool_changed"} if isinstance(error, ReviewToolChanged) else {}
+
+
+def review_tools_fields(value: Mapping[str, str] | None) -> dict[str, Any]:
+    return {"review_tools": dict(value)} if value is not None else {}
+
+
+def _startup_root() -> Path:
+    """helper 自身の checkout と起動 cwd が同じ場所を指すことを確かめる。"""
+    try:
+        root = Path(ROOT).resolve(strict=True)
+        cwd = Path.cwd().resolve(strict=True)
+    except OSError as error:
+        raise ReviewToolChanged(f"cannot read the review tool checkout: {error}") from error
+    if cwd != root:
+        raise ReviewToolChanged(f"run the review helper from its own checkout: {root} != {cwd}")
+    return root
+
+
+def _tracked_tool_changes(root: Path, commit: str) -> bool:
+    """index と作業ツリーを commit と比べ、追跡差分の有無を返す。"""
+    for argv in (
+        ["git", "-C", str(root), "diff", "--quiet", "--no-ext-diff", commit, "--"],
+        ["git", "-C", str(root), "diff", "--quiet", "--cached", "--no-ext-diff", commit, "--"],
+    ):
+        result = subprocess.run(argv, check=False, capture_output=True, text=True)
+        if result.returncode == 1:
+            return True
+        if result.returncode:
+            raise ReviewToolChanged(f"cannot inspect the review tool checkout {root}: {result.stderr.strip()}")
+    return False
+
+
+def verify_review_tools(root: Path, commit: str) -> None:
+    """完全な commit と HEAD の一致、index と作業ツリーを含む追跡差分なしを読み取りだけで確かめる。"""
+    if TOOL_COMMIT_PATTERN.fullmatch(commit) is None:
+        raise ReviewToolChanged(f"review tool commit must be a full Git commit: {commit}")
+    try:
+        checkout = Path(root).resolve(strict=True)
+    except OSError as error:
+        raise ReviewToolChanged(f"cannot read the review tool checkout {root}: {error}") from error
+    try:
+        top = Path(str(workspace.git(checkout, "rev-parse", "--show-toplevel"))).resolve(strict=True)
+        head = str(workspace.git(checkout, "rev-parse", "--verify", "HEAD^{commit}"))
+        target = str(workspace.git(checkout, "rev-parse", "--verify", f"{commit}^{{commit}}"))
+    except (OSError, workspace.WorkspaceError) as error:
+        raise ReviewToolChanged(f"cannot read the review tool checkout {checkout}: {error}") from error
+    if top != checkout:
+        raise ReviewToolChanged(f"review tool checkout {checkout} is not a Git worktree root")
+    if head != commit or target != commit:
+        raise ReviewToolChanged(f"review tool checkout {checkout} is not at {commit}: HEAD is {head}")
+    if _tracked_tool_changes(checkout, commit):
+        raise ReviewToolChanged(f"review tool checkout {checkout} has tracked changes")
+
+
+def startup_review_tools(commit: str) -> dict[str, str]:
+    """起動 checkout を指定 commit に固定し、後段へ渡す値を返す。"""
+    root = _startup_root()
+    verify_review_tools(root, commit)
+    return {"commit": commit, "worktree": str(root)}
+
+
+def requested_review_tools(args: argparse.Namespace) -> dict[str, str] | None:
+    commit = getattr(args, "tool_commit", None)
+    if commit is None:
+        return None
+    if not getattr(args, "request", None):
+        raise workspace.WorkspaceError("--tool-commit requires the runner's --request")
+    return startup_review_tools(commit)
+
+
+def saved_review_tools(context: Mapping[str, Any]) -> dict[str, str] | None:
+    value = context.get("review_tools")
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise workspace.WorkspaceError("state review_tools must be an object")
+    data = cast(Mapping[str, object], value)
+    commit, worktree = data.get("commit"), data.get("worktree")
+    if not isinstance(commit, str) or not isinstance(worktree, str) or not worktree:
+        raise workspace.WorkspaceError("state review_tools is missing its commit or worktree")
+    return {"commit": commit, "worktree": worktree}
+
+
+def verify_saved_review_tools(args: argparse.Namespace, context: Mapping[str, Any]) -> dict[str, str] | None:
+    """state に保存した固定値を使い、呼び出し側による上書きを拒否する。"""
+    if getattr(args, "tool_commit", None) is not None:
+        raise workspace.WorkspaceError("--tool-commit cannot override the version saved in the state")
+    saved = saved_review_tools(context)
+    if saved is None:
+        return None
+    root = _startup_root()
+    if not Path(saved["worktree"]).is_absolute() or Path(saved["worktree"]) != root:
+        raise ReviewToolChanged(f"review helper is running from {root}, not the pinned checkout {saved['worktree']}")
+    verify_review_tools(root, saved["commit"])
+    return saved
 
 
 def read_json(path: Path) -> Any:
@@ -211,6 +316,7 @@ def helper_write_exceptions(
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     started_at, started_monotonic = utc_now(), time.monotonic()
     binding = request_binding(args.request)
+    review_tools = requested_review_tools(args)
     session_id = "unknown"
     if args.runtime == "agy":
         observed = observed_agy_identity(args.request, args.model_name)
@@ -282,6 +388,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         return {
             **result_fields(None),
             **binding,
+            **review_tools_fields(review_tools),
             "status": "failed",
             "reason": str(error),
             "repository": target["repository"],
@@ -304,6 +411,8 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             "run_record": PurePosixPath(record_path.relative_to(parent)).as_posix(),
         }
         state["run_context"] = context
+        if review_tools is not None:
+            context["review_tools"] = review_tools
         workspace.write_json(state_file, state)
         base_ref = target["base_ref"]
         # Keep the base private to this owned worktree, including during concurrent reviews.
@@ -365,6 +474,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         return {
             **result_fields(state),
             **binding,
+            **review_tools_fields(review_tools),
             "status": "failed",
             "reason": str(error),
             "repository": target["repository"],
@@ -388,6 +498,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     return {
         **session,
         **binding,
+        **review_tools_fields(review_tools),
         "status": "prepared",
         "repository": target["repository"],
         "pr_number": target["number"],
@@ -413,7 +524,7 @@ def retained_paths(state: dict[str, Any]) -> dict[str, str]:
 
 def result_fields(state: dict[str, Any] | None = None) -> dict[str, Any]:
     context = (state or {}).get("run_context", {})
-    return {
+    fields: dict[str, Any] = {
         "schema_version": 1,
         **context.get("binding", dict.fromkeys(BINDING_KEYS, "unknown")),
         "repository": (state or {}).get("pr_repo"),
@@ -428,6 +539,10 @@ def result_fields(state: dict[str, Any] | None = None) -> dict[str, Any]:
         "retained_paths": None,
         "reason": None,
     }
+    saved = context.get("review_tools")
+    if isinstance(saved, Mapping):
+        fields["review_tools"] = dict(cast(Mapping[str, str], saved))
+    return fields
 
 
 def complete(args: argparse.Namespace) -> dict[str, Any]:
@@ -443,6 +558,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
     stage = "complete"
     save_started: float | None = None
     try:
+        verify_saved_review_tools(args, context)
         request_path = context["request_path"]
         if request_path is not None and (
             workspace.file_digest(Path(request_path)) != context["request_sha256"]
@@ -450,7 +566,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
         ):
             raise workspace.WorkspaceError("request binding changed during review")
         if hashlib.sha256((ROOT / SKILL_PATH).read_bytes()).hexdigest() != context["skill"]["sha256"]:
-            raise workspace.WorkspaceError("loaded review skill changed during review")
+            raise ReviewToolChanged("loaded review skill changed during review")
         draft = Path(state["draft"])
         markdown = draft.read_text(encoding="utf-8")
         findings, _destination = workspace.findings_artifact_paths(
@@ -510,6 +626,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             "reason": str(error),
             "state_file": args.state,
             "retained_paths": retained_paths(state),
+            **failure_fields(error),
             **record_fields(record_path, record_error or located),
         }
     save_seconds = time.monotonic() - save_started
@@ -574,6 +691,7 @@ def parser() -> argparse.ArgumentParser:
     start.add_argument("--runtime", required=True, choices=PREPARE_RUNTIMES)
     start.add_argument("--model-name")
     start.add_argument("--request")
+    start.add_argument("--tool-commit")
     start.add_argument("--review-commit")
     start.add_argument("--source-root")
     start.add_argument("--records-comments")
@@ -585,6 +703,7 @@ def parser() -> argparse.ArgumentParser:
     failure = commands.add_parser("fail")
     failure.add_argument("--state")
     failure.add_argument("--request")
+    failure.add_argument("--tool-commit")
     failure.add_argument("--reason", required=True)
     runner = commands.add_parser("attach-runner", help="ランナーの result.json の観測値を実行記録に結び付ける")
     runner.add_argument("--result", required=True, type=Path)
@@ -707,7 +826,17 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "state", None):
             parent, state = workspace.load_state(args.state)
         if args.command == "fail":
-            result = {**result_fields(state), "status": "failed", "reason": args.reason}
+            verified = (
+                verify_saved_review_tools(args, cast(dict[str, Any], state.get("run_context") or {}))
+                if state is not None
+                else requested_review_tools(args)
+            )
+            result = {
+                **result_fields(state),
+                "status": "failed",
+                "reason": args.reason,
+                **review_tools_fields(verified),
+            }
             if args.request:
                 result.update(request_binding(args.request))
             if parent is not None and state is not None:
@@ -715,7 +844,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = args.handler(args)
     except FAILURES as error:
-        result = {**result_fields(state), "status": "failed", "reason": str(error)}
+        result = {**result_fields(state), "status": "failed", "reason": str(error), **failure_fields(error)}
         if getattr(args, "request", None):
             try:
                 result.update(request_binding(args.request))
