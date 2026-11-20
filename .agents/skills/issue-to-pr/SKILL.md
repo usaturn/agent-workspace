@@ -115,7 +115,7 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
      --state "$STATE" [--resume-state "$PRIOR_STATE"] -- "$INPUT"
    ```
 
-   `survey` が終了コード 2 を返したら、標準出力の `error` を読む。API・Git の一時的な失敗（ネットワーク、API の 5xx・rate limit、接続・応答のタイムアウト）なら、間をおいて、同じ `STATE_SESSION` の中の新しい `--state` のパスで 1 回だけ実行し直す（`survey` は既にあるパスを上書きしない）。この run が組み立てた入力の誤りなら、`.agents/recoverable-failures.md` の (a) として直して実行し直す。それ以外の拒否、または実行し直しても終了コード 2 なら、判定できないまま進めず理由を報告して止まる（競合を判定できないまま進むと、他者の作業を横取りしうる。`STATE` が未作成で `STATE_SESSION` が空なら `agent_tmp.py rm` で削除し、何か残っていれば完全パスを報告する）。終了コード 0 のときは、上から最初に当たった `route` に従う。
+   `survey` が終了コード 2 を返したら、標準出力の `error` を読む。API・Git の一時的な失敗（ネットワーク、API の 5xx・rate limit、接続・応答のタイムアウト）なら、間をおいて、同じ `STATE_SESSION` の中の新しい `--state` のパスで 1 回だけ実行し直す（`survey` は既にあるパスを上書きしない）。実行し直したら `STATE` をその新しいパスにし、以降の工程（下の `route` の表の報告、`followup` の引き継ぎの `recheck`・`finish`）はそれを使う（失敗した最初のパスには state が書かれていない）。この run が組み立てた入力の誤りなら、`.agents/recoverable-failures.md` の (a) として直して実行し直す。それ以外の拒否、または実行し直しても終了コード 2 なら、判定できないまま進めず理由を報告して止まる（競合を判定できないまま進むと、他者の作業を横取りしうる。`STATE` が未作成で `STATE_SESSION` が空なら `agent_tmp.py rm` で削除し、何か残っていれば完全パスを報告する）。終了コード 0 のときは、上から最初に当たった `route` に従う。
 
    | `route` | 次の操作 |
    | --- | --- |
