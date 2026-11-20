@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -44,6 +45,13 @@ from tools.agent_runner.diagnostics import valid_preparation_diagnostic  # noqa:
 from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
+from tools.agent_runner.worktree_git import (  # noqa: E402
+    WINDOW_SECONDS,
+    is_race_failure,
+    remove_guard,
+    retry_any,
+    retry_git,
+)
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -317,6 +325,10 @@ def compose_prompt(request: TaskRequest) -> str:
 # --- git ----------------------------------------------------------------------------------------------------------
 
 
+def _git_env() -> dict[str, str]:
+    return {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
+
+
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
     """GIT_* の経路指定を除いた環境で git を呼ぶ（tools.agent_runner.workspace と同じ）。"""
     return subprocess.run(
@@ -324,7 +336,7 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
         capture_output=True,
         check=check,
         timeout=60,
-        env={key: value for key, value in literal_environ().items() if not key.startswith("GIT_")},
+        env=_git_env(),
     )
 
 
@@ -943,10 +955,40 @@ def accept(run_dir: Path) -> dict[str, Any]:
 
 
 def _registered(repository: Path) -> set[str]:
-    output = _git(repository, "worktree", "list", "--porcelain", "-z").stdout
+    env = _git_env()
+    result = retry_git(
+        lambda remaining: subprocess.run(
+            ["git", "-C", str(repository), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            check=False,
+            timeout=60 if remaining is None else min(60.0, remaining),
+            env=env,
+        ),
+        retry_any,
+    )
+    result.check_returncode()
+    output = result.stdout
     return {
         os.fsdecode(field[len(b"worktree ") :]) for field in output.split(b"\x00") if field.startswith(b"worktree ")
     }
+
+
+def _remove_worktree(repository: Path, path: str) -> tuple[subprocess.CompletedProcess[bytes], bool]:
+    env = _git_env()
+    result = retry_git(
+        lambda _remaining: subprocess.run(
+            ["git", "-C", str(repository), "worktree", "remove", "--", path],
+            capture_output=True,
+            check=False,
+            timeout=60,
+            env=env,
+        ),
+        remove_guard(repository, Path(path), env=env),
+    )
+    race = result.returncode != 0 and is_race_failure(
+        result.stderr, repository, env=env, deadline=time.monotonic() + WINDOW_SECONDS
+    )
+    return result, race
 
 
 def cleanup(run_dir: Path) -> dict[str, Any]:
@@ -1072,8 +1114,19 @@ def remove_attempts(repository: Path, batch: BatchResult) -> CleanupRecord:
                 continue
             if kept is not None:
                 preserved.append(kept)
-            if _git(repository, "worktree", "remove", "--", path, check=False).returncode == 0:
+            remove_result, race_failure = _remove_worktree(repository, path)
+            if remove_result.returncode == 0:
                 removed.append(path)
+            elif race_failure:
+                retained.append(
+                    {
+                        "path": path,
+                        "reason": (
+                            "git worktree remove failed while another git was changing worktree registrations;"
+                            " check the worktree by hand"
+                        ),
+                    }
+                )
             else:
                 retained.append(
                     {"path": path, "reason": "git worktree remove refused (uncommitted or untracked files)"}
