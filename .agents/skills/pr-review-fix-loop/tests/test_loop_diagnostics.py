@@ -218,6 +218,24 @@ def test_unsaved_diagnostic_preserves_logs_and_detaches_only_owned_worktrees(loo
     assert stderr_path.exists()
 
 
+def test_unclassified_failure_keeps_logs_for_the_user(loop: Any, env: Any) -> None:
+    # 原因を分類できなかった失敗のログを回収で消す変更を検出する。
+    run_dir = started_cycle(loop, env)
+    adapter = MixedReviewers(
+        env.reviewers({"alpha": "success"}),
+        {"beta": {"stderr": "Error: Operation canceled by user\n"}},
+    )
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    beta = next(entry for entry in loop.load_cycles(run_dir)[-1].review.reviewers if entry.actual_agent == "beta")
+    assert [attempt.cause for attempt in read_diagnostic(loop, beta).attempts] == ["unknown"]
+    (resource,) = loop.load_run(run_dir).resources
+    assert resource.state == "retained" and Path(resource.path).exists()
+    assert resource.path in reviewed["retained"]
+    finished = loop.finish(run_dir, abort="external: テスト")
+    assert finished["lock_released"] is True
+    assert resource.path in finished["retained"] and Path(resource.path).exists()
+
+
 def test_rerun_keeps_the_replaced_request_diagnostic(loop: Any, env: Any) -> None:
     # 再実行の同名保存で最初の payload 却下の証跡が上書きされる欠陥を防ぐ。
     run_dir = started_cycle(loop, env)
@@ -482,7 +500,7 @@ def test_preparation_failure_with_auth_path_and_canary_survives_cleanup(
     hook.chmod(0o755)
     adapter = MixedReviewers(
         env.reviewers({}),
-        {"beta": {"stderr": "unrecognized cli exit 128\n", "exit": 128}},
+        {"beta": {"stderr": "connection refused\n", "exit": 128}},
     )
     with pytest.raises(loop.LoopError) as error:
         loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=auth_tmp)
@@ -497,7 +515,7 @@ def test_preparation_failure_with_auth_path_and_canary_survives_cleanup(
     assert prep_attempt.preparation_diagnostic == PreparationDiagnostic(stage="worktree", reason="already_registered")
     assert cli_attempt.agent_id == "beta"
     assert cli_attempt.exit_code == 128
-    assert cli_attempt.cause == "unknown"
+    assert cli_attempt.cause == "connection"
     assert cli_attempt.preparation_diagnostic is None
     assert loop.main(["review", "--run", str(run_dir)]) == 6
     controller = capsys.readouterr().out
