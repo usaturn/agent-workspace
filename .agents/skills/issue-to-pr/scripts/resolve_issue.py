@@ -1,15 +1,17 @@
-"""Resolve an open GitHub Issue and the issue-to-pr arguments without modifying Git or GitHub state."""
+"""Git や GitHub の状態を変えずに、open な Issue と issue-to-pr の引数（--base BRANCH など）を解決する。"""
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from types import ModuleType
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -17,6 +19,19 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.workspace import Entry, Registry, WorkspaceError, load_registry, which  # noqa: E402
+
+
+def _load_module(name: str, path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # pydantic のモデルが型を解決できるように、実行前に登録する。
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+base_info: Any = _load_module("issue_to_pr_base_info_for_resolve_issue", Path(__file__).with_name("base_info.py"))
 
 ISSUE_URL = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/issues/([1-9][0-9]*)/?")
 REPO_REF = re.compile(r"([A-Za-z0-9-]+/[A-Za-z0-9._-]+)#([1-9][0-9]*)")
@@ -29,9 +44,10 @@ NUMBER = re.compile(r"#([1-9][0-9]*)")
 # （review_spec.py check が検査する）。design_review は設計レビューの担当（review_design.py check が検査する）。
 # ここでは語の並び（どの語がどのオプションの値か）
 # だけを決める。新しい引数はこの表に足す
-Kind = Literal["merge", "loop", "implement", "spec_review", "design_review"]
+Kind = Literal["merge", "loop", "implement", "spec_review", "design_review", "base"]
 OPTIONS: dict[str, Kind] = {
     "--merge": "merge",
+    "--base": "base",
     "--max-cycles": "loop",
     "--hold-action": "loop",
     "--assign": "loop",
@@ -40,8 +56,8 @@ OPTIONS: dict[str, Kind] = {
     "--spec-review": "spec_review",
     "--design-review": "design_review",
 }
-# 値を 1 つだけ取り、重複を拒否する種類（担当の指定）
-SINGLE_VALUE_KINDS: frozenset[Kind] = frozenset({"implement", "spec_review", "design_review"})
+# 値を 1 つだけ取り、重複を拒否する種類（担当と base の指定）
+SINGLE_VALUE_KINDS: frozenset[Kind] = frozenset({"implement", "spec_review", "design_review", "base"})
 # 起動したときの cwd を基準に絶対パスにするオプション（引数はシェルを通らないので ~ も展開する）
 PATH_OPTIONS = frozenset({"--template"})
 # start にはあるが issue-to-pr では受け付けないオプションと、その理由
@@ -73,15 +89,15 @@ class ParsedInput(BaseModel):
     implement: str | None
     spec_review: str | None
     design_review: str | None
+    base: str | None
 
 
 def parse_input(text: str, cwd: Path) -> ParsedInput:
     """利用者が書いた引数の文字列を、Issue の参照・ループ用オプションの列と、
-    --implement・--spec-review・--design-review の値に分ける。
+    --implement・--spec-review・--design-review・--base BRANCH の値に分ける。
 
     ループ用オプションは書いた順のまま返す（--opt=value は 2 語に分け、パスは絶対パスにする）。
-    --merge が無ければ loop_args は None。--implement・--spec-review・--design-review は、
-    位置に関係なくループ用オプションに入れない。
+    --merge が無ければ loop_args は None。担当と base の指定は位置に関係なくループ用オプションに入れない。
     """
     try:
         words = shlex.split(text)
@@ -131,12 +147,16 @@ def parse_input(text: str, cwd: Path) -> ParsedInput:
         raise ValueError(f"{loop_args[0]} などのループ用オプションは、--merge と一緒のときだけ指定できます")
     if len(references) != 1:
         raise ValueError(f"Issue を 1 つだけ指定してください（指定された語: {references or 'なし'}）")
+    base = single_values.get("--base", [None])[0]
+    if base is not None:
+        base_info.validate_branch(base)
     return ParsedInput(
         reference=references[0],
         loop_args=loop_args if merge else None,
         implement=single_values.get("--implement", [None])[0],
         spec_review=single_values.get("--spec-review", [None])[0],
         design_review=single_values.get("--design-review", [None])[0],
+        base=base,
     )
 
 
@@ -198,7 +218,8 @@ def main() -> int:
         "input",
         help="利用者が書いた引数の先頭から、Issue の参照とオプションのうち最後のものまでを書かれたまま切り出した"
         "文字列（後ろに続く自然文は含めない）。Issue は URL、owner/repo#N、<name>#N、現在の checkout の #N。"
-        "オプションは --implement AGENT、--spec-review AGENT、--design-review AGENT と、--merge とループ用オプション。"
+        "オプションは --implement AGENT、--spec-review AGENT、--design-review AGENT、--base BRANCH と、"
+        "--merge とループ用オプション。"
         "- で始まりうるので、前に -- を置いて渡す",
     )
     args = parser.parse_args()
@@ -211,11 +232,12 @@ def main() -> int:
             "implement": parsed.implement,
             "spec_review": parsed.spec_review,
             "design_review": parsed.design_review,
+            "base": parsed.base,
         }
     except ValidationError:
         print("issue-to-pr: GitHub 応答の形式が不正です", file=sys.stderr)
         return 2
-    except (ValueError, OSError, subprocess.TimeoutExpired, WorkspaceError) as exc:
+    except (ValueError, OSError, subprocess.TimeoutExpired, WorkspaceError, base_info.ToolError) as exc:
         print(f"issue-to-pr: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(payload, ensure_ascii=False))
