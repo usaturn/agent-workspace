@@ -697,11 +697,11 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    | `stopped` | 停止。`stop_reason` を書く。`finalize.py` が `merged: true` の `stopped` を返した場合は、マージ済みであることを分けて書く。`base-conflict.md` の条件に当たれば、取り込んで新しい run で続ける（base-conflict.md 1 節の上限まで。6 に従う） | 結果のとおり |
    | ループのエラー（`lock_held`、全レビュアーの失敗、資源の停止を確認できない など） | 停止。ループの `stage`・`reason`・`next` と、残した資源の完全パスを書く | していない |
 
-   **マージ後の作業:** finalize が `merged: true` を返した run（`no_fix_needed`、またはマージ後の後続処理の失敗による `stopped`）だけ、5 章の実行記録の投稿と、ボードの子では claim の解放を終えた後、最終報告の前に行う。6 で新しい run を始めた場合も、最後の run の `finish` の後に行う。無人実行（`claude -p`・SDK）でも、司令塔が次の順に 1 回ずつ行う。
+   **マージ後の作業:** finalize が `merged: true` を返した run（`no_fix_needed`、またはマージ後の後続処理の失敗による `stopped`）だけ、5 章の実行記録の投稿と、ボードの子では claim の解放を終えた後、最終報告の前に行う。6 で新しい run を始めた場合も、最後の run の `finish` の後に行う。無人実行（`claude -p`・SDK）でも、司令塔が以下の作業を上から順に 1 回ずつ行う。
 
-   1. Jev の照合の検証: `.agents/skills/jev-proposal/references/reconcile.md` に従う。
-   2. Issue 候補の選別: `.agents/skills/issue-followup-after-merge/SKILL.md` の「Issue 候補の選別」を経路 `merge` で行う（結果の PR への投稿を含む。報告は同節の 6 に従う）。
-   3. Jev 活用提案書の作成: `.agents/skills/jev-proposal/SKILL.md` に従い、今回マージした PR の提案書を、解決した Issue とまとめて 1 本作る。
+   - Jev の照合の検証: `.agents/skills/jev-proposal/references/reconcile.md` に従う。
+   - Issue 候補の選別: `.agents/skills/issue-followup-after-merge/SKILL.md` の「Issue 候補の選別」を経路 `merge` で行う（結果の PR への投稿を含む。報告は同節の 6 に従う）。
+   - Jev 活用提案書の作成: `.agents/skills/jev-proposal/SKILL.md` に従い、今回マージした PR の提案書を、解決した Issue とまとめて 1 本作る。
 
    どれも補助の作業である。行えない・失敗した・上限に達したときは、その作業を飛ばすか途中で終え、理由を最終報告に書いて次の作業へ進む。元の run の結果（outcome・停止の理由・ペイン名）は変えず、停止条件にも close の条件にも入れない。利用者に尋ねず、実行記録を投稿し直さない。
 
