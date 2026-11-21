@@ -96,9 +96,43 @@ def _text(output: bytes) -> str:
     return os.fsdecode(output.rstrip(b"\n"))
 
 
+def _encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def display_name(text: str) -> str:
+    """UTF-8 で書けない名前を報告用に変換する。パスや branch の照合には使わない。"""
+    if _encodable(text):
+        return text
+    try:
+        return os.fsencode(text).decode("utf-8", "backslashreplace")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _displayable(value: object) -> Any:
+    if isinstance(value, str):
+        return display_name(value)
+    if isinstance(value, dict):
+        return {_displayable(key): _displayable(item) for key, item in cast(dict[object, object], value).items()}
+    if isinstance(value, (list, tuple)):
+        return [_displayable(item) for item in cast(Sequence[object], value)]
+    return value
+
+
 def check_branch(branch: str) -> None:
-    """``git check-ref-format --branch`` に通らない branch 名は ValueError。"""
-    if not branch or branch.startswith("-") or "\x00" in branch or any(character.isspace() for character in branch):
+    """UTF-8 で書けないか、``git check-ref-format --branch`` に通らない branch 名は ValueError。"""
+    if (
+        not branch
+        or not _encodable(branch)
+        or branch.startswith("-")
+        or "\x00" in branch
+        or any(character.isspace() for character in branch)
+    ):
         raise ValueError("branch must be a valid branch name")
     try:
         result = subprocess.run(
@@ -281,7 +315,7 @@ def _check_checkout(worktree: Path, git_root: Path, entries: list[WorktreeEntry]
 
 def _reusable_destination(worktree: Path, adopted: str, branch: str, entry: WorktreeEntry) -> bool:
     """前の隔離の試みで作った D を使い直せるか（Spec 5.2 の 3）。条件に合わなければ使い直さない。"""
-    if os.path.realpath(entry.path.parent) != os.path.realpath(worktree.parent):
+    if not _encodable(str(entry.path)) or os.path.realpath(entry.path.parent) != os.path.realpath(worktree.parent):
         return False
     prefix = f"{worktree.name}-"
     if not entry.path.name.startswith(prefix):
@@ -379,6 +413,7 @@ def _rewrite_plans(session: Path, worktree: Path, destination: Path) -> None:
     if issue is None or repository is None:
         return
     target = os.path.realpath(worktree)
+    rewrites: list[tuple[Path, dict[str, Any]]] = []
     for sibling in sorted(session.parent.glob(f"issue-{issue}-implement.*")):
         sibling_plan = sibling / "plan.json"
         if not sibling_plan.is_file():
@@ -387,9 +422,19 @@ def _rewrite_plans(session: Path, worktree: Path, destination: Path) -> None:
         if data.get("repository") != repository or data.get("issue") != issue:
             continue
         current = data.get("worktree")
-        if not isinstance(current, str) or os.path.realpath(current) != target:
+        if not isinstance(current, str):
+            continue
+        try:
+            if os.path.realpath(current) != target:
+                continue
+        except UnicodeEncodeError:
+            # ファイルシステムで表現できないパスは W を指さない。
             continue
         data["worktree"] = str(destination)
+        rewrites.append((sibling_plan, data))
+    if any(not _encodable(json.dumps(data, ensure_ascii=False, indent=2)) for _, data in rewrites):
+        raise _StageError(10, "plan.json could not be written")
+    for sibling_plan, data in rewrites:
         _write_json_atomic(sibling_plan, data)
 
 
@@ -430,21 +475,23 @@ def _failure_result(
     tip: str | None = None
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         tip = _ref_tip(git_root, f"refs/heads/{branch}")
-    return {
-        "status": "failed",
-        "isolated": False,
-        "stage": stage,
-        "reason": reason,
-        "worktree": str(worktree),
-        "adopted": adopted,
-        "branch": branch,
-        "previous_head": head_obs,
-        "previous_branch": branch_obs,
-        "previous_locked": locked,
-        "branch_tip": tip,
-        "refs": refs,
-        "new_worktree": str(new_worktree) if new_worktree is not None else None,
-    }
+    return _displayable(
+        {
+            "status": "failed",
+            "isolated": False,
+            "stage": stage,
+            "reason": reason,
+            "worktree": str(worktree),
+            "adopted": adopted,
+            "branch": branch,
+            "previous_head": head_obs,
+            "previous_branch": branch_obs,
+            "previous_locked": locked,
+            "branch_tip": tip,
+            "refs": refs,
+            "new_worktree": str(new_worktree) if new_worktree is not None else None,
+        }
+    )
 
 
 def _lock_worktree(git_root: Path, worktree: Path) -> None:
@@ -487,6 +534,8 @@ def isolate(
     removed = False
     stage = 0
     try:
+        if not _encodable(str(worktree)):
+            raise _StageError(0, "worktree path cannot be written as UTF-8")
         entries = list_worktrees(git_root)
         entry = _check_checkout(worktree, git_root, entries)
         removed = entry is None
@@ -618,12 +667,19 @@ def isolate(
             "adopted": adopted,
             "branch": branch,
             "previous_head": head_obs,
-            "previous_branch": branch_obs,
+            "previous_branch": display_name(branch_obs) if branch_obs is not None else None,
             "branch_tip": tip,
-            "external_commits": external,
+            "external_commits": (
+                {
+                    group: [{**item, "paths": [display_name(path) for path in item["paths"]]} for item in commits]
+                    for group, commits in external.items()
+                }
+                if external is not None
+                else None
+            ),
             "diverged": diverged,
-            "dirty_paths": dirty,
-            "overlapping_paths": overlap,
+            "dirty_paths": [display_name(path) for path in dirty],
+            "overlapping_paths": [display_name(path) for path in overlap] if overlap is not None else None,
             "refs": refs,
             "locked": locked,
         }
