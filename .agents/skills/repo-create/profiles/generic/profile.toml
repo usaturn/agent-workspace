@@ -1,0 +1,3 @@
+description = "汎用の開発リポジトリ"
+verify = "./scripts/verify.sh"
+base = ""
