@@ -532,6 +532,16 @@ def test_repaired_trailing_comma_reaches_decide_and_rereview(fx: Fixture) -> Non
     assert mod.decide(Path(second["review_dir"]), fx.decisions([]))["next"] == "plan"
 
 
+def test_interrupted_repair_is_not_read_as_completed(fx: Fixture) -> None:
+    summary, review_dir = fx.repairable_review(finding("S1", "important"))
+    (review_dir / "candidate.json").write_bytes(fx.candidate(summary).read_bytes())
+    (review_dir / "repair.json").write_text('{"reason": "末尾カンマ', encoding="utf-8")
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    with pytest.raises(mod.ReviewInputError):
+        mod.decide(review_dir, fx.decisions([adopt("S1")]))
+    assert not (review_dir / "decisions.json").exists()
+
+
 def test_repair_refuses_a_changed_finding(fx: Fixture) -> None:
     summary, review_dir = fx.repairable_review(finding("S1", "minor"))
 

@@ -8,7 +8,8 @@ rerequest は Spec 変更失敗を同じ依頼・担当・回・未使用と照�
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。next が stop のレビューは
 同じディレクトリに対して 1 回だけ（needs_judgment 無しで）決め直し（redecision.json）を記録できる。
-close は runner の停止を確かめて外部レビューの記録を閉じる。cleanup は記録を変えずに runner を片付ける。
+close は runner の停止を確かめて外部レビューの記録を閉じるか、読めない整形記録を退避する。
+cleanup は記録を変えずに runner を片付ける。
 記録は Spec の隣の <stem>.spec-review/review-<k>/ に置き、消さない。
 """
 
@@ -343,20 +344,33 @@ def _reviews(ledger: Path) -> list[Path]:
     return [path for _, path in _indexed(ledger)]
 
 
+class _UnreadableJSON(ReviewInputError):
+    """通常ファイルの読み取りエラーとは区別して、壊れた JSON だけを退避できるようにする。"""
+
+
 def _read(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise _UnreadableJSON(f"{path.name} is not readable JSON") from None
 
 
 def _write_new(path: Path, data: object) -> None:
-    """記録は上書きしない（既にあれば FileExistsError）。"""
-    with path.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    _write_new_bytes(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def _write_new_bytes(path: Path, data: bytes) -> None:
-    """バイト列の記録も上書きしない。"""
-    with path.open("xb") as stream:
-        stream.write(data)
+    """書き終えた記録だけを公開する。既存の記録があれば FileExistsError。"""
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        temporary.unlink()
 
 
 def _now() -> str:
@@ -1514,6 +1528,20 @@ def _verified_candidate(
     return result, normalization
 
 
+def _read_repair(path: Path) -> Any:
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ReviewInputError("repair.json must be a regular file")
+    return _read(path)
+
+
+def _keep_record(path: Path, tag: str) -> str:
+    """使わなくなった記録を、上書きせず別の名前で残す。"""
+    kept = path.with_name(f"{path.stem}.{tag}-{uuid.uuid4().hex}{path.suffix}")
+    os.link(path, kept, follow_symlinks=False)
+    os.unlink(path)
+    return kept.name
+
+
 def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
     """review.json と、あれば repair.json の差し替えを照合した実効の状態と結果。崩れていれば ReviewInputError。"""
     request = _request_of(review_dir)
@@ -1529,12 +1557,15 @@ def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
         return "completed", result
     if record["state"] != "failed":
         raise ReviewInputError("the review has an unknown state")
-    repair_path = review_dir / "repair.json"
-    if not (repair_path.exists() or repair_path.is_symlink()):
+    try:
+        raw_repair: Any = _read_repair(review_dir / "repair.json")
+    except FileNotFoundError:
         return "failed", None
-    if repair_path.is_symlink() or not repair_path.is_file():
-        raise ReviewInputError("repair.json must be a regular file")
-    repair_record: dict[str, Any] = _read(repair_path)
+    except _UnreadableJSON:
+        raise ReviewInputError("repair.json is not readable: run repair again") from None
+    if not isinstance(raw_repair, dict):
+        raise ReviewInputError("repair.json must be a JSON object")
+    repair_record = cast(dict[str, Any], raw_repair)
     if repair_record.get("by") != "controller":
         raise ReviewInputError("repair.json was not written by the controller")
     response_record = record.get("response")
@@ -1611,7 +1642,14 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
         raise ReviewInputError("this review cannot be repaired")
     repair_path = review_dir / "repair.json"
     candidate_target = review_dir / "candidate.json"
-    if any(path.exists() or path.is_symlink() for path in (repair_path, candidate_target)):
+    broken_repair = False
+    try:
+        _read_repair(repair_path)
+    except FileNotFoundError:
+        pass
+    except _UnreadableJSON:
+        broken_repair = True
+    else:
         raise ReviewInputError("this review already has a repaired candidate")
     reviews = _reviews(ledger_dir(Path(request["request"]["spec_path"])))
     if not reviews or review_dir.resolve() != reviews[-1].resolve():
@@ -1634,7 +1672,25 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
     if _sha256(_read_spec(Path(request["request"]["spec_path"]))) != request["spec_sha256"]:
         raise ReviewInputError("the Spec changed after the review")
     _check_repository(Path(request["request"]["repository"]), request["request"]["revision"])
-    _write_new_bytes(candidate_target, candidate_bytes)
+    reused_candidate = replace_candidate = False
+    try:
+        candidate_mode = candidate_target.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(candidate_mode):
+            raise ReviewInputError("candidate.json must be a regular file")
+        with candidate_target.open("rb") as stream:
+            reused_candidate = stream.read(len(candidate_bytes) + 1) == candidate_bytes
+        replace_candidate = not reused_candidate
+
+    replaced: list[str] = []
+    if broken_repair:
+        replaced.append(_keep_record(repair_path, "broken"))
+    if replace_candidate:
+        replaced.append(_keep_record(candidate_target, "orphan"))
+    if not reused_candidate:
+        _write_new_bytes(candidate_target, candidate_bytes)
     _write_new(
         repair_path,
         {
@@ -1643,6 +1699,7 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
             "normalization": normalization,
             "response_sha256": _sha256(response_bytes),
             "candidate_sha256": _sha256(candidate_bytes),
+            "replaced": replaced,
             "created_at": _now(),
         },
     )
@@ -1887,8 +1944,6 @@ def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
         raw: Any = _read(review_path)
     except FileNotFoundError:
         return "no_result", None
-    except json.JSONDecodeError, UnicodeDecodeError:
-        raise ReviewInputError("review.json is not readable") from None
     if not isinstance(raw, dict) or "batch" not in raw:
         raise ReviewInputError("review.json has no batch field")
     record = cast(dict[str, Any], raw)
@@ -1899,6 +1954,17 @@ def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
             return "unconfirmed_stop", BatchResult.model_validate_json(json.dumps(record["batch"])).run_id
         except ValidationError:
             raise ReviewInputError("the review batch is not readable") from None
+    if (
+        review_path.parent.parent.name.endswith(SPEC_REVIEW.suffix)
+        and record.get("state") == "failed"
+        and record.get("recovery") == "repairable"
+    ):
+        try:
+            _read_repair(review_path.with_name("repair.json"))
+        except FileNotFoundError:
+            pass
+        except _UnreadableJSON:
+            return "broken_repair", None
     raise ReviewInputError("this review cannot be closed")
 
 
@@ -1932,11 +1998,8 @@ def _check_close_stop(runner_dir: Path, owner: liveness.ProcessStamp | None, kin
 
 
 def close(review_dir: Path) -> dict[str, Any]:
-    """異常終了した外部レビューの停止を確かめて閉じる。runner の出力先は片付けない。"""
-    try:
-        request: Any = _request_of(review_dir)
-    except json.JSONDecodeError, UnicodeDecodeError:
-        raise ReviewInputError("request.json is not readable") from None
+    """異常終了した外部レビューを閉じるか、読めない整形記録を退避する。runner の出力先は片付けない。"""
+    request: Any = _request_of(review_dir)
     if not isinstance(request, dict):
         raise ReviewInputError("request.json must be a JSON object")
     stored = cast(dict[str, Any], request)
@@ -1952,16 +2015,24 @@ def close(review_dir: Path) -> dict[str, Any]:
     ):
         raise ReviewInputError("this review already has a close record")
 
-    def outcome(state: str, check: liveness.StopCheck | None, reason: str | None) -> dict[str, Any]:
+    def outcome(
+        state: str, check: liveness.StopCheck | None, reason: str | None, *, kept: Sequence[str] = ()
+    ) -> dict[str, Any]:
         return {
             "state": state,
             "kind": kind,
             "review_dir": str(review_dir),
             "check": check.model_dump(mode="json") if check is not None else None,
-            "kept": [],
+            "kept": list(kept),
             "wrote_result": state == "closed" and no_result,
             "reason": reason,
         }
+
+    if kind == "broken_repair":
+        kept = [_keep_record(review_dir / "repair.json", "broken")]
+        closed = _CloseRecord(by="close", kind=kind, check=None, kept=kept, closed_at=_now())
+        _write_new(review_dir / CLOSE_RECORD, closed.model_dump(mode="json"))
+        return outcome("closed", None, None, kept=kept)
 
     runner_dir = _runner_directory(stored)
     if existing is not None:
