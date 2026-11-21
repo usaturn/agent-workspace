@@ -26,6 +26,7 @@ from tools.agent_runner.diagnostics import (
     valid_preparation_diagnostic,
 )
 from tools.agent_runner.environ import literal_environ, secret_values
+from tools.agent_runner.liveness import RUNS_ENV, chain_runs, write_run_stamp
 from tools.agent_runner.models import (
     Agent,
     Attempt,
@@ -235,7 +236,8 @@ def run_workflow(
     Only named environment variables are inherited (excluding Git routing), with
     os.defpath as the PATH default; an inherited PATH loses the bin of the venv that
     runs the runner (VIRTUAL_ENV). Adapter additions are explicit; child depth
-    is always forced to the caller's depth + 1. Caller-chosen paths and request prompts are intentional
+    is always forced to the caller's depth + 1. Children inherit a run marker for
+    later stop checks. Caller-chosen paths and request prompts are intentional
     artifacts; environment values never enter request.json or error diagnostics.
     write_exceptions are caller-authorized exceptions listed verbatim under the
     work-scope lines, one per line; the runner neither interprets nor enforces them.
@@ -275,15 +277,17 @@ def run_workflow(
             artifact_dir = output_dir.absolute()
             # mkdir without exist_ok rejects existing directories AND dangling links.
             artifact_dir.mkdir(mode=0o700)
+        run_id = uuid.uuid4().hex
+        write_run_stamp(artifact_dir, run_id)
     except OSError:
         raise RunnerError("output_io") from None
-    run_id = uuid.uuid4().hex
     event = cancel if cancel is not None else threading.Event()
     selected = config.workflows[workflow]
     # Checkout helpers inherit the safe Git environment, not the agent's
     # allowlist. Children inherit the literal exec environment; ambient
     # credentials from either source are scrubbed from retained artifacts.
     ambient = {**literal_environ(), **(environment or {})}
+    runs = chain_runs(run_id, ambient.get(RUNS_ENV))
     secrets = secret_values(dict(os.environ)) | secret_values(ambient)
 
     async def attempt(role_name: str, agent_id: str, request_id: str, number: int, until: float) -> Attempt:
@@ -345,6 +349,7 @@ def run_workflow(
                 stderr_path=prep_stderr,
                 secrets=tuple(secrets),
                 common_dir=before.common_dir,
+                extra_env={RUNS_ENV: runs},
             )
         except Exception as error:
             return finished("launch_failed", preparation_diagnostic=classify_worktree_exception(error))
@@ -398,7 +403,8 @@ def run_workflow(
             env.update({name: value for name, value in spec.env.items() if not name.startswith("GIT_")})
             secrets.update(secret_values(spec.env))
             env["AGENT_RUNNER_DEPTH"] = str(depth + 1)
-            # execute merges spec.env last; consume additions here to forbid a depth override.
+            env[RUNS_ENV] = runs
+            # execute merges spec.env last; consume additions here to protect both runner markers.
             safe_spec = LaunchSpec(spec.argv, spec.stdin)
         except Exception:
             return finished("launch_failed")

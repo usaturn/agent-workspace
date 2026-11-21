@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -434,6 +434,7 @@ def test_role_deadline_covers_fallback_attempts(
         stderr_path: Path,
         secrets: tuple[str, ...] = (),
         common_dir: Path | None = None,
+        extra_env: Mapping[str, str] = {},
     ) -> ProcessResult:
         nonlocal now
         budgets.append(("prepare", deadline_seconds))
@@ -860,6 +861,7 @@ def test_unconfirmed_stop_never_reads_or_rewrites_devin_export(
         stderr_path: Path,
         secrets: tuple[str, ...] = (),
         common_dir: Path | None = None,
+        extra_env: Mapping[str, str] = {},
     ) -> ProcessResult:
         # Only agent execution observes unconfirmed stop evidence below.
         destination.mkdir(parents=True)

@@ -5,15 +5,18 @@ from __future__ import annotations
 import errno
 import importlib.util
 import json
+import os
+import signal
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from tools.agent_runner import Config
+from tools.agent_runner import Config, liveness
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, load_adapter
 from tools.agent_runner.models import Agent, Assignment, CollectionDiagnostic, Identity, Receipt, Role, Workflow
 from tools.test_support.agy import write_agy_cli
@@ -300,6 +303,169 @@ def test_external_review_runs_only_spec_review_and_keeps_spec_bytes(fx: Fixture)
     assert list(record["batch"]["assignments"]) == ["spec-review"]
 
 
+def _has_restricted_process_environment() -> bool:
+    uid = str(os.getuid()).encode()
+    for process in Path("/proc").iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            status = dict(
+                line.split(b":", 1) for line in (process / "status").read_bytes().splitlines() if b":" in line
+            )
+            if status[b"Uid"].split()[0] != uid or status[b"State"].split()[0] in (b"Z", b"X"):
+                continue
+            try:
+                with (process / "environ").open("rb") as stream:
+                    stream.read(1)
+            except PermissionError:
+                return True
+        except FileNotFoundError, ProcessLookupError:
+            continue
+    return False
+
+
+def test_orphaned_reviewer_blocks_close_review_and_cleanup_until_it_stops(fx: Fixture) -> None:
+    pid_path = fx.tmp / "reviewer.pid"
+    sleep_program = """\
+import os, pathlib, sys, time
+pid_path = pathlib.Path(sys.argv[1])
+temporary = pid_path.with_suffix('.tmp')
+temporary.write_text(str(os.getpid()))
+temporary.replace(pid_path)
+time.sleep(120)
+"""
+    agent = Agent(runtime="pi", command=[sys.executable, "-c", sleep_program, str(pid_path)], model="a", env=["PATH"])
+    config = fx.config(Assignment(agents=["a"]), {"a": agent})
+    runner_dir = fx.runner_dir()
+    driver_path = fx.tmp / "driver.py"
+    driver_path.write_text(
+        """\
+import importlib.util, sys
+from pathlib import Path
+
+script, config_json, request_json, runner_dir = sys.argv[1:]
+spec = importlib.util.spec_from_file_location('orphaned_review_spec', script)
+mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
+
+from tools.agent_runner.adapters import AdapterOutcome, Capabilities, LaunchSpec
+from tools.agent_runner.models import Identity
+
+class Adapter:
+    capabilities = Capabilities()
+
+    def prepare(self, context):
+        return LaunchSpec(argv=tuple(context.agent.command), stdin=context.request.model_dump_json().encode())
+
+    def collect(self, context, stdout_path, stderr_path):
+        return AdapterOutcome(identity=Identity(model=context.agent.model))
+
+mod.review(mod.Config.model_validate_json(config_json), mod.ReviewRequest.model_validate_json(request_json),
+           Path(runner_dir), adapter_loader=lambda runtime: Adapter())
+""",
+        encoding="utf-8",
+    )
+    driver = subprocess.Popen(
+        [
+            sys.executable,
+            str(driver_path),
+            str(SCRIPT),
+            config.model_dump_json(),
+            fx.request().model_dump_json(),
+            str(runner_dir),
+        ]
+    )
+    reviewer_fd: int | None = None
+    try:
+        until = time.monotonic() + 10
+        while not pid_path.exists() and driver.poll() is None and time.monotonic() < until:
+            time.sleep(0.02)
+        assert pid_path.is_file(), "the reviewer did not start"
+        reviewer_pid = int(pid_path.read_text(encoding="utf-8"))
+        reviewer_fd = os.pidfd_open(reviewer_pid)
+        driver.kill()
+        driver.wait(timeout=10)
+        review_dir = mod.ledger_dir(fx.spec) / "review-1"
+        (attempt_worktree,) = runner_dir.glob("*/attempt-*/worktree")
+        blocked = mod.close(review_dir)
+        if blocked["state"] == "unknown":
+            try:
+                with Path(f"/proc/{reviewer_pid}/environ").open("rb") as stream:
+                    stream.read(1)
+            except PermissionError:
+                pytest.skip("the environment of the orphaned reviewer cannot be read in this test environment")
+        assert blocked["state"] == "running", blocked
+        assert not (review_dir / "close.json").exists() and not (review_dir / "review.json").exists()
+        completion = fx.scenario("after-stop", completed([]))
+        with pytest.raises(mod.ReviewInputError):
+            fx.run_external(completion)
+        with pytest.raises(mod.ReviewInputError):
+            mod.cleanup(review_dir)
+        assert runner_dir.is_dir() and str(attempt_worktree) in registered(fx.main)
+
+        signal.pidfd_send_signal(reviewer_fd, signal.SIGKILL)
+        until = time.monotonic() + 10
+        closed = mod.close(review_dir)
+        while closed["state"] != "closed" and time.monotonic() < until:
+            if closed["state"] == "unknown" and _has_restricted_process_environment():
+                pytest.skip("the test environment restricts reads of same-UID process environments")
+            time.sleep(0.02)
+            closed = mod.close(review_dir)
+        assert closed["state"] == "closed" and closed["kind"] == "no_result", closed
+        mod.cleanup(review_dir)
+        assert str(attempt_worktree) not in registered(fx.main)
+        assert fx.run_external(completion)["state"] == "completed"
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+            driver.wait(timeout=10)
+        if reviewer_fd is not None:
+            try:
+                signal.pidfd_send_signal(reviewer_fd, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            finally:
+                os.close(reviewer_fd)
+
+
+def test_runner_dir_with_another_owners_stamp_is_neither_closed_nor_cleaned(fx: Fixture) -> None:
+    stopped_owner = liveness.ProcessStamp.model_validate_json(
+        subprocess.check_output(
+            [
+                sys.executable,
+                "-c",
+                "from tools.agent_runner.liveness import current_stamp; print(current_stamp().model_dump_json())",
+            ]
+        )
+    )
+    runner_dir = fx.runner_dir()
+    runner_dir.mkdir()
+    liveness.write_run_stamp(runner_dir, uuid.uuid4().hex)
+    review_dir = mod.ledger_dir(fx.spec) / "review-1"
+    review_dir.mkdir(parents=True)
+    mod._write_new(
+        review_dir / "request.json",
+        {
+            "mode": "external",
+            "request": fx.request().model_dump(mode="json"),
+            "runner_dir": str(runner_dir),
+            "owner": stopped_owner.model_dump(mode="json"),
+        },
+    )
+    mod._write_new(
+        review_dir / "review.json", mod._record("external", reasons=["the runner did not finish"], elapsed_seconds=0.0)
+    )
+
+    closed = mod.close(review_dir)
+    mod.cleanup(review_dir)
+
+    assert runner_dir.is_dir()
+    assert (runner_dir / liveness.RUN_STAMP).is_file()
+    assert closed["state"] != "closed"
+    assert not (review_dir / "close.json").exists()
+
+
 def test_result_for_another_spec_version_is_not_adopted(fx: Fixture) -> None:
     payload = {**completed([]), "spec_sha256": "0" * 64}
 
@@ -401,6 +567,18 @@ def test_repaired_trailing_comma_reaches_decide_and_rereview(fx: Fixture) -> Non
     assert second["state"] == "completed", second
     assert second["round"] == 2
     assert mod.decide(Path(second["review_dir"]), fx.decisions([]))["next"] == "plan"
+
+
+def test_interrupted_repair_is_not_read_as_completed(fx: Fixture) -> None:
+    summary, review_dir = fx.repairable_review(finding("S1", "important"))
+    (review_dir / "candidate.json").write_bytes(fx.candidate(summary).read_bytes())
+    (review_dir / "repair.json").write_text('{"reason": "末尾カンマ', encoding="utf-8")
+    fx.spec.write_bytes(fx.spec.read_bytes() + "反映した節\n".encode())
+    with pytest.raises(mod.ReviewInputError):
+        mod.decide(review_dir, fx.decisions([adopt("S1")]))
+    assert not (review_dir / "decisions.json").exists()
+    with pytest.raises(mod.ReviewInputError):
+        mod.next_round(review_dir.parent)
 
 
 def test_repair_refuses_a_changed_finding(fx: Fixture) -> None:

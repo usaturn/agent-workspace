@@ -26,6 +26,7 @@ import stat
 import subprocess
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, Literal, NoReturn, overload
 
@@ -240,12 +241,14 @@ async def prepare_worktree(
     stderr_path: Path,
     secrets: tuple[str, ...] = (),
     common_dir: Path | None = None,
+    extra_env: Mapping[str, str] = {},
 ) -> ProcessResult:
     """Supervise checkout and its helpers; retain partial directories and logs.
 
     Accept only an already-resolved full commit ID. No synchronous Git calls or
     worker threads are used; deadline/cancellation and independent stop evidence
-    have the same semantics as agent execution.
+    have the same semantics as agent execution. ``extra_env`` adds or overrides
+    values for the supervised command without allowing Git routing overrides.
 
     ``common_dir`` is the common directory of ``repository`` (the value of
     ``git_common_dir``); when it is None, only ``registration_unreadable`` counts
@@ -290,7 +293,8 @@ async def prepare_worktree(
         b"",
     )
     cwd = repository.absolute()
-    env = {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
+    env = _git_environment()
+    env.update({key: value for key, value in extra_env.items() if not key.startswith("GIT_")})
     tries = 0
     # A retry only for registration_unreadable keeps the role deadline; the
     # removing form shortens it to the race window and never widens it again.
