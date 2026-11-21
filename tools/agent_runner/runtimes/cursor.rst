@@ -134,6 +134,21 @@ identity
 - 文言判定は、stderr・JSON を解釈できない stdout 行・``error`` イベント・
   ``is_error`` の ``result`` イベントにだけ適用する。イベントとして解釈できた
   応答本文や prompt の echo の文言では失敗扱いしない。
+- ``is_error`` の ``result`` イベントの ``result`` が、同じ列の ``assistant`` イベントの
+  本文（すべてを順に連結したもの、または最後の本文。前後の空白を除いて比べる）と
+  一致するときは、``result`` を除いたイベントだけを照合する（#1063。モデルの本文の
+  認証・承認の語で、別の理由の失敗を認証待ち・承認待ちにしない）。一致しないとき、
+  ``assistant`` イベントが無いとき（``result`` だけの列）は、今までどおり行全体を照合する。
+  ``--stream-partial-output`` を ``args`` に足すと、重複する ``assistant`` イベントで
+  一致しなくなり、行全体の照合に戻る。
+- 観測（2026-11-21、CLI 2026.11.19-f005e9d、実資格情報なし）: 未ログインは stdout が
+  0 行で、stderr に ``Error: Authentication required. Please run 'agent login' first,
+  or set CURSOR_API_KEY environment variable.`` を出して終了コード 1
+  （``awaiting_authentication``）。架空の無効なキーも stdout は 0 行で、stderr に
+  ``⚠ Warning: The provided API key is invalid.`` を出して終了コード 1。この文言は
+  認証パターンに一致せず ``response_failed`` になる（パターンは #1063 では変えていない）。
+  成功した実行の ``assistant`` と ``result`` の対応は、公式文書の定義
+  （``result`` は assistant の応答本文の連結）に基づき、実出力では確かめていない。
 - モデル側の拒否（``is_error: false`` だが拒否文を返す）は成功扱いせず、
   result が要求 JSON 形状を満たさなければ response_failed。
 

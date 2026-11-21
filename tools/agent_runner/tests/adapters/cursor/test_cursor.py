@@ -103,6 +103,31 @@ def test_collect_result_is_error_is_response_failed(tmp_path: Path) -> None:
     assert outcome.state == "response_failed"
 
 
+def test_collect_failure_state_ignores_the_model_body_but_keeps_cli_errors(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+
+    def state(body: str, stderr: str = "") -> str | None:
+        stdout = _stdout_events(
+            tmp_path,
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": body}]}},
+            {"type": "result", "subtype": "success", "is_error": True, "result": body},
+        )
+        return ADAPTER.collect(context, stdout, _write(tmp_path / "stderr.log", stderr)).state
+
+    ordinary = "ordinary review text"
+    worded = (
+        "Review: the sample handles HTTP 401 Unauthorized and approval required.\n"
+        "日本語の説明: 認証と承認の実装を確認した。"
+    )
+    # 本文の語だけでは状態を変えない
+    assert state(worded) == state(ordinary) == "response_failed"
+    # CLI が stderr に出した未ログイン（2026.11.19 の実出力）は隠さない
+    unauthenticated = (
+        "Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable."
+    )
+    assert state(ordinary, unauthenticated) == "awaiting_authentication"
+
+
 def test_collect_nested_json_result_returns_outer_object(tmp_path: Path) -> None:
     stdout = _stdout_events(
         tmp_path,
