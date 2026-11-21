@@ -28,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
@@ -72,6 +73,8 @@ REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
 CLOSE_RECORD = "close.json"
 STOP_UNRESOLVED = "the stop of a previous review is not confirmed: run close"
+_STOP_SCAN_RETRIES = 5
+_STOP_SCAN_RETRY_SECONDS = 0.2
 CloseKind = Literal["no_result", "runner_did_not_return", "unconfirmed_stop", "broken_repair"]
 
 
@@ -2004,24 +2007,39 @@ def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
 
 
 def _check_close_stop(runner_dir: Path, owner: liveness.ProcessStamp | None, kind: CloseKind) -> liveness.StopCheck:
-    if kind != "runner_did_not_return":
-        return liveness.check_stopped(runner_dir, owner, launched=kind == "unconfirmed_stop")
-    if not _runner_may_have_attempts(runner_dir):
-        # runner が例外で戻った後なので、新たな試行は始まらない。刻印は後片付けの照合だけに使う。
+    if kind == "runner_did_not_return" and not _runner_may_have_attempts(runner_dir):
         try:
             stamp = liveness.read_run_stamp(runner_dir)
         except ValueError:
-            stamp = None
-        return liveness.StopCheck(
-            state="stopped",
-            evidence="not_launched",
-            reason=None,
-            run_id=stamp.run_id if stamp is not None else None,
-            boot_id=liveness.current_stamp().boot_id,
-        )
-    check = liveness.check_stopped(runner_dir, owner, launched=False)
-    if check.evidence == "not_launched":
-        # 刻印が無いだけでは、出力先にあるかもしれない試行の停止を確かめられない。
+            # 読めない刻印は「刻印なし」とみなさず、下の停止確認に渡す。
+            pass
+        else:
+            if stamp is None:
+                # runner は例外で戻っており、刻印も試行も無いので起動していない。
+                return liveness.StopCheck(
+                    state="stopped",
+                    evidence="not_launched",
+                    reason=None,
+                    run_id=None,
+                    boot_id=liveness.current_stamp().boot_id,
+                )
+            if owner is None:
+                return liveness.StopCheck(
+                    state="unknown",
+                    evidence=None,
+                    reason="no process identity was recorded for this review",
+                    run_id=stamp.run_id,
+                    boot_id=liveness.current_stamp().boot_id,
+                )
+    launched = kind == "unconfirmed_stop"
+    check = liveness.check_stopped(runner_dir, owner, launched=launched)
+    for _ in range(_STOP_SCAN_RETRIES):
+        if check.state != "unknown" or check.reason != liveness.PROCESS_SCAN_UNSTABLE:
+            break
+        time.sleep(_STOP_SCAN_RETRY_SECONDS)
+        check = liveness.check_stopped(runner_dir, owner, launched=launched)
+    if kind == "runner_did_not_return" and check.evidence == "not_launched":
+        # 試行がある可能性や、刻印が消えた可能性があるため、停止の根拠にはできない。
         return liveness.StopCheck(
             state="unknown",
             evidence=None,
@@ -2152,13 +2170,20 @@ def _attempt_agent(request_path: Path) -> str:
     return "unknown"
 
 
-def _interrupted_batch(runner_dir: Path, check: liveness.StopCheck) -> tuple[BatchResult | None, str | None]:
+def _interrupted_batch(
+    runner_dir: Path, check: liveness.StopCheck, raw_owner: object
+) -> tuple[BatchResult | None, str | None]:
     try:
         stamp = liveness.read_run_stamp(runner_dir)
     except ValueError:
         return None, "the run stamp is not readable; check the runner directory by hand"
-    if stamp is not None and stamp.run_id != check.run_id:
-        return None, "the run stamp does not match the close record; check the runner directory by hand"
+    if stamp is not None:
+        try:
+            owner = liveness.ProcessStamp.model_validate(raw_owner)
+        except ValidationError:
+            owner = None
+        if stamp.owner != owner or stamp.run_id != check.run_id:
+            return None, "the run stamp belongs to another run; check the runner directory by hand"
     if not _real_directory(runner_dir):
         return None, None
     results: list[Result] = []
@@ -2237,7 +2262,7 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
         if check is None:
             batch, runner_reason = None, "the runner did not finish; run close to confirm its stop"
         else:
-            batch, runner_reason = _interrupted_batch(runner_dir, check)
+            batch, runner_reason = _interrupted_batch(runner_dir, check, request.get("owner"))
     else:
         batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
         if record["stop_unconfirmed"] and stop_confirmed_later(review_dir):

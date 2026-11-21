@@ -16,8 +16,9 @@ from tools.agent_runner.models import Identifier, Nonblank, StrictModel
 
 RUNS_ENV: Final = "AGENT_RUNNER_RUNS"
 RUN_STAMP: Final = "runner.json"
+PROCESS_SCAN_UNSTABLE: Final = "processes disappeared before they could be checked on every process scan"
 _PROC: Final = Path("/proc")
-_PROC_SCAN_PASSES: Final = 3
+_PROC_SCAN_PASSES: Final = 8
 _NOT_A_DIRECTORY: Final = "the artifact directory is not a directory"
 _UNREADABLE_STAMP: Final = "the run stamp is not readable"
 _OWNER_MISMATCH: Final = "the run stamp does not match the recorded owner"
@@ -72,7 +73,8 @@ def _pid_namespace() -> str:
     return os.readlink(_PROC / "self/ns/pid")
 
 
-def _live_starttime(process: Path) -> int | None:
+def _process_stat(process: Path) -> tuple[int, bool] | None:
+    """Return (starttime, live), or None if the process disappeared."""
     try:
         raw = (process / "stat").read_bytes()
     except FileNotFoundError, ProcessLookupError:
@@ -83,12 +85,15 @@ def _live_starttime(process: Path) -> int | None:
     fields = tail.split()
     if not delimiter or len(fields) < 20:
         raise OSError("process stat is not readable")
-    if fields[0] in (b"Z", b"X"):
-        return None
     try:
-        return int(fields[19])
+        return int(fields[19]), fields[0] not in (b"Z", b"X")
     except ValueError:
         raise OSError("process stat is not readable") from None
+
+
+def _live_starttime(process: Path) -> int | None:
+    info = _process_stat(process)
+    return info[0] if info is not None and info[1] else None
 
 
 def current_stamp() -> ProcessStamp:
@@ -160,44 +165,59 @@ def _marked_process_state(run_id: str) -> _StopState | Literal["unstable"]:
     target = run_id.encode()
     uid = os.getuid()
     uncertain = False
-    seen: set[tuple[str, int | None]] = set()
+    seen: set[tuple[str, int]] = set()
     for _ in range(_PROC_SCAN_PASSES):
-        previous_count = len(seen)
+        disappeared = False
         for process in _PROC.iterdir():
             if not process.name.isdecimal():
                 continue
             try:
-                starttime = _live_starttime(process)
+                info = _process_stat(process)
+                if info is None:
+                    disappeared = True
+                    continue
+                starttime, live = info
                 identity = (process.name, starttime)
                 if identity in seen:
                     continue
-                # A newly listed PID may have forked and exited before its
-                # stat was read. Count that observation for the rescan too.
+                # Track zombies by starttime too, so a lingering zombie
+                # doesn't trigger another rescan unless its PID is reused.
                 seen.add(identity)
-                if starttime is None:
+                if not live:
+                    disappeared = True
                     continue
+                unreadable = False
+                environ = b""
                 try:
                     environ = (process / "environ").read_bytes()
                 except PermissionError:
-                    if _real_uid(process) == uid and _live_starttime(process) == starttime:
-                        uncertain = True
-                    continue
-                marked = any(
+                    # A process can exit between stat and environ reads.
+                    if _live_starttime(process) != starttime:
+                        disappeared = True
+                        continue
+                    unreadable = _real_uid(process) == uid
+                # Reject evidence from a reused PID or a process that exited
+                # before we could confirm which environment we read.
+                if _live_starttime(process) != starttime:
+                    disappeared = True
+                elif unreadable:
+                    uncertain = True
+                elif any(
                     entry.startswith(key) and target in entry[len(key) :].split(b":") for entry in environ.split(b"\0")
-                )
-                if marked and _live_starttime(process) == starttime:
+                ):
                     return "running"
             except FileNotFoundError, ProcessLookupError:
-                continue
+                disappeared = True
             except OSError:
                 # Failure to establish whether a visible process is relevant is
                 # not stop evidence. Continue looking for a definite match.
                 uncertain = True
-        # Re-list after checking new processes: a parent that exited during
-        # the pass may have left a child that was absent from the earlier list.
-        if len(seen) == previous_count:
+        # A parent whose environment couldn't be checked may have left a
+        # marked child absent from the earlier list. New unmarked processes
+        # don't require another pass if their environments could be checked.
+        if not disappeared:
             return "unknown" if uncertain else "stopped"
-    return "unstable"
+    return "unknown" if uncertain else "unstable"
 
 
 def check_stopped(artifact_dir: Path, owner: ProcessStamp | None = None, *, launched: bool = False) -> StopCheck:
@@ -252,5 +272,5 @@ def check_stopped(artifact_dir: Path, owner: ProcessStamp | None = None, *, laun
     if state == "unknown":
         return result(state, reason=_UNREADABLE_PROCESS)
     if state == "unstable":
-        return result("unknown", reason="new processes appeared on every process scan")
+        return result("unknown", reason=PROCESS_SCAN_UNSTABLE)
     return result(state, evidence="no_live_process")

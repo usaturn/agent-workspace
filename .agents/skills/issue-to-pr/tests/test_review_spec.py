@@ -16,7 +16,7 @@ from typing import Any, cast
 
 import pytest
 
-from tools.agent_runner import Config
+from tools.agent_runner import Config, liveness
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, load_adapter
 from tools.agent_runner.models import Agent, Assignment, CollectionDiagnostic, Identity, Receipt, Role, Workflow
 from tools.test_support.agy import write_agy_cli
@@ -427,6 +427,43 @@ mod.review(mod.Config.model_validate_json(config_json), mod.ReviewRequest.model_
                 pass
             finally:
                 os.close(reviewer_fd)
+
+
+def test_runner_dir_with_another_owners_stamp_is_neither_closed_nor_cleaned(fx: Fixture) -> None:
+    stopped_owner = liveness.ProcessStamp.model_validate_json(
+        subprocess.check_output(
+            [
+                sys.executable,
+                "-c",
+                "from tools.agent_runner.liveness import current_stamp; print(current_stamp().model_dump_json())",
+            ]
+        )
+    )
+    runner_dir = fx.runner_dir()
+    runner_dir.mkdir()
+    liveness.write_run_stamp(runner_dir, uuid.uuid4().hex)
+    review_dir = mod.ledger_dir(fx.spec) / "review-1"
+    review_dir.mkdir(parents=True)
+    mod._write_new(
+        review_dir / "request.json",
+        {
+            "mode": "external",
+            "request": fx.request().model_dump(mode="json"),
+            "runner_dir": str(runner_dir),
+            "owner": stopped_owner.model_dump(mode="json"),
+        },
+    )
+    mod._write_new(
+        review_dir / "review.json", mod._record("external", reasons=["the runner did not finish"], elapsed_seconds=0.0)
+    )
+
+    closed = mod.close(review_dir)
+    mod.cleanup(review_dir)
+
+    assert runner_dir.is_dir()
+    assert (runner_dir / liveness.RUN_STAMP).is_file()
+    assert closed["state"] != "closed"
+    assert not (review_dir / "close.json").exists()
 
 
 def test_result_for_another_spec_version_is_not_adopted(fx: Fixture) -> None:
