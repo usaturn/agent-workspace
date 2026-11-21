@@ -8,15 +8,16 @@ import os
 import stat
 import tempfile
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from tools.agent_runner.models import Identifier, Nonblank, StrictModel
 
 RUNS_ENV: Final = "AGENT_RUNNER_RUNS"
 RUN_STAMP: Final = "runner.json"
 _PROC: Final = Path("/proc")
+_PROC_SCAN_PASSES: Final = 3
 _NOT_A_DIRECTORY: Final = "the artifact directory is not a directory"
 _UNREADABLE_STAMP: Final = "the run stamp is not readable"
 _OWNER_MISMATCH: Final = "the run stamp does not match the recorded owner"
@@ -47,9 +48,24 @@ class StopCheck(StrictModel):
     run_id: str | None
     boot_id: str
 
+    @model_validator(mode="after")
+    def _check_state_fields(self) -> Self:
+        if self.state == "stopped":
+            if self.evidence is None or self.reason is not None:
+                raise ValueError("a stopped check requires evidence and no reason")
+        elif self.evidence is not None or self.reason is None:
+            raise ValueError("a running or unknown check requires a reason and no evidence")
+        return self
+
 
 def _boot_id() -> str:
-    return (_PROC / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    try:
+        boot_id = (_PROC / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except UnicodeDecodeError:
+        raise OSError("the current boot ID is not readable") from None
+    if not boot_id:
+        raise OSError("the current boot ID is empty")
+    return boot_id
 
 
 def _pid_namespace() -> str:
@@ -139,36 +155,49 @@ def _real_uid(process: Path) -> int:
     raise OSError("process status is not readable")
 
 
-def _marked_process_state(run_id: str) -> _StopState:
+def _marked_process_state(run_id: str) -> _StopState | Literal["unstable"]:
     key = RUNS_ENV.encode() + b"="
     target = run_id.encode()
     uid = os.getuid()
     uncertain = False
-    for process in _PROC.iterdir():
-        if not process.name.isdecimal():
-            continue
-        try:
-            starttime = _live_starttime(process)
-            if starttime is None:
+    seen: set[tuple[str, int | None]] = set()
+    for _ in range(_PROC_SCAN_PASSES):
+        previous_count = len(seen)
+        for process in _PROC.iterdir():
+            if not process.name.isdecimal():
                 continue
             try:
-                environ = (process / "environ").read_bytes()
-            except PermissionError:
-                if _real_uid(process) == uid and _live_starttime(process) == starttime:
-                    uncertain = True
+                starttime = _live_starttime(process)
+                identity = (process.name, starttime)
+                if identity in seen:
+                    continue
+                # A newly listed PID may have forked and exited before its
+                # stat was read. Count that observation for the rescan too.
+                seen.add(identity)
+                if starttime is None:
+                    continue
+                try:
+                    environ = (process / "environ").read_bytes()
+                except PermissionError:
+                    if _real_uid(process) == uid and _live_starttime(process) == starttime:
+                        uncertain = True
+                    continue
+                marked = any(
+                    entry.startswith(key) and target in entry[len(key) :].split(b":") for entry in environ.split(b"\0")
+                )
+                if marked and _live_starttime(process) == starttime:
+                    return "running"
+            except FileNotFoundError, ProcessLookupError:
                 continue
-            marked = any(
-                entry.startswith(key) and target in entry[len(key) :].split(b":") for entry in environ.split(b"\0")
-            )
-            if marked and _live_starttime(process) == starttime:
-                return "running"
-        except FileNotFoundError, ProcessLookupError:
-            continue
-        except OSError:
-            # Failure to establish whether a visible process is relevant is
-            # not stop evidence. Continue looking for a definite match.
-            uncertain = True
-    return "unknown" if uncertain else "stopped"
+            except OSError:
+                # Failure to establish whether a visible process is relevant is
+                # not stop evidence. Continue looking for a definite match.
+                uncertain = True
+        # Re-list after checking new processes: a parent that exited during
+        # the pass may have left a child that was absent from the earlier list.
+        if len(seen) == previous_count:
+            return "unknown" if uncertain else "stopped"
+    return "unstable"
 
 
 def check_stopped(artifact_dir: Path, owner: ProcessStamp | None = None, *, launched: bool = False) -> StopCheck:
@@ -176,6 +205,9 @@ def check_stopped(artifact_dir: Path, owner: ProcessStamp | None = None, *, laun
 
     launched indicates independent evidence of a launch: a missing run stamp
     then cannot prove that no child was started.
+
+    Raises OSError if the current boot ID cannot be read. Callers must treat
+    this as a failed check, not as evidence of a stop.
     """
     boot_id = _boot_id()
     stamp: RunStamp | None = None
@@ -219,4 +251,6 @@ def check_stopped(artifact_dir: Path, owner: ProcessStamp | None = None, *, laun
         return result(state, reason="a process of the run is still running")
     if state == "unknown":
         return result(state, reason=_UNREADABLE_PROCESS)
+    if state == "unstable":
+        return result("unknown", reason="new processes appeared on every process scan")
     return result(state, evidence="no_live_process")
