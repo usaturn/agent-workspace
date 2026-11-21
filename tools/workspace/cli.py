@@ -1,6 +1,7 @@
 """python -m tools.workspace [--registry PATH] {list,which PATH,show KEY,prepare [NAME ...]}。
 
 成功は JSON と終了コード 0、失敗は 2。prepare は、失敗した登録先があれば要約の JSON を出したうえで終了コード 2 にする。
+名前を指定しない prepare は、auto_prepare = false の登録を準備せず deferred にする（失敗には数えない）。
 """
 
 import argparse
@@ -25,7 +26,9 @@ def _parser() -> argparse.ArgumentParser:
     show_parser = commands.add_parser("show", help="名前か owner/repo の登録先")
     show_parser.add_argument("key")
     prepare_parser = commands.add_parser("prepare", help="プロジェクトの clone を用意し、setup を実行する")
-    prepare_parser.add_argument("names", nargs="*", metavar="NAME", help="プロジェクトの名前（既定はすべて）")
+    prepare_parser.add_argument(
+        "names", nargs="*", metavar="NAME", help="プロジェクトの名前（既定は auto_prepare = false を除くすべて）"
+    )
     return parser
 
 

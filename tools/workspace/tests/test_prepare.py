@@ -13,6 +13,7 @@ import pytest
 
 from tools.test_support.registry import write_registry
 from tools.workspace import load_registry
+from tools.workspace.cli import main
 from tools.workspace.prepare import prepare_projects
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -155,3 +156,44 @@ def test_setup_runs_outside_the_devenv_venv(env: Env, tmp_path: Path, monkeypatc
     virtual_env, path = _setup_calls(env)[0].split("|", 1)
     assert virtual_env == "unset"
     assert str(venv / "bin") not in path.split(os.pathsep)
+
+
+def test_upstream_remote_pointing_elsewhere_is_not_rewritten_or_fetched(env: Env) -> None:
+    """remote.upstream.url が複数あり、fetch に使われる先頭が宣言と違う clone では、何も取得せず失敗にする。"""
+    write_registry(
+        env.registry,
+        workspace_repo="usaturn/ws",
+        projects={
+            "alpha": {
+                "repo": "usaturn/alpha",
+                "upstream": "upstream-owner/alpha",
+                "verify": "./v.sh",
+                "setup": [_record(env.log, "alpha")],
+            }
+        },
+    )
+    clone = env.root / "projects" / "alpha"
+    _git(env.root, "clone", "-q", "https://github.com/usaturn/alpha.git", str(clone))
+    # git config --get は最後の値（宣言どおり）を返すが、fetch は先頭の値（別のリポジトリ）を使う
+    urls = ["https://github.com/usaturn/beta.git", "https://github.com/upstream-owner/alpha.git"]
+    _git(clone, "remote", "add", "upstream", urls[0])
+    _git(clone, "config", "--add", "remote.upstream.url", urls[1])
+
+    assert main(["--registry", str(env.registry), "prepare", "alpha"]) != 0
+    assert _git(clone, "config", "--get-all", "remote.upstream.url").splitlines() == urls
+    assert _git(clone, "for-each-ref", "refs/remotes/upstream") == ""
+    assert _setup_calls(env) == []
+
+
+def test_prepare_without_names_leaves_on_demand_project_uncloned(env: Env) -> None:
+    write_registry(
+        env.registry,
+        workspace_repo="usaturn/ws",
+        projects={
+            "alpha": {"repo": "usaturn/alpha", "verify": "./v.sh"},
+            "beta": {"repo": "usaturn/beta", "verify": "./v.sh", "auto_prepare": False},
+        },
+    )
+    assert main(["--registry", str(env.registry), "prepare"]) == 0
+    assert (env.root / "projects" / "alpha" / ".git").exists()  # 対照: 既定の登録は clone される
+    assert not (env.root / "projects" / "beta").exists()
