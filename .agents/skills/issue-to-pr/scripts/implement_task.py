@@ -3,6 +3,7 @@
 check は設定（雛形（`--template`） < --implement）だけを検査し、worktree・runner・GitHub に触れない。
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
 accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
+preserve は task.json が読めない run の依頼と試行の commit を記録し、worktree や出力先は残す。
 cleanup は、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
 本体が消えて登録だけ残る場合も登録の HEAD から試行の commit を残し、登録は外さない。
 isolate は採用した SHA とのずれを調べ、ずれていれば外部の変更を残して隔離する（runner・GitHub に触れない）。
@@ -12,17 +13,19 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import importlib.util
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -37,6 +40,7 @@ from tools.agent_runner import (  # noqa: E402
     ConfigError,
     RunnerError,
     Workflow,
+    liveness,
     load_config,
     run_workflow,
 )
@@ -44,7 +48,7 @@ from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
 from tools.agent_runner.diagnostics import valid_preparation_diagnostic  # noqa: E402
 from tools.agent_runner.environ import literal_environ  # noqa: E402
-from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
+from tools.agent_runner.models import Assignment, BatchResult, Identifier  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
 from tools.agent_runner.worktree_git import (  # noqa: E402
     WINDOW_SECONDS,
@@ -72,6 +76,8 @@ DEFAULT_TEMPLATE = ROOT / ".devcontainer/agent-runner.toml"
 WORKFLOW = "issue"
 ROLE = "implement"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_ATTEMPT_NAME = re.compile(r"attempt-([1-9][0-9]*)")
+_REQUEST_ID = TypeAdapter[str](Identifier)
 RETRY_STATUSES = frozenset({"BLOCKED", "NEEDS_CONTEXT"})
 RECOVERABLE_VERDICTS = frozenset({"retry", "rejected", "failed"})
 RECOVERY_BLOCKERS = (
@@ -222,6 +228,29 @@ class TaskRequest(_Strict):
         if value is not None:
             worktree_isolation.check_branch(value)
         return value
+
+
+class PendingRequest(_Strict):
+    """task.json が書かれる前に残す依頼の識別情報。"""
+
+    schema_version: Literal[1]
+    task: str
+    repository: str
+    revision: str
+    branch: str | None
+    owner: liveness.ProcessStamp
+
+    @field_validator("repository")
+    @classmethod
+    def _absolute(cls, value: str) -> str:
+        if not Path(value).is_absolute() or "\x00" in value:
+            raise ValueError("repository must be an absolute path without NUL")
+        return value
+
+    @field_validator("revision")
+    @classmethod
+    def _revision(cls, value: str) -> str:
+        return _sha(value)
 
 
 class Command(_ResultStrict):
@@ -597,6 +626,23 @@ def recovery_of(batch: BatchResult, assessment: Assessment, *, pinned: bool) -> 
     return {"retry": retry, "takeover": takeover, "blockers": blockers}
 
 
+def pending_path(run_dir: Path) -> Path:
+    return run_dir.with_name(run_dir.name + ".pending.json")
+
+
+def _write_pending(path: Path, pending: PendingRequest) -> None:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete_on_close=False
+    ) as temporary:
+        temporary.write(pending.model_dump_json())
+        temporary.flush()
+        os.fsync(temporary.fileno())
+        try:
+            os.link(temporary.name, path)
+        except FileExistsError:
+            raise TaskInputError("the output directory name is already used by a pending request") from None
+
+
 def run(
     config: Config,
     request: TaskRequest,
@@ -621,17 +667,39 @@ def run(
     if task_record_path(output_dir).exists() or task_record_path(output_dir).is_symlink():
         raise TaskInputError("the output directory name is already used by a task record")
     require_auditable_checkouts(repository)
-    batch = run_workflow(
-        selected,
-        WORKFLOW,
-        compose_prompt(request),
-        repository,
-        revision=request.revision,
-        concurrency=1,
-        output_dir=output_dir,
-        adapter_loader=adapter_loader,
-        payload_check=is_task_result,
+    prompt = compose_prompt(request)
+    owner = liveness.current_stamp()
+    pending = pending_path(output_dir)
+    _write_pending(
+        pending,
+        PendingRequest(
+            schema_version=1,
+            task=request.task,
+            repository=request.repository,
+            revision=request.revision,
+            branch=request.branch,
+            owner=owner,
+        ),
     )
+    try:
+        batch = run_workflow(
+            selected,
+            WORKFLOW,
+            prompt,
+            repository,
+            revision=request.revision,
+            concurrency=1,
+            output_dir=output_dir,
+            adapter_loader=adapter_loader,
+            payload_check=is_task_result,
+        )
+    except BaseException:
+        stamp = None
+        with contextlib.suppress(OSError, ValueError):
+            stamp = liveness.read_run_stamp(output_dir)
+        if stamp is None or stamp.owner != owner:
+            pending.unlink(missing_ok=True)
+        raise
     assessment = assess(request, batch)
     record = {
         "request": request.model_dump(mode="json"),
@@ -639,9 +707,8 @@ def run(
         "batch": batch.model_dump(mode="json"),
         "assessment": assessment.model_dump(mode="json"),
     }
-    (batch.artifact_dir / "task.json").write_text(
-        json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    _write_json_atomic(batch.artifact_dir / "task.json", record)
+    pending.unlink(missing_ok=True)
     summary = summarize(assignment, batch, assessment)
     summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
     return summary
@@ -708,7 +775,7 @@ _ACCEPT_FILE = TypeAdapter[AcceptResult](AcceptResult)
 
 
 class PreservedCommit(_Strict):
-    """cleanup が worktree を外す前に ref に残した、試行の commit。"""
+    """preserve または cleanup が ref に残した、試行の commit。"""
 
     path: str
     commit: str
@@ -721,7 +788,7 @@ class PreservedCommit(_Strict):
 
 
 class CleanupRecord(_Strict):
-    """cleanup が worktree を外した結果と、外す前に ref に残した commit。"""
+    """片付けと保全の結果（外した・残したパスと ref に残した commit）。"""
 
     removed_worktrees: list[str]
     retained: list[dict[str, str]]
@@ -1014,6 +1081,60 @@ def _remove_worktree(repository: Path, path: str) -> tuple[subprocess.CompletedP
     return result, race
 
 
+@contextlib.contextmanager
+def _lock_run_dir(run_dir: Path) -> Generator[None]:
+    """worktree の登録解除と記録の書き込みが preserve と cleanup で重ならないようにする。"""
+    try:
+        fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise TaskInputError("run directory must be a real directory") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        # ロック待ちの間に、先に片付けた cleanup がディレクトリを消すことがある。
+        try:
+            current = run_dir.lstat()
+        except OSError:
+            raise TaskInputError("run directory is no longer available") from None
+        if not os.path.samestat(current, os.fstat(fd)):
+            raise TaskInputError("run directory changed while waiting for its lock")
+        yield
+    finally:
+        os.close(fd)
+
+
+def _is_request_id(name: str) -> bool:
+    try:
+        _REQUEST_ID.validate_python(name)
+    except ValidationError:
+        return False
+    return True
+
+
+def observed_commits(repository: Path, run_id: str, run_dir: Path) -> list[PreservedCommit]:
+    """途中の保全で作った ref を、以前の TASK_RECORD ではなく git から読み取る。"""
+    prefix = f"refs/agent-attempts/{run_id}/"
+    output = _git(repository, "for-each-ref", "--format=%(refname) %(objectname)", prefix).stdout
+    preserved: list[PreservedCommit] = []
+    for line in _text(output).splitlines():
+        ref, _, commit = line.partition(" ")
+        if not ref.startswith(prefix):
+            continue
+        parts = ref[len(prefix) :].split("/")
+        if len(parts) != 4:
+            continue
+        request_id, kind, attempt, sha = parts
+        if (
+            kind == "observed"
+            and _is_request_id(request_id)
+            and _ATTEMPT_NAME.fullmatch(attempt)
+            and SHA.fullmatch(sha)
+            and commit == sha
+        ):
+            work = run_dir / request_id / attempt / "worktree"
+            preserved.append(PreservedCommit(path=str(work), commit=sha, ref=ref))
+    return sorted(preserved, key=lambda item: item.ref)
+
+
 def cleanup(run_dir: Path) -> dict[str, Any]:
     """Task の記録を RUN_DIR の外へ保存してから、停止を確認した試行の worktree と RUN_DIR を片付ける。
 
@@ -1021,27 +1142,40 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
     """
     record = load_record(run_dir)
     accepted = _load_accept(run_dir)
-    cleaned = remove_attempts(Path(record.request.repository), record.batch, record.request.revision)
-    task_record = TaskRecord(
-        schema_version=1,
-        task=record.request.task,
-        run_dir=str(run_dir.absolute()),
-        revision=record.request.revision,
-        summary=summarize(record.assignment, record.batch, record.assessment),
-        accept=accepted,
-        cleanup=cleaned,
-    )
+    repository = Path(record.request.repository)
     path = task_record_path(run_dir).absolute()
-    _write_json_atomic(path, task_record.model_dump(mode="json"))
-    removed_run_dir = not cleaned.retained
-    if removed_run_dir:
-        shutil.rmtree(run_dir)
+    with _lock_run_dir(run_dir):
+        try:
+            observed = observed_commits(repository, record.batch.run_id, run_dir.absolute())
+        except subprocess.SubprocessError, OSError:
+            # 既存の ref を追記できなくても、試行ごとの片付けと記録は続ける。
+            observed = []
+        cleaned = remove_attempts(repository, record.batch, record.request.revision)
+        existing = {item.ref for item in cleaned.preserved_commits}
+        added = [item for item in observed if item.ref not in existing]
+        cleaned.preserved_commits.extend(added)
+        summary = summarize(record.assignment, record.batch, record.assessment)
+        if added:
+            summary["sensitive_paths_checked"] = False
+        task_record = TaskRecord(
+            schema_version=1,
+            task=record.request.task,
+            run_dir=str(run_dir.absolute()),
+            revision=record.request.revision,
+            summary=summary,
+            accept=accepted,
+            cleanup=cleaned,
+        )
+        _write_json_atomic(path, task_record.model_dump(mode="json"))
+        pending_path(run_dir).unlink(missing_ok=True)
+        removed_run_dir = not cleaned.retained
+        if removed_run_dir:
+            shutil.rmtree(run_dir)
     return {
-        "removed_worktrees": cleaned.removed_worktrees,
-        "retained": cleaned.retained,
-        "preserved_commits": [item.model_dump(mode="json") for item in cleaned.preserved_commits],
+        **cleaned.model_dump(mode="json"),
         "removed_run_dir": removed_run_dir,
         "task_record": str(path),
+        **({"sensitive_paths_checked": False} if added else {}),
     }
 
 
@@ -1052,7 +1186,7 @@ class PreservationFailed(RuntimeError):
 def _attempt_ref(batch: BatchResult, request_id: str, work: Path) -> str | None:
     """試行の commit を残す ref 名。親ディレクトリ名が attempt-<n> でなければ None。"""
     name = work.parent.name
-    if re.fullmatch(r"attempt-[1-9][0-9]*", name) is None:
+    if _ATTEMPT_NAME.fullmatch(name) is None:
         return None
     return f"refs/agent-attempts/{batch.run_id}/{request_id}/{name}"
 
@@ -1128,6 +1262,158 @@ def _preserve_missing(
         f"registered but missing; its commit was saved to {kept.ref};"
         " check the ref, then remove the registration by hand"
     )
+
+
+def _require_unfinished_run(run_dir: Path) -> None:
+    try:
+        load_record(run_dir)
+    except TaskInputError, OSError:
+        return
+    raise TaskInputError("task.json exists; use cleanup")
+
+
+def _preserve_source(run_dir: Path) -> tuple[PendingRequest, liveness.RunStamp]:
+    """依頼と runner の識別情報が一致することを確かめる。"""
+    path = pending_path(run_dir)
+    if path.is_symlink() or not path.is_file():
+        raise TaskInputError("preserve requires a regular pending request file")
+    try:
+        pending = PendingRequest.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        raise TaskInputError("the pending request could not be read") from None
+    try:
+        stamp = liveness.read_run_stamp(run_dir)
+    except OSError, ValueError:
+        raise TaskInputError("the run stamp could not be read") from None
+    if stamp is None or stamp.owner != pending.owner:
+        raise TaskInputError("the run stamp does not match the pending request")
+    return pending, stamp
+
+
+def _require_incomplete_record(path: Path, run_dir: Path) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise TaskInputError("the existing task record could not be read") from None
+    if not stat.S_ISREG(mode):
+        raise TaskInputError("the existing task record must be a regular file")
+    try:
+        record = TaskRecord.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        raise TaskInputError("the existing task record could not be read") from None
+    if (
+        record.accept is not None
+        or record.summary.get("verdict") != "incomplete"
+        or os.path.realpath(record.run_dir) != str(run_dir)
+    ):
+        raise TaskInputError("preserve will not overwrite the existing task record")
+
+
+def _observed_attempts(run_dir: Path) -> Iterator[tuple[str, int, Path]]:
+    for request in sorted(run_dir.iterdir()):
+        if not _is_request_id(request.name) or request.is_symlink() or not request.is_dir():
+            continue
+        attempts: list[tuple[int, Path]] = []
+        for attempt in request.iterdir():
+            match = _ATTEMPT_NAME.fullmatch(attempt.name)
+            if match and not attempt.is_symlink() and attempt.is_dir():
+                attempts.append((int(match[1]), attempt))
+        for number, attempt in sorted(attempts):
+            yield request.name, number, attempt
+
+
+def _preserve_observed_attempt(
+    repository: Path, work: Path, commit: str | None, revision: str, ref: str | None
+) -> str:
+    """登録で読んだ HEAD だけを使って保全し、試行を残した理由を返す。"""
+    try:
+        if not work.exists():
+            _, reason = _preserve_missing(repository, str(work), commit, ref, revision)
+            return f"stop not confirmed; {reason}"
+        if commit is None:
+            raise PreservationFailed("the registered HEAD could not be read")
+        if commit != revision:
+            _preserve_commit(repository, str(work), commit, ref)
+    except subprocess.SubprocessError, OSError, PreservationFailed:
+        return "stop not confirmed; the attempt's commits could not be saved to a ref; check them by hand"
+    return "stop not confirmed"
+
+
+def preserve(run_dir: Path) -> dict[str, Any]:
+    """停止は確かめず、登録・RUN_DIR・pending を残したまま依頼と commit を記録する。"""
+    if run_dir.is_symlink() or not run_dir.is_dir():
+        raise TaskInputError("run directory must be a real directory")
+    run_dir = run_dir.resolve()
+    try:
+        pending, stamp = _preserve_source(run_dir)
+    except TaskInputError:
+        # 完了済みの run では pending が無いので、cleanup を案内する。
+        _require_unfinished_run(run_dir)
+        raise
+    path = task_record_path(run_dir)
+    with _lock_run_dir(run_dir):
+        _require_unfinished_run(run_dir)
+        _require_incomplete_record(path, run_dir)
+        repository = Path(pending.repository)
+        heads = {os.path.realpath(path): commit for path, commit in _registered_heads(repository).items()}
+        incomplete = "the runner did not write task.json"
+        retained = [{"path": str(run_dir), "reason": f"{incomplete}; stop not confirmed"}]
+        attempts: list[dict[str, Any]] = []
+        for request_id, number, attempt in _observed_attempts(run_dir):
+            work = attempt / "worktree"
+            work_dir = str(work)
+            work_realpath = os.path.realpath(work)
+            registered = work_realpath in heads
+            commit = heads.get(work_realpath)
+            if registered:
+                ref = (
+                    f"refs/agent-attempts/{stamp.run_id}/{request_id}/observed/{attempt.name}/{commit}"
+                    if commit is not None
+                    else None
+                )
+                reason = _preserve_observed_attempt(repository, work, commit, pending.revision, ref)
+            else:
+                reason = "stop not confirmed; not a registered worktree of the repository"
+            retained.append({"path": str(attempt), "reason": reason})
+            attempts.append(
+                {
+                    "request_id": request_id,
+                    "attempt": number,
+                    "work_dir": work_dir if registered else None,
+                    "head": commit,
+                }
+            )
+        cleaned = CleanupRecord(
+            removed_worktrees=[],
+            retained=retained,
+            preserved_commits=observed_commits(repository, stamp.run_id, run_dir),
+        )
+        record = TaskRecord(
+            schema_version=1,
+            task=pending.task,
+            run_dir=str(run_dir),
+            revision=pending.revision,
+            summary={
+                "verdict": "incomplete",
+                "reasons": [incomplete],
+                "run_id": stamp.run_id,
+                "attempts": attempts,
+                "artifact_dir": str(run_dir),
+                "sensitive_paths_checked": False,
+            },
+            accept=None,
+            cleanup=cleaned,
+        )
+        _write_json_atomic(path, record.model_dump(mode="json"))
+    return {
+        **cleaned.model_dump(mode="json"),
+        "removed_run_dir": False,
+        "task_record": str(path),
+        "incomplete": True,
+        "sensitive_paths_checked": False,
+    }
 
 
 def remove_attempts(repository: Path, batch: BatchResult, revision: str) -> CleanupRecord:
@@ -1247,6 +1533,7 @@ def parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("accept", "判定をやり直し、importable なら --ff-only で feature worktree に取り込む"),
         ("cleanup", "runner の worktree の登録を外し、何も残らなければ出力先を消す"),
+        ("preserve", "task.json が読めない run の依頼と試行の commit を記録する（登録や出力先は残す）"),
     ):
         commands.add_parser(name, help=help_text).add_argument("--run-dir", type=Path, required=True)
     isolation = commands.add_parser(
@@ -1286,9 +1573,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             except ValueError as error:
                 raise TaskInputError(str(error)) from None
             code = 0
-        elif args.command in {"accept", "cleanup"}:
-            run_dir = args.run_dir.absolute()
-            payload = accept(run_dir) if args.command == "accept" else cleanup(run_dir)
+        elif args.command in {"accept", "cleanup", "preserve"}:
+            action = {"accept": accept, "cleanup": cleanup, "preserve": preserve}[args.command]
+            payload = action(args.run_dir.absolute())
             code = 1 if payload.get("retained") else 0
         else:
             template = args.template.resolve()
