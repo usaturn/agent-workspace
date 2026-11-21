@@ -5,10 +5,11 @@ set -u
 # postCreate の出力は、途中でコンテナが止まると残らない。どのステップまで進んだかを
 # 後から追えるよう、各ステップの開始を必ず1行で出し、失敗は ERROR 行を残して
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
-# （workspace cleanup）だけを明示的に続行させるため、スクリプト全体には set -e を
-# 付けない。
-readonly STEP_TOTAL=31
+# （workspace cleanup、ResoLoop の開発ツールの導入）だけを明示的に続行させるため、
+# スクリプト全体には set -e を付けない。ResoLoop の導入に失敗した場合は最後に ERROR で終える。
+readonly STEP_TOTAL=32
 STEP_NUMBER=0
+RESOLOOP_TOOLCHAIN_FAILED=0
 
 step() {
     STEP_NUMBER=$((STEP_NUMBER + 1))
@@ -25,6 +26,7 @@ warn() {
 }
 
 # --after-create は devcontainer.json の postCreateCommand だけが付ける（#1087）。
+# ResoLoop の開発ツールはこの引数があるときだけ導入する。
 # 手で再実行するときは付けない。それ以外の引数は usage を出して何もせず終了する。
 AFTER_CREATE=0
 while [ $# -gt 0 ]; do
@@ -931,6 +933,18 @@ if ! prepare_projects; then
     fail "Preparing the projects failed."
 fi
 
+step "Installing the ResoLoop toolchain (Blender / ResoLoop CLI / Flux-SDK)"
+# Blender の apt 導入が途中で失敗しても prepare の apt に影響しないよう、prepare の後に置く。
+# コンテナの停止・起動ではツールが残るため作成時だけ導入し、入れ直しには単体のスクリプトを使う。
+if [ "$AFTER_CREATE" -eq 1 ]; then
+    if ! bash .devcontainer/install-resoloop-toolchain.bash; then
+        warn "The ResoLoop toolchain installation failed; continuing. Retry with: bash .devcontainer/install-resoloop-toolchain.bash"
+        RESOLOOP_TOOLCHAIN_FAILED=1
+    fi
+else
+    echo "Skipped (not at container creation). Install or repair with: bash .devcontainer/install-resoloop-toolchain.bash"
+fi
+
 step "Installing the agy superpowers plugin (if signed in)"
 install_agy_superpowers() {
     local models_output models_status=0
@@ -976,3 +990,8 @@ print("installed" if any(plugin["name"] == "superpowers" for plugin in plugins) 
     fi
 }
 install_agy_superpowers
+
+# agy の処理を止めず、ResoLoop の導入失敗を postCreate の成功扱いにしない。
+if [ "$RESOLOOP_TOOLCHAIN_FAILED" -eq 1 ]; then
+    fail "The ResoLoop toolchain installation failed (see the [resoloop-toolchain] lines above). Retry with: bash .devcontainer/install-resoloop-toolchain.bash"
+fi

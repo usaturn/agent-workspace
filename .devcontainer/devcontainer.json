@@ -53,6 +53,14 @@
 		"installYarnUsingApt": false,
 		"version": "24",
 		"nvmVersion": "latest"
+		},
+		"ghcr.io/devcontainers/features/dotnet:2": {
+			// #1184: ResoLoop（usaturn/resoloop）の global.json は 10.0.201 / rollForward: latestPatch。
+			// latestPatch は feature band をまたがないので、10.0.2xx の最新を入れる。global tool のランタイムには 10.0 の最新を足す。
+			// feature はこの順に入れ、後から入る版が共有の dotnet の実行ファイルを上書きするので、新しい 10.0 を後にする。
+			// 上流が global.json の band を変えたら version を合わせる（.devcontainer/README.md の「ResoLoop の開発ツール」）
+			"version": "10.0.2xx",
+			"additionalVersions": "10.0"
 		}
 	},
 
