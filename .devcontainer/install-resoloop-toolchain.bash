@@ -84,14 +84,17 @@ dpkg_needs_recovery() {
 install_blender() {
     if ! run_logged sudo apt-get update; then
         reason='apt-get update failed'
-    elif ! run_logged sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only "${BLENDER_PACKAGES[@]}"; then
+        return 1
+    fi
+    if ! run_logged sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only "${BLENDER_PACKAGES[@]}"; then
         reason='apt-get install --download-only failed'
-    elif ! run_logged sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${BLENDER_PACKAGES[@]}"; then
-        reason='apt-get install failed'
-    else
+        return 1
+    fi
+    if run_logged sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${BLENDER_PACKAGES[@]}"; then
         return 0
     fi
 
+    reason='apt-get install failed'
     if dpkg_needs_recovery; then
         run_logged sudo dpkg --configure -a || warn 'dpkg --configure -a failed'
         if dpkg_needs_recovery; then
@@ -206,12 +209,21 @@ read_flux_sdk_version() {
 
 check_tool_path() {
     local name="$1" path resolved entry
-    path="$(command -v "$name")" || return 0
-    if resolved="$(realpath -- "$path" 2>/dev/null)" && entry="$(realpath -- "$location" 2>/dev/null)"; then
-        log "$name: PATH resolves to $resolved"
-        if [[ "$resolved" != "$entry" ]]; then
-            warn "another $name comes first on PATH: $path"
-        fi
+    if ! path="$(command -v "$name")"; then
+        reason="$name is not found on PATH"
+        return 1
+    fi
+    if ! resolved="$(realpath -e -- "$path" 2>/dev/null)"; then
+        reason="could not resolve the real path of $path"
+        return 1
+    fi
+    if ! entry="$(realpath -e -- "$location" 2>/dev/null)"; then
+        reason="could not resolve the real path of $location"
+        return 1
+    fi
+    log "$name: PATH resolves to $resolved"
+    if [[ "$resolved" != "$entry" ]]; then
+        warn "another $name comes first on PATH: $path"
     fi
 }
 
