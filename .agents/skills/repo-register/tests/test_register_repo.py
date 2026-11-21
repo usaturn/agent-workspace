@@ -187,3 +187,41 @@ def test_extra_file_in_the_pr_never_moves_main(tmp_path: Path, isolated_git: Pat
     assert ("api", f"repos/{gh.ws_repo}/pulls/7/files") in gh.calls
     assert not any("git/refs/heads/main" in arg for call in gh.calls for arg in call)
     assert bare_main(ws.origin) == main_before
+
+
+def test_local_commit_in_the_main_worktree_stops_the_update(tmp_path: Path, isolated_git: Path) -> None:
+    ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=0)
+    local = ws.root / "LOCAL.md"
+    local.write_text("Local work\n", encoding="utf-8")
+    git(ws.root, "add", "LOCAL.md")
+    git(ws.root, "commit", "-m", "Keep local work in detached HEAD")
+    local_head = git(ws.root, "rev-parse", "HEAD")
+
+    code, out = register_repo.execute(["--work-dir", str(work)], gh=gh, workspace_root=ws.root)
+
+    assert code == 1 and out["stage"] == "update-main", out
+    assert git(ws.root, "rev-parse", "HEAD") == local_head
+    assert local.is_file()
+
+
+def test_pr_not_created_by_the_helper_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
+    ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=0)
+
+    class ManualPrGh(FakeGh):
+        def respond(self, method: str, path: str, query: dict[str, list[str]], body: dict[str, object]) -> object:
+            if (method, path) == ("GET", f"repos/{self.ws_repo}/pulls") and query.get("head"):
+                branch = query["head"][0].split(":", 1)[1]
+                if git(ws.origin, "for-each-ref", "--format=%(refname)", f"refs/heads/{branch}"):
+                    self.branch, self.body = branch, "Manually opened registration PR"
+            return super().respond(method, path, query, body)
+
+    manual = ManualPrGh(ws, gh.ws_repo)
+    main_before = bare_main(ws.origin)
+    code, out = register_repo.execute(["--work-dir", str(work)], gh=manual, workspace_root=ws.root)
+
+    assert code == 1 and out["stage"] == "pr", out
+    assert out["pr_url"] == manual.pr_url
+    assert json.loads((work / "register.json").read_text(encoding="utf-8"))["pr"] is None
+    assert ("api", "--method", "POST", f"repos/{manual.ws_repo}/pulls", "--input", "-") not in manual.calls
+    assert not any(arg.endswith("/comments") or "git/refs/heads/main" in arg for call in manual.calls for arg in call)
+    assert bare_main(ws.origin) == main_before

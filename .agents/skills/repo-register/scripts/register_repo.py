@@ -704,7 +704,8 @@ def push(work_dir: Path, state: RegisterState) -> None:
     remote = remote_branch(path, ref, stage=stage)
     if remote != head:
         previous = state.heads[-2] if len(state.heads) > 1 else None
-        if remote not in {None, previous}:
+        # 未 push の取り込みが複数あっても、最後に push した head からは更新できる。
+        if remote not in {None, previous} and not (remote == state.pushed and remote in state.heads):
             raise StageFailed(stage, "リモートの同名 branch が別の commit を指しています")
         git(path, "push", "--no-follow-tags", "origin", f"{head}:{ref}", stage=stage)
         if remote_branch(path, ref, stage=stage) != head:
@@ -818,15 +819,25 @@ def _render_pr(work_dir: Path, state: RegisterState, title: str, record: VerifyR
     input_path.write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     _pr_format("render", "--input", str(input_path), "--output", str(body_path))
     _pr_format("check", "--body", str(body_path), "--head", head, "--title", title)
-    return body_path.read_text(encoding="utf-8")
+    return body_path.read_bytes().decode("utf-8")
 
 
-def _recovered_body_passed(work_dir: Path, pull: dict[str, object], title: str, record: VerifyRecord) -> bool:
-    # 応答を失ったときも、再実行時の検証結果を既存の本文に書いたことにはしない。
+def _recovered_body_passed(
+    work_dir: Path, pull: dict[str, object], title: str, record: VerifyRecord, *, pr_url: str
+) -> bool:
     path = work_dir / "register-pr/body.md"
+    body = pull.get("body")
     try:
-        if pull.get("body") != path.read_text(encoding="utf-8"):
-            return False
+        matches = (
+            isinstance(body, str) and not path.is_symlink() and path.is_file() and body.encode() == path.read_bytes()
+        )
+    except OSError, ValueError:
+        matches = False
+    if not matches:
+        raise StageFailed("pr", "同じ branch の PR の本文が作成前に保存した本文と一致しません", pr_url=pr_url)
+
+    # 応答を失ったときも、再実行時の検証結果を既存の本文に書いたことにはしない。
+    try:
         result = _pr_format("check", "--body", str(path), "--head", record.head, "--title", title)
         checks = _objects(_object(json.loads(result)).get("checks"), "pr")
         return any(
@@ -852,6 +863,7 @@ def _pr_identity(state: RegisterState, pull: dict[str, object], *, stage: str = 
 def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: VerifyRecord) -> PrRecord:
     title = f"projects.toml に {state.inputs.repo} を登録する"
     pull = _find_pr(gh, state)
+    created = False
     if pull is None:
         if state.pr is not None:
             raise StageFailed("pr", "記録した PR が見つかりません")
@@ -873,19 +885,20 @@ def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: Veri
                 )
             )
             _pr_identity(state, pull)
-            body_passed = record.exit_code == 0
         except StageFailed:
             pull = _find_pr(gh, state)
             if pull is None:
                 raise
-            body_passed = _recovered_body_passed(work_dir, pull, title, record)
-    else:
-        body_passed = _recovered_body_passed(work_dir, pull, title, record)
+        else:
+            created = True
     number, url = _pr_identity(state, pull)
     if state.pr is not None:
         if (state.pr.number, state.pr.url) != (number, url):
             raise StageFailed("pr", "記録した PR と一致しません")
         return state.pr
+    body_passed = (
+        record.exit_code == 0 if created else _recovered_body_passed(work_dir, pull, title, record, pr_url=url)
+    )
     state.pr = PrRecord(number=number, url=url, body_verify_passed=body_passed)
     save_register(work_dir, state)
     return state.pr
@@ -1091,7 +1104,9 @@ def _require_passed(record: VerifyRecord) -> None:
         raise StageFailed("verify", f"検証が失敗しました（終了コード {record.exit_code}）: {record.log}")
 
 
-def _integrate(root: Path, work_dir: Path, state: RegisterState, gh: GhRunner, source_head: str) -> None:
+def _integrate(
+    root: Path, work_dir: Path, state: RegisterState, gh: GhRunner, source_head: str, record: VerifyRecord | None
+) -> None:
     path = Path(state.worktree)
     remaining = SYNC_LIMIT
 
@@ -1108,7 +1123,9 @@ def _integrate(root: Path, work_dir: Path, state: RegisterState, gh: GhRunner, s
             if _check_pr_target(state, pull):
                 _record_merge(root, work_dir, state, gh, pull)
                 return
-            head = _check_pr_head(state, pull)
+            head = state.heads[-1]
+            if state.pushed is None or _object(pull.get("head")).get("sha") not in (state.pushed, head):
+                raise StageFailed("merge", "PR の head が push または登録の記録と一致しません")
         with _stage("sync"):
             latest = _fetch_main(path, stage="sync")
             needs_sync = latest != state.base and not _is_ancestor(path, head, latest, stage="sync")
@@ -1119,26 +1136,31 @@ def _integrate(root: Path, work_dir: Path, state: RegisterState, gh: GhRunner, s
         if needs_sync:
             with _stage("commit"):
                 _validate_diff(state)
+            record = None
+        verify_now = record is None
+        if record is None:
             with _stage("verify"):
                 record = verify(root, work_dir, state)
-                _require_passed(record)
+        _require_passed(record)
+        if verify_now:
             with _stage("merge"):
                 # 再検証の間に手でマージされた場合も、ブランチを作り直さない。
                 pull = _read_pull(gh, state)
                 if _check_pr_target(state, pull):
                     _record_merge(root, work_dir, state, gh, pull)
                     return
+            unpublished = state.pushed != state.heads[-1]
             with _stage("push"):
                 push(work_dir, state)
-            retrying = False
-            continue
+            if unpublished:
+                retrying = False
+                continue
         with _stage("merge"):
+            head = _check_pr_head(state, pull)
             if latest != state.base:
                 # 更新の応答を失った、または前回は GitHub の表示が追いつかなかった。
                 _wait_for_merge(path, work_dir, state, gh)
                 return
-            record = state.verify
-            assert record is not None
             _note_verification(work_dir, state, gh, record)
             _check_merge_diff(path, state, gh, head)
             repo_url = f"https://github.com/{state.inputs.repo}.git"
@@ -1196,8 +1218,12 @@ def _update_main(root: Path, state: RegisterState) -> None:
         if not _is_ancestor(root, merged, origin_main, stage=stage):
             raise StageFailed(stage, f"origin/main {origin_main} にマージ済み SHA {merged} が含まれていません")
         if head != origin_main:
+            if not _is_ancestor(root, head, origin_main, stage=stage):
+                raise StageFailed(
+                    stage, f"main worktree の HEAD {head} は origin/main {origin_main} の祖先ではありません"
+                )
             before = git(root, "status", "--short", stage=stage)
-            result = _git_result(root, "checkout", "--no-recurse-submodules", "--detach", ORIGIN_MAIN)
+            result = _git_result(root, "checkout", "--no-recurse-submodules", "--detach", origin_main)
             after_head = git(root, "rev-parse", "HEAD", stage=stage).strip()
             if result.returncode:
                 after_status = git(root, "status", "--short", stage=stage)
@@ -1427,22 +1453,15 @@ def _merge_registration(
         _validate_diff(state)
     with _stage("scan"):
         _scan(work_dir, state)
-    with _stage("verify"):
-        record = verify(root, work_dir, state)
-    if state.pr is not None:
-        with _stage("merge"):
-            pull = _read_pull(runner, state)
-            if _check_pr_target(state, pull):
-                _record_merge(root, work_dir, state, runner, pull)
-                return
-        _require_passed(record)
-    with _stage("push"):
-        push(work_dir, state)
+    record = None
     if state.pr is None:
+        with _stage("verify"):
+            record = verify(root, work_dir, state)
+        with _stage("push"):
+            push(work_dir, state)
         with _stage("pr"):
             _publish_pr(work_dir, state, runner, record)
-    _require_passed(record)
-    _integrate(root, work_dir, state, runner, source_head)
+    _integrate(root, work_dir, state, runner, source_head, record)
 
 
 class _Args(argparse.Namespace):
