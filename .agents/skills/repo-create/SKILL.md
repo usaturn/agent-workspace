@@ -17,6 +17,7 @@ description: usaturn 配下に新しい開発リポジトリを作る依頼に�
 - **公開範囲（`public` / `private`）が未指定なら AskUserQuestion で尋ね、回答を得るまでは作業領域の作成や実行に進まない。`public` と推定しない。**
 - 種類（`--kind`）は、指定がなければ `generic`。検証入口（`--verify`）は、指定がなければ選んだ profile の `verify` を使う。
 - 指定済みの内容は尋ね直さない。owner は `usaturn` 固定（大文字・小文字は区別しない）。ほかの owner・organization を指定されたら、`usaturn` に読み替えず、作らずに断る。
+- 登録済みの名前、`create-reso-world`、`resoloop`、既存の `projects/<name>`、GitHub の同名リポジトリは helper が確認する。エージェントが `projects.toml` や GitHub などを調べて代わりに判定せず、helper の拒否（終了コード 2）に従う。
 
 ## 作業領域を選ぶ
 
@@ -26,12 +27,32 @@ description: usaturn 配下に新しい開発リポジトリを作る依頼に�
 PARENT="$(uv run --no-project python .agents/scripts/agent_tmp.py root)"
 ```
 
-1. 作業領域を作る前に、`$PARENT/tmp/agents/repo-create.*/state.json` の `inputs.name` を調べる。依頼の名前が `owner/name` なら名前の部分を使い、大文字・小文字を区別せずに照合する。
-2. 一致が 1 件なら、その `state.json` のあるディレクトリを `--work-dir` に再利用する。記録との入力の食い違いは helper が拒否するので、記録を書き換えたり別の作業領域を作って回避したりしない。
+1. 作業領域を作る前に、`$PARENT/tmp/agents/repo-create.*/state.json` の `inputs.name` を調べる。依頼の名前が `owner/name` なら名前の部分を使い、大文字・小文字を区別せずに照合する。読み取れない、または壊れた記録があれば、それまでの照合結果は使わず、そのパスを報告して止まる。
+
+   ```bash
+   (
+     shopt -s nullglob
+     for f in "$PARENT"/tmp/agents/repo-create.*/state.json; do
+       if [ -L "$f" ] || [ ! -f "$f" ] || ! jq -ers --arg f "$f" '
+         select(length == 1) | .[0]
+         | select((.inputs.name | type) == "string" and .inputs.name != "")
+         | select(.completed_at == null or ((.completed_at | type) == "string" and .completed_at != ""))
+         | [$f, .inputs.name, (.completed_at // "")] | @tsv
+       ' "$f"; then
+         printf '進行の記録を確認できません: %s\n' "$f" >&2
+         exit 1
+       fi
+     done
+   )
+   ```
+
+2. 一致が 1 件で `completed_at` が入っていれば、helper を再実行しない。記録にあるリポジトリの URL（`create.html_url`）、`commit`、`state.json` の完全パスを報告し、同じ名前では作れないことを伝える。未完了なら、その `state.json` のあるディレクトリを `--work-dir` に再利用する。記録との入力の食い違いは helper が拒否するので、記録を書き換えたり別の作業領域を作って回避したりしない。
 3. 一致が 2 件以上なら実行せず、該当する `state.json` の完全パスの一覧を報告する。
 4. 一致がなければ、`uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-create` を実行し、出力された完全パスを `--work-dir` に使う。topic をリポジトリ名に変えない。
 
 ## 実行する
+
+このスキルの手順中は、作ったリポジトリが `projects.toml` に未登録でも、`repository-ownership` の route check の対象にしない。リポジトリを操作するのは helper だけで、エージェントは作業領域の `repo/` を直接編集せず、commit や push も行わない。
 
 `NAME`、`VISIBILITY`、`WORK_DIR` にそろえた値を入れ、次を実行する。種類・検証入口が指定されている場合は `--kind`・`--verify` を追加する。検証入口は `--verify "uv run pytest"` のように空白を含めて 1 引数で渡す。`--owner` は省略できるが、明示する場合は `usaturn` のみ指定できる。
 
@@ -48,7 +69,8 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 ## 終了コードに応じて対応する
 
 - **0:** 完了。結果の JSON をもとに最終報告へ進む。
-- **1:** 段階の失敗。出力の `stage` と `reason` を確認し、やり直すときは `next` に従い、同じ入力と同じ `--work-dir` で実行する。一時的な失敗の再試行は 1 回までとし、同じ `stage` で再び失敗したら止まって報告する。入力や状態を無理に変えて先に進めない。
+- **1:** 段階の失敗。出力の `stage` と `reason` を確認する。やり直すときは `next` に従い、同じ入力と同じ `--work-dir` で実行する。その場で再試行してよいのは、ネットワーク障害、GitHub API の 5xx や rate limit、タイムアウトなど、同じ入力でやり直せば通りうる一時的な失敗に限る。再試行は 1 回までとし、同じ `stage` で再び失敗したら止まって報告する。
+  `reason` が秘密情報の検出、認証ユーザーの不一致、操作先の不一致（移管・改名・別の commit）、Git の URL 書き換え、UTF-8 として読めないファイルなどを示す場合や、一時的な失敗と判断できない場合は、再試行せずに止まって報告する。利用者が原因を直してから、同じ `--work-dir` でやり直す。入力や状態を無理に変えて先に進めない。
 - **2:** 入力の拒否。JSON の `reason` または標準エラーの理由を伝えて止まる。
 
 どの終了コードでも、作成済みのリポジトリは削除しない。helper の代わりに `gh repo create` や `git push` を直接実行しない。
@@ -110,7 +132,7 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 
 | 終了コード | 出力 |
 |---|---|
-| `0` | 標準出力に JSON。`status: "completed"`、`repo`、`html_url`、`visibility`、`actions_enabled: false`、`commit`、`kind`、`verify`、`state`（完全パス）、`work_repo`、`warnings`。 |
+| `0` | 標準出力に JSON。`status: "completed"`、`repo`、`html_url`、`visibility`、`actions_enabled: false`、`commit`、`kind`、`verify`、`state`（完全パス）、`work_dir`（作業領域の完全パス）、`work_repo`、`warnings`。 |
 | `1` | 標準出力に JSON。`status: "failed"`、`stage`、`reason`、作成済みなら `html_url`、`state`（完全パス）、`work_dir`、`next`（同じ `--work-dir` を含む再実行コマンド）。 |
 | `2` | 拒否時は標準出力に JSON（`status: "rejected"`、`reason`）。必須引数が足りないか `--visibility` が不正な場合は、JSON ではなく標準エラーに usage を出す。この実行で新たにリポジトリを作ることはない。 |
 
