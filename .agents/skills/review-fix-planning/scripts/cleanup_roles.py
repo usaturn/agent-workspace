@@ -204,7 +204,7 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         removable.append(result.model_copy(update={"attempts": attempts}))
 
     filtered = batch.model_copy(update={"results": removable})
-    cleaned = remove_attempts(repository, filtered)
+    cleaned = remove_attempts(repository, filtered, request.revision)
     retained.extend(cleaned.retained)
     return {
         "removed_worktrees": cleaned.removed_worktrees,

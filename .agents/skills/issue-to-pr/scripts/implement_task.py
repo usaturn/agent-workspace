@@ -3,7 +3,8 @@
 check は設定（雛形（`--template`） < --implement）だけを検査し、worktree・runner・GitHub に触れない。
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
 accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
-cleanup は worktree を外す前に、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
+cleanup は、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
+本体が消えて登録だけ残る場合も登録の HEAD から試行の commit を残し、登録は外さない。
 isolate は採用した SHA とのずれを調べ、ずれていれば外部の変更を残して隔離する（runner・GitHub に触れない）。
 """
 
@@ -49,7 +50,6 @@ from tools.agent_runner.worktree_git import (  # noqa: E402
     WINDOW_SECONDS,
     is_race_failure,
     remove_guard,
-    retry_any,
     retry_git,
 )
 
@@ -991,23 +991,9 @@ def accept(run_dir: Path) -> dict[str, Any]:
     return _write_accept(run_dir, accepted)
 
 
-def _registered(repository: Path) -> set[str]:
-    env = _git_env()
-    result = retry_git(
-        lambda remaining: subprocess.run(
-            ["git", "-C", str(repository), "worktree", "list", "--porcelain", "-z"],
-            capture_output=True,
-            check=False,
-            timeout=60 if remaining is None else min(60.0, remaining),
-            env=env,
-        ),
-        retry_any,
-    )
-    result.check_returncode()
-    output = result.stdout
-    return {
-        os.fsdecode(field[len(b"worktree ") :]) for field in output.split(b"\x00") if field.startswith(b"worktree ")
-    }
+def _registered_heads(repository: Path) -> dict[str, str | None]:
+    """本体が消えた worktree も含め、登録されたパスと HEAD の対応を読む。"""
+    return {str(entry.path): entry.head for entry in worktree_isolation.list_worktrees(repository)}
 
 
 def _remove_worktree(repository: Path, path: str) -> tuple[subprocess.CompletedProcess[bytes], bool]:
@@ -1035,7 +1021,7 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
     """
     record = load_record(run_dir)
     accepted = _load_accept(run_dir)
-    cleaned = remove_attempts(Path(record.request.repository), record.batch)
+    cleaned = remove_attempts(Path(record.request.repository), record.batch, record.request.revision)
     task_record = TaskRecord(
         schema_version=1,
         task=record.request.task,
@@ -1087,30 +1073,69 @@ def _in_some_ref(repository: Path, commit: str) -> bool:
     return bool(output.strip())
 
 
-def _preserve(repository: Path, work: Path, ref: str | None) -> PreservedCommit | None:
-    """worktree を外す前に commit を ref に残す。保存も記録も要らなければ None。失敗は例外。"""
-    commit = head(work)
+def _preserve_commit(repository: Path, path: str, commit: str, ref: str | None) -> PreservedCommit | None:
+    """試行の commit を ref に残す。保存も記録も要らなければ None。失敗は例外。"""
     if ref is not None:
         existing = _ref_commit(repository, ref)
         if existing is not None:
             if existing != commit:
                 raise PreservationFailed("the attempt's ref points at another commit")
-            return PreservedCommit(path=str(work), commit=commit, ref=ref)
+            return PreservedCommit(path=path, commit=commit, ref=ref)
     if _in_some_ref(repository, commit):
         return None
     if ref is None:
         raise PreservationFailed("the attempt's path has no ref name")
     # 作成専用にする（既存の ref を上書きしない）
     _git(repository, "update-ref", ref, commit, "0" * len(commit))
-    return PreservedCommit(path=str(work), commit=commit, ref=ref)
+    return PreservedCommit(path=path, commit=commit, ref=ref)
 
 
-def remove_attempts(repository: Path, batch: BatchResult) -> CleanupRecord:
+def _preserve(repository: Path, work: Path, ref: str | None) -> PreservedCommit | None:
+    return _preserve_commit(repository, str(work), head(work), ref)
+
+
+_MISSING = "registered but missing; remove the registration by hand"
+_MISSING_UNSAVED = (
+    "registered but missing and its commit could not be saved to a ref;"
+    " check the registration's HEAD by hand before removing it"
+)
+_MISSING_REVISION = (
+    "registered but missing; its HEAD is the request's revision and no ref was found to contain it;"
+    " check the HEAD by hand before removing the registration"
+)
+
+
+def _preserve_missing(
+    repository: Path, path: str, commit: str | None, ref: str | None, revision: str
+) -> tuple[PreservedCommit | None, str]:
+    """本体の無い試行を登録の HEAD から保存し、記録と retained の理由を返す。"""
+    if commit is None:
+        return None, _MISSING_UNSAVED
+    if commit == revision:
+        # 担当が commit していないので、試行の ref は作成も記録もしない。
+        try:
+            reachable = _in_some_ref(repository, commit)
+        except subprocess.SubprocessError, OSError:
+            reachable = False
+        return None, _MISSING if reachable else _MISSING_REVISION
+    try:
+        kept = _preserve_commit(repository, path, commit, ref)
+    except subprocess.SubprocessError, OSError, PreservationFailed:
+        return None, _MISSING_UNSAVED
+    if kept is None:
+        return None, _MISSING
+    return kept, (
+        f"registered but missing; its commit was saved to {kept.ref};"
+        " check the ref, then remove the registration by hand"
+    )
+
+
+def remove_attempts(repository: Path, batch: BatchResult, revision: str) -> CleanupRecord:
     """停止を確認した試行の worktree の登録を外す（force しない）。
 
     外す前に、どの ref からも辿れない試行の commit を ref に残して記録する。
     ref に残せない試行は worktree を残し、理由を retained に足す。
-    review_spec.py の cleanup も同じ規則で使う。
+    本体が消えた試行は登録の HEAD が依頼の revision と異なる場合に保存を試み、登録は外さない。
     """
     removed: list[str] = []
     retained: list[dict[str, str]] = []
@@ -1129,10 +1154,12 @@ def remove_attempts(repository: Path, batch: BatchResult) -> CleanupRecord:
                 continue
             ref = _attempt_ref(batch, outcome.request_id, work)
             if not work.exists():
-                if path in _registered(repository):
-                    retained.append(
-                        {"path": path, "reason": "registered but missing; remove the registration by hand"}
-                    )
+                heads = _registered_heads(repository)
+                if path in heads:
+                    kept, reason = _preserve_missing(repository, path, heads[path], ref, revision)
+                    if kept is not None:
+                        preserved.append(kept)
+                    retained.append({"path": path, "reason": reason})
                     continue
                 if ref is not None:
                     existing = _ref_commit(repository, ref)

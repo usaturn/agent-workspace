@@ -509,6 +509,27 @@ def test_cleanup_keeps_unimported_commit_in_a_ref(fx: Fixture) -> None:
     assert saved["cleanup"]["preserved_commits"] == cleaned["preserved_commits"]
 
 
+def test_cleanup_keeps_commit_of_a_missing_registered_attempt_in_a_ref(fx: Fixture) -> None:
+    # 本体だけ消えて登録が残る試行（#1101）。登録を外す前に cleanup が commit を ref に残す
+    summary = fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))
+    work = Path(summary["work_dir"])
+    commit = git(work, "rev-parse", "HEAD")
+    shutil.rmtree(work)
+    assert git(fx.main, "for-each-ref", "--contains", commit) == ""
+
+    cleaned = mod.cleanup(fx.output)
+
+    [kept] = cleaned["preserved_commits"]
+    assert kept["commit"] == commit
+    assert kept["path"] == str(work)
+    assert git(fx.main, "rev-parse", "--verify", kept["ref"]) == commit
+    assert cleaned["removed_worktrees"] == []
+    assert [item["path"] for item in cleaned["retained"]] == [str(work)]
+    assert str(work) in registered(fx.main)
+    saved = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert saved["cleanup"]["preserved_commits"] == cleaned["preserved_commits"]
+
+
 @pytest.mark.parametrize("field", ["stop_confirmed", "sensitive_paths"])
 def test_cleanup_retains_unstopped_or_sensitive_attempt(fx: Fixture, field: str) -> None:
     summary = fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))

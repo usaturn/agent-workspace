@@ -1822,7 +1822,7 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
         }
     batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
     runner_reason = _runner_retention_reason(record, batch)
-    cleaned = implement.remove_attempts(Path(request["request"]["repository"]), batch)
+    cleaned = implement.remove_attempts(Path(request["request"]["repository"]), batch, request["request"]["revision"])
     removed = cleaned.removed_worktrees
     retained = list(cleaned.retained)
     if runner_reason is not None:
