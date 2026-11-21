@@ -802,6 +802,7 @@ def _summary(
         "response_path": response.get("path") if response is not None else None,
         "retry_of": request.get("retry_of"),
         "rerequest_of": request.get("rerequest_of"),
+        "assignment_change": request.get("assignment_change"),
         "repaired": repaired or bool(record.get("repaired", False)),
         "result_path": str(result_path if result_path is not None else review_dir / "review.json"),
     }
@@ -850,15 +851,17 @@ def start(
     request: ReviewRequest,
     runner_dir: Path | None,
     *,
-    admit: Callable[[Path, Assignment], int],
+    admit: Callable[[Path, Assignment], tuple[int, dict[str, Any] | None]],
     compose: Callable[[str, int, str, str], str],
     retry_of: str | None = None,
     rerequest_of: str | None = None,
+    assignment_change: dict[str, Any] | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """記録を作る前の検査をすべて済ませてから、写しと依頼文を記録する。self なら依頼文のパスを返す。
 
-    admit は始められるかを決め（拒否は ReviewInputError）、何回目かを返す。
+    admit は始められるかを決め（拒否は ReviewInputError）、回数と担当の変更を返す。
+    retry・rerequest の場合は引数の assignment_change で元の記録を引き継ぐ。
     compose は (review_id, 回数, Spec の全文, Spec の SHA-256) から依頼文を作る。
     """
     selected: Config = implement.project(config, kind.role, writes=False)
@@ -873,7 +876,8 @@ def start(
     repository = Path(request.repository)
     _check_repository(repository, request.revision)
     ledger = ledger_dir(spec_path, kind)
-    round_ = admit(spec_path, assignment)
+    round_, admitted_change = admit(spec_path, assignment)
+    change = assignment_change if assignment_change is not None else admitted_change
     if not is_self:
         if runner_dir is None:
             raise ReviewInputError("an external review needs --runner-dir")
@@ -896,6 +900,7 @@ def start(
             "spec_sha256": spec_sha256,
             "created_at": _now(),
             "assignment": assignment.model_dump(mode="json"),
+            "assignment_change": change,
             "mode": "self" if is_self else "external",
             "owner": owner,
             "runner_dir": str(runner_dir) if runner_dir is not None and not is_self else None,
@@ -911,6 +916,7 @@ def start(
             "review_id": review_id,
             "spec_sha256": spec_sha256,
             "round": round_,
+            "assignment_change": change,
         }
     assert runner_dir is not None
     expected = (review_id, spec_sha256)
@@ -1123,19 +1129,38 @@ def _spec_composer(request: ReviewRequest) -> Callable[[str, int, str, str], str
     return compose
 
 
+def assignment_change(previous: dict[str, Any], current: Assignment, reason: str | None) -> dict[str, Any] | None:
+    """2 回目の担当が変わる場合は、利用者の指定による変更とその理由を記録する。"""
+    if previous == current.model_dump(mode="json"):
+        if reason is not None:
+            raise ReviewInputError("the assignment did not change")
+        return None
+    if reason is None:
+        raise ReviewInputError(
+            "a re-review must use the same assignment as the first review; "
+            "pass --assignment-change-reason when the user named another agent"
+        )
+    if previous.get("agents") == current.agents:
+        raise ReviewInputError("only the agent the user named may change")
+    if not reason.strip() or "\x00" in reason:
+        raise ReviewInputError("the assignment change reason must be nonblank text without NUL")
+    return {"from": previous, "reason": reason}
+
+
 def review(
     config: Config,
     request: ReviewRequest,
     runner_dir: Path | None,
     *,
+    assignment_change_reason: str | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """Spec レビューを始める。最初のレビューは設計の門が閉じていない間は始めない。
 
-    再レビューは 1 回まで、同じ担当で行う。
+    再レビューは 1 回まで。利用者が別の担当を指定した場合だけ、その理由を付けて担当を変えられる。
     """
 
-    def admit(spec_path: Path, assignment: Assignment) -> int:
+    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
         ledger = ledger_dir(spec_path)
         if not _reviews(ledger) and design_gate_unresolved(spec_path):
             raise ReviewInputError(
@@ -1144,15 +1169,17 @@ def review(
             )
         round_ = next_round(ledger)
         current_sha256 = _sha256(_read_spec(spec_path))
-        if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
-            mode="json"
-        ):
-            raise ReviewInputError("a re-review must use the same assignment as the first review")
+        change = None
+        if round_ > 1:
+            previous = _request_of(_last_decided(ledger))["assignment"]
+            change = assignment_change(previous, assignment, assignment_change_reason)
+        elif assignment_change_reason is not None:
+            raise ReviewInputError("--assignment-change-reason is only for a re-review")
         if _rerequest_pending(ledger, round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
         if _same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
             raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
-        return round_
+        return round_, change
 
     return start(
         SPEC_REVIEW,
@@ -1207,13 +1234,13 @@ def retry(
     if repair_path.exists() or repair_path.is_symlink():
         raise ReviewInputError("this review already has a repaired candidate")
 
-    def admit(spec_path: Path, assignment: Assignment) -> int:
+    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
         if _sha256(_read_spec(spec_path)) != stored["spec_sha256"]:
             raise ReviewInputError("the Spec changed after the review")
         _check_repository(Path(request.repository), request.revision)
         if stored.get("assignment") != assignment.model_dump(mode="json"):
             raise ReviewInputError("a retry must use the same assignment as the failed review")
-        return int(stored["round"])
+        return int(stored["round"]), None
 
     return start(
         SPEC_REVIEW,
@@ -1223,6 +1250,7 @@ def retry(
         admit=admit,
         compose=_spec_composer(request),
         retry_of=review_dir.name,
+        assignment_change=stored.get("assignment_change"),
         adapter_loader=adapter_loader,
     )
 
@@ -1234,7 +1262,7 @@ def rerequest_review(
     request: ReviewRequest,
     runner_dir: Path,
     *,
-    admit: Callable[[Path, Assignment], int],
+    admit: Callable[[Path, Assignment, str | None], int],
     compose: Callable[[str, int, str, str], str],
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
@@ -1261,13 +1289,16 @@ def rerequest_review(
     if not _same_request_values(request, stored_request):
         raise ReviewInputError("rerequest must use the same request as the failed review")
 
-    def rerequest_admit(spec_path: Path, assignment: Assignment) -> int:
-        round_ = admit(spec_path, assignment)
+    change: dict[str, Any] | None = stored.get("assignment_change")
+    reason: str | None = change["reason"] if change is not None else None
+
+    def rerequest_admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
+        round_ = admit(spec_path, assignment, reason)
         if round_ != stored.get("round"):
             raise ReviewInputError("rerequest must stay in the same round as the failed review")
         if stored.get("assignment") != assignment.model_dump(mode="json"):
             raise ReviewInputError("rerequest must use the same assignment as the failed review")
-        return round_
+        return round_, None
 
     return start(
         kind,
@@ -1277,6 +1308,7 @@ def rerequest_review(
         admit=rerequest_admit,
         compose=compose,
         rerequest_of=review_dir.name,
+        assignment_change=change,
         adapter_loader=adapter_loader,
     )
 
@@ -1291,7 +1323,7 @@ def rerequest(
 ) -> dict[str, Any]:
     """レビュー中の Spec 変更だけで失敗した外部 Spec レビューを、同じ依頼・担当で 1 回だけ依頼し直す。"""
 
-    def admit(spec_path: Path, _assignment: Assignment) -> int:
+    def admit(spec_path: Path, _assignment: Assignment, _reason: str | None) -> int:
         return next_round(ledger_dir(spec_path))
 
     return rerequest_review(
@@ -2270,6 +2302,7 @@ def parser() -> argparse.ArgumentParser:
     launch = commands.add_parser("review", help="Spec のレビューを記録し、外部の担当なら runner で依頼する")
     launch.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     launch.add_argument("--runner-dir", type=Path, help="runner の出力先（外部の担当のとき。存在しないパス）")
+    launch.add_argument("--assignment-change-reason", help="再レビューで利用者が別の担当を指定した理由")
     _add_config_arguments(launch)
     submitted = commands.add_parser("submit", help="self のレビューの結果を検証して記録する")
     submitted.add_argument("--review-dir", type=Path, required=True)
@@ -2321,7 +2354,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             code = 0
         elif args.command == "review":
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
-            payload = review(load(args.template.resolve(), args.spec_review), read_request(args.request), runner_dir)
+            payload = review(
+                load(args.template.resolve(), args.spec_review),
+                read_request(args.request),
+                runner_dir,
+                assignment_change_reason=args.assignment_change_reason,
+            )
             code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "submit":
             payload = submit(args.review_dir.absolute(), args.result)

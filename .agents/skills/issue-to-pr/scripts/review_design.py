@@ -11,8 +11,8 @@ changes_what_is_built が真の指摘や ask_user の指摘も、根拠を持っ
 stop を返すのは、decisions または answers に needs_judgment があるときだけである。
 next が stop のレビューは、同じレビューのディレクトリに 1 回だけ決め直し
 （redecision.json、needs_judgment 不可）を記録できる。
-設計レビューは 1 回を基本とし、1 回目の実効の採否で recheck が真のときだけ同じ担当で 2 回目を行える
-（失敗したレビューは数えない）。
+設計レビューは 1 回を基本とし、1 回目の実効の採否で recheck が真のときだけ 2 回目を行える
+（失敗したレビューは数えない）。利用者が別の担当を指定した場合だけ、その理由を付けて担当を変えられる。
 cleanup は runner を片付ける（診断が不足するか、失敗原因を分類できない試行があれば出力先を残す）。
 記録は Spec の隣の <stem>.design-review/review-<k>/ に置き、消さない。
 """
@@ -332,8 +332,10 @@ def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     }
 
 
-def _admit(spec_path: Path, assignment: Assignment) -> int:
-    """設計レビューを始められるかを決める（1 または 2 を返す）。始められなければ ReviewInputError。"""
+def _admit(
+    spec_path: Path, assignment: Assignment, change_reason: str | None = None
+) -> tuple[int, dict[str, Any] | None]:
+    """設計レビューを始められるかを決め、回数と担当の変更を返す。始められなければ ReviewInputError。"""
     if review_spec.ledger_dir(spec_path).exists():
         raise ReviewInputError("the Spec review has already started: the design review comes before it")
     last_decided: tuple[Path, dict[str, Any]] | None = None
@@ -353,7 +355,9 @@ def _admit(spec_path: Path, assignment: Assignment) -> int:
             raise ReviewInputError("record the decisions on the completed review first")
         last_decided = (review_dir, decisions)
     if last_decided is None:
-        return 1
+        if change_reason is not None:
+            raise ReviewInputError("--assignment-change-reason is only for a re-review")
+        return 1, None
     review_dir, decisions = last_decided
     stored_request: dict[str, Any] = review_spec._read(review_dir / "request.json")
     if int(stored_request["round"]) >= 2:
@@ -362,9 +366,7 @@ def _admit(spec_path: Path, assignment: Assignment) -> int:
         raise ReviewInputError("the stopped review must be redecided before starting a recheck")
     if not decisions.get("recheck", False):
         raise ReviewInputError("the design review is already done: no recheck is needed")
-    if stored_request["assignment"] != assignment.model_dump(mode="json"):
-        raise ReviewInputError("a design recheck must use the same assignment as the first review")
-    return 2
+    return 2, review_spec.assignment_change(stored_request["assignment"], assignment, change_reason)
 
 
 def _design_composer(request: Any) -> Callable[[str, int, str, str], str]:
@@ -387,15 +389,16 @@ def review(
     request: Any,
     runner_dir: Path | None,
     *,
+    assignment_change_reason: str | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    """設計レビューを始める。再確認が要るときだけ同じ担当で 2 回目を行う。"""
+    """設計レビューを始める。再確認が要るときだけ 2 回目を行う。"""
 
-    def admit(spec_path: Path, assignment: Assignment) -> int:
-        round_ = _admit(spec_path, assignment)
+    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
+        round_, change = _admit(spec_path, assignment, assignment_change_reason)
         if review_spec._rerequest_pending(ledger_dir(spec_path), round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
-        return round_
+        return round_, change
 
     summary: dict[str, Any] = review_spec.start(
         DESIGN_REVIEW,
@@ -418,13 +421,18 @@ def rerequest(
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """レビュー中の Spec 変更だけで失敗した外部設計レビューを、同じ依頼・担当で 1 回だけ依頼し直す。"""
+
+    def admit(spec_path: Path, assignment: Assignment, reason: str | None) -> int:
+        round_, _ = _admit(spec_path, assignment, reason)
+        return round_
+
     summary: dict[str, Any] = review_spec.rerequest_review(
         DESIGN_REVIEW,
         config,
         review_dir,
         request,
         runner_dir,
-        admit=_admit,
+        admit=admit,
         compose=_design_composer(request),
         adapter_loader=adapter_loader,
     )
@@ -566,6 +574,7 @@ def parser() -> argparse.ArgumentParser:
     launch = commands.add_parser("review", help="設計のレビューを記録し、外部の担当なら runner で依頼する")
     launch.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     launch.add_argument("--runner-dir", type=Path, help="runner の出力先（外部の担当のとき。存在しないパス）")
+    launch.add_argument("--assignment-change-reason", help="再確認で利用者が別の担当を指定した理由")
     _add_config_arguments(launch)
     rerequested = commands.add_parser(
         "rerequest", help="レビュー中の Spec 変更だけで失敗した外部レビューを同じ担当に 1 回だけ依頼し直す"
@@ -601,6 +610,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 load(args.template.resolve(), args.design_review),
                 review_spec.read_request(args.request),
                 runner_dir,
+                assignment_change_reason=args.assignment_change_reason,
             )
             code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "rerequest":
