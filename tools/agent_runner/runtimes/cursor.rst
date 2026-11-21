@@ -130,6 +130,7 @@ identity
 ----------
 
 - 未ログインは ``not logged in`` / login 系文言 → ``awaiting_authentication``。
+  無効な API キー（``API key is invalid``）も同じ状態にする（#1225）。
 - ``Workspace Trust Required`` / trust 要求 → ``awaiting_approval``。
 - 文言判定は、stderr・JSON を解釈できない stdout 行・``error`` イベント・
   ``is_error`` の ``result`` イベントにだけ適用する。イベントとして解釈できた
@@ -145,8 +146,12 @@ identity
   0 行で、stderr に ``Error: Authentication required. Please run 'agent login' first,
   or set CURSOR_API_KEY environment variable.`` を出して終了コード 1
   （``awaiting_authentication``）。架空の無効なキーも stdout は 0 行で、stderr に
-  ``⚠ Warning: The provided API key is invalid.`` を出して終了コード 1。この文言は
-  認証パターンに一致せず ``response_failed`` になる（パターンは #1063 では変えていない）。
+  ``⚠ Warning: The provided API key is invalid.``（ANSI の色指定で囲まれる）、
+  ``The API key was loaded from the CURSOR_API_KEY environment variable.``、
+  ``Please check you have the right key, create a new one, or authenticate without it.``
+  の 3 行を出して終了コード 1。1 行目が認証パターンに一致し
+  ``awaiting_authentication`` になる（#1225 で語順 ``api key is invalid`` を足した。
+  #1063 の時点では一致せず ``response_failed`` だった）。
   成功した実行の ``assistant`` と ``result`` の対応は、公式文書の定義
   （``result`` は assistant の応答本文の連結）に基づき、実出力では確かめていない。
 - モデル側の拒否（``is_error: false`` だが拒否文を返す）は成功扱いせず、
