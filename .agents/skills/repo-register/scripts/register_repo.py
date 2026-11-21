@@ -1360,7 +1360,7 @@ def _connect(root: Path, clone: Path, state: RegisterState, checks: dict[str, ob
                 _warn(state, f"確認用 worktree を外せませんでした: {path}")
 
 
-def _complete_result(work_dir: Path, state: RegisterState) -> tuple[int, dict[str, object]]:
+def _complete_result(root: Path, work_dir: Path, state: RegisterState) -> tuple[int, dict[str, object]]:
     if None in (state.pr, state.merged, state.main_head, state.prepared, state.checks):
         raise StageFailed("complete", "登録の完了に必要な記録がありません")
     assert state.pr is not None
@@ -1374,7 +1374,8 @@ def _complete_result(work_dir: Path, state: RegisterState) -> tuple[int, dict[st
         "clone": state.prepared,
         "checks": state.checks,
         "verify_command": state.inputs.verify,
-        "verify_cwd": state.prepared,
+        # 登録した clone の origin/main から後続作業で作る worktree のパスの形を示す。
+        "verify_cwd": str(root / ".claude/worktrees" / f"{state.inputs.name}-<topic>"),
         "registration_worktree": state.worktree,
         "state": str(work_dir / "register.json"),
         "warnings": state.warnings,
@@ -1403,7 +1404,7 @@ def _after_merge(root: Path, work_dir: Path, state: RegisterState) -> tuple[int,
         finally:
             save_register(work_dir, state)
     with _stage("complete"):
-        result = _complete_result(work_dir, state)
+        result = _complete_result(root, work_dir, state)
         state.completed_at = datetime.now(UTC).isoformat()
         save_register(work_dir, state)
         return result
@@ -1500,7 +1501,7 @@ def execute(
             ):
                 raise Rejected("今回の入力または作業場所が登録の記録と一致しません")
             if state is not None and state.completed_at is not None:
-                return _complete_result(work_dir, state)
+                return _complete_result(root, work_dir, state)
             if not post_merge:
                 located = which(load_registry(root / REGISTRY_PATH), root)
                 if located.entry.kind != "workspace" or located.checkout != root or main_worktree(root) != root:
