@@ -13,7 +13,7 @@ from tools.agent_runner.adapters.skills import prompt_lines, verified_versions
 from tools.agent_runner.models import Identity, Receipt, State
 
 _AUTHENTICATION = re.compile(
-    r"(?i)(not logged in|login required|please log in|unauthorized|invalid api key|"
+    r"(?i)(not logged in|login required|please log in|unauthorized|invalid api key|api key is invalid|"
     r"authentication (?:required|failed)|token expired)"
 )
 _APPROVAL = re.compile(r"(?i)(workspace trust required|trust the contents|approval required)")
