@@ -642,19 +642,20 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, previous: str
     of the line; candidates inside them do not establish an array wrapper.
     Single-quoted and block-comment spans can cross lines and their object
     candidates do establish a wrapper.
-    A ``//`` line comment runs to the end of its line, and a line holding one
-    continues to the next line only when the last non-whitespace character
-    before the comment, carried across lines, is a comma. Whether or not a
-    comment continued the attempt, a line with no content (whitespace-only or
-    comment-only) keeps the attempt alive under the same comma condition: it
-    advances to the next line when the last significant character is a comma
-    and ends the attempt otherwise, so a blank line after a comma does not
-    turn the array back into prose. Otherwise scanning continues to the next
-    line only after a line that ends with a comma. A ``]`` or ``)`` outside a
-    recognized span ends the array attempt as prose.
+    When the scan reaches the end of a line, it continues to the next line if
+    the last significant character outside comments, carried across lines in
+    *previous*, is a comma. This is the only way a line with a ``//`` comment
+    or no content (whitespace-only or comment-only) can continue. A line with
+    content and no ``//`` comment continues under that comma condition too: a
+    closed block comment after the comma does not update *previous*. Such a
+    line also continues when its text ends with a comma after trailing
+    whitespace is stripped, even if the comma is inside an unclosed
+    line-limited double quote. A ``]`` or ``)`` outside a recognized span ends
+    the array attempt as prose.
     When *examples* is true, a closed inline code span is skipped so an object
     inside an explicit example is not a malformed array candidate. A span that
-    ends on a later line is skipped as a unit and scanning resumes after it.
+    ends on a later line is skipped as a unit and scanning resumes after it
+    without applying the line-end rules to the skipped boundaries.
     """
     decoder = json.JSONDecoder()
     while position < limit:
@@ -712,10 +713,14 @@ def _malformed_array_tail(text: str, position: int, limit: int, *, previous: str
                 line_content = True
             offset += 1
         else:
-            if line_comment or not line_content:
-                if previous != ",":
-                    return False
-            elif not text[position:line_end].rstrip().endswith(","):
+            # A comma carried in *previous* keeps the attempt alive even when a
+            # closed block comment follows it on the line. A content line with
+            # no ``//`` comment also continues when its text ends with a comma:
+            # an unclosed line-limited double quote leaves *previous* at its
+            # opening quote while a comma inside it ends the line.
+            if previous != "," and (
+                line_comment or not line_content or not text[position:line_end].rstrip().endswith(",")
+            ):
                 return False
             position = line_end + 1
     return False
@@ -743,17 +748,18 @@ def _scalar_array_container(
     original text, so the contents of strings do not change the decision.
     When *comments* is true, each separator also skips a ``//`` line comment
     like whitespace, and an object candidate inside a skipped separator
-    comment makes the array a wrapper on the spot. An element that is
-    not valid JSON is scanned to the end of its line, and to the next line only
-    when the line ends with a comma; a line with a ``//`` line comment
-    continues only when the last non-whitespace character before the comment
-    is a comma. Whether or not a comment continued the attempt, a line with
-    no content (whitespace-only or comment-only) advances to the next line
-    when the last significant character is a comma and ends the attempt
-    otherwise. Double quotes are line-limited at this entry stage; single
-    quotes and block comments can cross lines. The scan stops at
-    a ``]`` or ``)`` outside a recognized span: a closed range such as ``[0, 1)`` and a bracketed note such as
-    ``[27" monitor]`` end like prose before an object and stay ordinary text.
+    comment makes the array a wrapper on the spot. When the scan of a malformed
+    element reaches the end of a line, it continues if the last significant
+    character outside comments, carried across lines, is a comma. A closed
+    block comment after that comma does not hide it. Only a line with content
+    and no ``//`` comment can also continue when its text ends with a comma
+    after trailing whitespace is stripped, including when the comma is inside
+    an unclosed line-limited double quote. Double quotes are line-limited at
+    this entry stage; single quotes and block comments can cross lines. A span
+    that crosses lines is skipped as a unit before scanning resumes. The scan
+    stops at a ``]`` or ``)`` outside a recognized span: a closed range such as
+    ``[0, 1)`` and a bracketed note such as ``[27" monitor]`` end like prose
+    before an object and stay ordinary text.
     A closed inline example is skipped when *examples* is true, so its object
     does not make the array a malformed result container. *comments* is false
     inside an explicit example: separators then skip whitespace only, with no
