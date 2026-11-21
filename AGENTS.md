@@ -157,6 +157,11 @@ uv run --project tools/devenv --no-sync pyright --project tools/devenv/pyproject
 - `git status --porcelain` と `git worktree list` を確認する
 - ワークスペースの main worktree（`/workspaces/agent-workspace` 直下。detached HEAD の origin/main チェックアウト）と、登録された clone（既定は `projects/<name>`）では編集しない。編集は、対象の登録先の `origin/main` から作った worktree で行う
 - 修正は必ず対象リポジトリの `origin/main` 最新から superpowers:using-git-worktrees で worktree を作り、PRまで行う(ユーザの指示なしに commit しないの **例外** である)
+- world・item のリポジトリでは、リポジトリごとに 1 つ、消さない制作用の worktree（studio worktree）を `<ワークスペースの main worktree>/.claude/worktrees/studio-<name>` に持つ。`uv run --project <main worktree>/tools/devenv --locked python <main worktree>/.agents/scripts/studio_worktree.py create <name> --branch studio/<topic>` で作り（ロックの理由 `agent-studio: <owner/repo>` と git dir の `agent-studio.json` が印）、消さずに使い続ける。上の「`origin/main` から worktree を作る」の例外である
+  - Git に入れない資産（3D モデルなどの元素材、`.resoloop/state`・`flux-state`）はそこに置く。`resoloop diff`・`apply` はそこでだけ、同じ helper の `run --path <studio worktree> --mode diff|apply --apply-file <宣言>` で実行し、`resoloop` を直接実行しない（`run` が場所・印・所有 state を確かめ、確かめた state を `--state` に渡して起動する）
+  - 変更は studio worktree の branch から PR で取り込む。PR がマージされたら worktree を残し、`git -C <studio> status --porcelain --untracked-files=no` が空であることを確かめてから、`git -C <studio> fetch origin main && git -C <studio> switch --no-overwrite-ignore -c studio/<次の topic> origin/main` で次の branch へ切り替える（切り替え先が追跡するパスと ignored のファイルが重なれば Git が止まるので、人がパスを整理する）
+  - 資産と state を使わない変更（文書・手順・設定）は、従来どおり Issue ごとの worktree で行う。登録された clone は編集しない
+  - 新しい所有キーの初回の apply の前だけ `bind-state --initial --apply-file <宣言>` を使う。`check`・`run` が止めたときは、state を写したり印・台帳を手で書き直したりして通さず、利用者に報告する。復旧は、利用者が Resonite 側を確かめた後に `bind-state` で行う: state が残っていて Resonite 側と対応するなら `--accept-current`、初回の apply が state を書かずに失敗し Resonite 側に何も作られていないなら `--initial`、それ以外は Resonite 側のそのキーの物体を消してから `--reset-after-cleanup`（残っている state は名前を変えて残る）。別の checkout の `.resoloop/agent-studio-owner.json`（`.resoloop/` を写したもの）が見つかったときは、写したものを利用者が取り除いてから復旧する
 
 ### 静的 lint の自動修正
 

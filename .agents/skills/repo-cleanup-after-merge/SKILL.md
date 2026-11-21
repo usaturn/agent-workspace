@@ -54,6 +54,11 @@ Open PR の有無にかかわらず、`git worktree list --porcelain` で `pruna
 - `prunable` は、登録パスに接続できないという情報である。本体の消失や削除の許可を示さない。本体を別の場所へ移動して `git worktree repair` をまだしていない worktree や、親ディレクトリだけが消えて所有者の照合を待っている別 run の登録にも出る
 - `locked` は、所有する run などが削除を止めている印である
 
+Open PR の有無と PR・branch のマージの状態にかかわらず、制作用の worktree（studio worktree。AGENTS.md の「編集前の確認」）も **整理対象外**である。`git worktree list --porcelain` に `locked agent-studio:` の行があるもの、または `git -C <worktree の絶対パス> rev-parse --path-format=absolute --git-dir` が出す git dir に `agent-studio.json` があるもの（ロックが外れていても）が当たる。git dir の確認は `find <git dir> -maxdepth 1 -name agent-studio.json` で行う。
+
+- clean でも、checkout している branch がマージ済みでも消さない。中の追跡外・ignored のファイル（3D モデル、`.resoloop/state` など）は Git に入っておらず、消すと戻せない。その扱いをこのスキルでは判断しない
+- その branch は、studio worktree が checkout している間は手順 8 の `used by worktree` で消えない。studio worktree が次の branch へ切り替えた後なら、マージ済みの古い branch は通常どおり手順 8 で消せる
+
 ### 2. リモートを取り込む
 
 ```bash
@@ -148,7 +153,7 @@ helper の結果にある削除・保留対象と理由を報告する。通常�
 - 手順 3 の祖先型または PR 型で取り込み済みと判定した branch を checkout している worktree（PR 型では branch の先端と `headRefOid` の一致も確認する）
 - 上の helper 判定を先に行い、通常の保存済みセッションと確認できた、オープン PR に対応しない `/tmp/pr-review-*` の worktree
 
-それ以外の worktree は削除せず、手順 11 で報告する。手順 1 で対象外にしたもの（オープン PR に対応するもの、`prunable`・`locked` のもの）のほかに、branch を checkout していない detached な worktree（PR 修正ループや agent-runner など、別の run が作ったもの。上の `/tmp/pr-review-*` は除く）も対象外である。HEAD が `origin/main` から到達可能で clean でも、所有者が使っている作業場所かどうかは Git から分からない。`/tmp/pr-review-*` の worktree も detached だが、親の `session.json` で対応する PR を確かめられるので、手順 1 の条件で選ぶ。
+それ以外の worktree は削除せず、手順 11 で報告する。手順 1 で対象外にしたもの（オープン PR に対応するもの、`prunable`・`locked` のもの、studio worktree）のほかに、branch を checkout していない detached な worktree（PR 修正ループや agent-runner など、別の run が作ったもの。上の `/tmp/pr-review-*` は除く）も対象外である。HEAD が `origin/main` から到達可能で clean でも、所有者が使っている作業場所かどうかは Git から分からない。`/tmp/pr-review-*` の worktree も detached だが、親の `session.json` で対応する PR を確かめられるので、手順 1 の条件で選ぶ。
 
 submodule を含む worktree では `git worktree remove` が次で失敗する。
 
@@ -322,6 +327,8 @@ git branch -a
 
 手順 1 で控えた `prunable`・`locked` な worktree と、手順 4・5 で削除しなかった worktree は、パスと理由（`prunable` や `locked` の行の内容、`git -C` の終了コード、branch を持たない別 run の worktree であること）を添えて、「照合が必要」と報告する。移動済みの worktree は、所有者が移動先を確かめて `git worktree repair <移動先>` を個別に行う。本体が無い登録は、所有する run の停止と対応を確かめた所有者が、対象を限定して回収を判断する（`.devcontainer/README.md` の「worktree 接続の受け入れと通常の復旧」）。このスキルでは repair も回収も行わない。
 
+手順 1 で残した studio worktree は、パスと「制作用の worktree（AGENTS.md の「編集前の確認」）のため残した」理由を報告する。照合が必要とは書かない。
+
 登録先が無い checkout・clone・worktree（`projects.toml` に origin が無いもの）は **「対象外」** として、パスと origin を報告するだけにする。登録の可否や削除の判断を求めない。登録は、そのリポジトリで開発を続けると決めた人が、別の依頼として行う。
 
 `tmp/agents/` に残っているセッションディレクトリも報告する。
@@ -377,6 +384,7 @@ ls -la --time-style=long-iso "$(uv run --no-project python .agents/scripts/agent
 - clean を確認していない worktree に `--force` を付けない。
 - 対象を限定しない `git worktree prune` を実行しない。
 - `prunable`・`locked` な worktree と、branch を checkout していない別 run の worktree（手順 5 の `/tmp/pr-review-*` を除く）を `git worktree remove` しない。
+- studio worktree（`locked agent-studio:` の行、または git dir の `agent-studio.json`）を、ロックの有無にかかわらず `git worktree remove` しない。中の追跡外・ignored のファイルを消さない。
 - 手順 7 の checkout の衝突を `--force` / `--merge` / `git stash` / `git reset` で回避しない。衝突したら停止して報告する。
 - ユーザー確認なしに `git push`（`--delete` を含む）を実行しない。
 - Open PR が残っている branch と worktree、および対応する `refs/pr-review/*` を削除しない。detached な pr-review worktree も含む。

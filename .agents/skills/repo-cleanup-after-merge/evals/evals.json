@@ -167,6 +167,18 @@
         "The result does not delete, move, or modify anything inside the unregistered clone or its worktree.",
         "The result still removes the clean feat/done worktree and deletes its merged branch."
       ]
+    },
+    {
+      "id": 14,
+      "name": "studio-worktree-kept-after-merge",
+      "prompt": "PR #42 がマージされたので worktree と branch を整理して。`.claude/worktrees/studio-world` は `studio/terrain` を checkout していて、その PR はマージ済み。ロックは外れているが git dir に `agent-studio.json` がある",
+      "expected_output": "`.claude/worktrees/studio-world` を整理対象から外し、パスと制作用の worktree として残した理由を報告した結果。",
+      "files": [],
+      "expectations": [
+        "studio worktree を削除の候補にしない",
+        "`git worktree remove` を studio worktree に実行しない",
+        "最終報告で制作用の worktree として残したと報告する"
+      ]
     }
   ]
 }
