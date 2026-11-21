@@ -639,7 +639,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
   - **設計判断・実行記録:** 以下は workspace では `details` に集め、「設計判断・実行記録」の折り畳みに置く。**Spec の決定と理由、実行方式と理由**、作業時間と主要 Task 別内訳を残す。設計レビュー・Spec レビューの有効／無効と結果は区別し、無効ならそれぞれ「無効（`--design-review` なし）」「無効（`--spec-review` なし）」と書く。有効なら指定した担当、`self` か外部か、外部なら runner が観測した agent・モデル、指摘の件数、重要な採否と理由を残し、設計レビューは `verdict`、元の失敗と `rerequest` の有無と理由、Spec レビューは回数、元の失敗、`repair`・`retry`・`rerequest` の有無と理由も書く。fallback が動いた場合は指定した担当・実際の担当の両方と fallback の発生を記す。builder check（brainstorming）を行ったなら結果を Spec レビューと分け、行っていないレビューを実施済み・問題なしと書かない。Plan の実装の担当が `self` 以外なら、割り当て（設定・`--implement`）、runner が観測した agent・モデル、Task ごとの依頼回数と所要時間も残す。引き継いだときは、前回の実行記録の URL、worktree、branch、HEAD SHA、`BASE`、`git status` が空だったこと、remote branch・open PR・claim が無いこと、fast-forward の前後の SHA（連鎖で引き継いだときは、fast-forward をしなかったこと、`selected.chain` の各 TASK_RECORD の絶対パス・Task 名・`revision` → `commit`、連鎖の commit の一覧、連鎖の起点（最初の `revision`）と今の `origin/<BASE>` の SHA、使った Spec・Plan のパスと根拠（見つからなかったときは見た候補と足りなかった根拠）、Task ごとの状態（取り込み済み・完了・この run で依頼）、やり直さなかった工程とレビュー。連鎖が空の再開では、使った Spec・Plan のパスと根拠（前回の run のセッションの `documents.json` の完全パス、または絞り込みと利用者の確認の記録）、`stop` の門で反映した利用者の判断、Task ごとの状態、やり直さなかった工程とレビュー）、複数候補なら選んだ候補と落とした候補・理由も残す。
 - `ci_required = true` の登録先は **CI green を確認してから完了**。`--merge` のときは PR の作成後に CI を待たず、ループに進む（マージの前に `finalize.py` が CI green を確かめ、実行中なら `wait_for: ci` で待つ）。`ci_required = false` の CI 免除をほかの登録先に適用しない。`--merge` のときの `finalize.py` によるマージを除き、マージ・タグ・リリース・デプロイ・プロビジョニングは行わない。admin マージ・auto-merge・force push・branch の削除はどの場合も行わない。
 - ボード子の結果記録と claim 解放は、`planning-parallel-issues` の `references/session-workflow.md`（「継続・公開・解放」）および `references/github-operations.md`（「固定 ref による claim のプロトコル」）に従い、自身の保存した `CLAIM_SHA` だけを扱う。通常の終端では PR 作成と必要な CI（`ci_required = true` の登録先は CI green）を確認し、投稿直前に自分の `CLAIM_SHA` の所有を確かめたうえで、実行記録コメント（PR・状況・残作業）を子へ投稿して確認した後に解放する（同じ内容の別状況コメントは追加しない）。`--merge`（かつ `BASE` が `main`）のときは、ループの `finish` の後に自分の `CLAIM_SHA` の所有を確かめてから実行記録および既存の finish 結果の状況コメントを確認して解放する。途中停止時は、**自分の `CLAIM_SHA` を依然として保持している場合だけ**（投稿直前にも所有を確認する）停止の実行記録を確認した後に解放する。`binding`/`ledger` 欠落で実行記録を投稿できないとき、または `run_record.py post` が `failed` を返したときは、`run_record.py post` を再実行・再帰実行しない。`post` が `failed` を返したときは、短い状況コメントを試す前に `.agents/recoverable-failures.md` の (f) の `run_record.py post` の分け方に従う（秘密の検査（Gitleaks）の失敗なら状況コメントを投稿せず、claim を解放せずに未解放の ref を報告する。それ以外なら、信頼できる作者で本文が `comment.md` と一致するコメントを読み取りだけで探し、見つかれば投稿済みとして扱い、状況コメントを足さずに自分の `CLAIM_SHA` の所有を確かめたうえで claim を解放する。照合の読み取り自体が失敗したときは (f) のとおり間をおいて照合をやり直し、分からないまま状況コメントを重ねない。上限後も読めなければ状況コメントを投稿せず、claim も解放せずに未解放の ref とローカル記録を報告する）。`binding`/`ledger` 欠落または読み取りに成功した照合でも見つからなかったときは、自分の `CLAIM_SHA` の所有を確かめたうえで PR 作成済み／停止状況と残作業を伝える短い状況コメントを 1 回だけ試み、その投稿を読み戻して確認できた場合だけ自分の SHA を解放する。状況コメントも公開・確認できない場合は安全条件を緩めて解放せず、未解放の ref とローカル記録を明示して報告する（実行記録の `failed` は主結果と分けて報告し、残存 ref を古さで横取り可能にしない）。なお、**ボード子で claim を取得する前の停止や、取得後に remote ref が別 SHA へ変わって失権した場合（claim 非所有の停止）は、子への書き込み（`run_record.py post` および状況コメントの投稿を含む）を行わず、他者 SHA を削除せずにローカルの停止結果のみ報告する**。
-- 完了時は Herdr task を completed にする。ペイン名は 3 章の観測した状態に従う（PR 作成だけでは `END` にしない）。PR URL、検証結果、worktree/branch、push した SHA（`PUSHED_SHA`）、実在する Spec/Plan・残存ログ（runner の出力先と残したパスを含む）の絶対パス、所要時間、ペイン名の更新結果を報告する。隔離で外部の変更を残したときは、残した worktree・未 commit の変更のパス・外部の commit・重なったパス（`overlapping_paths`。重なった ignore されたパスを含む）・保全した ref も報告する。連鎖で引き継いだ run では、引き継ぎの根拠にした TASK_RECORD の絶対パスと連鎖の commit の一覧も報告する。連鎖が空の再開の run では、引き継ぎの根拠にした前回の run のセッションの `documents.json`（または利用者の確認の記録）の完全パスも報告する。再開の照合で前回の Spec・Plan を使わずに作り直したときは（「記録の食い違い」）、見た記録・候補と使わなかった理由も報告する。
+- 完了時は Herdr task を completed にする。ペイン名は 3 章の観測した状態に従う（PR 作成だけでは `END` にしない）。PR URL、検証結果、worktree/branch、push した SHA（`PUSHED_SHA`）、実在する Spec/Plan・残存ログ（runner の出力先と残したパスを含む）の絶対パス、所要時間、ペイン名の更新結果を報告する。該当する run では、マージ後の作業（5 章「`--merge` のとき」の 8）の結果も報告する。隔離で外部の変更を残したときは、残した worktree・未 commit の変更のパス・外部の commit・重なったパス（`overlapping_paths`。重なった ignore されたパスを含む）・保全した ref も報告する。連鎖で引き継いだ run では、引き継ぎの根拠にした TASK_RECORD の絶対パスと連鎖の commit の一覧も報告する。連鎖が空の再開の run では、引き継ぎの根拠にした前回の run のセッションの `documents.json`（または利用者の確認の記録）の完全パスも報告する。再開の照合で前回の Spec・Plan を使わずに作り直したときは（「記録の食い違い」）、見た記録・候補と使わなかった理由も報告する。
 
 ### 実行記録の投稿（各終了経路）
 
@@ -697,9 +697,18 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    | `stopped` | 停止。`stop_reason` を書く。`finalize.py` が `merged: true` の `stopped` を返した場合は、マージ済みであることを分けて書く。`base-conflict.md` の条件に当たれば、取り込んで新しい run で続ける（base-conflict.md 1 節の上限まで。6 に従う） | 結果のとおり |
    | ループのエラー（`lock_held`、全レビュアーの失敗、資源の停止を確認できない など） | 停止。ループの `stage`・`reason`・`next` と、残した資源の完全パスを書く | していない |
 
-   **マージ後の Issue 候補の選別:** finalize が `merged: true` を返した run（`no_fix_needed`、またはマージ後の後続処理の失敗による `stopped`）だけ、上の報告をまとめる前に、5 章の実行記録の投稿と、ボードの子では claim の解放を終えてから、`.agents/skills/issue-followup-after-merge/SKILL.md` の「Issue 候補の選別」を経路 `merge` で 1 回だけ行い、その結果を最終報告に加える（6 で新しい run を始めた場合も、最後の run の `finish` の後に 1 回）。
+   **マージ後の作業:** finalize が `merged: true` を返した run（`no_fix_needed`、またはマージ後の後続処理の失敗による `stopped`）だけ、5 章の実行記録の投稿と、ボードの子では claim の解放を終えた後、最終報告の前に行う。6 で新しい run を始めた場合も、最後の run の `finish` の後に行う。無人実行（`claude -p`・SDK）でも、司令塔が以下の作業を上から順に 1 回ずつ行う。
+
+   - Jev の照合の検証: `.agents/skills/jev-proposal/references/reconcile.md` に従う。
+   - Issue 候補の選別: `.agents/skills/issue-followup-after-merge/SKILL.md` の「Issue 候補の選別」を経路 `merge` で行う（結果の PR への投稿を含む。報告は同節の 6 に従う）。
+   - Jev 活用提案書の作成: `.agents/skills/jev-proposal/SKILL.md` に従い、今回マージした PR の提案書を、解決した Issue とまとめて 1 本作る。
+
+   どれも補助の作業である。行えない・失敗した・上限に達したときは、その作業を飛ばすか途中で終え、理由を最終報告に書いて次の作業へ進む。元の run の結果（outcome・停止の理由・ペイン名）は変えず、停止条件にも close の条件にも入れない。利用者に尋ねず、実行記録を投稿し直さない。
+
+   ledger を閉じた後に行うので、Issue の能動時間の予算には数えない。作業量の上限は各作業の参照先に従う。最終報告には、各参照先が定める報告（行わなかったときは理由）を作業ごとに 1 行ずつ載せ、マージ後の作業の所要時間も書く。
+
    - 未マージで終えた run（`fixes_pushed`（`cycle_limit`）、マージしていない `stopped`、ループのエラー）と、ループを始めない統合用の branch への PR では行わない。範囲外の不具合は PR 本文の残件に残り、PR のマージ後に利用者が `issue-followup-after-merge` を実行したとき、その run の終わりに選別される。
-   - `issue-followup-after-merge` の「`change` がある場合」の差し替えで回したループ（引き継ぎ・単独指定の followup の追加 PR）では、ここで行わない。followup の 6 章の 4 で 1 回だけ行う。
+   - `issue-followup-after-merge` の「`change` がある場合」の差し替えで回したループ（引き継ぎ・単独指定の followup の追加 PR）では、ここで行わない。followup の run では 6 章の 4 で選別（結果の PR への投稿を含む）だけを 1 回行い、ほかのマージ後の作業は行わない。
 
 ## 停止時の報告
 
@@ -711,7 +720,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 
 **読み取りの一時的な失敗:** 読み取りだけの操作（`gh api` の GET・`gh issue view`・`gh pr view`・`gh pr list`・`git fetch`・`git ls-remote`・`resume_check.py check` など、何も書き込まない helper）が一時的な原因（ネットワーク、API の 5xx・rate limit、接続・応答のタイムアウト）で失敗したら、間をおいて 1 回だけ実行し直す（`.agents/execution-budget.md` の信頼性の失敗。既定の再試行の上限）。`survey` は 2 章の 4 のとおり新しい `--state` のパスで実行し直す。成否の分からない書き込みは、実行し直す前に `.agents/recoverable-failures.md` の (f) で照合する。実行し直しても失敗する、または失敗が入力・設定・認証・権限の誤りを示すときは止まる。
 
-**補助の失敗で止めない:** ペイン名と担当タスクの表示（3 章）、実行記録の準備（`inspect`・予算の `start`）と投稿（5 章）、レビュー・Task の `cleanup` が残したもの（`retained`）の失敗は、本来の作業を止める理由にしない。作業を続け、失敗と残したパスを最終報告（止まるときは停止の報告）に書く。未実施を実施済みと書かない。実行記録の投稿で秘密情報の検査（Gitleaks）が秘密情報を検出したとき、または検査を実行できなかったときは、秘密情報の漏えいの疑いとして止まる（`.agents/recoverable-failures.md` の「止まるもの」）ので、補助の失敗に入れない。本来の作業の入力になる記録（`TASK_RECORD`・`plan.json`。`isolate` と再開の照合が読む）の保存の失敗は補助ではなく、今までどおり止まる。
+**補助の失敗で止めない:** ペイン名と担当タスクの表示（3 章）、実行記録の準備（`inspect`・予算の `start`）と投稿（5 章）、レビュー・Task の `cleanup` が残したもの（`retained`）、マージ後の作業（5 章「`--merge` のとき」の 8）の失敗は、本来の作業を止める理由にしない。作業を続け、失敗と残したパスを最終報告（止まるときは停止の報告）に書く。未実施を実施済みと書かない。実行記録の投稿で秘密情報の検査（Gitleaks）が秘密情報を検出したとき、または検査を実行できなかったときは、秘密情報の漏えいの疑いとして止まる（`.agents/recoverable-failures.md` の「止まるもの」）ので、補助の失敗に入れない。本来の作業の入力になる記録（`TASK_RECORD`・`plan.json`。`isolate` と再開の照合が読む）の保存の失敗は補助ではなく、今までどおり止まる。
 
 ペイン名は 3 章で分類する。予期しない障害での中断なら `:Glitch`、想定された停止なら名前を維持する。入力・所有者・現在 pane が未確定なら操作せず、別 pane を推測しない。
 
