@@ -8,12 +8,15 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
-from collections.abc import Generator, Iterator, Sequence
-from contextlib import contextmanager
+from collections import Counter
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -55,6 +58,9 @@ REGISTRY_PATH = "projects.toml"
 SHA = re.compile(r"[0-9a-f]{40}")
 PLACEHOLDER = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
 FORMAL_CHECK = "verify-devenv.sh"
+MAIN_REF = "refs/heads/main"
+ORIGIN_MAIN = "refs/remotes/origin/main"
+SYNC_LIMIT = 2
 
 
 class Inputs(BaseModel):
@@ -261,25 +267,47 @@ def save_register(work_dir: Path, state: RegisterState) -> None:
         path.unlink(missing_ok=True)
 
 
-def _git_result(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+def credential_env(base: Mapping[str, str]) -> dict[str, str]:
+    env = dict(base)
+    env.pop("GH_HOST", None)
+    env.update(GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    if count < 0:
+        raise ValueError("GIT_CONFIG_COUNT must not be negative")
+    settings = (
+        ("credential.helper", ""),
+        ("credential.https://github.com.helper", ""),
+        ("credential.https://github.com.helper", "!gh auth git-credential"),
+        ("credential.interactive", "false"),
+    )
+    for index, (key, value) in enumerate(settings, count):
+        env[f"GIT_CONFIG_KEY_{index}"] = key
+        env[f"GIT_CONFIG_VALUE_{index}"] = value
+    env["GIT_CONFIG_COUNT"] = str(count + len(settings))
+    return env
+
+
+def _git_result(cwd: Path, *args: str, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=300,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env={**(os.environ if env is None else env), "GIT_TERMINAL_PROMPT": "0"},
     )
 
 
-def git(cwd: Path, *args: str, stage: str) -> str:
+def git(cwd: Path, *args: str, stage: str, env: Mapping[str, str] | None = None) -> str:
     with _stage(stage, f"git {args[0]}"):
-        result = _git_result(cwd, *args)
+        result = _git_result(cwd, *args, env=env)
         if result.returncode:
             raise StageFailed(stage, f"git {args[0]} が失敗しました（終了コード {result.returncode}）")
         return result.stdout.decode("utf-8")
 
 
-def _load_source(work_dir: Path, project_name: str | None, release: bool, gh: GhRunner) -> tuple[Inputs, int, str]:
+def _load_source(
+    work_dir: Path, project_name: str | None, release: bool, gh: GhRunner
+) -> tuple[Inputs, int, str, str]:
     try:
         source = create_repo.load_state(work_dir)
     except create_repo.Rejected as exc:
@@ -316,6 +344,7 @@ def _load_source(work_dir: Path, project_name: str | None, release: bool, gh: Gh
         ),
         repo_id,
         html_url,
+        source.pushed,
     )
 
 
@@ -378,7 +407,7 @@ def _prepare_branch(root: Path, work_dir: Path, state: RegisterState, *, new: bo
         if has_branch or has_path:
             raise StageFailed(stage, "記録にない同名の branch または worktree が既にあります")
         git(root, "fetch", "--no-tags", "origin", "main", stage=stage)
-        state.base = git(root, "rev-parse", "--verify", "refs/remotes/origin/main", stage=stage).strip()
+        state.base = git(root, "rev-parse", "--verify", ORIGIN_MAIN, stage=stage).strip()
         with _stage(stage, "worktree 作成前の予定の記録"):
             save_register(work_dir, state)
     base = state.base
@@ -524,10 +553,14 @@ def _validate_diff(state: RegisterState) -> None:
     base_text = git(path, "show", f"{base}:{REGISTRY_PATH}", stage=stage)
     head_text = git(path, "show", f"{head}:{REGISTRY_PATH}", stage=stage)
     check_registry_change(base_text, head_text, state.inputs)
+    original_head = state.heads[0]
+    original_base = git(path, "rev-parse", f"{original_head}^", stage=stage).strip()
     if len(state.heads) == 1:
         expected = (base_text if base_text.endswith("\n") else base_text + "\n") + registry_section(state.inputs)
-        if head_text != expected or git(path, "rev-parse", f"{head}^", stage=stage).strip() != base:
+        if head_text != expected or original_base != base:
             raise StageFailed(stage, "登録の commit が記録した取り込み先への追記ではありません")
+    else:
+        _check_synced_content(path, state, original_base, original_head)
 
 
 def _scan(work_dir: Path, state: RegisterState) -> None:
@@ -587,6 +620,13 @@ def _scan(work_dir: Path, state: RegisterState) -> None:
     save_register(work_dir, state)
 
 
+def _verify_command(path: Path, state: RegisterState, *, stage: str) -> str:
+    base = parse_registry(git(path, "show", f"{state.base}:{REGISTRY_PATH}", stage=stage))
+    if base.workspace.repo != state.workspace_repo:
+        raise StageFailed(stage, "取り込み先のワークスペースのリポジトリが記録と一致しません")
+    return base.workspace.verify
+
+
 def verify(root: Path, work_dir: Path, state: RegisterState) -> VerifyRecord:
     stage = "verify"
     path = Path(state.worktree)
@@ -597,22 +637,27 @@ def verify(root: Path, work_dir: Path, state: RegisterState) -> VerifyRecord:
     if state.verify is not None and state.verify.head == head and state.verify.exit_code == 0:
         return state.verify
     log = work_dir / f"register-verify-{head[:12]}.log"
-    base = parse_registry(git(path, "show", f"{state.base}:{REGISTRY_PATH}", stage=stage))
-    if base.workspace.repo != state.workspace_repo:
-        raise StageFailed(stage, "取り込み先のワークスペースのリポジトリが記録と一致しません")
+    verify_command = _verify_command(path, state, stage=stage)
     with log.open("wb") as output:
         try:
-            command = shlex.split(base.workspace.verify)
+            command = shlex.split(verify_command)
             if not command:
                 raise ValueError("empty argv")
-            exit_code = subprocess.run(
+            with subprocess.Popen(
                 command,
                 cwd=path,
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                timeout=3600,
-            ).returncode
+                start_new_session=True,
+            ) as process:
+                try:
+                    exit_code = process.wait(timeout=3600)
+                except subprocess.TimeoutExpired, KeyboardInterrupt:
+                    # bash だけでなく、同じグループ内の検証プロセスも止める。
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                    raise
         except subprocess.TimeoutExpired:
             output.write("\n検証が制限時間を超えました\n".encode())
             exit_code = 124
@@ -628,14 +673,18 @@ def verify(root: Path, work_dir: Path, state: RegisterState) -> VerifyRecord:
     return record
 
 
-def remote_branch(path: Path, ref: str, *, stage: str) -> str | None:
-    data = git(path, "ls-remote", "origin", ref, stage=stage).strip()
+def _remote_ref(path: Path, remote: str, ref: str, *, stage: str, env: Mapping[str, str] | None = None) -> str | None:
+    data = git(path, "ls-remote", "--", remote, ref, stage=stage, env=env).removesuffix("\n")
     if not data:
         return None
     sha, sep, name = data.partition("\t")
     if not sep or name != ref or not SHA.fullmatch(sha):
         raise StageFailed(stage, "リモートの branch の応答が不正です")
     return sha
+
+
+def remote_branch(path: Path, ref: str, *, stage: str) -> str | None:
+    return _remote_ref(path, "origin", ref, stage=stage)
 
 
 def push(work_dir: Path, state: RegisterState) -> None:
@@ -785,7 +834,7 @@ def _recovered_body_passed(work_dir: Path, pull: dict[str, object], title: str, 
         return False
 
 
-def _pr_identity(state: RegisterState, pull: dict[str, object]) -> tuple[int, str]:
+def _pr_identity(state: RegisterState, pull: dict[str, object], *, stage: str = "pr") -> tuple[int, str]:
     number, url = pull.get("number"), pull.get("html_url")
     if (
         type(number) is not int
@@ -793,7 +842,7 @@ def _pr_identity(state: RegisterState, pull: dict[str, object]) -> tuple[int, st
         or not isinstance(url, str)
         or url.casefold() != f"https://github.com/{state.workspace_repo}/pull/{number}".casefold()
     ):
-        raise StageFailed("pr", "作成した PR の番号または URL が不正です")
+        raise StageFailed(stage, "作成した PR の番号または URL が不正です")
     return number, url
 
 
@@ -839,6 +888,299 @@ def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: Veri
     return state.pr
 
 
+def _is_ancestor(path: Path, ancestor: str, head: str, *, stage: str) -> bool:
+    with _stage(stage, "git merge-base"):
+        result = _git_result(path, "merge-base", "--is-ancestor", ancestor, head)
+    if result.returncode not in (0, 1):
+        raise StageFailed(stage, "commit の祖先関係を確認できません")
+    return result.returncode == 0
+
+
+def _fetch_main(path: Path, *, stage: str) -> str:
+    git(path, "fetch", "--no-tags", "origin", "main", stage=stage)
+    main = git(path, "rev-parse", "--verify", ORIGIN_MAIN, stage=stage).strip()
+    if not SHA.fullmatch(main):
+        raise StageFailed(stage, "origin/main の SHA が不正です")
+    return main
+
+
+def _sync_base(root: Path, work_dir: Path, state: RegisterState, new_base: str) -> None:
+    stage = "sync"
+    path = Path(state.worktree)
+    base, head = state.base, state.heads[-1]
+    assert base is not None
+    _working_root(root, state, stage=stage)
+    if git(path, "rev-parse", "HEAD", stage=stage).strip() != head or not _clean(path, stage):
+        raise StageFailed(stage, "取り込み前の HEAD または作業ツリーが記録と一致しません")
+    if not _is_ancestor(path, base, new_base, stage=stage):
+        raise StageFailed(stage, "origin/main が記録した取り込み先から fast-forward していません")
+    if git(path, "rev-parse", "--verify", ORIGIN_MAIN, stage=stage).strip() != new_base:
+        raise StageFailed(stage, "取り込み直前に origin/main が変わりました")
+    try:
+        git(path, "merge", "--no-ff", "--no-edit", ORIGIN_MAIN, stage=stage)
+    except StageFailed:
+        if _git_result(path, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").returncode == 0:
+            git(path, "merge", "--abort", stage=stage)
+        raise StageFailed(stage, "origin/main を取り込めませんでした。登録用 worktree を確認してください") from None
+    new_head = git(path, "rev-parse", "HEAD", stage=stage).strip()
+    parents = git(path, "rev-list", "--parents", "-n", "1", new_head, stage=stage).split()
+    if parents != [new_head, head, new_base]:
+        raise StageFailed(stage, "取り込み後の commit の親が記録した head と新しい取り込み先ではありません")
+    state.heads.append(new_head)
+    state.base = new_base
+    state.verify_comment = None
+    save_register(work_dir, state)
+
+
+def _read_pull(gh: GhRunner, state: RegisterState) -> dict[str, object]:
+    pr = state.pr
+    assert pr is not None
+    pull = _object(api(gh, "merge", f"repos/{state.workspace_repo}/pulls/{pr.number}"))
+    if _pr_identity(state, pull, stage="merge") != (pr.number, pr.url):
+        raise StageFailed("merge", "記録した PR と一致しません")
+    return pull
+
+
+def _check_pr_target(state: RegisterState, pull: dict[str, object]) -> bool:
+    merged = pull.get("merged")
+    if merged is not True and (merged is not False or pull.get("state") != "open" or pull.get("draft") is not False):
+        raise StageFailed("merge", "記録した PR は open の未マージかつ draft ではない PR ではありません")
+    for side, ref in (("base", "main"), ("head", state.branch)):
+        branch = _object(pull.get(side))
+        repo = _object(branch.get("repo")).get("full_name")
+        if branch.get("ref") != ref or not isinstance(repo, str) or repo.casefold() != state.workspace_repo.casefold():
+            raise StageFailed("merge", f"PR の {side} の branch またはリポジトリが予定と一致しません")
+    return merged is True
+
+
+def _check_pr_head(state: RegisterState, pull: dict[str, object]) -> str:
+    record = state.verify
+    head = state.heads[-1] if state.heads else None
+    if (
+        head is None
+        or not SHA.fullmatch(head)
+        or record is None
+        or record.exit_code != 0
+        or record.head != head
+        or state.pushed != head
+        or _object(pull.get("head")).get("sha") != head
+    ):
+        raise StageFailed("merge", "検証に合格した SHA・記録・push・PR の head が一致しません")
+    return head
+
+
+def _check_merge_diff(path: Path, state: RegisterState, gh: GhRunner, head: str) -> None:
+    stage = "merge"
+    pr, base = state.pr, state.base
+    assert pr is not None
+    # 既定ページには 2 件より多く入るため、件数がちょうど 2 件なら後続ページはない。
+    files = _objects(api(gh, stage, f"repos/{state.workspace_repo}/pulls/{pr.number}/files"), stage)
+    expected = ((REGISTRY_PATH, "modified"), (_rules_path(state.inputs), "added"))
+    if len(files) != len(expected) or not all(
+        any(file.get("filename") == name and file.get("status") == status for file in files)
+        for name, status in expected
+    ):
+        raise StageFailed(stage, "PR のファイル一覧が登録の一覧と規則ファイルの 2 件と一致しません")
+    if base is None or any(not SHA.fullmatch(sha) for sha in (base, *state.heads)):
+        raise StageFailed(stage, "取り込み先または登録の commit の記録が不正です")
+    if not _is_ancestor(path, base, head, stage=stage):
+        raise StageFailed(stage, "取り込み先が head の祖先ではありません")
+    actual = set(git(path, "rev-list", f"{base}..{head}", stage=stage).splitlines())
+    recorded = {sha for sha in state.heads if not _is_ancestor(path, sha, base, stage=stage)}
+    if not actual or actual != recorded:
+        raise StageFailed(stage, "取り込み先より後の commit が登録の記録と一致しません")
+    _assert_diff(path, base, head, state.inputs, stage=stage)
+    numstat = git(path, "diff", "--numstat", base, head, "--", REGISTRY_PATH, stage=stage).split("\t")
+    if len(numstat) != 3 or numstat[1] != "0":
+        raise StageFailed(stage, "projects.toml に削除行があるか、削除行数を確認できません")
+    before = git(path, "show", f"{base}:{REGISTRY_PATH}", stage=stage)
+    after = git(path, "show", f"{head}:{REGISTRY_PATH}", stage=stage)
+    try:
+        check_registry_change(before, after, state.inputs)
+    except StageFailed as exc:
+        raise StageFailed(stage, exc.reason) from exc
+
+
+def _note_verification(work_dir: Path, state: RegisterState, gh: GhRunner, record: VerifyRecord) -> None:
+    pr = state.pr
+    assert pr is not None
+    if pr.body_verify_passed or state.verify_comment is not None:
+        return
+    command = _verify_command(Path(state.worktree), state, stage="merge")
+    result = _object(
+        api(
+            gh,
+            "merge",
+            f"repos/{state.workspace_repo}/issues/{pr.number}/comments",
+            method="POST",
+            body={
+                "body": (
+                    f"再検証の結果\n\n- コマンド: {command}\n- head: {record.head}\n"
+                    f"- 終了コード: {record.exit_code}\n- ログ: {record.log}"
+                )
+            },
+        )
+    )
+    url = result.get("html_url")
+    if not isinstance(url, str) or not url.startswith(f"{pr.url}#issuecomment-"):
+        raise StageFailed("merge", "再検証コメントの URL を確認できません")
+    state.verify_comment = url
+    save_register(work_dir, state)
+
+
+def _fast_forward(path: Path, state: RegisterState, gh: GhRunner, head: str) -> bool:
+    endpoint = f"repos/{state.workspace_repo}/git/refs/heads/main"
+    try:
+        result = gh(
+            ["api", "--method", "PATCH", endpoint, "--input", "-"],
+            input_text=json.dumps({"sha": head, "force": False}),
+        )
+        if result.returncode == 0:
+            if _object(_object(json.loads(result.stdout)).get("object")).get("sha") == head:
+                return True
+        elif re.search(r"\b422\b|fast[- ]forward", f"{result.stderr}\n{result.stdout}", flags=re.IGNORECASE):
+            return False
+    except ValueError, OSError, subprocess.TimeoutExpired:
+        pass  # 更新した後に応答が失われた可能性がある。
+    if remote_branch(path, MAIN_REF, stage="merge") != head:
+        raise StageFailed("merge", "GitHub API の ref 更新の結果を main の先端から確認できません")
+    return True
+
+
+def _record_merge(path: Path, work_dir: Path, state: RegisterState, gh: GhRunner, pull: dict[str, object]) -> None:
+    stage = "merge"
+    head = _check_pr_head(state, pull)
+    _check_merge_diff(path, state, gh, head)
+    tip = remote_branch(path, MAIN_REF, stage=stage)
+    if tip is None:
+        raise StageFailed(stage, "マージ済み PR を確認しましたが、リモートの main がありません")
+    _fetch_main(path, stage=stage)  # ls-remote の SHA を祖先関係の確認に使えるようにする。
+    if not _is_ancestor(path, head, tip, stage=stage):
+        raise StageFailed(stage, f"マージ済み PR の head {head} がリモートの main {tip} に含まれていません")
+    state.merged = head
+    save_register(work_dir, state)
+
+
+def _wait_for_merge(path: Path, work_dir: Path, state: RegisterState, gh: GhRunner) -> None:
+    status = "不明"
+    for attempt in range(5):
+        if attempt:
+            time.sleep(2)
+        try:
+            pull = _read_pull(gh, state)
+        except StageFailed:
+            status = "取得不可"
+            continue
+        if pull.get("merged") is True:
+            _check_pr_target(state, pull)
+            _record_merge(path, work_dir, state, gh, pull)
+            return
+        status = "open" if pull.get("state") == "open" else "closed または不明"
+    try:
+        tip = remote_branch(path, MAIN_REF, stage="merge") or "なし"
+    except StageFailed:
+        tip = "取得不可"
+    raise StageFailed("merge", f"PR のマージ済み表示を確認できません（状態: {status}、main: {tip}）")
+
+
+def _require_passed(record: VerifyRecord) -> None:
+    if record.exit_code != 0:
+        raise StageFailed("verify", f"検証が失敗しました（終了コード {record.exit_code}）: {record.log}")
+
+
+def _integrate(root: Path, work_dir: Path, state: RegisterState, gh: GhRunner, source_head: str) -> None:
+    path = Path(state.worktree)
+    remaining = SYNC_LIMIT
+
+    def consume_sync_attempt() -> None:
+        nonlocal remaining
+        if remaining == 0:
+            raise StageFailed("sync", "origin/main の取り込みと fast-forward の再試行の上限に達しました")
+        remaining -= 1
+
+    retrying = False
+    while True:
+        with _stage("merge"):
+            pull = _read_pull(gh, state)
+            if _check_pr_target(state, pull):
+                _record_merge(root, work_dir, state, gh, pull)
+                return
+            head = _check_pr_head(state, pull)
+        with _stage("sync"):
+            latest = _fetch_main(path, stage="sync")
+            needs_sync = latest != state.base and not _is_ancestor(path, head, latest, stage="sync")
+            if needs_sync:
+                if not retrying:
+                    consume_sync_attempt()
+                _sync_base(root, work_dir, state, latest)
+        if needs_sync:
+            with _stage("commit"):
+                _validate_diff(state)
+            with _stage("verify"):
+                record = verify(root, work_dir, state)
+                _require_passed(record)
+            with _stage("merge"):
+                # 再検証の間に手でマージされた場合も、ブランチを作り直さない。
+                pull = _read_pull(gh, state)
+                if _check_pr_target(state, pull):
+                    _record_merge(root, work_dir, state, gh, pull)
+                    return
+            with _stage("push"):
+                push(work_dir, state)
+            retrying = False
+            continue
+        with _stage("merge"):
+            if latest != state.base:
+                # 更新の応答を失った、または前回は GitHub の表示が追いつかなかった。
+                _wait_for_merge(path, work_dir, state, gh)
+                return
+            record = state.verify
+            assert record is not None
+            _note_verification(work_dir, state, gh, record)
+            _check_merge_diff(path, state, gh, head)
+            repo_url = f"https://github.com/{state.inputs.repo}.git"
+            if _remote_ref(path, repo_url, MAIN_REF, stage="merge", env=credential_env(os.environ)) != source_head:
+                raise StageFailed("merge", "新しいリポジトリの main が repo-create で push した SHA と一致しません")
+            pull = _read_pull(gh, state)
+            if _check_pr_target(state, pull):
+                _record_merge(root, work_dir, state, gh, pull)
+                return
+            _check_pr_head(state, pull)
+            if remote_branch(path, MAIN_REF, stage="merge") == latest and _fast_forward(path, state, gh, head):
+                _wait_for_merge(path, work_dir, state, gh)
+                return
+        consume_sync_attempt()
+        retrying = True
+
+
+def _check_synced_content(path: Path, state: RegisterState, previous_base: str, previous_head: str) -> None:
+    # D13 の検査をやり直さずに push できるのは、登録で追加した内容が同じ場合だけ。
+    stage = "commit"
+
+    def additions(base: str, head: str) -> Counter[str]:
+        before = git(path, "show", f"{base}:{REGISTRY_PATH}", stage=stage).splitlines()
+        after = git(path, "show", f"{head}:{REGISTRY_PATH}", stage=stage).splitlines()
+        return Counter(after) - Counter(before)
+
+    base, head = state.base, state.heads[-1]
+    assert base is not None
+    rules = _rules_path(state.inputs)
+    if additions(base, head) != additions(previous_base, previous_head) or git(
+        path, "ls-tree", previous_head, "--", rules, stage=stage
+    ) != git(path, "ls-tree", head, "--", rules, stage=stage):
+        raise StageFailed(stage, "取り込みで秘密検査済みの登録内容が変わりました")
+
+
+def _merge_result(work_dir: Path, state: RegisterState) -> tuple[int, dict[str, object]]:
+    assert state.pr is not None and state.merged is not None
+    return 0, {
+        "status": "merged",
+        "pr_url": state.pr.url,
+        "merged": state.merged,
+        "state": str(work_dir / "register.json"),
+    }
+
+
 class _Args(argparse.Namespace):
     work_dir: Path
     project_name: str | None
@@ -876,7 +1218,7 @@ def execute(
     state: RegisterState | None = None
     try:
         with _stage("check"):
-            inputs, repo_id, html_url = _load_source(work_dir, args.project_name, args.release, runner)
+            inputs, repo_id, html_url, source_head = _load_source(work_dir, args.project_name, args.release, runner)
             root = (main_worktree(ROOT) if workspace_root is None else workspace_root).resolve()
             located = which(load_registry(root / REGISTRY_PATH), root)
             if located.entry.kind != "workspace" or located.checkout != root or main_worktree(root) != root:
@@ -909,6 +1251,12 @@ def execute(
                 raise Rejected("今回の入力または作業場所が登録の記録と一致しません")
             if not state.heads:
                 _check_open_pulls(runner, state.workspace_repo, state.branch)
+        if state.pr is not None:
+            with _stage("merge"):
+                pull = _read_pull(runner, state)
+                if _check_pr_target(state, pull):
+                    _record_merge(root, work_dir, state, runner, pull)
+                    return _merge_result(work_dir, state)
         with _stage("prepare-branch"):
             _prepare_branch(root, work_dir, state, new=new)
         with _stage("commit"):
@@ -919,15 +1267,21 @@ def execute(
             _scan(work_dir, state)
         with _stage("verify"):
             record = verify(root, work_dir, state)
+        if state.pr is not None:
+            with _stage("merge"):
+                pull = _read_pull(runner, state)
+                if _check_pr_target(state, pull):
+                    _record_merge(root, work_dir, state, runner, pull)
+                    return _merge_result(work_dir, state)
+            _require_passed(record)
         with _stage("push"):
             push(work_dir, state)
-        with _stage("pr"):
-            pr = _publish_pr(work_dir, state, runner, record)
-        if record.exit_code != 0:
-            raise StageFailed(
-                "verify", f"検証が失敗しました（終了コード {record.exit_code}）: {record.log}", pr_url=pr.url
-            )
-        raise StageFailed("pr", "マージの段階はまだありません", pr_url=pr.url)
+        if state.pr is None:
+            with _stage("pr"):
+                _publish_pr(work_dir, state, runner, record)
+        _require_passed(record)
+        _integrate(root, work_dir, state, runner, source_head)
+        return _merge_result(work_dir, state)
     except Rejected as exc:
         return 2, {"status": "rejected", "reason": str(exc)}
     except StageFailed as exc:

@@ -175,3 +175,15 @@ def test_failed_verification_reports_the_pr_and_never_moves_main(tmp_path: Path,
     assert sum(call[:4] == ("api", "--method", "POST", f"repos/{gh.ws_repo}/pulls") for call in gh.calls) == 1
     assert not any("git/refs/heads/main" in arg for call in gh.calls for arg in call)
     assert bare_main(ws.origin) == main_before
+
+
+def test_extra_file_in_the_pr_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
+    ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=0)
+    gh.files.append({"filename": "tools/workspace/registry.py", "status": "modified"})
+    main_before = bare_main(ws.origin)
+    code, out = register_repo.execute(["--work-dir", str(work)], gh=gh, workspace_root=ws.root)
+    assert code == 1 and out["stage"] == "merge", out
+    assert out["pr_url"] == gh.pr_url
+    assert ("api", f"repos/{gh.ws_repo}/pulls/7/files") in gh.calls
+    assert not any("git/refs/heads/main" in arg for call in gh.calls for arg in call)
+    assert bare_main(ws.origin) == main_before
