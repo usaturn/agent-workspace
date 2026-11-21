@@ -419,6 +419,9 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 **閉じた後の依頼:** `close` が停止を確かめた記録と、Spec レビューの `kind: broken_repair` で閉じた記録が対象になる。対象とするのは、同じ Spec・同じ種類のレビューの中で、`request.json` の `round` が同じ記録のうち最後のものだけである。閉じた記録の後に同じ回の記録が続いていれば復旧済みとして対象から外し、再開では「連鎖で引き継いだ再開」の項目 2 の次の箇条から読み直す。1 回目の閉じた記録を理由に 2 回目を依頼し直さない。既存の門・オプションを照合し、対象の回の依頼ができるときだけ、`cleanup` の後に中断した操作を同じ担当でやり直す。再開の run で利用者が担当を指定し直した場合は、この run の指定を使い、2 回目は「2 回目のレビューの担当」にも従う。
 
 - **この run の依頼の見分け方:** この run で呼んだ `review`・`retry`・`rerequest` の出力にある `review_dir` を使う。外部レビューが結果を返さなかった場合は、その呼び出しに渡したこの run 専用の `--runner-dir` の完全パスが `request.json` の `runner_dir` に一致する記録を使う。Spec と HEAD の一致だけではこの run の依頼とみなさない。
+
+次の 2 つの箇条は、`close` で停止を確かめた記録（`close.json` の `check.state` が `stopped`）にだけ適用する。
+
 - この run が出した依頼で、閉じた記録の `spec_sha256` と `request.revision` が今の Spec と作業 worktree の HEAD に一致し、`retry_of` があれば、`retry_of` が指す元の記録に `retry` を実行する。閉じた記録自体に `retry` を掛けない。新しい `review` は `use retry` で拒否される。
 - `retry_of` が無い、前回までの run の記録である、または Spec か HEAD が変わったなら、今の依頼で新しい `review` を実行する。`rerequest_of` があるときも `rerequest` は使ったものとし、繰り返さない。`retry`・`review` はそれぞれの手順で新しい runner の出力先を使う。
 - **上限の照合:** `close` の後の依頼し直しは、この run 内で 1 つのレビューの回につき 1 回。前回までの台帳は探さない。この run の `LEDGER` にある `g:spec-review:closed`（Spec レビュー）または `g:design-review:closed`（設計レビュー）の `signature` の記録を読み、`phase` が指す閉じた記録の `request.json` を読み、`request.spec_path` が同じ Spec を指し、`round` が今回の対象と同じなら、上限に達したと判断する。Spec の版が変わっても同じファイルなら数える。`review-<k>` の連番や `issue_budget.py show` の `retry_limit_reached` では判定しない（`signature` に回は含まれない）。run をまたいだ繰り返しは「再開の予算と `resumes`」に従い、Issue 全体の予算をリセットしない。
