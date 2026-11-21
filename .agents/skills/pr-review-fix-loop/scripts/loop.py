@@ -359,6 +359,8 @@ class ReviewerEntry(StrictModel):
     active_findings: int | None = None
     cleanup: str | None = None
     warnings: list[str] = Field(default_factory=list[str])
+    # status が無い payload を helper の実行記録で照合し、success を補ったときの根拠
+    supplemented: dict[str, Any] | None = None
     retained_paths: list[str] = Field(default_factory=list[str])
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
@@ -1369,6 +1371,9 @@ def verify_reviewer(
         # 停止未確認は review の停止確認で hold になり、計画へ進まない
         if acceptance_checks and runtime == "agy":
             entry.identity_rejected = True
+        # 補わなければ未照合の成果として止まっていたので、補った後の却下も再実行・計画へ進めない
+        if entry.supplemented is not None:
+            entry.identity_rejected = True
         return entry
 
     def reject_pinned(stage: RejectedStage, reason: str) -> ReviewerEntry:
@@ -1385,12 +1390,31 @@ def verify_reviewer(
     # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。固定した版の
     # run は、payload の有無にかかわらず停止確認済み試行の保存成果を照合し、固定版を確かめられないもの（旧 helper
     # を含む）を止める。成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
+    supplemented: Any = None  # 動的に読み込む review_identity.SupplementedStatus
+    supplement_error: str | None = None
     if pinned_tool_commit is not None:
-        leftover = review_identity.stopped_failed_artifacts(result, review_dir=review_dir)
+        target_attempt = review_identity.missing_status_target(result)
+        if target_attempt is not None:
+            try:
+                supplemented = review_identity.verify_missing_status(
+                    target_attempt, review_dir=review_dir, repository=pr.repository, pr_number=pr.number, head=head
+                )
+            except ValueError as error:
+                supplement_error = str(error)[:200]
+        verified = (
+            (target_attempt, supplemented.artifacts)
+            if target_attempt is not None and supplemented is not None
+            else None
+        )
+        leftover = review_identity.stopped_failed_artifacts(result, review_dir=review_dir, verified=verified)
         if leftover:
-            entry.identity_rejected = True
             names = ", ".join(path.name for path in leftover)
-            return reject("artifacts", f"固定した run の停止確認済み試行が未照合の成果を残している: {names}")
+            unsupplemented = (
+                f"（payload に status が無く、補えなかった: {supplement_error}）" if supplement_error else ""
+            )
+            return reject_pinned(
+                "artifacts", f"固定した run の停止確認済み試行が未照合の成果を残している{unsupplemented}: {names}"
+            )
     else:
         leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
         if leftover:
@@ -1410,9 +1434,22 @@ def verify_reviewer(
         retained = list(cast(dict[str, object], retained).values())
     if isinstance(retained, list):
         entry.retained_paths = sorted({str(item) for item in cast(list[object], retained) if isinstance(item, str)})
-    if payload.get("status") != "success":
+    if supplemented is not None:
+        entry.supplemented = {
+            "status": {
+                "value": "success",
+                "run_record": str(supplemented.run_record),
+                "run_record_sha256": supplemented.run_record_sha256,
+            }
+        }
+        entry.warnings.append(
+            f"payload に status が無かったため、実行記録 {supplemented.run_record.name} の照合で success を補った"
+        )
+    elif payload.get("status") != "success":
+        unsupplemented = f"。status を補えなかった: {supplement_error}" if supplement_error else ""
         return reject(
-            "payload", f"pr-review の結果が success ではない（{payload.get('status')}: {payload.get('reason')}）"
+            "payload",
+            f"pr-review の結果が success ではない（{payload.get('status')}: {payload.get('reason')}）{unsupplemented}",
         )
     if attempt.request_path is None:
         return reject("binding", "試行の request.json が無い")
@@ -1496,9 +1533,15 @@ def verify_reviewer(
             return reject("binding", f"候補一覧の reviewer.provenance.{key} が依頼と一致しない")
     if provenance_map.get("agent_id") != result.actual_agent:
         return reject("binding", "候補一覧の reviewer.provenance.agent_id が実際の担当と一致しない")
+    checked = result
+    if supplemented is not None:
+        filled = {**payload, "status": "success"}
+        checked = result.model_copy(
+            update={"attempts": [*result.attempts[:-1], attempt.model_copy(update={"payload": filled})]}
+        )
     try:
         review_identity.validate_result(
-            result,
+            checked,
             runtime=runtime,
             repository=pr.repository,
             pr_number=pr.number,

@@ -410,6 +410,37 @@ class LoopEnv:
                 "document": document,
                 "markdown": review_markdown(head, model, findings=findings, runtime=runtime),
                 "old_helper": agent in old_helpers,
+                "run_record": {
+                    "schema": "review-findings/v2",
+                    "kind": "review_run",
+                    "pr": document["pr"],
+                    "review_kind": "pr_head",
+                    "mode": "Initial",
+                    "pr_head": head,
+                    "reviewed_head": head,
+                    "base": document["base"],
+                    "reviewer": {key: document["reviewer"][key] for key in ("model", "runtime", "provenance")},
+                    "inputs": {
+                        "diff": {"added": 1, "binary": 0, "deleted": 0, "files": 1},
+                        "previous_review": None,
+                        "records": {"decisions": {}, "sha256": "0" * 64},
+                        "request": {"deadline_seconds": 60.0, "sha256": "0" * 64},
+                    },
+                    "status": "success",
+                    "failed_at": None,
+                    "reason": None,
+                    "outputs": None,
+                    "timing": {
+                        "started_at": "2026-11-21T13:07:47Z",
+                        "finished_at": "2026-11-21T13:28:21Z",
+                        "prepare_seconds": 1.0,
+                        "review_seconds": 1.0,
+                        "save_seconds": 0.1,
+                        "cleanup_seconds": 0.1,
+                        "total_seconds": 2.2,
+                    },
+                    "runner": None,
+                },
             }
         scenario = self.root / f"scenario-{head[:12]}.json"
         scenario.write_text(
@@ -518,7 +549,7 @@ def finalize_result(path: Path, outcome: str, *, merged: bool, stop_reason: str 
 # payload と成果 2 件（または失敗の payload）を書く。依頼文の JSON ブロックから records_comments を読んで写しを残し、
 # ブロック自体も <agent>.parameters.json に写す。
 REVIEWER_PROGRAM = r"""
-import json, pathlib, re, shutil, sys
+import hashlib, json, pathlib, re, shutil, sys
 request = json.load(sys.stdin)
 receipt_path, scenario_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
@@ -567,7 +598,7 @@ if behavior == "saved_then_failed":
 payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
 payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
                pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
-if behavior == "success":
+if behavior in ("success", "missing_status", "missing_status_bad_hash", "missing_status_bad_count"):
     review, candidates, document = save_artifacts()
     payload.update(status="success", review_file=str(review), findings_file=str(candidates),
                    active_findings=len(document["findings"]), cleanup="success", cleanup_details={},
@@ -575,6 +606,31 @@ if behavior == "success":
                    timing=document["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
     if scenario.get("pinned") and not spec.get("old_helper"):
         payload["review_tools"] = {"commit": scenario["tool_commit"], "worktree": request["work_dir"]}
+    if behavior != "success":
+        # PR #1230 の payload と同じく、status のキーが無く、helper の実行記録を指す
+        del payload["status"]
+        run_record = spec["run_record"]
+        run_record["reviewer"]["provenance"] = document["reviewer"]["provenance"]
+        by_severity = dict.fromkeys(("critical", "high", "info", "low", "medium"), 0)
+        for finding in document["findings"]:
+            by_severity[finding["severity"].lower()] += 1
+        run_record["outputs"] = {
+            "active_findings": len(document["findings"]),
+            "by_severity": by_severity,
+            "findings_file": f"findings/{candidates.name}",
+            "findings_sha256": ("0" * 64 if behavior == "missing_status_bad_hash"
+                                else hashlib.sha256(candidates.read_bytes()).hexdigest()),
+            "review_file": review.name,
+            "review_sha256": hashlib.sha256(review.read_bytes()).hexdigest(),
+            "unverified": len(document["unverified_candidates"]),
+        }
+        runs = review.parent / "runs"
+        runs.mkdir(exist_ok=True)
+        record_path = runs / f"20261121T130747Z-{agent}-{request['request_id'][:8]}.json"
+        record_path.write_text(json.dumps(run_record, ensure_ascii=False), encoding="utf-8")
+        payload["run_record"] = str(record_path)
+        if behavior == "missing_status_bad_count":
+            payload["active_findings"] += 1
 elif saved is not None:
     review, candidates, document = saved
     payload.update(status="failed", review_file=str(review), findings_file=str(candidates),

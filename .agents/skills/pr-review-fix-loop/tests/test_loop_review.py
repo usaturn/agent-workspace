@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -335,6 +336,75 @@ def test_pinned_run_stops_when_a_successful_receipt_reports_a_failed_cleanup(loo
     assert cycle["review"].get("rerun") is None
     entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
     assert entries["alpha"]["verdict"] == "accepted"
+    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+
+
+def test_pinned_run_accepts_missing_status_when_the_run_record_matches(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    reviewed = loop.review(
+        run_dir,
+        github=env.github,
+        adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_status"}, findings=1),
+        tmp_root=env.tmp_root,
+    )
+
+    # 実行記録と成果のハッシュが合うので、status を補って計画へ進む
+    assert sorted(item["agent"] for item in reviewed["accepted"]) == ["alpha", "beta"]
+    assert reviewed["rejected"] == []
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "planning"
+    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
+    status = entries["beta"]["supplemented"]["status"]
+    assert status["value"] == "success"
+    run_record = Path(status["run_record"])
+    assert run_record.parent == env.review_dir / "runs"
+    assert status["run_record_sha256"] == hashlib.sha256(run_record.read_bytes()).hexdigest()
+    assert entries["beta"]["warnings"]
+    assert entries["alpha"]["supplemented"] is None
+
+
+def test_pinned_run_stops_when_the_run_record_does_not_match_missing_status_payload(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_status_bad_hash"}, findings=1),
+            tmp_root=env.tmp_root,
+        )
+
+    # 実行記録のハッシュが候補一覧と合わないので、補わずに未照合の成果として止める
+    assert (error.value.code, error.value.stage) == (4, "review")
+    entries = {entry["actual_agent"]: entry for entry in read(run_dir / "cycle-1.json")["review"]["reviewers"]}
+    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+    assert entries["beta"]["supplemented"] is None
+
+
+def test_pinned_run_stops_when_a_supplemented_reviewer_fails_a_later_check(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            run_dir,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_status_bad_count"}, findings=1),
+            tmp_root=env.tmp_root,
+        )
+
+    # 補った後の active_findings の不一致でも、未照合の成果が全件収集に混ざらないよう再実行せず止める
+    assert (error.value.code, error.value.stage) == (4, "review")
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["review"].get("rerun") is None
+    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
+    assert entries["beta"]["supplemented"] is not None
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
 
 

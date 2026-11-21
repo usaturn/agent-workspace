@@ -9,14 +9,13 @@
 検出する検査（failed_agy_artifacts）も両方が使う。fallback の成功で先行 attempt の成果を見落とさないため。
 """
 
-from __future__ import annotations
-
 import hashlib
 import importlib.util
 import json
 import re
 import sys
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -253,13 +252,108 @@ def _leftover_by_provenance(attempt: Attempt, review_dir: Path) -> list[Path]:
     return found
 
 
+@dataclass(frozen=True)
+class SupplementedStatus:
+    """status の欠落を補った根拠。artifacts は照合した本文と候補一覧（resolve 済み）。"""
+
+    run_record: Path
+    run_record_sha256: str
+    artifacts: frozenset[Path]
+
+
+def missing_status_target(result: Result) -> Attempt | None:
+    """runner が成功を記録し全試行の停止を確認したとき、status が無い最後の試行を返す。
+
+    status のキーがあれば、値が null でも補う対象にしない。
+    """
+    attempt = result.attempts[-1] if result.attempts else None
+    if (
+        attempt is None
+        or result.state != "success"
+        or attempt.state != "success"
+        or attempt.exit_code != 0
+        or not all(item.stop_confirmed for item in result.attempts)
+    ):
+        return None
+    payload = attempt.payload
+    if not isinstance(payload, dict) or "status" in payload:
+        return None
+    return attempt
+
+
+def verify_missing_status(
+    attempt: Attempt, *, review_dir: Path, repository: str, pr_number: int, head: str
+) -> SupplementedStatus:
+    """payload と独立した helper の実行記録で成功を確かめる。通らなければ理由付きの ValueError。
+
+    実行記録は payload ではなく attempt の request.json の binding で探す。保存済みの成果は書き換えない。
+    """
+    payload = cast(dict[str, Any], attempt.payload)
+    if payload.get("cleanup") != "success":
+        raise ValueError("payload の cleanup が success ではない")
+    if payload.get("reason") is not None:
+        raise ValueError("payload に失敗理由がある")
+    review = _artifact(review_dir, payload.get("review_file"))
+    candidates = _artifact(review_dir, payload.get("findings_file"))
+    if review is None or candidates is None:
+        raise ValueError("成果のパスがレビューディレクトリ内の通常のファイルを指していない")
+    binding = _attempt_binding(attempt)
+    if binding is None:
+        raise ValueError("試行の request.json を読めない")
+    runs = review_dir / "runs"
+    matched: list[tuple[Path, dict[str, Any]]] = []
+    if runs.is_dir() and not runs.is_symlink():
+        for path in sorted(runs.glob("*.json")):
+            if path.is_symlink() or not path.is_file() or path.resolve().parent != runs.resolve():
+                continue
+            try:
+                document = record.read(path)
+            except OSError, ValueError, RuntimeError:
+                continue
+            provenance = cast(dict[str, Any], document["reviewer"]["provenance"])
+            if all(provenance.get(key) == value for key, value in binding.items()):
+                matched.append((path, document))
+    if len(matched) != 1:
+        raise ValueError(f"試行の binding と一致する実行記録が 1 件ではない（{len(matched)} 件）")
+    path, document = matched[0]
+    if document["status"] != "success":
+        raise ValueError("実行記録の status が success ではない")
+    if document["pr"] != {"repository": repository, "number": pr_number}:
+        raise ValueError("実行記録が別のリポジトリまたは PR を指す")
+    if document["pr_head"] != head or document["reviewed_head"] != head:
+        raise ValueError("実行記録が別の HEAD を指す")
+    outputs = document["outputs"]
+    if not isinstance(outputs, dict):
+        raise ValueError("実行記録に成果の情報が無い")
+    outputs = cast(dict[str, Any], outputs)
+    if outputs.get("review_file") != review.name or outputs.get("findings_file") != f"findings/{candidates.name}":
+        raise ValueError("実行記録が別の成果を指す")
+    try:
+        if outputs.get("review_sha256") != _sha256(review) or outputs.get("findings_sha256") != _sha256(candidates):
+            raise ValueError("実行記録のハッシュが保存済みの成果と一致しない")
+        path = path.resolve()
+        record_sha256 = _sha256(path)
+        if "run_record" in payload:
+            pointer = payload["run_record"]
+            if not isinstance(pointer, str) or Path(pointer).resolve() != path:
+                raise ValueError("payload の run_record が照合した実行記録を指していない")
+        artifacts = frozenset({review.resolve(), candidates.resolve()})
+    except OSError as error:
+        raise ValueError(f"保存済みの成果または実行記録を読めない: {error}") from error
+    return SupplementedStatus(run_record=path, run_record_sha256=record_sha256, artifacts=artifacts)
+
+
 def _stopped_failed_artifacts(
     result: Result,
     *,
     review_dir: Path,
     include: Callable[[Attempt], bool],
+    verified: tuple[Attempt, frozenset[Path]] | None = None,
 ) -> list[Path]:
-    """停止確認済みで成功していない試行が残した、レビューディレクトリ内の成果のパス。"""
+    """停止確認済みで成功していない試行が残した、レビューディレクトリ内の成果のパス。
+
+    実行記録で照合した成果は、その試行の検出分からだけ除く。先行試行が同じパスを検出していれば残す。
+    """
     leftover: list[Path] = []
     for attempt in result.attempts:
         if not include(attempt):
@@ -273,13 +367,17 @@ def _stopped_failed_artifacts(
                 continue
         if not attempt.stop_confirmed:
             continue
+        found: list[Path] = []
         payload = attempt.payload
         if isinstance(payload, dict):
             for key in ("review_file", "findings_file"):
                 path = _artifact(review_dir, payload.get(key))
-                if path is not None and path not in leftover:
-                    leftover.append(path)
-        for path in _leftover_by_provenance(attempt, review_dir):
+                if path is not None:
+                    found.append(path)
+        found.extend(_leftover_by_provenance(attempt, review_dir))
+        if verified is not None and attempt is verified[0]:
+            found = [path for path in found if path.resolve() not in verified[1]]
+        for path in found:
             if path not in leftover:
                 leftover.append(path)
     return leftover
@@ -308,7 +406,9 @@ def failed_agy_artifacts(
     )
 
 
-def stopped_failed_artifacts(result: Result, *, review_dir: Path) -> list[Path]:
+def stopped_failed_artifacts(
+    result: Result, *, review_dir: Path, verified: tuple[Attempt, frozenset[Path]] | None = None
+) -> list[Path]:
     """停止確認済みで成功していない全試行が残した未照合の成果のパス。
 
     payload が無い・成果を指さない失敗でも、同じ attempt の request と一致する provenance の保存成果を
@@ -316,9 +416,10 @@ def stopped_failed_artifacts(result: Result, *, review_dir: Path) -> list[Path]:
     受けていないので失敗として扱う（旧 helper が成果の保存後に cleanup で失敗した場合）。固定した版の run は、
     成功した結果だけでなく、この成果も run の tool_commit と照合できなければ後続の全件収集に入れない。
     停止を確認できない試行のファイルは生きた書き手が差し替えうるので見ない。
+    verified があれば、照合済みの成果は指定された試行の検出分からだけ除く。
     保存済み成果は変更・削除しない。
     """
-    return _stopped_failed_artifacts(result, review_dir=review_dir, include=lambda _attempt: True)
+    return _stopped_failed_artifacts(result, review_dir=review_dir, include=lambda _attempt: True, verified=verified)
 
 
 def self_review_dir(payload: Mapping[str, Any], *, reviews_root: Path, pr_number: int) -> Path:
