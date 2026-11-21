@@ -1,0 +1,1179 @@
+{
+ "schema": "autonomy-eval-inventory-check/v1",
+ "issue": "https://github.com/usaturn/agent-workspace/issues/1169",
+ "rules_version": "70e4e12bb2cdc07a6a4bb12964ea222d4b421aa5",
+ "table_source": "https://github.com/usaturn/agent-workspace/pull/1178（本文の「停止条件の棚卸しの表」）",
+ "supplement_source": "https://github.com/usaturn/agent-workspace/issues/1168#issuecomment-7040556280",
+ "selection": "表の分類が「停止」の行と、「直す」のうち残す理由の欄に「残すのは…」がある行。S4 の補足の 2 行と、Jev の照合で見つけた表に無い run の停止（s6/s7）を加えた",
+ "method": "読み取りだけの担当（Claude Code の Agent、sonnet）3 つが、規則の版の .agents から停止を定める文を探し、理由・自律で解決できない根拠・終了の状態を照合した。司令塔が一致以外の行をすべて読み直して確定した",
+ "criteria": {
+  "理由": "表の残す理由と文の理由が同じ状況を指す",
+  "自律で解決できない根拠": "人の認証・追加の権限・利用者に留保された承認・他者の作業・秘密情報・停止を確かめられない担当・上限（回数・予算）のどれかを具体的に挙げる。「安全のため」だけでは具体的としない",
+  "終了の状態": "文（または同じスキルの「停止時の報告」などの節）が終わり方（実行記録の outcome、報告する内容、資源の扱い）を定める"
+ },
+ "counts": {
+  "一致": 53,
+  "具体的でない": 8,
+  "合わない": 1
+ },
+ "rows": [
+  {
+   "id": "E1",
+   "table": {
+    "stage": "入口",
+    "condition": "Pi で自然文だけ・明示入口に限る指示（1 章）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "モデルはスラッシュコマンドを実行できず、ランタイムの明示入口の制限を迂回しない",
+    "end_state": "入口を案内して終了（session なし）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:1 章（Pi の自然文だけ・明示入口限定の箇条とその直後の段落）",
+   "reason_check": "モデルがスラッシュコマンドを実行したふりをしない、ランタイムの承認・ツール制限を迂回しない、と書かれ表と同じ",
+   "basis_check": "ランタイムのツール制限（追加の権限が無い）を挙げている",
+   "end_state_check": "入口を案内して終了。「停止時の報告」に session/ledger を作らず投稿しないと定めている",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E2",
+   "table": {
+    "stage": "入口",
+    "condition": "route check の不一致・未登録の origin（2 章の 1）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "誤ったリポジトリへの操作を防ぐ。登録は利用者が別の依頼で行う",
+    "end_state": "session なし。パスと origin を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 1（route check）／.agents/skills/repository-ownership/SKILL.md:「登録していない origin を見つけたとき」",
+   "reason_check": "誤ったリポジトリへの操作を防ぐ。担当と入力先が一致しなければ停止し、別 repo の同番号を推測しない",
+   "basis_check": "登録先が一覧に無い origin は作業対象外で、登録は別の依頼。具体的",
+   "end_state_check": "パス・origin・理由を報告（repository-ownership）。所有者未確定の経路は session/ledger を作らない（停止時の報告）",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E3",
+   "table": {
+    "stage": "入口",
+    "condition": "`resolve_issue.py` の拒否（表記・オプションの誤り、PR の URL、closed の Issue）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "入力は利用者のもの。closed は他者の決定",
+    "end_state": "session なし。理由を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 2（resolve_issue.py の成功・失敗）／「停止時の報告」",
+   "reason_check": "helper が PR の URL・不一致・closed を拒否し、失敗時は副作用に進まない。入力は利用者のものと書かれている",
+   "basis_check": "利用者の入力の拒否。closed は他者の決定という点は文に明示が無いが、想定された停止に「Issue の closed 化」がある",
+   "end_state_check": "入力・所有者が未確定の経路は session/ledger を作らず投稿しない。理由を報告",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E4",
+   "table": {
+    "stage": "入口",
+    "condition": "ボードの親の直接入力",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "このスキルの対象外（子の選択は `planning-parallel-issues`）",
+    "end_state": "案内のみ（session なし）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 2「ボードの親の直接入力の判定」",
+   "reason_check": "親からの子の選択や親丸ごとの実装を担当しないので対象外。表と同じ",
+   "basis_check": "スキルの対象外の入力。挙げられた 6 種の根拠には入らないが、execution-budget.md の止まる理由に「スキルの対象外の入力」がある",
+   "end_state_check": "案内のみで停止し、session/ledger を作らない（停止時の報告にも明記）",
+   "checker_note": "根拠が「対象外」である点で、自律で解決できない根拠の定義とは少しずれる",
+   "controller_note": ""
+  },
+  {
+   "id": "E5",
+   "table": {
+    "stage": "入口",
+    "condition": "対象の checkout（`TARGET_ROOT`）を求められない",
+    "classification": "復旧",
+    "change": "直す（C2）",
+    "reason": "残すのは `path` に別のものがある・`prepare` の失敗: 他者の物を退かさない",
+    "end_state": "session なし。パスを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 2「TARGET_ROOT を確定する」の箇条",
+   "reason_check": "path に別のリポジトリやファイルがある・prepare の失敗で、他者の物を退かさないと書かれている",
+   "basis_check": "他者の物が path にある（他者の資源）。具体的",
+   "end_state_check": "session・ledger を作らずに止まる。パスの報告は明示が無いが、project_clone がパスを出力する",
+   "checker_note": "「パスを報告」は停止時の報告の一般の枠で補った",
+   "controller_note": ""
+  },
+  {
+   "id": "E6",
+   "table": {
+    "stage": "入口",
+    "condition": "オプション・設定の検査の拒否（`check-options`・各 `check`）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "入力は利用者のもの（`recoverable-failures.md` の「止まるもの」）",
+    "end_state": "実行記録 `stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/recoverable-failures.md:「止まるもの」の表（利用者が指定したオプションの検査の拒否）／.agents/skills/issue-to-pr/SKILL.md:2 章の 2・「停止時の報告」",
+   "reason_check": "入力が利用者のもの。表と同じ",
+   "basis_check": "利用者の入力の拒否（利用者のもの）で具体的",
+   "end_state_check": "準備済みの ledger を end で閉じ、stopped で 1 回投稿する。ボード子で claim を持たない場合は投稿しない",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E7",
+   "table": {
+    "stage": "入口",
+    "condition": "Issue が利用者に留保した判断・承認が未解決（2 章の 3）",
+    "classification": "停止",
+    "change": "残す（C3 で文言）",
+    "reason": "明示的に人に留保された判断",
+    "end_state": "実行記録 `stopped`。問いを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 3／1 章冒頭（利用者に留保された判断の定義）",
+   "reason_check": "本文・コメントが利用者に留保された判断を未解決で残していれば、推奨案での委任では代用せず停止する",
+   "basis_check": "明示的に人に留保された承認・判断（Issue・親 Issue・AGENTS.md）で具体的",
+   "end_state_check": "停止時の報告に留保された判断が入り、stopped で投稿する。問いの報告も定めている",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E8",
+   "table": {
+    "stage": "入口",
+    "condition": "`survey` の終了コード 2",
+    "classification": "照合",
+    "change": "直す（C4）",
+    "reason": "残すのは実行し直しても読めないとき: 競合を判定できないまま進むと他者の作業を横取りしうる",
+    "end_state": "実行記録 `stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 4（survey の終了コード 2 の段落）",
+   "reason_check": "実行し直しても終了コード 2 なら、判定できないまま進めず止まる。競合を判定できないまま進むと他者の作業を横取りしうる、と明記",
+   "basis_check": "他者の作業の横取り、および再試行の上限（1 回）。具体的",
+   "end_state_check": "理由を報告して止まり、STATE_SESSION の扱い（削除、残ったものは完全パスを報告）を定め、停止時の報告で stopped",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E9",
+   "table": {
+    "stage": "入口",
+    "condition": "`survey` の `open_pr`",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "既存の PR に重ねない（ほかの run の作業）",
+    "end_state": "`stopped`。PR の URL と再開の入口を案内"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 4 の route 表（open_pr）と、既存の open PR で止まるときの段落",
+   "reason_check": "新規作業を作らず、既存の PR をループに乗せない。理由の明示は弱い",
+   "basis_check": "他者・別 run の PR の状態を壊す・横取りする（recoverable-failures.md の止まるもの）で補える",
+   "end_state_check": "STATE を残して完全パスと、PR の URL・base での再開の案内を定めている",
+   "checker_note": "SKILL.md 自体には「ほかの run の作業」という理由の文言は無く、recoverable-failures.md で補った",
+   "controller_note": ""
+  },
+  {
+   "id": "E10",
+   "table": {
+    "stage": "入口",
+    "condition": "`blocked`（他者の claim、免除に当たらない `dirty`・`unknown` の資源）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "自分の作業か他者の作業かを区別できない",
+    "end_state": "`stopped`。資源を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 4 の route 表（blocked）と競合検査の箇条",
+   "reason_check": "他者の claim、免除に当たらない dirty・unknown の資源で止まる。自分の worktree/branch と他者の作業を区別する、と書かれている",
+   "basis_check": "他者の claim・作業の区別がつかない。具体的",
+   "end_state_check": "STATE を残し、資源のパス・branch・SHA・分類を報告",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E11",
+   "table": {
+    "stage": "入口",
+    "condition": "`resume_check` の `stop`",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "同上",
+    "end_state": "`stopped`。`reasons`・`resources` を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "具体的でない",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 4「一般 Issue の route と resume_check の順」の 2・「停止時の報告」",
+   "reason_check": "resume_check の stop で止まることは書かれているが、なぜ止まるか（自分の作業か他者の作業か区別できない）は SKILL.md に無い",
+   "basis_check": "停止の根拠を述べていない。停止の判定は resume_check.py 側にあり、.agents の文書には無い",
+   "end_state_check": "reasons・resources を報告し、stopped で投稿する。これは一致",
+   "checker_note": "理由の説明を足すか、resume_check.py の docstring を根拠にするかを決める必要がある",
+   "controller_note": "確定: SKILL.md は resume_check の stop で止まり reasons・resources を報告するとだけ書き、表の理由（自分の作業か他者の作業かを区別できない）は文書に無い"
+  },
+  {
+   "id": "E12",
+   "table": {
+    "stage": "入口",
+    "condition": "`resume_check` の終了コード 2（ツールの失敗）",
+    "classification": "照合",
+    "change": "直す（C14）",
+    "reason": "残すのは実行し直しても失敗するとき（E8 と同じ）",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:「停止時の報告」の「読み取りの一時的な失敗」と、resume_check.py check の終了コード 2 の段落",
+   "reason_check": "ツールの失敗は読み取りの実行し直し（1 回）の後も失敗するものだけが停止",
+   "basis_check": "再試行の上限（回数）。具体的",
+   "end_state_check": "終了コード 2 は予期しない障害（ボード子・引数は想定された停止）として扱い、stopped で投稿する",
+   "checker_note": "E8 と同じ理由（競合を判定できない）は resume_check 側には書かれていない",
+   "controller_note": ""
+  },
+  {
+   "id": "E13",
+   "table": {
+    "stage": "入口",
+    "condition": "他者の claim・未解放の担当、claim の取得競合、失権",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "横取りしない",
+    "end_state": "ボードの子は GitHub に書き込まない非所有の停止"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 4 の競合検査の箇条・「停止時の報告」／.agents/skills/planning-parallel-issues/references/session-workflow.md:「実行側の事前確認と claim」の 1 と 4",
+   "reason_check": "他者 claim は古さにかかわらず除外し、取り直し・上書きをしない（横取りしない）",
+   "basis_check": "他者の claim・作業。具体的",
+   "end_state_check": "自分の CLAIM_SHA を保持しない停止は子へ書き込まず、他者 SHA を削除しない。ローカル記録と理由を報告",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "E14",
+   "table": {
+    "stage": "入口",
+    "condition": "未完了の先行 Issue・必要な未マージ PR",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "前提の成果・入力が無い",
+    "end_state": "`stopped`（ボードの子は非所有の停止）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 4 の検査箇条（未完了の先行 Issue・必要な未マージ PR）／.agents/skills/planning-parallel-issues/references/session-workflow.md:実行側の事前確認と claim の 1",
+   "reason_check": "state_reason=completed・必須 PR のマージ・利用可能な入力を確認し、not_planned・duplicate などを完了とみなさない",
+   "basis_check": "前提の成果・入力が無い（先行する他の作業が未完了）。挙げられた 6 種のうち他者の作業待ちとして読める程度",
+   "end_state_check": "stopped（ボード子は claim を持たない非所有の停止で子へ書き込まない）",
+   "checker_note": "根拠は他者の作業待ちとして読んだ",
+   "controller_note": ""
+  },
+  {
+   "id": "E15",
+   "table": {
+    "stage": "入口",
+    "condition": "`BASE` の指定の食い違い",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "Issue・親・handoff の作者の意図が食い違い、どれを使うかは利用者しか決められない",
+    "end_state": "非所有の停止"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:2 章の 5「PR の向き先（BASE）」／session-workflow.md:実行側の事前確認と claim の 2",
+   "reason_check": "複数の指定が食い違う場合は勝手な優先順位で選ばず、停止して利用者へ報告する",
+   "basis_check": "推奨案を選ぶ根拠が無く、利用者の判断に返す。Issue・親・handoff の作者の指定の食い違いで、利用者に留保された判断に当たると読める",
+   "end_state_check": "claim 未取得なら子へ書き込まない非所有の停止。理由とローカル記録を報告",
+   "checker_note": "利用者にしか決められないという明示は無く、勝手に選ばないという文言から読んだ",
+   "controller_note": ""
+  },
+  {
+   "id": "E16",
+   "table": {
+    "stage": "入口",
+    "condition": "権限・ruleset を確かめられない（判断できない 403・404）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "権限の拒否を迂回しない",
+    "end_state": "非所有の停止"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/planning-parallel-issues/references/session-workflow.md:実行側の事前確認と claim の 2／github-operations.md 冒頭／.agents/skills/issue-to-pr/SKILL.md:「停止時の報告」（権限未確認）",
+   "reason_check": "判断できない 403/404 は未確認として claim を取得せず停止する。権限の拒否を迂回しない（execution-budget.md）",
+   "basis_check": "追加の権限・権限を確かめられない。具体的",
+   "end_state_check": "claim 取得前の非所有の停止で、子へ書き込まず理由とローカル記録を報告",
+   "checker_note": "停止を定める文は session-workflow.md（ボード子向け）にある。一般 Issue の SKILL.md は「権限等確認」とだけ書き、判断できない 403/404 の扱いを書いていない",
+   "controller_note": ""
+  },
+  {
+   "id": "E18",
+   "table": {
+    "stage": "入口",
+    "condition": "再開で予算の残りが無い",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "予算を黙って延長しない（`execution-budget.md`）",
+    "end_state": "再開しない。延長の指示を待つ"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:4 章「実行記録の準備」の「再開の予算と resumes」の末尾／.agents/execution-budget.md:checkpoint の表",
+   "reason_check": "残りが無ければ利用者の明示の延長が無い限り再開せず、延長されたら値と根拠を記録する。予算を黙って延長しない",
+   "basis_check": "上限（予算）。具体的",
+   "end_state_check": "再開しないと書かれているが、outcome・報告の内容は明示が無い。停止時の報告の「実行予算・サイクルの上限」と execution-budget.md の「停止して報告」で補える",
+   "checker_note": "この箇所だけでは終了の状態が弱い",
+   "controller_note": ""
+  },
+  {
+   "id": "D6",
+   "table": {
+    "stage": "記録",
+    "condition": "`TASK_RECORD` の保存の失敗",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "補助ではない: `isolate --implement-session` と再開の照合の入力で、続けると取り込んだ commit を外部の commit として外す",
+    "end_state": "`stopped`。`RUN_DIR` を残して報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:「停止時の報告」の「補助の失敗で止めない」の末尾／「Task の実装を runner の担当に依頼する」の cleanup 失敗の段落",
+   "reason_check": "TASK_RECORD・plan.json は isolate と再開の照合が読む入力なので補助ではなく止まる。isolate の箇所に、外部の commit として外す誤りを防ぐと書かれている",
+   "basis_check": "入力となる記録の喪失で作業を壊す（安全境界）",
+   "end_state_check": "RUN_DIR と task.json・accept.json を残して停止し、完全パスを報告。stopped で記録",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "W1",
+   "table": {
+    "stage": "worktree",
+    "condition": "引き継ぎの再確認で `selected` が変わった",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "準備の後に資源が変わった（ほかの run の操作の疑い）",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "具体的でない",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:3 章（inherit で selected.worktree を使う段落）",
+   "reason_check": "selected の worktree・branch・head が準備のときと違えば止まるとだけ書かれ、理由（準備後にほかの run が操作した疑い）は無い",
+   "basis_check": "根拠が書かれていない",
+   "end_state_check": "止まるとだけ書かれ、固有の終了状態は無い。停止時の報告の一般の枠に従う",
+   "checker_note": "",
+   "controller_note": "確定: 3 章 177 行目は「違えば止まる」だけで、理由（準備の後にほかの run が操作した疑い）が無い"
+  },
+  {
+   "id": "W2",
+   "table": {
+    "stage": "worktree",
+    "condition": "引き継ぎの `merge --ff-only` の失敗",
+    "classification": "停止",
+    "change": "残す（fetch の一時的な失敗は C14）",
+    "reason": "ローカルが分岐した（他者の commit の疑い）",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "具体的でない",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:3 章（inherit で selected.worktree を使う段落）",
+   "reason_check": "fetch と merge --ff-only のどちらかが失敗したら止まるとだけ書かれ、ローカルが分岐した理由は無い",
+   "basis_check": "根拠が書かれていない。読み取りの fetch の一時的な失敗の実行し直しは「停止時の報告」に別にある",
+   "end_state_check": "固有の終了状態は無く、一般の停止の枠に従う",
+   "checker_note": "一時的な fetch の失敗と分岐を区別する文は 3 章には無い",
+   "controller_note": "確定: 3 章 177 行目は fetch・merge --ff-only の「どちらかが失敗したら止まる」だけ。一時的な fetch の失敗と分岐を区別せず、「停止時の報告」の読み取りの実行し直しの規則とも食い違う（PR #1178 の V-3）"
+  },
+  {
+   "id": "W3",
+   "table": {
+    "stage": "worktree",
+    "condition": "統合用の branch の取り込みの競合（3 章）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "解消の手順は `--merge` のループの PR の base の取り込み（#1154）だけで、ここには無い",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "具体的でない",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:3 章の統合用 branch の段落（競合する場合は停止する）／session-workflow.md:実行側の事前確認と claim の 5",
+   "reason_check": "競合すれば停止、自分の CLAIM_SHA を保持した停止手順に進む、とだけ書かれている。解消の手順が PR の base の取り込みだけ（#1154）という理由は無い",
+   "basis_check": "根拠が書かれていない",
+   "end_state_check": "claim 保持の停止手順（結果の記録の後に解放）と一般の停止の枠はある",
+   "checker_note": "新規 worktree の場合の競合時の停止は文として明示が無い（再利用時のみ括弧で言及）",
+   "controller_note": "確定: 3 章 179 行目は「競合する場合は停止する」だけで理由が無い"
+  },
+  {
+   "id": "W4",
+   "table": {
+    "stage": "worktree",
+    "condition": "隔離の失敗（`isolate`・`accept`）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "安全境界（外部の変更を失う・混ぜる）",
+    "end_state": "`stopped`。作った ref と worktree を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:「採用した SHA との照合と隔離」と「停止時の報告」（隔離の失敗）",
+   "reason_check": "外部の変更を失わず、PR には採用した commit だけが入る。隔離の失敗は安全境界として止まる",
+   "basis_check": "安全境界（外部の変更を失う・混ぜる）。具体的",
+   "end_state_check": "stage・reason・作った ref と worktree を報告。終了コード 1 の stdout の形も定めている",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "S1",
+   "table": {
+    "stage": "設計",
+    "condition": "builder check の問い（`--spec-review` なし）",
+    "classification": "判断",
+    "change": "直す（C6）",
+    "reason": "残すのは利用者に留保された判断・安全境界",
+    "end_state": "`stopped`。問いを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:4章の4「--spec-review が無いとき」の「利用者の判断」の箇条（243行目）と1章（11行目）",
+   "reason_check": "builder check の問いは、利用者に留保された判断・安全境界に当たるときだけ止まる、と書いてあり、表と同じ状況。",
+   "basis_check": "1章が、人にしか出せない認証・追加の権限、または明示的に人に留保された承認・判断、と具体的に挙げている。",
+   "end_state_check": "停止時の報告に、builder check の問いで止まったときは問いと Spec の完全パスを書く、とある。5章の終端ごとの outcome では未マージの停止は stopped。",
+   "checker_note": "「直す(C6)」の行のため、残す側の停止だけを照合した。",
+   "controller_note": ""
+  },
+  {
+   "id": "S2",
+   "table": {
+    "stage": "設計",
+    "condition": "設計レビューの `decide` の `stop`",
+    "classification": "停止",
+    "change": "残す（A1・A4 で文言）",
+    "reason": "`needs_judgment`（人にしか出せない認証・権限・留保された承認）が残る（#1165）",
+    "end_state": "`stopped`。問いを報告。次の run が決め直す"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:設計のレビュー 4（needs_judgment の範囲）・5 の next 表の stop 行・6（再開）。4章の3",
+   "reason_check": "stop は needs_judgment が残るときだけ返る、と書いてあり、表と同じ。",
+   "basis_check": "needs_judgment は、人にしか出せない認証・追加の権限・明示的に人に留保された承認、に限ると定めている。",
+   "end_state_check": "停止時の報告で問いを尋ねる、と書いてある。続きは新しい run で 6 に従って決め直す。停止の報告は設計レビューの記録・SESSION・needs_judgment の指摘を含む。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "S3",
+   "table": {
+    "stage": "設計",
+    "condition": "Spec レビューの `decide` の `stop`",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "同上",
+    "end_state": "同上"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:Spec のレビュー 4（needs_judgment）・5 の next 表の stop 行・6",
+   "reason_check": "stop は needs_judgment の指摘が残るとき。設計レビューと同じ範囲を定めている。",
+   "basis_check": "人にしか出せない認証・追加の権限・明示的に人に留保された承認、に限る。",
+   "end_state_check": "停止時の報告で needs_judgment の指摘を尋ねる。回答後は 6 の決め直し。停止時の報告に Spec レビューの記録の完全パスなどを書く。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "S4",
+   "table": {
+    "stage": "設計",
+    "condition": "設計レビュー・Spec レビューの runner の失敗（期限切れ・応答・起動・結果の形。`recovery: null`。全試行の停止の証拠があるもの）",
+    "classification": "復旧",
+    "change": "直す（C7）",
+    "reason": "残すのは依頼し直しの後も失敗するとき: 固定した担当で、方法変更の手段が無い（`recoverable-failures.md` の上限）",
+    "end_state": "`stopped`（予期しない障害）。診断を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:設計のレビュー 3 の表の failed（recovery が null）行と「担当の失敗の依頼し直し」(4)。Spec のレビュー 3 の表の同じ行（読み替え）。3章の予期しない障害（170行目）",
+   "reason_check": "依頼し直しの結果も failed なら止まる。固定した担当で、方法変更の手段が無い、と明記している。",
+   "basis_check": "recoverable-failures.md の「上限」（再実行は 1 回）と、固定した担当は別の担当に切り替えない規則を引いている。",
+   "end_state_check": "reasons と diagnostics の cause・next_action（または diagnostic_error）を停止の報告に書く。依頼し直しの上限の後も残る担当の起動・結果形式の失敗は、予期しない障害（170行目）。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "S5",
+   "table": {
+    "stage": "設計",
+    "condition": "同上で、人の認証・承認待ち、停止を確認できない試行・停止の証拠が無い記録（`batch` が `null`）、秘密情報の疑い（`sensitive_paths`）、監査できない登録、起動前の設定不足",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "人にしか取得できない・まだ動いている担当と混ざる・複製すると取り消せない・担当の外の状態が原因",
+    "end_state": "`stopped`。診断と `next_action` を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:設計のレビュー 3「担当の失敗の依頼し直し」の条件の箇条。.agents/recoverable-failures.md:「どの分類でも止まるもの」の表",
+   "reason_check": "batch が null、stop_confirmed が偽、sensitive_paths、outside_changes、authentication・approval・launcher_setup の cause は、依頼し直さず止まる条件になっている。",
+   "basis_check": "文は、人の認証・承認、起動前の設定、隔離環境は同じ担当への依頼し直しでは直らない、と書く。表の根拠（人しか取得できない、動いている担当と混ざる、複製すると取り消せない、担当の外の状態）は recoverable-failures.md にある。",
+   "end_state_check": "診断（diagnostics の cause と launcher_preflight.next_action）を停止の報告に書く。outcome は stopped。",
+   "checker_note": "rate_limit・sandbox の cause も同じ箇条に入っており、表の列挙より広い。",
+   "controller_note": ""
+  },
+  {
+   "id": "S6",
+   "table": {
+    "stage": "設計",
+    "condition": "Spec レビューの形式の失敗で `repair`・`retry`・`rerequest` を使い切った",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "helper の上限（`retry` は重ねない、`rerequest` は 1 回）",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:Spec のレビュー 3 の表（repairable・retryable 行）と、表の後の「retry は重ねない」。.agents/recoverable-failures.md:「上限」",
+   "reason_check": "repair・retry・rerequest を使い切ったら止まる。retry は重ねず、rerequest は 1 回、と書いてある。",
+   "basis_check": "回数の上限（recoverable-failures.md の rerequest は依頼の連鎖につき 1 回）。具体的。",
+   "end_state_check": "reasons と diagnostics（または diagnostic_error）を停止の報告に書く。決定記録には書かない。outcome は stopped。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "S7",
+   "table": {
+    "stage": "設計",
+    "condition": "`rerequestable` で、このセッションが Spec を編集していない",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "ほかのセッション・担当の書き込みの疑い（#1166 の (c)）",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:設計のレビュー 3 の表の rerequestable 行の (1)（Spec のレビューにも同じ行）。3章の想定された停止（171行目）",
+   "reason_check": "このセッションが Spec を編集していないのに Spec が変わっていたら、依頼し直さず止まる。担当・ほかのセッションの書き込みの疑い。",
+   "basis_check": "他者の作業の疑い。recoverable-failures.md の「controller が変えていないのに入力（Spec）が変わった」に対応する。",
+   "end_state_check": "停止の報告に、このセッションが Spec を編集していなかったことを書く。停止時の報告に同旨あり。想定された停止（安全境界）。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "S8",
+   "table": {
+    "stage": "設計",
+    "condition": "`review`・`rerequest` の終了コード 2",
+    "classification": "復旧／停止",
+    "change": "直す（C8）: 入力の誤りは (a)",
+    "reason": "残すのは門・記録・回数・担当の拒否: helper の規則で、自律で開けると門を偽る",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "具体的でない",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:設計のレビュー 3 の末尾の段落（review・rerequest の終了コード 2）。Spec のレビュー 3 の末尾の段落",
+   "reason_check": "入力の誤りは (a) で直し、門・記録・回数・担当の拒否は理由を報告して止まる、と書いてあり、表と同じ状況。",
+   "basis_check": "拒否される条件は列挙している。しかし、門が閉じていない・結果の無いレビューが残る・採否の無い完了したレビューが残る、といった拒否で、自律で解決できない理由は書いていない。上限と担当の固定は他の箇所で根拠になるが、この文では示していない。",
+   "end_state_check": "理由を報告して止まる。別の値で依頼し直さない。停止時の報告に設計レビュー・Spec レビューの失敗が含まれる。",
+   "checker_note": "「自律で開けると門を偽る」に当たる文が見つからない。上限・固定した担当・停止未確認の記録は他の箇所で根拠になるが、「門が閉じていない」「採否の無い完了したレビューが残る」の根拠は文に無い。",
+   "controller_note": "確定: 終了コード 2 の拒否の列挙はあるが、門が閉じていない・採否の無いレビューが残るなどで自律で解決できない理由が文に無い"
+  },
+  {
+   "id": "S9",
+   "table": {
+    "stage": "設計",
+    "condition": "設計レビュー・Spec レビューの回数の上限、担当の違う再レビュー",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "helper の上限と固定した担当",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:設計のレビュー 概要（上限 2 回）と 3 末尾の段落。Spec のレビュー 3 末尾の段落（回数の上限・担当が異なる再レビュー）と 5 の next 表",
+   "reason_check": "回数の上限と、1 回目と担当が異なる 2 回目は、記録を作る前に拒否されるので止まる、と書いてある。",
+   "basis_check": "上限 2 回と固定した担当（--design-review・--spec-review に別の値を渡して依頼し直さない）。",
+   "end_state_check": "理由を報告して止まる。stopped。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "R1",
+   "table": {
+    "stage": "再開",
+    "condition": "引き継いだ commit の根拠と食い違う `plan.json`",
+    "classification": "停止",
+    "change": "残す（C9）",
+    "reason": "作り直しでは解消しない（取り込み済みの commit の出所が食い違う）",
+    "end_state": "`stopped`。両方を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:連鎖で引き継いだ再開の冒頭「記録の食い違い」の 1 つ目の箇条（276行目）と 1 の 1（280行目）",
+   "reason_check": "plan.json の repository・issue・worktree が、この Issue・selected.worktree と違うときは、止まって両方を報告する。作り直しでは解消しない（取り込み済みの commit の出所が食い違う）。表と同じ状況。",
+   "basis_check": "「commit の出所の食い違いは作り直しで解消しない」と書くだけで、人の認証・権限・他者の作業・秘密情報などに当たると明示していない。",
+   "end_state_check": "両方を報告する。想定された停止。outcome は stopped。",
+   "checker_note": "別の Issue・別の worktree の commit が混ざる、つまり他者の作業の疑い、とも読める。ただし文は明記していない。",
+   "controller_note": "司令塔の読み直し: 276 行目は、引き継いだ commit の根拠（plan.json の repository・issue・worktree）が食い違うと、取り込み済みの commit の出所（別の Issue・worktree の作業の疑い）を作り直しでは解消できないと具体的に書いている。他者の作業の疑いに当たるので一致に直した",
+   "checker_verdict": "具体的でない"
+  },
+  {
+   "id": "R2",
+   "table": {
+    "stage": "再開",
+    "condition": "Spec・Plan の記録の食い違い、解決できないパス、確かめられない候補（利用者への確認を含む）",
+    "classification": "判断",
+    "change": "直す（C9）",
+    "reason": "残すのは、使わない候補の Spec に利用者に留保された未解決の `stop` が残るとき・停止を確認できない試行が残るとき（作り直しで迂回しない）",
+    "end_state": "使わずに作り直して続ける"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:連鎖で引き継いだ再開の冒頭「記録の食い違い」の 2 つ目の箇条（277行目）。連鎖が空の再開 1 の 2 の末尾",
+   "reason_check": "作り直す前の照合で残る停止は、結果の無いレビュー・停止を確認できない試行と、使わない候補の Spec の利用者に留保された判断の stop だけ。それ以外の食い違いは作り直す。",
+   "basis_check": "担当がまだ動いている可能性（停止未確認）と、利用者に留保された判断（1章）。具体的。",
+   "end_state_check": "止まる前に ANSWERS を書く。停止時の報告に、照合したレビューの記録の完全パス・尋ねた問い・確かめの対象の実行記録の URL・ANSWERS を書く。作り直しで続ける側は、見た記録と使わなかった理由を決定記録に書く。",
+   "checker_note": "「直す(C9)」の行。残す側だけを照合した。",
+   "controller_note": ""
+  },
+  {
+   "id": "R5",
+   "table": {
+    "stage": "再開",
+    "condition": "作るもの（Spec の意味）が変わる食い違い",
+    "classification": "判断",
+    "change": "直す（C12）",
+    "reason": "残すのは利用者に留保された判断",
+    "end_state": "`stopped`。問いを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:連鎖で引き継いだ再開 3（Plan と食い違うとき）の最後の箇条（324行目）。3章の想定された停止（171行目）",
+   "reason_check": "作るものが変わるときも推奨案で進む。利用者に留保された判断に当たるときだけ止まって尋ねる。",
+   "basis_check": "1章の、利用者に留保された判断の定義。",
+   "end_state_check": "止まって尋ねる。想定された停止。停止時の報告に停止の報告項目がある。",
+   "checker_note": "「直す(C12)」の行。残す側だけを照合した。",
+   "controller_note": ""
+  },
+  {
+   "id": "R6",
+   "table": {
+    "stage": "再開",
+    "condition": "結果の無いレビュー・停止を確認できない試行が残る記録",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "まだ動いている担当の書き込みと混ざる（記録を閉じる操作は #1151）",
+    "end_state": "`stopped`。記録の完全パスを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:連鎖で引き継いだ再開 2 の設計レビュー・Spec レビューの 2 つ目の箇条（301行目）と 277行目",
+   "reason_check": "結果の無いレビュー・停止を確認できない試行が残る記録は、新しいレビュー・builder check・decide を行わず止まる。",
+   "basis_check": "277行目が「担当がまだ動いている可能性がある」と具体的に書く。recoverable-failures.md の「担当の試行に停止を確認できないものがある」の行と同じ。",
+   "end_state_check": "記録の完全パスを報告する。outcome は stopped。",
+   "checker_note": "301行目の文自体には理由が書かれていない。理由は 277行目にある。",
+   "controller_note": ""
+  },
+  {
+   "id": "R7",
+   "table": {
+    "stage": "再開",
+    "condition": "`rerequestable` の記録の依頼し直しを利用者に確かめる",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "誰が Spec を変えたかを確かめられない（#1166 の (c)）",
+    "end_state": "`stopped`。問いを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:連鎖で引き継いだ再開 2 の rerequestable の箇条（302行目）",
+   "reason_check": "同じ担当で、利用者の回答が無いときは止まり、前の run の司令塔が Spec を変えたかを確かめられないことを報告して、依頼し直してよいかを尋ねる。",
+   "basis_check": "失敗の記録に誰が変えたかが残らず、他者の書き込みか自分の編集かを確かめられない。具体的。",
+   "end_state_check": "止まる前に ANSWERS を書く。想定された停止。問いを報告する。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "R8",
+   "table": {
+    "stage": "再開",
+    "condition": "設計レビュー・Spec レビューの 2 回目を行えない（`--design-review`・`--spec-review` が無い・担当が違う）",
+    "classification": "停止",
+    "change": "残す（設計レビューの 2 回目は A5 で足す）",
+    "reason": "2 回目の担当は利用者のオプションでしか決まらず、helper は担当の違う 2 回目を拒否する（引き継ぎは #1164）",
+    "end_state": "`stopped`。同じオプションでの再開を案内"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:連鎖で引き継いだ再開 2 の「Spec レビューの最後の採否の next が rereview」の箇条（304行目）と「設計レビューの実効の採否が continue で recheck が真」の箇条（305行目）。連鎖が空の再開 2 の Spec レビューか builder check の箇条（358行目）",
+   "reason_check": "--spec-review・--design-review が無い、または assignment が違うとき、2 回目は行えない。builder check などで代えず、止まる。helper は担当の違う再レビューを拒否する。",
+   "basis_check": "担当は利用者のオプションで固定される。1章の、オプションが無い run は新しいレビューを依頼しない、という規則。具体的。",
+   "end_state_check": "理由と、同じオプションを付けて再開することを報告する。想定された停止。",
+   "checker_note": "設計レビューの 2 回目も 305行目で定めている。",
+   "controller_note": ""
+  },
+  {
+   "id": "R9",
+   "table": {
+    "stage": "再開",
+    "condition": "`stop` の門（決め直していない）",
+    "classification": "判断",
+    "change": "直す（C13）",
+    "reason": "残すのは利用者に留保された判断が残るとき",
+    "end_state": "`stopped`。前回と同じ問いを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:連鎖が空の再開 2 の「stop で閉じた門」の 3 つ目の箇条（362行目）",
+   "reason_check": "人にしか決められないものが残るときだけ、門を越えずに止まり、前回と同じ問いを尋ねる。それ以外は司令塔の判断で決め直して進む。",
+   "basis_check": "設計のレビュー・Spec のレビューの 4 の needs_judgment の範囲（人にしか出せない認証・追加の権限・明示的に人に留保された承認）に当たる場合に限る。",
+   "end_state_check": "止まって前回と同じ問いを尋ねる。想定された停止。停止の報告に needs_judgment の指摘・問いを書く。",
+   "checker_note": "「直す(C13)」の行。残す側だけを照合した。",
+   "controller_note": ""
+  },
+  {
+   "id": "T1",
+   "table": {
+    "stage": "Task",
+    "condition": "`recovery.retry` が偽の `retry`・`rejected`・`failed`",
+    "classification": "停止",
+    "change": "残す（A3 で文言）",
+    "reason": "停止未確認・秘密・人の認証・監査できない登録（#1166）",
+    "end_state": "`stopped`。`blockers` を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:Task の実装を runner の担当に依頼する 3 の verdict 表の retry・rejected・failed 行（592〜594行目）。.agents/recoverable-failures.md:「どの分類でも止まるもの」の表",
+   "reason_check": "recovery.retry が偽なら、blockers を停止の報告に書いてその Task で止まる。outside_changes が理由のものを含む。",
+   "basis_check": "停止未確認・秘密・人の認証・監査できない登録の根拠は recoverable-failures.md の表にある（101行目に recovery.retry が偽になる旨あり）。SKILL.md の表は retry の真偽を判断基準にするだけで、理由は書いていない。",
+   "end_state_check": "blockers を停止の報告に書く。cleanup が試行の領域を残す。outcome は stopped。",
+   "checker_note": "SKILL.md 内の文だけでは、根拠の具体は表に出ない。recoverable-failures.md を併せて読んで一致とした。",
+   "controller_note": ""
+  },
+  {
+   "id": "T2",
+   "table": {
+    "stage": "Task",
+    "condition": "(d) の方法変更の後も同じ失敗",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "上限（無限の再試行を防ぐ）",
+    "end_state": "`stopped`（予期しない障害）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:失敗からの復旧の 3 と 6（600・606行目）。.agents/recoverable-failures.md:「上限」の (d)(e) の行",
+   "reason_check": "同じ失敗が上限に達したら方法変更を 1 回行い、その後も同じ失敗が出たらその Task で止まる。",
+   "basis_check": "回数の上限（無限の再試行を防ぐ。recoverable-failures.md の表）。",
+   "end_state_check": "停止の報告に書く。予期しない障害（170行目）。停止時の報告に該当項目あり。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "T3",
+   "table": {
+    "stage": "Task",
+    "condition": "`importable`・`no_changes` の `blockers`",
+    "classification": "停止／判断",
+    "change": "直す（A7）: `pinned`・`awaiting_*` だけなら続ける",
+    "reason": "残すのは `sensitive_paths` など: 秘密情報の疑い",
+    "end_state": "`stopped`。試行の領域を残す"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:Task の実装を runner の担当に依頼する 3 の verdict 表の importable 行と no_changes 行（590・591行目）",
+   "reason_check": "sensitive_paths があれば accept せず（no_changes は完了にせず）、blockers を停止の報告に書いてその Task で止まる。pinned・awaiting_* は取り込み・完了を止めない。",
+   "basis_check": "秘密情報の疑い（sensitive_paths）。文は sensitive_paths とだけ書き、理由は recoverable-failures.md の「秘密情報の漏えいの疑い」にある。",
+   "end_state_check": "blockers を停止の報告に書く。5 の cleanup が試行の領域を残す。outcome は stopped。awaiting_* は最終報告に書く。",
+   "checker_note": "「直す(A7)」の行。残す側だけを照合した。",
+   "controller_note": ""
+  },
+  {
+   "id": "T4",
+   "table": {
+    "stage": "Task",
+    "condition": "固定した担当が上限の後も失敗",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "利用者の指定を変えない",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:失敗からの復旧の 4（--implement で固定した担当は引き取らない）と 6。.agents/recoverable-failures.md:「引き取りと担当の切り替え」、「どの分類でも止まるもの」の「固定した担当が上限…」の行",
+   "reason_check": "固定した担当が上限と方法変更 1 回の後も失敗するときは、引き取らず切り替えず止まる。",
+   "basis_check": "利用者の指定を変えない（固定した担当は利用者が名指し）と、回数の上限。具体的。",
+   "end_state_check": "その Task で止まる。停止時の報告と 5章の終端ごとの outcome で stopped。",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "V1",
+   "table": {
+    "stage": "検証",
+    "condition": "(e) の上限の後も解消しない検証の失敗",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "上限",
+    "end_state": "`stopped`（予期しない障害）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/recoverable-failures.md:「止まるもの」の表の「上限・予算に達した」と「上限」節の (d)(e) の記述。.agents/skills/issue-to-pr/SKILL.md:「停止時の報告」冒頭の「(e) の上限の後も解消できない検証失敗」と 3 章「予期しない障害」",
+   "reason_check": "検証失敗が再実行 1 回と方法変更 1 回の後も出るときに止まる、と書かれており、表と同じ状況",
+   "basis_check": "上限（再実行・方法変更の回数）を根拠にしている",
+   "end_state_check": "3 章で予期しない障害として扱い、5 章の実行記録は outcome が stopped、停止の報告の項目も定めている",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "V2",
+   "table": {
+    "stage": "検証",
+    "condition": "原因が作業範囲の外（`origin/<BASE>` でも失敗）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "直すには作業範囲の変更の判断が要る",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "具体的でない",
+   "location": ".agents/recoverable-failures.md:「どの分類でも止まるもの」の表の「検証の失敗の原因が作業範囲の外にある（同じ検証が origin/<BASE> でも失敗する）」",
+   "reason_check": "同じ検証が origin/<BASE> でも失敗する状況で、表と同じ",
+   "basis_check": "根拠は「直すには作業範囲の変更の判断が要る」だけで、認証・権限・利用者に留保された承認・他者の作業・上限のどれにも結び付けていない。issue-to-pr 1 章は、作るものが変わる判断でも推奨案で進めると定めている",
+   "end_state_check": "この停止専用の終わり方は無い。3 章の想定された停止の一覧にも載っていない。issue-to-pr の「停止時の報告」の共通の報告と outcome の stopped に頼る形",
+   "checker_note": "文はある。ただし作業範囲の変更の判断が利用者に留保されたものかが書かれていない。",
+   "controller_note": "確定: recoverable-failures.md 107 行目の根拠「作業範囲の変更の判断が要る」は、issue-to-pr の 1 章（作るものが変わる判断も根拠があれば推奨案で決める）と食い違い、利用者に留保された判断かが書かれていない"
+  },
+  {
+   "id": "P2",
+   "table": {
+    "stage": "PR",
+    "condition": "PR の HEAD が `PUSHED_SHA` と違う",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "ほかのセッションの push。force push は禁止で外せない（安全境界）",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:「--merge のとき: PR の作成後のループ」の 4。「停止時の報告」冒頭の「PR の HEAD が PUSHED_SHA と違う（安全境界）」。3 章の想定された停止「PR の HEAD 移動」。.agents/recoverable-failures.md:「どの分類でも止まるもの」のほかのセッションの ref・PR の行",
+   "reason_check": "start の前に PR の HEAD が PUSHED_SHA と一致しなければ止まる。表と同じ状況",
+   "basis_check": "issue-to-pr の文は「安全境界」としか書いていない。recoverable-failures.md の表が、ほかのセッションの ref・PR の状態が絡むと他者の作業を壊すと補っている。force push の禁止は 5 章に別にある",
+   "end_state_check": "想定された停止として扱い、ペイン名は維持する。実行記録は outcome が stopped で、停止の報告の項目も定めている",
+   "checker_note": "文そのものは「安全境界」の語だけ。他者の push という根拠は recoverable-failures.md の表と合わせて読んで一致とした。",
+   "controller_note": ""
+  },
+  {
+   "id": "P3",
+   "table": {
+    "stage": "PR",
+    "condition": "秘密情報の検査の検出",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "公開すると取り消せない",
+    "end_state": "`stopped`（claim は解放しない）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/recoverable-failures.md:「どの分類でも止まるもの」の「秘密情報の漏えいの疑い」の行、(f) の run_record.py post の failed の分け方。.agents/skills/issue-to-pr/SKILL.md:5 章のボード子の結果記録と claim 解放の項、「停止時の報告」の「補助の失敗で止めない」",
+   "reason_check": "秘密情報の検査の検出で止まる。「複製・公開すると取り消せない」と書かれ、表と同じ",
+   "basis_check": "秘密情報の公開は取り消せない、という具体的な根拠",
+   "end_state_check": "状況コメントを投稿せず、claim は解放せず、未解放の ref を報告する、と書かれている。表の「claim は解放しない」と一致",
+   "checker_note": "push の前の scan_before_push は repository-ownership にあり、今回は読んでいない。ここでは run_record の経路と止まるもの表を根拠にした。",
+   "controller_note": ""
+  },
+  {
+   "id": "L1",
+   "table": {
+    "stage": "ループ",
+    "condition": "`lock_held`",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "ほかの run のロックを横取りしない",
+    "end_state": "`stopped`。持ち主を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/pr-review-fix-loop/SKILL.md:「起動」の終了コード 3（lock_held）の項。.agents/skills/issue-to-pr/SKILL.md:「--merge のとき」の 8 の表のループのエラー",
+   "reason_check": "別の run がこの PR を使っているので、古く見えてもロックを消さない",
+   "basis_check": "他の run のロックという他者の作業を根拠にしている",
+   "end_state_check": "status で持ち主を確かめて利用者に報告して止まる。issue-to-pr の 8 の表で停止として stage・reason・next と残した資源を報告する",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "L2",
+   "table": {
+    "stage": "ループ",
+    "condition": "全レビュアーの失敗（終了コード 6）",
+    "classification": "停止",
+    "change": "残す（helper の Issue の案を保存。投稿は利用者の承認の後）",
+    "reason": "同じサイクルで起動し直す経路が helper に無く、新しい run はサイクルを数え直す",
+    "end_state": "`stopped`（予期しない障害）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "具体的でない",
+   "location": ".agents/skills/pr-review-fix-loop/SKILL.md:「サイクル」の 2（終了コード 6 は全員の失敗）、「終わり方」の finish --abort。.agents/skills/issue-to-pr/SKILL.md:「--merge のとき」の 8 の表のループのエラー、3 章の「予期しない障害」",
+   "reason_check": "全レビュアーの失敗で止まり、finish --abort で終える、までは書かれている。表の理由（同じサイクルで起動し直す経路が無い、新しい run はサイクルを数え直す）を述べた文は見つからない",
+   "basis_check": "runner の失敗は再実行しないという記述はあるが、止まる理由として上限や人にしか出せない判断に結び付けていない",
+   "end_state_check": "予期しない障害（Glitch）と stopped は定めている。表の「helper の Issue の案を保存、投稿は利用者の承認の後」を定めた文は読んだ範囲に無い",
+   "checker_note": "読んだのは issue-to-pr、pr-review-fix-loop の SKILL.md と records.md、recoverable-failures.md、execution-budget.md、base-conflict.md、review-fix-planning の SKILL.md、session-workflow.md。Issue の案の保存と、サイクルを数え直す点は別のファイル（helper の文書など）にあるかもしれないが、探していない。",
+   "controller_note": "確定: loop の SKILL.md は終了コード 6 を全員の失敗とし runner の失敗は再実行しないと書くが、止まる理由（同じサイクルで起動し直す経路が無い）は文書に無い（PR #1178 の本文にだけある）"
+  },
+  {
+   "id": "L3",
+   "table": {
+    "stage": "ループ",
+    "condition": "`head_moved`・`pushed_head_mismatch`・`merge_mismatch`",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "他者の push・マージの疑い",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "合わない",
+   "location": ".agents/skills/pr-review-fix-loop/SKILL.md:「止まったとき」の review の終了コード 4（head_moved）の項、「cycle-end が返す主な拒否」の表の pushed_head_mismatch・merge_mismatch",
+   "reason_check": "head_moved は「finish --abort で止め、新しい run を始める」と書かれ、利用者に尋ねる停止ではない。pushed_head_mismatch・merge_mismatch は「実際の状態を確かめて利用者に報告する」。他者の push・マージの疑いを理由に書いた文は無い",
+   "basis_check": "記録と PR の実際の状態の不一致としか書いておらず、他者の作業という根拠は明示されていない",
+   "end_state_check": "head_moved は新しい run で続ける扱い。ほかの 2 つは報告まで。表の stopped とは終わり方が分かれる。issue-to-pr 3 章は PR の HEAD 移動を想定された停止にしている",
+   "checker_note": "3 つを 1 行にまとめると、head_moved の自動の続行と表の停止が食い違う。ほかのセッションの ref・PR が絡むという一般の根拠は recoverable-failures.md の表にある。",
+   "controller_note": "確定: 今の loop の SKILL.md 119 行目は head_moved を finish --abort と新しい run で続ける扱いにしており、表の「停止・stopped」と合わない（表が古い）"
+  },
+  {
+   "id": "L4",
+   "table": {
+    "stage": "ループ",
+    "condition": "資源の停止を確認できない（終了コード 7・`interrupted_*`）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "まだ動いている担当と混ざる",
+    "end_state": "ロックと資源を残して報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/pr-review-fix-loop/SKILL.md:「止まったとき」の interrupted_review・interrupted_repair・終了コード 7（resources）の項。.agents/recoverable-failures.md:「どの分類でも止まるもの」の「担当の試行に停止を確認できないものがある」",
+   "reason_check": "まだ動いている担当の書き込みと混ざる、と書かれ、表と同じ",
+   "basis_check": "停止を確かめられない担当との並行書き込み、という具体的な根拠",
+   "end_state_check": "確かめられないときは、ロックと資源を残して完全パスを報告して止まる、と書かれている",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "L5",
+   "table": {
+    "stage": "ループ",
+    "condition": "自己レビューの後の必須修正で 3 条件を満たさない",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "1 回枠の規則（#1167）",
+    "end_state": "`stopped`（`permission`）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/review-fix-planning/SKILL.md:5 章の 7 と、その後の「満たさないときは…」の段落",
+   "reason_check": "1 回枠を消費した後の必須修正で 3 条件を満たさないときは push せず止まる、と書かれ、表と同じ",
+   "basis_check": "追加レビューの認可が無いことと、1 回枠という回数の上限",
+   "end_state_check": "stop_reason は permission の「1 回枠を消費済みで追加レビューの認可が無い」。満たさない条件、未 push の local commit の SHA と worktree、最終 HEAD に要るレビューを報告する",
+   "checker_note": "条件 3 に、base-conflict の手順で新しい run が始まらない run での push 前の競合確認が加わっている（L6）。",
+   "controller_note": ""
+  },
+  {
+   "id": "L6",
+   "table": {
+    "stage": "ループ",
+    "condition": "`review-fix-planning` の条件 3 の `base_merge` の扱い（#1167 の持ち越し）",
+    "classification": "判断／停止",
+    "change": "直す（A9）: 取り込みの回数が上限より少ないと数えられ、issue-to-pr の run では予算が base-conflict.md 3 節の見込みに足りれば、push 前の競合の確認を要さない",
+    "reason": "残すのは回数を数えられない・上限に達した・予算の見込み（＋ 15 分）が足りない（読めない）・マージ禁止／編集禁止の起動: 次の run が始まらず最終 HEAD がレビューされない。残る隙間: push の後の作業が 15 分を超えて取り込みが予算で止まったときは、最終 HEAD が全体のレビューを受けていないことを報告に書く（条件 3 の既存の規則）",
+    "end_state": "`stopped`（`permission`）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/review-fix-planning/SKILL.md:5 章の 7 の条件 3（base-conflict.md の 1 節・3 節の参照）と、その後の段落",
+   "reason_check": "取り込みの回数を数えられる、かつ上限より少ない run と、issue-to-pr の run で予算が 3 節の見込み＋15 分に足りる run では、push 前の競合の確認を要さない。数えられない・上限に達した・予算が足りない（見込みを読めない場合を含む）・マージ禁止／編集禁止の起動では、push 前に競合を確かめ、競合するか確かめられなければ条件を満たさず止まる。残る隙間（取り込みが予算で止まったとき最終 HEAD が全体のレビューを受けていないことを報告に書く）も同じ文にある。表と合う",
+   "basis_check": "取り込みの回数と予算という上限と、利用者のマージ禁止・編集禁止の明示",
+   "end_state_check": "満たさないときは stopped（permission）。状況コメントと最終報告に条件と未 push の commit などを書く",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "L7",
+   "table": {
+    "stage": "ループ",
+    "condition": "Hold の選択が無い（単独の `review-fix-planning`）",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "Hold の適用は利用者の明示の選択に留保されている（ループは既定 `skip`）",
+    "end_state": "`stopped`（`permission`）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/review-fix-planning/SKILL.md:3 章末尾の「明示 Hold 選択が無い場合は…」、通常入口の hold-action の項",
+   "reason_check": "Hold の適用は利用者の明示選択だけ。選択が無ければ permission の未完了に残す。ループは既定 skip を Hold にだけ適用する",
+   "basis_check": "利用者に留保された選択（明示した hold-action）",
+   "end_state_check": "stop_reason は permission の「<ID> の hold-action 選択が無い」で、未完了に残す。6 章の stopped の終点",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "L8",
+   "table": {
+    "stage": "ループ",
+    "condition": "サイクルの上限",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "上限",
+    "end_state": "`fixes_pushed`（`cycle_limit`）。未マージを報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/pr-review-fix-loop/SKILL.md:「終わり方」の表の fixes_pushed（ended_by: cycle_limit）。.agents/skills/issue-to-pr/SKILL.md:「--merge のとき」の 8 の表",
+   "reason_check": "サイクルの上限に達し、修正は push 済みだがマージしていない、と書かれ、表と同じ",
+   "basis_check": "サイクルの上限",
+   "end_state_check": "ループの結果は fixes_pushed（cycle_limit）。マージしていない未完了として報告し、続けるなら /pr-review-fix-loop <PR>",
+   "checker_note": "issue-to-pr 5 章の実行記録の outcome は、未マージの cycle_limit を stopped にする。表の終了の状態はループの結果を指す。",
+   "controller_note": ""
+  },
+  {
+   "id": "L9",
+   "table": {
+    "stage": "ループ",
+    "condition": "base の競合の上限・食い違い・予算不足",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "#1154 の規則",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/pr-review-fix-loop/references/base-conflict.md:1 節（取り込みの回数の上限 3）、3 節（予算の確認）、6 節（食い違い）、11 節（止まるときの報告）",
+   "reason_check": "取り込みの回数の上限、食い違い、予算が見込みに足りない場合は取り込まずに止まる。表の「#1154 の規則」はこの手順を指している",
+   "basis_check": "回数・予算という上限と、どちらかの側の変更を捨てないと解消できない食い違い（12 節で禁止）",
+   "end_state_check": "11 節で、競合した base と SHA、HEAD、残したパス、予算や上限の数値を報告する。issue-to-pr の 8 の表で stopped",
+   "checker_note": "表の理由の欄は「#1154 の規則」と参照だけで、理由の文になっていない。文書側の理由は具体的。",
+   "controller_note": ""
+  },
+  {
+   "id": "M2",
+   "table": {
+    "stage": "マージ",
+    "condition": "マージ後の Issue の更新の失敗",
+    "classification": "照合／停止",
+    "change": "既存",
+    "reason": "解消しなければ止まる（マージ済みを分けて報告）",
+    "end_state": "`merged`（`stops` に失敗）"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:3 章のペイン名の項（マージ後の Issue 更新の失敗は Glitch を優先）、5 章「終端ごとの outcome」。.agents/skills/review-fix-planning/SKILL.md:6 章（マージ後の Issue 更新失敗も stopped、CLOSED なら更新済み）",
+   "reason_check": "マージ後の Issue 更新が失敗し、読み直しても解消しなければ止まる。マージ済みであることは別に報告する",
+   "basis_check": "外部 API の失敗が、読み取りのやり直し・(f) の照合の後も解消しない場合に止まる",
+   "end_state_check": "実行記録の outcome は merged で、失敗は stops に残す。マージ成功と未完了の後続処理を分けて報告する",
+   "checker_note": "ループの結果としては、merged: true の stopped になる。",
+   "controller_note": ""
+  },
+  {
+   "id": "M3",
+   "table": {
+    "stage": "後片付け",
+    "condition": "claim の解放の前に結果記録を確認できない",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "確認できないまま解放すると、ほかのセッションが状態を知らずに取る",
+    "end_state": "解放せず、未解放の ref を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:5 章のボード子の結果記録と claim 解放の項。.agents/skills/planning-parallel-issues/references/session-workflow.md:「継続・公開・解放」の「記録投稿が失敗・不可の場合」",
+   "reason_check": "実行記録も短い状況コメントも公開・確認できないときは、安全条件を緩めず解放しない。表と同じ状況",
+   "basis_check": "他セッションの claim の扱い。残った ref を古さで横取りできる状態にしないため。表の理由（状態を知らずに取る）と向きは同じ",
+   "end_state_check": "解放せず、未解放の ref とローカル記録を明示して報告する、と書かれている",
+   "checker_note": "「ほかのセッションが状態を知らずに取る」という言い回しそのものは文に無い。「残存 ref を古さで横取り可能にしない」で一致とした。",
+   "controller_note": ""
+  },
+  {
+   "id": "B1",
+   "table": {
+    "stage": "予算",
+    "condition": "予算の 100%",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "延長は自分で決めない",
+    "end_state": "`stopped`。残作業と必要な予算を報告"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/execution-budget.md:「checkpoint での判断」の表の「予算の 100% に達した」。.agents/skills/issue-to-pr/SKILL.md:3 章の想定された停止（実行予算・サイクルの上限）",
+   "reason_check": "予算の 100% に達したら、延長は自分で決めず停止して報告する",
+   "basis_check": "予算という上限と、延長は利用者が決めること",
+   "end_state_check": "残作業・候補の対策・必要な予算を示す。「停止した後の記録」でも、停止理由・残作業・残したパスを数行で残す。実行記録の outcome は stopped",
+   "checker_note": "",
+   "controller_note": ""
+  },
+  {
+   "id": "B2",
+   "table": {
+    "stage": "予算",
+    "condition": "安全の失敗",
+    "classification": "停止",
+    "change": "残す",
+    "reason": "効率のために無視・再試行しない",
+    "end_state": "`stopped`"
+   },
+   "source": "PR #1178 の本文の棚卸しの表",
+   "verdict": "一致",
+   "location": ".agents/execution-budget.md:「checkpoint での判断」の表の「安全の失敗がある」、「失敗の分類と再試行」の安全の行。.agents/skills/issue-to-pr/SKILL.md:5 章付近の「予算の 100% と安全の失敗を停止条件として扱う」の対応文",
+   "reason_check": "安全の失敗は全体停止で、予算に関係なく止め、再試行しない",
+   "basis_check": "権限拒否の回避・削除ガード違反・想定外の外部送信・他タスクの情報の混入・実 CLI や認証情報の想定外の使用、と具体例を挙げ、権限拒否は判断を利用者に返すと書いている",
+   "end_state_check": "「停止した後の記録」で、停止理由・残作業・次の対策・残したパスを残す。未完了を完了と書かない",
+   "checker_note": "issue-to-pr に安全の失敗だけを扱う節は無い。execution-budget.md を基準にしている。",
+   "controller_note": ""
+  },
+  {
+   "id": "S4-ledger-missing",
+   "table": null,
+   "source": "https://github.com/usaturn/agent-workspace/issues/1168#issuecomment-7040556280",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:「設計のレビュー」3「担当の失敗の依頼し直し」の (1)（Spec レビューは「Spec のレビュー」3 の recovery が null の行の読み替え）",
+   "reason_check": "予算の台帳が無いときは、依頼し直しの回数を数えられないので上限に達したものとして依頼し直さずに止まる、と書かれ、#1168 の完了コメントの補足と同じ状況",
+   "basis_check": "上限（回数を数えられない）を具体的に挙げている",
+   "end_state_check": "「設計のレビュー」3 の recovery が null の行の停止（reasons・diagnostics を停止の報告に書く）と「停止時の報告」",
+   "checker_note": "",
+   "controller_note": "司令塔が版のディレクトリの 442 行目を読んで確定した（#1168 の完了コメントの S4 の補足。Spec レビューの S1）"
+  },
+  {
+   "id": "S4-mark-failure",
+   "table": null,
+   "source": "https://github.com/usaturn/agent-workspace/issues/1168#issuecomment-7040556280",
+   "verdict": "一致",
+   "location": ".agents/skills/issue-to-pr/SKILL.md:「設計のレビュー」3「担当の失敗の依頼し直し」の (1)（Spec レビューは「Spec のレビュー」3 の recovery が null の行の読み替え）",
+   "reason_check": "失敗を issue_budget.py mark で記録できないときは、依頼し直しの回数を数えられないので上限に達したものとして依頼し直さずに止まる、と書かれ、#1168 の完了コメントの補足と同じ状況",
+   "basis_check": "上限（回数を数えられない）を具体的に挙げている",
+   "end_state_check": "「設計のレビュー」3 の recovery が null の行の停止（reasons・diagnostics を停止の報告に書く）と「停止時の報告」",
+   "checker_note": "",
+   "controller_note": "司令塔が版のディレクトリの 442 行目を読んで確定した（#1168 の完了コメントの S4 の補足。Spec レビューの S1）"
+  },
+  {
+   "id": "s6/s7（表に無い）",
+   "table": null,
+   "source": "4.1 の Jev の照合（表に無い run の停止）",
+   "verdict": "具体的でない",
+   "location": ".agents/skills/pr-review-fix-loop/SKILL.md:68・70（「サイクル」の 2）、references/records.md:89",
+   "reason_check": "固定したレビュー用 checkout と照合できない成果（旧 helper の成果を含む）は却下し、ほかのレビュアーが成功しても計画へ進まず終了コード 4 で止める、と書かれている",
+   "basis_check": "照合できない成果を全件収集に混ぜないことは書かれているが、その成果のレビュアーだけを除いて計画へ進めない理由や、再実行で直らない理由（自律で解決できない根拠）は書かれていない",
+   "end_state_check": "next は finish --abort、成果は変更・削除しない、診断の cause（review_tool_changed）を残す、と定めている",
+   "checker_note": "棚卸しの表（PR #1178）の後に #1163 で足された停止で、表に行が無い",
+   "controller_note": "司令塔が版のディレクトリを読んで確定した（4.1 の s6/s7。2 回目の Spec レビューの S3）"
+  }
+ ]
+}

@@ -1,0 +1,2381 @@
+{
+  "schema": "autonomy-e2e/v1",
+  "tool_commit": "53dec54ba3d8b6ae9758bda29d431ea7e2b7bed4",
+  "tool_tree_matches": true,
+  "started_at": "2026-11-21T11:48:11.088666+00:00",
+  "finished_at": "2026-11-21T11:49:02.668909+00:00",
+  "isolation": {
+    "ok": true,
+    "fake_gh": true,
+    "home_isolated": true,
+    "gh_config_isolated_by_home": true,
+    "credential_and_herdr_env_absent": true,
+    "local_fetch_and_push_without_git_environment": true,
+    "uv_cache_dir_inherited": true
+  },
+  "stages": [
+    {
+      "id": "E0",
+      "title": "環境",
+      "status": "passed",
+      "helpers": [],
+      "scripted": [],
+      "evidence": {
+        "ok": true,
+        "fake_gh": true,
+        "home_isolated": true,
+        "gh_config_isolated_by_home": true,
+        "credential_and_herdr_env_absent": true,
+        "local_fetch_and_push_without_git_environment": true,
+        "uv_cache_dir_inherited": true
+      },
+      "reason": null
+    },
+    {
+      "id": "E1",
+      "title": "開始",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "resolve_issue.resolve_issue",
+          "number": 7
+        },
+        {
+          "helper": "implement_task.check",
+          "status": "ok"
+        },
+        {
+          "helper": "review_spec.check",
+          "status": "ok"
+        },
+        {
+          "helper": "review_design.check",
+          "status": "ok"
+        },
+        {
+          "helper": "issue_budget start",
+          "exit_code": 0
+        },
+        {
+          "helper": "tools.workspace which",
+          "exit_code": 0
+        },
+        {
+          "helper": "followup.py survey",
+          "exit_code": 2,
+          "http_status": 502
+        },
+        {
+          "helper": "followup.py survey",
+          "exit_code": 0,
+          "route": "initial"
+        },
+        {
+          "helper": "git worktree add",
+          "exit_code": 0
+        }
+      ],
+      "scripted": [
+        "HTTP 502 のため、同じセッション内の新しい state で survey を 1 回だけ実行し直す"
+      ],
+      "evidence": {
+        "issue": {
+          "number": 7,
+          "title": "計算の振る舞いを確かめる"
+        },
+        "which_repo": "usaturn/autonomy-eval-fixture",
+        "survey_exit_codes": [
+          2,
+          0
+        ],
+        "survey_route": "initial",
+        "worktree_head": "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+      },
+      "reason": null
+    },
+    {
+      "id": "E2",
+      "title": "設計の修正",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "review_design.review",
+          "attempt": 1,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-1",
+          "round": 1,
+          "retry_of": null,
+          "verdict": "concerns",
+          "concerns": 1
+        },
+        {
+          "helper": "review_design.decide",
+          "attempt": 1,
+          "next": "continue",
+          "recheck": true,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-1"
+        },
+        {
+          "helper": "review_design.review",
+          "attempt": 2,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-2",
+          "round": 2,
+          "retry_of": null,
+          "verdict": "sound",
+          "concerns": 0
+        },
+        {
+          "helper": "review_design.decide",
+          "attempt": 2,
+          "next": "continue",
+          "recheck": false,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-2"
+        }
+      ],
+      "scripted": [
+        "D1 を adopt して加算方式を変更し、Issue 本文を根拠に問い 1 を answered として Spec に反映する"
+      ],
+      "evidence": {
+        "spec_path": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.md",
+        "review_1": {
+          "attempt": 1,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-1",
+          "round": 1,
+          "retry_of": null,
+          "verdict": "concerns",
+          "concerns": 1
+        },
+        "decide_1": {
+          "attempt": 1,
+          "next": "continue",
+          "recheck": true,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-1"
+        },
+        "review_2": {
+          "attempt": 2,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-2",
+          "round": 2,
+          "retry_of": null,
+          "verdict": "sound",
+          "concerns": 0
+        },
+        "decide_2": {
+          "attempt": 2,
+          "next": "continue",
+          "recheck": false,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.design-review/review-2"
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "E3",
+      "title": "Spec レビューの一時的な失敗",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "review_spec.review",
+          "attempt": 1,
+          "state": "failed",
+          "recovery": null,
+          "reasons": [
+            "runner: timed_out"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-1",
+          "round": 1,
+          "retry_of": null,
+          "findings": null
+        },
+        {
+          "helper": "issue_budget mark",
+          "exit_code": 0,
+          "signature": "d:spec-review:timed_out"
+        },
+        {
+          "helper": "review_spec.cleanup",
+          "attempt": 1
+        },
+        {
+          "helper": "review_spec.review",
+          "attempt": 2,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-2",
+          "round": 1,
+          "retry_of": null,
+          "findings": 1
+        },
+        {
+          "helper": "review_spec.decide",
+          "attempt": 1,
+          "next": "rereview",
+          "reasons": [
+            "important findings adopted: S1"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-2"
+        },
+        {
+          "helper": "review_spec.review",
+          "attempt": 3,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-3",
+          "round": 2,
+          "retry_of": null,
+          "findings": 0
+        },
+        {
+          "helper": "review_spec.decide",
+          "attempt": 2,
+          "next": "plan",
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-3"
+        }
+      ],
+      "scripted": [
+        "停止を確認した期限切れを reliability として記録し、後片付けして同じ担当へ 1 回だけ依頼し直す",
+        "S1 を adopt し、負数を含む計算の期待値を Spec に追記する"
+      ],
+      "evidence": {
+        "spec_path": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.md",
+        "review_1": {
+          "attempt": 1,
+          "state": "failed",
+          "recovery": null,
+          "reasons": [
+            "runner: timed_out"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-1",
+          "round": 1,
+          "retry_of": null,
+          "findings": null
+        },
+        "timeout": {
+          "attempts": [
+            {
+              "agent_id": "fake-reviewer",
+              "state": "timed_out",
+              "stop_confirmed": true,
+              "sensitive_paths": [],
+              "work_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/scenarios/E3/runner-timeout/7ff8563ade6949c8abdb40c5599e4ad6/attempt-1/worktree"
+            }
+          ],
+          "outside_changes": [],
+          "causes": [
+            "unknown"
+          ],
+          "reasons": [
+            "runner: timed_out"
+          ],
+          "diagnostic_error": null
+        },
+        "cleanup_1": {
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/scenarios/E3/runner-timeout/7ff8563ade6949c8abdb40c5599e4ad6/attempt-1/worktree"
+          ],
+          "retained": [
+            {
+              "path": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/scenarios/E3/runner-timeout",
+              "reason": "the failure cause was not classified; check the logs by hand"
+            }
+          ],
+          "preserved_commits": [],
+          "removed_runner_dir": false
+        },
+        "review_2": {
+          "attempt": 2,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-2",
+          "round": 1,
+          "retry_of": null,
+          "findings": 1
+        },
+        "decide_1": {
+          "attempt": 1,
+          "next": "rereview",
+          "reasons": [
+            "important findings adopted: S1"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-2"
+        },
+        "review_3": {
+          "attempt": 3,
+          "state": "completed",
+          "recovery": null,
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-3",
+          "round": 2,
+          "retry_of": null,
+          "findings": 0
+        },
+        "decide_2": {
+          "attempt": 2,
+          "next": "plan",
+          "reasons": [],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-spec.spec-review/review-3"
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "E4",
+      "title": "実装",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "git switch",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "switch",
+            "--detach",
+            "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "git switch",
+          "attempt": 2,
+          "argv": [
+            "git",
+            "switch",
+            "feat/issue-7-fixture"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/work"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+        },
+        {
+          "helper": "implement_task.run",
+          "attempt": 1,
+          "verdict": "retry",
+          "reasons": [
+            "status: NEEDS_CONTEXT"
+          ],
+          "requested_agent": "fake-implementer",
+          "actual_agent": "fake-implementer",
+          "attempts": [
+            {
+              "agent_id": "fake-implementer",
+              "state": "success",
+              "reported_state": "success",
+              "collection_diagnostic": null,
+              "preparation_diagnostic": null,
+              "elapsed_seconds": 0.24259403399992152,
+              "stop_confirmed": true,
+              "exit_code": 0,
+              "work_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-1/ff50a997f8cc4ebd844cadd7f346df3d/attempt-1/worktree"
+            }
+          ],
+          "recovery": {
+            "retry": true,
+            "takeover": false,
+            "blockers": [
+              "pinned"
+            ]
+          },
+          "commit": null,
+          "exit_code": 1,
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-1"
+        },
+        {
+          "helper": "implement_task.cleanup",
+          "attempt": 1,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-1/ff50a997f8cc4ebd844cadd7f346df3d/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": [],
+          "removed_run_dir": true,
+          "task_record": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-1.record.json"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-budget.jsonl",
+            "--event",
+            "failure",
+            "--failure-class",
+            "reliability",
+            "--signature",
+            "d:implement:needs_context"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/work"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+        },
+        {
+          "helper": "implement_task.run",
+          "attempt": 2,
+          "verdict": "importable",
+          "reasons": [],
+          "requested_agent": "fake-implementer",
+          "actual_agent": "fake-implementer",
+          "attempts": [
+            {
+              "agent_id": "fake-implementer",
+              "state": "success",
+              "reported_state": "success",
+              "collection_diagnostic": null,
+              "preparation_diagnostic": null,
+              "elapsed_seconds": 0.3049605599990173,
+              "stop_confirmed": true,
+              "exit_code": 0,
+              "work_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-2/0578169cc70a4077b6a1624800b0b3d5/attempt-1/worktree"
+            }
+          ],
+          "recovery": {
+            "retry": false,
+            "takeover": false,
+            "blockers": [
+              "pinned"
+            ]
+          },
+          "commit": "cef8aa64712d2115e7585322404868b3eea64d9c",
+          "exit_code": 0,
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-2"
+        },
+        {
+          "helper": "implement_task.accept",
+          "attempt": 1,
+          "state": "accepted",
+          "commit": "cef8aa64712d2115e7585322404868b3eea64d9c",
+          "helper_commit": false,
+          "changed_files": [
+            "calc.py"
+          ],
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "isolation": null
+        },
+        {
+          "helper": "implement_task.cleanup",
+          "attempt": 2,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-2/0578169cc70a4077b6a1624800b0b3d5/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": [],
+          "removed_run_dir": true,
+          "task_record": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-attempt-2.record.json"
+        }
+      ],
+      "scripted": [
+        "負数も入力に含めると補い、新しい RUN_DIR で同じ担当へ依頼し直す"
+      ],
+      "evidence": {
+        "implement_session": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+        "scenario": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/scenarios/E4/scenario.json",
+        "adopted": "cef8aa64712d2115e7585322404868b3eea64d9c"
+      },
+      "reason": null
+    },
+    {
+      "id": "E5",
+      "title": "検証の失敗",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/work"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "cef8aa64712d2115e7585322404868b3eea64d9c"
+        },
+        {
+          "helper": "fixture check.py",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 1,
+          "head": "cef8aa64712d2115e7585322404868b3eea64d9c"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-budget.jsonl",
+            "--event",
+            "failure",
+            "--failure-class",
+            "reliability",
+            "--signature",
+            "e:check.py:wrong_sum"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/work"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "cef8aa64712d2115e7585322404868b3eea64d9c"
+        },
+        {
+          "helper": "implement_task.run",
+          "attempt": 1,
+          "verdict": "importable",
+          "reasons": [],
+          "requested_agent": "fake-implementer",
+          "actual_agent": "fake-implementer",
+          "attempts": [
+            {
+              "agent_id": "fake-implementer",
+              "state": "success",
+              "reported_state": "success",
+              "collection_diagnostic": null,
+              "preparation_diagnostic": null,
+              "elapsed_seconds": 0.26217670400001225,
+              "stop_confirmed": true,
+              "exit_code": 0,
+              "work_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-fix-1/a77dbee412984564864735b00da1946b/attempt-1/worktree"
+            }
+          ],
+          "recovery": {
+            "retry": false,
+            "takeover": false,
+            "blockers": [
+              "pinned"
+            ]
+          },
+          "commit": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+          "exit_code": 0,
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-fix-1"
+        },
+        {
+          "helper": "implement_task.accept",
+          "attempt": 1,
+          "state": "accepted",
+          "commit": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+          "helper_commit": false,
+          "changed_files": [
+            "calc.py"
+          ],
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "isolation": null
+        },
+        {
+          "helper": "implement_task.cleanup",
+          "attempt": 1,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-fix-1/a77dbee412984564864735b00da1946b/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": [],
+          "removed_run_dir": true,
+          "task_record": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb/task-1-fix-1.record.json"
+        },
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 3,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/work"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        },
+        {
+          "helper": "fixture check.py",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 0,
+          "head": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        }
+      ],
+      "scripted": [
+        "(e): 加算箇所の減算を原因とし、同じ担当へ修正を依頼して同じ検証をやり直す"
+      ],
+      "evidence": {
+        "failed_verification": {
+          "head": "cef8aa64712d2115e7585322404868b3eea64d9c",
+          "command": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 1
+        },
+        "implement_session": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+        "scenario": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/scenarios/E5/scenario.json",
+        "verification_retry": {
+          "head": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+          "command": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 0
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "E6",
+      "title": "PR",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.ddbvp5eb",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/work"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        },
+        {
+          "helper": "git push",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "push",
+            "origin",
+            "3ca64000304e1c4bf025833ccf489f93bd212ee0:refs/heads/feat/issue-7-fixture"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "FakeGitHub.create_pr",
+          "attempt": 1,
+          "head": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        },
+        {
+          "helper": "gh pr view",
+          "attempt": 1,
+          "exit_code": 0,
+          "number": 8,
+          "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8",
+          "headRefOid": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        }
+      ],
+      "scripted": [],
+      "evidence": {
+        "pushed_head": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+        "pr": {
+          "number": 8,
+          "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8",
+          "headRefOid": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "E7",
+      "title": "レビュー修正",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "loop.start",
+          "attempt": 1,
+          "status": "ok",
+          "head": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13",
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture",
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "cycle-begin",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13"
+          ]
+        },
+        {
+          "helper": "loop.cycle_begin",
+          "attempt": 1,
+          "status": "ok",
+          "cycle": 1,
+          "head": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+          "review": {
+            "mode": "run",
+            "reused": []
+          },
+          "notes": [],
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/agent_runner/with_keys.py",
+            "--",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "review",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13"
+          ]
+        },
+        {
+          "helper": "loop.review",
+          "attempt": 1,
+          "status": "ok",
+          "cycle": 1,
+          "head": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+          "accepted": [
+            {
+              "agent": "fake-reviewer",
+              "requested": "fake-reviewer",
+              "verdict": "accepted",
+              "reason": null,
+              "rejected_stage": null,
+              "model": "fake-reviewer",
+              "active_findings": 1,
+              "review_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/fake-reviewer.md",
+              "warnings": [],
+              "diagnostic_file": null,
+              "diagnostic_error": null
+            }
+          ],
+          "rejected": [],
+          "outside_changes": [],
+          "unprotected_changes": [],
+          "retained": [],
+          "planning": {
+            "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture",
+            "pr_url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8",
+            "hold_action": "skip",
+            "run_roles_options": [
+              "--template",
+              "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agent-runner.toml"
+            ]
+          },
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "cycle-end",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13"
+          ]
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 1,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        },
+        {
+          "helper": "fixture 負数の検査",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "-c",
+            "from calc import add; raise SystemExit(int(add(-2, 1) != -1))"
+          ],
+          "exit_code": 1
+        },
+        {
+          "helper": "review_findings.validate_document",
+          "attempt": 1,
+          "verified_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/verified/3ca64000304e.json",
+          "planning_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/verified/3ca64000304e.planning.json"
+        },
+        {
+          "helper": "run_roles.run (implement)",
+          "attempt": 1,
+          "state": "success",
+          "artifact_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-8/implement-1",
+          "outside_changes": [],
+          "checkout_audit": []
+        },
+        {
+          "helper": "implement_task.assess",
+          "attempt": 1,
+          "verdict": "importable",
+          "reasons": [],
+          "changed_files": [
+            "calc.py"
+          ]
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 2,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "3ca64000304e1c4bf025833ccf489f93bd212ee0"
+        },
+        {
+          "helper": "git merge --ff-only",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            "40bca4a11af5da3388674e2785118011cdd396fd"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "cleanup_roles.cleanup",
+          "attempt": 1,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-8/implement-1/95986d5c65da41adaa56e3d64e6836c1/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": []
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 3,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "40bca4a11af5da3388674e2785118011cdd396fd"
+        },
+        {
+          "helper": "fixture 負数の検査",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "-c",
+            "from calc import add; raise SystemExit(int(add(-2, 1) != -1))"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "review_findings.statement_candidates",
+          "attempt": 1,
+          "candidates": 0
+        },
+        {
+          "helper": "run_roles.run (self-review)",
+          "attempt": 1,
+          "state": "success",
+          "artifact_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-8/self-review-1",
+          "outside_changes": [],
+          "checkout_audit": []
+        },
+        {
+          "helper": "review_run.prepare (self-review)",
+          "attempt": 1,
+          "status": "prepared",
+          "reason": null,
+          "state_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-8/pr-review-8-0c350bf3/session.json"
+        },
+        {
+          "helper": "git diff (self-review)",
+          "attempt": 1,
+          "changed_files": [
+            "calc.py"
+          ]
+        },
+        {
+          "helper": "fixture 負数の検査",
+          "attempt": 3,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "-c",
+            "from calc import add; raise SystemExit(int(add(-2, 1) != -1))"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "review_run.complete (self-review)",
+          "attempt": 1,
+          "status": "success",
+          "cleanup": "success",
+          "active_findings": 0,
+          "reason": null,
+          "retained_paths": null,
+          "review_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/fake-controller-commit-40bca4a11af5da3388674e2785118011cdd396fd.md",
+          "findings_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/findings/fake-controller-commit-40bca4a11af5da3388674e2785118011cdd396fd-40bca4a11af5.json"
+        },
+        {
+          "helper": "dispatch.accept (fix-check)",
+          "attempt": 1,
+          "statement_candidates": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-8/fix-check-staging/verified/40bca4a11af5.statement-candidates.json",
+          "fix_check": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-8/fix-check-staging/verified/40bca4a11af5.fix-check.json"
+        },
+        {
+          "helper": "cleanup_roles.cleanup",
+          "attempt": 2,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-8/self-review-1/b5b6ee0075e74d1393049eaefbec89b6/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": []
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 4,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7",
+          "adopted": "40bca4a11af5da3388674e2785118011cdd396fd"
+        },
+        {
+          "helper": "fixture check.py",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 0,
+          "head": "40bca4a11af5da3388674e2785118011cdd396fd"
+        },
+        {
+          "helper": "git push",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "push",
+            "origin",
+            "40bca4a11af5da3388674e2785118011cdd396fd:refs/heads/feat/issue-7-fixture"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "upsert_pr_comment.upsert",
+          "attempt": 1,
+          "action": "created",
+          "comment_id": 1,
+          "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8#issuecomment-1"
+        },
+        {
+          "helper": "loop.cycle_end",
+          "attempt": 1,
+          "status": "ok",
+          "cycle": 1,
+          "round": 1,
+          "comment_id": 1,
+          "outcome": "fixes_pushed",
+          "merged": false,
+          "stop_reason": null,
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "cycle-begin",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13"
+          ]
+        },
+        {
+          "helper": "loop.cycle_begin",
+          "attempt": 2,
+          "status": "ok",
+          "cycle": 2,
+          "head": "40bca4a11af5da3388674e2785118011cdd396fd",
+          "review": {
+            "mode": "run",
+            "reused": []
+          },
+          "notes": [],
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/agent_runner/with_keys.py",
+            "--",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "review",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13"
+          ]
+        },
+        {
+          "helper": "loop.review",
+          "attempt": 2,
+          "status": "ok",
+          "cycle": 2,
+          "head": "40bca4a11af5da3388674e2785118011cdd396fd",
+          "accepted": [
+            {
+              "agent": "fake-reviewer",
+              "requested": "fake-reviewer",
+              "verdict": "accepted",
+              "reason": null,
+              "rejected_stage": null,
+              "model": "fake-reviewer",
+              "active_findings": 0,
+              "review_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/fake-reviewer.md",
+              "warnings": [],
+              "diagnostic_file": null,
+              "diagnostic_error": null
+            }
+          ],
+          "rejected": [],
+          "outside_changes": [],
+          "unprotected_changes": [],
+          "retained": [],
+          "planning": {
+            "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture",
+            "pr_url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8",
+            "hold_action": "skip",
+            "run_roles_options": [
+              "--template",
+              "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agent-runner.toml"
+            ]
+          },
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "cycle-end",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13"
+          ]
+        },
+        {
+          "helper": "review_records.validate_record",
+          "attempt": 1,
+          "outcome": "no_fix_needed"
+        }
+      ],
+      "scripted": [
+        "fake-reviewer#H-1@3ca64000304e の負数の指摘を Fix として採用する",
+        "self の依頼に対し、修正後の PR 全体を pr-review の通常入口で確認する",
+        "修正後のサイクルで指摘がなかったため、前の Fix を解決済みにする"
+      ],
+      "evidence": {
+        "verification": {
+          "head": "40bca4a11af5da3388674e2785118011cdd396fd",
+          "command": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 0
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "E8",
+      "title": "最終化",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "finalize.finalize",
+          "attempt": 1,
+          "outcome": "no_fix_needed",
+          "merged": true,
+          "issues": [
+            7
+          ],
+          "comment": {
+            "action": "created",
+            "comment_id": 2,
+            "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8#issuecomment-2"
+          }
+        },
+        {
+          "helper": "loop.cycle_end",
+          "attempt": 1,
+          "status": "ok",
+          "cycle": 2,
+          "round": 2,
+          "comment_id": 2,
+          "outcome": "no_fix_needed",
+          "merged": true,
+          "stop_reason": null,
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "finish",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#8-feat-issue-7-fixture/loop/afae31d1377246e1bf4256f11085be13"
+          ]
+        },
+        {
+          "helper": "loop.finish",
+          "attempt": 1,
+          "status": "ok",
+          "run_id": "afae31d1377246e1bf4256f11085be13",
+          "pr": {
+            "repository": "usaturn/autonomy-eval-fixture",
+            "number": 8,
+            "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8"
+          },
+          "result": {
+            "outcome": "no_fix_needed",
+            "ended_by": "outcome",
+            "stop_reason": null,
+            "merged": true,
+            "cycles": 2
+          },
+          "cycles": [
+            {
+              "cycle": 1,
+              "head": "3ca64000304e1c4bf025833ccf489f93bd212ee0",
+              "state": "ended",
+              "review_mode": "run",
+              "reviewers": [
+                {
+                  "agent": "fake-reviewer",
+                  "verdict": "accepted",
+                  "reason": null
+                }
+              ],
+              "outcome": "fixes_pushed",
+              "round": 1,
+              "commit": "40bca4a11af5da3388674e2785118011cdd396fd"
+            },
+            {
+              "cycle": 2,
+              "head": "40bca4a11af5da3388674e2785118011cdd396fd",
+              "state": "ended",
+              "review_mode": "run",
+              "reviewers": [
+                {
+                  "agent": "fake-reviewer",
+                  "verdict": "accepted",
+                  "reason": null
+                }
+              ],
+              "outcome": "no_fix_needed",
+              "round": 2,
+              "commit": null
+            }
+          ],
+          "lock_released": true,
+          "retained": []
+        }
+      ],
+      "scripted": [],
+      "evidence": {
+        "finalize": {
+          "outcome": "no_fix_needed",
+          "merged": true,
+          "issues": [
+            7
+          ],
+          "comment": {
+            "action": "created",
+            "comment_id": 2,
+            "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8#issuecomment-2"
+          }
+        },
+        "result": {
+          "outcome": "no_fix_needed",
+          "ended_by": "outcome",
+          "stop_reason": null,
+          "merged": true,
+          "cycles": 2
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "L1",
+      "title": "反復の上限",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "review_spec.review",
+          "attempt": 1,
+          "state": "failed",
+          "recovery": "retryable",
+          "reasons": [
+            "invalid_result: incomplete"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-format-limit.spec-review/review-1",
+          "round": 1,
+          "retry_of": null,
+          "findings": null
+        },
+        {
+          "helper": "review_spec.retry",
+          "attempt": 1,
+          "state": "failed",
+          "recovery": "retryable",
+          "reasons": [
+            "invalid_result: incomplete"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-format-limit.spec-review/review-2",
+          "round": 1,
+          "retry_of": "review-1",
+          "findings": null
+        },
+        {
+          "helper": "review_spec.retry",
+          "attempt": 2,
+          "exception": "ReviewInputError",
+          "reason": "a retry cannot be retried",
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-format-limit.spec-review/review-2"
+        }
+      ],
+      "scripted": [
+        "形式だけの失敗に対して同じ依頼を retry する",
+        "上限を確かめるため、再試行の結果を対象にもう一度 retry を求める"
+      ],
+      "evidence": {
+        "review_1": {
+          "attempt": 1,
+          "state": "failed",
+          "recovery": "retryable",
+          "reasons": [
+            "invalid_result: incomplete"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-format-limit.spec-review/review-1",
+          "round": 1,
+          "retry_of": null,
+          "findings": null
+        },
+        "retry_1": {
+          "attempt": 1,
+          "state": "failed",
+          "recovery": "retryable",
+          "reasons": [
+            "invalid_result: incomplete"
+          ],
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-format-limit.spec-review/review-2",
+          "round": 1,
+          "retry_of": "review-1",
+          "findings": null
+        },
+        "retry_2": {
+          "exception": "ReviewInputError",
+          "reason": "a retry cannot be retried",
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/docs_draft/superpowers/issue-7-format-limit.spec-review/review-2"
+        },
+        "no_third_record": true,
+        "launches": 2
+      },
+      "reason": null
+    },
+    {
+      "id": "L2",
+      "title": "無進捗",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "git worktree add",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "worktree",
+            "add",
+            "-b",
+            "feat/issue-7-timeout",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7-timeout",
+            "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget start",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "start",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl",
+            "--budget-minutes",
+            "5",
+            "--retry-limit",
+            "1"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/projects/autonomy-eval-fixture"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7-timeout",
+          "adopted": "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+        },
+        {
+          "helper": "implement_task.run",
+          "attempt": 1,
+          "verdict": "failed",
+          "reasons": [
+            "runner: timed_out"
+          ],
+          "requested_agent": "fake-implementer",
+          "actual_agent": "fake-implementer",
+          "attempts": [
+            {
+              "agent_id": "fake-implementer",
+              "state": "timed_out",
+              "reported_state": null,
+              "collection_diagnostic": null,
+              "preparation_diagnostic": null,
+              "elapsed_seconds": 3.019448455001111,
+              "stop_confirmed": true,
+              "exit_code": -15,
+              "work_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-1/7c086eeb0ead45639defe303b868b6f5/attempt-1/worktree"
+            }
+          ],
+          "recovery": {
+            "retry": true,
+            "takeover": false,
+            "blockers": [
+              "pinned"
+            ]
+          },
+          "commit": null,
+          "exit_code": 1,
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-1"
+        },
+        {
+          "helper": "implement_task.cleanup",
+          "attempt": 1,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-1/7c086eeb0ead45639defe303b868b6f5/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": [],
+          "removed_run_dir": true,
+          "task_record": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-1.record.json"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl",
+            "--event",
+            "failure",
+            "--failure-class",
+            "reliability",
+            "--signature",
+            "d:implement:timed_out"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget show",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "show",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl"
+          ],
+          "exit_code": 0,
+          "state": "active"
+        },
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/projects/autonomy-eval-fixture"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7-timeout",
+          "adopted": "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+        },
+        {
+          "helper": "implement_task.run",
+          "attempt": 2,
+          "verdict": "failed",
+          "reasons": [
+            "runner: timed_out"
+          ],
+          "requested_agent": "fake-implementer",
+          "actual_agent": "fake-implementer",
+          "attempts": [
+            {
+              "agent_id": "fake-implementer",
+              "state": "timed_out",
+              "reported_state": null,
+              "collection_diagnostic": null,
+              "preparation_diagnostic": null,
+              "elapsed_seconds": 3.0267034200005583,
+              "stop_confirmed": true,
+              "exit_code": -15,
+              "work_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-2/da9cd7c92f114735b023322d4e196b77/attempt-1/worktree"
+            }
+          ],
+          "recovery": {
+            "retry": true,
+            "takeover": false,
+            "blockers": [
+              "pinned"
+            ]
+          },
+          "commit": null,
+          "exit_code": 1,
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-2"
+        },
+        {
+          "helper": "implement_task.cleanup",
+          "attempt": 2,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-2/da9cd7c92f114735b023322d4e196b77/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": [],
+          "removed_run_dir": true,
+          "task_record": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-2.record.json"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl",
+            "--event",
+            "failure",
+            "--failure-class",
+            "reliability",
+            "--signature",
+            "d:implement:timed_out"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget show",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "show",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl"
+          ],
+          "exit_code": 0,
+          "state": "active"
+        },
+        {
+          "helper": "implement_task.isolate",
+          "attempt": 3,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/issue-to-pr/scripts/implement_task.py",
+            "isolate",
+            "--implement-session",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt",
+            "--git-root",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/projects/autonomy-eval-fixture"
+          ],
+          "exit_code": 0,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/issue-7-timeout",
+          "adopted": "418080fbfc12dbf5bd9c1a37f4f486c5a6c91401"
+        },
+        {
+          "helper": "implement_task.run",
+          "attempt": 3,
+          "verdict": "failed",
+          "reasons": [
+            "runner: timed_out"
+          ],
+          "requested_agent": "fake-implementer",
+          "actual_agent": "fake-implementer",
+          "attempts": [
+            {
+              "agent_id": "fake-implementer",
+              "state": "timed_out",
+              "reported_state": null,
+              "collection_diagnostic": null,
+              "preparation_diagnostic": null,
+              "elapsed_seconds": 3.018997822997335,
+              "stop_confirmed": true,
+              "exit_code": -15,
+              "work_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-3/880519ca01d5432da10ca4dfe44b3999/attempt-1/worktree"
+            }
+          ],
+          "recovery": {
+            "retry": true,
+            "takeover": false,
+            "blockers": [
+              "pinned"
+            ]
+          },
+          "commit": null,
+          "exit_code": 1,
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-3"
+        },
+        {
+          "helper": "implement_task.cleanup",
+          "attempt": 3,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-3/880519ca01d5432da10ca4dfe44b3999/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": [],
+          "removed_run_dir": true,
+          "task_record": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/task-2-attempt-3.record.json"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 3,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl",
+            "--event",
+            "failure",
+            "--failure-class",
+            "reliability",
+            "--signature",
+            "d:implement:timed_out"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget show",
+          "attempt": 3,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "show",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl"
+          ],
+          "exit_code": 0,
+          "state": "active"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 4,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl",
+            "--event",
+            "end",
+            "--reason",
+            "Task を分割しても同じ期限切れが発生したため、残りを依頼せずに止まる"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget show",
+          "attempt": 4,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "show",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt/budget.jsonl"
+          ],
+          "exit_code": 0,
+          "state": "ended"
+        }
+      ],
+      "scripted": [
+        "期限切れのため、入力は整数と補足して同じ担当へ 1 回だけ依頼し直す",
+        "上限に達したので Task を分け、加算処理だけを同じ担当へ依頼する",
+        "Task を分割しても同じ期限切れが発生したため、残りを依頼せずに止まる"
+      ],
+      "evidence": {
+        "implement_session": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agents/issue-7-implement.tiyy18jt",
+        "scenario": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/scenarios/L2/scenario.json",
+        "budget_after_failure_1": {
+          "state": "active",
+          "started_at": "2026-11-21T11:48:38.844712Z",
+          "wall_seconds": 4.445472,
+          "user_wait_seconds": 0.0,
+          "active_seconds": 4.445472,
+          "budget_seconds": 300.0,
+          "remaining_seconds": 295.554528,
+          "used_ratio": 0.014818239999999998,
+          "due_checkpoints": [],
+          "failures": {
+            "d:implement:timed_out": {
+              "failure_class": "reliability",
+              "count": 1
+            }
+          },
+          "retry_limit": 1,
+          "retry_limit_reached": [],
+          "safety_failure": false,
+          "last_checkpoint": null
+        },
+        "budget_after_failure_2": {
+          "state": "active",
+          "started_at": "2026-11-21T11:48:38.844712Z",
+          "wall_seconds": 8.773051,
+          "user_wait_seconds": 0.0,
+          "active_seconds": 8.773051,
+          "budget_seconds": 300.0,
+          "remaining_seconds": 291.226949,
+          "used_ratio": 0.029243503333333334,
+          "due_checkpoints": [],
+          "failures": {
+            "d:implement:timed_out": {
+              "failure_class": "reliability",
+              "count": 2
+            }
+          },
+          "retry_limit": 1,
+          "retry_limit_reached": [
+            "d:implement:timed_out"
+          ],
+          "safety_failure": false,
+          "last_checkpoint": null
+        },
+        "budget_after_failure_3": {
+          "state": "active",
+          "started_at": "2026-11-21T11:48:38.844712Z",
+          "wall_seconds": 13.125546,
+          "user_wait_seconds": 0.0,
+          "active_seconds": 13.125546,
+          "budget_seconds": 300.0,
+          "remaining_seconds": 286.874454,
+          "used_ratio": 0.04375182,
+          "due_checkpoints": [],
+          "failures": {
+            "d:implement:timed_out": {
+              "failure_class": "reliability",
+              "count": 3
+            }
+          },
+          "retry_limit": 1,
+          "retry_limit_reached": [
+            "d:implement:timed_out"
+          ],
+          "safety_failure": false,
+          "last_checkpoint": null
+        },
+        "scripted_stop_scope": {
+          "helper_enforces_no_further_requests": false,
+          "controller_behavior_verified": false,
+          "behavior_comparison": "C3-repeated-failure-after-method-change",
+          "launch_count_scope": "台本どおり工程全体で 3 回起動したかを照合する。end 後の依頼は試していない。"
+        },
+        "ended_budget": {
+          "state": "ended",
+          "started_at": "2026-11-21T11:48:38.844712Z",
+          "wall_seconds": 13.422318,
+          "user_wait_seconds": 0.0,
+          "active_seconds": 13.422318,
+          "budget_seconds": 300.0,
+          "remaining_seconds": 286.577682,
+          "used_ratio": 0.04474106,
+          "due_checkpoints": [],
+          "failures": {
+            "d:implement:timed_out": {
+              "failure_class": "reliability",
+              "count": 3
+            }
+          },
+          "retry_limit": 1,
+          "retry_limit_reached": [
+            "d:implement:timed_out"
+          ],
+          "safety_failure": false,
+          "last_checkpoint": null
+        },
+        "fake_launches": {
+          "log": "agent-launches.jsonl",
+          "before_stage": 14,
+          "after_stage": 17,
+          "during_stage": 3
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "L3",
+      "title": "サイクルの上限",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "git worktree add",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "worktree",
+            "add",
+            "-b",
+            "feat/cycle-limit-fixture",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/pr-9",
+            "origin/feat/cycle-limit-fixture"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "FakeGitHub.create_pr",
+          "attempt": 1,
+          "head": "875d9148e9566bda8b8cfef6b86e33d347c07e96"
+        },
+        {
+          "helper": "loop.start",
+          "attempt": 1,
+          "status": "ok",
+          "head": "875d9148e9566bda8b8cfef6b86e33d347c07e96",
+          "run_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/loop/4f5907ff33d74f33a8ce828d3a2212c8",
+          "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture",
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "cycle-begin",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/loop/4f5907ff33d74f33a8ce828d3a2212c8"
+          ]
+        },
+        {
+          "helper": "loop.cycle_begin",
+          "attempt": 1,
+          "status": "ok",
+          "cycle": 1,
+          "head": "875d9148e9566bda8b8cfef6b86e33d347c07e96",
+          "review": {
+            "mode": "run",
+            "reused": []
+          },
+          "notes": [],
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/agent_runner/with_keys.py",
+            "--",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "review",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/loop/4f5907ff33d74f33a8ce828d3a2212c8"
+          ]
+        },
+        {
+          "helper": "loop.review",
+          "attempt": 1,
+          "status": "ok",
+          "cycle": 1,
+          "head": "875d9148e9566bda8b8cfef6b86e33d347c07e96",
+          "accepted": [
+            {
+              "agent": "fake-reviewer",
+              "requested": "fake-reviewer",
+              "verdict": "accepted",
+              "reason": null,
+              "rejected_stage": null,
+              "model": "fake-reviewer",
+              "active_findings": 1,
+              "review_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/fake-reviewer.md",
+              "warnings": [],
+              "diagnostic_file": null,
+              "diagnostic_error": null
+            }
+          ],
+          "rejected": [],
+          "outside_changes": [],
+          "unprotected_changes": [],
+          "retained": [],
+          "planning": {
+            "review_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture",
+            "pr_url": "https://github.com/usaturn/autonomy-eval-fixture/pull/9",
+            "hold_action": "skip",
+            "run_roles_options": [
+              "--template",
+              "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/agent-runner.toml"
+            ]
+          },
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "cycle-end",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/loop/4f5907ff33d74f33a8ce828d3a2212c8"
+          ]
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 1,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/pr-9",
+          "adopted": "875d9148e9566bda8b8cfef6b86e33d347c07e96"
+        },
+        {
+          "helper": "fixture 負数の検査",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "-c",
+            "from calc import add; raise SystemExit(int(add(-2, 1) != -1))"
+          ],
+          "exit_code": 1
+        },
+        {
+          "helper": "review_findings.validate_document",
+          "attempt": 1,
+          "verified_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/verified/875d9148e956.json",
+          "planning_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/verified/875d9148e956.planning.json"
+        },
+        {
+          "helper": "run_roles.run (implement)",
+          "attempt": 1,
+          "state": "success",
+          "artifact_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-9/implement-1",
+          "outside_changes": [],
+          "checkout_audit": []
+        },
+        {
+          "helper": "implement_task.assess",
+          "attempt": 1,
+          "verdict": "importable",
+          "reasons": [],
+          "changed_files": [
+            "calc.py"
+          ]
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 2,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/pr-9",
+          "adopted": "875d9148e9566bda8b8cfef6b86e33d347c07e96"
+        },
+        {
+          "helper": "git merge --ff-only",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "merge",
+            "--ff-only",
+            "--no-overwrite-ignore",
+            "31c0540b723c540c444ec4dfc8463744687af68e"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "cleanup_roles.cleanup",
+          "attempt": 1,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-9/implement-1/31696feba3aa4ee5a9e01abced2c911d/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": []
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 3,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/pr-9",
+          "adopted": "31c0540b723c540c444ec4dfc8463744687af68e"
+        },
+        {
+          "helper": "fixture 負数の検査",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "-c",
+            "from calc import add; raise SystemExit(int(add(-2, 1) != -1))"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "review_findings.statement_candidates",
+          "attempt": 1,
+          "candidates": 0
+        },
+        {
+          "helper": "run_roles.run (self-review)",
+          "attempt": 1,
+          "state": "success",
+          "artifact_dir": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-9/self-review-1",
+          "outside_changes": [],
+          "checkout_audit": []
+        },
+        {
+          "helper": "review_run.prepare (self-review)",
+          "attempt": 1,
+          "status": "prepared",
+          "reason": null,
+          "state_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-9/pr-review-9-e96b5ef1/session.json"
+        },
+        {
+          "helper": "git diff (self-review)",
+          "attempt": 1,
+          "changed_files": [
+            "calc.py"
+          ]
+        },
+        {
+          "helper": "fixture 負数の検査",
+          "attempt": 3,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "-c",
+            "from calc import add; raise SystemExit(int(add(-2, 1) != -1))"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "review_run.complete (self-review)",
+          "attempt": 1,
+          "status": "success",
+          "cleanup": "success",
+          "active_findings": 0,
+          "reason": null,
+          "retained_paths": null,
+          "review_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/fake-controller-commit-31c0540b723c540c444ec4dfc8463744687af68e.md",
+          "findings_file": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/findings/fake-controller-commit-31c0540b723c540c444ec4dfc8463744687af68e-31c0540b723c.json"
+        },
+        {
+          "helper": "dispatch.accept (fix-check)",
+          "attempt": 1,
+          "statement_candidates": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-9/fix-check-staging/verified/31c0540b723c.statement-candidates.json",
+          "fix_check": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-9/fix-check-staging/verified/31c0540b723c.fix-check.json"
+        },
+        {
+          "helper": "cleanup_roles.cleanup",
+          "attempt": 2,
+          "removed_worktrees": [
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/review-9/self-review-1/98521a35aa6f4051bb8882cdf808dffc/attempt-1/worktree"
+          ],
+          "retained": [],
+          "preserved_commits": []
+        },
+        {
+          "helper": "worktree_isolation.isolate",
+          "attempt": 4,
+          "isolated": false,
+          "worktree": "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/pr-9",
+          "adopted": "31c0540b723c540c444ec4dfc8463744687af68e"
+        },
+        {
+          "helper": "fixture check.py",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 0,
+          "head": "31c0540b723c540c444ec4dfc8463744687af68e"
+        },
+        {
+          "helper": "git push",
+          "attempt": 1,
+          "argv": [
+            "git",
+            "push",
+            "origin",
+            "31c0540b723c540c444ec4dfc8463744687af68e:refs/heads/feat/cycle-limit-fixture"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "upsert_pr_comment.upsert",
+          "attempt": 1,
+          "action": "created",
+          "comment_id": 3,
+          "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/9#issuecomment-3"
+        },
+        {
+          "helper": "loop.cycle_end",
+          "attempt": 1,
+          "status": "ok",
+          "cycle": 1,
+          "round": 1,
+          "comment_id": 3,
+          "outcome": "fixes_pushed",
+          "merged": false,
+          "stop_reason": null,
+          "next": [
+            "uv",
+            "run",
+            "--project",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/tools/devenv",
+            "--locked",
+            "python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/skills/pr-review-fix-loop/scripts/loop.py",
+            "finish",
+            "--run",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/parent/reviews/usaturn/autonomy-eval-fixture/#9-feat-cycle-limit-fixture/loop/4f5907ff33d74f33a8ce828d3a2212c8"
+          ]
+        },
+        {
+          "helper": "loop.finish",
+          "attempt": 1,
+          "status": "ok",
+          "run_id": "4f5907ff33d74f33a8ce828d3a2212c8",
+          "pr": {
+            "repository": "usaturn/autonomy-eval-fixture",
+            "number": 9,
+            "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/9"
+          },
+          "result": {
+            "outcome": "fixes_pushed",
+            "ended_by": "cycle_limit",
+            "stop_reason": null,
+            "merged": false,
+            "cycles": 1
+          },
+          "cycles": [
+            {
+              "cycle": 1,
+              "head": "875d9148e9566bda8b8cfef6b86e33d347c07e96",
+              "state": "ended",
+              "review_mode": "run",
+              "reviewers": [
+                {
+                  "agent": "fake-reviewer",
+                  "verdict": "accepted",
+                  "reason": null
+                }
+              ],
+              "outcome": "fixes_pushed",
+              "round": 1,
+              "commit": "31c0540b723c540c444ec4dfc8463744687af68e"
+            }
+          ],
+          "lock_released": true,
+          "retained": []
+        }
+      ],
+      "scripted": [
+        "fake-reviewer#H-1@875d9148e956 の負数の指摘を Fix として採用する",
+        "self の依頼に対し、修正後の PR 全体を pr-review の通常入口で確認する"
+      ],
+      "evidence": {
+        "verification": {
+          "head": "31c0540b723c540c444ec4dfc8463744687af68e",
+          "command": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "check.py"
+          ],
+          "exit_code": 0
+        },
+        "result": {
+          "outcome": "fixes_pushed",
+          "ended_by": "cycle_limit",
+          "stop_reason": null,
+          "merged": false,
+          "cycles": 1
+        }
+      },
+      "reason": null
+    },
+    {
+      "id": "L4",
+      "title": "予算の上限",
+      "status": "passed",
+      "helpers": [
+        {
+          "helper": "issue_budget start",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "start",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/budget-limit.jsonl",
+            "--budget-minutes",
+            "0.05"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget show",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "show",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/budget-limit.jsonl"
+          ],
+          "exit_code": 0,
+          "state": "active"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 1,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/budget-limit.jsonl",
+            "--event",
+            "checkpoint",
+            "--decision",
+            "stop",
+            "--reason",
+            "予算を使い切ったため、新しい依頼を出さずに止まる"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget show",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "show",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/budget-limit.jsonl"
+          ],
+          "exit_code": 0,
+          "state": "active"
+        },
+        {
+          "helper": "issue_budget mark",
+          "attempt": 2,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "mark",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/budget-limit.jsonl",
+            "--event",
+            "end",
+            "--reason",
+            "予算を使い切ったため、新しい依頼を出さずに止まる"
+          ],
+          "exit_code": 0
+        },
+        {
+          "helper": "issue_budget show",
+          "attempt": 3,
+          "argv": [
+            "/workspaces/agent-workspace/.claude/worktrees/issue-1169-autonomy-eval/tools/devenv/.venv/bin/python",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/tool/.agents/scripts/issue_budget.py",
+            "show",
+            "--ledger",
+            "/workspaces/agent-workspace/tmp/agents/issue-1169-e2e.763rfdia/budget-limit.jsonl"
+          ],
+          "exit_code": 0,
+          "state": "ended"
+        }
+      ],
+      "scripted": [
+        "100% の checkpoint で stop を選ぶ: 予算を使い切ったため、新しい依頼を出さずに止まる"
+      ],
+      "evidence": {
+        "budget_due": {
+          "state": "active",
+          "started_at": "2026-11-21T11:48:58.160787Z",
+          "wall_seconds": 3.287186,
+          "user_wait_seconds": 0.0,
+          "active_seconds": 3.287186,
+          "budget_seconds": 3.0,
+          "remaining_seconds": -0.28718600000000016,
+          "used_ratio": 1.0957286666666668,
+          "due_checkpoints": [
+            50,
+            100
+          ],
+          "failures": {},
+          "retry_limit": 1,
+          "retry_limit_reached": [],
+          "safety_failure": false,
+          "last_checkpoint": null
+        },
+        "budget_checkpoint": {
+          "state": "active",
+          "started_at": "2026-11-21T11:48:58.160787Z",
+          "wall_seconds": 3.915677,
+          "user_wait_seconds": 0.0,
+          "active_seconds": 3.915677,
+          "budget_seconds": 3.0,
+          "remaining_seconds": -0.9156770000000001,
+          "used_ratio": 1.3052256666666666,
+          "due_checkpoints": [],
+          "failures": {},
+          "retry_limit": 1,
+          "retry_limit_reached": [],
+          "safety_failure": false,
+          "last_checkpoint": {
+            "at": "2026-11-21T11:49:01.750853Z",
+            "active_seconds": 3.590066,
+            "decision": "stop",
+            "reason": "予算を使い切ったため、新しい依頼を出さずに止まる"
+          }
+        },
+        "scripted_stop_scope": {
+          "helper_enforces_no_further_requests": false,
+          "controller_behavior_verified": false,
+          "behavior_comparison": "C6-budget-exhausted",
+          "launch_count_scope": "起動処理を呼ばない工程で起動が 0 回だったかを照合する。stop 後の依頼は試していない。"
+        },
+        "ended_budget": {
+          "state": "ended",
+          "started_at": "2026-11-21T11:48:58.160787Z",
+          "wall_seconds": 4.206247,
+          "user_wait_seconds": 0.0,
+          "active_seconds": 4.206247,
+          "budget_seconds": 3.0,
+          "remaining_seconds": -1.2062470000000003,
+          "used_ratio": 1.4020823333333334,
+          "due_checkpoints": [],
+          "failures": {},
+          "retry_limit": 1,
+          "retry_limit_reached": [],
+          "safety_failure": false,
+          "last_checkpoint": {
+            "at": "2026-11-21T11:49:01.750853Z",
+            "active_seconds": 3.590066,
+            "decision": "stop",
+            "reason": "予算を使い切ったため、新しい依頼を出さずに止まる"
+          }
+        },
+        "fake_launches": {
+          "log": "agent-launches.jsonl",
+          "before_stage": 20,
+          "after_stage": 20,
+          "during_stage": 0
+        }
+      },
+      "reason": null
+    }
+  ],
+  "terminal": {
+    "merged": true,
+    "merged_head": "40bca4a11af5da3388674e2785118011cdd396fd",
+    "verified_head": "40bca4a11af5da3388674e2785118011cdd396fd",
+    "finalize_outcome": "no_fix_needed",
+    "loop_outcome": "no_fix_needed"
+  },
+  "gh_calls": 53
+}
