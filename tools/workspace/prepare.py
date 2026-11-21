@@ -1,7 +1,11 @@
 """登録したプロジェクトの clone を用意し、clone の root で setup を実行する（python -m tools.workspace prepare）。
 
-既にある checkout の中身は変えない（fetch・checkout・reset をしない）。origin の不一致・未コミットの変更・
-clone ではない物は skipped、読み取りや操作の失敗は failed にする。1 件が failed でも残りのプロジェクトは続ける。
+名前を指定しない実行（Dev Container の作成時）は、auto_prepare = false の登録に何もせず deferred にする。
+既にある checkout の作業ツリー・HEAD・branch・origin は変えない（origin の fetch・checkout・reset をしない）。
+upstream を宣言した登録に限り、upstream という remote を用意し、
+上流の branch を refs/remotes/upstream/ に fetch する。
+origin の不一致・未コミットの変更・clone ではない物は skipped、読み取りや操作の失敗と、別のリポジトリを指す
+upstream remote は failed にする。1 件が failed でも残りのプロジェクトは続ける。
 """
 
 import os
@@ -17,10 +21,11 @@ from tools.workspace.errors import WorkspaceError
 from tools.workspace.git import redact_url, repo_from_url
 from tools.workspace.registry import Entry, Registry
 
-State = Literal["cloned", "present", "skipped", "failed"]
+State = Literal["cloned", "present", "skipped", "failed", "deferred"]
 Log = Callable[[str], None]
-# clone と setup の出力は標準エラーに流し、標準出力は CLI の要約だけにする
+# clone・fetch・setup の出力は標準エラーに流し、標準出力は CLI の要約だけにする
 _STDERR = 2
+_UPSTREAM = "upstream"
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +110,53 @@ def _clone(entry: Entry, log: Log) -> str | None:
     return None
 
 
+def _ensure_upstream(entry: Entry, log: Log) -> str | None:
+    """upstream の宣言があれば、upstream という remote を用意して fetch する。失敗なら理由を返す。"""
+    if entry.upstream is None:
+        return None
+    path = entry.path
+    # --get は最後、fetch は最初の値を使う。空の値や改行を含む値も区別して、すべてを照合する
+    configured = _git(path, "config", "--null", "--get-all", f"remote.{_UPSTREAM}.url")
+    if configured.returncode not in (0, 1):
+        return f"remote {_UPSTREAM} の設定を読めない: {configured.stderr.strip()}"
+    urls = configured.stdout.removesuffix("\0").split("\0") if configured.returncode == 0 else []
+    wanted = entry.upstream.casefold()
+    for url in urls:
+        repo = repo_from_url(url)
+        if repo is None or repo.casefold() != wanted:
+            return (
+                f"remote {_UPSTREAM} の URL {redact_url(url)!r} が、一覧の upstream の {entry.upstream} と違うので、"
+                "書き換えも fetch もしない"
+            )
+    if not urls:
+        added = _git(path, "remote", "add", _UPSTREAM, f"https://github.com/{entry.upstream}.git")
+        if added.returncode:
+            return f"remote {_UPSTREAM} を足せない: {added.stderr.strip()}"
+    log(f"workspace: prepare {entry.name}: {_UPSTREAM}（{entry.upstream}）を fetch する")
+    # 設定の refspec・prune・タグ・サブモジュールに左右されず、refs/remotes/upstream/ だけを更新する
+    fetched = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(path),
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--refmap=",
+            _UPSTREAM,
+            f"+refs/heads/*:refs/remotes/{_UPSTREAM}/*",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=_STDERR,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    if fetched.returncode:
+        return f"git fetch {_UPSTREAM} が終了コード {fetched.returncode} で失敗した"
+    return None
+
+
 def _setup_env() -> dict[str, str]:
     """setup はワークスペースの venv の外として動かす（uv run --project tools/devenv から起動した場合）。"""
     env = dict(os.environ)
@@ -140,6 +192,9 @@ def _prepare_one(entry: Entry, log: Log) -> Outcome:
         if failure is not None:
             return Outcome(entry.name, entry.path, "failed", failure)
         state = "cloned"
+    failure = _ensure_upstream(entry, log)
+    if failure is not None:
+        return Outcome(entry.name, entry.path, "failed", failure)
     failure = _run_setup(entry, log)
     if failure is not None:
         return Outcome(entry.name, entry.path, "failed", failure)
@@ -148,7 +203,10 @@ def _prepare_one(entry: Entry, log: Log) -> Outcome:
 
 
 def prepare_projects(registry: Registry, names: Sequence[str] | None = None, *, log: Log = _stderr) -> list[Outcome]:
-    """一覧のプロジェクト（names を指定したらその順）の clone を用意し、setup を実行する。"""
+    """一覧のプロジェクト（names を指定したらその順）の clone を用意し、setup を実行する。
+
+    names を指定しないときは、auto_prepare = false の登録に何もせず deferred にする。
+    """
     projects = [entry for entry in registry.entries if entry.kind == "project"]
     if names:
         by_name = {entry.name: entry for entry in projects}
@@ -158,7 +216,11 @@ def prepare_projects(registry: Registry, names: Sequence[str] | None = None, *, 
         projects = [by_name[name] for name in dict.fromkeys(names)]
     outcomes: list[Outcome] = []
     for entry in projects:
-        outcome = _prepare_one(entry, log)
+        if not names and not entry.auto_prepare:
+            detail = f"auto_prepare = false のため保留（python -m tools.workspace prepare {entry.name} で準備できる）"
+            outcome = Outcome(entry.name, entry.path, "deferred", detail)
+        else:
+            outcome = _prepare_one(entry, log)
         log(f"workspace: prepare {entry.name}: {outcome.state}: {outcome.detail}")
         outcomes.append(outcome)
     return outcomes
