@@ -95,6 +95,7 @@
 - route check が `kind=workspace`（`usaturn/agent-workspace`）の PR 新規作成・本文更新は、Issue 経由・Issue 無しの直接作成とも `pr-authoring`（`.agents/skills/pr-authoring/SKILL.md`）を使い、`.agents/pr-format.md` の render/check を通した本文を既存の公開手順へ渡す。登録プロジェクトには適用せず、そのプロジェクトの既存手順に従う。公開権限・競合確認・検証・マージ条件は変えない
 - `projects.toml` で `ci_required = false` の登録先は CI の確認が不要。ワークスペース自身は料金の問題で CI を停止している。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
 - デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する。また、`repo-create` スキルの手順で usaturn 配下に新しいリポジトリを作る場合に限り、リポジトリの作成・Actions の無効化・初回 commit の `main` への push を許可する
+- `repo-register` スキル（`.agents/skills/repo-register/SKILL.md`）が作った登録の PR に限り、PR の差分が `projects.toml` の登録の 1 節と `.agents/projects/<name>.md` の 1 ファイルだけで、その head で `./scripts/ci/verify-devenv.sh` が通ったときは、同スキルが `main` をその head へ fast-forward で進めて PR をマージし、main worktree を `origin/main` へ更新して `prepare <name>` を実行してよい。条件を満たさなければマージせず、PR の URL を報告して止まる。ほかの PR のマージ、既存の登録の変更には広げない。
 
 ## 開発と検証
 
