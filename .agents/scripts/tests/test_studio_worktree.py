@@ -13,6 +13,7 @@ from pathlib import Path
 from tools.test_support.repos import create_workspace
 
 SCRIPT = Path(__file__).resolve().parents[1] / "studio_worktree.py"
+CLEANUP_SCRIPT = Path(__file__).resolve().parents[3] / ".devcontainer" / "cleanup-workspace.bash"
 SPEC = importlib.util.spec_from_file_location("studio_worktree", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 studio_worktree = importlib.util.module_from_spec(SPEC)
@@ -118,3 +119,47 @@ def test_run_stops_before_resoloop_outside_a_studio_worktree(tmp_path: Path) -> 
 
     assert result.returncode == 1
     assert _launches(log) == 0
+
+
+def test_cleanup_keeps_studio_worktree_and_ignored_assets_even_when_unlocked(tmp_path: Path) -> None:
+    ws = create_workspace(tmp_path / "ws", projects=("world",))
+    clone = ws.projects["world"].path
+    tmp_root = tmp_path / "tmp-root"
+    debris = tmp_root / "review-fix-planning.abc123"
+    debris.mkdir(parents=True)
+    studio = studio_worktree.make_studio_worktree(
+        clone, debris / "studio", "studio/first", repository="usaturn/world", project="world"
+    )
+    subprocess.run(["git", "-C", str(clone), "worktree", "unlock", str(studio)], check=True, capture_output=True)
+    common_dir = Path(
+        subprocess.run(
+            ["git", "-C", str(studio), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    )
+    with (common_dir / "info" / "exclude").open("a", encoding="utf-8") as exclude:
+        exclude.write("/assets/\n")
+    asset = studio / "assets" / "model.blend"
+    asset.parent.mkdir()
+    asset.write_bytes(b"model")
+    status = subprocess.run(
+        ["git", "-C", str(studio), "status", "--porcelain"], check=True, capture_output=True, text=True
+    )
+    assert status.stdout == ""
+
+    env = {
+        **os.environ,
+        "AGENT_WORKSPACE_CLEANUP_TMP_ROOT": str(tmp_root),
+        "AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS": "0",
+        "AGENT_WORKSPACE_CLEANUP_YARN_CACHE_DIR": str(tmp_path / "no-yarn-cache"),
+    }
+    env.pop("AGENT_WORKSPACE_CLEANUP_DRY_RUN", None)
+    subprocess.run(["bash", str(CLEANUP_SCRIPT)], check=False, capture_output=True, text=True, env=env)
+
+    assert asset.read_bytes() == b"model"
+    listed = subprocess.run(
+        ["git", "-C", str(clone), "worktree", "list", "--porcelain"], check=True, capture_output=True, text=True
+    )
+    assert f"worktree {studio}" in listed.stdout
