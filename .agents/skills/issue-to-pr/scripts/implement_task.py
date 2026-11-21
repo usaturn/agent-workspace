@@ -1145,7 +1145,11 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
     repository = Path(record.request.repository)
     path = task_record_path(run_dir).absolute()
     with _lock_run_dir(run_dir):
-        observed = observed_commits(repository, record.batch.run_id, run_dir.absolute())
+        try:
+            observed = observed_commits(repository, record.batch.run_id, run_dir.absolute())
+        except subprocess.SubprocessError, OSError:
+            # 既存の ref を追記できなくても、試行ごとの片付けと記録は続ける。
+            observed = []
         cleaned = remove_attempts(repository, record.batch, record.request.revision)
         existing = {item.ref for item in cleaned.preserved_commits}
         added = [item for item in observed if item.ref not in existing]
