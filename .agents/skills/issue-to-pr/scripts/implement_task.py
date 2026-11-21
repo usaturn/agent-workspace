@@ -591,16 +591,27 @@ def agents_tmp_root() -> Path | None:
         return None
 
 
-def retained_outside_agents_tmp(result: TaskResult | None) -> list[str]:
-    """tmp/agents の下にあると確かめられない申告を、元の文字列のまま返す。"""
-    if result is None:
+def retained_outside_agents_tmp(batch: BatchResult) -> list[str]:
+    """停止を確認した試行から、tmp/agents の下にあると確かめられない申告を返す。"""
+    reported_paths: list[str] = []
+    for outcome in batch.results:
+        for attempt in outcome.attempts:
+            if not attempt.stop_confirmed or attempt.payload is None:
+                continue
+            try:
+                result = TaskResult.model_validate(attempt.payload)
+            except ValidationError:
+                continue
+            reported_paths.extend(result.retained_paths)
+
+    if not reported_paths:
         return []
     root = agents_tmp_root()
     if root is None:
-        return list(result.retained_paths)
+        return reported_paths
 
     outside: list[str] = []
-    for reported in result.retained_paths:
+    for reported in reported_paths:
         if os.path.isabs(reported):
             try:
                 resolved = Path(os.path.realpath(reported, strict=os.path.ALLOW_MISSING))
@@ -760,7 +771,7 @@ def run(
             pending.unlink(missing_ok=True)
         raise
     assessment = assess(request, batch)
-    retained_outside = retained_outside_agents_tmp(assessment.result)
+    retained_outside = retained_outside_agents_tmp(batch)
     record = {
         "request": request.model_dump(mode="json"),
         "assignment": assignment.model_dump(mode="json"),
@@ -1213,7 +1224,7 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
             observed = []
         retained_outside = record.retained_outside_agents_tmp
         if retained_outside is None:
-            retained_outside = retained_outside_agents_tmp(record.assessment.result)
+            retained_outside = retained_outside_agents_tmp(record.batch)
         cleaned = remove_attempts(repository, record.batch, record.request.revision)
         existing = {item.ref for item in cleaned.preserved_commits}
         added = [item for item in observed if item.ref not in existing]

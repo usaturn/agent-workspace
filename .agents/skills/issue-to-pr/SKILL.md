@@ -720,7 +720,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
    | `rejected`（`outside_changes`（識別した対象以外の監査できない登録）、取り込みの前の確認に反した） | 取り込まない。まず出力の `recovery` を見る。`recovery.retry` が偽（`outside_changes` が理由のものを含む）なら、`blockers` を停止の報告に書いてその Task で止まる。真なら、原因（`allowed_files` の外の変更・報告と変更の食い違いなど試行の worktree の中の不備）を確かめ、`.agents/recoverable-failures.md` の (d) として下の「失敗からの復旧」で依頼し直す（上限は (d) のとおり。上限に達したら方法変更へ進む）。`reasons` と判断の理由は最終報告に書き、依頼の記録は 5 の cleanup が `TASK_RECORD` に残す |
    | `failed`（停止を確認できない、期限切れ・認証待ち・起動の失敗、`fallback` が尽きた。結果の形の誤り（`TaskResult` に合わない）は runner が `fallback` の次の候補を試し、候補が無いか尽きたらここに入る） | まず出力の `recovery` を見る。`recovery.retry` が偽なら、`blockers` を停止の報告に書いてその Task で止まる。真なら、`.agents/recoverable-failures.md` の (d) として下の「失敗からの復旧」で続ける |
 
-   - `run` の出力の `retained_outside_agents_tmp` には、担当が残したと申告したパスのうち、解決した絶対パスが親の main worktree の `tmp/agents/` の配下にあると確認できなかったものが、申告どおりの形で入る。`tmp/agents/` 自体は配下に含めず、名前の形やファイルの有無は見ない。この項目は `verdict`・`reasons`・`recovery` に影響せず、取り込み・完了・再依頼の判断には使わない。
+   - `run` の出力の `retained_outside_agents_tmp` には、停止を確認した試行の有効な `TaskResult` で担当が残したと申告したパスのうち、解決した絶対パスが親の main worktree の `tmp/agents/` の配下にあると確認できなかったものが、申告どおりの形で入る。取り込みの判定にかかわらず、失敗した試行（`fallback` の前の試行を含む）の申告も入る。`tmp/agents/` 自体は配下に含めず、名前の形やファイルの有無は見ない。この項目は `verdict`・`reasons`・`recovery` に影響せず、取り込み・完了・再依頼の判断には使わない。
    - 空でなければ、Task 名とパスを最終報告（止まるときは停止の報告）に書く。司令塔はそのパスを消さず、移さない。`/tmp` の掃除は `.devcontainer/cleanup-workspace.bash` の役割である。
    - 同じ Task を依頼し直すときは、前の試行が残したファイルをその試行の結果として担当に読ませない。前の試行の `retained_paths`（`retained_outside_agents_tmp` に入ったものを含む）と、`concerns`・`incomplete` に書かれたそれらのパスは `prompt` に写さず、必要なことをパスなしで書く。表の `retry` の行に従って文脈を足すときも同じである。
 

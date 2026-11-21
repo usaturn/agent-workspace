@@ -90,6 +90,7 @@ if payload.get('commit') in ('HEAD', 'HEAD~1'):
 receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
 receipt.update(status='success', payload=payload)
 pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt), encoding='utf-8')
+sys.exit(scenario.get('exit_code', 0))
 """
 
 
@@ -504,6 +505,27 @@ def test_retained_paths_outside_agents_tmp_are_reported_and_recorded(
     link.unlink()
     mod.accept(fx.output)
     cleaned = mod.cleanup(fx.output)
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["summary"]["retained_outside_agents_tmp"] == summary["retained_outside_agents_tmp"]
+
+
+def test_retained_paths_of_a_failed_attempt_are_reported_and_recorded(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    agents = tmp_path / "parent" / "tmp" / "agents"
+    agents.mkdir(parents=True)
+    monkeypatch.setattr(mod, "agents_tmp_root", lambda: Path(os.path.realpath(agents)))
+    reported = "/tmp/verify-1079-task1.log"  # 作らない。申告だけ
+    payload = {**done(None, []), "retained_paths": [reported]}
+
+    summary = fx.run(fx.scenario("a", payload, exit_code=1))
+
+    assert summary["verdict"] == "failed"
+    assert summary["reasons"] == ["runner: response_failed"]
+    assert summary["retained_outside_agents_tmp"] == [reported]
+
+    cleaned = mod.cleanup(fx.output)
+    assert cleaned["removed_run_dir"]
     record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
     assert record["summary"]["retained_outside_agents_tmp"] == summary["retained_outside_agents_tmp"]
 
