@@ -77,7 +77,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - 各 `run_roles.py` の出力は、結果の転記・取込・accept の後に review-fix-planning の `cleanup_roles.py` で worktree の登録だけを外す。`roles.json`・ログ・receipt・出力は `cycle-end` が読むので残す。retained/exit2/`roles.json` 不在のときは消さず、完全パスと理由を最終報告へ渡す。
    - review-fix-planning は、状況コメント（判断の記録）を投稿して、`fixes_pushed`・`no_fix_needed`・`stopped` のどれかで終わる。
 4. **`cycle-end`**: 呼ぶ前に、この計画の全 role-run の cleanup が済んだことを planner の報告で確認する（role-run が無いサイクルはこの確認を省略する）。`ROUND_DIR` と role 出力はまだ消さない。次の引数を付けて呼ぶ。
-   - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、その完全パスを渡す。実際の割り当ての記録に使う。self-review を復旧した run では、`roles.json` を持つ復旧側の出力先を渡す。失敗した元の出力先は復旧の記録（`<planning_file>.recovery`）の `previous.output_dir` で追える。
+   - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、出力ディレクトリの完全パスを渡す。実際の割り当てに加え、試行の観測・診断と保護対象の変化を記録する（[records.md](references/records.md) 4.3 節）。
+     - self-review を復旧した run では、`roles.json` を持つ復旧側の出力先を渡す。さらに、`cycle-end` を呼ぶ時点で復旧の記録（`<planning_file>.recovery`）の `previous.output_dir` に `roles.json` が通常ファイルとしてあれば、復旧元の出力先も `--role-run` で渡す。復旧時の `previous.roles_sha256` ではなく、呼び出す時点のファイルの有無で決める。無ければ復旧側だけを渡す（`roles.json` が無い出力先を渡すと `cycle-end` は終了コード 2 で止まる）。
    - `--finalize-result <file>` と `--round-dir <dir>`: 結果が `no_fix_needed` のとき。finalize.py の `--result-file` と、記録・本文・検証記録を置いたディレクトリ（`ROUND_DIR`）。
    - `--record-file <file>`: 状況コメントを投稿できなかったときだけ。投稿しようとした記録の JSON。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。

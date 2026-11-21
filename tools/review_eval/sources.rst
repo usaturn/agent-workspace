@@ -249,7 +249,7 @@ pr-review-fix-loop
      - ``save_cycle``
      - ``cycle-end``
      - ``loop/<run_id>/cycle-<n>.json``
-     - ``round_dir`` ・ ``result_file`` ・ ``role_runs`` はパスでしか持たない。後片付けで中身が消える
+     - ``round_dir`` ・ ``result_file`` はパスでしか持たず、参照先は後片付けで消える。 ``role_runs`` は担当・状態・試行の観測と有限の診断・checkout の観測を持つが、runner のログや ``payload`` は持たない
      - 判断の記録そのものは review-fix-planning の節の仮想記録で取る
      - 要。 ``cycle_end`` で ``--record-file`` と ``--finalize-result`` の bytes を取る
      - 3、5（有効化前に消えた ROUND_DIR）

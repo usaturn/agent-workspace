@@ -92,7 +92,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings`。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` が実効 inspect（`assignments` の `review.inspect` の `agents`・`fallback`）にあるものだけ。司令塔の自己レビューなど条件に合わない同じ HEAD の成果は再利用しない（残った成果を計画の入力として読むのは変わらない） |
 | `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（識別した対象以外の監査できない登録）・`unprotected_changes`（対象とそれ以外の checkout の変化・回収と対象自身の監査の失敗。多くはほかのセッションの worktree。古い記録には無い） |
 | `review.output_dir`・`comments_file`・`started_at`・`ended_at`・`seconds`・`cleanup` | レビューの実行と回収 |
-| `planning` | `round`・`comment_id`・`posted`、`outcome`・`commit`・`stop_reason`・`merged`、判断の件数（`state` 別・`change` 別）、`planning_file`・`verified_file` とその SHA-256、`finalize`（結果の内容・`result_file`・`round_dir`）、`role_runs[]`（`run_roles.py` の出力ごとの実際の担当と状態）、`ended_at` |
+| `planning` | `round`・`comment_id`・`posted`、`outcome`・`commit`・`stop_reason`・`merged`、判断の件数（`state` 別・`change` 別）、`planning_file`・`verified_file` とその SHA-256、`finalize`（結果の内容・`result_file`・`round_dir`）、`role_runs[]`（`run_roles.py` の出力ごとの実際の担当・状態と、試行の観測・有限の診断、保護対象の変化。4.3 節）、`ended_at` |
 
 レビュー・確認・判断の中身は写さない。参考データ（`.agents/review-findings.md` の識別情報・時間）は、パスで参照する成果の側にある。
 
@@ -180,6 +180,45 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 `rewrote_all_tiers` は `setup_pi_superagents` が終了コード 0 で終わったときだけ真。このとき全ランチャーの tier 設定がリポジトリの定義で置き直されている（既存スクリプトは差分があった設定だけを `.bak.<日時>` に退避する）。
 
 結果の無い `started` の修復がある run では、`repair`・`review` は修復を実行せず終了コード 3（`interrupted_repair`）で止まり、`next` は `recover`。`recover` と `finish` は、修復のプロセスが残っていないことを確かめた事実（`--operator-confirmed-stopped`）が無ければ run を終えない。渡した事実は `notes` に残る。
+
+### 4.3 役割の実行の記録（`planning.role_runs[]`）
+
+`cycle-end` に渡した `--role-run` ごとに、`<dir>/roles.json` の `batch` から次の値を写す。
+
+| キー | 値 |
+| --- | --- |
+| `dir` | `--role-run` に渡した出力ディレクトリの絶対パス |
+| `state`・`assignments` | runner の `BatchResult.state`・`assignments` |
+| `outside_changes` | `BatchResult.outside_changes`（識別した対象以外の監査できない登録）。新しい記録では常にリスト。この項目がなかったサイクルの記録では `null` |
+| `unprotected_changes` | `BatchResult.unprotected_changes`（採否を妨げない観測）。元の `batch` にキーが無ければ `null` |
+| `checkout_audit` | `BatchResult.checkout_audit`（`path`・`kind`・`reason`・`locked`・`prunable`・`protected`・`target`）。元の `batch` にキーが無ければ `null` |
+| `results[]` | 役割ごとの結果（下の表） |
+
+`results[]` の各要素:
+
+| キー | 値 |
+| --- | --- |
+| `role`・`requested_agent`・`actual_agent`・`state` | runner の `Result` の値 |
+| `identity` | 最後の試行の `identity`。試行が無ければ `null` |
+| `attempts` | 試行ごとの観測を起動順に並べる。`self` など試行が無ければ `[]`。この項目がなかったサイクルの記録では `null` |
+
+`attempts[]` の各要素:
+
+| キー | 値 |
+| --- | --- |
+| `agent_id` | 試行の担当。fallback では役割の `actual_agent` と異なることがある |
+| `state`・`reported_state` | runner の判定と、adapter/runner が上書きする前に観測した状態。未観測の `reported_state` は `null` |
+| `exit_code`・`stop_confirmed`・`elapsed_seconds` | 終了コード（無ければ `null`）・停止確認・所要時間（秒） |
+| `collection_diagnostic` | runner の `CollectionDiagnostic`（`reason`・`terminal`）。収集時の診断が無い試行や、この項目の無い古い `roles.json` では `null` |
+| `preparation_diagnostic` | runner の `PreparationDiagnostic`（`stage`・`reason`）。準備段階の失敗でなければ `null` |
+
+runner のモデルで検証した値から必要な項目だけを写す。生の stream・stderr・モデル本文（`payload`）・自由形式の例外メッセージ・秘密値は保存しない。試行ごとの `identity`、`work_dir`・`stdout_path`・`stderr_path`・`request_path`、`sensitive_paths`・`denied_tools` も写さない。
+
+リストの観測では、`null` は記録していないこと（項目の無い古いサイクルの記録や `roles.json`）、`[]` は記録した結果が空だったことを表す。runner の `BatchResult` は `unprotected_changes`・`checkout_audit` が欠落していれば `[]` で補うため、この 2 項目は元の JSON の `batch` にキーがあるかで区別する。
+
+self-review を復旧した計画（`run_roles.py --recover-from`）では、`cycle-end` の時点で復旧元の出力先にも通常ファイルの `roles.json` があれば、復旧元と復旧側が別のエントリとして入る。復旧元には、担当を起動する前の失敗の診断（`preparation_diagnostic`）や採否を妨げない観測も残る。
+
+これらの値は参考記録であり、`cycle-end` の採否・`next`・run の結果を変えない。
 
 ## 5. 終了コードと `stage`
 
