@@ -31,10 +31,14 @@ class WorkspaceSection(_Strict):
 
 class ProjectSection(_Strict):
     repo: RepoSlug
+    # 上流（fork 元）のリポジトリ。1 件だけ。prepare が clone に upstream という remote を用意して fetch する
+    upstream: RepoSlug | None = None
     path: str | None = None
     verify: str = Field(min_length=1)
     ci_required: bool = True
     release: bool = False
+    # false なら、引数なしの prepare（Dev Container の作成時）はこの登録を準備しない。prepare <name> では準備する
+    auto_prepare: bool = True
     # Dev Container の作成時（python -m tools.workspace prepare）に、clone の root で順に実行する argv
     setup: list[SetupArgv] = Field(default_factory=list[list[str]])
 
@@ -46,6 +50,12 @@ class ProjectSection(_Strict):
         if PurePosixPath(value).is_absolute() or any(part in {"", ".", ".."} for part in value.split("/")):
             raise ValueError("path はワークスペースの root からの、正規化した相対パスにする")
         return value
+
+    @model_validator(mode="after")
+    def _upstream_is_another_repo(self) -> Self:
+        if self.upstream is not None and self.upstream.casefold() == self.repo.casefold():
+            raise ValueError("upstream が repo と同じ（大文字と小文字は区別しない）")
+        return self
 
 
 def workspace_name(repo: str) -> str:
@@ -82,6 +92,8 @@ class Entry:
     rules: Path | None
     # prepare だけが使う。to_json（list・which・show の出力）には出さない
     setup: tuple[tuple[str, ...], ...] = ()
+    upstream: str | None = None
+    auto_prepare: bool = True
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -93,6 +105,10 @@ class Entry:
             "ci_required": self.ci_required,
             "release": self.release,
             "rules": None if self.rules is None else str(self.rules),
+            "upstream": self.upstream,
+            "auto_prepare": self.auto_prepare,
+            # path に Git の checkout があるか。origin の一致と setup の完了は確かめない
+            "cloned": (self.path / ".git").exists(),
         }
 
 
@@ -165,6 +181,8 @@ def load_registry(path: Path | None = None) -> Registry:
                 project.release,
                 rules_dir / f"{name}.md",
                 tuple(tuple(argv) for argv in project.setup),
+                upstream=project.upstream,
+                auto_prepare=project.auto_prepare,
             )
         )
     return Registry(source, tuple(entries))

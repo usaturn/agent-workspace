@@ -1,5 +1,10 @@
 # ワークスペースが扱うリポジトリの一覧。形と既定値は tools/workspace/registry.py に定義する。
 # リポジトリ固有の規則は .agents/projects/<name>.md に置く。
+# [projects.<name>] の任意の項目:
+#   upstream = "owner/repo"  上流（fork 元）のリポジトリ。1 件だけ。prepare が clone に upstream という remote を
+#                            用意して、上流の branch を refs/remotes/upstream/ に fetch する（既定は指定なし）
+#   auto_prepare = false     Dev Container の作成時（引数なしの prepare）には clone・setup しない（既定は true）。
+#                            python -m tools.workspace prepare <name> と名前を指定すれば準備する
 schema_version = 1
 
 [workspace]
