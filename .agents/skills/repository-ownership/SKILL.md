@@ -140,7 +140,9 @@ scan_before_push() (
 
 プロジェクトのリポジトリにあるファイルの変更は、そのリポジトリ（`route_show <name>` の `repo`）に置く。
 
-- **worktree の base:** 登録された clone で fetch したそのリポジトリの `origin/main`。登録された clone 自身では編集しない。worktree のパスは clone の**外**に置く。clone の中に作った worktree は clone の `git status` に出て、一括の `git add` を実行するとそのリポジトリに取り込まれるおそれがある。代わりに、親で ignore されている `.claude/worktrees/` の下に置く。
+- **worktree の base:** `issue-to-pr` の run では「3. Herdr と作業場所」に従って `base_info.py worktree` で base の情報の SHA から作り、下のコマンドはそれ以外の手作業で対象リポジトリの `origin/main` から作るときに使う。
+
+  登録された clone 自身では編集しない。worktree のパスは clone の**外**に置く。clone の中に作った worktree は clone の `git status` に出て、一括の `git add` を実行するとそのリポジトリに取り込まれるおそれがある。代わりに、親で ignore されている `.claude/worktrees/` の下に置く。
 
   ```bash
   # repository-ownership app worktree
@@ -173,14 +175,14 @@ scan_before_push() (
 
 ワークスペースのファイルの作業は、`[workspace]` のリポジトリで行う。
 
-- **worktree の base:** 親の `origin/main`。
+- **worktree の base:** `issue-to-pr` の run では「3. Herdr と作業場所」に従って `base_info.py worktree` で base の情報の SHA から作り、下のコマンドはそれ以外の手作業で親の `origin/main` から作るときに使う。
 
   ```bash
   git fetch origin main
   git worktree add .claude/worktrees/<name> -b <branch> origin/main
   ```
 
-  親の Issue が統合用の branch を指定している場合は、テストの前にその branch を feature branch に merge し、PR の向き先を `main` ではなくその branch にする。
+  親の Issue・`--base` が統合用の branch を指定している場合は、issue-to-pr の base の情報（その branch の SHA）から worktree を作り、PR の向き先をその branch にする。`origin/main` から作って merge しない（`main` にしか無い commit が PR に入るため）。
 
 - **Issue と PR:** `route_of` がワークスペースを返すことを確かめてから、`gh --repo <[workspace] の repo>` を使う。
 

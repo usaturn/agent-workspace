@@ -84,7 +84,7 @@
 > - **実行側の事前確認と 1 回の claim・既存資料の再利用:**
 >   - 親からの選択では claim を取らず、実行側（`issue-to-pr`）が選んだ子の完全 URL と利用者の元オプション（順序・値・相対位置を保持し、未指定のオプションや親選択の自然文を混ぜない）で開始する。直接子 URL を指定した `issue-to-pr` も同じ手順（上記の厳密な先行条件を含む）を使う。
 >   - 実行側は claim 取得・worktree 作成前に最新状態・厳密な先行条件・権限・rulesets/workflow 制約を再確認し、`planning-parallel-issues` の `github-operations.md` に従って一意の空 commit と固定 ref の新規作成で claim を 1 回だけ取得し、保存した自分の SHA を保持・照合する。選択後の競合・先行条件未達・他者 claim・失権・権限不明（判断不能な `403`/`404` 等）・明示承認待ちがあれば、書き込みや横取り・他者 SHA の削除をせず停止する。
->   - 現状と整合する既存の Spec・Plan・handoff や `planning: ready` は実装を妨げず、再利用してよい（通常着手で事前 4 点公開・復元は要求しない）。既存の worktree を引き継ぐ場合は状態・`HEAD`・差分と `BASE` の整合を確認して再利用する。PR の向き先（`BASE`）は子の「状態と反映」・親・整合する既存資料の指定から決め、無ければ `main` とする（複数指定が食い違う場合は停止して報告する）。統合用 branch なら worktree 作成直後に fetch・merge する。
+>   - 現状と整合する既存の Spec・Plan・handoff や `planning: ready` は実装を妨げず、再利用してよい（通常着手で事前 4 点公開・復元は要求しない）。既存の worktree を引き継ぐ場合は状態・`HEAD`・差分を確認し、claim の前に `base_info.py bind --verify-only` で base を照合してから再利用する。PR の向き先（`BASE`）は `issue-to-pr` の「2. 入力・所有者・競合の確認」の 5 に従い、子の「状態と反映」・親・整合する既存の handoff・利用者の `--base` の指定から決め、無ければ `main` とする。worktree は issue-to-pr の base の情報（`BASE` の SHA）から作る（`--base` で指定してもよい。指定が食い違えば停止する）。
 > - **終端と解放:**
 >   - 通常の終端は指定 `BASE` 宛ての PR 作成（`ci_required = true` の登録先は CI green 確認）。`--merge` が明示され、かつ `BASE` が `main` の場合だけレビュー修正ループの `finish` まで進める（統合用 branch の子には `--merge` を適用せず、PR 作成で終了する）。
 >   - PR 公開と必要 CI 確認後、ループ `finish` 後、または自分の `CLAIM_SHA` を保持した途中停止時に、所有を確認したうえで子へ結果（PR・停止理由・残作業）を記録し、その確認後に自分の保存 SHA に限って claim を解放する（記録を投稿できないときは短い状況コメントの読み戻し確認後に解放し、それも確認できない場合は安全条件を緩めず未解放 ref とローカル記録を報告する。claim 取得前の停止や失権時は子へ書き込まず、他者 SHA を削除しない）。親の snapshot の更新は coordinator に任せる。
