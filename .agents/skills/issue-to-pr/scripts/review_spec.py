@@ -2272,7 +2272,7 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
                     attempt.stop_confirmed = True
         runner_reason = _runner_retention_reason(record, batch)
     cleaned = (
-        implement.remove_attempts(Path(request["request"]["repository"]), batch)
+        implement.remove_attempts(Path(request["request"]["repository"]), batch, request["request"]["revision"])
         if batch is not None
         else implement.CleanupRecord(removed_worktrees=[], retained=[], preserved_commits=[])
     )
