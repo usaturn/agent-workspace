@@ -1,4 +1,4 @@
-"""入力を確認し、雛形から新規リポジトリの初回 commit を作る。"""
+"""初回 commit を検査し、Actions を無効にした新規リポジトリに push する。"""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -188,12 +190,45 @@ def _check_name_collision(inputs: Inputs, workspace_root: Path | None) -> None:
         raise Rejected(f"clone の予定先が既に存在します: {clone}")
 
 
-def _check_remote(inputs: Inputs, gh: GhRunner) -> None:
-    result = gh(["api", f"repos/{OWNER}/{inputs.name}"])
+def _github(
+    gh: GhRunner,
+    stage: str,
+    endpoint: str,
+    *,
+    method: str = "GET",
+    body: dict[str, object] | None = None,
+    allow_not_found: bool = False,
+) -> subprocess.CompletedProcess[str] | None:
+    args = ["api", endpoint] if method == "GET" else ["api", "--method", method, endpoint, "--input", "-"]
+    try:
+        result = gh(args, input_text=None if body is None else json.dumps(body))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise StageFailed(stage, f"GitHub API を実行できませんでした: {method} {endpoint}") from exc
     if result.returncode == 0:
+        return result
+    if allow_not_found and re.search(r"^gh: (?:HTTP 404\s*$|.*\(HTTP 404\)\s*$)", result.stderr, re.MULTILINE):
+        return None
+    raise StageFailed(stage, f"GitHub API が失敗しました: {method} {endpoint}")
+
+
+def _json_object(value: object) -> dict[str, object] | None:
+    # JSON オブジェクトのキーは文字列に限られる。
+    return cast("dict[str, object]", value) if isinstance(value, dict) else None
+
+
+def _response_object(result: subprocess.CompletedProcess[str] | None, stage: str) -> dict[str, object]:
+    try:
+        payload = None if result is None else _json_object(json.loads(result.stdout))
+    except ValueError as exc:
+        raise StageFailed(stage, "GitHub API の応答を読み取れません") from exc
+    if payload is None:
+        raise StageFailed(stage, "GitHub API の応答が JSON オブジェクトではありません")
+    return payload
+
+
+def _check_remote(inputs: Inputs, gh: GhRunner) -> None:
+    if _github(gh, "check", f"repos/{OWNER}/{inputs.name}", allow_not_found=True) is not None:
         raise Rejected("GitHub に同名のリポジトリが既にあります")
-    if not re.search(r"\bHTTP 404\b", result.stderr):
-        raise StageFailed("check", "GitHub に同名のリポジトリがないことを確認できません")
 
 
 def _render(data: bytes, values: dict[str, str]) -> bytes:
@@ -268,35 +303,54 @@ def _check_generated(build: Path, verify: str) -> list[str]:
     return required
 
 
-def _run_local(argv: Sequence[str], cwd: Path, env: dict[str, str], stage: str) -> str:
+def _run_local_result(
+    argv: Sequence[str], cwd: Path, env: dict[str, str], stage: str, *, timeout: int = 120
+) -> subprocess.CompletedProcess[bytes]:
     try:
-        result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=120)
+        return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise StageFailed(stage, f"{argv[0]} を実行できませんでした: {cwd}") from exc
+
+
+def _checked_stdout(result: subprocess.CompletedProcess[bytes], cwd: Path, stage: str) -> bytes:
     if result.returncode:
-        raise StageFailed(stage, f"{argv[0]} が失敗しました（終了コード {result.returncode}）: {cwd}")
+        raise StageFailed(stage, f"{result.args[0]} が失敗しました（終了コード {result.returncode}）: {cwd}")
     return result.stdout
 
 
-def _local_env(work_dir: Path) -> dict[str, str]:
+def _run_local(argv: Sequence[str], cwd: Path, env: dict[str, str], stage: str) -> str:
+    return _checked_stdout(_run_local_result(argv, cwd, env, stage), cwd, stage).decode("utf-8", errors="replace")
+
+
+def _local_env(work_dir: Path, stage: str = "commit") -> dict[str, str]:
     env = os.environ.copy()
     # 呼び出し元の Git の index や作業ツリーを変更しない。作者の設定は引き継ぐ。
-    for name in _run_local(["git", "rev-parse", "--local-env-vars"], work_dir, env, "commit").splitlines():
+    for name in _run_local(["git", "rev-parse", "--local-env-vars"], work_dir, env, stage).splitlines():
         env.pop(name, None)
     return env
 
 
-def _git(repo: Path, env: dict[str, str], *args: str) -> str:
-    return _run_local(["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", *args], repo, env, "commit")
+def _git_result(repo: Path, env: dict[str, str], *args: str, stage: str) -> subprocess.CompletedProcess[bytes]:
+    return _run_local_result(
+        ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", *args], repo, env, stage
+    )
 
 
-def _root_head(repo: Path, env: dict[str, str]) -> str:
+def _git_bytes(repo: Path, env: dict[str, str], *args: str, stage: str) -> bytes:
+    return _checked_stdout(_git_result(repo, env, *args, stage=stage), repo, stage)
+
+
+def _git(repo: Path, env: dict[str, str], *args: str, stage: str = "commit") -> str:
+    return _git_bytes(repo, env, *args, stage=stage).decode("utf-8", errors="replace")
+
+
+def _root_head(repo: Path, env: dict[str, str], *, stage: str = "commit") -> str:
     if repo.is_symlink() or not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
-        raise StageFailed("commit", f"生成した Git リポジトリがありません: {repo}")
-    head = _git(repo, env, "rev-parse", "--verify", "HEAD^{commit}").strip()
-    headers = _git(repo, env, "cat-file", "commit", head).partition("\n\n")[0]
+        raise StageFailed(stage, f"生成した Git リポジトリがありません: {repo}")
+    head = _git(repo, env, "rev-parse", "--verify", "HEAD^{commit}", stage=stage).strip()
+    headers = _git(repo, env, "cat-file", "commit", head, stage=stage).partition("\n\n")[0]
     if any(line.startswith("parent ") for line in headers.splitlines()):
-        raise StageFailed("commit", "HEAD が root commit ではありません")
+        raise StageFailed(stage, "HEAD が root commit ではありません")
     return head
 
 
@@ -347,6 +401,293 @@ def _prepare_commit(work_dir: Path, state: State, layers: Sequence[tuple[Path, P
         save_state(work_dir, state)
     except OSError as exc:
         raise StageFailed("commit", f"初回 commit を確定できません: {repo}") from exc
+
+
+def _finding_paths(stdout: bytes, paths: dict[str, str]) -> list[str]:
+    try:
+        findings: object = json.loads(stdout)
+    except ValueError:
+        return []
+    if not isinstance(findings, list):
+        return []
+    originals: set[str] = set()
+    for finding in cast("list[object]", findings):
+        fields = _json_object(finding)
+        file = fields.get("File") if fields is not None else None
+        if isinstance(file, str) and (original := paths.get(Path(file).name)) is not None:
+            originals.add(original)
+    return sorted(originals)
+
+
+def _export_blobs(repo: Path, commit: str, env: dict[str, str], dest: Path) -> dict[str, str]:
+    *entries, end = _git_bytes(repo, env, "ls-tree", "-r", "-z", commit, stage="scan").split(b"\0")
+    if end:
+        raise StageFailed("scan", "初回 commit の tree を読み取れません")
+    paths: dict[str, str] = {}
+    for index, entry in enumerate(entries, 1):
+        meta, sep, path = entry.partition(b"\t")
+        original = path.decode("utf-8", errors="backslashreplace")
+        mode, kind, sha = meta.split(b" ", 2)
+        if not sep or mode not in {b"100644", b"100755", b"120000"} or kind != b"blob":
+            raise StageFailed("scan", f"検査できない tree の項目があります: {original}")
+        if b".gitleaksignore" in path.split(b"/"):
+            raise StageFailed("scan", f"初回 commit に .gitleaksignore を含められません: {original}")
+        data = _git_bytes(repo, env, "cat-file", "blob", sha.decode("ascii"), stage="scan")
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise StageFailed("scan", f"UTF-8 として読めないファイルがあります: {original}") from exc
+        if b"\0" in data:
+            raise StageFailed("scan", f"NUL を含むファイルがあります: {original}")
+        filename = f"blob-{index:06d}"
+        (dest / filename).write_bytes(data)
+        paths[filename] = original
+    if sum(1 for _ in dest.iterdir()) != len(entries):
+        raise StageFailed("scan", "tree と検査対象のファイル数が一致しません")
+    return paths
+
+
+def scan_commit(repo: Path, commit: str) -> None:
+    env = _local_env(repo, "scan")
+    env.pop("GITLEAKS_CONFIG", None)
+    env.pop("GITLEAKS_CONFIG_TOML", None)
+    try:
+        with tempfile.TemporaryDirectory(prefix="repo-create-scan-") as tmp:
+            root = Path(tmp)
+            blobs = root / "blobs"
+            blobs.mkdir()
+            paths = _export_blobs(repo, commit, env, blobs)
+            config = root / "config.toml"
+            config.write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+            ignore = root / ".gitleaksignore"
+            ignore.touch()
+            result = _run_local_result(
+                [
+                    "gitleaks",
+                    "dir",
+                    blobs.name,
+                    "--redact",
+                    "--no-banner",
+                    "--ignore-gitleaks-allow",
+                    "--gitleaks-ignore-path",
+                    str(ignore),
+                    "--config",
+                    str(config),
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    "-",
+                ],
+                root,
+                env,
+                "scan",
+                timeout=300,
+            )
+            if result.returncode:
+                # 検出レポートから元のパスだけを取り出し、検出内容やログは返さない。
+                detections = _finding_paths(result.stdout, paths)
+                if detections:
+                    raise StageFailed("scan", f"秘密情報を検出しました: {', '.join(detections)}")
+                raise StageFailed("scan", f"Gitleaks の検査が成功しませんでした（終了コード {result.returncode}）")
+    except (OSError, ValueError) as exc:
+        raise StageFailed("scan", "初回 commit の検査用ファイルを処理できませんでした") from exc
+
+
+def _save_stage(work_dir: Path, state: State, stage: str) -> None:
+    try:
+        save_state(work_dir, state)
+    except OSError as exc:
+        raise StageFailed(stage, f"進行の記録を保存できませんでした: {work_dir / 'state.json'}") from exc
+
+
+def _same_name(value: object, name: str) -> bool:
+    return isinstance(value, str) and value.casefold() == name.casefold()
+
+
+def _description(record: CreateRecord) -> str:
+    return f"repo-create:{record.nonce}"
+
+
+def _create_repository(work_dir: Path, state: State, gh: GhRunner, endpoint: str) -> CreateRecord:
+    record = state.create
+    response = None
+    stage = "create"
+    if record is not None:
+        if record.repo_id is not None:
+            if record.html_url is None:
+                raise StageFailed(stage, "作成済みのリポジトリの URL が記録されていません")
+            return record
+        response = _github(gh, stage, endpoint, allow_not_found=True)
+
+    private = state.inputs.visibility == "private"
+    creating = response is None
+    if creating:
+        account = _response_object(_github(gh, stage, "user"), stage)
+        if not _same_name(account.get("login"), OWNER):
+            raise StageFailed(stage, f"gh の認証ユーザーが {OWNER} ではありません")
+        if record is None:
+            record = CreateRecord(attempted_at=datetime.now(UTC).isoformat(), nonce=str(uuid4()))
+            state.create = record
+            _save_stage(work_dir, state, stage)
+        print(
+            f"owner: {OWNER} / 名前: {state.inputs.name} / 公開範囲: {state.inputs.visibility} / Actions: 無効にする",
+            file=sys.stderr,
+        )
+        response = _github(
+            gh,
+            stage,
+            "user/repos",
+            method="POST",
+            body={
+                "name": state.inputs.name,
+                "private": private,
+                "auto_init": False,
+                "description": _description(record),
+            },
+        )
+
+    assert record is not None
+    target = _response_object(response, stage)
+    owner = _json_object(target.get("owner"))
+    if (
+        owner is None
+        or not _same_name(owner.get("login"), OWNER)
+        or (creating and target.get("name") != state.inputs.name)
+        or target.get("private") is not private
+        or target.get("description") != _description(record)
+    ):
+        raise StageFailed(stage, "GitHub のリポジトリが今回の作成内容と一致しません")
+    repo_id, html_url, created_at = (target.get(key) for key in ("id", "html_url", "created_at"))
+    if type(repo_id) is not int or not isinstance(html_url, str) or not isinstance(created_at, str):
+        raise StageFailed(stage, "GitHub の応答にリポジトリの ID、URL、作成時刻がそろっていません")
+    record.repo_id = repo_id
+    record.html_url = html_url
+    record.created_at = created_at
+    _save_stage(work_dir, state, stage)
+    return record
+
+
+def confirm_target(state: State, gh: GhRunner, *, stage: str) -> dict[str, object]:
+    slug = f"{OWNER}/{state.inputs.name}"
+    payload = _response_object(_github(gh, stage, f"repos/{slug}"), stage)
+    repo_id = payload.get("id")
+    if (
+        state.create is None
+        or type(repo_id) is not int
+        or repo_id != state.create.repo_id
+        or not _same_name(payload.get("full_name"), slug)
+    ):
+        raise StageFailed(stage, "GitHub の操作先が記録したリポジトリと一致しません")
+    return payload
+
+
+def _disable_actions(work_dir: Path, state: State, gh: GhRunner, endpoint: str) -> None:
+    stage = "actions"
+    permissions = f"{endpoint}/actions/permissions"
+    confirm_target(state, gh, stage=stage)
+    _github(gh, stage, permissions, method="PUT", body={"enabled": False})
+    payload = _response_object(_github(gh, stage, permissions), stage)
+    if payload.get("enabled") is not False:
+        raise StageFailed(stage, "Actions が無効になったことを確認できません")
+    state.actions_disabled = True
+    _save_stage(work_dir, state, stage)
+
+
+def _check_push_url(repo: Path, env: dict[str, str], url: str) -> None:
+    config = _git_result(
+        repo, env, "config", "--null", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$", stage="push"
+    )
+    if config.returncode == 1 and not config.stdout:
+        entries: list[bytes] = []
+    else:
+        entries = _checked_stdout(config, repo, "push").split(b"\0")[:-1]
+    for entry in entries:
+        _, sep, value = entry.partition(b"\n")
+        if not sep or url.startswith(os.fsdecode(value)):
+            raise StageFailed("push", "Git の URL 書き換えが push 先に適用されます")
+    if url in _git(repo, env, "remote", stage="push").splitlines():
+        raise StageFailed("push", "push 先 URL が設定済みの Git remote 名と競合しています")
+
+
+def _git_transport(repo: Path, env: dict[str, str], url: str, *args: str) -> str:
+    config = ["-c", "http.followRedirects=false"]
+    if url.startswith(("https://", "http://")):
+        # URL 別の設定は共通設定より優先されるため、接続先についても明示する。
+        config.extend(("-c", f"http.{url}.followRedirects=false"))
+    return _git(repo, env, *config, *args, stage="push")
+
+
+def _remote_main(repo: Path, env: dict[str, str], url: str) -> str | None:
+    result = _git_transport(repo, env, url, "ls-remote", "--", url, "refs/heads/main")
+    if not result:
+        return None
+    sha, sep, ref = result.rstrip("\n").partition("\t")
+    if not sep or ref != "refs/heads/main" or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha):
+        raise StageFailed("push", "Git の応答からリモートの main を確認できません")
+    return sha
+
+
+def _push_initial_commit(work_dir: Path, state: State, gh: GhRunner, url: str, commit: str) -> None:
+    stage = "push"
+    repo = work_dir / "repo"
+    env = _local_env(repo, stage)
+    if _root_head(repo, env, stage=stage) != commit or state.scanned != commit:
+        raise StageFailed(stage, "HEAD が検査済みの初回 commit と一致しません")
+    _check_push_url(repo, env, url)
+    remote = _remote_main(repo, env, url)
+    if remote is not None and remote != commit:
+        raise StageFailed(stage, "リモートの main に別の commit があります")
+    confirm_target(state, gh, stage=stage)
+    if remote is None:
+        _git_transport(repo, env, url, "push", "--no-follow-tags", "--", url, f"{commit}:refs/heads/main")
+        if _remote_main(repo, env, url) != commit:
+            raise StageFailed(stage, "リモートの main が検査済みの初回 commit と一致しません")
+    state.pushed = commit
+    _save_stage(work_dir, state, stage)
+
+
+def _run_stages(work_dir: Path, state: State, gh: GhRunner, push_url: str | None) -> dict[str, object]:
+    commit = state.commit
+    assert commit is not None
+    repo = work_dir / "repo"
+    if state.scanned != commit:
+        scan_commit(repo, commit)
+        state.scanned = commit
+        _save_stage(work_dir, state, "scan")
+    slug = f"{OWNER}/{state.inputs.name}"
+    endpoint = f"repos/{slug}"
+    record = _create_repository(work_dir, state, gh, endpoint)
+    if not state.actions_disabled:
+        _disable_actions(work_dir, state, gh, endpoint)
+    if state.pushed is None:
+        _push_initial_commit(
+            work_dir, state, gh, f"https://github.com/{slug}.git" if push_url is None else push_url, commit
+        )
+
+    warnings: list[str] = []
+    if state.completed_at is None:
+        target = confirm_target(state, gh, stage="complete")
+        if target.get("description") == _description(record):
+            try:
+                _github(gh, "complete", endpoint, method="PATCH", body={"description": ""})
+            except StageFailed:
+                warnings.append("作成時の照合値を GitHub の description から消去できませんでした")
+        state.completed_at = datetime.now(UTC).isoformat()
+        _save_stage(work_dir, state, "complete")
+    return {
+        "status": "completed",
+        "repo": slug,
+        "html_url": record.html_url,
+        "visibility": state.inputs.visibility,
+        "actions_enabled": False,
+        "commit": commit,
+        "kind": state.inputs.kind,
+        "verify": state.inputs.verify,
+        "state": str(work_dir / "state.json"),
+        "work_dir": str(work_dir),
+        "work_repo": str(repo),
+        "warnings": warnings,
+    }
 
 
 def _retry_command(inputs: Inputs, work_dir: Path) -> str:
@@ -407,17 +748,18 @@ def execute(
             raise Rejected("進行の記録がない作業領域に repo が既にあります")
         if state is not None and state.inputs != inputs:
             raise Rejected("入力が進行の記録と一致しません")
+        runner = _run_gh if gh is None else gh
         try:
             _check_name_collision(inputs, workspace_root)
             if state is None or state.create is None:
-                _check_remote(inputs, _run_gh if gh is None else gh)
+                _check_remote(inputs, runner)
             if state is None:
                 state = State(inputs=inputs)
                 save_state(work_dir, state)
-        except (WorkspaceError, OSError, subprocess.TimeoutExpired) as exc:
+        except (WorkspaceError, OSError) as exc:
             raise StageFailed("check", f"入力の確認または記録の準備に失敗しました: {exc}") from exc
         _prepare_commit(work_dir, state, layers)
-        raise StageFailed("scan", "not implemented")
+        return 0, _run_stages(work_dir, state, runner, push_url)
     except Rejected as exc:
         return 2, {"status": "rejected", "reason": str(exc)}
     except StageFailed as exc:
