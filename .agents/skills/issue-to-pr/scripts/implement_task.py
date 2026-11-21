@@ -26,6 +26,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Generator, Iterator, Sequence
+from functools import cache
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -49,7 +50,7 @@ from tools.agent_runner.config import validate_config  # noqa: E402
 from tools.agent_runner.diagnostics import valid_preparation_diagnostic  # noqa: E402
 from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.models import Assignment, BatchResult, Identifier  # noqa: E402
-from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
+from tools.agent_runner.workspace import CheckoutAuditError, git_common_dir, require_auditable_checkouts  # noqa: E402
 from tools.agent_runner.worktree_git import (  # noqa: E402
     WINDOW_SECONDS,
     is_race_failure,
@@ -71,6 +72,7 @@ def _load_module(name: str, path: Path) -> Any:
 worktree_isolation: Any = _load_module(
     "issue_to_pr_worktree_isolation", Path(__file__).with_name("worktree_isolation.py")
 )
+agent_tmp: Any = _load_module("issue_to_pr_agent_tmp", ROOT / ".agents/scripts/agent_tmp.py")
 
 DEFAULT_TEMPLATE = ROOT / ".devcontainer/agent-runner.toml"
 WORKFLOW = "issue"
@@ -301,6 +303,7 @@ class RunFile(_Strict):
     assignment: Assignment
     batch: BatchResult
     assessment: Assessment
+    retained_outside_agents_tmp: list[str] | None = None
 
 
 def allowed(path: str, entries: Sequence[str]) -> bool:
@@ -333,8 +336,9 @@ def compose_prompt(request: TaskRequest) -> str:
             "Implement exactly ONE Task of an implementation plan in this runner worktree. Do not rely on any skill "
             "or memory being available: everything you need is in this request.",
             "",
-            "Files you may change (paths relative to the worktree root; an entry ending with '/' is a directory and "
-            "everything below it). Do not create, modify, delete or rename anything else:",
+            "Files you may change inside this worktree (paths relative to its root; an entry ending with '/' is a "
+            "directory and everything below it). Do not create, modify, delete or rename anything else inside the "
+            "worktree. Outside it, follow the runner's scope instructions and listed exceptions:",
             json.dumps(request.allowed_files, ensure_ascii=False),
             "",
             "Commits: you may commit in this worktree (detached HEAD). If you commit, make only linear commits on top "
@@ -359,6 +363,24 @@ def compose_prompt(request: TaskRequest) -> str:
             "",
             request.prompt,
         ]
+    )
+
+
+def implement_write_exceptions(repository: Path) -> tuple[str, ...]:
+    """runner の作業範囲の指示に、worktree 外への書き込みの例外を並べる。"""
+    common = str(git_common_dir(repository))
+    if not _single_line(common):
+        common = json.dumps(common, ensure_ascii=True)[1:-1]  # パスに改行や制御文字があっても例外は 1 行
+    return (
+        "You may keep command logs and investigation output inside a new, unique directory you create with "
+        "mktemp -d under ${TMPDIR:-/tmp}. Report the directory or files in retained_paths. Do not create "
+        "fixed-name files or directories directly under /tmp yourself. If the runtime disallows writes outside "
+        "the worktree, do not create these files; report the results in commands and concerns instead.",
+        f"{common}: only Git's writes to objects and refs and this worktree's own index and HEAD metadata when "
+        "you stage or commit here. Do not push or change other branches or worktrees.",
+        "Tests, static checks and uv may create and use their own caches and temporary directories, including "
+        "uv caches and environments, pytest's base temporary directory (e.g. /tmp/pytest-of-<user>), and Ruff "
+        "and Pyright caches. These tool-managed writes are not subject to the fixed-name restriction above.",
     )
 
 
@@ -559,7 +581,41 @@ def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
         )
 
 
-def summarize(assignment: Assignment, batch: BatchResult, assessment: Assessment) -> dict[str, Any]:
+@cache
+def agents_tmp_root() -> Path | None:
+    """この helper を置くリポジトリの main worktree から、判定に使う root を求める。"""
+    try:
+        main_root: Path = agent_tmp.resolve_main_root(ROOT)
+        return Path(os.path.realpath(main_root / "tmp/agents"))
+    except agent_tmp.AgentTmpError, OSError, subprocess.SubprocessError:
+        return None
+
+
+def retained_outside_agents_tmp(result: TaskResult | None) -> list[str]:
+    """tmp/agents の下にあると確かめられない申告を、元の文字列のまま返す。"""
+    if result is None:
+        return []
+    root = agents_tmp_root()
+    if root is None:
+        return list(result.retained_paths)
+
+    outside: list[str] = []
+    for reported in result.retained_paths:
+        if os.path.isabs(reported):
+            try:
+                resolved = Path(os.path.realpath(reported, strict=os.path.ALLOW_MISSING))
+            except ValueError, OSError:
+                pass
+            else:
+                if resolved != root and resolved.is_relative_to(root):
+                    continue
+        outside.append(reported)
+    return outside
+
+
+def summarize(
+    assignment: Assignment, batch: BatchResult, assessment: Assessment, retained_outside: list[str]
+) -> dict[str, Any]:
     outcome = batch.results[0] if len(batch.results) == 1 else None
     attempts = outcome.attempts if outcome is not None else []
     return {
@@ -596,6 +652,7 @@ def summarize(assignment: Assignment, batch: BatchResult, assessment: Assessment
         "helper_commit": assessment.helper_commit,
         "changed_files": assessment.changed_files,
         "result": assessment.result.model_dump(mode="json") if assessment.result is not None else None,
+        "retained_outside_agents_tmp": retained_outside,
         "outside_changes": batch.outside_changes,
         "unprotected_changes": batch.unprotected_changes,
         "elapsed_seconds": batch.elapsed_seconds,
@@ -667,6 +724,7 @@ def run(
     if task_record_path(output_dir).exists() or task_record_path(output_dir).is_symlink():
         raise TaskInputError("the output directory name is already used by a task record")
     require_auditable_checkouts(repository)
+    write_exceptions = implement_write_exceptions(repository)
     prompt = compose_prompt(request)
     owner = liveness.current_stamp()
     pending = pending_path(output_dir)
@@ -692,6 +750,7 @@ def run(
             output_dir=output_dir,
             adapter_loader=adapter_loader,
             payload_check=is_task_result,
+            write_exceptions=write_exceptions,
         )
     except BaseException:
         stamp = None
@@ -701,15 +760,17 @@ def run(
             pending.unlink(missing_ok=True)
         raise
     assessment = assess(request, batch)
+    retained_outside = retained_outside_agents_tmp(assessment.result)
     record = {
         "request": request.model_dump(mode="json"),
         "assignment": assignment.model_dump(mode="json"),
         "batch": batch.model_dump(mode="json"),
         "assessment": assessment.model_dump(mode="json"),
+        "retained_outside_agents_tmp": retained_outside,
     }
     _write_json_atomic(batch.artifact_dir / "task.json", record)
     pending.unlink(missing_ok=True)
-    summary = summarize(assignment, batch, assessment)
+    summary = summarize(assignment, batch, assessment, retained_outside)
     summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
     return summary
 
@@ -1150,11 +1211,14 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         except subprocess.SubprocessError, OSError:
             # 既存の ref を追記できなくても、試行ごとの片付けと記録は続ける。
             observed = []
+        retained_outside = record.retained_outside_agents_tmp
+        if retained_outside is None:
+            retained_outside = retained_outside_agents_tmp(record.assessment.result)
         cleaned = remove_attempts(repository, record.batch, record.request.revision)
         existing = {item.ref for item in cleaned.preserved_commits}
         added = [item for item in observed if item.ref not in existing]
         cleaned.preserved_commits.extend(added)
-        summary = summarize(record.assignment, record.batch, record.assessment)
+        summary = summarize(record.assignment, record.batch, record.assessment, retained_outside)
         if added:
             summary["sensitive_paths_checked"] = False
         task_record = TaskRecord(

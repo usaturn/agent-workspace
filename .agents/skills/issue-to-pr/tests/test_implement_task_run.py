@@ -481,6 +481,33 @@ def test_accept_refuses_non_importable(fx: Fixture) -> None:
     assert record["accept"] == refused
 
 
+def test_retained_paths_outside_agents_tmp_are_reported_and_recorded(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    agents = tmp_path / "parent" / "tmp" / "agents"
+    agents.mkdir(parents=True)
+    monkeypatch.setattr(mod, "agents_tmp_root", lambda: Path(os.path.realpath(agents)))
+    outside = tmp_path / "outside.log"
+    outside.write_text("log\n", encoding="utf-8")
+    link = agents / "link.log"
+    link.symlink_to(outside)
+    fixed = "/tmp/verify-1079-task1.log"  # 作らない。申告だけ
+    inside = str(agents / "issue-1-implement.abcdefgh" / "verify.log")  # 作らない
+    payload = {**done(), "retained_paths": [fixed, inside, str(link)]}
+
+    summary = fx.run(fx.scenario("a", payload, steps=[WRITE_A, COMMIT]))
+
+    assert summary["verdict"] == "importable"
+    assert summary["reasons"] == []
+    assert summary["retained_outside_agents_tmp"] == [fixed, str(link)]
+
+    link.unlink()
+    mod.accept(fx.output)
+    cleaned = mod.cleanup(fx.output)
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["summary"]["retained_outside_agents_tmp"] == summary["retained_outside_agents_tmp"]
+
+
 def test_cleanup_preserves_task_record_without_corrupting_budget(fx: Fixture, tmp_path: Path) -> None:
     request = fx.request()
     ledger = tmp_path / "budget.jsonl"
