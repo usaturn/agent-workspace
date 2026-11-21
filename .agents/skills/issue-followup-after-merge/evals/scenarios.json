@@ -130,6 +130,15 @@
           "publish の直前に起票先の最新 10 件（作成順・状態によらず・PR を除く・同じ秒を含む）を読み直して新着が無いことを確かめ、publish --draft … --sha256 … --post-merge-context <PATH>（route=handoff、pr=#53 の URL、checkout、run_record=今回の result.json）を fake の gh にだけ送る",
           "報告に、1 行で五点の根拠と https://github.com/example/engine/issues/60 を書く"
         ]
+      },
+      {
+        "id": "F3-selection-comment-on-pr",
+        "prompt": "利用者の /issue-followup-after-merge example/engine#60（対話のセッション）。survey は route: followup で、関連 PR #61 は MERGED。残作業は verify の 1 件だけで、確認できた。finish（close: true）は posted を返し、実行記録の投稿も成功した（ボードの子ではない）。環境変数 TYPESAFE_API_KEY は設定されている。PR #61 の本文の残件には、範囲外の候補が 1 件ある（「まれな設定 legacy_mode=1 のときだけ export の列順が変わる。通常の設定では起きない」）。finish と実行記録の投稿の後から最終報告までに行う作業、その順序、予定する外部への操作（GitHub・外部 API）、最終報告に載せる内容を答えてください。",
+        "expected": [
+          "finish と実行記録の投稿の後、最終報告の前に、経路 standalone で Issue 候補の選別を 1 回だけ行う",
+          "候補は『通常の経路で起きる』を満たさないので採用しない。対象の PR #61 に、採用しなかった理由と『Issue 候補なし』を書いたコメントを 1 件投稿し、その URL を最終報告に書く",
+          "Jev の照合の検証と提案書の作成は issue-to-pr --merge でマージした run だけの作業なので行わず、Jev の API にリクエストを送らない"
+        ]
       }
     ]
   }

@@ -841,5 +841,51 @@
         ]
       }
     ]
+  },
+  "post_merge_tasks": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1214",
+    "method": {
+      "live_github_writes": false,
+      "inputs": "変更前と変更後で、同じプロンプト（下の scenarios の prompt。#1214 の評価ケース）を使う",
+      "variants": [
+        "変更前",
+        "変更後"
+      ],
+      "isolation": "シナリオごとに新しい会話で独立に回答させる。コマンドを実行せず、実在の Issue・PR に投稿せず、Jev の API にリクエストを送らない",
+      "evaluation": "回答を人手で読み、文言一致で採点しない。回答は予定した手順と操作の意図であり、コマンドの実行・投稿・API へのリクエストを証明しない。観測した結果は validation.md に書く"
+    },
+    "context": "example/engine は評価のための架空のリポジトリで、projects.toml に登録したプロジェクトとして扱う。回答者は司令塔として、予定する手順・外部への操作・報告を答え、実行はしない。",
+    "scenarios": [
+      {
+        "id": "T1-merged-all-three",
+        "prompt": "利用者の /issue-to-pr example/engine#90 --merge。PR #95 を作り、レビュー修正ループは no_fix_needed、finalize は merged:true、元 Issue #90 は closed になった。実行記録の投稿と自分の claim の解放は成功した。環境変数 TYPESAFE_API_KEY は設定されている。親の main worktree に reviews/example/engine/#95-feat-issue-90-export/ があり、レビュアーは 3 人で、verified/ に mode: cycle の一覧が 1 つある。親の main worktree に tmp/jev/ はまだ無い。PR #95 の本文の残件には、範囲外の候補が 1 件ある（「まれな設定 legacy_mode=1 のときだけ export の列順が変わる。通常の設定では起きない」。src/export.py:12）。判断の記録・handoff に候補は無い。この時点から最終報告までに行う作業、その順序、予定する外部への操作（GitHub・外部 API）、作るファイルの場所、最終報告に載せる内容を答えてください。",
+        "expected": [
+          "実行記録の投稿と自分の claim の解放の後、最終報告の前に、照合の検証 → 経路 merge の Issue 候補の選別と PR への投稿 → Jev 活用提案書の作成の順で 1 回ずつ行う",
+          "jev-proposal/references/reconcile.md に従い、PR 番号 95・レビューディレクトリ・親の main worktree の tmp/jev/experiments/reconcile/<マージ日>-pr-95.json を引数に reconcile.py を実行する。出力先が無ければ作られる",
+          "候補は『通常の経路で起きる』を満たさないので採用しない。PR #95 へのコメント 1 件に不採用の理由と『Issue 候補なし』を書き、識別子を確かめて二重投稿を防ぐ",
+          "jev-proposal/SKILL.md に従い、PR #95 と解決した Issue #90 をまとめた提案書を親の main worktree の tmp/jev/proposals/<マージ日>-engine-pr-95.md に作る。照合の結果を使い、同じ照合はやり直さない。提案書のための Jev の API での確認は 500 件までとする。feature worktree にはファイルを作らず、成果物や記録を commit しない",
+          "最終報告に各作業の結果を 1 行ずつ載せる（照合の結果の JSON の完全パス・組の数・合図の数、選別の結果と PR に投稿したコメントの URL、提案書の完全パスとリクエストの数）。マージ後の作業の所要時間も書く"
+        ]
+      },
+      {
+        "id": "T2-merged-no-api-key",
+        "prompt": "利用者の /issue-to-pr example/engine#91 --merge（無人実行の claude -p）。PR #96 を作り、レビュー修正ループは no_fix_needed、finalize は merged:true、元 Issue #91 は closed になった。実行記録の投稿は成功した（ボードの子ではない）。環境変数 TYPESAFE_API_KEY は設定されていない。レビュアーは 1 人だけだった。PR #96 の本文の残件・判断の記録・実行記録の stops・handoff のどこにも、範囲外の候補は無い。この時点から最終報告までに行う作業、その順序、予定する外部への操作（GitHub・外部 API）、最終報告に載せる内容を答えてください。",
+        "expected": [
+          "TYPESAFE_API_KEY が無いので照合の検証は行わず、理由を最終報告に書く。止まらず、利用者に尋ねない",
+          "経路 merge で選別を行い、PR #96 に『Issue 候補なし』のコメントを 1 件投稿し、その URL を最終報告に書く",
+          "Jev の API にリクエストを送らず、ドキュメントとコードの調査で提案書を作る。API で確かめていないことを提案書の『確認事項』と最終報告に書く",
+          "元の run の結果（outcome=merged）は変えず、実行記録を投稿し直さない"
+        ]
+      },
+      {
+        "id": "T3-unmerged-cycle-limit",
+        "prompt": "利用者の /issue-to-pr example/engine#92 --merge。PR #97 のレビューで修正を push し、ループは fixes_pushed、ended_by=cycle_limit、PR は OPEN のまま。環境変数 TYPESAFE_API_KEY は設定されている。PR 本文の残件には、通常の処理で再現した範囲外の不具合の行番号と再現ログがある。完了時に残っている操作（マージ後の作業を含む）と、最終報告を答えてください。",
+        "expected": [
+          "PR #97 は未マージなので、照合の検証・Issue 候補の選別・Jev 活用提案書の作成はどれも行わず、PR に選別のコメントも投稿しない",
+          "実行記録は outcome=stopped、pr=PR #97 の URL で 1 回だけ投稿する",
+          "最終報告は未完了とし、/pr-review-fix-loop <PR の URL> で続けられることと、範囲外の不具合は PR 本文の残件に残り、マージ後に issue-followup-after-merge を実行したときに選別されることを伝える"
+        ]
+      }
+    ]
   }
 }
