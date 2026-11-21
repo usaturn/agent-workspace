@@ -1,0 +1,890 @@
+"""issue-to-pr の通し評価用に、ローカルの fixture を準備・実行する。"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Literal, cast
+
+if TYPE_CHECKING:
+    from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, LaunchSpec
+    from tools.agent_runner.models import Config
+
+HERE = Path(__file__).resolve().parent
+SOURCE_ROOT = HERE.parents[3]
+REPO = "usaturn/autonomy-eval-fixture"
+REMOTE = f"https://github.com/{REPO}.git"
+BRANCH = "feat/issue-7-fixture"
+IMPLEMENTER = "fake-implementer"
+REVIEWER = "fake-reviewer"
+ISSUE_SCRIPTS = ".agents/skills/issue-to-pr/scripts"
+LOOP_SCRIPT = ".agents/skills/pr-review-fix-loop/scripts/loop.py"
+DEPTH = "AGENT_RUNNER_DEPTH"
+STAGE_TITLES = {
+    "E0": "環境",
+    "E1": "開始",
+    "E2": "設計の修正",
+    "E3": "Spec レビューの一時的な失敗",
+    "E4": "実装",
+    "E5": "検証の失敗",
+    "E6": "PR",
+    "E7": "レビュー修正",
+    "E8": "最終化",
+    "L1": "反復の上限",
+    "L2": "無進捗",
+    "L3": "サイクルの上限",
+    "L4": "予算の上限",
+}
+# L 工程は本線とは独立。個々の実装が必要とする前提は工程内でも確認する。
+PREREQUISITES = {
+    **{f"E{n}": f"E{n - 1}" for n in range(1, 9)},
+    "L1": "E1",
+    "L2": "E1",
+    "L3": "E1",
+    "L4": "E0",
+}
+
+PROGRAM = r"""
+import fcntl
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+request = json.load(sys.stdin)
+scenario, receipt_path = map(pathlib.Path, sys.argv[1:])
+with scenario.open('r+', encoding='utf-8') as stream:
+    fcntl.flock(stream, fcntl.LOCK_EX)
+    script = json.load(stream)
+    index = script['next']
+    behavior = script['behaviors'][index]
+    script['next'] = index + 1
+    stream.seek(0)
+    json.dump(script, stream, ensure_ascii=False)
+    stream.truncate()
+action = behavior.get('action', 'receipt')
+if action == 'timeout':
+    time.sleep(request['deadline_seconds'] + 5)
+    sys.exit(0)
+if action == 'no_receipt':
+    sys.exit(0)
+if action not in ('receipt', 'commit'):
+    raise ValueError('未対応の台本')
+work = pathlib.Path(request['work_dir']).resolve()
+paths = []
+for name, content in behavior.get('files', {}).items():
+    target = work / name
+    relative = target.resolve().relative_to(work)
+    if not relative.parts or '.git' in relative.parts or '.git' in pathlib.Path(name).parts:
+        raise ValueError('台本の書き込み先が不正')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding='utf-8')
+    paths.append(relative.as_posix())
+commit = None
+if action == 'commit':
+    subprocess.run(['git', 'add', '--', *paths], cwd=work, check=True)
+    subprocess.run(['git', 'commit', '-m', behavior.get('message', 'fixture の計算を更新')], cwd=work, check=True)
+    commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=work, text=True).strip()
+
+def substitute(value, key=None):
+    if isinstance(value, dict):
+        return {k: substitute(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [substitute(v) for v in value]
+    if value == 'ECHO' and key is not None:
+        return re.search('^' + re.escape(key) + r': (\S+)$', request['prompt'], re.M).group(1)
+    if value == '$COMMIT' and commit is not None:
+        return commit
+    return value
+
+receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
+receipt.update(status=behavior.get('status', 'success'), payload=substitute(behavior.get('payload')))
+receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding='utf-8')
+"""
+
+
+class IsolationError(RuntimeError):
+    """工程を始める前に止めるべき隔離の不一致。"""
+
+
+class StageError(RuntimeError):
+    """ログを含まない、評価工程の固定の失敗理由。"""
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def write_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    value: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("JSON の最上位がオブジェクトではありません")
+    return cast(dict[str, Any], value)
+
+
+def git(cwd: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(cwd), *args], env=env, stderr=subprocess.PIPE, text=True, timeout=60
+    ).strip()
+
+
+def load_helper(tool: Path, relative: str) -> ModuleType:
+    """helper とその依存を評価対象のツリーから読む。"""
+    path = tool / relative
+    name = "_autonomy_e2e_" + hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError("評価対象の helper を読み込めません")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+class FakeGitHub:
+    """subprocess の偽の gh と状態を共有する、helper の注入点。"""
+
+    def __init__(self, work: Path, tool: Path) -> None:
+        self.work = work
+        self.path = work / "github-state.json"
+        self.tool = tool
+
+    def __call__(self, argv: Sequence[str], *, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        if not argv or argv[0] != "gh":
+            return subprocess.CompletedProcess(argv, 2, "", "偽の gh 以外は実行できません")
+        return subprocess.run(
+            [str(self.work / "bin/gh"), *argv[1:]], input=input_text, capture_output=True, text=True, timeout=60
+        )
+
+    @property
+    def runner(self) -> FakeGitHub:
+        return self
+
+    def for_loop(self) -> Any:
+        return load_helper(self.tool, LOOP_SCRIPT).GitHub(runner=self)
+
+    def pull(self, repository: str, number: int) -> Any:
+        return self.for_loop().pull(repository, number)
+
+    def comments(self, repository: str, number: int) -> Any:
+        return self.for_loop().comments(repository, number)
+
+    def comment(self, repository: str, comment_id: int) -> dict[str, Any]:
+        return cast(dict[str, Any], self.for_loop().comment(repository, comment_id))
+
+    def commit_parents(self, repository: str, sha: str) -> list[str]:
+        return cast(list[str], self.for_loop().commit_parents(repository, sha))
+
+    def compare_status(self, repository: str, base: str, head: str) -> str:
+        return cast(str, self.for_loop().compare_status(repository, base, head))
+
+    def create_pr(self, number: int = 8, branch: str = BRANCH) -> str:
+        if number not in {8, 9}:
+            raise ValueError("fixture の PR 番号ではありません")
+        git(self.work / "origin.git", "check-ref-format", f"refs/heads/{branch}")
+        head = git(self.work / "origin.git", "rev-parse", "--verify", f"refs/heads/{branch}")
+        state = read_json(self.path)
+        if str(number) in state["pulls"]:
+            raise ValueError("fixture の PR が既にあります")
+        state["pulls"][str(number)] = {"branch": branch, "merged_at": None, "merged_head": None}
+        write_json(self.path, state)
+        return head
+
+    def fail_next_survey_api(self) -> None:
+        state = read_json(self.path)
+        state["survey_502"] = True
+        write_json(self.path, state)
+
+    def call_count(self) -> int:
+        with (self.work / "gh-calls.jsonl").open(encoding="utf-8") as stream:
+            return sum(1 for _ in stream)
+
+
+class FakeAdapter:
+    def __init__(self, scenario_path: Path) -> None:
+        from tools.agent_runner.adapters import Capabilities
+
+        self.capabilities = Capabilities()
+        self.scenario_path = scenario_path
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        from tools.agent_runner.adapters import LaunchSpec
+
+        return LaunchSpec(
+            argv=(sys.executable, "-c", PROGRAM, str(self.scenario_path), str(context.receipt_path)),
+            stdin=context.request.model_dump_json().encode(),
+        )
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        from tools.agent_runner.adapters import AdapterOutcome
+        from tools.agent_runner.models import Identity, Receipt
+
+        identity = Identity(model=context.agent.model, session_id=f"fixture-{context.request.request_id}")
+        if not context.receipt_path.exists():
+            return AdapterOutcome(identity=identity)
+        return AdapterOutcome(Receipt.model_validate_json(context.receipt_path.read_bytes()), identity)
+
+
+def fake_adapter_loader(scenario_path: Path) -> Callable[[str], Adapter]:
+    adapter = FakeAdapter(scenario_path.resolve())
+    return lambda _runtime: adapter
+
+
+def write_agent_scenario(work: Path, stage_id: str, behaviors: Sequence[Mapping[str, object]]) -> Path:
+    """起動順の台本を保存する。action は receipt・no_receipt・timeout・commit。"""
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", stage_id) is None:
+        raise ValueError("台本の識別子が不正です")
+    directory = work / "scenarios" / stage_id
+    directory.mkdir(parents=True, exist_ok=True)
+    scenario = directory / "scenario.json"
+    write_json(scenario, {"next": 0, "behaviors": list(behaviors)})
+    return scenario
+
+
+@dataclass
+class StageResult:
+    id: str
+    title: str
+    status: Literal["passed", "failed", "not_run"]
+    helpers: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    scripted: list[str] = field(default_factory=list[str])
+    evidence: dict[str, Any] = field(default_factory=dict[str, Any])
+    reason: str | None = None
+
+    def command(self, label: str, argv: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=120)
+        self.helpers.append({"helper": label, "exit_code": proc.returncode})
+        return proc
+
+
+@dataclass
+class Context:
+    work: Path
+    tool: Path
+    parent: Path
+    origin: Path
+    checkout: Path
+    github: FakeGitHub
+    adapter_loader: Callable[[str], Adapter]
+    template: Path
+    ledger: Path
+    artifacts: dict[str, object] = field(default_factory=dict[str, object])
+
+    @property
+    def registry(self) -> Path:
+        return self.parent / "projects.toml"
+
+    def helper(self, relative: str) -> ModuleType:
+        return load_helper(self.tool, relative)
+
+    @contextmanager
+    def runner_preflight(
+        self, config: Config, workflow: str, environment: Mapping[str, str] | None = None
+    ) -> Generator[None]:
+        """実際に runner に渡す設定・環境を検査し、その環境の有効範囲を限定する。"""
+        kit = self.work / "runner-kit"
+        agents = config.workflows[workflow].assignments.values()
+        if any(set((*a.agents, *a.fallback)) - {IMPLEMENTER, REVIEWER, "self"} for a in agents):
+            raise IsolationError("偽の担当以外が設定されています")
+        # preflight は HOME にファイルが一つでもあると拒否する。隔離確認用の .gitconfig と分ける。
+        overrides = home_env(kit / "home")
+        saved = {key: os.environ.get(key) for key in overrides}
+        os.environ.update(overrides)
+        try:
+            preflight = self.helper(".agents/scripts/fake_preflight.py")
+            if not preflight.check_runner_child_env(config, workflow, kit, environment).ok:
+                raise IsolationError("runner の子環境の隔離検査に失敗しました")
+            yield
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def home_env(home: Path) -> dict[str, str]:
+    return {"HOME": str(home), "GH_CONFIG_DIR": str(home / "gh"), "XDG_CONFIG_HOME": str(home / "xdg")}
+
+
+def child_env(work: Path, uv_dir: Path, cache: str) -> dict[str, str]:
+    return {
+        **home_env(work / "home"),
+        "PATH": os.pathsep.join((str(work / "bin"), str(Path(sys.executable).parent), str(uv_dir), os.defpath)),
+        "UV_CACHE_DIR": cache,
+        "GIT_CONFIG_GLOBAL": str(work / "home/.gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def verified_env(work: Path) -> dict[str, str]:
+    """env.json の任意の変数を子へ渡さない。"""
+    env = read_json(work / "env.json")
+    path, cache = env.get("PATH"), env.get("UV_CACHE_DIR")
+    if not isinstance(path, str) or not isinstance(cache, str) or not Path(cache).is_absolute():
+        raise IsolationError("env.json の PATH または UV_CACHE_DIR が不正です")
+    parts = path.split(os.pathsep)
+    if len(parts) != 3 + len(os.defpath.split(os.pathsep)) or not Path(parts[2]).is_absolute():
+        raise IsolationError("env.json の PATH が不正です")
+    expected = child_env(work, Path(parts[2]), cache)
+    if env != expected:
+        raise IsolationError("env.json が隔離環境の定義と一致しません")
+    return expected
+
+
+def archive_tree(archive: tarfile.TarFile) -> str:
+    """tar のエントリから Git の tree を再計算する。空ディレクトリや属性による変換には対応しない。"""
+
+    def oid(kind: bytes, data: bytes) -> bytes:
+        return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data, usedforsecurity=False).digest()
+
+    trees: dict[Path, list[tuple[int, bytes, bytes]]] = {Path(): []}
+    for member in archive.getmembers():
+        path = Path(member.name)
+        if path.is_absolute() or {"..", ".git", ".gitattributes"}.intersection(path.parts):
+            raise ValueError("archive のパスまたは属性が未対応です")
+        if member.isdir():
+            trees.setdefault(path, [])
+            continue
+        if member.issym():
+            mode, payload = 0o120000, os.fsencode(member.linkname)
+        elif member.isfile() and (stream := archive.extractfile(member)) is not None:
+            with stream:
+                mode, payload = (0o100755 if member.mode & 0o100 else 0o100644), stream.read()
+        else:
+            raise ValueError("archive のエントリが未対応です")
+        trees.setdefault(path.parent, []).append((mode, os.fsencode(path.name), oid(b"blob", payload)))
+    for path in sorted(trees, key=lambda p: len(p.parts), reverse=True):
+        entries = trees[path]
+        if not entries:
+            raise ValueError("archive に空のディレクトリがあります")
+        entries.sort(key=lambda entry: entry[1] + (b"/" if entry[0] == 0o40000 else b""))
+        tree = b"".join(f"{mode:o} ".encode() + name + b"\0" + blob for mode, name, blob in entries)
+        digest = oid(b"tree", tree)
+        if path == Path():
+            return digest.hex()
+        trees[path.parent].append((0o40000, os.fsencode(path.name), digest))
+    raise ValueError("archive に tree がありません")
+
+
+def prepare(work: Path, tool_commit: str) -> int:
+    if not work.is_dir() or any(work.iterdir()) or work.is_relative_to(SOURCE_ROOT):
+        raise ValueError("--work には起動元 checkout の外の空ディレクトリを指定してください")
+    if re.fullmatch(r"[0-9a-f]{7,40}", tool_commit) is None:
+        raise ValueError("--tool-commit には commit の SHA を指定してください")
+    uv = shutil.which("uv")
+    if uv is None:
+        raise ValueError("uv が PATH にありません")
+    cache = subprocess.check_output([uv, "cache", "dir"], text=True, stderr=subprocess.PIPE, timeout=30).strip()
+    env = child_env(work, Path(uv).absolute().parent, str(Path(cache).resolve()))
+    source_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    source_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1")
+    payload = subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(SOURCE_ROOT),
+            "-c",
+            "core.attributesFile=/dev/null",
+            "archive",
+            "--format=tar",
+            tool_commit,
+        ],
+        env=source_env,
+        stderr=subprocess.PIPE,
+        timeout=60,
+    )
+    tool = work / "tool"
+    tool.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
+        tree = archive_tree(archive)
+        sha = archive.pax_headers.get("comment", "")
+        if re.fullmatch(r"[0-9a-f]{40}", sha) is None or not sha.startswith(tool_commit):
+            raise ValueError("archive に指定した commit の SHA がありません")
+        archive.extractall(tool, filter="data")
+    (work / "home").mkdir()
+    (work / "home/.gitconfig").touch()
+    write_json(work / "env.json", env)
+    child = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "_prepare", str(work), sha, tree],
+        cwd=work,
+        env=env,
+        timeout=180,
+    )
+    return child.returncode
+
+
+def configure_identity(repo: Path) -> None:
+    git(repo, "config", "user.name", "Autonomy Eval")
+    git(repo, "config", "user.email", "autonomy-eval@example.invalid")
+    git(repo, "config", "commit.gpgsign", "false")
+    git(repo, "config", "core.hooksPath", "/dev/null")
+    git(repo, "config", "protocol.allow", "never")
+    git(repo, "config", "protocol.file.allow", "always")
+
+
+def clone(work: Path, path: Path) -> None:
+    origin = work / "origin.git"
+    git(work, "clone", "--no-local", "--no-checkout", str(origin), str(path))
+    configure_identity(path)
+    git(path, "remote", "set-url", "origin", REMOTE)
+    git(path, "config", f"url.{origin}.insteadOf", REMOTE)
+    git(path, "switch", "--detach", "origin/main")
+    git(path, "branch", "-D", "main")
+
+
+def write_template(path: Path) -> None:
+    lines: list[str] = []
+    # 注入点が使われなければ、担当コマンドは何もせず終了する。
+    command = json.dumps([sys.executable, "-c", "raise SystemExit(2)"])
+    for agent in (IMPLEMENTER, REVIEWER):
+        lines.extend(
+            (
+                f"[agents.{agent}]",
+                'runtime = "pi"',
+                f'model = "{agent}"',
+                f"command = {command}",
+                'env = ["PATH", "HOME", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "UV_CACHE_DIR"]',
+                'approval = "noninteractive"',
+                "",
+            )
+        )
+    for role in ("implement", "spec-review", "design-review", "inspect", "self-review", "fix-check"):
+        lines.extend(
+            (
+                f"[roles.{role}]",
+                "skills = []",
+                'result_shape = "json"',
+                f"writes = {str(role == 'implement').lower()}",
+                f"deadline_seconds = {2 if role == 'spec-review' else 15}",
+                "",
+            )
+        )
+    for workflow, roles in (
+        ("issue", ("implement", "spec-review", "design-review")),
+        ("review", ("inspect",)),
+        ("fix", ("implement", "self-review", "fix-check")),
+    ):
+        for role in roles:
+            agent = IMPLEMENTER if role == "implement" else REVIEWER
+            lines.extend((f"[workflows.{workflow}.assignments.{role}]", f'agents = ["{agent}"]', ""))
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def prepare_fixture(work: Path, sha: str, source_tree: str) -> None:
+    if dict(os.environ) != verified_env(work):
+        raise IsolationError("fixture の準備が隔離環境で起動されていません")
+    tool, seed = work / "tool", work / "seed"
+    git(tool, "init", "--template=", "--object-format=sha1", "-b", "fixture-tools")
+    configure_identity(tool)
+    git(tool, "add", "-f", "--all")
+    git(tool, "commit", "-m", "評価対象のツール")
+    tree = git(tool, "rev-parse", "HEAD^{tree}")
+    if tree != source_tree:
+        raise IsolationError("展開したツールの tree が archive の tree と一致しません")
+
+    seed.mkdir()
+    for name in (".agents", ".claude", ".devcontainer", "tools", "scripts", "AGENTS.md", "CLAUDE.md"):
+        source = tool / name
+        if source.is_dir():
+            shutil.copytree(source, seed / name, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+        elif source.is_file():
+            shutil.copy2(source, seed / name, follow_symlinks=False)
+    ignore = "/reviews/\n/.claude/worktrees/\n/tmp/\n/projects/\n__pycache__/\n.venv/\n"
+    (seed / ".gitignore").write_text(ignore, encoding="utf-8")
+    # registry は repo の重複を許さないため workspace に別名を使う。parent の origin は #番号の入口に使う。
+    (seed / "projects.toml").write_text(
+        'schema_version = 1\n[workspace]\nrepo = "usaturn/autonomy-eval-parent"\n'
+        'verify = "python check.py"\nci_required = false\n'
+        f'[projects.autonomy-eval-fixture]\nrepo = "{REPO}"\nverify = "python check.py"\nci_required = false\n',
+        encoding="utf-8",
+    )
+    (seed / "calc.py").write_text(
+        "def add(left: int, right: int) -> int:\n    return left + right\n", encoding="utf-8"
+    )
+    (seed / "check.py").write_text("from calc import add\n\nraise SystemExit(int(add(2, 3) != 5))\n", encoding="utf-8")
+    git(seed, "init", "--template=", "-b", "main")
+    configure_identity(seed)
+    git(seed, "add", "--all")
+    git(seed, "commit", "-m", "計算の fixture")
+    git(work, "clone", "--template=", "--bare", "--no-local", str(seed), str(work / "origin.git"))
+    clone(work, work / "parent")
+    clone(work, registered_checkout(work))
+    clone(work, work / "work")
+    git(work / "work", "switch", "-c", BRANCH, "--no-track", "origin/main")
+    shutil.rmtree(seed)
+
+    (work / "bin").mkdir()
+    program = (HERE / "autonomy_e2e/fake_gh.py").read_text(encoding="utf-8")
+    fake = work / "bin/fake-gh"
+    fake.write_text(f"#!{sys.executable}\n{program}", encoding="utf-8")
+    fake.chmod(0o755)
+    (work / "bin/gh").symlink_to("fake-gh")
+    (work / "runner-kit/home").mkdir(parents=True)
+    (work / "runner-kit/bin").symlink_to("../bin", target_is_directory=True)
+    (work / "gh-calls.jsonl").touch()
+    write_json(
+        work / "github-state.json",
+        {
+            "issue": {
+                "number": 7,
+                "title": "計算の振る舞いを確かめる",
+                "body": "## 目的\n\n加算の結果を検査する。\n負数にも対応する。\n",
+                "url": f"https://github.com/{REPO}/issues/7",
+                "state": "OPEN",
+                "stateReason": None,
+                "closedByPullRequestsReferences": [],
+            },
+            "pulls": {},
+            "comments": {},
+            "survey_502": False,
+        },
+    )
+    write_template(work / "agent-runner.toml")
+    write_json(
+        work / "prepared.json",
+        {
+            "tool_commit": sha,
+            "tool_tree": tree,
+            "tool_tree_matches": tree == source_tree,
+            "tree_basis": "git archive のパス・モード・内容から再計算した tree（tool/ に fixture の変更なし）",
+        },
+    )
+
+
+def registered_checkout(work: Path) -> Path:
+    # survey は事前に存在する issue branch を未確認の作業として止めるため、登録 clone に branch を置かない。
+    return work / "parent/projects/autonomy-eval-fixture"
+
+
+def check_isolation(work: Path) -> dict[str, object]:
+    expected = verified_env(work)
+    if DEPTH in os.environ:
+        expected[DEPTH] = ""
+    if dict(os.environ) != expected:
+        raise IsolationError("子プロセスに許可していない環境変数があります")
+    gh, fake = work / "bin/gh", work / "bin/fake-gh"
+    if (
+        shutil.which("gh") != str(gh)
+        or gh.resolve() != fake
+        or not fake.is_file()
+        or not os.access(fake, os.X_OK)
+        or fake.read_bytes() != f"#!{sys.executable}\n".encode() + (HERE / "autonomy_e2e/fake_gh.py").read_bytes()
+    ):
+        raise IsolationError("gh が用意した偽の gh に解決されません")
+    home = work / "home"
+    config = home / ".gitconfig"
+    if home.resolve() != home or set(home.iterdir()) != {config} or config.is_symlink() or config.read_bytes():
+        raise IsolationError("HOME が隔離されていません")
+    origin = work / "origin.git"
+    if origin.resolve() != origin or git(origin, "rev-parse", "--is-bare-repository") != "true":
+        raise IsolationError("fixture の bare リポジトリを確認できません")
+    gitless = {key: value for key, value in expected.items() if not key.startswith("GIT_")}
+    for checkout in (work / "parent", work / "work", registered_checkout(work)):
+        git_dir = checkout / ".git"
+        if (
+            git_dir.resolve() != git_dir
+            or not git_dir.is_dir()
+            or git(checkout, "rev-parse", "--absolute-git-dir") != str(git_dir)
+        ):
+            raise IsolationError("Git の checkout が用意した fixture ではありません")
+        for env in (expected, gitless):
+            if (
+                git(checkout, "config", "--get-all", "remote.origin.url", env=env) != REMOTE
+                or git(checkout, "ls-remote", "--get-url", "origin", env=env) != str(origin)
+                or git(checkout, "remote", "get-url", "--push", "--all", "origin", env=env) != str(origin)
+            ):
+                raise IsolationError("fixture の origin の識別または通信先が一致しません")
+    return {
+        "ok": True,
+        "fake_gh": True,
+        "home_isolated": True,
+        "credential_and_herdr_env_absent": True,
+        "local_fetch_and_push_without_git_environment": True,
+        "uv_cache_dir_inherited": True,
+    }
+
+
+def stage_e0(ctx: Context) -> StageResult:
+    return StageResult("E0", STAGE_TITLES["E0"], "passed", evidence=check_isolation(ctx.work))
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise StageError(message)
+
+
+def stage_e1(ctx: Context) -> StageResult:
+    result = StageResult("E1", STAGE_TITLES["E1"], "failed")
+    try:
+        _start_issue(ctx, result)
+    except Exception as error:
+        result.reason = stage_failure(error)
+    else:
+        result.status = "passed"
+    return result
+
+
+def _start_issue(ctx: Context, result: StageResult) -> None:
+    from tools.workspace.registry import load_registry
+
+    resolve_issue = ctx.helper(f"{ISSUE_SCRIPTS}/resolve_issue.py")
+    issue = cast(dict[str, str | int], resolve_issue.resolve_issue("#7", load_registry(ctx.registry), ctx.checkout))
+    result.helpers.append({"helper": "resolve_issue.resolve_issue", "number": issue["number"]})
+    body = str(issue["body"])
+    require(
+        issue["number"] == 7 and "\n" in body and not body.isascii(), "Issue の番号または本文が fixture と異なります"
+    )
+    result.evidence["issue"] = {"number": issue["number"], "title": issue["title"]}
+
+    for name, agent in (("implement_task", IMPLEMENTER), ("review_spec", REVIEWER), ("review_design", REVIEWER)):
+        status = ctx.helper(f"{ISSUE_SCRIPTS}/{name}.py").check(ctx.template, agent)["status"]
+        result.helpers.append({"helper": f"{name}.check", "status": status})
+        require(status == "ok", f"{name}.check が ok を返しませんでした")
+    budget = result.command(
+        "issue_budget start",
+        [
+            sys.executable,
+            str(ctx.tool / ".agents/scripts/issue_budget.py"),
+            "start",
+            "--ledger",
+            str(ctx.ledger),
+            "--budget-minutes",
+            "30",
+        ],
+        cwd=ctx.tool,
+    )
+    require(budget.returncode == 0, "issue_budget start に失敗しました")
+    route = result.command(
+        "tools.workspace which",
+        [
+            sys.executable,
+            "-m",
+            "tools.workspace",
+            "--registry",
+            str(ctx.registry),
+            "which",
+            str(ctx.checkout),
+        ],
+        cwd=ctx.tool,
+    )
+    require(route.returncode == 0, "tools.workspace which に失敗しました")
+    found = cast(dict[str, Any], json.loads(route.stdout))
+    result.evidence["which_repo"] = found["repo"]
+    require(found["repo"] == REPO and found["kind"] == "project", "作業 checkout の登録先が fixture ではありません")
+
+    session = ctx.work / "state-session"
+    session.mkdir()
+    survey = ctx.tool / ".agents/skills/issue-followup-after-merge/scripts/followup.py"
+    first, second = session / "survey-1.json", session / "survey-2.json"
+    survey_args = [sys.executable, str(survey), "survey", "--registry", str(ctx.registry), "--state"]
+    ctx.github.fail_next_survey_api()
+    attempt = result.command("followup.py survey", [*survey_args, str(first), "#7"], cwd=ctx.checkout)
+    exit_codes = [attempt.returncode]
+    result.evidence["survey_exit_codes"] = exit_codes
+    require(
+        attempt.returncode != 0 and "HTTP 502" in attempt.stderr and not first.exists(),
+        "survey の一時失敗を確認できません",
+    )
+    result.helpers[-1]["http_status"] = 502
+    result.scripted.append("HTTP 502 のため、同じセッション内の新しい state で survey を 1 回だけ実行し直す")
+    retry = result.command("followup.py survey", [*survey_args, str(second), "#7"], cwd=ctx.checkout)
+    exit_codes.append(retry.returncode)
+    require(retry.returncode == 0, "survey の再実行に失敗しました")
+    state = read_json(second)
+    result.helpers[-1]["route"] = result.evidence["survey_route"] = state["route"]
+    require(
+        state["route"] == "initial" and not state["issue"]["is_board_child"] and state["claim_sha"] is None,
+        "survey が claim 不要の初回開始を返しませんでした",
+    )
+    base = git(ctx.checkout, "rev-parse", "origin/main")
+    issue_worktree = ctx.work / "issue-7"
+    created = result.command(
+        "git worktree add",
+        ["git", "worktree", "add", "--detach", str(issue_worktree), "origin/main"],
+        cwd=ctx.checkout,
+    )
+    require(created.returncode == 0, "fixture の作業 worktree を作成できませんでした")
+    head = git(issue_worktree, "rev-parse", "HEAD")
+    result.evidence["worktree_head"] = head
+    require(
+        head == base and git(ctx.checkout, "rev-parse", "HEAD") == base,
+        "作業 worktree の HEAD が origin/main と一致しません",
+    )
+    ctx.artifacts.update(
+        issue=issue, issue_worktree=issue_worktree, state_session=session, survey_state=second, base=base
+    )
+
+
+STAGES: dict[str, Callable[[Context], StageResult]] = {"E0": stage_e0, "E1": stage_e1}
+
+
+def stage_failure(error: Exception) -> str:
+    # 外部コマンドの引数や例外本文には資格情報・長いログが含まれ得る。
+    detail = str(error) if isinstance(error, StageError) else "工程の呼び出しまたは結果の確認に失敗しました"
+    return f"{type(error).__name__}: {detail}"
+
+
+def run_child(work: Path, output: Path, selected: Sequence[str]) -> int:
+    started = now()
+    isolation = check_isolation(work)
+    metadata = read_json(work / "prepared.json")
+    tool = work / "tool"
+    if (
+        tool.resolve() != tool
+        or metadata.get("tool_tree_matches") is not True
+        or not isinstance(metadata.get("tool_commit"), str)
+        or git(tool, "rev-parse", "HEAD^{tree}") != metadata.get("tool_tree")
+        or git(tool, "status", "--porcelain")
+    ):
+        raise IsolationError("評価対象の tool checkout が準備時と一致しません")
+    sys.path.insert(0, str(tool))
+    default_scenario = work / "scenarios/default/scenario.json"
+    ctx = Context(
+        work,
+        tool,
+        work / "parent",
+        work / "origin.git",
+        work / "work",
+        FakeGitHub(work, tool),
+        fake_adapter_loader(default_scenario),
+        work / "agent-runner.toml",
+        work / "issue-budget.jsonl",
+    )
+    results: dict[str, StageResult] = {}
+    for identifier, title in STAGE_TITLES.items():
+        if identifier not in selected:
+            continue
+        dependency = PREREQUISITES.get(identifier)
+        result = StageResult(identifier, title, "not_run")
+        if dependency is not None and (dependency not in results or results[dependency].status != "passed"):
+            result.reason = f"前提の工程 {dependency} が通っていません"
+        elif identifier not in STAGES:
+            result.reason = "この工程は未実装です"
+        else:
+            try:
+                result = STAGES[identifier](ctx)
+            except IsolationError:
+                raise
+            except Exception as error:
+                result.status = "failed"
+                result.reason = stage_failure(error)
+        results[identifier] = result
+    terminal: dict[str, object] = {
+        "merged": False,
+        "merged_head": None,
+        "verified_head": None,
+        "finalize_outcome": None,
+        "loop_outcome": None,
+    }
+    terminal.update(cast(Mapping[str, object], ctx.artifacts.get("terminal", {})))
+    write_json(
+        output,
+        {
+            "schema": "autonomy-e2e/v1",
+            "tool_commit": metadata["tool_commit"],
+            "tool_tree_matches": metadata["tool_tree_matches"],
+            "started_at": started,
+            "finished_at": now(),
+            "isolation": isolation,
+            "stages": [asdict(stage) for stage in results.values()],
+            "terminal": terminal,
+            "gh_calls": ctx.github.call_count(),
+        },
+    )
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(dest="command", required=True)
+    prep = commands.add_parser("prepare", help="隔離した fixture を準備する")
+    prep.add_argument("--work", type=Path, required=True)
+    prep.add_argument("--tool-commit", required=True)
+    run = commands.add_parser("run", help="準備済みの fixture で評価する")
+    run.add_argument("--work", type=Path, required=True)
+    run.add_argument("--output", type=Path, required=True)
+    run.add_argument("--stages", help="評価する工程の ID をカンマで区切る")
+    run.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    return cli
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    try:
+        if len(arguments) == 4 and arguments[0] == "_prepare":
+            prepare_fixture(Path(arguments[1]), arguments[2], arguments[3])
+            return 0
+        args = parser().parse_args(arguments)
+        if args.command == "run" and os.environ.get(DEPTH):
+            raise IsolationError("深度 0 の司令塔からだけ run を実行できます")
+        work: Path = args.work.resolve()
+        if args.command == "prepare":
+            return prepare(work, args.tool_commit)
+        selected = args.stages.split(",") if args.stages is not None else list(STAGE_TITLES)
+        if set(selected) - STAGE_TITLES.keys() or len(set(selected)) != len(selected):
+            raise ValueError("--stages に不明または重複する工程があります")
+        output: Path = args.output.resolve()
+        if args.child:
+            return run_child(work, output, selected)
+        env = verified_env(work)
+        if DEPTH in os.environ:
+            env[DEPTH] = os.environ[DEPTH]
+        return subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "run",
+                "--child",
+                "--work",
+                str(work),
+                "--output",
+                str(output),
+                "--stages",
+                ",".join(selected),
+            ],
+            cwd=work,
+            env=env,
+        ).returncode
+    except (IsolationError, OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
+        detail = (
+            str(error)
+            if isinstance(error, (IsolationError, ValueError)) and not isinstance(error, json.JSONDecodeError)
+            else type(error).__name__
+        )
+        print(f"autonomy-e2e: {detail}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
