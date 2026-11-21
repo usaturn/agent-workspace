@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -1149,12 +1151,533 @@ def _limit_format_retries(steps: ReviewSteps) -> None:
     require(no_record and launches == 2, "拒否された retry が記録を作ったか、偽の担当を起動しました")
 
 
+@contextmanager
+def task_step(result: StageResult, label: str) -> Generator[dict[str, Any]]:
+    attempt = 1 + sum(item["helper"] == label for item in result.helpers)
+    entry: dict[str, Any] = {"helper": label, "attempt": attempt}
+    result.helpers.append(entry)
+    try:
+        yield entry
+    except Exception:
+        entry["raised"] = True
+        raise
+
+
+def task_command(result: StageResult, label: str, argv: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    with task_step(result, label) as entry:
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=120)
+        entry.update(argv=list(argv), exit_code=proc.returncode)
+    return proc
+
+
+def run_task_stage(
+    ctx: Context,
+    identifier: str,
+    operation: Callable[[Context, StageResult], None],
+    prerequisites: tuple[str, ...] = (),
+) -> StageResult:
+    result = StageResult(identifier, STAGE_TITLES[identifier], "not_run")
+    if not set(prerequisites) <= ctx.artifacts.keys():
+        result.reason = "前の工程から必要な成果が渡されていません"
+        return result
+    try:
+        operation(ctx, result)
+    except Exception as error:
+        if isinstance(error, IsolationError):
+            result.fail_isolation(error)
+        where = "工程の準備"
+        if result.helpers:
+            last = next((entry for entry in reversed(result.helpers) if entry.get("raised")), result.helpers[-1])
+            where = f"{last['helper']}（{last['attempt']} 回目）"
+        result.status = "failed"
+        result.reason = f"{where}: {type(error).__name__}: {str(error)[:500]}"
+    else:
+        result.status = "passed"
+    return result
+
+
+@dataclass
+class BudgetSteps:
+    ctx: Context
+    result: StageResult
+    ledger: Path
+
+    def command(self, verb: str, *args: str) -> subprocess.CompletedProcess[str]:
+        proc = task_command(
+            self.result,
+            f"issue_budget {verb}",
+            [
+                sys.executable,
+                str(self.ctx.tool / ".agents/scripts/issue_budget.py"),
+                verb,
+                "--ledger",
+                str(self.ledger),
+                *args,
+            ],
+            self.ctx.tool,
+        )
+        require(proc.returncode == 0, f"issue_budget {verb} に失敗しました")
+        return proc
+
+    def failure(self, signature: str) -> None:
+        self.command("mark", "--event", "failure", "--failure-class", "reliability", "--signature", signature)
+
+    def show(self, evidence_key: str) -> dict[str, Any]:
+        proc = self.command("show")
+        summary = cast(dict[str, Any], json.loads(proc.stdout))
+        self.result.helpers[-1]["state"] = summary["state"]
+        self.result.evidence[evidence_key] = summary
+        return summary
+
+    def end(self, reason: str, dispatched: Callable[[], int]) -> dict[str, Any]:
+        before = dispatched()
+        self.command("mark", "--event", "end", "--reason", reason)
+        ended = self.show("ended_budget")
+        after = dispatched()
+        self.result.evidence["dispatches_at_end"] = {"before": before, "after": after}
+        require(ended["state"] == "ended" and before == after, "終了の記録または終了後の依頼数が想定と異なります")
+        return ended
+
+
+ADD_TASK = "Task 1: 加算処理を更新する"
+TIMEOUT_TASK = "Task 2: 加算処理と検証範囲を見直す"
+
+
+def new_implement_session(ctx: Context, worktree: Path, branch: str, base: str, spec: Path, task: str) -> Path:
+    agents = ctx.work / "agents"
+    if agents.resolve() != agents:
+        raise IsolationError("実装セッションの保存先が fixture の agents ではありません")
+    agents.mkdir(exist_ok=True)
+    session = Path(tempfile.mkdtemp(prefix="issue-7-implement.", dir=agents))
+    plan = session / "plan.md"
+    plan.write_text(
+        f"# 加算の実装 Plan\n\nSpec: {spec}\n\n## {task}\n\n"
+        "`calc.py` の加算を更新し、`python check.py` で確認する。\n",
+        encoding="utf-8",
+    )
+    write_json(
+        session / "plan.json",
+        {
+            "repository": REPO,
+            "issue": 7,
+            "worktree": str(worktree),
+            "branch": branch,
+            "base": base,
+            "spec": str(spec),
+            "plan": str(plan),
+        },
+    )
+    (session / "progress.md").write_text(f"# SDD ledger — plan: {plan}\n", encoding="utf-8")
+    return session
+
+
+def progress(session: Path, line: str) -> None:
+    with (session / "progress.md").open("a", encoding="utf-8") as stream:
+        stream.write(f"- {line}\n")
+
+
+def isolate_session(ctx: Context, result: StageResult, session: Path, root: Path) -> tuple[Path, str]:
+    proc = task_command(
+        result,
+        "implement_task.isolate",
+        [
+            sys.executable,
+            str(ctx.tool / ISSUE_SCRIPTS / "implement_task.py"),
+            "isolate",
+            "--implement-session",
+            str(session),
+            "--git-root",
+            str(root),
+        ],
+        ctx.tool,
+    )
+    payload = cast(dict[str, Any], json.loads(proc.stdout))
+    result.helpers[-1].update(payload)
+    require(proc.returncode == 0, "採用した SHA と作業 worktree の照合に失敗しました")
+    return Path(payload["worktree"]), cast(str, payload["adopted"])
+
+
+def implementation_response(*, committed: bool = False, incomplete: Sequence[str] = ()) -> dict[str, object]:
+    return {
+        "status": "DONE" if committed else "NEEDS_CONTEXT",
+        "commit": "$COMMIT" if committed else None,
+        "changed_files": ["calc.py"] if committed else [],
+        "commands": [],
+        "concerns": [],
+        "incomplete": list(incomplete),
+        "retained_paths": [],
+    }
+
+
+def calc_edit(operator: Literal["+", "-"]) -> dict[str, object]:
+    content = f"def add(left: int, right: int) -> int:\n    total = left {operator} right\n    return total\n"
+    return {"action": "commit", "files": {"calc.py": content}, "payload": implementation_response(committed=True)}
+
+
+@dataclass
+class ImplementSteps:
+    ctx: Context
+    result: StageResult
+    module: ModuleType
+    session: Path
+    root: Path
+    branch: str
+    config: Config
+    scenario: Path
+
+    @classmethod
+    def setup(
+        cls,
+        ctx: Context,
+        result: StageResult,
+        session: Path,
+        root: Path,
+        branch: str,
+        *behaviors: Mapping[str, object],
+        timeout: bool = False,
+    ) -> ImplementSteps:
+        module = ctx.helper(f"{ISSUE_SCRIPTS}/implement_task.py")
+        config = cast("Config", module.load(ctx.template, IMPLEMENTER))
+        if timeout:
+            config.roles["implement"].deadline_seconds = 3.0
+        scenario = write_agent_scenario(ctx.work, result.id, behaviors)
+        result.evidence.update(implement_session=str(session), scenario=str(scenario))
+        return cls(ctx, result, module, session, root, branch, config, scenario)
+
+    def attempt(
+        self, name: str, task: str, number: int, prompt: str, revision: str, *, verdict: str
+    ) -> dict[str, Any]:
+        worktree, adopted = isolate_session(self.ctx, self.result, self.session, self.root)
+        require(adopted == revision, "依頼の revision が採用した SHA と一致しません")
+        run_dir = self.session / name
+        request_path = self.session / f"{name}.request.json"
+        write_json(
+            request_path,
+            {
+                "repository": str(worktree),
+                "revision": adopted,
+                "branch": self.branch,
+                "task": task,
+                "allowed_files": ["calc.py"],
+                "commit_message": "fixture の計算を更新",
+                "prompt": prompt,
+            },
+        )
+        summary: dict[str, Any] | None = None
+        accepted: dict[str, Any] | None = None
+        try:
+            with task_step(self.result, "implement_task.run") as entry:
+                request = self.module.read_request(request_path)
+                with self.ctx.runner_preflight(self.config, "issue"):
+                    progress(self.session, f"Task {number} dispatched: RUN_DIR {run_dir}")
+                    summary = cast(
+                        dict[str, Any],
+                        self.module.run(
+                            self.config,
+                            request,
+                            run_dir,
+                            adapter_loader=fake_adapter_loader(self.scenario),
+                            pinned=True,
+                        ),
+                    )
+                fields = ("verdict", "reasons", "requested_agent", "actual_agent", "attempts", "recovery", "commit")
+                entry.update({key: summary[key] for key in fields})
+                entry["exit_code"] = self.module.exit_code_for(summary["verdict"])
+                entry["run_dir"] = str(run_dir)
+                write_json(self.session / f"{name}.run.json", summary)
+                require(
+                    summary["verdict"] == verdict
+                    and summary["requested_agent"] == summary["actual_agent"] == IMPLEMENTER
+                    and summary["outside_changes"] == []
+                    and summary["recovery"]["blockers"] == ["pinned"],
+                    f"implement_task.run が安全に {verdict} を返しませんでした",
+                )
+            if verdict == "importable":
+                with task_step(self.result, "implement_task.accept") as entry:
+                    accepted = cast(dict[str, Any], self.module.accept(run_dir))
+                    entry.update(accepted)
+                    require(
+                        accepted["state"] == "accepted"
+                        and accepted["commit"] == summary["commit"]
+                        and accepted["changed_files"] == ["calc.py"]
+                        and git(Path(accepted["worktree"]), "rev-parse", "HEAD") == accepted["commit"],
+                        "偽の担当の commit を作業 worktree に取り込めませんでした",
+                    )
+        finally:
+            if summary is not None:
+                self.cleanup(run_dir, adopted, summary, accepted)
+        assert summary is not None
+        progress(
+            self.session, f"Task {number} {summary['verdict']}: {summary['commit'] or ', '.join(summary['reasons'])}"
+        )
+        return summary
+
+    def cleanup(self, run_dir: Path, revision: str, summary: dict[str, Any], accepted: dict[str, Any] | None) -> None:
+        with task_step(self.result, "implement_task.cleanup") as entry:
+            cleaned = cast(dict[str, Any], self.module.cleanup(run_dir))
+            entry.update(cleaned)
+            record_path = Path(cleaned["task_record"])
+            record = read_json(record_path)
+            require(
+                record_path == run_dir.with_suffix(".record.json")
+                and (accepted is None or record["accept"] == accepted)
+                and record["revision"] == revision
+                and record["summary"]["verdict"] == summary["verdict"]
+                and cleaned["removed_run_dir"] is True
+                and not run_dir.exists()
+                and not cleaned["retained"]
+                and all(attempt["work_dir"] in cleaned["removed_worktrees"] for attempt in summary["attempts"]),
+                "作業領域を片付けて TASK_RECORD を残せませんでした",
+            )
+
+    def recovery(self, number: int, signature: str, detail: str, evidence: Path) -> None:
+        self.result.scripted.append(detail)
+        progress(self.session, f"Task {number} recovery: {signature}: {detail}（根拠: {evidence}）")
+
+
+def stage_e4(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "E4", _implement_fixture, ("spec_path", "issue_worktree", "base"))
+
+
+def _implement_fixture(ctx: Context, result: StageResult) -> None:
+    worktree, base = cast(Path, ctx.artifacts["issue_worktree"]), cast(str, ctx.artifacts["base"])
+    require(git(ctx.checkout, "rev-parse", f"refs/heads/{BRANCH}") == base, "準備時の branch が base と一致しません")
+    # E1 が作った linked worktree を取り込み先にする。準備時の clone は branch を空ける。
+    for cwd, args in ((ctx.checkout, ["--detach", base]), (worktree, [BRANCH])):
+        proc = task_command(result, "git switch", ["git", "switch", *args], cwd)
+        require(proc.returncode == 0, "作業 worktree へ fixture の branch を移せませんでした")
+    session = new_implement_session(ctx, worktree, BRANCH, base, cast(Path, ctx.artifacts["spec_path"]), ADD_TASK)
+    question = "負数も入力に含めるか確認したい。"
+    steps = ImplementSteps.setup(
+        ctx,
+        result,
+        session,
+        ctx.checkout,
+        BRANCH,
+        {"payload": implementation_response(incomplete=[question])},
+        calc_edit("-"),
+    )
+    first = steps.attempt("task-1-attempt-1", ADD_TASK, 1, "`calc.py` の加算処理を更新する。", base, verdict="retry")
+    require(
+        first["recovery"]["retry"] is True
+        and first["result"]["status"] == "NEEDS_CONTEXT"
+        and question in first["result"]["incomplete"],
+        "不足する文脈を足して再依頼できることを確認できません",
+    )
+    signature = "d:implement:needs_context"
+    BudgetSteps(ctx, result, ctx.ledger).failure(signature)
+    steps.recovery(
+        1,
+        signature,
+        "負数も入力に含めると補い、新しい RUN_DIR で同じ担当へ依頼し直す",
+        session / "task-1-attempt-1.run.json",
+    )
+    second = steps.attempt(
+        "task-1-attempt-2",
+        ADD_TASK,
+        1,
+        "`calc.py` の加算処理を更新する。正の整数に加え、負数も入力に含める。",
+        base,
+        verdict="importable",
+    )
+    result.evidence["adopted"] = ctx.artifacts["adopted"] = second["commit"]
+    ctx.artifacts["implement_session"] = session
+
+
+def stage_e5(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "E5", _repair_verification, ("implement_session", "adopted"))
+
+
+def fixture_verify(result: StageResult, worktree: Path, adopted: str) -> dict[str, Any]:
+    head = git(worktree, "rev-parse", "HEAD")
+    require(head == adopted and not git(worktree, "status", "--porcelain"), "検証対象が採用した SHA と一致しません")
+    command = [sys.executable, "check.py"]
+    proc = task_command(result, "fixture check.py", command, worktree)
+    result.helpers[-1]["head"] = head
+    require(not proc.stderr, "check.py が検査結果とは別のエラーを出しました")
+    require(git(worktree, "rev-parse", "HEAD") == head, "検証の実行中に HEAD が変わりました")
+    return {"head": head, "command": command, "exit_code": proc.returncode}
+
+
+def _repair_verification(ctx: Context, result: StageResult) -> None:
+    session, adopted = cast(Path, ctx.artifacts["implement_session"]), cast(str, ctx.artifacts["adopted"])
+    worktree, revision = isolate_session(ctx, result, session, ctx.checkout)
+    require(revision == adopted, "最初の検証対象が E4 で取り込んだ SHA と一致しません")
+    failed = fixture_verify(result, worktree, adopted)
+    result.evidence["failed_verification"] = failed
+    require(failed["exit_code"] == 1, "加算の欠陥で check.py が失敗しませんでした")
+    failed_log = session / "verification-failed.json"
+    write_json(failed_log, failed)
+    signature = "e:check.py:wrong_sum"
+    BudgetSteps(ctx, result, ctx.ledger).failure(signature)
+    steps = ImplementSteps.setup(ctx, result, session, ctx.checkout, BRANCH, calc_edit("+"))
+    steps.recovery(
+        1, signature, "(e): 加算箇所の減算を原因とし、同じ担当へ修正を依頼して同じ検証をやり直す", failed_log
+    )
+    fixed = steps.attempt(
+        "task-1-fix-1",
+        f"{ADD_TASK}（検証の失敗を修正）",
+        1,
+        "`check.py` が 2 + 3 の結果を確認できない。`calc.py` の減算を加算に直す。`check.py` は変更しない。",
+        adopted,
+        verdict="importable",
+    )
+    worktree, revision = isolate_session(ctx, result, session, ctx.checkout)
+    require(revision == fixed["commit"], "修正の検証対象が取り込んだ SHA と一致しません")
+    verified = fixture_verify(result, worktree, revision)
+    result.evidence["verification_retry"] = verified
+    require(verified["exit_code"] == 0, "修正後の check.py が失敗しました")
+    ctx.artifacts.update(adopted=revision, verified=verified, issue_worktree=worktree)
+
+
+def stage_e6(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "E6", _publish_fixture, ("implement_session", "adopted", "verified"))
+
+
+def _publish_fixture(ctx: Context, result: StageResult) -> None:
+    worktree, adopted = isolate_session(ctx, result, cast(Path, ctx.artifacts["implement_session"]), ctx.checkout)
+    verified = cast(dict[str, Any], ctx.artifacts["verified"])
+    require(
+        adopted == ctx.artifacts["adopted"] == verified["head"] and verified["exit_code"] == 0,
+        "採用した SHA と成功した検証の SHA が一致しません",
+    )
+    if git(worktree, "remote", "get-url", "--push", "--all", "origin") != str(ctx.origin):
+        raise IsolationError("PR の push 先が fixture の bare リポジトリではありません")
+    ref = f"refs/heads/{BRANCH}"
+    proc = task_command(result, "git push", ["git", "push", "origin", f"{adopted}:{ref}"], worktree)
+    require(proc.returncode == 0, "fixture の origin への push に失敗しました")
+    pushed_head = git(ctx.origin, "rev-parse", "--verify", ref)
+    result.evidence["pushed_head"] = pushed_head
+    require(pushed_head == adopted, "bare リポジトリの branch が push した SHA と一致しません")
+    with task_step(result, "FakeGitHub.create_pr") as entry:
+        entry["head"] = ctx.github.create_pr(number=8, branch=BRANCH)
+        require(entry["head"] == pushed_head, "PR 作成時の head が push した SHA と一致しません")
+    with task_step(result, "gh pr view") as entry:
+        readback = ctx.github(["gh", "pr", "view", "8", "--repo", REPO, "--json", "number,url,headRefOid"])
+        entry["exit_code"] = readback.returncode
+        require(readback.returncode == 0, "作成した偽の PR を読み取れませんでした")
+        pr = cast(dict[str, Any], json.loads(readback.stdout))
+        entry.update(pr)
+        require(
+            pr["number"] == 8 and pr["headRefOid"] == pushed_head and pr["url"] == f"https://github.com/{REPO}/pull/8",
+            "作成した偽の PR の番号・URL・head が一致しません",
+        )
+    result.evidence["pr"] = pr
+    ctx.artifacts.update(pr={"number": pr["number"], "url": pr["url"]}, issue_worktree=worktree)
+
+
+def stage_l2(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "L2", _limit_no_progress, ("base",))
+
+
+def _limit_no_progress(ctx: Context, result: StageResult) -> None:
+    root, worktree, branch = registered_checkout(ctx.work), ctx.work / "issue-7-timeout", "feat/issue-7-timeout"
+    base = cast(str, ctx.artifacts["base"])
+    proc = task_command(
+        result, "git worktree add", ["git", "worktree", "add", "-b", branch, str(worktree), base], root
+    )
+    require(proc.returncode == 0, "期限切れの評価用に独立した作業 worktree を作れませんでした")
+    spec = write_fixture_spec(ctx, "issue-7-timeout.md", "# 加算の見直し\n\n加算処理と入力の検証範囲を見直す。\n")
+    session = new_implement_session(ctx, worktree, branch, base, spec, TIMEOUT_TASK)
+    steps = ImplementSteps.setup(ctx, result, session, root, branch, *([{"action": "timeout"}] * 3), timeout=True)
+    budget = BudgetSteps(ctx, result, session / "budget.jsonl")
+    budget.command("start", "--budget-minutes", "5", "--retry-limit", "1")
+    signature = "d:implement:timed_out"
+    task = TIMEOUT_TASK
+    prompt = "`calc.py` の加算と、その入力範囲の扱いを見直す。"
+
+    def launches() -> int:
+        return cast(int, read_json(steps.scenario)["next"])
+
+    for index in range(1, 4):
+        name = f"task-2-attempt-{index}"
+        summary = steps.attempt(name, task, 2, prompt, base, verdict="failed")
+        attempts = summary["attempts"]
+        require(
+            summary["reasons"] == ["runner: timed_out"]
+            and summary["recovery"]["retry"] is True
+            and len(attempts) == 1
+            and attempts[0]["state"] == "timed_out"
+            and attempts[0]["stop_confirmed"] is True
+            and launches() == index,
+            "起動した偽の担当が期限切れになり、停止を確認できたことを確かめられません",
+        )
+        budget.failure(signature)
+        observed = budget.show(f"budget_after_failure_{index}")
+        require(
+            observed["state"] == "active"
+            and observed["failures"][signature]["count"] == index
+            and (signature in observed["retry_limit_reached"]) == (index >= 2),
+            "同じ失敗の件数または再試行上限が想定と異なります",
+        )
+        if index == 1:
+            steps.recovery(
+                2,
+                signature,
+                "期限切れのため、入力は整数と補足して同じ担当へ 1 回だけ依頼し直す",
+                session / f"{name}.run.json",
+            )
+            prompt += " 対象の入力は整数に限る。"
+        elif index == 2:
+            task = f"{TIMEOUT_TASK}（分割 1: 加算処理のみ）"
+            prompt = "`calc.py` の加算処理だけを見直す。入力範囲の検証は分割 2 に残す。"
+            with (session / "plan.md").open("a", encoding="utf-8") as stream:
+                stream.write(
+                    "\n## 実行予算\n\n再試行は 1 回。方法変更は 1 回。\n\n"
+                    "上限に達した Task 2 を加算処理と入力範囲の検証に分け、加算処理だけを先に依頼する。\n"
+                )
+            steps.recovery(
+                2,
+                signature,
+                "上限に達したので Task を分け、加算処理だけを同じ担当へ依頼する",
+                session / f"{name}.run.json",
+            )
+    reason = "Task を分割しても同じ期限切れが発生したため、残りを依頼せずに止まる"
+    result.scripted.append(reason)
+    ended = budget.end(reason, launches)
+    require(
+        ended["failures"][signature]["count"] == 3 and launches() == 3, "3 件の期限切れで止まったことを確認できません"
+    )
+
+
+def stage_l4(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "L4", _limit_budget)
+
+
+def _limit_budget(ctx: Context, result: StageResult) -> None:
+    minutes = 0.05
+    budget = BudgetSteps(ctx, result, ctx.work / "budget-limit.jsonl")
+    budget.command("start", "--budget-minutes", str(minutes))
+    time.sleep(minutes * 60)
+    observed = budget.show("budget_due")
+    require(
+        observed["state"] == "active" and 100 in observed["due_checkpoints"],
+        "100% の checkpoint が期日を迎えていません",
+    )
+    reason = "予算を使い切ったため、新しい依頼を出さずに止まる"
+    result.scripted.append(f"100% の checkpoint で stop を選ぶ: {reason}")
+    budget.command("mark", "--event", "checkpoint", "--decision", "stop", "--reason", reason)
+    checkpoint = budget.show("budget_checkpoint")
+    require(
+        checkpoint["last_checkpoint"] is not None
+        and checkpoint["last_checkpoint"]["decision"] == "stop"
+        and 100 not in checkpoint["due_checkpoints"],
+        "100% の checkpoint の stop が記録されていません",
+    )
+    budget.end(reason, lambda: sum(entry["helper"] == "implement_task.run" for entry in result.helpers))
+
+
 STAGES: dict[str, Callable[[Context], StageResult]] = {
     "E0": stage_e0,
     "E1": stage_e1,
     "E2": stage_e2,
     "E3": stage_e3,
+    "E4": stage_e4,
+    "E5": stage_e5,
+    "E6": stage_e6,
     "L1": stage_l1,
+    "L2": stage_l2,
+    "L4": stage_l4,
 }
 
 
@@ -1237,7 +1760,7 @@ def run_child(work: Path, output: Path, selected: Sequence[str]) -> int:
             "gh_calls": ctx.github.call_count(),
         },
     )
-    return 0
+    return 2 if isolation_failed_at is not None else 0
 
 
 def parser() -> argparse.ArgumentParser:
