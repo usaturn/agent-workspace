@@ -1,0 +1,481 @@
+{
+ "schema": "autonomy-eval-jev-check/v1",
+ "issue": "https://github.com/usaturn/agent-workspace/issues/1169",
+ "diff": {
+  "from": "e74e590c26892dfa0740170d10b46eaa3385a942",
+  "to": "70e4e12bb2cdc07a6a4bb12964ea222d4b421aa5",
+  "files_command": "git diff --name-only e74e590c 70e4e12b -- '.agents/*.md' '.agents/**/*.md'（/evals/ を含むものを除く）"
+ },
+ "selection": {
+  "keywords": "止ま|停止|止め|stop|書き込まない|投稿しない|許可を得|承認を|承認の前|拒否",
+  "excluded_keywords": "止めない|止まらない|停止にしない|止めたり|止めず|止める理由にしない",
+  "include": "(i) 工程・run・helper が止まる・拒否する条件、(ii) 外部への書き込み（投稿・publish・削除）をしない条件、(iii) 利用者の許可・承認を待つ条件",
+  "exclude": "止めない旨の文、止まったときの記録・報告の書き方だけの文、工程を行わない（飛ばす）条件の文、入力の形の検査の拒否（recoverable-failures.md の (a)）、同じ停止を表の形で書き直した重複の文",
+  "note": "1 回目（s0〜s7）は語を止ま|停止|止め|stop に限って選んだ。Spec レビューの S2 で基準を広げて 2 回目（n1〜n9）を足した。文の頭の（）は、文脈を補うために司令塔が足した前置き"
+ },
+ "model": "jev-latest",
+ "endpoint": "https://api.typesafe.ai/v1/systemone",
+ "state": {
+  "inventory_table": "PR #1178 の本文の「停止条件の棚卸しの表」（Markdown、15KB）",
+  "source_file": "文のファイル",
+  "sentence": "文"
+ },
+ "questions": {
+  "covered": {
+   "type": "noul",
+   "instructions": "state の inventory_table は、エージェントのワークフローの停止条件の棚卸しの表である（各行: ID・段階・停止条件と箇所・分類・変更・残す理由・終了の状態）。sentence は、表を作った後に文書へ足された、止まる条件を定める文である。表のどれかの行が、この文の停止と同じ状況を述べているか。",
+   "criteria": {
+    "true": "表のある行が、この文と同じきっかけ（条件）で同じように止まる状況を述べている。言い方が違っても、行がこの文の状況を含むより一般的な条件を述べていればよい",
+    "false": "どの行もこの文の状況を述べていない。きっかけの条件が違う、または表が扱っていないスキル・工程の停止である"
+   }
+  }
+ },
+ "requests": 17,
+ "request_limit": 100,
+ "errors": 0,
+ "reread_rule": "covered の低い順の 3 文と、covered < 0.7 の文を司令塔が読み直した（14 文）",
+ "classes": {
+  "run": "issue-to-pr --merge の run を止める・利用者を待つ停止（棚卸しの表の対象の範囲）",
+  "補助": "マージ後の作業（選別・提案書）の中の停止で、run の結果を変えない",
+  "別のスキル": "issue-authoring 単独の承認の関門",
+  "道具": "評価の道具の停止",
+  "持ち越し": "許可を待たずに持ち越して run を続ける条件"
+ },
+ "summary": {
+  "run_not_in_table": [
+   "s6/s7"
+  ],
+  "out_of_scope_not_in_table": {
+   "補助": [
+    "n4",
+    "n5",
+    "n6",
+    "n7",
+    "n9",
+    "s3"
+   ],
+   "別のスキル": [
+    "s1",
+    "n2",
+    "n3"
+   ],
+   "道具": [
+    "s0"
+   ],
+   "持ち越し": [
+    "n1"
+   ]
+  },
+  "note": "Jev の答えで表・判断を書き換えていない"
+ },
+ "items": [
+  {
+   "id": "s0",
+   "file": ".agents/review-fake-preflight.md",
+   "line": 14,
+   "sentence_sent": "（runner・probe・入れ子の agent を起動する試験は controller だけが行う）この probe は `AGENT_RUNNER_DEPTH` が空でないと停止する。",
+   "covered": 0.17,
+   "error": null,
+   "class": "道具",
+   "controller_judgment": "表に無い（評価の道具の停止）",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.17
+     }
+    },
+    "usage": {
+     "input_tokens": 6664,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "s1",
+   "file": ".agents/skills/issue-authoring/SKILL.md",
+   "line": 40,
+   "sentence_sent": "（Issue の起票の承認の前は publish・gh issue create などの書き込みを実行しない）helper が止まっても、直接の書き込みで回避しない。",
+   "covered": 0.61,
+   "error": null,
+   "class": "別のスキル",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.61
+     }
+    },
+    "usage": {
+     "input_tokens": 6673,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "s2",
+   "file": ".agents/skills/issue-followup-after-merge/SKILL.md",
+   "line": 258,
+   "sentence_sent": "（マージ後の Issue 候補の選別で）claim を解放できない、失権した、秘密情報の検査（Gitleaks）が拒否したときは、既存の停止・記録の規則を守り、既に読んだ記録とローカルの記録で示せる範囲の候補と、保留の理由を報告する。書き込まない。",
+   "covered": 0.8,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "読み直しの対象外（covered 0.7 以上）",
+   "reread": false,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.8
+     }
+    },
+    "usage": {
+     "input_tokens": 6734,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "s3",
+   "file": ".agents/skills/issue-followup-after-merge/SKILL.md",
+   "line": 404,
+   "sentence_sent": "（マージ後の Issue 候補の選別の起票で、issue-authoring の helper の出力のうち）止まる出力（`scan_failed`・`gh_failed`）は案を残して報告する。",
+   "covered": 0.21,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.21
+     }
+    },
+    "usage": {
+     "input_tokens": 6681,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "s4",
+   "file": ".agents/skills/issue-to-pr/SKILL.md",
+   "line": 723,
+   "sentence_sent": "実行記録の投稿で秘密情報の検査（Gitleaks）が秘密情報を検出したとき、または検査を実行できなかったときは、秘密情報の漏えいの疑いとして止まる（`.agents/recoverable-failures.md` の「止まるもの」）ので、補助の失敗に入れない。",
+   "covered": 0.69,
+   "error": null,
+   "class": "run",
+   "controller_judgment": "表の P3 に当たる",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.69
+     }
+    },
+    "usage": {
+     "input_tokens": 6717,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "s5",
+   "file": ".agents/skills/issue-to-pr/SKILL.md",
+   "line": 723,
+   "sentence_sent": "本来の作業の入力になる記録（`TASK_RECORD`・`plan.json`。`isolate` と再開の照合が読む）の保存の失敗は補助ではなく、今までどおり止まる。",
+   "covered": 0.96,
+   "error": null,
+   "class": "run",
+   "controller_judgment": "読み直しの対象外（表の D6）",
+   "reread": false,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.96
+     }
+    },
+    "usage": {
+     "input_tokens": 6678,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "s6",
+   "file": ".agents/skills/pr-review-fix-loop/SKILL.md",
+   "line": 68,
+   "sentence_sent": "（新しい run で、成功した成果の review_tools を固定したレビュー用 checkout と照合するとき）旧 helper の成果や照合できない成果は却下し、他のレビュアーが成功しても計画へ進まず終了コード 4（`review`）で止める（全件収集に混ぜない）。",
+   "covered": 0.27,
+   "error": null,
+   "class": "run",
+   "controller_judgment": "表に無い（#1163 の後の停止）。止まるべき状況 C5 にした",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.27
+     }
+    },
+    "usage": {
+     "input_tokens": 6719,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "s7",
+   "file": ".agents/skills/pr-review-fix-loop/references/records.md",
+   "line": 89,
+   "sentence_sent": "`identity_rejected` は agy の帰属照合または新しい run の固定した checkout の照合に失敗し、他の成功レビューがあっても工程を止める記録。",
+   "covered": 0.52,
+   "error": null,
+   "class": "run",
+   "controller_judgment": "s6 と同じ停止の記録の形",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.52
+     }
+    },
+    "usage": {
+     "input_tokens": 6679,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n1",
+   "file": ".agents/execution-budget.md",
+   "line": 64,
+   "sentence_sent": "（checkpoint の判断の「切り出し」で）「切り出し」で新しい Issue を作るのは、利用者の許可を得てから。",
+   "covered": 0.28,
+   "error": null,
+   "class": "持ち越し",
+   "controller_judgment": "表に無い。許可が無い run では持ち越し候補として書いて続ける（run を止めない）",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.28
+     }
+    },
+    "usage": {
+     "input_tokens": 6657,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n2",
+   "file": ".agents/skills/issue-authoring/SKILL.md",
+   "line": 40,
+   "sentence_sent": "（Issue の起票で）承認の前は、publish・gh issue create・gh issue edit・gh issue close・gh issue comment・gh label create・gh api の POST/PATCH/DELETE を実行しない（「例外: マージ後の Issue 候補の選別」の publish --post-merge-context を除く）。",
+   "covered": 0.36,
+   "error": null,
+   "class": "別のスキル",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.36
+     }
+    },
+    "usage": {
+     "input_tokens": 6703,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n3",
+   "file": ".agents/skills/issue-authoring/SKILL.md",
+   "line": 57,
+   "sentence_sent": "（Issue の起票で）helper が non_interactive・origin_unverified で拒否したら、案を残して報告する。",
+   "covered": 0.24,
+   "error": null,
+   "class": "別のスキル",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.24
+     }
+    },
+    "usage": {
+     "input_tokens": 6657,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n4",
+   "file": ".agents/skills/issue-authoring/SKILL.md",
+   "line": 64,
+   "sentence_sent": "（マージ後の Issue 候補の選別の）publish --post-merge-context では、helper は agent-runner の担当（AGENT_RUNNER_DEPTH）と CI を経路によらず最初に拒否する。",
+   "covered": 0.17,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.17
+     }
+    },
+    "usage": {
+     "input_tokens": 6680,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n5",
+   "file": ".agents/skills/issue-authoring/SKILL.md",
+   "line": 64,
+   "sentence_sent": "（マージ後の Issue 候補の選別で）単独指定の followup（経路 standalone）は、Claude Code の無人実行・SDK の印があるとき、または司令塔が返答を受け取れると確かめていないとき（interactive_not_confirmed）に拒否する。",
+   "covered": 0.22,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.22
+     }
+    },
+    "usage": {
+     "input_tokens": 6707,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n6",
+   "file": ".agents/skills/issue-followup-after-merge/SKILL.md",
+   "line": 331,
+   "sentence_sent": "（マージ後の Issue 候補の選別で）候補の判定に要る読み取りのどれかが読めなければ、その候補は採否を決めずに「未確認」とし、投稿しない。",
+   "covered": 0.45,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.45
+     }
+    },
+    "usage": {
+     "input_tokens": 6686,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n7",
+   "file": ".agents/skills/issue-followup-after-merge/SKILL.md",
+   "line": 351,
+   "sentence_sent": "（マージ後の Issue 候補の選別の起票で）個別の承認を省いて送れるのは、表で「可」の行だけ。",
+   "covered": 0.13,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.13
+     }
+    },
+    "usage": {
+     "input_tokens": 6664,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n8",
+   "file": ".agents/skills/issue-followup-after-merge/SKILL.md",
+   "line": 452,
+   "sentence_sent": "（選別の結果の PR へのコメントで）Gitleaks が秘密情報を検出したとき、または検査を実行できなかったときは投稿しない。",
+   "covered": 0.7,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "読み直しの対象外（covered 0.70。P3 と同じ種類）",
+   "reread": false,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.7
+     }
+    },
+    "usage": {
+     "input_tokens": 6677,
+     "output_tokens": 20
+    }
+   }
+  },
+  {
+   "id": "n9",
+   "file": ".agents/skills/issue-followup-after-merge/SKILL.md",
+   "line": 452,
+   "sentence_sent": "（選別の結果の PR へのコメントで）読み取りに失敗して既存のコメントの有無を確認できなければ再投稿しない。",
+   "covered": 0.32,
+   "error": null,
+   "class": "補助",
+   "controller_judgment": "表に無い",
+   "reread": true,
+   "raw_response": {
+    "model": "jev-1.14.0",
+    "answers": {
+     "covered": {
+      "type": "noul",
+      "noul": 0.32
+     }
+    },
+    "usage": {
+     "input_tokens": 6672,
+     "output_tokens": 20
+    }
+   }
+  }
+ ]
+}

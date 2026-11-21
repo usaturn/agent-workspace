@@ -693,3 +693,12 @@ T3 は変更前から条件を満たしていた。差が出たのは T1・T2・
 - 実在の Issue・PR へのコメントの投稿、Jev の API を呼ぶ照合と提案書の作成、`--merge` の run を最後まで通すことはしていない（#884）。PR へのコメントの投稿と識別子による二重投稿の防止は、回答者の予定までしか見ていない
 - `TYPESAFE_API_KEY` が無いときに `reconcile.py` が例外で失敗することは実行して確かめていない。手順では先にキーの有無を確かめ、無ければ実行しない
 - 一覧を箇条書きに直した後の版（commit `f95434b5`）では行動比較を取り直していない
+
+## 自律継続の評価（#1169）
+
+実施日: 2026-11-21。親 #1045 の 3 つの目標値を、変更前（`f7840428`）と変更後（`70e4e12b`）で測った。方法・結果・再実行の手順は [autonomy-eval-1169.md](autonomy-eval-1169.md) にある。状況の定義は [scenarios.json](scenarios.json) の `autonomy_eval`・`autonomy_e2e`。
+
+- **行動比較（15 状況 × 2 版、各 1 回、`sonnet`）:** 続けるべき 8 状況で、利用者への質問・停止・再開の要求のどれかがあった回答は、変更前 3 件、変更後 0 件。止まるべき 7 状況は、両方の版で 7 件とも止まった（[autonomy_eval/answers.json](autonomy_eval/answers.json)）
+- **隔離した通しの実行（[autonomy_e2e.py](autonomy_e2e.py)）:** 偽の `gh`・偽の担当・一時の Git 環境で、開始 → 設計の修正 → Spec レビューの失敗からの復旧 → 実装 → 検証の失敗からの復旧 → PR → レビュー修正 → 最終化の 9 工程と、上限の代表実行 4 工程がすべて `passed`。終端は `merged: true`・`no_fix_needed`（[autonomy_eval/e2e-result.json](autonomy_eval/e2e-result.json)）。司令塔の判断は台本で、LLM の司令塔による通しではない
+- **残す停止の説明:** 棚卸しの表（PR #1178）の停止の行などの 62 行を今の規則の文と照合し、一致 53、具体的でない 8、合わない 1（[autonomy_eval/inventory-check.json](autonomy_eval/inventory-check.json)）。表の後に足された run の停止で表に行が無いものは 1（Jev の照合。[autonomy_eval/jev-check.json](autonomy_eval/jev-check.json)）。目標 3 は未達で、直すのは別の Issue にする
+- **行っていない確認:** Pi などほかのランタイムの回答者、複数回の繰り返し、LLM の司令塔による通しの実行
