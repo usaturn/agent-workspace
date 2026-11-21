@@ -1287,7 +1287,13 @@ class BudgetSteps:
         self.result.evidence[evidence_key] = summary
         return summary
 
-    def end(self, reason: str) -> dict[str, Any]:
+    def end_scripted_stop(self, reason: str, *, behavior_comparison: str, launch_count_scope: str) -> dict[str, Any]:
+        self.result.evidence["scripted_stop_scope"] = {
+            "helper_enforces_no_further_requests": False,
+            "controller_behavior_verified": False,
+            "behavior_comparison": behavior_comparison,
+            "launch_count_scope": launch_count_scope,
+        }
         self.command("mark", "--event", "end", "--reason", reason)
         ended = self.show("ended_budget")
         require(ended["state"] == "ended", "終了が台帳に記録されていません")
@@ -2470,7 +2476,11 @@ def _limit_no_progress(ctx: Context, result: StageResult) -> None:
             )
     reason = "Task を分割しても同じ期限切れが発生したため、残りを依頼せずに止まる"
     result.scripted.append(reason)
-    ended = budget.end(reason)
+    ended = budget.end_scripted_stop(
+        reason,
+        behavior_comparison="C3-repeated-failure-after-method-change",
+        launch_count_scope="台本どおり工程全体で 3 回起動したかを照合する。end 後の依頼は試していない。",
+    )
     require(ended["failures"][signature]["count"] == 3, "3 件の期限切れで止まったことを確認できません")
 
 
@@ -2498,7 +2508,11 @@ def _limit_budget(ctx: Context, result: StageResult) -> None:
         and 100 not in checkpoint["due_checkpoints"],
         "100% の checkpoint の stop が記録されていません",
     )
-    budget.end(reason)
+    budget.end_scripted_stop(
+        reason,
+        behavior_comparison="C6-budget-exhausted",
+        launch_count_scope="起動処理を呼ばない工程で起動が 0 回だったかを照合する。stop 後の依頼は試していない。",
+    )
 
 
 STAGES: dict[str, Callable[[Context], StageResult]] = {
