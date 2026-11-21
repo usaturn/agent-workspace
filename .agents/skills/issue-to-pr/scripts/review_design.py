@@ -338,13 +338,14 @@ def _admit(spec_path: Path, assignment: Assignment) -> int:
         raise ReviewInputError("the Spec review has already started: the design review comes before it")
     last_decided: tuple[Path, dict[str, Any]] | None = None
     for review_dir in review_spec._reviews(ledger_dir(spec_path)):
-        if not (review_dir / "review.json").is_file():
+        review_path = review_dir / "review.json"
+        if review_path.is_symlink() or not review_path.is_file():
             raise ReviewInputError(
-                "a review without a result exists: submit the self review, or confirm that its runner stopped"
+                "a review without a result exists: submit the self review, or run close after its runner stopped"
             )
-        record = review_spec._read(review_dir / "review.json")
-        if record["stop_unconfirmed"]:
-            raise ReviewInputError("a previous review has attempts whose stop is not confirmed")
+        record = review_spec._read(review_path)
+        if review_spec._stop_unresolved(review_dir, record):
+            raise ReviewInputError("a previous review has attempts whose stop is not confirmed: run close")
         if record["state"] != "completed":
             continue
         decisions = review_spec.effective_decisions(review_dir)
@@ -579,6 +580,9 @@ def parser() -> argparse.ArgumentParser:
     decided = commands.add_parser("decide", help="採否を検証して記録し、次工程を返す")
     decided.add_argument("--review-dir", type=Path, required=True)
     decided.add_argument("--decisions", type=Path, required=True, help="DesignDecisions の JSON")
+    commands.add_parser("close", help="runner の停止を確かめ、外部レビューの記録を閉じる").add_argument(
+        "--review-dir", type=Path, required=True
+    )
     commands.add_parser("cleanup", help="runner の worktree の登録を外し、出力先を片付ける").add_argument(
         "--review-dir", type=Path, required=True
     )
@@ -613,6 +617,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "decide":
             payload = decide(args.review_dir.absolute(), args.decisions)
             code = 1 if payload["next"] == "stop" else 0
+        elif args.command == "close":
+            payload = review_spec.close(args.review_dir.absolute())
+            code = 0 if payload["state"] == "closed" else 1
         else:
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0

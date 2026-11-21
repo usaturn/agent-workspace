@@ -8,7 +8,7 @@ rerequest は Spec 変更失敗を同じ依頼・担当・回・未使用と照�
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。next が stop のレビューは
 同じディレクトリに対して 1 回だけ（needs_judgment 無しで）決め直し（redecision.json）を記録できる。
-cleanup は runner を片付ける（診断が不足するか、失敗原因を分類できない試行があれば出力先を残す）。
+close は runner の停止を確かめて外部レビューの記録を閉じる。cleanup は記録を変えずに runner を片付ける。
 記録は Spec の隣の <stem>.spec-review/review-<k>/ に置き、消さない。
 """
 
@@ -39,10 +39,10 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.agent_runner import Config, ConfigError, RunnerError, load_config, run_workflow  # noqa: E402
+from tools.agent_runner import Config, ConfigError, RunnerError, liveness, load_config, run_workflow  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.adapters.json_result import first_json_object, json_object  # noqa: E402
-from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
+from tools.agent_runner.models import Assignment, Attempt, BatchResult, Request, Result  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
 
 
@@ -68,6 +68,8 @@ DESIGN_REVIEW_SUFFIX: str = ".design-review"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
+CLOSE_RECORD = "close.json"
+CloseKind = Literal["no_result", "runner_did_not_return", "unconfirmed_stop", "broken_repair"]
 
 
 class ReviewInputError(ValueError):
@@ -89,6 +91,14 @@ Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _CloseRecord(_Strict):
+    by: Literal["close"]
+    kind: CloseKind
+    check: liveness.StopCheck | None
+    kept: list[str]
+    closed_at: Text
 
 
 class IssueRef(_Strict):
@@ -374,6 +384,52 @@ def _read_spec(path: Path) -> bytes:
     return data
 
 
+def _read_close_record(review_dir: Path) -> _CloseRecord | None:
+    path = review_dir / CLOSE_RECORD
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ReviewInputError("close.json is not readable") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ReviewInputError("close.json must be a regular file")
+    try:
+        return _CloseRecord.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        raise ReviewInputError("close.json is not readable") from None
+
+
+def close_record(review_dir: Path) -> dict[str, Any] | None:
+    """閉じた記録を読む。無い場合と、読めない場合を区別する。"""
+    record = _read_close_record(review_dir)
+    return record.model_dump(mode="json") if record is not None else None
+
+
+def _stopped_check(review_dir: Path) -> liveness.StopCheck | None:
+    try:
+        record = _read_close_record(review_dir)
+    except ReviewInputError:
+        return None
+    if record is not None and record.kind != "broken_repair" and record.check is not None:
+        if record.check.state == "stopped":
+            return record.check
+    return None
+
+
+def stop_confirmed_later(review_dir: Path) -> bool:
+    return _stopped_check(review_dir) is not None
+
+
+def _stop_unresolved(review_dir: Path, record: dict[str, Any]) -> bool:
+    if record.get("stop_unconfirmed"):
+        return not stop_confirmed_later(review_dir)
+    if record.get("mode") == "external" and record.get("batch") is None:
+        # 起動後の例外でも batch は残らない。刻印を記録しなかった旧版の失敗は従来どおり扱う。
+        return _request_of(review_dir).get("owner") is not None and not stop_confirmed_later(review_dir)
+    return False
+
+
 def next_round(ledger: Path) -> int:
     """何回目のレビューかを決める。stop 後の決め直しを含む実効の採否を見て、始められなければ ReviewInputError。
 
@@ -381,13 +437,14 @@ def next_round(ledger: Path) -> int:
     """
     round_ = 1
     for review_dir in _reviews(ledger):
-        if not (review_dir / "review.json").is_file():
+        review_path = review_dir / "review.json"
+        if review_path.is_symlink() or not review_path.is_file():
             raise ReviewInputError(
-                "a review without a result exists: submit the self review, or confirm that its runner stopped"
+                "a review without a result exists: submit the self review, or run close after its runner stopped"
             )
-        record = _read(review_dir / "review.json")
-        if record["stop_unconfirmed"]:
-            raise ReviewInputError("a previous review has attempts whose stop is not confirmed")
+        record = _read(review_path)
+        if _stop_unresolved(review_dir, record):
+            raise ReviewInputError("a previous review has attempts whose stop is not confirmed: run close")
         state, _result = effective(review_dir)
         if state != "completed":
             continue
@@ -771,6 +828,7 @@ def start(
         require_auditable_checkouts(repository)
     review_id = uuid.uuid4().hex
     prompt = compose(review_id, round_, spec_bytes.decode("utf-8"), spec_sha256)
+    owner = None if is_self else liveness.current_stamp().model_dump(mode="json")
     review_dir = _new_review_dir(ledger)
     _write_new(
         review_dir / "request.json",
@@ -784,6 +842,7 @@ def start(
             "created_at": _now(),
             "assignment": assignment.model_dump(mode="json"),
             "mode": "self" if is_self else "external",
+            "owner": owner,
             "runner_dir": str(runner_dir) if runner_dir is not None and not is_self else None,
         },
     )
@@ -1068,8 +1127,19 @@ def retry(
         raise ReviewInputError("the review request is not readable") from None
     ledger = ledger_dir(Path(request.spec_path))
     reviews = _reviews(ledger)
-    if not reviews or review_dir.resolve() != reviews[-1].resolve():
-        raise ReviewInputError("a later review of this Spec exists")
+    try:
+        original = [path.resolve() for path in reviews].index(review_dir.resolve())
+    except ValueError:
+        raise ReviewInputError("a later review of this Spec exists") from None
+    for later in reviews[original + 1 :]:
+        later_result = later / "review.json"
+        if (
+            later_result.is_symlink()
+            or not later_result.is_file()
+            or not stop_confirmed_later(later)
+            or _request_of(later).get("retry_of") != review_dir.name
+        ):
+            raise ReviewInputError("a later review of this Spec exists")
     if stored.get("retry_of") is not None:
         raise ReviewInputError("a retry cannot be retried")
     review_path = review_dir / "review.json"
@@ -1591,22 +1661,26 @@ def design_gate_unresolved(spec_path: Path) -> bool:
 
     新しい順に見て、最初に採否のあるレビューが continue で recheck が偽なら閉じている（偽）。stop か
     recheck が真なら閉じていない（真）。それより新しい完了したレビューに採否が無ければ閉じていない。
-    結果の無いレビュー・失敗したレビューは飛ばす（異常に止まった後の記録の扱いは #1151 の範囲）。
-    設計レビューの記録が無い、または採否のあるレビューが無ければ偽。
+    結果が無いか停止を確かめていないレビューがあれば閉じていない。それ以外の失敗は飛ばす。
+    設計レビューの記録が無いか、失敗だけなら偽。
     """
     design_ledger = spec_path.parent / f"{spec_path.stem}{DESIGN_REVIEW_SUFFIX}"
     if design_ledger.is_symlink():
         raise ReviewInputError("the design review directory must not be a symbolic link")
+    gate_closed = False
     for review_dir in reversed(_reviews(design_ledger)):
-        decisions = effective_decisions(review_dir)
-        if decisions is not None:
-            return decisions.get("next") != "continue" or bool(decisions.get("recheck", False))
         review_path = review_dir / "review.json"
         if review_path.is_symlink() or not review_path.is_file():
-            continue
-        record: Any = _read(review_path)
-        if isinstance(record, dict) and cast(dict[str, Any], record).get("state") == "completed":
             return True
+        record: dict[str, Any] = _read(review_path)
+        if _stop_unresolved(review_dir, record):
+            return True
+        if gate_closed or record.get("state") != "completed":
+            continue
+        decisions = effective_decisions(review_dir)
+        if decisions is None or decisions.get("next") != "continue" or decisions.get("recheck", False):
+            return True
+        gate_closed = True
     return False
 
 
@@ -1768,6 +1842,114 @@ def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     }
 
 
+def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
+    if review_path.is_symlink() or (review_path.exists() and not review_path.is_file()):
+        raise ReviewInputError("review.json must be a regular file")
+    try:
+        raw: Any = _read(review_path)
+    except FileNotFoundError:
+        return "no_result", None
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise ReviewInputError("review.json is not readable") from None
+    if not isinstance(raw, dict) or "batch" not in raw:
+        raise ReviewInputError("review.json has no batch field")
+    record = cast(dict[str, Any], raw)
+    if record["batch"] is None:
+        return "runner_did_not_return", None
+    if record.get("stop_unconfirmed"):
+        try:
+            return "unconfirmed_stop", BatchResult.model_validate_json(json.dumps(record["batch"])).run_id
+        except ValidationError:
+            raise ReviewInputError("the review batch is not readable") from None
+    raise ReviewInputError("this review cannot be closed")
+
+
+def close(review_dir: Path) -> dict[str, Any]:
+    """異常終了した外部レビューの停止を確かめて閉じる。runner の出力先は片付けない。"""
+    try:
+        request: Any = _request_of(review_dir)
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise ReviewInputError("request.json is not readable") from None
+    if not isinstance(request, dict):
+        raise ReviewInputError("request.json must be a JSON object")
+    stored = cast(dict[str, Any], request)
+    if stored.get("mode") != "external":
+        raise ReviewInputError("close is only for external reviews")
+
+    review_path = review_dir / "review.json"
+    existing = _read_close_record(review_dir)
+    kind, expected_run = _close_target(review_path)
+    no_result = kind == "no_result"
+    if existing is not None and (
+        not no_result or existing.kind != "no_result" or existing.check is None or existing.check.state != "stopped"
+    ):
+        raise ReviewInputError("this review already has a close record")
+
+    def outcome(state: str, check: liveness.StopCheck | None, reason: str | None) -> dict[str, Any]:
+        return {
+            "state": state,
+            "kind": kind,
+            "review_dir": str(review_dir),
+            "check": check.model_dump(mode="json") if check is not None else None,
+            "kept": [],
+            "wrote_result": state == "closed" and no_result,
+            "reason": reason,
+        }
+
+    if existing is not None:
+        check = existing.check
+    else:
+        runner = stored.get("runner_dir")
+        if not isinstance(runner, str) or not runner or "\x00" in runner:
+            raise ReviewInputError("the review has no valid runner directory")
+        try:
+            raw_owner = stored.get("owner")
+            owner = liveness.ProcessStamp.model_validate(raw_owner) if raw_owner is not None else None
+        except ValidationError:
+            raise ReviewInputError("the recorded owner is not readable") from None
+        try:
+            check = liveness.check_stopped(Path(runner), owner, launched=kind == "unconfirmed_stop")
+        except OSError:
+            return outcome("unknown", None, "the stop cannot be checked")
+        # run_id は check_stopped が実際に検査した runner.json の値。
+        # 起動済みの記録では、再起動で stopped でも刻印を照合できなければ閉じない。
+        if (
+            expected_run is not None
+            and check.run_id != expected_run
+            and (check.run_id is not None or check.state == "stopped")
+        ):
+            check = liveness.StopCheck(
+                state="unknown",
+                evidence=None,
+                reason="the run stamp does not match the review result",
+                run_id=check.run_id,
+                boot_id=check.boot_id,
+            )
+        if check.state != "stopped":
+            return outcome(check.state, check, check.reason)
+
+    assert check is not None and check.evidence is not None
+    missing_result: dict[str, Any] | None = None
+    if no_result:
+        try:
+            elapsed = _elapsed(stored["created_at"])
+        except KeyError, TypeError, ValueError:
+            raise ReviewInputError("the recorded creation time is not readable") from None
+        missing_result = _record(
+            "external",
+            reasons=[f"the runner did not finish: closed after its stop was confirmed ({check.evidence})"],
+            elapsed_seconds=elapsed,
+        )
+    if existing is None:
+        _write_new(
+            review_dir / CLOSE_RECORD,
+            _CloseRecord(by="close", kind=kind, check=check, kept=[], closed_at=_now()).model_dump(mode="json"),
+        )
+    if missing_result is not None:
+        _write_new(review_path, missing_result)
+    return outcome("closed", check, None)
+
+
 def _runner_retention_reason(record: dict[str, Any], batch: BatchResult) -> str | None:
     reasons = cast(list[Any], record.get("reasons") or [])
     if reasons and str(reasons[0]).split(":", 1)[0] in {"response_too_large", "response_unsaved"}:
@@ -1790,6 +1972,75 @@ def _runner_retention_reason(record: dict[str, Any], batch: BatchResult) -> str 
     return None
 
 
+def _attempt_agent(request_path: Path) -> str:
+    try:
+        if not request_path.is_symlink() and request_path.is_file():
+            return Request.model_validate_json(request_path.read_bytes()).agent_id
+    except OSError, ValidationError:
+        pass
+    return "unknown"
+
+
+def _interrupted_batch(runner_dir: Path, check: liveness.StopCheck) -> tuple[BatchResult | None, str | None]:
+    try:
+        stamp = liveness.read_run_stamp(runner_dir)
+    except ValueError:
+        return None, "the run stamp is not readable; check the runner directory by hand"
+    if stamp is not None and stamp.run_id != check.run_id:
+        return None, "the run stamp does not match the close record; check the runner directory by hand"
+    if not _real_directory(runner_dir):
+        return None, None
+    results: list[Result] = []
+    for request_dir in sorted(runner_dir.iterdir()):
+        if not re.fullmatch(r"[0-9a-f]{32}", request_dir.name) or not _real_directory(request_dir):
+            continue
+        attempts: list[Attempt] = []
+        for directory in sorted(request_dir.iterdir()):
+            if not re.fullmatch(r"attempt-[1-9][0-9]*", directory.name) or not _real_directory(directory):
+                continue
+            if stamp is None:
+                return None, "the run stamp is missing; check the runner directory by hand"
+            work_dir = directory / "worktree"
+            if work_dir.is_symlink() or (work_dir.exists() and not _real_directory(work_dir)):
+                return None, "the attempt worktree is not a directory; check the runner directory by hand"
+            attempts.append(
+                Attempt(
+                    agent_id=_attempt_agent(directory / "request.json"),
+                    state="interrupted",
+                    elapsed_seconds=0.0,
+                    stop_confirmed=True,
+                    work_dir=work_dir,
+                    sensitive_paths=[
+                        path
+                        for name in ("receipt.json", "export.json")
+                        if (path := directory / name).is_symlink() or path.exists()
+                    ],
+                )
+            )
+        if attempts:
+            results.append(
+                Result(
+                    request_id=request_dir.name,
+                    role="review",
+                    requested_agent=attempts[0].agent_id,
+                    actual_agent=attempts[-1].agent_id,
+                    state="interrupted",
+                    attempts=attempts,
+                )
+            )
+    if stamp is None:
+        return None, None
+    return BatchResult(
+        run_id=stamp.run_id,
+        state="failed",
+        assignments={},
+        results=results,
+        outside_changes=[],
+        elapsed_seconds=0.0,
+        artifact_dir=runner_dir,
+    ), None
+
+
 def cleanup(review_dir: Path) -> dict[str, Any]:
     """外部実行の runner の worktree の登録を外し、保持する理由がなければ runner の出力先を消す。
 
@@ -1804,25 +2055,31 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
             "preserved_commits": [],
             "removed_runner_dir": False,
         }
-    if not (review_dir / "review.json").is_file():
-        raise ReviewInputError("the review has no result: confirm that its runner stopped before cleaning up")
-    record = _read(review_dir / "review.json")
+    review_path = review_dir / "review.json"
+    if review_path.is_symlink() or not review_path.is_file():
+        raise ReviewInputError("the review has no result: run close before cleaning up")
+    record = _read(review_path)
     runner_dir = Path(request["runner_dir"])
+    batch: BatchResult | None
     if record["batch"] is None:
-        # runner が戻らなかった。中身を確かめられないので消さない
-        present = runner_dir.exists() or runner_dir.is_symlink()
-        retained = (
-            [{"path": str(runner_dir), "reason": "the runner did not finish; check it by hand"}] if present else []
-        )
-        return {
-            "removed_worktrees": [],
-            "retained": retained,
-            "preserved_commits": [],
-            "removed_runner_dir": False,
-        }
-    batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
-    runner_reason = _runner_retention_reason(record, batch)
-    cleaned = implement.remove_attempts(Path(request["request"]["repository"]), batch)
+        check = _stopped_check(review_dir)
+        if check is None:
+            batch, runner_reason = None, "the runner did not finish; run close to confirm its stop"
+        else:
+            batch, runner_reason = _interrupted_batch(runner_dir, check)
+    else:
+        batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+        if record["stop_unconfirmed"] and stop_confirmed_later(review_dir):
+            # 検証して読み込んだ写しだけを変える。秘密情報を含みうる領域の扱いは変えない。
+            for result in batch.results:
+                for attempt in result.attempts:
+                    attempt.stop_confirmed = True
+        runner_reason = _runner_retention_reason(record, batch)
+    cleaned = (
+        implement.remove_attempts(Path(request["request"]["repository"]), batch)
+        if batch is not None
+        else implement.CleanupRecord(removed_worktrees=[], retained=[], preserved_commits=[])
+    )
     removed = cleaned.removed_worktrees
     retained = list(cleaned.retained)
     if runner_reason is not None:
@@ -1896,6 +2153,9 @@ def parser() -> argparse.ArgumentParser:
     rerequested.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     rerequested.add_argument("--runner-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
     _add_config_arguments(rerequested)
+    commands.add_parser("close", help="runner の停止を確かめ、外部レビューの記録を閉じる").add_argument(
+        "--review-dir", type=Path, required=True
+    )
     commands.add_parser("cleanup", help="runner の worktree の登録を外し、出力先を片付ける").add_argument(
         "--review-dir", type=Path, required=True
     )
@@ -1948,6 +2208,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.runner_dir.absolute(),
             )
             code = 0 if payload["state"] == "completed" else 1
+        elif args.command == "close":
+            payload = close(args.review_dir.absolute())
+            code = 0 if payload["state"] == "closed" else 1
         elif args.command == "cleanup":
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0
