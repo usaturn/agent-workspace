@@ -8,7 +8,10 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+from concurrent.futures import Future
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 import pytest
@@ -50,7 +53,7 @@ RECORD_SPEC.loader.exec_module(record_mod)
 # 偽の担当。runner の worktree でシナリオの手順を実行し、TaskResult を receipt の payload にする。
 # commit の "HEAD"・"HEAD~1" は、手順の後の worktree のその commit に置き換える
 PROGRAM = """
-import json, pathlib, subprocess, sys
+import json, pathlib, subprocess, sys, time
 request = json.load(sys.stdin)
 scenario = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
 work = pathlib.Path(request['work_dir'])
@@ -74,6 +77,13 @@ for step in scenario.get('steps', []):
         git(*step['args'])
     elif kind == 'outside':
         pathlib.Path(step['path']).write_text('outside\\n', encoding='utf-8')
+    elif kind == 'wait':
+        path = pathlib.Path(step['path'])
+        deadline = time.monotonic() + 20
+        while not path.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(path)
+            time.sleep(0.01)
 payload = dict(scenario['payload'])
 if payload.get('commit') in ('HEAD', 'HEAD~1'):
     payload['commit'] = git('rev-parse', payload['commit'])
@@ -375,6 +385,65 @@ def test_rename_out_of_allowed_files_is_rejected(fx: Fixture) -> None:
 def registered(repo: Path) -> list[str]:
     output = git(repo, "worktree", "list", "--porcelain")
     return [line.removeprefix("worktree ") for line in output.splitlines() if line.startswith("worktree ")]
+
+
+def test_preserve_keeps_a_running_attempt_registered_and_recorded(fx: Fixture) -> None:
+    ready = fx.tmp / "ready"
+    resume = fx.tmp / "resume"
+    agent = fx.scenario(
+        "a",
+        done(),
+        steps=[WRITE_A, COMMIT, {"kind": "outside", "path": str(ready)}, {"kind": "wait", "path": str(resume)}],
+    )
+    result: Future[dict[str, Any]] = Future()
+
+    def run_task() -> None:
+        try:
+            result.set_result(fx.run(agent))
+        except BaseException as error:
+            result.set_exception(error)
+
+    worker = Thread(target=run_task, daemon=True)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            if result.done():
+                pytest.fail(f"runner finished before the handshake: {result.result()}")
+            assert time.monotonic() < deadline, "the fake agent did not signal readiness"
+            time.sleep(0.01)
+
+        [work] = fx.output.glob("*/attempt-*/worktree")
+        commit = git(work, "rev-parse", "HEAD")
+        preserved = mod.preserve(fx.output)
+
+        assert str(work) in registered(fx.main)
+        assert fx.output.is_dir()
+        assert preserved["retained"]
+        [kept] = preserved["preserved_commits"]
+        assert kept["path"] == str(work)
+        assert kept["commit"] == commit
+        assert git(fx.main, "rev-parse", "--verify", kept["ref"]) == commit
+        record_path = Path(preserved["task_record"])
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        assert record["cleanup"]["preserved_commits"] == preserved["preserved_commits"]
+        assert record["accept"] is None
+    finally:
+        resume.touch()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "runner did not finish after the handshake"
+
+    assert result.result()["verdict"] == "importable"
+    mod.accept(fx.output)
+    cleaned = mod.cleanup(fx.output)
+
+    assert str(work) not in registered(fx.main)
+    assert not fx.output.exists()
+    assert git(fx.feature, "rev-parse", "HEAD") == commit
+    assert cleaned["preserved_commits"] == preserved["preserved_commits"]
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record["cleanup"]["preserved_commits"] == cleaned["preserved_commits"]
+    assert record["accept"]["state"] == "accepted"
 
 
 def test_accept_commits_uncommitted_changes_with_message(fx: Fixture) -> None:
