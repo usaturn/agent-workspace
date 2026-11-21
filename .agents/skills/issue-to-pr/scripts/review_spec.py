@@ -8,7 +8,8 @@ rerequest は Spec 変更失敗を同じ依頼・担当・回・未使用と照�
 self なら依頼文のパスを返し、submit がその結果を外部と同じ形・対応・版の検証を通して記録する。
 decide は司令塔の採否を検証して記録し、次工程（plan・rereview・stop）を返す。next が stop のレビューは
 同じディレクトリに対して 1 回だけ（needs_judgment 無しで）決め直し（redecision.json）を記録できる。
-cleanup は runner を片付ける（診断が不足するか、失敗原因を分類できない試行があれば出力先を残す）。
+close は runner の停止を確かめて外部レビューの記録を閉じるか、読めない整形記録を退避する。
+cleanup は記録を変えずに runner を片付ける。
 記録は Spec の隣の <stem>.spec-review/review-<k>/ に置き、消さない。
 """
 
@@ -27,8 +28,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -39,10 +42,10 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.agent_runner import Config, ConfigError, RunnerError, load_config, run_workflow  # noqa: E402
+from tools.agent_runner import Config, ConfigError, RunnerError, liveness, load_config, run_workflow  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.adapters.json_result import first_json_object, json_object  # noqa: E402
-from tools.agent_runner.models import Assignment, BatchResult  # noqa: E402
+from tools.agent_runner.models import Assignment, Attempt, BatchResult, Request, Result  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
 
 
@@ -68,6 +71,11 @@ DESIGN_REVIEW_SUFFIX: str = ".design-review"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
+CLOSE_RECORD = "close.json"
+STOP_UNRESOLVED = "the stop of a previous review is not confirmed: run close"
+_STOP_SCAN_RETRIES = 5
+_STOP_SCAN_RETRY_SECONDS = 0.2
+CloseKind = Literal["no_result", "runner_did_not_return", "unconfirmed_stop", "broken_repair"]
 
 
 class ReviewInputError(ValueError):
@@ -89,6 +97,14 @@ Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _CloseRecord(_Strict):
+    by: Literal["close"]
+    kind: CloseKind
+    check: liveness.StopCheck | None
+    kept: list[str]
+    closed_at: Text
 
 
 class IssueRef(_Strict):
@@ -332,20 +348,35 @@ def _reviews(ledger: Path) -> list[Path]:
     return [path for _, path in _indexed(ledger)]
 
 
+class _UnreadableJSON(ReviewInputError):
+    """通常ファイルの読み取りエラーとは区別して、壊れた JSON だけを退避できるようにする。"""
+
+
 def _read(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError, UnicodeDecodeError:
+        raise _UnreadableJSON(f"{path.name} is not readable JSON") from None
 
 
 def _write_new(path: Path, data: object) -> None:
-    """記録は上書きしない（既にあれば FileExistsError）。"""
-    with path.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    _write_new_bytes(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
 def _write_new_bytes(path: Path, data: bytes) -> None:
-    """バイト列の記録も上書きしない。"""
-    with path.open("xb") as stream:
-        stream.write(data)
+    """書き終えた記録だけを公開する。既存の記録があれば FileExistsError。"""
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, path)
+    finally:
+        # 一時ファイルの削除失敗で、公開済みの記録を失敗扱いにしたり、書き込み時の例外を隠したりしない。
+        with suppress(OSError):
+            temporary.unlink()
 
 
 def _now() -> str:
@@ -374,6 +405,88 @@ def _read_spec(path: Path) -> bytes:
     return data
 
 
+def _read_close_record(review_dir: Path) -> _CloseRecord | None:
+    path = review_dir / CLOSE_RECORD
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ReviewInputError("close.json is not readable") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ReviewInputError("close.json must be a regular file")
+    try:
+        return _CloseRecord.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        raise ReviewInputError("close.json is not readable") from None
+
+
+def close_record(review_dir: Path) -> dict[str, Any] | None:
+    """閉じた記録を読む。無い場合と、読めない場合を区別する。"""
+    record = _read_close_record(review_dir)
+    return record.model_dump(mode="json") if record is not None else None
+
+
+def _stopped_check(review_dir: Path) -> liveness.StopCheck | None:
+    try:
+        record = _read_close_record(review_dir)
+    except ReviewInputError:
+        return None
+    if record is not None and record.kind != "broken_repair" and record.check is not None:
+        if record.check.state == "stopped":
+            return record.check
+    return None
+
+
+def stop_confirmed_later(review_dir: Path) -> bool:
+    return _stopped_check(review_dir) is not None
+
+
+def _runner_directory(request: dict[str, Any]) -> Path:
+    runner = request.get("runner_dir")
+    if not isinstance(runner, str) or "\x00" in runner or not Path(runner).is_absolute():
+        raise ReviewInputError("the review has no valid runner directory")
+    return Path(runner)
+
+
+def _runner_may_have_attempts(runner_dir: Path) -> bool:
+    """runner は子を起動する前に試行のディレクトリを作る。読めない出力先では試行なしと判断しない。"""
+    try:
+        root_mode = runner_dir.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if not stat.S_ISDIR(root_mode):
+        return True
+    try:
+        for request_dir in runner_dir.iterdir():
+            mode = request_dir.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                return True
+            if not stat.S_ISDIR(mode):
+                continue
+            for attempt in request_dir.iterdir():
+                if attempt.name.startswith("attempt-"):
+                    mode = attempt.lstat().st_mode
+                    if stat.S_ISDIR(mode) or stat.S_ISLNK(mode):
+                        return True
+    except OSError:
+        return True
+    return False
+
+
+def _stop_unresolved(review_dir: Path, record: dict[str, Any]) -> bool:
+    if record.get("stop_unconfirmed"):
+        return not stop_confirmed_later(review_dir)
+    if record.get("mode") == "external" and record.get("batch") is None and not stop_confirmed_later(review_dir):
+        request = _request_of(review_dir)
+        # owner の無い古い失敗記録は、試行が残っていても次のレビューを妨げない。
+        if request.get("owner") is not None:
+            return _runner_may_have_attempts(_runner_directory(request))
+    return False
+
+
 def next_round(ledger: Path) -> int:
     """何回目のレビューかを決める。stop 後の決め直しを含む実効の採否を見て、始められなければ ReviewInputError。
 
@@ -381,13 +494,14 @@ def next_round(ledger: Path) -> int:
     """
     round_ = 1
     for review_dir in _reviews(ledger):
-        if not (review_dir / "review.json").is_file():
+        review_path = review_dir / "review.json"
+        if review_path.is_symlink() or not review_path.is_file():
             raise ReviewInputError(
-                "a review without a result exists: submit the self review, or confirm that its runner stopped"
+                "a review without a result exists: submit the self review, or run close after its runner stopped"
             )
-        record = _read(review_dir / "review.json")
-        if record["stop_unconfirmed"]:
-            raise ReviewInputError("a previous review has attempts whose stop is not confirmed")
+        record = _read(review_path)
+        if _stop_unresolved(review_dir, record):
+            raise ReviewInputError(STOP_UNRESOLVED)
         state, _result = effective(review_dir)
         if state != "completed":
             continue
@@ -691,6 +805,7 @@ def _summary(
         "response_path": response.get("path") if response is not None else None,
         "retry_of": request.get("retry_of"),
         "rerequest_of": request.get("rerequest_of"),
+        "assignment_change": request.get("assignment_change"),
         "repaired": repaired or bool(record.get("repaired", False)),
         "result_path": str(result_path if result_path is not None else review_dir / "review.json"),
     }
@@ -739,15 +854,17 @@ def start(
     request: ReviewRequest,
     runner_dir: Path | None,
     *,
-    admit: Callable[[Path, Assignment], int],
+    admit: Callable[[Path, Assignment], tuple[int, dict[str, Any] | None]],
     compose: Callable[[str, int, str, str], str],
     retry_of: str | None = None,
     rerequest_of: str | None = None,
+    assignment_change: dict[str, Any] | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """記録を作る前の検査をすべて済ませてから、写しと依頼文を記録する。self なら依頼文のパスを返す。
 
-    admit は始められるかを決め（拒否は ReviewInputError）、何回目かを返す。
+    admit は始められるかを決め（拒否は ReviewInputError）、回数と担当の変更を返す。
+    retry・rerequest の場合は引数の assignment_change で元の記録を引き継ぐ。
     compose は (review_id, 回数, Spec の全文, Spec の SHA-256) から依頼文を作る。
     """
     selected: Config = implement.project(config, kind.role, writes=False)
@@ -762,15 +879,18 @@ def start(
     repository = Path(request.repository)
     _check_repository(repository, request.revision)
     ledger = ledger_dir(spec_path, kind)
-    round_ = admit(spec_path, assignment)
+    round_, admitted_change = admit(spec_path, assignment)
+    change = assignment_change if assignment_change is not None else admitted_change
     if not is_self:
         if runner_dir is None:
             raise ReviewInputError("an external review needs --runner-dir")
+        runner_dir = runner_dir.absolute()
         if runner_dir.exists() or runner_dir.is_symlink():
             raise ReviewInputError("runner directory must be new")
         require_auditable_checkouts(repository)
     review_id = uuid.uuid4().hex
     prompt = compose(review_id, round_, spec_bytes.decode("utf-8"), spec_sha256)
+    owner = None if is_self else liveness.current_stamp().model_dump(mode="json")
     review_dir = _new_review_dir(ledger)
     _write_new(
         review_dir / "request.json",
@@ -783,7 +903,9 @@ def start(
             "spec_sha256": spec_sha256,
             "created_at": _now(),
             "assignment": assignment.model_dump(mode="json"),
+            "assignment_change": change,
             "mode": "self" if is_self else "external",
+            "owner": owner,
             "runner_dir": str(runner_dir) if runner_dir is not None and not is_self else None,
         },
     )
@@ -797,6 +919,7 @@ def start(
             "review_id": review_id,
             "spec_sha256": spec_sha256,
             "round": round_,
+            "assignment_change": change,
         }
     assert runner_dir is not None
     expected = (review_id, spec_sha256)
@@ -1009,19 +1132,38 @@ def _spec_composer(request: ReviewRequest) -> Callable[[str, int, str, str], str
     return compose
 
 
+def assignment_change(previous: dict[str, Any], current: Assignment, reason: str | None) -> dict[str, Any] | None:
+    """2 回目の担当が変わる場合は、利用者の指定による変更とその理由を記録する。"""
+    if previous == current.model_dump(mode="json"):
+        if reason is not None:
+            raise ReviewInputError("the assignment did not change")
+        return None
+    if reason is None:
+        raise ReviewInputError(
+            "a re-review must use the same assignment as the first review; "
+            "pass --assignment-change-reason when the user named another agent"
+        )
+    if previous.get("agents") == current.agents:
+        raise ReviewInputError("only the agent the user named may change")
+    if not reason.strip() or "\x00" in reason:
+        raise ReviewInputError("the assignment change reason must be nonblank text without NUL")
+    return {"from": previous, "reason": reason}
+
+
 def review(
     config: Config,
     request: ReviewRequest,
     runner_dir: Path | None,
     *,
+    assignment_change_reason: str | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """Spec レビューを始める。最初のレビューは設計の門が閉じていない間は始めない。
 
-    再レビューは 1 回まで、同じ担当で行う。
+    再レビューは 1 回まで。利用者が別の担当を指定した場合だけ、その理由を付けて担当を変えられる。
     """
 
-    def admit(spec_path: Path, assignment: Assignment) -> int:
+    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
         ledger = ledger_dir(spec_path)
         if not _reviews(ledger) and design_gate_unresolved(spec_path):
             raise ReviewInputError(
@@ -1030,15 +1172,17 @@ def review(
             )
         round_ = next_round(ledger)
         current_sha256 = _sha256(_read_spec(spec_path))
-        if round_ > 1 and _read(_last_decided(ledger) / "request.json")["assignment"] != assignment.model_dump(
-            mode="json"
-        ):
-            raise ReviewInputError("a re-review must use the same assignment as the first review")
+        change = None
+        if round_ > 1:
+            previous = _request_of(_last_decided(ledger))["assignment"]
+            change = assignment_change(previous, assignment, assignment_change_reason)
+        elif assignment_change_reason is not None:
+            raise ReviewInputError("--assignment-change-reason is only for a re-review")
         if _rerequest_pending(ledger, round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
         if _same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
             raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
-        return round_
+        return round_, change
 
     return start(
         SPEC_REVIEW,
@@ -1068,8 +1212,19 @@ def retry(
         raise ReviewInputError("the review request is not readable") from None
     ledger = ledger_dir(Path(request.spec_path))
     reviews = _reviews(ledger)
-    if not reviews or review_dir.resolve() != reviews[-1].resolve():
-        raise ReviewInputError("a later review of this Spec exists")
+    try:
+        original = [path.resolve() for path in reviews].index(review_dir.resolve())
+    except ValueError:
+        raise ReviewInputError("a later review of this Spec exists") from None
+    for later in reviews[original + 1 :]:
+        later_result = later / "review.json"
+        if (
+            later_result.is_symlink()
+            or not later_result.is_file()
+            or not stop_confirmed_later(later)
+            or _request_of(later).get("retry_of") != review_dir.name
+        ):
+            raise ReviewInputError("a later review of this Spec exists")
     if stored.get("retry_of") is not None:
         raise ReviewInputError("a retry cannot be retried")
     review_path = review_dir / "review.json"
@@ -1082,13 +1237,13 @@ def retry(
     if repair_path.exists() or repair_path.is_symlink():
         raise ReviewInputError("this review already has a repaired candidate")
 
-    def admit(spec_path: Path, assignment: Assignment) -> int:
+    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
         if _sha256(_read_spec(spec_path)) != stored["spec_sha256"]:
             raise ReviewInputError("the Spec changed after the review")
         _check_repository(Path(request.repository), request.revision)
         if stored.get("assignment") != assignment.model_dump(mode="json"):
             raise ReviewInputError("a retry must use the same assignment as the failed review")
-        return int(stored["round"])
+        return int(stored["round"]), None
 
     return start(
         SPEC_REVIEW,
@@ -1098,6 +1253,7 @@ def retry(
         admit=admit,
         compose=_spec_composer(request),
         retry_of=review_dir.name,
+        assignment_change=stored.get("assignment_change"),
         adapter_loader=adapter_loader,
     )
 
@@ -1109,7 +1265,7 @@ def rerequest_review(
     request: ReviewRequest,
     runner_dir: Path,
     *,
-    admit: Callable[[Path, Assignment], int],
+    admit: Callable[[Path, Assignment, str | None], int],
     compose: Callable[[str, int, str, str], str],
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
@@ -1136,13 +1292,16 @@ def rerequest_review(
     if not _same_request_values(request, stored_request):
         raise ReviewInputError("rerequest must use the same request as the failed review")
 
-    def rerequest_admit(spec_path: Path, assignment: Assignment) -> int:
-        round_ = admit(spec_path, assignment)
+    change: dict[str, Any] | None = stored.get("assignment_change")
+    reason: str | None = change["reason"] if change is not None else None
+
+    def rerequest_admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
+        round_ = admit(spec_path, assignment, reason)
         if round_ != stored.get("round"):
             raise ReviewInputError("rerequest must stay in the same round as the failed review")
         if stored.get("assignment") != assignment.model_dump(mode="json"):
             raise ReviewInputError("rerequest must use the same assignment as the failed review")
-        return round_
+        return round_, None
 
     return start(
         kind,
@@ -1152,6 +1311,7 @@ def rerequest_review(
         admit=rerequest_admit,
         compose=compose,
         rerequest_of=review_dir.name,
+        assignment_change=change,
         adapter_loader=adapter_loader,
     )
 
@@ -1166,7 +1326,7 @@ def rerequest(
 ) -> dict[str, Any]:
     """レビュー中の Spec 変更だけで失敗した外部 Spec レビューを、同じ依頼・担当で 1 回だけ依頼し直す。"""
 
-    def admit(spec_path: Path, _assignment: Assignment) -> int:
+    def admit(spec_path: Path, _assignment: Assignment, _reason: str | None) -> int:
         return next_round(ledger_dir(spec_path))
 
     return rerequest_review(
@@ -1406,6 +1566,20 @@ def _verified_candidate(
     return result, normalization
 
 
+def _read_repair(path: Path) -> Any:
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ReviewInputError("repair.json must be a regular file")
+    return _read(path)
+
+
+def _keep_record(path: Path, tag: str) -> str:
+    """使わなくなった記録を、上書きせず別の名前で残す。"""
+    kept = path.with_name(f"{path.stem}.{tag}-{uuid.uuid4().hex}{path.suffix}")
+    os.link(path, kept, follow_symlinks=False)
+    os.unlink(path)
+    return kept.name
+
+
 def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
     """review.json と、あれば repair.json の差し替えを照合した実効の状態と結果。崩れていれば ReviewInputError。"""
     request = _request_of(review_dir)
@@ -1421,12 +1595,15 @@ def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
         return "completed", result
     if record["state"] != "failed":
         raise ReviewInputError("the review has an unknown state")
-    repair_path = review_dir / "repair.json"
-    if not (repair_path.exists() or repair_path.is_symlink()):
+    try:
+        raw_repair: Any = _read_repair(review_dir / "repair.json")
+    except FileNotFoundError:
         return "failed", None
-    if repair_path.is_symlink() or not repair_path.is_file():
-        raise ReviewInputError("repair.json must be a regular file")
-    repair_record: dict[str, Any] = _read(repair_path)
+    except _UnreadableJSON:
+        raise ReviewInputError("repair.json is not readable: run repair again") from None
+    if not isinstance(raw_repair, dict):
+        raise ReviewInputError("repair.json must be a JSON object")
+    repair_record = cast(dict[str, Any], raw_repair)
     if repair_record.get("by") != "controller":
         raise ReviewInputError("repair.json was not written by the controller")
     response_record = record.get("response")
@@ -1503,7 +1680,14 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
         raise ReviewInputError("this review cannot be repaired")
     repair_path = review_dir / "repair.json"
     candidate_target = review_dir / "candidate.json"
-    if any(path.exists() or path.is_symlink() for path in (repair_path, candidate_target)):
+    broken_repair = False
+    try:
+        _read_repair(repair_path)
+    except FileNotFoundError:
+        pass
+    except _UnreadableJSON:
+        broken_repair = True
+    else:
         raise ReviewInputError("this review already has a repaired candidate")
     reviews = _reviews(ledger_dir(Path(request["request"]["spec_path"])))
     if not reviews or review_dir.resolve() != reviews[-1].resolve():
@@ -1526,7 +1710,25 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
     if _sha256(_read_spec(Path(request["request"]["spec_path"]))) != request["spec_sha256"]:
         raise ReviewInputError("the Spec changed after the review")
     _check_repository(Path(request["request"]["repository"]), request["request"]["revision"])
-    _write_new_bytes(candidate_target, candidate_bytes)
+    reused_candidate = replace_candidate = False
+    try:
+        candidate_mode = candidate_target.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(candidate_mode):
+            raise ReviewInputError("candidate.json must be a regular file")
+        with candidate_target.open("rb") as stream:
+            reused_candidate = stream.read(len(candidate_bytes) + 1) == candidate_bytes
+        replace_candidate = not reused_candidate
+
+    replaced: list[str] = []
+    if broken_repair:
+        replaced.append(_keep_record(repair_path, "broken"))
+    if replace_candidate:
+        replaced.append(_keep_record(candidate_target, "orphan"))
+    if not reused_candidate:
+        _write_new_bytes(candidate_target, candidate_bytes)
     _write_new(
         repair_path,
         {
@@ -1535,6 +1737,7 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
             "normalization": normalization,
             "response_sha256": _sha256(response_bytes),
             "candidate_sha256": _sha256(candidate_bytes),
+            "replaced": replaced,
             "created_at": _now(),
         },
     )
@@ -1591,22 +1794,26 @@ def design_gate_unresolved(spec_path: Path) -> bool:
 
     新しい順に見て、最初に採否のあるレビューが continue で recheck が偽なら閉じている（偽）。stop か
     recheck が真なら閉じていない（真）。それより新しい完了したレビューに採否が無ければ閉じていない。
-    結果の無いレビュー・失敗したレビューは飛ばす（異常に止まった後の記録の扱いは #1151 の範囲）。
-    設計レビューの記録が無い、または採否のあるレビューが無ければ偽。
+    結果が無いか停止を確かめていないレビューがあれば閉じていない。それ以外の失敗は飛ばす。
+    設計レビューの記録が無いか、失敗だけなら偽。
     """
     design_ledger = spec_path.parent / f"{spec_path.stem}{DESIGN_REVIEW_SUFFIX}"
     if design_ledger.is_symlink():
         raise ReviewInputError("the design review directory must not be a symbolic link")
+    gate_closed = False
     for review_dir in reversed(_reviews(design_ledger)):
-        decisions = effective_decisions(review_dir)
-        if decisions is not None:
-            return decisions.get("next") != "continue" or bool(decisions.get("recheck", False))
         review_path = review_dir / "review.json"
         if review_path.is_symlink() or not review_path.is_file():
-            continue
-        record: Any = _read(review_path)
-        if isinstance(record, dict) and cast(dict[str, Any], record).get("state") == "completed":
             return True
+        record: dict[str, Any] = _read(review_path)
+        if _stop_unresolved(review_dir, record):
+            return True
+        if gate_closed or record.get("state") != "completed":
+            continue
+        decisions = effective_decisions(review_dir)
+        if decisions is None or decisions.get("next") != "continue" or decisions.get("recheck", False):
+            return True
+        gate_closed = True
     return False
 
 
@@ -1768,6 +1975,170 @@ def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     }
 
 
+def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
+    if review_path.is_symlink() or (review_path.exists() and not review_path.is_file()):
+        raise ReviewInputError("review.json must be a regular file")
+    try:
+        raw: Any = _read(review_path)
+    except FileNotFoundError:
+        return "no_result", None
+    if not isinstance(raw, dict) or "batch" not in raw:
+        raise ReviewInputError("review.json has no batch field")
+    record = cast(dict[str, Any], raw)
+    if record["batch"] is None:
+        return "runner_did_not_return", None
+    if record.get("stop_unconfirmed"):
+        try:
+            return "unconfirmed_stop", BatchResult.model_validate_json(json.dumps(record["batch"])).run_id
+        except ValidationError:
+            raise ReviewInputError("the review batch is not readable") from None
+    if (
+        record.get("state") == "failed"
+        and record.get("recovery") == "repairable"
+        and review_path.parent.resolve().parent.name.endswith(SPEC_REVIEW.suffix)
+    ):
+        try:
+            _read_repair(review_path.with_name("repair.json"))
+        except FileNotFoundError:
+            pass
+        except _UnreadableJSON:
+            return "broken_repair", None
+    raise ReviewInputError("this review cannot be closed")
+
+
+def _check_close_stop(runner_dir: Path, owner: liveness.ProcessStamp | None, kind: CloseKind) -> liveness.StopCheck:
+    if kind == "runner_did_not_return" and not _runner_may_have_attempts(runner_dir):
+        try:
+            stamp = liveness.read_run_stamp(runner_dir)
+        except ValueError:
+            # 読めない刻印は「刻印なし」とみなさず、下の停止確認に渡す。
+            pass
+        else:
+            if stamp is None:
+                # runner は例外で戻っており、刻印も試行も無いので起動していない。
+                return liveness.StopCheck(
+                    state="stopped",
+                    evidence="not_launched",
+                    reason=None,
+                    run_id=None,
+                    boot_id=liveness.current_stamp().boot_id,
+                )
+            if owner is None:
+                return liveness.StopCheck(
+                    state="unknown",
+                    evidence=None,
+                    reason="no process identity was recorded for this review",
+                    run_id=stamp.run_id,
+                    boot_id=liveness.current_stamp().boot_id,
+                )
+    launched = kind == "unconfirmed_stop"
+    check = liveness.check_stopped(runner_dir, owner, launched=launched)
+    for _ in range(_STOP_SCAN_RETRIES):
+        if check.state != "unknown" or check.reason != liveness.PROCESS_SCAN_UNSTABLE:
+            break
+        time.sleep(_STOP_SCAN_RETRY_SECONDS)
+        check = liveness.check_stopped(runner_dir, owner, launched=launched)
+    if kind == "runner_did_not_return" and check.evidence == "not_launched":
+        # 試行がある可能性や、刻印が消えた可能性があるため、停止の根拠にはできない。
+        return liveness.StopCheck(
+            state="unknown",
+            evidence=None,
+            reason="the run stamp is missing and the runner may have started an attempt",
+            run_id=check.run_id,
+            boot_id=check.boot_id,
+        )
+    return check
+
+
+def close(review_dir: Path) -> dict[str, Any]:
+    """異常終了した外部レビューを閉じるか、読めない整形記録を退避する。runner の出力先は片付けない。"""
+    request: Any = _request_of(review_dir)
+    if not isinstance(request, dict):
+        raise ReviewInputError("request.json must be a JSON object")
+    stored = cast(dict[str, Any], request)
+    if stored.get("mode") != "external":
+        raise ReviewInputError("close is only for external reviews")
+
+    review_path = review_dir / "review.json"
+    existing = _read_close_record(review_dir)
+    kind, expected_run = _close_target(review_path)
+    no_result = kind == "no_result"
+    if existing is not None and (
+        not no_result or existing.kind != "no_result" or existing.check is None or existing.check.state != "stopped"
+    ):
+        raise ReviewInputError("this review already has a close record")
+
+    def outcome(
+        state: str, check: liveness.StopCheck | None, reason: str | None, *, kept: Sequence[str] = ()
+    ) -> dict[str, Any]:
+        return {
+            "state": state,
+            "kind": kind,
+            "review_dir": str(review_dir),
+            "check": check.model_dump(mode="json") if check is not None else None,
+            "kept": list(kept),
+            "wrote_result": state == "closed" and no_result,
+            "reason": reason,
+        }
+
+    if kind == "broken_repair":
+        kept = [_keep_record(review_dir / "repair.json", "broken")]
+        closed = _CloseRecord(by="close", kind=kind, check=None, kept=kept, closed_at=_now())
+        _write_new(review_dir / CLOSE_RECORD, closed.model_dump(mode="json"))
+        return outcome("closed", None, None, kept=kept)
+
+    runner_dir = _runner_directory(stored)
+    if existing is not None:
+        check = existing.check
+    else:
+        try:
+            raw_owner = stored.get("owner")
+            owner = liveness.ProcessStamp.model_validate(raw_owner) if raw_owner is not None else None
+        except ValidationError:
+            raise ReviewInputError("the recorded owner is not readable") from None
+        try:
+            check = _check_close_stop(runner_dir, owner, kind)
+        except OSError:
+            return outcome("unknown", None, "the stop cannot be checked")
+        # run_id は check_stopped が実際に検査した runner.json の値。
+        # 起動済みの記録では、再起動で stopped でも刻印を照合できなければ閉じない。
+        if (
+            expected_run is not None
+            and check.run_id != expected_run
+            and (check.run_id is not None or check.state == "stopped")
+        ):
+            check = liveness.StopCheck(
+                state="unknown",
+                evidence=None,
+                reason="the run stamp does not match the review result",
+                run_id=check.run_id,
+                boot_id=check.boot_id,
+            )
+        if check.state != "stopped":
+            return outcome(check.state, check, check.reason)
+
+    assert check is not None and check.evidence is not None
+    missing_result: dict[str, Any] | None = None
+    if no_result:
+        try:
+            elapsed = _elapsed(stored["created_at"])
+        except KeyError, TypeError, ValueError:
+            raise ReviewInputError("the recorded creation time is not readable") from None
+        missing_result = _record(
+            "external",
+            reasons=[f"the runner did not finish: closed after its stop was confirmed ({check.evidence})"],
+            elapsed_seconds=elapsed,
+        )
+    if existing is None:
+        _write_new(
+            review_dir / CLOSE_RECORD,
+            _CloseRecord(by="close", kind=kind, check=check, kept=[], closed_at=_now()).model_dump(mode="json"),
+        )
+    if missing_result is not None:
+        _write_new(review_path, missing_result)
+    return outcome("closed", check, None)
+
+
 def _runner_retention_reason(record: dict[str, Any], batch: BatchResult) -> str | None:
     reasons = cast(list[Any], record.get("reasons") or [])
     if reasons and str(reasons[0]).split(":", 1)[0] in {"response_too_large", "response_unsaved"}:
@@ -1790,6 +2161,82 @@ def _runner_retention_reason(record: dict[str, Any], batch: BatchResult) -> str 
     return None
 
 
+def _attempt_agent(request_path: Path) -> str:
+    try:
+        if not request_path.is_symlink() and request_path.is_file():
+            return Request.model_validate_json(request_path.read_bytes()).agent_id
+    except OSError, ValidationError:
+        pass
+    return "unknown"
+
+
+def _interrupted_batch(
+    runner_dir: Path, check: liveness.StopCheck, raw_owner: object
+) -> tuple[BatchResult | None, str | None]:
+    try:
+        stamp = liveness.read_run_stamp(runner_dir)
+    except ValueError:
+        return None, "the run stamp is not readable; check the runner directory by hand"
+    if stamp is not None:
+        try:
+            owner = liveness.ProcessStamp.model_validate(raw_owner)
+        except ValidationError:
+            owner = None
+        if stamp.owner != owner or stamp.run_id != check.run_id:
+            return None, "the run stamp belongs to another run; check the runner directory by hand"
+    if not _real_directory(runner_dir):
+        return None, None
+    results: list[Result] = []
+    for request_dir in sorted(runner_dir.iterdir()):
+        if not re.fullmatch(r"[0-9a-f]{32}", request_dir.name) or not _real_directory(request_dir):
+            continue
+        attempts: list[Attempt] = []
+        for directory in sorted(request_dir.iterdir()):
+            if not re.fullmatch(r"attempt-[1-9][0-9]*", directory.name) or not _real_directory(directory):
+                continue
+            if stamp is None:
+                return None, "the run stamp is missing; check the runner directory by hand"
+            work_dir = directory / "worktree"
+            if work_dir.is_symlink() or (work_dir.exists() and not _real_directory(work_dir)):
+                return None, "the attempt worktree is not a directory; check the runner directory by hand"
+            attempts.append(
+                Attempt(
+                    agent_id=_attempt_agent(directory / "request.json"),
+                    state="interrupted",
+                    elapsed_seconds=0.0,
+                    stop_confirmed=True,
+                    work_dir=work_dir,
+                    sensitive_paths=[
+                        path
+                        for name in ("receipt.json", "export.json")
+                        if (path := directory / name).is_symlink() or path.exists()
+                    ],
+                )
+            )
+        if attempts:
+            results.append(
+                Result(
+                    request_id=request_dir.name,
+                    role="review",
+                    requested_agent=attempts[0].agent_id,
+                    actual_agent=attempts[-1].agent_id,
+                    state="interrupted",
+                    attempts=attempts,
+                )
+            )
+    if stamp is None:
+        return None, None
+    return BatchResult(
+        run_id=stamp.run_id,
+        state="failed",
+        assignments={},
+        results=results,
+        outside_changes=[],
+        elapsed_seconds=0.0,
+        artifact_dir=runner_dir,
+    ), None
+
+
 def cleanup(review_dir: Path) -> dict[str, Any]:
     """外部実行の runner の worktree の登録を外し、保持する理由がなければ runner の出力先を消す。
 
@@ -1804,25 +2251,31 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
             "preserved_commits": [],
             "removed_runner_dir": False,
         }
-    if not (review_dir / "review.json").is_file():
-        raise ReviewInputError("the review has no result: confirm that its runner stopped before cleaning up")
-    record = _read(review_dir / "review.json")
-    runner_dir = Path(request["runner_dir"])
+    review_path = review_dir / "review.json"
+    if review_path.is_symlink() or not review_path.is_file():
+        raise ReviewInputError("the review has no result: run close before cleaning up")
+    record = _read(review_path)
+    runner_dir = _runner_directory(request)
+    batch: BatchResult | None
     if record["batch"] is None:
-        # runner が戻らなかった。中身を確かめられないので消さない
-        present = runner_dir.exists() or runner_dir.is_symlink()
-        retained = (
-            [{"path": str(runner_dir), "reason": "the runner did not finish; check it by hand"}] if present else []
-        )
-        return {
-            "removed_worktrees": [],
-            "retained": retained,
-            "preserved_commits": [],
-            "removed_runner_dir": False,
-        }
-    batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
-    runner_reason = _runner_retention_reason(record, batch)
-    cleaned = implement.remove_attempts(Path(request["request"]["repository"]), batch, request["request"]["revision"])
+        check = _stopped_check(review_dir)
+        if check is None:
+            batch, runner_reason = None, "the runner did not finish; run close to confirm its stop"
+        else:
+            batch, runner_reason = _interrupted_batch(runner_dir, check, request.get("owner"))
+    else:
+        batch = BatchResult.model_validate_json(json.dumps(record["batch"]))
+        if record["stop_unconfirmed"] and stop_confirmed_later(review_dir):
+            # 検証して読み込んだ写しだけを変える。秘密情報を含みうる領域の扱いは変えない。
+            for result in batch.results:
+                for attempt in result.attempts:
+                    attempt.stop_confirmed = True
+        runner_reason = _runner_retention_reason(record, batch)
+    cleaned = (
+        implement.remove_attempts(Path(request["request"]["repository"]), batch, request["request"]["revision"])
+        if batch is not None
+        else implement.CleanupRecord(removed_worktrees=[], retained=[], preserved_commits=[])
+    )
     removed = cleaned.removed_worktrees
     retained = list(cleaned.retained)
     if runner_reason is not None:
@@ -1874,6 +2327,7 @@ def parser() -> argparse.ArgumentParser:
     launch = commands.add_parser("review", help="Spec のレビューを記録し、外部の担当なら runner で依頼する")
     launch.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     launch.add_argument("--runner-dir", type=Path, help="runner の出力先（外部の担当のとき。存在しないパス）")
+    launch.add_argument("--assignment-change-reason", help="再レビューで利用者が別の担当を指定した理由")
     _add_config_arguments(launch)
     submitted = commands.add_parser("submit", help="self のレビューの結果を検証して記録する")
     submitted.add_argument("--review-dir", type=Path, required=True)
@@ -1896,6 +2350,9 @@ def parser() -> argparse.ArgumentParser:
     rerequested.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     rerequested.add_argument("--runner-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
     _add_config_arguments(rerequested)
+    commands.add_parser("close", help="runner の停止を確かめ、外部レビューの記録を閉じる").add_argument(
+        "--review-dir", type=Path, required=True
+    )
     commands.add_parser("cleanup", help="runner の worktree の登録を外し、出力先を片付ける").add_argument(
         "--review-dir", type=Path, required=True
     )
@@ -1922,7 +2379,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             code = 0
         elif args.command == "review":
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
-            payload = review(load(args.template.resolve(), args.spec_review), read_request(args.request), runner_dir)
+            payload = review(
+                load(args.template.resolve(), args.spec_review),
+                read_request(args.request),
+                runner_dir,
+                assignment_change_reason=args.assignment_change_reason,
+            )
             code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "submit":
             payload = submit(args.review_dir.absolute(), args.result)
@@ -1948,6 +2410,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.runner_dir.absolute(),
             )
             code = 0 if payload["state"] == "completed" else 1
+        elif args.command == "close":
+            payload = close(args.review_dir.absolute())
+            code = 0 if payload["state"] == "closed" else 1
         elif args.command == "cleanup":
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0

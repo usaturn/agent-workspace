@@ -53,7 +53,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.hooks import run_after_run  # noqa: E402
-from tools.agent_runner.models import Runtime  # noqa: E402
+from tools.agent_runner.models import CheckoutAudit, CollectionDiagnostic, PreparationDiagnostic, Runtime  # noqa: E402
 from tools.agent_runner.worktree_git import remove_guard, retry_any, retry_git  # noqa: E402
 
 SCHEMA = "pr-review-fix-loop/v1"
@@ -434,11 +434,34 @@ class ReviewPart(StrictModel):
     repair: RepairPart | None = None
 
 
+class RoleAttempt(StrictModel):
+    agent_id: str
+    state: str
+    reported_state: str | None
+    exit_code: int | None
+    stop_confirmed: bool
+    elapsed_seconds: float
+    collection_diagnostic: CollectionDiagnostic | None
+    preparation_diagnostic: PreparationDiagnostic | None
+
+
+class RoleResult(StrictModel):
+    role: str
+    requested_agent: str
+    actual_agent: str
+    state: str
+    identity: dict[str, Any] | None
+    attempts: list[RoleAttempt] | None = None
+
+
 class RoleRun(StrictModel):
     dir: str
     state: str
     assignments: dict[str, list[str]]
-    results: list[dict[str, Any]]
+    results: list[RoleResult]
+    outside_changes: list[str] | None = None
+    unprotected_changes: list[str] | None = None
+    checkout_audit: list[CheckoutAudit] | None = None
 
 
 class FinalizePart(StrictModel):
@@ -1891,20 +1914,43 @@ def _read_role_run(path: Path) -> RoleRun:
     roles = read_json(path / "roles.json")
     try:
         # roles.json は JSON なので、strict な runner のモデルも JSON として検証する（パスは文字列で入っている）
-        batch = BatchResult.model_validate_json(json.dumps(cast(dict[str, Any], roles)["batch"]))
+        raw_batch = cast(dict[str, Any], roles)["batch"]
+        batch = BatchResult.model_validate_json(json.dumps(raw_batch))
     except (KeyError, TypeError, ValidationError) as error:
         raise LoopError(2, "arguments", f"{path}/roles.json は run_roles.py の出力ではない") from error
     results = [
-        {
-            "role": item.role,
-            "requested_agent": item.requested_agent,
-            "actual_agent": item.actual_agent,
-            "state": item.state,
-            "identity": item.attempts[-1].identity.model_dump(mode="json") if item.attempts else None,
-        }
+        RoleResult(
+            role=item.role,
+            requested_agent=item.requested_agent,
+            actual_agent=item.actual_agent,
+            state=item.state,
+            identity=item.attempts[-1].identity.model_dump(mode="json") if item.attempts else None,
+            attempts=[
+                RoleAttempt(
+                    agent_id=attempt.agent_id,
+                    state=attempt.state,
+                    reported_state=attempt.reported_state,
+                    exit_code=attempt.exit_code,
+                    stop_confirmed=attempt.stop_confirmed,
+                    elapsed_seconds=attempt.elapsed_seconds,
+                    collection_diagnostic=attempt.collection_diagnostic,
+                    preparation_diagnostic=attempt.preparation_diagnostic,
+                )
+                for attempt in item.attempts
+            ],
+        )
         for item in batch.results
     ]
-    return RoleRun(dir=str(path.resolve()), state=batch.state, assignments=batch.assignments, results=results)
+    # runner が欠落を [] で補う項目は、元の JSON を見て空の観測と区別する。
+    return RoleRun(
+        dir=str(path.resolve()),
+        state=batch.state,
+        assignments=batch.assignments,
+        results=results,
+        outside_changes=batch.outside_changes,
+        unprotected_changes=batch.unprotected_changes if "unprotected_changes" in raw_batch else None,
+        checkout_audit=batch.checkout_audit if "checkout_audit" in raw_batch else None,
+    )
 
 
 def _hash_if_file(path: Path) -> tuple[str | None, str | None]:
