@@ -667,6 +667,39 @@ def test_success_record_matches_saved_outputs_and_candidates(prepared: dict[str,
     assert Path(result["run_record"]).name.endswith(f"-observed-model-{suffix}.json")
 
 
+def test_complete_retried_after_refusals_records_the_saved_review(prepared: dict[str, Any]) -> None:
+    # 成功したレビューが failed（save）のまま残ると、loop の照合が保存済みの成果を見つけられずに止まる（Issue #1213）
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+    findings = Path(result["findings_draft"])
+    valid = json.loads(findings.read_text(encoding="utf-8"))
+    state = argparse.Namespace(state=result["state_file"])
+
+    # 1 回目: save の中の draft の書式の検査が拒否する（Issue の実例: coverage.read[0]: must be a string）
+    findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": [1]}}), encoding="utf-8")
+    first = review_run.complete(state)
+    first_record = only_record(prepared["parent"])
+    assert first["status"] == "failed" and first_record["status"] == "failed"
+    assert first_record["outputs"] is None
+
+    # 2 回目: 別の段階（complete の検査）が拒否する。記録は 2 回目の失敗の段階と理由を持つ
+    findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": []}}), encoding="utf-8")
+    second = review_run.complete(state)
+    second_record = only_record(prepared["parent"])
+    assert second["status"] == "failed"
+    assert second_record["failed_at"] != first_record["failed_at"]
+    assert second_record["reason"] == second["reason"]
+
+    # 3 回目: 直した draft で保存する。記録は success で、outputs が保存された成果を指す
+    findings.write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
+    third = review_run.complete(state)
+    record = only_record(prepared["parent"])
+    assert third["status"] == "success"
+    assert (record["status"], record["failed_at"], record["reason"]) == ("success", None, None)
+    assert record["outputs"]["review_sha256"] == sha256(Path(third["review_file"]))
+    assert record["outputs"]["findings_sha256"] == sha256(Path(third["findings_file"]))
+
+
 def test_symlinked_review_directory_refuses_to_start(prepared: dict[str, Any], tmp_path: Path) -> None:
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
