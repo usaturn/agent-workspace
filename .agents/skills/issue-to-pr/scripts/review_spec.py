@@ -69,6 +69,7 @@ SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
 CLOSE_RECORD = "close.json"
+STOP_UNRESOLVED = "the stop of a previous review is not confirmed: run close"
 CloseKind = Literal["no_result", "runner_did_not_return", "unconfirmed_stop", "broken_repair"]
 
 
@@ -421,12 +422,45 @@ def stop_confirmed_later(review_dir: Path) -> bool:
     return _stopped_check(review_dir) is not None
 
 
+def _runner_directory(request: dict[str, Any]) -> Path:
+    runner = request.get("runner_dir")
+    if not isinstance(runner, str) or "\x00" in runner or not Path(runner).is_absolute():
+        raise ReviewInputError("the review has no valid runner directory")
+    return Path(runner)
+
+
+def _runner_may_have_attempts(runner_dir: Path) -> bool:
+    """runner は子を起動する前に試行のディレクトリを作る。読めない出力先では試行なしと判断しない。"""
+    try:
+        root_mode = runner_dir.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if not stat.S_ISDIR(root_mode):
+        return True
+    try:
+        for request_dir in runner_dir.iterdir():
+            mode = request_dir.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                return True
+            if not stat.S_ISDIR(mode):
+                continue
+            for attempt in request_dir.iterdir():
+                if attempt.name.startswith("attempt-"):
+                    mode = attempt.lstat().st_mode
+                    if stat.S_ISDIR(mode) or stat.S_ISLNK(mode):
+                        return True
+    except OSError:
+        return True
+    return False
+
+
 def _stop_unresolved(review_dir: Path, record: dict[str, Any]) -> bool:
     if record.get("stop_unconfirmed"):
         return not stop_confirmed_later(review_dir)
-    if record.get("mode") == "external" and record.get("batch") is None:
-        # 起動後の例外でも batch は残らない。刻印を記録しなかった旧版の失敗は従来どおり扱う。
-        return _request_of(review_dir).get("owner") is not None and not stop_confirmed_later(review_dir)
+    if record.get("mode") == "external" and record.get("batch") is None and not stop_confirmed_later(review_dir):
+        return _runner_may_have_attempts(_runner_directory(_request_of(review_dir)))
     return False
 
 
@@ -444,7 +478,7 @@ def next_round(ledger: Path) -> int:
             )
         record = _read(review_path)
         if _stop_unresolved(review_dir, record):
-            raise ReviewInputError("a previous review has attempts whose stop is not confirmed: run close")
+            raise ReviewInputError(STOP_UNRESOLVED)
         state, _result = effective(review_dir)
         if state != "completed":
             continue
@@ -823,6 +857,7 @@ def start(
     if not is_self:
         if runner_dir is None:
             raise ReviewInputError("an external review needs --runner-dir")
+        runner_dir = runner_dir.absolute()
         if runner_dir.exists() or runner_dir.is_symlink():
             raise ReviewInputError("runner directory must be new")
         require_auditable_checkouts(repository)
@@ -1864,6 +1899,35 @@ def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
     raise ReviewInputError("this review cannot be closed")
 
 
+def _check_close_stop(runner_dir: Path, owner: liveness.ProcessStamp | None, kind: CloseKind) -> liveness.StopCheck:
+    if kind != "runner_did_not_return":
+        return liveness.check_stopped(runner_dir, owner, launched=kind == "unconfirmed_stop")
+    if not _runner_may_have_attempts(runner_dir):
+        # runner が例外で戻った後なので、新たな試行は始まらない。刻印は後片付けの照合だけに使う。
+        try:
+            stamp = liveness.read_run_stamp(runner_dir)
+        except ValueError:
+            stamp = None
+        return liveness.StopCheck(
+            state="stopped",
+            evidence="not_launched",
+            reason=None,
+            run_id=stamp.run_id if stamp is not None else None,
+            boot_id=liveness.current_stamp().boot_id,
+        )
+    check = liveness.check_stopped(runner_dir, owner, launched=False)
+    if check.evidence == "not_launched":
+        # 刻印が無いだけでは、出力先にあるかもしれない試行の停止を確かめられない。
+        return liveness.StopCheck(
+            state="unknown",
+            evidence=None,
+            reason="the run stamp is missing and the runner may have started an attempt",
+            run_id=check.run_id,
+            boot_id=check.boot_id,
+        )
+    return check
+
+
 def close(review_dir: Path) -> dict[str, Any]:
     """異常終了した外部レビューの停止を確かめて閉じる。runner の出力先は片付けない。"""
     try:
@@ -1896,19 +1960,17 @@ def close(review_dir: Path) -> dict[str, Any]:
             "reason": reason,
         }
 
+    runner_dir = _runner_directory(stored)
     if existing is not None:
         check = existing.check
     else:
-        runner = stored.get("runner_dir")
-        if not isinstance(runner, str) or not runner or "\x00" in runner:
-            raise ReviewInputError("the review has no valid runner directory")
         try:
             raw_owner = stored.get("owner")
             owner = liveness.ProcessStamp.model_validate(raw_owner) if raw_owner is not None else None
         except ValidationError:
             raise ReviewInputError("the recorded owner is not readable") from None
         try:
-            check = liveness.check_stopped(Path(runner), owner, launched=kind == "unconfirmed_stop")
+            check = _check_close_stop(runner_dir, owner, kind)
         except OSError:
             return outcome("unknown", None, "the stop cannot be checked")
         # run_id は check_stopped が実際に検査した runner.json の値。
@@ -2059,7 +2121,7 @@ def cleanup(review_dir: Path) -> dict[str, Any]:
     if review_path.is_symlink() or not review_path.is_file():
         raise ReviewInputError("the review has no result: run close before cleaning up")
     record = _read(review_path)
-    runner_dir = Path(request["runner_dir"])
+    runner_dir = _runner_directory(request)
     batch: BatchResult | None
     if record["batch"] is None:
         check = _stopped_check(review_dir)

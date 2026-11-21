@@ -345,7 +345,7 @@ def _admit(spec_path: Path, assignment: Assignment) -> int:
             )
         record = review_spec._read(review_path)
         if review_spec._stop_unresolved(review_dir, record):
-            raise ReviewInputError("a previous review has attempts whose stop is not confirmed: run close")
+            raise ReviewInputError(review_spec.STOP_UNRESOLVED)
         if record["state"] != "completed":
             continue
         decisions = review_spec.effective_decisions(review_dir)

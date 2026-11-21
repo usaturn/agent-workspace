@@ -303,6 +303,27 @@ def test_external_review_runs_only_spec_review_and_keeps_spec_bytes(fx: Fixture)
     assert list(record["batch"]["assignments"]) == ["spec-review"]
 
 
+def _has_restricted_process_environment() -> bool:
+    uid = str(os.getuid()).encode()
+    for process in Path("/proc").iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            status = dict(
+                line.split(b":", 1) for line in (process / "status").read_bytes().splitlines() if b":" in line
+            )
+            if status[b"Uid"].split()[0] != uid or status[b"State"].split()[0] in (b"Z", b"X"):
+                continue
+            try:
+                with (process / "environ").open("rb") as stream:
+                    stream.read(1)
+            except PermissionError:
+                return True
+        except FileNotFoundError, ProcessLookupError:
+            continue
+    return False
+
+
 def test_orphaned_reviewer_blocks_close_review_and_cleanup_until_it_stops(fx: Fixture) -> None:
     pid_path = fx.tmp / "reviewer.pid"
     sleep_program = """\
@@ -361,12 +382,19 @@ mod.review(mod.Config.model_validate_json(config_json), mod.ReviewRequest.model_
         while not pid_path.exists() and driver.poll() is None and time.monotonic() < until:
             time.sleep(0.02)
         assert pid_path.is_file(), "the reviewer did not start"
-        reviewer_fd = os.pidfd_open(int(pid_path.read_text(encoding="utf-8")))
+        reviewer_pid = int(pid_path.read_text(encoding="utf-8"))
+        reviewer_fd = os.pidfd_open(reviewer_pid)
         driver.kill()
         driver.wait(timeout=10)
         review_dir = mod.ledger_dir(fx.spec) / "review-1"
         (attempt_worktree,) = runner_dir.glob("*/attempt-*/worktree")
         blocked = mod.close(review_dir)
+        if blocked["state"] == "unknown":
+            try:
+                with Path(f"/proc/{reviewer_pid}/environ").open("rb") as stream:
+                    stream.read(1)
+            except PermissionError:
+                pytest.skip("the environment of the orphaned reviewer cannot be read in this test environment")
         assert blocked["state"] == "running", blocked
         assert not (review_dir / "close.json").exists() and not (review_dir / "review.json").exists()
         completion = fx.scenario("after-stop", completed([]))
@@ -380,6 +408,8 @@ mod.review(mod.Config.model_validate_json(config_json), mod.ReviewRequest.model_
         until = time.monotonic() + 10
         closed = mod.close(review_dir)
         while closed["state"] != "closed" and time.monotonic() < until:
+            if closed["state"] == "unknown" and _has_restricted_process_environment():
+                pytest.skip("the test environment restricts reads of same-UID process environments")
             time.sleep(0.02)
             closed = mod.close(review_dir)
         assert closed["state"] == "closed" and closed["kind"] == "no_result", closed
