@@ -926,3 +926,28 @@ def test_accept_does_not_overwrite_an_ignored_file_placed_before_the_merge(
     assert git(isolated, "rev-parse", "HEAD") == accepted["commit"]
     assert (isolated / new).read_bytes() == b"task\n"
     assert new in accepted["isolation"]["overlapping_paths"]
+
+
+def test_accept_leaves_readable_records_after_isolating_for_an_undecodable_name(
+    fx: Fixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """W に UTF-8 として読めない名前の未追跡ファイルがあっても、隔離の後に結果と記録を残し、
+    次の手順（accept のやり直し・cleanup・TASK_RECORD の読み取り）が読める（#1145）。
+    """
+    fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]), fx.request(branch="feature"))
+    (fx.feature / os.fsdecode(b"stray-\xff.txt")).write_bytes(b"external\n")
+
+    assert mod.main(["accept", "--run-dir", str(fx.output)]) == 0
+    accepted = json.loads(capsys.readouterr().out)
+
+    # 隔離が状態を動かした（W は detach・ロック済み）うえで、Task の commit を D に取り込んでいる
+    assert accepted["isolation"]["isolated"] is True
+    assert current_branch(fx.feature) is None
+    assert lock_reason(fx.main, fx.feature) is not None
+    assert git(Path(accepted["worktree"]), "rev-parse", "HEAD") == accepted["commit"]
+    assert list(fx.tmp.glob("isolation-*.json"))
+    # 残した記録を今の読み手が読める（読めなければ終了コード 2）
+    assert mod.main(["accept", "--run-dir", str(fx.output)]) == 1
+    capsys.readouterr()
+    assert mod.main(["cleanup", "--run-dir", str(fx.output)]) != 2
+    mod.TaskRecord.model_validate_json(mod.task_record_path(fx.output).read_bytes())
