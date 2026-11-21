@@ -11,7 +11,7 @@ description: "repo-create が作ったリポジトリを、作成時に準備し
 
 ## 入力をそろえる
 
-1. 依頼されたリポジトリ名を確認する。`usaturn/name` なら名前の部分を `REPO_NAME` に入れる。ほかの owner は `usaturn` に読み替えない。ワークスペースの checkout の root で main worktree のパスを取得する。取得に失敗したら止まる。
+1. 依頼されたリポジトリ名を確認する。依頼から対象を 1 つに絞れない場合は、AskUserQuestion で利用者に尋ね、回答を待つ。`usaturn/name` なら名前の部分を `REPO_NAME` に入れる。ほかの owner は `usaturn` に読み替えない。ワークスペースの checkout の root で main worktree のパスを取得する。取得に失敗したら止まる。
 
    ```bash
    PARENT="$(uv run --no-project python .agents/scripts/agent_tmp.py root)"
@@ -39,8 +39,8 @@ description: "repo-create が作ったリポジトリを、作成時に準備し
    ```
 
 3. 一致が 0 件なら、`repo-create` の完了記録が無いことを伝えて止まる。2 件以上なら、完了・未完了を問わず、該当する `state.json` の完全パスをすべて報告して止まる。1 件なら `completed_at`・`pushed`・`actions_disabled` が揃っているときだけ、そのファイルのあるディレクトリを `WORK_DIR` にする。未完了ならパスを報告し、先に `repo-create` を完了するよう案内する。このスキルで作業領域を作り直したり、`state.json` を編集したりしない。
-4. 登録名の既定は `inputs.name`。`[a-z0-9][a-z0-9-]*` に合わない場合は、同じ形式に合う別名を `--project-name` で指定する。大文字・`.`・`_` を勝手に置き換えない。登録名を明示された場合も `--project-name` を使う。
-5. `--release` は、利用者がこのリポジトリを `version-export` でリリースすると明示したときだけ付ける（既定は `false`）。この指定はタグの push や GitHub Release の作成を許すため、種類や Resonite 内へのワールド・アイテムの保存を根拠に付けない。
+4. 利用者が登録名を明示した場合は、その名前が `[a-z0-9][a-z0-9-]*` に合うことを確認し、`--project-name` で渡す。登録名が未指定なら、`inputs.name` が同じ形式に合う場合に限り、そのまま使う。**使う名前が形式に合わなければ、形式に合う登録名を AskUserQuestion で利用者に尋ね、有効な回答を得るまで helper を実行しない。大文字を小文字に変えたり、`.`・`_` を置き換えたりして別名を作らない。** 回答で得た名前は `--project-name` で渡す。
+5. **`--release` は、利用者がこのリポジトリを `version-export` でリリースすると明示したときだけ付ける。** 明示がなければ付けず、既定の `false` を使う。この指定はタグの push や GitHub Release の作成を許すため、種類や Resonite 内へのワールド・アイテムの保存を根拠に付けない。
 
 ## 登録の PR は同時に 1 件ずつ
 
@@ -56,7 +56,7 @@ uv run --project "$PARENT/tools/devenv" --locked python \
   --work-dir "$WORK_DIR"
 ```
 
-必要な場合だけ末尾に `--project-name "$NAME"` や `--release` を追加する。`verify-devenv.sh` を含むため、`monitoring-long-tasks` の手順で終了コード付きの完了を待つ。検証のログは作業領域の `register-verify-<SHA の先頭 12 桁>.log` に残る。
+「入力をそろえる」で確認した条件に従って、末尾に `--project-name "$NAME"` や `--release` を追加する。`verify-devenv.sh` を含むため、`monitoring-long-tasks` の手順で終了コード付きの完了を待つ。検証のログは作業領域の `register-verify-<SHA の先頭 12 桁>.log` に残る。
 
 helper は記録のリポジトリと GitHub の ID を照合し、Actions が無効であることを確認する。最新の `origin/main` から `.claude/worktrees/repo-register-<name>` に `feat/repo-register-<name>` を作る。`projects.toml` の末尾に `repo = "usaturn/<repo-name>"`、`verify`（`state.json` の `inputs.verify`）、`ci_required = false`、`auto_prepare = false` を持つ 1 節を足す。`release` は `--release` のときだけ `true` を書き、`path`・`setup`・`upstream` は書かない。規則ファイルと合わせて 1 commit にする。
 
@@ -239,4 +239,4 @@ helper の結果で同じ確認を読むには `checks` を見る。各項目は
 
 ## ランタイムごとの違い
 
-Claude Code は `.claude/skills/repo-register` の相対リンクを経由して同じ本文を読む。Pi・Codex・Devin では本文の写しを置かない。入力の確認に AskUserQuestion が使えないランタイムでは、必要な登録名などを文章で尋ね、回答があるまで実行しない。長時間の監視方法は `monitoring-long-tasks` のランタイム別手順に従う。
+Claude Code は `.claude/skills/repo-register` の相対リンクを経由して同じ本文を読む。Pi・Codex・Devin では本文の写しを置かない。AskUserQuestion が使えないランタイムでは、「入力をそろえる」で利用者に確認するよう指定された入力を文章で尋ね、回答があるまで実行しない。長時間の監視方法は `monitoring-long-tasks` のランタイム別手順に従う。
