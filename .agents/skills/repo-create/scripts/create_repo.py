@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -95,6 +95,13 @@ class StageFailed(Exception):
         self.reason = reason
 
 
+class ScanRejected(StageFailed):
+    """初回 commit の内容が秘密検査に適合しなかった。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("scan", reason)
+
+
 def load_state(work_dir: Path) -> State | None:
     path = work_dir / "state.json"
     if not path.exists(follow_symlinks=False):
@@ -118,10 +125,14 @@ def save_state(work_dir: Path, state: State) -> None:
         path.unlink(missing_ok=True)
 
 
-def _run_gh(args: Sequence[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
+def _gh_env(base: Mapping[str, str]) -> dict[str, str]:
+    env = dict(base)
     env.pop("GH_HOST", None)
     env["GH_PROMPT_DISABLED"] = "1"
+    return env
+
+
+def _run_gh(args: Sequence[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["gh", "api", "--hostname", "github.com", *args[1:]],
         input=input_text,
@@ -129,7 +140,7 @@ def _run_gh(args: Sequence[str], input_text: str | None = None) -> subprocess.Co
         text=True,
         errors="replace",
         timeout=60,
-        env=env,
+        env=_gh_env(os.environ),
     )
 
 
@@ -429,16 +440,16 @@ def _export_blobs(repo: Path, commit: str, env: dict[str, str], dest: Path) -> d
         original = path.decode("utf-8", errors="backslashreplace")
         mode, kind, sha = meta.split(b" ", 2)
         if not sep or mode not in {b"100644", b"100755", b"120000"} or kind != b"blob":
-            raise StageFailed("scan", f"検査できない tree の項目があります: {original}")
+            raise ScanRejected(f"検査できない tree の項目があります: {original}")
         if b".gitleaksignore" in path.split(b"/"):
-            raise StageFailed("scan", f"初回 commit に .gitleaksignore を含められません: {original}")
+            raise ScanRejected(f"初回 commit に .gitleaksignore を含められません: {original}")
         data = _git_bytes(repo, env, "cat-file", "blob", sha.decode("ascii"), stage="scan")
         try:
             data.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise StageFailed("scan", f"UTF-8 として読めないファイルがあります: {original}") from exc
+            raise ScanRejected(f"UTF-8 として読めないファイルがあります: {original}") from exc
         if b"\0" in data:
-            raise StageFailed("scan", f"NUL を含むファイルがあります: {original}")
+            raise ScanRejected(f"NUL を含むファイルがあります: {original}")
         filename = f"blob-{index:06d}"
         (dest / filename).write_bytes(data)
         paths[filename] = original
@@ -487,7 +498,7 @@ def scan_commit(repo: Path, commit: str) -> None:
                 # 検出レポートから元のパスだけを取り出し、検出内容やログは返さない。
                 detections = _finding_paths(result.stdout, paths)
                 if detections:
-                    raise StageFailed("scan", f"秘密情報を検出しました: {', '.join(detections)}")
+                    raise ScanRejected(f"秘密情報を検出しました: {', '.join(detections)}")
                 raise StageFailed("scan", f"Gitleaks の検査が成功しませんでした（終了コード {result.returncode}）")
     except (OSError, ValueError) as exc:
         raise StageFailed("scan", "初回 commit の検査用ファイルを処理できませんでした") from exc
@@ -498,6 +509,24 @@ def _save_stage(work_dir: Path, state: State, stage: str) -> None:
         save_state(work_dir, state)
     except OSError as exc:
         raise StageFailed(stage, f"進行の記録を保存できませんでした: {work_dir / 'state.json'}") from exc
+
+
+def _archive_rejected_commit(work_dir: Path, state: State, repo: Path) -> None:
+    try:
+        rejected = Path(tempfile.mkdtemp(prefix="rejected-", dir=work_dir))
+        repo.rename(rejected)
+    except OSError as exc:
+        raise StageFailed("scan", f"拒否された初回 commit を退避できません: {repo}") from exc
+    state.commit = state.scanned = None
+    try:
+        _save_stage(work_dir, state, "scan")
+    except StageFailed:
+        # 記録を保存できなければ、元のパスに戻して記録済みの commit を再検査できるようにする。
+        try:
+            rejected.rename(repo)
+        except OSError as exc:
+            raise StageFailed("scan", f"記録を保存できず、退避したリポジトリを戻せません: {rejected}") from exc
+        raise
 
 
 def _same_name(value: object, name: str) -> bool:
@@ -614,6 +643,21 @@ def _git_transport(repo: Path, env: dict[str, str], url: str, *args: str) -> str
     if url.startswith(("https://", "http://")):
         # URL 別の設定は共通設定より優先されるため、接続先についても明示する。
         config.extend(("-c", f"http.{url}.followRedirects=false"))
+    if url.startswith("https://"):
+        env = _gh_env(env)
+        # 先に読み込まれた helper を取り消し、github.com には gh の認証だけを使う。
+        config.extend(
+            (
+                "-c",
+                "credential.helper=",
+                "-c",
+                "credential.https://github.com.helper=",
+                "-c",
+                "credential.https://github.com.helper=!gh auth git-credential",
+                "-c",
+                "credential.interactive=false",
+            )
+        )
     return _git(repo, env, *config, *args, stage="push")
 
 
@@ -651,7 +695,12 @@ def _run_stages(work_dir: Path, state: State, gh: GhRunner, push_url: str | None
     assert commit is not None
     repo = work_dir / "repo"
     if state.scanned != commit:
-        scan_commit(repo, commit)
+        try:
+            scan_commit(repo, commit)
+        except ScanRejected:
+            if state.create is None:
+                _archive_rejected_commit(work_dir, state, repo)
+            raise
         state.scanned = commit
         _save_stage(work_dir, state, "scan")
     slug = f"{OWNER}/{state.inputs.name}"

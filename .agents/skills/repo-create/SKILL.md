@@ -62,7 +62,7 @@ uv run --project "$PARENT/tools/devenv" --locked python \
   --name "$NAME" --visibility "$VISIBILITY" --work-dir "$WORK_DIR"
 ```
 
-helper は入力を確認し、雛形を生成してローカルで初回 commit を作り、その commit の全ファイルを Gitleaks で検査する。検査に成功した場合だけリポジトリを作る。作成の直前に owner・名前・公開範囲・Actions の設定（無効にする）を標準エラーに 1 回表示し、追加の確認は待たない。作成後は Actions を無効にし、設定を読み返して無効であると確かめてから、検査済みの SHA を `main` に push する。
+helper は入力を確認し、雛形を生成してローカルで初回 commit を作り、その commit の全ファイルを Gitleaks で検査する。検査に成功した場合だけリポジトリを作る。作成の直前に owner・名前・公開範囲・Actions の設定（無効にする）を標準エラーに 1 回表示し、追加の確認は待たない。作成後は Actions を無効にし、設定を読み返して無効であると確かめてから、検査済みの SHA を `main` に push する。push には `gh` の認証を使うため、利用者が Git の credential helper を設定する必要はない。
 
 書き込み先は GitHub の今回作ったリポジトリに限る。移管・改名には追従せず、Git の実効の push 先が予定の URL と異なる場合も書き込まずに止まる。
 
@@ -126,7 +126,7 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 | `pushed` | `main` に push したことを確認した SHA、または `null`。 |
 | `completed_at` | 完了時刻（UTC）、または `null`。 |
 
-同じ入力と同じ `--work-dir` で再開すると、完了を記録した段階は飛ばす。生成途中の `build-*` は再利用せず、新しい `build-*` から生成する。作成の応答が失われた場合は、保存した照合値（`description` の `repo-create:<nonce>`）などで今回作ったリポジトリかを確かめる。push の応答が失われた場合は、リモートの `main` が検査済みの SHA なら push 済みとして扱い、別の SHA なら止まる。照合や記録の更新は helper に任せる。
+同じ入力と同じ `--work-dir` で再開すると、完了を記録した段階は飛ばす。生成途中の `build-*` は再利用せず、新しい `build-*` から生成する。リポジトリの作成を試みる前に、内容が原因で秘密検査に拒否された初回 commit は `rejected-*` に残し、次の実行で雛形から作り直す。Gitleaks が起動しないなど、内容が原因でない失敗では同じ commit を再検査する。作成の応答が失われた場合は、保存した照合値（`description` の `repo-create:<nonce>`）などで今回作ったリポジトリかを確かめる。push の応答が失われた場合は、リモートの `main` が検査済みの SHA なら push 済みとして扱い、別の SHA なら止まる。照合や記録の更新は helper に任せる。
 
 ### 終了コードと出力
 
