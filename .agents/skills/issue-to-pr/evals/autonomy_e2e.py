@@ -41,6 +41,7 @@ ISSUE_SCRIPTS = ".agents/skills/issue-to-pr/scripts"
 LOOP_SCRIPT = ".agents/skills/pr-review-fix-loop/scripts/loop.py"
 FIX_SCRIPTS = ".agents/skills/review-fix-planning/scripts"
 DEPTH = "AGENT_RUNNER_DEPTH"
+AGENT_LAUNCH_LOG = "agent-launches.jsonl"
 STAGE_TITLES = {
     "E0": "環境",
     "E1": "開始",
@@ -74,8 +75,11 @@ import subprocess
 import sys
 import time
 
+scenario, receipt_path, launch_log = map(pathlib.Path, sys.argv[1:])
+# 台本が尽きた場合や依頼を読めない場合も、起動した事実は残す。
+with launch_log.open('a', encoding='utf-8') as stream:
+    stream.write(json.dumps({'scenario': scenario.parent.name}) + '\n')
 request = json.load(sys.stdin)
-scenario, receipt_path = map(pathlib.Path, sys.argv[1:])
 with scenario.open('r+', encoding='utf-8') as stream:
     fcntl.flock(stream, fcntl.LOCK_EX)
     script = json.load(stream)
@@ -267,8 +271,9 @@ class FakeAdapter:
     def prepare(self, context: AdapterContext) -> LaunchSpec:
         from tools.agent_runner.adapters import LaunchSpec
 
+        launch_log = self.scenario_path.parents[2] / AGENT_LAUNCH_LOG
         return LaunchSpec(
-            argv=(sys.executable, "-c", PROGRAM, str(self.scenario_path), str(context.receipt_path)),
+            argv=(sys.executable, "-c", PROGRAM, str(self.scenario_path), str(context.receipt_path), str(launch_log)),
             stdin=context.request.model_dump_json().encode(),
         )
 
@@ -1204,18 +1209,37 @@ def task_command(result: StageResult, label: str, argv: Sequence[str], cwd: Path
     return proc
 
 
+def count_fake_launches(work: Path) -> int:
+    with (work / AGENT_LAUNCH_LOG).open(encoding="utf-8") as stream:
+        return sum(1 for _ in stream)
+
+
 def run_task_stage(
     ctx: Context,
     identifier: str,
     operation: Callable[[Context, StageResult], None],
     prerequisites: tuple[str, ...] = (),
+    *,
+    expected_launches: int | None = None,
 ) -> StageResult:
     result = StageResult(identifier, STAGE_TITLES[identifier], "not_run")
     if not set(prerequisites) <= ctx.artifacts.keys():
         result.reason = "前の工程から必要な成果が渡されていません"
         return result
     try:
+        launches_before = count_fake_launches(ctx.work) if expected_launches is not None else None
         operation(ctx, result)
+        if launches_before is not None:
+            # end の直後だけでなく、工程の処理がすべて戻るまでに起動した数を照合する。
+            launches_after = count_fake_launches(ctx.work)
+            launches = launches_after - launches_before
+            result.evidence["fake_launches"] = {
+                "log": AGENT_LAUNCH_LOG,
+                "before_stage": launches_before,
+                "after_stage": launches_after,
+                "during_stage": launches,
+            }
+            require(launches == expected_launches, f"工程内の偽の担当の起動数が想定と異なります: {launches}")
     except Exception as error:
         if isinstance(error, IsolationError):
             result.fail_isolation(error)
@@ -1263,13 +1287,10 @@ class BudgetSteps:
         self.result.evidence[evidence_key] = summary
         return summary
 
-    def end(self, reason: str, dispatched: Callable[[], int]) -> dict[str, Any]:
-        before = dispatched()
+    def end(self, reason: str) -> dict[str, Any]:
         self.command("mark", "--event", "end", "--reason", reason)
         ended = self.show("ended_budget")
-        after = dispatched()
-        self.result.evidence["dispatches_at_end"] = {"before": before, "after": after}
-        require(ended["state"] == "ended" and before == after, "終了の記録または終了後の依頼数が想定と異なります")
+        require(ended["state"] == "ended", "終了が台帳に記録されていません")
         return ended
 
 
@@ -2382,7 +2403,7 @@ def _limit_cycles(ctx: Context, result: StageResult) -> None:
 
 
 def stage_l2(ctx: Context) -> StageResult:
-    return run_task_stage(ctx, "L2", _limit_no_progress, ("base",))
+    return run_task_stage(ctx, "L2", _limit_no_progress, ("base",), expected_launches=3)
 
 
 def _limit_no_progress(ctx: Context, result: StageResult) -> None:
@@ -2449,14 +2470,12 @@ def _limit_no_progress(ctx: Context, result: StageResult) -> None:
             )
     reason = "Task を分割しても同じ期限切れが発生したため、残りを依頼せずに止まる"
     result.scripted.append(reason)
-    ended = budget.end(reason, launches)
-    require(
-        ended["failures"][signature]["count"] == 3 and launches() == 3, "3 件の期限切れで止まったことを確認できません"
-    )
+    ended = budget.end(reason)
+    require(ended["failures"][signature]["count"] == 3, "3 件の期限切れで止まったことを確認できません")
 
 
 def stage_l4(ctx: Context) -> StageResult:
-    return run_task_stage(ctx, "L4", _limit_budget)
+    return run_task_stage(ctx, "L4", _limit_budget, expected_launches=0)
 
 
 def _limit_budget(ctx: Context, result: StageResult) -> None:
@@ -2479,7 +2498,7 @@ def _limit_budget(ctx: Context, result: StageResult) -> None:
         and 100 not in checkpoint["due_checkpoints"],
         "100% の checkpoint の stop が記録されていません",
     )
-    budget.end(reason, lambda: sum(entry["helper"] == "implement_task.run" for entry in result.helpers))
+    budget.end(reason)
 
 
 STAGES: dict[str, Callable[[Context], StageResult]] = {
@@ -2518,6 +2537,10 @@ def run_child(work: Path, output: Path, selected: Sequence[str]) -> int:
         or git(tool, "status", "--porcelain")
     ):
         raise IsolationError("評価対象の tool checkout が準備時と一致しません")
+    launch_log = work / AGENT_LAUNCH_LOG
+    if launch_log.is_symlink() or (launch_log.exists() and not launch_log.is_file()):
+        raise IsolationError("偽の担当の起動記録が fixture 内のファイルではありません")
+    launch_log.touch()
     sys.path.insert(0, str(tool))
     default_scenario = work / "scenarios/default/scenario.json"
     ctx = Context(
