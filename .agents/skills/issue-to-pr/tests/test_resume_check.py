@@ -303,3 +303,84 @@ def test_previous_ledgers_exclude_sessions_of_other_repository(tmp_path: Path) -
     out = json.loads(completed.stdout)
     assert str(resumed_ledger.resolve()) in out["previous_ledgers"]
     assert str(other_ledger.resolve()) not in out["previous_ledgers"]
+
+
+def test_bound_base_keeps_task_chain_after_base_advances(tmp_path: Path) -> None:
+    workspace = create_workspace(tmp_path / "fixture", projects=())
+    root = workspace.root
+    worktrees = root / ".claude" / "worktrees"
+    worktrees.mkdir(parents=True)
+    chained = worktrees / "issue-944-a"
+    branch = "feat/issue-944-a"
+    git(root, "worktree", "add", "-b", branch, str(chained), "origin/main")
+    base = git(chained, "rev-parse", "HEAD")
+    git(root, "config", f"branch.{branch}.issueToPrBaseRef", "refs/heads/main")
+    git(root, "config", f"branch.{branch}.issueToPrBaseStart", base)
+    c1 = commit_file(chained, "task.txt", "task 1\n", "task 1")
+    c2 = commit_file(chained, "task.txt", "task 1\ntask 2\n", "task 2")
+
+    state_root = tmp_path / "agents"
+    session = state_root / "issue-944-implement.previous"
+    write_task_record(session, "task-1-attempt-1", base, c1)
+    write_task_record(session, "task-2-attempt-1", c1, c2)
+    git(root, "push", "-q", "origin", f"{c1}:main")
+    git(root, "fetch", "-q", "origin")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(FAKE_GH, encoding="utf-8")
+    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+    issue_url = f"https://github.com/{WORKSPACE_REPO}/issues/944"
+    config = tmp_path / "gh.json"
+    config.write_text(
+        json.dumps(
+            {
+                "issue": {"html_url": issue_url, "number": 944, "state": "open", "body": ""},
+                "comment_pages": [
+                    [
+                        {
+                            "author_association": "OWNER",
+                            "body": fmt.render_block(stopped_record(WORKSPACE_REPO, 944)),
+                            "html_url": f"{issue_url}#issuecomment-1",
+                        }
+                    ]
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_GH_CONFIG": str(config),
+    }
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "check",
+            "--repo",
+            WORKSPACE_REPO,
+            "--issue",
+            "944",
+            "--checkout",
+            str(root),
+            "--worktrees-root",
+            str(worktrees),
+            "--base",
+            "main",
+            "--state-root",
+            str(state_root),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    out = json.loads(completed.stdout)
+    candidate = next(c for c in out["candidates"] if Path(c["worktree"]).name == chained.name)
+    assert [link["commit"] for link in candidate["chain"]] == [c1, c2]
