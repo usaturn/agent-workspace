@@ -3133,7 +3133,7 @@ def review(
     return output
 
 
-def repair(run_dir: Path) -> dict[str, Any]:
+def repair(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
     """提案済みの修復を実行し、成功した担当を 1 回だけ再実行の対象にする。"""
     run = load_run(run_dir)
     require_owner(run)
@@ -3202,6 +3202,8 @@ def repair(run_dir: Path) -> dict[str, Any]:
         # 照合で止まったときは pending のまま保存せずに例外を伝える。再開した repair は
         # 処理済みの対象を実行し直さず（pending でないため）、この照合からやり直す
         _validate_saved_sources(run_dir, run, stage="review")
+        # 修復の間に PR が変わっていれば、古い HEAD のサイクルを計画へ進めない
+        _require_open_pull_at(run_dir, run, cycle, github)
         part.state = "done"
         cycle.state = "planning"
         save_cycle(run_dir, cycle)

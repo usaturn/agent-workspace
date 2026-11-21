@@ -163,7 +163,7 @@ def test_failed_repair_command_skips_probe_and_rerun(loop: Any, env: Any, monkey
     monkeypatch.setattr(loop, "run_repair_command", failed_command)
     monkeypatch.setattr(loop, "probe_launcher", unexpected_probe)
 
-    result = loop.repair(run_dir)
+    result = loop.repair(run_dir, github=env.github)
 
     assert commands
     assert probes == []
@@ -175,6 +175,33 @@ def test_failed_repair_command_skips_probe_and_rerun(loop: Any, env: Any, monkey
         ("beta", "accepted"),
     ]
     assert cycle.review.repair is not None and cycle.review.repair.state == "done"
+
+
+def test_repair_does_not_plan_when_the_pr_head_moved_during_the_repair(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
+    loop_env = env
+
+    def failed_command_while_the_head_moves(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
+    ) -> tuple[int | None, str]:
+        # 修復のコマンドの実行中に、別の作業が PR の HEAD を進める
+        loop_env.push("修復の間に HEAD が動いた")
+        return 1, ""
+
+    monkeypatch.setattr(loop, "run_repair_command", failed_command_while_the_head_moves)
+
+    with pytest.raises(loop.LoopError) as stopped:
+        loop.repair(run_dir, github=env.github)
+
+    assert (stopped.value.code, stopped.value.stage) == (4, "head_moved")
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    assert cycle["review"]["repair"]["state"] == "pending"
 
 
 def test_probe_uses_the_agent_environment_like_the_runner(
