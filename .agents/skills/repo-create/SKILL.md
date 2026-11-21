@@ -32,7 +32,7 @@ PARENT="$(uv run --no-project python .agents/scripts/agent_tmp.py root)"
    ```bash
    (
      shopt -s nullglob
-     for f in "$PARENT"/tmp/agents/repo-create.*/state.json; do
+     for f in "$PARENT/tmp/agents"/repo-create.*/state.json; do
        if [ -L "$f" ] || [ ! -f "$f" ] || ! jq -ers --arg f "$f" '
          select(length == 1) | .[0]
          | select((.inputs.name | type) == "string" and .inputs.name != "")
