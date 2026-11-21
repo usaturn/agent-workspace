@@ -119,10 +119,10 @@
 
 ### 再実行の手順
 
-親の main worktree（または feature worktree）の root で、深度 0（`AGENT_RUNNER_DEPTH` が空）のセッションから実行する。
+親の main worktree と feature worktree のどちらでも、checkout の root で深度 0（`AGENT_RUNNER_DEPTH` が空）のセッションから実行できる。`--work` には起動元 checkout の外の空のディレクトリを指定する。`prepare` は起動元 checkout の下を拒否するため、親の main worktree で `agent_tmp.py mkdir` が作るディレクトリは使えない。`TMPDIR` を設定する場合も、起動元 checkout の外を指定する。
 
 ```bash
-E=$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir issue-1169-e2e)
+E=$(mktemp -d "${TMPDIR:-/tmp}/issue-1169-e2e.XXXXXX")
 uv run --project tools/devenv --locked python .agents/skills/issue-to-pr/evals/autonomy_e2e.py prepare --work "$E" --tool-commit "$(git rev-parse HEAD)"
 uv run --project tools/devenv --locked python .agents/skills/issue-to-pr/evals/autonomy_e2e.py run --work "$E" --output "$E/result.json"
 jq -c '.stages[] | {id, status, reason}' "$E/result.json"

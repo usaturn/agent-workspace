@@ -1077,7 +1077,7 @@
   "autonomy_e2e": {
     "issue": "https://github.com/usaturn/agent-workspace/issues/1169",
     "command": [
-      "uv run --project tools/devenv --locked python .agents/skills/issue-to-pr/evals/autonomy_e2e.py prepare --work <空のディレクトリ> --tool-commit <SHA>",
+      "uv run --project tools/devenv --locked python .agents/skills/issue-to-pr/evals/autonomy_e2e.py prepare --work <起動元 checkout の外の空のディレクトリ> --tool-commit <SHA>",
       "uv run --project tools/devenv --locked python .agents/skills/issue-to-pr/evals/autonomy_e2e.py run --work <dir> --output <結果の JSON のパス> [--stages E0,E1,...]"
     ],
     "isolation": [
