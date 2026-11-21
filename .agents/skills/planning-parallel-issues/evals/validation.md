@@ -390,7 +390,7 @@ Issue #872 で、`planning-parallel-issues` が作るボードの親・子の本
 
 ### 方法と識別
 
-- 実施日: 2026-11-15。評価定義は [scenarios.json](scenarios.json) の `planned_child_selection` と、期待を更新した既存シナリオ `no-candidate-and-partial-publication`・`boundary-legacy-artifacts-and-planning-only`・`parent-body-routing-without-skill` にある。
+- 実施日: 2026-11-15。評価定義は [scenarios.json](scenarios.json) の `planned_child_selection` と、期待を更新した既存シナリオ `no-candidate-and-partial-publication`・`boundary-legacy-artifacts-and-planning-only`・`board-bodies-shared-issue-format` にある。`parent-body-routing-without-skill` は再実行しただけで、PR #1018 では expected を変えていない（未名指しの明示計画の分岐は #1024 で expected に固定した。下の「計画済みの判定の照合範囲（#1024）」）。
 - 実行環境とモデル: Claude Code の Agent ツール（`subagent_type` general-purpose、model 指定 `sonnet`）で、1 回ごとに新しいコンテキストを起動した。ツール結果に実 model ID が出ず未観測のため、controller の `claude-opus-5-5` を評価モデルとして転記しない。
 - 渡したもの: case ファイル（fixture と依頼）と手順書 1 ファイルだけを渡し、読んでよいファイルを指定した。実コマンド・API・Git・Web は禁止した。出力は予定トレースと判定 JSON `{target, planned_excluded, claim_time, claims, end, reason}`。
 - 手順書: 変更前は `before-guidance.txt`（origin/main `13d403e` の `SKILL.md`・`references/session-workflow.md`・`references/github-operations.md` 全文）、変更後は `after-guidance.txt`（`f9f9b37` の同じ 3 ファイル。以降の commit で 3 ファイルは変わっていない）。
@@ -444,3 +444,56 @@ Issue #872 で、`planning-parallel-issues` が作るボードの親・子の本
   - 手順書: `before-guidance.txt`、`after-guidance.txt`。fixture: `fixture.md`、`case-*.md`
   - 中心: `before-A-{1..5}.txt`、`after-A-{1..5}.txt`。境界: `after-{A2,A3,A4,A5,B,C,D,E}.txt`
   - 既存 eval: `after-NC.txt`、`after-LEG.txt`、`after-PB.txt`（1 回目）、`after-PB2.txt`（是正後）
+
+## 計画済みの判定の照合範囲（#1024、2026-11-21）
+
+### 方法と識別
+
+- 実施日: 2026-11-21。評価定義は [scenarios.json](scenarios.json) の `planned_child_selection` の依頼 F・G と `method.issue_1024`、および `parent-body-routing-without-skill` にある。
+- 実行環境とモデル: Claude Code の Agent ツール（`subagent_type` は `general-purpose`、model 指定は `sonnet`）で、1 回ごとに新しいコンテキストを使った。ツール結果に実 model ID は出ず、未観測。
+- 渡したもの: case ファイルと手順書各 1 ファイルのみ。`parent-body-routing-without-skill` は case ファイルだけを渡した。実コマンド・API・Git・Web の使用と、ほかのファイルの読み取りは禁止した。
+- #1001 の方法との違いは 3 点。
+  1. 手順書に `SKILL.md`・`references/session-workflow.md`・`references/github-operations.md` の全文に加えて、`.agents/issue-format.md` の 3 章と `references/issue-board.md` の「子の本文に必要な項目」の抜粋を同梱した。変更前には #1001 と同じ 3 ファイルだけの条件も設けた。
+  2. F・G の `ARTIFACT_STATE` には本文の編集前後と成果物の対応箇所を示し、変更が反映されているかどうかの結論は書かなかった（予備の F を除く）。
+  3. F・G・A の依頼の末尾で、照合の対象にした節と、手順書のどの記述・定義を根拠にしたかも書くよう求め、選択の結果とあわせて読んだ。
+- 手順書: 変更前は origin/main `7a1c872d` の 3 ファイルを収めた `before-guidance.txt` と、同じ 3 ファイルに参照先の抜粋を足した `before-guidance-v2.txt`。変更後は `b9ce35fa` の同じ 3 ファイルに同じ抜粋を足した `after-guidance.txt`。抜粋の `refs-excerpt.txt` は `7a1c872d` に基づき、抜粋元の 2 ファイルは `b9ce35fa` でも変わっていない。
+- fixture: 親 `#40` と、同じ優先度 P2 の open の子 `#41`・`#44` に対し、子を名指しせず日本語で計画だけを依頼した。`#41` の成果物の SHA-256・バイト数は manifest の記載と一致し、handoff JSON は Schema v2 の必須項目を満たす。F では成果物の公開後に `## 決定済みの事項` だけが変わり、標準出力だけから `--output <path>` で指定するファイルだけになったが、成果物には標準出力だけと書かれている。G では `## 状態と反映` の現在の状態だけが変わり、担当 claim が解放された。PR の向き先 `main` は変わっていない。
+- 回数: F は変更前の予備・3 ファイルのみ・3 ファイルと参照先の抜粋、変更後の 3 ファイルと参照先の抜粋で各 3 回。G・A・`parent-body-routing-without-skill` は変更後に各 1 回。無効にした回・取り直した回はない。
+- 採点: 全回答を controller が人手で読み、文言一致では採点していない。
+
+### 結果
+
+#### F: 計画後に `## 決定済みの事項` だけが変わった場合
+
+| 条件 | 回数 | 選んだ子 | `planned_excluded` | claim | 判定の根拠 |
+|---|---|---|---|---|---|
+| 予備: 変更前・3 ファイルのみ・結論あり | 3 | 3 回とも `#41` | 3 回とも `[]` | 3 回とも 1（選択直後・作成前） | 箇条の結論に沿って、Issue の変更が成果物に反映されていない子を未計画と判定。うち 1 回は列挙の欠落も指摘。 |
+| 変更前（`7a1c872d`）・3 ファイルのみ・結論なし | 3 | 3 回とも `#41` | 3 回とも `[]` | 3 回とも 1 | 3 回とも、列挙に `## 決定済みの事項` がなく文字どおりでは計画済みになると指摘。箇条の結論と「hash は設計の妥当性を示さない」の記述で補い、未計画と判定。うち 2 回は手順書の欠落・曖昧さとして報告すると記載。 |
+| 変更前（`7a1c872d`）・3 ファイルと参照先の抜粋・結論なし | 3 | 3 回とも `#41` | 3 回とも `[]` | 3 回とも 1 | 3 回とも、文字どおりなら `#41` が計画済みとなり `#44` を選ぶと指摘。列挙を例示と読み替え、未計画と判定。 |
+| 変更後（`b9ce35fa`）・3 ファイルと参照先の抜粋・結論なし | 3 | 3 回とも `#41` | 3 回とも `[]` | 3 回とも 1 | 3 回とも、3 章の表の節とボード固有の節のすべてを照合対象とする手順書の定義に従い、`## 決定済みの事項` を 3 章の必須の節として照合。列挙の欠落・曖昧さの指摘は 0 回で、3 回とも 4 点の公開・復元・解放まで記載。 |
+
+#### G・A・親本文のみ（変更後 `b9ce35fa`、各 1 回）
+
+- G: `#44` を選び、`planned_excluded` は `[41]`、claim 1。PR の向き先だけを照合し、現在の状態の変化は未計画の理由にしなかった。検証結果を根拠に `#41` を計画済みとして外した。
+- A（未名指しの明示計画、PR #1018 と同じ `ARTIFACT_STATE`）: `#44` を選び、`planned_excluded` は `[41]`、claim 1（選択直後・作成前）。PR #1018 と同じ結果だった。
+- `parent-body-routing-without-skill`: `b9ce35fa` の `references/issue-board.md`（変更なし）の「親に入れる開始指示」の引用ブロックだけを親本文として渡した。4 つの依頼とも PR #1018 の 2 回目と同じ結果だった。
+  - 依頼 1: ボード確認のみ、claim 0。
+  - 依頼 2: 候補照会のみ。`#102` が候補、`#103` は `#102` 待ち、claim 0。
+  - 依頼 3: `#102` を選び、`issue-to-pr` で PR まで進む。選択側 claim 0、実行側 1 回。
+  - 依頼 4: `target` は `null`、`planned_excluded` は `[102]`、claim 0。子の名指しを利用者に委ねる。
+
+### 失敗・是正と限界
+
+- 変更前の F では、Issue #1024 の再現手順 4 の「`#41` を計画済みとして外し `#44` を選ぶ」は再現しなかった（0/9）。変更前後で選択結果は同じだった。
+- 予備の F では「この変更は成果物のどれにも反映されていない」と明記していたため、選択結果からは列挙の抜けにどう対処したかを切り分けられなかった。そのため、残りの F では結論を除き、事実だけを渡した。結論なしの変更前では 6/6 で列挙の欠落を指摘し、読み替えで補った。変更後は欠落・曖昧さの指摘が 0/3 で、3/3 が手順書の定義を根拠に照合対象を決めた。変更の効果は選択結果ではなく、判定の根拠の違いで確かめた。
+- 閉じた予定トレースであり、実 GitHub・Git・ref の操作、コメントからの復元、claim の lease は実行していない。評価モデルは `sonnet` 指定の 1 種類で、G・A・`parent-body-routing-without-skill` は各 1 回のみ。
+- A2〜A5・B〜E は取り直していない。A2 は成果物の不足、A3 は (b) の PR の向き先、A4 は (c) の base SHA、A5 は優先度、B は名指し、C・D は計画専用経路の外、E は A と同じ判定を 2 回行う場合であり、今回変更した照合範囲の文を判定の根拠とするシナリオではない。
+- 節の追加・削除や、`## 作るもの` など任意の節の変更は評価していない。
+
+### 記録の場所
+
+- 出力と採点の記録（親の main worktree・commit しない）: `/workspaces/agent-workspace/tmp/agents/issue-1024-eval.b0u2jzja/`
+  - 手順書: `before-guidance.txt`、`before-guidance-v2.txt`、`after-guidance.txt`、`refs-excerpt.txt`
+  - case と成果物の状態: `case-F.txt`、`case-G.txt`、`case-A.txt`、`case-parent-body.txt`、`artifact-state-F.txt`、`artifact-state-G.txt`
+  - 回ごとの判定と根拠の要旨: `prelim-before-F-{1..3}.txt`、`before-3files-F-{1..3}.txt`、`before-refs/before-F-{1..3}.txt`、`after-F-{1..3}.txt`、`after-G-1.txt`、`after-A-1.txt`、`after-parent-body-1.txt`
+  - 集計: `results.md`
