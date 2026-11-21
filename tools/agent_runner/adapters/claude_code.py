@@ -177,32 +177,70 @@ def _identity(events: list[dict[str, object]], names: list[str], context: Adapte
     )
 
 
-def _assistant_text(events: list[dict[str, object]]) -> str:
-    for event in reversed(events):
-        if event.get("type") != "assistant":
-            continue
-        message = _message(event)
-        if message is None:
-            continue
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        text = "".join(
-            cast(str, block_map["text"])
-            for block in cast(list[object], content)
-            if isinstance(block, dict)
-            and (block_map := cast(dict[str, object], block)).get("type") == "text"
-            and isinstance(block_map.get("text"), str)
-        )
-        if text.strip():
-            return text
-    return ""
+_SYNTHETIC_MODEL = "<synthetic>"
+
+
+def _event_text(event: dict[str, object]) -> str:
+    message = _message(event)
+    content = message.get("content") if message is not None else None
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        cast(str, block_map["text"])
+        for block in cast(list[object], content)
+        if isinstance(block, dict)
+        and (block_map := cast(dict[str, object], block)).get("type") == "text"
+        and isinstance(block_map.get("text"), str)
+    )
+
+
+def _cli_authored(event: dict[str, object]) -> bool | None:
+    """assistant イベントの出所。True は CLI が作った、False はモデルが書いた、None は見分けられない。"""
+    message = _message(event)
+    model = message.get("model") if message is not None else None
+    error = event.get("error")
+    if event.get("is_api_error_message") is True or (isinstance(error, str) and error) or model == _SYNTHETIC_MODEL:
+        return True
+    return False if isinstance(model, str) else None
+
+
+def _cli_fields(event: dict[str, object], *names: str) -> list[str]:
+    """CLI が書いた構造化フィールドの文字列（モデルの本文を含まない）。"""
+    fields: list[str] = []
+    for name in names:
+        value = event.get(name)
+        if isinstance(value, str):
+            fields.append(value)
+        elif type(value) is int:
+            fields.append(str(value))
+    return fields
+
+
+def _diagnostic_texts(events: list[dict[str, object]], result: dict[str, object] | None) -> list[str]:
+    """認証・承認の判定に渡す文字列。モデルの本文だと確かめられた文字列だけを外す。"""
+    texts: list[str] = []
+    assistants = [event for event in events if event.get("type") == "assistant"]
+    if assistants and _cli_authored(assistants[-1]) is True:
+        texts.extend(_cli_fields(assistants[-1], "error", "api_error_type", "api_error_status"))
+        texts.append(_event_text(assistants[-1]))
+    author = next((event for event in reversed(assistants) if _event_text(event).strip()), None)
+    body = _event_text(author) if author is not None else ""
+    from_model = author is not None and _cli_authored(author) is False
+    if result is None:
+        if not from_model:
+            texts.append(body)
+        return texts
+    texts.extend(_cli_fields(result, "api_error_type", "api_error_status"))
+    text = _str(result.get("result")) or ""
+    if not (from_model and text.strip() == body.strip()):
+        texts.append(text)
+    return texts
 
 
 def _classify(context: AdapterContext, events: list[dict[str, object]], stderr: str) -> tuple[ReceiptStatus, Payload]:
     result = next((event for event in reversed(events) if event.get("type") == "result"), None)
     if result is None:
-        return _failure_status(stderr, _assistant_text(events)) or "response_failed", None
+        return _failure_status(stderr, *_diagnostic_texts(events, None)) or "response_failed", None
     text = _str(result.get("result")) or ""
     completed = result.get("subtype") == "success" and not result.get("is_error")
     if completed:
@@ -216,7 +254,7 @@ def _classify(context: AdapterContext, events: list[dict[str, object]], stderr: 
         return "response_failed", None
     if _INTERRUPT.search(str(result.get("subtype", ""))):
         return "interrupted", None
-    return _failure_status(text, stderr) or "response_failed", None
+    return _failure_status(*_diagnostic_texts(events, result), stderr) or "response_failed", None
 
 
 def _denied_tools(events: list[dict[str, object]]) -> list[str]:

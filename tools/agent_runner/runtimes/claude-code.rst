@@ -44,7 +44,7 @@ stdin へ渡す。
 
 上から順に判定する。
 
-- ``result`` イベントが無い → ``response_failed``（stderr・assistant 本文の
+- ``result`` イベントが無い → ``response_failed``（下の「認証・承認の判定の入力」に
   認証・承認パターンがあれば ``awaiting_authentication`` / ``awaiting_approval``）。
 - ``subtype == "success"`` かつ ``is_error`` が偽で、最終テキストを
   result_shape に従って payload にできる → ``success``。
@@ -55,8 +55,47 @@ stdin へ渡す。
 - ``subtype == "success"`` かつ ``is_error`` が偽だが payload を解釈できない
   → ``response_failed``。
 - ``subtype`` が interrupt / abort / cancel 系 → ``interrupted``。
-- それ以外の ``is_error`` / 非 success subtype → 本文・stderr の
+- それ以外の ``is_error`` / 非 success subtype → 下の「認証・承認の判定の入力」の
   認証・承認パターンを優先し、無ければ ``response_failed``。
+
+認証・承認の判定の入力
+~~~~~~~~~~~~~~~~~~~~~~
+
+認証・承認パターンは、CLI が作った文字列にだけ当てる。モデルの本文だと確かめられた
+文字列は入力にしない（#1063。レビュー対象のコードや説明に認証・承認の語があるだけで、
+別の理由の失敗が認証待ち・承認待ちになるのを防ぐ）。
+
+assistant イベントの出所は次のとおり分ける。
+
+- CLI が作った: イベントの ``is_api_error_message`` が真、``error`` が空でない文字列、
+  または ``message.model`` が ``"<synthetic>"``。
+- モデルが書いた: 上に当たらず、``message.model`` が ``"<synthetic>"`` 以外の文字列。
+- 見分けられない: どちらにも当たらない（手がかりのフィールドが無い版の出力）。
+
+入力にするもの:
+
+- stderr。
+- 最後の assistant イベントが CLI が作ったものなら、その ``error``・``api_error_type``・
+  ``api_error_status`` と本文。
+- ``result`` イベントがあれば、その ``api_error_type``・``api_error_status``。
+- ``result`` イベントが無いとき: 最後の、本文のある assistant の本文。ただし
+  モデルが書いたものは入力にしない。
+- ``result`` イベントがあるとき: ``result.result``。ただし、最後の、本文のある
+  assistant がモデルが書いたもので、``result.result`` がその本文と一致する
+  （前後の空白を除いて比べる）ときは入力にしない。
+
+見分けられない入力（assistant イベントも ``api_error_*`` も無い ``result`` だけの列を含む）は、
+今までどおり文言で判定する。``terminal_reason`` は判定に使わない。
+
+観測（2026-11-21、claude_code_version 2.1.330、実資格情報なし）: 無効なキーでは、
+assistant イベントが ``message.model: "<synthetic>"``・``error: "authentication_failed"``・
+``is_api_error_message: true``・``api_error_status: 401``・
+``api_error_type: "authentication_error"`` を持ち、本文は
+``Invalid API key · Fix external API key``。続く ``result`` は ``is_error: true``・
+``terminal_reason: "api_error"`` と同じ ``api_error_*`` を持ち、``result`` は合成メッセージの
+本文の写し。ローカルの模擬 API サーバーで、モデルの応答と tool_use の後の要求に
+400・401 を返した場合も、CLI は合成メッセージを最後の assistant として出し、
+``result`` はその写しだった（401 は 10 回の ``system``/``api_retry`` の後）。
 
 拒否の記録
 ----------

@@ -98,19 +98,47 @@ def _skill_versions(text: str) -> dict[str, str]:
     return verified_versions(evidence)
 
 
-def _diagnostics(stdout: str, stderr: str) -> str:
-    """CLI-emitted diagnostics: stderr, non-JSON stdout lines, and failure events."""
-    parts = [stderr]
-    for line in lines(stdout):
-        if not line.strip():
+def _assistant_texts(events: list[dict[str, object]]) -> list[str]:
+    """assistant イベントごとの本文（``message.content`` の text ブロックの連結）。"""
+    texts: list[str] = []
+    for event in events:
+        if event.get("type") != "assistant":
             continue
-        event = _event(line)
-        if (
-            event is None
-            or event.get("type") == "error"
-            or (event.get("type") == "result" and event.get("is_error") is True)
-        ):
+        message = event.get("message")
+        content = cast(dict[str, object], message).get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        texts.append(
+            "".join(
+                cast(str, block_map["text"])
+                for block in cast(list[object], content)
+                if isinstance(block, dict)
+                and (block_map := cast(dict[str, object], block)).get("type") == "text"
+                and isinstance(block_map.get("text"), str)
+            )
+        )
+    return texts
+
+
+def _diagnostics(stdout: str, stderr: str) -> str:
+    """CLI-emitted diagnostics: stderr, non-JSON stdout lines, and failure events.
+
+    A failed result whose ``result`` equals the model's assistant text in the same
+    stream is matched without that field; anything else is matched as the whole line.
+    """
+    rows = [(line, _event(line)) for line in lines(stdout) if line.strip()]
+    texts = _assistant_texts([event for _, event in rows if event is not None])
+    bodies = {"".join(texts).strip(), texts[-1].strip()} if texts else set[str]()
+    parts = [stderr]
+    for line, event in rows:
+        if event is None or event.get("type") == "error":
             parts.append(line)
+        elif event.get("type") == "result" and event.get("is_error") is True:
+            result = event.get("result")
+            if isinstance(result, str) and result.strip() in bodies:
+                parts.append(json.dumps({key: value for key, value in event.items() if key != "result"}))
+            else:
+                parts.append(line)
     return "\n".join(parts)
 
 

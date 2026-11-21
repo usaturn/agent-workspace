@@ -113,6 +113,46 @@ def test_error_result_is_not_success(context: AdapterContext, subtype: str, is_e
     assert outcome.receipt is not None and outcome.receipt.status != "success"
 
 
+def test_failure_state_ignores_the_model_body_but_keeps_cli_errors(context: AdapterContext) -> None:
+    def status(*events: dict[str, object], stderr: str = "") -> str:
+        outcome = _collect(context, _init(), *events, stderr=stderr)
+        assert outcome.receipt is not None
+        return outcome.receipt.status
+
+    ordinary = "ordinary review text"
+    worded = (
+        "Review: the sample handles HTTP 401 Unauthorized and permission denied.\n"
+        "日本語の説明: 認証と承認の実装を確認した。"
+    )
+    # 本文の語だけでは状態を変えない: result 無しの経路と、本文の写しを持つ is_error の result の経路
+    assert (
+        status(_assistant(worded), stderr="API Error: 529 overloaded")
+        == status(_assistant(ordinary), stderr="API Error: 529 overloaded")
+        == "response_failed"
+    )
+    assert (
+        status(_assistant(worded), _result(worded, is_error=True))
+        == status(_assistant(ordinary), _result(ordinary, is_error=True))
+        == "response_failed"
+    )
+    # CLI が作った認証失敗（2.1.330 の実出力の形）は、モデルの本文の後でも隠さない
+    api_error: dict[str, object] = {"api_error_status": 401, "api_error_type": "authentication_error"}
+    synthetic = (
+        _assistant("Invalid API key · Fix external API key", model="<synthetic>")
+        | {"error": "authentication_failed", "is_api_error_message": True}
+        | api_error
+    )
+    failed = (
+        _result("Invalid API key · Fix external API key", is_error=True) | {"terminal_reason": "api_error"} | api_error
+    )
+    assert status(_assistant(worded), synthetic, failed) == "awaiting_authentication"
+    # CLI が書いたフィールドだけが手がかりの形も隠さない
+    assert (
+        status(_assistant(ordinary), _result(ordinary, is_error=True) | {"api_error_type": "authentication_error"})
+        == "awaiting_authentication"
+    )
+
+
 def test_skill_tool_use_records_file_hash(context: AdapterContext) -> None:
     skill = context.work_dir / ".claude" / "skills" / "find-docs" / "SKILL.md"
     skill.parent.mkdir(parents=True)
