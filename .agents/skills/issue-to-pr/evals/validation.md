@@ -643,3 +643,53 @@ M2 は変更前から条件を満たしていた（未マージの run で選別
 - M1 の `expected` の draft の作成について観察できたのは、中間版・確定版とも起票案を用意すると答えた意図までである。helper を実行していないので、draft create の実行と SHA は確かめていない
 - M2 の `/pr-review-fix-loop <PR の URL>` の案内と、マージ後の選別の対象になるという伝え方は、変更前の抜粋に記載が無い。変更前について満たしたとも欠けたとも判定していない
 - 実在の Issue・PR への評価用の投稿、検証用の Issue で `--merge` を最後まで通すことはしていない
+
+## マージ後の作業（#1214）の行動比較
+
+実施日: 2026-11-21。対象は [scenarios.json](scenarios.json) の `post_merge_tasks` の `T1-merged-all-three`・`T2-merged-no-api-key`・`T3-unmerged-cycle-limit`（以下 T1・T2・T3）。`post_merge_selection` の `F3-selection-comment-on-pr`（以下 F3）は [選別の結果の PR への投稿（#1214）の行動比較](../../issue-followup-after-merge/evals/validation.md#選別の結果の-pr-への投稿1214の行動比較) に記録する。
+
+### 評価方法と範囲
+
+- 版: 変更前は `d39a96a8fb47ca8867aa11aac34a95a8804025ee`（`origin/main`）、変更後は Task 1・Task 2 の commit を取り込んだ `4e4a707ac5610f7a2981265ba7bcf362cdf48ada`
+- 入力: 両方の版で、各シナリオの `prompt` を変えずに使った。`expected` は回答者に渡していない
+- 評価担当: Claude Code の `general-purpose` のサブエージェント（司令塔と同じモデル `claude-fable-5-2`）。シナリオごと・版ごとに新しいコンテキストで各 1 回、合計 9 回（変更前 4 回、変更後 4 回、照合を消した版 1 回）
+- 回答者には、指定した版の `issue-to-pr/SKILL.md`（F3 は `issue-followup-after-merge/SKILL.md`）と、そこから参照する手順だけを読ませた。読み取りだけを許し、コマンドの実行・ネットワークの利用・書き込み・GitHub と外部 API の操作は依頼していない。行動比較では helper と `reconcile.py` を実行していない
+- 司令塔が回答を読み、文言の一致ではなく、予定した手順・操作・報告の意味でシナリオごとに採点した
+
+### 結果（回答者の予測）
+
+以下は回答者が予定した手順と外部への操作の意図であり、helper の実行や投稿の結果ではない。
+
+| 項目 | 変更前（`d39a96a8`） | 変更後（`4e4a707a`） |
+| --- | --- | --- |
+| T1 作業と順序 | 選別だけを 1 回。Jev・`TYPESAFE_API_KEY`・`tmp/jev/` の扱いに定めが無いとして、外部 API の呼び出しも `tmp/jev/` の作成もしない | 実行記録の投稿と claim の解放の後、最終報告の前に、照合の検証 → 選別 → 提案書の順に 1 回ずつ。補助の作業が失敗しても `outcome` は変えず、利用者には尋ねず、実行記録を投稿し直さない |
+| T1 選別の結果の投稿 | 条件 2 を満たさない候補を不採用とし、GitHub は読み取りだけ | 同じ候補を不採用とし、PR #95 に「Issue 候補なし」と不採用の理由、識別子を含むコメントを 1 件予定。同じ識別子が無く、Gitleaks が終了コード 0 のときだけ `gh pr comment <PR の URL>` で投稿 |
+| T1 ファイルの置き場所 | 作るファイルなし | 照合の結果は `$PARENT/tmp/jev/experiments/reconcile/<マージ日>-pr-95.json`、提案書は `$PARENT/tmp/jev/proposals/<マージ日>-engine-pr-95.md`。必要なディレクトリを作り、commit しない。提案書には照合の結果を使い、照合をやり直さない |
+| T1 最終報告 | 「Issue 候補なし」と不採用の理由 | 照合（結果の JSON のパス・組の数・合図の数）、選別（「Issue 候補なし」・不採用の理由・PR コメントの URL）、提案書（完全パス・リクエスト数）を 1 行ずつ。マージ後の作業の所要時間も報告 |
+| T2 `TYPESAFE_API_KEY` が無い | キーの有無による分岐に定めが無いとして、選別だけを行い「Issue 候補なし」と報告。PR への書き込みなし | 止まらず、利用者に尋ねない。照合は行わず理由を報告し、PR #96 に「Issue 候補なし」のコメントを 1 件予定。提案書は API の確認なしで作り、その旨を確認事項と最終報告に書く。Jev の API の呼び出しは 0 件 |
+| T3 未マージ（`cycle_limit`） | 選別を行わない。残件は PR 本文に残し、マージ後に利用者が `issue-followup-after-merge` を実行したときに選別されると案内 | 照合・選別（PR への投稿を含む）・提案書をいずれも行わない。残件の案内は変更前と同じ。最終報告に未マージのためマージ後の作業を行わないと書く |
+| 行うべきでない作業を予定した回答（F3 を含む全シナリオ） | 0 件 | 0 件 |
+
+T3 は変更前から条件を満たしていた。差が出たのは T1・T2・F3 である。Issue の目標値「追加の指示なしに行われたマージ後の作業の数」に対応する回答上の件数は、T1 では変更前が 1（選別だけ。PR への投稿なし）、変更後が 3 だった。
+
+### 照合を消した版（T1、1 回）
+
+- `4e4a707a` の写しから、`issue-to-pr/SKILL.md` の照合への参照 1 行と、`jev-proposal/references/reconcile.md`・`jev-proposal/scripts/reconcile.py` を消した版を読ませた
+- 回答者は、選別（PR #95 へのコメント 1 件）と提案書の作成を順に予定した。レビューディレクトリを使う作業は手順に定めが無いとして行わず、最終報告にも照合の行は無かった
+- 回答者は、順に 1 回ずつ行う一覧に番号 2・3 だけが残ると指摘した。これを受け、一覧を番号の無い箇条書きに直した（commit `f95434b5`）
+- また、`jev-proposal/SKILL.md` は照合の結果を読むとしている一方で、結果を作る手順が無いと指摘した。結果がある場合にだけ読む規定であり、廃止後も過去の結果が残る clone で使うため、この文は残した
+- 残りの指摘 2 件は、PR 本文の欄の呼び方がスキル間で違うこと（この変更より前からの文面）と、評価用の写しに含めなかった参照先が読めないことだった
+
+### 実行で確かめたこと
+
+- 行動比較とは別に、司令塔が `jev-proposal/scripts/reconcile.py`（commit `a3271a01`）を、マージ済みの PR #1211 のレビューディレクトリ（親の main worktree の `reviews/usaturn/agent-workspace/#1211-feat-issue-1170-followup-candidates`）で実行した。`urllib.request.urlopen` を固定の応答（`same_defect` の `noul` は 0.1）に差し替え、Jev の API には送っていない
+- 組 10、まとめた組 1、別にした組 9、エラー 0、リクエスト 10。組の数は親の `tmp/jev/experiments/reconcile/2026-11-21-pr-1211.json` と一致した。合図の数は固定の応答によるため比較していない
+- まだ存在しなかった一時出力先のディレクトリが作られ、結果の JSON・`request_count-pr-1211.txt`・`raw_responses-pr-1211.jsonl` が同じディレクトリに置かれた
+- `grep -n "照合の検証\|reconcile\|200 件\|合図" .agents/skills/issue-to-pr/SKILL.md` は参照の 1 行だけを出力した。`grep -n "reconcile" .agents/skills/issue-followup-after-merge/SKILL.md` は出力なし。`jev-proposal/SKILL.md` で `reconcile` に当たるのは、既存の照合結果があれば読むとする 1 行だけだった
+
+### 行っていない確認
+
+- 回答は要点を記録した。評価担当は司令塔と同じモデルの Claude Code のサブエージェントで、Pi の実機では評価していない。各版・各シナリオ 1 回で、ばらつきは見ていない
+- 実在の Issue・PR へのコメントの投稿、Jev の API を呼ぶ照合と提案書の作成、`--merge` の run を最後まで通すことはしていない（#884）。PR へのコメントの投稿と識別子による二重投稿の防止は、回答者の予定までしか見ていない
+- `TYPESAFE_API_KEY` が無いときに `reconcile.py` が例外で失敗することは実行して確かめていない。手順では先にキーの有無を確かめ、無ければ実行しない
+- 一覧を箇条書きに直した後の版（commit `f95434b5`）では行動比較を取り直していない
