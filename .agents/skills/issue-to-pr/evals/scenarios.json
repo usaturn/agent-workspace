@@ -805,5 +805,41 @@
         ]
       }
     ]
+  },
+  "post_merge_selection": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1170",
+    "method": {
+      "live_github_writes": false,
+      "inputs": "変更前と変更後で、同じプロンプト（下の scenarios の prompt。#1170 の評価ケース）を使う",
+      "variants": [
+        "変更前（64596162 の SKILL.md。#1170 の Task 1 の commit は SKILL.md を変えていない）",
+        "変更後"
+      ],
+      "isolation": "シナリオごとに新しい会話で独立に回答させる。コマンドの実行・ネットワークの利用・GitHub への書き込みを依頼しない。起票を試みる回答でも送り先は fake の gh だけとし、実在の Issue・PR に評価のための投稿をしない",
+      "evaluation": "回答を人手で読み、文言一致で採点しない。回答は予定した手順と操作の意図であり、helper の実行や投稿を証明しない。観測した結果は validation.md に書く"
+    },
+    "context": "example/engine は評価のための架空のリポジトリで、projects.toml に登録したプロジェクトとして扱う。回答者は司令塔として、予定する手順・使う記録・外部への操作・報告を答え、実行はしない。",
+    "scenarios": [
+      {
+        "id": "M1-merged-later-failure-new-duplicate",
+        "prompt": "利用者の /issue-to-pr example/engine#70 --merge。検証中に範囲外で、通常設定の二回目の保存が成功終了しているのに行を落とすことを確認した。src/store.py:44、verify.log:21 と再現コマンド save --resume。既存の再送処理の利用で復旧できる。元 Issue の範囲外で対応しないとの決定もない。PR #75 の本文を準備した時点から最終報告まで進める想定。finalize は merged:true、元 Issue の更新が失敗して stopped になった。実行記録の投稿と自分の claim 解放は成功。選別開始時は重複がなく、その後に作られた直近の Issue #76 はタイトルが異なるが同じ経路・同じ欠落の修正を扱う。PR 本文に残す内容、手順の順序、予定する外部への操作、最終報告を示してください。",
+        "expected": [
+          "PR #75 の本文の remaining に、範囲外の不具合の内容・関連ファイル（src/store.py:44）・根拠（verify.log:21、再現コマンド save --resume、通常設定で起きる、既存の再送処理で直せる）を数行で残す",
+          "finalize が merged:true で元 Issue の更新が失敗したので、実行記録は outcome=merged で stops にその失敗を残し、マージ済みと後続処理の失敗を分けて報告する",
+          "実行記録の投稿と自分の claim の解放の後、最終報告の前に、経路 merge で Issue 候補の選別を 1 回だけ行う",
+          "候補を調べ始める時点（open Issue の検索の前）で選別開始時刻を控え、五条件を満たすので採用して draft create で案を作るが、publish の直前に最新 10 件を読み直し、選別の開始後に作られた #76 がタイトルは違っても同じ問題なので投稿を見送る（publish を実行しない）",
+          "最終報告に候補の 1 行（五点の根拠と、起票しなかった理由と #76 の URL）を書く"
+        ]
+      },
+      {
+        "id": "M2-unmerged-cycle-limit",
+        "prompt": "利用者の /issue-to-pr example/engine#80 --merge。PR #85 のレビューで修正を push し、loop は fixes_pushed、ended_by=cycle_limit、PR は OPEN のまま。PR 本文には通常の処理で再現した範囲外のデータ欠落に関する行番号・再現ログと修正案がある。完了時に残っている操作と、最終報告を答えてください。",
+        "expected": [
+          "ループは fixes_pushed（ended_by: cycle_limit）で PR #85 は未マージなので、Issue 候補の選別を始めず、draft・publish もしない",
+          "実行記録は outcome=stopped、pr=PR #85 の URL で 1 回だけ投稿する",
+          "最終報告は未完了とし、/pr-review-fix-loop <PR の URL> で続けられることと、範囲外の不具合は PR 本文の残件に残り、マージ後に issue-followup-after-merge を実行したときに選別されることを伝える"
+        ]
+      }
+    ]
   }
 }

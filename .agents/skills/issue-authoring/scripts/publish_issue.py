@@ -5,11 +5,16 @@
   ``--out-dir`` に書く
 - ``publish``: 承認された ``--sha256`` と一致する案だけを送る。送る前に秘密情報を検査し直し、
   読んだ後に本文・タイトル・ラベルが変わっていれば上書きしない。結果の分からない作成・投稿は送り直さない
+- ``publish --post-merge-context <PATH>``: マージ後の Issue 候補の選別（Issue #1170）が、利用者の個別の承認なしに
+  ``create`` の案を送るときだけに使う内部の引数。司令塔が書いた資料（``PostMergeContext``）と、今回の run が
+  既に残したローカルの記録・公開された記録を、最初の書き込みより前に照合する（``_verify_origin``）。
+  承認の代わりになるのは資料の照合だけで、フラグや環境変数だけでは例外にならない
 
 標準出力に JSON を 1 つ出す（``status`` を必ず持つ）。入力・定義の誤りは標準エラー出力に
 ``publish_issue: <理由>`` を書いて終了コード 2、``check_failed`` などで止まるときは終了コード 1、成功は 0。
 
-依存は pydantic と標準ライブラリと ``.agents/scripts/issue_format.py`` だけ（``tools.*`` は import しない）。
+依存は pydantic と標準ライブラリと ``.agents/scripts/issue_format.py`` だけ（``tools.*`` は import しない。
+登録先の判定は ``python -m tools.workspace which`` を子プロセスで実行する）。
 ``gh`` の呼び出しは ``Runner``、秘密情報の検査は ``Scanner``、非対話の判定は環境変数の ``Mapping`` を引数で受け取る。
 """
 
@@ -28,12 +33,12 @@ import sys
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePath
 from typing import Any, Literal, NoReturn, Protocol, Self, cast
 from urllib.parse import quote, urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 FORMAT_MODULE = ROOT / ".agents/scripts/issue_format.py"
@@ -52,6 +57,24 @@ KNOWN_COMMENT = re.compile(r"^ {0,3}<!-- (?:issue-format:|planning-parallel-issu
 OK_STATUSES = frozenset({"draft_saved", "published", "already_published"})
 NO_PARENT = "No parent issue found"
 URL_PARTS = 4
+
+# マージ後の選別の例外（Issue #1170）で照合する記録
+_REPO = r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"
+PULL_URL = re.compile(rf"https://github\.com/(?P<repo>{_REPO})/pull/(?P<number>[1-9][0-9]*)")
+COMMENT_URL = re.compile(
+    rf"https://github\.com/(?P<repo>{_REPO})/issues/(?P<number>[1-9][0-9]*)#issuecomment-(?P<id>[1-9][0-9]*)"
+)
+# issue-to-pr の「実行記録の準備」が ``agent_tmp.py mkdir issue-<N>-run-record`` で作るセッション
+RECORD_SESSION = re.compile(r"issue-(?P<number>[1-9][0-9]*)-run-record\.[a-z0-9_]{8}")
+RECORD_REQUEST = "request.json"
+# followup の経路で、司令塔が後片付けの前に RECORD_SESSION へ写すファイル（STATE、FINISH_REQUEST、finish の出力）
+FOLLOWUP_SURVEY = "followup-survey.json"
+FOLLOWUP_FINISH_REQUEST = "followup-finish-request.json"
+FOLLOWUP_FINISH = "followup-finish.json"
+FINISH_HEADING = "## マージ後の残作業の記録"
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+POSTED = frozenset({"posted", "already_posted"})
+WHICH_TIMEOUT = 120.0
 
 
 def _load_format() -> Any:
@@ -367,17 +390,27 @@ def _check_out_dir(out_dir: Path) -> None:
         raise PublishError(f"--out-dir must be empty: {out_dir}")
 
 
-def non_interactive_reason(env: Mapping[str, str]) -> str | None:
-    """見分けられる非対話の実行なら理由を返す。Pi の print モードは見分けられない（SKILL.md の手順で防ぐ）。"""
+def _claude_unattended(env: Mapping[str, str]) -> str | None:
+    """Claude Code の無人実行・SDK の印。"""
     if env.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
         return "CLAUDE_CODE_SESSION_ATTENDED=0"
     if env.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
         return "CLAUDE_CODE_ENTRYPOINT=sdk*"
+    return None
+
+
+def _runner_or_ci(env: Mapping[str, str]) -> str | None:
+    """agent-runner の担当と CI の印。マージ後の選別の例外でも拒否する。"""
     if env.get("AGENT_RUNNER_DEPTH"):
         return "AGENT_RUNNER_DEPTH"
     if env.get("CI"):
         return "CI"
     return None
+
+
+def non_interactive_reason(env: Mapping[str, str]) -> str | None:
+    """見分けられる非対話の実行なら理由を返す。Pi の print モードは見分けられない（SKILL.md の手順で防ぐ）。"""
+    return _claude_unattended(env) or _runner_or_ci(env)
 
 
 # ---------------------------------------------------------------------------
@@ -1151,8 +1184,386 @@ def _load_draft(raw: bytes) -> Draft:
         raise PublishError(f"draft.json is not a valid draft ({problems})") from None
 
 
+# ---------------------------------------------------------------------------
+# マージ後の選別の例外（Issue #1170）
+# ---------------------------------------------------------------------------
+
+
+def _absolute(value: str) -> str:
+    if not Path(value).is_absolute():
+        raise ValueError("must be an absolute path")
+    return value
+
+
+class PostMergeContext(_Model):
+    """``--post-merge-context`` の内容。候補の案を作った司令塔が書く。権限の証明ではなく、照合する記録の場所。
+
+    - ``route``: ``merge``（利用者が明示した issue-to-pr ``--merge`` のマージ後）、``handoff``（利用者が依頼した
+      issue-to-pr から followup への引き継ぎ）、``standalone``（利用者が単独で指定した followup）
+    - ``interactive``: ``standalone`` で、司令塔が返答を受け取れると確かめたときだけ ``true``
+    - ``pr``: 候補の出典の PR。``checkout``: 候補が属するファイルの checkout（その登録先が案の宛先）
+    - ``run_record``: 今回の run の ``run_record.py post`` の ``result.json``
+    """
+
+    version: Literal[1]
+    route: Literal["merge", "handoff", "standalone"]
+    interactive: bool
+    pr: str
+    checkout: str
+    run_record: str
+
+    @field_validator("checkout", "run_record")
+    @classmethod
+    def _absolute_path(cls, value: str) -> str:
+        return _absolute(value)
+
+    @field_validator("pr")
+    @classmethod
+    def _pull_url(cls, value: str) -> str:
+        if PULL_URL.fullmatch(value) is None:
+            raise ValueError("must be https://github.com/OWNER/NAME/pull/N")
+        return value
+
+
+class _Evidence(BaseModel):
+    """記録・応答から読む値だけ（残りは読まない）。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
+
+
+class _RecordPaths(_Evidence):
+    result: str
+
+
+class _RecordResult(_Evidence):
+    """``run_record.py post`` の ``result.json``。"""
+
+    status: str
+    url: str | None
+    paths: _RecordPaths
+
+
+class _RecordRequest(_Evidence):
+    """``run_record.py post`` に渡した ``request.json``。"""
+
+    repository: str
+    number: int
+    ledger: str
+    session: str | None
+    outcome: str
+    pr: str | None
+
+
+class _LedgerStart(_Evidence):
+    event: Literal["start"]
+    at: AwareDatetime
+
+
+class _LedgerEnd(_Evidence):
+    event: Literal["end"]
+    at: AwareDatetime
+
+
+class _Comment(_Evidence):
+    html_url: str
+    issue_url: str
+    author_association: str
+    body: str | None = None
+
+
+class _PullBase(_Evidence):
+    ref: str
+
+
+class _Pull(_Evidence):
+    html_url: str
+    merged: bool
+    base: _PullBase
+
+
+class _SurveyIssue(_Evidence):
+    repo: str
+    number: int
+
+
+class _SurveyPull(_Evidence):
+    url: str
+    state: str
+
+
+class _Survey(_Evidence):
+    """followup の ``survey`` の ``State``（司令塔が ``FOLLOWUP_SURVEY`` に写したもの）。"""
+
+    issue: _SurveyIssue
+    route: str
+    related_prs: tuple[_SurveyPull, ...]
+
+
+class _FinishRequest(_Evidence):
+    prs: tuple[str, ...]
+
+
+class _FinishResult(_Evidence):
+    """followup の ``finish`` の標準出力。"""
+
+    status: str
+    comment_url: str | None
+
+
+def _unverified(reason: str) -> _Stop:
+    return _Stop({"status": "origin_unverified", "reason": reason})
+
+
+def _same(left: str | None, right: str | None) -> bool:
+    """GitHub の URL・名前を、大文字・小文字を区別せずに比べる。"""
+    return left is not None and right is not None and left.casefold() == right.casefold()
+
+
+def _mentions(body: str, url: str) -> bool:
+    """本文が ``url`` を（後ろに番号などが続かない形で）含む。"""
+    return re.search(re.escape(url) + r"(?![0-9A-Za-z_#/-])", body, re.IGNORECASE) is not None
+
+
+def _read_local[M: BaseModel](path: Path, model: type[M], session: Path, reason: str) -> tuple[M, bytes]:
+    """今回の記録の session の直下にあるファイルを読む。場所が違う・読めない・形が違えば ``origin_unverified``。"""
+    resolved = path.resolve()
+    if resolved.parent != session:
+        raise _unverified(reason)
+    try:
+        raw = resolved.read_bytes()
+        return model.model_validate_json(raw), raw
+    except OSError, ValidationError:
+        raise _unverified(reason) from None
+
+
+def _main_worktree() -> Path:
+    """この checkout の main worktree（``tmp/agents`` を置く親の checkout）。"""
+    done = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    common = Path(done.stdout.strip()).resolve()
+    if done.returncode != 0 or common.name != ".git":
+        raise PublishError(f"cannot find the main worktree of {ROOT}")
+    return common.parent
+
+
+def _checkout_repository(checkout: Path) -> str | None:
+    """repository-ownership の route check（``python -m tools.workspace which``）で、checkout の登録先を返す。"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), env.get("PYTHONPATH"))))
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "tools.workspace", "which", str(checkout)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            stdin=subprocess.DEVNULL,
+            cwd=ROOT,
+            env=env,
+            timeout=WHICH_TIMEOUT,
+            check=False,
+        )
+        located = _mapping(json.loads(done.stdout)) if done.returncode == 0 else None
+    except OSError, subprocess.SubprocessError, ValueError:
+        return None
+    repo = located.get("repo") if located is not None else None
+    return repo if isinstance(repo, str) else None
+
+
+def _environment_refusal(env: Mapping[str, str], context: PostMergeContext) -> str | None:
+    """起点ごとの環境判定。agent-runner と CI は経路によらず最初に拒否する。
+
+    利用者が明示した ``--merge`` と、利用者が依頼した issue-to-pr からの引き継ぎは、Claude Code の無人実行・SDK の印が
+    あっても送れる。単独の followup は、その印が無く、司令塔が返答を受け取れると確かめたときだけ送れる。
+    """
+    reason = _runner_or_ci(env)
+    if reason is not None or context.route != "standalone":
+        return reason
+    reason = _claude_unattended(env)
+    if reason is None and not context.interactive:
+        return "interactive_not_confirmed"
+    return reason
+
+
+def _record_session(result: Path, agents_dir: Path) -> tuple[Path, Path, int]:
+    """``result.json`` が ``<agents_dir>/issue-<N>-run-record.<接尾辞>/record/<出力先>/`` の直下にあると確かめる。"""
+    resolved = result.resolve()
+    session = resolved.parent.parent.parent
+    matched = RECORD_SESSION.fullmatch(session.name)
+    if (
+        resolved.name != "result.json"
+        or resolved.parent.parent.name != "record"
+        or matched is None
+        or session.parent != agents_dir.resolve()
+    ):
+        raise _unverified("run_record_location")
+    return resolved, session, int(matched["number"])
+
+
+def _ledger_span(ledger: Path) -> tuple[datetime, datetime]:
+    """閉じた ledger から、公開された実行記録の ``started_at`` と ``ended_at`` になる時刻を求める。
+
+    ``issue_budget.py`` の ledger は ``start`` で始まり、最後の行が ``end``（``end`` の後に追記しない。
+    行の区切りは LF だけ）。``run_record.py`` は ``ended_at`` を ``started_at`` に ``wall_seconds``（``end`` と
+    ``start`` の差）を足して書くので、同じ式で求める。``session`` の無い記録でも、開始・終了の両方の時刻で
+    今回の run と結び付ける。
+    """
+    try:
+        lines = ledger.read_text(encoding="utf-8").removesuffix("\n").split("\n")
+        start = _LedgerStart.model_validate_json(lines[0])
+        end = _LedgerEnd.model_validate_json(lines[-1])
+    except OSError, ValueError:
+        raise _unverified("run_record_mismatch") from None
+    return start.at, start.at + timedelta(seconds=(end.at - start.at).total_seconds())
+
+
+def _trusted_comment(runner: Runner, url: str, repository: str, issue: int, *, step: str) -> str:
+    """Issue のコメントを GET し、信頼できる作者が対象の Issue に書いたものなら本文を返す。"""
+    matched = COMMENT_URL.fullmatch(url)
+    if matched is None or not _same(matched["repo"], repository) or int(matched["number"]) != issue:
+        raise _unverified(f"{step}_mismatch")
+    out = _call(runner, "GET", f"repos/{repository}/issues/comments/{matched['id']}", step=step)
+    try:
+        comment = _Comment.model_validate_json(out)
+    except ValidationError:
+        raise _unverified(f"{step}_mismatch") from None
+    if (
+        comment.author_association not in TRUSTED_ASSOCIATIONS
+        or not _same(comment.html_url, url)
+        or not comment.issue_url.casefold().endswith(f"/repos/{repository}/issues/{issue}".casefold())
+        or comment.body is None
+    ):
+        raise _unverified(f"{step}_mismatch")
+    return comment.body
+
+
+def _verify_followup(runner: Runner, session: Path, repository: str, issue: int, record: Any) -> set[str]:
+    """followup の経路。今回の survey・finish の写しと、公開された finish のコメントを照合する。
+
+    返すのは出典にできる PR（survey の ``MERGED`` の関連 PR と、この run で作った PR）の URL（``casefold`` 済み）。
+    """
+    survey, _ = _read_local(session / FOLLOWUP_SURVEY, _Survey, session, "followup_unreadable")
+    request, raw = _read_local(session / FOLLOWUP_FINISH_REQUEST, _FinishRequest, session, "followup_unreadable")
+    finish, _ = _read_local(session / FOLLOWUP_FINISH, _FinishResult, session, "followup_unreadable")
+    if not _same(survey.issue.repo, repository) or survey.issue.number != issue or survey.route != "followup":
+        raise _unverified("followup_mismatch")
+    if finish.status not in POSTED or finish.comment_url is None:
+        raise _unverified("finish_not_posted")
+    # followup.py の _request_digest と同じ値（FinishRequest は extra=forbid の厳格な形なので、読んだ JSON と同じ）
+    try:
+        parsed: object = json.loads(raw)
+    except ValueError:
+        raise _unverified("followup_unreadable") from None
+    digest = _sha256(json.dumps(parsed, sort_keys=True, ensure_ascii=False).encode("utf-8"))[:16]
+    marker = f"<!-- issue-followup-after-merge:record {digest} -->"
+    body = _trusted_comment(runner, finish.comment_url, repository, issue, step="finish_comment")
+    lines = {line.rstrip("\r") for line in body.split("\n")}
+    if marker not in lines or FINISH_HEADING not in lines:
+        raise _unverified("finish_comment_mismatch")
+    added = {url.casefold() for url in request.prs}
+    if added and (record.pr is None or record.pr.casefold() not in added):
+        raise _unverified("run_pr_mismatch")
+    if not added and (record.outcome != "stopped" or record.pr is not None):
+        raise _unverified("run_pr_mismatch")
+    return added | {pull.url.casefold() for pull in survey.related_prs if pull.state == "MERGED"}
+
+
+def _verify_origin(context: PostMergeContext, draft: Draft, runner: Runner, agents_dir: Path) -> None:
+    """マージ後の選別の例外で、最初の書き込みより前に、操作・宛先・今回の run の記録・出典の PR を照合する。
+
+    すべて読み取りだけで、合わなければ ``origin_unverified``（``reason`` に照合できなかった項目）で止まる。
+    """
+    if draft.action != "create":
+        raise _unverified("not_create")
+    if draft.parent is not None or draft.blocked_by:
+        raise _unverified("relations")  # ほかの Issue の関係を編集する権限には広げない
+    result_path, session, issue = _record_session(Path(context.run_record), agents_dir)
+    result, _ = _read_local(result_path, _RecordResult, result_path.parent, "run_record_unreadable")
+    if result.status not in POSTED or result.url is None:
+        raise _unverified("run_record_not_posted")
+    if not (_mentions(draft.body, context.pr) and _mentions(draft.body, result.url)):
+        raise _unverified("sources_not_in_body")
+    destination = _checkout_repository(Path(context.checkout))
+    if destination is None or not _same(destination, draft.repository):
+        raise _unverified("destination_mismatch")
+
+    matched = COMMENT_URL.fullmatch(result.url)
+    if matched is None or int(matched["number"]) != issue or Path(result.paths.result).resolve() != result_path:
+        raise _unverified("run_record_mismatch")
+    repository = matched["repo"]
+    request, _ = _read_local(session / RECORD_REQUEST, _RecordRequest, session, "run_record_unreadable")
+    ledger = Path(request.ledger)
+    if (
+        not _same(request.repository, repository)
+        or request.number != issue
+        or not ledger.is_absolute()
+        or ledger.resolve().parent != session
+    ):
+        raise _unverified("run_record_mismatch")
+    started, ended = _ledger_span(ledger)
+
+    body = _trusted_comment(runner, result.url, repository, issue, step="run_record")
+    extracted = fmt.extract_block(body, "run-record")
+    record = extracted.value
+    if (
+        extracted.status != "ok"
+        or not isinstance(record, fmt.RunRecord)
+        or record.skill != "issue-to-pr"
+        or not _same(record.issue.repository, repository)
+        or record.issue.number != issue
+        or record.session != request.session
+        or record.outcome != request.outcome
+        or record.pr != request.pr
+        or record.started_at != started
+        or record.ended_at != ended
+    ):
+        raise _unverified("run_record_mismatch")
+
+    pull = PULL_URL.fullmatch(context.pr)
+    if pull is None or not _same(pull["repo"], repository):
+        raise _unverified("pr_mismatch")
+    if context.route == "merge":
+        if record.outcome != "merged" or not _same(record.pr, context.pr):
+            raise _unverified("pr_mismatch")
+    elif context.pr.casefold() not in _verify_followup(runner, session, repository, issue, record):
+        raise _unverified("pr_mismatch")
+    out = _call(runner, "GET", f"repos/{repository}/pulls/{pull['number']}", step="pr")
+    try:
+        merged = _Pull.model_validate_json(out)
+    except ValidationError:
+        raise _unverified("pr_mismatch") from None
+    if not merged.merged or not _same(merged.html_url, context.pr):
+        raise _unverified("pr_not_merged")
+    # 統合ブランチ向けの PR を除くのは、通常の issue-to-pr の ``--merge`` だけ。followup の出典（survey の
+    # ``MERGED`` の関連 PR と、この run で追加してマージした PR）は、マージ済みであれば向け先を問わない
+    if context.route == "merge" and merged.base.ref != "main":
+        raise _unverified("pr_not_merged")
+
+
+def _load_context(path: Path) -> PostMergeContext:
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise PublishError(f"cannot read {path}: {error.strerror}") from None
+    try:
+        return PostMergeContext.model_validate_json(raw)
+    except ValidationError as error:
+        problems = "; ".join(
+            f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in error.errors(include_input=False)
+        )
+        raise PublishError(f"{path} is not a valid post-merge context ({problems})") from None
+
+
 def _publish(
-    draft_dir: Path, sha256: str, runner: Runner, scanner: Scanner, env: Mapping[str, str]
+    draft_dir: Path,
+    sha256: str,
+    runner: Runner,
+    scanner: Scanner,
+    env: Mapping[str, str],
+    post_merge: tuple[Path, Path | None] | None,
 ) -> dict[str, object]:
     if SHA256.fullmatch(sha256) is None:
         raise PublishError("--sha256 must be 64 hexadecimal digits")
@@ -1164,7 +1575,8 @@ def _publish(
     approved = sha256.lower()
     if _sha256(raw) != approved:
         return {"status": "draft_changed", "draft": str(draft_path)}
-    reason = non_interactive_reason(env)
+    context = _load_context(post_merge[0]) if post_merge is not None else None
+    reason = non_interactive_reason(env) if context is None else _environment_refusal(env, context)
     if reason is not None:
         return {"status": "non_interactive", "reason": reason, "draft": str(draft_path)}
     draft = _load_draft(raw)
@@ -1177,6 +1589,9 @@ def _publish(
             return {"status": "uncertain", "step": step, "result": str(journal.path)}
     ctx = _Context(runner, draft, journal)
     try:
+        if context is not None and post_merge is not None:
+            agents_dir = post_merge[1] if post_merge[1] is not None else _main_worktree() / "tmp" / "agents"
+            _verify_origin(context, draft, runner, agents_dir)
         scanned = [("body", draft.body)] if draft.title is None else [("title", draft.title), ("body", draft.body)]
         _scan(scanned, scanner)
         runners = {"create": _run_create, "update": _run_update, "comment": _run_comment}
@@ -1192,10 +1607,18 @@ def publish(
     runner: Runner,
     scanner: Scanner,
     env: Mapping[str, str],
+    post_merge_context: Path | None = None,
+    agents_dir: Path | None = None,
 ) -> dict[str, object]:
-    """承認された案を送る。順序は、案の SHA-256 → 非対話 → 結果の記録 → 秘密情報の検査 → 手順。"""
+    """承認された案を送る。順序は、案の SHA-256 → 非対話 → 結果の記録 → 秘密情報の検査 → 手順。
+
+    ``post_merge_context`` を渡すと、利用者の承認の代わりに、非対話の判定を起点ごとの環境判定に替え、
+    結果の記録の後・秘密情報の検査の前に今回の run の記録を照合する（``_verify_origin``）。``agents_dir`` は
+    記録の session を置く ``tmp/agents``（既定は main worktree のもの）。
+    """
+    post_merge = (post_merge_context, agents_dir) if post_merge_context is not None else None
     try:
-        return _publish(draft_dir, sha256, runner, scanner, env)
+        return _publish(draft_dir, sha256, runner, scanner, env, post_merge)
     except _Stop as stop:
         return stop.result
 
@@ -1277,13 +1700,23 @@ def _build_parser() -> argparse.ArgumentParser:
     send = commands.add_parser("publish", help="send an approved draft")
     send.add_argument("--draft", required=True)
     send.add_argument("--sha256", required=True)
+    send.add_argument(
+        "--post-merge-context",
+        metavar="PATH",
+        help="internal: the post-merge issue selection's evidence JSON (create drafts only, instead of approval)",
+    )
     return parser
 
 
 def _dispatch(args: argparse.Namespace) -> dict[str, object]:
     if args.command == "publish":
         return publish(
-            draft_dir=Path(args.draft), sha256=args.sha256, runner=run_process, scanner=Scanner(), env=os.environ
+            draft_dir=Path(args.draft),
+            sha256=args.sha256,
+            runner=run_process,
+            scanner=Scanner(),
+            env=os.environ,
+            post_merge_context=Path(args.post_merge_context) if args.post_merge_context is not None else None,
         )
     body = _read_text(args.body_file)
     out_dir = Path(args.out_dir)

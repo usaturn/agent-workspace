@@ -61,7 +61,7 @@ budget mark --ledger "$SESSION/budget.jsonl" --event checkpoint \
 | 上のどれにも当たらない | **継続** |
 
 - 判断は ledger に `checkpoint` として残す（`--decision` は `continue`・`shrink`・`split`・`change-method`・`stop`）。理由と次の行動を `--reason` に書く
-- 「切り出し」で新しい Issue を作るのは、利用者の許可を得てから。許可が無い run では、PR 本文と Spec に持ち越し候補として書く
+- 「切り出し」で新しい Issue を作るのは、利用者の許可を得てから。許可が無い run では、PR 本文と Spec に持ち越し候補として書く。例外は、マージ後に `issue-followup-after-merge` の「Issue 候補の選別」がその記録を読み、同節の五条件と経路の条件をすべて満たした候補の作成だけで、同節の手順で個別の許可なしに起票する（run の途中の切り出しには使わない）
 - 完了条件を変える縮小（例: 「30 件すべて有効」を「各設定 1 件」にする）は、Spec の決定記録に変更として明記する
 - `issue-to-pr` の run では、予算の 100% と安全の失敗を停止条件として扱う
 
