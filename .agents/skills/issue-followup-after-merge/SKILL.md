@@ -428,7 +428,22 @@ PR ごとに次の順で行う。
 
 1. コメント本文を `RECORD_SESSION` の下のファイルに書く。
 2. `gh api "repos/<repo>/issues/<PR>/comments" --paginate` で対象の PR のコメントを読み、本文に同じ識別子があるコメントが見つかれば投稿せず、そのコメントの `html_url` を使う。
-3. `env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML gitleaks stdin --redact --no-banner < <本文>` が終了コード 0 のときだけ、`gh pr comment <PR の URL> --body-file <本文>` で投稿する。投稿先は「3. 読む記録」で決めた対象の PR の URL で指定し、PR 番号を渡さない。
+3. 手順 1 の本文ファイルのパスを `BODY_FILE` に入れ、次のコマンドで検査する。新しい一時ディレクトリで空の除外ファイルを使い、作業ディレクトリの設定や本文中の `gitleaks:allow` で検出を除外しない。
+
+   ```bash
+   (
+       scan_dir="$(mktemp -d)" || exit 1
+       trap 'rm -rf -- "${scan_dir:?}"' EXIT
+       : > "$scan_dir/ignore" || exit 1
+       (
+           CDPATH= cd -- "$scan_dir" || exit 1
+           env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
+               gitleaks stdin --redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path ./ignore
+       )
+   ) < "$BODY_FILE"
+   ```
+
+   検査が終了コード 0 のときだけ、`gh pr comment <PR の URL> --body-file <本文>` で投稿する。投稿先は「3. 読む記録」で決めた対象の PR の URL で指定し、PR 番号を渡さない。
 
 次の場合は投稿せず、補助の失敗として 6 で理由を報告する。元の run は止めない。
 

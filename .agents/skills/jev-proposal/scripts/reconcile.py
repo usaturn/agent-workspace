@@ -125,7 +125,9 @@ def main() -> None:
             with open(cf) as cf_file:
                 candidates = cast(dict[str, list[dict[str, object]]], json.load(cf_file))
             for f in candidates.get("findings", []):
-                cands[f"{stem}#{f.get('id')}@{head12}"] = f
+                detected_head = f.get("detected_head")
+                candidate_head12 = detected_head[:12] if isinstance(detected_head, str) and detected_head else head12
+                cands[f"{stem}#{f.get('id')}@{candidate_head12}"] = f
         group = {
             s: v["id"]
             for v in cast(list[dict[str, object]], verified.get("findings", []))
