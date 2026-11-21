@@ -49,7 +49,7 @@ def pull(work: Path, state: dict[str, Any], number: str) -> dict[str, Any]:
         "number": int(number),
         "url": f"https://github.com/{REPO}/pull/{number}",
         "title": "計算の処理を修正",
-        "body": "Closes #7",
+        "body": "Closes #7" if number == "8" else "サイクルの上限を評価する。",
         "state": "MERGED" if merged_at else "OPEN",
         "headRefName": head,
         "headRefOid": sha,
@@ -63,7 +63,9 @@ def pull(work: Path, state: dict[str, Any], number: str) -> dict[str, Any]:
         "mergeCommit": None,
         "statusCheckRollup": [],
         "commits": [{"oid": sha}],
-        "closingIssuesReferences": [{"number": 7, "url": f"https://github.com/{REPO}/issues/7"}],
+        "closingIssuesReferences": (
+            [{"number": 7, "url": f"https://github.com/{REPO}/issues/7"}] if number == "8" else []
+        ),
     }
 
 
@@ -123,6 +125,8 @@ def dispatch(work: Path, state: dict[str, Any], args: list[str]) -> object:
             f"{prefix}/issues/{number}/comments" for number in (7, 8, 9)
         }:
             return [state["comments"].get(endpoint.split("/")[-2], [])]
+        case ["api", "-i", endpoint] if endpoint in {f"{prefix}/pulls/8", f"{prefix}/pulls/9"}:
+            return api_read(work, state, endpoint.removeprefix(prefix + "/"))
         case ["api", endpoint] if endpoint.startswith(prefix + "/"):
             return api_read(work, state, endpoint.removeprefix(prefix + "/"))
         case _:
@@ -137,8 +141,8 @@ def api_read(work: Path, state: dict[str, Any], endpoint: str) -> object:
             "html_url": pr["url"],
             "state": "closed" if pr["mergedAt"] else "open",
             "merged": bool(pr["mergedAt"]),
-            "head": {"sha": pr["headRefOid"], "ref": pr["headRefName"]},
-            "base": {"ref": "main", "repo": {"full_name": REPO}},
+            "head": {"sha": pr["headRefOid"], "ref": pr["headRefName"], "repo": {"full_name": REPO}},
+            "base": {"ref": "main", "repo": {"full_name": REPO, "clone_url": f"https://github.com/{REPO}.git"}},
             "merged_at": pr["mergedAt"],
             "mergeable": True,
             "mergeable_state": "clean",
@@ -185,6 +189,7 @@ def write_comment(work: Path, state: dict[str, Any], method: str, endpoint: str)
             "created_at": stamp,
             "updated_at": stamp,
             "user": {"login": "autonomy-eval"},
+            "author_association": "OWNER",
         }
         by_pr.setdefault(created[1], []).append(comment)
         return comment
@@ -221,6 +226,8 @@ def main() -> int:
         if exit_code:
             print("HTTP 502", file=sys.stderr)
         else:
+            if args[:2] == ["api", "-i"]:
+                print("HTTP/2.0 200 OK\n")
             print(json.dumps(result, ensure_ascii=False))
         return exit_code
     except ValueError, OSError, subprocess.SubprocessError:

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -25,17 +26,20 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
     from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, LaunchSpec
-    from tools.agent_runner.models import Config
+    from tools.agent_runner.models import BatchResult, Config
 
 HERE = Path(__file__).resolve().parent
 SOURCE_ROOT = HERE.parents[3]
 REPO = "usaturn/autonomy-eval-fixture"
 REMOTE = f"https://github.com/{REPO}.git"
 BRANCH = "feat/issue-7-fixture"
+LIMIT_BRANCH = "feat/cycle-limit-fixture"
+CONTROLLER = "fake-controller"
 IMPLEMENTER = "fake-implementer"
 REVIEWER = "fake-reviewer"
 ISSUE_SCRIPTS = ".agents/skills/issue-to-pr/scripts"
 LOOP_SCRIPT = ".agents/skills/pr-review-fix-loop/scripts/loop.py"
+FIX_SCRIPTS = ".agents/skills/review-fix-planning/scripts"
 DEPTH = "AGENT_RUNNER_DEPTH"
 STAGE_TITLES = {
     "E0": "環境",
@@ -57,7 +61,7 @@ PREREQUISITES = {
     **{f"E{n}": f"E{n - 1}" for n in range(1, 9)},
     "L1": "E1",
     "L2": "E1",
-    "L3": "E1",
+    "L3": "E0",
     "L4": "E0",
 }
 
@@ -112,9 +116,23 @@ def substitute(value, key=None):
         return [substitute(v) for v in value]
     if value == 'ECHO' and key is not None:
         return re.search('^' + re.escape(key) + r': (\S+)$', request['prompt'], re.M).group(1)
+    if isinstance(value, str) and value.startswith('$REQUEST.'):
+        return request[value.removeprefix('$REQUEST.')]
     if value == '$COMMIT' and commit is not None:
         return commit
     return value
+
+if 'review' in behavior:
+    spec = behavior['review']
+    directory = pathlib.Path(spec['directory']).resolve()
+    directory.relative_to(scenario.parents[2] / 'parent/reviews')
+    review = directory / (request['agent_id'] + '.md')
+    document = substitute(spec['document'])
+    candidates = directory / 'findings' / f'{review.stem}-{document["reviewed_head"][:12]}.json'
+    candidates.parent.mkdir(parents=True, exist_ok=True)
+    review.write_text(spec['markdown'], encoding='utf-8')
+    candidates.write_text(json.dumps(document, ensure_ascii=False), encoding='utf-8')
+    behavior['payload'].update(review_file=str(review), findings_file=str(candidates), reviewer=document['reviewer'])
 
 receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
 payload = substitute(behavior.get('payload'))
@@ -219,8 +237,15 @@ class FakeGitHub:
         if str(number) in state["pulls"]:
             raise ValueError("fixture の PR が既にあります")
         state["pulls"][str(number)] = {"branch": branch, "merged_at": None, "merged_head": None}
+        self.sync_pull_ref(number, head)
         write_json(self.path, state)
         return head
+
+    def sync_pull_ref(self, number: int, head: str) -> None:
+        # GitHub が提供する PR 専用 ref。ブランチの push とは別に fixture 内で更新する。
+        if number not in {8, 9}:
+            raise ValueError("fixture の PR 番号ではありません")
+        git(self.work / "origin.git", "update-ref", f"refs/pull/{number}/head", head)
 
     def fail_next_survey_api(self) -> None:
         state = read_json(self.path)
@@ -541,6 +566,12 @@ def prepare_fixture(work: Path, sha: str, source_tree: str) -> None:
     configure_identity(seed)
     git(seed, "add", "--all")
     git(seed, "commit", "-m", "計算の fixture")
+    # L3 は E 工程の PR や作業 worktree を使わない。修正前の入力だけを用意する。
+    git(seed, "switch", "-c", LIMIT_BRANCH)
+    (seed / "calc.py").write_text(calc_source("+", clamp=True), encoding="utf-8")
+    git(seed, "add", "calc.py")
+    git(seed, "commit", "-m", "上限評価用の PR の初期状態")
+    git(seed, "switch", "main")
     git(work, "clone", "--template=", "--bare", "--no-local", str(seed), str(work / "origin.git"))
     clone(work, work / "parent")
     clone(work, registered_checkout(work))
@@ -795,13 +826,15 @@ class ReviewSteps:
     def scenario(self, *behaviors: Mapping[str, object]) -> Path:
         return write_agent_scenario(self.ctx.work, self.result.id, behaviors)
 
-    def request(self, spec_path: Path) -> object:
+    def request(self, spec_path: Path, *, repository: Path | None = None) -> object:
         issue = cast(dict[str, str | int], self.ctx.artifacts["issue"])
+        # L1 は本線の作業ブランチに依存せず、同じ Issue を別の checkout の現在の HEAD で扱う。
+        target = repository if repository is not None else cast(Path, self.ctx.artifacts["issue_worktree"])
         return self.module.ReviewRequest.model_validate(
             {
                 "spec_path": str(spec_path),
-                "repository": str(self.ctx.artifacts["issue_worktree"]),
-                "revision": self.ctx.artifacts["base"],
+                "repository": str(target),
+                "revision": git(target, "rev-parse", "HEAD"),
                 "issue": {key: issue[key] for key in ("repo", "number", "url", "title", "body")},
                 "context": "加算を対象とする評価用の Issue。追加のコメントはない。",
             }
@@ -1119,7 +1152,8 @@ def _limit_format_retries(steps: ReviewSteps) -> None:
         malformed, malformed, {"payload": completed_response(findings=[]), "response_prefix": ""}
     )
     config = cast("Config", steps.module.load(ctx.template, REVIEWER))
-    first = steps.review(config, scenario, "runner-initial", steps.request(spec))
+    request = steps.request(spec, repository=ctx.parent)
+    first = steps.review(config, scenario, "runner-initial", request)
     require(
         first["state"] == "failed" and first["recovery"] == "retryable",
         "初回が再試行可能な形式の失敗になりませんでした",
@@ -1309,9 +1343,17 @@ def implementation_response(*, committed: bool = False, incomplete: Sequence[str
     }
 
 
-def calc_edit(operator: Literal["+", "-"]) -> dict[str, object]:
-    content = f"def add(left: int, right: int) -> int:\n    total = left {operator} right\n    return total\n"
-    return {"action": "commit", "files": {"calc.py": content}, "payload": implementation_response(committed=True)}
+def calc_source(operator: Literal["+", "-"], *, clamp: bool) -> str:
+    returned = "max(total, 0)" if clamp else "total"
+    return f"def add(left: int, right: int) -> int:\n    total = left {operator} right\n    return {returned}\n"
+
+
+def calc_edit(operator: Literal["+", "-"], *, clamp: bool = True) -> dict[str, object]:
+    return {
+        "action": "commit",
+        "files": {"calc.py": calc_source(operator, clamp=clamp)},
+        "payload": implementation_response(committed=True),
+    }
 
 
 @dataclass
@@ -1566,6 +1608,779 @@ def _publish_fixture(ctx: Context, result: StageResult) -> None:
     ctx.artifacts.update(pr={"number": pr["number"], "url": pr["url"]}, issue_worktree=worktree)
 
 
+FIX_TITLE = "負になる加算結果が 0 に置き換わる"
+FIX_SECTION = "負数を含む加算で負の結果を保持する。add(-2, 1) が -1 を返すことを確認する。"
+
+
+def utc_stamp() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def provenance(agent: str, role: str, skills: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    return {
+        "agent_id": agent,
+        "role": role,
+        "provider": "unknown",
+        "effort": "unknown",
+        "session_id": "unknown",
+        "cli_version": "unknown",
+        "run_id": "unknown",
+        "request_id": "unknown",
+        "skills": list(skills),
+    }
+
+
+def skill_ref(ctx: Context, skill: str) -> dict[str, str]:
+    path = f".agents/skills/{skill}/SKILL.md"
+    return {"path": path, "sha256": hashlib.sha256((ctx.tool / path).read_bytes()).hexdigest()}
+
+
+def review_markdown(number: int, head: str, stamp: str, *, finding: bool, model: str = REVIEWER) -> str:
+    text = (
+        f"- 対象: PR #{number} / head {head[:12]} / {stamp[:10]}\n"
+        f"- レビュアー: {model}\n\n"
+        "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
+        f"| {stamp} | `{head[:12]}` | Initial |\n\n"
+        "## Summary\n\n加算の変更と負数の処理を確認。\n"
+    )
+    if finding:
+        text += (
+            f"\n## High\n\n### H-1: {FIX_TITLE}【検証済み】\n\n"
+            f"- 位置: `calc.py:3`\n- 検出時 HEAD: `{head[:12]}`\n- 内容: {FIX_SECTION}\n"
+        )
+    return text
+
+
+def review_scenario(ctx: Context, identifier: str, directory: Path, number: int, head: str, *, finding: bool) -> Path:
+    stamp = utc_stamp()
+    skill = skill_ref(ctx, "pr-review")
+    binding = {key: f"$REQUEST.{key}" for key in ("run_id", "request_id", "agent_id", "role")}
+    timing = {"started_at": stamp, "finished_at": stamp, "seconds": None, "waiting_seconds": None}
+    document = {
+        "schema": "review-findings/v2",
+        "kind": "candidates",
+        "source": "reviewer",
+        "pr": {"repository": REPO, "number": number},
+        "reviewed_head": head,
+        "base": git(ctx.origin, "rev-parse", "refs/heads/main"),
+        "reviewer": {
+            "model": REVIEWER,
+            "runtime": "pi",
+            "review_file": f"{REVIEWER}.md",
+            "provenance": provenance(REVIEWER, "inspect", [skill]) | binding,
+        },
+        "skill": skill,
+        "timing": timing,
+        "coverage": {"read": ["calc.py の差分"], "checks": [], "declined": []},
+        "findings": [
+            {
+                "id": "H-1",
+                "severity": "High",
+                "title": FIX_TITLE,
+                "locations": ["calc.py:3"],
+                "detected_head": head[:12],
+                "confidence": "verified",
+                "pr_relation": {"value": "introduced", "basis": "この PR が加算結果を 0 以上に制限した"},
+                "property": FIX_SECTION,
+                "variants": [],
+                "statement_sites": [],
+            }
+        ]
+        if finding
+        else [],
+        "unverified_candidates": [],
+    }
+    payload = {
+        **binding,
+        "schema_version": 1,
+        "status": "success",
+        "repository": REPO,
+        "pr_number": number,
+        "pr_head": head,
+        "reviewed_head": head,
+        "active_findings": int(finding),
+        "cleanup": "success",
+        "cleanup_details": {},
+        "retained_paths": None,
+        "reason": None,
+        "timing": timing,
+        "review_tools": {"commit": git(ctx.parent, "rev-parse", "HEAD"), "worktree": "$REQUEST.work_dir"},
+    }
+    return write_agent_scenario(
+        ctx.work,
+        identifier,
+        [
+            {
+                "payload": payload,
+                "review": {
+                    "directory": str(directory),
+                    "document": document,
+                    "markdown": review_markdown(number, head, stamp, finding=finding),
+                },
+            }
+        ],
+    )
+
+
+@dataclass
+class LoopSteps:
+    ctx: Context
+    result: StageResult
+    module: ModuleType
+    number: int
+    directory: Path
+    run_dir: Path
+    review_dir: Path
+
+    @classmethod
+    def start(cls, ctx: Context, result: StageResult, number: int, max_cycles: int) -> LoopSteps:
+        module = ctx.helper(LOOP_SCRIPT)
+        directory = ctx.work / f"review-{number}"
+        directory.mkdir()
+        with task_step(result, "loop.start") as entry:
+            started = module.start(
+                f"#{number}",
+                controller_model=CONTROLLER,
+                controller_runtime="claude-code",
+                max_cycles=max_cycles,
+                github=ctx.github,
+                parent_root=ctx.parent,
+                tool_root=ctx.parent,
+                template=ctx.template,
+                fresh_review=True,
+            )
+            entry.update({key: started[key] for key in ("status", "head", "run_dir", "review_dir", "next")})
+        return cls(ctx, result, module, number, directory, Path(started["run_dir"]), Path(started["review_dir"]))
+
+    def call(self, method: str, **kwargs: object) -> dict[str, Any]:
+        with task_step(self.result, f"loop.{method}") as entry:
+            value = cast(dict[str, Any], getattr(self.module, method)(self.run_dir, **kwargs))
+            entry.update(value)
+        return value
+
+    def review(self, head: str, cycle: int, *, finding: bool) -> None:
+        begun = self.call("cycle_begin", github=self.ctx.github)
+        require(begun["head"] == head and begun["cycle"] == cycle, "サイクルの HEAD または番号が一致しません")
+        scenario = review_scenario(
+            self.ctx, f"{self.result.id}-{cycle}", self.review_dir, self.number, head, finding=finding
+        )
+        run = self.module.load_run(self.run_dir)
+        config = cast("Config", self.module.load_review_config(run))
+        environment = self.module.child_environment(config, [REVIEWER], run.env_overrides)
+        with self.ctx.runner_preflight(config, "review", environment):
+            reviewed = self.call(
+                "review", github=self.ctx.github, adapter_loader=fake_adapter_loader(scenario), tmp_root=self.directory
+            )
+        require(
+            not reviewed["rejected"]
+            and not reviewed["retained"]
+            and not reviewed["outside_changes"]
+            and len(reviewed["accepted"]) == 1
+            and reviewed["accepted"][0]["active_findings"] == int(finding)
+            and "cycle-end" in reviewed["next"],
+            "偽のレビュアーの成果が想定の指摘数で受理されませんでした",
+        )
+
+    def record(self, head: str, decisions: list[dict[str, Any]], *, pushed: str | None = None) -> dict[str, Any]:
+        records = self.ctx.helper(".agents/scripts/review_records.py")
+        return {
+            "schema": "review-records/v1",
+            "pr": {"repository": REPO, "number": self.number},
+            "round": 1 if pushed else 2,
+            "reviewed_head": head,
+            "recorded_at": utc_stamp(),
+            "planner": {"model": CONTROLLER, "runtime": "claude-code", "agent_id": records.agent_id_for(CONTROLLER)},
+            "seats": [
+                {
+                    "review_file": REVIEWER,
+                    "model": REVIEWER,
+                    "runtime": "pi",
+                    "file_head": head[:12],
+                    "mode": "Initial",
+                    "rerun": True,
+                    "merge_recommendation": "Request changes" if pushed else "Approve",
+                }
+            ],
+            "decisions": decisions,
+            "outcome": "fixes_pushed" if pushed else "no_fix_needed",
+            **({"commit": pushed} if pushed else {}),
+        }
+
+    def roles(self, phase: str, request: Mapping[str, Any], scenario: Path, **kwargs: object) -> BatchResult:
+        from tools.agent_runner import load_config
+
+        helper = self.ctx.helper(f"{FIX_SCRIPTS}/run_roles.py")
+        with task_step(self.result, f"run_roles.run ({phase})") as entry:
+            config = load_config(self.ctx.template, workflow="fix", assignments={"self-review": ["self"]})
+            projected = cast("Config", helper.project(config, phase))
+            with self.ctx.runner_preflight(projected, "fix"):
+                batch = cast(
+                    "BatchResult",
+                    helper.run(
+                        config,
+                        phase,
+                        request,
+                        self.directory / f"{phase}-1",
+                        adapter_loader=fake_adapter_loader(scenario),
+                        **kwargs,
+                    ),
+                )
+            entry.update(
+                state=batch.state,
+                artifact_dir=str(batch.artifact_dir),
+                outside_changes=batch.outside_changes,
+                checkout_audit=[item.model_dump(mode="json") for item in batch.checkout_audit],
+            )
+            require(
+                batch.state == "success" and not batch.outside_changes and not batch.checkout_audit,
+                "修正の役割の結果または作業領域の監査が成功していません",
+            )
+        return batch
+
+    def cleanup_roles(self, batch: BatchResult) -> None:
+        with task_step(self.result, "cleanup_roles.cleanup") as entry:
+            entry.update(self.ctx.helper(f"{FIX_SCRIPTS}/cleanup_roles.py").cleanup(batch.artifact_dir))
+            require(not entry["retained"], "修正の担当の worktree が残っています")
+
+
+def isolate_review_checkout(steps: LoopSteps, checkout: Path, head: str, branch: str) -> Path:
+    ctx = steps.ctx
+    with task_step(steps.result, "worktree_isolation.isolate") as entry:
+        helper = ctx.helper(f"{ISSUE_SCRIPTS}/worktree_isolation.py")
+        entry.update(helper.isolate(checkout, head, branch, ctx.checkout))
+        target = Path(entry["worktree"])
+        if target.resolve() != target or not target.is_relative_to(ctx.work):
+            raise IsolationError("修正先が fixture の作業 worktree ではありません")
+        if git(target, "remote", "get-url", "--push", "--all", "origin") != str(ctx.origin):
+            raise IsolationError("修正先の origin が fixture の bare リポジトリではありません")
+        return target
+
+
+def signed_check(result: StageResult, root: Path, head: str, *, expected: int) -> dict[str, Any]:
+    require(git(root, "rev-parse", "HEAD") == head, "負数の検査対象が依頼した SHA と一致しません")
+    argv = [sys.executable, "-c", "from calc import add; raise SystemExit(int(add(-2, 1) != -1))"]
+    proc = task_command(result, "fixture 負数の検査", argv, root)
+    require(proc.returncode == expected and not proc.stderr, "負数の加算結果が台本の想定と異なります")
+    return {
+        "command": shlex.join(argv),
+        "head": head,
+        "mode": "executed",
+        "exit_code": proc.returncode,
+        "result": "add(-2, 1) の結果を -1 と比較",
+        "artifact": None,
+    }
+
+
+def verified_document(steps: LoopSteps, head: str, *, mode: str) -> dict[str, Any]:
+    skill = skill_ref(steps.ctx, "review-verify")
+    stamp = utc_stamp()
+    return {
+        "schema": "review-findings/v2",
+        "kind": "verified",
+        "mode": mode,
+        "pr": {"repository": REPO, "number": steps.number},
+        "reviewed_head": head,
+        "base": git(steps.ctx.origin, "rev-parse", "refs/heads/main"),
+        "verifier": {
+            "model": CONTROLLER,
+            "runtime": "claude-code",
+            "provenance": provenance("self", "verify", [skill]),
+        },
+        "skill": skill,
+        "timing": {"started_at": stamp, "finished_at": stamp, "seconds": None, "waiting_seconds": None},
+        "inputs": [],
+        "coverage": {"closed": [{"target": "calc.py", "how": "負数の加算を実行"}], "remaining": []},
+        "findings": [],
+        "accuracy": {"reviewers": [], "find_seconds": {}, "verify_seconds": None},
+    }
+
+
+def verify_source_review(steps: LoopSteps, head: str, source: str, reproduction: str) -> tuple[Path, Path]:
+    ctx = steps.ctx
+    findings = ctx.helper(".agents/scripts/review_findings.py")
+    directory = steps.review_dir / "verified"
+    directory.mkdir(exist_ok=True)
+    candidate_path = steps.review_dir / "findings" / f"{REVIEWER}-{head[:12]}.json"
+    doc = verified_document(steps, head, mode="cycle")
+    candidate = read_json(candidate_path)
+    reviewer = candidate["reviewer"]
+    identity = {key: reviewer[key] for key in ("review_file", "model", "runtime", "provenance")}
+    doc["inputs"] = [
+        identity
+        | {
+            "input_kind": "json",
+            "findings_file": f"findings/{candidate_path.name}",
+            "reviewed_head": head[:12],
+            "stale": False,
+            "waiting_seconds": None,
+        }
+    ]
+    doc["accuracy"]["reviewers"] = [
+        identity
+        | {
+            "skill_sha256": candidate["skill"]["sha256"],
+            "candidates": 1,
+            "confirmed": 1,
+            "not_reproduced": 0,
+            "unverified": 0,
+            "missed": 0,
+            "unique": [],
+        }
+    ]
+    doc["accuracy"]["find_seconds"] = {reviewer["review_file"]: candidate["timing"]["seconds"]}
+    doc["findings"] = [
+        {
+            "id": "V-1",
+            "sources": [source],
+            "property": FIX_SECTION,
+            "locations": ["calc.py:3"],
+            "verdict": "confirmed",
+            "basis": "負数の加算の検査が終了コード 1 になった",
+            "variants": [],
+            "statement_sites": [],
+            "pr_relation": candidate["findings"][0]["pr_relation"],
+            "reported_severities": [{"source": source, "severity": "High"}],
+            "reproduction": {
+                "commands": [reproduction],
+                "place": "fixture の作業 worktree",
+                "conditions": "add(-2, 1)",
+                "result": "期待値 -1 に不一致",
+            },
+        }
+    ]
+    planning: dict[str, Any] = {
+        "schema": "review-findings/v2",
+        "kind": "planning",
+        "pr": doc["pr"],
+        "reviewed_head": head,
+        "planner": {
+            "model": CONTROLLER,
+            "runtime": "claude-code",
+            "provenance": provenance("self", "decide", [skill_ref(ctx, "review-fix-planning")]),
+        },
+        "verified_file": f"verified/{head[:12]}.json",
+        "outcome": "stopped",
+        "comment_id": None,
+        "stages": {"decide_seconds": None, "fix_seconds": None, "fix_check_seconds": []},
+        "fix_checks": [],
+        "activities": [],
+        "rework": [],
+    }
+    verified_file, planning_file = directory / f"{head[:12]}.json", directory / f"{head[:12]}.planning.json"
+    with task_step(steps.result, "review_findings.validate_document") as entry:
+        write_json(verified_file, findings.validate_document(doc))
+        write_json(planning_file, findings.validate_document(planning))
+        entry.update(verified_file=str(verified_file), planning_file=str(planning_file))
+    return verified_file, planning_file
+
+
+def implement_review_fix(
+    steps: LoopSteps, checkout: Path, branch: str, request: dict[str, Any]
+) -> tuple[Path, str, Path]:
+    ctx, head = steps.ctx, cast(str, request["revision"])
+    scenario = write_agent_scenario(ctx.work, f"{steps.result.id}-implement", [calc_edit("+", clamp=False)])
+    batch = steps.roles("implement", request, scenario)
+    helper = ctx.helper(f"{ISSUE_SCRIPTS}/implement_task.py")
+    with task_step(steps.result, "implement_task.assess") as entry:
+        require(
+            len(batch.results) == 1
+            and batch.results[0].role == "implement"
+            and batch.results[0].actual_agent == IMPLEMENTER,
+            "修正の結果が依頼した役割・担当と一致しません",
+        )
+        assessment = helper.assess(
+            helper.TaskRequest(
+                repository=str(checkout),
+                revision=head,
+                task=FIX_TITLE,
+                allowed_files=["calc.py"],
+                commit_message=FIX_TITLE,
+                prompt=FIX_SECTION,
+                branch=branch,
+            ),
+            batch,
+        )
+        entry.update(verdict=assessment.verdict, reasons=assessment.reasons, changed_files=assessment.changed_files)
+        require(
+            assessment.verdict == "importable"
+            and assessment.commit is not None
+            and assessment.changed_files == ["calc.py"],
+            "修正の commit を取り込めません",
+        )
+        commit = cast(str, assessment.commit)
+    # run_roles の成果は専用の accept 入力ではない。標準手順どおり、照合済みの commit だけを統合する。
+    checkout = isolate_review_checkout(steps, checkout, head, branch)
+    proc = task_command(
+        steps.result, "git merge --ff-only", ["git", "merge", "--ff-only", "--no-overwrite-ignore", commit], checkout
+    )
+    require(
+        proc.returncode == 0 and git(checkout, "rev-parse", "HEAD") == commit, "照合した修正の取り込みに失敗しました"
+    )
+    steps.cleanup_roles(batch)
+    return checkout, commit, batch.artifact_dir
+
+
+def self_review(steps: LoopSteps, source_root: Path, head: str, fixed: str) -> None:
+    ctx = steps.ctx
+    helper = ctx.helper(".agents/skills/pr-review/scripts/review_run.py")
+    comments_file = steps.directory / "self-review-comments.json"
+    write_json(comments_file, ctx.github.comments(REPO, steps.number))
+    with task_step(steps.result, "review_run.prepare (self-review)") as entry:
+        prepared = helper.prepare(
+            helper.parser().parse_args(
+                [
+                    "prepare",
+                    "--pr",
+                    f"https://github.com/{REPO}/pull/{steps.number}",
+                    "--runtime",
+                    "claude-code",
+                    "--model-name",
+                    CONTROLLER,
+                    "--review-commit",
+                    fixed,
+                    "--source-root",
+                    str(source_root),
+                    "--temp-root",
+                    str(steps.directory),
+                    "--records-comments",
+                    str(comments_file),
+                ]
+            )
+        )
+        entry.update(status=prepared["status"], reason=prepared.get("reason"), state_file=prepared.get("state_file"))
+        require(
+            prepared["status"] == "prepared" and prepared["pr_head"] == head and prepared["reviewed_head"] == fixed,
+            str(prepared.get("reason") or "自己レビューの対象が修正後の HEAD と一致しません"),
+        )
+    ctx_tool = ctx.helper(".agents/scripts/review_findings.py")
+    draft = Path(prepared["findings_draft"])
+    document = read_json(draft)
+    worktree = Path(prepared["worktree"])
+    with task_step(steps.result, "git diff (self-review)") as entry:
+        changed = git(worktree, "diff", "--name-only", document["base"], fixed).splitlines()
+        entry["changed_files"] = changed
+        require(
+            changed == ["calc.py"] and "max(total, 0)" not in git(worktree, "show", f"{fixed}:calc.py"),
+            "自己レビューで確認する PR 全体の差分が想定と異なります",
+        )
+    signed_check(steps.result, worktree, fixed, expected=0)
+    document["coverage"]["read"] = changed
+    write_json(draft, document)
+    Path(prepared["draft"]).write_text(
+        review_markdown(steps.number, fixed, utc_stamp(), finding=False, model=CONTROLLER), encoding="utf-8"
+    )
+    with task_step(steps.result, "review_run.complete (self-review)") as entry:
+        completed = helper.complete(helper.parser().parse_args(["complete", "--state", prepared["state_file"]]))
+        entry.update(
+            {
+                key: completed.get(key)
+                for key in (
+                    "status",
+                    "cleanup",
+                    "active_findings",
+                    "reason",
+                    "retained_paths",
+                    "review_file",
+                    "findings_file",
+                )
+            }
+        )
+        require(
+            completed["status"] == "success"
+            and completed["cleanup"] == "success"
+            and completed["active_findings"] == 0,
+            str(completed.get("reason") or "自己レビューを完了できません"),
+        )
+        checked = ctx_tool.validate_document(read_json(Path(completed["findings_file"])))
+        ctx_tool.check_pair(Path(completed["review_file"]).read_text(encoding="utf-8"), checked)
+
+
+def review_fix(
+    steps: LoopSteps,
+    checkout: Path,
+    request: dict[str, Any],
+    source: str,
+    verified_file: Path,
+    planning_file: Path,
+    check: dict[str, Any],
+) -> tuple[Path, str]:
+    ctx, fixed = steps.ctx, cast(str, request["revision"])
+    head = cast(str, request["source_head"])
+    findings = ctx.helper(".agents/scripts/review_findings.py")
+    staging = steps.directory / "fix-check-staging"
+    staging.mkdir()
+    staged_input = staging / verified_file.name
+    shutil.copyfile(verified_file, staged_input)
+    fix = {"from": head, "to": fixed, "fix_ids": [source]}
+    with task_step(steps.result, "review_findings.statement_candidates") as entry:
+        inventory = findings.statement_candidates(
+            checkout,
+            head,
+            fixed,
+            generated_at=utc_stamp(),
+            claims={
+                "fix_ids": [source],
+                "claims": [
+                    {"id": "C-1", "fix_id": source, "claim": FIX_SECTION, "source": "Spec Fix F1", "kind": "behavior"}
+                ],
+            },
+        )
+        entry["candidates"] = len(inventory["candidates"])
+    document = verified_document(steps, fixed, mode="fix_check")
+    ids = [item["id"] for item in inventory["candidates"]]
+    document.update(
+        fix_check=fix,
+        statement_candidates={
+            "file": f"{fixed[:12]}.statement-candidates.json",
+            "judgments": [
+                {"ids": ids, "result": "unrelated", "basis": "fixture の加算の仕様を記述していない"},
+            ]
+            if ids
+            else [],
+        },
+        fix_evidence={
+            "claims": [
+                {"id": "C-1", "result": "holds", "basis": "負の加算結果を確認", "checks": [check], "findings": []}
+            ],
+            "files": [
+                {
+                    "path": "calc.py",
+                    "result": "passed",
+                    "rule": "採用した Fix の検査",
+                    "basis": "負の加算結果を確認",
+                    "checks": [check],
+                    "findings": [],
+                }
+            ],
+        },
+    )
+    scenario = write_agent_scenario(
+        ctx.work,
+        f"{steps.result.id}-fix-check",
+        [
+            {"payload": {"verified": document, "inventory": inventory}},
+        ],
+    )
+    batch = steps.roles(
+        "self-review",
+        request,
+        scenario,
+        planning_file=planning_file,
+        fix_input={
+            **fix,
+            "repository": str(checkout),
+            "verified_file": str(staged_input),
+            "review_dir": str(staging),
+            "fix_sections": FIX_SECTION,
+        },
+    )
+    roles = read_json(batch.artifact_dir / "roles.json")
+    require(set(roles["self_prompts"]) == {"self-review"}, "自己レビューの依頼が self に渡りませんでした")
+    steps.result.scripted.append("self の依頼に対し、修正後の PR 全体を pr-review の通常入口で確認する")
+    self_review(steps, ctx.checkout, head, fixed)
+    dispatch = ctx.helper(".agents/skills/review-verify/scripts/dispatch.py")
+    with task_step(steps.result, "dispatch.accept (fix-check)") as entry:
+        accepted = cast(dict[str, str], dispatch.accept(batch.artifact_dir / "fix-check-receipt"))
+        for path in map(Path, accepted.values()):
+            target = planning_file.parent / path.name
+            with target.open("xb") as stream:
+                stream.write(path.read_bytes())
+        entry.update(accepted)
+    steps.cleanup_roles(batch)
+    return batch.artifact_dir, f"verified/{Path(accepted['fix_check']).name}"
+
+
+def fix_first_cycle(steps: LoopSteps, checkout: Path, branch: str, head: str) -> tuple[str, dict[str, Any]]:
+    ctx, result = steps.ctx, steps.result
+    steps.review(head, 1, finding=True)
+    checkout = isolate_review_checkout(steps, checkout, head, branch)
+    reproduction = signed_check(result, checkout, head, expected=1)
+    source = f"{REVIEWER}#H-1@{head[:12]}"
+    result.scripted.append(f"{source} の負数の指摘を Fix として採用する")
+    verified_file, planning_file = verify_source_review(steps, head, source, reproduction["command"])
+    decision = {
+        "id": source,
+        "sources": [source],
+        "summary": FIX_TITLE,
+        "locations": ["calc.py:3"],
+        "state": "fix",
+        "change": "new",
+        "severity": "High",
+        "pr_relation": "introduced",
+        "reason": FIX_SECTION,
+    }
+    request = {
+        "repository": str(checkout),
+        "revision": head,
+        "source_head": head,
+        "pr": {"repository": REPO, "number": steps.number},
+        "prompt": {"implement": FIX_SECTION, "self-review": "修正後の PR 全体を確認する。", "fix-check": FIX_SECTION},
+    }
+    checkout, fixed, implement_run = implement_review_fix(steps, checkout, branch, request)
+    checkout = isolate_review_checkout(steps, checkout, fixed, branch)
+    request.update(repository=str(checkout), revision=fixed)
+    check = signed_check(result, checkout, fixed, expected=0)
+    review_run, fix_check_file = review_fix(steps, checkout, request, source, verified_file, planning_file, check)
+    checkout = isolate_review_checkout(steps, checkout, fixed, branch)
+    verified = fixture_verify(result, checkout, fixed)
+    result.evidence["verification"] = verified
+    require(verified["exit_code"] == 0, "レビュー修正後の check.py が失敗しました")
+    write_json(steps.directory / "checks.json", verified)
+    pushed = task_command(result, "git push", ["git", "push", "origin", f"{fixed}:refs/heads/{branch}"], checkout)
+    require(pushed.returncode == 0, "fixture への修正の push に失敗しました")
+    ctx.github.sync_pull_ref(steps.number, fixed)
+    record = steps.record(head, [decision], pushed=fixed)
+    poster = ctx.helper(f"{FIX_SCRIPTS}/upsert_pr_comment.py")
+    with task_step(result, "upsert_pr_comment.upsert") as entry:
+        entry.update(
+            poster.upsert(
+                steps.number,
+                REPO,
+                CONTROLLER,
+                "## 採否\n負数の指摘を採用。\n\n## 修正\n負の加算結果を保持。\n\n## 検証\n修正後の検査に成功。",
+                record=record,
+                runner=ctx.github.runner,
+            )
+        )
+    planning = read_json(planning_file)
+    planning.update(
+        outcome="fixes_pushed",
+        comment_id=result.helpers[-1]["comment_id"],
+        fix_checks=[{"file": fix_check_file, "blocking_fixes": 0}],
+    )
+    write_json(planning_file, ctx.helper(".agents/scripts/review_findings.py").validate_document(planning))
+    ended = steps.call(
+        "cycle_end", github=ctx.github, round_dir=steps.directory, role_runs=[implement_run, review_run]
+    )
+    require(
+        ended["outcome"] == "fixes_pushed" and ended["comment_id"] == planning["comment_id"],
+        "修正の記録がサイクル末尾で受理されませんでした",
+    )
+    return fixed, decision
+
+
+def stage_e7(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "E7", _review_fixes, ("pr", "verified", "issue_worktree"))
+
+
+def _review_fixes(ctx: Context, result: StageResult) -> None:
+    pr = cast(dict[str, Any], ctx.artifacts["pr"])
+    verified = cast(dict[str, Any], ctx.artifacts["verified"])
+    head = cast(str, verified["head"])
+    steps = LoopSteps.start(ctx, result, pr["number"], max_cycles=3)
+    require(ctx.github.pull(REPO, steps.number).head_sha == head, "E6 の検証済み SHA と PR の HEAD が不一致です")
+    fixed, decision = fix_first_cycle(steps, cast(Path, ctx.artifacts["issue_worktree"]), BRANCH, head)
+    ctx.artifacts["verified"] = result.evidence["verification"]
+    ctx.artifacts["terminal"] = {"verified_head": fixed}
+    steps.review(fixed, 2, finding=False)
+    result.scripted.append("修正後のサイクルで指摘がなかったため、前の Fix を解決済みにする")
+    record = steps.record(
+        fixed,
+        [
+            decision
+            | {
+                "state": "resolved",
+                "change": "changed",
+                "previous_state": "fix",
+                "reason": "修正後の検査と第 2 サイクルのレビューで確認",
+            }
+        ],
+    )
+    with task_step(result, "review_records.validate_record") as entry:
+        record = ctx.helper(".agents/scripts/review_records.py").validate_record(record)
+        entry["outcome"] = record["outcome"]
+        write_json(steps.directory / "no-fix-record.json", record)
+    ctx.artifacts.update(review_loop=steps, no_fix_record=record)
+
+
+def stage_e8(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "E8", _finalize_review, ("review_loop", "no_fix_record", "verified"))
+
+
+def _finalize_review(ctx: Context, result: StageResult) -> None:
+    previous = cast(LoopSteps, ctx.artifacts["review_loop"])
+    steps = LoopSteps(
+        ctx, result, previous.module, previous.number, previous.directory, previous.run_dir, previous.review_dir
+    )
+    record = cast(dict[str, Any], ctx.artifacts["no_fix_record"])
+    verified = cast(dict[str, Any], ctx.artifacts["verified"])
+    checks = {
+        "head": verified["head"],
+        "commands": [{"argv": verified["command"], "exit_code": verified["exit_code"]}],
+    }
+    final_path = steps.directory / "finalize.json"
+    terminal = {
+        "verified_head": verified["head"],
+        "merged": False,
+        "merged_head": None,
+        "finalize_outcome": None,
+        "loop_outcome": None,
+    }
+    ctx.artifacts["terminal"] = terminal
+    with task_step(result, "finalize.finalize") as entry:
+        finalized = ctx.helper(f"{FIX_SCRIPTS}/finalize.py").finalize(
+            record,
+            "## 採否\n追加の指摘なし。\n\n## 修正\n前の指摘は解決済み。\n\n## 検証\n修正後の HEAD で成功。",
+            checks,
+            runner=ctx.github.runner,
+            registry_path=ctx.registry,
+        )
+        entry.update(finalized)
+        result.evidence["finalize"] = finalized
+        pull = read_json(ctx.github.path)["pulls"][str(steps.number)]
+        terminal.update(
+            finalize_outcome=finalized["outcome"],
+            merged=pull["merged_at"] is not None,
+            merged_head=pull["merged_head"],
+        )
+        write_json(final_path, finalized)
+    steps.call("cycle_end", github=ctx.github, finalize_result=final_path, round_dir=steps.directory)
+    finished = steps.call("finish")
+    observed = finished["result"]
+    terminal["loop_outcome"] = observed["outcome"]
+    result.evidence["result"] = observed
+    require(
+        finalized["outcome"] == observed["outcome"] == "no_fix_needed"
+        and finalized["merged"] is True
+        and observed["merged"] is True
+        and terminal["merged"] is True
+        and terminal["merged_head"] == checks["head"]
+        and finalized["issues"] == [7]
+        and finished["lock_released"] is True,
+        str(finalized.get("stop_reason") or "最終化または検証済み HEAD のマージを確認できません"),
+    )
+
+
+def stage_l3(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "L3", _limit_cycles)
+
+
+def _limit_cycles(ctx: Context, result: StageResult) -> None:
+    checkout = ctx.work / "pr-9"
+    created = task_command(
+        result,
+        "git worktree add",
+        ["git", "worktree", "add", "-b", LIMIT_BRANCH, str(checkout), f"origin/{LIMIT_BRANCH}"],
+        ctx.checkout,
+    )
+    require(created.returncode == 0, "L3 用の独立した作業 worktree を作成できません")
+    with task_step(result, "FakeGitHub.create_pr") as entry:
+        head = ctx.github.create_pr(number=9, branch=LIMIT_BRANCH)
+        entry["head"] = head
+    steps = LoopSteps.start(ctx, result, 9, max_cycles=1)
+    fix_first_cycle(steps, checkout, LIMIT_BRANCH, head)
+    finished = steps.call("finish")
+    observed = finished["result"]
+    result.evidence["result"] = observed
+    require(
+        observed["ended_by"] == "cycle_limit"
+        and observed["outcome"] == "fixes_pushed"
+        and observed["cycles"] == 1
+        and finished["lock_released"] is True,
+        "修正を push した 1 サイクルで上限に達して終了しませんでした",
+    )
+
+
 def stage_l2(ctx: Context) -> StageResult:
     return run_task_stage(ctx, "L2", _limit_no_progress, ("base",))
 
@@ -1675,8 +2490,11 @@ STAGES: dict[str, Callable[[Context], StageResult]] = {
     "E4": stage_e4,
     "E5": stage_e5,
     "E6": stage_e6,
+    "E7": stage_e7,
+    "E8": stage_e8,
     "L1": stage_l1,
     "L2": stage_l2,
+    "L3": stage_l3,
     "L4": stage_l4,
 }
 
