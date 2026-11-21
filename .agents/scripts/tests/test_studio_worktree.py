@@ -1,0 +1,120 @@
+"""Issue #1199: studio worktree の外や state が欠けた状態では、run が ResoLoop を起動しない。"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+from tools.test_support.repos import create_workspace
+
+SCRIPT = Path(__file__).resolve().parents[1] / "studio_worktree.py"
+SPEC = importlib.util.spec_from_file_location("studio_worktree", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+studio_worktree = importlib.util.module_from_spec(SPEC)
+sys.modules["studio_worktree"] = studio_worktree
+SPEC.loader.exec_module(studio_worktree)
+
+FAKE_RESOLOOP = """#!/bin/sh
+# 起動されたことを残し、渡された --state のパスに state を書く
+printf '%s\\n' "$*" >> "$FAKE_RESOLOOP_LOG"
+state=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--state" ]; then state="$arg"; fi
+    prev="$arg"
+done
+[ -n "$state" ] || exit 9
+mkdir -p "$(dirname "$state")"
+printf '{"ownershipKey": "world-main", "slots": {}}\\n' > "$state"
+"""
+
+
+def _helper(registry: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--registry", str(registry), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def _fake_resoloop(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    fake = tmp_path / "fake-resoloop"
+    fake.write_text(FAKE_RESOLOOP, encoding="utf-8")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / "fake-resoloop.log"
+    env = {**os.environ, "FAKE_RESOLOOP_LOG": str(log)}
+    return fake, log, env
+
+
+def _write_declaration(worktree: Path) -> Path:
+    declaration = worktree / "world" / "main.apply.json"
+    declaration.parent.mkdir(parents=True, exist_ok=True)
+    declaration.write_text(
+        json.dumps({"schemaVersion": "1", "ownership": {"key": "world-main"}, "slot": {"key": "root"}}),
+        encoding="utf-8",
+    )
+    return declaration
+
+
+def _launches(log: Path) -> int:
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+def test_run_stops_before_resoloop_when_recorded_state_is_missing(tmp_path: Path) -> None:
+    ws = create_workspace(tmp_path / "ws", projects=("world",))
+    fake, log, env = _fake_resoloop(tmp_path)
+
+    created = _helper(ws.registry, "create", "world", "--branch", "studio/first", env=env)
+    assert created.returncode == 0, created.stderr
+    studio = Path(json.loads(created.stdout)["worktree"])
+    declaration = _write_declaration(studio)
+    common = ["--path", str(studio), "--apply-file", str(declaration)]
+
+    assert _helper(ws.registry, "bind-state", "--initial", *common, env=env).returncode == 0
+    first = _helper(ws.registry, "run", "--mode", "apply", *common, "--resoloop", str(fake), env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert _launches(log) == 1
+    assert _helper(ws.registry, "check", *common, env=env).returncode == 0
+
+    (studio / ".resoloop" / "state" / "world-main.json").unlink()
+    second = _helper(ws.registry, "run", "--mode", "apply", *common, "--resoloop", str(fake), env=env)
+
+    assert second.returncode == 1
+    assert _launches(log) == 1
+
+
+def test_run_stops_before_resoloop_outside_a_studio_worktree(tmp_path: Path) -> None:
+    ws = create_workspace(tmp_path / "ws", projects=("world",))
+    fake, log, env = _fake_resoloop(tmp_path)
+    clone = ws.projects["world"].path
+    issue_worktree = ws.root / ".claude" / "worktrees" / "issue-1-docs"
+    subprocess.run(
+        ["git", "-C", str(clone), "worktree", "add", "-b", "fix/issue-1-docs", str(issue_worktree), "origin/main"],
+        check=True,
+        capture_output=True,
+    )
+    declaration = _write_declaration(issue_worktree)
+
+    result = _helper(
+        ws.registry,
+        "run",
+        "--mode",
+        "apply",
+        "--path",
+        str(issue_worktree),
+        "--apply-file",
+        str(declaration),
+        "--resoloop",
+        str(fake),
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert _launches(log) == 0
