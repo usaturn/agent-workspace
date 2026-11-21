@@ -243,6 +243,8 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 **必須:** `superpowers:using-git-worktrees` と `repository-ownership` に従い、status・worktree 一覧・ignore を確認する。新しい worktree の名前は `issue-N-<要約>`、`FEATURE` は `feat/issue-N-<要約>` または `fix/issue-N-<要約>` とする。URL と #番号で作成方法を分けない。プロジェクトの worktree も親の ignored `.claude/worktrees/` に配置し、登録された clone の中に作らない。親の detached HEAD 直下では編集しない（ただしボード子で 2 章 4・5 および `session-workflow.md`「実行側の事前確認と claim」の 6 に従い、状態・`HEAD`・差分を確認し、claim の前に `bind --verify-only` で照合して再利用できると判断した既存 worktree は、新規作成せず引き継ぐ。再利用する場合も `repository-ownership` の route check と、作業開始前の最新状態・claim 所有権の再確認は省略しない）。
 
+`$RECORD_SESSION/base.json` が無い場合、`issue-followup-after-merge` の単独起動の `change` で追加 PR の向き先が `main` のときに限り、作成済みの `RECORD_SESSION` で 4 章の「base の解決（一般 Issue）」の fetch → `resolve` → `adopt` を行う。`BASE_BRANCH=main`、`BASE_SOURCE=default`、`BASE_PENDING="$RECORD_SESSION/base.pending.json"`、`BASE_INFO="$RECORD_SESSION/base.json"` とし、ledger と対象の binding は作り直さない。`adopt` が成功したら `base.json` の `branch` を `BASE` として 1 に進む。`adopt` の終了コード 1、`resolve` の終了コード 2、4 章の手順で 1 回やり直しても残る終了コード 3 では、session を消さず、理由を報告して worktree を作らずに止まる。ほかの経路で `base.json` が無い場合や、単独起動で決めた向き先が `main` 以外の場合は、`main` に読み替えずに止まる。引き継いだ `base.json` と `BASE` はそのまま使い、解決し直さない。
+
 1. worktree を作る直前（引き継ぎでは使う直前）に、対象 repository の remote 追跡 ref を更新し、fetch が成功したら記録した base を照合する。
 
    ```bash
