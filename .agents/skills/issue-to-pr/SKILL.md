@@ -720,6 +720,10 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
    | `rejected`（`outside_changes`（識別した対象以外の監査できない登録）、取り込みの前の確認に反した） | 取り込まない。まず出力の `recovery` を見る。`recovery.retry` が偽（`outside_changes` が理由のものを含む）なら、`blockers` を停止の報告に書いてその Task で止まる。真なら、原因（`allowed_files` の外の変更・報告と変更の食い違いなど試行の worktree の中の不備）を確かめ、`.agents/recoverable-failures.md` の (d) として下の「失敗からの復旧」で依頼し直す（上限は (d) のとおり。上限に達したら方法変更へ進む）。`reasons` と判断の理由は最終報告に書き、依頼の記録は 5 の cleanup が `TASK_RECORD` に残す |
    | `failed`（停止を確認できない、期限切れ・認証待ち・起動の失敗、`fallback` が尽きた。結果の形の誤り（`TaskResult` に合わない）は runner が `fallback` の次の候補を試し、候補が無いか尽きたらここに入る） | まず出力の `recovery` を見る。`recovery.retry` が偽なら、`blockers` を停止の報告に書いてその Task で止まる。真なら、`.agents/recoverable-failures.md` の (d) として下の「失敗からの復旧」で続ける |
 
+   - `run` の出力の `retained_outside_agents_tmp` には、担当が残したと申告したパスのうち、解決した絶対パスが親の main worktree の `tmp/agents/` の配下にあると確認できなかったものが、申告どおりの形で入る。`tmp/agents/` 自体は配下に含めず、名前の形やファイルの有無は見ない。この項目は `verdict`・`reasons`・`recovery` に影響せず、取り込み・完了・再依頼の判断には使わない。
+   - 空でなければ、Task 名とパスを最終報告（止まるときは停止の報告）に書く。司令塔はそのパスを消さず、移さない。`/tmp` の掃除は `.devcontainer/cleanup-workspace.bash` の役割である。
+   - 同じ Task を依頼し直すときは、前の試行が残したファイルをその試行の結果として担当に読ませない。前の試行の `retained_paths`（`retained_outside_agents_tmp` に入ったものを含む）と、`concerns`・`incomplete` に書かれたそれらのパスは `prompt` に写さず、必要なことをパスなしで書く。表の `retry` の行に従って文脈を足すときも同じである。
+
    **失敗からの復旧:**
 
    1. 失敗のたびに `issue_budget.py mark --ledger "$LEDGER" --event failure --failure-class reliability --signature <分類>:<対象>:<要点>`（`.agents/recoverable-failures.md` の「上限」）を残す。
@@ -746,6 +750,8 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
       `cleanup` は `preserve` が作った `observed` の ref も、Git から読み取れれば `preserved_commits` に記録する。追加したときは `TASK_RECORD` の `summary` と stdout に `sensitive_paths_checked: false` を入れる。
 
       外せる試行の worktree は force せずに登録を外す。Task 名・`run_dir`・`revision`・`summarize` の結果・accept の結果・`removed_worktrees`/`retained`/`preserved_commits` を `TASK_RECORD`（`RUN_DIR` の兄弟の `<RUN_DIR 名>.record.json`）へ一意な一時ファイル経由で保存する。保存に成功してから、残っている pending があれば消し、`retained` が空なら `RUN_DIR` を消す。保存に失敗したら `RUN_DIR` を消さず、非 0 で終わる
+
+      `cleanup` は、`run` の時点の判定として `task.json` に保存された `retained_outside_agents_tmp` を、判定し直さず `TASK_RECORD` の `summary` に写す。
 
       `summarize` の結果の `attempts[]` には、試行ごとに `state`・`exit_code`・`stop_confirmed` に加えて `reported_state`、`collection_diagnostic`（`reason`・`terminal`）と `preparation_diagnostic`（`stage`・`reason`）が入る。どちらの診断も有限の分類だけで、生ログ・モデル本文・stderr は含まない。`run` の stdout にも同じ項目が出る。これらは失敗の切り分けのための参考記録であり、`verdict`・取り込みの採否・再試行の判断には使わない。
 
