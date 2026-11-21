@@ -4,6 +4,8 @@ The helper only reads GitHub and Git. It never fetches, merges, creates a worktr
 file. ``check`` prints one JSON object and exits 0 when it can decide, or exits 2 with a reason on stderr when it
 cannot decide (bad arguments, a closed Issue or Pull Request, a board child, or a Git/GitHub failure).
 ``--state-root`` の TASK_RECORD を読み（書かない）、accept の連鎖で確かめた commit のある worktree を候補にする。
+branch に base を結び付けている場合は、記録した起点の SHA を使って祖先と連鎖を判定する。
+結び付けの記録が不完全か、指定した base と一致しない worktree は ``base_mismatch`` として候補から外す。
 外部の変更を残すために隔離した worktree（``agent-external:`` のロック）は資源・候補に数えず、reasons に隔離した
 worktree として書く（Issue #1099 の Spec 5.4）。
 """
@@ -69,6 +71,7 @@ Problem = Literal[
     "bad_branch",
     "dirty",
     "ahead",
+    "base_mismatch",
     "remote_branch",
     "open_pr",
     "branch_only",
@@ -79,6 +82,12 @@ RecordState = Literal["none", "stopped", "other", "unreadable", "tie"]
 ResourceKind = Literal["worktree", "local_branch", "remote_branch"]
 Outcome = Literal["pr_created", "merged", "stopped"]
 DropReason = Literal["committer_date", "reflog_updated", "mtime"]
+
+
+@dataclass
+class RecordEntries:
+    entries: list[tuple[Any, str | None]]
+    unreadable: bool
 
 
 class RecordView(BaseModel):
@@ -290,7 +299,8 @@ def _has_board_child_marker(body: str) -> bool:
     return any(not line.in_fence and line.text.startswith(BOARD_CHILD_MARKER_PREFIX) for line in fmt.scan_lines(body))
 
 
-def _read_records(repository: str, number: int) -> RecordView:
+def read_record_entries(repository: str, number: int) -> RecordEntries:
+    """信頼できる作者の実行記録を全件読み、読めない記録があったかも返す。"""
     raw = _gh(["api", "--paginate", "--slurp", f"repos/{repository}/issues/{number}/comments"])
     valid: list[tuple[Any, str | None]] = []
     unreadable = False
@@ -317,9 +327,14 @@ def _read_records(repository: str, number: int) -> RecordView:
                 continue
             url = comment.get("html_url")
             valid.append((record, url if isinstance(url, str) else None))
+    return RecordEntries(entries=valid, unreadable=unreadable)
 
-    if unreadable:
+
+def _read_records(repository: str, number: int) -> RecordView:
+    records = read_record_entries(repository, number)
+    if records.unreadable:
         return RecordView(state="unreadable", url=None, outcome=None, started_at=None, ended_at=None, resumes=None)
+    valid = records.entries
     if not valid:
         return RecordView(state="none", url=None, outcome=None, started_at=None, ended_at=None, resumes=None)
 
@@ -439,15 +454,15 @@ def _accepted_tasks(state_root: Path | None, number: int) -> dict[str, list[Acce
 def _verify_chain(
     path: Path,
     head: str,
-    base: str,
+    start_ref: str,
     accepted: Mapping[str, Sequence[AcceptedTask]],
 ) -> tuple[list[ChainLink], str | None]:
     """HEAD までの直線の commit を、accepted の TASK_RECORD の連鎖で確かめる。"""
-    raw = _git(path, "rev-list", "--parents", f"origin/{base}..HEAD").stdout
+    raw = _git(path, "rev-list", "--parents", f"{start_ref}..HEAD").stdout
     rows = [line.split() for line in raw.splitlines() if line]
     for row in rows:
         if len(row) != 2:
-            return [], f"範囲 origin/{base}..{head} の commit {row[0]} に親が 1 つではありません"
+            return [], f"範囲 {start_ref}..{head} の commit {row[0]} に親が 1 つではありません"
     parent_of = {row[0]: row[1] for row in rows}
     linear: list[str] = []
     current = head
@@ -456,7 +471,7 @@ def _verify_chain(
         current = parent_of[current]
     boundary = current
     if len(linear) != len(parent_of):
-        return [], f"HEAD {head} から親をたどる直線の列が範囲 origin/{base}..HEAD のすべての commit を覆っていません"
+        return [], f"HEAD {head} から親をたどる直線の列が範囲 {start_ref}..HEAD のすべての commit を覆っていません"
     position = {sha: index for index, sha in enumerate(linear)}
     i = 0
     links: list[ChainLink] = []
@@ -507,6 +522,18 @@ def _open_prs(repository: str, branch: str, cache: dict[str, list[int]]) -> list
     return numbers
 
 
+def _base_binding(path: Path, branch: str) -> tuple[str | None, str | None]:
+    def get(key: str) -> str | None:
+        result = _git(path, "config", "--get", f"branch.{branch}.{key}", check=False)
+        if result.returncode == 1:
+            return None
+        if result.returncode != 0:
+            raise Failure(f"git の config に失敗しました（終了コード {result.returncode}: {_failure_detail(result)}）")
+        return result.stdout.removesuffix("\n")
+
+    return get("issueToPrBaseRef"), get("issueToPrBaseStart")
+
+
 def _check_worktree(
     entry: WorktreeEntry,
     *,
@@ -532,11 +559,20 @@ def _check_worktree(
         problems.append("bad_branch")
     if _git(path, "status", "--porcelain").stdout:
         problems.append("dirty")
-    if not _is_ancestor(path, "HEAD", f"origin/{base}"):
+    start_ref: str | None = f"origin/{base}"
+    if branch is not None:
+        ref, start = _base_binding(path, branch)
+        if ref is not None or start is not None:
+            if ref == f"refs/heads/{base}" and start is not None and re.fullmatch(r"[0-9a-f]{40}", start):
+                start_ref = start
+            else:
+                problems.append("base_mismatch")
+                start_ref = None
+    if start_ref is not None and not _is_ancestor(path, "HEAD", start_ref):
         if entry.head is None:
             problems.append("ahead")
         else:
-            chain, chain_error = _verify_chain(path, entry.head, base, accepted)
+            chain, chain_error = _verify_chain(path, entry.head, start_ref, accepted)
             if chain_error is None:
                 entry.chain = chain
             else:
