@@ -2135,8 +2135,21 @@ def _saved_diagnostic(entry: ReviewerEntry) -> Any | None:
         return None
     try:
         return read_model(Path(entry.diagnostic_file), diagnostics.ReviewerDiagnostic)
-    except LoopError:
+    except LoopError, ValueError:
         return None
+
+
+def _unclassified_failure(entries: Sequence[ReviewerEntry]) -> bool:
+    """失敗の原因を分類できなかったか、保存した診断を確認できなければ出力を残す。"""
+    for entry in entries:
+        if entry.diagnostic_file is None:
+            continue
+        diagnostic = _saved_diagnostic(entry)
+        if diagnostic is None or any(
+            attempt.state != "success" and attempt.cause == "unknown" for attempt in diagnostic.attempts
+        ):
+            return True
+    return False
 
 
 def _repair_targets(run: RunRecord, cycle: CycleRecord) -> list[RepairTarget]:
@@ -2756,7 +2769,7 @@ def _review_batch(
         )
         for item in batch.results
     ]
-    # 回収前に診断を保存する。保存不能ならログを含む出力を保持する。
+    # 回収前に診断を保存し、この回の診断で出力を残すか判断する。
     unsaved = False
     for item, entry in zip(batch.results, entries, strict=True):
         keep_rejected_request(item, entry, work / "requests")
@@ -2774,7 +2787,12 @@ def _review_batch(
     result_copy = work / f"{prefix or 'review-'}result.json"
     write_json(result_copy, batch)
     resource = next((item for item in run.resources if _output_dir(item) == output_dir), None)
-    keep = "失敗した担当の診断を保存できなかったので、ログを含む出力を消さずに残す" if unsaved else None
+    if unsaved:
+        keep = "失敗した担当の診断を保存できなかったので、ログを含む出力を消さずに残す"
+    elif _unclassified_failure(entries):
+        keep = "原因を分類できなかった失敗があるか、診断を読み直せないため、ログを含む出力を残す"
+    else:
+        keep = None
     retained = (
         cleanup_output(Path(run.tool_root), resource, batch, keep=keep) if resource is not None else [str(output_dir)]
     )

@@ -56,7 +56,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `aborted_at` | `finish --abort` を最初に受理した UTC の日時。中断していない run と、この項目を記録する前の run では `null` |
 | `state` | `running`・`ended`・`held`（停止を確認できない資源があり、ロックを保持）・`abandoned`（結果の無いまま回収した） |
 | `result` | `{"outcome", "ended_by", "stop_reason", "merged", "cycles"}`。`outcome` は `fixes_pushed`・`no_fix_needed`・`stopped`、`ended_by` は `outcome`・`cycle_limit`・`abort` |
-| `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した）。診断を保存できなかった場合も、ログを含む出力を retained にする（4.1 節） |
+| `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した）。診断を保存できなかった場合や、成功していない試行の原因を分類できなかった場合（`cause: unknown`）、保存した診断を読み直せない場合も、ログを含む出力を `retained` にする（4.1 節） |
 | `notes` | `recover` で受け取った確認の事実など |
 | `herdr_pane` | `{"state", "pane_id", "label", "reason"}`。`start` が現在の Herdr ペインの名前を変えた結果。この項目より前に作った run では `null` |
 | `repairs` | 起動前の設定不足の修復の実行（4.2 節）。`[{"cycle", "repair", "setup_script", "missing_env", "agent", "state", "exit_code", "started_at", "ended_at", "seconds", "tool_commit", "rewrote_all_tiers", "next_action"}]`。`state` は `started`（実行の前に保存し、結果で更新する）・`succeeded`・`failed`・`timed_out`・`unavailable`。この項目より前に作った run では空 |
@@ -156,7 +156,9 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `partial` | 末尾だけを読んだ。読めた完全な行は分類に使うが、`response_extraction` の推測には使わない |
 | `not_observed` | `exit_code`・`reported_state` が null、またはモデル本文などの stdout を読んでいない |
 
-診断のパスと SHA-256 は `review.reviewers[]` の `diagnostic_file`・`diagnostic_sha256` で参照する。成功出力の `accepted`・`rejected` と終了コード 6 の `rejected` には `diagnostic_file`・`diagnostic_error` を返す。保存不能なら参照とハッシュは null、`diagnostic_error` は errno の名前か例外の型の名前だけを含む理由とする。採否や再試行は変えず、停止済みの所有 worktree の登録だけを安全条件に従って外し、ログを含む出力は消さずに `resources` の `retained` として残す。通常の成功出力には残したパスも `retained` に入る。
+診断のパスと SHA-256 は `review.reviewers[]` の `diagnostic_file`・`diagnostic_sha256` で参照する。成功出力の `accepted`・`rejected` と終了コード 6 の `rejected` には `diagnostic_file`・`diagnostic_error` を返す。保存不能なら参照とハッシュは null、`diagnostic_error` は errno の名前か例外の型の名前だけを含む理由とする。
+
+診断を保存できなかった場合のほか、その回（1 回目または再実行）の保存済み診断に成功していない試行（`state != "success"`）の `cause: unknown` がある場合や、診断を読み直せない場合も、その回のログを含む出力を `resources` の `retained` として元の場所に残す。採否や再試行は変えず、停止済みの所有 worktree の登録だけを安全条件に従って外す。通常の成功出力には残したパスも `retained` に入る。
 
 ### 4.2 起動前の設定不足の修復（`repair`）
 
