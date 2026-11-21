@@ -8,7 +8,7 @@
 
 - 操作先（Issue・worktree・検証・PR）は、変更するファイルを持つリポジトリで決める。ワークスペース自身（`.agents/`・`.claude/`・`.devin/`・`.codex/`・`.pi/`・`.cursor/`・`tools/`・`scripts/`・`.devcontainer/`・`projects.toml` 等）は `projects.toml` の `[workspace]`、各アプリは `[projects.<name>]` に登録したリポジトリが操作先
 - 作業する場所の登録先は、`repository-ownership` の route check（`python -m tools.workspace which <path>`）で決める。一覧に無い origin なら作業を始めない。手順と誤ルーティングの症状は `.agents/skills/repository-ownership/SKILL.md`（Claude は `.claude/skills/repository-ownership`）に定義する
-- 一覧に無い origin は、登録の可否を尋ねず、作業対象外としてパスと origin を報告する。登録は、そのリポジトリで開発を続けると決めた人が別の依頼として行う
+- 一覧に無い origin は、登録の可否を尋ねず、作業対象外としてパスと origin を報告する。登録は、そのリポジトリで開発を続けると決めた人が別の依頼として行う。例外として、`repo-create` スキル（`.agents/skills/repo-create/SKILL.md`）が usaturn 配下に作ったリポジトリでは、登録の前でも、同スキルの手順（初回 commit の push まで）に限って作業する。ほかの作業には広げない
 - 登録先がプロジェクトなら、作業の前に `.agents/projects/<name>.md` を読む
 - プロジェクトは `projects.toml` の `path`（既定は `projects/<name>`）に通常の clone として置く（`projects/` は gitignore）。clone が無ければ `uv run --project tools/devenv --locked python -m tools.workspace prepare <name>` で clone する
 
@@ -94,7 +94,7 @@
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
 - route check が `kind=workspace`（`usaturn/agent-workspace`）の PR 新規作成・本文更新は、Issue 経由・Issue 無しの直接作成とも `pr-authoring`（`.agents/skills/pr-authoring/SKILL.md`）を使い、`.agents/pr-format.md` の render/check を通した本文を既存の公開手順へ渡す。登録プロジェクトには適用せず、そのプロジェクトの既存手順に従う。公開権限・競合確認・検証・マージ条件は変えない
 - `projects.toml` で `ci_required = false` の登録先は CI の確認が不要。ワークスペース自身は料金の問題で CI を停止している。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
-- デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する
+- デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する。また、`repo-create` スキルの手順で usaturn 配下に新しいリポジトリを作る場合に限り、リポジトリの作成・Actions の無効化・初回 commit の `main` への push を許可する
 
 ## 開発と検証
 
