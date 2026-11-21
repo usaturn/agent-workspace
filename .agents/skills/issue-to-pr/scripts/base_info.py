@@ -209,12 +209,12 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
     info = load_base_info(pending)
     current = info.model_dump()
 
-    def unknown(reason: str, previous: dict[str, str] | None = None) -> Stop:
+    def unknown(reason: str) -> Stop:
         recovery = (
             "再開するには、実行記録の URL と result.json で前回の run の session を特定し、"
             "人が確かめた base をその session に base.json の形式で保存してから adopt をやり直してください。"
         )
-        return Stop("unknown", f"{reason}。{recovery}", current=current, previous=previous)
+        return Stop("unknown", f"{reason}。{recovery}", current=current, previous=None)
 
     try:
         records = resume_check.read_record_entries(repository, issue)
@@ -231,33 +231,23 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
         if index + 1 < len(entries) and record.ended_at == entries[index + 1][0].ended_at:
             raise unknown("照合対象の実行記録の ended_at が同着です")
         if record.outcome != "stopped":
-            if index == 0:
-                break
-            raise unknown("base の照合で停止した run より前に stopped でない実行記録があります")
+            break
         candidates = _matching_sessions(state_root, issue, current_session, url)
         if len(candidates) != 1:
             raise unknown(f"実行記録 ({url or 'URL 不明'}) に対応する session を 1 つに特定できません")
-        candidate = candidates[0]
-        saved_path = candidate / "base.json"
-        if saved_path.exists(follow_symlinks=False):
-            try:
-                saved = load_base_info(saved_path)
-            except InputError, ValidationError:
-                raise unknown(f"前回の base の情報を読めません: {saved_path}") from None
-            previous = {"remote": saved.remote, "branch": saved.branch, "source": "recorded"}
-        elif (candidate / "base.pending.json").exists(follow_symlinks=False):
-            # 照合で停止した run は base を採用していないため、次に古い記録を見る。
+        saved_path = candidates[0] / "base.json"
+        try:
+            saved_path.lstat()
+            saved = load_base_info(saved_path)
+        except FileNotFoundError:
+            # base.json が無い run は base を採用していないため、次に古い記録を見る。
             continue
-        else:
-            previous = {"remote": "origin", "branch": "main", "source": "legacy"}
+        except OSError, InputError, ValidationError:
+            raise unknown(f"前回の base の情報を読めません: {saved_path}") from None
+        previous = {"remote": saved.remote, "branch": saved.branch, "source": "recorded"}
         break
-    else:
-        if entries:
-            raise unknown("照合で停止した run より前の実行記録がありません")
 
     if previous is not None and (previous["remote"], previous["branch"]) != (info.remote, info.branch):
-        if previous["source"] == "legacy":
-            raise unknown("base の記録がない旧 run は origin/main 以外で再開できません", previous)
         raise Stop(
             "mismatch",
             f"前回の base ({previous['remote']}/{previous['branch']}) は"
