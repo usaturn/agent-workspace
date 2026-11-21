@@ -281,6 +281,14 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
   - PR 本文の「判断・未確認・持ち越し」（workspace の `remaining`。`gh pr view <PR> --repo <repo> --json body`）
   - その PR の判断の記録の `carry_over.candidate`（PR の状況コメント。`.agents/review-records.md` 8.1 節の `review_records.py fold`）
   - その PR を `pr` に持つ実行記録（対象 Issue の `run-record` コメント。`issue_format.py extract --kind run-record`）の `stops`
+    - `.agents/issue-format.md` 7 章の「実行記録・評価コメントの共通の規則（読む側）」のとおり、対象 Issue のコメントを投稿者の情報付きで取得し、`author_association` が `OWNER`・`MEMBER`・`COLLABORATOR` のコメントの本文（例: 次の応答の `body`）だけを `extract` に渡す
+
+      ```bash
+      gh api "repos/<repo>/issues/<N>/comments" --paginate \
+        --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | {html_url, body}'
+      ```
+
+    - それ以外の投稿者のコメントは、`run-record` ブロックがあっても記録として扱わず、候補の出典にしない。絞った結果が 0 件なら、下の「記録が無い」と同じ扱い（失敗ではない）にする
   - 親の main worktree の `tmp/docs_draft/claude_handoffs/` にある、その PR・Issue の handoff
 - 改行・非 ASCII を保ったまま読む（JSON から取り出し、折り返しや要約で書き換えない）。
 - 別の PR の記録、元 Issue の本文・コメントの残作業、今回新たに思い付いた懸念を候補に混ぜない。複数の PR に同じ事象があれば 1 件にまとめる。
