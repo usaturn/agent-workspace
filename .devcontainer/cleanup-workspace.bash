@@ -22,6 +22,8 @@
 #     の checkout）は登録に触れずに飛ばす。それ以外の本体の無い登録（ワークスペースの
 #     中・TMP_ROOT の外・同じセッション内で移動だけされたものなど）は理由を出して残す。
 #     引数なしではこの段階は動かさない。未知の引数は usage を出して何もせず終了コード 2。
+#   - studio worktree（git dir の `agent-studio.json` かロックの理由 `agent-studio:`）は、
+#     どの段階でも消さず登録も外さない（Issue #1199）。
 #   - yarn キャッシュ（#147 で npm に一本化したため不要）。削除先は物理パスで HOME 自身、
 #     HOME の祖先、/ を拒否する。
 #
@@ -144,8 +146,24 @@ release_registered_worktree() {
     return 1
 }
 
+# $1（git 作業ツリーの物理パス）が studio worktree（Issue #1199）なら真を返す。
+# git dir に agent-studio.json があるか、ロックの理由が agent-studio: で始まるもの。
+# どちらか一方でも studio worktree とみなす（ロックが外れても記録で守る）。
+is_studio_worktree() {
+    local wt="$1" gitdir reason
+    gitdir="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
+    [ -n "$gitdir" ] || return 1
+    if [ -e "$gitdir/agent-studio.json" ] || [ -L "$gitdir/agent-studio.json" ]; then
+        return 0
+    fi
+    if [ -f "$gitdir/locked" ] && reason="$(< "$gitdir/locked")" && [[ "$reason" == agent-studio:* ]]; then
+        return 0
+    fi
+    return 1
+}
+
 # $1 配下に見つかった git 作業ツリーをすべて検査する。
-#   - git 状態が判定不能、または未コミット変更がある -> 1 を返す（呼び出し元は
+#   - studio worktree、git 状態が判定不能、または未コミット変更がある -> 1 を返す（呼び出し元は
 #     ディレクトリ全体を削除しない）
 #   - 登録済みでクリーン -> git worktree remove で撤去する（失敗したら 1 を返す）
 #   - 未登録でクリーン（既に手動 remove 済みの抜け殻）-> 何もしない
@@ -171,6 +189,10 @@ resolve_git_worktrees_inside() {
         fi
 
         real_gitdir="$(cd "$gitdir" && pwd -P)"
+        if is_studio_worktree "$real_gitdir"; then
+            echo "block (studio worktree): ${real_gitdir}" >&2
+            return 1
+        fi
 
         status_out="$(git -C "$real_gitdir" status --porcelain 2>/dev/null)" || {
             echo "block (unverifiable git state): ${real_gitdir}" >&2
@@ -476,10 +498,17 @@ sys.stdout.write(entry["repo"] + "\t" + entry["checkout"])
 
             # 本体の無い登録。次のどれかに当たれば外さず、最初に当たった理由を出す。
             reason=""
-            case "$reg_path" in
-                "$tmp_phys"/*) ;;
-                *) reason="registration path is not under ${tmp_phys}" ;;
-            esac
+            if [ -e "$admin/agent-studio.json" ] || [ -L "$admin/agent-studio.json" ]; then
+                reason="studio worktree"
+            elif [ -f "$admin/locked" ] && [[ "$(< "$admin/locked")" == agent-studio:* ]]; then
+                reason="studio worktree"
+            fi
+            if [ -z "$reason" ]; then
+                case "$reg_path" in
+                    "$tmp_phys"/*) ;;
+                    *) reason="registration path is not under ${tmp_phys}" ;;
+                esac
+            fi
             if [ -z "$reason" ] && { [ -e "$admin/locked" ] || [ -L "$admin/locked" ]; }; then
                 reason="worktree is locked"
             fi
