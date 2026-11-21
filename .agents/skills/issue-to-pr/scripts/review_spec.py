@@ -30,6 +30,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -370,7 +371,9 @@ def _write_new_bytes(path: Path, data: bytes) -> None:
             os.fsync(stream.fileno())
         os.link(temporary, path)
     finally:
-        temporary.unlink()
+        # 一時ファイルの削除失敗で、公開済みの記録を失敗扱いにしたり、書き込み時の例外を隠したりしない。
+        with suppress(OSError):
+            temporary.unlink()
 
 
 def _now() -> str:
@@ -1955,9 +1958,9 @@ def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
         except ValidationError:
             raise ReviewInputError("the review batch is not readable") from None
     if (
-        review_path.parent.parent.name.endswith(SPEC_REVIEW.suffix)
-        and record.get("state") == "failed"
+        record.get("state") == "failed"
         and record.get("recovery") == "repairable"
+        and review_path.parent.resolve().parent.name.endswith(SPEC_REVIEW.suffix)
     ):
         try:
             _read_repair(review_path.with_name("repair.json"))

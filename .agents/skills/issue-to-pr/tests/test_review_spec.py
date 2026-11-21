@@ -540,6 +540,8 @@ def test_interrupted_repair_is_not_read_as_completed(fx: Fixture) -> None:
     with pytest.raises(mod.ReviewInputError):
         mod.decide(review_dir, fx.decisions([adopt("S1")]))
     assert not (review_dir / "decisions.json").exists()
+    with pytest.raises(mod.ReviewInputError):
+        mod.next_round(review_dir.parent)
 
 
 def test_repair_refuses_a_changed_finding(fx: Fixture) -> None:
