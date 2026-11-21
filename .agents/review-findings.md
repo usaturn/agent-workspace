@@ -307,7 +307,7 @@ pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、
 | `fail --state` | `failed`（`review`） |
 | 強制終了・タイムアウト | 何も来ないので `started` のまま。集計では未完了に数える |
 
-- `started` からはどの状態にも移れる。`failed`（`complete`）からは、complete を呼び直したときの `success`・`failed`（`complete`・`save`・`cleanup`）だけに移れる。ほかの `failed` と `success` は書き換えない（例: prepare の失敗の後の `fail --state` は `failed_at: prepare` を残す）
+- `started` からはどの状態にも移れる。`failed`（`complete`・`save`）からは、complete を呼び直したときの `success`・`failed`（`complete`・`save`・`cleanup`）だけに移れる。どちらも成果を保存する前の失敗である（draft の書式の検査は `save` の中で行うので、書式の拒否は `failed_at: save` になる。`save` は失敗すると成果の対を残さず、`outputs` が指す成果は無い）。ほかの `failed`（保存の後の `cleanup` を含む）と `success` は書き換えない（例: prepare の失敗の後の `fail --state` は `failed_at: prepare` を残す）
 - 読み書きは保存と同じロック（親の git common dir の `pr-review-save.lock`）の中で行う
 - 作成の後の更新に失敗しても、レビューの結果は変えない。helper の返却 JSON の `run_record_error` に理由を書く
 - resolve の前の失敗（PR やモデルが決まらない）は、置き場所が決まらないので記録しない

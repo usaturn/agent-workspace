@@ -71,7 +71,7 @@ Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyは
 helperは、resolveの後の実行ごとに、親の `reviews/<owner>/<repo>/#<PR>-<branch>/runs/<開始時刻>-<model>-<接尾辞>.json` へ実行記録（`kind: review_run`）を書く。形式・状態の移り方・書き込みの失敗の扱いは [review-findings](../../../review-findings.md) 4.1節に定義する。モデルは記録を書かず、手で直さない。
 
 - prepareはresolve直後に `started` で作り、完了時に入力の指紋（request・前回レビュー・判断の記録・差分の規模）を書き足す。作れなければprepareをfailedにする。resolve前の失敗は記録しない
-- completeは `success` か `failed`（`complete`・`save`・`cleanup`）、`fail --state` は `failed`（`review`）にする。強制終了・タイムアウトでは `started` のまま残る
+- completeは `success` か `failed`（`complete`・`save`・`cleanup`）、`fail --state` は `failed`（`review`）にする。拒否（`failed`（`complete`・`save`））の後にdraftを直してcompleteを呼び直すと、記録は呼び直しの結果（`success` か新しい失敗）に書き換わる。強制終了・タイムアウトでは `started` のまま残る
 - prepare・complete・failの返却JSONは `run_record`（記録の完全パス、無ければnull）を持つ。作成後の更新に失敗したときだけ `run_record_error` を足し、レビューのstatusは変えない
 
 ## complete
