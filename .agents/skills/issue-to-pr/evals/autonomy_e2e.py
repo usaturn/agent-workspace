@@ -124,7 +124,7 @@ receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding='utf-8
 
 
 class IsolationError(RuntimeError):
-    """工程を始める前に止めるべき隔離の不一致。"""
+    """評価または工程を続けてはいけない隔離の不一致。"""
 
 
 class StageError(RuntimeError):
@@ -284,6 +284,11 @@ class StageResult:
     evidence: dict[str, Any] = field(default_factory=dict[str, Any])
     reason: str | None = None
 
+    def fail_isolation(self, error: IsolationError) -> None:
+        self.status = "failed"
+        self.reason = f"{type(error).__name__}: {str(error)[:500]}"
+        self.evidence["isolation_failed"] = True
+
     def command(self, label: str, argv: Sequence[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=120)
         self.helpers.append({"helper": label, "exit_code": proc.returncode})
@@ -317,23 +322,25 @@ class Context:
         """実際に runner に渡す設定・環境を検査する。"""
         agents = config.workflows[workflow].assignments.values()
         if any(set((*a.agents, *a.fallback)) - {IMPLEMENTER, REVIEWER, "self"} for a in agents):
-            raise IsolationError("偽の担当以外が設定されています")
+            raise IsolationError(f"runner_preflight（{workflow}）: 偽の担当以外が設定されています")
         preflight = self.helper(".agents/scripts/fake_preflight.py")
-        if not preflight.check_runner_child_env(config, workflow, self.work, environment).ok:
-            raise IsolationError("runner の子環境の隔離検査に失敗しました")
+        result = preflight.check_runner_child_env(config, workflow, self.work, environment)
+        if not result.ok:
+            failures = "; ".join(
+                f"{agent_id}: {', '.join(check.failures)}"
+                for agent_id, check in sorted(result.checks.items())
+                if not check.ok
+            )
+            raise IsolationError(f"runner_preflight（{workflow}）: {failures or '担当別の失敗コードなし'}")
         yield
-
-
-def home_env(home: Path) -> dict[str, str]:
-    return {"HOME": str(home), "GH_CONFIG_DIR": str(home / "gh"), "XDG_CONFIG_HOME": str(home / "xdg")}
 
 
 def child_env(work: Path, uv_dir: Path, cache: str) -> dict[str, str]:
     return {
-        **home_env(work / "home"),
+        # gh の設定先は空の HOME で隔離し、設定先を上書きする環境変数は渡さない。
+        "HOME": str(work / "home"),
         "PATH": os.pathsep.join((str(work / "bin"), str(Path(sys.executable).parent), str(uv_dir), os.defpath)),
         "UV_CACHE_DIR": cache,
-        # runner はプロセス起動時の HOME を使い、preflight はその HOME が空であることを求める。
         "GIT_CONFIG_GLOBAL": str(work / "gitconfig"),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "file",
@@ -469,7 +476,7 @@ def write_template(path: Path) -> None:
                 'runtime = "pi"',
                 f'model = "{agent}"',
                 f"command = {command}",
-                'env = ["PATH", "HOME", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "UV_CACHE_DIR"]',
+                'env = ["PATH", "HOME", "UV_CACHE_DIR"]',
                 'approval = "noninteractive"',
                 "",
             )
@@ -629,6 +636,7 @@ def check_isolation(work: Path) -> dict[str, object]:
         "ok": True,
         "fake_gh": True,
         "home_isolated": True,
+        "gh_config_isolated_by_home": True,
         "credential_and_herdr_env_absent": True,
         "local_fetch_and_push_without_git_environment": True,
         "uv_cache_dir_inherited": True,
@@ -841,8 +849,8 @@ def run_review_stage(
         return result
     try:
         operation(ReviewSteps(ctx, result, name, ctx.helper(f"{ISSUE_SCRIPTS}/{name}.py")))
-    except IsolationError:
-        raise
+    except IsolationError as error:
+        result.fail_isolation(error)
     except Exception as error:
         # 隔離済み fixture 内の呼び出しに限り、原因を調べられるよう短い例外本文を残す。
         where = f"{name} の準備"
@@ -1183,23 +1191,29 @@ def run_child(work: Path, output: Path, selected: Sequence[str]) -> int:
         work / "issue-budget.jsonl",
     )
     results: dict[str, StageResult] = {}
+    isolation_failed_at: str | None = None
     for identifier, title in STAGE_TITLES.items():
         if identifier not in selected:
             continue
         dependency = PREREQUISITES.get(identifier)
         result = StageResult(identifier, title, "not_run")
-        if dependency is not None and (dependency not in results or results[dependency].status != "passed"):
+        if isolation_failed_at is not None:
+            result.reason = f"前の工程 {isolation_failed_at} で隔離の検査に失敗しました"
+        elif dependency is not None and (dependency not in results or results[dependency].status != "passed"):
             result.reason = f"前提の工程 {dependency} が通っていません"
         elif identifier not in STAGES:
             result.reason = "この工程は未実装です"
         else:
             try:
                 result = STAGES[identifier](ctx)
-            except IsolationError:
-                raise
+            except IsolationError as error:
+                result.fail_isolation(error)
             except Exception as error:
                 result.status = "failed"
                 result.reason = stage_failure(error)
+        # 隔離が確認できなければ、前提の成果を共有しない工程も起動しない。
+        if result.evidence.get("isolation_failed") is True:
+            isolation_failed_at = identifier
         results[identifier] = result
     terminal: dict[str, object] = {
         "merged": False,
