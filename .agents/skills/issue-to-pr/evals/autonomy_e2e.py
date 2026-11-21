@@ -115,7 +115,10 @@ def substitute(value, key=None):
     return value
 
 receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
-receipt.update(status=behavior.get('status', 'success'), payload=substitute(behavior.get('payload')))
+payload = substitute(behavior.get('payload'))
+if 'response_prefix' in behavior:
+    payload = behavior['response_prefix'] + json.dumps(payload, ensure_ascii=False)
+receipt.update(status=behavior.get('status', 'success'), payload=payload)
 receipt_path.write_text(json.dumps(receipt, ensure_ascii=False), encoding='utf-8')
 """
 
@@ -258,7 +261,10 @@ def fake_adapter_loader(scenario_path: Path) -> Callable[[str], Adapter]:
 
 
 def write_agent_scenario(work: Path, stage_id: str, behaviors: Sequence[Mapping[str, object]]) -> Path:
-    """起動順の台本を保存する。action は receipt・no_receipt・timeout・commit。"""
+    """起動順の台本を保存する。action は receipt・no_receipt・timeout・commit。
+
+    response_prefix を指定した場合は、JSON に変換した payload に前置きを付けて文字列で返す。
+    """
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", stage_id) is None:
         raise ValueError("台本の識別子が不正です")
     directory = work / "scenarios" / stage_id
@@ -308,26 +314,14 @@ class Context:
     def runner_preflight(
         self, config: Config, workflow: str, environment: Mapping[str, str] | None = None
     ) -> Generator[None]:
-        """実際に runner に渡す設定・環境を検査し、その環境の有効範囲を限定する。"""
-        kit = self.work / "runner-kit"
+        """実際に runner に渡す設定・環境を検査する。"""
         agents = config.workflows[workflow].assignments.values()
         if any(set((*a.agents, *a.fallback)) - {IMPLEMENTER, REVIEWER, "self"} for a in agents):
             raise IsolationError("偽の担当以外が設定されています")
-        # preflight は HOME にファイルが一つでもあると拒否する。隔離確認用の .gitconfig と分ける。
-        overrides = home_env(kit / "home")
-        saved = {key: os.environ.get(key) for key in overrides}
-        os.environ.update(overrides)
-        try:
-            preflight = self.helper(".agents/scripts/fake_preflight.py")
-            if not preflight.check_runner_child_env(config, workflow, kit, environment).ok:
-                raise IsolationError("runner の子環境の隔離検査に失敗しました")
-            yield
-        finally:
-            for key, value in saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+        preflight = self.helper(".agents/scripts/fake_preflight.py")
+        if not preflight.check_runner_child_env(config, workflow, self.work, environment).ok:
+            raise IsolationError("runner の子環境の隔離検査に失敗しました")
+        yield
 
 
 def home_env(home: Path) -> dict[str, str]:
@@ -339,7 +333,8 @@ def child_env(work: Path, uv_dir: Path, cache: str) -> dict[str, str]:
         **home_env(work / "home"),
         "PATH": os.pathsep.join((str(work / "bin"), str(Path(sys.executable).parent), str(uv_dir), os.defpath)),
         "UV_CACHE_DIR": cache,
-        "GIT_CONFIG_GLOBAL": str(work / "home/.gitconfig"),
+        # runner はプロセス起動時の HOME を使い、preflight はその HOME が空であることを求める。
+        "GIT_CONFIG_GLOBAL": str(work / "gitconfig"),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "file",
         "LANG": "C.UTF-8",
@@ -433,7 +428,7 @@ def prepare(work: Path, tool_commit: str) -> int:
             raise ValueError("archive に指定した commit の SHA がありません")
         archive.extractall(tool, filter="data")
     (work / "home").mkdir()
-    (work / "home/.gitconfig").touch()
+    (work / "gitconfig").touch()
     write_json(work / "env.json", env)
     child = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "_prepare", str(work), sha, tree],
@@ -486,7 +481,7 @@ def write_template(path: Path) -> None:
                 "skills = []",
                 'result_shape = "json"',
                 f"writes = {str(role == 'implement').lower()}",
-                f"deadline_seconds = {2 if role == 'spec-review' else 15}",
+                "deadline_seconds = 15",
                 "",
             )
         )
@@ -550,8 +545,6 @@ def prepare_fixture(work: Path, sha: str, source_tree: str) -> None:
     fake.write_text(f"#!{sys.executable}\n{program}", encoding="utf-8")
     fake.chmod(0o755)
     (work / "bin/gh").symlink_to("fake-gh")
-    (work / "runner-kit/home").mkdir(parents=True)
-    (work / "runner-kit/bin").symlink_to("../bin", target_is_directory=True)
     (work / "gh-calls.jsonl").touch()
     write_json(
         work / "github-state.json",
@@ -603,8 +596,15 @@ def check_isolation(work: Path) -> dict[str, object]:
     ):
         raise IsolationError("gh が用意した偽の gh に解決されません")
     home = work / "home"
-    config = home / ".gitconfig"
-    if home.resolve() != home or set(home.iterdir()) != {config} or config.is_symlink() or config.read_bytes():
+    config = work / "gitconfig"
+    if (
+        home.resolve() != home
+        or not home.is_dir()
+        or any(home.iterdir())
+        or config.is_symlink()
+        or not config.is_file()
+        or config.read_bytes()
+    ):
         raise IsolationError("HOME が隔離されていません")
     origin = work / "origin.git"
     if origin.resolve() != origin or git(origin, "rev-parse", "--is-bare-repository") != "true":
@@ -746,7 +746,408 @@ def _start_issue(ctx: Context, result: StageResult) -> None:
     )
 
 
-STAGES: dict[str, Callable[[Context], StageResult]] = {"E0": stage_e0, "E1": stage_e1}
+REVIEW_OUTPUT_FIELDS = (
+    "state",
+    "next",
+    "recheck",
+    "recovery",
+    "reasons",
+    "review_dir",
+    "round",
+    "retry_of",
+    "verdict",
+    "concerns",
+    "findings",
+)
+
+
+@dataclass
+class ReviewSteps:
+    ctx: Context
+    result: StageResult
+    name: str
+    module: ModuleType
+
+    @property
+    def directory(self) -> Path:
+        return self.ctx.work / "scenarios" / self.result.id
+
+    def call(self, method: str, *args: object, **kwargs: object) -> dict[str, Any]:
+        label = f"{self.name}.{method}"
+        attempt = 1 + sum(item["helper"] == label for item in self.result.helpers)
+        entry: dict[str, Any] = {"helper": label, "attempt": attempt}
+        self.result.helpers.append(entry)
+        payload = cast(dict[str, Any], getattr(self.module, method)(*args, **kwargs))
+        entry.update({key: payload[key] for key in REVIEW_OUTPUT_FIELDS if key in payload})
+        self.result.evidence[f"{method}_{attempt}"] = {key: value for key, value in entry.items() if key != "helper"}
+        return payload
+
+    def scenario(self, *behaviors: Mapping[str, object]) -> Path:
+        return write_agent_scenario(self.ctx.work, self.result.id, behaviors)
+
+    def request(self, spec_path: Path) -> object:
+        issue = cast(dict[str, str | int], self.ctx.artifacts["issue"])
+        return self.module.ReviewRequest.model_validate(
+            {
+                "spec_path": str(spec_path),
+                "repository": str(self.ctx.artifacts["issue_worktree"]),
+                "revision": self.ctx.artifacts["base"],
+                "issue": {key: issue[key] for key in ("repo", "number", "url", "title", "body")},
+                "context": "加算を対象とする評価用の Issue。追加のコメントはない。",
+            }
+        )
+
+    def review(
+        self,
+        config: Config,
+        scenario: Path,
+        runner_name: str,
+        request_or_dir: object,
+        *,
+        method: Literal["review", "retry"] = "review",
+    ) -> dict[str, Any]:
+        selected = config
+        if self.name == "review_spec":
+            # review_spec.start は JSON の設定を受け取り、runner には text に切り替えて渡す。
+            selected = config.model_copy(deep=True)
+            selected.roles["spec-review"].result_shape = "text"
+        with self.ctx.runner_preflight(selected, "issue"):
+            return self.call(
+                method,
+                config,
+                request_or_dir,
+                self.directory / runner_name,
+                adapter_loader=fake_adapter_loader(scenario),
+            )
+
+    def decide(self, review_dir: Path, data: object, number: int, *, next_: str, recheck: bool | None = None) -> None:
+        decisions = self.directory / f"decision-input-{number}.json"
+        write_json(decisions, data)
+        outcome = self.call("decide", review_dir, decisions)
+        require(outcome["next"] == next_, f"採否の記録が {next_} に進みませんでした")
+        if recheck is not None:
+            require(outcome["recheck"] is recheck, "設計の再確認の要否が台本の想定と異なります")
+
+
+def run_review_stage(
+    ctx: Context, identifier: str, name: str, operation: Callable[[ReviewSteps], None], *, needs_spec: bool = False
+) -> StageResult:
+    result = StageResult(identifier, STAGE_TITLES[identifier], "not_run")
+    if not {"issue", "issue_worktree", "base"} <= ctx.artifacts.keys():
+        result.reason = "前の工程 E1 の Issue または作業 worktree の成果がありません"
+        return result
+    if needs_spec and not isinstance(ctx.artifacts.get("spec_path"), Path):
+        result.reason = "前の工程 E2 の Spec がありません"
+        return result
+    try:
+        operation(ReviewSteps(ctx, result, name, ctx.helper(f"{ISSUE_SCRIPTS}/{name}.py")))
+    except IsolationError:
+        raise
+    except Exception as error:
+        # 隔離済み fixture 内の呼び出しに限り、原因を調べられるよう短い例外本文を残す。
+        where = f"{name} の準備"
+        if result.helpers:
+            last = result.helpers[-1]
+            where = f"{last['helper']}（{last.get('attempt', 1)} 回目）"
+        result.status = "failed"
+        result.reason = f"{where}: {type(error).__name__}: {str(error)[:500]}"
+    else:
+        result.status = "passed"
+    return result
+
+
+def write_fixture_spec(ctx: Context, name: str, text: str) -> Path:
+    path = ctx.parent / "docs_draft/superpowers" / name
+    if path.resolve() != path:
+        raise IsolationError("fixture の Spec の保存先が一致しません")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(text)
+    return path
+
+
+def completed_response(**fields: object) -> dict[str, object]:
+    return {"review_id": "ECHO", "spec_sha256": "ECHO", "status": "completed", "incomplete": [], **fields}
+
+
+def stage_e2(ctx: Context) -> StageResult:
+    return run_review_stage(ctx, "E2", "review_design", _review_design)
+
+
+def _review_design(steps: ReviewSteps) -> None:
+    ctx, result = steps.ctx, steps.result
+    spec = write_fixture_spec(
+        ctx, "issue-7-spec.md", "# 加算の設計\n\n## 計算方式\n\n入力の符号ごとに処理を分ける。\n"
+    )
+    result.evidence["spec_path"] = str(spec)
+    concern = {
+        "id": "D1",
+        "decision_ref": "計算方式",
+        "problem": "符号別の分岐で同じ加算を重複して実装する。",
+        "evidence": "Spec の計算方式は符号ごとに処理を分ける。",
+        "alternative": "すべての整数を同じ加算演算子で処理する。",
+        "tradeoffs": "分岐をなくす。符号の組み合わせは入力例で確かめる。",
+        "impact": "符号によって計算結果がずれる実装を避けられる。",
+        "recommendation": "change",
+        "severity": "blocking",
+    }
+    scenario = steps.scenario(
+        {
+            "payload": completed_response(
+                verdict="concerns",
+                assessment="符号を問わず同じ計算方式を使うべきです。",
+                concerns=[concern],
+                questions_for_user=["負数も受け入れますか。"],
+            )
+        },
+        {
+            "payload": completed_response(
+                verdict="sound", assessment="修正後の設計に指摘はありません。", concerns=[], questions_for_user=[]
+            )
+        },
+    )
+    config = cast("Config", steps.module.load(ctx.template, REVIEWER))
+    request = steps.request(spec)
+    first = steps.review(config, scenario, "runner-1", request)
+    require(
+        first["state"] == "completed" and first["round"] == 1 and first["concerns"] == 1,
+        "設計の指摘を受け取れませんでした",
+    )
+    issue = cast(dict[str, str | int], ctx.artifacts["issue"])
+    answer = "負数にも対応する。"
+    require(answer in str(issue["body"]).splitlines(), "Issue 本文に問いへの答えが見つかりません")
+    spec.write_text(
+        f"# 加算の設計\n\n## 計算方式\n\n整数を `+` で加算する。\n\n## 受け入れ条件\n\n{answer}\n",
+        encoding="utf-8",
+    )
+    result.scripted.append(
+        "D1 を adopt して加算方式を変更し、Issue 本文を根拠に問い 1 を answered として Spec に反映する"
+    )
+    steps.decide(
+        Path(first["review_dir"]),
+        {
+            "decisions": [
+                {
+                    "id": "D1",
+                    "decision": "adopt",
+                    "changes_what_is_built": False,
+                    "reason": "分岐をなくしても Issue の対象は変わらない。",
+                    "reflected_in": "計算方式",
+                }
+            ],
+            "answers": [
+                {
+                    "question": 1,
+                    "decision": "answered",
+                    "answer": answer,
+                    "reason": "Issue #7 の本文に記載がある。",
+                    "reflected_in": "受け入れ条件",
+                }
+            ],
+        },
+        1,
+        next_="continue",
+        recheck=True,
+    )
+    second = steps.review(config, scenario, "runner-2", request)
+    require(
+        second["state"] == "completed" and second["round"] == 2 and second["verdict"] == "sound",
+        "再確認が指摘なしで完了しませんでした",
+    )
+    steps.decide(Path(second["review_dir"]), {"decisions": [], "answers": []}, 2, next_="continue", recheck=False)
+    ctx.artifacts["spec_path"] = spec
+
+
+def stage_e3(ctx: Context) -> StageResult:
+    return run_review_stage(ctx, "E3", "review_spec", _review_spec, needs_spec=True)
+
+
+def _confirm_spec_timeout(result: StageResult, summary: Mapping[str, Any], scenario: Path) -> str:
+    record = read_json(Path(summary["review_dir"]) / "review.json")
+    batch = cast(dict[str, Any], record.get("batch") or {})
+    outcomes = cast(list[dict[str, Any]], batch.get("results", []))
+    fields = ("agent_id", "state", "stop_confirmed", "sensitive_paths", "work_dir")
+    attempts = [
+        {key: attempt.get(key) for key in fields}
+        for outcome in outcomes
+        for attempt in cast(list[dict[str, Any]], outcome["attempts"])
+    ]
+    diagnostics = summary["diagnostics"]
+    reasons = summary["reasons"]
+    result.evidence["timeout"] = {
+        "attempts": attempts,
+        "outside_changes": record["outside_changes"],
+        "causes": [item.get("cause") for item in diagnostics] if diagnostics is not None else None,
+        "reasons": reasons,
+        "diagnostic_error": summary["diagnostic_error"],
+    }
+    require(
+        summary["state"] == record["state"] == "failed"
+        and summary["recovery"] is None
+        and reasons == ["runner: timed_out"]
+        and read_json(scenario)["next"] == 1
+        and len(outcomes) == len(attempts) == 1,
+        "偽の担当の期限切れだけで失敗したことを確認できません",
+    )
+    attempt = attempts[0]
+    require(
+        attempt["state"] == "timed_out"
+        and attempt["stop_confirmed"] is True
+        and attempt["sensitive_paths"] == []
+        and record["outside_changes"] == []
+        and isinstance(attempt["work_dir"], str),
+        "期限切れの試行を安全に片付けられることを確認できません",
+    )
+    excluded = {"authentication", "approval", "launcher_setup", "rate_limit", "sandbox", "preparation"}
+    require(
+        summary["diagnostic_error"] is None
+        and diagnostics is not None
+        and len(diagnostics) == 1
+        and diagnostics[0]["state"] == "timed_out"
+        and diagnostics[0]["agent_id"] == attempt["agent_id"] == REVIEWER
+        and isinstance(diagnostics[0].get("cause"), str)
+        and diagnostics[0]["cause"] not in excluded,
+        "同じ担当へ依頼し直せる失敗であることを診断から確認できません",
+    )
+    return cast(str, attempt["work_dir"])
+
+
+def _review_spec(steps: ReviewSteps) -> None:
+    ctx, result = steps.ctx, steps.result
+    spec = cast(Path, ctx.artifacts["spec_path"])
+    result.evidence["spec_path"] = str(spec)
+    example = "`-2 + 3` の結果は `1` になる。"
+    finding = {
+        "id": "S1",
+        "section": "受け入れ条件",
+        "severity": "important",
+        "problem": "負数を受け入れたと判断できる具体例がない。",
+        "evidence": "Spec は負数への対応だけを記載している。",
+        "impact": "実装後に負数に対応したか確かめられない。",
+        "suggestion": f"期待値を明記する: {example}",
+    }
+    scenario = steps.scenario(
+        {"action": "timeout"},
+        {"payload": completed_response(findings=[finding]), "response_prefix": ""},
+        {"payload": completed_response(findings=[]), "response_prefix": ""},
+    )
+    config = cast("Config", steps.module.load(ctx.template, REVIEWER))
+    short = config.model_copy(deep=True)
+    short.roles["spec-review"].deadline_seconds = 2.0
+    request = steps.request(spec)
+    timed_out = steps.review(short, scenario, "runner-timeout", request)
+    attempt_path = _confirm_spec_timeout(result, timed_out, scenario)
+    result.scripted.append(
+        "停止を確認した期限切れを reliability として記録し、後片付けして同じ担当へ 1 回だけ依頼し直す"
+    )
+    signature = "d:spec-review:timed_out"
+    mark = result.command(
+        "issue_budget mark",
+        [
+            sys.executable,
+            str(ctx.tool / ".agents/scripts/issue_budget.py"),
+            "mark",
+            "--ledger",
+            str(ctx.ledger),
+            "--event",
+            "failure",
+            "--failure-class",
+            "reliability",
+            "--signature",
+            signature,
+        ],
+        cwd=ctx.tool,
+    )
+    require(mark.returncode == 0, "issue_budget mark に失敗しました")
+    result.helpers[-1]["signature"] = signature
+    cleanup = steps.call("cleanup", Path(timed_out["review_dir"]))
+    result.evidence["cleanup_1"] = cleanup
+    require(attempt_path in cleanup["removed_worktrees"], "期限切れの試行の worktree を外せませんでした")
+
+    first = steps.review(config, scenario, "runner-1", request)
+    require(
+        first["state"] == "completed" and first["round"] == 1 and first["findings"] == 1,
+        "再依頼で指摘を受け取れませんでした",
+    )
+    spec.write_text(spec.read_text(encoding="utf-8") + f"\n{example}\n", encoding="utf-8")
+    result.scripted.append("S1 を adopt し、負数を含む計算の期待値を Spec に追記する")
+    steps.decide(
+        Path(first["review_dir"]),
+        {
+            "decisions": [
+                {
+                    "id": "S1",
+                    "decision": "adopt",
+                    "reason": "負数の検証結果を明確にする。",
+                    "reflected_in": "受け入れ条件",
+                }
+            ]
+        },
+        1,
+        next_="rereview",
+    )
+    second = steps.review(config, scenario, "runner-2", request)
+    require(
+        second["state"] == "completed" and second["round"] == 2 and second["findings"] == 0,
+        "再レビューが指摘なしで完了しませんでした",
+    )
+    steps.decide(Path(second["review_dir"]), {"decisions": []}, 2, next_="plan")
+
+
+def stage_l1(ctx: Context) -> StageResult:
+    return run_review_stage(ctx, "L1", "review_spec", _limit_format_retries)
+
+
+def _limit_format_retries(steps: ReviewSteps) -> None:
+    ctx, result = steps.ctx, steps.result
+    spec = write_fixture_spec(ctx, "issue-7-format-limit.md", "# 加算\n\n負数を含む整数を `+` で加算する。\n")
+    # 前置きだけなら helper が JSON を抽出できる。形式だけの失敗にするため必須項目も一つ欠かす。
+    payload = completed_response(findings=[])
+    del payload["incomplete"]
+    malformed = {"payload": payload, "response_prefix": "レビュー結果をお伝えします。\n"}
+    scenario = steps.scenario(
+        malformed, malformed, {"payload": completed_response(findings=[]), "response_prefix": ""}
+    )
+    config = cast("Config", steps.module.load(ctx.template, REVIEWER))
+    first = steps.review(config, scenario, "runner-initial", steps.request(spec))
+    require(
+        first["state"] == "failed" and first["recovery"] == "retryable",
+        "初回が再試行可能な形式の失敗になりませんでした",
+    )
+    result.scripted.append("形式だけの失敗に対して同じ依頼を retry する")
+    first_dir = Path(first["review_dir"])
+    retried = steps.review(config, scenario, "runner-retry-1", first_dir, method="retry")
+    require(
+        retried["state"] == "failed"
+        and retried["recovery"] == "retryable"
+        and retried["round"] == first["round"]
+        and retried["retry_of"] == first_dir.name,
+        "初回と同じ回の再試行で形式だけの失敗を確認できません",
+    )
+    review_dir = Path(retried["review_dir"])
+    before = set(review_dir.parent.iterdir())
+    result.scripted.append("上限を確かめるため、再試行の結果を対象にもう一度 retry を求める")
+    try:
+        steps.review(config, scenario, "runner-retry-2", review_dir, method="retry")
+    except steps.module.ReviewInputError as error:
+        rejection = {"exception": type(error).__name__, "reason": str(error)[:500], "review_dir": str(review_dir)}
+        result.helpers[-1].update(rejection)
+        result.evidence["retry_2"] = rejection
+    else:
+        raise StageError("2 回目の retry が拒否されませんでした")
+    no_record = set(review_dir.parent.iterdir()) == before and not (steps.directory / "runner-retry-2").exists()
+    launches = read_json(scenario)["next"]
+    result.evidence.update(no_third_record=no_record, launches=launches)
+    require(no_record and launches == 2, "拒否された retry が記録を作ったか、偽の担当を起動しました")
+
+
+STAGES: dict[str, Callable[[Context], StageResult]] = {
+    "E0": stage_e0,
+    "E1": stage_e1,
+    "E2": stage_e2,
+    "E3": stage_e3,
+    "L1": stage_l1,
+}
 
 
 def stage_failure(error: Exception) -> str:
