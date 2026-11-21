@@ -196,6 +196,18 @@ def _marked_process_state(run_id: str) -> _StopState | Literal["unstable"]:
                         disappeared = True
                         continue
                     unreadable = _real_uid(process) == uid
+                    if unreadable:
+                        try:
+                            os.readlink(process / "exe")
+                        except FileNotFoundError:
+                            # An exiting process can release its memory before
+                            # stat reports it dead. Rescan for any marked child.
+                            disappeared = True
+                            continue
+                        except OSError:
+                            # Still unreadable unless the stat recheck below
+                            # shows the process exited or the PID was reused.
+                            pass
                 # Reject evidence from a reused PID or a process that exited
                 # before we could confirm which environment we read.
                 if _live_starttime(process) != starttime:
