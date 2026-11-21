@@ -118,12 +118,21 @@ class StageFailed(Exception):
 
 
 @contextmanager
-def _stage(name: str) -> Generator[None]:
+def _stage(name: str, action: str = "ローカル処理") -> Generator[None]:
     try:
         yield
-    except (OSError, ValueError, subprocess.SubprocessError, WorkspaceError) as exc:
-        # Git・CLI・TOML のエラーに検査前の内容や認証情報を含めない。
-        raise StageFailed(name, "ローカルのファイルまたはコマンドの処理に失敗しました") from exc
+    # 例外本文や subprocess の出力には秘密検査前の内容や認証情報が含まれうる。
+    except OSError as exc:
+        detail = f"（errno {exc.errno}）" if exc.errno is not None else ""
+        raise StageFailed(name, f"{action}中に OS エラーが発生しました{detail}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise StageFailed(name, f"{action}が制限時間を超えました") from exc
+    except subprocess.SubprocessError as exc:
+        raise StageFailed(name, f"{action}中に子プロセスの処理に失敗しました") from exc
+    except WorkspaceError as exc:
+        raise StageFailed(name, f"{action}中にワークスペースの一覧または作業場所を確認できませんでした") from exc
+    except ValueError as exc:
+        raise StageFailed(name, f"{action}中に値を読み取れないか形式が不正です") from exc
 
 
 def registry_section(inputs: Inputs) -> str:
@@ -143,7 +152,7 @@ def expected_section(inputs: Inputs) -> ProjectSection:
 
 
 def check_registry_change(base_text: str, head_text: str, inputs: Inputs) -> None:
-    with _stage("commit"):
+    with _stage("commit", "projects.toml の登録内容の照合"):
         base = parse_registry(base_text)
         head = parse_registry(head_text)
         raw_expected = tomllib.loads(base_text)
@@ -181,7 +190,7 @@ def _rule_candidates(kind: str) -> Iterator[Path]:
 
 
 def render_rules(inputs: Inputs, html_url: str) -> str:
-    with _stage("commit"):
+    with _stage("commit", "規則の雛形の読み込み・展開"):
         values = {**inputs.model_dump(), "html_url": html_url, "release": str(inputs.release).lower()}
 
         def substitute(match: re.Match[str]) -> str:
@@ -263,10 +272,11 @@ def _git_result(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def git(cwd: Path, *args: str, stage: str) -> str:
-    result = _git_result(cwd, *args)
-    if result.returncode:
-        raise StageFailed(stage, f"git {args[0]} が失敗しました（終了コード {result.returncode}）")
-    return result.stdout.decode("utf-8")
+    with _stage(stage, f"git {args[0]}"):
+        result = _git_result(cwd, *args)
+        if result.returncode:
+            raise StageFailed(stage, f"git {args[0]} が失敗しました（終了コード {result.returncode}）")
+        return result.stdout.decode("utf-8")
 
 
 def _load_source(work_dir: Path, project_name: str | None, release: bool, gh: GhRunner) -> tuple[Inputs, int, str]:
@@ -325,7 +335,8 @@ def _rules_path(inputs: Inputs) -> str:
 
 def _working_root(root: Path, state: RegisterState, *, stage: str) -> None:
     path = Path(state.worktree)
-    located = which(load_registry(root / REGISTRY_PATH), path)
+    with _stage(stage, "登録用 worktree の作業場所の照合"):
+        located = which(load_registry(root / REGISTRY_PATH), path)
     git_dir = git(path, "rev-parse", "--path-format=absolute", "--git-dir", stage=stage).strip()
     common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", stage=stage).strip()
     if (
@@ -357,7 +368,8 @@ def _prepare_branch(root: Path, work_dir: Path, state: RegisterState, *, new: bo
     ref = f"refs/heads/{state.branch}"
     if path.resolve() != path or path.is_symlink():
         raise StageFailed(stage, "登録用の worktree の予定先にシンボリックリンクがあります")
-    existing = _git_result(root, "show-ref", "--exists", ref).returncode
+    with _stage(stage, "登録用の branch の確認（git show-ref）"):
+        existing = _git_result(root, "show-ref", "--exists", ref).returncode
     if existing not in (0, 2):
         raise StageFailed(stage, "登録用の branch の有無を確認できません")
     has_branch = existing == 0
@@ -367,7 +379,8 @@ def _prepare_branch(root: Path, work_dir: Path, state: RegisterState, *, new: bo
             raise StageFailed(stage, "記録にない同名の branch または worktree が既にあります")
         git(root, "fetch", "--no-tags", "origin", "main", stage=stage)
         state.base = git(root, "rev-parse", "--verify", "refs/remotes/origin/main", stage=stage).strip()
-        save_register(work_dir, state)
+        with _stage(stage, "worktree 作成前の予定の記録"):
+            save_register(work_dir, state)
     base = state.base
     if base is None or any(not SHA.fullmatch(sha) for sha in (base, *state.heads)):
         raise StageFailed(stage, "取り込み先または登録の commit の記録が不正です")
@@ -391,6 +404,58 @@ def _prepare_branch(root: Path, work_dir: Path, state: RegisterState, *, new: bo
         _assert_diff(path, base, head, state.inputs, stage=stage)
 
 
+def _check_rules(repo: str, path: Path) -> None:
+    try:
+        issue_format.load_rules(repo, root=path)
+    except issue_format.FormatError as exc:
+        # FormatError は行やセルの内容を含む。既知の形式を判別して固定文言だけを返す。
+        message = str(exc)
+        if message.startswith("The definition row "):
+            check = "表の区切り・列数"
+        elif message.startswith(("The section row ", "The section cell ", "The section table ")):
+            check = "Issue の節の定義"
+        elif message.startswith("The label cell "):
+            check = "ラベル名の形式"
+        elif message.endswith("has no 6-digit hexadecimal color in its second column."):
+            check = "ラベルの色の形式"
+        elif message.startswith("The label ") and " needs a description of " in message:
+            check = "ラベルの説明の長さ"
+        elif message.startswith(("No ", "Exactly one triage: ", "A label is defined more than once ")):
+            check = "ラベルの不足・重複"
+        elif message.endswith("cannot be read."):
+            check = "一覧・規則ファイルの読み込み"
+        else:
+            check = "Issue 規則の読み込み（load_rules）"
+        raise StageFailed(
+            "commit", f"{check}の検査に失敗しました。共通の Issue 規則と登録用の規則を確認してください"
+        ) from exc
+
+
+def _restore_commit_paths(root: Path, state: RegisterState, original_registry: bytes, *, rules_created: bool) -> None:
+    stage = "commit"
+    path = Path(state.worktree)
+    base = state.base
+    assert base is not None
+    _working_root(root, state, stage=stage)
+    if git(path, "rev-parse", "HEAD", stage=stage).strip() != base:
+        raise StageFailed(stage, "HEAD が取り込み先から動いているため元に戻しません")
+    registry = path / REGISTRY_PATH
+    rules_path = _rules_path(state.inputs)
+    rules = path / rules_path
+    if registry.is_symlink() or (rules_created and rules.resolve() != rules):
+        raise StageFailed(stage, "一覧または規則ファイルのパスが変わったため元に戻しません")
+    paths = [REGISTRY_PATH, rules_path] if rules_created else [REGISTRY_PATH]
+    # add が index.lock 等で失敗し、index に何も入っていなければ reset は不要。
+    if git(path, "diff", "--cached", "--name-only", base, "--", *paths, stage=stage):
+        git(path, "reset", "-q", base, "--", *paths, stage=stage)
+    if not registry.exists() or registry.read_bytes() != original_registry:
+        registry.write_bytes(original_registry)
+    if rules_created:
+        rules.unlink(missing_ok=True)
+    if not _clean(path, stage):
+        raise StageFailed(stage, "登録用の 2 パスを戻した後も作業ツリーに変更が残っています")
+
+
 def _commit(root: Path, work_dir: Path, state: RegisterState, html_url: str) -> None:
     stage = "commit"
     path = Path(state.worktree)
@@ -406,30 +471,48 @@ def _commit(root: Path, work_dir: Path, state: RegisterState, html_url: str) -> 
     updated = (base_text if base_text.endswith("\n") else base_text + "\n") + registry_section(state.inputs)
     check_registry_change(base_text, updated, state.inputs)
     rendered = render_rules(state.inputs, html_url)
-    rules.parent.mkdir(parents=True, exist_ok=True)
-    registry.write_text(updated, encoding="utf-8")
-    with rules.open("x", encoding="utf-8") as file:
-        file.write(rendered)
-    issue_format.load_rules(state.inputs.repo, root=path)
-    _working_root(root, state, stage=stage)
-    git(path, "add", "--", REGISTRY_PATH, rules_path, stage=stage)
-    if (
-        git(path, "show", f":{REGISTRY_PATH}", stage=stage) != updated
-        or git(path, "show", f":{rules_path}", stage=stage) != rendered
-    ):
-        raise StageFailed(stage, "stage した内容が作成した一覧または規則と一致しません")
-    git(
-        path,
-        "commit",
-        "-m",
-        f"feat(projects): register {state.inputs.repo} (repo-register)",
-        "--",
-        REGISTRY_PATH,
-        rules_path,
-        stage=stage,
-    )
-    state.heads.append(git(path, "rev-parse", "HEAD", stage=stage).strip())
-    save_register(work_dir, state)
+    with _stage(stage, "一覧の読み込み・規則ファイルの作成準備"):
+        original_registry = registry.read_bytes()
+        rules.parent.mkdir(parents=True, exist_ok=True)
+    rules_created = False
+    try:
+        with _stage(stage, "一覧・規則ファイルの書き込み"):
+            registry.write_text(updated, encoding="utf-8")
+            with rules.open("x", encoding="utf-8") as file:
+                rules_created = True
+                file.write(rendered)
+        _check_rules(state.inputs.repo, path)
+        _working_root(root, state, stage=stage)
+        git(path, "add", "--", REGISTRY_PATH, rules_path, stage=stage)
+        if (
+            git(path, "show", f":{REGISTRY_PATH}", stage=stage) != updated
+            or git(path, "show", f":{rules_path}", stage=stage) != rendered
+        ):
+            raise StageFailed(stage, "stage した内容が作成した一覧または規則と一致しません")
+        git(
+            path,
+            "commit",
+            "-m",
+            f"feat(projects): register {state.inputs.repo} (repo-register)",
+            "--",
+            REGISTRY_PATH,
+            rules_path,
+            stage=stage,
+        )
+    except (Exception, KeyboardInterrupt) as exc:
+        try:
+            with _stage(stage, "登録用の変更の復元"):
+                _restore_commit_paths(root, state, original_registry, rules_created=rules_created)
+        except StageFailed as rollback:
+            reason = exc.reason if isinstance(exc, StageFailed) else "commit の処理を完了できませんでした"
+            raise StageFailed(
+                stage, f"{reason}。自動復元できませんでした: {rollback.reason}。worktree: {path}"
+            ) from exc
+        raise
+    # commit が成功した後は、記録の保存に失敗しても履歴を巻き戻さない。
+    with _stage(stage, "作成済みの commit の記録"):
+        state.heads.append(git(path, "rev-parse", "HEAD", stage=stage).strip())
+        save_register(work_dir, state)
 
 
 def _validate_diff(state: RegisterState) -> None:
