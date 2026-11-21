@@ -23,6 +23,7 @@ SPEC.loader.exec_module(studio_worktree)
 FAKE_RESOLOOP = """#!/bin/sh
 # 起動されたことを残し、渡された --state のパスに state を書く
 printf '%s\\n' "$*" >> "$FAKE_RESOLOOP_LOG"
+if [ "$1" = "diff" ] && [ "$FAKE_DIFF_WRITES" != "1" ]; then exit 0; fi
 state=""
 prev=""
 for arg in "$@"; do
@@ -88,6 +89,47 @@ def test_run_stops_before_resoloop_when_recorded_state_is_missing(tmp_path: Path
     second = _helper(ws.registry, "run", "--mode", "apply", *common, "--resoloop", str(fake), env=env)
 
     assert second.returncode == 1
+    assert _launches(log) == 1
+
+
+def test_run_rejects_case_variant_state_option(tmp_path: Path) -> None:
+    ws = create_workspace(tmp_path / "ws", projects=("world",))
+    fake, log, env = _fake_resoloop(tmp_path)
+    created = _helper(ws.registry, "create", "world", "--branch", "studio/first", env=env)
+    assert created.returncode == 0, created.stdout + created.stderr
+    studio = Path(json.loads(created.stdout)["worktree"])
+    declaration = _write_declaration(studio)
+    common = ["--path", str(studio), "--apply-file", str(declaration)]
+    run = ["run", "--mode", "apply", *common, "--resoloop", str(fake)]
+
+    assert _helper(ws.registry, "bind-state", "--initial", *common, env=env).returncode == 0
+    first = _helper(ws.registry, *run, env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert _launches(log) == 1
+
+    second = _helper(ws.registry, *run, "--", "--State", str(tmp_path / "alt.json"), env=env)
+    assert second.returncode == 2, second.stdout + second.stderr
+    assert _launches(log) == 1
+
+
+def test_diff_that_changes_state_does_not_unlock_apply(tmp_path: Path) -> None:
+    ws = create_workspace(tmp_path / "ws", projects=("world",))
+    fake, log, env = _fake_resoloop(tmp_path)
+    created = _helper(ws.registry, "create", "world", "--branch", "studio/first", env=env)
+    assert created.returncode == 0, created.stdout + created.stderr
+    studio = Path(json.loads(created.stdout)["worktree"])
+    declaration = _write_declaration(studio)
+    common = ["--path", str(studio), "--apply-file", str(declaration)]
+
+    assert _helper(ws.registry, "bind-state", "--initial", *common, env=env).returncode == 0
+    diff = _helper(
+        ws.registry, "run", "--mode", "diff", *common, "--resoloop", str(fake), env={**env, "FAKE_DIFF_WRITES": "1"}
+    )
+    assert diff.returncode == 1, diff.stdout + diff.stderr
+    assert _launches(log) == 1
+
+    apply = _helper(ws.registry, "run", "--mode", "apply", *common, "--resoloop", str(fake), env=env)
+    assert apply.returncode == 1, apply.stdout + apply.stderr
     assert _launches(log) == 1
 
 

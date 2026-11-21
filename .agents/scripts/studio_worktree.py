@@ -248,13 +248,32 @@ def _json_object(value: object) -> dict[str, object] | None:
     return cast("dict[str, object]", value) if isinstance(value, dict) else None
 
 
-def _read_object(path: Path) -> dict[str, object]:
+def _name_matches(name: str, canonical: str) -> bool:
+    return name.lower() == canonical or name.upper() == canonical.upper()
+
+
+@dataclass(frozen=True, slots=True)
+class _JsonPairs:
+    pairs: list[tuple[str, object]]
+
+    def canonical_value(self, name: str) -> object:
+        matches = [(key, value) for key, value in self.pairs if _name_matches(key, name)]
+        if len(matches) == 1 and matches[0][0] == name:
+            return matches[0][1]
+        return None
+
+
+def _read_json(path: Path, *, preserve_pairs: bool = False) -> object:
     try:
         if not path.is_file():
             raise StudioError(f"通常のファイルが必要: {path}")
-        value = _json_object(json.loads(path.read_text(encoding="utf-8")))
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_JsonPairs if preserve_pairs else None)
     except (ValueError, OSError, RecursionError) as exc:
         raise StudioError(f"JSON を読めない（{path}）: {exc}") from exc
+
+
+def _read_object(path: Path) -> dict[str, object]:
+    value = _json_object(_read_json(path))
     if value is None:
         raise StudioError(f"JSON object が必要: {path}")
     return value
@@ -342,11 +361,14 @@ def _declaration(root: Path, apply_file: Path) -> tuple[Path, str]:
     path = (root / apply_file).resolve()
     if not path.is_relative_to(root):
         raise StudioError(f"宣言が worktree の外にある: {path}")
-    data = _read_object(path)
-    if "origin" in data:
+    # ResoLoop は名前の大文字小文字を区別しない。照合対象の名前は重複を含めて確認する。
+    data = _read_json(path, preserve_pairs=True)
+    if not isinstance(data, _JsonPairs):
+        raise StudioError(f"JSON object が必要: {path}")
+    if any(_name_matches(name, "origin") for name, _ in data.pairs):
         raise StudioError(f"宣言に origin がある: {path}")
-    ownership = _json_object(data.get("ownership"))
-    key = ownership.get("key") if ownership is not None else None
+    ownership = data.canonical_value("ownership")
+    key = ownership.canonical_value("key") if isinstance(ownership, _JsonPairs) else None
     if not isinstance(key, str) or KEY_PATTERN.fullmatch(key) is None:
         raise StudioError(f"宣言の ownership.key が不正: {path}")
     return path, key
@@ -529,14 +551,21 @@ def _run(git_dir: Path, inputs: Inputs, ledger: Ledger, args: Arguments, report:
             report.state = previous["status"]
         raise StudioError(f"ResoLoop を起動できない: {exc}") from exc
     report.exit_code = child.returncode
+    # 起動前の state の有無と SHA-256 は台帳と照合済み。diff では台帳を更新しない。
+    if not applying and _state_sha(inputs.state_path) != previous["sha256"]:
+        report.reasons.append(
+            f"diff の間に state が変わったため check は通らない: {inputs.state_path}。"
+            "Resonite 側を確認してから bind-state で復旧する"
+        )
     if child.returncode != 0:
         raise StudioError(f"ResoLoop が失敗した（終了コード {child.returncode}）")
+    if not applying:
+        return
     digest = _state_sha(inputs.state_path)
-    if applying and digest is None:
+    if digest is None:
         raise StudioError(f"apply 後の state が無い: {inputs.state_path}")
-    if digest is not None and (applying or digest != previous["sha256"]):
-        _save_state(git_dir, ledger, inputs.key, _new_entry("recorded", digest))
-        report.state = "recorded"
+    _save_state(git_dir, ledger, inputs.key, _new_entry("recorded", digest))
+    report.state = "recorded"
 
 
 class Arguments(argparse.Namespace):
@@ -580,7 +609,7 @@ def _parse(argv: Sequence[str] | None) -> Arguments:
 def _validate_extra(extra: list[str]) -> None:
     if extra and extra[0] != "--":
         raise UsageError("追加の引数は -- の後に指定する")
-    if any(arg == "--state" or arg.startswith("--state=") for arg in extra[1:]):
+    if any(arg.startswith("--") and _name_matches(arg[2:].partition("=")[0], "state") for arg in extra[1:]):
         raise UsageError("--state は helper が指定する")
 
 
