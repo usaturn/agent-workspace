@@ -460,7 +460,10 @@ def _stop_unresolved(review_dir: Path, record: dict[str, Any]) -> bool:
     if record.get("stop_unconfirmed"):
         return not stop_confirmed_later(review_dir)
     if record.get("mode") == "external" and record.get("batch") is None and not stop_confirmed_later(review_dir):
-        return _runner_may_have_attempts(_runner_directory(_request_of(review_dir)))
+        request = _request_of(review_dir)
+        # owner の無い古い失敗記録は、試行が残っていても次のレビューを妨げない。
+        if request.get("owner") is not None:
+            return _runner_may_have_attempts(_runner_directory(request))
     return False
 
 
