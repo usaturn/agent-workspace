@@ -81,6 +81,12 @@ Outcome = Literal["pr_created", "merged", "stopped"]
 DropReason = Literal["committer_date", "reflog_updated", "mtime"]
 
 
+@dataclass
+class RecordEntries:
+    entries: list[tuple[Any, str | None]]
+    unreadable: bool
+
+
 class RecordView(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -290,7 +296,8 @@ def _has_board_child_marker(body: str) -> bool:
     return any(not line.in_fence and line.text.startswith(BOARD_CHILD_MARKER_PREFIX) for line in fmt.scan_lines(body))
 
 
-def _read_records(repository: str, number: int) -> RecordView:
+def read_record_entries(repository: str, number: int) -> RecordEntries:
+    """信頼できる作者の実行記録を全件読み、読めない記録があったかも返す。"""
     raw = _gh(["api", "--paginate", "--slurp", f"repos/{repository}/issues/{number}/comments"])
     valid: list[tuple[Any, str | None]] = []
     unreadable = False
@@ -317,9 +324,14 @@ def _read_records(repository: str, number: int) -> RecordView:
                 continue
             url = comment.get("html_url")
             valid.append((record, url if isinstance(url, str) else None))
+    return RecordEntries(entries=valid, unreadable=unreadable)
 
-    if unreadable:
+
+def _read_records(repository: str, number: int) -> RecordView:
+    records = read_record_entries(repository, number)
+    if records.unreadable:
         return RecordView(state="unreadable", url=None, outcome=None, started_at=None, ended_at=None, resumes=None)
+    valid = records.entries
     if not valid:
         return RecordView(state="none", url=None, outcome=None, started_at=None, ended_at=None, resumes=None)
 

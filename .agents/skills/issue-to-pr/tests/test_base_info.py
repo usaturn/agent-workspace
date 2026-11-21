@@ -1,13 +1,104 @@
-"""base_info.py: 指定した base の SHA から作った worktree に main にしか無い commit が入らないこと。"""
+"""base_info.py: worktree の起点と前回の run の base との照合を確かめる。"""
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
+import stat
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
+ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "base_info.py"
+ISSUE_FORMAT = ROOT / ".agents" / "scripts" / "issue_format.py"
+
+SPEC = importlib.util.spec_from_file_location("issue_format_base_info_test", ISSUE_FORMAT)
+assert SPEC is not None and SPEC.loader is not None
+fmt: Any = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = fmt
+SPEC.loader.exec_module(fmt)
+
+FAKE_GH = r"""#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+
+config = json.loads(pathlib.Path(os.environ["FAKE_GH_CONFIG"]).read_text(encoding="utf-8"))
+args = sys.argv[1:]
+if args[:2] == ["pr", "list"]:
+    branch = args[args.index("--head") + 1]
+    sys.stdout.write(json.dumps(config.get("prs", {}).get(branch, []), ensure_ascii=False))
+    raise SystemExit(0)
+endpoint = next((arg for arg in args if arg.startswith("repos/")), "")
+if endpoint.endswith("/comments"):
+    sys.stdout.write(json.dumps(config.get("comment_pages", []), ensure_ascii=False))
+    raise SystemExit(0)
+if endpoint.startswith("repos/"):
+    sys.stdout.write(json.dumps(config["issue"], ensure_ascii=False))
+    raise SystemExit(0)
+sys.stderr.write("unexpected fake gh invocation\n")
+raise SystemExit(2)
+"""
+
+
+def stopped_record(repository: str, number: int) -> Any:
+    return fmt.RunRecord(
+        issue=fmt.IssueRef(repository=repository, number=number),
+        skill="issue-to-pr",
+        session="session-1",
+        runtime="test-runtime",
+        model="test-model",
+        started_at=datetime(2026, 1, 2, 3, 0, tzinfo=timezone.utc),
+        ended_at=datetime(2026, 1, 2, 3, 10, tzinfo=timezone.utc),
+        outcome="stopped",
+        active_minutes=10.0,
+        user_wait_minutes=0.0,
+        tasks=(),
+        actual_size="XS",
+        stops=(fmt.Stop(reason="利用者の返答待ち", kind="expected"),),
+        resumes=0,
+        review_cycles=None,
+        pr=None,
+    )
+
+
+def stopped_comment(repository: str, number: int, comment_url: str) -> dict[str, str]:
+    return {
+        "author_association": "OWNER",
+        "body": fmt.render_block(stopped_record(repository, number)),
+        "html_url": comment_url,
+    }
+
+
+def fake_gh_env(tmp_path: Path, issue_url: str, comments: list[dict[str, str]]) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(FAKE_GH, encoding="utf-8")
+    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+    config = tmp_path / "gh.json"
+    config.write_text(
+        json.dumps(
+            {
+                "issue": {
+                    "html_url": issue_url,
+                    "number": int(issue_url.rsplit("/", 1)[-1]),
+                    "state": "open",
+                    "body": "",
+                },
+                "comment_pages": [comments],
+                "prs": {},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_CONFIG": str(config)}
 
 
 def git(repo: Path, *args: str) -> str:
@@ -83,3 +174,74 @@ def test_worktree_from_diverged_base_excludes_main_only_commit(tmp_path: Path) -
     contains = subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", main_only, "HEAD"], check=False)
     assert contains.returncode == 1
     assert git(clone, "config", "--get", "branch.feat/issue-7-x.issueToPrBaseStart") == dev_tip
+
+
+def test_adopt_refuses_base_that_differs_from_previous_stopped_run(tmp_path: Path) -> None:
+    repository = "usaturn/agent-workspace"
+    issue_url = f"https://github.com/{repository}/issues/7"
+    comment_url = f"{issue_url}#issuecomment-1"
+    state_root = tmp_path / "agents"
+    previous = state_root / "issue-7-run-record.prev"
+    attempt = previous / "record" / "attempt-1"
+    attempt.mkdir(parents=True)
+    (attempt / "result.json").write_text(
+        json.dumps(
+            {
+                "status": "posted",
+                "outcome": "stopped",
+                "url": comment_url,
+                "error": None,
+                "paths": {
+                    "record": str(attempt / "record.json"),
+                    "comment": str(attempt / "comment.md"),
+                    "result": str(attempt / "result.json"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    sha = "1" * 40
+
+    def info(branch: str) -> str:
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "remote": "origin",
+                "branch": branch,
+                "ref": f"refs/heads/{branch}",
+                "sha": sha,
+                "source": "option",
+                "resolved_at": 1,
+            }
+        )
+
+    (previous / "base.json").write_text(info("main"), encoding="utf-8")
+    current = state_root / "issue-7-run-record.now"
+    current.mkdir()
+    (current / "base.pending.json").write_text(info("dev"), encoding="utf-8")
+    env = fake_gh_env(tmp_path, issue_url, [stopped_comment(repository, 7, comment_url)])
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "adopt",
+            "--session",
+            str(current),
+            "--repo",
+            repository,
+            "--issue",
+            "7",
+            "--state-root",
+            str(state_root),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 1, completed.stderr
+    assert json.loads(completed.stdout)["state"] == "mismatch"
+    assert not (current / "base.json").exists()
+    assert (current / "base.pending.json").exists()

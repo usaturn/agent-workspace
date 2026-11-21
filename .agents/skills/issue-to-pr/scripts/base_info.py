@@ -1,4 +1,4 @@
-"""issue-to-pr の base を解決・再確認し、作業 branch に結び付ける。
+"""issue-to-pr の base を解決し、前回の run と照合・再確認して作業 branch に結び付ける。
 
 終了コード: 0 = 成功、1 = 想定された停止、2 = 入力の誤り、3 = ツールの失敗。
 成功・想定された停止の結果は stdout に 1 つの JSON で、理由は stderr に出す。
@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -15,7 +16,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Literal, Self, cast, get_args
+from typing import Any, Literal, Self, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -164,6 +165,113 @@ def resolve(checkout: Path, branch: str, source: Source, issue: int, output: Pat
     return info.model_dump()
 
 
+def _matches_record_url(path: Path, url: str) -> bool:
+    try:
+        result: object = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError, UnicodeError, json.JSONDecodeError:
+        return False
+    if not isinstance(result, dict):
+        return False
+    fields = cast(dict[str, object], result)
+    return fields.get("status") in ("posted", "already_posted") and fields.get("url") == url
+
+
+def _matching_sessions(state_root: Path, issue: int, current_session: Path, url: str | None) -> list[Path]:
+    if not url:
+        return []
+    return [
+        candidate
+        for candidate in state_root.glob(f"issue-{issue}-run-record.*")
+        if candidate.is_dir(follow_symlinks=False)
+        and candidate.resolve() != current_session
+        and any(_matches_record_url(result, url) for result in candidate.glob("record/*/result.json"))
+    ]
+
+
+def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[str, object]:
+    # resolve_issue.py が base の入力検査に使うときは、再開検査の依存を読み込まない。
+    spec = importlib.util.spec_from_file_location(
+        "issue_to_pr_resume_check_for_base_info", Path(__file__).resolve().with_name("resume_check.py")
+    )
+    assert spec is not None and spec.loader is not None
+    resume_check: Any = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = resume_check
+    spec.loader.exec_module(resume_check)
+
+    if issue < 1:
+        raise InputError("Issue 番号には正の整数を指定してください")
+    if resume_check.REPOSITORY.fullmatch(repository) is None:
+        raise InputError("--repo は OWNER/NAME の形で指定してください")
+    pending = session / "base.pending.json"
+    adopted = session / "base.json"
+    if adopted.exists(follow_symlinks=False):
+        raise InputError(f"出力先は既にあります: {adopted}")
+    info = load_base_info(pending)
+    current = info.model_dump()
+
+    def unknown(reason: str, previous: dict[str, str] | None = None) -> Stop:
+        recovery = (
+            "再開するには、実行記録の URL と result.json で前回の run の session を特定し、"
+            "人が確かめた base をその session に base.json の形式で保存してから adopt をやり直してください。"
+        )
+        return Stop("unknown", f"{reason}。{recovery}", current=current, previous=previous)
+
+    try:
+        records = resume_check.read_record_entries(repository, issue)
+    except resume_check.Failure as exc:
+        raise ToolError(str(exc)) from exc
+    if records.unreadable:
+        raise unknown("信頼できる作者の実行記録を読めません")
+
+    entries: list[tuple[Any, str | None]] = records.entries
+    entries.sort(key=lambda entry: entry[0].ended_at, reverse=True)
+    current_session = session.resolve()
+    previous: dict[str, str] | None = None
+    for index, (record, url) in enumerate(entries):
+        if index + 1 < len(entries) and record.ended_at == entries[index + 1][0].ended_at:
+            raise unknown("照合対象の実行記録の ended_at が同着です")
+        if record.outcome != "stopped":
+            if index == 0:
+                break
+            raise unknown("base の照合で停止した run より前に stopped でない実行記録があります")
+        candidates = _matching_sessions(state_root, issue, current_session, url)
+        if len(candidates) != 1:
+            raise unknown(f"実行記録 ({url or 'URL 不明'}) に対応する session を 1 つに特定できません")
+        candidate = candidates[0]
+        saved_path = candidate / "base.json"
+        if saved_path.exists(follow_symlinks=False):
+            try:
+                saved = load_base_info(saved_path)
+            except InputError, ValidationError:
+                raise unknown(f"前回の base の情報を読めません: {saved_path}") from None
+            previous = {"remote": saved.remote, "branch": saved.branch, "source": "recorded"}
+        elif (candidate / "base.pending.json").exists(follow_symlinks=False):
+            # 照合で停止した run は base を採用していないため、次に古い記録を見る。
+            continue
+        else:
+            previous = {"remote": "origin", "branch": "main", "source": "legacy"}
+        break
+    else:
+        if entries:
+            raise unknown("照合で停止した run より前の実行記録がありません")
+
+    if previous is not None and (previous["remote"], previous["branch"]) != (info.remote, info.branch):
+        if previous["source"] == "legacy":
+            raise unknown("base の記録がない旧 run は origin/main 以外で再開できません", previous)
+        raise Stop(
+            "mismatch",
+            f"前回の base ({previous['remote']}/{previous['branch']}) は"
+            f"指定された base ({info.remote}/{info.branch}) と異なります",
+            current=current,
+            previous=previous,
+        )
+
+    if adopted.exists(follow_symlinks=False):
+        raise InputError(f"出力先は既にあります: {adopted}")
+    os.rename(pending, adopted)
+    return {"state": "first" if previous is None else "match", "current": current, "previous": previous, "reasons": []}
+
+
 def check(checkout: Path, info: BaseInfo) -> dict[str, object]:
     tip = _remote_tip(checkout, info.ref)
     if tip is None:
@@ -259,6 +367,12 @@ def _parse_args() -> argparse.Namespace:
     resolve_parser.add_argument("--issue", type=int, required=True)
     resolve_parser.add_argument("--output", type=Path, required=True)
 
+    adopt_parser = commands.add_parser("adopt", help="前回の run の base と照合して採用する")
+    adopt_parser.add_argument("--session", type=Path, required=True)
+    adopt_parser.add_argument("--repo", required=True, metavar="OWNER/NAME")
+    adopt_parser.add_argument("--issue", type=int, required=True)
+    adopt_parser.add_argument("--state-root", type=Path, required=True)
+
     check_parser = commands.add_parser("check", help="記録した base と origin の現在の tip を比べる")
     worktree_parser = commands.add_parser("worktree", help="記録した SHA から作業 worktree を作る")
     bind_parser = commands.add_parser("bind", help="作業 branch と base の結び付けを作成・照合・更新する")
@@ -276,6 +390,8 @@ def _parse_args() -> argparse.Namespace:
 def _run(args: argparse.Namespace) -> dict[str, object]:
     if args.command == "resolve":
         return resolve(args.checkout, args.branch, args.source, args.issue, args.output)
+    if args.command == "adopt":
+        return adopt(args.session, args.repo, args.issue, args.state_root)
     info = load_base_info(args.base_info)
     if args.command == "check":
         return check(args.checkout, info)
