@@ -15,7 +15,7 @@ import tempfile
 import time
 import tomllib
 from collections import Counter
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,8 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tools.workspace import WorkspaceError, load_registry, which  # noqa: E402
-from tools.workspace.git import main_worktree  # noqa: E402
+from tools.workspace import Entry, Registry, WorkspaceError, load_registry, which  # noqa: E402
+from tools.workspace.git import main_worktree, origin_url, repo_from_url, toplevel  # noqa: E402
 from tools.workspace.registry import NAME_PATTERN, ProjectSection, parse_registry  # noqa: E402
 
 
@@ -106,8 +106,10 @@ class RegisterState(BaseModel):
     verify_comment: str | None = None
     merged: str | None = None
     main_head: str | None = None
+    origin_main: str | None = None
     prepared: str | None = None
     checks: dict[str, object] | None = None
+    warnings: list[str] = Field(default_factory=list[str])
     completed_at: str | None = None
 
 
@@ -306,7 +308,7 @@ def git(cwd: Path, *args: str, stage: str, env: Mapping[str, str] | None = None)
 
 
 def _load_source(
-    work_dir: Path, project_name: str | None, release: bool, gh: GhRunner
+    work_dir: Path, project_name: str | None, release: bool, gh: GhRunner | None
 ) -> tuple[Inputs, int, str, str]:
     try:
         source = create_repo.load_state(work_dir)
@@ -326,13 +328,14 @@ def _load_source(
     repo = f"usaturn/{source.inputs.name}"
     if html_url.casefold() != f"https://github.com/{repo}".casefold():
         raise Rejected("repo-create の記録のリポジトリ名と URL が一致しません")
-    try:
-        create_repo.confirm_target(source, gh, stage="check")
-    except create_repo.StageFailed as exc:
-        raise StageFailed("check", str(exc)) from exc
-    permissions = _object(api(gh, "check", f"repos/{repo}/actions/permissions"))
-    if permissions.get("enabled") is not False:
-        raise StageFailed("check", "新しいリポジトリの Actions が無効ではありません")
+    if gh is not None:
+        try:
+            create_repo.confirm_target(source, gh, stage="check")
+        except create_repo.StageFailed as exc:
+            raise StageFailed("check", str(exc)) from exc
+        permissions = _object(api(gh, "check", f"repos/{repo}/actions/permissions"))
+        if permissions.get("enabled") is not False:
+            raise StageFailed("check", "新しいリポジトリの Actions が無効ではありません")
     return (
         Inputs(
             name=name,
@@ -896,8 +899,8 @@ def _is_ancestor(path: Path, ancestor: str, head: str, *, stage: str) -> bool:
     return result.returncode == 0
 
 
-def _fetch_main(path: Path, *, stage: str) -> str:
-    git(path, "fetch", "--no-tags", "origin", "main", stage=stage)
+def _fetch_main(path: Path, *, stage: str, env: Mapping[str, str] | None = None) -> str:
+    git(path, "fetch", "--no-tags", "origin", "main", stage=stage, env=env)
     main = git(path, "rev-parse", "--verify", ORIGIN_MAIN, stage=stage).strip()
     if not SHA.fullmatch(main):
         raise StageFailed(stage, "origin/main の SHA が不正です")
@@ -1171,14 +1174,274 @@ def _check_synced_content(path: Path, state: RegisterState, previous_base: str, 
         raise StageFailed(stage, "取り込みで秘密検査済みの登録内容が変わりました")
 
 
-def _merge_result(work_dir: Path, state: RegisterState) -> tuple[int, dict[str, object]]:
-    assert state.pr is not None and state.merged is not None
+def _warn(state: RegisterState, message: str) -> None:
+    if message not in state.warnings:
+        state.warnings.append(message)
+
+
+def _update_main(root: Path, state: RegisterState) -> None:
+    stage = "update-main"
+    merged = state.merged
+    if merged is None or not SHA.fullmatch(merged):
+        raise StageFailed(stage, "マージ済み SHA の記録が不正です")
+    repo = repo_from_url(origin_url(root))
+    if main_worktree(root) != root or toplevel(root) != root or not _same_repo(repo, state.workspace_repo):
+        raise StageFailed(stage, "更新先が記録したワークスペースの main worktree ではありません")
+
+    head = git(root, "rev-parse", "HEAD", stage=stage).strip()
+    origin_main = state.origin_main
+    # 更新が済んでいれば checkout は繰り返さないが、再開時も実際の HEAD と対象ファイルを照合する。
+    if head != state.main_head or origin_main != head:
+        origin_main = _fetch_main(root, stage=stage)
+        if not _is_ancestor(root, merged, origin_main, stage=stage):
+            raise StageFailed(stage, f"origin/main {origin_main} にマージ済み SHA {merged} が含まれていません")
+        if head != origin_main:
+            before = git(root, "status", "--short", stage=stage)
+            result = _git_result(root, "checkout", "--no-recurse-submodules", "--detach", ORIGIN_MAIN)
+            after_head = git(root, "rev-parse", "HEAD", stage=stage).strip()
+            if result.returncode:
+                after_status = git(root, "status", "--short", stage=stage)
+                if after_head != head or after_status != before:
+                    change = "HEAD または作業ツリーの状態が変わりました"
+                else:
+                    change = "HEAD と git status の結果は変わっていません"
+                paths = [
+                    line.strip()
+                    for line in result.stderr.decode("utf-8", errors="replace").splitlines()
+                    if line.startswith("\t")
+                ]
+                conflicts = "\n衝突パス:\n" + "\n".join(paths) if paths else ""
+                raise StageFailed(
+                    stage, f"checkout に失敗しました（終了コード {result.returncode}）。{change}{conflicts}"
+                )
+            head = after_head
+        if head != origin_main:
+            raise StageFailed(stage, "更新後の HEAD が fetch した origin/main と一致しません")
+    if not _is_ancestor(root, merged, head, stage=stage):
+        raise StageFailed(stage, f"更新後の HEAD {head} にマージ済み SHA {merged} が含まれていません")
+    if git(root, "status", "--porcelain", "--", REGISTRY_PATH, _rules_path(state.inputs), stage=stage):
+        raise StageFailed(stage, "main worktree の一覧または規則ファイルに未コミットの変更があります")
+    if (root / REGISTRY_PATH).is_symlink():
+        raise StageFailed(stage, "main worktree の一覧にシンボリックリンクは使えません")
+    pending = git(root, "status", "--short", stage=stage).rstrip()
+    if pending:
+        _warn(state, f"main worktree に引き継いだ未コミットの変更があります:\n{pending}")
+    state.main_head = head
+    state.origin_main = origin_main
+
+
+def _workspace_command(root: Path, stage: str, command: str, target: str) -> object:
+    # cwd と一覧は main worktree、Python のコードは helper の checkout を使う。
+    env = credential_env(os.environ)
+    env.update(PYTHONPATH=str(ROOT), PYTHONSAFEPATH="1")
+    result = subprocess.run(
+        [sys.executable, "-m", "tools.workspace", "--registry", str(root / REGISTRY_PATH), command, target],
+        cwd=root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=1800,
+    )
+    if result.returncode:
+        raise StageFailed(stage, f"workspace {command} {target} が失敗しました（終了コード {result.returncode}）")
+    try:
+        return json.loads(result.stdout)
+    except ValueError as exc:
+        raise StageFailed(stage, f"workspace {command} の出力を JSON として読めません") from exc
+
+
+def _prepare(root: Path, clone: Path, inputs: Inputs) -> None:
+    stage = "prepare"
+    # マージ後に main がさらに進んでいた場合も、別の clone や setup には進まない。
+    entry = load_registry(root / REGISTRY_PATH).find_name(inputs.name)
+    if (
+        entry is None
+        or entry.kind != "project"
+        or entry.repo != inputs.repo
+        or entry.path != clone
+        or entry.setup
+        or entry.upstream is not None
+    ):
+        raise StageFailed(stage, "準備する登録先・clone のパス・setup または upstream が予定と一致しません")
+    payload = _workspace_command(root, stage, "prepare", inputs.name)
+    items = cast("list[object]", payload) if isinstance(payload, list) else []
+    outcome = _object(items[0]) if len(items) == 1 else {}
+    if outcome.get("name") != inputs.name or outcome.get("path") != str(clone):
+        raise StageFailed(stage, "prepare の結果が予定した登録先の 1 件と一致しません")
+    if outcome.get("state") not in ("cloned", "present"):
+        raise StageFailed(stage, "prepare の結果が cloned または present ではありません")
+
+
+def _same_repo(value: object, expected: str) -> bool:
+    return isinstance(value, str) and value.casefold() == expected.casefold()
+
+
+def _connect(root: Path, clone: Path, state: RegisterState, checks: dict[str, object]) -> None:
+    stage = "connect"
+    inputs = state.inputs
+    registry_path = root / REGISTRY_PATH
+
+    def record(key: str, cwd: Path, **details: object) -> None:
+        checks[key] = {"cwd": str(cwd), "registry": str(registry_path), **details}
+
+    shown = _object(_workspace_command(root, stage, "show", inputs.name))
+    rules = root / _rules_path(inputs)
+    if (
+        shown.get("kind") != "project"
+        or shown.get("name") != inputs.name
+        or shown.get("repo") != inputs.repo
+        or shown.get("path") != str(clone)
+        or shown.get("verify") != inputs.verify
+        or shown.get("ci_required") is not False
+        or shown.get("release") is not inputs.release
+        or shown.get("auto_prepare") is not False
+        or shown.get("cloned") is not True
+        or shown.get("rules") != str(rules)
+        or not rules.is_file()
+    ):
+        raise StageFailed(stage, "show の結果が予定した登録先と一致しないか、規則ファイルがありません")
+    record("show", root, result=shown)
+
+    def check_which(key: str, checkout: Path, *, verify: bool = False) -> None:
+        located = _object(_workspace_command(root, stage, "which", str(checkout)))
+        if (
+            not _same_repo(located.get("repo"), inputs.repo)
+            or located.get("checkout") != str(checkout)
+            or (verify and located.get("verify") != inputs.verify)
+        ):
+            raise StageFailed(stage, f"which の結果が予定した登録先または作業場所と一致しません: {checkout}")
+        record(key, root, result=located)
+
+    if clone.resolve() != clone:
+        raise StageFailed(stage, f"clone のパスにシンボリックリンクは使えません: {clone}")
+    check_which("which_clone", clone)
+    registry = load_registry(registry_path)
+    resolver = _load_module("resolve_issue", ROOT / ".agents/skills/issue-to-pr/scripts/resolve_issue.py")
+    resolve_target = cast("Callable[[str, Registry, Path], tuple[Entry, int]]", resolver.resolve_target)
+
+    def check_issue(key: str, cwd: Path, argument: str) -> None:
+        try:
+            entry, number = resolve_target(argument, registry, cwd)
+        except ValueError as exc:
+            raise StageFailed(stage, f"Issue の参照を解決できません: {argument}（{cwd}）") from exc
+        if not _same_repo(entry.repo, inputs.repo) or number != 1:
+            raise StageFailed(stage, f"Issue の参照が予定した登録先または番号と一致しません: {argument}（{cwd}）")
+        record(key, cwd, argument=argument, repo=entry.repo, number=number)
+
+    check_issue("issue_name", root, f"{inputs.name}#1")
+    check_issue("issue_repo", root, f"{inputs.repo}#1")
+    check_issue("issue_url", root, f"https://github.com/{inputs.repo}/issues/1")
+    check_issue("issue_clone", clone, "#1")
+
+    _fetch_main(clone, stage=stage, env=credential_env(os.environ))
+    parent = root / ".claude/worktrees"
+    if parent.resolve() != parent:
+        raise StageFailed(stage, "確認用 worktree の親パスにシンボリックリンクは使えません")
+    parent.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(prefix=f"{inputs.name}-register-check-", dir=parent))
+    added = False
+    try:
+        git(clone, "worktree", "add", "--detach", str(path), ORIGIN_MAIN, stage=stage)
+        added = True
+        check_which("which_worktree", path, verify=True)
+        check_issue("issue_worktree", path, "#1")
+        if inputs.verify.startswith("./"):
+            executable = (path / shlex.split(inputs.verify)[0]).resolve()
+            if not executable.is_relative_to(path) or not executable.is_file() or not os.access(executable, os.X_OK):
+                raise StageFailed(stage, "verify の先頭のファイルが確認用 worktree 内にないか、実行できません")
+        record("verify", path, command=inputs.verify, executed=False)
+    finally:
+        if added or path.exists():
+            try:
+                git(clone, "worktree", "remove", str(path), stage=stage)
+            except StageFailed:
+                _warn(state, f"確認用 worktree を外せませんでした: {path}")
+
+
+def _complete_result(work_dir: Path, state: RegisterState) -> tuple[int, dict[str, object]]:
+    if None in (state.pr, state.merged, state.main_head, state.prepared, state.checks):
+        raise StageFailed("complete", "登録の完了に必要な記録がありません")
+    assert state.pr is not None
     return 0, {
-        "status": "merged",
+        "status": "completed",
+        "repo": state.inputs.repo,
+        "name": state.inputs.name,
         "pr_url": state.pr.url,
+        "main_head": state.main_head,
         "merged": state.merged,
+        "clone": state.prepared,
+        "checks": state.checks,
+        "verify_command": state.inputs.verify,
+        "verify_cwd": state.prepared,
+        "registration_worktree": state.worktree,
         "state": str(work_dir / "register.json"),
+        "warnings": state.warnings,
     }
+
+
+def _after_merge(root: Path, work_dir: Path, state: RegisterState) -> tuple[int, dict[str, object]]:
+    with _stage("update-main"):
+        _update_main(root, state)
+        save_register(work_dir, state)
+    clone = root / "projects" / state.inputs.name
+    with _stage("prepare"):
+        if state.prepared is None:
+            if clone.resolve() != clone:
+                raise StageFailed("prepare", f"clone のパスにシンボリックリンクは使えません: {clone}")
+            _prepare(root, clone, state.inputs)
+            state.prepared = str(clone)
+            save_register(work_dir, state)
+        elif state.prepared != str(clone):
+            raise StageFailed("prepare", "clone のパスが準備の記録と一致しません")
+    with _stage("connect"):
+        checks: dict[str, object] = {}
+        state.checks = checks
+        try:
+            _connect(root, clone, state, checks)
+        finally:
+            save_register(work_dir, state)
+    with _stage("complete"):
+        result = _complete_result(work_dir, state)
+        state.completed_at = datetime.now(UTC).isoformat()
+        save_register(work_dir, state)
+        return result
+
+
+def _merge_registration(
+    root: Path, work_dir: Path, state: RegisterState, runner: GhRunner, html_url: str, source_head: str, *, new: bool
+) -> None:
+    if state.pr is not None:
+        with _stage("merge"):
+            pull = _read_pull(runner, state)
+            if _check_pr_target(state, pull):
+                _record_merge(root, work_dir, state, runner, pull)
+                return
+    with _stage("prepare-branch"):
+        _prepare_branch(root, work_dir, state, new=new)
+    with _stage("commit"):
+        if not state.heads:
+            _commit(root, work_dir, state, html_url)
+        _validate_diff(state)
+    with _stage("scan"):
+        _scan(work_dir, state)
+    with _stage("verify"):
+        record = verify(root, work_dir, state)
+    if state.pr is not None:
+        with _stage("merge"):
+            pull = _read_pull(runner, state)
+            if _check_pr_target(state, pull):
+                _record_merge(root, work_dir, state, runner, pull)
+                return
+        _require_passed(record)
+    with _stage("push"):
+        push(work_dir, state)
+    if state.pr is None:
+        with _stage("pr"):
+            _publish_pr(work_dir, state, runner, record)
+    _require_passed(record)
+    _integrate(root, work_dir, state, runner, source_head)
 
 
 class _Args(argparse.Namespace):
@@ -1218,70 +1481,47 @@ def execute(
     state: RegisterState | None = None
     try:
         with _stage("check"):
-            inputs, repo_id, html_url, source_head = _load_source(work_dir, args.project_name, args.release, runner)
-            root = (main_worktree(ROOT) if workspace_root is None else workspace_root).resolve()
-            located = which(load_registry(root / REGISTRY_PATH), root)
-            if located.entry.kind != "workspace" or located.checkout != root or main_worktree(root) != root:
-                raise StageFailed("check", "ワークスペースの main worktree を確認できません")
-            branch = BRANCH_PREFIX + inputs.name
-            path = root / ".claude/worktrees" / f"repo-register-{inputs.name}"
-            planned = RegisterState(
-                inputs=inputs,
-                source_state=str(work_dir / "state.json"),
-                repo_id=repo_id,
-                workspace_repo=located.entry.repo,
-                branch=branch,
-                worktree=str(path),
-            )
             state = _load_register(work_dir)
             new = state is None
-            if state is None:
-                state = planned
-            elif any(
-                getattr(state, key) != getattr(planned, key)
-                for key in (
-                    "inputs",
-                    "source_state",
-                    "repo_id",
-                    "workspace_repo",
-                    "branch",
-                    "worktree",
-                )
+            post_merge = state is not None and (state.merged is not None or state.completed_at is not None)
+            inputs, repo_id, html_url, source_head = _load_source(
+                work_dir, args.project_name, args.release, None if post_merge else runner
+            )
+            root = (main_worktree(ROOT) if workspace_root is None else workspace_root).resolve()
+            branch = BRANCH_PREFIX + inputs.name
+            path = root / ".claude/worktrees" / f"repo-register-{inputs.name}"
+            source_state = str(work_dir / "state.json")
+            if state is not None and (
+                state.inputs != inputs
+                or state.source_state != source_state
+                or state.repo_id != repo_id
+                or state.branch != branch
+                or state.worktree != str(path)
             ):
                 raise Rejected("今回の入力または作業場所が登録の記録と一致しません")
-            if not state.heads:
-                _check_open_pulls(runner, state.workspace_repo, state.branch)
-        if state.pr is not None:
-            with _stage("merge"):
-                pull = _read_pull(runner, state)
-                if _check_pr_target(state, pull):
-                    _record_merge(root, work_dir, state, runner, pull)
-                    return _merge_result(work_dir, state)
-        with _stage("prepare-branch"):
-            _prepare_branch(root, work_dir, state, new=new)
-        with _stage("commit"):
-            if not state.heads:
-                _commit(root, work_dir, state, html_url)
-            _validate_diff(state)
-        with _stage("scan"):
-            _scan(work_dir, state)
-        with _stage("verify"):
-            record = verify(root, work_dir, state)
-        if state.pr is not None:
-            with _stage("merge"):
-                pull = _read_pull(runner, state)
-                if _check_pr_target(state, pull):
-                    _record_merge(root, work_dir, state, runner, pull)
-                    return _merge_result(work_dir, state)
-            _require_passed(record)
-        with _stage("push"):
-            push(work_dir, state)
-        if state.pr is None:
-            with _stage("pr"):
-                _publish_pr(work_dir, state, runner, record)
-        _require_passed(record)
-        _integrate(root, work_dir, state, runner, source_head)
-        return _merge_result(work_dir, state)
+            if state is not None and state.completed_at is not None:
+                return _complete_result(work_dir, state)
+            if not post_merge:
+                located = which(load_registry(root / REGISTRY_PATH), root)
+                if located.entry.kind != "workspace" or located.checkout != root or main_worktree(root) != root:
+                    raise StageFailed("check", "ワークスペースの main worktree を確認できません")
+                if state is None:
+                    state = RegisterState(
+                        inputs=inputs,
+                        source_state=source_state,
+                        repo_id=repo_id,
+                        workspace_repo=located.entry.repo,
+                        branch=branch,
+                        worktree=str(path),
+                    )
+                elif state.workspace_repo != located.entry.repo:
+                    raise Rejected("今回のワークスペースが登録の記録と一致しません")
+                if not state.heads:
+                    _check_open_pulls(runner, state.workspace_repo, state.branch)
+        assert state is not None
+        if not post_merge:
+            _merge_registration(root, work_dir, state, runner, html_url, source_head, new=new)
+        return _after_merge(root, work_dir, state)
     except Rejected as exc:
         return 2, {"status": "rejected", "reason": str(exc)}
     except StageFailed as exc:
@@ -1296,6 +1536,8 @@ def execute(
         pr_url = exc.pr_url or (state.pr.url if state is not None and state.pr is not None else None)
         if pr_url is not None:
             result["pr_url"] = pr_url
+        if state is not None and state.warnings:
+            result["warnings"] = state.warnings
         return 1, result
 
 
