@@ -1303,7 +1303,11 @@ def _require_incomplete_record(path: Path, run_dir: Path) -> None:
         record = TaskRecord.model_validate_json(path.read_bytes())
     except OSError, ValidationError:
         raise TaskInputError("the existing task record could not be read") from None
-    if record.accept is not None or record.summary.get("verdict") != "incomplete" or record.run_dir != str(run_dir):
+    if (
+        record.accept is not None
+        or record.summary.get("verdict") != "incomplete"
+        or os.path.realpath(record.run_dir) != str(run_dir)
+    ):
         raise TaskInputError("preserve will not overwrite the existing task record")
 
 
@@ -1339,9 +1343,9 @@ def _preserve_observed_attempt(
 
 def preserve(run_dir: Path) -> dict[str, Any]:
     """停止は確かめず、登録・RUN_DIR・pending を残したまま依頼と commit を記録する。"""
-    run_dir = run_dir.absolute()
     if run_dir.is_symlink() or not run_dir.is_dir():
         raise TaskInputError("run directory must be a real directory")
+    run_dir = run_dir.resolve()
     try:
         pending, stamp = _preserve_source(run_dir)
     except TaskInputError:
@@ -1353,15 +1357,16 @@ def preserve(run_dir: Path) -> dict[str, Any]:
         _require_unfinished_run(run_dir)
         _require_incomplete_record(path, run_dir)
         repository = Path(pending.repository)
-        heads = _registered_heads(repository)
+        heads = {os.path.realpath(path): commit for path, commit in _registered_heads(repository).items()}
         incomplete = "the runner did not write task.json"
         retained = [{"path": str(run_dir), "reason": f"{incomplete}; stop not confirmed"}]
         attempts: list[dict[str, Any]] = []
         for request_id, number, attempt in _observed_attempts(run_dir):
             work = attempt / "worktree"
             work_dir = str(work)
-            registered = work_dir in heads
-            commit = heads.get(work_dir)
+            work_realpath = os.path.realpath(work)
+            registered = work_realpath in heads
+            commit = heads.get(work_realpath)
             if registered:
                 ref = (
                     f"refs/agent-attempts/{stamp.run_id}/{request_id}/observed/{attempt.name}/{commit}"

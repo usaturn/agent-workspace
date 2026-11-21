@@ -415,7 +415,7 @@ def test_preserve_keeps_a_running_attempt_registered_and_recorded(fx: Fixture) -
 
         [work] = fx.output.glob("*/attempt-*/worktree")
         commit = git(work, "rev-parse", "HEAD")
-        preserved = mod.preserve(fx.output)
+        preserved = mod.preserve(fx.main / ".." / fx.output.name)
 
         assert str(work) in registered(fx.main)
         assert fx.output.is_dir()
