@@ -6,15 +6,17 @@
 
 開発するリポジトリ（アプリ本体の `usaturn/maatlog` など）は `projects.toml` に登録し、
 `projects/<name>/` に通常の clone として置く（`projects/` は gitignore）。
-`install_beforehand.bash` は最後の手順で、一覧の各プロジェクトを clone し、clone の
+`install_beforehand.bash` の `prepare` は、一覧の各プロジェクトを clone し、clone の
 root で `setup`（MaatLog では、clone の locked な依存を使った Playwright の導入）を実行する。
+その後、コンテナの作成時だけ `install-resoloop-toolchain.bash` で ResoLoop の開発ツールを導入し、
+続いてサインイン済みなら agy の superpowers プラグインを導入する。
 登録された clone を通常の開発作業ツリーにはしない（作業は clone から作った worktree で行う）。
 
 `postCreateCommand` は `/bin/bash .devcontainer/install_beforehand.bash --after-create` である。
 `--after-create` はコンテナの作成直後だけの片付け（下の
-「コンテナの作り直しで本体が消えた `/tmp` の worktree の登録（#1087）」を参照）を
-有効にする引数で、`install_beforehand.bash` はこれだけを受け付ける。手で
-`install_beforehand.bash` を再実行するときは付けない。
+「コンテナの作り直しで本体が消えた `/tmp` の worktree の登録（#1087）」を参照）と、
+ResoLoop の開発ツールの導入を有効にする。`install_beforehand.bash` が受け付ける引数は
+これだけで、手で再実行するときは付けない。
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
@@ -461,9 +463,12 @@ uv の仕様は [Python versions](https://docs.astral.sh/uv/concepts/python-vers
 
 ## プロジェクトの準備（`prepare`）
 
-`install_beforehand.bash` の最後の手順「Preparing the projects (clone and setup)」は、
+`install_beforehand.bash` の「Preparing the projects (clone and setup)」は、
 `uv run --project tools/devenv --locked python -m tools.workspace prepare` を実行する。
-一覧（`projects.toml`）の各プロジェクトについて、次のように扱う。
+その後、コンテナの作成時だけ ResoLoop の開発ツールを導入する。続く agy のステップでは、
+サインイン済みなら superpowers プラグインを導入する。
+
+`prepare` は一覧（`projects.toml`）の各プロジェクトを次のように扱う。
 
 - `path`（既定は `projects/<name>`）が無い、または空のディレクトリなら、
   `https://github.com/<repo>.git` を clone し、`origin/HEAD` の detached HEAD にして
@@ -480,6 +485,86 @@ ERROR で止まる。結果は標準出力の JSON（`name`・`path`・`state`�
 （`... prepare maatlog`）。
 
 スクリプト側には force / reset / clean の経路を用意しない。
+
+## ResoLoop の開発ツール（#1184）
+
+Dev Container に次のツールを入れる。
+
+- **.NET SDK**: `ghcr.io/devcontainers/features/dotnet:2` が、`10.0.2xx` の最新、
+  `10.0` 系の最新の順に入れる。前者は上流の `global.json`（`10.0.201`、
+  `rollForward: latestPatch`）が指定する feature band に合わせるため、後者は
+  global tool に最新の 10.0 ランタイムを使うためである。
+  `/usr/bin/dotnet` は `/usr/share/dotnet/dotnet` へのシンボリックリンクである。
+- **Blender**: Ubuntu の apt から `blender`、`python3-numpy`、`libegl1`、`libgl1` を入れる。
+  Blender の実行ファイルは `/usr/bin/blender` にある。
+- **ResoLoop CLI**: NuGet の `ResoLoop` 0.2.0 を .NET の global tool として入れる。
+  `/usr/local/bin/resoloop` は `~/.dotnet/tools/resoloop` を指す。
+- **Flux-SDK**: NuGet の `Papaltine.FluxSDK` 1.9.0 を .NET の global tool として入れる。
+  `/usr/local/bin/flux-sdk` は `~/.dotnet/tools/flux-sdk` を指す。
+
+このツール一式の起動に必要な環境変数は `HOME` と `PATH` だけで、agent runner の `env` は
+変えない。.NET は既定の `/usr/share/dotnet` にあるので `DOTNET_ROOT` は渡さなくてよい。
+`/usr/local/bin` と `/usr/bin` はイメージの `PATH` に含まれる。
+ResoLoop が読む次の変数も、この導入手順では設定しない。
+
+- `RESONITE_MANAGED_DATA_PATH`、`RESOLOOP_TEXTURE_TRANSFER`、`RESOLOOP_SCREENSHOTS_DIR`、
+  `RESONITE_LINK_URL`、`RESONITE_LOG_PATH` は `host-assets` と `net-probe` が扱う。
+- `RESOLOOP_BLENDER_EXECUTABLE`、`RESOLOOP_FLUX_EXECUTABLE`、`RESOLOOP_FLUX_DEPLOYER` は、
+  必要なツールが `PATH` 上にあるため設定不要である。
+
+### 導入に失敗したとき
+
+.NET SDK はイメージの作成時に feature で入れる。この feature が失敗すると、
+Dev Container の作成自体が止まる。
+
+残りのツールは `install_beforehand.bash` の
+「Installing the ResoLoop toolchain (Blender / ResoLoop CLI / Flux-SDK)」で入れる。
+自動で入るのは `--after-create` が付くコンテナの作成時だけである。
+`install_beforehand.bash` を手で再実行しても導入しない。
+
+このステップが失敗しても、作成時の `prepare` はすでに完了している。`WARN` を出して
+後続の agy のステップに進み、最後に `ERROR` を出して非 0 で終了する。
+失敗したツールと理由は、先に出る `[resoloop-toolchain]` の `FAILED` 行で確認できる。
+
+Blender の導入が失敗し、`dpkg --audit` が未完了のパッケージを報告する場合は、
+`sudo dpkg --configure -a` の後に `sudo apt-get -f install` を実行して直す。
+未完了の処理が残ったままだと、同じコンテナで後から手で `prepare` を実行する際に、
+MaatLog の `playwright install --with-deps` が使う apt も失敗しうる。
+
+導入をやり直すには、利用者が bwrap の sandbox の外の端末で、ワークスペースの root から
+次を実行する。スクリプトが apt・dpkg の操作とシンボリックリンクの作成に `sudo` を使うので、
+コマンド自体には `sudo` を付けない。
+
+```bash
+bash .devcontainer/install-resoloop-toolchain.bash
+```
+
+導入モードで再実行すると、ソースからビルドした版に入れ替えていた場合も、
+global tool は固定の公開版（ResoLoop 0.2.0、Flux-SDK 1.9.0）に戻る。
+
+### 確認と更新
+
+導入せずに確認するには `--check` を使う。agent runner の担当に渡す環境と同様に、
+`HOME` と `PATH` だけでも動くことを 2 行目で確かめられる。どちらにも `sudo` を付けない。
+
+```bash
+bash .devcontainer/install-resoloop-toolchain.bash --check
+env -i HOME="$HOME" PATH="$PATH" bash .devcontainer/install-resoloop-toolchain.bash --check
+```
+
+結果はツールごとの `OK` または `FAILED` 行に出る。`--check` では ResoLoop の版が
+公開版と異なるだけなら `WARN` にとどめる。別の `resoloop` や `flux-sdk` が
+`PATH` の先にある場合も `WARN` を出す。
+
+- ResoLoop を更新するときは、更新先の `FluxCompatibility.SupportedSeries` を確認し、
+  `install-resoloop-toolchain.bash` の ResoLoop と Flux-SDK の版を合わせる。
+- 上流の `global.json` の feature band が変わったら、`devcontainer.json` の dotnet feature の
+  `version`（現在は `10.0.2xx`）を合わせる。`additionalVersions` の `10.0` は
+  10.0 系の最新版を追加するための値なので変えない。
+- apt で必要な版の Blender を入れられなくなったら、公式の tarball への切り替えを検討する。
+
+#1184 より前に作ったコンテナには、Dev Containers: Rebuild Container で導入する。
+.NET SDK は feature で入れるため、スクリプトの再実行だけでは入らない。
 
 ## 旧 `public/` の撤去（段階 2、#628）
 
