@@ -350,6 +350,36 @@ stdout/stderr・返す payload/identity から redact する。
 - 後処理には ``MAX_DEPTH`` を付ける（後処理の節を参照）。
 - 担当のプロセスが自分で変数を外す・書き換えることは防がない（sandbox ではない）。
 
+中断後の停止確認
+----------------
+
+``run_workflow`` は出力先を作った直後、worktree 作成や担当の CLI を起動する前に
+``runner.json`` を書く。中身は ``{"schema_version": 1, "run_id": ..., "owner": {...}}``。
+``owner`` は、runner を呼んだプロセスの ``boot_id``、``pid_namespace``、``pid``、
+``starttime``（``/proc/<pid>/stat`` の 22 番目の項目）を持つ。既存の記録は上書きせず、
+書けなければ ``RunnerError("output_io")`` を送出し、試行を起動しない。
+
+``git worktree add`` と担当の CLI には ``AGENT_RUNNER_RUNS`` を渡す。引き継ぐ値が空か未設定なら
+自分の run ID だけを設定し、入れ子の run では引き継いだ値の後ろに ``:`` と自分の run ID を足す。
+adapter の ``LaunchSpec.env`` ではこの値を上書きできない。親を失った子や孫も、
+この値を引き継いでいれば元の run のプロセスとして見つけられる。
+
+``tools.agent_runner.liveness.check_stopped`` は、まず ``runner.json`` を読み、無ければ
+呼び出し側が記録した ``owner`` を使う。出力先がディレクトリでないかシンボリックリンクの場合、
+刻印を読めない場合、両方の刻印が食い違うかどちらも無い場合は ``unknown`` を返す。
+起動時の ``boot_id`` が変わっていれば ``stopped``（``boot_changed``）、同じ起動でも PID 名前空間が
+違えば ``unknown`` を返す。PID と ``starttime`` が一致する持ち主がまだ生きていれば ``running``。
+持ち主が止まり、``runner.json`` が無ければ、子を起動した記録がないときは ``stopped``
+（``not_launched``）、起動した記録がある（``launched=True``）ときは ``unknown`` を返す。
+
+持ち主が止まっても ``runner.json`` がある場合は、``/proc`` で run ID が完全一致する
+目印を探す。生きているプロセスが見つかれば ``running``、見つからず、実ユーザ ID が自分と
+同じプロセスの環境を読めなければ ``unknown``、該当するプロセスがいなければ ``stopped``
+（``no_live_process``）を返す。ゾンビや終了済みのプロセス（状態 ``Z``・``X``）は生きているものとして
+数えない。この確認はプロセスにシグナルを送らず、経過時間も停止の根拠にしない。
+sandbox ではないため、環境変数を消して二重に fork した子孫や、ほかの PID 名前空間の
+担当の停止は確認できない。
+
 後処理
 ------
 
