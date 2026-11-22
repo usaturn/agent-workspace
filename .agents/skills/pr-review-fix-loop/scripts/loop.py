@@ -126,7 +126,7 @@ _PLACEHOLDER = re.compile(r"<[^<>]*>")
 # recover が求める確認の事実（LoopError.requires_input）
 CONFIRM_STOPPED = {
     "--operator-confirmed-stopped": (
-        "runner とレビュアーのプロセスが残っていないことを確かめた事実（例: 確かめたコマンドと結果）"
+        "runner・レビュアー・修復・後処理の該当プロセスが残っていないことを確かめた事実（例: コマンドと結果）"
     )
 }
 
@@ -458,6 +458,7 @@ class RerunPart(StrictModel):
     batch: BatchInfo | None = None
     after_run_started: bool = False
     after_run: list[dict[str, Any]] | None = None
+    after_run_attempts: list[list[dict[str, Any]]] = Field(default_factory=list[list[dict[str, Any]]])
     cleanup: CleanupInfo | None = None
 
 
@@ -471,6 +472,7 @@ class ReviewPart(StrictModel):
     batch: BatchInfo | None = None
     after_run_started: bool = False
     after_run: list[dict[str, Any]] | None = None
+    after_run_attempts: list[list[dict[str, Any]]] = Field(default_factory=list[list[dict[str, Any]]])
     reviewers: list[ReviewerEntry] = Field(default_factory=list[ReviewerEntry])
     reused: list[ReusedReview] = Field(default_factory=list[ReusedReview])
     # cycle_begin 時点の写し。レビュアーが置き換えた後も更新しない。
@@ -1752,7 +1754,7 @@ def _read_batch(path: Path) -> BatchResult | None:
     if not path.is_file() or path.is_symlink():
         return None
     try:
-        return BatchResult.model_validate_json(path.read_text(encoding="utf-8"))
+        return BatchResult.model_validate_json(path.read_bytes())
     except OSError, ValidationError:
         return None
 
@@ -1867,11 +1869,30 @@ def cleanup_output(
     return []
 
 
-def audit_resources(run: RunRecord) -> list[str]:
+def _review_output_parts(cycles: Iterable[CycleRecord]) -> Iterable[tuple[Path, ReviewPart | RerunPart]]:
+    for cycle in cycles:
+        for part in (cycle.review, cycle.review.rerun):
+            if part is not None and part.output_dir is not None:
+                yield Path(part.output_dir), part
+
+
+def _after_run_stop_unconfirmed(part: ReviewPart | RerunPart) -> bool:
+    if part.after_run is None:
+        return part.after_run_started
+    return any(report.get("stop_confirmed") is not True for report in part.after_run)
+
+
+def audit_resources(run: RunRecord, cycles: Sequence[CycleRecord] | None = None) -> list[str]:
     """停止を確認できない資源の完全パス。停止を確認できた資源は、ここで回収し直す。"""
+    if cycles is None:
+        cycles = load_cycles(loop_dir(Path(run.review_dir)) / run.run_id)
+    unconfirmed_hooks = {output for output, part in _review_output_parts(cycles) if _after_run_stop_unconfirmed(part)}
     unconfirmed: list[str] = []
     for resource in run.resources:
         if resource.state == "removed":
+            continue
+        if _output_dir(resource) in unconfirmed_hooks:
+            unconfirmed.append(resource.path)
             continue
         if not Path(resource.path).exists():
             if cleanup_output(Path(run.tool_root), resource, None):
@@ -2380,6 +2401,94 @@ def _rejection(
         "history": list(history),
         **extra,
     }
+
+
+def _review_recovery_error(
+    run_dir: Path,
+    run: RunRecord,
+    code: int,
+    stage: str,
+    reason: str,
+    *,
+    target: Mapping[str, Any],
+    errors: Sequence[Mapping[str, Any]] = (),
+    preserved: Sequence[Mapping[str, Any]] = (),
+    history: Sequence[Mapping[str, Any]] = (),
+    retry_after_run: bool = False,
+) -> LoopError:
+    recover_command = command("recover", "--run", str(run_dir))
+    next_operations: list[dict[str, Any]] = [
+        {
+            "operation": recover_command,
+            "when": "該当するプロセスの停止を確かめ、--operator-confirmed-stopped にその事実を渡す",
+            "effect": "資源を回収してこの run を閉じる。同じ run の中では続けない",
+        },
+        {
+            "operation": "start",
+            "when": f"この run を閉じた後、同じ PR ({run.pr.url}) で続ける",
+            "effect": "新しい run を作り、cycle-begin で未照合の成果を検査する",
+        },
+    ]
+    next_command = recover_command
+    if retry_after_run:
+        next_command = command("review", "--run", str(run_dir))
+        next_operations.insert(
+            0,
+            {
+                "operation": next_command,
+                "when": "停止確認済みの既定の attach-runner の失敗で、保存した結果を読める",
+                "effect": "レビュアーを起動せず、後処理だけを 1 回やり直す",
+            },
+        )
+    return LoopError(
+        code,
+        stage,
+        reason,
+        next_command=next_command,
+        requires_input=None if retry_after_run else CONFIRM_STOPPED,
+        details={
+            "rejection": _rejection(
+                scope="recovery_required",
+                target=target,
+                errors=errors or [{"check": stage, "location": target.get("path", str(run_dir)), "message": reason}],
+                preserved=preserved,
+                next_operations=next_operations,
+                history=history,
+            ),
+        },
+    )
+
+
+def _repair_stop_errors(run_dir: Path, run: RunRecord) -> list[dict[str, Any]]:
+    return [
+        {
+            "check": "interrupted_repair",
+            "location": str(run_dir / "run.json"),
+            "message": "修復を開始した記録はあるが結果が無い",
+            "agent": record.agent,
+            "cycle": record.cycle,
+            "revision": record.tool_commit,
+            "repair": record.repair,
+            "started_at": record.started_at,
+        }
+        for record in run.repairs
+        if record.state == "started"
+    ]
+
+
+def _interrupted_repair_error(run_dir: Path, run: RunRecord) -> LoopError:
+    path = str(run_dir / "run.json")
+    return _review_recovery_error(
+        run_dir,
+        run,
+        3,
+        "interrupted_repair",
+        "結果の無い修復が残っている。修復のコマンドを実行し直さず、"
+        "修復のプロセスが残っていないことを確かめて recover で回収する",
+        target={"kind": "repair", "path": path, "id": run.run_id, "revision": run.tool_commit},
+        errors=_repair_stop_errors(run_dir, run),
+        preserved=[{"kind": "run_record", "path": path}],
+    )
 
 
 def _review_errors(entries: Sequence[ReviewerEntry], not_rerun: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -3323,6 +3432,189 @@ def _require_open_pull_at(run_dir: Path, run: RunRecord, cycle: CycleRecord, git
         )
 
 
+# この argv だけ、同じ観測値の書き直しを避け、異なる値との競合を拒否することを前提にできる。
+_DEFAULT_ATTACH_RUNNER = [
+    "uv",
+    "run",
+    "--project",
+    "tools/devenv",
+    "--locked",
+    "python",
+    ".agents/skills/pr-review/scripts/review_run.py",
+    "attach-runner",
+    "--result",
+    "{result}",
+]
+
+
+def _known_nonconflicting_hook_failure(report: Mapping[str, Any]) -> bool:
+    """競合は終了コード 1 と stdout の JSON で返る。stderr が空・不明なら試さない。"""
+    path = report.get("stderr_path")
+    if report.get("state") != "failed" or not isinstance(path, str):
+        return False
+    log = Path(path)
+    stderr = _read_bytes(log) if log.is_file() and not log.is_symlink() else None
+    if not stderr:
+        return False
+    if report.get("exit_code") == 2:
+        # uv 自身が返す準備エラー。attach-runner の競合とは異なる。
+        return any(line.startswith(b"error: ") for line in stderr.splitlines())
+    # attach_runner 内で I/O 例外が出て終了した場合だけ、同じ終了コードの競合と区別できる。
+    return (
+        report.get("exit_code") == 1
+        and b"Traceback (most recent call last):" in stderr
+        and re.search(rb'(?m)^  File "[^"\r\n]*/review_run_record\.py", line \d+, in attach_runner\r?$', stderr)
+        is not None
+        and stderr.splitlines()[-1].partition(b":")[0]
+        in {b"OSError", b"FileNotFoundError", b"PermissionError", b"BlockingIOError", b"TimeoutError"}
+    )
+
+
+def _after_run_errors(part: ReviewPart | RerunPart, output_dir: Path) -> list[dict[str, Any]]:
+    if part.after_run is None:
+        return [
+            {"check": "after_run", "location": str(output_dir), "message": "後処理を開始した記録はあるが結果が無い"}
+        ]
+    return [
+        {
+            "check": "after_run",
+            "location": report.get("stderr_path") or str(output_dir),
+            "message": "後処理の停止を確認できない"
+            if report.get("stop_confirmed") is not True
+            else "後処理が失敗した",
+            **{
+                key: report.get(key)
+                for key in ("index", "state", "stop_confirmed", "exit_code", "stdout_path", "stderr_path")
+            },
+        }
+        for report in part.after_run
+        if report.get("stop_confirmed") is not True or report.get("state") != "success"
+    ]
+
+
+def _after_run_error(
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    part: ReviewPart | RerunPart,
+    result_path: Path,
+    *,
+    saved: BatchResult | None,
+    may_retry: bool = False,
+) -> LoopError:
+    unconfirmed = _after_run_stop_unconfirmed(part)
+    errors = _after_run_errors(part, result_path.parent)
+    if saved is None:
+        errors.append({"check": "result", "location": str(result_path), "message": "runner の結果を読めない"})
+    if unconfirmed:
+        reason = "後処理の停止・結果を確認できない。出力を保持して recover で回収する"
+    elif may_retry:
+        reason = "レビュー後処理が失敗した。review の再呼び出しで後処理だけを 1 回やり直せる"
+    elif saved is None:
+        reason = f"後処理の後の結果 {result_path} を読めない。再実行しない"
+    else:
+        reason = "レビュー後処理が失敗した。結果とログを保持し、再実行しない"
+    preserved = [{"kind": "runner_output", "path": str(result_path.parent)}]
+    if result_path.is_file():
+        preserved.append({"kind": "result", "path": str(result_path)})
+    history: list[dict[str, Any]] = []
+    for index, reports in enumerate([*part.after_run_attempts, part.after_run or []]):
+        for report in reports:
+            for key in ("stdout_path", "stderr_path"):
+                if isinstance(path := report.get(key), str) and Path(path).is_file():
+                    preserved.append({"kind": "log", "path": path})
+            history.append(
+                {
+                    "signature": f"after_run:{report.get('index')}:{report.get('state')}",
+                    "means": "after_run_retry" if index else "after_run",
+                    "result": report.get("state"),
+                    "at": None,
+                    "stop_confirmed": report.get("stop_confirmed"),
+                    "stdout_path": report.get("stdout_path"),
+                    "stderr_path": report.get("stderr_path"),
+                }
+            )
+    return _review_recovery_error(
+        run_dir,
+        run,
+        7 if unconfirmed else 5,
+        "after_run",
+        reason,
+        target={"kind": "after_run", "path": str(result_path.parent), "id": cycle.cycle, "revision": cycle.head},
+        errors=errors,
+        preserved=preserved,
+        history=history,
+        retry_after_run=may_retry,
+    )
+
+
+def _after_run_retryable(
+    run: RunRecord,
+    part: ReviewPart | RerunPart,
+    commands: list[list[str]],
+    result_path: Path,
+    saved: BatchResult | None,
+) -> bool:
+    reports = part.after_run
+    return (
+        not part.after_run_attempts
+        and commands == [_DEFAULT_ATTACH_RUNNER]
+        and reports is not None
+        and len(reports) == 1
+        # 設定が変更されていたり、実行したコマンドが分からない旧記録だったりする場合は再試行しない。
+        and reports[0].get("default_attach_runner") is True
+        and reports[0].get("stop_confirmed") is True
+        and saved is not None
+        and _stopped(saved)
+        and any(
+            _output_dir(resource) == result_path.parent and resource.state == "created" for resource in run.resources
+        )
+        and _known_nonconflicting_hook_failure(reports[0])
+    )
+
+
+def _review_after_run(
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    part: ReviewPart | RerunPart,
+    commands: list[list[str]],
+    result_path: Path,
+    saved: BatchResult,
+    work: Path,
+    prefix: str,
+) -> BatchResult:
+    retry = _after_run_retryable(run, part, commands, result_path, saved)
+    result: BatchResult | None = saved
+    if part.after_run is None or retry:
+        if part.after_run is not None:
+            part.after_run_attempts.append(part.after_run)
+            part.after_run = None
+        # 再試行の消費と「結果未確認」を同時に保存してから起動する。中断しても重ねて起動しない。
+        part.after_run_started = True
+        save_cycle(run_dir, cycle)
+        reports = run_after_run(commands, result_path=result_path, cwd=Path(run.tool_root), cancel=threading.Event())
+        # 回収前にログを保全する。再試行で元のログを上書きしない。
+        log_prefix = f"{prefix}retry-" if retry else prefix
+        for report in reports:
+            if commands == [_DEFAULT_ATTACH_RUNNER]:
+                report["default_attach_runner"] = True
+            for key in ("stdout_path", "stderr_path"):
+                source = Path(str(report[key]))
+                destination = work / f"{log_prefix}{source.name}"
+                if source.is_file():
+                    shutil.copyfile(source, destination)
+                    report[key] = str(destination)
+        part.after_run = reports
+        save_cycle(run_dir, cycle)
+        # 後処理は result.json を更新しうる。レビュアーの検査には更新後の結果を使う。
+        result = _read_batch(result_path)
+    if result is None or _after_run_errors(part, result_path.parent):
+        may_retry = _after_run_retryable(run, part, commands, result_path, result)
+        raise _after_run_error(run_dir, run, cycle, part, result_path, saved=result, may_retry=may_retry)
+    return result
+
+
 def _review_batch(
     run_dir: Path,
     run: RunRecord,
@@ -3344,15 +3636,21 @@ def _review_batch(
     work = cycle_dir(run_dir, cycle.cycle)
     if part.output_dir is not None:
         output_dir = Path(part.output_dir)
-        batch = _read_batch(output_dir / "result.json")
+        result_path = output_dir / "result.json"
+        batch = _read_batch(result_path)
+        if _after_run_stop_unconfirmed(part) or (part.after_run is not None and batch is None):
+            raise _after_run_error(run_dir, run, cycle, part, result_path, saved=batch)
         if batch is None:
-            raise LoopError(
+            raise _review_recovery_error(
+                run_dir,
+                run,
                 3,
                 "interrupted_review",
                 f"前回のレビューの出力 {output_dir} に結果が無い（中断の跡）。レビュアーを起動し直さない。"
                 "runner とレビュアーのプロセスが残っていないことを確かめてから recover で回収する",
-                next_command=command("recover", "--run", str(run_dir)),
-                requires_input=CONFIRM_STOPPED,
+                target={"kind": "review", "path": str(output_dir), "id": cycle.cycle, "revision": cycle.head},
+                errors=[{"check": "result", "location": str(result_path), "message": "runner の結果を読めない"}],
+                preserved=[{"kind": "runner_output", "path": str(output_dir)}],
             )
     else:
         github = github or GitHub()
@@ -3412,11 +3710,19 @@ def _review_batch(
             )
         except (ConfigError, RunnerError) as error:
             if output_dir.exists():
-                raise LoopError(
+                raise _review_recovery_error(
+                    run_dir,
+                    run,
                     5,
                     "runner",
                     f"runner でレビュアーを起動できない（{type(error).__name__}）。出力 {output_dir} が残っている",
-                    next_command=command("status", "--run", str(run_dir)),
+                    target={
+                        "kind": "runner_output",
+                        "path": str(output_dir),
+                        "id": cycle.cycle,
+                        "revision": cycle.head,
+                    },
+                    preserved=[{"kind": "runner_output", "path": str(output_dir)}],
                 ) from error
             # runner が何も作らずに拒否した（設定・入れ子の起動など）。何も起動していないので、やり直せる状態に戻す
             parent.rmdir()
@@ -3434,39 +3740,13 @@ def _review_batch(
                 next_command=command("review", "--run", str(run_dir)),
             ) from error
         # 親の確定より前に runner の結果を残す。途中で止まっても、再開が同じ親の確定から続ける
-        write_json(output_dir / "result.json", batch)
+        result_path = output_dir / "result.json"
+        write_json(result_path, batch)
     config = load_review_config(run)
     _apply_env_overrides(config, run)
-    if part.after_run is None:
-        if part.after_run_started:
-            raise LoopError(7, "after_run", "前回の後処理の停止・結果が未確認。再実行せず recover で回収する")
-        part.after_run_started = True
-        save_cycle(run_dir, cycle)
-        reports = run_after_run(
-            config.workflows["review"].after_run,
-            result_path=output_dir / "result.json",
-            cwd=Path(run.tool_root),
-            cancel=threading.Event(),
-        )
-        # Keep evidence outside the disposable output before cleanup removes it.
-        for report in reports:
-            for key in ("stdout_path", "stderr_path"):
-                source = Path(str(report[key]))
-                destination = work / f"{prefix}{source.name}"
-                if source.is_file():
-                    shutil.copyfile(source, destination)
-                    report[key] = str(destination)
-        part.after_run = cast(list[dict[str, Any]], reports)
-        save_cycle(run_dir, cycle)
-    if any(report.get("stop_confirmed") is not True for report in part.after_run):
-        raise LoopError(7, "after_run", "後処理の停止を確認できない。出力を保持して recover で回収する")
-    if any(report.get("state") != "success" for report in part.after_run):
-        raise LoopError(5, "after_run", "レビュー後処理が失敗した。結果とログを保持し、再実行しない")
-    # 後処理は result.json を更新しうる。新規・再開とも、保存された結果をレビュアーの検査に使う
-    saved = _read_batch(output_dir / "result.json")
-    if saved is None:
-        raise LoopError(5, "after_run", f"後処理の後の結果 {output_dir / 'result.json'} を読めない。再実行しない")
-    batch = saved
+    batch = _review_after_run(
+        run_dir, run, cycle, part, config.workflows["review"].after_run, result_path, batch, work, prefix
+    )
     agent_runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in config.agents.items()}
     agent_launchers = {name: Path(agent.command[0]).name for name, agent in config.agents.items()}
     agent_envs = {name: agent.env for name, agent in config.agents.items()}
@@ -3610,13 +3890,66 @@ def collect_records(
         return
 
 
-def _review_stop_error(run_dir: Path) -> LoopError:
-    return LoopError(
+def _resource_stop_errors(
+    resources: Iterable[Resource], cycles: Sequence[CycleRecord], *, use_saved_batch: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    parts = dict(_review_output_parts(cycles))
+    errors: list[dict[str, Any]] = []
+    preserved: list[dict[str, str]] = []
+    for resource in resources:
+        output_dir = _output_dir(resource)
+        part = parts.get(output_dir)
+        issues: list[dict[str, Any]] = []
+        if part is not None and _after_run_stop_unconfirmed(part):
+            issues.extend(_after_run_errors(part, output_dir))
+        result_path = (
+            Path(part.batch.result_file)
+            if use_saved_batch and part is not None and part.batch is not None
+            else output_dir / "result.json"
+        )
+        batch = _read_batch(result_path)
+        if batch is None:
+            issues.append({"check": "result", "location": str(result_path), "message": "runner の結果を読めない"})
+        else:
+            issues.extend(
+                {
+                    "check": "stop_confirmed",
+                    "location": str(attempt.work_dir or output_dir),
+                    "message": "レビュアーの試行の停止を確認できない",
+                    "request_id": result.request_id,
+                    "agent": attempt.agent_id,
+                    "state": attempt.state,
+                    "expected": True,
+                    "actual": attempt.stop_confirmed,
+                }
+                for result in batch.results
+                for attempt in result.attempts
+                if not attempt.stop_confirmed
+            )
+        if issues:
+            errors.extend(issues)
+            preserved.append({"kind": "runner_output", "path": resource.path})
+            if result_path.is_file():
+                preserved.append({"kind": "result", "path": str(result_path)})
+    return errors, preserved
+
+
+def _review_stop_error(run_dir: Path, run: RunRecord, cycles: Sequence[CycleRecord]) -> LoopError:
+    errors, preserved = _resource_stop_errors(
+        (item for item in run.resources if item.state != "removed"), cycles, use_saved_batch=True
+    )
+    if repair_errors := _repair_stop_errors(run_dir, run):
+        errors.extend(repair_errors)
+        preserved.append({"kind": "run_record", "path": str(run_dir / "run.json")})
+    return _review_recovery_error(
+        run_dir,
+        run,
         7,
         "resources",
         "全試行の停止を確認できないため、計画へ進まずロックと資源を保持する",
-        next_command=command("recover", "--run", str(run_dir)),
-        requires_input=CONFIRM_STOPPED,
+        target={"kind": "review", "id": run.run_id, "paths": [error["location"] for error in errors]},
+        errors=errors,
+        preserved=preserved,
     )
 
 
@@ -3769,7 +4102,7 @@ def review(
     require_owner(run)
     existing = load_cycles(run_dir)
     if run.state == "held":
-        raise _review_stop_error(run_dir)
+        raise _review_stop_error(run_dir, run, existing)
     if not existing or existing[-1].state != "reviewing" or run.result is not None:
         raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
     cycle = existing[-1]
@@ -3781,14 +4114,7 @@ def review(
         _raise_identity_stop(run_dir, cycle)
     # 修復の結果を保存する前に止まっている。修復を起動し直さず、停止の確認へ渡す
     if _has_started_repair(run):
-        raise LoopError(
-            3,
-            "interrupted_repair",
-            "結果の無い修復が残っている。修復のコマンドを実行し直さず、"
-            "修復のプロセスが残っていないことを確かめて recover で回収する",
-            next_command=command("recover", "--run", str(run_dir)),
-            requires_input=CONFIRM_STOPPED,
-        )
+        raise _interrupted_repair_error(run_dir, run)
     # 修復の提案が残っている間に review を受け付けると、修復より先に再実行を始めたり、
     # 受け付けたレビューがあるのに全員失敗として止めたりする。必ず repair を先に終える
     if cycle.review.repair is not None and cycle.review.repair.state == "pending":
@@ -3831,7 +4157,7 @@ def review(
         if not resuming:
             save_cycle(run_dir, cycle)
         save_run(run_dir, run)
-        raise _review_stop_error(run_dir)
+        raise _review_stop_error(run_dir, run, existing)
 
     entries = part.reviewers
     accepted = [entry for entry in entries if entry.verdict == "accepted"]
@@ -3915,14 +4241,7 @@ def repair(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
     rerun = review_part.rerun
     # 前回の修復が結果を残さずに終わっている。コマンドを実行し直さず、停止の確認へ渡す
     if _has_started_repair(run):
-        raise LoopError(
-            3,
-            "interrupted_repair",
-            "結果の無い修復が残っている。修復のコマンドを実行し直さず、"
-            "修復のプロセスが残っていないことを確かめて recover で回収する",
-            next_command=command("recover", "--run", str(run_dir)),
-            requires_input=CONFIRM_STOPPED,
-        )
+        raise _interrupted_repair_error(run_dir, run)
     # 修復の前から再実行が終わっている記録は矛盾している。終わった再実行の記録を上書きしない
     if rerun is not None and rerun.batch is not None:
         message = "修復の提案が残ったまま、同じサイクルの再実行が終わっている。記録が矛盾している"
@@ -4042,8 +4361,10 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
         if operator_confirmed_stopped is not None
         else None
     )
-    unconfirmed = audit_resources(run)
-    interrupted = _has_started_repair(run)
+    cycles = load_cycles(run_dir)
+    unconfirmed = audit_resources(run, cycles)
+    interrupted_repairs = _repair_stop_errors(run_dir, run)
+    interrupted = bool(interrupted_repairs)
     retained: list[str] = []
     if unconfirmed or interrupted:
         if confirmation is None:
@@ -4053,13 +4374,27 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
                 reasons.append("停止を確認できない資源がある: " + ", ".join(unconfirmed))
             if interrupted:
                 reasons.append("結果の無い修復が残っている")
-            raise LoopError(
+            errors, preserved = _resource_stop_errors(
+                (item for item in run.resources if item.path in unconfirmed), cycles
+            )
+            errors.extend(interrupted_repairs)
+            record_path = str(run_dir / "run.json")
+            if interrupted:
+                preserved.append({"kind": "run_record", "path": record_path})
+            raise _review_recovery_error(
+                run_dir,
+                run,
                 7 if unconfirmed else 3,
                 "resources" if unconfirmed else "interrupted_repair",
-                "。".join(reasons) + "。runner・レビュアー・修復のプロセスが残っていないことを確かめ、"
+                "。".join(reasons) + "。runner・レビュアー・修復・後処理の該当プロセスが残っていないことを確かめ、"
                 "その事実を --operator-confirmed-stopped で渡す",
-                next_command=command("recover", "--run", str(run_dir)),
-                requires_input=CONFIRM_STOPPED,
+                target={
+                    "kind": "recovery",
+                    "id": run.run_id,
+                    "paths": [*unconfirmed, *([record_path] if interrupted else [])],
+                },
+                errors=errors,
+                preserved=preserved,
             )
         for resource in run.resources:
             if resource.path in unconfirmed:
