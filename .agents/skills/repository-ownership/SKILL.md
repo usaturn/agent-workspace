@@ -132,7 +132,7 @@ scan_before_push() (
         printf 'repository-ownership: Gitleaks also reads .gitleaksignore in the scanned tree, which can drop findings; stop before push\n' >&2
         return 1
     fi
-    base_sha="$(scan_base_sha "${2:-origin}" "${3:-main}")" || return 1
+    base_sha="$(scan_base_sha "${2-origin}" "${3-main}")" || return 1
     scanned_sha="$(git rev-parse --verify HEAD)" || return 1
     scan_dir="$(mktemp -d)" || return 1
     trap 'rm -rf -- "${scan_dir:?}"' EXIT
