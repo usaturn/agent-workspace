@@ -52,7 +52,17 @@ readonly PICCG_MODELS_CSV="meta/muse-spark-1.3,meta/muse-spark-1.3-contributor"
 readonly PICCD_DEFAULT_MODEL="deepseek/deepseek-v4.1-flash"
 readonly PICCD_MODELS_CSV="deepseek/deepseek-v4.1-flash"
 
-readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+#
+# Expand a leading ~ or ~/ in PI_CODING_AGENT_DIR to HOME, as Pi does.
+# Without this, a quoted "~/.pi/agent" creates a "~" directory under cwd.
+#
+typeset PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+if [[ "${PI_DIR}" == "~" ]]; then
+    PI_DIR="${HOME}"
+elif [[ "${PI_DIR}" == "~/"* ]]; then
+    PI_DIR="${HOME}/${PI_DIR#'~/'}"
+fi
+readonly PI_DIR
 readonly MODELS_JSON="${PI_DIR}/models.json"
 
 #
