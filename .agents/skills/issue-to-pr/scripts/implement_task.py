@@ -1938,8 +1938,8 @@ def _self_check(command: SelfCommand, work: Path, path: Path, timeout_seconds: f
                 ) as process:
                     try:
                         code = process.wait(timeout=timeout_seconds)
-                    except subprocess.TimeoutExpired:
-                        # uv などが起動した子も止め、次の検証ややり直し中に worktree を変えないようにする。
+                    except BaseException:
+                        # 期限切れや中断時は uv などが起動した子も止め、やり直し中に worktree を変えないようにする。
                         with contextlib.suppress(ProcessLookupError):
                             os.killpg(process.pid, signal.SIGKILL)
                         raise
