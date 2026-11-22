@@ -38,7 +38,7 @@ from tools.agent_runner import (  # noqa: E402
     run_workflow,
 )
 from tools.agent_runner.adapters import Adapter, AdapterContext, load_adapter  # noqa: E402
-from tools.agent_runner.config import validate_config  # noqa: E402
+from tools.agent_runner.config import check_depth, validate_config  # noqa: E402
 from tools.agent_runner.models import Attempt, BatchResult, CheckoutAudit, Receipt, Request, State  # noqa: E402
 from tools.agent_runner.receipts import read_receipt  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
@@ -428,7 +428,9 @@ def dispatch(
     }
     if retry is not None:
         prompt += retry.addition
-        slot = reserve_retry(retry, output_dir)
+        # runner の起動前に判定できる深さのエラーで再依頼の枠を消費しない。
+        check_depth()
+        slot = reserve_retry(retry, output_dir, clock=clock)
         chain = {
             "origin": retry.chain["origin"],
             "origin_id": retry.chain["origin_id"],
@@ -488,7 +490,14 @@ RETRY_NOT_OFFERED = "accept has not offered --retry-of for this run"
 RETRY_ASSIGNMENT_CHANGED = "fix-check assignment, agent definitions or deadline differ from the previous run"
 RETRY_VERIFIED_CHANGED = "verified_file differs from the previous run's input"
 RETRY_OUTPUT_PARENT = "retry output must be a new directory next to the original run"
-RETRY_UNAVAILABLE = "retry already reserved, limit reached, or previous retry stop not confirmed"
+RETRY_LIMIT_REACHED = "retry limit reached for this origin"
+RETRY_NOT_LATEST = "--retry-of must continue from the latest run in the chain"
+RETRY_IN_PROGRESS = "the previous retry is still running; wait for it to stop"
+RETRY_STOP_UNCONFIRMED = "the previous retry's stop could not be confirmed"
+RETRY_ALREADY_RESERVED = "retry already reserved"
+RETRY_RESERVATION_INVALID = "the previous retry reservation is unreadable or inconsistent"
+RETRY_RESERVATION_CREATE_FAILED = "the retry reservation could not be created"
+RETRY_RESERVATION_WRITE_FAILED = "the retry reservation could not be written; the slot remains consumed"
 
 REQUEST_ERRORS = frozenset(
     {
@@ -504,7 +513,14 @@ REQUEST_ERRORS = frozenset(
         RETRY_ASSIGNMENT_CHANGED,
         RETRY_VERIFIED_CHANGED,
         RETRY_OUTPUT_PARENT,
-        RETRY_UNAVAILABLE,
+        RETRY_LIMIT_REACHED,
+        RETRY_NOT_LATEST,
+        RETRY_IN_PROGRESS,
+        RETRY_STOP_UNCONFIRMED,
+        RETRY_ALREADY_RESERVED,
+        RETRY_RESERVATION_INVALID,
+        RETRY_RESERVATION_CREATE_FAILED,
+        RETRY_RESERVATION_WRITE_FAILED,
     }
 )
 
@@ -1186,13 +1202,18 @@ def reservations(origin: Path) -> list[Path]:
     )
 
 
-def retry_history(saved: Mapping[str, Any]) -> list[dict[str, Any]]:
+def retry_history(
+    saved: Mapping[str, Any], *, current: tuple[Path, Mapping[str, Any]] | None = None
+) -> list[dict[str, Any]]:
     origin = origin_path(saved)
     if origin is None:
         return []
 
     def event(path: Path | None, means: str) -> dict[str, Any]:
-        record = (read_object(path / "accept.json") or {}) if path is not None else {}
+        if current is not None and path == current[0]:
+            record = current[1]
+        else:
+            record = (read_object(path / "accept.json") or {}) if path is not None else {}
         return {
             "signature": record.get("signature"),
             "means": means,
@@ -1228,7 +1249,7 @@ def retry_operation(parent: Path, when: str) -> dict[str, str]:
     return operation(
         f"dispatch.py --retry-of {shlex.quote(str(parent))} "
         "--output-dir '<新しい RUN_DIR（起点と同じ親ディレクトリの直下）>'",
-        when,
+        f"{when}。起点で --template・--assign を指定した場合は同じ指定を付ける",
         "原因を伝えて割り当て内で再依頼する",
     )
 
@@ -1251,11 +1272,20 @@ def reservation_for_output(run_dir: Path) -> tuple[Path, list[Path], Path, Path 
 
 def unreadable_record_operations(run_dir: Path) -> list[dict[str, str]]:
     if found := reservation_for_output(run_dir):
-        _, slots, slot, parent = found
-        if parent is None or parent == run_dir or slot != slots[-1] or len(slots) >= 2:
+        origin, slots, slot, parent = found
+        if parent is None or parent == run_dir or slot != slots[-1]:
             return []
+        origin_saved = read_object(origin / "dispatch.json") or {}
+        if origin_saved.get("launcher") != "dispatch" or origin_path(origin_saved) != origin:
+            return []
+        origin_chain = as_object(origin_saved.get("chain")) or {}
+        next_retry_number(origin, origin_chain.get("origin_id"), parent)
         return [
-            retry_operation(parent, "記録の無い回の停止を liveness.check_stopped で確かめた後（予約の回数を引き継ぐ）")
+            retry_operation(
+                parent,
+                "記録の無い回の停止を liveness.check_stopped で確かめ、親の accept が再依頼を提示している場合"
+                "（予約の回数を引き継ぐ）",
+            )
         ]
     return [
         operation(
@@ -1294,7 +1324,7 @@ def next_operations(saved: Mapping[str, Any] | None, run_dir: Path, cause: str) 
     if cause == "dispatch_record" or saved is None:
         try:
             return unreadable_record_operations(run_dir)
-        except OSError:
+        except OSError, ValueError:
             return []
     origin = origin_path(saved)
     if origin is None or saved.get("launcher") != "dispatch":
@@ -1409,12 +1439,11 @@ def retry_source(previous: Path, config: Config) -> RetrySource:
         raise ValueError(INVALID_RETRY_SOURCE)
     accept_record = read_object(previous / "accept.json") or {}
     rejection = as_object(accept_record.get("rejection")) or {}
-    if (
-        accept_record.get("status") != "rejected"
-        or not offered_retry(rejection, previous)
-        or batch.get("state") == "self"
-        or check_stop(batch)
-    ):
+    if accept_record.get("status") != "rejected" or batch.get("state") == "self" or check_stop(batch):
+        raise ValueError(RETRY_NOT_OFFERED)
+    if not offered_retry(rejection, previous):
+        # accept が予約の状況を見て再依頼を提示しなかった場合も、具体的な拒否理由を返す。
+        next_retry_number(origin, origin_id, previous)
         raise ValueError(RETRY_NOT_OFFERED)
     config = select_fix_check(config)
     if fix_check_assignment(config) != assignment:
@@ -1441,31 +1470,53 @@ def check_retry_output(source: RetrySource, output_dir: Path) -> Path:
 
 def next_retry_number(origin: Path, origin_id: object, previous: Path, *, output_dir: Path | None = None) -> int:
     slots = reservations(origin)
-    if not isinstance(origin_id, str) or not origin_id or len(slots) >= 2:
-        raise ValueError(RETRY_UNAVAILABLE)
+    if not isinstance(origin_id, str) or not origin_id:
+        raise ValueError(INVALID_RETRY_SOURCE)
+    if len(slots) >= 2:
+        raise ValueError(RETRY_LIMIT_REACHED)
     if not slots:
         if previous != origin:
-            raise ValueError(RETRY_UNAVAILABLE)
+            raise ValueError(RETRY_NOT_LATEST)
         return 1
     last = read_object(slots[-1]) or {}
     latest = absolute_path(last.get("output_dir"))
-    if latest is None or latest.parent != origin.parent or latest == output_dir or last.get("origin_id") != origin_id:
-        raise ValueError(RETRY_UNAVAILABLE)
+    parent = absolute_path(last.get("parent"))
+    if (
+        latest is None
+        or latest.parent != origin.parent
+        or parent is None
+        or parent.parent != origin.parent
+        or parent == latest
+        or last.get("origin_id") != origin_id
+    ):
+        raise ValueError(RETRY_RESERVATION_INVALID)
+    if latest == output_dir:
+        raise ValueError(RETRY_ALREADY_RESERVED)
     if latest != previous:
-        if absolute_path(last.get("parent")) != previous or read_object(latest / "dispatch.json") is not None:
-            raise ValueError(RETRY_UNAVAILABLE)
+        record = latest / "dispatch.json"
+        if parent != previous or read_object(record) is not None:
+            raise ValueError(RETRY_NOT_LATEST)
         try:
             owner = liveness.ProcessStamp.model_validate(last.get("owner"))
-            stopped = liveness.check_stopped(latest, owner, launched=True).state == "stopped"
+        except ValueError:
+            raise ValueError(RETRY_RESERVATION_INVALID) from None
+        try:
+            state = liveness.check_stopped(latest, owner, launched=True).state
         except OSError, ValueError:
-            raise ValueError(RETRY_UNAVAILABLE) from None
+            raise ValueError(RETRY_STOP_UNCONFIRMED) from None
         # 停止を確認する間に記録が完成したなら、最新の出力先から続ける。
-        if not stopped or read_object(latest / "dispatch.json") is not None:
-            raise ValueError(RETRY_UNAVAILABLE)
+        if read_object(record) is not None:
+            raise ValueError(RETRY_NOT_LATEST)
+        if state == "running":
+            raise ValueError(RETRY_IN_PROGRESS)
+        if state != "stopped":
+            raise ValueError(RETRY_STOP_UNCONFIRMED)
     return len(slots) + 1
 
 
-def reserve_retry(source: RetrySource, output_dir: Path) -> Path:
+def reserve_retry(
+    source: RetrySource, output_dir: Path, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+) -> Path:
     output_dir = output_dir.absolute()
     origin = check_retry_output(source, output_dir)
     number = next_retry_number(origin, source.chain.get("origin_id"), source.previous, output_dir=output_dir)
@@ -1477,14 +1528,21 @@ def reserve_retry(source: RetrySource, output_dir: Path) -> Path:
                 "output_dir": str(output_dir),
                 "origin_id": source.chain["origin_id"],
                 "k": number,
-                "created_at": datetime.now(UTC).isoformat(),
+                "created_at": clock().isoformat(),
                 "owner": liveness.current_stamp().model_dump(mode="json"),
             }
         )
-        with os.fdopen(os.open(slot, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+        fd = os.open(slot, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError(RETRY_ALREADY_RESERVED) from None
+    except OSError:
+        raise ValueError(RETRY_RESERVATION_CREATE_FAILED) from None
+    try:
+        with os.fdopen(fd, "wb") as stream:
             stream.write(contents)
     except OSError:
-        raise ValueError(RETRY_UNAVAILABLE) from None
+        # 一部しか書けなかった予約も消さずに、使った回として数える。
+        raise ValueError(RETRY_RESERVATION_WRITE_FAILED) from None
     return slot
 
 
@@ -1774,6 +1832,7 @@ def rejection_result(
     digest: str | None,
     changes: list[str],
     journal: Mapping[str, Any] | None,
+    at: str,
 ) -> dict[str, Any]:
     dispatch_path = run_dir / "dispatch.json"
     record = run_dir / "accept.json"
@@ -1816,10 +1875,10 @@ def rejection_result(
                 preserved.append({"kind": "planned_file", "path": plan["path"], "sha256": plan.get("sha256")})
         if not corrections and not already_accepted:
             corrections = as_items(journal.get("corrections"))
+    event = {"status": "rejected", "signature": signature}
     return {
-        "status": "rejected",
+        **event,
         "reason": diagnostic_line(str(error)),
-        "signature": signature,
         "corrections": corrections,
         "record": str(record),
         "rejection": {
@@ -1828,7 +1887,7 @@ def rejection_result(
             "preserved": preserved,
             "errors": error.errors,
             "next_operations": operations,
-            "history": retry_history(chain_record),
+            "history": retry_history(chain_record, current=(run_dir, {**event, "at": at})),
         },
     }
 
@@ -1876,12 +1935,13 @@ def accept_result(run_dir: Path) -> dict[str, Any]:
         current = read_object(record)
         if current is not None and current.get("status") in ("publishing", "accepted"):
             journal = current
-        result = rejection_result(error, saved, run_dir, digest, changes, journal)
+        at = datetime.now(UTC).isoformat()
+        result = rejection_result(error, saved, run_dir, digest, changes, journal, at)
         if unreadable_record:
             result["record"] = None
         elif journal is None:
             try:
-                replace_bytes(record, json_bytes({**result, "at": datetime.now(UTC).isoformat()}))
+                replace_bytes(record, json_bytes({**result, "at": at}))
             except OSError:
                 result["record"] = None
         error.result = result
