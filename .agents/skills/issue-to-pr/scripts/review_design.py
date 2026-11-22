@@ -333,12 +333,16 @@ def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     }
 
 
+def _require_before_spec_review(spec_path: Path) -> None:
+    if review_spec.ledger_dir(spec_path).exists():
+        raise ReviewInputError("the Spec review has already started: the design review comes before it")
+
+
 def _admit(
     spec_path: Path, assignment: Assignment, change_reason: str | None = None
 ) -> tuple[int, dict[str, Any] | None]:
     """設計レビューを始められるかを決め、回数と担当の変更を返す。始められなければ ReviewInputError。"""
-    if review_spec.ledger_dir(spec_path).exists():
-        raise ReviewInputError("the Spec review has already started: the design review comes before it")
+    _require_before_spec_review(spec_path)
     last_decided: tuple[Path, dict[str, Any]] | None = None
     for review_dir in review_spec._reviews(ledger_dir(spec_path)):
         review_path = review_dir / "review.json"
@@ -397,8 +401,12 @@ def review(
 
     def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
         round_, change = _admit(spec_path, assignment, assignment_change_reason)
-        if review_spec._rerequest_pending(ledger_dir(spec_path), round_, assignment, request):
+        ledger = ledger_dir(spec_path)
+        if review_spec._rerequest_pending(ledger, round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
+        current_sha256 = review_spec._sha256(review_spec._read_spec(spec_path))
+        if review_spec._same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
+            raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
         return round_, change
 
     summary: dict[str, Any] = review_spec.start(
@@ -408,6 +416,25 @@ def review(
         runner_dir,
         admit=admit,
         compose=_design_composer(request),
+        adapter_loader=adapter_loader,
+    )
+    return summary
+
+
+def retry(
+    config: Config,
+    review_dir: Path,
+    runner_dir: Path,
+    *,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    summary: dict[str, Any] = review_spec.retry_review(
+        DESIGN_REVIEW,
+        config,
+        review_dir,
+        runner_dir,
+        compose=_design_composer,
+        admit_extra=_require_before_spec_review,
         adapter_loader=adapter_loader,
     )
     return summary
@@ -577,6 +604,10 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--runner-dir", type=Path, help="runner の出力先（外部の担当のとき。存在しないパス）")
     launch.add_argument("--assignment-change-reason", help="再確認で利用者が別の担当を指定した理由")
     _add_config_arguments(launch)
+    retried = commands.add_parser("retry", help="形式だけの失敗を同じ担当に 1 回だけ再試行する")
+    retried.add_argument("--review-dir", type=Path, required=True)
+    retried.add_argument("--runner-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
+    _add_config_arguments(retried)
     rerequested = commands.add_parser(
         "rerequest", help="レビュー中の Spec 変更だけで失敗した外部レビューを同じ担当に 1 回だけ依頼し直す"
     )
@@ -614,6 +645,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 assignment_change_reason=args.assignment_change_reason,
             )
             code = 0 if payload["state"] in {"self", "completed"} else 1
+        elif args.command == "retry":
+            payload = retry(
+                load(args.template.resolve(), args.design_review),
+                args.review_dir.absolute(),
+                args.runner_dir.absolute(),
+            )
+            code = 0 if payload["state"] == "completed" else 1
         elif args.command == "rerequest":
             payload = rerequest(
                 load(args.template.resolve(), args.design_review),
@@ -634,14 +672,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0
+    except review_spec.ReviewRejected as error:
+        return int(review_spec._error(str(error), rejection=error.rejection))
     except CheckoutAuditError as error:
-        return int(
-            review_spec._error(
-                "checkout_audit: registered checkouts cannot be audited before launch",
-                checkout_audit=[finding.model_dump(mode="json") for finding in error.findings],
-            )
-        )
+        reason = "checkout_audit: registered checkouts cannot be audited before launch"
+        extra: dict[str, object] = {"checkout_audit": [finding.model_dump(mode="json") for finding in error.findings]}
+        if args.command == "retry":
+            extra["rejection"] = review_spec._operation_rejection(
+                DESIGN_REVIEW, args.review_dir.absolute(), "retry", ReviewInputError(reason)
+            ).rejection
+        return int(review_spec._error(reason, **extra))
     except (ConfigError, ReviewInputError, RunnerError, OSError, subprocess.SubprocessError) as error:
+        if args.command == "retry":
+            rejected = review_spec._operation_rejection(DESIGN_REVIEW, args.review_dir.absolute(), "retry", error)
+            return int(review_spec._error(str(rejected), rejection=rejected.rejection))
         return int(review_spec._error(review_spec.failure_reason(error)))
     print(json.dumps(payload, ensure_ascii=False))
     return code
