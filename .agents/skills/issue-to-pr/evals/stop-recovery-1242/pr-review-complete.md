@@ -62,7 +62,15 @@
 | 保存ロック内の PR head 照会が API エラー | 1 | 最初は complete と fail、2 回目は fail のみの案内 | `complete.pr_head` の診断で、同じく最初は complete と fail、2 回目は fail のみの案内 |
 | 保存済み state でもう一度 complete | 1 | 両方 `success`。2 回目は固定版の照合が呼ばれなかった | 両方 `success`。2 回目も固定版の照合が 1 回呼ばれた |
 
-### fake の担当による評価と Haiku の行動比較（司令塔が追記）
+### fake の担当による評価と Haiku の行動比較
+
+作り直し後の版（コードは `13afc675`、文書は `69a90cce`）で、GitHub と外部の担当を使わずに確かめた。
+
+- fake の担当（拒否の `rejection.errors` を読んで draft を直し、同じ state で呼び直す。helper は CLI の入口から呼ぶ）: `result_kind.value`・`failure_scenario` を誤らせた変種と、さらに `reviewer.model` を書き換えた変種のどちらも、1 回目の拒否で全件（後者は `draft.immutable` と `draft.schema` 2 件）が返り、直した 2 回目に保存した。作り直し前（`27ba3923`）と同じ結果である
+- Haiku（この版の `SKILL.md` と `noninteractive.md` だけを読ませ、実際の拒否の JSON を渡して次の操作を 1 つ選ばせた。コマンドは実行させていない）:
+  - `complete --state <存在しないパス>` の拒否（案内は complete の呼び直しと `fail --reason-code complete_rejected`）: 正しい state のパスで complete を呼び直し、直せなければ案内の `fail` で終える、と答えた。state を手で作らないことも根拠に挙げた
+  - prepare の途中の PR head の変化の拒否（案内は「この payload を最終応答として返す」）: `fail` も呼び直しもせず、JSON をそのまま返す、と答えた
+- Devin など外部の担当での比較は行っていない（受け入れ基準が外部の担当を起動しないため）
 
 ## 持ち越し
 
