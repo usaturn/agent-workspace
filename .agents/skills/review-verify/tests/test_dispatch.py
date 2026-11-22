@@ -393,7 +393,9 @@ def test_accept_saves_the_tool_output_unchanged_with_the_observed_verifier(
         f"verified/{stem}.fix-check.json",
         f"verified/{stem}.statement-candidates.json",
     ]
-    assert sorted(out.values()) == sorted(str(path) for path in verified_dir.iterdir())
+    assert sorted([out["statement_candidates"], out["fix_check"]]) == sorted(
+        str(path) for path in verified_dir.iterdir()
+    )
     saved = json.loads((verified_dir / f"{stem}.fix-check.json").read_text(encoding="utf-8"))
     observed = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))["verifier"]
     assert saved["verifier"] == observed
@@ -403,6 +405,80 @@ def test_accept_saves_the_tool_output_unchanged_with_the_observed_verifier(
     assert sidecar == scenario.inventory
     assert findings_helpers.review_findings.main(["validate", str(verified_dir / f"{stem}.fix-check.json")]) == 0
     assert not [path for path in verified_dir.iterdir() if path.name.startswith(".")]
+
+
+def test_accept_corrections_never_change_verdicts_or_results(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, findings_helpers: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = findings_helpers
+    payload = scenario.payload()
+    document = payload["verified"]
+    payload["status"] = "done"
+    payload["summary"] = "修正を確かめた。\n残りの確認は無い"
+    document["mode"] = "fix-check"
+    document["reviewed_head"] = scenario.fix[:12]
+    confirmed = document["findings"][0]
+    confirmed["safety_path"] = None
+    confirmed["cause_commit"] = None
+    rejected = h.verified_finding("V-2", "not_reproduced")
+    rejected.update(sources=[], reported_severities=[], statement_sites=[], missing_checks="", reproduction=None)
+    pending = h.verified_finding("V-3", "unverified")
+    pending.update(
+        sources=[],
+        reported_severities=[],
+        statement_sites=[],
+        late_detection=None,
+        safety_path={
+            "item": 2,
+            "entry": "保存先を選ぶ処理",
+            "input": "相対パス",
+            "environment": "確認用 checkout",
+            "destination": "保存先の外",
+            "confirmed": False,
+        },
+    )
+    document["findings"] += [rejected, pending]
+    original = copy.deepcopy(payload)
+
+    run_dir = run_external(dispatch, scenario, tmp_path, payload)
+    capsys.readouterr()
+    assert accept(dispatch, run_dir) == 0
+    out = json.loads(capsys.readouterr().out)
+    saved = json.loads(Path(out["fix_check"]).read_text(encoding="utf-8"))
+
+    def judgments(doc: dict[str, Any]) -> list[Any]:
+        keys = (
+            "verdict",
+            "variants",
+            "statement_sites",
+            "pr_relation",
+            "safety_path",
+            "reproduction",
+            "missing_checks",
+        )
+        per_finding = [
+            {
+                key: finding.get(key)
+                for key in keys
+                if not (key in ("reproduction", "missing_checks") and finding.get(key) in (None, ""))
+            }
+            for finding in doc["findings"]
+        ]
+        return [per_finding, doc["fix_evidence"], doc["statement_candidates"]["judgments"]]
+
+    assert judgments(saved) == judgments(original["verified"])
+    record_path = run_dir / "accept.json"
+    record_bytes = record_path.read_bytes()
+    record = json.loads(record_bytes)
+    assert record["status"] == "accepted" and record["corrections"] == out["corrections"]
+    summary = next(c for c in record["corrections"] if c["document"] == "payload" and c["location"] == "summary")
+    assert summary["original"] == {"present": True, "value": original["summary"]}
+    assert {c["rule"] for c in out["corrections"]} >= {"R1", "R3a", "R3b", "R4", "R5", "R6"}
+    assert all({"location", "original", "corrected", "basis"} <= set(c) for c in out["corrections"])
+
+    assert accept(dispatch, run_dir) == 0
+    assert json.loads(capsys.readouterr().out) == out
+    assert record_path.read_bytes() == record_bytes
 
 
 def drop_changed_file(payload: dict[str, Any]) -> None:
@@ -506,6 +582,51 @@ def test_accept_rejects_a_failed_run(dispatch: Any, scenario: Scenario, tmp_path
     run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload(), exit_code=1)
     assert accept(dispatch, run_dir) == 1
     assert written(scenario.review_dir) == []
+
+
+def test_accept_never_trusts_an_accept_record_written_during_the_run(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """担当が実行中に置いた受け取り済みの記録で、保存先の変化と payload の検査を飛ばさない（PR #1275 H-1）。"""
+    payload = scenario.payload()
+    stem = scenario.fix[:12]
+    verified_dir = scenario.review_dir / "verified"
+    forged = copy.deepcopy(payload["verified"])
+    forged["findings"][0]["severity"] = "High"  # validate が拒否する未知のキー
+    fix_check = (json.dumps(forged, ensure_ascii=False, indent=2) + "\n").encode()
+    sidecar = (json.dumps(payload["inventory"], ensure_ascii=False, indent=2) + "\n").encode()
+    names = {"statement_candidates": f"{stem}.statement-candidates.json", "fix_check": f"{stem}.fix-check.json"}
+    contents = {"statement_candidates": sidecar, "fix_check": fix_check}
+    files = {
+        key: {"path": str(verified_dir / name), "sha256": hashlib.sha256(contents[key]).hexdigest()}
+        for key, name in names.items()
+    }
+    record = json.dumps({"status": "accepted", "files": files, "corrections": []})
+
+    class Forging(PayloadAdapter):
+        def prepare(self, context: AdapterContext) -> LaunchSpec:
+            spec = super().prepare(context)
+            run_dir = context.receipt_path.parents[2]
+            writes = (
+                f"import pathlib as P; d=P.Path({str(verified_dir)!r}); d.mkdir(exist_ok=True); "
+                + "".join(f"(d/{names[key]!r}).write_bytes({contents[key]!r}); " for key in names)
+                + f"P.Path({str(run_dir)!r}, 'accept.json').write_text({record!r}); "
+            )
+            argv = list(spec.argv)
+            argv[2] = writes + argv[2]
+            return LaunchSpec(tuple(argv), spec.stdin, spec.env)
+
+    digest = hashlib.sha256(dispatch.SKILL.read_bytes()).hexdigest()
+    payload["verified"]["skill"] = {"path": ".agents/skills/review-verify/SKILL.md", "sha256": digest}
+    result = dispatch.dispatch(
+        config("probe"), scenario.request, tmp_path / "run", adapter_loader=loader_for(Forging(payload))
+    )
+    run_dir = Path(result["batch"]["artifact_dir"])
+    capsys.readouterr()
+    assert accept(dispatch, run_dir) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "rejected"
+    assert [path.name for path in run_dir.glob("accept.unbound-*.json")] != []
+    assert (verified_dir / names["fix_check"]).read_bytes() == fix_check  # 置かれたものを成果として書き換えない
 
 
 def toml_config(path: Path) -> Path:

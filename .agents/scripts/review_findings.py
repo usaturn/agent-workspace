@@ -117,6 +117,15 @@ class FindingsError(ValueError):
         super().__init__("; ".join(self.problems))
 
 
+def problem_entries(problems: Sequence[str]) -> list[dict[str, str]]:
+    """場所付きの検査結果を、場所と診断の文に分ける。"""
+    entries: list[dict[str, str]] = []
+    for problem in problems:
+        location, separator, message = problem.partition(": ")
+        entries.append({"location": location if separator else "", "message": message if separator else problem})
+    return entries
+
+
 class _Problems:
     """検査で見つけた問題を、場所付きで集める。"""
 
