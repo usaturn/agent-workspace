@@ -91,7 +91,22 @@
 
 ## 行動比較・確認の結果
 
-司令塔が記入する
+司令塔が `70bc280b`（変更前）と `96cf0a6b`（変更後）の helper・文書で確かめた。比較の記録は親の main worktree の `tmp/agents/issue-1257-compare.4s_eeyv5/`（`compare-cli.txt`、`cmp/results.jsonl`）。
+
+| 入力 | 変更前の出力と司令塔の行動 | 変更後の出力と司令塔の行動 |
+| --- | --- | --- |
+| (1) 5 項目以外のキー（`extra`）を持つ依頼 JSON、改行・日本語を含む prompt | 終了コード 2、標準出力なし、標準エラー `invalid request fields: extra`。欄の位置は分かるが、予約・起動の有無と次の操作は出ない | 終了コード 2、標準エラーは同じ。標準出力に `stage: request`・`launched: false`・`reservation: untouched`・`errors[0]`（`request.schema`・`location: extra`・`cause: request`）と「5 項目だけで作り直す」の操作。prompt の文字列は標準出力・標準エラーのどちらにも出ない（0 件） |
+| (2) `--assign implement=no_such_agent`（設定に無い担当） | 終了コード 2、`ConfigError: invalid_reference` だけ。設定の誤りか司令塔の写し違いかを区別できない | `stage: config`、`cause: assign`（`--assign` なしの検査が通るという補助の診断 `config.without_assign` つき）と、保存済みの引数（`planning.run_roles_options`）と照合して写し違いなら直す操作 |
+| (3) 既にある `--output-dir` | 終了コード 2、`output directory must be new` だけ | `stage: output_dir`、`cause: output_dir`、`actual: exists` と「新しい `<role>-<n+1>`」の操作 |
+| (4) 自分の先行の試行の予約（同じ `--owner`、1 回目は予約の後に担当の起動が `launch_failed`） | `self-review reservation evidence already exists; a reservation is never released` だけ | `cause: reservation_own`・`actual: stopped` と `--recover-from <1 回目の出力先>` の操作 |
+| (5) 別の所有者の予約（`--owner` が違う） | (4) と同じ文 | `cause: reservation_other`、`next_operations` は空（止まる） |
+| 実行中の別 process が持つ lock（代表のテスト `test_release_stale_lock_never_moves_a_running_helpers_lock`） | （`--release-stale-lock` は無い） | `--release-stale-lock` を付けても `lock_active` で拒否し、lock・planning を変えず、担当を起動しない |
+
+**writing-skills の無し／ありの行動比較（`execution.md`）:** (4) の状況と各版の実際の出力を、変更前と変更後の `execution.md`・`.agents/recoverable-failures.md` だけを根拠に、独立した 2 つのエージェント（Claude Sonnet）に判断させた。どちらも `--recover-from <前の出力先>` を 1 回だけ試すと答え、前回の出力先に `*/attempt-1` があるので helper が復旧を拒否しうると見込んだ。変更前は標準エラーの文から「`--recover-from` を付け忘れた」と推測して判断し、所有・停止を確かめる根拠を持たなかった。変更後は `reservation_own`・`actual: stopped`・`--owner` の一致・`next_operations` の出力先を根拠に、通常起動を重ねず、拒否されたら条件 5 で止まる手順を `execution.md` の表から選んだ。
+
+**正式な検証:** `./scripts/ci/verify-devenv.sh` を `96cf0a6b` で実行し、終了コード 0（1203 passed）。
+
+**未確認:** 実在の外部の担当での起動前の拒否（fake の担当だけで確かめた）。`--release-stale-lock` が停止済みの自分の lock を退避して予約まで進む経路は、Task 2 の担当の手動の確認だけで、司令塔は再現していない。
 
 ## 後続の担当への引き継ぎ
 
