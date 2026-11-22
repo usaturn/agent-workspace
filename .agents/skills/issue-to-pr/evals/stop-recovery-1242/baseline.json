@@ -18,7 +18,7 @@
     "excluded": [
       {
         "comment_id": 6737127505,
-        "url": "https://api.github.com/repos/usaturn/agent-workspace/issues/comments/6737127505",
+        "url": "https://github.com/usaturn/agent-workspace/issues/870#issuecomment-6737127505",
         "reason": "報告本文に識別用の文字列があるだけで、実行記録ブロックはない。"
       },
       {
@@ -35,22 +35,22 @@
     "format_related": 16,
     "format_issues": 14,
     "comment_ids": [
-      "6746013230",
-      "6746812193",
-      "6765824702",
-      "6766328763",
-      "6798576513",
-      "6834266648",
-      "6842922552",
-      "6860783798",
-      "6860977409",
-      "6875741562",
-      "6893603393",
-      "6988737943",
-      "7060702185",
-      "7063343035",
-      "7068146615",
-      "7068954191"
+      6746013230,
+      6746812193,
+      6765824702,
+      6766328763,
+      6798576513,
+      6834266648,
+      6842922552,
+      6860783798,
+      6860977409,
+      6875741562,
+      6893603393,
+      6988737943,
+      7060702185,
+      7063343035,
+      7068146615,
+      7068954191
     ]
   },
   "stops": [
@@ -146,7 +146,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         }
       ],
@@ -220,7 +220,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "task-result"
           ]
         }
       ],
@@ -260,7 +260,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "task-result"
           ]
         }
       ],
@@ -493,7 +493,7 @@
           "category": "agent_transient",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "task-flow"
           ]
         }
       ],
@@ -578,7 +578,7 @@
           "category": "human_auth",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-attempt"
           ]
         }
       ],
@@ -613,7 +613,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         },
         {
@@ -832,7 +832,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         }
       ],
@@ -910,7 +910,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         }
       ],
@@ -1223,7 +1223,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         }
       ],
@@ -1260,7 +1260,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "task-result"
           ]
         }
       ],
@@ -1599,7 +1599,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         }
       ],
@@ -1837,7 +1837,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "runner-result"
           ]
         }
       ],
@@ -1876,7 +1876,7 @@
           "category": "agent_transient",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "fix-roles-result"
           ]
         }
       ],
@@ -1995,7 +1995,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         },
         {
@@ -2120,7 +2120,7 @@
           "category": "unauditable",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-flow"
           ]
         }
       ],
@@ -2391,9 +2391,11 @@
       "causes": [
         {
           "category": "incomplete",
-          "appendix_ids": [],
+          "appendix_ids": [
+            "A-27"
+          ],
           "child_keys": [
-            "unclassified"
+            "review-attempt"
           ]
         }
       ],
@@ -3415,7 +3417,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         },
         {
@@ -3990,14 +3992,14 @@
           "category": "agent_transient",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "loop-review-recover"
           ]
         },
         {
           "category": "record_mismatch",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "loop-review-recover"
           ]
         }
       ],
@@ -4092,7 +4094,7 @@
           "category": "partial_format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "review-format"
           ]
         },
         {
@@ -4175,7 +4177,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "loop-review-supplement"
           ]
         }
       ],
@@ -4216,10 +4218,10 @@
           ]
         },
         {
-          "category": "human_auth",
+          "category": "outside_appendix",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "none"
           ]
         }
       ],
@@ -4295,7 +4297,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "loop-review-supplement"
           ]
         }
       ],
@@ -4332,7 +4334,7 @@
           "category": "format",
           "appendix_ids": [],
           "child_keys": [
-            "unclassified"
+            "loop-review-supplement"
           ]
         }
       ],
