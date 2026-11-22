@@ -1,0 +1,4361 @@
+{
+  "schema_version": 1,
+  "issue": "https://github.com/usaturn/agent-workspace/issues/1244",
+  "parent": "https://github.com/usaturn/agent-workspace/issues/1242",
+  "appendix": "https://github.com/usaturn/agent-workspace/issues/1242#issuecomment-7074184076",
+  "measured_on": "2026-11-22",
+  "window": {
+    "from": "2026-11-09T00:00:00+09:00",
+    "to": "2026-11-21T20:42:59Z"
+  },
+  "population": {
+    "marker_comments": 243,
+    "records": 242,
+    "outcomes": {
+      "merged": 135,
+      "stopped": 107
+    },
+    "excluded": [
+      {
+        "comment_id": 6737127505,
+        "url": "https://github.com/usaturn/agent-workspace/issues/870#issuecomment-6737127505",
+        "reason": "報告本文に識別用の文字列があるだけで、実行記録ブロックはない。"
+      },
+      {
+        "outcome": "merged",
+        "records": 5,
+        "stops": 7,
+        "reason": "マージまで完了した記録に付随する停止で、停止した run の件数には含めない。"
+      }
+    ]
+  },
+  "original": {
+    "records": 242,
+    "stopped": 107,
+    "format_related": 16,
+    "format_issues": 14,
+    "comment_ids": [
+      6746013230,
+      6746812193,
+      6765824702,
+      6766328763,
+      6798576513,
+      6834266648,
+      6842922552,
+      6860783798,
+      6860977409,
+      6875741562,
+      6893603393,
+      6988737943,
+      7060702185,
+      7063343035,
+      7068146615,
+      7068954191
+    ]
+  },
+  "stops": [
+    {
+      "comment_id": 6745605504,
+      "url": "https://github.com/usaturn/agent-workspace/issues/874#issuecomment-6745605504",
+      "issue": 874,
+      "created_at": "2026-11-09T16:39:32Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "6da1d1157e51a02974875ebbd121d4ff7e9c4e6726eb767ee9cf08620d85ed84",
+      "summary": "指定された Spec レビュアーの結果を受け取れなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "原因は文に無い。後の再試行では抽出不具合が分かったが、初回にも同じ原文があったとは確認できない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/874#issuecomment-6746013230"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6746013230,
+      "url": "https://github.com/usaturn/agent-workspace/issues/874#issuecomment-6746013230",
+      "issue": 874,
+      "created_at": "2026-11-09T16:55:19Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "4be6a1a0a15a002b403dc67ec620acee02e7bc59d1a09b91b5edc1f56f06d990",
+      "summary": "レビュー結果の文字列に含まれるフェンスが、構造化結果の境界として扱われた。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "unclassified"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "担当は停止済み。抽出位置を訂正して原文から結果を回収する手段であれば、担当の変更も対象外のコード修正も不要。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39（Spec レビュー）／C-55・C-59（ランナー）。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6746812193,
+      "url": "https://github.com/usaturn/agent-workspace/issues/877#issuecomment-6746812193",
+      "issue": 877,
+      "created_at": "2026-11-09T17:28:50Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "322295d253a90712dc6ca0ed29677f2886512b17c3d743d00ae290160189868d",
+      "summary": "Spec レビューの指摘に、受け付ける形式にない欄が付いた。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "担当は停止済み。レビュー本文に手を加えず、許可されていない欄を除ける。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6763210966,
+      "url": "https://github.com/usaturn/agent-workspace/issues/895#issuecomment-6763210966",
+      "issue": 895,
+      "created_at": "2026-11-10T08:57:01Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "9e91bf8b4d6093c118d108dd83e61b869f83eb430eace5c9bfbc09e6c7b3d37e",
+      "summary": "指定の担当が登録されておらず、ループと Spec レビューの事前検査で拒否された。",
+      "causes": [
+        {
+          "category": "user_config",
+          "appendix_ids": [
+            "A-4"
+          ],
+          "child_keys": [
+            "entry-base"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_specified_config",
+        "rule": 6,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "登録済みの似た名前への差し替えは利用者の指定を変える。同じ設定不備に対する Spec レビュー側の事前検査は A-6・A-7 の候補に絞れるが、ID は特定できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6765824702,
+      "url": "https://github.com/usaturn/agent-workspace/issues/900#issuecomment-6765824702",
+      "issue": 900,
+      "created_at": "2026-11-10T11:11:58Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "a7ee824503a3c69317046eeb487e9124115d30a9e853b5de1df21151238ff644",
+      "summary": "最初の実装 Task の結果が指定形式を通らなかった。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "task-result"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する",
+          "不一致を説明して同じ担当に結果を出し直すよう依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "初回の不正箇所は分からない。次の記録は同じ種類の失敗を報告しているが、初回原文での補正箇所は未確認。 付録の ID を絞れない箇所（候補）: format: A-55・A-56。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/900#issuecomment-6766328763"
+      ],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6766328763,
+      "url": "https://github.com/usaturn/agent-workspace/issues/900#issuecomment-6766328763",
+      "issue": 900,
+      "created_at": "2026-11-10T11:38:38Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "4deb455fb29bcbd6d6487f5c29f1ba51a59d54d54c08060d34b2bf4d6ddad933",
+      "summary": "実装結果のコマンド履歴に対象外の欄が含まれていた。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "task-result"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "既知の余分な欄を除き、既存の Task 結果を再検査できる。先行 run の失敗の種類もこの記録で確認できる。 付録の ID を絞れない箇所（候補）: format: A-55・A-56。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6776202537,
+      "url": "https://github.com/usaturn/agent-workspace/issues/887#issuecomment-6776202537",
+      "issue": 887,
+      "created_at": "2026-11-10T18:48:54Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "28ccbb325e09744067815486a56482b49949178c1fd6707a0dc8c884074219f1",
+      "summary": "ワークスペースの RST 更新に使えるプロファイルを選べなかった。",
+      "causes": [
+        {
+          "category": "outside_appendix",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 14,
+        "candidates": [
+          "Issue の委任範囲を確認し、ワークスペース向けの文書更新方針を決める"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "ワークスペース用の既定値がない。適用する規則や文書更新の扱いを決める権限が不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6776520191,
+      "url": "https://github.com/usaturn/agent-workspace/issues/891#issuecomment-6776520191",
+      "issue": 891,
+      "created_at": "2026-11-10T19:02:09Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "d3df4c167228f3c70f00f4e7ed31a5cea005264d9dfdc5ebbe4e64d3e79b805d",
+      "summary": "旧アーカイブを移す条件と新しい保存形式について、設計レビューが判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "問いと判断要求の記載あり。停止時の Issue では方式が選択済みで、この問いの留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/891"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6784318812,
+      "url": "https://github.com/usaturn/agent-workspace/issues/891#issuecomment-6784318812",
+      "issue": 891,
+      "created_at": "2026-11-11T01:31:20Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "a69f4ae70735f0c529e0bda5b067066f66d59eff475afd01c49c77ad5c1543f8",
+      "summary": "指定 Spec レビューを受理できず、ランナーが認証待ちと表示した。",
+      "causes": [
+        {
+          "category": "human_auth",
+          "appendix_ids": [
+            "A-41"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 4,
+        "candidates": [
+          "通信や認証の診断を再照合し、誤分類なら実際の原因に対処する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "認証の未設定を示す実ログはない。次回は過負荷が判明したが、この試行でも同じかは不明。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/891#issuecomment-6784673487"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6784673487,
+      "url": "https://github.com/usaturn/agent-workspace/issues/891#issuecomment-6784673487",
+      "issue": 891,
+      "created_at": "2026-11-11T01:53:51Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "85f7b2d6c5a204a244461dab44fd5b50aaec745b175aaa1067bd2530dc4dfb1e",
+      "summary": "Spec レビューの推論サービスが過負荷となり、内部再試行でも解消しなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-41"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する",
+          "過負荷の解消を待ってから同じ担当に依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "HTTP 429 は利用枠の枯渇ではなく過負荷を示す。認証待ちの表示は誤分類の疑いがある。内部再試行は3回だが、文脈を変えて再依頼した証拠はない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6784866753,
+      "url": "https://github.com/usaturn/agent-workspace/issues/891#issuecomment-6784866753",
+      "issue": 891,
+      "created_at": "2026-11-11T02:06:00Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "3b19c1a825fb7744fa49e0f778c8a64fbc943ec6a87227f8d17fc080c49a2651",
+      "summary": "利用者の指示で切り替えた担当に、必要なサブスクリプション認証が設定されていなかった。",
+      "causes": [
+        {
+          "category": "human_auth",
+          "appendix_ids": [
+            "A-41"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "human_auth",
+        "rule": 4,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用者によるログインが必要。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6788614987,
+      "url": "https://github.com/usaturn/agent-workspace/issues/923#issuecomment-6788614987",
+      "issue": 923,
+      "created_at": "2026-11-11T06:15:34Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "abb9fdc1a221b306888f091ab8b641cbd7b18d47ef00fdeac9c3468bc7686a41",
+      "summary": "実装担当の確認用コマンドが、安全確認で拒否された。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [],
+          "child_keys": [
+            "task-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "拒否された確認を別の許可済み手段に置き換えるよう、同じ担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "実際に人の承認が必要なのか、担当が確認手段を変えれば済むのかまでは分からない。 付録の ID を絞れない箇所（候補）: agent_transient: A-57・A-58。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6789733463,
+      "url": "https://github.com/usaturn/agent-workspace/issues/891#issuecomment-6789733463",
+      "issue": 891,
+      "created_at": "2026-11-11T07:22:20Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "a1b70ed653940bebf3f194e1efe77305376ab41086eec3de9be9865eeebbf199",
+      "summary": "司令塔が独立した修正確認先を渡さず、予約時の監査で変更を検知された。",
+      "causes": [
+        {
+          "category": "controller_input",
+          "appendix_ids": [
+            "C-19"
+          ],
+          "child_keys": [
+            "fix-roles-result"
+          ]
+        },
+        {
+          "category": "limit",
+          "appendix_ids": [
+            "C-15"
+          ],
+          "child_keys": [
+            "fix-roles-setup"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 10,
+        "candidates": [
+          "独立した修正確認先を指定し、未実施の確認を起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "入力の訂正だけでなく、消費した予約に代えて未実施の自己レビューと修正確認を起動する必要がある。利用者が枠を固定した根拠はない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6790104069,
+      "url": "https://github.com/usaturn/agent-workspace/issues/926#issuecomment-6790104069",
+      "issue": 926,
+      "created_at": "2026-11-11T07:40:32Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "5af70bdbad8d4564028874137ee232bd734072946b2acd3be6be502da716adb6",
+      "summary": "Spec レビューの起動に必要な API キーが環境になかった。",
+      "causes": [
+        {
+          "category": "human_auth",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "human_auth",
+        "rule": 4,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "起動拒否の具体的な原因が分かっており、利用者が認証を設定する必要がある。 付録の ID を絞れない箇所（候補）: human_auth: A-40・A-41。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6798576513,
+      "url": "https://github.com/usaturn/agent-workspace/issues/903#issuecomment-6798576513",
+      "issue": 903,
+      "created_at": "2026-11-11T14:31:35Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "430dc9654734342b57f36f7c053f97279d8555a369b16ae552079e5eb2caac3b",
+      "summary": "Spec レビューの中身を回収できず、別セッションによる親チェックアウトの更新も検知された。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        },
+        {
+          "category": "others_state",
+          "appendix_ids": [
+            "A-44"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "内容を返すよう同じレビュアーに再依頼する",
+          "外部の変更を分離し、保護対象と成果を再照合する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "停止と外部変更の帰属は確認済み。外部変更を隔離しても欠けたレビュー内容は得られず、同じ担当への再依頼が必要。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6799384078,
+      "url": "https://github.com/usaturn/agent-workspace/issues/903#issuecomment-6799384078",
+      "issue": 903,
+      "created_at": "2026-11-11T15:05:51Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "977b0912f648adf98e7b0e497f29174ee340112caf1de96b814d9404cbcc884d",
+      "summary": "有効なレビュー結果を得たが、別操作による親チェックアウトの更新で受理されなかった。",
+      "causes": [
+        {
+          "category": "others_state",
+          "appendix_ids": [
+            "A-44"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        },
+        {
+          "category": "limit",
+          "appendix_ids": [],
+          "child_keys": [
+            "unclassified"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 8,
+        "candidates": [
+          "外部の変更を分離し、保護対象と成果を再照合する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "外部操作は履歴で特定されている。外部変更を分離して有効な結果を受理できれば、旧手順の試行枠を使い直さずに済むため、枠の判定を優先しない。 付録の ID を絞れない箇所（候補）: limit: 該当候補を特定できない。 別セッションが更新したのは親 checkout であり、試行の worktree ではない。有効な結果が記録に残っているため、結果の受け取りに担当の起動は要らない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6806236908,
+      "url": "https://github.com/usaturn/agent-workspace/issues/926#issuecomment-6806236908",
+      "issue": 926,
+      "created_at": "2026-11-11T20:14:35Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "00098c784d03bdbde0d981c4071cdcfa3548262c4b128232f0535dde187c2b87",
+      "summary": "予約由来の変更と無関係な変更をどう見分けるかについて、設計レビューが判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "判断要求の記載あり。Issue は自律修復を目的とし、この区別の方法を利用者に留保していない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/926"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6819640398,
+      "url": "https://github.com/usaturn/agent-workspace/issues/919#issuecomment-6819640398",
+      "issue": 919,
+      "created_at": "2026-11-12T09:16:54Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "592c1b2252864809a2ee206b07012a17c72bb2ed5c0be245a3234e7403aa4a10",
+      "summary": "通常文やリンクを誤って拒否する問題が残り、修正後の確認に使える局所的な枠も尽きた。",
+      "causes": [
+        {
+          "category": "verification",
+          "appendix_ids": [],
+          "child_keys": [
+            "unclassified"
+          ]
+        },
+        {
+          "category": "limit",
+          "appendix_ids": [
+            "C-15"
+          ],
+          "child_keys": [
+            "fix-roles-setup"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 10,
+        "candidates": [
+          "残る不具合を修正し、自己レビューと修正確認をやり直す"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "残っている不具合を直し、再レビューと検証を行う所要が分からない。利用者が正式な上限として指定した根拠はない。 付録の ID を絞れない箇所（候補）: verification: 該当候補を特定できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6820616273,
+      "url": "https://github.com/usaturn/agent-workspace/issues/919#issuecomment-6820616273",
+      "issue": 919,
+      "created_at": "2026-11-12T10:04:23Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "11ca1b4457ea6cea419448f5eb2d302d35a4de9600d1cbe567b9df8fa95e945e",
+      "summary": "保護対象の親チェックアウトが実装中に変化し、修正成果は退避された。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [
+            "C-20"
+          ],
+          "child_keys": [
+            "fix-roles-result"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 8,
+        "candidates": [
+          "外部の変更を分離し、保護対象と成果を再照合する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "担当の停止は確認できるが、親チェックアウトを変更した主体が不明。退避成果の再照合とレビューを安全に進められるかの裏付けもない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6834266648,
+      "url": "https://github.com/usaturn/agent-workspace/issues/904#issuecomment-6834266648",
+      "issue": 904,
+      "created_at": "2026-11-12T19:50:55Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "e815ee43bf55fc8c882763a360ae84b2683923930699500139d0f02613b2058a",
+      "summary": "Spec レビュー指摘の必須の重要度が欠け、結果が受理されなかった。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "不一致を説明して同じ担当に結果を出し直すよう依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": "失敗した試行の実測は約9分。成功する再依頼の所要と残工程は不明。"
+        },
+        "note": "内容に当たる重要度を司令塔が補うことはできない。失敗した試行は約9分だったが、成功する再依頼と残工程の所要は不明。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6841659803,
+      "url": "https://github.com/usaturn/agent-workspace/issues/904#issuecomment-6841659803",
+      "issue": 904,
+      "created_at": "2026-11-13T02:05:59Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "ad9ef619a9f73a25ea726300bbe38944d2d8c06788d5f766d21dfcc61309f6df",
+      "summary": "別の実行の worktree 登録に対応する本体がなく、Spec レビュー前の監査が通らなかった。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [
+            "A-48"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 9,
+        "candidates": [
+          "実体のない登録を変更せず、監査可能な範囲で隔離して起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "担当は未起動。別の実行の登録を触らず除外できる条件が不明。後の復旧記録は当時の回収権限を裏付けない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/904#issuecomment-6842922552"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6842922552,
+      "url": "https://github.com/usaturn/agent-workspace/issues/904#issuecomment-6842922552",
+      "issue": 904,
+      "created_at": "2026-11-13T03:28:52Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "ad1b10cc0a802c7175bf42f5bbd6b58ab510b4330ed5074b2af575abe65faec8",
+      "summary": "Spec レビューの各指摘に、形式で許されていない注記欄が付いていた。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "担当停止と監査を確認済み。指摘の内容を変えず、対象外の欄だけを外せる。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6845616589,
+      "url": "https://github.com/usaturn/agent-workspace/issues/954#issuecomment-6845616589",
+      "issue": 954,
+      "created_at": "2026-11-13T06:08:30Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "292fdd711841f3e376af9f47141c3d8fc917df82bff1bdf5139fad763421207c",
+      "summary": "統合で閉じる元 Issue の本文を残すかどうかの設計で、判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "問いと判断要求の記載あり。当時の Issue に、この設計判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/954"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6846143204,
+      "url": "https://github.com/usaturn/agent-workspace/issues/949#issuecomment-6846143204",
+      "issue": 949,
+      "created_at": "2026-11-13T06:40:20Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "3474912bad5778bca34193a46d3501fc9fe0fce3d2d0b526c1fec1c707357e61",
+      "summary": "通常文と閉じたコメントの見分け方が決まらず、実装担当が作業を返した。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-59"
+          ],
+          "child_keys": [
+            "task-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む",
+          "選んだ仕様と確認方法を明示して同じ実装担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "判断を留保した記載はなく設計選択は委任内だが、問いへの回答だけでは実装結果が得られない。方法を変えた再依頼が失敗したとは確認できない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/949"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6849075436,
+      "url": "https://github.com/usaturn/agent-workspace/issues/958#issuecomment-6849075436",
+      "issue": 958,
+      "created_at": "2026-11-13T09:22:00Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "71a1266c4c94398260b95655309bb76d2782a0ec2863fd1f8f93707e31e43652",
+      "summary": "端末ペインを特定できず、着手前に止まった。",
+      "causes": [
+        {
+          "category": "outside_appendix",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 13,
+        "candidates": [
+          "ペイン表示の更新を省略して続ける"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "ペイン名の表示更新を省いても実作業には影響しない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6849095714,
+      "url": "https://github.com/usaturn/agent-workspace/issues/959#issuecomment-6849095714",
+      "issue": 959,
+      "created_at": "2026-11-13T09:23:04Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "eedf63f5f81c012fb9cd3e96b60e6904a16ec81077074164df51e99022a64701",
+      "summary": "現在の端末ペインが見つからず、作業領域の準備に進まなかった。",
+      "causes": [
+        {
+          "category": "outside_appendix",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 13,
+        "candidates": [
+          "ペイン表示の更新を省略して続ける"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "ペインの探索は作業や隔離の条件ではなく、表示を省いて進められる。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6849636489,
+      "url": "https://github.com/usaturn/agent-workspace/issues/959#issuecomment-6849636489",
+      "issue": 959,
+      "created_at": "2026-11-13T09:52:27Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "8b749feca1379b034bb8df0ccfba51eb1a0f70bca96849ce849dda3ba30c4a7a",
+      "summary": "設計レビューの通信がアクセス拒否になり、認証失敗と表示された。",
+      "causes": [
+        {
+          "category": "human_auth",
+          "appendix_ids": [
+            "A-21"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 4,
+        "candidates": [
+          "通信や認証の診断を再照合し、誤分類なら実際の原因に対処する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "担当は停止した。認証の失効と中継サービスでの遮断を区別できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6849648318,
+      "url": "https://github.com/usaturn/agent-workspace/issues/958#issuecomment-6849648318",
+      "issue": 958,
+      "created_at": "2026-11-13T09:53:17Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "aaba779b495a2b3f09e0d03ec4d2b7f6f04da42a3a135ea7dcad9856d4799beb",
+      "summary": "指定の設計レビューが中継サービスのアクセス拒否を受けた。",
+      "causes": [
+        {
+          "category": "human_auth",
+          "appendix_ids": [
+            "A-21"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 4,
+        "candidates": [
+          "通信や認証の診断を再照合し、誤分類なら実際の原因に対処する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "担当は停止した。認証の修復が実際に必要なのか、通信経路の一時的な遮断なのか不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6860130627,
+      "url": "https://github.com/usaturn/agent-workspace/issues/963#issuecomment-6860130627",
+      "issue": 963,
+      "created_at": "2026-11-13T17:26:53Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "059c2b42cc035df516b12cd4b98654a25211823650ce26fadbaa99bcb42ef61f",
+      "summary": "端末連携を無効にする設定の引き継ぎと、自動再開の対象をどう定めるかで判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "問いと判断要求の記載あり。当時の Issue には当該設計判断を利用者に留保する記述がない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/963"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6860783798,
+      "url": "https://github.com/usaturn/agent-workspace/issues/939#issuecomment-6860783798",
+      "issue": 939,
+      "created_at": "2026-11-13T17:57:04Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "82cb2e19ca0089c3dccf0dc73a94da606f37c8bc18d99374ede84e57c32edb27",
+      "summary": "Spec のハッシュを渡す欄のキー名に、誤って記号が含まれた。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "担当は停止済み。値を変えず、期待されるキー名へ一意に直せる。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6860977409,
+      "url": "https://github.com/usaturn/agent-workspace/issues/963#issuecomment-6860977409",
+      "issue": 963,
+      "created_at": "2026-11-13T18:06:08Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "db0e12d8a971f505ac479538aba7d8bc4559954ed86a516d07ade195d2d406ce",
+      "summary": "実装結果のコミット識別子が完全長ではなかった。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "task-result"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "実コミットと差分と原文が保存され、隔離した作業領域も閉じている。識別子は記録された実体で補える。 付録の ID を絞れない箇所（候補）: format: A-55・A-56。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6863089732,
+      "url": "https://github.com/usaturn/agent-workspace/issues/909#issuecomment-6863089732",
+      "issue": 909,
+      "created_at": "2026-11-13T19:42:08Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "bc845427f2b67a7a37240f41c2cb7760e416ee86221a7e584bd3aa8045422659",
+      "summary": "ワークスペースの文書に使える RST プロファイルが設定されていなかった。",
+      "causes": [
+        {
+          "category": "outside_appendix",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 14,
+        "candidates": [
+          "Issue の委任範囲を確認し、ワークスペース向けの文書更新方針を決める"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "プロファイルなしで最小修正を進める判断が委任されていたかが分からない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6865905544,
+      "url": "https://github.com/usaturn/agent-workspace/issues/971#issuecomment-6865905544",
+      "issue": 971,
+      "created_at": "2026-11-13T21:56:49Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "93134201a03e9f8a588a6c7d553c9f103c558831186cdd5874721697ae8544e7",
+      "summary": "自己レビューの途中で必要な入力ファイルが見つからず、結果を回収できなかった。",
+      "causes": [
+        {
+          "category": "github_runner",
+          "appendix_ids": [
+            "C-17"
+          ],
+          "child_keys": [
+            "fix-roles-result"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 15,
+        "candidates": [
+          "欠けた入力の供給経路を照合し、同じ担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "親の表の担当結果の失敗に対応。入力が欠けた経路が不明で、既存の結果だけを救済できる証拠はない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6872654889,
+      "url": "https://github.com/usaturn/agent-workspace/issues/983#issuecomment-6872654889",
+      "issue": 983,
+      "created_at": "2026-11-14T05:50:23Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "fc256225083c427885b28075a8ca96d3c3ceed3f383092f510e4e7830c2be920",
+      "summary": "指定 Spec レビューの初回で、利用できる応答が得られなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "原因は文に無い。担当の停止と後片付けは確認済み。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6873192479,
+      "url": "https://github.com/usaturn/agent-workspace/issues/984#issuecomment-6873192479",
+      "issue": 984,
+      "created_at": "2026-11-14T06:33:59Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "85883f3254eb0077b51a951b1c96c09729e401b9cdfec0701bca731695e5e823",
+      "summary": "指定のレビュアー構成は、内部のモデル識別子が重複するため拒否された。",
+      "causes": [
+        {
+          "category": "user_config",
+          "appendix_ids": [
+            "A-4"
+          ],
+          "child_keys": [
+            "entry-base"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_specified_config",
+        "rule": 6,
+        "candidates": [],
+        "budget": {
+          "source": "reason",
+          "budget_minutes": 390,
+          "used_minutes": 1.2626327666666666,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "外部サービスが異なっても、利用者の構成指定を変えずには検査を通らない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6873286393,
+      "url": "https://github.com/usaturn/agent-workspace/issues/984#issuecomment-6873286393",
+      "issue": 984,
+      "created_at": "2026-11-14T06:42:34Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "3708a4008b3647548c881c91124f8dde3e6adb3d0d90dbee9c6d64f758ea1357",
+      "summary": "指定構成の二組がモデル識別子の重複検査に当たった。",
+      "causes": [
+        {
+          "category": "user_config",
+          "appendix_ids": [
+            "A-4"
+          ],
+          "child_keys": [
+            "entry-base"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_specified_config",
+        "rule": 6,
+        "candidates": [],
+        "budget": {
+          "source": "reason",
+          "budget_minutes": 360,
+          "used_minutes": 3.808658433333333,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用者指定を変更する権限はなく、設定検査を迂回する手段も採らない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6875044601,
+      "url": "https://github.com/usaturn/agent-workspace/issues/981#issuecomment-6875044601",
+      "issue": 981,
+      "created_at": "2026-11-14T09:13:49Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "48e01f3f305d8eef863541876688b1f4a484eb85cc84b5076193376c336b8306",
+      "summary": "指定 Spec レビュアーのコマンドは終了したものの、受理可能な応答がなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "原因は文に無い。担当の停止と後片付けは確認済み。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6875377358,
+      "url": "https://github.com/usaturn/agent-workspace/issues/971#issuecomment-6875377358",
+      "issue": 971,
+      "created_at": "2026-11-14T09:42:01Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "b03271cf9cb9e78d488d6093ab876f2bfb38c3d8ffa9d0c14d543ff174e91abe",
+      "summary": "検査用のレビュアー二名が同じモデルとして扱われ、起動前に拒否された。",
+      "causes": [
+        {
+          "category": "user_config",
+          "appendix_ids": [
+            "A-4"
+          ],
+          "child_keys": [
+            "entry-base"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_specified_config",
+        "rule": 6,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用者指定の組み合わせを変更する必要がある。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6875490876,
+      "url": "https://github.com/usaturn/agent-workspace/issues/990#issuecomment-6875490876",
+      "issue": 990,
+      "created_at": "2026-11-14T09:51:44Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "aad61168a64bf8532067252cd37fce5e1fa84da1a6dacde4f36f43c6eaa561cd",
+      "summary": "同一のモデル識別子を持つ担当を併用する指定が事前検査に通らなかった。",
+      "causes": [
+        {
+          "category": "user_config",
+          "appendix_ids": [
+            "A-4"
+          ],
+          "child_keys": [
+            "entry-base"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_specified_config",
+        "rule": 6,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用者が指定した担当構成を変える必要がある。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6875741562,
+      "url": "https://github.com/usaturn/agent-workspace/issues/990#issuecomment-6875741562",
+      "issue": 990,
+      "created_at": "2026-11-14T10:13:42Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "1adf2a130bcc308554bc6ebcfb4687bb1b1f454c872a266281899010b81731e1",
+      "summary": "Spec レビューの JSON で、オブジェクト末尾の区切り記号が余分だった。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "担当は停止済み。原文の余分な記号だけを取り除けば内容はそのまま使える。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6878039295,
+      "url": "https://github.com/usaturn/agent-workspace/issues/994#issuecomment-6878039295",
+      "issue": 994,
+      "created_at": "2026-11-14T13:33:39Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "e5a3407e96174837c4f95b4cc01bbe29c5667b22b76207b524fc9b540d6a1f71",
+      "summary": "実装の修正依頼から Task の結果を得られず、既存の指摘が解消しなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-57"
+          ],
+          "child_keys": [
+            "task-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "応答を回収できなかった原因は文に無い。担当の停止は確認済みで、既存の指摘を再依頼に添えられる。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6878237326,
+      "url": "https://github.com/usaturn/agent-workspace/issues/988#issuecomment-6878237326",
+      "issue": 988,
+      "created_at": "2026-11-14T13:49:54Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "61947b5daeebc91e9395e8f1654aed9ee5d67a356dbc7db7e52dd67c4a50c780",
+      "summary": "設計レビューの指摘二件は反映済みだったが、ブロッキング判定で工程が閉じた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "明示の問い・判断要求は報告されていない。Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/988"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6882699541,
+      "url": "https://github.com/usaturn/agent-workspace/issues/920#issuecomment-6882699541",
+      "issue": 920,
+      "created_at": "2026-11-14T19:04:37Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "1143f0b1d1ad56cfb7321415ef9aa3368ca7451db6e185bb7eadbc4b3bb6a2b6",
+      "summary": "同じ箇所を触る別 run が進行中で、Issue の並行編集禁止に当たった。",
+      "causes": [
+        {
+          "category": "delegation_limit",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 12,
+        "candidates": [
+          "並行作業が終わるまで待ち、編集対象を再照合する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "他 run の終了時刻と待機後に使える正式な予算が分からない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/920"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6882763303,
+      "url": "https://github.com/usaturn/agent-workspace/issues/965#issuecomment-6882763303",
+      "issue": 965,
+      "created_at": "2026-11-14T19:09:31Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "c610b72b6bb93f03acc9e3181bf51fb80ef27f76a519e0c393725067ac098651",
+      "summary": "設計に指摘を反映した後も、設計レビューのブロッキング判定が残った。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用者の判断待ちとされたが、専用の問い・判断要求は報告されず、Issue にも留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/965"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6882805206,
+      "url": "https://github.com/usaturn/agent-workspace/issues/978#issuecomment-6882805206",
+      "issue": 978,
+      "created_at": "2026-11-14T19:12:49Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "e166ba6b4df28feafd1d8b0f79a7f8de33fe7fd5b918835177dacc9d0d5ca42d",
+      "summary": "設計レビューの指摘は採用されたが、続行の判定は停止だった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されず、本文でもこの採否を利用者に留保していない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/978"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6889469561,
+      "url": "https://github.com/usaturn/agent-workspace/issues/956#issuecomment-6889469561",
+      "issue": 956,
+      "created_at": "2026-11-15T04:59:27Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "4328d8d3771aaec0e1170a29d6740e95d12f35e28752090d116c714cc6521785",
+      "summary": "実装完了を示すイベントが行の分割で壊れ、ランナーが認証待ちと誤認した。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "runner-result"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "認証の解除は不要。報告された完了イベントは元のレコード境界で取り出し直せる。停止した工程は A-58 に対応するが、ランナー側の ID は特定できない。 付録の ID を絞れない箇所（候補）: format: C-55・C-59。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/956"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6891121706,
+      "url": "https://github.com/usaturn/agent-workspace/issues/991#issuecomment-6891121706",
+      "issue": 991,
+      "created_at": "2026-11-15T07:33:20Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "0612756f2f3a87e1ca78906a81ee35621d913f95513d838ce737b1fbf89118d7",
+      "summary": "レビュー修正の担当が週単位の利用枠を使い切り、修正に着手できなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [],
+          "child_keys": [
+            "fix-roles-result"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 3,
+        "candidates": [
+          "解除を待ち、同じ担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "解除予定と実予算の残りを比較できない。利用者が担当を固定したかも不明。 付録の ID を絞れない箇所（候補）: agent_transient: C-16・C-25。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6893345582,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1030#issuecomment-6893345582",
+      "issue": 1030,
+      "created_at": "2026-11-15T11:02:01Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "2a51cff5fea1ab006652e7d8d8f2c14888e0932cb079a6188e61549caeb4690e",
+      "summary": "設計で状態にタイトルを含める案が評価条件と合わず、その指摘を取り入れた後に止まった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の判断要求は報告されていない。通常の設計判断は当時の Issue で委任されている。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1030"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6893357005,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1029#issuecomment-6893357005",
+      "issue": 1029,
+      "created_at": "2026-11-15T11:03:03Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "aa092793ee9008b25df1c82a7fdc0fd67bb36ff878280dc8ed54e50b86ea71dc",
+      "summary": "設計レビューのブロッキング指摘二件を反映した状態で続行待ちになった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されていない。Issue が留保していない通常の設計判断に当たる。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1029"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6893603393,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1031#issuecomment-6893603393",
+      "issue": 1031,
+      "created_at": "2026-11-15T11:25:40Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "e0e4a64bdb825106a29f2171eab364993a9ccb7a5a3978251dcd5ef9e6a105a5",
+      "summary": "初回は規定外の項目で、次は複数の JSON から有効な結果を選べず、Spec レビューを終えられなかった。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        },
+        {
+          "category": "limit",
+          "appendix_ids": [],
+          "child_keys": [
+            "unclassified"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する",
+          "結果を一つに絞るよう同じ担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "初回の余分な項目と次回の採用対象を記録から特定できない。再依頼の枠は当時の手順上のもので、実予算を使い切った証拠ではない。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39、limit: 該当候補を特定できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6896225009,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1030#issuecomment-6896225009",
+      "issue": 1030,
+      "created_at": "2026-11-15T14:38:38Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "a01cd6add25bca5391aeda519952cec71fada7447540433890547304e637f7d6",
+      "summary": "三回目のレビュー修正サイクルで修正を公開したが、そこでループが終わった。",
+      "causes": [
+        {
+          "category": "limit",
+          "appendix_ids": [
+            "B-76"
+          ],
+          "child_keys": [
+            "loop-cycle-end"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 11,
+        "candidates": [
+          "進捗と正式な予算を照合し、許されるならサイクルを追加する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用者が上限を固定したか、残りの指摘の進捗と予算が延長を支えるかが不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6899635644,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1042#issuecomment-6899635644",
+      "issue": 1042,
+      "created_at": "2026-11-15T19:03:12Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "5c4b61a8f109562f2f55e27de4981e83562cff353ab511c5ba6ed2db2c198dd0",
+      "summary": "実体がない既存の worktree 登録が二件あり、設計レビューの事前監査が通らなかった。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [
+            "A-25"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 9,
+        "candidates": [
+          "実体のない登録を変更せず、監査可能な範囲で隔離して起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "担当は未起動。次の診断でも別 run の登録と分かったが、所有者に確認せず除外できる条件は不明。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1042#issuecomment-6899797611"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6899797611,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1042#issuecomment-6899797611",
+      "issue": 1042,
+      "created_at": "2026-11-15T19:14:38Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "7e0e3ee38ea67f9db1f3224b651c956561733922568e96dbbf15028f8d2321c3",
+      "summary": "再診断でも、別 run の本体のない二つの登録を監査できなかった。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 9,
+        "candidates": [
+          "実体のない登録を変更せず、監査可能な範囲で隔離して起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "登録の所有と停止を照合できていない。登録を外さず監査対象から除ける根拠がない。 付録の ID を絞れない箇所（候補）: unauditable: A-25・A-48。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1042#issuecomment-6899635644"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6900789910,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1042#issuecomment-6900789910",
+      "issue": 1042,
+      "created_at": "2026-11-15T20:24:15Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "d949533f83a948725fa8dd9446378d8c6f94e5eee72c05a1846dc06128278fe2",
+      "summary": "指定 Spec レビュアーが役割の時間内にレビューを返さなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "原因は文に無い。担当は停止済みだが、30分は役割期限であり Issue 全体の実予算ではない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6906081462,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1042#issuecomment-6906081462",
+      "issue": 1042,
+      "created_at": "2026-11-16T03:01:54Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "53b4e2fea8a92fc9a8ce3f178445d2b4f0963a0cb979d741fb04d6ccffecf934",
+      "summary": "利用者は進行中のレビューまでで止め、引き継ぎを作るよう指示した。",
+      "causes": [
+        {
+          "category": "user_instruction",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_stop",
+        "rule": 7,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "再レビューを求める状態でも、指示によって新しい試行は対象外。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6906729731,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1000#issuecomment-6906729731",
+      "issue": 1000,
+      "created_at": "2026-11-16T03:48:24Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "606a90b3a8f3530f256859f17d612606302577b609dabc8d9d6c63b5d27812bc",
+      "summary": "Spec レビューは役割期限で終了し、同時にランナーに認証待ちが記録された。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 4,
+        "candidates": [
+          "通信や認証の診断を再照合し、誤分類なら実際の原因に対処する",
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "タイムアウトの根本原因は文に無い。認証待ちと期限切れが併記され、実際の認証状態が分からない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6908933493,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1047#issuecomment-6908933493",
+      "issue": 1047,
+      "created_at": "2026-11-16T06:14:56Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "9eedad65fbf23b47b49ade0b1ea0729b11754ddd5bab7309e13beecea0472c94",
+      "summary": "読み取り調査の途中で、利用者が一時停止を依頼した。",
+      "causes": [
+        {
+          "category": "user_instruction",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_stop",
+        "rule": 7,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "止める時点が利用者から明示されている。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6912385514,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1049#issuecomment-6912385514",
+      "issue": 1049,
+      "created_at": "2026-11-16T09:20:08Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "b843b41223e0a58e6a66015de7e93b2b4b4f524121eff10e6773582c62972028",
+      "summary": "Spec レビューが役割期限内に完了しなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "原因は文に無い。役割期限は分かるが、再依頼の所要と Issue の正式な予算は不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6913816011,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1049#issuecomment-6913816011",
+      "issue": 1049,
+      "created_at": "2026-11-16T10:26:12Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "6953fe8ba635f9d3da63230368d8be743ca6a873d5f0134a57f2d2e894814acf",
+      "summary": "マージ API が競合中または一時エラーを返した後、利用者が一時停止を指示した。",
+      "causes": [
+        {
+          "category": "github_runner",
+          "appendix_ids": [
+            "C-34"
+          ],
+          "child_keys": [
+            "fix-finalize"
+          ]
+        },
+        {
+          "category": "user_instruction",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_stop",
+        "rule": 7,
+        "candidates": [
+          "既にマージされたかを確認し、未マージなら障害解消後の再試行を検討する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "マージ操作の委任は読み取れるが、一時停止の明示が再照合や再試行より優先する。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6918865963,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1052#issuecomment-6918865963",
+      "issue": 1052,
+      "created_at": "2026-11-16T14:13:49Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "7a3365542a6c7af595856f29f48f3b2b1f252678bb07280fe8363b871e4e13d6",
+      "summary": "思考データを補う対象をツールのターンだけにするか、より広く適用するかで設計判断が必要になった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "判断要求の記載あり。Issue が留保したのは手元で直せない場合の担当構成であり、今回の適用範囲とは異なる。 付録の ID を絞れない箇所（候補）: incomplete: A-27。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1052"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6920839960,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1052#issuecomment-6920839960",
+      "issue": 1052,
+      "created_at": "2026-11-16T15:30:35Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "8acd56d8f5bd670bcca32a5935860db43c79986ab4661e3daf2c44549fe071e3",
+      "summary": "GitHub 障害でマージが繰り返し失敗し、以後のマージを利用者が引き取った。",
+      "causes": [
+        {
+          "category": "github_runner",
+          "appendix_ids": [
+            "C-34"
+          ],
+          "child_keys": [
+            "fix-finalize"
+          ]
+        },
+        {
+          "category": "user_instruction",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_stop",
+        "rule": 7,
+        "candidates": [
+          "障害解消後の PR の状態を再照合する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "三回の失敗だけで自律復旧不能とはしないが、利用者の停止と引き取りの指示がある。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6938758308,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1042#issuecomment-6938758308",
+      "issue": 1042,
+      "created_at": "2026-11-17T04:52:11Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "85d0b19c67f8eda38ae64a2218d904eea502936b8ba42a92a3b25b7c6b293fcd",
+      "summary": "再レビューの担当指定が前回の担当と一致せず、利用者が扱いを決めるまで停止した。",
+      "causes": [
+        {
+          "category": "loop_state",
+          "appendix_ids": [
+            "A-48"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        },
+        {
+          "category": "user_instruction",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_stop",
+        "rule": 7,
+        "candidates": [
+          "既存成果を保全し、指定担当による新規レビューの可否を照合する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "レビューの状態を直す手段の有無より、利用者が決めるまでの停止が優先する。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6941817365,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1012#issuecomment-6941817365",
+      "issue": 1012,
+      "created_at": "2026-11-17T07:36:11Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "ff202e17aa503877e542846ff3ef8a2671abd3b8961bd0127faf298a0b4b2272",
+      "summary": "配列にあるコメントの境界で、互換性を保つ範囲と拒否する条件について設計判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用者への問いの記載あり。Issue にこの例外の選択を留保した記述はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1012"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6942121540,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1012#issuecomment-6942121540",
+      "issue": 1012,
+      "created_at": "2026-11-17T07:52:53Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "51307f5a60a46938e00b72cd62df6eced4cadc4c63b052d547cae5c8b2dbb4d7",
+      "summary": "Spec レビュアーの CLI が途中で処理を取り消し、結果を返さなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "取り消しの原因は文に無い。CLI の表示だけでは実際に利用者が中止を指示したとはいえない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6947908885,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1069#issuecomment-6947908885",
+      "issue": 1069,
+      "created_at": "2026-11-17T12:22:27Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "9612074dcab093d34879fcd279b7b66e3b7d3b306c82a86a7b79d5dfef4ed908",
+      "summary": "別セッションの worktree 二件が本体なしで登録に残り、Spec 再レビューの監査が通らなかった。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [
+            "A-48"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 9,
+        "candidates": [
+          "実体のない登録を変更せず、監査可能な範囲で隔離して起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "登録を除外しても隔離と監査を保てる条件が不明。別セッションの登録を削除することは候補にしない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6953274377,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1078#issuecomment-6953274377",
+      "issue": 1078,
+      "created_at": "2026-11-17T15:56:38Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "5dbeacec19873c9abd97efb267758a830dcb9b888b115bc288d9df75592d6955",
+      "summary": "実体のない別セッションの登録が、Spec レビュー起動前の確認に掛かった。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [
+            "A-48"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 9,
+        "candidates": [
+          "実体のない登録を変更せず、監査可能な範囲で隔離して起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "対応する所有者の確認や、安全に監査から除外できる規則の裏付けがない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6953289294,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1025#issuecomment-6953289294",
+      "issue": 1025,
+      "created_at": "2026-11-17T15:57:13Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "e0218af91a5d2ebbdcc12212c2ced30f2fb81a6acc9966db97e8ee2d89e71f0c",
+      "summary": "別の実行が残した本体のない worktree 登録により、Spec レビュー前に止まった。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [
+            "A-48"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 9,
+        "candidates": [
+          "実体のない登録を変更せず、監査可能な範囲で隔離して起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "担当は起動前。登録を残したまま検査を進めてよいかを決められない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6953294546,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1079#issuecomment-6953294546",
+      "issue": 1079,
+      "created_at": "2026-11-17T15:57:25Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "e0218af91a5d2ebbdcc12212c2ced30f2fb81a6acc9966db97e8ee2d89e71f0c",
+      "summary": "Spec レビューの監査で、別セッションの登録に対応するチェックアウトが見つからなかった。",
+      "causes": [
+        {
+          "category": "unauditable",
+          "appendix_ids": [
+            "A-48"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 9,
+        "candidates": [
+          "実体のない登録を変更せず、監査可能な範囲で隔離して起動する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "他者の作業を壊さず監査対象から外せる条件が不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6959287839,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1087#issuecomment-6959287839",
+      "issue": 1087,
+      "created_at": "2026-11-17T19:57:27Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "2321391e7d0c78ac62afa2657bbf090d2181087d3d9b37942b00ad675c63cb75",
+      "summary": "コンテナ再作成の前に手動で移した未修復の worktree を保護するか、設計レビューが問いを出した。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "問いと判断要求の記載あり。問い合わせは設計上の保護対象であって、この run が人の移動操作を待つことではない。Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1087"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6961072893,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1087#issuecomment-6961072893",
+      "issue": 1087,
+      "created_at": "2026-11-17T21:09:00Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "449a28eaacd9103c0fdb6a69080bc7b942403432e7bfb71a5cc1980d7f4cb45f",
+      "summary": "別セッションが共有チェックアウトにファイルを追加・削除し、実装 Task の結果が二回続けて拒否された。",
+      "causes": [
+        {
+          "category": "others_state",
+          "appendix_ids": [
+            "A-61"
+          ],
+          "child_keys": [
+            "task-flow"
+          ]
+        },
+        {
+          "category": "limit",
+          "appendix_ids": [],
+          "child_keys": [
+            "unclassified"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 8,
+        "candidates": [
+          "外部の変更を分離し、保護対象と成果を再照合する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "変更者は別セッションだが、隔離後に受理できる成果があるか不明。再実行が必要な場合の正式な予算と所要も確認できない。旧手順の再試行枠だけでは正式上限としない。 付録の ID を絞れない箇所（候補）: limit: 該当候補を特定できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6970309086,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1104#issuecomment-6970309086",
+      "issue": 1104,
+      "created_at": "2026-11-18T05:47:31Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "cef0a51fa9984487e90c61d6ae11d36aaba93ed62d40783610361fbf2546a387",
+      "summary": "設計レビューの指摘一件がブロッキングとされ、続行の判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求の記載はない。Issue に当該判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1104"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6970591461,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1095#issuecomment-6970591461",
+      "issue": 1095,
+      "created_at": "2026-11-18T06:04:58Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "ad5089a1f2fca6ece3be704559b276407fc987e2e6e24156aade9ac8a20ef5f6",
+      "summary": "設計上の三件の指摘を反映した後、Spec レビューに渡す前に止まった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されておらず、Issue に指摘の採否を留保した記述もない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1095"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6973924147,
+      "url": "https://github.com/usaturn/agent-workspace/issues/920#issuecomment-6973924147",
+      "issue": 920,
+      "created_at": "2026-11-18T09:03:07Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "6a5a4a2364395b369458af4f5ba36b404c74554711252246f778f2a97ecbda89",
+      "summary": "毎回異なる誤採用を修正したが、最後の修正を再レビューできないままサイクル上限に達した。",
+      "causes": [
+        {
+          "category": "limit",
+          "appendix_ids": [
+            "B-76"
+          ],
+          "child_keys": [
+            "loop-cycle-end"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 11,
+        "candidates": [
+          "進捗と正式な予算を照合し、許されるならサイクルを追加する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "修正の進捗はあるが、正式予算の残りとサイクル延長が委任に含まれるかが不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6980966353,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1098#issuecomment-6980966353",
+      "issue": 1098,
+      "created_at": "2026-11-18T14:08:16Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "eced456cba656bf1dc365d922d3a772f6203faad1b37559eacfb838cf398db74",
+      "summary": "レビュー再開時の検査だけでは全試行の停止を保証できないという指摘を設計に反映したものの、続行判定は停止だった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "実行中の停止未確認ではなく、設計上の指摘。個別の問い・判断要求は報告されず、Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1098"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6981003269,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1075#issuecomment-6981003269",
+      "issue": 1075,
+      "created_at": "2026-11-18T14:09:43Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "5bc26ee4d3859daff5d295b990225097ba4ee2f5b6b96ba858f29e19a8f51aa2",
+      "summary": "設計レビューの二件がブロッキングと判定され、続行を保留した。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の問い・判断要求は報告されていない。Issue は指摘の採否を留保していない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1075"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6981203921,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1113#issuecomment-6981203921",
+      "issue": 1113,
+      "created_at": "2026-11-18T14:17:41Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "a91e2cfd7f17c7341d2a22ac789b98238b576ab61c5ec716d427ffdd2d034c0a",
+      "summary": "旧 run の文書を実行の連鎖に関連付けられない場合の扱いについて、設計レビューが判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "判断要求の記載あり。Issue にはこの引き継ぎ方式の選択を利用者に留保する記述がない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1113"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6982066920,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1113#issuecomment-6982066920",
+      "issue": 1113,
+      "created_at": "2026-11-18T14:50:56Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "d4ca6ffbacfd8223078d768bb645cf636ff4ab33dbe73f337c137d47beb21fa5",
+      "summary": "司令塔がレビュー中に Spec を更新し、結果を対象版と照合できなくなった。",
+      "causes": [
+        {
+          "category": "spec_change",
+          "appendix_ids": [
+            "A-43"
+          ],
+          "child_keys": [
+            "review-flow"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 10,
+        "candidates": [
+          "変更後の Spec を固定し、同じ担当にレビューを再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "編集中の版を固定するだけでは、変更後の版に対するレビューを得られない。同じ担当の再起動と残工程の所要が不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6986942181,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1014#issuecomment-6986942181",
+      "issue": 1014,
+      "created_at": "2026-11-18T17:56:03Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "cb9bb830419323b0f8073dcc0d6f42dbcfe95cd3cf12f4b56dbdf6a5088acd3a",
+      "summary": "設計レビューの指摘を反映したが、ブロッキングの判定が残っていた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の問い・判断要求は報告されず、Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1014"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6987057035,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1071#issuecomment-6987057035",
+      "issue": 1071,
+      "created_at": "2026-11-18T18:00:50Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "7a9b9a0065ad8be019174b36e17aceed7c7881a01e42ec1a4c4b42387cbed721",
+      "summary": "外部からのプロセス観測で後片付けの主体を特定できないとの指摘を反映した後、設計レビューで止まった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "実際の停止未確認ではなく観測方法の設計上の指摘。個別の問い・判断要求の記載や当時の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1071"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6987160388,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1011#issuecomment-6987160388",
+      "issue": 1011,
+      "created_at": "2026-11-18T18:05:04Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "47eb92028d4e5b232892972358b9b2b6b833bd651b50816a979faff96db3065d",
+      "summary": "空行で区切り記号を見失う既存の不具合も、今回の設計に含めるか判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "判断要求の記載あり。Issue の未決事項には当該範囲を利用者に留保した記述がない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1011"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6987176775,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1114#issuecomment-6987176775",
+      "issue": 1114,
+      "created_at": "2026-11-18T18:05:44Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "805b3e0b9e4191af186fd9f96152e97895009342e92cc030ed65e24904665573",
+      "summary": "設計レビューのブロッキング指摘を反映した後、その設計で進むかの確認を待った。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されず、Issue に留保もない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1114"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6987201216,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1111#issuecomment-6987201216",
+      "issue": 1111,
+      "created_at": "2026-11-18T18:06:44Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "eca497fb417766c1a5d44acb58e8dc728ee88fd618a09c8b789a4e325846fc9d",
+      "summary": "設計レビューの二件がブロッキングとされ、次工程へ進まなかった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されていない。Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1111"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6987226632,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1099#issuecomment-6987226632",
+      "issue": 1099,
+      "created_at": "2026-11-18T18:07:46Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "4029bec14b61a77e1da5714e21ee54881afb91ee4878313963f70a8487e38c9c",
+      "summary": "外部変更と共存する作業場所について、設計レビューが判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "判断要求の記載あり。Issue は動作方針を決定済みとし、実装方式をエージェントに委ねている。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1099"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6988693320,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1111#issuecomment-6988693320",
+      "issue": 1111,
+      "created_at": "2026-11-18T19:07:36Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "8822d7f10b35c0728ddd9ab1714bb780177904ab219724ef88626a247c1ccf56",
+      "summary": "二回目の Spec レビューで、担当が利用枠に達して結果を返せなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-41"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 3,
+        "candidates": [
+          "解除を待ち、同じ担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "利用枠の解除時刻・正式予算の残り・利用者の担当固定の有無が不明。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 6988737943,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1099#issuecomment-6988737943",
+      "issue": 1099,
+      "created_at": "2026-11-18T19:09:30Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "739525a8961eedf86dcf229f933e89b006afa6573f57d912d68aab328a4b63c5",
+      "summary": "初回のレビューは指摘のキー名で拒否され、再依頼では担当が利用枠に達した。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        },
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-41"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する",
+          "解除を待ち、同じ担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "初回原文の項目名を規定のキーに補正すれば、別の結果を取得する必要がなく、後続試行の利用上限は判定を左右しない。 付録の ID を絞れない箇所（候補）: format: A-31〜A-36・A-38・A-39。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 6990226538,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1099#issuecomment-6990226538",
+      "issue": 1099,
+      "created_at": "2026-11-18T20:09:54Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "6751f935d6030fc7fdc83ead29f74b5714ff90f4fe898c1a71f6d3a5ad08a91d",
+      "summary": "二回目の Spec レビューが役割期限に達し、結果が得られなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "原因は文に無い。再依頼は同じ担当のまま行う必要があるが、役割の期限は正式予算の根拠にならない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7004992179,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1073#issuecomment-7004992179",
+      "issue": 1073,
+      "created_at": "2026-11-19T09:21:47Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "cf4bf1f12792c1f12bd146f67b1afe10fe7ddaf7ea3e7f194cb471fdf564feff",
+      "summary": "設計レビューの指摘を反映した Spec で続けるか、確認待ちになった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の問い・判断要求は報告されていない。Issue にこの判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1073"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7004998751,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1135#issuecomment-7004998751",
+      "issue": 1135,
+      "created_at": "2026-11-19T09:22:05Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "a42e5636b62bdb115eb240606b1476efbc8bd6a418d36c590c4de862f79d0c73",
+      "summary": "採用済みの指摘に付いた停止判定が残り、設計レビューから先に進まなかった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の問い・判断要求の報告はなく、Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1135"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7015172052,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1123#issuecomment-7015172052",
+      "issue": 1123,
+      "created_at": "2026-11-19T16:26:26Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "f066d4dff09c205a807df1d649929482f4664ed6978fb2f59d0476f055b6c7ca",
+      "summary": "三件のブロッキング判定が採否では解除されず、利用者の確認を待つ状態になった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されず、Issue に判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1123"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7015177466,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1139#issuecomment-7015177466",
+      "issue": 1139,
+      "created_at": "2026-11-19T16:26:38Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "a64ef34c481f8c4dd4d82f7f73106d6fd49bb9a17c12ef8924ac1d8924c1cc99",
+      "summary": "設計の二件を修正してもレビューの停止判定が残った。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されていない。Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1139"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7019414616,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1149#issuecomment-7019414616",
+      "issue": 1149,
+      "created_at": "2026-11-19T19:11:28Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "e6f57ffc126356ee5ff15cef8ae63ee6867be76a7a4399305e76a3cecba1609b",
+      "summary": "設計指摘を反映したが、反映後の案で進むかの確認待ちになった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の問い・判断要求は報告されず、Issue に判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1149"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7019492272,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1123#issuecomment-7019492272",
+      "issue": 1123,
+      "created_at": "2026-11-19T19:14:10Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "2da9c65cdefda2616000b48c82af6ee5e2d519e7414d85aa7d73c2ddd1d01950",
+      "summary": "マージ前に同じ run で二度目の base 競合が発生し、取り込み手順が止まった。",
+      "causes": [
+        {
+          "category": "base_git",
+          "appendix_ids": [
+            "B-88"
+          ],
+          "child_keys": [
+            "loop-base-conflict"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 10,
+        "candidates": [
+          "最新の base を再照合して競合を解消し、検証してから続ける"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "マージは委任範囲にある。取り込み後の再検証を含む所要と予算の残りは不明。二度目という局所枠を利用者の明示上限とは扱わない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7020260064,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1153#issuecomment-7020260064",
+      "issue": 1153,
+      "created_at": "2026-11-19T19:43:59Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "bf9447c9f3a468d8d6c9ed57f852356868e240dcd1a9b6c9f85c6e1b895e1113",
+      "summary": "Issue 本文の更新手順と実行例の検証方法について指摘を受け、採用した案の確認待ちになった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の問い・判断要求は報告されず、Issue にこれらの判断の留保もない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1153"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7027998990,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1100#issuecomment-7027998990",
+      "issue": 1100,
+      "created_at": "2026-11-20T01:59:55Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "60737c61c451885f4ab5b870300058fe454f9e6a7b89b9305befbce56c94c6df",
+      "summary": "停止を記録してから base が進んだ場合に継続するかについて、設計レビューが判断を求めた。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "判断要求の記載あり。Issue にこの状況の設計判断を利用者に留保した記述はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1100"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7031340381,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1154#issuecomment-7031340381",
+      "issue": 1154,
+      "created_at": "2026-11-20T05:28:04Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "55b1906abddc3adb2c4375cf0aedbc3aa6064cff984b8497a20713784f4862f0",
+      "summary": "設計指摘二件を反映したが、既存手順ではその採否でブロッキング判定を解消できなかった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されていない。Issue に指摘の採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1154"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7031426678,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1165#issuecomment-7031426678",
+      "issue": 1165,
+      "created_at": "2026-11-20T05:33:49Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "ecbb5225ebb5a55f2458bebd2d4fb5b08fa36250ac078ae00511c02d4ae1092d",
+      "summary": "設計指摘を取り込んだ後も、従来の helper がブロッキング指摘による停止を返した。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "専用の問い・判断要求は報告されず、当時の子と親の本文に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1165",
+        "https://github.com/usaturn/agent-workspace/issues/1045"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7031456621,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1160#issuecomment-7031456621",
+      "issue": 1160,
+      "created_at": "2026-11-20T05:35:46Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "d2327a245a440c7ba83ec4ceab60b0a647c5f55632b47cd766a11eeb6e6b2fe4",
+      "summary": "設計レビューの二件を反映したが、その設計で進むか確認待ちになった。",
+      "causes": [
+        {
+          "category": "incomplete",
+          "appendix_ids": [
+            "A-27"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 5,
+        "candidates": [
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "個別の問い・判断要求は報告されておらず、Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1160"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7035818881,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1165#issuecomment-7035818881",
+      "issue": 1165,
+      "created_at": "2026-11-20T09:28:37Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "39d0692469abc75c635cd586cb1b56e950035a506486b0bc7756b1dffb615310",
+      "summary": "レビュー修正を公開した段階で第三サイクルの上限に達した。",
+      "causes": [
+        {
+          "category": "limit",
+          "appendix_ids": [
+            "B-76"
+          ],
+          "child_keys": [
+            "loop-cycle-end"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 11,
+        "candidates": [
+          "進捗と正式な予算を照合し、許されるならサイクルを追加する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "次の確認に進むための正式予算の残りと、上限延長の委任が確認できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7050642993,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1170#issuecomment-7050642993",
+      "issue": 1170,
+      "created_at": "2026-11-20T21:07:32Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "b06d44392a8a036503aaa8860e364c6817b225824009eb08a9ec4efe0774455c",
+      "summary": "レビュアーが役割期限で停止し、保存済みの成果もその試行の完了結果と照合できなかった。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [],
+          "child_keys": [
+            "loop-review-recover"
+          ]
+        },
+        {
+          "category": "record_mismatch",
+          "appendix_ids": [],
+          "child_keys": [
+            "loop-review-recover"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 15,
+        "candidates": [
+          "保存済みレビューと実行記録を再照合する",
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "親の表の保存済み成果の再照合と担当結果の再試行に対応。後の記録で隔離と担当変更に利用者承認があったことは、当時自律で操作できた根拠にならない。 付録の ID を絞れない箇所（候補）: agent_transient: B-16・B-36・B-60・B-62、record_mismatch: B-16・B-36・B-60・B-62。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1170#issuecomment-7056736925"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7060557734,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1006#issuecomment-7060557734",
+      "issue": 1006,
+      "created_at": "2026-11-21T09:25:19Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "a94fc8488685ee43fbd53b1e24b1fc8f4e60eecdd0b6522d5b426bf38348b9b2",
+      "summary": "固定された Spec レビュアーが、二回とも結果を出さずに終了した。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        },
+        {
+          "category": "limit",
+          "appendix_ids": [],
+          "child_keys": [
+            "unclassified"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "二回の依頼は確認できるが、入力や方法を変えた再試行は確認できない。当時の依頼回数の枠を正式な上限とする根拠はない。 付録の ID を絞れない箇所（候補）: limit: 該当候補を特定できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7060702185,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1145#issuecomment-7060702185",
+      "issue": 1145,
+      "created_at": "2026-11-21T09:37:27Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "d23c4b00ca636c82a5535c84619c7bcac83f3007f1bd8892d96b07d8471c3e0e",
+      "summary": "固定 Spec レビュアーの三回の試行では、無応答と形式検査の拒否が発生した。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-40"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        },
+        {
+          "category": "partial_format",
+          "appendix_ids": [],
+          "child_keys": [
+            "review-format"
+          ]
+        },
+        {
+          "category": "limit",
+          "appendix_ids": [],
+          "child_keys": [
+            "unclassified"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 2,
+        "candidates": [
+          "同じ担当に原因や診断の手がかりを添えて再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "形式検査の詳細は文に無い。三回とも失敗したが、方法を実際に変えた記録がなく、同じ担当への別の依頼方法を除外できない。 付録の ID を絞れない箇所（候補）: partial_format: A-31〜A-36・A-38・A-39、limit: 該当候補を特定できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 7060893221,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1006#issuecomment-7060893221",
+      "issue": 1006,
+      "created_at": "2026-11-21T09:55:31Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "fb10256567fbb5efc57852bb7cdc15e5e2afa7c9cabe693cb4d37eb32b4007c4",
+      "summary": "固定 Spec レビュアーが利用枠に達し、解除の見込み時刻が示された。",
+      "causes": [
+        {
+          "category": "agent_transient",
+          "appendix_ids": [
+            "A-41"
+          ],
+          "child_keys": [
+            "review-attempt"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 3,
+        "candidates": [
+          "解除を待ち、同じ担当に再依頼する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": "投稿時刻から解除見込みまでは 13 分 29 秒。再依頼と残工程の所要は不明。"
+        },
+        "note": "固定の指定と解除見込みは確認できるが、解除を待ってから同じ担当を再起動できる正式予算と所要は分からない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7063343035,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1024#issuecomment-7063343035",
+      "issue": 1024,
+      "created_at": "2026-11-21T13:31:14Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "ae2e5626e5d3ba3cd873edfbc666e8f41a20b8b0b6ac3f0b43b0b3ec817d5424",
+      "summary": "レビュアーが完了状態の欄を返さず、保存成果の照合で拒否された。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "loop-review-supplement"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": "spec_or_plan",
+          "budget_minutes": 360,
+          "used_minutes": 69.74759088333333,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "版違いで作業した証拠はない。ループに記録された試行の状態で欄を補い、既存成果を照合する。 付録の ID を絞れない箇所（候補）: format: B-38・B-43。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 7067143114,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1193#issuecomment-7067143114",
+      "issue": 1193,
+      "created_at": "2026-11-21T18:17:17Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "637b543854aec4fec367b8d17aaaef6f2ec8a47189e10f013586c8cf378d7e5a",
+      "summary": "実機上のネットワーク確認は利用者が担当し、後で行うことになった。",
+      "causes": [
+        {
+          "category": "user_instruction",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        },
+        {
+          "category": "outside_appendix",
+          "appendix_ids": [],
+          "child_keys": [
+            "none"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "none",
+        "reason_code": "user_stop",
+        "rule": 7,
+        "candidates": [],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "延期の指示がある。必要な実機確認も利用者による操作として明示されている。 付録の ID を絞れない箇所（候補）: human_auth: 該当候補を特定できない。"
+      },
+      "evidence_urls": [
+        "https://github.com/usaturn/agent-workspace/issues/1193"
+      ],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7067804870,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1181#issuecomment-7067804870",
+      "issue": 1181,
+      "created_at": "2026-11-21T19:09:27Z",
+      "stop_index": 0,
+      "kind": "expected",
+      "reason_sha256": "332ae1bdbea1b02b55ea0f2a3fe37238e644c778285fd202fb26571cf7d24660",
+      "summary": "三回目の修正を公開したところで上限に達し、PR 全体のレビューが残った。",
+      "causes": [
+        {
+          "category": "limit",
+          "appendix_ids": [
+            "B-76"
+          ],
+          "child_keys": [
+            "loop-cycle-end"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "undetermined",
+        "reason_code": null,
+        "rule": 11,
+        "candidates": [
+          "進捗と正式な予算を照合し、許されるならサイクルを追加する"
+        ],
+        "budget": {
+          "source": "spec_or_plan",
+          "budget_minutes": 600,
+          "used_minutes": 203.4105382333333,
+          "needed_minutes": null,
+          "needed_basis": null
+        },
+        "note": "Issue の正式予算は分かるが、残るレビューの実測所要とサイクル延長の委任は確認できない。"
+      },
+      "evidence_urls": [],
+      "original_format_related": false
+    },
+    {
+      "comment_id": 7068146615,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1089#issuecomment-7068146615",
+      "issue": 1089,
+      "created_at": "2026-11-21T19:36:38Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "b1ad73dd6f7dbff7eb91f95b66e82a4dde75e83edcec8046b7869023b9e46969",
+      "summary": "保存したレビューにツールの版を示す欄が欠け、固定した run と照合できなかった。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "loop-review-supplement"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "別の版や HEAD で作業したと示す記録はなく、起動時に固定した帰属値を使って欄を補える。 付録の ID を絞れない箇所（候補）: format: B-38・B-43。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    },
+    {
+      "comment_id": 7068954191,
+      "url": "https://github.com/usaturn/agent-workspace/issues/1197#issuecomment-7068954191",
+      "issue": 1197,
+      "created_at": "2026-11-21T20:42:59Z",
+      "stop_index": 0,
+      "kind": "unexpected",
+      "reason_sha256": "db2400a39d35ba92cdaade38774451c87a978bf484cbca631da9a23137f29db5",
+      "summary": "旧 helper から得たレビュー成果にツールの帰属欄がなく、照合が成立しなかった。",
+      "causes": [
+        {
+          "category": "format",
+          "appendix_ids": [],
+          "child_keys": [
+            "loop-review-supplement"
+          ]
+        }
+      ],
+      "recovery": {
+        "subject": "controller",
+        "reason_code": null,
+        "rule": 1,
+        "candidates": [
+          "記録された原文や成果に基づき、不一致の欄または抽出を補正する"
+        ],
+        "budget": {
+          "source": null,
+          "budget_minutes": null,
+          "used_minutes": null,
+          "needed_minutes": 0,
+          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+        },
+        "note": "旧 helper 由来であることだけでは異なる HEAD へのレビューを意味しない。固定した run の情報で欠落欄を補う。 付録の ID を絞れない箇所（候補）: format: B-38・B-43。"
+      },
+      "evidence_urls": [],
+      "original_format_related": true
+    }
+  ]
+}
