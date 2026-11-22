@@ -691,7 +691,7 @@ def test_second_failure_after_retry_stops_without_launching(fx: Fixture) -> None
     assert not (mod.ledger_dir(fx.spec) / "review-3").exists()
 
 
-def test_non_format_failure_after_retry_blocks_same_request_review(fx: Fixture) -> None:
+def test_same_request_is_resubmitted_twice_after_retry_and_the_third_is_refused(fx: Fixture) -> None:
     counter = fx.tmp / "launches"
     steps = [{"kind": "append", "path": str(counter), "content": "x"}]
     first = fx.run_external(fx.scenario("first", completed([]), steps, raw="not JSON"))
@@ -706,13 +706,18 @@ def test_non_format_failure_after_retry_blocks_same_request_review(fx: Fixture) 
     )
     assert retried["state"] == "failed"
     assert retried["recovery"] is None
-    assert counter.read_text(encoding="utf-8") == "xx"
+
+    for name in ("again-1", "again-2"):
+        resubmitted = fx.run_external(fx.scenario(name, {}, steps, status="response_failed"))
+        assert resubmitted["state"] == "failed"
+    assert counter.read_text(encoding="utf-8") == "xxxx"
+    reviews_before = sorted(path.name for path in mod.ledger_dir(fx.spec).iterdir())
 
     with pytest.raises(mod.ReviewInputError):
-        fx.run_external(fx.scenario("again", completed([]), steps))
+        fx.run_external(fx.scenario("again-3", completed([]), steps))
 
-    assert counter.read_text(encoding="utf-8") == "xx"
-    assert not (mod.ledger_dir(fx.spec) / "review-3").exists()
+    assert counter.read_text(encoding="utf-8") == "xxxx"
+    assert sorted(path.name for path in mod.ledger_dir(fx.spec).iterdir()) == reviews_before
 
 
 def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:

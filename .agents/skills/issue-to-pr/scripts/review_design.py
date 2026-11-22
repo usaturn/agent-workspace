@@ -365,6 +365,10 @@ def review(
         )
         return admitted
 
+    def resubmit_of(assignment: Assignment, round_: int) -> Path | None:
+        source: Path | None = review_spec._resubmit_source(DESIGN_REVIEW, request, assignment, round_=round_)
+        return source
+
     summary: dict[str, Any] = review_spec.start(
         DESIGN_REVIEW,
         config,
@@ -372,6 +376,7 @@ def review(
         runner_dir,
         admit=admit,
         compose=_design_composer(request),
+        resubmit_of=resubmit_of,
         continue_from=continue_from,
         adapter_loader=adapter_loader,
     )
