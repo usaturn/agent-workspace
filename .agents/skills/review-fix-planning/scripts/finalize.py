@@ -961,14 +961,18 @@ def _finalize(
                 ) from None
             result["comment"] = comment
             posted_comment_id = cast(int, comment["comment_id"])
-            _check_posted_record(
-                checked, lambda: list_at("posted round history"), posted_comment_id, recovery=recovery
-            )
-            # 記録の読み直しで時間が経っても、マージ要求の直前に最新の PR を検査する。
-            view = _await_ready(
-                view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
-            )
-            merged = view["state"] == "MERGED"
+            while True:
+                _check_posted_record(
+                    checked, lambda: list_at("posted round history"), posted_comment_id, recovery=recovery
+                )
+                # 記録の読み直し後は最新の PR を確認し、PR を待った後は記録の照合に戻る。
+                checks_before_wait = recovery.wait["checks"]
+                view = _await_ready(
+                    view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
+                )
+                merged = view["state"] == "MERGED"
+                if merged or recovery.wait["checks"] == checks_before_wait:
+                    break
             if not merged:
                 step = "pre-merge closing issues"
                 closing_issues(view, repo)

@@ -247,6 +247,26 @@ def test_wait_limit_before_merge_stops_without_merging() -> None:
     assert sum(1 for call in gh.calls if "--method" in call) == 1
 
 
+def test_posted_record_changed_during_wait_stops_before_merge() -> None:
+    gh = FakeGh()
+    gh.unknown_after_post = True
+    value = record()
+    changed = {**value, "outcome": "stopped", "stop_reason": "external: 別の判断を記録した"}
+    elapsed = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        gh.comments[0]["body"] = status_comment(changed)["body"]
+        gh.view["mergeable"] = "MERGEABLE"
+
+    result = mod.finalize(value, "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=lambda: elapsed)
+
+    assert [call[1:4] for call in gh.writes()] == [("api", "--method", "POST")]
+    assert result["outcome"] == "stopped" and result["merged"] is False
+    assert result["blocked_by"] == "record_changed"
+
+
 def test_foreign_closing_issue_after_wait_stops_before_merge() -> None:
     gh = FakeGh()
     gh.unknown_after_post = True
