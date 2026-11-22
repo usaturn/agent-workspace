@@ -17,7 +17,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("planning_final_post", SCRIPT_DIR / "upsert_pr_comment.py")
@@ -64,6 +64,43 @@ def _detail(text: str) -> str:
     return text
 
 
+_Op = Literal[
+    "wait",
+    "head_moved",
+    "base_conflict",
+    "ci_failed",
+    "ci_unknown",
+    "ci_no_success",
+    "merged_head_mismatch",
+    "not_open",
+    "draft",
+    "not_mergeable",
+    "closing_issue",
+    "merge_unconfirmed",
+    "record_changed",
+    "record_unconfirmed",
+    "merged_record_mismatch",
+    "evidence",
+    "evidence_head",
+    "evidence_failed",
+    "record",
+    "against_history",
+    "history",
+    "duplicate_round",
+    "post_unknown",
+    "patch_unknown",
+    "read_failed",
+    "read_failed_merged",
+    "issue",
+    "not_finalizable",
+    "registry",
+    "unclassified",
+    "cli_input",
+    "cli_save",
+]
+_RoundCheck = Literal["duplicate_round", "history", "against_history"]
+
+
 class Stop(Exception):
     """秘密を含まない、具体的な障害。
 
@@ -72,12 +109,18 @@ class Stop(Exception):
     blocked_by は、待っても解消しない停止の原因。
     detail は gh の失敗の内容など、原因を後から調べるための補足（結果の stop_detail）。
     errors は検査で見つかった問題、observed は検証済みの対象と食い違った PR の観測値。
+    ops は次に取れる操作（_NEXT_OPERATIONS のキー）。止まる箇所が必ず宣言し、後から推測しない。
+    報告して止まるだけの停止も、その操作として宣言する。
+    kind・cause は状況コメントの投稿 helper が返した書き込みの区分。
     """
 
     def __init__(
         self,
         reason: str,
         *,
+        ops: Sequence[_Op],
+        kind: str | None = None,
+        cause: str | None = None,
         wait_for: str | None = None,
         blocked_by: str | None = None,
         detail: str | None = None,
@@ -85,6 +128,11 @@ class Stop(Exception):
         observed: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(reason)
+        if not ops:
+            raise ValueError("a stop must declare its next operations")
+        self.ops = tuple(ops)
+        self.kind = kind
+        self.cause = cause
         self.wait_for = wait_for
         self.blocked_by = blocked_by
         self.detail = detail
@@ -146,7 +194,13 @@ def check_evidence(checks: Mapping[str, Any], head: str) -> None:
                         actual=code if type(code) is int else type(code).__name__,
                     )
     if errors:
-        raise Stop(errors[0]["message"], errors=errors)
+        if any(type(item.get("actual")) is int and item["location"].endswith(".exit_code") for item in errors):
+            ops: tuple[_Op, ...] = ("evidence_failed",)
+        elif any(item["location"] == "head" for item in errors):
+            ops = ("evidence", "evidence_head")
+        else:
+            ops = ("evidence",)
+        raise Stop(errors[0]["message"], ops=ops, errors=errors)
 
 
 _CI_FAILED = "external: 公開PRのCIに失敗した検査がある"
@@ -194,6 +248,7 @@ def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
         message = "external: 公開PRのCI結果が無い"
         raise Stop(
             message,
+            ops=("ci_unknown",),
             blocked_by="ci_unknown",
             errors=[
                 {
@@ -229,12 +284,13 @@ def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
         category = next(key for key in ("ci_failed", "ci_unknown", "pending") if errors[key])
         raise Stop(
             failures[0]["message"],
+            ops=("wait",) if category == "pending" else ("ci_failed",) if category == "ci_failed" else ("ci_unknown",),
             wait_for="ci" if category == "pending" else None,
             blocked_by=None if category == "pending" else category,
             errors=failures,
         )
     if not passed:
-        raise Stop(_CI_NO_SUCCESS, blocked_by="ci_no_success", errors=errors["ci_no_success"])
+        raise Stop(_CI_NO_SUCCESS, ops=("ci_no_success",), blocked_by="ci_no_success", errors=errors["ci_no_success"])
 
 
 def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False) -> None:
@@ -244,40 +300,45 @@ def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False
         if actual_head != head:
             raise Stop(
                 moved,
+                ops=("merged_head_mismatch",),
                 blocked_by="merged_head_mismatch",
                 observed={"state": state, "headRefOid": _observed_value(actual_head)},
             )
         if view.get("mergedAt"):
             return
     if state != "OPEN":
-        raise Stop("external: PRがOPENではない", blocked_by="not_open")
+        raise Stop("external: PRがOPENではない", ops=("not_open",), blocked_by="not_open")
     if actual_head != head:
-        raise Stop(moved, blocked_by="head_moved")
+        raise Stop(moved, ops=("head_moved",), blocked_by="head_moved")
     if view.get("isDraft") is not False:
-        raise Stop("external: PRがdraftになっている", blocked_by="draft")
+        raise Stop("external: PRがdraftになっている", ops=("draft",), blocked_by="draft")
     if view.get("mergeable") == "UNKNOWN":
         # GitHubはbaseが動くとmergeableを非同期に計算し直し、計算前の問い合わせにはUNKNOWNを返す。
-        raise Stop("external: GitHubがマージ可否を計算中（mergeable=UNKNOWN）", wait_for="mergeable")
+        raise Stop("external: GitHubがマージ可否を計算中（mergeable=UNKNOWN）", ops=("wait",), wait_for="mergeable")
     if view.get("mergeable") == "CONFLICTING":
         # 競合は待っても解消しない。司令塔は同じ記録で再実行せず、base取り込みの手順に進む。
-        raise Stop("external: PRがbaseと競合している（mergeable=CONFLICTING）", blocked_by="base_conflict")
+        raise Stop(
+            "external: PRがbaseと競合している（mergeable=CONFLICTING）",
+            ops=("base_conflict",),
+            blocked_by="base_conflict",
+        )
     if view.get("mergeable") != "MERGEABLE":
-        raise Stop("external: PRがマージ可能ではない")
+        raise Stop("external: PRがマージ可能ではない", ops=("not_mergeable",))
 
 
 def closing_issues(view: Mapping[str, Any], repo: str) -> list[int]:
     references = view.get("closingIssuesReferences")
     if not isinstance(references, list):
-        raise Stop("external: 関連Issueの閉鎖指定を取得できない")
+        raise Stop("external: 関連Issueの閉鎖指定を取得できない", ops=("closing_issue",))
     numbers: list[int] = []
     for issue in cast(list[Any], references):
         if not isinstance(issue, dict):
-            raise Stop("external: 関連Issueの番号を確認できない")
+            raise Stop("external: 関連Issueの番号を確認できない", ops=("closing_issue",))
         issue = cast(dict[str, Any], issue)
         if type(number := issue.get("number")) is not int or number < 1:
-            raise Stop("external: 関連Issueの番号を確認できない")
+            raise Stop("external: 関連Issueの番号を確認できない", ops=("closing_issue",))
         if issue.get("url") != f"https://github.com/{repo}/issues/{number}":
-            raise Stop("external: 関連Issueが別repositoryか、URLと番号が不一致")
+            raise Stop("external: 関連Issueが別repositoryか、URLと番号が不一致", ops=("closing_issue",))
         if number not in numbers:
             numbers.append(number)
     return numbers
@@ -295,12 +356,14 @@ def _problem_errors(check: str, problems: Sequence[str]) -> list[dict[str, Any]]
     return errors
 
 
-def _round_stop(check: str, problems: Sequence[str], additional: Sequence[str] = ()) -> Stop:
+def _round_stop(check: _RoundCheck, problems: Sequence[str], additional: Sequence[str] = ()) -> Stop:
     # 問題の文にはマーカーが入りうる。stopped の記録に写す stop_reason には判断IDだけを添える。
     ids = sorted({match.group(0) for match in poster.records.DECISION_ID.finditer("\n".join(problems))})
     detail = f"（判断: {', '.join(ids)}）" if ids else ""
     return Stop(
-        f"environment: PR上の過去の記録と照合できない{detail}", errors=_problem_errors(check, [*problems, *additional])
+        f"environment: PR上の過去の記録と照合できない{detail}",
+        ops=(check,),
+        errors=_problem_errors(check, [*problems, *additional]),
     )
 
 
@@ -359,10 +422,10 @@ def view_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
         "issue view",
     )
     if not isinstance(value, dict):
-        raise Stop("external: 関連Issueの取得形式が不正")
+        raise Stop("external: 関連Issueの取得形式が不正", ops=("issue",))
     issue = cast(dict[str, Any], value)
     if issue.get("url") != f"https://github.com/{repo}/issues/{number}" or issue.get("number") != number:
-        raise Stop("external: 関連Issueの対象が一致しない")
+        raise Stop("external: 関連Issueの対象が一致しない", ops=("issue",))
     return issue
 
 
@@ -464,14 +527,26 @@ def _check_posted_record(
             _check_round_history(checked, comments, current)
     except Stop as error:
         raise Stop(
-            message, blocked_by="record_changed", detail=f"comment {comment_id}: {error}", errors=error.errors
+            message,
+            ops=("record_changed",),
+            blocked_by="record_changed",
+            detail=f"comment {comment_id}: {error}",
+            errors=error.errors,
         ) from None
     if missing:
-        raise Stop(message, blocked_by="record_unconfirmed", detail=f"comment {comment_id}: 一覧で確認できない")
+        raise Stop(
+            message,
+            ops=("record_unconfirmed",),
+            blocked_by="record_unconfirmed",
+            detail=f"comment {comment_id}: 一覧で確認できない",
+        )
+    changed: str | None = None
     if current != comment_id:
-        raise Stop(message, blocked_by="record_changed", detail=f"comment ID: expected {comment_id}, found {current}")
-    if posted_record(comments, current) != checked:
-        raise Stop(message, blocked_by="record_changed", detail=f"comment {current}: 記録の内容が一致しない")
+        changed = f"comment ID: expected {comment_id}, found {current}"
+    elif posted_record(comments, current) != checked:
+        changed = f"comment {current}: 記録の内容が一致しない"
+    if changed is not None:
+        raise Stop(message, ops=("record_changed",), blocked_by="record_changed", detail=changed)
 
 
 def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
@@ -505,7 +580,12 @@ def _request_merge(
                     recovery.note("reconcile:merge", "reconcile", resolved=True)
                 return view
     recovery.note("reconcile:merge", "reconcile", resolved=False)
-    raise Stop("external: マージの要求の後にマージ済みを確認できない", blocked_by="merge_unconfirmed", detail=detail)
+    raise Stop(
+        "external: マージの要求の後にマージ済みを確認できない",
+        ops=("merge_unconfirmed",),
+        blocked_by="merge_unconfirmed",
+        detail=detail,
+    )
 
 
 class _ErrorInfo(TypedDict, total=False):
@@ -516,11 +596,9 @@ class _ErrorInfo(TypedDict, total=False):
     observed: dict[str, Any]
     kind: str
     cause: str | None
-    read_failed: bool
-    save_failed: bool
 
 
-_NEXT_OPERATIONS = {
+_NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
     "wait": (
         "同じ入力で `finalize.py --wait-seconds <N>`",
         "実行予算の残りがあり、`gh pr checks` の状態が前回から進んだ（CI）／間をおいた（mergeable）",
@@ -599,6 +677,46 @@ _NEXT_OPERATIONS = {
         "マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。投稿・マージは重ねない",
     ),
     "issue": ("同じ入力で再実行", "マージ済み（`merged: true`）", "マージ済みの経路で Issue の更新だけを行う"),
+    "ci_unknown": (
+        "`gh pr checks` で CI の登録と検査の形・結果を確かめて報告する",
+        "常に",
+        "止まる。結果が無くても待たない",
+    ),
+    "ci_no_success": (
+        "`gh pr checks` で CI の登録と検査の形・結果を確かめて報告する",
+        "常に",
+        "止まる。結果が無くても待たない",
+    ),
+    "merged_head_mismatch": (
+        "`rejection.target.observed` の `state`・`headRefOid` を報告する",
+        "常に",
+        "止まる。この run の成功にせず、再マージしない",
+    ),
+    "not_open": ("PR を開き直さず、閉じられた事実を報告する", "常に", "止まる（条件 4）"),
+    "draft": ("ready に戻さず、draft であることを報告する", "常に", "止まる（条件 4）"),
+    "not_mergeable": ("PR の `mergeable` の観測値を報告する", "常に", "止まる"),
+    "closing_issue": (
+        "PR の関連 Issue の閉鎖指定（`closingIssuesReferences`）の観測を報告する",
+        "常に",
+        "止まる。別のリポジトリや形の不正な指定の Issue は閉じない",
+    ),
+    "record_changed": (
+        "上書きせず、保持したコメント ID と PR 上の記録の食い違いを報告する",
+        "常に",
+        "止まる（条件 3）。投稿・マージ・Issue の更新を重ねない",
+    ),
+    "merged_record_mismatch": (
+        "PR 上の記録と渡した記録の食い違い（無いを含む）を報告する",
+        "常に",
+        "止まる。マージ後は記録を足せない",
+    ),
+    "not_finalizable": (
+        "`no_fix_needed` 以外の記録は `upsert_pr_comment.py` で投稿する",
+        "常に",
+        "最終化しない",
+    ),
+    "registry": ("`projects.toml` を読める状態に直し、同じ入力で再実行する", "常に", "最初からやり直す"),
+    "unclassified": ("停止の原因と観測を報告する", "常に", "止まる。同じ入力を機械的に再実行しない"),
     "cli_input": ("ファイルを作り直す／別の通常ファイルの結果パスを指定して再実行", "常に", "最初からやり直す"),
     "cli_save": (
         "stdout の結果を別の通常ファイルに保存し直す",
@@ -606,43 +724,6 @@ _NEXT_OPERATIONS = {
         "`merge_requested` が真なら finalize を再実行せず `merge_unconfirmed` の照合に従う",
     ),
 }
-
-
-def _next_operation_keys(result: Mapping[str, Any], error_info: _ErrorInfo) -> list[str]:
-    if error_info.get("target", {}).get("kind") != "pull_request":
-        return ["cli_save" if error_info.get("save_failed") else "cli_input"]
-    kind = error_info.get("kind")
-    if kind == "post_unknown":
-        cause = error_info.get("cause")
-        if cause == "duplicate":
-            return ["duplicate_round"]
-        return ["post_unknown"] if cause in ("not_found", "read_failed") else []
-    if kind == "patch_unknown":
-        return ["patch_unknown"]
-    if result.get("merged") and error_info.get("step", "").startswith("Issue #") and not error_info.get("read_failed"):
-        return ["issue"]
-    if blocked := result.get("blocked_by"):
-        return [blocked] if blocked in _NEXT_OPERATIONS else []
-    if result.get("merge_requested") and not result.get("merged"):
-        return ["merge_unconfirmed"]
-    if result.get("wait_for"):
-        return ["wait"]
-    errors = error_info.get("errors", [])
-    if errors:
-        check = errors[0]["check"]
-        if check == "evidence":
-            if any(type(item.get("actual")) is int and item["location"].endswith(".exit_code") for item in errors):
-                return ["evidence_failed"]
-            return (
-                ["evidence", "evidence_head"] if any(item["location"] == "head" for item in errors) else ["evidence"]
-            )
-        if check in ("body", "record"):
-            return ["record"]
-        if check in ("history", "duplicate_round", "against_history"):
-            return [check]
-    if error_info.get("read_failed"):
-        return ["read_failed_merged" if result.get("merged") else "read_failed"]
-    return []
 
 
 def _pr_target(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -660,7 +741,11 @@ def _pr_target(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def build_rejection(
-    result: Mapping[str, Any], error_info: _ErrorInfo, *, history: Sequence[_RecoveryEvent] = ()
+    result: Mapping[str, Any],
+    error_info: _ErrorInfo,
+    ops: Sequence[_Op],
+    *,
+    history: Sequence[_RecoveryEvent] = (),
 ) -> dict[str, Any]:
     target: dict[str, Any] = dict(error_info.get("target", {"kind": "pull_request"}))
     pr_target = error_info.get("pr_target", target)
@@ -686,14 +771,13 @@ def build_rejection(
         if detail := result.get("stop_detail"):
             reason = f"{reason}: {detail}"
         errors = [{"check": step, "location": step, "message": reason}]
-    keys = _next_operation_keys(result, error_info)
     rejection: dict[str, Any] = {
         "scope": "recovery_required" if recovery else "operation",
         "target": target,
         "errors": [{**item, "message": _detail(item["message"])} for item in errors],
         "preserved": preserved,
         "next_operations": [
-            dict(zip(("operation", "when", "effect"), _NEXT_OPERATIONS[key], strict=True)) for key in keys
+            dict(zip(("operation", "when", "effect"), _NEXT_OPERATIONS[key], strict=True)) for key in ops
         ],
         "history": list(history),
     }
@@ -725,17 +809,6 @@ def finalize(
     )
 
 
-def _is_read_only_step(step: str) -> bool:
-    # close 後の読み戻しは書き込み工程に含め、その復旧案内は変えない。
-    return step in (
-        "PR state/HEAD",
-        "round history",
-        "pre-merge HEAD/CI",
-        "posted round history",
-        "post-merge confirmation",
-    ) or (step.startswith("Issue #") and step.endswith(" state"))
-
-
 def _finalize(
     record: Mapping[str, Any],
     markdown: str,
@@ -750,6 +823,32 @@ def _finalize(
     step = "input"
     result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": [], "wait": recovery.wait}
     error_info: _ErrorInfo = {"target": _pr_target(record)}
+    ops: Sequence[_Op] = ("unclassified",)
+
+    def reread() -> tuple[_Op, ...]:
+        return ("read_failed_merged" if merged else "read_failed",)
+
+    def call[T](label: str, action: Callable[[], T], on_failure: Callable[[], Sequence[_Op]] = reread) -> T:
+        """gh を呼ぶ工程。失敗は、その工程が宣言した次の操作を持つ停止にする。"""
+        nonlocal step
+        step = label
+        try:
+            return action()
+        except poster.CommentError as error:
+            raise Stop(
+                f"external: {label} の取得・検査・書込みに失敗した", ops=on_failure(), detail=str(error)
+            ) from None
+        except OSError, ValueError:
+            raise Stop(f"environment: {label} の実行に必要な入力・コマンドを利用できない", ops=on_failure()) from None
+
+    def post_ops(error: Any) -> tuple[_Op, ...]:
+        if error.kind == "patch_unknown":
+            return ("patch_unknown",)
+        if error.kind == "post_unknown":
+            return ("duplicate_round",) if error.cause == "duplicate" else ("post_unknown",)
+        # helper が書き込みの前に拒否した。直前の検査は通っているので、再実行の検査が原因を確定する。
+        return ("read_failed",)
+
     try:
         checked = poster.records.validate_record(dict(record))
         error_info["target"] = _pr_target(checked)
@@ -760,58 +859,79 @@ def _finalize(
             problems = cause.problems if isinstance(cause, poster.records.RecordError) else [str(error)]
             raise Stop(
                 "environment: 状況本文が投稿の条件を満たさない（空・マーカー・上限超過など）",
+                ops=("record",),
                 errors=_problem_errors("body", problems),
             ) from None
         if checked["outcome"] != "no_fix_needed":
-            raise Stop("permission: Fix/Hold/Unverifiedの無いno_fix_needed記録だけを最終化できる")
+            raise Stop(
+                "permission: Fix/Hold/Unverifiedの無いno_fix_needed記録だけを最終化できる", ops=("not_finalizable",)
+            )
         head = checked["reviewed_head"]
         repo, pr = checked["pr"]["repository"], checked["pr"]["number"]
         check_evidence(checks, head)
         try:
             registry = load_registry(registry_path)
         except WorkspaceError as exc:
-            raise Stop(f"environment: projects.toml を読めない（{exc}）") from None
+            raise Stop(f"environment: projects.toml を読めない（{exc}）", ops=("registry",)) from None
 
         def read_view() -> dict[str, object]:
             return cast(dict[str, object], poster.view_pr(pr, repo, active, FIELDS))
 
-        step = "PR state/HEAD"
-        view = _await_ready(read_view, head=head, repo=repo, registry=registry, recovery=recovery)
+        def view_at(label: str) -> Callable[[], dict[str, object]]:
+            return lambda: call(label, read_view)
+
+        def list_at(label: str) -> list[dict[str, Any]]:
+            return call(label, lambda: cast(list[dict[str, Any]], poster.list_comments(repo, pr, active)))
+
+        view = _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
         merged = view["state"] == "MERGED"
         closing_issues(view, repo)
-        step = "round history"
-        comments = poster.list_comments(repo, pr, active)
+        comments = list_at("round history")
         existing = round_target(checked, comments)
         posted_comment_id: int | None = None
-        if view["state"] == "MERGED":
+        if merged:
             # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
             if posted_record(comments, existing) != checked:
-                raise Stop("external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた")
+                raise Stop(
+                    "external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた",
+                    ops=("merged_record_mismatch",),
+                )
             result["comment"] = {"comment_id": existing}
         else:
             step = "status posting"
-            comment = poster.upsert(pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked)
+            try:
+                comment = poster.upsert(pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked)
+            except poster.CommentError as error:
+                raise Stop(
+                    "external: status posting の取得・検査・書込みに失敗した",
+                    ops=post_ops(error),
+                    kind=error.kind,
+                    cause=error.cause,
+                    detail=str(error),
+                ) from None
+            except OSError, ValueError:
+                # gh を起動できていない。照合まで進んだ失敗は helper が post_unknown・patch_unknown にする。
+                raise Stop(
+                    "environment: status posting の実行に必要な入力・コマンドを利用できない", ops=("read_failed",)
+                ) from None
             result["comment"] = comment
             posted_comment_id = cast(int, comment["comment_id"])
-            step = "pre-merge HEAD/CI"
-            before = recovery.wait["checks"]
-            view = _await_ready(read_view, head=head, repo=repo, registry=registry, recovery=recovery)
+            view = _await_ready(
+                view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
+            )
             merged = view["state"] == "MERGED"
             if not merged:
-                if comment.get("reconciled") or recovery.wait["checks"] > before:
-                    step = "posted round history"
-                    comments = poster.list_comments(repo, pr, active)
-                    _check_posted_record(checked, comments, posted_comment_id)
+                # マージの直前の検査は、照合や待機の有無によらず常にやり直す。
+                _check_posted_record(checked, list_at("posted round history"), posted_comment_id)
                 step = "pre-merge closing issues"
                 closing_issues(view, repo)
                 step = "merge"
                 result["merge_requested"] = True
                 view = _request_merge(repo, pr, head, runner=active, read_view=read_view, recovery=recovery)
-        step = "post-merge confirmation"
         if not result.get("merge_requested"):
-            view = read_view()
+            view = view_at("post-merge confirmation")()
             if not _merged_at_head(view, head):
-                raise Stop("external: マージ済み状態と検証済みHEADの一致を確認できない")
+                raise Stop("external: マージ済み状態と検証済みHEADの一致を確認できない", ops=("merge_unconfirmed",))
         merged = True
         result["merged"] = True
         if posted_comment_id is not None:
@@ -821,36 +941,22 @@ def _finalize(
             except (poster.CommentError, OSError, ValueError) as error:
                 raise Stop(
                     "external: マージ後のコメント一覧を取得できない",
+                    ops=("record_unconfirmed",),
                     blocked_by="record_unconfirmed",
                     detail=str(error),
                 ) from None
             _check_posted_record(checked, comments, posted_comment_id, after_merge=True)
         step = "post-merge closing issues"
         for number in closing_issues(view, repo):
-            step = f"Issue #{number} state"
-            issue = view_issue(active, repo, number)
+            issue = call(f"Issue #{number} state", lambda number=number: view_issue(active, repo, number))
             if issue.get("state") == "OPEN":
-                step = f"Issue #{number} close"
-                try:
-                    poster.run_gh(["issue", "close", str(number), "--repo", repo], runner=active)
-                except poster.CommentError as close_error:
-                    # GitHub の自動 close との競合。1 回だけ読み直し、CLOSED なら更新済みとして続ける。
-                    try:
-                        issue = view_issue(active, repo, number)
-                    except poster.CommentError as reread_error:
-                        raise Stop(
-                            f"external: {step} の取得・検査・書込みに失敗した",
-                            detail=f"close: {close_error} / reread: {reread_error}",
-                        ) from None
-                    if issue.get("state") != "CLOSED":
-                        raise Stop(
-                            "external: 関連IssueがCLOSEDになったことを確認できない",
-                            detail=f"close: {close_error}",
-                        ) from None
-                else:
-                    issue = view_issue(active, repo, number)
+                issue = call(
+                    f"Issue #{number} close",
+                    lambda number=number: _close_issue(active, repo, number),
+                    lambda: ("issue",),
+                )
             if issue.get("state") != "CLOSED":
-                raise Stop("external: 関連IssueがCLOSEDになったことを確認できない")
+                raise Stop("external: 関連IssueがCLOSEDになったことを確認できない", ops=("issue",))
             result["issues"].append(number)
         result["outcome"] = "no_fix_needed"
     except Stop as error:
@@ -865,24 +971,41 @@ def _finalize(
             error_info["errors"] = error.errors
         if error.observed is not None:
             error_info["observed"] = error.observed
+        if error.kind is not None:
+            error_info.update(kind=error.kind, cause=error.cause)
+        ops = error.ops
     except poster.records.RecordError as error:
         result["stop_reason"] = "environment: 状況記録が不正で最終化を開始できない"
         error_info["errors"] = _problem_errors("record", error.problems)
+        ops = ("record",)
     except poster.CommentError as error:
+        # gh を呼ぶ工程は call が停止に変える。ここへ来るのは分類していない失敗だけ。
         result["stop_reason"] = f"external: {step} の取得・検査・書込みに失敗した"
         result["stop_detail"] = _detail(str(error))
-        if step == "status posting":
-            error_info.update(kind=error.kind, cause=error.cause)
-        else:
-            error_info["read_failed"] = _is_read_only_step(step)
     except OSError, ValueError:
         result["stop_reason"] = f"environment: {step} の実行に必要な入力・コマンドを利用できない"
-        error_info["read_failed"] = _is_read_only_step(step)
     result["merged"] = merged
     if result["outcome"] == "stopped":
         error_info["step"] = step
-        result["rejection"] = build_rejection(result, error_info, history=recovery.history)
+        result["rejection"] = build_rejection(result, error_info, ops, history=recovery.history)
     return result
+
+
+def _close_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
+    try:
+        poster.run_gh(["issue", "close", str(number), "--repo", repo], runner=runner)
+    except poster.CommentError as close_error:
+        # GitHub の自動 close との競合。1 回だけ読み直し、CLOSED なら更新済みとして続ける。
+        try:
+            issue = view_issue(runner, repo, number)
+        except poster.CommentError as reread_error:
+            raise poster.CommentError(f"close: {close_error} / reread: {reread_error}") from None
+        if issue.get("state") != "CLOSED":
+            raise Stop(
+                "external: 関連IssueがCLOSEDになったことを確認できない", ops=("issue",), detail=f"close: {close_error}"
+            ) from None
+        return issue
+    return view_issue(runner, repo, number)
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -984,8 +1107,9 @@ def main(argv: list[str] | None = None) -> int:
             "errors": [{"check": file_kind, "location": _detail(str(path)), "message": f"{reason}: {error}"}],
         }
         if stage == "最終化結果の保存":
-            error_info.update(save_failed=True, pr_target=pr_target)
-        result["rejection"] = build_rejection(result, error_info, history=history)
+            error_info["pr_target"] = pr_target
+        cli_op: _Op = "cli_save" if stage == "最終化結果の保存" else "cli_input"
+        result["rejection"] = build_rejection(result, error_info, (cli_op,), history=history)
         print(json.dumps(result, ensure_ascii=False))
         print("finalize: environment: input/result file unavailable or invalid", file=sys.stderr)
         return 2

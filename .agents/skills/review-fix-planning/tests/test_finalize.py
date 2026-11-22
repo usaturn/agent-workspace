@@ -293,6 +293,46 @@ def test_lost_post_response_with_conflicting_round_does_not_merge() -> None:
     assert result["outcome"] == "stopped"
 
 
+def no_sleep(_seconds: float) -> None:
+    """待機を実時間で行わない。"""
+
+
+class FaultyGh(FakeGh):
+    """指定した番号の gh 呼び出しを 1 回だけ失敗させる。lose_response なら操作は届き、応答だけが失われる。"""
+
+    fail_at = -1
+    lose_response = False
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        argv = tuple(args)
+        if len(self.calls) == self.fail_at:
+            if self.lose_response:
+                super().__call__(args, input_text=input_text)
+            else:
+                self.calls.append(argv)
+            return CompletedProcess(list(args), 1, "", "fake failure")
+        if argv[1:3] == ("pr", "merge"):
+            assert self.view["state"] == "OPEN", "マージ済みの PR にマージを重ねた"
+        return super().__call__(args, input_text=input_text)
+
+
+def test_transient_failure_at_any_gh_call_names_a_next_operation_and_the_rerun_completes_once() -> None:
+    healthy = FakeGh()
+    assert mod.finalize(record(), "状況", checks(), runner=healthy)["outcome"] == "no_fix_needed"
+    for index in range(len(healthy.calls)):
+        for lose_response in (False, True):
+            gh = FaultyGh()
+            gh.fail_at, gh.lose_response = index, lose_response
+            where = (index, healthy.calls[index][1:3], lose_response)
+            result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
+            if result["outcome"] == "stopped":
+                assert result["rejection"]["next_operations"], where
+                gh.fail_at = -1
+                result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
+            assert result["outcome"] == "no_fix_needed", where
+            assert (gh.view["state"], gh.issue_state, len(gh.comments)) == ("MERGED", "CLOSED", 1), where
+
+
 def test_merge_command_success_without_merged_state_is_not_completion() -> None:
     gh = FakeGh()
     gh.merge_stays_open = True
