@@ -136,7 +136,9 @@ def _startup_root() -> Path:
         raise review_tool_changed(f"cannot read the review tool checkout: {error}") from error
     if cwd != root:
         raise review_tool_changed(
-            f"run the review helper from its own checkout: {root} != {cwd}", check="invocation.helper_location"
+            f"run the review helper from its own checkout: {root} != {cwd}",
+            check="invocation.helper_location",
+            action="fix_invocation",
         )
     return root
 
@@ -254,6 +256,7 @@ def verify_saved_review_tools(args: argparse.Namespace, context: Mapping[str, An
         raise review_tool_changed(
             f"review helper is running from {root}, not the pinned checkout {saved['worktree']}",
             check="invocation.helper_location",
+            action="fix_invocation",
         )
     verify_review_tools(root, saved["commit"])
     return saved
