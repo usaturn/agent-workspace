@@ -759,9 +759,8 @@ def supplement_payload(
                 PayloadProblem(
                     "payload",
                     "status",
-                    "pr-review の結果が failed を報告した"
-                    if values.get("status") == "failed"
-                    else "payload の status が無いか、complete・fail が返す値と違う",
+                    f"pr-review の結果が success ではない（{values.get('status')}: {values.get('reason')}、"
+                    f"cleanup: {values.get('cleanup')}）",
                 )
             )
         if request is None:
