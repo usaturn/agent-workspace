@@ -341,20 +341,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "問いと判断要求の記載あり。停止時の Issue では方式が選択済みで、この問いの留保はない。"
+        "note": "問いと判断要求の記載あり。停止時の Issue では方式が選択済みで、この問いの留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/891"
@@ -687,7 +687,7 @@
           "needed_minutes": 0,
           "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
         },
-        "note": "外部操作は履歴で特定されている。外部変更を分離して有効な結果を受理できれば、旧手順の試行枠を使い直さずに済むため、枠の判定を優先しない。 付録の ID を絞れない箇所（候補）: limit: 該当候補を特定できない。"
+        "note": "外部操作は履歴で特定されている。外部変更を分離して有効な結果を受理できれば、旧手順の試行枠を使い直さずに済むため、枠の判定を優先しない。 付録の ID を絞れない箇所（候補）: limit: 該当候補を特定できない。 別セッションが更新したのは親 checkout であり、試行の worktree ではない。有効な結果が記録に残っているため、結果の受け取りに担当の起動は要らない。"
       },
       "evidence_urls": [],
       "original_format_related": false
@@ -713,20 +713,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "判断要求の記載あり。Issue は自律修復を目的とし、この区別の方法を利用者に留保していない。"
+        "note": "判断要求の記載あり。Issue は自律修復を目的とし、この区別の方法を利用者に留保していない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/926"
@@ -954,20 +954,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "問いと判断要求の記載あり。当時の Issue に、この設計判断の留保はない。"
+        "note": "問いと判断要求の記載あり。当時の Issue に、この設計判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/954"
@@ -1189,20 +1189,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "問いと判断要求の記載あり。当時の Issue には当該設計判断を利用者に留保する記述がない。"
+        "note": "問いと判断要求の記載あり。当時の Issue には当該設計判断を利用者に留保する記述がない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/963"
@@ -1682,20 +1682,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "明示の問い・判断要求は報告されていない。Issue に採否の留保はない。"
+        "note": "明示の問い・判断要求は報告されていない。Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/988"
@@ -1762,20 +1762,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "利用者の判断待ちとされたが、専用の問い・判断要求は報告されず、Issue にも留保はない。"
+        "note": "利用者の判断待ちとされたが、専用の問い・判断要求は報告されず、Issue にも留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/965"
@@ -1803,20 +1803,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されず、本文でもこの採否を利用者に留保していない。"
+        "note": "個別の問い・判断要求は報告されず、本文でもこの採否を利用者に留保していない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/978"
@@ -1920,20 +1920,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の判断要求は報告されていない。通常の設計判断は当時の Issue で委任されている。"
+        "note": "専用の判断要求は報告されていない。通常の設計判断は当時の Issue で委任されている。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1030"
@@ -1961,20 +1961,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されていない。Issue が留保していない通常の設計判断に当たる。"
+        "note": "個別の問い・判断要求は報告されていない。Issue が留保していない通常の設計判断に当たる。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1029"
@@ -2400,20 +2400,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "判断要求の記載あり。Issue が留保したのは手元で直せない場合の担当構成であり、今回の適用範囲とは異なる。 付録の ID を絞れない箇所（候補）: incomplete: A-27。"
+        "note": "判断要求の記載あり。Issue が留保したのは手元で直せない場合の担当構成であり、今回の適用範囲とは異なる。 付録の ID を絞れない箇所（候補）: incomplete: A-27。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1052"
@@ -2533,20 +2533,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "利用者への問いの記載あり。Issue にこの例外の選択を留保した記述はない。"
+        "note": "利用者への問いの記載あり。Issue にこの例外の選択を留保した記述はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1012"
@@ -2769,20 +2769,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "問いと判断要求の記載あり。問い合わせは設計上の保護対象であって、この run が人の移動操作を待つことではない。Issue に留保はない。"
+        "note": "問いと判断要求の記載あり。問い合わせは設計上の保護対象であって、この run が人の移動操作を待つことではない。Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1087"
@@ -2856,20 +2856,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求の記載はない。Issue に当該判断の留保はない。"
+        "note": "個別の問い・判断要求の記載はない。Issue に当該判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1104"
@@ -2897,20 +2897,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されておらず、Issue に指摘の採否を留保した記述もない。"
+        "note": "個別の問い・判断要求は報告されておらず、Issue に指摘の採否を留保した記述もない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1095"
@@ -2977,20 +2977,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "実行中の停止未確認ではなく、設計上の指摘。個別の問い・判断要求は報告されず、Issue に留保はない。"
+        "note": "実行中の停止未確認ではなく、設計上の指摘。個別の問い・判断要求は報告されず、Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1098"
@@ -3018,20 +3018,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の問い・判断要求は報告されていない。Issue は指摘の採否を留保していない。"
+        "note": "専用の問い・判断要求は報告されていない。Issue は指摘の採否を留保していない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1075"
@@ -3059,20 +3059,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "判断要求の記載あり。Issue にはこの引き継ぎ方式の選択を利用者に留保する記述がない。"
+        "note": "判断要求の記載あり。Issue にはこの引き継ぎ方式の選択を利用者に留保する記述がない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1113"
@@ -3139,20 +3139,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の問い・判断要求は報告されず、Issue に留保はない。"
+        "note": "専用の問い・判断要求は報告されず、Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1014"
@@ -3180,20 +3180,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "実際の停止未確認ではなく観測方法の設計上の指摘。個別の問い・判断要求の記載や当時の留保はない。"
+        "note": "実際の停止未確認ではなく観測方法の設計上の指摘。個別の問い・判断要求の記載や当時の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1071"
@@ -3221,20 +3221,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "判断要求の記載あり。Issue の未決事項には当該範囲を利用者に留保した記述がない。"
+        "note": "判断要求の記載あり。Issue の未決事項には当該範囲を利用者に留保した記述がない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1011"
@@ -3262,20 +3262,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されず、Issue に留保もない。"
+        "note": "個別の問い・判断要求は報告されず、Issue に留保もない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1114"
@@ -3303,20 +3303,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されていない。Issue に採否の留保はない。"
+        "note": "個別の問い・判断要求は報告されていない。Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1111"
@@ -3344,20 +3344,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "判断要求の記載あり。Issue は動作方針を決定済みとし、実装方式をエージェントに委ねている。"
+        "note": "判断要求の記載あり。Issue は動作方針を決定済みとし、実装方式をエージェントに委ねている。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1099"
@@ -3510,20 +3510,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の問い・判断要求は報告されていない。Issue にこの判断の留保はない。"
+        "note": "専用の問い・判断要求は報告されていない。Issue にこの判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1073"
@@ -3551,20 +3551,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の問い・判断要求の報告はなく、Issue に採否の留保はない。"
+        "note": "専用の問い・判断要求の報告はなく、Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1135"
@@ -3592,20 +3592,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されず、Issue に判断の留保はない。"
+        "note": "個別の問い・判断要求は報告されず、Issue に判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1123"
@@ -3633,20 +3633,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されていない。Issue に採否の留保はない。"
+        "note": "個別の問い・判断要求は報告されていない。Issue に採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1139"
@@ -3674,20 +3674,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の問い・判断要求は報告されず、Issue に判断の留保はない。"
+        "note": "専用の問い・判断要求は報告されず、Issue に判断の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1149"
@@ -3754,20 +3754,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の問い・判断要求は報告されず、Issue にこれらの判断の留保もない。"
+        "note": "専用の問い・判断要求は報告されず、Issue にこれらの判断の留保もない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1153"
@@ -3795,20 +3795,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "判断要求の記載あり。Issue にこの状況の設計判断を利用者に留保した記述はない。"
+        "note": "判断要求の記載あり。Issue にこの状況の設計判断を利用者に留保した記述はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1100"
@@ -3836,20 +3836,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されていない。Issue に指摘の採否の留保はない。"
+        "note": "個別の問い・判断要求は報告されていない。Issue に指摘の採否の留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1154"
@@ -3877,20 +3877,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "専用の問い・判断要求は報告されず、当時の子と親の本文に留保はない。"
+        "note": "専用の問い・判断要求は報告されず、当時の子と親の本文に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1165",
@@ -3919,20 +3919,20 @@
         }
       ],
       "recovery": {
-        "subject": "controller",
+        "subject": "undetermined",
         "reason_code": null,
         "rule": 5,
         "candidates": [
-          "Issue の目的と制約から推奨案を決め、採否を記録して次の工程へ進む"
+          "Issue の目的と制約から推奨案を決め、採否を記録し、2 回目のレビューを行う"
         ],
         "budget": {
           "source": null,
           "budget_minutes": null,
           "used_minutes": null,
-          "needed_minutes": 0,
-          "needed_basis": "既存の記録・成果で対応し、担当の再起動や工程の追加を要しない。"
+          "needed_minutes": null,
+          "needed_basis": null
         },
-        "note": "個別の問い・判断要求は報告されておらず、Issue に留保はない。"
+        "note": "個別の問い・判断要求は報告されておらず、Issue に留保はない。 この工程を終えるには 2 回目のレビュー（担当の起動）が要るものとして扱う。その予算の裏付けがない。"
       },
       "evidence_urls": [
         "https://github.com/usaturn/agent-workspace/issues/1160"
