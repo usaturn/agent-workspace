@@ -731,8 +731,7 @@ def command(subcommand: str, *args: str) -> list[str]:
     ]
 
 
-# 操作の順序を判定する後続 Task で使う。
-def _subcommand_of(argv: Sequence[str]) -> str | None:  # pyright: ignore[reportUnusedFunction]
+def _subcommand_of(argv: Sequence[str]) -> str | None:
     items = list(argv)
     return items[items.index(str(HELPER)) + 1] if str(HELPER) in items[:-1] else None
 
@@ -1121,6 +1120,12 @@ def _refuse_retired_config(run: RunRecord) -> None:
             2,
             "config",
             "廃止した --config で始めた run のため続けられない。finish --abort で終えてから start し直す",
+            next_command=command(
+                "finish",
+                "--run",
+                str(loop_dir(Path(run.review_dir)) / run.run_id),
+                "--abort=external: 廃止した --config で始めた run",
+            ),
         )
 
 
@@ -2061,6 +2066,27 @@ def audit_resources(run: RunRecord, cycles: Sequence[CycleRecord] | None = None)
 # --- サブコマンド -------------------------------------------------------------------------------------------------
 
 
+def _pr_not_open(pull: PullState, reason: str, *, run_dir: Path | None = None) -> LoopError:
+    return LoopError(
+        4,
+        "pr_not_open",
+        reason,
+        next_command=(
+            command("finish", "--run", str(run_dir), "--abort=external: PR が open ではない")
+            if run_dir is not None
+            else None
+        ),
+        errors=[
+            {
+                "check": "pr_open",
+                "location": pull.url,
+                "message": reason,
+                "actual": {"state": pull.state, "merged": pull.merged, "merged_at": pull.merged_at},
+            }
+        ],
+    )
+
+
 def start(
     argument: str,
     *,
@@ -2097,9 +2123,7 @@ def start(
     root, repository, number = resolve_pr(argument, parent_root)
     pull = github.pull(repository, number)
     if not pull.open:
-        raise LoopError(
-            4, "pr_not_open", f"{repository}#{number} は open ではない（state={pull.state}、merged={pull.merged}）"
-        )
+        raise _pr_not_open(pull, f"{repository}#{number} は open ではない（state={pull.state}、merged={pull.merged}）")
     merge: BaseMerge | None = None
     if base_merge is not None:
         # 親の checkout は対象リポジトリの commit を持たないので、検査は GitHub API で行う
@@ -2175,6 +2199,17 @@ def start(
     }
 
 
+def _retry_saved_sources(run_dir: Path) -> list[dict[str, Any]]:
+    return [
+        _operation(
+            command("cycle-begin", "--run", str(run_dir)),
+            "照合に足りなかった runner の観測が後から結び付いた、"
+            "または同じ名前の成果が照合済みの成果に置き換わったと確かめた",
+            "成果を変更・削除せず、同じ照合をやり直す（サイクルは作られていない）",
+        )
+    ]
+
+
 def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> None:
     """保存済み agy 成果の共通照合を実行し、違反時は finish --abort を案内して停止する。"""
     try:
@@ -2189,6 +2224,7 @@ def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> Non
             next_command=command(
                 "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
             ),
+            operations=_retry_saved_sources(run_dir) if stage == "reuse" else None,
         ) from error
 
 
@@ -2196,17 +2232,27 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     run = load_run(run_dir)
     require_owner(run)
     if run.state != "running" or run.result is not None:
-        raise LoopError(3, "state", f"run {run.run_id} は {run.state} で終わっている。新しいサイクルを始めない")
+        raise LoopError(
+            3, "state", f"run {run.run_id} は {run.state} で終わっている。新しいサイクルを始めない", cause="ended"
+        )
     existing = load_cycles(run_dir)
     if existing and existing[-1].state != "ended":
-        raise LoopError(3, "state", f"サイクル {existing[-1].cycle} が {existing[-1].state} のまま")
+        raise _order_error(run_dir, "cycle-begin", f"サイクル {existing[-1].cycle} が {existing[-1].state} のまま")
     number = len(existing) + 1
     if number > run.options.max_cycles:
-        raise LoopError(3, "state", f"サイクルの上限 {run.options.max_cycles} に達している")
+        raise LoopError(
+            3,
+            "state",
+            f"サイクルの上限 {run.options.max_cycles} に達している",
+            cause="limit",
+            next_command=command(
+                "finish", "--run", str(run_dir), f"--abort=external: サイクルの上限 {run.options.max_cycles} に達した"
+            ),
+        )
     github = github or GitHub()
     pull = github.pull(run.pr.repository, run.pr.number)
     if not pull.open:
-        raise LoopError(4, "pr_not_open", f"PR は open ではない（state={pull.state}、merged={pull.merged}）")
+        raise _pr_not_open(pull, f"PR は open ではない（state={pull.state}、merged={pull.merged}）", run_dir=run_dir)
     if pull.mergeable is False and pull.mergeable_state == "dirty":
         # 競合中のレビューはマージが必ず止まるため無駄になる。サイクルを作らず、取り込みの手順へ渡す
         raise LoopError(
@@ -2220,6 +2266,13 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
                 str(run_dir),
                 f"--abort=external: PR が base（{pull.base_ref}）と競合している（mergeable_state=dirty）",
             ),
+            operations=[
+                _operation(
+                    "references/base-conflict.md の手順",
+                    "finish --abort でこの run を閉じた後",
+                    "base を取り込み、--base-merge 付きの新しい run を始める",
+                )
+            ],
         )
     notes: list[str] = []
     if existing and existing[-1].planning is not None and existing[-1].planning.commit not in (None, pull.head_sha):
@@ -2239,6 +2292,8 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         )
         reused = find_reusable(review_dir, run.pr, pull.head_sha, config=config, reuse=reuse, unverified=unverified)
     except LoopError as error:
+        if error.stage == "reuse":
+            error.operations = _retry_saved_sources(run_dir)
         if error.next_command is None:
             error.next_command = command(
                 "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
@@ -2282,7 +2337,30 @@ def _read_records(github: GitHub, run: RunRecord) -> tuple[list[dict[str, Any]],
         )
         state = cast(dict[str, Any], records.read_state(comments, expected_pr=run.pr.key()))
     except records.RecordError as error:
-        raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
+        run_dir = loop_dir(Path(run.review_dir)) / run.run_id
+        raise LoopError(
+            4,
+            "record_inconsistent",
+            "; ".join(error.problems)[:600],
+            cause="record",
+            errors=[
+                {"check": "record", "location": f"{run.pr.url} の判断の記録", "message": problem}
+                for problem in error.problems
+            ],
+            operations=[
+                _operation(
+                    "review-fix-planning の記録の規則で記録を直して投稿し直し、cycle-begin をやり直す",
+                    "壊れた記録がこの依頼の計画（自分が投稿した状況コメント）のものと確かめた",
+                    "loop は PR に書かない。同じ照合をやり直す",
+                ),
+                _operation(
+                    command("finish", "--run", str(run_dir), "--abort=external: PR の判断の記録が壊れている"),
+                    "それ以外（他者の投稿、作り直す根拠が無い）",
+                    "この run を閉じる。新しい run も同じ記録を読むので作り直さない"
+                    "（最終停止の条件 3、経路が無ければ 5）",
+                ),
+            ],
+        ) from error
     return comments, state
 
 
@@ -3686,12 +3764,7 @@ def _require_open_pull_at(run_dir: Path, run: RunRecord, cycle: CycleRecord, git
     github = github or GitHub()
     pull = github.pull(run.pr.repository, run.pr.number)
     if not pull.open:
-        raise LoopError(
-            4,
-            "pr_not_open",
-            f"PR は open ではない（state={pull.state}、merged={pull.merged}）",
-            next_command=command("finish", "--run", str(run_dir), "--abort=external: PR が open ではない"),
-        )
+        raise _pr_not_open(pull, f"PR は open ではない（state={pull.state}、merged={pull.merged}）", run_dir=run_dir)
     if pull.head_sha != cycle.head:
         raise LoopError(
             4,
@@ -3701,6 +3774,13 @@ def _require_open_pull_at(run_dir: Path, run: RunRecord, cycle: CycleRecord, git
             next_command=command(
                 "finish", "--run", str(run_dir), "--abort=external: レビュー前に PR の HEAD が動いた"
             ),
+            operations=[
+                _operation(
+                    "start",
+                    f"この run を finish --abort で閉じた後、同じ PR ({run.pr.url}) で",
+                    "新しい run を作る。issue-to-pr では 5 章の 6 の照合を経る",
+                )
+            ],
         )
 
 
@@ -4405,8 +4485,11 @@ def review(
     existing = load_cycles(run_dir)
     if run.state == "held":
         raise _review_stop_error(run_dir, run, existing)
+    reason = "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）"
+    if run.state in ("ended", "abandoned"):
+        raise LoopError(3, "state", reason, cause="ended")
     if not existing or existing[-1].state != "reviewing" or run.result is not None:
-        raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
+        raise _order_error(run_dir, "review", reason)
     cycle = existing[-1]
     part = cycle.review
     rerun = part.rerun
@@ -4656,8 +4739,22 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
     """中断・保持した run の、記録した資源だけを回収してロックを解放する。"""
     run = load_run(run_dir)
     require_owner(run)
-    if run.state in ("ended", "abandoned"):
-        raise LoopError(3, "state", f"run {run.run_id} は {run.state}")
+    completing_release = run.state in ("ended", "abandoned")
+    retained = [] if completing_release else _recover_active(run_dir, run, operator_confirmed_stopped)
+    released = release_lock(Path(run.review_dir), run.run_id)
+    collect_records("recover", run_dir, run)
+    return {
+        "status": "ok",
+        "run_id": run.run_id,
+        "state": run.state,
+        "result": run.result.model_dump(mode="json") if run.result else None,
+        "lock_released": released,
+        "retained": sorted({*retained, *(resource.path for resource in run.resources if resource.state != "removed")}),
+        "completed_release": completing_release and released,
+    }
+
+
+def _recover_active(run_dir: Path, run: RunRecord, operator_confirmed_stopped: str | None) -> list[str]:
     confirmation = (
         require_fact("--operator-confirmed-stopped", operator_confirmed_stopped)
         if operator_confirmed_stopped is not None
@@ -4683,7 +4780,7 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
             record_path = str(run_dir / "run.json")
             if interrupted:
                 preserved.append({"kind": "run_record", "path": record_path})
-            raise _review_recovery_error(
+            error = _review_recovery_error(
                 run_dir,
                 run,
                 7 if unconfirmed else 3,
@@ -4698,6 +4795,9 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
                 errors=errors,
                 preserved=preserved,
             )
+            assert error.details is not None
+            error.details["rejection"]["cause"] = "resources"
+            raise error
         for resource in run.resources:
             if resource.path in unconfirmed:
                 batch = _read_batch(_output_dir(resource) / "result.json")
@@ -4708,16 +4808,7 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
     run.state = "ended" if run.result is not None else "abandoned"
     run.ended_at = now()
     save_run(run_dir, run)
-    released = release_lock(Path(run.review_dir), run.run_id)
-    collect_records("recover", run_dir, run)
-    return {
-        "status": "ok",
-        "run_id": run.run_id,
-        "state": run.state,
-        "result": run.result.model_dump(mode="json") if run.result else None,
-        "lock_released": released,
-        "retained": sorted({*retained, *(resource.path for resource in run.resources if resource.state != "removed")}),
-    }
+    return retained
 
 
 def _cycle_summary(cycle: CycleRecord) -> dict[str, Any]:
@@ -4739,14 +4830,37 @@ def _cycle_summary(cycle: CycleRecord) -> dict[str, Any]:
 def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
     run = load_run(run_dir)
     require_owner(run)
-    if run.state not in ("running", "held"):
-        raise LoopError(3, "state", f"run {run.run_id} は {run.state}")
     existing = load_cycles(run_dir)
+    if run.state in ("ended", "abandoned"):
+        return _complete_finish(run_dir, run, existing, completing_release=True)
+    finish_command = command("finish", "--run", str(run_dir))
     if abort is not None:
         if STOP_REASON.fullmatch(abort) is None or _PLACEHOLDER.search(abort):
-            raise LoopError(2, "arguments", "--abort は「permission|environment|external: 具体的な障害」の形で書く")
+            reason = "--abort は「permission|environment|external: 具体的な障害」の形で書く"
+            raise LoopError(
+                2,
+                "arguments",
+                reason,
+                errors=[
+                    {
+                        "check": "abort_format",
+                        "location": "--abort",
+                        "message": reason,
+                        "expected": (
+                            "permission|environment|external: 具体的な障害（<...> を含めない。改行・日本語は可）"
+                        ),
+                        "actual": abort,
+                    }
+                ],
+            )
         if run.result is not None:
-            raise LoopError(3, "state", "run は既に結果が決まっている。--abort なしで finish する")
+            raise LoopError(
+                3,
+                "state",
+                "run は既に結果が決まっている。--abort なしで finish する",
+                cause="order",
+                operations=[_operation(finish_command, "結果が決まった run を終えるとき", "--abort なしで終える")],
+            )
         run.result = RunResult(
             outcome="stopped", ended_by="abort", stop_reason=abort, merged=False, cycles=len(existing)
         )
@@ -4755,42 +4869,82 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
         # 資源監査の中断や held からの回収でも、最初に受理した abort の時刻を失わない。
         save_run(run_dir, run)
     elif run.result is None:
-        raise LoopError(3, "state", "run はまだ終わっていない。サイクルの途中で止めるときは --abort を付ける")
+        raise LoopError(
+            3,
+            "state",
+            "run はまだ終わっていない。サイクルの途中で止めるときは --abort を付ける",
+            cause="order",
+            operations=[
+                {
+                    **_operation(
+                        finish_command, "サイクルの途中で止めるとき", "結果を stopped にしてロックを解放する"
+                    ),
+                    "requires_input": {"--abort": "permission|environment|external: 具体的な障害"},
+                },
+                _operation("status の next（state_next）", "止めずに続けるとき", "サイクルを進める"),
+            ],
+        )
     unconfirmed = audit_resources(run)
     if unconfirmed:
         run.state = "held"
         save_run(run_dir, run)
-        raise LoopError(
+        raise _finish_recovery_error(
+            run_dir,
+            run,
             7,
             "resources",
             "停止を確認できない資源があるので、ロックを保持する: " + ", ".join(unconfirmed),
-            next_command=command("recover", "--run", str(run_dir)),
-            requires_input=CONFIRM_STOPPED,
         )
     if _has_started_repair(run):
         run.state = "held"
         save_run(run_dir, run)
-        raise LoopError(
+        raise _finish_recovery_error(
+            run_dir,
+            run,
             3,
             "interrupted_repair",
             "結果の無い修復が残っているので、ロックを保持する。修復のプロセスが残っていないことを確かめ、"
             "recover にその事実を渡す",
-            next_command=command("recover", "--run", str(run_dir)),
-            requires_input=CONFIRM_STOPPED,
         )
     run.state = "ended"
     run.ended_at = now()
     save_run(run_dir, run)
+    return _complete_finish(run_dir, run, existing, completing_release=False)
+
+
+def _finish_recovery_error(run_dir: Path, run: RunRecord, code: int, stage: str, reason: str) -> LoopError:
+    return LoopError(
+        code,
+        stage,
+        reason,
+        cause="resources",
+        # next は、requires_input の確認を条件として next_operations の先頭に入る。
+        next_command=command("recover", "--run", str(run_dir)),
+        requires_input=CONFIRM_STOPPED,
+        operations=[
+            _operation(
+                "start",
+                f"この run を閉じた後、同じ PR ({run.pr.url}) で続けるとき",
+                "新しい run を作り、cycle-begin で保存済みの成果を検査する",
+            )
+        ],
+    )
+
+
+def _complete_finish(
+    run_dir: Path, run: RunRecord, existing: Sequence[CycleRecord], *, completing_release: bool
+) -> dict[str, Any]:
     released = release_lock(Path(run.review_dir), run.run_id)
     collect_records("finish", run_dir, run)
     return {
         "status": "ok",
         "run_id": run.run_id,
         "pr": run.pr.model_dump(mode="json"),
-        "result": run.result.model_dump(mode="json"),
+        "result": run.result.model_dump(mode="json") if run.result else None,
         "cycles": [_cycle_summary(cycle) for cycle in existing],
         "lock_released": released,
         "retained": [resource.path for resource in run.resources if resource.state == "retained"],
+        "completed_release": completing_release and released,
     }
 
 
@@ -4806,7 +4960,7 @@ def _reconcile_cycle(run: RunRecord, existing: Sequence[CycleRecord]) -> CycleRe
         or run.result.cycles != len(existing)
         or existing[-1].run_id != run.run_id
     ):
-        raise LoopError(3, "state", "照合の対象は、最後のサイクルの計画中に abort で終了した run だけ")
+        raise LoopError(3, "state", "照合の対象は、最後のサイクルの計画中に abort で終了した run だけ", cause="order")
     return existing[-1]
 
 
@@ -4814,22 +4968,39 @@ def _reconciled_result(cycle: int) -> RunResult:
     return RunResult(outcome="no_fix_needed", ended_by="outcome", stop_reason=None, merged=True, cycles=cycle)
 
 
+def _reconcile_record_error(stage: str, reason: str, *, errors: list[dict[str, Any]] | None = None) -> LoopError:
+    return LoopError(
+        4,
+        stage,
+        reason,
+        cause="record",
+        errors=errors,
+        operations=[
+            _operation(
+                "reconcile.json を書かず、観測した値を報告して止まる",
+                "証拠がこの run のものでない、または変わった",
+                "最終停止の条件 3",
+            )
+        ],
+    )
+
+
 def _check_reconcile_times(
     run: RunRecord, cycle: CycleRecord, *, created_at: object, updated_at: object, merged_at: object
 ) -> None:
     values = [cycle.started_at, created_at, updated_at, merged_at, run.aborted_at]
     if any(not isinstance(value, str) for value in values):
-        raise LoopError(4, "record_inconsistent", "照合にはコメント・マージ・元の中断の日時が要る")
+        raise _reconcile_record_error("record_inconsistent", "照合にはコメント・マージ・元の中断の日時が要る")
     try:
         times = [datetime.fromisoformat(cast(str, value)) for value in values]
     except ValueError as error:
-        raise LoopError(4, "record_inconsistent", "照合対象の日時を読み取れない") from error
+        raise _reconcile_record_error("record_inconsistent", "照合対象の日時を読み取れない") from error
     if any(value.utcoffset() is None for value in times):
-        raise LoopError(4, "record_inconsistent", "照合対象の日時にはタイムゾーンが要る")
+        raise _reconcile_record_error("record_inconsistent", "照合対象の日時にはタイムゾーンが要る")
     started, created, updated, merged, aborted = times
     # 元の記録と GitHub は秒単位。同じ秒の中断と最終化は順序を確定できないので受け付けない。
     if not (started <= created <= updated < aborted and created <= merged < aborted):
-        raise LoopError(4, "record_inconsistent", "コメントとマージが対象サイクルの中断前に完了していない")
+        raise _reconcile_record_error("record_inconsistent", "コメントとマージが対象サイクルの中断前に完了していない")
 
 
 def _read_reconciliation(run_dir: Path, run: RunRecord, existing: Sequence[CycleRecord]) -> Reconciliation:
@@ -4837,10 +5008,13 @@ def _read_reconciliation(run_dir: Path, run: RunRecord, existing: Sequence[Cycle
         saved = read_model(run_dir / "reconcile.json", Reconciliation, cause="record_unreadable")
         cycle = _reconcile_cycle(run, existing)
     except LoopError as error:
+        reason = "照合結果または元の中断記録を読み取れない"
+        if error.cause == "order":
+            raise _reconcile_record_error("record_inconsistent", reason) from error
         raise LoopError(
             4,
             "record_inconsistent",
-            "照合結果または元の中断記録を読み取れない",
+            reason,
             cause=error.cause,
             errors=error.errors,
         ) from error
@@ -4854,7 +5028,7 @@ def _read_reconciliation(run_dir: Path, run: RunRecord, existing: Sequence[Cycle
         or saved.cycle_sha256 != sha256_file(cycle_path(run_dir, cycle.cycle))
         or saved.result != _reconciled_result(cycle.cycle)
     ):
-        raise LoopError(4, "record_inconsistent", "照合結果と元の PR・run・サイクルが一致しない")
+        raise _reconcile_record_error("record_inconsistent", "照合結果と元の PR・run・サイクルが一致しない")
     _check_reconcile_times(
         run, cycle, created_at=saved.comment_created_at, updated_at=saved.comment_updated_at, merged_at=saved.merged_at
     )
@@ -4869,14 +5043,14 @@ def reconcile(
     cycle = _reconcile_cycle(run, load_cycles(run_dir))
     lock = read_lock(Path(run.review_dir))
     if lock is not None:
-        raise LoopError(
-            3,
+        raise _lock_conflict(
             "lock_held",
             f"run {lock.run_id} のロックがあるため照合しない",
+            lock,
             next_command=command("status", "--run", lock.run_dir),
         )
     if comment_id <= 0:
-        raise LoopError(2, "arguments", "--comment-id には投稿済みコメントの正の ID が要る")
+        raise LoopError(2, "arguments", "--comment-id には投稿済みコメントの正の ID が要る", cause="input")
     result = _read_finalize(finalize_result)
     comment = result.get("comment")
     if (
@@ -4885,18 +5059,23 @@ def reconcile(
         or not isinstance(comment, dict)
         or cast(dict[str, Any], comment).get("comment_id") != comment_id
     ):
-        raise LoopError(4, "record_inconsistent", "finalize の成功結果と指定コメントが一致しない")
+        raise _reconcile_record_error("record_inconsistent", "finalize の成功結果と指定コメントが一致しない")
     github = github or GitHub()
     pull = github.pull(run.pr.repository, run.pr.number)
     if not pull.merged or pull.head_sha != cycle.head:
-        raise LoopError(4, "merge_mismatch", "PR のマージ済み状態または HEAD が元のサイクルと一致しない")
-    comments, state = _read_records(github, run)
+        raise _reconcile_record_error("merge_mismatch", "PR のマージ済み状態または HEAD が元のサイクルと一致しない")
+    try:
+        comments, state = _read_records(github, run)
+    except LoopError as error:
+        if error.cause != "record":
+            raise
+        raise _reconcile_record_error(error.stage, error.reason, errors=error.errors) from error
     if not any(entry["comment_id"] == comment_id for entry in cast(list[dict[str, Any]], state["rounds"])):
-        raise LoopError(4, "record_missing", "指定コメントは対象 PR で採用された判断の記録ではない")
+        raise _reconcile_record_error("record_missing", "指定コメントは対象 PR で採用された判断の記録ではない")
     posted = github.comment(run.pr.repository, comment_id)
     body = next(cast(str, item["body"]) for item in comments if item["id"] == comment_id)
     if posted.get("body") != body:
-        raise LoopError(4, "record_inconsistent", "コメントが判断の記録の取得後に変更された")
+        raise _reconcile_record_error("record_inconsistent", "コメントが判断の記録の取得後に変更された")
     _check_reconcile_times(
         run, cycle, created_at=posted.get("created_at"), updated_at=posted.get("updated_at"), merged_at=pull.merged_at
     )
@@ -4909,11 +5088,11 @@ def reconcile(
             or record["round"] <= cycle.prior_round
             or record["outcome"] != "no_fix_needed"
         ):
-            raise LoopError(4, "record_inconsistent", "指定コメントがこのサイクルの成功記録ではない")
+            raise _reconcile_record_error("record_inconsistent", "指定コメントがこのサイクルの成功記録ではない")
         prior = records.read_state(comments, expected_pr=run.pr.key(), exclude_comment_ids=[comment_id])
         records.check_against(record, prior)
     except records.RecordError as error:
-        raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
+        raise _reconcile_record_error("record_inconsistent", "; ".join(error.problems)[:600]) from error
     evidence = Reconciliation(
         run_id=run.run_id,
         pr=run.pr,
@@ -4937,7 +5116,9 @@ def reconcile(
     except FileExistsError:
         saved = _read_reconciliation(run_dir, run, load_cycles(run_dir))
         if saved.model_dump(exclude={"reconciled_at"}) != evidence.model_dump(exclude={"reconciled_at"}):
-            raise LoopError(4, "record_inconsistent", "既存の照合結果と証拠が違うため上書きしない") from None
+            raise _reconcile_record_error(
+                "record_inconsistent", "既存の照合結果と証拠が違うため上書きしない"
+            ) from None
     return status(run_dir)
 
 
@@ -4984,11 +5165,20 @@ def status(
         review_dir = review_dir_for(root, pull)
         lock = read_lock(review_dir)
         if lock is None:
-            return {"status": "ok", "review_dir": str(review_dir), "lock": None, "next": None}
+            return {"status": "ok", "review_dir": str(review_dir), "lock": None, "next": None, "lingering_lock": None}
         run_dir = Path(lock.run_dir)
     run = load_run(run_dir)
     lock = read_lock(Path(run.review_dir))
     existing = load_cycles(run_dir)
+    owns_lock = lock is not None and lock.run_id == run.run_id
+    lingering_lock = None
+    if owns_lock and run.state in ("ended", "abandoned"):
+        lingering_lock = {
+            "run_id": run.run_id,
+            "run_dir": str(run_dir),
+            "operation": command("finish" if run.state == "ended" else "recover", "--run", str(run_dir)),
+            "when": "この run が、この依頼で自分が保存した start の出力と一致すると確かめた",
+        }
     output: dict[str, Any] = {
         "status": "ok",
         "run_id": run.run_id,
@@ -4996,10 +5186,11 @@ def status(
         "pr": run.pr.model_dump(mode="json"),
         "state": run.state,
         "lock_owner": lock.run_id if lock else None,
-        "owns_lock": lock is not None and lock.run_id == run.run_id,
+        "owns_lock": owns_lock,
         "result": run.result.model_dump(mode="json") if run.result else None,
         "cycles": [_cycle_summary(cycle) for cycle in existing],
-        "next": _next_step(run, existing, run_dir),
+        "next": _next_step(run, existing, run_dir) if owns_lock else None,
+        "lingering_lock": lingering_lock,
     }
     if (run_dir / "reconcile.json").exists():
         saved = _read_reconciliation(run_dir, run, existing)
@@ -5008,6 +5199,43 @@ def status(
         output["reconciled"] = saved.model_dump(mode="json")
         output["cycles"][-1].update(state="ended", outcome=saved.result.outcome, round=saved.round)
     return output
+
+
+def _order_next(run_dir: Path, rejected: str) -> list[str] | None:
+    try:
+        state = status(run_dir)
+    except LoopError:
+        return None
+    next_command = cast(list[str] | None, state["next"])
+    if next_command is None:
+        return None
+    subcommand = _subcommand_of(next_command)
+    if subcommand == rejected or subcommand not in {"cycle-begin", "review", "repair", "recover", "finish"}:
+        return None
+    if subcommand == "finish" and state["result"] is None:
+        if not any(arg.startswith("--abort=") for arg in next_command):
+            return None
+    return next_command
+
+
+def _order_error(run_dir: Path, rejected: str, reason: str) -> LoopError:
+    next_command = _order_next(run_dir, rejected)
+    operations = None
+    if next_command is None:
+        try:
+            state_next = cast(list[str] | None, status(run_dir)["next"])
+        except LoopError:
+            state_next = None
+        if state_next is not None and _subcommand_of(state_next) == "cycle-end":
+            operations = [
+                _operation(
+                    "review-fix-planning の計画を最後まで進め、判断の記録を投稿し、"
+                    "必要な引数（--role-run・--finalize-result・--round-dir・--record-file）をそろえてから cycle-end",
+                    "このサイクルが計画中（planning）",
+                    "計画の結果を記録してサイクルを終える",
+                )
+            ]
+    return LoopError(3, "state", reason, cause="order", next_command=next_command, operations=operations)
 
 
 # --- CLI ----------------------------------------------------------------------------------------------------------
