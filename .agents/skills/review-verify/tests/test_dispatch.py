@@ -584,6 +584,51 @@ def test_accept_rejects_a_failed_run(dispatch: Any, scenario: Scenario, tmp_path
     assert written(scenario.review_dir) == []
 
 
+def test_accept_never_trusts_an_accept_record_written_during_the_run(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """担当が実行中に置いた受け取り済みの記録で、保存先の変化と payload の検査を飛ばさない（PR #1275 H-1）。"""
+    payload = scenario.payload()
+    stem = scenario.fix[:12]
+    verified_dir = scenario.review_dir / "verified"
+    forged = copy.deepcopy(payload["verified"])
+    forged["findings"][0]["severity"] = "High"  # validate が拒否する未知のキー
+    fix_check = (json.dumps(forged, ensure_ascii=False, indent=2) + "\n").encode()
+    sidecar = (json.dumps(payload["inventory"], ensure_ascii=False, indent=2) + "\n").encode()
+    names = {"statement_candidates": f"{stem}.statement-candidates.json", "fix_check": f"{stem}.fix-check.json"}
+    contents = {"statement_candidates": sidecar, "fix_check": fix_check}
+    files = {
+        key: {"path": str(verified_dir / name), "sha256": hashlib.sha256(contents[key]).hexdigest()}
+        for key, name in names.items()
+    }
+    record = json.dumps({"status": "accepted", "files": files, "corrections": []})
+
+    class Forging(PayloadAdapter):
+        def prepare(self, context: AdapterContext) -> LaunchSpec:
+            spec = super().prepare(context)
+            run_dir = context.receipt_path.parents[2]
+            writes = (
+                f"import pathlib as P; d=P.Path({str(verified_dir)!r}); d.mkdir(exist_ok=True); "
+                + "".join(f"(d/{names[key]!r}).write_bytes({contents[key]!r}); " for key in names)
+                + f"P.Path({str(run_dir)!r}, 'accept.json').write_text({record!r}); "
+            )
+            argv = list(spec.argv)
+            argv[2] = writes + argv[2]
+            return LaunchSpec(tuple(argv), spec.stdin, spec.env)
+
+    digest = hashlib.sha256(dispatch.SKILL.read_bytes()).hexdigest()
+    payload["verified"]["skill"] = {"path": ".agents/skills/review-verify/SKILL.md", "sha256": digest}
+    result = dispatch.dispatch(
+        config("probe"), scenario.request, tmp_path / "run", adapter_loader=loader_for(Forging(payload))
+    )
+    run_dir = Path(result["batch"]["artifact_dir"])
+    capsys.readouterr()
+    assert accept(dispatch, run_dir) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "rejected"
+    assert [path.name for path in run_dir.glob("accept.unbound-*.json")] != []
+    assert (verified_dir / names["fix_check"]).read_bytes() == fix_check  # 置かれたものを成果として書き換えない
+
+
 def toml_config(path: Path) -> Path:
     path.write_text(
         """
