@@ -1567,6 +1567,7 @@ def verify_reviewer(
         *,
         problems: Sequence[Any] = (),
         preserved: Collection[Path] = (),
+        run_record_artifacts: Collection[Path] = (),
     ) -> ReviewerEntry:
         entry.rejected_stage = stage
         entry.reason = reason
@@ -1582,7 +1583,8 @@ def verify_reviewer(
             and attempt is not None
             and isinstance(attempt.payload, Mapping)
         ):
-            # 広めに保全したパスではなく、この試行が指した成果だけを版の照合の対象として追う。
+            # 広めに保全したパスではなく、payload とこの試行の実行記録が指した成果だけを追う。
+            entry.remember_identity_artifacts(run_record_artifacts, "pinned")
             for field in ("review_file", "findings_file"):
                 value = attempt.payload.get(field)
                 if isinstance(value, str):
@@ -1658,13 +1660,15 @@ def verify_reviewer(
             entry.identity_rejected = True
             names = ", ".join(path.name for path in leftover)
             reason = f"固定した run の停止確認済み試行が未照合の成果を残している: {names}"
-            problems = ()
-            preserved = set(leftover)
-            if supplement_error is not None:
-                reason += f"（照合に失敗: {supplement_error}）"
-                problems = supplement_error.problems
-                preserved.update(supplement_error.preserved)
-            return reject("artifacts", reason, problems=problems, preserved=preserved)
+            if supplement_error is None:
+                return reject("artifacts", reason, preserved=leftover)
+            return reject(
+                "artifacts",
+                f"{reason}（照合に失敗: {supplement_error}）",
+                problems=supplement_error.problems,
+                preserved={*leftover, *supplement_error.preserved},
+                run_record_artifacts=supplement_error.run_record_artifacts,
+            )
     else:
         leftover = cast(
             list[Path], review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
@@ -1693,6 +1697,7 @@ def verify_reviewer(
             str(supplement_error),
             problems=supplement_error.problems,
             preserved=supplement_error.preserved,
+            run_record_artifacts=supplement_error.run_record_artifacts,
         )
     if supplemented is None:
         raise LoopError(4, "review", "成功したレビュアー試行の照合結果が無い")

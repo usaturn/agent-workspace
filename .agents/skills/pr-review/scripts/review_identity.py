@@ -331,10 +331,12 @@ class PayloadRejected(ValueError):
         *,
         supplementable: Sequence[SupplementedField] = (),
         preserved: Sequence[Path] = (),
+        run_record_artifacts: Sequence[Path] = (),
     ) -> None:
         self.problems = tuple(problems)
         self.supplementable = tuple(supplementable)
         self.preserved = tuple(preserved)
+        self.run_record_artifacts = tuple(run_record_artifacts)
         first, *rest = self.problems
         other = f"（ほか {len(rest)} 件）" if rest else ""
         super().__init__(first.message + other)
@@ -862,14 +864,19 @@ def supplement_payload(
     ):
         problems.extend(evidence.problems)
     preserved = sorted(set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set()))
+    # 保全分とは分けて、試行の依頼と出力の SHA-256 を照合できた実行記録の対だけを渡す。
+    run_record_artifacts = tuple(evidence.paths.values()) if evidence is not None and not evidence.problems else ()
     if problems:
-        raise PayloadRejected(problems, supplementable=changes, preserved=preserved)
+        raise PayloadRejected(
+            problems, supplementable=changes, preserved=preserved, run_record_artifacts=run_record_artifacts
+        )
 
     if document is None:
         raise PayloadRejected(
             [PayloadProblem("artifacts", "candidates", "照合できる候補一覧が無い")],
             supplementable=changes,
             preserved=preserved,
+            run_record_artifacts=run_record_artifacts,
         )
     result = deepcopy(payload)
     for change in changes:
@@ -878,7 +885,10 @@ def supplement_payload(
         rechecked = compare(result, paths, active)
         if rechecked.checks:
             raise PayloadRejected(
-                [problem for problem, _ in rechecked.checks], supplementable=changes, preserved=preserved
+                [problem for problem, _ in rechecked.checks],
+                supplementable=changes,
+                preserved=preserved,
+                run_record_artifacts=run_record_artifacts,
             )
     return PayloadSupplement(
         payload=result,

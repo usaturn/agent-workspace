@@ -438,6 +438,63 @@ def test_pinned_run_does_not_supplement_an_artifact_from_another_tool_version(lo
     assert beta["preserved"] and all(Path(path).is_file() for path in beta["preserved"])
 
 
+def test_pinned_rerun_must_replace_rejected_artifacts_found_in_the_run_record(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit_pinned_skill(env)
+    real = loop.run_workflow
+
+    def omit_beta_paths(*args: Any, **kwargs: Any) -> BatchResult:
+        batch: BatchResult = real(*args, **kwargs)
+        beta = next(item for item in batch.results if item.actual_agent == "beta")
+        payload = cast(dict[str, Any], beta.attempts[-1].payload)
+        del payload["review_file"], payload["findings_file"]
+        return batch
+
+    for different_name in (False, True):
+        run_dir = Path(env.start(pinned=True)["run_dir"])
+        loop.cycle_begin(run_dir, github=env.github)
+        initial = env.reviewers({"alpha": "success", "beta": "missing_tools_other_skill"}, findings=1)
+        spec = read(initial.scenario)["agents"]["beta"]
+        original_paths = [Path(spec[field]) for field in ("review_file", "findings_file")]
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "run_workflow", omit_beta_paths)
+            first = loop.review(run_dir, github=env.github, adapter_loader=initial, tmp_root=env.tmp_root)
+        assert first["rerun"]["agents"] == ["beta"]
+        assert first["next"][-3] == "review"
+
+        retry = env.reviewers({"beta": "success"}, findings=1)
+        if different_name:
+            scenario = read(retry.scenario)
+            beta = scenario["agents"]["beta"]
+            reviewer = beta["document"]["reviewer"]
+            model = reviewer["model"]
+            new_model = f"{model}-retry"
+            for field in ("review_file", "findings_file", "markdown"):
+                beta[field] = beta[field].replace(model, new_model)
+            reviewer.update(model=new_model, review_file=Path(beta["review_file"]).name)
+            retry.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+
+            with pytest.raises(loop.LoopError) as error:
+                loop.review(run_dir, github=env.github, adapter_loader=retry, tmp_root=env.tmp_root)
+
+            assert (error.value.code, error.value.stage) == (4, "review")
+            errors = error.value.details["rejection"]["errors"]
+            unresolved = {Path(item["location"]) for item in errors if item.get("field") == "unresolved"}
+            assert unresolved == set(original_paths)
+            cycle = read(run_dir / "cycle-1.json")
+            assert cycle["state"] == "reviewing"
+            assert all(entry["verdict"] == "accepted" for entry in cycle["review"]["reviewers"])
+            assert all(path.is_file() for path in original_paths)
+        else:
+            reviewed = loop.review(run_dir, github=env.github, adapter_loader=retry, tmp_root=env.tmp_root)
+
+            assert {item["agent"] for item in reviewed["accepted"]} == {"alpha", "beta"}
+            assert read(run_dir / "cycle-1.json")["state"] == "planning"
+            loop.finish(run_dir, abort="external: 同じパスへの置き換えを確認した")
+            env.push("別名での再実行を確認するための変更")
+
+
 def test_new_run_is_rejected_by_the_old_record_shape_and_old_runs_stay_unpinned(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     new_dir = Path(env.start(pinned=True)["run_dir"])
