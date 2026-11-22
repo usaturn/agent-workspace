@@ -46,12 +46,11 @@ workspace = _load("review_run_record_workspace", Path(__file__).with_name("pr_re
 findings = workspace.load_review_findings()
 source_identity = _load("review_run_record_source_identity", ROOT / ".agents/scripts/review_source_identity.py")
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
-# 成果を保存する前の失敗（complete の検査の拒否・save の失敗）の後に complete を呼び直したときだけ、記録を書き換える。
-# draft の書式は save の中で検査するので、書式の拒否は failed_at: save になる。
-# save は失敗すると成果の対を残さない（レビューファイルを保存できなければ先に保存した候補一覧を元に戻す）。
-# そのため outputs が指す成果は無い。保存後の失敗（cleanup）は書き換えない。
+# 成果を保存する前の失敗（complete・save）からは、complete の呼び直しと fail --state に移れる。
+# 呼び直しは success または failed（complete・save）、fail --state は failed（review）を記録する。
+# 成功や、保存後の旧 helper の失敗（cleanup）など、終端の記録は書き換えない。
 REFUSED_BEFORE_SAVING = ("complete", "save")
-FINISHABLE_AFTER_REFUSAL = ("complete", "save", "cleanup")
+FINISHABLE_AFTER_REFUSAL = (*REFUSED_BEFORE_SAVING, "cleanup", "review")
 
 
 def new_session_name(pr_number: int) -> tuple[str, str]:

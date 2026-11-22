@@ -58,6 +58,18 @@ class ReviewToolChanged(workspace.WorkspaceError):
         self.check = check
 
 
+class PinnedToolCommitRequired(workspace.InvocationError):
+    """依頼の末尾で固定した commit を prepare に渡していない。"""
+
+    def __init__(self, expected: str, actual: str | None) -> None:
+        super().__init__(  # pyright: ignore[reportUnknownMemberType]
+            f"run prepare from the invocation cwd's checkout with --tool-commit {expected}",
+            check="invocation.tool_commit",
+        )
+        self.expected = expected
+        self.actual = actual
+
+
 class ReviewToolLocationError(workspace.InvocationError, ReviewToolChanged):
     """固定したレビュー用 checkout とは別の場所から起動した。"""
 
@@ -171,7 +183,9 @@ def requested_review_tools(args: argparse.Namespace) -> dict[str, str] | None:
     if commit is None:
         return None
     if not getattr(args, "request", None):
-        raise workspace.WorkspaceError("--tool-commit requires the runner's --request")
+        raise workspace.InvocationError(
+            "--tool-commit requires the runner's --request", check="invocation.tool_commit"
+        )
     return startup_review_tools(commit)
 
 
@@ -218,11 +232,41 @@ def command(argv: list[str]) -> str:
     return result.stdout
 
 
+def _read_request(path: str) -> Request:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        raise workspace.InvocationError(
+            f"cannot read --request {path}: {error}", check="invocation.request"
+        ) from error
+    return Request.model_validate_json(text)
+
+
+def pinned_tool_commit(request_path: str) -> str | None:
+    """ループの依頼文の末尾にある JSON ブロックだけから固定値を読む。"""
+    prompt = _read_request(request_path).prompt.replace("\r\n", "\n").rstrip()
+    _, opening, block = ("\n" + prompt).rpartition("\n```json\n")
+    if not opening or not block.endswith("\n```"):
+        return None
+    try:
+        value: object = json.loads(block.removesuffix("\n```"))
+    except ValueError, RecursionError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    parameters = cast(dict[str, object], value)
+    commit = parameters.get("tool_commit")
+    if {"tool_root", "skill", "helper"} <= parameters.keys() and isinstance(commit, str):
+        if TOOL_COMMIT_PATTERN.fullmatch(commit.lower()) is not None:
+            return commit
+    return None
+
+
 def request_binding(path: str | None, *, work_dir: Path | None = None) -> dict[str, str]:
     if path is None:
         return dict.fromkeys(BINDING_KEYS, "unknown")
-    request = Request.model_validate_json(Path(path).read_text(encoding="utf-8"))
-    if request.work_dir.resolve() != (work_dir or Path.cwd()).resolve(strict=True):
+    request = _read_request(path)
+    if request.work_dir.resolve(strict=True) != (work_dir or Path.cwd()).resolve(strict=True):
         raise workspace.InvocationError(
             "request work_dir must match the invocation cwd, not the review worktree", check="invocation.cwd"
         )
@@ -238,14 +282,18 @@ def request_deadline(path: str) -> float:
 def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, str]:
     if runtime == "codex":
         if supplied is not None:
-            raise workspace.WorkspaceError("Codex model must come from the current rollout, not --model-name")
+            raise workspace.InvocationError(
+                "Codex model must come from the current rollout, not --model-name", check="invocation.model_name"
+            )
         return None, "unknown"
     if runtime == "pi":
         provider, model = os.environ.get("PI_PROVIDER"), os.environ.get("PI_MODEL")
         if not provider or not model:
             raise workspace.WorkspaceError("PI_PROVIDER and PI_MODEL must both be observed in this runtime")
         if supplied is not None and supplied != model:
-            raise workspace.WorkspaceError("--model-name does not match this runtime's PI_MODEL")
+            raise workspace.InvocationError(
+                "--model-name does not match this runtime's PI_MODEL", check="invocation.model_name"
+            )
         return model, provider
     if not supplied:
         raise workspace.WorkspaceError("exact runtime model is unavailable; fail without asking a question")
@@ -258,7 +306,9 @@ def observed_agy_identity(request: str | None, supplied: str | None) -> Identity
         raise workspace.WorkspaceError("agy requires --request for the current attempt")
     identity = observe_agy_identity(Path(request), work_dir=Path.cwd())
     if supplied is not None and supplied != identity.model:
-        raise workspace.WorkspaceError("--model-name does not match the observed agy init model")
+        raise workspace.InvocationError(
+            "--model-name does not match the observed agy init model", check="invocation.model_name"
+        )
     return identity
 
 
@@ -383,6 +433,11 @@ def helper_write_exceptions(
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
     started_at, started_monotonic = utc_now(), time.monotonic()
     binding = request_binding(args.request)
+    if args.request:
+        pinned = pinned_tool_commit(args.request)
+        supplied = getattr(args, "tool_commit", None)
+        if pinned is not None and pinned != supplied:
+            raise PinnedToolCommitRequired(pinned, supplied)
     review_tools = requested_review_tools(args)
     session_id = "unknown"
     if args.runtime == "agy":
@@ -430,42 +485,28 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     except FAILURES as error:
         raise workspace.WorkspaceError(f"cannot write run record: {error}") from error
 
-    def failed_prepare(reason: str) -> dict[str, Any]:
-        elapsed = time.monotonic() - started_monotonic
-        seconds = {"prepare_seconds": elapsed, "total_seconds": elapsed}
-        error = record_update(
-            parent, record_path, record.mark_failed("prepare", reason, finished_at=utc_now(), seconds=seconds)
-        )
-        return record_fields(record_path, error)
-
+    session: dict[str, Any] | None = None
+    state_file: Path | None = None
+    state: dict[str, Any] | None = None
     try:
         decision_state = read_records(target, args.records_comments)
-        session = workspace.create(
-            argparse.Namespace(
-                target=json.dumps(target),
-                model_name=model,
-                review_commit=args.review_commit,
-                source_root=args.source_root,
-                temp_root=str(temp_root),
-                session_dir=str(temp_root / session_name),
-                artifact_agent=agent,
-            )
+        session = cast(
+            dict[str, Any],
+            workspace.create(
+                argparse.Namespace(
+                    target=json.dumps(target),
+                    model_name=model,
+                    review_commit=args.review_commit,
+                    source_root=args.source_root,
+                    temp_root=str(temp_root),
+                    session_dir=str(temp_root / session_name),
+                    artifact_agent=agent,
+                )
+            ),
         )
-    except FAILURES as error:
-        return {
-            **result_fields(None),
-            **binding,
-            **review_tools_fields(review_tools),
-            "status": "failed",
-            "reason": str(error),
-            "repository": target["repository"],
-            "pr_number": target["number"],
-            **failed_prepare(str(error)),
-        }
-    state_file = Path(session["state_file"])
-    state: dict[str, Any] = {}
-    try:
-        _parent, state = workspace.load_state(str(state_file))
+        state_file = Path(session["state_file"])
+        _parent, loaded_state = workspace.load_state(str(state_file))
+        state = cast(dict[str, Any], loaded_state)
         reviewer = {**identity, "review_file": session["review_file"]}
         context = {
             "binding": binding,
@@ -537,47 +578,77 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         context["prepared_monotonic"] = time.monotonic()
         workspace.write_json(state_file, state)
         workspace.write_json(Path(session["findings_draft"]), document)
-    except (OSError, ValueError, RuntimeError) as error:
+        record_error = record_update(
+            parent,
+            record_path,
+            record.mark_prepared(
+                mode="Update" if state["previous_review"] is not None else "Initial",
+                base=str(base),
+                inputs=inputs,
+                prepare_seconds=context["prepared_monotonic"] - started_monotonic,
+            ),
+        )
         return {
+            **session,
+            **binding,
+            **review_tools_fields(review_tools),
+            "status": "prepared",
+            "repository": target["repository"],
+            "pr_number": target["number"],
+            "pr_url": target["url"],
+            "base": base,
+            "short_head": state["commit"][:12],
+            "started_at": started_at,
+            "reviewer": reviewer,
+            "records": decision_state,
+            "diff_command": ["git", "-C", session["worktree"], "diff", "--find-renames", f"{base}..{state['commit']}"],
+            **record_fields(record_path, record_error),
+        }
+    except FAILURES as error:
+        elapsed = time.monotonic() - started_monotonic
+        reason = str(error)
+        record_error = record_update(
+            parent,
+            record_path,
+            record.mark_failed(
+                "prepare",
+                reason,
+                finished_at=utc_now(),
+                seconds={"prepare_seconds": elapsed, "total_seconds": elapsed},
+            ),
+        )
+        result = {
             **result_fields(state),
             **binding,
             **review_tools_fields(review_tools),
             "status": "failed",
-            "reason": str(error),
+            "reason": reason,
             "repository": target["repository"],
             "pr_number": target["number"],
-            "pr_head": session["pr_head"],
-            "reviewed_head": session["reviewed_head"],
-            "state_file": str(state_file),
-            "retained_paths": retained_paths({**session, "pr_number": target["number"]}),
-            **failed_prepare(str(error)),
+            **record_fields(record_path, record_error),
+            **failure_fields(error),
+            "rejection": build_rejection(
+                error,
+                operation="prepare",
+                state=state
+                or {
+                    "pr_repo": target["repository"],
+                    "pr_number": target["number"],
+                    "commit": args.review_commit or target["head_sha"],
+                },
+                state_file=str(state_file) if state_file is not None else None,
+                recorded=True,
+                record_path=record_path,
+            ),
         }
-    record_error = record_update(
-        parent,
-        record_path,
-        record.mark_prepared(
-            mode="Update" if state["previous_review"] is not None else "Initial",
-            base=str(base),
-            inputs=inputs,
-            prepare_seconds=context["prepared_monotonic"] - started_monotonic,
-        ),
-    )
-    return {
-        **session,
-        **binding,
-        **review_tools_fields(review_tools),
-        "status": "prepared",
-        "repository": target["repository"],
-        "pr_number": target["number"],
-        "pr_url": target["url"],
-        "base": base,
-        "short_head": state["commit"][:12],
-        "started_at": started_at,
-        "reviewer": reviewer,
-        "records": decision_state,
-        "diff_command": ["git", "-C", session["worktree"], "diff", "--find-renames", f"{base}..{state['commit']}"],
-        **record_fields(record_path, record_error),
-    }
+        if session is not None and state_file is not None:
+            result.update(
+                pr_head=session["pr_head"],
+                reviewed_head=session["reviewed_head"],
+                state_file=str(state_file),
+                retained_paths=retained_paths({**session, "pr_number": target["number"]}),
+            )
+        return result
 
 
 def retained_paths(state: dict[str, Any]) -> dict[str, str]:
@@ -712,13 +783,14 @@ def _complete_draft_contents(
 def _rejection_errors(error: BaseException, operation: str, classification: str) -> list[dict[str, Any]]:
     if isinstance(error, workspace.DraftRejected):
         return list(cast(tuple[dict[str, Any], ...], cast(Any, error).problems))
-    return [
-        {
-            "check": getattr(error, "check", f"{classification}.error"),
-            "location": operation,
-            "message": str(error),
-        }
-    ]
+    problem = {
+        "check": getattr(error, "check", f"{classification}.error"),
+        "location": operation,
+        "message": str(error),
+    }
+    if isinstance(error, PinnedToolCommitRequired):
+        problem.update(expected=error.expected, actual=error.actual)
+    return [problem]
 
 
 def _complete_history(state: Mapping[str, Any] | None) -> list[dict[str, Any]]:
@@ -778,7 +850,12 @@ def _append_complete_rejection(
 
 
 def _next_operations(
-    classification: str, operation: str, state_file: str | None, history: list[dict[str, Any]]
+    classification: str,
+    operation: str,
+    state_file: str | None,
+    history: list[dict[str, Any]],
+    *,
+    required_tool_commit: str | None,
 ) -> list[dict[str, str]]:
     if operation == "complete" and state_file is not None and classification in {"draft", "invocation", "transient"}:
         if classification == "transient":
@@ -812,15 +889,13 @@ def _next_operations(
         )
         return steps
     if classification == "invocation" and operation != "complete":
-        return [
-            {
-                "operation": operation,
-                "when": "呼び方を直した後。prepare の呼び直しは 2 回まで"
-                if operation == "prepare"
-                else "呼び方を直した後",
-                "effect": "同じ操作をやり直す",
-            }
-        ]
+        when = "呼び方を直した後"
+        if operation == "prepare":
+            when += "。prepare の呼び直しは 2 回まで"
+            if required_tool_commit is not None:
+                operation = f"prepare --tool-commit {required_tool_commit}"
+                when += "。起動した cwd にある helper を使う"
+        return [{"operation": operation, "when": when, "effect": "同じ操作をやり直す"}]
     return [
         {
             "operation": "この payload を最終応答として返す",
@@ -838,6 +913,7 @@ def build_rejection(
     state_file: str | None,
     recorded: bool,
     inspect_drafts: bool = True,
+    record_path: Path | None = None,
 ) -> dict[str, Any]:
     """保全したパスと呼び直しの可否を、元の失敗の診断と合わせて返す。"""
     classification = classify(error)
@@ -863,17 +939,18 @@ def build_rejection(
         if state.get("commit") is not None:
             target["revision"] = state["commit"]
 
-    try:
-        parent = Path(state["parent_root"] if "parent_root" in state else state["main_root"])
-        run_record = run_record_path(parent, state)
-    except FAILURES:
-        run_record = None
+    if record_path is None:
+        try:
+            parent = Path(state["parent_root"] if "parent_root" in state else state["main_root"])
+            record_path = run_record_path(parent, state)
+        except FAILURES:
+            pass
     preserved: list[dict[str, Any]] = []
     for kind, path in (
         ("review_draft", draft),
         ("review_candidates", findings),
         ("state", Path(state_file) if state_file is not None else None),
-        ("run_record", run_record),
+        ("run_record", record_path),
     ):
         if path is not None and _is_regular(path):
             entry: dict[str, Any] = {"kind": kind, "path": str(path)}
@@ -887,7 +964,13 @@ def build_rejection(
         "target": target,
         "errors": _rejection_errors(error, operation, classification),
         "preserved": preserved,
-        "next_operations": _next_operations(classification, operation, state_file, history),
+        "next_operations": _next_operations(
+            classification,
+            operation,
+            state_file,
+            history,
+            required_tool_commit=error.expected if isinstance(error, PinnedToolCommitRequired) else None,
+        ),
         "history": [
             {key: item[key] for key in history_keys} for item in history if all(key in item for key in history_keys)
         ],
@@ -1107,6 +1190,18 @@ def parser() -> argparse.ArgumentParser:
     failure.add_argument("--request")
     failure.add_argument("--tool-commit")
     failure.add_argument("--reason", required=True)
+    failure.add_argument(
+        "--reason-code",
+        choices=(
+            "prepare_rejected",
+            "complete_rejected",
+            "target_changed",
+            "budget_exhausted",
+            "worker_unstopped",
+            "missing_input",
+            "other",
+        ),
+    )
     runner = commands.add_parser("attach-runner", help="ランナーの result.json の観測値を実行記録に結び付ける")
     runner.add_argument("--result", required=True, type=Path)
     runner.add_argument("--temp-root", type=Path)
@@ -1114,7 +1209,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def fail_review(parent: Path, state: Mapping[str, Any], reason: str) -> dict[str, Any]:
-    """モデルが prepare の後に止めた（failed_at: review）。終わった記録は書き換えない。"""
+    """成果を保存せずにレビューを終える（failed_at: review）。終端の記録は書き換えない。"""
     path, located = locate_record(parent, state)
     context = cast(dict[str, Any], state.get("run_context") or {})
     now = time.monotonic()
@@ -1224,9 +1319,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if result["status"] == "failed" else 0
     parent: Path | None = None
     state: dict[str, Any] | None = None
+    state_file = getattr(args, "state", None)
+    reason_code = getattr(args, "reason_code", None)
+    reason_fields = {"reason_code": reason_code} if reason_code is not None else {}
     try:
-        if getattr(args, "state", None):
-            parent, state = workspace.load_state(args.state)
+        if state_file is not None:
+            parent, state = workspace.load_state(state_file)
         if args.command == "fail":
             verified = (
                 verify_saved_review_tools(args, cast(dict[str, Any], state.get("run_context") or {}))
@@ -1237,23 +1335,39 @@ def main(argv: list[str] | None = None) -> int:
                 **result_fields(state),
                 "status": "failed",
                 "reason": args.reason,
+                **reason_fields,
                 **review_tools_fields(verified),
             }
             if args.request:
                 result.update(request_binding(args.request))
             if parent is not None and state is not None:
-                result.update(fail_review(parent, state, args.reason))
+                reason = f"{reason_code}: {args.reason}" if reason_code is not None else args.reason
+                result.update(fail_review(parent, state, reason))
         else:
             result = args.handler(args)
     except FAILURES as error:
-        result = {**result_fields(state), "status": "failed", "reason": str(error), **failure_fields(error)}
+        result = {
+            **result_fields(state),
+            "status": "failed",
+            "reason": str(error),
+            **reason_fields,
+            **failure_fields(error),
+            "rejection": build_rejection(
+                error,
+                operation=args.command,
+                state=state,
+                state_file=state_file,
+                # 実行記録を作った後の prepare の拒否は prepare 内で処理する。
+                recorded=state_file is not None,
+            ),
+        }
         if getattr(args, "request", None):
             try:
                 result.update(request_binding(args.request))
             except OSError, ValueError, RuntimeError:
                 pass
-        if getattr(args, "state", None):
-            result["state_file"] = args.state
+        if state_file is not None:
+            result["state_file"] = state_file
         if parent is not None and state is not None:
             result.update(record_fields(*locate_record(parent, state)))
     if result["status"] == "failed" and state is not None:
