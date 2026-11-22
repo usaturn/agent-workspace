@@ -1655,6 +1655,16 @@ def _finish_pr(request: _PrRequest, payload: dict[str, object], *, replace_check
     return 0 if payload["status"] in ("created", "already_exists") else 1
 
 
+def _pr_output_attempted(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        saved = json.loads(path.read_bytes())
+    except OSError, ValueError, RecursionError:
+        return False
+    return isinstance(saved, dict) and cast(dict[str, object], saved).get("create_attempted") is True
+
+
 def _run_pr_create(args: argparse.Namespace) -> int:
     try:
         request = _PrRequest.model_validate({key: value for key, value in vars(args).items() if key != "command"})
@@ -1667,12 +1677,20 @@ def _run_pr_create(args: argparse.Namespace) -> int:
         return _loop_reject(message, rejection=_pr_operation_rejection(args, errors, _pr_retry("引数を直した")))
 
     if os.path.lexists(request.output):
-        return _reject_pr_create(
-            request,
-            "output_exists",
-            request.output,
-            "--output には新しいパスを指定してください",
-            when="新しい --output を指定した",
+        message = "--output には新しいパスを指定してください"
+        when = "新しい --output を指定した"
+        operation = _pr_retry(when)
+        if _pr_output_attempted(request.output):
+            operation = _loop_operation(
+                f"pr-create --previous {shlex.quote(str(request.output))} --output <新しいパス>",
+                when,
+                "作成を試みずに照合する",
+            )
+        return _loop_reject(
+            message,
+            rejection=_pr_operation_rejection(
+                request, [{"check": "output_exists", "location": str(request.output), "message": message}], operation
+            ),
         )
 
     previous = None
@@ -1796,12 +1814,40 @@ def _positive_int(value: str) -> int:
 
 
 class _LoopArgumentParser(argparse.ArgumentParser):
+    command: str | None = None
+
     def error(self, message: str) -> Never:
-        # argparse のエラーには引数の値が含まれる場合がある。
-        raise SystemExit(_loop_reject("コマンドの引数が正しくありません。--help で指定方法を確認してください"))
+        # argparse のエラーからは、パーサー自身が定義したオプション名だけを取り出す。
+        prefix, _, detail = message.partition(":")
+        candidates: list[str] = []
+        if prefix == "the following arguments are required":
+            candidates = detail.strip().split(", ")
+        elif prefix.startswith("argument "):
+            candidates = [prefix.removeprefix("argument ")]
+        locations = [name for name in candidates if name in self._option_string_actions] or ["arguments"]
+        diagnostic = "コマンドの引数が正しくありません。--help で指定方法を確認してください"
+        help_command = f"{self.command} --help" if self.command else "--help"
+        raise SystemExit(
+            _loop_reject(
+                diagnostic,
+                rejection={
+                    "scope": "operation",
+                    "target": {"kind": "command", "command": self.command},
+                    "errors": [
+                        {"check": "arguments", "location": location, "message": diagnostic} for location in locations
+                    ],
+                    "preserved": [],
+                    "next_operations": [
+                        _loop_operation(help_command, "引数の指定方法を確認する", "引数を直して実行し直す")
+                    ],
+                    "history": [],
+                },
+            )
+        )
 
 
-def _build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> argparse.ArgumentParser:
+def _build_parser(structured_command: str | None) -> argparse.ArgumentParser:
+    parser_class = argparse.ArgumentParser if structured_command is None else _LoopArgumentParser
     parser = parser_class(
         prog="run_record.py", description="issue-to-pr の実行記録を検査し、対象の Issue に 1 回だけ投稿する。"
     )
@@ -1833,13 +1879,17 @@ def _build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argumen
     create.add_argument("--output", required=True, type=Path, help="新しく作る結果のパス")
     create.add_argument("--previous", type=Path, help="前回の記録のパス")
     create.add_argument("--reread-interval", type=float, default=5.0, metavar="SECONDS")
+    # 未知の引数は親、必須引数や型のエラーはサブパーサーが受け取る。
+    for argument_parser in (parser, chain, chain_status, create):
+        if isinstance(argument_parser, _LoopArgumentParser):
+            argument_parser.command = structured_command
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
-    structured_errors = arguments and arguments[0] in ("loop-chain", "loop-chain-status", "pr-create")
-    parser = _build_parser(_LoopArgumentParser if structured_errors else argparse.ArgumentParser)
+    command = arguments[0] if arguments else None
+    parser = _build_parser(command if command in ("loop-chain", "loop-chain-status", "pr-create") else None)
     args = parser.parse_args(arguments)
     if args.command == "inspect":
         return _run_inspect(args)

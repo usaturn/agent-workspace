@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -828,3 +829,62 @@ def test_a_lost_create_response_does_not_create_a_second_pull_request(tmp_path: 
     assert code == 1
     assert third["status"] == "outcome_unknown"
     assert json.loads(state.read_text(encoding="utf-8"))["create_calls"] == 1
+
+
+def test_retrying_with_an_existing_create_checkpoint_only_reconciles(tmp_path: Path) -> None:
+    gh = tmp_path / "gh"
+    gh.write_text(FAKE_GH_PR, encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    head_sha = "a" * 40
+    state = tmp_path / "prs.json"
+    # GitHub has not shown the PR from the first attempt in its list yet.
+    write_request(state, {"create_calls": 1, "head_sha": head_sha, "prs": []})
+    checkpoint = tmp_path / "first attempt.json"
+    write_request(checkpoint, {"status": "creating", "create_attempted": True, "seen_before": []})
+    original = checkpoint.read_bytes()
+    body = tmp_path / "body.md"
+    body.write_text("本文\n", encoding="utf-8")
+    args = [
+        "--repo",
+        REPOSITORY,
+        "--base",
+        "main",
+        "--head",
+        "feat/x",
+        "--head-sha",
+        head_sha,
+        "--title",
+        "題名",
+        "--body-file",
+        str(body),
+        "--reread-interval",
+        "0",
+    ]
+
+    def run(output: Path, command: list[str]) -> tuple[int, dict[str, Any]]:
+        completed = subprocess.run(
+            [sys.executable, str(SCRIPT), *command, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                "FAKE_GH_PR_STATE": str(state),
+                "FAKE_GH_PR_OUTPUT": str(output),
+            },
+        )
+        assert completed.stdout, completed.stderr
+        return completed.returncode, json.loads(completed.stdout)
+
+    code, rejected = run(checkpoint, ["pr-create", "--output", str(checkpoint)])
+    assert code == 2
+    operation = shlex.split(rejected["rejection"]["next_operations"][0]["operation"])
+    assert "--previous" in operation
+    new_output = tmp_path / "second attempt.json"
+    operation[operation.index("--output") + 1] = str(new_output)
+    code, retried = run(new_output, operation)
+    assert code == 1
+    assert retried["status"] == "outcome_unknown"
+    assert json.loads(state.read_text(encoding="utf-8"))["create_calls"] == 1
+    assert checkpoint.read_bytes() == original
