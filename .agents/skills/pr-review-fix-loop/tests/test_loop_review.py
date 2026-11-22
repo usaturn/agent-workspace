@@ -289,6 +289,43 @@ def test_pinned_run_stops_when_an_old_helper_artifact_would_reach_the_plan(loop:
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
 
 
+def test_new_run_does_not_reuse_or_plan_with_an_unverified_saved_artifact(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    head = env.gh.head()
+    first = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(first, github=env.github)
+    with pytest.raises(loop.LoopError):
+        loop.review(
+            first,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}, old_helpers={"beta"}),
+            tmp_root=env.tmp_root,
+        )
+    loop.finish(first, abort="external: beta の成果を固定した版で照合できない")
+    candidates = env.review_dir / "findings" / f"beta-model-{head[:12]}.json"
+    saved = candidates.read_bytes()
+
+    second = Path(env.start(pinned=True)["run_dir"])
+    begun = loop.cycle_begin(second, github=env.github)
+    assert begun["review"]["mode"] == "run" and begun["review"]["reused"] == []
+    unverified = read(second / "cycle-1.json")["review"]["unverified_saved"]
+    assert [item["agents"] for item in unverified] == [["beta"]]
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(
+            second,
+            github=env.github,
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "crash"}),
+            tmp_root=env.tmp_root,
+        )
+    assert (error.value.code, error.value.stage) == (4, "review")
+    cycle = read(second / "cycle-1.json")
+    assert cycle["state"] == "reviewing"  # 計画へ進まない
+    beta = {e["actual_agent"]: e for e in cycle["review"]["reviewers"]}["beta"]
+    assert beta["identity_rejected"] is True
+    assert candidates.read_bytes() == saved  # 保存済みの成果は変えない
+
+
 def test_pinned_run_stops_when_a_stopped_attempt_saved_artifacts_without_a_payload(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     head = env.gh.head()

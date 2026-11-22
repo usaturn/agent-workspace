@@ -80,10 +80,12 @@ def test_start_records_options_and_effective_assignments(
         started = json.loads(capsys.readouterr().out)
         env.run_dirs.append(Path(started["run_dir"]))
 
-    run = json.loads((Path(started["run_dir"]) / "run.json").read_text(encoding="utf-8"))
+    run_dir = Path(started["run_dir"])
+    run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     assert run["options"]["max_cycles"] == 2
     assert run["options"]["hold_action"] == expected
-    assert reuse_or_run(loop, env)["planning"]["hold_action"] == expected
+    # 固定した CLI run に未照合の成果を置かず、保存済みの run から計画への引き渡しを組み立てる。
+    assert loop.planning_guidance(loop.load_run(run_dir))["hold_action"] == expected
     assert run["assignments"]["review"]["inspect"]["agents"] == ["beta", "alpha"]
     assert run["assignments"]["fix"]["implement"]["agents"] == ["beta"]
     if entrypoint == "api":

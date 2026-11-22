@@ -387,6 +387,15 @@ class ReusedReview(StrictModel):
     active_findings: int
 
 
+class SavedPair(StrictModel):
+    agents: list[str]
+    review_file: str
+    review_sha256: str
+    findings_file: str | None = None
+    findings_sha256: str | None = None
+    reason: str
+
+
 class BatchInfo(StrictModel):
     run_id: str
     state: str
@@ -432,6 +441,8 @@ class ReviewPart(StrictModel):
     after_run: list[dict[str, Any]] | None = None
     reviewers: list[ReviewerEntry] = Field(default_factory=list[ReviewerEntry])
     reused: list[ReusedReview] = Field(default_factory=list[ReusedReview])
+    # cycle_begin 時点の写し。レビュアーが置き換えた後も更新しない。
+    unverified_saved: list[SavedPair] = Field(default_factory=list[SavedPair])
     cleanup: CleanupInfo | None = None
     rerun: RerunPart | None = None
     repair: RepairPart | None = None
@@ -1097,14 +1108,178 @@ def history_matches_head(markdown: str, head: str) -> bool:
     return history_head is not None and len(history_head) >= 12 and head.startswith(history_head)
 
 
-def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reuse: bool = True) -> list[ReusedReview]:
+def _as_json_object(value: object) -> Mapping[str, object]:
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
+def _saved_json_object(path: Path) -> Mapping[str, object]:
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        return _as_json_object(read_json(path))
+    except LoopError, RecursionError:
+        return {}
+
+
+def _accepted_pairs(review_dir: Path, tool_commit: str) -> set[tuple[str, str, str]]:
+    """同じ版に固定した run の直接の受け付けだけを根拠にする。再利用の記録は数えない。"""
+    accepted: set[tuple[str, str, str]] = set()
+    folder = loop_dir(review_dir)
+    if folder.is_symlink():
+        return accepted
+    for path in folder.glob("*/run.json"):
+        if path.parent.is_symlink():
+            continue
+        run = _saved_json_object(path)
+        if run.get("pinned_review_tools") is not True or run.get("tool_commit") != tool_commit:
+            continue
+        for cycle_file in path.parent.glob("cycle-*.json"):
+            review = _as_json_object(_saved_json_object(cycle_file).get("review"))
+            reviewers = review.get("reviewers")
+            if not isinstance(reviewers, list):
+                continue
+            for item in cast(list[object], reviewers):
+                entry = _as_json_object(item)
+                if entry.get("verdict") != "accepted":
+                    continue
+                file = entry.get("findings_file")
+                candidate_hash = entry.get("findings_sha256")
+                review_hash = entry.get("review_sha256")
+                if not isinstance(file, str) or not file:
+                    continue
+                if not isinstance(candidate_hash, str) or not isinstance(review_hash, str):
+                    continue
+                try:
+                    accepted.add((str(Path(file).resolve()), candidate_hash, review_hash))
+                except OSError, ValueError:
+                    continue
+    return accepted
+
+
+def _inspect_agent(document: object) -> str | None:
+    reviewer = _as_json_object(_as_json_object(document).get("reviewer"))
+    provenance = _as_json_object(reviewer.get("provenance"))
+    agent = provenance.get("agent_id")
+    if provenance.get("role") == "inspect" and isinstance(agent, str) and agent:
+        return agent
+    return None
+
+
+def _check_saved_pair(markdown: str, raw: object, pr: PrRef, head: str) -> dict[str, Any]:
+    document = cast(dict[str, Any], findings.validate_document(raw))
+    if document["kind"] != "candidates" or document["reviewed_head"] != head or document["pr"] != pr.key():
+        raise ValueError("候補一覧の種類・PR・HEAD が対象と一致しない")
+    if not history_matches_head(markdown, head):
+        raise ValueError("本文の最後の Review history が現在の HEAD と一致しない")
+    findings.check_pair(markdown, document)
+    return document
+
+
+def inspect_saved_pairs(
+    run_dir: Path, review_dir: Path, pr: PrRef, head: str, *, config: Config, tool_commit: str
+) -> list[SavedPair]:
+    """計画が読みうる本文から、固定した版で照合できない inspect の成果を探す。"""
+    review_dir = review_dir.absolute()
+    accepted = _accepted_pairs(review_dir, tool_commit)
+    recorded_agents: dict[str, set[str]] = {}
+    for path in (review_dir / "runs").glob("*.json"):
+        try:
+            record = review_identity.record.read(path)
+        except OSError, ValueError, RuntimeError:
+            continue
+        if record["pr"] == pr.key() and record["reviewed_head"] == head and record["outputs"] is not None:
+            if (agent := _inspect_agent(record)) is not None:
+                recorded_agents.setdefault(record["outputs"]["review_file"], set()).add(agent)
+
+    unverified: list[SavedPair] = []
+    for review in sorted(review_dir.glob("*.md")):
+        if review.is_symlink() or not review.is_file():
+            continue
+        try:
+            review_bytes = review.read_bytes()
+            markdown = review_bytes.decode("utf-8")
+        except OSError, UnicodeError:
+            continue
+        if not history_matches_head(markdown, head):
+            continue
+        candidates = review_dir / "findings" / f"{review.stem}-{head[:12]}.json"
+        candidate_bytes = candidates.read_bytes() if candidates.is_file() else None
+        try:
+            raw = json.loads(candidate_bytes.decode("utf-8")) if candidate_bytes is not None else None
+        except ValueError, RecursionError:
+            raw = None
+        agents = recorded_agents.get(review.name, set()).copy()
+        if (agent := _inspect_agent(raw)) is not None:
+            agents.add(agent)
+        if not agents:
+            continue
+
+        review_hash = hashlib.sha256(review_bytes).hexdigest()
+        candidate_hash = hashlib.sha256(candidate_bytes).hexdigest() if candidate_bytes is not None else None
+        if len(agents) > 1:
+            reason = "候補一覧または実行記録の inspect 担当が食い違う"
+        elif candidate_hash is None:
+            reason = "対になる候補一覧が無い"
+        elif candidates.is_symlink() or candidates.parent.is_symlink():
+            reason = "候補一覧のパスにシンボリックリンクがある"
+        else:
+            try:
+                document = _check_saved_pair(markdown, raw, pr, head)
+                if document["reviewer"].get("review_file") != review.name:
+                    raise ValueError("候補一覧の reviewer.review_file が本文のファイル名と一致しない")
+            except ValueError as error:
+                reason = f"候補一覧と本文の対を照合できない: {error}"
+            else:
+                if (str(candidates.resolve()), candidate_hash, review_hash) in accepted:
+                    continue
+                reason = "同じ版に固定した run がこの対を受け付けた記録が無い"
+        unverified.append(
+            SavedPair(
+                agents=sorted(agents),
+                review_file=str(review),
+                review_sha256=review_hash,
+                findings_file=str(candidates) if candidate_hash is not None else None,
+                findings_sha256=candidate_hash,
+                reason=reason,
+            )
+        )
+
+    workflow = config.workflows.get("review")
+    inspect = workflow.assignments.get("inspect") if workflow is not None else None
+    primary: set[str] = set(inspect.agents) if inspect is not None else set()
+    if any(not primary.issuperset(pair.agents) for pair in unverified):
+        raise LoopError(
+            4,
+            "reuse",
+            "固定した版で照合できない保存済みの成果が現在の HEAD にあり、"
+            "この run の一次担当では置き換わらないので、計画の入力に混ざる",
+            next_command=command(
+                "finish",
+                "--run",
+                str(run_dir),
+                "--abort=external: 固定した版で照合できない保存済みの成果がこの run の担当で置き換わらない",
+            ),
+            details={"unverified": [pair.model_dump(mode="json") for pair in unverified]},
+        )
+    return unverified
+
+
+def find_reusable(
+    review_dir: Path,
+    pr: PrRef,
+    head: str,
+    *,
+    config: Config,
+    reuse: bool = True,
+    unverified: Sequence[SavedPair] = (),
+) -> list[ReusedReview]:
     """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
 
     agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
     全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
     再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
     （司令塔の自己レビューなどはレビュアーの代わりにしない）。
-    reuse=False（fresh_review）は再利用こそしないが、未照合成果の検出は同じく行う。
+    reuse=False（fresh_review）、または固定した版で未照合の対があるときは再利用しない。agy の照合は同じく行う。
     """
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
@@ -1121,16 +1296,8 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
         if path.is_symlink() or not path.is_file() or review.is_symlink() or not review.is_file():
             continue
         try:
-            document = cast(dict[str, Any], findings.validate_document(json.loads(path.read_text(encoding="utf-8"))))
-            markdown = review.read_text(encoding="utf-8")
-            if (
-                document["kind"] != "candidates"
-                or document["reviewed_head"] != head
-                or document["pr"] != pr.key()
-                or not history_matches_head(markdown, head)
-            ):
-                continue
-            findings.check_pair(markdown, document)
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            document = _check_saved_pair(review.read_text(encoding="utf-8"), raw, pr, head)
         except OSError, ValueError:
             continue
         try:
@@ -1144,7 +1311,7 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
                 f"agy の保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
-        if not reuse:
+        if not reuse or unverified:
             continue
         reviewer = cast(dict[str, Any], document["reviewer"])
         if reviewer.get("review_file") != review.name:
@@ -1314,6 +1481,7 @@ def verify_reviewer(
     head: str,
     review_dir: Path,
     pinned_tool_commit: str | None = None,
+    unverified_saved: Sequence[SavedPair] = (),
 ) -> ReviewerEntry:
     """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
 
@@ -1354,6 +1522,30 @@ def verify_reviewer(
     if attempt is None or not all(item.stop_confirmed for item in result.attempts):
         return reject("runner", "runner が試行の停止を確認できていない")
     acceptance_checks = True
+
+    # runner が成果を保存せず失敗しても、前の run の成果が計画に混ざらないようにする。
+    remaining: set[Path] = set()
+    for pair in unverified_saved:
+        if result.requested_agent not in pair.agents and result.actual_agent not in pair.agents:
+            continue
+        for file, digest in ((pair.review_file, pair.review_sha256), (pair.findings_file, pair.findings_sha256)):
+            if file is None or digest is None:
+                continue
+            path = Path(file)
+            try:
+                if path.is_file() and sha256_file(path) == digest:
+                    remaining.add(path)
+            except FileNotFoundError:
+                continue
+    if remaining:
+        paths = ", ".join(sorted(str(path) for path in remaining))
+        reason = f"固定した版で照合できない保存済みの成果が置き換わっていない: {paths}"
+        return reject(
+            "artifacts",
+            reason,
+            problems=[review_identity.PayloadProblem("artifacts", "unverified_saved", reason, pinned=True)],
+            preserved=remaining,
+        )
 
     # B-34 は runner の失敗判定より先に行う。最後の成功試行の成果だけ、照合に通れば検出分から除く。
     target_attempt = review_identity.supplement_target(result)
@@ -1784,13 +1976,23 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     config = load_review_config(run)
     # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる
     reuse = not run.options.fresh_review and not (run.base_merge is not None and number == 1)
+    review_dir = Path(run.review_dir)
     try:
-        reused = find_reusable(Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=reuse)
-    except LoopError as error:
-        error.next_command = command(
-            "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+        unverified = (
+            inspect_saved_pairs(run_dir, review_dir, run.pr, pull.head_sha, config=config, tool_commit=run.tool_commit)
+            if run.pinned_review_tools
+            else []
         )
+        reused = find_reusable(review_dir, run.pr, pull.head_sha, config=config, reuse=reuse, unverified=unverified)
+    except LoopError as error:
+        if error.next_command is None:
+            error.next_command = command(
+                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+            )
         raise
+    if unverified:
+        names = ", ".join(Path(pair.review_file).name for pair in unverified)
+        notes.append(f"固定した版で照合できない保存済みの成果があるので再利用せず、レビュアーを起動する: {names}")
     prior = _read_records(github, run)[1]
     cycle = CycleRecord(
         run_id=run.run_id,
@@ -1799,7 +2001,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         started_at=now(),
         state="planning" if reused else "reviewing",
         prior_round=max((cast(int, entry["round"]) for entry in prior["rounds"]), default=0),
-        review=ReviewPart(mode="reuse" if reused else "run", reused=reused),
+        review=ReviewPart(mode="reuse" if reused else "run", reused=reused, unverified_saved=unverified),
     )
     cycle_dir(run_dir, number).mkdir(exist_ok=True)
     save_cycle(run_dir, cycle)
@@ -2756,6 +2958,7 @@ def _review_batch(
             head=cycle.head,
             review_dir=review_dir,
             pinned_tool_commit=run.tool_commit if run.pinned_review_tools else None,
+            unverified_saved=cycle.review.unverified_saved,
         )
         for item in batch.results
     ]
