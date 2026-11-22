@@ -108,6 +108,14 @@ class TaskInputError(ValueError):
     """implement_task 自身の入力の誤り。文は値・パスを含まない固定の文で、そのまま出す。"""
 
 
+class LaunchFailed(Exception):
+    """pending を保存した後の失敗。runner が担当を起動した可能性がある。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 # --- 設定 ---------------------------------------------------------------------------------------------------------
 
 
@@ -970,6 +978,7 @@ def summarize(
                 ),
                 "elapsed_seconds": attempt.elapsed_seconds,
                 "stop_confirmed": attempt.stop_confirmed,
+                "sensitive_paths": [str(path) for path in attempt.sensitive_paths],
                 "exit_code": attempt.exit_code,
                 "work_dir": str(attempt.work_dir) if attempt.work_dir is not None else None,
             }
@@ -1015,14 +1024,22 @@ def _blocked(batch: BatchResult) -> bool:
 
 
 def recovery_of(batch: BatchResult, assessment: Assessment, *, pinned: bool) -> dict[str, Any]:
-    """停止確認・安全条件・担当の固定から、再依頼（retry）と引き取り（takeover）の可否を返す。"""
-    # 先行の unsupported から fallback した場合も、再依頼・引き取りには従来の判定を使う。
+    """再依頼（retry）と引き取り（takeover）の可否と、許可しなかった理由を返す。"""
     found = _blockers(batch, all_states=False)
-    retry = assessment.verdict in RECOVERABLE_VERDICTS and not found
     if pinned:
         found.add("pinned")
     blockers = [name for name in RECOVERY_BLOCKERS if name in found]
-    return {"retry": retry, "takeover": retry and not pinned, "blockers": blockers}
+    verdict_denial = [] if assessment.verdict in RECOVERABLE_VERDICTS else ["verdict"]
+    denied_by = {
+        "retry": [*verdict_denial, *(name for name in blockers if name != "pinned")],
+        "takeover": [*verdict_denial, *(name for name in blockers if name != "unsupported")],
+    }
+    return {
+        "retry": not denied_by["retry"],
+        "takeover": not denied_by["takeover"],
+        "blockers": blockers,
+        "denied_by": denied_by,
+    }
 
 
 def pending_path(run_dir: Path) -> Path:
@@ -1101,41 +1118,44 @@ def _launch(
         ),
     )
     try:
-        batch = run_workflow(
-            selected_config,
-            WORKFLOW,
-            prompt,
-            repository,
-            revision=request.revision,
-            concurrency=1,
-            output_dir=output_dir,
-            adapter_loader=adapter_loader,
-            payload_check=is_task_result,
-            write_exceptions=write_exceptions,
-        )
-    except BaseException:
-        stamp = None
-        with contextlib.suppress(OSError, ValueError):
-            stamp = liveness.read_run_stamp(output_dir)
-        if stamp is None or stamp.owner != owner:
-            pending.unlink(missing_ok=True)
-        raise
-    assessment = assess(request, batch)
-    retained_outside = retained_outside_agents_tmp(batch)
-    record = {
-        "request": request.model_dump(mode="json"),
-        "assignment": assignment.model_dump(mode="json"),
-        "batch": batch.model_dump(mode="json"),
-        "assessment": assessment.model_dump(mode="json"),
-        "retained_outside_agents_tmp": retained_outside,
-        "pinned": pinned,
-        **extra_record,
-    }
-    _write_json_atomic(batch.artifact_dir / "task.json", record)
-    pending.unlink(missing_ok=True)
-    summary = summarize(assignment, batch, assessment, retained_outside)
-    summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
-    return summary
+        try:
+            batch = run_workflow(
+                selected_config,
+                WORKFLOW,
+                prompt,
+                repository,
+                revision=request.revision,
+                concurrency=1,
+                output_dir=output_dir,
+                adapter_loader=adapter_loader,
+                payload_check=is_task_result,
+                write_exceptions=write_exceptions,
+            )
+        except BaseException:
+            stamp = None
+            with contextlib.suppress(OSError, ValueError):
+                stamp = liveness.read_run_stamp(output_dir)
+            if stamp is None or stamp.owner != owner:
+                pending.unlink(missing_ok=True)
+            raise
+        assessment = assess(request, batch)
+        retained_outside = retained_outside_agents_tmp(batch)
+        record = {
+            "request": request.model_dump(mode="json"),
+            "assignment": assignment.model_dump(mode="json"),
+            "batch": batch.model_dump(mode="json"),
+            "assessment": assessment.model_dump(mode="json"),
+            "retained_outside_agents_tmp": retained_outside,
+            "pinned": pinned,
+            **extra_record,
+        }
+        _write_json_atomic(batch.artifact_dir / "task.json", record)
+        pending.unlink(missing_ok=True)
+        summary = summarize(assignment, batch, assessment, retained_outside)
+        summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
+        return summary
+    except Exception as error:
+        raise LaunchFailed(failure_reason(error)) from error
 
 
 def _resubmission_prompt(
@@ -2183,6 +2203,7 @@ def _error(reason: str, **extra: object) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    prelaunch = {"launched": False} if args.command in {"run", "resubmit"} else {}
     try:
         if args.command == "isolate":
             worktree, adopted, branch, session = _isolate_arguments(args)
@@ -2226,13 +2247,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 隔離の失敗（status="failed"・stage・作った ref と D）をそのまま出す。終了コード 1
         print(json.dumps(error.result, ensure_ascii=False))
         return 1
+    except LaunchFailed as error:
+        return _error(error.reason, launched=True)
     except CheckoutAuditError as error:
         return _error(
             "checkout_audit: registered checkouts cannot be audited before launch",
             checkout_audit=[finding.model_dump(mode="json") for finding in error.findings],
+            **prelaunch,
         )
     except (ConfigError, TaskInputError, RunnerError, OSError, subprocess.SubprocessError) as error:
-        return _error(failure_reason(error))
+        return _error(failure_reason(error), **prelaunch)
     print(json.dumps(payload, ensure_ascii=False))
     return code
 
