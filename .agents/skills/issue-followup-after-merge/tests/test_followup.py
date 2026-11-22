@@ -429,7 +429,7 @@ def _closing_issue(number: int) -> dict[str, Any]:
     return {"number": number, "url": f"https://github.com/{WORKSPACE_REPO}/issues/{number}"}
 
 
-def _render_pr_body(tmp_path: Path, *, title: str, refs_target: bool) -> str:
+def _render_pr_body(tmp_path: Path, *, title: str, refs_target: bool = False, mentions_target: bool = False) -> str:
     issues = [{"repository": WORKSPACE_REPO, "number": 41, "relation": "closes"}]
     if refs_target:
         issues.append({"repository": WORKSPACE_REPO, "number": 42, "relation": "refs"})
@@ -449,13 +449,11 @@ def _render_pr_body(tmp_path: Path, *, title: str, refs_target: bool) -> str:
                 "evidence": None,
                 "head": None,
                 "head_unknown_reason": None,
-                "reason": "環境未準備" if refs_target else "#42 未完了",
+                "reason": "#42 未完了" if mentions_target else "環境未準備",
                 "next_step": "準備後に確認する",
             }
         ],
-        "remaining": []
-        if refs_target
-        else [
+        "remaining": [
             {
                 "description": f"残件は {WORKSPACE_REPO}#42 (https://github.com/{WORKSPACE_REPO}/issues/42)",
                 "reason": None,
@@ -464,7 +462,9 @@ def _render_pr_body(tmp_path: Path, *, title: str, refs_target: bool) -> str:
                 "head": None,
                 "tracking": None,
             }
-        ],
+        ]
+        if mentions_target
+        else [],
         "details": "既存の作業環境はそのまま残す。",
         "current_head": None,
     }
@@ -490,7 +490,7 @@ def test_mention_only_open_pr_stops_no_stage_even_from_a_legacy_state(
         head_oid="1" * 40,
         commits=["1" * 40],
         title=title,
-        body=_render_pr_body(tmp_path, title=title, refs_target=False),
+        body=_render_pr_body(tmp_path, title=title, mentions_target=True),
         closing_issues=[_closing_issue(41)],
     )
     gh_stub(
@@ -578,8 +578,9 @@ def test_explicit_refs_and_closing_are_detected_but_contextual_refs_are_not(
         (21, "feat/issue-41-x", _render_pr_body(tmp_path, title=title, refs_target=True), 41),
         (22, "feat/issue-41-y", "## 関連 Issue\r\nCloses #41\r\nRefs #42\r\n", 41),
         (24, "chore/upper", f"Refs {WORKSPACE_REPO.upper()}#42", None),
-        (25, "chore/closing", "Closes #42", 42),
-        (26, "fix/issue-420-x", "", None),
+        (25, "chore/closing", "", 42),
+        (26, "chore/stacked", "Fixes #42", None),
+        (27, "fix/issue-420-x", "", None),
         *((number, f"chore/example-{number}", body, None) for number, body in enumerate(contextual_bodies, 30)),
     ]
     gh_stub(
@@ -608,6 +609,7 @@ def test_explicit_refs_and_closing_are_detected_but_contextual_refs_are_not(
         22: ["refs"],
         24: ["refs"],
         25: ["closing"],
+        26: ["refs"],
     }
 
 

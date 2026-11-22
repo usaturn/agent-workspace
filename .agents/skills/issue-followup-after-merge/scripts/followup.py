@@ -739,7 +739,7 @@ _FENCE_CLOSE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,}) *$")
 _COMMENT_MARKER = re.compile(r"<!--|-->")
 _PARAGRAPH_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|(?:=+|-+) *$)")
 _RELATION_LINE = re.compile(
-    r"^ {0,3}(?P<keyword>refs|clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed)):?[ \t]+(?P<refs>.+)$",
+    r"^ {0,3}(?:refs|clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed)):?[ \t]+(?P<refs>.+)$",
     re.ASCII | re.IGNORECASE,
 )
 _REF_SEP = re.compile(r"[ \t]*,[ \t]*|[ \t]+")
@@ -766,7 +766,8 @@ def _top_level_ref_lines(body: str) -> Iterator[str | None]:
     """最上位の段落の行を元のテキストで返す。段落の区切りは None。"""
     # None は引用、整数は親コンテナからリスト内容までの字下げ幅。
     containers: list[int | None] = []
-    lazy = False
+    # 直前の行がコンテナ内の段落の一部なら、接頭辞のない行も遅延継続できる。
+    can_continue_lazily = False
     fence: str | None = None
     in_comment = False
     for raw in body.split("\n"):
@@ -780,6 +781,7 @@ def _top_level_ref_lines(body: str) -> Iterator[str | None]:
             yield None
             continue
 
+        # この行の接頭辞から始まる新しいコンテナ。
         opened: list[int | None] = []
         if not in_comment:
             while True:
@@ -796,8 +798,9 @@ def _top_level_ref_lines(body: str) -> Iterator[str | None]:
             if (start := _FENCE_OPEN.match(rest)) and not (start["marker"][0] == "`" and "`" in start["info"]):
                 fence = start["marker"]
 
-        # 先に始まった囲みを優先。フェンスの info や中身はコメントとして読まない。
+        # コメント内の行とコメント記号を含む行は最上位の宣言から除く。
         comment_line = in_comment
+        # 行中のコメントと違い、空行や新しいブロックはコンテナ内の段落も区切る。
         block_break = (
             fence is not None
             or in_comment
@@ -805,21 +808,22 @@ def _top_level_ref_lines(body: str) -> Iterator[str | None]:
             or _PARAGRAPH_BREAK.match(rest) is not None
             or rest.lstrip(" ").startswith("<!--")
         )
+        # 先に始まった囲みを優先。フェンスの info や中身はコメントとして読まない。
         if fence is None:
             for marker in _COMMENT_MARKER.finditer(rest):
                 comment_line = True
                 in_comment = marker[0] == "<!--"
-        if depth < len(containers) and lazy and not opened and not block_break:
+        if depth < len(containers) and can_continue_lazily and not opened and not block_break:
             # 接頭辞がなくても、空行や新しいブロックのない段落は同じコンテナ内。
             yield None
             continue
         containers[depth:] = opened
-        lazy = bool(containers) and not block_break
-        # 行中のコメントはコンテナ内の段落を中断しないが、最上位の宣言からは除く。
+        can_continue_lazily = bool(containers) and not block_break
         yield None if containers or block_break or comment_line else line
 
 
 def _declares_issue_ref(body: str | None, repo: str, number: int) -> bool:
+    """関係の宣言（Refs または closing キーワード）だけの段落で対象 Issue を探す。"""
     target_repo, target_number = repo.casefold(), str(number)
     only_relations = True
     found = False
@@ -833,14 +837,13 @@ def _declares_issue_ref(body: str | None, repo: str, number: int) -> bool:
             if relation is None:
                 only_relations = False
                 continue
-            is_refs = relation["keyword"].casefold() == "refs"
             for token in _REF_SEP.split(relation["refs"]):
                 ref = _ISSUE_REF.fullmatch(token)
                 if ref is None:
                     only_relations = False
                     break
                 ref_repo = ref["url_repo"] or ref["short_repo"] or repo
-                if is_refs and ref_repo.casefold() == target_repo and ref["number"] == target_number:
+                if ref_repo.casefold() == target_repo and ref["number"] == target_number:
                     found = True
     return only_relations and found
 
