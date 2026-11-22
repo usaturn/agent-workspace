@@ -13,7 +13,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict, cast, get_args
@@ -134,21 +134,32 @@ def _decoded(text: str) -> tuple[str, list[int], list[int]]:
     return "".join(chars), starts, ends
 
 
+def _literal_spans(text: str, literal: str) -> Iterator[tuple[int, int]]:
+    index = text.find(literal)
+    while index != -1:
+        yield index, index + len(literal)
+        # Include overlaps so redacting one occurrence cannot leave part of another.
+        index = text.find(literal, index + 1)
+
+
 def _redact_text(value: str, secrets: set[str]) -> str:
     ordered = sorted(filter(None, secrets), key=len, reverse=True)
-    text = _replace_literals(value, ordered)
-    if not ordered or "\\" not in text:
-        return text
-    decoded, starts, ends = _decoded(text)
-    spans: list[tuple[int, int]] = []
-    for secret in ordered:
-        index = decoded.find(secret)
-        while index != -1:
-            spans.append((starts[index], ends[index + len(secret) - 1]))
-            # Include overlaps so redacting one occurrence cannot leave part of another.
-            index = decoded.find(secret, index + 1)
+    if not ordered:
+        return value
+    # An adapter can decode stdout after the stream redactor has matched a
+    # shorter literal but missed the enclosing secret's JSON-escaped form.
+    targets = set(ordered) | {
+        _replace_literals(secret, [other for other in ordered if other != secret and other in secret])
+        for secret in ordered
+    }
+    spans = [span for target in targets for span in _literal_spans(value, target)]
+    if "\\" in value:
+        decoded, starts, ends = _decoded(value)
+        spans.extend(
+            (starts[start], ends[end - 1]) for target in targets for start, end in _literal_spans(decoded, target)
+        )
     if not spans:
-        return text
+        return value
     spans.sort()
     ordered_spans = iter(spans)
     chunks: list[str] = []
@@ -158,9 +169,9 @@ def _redact_text(value: str, secrets: set[str]) -> str:
         if next_start < end:
             end = max(end, next_end)
         else:
-            chunks.extend((text[cursor:start], _REDACTED))
+            chunks.extend((value[cursor:start], _REDACTED))
             cursor, start, end = end, next_start, next_end
-    chunks.extend((text[cursor:start], _REDACTED, text[end:]))
+    chunks.extend((value[cursor:start], _REDACTED, value[end:]))
     return "".join(chunks)
 
 
