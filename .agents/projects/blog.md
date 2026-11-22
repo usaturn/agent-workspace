@@ -58,12 +58,13 @@ npx wrangler pages dev _build/html
 
 ## 公開前の秘密検査
 
-blog-site には `.gitleaks.toml` が無いので、repository-ownership の `scan_before_push`（base の `.gitleaks.toml` を使う）は使えない。代わりに、同じ安全条件で gitleaks の既定の規則を使う次の関数を、commit 後・push 前に実行する。repository-ownership の関数（`assert_working_root`・`scan_commit_range` など）と `TOOL_ROOT` を同じ Bash 呼び出しで定義してから使う。差分は `scan_commit_range` が作るので、git の属性・設定で差分を省かず、git log が失敗するか stderr に出力したら止まる扱いは `scan_before_push` と同じである。
+blog-site には `.gitleaks.toml` が無いので、repository-ownership の `scan_before_push`（base の `.gitleaks.toml` を使う）は使えない。代わりに、同じ安全条件で gitleaks の既定の規則を使う次の関数を、commit 後・push 前に実行する。base は `scan_before_push` と同じ形（`[<remote> <branch>]`）で渡し、値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。base の取得には repository-ownership の `scan_base_sha` を使う。repository-ownership の関数（`assert_working_root`・`scan_base_sha`・`scan_commit_range`）と `TOOL_ROOT` を同じ Bash 呼び出しで定義してから使う。差分は `scan_commit_range` が作るので、git の属性・設定で差分を省かず、git log が失敗するか stderr に出力したら止まる扱いは `scan_before_push` と同じである。
 
 ```bash
 # blog の公開前の秘密検査。成功時だけ検査済み commit SHA を出す
 scan_before_push_blog() (
     set -euo pipefail
+    [[ $# -eq 0 || $# -eq 2 ]] || { printf 'usage: scan_before_push_blog [<remote> <branch>]\n' >&2; return 1; }
     assert_working_root blog || return 1
     # gitleaks は対象パスの .gitleaks.toml を既定の規則より優先し、.gitleaksignore で検出を除外する
     for local_file in .gitleaks.toml .gitleaksignore; do
@@ -72,11 +73,9 @@ scan_before_push_blog() (
             return 1
         fi
     done
-    git fetch --no-tags origin main >&2 || return 1
-    # origin/main と同名のローカルの branch・tag は remote-tracking ref より先に解決されるので、完全な名前で指定する
-    base_sha="$(git rev-parse --verify refs/remotes/origin/main)" || return 1
+    base_sha="$(scan_base_sha "${1-origin}" "${2-main}")" || return 1
     if git cat-file -e "$base_sha:.gitleaks.toml" 2>/dev/null; then
-        printf 'blog: base に .gitleaks.toml があるので、repository-ownership の scan_before_push blog を使う\n' >&2
+        printf 'blog: base に .gitleaks.toml があるので、repository-ownership の scan_before_push blog <remote> <branch> を使う\n' >&2
         return 1
     fi
     scanned_sha="$(git rev-parse --verify HEAD)" || return 1
@@ -89,11 +88,11 @@ scan_before_push_blog() (
 検査した commit SHA をそのまま、自分が作った新しい feature branch に push する。検査後に変わった HEAD を push しない。
 
 ```bash
-SCANNED_SHA="$(scan_before_push_blog)" && [[ -n "$SCANNED_SHA" ]] \
+SCANNED_SHA="$(scan_before_push_blog <base-remote> <base-branch>)" && [[ -n "$SCANNED_SHA" ]] \
   && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
 ```
 
-検出・設定の取得・scanner の失敗を成功扱いしない。`.githooks/pre-commit` は commit のたびに staged の差分を走査するが、gitleaks が PATH に無いと走査を省き、`--no-verify` の commit も通す。push 前の検査はフックの代わりにならず、フックを `--no-verify` で迂回しない。blog-site に `.gitleaks.toml` が入ったら、関数は止まって `scan_before_push blog` を案内する。そのときはこの節を `scan_before_push blog` の手順に差し替える。
+検出・設定の取得・scanner の失敗を成功扱いしない。`.githooks/pre-commit` は commit のたびに staged の差分を走査するが、gitleaks が PATH に無いと走査を省き、`--no-verify` の commit も通す。push 前の検査はフックの代わりにならず、フックを `--no-verify` で迂回しない。blog-site の base に `.gitleaks.toml` が入ったら、関数は止まって `scan_before_push blog <remote> <branch>` を案内する。そのときはこの節を `scan_before_push blog <base-remote> <base-branch>` の手順に差し替える。
 
 ## 置かないファイルと消さない設定
 

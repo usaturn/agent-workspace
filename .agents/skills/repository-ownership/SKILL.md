@@ -75,7 +75,7 @@ assert_working_root() {
     fi
 }
 
-# base_sha..scanned_sha の commit を Gitleaks で検査する。3 つ目以降の引数は gitleaks git に渡す
+# base_sha（base の commit）..scanned_sha の commit を Gitleaks で検査する。3 つ目以降の引数は gitleaks git に渡す
 scan_commit_range() (
     set -euo pipefail
     base_sha="$1"
@@ -100,17 +100,39 @@ scan_commit_range() (
         --log-opts="${log_opts[*]}" . >&2
 )
 
-# base の .gitleaks.toml を CI で使う登録先向け。成功時だけ検査済み commit SHA を出す
+# 秘密検査の base（<remote> の <branch>）を remote から取得し直し、その commit SHA を出す
+scan_base_sha() (
+    set -euo pipefail
+    remote="$1"
+    branch="$2"
+    # - で始まる値を git の option として読ませない
+    [[ -n "$remote" && "$remote" != -* && -n "$branch" && "$branch" != -* ]] \
+        || { printf 'repository-ownership: base remote and branch must be non-empty and not start with -\n' >&2; return 1; }
+    git remote get-url "$remote" > /dev/null || return 1
+    git check-ref-format "refs/heads/$branch" \
+        || { printf 'repository-ownership: invalid base branch: %s\n' "$branch" >&2; return 1; }
+    # 追跡 ref は worktree 間で共有され、古い追跡 ref と名前がぶつかると更新に失敗する。
+    # --refmap= で追跡 ref を更新しない。後から FETCH_HEAD を読むと別の fetch の結果を読みうるため、同じ fetch の出力を使う。
+    fetched="$(git fetch --porcelain --no-tags --refmap= --write-fetch-head "$remote" "refs/heads/$branch")" || return 1
+    [[ -n "$fetched" && "$fetched" != *$'\n'* ]] \
+        || { printf 'repository-ownership: expected one line of fetch output for the base\n' >&2; return 1; }
+    # 呼び出し側の IFS（IFS=: など）にかかわらず、空白で区切る
+    IFS=' ' read -r _flag _old fetched_sha fetched_ref _rest <<< "$fetched"
+    [[ "$fetched_ref" == FETCH_HEAD && -z "$_rest" && "$fetched_sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] \
+        || { printf 'repository-ownership: could not determine the base SHA from fetch output\n' >&2; return 1; }
+    git rev-parse --verify "$fetched_sha^{commit}"
+)
+
+# base の .gitleaks.toml を CI で使う登録先向け。base は <remote> <branch>（省くと origin の main）。成功時だけ検査済み commit SHA を出す
 scan_before_push() (
     set -euo pipefail
-    assert_working_root "$@" || return 1
+    [[ $# -eq 1 || $# -eq 3 ]] || { printf 'usage: scan_before_push <name> [<remote> <branch>]\n' >&2; return 1; }
+    assert_working_root "$1" || return 1
     if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
         printf 'repository-ownership: Gitleaks also reads .gitleaksignore in the scanned tree, which can drop findings; stop before push\n' >&2
         return 1
     fi
-    git fetch --no-tags origin main >&2 || return 1
-    # origin/main と同名のローカルの branch・tag は remote-tracking ref より先に解決されるので、完全な名前で指定する
-    base_sha="$(git rev-parse --verify refs/remotes/origin/main)" || return 1
+    base_sha="$(scan_base_sha "${2-origin}" "${3-main}")" || return 1
     scanned_sha="$(git rev-parse --verify HEAD)" || return 1
     scan_dir="$(mktemp -d)" || return 1
     trap 'rm -rf -- "${scan_dir:?}"' EXIT
@@ -157,17 +179,21 @@ scan_before_push() (
 
 - **編集・検証・commit の前:** worktree の root で `assert_working_root <name>` を実行する。登録先・origin・物理 cwd が一致する linked worktree だけを受け付ける。登録された clone、親 main、subdirectory、別のプロジェクトでは止まる。
 
-- **公開前の秘密検査:** プロジェクトの規則が base の `.gitleaks.toml` を使う CI を指定する場合、commit 後・push 前に `scan_before_push <name>` を実行する。この検査は公開の前の関門である。push の後に公開 CI が検出しても、push で公開した秘密情報は取り消せない。導入済みの approved pin の Gitleaks を使い、CI と同じ base 設定で未 push commit を検査する。マージ commit で入った内容（競合の解消や、マージのときに足した変更）も検査する。作業ツリーや環境変数の設定、inline allow コメントで検査を緩めず、`.gitleaksignore` があれば止まる。base 設定が無い登録先はこの関数を流用せず、その規則の検査手順（`scan_commit_range` を使う）に従う。検出・設定取得・scanner の失敗を成功扱いしない。
+- **公開前の秘密検査:** プロジェクトの規則が base の `.gitleaks.toml` を使う CI を指定する場合、commit 後・push 前に `scan_before_push <name> <base-remote> <base-branch>` を実行する。`issue-to-pr` の run では `$RECORD_SESSION/base.json` の `remote`・`branch`、既存の PR に push する場合はその PR の base（`baseRefName`）とそれを持つ remote、それ以外は PR の向き先にする branch とそれを持つ remote を指定する。`origin` の `main` は両方の引数を省いてよい。
+
+  push の後に公開 CI が検出しても、push で公開した秘密情報は取り消せない。導入済みの approved pin の Gitleaks を使い、CI と同じ base の設定（base の commit の `.gitleaks.toml`）で、base の commit から HEAD までの commit を検査する。remote や branch が無い、fetch が失敗する、出力から SHA を確定できないなどの理由で base を解決できない場合や、設定を取得できない場合は止まる。マージ commit で入った内容（競合の解消や、マージのときに足した変更）も検査する。作業ツリーや環境変数の設定、inline allow コメントで検査を緩めず、`.gitleaksignore` があれば止まる。base の設定が無い登録先はこの関数を流用せず、その規則の検査手順（`scan_commit_range` を使う）に従う。検出や scanner の失敗を成功扱いしない。
 
   検査する差分は `scan_commit_range` が作る。git の属性（`-diff`・`binary`・textconv）や `core.bigFileThreshold`・`color.diff` の設定で差分を省かず、バイナリ扱いのファイルも文字として検査するので、公開 CI が検査しないものを検出して止まることがある。git log が失敗するか stderr に何か出力したら止まる（Gitleaks はどちらの場合も検出なしで 0 を返す）。`GIT_TRACE` などの診断の出力や設定の警告でも止まるので、外すか直してからやり直す。commit メッセージだけにある秘密情報は検査しない（公開 CI も同じ）。手順を省く、ローカルの git や Gitleaks を差し替える、といった意図的な回避は防がない。
 
+  base の SHA は同じ fetch の出力から取り、追跡 ref（`refs/remotes/`）の更新も読み取りもしないため、古い追跡 ref と名前がぶつかる branch でも検査でき、検査後も `refs/remotes/origin/main` は更新されない。
+
   ```bash
   # repository-ownership scanned push
-  SCANNED_SHA="$(scan_before_push <name>)" && [[ -n "$SCANNED_SHA" ]] \
+  SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" && [[ -n "$SCANNED_SHA" ]] \
     && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
   ```
 
-  検査した commit SHA をそのまま push し、検査後に変わった HEAD を push しない。branch は自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。関数の定義と `TOOL_ROOT` は同じ Bash 呼び出しで設定し直す。
+  検査した commit SHA をそのまま push し、検査後に変わった HEAD を push しない。`<base-remote>`・`<base-branch>` には上の手順で決めた値を入れ、`<branch>` には自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。関数の定義と `TOOL_ROOT` は同じ Bash 呼び出しで設定し直す。
 
 - **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。`ci_required = false` の CI 免除は、`ci_required = true` の登録先には一切適用されない。
 

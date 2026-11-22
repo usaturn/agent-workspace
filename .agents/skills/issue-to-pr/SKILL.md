@@ -1043,6 +1043,16 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 - `--merge` のときは、commit してから正式な入口で検証し、検証した HEAD、そのときの `git status --porcelain` が空だったこと、終了コード、ログの完全パス（親の `tmp/agents/` に置く）を記録する。ループで再利用する条件になる。
 - 長時間の検証・子・CI は `monitoring-long-tasks` 必須。同期の終了を待ち、終了コードと実ログを確認する。
 - worktree で明示パスのみ stage、commit、push する（上の照合のとおり、検証した SHA を明示する）。push・PR 本文更新の成否が分からないときは、重ねて実行する前に `.agents/recoverable-failures.md` の (f) で照合する（push は `git ls-remote`、本文の更新は `gh pr view`）。
+
+  プロジェクトの規則が公開前の秘密検査を求める登録先では、規則の push ブロックをそのまま実行せず、次のように SHA の照合を挟む。検査にはその規則が指定する関数を使い、`<base-remote>`・`<base-branch>` に `base.json` の `remote`・`branch` を渡す（`repository-ownership` の「公開前の秘密検査」）。blog では、例の `scan_before_push <name>` を `scan_before_push_blog` に置き換える。`<検証した SHA>` には、照合（`isolate`）で採用し正式に検証した SHA を使い、検査の直前に HEAD から取り直さない。
+
+  ```bash
+  SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" \
+    && [[ -n "$SCANNED_SHA" && "$SCANNED_SHA" == "<検証した SHA>" ]] \
+    && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
+  ```
+
+  検査に失敗したら push しない。検査が返した SHA が検証した SHA と一致しなければ push せず、照合（`isolate`）からやり直す。照合の後、検査が HEAD を読むまでの間に外部の commit が入ると、SHA の比較なしでは検査に通っても、この run が採用していない commit を push しうる。
 - **PR の作成と公開の照合:** 2 章の公開条件を再確認し、`pr-create` を使う。`BASE` は `base.json` の `branch`（既定は `main`）、`FEATURE` は feature branch である。draft にしない。helper は同じリポジトリ・head branch の PR を全状態で照合し、fork の同名 branch は除外する。作成を試みる前に既存の PR 番号（`seen_before`）と `create_attempted: true` を保存し、作成の応答の成否にかかわらず照合する。PR が見えないか、新しい PR の head SHA だけが違うときは、(f) の読み直しの範囲で反映を待つ。
 
   ```bash

@@ -249,6 +249,44 @@ def test_pre_push_scan_detects_secret_despite_caller_state(workspace: Workspace,
     assert result.stdout.strip() == ""
 
 
+# A base other than main decides both the range and the rules. main holds rules that detect nothing, and the
+# dev-only commit holds a secret: scanning with main's rules, or over main's range, passes or fails for the
+# wrong reason.
+def test_pre_push_scan_uses_the_given_base(workspace: Workspace, tmp_path: Path) -> None:
+    working = create_owned_worktree(workspace.projects["wabun-rst-ulint"].path, tmp_path / "working")
+    (working / ".gitleaks.toml").write_text("[extend]\nuseDefault = true\n")
+    git(working, "add", ".gitleaks.toml")
+    git(working, "commit", "-m", "base rules")
+    git(working, "push", "origin", "HEAD:refs/heads/main")
+    fork = git(working, "rev-parse", "HEAD")
+
+    (working / "dev.txt").write_text(f'token = "{secret_like_token()}"\n')
+    git(working, "add", "dev.txt")
+    git(working, "commit", "-m", "dev side")
+    git(working, "push", "origin", "HEAD:refs/heads/dev")
+    dev = git(working, "rev-parse", "HEAD")
+
+    git(working, "checkout", "--detach", fork)
+    (working / ".gitleaks.toml").write_text('title = "weakened"\n')
+    git(working, "commit", "-am", "weaken main rules")
+    git(working, "push", "origin", "HEAD:refs/heads/main")
+
+    git(working, "checkout", "--detach", dev)
+    (working / "app.txt").write_text("candidate\n")
+    git(working, "add", "app.txt")
+    git(working, "commit", "-m", "candidate")
+    clean = run(workspace, working, "scan_before_push wabun-rst-ulint origin dev", real_gitleaks_env(None))
+    assert clean.returncode == 0, clean.stderr
+    assert clean.stdout.strip() == git(working, "rev-parse", "HEAD")
+
+    (working / "secret.txt").write_text(f'token = "{secret_like_token()}"\n')
+    git(working, "add", "secret.txt")
+    git(working, "commit", "-m", "add secret")
+    leaked = run(workspace, working, "scan_before_push wabun-rst-ulint origin dev", real_gitleaks_env(None))
+    assert leaked.returncode != 0
+    assert leaked.stdout.strip() == ""
+
+
 def blog_scan_block() -> str:
     match = re.search(r"```bash\n(# blog の公開前の秘密検査.*?)\n```", BLOG_RULES.read_text(), re.DOTALL)
     assert match is not None
@@ -278,7 +316,13 @@ def test_blog_pre_push_scan_uses_the_shared_range_scan(tmp_path: Path) -> None:
 
 
 def scanned_push(branch: str) -> str:
-    return block("scanned push").replace("<name>", "wabun-rst-ulint").replace("<branch>", branch)
+    return (
+        block("scanned push")
+        .replace("<name>", "wabun-rst-ulint")
+        .replace("<base-remote>", "origin")
+        .replace("<base-branch>", "main")
+        .replace("<branch>", branch)
+    )
 
 
 def pushed(workspace: Workspace, branch: str) -> str | None:
