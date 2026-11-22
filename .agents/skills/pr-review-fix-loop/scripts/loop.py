@@ -33,7 +33,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
@@ -366,7 +366,7 @@ class ReviewerEntry(StrictModel):
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
     # 受け入れに必要な検査（agy の runner の成功・停止・exit0 と帰属の照合、新しい run の固定した
-    # レビュー用 checkout の照合）の失敗。他の成功レビューでも工程を止め、再実行しない
+    # レビュー用 checkout の照合）の失敗。再実行で解消しなければ他の成功レビューだけでは計画へ進めない
     identity_rejected: bool = False
     request_file: str | None = None
     request_sha256: str | None = None
@@ -374,6 +374,16 @@ class ReviewerEntry(StrictModel):
     diagnostic_file: str | None = None
     diagnostic_sha256: str | None = None
     diagnostic_error: str | None = None
+    # request.json の回収前に特定した、拒否の原因になったパス。保存する判定は rerun.unresolved に絞る。
+    _identity_artifacts: dict[Path, str] = PrivateAttr(default_factory=dict[Path, str])
+
+    @property
+    def identity_artifacts(self) -> Mapping[Path, str]:
+        return self._identity_artifacts
+
+    def remember_identity_artifacts(self, paths: Iterable[Path], source: str) -> None:
+        for path in paths:
+            self._identity_artifacts.setdefault(path, source)
 
 
 class ReusedReview(StrictModel):
@@ -411,12 +421,33 @@ class CleanupInfo(StrictModel):
     retained: list[str]
 
 
+class RerunFeedback(StrictModel):
+    mode: Literal["reemit", "review"]
+    rejected_stage: RejectedStage | None
+    runner_state: str
+    reason: str | None
+    problems: list[dict[str, Any]]
+    reusable: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
+    preserved: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
+
+
+class UnresolvedArtifact(StrictModel):
+    slot: str
+    path: str
+    sha256: str
+    agent: str
+    source: str
+
+
 class RerunPart(StrictModel):
-    """runner は成功したが loop が受け付けなかったレビュアーの、同じサイクルでの 1 回だけの再実行。"""
+    """受け付けなかったレビュー枠の、同じサイクルでの 1 回だけの再実行。"""
 
     agents: list[str]
     # 再実行で置き換えた 1 回目の記録
     replaced: list[ReviewerEntry]
+    slots: dict[str, str] = Field(default_factory=dict[str, str])
+    feedback: dict[str, RerunFeedback] = Field(default_factory=dict[str, RerunFeedback])
+    unresolved: list[UnresolvedArtifact] = Field(default_factory=list[UnresolvedArtifact])
     # 修復して再実行に載せた担当（既存の再実行に足した分を含む）
     repaired: list[str] = Field(default_factory=list[str])
     output_dir: str | None = None
@@ -445,6 +476,7 @@ class ReviewPart(StrictModel):
     unverified_saved: list[SavedPair] = Field(default_factory=list[SavedPair])
     cleanup: CleanupInfo | None = None
     rerun: RerunPart | None = None
+    not_rerun: dict[str, str] = Field(default_factory=dict[str, str])
     repair: RepairPart | None = None
 
 
@@ -1482,6 +1514,7 @@ def verify_reviewer(
     review_dir: Path,
     pinned_tool_commit: str | None = None,
     unverified_saved: Sequence[SavedPair] = (),
+    deferred_unverified: Collection[str] = (),
 ) -> ReviewerEntry:
     """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
 
@@ -1514,8 +1547,25 @@ def verify_reviewer(
         entry.problems = [problem.as_dict() for problem in problems]
         entry.preserved = sorted({str(path.resolve()) for path in preserved})
         # agy の必須照合は runner の成功・停止・exit0 を含む。停止未確認は review の停止確認で hold になる。
-        if (acceptance_checks and runtime == "agy") or any(problem.pinned for problem in problems):
+        pinned = any(problem.pinned for problem in problems)
+        if (acceptance_checks and runtime == "agy") or pinned:
             entry.identity_rejected = True
+        if (
+            pinned
+            and not any(problem.field == "unverified_saved" for problem in problems)
+            and attempt is not None
+            and isinstance(attempt.payload, Mapping)
+        ):
+            # 広めに保全したパスではなく、この試行が指した成果だけを版の照合の対象として追う。
+            for field in ("review_file", "findings_file"):
+                value = attempt.payload.get(field)
+                if isinstance(value, str):
+                    try:
+                        path = Path(value).resolve()
+                    except OSError, ValueError:
+                        continue
+                    if str(path) in entry.preserved:
+                        entry.remember_identity_artifacts((path,), "pinned")
         return entry
 
     acceptance_checks = False
@@ -1529,7 +1579,7 @@ def verify_reviewer(
         if result.requested_agent not in pair.agents and result.actual_agent not in pair.agents:
             continue
         for file, digest in ((pair.review_file, pair.review_sha256), (pair.findings_file, pair.findings_sha256)):
-            if file is None or digest is None:
+            if file is None or digest is None or file in deferred_unverified:
                 continue
             path = Path(file)
             try:
@@ -1538,6 +1588,7 @@ def verify_reviewer(
             except FileNotFoundError:
                 continue
     if remaining:
+        entry.remember_identity_artifacts(remaining, "unverified_saved")
         paths = ", ".join(sorted(str(path) for path in remaining))
         reason = f"固定した版で照合できない保存済みの成果が置き換わっていない: {paths}"
         return reject(
@@ -1571,8 +1622,11 @@ def verify_reviewer(
             if target_attempt is not None and supplemented is not None
             else None
         )
-        leftover = review_identity.stopped_failed_artifacts(result, review_dir=review_dir, verified=verified)
+        leftover = cast(
+            list[Path], review_identity.stopped_failed_artifacts(result, review_dir=review_dir, verified=verified)
+        )
         if leftover:
+            entry.remember_identity_artifacts(leftover, "stopped_failed_artifacts")
             entry.identity_rejected = True
             names = ", ".join(path.name for path in leftover)
             reason = f"固定した run の停止確認済み試行が未照合の成果を残している: {names}"
@@ -1584,8 +1638,11 @@ def verify_reviewer(
                 preserved.update(supplement_error.preserved)
             return reject("artifacts", reason, problems=problems, preserved=preserved)
     else:
-        leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+        leftover = cast(
+            list[Path], review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+        )
         if leftover:
+            entry.remember_identity_artifacts(leftover, "failed_agy_artifacts")
             entry.identity_rejected = True
             names = ", ".join(path.name for path in leftover)
             return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}", preserved=leftover)
@@ -2278,15 +2335,179 @@ def _failed_review_reason(entries: Sequence[ReviewerEntry]) -> str:
     return f"external: 全レビュアーの結果を受け付けられなかった（{reasons}）"
 
 
-def _all_failed(run_dir: Path, entries: Sequence[ReviewerEntry]) -> LoopError:
+def _rejection(
+    *,
+    scope: Literal["operation", "recovery_required"],
+    target: Mapping[str, Any],
+    errors: Sequence[Mapping[str, Any]],
+    preserved: Sequence[Mapping[str, Any]] = (),
+    next_operations: Sequence[Mapping[str, Any]] = (),
+    history: Sequence[Mapping[str, Any]] = (),
+    **extra: Any,
+) -> dict[str, Any]:
+    return {
+        "scope": scope,
+        "target": dict(target),
+        "errors": list(errors),
+        "preserved": list(preserved),
+        "next_operations": list(next_operations),
+        "history": list(history),
+        **extra,
+    }
+
+
+def _review_errors(entries: Sequence[ReviewerEntry], not_rerun: Mapping[str, str]) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for entry in entries:
+        metadata: dict[str, Any] = {
+            "agent": entry.actual_agent,
+            "slot": entry.requested_agent,
+            "reason": entry.reason,
+            "problems": entry.problems,
+            "rejected_stage": entry.rejected_stage,
+            "runner_state": entry.runner_state,
+        }
+        if entry.requested_agent in not_rerun:
+            metadata["not_rerun"] = not_rerun[entry.requested_agent]
+        for problem in entry.problems or [{}]:
+            errors.append(
+                {
+                    **metadata,
+                    "check": problem.get("stage", entry.rejected_stage) or "review",
+                    "location": problem.get("field", entry.requested_agent),
+                    "message": problem.get("message", entry.reason) or "レビュー成果を受け付けられなかった",
+                }
+            )
+    return errors
+
+
+def _review_preserved(entries: Sequence[ReviewerEntry], rerun: RerunPart | None = None) -> list[dict[str, Any]]:
+    paths: dict[str, dict[str, Any]] = {
+        path: {"kind": "artifact", "path": path} for entry in entries for path in entry.preserved
+    }
+    for entry in entries:
+        if entry.diagnostic_file is not None:
+            paths[entry.diagnostic_file] = {
+                "kind": "diagnostic",
+                "path": entry.diagnostic_file,
+                "sha256": entry.diagnostic_sha256,
+            }
+    if rerun is not None:
+        for feedback in rerun.feedback.values():
+            for copy in feedback.preserved:
+                paths[copy["path"]] = {"kind": "artifact_copy", **copy}
+    return list(paths.values())
+
+
+def _review_history(part: ReviewPart) -> list[dict[str, Any]]:
+    rerun = part.rerun
+    slots = set(_rerun_slots(rerun).values()) if rerun is not None and rerun.batch is not None else set[str]()
+    first = [entry for entry in part.reviewers if entry.requested_agent not in slots]
+    final = [entry for entry in part.reviewers if entry.requested_agent in slots]
+    if slots and rerun is not None:
+        first.extend(rerun.replaced)
+    history: list[dict[str, Any]] = []
+    for means, entries, at in (("review", first, part.ended_at), ("rerun", final, rerun.ended_at if rerun else None)):
+        history.extend(
+            {
+                "signature": f"review:{entry.actual_agent}:{entry.rejected_stage or entry.runner_state}",
+                "slot": entry.requested_agent,
+                "means": means,
+                "result": entry.verdict,
+                "at": at,
+            }
+            for entry in entries
+        )
+    return history
+
+
+def _all_failed(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> LoopError:
+    part = cycle.review
+    entries = part.reviewers
+    rerun = part.rerun
+    repair = part.repair
+    fallback = _inspect_assignment(run).fallback
+    first_batch = _read_batch(Path(part.batch.result_file)) if part.batch is not None else None
+    used_fallbacks = (
+        {
+            attempt.agent_id
+            for result in first_batch.results
+            for attempt in result.attempts
+            if attempt.agent_id in fallback and attempt.agent_id != result.requested_agent
+        }
+        if first_batch is not None
+        else set[str]()
+    )
+    if rerun is not None and rerun.batch is not None:
+        used_fallbacks.update(agent for agent in rerun.agents if agent in fallback)
+    history = _review_history(part)
+    for record in run.repairs:
+        if record.cycle == cycle.cycle:
+            history.append(
+                {
+                    "signature": f"review:{record.agent}:{record.state}",
+                    "means": "repair",
+                    "result": record.state,
+                    "at": record.ended_at or record.started_at,
+                }
+            )
     reason = _failed_review_reason(entries)
+    next_command = command("finish", "--run", str(run_dir), f"--abort={reason}")
+    all_entries = [*entries, *rerun.replaced] if rerun is not None else entries
     return LoopError(
         6,
         "review",
         reason.removeprefix("external: ") + "。指摘 0 件としては扱わない。"
         "停止の理由が外部ではなく環境・権限なら、--abort の分類を書き換える",
-        next_command=command("finish", "--run", str(run_dir), f"--abort={reason}"),
-        details={"rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"]},
+        next_command=next_command,
+        details={
+            "rejected": [_reviewer_summary(entry) for entry in entries],
+            "rejection": _rejection(
+                scope="recovery_required",
+                target={"kind": "review", "id": cycle.cycle, "revision": cycle.head},
+                errors=_review_errors(all_entries, part.not_rerun),
+                preserved=_review_preserved(all_entries, rerun),
+                history=history,
+                remaining_means=[
+                    {
+                        "means": "rerun",
+                        "available": False,
+                        "reason": "同じサイクルの再実行を使った" if rerun else "再実行に載せられる枠が無い",
+                        "used": rerun.agents if rerun else [],
+                        "not_rerun": part.not_rerun,
+                    },
+                    {
+                        "means": "repair",
+                        "available": False,
+                        "reason": "修復の結果、再実行に進める担当が残っていない"
+                        if repair
+                        else "実行できる修復の提案が無い",
+                        "targets": _repair_summary(repair)["targets"] if repair else [],
+                    },
+                    {
+                        "means": "fallback",
+                        "available": False,
+                        "reason": "再実行の条件を満たす未使用の候補が無い" if fallback else "割り当てに候補が無い",
+                        "assigned": fallback,
+                        "used": sorted(used_fallbacks),
+                    },
+                    {
+                        "means": "other_reviewers",
+                        "available": False,
+                        "fixed": "inspect" in run.options.assign,
+                        "reason": "利用者のレビュー担当の構成を置き換えるため、割り当て外の担当は使わない",
+                    },
+                ],
+                next_operations=[
+                    {
+                        "operation": next_command,
+                        "when": "当てはまる最終停止の条件を記録した後"
+                        "（同じ失敗の繰り返し: 1、人の認証・承認: 2、固定した構成: 4）",
+                        "effect": "指摘 0 件として扱わず run を終了する",
+                    }
+                ],
+            ),
+        },
     )
 
 
@@ -2331,6 +2552,192 @@ def _saved_diagnostic(entry: ReviewerEntry) -> Any | None:
         return None
 
 
+def _inspect_assignment(run: RunRecord) -> Assignment:
+    # start が保存した割り当て。途中で雛形を編集しても新しい担当を再実行に足さない。
+    return Assignment.model_validate(run.assignments["review"]["inspect"])
+
+
+def _unresolved_artifacts(run: RunRecord, cycle: CycleRecord, entry: ReviewerEntry) -> list[UnresolvedArtifact]:
+    review_dir = Path(run.review_dir).resolve()
+    suffix = f"-{cycle.head[:12]}.json"
+    artifacts: list[UnresolvedArtifact] = []
+    for path, source in sorted(entry.identity_artifacts.items()):
+        if path.parent == review_dir and path.suffix == ".md":
+            data = path.read_bytes()
+            if not history_matches_head(data.decode("utf-8"), cycle.head):
+                continue
+            candidates = review_dir / "findings" / f"{path.stem}{suffix}"
+            field = "review_file"
+        elif path.parent == review_dir / "findings" and path.name.endswith(suffix):
+            data = path.read_bytes()
+            candidates = path
+            field = "findings_file"
+        else:
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        agents: set[str] = set()
+        if source == "unverified_saved":
+            for pair in cycle.review.unverified_saved:
+                if str(path) in (pair.review_file, pair.findings_file):
+                    agents.update(pair.agents)
+        if (agent := _inspect_agent(_saved_json_object(candidates))) is not None:
+            agents.add(agent)
+        # 候補一覧が無いときも、同じパス・内容を指す対象 PR/HEAD の実行記録から帰属を取れる。
+        if not agents:
+            for record_path in (review_dir / "runs").glob("*.json"):
+                try:
+                    record = review_identity.record.read(record_path)
+                except OSError, ValueError, RuntimeError:
+                    continue
+                outputs = record["outputs"]
+                if (
+                    record["pr"] == run.pr.key()
+                    and record["reviewed_head"] == cycle.head
+                    and outputs is not None
+                    and outputs[field] == str(path.relative_to(review_dir))
+                    and outputs[field.replace("_file", "_sha256")] == digest
+                    and (agent := _inspect_agent(record)) is not None
+                ):
+                    agents.add(agent)
+        if not agents:
+            raise ValueError("未照合の成果を書いた担当が分からない")
+        artifacts.extend(
+            UnresolvedArtifact(slot=entry.requested_agent, path=str(path), sha256=digest, agent=agent, source=source)
+            for agent in sorted(agents)
+        )
+    return artifacts
+
+
+_REPAIR_BEFORE_RERUN = "ランチャーの起動前確認の失敗は修復の対象"
+
+
+def _rerun_exclusion(result: Result, entry: ReviewerEntry) -> tuple[str | None, bool]:
+    """再実行を避ける理由と、割り当て内 fallback なら選べるかを返す。"""
+    if any(attempt.sensitive_paths for attempt in result.attempts):
+        return "秘密情報を含みうるパスがあり、再実行しない", False
+    for attempt in result.attempts:
+        if attempt.state in {"awaiting_authentication", "awaiting_approval", "unsupported", "interrupted"}:
+            return f"試行の状態 {attempt.state} は再実行の対象外", False
+    diagnostic = _saved_diagnostic(entry)
+    observed = cast(list[Any], diagnostic.attempts) if diagnostic is not None else []
+    preflight = (
+        observed[-1].launcher_preflight
+        if entry.rejected_stage == "runner" and not entry.identity_rejected and observed
+        else None
+    )
+    repairable = preflight is not None and preflight.repair is not None
+    for index, observation in enumerate(observed):
+        if observation.cause == "authentication" and repairable and index == len(observed) - 1:
+            continue  # 既存の認証環境変数の転送で直る起動前の失敗。人の認証待ちではない。
+        if observation.cause in {"authentication", "approval", "rate_limit", "sandbox", "preparation"}:
+            return f"試行の原因 {observation.cause} は再実行の対象外", False
+    if repairable:
+        return _REPAIR_BEFORE_RERUN, False
+    failed = [attempt for attempt in result.attempts if attempt.state != "success" or attempt.exit_code != 0]
+    if not result.attempts:
+        return "試行の記録が無く、失敗の原因を確認できない", True
+    if failed:
+        if len(observed) != len(result.attempts):
+            return "失敗した試行の診断を確認できない", True
+        failure_signatures: list[tuple[str, str]] = []
+        for attempt, observation in zip(result.attempts, observed, strict=True):
+            if (attempt.agent_id, attempt.state, attempt.exit_code) != (
+                observation.agent_id,
+                observation.state,
+                observation.exit_code,
+            ):
+                return "試行と診断が一致しない", True
+            if attempt.state == "success" and attempt.exit_code == 0:
+                continue
+            if observation.cause == "unknown":
+                return "失敗した試行の原因を分類できない", True
+            if attempt.agent_id == result.actual_agent:
+                failure_signatures.append((attempt.state, observation.cause))
+        if failed[-1].state not in {
+            "timed_out",
+            "response_failed",
+            "launch_failed",
+            "missing_result",
+            "invalid_result",
+        }:
+            return f"失敗した試行の状態 {failed[-1].state} は再実行の対象外", True
+        if len(set(failure_signatures)) < len(failure_signatures):
+            return "実担当が同じ失敗を繰り返した", True
+    return None, True
+
+
+def _rerun_plan(
+    run: RunRecord, cycle: CycleRecord, batch: BatchResult, entries: Sequence[ReviewerEntry]
+) -> tuple[RerunPart | None, dict[str, str]]:
+    rejected = [entry for entry in entries if entry.verdict == "rejected"]
+    if not rejected:
+        return None, {}
+    if not _stopped(batch):
+        return None, dict.fromkeys((entry.requested_agent for entry in rejected), "全試行の停止を確認できない")
+    if batch.outside_changes:
+        return None, dict.fromkeys((entry.requested_agent for entry in rejected), "監査できない checkout の変更がある")
+
+    inspect = _inspect_assignment(run)
+    assigned = {*inspect.agents, *inspect.fallback}
+    used = {attempt.agent_id for result in batch.results for attempt in result.attempts}
+    originals = {entry.requested_agent: entry for entry in rejected}
+    slots: dict[str, str] = {}
+    replaced: list[ReviewerEntry] = []
+    unresolved: list[UnresolvedArtifact] = []
+    not_rerun: dict[str, str] = {}
+    for result in batch.results:
+        slot = result.requested_agent
+        entry = originals.get(slot)
+        if entry is None:
+            continue
+        reason, allow_fallback = _rerun_exclusion(result, entry)
+        try:
+            artifacts = _unresolved_artifacts(run, cycle, entry) if entry.identity_rejected else []
+        except OSError, ValueError:
+            not_rerun[slot] = "未照合の成果の内容または担当を確認できない"
+            continue
+        agent: str | None = None
+        if artifacts:
+            writers = {artifact.agent for artifact in artifacts}
+            if len(writers) != 1:
+                reason = "未照合の成果を書いた担当が複数いる"
+            elif reason is None:
+                agent = next(iter(writers))
+                if agent not in assigned or agent in slots:
+                    reason = "未照合の成果を書いた担当をこのレビュー枠で起動できない"
+                    agent = None
+        elif reason is None and result.actual_agent in assigned and result.actual_agent not in slots:
+            agent = result.actual_agent
+        elif allow_fallback:
+            agent = next((name for name in inspect.fallback if name not in used and name not in slots), None)
+        if agent is None:
+            not_rerun[slot] = reason or "割り当て内に起動できる担当がいない"
+            continue
+        slots[agent] = slot
+        replaced.append(entry)
+        unresolved.extend(artifacts)
+
+    # 必須照合を解消できない枠があれば、ほかの枠を再実行しても計画へ進めない。
+    if any(entry.identity_rejected and entry.requested_agent in not_rerun for entry in rejected):
+        not_rerun.update(dict.fromkeys(slots.values(), "別のレビュー枠の必須照合を解消できない"))
+        return None, not_rerun
+    if not slots:
+        return None, not_rerun
+    feedback = {
+        entry.requested_agent: RerunFeedback(
+            mode="review",
+            rejected_stage=entry.rejected_stage,
+            runner_state=entry.runner_state,
+            reason=entry.reason,
+            problems=entry.problems,
+        )
+        for entry in replaced
+    }
+    return RerunPart(
+        agents=list(slots), slots=slots, replaced=replaced, unresolved=unresolved, feedback=feedback
+    ), not_rerun
+
+
 def _unclassified_failure(entries: Sequence[ReviewerEntry]) -> bool:
     """失敗の原因を分類できなかったか、保存した診断を確認できなければ出力を残す。"""
     for entry in entries:
@@ -2355,7 +2762,8 @@ def _repair_targets(run: RunRecord, cycle: CycleRecord) -> list[RepairTarget]:
     repaired = set(run.repaired_agents)
     targets: list[RepairTarget] = []
     for entry in cycle.review.reviewers:
-        if entry.verdict != "rejected" or entry.rejected_stage != "runner" or entry.identity_rejected:
+        # 停止・監査・秘密情報などの理由で除外した枠を修復経由で再実行に載せない。
+        if cycle.review.not_rerun.get(entry.requested_agent) != _REPAIR_BEFORE_RERUN:
             continue
         if entry.actual_agent in repaired:
             continue
@@ -2847,7 +3255,7 @@ def _review_batch(
         config = load_review_config(run)
         _apply_env_overrides(config, run)
         if rerun is not None:
-            # 受け付けなかった実担当だけを、同じ role の期限で起動し直す。fallback や別モデルへは切り替えない
+            # 計画で選んだ担当を直接起動する。runner の fallback は追加しない
             config.workflows["review"].assignments["inspect"] = Assignment(agents=list(rerun.agents), fallback=[])
         inspect = config.workflows["review"].assignments["inspect"]
         runtimes = {name: config.agents[name].runtime for name in [*inspect.agents, *inspect.fallback]}
@@ -2950,6 +3358,7 @@ def _review_batch(
     agent_runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in config.agents.items()}
     agent_launchers = {name: Path(agent.command[0]).name for name, agent in config.agents.items()}
     agent_envs = {name: agent.env for name, agent in config.agents.items()}
+    rerun_slots = _rerun_slots(rerun) if rerun is not None else {}
     entries = [
         verify_reviewer(
             item,
@@ -2959,6 +3368,14 @@ def _review_batch(
             review_dir=review_dir,
             pinned_tool_commit=run.tool_commit if run.pinned_review_tools else None,
             unverified_saved=cycle.review.unverified_saved,
+            # この枠の未照合の成果は、同じ内容でもこの試行で照合できれば解消する。採否の後に必ず照合する。
+            deferred_unverified=[
+                artifact.path
+                for artifact in rerun.unresolved
+                if artifact.slot == rerun_slots.get(item.requested_agent)
+            ]
+            if rerun is not None
+            else (),
         )
         for item in batch.results
     ]
@@ -3091,24 +3508,137 @@ def _review_stop_error(run_dir: Path) -> LoopError:
     )
 
 
-def _identity_stop(run_dir: Path, entries: Sequence[ReviewerEntry]) -> LoopError:
+def _identity_stop(
+    run_dir: Path,
+    entries: Sequence[ReviewerEntry],
+    *,
+    not_rerun: Mapping[str, str] = {},
+    unresolved: Sequence[UnresolvedArtifact] = (),
+    cycle: CycleRecord | None = None,
+) -> LoopError:
     reasons = "; ".join(f"{entry.actual_agent}: {entry.reason}" for entry in entries)
+    if unresolved:
+        reasons = "元の未照合の成果が残っている: " + ", ".join(item.path for item in unresolved)
+    next_command = command(
+        "finish", "--run", str(run_dir), "--abort=external: レビュー成果の版または帰属を照合できない"
+    )
+    errors = _review_errors(entries, not_rerun)
+    errors.extend(
+        {
+            "check": "identity",
+            "field": "unresolved",
+            "location": item.path,
+            "slot": item.slot,
+            "agent": item.agent,
+            "message": "現在の成果が再実行で受け付けた成果と一致しない",
+            "source": item.source,
+        }
+        for item in unresolved
+    )
     return LoopError(
         4,
         "review",
         f"レビュー成果の必須照合に失敗したレビュアーがいる: {reasons}。"
         "他の成功レビューだけでは計画へ進まない。保存済み成果は変更・削除しない",
-        next_command=command(
-            "finish", "--run", str(run_dir), "--abort=external: レビュー成果の版または帰属を照合できない"
-        ),
-        details={"rejected": [_reviewer_summary(entry) for entry in entries]},
+        next_command=next_command,
+        details={
+            "rejected": [_reviewer_summary(entry) for entry in entries],
+            "rejection": _rejection(
+                scope="recovery_required",
+                target={"kind": "review", **({"id": cycle.cycle, "revision": cycle.head} if cycle else {})},
+                errors=errors,
+                preserved=_review_preserved(entries, cycle.review.rerun if cycle else None),
+                next_operations=[
+                    {
+                        "operation": next_command,
+                        "when": "未照合の成果が解消できない",
+                        "effect": "保存済みの成果を変更・削除せず run を終了する",
+                    }
+                ],
+                history=_review_history(cycle.review) if cycle else (),
+                not_rerun=dict(not_rerun),
+            ),
+        },
     )
 
 
-def _raise_identity_stop(run_dir: Path, entries: Sequence[ReviewerEntry]) -> None:
-    failed = [entry for entry in entries if entry.identity_rejected]
+def _rerun_slots(rerun: RerunPart) -> dict[str, str]:
+    # 欄を持たない旧い記録や修復で追加した担当は、元の実担当名で枠を引く。
+    return {
+        **{
+            entry.actual_agent: entry.requested_agent for entry in rerun.replaced if entry.actual_agent in rerun.agents
+        },
+        **rerun.slots,
+    }
+
+
+def _check_unresolved(run_dir: Path, rerun: RerunPart, entries: Sequence[ReviewerEntry]) -> None:
+    accepted = {
+        (path, digest)
+        for entry in entries
+        if entry.verdict == "accepted"
+        for path, digest in ((entry.review_file, entry.review_sha256), (entry.findings_file, entry.findings_sha256))
+        if path is not None and digest is not None
+    }
+    unresolved: list[UnresolvedArtifact] = []
+    for item in rerun.unresolved:
+        path = Path(item.path)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue  # 消えた成果は計画の入力に入らない
+        except OSError:
+            pass
+        else:
+            try:
+                if (
+                    not path.is_symlink()
+                    and not path.parent.is_symlink()
+                    and path.is_file()
+                    and (item.path, sha256_file(path)) in accepted
+                ):
+                    continue  # 同じ内容を書き戻した場合も、再実行で照合済みなら解消
+            except OSError:
+                pass
+        unresolved.append(item)
+    if unresolved:
+        slots = {item.slot for item in unresolved}
+        raise _identity_stop(
+            run_dir, [entry for entry in rerun.replaced if entry.requested_agent in slots], unresolved=unresolved
+        )
+
+
+def _raise_identity_stop(run_dir: Path, cycle: CycleRecord) -> None:
+    part = cycle.review
+    rerun = part.rerun
+    pending_slots = set(_rerun_slots(rerun).values()) if rerun is not None and rerun.batch is None else set[str]()
+    failed = [
+        entry for entry in part.reviewers if entry.identity_rejected and entry.requested_agent not in pending_slots
+    ]
     if failed:
-        raise _identity_stop(run_dir, failed)
+        raise _identity_stop(run_dir, failed, not_rerun=part.not_rerun, cycle=cycle)
+
+
+def _validate_review_for_planning(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> None:
+    _raise_identity_stop(run_dir, cycle)
+    rerun = cycle.review.rerun
+    if rerun is not None and rerun.batch is not None:
+        slots = set(_rerun_slots(rerun).values())
+        _check_unresolved(
+            run_dir, rerun, [entry for entry in cycle.review.reviewers if entry.requested_agent in slots]
+        )
+    _validate_saved_sources(run_dir, run, stage="review")
+
+
+def _rerun_summary(part: ReviewPart) -> dict[str, Any]:
+    rerun = part.rerun
+    return {
+        "agents": list(rerun.agents) if rerun else [],
+        "not_rerun": part.not_rerun,
+        "feedback": {slot: {"mode": item.mode, "reason": item.reason} for slot, item in rerun.feedback.items()}
+        if rerun
+        else {},
+    }
 
 
 def review(
@@ -3126,8 +3656,12 @@ def review(
     if not existing or existing[-1].state != "reviewing" or run.result is not None:
         raise LoopError(3, "state", "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）")
     cycle = existing[-1]
-    # 記録済みの必須照合（agy の帰属・固定したレビュー用 checkout）の失敗は、再実行や再呼び出しでも工程を止め続ける
-    _raise_identity_stop(run_dir, cycle.review.reviewers)
+    part = cycle.review
+    rerun = part.rerun
+    # 再実行前は、必須照合に失敗したすべての枠に再実行の予定があるときだけ続ける。
+    # 再実行の結果が保存済みなら、まず全員の失敗を判定する。
+    if rerun is None or rerun.batch is None:
+        _raise_identity_stop(run_dir, cycle)
     # 修復の結果を保存する前に止まっている。修復を起動し直さず、停止の確認へ渡す
     if _has_started_repair(run):
         raise LoopError(
@@ -3147,113 +3681,72 @@ def review(
             "修復の提案がまだ実行されていない。review を始めず、先に repair で修復を終える",
             next_command=command("repair", "--run", str(run_dir)),
         )
-    first_batch = cycle.review.batch is None
-    if first_batch:
-        batch, entries, retained = _review_batch(
-            run_dir, run, cycle, cycle.review, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root
+    first_batch = part.batch is None
+    resuming = not first_batch and (rerun is None or rerun.batch is not None)
+    last = part if first_batch or rerun is None else rerun
+    if resuming:
+        # 保存済みのバッチは再起動せず、停止と照合だけ確かめ直す。
+        saved = (part.batch, rerun.batch) if rerun is not None else (part.batch,)
+        stopped = all(
+            info is not None and (batch := _read_batch(Path(info.result_file))) is not None and _stopped(batch)
+            for info in saved
         )
-        cycle.review.reviewers = entries
-        again = [
-            entry
-            for entry in entries
-            if entry.verdict == "rejected" and entry.rejected_stage != "runner" and not entry.identity_rejected
-        ]
-        # runner は成功したのに受け付けなかったレビュアー（レビューの未実施・成果の欠落・HEAD の不一致など）は、
-        # 同じサイクルで 1 回だけ起動し直す。runner の失敗（期限切れ・認証待ち・起動失敗）は再実行しない。
-        # 再実行は依存する仕事なので、別の担当でも停止を確かめられない試行があれば始めない（recover の経路に残す）
-        if again and _stopped(batch):
-            cycle.review.rerun = RerunPart(agents=[entry.actual_agent for entry in again], replaced=again)
-    elif cycle.review.rerun is not None and cycle.review.rerun.batch is None:
-        batch, entries, retained = _review_batch(
-            run_dir, run, cycle, cycle.review.rerun, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root
-        )
-        rerun_entries = {entry.actual_agent: entry for entry in entries}
-        cycle.review.reviewers = [rerun_entries.get(entry.actual_agent, entry) for entry in cycle.review.reviewers]
+        retained = list(last.cleanup.retained) if last.cleanup is not None else []
     else:
-        # 前の review が照合で止まった（または停止未確認のまま held を保存する前に中断した）サイクルを再開する。
-        # レビュアーは起動し直さず、保存済みの runner の結果で停止と照合をやり直す
-        parts: list[ReviewPart | RerunPart] = [cycle.review]
-        if cycle.review.rerun is not None:
-            parts.append(cycle.review.rerun)
-        stopped = True
-        for part in parts:
-            assert part.batch is not None
-            saved_batch = _read_batch(Path(part.batch.result_file))
-            if saved_batch is None or not _stopped(saved_batch):
-                stopped = False
-                break
-        if not stopped:
-            run.state = "held"
+        batch, entries, retained = _review_batch(
+            run_dir, run, cycle, last, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root
+        )
+        stopped = _stopped(batch)
+        if first_batch:
+            part.reviewers = entries
+            part.rerun, part.not_rerun = _rerun_plan(run, cycle, batch, entries)
+        else:
+            assert rerun is not None
+            slots = _rerun_slots(rerun)
+            rerun_entries = {
+                slot: entry.model_copy(update={"requested_agent": slot})
+                for entry in entries
+                if (slot := slots.get(entry.requested_agent)) is not None
+            }
+            part.reviewers = [rerun_entries.get(entry.requested_agent, entry) for entry in part.reviewers]
+    if not stopped:
+        run.state = "held"
+        if not resuming:
+            save_cycle(run_dir, cycle)
+        save_run(run_dir, run)
+        raise _review_stop_error(run_dir)
+
+    entries = part.reviewers
+    accepted = [entry for entry in entries if entry.verdict == "accepted"]
+    pending = part.rerun is not None and part.rerun.batch is None
+    try:
+        if first_batch:
+            _raise_identity_stop(run_dir, cycle)
+            targets = _repair_targets(run, cycle)
+            if targets:
+                part.repair = RepairPart(state="pending", targets=targets)
+                for target in targets:
+                    if target.agent not in run.repaired_agents:
+                        run.repaired_agents.append(target.agent)
+        repair_pending = part.repair is not None and part.repair.state == "pending"
+        if accepted and not pending and not repair_pending:
+            _validate_review_for_planning(run_dir, run, cycle)
+            if resuming:
+                # 照合で止まっている間に PR が変わっていれば、古い HEAD のサイクルを計画へ進めない。
+                _require_open_pull_at(run_dir, run, cycle, github)
+            cycle.state = "planning"
+    except LoopError:
+        if not resuming:
+            save_cycle(run_dir, cycle)
             save_run(run_dir, run)
-            raise _review_stop_error(run_dir)
-        entries = cycle.review.reviewers
-        if not any(entry.verdict == "accepted" for entry in entries):
-            # 前の review（と再実行）が全レビュアーの失敗で終わった。同じ結果を返す
-            raise _all_failed(run_dir, entries)
-        # 照合の失敗は保存せずに伝える。前の review が保存したサイクルと run を変えない
-        _validate_saved_sources(run_dir, run, stage="review")
-        # 照合で止まっている間に PR が変わっていれば、古い HEAD のサイクルを計画へ進めない
-        _require_open_pull_at(run_dir, run, cycle, github)
-        cycle.state = "planning"
+        raise
+    if not resuming or cycle.state == "planning":
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)
         collect_records("review", run_dir, run, cycle)
-        last = cycle.review.rerun if cycle.review.rerun is not None else cycle.review
-        assert last.batch is not None
-        accepted = [entry for entry in entries if entry.verdict == "accepted"]
-        reviewer_retained = [path for entry in entries for path in entry.retained_paths]
-        retained = list(last.cleanup.retained) if last.cleanup is not None else []
-        output: dict[str, Any] = {
-            "status": "ok",
-            "cycle": cycle.cycle,
-            "head": cycle.head,
-            "accepted": [_reviewer_summary(entry) for entry in accepted],
-            "rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"],
-            "outside_changes": last.batch.outside_changes,
-            "unprotected_changes": last.batch.unprotected_changes,
-            "retained": retained + reviewer_retained,
-        }
-        if cycle.review.rerun is not None:
-            output["rerun"] = {"agents": list(cycle.review.rerun.agents)}
-        output["planning"] = planning_guidance(run)
-        output["next"] = command("cycle-end", "--run", str(run_dir))
-        return output
-    # 初回・再実行とも、成果の採否とは別に全 attempt の停止を確認する。部分成功でも計画へ進めない。
-    if not _stopped(batch):
-        run.state = "held"
-        save_cycle(run_dir, cycle)
-        save_run(run_dir, run)
-        raise _review_stop_error(run_dir)
-    entries = cycle.review.reviewers
-    # 必須照合の失敗は、他の成功レビューや再実行の有無に関わらず工程を止める。却下の記録は残す
-    if any(entry.identity_rejected for entry in entries):
-        save_cycle(run_dir, cycle)
-        save_run(run_dir, run)
-        _raise_identity_stop(run_dir, entries)
-    accepted = [entry for entry in entries if entry.verdict == "accepted"]
-    pending = cycle.review.rerun is not None and cycle.review.rerun.batch is None
-    repair_pending = False
-    if first_batch:
-        targets = _repair_targets(run, cycle)
-        if targets:
-            cycle.review.repair = RepairPart(state="pending", targets=targets)
-            for target in targets:
-                if target.agent not in run.repaired_agents:
-                    run.repaired_agents.append(target.agent)
-            repair_pending = True
-    if accepted and not pending and not repair_pending:
-        try:
-            _validate_saved_sources(run_dir, run, stage="review")
-        except LoopError:
-            save_cycle(run_dir, cycle)
-            save_run(run_dir, run)
-            raise
-        cycle.state = "planning"
-    save_cycle(run_dir, cycle)
-    save_run(run_dir, run)
-    collect_records("review", run_dir, run, cycle)
     if not accepted and not pending and not repair_pending:
-        raise _all_failed(run_dir, entries)
+        raise _all_failed(run_dir, run, cycle)
+    assert last.batch is not None
     reviewer_retained = [path for entry in entries for path in entry.retained_paths]
     output: dict[str, Any] = {
         "status": "ok",
@@ -3261,12 +3754,12 @@ def review(
         "head": cycle.head,
         "accepted": [_reviewer_summary(entry) for entry in accepted],
         "rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"],
-        "outside_changes": batch.outside_changes,
-        "unprotected_changes": batch.unprotected_changes,
+        "outside_changes": last.batch.outside_changes,
+        "unprotected_changes": last.batch.unprotected_changes,
         "retained": retained + reviewer_retained,
     }
-    if cycle.review.rerun is not None:
-        output["rerun"] = {"agents": list(cycle.review.rerun.agents)}
+    if part.rerun is not None or part.not_rerun:
+        output["rerun"] = _rerun_summary(part)
     if repair_pending:
         assert cycle.review.repair is not None
         output["repair"] = _repair_summary(cycle.review.repair)
@@ -3366,7 +3859,7 @@ def repair(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
     part.state = "done"
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)
-    raise _all_failed(run_dir, cycle.review.reviewers)
+    raise _all_failed(run_dir, run, cycle)
 
 
 def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> dict[str, Any]:
@@ -3654,12 +4147,9 @@ def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -
         rerun = existing[-1].review.rerun
         if existing[-1].review.batch is not None and (rerun is None or rerun.batch is not None):
             reviewers = existing[-1].review.reviewers
-            # 照合（または held の保存）で止まったサイクルは、review が停止と照合を確かめ直す。
-            # 必須照合に失敗したレビュアーがいるサイクルは、受け付けたレビュアーの有無によらず review に返す。
-            # review は冒頭の _raise_identity_stop でレビュアーを起動せずに同じ停止を返す。
-            # 停止理由はここに複製しない。
-            # 受け付けたレビュアーがおらず必須照合の失敗も無い（全員の失敗）サイクルは review をやり直さずに止める
-            if any(entry.verdict == "accepted" or entry.identity_rejected for entry in reviewers):
+            # 1 回目の必須照合で直接止まった場合は review が同じ停止を返す。
+            # 再実行済みで受け付けが 0 件なら、必須照合よりも全員の失敗を先に扱う。
+            if any(entry.verdict == "accepted" or (rerun is None and entry.identity_rejected) for entry in reviewers):
                 return command("review", "--run", str(run_dir))
             return command("finish", "--run", str(run_dir), f"--abort={_failed_review_reason(reviewers)}")
         return command("review", "--run", str(run_dir))
