@@ -62,6 +62,27 @@ CollectionTerminal = Literal["success", "error", "other", "ambiguous", "absent",
 
 PreparationStage = Literal["attempt_directory", "worktree"]
 
+ResultCheck = Literal[
+    "adapter_state",
+    "collect_exception",
+    "receipt_invalid",
+    "receipt_missing",
+    "receipt_preexisting",
+    "receipt_mismatch",
+    "payload_empty",
+    "payload_shape",
+    "payload_check",
+    "response_missing",
+    "json_object",
+    "response_empty",
+    "response_not_completed",
+    "exit_code",
+    "process_state",
+    "collection",
+    "stop_unconfirmed",
+    "redaction_failed",
+]
+
 
 def _identifier(value: object) -> object:
     if isinstance(value, str) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
@@ -274,6 +295,27 @@ class Identity(StrictModel):
     skill_versions: dict[str, str] = Field(default_factory=dict)
 
 
+class ResultError(StrictModel):
+    check: ResultCheck
+    field: str | None = None
+    detail: str | None = None
+
+
+class PayloadCheckDiagnostic(StrictModel):
+    outcome: Literal["false", "exception", "problems", "other", "skipped"]
+    exception_type: str | None = None
+    problems: list[str] = Field(default_factory=list[str])
+
+
+class ResultDiagnostic(StrictModel):
+    response: str | None = None
+    # UTF-8 byte count after redaction, before truncation.
+    response_length: int | None = None
+    response_truncated: bool = False
+    errors: list[ResultError] = Field(default_factory=list[ResultError])
+    payload_check: PayloadCheckDiagnostic | None = None
+
+
 class Attempt(StrictModel):
     agent_id: Identifier
     state: State
@@ -298,6 +340,8 @@ class Attempt(StrictModel):
     # Finite preparation-boundary classifications; diagnostic only, never used for state or fallback.
     # Records written before the field existed read as None.
     preparation_diagnostic: PreparationDiagnostic | None = None
+    # Failed result checks; diagnostic only, never used for state or fallback.
+    result_diagnostic: ResultDiagnostic | None = None
 
 
 class Result(StrictModel):
