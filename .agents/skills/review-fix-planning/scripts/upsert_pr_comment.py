@@ -50,7 +50,12 @@ class Runner(Protocol):
 
 
 class CommentError(RuntimeError):
-    """Fail closed without posting a malformed or ambiguous comment."""
+    """A rejected operation or a write whose result could not be confirmed."""
+
+    def __init__(self, message: str, *, kind: str = "rejected", cause: str | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.cause = cause
 
 
 def _record_problems(error: Exception) -> CommentError:
@@ -287,6 +292,126 @@ def _round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, An
     return existing
 
 
+def _find_posted(
+    comments: Sequence[Mapping[str, Any]],
+    body: str,
+    model_name: str,
+    record: Mapping[str, Any] | None,
+) -> list[int]:
+    """Find trusted comments carrying our markers and the exact submitted body."""
+    expected = _lines(body)
+    own = marker_for(model_name)
+    round_line = None if record is None else cast(str, records.round_marker(record["round"], record["reviewed_head"]))
+    matches: list[int] = []
+    for comment in comments:
+        if not _trusted(comment):
+            continue
+        lines = _lines(cast(str, comment["body"]))
+        if lines[0] != own or lines != expected:
+            continue
+        second = lines[1] if len(lines) > 1 else ""
+        if round_line is None:
+            if records.ROUND_MARKER_PATTERN.fullmatch(second) is not None:
+                continue
+        elif second != round_line:
+            continue
+        matches.append(cast(int, comment["id"]))
+    return matches
+
+
+def _reconciled_result(action: str, repo: str, pr: int, comment_id: int) -> dict[str, Any]:
+    return {
+        "action": action,
+        "comment_id": comment_id,
+        "url": f"https://github.com/{repo}/pull/{pr}#issuecomment-{comment_id}",
+        "reconciled": True,
+    }
+
+
+def _reconcile_post(
+    pr: int,
+    repo: str,
+    model_name: str,
+    body: str,
+    record: Mapping[str, Any] | None,
+    runner: Runner,
+    *,
+    failure_message: str | None = None,
+) -> dict[str, Any]:
+    try:
+        comments = list_comments(repo, pr, runner)
+    except (CommentError, OSError) as error:
+        raise CommentError(failure_message or str(error), kind="post_unknown", cause="read_failed") from error
+    matches = _find_posted(comments, body, model_name, record)
+    if not matches:
+        raise CommentError(
+            failure_message or "matching posted comment was not found", kind="post_unknown", cause="not_found"
+        )
+    if len(matches) > 1:
+        ids = ", ".join(str(comment_id) for comment_id in matches)
+        raise CommentError(
+            f"multiple comments match the submitted body: {ids}", kind="post_unknown", cause="duplicate"
+        )
+    return _reconciled_result("created", repo, pr, matches[0])
+
+
+def reconcile(
+    pr: int,
+    repo: str,
+    model_name: str,
+    markdown: str,
+    *,
+    runner: Runner | None = None,
+    record: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Read back a POST without checking current PR state or writing anything."""
+    active = GhRunner() if runner is None else runner
+    if record is None:
+        checked, body = None, compose_body(model_name, markdown)
+    else:
+        checked, body = _checked_record(record, model_name, markdown)
+    return _reconcile_post(pr, validate_repo(repo), model_name, body, checked, active)
+
+
+def _write_comment(method: str, endpoint: str, body: str, runner: Runner) -> dict[str, Any]:
+    raw = run_gh(
+        ["api", "--method", method, endpoint, "--input", "-"],
+        runner=runner,
+        input_text=json.dumps({"body": body}, ensure_ascii=False),
+    )
+    response = _json_object(load_json(raw, "gh api upsert"))
+    if response is None or type(response.get("id")) is not int:
+        raise CommentError("upsert response did not include a comment id")
+    url = response.get("html_url")
+    return {
+        "action": "created" if method == "POST" else "updated",
+        "comment_id": response["id"],
+        "url": url if isinstance(url, str) else "",
+    }
+
+
+def _patch_comment(pr: int, repo: str, comment_id: int, before: str, body: str, runner: Runner) -> dict[str, Any]:
+    endpoint = f"repos/{repo}/issues/comments/{comment_id}"
+    can_retry = True
+    while True:
+        try:
+            return _write_comment("PATCH", endpoint, body, runner)
+        except CommentError as error:
+            try:
+                current = _json_object(load_json(run_gh(["api", endpoint], runner=runner), "gh api comment"))
+            except (CommentError, OSError) as read_error:
+                raise CommentError(str(error), kind="patch_unknown") from read_error
+            if current is not None and type(current.get("id")) is int and current["id"] == comment_id:
+                observed = current.get("body")
+                if isinstance(observed, str):
+                    if _lines(observed) == _lines(body):
+                        return _reconciled_result("updated", repo, pr, comment_id)
+                    if can_retry and _lines(observed) == _lines(before):
+                        can_retry = False
+                        continue
+            raise CommentError(str(error), kind="patch_unknown") from error
+
+
 def upsert(
     pr: int,
     repo: str,
@@ -298,52 +423,21 @@ def upsert(
 ) -> dict[str, Any]:
     active = GhRunner() if runner is None else runner
     if record is None:
-        body = compose_body(model_name, markdown)
+        checked, body = None, compose_body(model_name, markdown)
         repo, pr_number = resolve_pr(pr, repo, active)
-        existing = find_own_comment_id(list_comments(repo, pr_number, active), model_name)
     else:
         checked, body = _checked_record(record, model_name, markdown)
         _check_pull_request(checked, repo, pr, active)
         pr_number = pr
-        existing = _round_target(checked, list_comments(repo, pr_number, active))
-    payload = json.dumps({"body": body}, ensure_ascii=False)
+    comments = list_comments(repo, pr_number, active)
+    existing = find_own_comment_id(comments, model_name) if checked is None else _round_target(checked, comments)
     if existing is None:
-        raw = run_gh(
-            [
-                "api",
-                "--method",
-                "POST",
-                f"repos/{repo}/issues/{pr_number}/comments",
-                "--input",
-                "-",
-            ],
-            runner=active,
-            input_text=payload,
-        )
-        action = "created"
-    else:
-        raw = run_gh(
-            [
-                "api",
-                "--method",
-                "PATCH",
-                f"repos/{repo}/issues/comments/{existing}",
-                "--input",
-                "-",
-            ],
-            runner=active,
-            input_text=payload,
-        )
-        action = "updated"
-    created = _json_object(load_json(raw, "gh api upsert"))
-    if created is None or not isinstance(created.get("id"), int):
-        raise CommentError("upsert response did not include a comment id")
-    url = created.get("html_url")
-    return {
-        "action": action,
-        "comment_id": created["id"],
-        "url": url if isinstance(url, str) else "",
-    }
+        try:
+            return _write_comment("POST", f"repos/{repo}/issues/{pr_number}/comments", body, active)
+        except CommentError as error:
+            return _reconcile_post(pr_number, repo, model_name, body, checked, active, failure_message=str(error))
+    before = next(cast(str, comment["body"]) for comment in comments if comment["id"] == existing)
+    return _patch_comment(pr_number, repo, existing, before, body, active)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -362,6 +456,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--records-file",
         help="review-records v1 round record (JSON). Posts this round's status comment with the record.",
+    )
+    parser.add_argument(
+        "--reconcile-only",
+        action="store_true",
+        help="Find a matching posted comment without writing anything.",
     )
     return parser.parse_args(argv)
 
@@ -418,13 +517,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         record = None if args.records_file is None else read_record(args.records_file)
-        result = upsert(args.pr, args.repo, args.model_name, read_body(args.body_file), record=record)
+        operation = reconcile if args.reconcile_only else upsert
+        result = operation(args.pr, args.repo, args.model_name, read_body(args.body_file), record=record)
     except CommentError as error:
         print(str(error), file=sys.stderr)
+        if args.reconcile_only and error.kind == "post_unknown":
+            if error.cause == "not_found":
+                return 65
+            if error.cause == "read_failed":
+                return 66
         return 64
     json.dump(result, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
-    if record is not None:
+    if record is not None and not args.reconcile_only:
         sys.stdout.flush()
         collect_round_record(args, record, result)
     return 0

@@ -48,6 +48,9 @@ class FakeGh:
         self.comments = comments
         self.upsert_response = upsert_response or {"id": 99, "html_url": f"{PR_URL}#issuecomment-99"}
         self.calls: list[tuple[tuple[str, ...], str | None]] = []
+        self.post_lost = False
+        self.hide_new_for_lists = 0
+        self.posted_comments: list[dict[str, Any]] = []
 
     def __call__(
         self,
@@ -60,8 +63,18 @@ class FakeGh:
         if argv[1:3] == ("pr", "view"):
             return CompletedProcess(list(args), 0, json.dumps(self.pr_view), "")
         if argv[1:4] == ("api", "--paginate", "--slurp"):
-            return CompletedProcess(list(args), 0, json.dumps(self.comments), "")
+            visible = self.comments
+            if self.posted_comments:
+                if self.hide_new_for_lists > 0:
+                    self.hide_new_for_lists -= 1
+                else:
+                    visible = [*self.comments, *self.posted_comments]
+            return CompletedProcess(list(args), 0, json.dumps(visible), "")
         if argv[1:3] == ("api", "--method"):
+            if argv[3] == "POST" and self.post_lost:
+                assert input_text is not None
+                self.posted_comments.append(comment(self.upsert_response["id"], json.loads(input_text)["body"]))
+                return CompletedProcess(list(args), 1, "", "lost POST response")
             return CompletedProcess(list(args), 0, json.dumps(self.upsert_response), "")
         return CompletedProcess(list(args), 1, "", f"unexpected gh args: {argv}")
 
@@ -187,6 +200,19 @@ def test_records_post_creates_a_new_comment_for_the_next_round() -> None:
     result = mod.upsert(PR, REPO, MODEL, BODY, runner=gh, record=second)
     assert result["action"] == "created"
     assert [call[0][3] for call in gh.writes()] == ["POST"]
+
+
+def test_lost_post_response_is_reconciled_without_a_second_post() -> None:
+    gh = FakeGh(pr_view=pr_view(), comments=[])
+    gh.post_lost = True
+    gh.hide_new_for_lists = 1
+    value = awaiting_record()
+    with pytest.raises(mod.CommentError) as raised:
+        mod.upsert(PR, REPO, MODEL, BODY, runner=gh, record=value)
+    assert raised.value.kind == "post_unknown" and raised.value.cause == "not_found"
+    result = mod.reconcile(PR, REPO, MODEL, BODY, runner=gh, record=value)
+    assert result["reconciled"] is True and result["action"] == "created"
+    assert [argv[3] for argv, _ in gh.writes()] == ["POST"]
 
 
 def test_records_post_ignores_untrusted_comments_that_carry_markers() -> None:
