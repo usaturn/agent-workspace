@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -49,7 +50,8 @@ from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
 from tools.agent_runner.diagnostics import valid_preparation_diagnostic  # noqa: E402
 from tools.agent_runner.environ import literal_environ  # noqa: E402
-from tools.agent_runner.models import Assignment, BatchResult, Identifier  # noqa: E402
+from tools.agent_runner.models import Assignment, Attempt, BatchResult, Identifier  # noqa: E402
+from tools.agent_runner.receipts import read_receipt  # noqa: E402
 from tools.agent_runner.workspace import CheckoutAuditError, git_common_dir, require_auditable_checkouts  # noqa: E402
 from tools.agent_runner.worktree_git import (  # noqa: E402
     WINDOW_SECONDS,
@@ -82,6 +84,9 @@ _ATTEMPT_NAME = re.compile(r"attempt-([1-9][0-9]*)")
 _REQUEST_ID = TypeAdapter[str](Identifier)
 RETRY_STATUSES = frozenset({"BLOCKED", "NEEDS_CONTEXT"})
 RECOVERABLE_VERDICTS = frozenset({"retry", "rejected", "failed"})
+FORMAT_FAILURE_STATES = frozenset({"invalid_result", "missing_result", "response_failed"})
+_RESULT_STATE_BLOCKERS = frozenset({"unsupported", "interrupted"})
+_ATTEMPT_STATE_BLOCKERS = frozenset({"awaiting_authentication", "awaiting_approval"})
 RECOVERY_BLOCKERS = (
     "stop_unconfirmed",
     "sensitive_paths",
@@ -294,6 +299,8 @@ class Assessment(_Strict):
     helper_commit: bool = False
     changed_files: list[str] = Field(default_factory=list[str])
     result: TaskResult | None = None
+    reconstruction: dict[str, Any] | None = None
+    rejection: dict[str, Any] | None = None
 
 
 class RunFile(_Strict):
@@ -304,6 +311,7 @@ class RunFile(_Strict):
     batch: BatchResult
     assessment: Assessment
     retained_outside_agents_tmp: list[str] | None = None
+    pinned: bool | None = None
 
 
 def allowed(path: str, entries: Sequence[str]) -> bool:
@@ -352,6 +360,10 @@ def compose_prompt(request: TaskRequest) -> str:
             "",
             "Run the related tests and static checks the Task names, and report each command's argv and exit code.",
             "",
+            "Your final reply must be the JSON object alone: no prose, heading or code fence before or after it. "
+            "Put anything you would write in a work report (what you did, what you checked, your doubts) into "
+            "concerns, incomplete and commands instead.",
+            "commit must be the full 40-character SHA of HEAD (not an abbreviation); exit_code must be an integer.",
             "Return exactly one JSON object with exactly these keys:",
             RESULT_SHAPE,
             "status: DONE (finished), DONE_WITH_CONCERNS (finished, but list your doubts in concerns), BLOCKED (you "
@@ -537,8 +549,190 @@ def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment
     )
 
 
+def _candidates(request: TaskRequest, batch: BatchResult) -> list[Attempt]:
+    """形式の失敗で終わった batch から、停止した commit 済みの試行を古い順に選ぶ。"""
+    if len(batch.results) != 1:
+        return []
+    outcome = batch.results[0]
+    if outcome.state == "success" or not outcome.attempts or outcome.attempts[-1].state not in FORMAT_FAILURE_STATES:
+        return []
+    candidates: list[Attempt] = []
+    for attempt in outcome.attempts:
+        work = attempt.work_dir
+        if (
+            attempt.state not in FORMAT_FAILURE_STATES
+            or not attempt.stop_confirmed
+            or attempt.sensitive_paths
+            or attempt.exit_code != 0
+            or work is None
+        ):
+            continue
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            if head(work) != request.revision:
+                candidates.append(attempt)
+    return candidates
+
+
+def _precheck(request: TaskRequest, work: Path) -> list[str]:
+    """担当の結果とは独立に、HEAD の変更範囲と worktree の状態を検査する。"""
+    try:
+        result = TaskResult(
+            status="DONE",
+            commit=head(work),
+            changed_files=[],
+            commands=[],
+            concerns=[],
+            incomplete=[],
+            retained_paths=[],
+        )
+        return _inspect(request, result, work).reasons
+    except subprocess.SubprocessError, OSError:
+        return ["the runner worktree cannot be read with git"]
+
+
+def _declaration_error(check: str, location: str, message: str) -> dict[str, Any]:
+    return {"check": check, "location": location, "message": message}
+
+
+def _declaration_refused(check: str, location: str, message: str) -> tuple[bool, None, list[dict[str, Any]]]:
+    return False, None, [_declaration_error(check, location, message)]
+
+
+def _declared(
+    request: TaskRequest, batch: BatchResult, attempt: Attempt
+) -> tuple[bool, str | None, list[dict[str, Any]]]:
+    """同じ試行の receipt から、組み立て直しても帰属や完了の申告を変えないことを確かめる。"""
+    if attempt.state == "missing_result":
+        return True, None, []
+    if attempt.state != "invalid_result":
+        return _declaration_refused(
+            "terminal_text",
+            "stdout",
+            "the agent ended normally (exit 0) without a JSON result; the runner state is response_failed",
+        )
+
+    work = attempt.work_dir
+    receipt = None
+    if work is not None:
+        with contextlib.suppress(OSError, ValueError):
+            receipt = read_receipt(work.parent / "receipt.json")
+    if receipt is None or work is None:
+        return _declaration_refused("receipt_missing", "receipt.json", "the receipt is missing or unreadable")
+    outcome = batch.results[0]
+    if (receipt.run_id, receipt.request_id, receipt.agent_id, receipt.role) != (
+        batch.run_id,
+        outcome.request_id,
+        attempt.agent_id,
+        outcome.role,
+    ):
+        return _declaration_refused("receipt_mismatch", "receipt.json", "the receipt does not match the attempt")
+    payload = receipt.payload
+    if receipt.status != "success" or not isinstance(payload, dict):
+        return _declaration_refused(
+            "receipt_status", "receipt.json", "the receipt must report success with an object payload"
+        )
+
+    errors: list[dict[str, Any]] = []
+    status = payload.get("status")
+    if "status" in payload and status not in ("DONE", "DONE_WITH_CONCERNS"):
+        errors.append(
+            _declaration_error("payload_status", "payload.status", "the payload status does not report completion")
+        )
+    if "commit" in payload:
+        value = payload["commit"]
+        resolved, current = None, None
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{4,64}", value):
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                parsed = _git(work, "rev-parse", "--verify", "--quiet", f"{value}^{{commit}}", check=False)
+                sha = _text(parsed.stdout)
+                # rev-parse は同じ形の ref 名も解決する。ref の行き先を SHA の展開として扱わない。
+                if parsed.returncode == 0 and sha.startswith(value):
+                    resolved, current = sha, head(work)
+        if resolved is None or current is None:
+            errors.append(
+                _declaration_error("commit_unresolved", "payload.commit", "the reported commit cannot be resolved")
+            )
+        elif resolved != current:
+            errors.append(
+                _declaration_error("commit_other", "payload.commit", "the reported commit is not the attempt HEAD")
+            )
+    return (False, None, errors) if errors else (True, cast(str | None, status), [])
+
+
+def _raw_sha256(path: Path | None) -> str | None:
+    if path is not None:
+        with contextlib.suppress(OSError):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    return hashlib.file_digest(stream, "sha256").hexdigest()
+    return None
+
+
+def _reconstruct(request: TaskRequest, attempt: Attempt, work: Path, commit: str, status: str | None) -> Assessment:
+    raw_output = str(attempt.stdout_path) if attempt.stdout_path is not None else None
+    result = TaskResult(
+        status=cast(Status, status or "DONE_WITH_CONCERNS"),
+        commit=commit,
+        changed_files=diff_paths(work, request.revision, commit),
+        commands=[],
+        concerns=[
+            f"reconstructed by implement_task.py from the runner worktree (runner state: {attempt.state}); "
+            f"the agent did not return a usable TaskResult. The raw output is at {raw_output}."
+        ],
+        incomplete=[],
+        retained_paths=[],
+    )
+    assessment = _inspect(request, result, work)
+    assessment.reconstruction = {
+        "agent_id": attempt.agent_id,
+        "work_dir": str(work),
+        "commit": commit,
+        "source_state": attempt.state,
+        "raw_output": raw_output,
+        "raw_sha256": _raw_sha256(attempt.stdout_path),
+        "fields": [
+            {
+                "field": "status",
+                "value": result.status,
+                "basis": "receipt.json の完了の申告" if status is not None else "担当が完了を報告していない",
+            },
+            {"field": "commit", "value": commit, "basis": "runner worktree HEAD"},
+            {"field": "changed_files", "value": result.changed_files, "basis": "git diff --name-only revision HEAD"},
+            {"field": "commands", "value": [], "basis": "実行の根拠が無い"},
+            {"field": "concerns", "value": result.concerns, "basis": "helper が書いた組み立て直しの事実"},
+        ],
+        "recheck": {"verdict": assessment.verdict, "reasons": assessment.reasons},
+    }
+    return assessment
+
+
+def _assess_format_failure(request: TaskRequest, batch: BatchResult, failed: Assessment) -> Assessment:
+    if _blocked(batch):
+        return failed
+    checked: list[tuple[Attempt, Path]] = []
+    for attempt in _candidates(request, batch):
+        work = attempt.work_dir
+        assert work is not None
+        reasons = _precheck(request, work)
+        if reasons:
+            failed.reasons.extend(f"pre-check of {work}: {reason}" for reason in reasons)
+        else:
+            checked.append((attempt, work))
+    if len(checked) == 1:
+        attempt, work = checked[0]
+        try:
+            commit = head(work)
+            can_reconstruct, status, _ = _declared(request, batch, attempt)
+            if can_reconstruct:
+                return _reconstruct(request, attempt, work, commit, status)
+        except subprocess.SubprocessError, OSError:
+            failed.reasons.append(f"pre-check of {work}: the runner worktree cannot be read with git")
+    return failed
+
+
 def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
-    """runner の結果と、成功した試行の worktree の今の状態から、取り込めるかを決める。"""
+    """runner の結果と試行の worktree の今の状態から、取り込めるかを決める。"""
     attempts = [attempt for outcome in batch.results for attempt in outcome.attempts]
     unstopped = [attempt.agent_id for attempt in attempts if not attempt.stop_confirmed]
     if unstopped:
@@ -551,7 +745,8 @@ def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
     outcome = batch.results[0]
     if outcome.state != "success" or not outcome.attempts:
         exhausted = "; fallback exhausted" if outcome.fallback_exhausted else ""
-        return Assessment(verdict="failed", reasons=[f"runner: {outcome.state}{exhausted}"])
+        failed = Assessment(verdict="failed", reasons=[f"runner: {outcome.state}{exhausted}"])
+        return _assess_format_failure(request, batch, failed)
     attempt = outcome.attempts[-1]
     work_dir = str(attempt.work_dir) if attempt.work_dir is not None else None
     # run では runner が is_task_result で検査済み。accept が記録を読み直してやり直すときの防御として残す
@@ -663,6 +858,7 @@ def summarize(
         "helper_commit": assessment.helper_commit,
         "changed_files": assessment.changed_files,
         "result": assessment.result.model_dump(mode="json") if assessment.result is not None else None,
+        "reconstruction": assessment.reconstruction,
         "retained_outside_agents_tmp": retained_outside,
         "outside_changes": batch.outside_changes,
         "unprotected_changes": batch.unprotected_changes,
@@ -671,27 +867,39 @@ def summarize(
     }
 
 
-def recovery_of(batch: BatchResult, assessment: Assessment, *, pinned: bool) -> dict[str, Any]:
-    """停止確認・安全条件・担当の固定から、再依頼（retry）と引き取り（takeover）の可否を返す。"""
+def _blockers(batch: BatchResult, *, all_states: bool = True) -> set[str]:
+    result_states, attempt_states = _RESULT_STATE_BLOCKERS, _ATTEMPT_STATE_BLOCKERS
+    if all_states:
+        result_states = attempt_states = result_states | attempt_states
     found: set[str] = set()
     for outcome in batch.results:
-        if outcome.state in {"unsupported", "interrupted"}:
+        if outcome.state in result_states:
             found.add(outcome.state)
         for attempt in outcome.attempts:
             if not attempt.stop_confirmed:
                 found.add("stop_unconfirmed")
             if attempt.sensitive_paths:
                 found.add("sensitive_paths")
-            if attempt.state in {"awaiting_authentication", "awaiting_approval"}:
+            if attempt.state in attempt_states:
                 found.add(attempt.state)
     if batch.outside_changes:
         found.add("outside_changes")
+    return found
+
+
+def _blocked(batch: BatchResult) -> bool:
+    return bool(_blockers(batch))
+
+
+def recovery_of(batch: BatchResult, assessment: Assessment, *, pinned: bool) -> dict[str, Any]:
+    """停止確認・安全条件・担当の固定から、再依頼（retry）と引き取り（takeover）の可否を返す。"""
+    # 先行の unsupported から fallback した場合も、再依頼・引き取りには従来の判定を使う。
+    found = _blockers(batch, all_states=False)
+    retry = assessment.verdict in RECOVERABLE_VERDICTS and not found
     if pinned:
         found.add("pinned")
     blockers = [name for name in RECOVERY_BLOCKERS if name in found]
-    retry = assessment.verdict in RECOVERABLE_VERDICTS and not any(name != "pinned" for name in blockers)
-    takeover = retry and "pinned" not in found
-    return {"retry": retry, "takeover": takeover, "blockers": blockers}
+    return {"retry": retry, "takeover": retry and not pinned, "blockers": blockers}
 
 
 def pending_path(run_dir: Path) -> Path:
@@ -778,6 +986,7 @@ def run(
         "batch": batch.model_dump(mode="json"),
         "assessment": assessment.model_dump(mode="json"),
         "retained_outside_agents_tmp": retained_outside,
+        "pinned": pinned,
     }
     _write_json_atomic(batch.artifact_dir / "task.json", record)
     pending.unlink(missing_ok=True)
@@ -1056,9 +1265,31 @@ def accept(run_dir: Path) -> dict[str, Any]:
     try:
         if isinstance(prior_accept, AcceptedRecord):
             raise AcceptRefused("the task was already accepted")
+        prior = record.assessment.reconstruction
+        if prior is not None:
+            prior_work, prior_commit = prior.get("work_dir"), prior.get("commit")
+            if not isinstance(prior_work, str) or not isinstance(prior_commit, str) or not SHA.fullmatch(prior_commit):
+                raise AcceptRefused("not importable (reconstructed): invalid attempt or commit in task.json")
+            try:
+                current = head(Path(prior_work))
+            except subprocess.SubprocessError, OSError:
+                raise AcceptRefused("not importable (reconstructed): the attempt HEAD could not be read") from None
+            if current != prior_commit:
+                raise AcceptRefused(
+                    f"not importable (reconstructed): the attempt HEAD moved from {prior_commit} to {current}"
+                )
         assessment = assess(request, batch)
         if assessment.verdict != "importable" or assessment.work_dir is None:
             raise AcceptRefused(f"not importable ({assessment.verdict}): {'; '.join(assessment.reasons)}")
+        if prior is not None:
+            rechecked = assessment.reconstruction
+            if rechecked is None or (rechecked["work_dir"], rechecked["commit"]) != (
+                prior["work_dir"],
+                prior["commit"],
+            ):
+                raise AcceptRefused(
+                    "not importable (reconstructed): the same attempt and commit could not be confirmed"
+                )
         work = Path(assessment.work_dir)
         commit = assessment.commit
         isolation_result: dict[str, Any] | None = None

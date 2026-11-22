@@ -87,9 +87,11 @@ for step in scenario.get('steps', []):
 payload = dict(scenario['payload'])
 if payload.get('commit') in ('HEAD', 'HEAD~1'):
     payload['commit'] = git('rev-parse', payload['commit'])
-receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
-receipt.update(status='success', payload=payload)
-pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt), encoding='utf-8')
+if not scenario.get('no_receipt'):
+    receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
+    receipt.update(status='success', payload=payload)
+    pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt), encoding='utf-8')
+sys.stdout.write(scenario.get('stdout', ''))
 sys.exit(scenario.get('exit_code', 0))
 """
 
@@ -480,6 +482,39 @@ def test_accept_refuses_non_importable(fx: Fixture) -> None:
     cleaned = mod.cleanup(fx.output)
     record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
     assert record["accept"] == refused
+
+
+REPORT = "作業報告: src/a.py を直し、pytest を実行して通った。\n確認: 2 件\n"
+
+
+def test_result_less_attempt_with_out_of_scope_commit_is_not_imported(fx: Fixture) -> None:
+    # 担当が範囲外のファイルを commit し、結果を返さずに文章だけを出して終わる
+    steps = [WRITE_A, {"kind": "write", "path": "docs/x.md", "content": "y\n"}, COMMIT]
+    agent = fx.scenario("a", done(), steps=steps, no_receipt=True, stdout=REPORT)
+
+    result = fx.run(agent)
+
+    assert result["verdict"] == "failed"
+    assert result["reconstruction"] is None
+    assert any("docs/x.md" in reason for reason in result["reasons"])
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+
+
+def test_result_less_committed_attempt_is_kept_and_imported(fx: Fixture) -> None:
+    agent = fx.scenario("a", done(), steps=[WRITE_A, COMMIT], no_receipt=True, stdout=REPORT)
+
+    result = fx.run(agent)
+
+    work = Path(result["work_dir"])
+    commit = git(work, "rev-parse", "HEAD")
+    assert result["verdict"] == "importable"
+    assert result["reconstruction"]["commit"] == commit
+    assert work.is_dir()
+    accepted = mod.accept(fx.output)
+    assert accepted["commit"] == commit
+    assert git(fx.feature, "rev-parse", "HEAD") == commit
 
 
 def test_retained_paths_outside_agents_tmp_are_reported_and_recorded(
