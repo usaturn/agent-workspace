@@ -149,7 +149,7 @@ class DesignDecisions(_Strict):
 
 
 DESIGN_REVIEW = review_spec.Kind(
-    role="design-review",
+    role=review_spec.DESIGN_REVIEW_ROLE,
     suffix=review_spec.DESIGN_REVIEW_SUFFIX,
     result=DesignReviewResult,
     counted="concerns",
@@ -354,6 +354,7 @@ def review(
     runner_dir: Path | None,
     *,
     assignment_change_reason: str | None = None,
+    continue_from: Path | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """設計レビューを始める。再確認が要るときだけ 2 回目を行う。"""
@@ -371,6 +372,7 @@ def review(
         runner_dir,
         admit=admit,
         compose=_design_composer(request),
+        continue_from=continue_from,
         adapter_loader=adapter_loader,
     )
     return summary
@@ -528,6 +530,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         "review_dir": str(review_dir),
         "reviewed_spec_sha256": request["spec_sha256"],
         "reflected_spec_sha256": reflected_sha256,
+        **review_spec.redecision_guidance(next_step),
     }
 
 
@@ -558,6 +561,7 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     launch.add_argument("--runner-dir", type=Path, help="runner の出力先（外部の担当のとき。存在しないパス）")
     launch.add_argument("--assignment-change-reason", help="再確認で利用者が別の担当を指定した理由")
+    launch.add_argument("--continue-from", type=Path, help="context に補足を足して再依頼する元のレビュー記録")
     _add_config_arguments(launch)
     retried = commands.add_parser("retry", help="形式だけの失敗を同じ担当に 1 回だけ再試行する")
     retried.add_argument("--review-dir", type=Path, required=True)
@@ -601,6 +605,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 review_spec.read_request(args.request),
                 runner_dir,
                 assignment_change_reason=args.assignment_change_reason,
+                continue_from=args.continue_from,
             )
             code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "retry":
