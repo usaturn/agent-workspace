@@ -2577,12 +2577,18 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
             raw_outputs = _save_raw_outputs(run_dir, record.assessment, retained)
         else:
             marker = run_dir / "cleanup-repository.json"
-            # 試行で同じリポジトリと確かめられたときだけ記録する。別のリポジトリを指す記録を残さない。
-            if marker.exists(follow_symlinks=False) or any(
-                attempt.work_dir is not None and _worktree_matches_repository(attempt.work_dir, common_dir)
-                for outcome in record.batch.results
-                for attempt in outcome.attempts
-            ):
+            # 試行が別のリポジトリにあると確かめられたときは記録しない（誤った場所を指す記録を残さない）。
+            # 読めない試行は判断の材料にせず、今までどおり記録する。
+            matches: list[bool] = []
+            for outcome in record.batch.results:
+                for attempt in outcome.attempts:
+                    if attempt.work_dir is None:
+                        continue
+                    with contextlib.suppress(
+                        OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed
+                    ):
+                        matches.append(_worktree_common_dir(attempt.work_dir) == common_dir)
+            if marker.exists(follow_symlinks=False) or any(matches) or not matches:
                 _write_json_atomic(
                     marker,
                     {"schema_version": 1, "repository": str(repository.resolve()), "common_dir": str(common_dir)},

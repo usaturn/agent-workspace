@@ -535,7 +535,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 
 `accept` の隔離の失敗もこの表で直し、同じ `RUN_DIR` で `accept` をやり直す。「停止時の報告」の一覧に隔離の失敗があっても、この表で続けられるときは続け、最終停止に当たるときだけ報告して止まる。それ以外の外部の変更は停止理由にしない。
 
-`cleanup`・`preserve` が git を実行する場所は、RUN_DIR に `cleanup-repository.json` が無ければ、まず依頼（`preserve` は pending）の `repository` を使う。元のパスが無ければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。`cleanup` は試行の登録を外す前に、本体のある試行で同じリポジトリと確かめられたとき、確かめた worktree と共通ディレクトリを `cleanup-repository.json` に残す。この記録があるときは、依頼の `repository`、記録の `repository`、`accept.json` と `plan.json` の `worktree` の順に調べ、worktree の root で `--git-common-dir` が記録と一致する最初の候補を使う。どの候補でも確かめられなければ `retained` に理由を記録し、RUN_DIR を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
+`cleanup`・`preserve` が git を実行する場所は、RUN_DIR に `cleanup-repository.json` が無ければ、まず依頼（`preserve` は pending）の `repository` を使う。元のパスが無ければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。`cleanup` は試行の登録を外す前に、確かめた worktree と共通ディレクトリを `cleanup-repository.json` に残す（本体のある試行がどれも別のリポジトリにあると分かったときは残さない）。この記録があるときは、依頼の `repository`、記録の `repository`、`accept.json` と `plan.json` の `worktree` の順に調べ、worktree の root で `--git-common-dir` が記録と一致する最初の候補を使う。どの候補でも確かめられなければ `retained` に理由を記録し、RUN_DIR を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
 
 ### 異常停止の後のレビューの復旧
 
