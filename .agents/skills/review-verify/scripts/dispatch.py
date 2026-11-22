@@ -909,7 +909,12 @@ def inspect_payload(
     fix = as_object(document.get("fix_check"))
     if fix is not None and "fix_ids" in fix and not same_fix_ids(fix["fix_ids"], data):
         validations.append(issue("validate", "fix_check.fix_ids", "verified fix_ids differ from the request fix_ids"))
-    for check, value in (("validate", document), ("statement_candidates", inventory)):
+    document_for_validation = document
+    if observed is None:
+        # accept が置き換える verifier は、skill との照合にも使わない。
+        document_for_validation = document.copy()
+        document_for_validation.pop("verifier", None)
+    for check, value in (("validate", document_for_validation), ("statement_candidates", inventory)):
         try:
             findings.validate_document(value)
         except findings.FindingsError as error:
@@ -1825,6 +1830,11 @@ def diagnostic_line(message: str) -> str:
     return message.replace("\r", r"\r").replace("\n", r"\n")
 
 
+def problem_line(entry: Mapping[str, Any]) -> str:
+    location, message = entry["location"], entry["message"]
+    return diagnostic_line(f"{location}: {message}" if location else message)
+
+
 def rejection_result(
     error: AcceptError,
     saved: Mapping[str, Any] | None,
@@ -1878,7 +1888,7 @@ def rejection_result(
     event = {"status": "rejected", "signature": signature}
     return {
         **event,
-        "reason": diagnostic_line(str(error)),
+        "reason": problem_line(error.errors[0]) if error.errors else diagnostic_line(str(error)),
         "corrections": corrections,
         "record": str(record),
         "rejection": {
@@ -1965,7 +1975,7 @@ def main(argv: list[str] | None = None, *, adapter_loader: Callable[[str], Adapt
             assert error.result is not None
             print(json.dumps(error.result, ensure_ascii=False))
             for entry in error.errors:
-                print(f"fix-check accept: not accepted: {diagnostic_line(entry['message'])}", file=sys.stderr)
+                print(f"fix-check accept: not accepted: {problem_line(entry)}", file=sys.stderr)
             return error.code
         print(json.dumps(saved, ensure_ascii=False))
         return 0
