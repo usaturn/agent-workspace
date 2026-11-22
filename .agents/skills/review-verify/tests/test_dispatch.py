@@ -393,7 +393,9 @@ def test_accept_saves_the_tool_output_unchanged_with_the_observed_verifier(
         f"verified/{stem}.fix-check.json",
         f"verified/{stem}.statement-candidates.json",
     ]
-    assert sorted(out.values()) == sorted(str(path) for path in verified_dir.iterdir())
+    assert sorted([out["statement_candidates"], out["fix_check"]]) == sorted(
+        str(path) for path in verified_dir.iterdir()
+    )
     saved = json.loads((verified_dir / f"{stem}.fix-check.json").read_text(encoding="utf-8"))
     observed = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))["verifier"]
     assert saved["verifier"] == observed
@@ -403,6 +405,51 @@ def test_accept_saves_the_tool_output_unchanged_with_the_observed_verifier(
     assert sidecar == scenario.inventory
     assert findings_helpers.review_findings.main(["validate", str(verified_dir / f"{stem}.fix-check.json")]) == 0
     assert not [path for path in verified_dir.iterdir() if path.name.startswith(".")]
+
+
+def test_accept_corrections_never_change_verdicts_or_results(
+    dispatch: Any, scenario: Scenario, tmp_path: Path, findings_helpers: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = findings_helpers
+    payload = scenario.payload()
+    document = payload["verified"]
+    payload["status"] = "done"
+    payload["summary"] = "修正を確かめた。\n残りの確認は無い"
+    document["mode"] = "fix-check"
+    document["reviewed_head"] = scenario.fix[:12]
+    confirmed = document["findings"][0]
+    confirmed["safety_path"] = None
+    confirmed["cause_commit"] = None
+    rejected = h.verified_finding("V-2", "not_reproduced")
+    rejected.update(sources=[], reported_severities=[], statement_sites=[], missing_checks="", reproduction=None)
+    pending = h.verified_finding("V-3", "unverified")
+    pending.update(sources=[], reported_severities=[], statement_sites=[], late_detection=None)
+    document["findings"] += [rejected, pending]
+    original = copy.deepcopy(payload)
+
+    run_dir = run_external(dispatch, scenario, tmp_path, payload)
+    capsys.readouterr()
+    assert accept(dispatch, run_dir) == 0
+    out = json.loads(capsys.readouterr().out)
+    saved = json.loads(Path(out["fix_check"]).read_text(encoding="utf-8"))
+
+    def judgments(doc: dict[str, Any]) -> list[Any]:
+        keys = ("verdict", "variants", "statement_sites", "pr_relation", "reproduction", "missing_checks")
+        per_finding = [
+            {
+                key: finding.get(key)
+                for key in keys
+                if not (key in ("reproduction", "missing_checks") and finding.get(key) in (None, ""))
+            }
+            for finding in doc["findings"]
+        ]
+        return [per_finding, doc["fix_evidence"], doc["statement_candidates"]["judgments"]]
+
+    assert judgments(saved) == judgments(original["verified"])
+    record = json.loads((run_dir / "accept.json").read_text(encoding="utf-8"))
+    assert record["status"] == "accepted" and record["corrections"] == out["corrections"]
+    assert {c["rule"] for c in out["corrections"]} >= {"R1", "R3a", "R3b", "R4", "R5", "R6"}
+    assert all({"location", "original", "corrected", "basis"} <= set(c) for c in out["corrections"])
 
 
 def drop_changed_file(payload: dict[str, Any]) -> None:

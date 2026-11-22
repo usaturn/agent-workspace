@@ -7,19 +7,21 @@ self は入力を返すだけで、司令塔が実際に確認して validate �
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import importlib.util
 import json
 import os
 import re
-import shutil
+import shlex
 import stat
+import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -36,7 +38,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
-from tools.agent_runner.models import BatchResult, CheckoutAudit  # noqa: E402
+from tools.agent_runner.models import BatchResult, CheckoutAudit, State  # noqa: E402
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
@@ -421,11 +423,25 @@ def failure_category(error: Exception) -> str:
 
 
 class AcceptError(Exception):
-    """受け取らない理由（秘密を含まない 1 行）と終了コード。"""
+    """受け取らない理由・検査結果・終了コード。"""
 
-    def __init__(self, reason: str, code: int = 1) -> None:
+    def __init__(
+        self,
+        reason: str,
+        code: int = 1,
+        *,
+        errors: list[dict[str, Any]] | None = None,
+        scope: str = "operation",
+        signature: str | None = None,
+        corrections: list[dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__(reason)
         self.code = code
+        self.errors = errors or []
+        self.scope = scope
+        self.signature = signature
+        self.corrections = corrections or []
+        self.result: dict[str, Any] | None = None
 
 
 def load_review_findings() -> Any:
@@ -437,75 +453,604 @@ def load_review_findings() -> Any:
     return module
 
 
-def read_dispatch(run_dir: Path) -> dict[str, Any]:
+def read_object(path: Path) -> dict[str, Any] | None:
     try:
-        raw: object = json.loads((run_dir / "dispatch.json").read_text(encoding="utf-8"))
+        return as_object(json.loads(path.read_bytes()))
     except OSError, ValueError:
-        raise AcceptError("dispatch.json cannot be read", 2) from None
-    if not isinstance(raw, dict):
-        raise AcceptError("dispatch.json is not an object", 2)
-    return cast(dict[str, Any], raw)
+        return None
 
 
-def check_batch(batch: Mapping[str, Any]) -> None:
-    """停止確認前には保存先も読み直さない。
-
-    対象の checkout の内容の変化・回収や、runner が保護しない checkout の変化・登録ごとの回収
-    （ほかのセッションの worktree）は理由にしない。判定は runner と同じ ``blocks_acceptance`` で、
-    識別した対象以外の監査できない登録だけを受け取りを止める理由にする。
-    """
-    if batch.get("state") != "success":
-        raise AcceptError(f"batch state is {batch.get('state')}, not success")
-    attempts = [attempt for result in batch["results"] for attempt in result["attempts"]]
-    if not attempts or not all(attempt.get("stop_confirmed") is True for attempt in attempts):
-        raise AcceptError("an attempt did not confirm its stop")
-    raw_diagnostics = batch.get("checkout_audit", [])
-    if not isinstance(raw_diagnostics, list):
-        raise AcceptError("invalid checkout audit diagnostics")
-    try:
-        diagnostics = [CheckoutAudit.model_validate(item) for item in cast(list[object], raw_diagnostics)]
-    except ValidationError:
-        raise AcceptError("invalid checkout audit diagnostics") from None
-    if any(blocks_acceptance(item) for item in diagnostics) or batch.get("outside_changes"):
-        raise AcceptError("a checkout registered before the run cannot be audited; see batch.checkout_audit")
+def as_object(value: object) -> dict[str, Any] | None:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
-def final_payload(batch: Mapping[str, Any]) -> dict[str, Any]:
-    """検査済み batch の最後の payload の形式を確かめる。"""
-    payload: object = batch["results"][0]["attempts"][-1].get("payload")
-    if not isinstance(payload, dict):
-        raise AcceptError("payload must be an object with exactly verified and inventory objects")
-    members = cast(dict[str, object], payload)
-    if set(members) != {"verified", "inventory"} or not all(isinstance(value, dict) for value in members.values()):
-        raise AcceptError("payload must be an object with exactly verified and inventory objects")
-    return cast(dict[str, Any], members)
+def as_items(value: object) -> list[Any]:
+    return cast(list[Any], value) if isinstance(value, list) else []
 
 
-def check_inventory(findings: Any, data: FixInput, inventory: Mapping[str, Any]) -> None:
-    """担当の inventory が、道具の出力を消さず書き換えず、後ろに足しただけであることを確かめる。"""
-    try:
-        expected = findings.statement_candidates(
-            Path(data.repository),
-            data.from_,
-            data.to,
-            generated_at=inventory["generated_at"],
-            claims={"fix_ids": inventory["fix_ids"], "claims": inventory["claims"]},
+def issue(check: str, location: str, message: str, **comparison: Any) -> dict[str, Any]:
+    return {"check": check, "location": location, "message": message, **comparison}
+
+
+def findings_issues(findings: Any, check: str, problems: Sequence[str]) -> list[dict[str, Any]]:
+    return [{"check": check, **entry} for entry in findings.problem_entries(problems)]
+
+
+VERIFIED_KEYS = frozenset(
+    "schema kind mode pr reviewed_head base verifier skill timing inputs coverage findings accuracy "
+    "fix_check statement_candidates fix_evidence".split()
+)
+INVENTORY_KEYS = frozenset(
+    "schema kind from to generated_at terms common_terms candidates fix_ids claims changed_files".split()
+)
+
+
+def same_fix_ids(value: object, data: FixInput) -> bool:
+    items = as_items(value)
+    return all(isinstance(item, str) for item in items) and set(items) == set(data.fix_ids)
+
+
+def short_commit_matches(repository: Path, value: object, expected: str) -> bool:
+    if not isinstance(value, str) or not 7 <= len(value) < len(expected) or not re.fullmatch(r"[0-9a-fA-F]+", value):
+        return False
+    result = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "--verify", "--quiet", f"{value}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    return (
+        result.returncode == 0
+        and not result.stderr
+        and expected.startswith(value.lower())
+        and result.stdout.splitlines() == [expected]
+    )
+
+
+def correct_payload(
+    payload: object, data: FixInput, repository: Path, observed: Mapping[str, Any] | None
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    original = as_object(payload)
+    if original is None or any(as_object(original.get(key)) is None for key in ("verified", "inventory")):
+        return None, []
+    corrected = copy.deepcopy(original)
+    verified = cast(dict[str, Any], corrected["verified"])
+    inventory = cast(dict[str, Any], corrected["inventory"])
+    corrections: list[dict[str, Any]] = []
+    absent = object()
+
+    def change(
+        document: str, obj: dict[str, Any], key: str, rule: str, basis: str, *, prefix: str = "", value: Any = absent
+    ) -> None:
+        corrections.append(
+            {
+                "document": document,
+                "location": prefix + key,
+                "rule": rule,
+                "original": {"present": key in obj, "value": obj.get(key)},
+                "corrected": {"present": value is not absent, "value": None if value is absent else value},
+                "basis": basis,
+            }
         )
-    except KeyError, TypeError:
-        raise AcceptError("inventory lacks generated_at, fix_ids or claims") from None
+        if value is absent:
+            del obj[key]
+        else:
+            obj[key] = value
+
+    for key in sorted(corrected.keys() - {"verified", "inventory"}):
+        change("payload", corrected, key, "R1", "The payload carries only the verified and inventory documents.")
+    for name, obj, allowed in (("verified", verified, VERIFIED_KEYS), ("inventory", inventory, INVENTORY_KEYS)):
+        for key in sorted(obj.keys() - allowed):
+            change(name, obj, key, "R2", "The document schema has no such top-level key.")
+    for key, expected in (("kind", "verified"), ("mode", "fix_check")):
+        value = verified.get(key)
+        if (
+            isinstance(value, str)
+            and value != expected
+            and re.sub(r"[-_\s]", "", value).lower() == expected.replace("_", "")
+        ):
+            change(
+                "verified",
+                verified,
+                key,
+                "R3a",
+                "The spelling denotes the requested document kind or mode.",
+                value=expected,
+            )
+    if "schema" not in verified:
+        change(
+            "verified", verified, "schema", "R3a", "A new fix_check uses the v2 schema.", value="review-findings/v2"
+        )
+
+    orig_verified = cast(dict[str, Any], original["verified"])
+    orig_fix = as_object(orig_verified.get("fix_check"))
+    fix = as_object(verified.get("fix_check"))
+    # 根拠は補正前の値に限る。
+    to_evidence = {
+        "verified.reviewed_head": orig_verified.get("reviewed_head"),
+        "verified.fix_check.to": orig_fix.get("to") if orig_fix is not None else None,
+        "inventory.to": inventory.get("to"),
+    }
+    fields = [(verified, "", "reviewed_head", data.to, to_evidence)]
+    if fix is not None:
+        fields.extend(
+            [
+                (fix, "fix_check.", "to", data.to, to_evidence),
+                (fix, "fix_check.", "from", data.from_, {"inventory.from": inventory.get("from")}),
+            ]
+        )
+    for obj, prefix, key, expected, sources in fields:
+        if key in obj:
+            basis = (
+                "Git resolves the abbreviated commit to the requested revision."
+                if short_commit_matches(repository, obj[key], expected)
+                else None
+            )
+        else:
+            basis = next(
+                (
+                    f"Uncorrected {source} matches the requested full revision."
+                    for source, value in sources.items()
+                    if source != f"verified.{prefix}{key}" and value == expected
+                ),
+                None,
+            )
+        if basis is not None:
+            change("verified", obj, key, "R3b", basis, prefix=prefix, value=expected)
+
+    statements = as_object(verified.get("statement_candidates"))
+    if statements is not None and verified.get("reviewed_head") == data.to and "file" in statements:
+        name = f"{data.to[:12]}.statement-candidates.json"
+        if statements["file"] != name:
+            change(
+                "verified",
+                statements,
+                "file",
+                "R3c",
+                "The candidate filename follows the reviewed head.",
+                prefix="statement_candidates.",
+                value=name,
+            )
+    if fix is not None and "fix_ids" not in fix and same_fix_ids(inventory.get("fix_ids"), data):
+        change(
+            "verified",
+            fix,
+            "fix_ids",
+            "R3d",
+            "Uncorrected inventory.fix_ids matches the requested Fix set.",
+            prefix="fix_check.",
+            value=list(data.fix_ids),
+        )
+    if "fix_ids" not in inventory and orig_fix is not None and same_fix_ids(orig_fix.get("fix_ids"), data):
+        change(
+            "inventory",
+            inventory,
+            "fix_ids",
+            "R3d",
+            "Uncorrected verified.fix_check.fix_ids matches the requested Fix set.",
+            value=list(data.fix_ids),
+        )
+
+    entries = [
+        (i, entry) for i, raw in enumerate(as_items(verified.get("findings"))) if (entry := as_object(raw)) is not None
+    ]
+    for i, entry in entries:
+        verdict = entry.get("verdict")
+        keys = ["safety_path", "cause_commit", "first_present_head", "late_detection"]
+        if verdict != "unverified":
+            keys.append("missing_checks")
+        if verdict != "confirmed":
+            keys.append("reproduction")
+        for key in keys:
+            if key in entry and entry[key] is None:
+                change(
+                    "verified",
+                    entry,
+                    key,
+                    "R4",
+                    "This optional field cannot be null; null supplies no value.",
+                    prefix=f"findings[{i}].",
+                )
+    for i, entry in entries:
+        missing = entry.get("missing_checks")
+        if entry.get("verdict") != "unverified" and isinstance(missing, str) and not missing.strip():
+            change(
+                "verified",
+                entry,
+                "missing_checks",
+                "R5",
+                "A blank explanation supplies no missing checks.",
+                prefix=f"findings[{i}].",
+            )
+    if observed is not None and verified.get("verifier") != observed:
+        change(
+            "verified",
+            verified,
+            "verifier",
+            "R6",
+            "dispatch.json records the observed verifier.",
+            value=copy.deepcopy(dict(observed)),
+        )
+    return corrected, corrections
+
+
+def final_payload(batch: Mapping[str, Any]) -> object:
+    """停止を確認した担当の最終 payload を取り出す。"""
+    return batch["results"][0]["attempts"][-1].get("payload")
+
+
+def check_inventory(
+    findings: Any, data: FixInput, inventory: Mapping[str, Any], *, defer_git: bool = False
+) -> list[dict[str, Any]]:
+    """担当の inventory が、道具の出力を消さず書き換えず、後ろに足しただけであることを確かめる。"""
+    errors: list[dict[str, Any]] = []
+    for key in ("generated_at", "fix_ids", "claims", "changed_files"):
+        if key not in inventory:
+            errors.append(issue("inventory", key, f"inventory lacks {key}"))
+    if "fix_ids" in inventory and not same_fix_ids(inventory["fix_ids"], data):
+        errors.append(issue("inventory", "fix_ids", "inventory fix_ids differ from the request fix_ids"))
+    repository = Path(data.repository)
+    stamp = inventory.get("generated_at")
+    try:
+        # claims の形式は validate_document で別に全件検査する。差分の観測は claims に依存しない。
+        expected = findings.statement_candidates(repository, data.from_, data.to, generated_at=stamp)
+        changed = subprocess.run(
+            ["git", "-C", str(repository), "diff", "--no-renames", "--name-only", "-z", data.from_, data.to, "--"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
     except findings.FindingsError as error:
-        raise AcceptError(f"inventory cannot be regenerated: {error.problems[0]}") from None
-    for key in ("schema", "kind", "from", "to", "fix_ids", "claims", "changed_files", "common_terms"):
-        if inventory.get(key) != expected[key]:
-            raise AcceptError(f"inventory {key} differs from the tool output")
+        if defer_git:
+            raise
+        errors.extend(findings_issues(findings, "inventory", error.problems))
+        return errors
+    except OSError, subprocess.CalledProcessError:
+        if defer_git:
+            raise
+        errors.append(issue("inventory", "changed_files", "inventory changed_files cannot be regenerated with Git"))
+        return errors
+    expected["changed_files"] = sorted(path for path in changed.stdout.split("\0") if path)
+    for key in ("schema", "kind", "from", "to", "changed_files", "common_terms"):
+        actual = inventory.get(key)
+        if actual != expected[key]:
+            comparison = (
+                {"expected": expected[key], "actual": actual}
+                if key in ("from", "to") and isinstance(actual, str) and re.fullmatch(r"[0-9a-fA-F]{7,64}", actual)
+                else {}
+            )
+            errors.append(issue("inventory", key, f"inventory {key} differs from the tool output", **comparison))
     terms = inventory.get("terms")
     if not isinstance(terms, list) or any(term not in terms for term in expected["terms"]):
-        raise AcceptError("inventory terms do not include the tool terms")
+        errors.append(issue("inventory", "terms", "inventory terms do not include the tool terms"))
     found = inventory.get("candidates")
     if not isinstance(found, list) or found[: len(expected["candidates"])] != expected["candidates"]:
-        raise AcceptError("inventory candidates do not start with the tool candidates")
-    if set(inventory["fix_ids"]) != set(data.fix_ids):
-        raise AcceptError("inventory fix_ids differ from the request fix_ids")
+        errors.append(issue("inventory", "candidates", "inventory candidates do not start with the tool candidates"))
+    return errors
+
+
+def inspect_payload(
+    findings: Any,
+    data: FixInput,
+    payload: object,
+    observed: Mapping[str, Any] | None,
+    input_verified: Mapping[str, Any],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    corrected, corrections = correct_payload(payload, data, Path(data.repository), observed)
+    if corrected is None:
+        members = as_object(payload)
+        if members is None:
+            errors = [issue("payload_shape", "", "payload must be an object with verified and inventory objects")]
+        else:
+            errors = [
+                issue("payload_shape", key, f"payload {key} must be an object")
+                for key in ("verified", "inventory")
+                if as_object(members.get(key)) is None
+            ]
+        return None, corrections, errors
+    document, inventory = corrected["verified"], corrected["inventory"]
+    errors: list[dict[str, Any]] = []
+    if as_object(input_verified.get("pr")) is not None and document.get("pr") != input_verified["pr"]:
+        errors.append(issue("input_pr", "pr", "verified.pr differs from the input verified.pr"))
+    errors.extend(check_inventory(findings, data, inventory, defer_git=observed is None))
+    validations: list[dict[str, Any]] = []
+    if document.get("kind") != "verified" or document.get("mode") != "fix_check":
+        validations.append(
+            issue(
+                "validate",
+                "kind" if document.get("kind") != "verified" else "mode",
+                "verified is not a fix_check document",
+            )
+        )
+    fix = as_object(document.get("fix_check"))
+    if fix is not None and "fix_ids" in fix and not same_fix_ids(fix["fix_ids"], data):
+        validations.append(issue("validate", "fix_check.fix_ids", "verified fix_ids differ from the request fix_ids"))
+    for check, value in (("validate", document), ("statement_candidates", inventory)):
+        try:
+            findings.validate_document(value)
+        except findings.FindingsError as error:
+            validations.extend(findings_issues(findings, check, error.problems))
+    if observed is None:
+        validations = [
+            entry
+            for entry in validations
+            if not (entry["check"] == "validate" and entry["location"].startswith("verifier"))
+        ]
+    errors.extend(validations)
+    if not validations:
+        try:
+            findings.check_statement_judgments(document, inventory)
+        except findings.FindingsError as error:
+            errors.extend(findings_issues(findings, "statement_judgments", error.problems))
+    return corrected, corrections, errors
+
+
+def check_stop(batch: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """停止確認前には保存先も読み直さない。self には起動した試行が無い。"""
+    results = as_items(batch.get("results"))
+    if not results:
+        return [issue("stop", "batch.results", "no result records confirm the run stopped")]
+    errors: list[dict[str, Any]] = []
+    for i, raw in enumerate(results):
+        result = as_object(raw) or {}
+        where = f"batch.results[{i}].attempts"
+        attempts = as_items(result.get("attempts"))
+        if not isinstance(result.get("attempts"), list) or (not attempts and result.get("state") != "self"):
+            errors.append(issue("stop", where, "no attempt records confirm the stop"))
+        for j, item in enumerate(attempts):
+            if (as_object(item) or {}).get("stop_confirmed") is not True:
+                errors.append(issue("stop", f"{where}[{j}].stop_confirmed", "an attempt did not confirm its stop"))
+    if batch.get("state") == "success" and not errors and not results[0]["attempts"]:
+        errors.append(issue("stop", "batch.results[0].attempts", "a successful run has no stopped attempt"))
+    return errors
+
+
+def recorded_payload_issues(saved: Mapping[str, Any]) -> list[dict[str, Any]]:
+    rejected = as_items(saved.get("rejected_attempts"))
+    last = (as_object(rejected[-1]) or {}) if rejected else {}
+    errors = [
+        {**entry, "check": "payload_check"}
+        for raw in as_items(last.get("errors"))
+        if (entry := as_object(raw)) is not None
+        and all(isinstance(entry.get(key), str) for key in ("location", "message"))
+    ]
+    if errors:
+        return errors
+    if last.get("unavailable"):
+        checks = json.dumps(saved.get("payload_checks", []), ensure_ascii=False)
+        return [
+            issue(
+                "payload_check",
+                "rejected_attempts",
+                f"payload checks: {checks}; diagnosis unavailable: {last['unavailable']}",
+            )
+        ]
+    return []
+
+
+def check_batch(saved: Mapping[str, Any], batch: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """停止確認後、状態と監査の問題を全件集める。監査は runner と同じ条件で判定する。"""
+    errors: list[dict[str, Any]] = []
+    if batch.get("state") != "success":
+        errors.append(issue("batch", "batch.state", f"batch state is {batch.get('state')}, not success"))
+        errors.extend(recorded_payload_issues(saved))
+    raw_diagnostics = batch.get("checkout_audit", [])
+    diagnostics = as_items(raw_diagnostics)
+    if not isinstance(raw_diagnostics, list):
+        errors.append(issue("checkout_audit", "batch.checkout_audit", "invalid checkout audit diagnostics"))
+    for i, item in enumerate(diagnostics):
+        where = f"batch.checkout_audit[{i}]"
+        try:
+            diagnosis = CheckoutAudit.model_validate(item)
+        except ValidationError:
+            errors.append(issue("checkout_audit", where, "invalid checkout audit diagnostics"))
+        else:
+            if blocks_acceptance(diagnosis):
+                errors.append(
+                    issue(
+                        "checkout_audit", where, f"checkout cannot be audited: {diagnosis.path} ({diagnosis.reason})"
+                    )
+                )
+    outside = batch.get("outside_changes", [])
+    paths = as_items(outside)
+    if not isinstance(outside, list):
+        errors.append(issue("outside_changes", "batch.outside_changes", "invalid outside_changes"))
+    for i, path in enumerate(paths):
+        errors.append(issue("outside_changes", f"batch.outside_changes[{i}]", f"outside change: {path}"))
+    return errors
+
+
+def last_state(batch: Mapping[str, Any]) -> str:
+    results = as_items(batch.get("results"))
+    state = (as_object(results[0]) or {}).get("state") if results else None
+    if batch.get("state") == "self":
+        return "self"
+    return (
+        state if isinstance(state, str) and state in get_args(State) and state not in ("success", "self") else "failed"
+    )
+
+
+RECOVERY_CHECKS = (
+    ("dispatch_record", "a:fix-check:dispatch_record"),
+    ("stop", "d:fix-check:stop_unconfirmed"),
+    ("review_dir", "a:fix-check:review_dir"),
+    ("checkout_audit", "d:fix-check:checkout_audit"),
+    ("outside_changes", "d:fix-check:checkout_audit"),
+    ("review_changes", "d:fix-check:review_changes"),
+    ("symlink", "a:fix-check:symlink"),
+    ("publishing", "a:fix-check:publishing_interrupted"),
+)
+
+
+def batch_signature(errors: Sequence[Mapping[str, Any]], state: str) -> str:
+    if state == "self":
+        return "a:fix-check:self"
+    if state == "invalid_result" and any(entry["check"] == "payload_check" for entry in errors):
+        return "d:fix-check:payload_check"
+    return f"d:fix-check:{state}"
+
+
+def refuse(
+    errors: list[dict[str, Any]],
+    *,
+    code: int = 1,
+    state: str = "failed",
+    corrections: list[dict[str, Any]] | None = None,
+) -> AcceptError:
+    checks = {entry["check"] for entry in errors}
+    recovery = next((signature for check, signature in RECOVERY_CHECKS if check in checks), None)
+    signature = recovery or (
+        batch_signature(errors, state) if "batch" in checks else f"d:fix-check:{errors[0]['check']}"
+    )
+    return AcceptError(
+        errors[0]["message"],
+        code,
+        errors=errors,
+        corrections=corrections,
+        scope="recovery_required" if recovery else "operation",
+        signature=signature,
+    )
+
+
+def absolute_path(value: object) -> Path | None:
+    return Path(value) if isinstance(value, str) and "\0" not in value and Path(value).is_absolute() else None
+
+
+def origin_path(saved: Mapping[str, Any]) -> Path | None:
+    chain = as_object(saved.get("chain"))
+    if chain is None:
+        return None
+    return absolute_path(chain.get("origin_dir", chain.get("origin")))
+
+
+def reservations(origin: Path) -> list[Path]:
+    return sorted(
+        origin.glob("retry-*.reservation"),
+        key=lambda path: (
+            int(match[1]) if (match := re.fullmatch(r"retry-([0-9]+)\.reservation", path.name)) else 0,
+            path.name,
+        ),
+    )
+
+
+def retry_history(saved: Mapping[str, Any]) -> list[dict[str, Any]]:
+    origin = origin_path(saved)
+    if origin is None:
+        return []
+
+    def event(path: Path | None, means: str) -> dict[str, Any]:
+        record = (read_object(path / "accept.json") or {}) if path is not None else {}
+        return {
+            "signature": record.get("signature"),
+            "means": means,
+            "result": record.get("status", "記録なし"),
+            "at": record.get("at"),
+        }
+
+    return [
+        event(origin, "dispatch"),
+        *(event(reservation_output(slot), "--retry-of") for slot in reservations(origin)),
+    ]
+
+
+def operation(command: str, when: str, effect: str) -> dict[str, str]:
+    return {"operation": command, "when": when, "effect": effect}
+
+
+RETRY_CONDITIONS = {
+    "review_dir": "保存先を用意し直した後",
+    "checkout_audit": "登録と所有者を確かめ、所有者が監査できる状態に戻した後",
+    "review_changes": (
+        "変化したパスを保全し、出所を確かめ、この run の結果として使わないと決めた後（保存先へ書かないよう依頼する）"
+    ),
+    "symlink": "リンクの出所と置き換えの権限を確かめ、同じパスに実ディレクトリを戻した後",
+    "awaiting_authentication": "人の認証が済んだ後",
+    "awaiting_approval": "人の承認が済んだ後",
+    "unsupported": "設定と割り当てを確かめ、その中に対応済みの経路がある場合",
+    "interrupted": "中断した主体を確かめ、利用者の中止ではない場合",
+}
+
+
+def retry_operation(parent: Path, when: str) -> dict[str, str]:
+    return operation(f"dispatch.py --retry-of {shlex.quote(str(parent))}", when, "原因を伝えて割り当て内で再依頼する")
+
+
+def reservation_output(slot: Path) -> Path | None:
+    return absolute_path((read_object(slot) or {}).get("output_dir"))
+
+
+def reservation_for_output(run_dir: Path) -> tuple[Path, list[Path], int] | None:
+    for candidate in (run_dir.parent, *sorted(run_dir.parent.iterdir())):
+        if candidate == run_dir or candidate.is_symlink() or not candidate.is_dir():
+            continue
+        slots = reservations(candidate)
+        for index, slot in enumerate(slots):
+            if reservation_output(slot) == run_dir:
+                return candidate, slots, index
+    return None
+
+
+def unreadable_record_operations(run_dir: Path) -> list[dict[str, str]]:
+    if found := reservation_for_output(run_dir):
+        origin, slots, index = found
+        parent = origin if index == 0 else reservation_output(slots[index - 1])
+        if parent is None or index != len(slots) - 1 or len(slots) >= 2:
+            return []
+        return [
+            retry_operation(parent, "記録の無い回の停止を liveness.check_stopped で確かめた後（予約の回数を引き継ぐ）")
+        ]
+    return [
+        operation(
+            "dispatch.py",
+            "liveness.check_stopped で停止を確かめ、同じ依頼の起点が無い場合",
+            "元の request で新規 dispatch する",
+        )
+    ]
+
+
+def next_operations(saved: Mapping[str, Any] | None, run_dir: Path, cause: str) -> list[dict[str, str]]:
+    cause = cause.rsplit(":", 1)[-1]
+    if cause == "stop_unconfirmed":
+        return []
+    if cause == "publishing_interrupted":
+        return [
+            operation(
+                f"dispatch.py accept --run-dir {shlex.quote(str(run_dir))}",
+                "予定と観測を保全して変化の出所を確かめ、戻してよい変化だけを戻した後",
+                "中断した保存を照合する",
+            )
+        ]
+    if cause == "self":
+        return [operation("review-verify の prompt", "司令塔が確認を担当する場合", "accept を使わずに確認する")]
+    run_dir = run_dir.absolute()
+    if run_dir.name == "fix-check-receipt":
+        return [loop_operation()]
+    if saved is None:
+        try:
+            return unreadable_record_operations(run_dir)
+        except OSError:
+            return []
+    origin = origin_path(saved)
+    if origin is None or saved.get("launcher") != "dispatch":
+        return [
+            operation(
+                ".agents/recoverable-failures.md の判定手順",
+                "別の正規の手段が残っている場合",
+                "旧記録で可能な手段を評価する",
+            )
+        ]
+    slots = reservations(origin)
+    latest = reservation_output(slots[-1]) if slots else origin
+    if len(slots) >= 2 or latest != run_dir:
+        return []
+    return [retry_operation(run_dir, RETRY_CONDITIONS.get(cause, "失敗の原因を確かめ、再依頼で是正できる場合"))]
+
+
+def loop_operation() -> dict[str, str]:
+    return operation(
+        "review-fix-planning の受け取り手順", "ループの受け取り先の場合", "同じ枠を再起動せず、既存の手順で扱う"
+    )
 
 
 def collect_accepted(review_dir: Path, files: list[Path], verifier: Mapping[str, Any]) -> None:
@@ -530,64 +1075,375 @@ def collect_accepted(review_dir: Path, files: list[Path], verifier: Mapping[str,
         return
 
 
+def check_dispatch_record(saved: Mapping[str, Any]) -> tuple[dict[str, Any], FixInput]:
+    errors = [
+        issue("dispatch_record", key, f"dispatch.json lacks {key}")
+        for key in ("batch", "request", "verifier", "review_snapshot")
+        if key not in saved
+    ]
+    batch = as_object(saved.get("batch"))
+    if "batch" in saved and batch is None:
+        errors.append(issue("dispatch_record", "batch", "dispatch.json batch must be an object"))
+    observed = saved.get("verifier")
+    if (
+        "verifier" in saved
+        and as_object(observed) is None
+        and (observed is not None or (batch is not None and batch.get("state") == "success"))
+    ):
+        errors.append(issue("dispatch_record", "verifier", "dispatch.json lacks an observed verifier object"))
+    data = None
+    if "request" in saved:
+        try:
+            data = FixInput.model_validate(saved["request"])
+        except ValidationError as error:
+            for item in error.errors():
+                where = ".".join(["request", *(str(part) for part in item["loc"])])
+                errors.append(
+                    issue("dispatch_record", where, f"invalid dispatch request field: {where} ({item['msg']})")
+                )
+    if errors:
+        raise refuse(errors, code=2)
+    assert batch is not None and data is not None
+    return batch, data
+
+
+def check_review_dir(review_dir: Path, snapshot: object) -> dict[str, str]:
+    errors: list[dict[str, Any]] = []
+    if not review_dir.is_symlink() and not review_dir.is_dir():
+        errors.append(issue("review_dir", "request.review_dir", "review_dir does not exist"))
+    before = as_object(snapshot)
+    if before is None or any(not isinstance(value, str) for value in before.values()):
+        errors.append(issue("review_dir", "review_snapshot", "dispatch.json has an invalid review_snapshot"))
+    if errors:
+        raise refuse(errors, code=2)
+    return cast(dict[str, str], before)
+
+
+def run_issues(saved: Mapping[str, Any], batch: Mapping[str, Any], review_dir: Path) -> list[dict[str, Any]]:
+    errors = check_batch(saved, batch)
+    for where, path in (("review_dir", review_dir), ("verified", review_dir / "verified")):
+        if path.is_symlink():
+            errors.append(issue("symlink", where, f"{where} must not be a symlink"))
+    return errors
+
+
+def json_bytes(value: object) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def replace_bytes(path: Path, contents: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".accept-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(contents)
+            stream.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def publishing_failure(message: str, *, corrections: list[dict[str, Any]] | None = None) -> AcceptError:
+    return refuse([issue("publishing", "accept.json", message)], corrections=corrections)
+
+
+def snapshot_digest(entry: str | None) -> str | None:
+    if entry is None:
+        return None
+    mode, sep, digest = entry.partition(":")
+    return digest if sep and mode.isdecimal() and stat.S_ISREG(int(mode)) else None
+
+
+def reconcile_publication(
+    review_dir: Path, before: dict[str, str], paths: Mapping[str, Path], journal: Mapping[str, Any]
+) -> set[str]:
+    """予定と一致するファイルだけを、保存済みとして扱う。"""
+    planned = as_object(journal.get("files"))
+    if planned is None or planned.keys() != paths.keys() or not isinstance(journal.get("corrections"), list):
+        raise publishing_failure("accept.json does not describe both planned files")
+    try:
+        after = snapshot_review(review_dir)
+    except OSError:
+        raise publishing_failure("review snapshot unavailable while reconciling publication") from None
+    changed = {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+    if "verified" not in before and (entry := after.get("verified", "")).isdecimal() and stat.S_ISDIR(int(entry)):
+        changed.discard("verified")
+    installed: set[str] = set()
+    errors: list[dict[str, Any]] = []
+    for name, path in paths.items():
+        plan = as_object(planned[name]) or {}
+        digest = plan.get("sha256")
+        relative = str(path.relative_to(review_dir))
+        if plan.get("path") != str(path) or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            errors.append(issue("publishing", relative, f"invalid publication plan for {relative}"))
+            continue
+        actual = snapshot_digest(after.get(relative))
+        if actual == digest:
+            installed.add(name)
+            changed.discard(relative)
+        elif relative in changed:
+            errors.append(
+                issue(
+                    "publishing",
+                    relative,
+                    f"publication hash does not match for {relative}",
+                    expected=digest,
+                    actual=actual,
+                )
+            )
+            changed.discard(relative)
+    for path in sorted(changed):
+        errors.append(issue("publishing", path, f"unexpected change during publication: {path}"))
+    if errors:
+        raise refuse(errors)
+    return installed
+
+
+def publish(
+    record: Path,
+    saved: Mapping[str, Any],
+    batch: Mapping[str, Any],
+    data: FixInput,
+    before: dict[str, str],
+    journal: dict[str, Any] | None,
+) -> dict[str, Any]:
+    review_dir = Path(data.review_dir)
+    verified_dir = review_dir / "verified"
+    paths = {
+        "statement_candidates": verified_dir / f"{data.to[:12]}.statement-candidates.json",
+        "fix_check": verified_dir / f"{data.to[:12]}.fix-check.json",
+    }
+    installed: set[str] = reconcile_publication(review_dir, before, paths, journal) if journal is not None else set()
+    observed = cast(dict[str, Any], saved["verifier"])
+    corrections: list[dict[str, Any]] = []
+    contents: dict[str, bytes] = {}
+    if installed != paths.keys():
+        try:
+            corrected, corrections, errors = inspect_payload(
+                load_review_findings(), data, final_payload(batch), observed, as_object(saved.get("verified")) or {}
+            )
+        except OSError:
+            if journal is not None:
+                raise publishing_failure("the planned files cannot be rebuilt from dispatch.json") from None
+            raise refuse([issue("inventory", "", "payload checks could not run")]) from None
+        if errors:
+            if journal is not None:
+                errors.insert(
+                    0, issue("publishing", "accept.json", "the planned files cannot be rebuilt from dispatch.json")
+                )
+            raise refuse(errors, corrections=corrections)
+        assert corrected is not None
+        contents = {
+            "statement_candidates": json_bytes(corrected["inventory"]),
+            "fix_check": json_bytes(corrected["verified"]),
+        }
+        manifest = {
+            name: {"path": str(path), "sha256": hashlib.sha256(contents[name]).hexdigest()}
+            for name, path in paths.items()
+        }
+        if journal is not None and journal["files"] != manifest:
+            errors = [
+                issue(
+                    "publishing",
+                    item["path"],
+                    "rebuilt publication hash does not match the plan",
+                    expected=journal["files"][name]["sha256"],
+                    actual=item["sha256"],
+                )
+                for name, item in manifest.items()
+                if journal["files"][name]["sha256"] != item["sha256"]
+            ]
+            raise refuse(errors) if errors else publishing_failure("rebuilt publication plan does not match")
+        if journal is None:
+            journal = {
+                "status": "publishing",
+                "at": datetime.now(UTC).isoformat(),
+                "files": manifest,
+                "corrections": corrections,
+                "reason": None,
+                "signature": None,
+                "rejection": None,
+            }
+            try:
+                replace_bytes(record, json_bytes(journal))
+            except OSError:
+                raise publishing_failure(
+                    "accept.json cannot record the plan; no files were published", corrections=corrections
+                ) from None
+    assert journal is not None
+    try:
+        if installed != paths.keys():
+            verified_dir.mkdir(exist_ok=True)
+            # sidecar を先に置き、fix-check が候補ファイルを欠いた状態で見えないようにする。
+            for name, path in paths.items():
+                if name not in installed:
+                    replace_bytes(path, contents[name])
+            if reconcile_publication(review_dir, before, paths, journal) != paths.keys():
+                raise publishing_failure("the published files do not both match accept.json")
+        replace_bytes(record, json_bytes({**journal, "status": "accepted", "at": datetime.now(UTC).isoformat()}))
+    except OSError:
+        raise publishing_failure("publication could not be completed; see accept.json and the planned files") from None
+    collect_accepted(review_dir, list(paths.values()), observed)
+    return {
+        "status": "accepted",
+        **{name: str(path) for name, path in paths.items()},
+        "corrections": journal["corrections"],
+        "record": str(record),
+    }
+
+
+def rejection_target(saved: Mapping[str, Any], dispatch_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    batch = as_object(saved.get("batch")) or {}
+    request = as_object(saved.get("request")) or {}
+    target: dict[str, Any] = {"kind": "fix_check_result", "path": str(dispatch_path), "revision": request.get("to")}
+    preserved: list[dict[str, Any]] = []
+    if isinstance(batch.get("run_id"), str):
+        target["run_id"] = batch["run_id"]
+    for i, raw in enumerate(as_items(batch.get("results"))):
+        result = as_object(raw) or {}
+        if i == 0:
+            for key, source in (("request_id", "request_id"), ("agent_id", "actual_agent")):
+                if isinstance(result.get(source), str):
+                    target[key] = result[source]
+        for item in as_items(result.get("attempts")):
+            attempt = as_object(item) or {}
+            for key in ("request_path", "stdout_path", "work_dir"):
+                if isinstance(attempt.get(key), str):
+                    preserved.append({"kind": key, "path": attempt[key]})
+    return target, preserved
+
+
+def diagnostic_line(message: str) -> str:
+    return message.replace("\r", r"\r").replace("\n", r"\n")
+
+
+def rejection_result(
+    error: AcceptError,
+    saved: Mapping[str, Any] | None,
+    run_dir: Path,
+    digest: str | None,
+    changes: list[str],
+    journal: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    dispatch_path = run_dir / "dispatch.json"
+    record = run_dir / "accept.json"
+    target, preserved = rejection_target(saved or {}, dispatch_path)
+    if digest is not None:
+        preserved.insert(0, {"kind": "dispatch_record", "path": str(dispatch_path), "sha256": digest})
+    preserved.extend({"kind": "review_change", "path": path} for path in changes)
+    chain_record = saved or {}
+    origin = origin_path(chain_record)
+    if saved is None:
+        try:
+            if found := reservation_for_output(run_dir):
+                origin = found[0]
+                chain_record = {"chain": {"origin_dir": str(origin)}}
+        except OSError:
+            pass
+    if origin is not None:
+        preserved.extend({"kind": "retry_reservation", "path": str(path)} for path in reservations(origin))
+    signature = error.signature or "d:fix-check:failed"
+    constraints = [signature]
+    for check, cause in RECOVERY_CHECKS:
+        if any(entry["check"] == check for entry in error.errors) and cause not in constraints:
+            constraints.append(cause)
+    if any(entry["check"] == "batch" for entry in error.errors):
+        cause = batch_signature(error.errors, last_state(as_object((saved or {}).get("batch")) or {}))
+        if cause not in constraints:
+            constraints.append(cause)
+    operations: list[dict[str, str]] = []
+    for cause in constraints:
+        for op in next_operations(saved, run_dir, cause):
+            if op not in operations:
+                operations.append(op)
+    corrections = error.corrections
+    if journal is not None:
+        preserved.append({"kind": "accept_record", "path": str(record)})
+        for item in (as_object(journal.get("files")) or {}).values():
+            if (plan := as_object(item)) is not None and isinstance(plan.get("path"), str):
+                preserved.append({"kind": "planned_file", "path": plan["path"], "sha256": plan.get("sha256")})
+        if not corrections:
+            corrections = as_items(journal.get("corrections"))
+    return {
+        "status": "rejected",
+        "reason": diagnostic_line(str(error)),
+        "signature": signature,
+        "corrections": corrections,
+        "record": str(record),
+        "rejection": {
+            "scope": error.scope,
+            "target": target,
+            "preserved": preserved,
+            "errors": error.errors,
+            "next_operations": operations,
+            "history": retry_history(chain_record),
+        },
+    }
+
+
+def accept_result(run_dir: Path) -> dict[str, Any]:
+    """段階ごとに検査し、結果を記録してから保存する。"""
+    run_dir = run_dir.absolute()
+    record = run_dir / "accept.json"
+    previous = read_object(record)
+    journal = previous if previous is not None and previous.get("status") == "publishing" else None
+    unreadable_record = previous is None and (record.exists() or record.is_symlink())
+    saved: dict[str, Any] | None = None
+    digest: str | None = None
+    changes: list[str] = []
+    try:
+        try:
+            raw = (run_dir / "dispatch.json").read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            saved = as_object(json.loads(raw))
+        except OSError, ValueError:
+            raise refuse([issue("dispatch_record", "dispatch.json", "dispatch.json cannot be read")], code=2) from None
+        if saved is None:
+            raise refuse([issue("dispatch_record", "dispatch.json", "dispatch.json is not an object")], code=2)
+        batch, data = check_dispatch_record(saved)
+        if stop_errors := check_stop(batch):
+            raise refuse(stop_errors)
+        review_dir = Path(data.review_dir)
+        before = check_review_dir(review_dir, saved["review_snapshot"])
+        errors = run_issues(saved, batch, review_dir)
+        if journal is None and not any(
+            entry["location"] == "review_dir" and entry["check"] == "symlink" for entry in errors
+        ):
+            changes = review_changes(review_dir, before)
+            if changes:
+                errors.append(
+                    issue(
+                        "review_changes",
+                        "review_dir",
+                        "review_dir changed; do not treat these paths as previously accepted results: "
+                        + json.dumps(changes, ensure_ascii=True),
+                    )
+                )
+        if errors:
+            raise refuse(errors, state=last_state(batch))
+        if unreadable_record:
+            raise publishing_failure("accept.json cannot be read; prior publication cannot be verified")
+        return publish(record, saved, batch, data, before, journal)
+    except AcceptError as error:
+        # publish が今回作成した publishing も、通常の拒否で上書きしない。
+        current = read_object(record)
+        if current is not None and current.get("status") == "publishing":
+            journal = current
+        result = rejection_result(error, saved, run_dir, digest, changes, journal)
+        if unreadable_record:
+            result["record"] = None
+        elif journal is None:
+            try:
+                replace_bytes(record, json_bytes({**result, "at": datetime.now(UTC).isoformat()}))
+            except OSError:
+                result["record"] = None
+        error.result = result
+        raise
+
+
 def accept(run_dir: Path) -> dict[str, str]:
     """外部担当の結果を検査し、通ったものだけ ``<review_dir>/verified/`` へ保存する。"""
-    saved = read_dispatch(run_dir)
-    try:
-        batch = cast(Mapping[str, Any], saved["batch"])
-        data = FixInput.model_validate(saved["request"])
-        observed = saved["verifier"]
-        before = saved["review_snapshot"]
-    except KeyError, ValidationError:
-        raise AcceptError("dispatch.json lacks batch, request, verifier or review_snapshot", 2) from None
-    check_batch(batch)
-    review_dir = Path(data.review_dir)
-    if not review_dir.is_dir():
-        raise AcceptError("review_dir does not exist", 2)
-    if not isinstance(before, dict) or any(
-        not isinstance(key, str) or not isinstance(value, str)
-        for key, value in cast(dict[object, object], before).items()
-    ):
-        raise AcceptError("dispatch.json has an invalid review_snapshot", 2)
-    changes = review_changes(review_dir, cast(dict[str, str], before))
-    if changes:
-        raise AcceptError(
-            "review_dir changed; do not treat these paths as previously accepted results: "
-            + json.dumps(changes, ensure_ascii=True)
-        )
-    try:
-        check_review_directories(review_dir)
-    except ValueError:
-        raise AcceptError("review_dir and verified must not be symlinks") from None
-    payload = final_payload(batch)
-    findings = load_review_findings()
-    inventory = cast(dict[str, Any], payload["inventory"])
-    check_inventory(findings, data, inventory)
-    document = cast(dict[str, Any], payload["verified"])
-    document["verifier"] = observed
-    stem = data.to[:12]
-    verified_dir = review_dir / "verified"
-    verified_dir.mkdir(exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=".accept-", dir=verified_dir))
-    try:
-        sidecar = work / f"{stem}.statement-candidates.json"
-        target = work / f"{stem}.fix-check.json"
-        sidecar.write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        target.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        try:
-            checked = findings.validate_document(document)
-            if checked.get("mode") != "fix_check":
-                raise AcceptError("verified is not a fix_check document")
-            findings.check_statement_judgments(checked, cast(dict[str, Any], json.loads(sidecar.read_text("utf-8"))))
-        except findings.FindingsError as error:
-            raise AcceptError(f"validate failed: {error.problems[0]} (+{len(error.problems) - 1} more)") from None
-        # sidecar を先に置き、fix-check が候補ファイルを欠いた状態で見えないようにする。
-        os.replace(sidecar, verified_dir / sidecar.name)
-        os.replace(target, verified_dir / target.name)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    collect_accepted(review_dir, [verified_dir / sidecar.name, verified_dir / target.name], observed)
-    return {"statement_candidates": str(verified_dir / sidecar.name), "fix_check": str(verified_dir / target.name)}
+    result = accept_result(run_dir)
+    return {name: result[name] for name in ("statement_candidates", "fix_check")}
 
 
 def main(argv: list[str] | None = None, *, adapter_loader: Callable[[str], Adapter] = load_adapter) -> int:
@@ -596,9 +1452,12 @@ def main(argv: list[str] | None = None, *, adapter_loader: Callable[[str], Adapt
         accepting = argparse.ArgumentParser(prog="dispatch.py accept", description=accept.__doc__)
         accepting.add_argument("--run-dir", required=True, type=Path)
         try:
-            saved = accept(accepting.parse_args(arguments[1:]).run_dir)
+            saved = accept_result(accepting.parse_args(arguments[1:]).run_dir)
         except AcceptError as error:
-            print(f"fix-check accept: not accepted: {error}", file=sys.stderr)
+            assert error.result is not None
+            print(json.dumps(error.result, ensure_ascii=False))
+            for entry in error.errors:
+                print(f"fix-check accept: not accepted: {diagnostic_line(entry['message'])}", file=sys.stderr)
             return error.code
         print(json.dumps(saved, ensure_ascii=False))
         return 0
