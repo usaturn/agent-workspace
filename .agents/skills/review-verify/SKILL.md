@@ -164,27 +164,64 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$TOPLEVEL/tools/agent_runner/w
 
 `SKILL_DIR` はこのスキル本体の絶対パス。request は入口の 7 項目を持つ JSON、NEW_RUN_DIR は既存でない一意の保存先（親 main root の agent_tmp.py で作ったセッション領域の子）。設定の優先順位は既存ランナーと同じく雛形 < `--assign` で、必要なら `--template`、担当だけ上書きする場合は `--assign <agent_id|self>`。書き込み役・複数一次担当・不完全入力は拒否する。runtime が `codex` の担当（一次担当・fallback）も、出力先を作る前に終了コード 2 で拒否する。codex は read-only の sandbox で起動し、uv と一時ディレクトリに書けず helper を起動できない（`scripts/dispatch.py` の `READ_ONLY_SANDBOX_RUNTIMES`、#731）。
 
-dispatch の終了コードは次のとおり。出力の JSON 行は `state`・`artifact_dir`・`outside_changes`・`unprotected_changes`・`checkout_audit`・`review_changes`。`outside_changes` は識別した対象（request の `repository` の checkout）以外の監査できない登録。`unprotected_changes` は非 blocking な観測で、対象とそれ以外の checkout の内容の変化・回収（多くはほかのセッションの worktree）と、対象自身の監査の失敗を含み、終了コードにも受け取りにも影響しない（`tools/agent_runner/interfaces.rst`）。起動前に `review_dir` の全エントリの種類・権限・内容ハッシュを固定し、停止確認後に照合する。Gitignored・対象 repository 外の保存先も検査する。リンクはリンク先の文字列のハッシュだけを記録し、参照先は走査しない。保存入口の `review_dir` 本体・`verified` のリンクは起動前に拒否する。
+dispatch の終了コードは次のとおり。起動結果の JSON 行は `state`・`artifact_dir`・`outside_changes`・`unprotected_changes`・`checkout_audit`・`review_changes`。`outside_changes` は識別した対象（request の `repository` の checkout）以外の監査できない登録。`unprotected_changes` は非 blocking な観測で、対象とそれ以外の checkout の内容の変化・回収（多くはほかのセッションの worktree）と、対象自身の監査の失敗を含み、終了コードにも受け取りにも影響しない（`tools/agent_runner/interfaces.rst`）。起動前に `review_dir` の全エントリの種類・権限・内容ハッシュを固定し、停止確認後に照合する。Gitignored・対象 repository 外の保存先も検査する。リンクはリンク先の文字列のハッシュだけを記録し、参照先は走査しない。保存入口の `review_dir` 本体・`verified` のリンクは起動前に拒否する。
 
-- 0: `self`、または `success` で `outside_changes` と `review_changes` が空。
-- 1: 失敗・停止未確認、または `outside_changes` / `review_changes` がある（`success` でも 1）。停止未確認では保存先を読み直さず `review_changes` は null、監査不能も無変更とはしない。
-- 2: 設定・入力の誤り。stderr に、秘密を含まない分類（設定・runner のカテゴリ、request の誤った欄名、入力の誤りの種類）を出す。
+- 0: `self` または `success` で、`outside_changes` と `review_changes` が空。
+- 1: 失敗・停止未確認、または `outside_changes` / `review_changes` がある（`success` でも 1）。停止未確認では保存先を読み直さず `review_changes` は null、監査不能も無変更とはしない。起動前に checkout の監査が通らなかった場合は `artifact_dir` ではなく `state: "failed"`・`category: "environment"`・`checkout_audit` が返る。登録の所有者を確かめ、監査できる状態に戻してから起動する。
+- 2: stderr の分類を読み、起動や予約の有無を確かめてから直す。司令塔が誤った設定・引数・request・出力先を渡したなら、元の指定どおりに直して再実行する。たとえば `repository` は `to` が HEAD の修正用 worktree を指し、保存入口はリンクでないことを確かめる。利用者が指定した担当が拒否された場合は、設定と対応状況を照合し、別の担当・モデルや `self` に読み替えない。対応する経路がなければ [復旧と停止の判定手順](../../recoverable-failures.md)に従う。再依頼の拒否は下の「原因を伝えた再依頼」を参照する。
 
-`dispatch.json` の欄は、`batch`（runner の結果）・`request`（検証済みの入口）・`verified`（入力の確認済みの一覧）・`skill`（`path` と `sha256`）・`verifier`（`success` のときの実測値、ほかは null）・`time_limits`・`review_snapshot`（起動前の保存先の相対パスと観測値。内容そのものは保存しない）・`review_changes`（変更パス、停止未確認なら null）・`prompt`（`self` のときだけ）。
+`dispatch.json` には `batch`（runner の結果）・`request`（検証済みの入口）・`verified`（入力の確認済みの一覧）・`skill`（`path` と `sha256`）・`verifier`（`success` のときの実測値、ほかは null）・`time_limits`・`review_snapshot`（起動前の保存先の相対パスと観測値）・`review_changes`（変更パス、停止未確認なら null）が残る。単独の dispatch では `launcher: "dispatch"`、`chain`（`origin`・`origin_id`・`retry_of`・`retry_number`・`reservation`）、`fix_check_assignment`（実効の担当・fallback・担当の定義・期限）、`request_sha256` で再依頼の照合ができる。
 
-- `self`: 外部を起動しない。`dispatch.json` の完全入力と prompt に従い司令塔が下の確認を実行する。未実施の確認を合格としない。司令塔が自分で実行したことは、一覧の該当する `basis` と要約に書く。
-- 外部: 同期終了した結果を、次の helper で検査して保存する。`$RUN_DIR` は dispatch が出力した JSON 行の `artifact_dir`（`dispatch.json` のあるディレクトリ）。失敗を暗黙に self へ置き換えない。runner の success は応答の回収成功だけで、payload の中身の正しさは保証しない。外部担当は呼び出し側の保存先に書かない。
+`fallback` があるときだけ事前検査 `payload_check` を使う。`verifier` を除き、`accept` と同じ補正・検査を行い、payload の問題で拒否すれば runner は割り当て内の次の担当へ進める。ローカルの Git などの問題は拒否せず `accept` に判断を任せる。`dispatch.json` の `payload_check` は有効かどうか、`payload_checks` は呼ばれた順の `accepted`・`deferred`・`problem_count`・`checks`（問題のあった検査名）だけを記録する。秘密を消す前の callback の値・補正・診断文は残さない。`invalid_result` の `rejected_attempts` は、停止と秘匿・帰属を確認できた記録から読み直した結果と診断、または `unavailable` を持つ。batch が失敗したとき、`accept` はその最後の記録から `payload_check` の問題を返す。読み直せなければ、件数・検査名などの集計と読み直せない理由を `payload_check` の問題 1 件にまとめる。
 
-  ```bash
-  uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py" accept --run-dir "$RUN_DIR"
-  ```
+`self` は外部を起動せず、`accept` も使わない。司令塔が `dispatch.json` の入力と `prompt`（`self` のときだけ）に従って確認し、`review_findings.py validate` に通してから保存する。検査の問題は全件読み、下の補正対象だけなら下書きで直してよい（補正の記録は不要）。それ以外は判定を検査に合わせるのではなく、該当する確認をやり直して一覧を書き直す。未実施を合格とせず、実施した確認・やり直しは該当する `basis` と要約に書く。回数は [復旧と停止の規則の「上限」](../../recoverable-failures.md#上限)に従う。
 
-  - 終了コード 0: 受け取った。保存した 2 つのパス（`statement_candidates` と `fix_check`）を JSON で 1 行出力する。要約の `.fix-check.md` は helper が書かないので、呼び出し側が受け取った一覧から書く。
-  - 終了コード 1: 受け取らない。helper は正式な成果物を追加保存せず、理由を stderr に 1 行出す。保存先が起動前と違う場合は、不正な payload でも、その検査より先に拒否し、変更した相対パスをエスケープして列挙する。外部担当や他セッションが書いたファイルは自動削除・復元しない。列挙されたファイルを以前の成功した保存とは見なさず、この run の結果として使用しない。これは観測と受け取りの検査であり sandbox や変更の復元を保証しない。
-  - 終了コード 2: `dispatch.json` が読めない、またはレビューディレクトリが無い。
-  - 受け取らない条件: 結果が `success` でない（`self` を含む。self は司令塔が自分で確認して validate する）、どれかの attempt の `stop_confirmed` が真でない、開始前から登録されていた checkout が監査できず、識別した対象以外である（`outside_changes`・`checkout_audit`。`unprotected_changes` は理由にしない）、保存先が起動前と異なる（dispatch 後の変更も再検査）・監査できない・保存入口がリンク、最後の payload が `verified` と `inventory` の 2 つの object だけでない、`inventory` が道具の出力と合わない、`inventory.fix_ids` が request の `fix_ids` と違う、validate に通らない。
-  - `inventory` は、道具（`statement-candidates`）の出力をそのまま含み、担当が見つけた語・候補を後ろに足しただけのものだけを受け取る。道具の候補・変更ファイル・主張を消したり書き換えたりしたものは受け取らない。
-- 外部の `verifier` は `dispatch.json` の同名フィールド（実担当の model/runtime/provenance）で全体を置き換える。helper が runner の identity の null を unknown、skill_versions を skills(path/sha256)へ変換し、run_id/request_id/actual_agent は BatchResult/Result から、runtime は actual_agent の設定から得る。requested model/provider/effort を actual にコピーしない。実測 skill_versions の `sha256:` 接頭辞は除去し、skill 名だけのキーからパスを推測せず unknown にする。不明パスに異なる hash が複数ある場合は 1 つを選ばず、v2 の unknown 行にまとめる。元の名前と値は BatchResult に全件保持する。inline で渡したこのスキルの内容は input の skill(path/sha256)で特定し、ネイティブの discovery を観測したとは書かない。self は司令塔の実観測値を使い、未観測は unknown。timing には開始/終了/秒数と waiting_seconds（未計測は null）、accuracy.verify_seconds には実測値を記録する。入力レビュアーの provenance は inputs と accuracy で同じ観測値を使う。
+### 外部の結果の受け取り
+
+外部担当は呼び出し側の保存先に書かない。同期終了したら、dispatch が 1 でも `artifact_dir` が返っていれば、そこを `$RUN_DIR` として次の helper で診断する。runner の `success` は応答の回収成功であり、受け取り成功ではない。失敗を暗黙に `self` に置き換えない。
+
+```bash
+uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py" accept --run-dir "$RUN_DIR"
+```
+
+`accept` は記録 → 試行の停止 → 保存先の有無と `review_snapshot` の形式 → run の状態・監査・保存先の変化やリンク → 補正後の payload の順に検査する。各段階の問題をまとめて返し、前段が通らなければ後段へ進まない。停止未確認なら保存先を読み直さない。payload は入力の PR（入力の `pr` が object の場合）、Fix、`inventory` と道具の出力、両文書の形式、候補と判定の対応を照合する。`inventory` は道具の出力を消したり書き換えたりせず、担当が見つけた語・候補だけを後ろに足す。
+
+- 0: 受け取った。標準出力の JSON 1 行に `status: "accepted"`、保存した `statement_candidates` と `fix_check` のパス、`corrections`、`record` がある。
+- 1: 受け取らない。2: `dispatch.json` が読めないか内容が不正、または `review_dir` が無いか `review_snapshot` の形式が不正。どちらも標準出力の JSON 1 行に `status: "rejected"`、最初の問題の `reason`、`signature`、`rejection`、`corrections`、`record` がある。stderr は問題ごとに `fix-check accept: not accepted: <message>` を 1 行出す。改行を含む診断は `rejection.errors` で読む。
+
+`rejection` は `scope`（その操作の拒否 `operation`／復旧が要る `recovery_required`）、`target`（`kind: "fix_check_result"`、`dispatch.json` の `path`、`revision`、分かれば `run_id`・`request_id`・`agent_id`）、`errors`（`check`・`location`・`message`、比較値がある場合は `expected`・`actual`）、`preserved`（読み取れた `dispatch.json` と `sha256`、試行の記録・変化したパス・予約など）、`next_operations`（`operation`・`when`・`effect`）、`history`（起点からの `signature`・`means`・`result`・`at`）を持つ。`signature` は `<分類>:fix-check:<要点>` で、同じ失敗かどうかの判断に使う。
+
+`record` は `dispatch.json` の隣の `accept.json` を指す。拒否時は出力に `at` を足して記録する。書けないか先行する記録を読めなければ `record` は null になるので、標準出力を控える。保存前には `status: "publishing"`、`at`、`corrections` と、予定の 2 ファイルのパス・`sha256`（`files`）を記録し、両ファイルが予定と一致してから `accepted` に確定する。拒否で既存の `publishing`・`accepted` は上書きしない。`publishing` のままなら、ファイルがあっても受け取り済みとしない。同じ `accept` の再実行で照合し、予定外の変化がなく、予定のハッシュを再現できる場合だけ残りを保存して確定する。予定と実ファイルが合わない場合は保全し、下の判定手順に戻る。
+
+**補正する範囲。** runner が秘密を消した payload の写しだけを補正する。`verified`・`inventory` がともに object なら、payload と両文書の最上位の余分なキーを除く。`verified.kind`・`mode` の大小文字や区切りだけの違いと欠けた `schema`、対象版から決まる既存の候補ファイル名、実測 `verifier` を直す。`verified` の対象版の欄は、7 文字以上の短い SHA が Git で依頼の commit に一意に解決するか、欠けた欄に対して補正前の別の欄が依頼の完全 SHA と一致するときだけ直す。`fix_ids` の欠けは、もう一方の補正前の欄が依頼と同じ集合のときだけ補う。指摘では任意の `safety_path`・`cause_commit`・`first_present_head`・`late_detection` の `null`、`unverified` 以外の `missing_checks` の `null`・空白だけの文字列、`confirmed` 以外の `reproduction` の `null` を除く。
+
+**補正しない範囲。** `verdict`（表記の揺れも含む）、判定・検証結果とその根拠、中身のある `missing_checks`・`reproduction`、判定に必須の欄、指摘など文書内の未知のキー、`pr`・`base`、道具が作る `inventory` の値は書き換えない。別の対象・版を指す値や、依頼の値しか根拠がない版の欠けも直さない。`corrections` の各要素に `document`・`location`・`rule`・`original`・`corrected`（値と有無）・`basis` が残る。拒否時の補正は、補正済みの成果が保存されたことを意味しない。
+
+### 拒否の後の判断
+
+非 0 や `rejected` だけで作業を終えず、[復旧と停止の判定手順](../../recoverable-failures.md)に従う。`errors` の全件で原因を確認し、`preserved` と実体を照合する。`next_operations` が操作を提示しても、該当する `when` とほかの問題の条件をすべて満たしてから実行する。
+
+- **停止・記録:** 停止未確認なら、停止を確かめられるまで受け取り・再依頼・後片付けをしない。`dispatch.json` が欠けたら、同じ親ディレクトリにある起点の予約を確認する。予約にある回は `liveness.check_stopped` で停止を確認した後、その予約の親の `accept.json` が再依頼を提示していれば親から続ける。予約が無い場合は、停止と同じ依頼の起点が無いことを確認できたときだけ、元の request で新規 dispatch に戻る。
+- **保存先・監査:** 保存先の欠けは同じパスに用意し直す。変化したパスは保全して出所を確かめ、この run の成果にしない。保存入口がリンクなら、出所と置き換える権限を確認してから同じパスに実ディレクトリを戻す。監査や `outside_changes` の問題は、登録と所有者を確かめ、所有者が監査できる状態に戻してから再依頼を検討する。helper は他者の変更を削除・復元しない。
+- **保存の中断・ローカル検査の失敗:** `publishing` の予定と実ファイルを保全して出所を調べ、戻してよい変化だけを戻したら同じ `accept` へ戻る。`e:fix-check:payload_environment` も、ローカルの検査環境を復旧して同じ `accept` へ戻る。担当を起動し直さない。既に `accepted` の記録と実ファイルが合わず拒否されたら、成功とせず照合する。
+- **担当・payload:** 停止確認済みの担当の失敗や、補正しきれない payload は、原因を確かめて再依頼を検討する。認証・承認が実際に必要なら迂回しない。`unsupported` は割り当て内の対応済み経路があるかを確かめる。`interrupted` は中断した主体を確かめ、利用者が中止した作業は再開しない。
+- **ループ・旧記録:** ループの `fix-check-receipt` には `--retry-of` を使わず、[review-fix-planning の回数と受け取り](../review-fix-planning/references/execution.md#回数と受け取り)に戻る。同じ枠を再起動しない。再依頼に必要な起点の情報がない旧記録も `--retry-of` の対象外。
+
+再依頼が提示されないときも、記録を書き換えたり上限を越えたりせず、正規の手段がほかに残るかを判定する。人の操作が実際に要る、停止・所有・監査を確保できない、漏えいの疑いが残る、利用者の中止・禁止、無進捗で手段が尽きた、実際に予算を超えたなど、最終停止の条件に当たるときは根拠を残して終える。
+
+### 原因を伝えた再依頼
+
+単独の外部 run で、前の `accept.json` が `rejected` で `next_operations` に `--retry-of` があるときだけ、提示された前の `RUN_DIR` から続ける。起点の起動例と同じ wrapper を使い、`--request "$FIX_INPUT" --output-dir "$NEW_RUN_DIR"` を `--retry-of "$RUN_DIR" --output-dir "$NEW_RUN_DIR"` に替える。`$RUN_DIR` は提示された再依頼元を指す。`--request` は併用しない。**起点と同じ `--template`・`--assign` を付ける**（起点で省略したものは省略する）。割り当て・担当の定義・実効の期限・入力の確認済み一覧は変えない。
+
+新しい出力先は、起点の `RUN_DIR` と同じ親ディレクトリの直下にある未使用のパスにする。同じ依頼を `--request` で新たに始めて回数をリセットしない。helper が検出するのは同じ親に完成した `dispatch.json` がある場合だけで、実行中の起点や別の親の記録は検出しない。司令塔が同じ依頼の起動を管理する。再依頼は起点ごとに 2 回までで、予約した回は起動に失敗して記録が残らなくても数える。2 回目は、最初の再依頼で問題が減ったか原因が変わったと `history` と `errors` で確認できたときだけ使う。
+
+再依頼の依頼文には、前の帰属情報・`reason`・`accept.json` の `rejection.errors` の全件、求める形式、秘密を消した前の成果（添えられないときは記録の場所と理由）が入る。読み直せない場合の診断にある `payload_checks` の件数と検査名は、その `rejection.errors` 経由で入る。callback が受け取った秘密を消す前の値は入らない。戻った結果は新しい `RUN_DIR` に対する `accept` に戻す。
+
+再依頼が終了コード 2 なら、割り当ての照合エラーは起点と同じ `--template`・`--assign` とその設定内容を確認し、出力先のエラーは起点と同じ親の未使用のパスを指定する。確認済み一覧が違うなら、同じ入力で続けられるかを照合し、別の一覧を渡さない。元の記録や提示が無ければ拒否の診断へ戻る。最新でない場合は連鎖の最新の記録を読み、実行中なら待つ。予約が既にある、読めない、書きかけ、上限に達した、または停止を確認できない場合は、予約を消したり別の起点を作ったりして起動を重ねない。
+
+### 担当の実測情報
+
+外部の `verifier` は `dispatch.json` の同名フィールド（実担当の model/runtime/provenance）で全体を置き換える。helper が runner の identity の null を unknown、skill_versions を skills(path/sha256)へ変換し、run_id/request_id/actual_agent は BatchResult/Result から、runtime は actual_agent の設定から得る。requested model/provider/effort を actual にコピーしない。実測 skill_versions の `sha256:` 接頭辞は除去し、skill 名だけのキーからパスを推測せず unknown にする。不明パスに異なる hash が複数ある場合は 1 つを選ばず、v2 の unknown 行にまとめる。元の名前と値は BatchResult に全件保持する。inline で渡したこのスキルの内容は input の skill(path/sha256)で特定し、ネイティブの discovery を観測したとは書かない。self は司令塔の実観測値を使い、未観測は unknown。timing には開始/終了/秒数と waiting_seconds（未計測は null）、accuracy.verify_seconds には実測値を記録する。入力レビュアーの provenance は inputs と accuracy で同じ観測値を使う。
 
 ### 読み取り専用の対象
 
@@ -259,7 +296,7 @@ dispatch の終了コードは次のとおり。出力の JSON 行は `state`・
   - レビュアーごとに、候補の数、再現した数、再現しなかった数、確認できなかった数、見逃し（同じ HEAD をレビューしたほかのレビュアーが見つけて `confirmed` になった指摘のうち、このレビュアーが見つけなかったものの数。古いレビュアーは数えない）、そのレビュアーだけが見つけた確認済みの指摘（`unique`）
   - 探すのにかかった秒数（候補一覧の `timing.seconds`。無ければ null）と、確かめるのにかかった秒数
   - 遅れた発見は、指摘ごとの `late_detection` に書く
-- 要約の Markdown には、判定ごとの件数、`confirmed` の一覧（性質・位置・反した別の入力・不一致だった文書）、`unverified` と足りない確認、残った未確認範囲、所要時間を書く。採否は書かない。
+- 要約の Markdown には、判定ごとの件数、`confirmed` の一覧（性質・位置・反した別の入力・不一致だった文書）、`unverified` と足りない確認、残った未確認範囲、所要時間を書く。採否は書かない。外部の修正確認では、呼び出し側が受け取った一覧から `.fix-check.md` を書く。`corrections` があれば補正した欄と根拠も添える。
 
 ## 報告
 
