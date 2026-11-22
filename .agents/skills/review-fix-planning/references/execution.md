@@ -207,7 +207,8 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 - `next_operations` の `operation`・`when`・`effect` を確認し、条件を満たす操作だけを行う。候補が無い場合は、同じ入力を機械的に再実行せず、停止の原因と観測を報告する。
 - `evidence` の形や HEAD の写しが違うだけなら、元のログが記録の `reviewed_head` と終了コード 0 を示す場合だけ、そのログから実証ファイルを作り直す。ログが別の HEAD の検証なら、`reviewed_head` で正式検証を実行し直して実証を作る。実際に `exit_code` が 0 でない場合はファイルだけを作り直さない。一時的な環境の失敗なら同じ HEAD で正式検証を再実行し、コード・テストの失敗なら修正して新しい commit をレビューに回す。`exit_code` は書き換えない。
 - `record`・`body` は自分の記録・本文を直し、`review_records.py validate` を通す。`against_history` で今回の記録の欄に問題があるなら `fold` で最新の履歴を読み直して記録を作り、`validate --comments-file` で照合する。ほかのエージェントの記録・番号の大きいサイクルを指すなら上書きせず止まる（条件 3）。`history` は壊れた過去の記録を保全して利用者に修復・削除を求め、`duplicate_round` は重複するコメント ID を示して止まる。`finalize.py` や `upsert_pr_comment.py` に除外する ID は渡せない。
-- 投稿の `kind`・`cause` は `round-records.md` 6 章の手順に従う。`post_unknown` は読み取り専用で照合し、`patch_unknown` は重ねて書き込まない。投稿前の `gh` の一時的な読み取り失敗は、書き込んでいないと確認して同じ入力で 1 回だけやり直す。`no_fix_needed` 以外の記録の投稿には `upsert_pr_comment.py` を使う。
+- PR の状態・HEAD・CI、コメント一覧、関連 Issue の状態の読み取りだけを行う工程で、`gh` の失敗や JSON の読み取り失敗が一時的に起きた場合は、間をおいて同じ入力で `finalize.py` を 1 回だけ再実行できる。未マージで書き込み前なら、書き込んでいないことを確認してから再実行する。投稿済みなら、保持したコメント ID の記録が入力と一致することを読み取りで確認してから再実行する（同じサイクルのコメントの更新になる）。`merged: true` なら、マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。投稿・マージは重ねない。記録が無い・食い違う場合は再実行しない。マージ要求後にマージを確認できない場合は `merge_unconfirmed`、投稿・更新した呼び出しでマージ確認後にコメント一覧を取得できない場合は `record_unconfirmed` の手順に従う。
+- 投稿の `kind`・`cause` は `round-records.md` 6 章の手順に従う。`post_unknown` は読み取り専用で照合し、`patch_unknown` は重ねて書き込まない。`no_fix_needed` 以外の記録の投稿には `upsert_pr_comment.py` を使う。
 
 ## 4. 既存PRだけに反映・後片付け
 

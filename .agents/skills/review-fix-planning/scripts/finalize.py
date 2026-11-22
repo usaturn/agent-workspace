@@ -587,7 +587,17 @@ _NEXT_OPERATIONS = {
         "`read_failed` のまま上限なら止まる（3.4）",
     ),
     "patch_unknown": ("上書きせず、コメント ID と観測を報告", "常に", "止まる（条件 3）"),
-    "read_failed": ("同じ入力で再実行", "読み取りの一時的な失敗（1 回）", "やり直す"),
+    "read_failed": (
+        "間をおいて同じ入力で `finalize.py` を再実行する",
+        "読み取りの一時的な失敗（再実行は 1 回まで）。"
+        "投稿済みなら保持したコメント ID と記録の一致を読み取りで確認してから",
+        "検査をやり直す。投稿済みなら同じサイクルのコメントの更新になる",
+    ),
+    "read_failed_merged": (
+        "間をおいて同じ入力で `finalize.py` を再実行する",
+        "マージ済み（`merged: true`）で読み取りの一時的な失敗（再実行は 1 回まで）",
+        "マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。投稿・マージは重ねない",
+    ),
     "issue": ("同じ入力で再実行", "マージ済み（`merged: true`）", "マージ済みの経路で Issue の更新だけを行う"),
     "cli_input": ("ファイルを作り直す／別の通常ファイルの結果パスを指定して再実行", "常に", "最初からやり直す"),
     "cli_save": (
@@ -598,7 +608,7 @@ _NEXT_OPERATIONS = {
 }
 
 
-def _next_operation_keys(result: Mapping[str, Any], error_info: _ErrorInfo, *, recovery: bool) -> list[str]:
+def _next_operation_keys(result: Mapping[str, Any], error_info: _ErrorInfo) -> list[str]:
     if error_info.get("target", {}).get("kind") != "pull_request":
         return ["cli_save" if error_info.get("save_failed") else "cli_input"]
     kind = error_info.get("kind")
@@ -609,7 +619,7 @@ def _next_operation_keys(result: Mapping[str, Any], error_info: _ErrorInfo, *, r
         return ["post_unknown"] if cause in ("not_found", "read_failed") else []
     if kind == "patch_unknown":
         return ["patch_unknown"]
-    if result.get("merged") and error_info.get("step", "").startswith("Issue #"):
+    if result.get("merged") and error_info.get("step", "").startswith("Issue #") and not error_info.get("read_failed"):
         return ["issue"]
     if blocked := result.get("blocked_by"):
         return [blocked] if blocked in _NEXT_OPERATIONS else []
@@ -630,7 +640,9 @@ def _next_operation_keys(result: Mapping[str, Any], error_info: _ErrorInfo, *, r
             return ["record"]
         if check in ("history", "duplicate_round", "against_history"):
             return [check]
-    return ["read_failed"] if error_info.get("read_failed") and not recovery and not result.get("merged") else []
+    if error_info.get("read_failed"):
+        return ["read_failed_merged" if result.get("merged") else "read_failed"]
+    return []
 
 
 def _pr_target(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -674,7 +686,7 @@ def build_rejection(
         if detail := result.get("stop_detail"):
             reason = f"{reason}: {detail}"
         errors = [{"check": step, "location": step, "message": reason}]
-    keys = _next_operation_keys(result, error_info, recovery=recovery)
+    keys = _next_operation_keys(result, error_info)
     rejection: dict[str, Any] = {
         "scope": "recovery_required" if recovery else "operation",
         "target": target,
@@ -711,6 +723,17 @@ def finalize(
         registry_path=registry_path,
         recovery=_Recovery(wait_seconds, sleep, clock, now),
     )
+
+
+def _is_read_only_step(step: str) -> bool:
+    # close 後の読み戻しは書き込み工程に含め、その復旧案内は変えない。
+    return step in (
+        "PR state/HEAD",
+        "round history",
+        "pre-merge HEAD/CI",
+        "posted round history",
+        "post-merge confirmation",
+    ) or (step.startswith("Issue #") and step.endswith(" state"))
 
 
 def _finalize(
@@ -851,10 +874,10 @@ def _finalize(
         if step == "status posting":
             error_info.update(kind=error.kind, cause=error.cause)
         else:
-            error_info["read_failed"] = step in ("PR state/HEAD", "round history")
+            error_info["read_failed"] = _is_read_only_step(step)
     except OSError, ValueError:
         result["stop_reason"] = f"environment: {step} の実行に必要な入力・コマンドを利用できない"
-        error_info["read_failed"] = step in ("PR state/HEAD", "round history")
+        error_info["read_failed"] = _is_read_only_step(step)
     result["merged"] = merged
     if result["outcome"] == "stopped":
         error_info["step"] = step
