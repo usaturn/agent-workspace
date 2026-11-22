@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -28,7 +29,8 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -775,6 +777,23 @@ def probe_launcher(argv: Sequence[str], *, env: Mapping[str, str], timeout: floa
 # --- ロック -------------------------------------------------------------------------------------------------------
 
 
+@contextmanager
+def _lock_guard(review_dir: Path) -> Generator[None]:
+    """PR ごとのロックの取得・照合・削除を、同じ PR の他の取得・解放と重ねない。
+
+    `<review_dir>/loop/` ディレクトリ自体の記述子に flock を取る。永続のファイルは足さない
+    （記録の収集・照合が未分類の記録として数えないように）。記述子を閉じると解放される。
+    """
+    directory = loop_dir(review_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def read_lock(review_dir: Path) -> LockRecord | None:
     path = lock_path(review_dir)
     if not path.exists():
@@ -785,37 +804,38 @@ def read_lock(review_dir: Path) -> LockRecord | None:
 def acquire_lock(review_dir: Path, lock: LockRecord) -> None:
     """PR ごとのロックを新規作成で取る。既にあれば、古くても上書きしない。"""
     path = lock_path(review_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # 中身を書いた一時ファイルを link で置く（新規作成だけで、空や書きかけのロックを残さない）
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".lock.", suffix=".tmp")
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(lock.model_dump_json(indent=2) + "\n")
-        os.link(temporary, path)
-    except FileExistsError:
+    with _lock_guard(review_dir):
+        # 中身を書いた一時ファイルを link で置く（新規作成だけで、空や書きかけのロックを残さない）
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".lock.", suffix=".tmp")
         try:
-            holder = read_lock(review_dir)
-        except LoopError:
-            holder = None
-        if holder is None:
-            raise LoopError(3, "lock_held", f"読めないロック {path} がある。中身を確かめてから扱う") from None
-        raise LoopError(
-            3,
-            "lock_held",
-            f"この PR は run {holder.run_id}（{holder.run_dir}、{holder.created_at} 開始）が使用中",
-            next_command=command("status", "--run", holder.run_dir),
-        ) from None
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(lock.model_dump_json(indent=2) + "\n")
+            os.link(temporary, path)
+        except FileExistsError:
+            try:
+                holder = read_lock(review_dir)
+            except LoopError:
+                holder = None
+            if holder is None:
+                raise LoopError(3, "lock_held", f"読めないロック {path} がある。中身を確かめてから扱う") from None
+            raise LoopError(
+                3,
+                "lock_held",
+                f"この PR は run {holder.run_id}（{holder.run_dir}、{holder.created_at} 開始）が使用中",
+                next_command=command("status", "--run", holder.run_dir),
+            ) from None
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
 
 def release_lock(review_dir: Path, run_id: str) -> bool:
-    """自分の run のロックだけを消す。"""
-    lock = read_lock(review_dir)
-    if lock is None or lock.run_id != run_id:
-        return False
-    lock_path(review_dir).unlink()
-    return True
+    """自分の run のロックだけを消す。照合と削除は排他の中で行い、別の持ち主に変わっていれば何もしない。"""
+    with _lock_guard(review_dir):
+        lock = read_lock(review_dir)
+        if lock is None or lock.run_id != run_id:
+            return False
+        lock_path(review_dir).unlink()
+        return True
 
 
 def require_owner(run: RunRecord) -> None:
