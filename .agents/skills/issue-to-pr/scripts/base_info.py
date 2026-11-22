@@ -1,7 +1,8 @@
 """issue-to-pr の base を解決し、前回の run と照合・再確認して作業 branch に結び付ける。
 
 終了コード: 0 = 成功、1 = 想定された停止、2 = 入力の誤り、3 = ツールの失敗。
-成功・想定された停止の結果は stdout に 1 つの JSON で、理由は stderr に出す。
+成功・停止・拒否の結果は stdout に 1 つの JSON で、理由は stderr に出す。
+引数の usage エラーは stderr のみ。
 """
 
 from __future__ import annotations
@@ -11,30 +12,31 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
+from contextlib import suppress
 from pathlib import Path
-from typing import Any, Literal, Self, cast, get_args
+from typing import Any, Literal, Self, TypedDict, Unpack, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 SHA_PATTERN = r"^[0-9a-f]{40}$"
+ATTEMPT_FILE = "issue-to-pr-attempt.json"
+ATTEMPT_LOCK_PREFIX = "issue-to-pr-attempt: "
+BINDING_REF = "issueToPrBaseRef"
+BINDING_START = "issueToPrBaseStart"
 Source = Literal["default", "option", "board"]
 
 
-class BaseInfo(BaseModel):
+class _VersionedRecord(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     schema_version: Literal[1]
-    remote: Literal["origin"]
-    branch: str
-    ref: str
-    sha: str = Field(pattern=SHA_PATTERN)
-    source: Source
-    resolved_at: int
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -44,6 +46,15 @@ class BaseInfo(BaseModel):
             raise ValueError("schema_version は整数でなければなりません")
         return value
 
+
+class BaseInfo(_VersionedRecord):
+    remote: Literal["origin"]
+    branch: str
+    ref: str
+    sha: str = Field(pattern=SHA_PATTERN)
+    source: Source
+    resolved_at: int
+
     @model_validator(mode="after")
     def ref_matches_branch(self) -> Self:
         if self.ref != f"refs/heads/{self.branch}":
@@ -51,36 +62,72 @@ class BaseInfo(BaseModel):
         return self
 
 
-class InputError(Exception):
+class AttemptMarker(_VersionedRecord):
+    attempt_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class AttemptRecord(AttemptMarker):
+    path: str
+    branch: str
+    ref: str
+    sha: str = Field(pattern=SHA_PATTERN)
+
+
+class RejectionDetails(TypedDict, total=False):
+    scope: Literal["operation", "recovery_required"]
+    check: str
+    location: str
+    errors: list[dict[str, str]]
+    target: dict[str, str]
+    preserved: list[dict[str, str]]
+    next_operations: list[dict[str, str]]
+
+
+class Rejected(Exception):
+    def __init__(self, reason: str, **rejection: Unpack[RejectionDetails]) -> None:
+        super().__init__(reason)
+        self.rejection = rejection
+
+
+class InputError(Rejected):
     """入力の誤り（exit 2）。"""
 
 
-class ToolError(Exception):
+class ToolError(Rejected):
     """ツールの失敗（exit 3）。"""
 
 
-class Stop(Exception):
+class Stop(Rejected):
     """処理を続けられないことが確認できた場合の停止（exit 1）。"""
 
-    def __init__(self, state: str, reason: str, **details: object) -> None:
-        super().__init__(reason)
+    def __init__(
+        self, state: str, reason: str, details: dict[str, object], **rejection: Unpack[RejectionDetails]
+    ) -> None:
+        super().__init__(reason, **rejection)
         self.state = state
         self.payload: dict[str, object] = {"state": state, **details, "reasons": [reason]}
+        self.rejection.setdefault("check", state)
+
+
+def _error(check: str, location: str | Path, message: str, **values: str) -> dict[str, str]:
+    return {"check": check, "location": str(location), "message": message, **values}
 
 
 def _git(checkout: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
-        raise ToolError(f"git {args[0]} の実行に失敗しました: {exc}") from exc
+        raise ToolError(
+            f"git {args[0]} の実行に失敗しました: {exc}", check=f"git {args[0]}", location=str(checkout)
+        ) from exc
     if check and result.returncode:
-        raise _git_failure(args[0], result)
+        raise _git_failure(checkout, args[0], result)
     return result
 
 
-def _git_failure(command: str, result: subprocess.CompletedProcess[str]) -> ToolError:
+def _git_failure(checkout: Path, command: str, result: subprocess.CompletedProcess[str]) -> ToolError:
     detail = result.stderr.strip() or f"終了コード {result.returncode}"
-    return ToolError(f"git {command} に失敗しました: {detail}")
+    return ToolError(f"git {command} に失敗しました: {detail}", check=f"git {command}", location=str(checkout))
 
 
 def validate_branch(name: str) -> None:
@@ -90,7 +137,7 @@ def validate_branch(name: str) -> None:
     if result.returncode == 1:
         raise ValueError(f"不正な branch 名です: {name!r}")
     if result.returncode:
-        raise _git_failure("check-ref-format", result)
+        raise _git_failure(ROOT, "check-ref-format", result)
 
 
 def validate_branch_for_issue(name: str, number: int) -> None:
@@ -103,14 +150,14 @@ def _require_branch(name: str) -> None:
     try:
         validate_branch(name)
     except ValueError as exc:
-        raise InputError(str(exc)) from exc
+        raise InputError(str(exc), check="branch", location="branch") from exc
 
 
 def load_base_info(path: Path) -> BaseInfo:
     try:
         info = BaseInfo.model_validate_json(path.read_bytes())
     except OSError as exc:
-        raise InputError(f"base の情報を読み込めません: {exc}") from exc
+        raise InputError(f"base の情報を読み込めません: {exc}", check="base_info", location=str(path)) from exc
     _require_branch(info.branch)
     return info
 
@@ -120,11 +167,32 @@ def _remote_tip(checkout: Path, ref: str) -> str | None:
     if result.returncode == 2:
         return None
     if result.returncode:
-        raise _git_failure("ls-remote", result)
+        raise _git_failure(checkout, "ls-remote", result)
     sha, sep, reported_ref = result.stdout.removesuffix("\n").partition("\t")
     if not sep or reported_ref != ref or re.fullmatch(SHA_PATTERN, sha) is None:
-        raise ToolError(f"git ls-remote が {ref} の SHA を返しませんでした")
+        raise ToolError(
+            f"git ls-remote が {ref} の SHA を返しませんでした", check="remote_tip", location=f"origin/{ref}"
+        )
     return sha
+
+
+def _output_exists(
+    path: Path, *, target: dict[str, str] | None = None, preserved: list[dict[str, str]] | None = None
+) -> InputError:
+    return InputError(
+        f"出力先は既にあります: {path}",
+        check="output_exists",
+        location=str(path),
+        target={**(target or {}), "path": str(path)},
+        preserved=[{"kind": "base_info", "path": str(path)}, *(preserved or [])],
+        next_operations=[
+            {
+                "operation": f"cat -- {shlex.quote(str(path))}",
+                "when": "この run の先行の出力で、branch・source・ref・sha が今回の指定と照合できるとき",
+                "effect": "4 項目が一致すれば、上書きせず次の工程へ進む",
+            }
+        ],
+    )
 
 
 def _publish_base_info(path: Path, info: BaseInfo) -> None:
@@ -136,7 +204,7 @@ def _publish_base_info(path: Path, info: BaseInfo) -> None:
         try:
             os.link(temporary_path, path)
         except FileExistsError:
-            raise InputError(f"出力先は既にあります: {path}") from None
+            raise _output_exists(path, target={"revision": info.sha}) from None
     finally:
         if temporary_path is not None:
             temporary_path.unlink()
@@ -144,20 +212,28 @@ def _publish_base_info(path: Path, info: BaseInfo) -> None:
 
 def resolve(checkout: Path, branch: str, source: Source, issue: int, output: Path) -> dict[str, object]:
     if issue < 1:
-        raise InputError("Issue 番号には正の整数を指定してください")
+        raise InputError("Issue 番号には正の整数を指定してください", check="issue", location="--issue")
     try:
         validate_branch_for_issue(branch, issue)
     except ValueError as exc:
-        raise InputError(str(exc)) from exc
+        raise InputError(str(exc), check="branch", location="--branch") from exc
     ref = f"refs/heads/{branch}"
     tip = _remote_tip(checkout, ref)
     if tip is None:
-        raise InputError(f"origin に branch {branch} がありません")
-    local = _git(checkout, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}", check=False)
+        raise InputError(f"origin に branch {branch} がありません", check="remote_branch", location=f"origin/{ref}")
+    tracking_ref = f"refs/remotes/origin/{branch}"
+    local = _git(checkout, "rev-parse", "--verify", f"{tracking_ref}^{{commit}}", check=False)
     if local.returncode or local.stdout.strip() != tip:
-        raise ToolError("fetch してからやり直してください")
+        message = "fetch してからやり直してください"
+        raise ToolError(
+            message,
+            target={"revision": tip},
+            errors=[
+                _error("remote_tip", tracking_ref, message, expected=tip, actual=local.stdout.strip() or "取得不可")
+            ],
+        )
     if output.exists(follow_symlinks=False):
-        raise InputError(f"出力先は既にあります: {output}")
+        raise _output_exists(output, target={"revision": tip})
     info = BaseInfo(
         schema_version=1, remote="origin", branch=branch, ref=ref, sha=tip, source=source, resolved_at=int(time.time())
     )
@@ -199,27 +275,39 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
     spec.loader.exec_module(resume_check)
 
     if issue < 1:
-        raise InputError("Issue 番号には正の整数を指定してください")
+        raise InputError("Issue 番号には正の整数を指定してください", check="issue", location="--issue")
     if resume_check.REPOSITORY.fullmatch(repository) is None:
-        raise InputError("--repo は OWNER/NAME の形で指定してください")
+        raise InputError("--repo は OWNER/NAME の形で指定してください", check="repository", location="--repo")
     pending = session / "base.pending.json"
     adopted = session / "base.json"
     if adopted.exists(follow_symlinks=False):
-        raise InputError(f"出力先は既にあります: {adopted}")
+        raise _output_exists(adopted)
     info = load_base_info(pending)
     current = info.model_dump()
+    target = {"path": str(pending), "branch": info.branch, "ref": info.ref, "revision": info.sha}
+    preserved = [{"kind": "base_info", "path": str(pending), "commit": info.sha}]
 
     def unknown(reason: str) -> Stop:
         recovery = (
             "再開するには、実行記録の URL と result.json で前回の run の session を特定し、"
             "人が確かめた base をその session に base.json の形式で保存してから adopt をやり直してください。"
         )
-        return Stop("unknown", f"{reason}。{recovery}", current=current, previous=None)
+        return Stop(
+            "unknown",
+            f"{reason}。{recovery}",
+            {"current": current, "previous": None},
+            check="previous_base",
+            location=str(state_root),
+            target=target,
+            preserved=preserved,
+        )
 
     try:
         records = resume_check.read_record_entries(repository, issue)
     except resume_check.Failure as exc:
-        raise ToolError(str(exc)) from exc
+        raise ToolError(
+            str(exc), check="read_record_entries", location=f"{repository}#{issue}", target=target, preserved=preserved
+        ) from exc
     if records.unreadable:
         raise unknown("信頼できる作者の実行記録を読めません")
 
@@ -248,16 +336,20 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
         break
 
     if previous is not None and (previous["remote"], previous["branch"]) != (info.remote, info.branch):
+        expected = f"{previous['remote']}/{previous['branch']}"
+        actual = f"{info.remote}/{info.branch}"
+        message = f"前回の base ({expected}) は指定された base ({actual}) と異なります"
         raise Stop(
             "mismatch",
-            f"前回の base ({previous['remote']}/{previous['branch']}) は"
-            f"指定された base ({info.remote}/{info.branch}) と異なります",
-            current=current,
-            previous=previous,
+            message,
+            {"current": current, "previous": previous},
+            errors=[_error("previous_base", pending, message, expected=expected, actual=actual)],
+            target=target,
+            preserved=preserved,
         )
 
     if adopted.exists(follow_symlinks=False):
-        raise InputError(f"出力先は既にあります: {adopted}")
+        raise _output_exists(adopted, target=target, preserved=preserved)
     os.rename(pending, adopted)
     return {"state": "first" if previous is None else "match", "current": current, "previous": previous, "reasons": []}
 
@@ -265,17 +357,33 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
 def check(checkout: Path, info: BaseInfo) -> dict[str, object]:
     tip = _remote_tip(checkout, info.ref)
     if tip is None:
-        raise Stop("missing", f"origin に branch {info.branch} がありません", recorded=info.sha, tip=None)
+        raise Stop(
+            "missing",
+            f"origin に branch {info.branch} がありません",
+            {"recorded": info.sha, "tip": None},
+            check="remote_branch",
+            location=f"origin/{info.ref}",
+        )
     if tip == info.sha:
         return {"state": "same", "recorded": info.sha, "tip": tip, "reasons": []}
     present = _git(checkout, "cat-file", "-e", f"{tip}^{{commit}}", check=False)
     if present.returncode:
-        raise ToolError("現在の base の commit を手元で確認できません。fetch してからやり直してください")
+        raise ToolError(
+            "現在の base の commit を手元で確認できません。fetch してからやり直してください",
+            check="local_commit",
+            location=tip,
+        )
     ancestor = _git(checkout, "merge-base", "--is-ancestor", info.sha, tip, check=False)
     if ancestor.returncode == 1:
-        raise Stop("diverged", "記録した SHA は現在の base の祖先ではありません", recorded=info.sha, tip=tip)
+        message = "記録した SHA は現在の base の祖先ではありません"
+        raise Stop(
+            "diverged",
+            message,
+            {"recorded": info.sha, "tip": tip},
+            errors=[_error("ancestry", f"origin/{info.ref}", message, expected=info.sha, actual=tip)],
+        )
     if ancestor.returncode:
-        raise _git_failure("merge-base", ancestor)
+        raise _git_failure(checkout, "merge-base", ancestor)
     return {"state": "advanced", "recorded": info.sha, "tip": tip, "reasons": ["base が記録時点から前進しました"]}
 
 
@@ -284,67 +392,429 @@ def _read_binding_value(checkout: Path, feature: str, key: str) -> str | None:
     if result.returncode == 1:
         return None
     if result.returncode:
-        raise _git_failure("config", result)
+        raise _git_failure(checkout, "config", result)
     return result.stdout.removesuffix("\n")
 
 
 def _write_binding(checkout: Path, feature: str, ref: str, start: str) -> None:
-    _git(checkout, "config", f"branch.{feature}.issueToPrBaseRef", ref)
-    _git(checkout, "config", f"branch.{feature}.issueToPrBaseStart", start)
+    _git(checkout, "config", f"branch.{feature}.{BINDING_REF}", ref)
+    _git(checkout, "config", f"branch.{feature}.{BINDING_START}", start)
 
 
 def bind(checkout: Path, info: BaseInfo, feature: str, start: str | None, *, verify_only: bool) -> dict[str, object]:
     _require_branch(feature)
     if start is not None and re.fullmatch(SHA_PATTERN, start) is None:
-        raise InputError("--start には 40 桁の小文字 16 進の SHA を指定してください")
-    ref = _read_binding_value(checkout, feature, "issueToPrBaseRef")
-    saved_start = _read_binding_value(checkout, feature, "issueToPrBaseStart")
+        raise InputError(
+            "--start には 40 桁の小文字 16 進の SHA を指定してください", check="start", location="--start"
+        )
+    ref = _read_binding_value(checkout, feature, BINDING_REF)
+    saved_start = _read_binding_value(checkout, feature, BINDING_START)
     saved: dict[str, object] = {"branch": feature, "ref": ref, "start": saved_start}
     if (ref is None) != (saved_start is None):
-        raise Stop("unknown", "base の結び付けの記録が片方しかありません", **saved)
+        missing_key = BINDING_REF if ref is None else BINDING_START
+        raise Stop(
+            "unknown",
+            "base の結び付けの記録が片方しかありません",
+            saved,
+            check="binding",
+            location=f"branch.{feature}.{missing_key}",
+        )
     if ref is not None and saved_start is not None:
         if ref != info.ref:
-            raise Stop("mismatch", f"branch の base ({ref}) は指定された base ({info.ref}) と異なります", **saved)
+            message = f"branch の base ({ref}) は指定された base ({info.ref}) と異なります"
+            raise Stop(
+                "mismatch",
+                message,
+                saved,
+                errors=[_error("binding", f"branch.{feature}.{BINDING_REF}", message, expected=info.ref, actual=ref)],
+            )
         if re.fullmatch(SHA_PATTERN, saved_start) is None:
-            raise Stop("unknown", "記録した作業の起点が不正です", **saved)
+            raise Stop(
+                "unknown",
+                "記録した作業の起点が不正です",
+                saved,
+                check="binding",
+                location=f"branch.{feature}.{BINDING_START}",
+            )
         if verify_only:
             return {"state": "verified", **saved, "reasons": []}
         if start is None:
-            raise InputError("作業の起点を更新するには --start を指定してください")
-        _git(checkout, "config", f"branch.{feature}.issueToPrBaseStart", start)
+            raise InputError("作業の起点を更新するには --start を指定してください", check="start", location="--start")
+        _git(checkout, "config", f"branch.{feature}.{BINDING_START}", start)
         return {"state": "updated", **saved, "start": start, "reasons": []}
 
     if info.branch != "main":
-        raise Stop("unknown", "main 以外の base との結び付けを確認できません", **saved)
+        raise Stop(
+            "unknown",
+            "main 以外の base との結び付けを確認できません",
+            saved,
+            check="binding",
+            location=f"branch.{feature}",
+        )
     if start is None:
         common = _git(checkout, "merge-base", f"refs/heads/{feature}", "refs/remotes/origin/main", check=False)
         if common.returncode:
-            raise Stop("unknown", "origin/main から分かれた点を確認できません", **saved)
+            raise Stop(
+                "unknown",
+                "origin/main から分かれた点を確認できません",
+                saved,
+                check="merge_base",
+                location=f"refs/heads/{feature}",
+            )
         start = common.stdout.strip()
         if re.fullmatch(SHA_PATTERN, start) is None:
-            raise ToolError("git merge-base が作業の起点の SHA を返しませんでした")
+            raise ToolError(
+                "git merge-base が作業の起点の SHA を返しませんでした",
+                check="merge_base",
+                location=f"refs/heads/{feature}",
+            )
     _write_binding(checkout, feature, info.ref, start)
     return {"state": "bound", "branch": feature, "ref": info.ref, "start": start, "reasons": []}
 
 
-def worktree(checkout: Path, info: BaseInfo, path: Path, feature: str) -> dict[str, object]:
+def _existing_errors(checkout: Path, path: Path, feature: str) -> list[dict[str, str]]:
+    errors: list[dict[str, str]] = []
+    ref = f"refs/heads/{feature}"
+    exists = _git(checkout, "show-ref", "--exists", ref, check=False)
+    if exists.returncode == 0:
+        errors.append(_error("branch_exists", ref, f"作業 branch は既にあります: {feature}"))
+    elif exists.returncode != 2:
+        raise _git_failure(checkout, "show-ref", exists)
+    if path.exists(follow_symlinks=False):
+        errors.append(_error("path_exists", path, f"worktree の作成先は既にあります: {path}"))
+    return errors
+
+
+def _read_attempt(path: Path, preserved: list[dict[str, str]]) -> AttemptRecord | None:
+    try:
+        return AttemptRecord.model_validate_json(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValidationError) as exc:
+        raise InputError(
+            f"worktree の作成の記録を読めません: {path}",
+            check="attempt_record",
+            location=str(path),
+            preserved=[*preserved, {"kind": "attempt_record", "path": str(path)}],
+        ) from exc
+
+
+def _write_exclusive(path: Path, contents: str) -> None:
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise InputError(
+            f"作成の記録の出力先は既にあります: {path}",
+            check="attempt_record_exists",
+            location=str(path),
+            preserved=[{"kind": "attempt_record", "path": str(path)}],
+        ) from None
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(contents)
+
+
+def _record_mismatches(
+    path: Path, record: AttemptRecord, info: BaseInfo, worktree_path: Path, feature: str
+) -> list[dict[str, str]]:
+    return [
+        _error(
+            "attempt_record",
+            f"{path}:{key}",
+            f"作成の記録の {key} が今回の指定と一致しません",
+            expected=expected,
+            actual=actual,
+        )
+        for key, expected, actual in (
+            ("path", str(worktree_path), record.path),
+            ("branch", feature, record.branch),
+            ("ref", info.ref, record.ref),
+            ("sha", info.sha, record.sha),
+        )
+        if actual != expected
+    ]
+
+
+def _marker_path(path: Path) -> Path:
+    git_dir = _git(path, "rev-parse", "--absolute-git-dir").stdout.removesuffix("\n")
+    return Path(git_dir) / ATTEMPT_FILE
+
+
+def _worktree_registration(checkout: Path, path: Path) -> dict[str, str] | None:
+    # -z は改行を含むパスやロックの理由も区別できる。
+    listing = _git(checkout, "worktree", "list", "--porcelain", "-z").stdout
+    for block in listing.split("\0\0"):
+        fields = {key: value for key, _, value in (line.partition(" ") for line in block.split("\0"))}
+        if fields.get("worktree") == str(path):
+            return fields
+    return None
+
+
+def _mark_worktree_recovery(exc: ToolError, path: Path, feature: str, attempt_record: Path | None) -> None:
+    preserved = [
+        {"kind": "worktree", "path": str(path)},
+        {"kind": "branch", "ref": f"refs/heads/{feature}"},
+    ]
+    if attempt_record is not None:
+        preserved.append({"kind": "attempt_record", "path": str(attempt_record)})
+    exc.rejection.update(
+        scope="recovery_required",
+        target={"path": str(path)},
+        preserved=preserved,
+        next_operations=[
+            {
+                "operation": "同じ引数で worktree を 1 回やり直す",
+                "when": "一時的な失敗の原因を解消し、--attempt-record の作成の記録が残っているとき",
+                "effect": "再利用の条件を照合し、すべて満たせば作成済みの worktree を再利用する",
+            }
+        ],
+    )
+
+
+def _create(
+    checkout: Path,
+    info: BaseInfo,
+    path: Path,
+    feature: str,
+    attempt: AttemptRecord | None,
+    attempt_record: Path | None,
+) -> dict[str, object]:
+    lock_reason = None if attempt is None else ATTEMPT_LOCK_PREFIX + attempt.attempt_id
+    lock = () if lock_reason is None else ("--lock", "--reason", lock_reason)
+    try:
+        _git(checkout, "worktree", "add", "--no-track", *lock, "-b", feature, str(path), info.sha)
+    except ToolError as exc:
+        if attempt_record is not None:
+            exc.rejection["preserved"] = [{"kind": "attempt_record", "path": str(attempt_record)}]
+        # post-checkout が失敗するなど、add がエラーでも登録が残ることがある。
+        with suppress(ToolError, OSError, RuntimeError):
+            entry = _worktree_registration(checkout, path.resolve())
+            if (
+                entry is not None
+                and entry.get("branch") == f"refs/heads/{feature}"
+                and (lock_reason is None or entry.get("locked") == lock_reason)
+            ):
+                _mark_worktree_recovery(exc, path, feature, attempt_record)
+        raise
+    try:
+        if attempt is not None:
+            marker = AttemptMarker(schema_version=1, attempt_id=attempt.attempt_id)
+            marker_path = _marker_path(path)
+            try:
+                _write_exclusive(marker_path, marker.model_dump_json() + "\n")
+            except (InputError, OSError) as exc:
+                raise ToolError(str(exc), check="attempt_marker", location=str(marker_path)) from exc
+        head = _git(path, "rev-parse", "--verify", "HEAD").stdout.strip()
+        if head != info.sha:
+            message = "作成した worktree の HEAD が記録した base の SHA と一致しません"
+            raise ToolError(message, errors=[_error("head", path, message, expected=info.sha, actual=head)])
+        _write_binding(checkout, feature, info.ref, info.sha)
+        if attempt is not None:
+            _git(checkout, "worktree", "unlock", str(path))
+    except ToolError as exc:
+        _mark_worktree_recovery(exc, path, feature, attempt_record)
+        raise
+    return {"state": "created", "worktree": str(path), "branch": feature, "head": head}
+
+
+def _inspect_worktree(
+    path: Path, info: BaseInfo, record: AttemptRecord, entry: dict[str, str]
+) -> list[dict[str, str]]:
+    errors: list[dict[str, str]] = []
+    lock_reason = entry.get("locked")
+    marker_path: Path | None = None
+    try:
+        marker_path = _marker_path(path)
+        marker = AttemptMarker.model_validate_json(marker_path.read_bytes())
+    except OSError, ToolError, ValidationError:
+        message = f"worktree の管理領域の試行の識別子を読めません: {path}"
+        if lock_reason is not None:
+            message += f" (ロックの理由: {lock_reason or 'なし'})"
+        errors.append(_error("attempt_marker", marker_path or path, message, expected=record.attempt_id))
+    else:
+        if marker.attempt_id != record.attempt_id:
+            errors.append(
+                _error(
+                    "attempt_marker",
+                    marker_path,
+                    "worktree の管理領域の試行の識別子が記録と一致しません",
+                    expected=record.attempt_id,
+                    actual=marker.attempt_id,
+                )
+            )
+    try:
+        head = _git(path, "rev-parse", "--verify", "HEAD").stdout.strip()
+    except ToolError as exc:
+        errors.append(_error("head", path, str(exc), expected=info.sha))
+    else:
+        if head != info.sha:
+            errors.append(
+                _error(
+                    "head",
+                    path,
+                    "worktree の HEAD が記録した base の SHA と一致しません",
+                    expected=info.sha,
+                    actual=head,
+                )
+            )
+    try:
+        status = _git(path, "status", "--porcelain", "--untracked-files=all").stdout
+    except ToolError as exc:
+        errors.append(_error("status", path, str(exc)))
+    else:
+        if status:
+            errors.append(_error("status", path, "worktree に変更があります"))
+    return errors
+
+
+def _check_binding_for_reuse(
+    checkout: Path, info: BaseInfo, feature: str
+) -> tuple[dict[str, str], list[dict[str, str]]]:
+    missing: dict[str, str] = {}
+    errors: list[dict[str, str]] = []
+    for key, expected in ((BINDING_REF, info.ref), (BINDING_START, info.sha)):
+        location = f"branch.{feature}.{key}"
+        result = _git(checkout, "config", "--null", "--get-all", location, check=False)
+        if result.returncode == 1:
+            missing[location] = expected
+        elif result.returncode:
+            raise _git_failure(checkout, "config", result)
+        else:
+            for value in result.stdout.removesuffix("\0").split("\0"):
+                if value != expected:
+                    errors.append(
+                        _error(
+                            "binding",
+                            location,
+                            "branch の base の結び付けが記録と一致しません",
+                            expected=expected,
+                            actual=value,
+                        )
+                    )
+    return missing, errors
+
+
+def _reuse(
+    checkout: Path,
+    info: BaseInfo,
+    path: Path,
+    feature: str,
+    record: AttemptRecord,
+    attempt_record: Path,
+    preserved: list[dict[str, str]],
+) -> dict[str, object]:
+    errors: list[dict[str, str]] = []
+    entry = _worktree_registration(checkout, path)
+    expected_branch = f"refs/heads/{feature}"
+    expected_lock = ATTEMPT_LOCK_PREFIX + record.attempt_id
+    locked = False
+    if entry is None:
+        errors.append(_error("worktree_registration", path, "worktree の作成先が登録されていません"))
+    else:
+        branch = entry.get("branch", "")
+        if branch != expected_branch:
+            errors.append(
+                _error(
+                    "worktree_branch",
+                    path,
+                    "登録された worktree の branch が一致しません",
+                    expected=expected_branch,
+                    actual=branch,
+                )
+            )
+        locked = "locked" in entry
+        if locked and entry["locked"] != expected_lock:
+            errors.append(
+                _error(
+                    "worktree_lock",
+                    path,
+                    "別の理由で worktree がロックされています",
+                    expected=expected_lock,
+                    actual=entry["locked"],
+                )
+            )
+        if "prunable" in entry:
+            errors.append(
+                _error("worktree_prunable", path, "登録された worktree は prunable です", actual=entry["prunable"])
+            )
+        elif not path.is_dir() or path.is_symlink():
+            errors.append(_error("worktree_path", path, "登録された worktree のディレクトリを確認できません"))
+        else:
+            errors.extend(_inspect_worktree(path, info, record, entry))
+    missing, binding_errors = _check_binding_for_reuse(checkout, info, feature)
+    errors.extend(binding_errors)
+    if errors:
+        raise InputError(errors[0]["message"], errors=errors, preserved=preserved)
+
+    try:
+        for location, expected in missing.items():
+            _git(checkout, "config", location, expected)
+        remaining, errors = _check_binding_for_reuse(checkout, info, feature)
+        errors.extend(
+            _error("binding", key, "branch の base の結び付けを読めません", expected=value)
+            for key, value in remaining.items()
+        )
+        if errors:
+            raise ToolError(errors[0]["message"], errors=errors)
+        if locked:
+            _git(checkout, "worktree", "unlock", str(path))
+    except ToolError as exc:
+        _mark_worktree_recovery(exc, path, feature, attempt_record)
+        raise
+    return {"state": "reused", "worktree": str(path), "branch": feature, "head": info.sha}
+
+
+def worktree(
+    checkout: Path, info: BaseInfo, path: Path, feature: str, attempt_record: Path | None = None
+) -> dict[str, object]:
     _require_branch(feature)
     if feature in {"main", info.branch}:
-        raise InputError(f"作業 branch に base または main は使えません: {feature}")
-    exists = _git(checkout, "show-ref", "--exists", f"refs/heads/{feature}", check=False)
-    if exists.returncode == 0:
-        raise InputError(f"作業 branch は既にあります: {feature}")
-    if exists.returncode != 2:
-        raise _git_failure("show-ref", exists)
+        raise InputError(
+            f"作業 branch に base または main は使えません: {feature}", check="feature_branch", location="--branch"
+        )
     path = path.absolute()
-    if path.exists(follow_symlinks=False):
-        raise InputError(f"worktree の作成先は既にあります: {path}")
-    _git(checkout, "worktree", "add", "--no-track", "-b", feature, str(path), info.sha)
-    head = _git(path, "rev-parse", "--verify", "HEAD").stdout.strip()
-    if head != info.sha:
-        raise ToolError("作成した worktree の HEAD が記録した base の SHA と一致しません")
-    _write_binding(checkout, feature, info.ref, info.sha)
-    return {"worktree": str(path), "branch": feature, "head": head}
+    if attempt_record is not None:
+        # Git の登録と同じ物理パスを使う。ただし既存の作成先が symlink ならたどらない。
+        path = path.parent.resolve() / path.name if path.is_symlink() else path.resolve()
+    existing = _existing_errors(checkout, path, feature)
+    preserved = [
+        {"kind": "branch", "ref": error["location"]}
+        if error["check"] == "branch_exists"
+        else {"kind": "worktree_path", "path": error["location"]}
+        for error in existing
+    ]
+    if attempt_record is None:
+        if existing:
+            raise InputError(existing[0]["message"], errors=existing, preserved=preserved, target={"path": str(path)})
+        return _create(checkout, info, path, feature, None, None)
+    attempt_record = attempt_record.absolute()
+    record = _read_attempt(attempt_record, preserved)
+    if record is None:
+        if existing:
+            error = _error("attempt_record", attempt_record, "作成の記録が無く、既存の資源の帰属を確認できません")
+            raise InputError(
+                existing[0]["message"], errors=[*existing, error], preserved=preserved, target={"path": str(path)}
+            )
+        record = AttemptRecord(
+            schema_version=1,
+            attempt_id=uuid.uuid4().hex,
+            path=str(path),
+            branch=feature,
+            ref=info.ref,
+            sha=info.sha,
+        )
+        _write_exclusive(attempt_record, record.model_dump_json() + "\n")
+        return _create(checkout, info, path, feature, record, attempt_record)
+    preserved.append({"kind": "attempt_record", "path": str(attempt_record)})
+    mismatch = _record_mismatches(attempt_record, record, info, path, feature)
+    if mismatch:
+        raise InputError(mismatch[0]["message"], errors=mismatch, preserved=preserved, target={"path": str(path)})
+    if not existing:
+        return _create(checkout, info, path, feature, record, attempt_record)
+    try:
+        return _reuse(checkout, info, path, feature, record, attempt_record, preserved)
+    except Rejected as exc:
+        exc.rejection.setdefault("target", {})["path"] = str(path)
+        raise
 
 
 def _parse_args() -> argparse.Namespace:
@@ -371,43 +841,111 @@ def _parse_args() -> argparse.Namespace:
         command.add_argument("--checkout", type=Path, required=True)
     worktree_parser.add_argument("--path", type=Path, required=True)
     worktree_parser.add_argument("--branch", required=True)
+    worktree_parser.add_argument("--attempt-record", type=Path)
     bind_parser.add_argument("--branch", required=True)
     bind_parser.add_argument("--start")
     bind_parser.add_argument("--verify-only", action="store_true")
     return parser.parse_args()
 
 
-def _run(args: argparse.Namespace) -> dict[str, object]:
+def _target(args: argparse.Namespace) -> dict[str, str]:
+    command: str = args.command
+    target = {"kind": command}
+    if command == "resolve":
+        target.update(path=str(args.output), branch=args.branch, ref=f"refs/heads/{args.branch}")
+    elif command == "adopt":
+        target["path"] = str(args.session / "base.pending.json")
+    elif command == "worktree":
+        target.update(path=str(args.path), branch=args.branch)
+    else:
+        target["path"] = str(args.base_info)
+        if command == "bind":
+            target["branch"] = args.branch
+    return target
+
+
+def _run(args: argparse.Namespace, target: dict[str, str]) -> dict[str, object]:
     if args.command == "resolve":
         return resolve(args.checkout, args.branch, args.source, args.issue, args.output)
     if args.command == "adopt":
         return adopt(args.session, args.repo, args.issue, args.state_root)
     info = load_base_info(args.base_info)
+    target.update(ref=info.ref, revision=info.sha)
+    target.setdefault("branch", info.branch)
     if args.command == "check":
         return check(args.checkout, info)
     if args.command == "worktree":
-        return worktree(args.checkout, info, args.path, args.branch)
+        return worktree(args.checkout, info, args.path, args.branch, args.attempt_record)
     return bind(args.checkout, info, args.branch, args.start, verify_only=args.verify_only)
+
+
+def _retry_once(command: str) -> list[dict[str, str]]:
+    operation = f"同じ引数で {command} を 1 回やり直す"
+    if command in {"resolve", "check"}:
+        operation = f"git fetch origin --prune の後に {operation}"
+    return [
+        {"operation": operation, "when": "一時的な失敗の原因を解消できたとき", "effect": "同じ指定で検査をやり直す"}
+    ]
+
+
+def _rejection(target: dict[str, str], reason: str, details: RejectionDetails) -> dict[str, object]:
+    target = {**target, **details.get("target", {})}
+    return {
+        "scope": details.get("scope", "operation"),
+        "target": target,
+        "errors": details.get("errors")
+        or [
+            _error(
+                details.get("check", target["kind"]),
+                details.get("location", target.get("path", target["kind"])),
+                reason,
+            )
+        ],
+        "preserved": details.get("preserved", []),
+        "next_operations": details.get("next_operations", []),
+    }
+
+
+def _error_payload(target: dict[str, str], reason: str, details: RejectionDetails) -> dict[str, object]:
+    return {"state": "error", "reasons": [reason], "rejection": _rejection(target, reason, details)}
 
 
 def main() -> int:
     args = _parse_args()
+    target = _target(args)
     exit_code = 0
+    stderr_reason: str | None = None
     try:
-        payload = _run(args)
+        payload = _run(args, target)
     except Stop as exc:
         payload = exc.payload
+        payload["rejection"] = _rejection(target, str(exc), exc.rejection)
         exit_code = 1
     except ValidationError as exc:
-        print(f"base_info: base の情報の形式が不正です: {exc}", file=sys.stderr)
-        return 2
+        path = str(getattr(args, "base_info", target["path"]))
+        errors = [
+            _error("base_info", ":".join((path, *(str(part) for part in item["loc"]))), item["msg"])
+            for item in exc.errors(include_input=False)
+        ]
+        # 従来の stderr は変えず、新しい JSON には不正な入力値そのものを載せない。
+        reason = "base の情報の形式が不正です"
+        stderr_reason = f"{reason}: {exc}"
+        payload = _error_payload(target, reason, {"errors": errors})
+        exit_code = 2
     except InputError as exc:
-        print(f"base_info: {exc}", file=sys.stderr)
-        return 2
-    except (ToolError, OSError) as exc:
-        print(f"base_info: {exc}", file=sys.stderr)
-        return 3
-    for reason in cast("list[str]", payload.get("reasons", [])):
+        payload = _error_payload(target, str(exc), exc.rejection)
+        exit_code = 2
+    except ToolError as exc:
+        exc.rejection.setdefault("next_operations", _retry_once(target["kind"]))
+        payload = _error_payload(target, str(exc), exc.rejection)
+        exit_code = 3
+    except OSError as exc:
+        payload = _error_payload(
+            target, str(exc), {"check": "filesystem", "location": str(exc.filename or target["path"])}
+        )
+        exit_code = 3
+    reasons = [stderr_reason] if stderr_reason is not None else cast(list[str], payload.get("reasons", []))
+    for reason in reasons:
         print(f"base_info: {reason}", file=sys.stderr)
     print(json.dumps(payload, ensure_ascii=False))
     return exit_code

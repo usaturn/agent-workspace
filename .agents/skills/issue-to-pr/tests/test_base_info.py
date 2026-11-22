@@ -245,3 +245,49 @@ def test_adopt_refuses_base_that_differs_from_previous_stopped_run(tmp_path: Pat
     assert json.loads(completed.stdout)["state"] == "mismatch"
     assert not (current / "base.json").exists()
     assert (current / "base.pending.json").exists()
+
+
+def test_worktree_attempt_record_refuses_reuse_when_binding_points_to_other_base(tmp_path: Path) -> None:
+    clone, _main_only, _dev_tip = make_diverged_origin(tmp_path)
+    session = tmp_path / "session"
+    session.mkdir()
+    base_info = session / "base.json"
+    resolved = run(
+        "resolve",
+        "--checkout",
+        str(clone),
+        "--branch",
+        "dev",
+        "--source",
+        "option",
+        "--issue",
+        "7",
+        "--output",
+        str(base_info),
+    )
+    assert resolved.returncode == 0, resolved.stderr
+    path = tmp_path / "wt"
+    record = session / "worktree-attempt.json"
+    args = (
+        "worktree",
+        "--base-info",
+        str(base_info),
+        "--checkout",
+        str(clone),
+        "--path",
+        str(path),
+        "--branch",
+        "feat/x",
+        "--attempt-record",
+        str(record),
+    )
+    first = run(*args)
+    assert first.returncode == 0, first.stderr
+    # 結び付けを別の base に書き換え、同じ引数でやり直す。
+    git(clone, "config", "branch.feat/x.issueToPrBaseRef", "refs/heads/main")
+
+    second = run(*args)
+
+    assert second.returncode == 2
+    assert json.loads(second.stdout)["state"] == "error"
+    assert git(clone, "config", "--get", "branch.feat/x.issueToPrBaseRef") == "refs/heads/main"
