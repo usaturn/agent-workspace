@@ -86,7 +86,7 @@ git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_R
 | `cycle` | 30 分 | 予約枠 5 分 | 読み取り専用の補助委譲を最大 1 件（例: 別の入力の実行を並行させる）。指摘の判定の根拠となる精読は委譲しない |
 | `fix_check` | 30 分 | 予約枠 5 分 | 使わない。再委譲しない |
 
-- `fix_check` では、主張の列挙・生成物・全変更ファイルの検査・文書候補の判定をこの予算に含める。実行器の設定期限が短ければ短い方を守る。
+- `fix_check` では、主張の列挙・生成物・全変更ファイルの検査・文書候補の判定をこの予算に含める。ランナーに設定された期限が短ければ、そちらを守る。
 - `fix_check` では、dispatch が渡す `time_limits`（`started_at`・`stop_new_checks_at`・`deadline_at`）に従う。確認の区切りごとに `date -u` で時刻を確かめ、`stop_new_checks_at` を過ぎたら新しい確認を始めず、残りを `unchecked` と `coverage.remaining` にして書き出し、`deadline_at` より前に返す。
 - `fix_check` の確認の順序は、一覧の固定（主張・変更ファイル・文書候補）→ 文書候補の判定 → 主張の確認 → 変更ファイルの検査。同じ段階の中では時間のかからない確認から行い、テストスイート全体のような長い実行は時間が残っているときに行う。
 - 再現の確認で時間切れになり確かめられなかった候補は `unverified` にし、足りない確認を書く。例外として、「入力の観測」の走査が時間切れになったときは `verdict` と `missing_checks` を変えず、`basis` に `入力の観測: 調べていない（時間切れ）` と書く。期限を過ぎたら新しい確認を始めず、書き出しへ進む。
@@ -169,8 +169,9 @@ dispatch の終了コードは次のとおり。起動結果の JSON 行は `sta
 - 0: `self` または `success` で、`outside_changes` と `review_changes` が空。
 - 1: 失敗・停止未確認、または `outside_changes` / `review_changes` がある（`success` でも 1）。停止未確認では保存先を読み直さず `review_changes` は null、監査不能も無変更とはしない。起動前に checkout の監査が通らなかった場合は `artifact_dir` ではなく `state: "failed"`・`category: "environment"`・`checkout_audit` が返る。登録の所有者を確かめ、監査できる状態に戻してから起動する。
 - 2: stderr の分類を読み、起動や予約の有無を確かめてから直す。司令塔が誤った設定・引数・request・出力先を渡したなら、元の指定どおりに直して再実行する。たとえば `repository` は `to` が HEAD の修正用 worktree を指し、保存入口はリンクでないことを確かめる。利用者が指定した担当が拒否された場合は、設定と対応状況を照合し、別の担当・モデルや `self` に読み替えない。対応する経路がなければ [復旧と停止の判定手順](../../recoverable-failures.md)に従う。再依頼の拒否は下の「原因を伝えた再依頼」を参照する。
+  - `--request` が出力先と同じ親ディレクトリに記録済みの同じ依頼と重複して拒否された場合（`this request already has a dispatch in the output parent; use --retry-of`）は、新規 dispatch を起動し直さず、既存の記録を確認する。`accept.json` が再依頼を提示している場合だけ、[原因を伝えた再依頼](#原因を伝えた再依頼)の手順で `--retry-of` を使う。
 
-`dispatch.json` には `batch`（runner の結果）・`request`（検証済みの入口）・`verified`（入力の確認済みの一覧）・`skill`（`path` と `sha256`）・`verifier`（`success` のときの実測値、ほかは null）・`time_limits`・`review_snapshot`（起動前の保存先の相対パスと観測値）・`review_changes`（変更パス、停止未確認なら null）が残る。単独の dispatch では `launcher: "dispatch"`、`chain`（`origin`・`origin_id`・`retry_of`・`retry_number`・`reservation`）、`fix_check_assignment`（実効の担当・fallback・担当の定義・期限）、`request_sha256` で再依頼の照合ができる。
+`dispatch.json` には `batch`（runner の結果）・`request`（検証済みの入口）・`verified`（入力の確認済みの一覧）・`skill`（`path` と `sha256`）・`verifier`（`success` のときの実測値、ほかは null）・`time_limits`・`review_snapshot`（起動前の保存先の相対パスと観測値）・`review_changes`（変更パス、停止未確認なら null）が残る。`self` のときだけ、作業指示の `prompt` も残る。単独の dispatch では `launcher: "dispatch"`、`chain`（`origin`・`origin_id`・`retry_of`・`retry_number`・`reservation`）、`fix_check_assignment`（実効の担当・fallback・担当の定義・期限）、`request_sha256` で再依頼の照合ができる。
 
 `fallback` があるときだけ事前検査 `payload_check` を使う。`verifier` を除き、`accept` と同じ補正・検査を行い、payload の問題で拒否すれば runner は割り当て内の次の担当へ進める。ローカルの Git などの問題は拒否せず `accept` に判断を任せる。`dispatch.json` の `payload_check` は有効かどうか、`payload_checks` は呼ばれた順の `accepted`・`deferred`・`problem_count`・`checks`（問題のあった検査名）だけを記録する。秘密を消す前の callback の値・補正・診断文は残さない。`invalid_result` の `rejected_attempts` は、停止と秘匿・帰属を確認できた記録から読み直した結果と診断、または `unavailable` を持つ。batch が失敗したとき、`accept` はその最後の記録から `payload_check` の問題を返す。読み直せなければ、件数・検査名などの集計と読み直せない理由を `payload_check` の問題 1 件にまとめる。
 
@@ -191,7 +192,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 `rejection` は `scope`（その操作の拒否 `operation`／復旧が要る `recovery_required`）、`target`（`kind: "fix_check_result"`、`dispatch.json` の `path`、`revision`、分かれば `run_id`・`request_id`・`agent_id`）、`errors`（`check`・`location`・`message`、比較値がある場合は `expected`・`actual`）、`preserved`（読み取れた `dispatch.json` と `sha256`、試行の記録・変化したパス・予約など）、`next_operations`（`operation`・`when`・`effect`）、`history`（起点からの `signature`・`means`・`result`・`at`）を持つ。`signature` は `<分類>:fix-check:<要点>` で、同じ失敗かどうかの判断に使う。
 
-`record` は `dispatch.json` の隣の `accept.json` を指す。拒否時は出力に `at` を足して記録する。書けないか先行する記録を読めなければ `record` は null になるので、標準出力を控える。保存前には `status: "publishing"`、`at`、`corrections` と、予定の 2 ファイルのパス・`sha256`（`files`）を記録し、両ファイルが予定と一致してから `accepted` に確定する。拒否で既存の `publishing`・`accepted` は上書きしない。`publishing` のままなら、ファイルがあっても受け取り済みとしない。同じ `accept` の再実行で照合し、予定外の変化がなく、予定のハッシュを再現できる場合だけ残りを保存して確定する。予定と実ファイルが合わない場合は保全し、下の判定手順に戻る。
+`record` は `dispatch.json` の隣の `accept.json` を指す。拒否時は出力に `at` を足して記録する。書けないか先行する記録を読めなければ `record` は null になるので、標準出力の JSON を記録として残す。保存前には `status: "publishing"`、`at`、`corrections` と、予定の 2 ファイルのパス・`sha256`（`files`）を記録し、両ファイルが予定と一致してから `accepted` に確定する。拒否で既存の `publishing`・`accepted` は上書きしない。`publishing` のままなら、ファイルがあっても受け取り済みとしない。同じ `accept` の再実行で照合し、予定外の変化がなく、予定のハッシュを再現できる場合だけ残りを保存して確定する。予定と実ファイルが合わない場合は保全し、下の判定手順に戻る。
 
 **補正する範囲。** runner が秘密を消した payload の写しだけを補正する。`verified`・`inventory` がともに object なら、payload と両文書の最上位の余分なキーを除く。`verified.kind`・`mode` の大小文字や区切りだけの違いと欠けた `schema`、対象版から決まる既存の候補ファイル名、実測 `verifier` を直す。`verified` の対象版の欄は、7 文字以上の短い SHA が Git で依頼の commit に一意に解決するか、欠けた欄に対して補正前の別の欄が依頼の完全 SHA と一致するときだけ直す。`fix_ids` の欠けは、もう一方の補正前の欄が依頼と同じ集合のときだけ補う。指摘では任意の `safety_path`・`cause_commit`・`first_present_head`・`late_detection` の `null`、`unverified` 以外の `missing_checks` の `null`・空白だけの文字列、`confirmed` 以外の `reproduction` の `null` を除く。
 
@@ -201,7 +202,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 非 0 や `rejected` だけで作業を終えず、[復旧と停止の判定手順](../../recoverable-failures.md)に従う。`errors` の全件で原因を確認し、`preserved` と実体を照合する。`next_operations` が操作を提示しても、該当する `when` とほかの問題の条件をすべて満たしてから実行する。
 
-- **停止・記録:** 停止未確認なら、停止を確かめられるまで受け取り・再依頼・後片付けをしない。`dispatch.json` が欠けたら、同じ親ディレクトリにある起点の予約を確認する。予約にある回は `liveness.check_stopped` で停止を確認した後、その予約の親の `accept.json` が再依頼を提示していれば親から続ける。予約が無い場合は、停止と同じ依頼の起点が無いことを確認できたときだけ、元の request で新規 dispatch に戻る。
+- **停止・記録:** 停止未確認なら、停止を確かめられるまで受け取り・再依頼・後片付けをしない。`dispatch.json` が欠けたら、同じ親ディレクトリにある起点の予約を確認する。予約にある回は `liveness.check_stopped` で停止を確認した後、その予約の親の `accept.json` が再依頼を提示していれば親から続ける。予約が無い場合は、停止を確かめ、同じ依頼の起点が無いことを確認できたときだけ、元の request で新規 dispatch に戻る。
 - **保存先・監査:** 保存先の欠けは同じパスに用意し直す。変化したパスは保全して出所を確かめ、この run の成果にしない。保存入口がリンクなら、出所と置き換える権限を確認してから同じパスに実ディレクトリを戻す。監査や `outside_changes` の問題は、登録と所有者を確かめ、所有者が監査できる状態に戻してから再依頼を検討する。helper は他者の変更を削除・復元しない。
 - **保存の中断・ローカル検査の失敗:** `publishing` の予定と実ファイルを保全して出所を調べ、戻してよい変化だけを戻したら同じ `accept` へ戻る。`e:fix-check:payload_environment` も、ローカルの検査環境を復旧して同じ `accept` へ戻る。担当を起動し直さない。既に `accepted` の記録と実ファイルが合わず拒否されたら、成功とせず照合する。
 - **担当・payload:** 停止確認済みの担当の失敗や、補正しきれない payload は、原因を確かめて再依頼を検討する。認証・承認が実際に必要なら迂回しない。`unsupported` は割り当て内の対応済み経路があるかを確かめる。`interrupted` は中断した主体を確かめ、利用者が中止した作業は再開しない。
