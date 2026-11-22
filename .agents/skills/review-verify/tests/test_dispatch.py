@@ -423,7 +423,20 @@ def test_accept_corrections_never_change_verdicts_or_results(
     rejected = h.verified_finding("V-2", "not_reproduced")
     rejected.update(sources=[], reported_severities=[], statement_sites=[], missing_checks="", reproduction=None)
     pending = h.verified_finding("V-3", "unverified")
-    pending.update(sources=[], reported_severities=[], statement_sites=[], late_detection=None)
+    pending.update(
+        sources=[],
+        reported_severities=[],
+        statement_sites=[],
+        late_detection=None,
+        safety_path={
+            "item": 2,
+            "entry": "保存先を選ぶ処理",
+            "input": "相対パス",
+            "environment": "確認用 checkout",
+            "destination": "保存先の外",
+            "confirmed": False,
+        },
+    )
     document["findings"] += [rejected, pending]
     original = copy.deepcopy(payload)
 
@@ -434,7 +447,15 @@ def test_accept_corrections_never_change_verdicts_or_results(
     saved = json.loads(Path(out["fix_check"]).read_text(encoding="utf-8"))
 
     def judgments(doc: dict[str, Any]) -> list[Any]:
-        keys = ("verdict", "variants", "statement_sites", "pr_relation", "reproduction", "missing_checks")
+        keys = (
+            "verdict",
+            "variants",
+            "statement_sites",
+            "pr_relation",
+            "safety_path",
+            "reproduction",
+            "missing_checks",
+        )
         per_finding = [
             {
                 key: finding.get(key)
@@ -446,10 +467,18 @@ def test_accept_corrections_never_change_verdicts_or_results(
         return [per_finding, doc["fix_evidence"], doc["statement_candidates"]["judgments"]]
 
     assert judgments(saved) == judgments(original["verified"])
-    record = json.loads((run_dir / "accept.json").read_text(encoding="utf-8"))
+    record_path = run_dir / "accept.json"
+    record_bytes = record_path.read_bytes()
+    record = json.loads(record_bytes)
     assert record["status"] == "accepted" and record["corrections"] == out["corrections"]
+    summary = next(c for c in record["corrections"] if c["document"] == "payload" and c["location"] == "summary")
+    assert summary["original"] == {"present": True, "value": original["summary"]}
     assert {c["rule"] for c in out["corrections"]} >= {"R1", "R3a", "R3b", "R4", "R5", "R6"}
     assert all({"location", "original", "corrected", "basis"} <= set(c) for c in out["corrections"])
+
+    assert accept(dispatch, run_dir) == 0
+    assert json.loads(capsys.readouterr().out) == out
+    assert record_path.read_bytes() == record_bytes
 
 
 def drop_changed_file(payload: dict[str, Any]) -> None:

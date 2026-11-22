@@ -17,11 +17,11 @@ import shlex
 import stat
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast, get_args
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -460,6 +460,27 @@ def read_object(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def read_dispatch_bytes(run_dir: Path) -> bytes:
+    try:
+        return (run_dir / "dispatch.json").read_bytes()
+    except OSError:
+        raise refuse([issue("dispatch_record", "dispatch.json", "dispatch.json cannot be read")], code=2) from None
+
+
+def decode_dispatch(raw: bytes) -> dict[str, Any]:
+    try:
+        saved = as_object(json.loads(raw.decode("utf-8")))
+    except ValueError:
+        raise refuse([issue("dispatch_record", "dispatch.json", "dispatch.json cannot be read")], code=2) from None
+    if saved is None:
+        raise refuse([issue("dispatch_record", "dispatch.json", "dispatch.json is not an object")], code=2)
+    return saved
+
+
+def read_dispatch(run_dir: Path) -> dict[str, Any]:
+    return decode_dispatch(read_dispatch_bytes(run_dir))
+
+
 def as_object(value: object) -> dict[str, Any] | None:
     return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
@@ -678,6 +699,10 @@ def final_payload(batch: Mapping[str, Any]) -> object:
     return batch["results"][0]["attempts"][-1].get("payload")
 
 
+REPOSITORY_LOCATION = "request.repository"
+PAYLOAD_ENVIRONMENT_SIGNATURE = "e:fix-check:payload_environment"
+
+
 def check_inventory(
     findings: Any, data: FixInput, inventory: Mapping[str, Any], *, defer_git: bool = False
 ) -> list[dict[str, Any]]:
@@ -691,7 +716,8 @@ def check_inventory(
     repository = Path(data.repository)
     stamp = inventory.get("generated_at")
     try:
-        # claims の形式は validate_document で別に全件検査する。差分の観測は claims に依存しない。
+        # claims の形式は validate_document で別に全件検査する。候補を claims なしで作ると changed_files は
+        # 付かないため、review_findings.statement_candidates と同じ Git 差分を使って別に観測する。
         expected = findings.statement_candidates(repository, data.from_, data.to, generated_at=stamp)
         changed = subprocess.run(
             ["git", "-C", str(repository), "diff", "--no-renames", "--name-only", "-z", data.from_, data.to, "--"],
@@ -701,15 +727,11 @@ def check_inventory(
             errors="replace",
             check=True,
         )
-    except findings.FindingsError as error:
+    except findings.FindingsError, OSError, subprocess.CalledProcessError:
+        # claims を渡していないので、ここでの FindingsError も Git の観測失敗を表す。
         if defer_git:
             raise
-        errors.extend(findings_issues(findings, "inventory", error.problems))
-        return errors
-    except OSError, subprocess.CalledProcessError:
-        if defer_git:
-            raise
-        errors.append(issue("inventory", "changed_files", "inventory changed_files cannot be regenerated with Git"))
+        errors.append(issue("inventory", REPOSITORY_LOCATION, "inventory cannot be regenerated with local Git"))
         return errors
     expected["changed_files"] = sorted(path for path in changed.stdout.split("\0") if path)
     for key in ("schema", "kind", "from", "to", "changed_files", "common_terms"):
@@ -737,6 +759,12 @@ def inspect_payload(
     observed: Mapping[str, Any] | None,
     input_verified: Mapping[str, Any],
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """補正後の入力と検査結果を返す。payload 自体の問題は errors に集める。
+
+    observed=None の事前検査では、候補の再生成で起きた FindingsError・OSError・CalledProcessError を
+    送出する。短い SHA の解決で起きた OSError も送出する。payload_check はこれらを payload の拒否と
+    せず、deferred として accept に判断を任せる。秘密を消す前の例外の文や戻り値を保存・出力しない。
+    """
     corrected, corrections = correct_payload(payload, data, Path(data.repository), observed)
     if corrected is None:
         members = as_object(payload)
@@ -900,6 +928,10 @@ def refuse(
 ) -> AcceptError:
     checks = {entry["check"] for entry in errors}
     recovery = next((signature for check, signature in RECOVERY_CHECKS if check in checks), None)
+    if recovery is None and any(
+        entry["check"] == "inventory" and entry["location"] == REPOSITORY_LOCATION for entry in errors
+    ):
+        recovery = PAYLOAD_ENVIRONMENT_SIGNATURE
     signature = recovery or (
         batch_signature(errors, state) if "batch" in checks else f"d:fix-check:{errors[0]['check']}"
     )
@@ -921,7 +953,7 @@ def origin_path(saved: Mapping[str, Any]) -> Path | None:
     chain = as_object(saved.get("chain"))
     if chain is None:
         return None
-    return absolute_path(chain.get("origin_dir", chain.get("origin")))
+    return absolute_path(chain.get("origin"))
 
 
 def reservations(origin: Path) -> list[Path]:
@@ -980,22 +1012,22 @@ def reservation_output(slot: Path) -> Path | None:
     return absolute_path((read_object(slot) or {}).get("output_dir"))
 
 
-def reservation_for_output(run_dir: Path) -> tuple[Path, list[Path], int] | None:
+def reservation_for_output(run_dir: Path) -> tuple[Path, list[Path], Path, Path | None] | None:
     for candidate in (run_dir.parent, *sorted(run_dir.parent.iterdir())):
         if candidate == run_dir or candidate.is_symlink() or not candidate.is_dir():
             continue
         slots = reservations(candidate)
-        for index, slot in enumerate(slots):
-            if reservation_output(slot) == run_dir:
-                return candidate, slots, index
+        for slot in slots:
+            reservation = read_object(slot) or {}
+            if absolute_path(reservation.get("output_dir")) == run_dir:
+                return candidate, slots, slot, absolute_path(reservation.get("parent"))
     return None
 
 
 def unreadable_record_operations(run_dir: Path) -> list[dict[str, str]]:
     if found := reservation_for_output(run_dir):
-        origin, slots, index = found
-        parent = origin if index == 0 else reservation_output(slots[index - 1])
-        if parent is None or index != len(slots) - 1 or len(slots) >= 2:
+        _, slots, slot, parent = found
+        if parent is None or parent == run_dir or slot != slots[-1] or len(slots) >= 2:
             return []
         return [
             retry_operation(parent, "記録の無い回の停止を liveness.check_stopped で確かめた後（予約の回数を引き継ぐ）")
@@ -1013,6 +1045,17 @@ def next_operations(saved: Mapping[str, Any] | None, run_dir: Path, cause: str) 
     cause = cause.rsplit(":", 1)[-1]
     if cause == "stop_unconfirmed":
         return []
+    run_dir = run_dir.absolute()
+    if run_dir.name == "fix-check-receipt":
+        return [loop_operation()]
+    if cause == "payload_environment":
+        return [
+            operation(
+                f"dispatch.py accept --run-dir {shlex.quote(str(run_dir))}",
+                "ローカルの検査環境を復旧した後",
+                "新しい担当を起動せず、同じ結果を検査する",
+            )
+        ]
     if cause == "publishing_interrupted":
         return [
             operation(
@@ -1023,10 +1066,7 @@ def next_operations(saved: Mapping[str, Any] | None, run_dir: Path, cause: str) 
         ]
     if cause == "self":
         return [operation("review-verify の prompt", "司令塔が確認を担当する場合", "accept を使わずに確認する")]
-    run_dir = run_dir.absolute()
-    if run_dir.name == "fix-check-receipt":
-        return [loop_operation()]
-    if saved is None:
+    if cause == "dispatch_record" or saved is None:
         try:
             return unreadable_record_operations(run_dir)
         except OSError:
@@ -1131,15 +1171,16 @@ def json_bytes(value: object) -> bytes:
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
-def replace_bytes(path: Path, contents: bytes) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".accept-", delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
+def replace_bytes(path: Path, contents: bytes, *, mode: int = 0o600) -> None:
+    """補正前の自由記述を含む accept.json は、既定で所有者だけが読み書きできるようにする。"""
+    temporary = path.parent / f".accept-{uuid4().hex}"
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    try:
+        with os.fdopen(fd, "wb") as stream:
             stream.write(contents)
-            stream.close()
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def publishing_failure(message: str, *, corrections: list[dict[str, Any]] | None = None) -> AcceptError:
@@ -1198,6 +1239,15 @@ def reconcile_publication(
     return installed
 
 
+def published_result(record: Path, paths: Mapping[str, Path], journal: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "status": "accepted",
+        **{name: str(path) for name, path in paths.items()},
+        "corrections": journal["corrections"],
+        "record": str(record),
+    }
+
+
 def publish(
     record: Path,
     saved: Mapping[str, Any],
@@ -1213,6 +1263,10 @@ def publish(
         "fix_check": verified_dir / f"{data.to[:12]}.fix-check.json",
     }
     installed: set[str] = reconcile_publication(review_dir, before, paths, journal) if journal is not None else set()
+    if journal is not None and journal["status"] == "accepted":
+        if installed != paths.keys():
+            raise publishing_failure("the accepted files no longer match accept.json")
+        return published_result(record, paths, journal)
     observed = cast(dict[str, Any], saved["verifier"])
     corrections: list[dict[str, Any]] = []
     contents: dict[str, bytes] = {}
@@ -1221,10 +1275,10 @@ def publish(
             corrected, corrections, errors = inspect_payload(
                 load_review_findings(), data, final_payload(batch), observed, as_object(saved.get("verified")) or {}
             )
-        except OSError:
+        except OSError, subprocess.CalledProcessError:
             if journal is not None:
                 raise publishing_failure("the planned files cannot be rebuilt from dispatch.json") from None
-            raise refuse([issue("inventory", "", "payload checks could not run")]) from None
+            raise refuse([issue("inventory", REPOSITORY_LOCATION, "payload checks could not run locally")]) from None
         if errors:
             if journal is not None:
                 errors.insert(
@@ -1276,19 +1330,15 @@ def publish(
             # sidecar を先に置き、fix-check が候補ファイルを欠いた状態で見えないようにする。
             for name, path in paths.items():
                 if name not in installed:
-                    replace_bytes(path, contents[name])
+                    # verified の出力は従来どおり umask に従う。
+                    replace_bytes(path, contents[name], mode=0o666)
             if reconcile_publication(review_dir, before, paths, journal) != paths.keys():
                 raise publishing_failure("the published files do not both match accept.json")
         replace_bytes(record, json_bytes({**journal, "status": "accepted", "at": datetime.now(UTC).isoformat()}))
     except OSError:
         raise publishing_failure("publication could not be completed; see accept.json and the planned files") from None
     collect_accepted(review_dir, list(paths.values()), observed)
-    return {
-        "status": "accepted",
-        **{name: str(path) for name, path in paths.items()},
-        "corrections": journal["corrections"],
-        "record": str(record),
-    }
+    return published_result(record, paths, journal)
 
 
 def rejection_target(saved: Mapping[str, Any], dispatch_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -1330,18 +1380,18 @@ def rejection_result(
     if digest is not None:
         preserved.insert(0, {"kind": "dispatch_record", "path": str(dispatch_path), "sha256": digest})
     preserved.extend({"kind": "review_change", "path": path} for path in changes)
+    signature = error.signature or "d:fix-check:failed"
     chain_record = saved or {}
     origin = origin_path(chain_record)
-    if saved is None:
+    if signature == "a:fix-check:dispatch_record" and run_dir.name != "fix-check-receipt":
         try:
             if found := reservation_for_output(run_dir):
                 origin = found[0]
-                chain_record = {"chain": {"origin_dir": str(origin)}}
+                chain_record = {"chain": {"origin": str(origin)}}
         except OSError:
             pass
     if origin is not None:
         preserved.extend({"kind": "retry_reservation", "path": str(path)} for path in reservations(origin))
-    signature = error.signature or "d:fix-check:failed"
     constraints = [signature]
     for check, cause in RECOVERY_CHECKS:
         if any(entry["check"] == check for entry in error.errors) and cause not in constraints:
@@ -1350,18 +1400,20 @@ def rejection_result(
         cause = batch_signature(error.errors, last_state(as_object((saved or {}).get("batch")) or {}))
         if cause not in constraints:
             constraints.append(cause)
+    already_accepted = journal is not None and journal.get("status") == "accepted"
     operations: list[dict[str, str]] = []
-    for cause in constraints:
-        for op in next_operations(saved, run_dir, cause):
-            if op not in operations:
-                operations.append(op)
+    if not already_accepted:
+        for cause in constraints:
+            for op in next_operations(saved, run_dir, cause):
+                if op not in operations:
+                    operations.append(op)
     corrections = error.corrections
     if journal is not None:
         preserved.append({"kind": "accept_record", "path": str(record)})
         for item in (as_object(journal.get("files")) or {}).values():
             if (plan := as_object(item)) is not None and isinstance(plan.get("path"), str):
                 preserved.append({"kind": "planned_file", "path": plan["path"], "sha256": plan.get("sha256")})
-        if not corrections:
+        if not corrections and not already_accepted:
             corrections = as_items(journal.get("corrections"))
     return {
         "status": "rejected",
@@ -1385,20 +1437,15 @@ def accept_result(run_dir: Path) -> dict[str, Any]:
     run_dir = run_dir.absolute()
     record = run_dir / "accept.json"
     previous = read_object(record)
-    journal = previous if previous is not None and previous.get("status") == "publishing" else None
+    journal = previous if previous is not None and previous.get("status") in ("publishing", "accepted") else None
     unreadable_record = previous is None and (record.exists() or record.is_symlink())
     saved: dict[str, Any] | None = None
     digest: str | None = None
     changes: list[str] = []
     try:
-        try:
-            raw = (run_dir / "dispatch.json").read_bytes()
-            digest = hashlib.sha256(raw).hexdigest()
-            saved = as_object(json.loads(raw))
-        except OSError, ValueError:
-            raise refuse([issue("dispatch_record", "dispatch.json", "dispatch.json cannot be read")], code=2) from None
-        if saved is None:
-            raise refuse([issue("dispatch_record", "dispatch.json", "dispatch.json is not an object")], code=2)
+        raw = read_dispatch_bytes(run_dir)
+        digest = hashlib.sha256(raw).hexdigest()
+        saved = decode_dispatch(raw)
         batch, data = check_dispatch_record(saved)
         if stop_errors := check_stop(batch):
             raise refuse(stop_errors)
@@ -1424,9 +1471,9 @@ def accept_result(run_dir: Path) -> dict[str, Any]:
             raise publishing_failure("accept.json cannot be read; prior publication cannot be verified")
         return publish(record, saved, batch, data, before, journal)
     except AcceptError as error:
-        # publish が今回作成した publishing も、通常の拒否で上書きしない。
+        # 受け取り済みの記録も、今回 publish が作成した予定も、通常の拒否で上書きしない。
         current = read_object(record)
-        if current is not None and current.get("status") == "publishing":
+        if current is not None and current.get("status") in ("publishing", "accepted"):
             journal = current
         result = rejection_result(error, saved, run_dir, digest, changes, journal)
         if unreadable_record:
