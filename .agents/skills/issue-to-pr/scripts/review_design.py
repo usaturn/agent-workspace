@@ -149,7 +149,7 @@ class DesignDecisions(_Strict):
 
 
 DESIGN_REVIEW = review_spec.Kind(
-    role="design-review",
+    role=review_spec.DESIGN_REVIEW_ROLE,
     suffix=review_spec.DESIGN_REVIEW_SUFFIX,
     result=DesignReviewResult,
     counted="concerns",
@@ -333,47 +333,6 @@ def _previous(ledger: Path, spec_bytes: bytes) -> dict[str, Any]:
     }
 
 
-def _require_before_spec_review(spec_path: Path) -> None:
-    if review_spec.ledger_dir(spec_path).exists():
-        raise ReviewInputError("the Spec review has already started: the design review comes before it")
-
-
-def _admit(
-    spec_path: Path, assignment: Assignment, change_reason: str | None = None
-) -> tuple[int, dict[str, Any] | None]:
-    """設計レビューを始められるかを決め、回数と担当の変更を返す。始められなければ ReviewInputError。"""
-    _require_before_spec_review(spec_path)
-    last_decided: tuple[Path, dict[str, Any]] | None = None
-    for review_dir in review_spec._reviews(ledger_dir(spec_path)):
-        review_path = review_dir / "review.json"
-        if review_path.is_symlink() or not review_path.is_file():
-            raise ReviewInputError(
-                "a review without a result exists: submit the self review, or run close after its runner stopped"
-            )
-        record = review_spec._read(review_path)
-        if review_spec._stop_unresolved(review_dir, record):
-            raise ReviewInputError(review_spec.STOP_UNRESOLVED)
-        if record["state"] != "completed":
-            continue
-        decisions = review_spec.effective_decisions(review_dir)
-        if decisions is None:
-            raise ReviewInputError("record the decisions on the completed review first")
-        last_decided = (review_dir, decisions)
-    if last_decided is None:
-        if change_reason is not None:
-            raise ReviewInputError("--assignment-change-reason is only for a re-review")
-        return 1, None
-    review_dir, decisions = last_decided
-    stored_request: dict[str, Any] = review_spec._read(review_dir / "request.json")
-    if int(stored_request["round"]) >= 2:
-        raise ReviewInputError("the design review is already done: only one recheck is allowed")
-    if decisions.get("next") == "stop":
-        raise ReviewInputError("the stopped review must be redecided before starting a recheck")
-    if not decisions.get("recheck", False):
-        raise ReviewInputError("the design review is already done: no recheck is needed")
-    return 2, review_spec.assignment_change(stored_request["assignment"], assignment, change_reason)
-
-
 def _design_composer(request: Any) -> Callable[[str, int, str, str], str]:
     def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
         ledger = ledger_dir(Path(request.spec_path))
@@ -395,19 +354,16 @@ def review(
     runner_dir: Path | None,
     *,
     assignment_change_reason: str | None = None,
+    continue_from: Path | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """設計レビューを始める。再確認が要るときだけ 2 回目を行う。"""
 
-    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
-        round_, change = _admit(spec_path, assignment, assignment_change_reason)
-        ledger = ledger_dir(spec_path)
-        if review_spec._rerequest_pending(ledger, round_, assignment, request):
-            raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
-        current_sha256 = review_spec._sha256(review_spec._read_spec(spec_path))
-        if review_spec._same_round_format_failure(ledger, round_, assignment, current_sha256, request):
-            raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
-        return round_, change
+    def admit(_spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
+        admitted: tuple[int, dict[str, Any] | None] = review_spec._review_admission(
+            DESIGN_REVIEW, request, assignment, assignment_change_reason
+        )
+        return admitted
 
     summary: dict[str, Any] = review_spec.start(
         DESIGN_REVIEW,
@@ -416,6 +372,7 @@ def review(
         runner_dir,
         admit=admit,
         compose=_design_composer(request),
+        continue_from=continue_from,
         adapter_loader=adapter_loader,
     )
     return summary
@@ -434,7 +391,7 @@ def retry(
         review_dir,
         runner_dir,
         compose=_design_composer,
-        admit_extra=_require_before_spec_review,
+        admit_extra=review_spec._require_before_spec_review,
         adapter_loader=adapter_loader,
     )
     return summary
@@ -451,7 +408,7 @@ def rerequest(
     """レビュー中の Spec 変更だけで失敗した外部設計レビューを、同じ依頼・担当で 1 回だけ依頼し直す。"""
 
     def admit(spec_path: Path, assignment: Assignment, reason: str | None) -> int:
-        round_, _ = _admit(spec_path, assignment, reason)
+        round_, _ = review_spec._admit_design(spec_path, assignment, reason)
         return round_
 
     summary: dict[str, Any] = review_spec.rerequest_review(
@@ -573,6 +530,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         "review_dir": str(review_dir),
         "reviewed_spec_sha256": request["spec_sha256"],
         "reflected_spec_sha256": reflected_sha256,
+        **review_spec.redecision_guidance(next_step),
     }
 
 
@@ -603,6 +561,7 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--request", type=Path, required=True, help="ReviewRequest の JSON")
     launch.add_argument("--runner-dir", type=Path, help="runner の出力先（外部の担当のとき。存在しないパス）")
     launch.add_argument("--assignment-change-reason", help="再確認で利用者が別の担当を指定した理由")
+    launch.add_argument("--continue-from", type=Path, help="context に補足を足して再依頼する元のレビュー記録")
     _add_config_arguments(launch)
     retried = commands.add_parser("retry", help="形式だけの失敗を同じ担当に 1 回だけ再試行する")
     retried.add_argument("--review-dir", type=Path, required=True)
@@ -624,6 +583,9 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("close", help="runner の停止を確かめ、外部レビューの記録を閉じる").add_argument(
         "--review-dir", type=Path, required=True
     )
+    commands.add_parser("explain", help="レビューの記録を変更せず、今の失敗の分類と次の操作を返す").add_argument(
+        "--review-dir", type=Path, required=True
+    )
     commands.add_parser("cleanup", help="runner の worktree の登録を外し、出力先を片付ける").add_argument(
         "--review-dir", type=Path, required=True
     )
@@ -643,6 +605,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 review_spec.read_request(args.request),
                 runner_dir,
                 assignment_change_reason=args.assignment_change_reason,
+                continue_from=args.continue_from,
             )
             code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "retry":
@@ -667,8 +630,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             payload = decide(args.review_dir.absolute(), args.decisions)
             code = 1 if payload["next"] == "stop" else 0
         elif args.command == "close":
-            payload = review_spec.close(args.review_dir.absolute())
+            payload = review_spec.close(args.review_dir.absolute(), DESIGN_REVIEW)
             code = 0 if payload["state"] == "closed" else 1
+        elif args.command == "explain":
+            payload = review_spec.explain(args.review_dir.absolute(), DESIGN_REVIEW)
+            code = 0
         else:
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0

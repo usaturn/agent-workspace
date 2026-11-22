@@ -310,6 +310,18 @@ def test_external_review_runs_only_spec_review_and_keeps_spec_bytes(fx: Fixture)
     assert list(record["batch"]["assignments"]) == ["spec-review"]
 
 
+def test_controller_cannot_complete_an_external_review_by_submit(fx: Fixture) -> None:
+    incomplete = {**completed([]), "status": "incomplete", "incomplete": ["参照先が分からない"]}
+    summary = fx.run_external(fx.scenario("incomplete", incomplete))
+    review_dir = Path(summary["review_dir"])
+    assert summary["state"] == "failed"
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.submit(review_dir, fx.result(summary, []))
+
+    assert json.loads((review_dir / "review.json").read_text(encoding="utf-8"))["state"] == "failed"
+
+
 def _has_restricted_process_environment() -> bool:
     uid = str(os.getuid()).encode()
     for process in Path("/proc").iterdir():
