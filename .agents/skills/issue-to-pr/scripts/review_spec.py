@@ -1281,7 +1281,9 @@ def start(
                 items.extend(intake.corrections)
                 format_reasons = _format_reasons(intake)
                 errors = intake.errors
-    other_reasons, result = assess(batch, spec_path, request.revision, expected, kind, intake=intake)
+    other_reasons, result = assess(
+        batch, spec_path, request.revision, expected, kind, intake=intake, format_failure=bool(format_reasons)
+    )
     if response_reason is not None:
         other_reasons.insert(0, response_reason)
     recovery: str | None = None
@@ -1747,11 +1749,13 @@ def assess(
     kind: Kind = SPEC_REVIEW,
     *,
     intake: Correction | None = None,
+    format_failure: bool = False,
 ) -> tuple[list[str], Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
     intake は text 経路の形式検査の結果。形式を検査できなかった場合にも、runner と worktree は検査する。
     候補に未完了の報告があれば、形式の不備があっても形式だけの失敗として扱わない。
+    機微な出力やツールの拒否が観測されていれば、形式の復旧だけを止める。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -1762,11 +1766,12 @@ def assess(
     unstopped = [attempt.agent_id for attempt in attempts if not attempt.stop_confirmed]
     if unstopped:
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
-    if any(attempt.sensitive_paths for attempt in attempts):
-        reasons.append("sensitive_paths: attempts have outputs that may contain sensitive data")
-    denied = sorted({name for attempt in attempts for name in attempt.denied_tools})
-    if denied:
-        reasons.append(f"denied_tools: {', '.join(denied)}")
+    if format_failure:
+        if any(attempt.sensitive_paths for attempt in attempts):
+            reasons.append("sensitive_paths: attempts have outputs that may contain sensitive data")
+        denied = sorted({name for attempt in attempts for name in attempt.denied_tools})
+        if denied:
+            reasons.append(f"denied_tools: {', '.join(denied)}")
     result: Any = None
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")
