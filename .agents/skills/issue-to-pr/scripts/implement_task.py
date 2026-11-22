@@ -2464,33 +2464,51 @@ def _preserve_reported_commits(
     return preserved
 
 
-def _git_root(repository: Path, *, accepted: AcceptResult | None, session: Path) -> Path:
-    """元の worktree が無ければ、試行と同じリポジトリにある取り込み先を使う。"""
+def _git_root(repository: Path, *, accepted: AcceptResult | None, run_dir: Path) -> Path:
+    """元の worktree が無ければ、片付けの記録か現存する試行で実行場所を確かめる。"""
     if repository.exists() or repository.is_symlink():
         return repository
 
+    # 前回の cleanup で試行の登録を外していても、実行場所と共通ディレクトリを照合できる。
+    marker = run_dir / "cleanup-repository.json"
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed):
+        if not marker.is_symlink() and marker.is_file():
+            data: object = json.loads(marker.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                saved = cast(dict[str, object], data)
+                version = saved.get("schema_version")
+                location, common = saved.get("repository"), saved.get("common_dir")
+                if type(version) is int and version == 1 and isinstance(location, str) and isinstance(common, str):
+                    candidate, saved_common = Path(location), Path(common)
+                    if (
+                        candidate.is_absolute()
+                        and saved_common.is_absolute()
+                        and _worktree_common_dir(candidate) == saved_common
+                    ):
+                        return candidate
+
     # 依頼には元のパスしかない。回収済みなら、そのパスを記録した依頼の試行でリポジトリを確かめる。
+    session = run_dir.parent
     worktrees: list[Path] = []
-    attempt_refs: list[tuple[Path, str]] = []
     try:
         entries = list(session.iterdir())
     except OSError:
         return repository
-    for run_dir in entries:
-        if run_dir.is_symlink() or not run_dir.is_dir():
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
             continue
         try:
-            record = load_record(run_dir)
+            record = load_record(entry)
         except OSError, TaskInputError:
             with contextlib.suppress(OSError, TaskInputError):
-                pending, _ = _preserve_source(run_dir)
+                pending, _ = _preserve_source(entry)
                 if Path(pending.repository) == repository:
-                    worktrees.extend(attempt / "worktree" for _, _, attempt in _observed_attempts(run_dir))
+                    worktrees.extend(attempt / "worktree" for _, _, attempt in _observed_attempts(entry))
         else:
             if Path(record.request.repository) != repository:
                 continue
             try:
-                physical = run_dir.resolve()
+                physical = entry.resolve()
             except OSError, ValueError:
                 continue
             for outcome in record.batch.results:
@@ -2500,8 +2518,6 @@ def _git_root(repository: Path, *, accepted: AcceptResult | None, session: Path)
                     with contextlib.suppress(OSError, ValueError):
                         if work.resolve().is_relative_to(physical):
                             worktrees.append(work)
-                            if (ref := _attempt_ref(record.batch, outcome.request_id, work)) is not None:
-                                attempt_refs.append((work, ref))
     if not worktrees:
         return repository
 
@@ -2524,36 +2540,23 @@ def _git_root(repository: Path, *, accepted: AcceptResult | None, session: Path)
         except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
             continue
         # 本体と登録がそろう試行だけを共通ディレクトリで照合する。
-        has_registered_worktree = False
         for work in worktrees:
             with contextlib.suppress(OSError, ValueError):
-                if os.path.realpath(work) in registered and work.exists(follow_symlinks=False):
-                    has_registered_worktree = True
-                    if _worktree_matches_repository(work, common_dir):
-                        return candidate
-        if not has_registered_worktree:
-            # ほかの試行の登録だけが残っていても、回収済みの試行の保全 ref で裏付ける。
-            for work, ref in attempt_refs:
-                with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-                    if (
-                        not work.exists(follow_symlinks=False)
-                        and os.path.realpath(work) not in registered
-                        and _ref_commit(candidate, ref) is not None
-                    ):
-                        return candidate
+                if os.path.realpath(work) in registered and _worktree_matches_repository(work, common_dir):
+                    return candidate
     return repository
 
 
 def cleanup(run_dir: Path) -> dict[str, Any]:
-    """Task の記録を RUN_DIR の外へ保存してから、停止を確認した試行の worktree と RUN_DIR を片付ける。
+    """停止を確認した試行の worktree を片付け、Task の記録を RUN_DIR の外へ保存する。
 
-    外す前に、どの ref からも辿れない試行の commit を ref に残して記録する。
+    登録を外す前に実行場所と必要な保全 ref を残し、Task の記録を保存してから不要な RUN_DIR を消す。
     """
     record = load_record(run_dir)
     accepted = _load_accept(run_dir)
     path = task_record_path(run_dir).absolute()
     with _lock_run_dir(run_dir):
-        repository = _git_root(Path(record.request.repository), accepted=accepted, session=run_dir.parent)
+        repository = _git_root(Path(record.request.repository), accepted=accepted, run_dir=run_dir)
         observed: list[PreservedCommit] = []
         retained: list[dict[str, str]] = []
         try:
@@ -2564,6 +2567,10 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
             retained.append({"path": str(run_dir), "reason": "the attempts' repository could not be confirmed"})
             raw_outputs = _save_raw_outputs(run_dir, record.assessment, retained)
         else:
+            _write_json_atomic(
+                run_dir / "cleanup-repository.json",
+                {"schema_version": 1, "repository": str(repository.resolve()), "common_dir": str(common_dir)},
+            )
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 # 既存の ref を追記できなくても、試行ごとの片付けと記録は続ける。
                 observed = observed_commits(repository, record.batch.run_id, run_dir.absolute())
@@ -2786,7 +2793,7 @@ def preserve(run_dir: Path) -> dict[str, Any]:
     with _lock_run_dir(run_dir):
         _require_unfinished_run(run_dir)
         _require_incomplete_record(path, run_dir)
-        repository = _git_root(Path(pending.repository), accepted=None, session=run_dir.parent)
+        repository = _git_root(Path(pending.repository), accepted=None, run_dir=run_dir)
         incomplete = "the runner did not write task.json"
         run_reason = f"stop not confirmed; {incomplete}"
         try:

@@ -535,7 +535,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 
 `accept` の隔離の失敗もこの表で直し、同じ `RUN_DIR` で `accept` をやり直す。「停止時の報告」の一覧に隔離の失敗があっても、この表で続けられるときは続け、最終停止に当たるときだけ報告して止まる。それ以外の外部の変更は停止理由にしない。
 
-`cleanup`・`preserve` が git を実行する場所は、依頼（`preserve` は pending）の `repository`、`accept.json` の `worktree`、実装セッションの `plan.json` の `worktree` の順に選び、記録と現存する試行の worktree が同じリポジトリを指すことを `--git-common-dir` で確かめられなければ `retained` に理由を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
+`cleanup`・`preserve` が git を実行する場所は、まず依頼（`preserve` は pending）の `repository` を使う。`cleanup` は試行の登録を外す前に、確かめた worktree と共通ディレクトリを RUN_DIR の `cleanup-repository.json` に残す。保存の失敗の後のやり直しで元の `repository` が無ければ、その記録の worktree の `--git-common-dir` を照合して使う。記録で確かめられなければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。どの候補でも確かめられなければ `retained` に理由を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
 
 ### 異常停止の後のレビューの復旧
 
