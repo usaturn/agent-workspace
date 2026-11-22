@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, Never, cast
+from typing import Any, Literal, Never, Self, cast
 
 from pydantic import (
     AwareDatetime,
@@ -46,7 +46,9 @@ from pydantic import (
     PositiveInt,
     TypeAdapter,
     ValidationError,
+    field_serializer,
     field_validator,
+    model_validator,
 )
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -212,10 +214,16 @@ class _LoopCycle(_LoopInput):
 class _RecoverOutput(_LoopInput):
     status: Literal["ok"]
     run_id: str
-    state: Literal["abandoned"]
-    result: None = None
+    state: Literal["ended", "abandoned"]
+    result: _LoopResult | None
     lock_released: bool
     retained: list[str]
+
+    @model_validator(mode="after")
+    def _check_terminal_state(self) -> Self:
+        if not self.lock_released or (self.state == "ended") != (self.result is not None):
+            raise ValueError("recover must report a consistent terminal result and a released lock")
+        return self
 
 
 class _LoopBudget(_LoopInput):
@@ -976,11 +984,18 @@ def _run_post(args: argparse.Namespace) -> int:
     )
 
 
+class _LoopChainFailure(Failure):
+    def __init__(self, check: str, location: Path | str, message: str) -> None:
+        super().__init__(message)
+        self.check = check
+        self.location = str(location)
+
+
 def _read_loop_json[Model: _LoopInput](path: Path, model: type[Model]) -> Model:
     try:
         return model.model_validate_json(path.read_bytes())
     except ValidationError:
-        raise Failure(f"{path} の JSON の形式が正しくありません") from None
+        raise _LoopChainFailure("loop_json", path, f"{path} の JSON の形式が正しくありません") from None
 
 
 def _load_loop_chain(path: Path) -> list[_LoopChainEntry]:
@@ -991,16 +1006,18 @@ def _load_loop_chain(path: Path) -> list[_LoopChainEntry]:
     if not text:
         return []
     if not text.endswith("\n"):
-        raise Failure(f"{path} の末尾の記録が完結していません")
+        raise _LoopChainFailure("loop_chain", path, f"{path} の末尾の記録が完結していません")
     records: list[_LoopChainEntry] = []
     seen: set[str] = set()
     for number, line in enumerate(text.removesuffix("\n").split("\n"), 1):
         try:
             record = _LoopChainEntry.model_validate_json(line)
         except ValidationError:
-            raise Failure(f"{path}:{number} の記録の形式が正しくありません") from None
+            raise _LoopChainFailure(
+                "loop_chain", f"{path}:{number}", f"{path}:{number} の記録の形式が正しくありません"
+            ) from None
         if record.run_id in seen:
-            raise Failure(f"{path}:{number} の run ID は重複しています")
+            raise _LoopChainFailure("loop_chain", f"{path}:{number}", f"{path}:{number} の run ID は重複しています")
         seen.add(record.run_id)
         records.append(record)
     return records
@@ -1018,7 +1035,9 @@ def _base_merge_reviewed(run_dir: Path, run: _LoopRun) -> bool | None:
     except FileNotFoundError:
         return False
     if cycle.run_id is not None and cycle.run_id != run.run_id:
-        raise Failure("cycle-1.json と run.json の run ID が一致しません")
+        raise _LoopChainFailure(
+            "run_id", run_dir / "cycle-1.json", "cycle-1.json と run.json の run ID が一致しません"
+        )
     return (
         cycle.state in ("planning", "ended")
         and cycle.planning is not None
@@ -1040,26 +1059,33 @@ def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, ru
     state = status.state
     result = status.result
     if state != run.state:
-        raise Failure("status と run.json の state が一致しません。status を取り直してください")
+        raise _LoopChainFailure(
+            "state", args.status_file, "status と run.json の state が一致しません。status を取り直してください"
+        )
     if state == "ended" and result is not None:
         cycles = result.cycles
     elif state == "abandoned" and result is None:
         cycles = _cycle_count(run_dir)
     else:
-        raise Failure("status の state と result が一致しません")
+        raise _LoopChainFailure("result", args.status_file, "status の state と result が一致しません")
 
     counted_failure = result is None or result.outcome == "stopped"
     signature: str | None = args.signature
     if signature is None and counted_failure:
-        raise Failure("失敗した run の記録には --signature が必要です")
+        raise _LoopChainFailure("signature", "--signature", "失敗した run の記録には --signature が必要です")
     if signature is not None and re.fullmatch(r"(?!-)[^:\s]+:[^:\s]+:[^:\s]+", signature) is None:
-        raise Failure("--signature は改行を含めず <分類>:<対象>:<要点> の形で指定してください")
+        raise _LoopChainFailure(
+            "signature", "--signature", "--signature は改行を含めず <分類>:<対象>:<要点> の形で指定してください"
+        )
 
     recover_output = None
     if args.recover_output is not None:
-        recover_output = _read_loop_json(Path(args.recover_output), _RecoverOutput)
-        if recover_output.run_id != run.run_id or state != "abandoned":
-            raise Failure("recover の出力が対象の abandoned run と一致しません")
+        recover_path = Path(args.recover_output)
+        recover_output = _read_loop_json(recover_path, _RecoverOutput)
+        if (recover_output.run_id, recover_output.state, recover_output.result) != (status.run_id, state, result):
+            raise _LoopChainFailure(
+                "recover_output", recover_path, "recover の出力の run ID・state・result が status と一致しません"
+            )
 
     return _LoopChainEntry(
         run_id=run.run_id,
@@ -1088,13 +1114,17 @@ def _append_loop_entry(
         fcntl.flock(directory, fcntl.LOCK_EX)
         records = _load_loop_chain(chain)
         if any(entry.run_id == record.run_id for entry in records):
-            raise Failure("同じ run ID がすでに連鎖に記録されています")
+            raise _LoopChainFailure("loop_chain", chain, "同じ run ID がすでに連鎖に記録されています")
         entries, summary = _loop_budget(ledger, record.at)
         if record.counted_failure:
             assert record.signature is not None
             # ledger の追記後に中断した場合も、同じ run の失敗を重ねて数えない。
             if any(entry.event == "failure" and entry.phase == record.run_dir for entry in entries):
-                raise Failure("この run の失敗がすでに ledger にあります。連鎖との食い違いを確認してください")
+                raise _LoopChainFailure(
+                    "failure_already_recorded",
+                    ledger,
+                    "この run の失敗がすでに ledger にあります。連鎖との食い違いを確認してください",
+                )
             mark_args = [
                 "mark",
                 "--ledger",
@@ -1109,7 +1139,9 @@ def _append_loop_entry(
                 record.run_dir,
             ]
             if issue_budget.main(mark_args) != 0:
-                raise Failure("ledger に失敗を追記できなかったため、連鎖は更新していません")
+                raise _LoopChainFailure(
+                    "ledger", ledger, "ledger に失敗を追記できなかったため、連鎖は更新していません"
+                )
             _, summary = _loop_budget(ledger, datetime.now(timezone.utc))
         if not chain.exists():
             _write_new(chain, "")
@@ -1130,7 +1162,44 @@ def _loop_reject(message: str, *, rejection: dict[str, object] | None = None) ->
     return 2
 
 
-def _unfinished_loop(run_dir: Path, status: _LoopStatus) -> int:
+def _loop_preserved(args: argparse.Namespace) -> list[dict[str, str]]:
+    return [
+        {"kind": kind, "path": str(path)}
+        for kind, path in (
+            ("loop_chain", args.chain),
+            ("ledger", args.ledger),
+            ("loop_status", getattr(args, "status_file", None)),
+        )
+        if path is not None and Path(path).is_file()
+    ]
+
+
+def _reject_loop_chain(args: argparse.Namespace, run_dir: Path | None, error: _LoopChainFailure) -> int:
+    message = str(error)
+    if error.check == "failure_already_recorded":
+        next_operation = _loop_operation(
+            "loop-chain-status", "同じ run の失敗がすでに ledger にある", "連鎖を読み取り、ledger の記録と照合する"
+        )
+    else:
+        next_operation = _loop_operation(
+            args.command, "入力や記録の問題を直した", "同じ操作を実行し直す。追記は既存の記録を確認してから行う"
+        )
+    return _loop_reject(
+        message,
+        rejection={
+            "scope": "operation",
+            "target": {"kind": "loop_run", "path": str(run_dir)}
+            if run_dir is not None
+            else {"kind": "loop_chain", "path": str(args.chain)},
+            "errors": [{"check": error.check, "location": error.location, "message": message}],
+            "preserved": _loop_preserved(args),
+            "next_operations": [next_operation],
+            "history": [],
+        },
+    )
+
+
+def _unfinished_loop(args: argparse.Namespace, run_dir: Path, status: _LoopStatus) -> int:
     run_arg = shlex.quote(str(run_dir))
     message = "ループの run の終了とロックの解放を確認できません"
     return _loop_reject(
@@ -1139,6 +1208,7 @@ def _unfinished_loop(run_dir: Path, status: _LoopStatus) -> int:
             "scope": "operation",
             "target": {"kind": "loop_run", "path": str(run_dir), "id": status.run_id},
             "errors": [{"check": "terminal_run", "location": str(run_dir), "message": message}],
+            "preserved": _loop_preserved(args),
             "next_operations": [
                 _loop_operation(f"loop.py finish --run {run_arg}", "run を通常の手順で終了できる", "run を終了する"),
                 _loop_operation(
@@ -1147,6 +1217,7 @@ def _unfinished_loop(run_dir: Path, status: _LoopStatus) -> int:
                     "記録した資源を回収し、ロックを解放する",
                 ),
             ],
+            "history": [],
         },
     )
 
@@ -1237,13 +1308,17 @@ def _loop_decision(
 
 
 def _run_loop_chain(args: argparse.Namespace) -> int:
+    chain = Path(args.chain)
+    ledger = Path(args.ledger)
+    run_dir: Path | None = args.current_run if args.command == "loop-chain-status" else args.run_dir
+    location = chain
     try:
-        chain = Path(args.chain)
-        ledger = Path(args.ledger)
         if args.command == "loop-chain-status":
             records = _load_loop_chain(chain)
+            location = ledger
             _, summary = _loop_budget(ledger, datetime.now(timezone.utc))
-            current_cycles = _cycle_count(Path(args.current_run)) if args.current_run is not None else 0
+            location = run_dir or chain
+            current_cycles = _cycle_count(run_dir) if run_dir is not None else 0
             _print_json(
                 {
                     "status": "ok",
@@ -1255,23 +1330,42 @@ def _run_loop_chain(args: argparse.Namespace) -> int:
             return 0
 
         if not math.isfinite(args.min_remaining_minutes) or args.min_remaining_minutes < 0:
-            raise Failure("--min-remaining-minutes は 0 以上の有限の分数を指定してください")
-        run_dir = Path(args.run_dir).resolve()
-        status = _read_loop_json(Path(args.status_file), _LoopStatus)
+            raise _LoopChainFailure(
+                "min_remaining_minutes",
+                "--min-remaining-minutes",
+                "--min-remaining-minutes は 0 以上の有限の分数を指定してください",
+            )
+        assert run_dir is not None
+        location = run_dir
+        run_dir = run_dir.resolve()
+        status_path = Path(args.status_file)
+        status = _read_loop_json(status_path, _LoopStatus)
         run = _read_loop_json(run_dir / "run.json", _LoopRun)
         if status.run_id != run.run_id:
-            raise Failure("status と run.json の run ID が一致しません")
+            raise _LoopChainFailure("run_id", status_path, "status と run.json の run ID が一致しません")
         if status.owns_lock or status.lock_owner == run.run_id or status.state not in ("ended", "abandoned"):
-            return _unfinished_loop(run_dir, status)
+            return _unfinished_loop(args, run_dir, status)
         record = _loop_entry(args, status, run, run_dir)
+        location = chain
         records, summary = _append_loop_entry(chain, ledger, record)
         _print_json(_loop_decision(args, status, records, summary))
-    except Failure as error:
-        return _loop_reject(str(error))
+    except _LoopChainFailure as error:
+        return _reject_loop_chain(args, run_dir, error)
     except issue_budget.LedgerError as error:
-        return _loop_reject(f"ledger の形式が正しくありません（{error}）")
+        return _reject_loop_chain(
+            args, run_dir, _LoopChainFailure("ledger", ledger, f"ledger の形式が正しくありません（{error}）")
+        )
     except (OSError, UnicodeError, ValidationError) as error:
-        return _loop_reject(f"連鎖の入力を読み取るか、記録を保存できませんでした（{type(error).__name__}）")
+        error_location = error.filename if isinstance(error, OSError) and error.filename is not None else location
+        return _reject_loop_chain(
+            args,
+            run_dir,
+            _LoopChainFailure(
+                "loop_chain_io",
+                error_location,
+                f"連鎖の入力を読み取るか、記録を保存できませんでした（{type(error).__name__}）",
+            ),
+        )
     return 0
 
 
@@ -1294,6 +1388,12 @@ class _PrPrevious(BaseModel):
     seen_before: list[PositiveInt]
 
 
+class _PrAuthor(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    login: str
+
+
 class _ListedPr(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
     number: int = Field(gt=0)
@@ -1305,10 +1405,17 @@ class _ListedPr(BaseModel):
     head_repository: dict[str, object] | None = Field(alias="headRepository", exclude=True)
     head_owner: dict[str, object] | None = Field(alias="headRepositoryOwner", exclude=True)
     cross_repository: bool = Field(alias="isCrossRepository", exclude=True)
+    author: _PrAuthor | None = None
+
+    @field_serializer("author")
+    def _author_login(self, author: _PrAuthor | None) -> str | None:
+        return author.login if author is not None else None
 
 
 _PR_LIST = TypeAdapter(list[_ListedPr])
-_PR_FIELDS = "number,url,state,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository"
+_PR_FIELDS = (
+    "number,url,state,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,author"
+)
 _PrStatus = Literal["created", "already_exists", "mismatch", "outcome_unknown", "failed"]
 
 
@@ -1423,7 +1530,12 @@ def _pr_result(
                 }
                 for field in observed.differences
             ],
-            "next_operations": [],
+            "next_operations": [
+                _loop_operation("gh pr view", "反映の遅れなどを再照合できる", "PR を書き換えずに状態を読み直す"),
+                _loop_operation(
+                    "停止の報告", "不一致が残る", "PR を書き換えずに URL・観測した値・作者を報告して止まる"
+                ),
+            ],
         }
     elif status in ("failed", "outcome_unknown"):
         unknown = status == "outcome_unknown"
@@ -1450,6 +1562,12 @@ def _pr_result(
                 }
             ],
         }
+    if rejection is not None:
+        # _finish_pr saves the result here; if replacement fails, the checkpoint remains at the same path.
+        preserved = [{"kind": "pr_create_output", "path": str(request.output)}]
+        if request.previous is not None:
+            preserved.append({"kind": "pr_create_previous", "path": str(request.previous)})
+        rejection.update(preserved=preserved, history=[])
     return {
         "status": status,
         "pr": pr,
