@@ -48,6 +48,7 @@ class FakeGh:
         self.calls: list[tuple[str, ...]] = []
         self.branch: str | None = None
         self.body: str | None = None
+        self.title: str | None = None
         self.merged = False
         self.files = [
             {"filename": "projects.toml", "status": "modified"},
@@ -69,6 +70,7 @@ class FakeGh:
         return {
             "number": 7,
             "html_url": self.pr_url,
+            "title": self.title,
             "body": self.body,
             "state": "closed" if self.merged else "open",
             "merged": self.merged,
@@ -89,7 +91,7 @@ class FakeGh:
                 return []
             return [self.pull()]
         if (method, path) == ("POST", f"{ws}/pulls"):
-            self.branch, self.body = str(body["head"]), str(body["body"])
+            self.branch, self.body, self.title = str(body["head"]), str(body["body"]), str(body["title"])
             return self.pull()
         if (method, path) == ("GET", f"{ws}/pulls/7"):
             return self.pull()
@@ -207,21 +209,33 @@ def test_local_commit_in_the_main_worktree_stops_the_update(tmp_path: Path, isol
 def test_pr_not_created_by_the_helper_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
     ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=0)
 
-    class ManualPrGh(FakeGh):
-        def respond(self, method: str, path: str, query: dict[str, list[str]], body: dict[str, object]) -> object:
-            if (method, path) == ("GET", f"repos/{self.ws_repo}/pulls") and query.get("head"):
-                branch = query["head"][0].split(":", 1)[1]
-                if git(ws.origin, "for-each-ref", "--format=%(refname)", f"refs/heads/{branch}"):
-                    self.branch, self.body = branch, "Manually opened registration PR"
-            return super().respond(method, path, query, body)
+    class FailedPostGh(FakeGh):
+        sent: dict[str, object] | None = None
 
-    manual = ManualPrGh(ws, gh.ws_repo)
+        def __call__(self, args: Sequence[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+            if tuple(args[:4]) == ("api", "--method", "POST", f"repos/{self.ws_repo}/pulls"):
+                self.calls.append(tuple(args))
+                assert input_text is not None
+                FailedPostGh.sent = json.loads(input_text)
+                return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
+            return super().__call__(args, input_text)
+
+    failing = FailedPostGh(ws, gh.ws_repo)
+    code, out = register_repo.execute(["--work-dir", str(work)], gh=failing, workspace_root=ws.root)
+    assert code == 1 and out["stage"] == "pr", out
+    sent = FailedPostGh.sent
+    assert sent is not None
+
+    # 人が同じ branch・同じタイトルで PR を開く。作業領域に helper の本文が残っていれば、それを使う。
+    left = sorted(work.rglob("body.md"))
+    manual = FakeGh(ws, gh.ws_repo)
+    manual.branch, manual.title = str(sent["head"]), str(sent["title"])
+    manual.body = left[0].read_text(encoding="utf-8") if left else "Manually opened registration PR"
     main_before = bare_main(ws.origin)
     code, out = register_repo.execute(["--work-dir", str(work)], gh=manual, workspace_root=ws.root)
 
     assert code == 1 and out["stage"] == "pr", out
     assert out["pr_url"] == manual.pr_url
     assert json.loads((work / "register.json").read_text(encoding="utf-8"))["pr"] is None
-    assert ("api", "--method", "POST", f"repos/{manual.ws_repo}/pulls", "--input", "-") not in manual.calls
     assert not any(arg.endswith("/comments") or "git/refs/heads/main" in arg for call in manual.calls for arg in call)
     assert bare_main(ws.origin) == main_before

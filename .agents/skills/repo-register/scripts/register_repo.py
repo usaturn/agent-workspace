@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -102,6 +103,7 @@ class RegisterState(BaseModel):
     scanned: bool = False
     verify: VerifyRecord | None = None
     pushed: str | None = None
+    pr_body_sha256: str | None = None
     pr: PrRecord | None = None
     verify_comment: str | None = None
     merged: str | None = None
@@ -767,9 +769,13 @@ def _pr_format(*args: str) -> str:
     return result.stdout
 
 
-def _render_pr(work_dir: Path, state: RegisterState, title: str, record: VerifyRecord) -> str:
-    directory = work_dir / "register-pr"
-    directory.mkdir(exist_ok=True)
+def _render_pr(state: RegisterState, title: str, record: VerifyRecord) -> str:
+    # 本文は作業領域に残さない。残すと helper の外で同じ本文の PR を作れてしまい、再開時に区別できない。
+    with tempfile.TemporaryDirectory(prefix="repo-register-pr-") as tmp:
+        return _render_pr_in(Path(tmp), state, title, record)
+
+
+def _render_pr_in(directory: Path, state: RegisterState, title: str, record: VerifyRecord) -> str:
     input_path, body_path = directory / "input.json", directory / "body.md"
     head = record.head
     passed = record.exit_code == 0
@@ -822,23 +828,29 @@ def _render_pr(work_dir: Path, state: RegisterState, title: str, record: VerifyR
     return body_path.read_bytes().decode("utf-8")
 
 
+def _body_sha256(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 def _recovered_body_passed(
-    work_dir: Path, pull: dict[str, object], title: str, record: VerifyRecord, *, pr_url: str
+    state: RegisterState, pull: dict[str, object], title: str, record: VerifyRecord, *, pr_url: str
 ) -> bool:
-    path = work_dir / "register-pr/body.md"
     body = pull.get("body")
-    try:
-        matches = (
-            isinstance(body, str) and not path.is_symlink() and path.is_file() and body.encode() == path.read_bytes()
-        )
-    except OSError, ValueError:
-        matches = False
-    if not matches:
-        raise StageFailed("pr", "同じ branch の PR の本文が作成前に保存した本文と一致しません", pr_url=pr_url)
+    # POST の前に記録した本文の SHA-256 とタイトルが一致する PR だけを、この helper の作成の試行に結び付ける。
+    if (
+        state.pr_body_sha256 is None
+        or not isinstance(body, str)
+        or pull.get("title") != title
+        or _body_sha256(body) != state.pr_body_sha256
+    ):
+        raise StageFailed("pr", "同じ branch の PR がこの helper の作成した PR と一致しません", pr_url=pr_url)
 
     # 応答を失ったときも、再実行時の検証結果を既存の本文に書いたことにはしない。
     try:
-        result = _pr_format("check", "--body", str(path), "--head", record.head, "--title", title)
+        with tempfile.TemporaryDirectory(prefix="repo-register-pr-") as tmp:
+            path = Path(tmp) / "body.md"
+            path.write_text(body, encoding="utf-8")
+            result = _pr_format("check", "--body", str(path), "--head", record.head, "--title", title)
         checks = _objects(_object(json.loads(result)).get("checks"), "pr")
         return any(
             item.get("id") == FORMAL_CHECK and item.get("status") == "passed" and item.get("freshness") == "current"
@@ -867,7 +879,9 @@ def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: Veri
     if pull is None:
         if state.pr is not None:
             raise StageFailed("pr", "記録した PR が見つかりません")
-        body = _render_pr(work_dir, state, title, record)
+        body = _render_pr(state, title, record)
+        state.pr_body_sha256 = _body_sha256(body)
+        save_register(work_dir, state)
         try:
             pull = _object(
                 api(
@@ -896,9 +910,7 @@ def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: Veri
         if (state.pr.number, state.pr.url) != (number, url):
             raise StageFailed("pr", "記録した PR と一致しません")
         return state.pr
-    body_passed = (
-        record.exit_code == 0 if created else _recovered_body_passed(work_dir, pull, title, record, pr_url=url)
-    )
+    body_passed = record.exit_code == 0 if created else _recovered_body_passed(state, pull, title, record, pr_url=url)
     state.pr = PrRecord(number=number, url=url, body_verify_passed=body_passed)
     save_register(work_dir, state)
     return state.pr

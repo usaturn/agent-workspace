@@ -222,14 +222,14 @@ helper の結果で同じ確認を読むには `checks` を見る。各項目は
 | `source_state`、`repo_id`、`workspace_repo` | `state.json` の完全パス、新しいリポジトリの GitHub ID、ワークスペースの `owner/repo`。 |
 | `branch`、`worktree`、`base`、`heads` | 登録用 branch 名と worktree の完全パス、取り込み先の SHA（未記録なら `null`）、記録した登録・取り込み commit の SHA の配列。 |
 | `scanned`、`verify`、`pushed` | 秘密検査済みかどうか、検証の `head`・`exit_code`・`log`・`finished_at`、push を確認した SHA。検証と push は未記録なら `null`。 |
-| `pr`、`verify_comment` | PR の `number`・`url`・`body_verify_passed`、再検証コメントの URL。未記録なら `null`。 |
+| `pr_body_sha256`、`pr`、`verify_comment` | PR 作成の POST の前に記録した本文の SHA-256、PR の `number`・`url`・`body_verify_passed`、再検証コメントの URL。未記録なら `null`。 |
 | `merged`、`main_head`、`origin_main` | マージ済みの登録の SHA、更新後の main worktree の HEAD、その更新で確認した `origin/main` の SHA。未記録なら `null`。 |
 | `prepared`、`checks` | clone の完全パス、登録後の確認の結果。未記録なら `null`。 |
 | `warnings`、`completed_at` | 警告の配列、完了時刻（未完了なら `null`）。 |
 
 失敗時の `stage` は、`check`（入力・対象の確認）、`prepare-branch`（作業場所の用意）、`commit`（登録内容の生成・差分確認）、`scan`（秘密検査）、`verify`（ワークスペースの検証）、`push`、`pr`、`sync`（`main` の取り込み）、`merge`、`update-main`、`prepare`、`connect`（登録後の確認）、`complete`（完了の記録）のいずれか。
 
-同じ入力・`--work-dir` で再開すると、記録した作業場所・branch・HEAD・差分を照合して続ける。worktree と branch の予定は作成前に記録する。記録と合う既存のものだけを再利用し、記録にない同名の branch や worktree、未記録の commit、未コミットの変更があれば止まる。合格済みの検証は同じ SHA で再利用し、不合格または head が変わった場合は検証し直す。PR 作成の応答が失われても同じ branch の PR を探し直し、重複して作らない。マージが記録済みなら main worktree の更新以降を再開し、完了済みなら記録から結果を返す。
+同じ入力・`--work-dir` で再開すると、記録した作業場所・branch・HEAD・差分を照合して続ける。worktree と branch の予定は作成前に記録する。記録と合う既存のものだけを再利用し、記録にない同名の branch や worktree、未記録の commit、未コミットの変更があれば止まる。合格済みの検証は同じ SHA で再利用し、不合格または head が変わった場合は検証し直す。PR 作成の応答が失われても同じ branch の PR を探し直し、重複して作らない。採用するのは、タイトルと本文の SHA-256 が記録した作成の試行と一致する PR だけで、違えば PR の URL を報告して止まる。PR の本文は作業領域に残さない。マージが記録済みなら main worktree の更新以降を再開し、完了済みなら記録から結果を返す。
 
 ## 最終報告と残すもの
 
