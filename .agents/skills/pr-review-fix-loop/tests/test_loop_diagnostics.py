@@ -86,18 +86,24 @@ def test_distinct_failures_survive_cleanup_without_copying_secrets(
             },
         },
     )
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert secret not in json.dumps(first)
     with pytest.raises(loop.LoopError) as error:
         loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
     assert error.value.code == 6
-    entries = loop.load_cycles(run_dir)[-1].review.reviewers
-    causes = {entry.actual_agent: read_diagnostic(loop, entry).attempts[0].cause for entry in entries}
-    assert causes == {"alpha": "connection", "beta": "runtime_error"}
-    (resource,) = loop.load_run(run_dir).resources
-    assert resource.state == "removed" and not Path(resource.path).exists()
+    part = loop.load_cycles(run_dir)[-1].review
+    for entries in (part.reviewers, part.rerun.replaced):
+        causes = {entry.actual_agent: read_diagnostic(loop, entry).attempts[0].cause for entry in entries}
+        assert causes == {"alpha": "connection", "beta": "runtime_error"}
     # 再度の CLI 呼び出しも起動し直さず、保存済み診断への参照を controller に返す。
     assert loop.main(["review", "--run", str(run_dir)]) == 6
+    resources = loop.load_run(run_dir).resources
+    assert len(resources) == 2
+    assert all(resource.state == "removed" and not Path(resource.path).exists() for resource in resources)
     controller = capsys.readouterr().out
-    assert all(item["diagnostic_file"] for item in json.loads(controller)["rejected"])
+    assert {item["diagnostic_file"] for item in json.loads(controller)["rejected"]} == {
+        entry.diagnostic_file for entry in part.reviewers
+    }
     assert secret not in controller
     assert all(secret not in path.read_text() for path in env.review_dir.rglob("*") if path.is_file())
 

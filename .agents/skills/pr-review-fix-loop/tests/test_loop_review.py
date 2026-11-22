@@ -268,17 +268,21 @@ def test_pinned_run_accepts_the_attempt_worktrees_tool_commit(loop: Any, env: An
     assert read(run_dir / "run.json")["pinned_review_tools"] is True
 
 
+def review_through_rerun(loop: Any, env: Any, run_dir: Path, adapter: Any) -> Any:
+    result = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    if result["next"][-3] == "review":
+        result = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    return result
+
+
 def test_pinned_run_stops_when_an_old_helper_artifact_would_reach_the_plan(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     run_dir = Path(env.start(pinned=True)["run_dir"])
     loop.cycle_begin(run_dir, github=env.github)
 
     with pytest.raises(loop.LoopError) as error:
-        loop.review(
-            run_dir,
-            github=env.github,
-            adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}, old_helpers={"beta"}),
-            tmp_root=env.tmp_root,
+        review_through_rerun(
+            loop, env, run_dir, env.reviewers({"alpha": "success", "beta": "success"}, old_helpers={"beta"})
         )
 
     assert (error.value.code, error.value.stage) == (4, "review")
@@ -295,11 +299,8 @@ def test_new_run_does_not_reuse_or_plan_with_an_unverified_saved_artifact(loop: 
     first = Path(env.start(pinned=True)["run_dir"])
     loop.cycle_begin(first, github=env.github)
     with pytest.raises(loop.LoopError):
-        loop.review(
-            first,
-            github=env.github,
-            adapter_loader=env.reviewers({"alpha": "success", "beta": "success"}, old_helpers={"beta"}),
-            tmp_root=env.tmp_root,
+        review_through_rerun(
+            loop, env, first, env.reviewers({"alpha": "success", "beta": "success"}, old_helpers={"beta"})
         )
     loop.finish(first, abort="external: beta の成果を固定した版で照合できない")
     candidates = env.review_dir / "findings" / f"beta-model-{head[:12]}.json"
@@ -312,18 +313,57 @@ def test_new_run_does_not_reuse_or_plan_with_an_unverified_saved_artifact(loop: 
     assert [item["agents"] for item in unverified] == [["beta"]]
 
     with pytest.raises(loop.LoopError) as error:
-        loop.review(
-            second,
-            github=env.github,
-            adapter_loader=env.reviewers({"alpha": "success", "beta": "crash"}),
-            tmp_root=env.tmp_root,
-        )
+        review_through_rerun(loop, env, second, env.reviewers({"alpha": "success", "beta": "crash"}))
     assert (error.value.code, error.value.stage) == (4, "review")
     cycle = read(second / "cycle-1.json")
     assert cycle["state"] == "reviewing"  # 計画へ進まない
     beta = {e["actual_agent"]: e for e in cycle["review"]["reviewers"]}["beta"]
     assert beta["identity_rejected"] is True
     assert candidates.read_bytes() == saved  # 保存済みの成果は変えない
+
+
+def test_pinned_rerun_cannot_plan_with_an_unverified_fallback_pair(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            'agents = ["alpha", "beta"]', 'agents = ["alpha"]\nfallback = ["beta"]'
+        ),
+        encoding="utf-8",
+    )
+    old_review, _ = env.place_review(env.gh.head(), "alpha-model", agent_id="alpha")
+    old_contents = old_review.read_bytes()
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    adapter = env.reviewers(
+        {
+            "alpha": [{"exit": 1, "stderr": "request failed: connection reset by peer\n"}, "success"],
+            "beta": "missing_tools_other_skill",
+        },
+        findings=1,
+    )
+    beta = read(adapter.scenario)["agents"]["beta"]
+    review, findings_path = (Path(beta[field]) for field in ("review_file", "findings_file"))
+
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3] == "review"
+    saved_review, saved_findings = review.read_bytes(), findings_path.read_bytes()
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    assert any(arg.startswith("--abort=") for arg in error.value.next_command)
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    entry = cycle["review"]["reviewers"][0]
+    assert entry["verdict"] == "accepted" and entry["review_file"] == str(old_review)
+    assert old_review.read_bytes() != old_contents
+    pair = next(item for item in error.value.details["rejection"]["errors"] if item["location"] == str(review))
+    assert pair["agents"] == ["beta"] and pair["reason"]
+    assert Path(pair["findings_file"]) == findings_path
+    assert pair["review_sha256"] == hashlib.sha256(saved_review).hexdigest()
+    assert pair["findings_sha256"] == hashlib.sha256(saved_findings).hexdigest()
+    assert review.read_bytes() == saved_review and findings_path.read_bytes() == saved_findings
 
 
 def test_pinned_run_stops_when_a_stopped_attempt_saved_artifacts_without_a_payload(loop: Any, env: Any) -> None:
@@ -357,20 +397,16 @@ def test_pinned_run_stops_when_a_successful_receipt_reports_a_failed_cleanup(loo
     loop.cycle_begin(run_dir, github=env.github)
 
     with pytest.raises(loop.LoopError) as error:
-        loop.review(
-            run_dir,
-            github=env.github,
-            adapter_loader=env.reviewers({"alpha": "success", "beta": "saved_then_failed"}, old_helpers={"beta"}),
-            tmp_root=env.tmp_root,
+        review_through_rerun(
+            loop, env, run_dir, env.reviewers({"alpha": "success", "beta": "saved_then_failed"}, old_helpers={"beta"})
         )
 
     assert (error.value.code, error.value.stage) == (4, "review")
     # 旧 helper は成果を保存した後、receipt を success のまま payload を failed にする。runner の成功だけを見ると
-    # 未照合の成果が計画へ混ざるので、payload の結果も含めて照合し、再実行せず工程を止める
+    # 未照合の成果が計画へ混ざるので、再実行でも payload の結果を含めて照合し、通らなければ工程を止める
     assert (env.review_dir / "findings" / f"beta-model-{head[:12]}.json").exists()
     cycle = read(run_dir / "cycle-1.json")
     assert cycle["state"] == "reviewing"
-    assert cycle["review"].get("rerun") is None
     entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
     assert entries["alpha"]["verdict"] == "accepted"
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
@@ -415,11 +451,8 @@ def test_pinned_run_stops_when_the_run_record_does_not_match_missing_status_payl
     loop.cycle_begin(run_dir, github=env.github)
 
     with pytest.raises(loop.LoopError) as error:
-        loop.review(
-            run_dir,
-            github=env.github,
-            adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_status_bad_hash"}, findings=1),
-            tmp_root=env.tmp_root,
+        review_through_rerun(
+            loop, env, run_dir, env.reviewers({"alpha": "success", "beta": "missing_status_bad_hash"}, findings=1)
         )
 
     # 実行記録のハッシュが候補一覧と合わないので、補わずに未照合の成果として止める
@@ -435,21 +468,75 @@ def test_pinned_run_does_not_supplement_an_artifact_from_another_tool_version(lo
     loop.cycle_begin(run_dir, github=env.github)
 
     with pytest.raises(loop.LoopError) as error:
-        loop.review(
-            run_dir,
-            github=env.github,
-            adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_tools_other_skill"}, findings=1),
-            tmp_root=env.tmp_root,
+        review_through_rerun(
+            loop, env, run_dir, env.reviewers({"alpha": "success", "beta": "missing_tools_other_skill"}, findings=1)
         )
 
     assert (error.value.code, error.value.stage) == (4, "review")
     cycle = read(run_dir / "cycle-1.json")
-    assert cycle["review"].get("rerun") is None
+    assert cycle["state"] == "reviewing"
     beta = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}["beta"]
     assert beta["verdict"] == "rejected" and beta["identity_rejected"] is True
     assert beta["supplemented"] is None
     assert any(problem["field"] == "candidates.skill" and problem["pinned"] for problem in beta["problems"])
     assert beta["preserved"] and all(Path(path).is_file() for path in beta["preserved"])
+
+
+def test_pinned_rerun_must_replace_rejected_artifacts_found_in_the_run_record(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit_pinned_skill(env)
+    real = loop.run_workflow
+
+    def omit_beta_paths(*args: Any, **kwargs: Any) -> BatchResult:
+        batch: BatchResult = real(*args, **kwargs)
+        beta = next(item for item in batch.results if item.actual_agent == "beta")
+        payload = cast(dict[str, Any], beta.attempts[-1].payload)
+        del payload["review_file"], payload["findings_file"]
+        return batch
+
+    for different_name in (False, True):
+        run_dir = Path(env.start(pinned=True)["run_dir"])
+        loop.cycle_begin(run_dir, github=env.github)
+        initial = env.reviewers({"alpha": "success", "beta": "missing_tools_other_skill"}, findings=1)
+        spec = read(initial.scenario)["agents"]["beta"]
+        original_paths = [Path(spec[field]) for field in ("review_file", "findings_file")]
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "run_workflow", omit_beta_paths)
+            first = loop.review(run_dir, github=env.github, adapter_loader=initial, tmp_root=env.tmp_root)
+        assert first["rerun"]["agents"] == ["beta"]
+        assert first["next"][-3] == "review"
+
+        retry = env.reviewers({"beta": "success"}, findings=1)
+        if different_name:
+            scenario = read(retry.scenario)
+            beta = scenario["agents"]["beta"]
+            reviewer = beta["document"]["reviewer"]
+            model = reviewer["model"]
+            new_model = f"{model}-retry"
+            for field in ("review_file", "findings_file", "markdown"):
+                beta[field] = beta[field].replace(model, new_model)
+            reviewer.update(model=new_model, review_file=Path(beta["review_file"]).name)
+            retry.scenario.write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+
+            with pytest.raises(loop.LoopError) as error:
+                loop.review(run_dir, github=env.github, adapter_loader=retry, tmp_root=env.tmp_root)
+
+            assert (error.value.code, error.value.stage) == (4, "review")
+            errors = error.value.details["rejection"]["errors"]
+            unresolved = {Path(item["location"]) for item in errors if item.get("field") == "unresolved"}
+            assert unresolved == set(original_paths)
+            cycle = read(run_dir / "cycle-1.json")
+            assert cycle["state"] == "reviewing"
+            assert all(entry["verdict"] == "accepted" for entry in cycle["review"]["reviewers"])
+            assert all(path.is_file() for path in original_paths)
+        else:
+            reviewed = loop.review(run_dir, github=env.github, adapter_loader=retry, tmp_root=env.tmp_root)
+
+            assert {item["agent"] for item in reviewed["accepted"]} == {"alpha", "beta"}
+            assert read(run_dir / "cycle-1.json")["state"] == "planning"
+            loop.finish(run_dir, abort="external: 同じパスへの置き換えを確認した")
+            env.push("別名での再実行を確認するための変更")
 
 
 def test_new_run_is_rejected_by_the_old_record_shape_and_old_runs_stay_unpinned(loop: Any, env: Any) -> None:
@@ -521,7 +608,7 @@ def test_review_records_partial_failure_and_cleans_owned_worktrees(loop: Any, en
     adapter = env.reviewers({"alpha": "success", "beta": "failed"}, findings=1)
 
     pending = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
-    assert pending["rerun"] == {"agents": ["beta"]}
+    assert pending["rerun"]["agents"] == ["beta"]
     reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
 
     assert sorted(adapter.launched) == ["alpha", "beta", "beta"]
@@ -546,13 +633,14 @@ def test_review_with_no_accepted_reviewer_fails_with_code_6(loop: Any, env: Any)
     adapter = env.reviewers({"alpha": "failed", "beta": "failed"})
     # 全員が runner の成功の後に却下されたので、まず全員を 1 回だけ再実行する
     pending = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
-    assert pending["accepted"] == [] and pending["rerun"] == {"agents": ["alpha", "beta"]}
+    assert pending["accepted"] == [] and pending["rerun"]["agents"] == ["alpha", "beta"]
 
     with pytest.raises(loop.LoopError) as error:
         loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
 
     assert (error.value.code, error.value.stage) == (6, "review")
     assert error.value.next_command[-4:-1] == ["finish", "--run", str(run_dir)]
+    assert loop.status(run_dir=run_dir)["next"] == error.value.next_command
     cycle = read(run_dir / "cycle-1.json")
     assert [item["verdict"] for item in cycle["review"]["reviewers"]] == ["rejected", "rejected"]
     finished = loop.finish(run_dir, abort="external: レビュアーが全員失敗した")
@@ -643,7 +731,7 @@ def test_reviewers_receive_the_previous_round_when_the_head_moved(loop: Any, env
     started = env.start()
     run_dir = Path(started["run_dir"])
     head1 = loop.cycle_begin(run_dir, github=env.github)["head"]
-    loop.review(run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root)
+    review_through_rerun(loop, env, run_dir, env.reviewers({"alpha": "success"}))
     skip_ref = f"alpha-model#M-1@{head1[:12]}"
     pushed = env.push("修正")
     env.gh.post_record(
@@ -662,7 +750,7 @@ def test_reviewers_receive_the_previous_round_when_the_head_moved(loop: Any, env
     second = loop.cycle_begin(run_dir, github=env.github)
     assert second["review"]["mode"] == "run"
     assert second["notes"]
-    loop.review(run_dir, github=env.github, adapter_loader=env.reviewers({"alpha": "success"}), tmp_root=env.tmp_root)
+    review_through_rerun(loop, env, run_dir, env.reviewers({"alpha": "success"}))
 
     received = kit.records.read_state(kit.records.comments_from_api(read(env.root / "copies/alpha.json")))
     assert [entry["round"] for entry in received["rounds"]] == [1]
@@ -1121,7 +1209,7 @@ def test_reviewer_rejected_after_runner_success_is_rerun_once(loop: Any, env: An
 
     first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
 
-    assert first["rerun"] == {"agents": ["alpha"]}
+    assert first["rerun"]["agents"] == ["alpha"]
     assert first["next"][-3:] == ["review", "--run", str(run_dir)]
     assert [item["agent"] for item in first["accepted"]] == ["beta"]
     assert read(run_dir / "cycle-1.json")["state"] == "reviewing"
@@ -1409,6 +1497,62 @@ def test_inspect_accepts_agy_fallback_when_observation_and_artifacts_match(loop:
     batch = read(Path(cycle.review.batch.result_file))
     gamma_result = next(item for item in batch["results"] if item["actual_agent"] == "gamma")
     assert [attempt["agent_id"] for attempt in gamma_result["attempts"]] == ["beta", "gamma"]
+
+
+def test_identity_and_runner_failures_are_not_rerun_while_an_attempt_is_unconfirmed(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_agy_agent(env, inspect_agents=["alpha", "beta", "gamma"], fallback=[])
+    run_dir = started_cycle(loop, env)
+    adapter = agy_reviewers(env, {"alpha": "success", "beta": "crash", "gamma": "success"})
+    scenario = read(adapter.scenario)
+    scenario["agents"]["gamma"]["conversation_id"] = "wrong-session"
+    adapter.scenario.write_text(json.dumps(scenario), encoding="utf-8")
+    real = alpha_unconfirmed(loop.run_workflow)
+
+    def with_timeout(*args: Any, **kwargs: Any) -> BatchResult:
+        batch = real(*args, **kwargs)
+        for result in batch.results:
+            if result.requested_agent == "beta":
+                result.state = result.attempts[-1].state = "timed_out"
+                result.attempts[-1].exit_code = None
+        return batch
+
+    monkeypatch.setattr(loop, "run_workflow", with_timeout)
+    launches: list[str] = []
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=agy_loader(adapter, launches), tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (7, "resources")
+    review = loop.load_cycles(run_dir)[-1].review
+    entries = {entry.requested_agent: entry for entry in review.reviewers}
+    assert entries["gamma"].identity_rejected
+    assert entries["beta"].runner_state == "timed_out"
+    assert review.rerun is None
+    assert sorted(adapter.launched) == ["alpha", "beta"] and launches.count("agy") == 1
+
+
+def test_agy_identity_failure_after_rerun_is_not_accepted(loop: Any, env: Any) -> None:
+    add_agy_agent(env, inspect_agents=["alpha", "gamma"], fallback=[])
+    run_dir = started_cycle(loop, env)
+    adapter = agy_reviewers(env, {"alpha": "success", "gamma": "success"})
+    scenario = read(adapter.scenario)
+    scenario["agents"]["gamma"]["conversation_id"] = "wrong-session"
+    adapter.scenario.write_text(json.dumps(scenario), encoding="utf-8")
+    launches: list[str] = []
+    loader = agy_loader(adapter, launches)
+
+    pending = loop.review(run_dir, github=env.github, adapter_loader=loader, tmp_root=env.tmp_root)
+    assert pending["next"][-3:] == ["review", "--run", str(run_dir)]
+    assert pending["rerun"]["agents"] == ["gamma"]
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=loader, tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    assert launches.count("agy") == 2
+    cycle = loop.load_cycles(run_dir)[-1]
+    assert cycle.state == "reviewing"
+    assert next(entry for entry in cycle.review.reviewers if entry.requested_agent == "gamma").verdict == "rejected"
 
 
 @pytest.mark.parametrize("defect", ["session_mismatch", "other_runtime_claim"])

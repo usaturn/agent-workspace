@@ -331,10 +331,12 @@ class PayloadRejected(ValueError):
         *,
         supplementable: Sequence[SupplementedField] = (),
         preserved: Sequence[Path] = (),
+        run_record_artifacts: Sequence[Path] = (),
     ) -> None:
         self.problems = tuple(problems)
         self.supplementable = tuple(supplementable)
         self.preserved = tuple(preserved)
+        self.run_record_artifacts = tuple(run_record_artifacts)
         first, *rest = self.problems
         other = f"（ほか {len(rest)} 件）" if rest else ""
         super().__init__(first.message + other)
@@ -406,6 +408,7 @@ class _RunEvidence:
     path: Path | None = None
     sha256: str | None = None
     paths: dict[str, Path] = field(default_factory=dict[str, Path])
+    verified_outputs: dict[Path, str] = field(default_factory=dict[Path, str])
     preserved: set[Path] = field(default_factory=set[Path])
     active_findings: int | None = None
     problems: list[PayloadProblem] = field(default_factory=list[PayloadProblem])
@@ -461,8 +464,11 @@ def _run_evidence(
             problem(f"実行記録の outputs.{key} が所定の場所にある通常のファイルを指していない")
             continue
         try:
-            if _sha256(artifact) != outputs[key.replace("_file", "_sha256")]:
+            digest = _sha256(artifact)
+            if digest != outputs[key.replace("_file", "_sha256")]:
                 problem(f"実行記録の {key} の SHA-256 が保存済みの成果と一致しない")
+            else:
+                evidence.verified_outputs[artifact] = digest
         except OSError as error:
             problem(f"実行記録が指す {key} を読めない: {error}")
     try:
@@ -470,6 +476,32 @@ def _run_evidence(
     except OSError as error:
         problem(f"実行記録を読めない: {error}")
     return evidence
+
+
+def attempt_run_evidence(
+    request_path: Path,
+    *,
+    request_sha256: str,
+    binding: Mapping[str, str],
+    review_dir: Path,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+) -> dict[Path, str]:
+    """payload の指すパスを使わず、元の試行の実行記録で照合した成果の対と SHA-256 を返す。"""
+    try:
+        contents = request_path.read_bytes()
+        if hashlib.sha256(contents).hexdigest() != request_sha256:
+            return {}
+        request = Request.model_validate_json(contents)
+        if any(binding.get(key) != getattr(request, key) for key in BINDING_KEYS):
+            return {}
+        target = _Target(review_dir.resolve(), repository, pr_number, pr_head, reviewed_head, request.agent_id)
+        evidence = _run_evidence(target, {}, request, request_sha256)
+    except OSError, ValueError, RuntimeError:
+        return {}
+    return evidence.verified_outputs if not evidence.problems else {}
 
 
 def _tool_blob_sha256(worktree: Path, commit: str, path: str) -> str | None:
@@ -832,14 +864,20 @@ def supplement_payload(
     ):
         problems.extend(evidence.problems)
     preserved = sorted(set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set()))
+    # 保全分とは分けて、試行の binding と一意に一致した実行記録の対だけを渡す。記録の照合の問題
+    # （SHA-256 の食い違いなど）があっても同じ試行の成果なので、置き換えの検査から外さない。
+    run_record_artifacts = tuple(evidence.paths.values()) if evidence is not None else ()
     if problems:
-        raise PayloadRejected(problems, supplementable=changes, preserved=preserved)
+        raise PayloadRejected(
+            problems, supplementable=changes, preserved=preserved, run_record_artifacts=run_record_artifacts
+        )
 
     if document is None:
         raise PayloadRejected(
             [PayloadProblem("artifacts", "candidates", "照合できる候補一覧が無い")],
             supplementable=changes,
             preserved=preserved,
+            run_record_artifacts=run_record_artifacts,
         )
     result = deepcopy(payload)
     for change in changes:
@@ -848,7 +886,10 @@ def supplement_payload(
         rechecked = compare(result, paths, active)
         if rechecked.checks:
             raise PayloadRejected(
-                [problem for problem, _ in rechecked.checks], supplementable=changes, preserved=preserved
+                [problem for problem, _ in rechecked.checks],
+                supplementable=changes,
+                preserved=preserved,
+                run_record_artifacts=run_record_artifacts,
             )
     return PayloadSupplement(
         payload=result,
