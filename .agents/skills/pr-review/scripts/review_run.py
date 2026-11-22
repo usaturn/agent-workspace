@@ -131,9 +131,16 @@ def _startup_root() -> Path:
     """helper 自身の checkout と起動 cwd が同じ場所を指すことを確かめる。"""
     try:
         root = Path(ROOT).resolve(strict=True)
-        cwd = Path.cwd().resolve(strict=True)
     except OSError as error:
         raise review_tool_changed(f"cannot read the review tool checkout: {error}") from error
+    try:
+        cwd = Path.cwd().resolve(strict=True)
+    except OSError as error:
+        raise review_tool_changed(
+            f"cannot resolve the invocation cwd; run the helper from {root}: {error}",
+            check="invocation.helper_location",
+            action="fix_invocation",
+        ) from error
     if cwd != root:
         raise review_tool_changed(
             f"run the review helper from its own checkout: {root} != {cwd}",
@@ -276,11 +283,13 @@ def command(argv: list[str]) -> str:
     return result.stdout
 
 
-def _read_request(path: str, *, action: Action = "fix_invocation") -> Request:
+def _read_request(path: str) -> Request:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as error:
-        raise rejected(action, f"cannot read --request {path}: {error}", check="invocation.request") from error
+        raise rejected(
+            "fix_invocation", f"cannot read --request {path}: {error}", check="invocation.request"
+        ) from error
     return Request.model_validate_json(text)
 
 
@@ -304,19 +313,26 @@ def pinned_tool_commit(request_path: str) -> str | None:
     return None
 
 
-def request_binding(
-    path: str | None, *, work_dir: Path | None = None, action: Action = "fix_invocation"
-) -> dict[str, str]:
+def _require_request_cwd(request: Request) -> None:
+    expected = request.work_dir.resolve(strict=True)
+    with step("invocation.cwd", default="fix_invocation"):
+        cwd = Path.cwd().resolve(strict=True)
+    if cwd != expected:
+        raise rejected("fix_invocation", f"run from the request's invocation cwd: {expected}", check="invocation.cwd")
+
+
+def _binding(request: Request) -> dict[str, str]:
+    return {key: str(getattr(request, key)) for key in BINDING_KEYS}
+
+
+def request_binding(path: str | None) -> dict[str, str]:
     if path is None:
         return dict.fromkeys(BINDING_KEYS, "unknown")
-    request = _read_request(path, action=action)
-    if request.work_dir.resolve(strict=True) != (work_dir or Path.cwd()).resolve(strict=True):
-        raise rejected(
-            action, "request work_dir must match the invocation cwd, not the review worktree", check="invocation.cwd"
-        )
+    request = _read_request(path)
+    _require_request_cwd(request)
     if request.result_shape != "json":
         raise workspace.WorkspaceError("noninteractive review requires request result_shape=json")
-    return {key: str(getattr(request, key)) for key in BINDING_KEYS}
+    return _binding(request)
 
 
 def request_deadline(path: str) -> float:
@@ -358,16 +374,16 @@ def observed_agy_identity(request: str | None, supplied: str | None) -> Identity
     return identity
 
 
-def read_records(target: dict[str, Any], comments_path: str | None) -> dict[str, Any]:
-    if comments_path is not None:
-        payload = read_json(Path(comments_path))
-    else:
-        endpoint = f"repos/{target['repository']}/issues/{target['number']}/comments"
-        text = command(["gh", "api", "--paginate", "--slurp", endpoint])
-        try:
-            payload = json.loads(text)
-        except ValueError as error:
-            raise workspace.WorkspaceError("PR comments API did not return JSON") from error
+def fetch_records_comments(target: dict[str, Any]) -> Any:
+    endpoint = f"repos/{target['repository']}/issues/{target['number']}/comments"
+    text = command(["gh", "api", "--paginate", "--slurp", endpoint])
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise workspace.WorkspaceError("PR comments API did not return JSON") from error
+
+
+def read_records(target: dict[str, Any], payload: Any) -> dict[str, Any]:
     comments = records.comments_from_api(payload)
     return dict(
         records.read_state(comments, expected_pr={"repository": target["repository"], "number": target["number"]})
@@ -561,6 +577,8 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
         model_name, _source = workspace.resolve_runtime_model_name(model)
     with step("prepare.review_commit", default="fix_invocation"):
         workspace.require_review_commit_format(args.review_commit)
+    if args.source_root == "":
+        raise rejected("fix_invocation", "--source-root must not be empty", check="prepare.source_root.error")
     with step("prepare.target", default="stop"):
         parent = facts.parent = workspace._target_call("default_parent_root")
         target = facts.target = workspace.resolve_prepare_target(
@@ -588,7 +606,19 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
         workspace.require_new_artifact_names(model_name, agent)
     # 記録の名前にセッションの接尾辞を使うので、セッションの名前を先に決めて create に渡す
     session_name, suffix = record.new_session_name(int(target["number"]))
-    temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
+    comments_path = args.records_comments
+    with step("prepare.records_comments", default="fix_invocation"):
+        comments_payload = read_json(Path(comments_path)) if comments_path is not None else None
+    if args.temp_root is None:
+        temp_root = Path(tempfile.gettempdir()).resolve()
+    else:
+        with step("prepare.temp_root", default="fix_invocation"):
+            if not args.temp_root:
+                raise workspace.WorkspaceError("--temp-root must not be empty")
+            temp_root = Path(args.temp_root).resolve()
+            temp_root.mkdir(parents=True, exist_ok=True)
+            if not os.access(temp_root, os.W_OK | os.X_OK):
+                raise workspace.WorkspaceError(f"--temp-root is not writable: {temp_root}")
     with step("prepare.run_record", default="stop"):
         record_path = facts.record_path = _create_run_record(
             parent,
@@ -601,7 +631,9 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
         )
     facts.stage = "prepare"
     with step("prepare.records", default="stop"):
-        decision_state = read_records(target, args.records_comments)
+        if comments_path is None:
+            comments_payload = fetch_records_comments(target)
+        decision_state = read_records(target, comments_payload)
     with step("prepare.session", default="stop"):
         session = facts.session = cast(
             dict[str, Any],
@@ -911,7 +943,8 @@ def _complete_operations(action: Action, state_file: str, history: list[dict[str
             )
         )
         count = sum(_history_action(item) in ("fix_draft", "fix_invocation") for item in history)
-        retry = count < 3 and not unchanged
+        # 呼び方の拒否は state に書かないが、今回の分も上限に含める。
+        retry = count + (action == "fix_invocation") < 3 and not unchanged
         when = "errors を読み、下書きを直した後" if action == "fix_draft" else "呼び方を直した後"
     state_arg = shlex.quote(state_file)
     operations: list[dict[str, str]] = []
@@ -1094,18 +1127,21 @@ def _terminal_complete_result(parent: Path, state: dict[str, Any], path: Path) -
 
 def _verify_complete_inputs(context: Mapping[str, Any]) -> None:
     request_path = context["request_path"]
+    request = None
     if request_path is not None:
         try:
-            request_changed = (
-                workspace.file_digest(Path(request_path)) != context["request_sha256"]
-                or request_binding(request_path, action="stop") != context["binding"]
-            )
-        except OSError as error:
+            data = Path(request_path).read_bytes()
+            if hashlib.sha256(data).hexdigest() != context["request_sha256"]:
+                raise rejected("stop", "request contents changed during review", check="target.request")
+            request = Request.model_validate_json(data)
+        except (OSError, ValueError) as error:
             raise rejected("stop", f"cannot read the prepared request: {error}", check="target.request") from error
-        if request_changed:
+        if request.result_shape != "json" or _binding(request) != context["binding"]:
             raise rejected("stop", "request binding changed during review", check="target.request")
     if skill_digest(ROOT / SKILL_PATH) != context["skill"]["sha256"]:
         raise review_tool_changed("loaded review skill changed during review", check="target.skill")
+    if request is not None:
+        _require_request_cwd(request)
 
 
 def _saved_outputs(saved: Mapping[str, Any], document: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -1368,6 +1404,8 @@ def _record_rejection(error: Rejected, facts: Facts) -> dict[str, str]:
         elapsed = now - facts.started_monotonic
         seconds: dict[str, float | None] = {"prepare_seconds": elapsed, "total_seconds": elapsed}
     elif stage in {"complete", "save"} and state is not None and state_file is not None:
+        if error.action == "fix_invocation":
+            return details  # 呼び方の拒否で、読み込んだ state や実行記録を変更しない。
         context = cast(dict[str, Any], state["run_context"])
         seconds = {
             "review_seconds": facts.review_seconds,
@@ -1431,15 +1469,23 @@ def fail(args: argparse.Namespace, facts: Facts) -> dict[str, Any]:
         with step("fail.state", default="fix_invocation"):
             facts.load_state(args.state)
     state, parent = facts.state, facts.parent
+    context = _state_context(state)
     with step("fail.review_tools", default="stop"):
         facts.review_tools = (
             verify_saved_review_tools(args, cast(dict[str, Any], state.get("run_context") or {}))
             if state is not None
             else requested_review_tools(args)
         )
-    if args.request:
+    if args.request is not None:
         with step("fail.request", default="fix_invocation"):
-            facts.binding = request_binding(args.request)
+            binding = request_binding(args.request)
+            if state is not None and binding != context.get("binding"):
+                raise rejected(
+                    "fix_invocation",
+                    "--request and --state must be from the same review attempt; use the matching pair",
+                    check="invocation.request_binding",
+                )
+            facts.binding = binding
     result = _failed_result(args, facts)
     if parent is not None and state is not None:
         reason = f"{args.reason_code}: {args.reason}" if args.reason_code is not None else args.reason
@@ -1451,6 +1497,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     args = None
     argument_error = False
+    rejection = None
     facts = Facts()
     try:
         with step("main", default="stop"):
@@ -1466,14 +1513,15 @@ def main(argv: list[str] | None = None) -> int:
             operations = {"prepare", "complete", "fail", "attach-runner"}
             operation = arguments[0] if arguments and arguments[0] in operations else "review_run"
             args = argparse.Namespace(command=operation)
-        if args.command == "fail" and getattr(args, "request", None) and facts.binding is None:
+        if args.command == "fail" and getattr(args, "request", None) and facts.state is None:
             facts.binding = _try_request_binding(args.request)
         rejection = error if isinstance(error, Rejected) else rejected("stop", str(error), check="main.error")
         if rejection.session_dir is not None:
             facts.session_dir = rejection.session_dir
         details = _record_rejection(rejection, facts)
         result = {**_failed_result(args, facts, rejection), **details}
-    collect_outputs(args.command, facts.parent, facts.state, result)
+    if rejection is None or rejection.action != "fix_invocation":
+        collect_outputs(args.command, facts.parent, facts.state, result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if argument_error:
         return 2

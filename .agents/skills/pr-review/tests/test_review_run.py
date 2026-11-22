@@ -458,6 +458,23 @@ def test_complete_saves_zero_findings_with_provenance(prepared: dict[str, Any]) 
     assert not Path(result["state_file"]).parent.exists()
 
 
+def test_fail_does_not_end_the_review_of_another_attempt(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = review_run.prepare(prepared["args"])
+    run_record = Path(result["run_record"])
+    before = run_record.read_bytes()
+    request = Request.model_validate_json(prepared["request_path"].read_bytes())
+    other_request = tmp_path / "other-request.json"
+    other_request.write_text(request.model_copy(update={"request_id": "another-attempt"}).model_dump_json(), "utf-8")
+    argv = ["fail", "--state", result["state_file"], "--request", str(other_request), "--reason", "review abandoned"]
+
+    assert review_run.main(argv) != 0
+    assert run_record.read_bytes() == before
+    refusal = json.loads(capsys.readouterr().out)
+    assert refusal["rejection"]["next_operations"][0]["operation"] == "fail"
+
+
 @pytest.mark.parametrize("failure", ["binding", "reviewer", "coverage", "head", "api"])
 def test_complete_preserves_failure_as_failed_result(
     prepared: dict[str, Any],

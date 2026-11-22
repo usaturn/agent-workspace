@@ -70,8 +70,8 @@ Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyは
 
 helperは、resolveの後の実行ごとに、親の `reviews/<owner>/<repo>/#<PR>-<branch>/runs/<開始時刻>-<model>-<接尾辞>.json` へ実行記録（`kind: review_run`）を書く。形式・状態の移り方・書き込みの失敗の扱いは [review-findings](../../../review-findings.md) 4.1節に定義する。モデルは記録を書かず、手で直さない。
 
-- prepareはresolve直後に `started` で作り、完了時に入力の指紋（request・前回レビュー・判断の記録・差分の規模）を書き足す。作れなければprepareをfailedにする。resolve前の失敗は記録しない
-- complete は `success` か `failed`（`complete`・`save`）を記録する。成果 2 件の保存後に cleanup だけが失敗しても記録は `success`。`failed_at: cleanup` は旧 helper の記録だけに残る。`failed`（`complete`・`save`）からは、complete の呼び直しで記録を `success` か `failed`（`complete`・`save`）に更新するか、`fail --state` で `failed`（`review`）を記録して断念できる。次の操作は下の「拒否と呼び直し」に従う。強制終了・タイムアウトでは `started` のまま残る
+- prepare は resolve と事前の引数検査を通った後に `started` で作り、完了時に入力の指紋（request・前回レビュー・判断の記録・差分の規模）を書き足す。作れなければ prepare を failed にする。`--records-comments` のファイルを開けないか JSON として読めない場合は、記録を作らずに呼び直しを案内する。コメント API や記録の内容の検査で失敗した場合は、作成済みの記録に失敗を記録する
+- complete は `success` か `failed`（`complete`・`save`）を記録する。ただし、呼び方の誤りで拒否したときは state と実行記録を変えない。成果 2 件の保存後に cleanup だけが失敗しても記録は `success`。`failed_at: cleanup` は旧 helper の記録だけに残る。`failed`（`complete`・`save`）からは、complete の呼び直しで記録を `success` か `failed`（`complete`・`save`）に更新するか、`fail --state` で `failed`（`review`）を記録して断念できる。次の操作は下の「拒否と呼び直し」に従う。強制終了・タイムアウトでは `started` のまま残る
 - prepare・complete・failの返却JSONは `run_record`（記録の完全パス、無ければnull）を持つ。作成後の更新に失敗したときだけ `run_record_error` を足し、レビューのstatusは変えない
 
 ## complete
@@ -80,7 +80,7 @@ helperは、resolveの後の実行ごとに、親の `reviews/<owner>/<repo>/#<P
 uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" complete --state "$STATE_FILE"
 ```
 
-complete は state を読み込んで固定したレビュー用ツールの版を照合し、実行記録が終端かを確認する。新たに保存する場合は request のハッシュと binding、読んだ主要 skill のハッシュ、draft の固定パスを照合する。draft の事前検査で見つかった問題はまとめて返し、本文と候補 JSON を書き換えない。候補 JSON が読めなくても、本文が読めれば本文だけで分かる問題も返す。問題がなければ同じ v2 reviewer/provenance/timing を候補と本文の自動生成 `Review timing` に記録し、`save --findings` を呼ぶ。保存ロックの中でも worktree の commit、現在の PR head、保存先の指紋を照合し、候補の固定項目・coverage・形式と本文との整合は事前検査と同じ関数で確かめてから両ファイルを保存する。候補コピー後に本文保存が失敗すれば既存のロールバックを使う。保存後にだけ helper が cleanup を呼ぶ。
+complete は state を読み込んで固定したレビュー用ツールの版を照合し、実行記録が終端かを確認する。新たに保存する場合は request のハッシュと binding、読んだ主要 skill のハッシュ、draft の固定パスを照合する。request に対して起動 cwd だけが違う場合は、依頼された cwd に戻って同じ state で呼び直す。draft の事前検査で見つかった問題はまとめて返し、本文と候補 JSON を書き換えない。候補 JSON が読めなくても、本文が読めれば本文だけで分かる問題も返す。問題がなければ同じ v2 reviewer/provenance/timing を候補と本文の自動生成 `Review timing` に記録し、`save --findings` を呼ぶ。保存ロックの中でも worktree の commit、現在の PR head、保存先の指紋を照合し、候補の固定項目・coverage・形式と本文との整合は事前検査と同じ関数で確かめてから両ファイルを保存する。候補コピー後に本文保存が失敗すれば既存のロールバックを使う。保存後にだけ helper が cleanup を呼ぶ。
 
 本文のReview timingを二重に手書きしない。全体予算・調査期限・phase内訳・委譲状態/省略理由・超過理由はReview coverageへ書き、自動生成の実測と区別する。timingはprepare開始からdraft確定までの実測UTC/経過秒数、waiting_secondsは未計測ならnull。save_seconds / cleanup_seconds / total_secondsは最終payloadの別計測であり、本文を保存後に追記しない。
 
@@ -99,7 +99,7 @@ complete は state を読み込んで固定したレビュー用ツールの版�
 
 - complete の draft と呼び方の修正は、拒否を合わせて 3 回まで。3 回目の拒否で打ち切る。draft を直す案内が 2 回続き、本文と候補 JSON がどちらも変わらず、同じ診断（`check`・`location`・`message`）が返ったら、上限前でも打ち切る。
 - 一時的な失敗からの complete の呼び直しは、間に別の拒否があっても同じ state で 1 回まで。prepare の呼び方を直す場合は、最初の呼び出しとは別に 2 回まで。prepare の回数はレビュアーが数える。いずれも runner の期限を超えない。
-- 上限は手順上の規則であり、helper がそれ以降の検査を禁止するわけではない。履歴を state に書けなかったときも、出力を確認して上限を超えず、案内された断念の操作を使う。
+- 上限は手順上の規則であり、helper がそれ以降の検査を禁止するわけではない。呼び方の拒否や履歴の書き込み失敗など、state の履歴に載らない拒否も、レビュアーが数えて上限を超えず、案内された断念の操作を使う。
 
 実行記録が `success` の場合、同じ state を読み込めて固定版の照合が通れば、complete は成果 2 件のハッシュを記録と照合する。一致すれば保存を重ねずに後片付けだけをやり直し、保存済み成果を `status: success` で返す。実行記録は書き換えない。`fail --state` で断念した後や、`prepare`・旧 helper の `cleanup` で終端になった失敗記録がある場合は、新たに保存せず拒否する。
 
@@ -142,7 +142,7 @@ uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" fail \
   --request "$REQUEST" --reason-code "$REASON_CODE" --reason "$REASON"
 ```
 
-拒否の案内に `--state` があるか、レビュー途中の断念で prepare の state を使える場合は、`--state "$STATE_FILE"` を追加する。非ランナーなら `--request` を省く。固定した run で state を渡さない場合は依頼の `--tool-commit` も渡す。`--reason` には観測した不足や停止の根拠を具体的に書く。改行や日本語もそのまま渡せる。`--reason-code` は省略でき、指定するなら次から選ぶ。
+拒否の案内に `--state` があるか、レビュー途中の断念で prepare の state を使える場合は、`--state "$STATE_FILE"` を追加する。両方を渡す場合は、同じ試行の `--request` と `--state` を使う。組が違うと実行記録を変えずに拒否する。非ランナーなら `--request` を省く。固定した run で state を渡さない場合は依頼の `--tool-commit` も渡す。`--reason` には観測した不足や停止の根拠を具体的に書く。改行や日本語もそのまま渡せる。`--reason-code` は省略でき、指定するなら次から選ぶ。
 
 | 値 | 使う場面 |
 | --- | --- |
