@@ -1181,3 +1181,33 @@ def test_long_unknown_preparation_stderr_classifies_in_linear_time() -> None:
         elapsed = time.monotonic() - started
         assert reason == "unknown"
         assert elapsed < 1.0
+
+
+def test_result_diagnostic_never_keeps_unredacted_response(repository: Path, tmp_path: Path) -> None:
+    secret = "pass\nword-value"
+
+    class SinkAdapter(FakeAdapter):
+        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+            escaped = secret.replace("\n", "\\u000A")
+            mixed = secret.replace("\n", "\\n")
+            prefix = f'作業報告 {secret} {{"a": "{escaped}", "b": "{mixed}",}}\n'
+            # Raw truncation would leave just "pass" at the boundary, where a
+            # subsequent redaction could no longer find the whole secret.
+            filler = "x" * (128 * 1024 - len(prefix.encode("utf-8")) - len("pass"))
+            context.response_sink.text = f"{prefix}{filler}{secret}\n{'x' * 64}"
+            context.response_sink.error = "json_object"
+            context.response_sink.json_reason = "malformed_candidate"
+            return AdapterOutcome(state="response_failed")
+
+    fake = SinkAdapter({"a": {"missing": True}}, env={"AGENT_RUNNER_DEPTH": "0", "Extra_Password": secret})
+    batch = run_workflow(
+        configuration(), "audit", "prompt", repository, output_dir=tmp_path / "run", adapter_loader=lambda _: fake
+    )
+    attempt = batch.results[0].attempts[0]
+    assert attempt.state == "response_failed"
+    diagnostic = attempt.result_diagnostic
+    assert diagnostic is not None and diagnostic.response is not None
+    assert diagnostic.response_truncated
+    assert "[REDACTED]" in diagnostic.response
+    assert "pass" not in diagnostic.response and "word-value" not in diagnostic.response
+    assert secret not in batch.model_dump_json() and "word-value" not in batch.model_dump_json()
