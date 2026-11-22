@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -59,6 +60,41 @@ if endpoint.startswith("repos/"):
         raise SystemExit(int(config["issue_exit"]))
     sys.stdout.write(json.dumps(config["issue"], ensure_ascii=False))
     raise SystemExit(0)
+sys.stderr.write("unexpected fake gh invocation\n")
+raise SystemExit(2)
+"""
+
+FAKE_GH_PR = r"""#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+
+state_path = pathlib.Path(os.environ["FAKE_GH_PR_STATE"])
+state = json.loads(state_path.read_text(encoding="utf-8"))
+args = sys.argv[1:]
+if args[:2] == ["pr", "list"]:
+    sys.stdout.write(json.dumps(state["prs"]))
+    raise SystemExit(0)
+if args[:2] == ["pr", "create"]:
+    output = pathlib.Path(os.environ["FAKE_GH_PR_OUTPUT"])
+    checkpoint = json.loads(output.read_text(encoding="utf-8"))
+    if not checkpoint["create_attempted"]:
+        raise SystemExit(2)
+    state["create_calls"] += 1
+    number = 40 + state["create_calls"]
+    repo = args[args.index("--repo") + 1]
+    owner, name = repo.split("/")
+    state["prs"].append({
+        "number": number, "url": f"https://github.com/{repo}/pull/{number}",
+        "state": "OPEN", "baseRefName": args[args.index("--base") + 1],
+        "headRefName": args[args.index("--head") + 1], "headRefOid": state["head_sha"],
+        "headRepository": {"name": name}, "headRepositoryOwner": {"login": owner},
+        "isCrossRepository": False,
+    })
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    # The response is lost after GitHub created the pull request.
+    raise SystemExit(1)
 sys.stderr.write("unexpected fake gh invocation\n")
 raise SystemExit(2)
 """
@@ -603,3 +639,252 @@ def test_an_existing_record_on_a_later_page_is_not_posted_again(tmp_path: Path) 
     assert payload["status"] == "already_posted"
     assert payload["url"] == comment_url
     assert posted_calls(fake) == []
+
+
+def _write_loop_run(
+    tmp_path: Path, name: str, *, state: str, result: dict[str, object] | None, cycles: int
+) -> tuple[Path, Path]:
+    run_dir = tmp_path / "loop" / name
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            {"run_id": name, "state": state, "options": {"max_cycles": 3}, "base_merge": None, "result": result}
+        ),
+        encoding="utf-8",
+    )
+    for number in range(1, cycles + 1):
+        (run_dir / f"cycle-{number}.json").write_text(json.dumps({"state": "ended"}), encoding="utf-8")
+    status = tmp_path / f"{name}.status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "run_id": name,
+                "run_dir": str(run_dir),
+                "state": state,
+                "lock_owner": None,
+                "owns_lock": False,
+                "result": result,
+                "cycles": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return run_dir, status
+
+
+def test_recreated_loop_runs_keep_the_budget_failures_and_cycles(tmp_path: Path) -> None:
+    ledger = tmp_path / "budget.jsonl"
+    started = datetime.now(timezone.utc) - timedelta(minutes=200)
+    ledger.write_text(
+        json.dumps(
+            {
+                "event": "start",
+                "at": started.isoformat(),
+                "budget_minutes": 480.0,
+                "retry_limit": 1,
+                "checkpoint_percents": [50, 100],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    chain = tmp_path / "loop-chain.jsonl"
+    stopped: dict[str, object] = {
+        "outcome": "stopped",
+        "ended_by": "abort",
+        "stop_reason": "external: head_moved\n日本語の理由",
+        "merged": False,
+        "cycles": 2,
+    }
+    first_dir, first_status = _write_loop_run(tmp_path, "run-1", state="ended", result=stopped, cycles=2)
+    second_dir, second_status = _write_loop_run(tmp_path, "run-2", state="abandoned", result=None, cycles=1)
+
+    def record(run_dir: Path, status: Path, means: str) -> dict[str, Any]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "loop-chain",
+                "--chain",
+                str(chain),
+                "--ledger",
+                str(ledger),
+                "--run-dir",
+                str(run_dir),
+                "--status-file",
+                str(status),
+                "--signature",
+                "loop:review:head_moved",
+                "--applied-means",
+                means,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+
+    first = record(first_dir, first_status, "")
+    assert first["restart"] is True
+    assert first["same_failure"]["mechanical_retry_exhausted"] is False
+
+    second = record(second_dir, second_status, "PUSHED_SHA を照合し直して\n再開")
+    # The second run must see the first run's cycles, failure, and the same ledger time.
+    assert second["cycles_used"] == 3
+    assert "cycle_limit" in second["blockers"]
+    assert second["restart"] is False
+    assert second["same_failure"]["count"] == 2
+    assert second["same_failure"]["mechanical_retry_exhausted"] is True
+    assert second["budget"]["active_minutes"] >= 200
+    failures = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()[1:]]
+    assert [entry["event"] for entry in failures] == ["failure", "failure"]
+
+
+def test_a_lost_create_response_does_not_create_a_second_pull_request(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH_PR, encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    head_sha = "a" * 40
+    head = "feat/x"
+    state = tmp_path / "prs.json"
+    owner, name = REPOSITORY.split("/")
+
+    def existing_pr(number: int, pr_state: str, head_owner: str, *, fork: bool) -> dict[str, object]:
+        return {
+            "number": number,
+            "url": f"https://github.com/{REPOSITORY}/pull/{number}",
+            "state": pr_state,
+            "baseRefName": "main",
+            "headRefName": head,
+            "headRefOid": head_sha if fork else "b" * 40,
+            "headRepository": {"name": name},
+            "headRepositoryOwner": {"login": head_owner},
+            "isCrossRepository": fork,
+        }
+
+    # A closed PR from before this attempt and a fork's open PR must not block creation.
+    initial_prs = [
+        existing_pr(7, "CLOSED", owner.swapcase(), fork=False),
+        existing_pr(8, "OPEN", "someone", fork=True),
+    ]
+    write_request(state, {"create_calls": 0, "head_sha": head_sha, "prs": initial_prs})
+    body = tmp_path / "body.md"
+    body.write_text("本文\n", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_PR_STATE": str(state)}
+
+    def run(output: Path, *extra: str) -> tuple[int, dict[str, Any]]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "pr-create",
+                "--repo",
+                REPOSITORY,
+                "--base",
+                "main",
+                "--head",
+                head,
+                "--head-sha",
+                head_sha,
+                "--title",
+                "題名",
+                "--body-file",
+                str(body),
+                "--output",
+                str(output),
+                "--reread-interval",
+                "0",
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**env, "FAKE_GH_PR_OUTPUT": str(output)},
+        )
+        assert completed.stdout, completed.stderr
+        return completed.returncode, json.loads(completed.stdout)
+
+    first_output = tmp_path / "pr-create-1.json"
+    code, first = run(first_output)
+    assert code == 0
+    assert first["status"] == "created"
+    assert first["recovered"] is True
+    remote = json.loads(state.read_text(encoding="utf-8"))
+    assert first["pr"]["number"] == remote["prs"][-1]["number"]
+
+    second_output = tmp_path / "pr-create-2.json"
+    code, second = run(second_output, "--previous", str(first_output))
+    assert code == 0
+    assert second["status"] == "already_exists"
+    assert second["pr"] == first["pr"]
+
+    # If the created PR is no longer visible, the attempt record still prevents another create.
+    write_request(state, {**remote, "prs": initial_prs})
+    code, third = run(tmp_path / "pr-create-3.json", "--previous", str(second_output))
+    assert code == 1
+    assert third["status"] == "outcome_unknown"
+    assert json.loads(state.read_text(encoding="utf-8"))["create_calls"] == 1
+
+
+def test_retrying_with_an_existing_create_checkpoint_only_reconciles(tmp_path: Path) -> None:
+    gh = tmp_path / "gh"
+    gh.write_text(FAKE_GH_PR, encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    head_sha = "a" * 40
+    state = tmp_path / "prs.json"
+    # GitHub has not shown the PR from the first attempt in its list yet.
+    write_request(state, {"create_calls": 1, "head_sha": head_sha, "prs": []})
+    checkpoint = tmp_path / "first attempt.json"
+    write_request(checkpoint, {"status": "creating", "create_attempted": True, "seen_before": []})
+    original = checkpoint.read_bytes()
+    body = tmp_path / "body.md"
+    body.write_text("本文\n", encoding="utf-8")
+    args = [
+        "--repo",
+        REPOSITORY,
+        "--base",
+        "main",
+        "--head",
+        "feat/x",
+        "--head-sha",
+        head_sha,
+        "--title",
+        "題名",
+        "--body-file",
+        str(body),
+        "--reread-interval",
+        "0",
+    ]
+
+    def run(output: Path, command: list[str]) -> tuple[int, dict[str, Any]]:
+        completed = subprocess.run(
+            [sys.executable, str(SCRIPT), *command, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                "FAKE_GH_PR_STATE": str(state),
+                "FAKE_GH_PR_OUTPUT": str(output),
+            },
+        )
+        assert completed.stdout, completed.stderr
+        return completed.returncode, json.loads(completed.stdout)
+
+    code, rejected = run(checkpoint, ["pr-create", "--output", str(checkpoint)])
+    assert code == 2
+    operation = shlex.split(rejected["rejection"]["next_operations"][0]["operation"])
+    assert "--previous" in operation
+    new_output = tmp_path / "second attempt.json"
+    operation[operation.index("--output") + 1] = str(new_output)
+    code, retried = run(new_output, operation)
+    assert code == 1
+    assert retried["status"] == "outcome_unknown"
+    assert json.loads(state.read_text(encoding="utf-8"))["create_calls"] == 1
+    assert checkpoint.read_bytes() == original

@@ -10,29 +10,46 @@ accepted from the request: the active and waiting minutes come from ``issue_budg
 POST, the helper checks the binding, the target Issue, existing trusted run-record comments on every page, and
 the rendered comment with Gitleaks. It never retries or edits a comment. A failure is saved in
 ``result.json`` and returned as a non-zero exit code; the run's own outcome is left unchanged.
+
+``loop-chain`` records terminal review-loop runs against the same Issue budget; ``loop-chain-status``
+reads the accumulated cycle count and budget without updating either file.
+``pr-create`` checks GitHub before creating a PR and reconciles the result without retrying the write.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import html
 import importlib.util
 import json
 import math
 import os
 import re
-import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, cast
+from typing import Any, Literal, Never, Self, cast
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    TypeAdapter,
+    ValidationError,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = ROOT / ".agents" / "scripts"
@@ -69,10 +86,11 @@ def _load_module(name: str, path: Path) -> ModuleType:
 
 
 fmt = _load_module("issue_format", ISSUE_FORMAT)
+issue_budget = _load_module("issue_budget", ISSUE_BUDGET)
 
 
 class Failure(Exception):
-    """A check stopped the helper before it could post. The message never contains response bodies."""
+    """A failed check or command. The message never contains response bodies."""
 
 
 class _Strict(BaseModel):
@@ -134,6 +152,110 @@ class BudgetSummary(BaseModel):
     wall_seconds: float = Field(ge=0, allow_inf_nan=False)
     active_seconds: float = Field(ge=0, allow_inf_nan=False)
     user_wait_seconds: float = Field(ge=0, allow_inf_nan=False)
+
+
+class _LoopInput(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+
+class _LoopResult(_LoopInput):
+    outcome: Literal["stopped", "no_fix_needed", "fixes_pushed"]
+    ended_by: Literal["abort", "outcome", "cycle_limit"]
+    stop_reason: str | None = None
+    merged: bool
+    cycles: int = Field(ge=0)
+
+
+class _LoopPr(_LoopInput):
+    url: str
+
+
+class _LoopStatus(_LoopInput):
+    status: Literal["ok"] = "ok"
+    run_id: str = Field(min_length=1)
+    state: str
+    owns_lock: bool
+    lock_owner: str | None
+    result: _LoopResult | None
+    original_result: _LoopResult | None = None
+    pr: _LoopPr | None = None
+
+
+class _LoopOptions(_LoopInput):
+    max_cycles: int = Field(gt=0)
+
+
+class _BaseMerge(_LoopInput):
+    commit: str = Field(min_length=1)
+    parents: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class _LoopRun(_LoopInput):
+    run_id: str = Field(min_length=1)
+    state: str
+    options: _LoopOptions
+    base_merge: _BaseMerge | None = None
+
+
+class _LoopReviewer(_LoopInput):
+    verdict: Literal["accepted", "rejected"]
+
+
+class _LoopReview(_LoopInput):
+    reviewers: list[_LoopReviewer]
+
+
+class _LoopCycle(_LoopInput):
+    run_id: str | None = None
+    state: str
+    review: _LoopReview | None = None
+    planning: dict[str, object] | None = None
+
+
+class _RecoverOutput(_LoopInput):
+    status: Literal["ok"]
+    run_id: str
+    state: Literal["ended", "abandoned"]
+    result: _LoopResult | None
+    lock_released: bool
+    retained: list[str]
+
+    @model_validator(mode="after")
+    def _check_terminal_state(self) -> Self:
+        if not self.lock_released or (self.state == "ended") != (self.result is not None):
+            raise ValueError("recover must report a consistent terminal result and a released lock")
+        return self
+
+
+class _LoopBudget(_LoopInput):
+    active_seconds: float = Field(ge=0, allow_inf_nan=False)
+    budget_seconds: float = Field(gt=0, allow_inf_nan=False)
+    remaining_seconds: float = Field(allow_inf_nan=False)
+    retry_limit: int = Field(ge=0)
+
+    def minutes(self) -> dict[str, float]:
+        return {
+            "active_minutes": self.active_seconds / 60,
+            "budget_minutes": self.budget_seconds / 60,
+            "remaining_minutes": self.remaining_seconds / 60,
+        }
+
+
+class _LoopChainEntry(_Strict):
+    run_id: str = Field(min_length=1)
+    run_dir: str
+    state: Literal["ended", "abandoned"]
+    result: _LoopResult | None
+    cycles: int = Field(ge=0)
+    max_cycles: int = Field(gt=0)
+    base_merge: _BaseMerge | None
+    base_merge_reviewed: bool | None
+    signature: str | None
+    applied_means: str | None
+    planned_next_means: str | None
+    counted_failure: bool
+    at: AwareDatetime
+    recover_output: _RecoverOutput | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True)
@@ -516,42 +638,107 @@ def _find_existing(record: Any) -> tuple[bool, str | None]:
     return False, None
 
 
+class _ScanFinding(BaseModel):
+    # 検出ルールの ID だけを読み、Secret や Match は保持しない。
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    rule_id: str | None = Field(default=None, alias="RuleID")
+
+
+_SCAN_REPORT = TypeAdapter(list[_ScanFinding])
+
+
+class _ScanFailure(Failure):
+    def __init__(self, kind: Literal["unavailable", "detected"], findings: Sequence[_ScanFinding] = ()) -> None:
+        self.kind = kind
+        self.finding_count = len(findings)
+        self.rule_ids = sorted({finding.rule_id for finding in findings if finding.rule_id is not None})
+        super().__init__("Gitleaks が秘密を検出したか、検査を実行できませんでした")
+
+
 def _scan_comment(comment: str) -> None:
-    """Run Gitleaks on an isolated copy of the comment and fail closed on any non-zero result."""
-    work: Path | None = None
+    """Scan one isolated file. Only a zero exit without findings allows posting."""
     try:
-        work = Path(tempfile.mkdtemp(prefix="issue-run-record-scan-"))
-        target = work / "comment"
-        target.mkdir(mode=0o700)
-        (target / "comment.md").write_text(comment, encoding="utf-8", newline="\n")
-        ignore = work / "gitleaksignore"
-        ignore.write_text("", encoding="utf-8")
-        env = {key: value for key, value in os.environ.items() if key not in REMOVED_ENV}
-        result = subprocess.run(
-            [
-                "gitleaks",
-                "dir",
-                str(target),
-                "--redact",
-                "--no-banner",
-                "--ignore-gitleaks-allow",
-                "--gitleaks-ignore-path",
-                str(ignore),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            timeout=120,
-            check=False,
-        )
-    except OSError, subprocess.TimeoutExpired:
-        raise Failure("Gitleaks を起動できませんでした") from None
-    finally:
-        if work is not None:
-            shutil.rmtree(work, ignore_errors=True)
-    if result.returncode:
-        raise Failure("Gitleaks が秘密を検出したか、検査を実行できませんでした")
+        with tempfile.TemporaryDirectory(prefix="issue-run-record-scan-") as directory:
+            work = Path(directory)
+            target = work / "comment"
+            target.mkdir(mode=0o700)
+            (target / "comment.md").write_text(comment, encoding="utf-8", newline="\n")
+            ignore = work / "gitleaksignore"
+            ignore.write_text("", encoding="utf-8")
+            report = work / "report.json"
+            env = {key: value for key, value in os.environ.items() if key not in REMOVED_ENV}
+            result = subprocess.run(
+                [
+                    "gitleaks",
+                    "dir",
+                    str(target),
+                    "--redact",
+                    "--no-banner",
+                    "--ignore-gitleaks-allow",
+                    "--gitleaks-ignore-path",
+                    str(ignore),
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    str(report),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                timeout=120,
+                check=False,
+            )
+            try:
+                findings = _SCAN_REPORT.validate_json(report.read_bytes())
+            except FileNotFoundError:
+                # 終了コードが 0 のときに報告ファイルが無い場合も、検出なしとして扱う。
+                findings = []
+    except OSError, subprocess.TimeoutExpired, UnicodeError, ValidationError:
+        raise _ScanFailure("unavailable") from None
+    if result.returncode == 0 and not findings:
+        return
+    if result.returncode != 0 and findings:
+        raise _ScanFailure("detected", findings)
+    raise _ScanFailure("unavailable", findings)
+
+
+def _scan_error(location: str, error: _ScanFailure) -> dict[str, str]:
+    message = "秘密を検出しました" if error.kind == "detected" else "秘密の有無を確かめられませんでした"
+    return {"check": "gitleaks", "location": location, "kind": error.kind, "message": message}
+
+
+def _scan_rejection(error: _ScanFailure, request: PostRequest, output_dir: Path) -> dict[str, object]:
+    errors: list[dict[str, str]] = []
+    if error.kind == "detected":
+        for group, field, entries in (("tasks", "name", request.tasks), ("stops", "reason", request.stops)):
+            for index, entry in enumerate(entries):
+                # _build_record で確認済みの request の値を、整形せず 1 欄ずつ検査する。
+                try:
+                    _scan_comment(cast(str, entry[field]))
+                except _ScanFailure as field_error:
+                    errors.append(_scan_error(f"{group}[{index}].{field}", field_error))
+        when = "検出元を特定し、該当する欄から秘密を除いた新しい request を用意したとき"
+    else:
+        when = "Gitleaks を起動・実行できなかった原因を直したとき"
+    if not any(item["kind"] == "detected" for item in errors):
+        errors.insert(0, _scan_error("comment.md", error))
+    comment_path = str(output_dir / "comment.md")
+    return {
+        "scope": "operation",
+        "kind": error.kind,
+        "target": {"kind": "run_record_comment", "path": comment_path},
+        "errors": errors,
+        "finding_count": error.finding_count,
+        "rule_ids": error.rule_ids,
+        "preserved": [
+            {"kind": "record", "path": str(output_dir / "record.json")},
+            {"kind": "comment", "path": comment_path},
+        ],
+        "next_operations": [{"operation": "post", "when": when, "effect": "新しい出力先で 1 回だけ実行し直す"}],
+        "history": [],
+    }
 
 
 def _post_comment(record: Any, comment: str) -> str:
@@ -614,12 +801,16 @@ def _result_payload(
     *,
     record_saved: bool,
     comment_saved: bool,
+    stage: str | None,
+    rejection: dict[str, object] | None,
 ) -> dict[str, object]:
     return {
         "status": status,
         "outcome": outcome,
         "url": url,
         "error": error,
+        "stage": stage,
+        "rejection": rejection,
         "paths": {
             "record": str(output_dir / "record.json") if record_saved else None,
             "comment": str(output_dir / "comment.md") if comment_saved else None,
@@ -637,6 +828,8 @@ def _finish(
     *,
     record_saved: bool,
     comment_saved: bool,
+    stage: str | None = None,
+    rejection: dict[str, object] | None = None,
 ) -> int:
     payload = _result_payload(
         status,
@@ -646,6 +839,8 @@ def _finish(
         output_dir,
         record_saved=record_saved,
         comment_saved=comment_saved,
+        stage=stage,
+        rejection=rejection,
     )
     try:
         _write_new(output_dir / "result.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -715,15 +910,20 @@ def _run_post(args: argparse.Namespace) -> int:
     outcome: str | None = None
     record_saved = False
     comment_saved = False
+    stage = "request"
+    rejection: dict[str, object] | None = None
     try:
         request = _load_request(Path(args.request))
         outcome = request.outcome
+        stage = "binding"
         binding = _read_binding(Path(request.target))
         if binding.repository.casefold() != request.repository.casefold() or binding.number != request.number:
             raise Failure("inspect の state と request のリポジトリか Issue 番号が一致しません")
+        stage = "budget"
         summary = _show_budget(Path(request.ledger))
         tiers = _size_tiers(request.repository)
         actual_size = _size_for(tiers, summary.active_seconds / 60)
+        stage = "compose"
         record = _build_record(request, summary, actual_size)
         try:
             comment = fmt.compose_comment(_human_text(record), record)
@@ -733,6 +933,7 @@ def _run_post(args: argparse.Namespace) -> int:
         record_saved = True
         _write_new(output_dir / "comment.md", comment)
         comment_saved = True
+        stage = "lookup"
         _fetch_issue(request.repository, request.number)
         existing, existing_url = _find_existing(record)
         if existing:
@@ -745,7 +946,13 @@ def _run_post(args: argparse.Namespace) -> int:
                 record_saved=record_saved,
                 comment_saved=comment_saved,
             )
-        _scan_comment(comment)
+        stage = "scan"
+        try:
+            _scan_comment(comment)
+        except _ScanFailure as error:
+            rejection = _scan_rejection(error, request, output_dir)
+            raise
+        stage = "post"
         url = _post_comment(record, comment)
         return _finish(
             output_dir,
@@ -757,45 +964,843 @@ def _run_post(args: argparse.Namespace) -> int:
             comment_saved=comment_saved,
         )
     except _RequestFailure as error:
-        return _finish(
-            output_dir,
-            "failed",
-            error.outcome if outcome is None else outcome,
-            None,
-            str(error),
-            record_saved=record_saved,
-            comment_saved=comment_saved,
-        )
+        outcome = error.outcome if outcome is None else outcome
+        message = str(error)
     except Failure as error:
-        return _finish(
-            output_dir,
-            "failed",
-            outcome,
-            None,
-            str(error),
-            record_saved=record_saved,
-            comment_saved=comment_saved,
-        )
+        message = str(error)
     except OSError as error:
-        return _finish(
-            output_dir,
-            "failed",
-            outcome,
-            None,
-            f"ファイルを読み書きできませんでした（{error.strerror or type(error).__name__}）",
-            record_saved=record_saved,
-            comment_saved=comment_saved,
-        )
+        message = f"ファイルを読み書きできませんでした（{error.strerror or type(error).__name__}）"
     except Exception as error:  # noqa: BLE001 - the result file must record an unexpected stop without a traceback
-        return _finish(
-            output_dir,
-            "failed",
-            outcome,
-            None,
-            f"実行記録を作れませんでした（{type(error).__name__}）",
-            record_saved=record_saved,
-            comment_saved=comment_saved,
+        message = f"実行記録を作れませんでした（{type(error).__name__}）"
+    return _finish(
+        output_dir,
+        "failed",
+        outcome,
+        None,
+        message,
+        record_saved=record_saved,
+        comment_saved=comment_saved,
+        stage=stage,
+        rejection=rejection,
+    )
+
+
+class _LoopChainFailure(Failure):
+    def __init__(self, check: str, location: Path | str, message: str) -> None:
+        super().__init__(message)
+        self.check = check
+        self.location = str(location)
+
+
+def _read_loop_json[Model: _LoopInput](path: Path, model: type[Model]) -> Model:
+    try:
+        return model.model_validate_json(path.read_bytes())
+    except ValidationError:
+        raise _LoopChainFailure("loop_json", path, f"{path} の JSON の形式が正しくありません") from None
+
+
+def _load_loop_chain(path: Path) -> list[_LoopChainEntry]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    if not text:
+        return []
+    if not text.endswith("\n"):
+        raise _LoopChainFailure("loop_chain", path, f"{path} の末尾の記録が完結していません")
+    records: list[_LoopChainEntry] = []
+    seen: set[str] = set()
+    for number, line in enumerate(text.removesuffix("\n").split("\n"), 1):
+        try:
+            record = _LoopChainEntry.model_validate_json(line)
+        except ValidationError:
+            raise _LoopChainFailure(
+                "loop_chain", f"{path}:{number}", f"{path}:{number} の記録の形式が正しくありません"
+            ) from None
+        if record.run_id in seen:
+            raise _LoopChainFailure("loop_chain", f"{path}:{number}", f"{path}:{number} の run ID は重複しています")
+        seen.add(record.run_id)
+        records.append(record)
+    return records
+
+
+def _cycle_count(run_dir: Path) -> int:
+    return sum(path.is_file() and path.match("cycle-*.json") for path in run_dir.iterdir())
+
+
+def _base_merge_reviewed(run_dir: Path, run: _LoopRun) -> bool | None:
+    if run.base_merge is None:
+        return None
+    try:
+        cycle = _read_loop_json(run_dir / "cycle-1.json", _LoopCycle)
+    except FileNotFoundError:
+        return False
+    if cycle.run_id is not None and cycle.run_id != run.run_id:
+        raise _LoopChainFailure(
+            "run_id", run_dir / "cycle-1.json", "cycle-1.json と run.json の run ID が一致しません"
         )
+    return (
+        cycle.state in ("planning", "ended")
+        and cycle.planning is not None
+        and cycle.review is not None
+        and any(reviewer.verdict == "accepted" for reviewer in cycle.review.reviewers)
+    )
+
+
+def _loop_budget(ledger: Path, now: datetime) -> tuple[list[Any], _LoopBudget]:
+    entries = issue_budget.load(ledger)
+    return entries, _LoopBudget.model_validate(issue_budget.summarize(entries, now), from_attributes=True)
+
+
+def _one_line(text: str | None) -> str | None:
+    return re.sub(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", " ", text) if text is not None else None
+
+
+def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, run_dir: Path) -> _LoopChainEntry:
+    state = status.state
+    result = status.result
+    if state != run.state:
+        raise _LoopChainFailure(
+            "state", args.status_file, "status と run.json の state が一致しません。status を取り直してください"
+        )
+    if state == "ended" and result is not None:
+        cycles = result.cycles
+    elif state == "abandoned" and result is None:
+        cycles = _cycle_count(run_dir)
+    else:
+        raise _LoopChainFailure("result", args.status_file, "status の state と result が一致しません")
+
+    counted_failure = result is None or result.outcome == "stopped"
+    signature: str | None = args.signature
+    if signature is None and counted_failure:
+        raise _LoopChainFailure("signature", "--signature", "失敗した run の記録には --signature が必要です")
+    if signature is not None and re.fullmatch(r"(?!-)[^:\s]+:[^:\s]+:[^:\s]+", signature) is None:
+        raise _LoopChainFailure(
+            "signature", "--signature", "--signature は改行を含めず <分類>:<対象>:<要点> の形で指定してください"
+        )
+
+    recover_output = None
+    if args.recover_output is not None:
+        recover_path = Path(args.recover_output)
+        recover_output = _read_loop_json(recover_path, _RecoverOutput)
+        original_result = status.original_result if status.original_result is not None else result
+        if (recover_output.run_id, recover_output.state, recover_output.result) != (
+            status.run_id,
+            state,
+            original_result,
+        ):
+            raise _LoopChainFailure(
+                "recover_output", recover_path, "recover の出力の run ID・state・元の result が status と一致しません"
+            )
+
+    return _LoopChainEntry(
+        run_id=run.run_id,
+        run_dir=str(run_dir),
+        state=state,
+        result=result,
+        cycles=cycles,
+        max_cycles=run.options.max_cycles,
+        base_merge=run.base_merge,
+        base_merge_reviewed=_base_merge_reviewed(run_dir, run),
+        signature=signature,
+        applied_means=_one_line(args.applied_means),
+        planned_next_means=_one_line(args.next_means),
+        counted_failure=counted_failure,
+        at=datetime.now(timezone.utc),
+        recover_output=recover_output,
+    )
+
+
+def _append_loop_entry(
+    chain: Path, ledger: Path, record: _LoopChainEntry
+) -> tuple[list[_LoopChainEntry], _LoopBudget]:
+    # 最初の記録でも、存在しない連鎖ファイルを作らずに重複確認から追記まで直列化する。
+    directory = os.open(chain.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        records = _load_loop_chain(chain)
+        if any(entry.run_id == record.run_id for entry in records):
+            raise _LoopChainFailure("loop_chain", chain, "同じ run ID がすでに連鎖に記録されています")
+        entries, summary = _loop_budget(ledger, record.at)
+        if record.counted_failure:
+            assert record.signature is not None
+            # ledger の追記後に中断した場合も、同じ run の失敗を重ねて数えない。
+            if any(entry.event == "failure" and entry.phase == record.run_dir for entry in entries):
+                raise _LoopChainFailure(
+                    "failure_already_recorded",
+                    ledger,
+                    "この run の失敗がすでに ledger にあります。連鎖との食い違いを確認してください",
+                )
+            mark_args = [
+                "mark",
+                "--ledger",
+                str(ledger),
+                "--event",
+                "failure",
+                "--failure-class",
+                "reliability",
+                "--signature",
+                record.signature,
+                "--phase",
+                record.run_dir,
+            ]
+            if issue_budget.main(mark_args) != 0:
+                raise _LoopChainFailure(
+                    "ledger", ledger, "ledger に失敗を追記できなかったため、連鎖は更新していません"
+                )
+            _, summary = _loop_budget(ledger, datetime.now(timezone.utc))
+        if not chain.exists():
+            _write_new(chain, "")
+        with chain.open("a", encoding="utf-8") as stream:
+            stream.write(record.model_dump_json() + "\n")
+        records.append(record)
+        return records, summary
+    finally:
+        os.close(directory)
+
+
+def _loop_operation(operation: str, when: str, effect: str) -> dict[str, str]:
+    return {"operation": operation, "when": when, "effect": effect}
+
+
+def _loop_reject(message: str, *, rejection: dict[str, object] | None = None) -> int:
+    _print_json({"status": "rejected", "error": message, "rejection": rejection})
+    return 2
+
+
+def _loop_preserved(args: argparse.Namespace) -> list[dict[str, str]]:
+    return [
+        {"kind": kind, "path": str(path)}
+        for kind, path in (
+            ("loop_chain", args.chain),
+            ("ledger", args.ledger),
+            ("loop_status", getattr(args, "status_file", None)),
+        )
+        if path is not None and Path(path).is_file()
+    ]
+
+
+def _reject_loop_chain(args: argparse.Namespace, run_dir: Path | None, error: _LoopChainFailure) -> int:
+    message = str(error)
+    if error.check == "failure_already_recorded":
+        next_operation = _loop_operation(
+            "loop-chain-status", "同じ run の失敗がすでに ledger にある", "連鎖を読み取り、ledger の記録と照合する"
+        )
+    else:
+        next_operation = _loop_operation(
+            args.command, "入力や記録の問題を直した", "同じ操作を実行し直す。追記は既存の記録を確認してから行う"
+        )
+    return _loop_reject(
+        message,
+        rejection={
+            "scope": "operation",
+            "target": {"kind": "loop_run", "path": str(run_dir)}
+            if run_dir is not None
+            else {"kind": "loop_chain", "path": str(args.chain)},
+            "errors": [{"check": error.check, "location": error.location, "message": message}],
+            "preserved": _loop_preserved(args),
+            "next_operations": [next_operation],
+            "history": [],
+        },
+    )
+
+
+def _unfinished_loop(args: argparse.Namespace, run_dir: Path, status: _LoopStatus) -> int:
+    run_arg = shlex.quote(str(run_dir))
+    message = "ループの run の終了とロックの解放を確認できません"
+    return _loop_reject(
+        message,
+        rejection={
+            "scope": "operation",
+            "target": {"kind": "loop_run", "path": str(run_dir), "id": status.run_id},
+            "errors": [{"check": "terminal_run", "location": str(run_dir), "message": message}],
+            "preserved": _loop_preserved(args),
+            "next_operations": [
+                _loop_operation(f"loop.py finish --run {run_arg}", "run を通常の手順で終了できる", "run を終了する"),
+                _loop_operation(
+                    f"loop.py recover --run {run_arg} --operator-confirmed-stopped ...",
+                    "残るプロセスの停止を事実で確認した",
+                    "記録した資源を回収し、ロックを解放する",
+                ),
+            ],
+            "history": [],
+        },
+    )
+
+
+def _loop_decision(
+    args: argparse.Namespace, status: _LoopStatus, records: list[_LoopChainEntry], summary: _LoopBudget
+) -> dict[str, object]:
+    current = records[-1]
+    cycles_used = sum(entry.cycles for entry in records)
+    budget = summary.minutes()
+    blockers: list[str] = []
+    errors: list[dict[str, str]] = []
+    next_operations: list[dict[str, str]] = []
+
+    def block(check: str, location: str, message: str) -> None:
+        blockers.append(check)
+        errors.append({"check": check, "location": location, "message": message})
+
+    if current.result is not None and current.result.merged:
+        block("merged", "result.merged", "PR はマージ済みです")
+        next_operations.append(_loop_operation("マージ後の処理", "マージ済み", "作り直さずマージ後の手順に進む"))
+    if cycles_used >= current.max_cycles or (current.result is not None and current.result.ended_by == "cycle_limit"):
+        block("cycle_limit", str(args.chain), "ループのサイクルの上限に達しました")
+    if budget["remaining_minutes"] < args.min_remaining_minutes:
+        block("budget", str(args.ledger), "残り時間が次のサイクルに必要な時間を下回っています")
+    if status.lock_owner is not None:
+        block("lock_held", "lock_owner", "別の run が PR のロックを持っています")
+        pr_arg = shlex.quote(status.pr.url) if status.pr is not None else "<PR>"
+        next_operations.append(
+            _loop_operation(f"loop.py status {pr_arg}", "別の run がロックを保持している", "ロックの持ち主を確認する")
+        )
+
+    same_failure = None
+    if current.signature is not None:
+        matching = [entry for entry in records if entry.signature == current.signature]
+        count = sum(entry.counted_failure for entry in matching)
+        same_failure = {
+            "signature": current.signature,
+            "count": count,
+            "retry_limit": summary.retry_limit,
+            "mechanical_retry_exhausted": count > summary.retry_limit,
+            "history": [
+                {
+                    "run_id": entry.run_id,
+                    "applied_means": entry.applied_means,
+                    "result": entry.result.model_dump(mode="json") if entry.result is not None else None,
+                }
+                for entry in matching
+            ],
+        }
+
+    return {
+        "status": "ok",
+        "restart": not blockers,
+        "blockers": blockers,
+        "cycles_used": cycles_used,
+        "max_cycles": current.max_cycles,
+        "same_failure": same_failure,
+        "carry_base_merge": (
+            current.base_merge.commit
+            if current.base_merge is not None and current.base_merge_reviewed is False
+            else None
+        ),
+        "budget": budget,
+        "runs": [{"run_id": entry.run_id, "run_dir": entry.run_dir} for entry in records],
+        "rejection": (
+            {
+                "scope": "recovery_required",
+                "target": {"kind": "loop_run", "path": current.run_dir, "id": current.run_id},
+                "errors": errors,
+                "preserved": [{"kind": "loop_chain", "path": str(args.chain)}],
+                "next_operations": next_operations,
+                "history": [
+                    {
+                        "run_id": entry.run_id,
+                        "signature": entry.signature,
+                        "means": entry.applied_means,
+                        "result": entry.result.model_dump(mode="json") if entry.result is not None else None,
+                        "at": entry.at.isoformat(),
+                    }
+                    for entry in records
+                ],
+            }
+            if blockers
+            else None
+        ),
+    }
+
+
+def _run_loop_chain(args: argparse.Namespace) -> int:
+    chain = Path(args.chain)
+    ledger = Path(args.ledger)
+    run_dir: Path | None = args.current_run if args.command == "loop-chain-status" else args.run_dir
+    location = chain
+    try:
+        if args.command == "loop-chain-status":
+            records = _load_loop_chain(chain)
+            location = ledger
+            _, summary = _loop_budget(ledger, datetime.now(timezone.utc))
+            location = run_dir or chain
+            current_cycles = _cycle_count(run_dir) if run_dir is not None else 0
+            _print_json(
+                {
+                    "status": "ok",
+                    "cycles_used": sum(entry.cycles for entry in records) + current_cycles,
+                    "max_cycles": records[-1].max_cycles if records else None,
+                    "budget": summary.minutes(),
+                }
+            )
+            return 0
+
+        if not math.isfinite(args.min_remaining_minutes) or args.min_remaining_minutes < 0:
+            raise _LoopChainFailure(
+                "min_remaining_minutes",
+                "--min-remaining-minutes",
+                "--min-remaining-minutes は 0 以上の有限の分数を指定してください",
+            )
+        assert run_dir is not None
+        location = run_dir
+        run_dir = run_dir.resolve()
+        status_path = Path(args.status_file)
+        status = _read_loop_json(status_path, _LoopStatus)
+        run = _read_loop_json(run_dir / "run.json", _LoopRun)
+        if status.run_id != run.run_id:
+            raise _LoopChainFailure("run_id", status_path, "status と run.json の run ID が一致しません")
+        if status.owns_lock or status.lock_owner == run.run_id or status.state not in ("ended", "abandoned"):
+            return _unfinished_loop(args, run_dir, status)
+        record = _loop_entry(args, status, run, run_dir)
+        location = chain
+        records, summary = _append_loop_entry(chain, ledger, record)
+        _print_json(_loop_decision(args, status, records, summary))
+    except _LoopChainFailure as error:
+        return _reject_loop_chain(args, run_dir, error)
+    except issue_budget.LedgerError as error:
+        return _reject_loop_chain(
+            args, run_dir, _LoopChainFailure("ledger", ledger, f"ledger の形式が正しくありません（{error}）")
+        )
+    except (OSError, UnicodeError, ValidationError) as error:
+        error_location = error.filename if isinstance(error, OSError) and error.filename is not None else location
+        return _reject_loop_chain(
+            args,
+            run_dir,
+            _LoopChainFailure(
+                "loop_chain_io",
+                error_location,
+                f"連鎖の入力を読み取るか、記録を保存できませんでした（{type(error).__name__}）",
+            ),
+        )
+    return 0
+
+
+class _PrRequest(_Strict):
+    repo: str = Field(pattern=REPOSITORY.pattern)
+    base: str = Field(min_length=1)
+    head: str = Field(min_length=1)
+    head_sha: str = Field(pattern=r"^[A-Fa-f0-9]{40}$")
+    title: str = Field(min_length=1)
+    body_file: Path
+    output: Path
+    previous: Path | None
+    reread_interval: float = Field(ge=0, allow_inf_nan=False)
+
+
+class _PrPrevious(BaseModel):
+    # Both the checkpoint and the final result contain these fields.
+    model_config = ConfigDict(extra="ignore", strict=True)
+    create_attempted: bool
+    seen_before: list[PositiveInt]
+
+
+class _PrAuthor(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    login: str
+
+
+class _ListedPr(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+    number: int = Field(gt=0)
+    url: str
+    state: Literal["OPEN", "CLOSED", "MERGED"]
+    base: str = Field(alias="baseRefName")
+    head: str = Field(alias="headRefName")
+    head_sha: str = Field(alias="headRefOid")
+    head_repository: dict[str, object] | None = Field(alias="headRepository", exclude=True)
+    head_owner: dict[str, object] | None = Field(alias="headRepositoryOwner", exclude=True)
+    cross_repository: bool = Field(alias="isCrossRepository", exclude=True)
+    author: _PrAuthor | None = None
+
+    @field_serializer("author")
+    def _author_login(self, author: _PrAuthor | None) -> str | None:
+        return author.login if author is not None else None
+
+
+_PR_LIST = TypeAdapter(list[_ListedPr])
+_PR_FIELDS = (
+    "number,url,state,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,author"
+)
+_PrStatus = Literal["created", "already_exists", "mismatch", "outcome_unknown", "failed"]
+
+
+def _list_prs(request: _PrRequest) -> list[_ListedPr]:
+    raw = _run_gh(
+        ["pr", "list", "--repo", request.repo, "--head", request.head, "--state", "all", "--json", _PR_FIELDS]
+    )
+    try:
+        listed = _PR_LIST.validate_json(raw)
+    except ValidationError:
+        raise Failure("PR 一覧の応答の形式が正しくありません") from None
+
+    owner, name = request.repo.casefold().split("/")
+    matches: list[_ListedPr] = []
+    for pr in listed:
+        if pr.cross_repository or pr.head != request.head or pr.head_owner is None or pr.head_repository is None:
+            continue
+        observed_owner = pr.head_owner.get("login")
+        observed_name = pr.head_repository.get("name")
+        if not isinstance(observed_owner, str) or not isinstance(observed_name, str):
+            raise Failure("同じ branch の PR の head リポジトリを確認できません")
+        if observed_owner.casefold() != owner or observed_name.casefold() != name:
+            continue
+        url = PULL_URL.fullmatch(pr.url)
+        if url is None or url["repository"].casefold() != request.repo.casefold() or int(url["number"]) != pr.number:
+            raise Failure("PR 一覧の URL と対象リポジトリまたは PR 番号が一致しません")
+        matches.append(pr)
+    return matches
+
+
+@dataclass(frozen=True)
+class _PrObservation:
+    pr: _ListedPr
+    differences: tuple[str, ...]
+
+
+def _compare_prs(request: _PrRequest, candidates: Sequence[_ListedPr]) -> _PrObservation | None:
+    first: _PrObservation | None = None
+    for pr in candidates:
+        differences = tuple(
+            field
+            for field, expected, observed in (
+                ("state", "OPEN", pr.state),
+                ("base", request.base, pr.base),
+                ("head_sha", request.head_sha.lower(), pr.head_sha.lower()),
+            )
+            if expected != observed
+        )
+        observation = _PrObservation(pr, differences)
+        if differences:
+            return observation
+        if first is None:
+            first = observation
+    if first is not None and len(candidates) > 1:
+        return _PrObservation(first.pr, ("unique_pr",))
+    return first
+
+
+def _reconcile_pr_attempt(
+    request: _PrRequest, seen_before: set[int], *, initial: list[_ListedPr] | None = None
+) -> tuple[_PrObservation | None, str | None]:
+    # A resumed call also checks open PRs that were visible before the attempt.
+    resumed = initial is not None
+    delayed: _PrObservation | None = None
+    read_error: str | None = None
+    for read in range(3):
+        if read:
+            time.sleep(request.reread_interval)
+        try:
+            listed = initial if read == 0 and initial is not None else _list_prs(request)
+        except Failure as error:
+            read_error = str(error)
+            continue
+        read_error = None
+        candidates = [pr for pr in listed if pr.number not in seen_before or (resumed and pr.state == "OPEN")]
+        observed = _compare_prs(request, candidates)
+        if observed is None:
+            continue
+        if len(candidates) == 1 and observed.differences == ("head_sha",) and observed.pr.number not in seen_before:
+            delayed = observed
+            continue
+        return observed, None
+    return delayed, read_error
+
+
+def _pr_result(
+    request: _PrRequest,
+    status: _PrStatus,
+    seen_before: set[int],
+    *,
+    create_attempted: bool,
+    observed: _PrObservation | None = None,
+    recovered: bool = False,
+    read_error: str | None = None,
+    create_error: str | None = None,
+) -> dict[str, object]:
+    pr = observed.pr.model_dump(mode="json") if observed is not None else None
+    rejection = None
+    if status == "mismatch" and observed is not None and pr is not None:
+        rejection = {
+            "scope": "recovery_required",
+            "target": {"kind": "pr", **pr},
+            "errors": [
+                {
+                    "check": field,
+                    "location": f"pr.{field}" if field != "unique_pr" else "PR 一覧",
+                    "message": (
+                        "照合の対象となる PR が複数あります"
+                        if field == "unique_pr"
+                        else f"PR の {field} が一致しません"
+                    ),
+                }
+                for field in observed.differences
+            ],
+            "next_operations": [
+                _loop_operation("gh pr view", "反映の遅れなどを再照合できる", "PR を書き換えずに状態を読み直す"),
+                _loop_operation(
+                    "停止の報告", "不一致が残る", "PR を書き換えずに URL・観測した値・作者を報告して止まる"
+                ),
+            ],
+        }
+    elif status in ("failed", "outcome_unknown"):
+        unknown = status == "outcome_unknown"
+        errors = [
+            {
+                "check": "pr_list",
+                "location": "gh pr list",
+                "message": read_error or "今回の作成に対応する PR を確認できません",
+            }
+        ]
+        if create_error is not None:
+            errors.insert(0, {"check": "pr_create", "location": "gh pr create", "message": create_error})
+        rejection = {
+            "scope": "recovery_required" if unknown else "operation",
+            "target": {"kind": "pr", "repository": request.repo, "base": request.base, "head": request.head},
+            "errors": errors,
+            "next_operations": [
+                {
+                    "operation": f"pr-create --previous {shlex.quote(str(request.output))}"
+                    if unknown
+                    else "pr-create",
+                    "when": "新しい出力先を指定した" if unknown else "読み取りの失敗の原因を直した",
+                    "effect": "作成を試みずに照合する" if unknown else "作成前の照合からやり直す",
+                }
+            ],
+        }
+    if rejection is not None:
+        # _finish_pr saves the result here; if replacement fails, the checkpoint remains at the same path.
+        preserved = [{"kind": "pr_create_output", "path": str(request.output)}]
+        if request.previous is not None:
+            preserved.append({"kind": "pr_create_previous", "path": str(request.previous)})
+        rejection.update(preserved=preserved, history=[])
+    return {
+        "status": status,
+        "pr": pr,
+        "seen_before": sorted(seen_before),
+        "recovered": recovered,
+        "create_attempted": create_attempted,
+        "rejection": rejection,
+    }
+
+
+def _pr_operation_rejection(
+    request: _PrRequest | argparse.Namespace,
+    errors: list[dict[str, str]],
+    next_operation: dict[str, str],
+) -> dict[str, object]:
+    return {
+        "scope": "operation",
+        "target": {"kind": "pr_create", "path": str(request.output)},
+        "errors": errors,
+        "preserved": [
+            {"kind": kind, "path": str(path)}
+            for kind, path in (("pr_create_output", request.output), ("pr_create_previous", request.previous))
+            if path is not None and os.path.lexists(path)
+        ],
+        "next_operations": [next_operation],
+        "history": [],
+    }
+
+
+def _pr_retry(when: str) -> dict[str, str]:
+    return _loop_operation("pr-create", when, "実行し直す。--previous を指定していた場合はその記録を引き継ぐ")
+
+
+def _reject_pr_create(
+    request: _PrRequest,
+    check: str,
+    location: Path,
+    message: str,
+    *,
+    when: str,
+) -> int:
+    return _loop_reject(
+        message,
+        rejection=_pr_operation_rejection(
+            request, [{"check": check, "location": str(location), "message": message}], _pr_retry(when)
+        ),
+    )
+
+
+def _finish_pr(request: _PrRequest, payload: dict[str, object], *, replace_checkpoint: bool = False) -> int:
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    try:
+        if replace_checkpoint:
+            # Never truncate the checkpoint: if finalization is interrupted it is still usable with --previous.
+            with tempfile.TemporaryDirectory(
+                prefix=".pr-create-", dir=request.output.parent, ignore_cleanup_errors=True
+            ) as directory:
+                final = Path(directory) / "result.json"
+                _write_new(final, text)
+                os.replace(final, request.output)
+        else:
+            _write_new(request.output, text)
+    except OSError:
+        message = "PR の結果を保存できませんでした"
+        when = "保存先を直し、新しい --output を指定した"
+        if not replace_checkpoint:
+            return _reject_pr_create(request, "result_write", request.output, message, when=when)
+        # 作成を試みた後なので、作成前の記録を使う照合だけを案内する。
+        rejection = _pr_operation_rejection(
+            request,
+            [{"check": "result_write", "location": str(request.output), "message": message}],
+            _loop_operation(
+                f"pr-create --previous {shlex.quote(str(request.output))}", when, "作成を試みずに照合する"
+            ),
+        )
+        _print_json({**payload, "status": "outcome_unknown", "pr": None, "recovered": False, "rejection": rejection})
+        return 1
+    _print_json(payload)
+    return 0 if payload["status"] in ("created", "already_exists") else 1
+
+
+def _pr_output_attempted(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        saved = json.loads(path.read_bytes())
+    except OSError, ValueError, RecursionError:
+        return False
+    return isinstance(saved, dict) and cast(dict[str, object], saved).get("create_attempted") is True
+
+
+def _run_pr_create(args: argparse.Namespace) -> int:
+    try:
+        request = _PrRequest.model_validate({key: value for key, value in vars(args).items() if key != "command"})
+    except ValidationError as error:
+        message = "PR の作成に必要な引数を確認できませんでした"
+        errors = [
+            {"check": "arguments", "location": f"--{str(detail['loc'][0]).replace('_', '-')}", "message": message}
+            for detail in error.errors(include_url=False, include_context=False, include_input=False)
+        ]
+        return _loop_reject(message, rejection=_pr_operation_rejection(args, errors, _pr_retry("引数を直した")))
+
+    if os.path.lexists(request.output):
+        message = "--output には新しいパスを指定してください"
+        when = "新しい --output を指定した"
+        operation = _pr_retry(when)
+        if _pr_output_attempted(request.output):
+            operation = _loop_operation(
+                f"pr-create --previous {shlex.quote(str(request.output))} --output <新しいパス>",
+                when,
+                "作成を試みずに照合する",
+            )
+        return _loop_reject(
+            message,
+            rejection=_pr_operation_rejection(
+                request, [{"check": "output_exists", "location": str(request.output), "message": message}], operation
+            ),
+        )
+
+    previous = None
+    if request.previous is not None:
+        try:
+            previous = _PrPrevious.model_validate_json(request.previous.read_bytes())
+        except OSError, ValidationError:
+            return _reject_pr_create(
+                request,
+                "previous_input",
+                request.previous,
+                "--previous の記録を読み取れないか、形式が正しくありません",
+                when="前回の作成の試行を示す正しい記録を --previous に指定した",
+            )
+    previously_attempted = previous is not None and previous.create_attempted
+    if not previously_attempted:
+        try:
+            readable_body = request.body_file.is_file()
+            if readable_body:
+                with request.body_file.open("rb"):
+                    pass
+        except OSError:
+            readable_body = False
+        if not readable_body:
+            return _reject_pr_create(
+                request,
+                "body_file",
+                request.body_file,
+                "--body-file には読み取り可能なファイルを指定してください",
+                when="読み取り可能な本文ファイルを --body-file に指定した",
+            )
+
+    seen_before: set[int] = set(previous.seen_before) if previous is not None and previously_attempted else set()
+    try:
+        listed = _list_prs(request)
+    except Failure as error:
+        return _finish_pr(
+            request,
+            _pr_result(
+                request,
+                "outcome_unknown" if previously_attempted else "failed",
+                seen_before,
+                create_attempted=previously_attempted,
+                read_error=str(error),
+            ),
+        )
+
+    attempted_here = False
+    create_error: str | None = None
+    read_error: str | None = None
+    if previously_attempted:
+        observed, read_error = _reconcile_pr_attempt(request, seen_before, initial=listed)
+    else:
+        seen_before = {pr.number for pr in listed}
+        observed = _compare_prs(request, [pr for pr in listed if pr.state == "OPEN"])
+        if observed is None:
+            checkpoint = {"status": "creating", "create_attempted": True, "seen_before": sorted(seen_before)}
+            try:
+                _write_new(request.output, json.dumps(checkpoint, ensure_ascii=False, indent=2) + "\n")
+            except OSError:
+                return _reject_pr_create(
+                    request,
+                    "checkpoint_write",
+                    request.output,
+                    "PR の作成前の記録を保存できませんでした",
+                    when="保存先を直し、新しい --output を指定した",
+                )
+            attempted_here = True
+            try:
+                _run_gh(
+                    [
+                        "pr",
+                        "create",
+                        "--repo",
+                        request.repo,
+                        "--base",
+                        request.base,
+                        "--head",
+                        request.head,
+                        "--title",
+                        request.title,
+                        "--body-file",
+                        str(request.body_file.absolute()),
+                    ]
+                )
+            except Failure as error:
+                create_error = str(error)
+            observed, read_error = _reconcile_pr_attempt(request, seen_before)
+
+    status: _PrStatus
+    if observed is None:
+        status = "outcome_unknown"
+    elif observed.differences:
+        status = "mismatch"
+    else:
+        status = "created" if attempted_here else "already_exists"
+    return _finish_pr(
+        request,
+        _pr_result(
+            request,
+            status,
+            seen_before,
+            create_attempted=previously_attempted or attempted_here,
+            observed=observed,
+            recovered=status == "created" and create_error is not None,
+            read_error=read_error,
+            create_error=create_error,
+        ),
+        replace_checkpoint=attempted_here,
+    )
 
 
 def _positive_int(value: str) -> int:
@@ -808,8 +1813,42 @@ def _positive_int(value: str) -> int:
     return number
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _LoopArgumentParser(argparse.ArgumentParser):
+    command: str | None = None
+
+    def error(self, message: str) -> Never:
+        # argparse のエラーからは、パーサー自身が定義したオプション名だけを取り出す。
+        prefix, _, detail = message.partition(":")
+        candidates: list[str] = []
+        if prefix == "the following arguments are required":
+            candidates = detail.strip().split(", ")
+        elif prefix.startswith("argument "):
+            candidates = [prefix.removeprefix("argument ")]
+        locations = [name for name in candidates if name in self._option_string_actions] or ["arguments"]
+        diagnostic = "コマンドの引数が正しくありません。--help で指定方法を確認してください"
+        help_command = f"{self.command} --help" if self.command else "--help"
+        raise SystemExit(
+            _loop_reject(
+                diagnostic,
+                rejection={
+                    "scope": "operation",
+                    "target": {"kind": "command", "command": self.command},
+                    "errors": [
+                        {"check": "arguments", "location": location, "message": diagnostic} for location in locations
+                    ],
+                    "preserved": [],
+                    "next_operations": [
+                        _loop_operation(help_command, "引数の指定方法を確認する", "引数を直して実行し直す")
+                    ],
+                    "history": [],
+                },
+            )
+        )
+
+
+def _build_parser(structured_command: str | None) -> argparse.ArgumentParser:
+    parser_class = argparse.ArgumentParser if structured_command is None else _LoopArgumentParser
+    parser = parser_class(
         prog="run_record.py", description="issue-to-pr の実行記録を検査し、対象の Issue に 1 回だけ投稿する。"
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -820,15 +1859,45 @@ def _build_parser() -> argparse.ArgumentParser:
     post = commands.add_parser("post", help="ledger と規則から記録を組み立て、検査して投稿する")
     post.add_argument("--request", required=True, type=Path, metavar="PATH")
     post.add_argument("--output-dir", required=True, type=Path, metavar="PATH", help="新しく作る出力先")
+    chain = commands.add_parser("loop-chain", help="終わったループを記録し、作り直しの上限を判定する")
+    chain_status = commands.add_parser("loop-chain-status", help="連鎖のサイクル数と予算を読む")
+    for command in (chain, chain_status):
+        command.add_argument("--chain", required=True, type=Path)
+        command.add_argument("--ledger", required=True, type=Path)
+    chain.add_argument("--run-dir", required=True, type=Path)
+    chain.add_argument("--status-file", required=True, type=Path)
+    chain.add_argument("--recover-output", type=Path)
+    chain.add_argument("--signature")
+    chain.add_argument("--applied-means")
+    chain.add_argument("--next-means")
+    chain.add_argument("--min-remaining-minutes", type=float, default=60.0)
+    chain_status.add_argument("--current-run", type=Path)
+    create = commands.add_parser("pr-create", help="PR の状態を照合し、必要なときだけ作成する")
+    for option in ("--repo", "--base", "--head", "--head-sha", "--title"):
+        create.add_argument(option, required=True)
+    create.add_argument("--body-file", required=True, type=Path)
+    create.add_argument("--output", required=True, type=Path, help="新しく作る結果のパス")
+    create.add_argument("--previous", type=Path, help="前回の記録のパス")
+    create.add_argument("--reread-interval", type=float, default=5.0, metavar="SECONDS")
+    # 未知の引数は親、必須引数や型のエラーはサブパーサーが受け取る。
+    for argument_parser in (parser, chain, chain_status, create):
+        if isinstance(argument_parser, _LoopArgumentParser):
+            argument_parser.command = structured_command
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    command = arguments[0] if arguments else None
+    parser = _build_parser(command if command in ("loop-chain", "loop-chain-status", "pr-create") else None)
+    args = parser.parse_args(arguments)
     if args.command == "inspect":
         return _run_inspect(args)
-    return _run_post(args)
+    if args.command == "post":
+        return _run_post(args)
+    if args.command == "pr-create":
+        return _run_pr_create(args)
+    return _run_loop_chain(args)
 
 
 if __name__ == "__main__":
