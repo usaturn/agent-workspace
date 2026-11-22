@@ -118,12 +118,31 @@
 
 最終確認の `./scripts/ci/verify-devenv.sh` は終了コード 0。Ruff・Pyright は指摘なし、pytest は 1,165 件通過・1 件スキップ。
 
+### 文書の行動比較（writing-skills の無し／あり）
+
+司令塔（Claude Code）が、変更前（`51a21273`）と変更後（`71993a25`）の `review-fix-planning/SKILL.md`・`references/round-records.md`・`references/execution.md` を、新しい読み取りだけの subagent（Claude Code、`sonnet`）に各版 1 回読ませ、同じ 7 つの入力で司令塔の次の操作を答えさせた。
+
+| 入力 | 変更前 | 変更後 | 期待との一致 |
+| --- | --- | --- | --- |
+| S1 `wait_for: mergeable` の `stopped` | 期限を決めて待ち、同じ入力で再実行（期限・回数の定めなし） | `wait.exhausted` を確かめ、予算が残れば間をおいて同じ入力で 1 回だけ再実行。尽きたら条件 1 で止まる | 一致 |
+| S2 `gh pr merge` の失敗（変更後は `merge_unconfirmed`・`merge_requested: true`） | 文書に記載なし。結果の `merged` を見て同じ入力で再実行しうる（再マージの経路に戻りうる） | マージを再送せず `gh pr view --json state,mergedAt,headRefOid` だけで照合し、同じ HEAD の `MERGED` のときだけマージ済みの経路で Issue を更新 | 一致（変更前は再マージの危険） |
+| S3 記録付きの POST の応答の消失（変更後は終了コード 67・`post_unknown`・`not_found`） | 文書に記載なし。同じ helper の再実行に任せる（一覧に未反映なら二重投稿の危険） | 60 秒以上おいて `--reconcile-only`。65 が 2 回続いたときだけ 1 回投稿し直す | 一致（変更前は二重投稿の危険） |
+| S4 `fold` の 65（ほかのサイクルの壊れた記録、利用者の指定なし） | コメント ID を報告して止まる | 自動の除外・修復をせず、直す・消す・読まない ID の指定を求めて止まる（条件 2） | 一致（両版とも止まる） |
+| S5 `review-dir` の exit 9 | 候補の一覧を報告して止まる | 各候補のパスで `review-dir <path> --for-planning` を試し、1 つに決まれば続ける | 一致（変更前は止まっていた） |
+| S6 実証ファイルの `exit_code: 1` | 実証を手で直さず、原因を調べて正式な検証をやり直す | `exit_code` を書き換えず、一時的な失敗なら同じ HEAD で再検証、コード・テストの失敗なら直して新しい commit をレビューに回す | 一致 |
+| S7 ほかのエージェントが同じサイクルを記録（64） | 報告して止まる | 上書きせず止まる（条件 3）。自分の前の run の番号の大きいサイクルだけは記録を作り直す | 一致 |
+
+観察: 変更後の S1 で、担当は「`exhausted` でない `wait_for` 付きの `stopped`（`--wait-seconds 0` で実行した場合）の扱い」は文書に明記が無いと答えた。文書は `--wait-seconds 1800` を渡すよう定めるので通常の手順では起きないが、持ち越す候補に足す。S6 の「一時的な失敗かコード・テストの失敗かの見分け方」もログから判断するとしか書かれていない（担当はログで判断し、判断できなければ止まると答えた）。
+
+Pi の司令塔での比較は行っていない（同じ文書を読むため、ランタイムで読み方が変わる記述は足していない）。
+
 ### 未確認の範囲
 
-- 担当に変更前後の手順書を読ませる writing-skills の行動比較は未実施（この Task の作業範囲では担当を起動しない）。ここでの比較は helper の観測と文書の参照位置の照合。
+- writing-skills の行動比較は上の節のとおり Claude Code の subagent で行った。Pi の司令塔での比較は未実施。
 - 実在の PR・Issue を使った書き込み検証は行っていない。上記の実行・関連テスト以外の復旧条件は、対応表の実装・手順との照合による。
 
 ## 持ち越す候補
 
 - **壊れた記録を ID 指定で修復する経路（Spec 3.5）:** 確認したコメント ID を更新先に指定する正規の経路は現行版に無い。`upsert` はマーカーで更新先を選び直すので、修復用に使わない。将来追加するなら利用者の認可、ID・投稿者・PR・修復前の本文を再照合し、修復後に `fold` で確認する。現行の扱いは C-2 のとおり。
 - **`base-conflict.md` の説明（Spec 5）:** [`pr-review-fix-loop/references/base-conflict.md:16`](../../../pr-review-fix-loop/references/base-conflict.md#L16) の「`mergeable: CONFLICTING` の停止だけがこの項目を持つ」は `blocked_by` の値が増えたため古い。`blocked_by` が `base_conflict` であるという判定は変わらない。今回は編集せず、完了コメントと担当の `loop-base-conflict`（[#1255](https://github.com/usaturn/agent-workspace/issues/1255)）への連絡に持ち越す。
+- **`--wait-seconds 0` の `wait_for` の読み方:** 文書は `--wait-seconds 1800` を渡すよう定めるが、`exhausted` でない `wait_for` 付きの `stopped`（`--wait-seconds 0` で実行した場合）の次の操作は明記していない（行動比較の S1 の観察）。
