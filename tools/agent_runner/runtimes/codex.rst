@@ -42,6 +42,8 @@ stdout は 1 行 1 イベントの JSONL。
 
 ``item.completed`` の ``agent_message`` のうち、最後に取得できた文字列の ``text`` を失敗時も ``response_sink.text`` に入れる。
 該当する本文が無ければ ``response_missing``、本文があり ``error`` または ``turn.failed`` があれば ``response_not_completed`` とする。
+JSON の役割では、この最終テキストを ``first_json_object`` に渡し、抽出に成功した場合は最初の非空 object を payload にする（ ``70bc280b`` 時点）。
+先頭を選ぶのは互換性のための例外で、詳細は `JSON 結果の抽出規則 <../json-results.rst>`__ を参照。
 
 identity
 --------

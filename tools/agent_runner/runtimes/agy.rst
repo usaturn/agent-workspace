@@ -82,7 +82,8 @@ Google 認証は利用者が別途行う。adapter がログインや再試行�
 - result.status が SUCCESS、error が省略 / null / 空白だけの文字列。
 - finished_reason が省略 / null / 空文字列。未観測の成功値は推測しない。
 - 最終 result.response が非空白の文字列。
-  text はそのまま保持し、json は既存の ``json_object`` で非空 object を抽出する。
+  text はそのまま保持し、json は共有の ``json_object`` で取り出した object が非空の場合に限って受け付ける（ ``70bc280b`` 時点）。
+  抽出の詳細は `JSON 結果の抽出規則 <../json-results.rst>`__ を参照。
 - init.model が要求した agent.model と完全一致すること。要求値から観測値を補完しない。
 - receipt_path にエントリが無いこと。agy は receipt ファイルを使わない。
   success receipt が置かれても、symlink を含め必ず response_failed にし、成功の根拠にしない。

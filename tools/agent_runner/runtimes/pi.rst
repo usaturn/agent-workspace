@@ -114,6 +114,8 @@ stdout は NDJSON。``{`` で始まらない行（OSC 777 の通知など、laun
 最後の ``agent_end`` にある最後の assistant message の本文（文字列の ``content`` または text 部分の連結）を、未完了でも ``response_sink.text`` に入れる。
 該当するイベントやメッセージが無ければ ``response_missing`` とする。
 メッセージがあっても ``agent_settled`` が無いか、停止理由（``stopReason`` または ``rawStopReason``）が正常系でなければ ``response_not_completed`` とする。
+完了条件を満たした場合、JSON の役割ではこの最終テキストから共有の ``json_object`` で結果を取り出す（ ``70bc280b`` 時点）。
+抽出の詳細は `JSON 結果の抽出規則 <../json-results.rst>`__ を参照。
 
 identity の取り出し
 -------------------

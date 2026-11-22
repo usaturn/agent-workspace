@@ -48,7 +48,8 @@ stdin へ渡す。
   認証・承認パターンがあれば ``awaiting_authentication`` / ``awaiting_approval``）。
 - ``subtype == "success"`` かつ ``is_error`` が偽で、最終テキストを
   result_shape に従って payload にできる → ``success``。
-  json は全文または単一の `` ```json `` フェンスを object として parse、
+  json は共有の ``json_object`` で最後の object を取り出す（ ``70bc280b`` 時点）。
+  抽出の詳細は `JSON 結果の抽出規則 <../json-results.rst>`__ を参照。
   text は非空白文字列。拒否の履歴（``permission_denials``）があっても、
   完了した成果は捨てない。
 - ``result.permission_denials`` が非空 → ``awaiting_approval``。
