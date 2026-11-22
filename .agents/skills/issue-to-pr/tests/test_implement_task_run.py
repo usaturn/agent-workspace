@@ -369,6 +369,30 @@ def test_unconfirmed_stop_forbids_takeover(fx: Fixture) -> None:
     assert "stop_unconfirmed" in unstopped["blockers"]
 
 
+def test_run_refuses_to_launch_while_an_unconfirmed_request_remains(fx: Fixture) -> None:
+    # 停止を確かめていない前の依頼が残るまま別の名前で起動すると、二つの担当が同じ Task を並行して書く
+    session = fx.tmp / "session"
+    session.mkdir()
+    first = session / "task-1-attempt-1"
+    mod.run(
+        fx.config(fx.scenario("a", done(), steps=[WRITE_A, COMMIT])), fx.request(), first, adapter_loader=FakeAdapter()
+    )
+    record_path = first / "task.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["batch"]["results"][0]["attempts"][0]["stop_confirmed"] = False
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    marker = fx.tmp / "launched.marker"
+    second = session / "task-1-attempt-2"
+    agent = fx.scenario("b", done(), steps=[{"kind": "outside", "path": str(marker)}, WRITE_A, COMMIT])
+
+    with pytest.raises(mod.TaskInputError):
+        mod.run(fx.config(agent), fx.request(), second, adapter_loader=FakeAdapter())
+
+    assert not marker.exists()
+    assert not second.exists()
+    assert not mod.pending_path(second).exists()
+
+
 def test_run_refuses_main_checkout(fx: Fixture) -> None:
     with pytest.raises(mod.TaskInputError):
         fx.run(fx.scenario("a", done()), fx.request(repository=str(fx.main)))
