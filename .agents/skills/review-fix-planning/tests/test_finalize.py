@@ -91,6 +91,7 @@ class FakeGh:
         self.comments: list[dict[str, Any]] = []
         self.issue_state = "OPEN"
         self.post_fails = False
+        self.unknown_after_post = False
         self.issue_fails = False
         self.close_races_auto_close = False
         self.merge_stays_open = False
@@ -114,6 +115,8 @@ class FakeGh:
                 body = json.loads(input_text)["body"]
                 self.comments = [{"id": 99, "body": body, "author_association": "OWNER", "user": {"login": "usaturn"}}]
                 value = {"id": 99, "html_url": self.view["url"] + "#issuecomment-99"}
+                if self.unknown_after_post:
+                    self.view["mergeable"] = "UNKNOWN"
         elif argv[1:3] == ("pr", "merge"):
             if not self.merge_stays_open:
                 self.view.update(state="MERGED", mergedAt="2026-10-08T06:05:00Z")
@@ -178,16 +181,16 @@ def test_missing_or_wrong_verification_stops_before_network(mutation: str) -> No
     assert result["outcome"] == "stopped" and gh.calls == []
 
 
-@pytest.mark.parametrize("condition", ["draft", "mergeable"])
-def test_invalid_pr_state_does_not_post_or_merge(condition: str) -> None:
+@pytest.mark.parametrize(
+    ("key", "value", "blocked_by"),
+    [("isDraft", True, "draft"), ("mergeable", "CONFLICTING", "base_conflict")],
+)
+def test_invalid_pr_state_does_not_post_or_merge(key: str, value: object, blocked_by: str) -> None:
     gh = FakeGh()
-    key, value = {
-        "draft": ("isDraft", True),
-        "mergeable": ("mergeable", "CONFLICTING"),
-    }[condition]
     gh.view[key] = value
     result = mod.finalize(record(), "状況", checks(), runner=gh)
     assert result["outcome"] == "stopped" and "wait_for" not in result
+    assert result["blocked_by"] == blocked_by
     assert gh.writes() == []
 
 
@@ -227,6 +230,61 @@ def test_public_ci_failure_or_absence_stops_without_waiting(rollup: list[Any]) -
     assert gh.writes() == []
 
 
+def test_wait_limit_before_merge_stops_without_merging() -> None:
+    gh = FakeGh()
+    gh.unknown_after_post = True
+    elapsed = [0.0]
+
+    def sleep(seconds: float) -> None:
+        elapsed[0] += seconds
+
+    result = mod.finalize(
+        record(), "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=lambda: elapsed[0], now=lambda: 0.0
+    )
+    assert result["outcome"] == "stopped" and result["wait_for"] == "mergeable"
+    assert result["wait"]["exhausted"] is True and result["comment"]["comment_id"] == 99
+    assert all(call[1:3] != ("pr", "merge") for call in gh.calls)
+    assert sum(1 for call in gh.calls if "--method" in call) == 1
+
+
+def test_posted_record_changed_during_wait_stops_before_merge() -> None:
+    gh = FakeGh()
+    gh.unknown_after_post = True
+    value = record()
+    changed = {**value, "outcome": "stopped", "stop_reason": "external: 別の判断を記録した"}
+    elapsed = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        gh.comments[0]["body"] = status_comment(changed)["body"]
+        gh.view["mergeable"] = "MERGEABLE"
+
+    result = mod.finalize(value, "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=lambda: elapsed)
+
+    assert [call[1:4] for call in gh.writes()] == [("api", "--method", "POST")]
+    assert result["outcome"] == "stopped" and result["merged"] is False
+    assert result["blocked_by"] == "record_changed"
+
+
+def test_foreign_closing_issue_after_wait_stops_before_merge() -> None:
+    gh = FakeGh()
+    gh.unknown_after_post = True
+    elapsed = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        gh.view["mergeable"] = "MERGEABLE"
+        gh.view["closingIssuesReferences"] = [{"number": 901, "url": "https://github.com/other/repo/issues/901"}]
+
+    result = mod.finalize(record(), "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=lambda: elapsed)
+
+    assert [call[1:4] for call in gh.writes()] == [("api", "--method", "POST")]
+    assert result["outcome"] == "stopped" and result["merged"] is False
+    assert result["comment"]["comment_id"] == gh.comments[0]["id"]
+
+
 def test_comment_rejection_cannot_be_bypassed_with_manual_post() -> None:
     gh = FakeGh()
     gh.post_fails = True
@@ -235,10 +293,139 @@ def test_comment_rejection_cannot_be_bypassed_with_manual_post() -> None:
     assert len(gh.writes()) == 1
 
 
+def test_lost_post_response_with_conflicting_round_does_not_merge() -> None:
+    value = record()
+    conflicting = record()
+    conflicting.update(outcome="stopped", stop_reason="external: 別の判断を記録した")
+
+    class LostPostResponse(FakeGh):
+        def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+            response = super().__call__(args, input_text=input_text)
+            if tuple(args[1:4]) == ("api", "--method", "POST"):
+                self.comments.append({**status_comment(conflicting), "id": 100})
+                return CompletedProcess(response.args, 1, "", "lost POST response")
+            return response
+
+    gh = LostPostResponse()
+    result = mod.finalize(value, "状況", checks(), runner=gh)
+
+    assert [call[1:4] for call in gh.writes()] == [("api", "--method", "POST")]
+    assert result["outcome"] == "stopped"
+
+
+def no_sleep(_seconds: float) -> None:
+    """待機を実時間で行わない。"""
+
+
+class FaultyGh(FakeGh):
+    """指定した番号の gh 呼び出しを 1 回だけ失敗させる。lose_response なら操作は届き、応答だけが失われる。"""
+
+    fail_at = -1
+    lose_response = False
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        argv = tuple(args)
+        if len(self.calls) == self.fail_at:
+            if self.lose_response:
+                super().__call__(args, input_text=input_text)
+            else:
+                self.calls.append(argv)
+            return CompletedProcess(list(args), 1, "", "fake failure")
+        if argv[1:3] == ("pr", "merge"):
+            assert self.view["state"] == "OPEN", "マージ済みの PR にマージを重ねた"
+        return super().__call__(args, input_text=input_text)
+
+
+def test_transient_failure_at_any_gh_call_names_a_next_operation_and_the_rerun_completes_once() -> None:
+    healthy = FakeGh()
+    assert mod.finalize(record(), "状況", checks(), runner=healthy)["outcome"] == "no_fix_needed"
+    for index in range(len(healthy.calls)):
+        for lose_response in (False, True):
+            gh = FaultyGh()
+            gh.fail_at, gh.lose_response = index, lose_response
+            where = (index, healthy.calls[index][1:3], lose_response)
+            result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
+            if result["outcome"] == "stopped":
+                assert result["rejection"]["next_operations"], where
+                gh.fail_at = -1
+                result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
+            assert result["outcome"] == "no_fix_needed", where
+            assert (gh.view["state"], gh.issue_state, len(gh.comments)) == ("MERGED", "CLOSED", 1), where
+
+
+class ChangingGh(FakeGh):
+    """指定した番号の gh 呼び出し以降、外部からの変更が PR に残り続ける。記録の変更は投稿の後にだけ起こす。"""
+
+    change_at = -1
+    change = ""
+    posted = False
+
+    def apply(self) -> None:
+        if self.change == "head_moved":
+            self.view["headRefOid"] = "2" * 40
+        elif self.change == "foreign_issue":
+            self.view["closingIssuesReferences"] = [{"number": 7, "url": "https://github.com/other/repo/issues/7"}]
+        elif not self.posted:
+            return
+        elif self.change == "record_edited":
+            other = record()
+            other["recorded_at"] = "2026-10-08T05:59:00Z"
+            self.comments = [status_comment(other)]
+        elif self.change == "record_deleted":
+            self.comments = []
+        elif self.change == "second_record" and len(self.comments) == 1:
+            self.comments = [*self.comments, {**status_comment(record()), "id": 100}]
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        changing = len(self.calls) >= self.change_at
+        if changing:
+            self.apply()
+        result = super().__call__(args, input_text=input_text)
+        self.posted = self.posted or tuple(args)[1:3] == ("api", "--method")
+        if changing:
+            self.apply()
+        return result
+
+
+def test_external_change_two_calls_before_a_write_never_reaches_merge_or_issue_close() -> None:
+    """外部の変更が、マージの要求より 2 回以上前の gh 呼び出しの時点からあれば、マージを要求しない。
+
+    守れないのは、最後の照会からマージの要求までの間に起きた変更だけ。Issue の close も、記録の変更に対して同じ。
+    """
+    record_changes = ("record_edited", "record_deleted", "second_record")
+    for change in ("head_moved", "foreign_issue", *record_changes):
+        for waits in (False, True):
+            for change_at in range(14):
+                gh = ChangingGh()
+                gh.change_at, gh.change, gh.unknown_after_post = change_at, change, waits
+                elapsed = [0.0]
+
+                def sleep(seconds: float, gh: ChangingGh = gh, elapsed: list[float] = elapsed) -> None:
+                    elapsed[0] += seconds
+                    gh.view["mergeable"] = "MERGEABLE"
+
+                def clock(elapsed: list[float] = elapsed) -> float:
+                    return elapsed[0]
+
+                mod.finalize(record(), "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=clock)
+                kinds = [call[1:3] for call in gh.calls]
+                start = change_at
+                guarded = [("pr", "merge")]
+                if change in record_changes:
+                    start = (
+                        max(change_at, kinds.index(("api", "--method")) + 1) if ("api", "--method") in kinds else 99
+                    )
+                    guarded.append(("issue", "close"))
+                late = [kind for index, kind in enumerate(kinds) if kind in guarded and index - start >= 2]
+                assert not late, (change, waits, change_at, kinds)
+
+
 def test_merge_command_success_without_merged_state_is_not_completion() -> None:
     gh = FakeGh()
     gh.merge_stays_open = True
-    assert mod.finalize(record(), "状況", checks(), runner=gh)["outcome"] == "stopped"
+    delays: list[float] = []
+    result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=delays.append)
+    assert result["outcome"] == "stopped" and result["blocked_by"] == "merge_unconfirmed"
     assert all(call[1:3] != ("issue", "close") for call in gh.calls)
 
 
@@ -250,7 +437,7 @@ def test_merged_without_this_no_fix_record_is_stopped_but_merged(posted: str) ->
         other = record()
         other["recorded_at"] = "2026-10-08T05:59:00Z"
         gh.comments = [status_comment(other)]
-    result = mod.finalize(record(), "状況", checks(), runner=gh)
+    result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
     assert result["outcome"] == "stopped" and result["merged"] is True and result["issues"] == []
     assert result["stop_reason"].startswith("external:") and "wait_for" not in result
     assert gh.writes() == []

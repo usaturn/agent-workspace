@@ -22,9 +22,13 @@ TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_targe
 ```
 
 - JSONの `.review_dir` → `REVIEW_DIR`、`.repository` → `PR_REPO`、`.number` → `PR_NUMBER`、`.url` → `PR_URL`、`.target_root` → `TARGET_REPO_ROOT`。repoをディレクトリ名から独自に推測しない。helperは親の `TOPLEVEL` から使う。
-- 番号/URLは親main rootの `reviews/<owner>/<repo>/#<number>-*` だけを探索する。1件なら採用。無し（exit 8）は保存レビュー無し、複数（9）は完全パス一覧を報告し対象指定が不足したpermission障害とする。新規レビュー・修正を始めない。
-- 旧 `reviews/#<number>-*` / `public/reviews/#<number>-*` は利用者がそのパスを渡した場合だけ扱う。パスの識別・head branch不一致はexit 11で停止。
-- exit 10は対象外owner、3〜7は存在・アクセス・認証・API・親rootの障害。stderrと具体的な不足を報告する。API失敗を「PRが存在しない」にしない。
+- 番号/URLは親main rootの `reviews/<owner>/<repo>/#<number>-*` だけを探索する。1件なら採用する。旧 `reviews/#<number>-*` / `public/reviews/#<number>-*` は利用者がそのパスを渡した場合だけ扱う。失敗時はstderrと具体的な不足を確認し、次の原因別の手順に従う。「条件」は `.agents/recoverable-failures.md` の「最終停止の条件」を指す。
+  - 終了コード 3・4（PR・リポジトリが無い）: 司令塔が組み立てた入力なら元の指定と照合して直す。利用者が渡した入力なら対象を置き換えず、報告して止まる。
+  - 5（認証・権限）: 利用者に必要な認証・権限を示して止まる（条件 2）。6（API の失敗）: PR が無いとは扱わず、読み取りの一時的な失敗として間をおいて 1 回だけやり直し、再び 6 なら止まる（条件 1）。
+  - 7（親 root の障害）: 親の checkout に実行場所を直して 1 回やり直し、再び 7 なら止まる。
+  - 8（保存済みレビュー無し）: 新しいレビュー・修正は始めず、次の操作として `/pr-review <PR の URL>` を案内して止まる（条件 4）。
+  - 9（候補が複数）: 出力された各候補の完全パスで `review_target.py review-dir <path> --for-planning` を実行する。head branch の照合を通り、成功した候補がちょうど 1 つなら、その JSON を使い、ほかの候補のパスも記録する。API 失敗などで照合できなかった候補を不一致とは扱わない。照合を通る候補が 0 件、2 件以上、または 1 件に確定できない場合は、候補を示し、どのレビューを使うかは利用者の判断として止まる（条件 2）。
+  - 10（対象外の owner）: 対象を変えず、報告して止まる（条件 4）。11（パスの識別・head branch 不一致など）: 利用者が渡したパスなら別のレビューで置き換えず、そのパスと期待する head branch（判明した場合）、拒否理由を報告して止まる。9 の手順で試した候補なら、その候補を外すだけとする。
 - `TARGET_REPO_ROOT` は親、確認済みpublic checkout、または他repoならnull。対象repositoryのroot/remoteを確認してから検証する。入力helperの成功はcommit/push/mergeの認可ではない。
 - 任意オプション: `hold-action=fix|skip`（通常入口ではHoldだけへの利用者の明示選択）、runnerのtemplateと `implement` / `self-review` / `fix-check` の割当。空欄は設定どおり、未指定を名指し・選択に作り替えない。役割CLIは `references/execution.md`。
 - pr-review-fix-loop から呼ばれた場合は、helper が返した `planning.hold_action` をその run の実効方針として Hold にだけ適用する。ループの既定 `skip` を利用者の明示選択と記録しない。保存値が null の旧 run は未選択のまま扱う。単独の通常入口では、未指定の Hold を `skip` に補わない。
@@ -48,9 +52,9 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
   | uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"
 ```
 
-壊れた記録はコメントIDと問題を報告する。認可無しで削除・除外・無記録投稿に切り替えない。次のサイクルは最大 `round` + 1、無しなら1。古いApproveは現行HEADを承認しない。古いレビュアーの判断済み指摘は継承、未判断だけ現行HEADで確認する。
+`fold` が 65 を返した場合は壊れた記録やほかの PR の記録を保全する。入口では自動で除外・修復・削除せず、無記録投稿にも切り替えない。投稿 helper は確認したコメント ID を更新先として受け取らず、マーカーで選び直すため、壊れたコメントの修復には使わない。コメント ID と問題を示し、利用者にコメントを直す・消す・読まない ID を指定することを求めて止まる（条件 2）。利用者が ID を指定したときだけ `--exclude-comment <ID>` で `fold` をやり直す。読めた履歴の次のサイクルは最大 `round` + 1、無しなら1。古いApproveは現行HEADを承認しない。古いレビュアーの判断済み指摘は継承、未判断だけ現行HEADで確認する。
 
-4. `.agents/review-findings.md` の一覧を検査する。現行 `verified/<HEAD12>.json` が無い、不正、inputsが今回の再実行レビュアーと不一致、またはレビューより古い場合は、司令塔が `review-verify` の通常cycle入口を実行して作り直す。調査→確認→判断を別agentへ順に丸投げしない。
+4. `.agents/review-findings.md` の一覧を検査する。現行 `verified/<HEAD12>.json` が無い、不正、inputsが今回の再実行レビュアーと不一致、またはレビューより古い場合は、司令塔が `review-verify` の通常cycle入口で作り直す。同じサイクルで試せるのは 1 回だけで、この作業の中で数える（ledger や planning には回数を書かない）。作り直した一覧が同じ検査を通らなければ止まる（条件 1）。作り直したことと結果は状況コメントの本文と最終報告に書く。調査→確認→判断を別agentへ順に丸投げしない。
 5. `confirmed` は採否へ、`not_reproduced` は根拠付きResolved、`unverified` は採否が不足事実に依存するときUnverified、それ以外はSkip。reviewerの推奨文より一覧の確認結果を使う。一覧が扱わない必要事実は自分で補う。
 6. **全指摘、全変更ファイルの全文、関連する呼出元・呼出先・テスト**を読む。差分行だけで条件・例外・通常経路を推測しない。範囲、実行コマンド、結果、未読/未実施を記録する。`Needs manual verification` の理由も全件判断に対応付ける。
 
@@ -148,7 +152,13 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 | `no_fix_needed` | Fix/Hold/Unverified無し、全件精読/関連確認/正式検証、最終状況投稿、同HEADのマージ確認、関連Issue更新まで完了 |
 | `stopped` | 自力で解消できないpermission/environment/externalの具体的障害。未完了項目・現在HEAD・local commit・未push/マージ状況・再開条件を報告 |
 
-修正不要なら短いSpec/Planを保存し、空commit・新機能・新レビューを作らない。正式検証のhead付き実行記録を作り `scripts/finalize.py` を使う。同じHEADの正式検証の記録は、issue-to-pr の `--merge` の run がPRの前に実行したものでもよい（条件は `references/execution.md` 3章）。PRの全コメントに照合した状況投稿後、CI を必須とする登録先（`ci_required`）ではCI green、draft/mergeable/HEADを再確認し、match-head-commitでマージ、MERGED/head読戻し、同repoのclosingIssueを更新してCLOSEDを確認する。admin/auto mergeやbranch削除はしない。すでに同HEADでマージ済みなら、このサイクルの自分のno_fix_needed記録が投稿済みのときだけ二重マージせずIssue更新を復旧する。記録が無い・食い違うまま手動マージされた場合はIssueを更新せず `merged: true` の `stopped`（マージ後は投稿できない。PR上の記録が無い・stoppedなら再実行でも解消しない）。結果が `wait_for`（`ci`: 公開CIの実行中・待機中、`mergeable`: GitHubがマージ可否を計算中）付きの `stopped` なら、`monitoring-long-tasks` で期限を決めて待ち、同じ記録・本文・実証ファイルで再実行する。期限を過ぎても解消しなければ `stopped` として報告する。finalizeが `blocked_by: base_conflict` で止まったら、review-fix-planningの中でbaseを取り込まず `stopped` で終える。投稿の前に止まった（結果に `comment` が無い）ときは、「作業終了前のPR投稿」の手順でこのサイクルの `stopped` の記録を投稿する。操作要求/CLI exit0だけでは終了しない。マージ後のIssue更新失敗も `stopped`（マージ済みであることは別に報告）。close の要求が失敗しても、読み直した Issue が `CLOSED` なら更新済みとする（GitHub の自動 close との競合）。gh の失敗の内容は秘密を除いて `stop_detail` に残る。
+修正不要なら短いSpec/Planを保存し、空commit・新機能・新レビューを作らない。正式検証のhead付き実行記録を作り `scripts/finalize.py` を使う。同じHEADの正式検証の記録は、issue-to-pr の `--merge` の run がPRの前に実行したものでもよい（条件は `references/execution.md` 3章）。PRの全コメントに照合した状況投稿後、CI を必須とする登録先（`ci_required`）ではCI green、draft/mergeable/HEADを再確認し、match-head-commitでマージ、MERGED/head読戻し、同repoのclosingIssueを更新してCLOSEDを確認する。admin/auto mergeやbranch削除はしない。すでに同HEADでマージ済みなら、このサイクルの自分のno_fix_needed記録が投稿済みのときだけ二重マージせずIssue更新を復旧する。記録が無い・食い違うまま手動マージされた場合はIssueを更新せず `merged: true` の `stopped`（マージ後は投稿できない。PR上の記録が無い・stoppedなら再実行でも解消しない）。司令塔は `--wait-seconds 1800` を渡し、`monitoring-long-tasks` で監視する。打ち切り（`wait.exhausted: true`）後はマージへ進まない。実行予算が残り、`wait_for: ci` なら `gh pr checks` で実行中・待機中の検査が減ったことを確かめた場合、`wait_for: mergeable` なら間をおいた場合に限り、同じ記録・本文・実証ファイルでもう 1 回実行できる。CI が進んでいない、または再試行できないときは `stopped` として報告する（条件 1）。
+
+`blocked_by` があれば同じ入力で待たない。`head_moved` は新しい HEAD のレビューからやり直す。`ci_failed` はこの PR に原因があれば直して新しい commit をレビューに回し、`ci_unknown`・`ci_no_success` は `gh pr checks` で CI の登録と結果を確かめて報告し、止まる。`draft`・`not_open` は利用者の意図として止まり、ready に戻したり開き直したりしない。`merged_head_mismatch` は観測した state・HEAD を報告し、この run の成功としない。`record_changed` はコメント ID と不一致を報告し、再投稿せずに止まる。`base_conflict` はこのスキル内で取り込まず `stopped` で返し、ループでは base 取り込みの手順へ渡す。`merge_unconfirmed` は読み取りによるマージの照合だけを行う。詳しい読み方は `references/execution.md` 3章。
+
+`rejection.next_operations` の条件を確認して従う。失敗時に `merge_requested` が真なら再実行せず、まず `merge_unconfirmed` の照合に従う。同じ HEAD のマージを確認できた場合だけ、必要なら同じ入力でマージ済みの経路から Issue 更新を復旧する。
+
+最終的に `stopped` となっても、`comment` が無いだけでは未投稿と判断しない。投稿前に止まり、外部への書き込みの成否が不明ではなく、PR と履歴が投稿の条件を満たすと確認できたときに限り、「作業終了前のPR投稿」の手順でこのサイクルの `stopped` の記録を投稿する。操作要求/CLI exit0だけでは終了しない。マージ後のIssue更新失敗も `stopped`（マージ済みであることは別に報告）。close の要求が失敗しても、読み直した Issue が `CLOSED` なら更新済みとする（GitHub の自動 close との競合）。gh の失敗の内容は秘密を除いて `stop_detail` に残る。
 
 新しい記録の停止は `stop_reason: "permission|environment|external: <具体的障害>"`。権限不足/明示認可不足、実行環境/正式検証不能、認証/通信/API/競合状態等を区別する。単なる通常判断・時間を使ったこと・計画完成は障害ではない。古いawaiting_approval/stopped_*記録はparserで読み、履歴を変換しないが、新実行の終点として書かない。
 
@@ -156,7 +166,7 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 
 `references/round-records.md` と `.agents/review-records.md` に従い、**新規はreview-records/v2**、planning/確認済み一覧もv2で実測provenanceを残す。不明はunknown、selfを他担当の成功にしない。識別情報の測定は既存runner/helperの観測を使う。
 
-- 全結果で状況投稿が必要。fixes_pushedはpush後、no_fix_neededは最終化前の採否/検証状況、stoppedは判明内容と未実施を記す。PRがopenでない等helperが拒否する場合は投稿済みとせず、ローカル記録/失敗理由を報告する。
+- 各結果の状況を記録する。fixes_pushedはpush後、no_fix_neededは最終化前の採否/検証状況、stoppedは判明内容と未実施を記す。PRがopenでない等helperが拒否する場合や、書き込みの成否が分からず追加投稿できない場合は、投稿済みとせずローカル記録と理由を報告する。
 - 本文は日本語の3見出し、Skip全件のID・理由・見直す条件を省略しない。「今回の方針で追加修正する項目はない」と書き、Skipまで解消済みにしない。次欄にはレビュー/マージ/Issue等の実状態を記す。
 - `MODEL_NAME` はruntimeの正確な識別子。Piではpi-model-nameでPI_PROVIDER/PI_MODELを両方確認。片方でも無ければpermission障害として確認を求め、猜測で投稿しない。
 
@@ -178,7 +188,11 @@ uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model
 EOF
 ```
 
-helperは記録/全コメント/対象PR/open/head/自身のサイクルを照合する。拒否後にrecords無し・手書きgh投稿へ切り替えない。`--edit-last`、別agent/別サイクルの上書き、同サイクルの重複は禁止。正しい記録で再検査できる障害なら自力で直し、権限/API/競合等なら具体的な停止を報告する。
+helperは記録/全コメント/対象PR/open/head/自身のサイクルを照合する。拒否後にrecords無し・手書きgh投稿へ切り替えない。`--edit-last`、別agent/別サイクルの上書き、同サイクルの重複は禁止。通常の単体 CLI の終了コード 64 は書き込み前の拒否を示す。標準エラー出力で原因を確かめ、`references/round-records.md` 6 章の原因別の手順に従う。67 は `post_unknown`、68 は `patch_unknown` を示す。`finalize.py` 経由では `rejection.kind`・`rejection.cause` を確認する。
+
+`post_unknown`（終了コード 67）では、単体 CLI の標準エラー出力にある `cause` を確認する。`duplicate` ならコメント ID を示して止まる。記録付きの `not_found`・`read_failed` は元の記録・本文を保存し、helper の初回照合から 60 秒以上おいて、同じ引数と本文で `--reconcile-only` を実行する。読み直しは 2 回まで。0 なら `reconciled: true` の結果を投稿済みとして扱う。65（`not_found`）が 2 回続いた場合だけ同じ入力で通常の投稿を 1 回やり直せる。66（`read_failed`）は残りの回数で読み取りだけをやり直し、未確認のまま上限に達したら本文・結果を保全して止まる。照合時の 64（重複などの拒否）は診断と確認できたコメント ID を報告して止まる。記録無しの `post_unknown` は再投稿せず、進捗コメントを次の更新の機会まで保留して報告する。
+
+`patch_unknown`（終了コード 68）は helper の照合後も更新の成否が分からないため、新たに書き込まず、確認できたコメント ID と照合の結果を保全して止まる（条件 3）。
 
 planning.jsonへ判定/実装/自己レビュー/修正確認/待機の実時間、活動担当、fix-checkファイルと件数、コメントID、最終結果を残す。call枠の件数と実作業時間は別物。helper終了後に残すSpecにはURL/担当/回数を写す。
 
