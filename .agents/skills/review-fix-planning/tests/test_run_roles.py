@@ -363,7 +363,7 @@ def test_release_stale_lock_never_moves_a_running_helpers_lock(inputs: Any, tmp_
             release_stale_lock=True,
             adapter_loader=adapter,
         )
-    assert any(error["location"] == str(lock) for error in refused.value.errors)
+    assert {(error["location"], error["cause"]) for error in refused.value.errors} == {(str(lock), "lock_active")}
     assert (lock.read_bytes(), planning.read_bytes()) == before
     assert not list(lock.parent.glob(lock.name + ".stale-*"))
     assert not output.exists()

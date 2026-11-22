@@ -332,6 +332,17 @@ def read_json(path: Path) -> Any:
         raise RoleInputError("invalid JSON input") from None
 
 
+def _read_input_json(path: Path, stage: Literal["request", "fix_context"]) -> Any:
+    try:
+        return read_json(path)
+    except (OSError, ValueError) as error:
+        cause: Cause = "request" if stage == "request" else "fix_input"
+        raise RoleRefusal(
+            stage,
+            [{"check": type(error).__name__, "location": str(path), "message": failure_reason(error), "cause": cause}],
+        ) from None
+
+
 def _require_planning_path(path: Path) -> None:
     if not path.is_absolute() or path.is_symlink():
         raise RoleInputError("planning_file must be absolute and not a symlink")
@@ -991,6 +1002,27 @@ def _previous_run(previous: Path, attempts: Sequence[Path], data: RoleInput) -> 
     return roles_bytes, list(self_prompts) if self_prompts is not None else None
 
 
+def _check_recovery_lock(lock: Path, data: RoleInput, owner: str | None) -> None:
+    if not os.path.lexists(lock):
+        return
+    # Recovery checks the same ownership and liveness as reservation, but never moves the lock.
+    try:
+        with _stopped_owned_lock(lock, data, owner) as identity:
+            if not _same_inode(lock, identity):
+                raise _unknown_lock(lock)
+    except RoleRefusal as error:
+        causes: dict[Cause, Cause] = {"lock_stale_own": "recovery_input", "lock_stale_other": "reservation_other"}
+        errors: list[RefusalError] = [
+            {
+                **item,
+                "check": "recovery." + item["check"].removeprefix("reservation."),
+                "cause": causes.get(item["cause"], "recovery_unavailable"),
+            }
+            for item in error.errors
+        ]
+        raise RoleRefusal("recovery", errors, operations=error.operations, preserved=error.preserved) from None
+
+
 def _recover_review(
     planning_file: Path,
     data: RoleInput,
@@ -1013,12 +1045,7 @@ def _recover_review(
         if output_dir.resolve() == recover_from.resolve():
             raise _recovery_output_conflict(output_dir)
         reserved = sum(activity["stage"] == "pre_push_review" for activity in planning["activities"])
-        lock = _sidecar(planning_file, "review-lock")
-        if os.path.lexists(lock):
-            # Recovery may use an owned, stopped reservation, but never moves the lock.
-            with _stopped_owned_lock(lock, data, owner) as identity:
-                if not _same_inode(lock, identity):
-                    raise _unknown_lock(lock)
+        _check_recovery_lock(_sidecar(planning_file, "review-lock"), data, owner)
         if reserved > 1:
             raise _recovery_refusal(
                 "planning", planning_file, "recovery_unavailable", "Planning has more than one reservation"
@@ -1119,7 +1146,9 @@ def write_exceptions(config: Config, data: RoleInput) -> tuple[str, ...]:
 
 def fix_context(request: Mapping[str, Any] | Path, data: RoleInput, config: Config) -> dict[str, Any]:
     try:
-        fixed = verifier.FixInput.model_validate(read_json(request) if isinstance(request, Path) else request)
+        fixed = verifier.FixInput.model_validate(
+            _read_input_json(request, "fix_context") if isinstance(request, Path) else request
+        )
     except ValidationError as error:
         raise _schema_refusal(error, "fix_context") from None
     errors: list[RefusalError] = []
@@ -1845,7 +1874,7 @@ def run(
     selected = _select_config(config, phase)
     progress.stage = "request"
     try:
-        data = RoleInput.model_validate(read_json(request) if isinstance(request, Path) else request)
+        data = RoleInput.model_validate(_read_input_json(request, "request") if isinstance(request, Path) else request)
     except ValidationError as error:
         raise _schema_refusal(error, "request") from None
     repository = Path(data.repository)
@@ -1863,7 +1892,7 @@ def run(
     exceptions = write_exceptions(selected, data) if phase == "self-review" else ()
     progress.stage = "fix_context"
     if phase == "implement" and isinstance(fix_input, Path):
-        read_json(fix_input)
+        _read_input_json(fix_input, "fix_context")
     context = None
     recovery: Path | None = None
     if phase == "self-review":
@@ -2040,21 +2069,8 @@ def failure_reason(error: Exception) -> str:
     return str(error) if isinstance(error, RoleInputError) else verifier.failure_category(error)
 
 
-_STAGE_CAUSES: dict[Stage, Cause] = {
-    "config": "config",
-    "request": "request",
-    "revision": "request",
-    "output_dir": "output_dir",
-    "prompt": "request",
-    "checkout_audit": "checkout",
-    "write_exceptions": "environment",
-    "fix_context": "fix_input",
-    "staging": "staging",
-    "planning": "planning",
-    "reservation": "reservation_other",
-    "recovery": "recovery_unavailable",
-    "launch": "environment",
-}
+# Only explicit input errors can use the stage to select an input diagnosis.
+_INPUT_ERROR_CAUSES: dict[Stage, Cause] = {"fix_context": "fix_input", "planning": "planning"}
 
 _PRELAUNCH_OPERATIONS: dict[Cause | Literal["revision", "prompt"], dict[str, str]] = {
     "assign": {
@@ -2167,9 +2183,9 @@ def refusal_output(
                 "check": type(error).__name__,
                 "location": str(planning_file) if review_setup and planning_file is not None else stage,
                 "message": failure_reason(error),
-                "cause": "environment"
-                if review_setup and not isinstance(error, RoleInputError)
-                else _STAGE_CAUSES[stage],
+                "cause": _INPUT_ERROR_CAUSES.get(stage, "environment")
+                if isinstance(error, RoleInputError)
+                else "environment",
             }
         ]
     untouched = progress.reservation == "untouched" and not progress.launched and progress.stale_lock is None
