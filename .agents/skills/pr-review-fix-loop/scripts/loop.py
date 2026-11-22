@@ -2862,12 +2862,7 @@ def _unclassified_failure(entries: Sequence[ReviewerEntry]) -> bool:
 
 
 def _repair_targets(run: RunRecord, cycle: CycleRecord) -> list[RepairTarget]:
-    """1 回目の batch の後、修復を提案できる担当。全員が runner で失敗したサイクルでは提案しない。"""
-    rerun = cycle.review.rerun
-    if not any(entry.verdict == "accepted" for entry in cycle.review.reviewers) and (
-        rerun is None or not rerun.agents
-    ):
-        return []
+    """1 回目の batch の後、修復を提案できる担当。"""
     executed = {_repair_key(record.repair, record.setup_script, record.missing_env) for record in run.repairs}
     repaired = set(run.repaired_agents)
     targets: list[RepairTarget] = []
@@ -3900,12 +3895,24 @@ def repair(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
     run = load_run(run_dir)
     require_owner(run)
     existing = load_cycles(run_dir)
-    if run.state != "running" or run.result is not None or not existing:
-        raise LoopError(3, "state", "修復の段階のサイクルが無い（review が修復を提案していない）")
-    cycle = existing[-1]
-    part = cycle.review.repair
-    if cycle.state != "reviewing" or part is None or part.state != "pending":
-        raise LoopError(3, "state", "修復の段階のサイクルが無い（review が修復を提案していない）")
+    cycle = existing[-1] if existing else None
+    part = cycle.review.repair if cycle is not None else None
+    if (
+        run.state != "running"
+        or run.result is not None
+        or cycle is None
+        or cycle.state != "reviewing"
+        or part is None
+        or part.state != "pending"
+    ):
+        raise LoopError(
+            3,
+            "state",
+            "修復の段階のサイクルが無い（review が修復を提案していない）",
+            next_command=command("status", "--run", str(run_dir)),
+        )
+    review_part = cycle.review
+    rerun = review_part.rerun
     # 前回の修復が結果を残さずに終わっている。コマンドを実行し直さず、停止の確認へ渡す
     if _has_started_repair(run):
         raise LoopError(
@@ -3917,12 +3924,31 @@ def repair(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
             requires_input=CONFIRM_STOPPED,
         )
     # 修復の前から再実行が終わっている記録は矛盾している。終わった再実行の記録を上書きしない
-    if cycle.review.rerun is not None and cycle.review.rerun.batch is not None:
+    if rerun is not None and rerun.batch is not None:
+        message = "修復の提案が残ったまま、同じサイクルの再実行が終わっている。記録が矛盾している"
+        cycle_file = str(cycle_path(run_dir, cycle.cycle))
         raise LoopError(
             4,
             "record_inconsistent",
-            "修復の提案が残ったまま、同じサイクルの再実行が終わっている。記録が矛盾している",
+            message,
+            details={
+                "rejection": _rejection(
+                    scope="recovery_required",
+                    target={"kind": "repair", "id": cycle.cycle, "revision": cycle.head},
+                    errors=[{"check": "record_inconsistent", "location": cycle_file, "message": message}],
+                    preserved=[{"kind": "cycle_record", "path": cycle_file}],
+                    records={"repair": part.model_dump(mode="json"), "rerun": rerun.model_dump(mode="json")},
+                ),
+            },
         )
+    # 実担当だけではなく診断の参照も照合し、修復を提案した元の試行の枠を使う。
+    originals = {
+        (entry.actual_agent, entry.diagnostic_file): entry
+        for entry in review_part.reviewers
+        if entry.verdict == "rejected" and not entry.identity_rejected
+    }
+    if any((target.agent, target.diagnostic_file) not in originals for target in part.targets):
+        raise LoopError(4, "record_inconsistent", "修復を提案した元のレビュー枠を確認できない")
     config = load_review_config(run)
     _apply_env_overrides(config, run)
     for target in part.targets:
@@ -3931,32 +3957,53 @@ def repair(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
         _repair_target(run_dir, run, cycle, target, config)
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)
-    succeeded = [target for target in part.targets if target.state == "succeeded"]
-    if succeeded:
-        rerun = cycle.review.rerun
+    for target in part.targets:
+        original = originals[target.agent, target.diagnostic_file]
+        slot = original.requested_agent
+        if target.state != "succeeded":
+            reason = "ランチャーの起動前確認の修復に失敗した"
+            review_part.not_rerun[slot] = f"{reason}（{target.next_action}）" if target.next_action else reason
+            continue
+        if rerun is not None and slot in _rerun_slots(rerun).values():
+            continue  # 同じ枠を再実行に重ねて載せない
+        if rerun is not None and target.agent in rerun.agents:
+            review_part.not_rerun[slot] = "修復した担当が別のレビュー枠の再実行に割り当てられている"
+            continue
+        try:
+            directory = cycle_dir(run_dir, cycle.cycle) / "rerun-preserved" / slot
+            copies = _preserve_rerun_artifacts(Path(run.review_dir), directory, original, {})
+        except (OSError, ValueError, RuntimeError) as error:
+            review_part.not_rerun[slot] = f"前回の成果を保全できない（{_error_name(error)}）"
+            continue
         if rerun is None:
-            rerun = RerunPart(agents=[], replaced=[])
-            cycle.review.rerun = rerun
-        for target in succeeded:
-            if target.agent not in rerun.agents:
-                rerun.agents.append(target.agent)
-            original = next((entry for entry in cycle.review.reviewers if entry.actual_agent == target.agent), None)
-            if original is not None and all(entry.actual_agent != target.agent for entry in rerun.replaced):
-                rerun.replaced.append(original)
-            if target.agent not in rerun.repaired:
-                rerun.repaired.append(target.agent)
+            rerun = RerunPart(agents=[target.agent], replaced=[original])
+            review_part.rerun = rerun
+        else:
+            rerun.agents.append(target.agent)
+            rerun.replaced.append(original)
+        rerun.repaired.append(target.agent)
+        rerun.slots[target.agent] = slot
+        rerun.feedback[slot] = RerunFeedback(
+            mode="review",
+            rejected_stage=original.rejected_stage,
+            runner_state=original.runner_state,
+            reason=original.reason,
+            problems=original.problems,
+            preserved=list(copies.values()),
+        )
+        review_part.not_rerun.pop(slot, None)
     output: dict[str, Any] = {
         "status": "ok",
         "cycle": cycle.cycle,
         "head": cycle.head,
     }
-    rerun = cycle.review.rerun
-    if rerun is not None and rerun.batch is None and rerun.agents:
+    if rerun is not None or review_part.not_rerun:
+        output["rerun"] = _rerun_summary(review_part)
+    if rerun is not None and rerun.agents:
         part.state = "done"
         save_cycle(run_dir, cycle)
         save_run(run_dir, run)
         output["repair"] = _repair_summary(part)
-        output["rerun"] = {"agents": list(rerun.agents)}
         output["next"] = command("review", "--run", str(run_dir))
         return output
     accepted = [entry for entry in cycle.review.reviewers if entry.verdict == "accepted"]
