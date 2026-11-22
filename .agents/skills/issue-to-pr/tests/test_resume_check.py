@@ -1,6 +1,4 @@
-"""Exercise resume_check.py: a stopped run must not inherit a worktree whose commits the TASK_RECORD accept chain
-does not cover.
-"""
+"""Exercise resume_check.py's safeguards before starting or inheriting work after a stopped run."""
 
 from __future__ import annotations
 
@@ -82,6 +80,39 @@ def stopped_record(repository: str, number: int) -> Any:
     )
 
 
+def stopped_issue_env(tmp_path: Path, number: int) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(FAKE_GH, encoding="utf-8")
+    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
+    issue_url = f"https://github.com/{WORKSPACE_REPO}/issues/{number}"
+    config = tmp_path / "gh.json"
+    config.write_text(
+        json.dumps(
+            {
+                "issue": {"html_url": issue_url, "number": number, "state": "open", "body": ""},
+                "comment_pages": [
+                    [
+                        {
+                            "author_association": "OWNER",
+                            "body": fmt.render_block(stopped_record(WORKSPACE_REPO, number)),
+                            "html_url": f"{issue_url}#issuecomment-1",
+                        }
+                    ]
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_GH_CONFIG": str(config),
+    }
+
+
 def snapshot(paths: list[Path]) -> tuple[dict[str, str], dict[str, str]]:
     return (
         {str(path): git(path, "rev-parse", "HEAD") for path in paths},
@@ -134,38 +165,7 @@ def test_stopped_record_inherits_only_worktree_whose_commits_match_task_record_c
     write_task_record(session, "task-1-attempt-1", base, c1)
     write_task_record(session, "task-1-fix-1", c1, c2)
 
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake_gh = bin_dir / "gh"
-    fake_gh.write_text(FAKE_GH, encoding="utf-8")
-    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
-    issue_url = f"https://github.com/{WORKSPACE_REPO}/issues/944"
-    config = tmp_path / "gh.json"
-    config.write_text(
-        json.dumps(
-            {
-                "issue": {"html_url": issue_url, "number": 944, "state": "open", "body": ""},
-                "comment_pages": [
-                    [
-                        {
-                            "author_association": "OWNER",
-                            "body": fmt.render_block(stopped_record(WORKSPACE_REPO, 944)),
-                            "html_url": f"{issue_url}#issuecomment-1",
-                        }
-                    ]
-                ],
-                "prs": {},
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "FAKE_GH_CONFIG": str(config),
-    }
-
+    env = stopped_issue_env(tmp_path, 944)
     heads_before, statuses_before = snapshot([chained, extra])
     completed = subprocess.run(
         [
@@ -243,38 +243,7 @@ def test_previous_ledgers_exclude_sessions_of_other_repository(tmp_path: Path) -
         encoding="utf-8",
     )
 
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake_gh = bin_dir / "gh"
-    fake_gh.write_text(FAKE_GH, encoding="utf-8")
-    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
-    issue_url = f"https://github.com/{WORKSPACE_REPO}/issues/944"
-    config = tmp_path / "gh.json"
-    config.write_text(
-        json.dumps(
-            {
-                "issue": {"html_url": issue_url, "number": 944, "state": "open", "body": ""},
-                "comment_pages": [
-                    [
-                        {
-                            "author_association": "OWNER",
-                            "body": fmt.render_block(stopped_record(WORKSPACE_REPO, 944)),
-                            "html_url": f"{issue_url}#issuecomment-1",
-                        }
-                    ]
-                ],
-                "prs": {},
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "FAKE_GH_CONFIG": str(config),
-    }
-
+    env = stopped_issue_env(tmp_path, 944)
     completed = subprocess.run(
         [
             sys.executable,
@@ -305,6 +274,51 @@ def test_previous_ledgers_exclude_sessions_of_other_repository(tmp_path: Path) -
     assert str(other_ledger.resolve()) not in out["previous_ledgers"]
 
 
+def test_claim_on_origin_stops_even_without_resources(tmp_path: Path) -> None:
+    workspace = create_workspace(tmp_path / "fixture", projects=())
+    worktrees = workspace.root / ".claude" / "worktrees"
+    worktrees.mkdir(parents=True)
+    number = 944
+    env = stopped_issue_env(tmp_path, number)
+
+    def check_resume() -> dict[str, Any]:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "check",
+                "--repo",
+                WORKSPACE_REPO,
+                "--issue",
+                str(number),
+                "--checkout",
+                str(workspace.root),
+                "--worktrees-root",
+                str(worktrees),
+                "--base",
+                "main",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    assert check_resume()["decision"] == "new"
+
+    # 別の clone から push し、判定対象の checkout に claim の追跡 ref を作らない。
+    other_checkout = tmp_path / "other-checkout"
+    git(tmp_path, "clone", "-q", "--origin", "origin", str(workspace.origin), str(other_checkout))
+    sha = git(other_checkout, "rev-parse", "HEAD")
+    git(other_checkout, "push", "-q", "origin", f"{sha}:refs/heads/agent-claims/issue-{number}")
+
+    report = check_resume()
+    assert report["checks"]["claim_sha"] is not None
+    assert report["decision"] == "stop"
+
+
 def test_bound_base_keeps_task_chain_after_base_advances(tmp_path: Path) -> None:
     workspace = create_workspace(tmp_path / "fixture", projects=())
     root = workspace.root
@@ -326,36 +340,7 @@ def test_bound_base_keeps_task_chain_after_base_advances(tmp_path: Path) -> None
     git(root, "push", "-q", "origin", f"{c1}:main")
     git(root, "fetch", "-q", "origin")
 
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake_gh = bin_dir / "gh"
-    fake_gh.write_text(FAKE_GH, encoding="utf-8")
-    fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
-    issue_url = f"https://github.com/{WORKSPACE_REPO}/issues/944"
-    config = tmp_path / "gh.json"
-    config.write_text(
-        json.dumps(
-            {
-                "issue": {"html_url": issue_url, "number": 944, "state": "open", "body": ""},
-                "comment_pages": [
-                    [
-                        {
-                            "author_association": "OWNER",
-                            "body": fmt.render_block(stopped_record(WORKSPACE_REPO, 944)),
-                            "html_url": f"{issue_url}#issuecomment-1",
-                        }
-                    ]
-                ],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "FAKE_GH_CONFIG": str(config),
-    }
+    env = stopped_issue_env(tmp_path, 944)
     completed = subprocess.run(
         [
             sys.executable,
