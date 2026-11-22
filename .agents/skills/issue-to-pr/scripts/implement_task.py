@@ -2055,16 +2055,22 @@ def _self_follow_isolation(session: Path, previous: Path, target: Path) -> None:
     _write_json_atomic(session / "plan.json", plan)
 
 
+def _self_write_import_intent(path: Path, intent: _SelfImport, target: Path) -> None:
+    try:
+        _write_json_atomic(path, intent.model_dump(mode="json"))
+    except OSError as error:
+        raise _SelfWriteError("the self task import intent", error, target) from error
+
+
 def _self_ff(
     run_dir: Path,
     request: TaskRequest,
     work: Path,
     target: Path,
-    branch: str,
-    base: str,
-    commit: str,
+    intent: _SelfImport,
 ) -> tuple[Path, dict[str, Any] | None]:
     """検証した commit だけを取り込む。再開時は取り込み済みの先端を隔離の基準にする。"""
+    branch, base, commit = intent.branch, intent.base, intent.commit
     isolation: dict[str, Any] | None = None
     try:
         ref = f"refs/heads/{branch}"
@@ -2081,9 +2087,13 @@ def _self_ff(
                 raise AcceptRefused("could not confirm the isolation destination in plan.json") from None
         if head(target) != base or _text(_git(target, "symbolic-ref", "HEAD").stdout) != ref:
             raise AcceptRefused("the feature worktree changed before the merge")
+        # 隔離に失敗したときは、外部 commit が先端に残っていても同じ Task をやり直せるようにする。
+        _self_write_import_intent(run_dir / "import.json", intent, target)
         _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
         if head(target) != commit or _ref_commit(target, ref) != commit:
             raise AcceptRefused("the feature worktree or branch is not at the imported commit after the merge")
+    except _SelfWriteError:
+        raise
     except OSError, subprocess.SubprocessError:
         raise AcceptRefused("git failed while importing the self task", isolation=isolation) from None
     except AcceptRefused as error:
@@ -2223,13 +2233,11 @@ def _record_self_locked(
                     checks=results,
                     created_at=_self_timestamp(),
                 )
-                try:
-                    _write_json_atomic(intent_path, intent.model_dump(mode="json"))
-                except OSError as error:
-                    raise _SelfWriteError("the self task import intent", error, target) from error
-                if commit != revision:
+                if commit == revision:
+                    _self_write_import_intent(intent_path, intent, target)
+                else:
                     try:
-                        target, new_isolation = _self_ff(run_dir, request, work, target, branch, base, commit)
+                        target, new_isolation = _self_ff(run_dir, request, work, target, intent)
                         isolation = new_isolation or isolation
                     except AcceptRefused as error:
                         isolation = error.isolation or {
