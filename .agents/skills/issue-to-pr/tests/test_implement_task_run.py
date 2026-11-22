@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -145,6 +146,109 @@ class DiagnosticAdapter:
 
 def git(repo: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def test_record_self_requires_passing_checks_before_recording(fx: Fixture) -> None:
+    # 引き取った Task を検証なしで記録すると、確かめていない commit が完了として連鎖に入る
+    session = fx.tmp / "session"
+    session.mkdir()
+    plan = {
+        "repository": "usaturn/agent-workspace",
+        "issue": 1248,
+        "worktree": str(fx.feature),
+        "branch": "feature",
+        "base": fx.revision,
+        "spec": str(fx.tmp / "spec.md"),
+        "plan": str(fx.tmp / "plan.md"),
+    }
+    (session / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    started = mod.self_start(session)
+    work = Path(started["worktree"])
+    (work / "src/a.py").write_text("a = 3\n", encoding="utf-8")
+    git(work, "add", "src/a.py")
+    git(work, "commit", "-qm", "takeover")
+    own = git(work, "rev-parse", "HEAD")
+    run_dir = Path(started["run_dir"])
+    request = fx.request(task="Task 2: 引き取った Task", branch="feature", revision=started["revision"])
+    marker = fx.tmp / "check-ran"
+    failing = mod.SelfChecks.model_validate(
+        {
+            "commands": [
+                {
+                    "argv": [
+                        sys.executable,
+                        "-c",
+                        f"import pathlib; pathlib.Path({str(marker)!r}).touch(); raise SystemExit(1)",
+                    ]
+                }
+            ]
+        }
+    )
+
+    refused = mod.record_self(run_dir, request, failing)
+
+    assert refused["status"] == "refused"
+    assert marker.exists()
+    assert not mod.task_record_path(run_dir).exists()
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+    assert mod.adopted_from_session(session)[0] == fx.revision
+
+    passing = mod.SelfChecks.model_validate({"commands": [{"argv": [sys.executable, "-c", "print('検証 ok')"]}]})
+    recorded = mod.record_self(run_dir, request, passing)
+
+    assert recorded["status"] == "recorded"
+    assert mod.task_record_path(run_dir).exists()
+    assert git(fx.feature, "rev-parse", "HEAD") == own
+    assert mod.adopted_from_session(session)[0] == own
+
+
+def test_record_self_retry_keeps_the_isolation_of_this_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    session = fx.tmp / "session"
+    session.mkdir()
+    plan = {
+        "repository": "usaturn/agent-workspace",
+        "issue": 1248,
+        "worktree": str(fx.feature),
+        "branch": "feature",
+        "base": fx.revision,
+        "spec": str(fx.tmp / "spec.md"),
+        "plan": str(fx.tmp / "plan.md"),
+    }
+    plan_path = session / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    started = mod.self_start(session)
+    run_dir = Path(started["run_dir"])
+    work = Path(started["worktree"])
+    (work / "src/a.py").write_text("a = 3\n", encoding="utf-8")
+    git(work, "add", "src/a.py")
+    git(work, "commit", "-qm", "takeover")
+    git(fx.feature, "commit", "--allow-empty", "-qm", "external")
+    request = fx.request(task="Task 2: 引き取った Task", branch="feature", revision=started["revision"])
+    checks = mod.SelfChecks.model_validate(
+        {"commands": [{"argv": [sys.executable, "-c", "import sys; print(sys.argv[1])", "検証\nの引数"]}]}
+    )
+    write_json_atomic = mod._write_json_atomic
+
+    def fail_import_intent(path: Path, payload: object) -> None:
+        if path.name == "import.json":
+            raise OSError(errno.ENOSPC, "no space left on device")
+        write_json_atomic(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_write_json_atomic", fail_import_intent)
+        with pytest.raises(mod._SelfWriteError):
+            mod.record_self(run_dir, request, checks)
+
+    target = json.loads(plan_path.read_text(encoding="utf-8"))["worktree"]
+    assert target != str(fx.feature)
+    recorded = mod.record_self(run_dir, request.model_copy(update={"repository": target}), checks)
+
+    assert recorded["status"] == "recorded"
+    record = json.loads(mod.task_record_path(run_dir).read_text(encoding="utf-8"))
+    assert record["accept"]["isolation"]["isolated"] is True
+    assert record["accept"]["isolation"]["worktree"] == target
+    assert recorded["isolation"]["isolated"] is True
 
 
 def budget(*args: str) -> subprocess.CompletedProcess[str]:
@@ -317,6 +421,35 @@ def test_blocked_asks_for_retry(fx: Fixture) -> None:
     assert fx.run(fx.scenario("a", done(None, [], status="BLOCKED")))["verdict"] == "retry"
 
 
+def test_blocked_recovery_survives_cleanup(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent = fx.scenario("a", done(None, [], status="BLOCKED"))
+    request = fx.tmp / "request.json"
+    request.write_text(fx.request().model_dump_json(), encoding="utf-8")
+    run = mod.run
+
+    def load_fixture_config(_template: Path, _implement: str | None) -> Config:
+        return fx.config(agent)
+
+    def run_with_fake_adapter(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return run(*args, **kwargs, adapter_loader=FakeAdapter())
+
+    monkeypatch.setattr(mod, "load", load_fixture_config)
+    monkeypatch.setattr(mod, "run", run_with_fake_adapter)
+
+    assert mod.main(["run", "--request", str(request), "--output-dir", str(fx.output)]) == 1
+    recovery = json.loads(capsys.readouterr().out)["recovery"]
+    task = json.loads((fx.output / "task.json").read_text(encoding="utf-8"))
+    assert task["recovery"] == recovery
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert cleaned["removed_run_dir"]
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["summary"]["recovery"] == recovery
+
+
 def test_result_with_unknown_keys_is_accepted(fx: Fixture) -> None:
     result: dict[str, object] = {
         **done(),
@@ -367,6 +500,30 @@ def test_unconfirmed_stop_forbids_takeover(fx: Fixture) -> None:
     assert unstopped["retry"] is False
     assert unstopped["takeover"] is False
     assert "stop_unconfirmed" in unstopped["blockers"]
+
+
+def test_run_refuses_to_launch_while_an_unconfirmed_request_remains(fx: Fixture) -> None:
+    # 停止を確かめていない前の依頼が残るまま別の名前で起動すると、二つの担当が同じ Task を並行して書く
+    session = fx.tmp / "session"
+    session.mkdir()
+    first = session / "task-1-attempt-1"
+    mod.run(
+        fx.config(fx.scenario("a", done(), steps=[WRITE_A, COMMIT])), fx.request(), first, adapter_loader=FakeAdapter()
+    )
+    record_path = first / "task.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["batch"]["results"][0]["attempts"][0]["stop_confirmed"] = False
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    marker = fx.tmp / "launched.marker"
+    second = session / "task-1-attempt-2"
+    agent = fx.scenario("b", done(), steps=[{"kind": "outside", "path": str(marker)}, WRITE_A, COMMIT])
+
+    with pytest.raises(mod.TaskInputError):
+        mod.run(fx.config(agent), fx.request(), second, adapter_loader=FakeAdapter())
+
+    assert not marker.exists()
+    assert not second.exists()
+    assert not mod.pending_path(second).exists()
 
 
 def test_run_refuses_main_checkout(fx: Fixture) -> None:
@@ -664,6 +821,42 @@ def test_cleanup_keeps_unimported_commit_in_a_ref(fx: Fixture) -> None:
     saved = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
     assert saved["summary"]["commit"] is None
     assert saved["cleanup"]["preserved_commits"] == cleaned["preserved_commits"]
+
+
+def test_cleanup_retry_records_preserved_ref_when_original_path_is_reused(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))
+    work = Path(summary["work_dir"])
+    commit = git(work, "rev-parse", "HEAD")
+    relocated = fx.tmp / "relocated"
+    git(fx.main, "worktree", "move", str(fx.feature), str(relocated))
+    (fx.tmp / "plan.json").write_text(json.dumps({"worktree": str(relocated)}), encoding="utf-8")
+    task_record = mod.task_record_path(fx.output)
+    write_json_atomic = mod._write_json_atomic
+
+    def fail_task_record(path: Path, payload: object) -> None:
+        if path == task_record:
+            raise OSError(errno.ENOSPC, "no space left on device")
+        write_json_atomic(path, payload)
+
+    argv = ["cleanup", "--run-dir", str(fx.output)]
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_write_json_atomic", fail_task_record)
+        assert mod.main(argv) == 2
+    capsys.readouterr()
+    assert fx.output.is_dir()
+    assert str(work) not in registered(fx.main)
+
+    other = fx.tmp / "other-clone"
+    git(fx.tmp, "clone", "-q", str(fx.main), str(other))
+    git(other, "worktree", "add", "-q", "--detach", str(fx.feature))
+
+    assert mod.main(argv) == 0
+    saved = json.loads(task_record.read_text(encoding="utf-8"))
+    [kept] = saved["cleanup"]["preserved_commits"]
+    assert kept["commit"] == commit
+    assert git(fx.main, "rev-parse", "--verify", kept["ref"]) == commit
 
 
 def test_cleanup_keeps_commit_of_a_missing_registered_attempt_in_a_ref(fx: Fixture) -> None:

@@ -8,6 +8,7 @@ preserve は task.json が読めない run の依頼と試行の commit を記�
 cleanup は、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
 本体が消えて登録だけ残る場合も登録の HEAD から試行の commit を残し、登録は外さない。
 isolate は採用した SHA とのずれを調べ、ずれていれば外部の変更を残して隔離する（runner・GitHub に触れない）。
+self-start は引き取った Task の専用 worktree を作り、record-self は検証を実行してから取り込みと記録を行う。
 """
 
 from __future__ import annotations
@@ -18,10 +19,12 @@ import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -30,6 +33,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Generator, Iterator, Sequence
 from functools import cache
+from itertools import chain
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -54,7 +58,12 @@ from tools.agent_runner.diagnostics import valid_preparation_diagnostic  # noqa:
 from tools.agent_runner.environ import literal_environ  # noqa: E402
 from tools.agent_runner.models import Assignment, Attempt, BatchResult, Identifier  # noqa: E402
 from tools.agent_runner.receipts import read_receipt  # noqa: E402
-from tools.agent_runner.workspace import CheckoutAuditError, git_common_dir, require_auditable_checkouts  # noqa: E402
+from tools.agent_runner.workspace import (  # noqa: E402
+    CheckoutAuditError,
+    WorkspaceError,
+    git_common_dir,
+    require_auditable_checkouts,
+)
 from tools.agent_runner.worktree_git import (  # noqa: E402
     WINDOW_SECONDS,
     is_race_failure,
@@ -106,6 +115,22 @@ Verdict = Literal["importable", "no_changes", "retry", "rejected", "failed"]
 
 class TaskInputError(ValueError):
     """implement_task 自身の入力の誤り。文は値・パスを含まない固定の文で、そのまま出す。"""
+
+
+class UnfinishedRequests(TaskInputError):
+    """実装セッションに停止を確認できない依頼が残っている。"""
+
+    def __init__(self, paths: list[str]) -> None:
+        super().__init__("a previous request in the implement session is unfinished or not confirmed stopped")
+        self.paths: list[str] = paths
+
+
+class LaunchFailed(Exception):
+    """pending を保存した後の失敗。runner が担当を起動した可能性がある。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 # --- 設定 ---------------------------------------------------------------------------------------------------------
@@ -239,6 +264,21 @@ class TaskRequest(_Strict):
         return value
 
 
+class SelfCommand(_Strict):
+    argv: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+    @field_validator("argv")
+    @classmethod
+    def _argv(cls, value: list[str]) -> list[str]:
+        if any("\x00" in argument for argument in value):
+            raise ValueError("arguments must not contain NUL")
+        return value
+
+
+class SelfChecks(_Strict):
+    commands: list[SelfCommand] = Field(min_length=1)
+
+
 class PendingRequest(_Strict):
     """task.json が書かれる前に残す依頼の識別情報。"""
 
@@ -314,6 +354,7 @@ class RunFile(_Strict):
     assessment: Assessment
     retained_outside_agents_tmp: list[str] | None = None
     pinned: bool | None = None
+    recovery: dict[str, Any] | None = None
     resubmission_of: dict[str, str] | None = None
 
 
@@ -406,13 +447,13 @@ def _git_env() -> dict[str, str]:
     return {key: value for key, value in literal_environ().items() if not key.startswith("GIT_")}
 
 
-def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+def _git(cwd: Path, *args: str, check: bool = True, timeout: float = 60) -> subprocess.CompletedProcess[bytes]:
     """GIT_* の経路指定を除いた環境で git を呼ぶ（tools.agent_runner.workspace と同じ）。"""
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
         check=check,
-        timeout=60,
+        timeout=timeout,
         env=_git_env(),
     )
 
@@ -505,31 +546,38 @@ def _attribution_mismatch(current: str, reported: str | None) -> str:
     return f"commit {reported} is not the runner worktree HEAD {current}"
 
 
-def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment:
-    """取り込みの前の確認。runner の worktree を git で読み、報告を信用しない。
+def _inspect_commit_range(request: TaskRequest, repository: Path, commit: str) -> tuple[list[str], list[str]]:
+    """取り込む履歴は、最終 tree の差分だけでなく範囲のどの commit も照合する。"""
+    revision = request.revision
+    if not is_ancestor(repository, revision, commit):
+        return [], [f"commit does not descend from revision {revision}"]
+    changed = diff_paths(repository, revision, commit)
+    # merge commit の差分は、親の選び方で担当の変更と base 側の変更が混ざる。
+    merges = merge_commits(repository, revision, commit)
+    if merges:
+        return changed, [f"merge commits between revision and commit (only linear commits): {', '.join(merges)}"]
+    return changed, _outside_allowed(request, range_paths(repository, revision, commit))
 
-    担当の commit は --ff-only で範囲ごと履歴に入るので、最終 tree の差分ではなく範囲のどの commit も照合する。
-    merge commit の差分は親の取り方で担当の変更と base 側の変更が混ざるので、直線の範囲だけを受け付ける。
-    """
+
+def _outside_allowed(request: TaskRequest, paths: Sequence[str]) -> list[str]:
+    outside = [path for path in paths if not allowed(path, request.allowed_files)]
+    return [f"changes outside allowed_files: {', '.join(outside)}"] if outside else []
+
+
+def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment:
+    """取り込みの前の確認。runner の worktree を git で読み、報告を信用しない。"""
     reasons: list[str] = []
     current = head(work)
     leftovers = status_paths(work)
     changed: list[str] = []
-    touched: list[str] = []
     if result.commit is not None:
         if current != result.commit:
             reasons.append(_attribution_mismatch(current, result.commit))
         elif result.commit == request.revision:
             reasons.append("commit equals revision: nothing was committed")
-        elif not is_ancestor(work, request.revision, result.commit):
-            reasons.append(f"commit does not descend from revision {request.revision}")
         else:
-            changed = diff_paths(work, request.revision, result.commit)
-            merges = merge_commits(work, request.revision, result.commit)
-            if merges:
-                reasons.append(f"merge commits between revision and commit (only linear commits): {', '.join(merges)}")
-            else:
-                touched = range_paths(work, request.revision, result.commit)
+            changed, range_errors = _inspect_commit_range(request, work, result.commit)
+            reasons.extend(range_errors)
         if leftovers:
             reasons.append(f"uncommitted changes remain after the commit: {', '.join(leftovers)}")
     elif current != request.revision:
@@ -537,16 +585,14 @@ def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment
     elif not leftovers:
         return Assessment(verdict="no_changes", reasons=[], work_dir=str(work), result=result)
     else:
-        changed = touched = leftovers
+        changed = leftovers
         unreported = sorted(set(changed) - set(result.changed_files))
         missing = sorted(set(result.changed_files) - set(changed))
         if unreported or missing:
             reasons.append(
                 f"changed_files does not match the uncommitted changes (unreported: {unreported}, missing: {missing})"
             )
-    outside = [path for path in touched if not allowed(path, request.allowed_files)]
-    if outside:
-        reasons.append(f"changes outside allowed_files: {', '.join(outside)}")
+        reasons.extend(_outside_allowed(request, changed))
     return Assessment(
         verdict="rejected" if reasons else "importable",
         reasons=reasons,
@@ -970,6 +1016,7 @@ def summarize(
                 ),
                 "elapsed_seconds": attempt.elapsed_seconds,
                 "stop_confirmed": attempt.stop_confirmed,
+                "sensitive_paths": [str(path) for path in attempt.sensitive_paths],
                 "exit_code": attempt.exit_code,
                 "work_dir": str(attempt.work_dir) if attempt.work_dir is not None else None,
             }
@@ -1015,31 +1062,80 @@ def _blocked(batch: BatchResult) -> bool:
 
 
 def recovery_of(batch: BatchResult, assessment: Assessment, *, pinned: bool) -> dict[str, Any]:
-    """停止確認・安全条件・担当の固定から、再依頼（retry）と引き取り（takeover）の可否を返す。"""
-    # 先行の unsupported から fallback した場合も、再依頼・引き取りには従来の判定を使う。
+    """再依頼（retry）と引き取り（takeover）の可否と、許可しなかった理由を返す。"""
     found = _blockers(batch, all_states=False)
-    retry = assessment.verdict in RECOVERABLE_VERDICTS and not found
     if pinned:
         found.add("pinned")
     blockers = [name for name in RECOVERY_BLOCKERS if name in found]
-    return {"retry": retry, "takeover": retry and not pinned, "blockers": blockers}
+    verdict_denial = [] if assessment.verdict in RECOVERABLE_VERDICTS else ["verdict"]
+    denied_by = {
+        "retry": [*verdict_denial, *(name for name in blockers if name != "pinned")],
+        "takeover": [*verdict_denial, *(name for name in blockers if name != "unsupported")],
+    }
+    return {
+        "retry": not denied_by["retry"],
+        "takeover": not denied_by["takeover"],
+        "blockers": blockers,
+        "denied_by": denied_by,
+    }
 
 
 def pending_path(run_dir: Path) -> Path:
     return run_dir.with_name(run_dir.name + ".pending.json")
 
 
-def _write_pending(path: Path, pending: PendingRequest) -> None:
+def _link_new_json(path: Path, model: BaseModel) -> None:
+    """同じディレクトリの一時ファイルに書き終えてから、既存のファイルを上書きせずに公開する。"""
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete_on_close=False
     ) as temporary:
-        temporary.write(pending.model_dump_json())
+        temporary.write(model.model_dump_json())
         temporary.flush()
         os.fsync(temporary.fileno())
-        try:
-            os.link(temporary.name, path)
-        except FileExistsError:
-            raise TaskInputError("the output directory name is already used by a pending request") from None
+        os.link(temporary.name, path)
+
+
+def _write_pending(path: Path, pending: PendingRequest) -> None:
+    try:
+        _link_new_json(path, pending)
+    except FileExistsError:
+        raise TaskInputError("the output directory name is already used by a pending request") from None
+
+
+def _require_stopped_session(output_dir: Path) -> None:
+    """前の依頼が停止したと確かめられない間は、次の担当を起動しない。"""
+    pending = pending_path(output_dir)
+    unfinished: list[str] = []
+    for path in sorted(output_dir.parent.iterdir()):
+        if path.is_dir(follow_symlinks=False):
+            task = path / "task.json"
+            try:
+                task.lstat()
+            except FileNotFoundError:
+                continue  # start.json だけの自己実装など、runner の記録が無いディレクトリ。
+            except OSError:
+                unfinished.append(str(task))
+                continue
+            try:
+                batch = load_record(path).batch
+                if any(not attempt.stop_confirmed for outcome in batch.results for attempt in outcome.attempts):
+                    unfinished.append(str(task))
+            except OSError, TaskInputError:
+                unfinished.append(str(task))
+        elif path.name.endswith(".pending.json") and path != pending:
+            unfinished.append(str(path))
+        elif path.name.endswith(".record.json"):
+            try:
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    unfinished.append(str(path))
+                    continue
+                record = TaskRecord.model_validate_json(path.read_bytes())
+                if any(item["reason"].startswith("stop not confirmed") for item in record.cleanup.retained):
+                    unfinished.append(str(path))
+            except OSError, ValidationError, KeyError:
+                unfinished.append(str(path))
+    if unfinished:
+        raise UnfinishedRequests(unfinished)
 
 
 def run(
@@ -1086,6 +1182,7 @@ def _launch(
     if task_record_path(output_dir).exists() or task_record_path(output_dir).is_symlink():
         raise TaskInputError("the output directory name is already used by a task record")
     require_auditable_checkouts(repository)
+    _require_stopped_session(output_dir)
     write_exceptions = implement_write_exceptions(repository)
     owner = liveness.current_stamp()
     pending = pending_path(output_dir)
@@ -1101,41 +1198,46 @@ def _launch(
         ),
     )
     try:
-        batch = run_workflow(
-            selected_config,
-            WORKFLOW,
-            prompt,
-            repository,
-            revision=request.revision,
-            concurrency=1,
-            output_dir=output_dir,
-            adapter_loader=adapter_loader,
-            payload_check=is_task_result,
-            write_exceptions=write_exceptions,
-        )
-    except BaseException:
-        stamp = None
-        with contextlib.suppress(OSError, ValueError):
-            stamp = liveness.read_run_stamp(output_dir)
-        if stamp is None or stamp.owner != owner:
-            pending.unlink(missing_ok=True)
-        raise
-    assessment = assess(request, batch)
-    retained_outside = retained_outside_agents_tmp(batch)
-    record = {
-        "request": request.model_dump(mode="json"),
-        "assignment": assignment.model_dump(mode="json"),
-        "batch": batch.model_dump(mode="json"),
-        "assessment": assessment.model_dump(mode="json"),
-        "retained_outside_agents_tmp": retained_outside,
-        "pinned": pinned,
-        **extra_record,
-    }
-    _write_json_atomic(batch.artifact_dir / "task.json", record)
-    pending.unlink(missing_ok=True)
-    summary = summarize(assignment, batch, assessment, retained_outside)
-    summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
-    return summary
+        try:
+            batch = run_workflow(
+                selected_config,
+                WORKFLOW,
+                prompt,
+                repository,
+                revision=request.revision,
+                concurrency=1,
+                output_dir=output_dir,
+                adapter_loader=adapter_loader,
+                payload_check=is_task_result,
+                write_exceptions=write_exceptions,
+            )
+        except BaseException:
+            stamp = None
+            with contextlib.suppress(OSError, ValueError):
+                stamp = liveness.read_run_stamp(output_dir)
+            if stamp is None or stamp.owner != owner:
+                pending.unlink(missing_ok=True)
+            raise
+        assessment = assess(request, batch)
+        retained_outside = retained_outside_agents_tmp(batch)
+        recovery = recovery_of(batch, assessment, pinned=pinned)
+        record = {
+            "request": request.model_dump(mode="json"),
+            "assignment": assignment.model_dump(mode="json"),
+            "batch": batch.model_dump(mode="json"),
+            "assessment": assessment.model_dump(mode="json"),
+            "retained_outside_agents_tmp": retained_outside,
+            "pinned": pinned,
+            "recovery": recovery,
+            **extra_record,
+        }
+        _write_json_atomic(batch.artifact_dir / "task.json", record)
+        pending.unlink(missing_ok=True)
+        summary = summarize(assignment, batch, assessment, retained_outside)
+        summary["recovery"] = recovery
+        return summary
+    except Exception as error:
+        raise LaunchFailed(failure_reason(error)) from error
 
 
 def _resubmission_prompt(
@@ -1332,6 +1434,16 @@ def _session_task_records(session: Path) -> list[TaskRecord]:
     return records
 
 
+def _read_session_plan(session: Path) -> dict[str, Any]:
+    try:
+        plan: object = json.loads((session / "plan.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        raise ValueError("plan.json could not be read") from None
+    if not isinstance(plan, dict):
+        raise ValueError("plan.json is not an object")
+    return cast(dict[str, Any], plan)
+
+
 def adopted_from_session(session: Path) -> tuple[str, str, Path]:
     """実装セッションの採用した SHA（Spec 4.4 の PR の作成前）と branch・worktree。
 
@@ -1339,13 +1451,7 @@ def adopted_from_session(session: Path) -> tuple[str, str, Path]:
     revision → commit の順にたどった先端を返す。plan.json が読めない・base が無い・同じ revision の
     accepted が 2 つ以上・連鎖が輪になっているときは ValueError（呼び出し側は何も動かさない）。
     """
-    try:
-        plan: object = json.loads((session / "plan.json").read_text(encoding="utf-8"))
-    except OSError, ValueError:
-        raise ValueError("plan.json could not be read") from None
-    if not isinstance(plan, dict):
-        raise ValueError("plan.json is not an object")
-    data = cast(dict[str, Any], plan)
+    data = _read_session_plan(session)
     base = data.get("base")
     if not isinstance(base, str) or SHA.fullmatch(base) is None:
         raise ValueError("plan.json must have base (the first adopted SHA); use --adopted instead")
@@ -1568,6 +1674,30 @@ def _registered_heads(repository: Path) -> dict[str, str | None]:
     return {str(entry.path): entry.head for entry in worktree_isolation.list_worktrees(repository)}
 
 
+def _worktree_common_dir(work: Path) -> Path:
+    """親の checkout ではなく、指定された worktree の共通ディレクトリを読む。"""
+    if not _is_worktree_root(work):
+        raise PreservationFailed("the git location is not a worktree root")
+    return git_common_dir(work)
+
+
+_ATTEMPT_REPOSITORY_MISMATCH = "the attempt is not a worktree of the repository"
+
+
+def _worktree_matches_repository(work: Path, common_dir: Path, *, allow_missing: bool = False) -> bool:
+    """本体があればリポジトリを照合する。本体が無い試行の保全には登録の HEAD を使える。"""
+    try:
+        work.lstat()
+    except FileNotFoundError:
+        return allow_missing
+    except OSError, ValueError:
+        return False
+    try:
+        return _worktree_common_dir(work) == common_dir
+    except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
+        return False
+
+
 def _remove_worktree(repository: Path, path: str) -> tuple[subprocess.CompletedProcess[bytes], bool]:
     env = _git_env()
     result = retry_git(
@@ -1605,6 +1735,607 @@ def _lock_run_dir(run_dir: Path) -> Generator[None]:
         yield
     finally:
         os.close(fd)
+
+
+# --- 引き取った Task の作業領域と記録 -----------------------------------------------------------------------------
+
+
+class _SelfRun(_Strict):
+    schema_version: Literal[1]
+    revision: str
+    branch: str
+    created_at: str
+
+    @field_validator("revision")
+    @classmethod
+    def _revision(cls, value: str) -> str:
+        return _sha(value)
+
+
+class _SelfStart(_SelfRun):
+    worktree: str
+    feature_worktree: str
+
+    @field_validator("worktree", "feature_worktree")
+    @classmethod
+    def _absolute(cls, value: str) -> str:
+        if not Path(value).is_absolute() or "\x00" in value:
+            raise ValueError("worktree must be an absolute path without NUL")
+        return value
+
+
+class _SelfCheckResult(SelfCommand):
+    log: str
+    exit_code: int | None
+    error: str | None
+
+
+class _SelfImport(_SelfRun):
+    base: str
+    commit: str
+    checks: list[_SelfCheckResult] = Field(min_length=1)
+
+    @field_validator("base", "commit")
+    @classmethod
+    def _base_or_commit(cls, value: str) -> str:
+        return _sha(value)
+
+    @field_validator("checks")
+    @classmethod
+    def _passed(cls, value: list[_SelfCheckResult]) -> list[_SelfCheckResult]:
+        if any(item.exit_code != 0 or item.error is not None for item in value):
+            raise ValueError("import intent must contain only passing checks")
+        return value
+
+    def identity(self) -> tuple[str, str, str, str]:
+        return self.revision, self.branch, self.base, self.commit
+
+
+class _SelfWriteError(OSError):
+    """取り込みの意図と Task 記録の書き込み失敗を区別し、やり直し先を伝える。"""
+
+    def __init__(self, subject: str, error: OSError, worktree: Path) -> None:
+        super().__init__(f"could not save {subject}: {type(error).__name__}")
+        self.worktree = worktree
+
+
+def _self_read[Model: _Strict](path: Path, model: type[Model]) -> Model:
+    try:
+        if not path.is_file(follow_symlinks=False):
+            raise TaskInputError(f"{path.name} must be a regular file")
+        return model.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        raise TaskInputError(f"{path.name} could not be read") from None
+
+
+def _self_import_intent(path: Path) -> _SelfImport | None:
+    return _self_read(path, _SelfImport) if path.exists(follow_symlinks=False) else None
+
+
+def _self_session(session: Path) -> tuple[str, str, Path]:
+    try:
+        revision, branch, feature = adopted_from_session(session)
+        worktree_isolation.check_branch(branch)
+        return revision, branch, feature.resolve()
+    except ValueError as error:
+        raise TaskInputError(str(error)) from None
+
+
+def _self_current_worktree(session: Path, fallback: Path) -> Path:
+    """連鎖を読めないときも、やり直しに使う最新の worktree を plan.json から拾う。"""
+    with contextlib.suppress(OSError, ValueError):
+        worktree = _read_session_plan(session).get("worktree")
+        if isinstance(worktree, str) and Path(worktree).is_absolute():
+            return Path(worktree).resolve()
+    return fallback
+
+
+def _self_common_dir(work: Path) -> Path:
+    try:
+        return _worktree_common_dir(work)
+    except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
+        raise TaskInputError("the feature worktree is not a readable git worktree root") from None
+
+
+def _self_timestamp() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def self_start(session: Path) -> dict[str, Any]:
+    """採用した SHA から、引き取った Task の専用 worktree を作る。"""
+    session = session.resolve()
+    with _lock_run_dir(session):
+        revision, branch, feature = _self_session(session)
+        _self_common_dir(feature)
+        commit = _git(feature, "rev-parse", "--verify", f"{revision}^{{commit}}", check=False)
+        if commit.returncode or _text(commit.stdout) != revision:
+            raise TaskInputError("the adopted revision is not a commit in the feature worktree's repository")
+        number = 0
+        while True:
+            number += 1
+            run_dir = session / f"self-{number}"
+            if task_record_path(run_dir).exists(follow_symlinks=False):
+                continue
+            try:
+                run_dir.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            break
+        work = run_dir / "worktree"
+        try:
+            _git(feature, "worktree", "add", "--detach", "--", str(work), revision, timeout=600)
+            start = _SelfStart(
+                schema_version=1,
+                revision=revision,
+                branch=branch,
+                worktree=str(work),
+                feature_worktree=str(feature),
+                created_at=_self_timestamp(),
+            )
+            _write_json_atomic(run_dir / "start.json", start.model_dump(mode="json"))
+        except OSError, subprocess.SubprocessError:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                if str(work) in _registered_heads(feature):
+                    _remove_worktree(feature, str(work))
+                run_dir.rmdir()
+            raise
+    return {
+        "status": "started",
+        "run_dir": str(run_dir),
+        "worktree": str(work),
+        "revision": revision,
+        "branch": branch,
+    }
+
+
+def _self_target(run_dir: Path, request: TaskRequest, start: _SelfStart) -> tuple[Path, str]:
+    if task_record_path(run_dir).exists(follow_symlinks=False):
+        raise TaskInputError("the self task was already recorded")
+    revision, branch, target = _self_session(run_dir.parent)
+    if request.revision != revision or request.revision != start.revision:
+        raise TaskInputError("request.revision must match start.json and the adopted revision")
+    if request.branch != branch or request.branch != start.branch:
+        raise TaskInputError("request.branch must match start.json and plan.json")
+    try:
+        matches = Path(request.repository).resolve() == target
+    except ValueError:
+        matches = False
+    if not matches:
+        raise TaskInputError("request.repository must match plan.json")
+    return target, branch
+
+
+def _self_work_head(work: Path, target: Path, common: Path) -> str:
+    """専用の worktree の root・登録・リポジトリを照合して HEAD を読む。"""
+    if work.is_symlink() or not work.is_dir() or not _is_worktree_root(work):
+        raise AcceptRefused("the dedicated worktree is not a linked worktree root")
+    try:
+        matches = git_common_dir(work) == common
+    except WorkspaceError:
+        raise AcceptRefused("the dedicated worktree's git common directory could not be read") from None
+    if not matches:
+        raise TaskInputError("the dedicated and feature worktrees must share the same git common directory")
+    git_dir = _git(work, "rev-parse", "--path-format=absolute", "--git-dir")
+    if Path(_text(git_dir.stdout)).resolve() == common or str(work) not in _registered_heads(target):
+        raise AcceptRefused("the dedicated worktree is not a linked worktree root")
+    return head(work)
+
+
+def _self_check(command: SelfCommand, work: Path, path: Path, timeout_seconds: float) -> _SelfCheckResult:
+    """出力をファイルに直接書き、実行できなかったコマンドも結果に残す。"""
+    code: int | None = None
+    error: str | None = None
+    try:
+        fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "wb") as log:
+                # やり直しでは以前のログを置き換える。実行中に中断してもログは所定の名前で残す。
+                os.replace(temporary, path)
+                with subprocess.Popen(
+                    command.argv,
+                    cwd=work,
+                    env=_git_env(),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                ) as process:
+                    try:
+                        code = process.wait(timeout=timeout_seconds)
+                    except BaseException:
+                        # 期限切れや中断時は uv などが起動した子も止め、やり直し中に worktree を変えないようにする。
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                        raise
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                Path(temporary).unlink()
+    except subprocess.TimeoutExpired:
+        error = "timed out"
+    except (OSError, ValueError) as exc:
+        error = f"could not run or log the check: {type(exc).__name__}"
+    return _SelfCheckResult(argv=command.argv, log=str(path), exit_code=code, error=error)
+
+
+def _self_refused(
+    run_dir: Path,
+    request: TaskRequest,
+    target: Path,
+    commit: str | None,
+    reasons: list[str],
+    checks: list[_SelfCheckResult],
+    isolation: dict[str, Any] | None,
+) -> dict[str, Any]:
+    work = run_dir / "worktree"
+    preserved: list[dict[str, Any]] = []
+    if work.exists(follow_symlinks=False):
+        preserved.append({"kind": "worktree", "path": str(work)})
+    preserved.extend({"kind": "check_log", "path": str(log)} for log in sorted(run_dir.glob("check-*.log")))
+    recovery = False
+    if isolation is not None:
+        new_worktree = isolation.get("new_worktree") or (isolation.get("isolated") and isolation.get("worktree"))
+        if new_worktree:
+            preserved.append({"kind": "worktree", "path": new_worktree})
+        preserved.extend({"kind": "ref", "ref": ref, "commit": sha} for ref, sha in isolation.get("refs", {}).items())
+        # 段階 5 以降の失敗では、HEAD の detach や branch の更新を済ませた可能性がある。
+        recovery = bool(isolation.get("isolated")) or isolation.get("stage", 0) >= 5
+    results = [check.model_dump(mode="json") for check in checks]
+    return {
+        "status": "refused",
+        "reasons": reasons,
+        "checks": results,
+        "worktree": str(target),
+        "isolation": isolation,
+        "rejection": {
+            "scope": "recovery_required" if recovery else "operation",
+            "target": {"kind": "self_task", "worktree": str(work), "revision": request.revision, "head": commit},
+            "errors": [{"message": reason} for reason in reasons]
+            + [result for result in results if result["error"] is not None or result["exit_code"] != 0],
+            "preserved": preserved,
+            "next_operations": [
+                {
+                    "operation": f"implement_task.py record-self --run-dir {shlex.quote(str(run_dir))} "
+                    "--request <REQUEST_JSON> --checks <CHECKS_JSON>",
+                    "when": "after fixing the refusal; after isolation set request.repository to worktree",
+                    "effect": "retry recording the same self task",
+                }
+            ],
+            "history": [],
+        },
+    }
+
+
+def _self_cleanup(target: Path, work: Path) -> CleanupRecord:
+    """登録を外せなくても、取り込みの結果は記録する。"""
+    path = str(work)
+    try:
+        if path not in _registered_heads(target) and not work.exists(follow_symlinks=False):
+            return CleanupRecord(removed_worktrees=[path], retained=[])
+        result, race = _remove_worktree(target, path)
+        if result.returncode == 0:
+            return CleanupRecord(removed_worktrees=[path], retained=[])
+        reason = "worktree removal raced with another git operation" if race else "git worktree remove failed"
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        reason = f"worktree removal failed: {type(error).__name__}"
+    return CleanupRecord(removed_worktrees=[], retained=[{"path": path, "reason": reason}])
+
+
+def _self_prior_isolation(session: Path, target: Path, branch: str, base: str) -> dict[str, Any] | None:
+    """やり直し時に、取り込み先を作った隔離の結果を新しい順に探す。"""
+    paths = (
+        (int(match[1]), path)
+        for path in session.glob("isolation-*.json")
+        if (match := re.fullmatch(r"isolation-([1-9][0-9]*)", path.stem)) is not None
+    )
+    for _, path in sorted(paths, reverse=True):
+        try:
+            data: object = json.loads(path.read_bytes())
+        except OSError, ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        result = cast(dict[str, Any], data)
+        if (
+            result.get("isolated") is True
+            and result.get("worktree") == str(target)
+            and result.get("branch") == branch
+            and result.get("adopted") == base
+        ):
+            return result
+    return None
+
+
+def _self_follow_isolation(session: Path, previous: Path, target: Path) -> None:
+    """既定の命名規則外の実装セッションでも、隔離先を plan.json に反映してから取り込む。"""
+    _, _, current = _self_session(session)
+    if current == target.resolve():
+        return
+    if current != previous:
+        raise AcceptRefused("plan.json changed during isolation")
+    # 通常の issue-N-implement.* は隔離側が更新する。任意名のセッションでは、取り込み後の
+    # record-self も同じ取り込み先を読めるよう、このセッションだけを更新する。
+    plan = _read_session_plan(session)
+    plan["worktree"] = str(target)
+    _write_json_atomic(session / "plan.json", plan)
+
+
+def _self_write_import_intent(path: Path, intent: _SelfImport, target: Path) -> None:
+    try:
+        _write_json_atomic(path, intent.model_dump(mode="json"))
+    except OSError as error:
+        raise _SelfWriteError("the self task import intent", error, target) from error
+
+
+def _self_ff(
+    run_dir: Path,
+    request: TaskRequest,
+    work: Path,
+    target: Path,
+    intent: _SelfImport,
+) -> tuple[Path, dict[str, Any] | None]:
+    """検証した commit だけを取り込む。再開時は取り込み済みの先端を隔離の基準にする。"""
+    branch, base, commit = intent.branch, intent.base, intent.commit
+    isolation: dict[str, Any] | None = None
+    try:
+        ref = f"refs/heads/{branch}"
+        task_paths = range_paths(work, request.revision, commit)
+        added = added_paths(work, base, diff_paths(work, base, commit))
+        import_request = request.model_copy(update={"revision": base, "repository": str(target)})
+        previous = target
+        target, result = _import_target(run_dir, import_request, work, task_paths, branch, added)
+        if result.get("isolated"):
+            isolation = result
+            try:
+                _self_follow_isolation(run_dir.parent, previous, target)
+            except OSError, ValueError:
+                raise AcceptRefused("could not confirm the isolation destination in plan.json") from None
+        if head(target) != base or _text(_git(target, "symbolic-ref", "HEAD").stdout) != ref:
+            raise AcceptRefused("the feature worktree changed before the merge")
+        # 隔離に失敗したときは、外部 commit が先端に残っていても同じ Task をやり直せるようにする。
+        _self_write_import_intent(run_dir / "import.json", intent, target)
+        _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
+        if head(target) != commit or _ref_commit(target, ref) != commit:
+            raise AcceptRefused("the feature worktree or branch is not at the imported commit after the merge")
+    except _SelfWriteError:
+        raise
+    except OSError, subprocess.SubprocessError:
+        raise AcceptRefused("git failed while importing the self task", isolation=isolation) from None
+    except AcceptRefused as error:
+        if error.isolation is None:
+            error.isolation = isolation
+        raise
+    return target, isolation
+
+
+def record_self(
+    run_dir: Path,
+    request: TaskRequest,
+    checks: SelfChecks,
+    *,
+    timeout_seconds: float = 3600.0,
+) -> dict[str, Any]:
+    """検証が通った専用 worktree の成果だけを取り込み、Task の連鎖に記録する。"""
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise TaskInputError("timeout-seconds must be finite and positive")
+    if re.fullmatch(r"self-[1-9][0-9]*", run_dir.name) is None:
+        raise TaskInputError("run directory must be an implement session's self-<number> directory")
+    run_dir = run_dir.parent.resolve() / run_dir.name
+    with _lock_run_dir(run_dir):
+        return _record_self_locked(run_dir, request, checks, timeout_seconds)
+
+
+def _record_self_locked(
+    run_dir: Path,
+    request: TaskRequest,
+    checks: SelfChecks,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    session = run_dir.parent
+    start = _self_read(run_dir / "start.json", _SelfStart)
+    work = run_dir / "worktree"
+    if work != Path(start.worktree):
+        raise TaskInputError("start.json does not name this run's dedicated worktree")
+    target, branch = _self_target(run_dir, request, start)
+    common = _self_common_dir(target)
+    original = Path(start.feature_worktree)
+    if original != target and original.is_dir() and _self_common_dir(original) != common:
+        raise TaskInputError("the feature worktrees in start.json and plan.json are from different repositories")
+    revision = request.revision
+    ref = f"refs/heads/{branch}"
+    intent_path = run_dir / "import.json"
+    commit: str | None = None
+    results: list[_SelfCheckResult] = []
+    isolation: dict[str, Any] | None = None
+
+    def refused(*reasons: str) -> dict[str, Any]:
+        current = _self_current_worktree(session, target)
+        return _self_refused(run_dir, request, current, commit, list(reasons), results, isolation)
+
+    try:
+        changed: list[str] = []
+        if work.exists(follow_symlinks=False):
+            commit = _self_work_head(work, target, common)
+            if leftovers := status_paths(work):
+                return refused(f"the dedicated worktree has uncommitted changes: {', '.join(leftovers)}")
+            if commit != revision:
+                changed, range_errors = _inspect_commit_range(request, work, commit)
+                if range_errors:
+                    return refused(*range_errors)
+        prior = _self_import_intent(intent_path)
+        old_tip = None
+        imported = False
+        base = revision
+        if prior is not None:
+            if (prior.revision, prior.branch) != (revision, branch):
+                raise TaskInputError("import.json does not match the self task's revision and branch")
+            # 変更なしの Task は merge しないので、branch の先端によらず記録を続ける。
+            if prior.commit != prior.base:
+                old_tip = _ref_commit(target, ref)
+            if (
+                prior.commit == prior.base
+                or old_tip == prior.commit
+                or (old_tip is not None and is_ancestor(target, prior.commit, old_tip))
+            ):
+                if commit is None:
+                    if str(work) in _registered_heads(target):
+                        raise TaskInputError("the dedicated worktree is missing but still registered")
+                    commit = prior.commit
+                    changed, range_errors = _inspect_commit_range(request, target, commit)
+                    if range_errors:
+                        return refused(*range_errors)
+                if commit == prior.commit:
+                    imported = True
+                    results = prior.checks
+                    # 開始時点の取り込み先を作った隔離は、この Task の取り込みではない。
+                    if target != original.resolve():
+                        isolation = _self_prior_isolation(session, target, branch, prior.base)
+                elif is_ancestor(work, prior.commit, commit):
+                    base = prior.commit
+                else:
+                    return refused("the dedicated HEAD does not descend from the imported commit")
+            else:
+                # 未取り込みなら前回と同じ base で検証し、外部の先端は取り込み時の隔離で残す。
+                base = prior.base
+                if not is_ancestor(target, revision, base):
+                    return refused("the base in import.json does not descend from revision")
+                if commit is not None and not is_ancestor(work, base, commit):
+                    return refused("the dedicated HEAD does not descend from the base in import.json")
+        if commit is None:
+            raise TaskInputError("the dedicated worktree is missing before import")
+        if not imported:
+            if target != original.resolve():
+                isolation = _self_prior_isolation(session, target, branch, base)
+            results = [
+                _self_check(command, work, run_dir / f"check-{number}.log", timeout_seconds)
+                for number, command in enumerate(checks.commands, 1)
+            ]
+            failed = [
+                f"check-{number}: {item.error or f'exit code {item.exit_code}'}"
+                for number, item in enumerate(results, 1)
+                if item.error is not None or item.exit_code != 0
+            ]
+            if failed:
+                return refused(*failed)
+
+        # 同じセッションの別の record-self が、採用した SHA の再確認から記録までの間に入らないようにする。
+        with _lock_run_dir(session):
+            try:
+                if _self_target(run_dir, request, start) != (target, branch) or _self_common_dir(target) != common:
+                    return refused("the feature worktree changed during the checks")
+                if work.exists(follow_symlinks=False):
+                    if _self_work_head(work, target, common) != commit or status_paths(work):
+                        return refused("the dedicated worktree HEAD or status changed during the checks")
+                elif not imported or str(work) in _registered_heads(target):
+                    return refused("the dedicated worktree disappeared during the checks")
+                current = _self_import_intent(intent_path)
+            except TaskInputError as error:
+                return refused(str(error))
+            if (current.identity() if current else None) != (prior.identity() if prior else None):
+                return refused("the import intent changed during the checks")
+            if prior is not None and prior.commit != prior.base and _ref_commit(target, ref) != old_tip:
+                return refused("the branch tip changed since import.json was checked")
+            if not imported:
+                intent = _SelfImport(
+                    schema_version=1,
+                    revision=revision,
+                    branch=branch,
+                    base=base,
+                    commit=commit,
+                    checks=results,
+                    created_at=_self_timestamp(),
+                )
+                if commit == revision:
+                    _self_write_import_intent(intent_path, intent, target)
+                else:
+                    try:
+                        target, new_isolation = _self_ff(run_dir, request, work, target, intent)
+                        isolation = new_isolation or isolation
+                    except AcceptRefused as error:
+                        isolation = error.isolation or {
+                            **(isolation or {}),
+                            "status": "failed",
+                            "reason": str(error),
+                        }
+                        return refused(str(error))
+            return _finish_self_record(run_dir, request, work, target, commit, changed, results, isolation)
+    except AcceptRefused as error:
+        return refused(str(error))
+    except subprocess.SubprocessError:
+        return refused("git failed while checking the self task")
+
+
+def _finish_self_record(
+    run_dir: Path,
+    request: TaskRequest,
+    work: Path,
+    target: Path,
+    commit: str,
+    changed: list[str],
+    checks: list[_SelfCheckResult],
+    isolation: dict[str, Any] | None,
+) -> dict[str, Any]:
+    cleanup_result = _self_cleanup(target, work)
+    accepted = None
+    verdict = "no_changes"
+    if commit != request.revision:
+        verdict = "self"
+        accepted = AcceptedRecord(
+            state="accepted",
+            commit=commit,
+            helper_commit=False,
+            changed_files=changed,
+            worktree=str(target),
+            isolation=isolation,
+        )
+    summary = {
+        "verdict": verdict,
+        "reasons": [],
+        "checks": [check.model_dump(mode="json") for check in checks],
+        "commit": commit,
+        "changed_files": changed,
+        "work_dir": str(work),
+    }
+    path = task_record_path(run_dir)
+    record = TaskRecord(
+        schema_version=1,
+        task=request.task,
+        run_dir=str(run_dir),
+        revision=request.revision,
+        summary=summary,
+        accept=accepted,
+        cleanup=cleanup_result,
+    )
+    try:
+        _link_new_json(path, record)
+    except OSError as error:
+        raise _SelfWriteError("the self task record", error, target) from error
+    return {
+        "status": "recorded",
+        "task_record": str(path),
+        "verdict": verdict,
+        "revision": request.revision,
+        "commit": commit,
+        "changed_files": changed,
+        "worktree": str(target),
+        "isolation": isolation,
+        "checks": summary["checks"],
+        "retained": cleanup_result.retained,
+    }
+
+
+def _self_imported(run_dir: Path, request: TaskRequest) -> bool:
+    """書き込み失敗時、plan.json の取り込み先で意図した commit が branch にあるかを再確認する。"""
+    try:
+        intent = _self_read(run_dir / "import.json", _SelfImport)
+        _, branch, target = _self_session(run_dir.parent)
+        return (
+            intent.revision == request.revision
+            and intent.branch == request.branch == branch
+            and (tip := _ref_commit(target, f"refs/heads/{branch}")) is not None
+            and is_ancestor(target, intent.commit, tip)
+        )
+    except TaskInputError, OSError, subprocess.SubprocessError:
+        return False
 
 
 def _is_request_id(name: str) -> bool:
@@ -1703,7 +2434,7 @@ def _save_raw_outputs(run_dir: Path, assessment: Assessment, retained: list[dict
 
 
 def _preserve_reported_commits(
-    repository: Path, record: RunFile, retained: list[dict[str, str]]
+    repository: Path, record: RunFile, retained: list[dict[str, str]], *, common_dir: Path
 ) -> list[PreservedCommit]:
     rejection = record.assessment.rejection
     if rejection is None:
@@ -1722,6 +2453,9 @@ def _preserve_reported_commits(
         path, commit = entry["path"], entry["commit"]
         if path not in heads or commit == heads[path]:
             continue  # HEAD の保全は remove_attempts が行う。
+        if not _worktree_matches_repository(Path(path), common_dir, allow_missing=True):
+            retained.append({"path": path, "reason": _ATTEMPT_REPOSITORY_MISMATCH})
+            continue
         try:
             if not SHA.fullmatch(commit):
                 raise PreservationFailed("the reported commit is not a full SHA")
@@ -1734,35 +2468,151 @@ def _preserve_reported_commits(
     return preserved
 
 
-def cleanup(run_dir: Path) -> dict[str, Any]:
-    """Task の記録を RUN_DIR の外へ保存してから、停止を確認した試行の worktree と RUN_DIR を片付ける。
+def _recorded_worktrees(accepted: AcceptResult | None, session: Path) -> Iterator[Path]:
+    if accepted is not None and accepted.worktree is not None:
+        yield Path(accepted.worktree)
+    plan_path = session / "plan.json"
+    if plan_path.is_file():
+        with contextlib.suppress(ValueError):
+            worktree = _read_session_plan(session).get("worktree")
+            if isinstance(worktree, str):
+                yield Path(worktree)
 
-    外す前に、どの ref からも辿れない試行の commit を ref に残して記録する。
+
+def _git_root(repository: Path, *, accepted: AcceptResult | None, run_dir: Path) -> Path:
+    """片付けの記録があれば、元のパスも含めて記録の共通ディレクトリと照合する。"""
+    session = run_dir.parent
+    marker = run_dir / "cleanup-repository.json"
+    try:
+        marker_mode = marker.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(marker_mode):
+            raise PreservationFailed("cleanup repository record is not a regular file")
+        data: object = json.loads(marker.read_text(encoding="utf-8"))
+        saved = cast(dict[str, object], data) if isinstance(data, dict) else {}
+        version = saved.get("schema_version")
+        location, common = saved.get("repository"), saved.get("common_dir")
+        if type(version) is not int or version != 1 or not isinstance(location, str) or not isinstance(common, str):
+            raise PreservationFailed("invalid cleanup repository record")
+        saved_common = Path(common)
+        if not saved_common.is_absolute():
+            raise PreservationFailed("invalid cleanup repository common directory")
+        for candidate in chain((repository, Path(location)), _recorded_worktrees(accepted, session)):
+            if candidate.is_absolute() and _worktree_matches_repository(candidate, saved_common):
+                return candidate
+        raise PreservationFailed("no worktree matches the recorded cleanup repository")
+
+    if repository.exists() or repository.is_symlink():
+        return repository
+
+    # 依頼には元のパスしかない。回収済みなら、そのパスを記録した依頼の試行でリポジトリを確かめる。
+    worktrees: list[Path] = []
+    try:
+        entries = list(session.iterdir())
+    except OSError:
+        return repository
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            record = load_record(entry)
+        except OSError, TaskInputError:
+            with contextlib.suppress(OSError, TaskInputError):
+                pending, _ = _preserve_source(entry)
+                if Path(pending.repository) == repository:
+                    worktrees.extend(attempt / "worktree" for _, _, attempt in _observed_attempts(entry))
+        else:
+            if Path(record.request.repository) != repository:
+                continue
+            try:
+                physical = entry.resolve()
+            except OSError, ValueError:
+                continue
+            for outcome in record.batch.results:
+                for attempt in outcome.attempts:
+                    if (work := attempt.work_dir) is None:
+                        continue
+                    with contextlib.suppress(OSError, ValueError):
+                        if work.resolve().is_relative_to(physical):
+                            worktrees.append(work)
+    if not worktrees:
+        return repository
+
+    for candidate in _recorded_worktrees(accepted, session):
+        if not candidate.is_absolute() or not candidate.is_dir():
+            continue
+        try:
+            common_dir = _worktree_common_dir(candidate)
+            registered = {os.path.realpath(path) for path in _registered_heads(candidate)}
+        except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
+            continue
+        # 本体と登録がそろう試行だけを共通ディレクトリで照合する。
+        for work in worktrees:
+            with contextlib.suppress(OSError, ValueError):
+                if os.path.realpath(work) in registered and _worktree_matches_repository(work, common_dir):
+                    return candidate
+    return repository
+
+
+def cleanup(run_dir: Path) -> dict[str, Any]:
+    """停止を確認した試行の worktree を片付け、Task の記録を RUN_DIR の外へ保存する。
+
+    登録を外す前に実行場所と必要な保全 ref を残し、Task の記録を保存してから不要な RUN_DIR を消す。
     """
     record = load_record(run_dir)
     accepted = _load_accept(run_dir)
-    repository = Path(record.request.repository)
     path = task_record_path(run_dir).absolute()
     with _lock_run_dir(run_dir):
+        observed: list[PreservedCommit] = []
+        retained: list[dict[str, str]] = []
         try:
-            observed = observed_commits(repository, record.batch.run_id, run_dir.absolute())
-        except subprocess.SubprocessError, OSError:
-            # 既存の ref を追記できなくても、試行ごとの片付けと記録は続ける。
-            observed = []
+            repository = _git_root(Path(record.request.repository), accepted=accepted, run_dir=run_dir)
+            common_dir = _worktree_common_dir(repository)
+            _registered_heads(repository)
+        except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
+            cleaned = CleanupRecord(removed_worktrees=[], retained=[])
+            retained.append({"path": str(run_dir), "reason": "the attempts' repository could not be confirmed"})
+            raw_outputs = _save_raw_outputs(run_dir, record.assessment, retained)
+        else:
+            marker = run_dir / "cleanup-repository.json"
+            # 試行が別のリポジトリにあると確かめられたときは記録しない（誤った場所を指す記録を残さない）。
+            # 読めない試行は判断の材料にせず、今までどおり記録する。
+            matches: list[bool] = []
+            for outcome in record.batch.results:
+                for attempt in outcome.attempts:
+                    if attempt.work_dir is None:
+                        continue
+                    with contextlib.suppress(
+                        OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed
+                    ):
+                        matches.append(_worktree_common_dir(attempt.work_dir) == common_dir)
+            if marker.exists(follow_symlinks=False) or any(matches) or not matches:
+                _write_json_atomic(
+                    marker,
+                    {"schema_version": 1, "repository": str(repository.resolve()), "common_dir": str(common_dir)},
+                )
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                # 既存の ref を追記できなくても、試行ごとの片付けと記録は続ける。
+                observed = observed_commits(repository, record.batch.run_id, run_dir.absolute())
+            reported = _preserve_reported_commits(repository, record, retained, common_dir=common_dir)
+            keep_worktrees = frozenset(item["path"] for item in retained)
+            raw_outputs = _save_raw_outputs(run_dir, record.assessment, retained)
+            cleaned = remove_attempts(
+                repository, record.batch, record.request.revision, keep_worktrees=keep_worktrees, common_dir=common_dir
+            )
+            cleaned.preserved_commits.extend(reported)
+        cleaned.retained.extend(retained)
         retained_outside = record.retained_outside_agents_tmp
         if retained_outside is None:
             retained_outside = retained_outside_agents_tmp(record.batch)
-        retained: list[dict[str, str]] = []
-        reported = _preserve_reported_commits(repository, record, retained)
-        keep_worktrees = frozenset(item["path"] for item in retained)
-        raw_outputs = _save_raw_outputs(run_dir, record.assessment, retained)
-        cleaned = remove_attempts(repository, record.batch, record.request.revision, keep_worktrees=keep_worktrees)
-        cleaned.retained.extend(retained)
-        cleaned.preserved_commits.extend(reported)
         existing = {item.ref for item in cleaned.preserved_commits}
         added = [item for item in observed if item.ref not in existing]
         cleaned.preserved_commits.extend(added)
         summary = summarize(record.assignment, record.batch, record.assessment, retained_outside)
+        if record.recovery is not None:
+            summary["recovery"] = record.recovery
         summary["raw_outputs"] = raw_outputs
         if added:
             summary["sensitive_paths_checked"] = False
@@ -1968,38 +2818,51 @@ def preserve(run_dir: Path) -> dict[str, Any]:
         _require_unfinished_run(run_dir)
         _require_incomplete_record(path, run_dir)
         repository = Path(pending.repository)
-        heads = {os.path.realpath(path): commit for path, commit in _registered_heads(repository).items()}
         incomplete = "the runner did not write task.json"
-        retained = [{"path": str(run_dir), "reason": f"{incomplete}; stop not confirmed"}]
+        run_reason = f"stop not confirmed; {incomplete}"
+        try:
+            repository = _git_root(repository, accepted=None, run_dir=run_dir)
+            common_dir = _worktree_common_dir(repository)
+            heads = {os.path.realpath(path): commit for path, commit in _registered_heads(repository).items()}
+        except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
+            common_dir = None
+            heads = {}
+            run_reason += "; the attempts' repository could not be confirmed"
+        retained = [{"path": str(run_dir), "reason": run_reason}]
         attempts: list[dict[str, Any]] = []
         for request_id, number, attempt in _observed_attempts(run_dir):
             work = attempt / "worktree"
-            work_dir = str(work)
             work_realpath = os.path.realpath(work)
-            registered = work_realpath in heads
-            commit = heads.get(work_realpath)
-            if registered:
+            matched = False
+            commit = None
+            if common_dir is None:
+                attempt_reason = "stop not confirmed; the attempt's repository could not be confirmed"
+            elif work_realpath not in heads:
+                attempt_reason = "stop not confirmed; not a registered worktree of the repository"
+            elif not _worktree_matches_repository(work, common_dir, allow_missing=True):
+                attempt_reason = f"stop not confirmed; {_ATTEMPT_REPOSITORY_MISMATCH}"
+            else:
+                matched = True
+                commit = heads[work_realpath]
                 ref = (
                     f"refs/agent-attempts/{stamp.run_id}/{request_id}/observed/{attempt.name}/{commit}"
                     if commit is not None
                     else None
                 )
-                reason = _preserve_observed_attempt(repository, work, commit, pending.revision, ref)
-            else:
-                reason = "stop not confirmed; not a registered worktree of the repository"
-            retained.append({"path": str(attempt), "reason": reason})
+                attempt_reason = _preserve_observed_attempt(repository, work, commit, pending.revision, ref)
+            retained.append({"path": str(attempt), "reason": attempt_reason})
             attempts.append(
                 {
                     "request_id": request_id,
                     "attempt": number,
-                    "work_dir": work_dir if registered else None,
+                    "work_dir": str(work) if matched else None,
                     "head": commit,
                 }
             )
         cleaned = CleanupRecord(
             removed_worktrees=[],
             retained=retained,
-            preserved_commits=observed_commits(repository, stamp.run_id, run_dir),
+            preserved_commits=observed_commits(repository, stamp.run_id, run_dir) if common_dir is not None else [],
         )
         record = TaskRecord(
             schema_version=1,
@@ -2028,13 +2891,19 @@ def preserve(run_dir: Path) -> dict[str, Any]:
 
 
 def remove_attempts(
-    repository: Path, batch: BatchResult, revision: str, *, keep_worktrees: frozenset[str] = frozenset()
+    repository: Path,
+    batch: BatchResult,
+    revision: str,
+    *,
+    keep_worktrees: frozenset[str] = frozenset(),
+    common_dir: Path | None = None,
 ) -> CleanupRecord:
     """停止を確認した試行の worktree の登録を外す（force しない）。
 
     外す前に、どの ref からも辿れない試行の commit を ref に残して記録する。
     ref に残せない試行は worktree を残し、理由を retained に足す。
     本体が消えた試行は登録の HEAD が依頼の revision と異なる場合に保存を試み、登録は外さない。
+    cleanup が common_dir を渡したときは、試行の本体が同じリポジトリにあるかを照合する。
     """
     removed: list[str] = []
     retained: list[dict[str, str]] = []
@@ -2052,6 +2921,9 @@ def remove_attempts(
                 continue
             if attempt.sensitive_paths:
                 retained.append({"path": str(work.parent), "reason": "sensitive paths may hold secrets"})
+                continue
+            if common_dir is not None and not _worktree_matches_repository(work, common_dir, allow_missing=True):
+                retained.append({"path": path, "reason": _ATTEMPT_REPOSITORY_MISMATCH})
                 continue
             ref = _attempt_ref(batch, outcome.request_id, work)
             if not work.exists():
@@ -2156,6 +3028,13 @@ def parser() -> argparse.ArgumentParser:
         ("preserve", "task.json が読めない run の依頼と試行の commit を記録する（登録や出力先は残す）"),
     ):
         commands.add_parser(name, help=help_text).add_argument("--run-dir", type=Path, required=True)
+    takeover = commands.add_parser("self-start", help="引き取った Task の専用 worktree を作る")
+    takeover.add_argument("--implement-session", type=Path, required=True)
+    record = commands.add_parser("record-self", help="専用 worktree を検証して取り込み、Task を記録する")
+    record.add_argument("--run-dir", type=Path, required=True)
+    record.add_argument("--request", type=Path, required=True)
+    record.add_argument("--checks", type=Path, required=True)
+    record.add_argument("--timeout-seconds", type=float, default=3600.0)
     isolation = commands.add_parser(
         "isolate", help="採用した SHA と作業 worktree のずれを調べ、ずれていれば外部の変更を残して隔離する"
     )
@@ -2183,6 +3062,7 @@ def _error(reason: str, **extra: object) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    prelaunch = {"launched": False} if args.command in {"run", "resubmit"} else {}
     try:
         if args.command == "isolate":
             worktree, adopted, branch, session = _isolate_arguments(args)
@@ -2193,6 +3073,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             except ValueError as error:
                 raise TaskInputError(str(error)) from None
             code = 0
+        elif args.command == "self-start":
+            payload = self_start(args.implement_session)
+            code = 0
+        elif args.command == "record-self":
+            run_dir = args.run_dir.absolute()
+            request = read_request(args.request)
+            try:
+                checks = SelfChecks.model_validate_json(args.checks.read_bytes())
+            except ValidationError as error:
+                raise TaskInputError(f"invalid checks: {_fields(error)}") from None
+            try:
+                payload = record_self(run_dir, request, checks, timeout_seconds=args.timeout_seconds)
+            except _SelfWriteError as error:
+                return _error(
+                    str(error),
+                    imported=_self_imported(run_dir, request),
+                    worktree=str(_self_current_worktree(run_dir.parent, error.worktree)),
+                )
+            code = 0 if payload["status"] == "recorded" else 1
         elif args.command in {"accept", "cleanup", "preserve"}:
             action = {"accept": accept, "cleanup": cleanup, "preserve": preserve}[args.command]
             payload = action(args.run_dir.absolute())
@@ -2226,13 +3125,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 隔離の失敗（status="failed"・stage・作った ref と D）をそのまま出す。終了コード 1
         print(json.dumps(error.result, ensure_ascii=False))
         return 1
+    except LaunchFailed as error:
+        return _error(error.reason, launched=True)
+    except UnfinishedRequests as error:
+        return _error(str(error), unfinished=error.paths, launched=False)
     except CheckoutAuditError as error:
         return _error(
             "checkout_audit: registered checkouts cannot be audited before launch",
             checkout_audit=[finding.model_dump(mode="json") for finding in error.findings],
+            **prelaunch,
         )
     except (ConfigError, TaskInputError, RunnerError, OSError, subprocess.SubprocessError) as error:
-        return _error(failure_reason(error))
+        return _error(failure_reason(error), **prelaunch)
     print(json.dumps(payload, ensure_ascii=False))
     return code
 
