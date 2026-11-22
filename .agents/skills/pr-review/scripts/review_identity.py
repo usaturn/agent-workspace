@@ -17,7 +17,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, Literal, cast
@@ -546,8 +546,8 @@ class _PayloadCheck:
                 )
             )
             conflicting = True
+        resolved = _resolve(reported_path) if isinstance(reported_path, str) else None
         if isinstance(reported_path, str) and reported_path:
-            resolved = _resolve(reported_path)
             if resolved is None or (worktree is not None and resolved != worktree):
                 self.problem(
                     PayloadProblem(
@@ -560,17 +560,19 @@ class _PayloadCheck:
                 conflicting = True
         if conflicting or work_dir is None:
             return
-        expected = {**tools, "commit": commit, "worktree": str(work_dir)}
-        if tools != expected:
-            self.propose(
-                PayloadProblem(
-                    "artifacts", "review_tools", "結果の review_tools が固定した版と試行の作業場所に一致しない", True
-                ),
-                expected,
-                "run.tool_commit",
-                "attempt.work_dir",
-                "candidates.skill",
-            )
+        # 同じ作業場所に解決する表記は写し違いではなく、commit だけ補う場合も表記を残す。
+        path_matches = worktree is not None and resolved == worktree
+        if reported_commit == commit and path_matches:
+            return
+        self.propose(
+            PayloadProblem(
+                "artifacts", "review_tools", "結果の review_tools が固定した版と試行の作業場所に一致しない", True
+            ),
+            {**tools, "commit": commit, "worktree": reported_path if path_matches else str(work_dir)},
+            "run.tool_commit",
+            "attempt.work_dir",
+            "candidates.skill",
+        )
 
 
 def _inspect_pair(
@@ -799,12 +801,22 @@ def supplement_payload(
     )
     problems: list[PayloadProblem] = []
     changes: list[SupplementedField] = []
+    evidence_blockers = [item.message for item in evidence.problems] if evidence is not None else []
+    tool_blockers = [item.message for item in artifact_problems if item.pinned]
+    if checkout_problem is not None:
+        tool_blockers.insert(0, checkout_problem.message)
+    if document is None:
+        tool_blockers.extend(
+            [item.message for item in artifact_problems if item.field == "candidates"] or ["照合できる候補一覧が無い"]
+        )
     for problem, change in checked.checks:
-        if change is None or evidence is None or evidence.problems:
-            problems.append(problem)
-        elif change.field == "review_tools" and (
-            checkout_problem is not None or document is None or any(item.pinned for item in artifact_problems)
-        ):
+        # 最初の問題だけを読む場合にも、写し違いを補えなかった理由が伝わるようにする。
+        blockers = evidence_blockers if change is not None or problem.field in _ARTIFACT_FIELDS else []
+        if change is not None and change.field == "review_tools":
+            blockers = blockers + tool_blockers
+        if blockers:
+            problems.append(replace(problem, message=f"{problem.message}（補えない理由: {'、'.join(blockers)}）"))
+        elif change is None or evidence is None:
             problems.append(problem)
         elif change.field == "active_findings" and evidence.active_findings != active:
             problems.append(
@@ -823,7 +835,12 @@ def supplement_payload(
     if problems:
         raise PayloadRejected(problems, supplementable=changes, preserved=preserved)
 
-    assert document is not None
+    if document is None:
+        raise PayloadRejected(
+            [PayloadProblem("artifacts", "candidates", "照合できる候補一覧が無い")],
+            supplementable=changes,
+            preserved=preserved,
+        )
     result = deepcopy(payload)
     for change in changes:
         result[change.field] = deepcopy(change.value)

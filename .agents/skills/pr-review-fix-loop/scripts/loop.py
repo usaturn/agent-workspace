@@ -1417,7 +1417,11 @@ def verify_reviewer(
             problems=supplement_error.problems,
             preserved=supplement_error.preserved,
         )
-    assert supplemented is not None
+    if supplemented is None:
+        raise LoopError(4, "review", "成功したレビュアー試行の照合結果が無い")
+    run_record = supplemented.run_record
+    if supplemented.fields and run_record is None:
+        raise LoopError(4, "review", "payload を補った照合結果に実行記録が無い")
     checked = result
     if any(item.field == "status" for item in supplemented.fields):
         filled = {**payload, "status": "success"}
@@ -1456,7 +1460,7 @@ def verify_reviewer(
     entry.supplemented = supplemented.record()
     if entry.supplemented is not None:
         names = ", ".join(item.field for item in supplemented.fields)
-        entry.warnings.append(f"payload の {names} を実行記録 {supplemented.run_record.name} などの根拠で補った")
+        entry.warnings.append(f"payload の {names} を実行記録 {run_record.name} などの根拠で補った")
     if entry.cleanup != "success":
         entry.warnings.append(f"pr-review の後片付けが {entry.cleanup}。残ったパスを確かめる")
     return entry
