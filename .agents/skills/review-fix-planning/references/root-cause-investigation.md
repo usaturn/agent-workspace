@@ -27,6 +27,7 @@
 3. `Agent` の起動結果に出る `agentId` を使って、`~/.claude/projects/<作業ディレクトリのパスの / を - に置き換えた名前>/<セッション ID>/subagents/agent-<agentId>.jsonl` を探す。`find ~/.claude/projects -path "*/subagents/agent-<agentId>.jsonl"` の `<agentId>` を観測した値に置き換え、検索が成功して結果が 1 件ならそのファイルを読む。検索の失敗、0 件、2 件以上の場合は照合できないものとして §9 に従う。停止の確認も §9 に従い、確認できなければ結果を使わず、`$D` を消さない。
 4. transcript の `type: "assistant"` の行があり、その全ての行の `message.model` が司令塔のモデル ID と一致することを確かめる。同じディレクトリの `agent-<agentId>.meta.json` の `agentType` が `general-purpose` であり、transcript の最初の行が `parentUuid: null` の `type: "user"` であることを確かめる。その本文が `request.md` の全文と一致するかを照合する。`request.md` の末尾の改行 1 つだけは除いて比べてよいが、それ以外の差は不一致とする。`launch.json` に transcript と meta のパス、観測した値、照合した時刻と結果を書く。
 5. モデルが異なるとき（例: `meta.json` の `model` が `sonnet` に固定されていた）は結果を使わない。停止が確認できた場合に限り、司令塔のモデル ID が `claude-opus-*` なら `opus`、`claude-sonnet-*` なら `sonnet`、`claude-haiku-*` なら `haiku`、`claude-fable-*` なら `fable` を `model` に渡して 1 回だけ起動し直し、同じ照合を行う。どれにも当たらなければ起動し直さず `launch_failed` とする。起動し直しても一致しない場合、照合に必要な記録が読めない場合、最初の依頼を照合できない場合、または `Agent` がない場合も `launch_failed` とする（§9）。
+6. 完了通知とは別に、transcript の最後の `type: "assistant"` の行の `message.stop_reason` を確かめ、観測した値を `launch.json` に残す。照合が通っても、値が `end_turn` でなければ（未取得を含む）応答は成功とせず、`failed` として終了理由を残す（§9）。
 
 `general-purpose` のツールは起動時に絞れない。読み取り専用の `Explore` では既定モデルが固定され、§2.1 の条件を保証できない。そのため司令塔は、起動し直す場合の前の試行も含め、各 transcript の全ての `tool_use` を監査する。起動し直す前に前の試行の監査を済ませる。
 
@@ -55,7 +56,9 @@ task_watch run --state-dir "$WATCH_DIR" --deadline-seconds "$DEADLINE_SECONDS" -
 
 - `target.stdout.log` の JSON イベントから `type: "session"` の `id` と、応答メッセージの `provider`・`model`（adapter の `_identity` と同じ読み方）を取り、司令塔の `PI_PROVIDER`・`PI_MODEL` と照合する。新しい文脈と依頼全文の根拠は、新しいプロセスのセッション ID、既存セッションを読まない `--no-session`、`declaration.json` の argv が標準入力に渡した `request.md` のパスとその SHA-256 である。観測した値・根拠のパス・照合結果を `launch.json` に残す。
 - `run` の終了コードと `final.json` を読む。`final.json` がないか、終了コードが 3（`hold`）なら `task_watch status --state-dir "$WATCH_DIR"` で watcher と対象の生存を確認する。対象が生きているか、生存を確かめられない場合は停止未確認として §9 に従う。
-- `pi` がない、必要なイベントがない、`provider`・`model` が違う、または `run` が `completed` 以外の場合は成功とせず、§9 に従って分類する。起動し直しは、停止が確認できた場合に限り 1 回までとする。その場合、最初の試行で作った `watch/` があれば同じ親ディレクトリの未使用の `watch-attempt-1/` に移し、`launch.json` に移動後の根拠のパスを記録してから、未作成の `watch/` を次の `WATCH_DIR` に使う。
+- `pi` がない、照合に必要なイベントがない、`provider`・`model` が違う、または `run` が `completed` 以外の場合は成功とせず、§9 に従って分類する。
+- 照合が通り `run` が `completed` でも、応答の成功は別に確かめる。`target.stdout.log` の最後の `agent_end` にある最後の assistant メッセージの `stopReason`（空またはなければ `rawStopReason`）を小文字にして、`tools/agent_runner/adapters/pi.py` の `_STOP_OK`（`stop`・`end_turn` など）に含まれることと、ログに `agent_settled` があることを確かめる。観測した終了理由と `agent_settled` の有無を `launch.json` に残す。終了理由が成功の値でないか（未取得を含む）、`agent_settled` がなければ `failed` とする。失敗の理由には終了理由（未取得ならその旨）を書き、`agent_settled` がなければそのことも書く（§9）。
+- 起動し直しは、停止が確認できた場合に限り 1 回までとする。その場合、最初の試行で作った `watch/` があれば同じ親ディレクトリの未使用の `watch-attempt-1/` に移し、`launch.json` に移動後の根拠のパスを記録してから、未作成の `watch/` を次の `WATCH_DIR` に使う。
 
 ### 2.4 起動不能
 
@@ -90,9 +93,9 @@ task_watch run --state-dir "$WATCH_DIR" --deadline-seconds "$DEADLINE_SECONDS" -
 |---|---|---|
 | 対象 | PR の URL、base のブランチと SHA、対象の HEAD の完全な SHA | 必須 |
 | 確認済みの一覧 | `REVIEW_DIR/verified/<HEAD12>.json`（全サイクル分） | 必須 |
-| 採否の記録 | `REVIEW_DIR/verified/<HEAD12>.planning.json`（全サイクル分）と各サイクルのレビュー修正の Spec（あれば） | 必須 |
-| Skip の一覧 | Skip・Hold の判断を採否の記録から重複を残して抜き出し、元の記録のパスと位置を付ける。理由は原文のまま | 必須 |
-| 状況コメント | PR の `review-fix-planning` の状況コメントの本文の写し（全サイクル分） | 必須 |
+| 採否の記録 | PR の状況コメントの判断の記録の `decisions`（当該・過去の全サイクル分。取得方法は表の下を参照） | 必須 |
+| Skip の一覧 | 採否の記録の `decisions` から `state` が `skip`・`hold` の判断を重複を残して抜き出し、元の記録のパスと位置を付ける。`reason` は原文のまま | 必須 |
+| 状況コメント | PR の `review-fix-planning` の状況コメントの本文の写し（全サイクル分。コメント ID を添える） | 必須 |
 | commit | `git log --format=fuller <base>..<HEAD>` と `git diff --stat <base>..<HEAD>` の出力 | 必須 |
 | 対象ファイル | PR が変更したファイルの一覧。担当は固定した SHA の隔離した checkout で読む | 必須 |
 | 受け入れ条件・防御範囲 | Issue の本文、Plan の「受け入れ基準」節（あれば） | 必須 |
@@ -101,6 +104,15 @@ task_watch run --state-dir "$WATCH_DIR" --deadline-seconds "$DEADLINE_SECONDS" -
 | 後段の確認だけ | 初回調査の `result.json`、構造修正の Spec、確認表、確認の実行ログ、base から確認対象の SHA までの修正の diff、Issue の担当ファイル（許可・禁止） | `design_check` では必須 |
 | 手順の文書 | この文書（担当が出力の形を確認するため） | 必須 |
 | 読み戻し | 前の返答と §6.2 の実行の記録、または §7.2 の形式の修正に使う前の返答 | 読み戻し・形式の修正時は必須 |
+
+採否の記録は、[判断の記録の形式と取得手順](../../../review-records.md)（§6.2・§8.1）に従い、PR の状況コメントから取得する。`TOPLEVEL` はワークスペースのルート、`PR_REPO` は PR のリポジトリ（`owner/repo`）、`PR_NUMBER` は PR 番号とする。
+
+```bash
+gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
+  | uv run --no-project python "$TOPLEVEL/.agents/scripts/review_records.py" fold --repo "$PR_REPO" --pr "$PR_NUMBER"
+```
+
+`fold` の出力を保存し、`decisions` を読む。集約後の `state`・`reason`・`d1` は判断 ID ごとの最新の値なので、過去の判断は `history` の `comment_id` と判断 ID を使って、状況コメントの写しに埋め込まれた当時の `decisions` を読む。初回調査の起動時に当該サイクル分がまだ投稿されていなければ、その分は `review-fix-planning` が `upsert_pr_comment.py --records-file` に渡す予定の JSON の `decisions` を入力に足す。`REVIEW_DIR/verified/<HEAD12>.planning.json` は工程の参照や件数の集計にだけ使い、採否の取得元にしない。
 
 改行や日本語を含む指摘、記録の判断理由はファイルの中身をそのまま渡す。担当には、記録・コード・実行結果が示す観測事実と、採否の理由など当時の判断を区別させる。
 
@@ -260,7 +272,7 @@ HEAD が同じで作業状態が変わっていたら、変更元を確かめる
     "closable": {"value": "yes | no | unknown", "reason": "<同種箇所を列挙し終える条件があるかの根拠>"},
     "enumeration": {"scope": "<範囲>", "inputs": "<入力>", "procedure": "<手順>", "count": 0, "executions": ["exec-1"]}
   }],
-  "fix_origin": {"introduced_by_previous_fix": 0, "missed_by_previous_sweep": 0, "other": 0, "basis": "<採否の記録の起因の commit の照合>"},
+  "fix_origin": {"introduced_by_previous_fix": 0, "missed_by_previous_sweep": 0, "other": 0, "basis": "<判断の記録の reason と起因の照合>"},
   "unreported_inputs": [{"input": "<入力>", "defect_class": "<種類の ID>", "state": "executed | not_executed | not_runnable", "execution": "exec-<k> | null", "result": "<結果>"}],
   "execution_requests": [{"id": "req-1", "purpose": "<目的>", "inputs": "<入力>", "argv": ["<program>", "<argument>"], "expected": "<期待する結果>", "external": false}],
   "executions": [{"id": "exec-1", "request_id": "req-1", "state": "executed | not_executed | not_runnable", "sha": "<SHA>", "summary": "<何を確かめたか>"}],
@@ -279,8 +291,8 @@ HEAD が同じで作業状態が変わっていたら、変更元を確かめる
 }
 ```
 
-- **必須の Fix** は `verified/<HEAD12>.planning.json` で採用された H または D1 の判断（既存の基準の必須の修正）である。名指しの N、選択された Hold、Skip は含めない。`findings_map` は少なくとも全ての必須の Fix を欠陥の種類に対応付ける。`defect_classes` の判定の根拠として Skip の一覧を参照してよい。
-- `fix_origin` で数えるのは必須の Fix だけとする。採否の記録の理由にある起因の commit（「`<SHA>` 起因」「前のサイクルの列挙から漏れた」など）に基づいて数え、根拠のパスを `basis` に書く。記録から決められないものは `other` に数え、`unverified` に理由を書く。
+- **必須の Fix** は、§4 の判断の記録の `decisions` のうち `state` が `fix` で、`d1` がある（D1）か `reason` が `H:` で始まる（H）判断とする。名指しの N（`N:`）と選択された Hold（`Hold:`）は除く。`findings_map` は少なくとも全ての必須の Fix を欠陥の種類に対応付ける。`defect_classes` の判定の根拠として Skip の一覧を参照してよい。
+- `fix_origin` は、必須の Fix の `reason` に書かれた起因（「`<SHA>` 起因」「前のサイクルの列挙から漏れた」など）に基づいて数え、根拠のパスを `basis` に書く。記録から決められないものは `other` に数え、`unverified` に理由を書く。
 - `unreported_inputs` は、特定した構造から導けて、まだレビューで指摘されていない入力に限る。無関係な潜在不具合には広げない。
 - `recommendation.choice` は順に「構造を直す」「防御範囲を根拠とともに明確化する」「今の直し方で続ける」。`structural_cause`、`remaining_sites` や `executions` で裏付けられない `fix_structure` を必須にしない。
 - `completed` 以外では分析の項目は空の配列や `null` のままでよい。`status_reason` と `unverified` は必ず書く。
@@ -318,7 +330,7 @@ HEAD が同じで作業状態が変わっていたら、変更元を確かめる
 
 | 状態 | いつ | 残すもの |
 |---|---|---|
-| `completed` | 照合が通り、形の正しい結果を受け取った | 全項目 |
+| `completed` | 照合が通り、応答が §2 で定めた成功の終了理由で終わり、形の正しい結果を受け取った | 全項目 |
 | `launch_failed` | 対象やその SHA に固定した clone を確定できない、ツールがない、起動できない、実行時モデルや新しい文脈の照合ができない | 理由、試した起動と照合の記録、未確認の事項 |
 | `failed` | 担当が失敗した、結果の形を直せなかった、読み取り専用の規則や隔離に違反した | 理由、返答の原文（あれば）、未確認の事項 |
 | `timed_out` | 期限を過ぎた（既定は 45 分。呼び出し側の指定があればその値） | 停止の確認結果、途中の返答（あれば）、未確認の事項 |
