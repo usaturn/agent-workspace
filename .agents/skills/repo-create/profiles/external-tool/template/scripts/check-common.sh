@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 
 empty_tree="$(git hash-object -t tree /dev/null)"
 git diff --check "$empty_tree" HEAD
+git diff --check --cached
 git diff --check HEAD
 
 # .gitignore の対象なのに追跡されているファイル（git add -f で入れた認証情報・state・生成物）を拒否する。

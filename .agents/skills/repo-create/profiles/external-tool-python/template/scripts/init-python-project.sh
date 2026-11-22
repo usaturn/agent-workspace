@@ -8,21 +8,51 @@ repo_name='{{name}}'
 # 配布名: 末尾の区切り文字を除く（先頭は helper が英数字に限っている）。
 dist="$(printf '%s' "$repo_name" | sed -E 's/[._-]+$//')"
 
-# import 名: 小文字にして区切り文字を _ に変える。数字始まり・予約語・標準ライブラリ名を補正する。
+# import 名: 小文字にして区切り文字を _ に変え、数字始まりを補正する。
 module="$(printf '%s' "$dist" | tr '[:upper:]' '[:lower:]' | tr '.-' '__')"
 case "$module" in
     [0-9]*) module="tool_$module" ;;
 esac
-reserved="$(uv run --no-project --python 3.14 python -I -c '
-import keyword
-import sys
 
-name = sys.argv[1]
-print("yes" if keyword.iskeyword(name) or keyword.issoftkeyword(name) or name in sys.stdlib_module_names else "no")
-' "$module")"
-if [[ "$reserved" == yes ]]; then
-    module="${module}_tool"
-fi
+# 仮の配布名で依存を解決し、プロジェクト自身を入れずに検証用の依存だけを入れる。
+# 仮の pyproject.toml は下で雛形から作り直し、検査用の .venv は一時ディレクトリごと消す。
+probe="$(mktemp -d)"
+trap 'rm -rf -- "${probe:?}"' EXIT
+probe_dist=external-tool-name-probe
+sed -e "s/@DIST@/$probe_dist/g" -e 's/@MODULE@/package/g' pyproject.toml.in > pyproject.toml
+uv lock --quiet
+UV_PROJECT_ENVIRONMENT="$probe/.venv" uv sync --quiet --locked --no-install-project
+
+# 生成中のソースや利用者の Python 設定を名前の判定に含めない。
+lock="$PWD/uv.lock"
+names="$(
+    cd -- "$probe" && .venv/bin/python -I - "$lock" "$probe_dist" "$dist" "$module" <<'PY'
+import importlib.util
+import keyword
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+lock, probe_dist, dist, module = sys.argv[1:]
+with Path(lock).open("rb") as file:
+    dependencies = {pkg["name"] for pkg in tomllib.load(file)["package"]} - {probe_dist}
+
+while re.sub(r"[-_.]+", "-", dist).lower() in dependencies:
+    dist += "-tool"
+
+while (
+    keyword.iskeyword(module)
+    or keyword.issoftkeyword(module)
+    or module in {"sitecustomize", "usercustomize"}
+    or importlib.util.find_spec(module) is not None
+):
+    module += "_tool"
+
+print(dist, module)
+PY
+)"
+read -r dist module <<< "$names"
 
 if [[ "$module" != package ]]; then
     mv -- src/package "src/$module"
