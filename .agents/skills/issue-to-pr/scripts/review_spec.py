@@ -30,11 +30,12 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, cast, get_args, get_origin
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -71,8 +72,10 @@ DESIGN_REVIEW_SUFFIX: str = ".design-review"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
+REQUEST_MISMATCH: str = "the result does not match the review request"
 CLOSE_RECORD = "close.json"
 STOP_UNRESOLVED = "the stop of a previous review is not confirmed: run close"
+_AWAITING_STATES = ("awaiting_authentication", "awaiting_approval")
 _STOP_SCAN_RETRIES = 5
 _STOP_SCAN_RETRY_SECONDS = 0.2
 CloseKind = Literal["no_result", "runner_did_not_return", "unconfirmed_stop", "broken_repair"]
@@ -80,6 +83,14 @@ CloseKind = Literal["no_result", "runner_did_not_return", "unconfirmed_stop", "b
 
 class ReviewInputError(ValueError):
     """review_spec 自身の入力の誤り。文は値・パスを含まない固定の文で、そのまま出す。"""
+
+
+class ReviewRejected(ReviewInputError):
+    """復旧操作を拒否した理由と、記録から確認できた情報。"""
+
+    def __init__(self, reason: str, rejection: dict[str, Any]) -> None:
+        super().__init__(reason)
+        self.rejection = rejection
 
 
 # --- 依頼・結果・採否の形 -----------------------------------------------------------------------------------------
@@ -208,6 +219,9 @@ class Kind:
 
 SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counted="findings", text_response=True)
 RESPONSE_LIMIT = 1024 * 1024
+RETRY_RESPONSE_LIMIT = 128 * 1024
+RetryMode = Literal["reformat", "review"]
+Composer = Callable[[str, int, str, str], str]
 
 
 def load(template: Path, agent: str, kind: Kind = SPEC_REVIEW) -> Config:
@@ -669,6 +683,7 @@ def _drop_trailing_commas(text: str) -> tuple[str, bool]:
     removed = False
     in_string = False
     escaped = False
+    previous = ""
     for index, character in enumerate(text):
         if in_string:
             output.append(character)
@@ -681,39 +696,247 @@ def _drop_trailing_commas(text: str) -> tuple[str, bool]:
             continue
         if character == '"':
             in_string = True
-            output.append(character)
-            continue
-        if character == ",":
+        elif character == "," and previous and previous not in "[{,:":
             after = index + 1
             while after < len(text) and text[after].isspace():
                 after += 1
             if after < len(text) and text[after] in "}]":
                 removed = True
                 continue
+        if not character.isspace():
+            previous = character
         output.append(character)
     return "".join(output), removed
 
 
-def normalize(text: str) -> tuple[dict[str, object], list[str]] | None:
-    """原文から機械的に作れる正規形。適用した整形の名前も返す（整形なしなら空）。
+@dataclass(frozen=True)
+class Correction:
+    result: Any | None
+    candidate: dict[str, object] | None
+    source: dict[str, object] | None
+    corrections: list[dict[str, object]]
+    errors: list[dict[str, object]]
+    classification: Literal["one", "unreadable", "ambiguous"]
+    content_complete: bool
+    bound: bool
 
-    前後の空白と、全体を囲む 1 つのフェンスを取り、文字列の外の末尾カンマを除く。
-    結果が 1 つの object にならなければ None。
-    """
-    body, fenced = _outer_fence(text)
-    normalized, commas = _drop_trailing_commas(body)
+
+def _correction_item(field: str, kind: str, original: object, corrected: object, ground: str) -> dict[str, object]:
+    return {"field": field, "kind": kind, "original": original, "corrected": corrected, "ground": ground}
+
+
+def _format_error(check: str, location: str, message: str, **values: object) -> dict[str, object]:
+    return {"check": check, "location": location, "message": message, **values}
+
+
+def _identical_candidates(text: str) -> dict[str, object] | None:
+    """本文が同じ値の object と空白だけで構成されている場合に限る。"""
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs)
+    first: dict[str, object] | None = None
+    fingerprint = ""
+    count = 0
+    index = 0
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+            continue
+        if text[index] != "{":
+            return None
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except json.JSONDecodeError, _DuplicateKey:
+            return None
+        candidate = cast(dict[str, object], value)
+        # JSON の型も比較する（Python の比較では true と 1 が同じになる）。
+        encoded = json.dumps(candidate, sort_keys=True)
+        if first is None:
+            first, fingerprint = candidate, encoded
+        elif encoded != fingerprint:
+            return None
+        count += 1
+    return first if count > 1 else None
+
+
+def _read_correction_source(
+    text: str, items: list[dict[str, object]]
+) -> tuple[Literal["one", "unreadable", "ambiguous"], dict[str, object] | None]:
     try:
-        value: object = json.loads(normalized, object_pairs_hook=_unique_pairs)
-    except json.JSONDecodeError, _DuplicateKey:
-        return None
+        value: object = json.loads(text, object_pairs_hook=_unique_pairs)
+    except json.JSONDecodeError:
+        body, fenced = _outer_fence(text)
+        normalized, commas = _drop_trailing_commas(body)
+        controls = False
+        try:
+            value = json.loads(normalized, object_pairs_hook=_unique_pairs)
+        except json.JSONDecodeError:
+            try:
+                value = json.loads(normalized, strict=False, object_pairs_hook=_unique_pairs)
+            except json.JSONDecodeError:
+                classification, candidate = count_candidates(text)
+                if classification == "ambiguous" and (identical := _identical_candidates(text)) is not None:
+                    items.append(_correction_item("(root)", "duplicate_candidates", text, identical, "response"))
+                    return "one", identical
+                return classification, candidate
+            controls = True
+        if isinstance(value, dict):
+            parsed = cast(dict[str, object], value)
+            if fenced:
+                items.append(_correction_item("(root)", "outer_fence", text, body, "response"))
+            if commas:
+                items.append(_correction_item("(root)", "trailing_commas", body, normalized, "response"))
+            if controls:
+                items.append(_correction_item("(root)", "control_characters", normalized, parsed, "response"))
     if not isinstance(value, dict):
-        return None
-    applied: list[str] = []
-    if fenced:
-        applied.append("outer_fence")
-    if commas:
-        applied.append("trailing_commas")
-    return cast(dict[str, object], value), applied
+        return "ambiguous", None
+    return "one", cast(dict[str, object], value)
+
+
+def _key_form(name: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", name.casefold())
+
+
+def _enum_form(value: str) -> str:
+    return re.sub(r"[\s-]+", "_", value.strip().casefold())
+
+
+def _enum_value(value: object, annotation: object) -> object:
+    if isinstance(value, str) and get_origin(annotation) is Literal:
+        matches = [
+            item for item in get_args(annotation) if isinstance(item, str) and _enum_form(item) == _enum_form(value)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return value
+
+
+def _correct_fields(
+    source: dict[str, object],
+    model: type[BaseModel],
+    prefix: str,
+    corrections: list[dict[str, object]],
+    errors: list[dict[str, object]],
+) -> dict[str, object]:
+    candidate = source.copy()
+    fields = model.model_fields
+    forms = {name: _key_form(name) for name in fields}
+    unknown = {key: _key_form(key) for key in source if key not in fields}
+    missing = {
+        name: {key for key, form in unknown.items() if form in {base, base + "s", base.removesuffix("s")}}
+        for name, base in forms.items()
+        if name not in source
+    }
+    for key, form in unknown.items():
+        location = prefix + key
+        value = source[key]
+        present = [name for name, base in forms.items() if name in source and form == base]
+        if present:
+            if len(present) == 1:
+                name = present[0]
+                annotation = fields[name].annotation
+                left = _enum_value(value, annotation)
+                right = _enum_value(source[name], annotation)
+                if json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True):
+                    del candidate[key]
+                    corrections.append(_correction_item(location, "duplicate_key", value, None, prefix + name))
+                    continue
+            errors.extend(
+                _format_error("conflicting_key", prefix + name, f"conflicting value for key {key!r}")
+                for name in present
+            )
+            continue
+        targets = [name for name, keys in missing.items() if key in keys]
+        if len(targets) == 1 and len(missing[targets[0]]) == 1:
+            name = targets[0]
+            candidate[name] = candidate.pop(key)
+            corrections.append(_correction_item(location, "key_name", key, name, model.__name__))
+        elif value is None or value in ("", [], {}):
+            del candidate[key]
+            corrections.append(_correction_item(location, "extra_key", value, None, f"{model.__name__}: empty value"))
+    for name, field in fields.items():
+        if name in candidate:
+            value = candidate[name]
+            normalized = _enum_value(value, field.annotation)
+            if normalized != value:
+                candidate[name] = normalized
+                corrections.append(_correction_item(prefix + name, "enum_form", value, normalized, model.__name__))
+    return candidate
+
+
+def correct(text: str, kind: Kind, expected: tuple[str, str]) -> Correction:
+    """原文と依頼から一意に決まる表記だけを直し、結果モデルと帰属を検査する。"""
+    corrections: list[dict[str, object]] = []
+    duplicate_keys = False
+    try:
+        classification, source = _read_correction_source(text, corrections)
+        if source is not None:
+            # パースできても、非有限の数や対にならないサロゲートは JSON の記録に保存できない。
+            json.dumps(source, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except _DuplicateKey:
+        duplicate_keys = True
+        classification, source = "ambiguous", None
+    except ValueError, RecursionError:
+        classification, source = "unreadable", None
+    if source is None:
+        check = f"{classification}_response"
+        if duplicate_keys:
+            message = "the response contains duplicate JSON keys"
+        elif classification == "ambiguous":
+            message = "the response does not identify a single unambiguous JSON object"
+        else:
+            message = "the response does not contain a readable JSON object"
+        return Correction(
+            None, None, None, [], [_format_error(check, "response", message)], classification, False, False
+        )
+
+    errors: list[dict[str, object]] = []
+    model: type[BaseModel] = kind.result
+    candidate = _correct_fields(source, model, "", corrections, errors)
+    entries = candidate.get(kind.counted)
+    if isinstance(entries, list):
+        item_model: type[BaseModel] = get_args(model.model_fields[kind.counted].annotation)[0]
+        candidate[kind.counted] = [
+            _correct_fields(
+                cast(dict[str, object], entry), item_model, f"{kind.counted}.{index}.", corrections, errors
+            )
+            if isinstance(entry, dict)
+            else entry
+            for index, entry in enumerate(cast(list[object], entries))
+        ]
+    if "incomplete" not in candidate and candidate.get("status") == "completed":
+        candidate["incomplete"] = []
+        corrections.append(_correction_item("incomplete", "missing_incomplete", None, [], "completed status"))
+
+    id_fields = ("review_id", "spec_sha256")
+    bound = not any(error["location"] in id_fields for error in errors)
+    content_complete = not errors
+    for name, wanted in zip(id_fields, expected, strict=True):
+        value = candidate.get(name)
+        if isinstance(value, str) and value.strip().strip("\"'`").casefold() == wanted.casefold():
+            if value != wanted:
+                candidate[name] = wanted
+                corrections.append(_correction_item(name, "id_form", value, wanted, "request.json"))
+        else:
+            bound = False
+            errors.append(
+                _format_error("request_match", name, REQUEST_MISMATCH, expected=wanted, actual=value)
+                if isinstance(value, str)
+                else _format_error("request_match", name, REQUEST_MISMATCH, expected=wanted)
+            )
+
+    result: Any = None
+    try:
+        result = model.model_validate(candidate)
+    except ValidationError as error:
+        for detail in error.errors(include_url=False, include_input=False):
+            loc = detail["loc"]
+            location = ".".join(str(part) for part in loc) or "(root)"
+            errors.append(_format_error(detail["type"], location, detail["msg"]))
+            # 帰属は別に照合する。表記を補正しても許容外の enum は、担当が判断し直す必要がある。
+            if loc not in {("review_id",), ("spec_sha256",)}:
+                content_complete = False
+    return Correction(
+        result if not errors else None, candidate, source, corrections, errors, "one", content_complete, bound
+    )
 
 
 def _read_regular(path: Path, limit: int) -> bytes | None:
@@ -738,7 +961,7 @@ def save_response(review_dir: Path, text: str) -> tuple[dict[str, object] | None
     """回答の本文を response.txt に新規作成で保存する。既存のファイルは上書きしない。"""
     data = text.encode("utf-8")
     if len(data) > RESPONSE_LIMIT:
-        return None, "response_too_large", []
+        return {"path": None, "sha256": _sha256(data), "bytes": len(data)}, "response_too_large", []
     if not _real_directory(review_dir.parent) or not _real_directory(review_dir):
         return None, "response_unsaved", []
     target = review_dir / "response.txt"
@@ -800,6 +1023,8 @@ def _summary(
         "outside_changes": record["outside_changes"],
         "unprotected_changes": record["unprotected_changes"],
         "recovery": record.get("recovery"),
+        "correction": record.get("correction"),
+        "rejection": record.get("rejection"),
         "diagnostics": record.get("diagnostics"),
         "diagnostic_error": record.get("diagnostic_error"),
         "response_path": response.get("path") if response is not None else None,
@@ -848,6 +1073,65 @@ def _rerequest_used(review_dir: Path) -> bool:
     return False
 
 
+def _format_reasons(intake: Correction) -> list[str]:
+    if intake.classification != "one":
+        return [f"{intake.classification}_response"]
+    locations = {str(error["location"]) for error in intake.errors if error["check"] != "request_match"}
+    reasons = [f"invalid_result: {', '.join(sorted(locations))}"] if locations else []
+    if any(error["check"] == "request_match" for error in intake.errors):
+        reasons.append(REQUEST_MISMATCH)
+    return reasons
+
+
+def _rerequest_option() -> dict[str, str]:
+    return {
+        "operation": "rerequest",
+        "when": "同じ依頼・担当で、rerequest を使っていない",
+        "effect": "現在の Spec で依頼し直す",
+    }
+
+
+def _format_rejection(
+    target: dict[str, object],
+    errors: list[dict[str, object]],
+    response: dict[str, object] | None,
+    recovery: str | None,
+    retry_of: str | None,
+) -> dict[str, object]:
+    operations: list[dict[str, str]] = []
+    if recovery == "retryable" and retry_of is None:
+        operations.append(
+            {
+                "operation": "retry",
+                "when": "Spec と HEAD が依頼のままで、retry を使っていない",
+                "effect": "同じ担当に再依頼する",
+            }
+        )
+    elif recovery == "rerequestable":
+        operations.append(_rerequest_option())
+    preserved: list[dict[str, object]] = []
+    if response is not None and response["path"] is not None:
+        preserved.append({"kind": "response", "path": response["path"], "sha256": response["sha256"]})
+    return {
+        "scope": "recovery_required",
+        "target": target,
+        "errors": errors,
+        "preserved": preserved,
+        "next_operations": operations,
+    }
+
+
+def _accepted_correction(response: dict[str, object], items: list[dict[str, object]]) -> dict[str, object]:
+    return {
+        "response": {"path": response["path"], "sha256": response["sha256"]},
+        "items": items,
+        "checks": [
+            {"check": "result_model", "passed": True},
+            {"check": "request_match", "passed": True},
+        ],
+    }
+
+
 def start(
     kind: Kind,
     config: Config,
@@ -857,6 +1141,7 @@ def start(
     admit: Callable[[Path, Assignment], tuple[int, dict[str, Any] | None]],
     compose: Callable[[str, int, str, str], str],
     retry_of: str | None = None,
+    retry_mode: RetryMode | None = None,
     rerequest_of: str | None = None,
     assignment_change: dict[str, Any] | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
@@ -899,6 +1184,7 @@ def start(
             "review_id": review_id,
             "round": round_,
             "retry_of": retry_of,
+            "retry_mode": retry_mode,
             "rerequest_of": rerequest_of,
             "spec_sha256": spec_sha256,
             "created_at": _now(),
@@ -952,53 +1238,87 @@ def start(
         )
         _write_new(review_dir / "review.json", record)
         return _summary(review_dir, record, kind)
+    outcome = batch.results[0] if len(batch.results) == 1 else None
     response: dict[str, object] | None = None
+    intake: Correction | None = None
+    items: list[dict[str, object]] = []
+    errors: list[dict[str, object]] = []
+    format_reasons: list[str] = []
     response_reason: str | None = None
-    text_result: tuple[Any | None, str | None] | None = None
-    text_candidate: dict[str, object] | None = None
-    if kind.text_response:
-        payload: object = None
-        if len(batch.results) == 1 and batch.results[0].state == "success" and batch.results[0].attempts:
-            payload = batch.results[0].attempts[-1].payload
-        if isinstance(payload, str):
-            response, response_reason, _leftover = save_response(review_dir, payload)
-            if response is not None:
-                response["agent_id"] = batch.results[0].attempts[-1].agent_id
-            if response_reason is None:
-                classification, candidate = count_candidates(payload)
-                if classification == "unreadable":
-                    text_result = (None, "unreadable_response")
-                    normalized = normalize(payload)
-                    if normalized is not None:
-                        text_candidate = normalized[0]
-                elif classification == "ambiguous":
-                    text_result = (None, "ambiguous_response")
-                else:
-                    text_candidate = candidate
-                    try:
-                        text_result = (kind.result.model_validate(candidate), None)
-                    except ValidationError as error:
-                        text_result = (None, f"invalid_result: {_fields(error)}")
-            else:
-                text_result = (None, None)
-        elif len(batch.results) == 1 and batch.results[0].state == "success":
-            response_reason = "invalid_result: the text response is missing"
-            text_result = (None, None)
+    if kind.text_response and outcome is not None and outcome.state == "success" and outcome.attempts:
+        attempt = outcome.attempts[-1]
+        payload: object = attempt.payload
+        if isinstance(payload, dict):
+            text = json.dumps(payload, ensure_ascii=False)
+            items.append(_correction_item("(root)", "structured_payload", payload, text, "runner payload"))
         else:
-            text_result = (None, None)
-    reasons, format_reason, result = assess(
-        batch, spec_path, request.revision, expected, kind, text_result=text_result, text_candidate=text_candidate
-    )
+            text = payload if isinstance(payload, str) else None
+        if text is None:
+            message = "the text response is missing"
+            format_reasons = [f"invalid_result: {message}"]
+            errors = [_format_error("invalid_result", "response", message)]
+        else:
+            response, response_reason, _leftover = save_response(review_dir, text)
+            if response_reason == "response_too_large":
+                assert response is not None
+                format_reasons = [response_reason]
+                errors = [
+                    _format_error(
+                        response_reason,
+                        "response",
+                        "the response exceeds the byte limit",
+                        expected=RESPONSE_LIMIT,
+                        actual=response["bytes"],
+                    )
+                ]
+                response_reason = None
+            elif response is not None:
+                response["agent_id"] = attempt.agent_id
+                intake = correct(text, kind, expected)
+                items.extend(intake.corrections)
+                format_reasons = _format_reasons(intake)
+                errors = intake.errors
+    other_reasons, result = assess(batch, spec_path, request.revision, expected, kind, intake=intake)
     if response_reason is not None:
-        reasons.insert(0, response_reason)
-    if format_reason is not None:
-        reasons.insert(0, format_reason)
+        other_reasons.insert(0, response_reason)
+    attempts = [attempt for item in batch.results for attempt in item.attempts]
+    # 採用できる結果には影響させず、復旧に回す前に fallback の前の試行も確かめる。
+    if format_reasons or other_reasons == [SPEC_CHANGED]:
+        if any(attempt.sensitive_paths for attempt in attempts):
+            other_reasons.append("sensitive_paths: attempts have outputs that may contain sensitive data")
+        denied = sorted({name for attempt in attempts for name in attempt.denied_tools})
+        if denied:
+            other_reasons.append(f"denied_tools: {', '.join(denied)}")
+        other_reasons.extend(
+            f"awaiting: {attempt.agent_id}: {attempt.state}"
+            for attempt in attempts
+            if attempt.state in _AWAITING_STATES
+        )
     recovery: str | None = None
-    if kind.text_response and format_reason is not None and len(reasons) == 1:
-        recovery = "repairable" if format_reason == "unreadable_response" else "retryable"
-    elif reasons == [SPEC_CHANGED] and not _rerequest_used(review_dir):
+    if format_reasons and not other_reasons:
+        recovery = "retryable"
+    elif other_reasons == [SPEC_CHANGED] and not _rerequest_used(review_dir):
         recovery = "rerequestable"
+    reasons = format_reasons + other_reasons
     state = "failed" if reasons else "completed"
+    format_fields: dict[str, object] = {}
+    correction = None
+    if format_reasons:
+        format_fields = {
+            "format": {
+                "content_complete": intake is not None and intake.content_complete,
+                "bound": intake is not None and intake.bound,
+            },
+            "rejection": _format_rejection(
+                {"review_dir": str(review_dir), "review_id": review_id, "spec_sha256": spec_sha256, "round": round_},
+                errors + [_format_error("review", "(root)", reason) for reason in other_reasons],
+                response,
+                recovery,
+                retry_of,
+            ),
+        }
+    elif not reasons and response is not None and items:
+        correction = _accepted_correction(response, items)
     diagnostic_items, diagnostic_error = (
         _diagnose(selected, batch, runner_dir) if _needs_diagnostics(state, batch) else ([], None)
     )
@@ -1007,8 +1327,6 @@ def start(
         for item in batch_data["results"]:
             for attempt in item["attempts"]:
                 attempt["payload"] = None
-    outcome = batch.results[0] if len(batch.results) == 1 else None
-    attempts = [attempt for item in batch.results for attempt in item.attempts]
     record = _record(
         "external",
         reasons=reasons,
@@ -1030,21 +1348,25 @@ def start(
         stop_unconfirmed=[attempt.agent_id for attempt in attempts if not attempt.stop_confirmed],
         outside_changes=batch.outside_changes,
         unprotected_changes=batch.unprotected_changes,
-        result=result.model_dump(mode="json") if result is not None else None,
+        result=result.model_dump(mode="json") if result is not None and not reasons else None,
         batch=batch_data,
         response=response,
         recovery=recovery,
+        correction=correction,
         diagnostics=diagnostic_items,
         diagnostic_error=diagnostic_error,
+        **format_fields,
     )
+    if recovery == "retryable" and retry_of is not None:
+        record["rejection"]["history"] = _retry_history(review_dir, retry_of, record)
     _write_new(review_dir / "review.json", record)
     return _summary(review_dir, record, kind)
 
 
 def _same_round_format_failure(
-    ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, revision: str
+    ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, request: ReviewRequest
 ) -> bool:
-    """最新のレビューから遡って同じ回・同じ担当・同じ依頼（Spec と HEAD）が続く間に形式だけの失敗があるか。
+    """同じ回・担当・Spec の内容・依頼（repository を含む）が続く間に形式だけの失敗があるか。
 
     あれば通常の review ではなく retry を使う（retry が形式以外で失敗しても同じ依頼が続く間は拒否する）。
     別の依頼を挟めばそこで遡るのを止め、それ以前の失敗は対象にしない。
@@ -1055,16 +1377,16 @@ def _same_round_format_failure(
         review_path = review_dir / "review.json"
         if not request_path.is_file() or not review_path.is_file():
             break
-        request: dict[str, Any] = _read(request_path)
-        if request.get("round") != round_ or request.get("assignment") != wanted:
+        try:
+            stored = _read_object(request_path)
+            stored_request = _stored_request(stored)
+        except ReviewInputError, OSError:
             break
-        if request.get("spec_sha256") != spec_sha256:
+        if stored.get("round") != round_ or stored.get("assignment") != wanted:
             break
-        stored = request.get("request")
-        if not isinstance(stored, dict):
+        if stored.get("spec_sha256") != spec_sha256:
             break
-        stored_request = cast(dict[str, Any], stored)
-        if stored_request.get("revision") != revision:
+        if stored_request.repository != request.repository or not _same_request_values(stored_request, request):
             break
         record: dict[str, Any] = _read(review_path)
         if record.get("state") == "failed" and record.get("recovery") in {"repairable", "retryable"}:
@@ -1117,7 +1439,7 @@ def _rerequest_pending(ledger: Path, round_: int, assignment: Assignment, reques
     )
 
 
-def _spec_composer(request: ReviewRequest) -> Callable[[str, int, str, str], str]:
+def _spec_composer(request: ReviewRequest) -> Composer:
     def compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
         ledger = ledger_dir(Path(request.spec_path))
         return compose_prompt(
@@ -1180,7 +1502,7 @@ def review(
             raise ReviewInputError("--assignment-change-reason is only for a re-review")
         if _rerequest_pending(ledger, round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
-        if _same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
+        if _same_round_format_failure(ledger, round_, assignment, current_sha256, request):
             raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
         return round_, change
 
@@ -1195,6 +1517,219 @@ def review(
     )
 
 
+def _object_or_empty(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def retry_mode(record: dict[str, Any], request: dict[str, Any], assignment: dict[str, Any]) -> RetryMode:
+    """同じ依頼・割り当てでの retry が前提。再レビューせずに出し直せるかを決める。"""
+    format_ = _object_or_empty(record.get("format"))
+    response = _object_or_empty(record.get("response"))
+    size = response.get("bytes")
+    agents = assignment.get("agents")
+    if (
+        format_.get("content_complete") is True
+        and format_.get("bound") is True
+        and type(size) is int
+        and 0 <= size <= RETRY_RESPONSE_LIMIT
+        and agents
+        and record.get("actual_agent") == agents[0]
+        and assignment.get("fallback") == []
+    ):
+        return "reformat"
+    return "review"
+
+
+def _recorded_format_errors(record: dict[str, Any]) -> list[dict[str, Any]]:
+    rejection = _object_or_empty(record.get("rejection"))
+    return rejection.get("errors") or [
+        _format_error("review", "response", reason) for reason in record.get("reasons", [])
+    ]
+
+
+def retry_section(
+    mode: RetryMode,
+    record: dict[str, Any],
+    response_text: str | None,
+    spec_sha256: str,
+    *,
+    intake: Correction | None = None,
+    counted: str = "findings",
+) -> str:
+    errors = _recorded_format_errors(record)
+    lines = [
+        "The previous response to this review could not be accepted.",
+        *(f"- {error['location']}: {error['message']}" for error in errors),
+        f"Use the new review_id above and the same spec_sha256 ({spec_sha256}).",
+    ]
+    if mode == "reformat":
+        lines.append(
+            "Do not redo the review. Return exactly one JSON object with the shape above, "
+            "keeping the same findings, wording, status and severity as in your previous response."
+        )
+        if counted == "concerns":
+            lines.append("Keep the same verdict, assessment, concerns, recommendations and questions_for_user.")
+    else:
+        lines.append(
+            "Review the Spec again and return one JSON object. Settle the missing or conflicting values yourself."
+        )
+    bound = _object_or_empty(record.get("format")).get("bound") is True
+    if intake is not None:
+        bound = intake.bound and (bound or record.get("format") is None)
+    if response_text is None:
+        lines.append("The previous response was not included because it was not saved or could not be verified.")
+    elif not bound:
+        lines.append("The previous response was not included because it could not be bound to the previous request.")
+    else:
+        if mode == "review" and intake is not None:
+            items = (intake.candidate or {}).get(counted)
+            conflicts = {error["location"] for error in intake.errors if error["check"] == "conflicting_key"}
+            ids: Counter[str] = Counter()
+            if isinstance(items, list):
+                for index, item in enumerate(cast(list[object], items)):
+                    if f"{counted}.{index}.id" in conflicts:
+                        continue
+                    id_ = _object_or_empty(item).get("id")
+                    if isinstance(id_, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", id_):
+                        ids[id_] += 1
+            unique_ids = [id_ for id_, count in ids.items() if count == 1]
+            if unique_ids:
+                lines.append(f"Readable {counted} IDs: {', '.join(unique_ids)}.")
+            missing = [str(error["location"]) for error in intake.errors if error["check"] == "missing"]
+            if missing:
+                lines.append(f"Missing fields: {', '.join(missing)}.")
+        data = response_text.encode("utf-8")
+        excerpt = data[:RETRY_RESPONSE_LIMIT].decode("utf-8", errors="ignore")
+        lines.extend(("--- BEGIN PREVIOUS RESPONSE ---", excerpt, "--- END PREVIOUS RESPONSE ---"))
+        omitted = len(data) - len(excerpt.encode("utf-8"))
+        if omitted:
+            lines.append(f"The previous response was truncated; {omitted} bytes were omitted.")
+    return "\n".join(lines)
+
+
+def _later_reviews(ledger: Path, review_dir: Path) -> list[Path]:
+    reviews = _reviews(ledger)
+    try:
+        original = [path.resolve() for path in reviews].index(review_dir.resolve())
+    except ValueError:
+        raise ReviewInputError("the review does not belong to this Spec ledger") from None
+    return reviews[original + 1 :]
+
+
+def _retry_blocked_by_later(later_reviews: list[Path], review_dir: Path) -> bool:
+    for later in later_reviews:
+        result = later / "review.json"
+        if result.is_symlink() or not result.is_file() or not stop_confirmed_later(later):
+            return True
+        if _request_of(later).get("retry_of") != review_dir.name:
+            return True
+    return False
+
+
+def _require_format_recovery_safe(review_dir: Path, record: dict[str, Any]) -> None:
+    if _stop_unresolved(review_dir, record):
+        raise ReviewInputError(STOP_UNRESOLVED)
+    # 古い記録では、機微な出力・ツールの拒否・認証や承認の待ちがあっても復旧できると記録される場合がある。
+    batch = _object_or_empty(record.get("batch"))
+    if record.get("stop_unconfirmed") or record.get("outside_changes") or batch.get("outside_changes"):
+        raise ReviewInputError("the previous attempts do not qualify for review recovery")
+    for result in batch.get("results", []):
+        for attempt in _object_or_empty(result).get("attempts", []):
+            saved = _object_or_empty(attempt)
+            if (
+                saved.get("stop_confirmed") is not True
+                or saved.get("sensitive_paths")
+                or saved.get("denied_tools")
+                or saved.get("state") in _AWAITING_STATES
+            ):
+                raise ReviewInputError("the previous attempts do not qualify for review recovery")
+
+
+def _retry_response(review_dir: Path, record: dict[str, Any]) -> str | None:
+    response = _object_or_empty(record.get("response"))
+    if not response.get("path") or not _real_directory(review_dir.parent):
+        return None
+    data = _read_regular(review_dir / "response.txt", RESPONSE_LIMIT)
+    if data is not None and len(data) == response.get("bytes") and _sha256(data) == response.get("sha256"):
+        with suppress(UnicodeDecodeError):
+            return data.decode("utf-8")
+    return None
+
+
+def retry_review(
+    kind: Kind,
+    config: Config,
+    review_dir: Path,
+    runner_dir: Path,
+    *,
+    compose: Callable[[ReviewRequest], Composer],
+    admit_extra: Callable[[Path], None] | None = None,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    """形式だけの失敗を、同じ依頼・同じ担当で 1 回だけ再試行する。"""
+    try:
+        stored = _request_of(review_dir)
+        if stored.get("mode") != "external":
+            raise ReviewInputError("retry is only for external reviews")
+        request = _stored_request(stored)
+        ledger = ledger_dir(Path(request.spec_path), kind)
+        if _retry_blocked_by_later(_later_reviews(ledger, review_dir), review_dir):
+            raise ReviewInputError("a later review of this Spec exists")
+        if stored.get("retry_of") is not None:
+            raise ReviewInputError("a retry cannot be retried")
+        record = _result_record(review_dir)
+        if record.get("state") != "failed" or record.get("recovery") not in {"repairable", "retryable"}:
+            raise ReviewInputError("this review cannot be retried")
+        _require_format_recovery_safe(review_dir, record)
+        repair_path = review_dir / "repair.json"
+        if repair_path.exists() or repair_path.is_symlink():
+            raise ReviewInputError("this review already has a repaired candidate")
+
+        expected = _expected(stored)
+        selected = assignment_of(config, kind).model_dump(mode="json")
+        mode = retry_mode(record, stored, selected)
+        response_text = _retry_response(review_dir, record)
+        intake = correct(response_text, kind, expected) if response_text is not None else None
+        if intake is None or not intake.bound or not intake.content_complete:
+            mode = "review"
+        round_ = stored.get("round")
+        if type(round_) is not int or round_ < 1:
+            raise ReviewInputError("the review has no valid round")
+        base = compose(request)
+
+        def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
+            if _sha256(_read_spec(spec_path)) != expected[1]:
+                raise ReviewInputError("the Spec changed after the review")
+            _check_repository(Path(request.repository), request.revision)
+            if stored.get("assignment") != assignment.model_dump(mode="json"):
+                raise ReviewInputError("a retry must use the same assignment as the failed review")
+            if admit_extra is not None:
+                admit_extra(spec_path)
+            return round_, None
+
+        def retry_compose(review_id: str, round_: int, spec_text: str, spec_sha256: str) -> str:
+            # start が先に読んだ写しも照合する。admit との間で別の版を読んでいたら起動しない。
+            if spec_sha256 != expected[1]:
+                raise ReviewInputError("the Spec changed after the review")
+            section = retry_section(mode, record, response_text, spec_sha256, intake=intake, counted=kind.counted)
+            return base(review_id, round_, spec_text, spec_sha256) + "\n\n" + section + "\n"
+
+        return start(
+            kind,
+            config,
+            request,
+            runner_dir,
+            admit=admit,
+            compose=retry_compose,
+            retry_of=review_dir.name,
+            retry_mode=mode,
+            assignment_change=stored.get("assignment_change"),
+            adapter_loader=adapter_loader,
+        )
+    except ReviewInputError as error:
+        raise _operation_rejection(kind, review_dir, "retry", error) from None
+
+
 def retry(
     config: Config,
     review_dir: Path,
@@ -1202,59 +1737,8 @@ def retry(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    """形式だけの失敗を、同じ依頼・同じ担当で 1 回だけ再試行する。"""
-    stored = _request_of(review_dir)
-    if stored.get("mode") != "external":
-        raise ReviewInputError("retry is only for external reviews")
-    try:
-        request = ReviewRequest.model_validate(stored["request"])
-    except KeyError, ValidationError:
-        raise ReviewInputError("the review request is not readable") from None
-    ledger = ledger_dir(Path(request.spec_path))
-    reviews = _reviews(ledger)
-    try:
-        original = [path.resolve() for path in reviews].index(review_dir.resolve())
-    except ValueError:
-        raise ReviewInputError("a later review of this Spec exists") from None
-    for later in reviews[original + 1 :]:
-        later_result = later / "review.json"
-        if (
-            later_result.is_symlink()
-            or not later_result.is_file()
-            or not stop_confirmed_later(later)
-            or _request_of(later).get("retry_of") != review_dir.name
-        ):
-            raise ReviewInputError("a later review of this Spec exists")
-    if stored.get("retry_of") is not None:
-        raise ReviewInputError("a retry cannot be retried")
-    review_path = review_dir / "review.json"
-    if review_path.is_symlink() or not review_path.is_file():
-        raise ReviewInputError("the review has no result")
-    record: dict[str, Any] = _read(review_path)
-    if record.get("state") != "failed" or record.get("recovery") not in {"repairable", "retryable"}:
-        raise ReviewInputError("this review cannot be retried")
-    repair_path = review_dir / "repair.json"
-    if repair_path.exists() or repair_path.is_symlink():
-        raise ReviewInputError("this review already has a repaired candidate")
-
-    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
-        if _sha256(_read_spec(spec_path)) != stored["spec_sha256"]:
-            raise ReviewInputError("the Spec changed after the review")
-        _check_repository(Path(request.repository), request.revision)
-        if stored.get("assignment") != assignment.model_dump(mode="json"):
-            raise ReviewInputError("a retry must use the same assignment as the failed review")
-        return int(stored["round"]), None
-
-    return start(
-        SPEC_REVIEW,
-        config,
-        request,
-        runner_dir,
-        admit=admit,
-        compose=_spec_composer(request),
-        retry_of=review_dir.name,
-        assignment_change=stored.get("assignment_change"),
-        adapter_loader=adapter_loader,
+    return retry_review(
+        SPEC_REVIEW, config, review_dir, runner_dir, compose=_spec_composer, adapter_loader=adapter_loader
     )
 
 
@@ -1287,6 +1771,7 @@ def rerequest_review(
     record: dict[str, Any] = _read(review_path)
     if record.get("state") != "failed" or record.get("recovery") != "rerequestable":
         raise ReviewInputError("this review cannot be rerequested")
+    _require_format_recovery_safe(review_dir, record)
     if _rerequest_used(review_dir):
         raise ReviewInputError("rerequest has already been used")
     if not _same_request_values(request, stored_request):
@@ -1362,6 +1847,7 @@ def _record(
         "batch": None,
         "response": None,
         "recovery": None,
+        "correction": None,
         "diagnostics": [],
         "diagnostic_error": None,
     }
@@ -1427,15 +1913,12 @@ def assess(
     expected: tuple[str, str],
     kind: Kind = SPEC_REVIEW,
     *,
-    text_result: tuple[Any | None, str | None] | None = None,
-    text_candidate: dict[str, object] | None = None,
-) -> tuple[list[str], str | None, Any | None]:
+    intake: Correction | None = None,
+) -> tuple[list[str], Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
-    text_result は text 経路で保存・抽出した結果（ReviewResult か None）と形式の失敗理由。None なら
-    json 経路として payload を検証する。text_candidate は形式の検証に失敗したときに読めた object で、
-    形式以外の不一致・未完了を失わないために使う。形式の失敗理由は、形式以外の理由が無いときだけ
-    recovery に使う。
+    intake は text 経路の形式検査の結果。形式を検査できなかった場合にも、runner と worktree は検査する。
+    候補に未完了の報告があれば、形式の不備があっても形式だけの失敗として扱わない。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -1447,22 +1930,16 @@ def assess(
     if unstopped:
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
     result: Any = None
-    format_reason: str | None = None
-    if text_result is not None:
-        result, format_reason = text_result
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")
     elif batch.results[0].state != "success" or not batch.results[0].attempts:
         outcome = batch.results[0]
         reasons.append(f"runner: {outcome.state}{'; fallback exhausted' if outcome.fallback_exhausted else ''}")
-    elif text_result is not None:
-        if result is not None:
-            if (result.review_id, result.spec_sha256) != expected:
-                reasons.append("the result does not match the review request")
-            if result.status != "completed":
-                reasons.append("incomplete: the reviewer could not finish")
-        elif text_candidate is not None:
-            reasons.extend(_reported_failures(text_candidate, expected))
+    elif kind.text_response:
+        if intake is not None:
+            result = intake.result
+            if intake.candidate is not None:
+                reasons.extend(_reported_failures(intake.candidate))
     else:
         # runner の payload_check で検査済み。記録の取り違えへの防御として、戻った後にもう一度確かめる
         try:
@@ -1471,7 +1948,7 @@ def assess(
             reasons.append(f"invalid_result: {_fields(error)}")
         else:
             if (result.review_id, result.spec_sha256) != expected:
-                reasons.append("the result does not match the review request")
+                reasons.append(REQUEST_MISMATCH)
             if result.status != "completed":
                 reasons.append("incomplete: the reviewer could not finish")
     try:
@@ -1499,7 +1976,7 @@ def assess(
             continue
         if moved or changed:
             reasons.append(f"{attempt.agent_id} changed its worktree although the role does not write")
-    return reasons, format_reason, result
+    return reasons, result
 
 
 def _fields(error: ValidationError) -> str:
@@ -1511,59 +1988,99 @@ def _fields(error: ValidationError) -> str:
     return ", ".join(sorted(locations))
 
 
-def _reported_failures(candidate: dict[str, object], expected: tuple[str, str]) -> list[str]:
-    """形式の誤りと併存していても読める、依頼との不一致と未完了を返す。
-
-    値が文字列でない・欠けている項目は、形式の誤りとして扱う。
-    """
-    reasons: list[str] = []
-    review_id = candidate.get("review_id")
-    spec_sha256 = candidate.get("spec_sha256")
-    if (isinstance(review_id, str) and review_id != expected[0]) or (
-        isinstance(spec_sha256, str) and spec_sha256 != expected[1]
-    ):
-        reasons.append("the result does not match the review request")
-    status = candidate.get("status")
-    if isinstance(status, str) and status != "completed":
-        reasons.append("incomplete: the reviewer could not finish")
-    return reasons
+def _reported_failures(candidate: dict[str, object]) -> list[str]:
+    """形式の不備と併存していても、明示された未完了は担当の失敗として扱う。"""
+    return ["incomplete: the reviewer could not finish"] if candidate.get("status") == "incomplete" else []
 
 
 def _request_of(review_dir: Path) -> dict[str, Any]:
     path = review_dir / "request.json"
     if review_dir.is_symlink() or path.is_symlink() or not path.is_file():
         raise ReviewInputError("review directory must be a real directory with request.json written by review")
-    record: dict[str, Any] = _read(path)
-    return record
+    return _read_object(path)
+
+
+def _read_object(path: Path) -> dict[str, Any]:
+    record: object = _read(path)
+    if not isinstance(record, dict):
+        raise ReviewInputError(f"{path.name} must be a JSON object")
+    return cast(dict[str, Any], record)
+
+
+def _stored_request(stored: dict[str, Any]) -> ReviewRequest:
+    try:
+        return ReviewRequest.model_validate(stored.get("request"))
+    except ValidationError:
+        raise ReviewInputError("the review request is not readable") from None
+
+
+def _expected(stored: dict[str, Any]) -> tuple[str, str]:
+    review_id, spec_sha256 = stored.get("review_id"), stored.get("spec_sha256")
+    if not isinstance(review_id, str) or not isinstance(spec_sha256, str):
+        raise ReviewInputError("the review request has no identity")
+    return review_id, spec_sha256
+
+
+def _result_record(review_dir: Path) -> dict[str, Any]:
+    path = review_dir / "review.json"
+    if review_dir.is_symlink() or path.is_symlink() or not path.is_file():
+        raise ReviewInputError("the review has no result")
+    return _read_object(path)
+
+
+class _CandidateError(ReviewInputError):
+    def __init__(self, reason: str, errors: list[dict[str, object]]) -> None:
+        super().__init__(reason)
+        self.errors = errors
 
 
 def _verified_candidate(
     candidate_bytes: bytes, request: dict[str, Any], response_text: str
-) -> tuple[ReviewResult, list[str]]:
-    """候補が依頼に合う完成した結果で、原文の正規形と値が一致することを確かめる。"""
+) -> tuple[ReviewResult, Correction]:
+    """候補が依頼に合う完成した結果で、原文の補正結果と値が一致することを確かめる。"""
     try:
         candidate_value = json.loads(candidate_bytes, object_pairs_hook=_unique_pairs)
     except _DuplicateKey:
-        raise ReviewInputError("the candidate has duplicate keys") from None
-    except json.JSONDecodeError, UnicodeDecodeError:
-        raise ReviewInputError("invalid candidate") from None
+        reason = "the candidate has duplicate keys"
+        raise _CandidateError(reason, [_format_error("duplicate_key", "candidate", reason)]) from None
+    except ValueError, RecursionError:
+        reason = "invalid candidate"
+        raise _CandidateError(reason, [_format_error("invalid_json", "candidate", reason)]) from None
+    expected = _expected(request)
+    errors: list[dict[str, object]] = []
+    reason = "invalid candidate"
     try:
         result = ReviewResult.model_validate(candidate_value)
     except ValidationError as error:
-        raise ReviewInputError(f"invalid candidate: {_fields(error)}") from None
-    if result.review_id != request["review_id"] or result.spec_sha256 != request["spec_sha256"]:
-        raise ReviewInputError("the candidate does not match the review request")
-    if result.status != "completed":
-        raise ReviewInputError("the candidate is not a completed review")
-    normalized = normalize(response_text)
-    if normalized is None:
-        raise ReviewInputError("the saved response is not one JSON object")
-    source, normalization = normalized
-    if not normalization:
-        raise ReviewInputError("the candidate does not change the format")
-    if candidate_value != source:
-        raise ReviewInputError("the candidate changes the review")
-    return result, normalization
+        result = None
+        reason = f"invalid candidate: {_fields(error)}"
+        for detail in error.errors(include_url=False, include_input=False):
+            location = ".".join(str(part) for part in detail["loc"]) or "(root)"
+            errors.append(_format_error(detail["type"], location, detail["msg"]))
+    if isinstance(candidate_value, dict):
+        candidate = cast(dict[str, object], candidate_value)
+        for field, value in zip(("review_id", "spec_sha256"), expected, strict=True):
+            if candidate.get(field) != value:
+                errors.append(_format_error("request_match", f"candidate.{field}", REQUEST_MISMATCH))
+        if candidate.get("status") == "incomplete":
+            errors.append(_format_error("completed", "candidate.status", "the candidate is not a completed review"))
+    intake = correct(response_text, SPEC_REVIEW, expected)
+    if intake.result is None:
+        errors.extend(intake.errors)
+    elif intake.result.status != "completed":
+        errors.append(_format_error("completed", "response.status", "the saved response is not a completed review"))
+    elif not intake.corrections:
+        errors.append(_format_error("correction", "response", "the candidate does not change the format"))
+    elif result is not None and candidate_value != intake.candidate:
+        errors.append(_format_error("correction_match", "candidate", "the candidate changes the review"))
+    if errors:
+        raise _CandidateError(reason if result is None else str(errors[0]["message"]), errors)
+    assert result is not None and result.status == "completed"
+    return result, intake
+
+
+def _normalization(intake: Correction) -> list[object]:
+    return [item["kind"] for item in intake.corrections]
 
 
 def _read_repair(path: Path) -> Any:
@@ -1622,8 +2139,8 @@ def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
         response_text = response_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise ReviewInputError("the saved response is not UTF-8") from None
-    result, normalization = _verified_candidate(candidate_bytes, request, response_text)
-    if normalization != repair_record.get("normalization"):
+    result, intake = _verified_candidate(candidate_bytes, request, response_text)
+    if _normalization(intake) != repair_record.get("normalization"):
         raise ReviewInputError("the repair record does not match the saved response")
     # Spec の版と HEAD は repair の時点でだけ照合する。decide は採用分を Spec に反映した後に呼ばれ、
     # 再レビューの next_round・_previous は反映後の Spec を読むので、ここで照合すると repair 済みの結果を使えない。
@@ -1667,17 +2184,22 @@ def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dic
 
 def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any]:
     """形式だけを整えた候補を検証して記録する。review.json は書き換えない。"""
+    try:
+        return _repair(review_dir, candidate_path, reason)
+    except ReviewInputError as error:
+        raise _operation_rejection(SPEC_REVIEW, review_dir, "repair", error, candidate_path=candidate_path) from None
+
+
+def _repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any]:
     request = _request_of(review_dir)
     if request.get("mode") != "external":
         raise ReviewInputError("repair is only for external reviews")
     if not reason.strip() or any(character in reason for character in "\r\n\x00"):
         raise ReviewInputError("reason must be one nonblank line")
-    review_path = review_dir / "review.json"
-    if review_path.is_symlink() or not review_path.is_file():
-        raise ReviewInputError("the review has no result")
-    record: dict[str, Any] = _read(review_path)
-    if record["state"] != "failed" or record.get("recovery") != "repairable":
+    record = _result_record(review_dir)
+    if record.get("state") != "failed" or record.get("recovery") != "repairable":
         raise ReviewInputError("this review cannot be repaired")
+    _require_format_recovery_safe(review_dir, record)
     repair_path = review_dir / "repair.json"
     candidate_target = review_dir / "candidate.json"
     broken_repair = False
@@ -1689,8 +2211,9 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
         broken_repair = True
     else:
         raise ReviewInputError("this review already has a repaired candidate")
-    reviews = _reviews(ledger_dir(Path(request["request"]["spec_path"])))
-    if not reviews or review_dir.resolve() != reviews[-1].resolve():
+    saved_request = _stored_request(request)
+    spec_path = Path(saved_request.spec_path)
+    if _later_reviews(ledger_dir(spec_path), review_dir):
         raise ReviewInputError("a later review of this Spec exists")
     response_record = record.get("response")
     if not isinstance(response_record, dict):
@@ -1706,10 +2229,10 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
         response_text = response_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise ReviewInputError("the saved response is not UTF-8") from None
-    result, normalization = _verified_candidate(candidate_bytes, request, response_text)
-    if _sha256(_read_spec(Path(request["request"]["spec_path"]))) != request["spec_sha256"]:
+    result, intake = _verified_candidate(candidate_bytes, request, response_text)
+    if _sha256(_read_spec(spec_path)) != _expected(request)[1]:
         raise ReviewInputError("the Spec changed after the review")
-    _check_repository(Path(request["request"]["repository"]), request["request"]["revision"])
+    _check_repository(Path(saved_request.repository), saved_request.revision)
     reused_candidate = replace_candidate = False
     try:
         candidate_mode = candidate_target.lstat().st_mode
@@ -1734,7 +2257,10 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
         {
             "reason": reason,
             "by": "controller",
-            "normalization": normalization,
+            "normalization": _normalization(intake),
+            "correction": _accepted_correction(
+                {"path": str(review_dir / "response.txt"), "sha256": _sha256(response_bytes)}, intake.corrections
+            ),
             "response_sha256": _sha256(response_bytes),
             "candidate_sha256": _sha256(candidate_bytes),
             "replaced": replaced,
@@ -1750,6 +2276,125 @@ def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any
         repaired=True,
         result_path=candidate_target,
     )
+
+
+def _retry_history(review_dir: Path, retry_of: str, record: dict[str, Any]) -> list[dict[str, object]]:
+    history: list[dict[str, object]] = []
+    if REVIEW_DIR.fullmatch(retry_of) is not None:
+        parent = review_dir.parent / retry_of
+        with suppress(ReviewInputError, OSError):
+            stored = _request_of(parent)
+            before = _result_record(parent)
+            history.append(_history_item(before, "rerequest" if stored.get("rerequest_of") else "review"))
+    history.append(_history_item(record, "retry"))
+    return history
+
+
+def _history_item(record: dict[str, Any], means: str) -> dict[str, object]:
+    return {
+        "signature": "; ".join(record.get("reasons", [])),
+        "means": means,
+        "result": record.get("state"),
+        "at": record.get("finished_at"),
+    }
+
+
+def _operation_options(
+    kind: Kind,
+    review_dir: Path,
+    stored: dict[str, Any],
+    record: dict[str, Any],
+) -> list[dict[str, str]]:
+    request = _stored_request(stored)
+    spec_path = Path(request.spec_path)
+    spec_sha256 = _expected(stored)[1]
+    ledger = ledger_dir(spec_path, kind)
+    later = _later_reviews(ledger, review_dir)
+    if stored.get("mode") != "external" or record.get("state") != "failed":
+        return []
+    _require_format_recovery_safe(review_dir, record)
+    repair_path = review_dir / "repair.json"
+    broken_repair = False
+    if repair_path.exists() or repair_path.is_symlink():
+        if kind != SPEC_REVIEW or later:
+            return []
+        try:
+            _read_repair(repair_path)
+        except _UnreadableJSON:
+            broken_repair = True
+        else:
+            if effective(review_dir)[0] == "completed":
+                decision_target(review_dir)
+                return [{"operation": "decide", "when": "補正済みの結果が有効", "effect": "採否を記録する"}]
+            return []
+    if kind.suffix == DESIGN_REVIEW_SUFFIX and ledger_dir(spec_path).exists():
+        return []
+    recovery = record.get("recovery")
+    current_sha256 = _sha256(_read_spec(spec_path))
+    current_head: str = implement.head(Path(request.repository))
+    if recovery == "rerequestable" and current_head == request.revision:
+        if not later and not _rerequest_used(review_dir):
+            return [_rerequest_option()]
+        return []
+    if recovery not in {"repairable", "retryable"} and not (
+        recovery == "rerequestable" and record.get("rejection") is not None
+    ):
+        return []
+    if current_sha256 != spec_sha256 or current_head != request.revision:
+        if later or broken_repair:
+            return []
+        return [{"operation": "review", "when": "変更後の Spec と HEAD で依頼を作る", "effect": "新しくレビューする"}]
+    options: list[dict[str, str]] = []
+    if kind == SPEC_REVIEW and recovery == "repairable" and not later:
+        options.append(
+            {"operation": "repair", "when": "候補が原文の補正結果と一致する", "effect": "補正済みの候補を記録する"}
+        )
+    if not broken_repair and stored.get("retry_of") is None and not _retry_blocked_by_later(later, review_dir):
+        options.append(
+            {
+                "operation": "retry",
+                "when": "元の割り当てと新しい runner 出力先を使う",
+                "effect": "同じ担当に再依頼する",
+            }
+        )
+    return options
+
+
+def _operation_rejection(
+    kind: Kind,
+    review_dir: Path,
+    operation: str,
+    error: Exception,
+    *,
+    candidate_path: Path | None = None,
+) -> ReviewRejected:
+    reason = failure_reason(error)
+    target: dict[str, object] = {"review_dir": str(review_dir), "review_id": None, "round": None}
+    errors = error.errors if isinstance(error, _CandidateError) else [_format_error(operation, "(root)", reason)]
+    preserved: list[dict[str, object]] = []
+    next_operations: list[dict[str, str]] = []
+    rejection: dict[str, Any] = {
+        "scope": "operation",
+        "target": target,
+        "errors": errors,
+        "preserved": preserved,
+        "next_operations": next_operations,
+    }
+    if candidate_path is not None and (data := _read_regular(candidate_path, RESPONSE_LIMIT)) is not None:
+        preserved.append({"kind": "candidate", "path": str(candidate_path), "sha256": _sha256(data)})
+    # 記録の読み取りに失敗しても、元の拒否の理由は隠さない。
+    with suppress(ReviewInputError, OSError, subprocess.SubprocessError):
+        stored = _request_of(review_dir)
+        target.update(review_id=stored.get("review_id"), round=stored.get("round"))
+        record = _result_record(review_dir)
+        response = _object_or_empty(record.get("response"))
+        if response.get("path") is not None:
+            preserved.append({"kind": "response", "path": response["path"], "sha256": response.get("sha256")})
+        retry_of = stored.get("retry_of")
+        if isinstance(retry_of, str):
+            rejection["history"] = _retry_history(review_dir, retry_of, record)
+        next_operations.extend(_operation_options(kind, review_dir, stored, record))
+    return ReviewRejected(reason, rejection)
 
 
 def decision_target(review_dir: Path) -> Path:
@@ -2418,12 +3063,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             code = 1 if payload["retained"] else 0
         else:
             raise AssertionError(args.command)
+    except ReviewRejected as error:
+        return _error(str(error), rejection=error.rejection)
     except CheckoutAuditError as error:
-        return _error(
-            "checkout_audit: registered checkouts cannot be audited before launch",
-            checkout_audit=[finding.model_dump(mode="json") for finding in error.findings],
-        )
+        reason = "checkout_audit: registered checkouts cannot be audited before launch"
+        extra: dict[str, object] = {"checkout_audit": [finding.model_dump(mode="json") for finding in error.findings]}
+        if args.command == "retry":
+            extra["rejection"] = _operation_rejection(
+                SPEC_REVIEW, args.review_dir.absolute(), "retry", ReviewInputError(reason)
+            ).rejection
+        return _error(reason, **extra)
     except (ConfigError, ReviewInputError, RunnerError, OSError, subprocess.SubprocessError) as error:
+        if args.command in {"repair", "retry"}:
+            candidate = args.candidate.absolute() if args.command == "repair" else None
+            rejected = _operation_rejection(
+                SPEC_REVIEW, args.review_dir.absolute(), args.command, error, candidate_path=candidate
+            )
+            return _error(str(rejected), rejection=rejected.rejection)
         return _error(failure_reason(error))
     print(json.dumps(payload, ensure_ascii=False))
     return code
