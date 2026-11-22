@@ -360,21 +360,28 @@ def _reconcile_post(
     except (CommentError, OSError) as error:
         raise CommentError(failure_message or str(error), kind="post_unknown", cause="read_failed") from error
     matches = _find_posted(comments, body, model_name, record)
-    if not matches:
-        raise CommentError(
-            failure_message or "matching posted comment was not found", kind="post_unknown", cause="not_found"
-        )
     if len(matches) > 1:
         ids = ", ".join(str(comment_id) for comment_id in matches)
         raise CommentError(
             f"multiple comments match the submitted body: {ids}", kind="post_unknown", cause="duplicate"
         )
-    comment_id = matches[0]
+    comment_id = matches[0] if matches else None
     try:
-        if _comment_target(comments, model_name, record) != comment_id:
-            raise CommentError("matching comment is not the current update target")
+        target = _comment_target(comments, model_name, record)
     except CommentError as error:
-        raise CommentError(f"comment {comment_id}: {error}", kind="post_unknown", cause="duplicate") from error
+        prefix = "" if comment_id is None else f"comment {comment_id}: "
+        raise CommentError(f"{prefix}{error}", kind="post_unknown", cause="duplicate") from error
+    if target != comment_id:
+        detail = (
+            f"comment {target}: update target has a different body"
+            if comment_id is None
+            else f"comment {comment_id}: matching comment is not the current update target"
+        )
+        raise CommentError(detail, kind="post_unknown", cause="duplicate")
+    if comment_id is None:
+        raise CommentError(
+            failure_message or "matching posted comment was not found", kind="post_unknown", cause="not_found"
+        )
     return _reconciled_result("created", repo, pr, comment_id)
 
 

@@ -462,8 +462,8 @@ def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
 
 def _request_merge(
     repo: str, pr: int, head: str, *, runner: Any, read_view: Callable[[], dict[str, object]], recovery: _Recovery
-) -> tuple[dict[str, object], bool]:
-    """マージ済みの PR と、間をおいた読み直しで復帰したかを返す。"""
+) -> dict[str, object]:
+    """マージ済みと確認した PR を返す。間をおいて復帰した場合は履歴に残す。"""
     detail: str | None = None
     delays = (0, 5, 10)
     try:
@@ -483,10 +483,9 @@ def _request_merge(
                 detail = str(error)
         else:
             if _merged_at_head(view, head):
-                reconciled = delay > 0
-                if reconciled:
+                if delay:
                     recovery.note("reconcile:merge", "reconcile", resolved=True)
-                return view, reconciled
+                return view
     recovery.note("reconcile:merge", "reconcile", resolved=False)
     raise Stop("external: マージの要求の後にマージ済みを確認できない", blocked_by="merge_unconfirmed", detail=detail)
 
@@ -737,6 +736,7 @@ def _finalize(
         step = "round history"
         comments = poster.list_comments(repo, pr, active)
         existing = round_target(checked, comments)
+        posted_comment_id: int | None = None
         if view["state"] == "MERGED":
             # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
             if posted_record(comments, existing) != checked:
@@ -744,30 +744,23 @@ def _finalize(
             result["comment"] = {"comment_id": existing}
         else:
             step = "status posting"
-            result["comment"] = poster.upsert(
-                pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked
-            )
+            comment = poster.upsert(pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked)
+            result["comment"] = comment
+            posted_comment_id = cast(int, comment["comment_id"])
             step = "pre-merge HEAD/CI"
             before = recovery.wait["checks"]
             view = _await_ready(read_view, head=head, repo=repo, registry=registry, recovery=recovery)
             merged = view["state"] == "MERGED"
-            if result["comment"].get("reconciled") or recovery.wait["checks"] > before:
-                step = "posted round history"
-                comments = poster.list_comments(repo, pr, active)
-                _check_waited_record(checked, comments, result["comment"]["comment_id"])
             if not merged:
+                if comment.get("reconciled") or recovery.wait["checks"] > before:
+                    step = "posted round history"
+                    comments = poster.list_comments(repo, pr, active)
+                    _check_waited_record(checked, comments, posted_comment_id)
                 step = "pre-merge closing issues"
                 closing_issues(view, repo)
                 step = "merge"
                 result["merge_requested"] = True
-                view, merge_reconciled = _request_merge(
-                    repo, pr, head, runner=active, read_view=read_view, recovery=recovery
-                )
-                merged = True
-                if merge_reconciled:
-                    step = "post-merge round history"
-                    comments = poster.list_comments(repo, pr, active)
-                    _check_waited_record(checked, comments, result["comment"]["comment_id"])
+                view = _request_merge(repo, pr, head, runner=active, read_view=read_view, recovery=recovery)
         step = "post-merge confirmation"
         if not result.get("merge_requested"):
             view = read_view()
@@ -775,6 +768,11 @@ def _finalize(
                 raise Stop("external: マージ済み状態と検証済みHEADの一致を確認できない")
         merged = True
         result["merged"] = True
+        if posted_comment_id is not None:
+            step = "post-merge round history"
+            comments = poster.list_comments(repo, pr, active)
+            _check_waited_record(checked, comments, posted_comment_id)
+        step = "post-merge closing issues"
         for number in closing_issues(view, repo):
             step = f"Issue #{number} state"
             issue = view_issue(active, repo, number)

@@ -172,11 +172,11 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --result-file "$FINAL_RESULT" --wait-seconds 1800
 ```
 
-helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 → 全コメントの照合 → 既存投稿 helper → HEAD/draft/mergeable/CI 再確認 → 最新の PR 情報で関連 Issue の閉鎖指定を再検査 → match-head-commit 付きの通常の merge commit（`--merge`。squash/rebase は使わない）→ `MERGED`・`mergedAt`・同じ HEAD の確認（要求の失敗や直後の確認で決まらなければ、5 秒・10 秒おいて PR を最大 2 回読み直す。マージの要求は再送しない）→ マージ要求後の読み直しで復帰した場合は、コメント一覧を再取得して投稿したコメント ID・記録・履歴を照合 → 関連 Issue の閉鎖指定を再検査し、同 repo の Issue だけ close/読戻し（close の失敗後も 1 回読み戻し、`CLOSED` なら更新済み）。別 repo や URL と番号が不一致の閉鎖指定をマージ前に検出した場合は、投稿済みのコメントを保持してマージせずに止まる。CI 免除は `projects.toml` で `ci_required = false` の登録先だけ。admin/auto/delete-branch は使わない。既に同じ HEAD でマージ済みなら、自分の同サイクルのコメントの記録が渡した `no_fix_needed` 記録と一致するときだけ、投稿・マージを重ねず Issue 更新を復旧する。コメントが無い、または記録が食い違う（`stopped` に置き換えた等）場合は、`merged: true` と記録の不一致を報告して止まる。再実行しない。
+helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 → 全コメントの照合 → 既存投稿 helper → HEAD/draft/mergeable/CI 再確認 → 最新の PR 情報で関連 Issue の閉鎖指定を再検査 → match-head-commit 付きの通常の merge commit（`--merge`。squash/rebase は使わない）→ `MERGED`・`mergedAt`・同じ HEAD の確認（要求の失敗や直後の確認で決まらなければ、5 秒・10 秒おいて PR を最大 2 回読み直す。マージの要求は再送しない）→ この呼び出しで投稿・更新した場合は、コメント一覧を再取得して投稿したコメント ID・記録・履歴を照合 → 関連 Issue の閉鎖指定を再検査し、同 repo の Issue だけ close/読戻し（close の失敗後も 1 回読み戻し、`CLOSED` なら更新済み）。別 repo や URL と番号が不一致の閉鎖指定をマージ前に検出した場合は、投稿済みのコメントを保持してマージせずに止まる。CI 免除は `projects.toml` で `ci_required = false` の登録先だけ。admin/auto/delete-branch は使わない。既に同じ HEAD でマージ済みなら、自分の同サイクルのコメントの記録が渡した `no_fix_needed` 記録と一致するときだけ、投稿・マージを重ねず Issue 更新を復旧する。コメントが無い、または記録が食い違う（`stopped` に置き換えた等）場合は、`merged: true` と記録の不一致を報告して止まる。再実行しない。
 
 ### 待機と打ち切り
 
-`--wait-seconds` は 0 以上の整数で、既定の 0 は待たない。司令塔は 1800 を渡し、`monitoring-long-tasks` で監視する。待機するのは投稿の前とマージの直前で、`wait_for: mergeable`（GitHub がマージ可否を計算中）は 10 秒、`wait_for: ci`（CI が実行中・待機中）は 30 秒を間隔の目安とし、残り時間で切り詰める。待機中は同じ工程の PR 状態を照合し直し、投稿済みなら `comment` を保持する。投稿・更新の成否を照合して復帰した場合（`reconciled: true`）や投稿後に待機した場合は、マージへ進む前にコメント一覧を読み直し、最新の履歴が投稿時と同じコメント ID を指し、その記録が入力と一致することを確かめる。これらの場合には、投稿後の PR 状態の照合で `MERGED` を確認しても、Issue の更新に進む前に同じ検査を行う。待機中に HEAD が動くか `blocked_by` が付いたら待ち続けない。CI の状態は全項目を確認し、失敗 → 不明 → 未完了 → 成功なしの順で判定するので、失敗や不明が混ざっていれば CI 待ちには入らない。
+`--wait-seconds` は 0 以上の整数で、既定の 0 は待たない。司令塔は 1800 を渡し、`monitoring-long-tasks` で監視する。待機するのは投稿の前とマージの直前で、`wait_for: mergeable`（GitHub がマージ可否を計算中）は 10 秒、`wait_for: ci`（CI が実行中・待機中）は 30 秒を間隔の目安とし、残り時間で切り詰める。待機中は同じ工程の PR 状態を照合し直し、投稿済みなら `comment` を保持する。投稿・更新の成否を照合して復帰した場合（`reconciled: true`）や投稿後に待機した場合は、マージへ進む前にコメント一覧を読み直し、最新の履歴が投稿時と同じコメント ID を指し、その記録が入力と一致することを確かめる。この呼び出しで投稿・更新した場合は、待機や成否の照合の有無にかかわらず、マージ済みを確認した後、Issue の更新に進む前に同じ検査を行う。投稿直後に手動マージを確認した場合も含む。待機中に HEAD が動くか `blocked_by` が付いたら待ち続けない。CI の状態は全項目を確認し、失敗 → 不明 → 未完了 → 成功なしの順で判定するので、失敗や不明が混ざっていれば CI 待ちには入らない。
 
 `wait` は上限 `limit_seconds`、経過時間 `elapsed_seconds`、照合回数 `checks`（最初の照合と待機後の読み直し。工程間の通常の確認は足さない）、待った理由を順に並べた `history`、上限で打ち切ったかを示す `exhausted` を持つ。打ち切りでは `stopped` と最後の `wait_for`、投稿済みなら `comment` が残る。マージには進まず、実行予算が残り、`ci` なら `gh pr checks <PR> --repo <repo>` で実行中・待機中の検査が前回より減った場合、`mergeable` なら間をおいた場合だけ、同じ記録・本文・実証で 1 回再実行できる。投稿済みなら同じサイクルのコメントの更新になる。CI が進んでいない、または再試行できないときは最終停止の条件 1 で止まる。
 
@@ -191,7 +191,7 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 | `ci_failed` | CI に失敗した検査がある | この PR の変更に原因があれば `.agents/recoverable-failures.md` の (e) に従って直し、新しい commit をレビューに回す |
 | `ci_unknown` | CI 一覧が空、取得結果の形や状態が不明などで判定できない | `gh pr checks` で CI の登録と検査の形・結果を確かめ、報告して止まる。結果が無くても待たない |
 | `ci_no_success` | 失敗も未完了も無いが、成功が 1 件も無い（`NEUTRAL`・`SKIPPED` だけ） | `ci_unknown` と同じ |
-| `record_changed` | 投稿・更新の成否の照合、投稿後の待機、またはマージ要求後の PR の読み直しから復帰した後、次の書き込みの前の再照合で PR 上の記録や履歴に食い違いがあった | コメント ID と不一致を報告して止まる。マージ済みなら `merged: true` も保持する。再投稿・再マージ・Issue の更新は行わない |
+| `record_changed` | 投稿・更新した呼び出しで、Issue 更新前の再照合で PR 上の記録や履歴に食い違いがあった。投稿・更新の成否を照合して復帰した場合や投稿後に待機した場合は、マージ前の再照合でも同様に止まる | コメント ID と不一致を報告して止まる。マージ済みなら `merged: true` も保持する。再投稿・再マージ・Issue の更新は行わない |
 | `base_conflict` | `mergeable: CONFLICTING` で base と競合 | 同じ入力で再実行しない。ループに返して `pr-review-fix-loop/references/base-conflict.md` の手順へ進む。単独なら `stopped` とし、次の操作にその手順を示す |
 | `merge_unconfirmed` | マージを要求した後、同じ HEAD のマージを確認できない | 下の読み取り専用の照合に従う。マージを再送しない |
 
