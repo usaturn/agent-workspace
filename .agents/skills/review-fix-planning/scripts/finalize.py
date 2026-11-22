@@ -68,7 +68,7 @@ class Stop(Exception):
     """秘密を含まない、具体的な障害。
 
     wait_for は、待てば解消する状態（ci: 公開CIの実行中・待機中、mergeable: GitHubがマージ可否を計算中）。
-    司令塔が待ってから同じ記録で再実行する。
+    予算があれば同じ工程で待ち、打ち切ったときは司令塔が結果を見て再実行を判断する。
     blocked_by は、待っても解消しない停止の原因。
     detail は gh の失敗の内容など、原因を後から調べるための補足（結果の stop_detail）。
     errors は検査で見つかった問題、observed は検証済みの対象と食い違った PR の観測値。
@@ -156,7 +156,7 @@ _CI_NO_SUCCESS = "external: 公開PRのCIに成功した検査が無い"
 
 
 def _ci_item(check: Mapping[str, Any]) -> tuple[str, str, Any]:
-    """結果の区分・診断・観測値。未完了の CheckRun は結論が null になる。"""
+    """結果の区分・診断・観測値。未完了の CheckRun の結論は null または空文字列になりうる。"""
     kind = check.get("__typename")
     if kind == "CheckRun":
         status, conclusion = check.get("status"), check.get("conclusion")
@@ -165,7 +165,7 @@ def _ci_item(check: Mapping[str, Any]) -> tuple[str, str, Any]:
         if (
             status in PENDING_CHECK_STATUSES
             and "conclusion" in check
-            and (conclusion is None or conclusion in GREEN_CONCLUSIONS)
+            and (conclusion in (None, "") or conclusion in GREEN_CONCLUSIONS)
         ):
             return "pending", _CI_PENDING, status
         if status == "COMPLETED":
@@ -356,6 +356,139 @@ def view_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
     return issue
 
 
+class _WaitInfo(TypedDict):
+    limit_seconds: int
+    elapsed_seconds: float
+    checks: int
+    history: list[str]
+    exhausted: bool
+
+
+def _empty_wait(limit: int) -> _WaitInfo:
+    return {"limit_seconds": limit, "elapsed_seconds": 0.0, "checks": 0, "history": [], "exhausted": False}
+
+
+class _RecoveryEvent(TypedDict):
+    signature: str
+    means: str
+    result: str
+    at: float
+
+
+class _Recovery:
+    def __init__(
+        self,
+        limit: int,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        self.wait = _empty_wait(limit)
+        self.sleep = sleep
+        self.clock = clock
+        self.now = now
+        self.start = clock()
+        self.history: list[_RecoveryEvent] = []
+
+    def elapsed(self) -> float:
+        return self.clock() - self.start
+
+    def note(self, signature: str, means: str, *, resolved: bool) -> None:
+        self.history.append(
+            {"signature": signature, "means": means, "result": "resolved" if resolved else "stopped", "at": self.now()}
+        )
+
+
+def _await_ready(
+    read_view: Callable[[], dict[str, object]], *, head: str, repo: str, registry: Registry, recovery: _Recovery
+) -> dict[str, object]:
+    """投稿もマージも行わず、その工程の状態だけを照合し直す。"""
+    wait = recovery.wait
+    # 最初の観測と待機後の再照合を数える。工程間の通常の確認は再照合に含めない。
+    wait["checks"] = max(1, wait["checks"])
+    waiting_for: str | None = None
+    ready = False
+    try:
+        while True:
+            try:
+                view = read_view()
+                check_view(view, head, allow_merged=True)
+                if view["state"] != "MERGED":
+                    check_ci(view, repo, registry)
+            except Stop as error:
+                reason = error.wait_for
+                if reason is None or error.blocked_by is not None:
+                    raise
+                if waiting_for is not None and waiting_for != reason:
+                    # mergeable から CI へ進んだ場合だけ、前の検査が通ったと分かる。
+                    recovery.note(
+                        f"wait:{waiting_for}", "wait", resolved=waiting_for == "mergeable" and reason == "ci"
+                    )
+                    waiting_for = None
+                remaining = wait["limit_seconds"] - recovery.elapsed()
+                if remaining <= 0:
+                    wait["exhausted"] = wait["limit_seconds"] > 0
+                    raise
+                waiting_for = reason
+                wait["history"].append(reason)
+                recovery.sleep(min(10 if reason == "mergeable" else 30, remaining))
+                wait["checks"] += 1
+            else:
+                ready = True
+                return view
+    finally:
+        wait["elapsed_seconds"] = recovery.elapsed()
+        if waiting_for is not None:
+            recovery.note(f"wait:{waiting_for}", "wait", resolved=ready)
+
+
+def _check_waited_record(checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]], comment_id: int) -> None:
+    message = "external: 待機の間にPR上の記録が変わった"
+    try:
+        current = round_target(checked, comments)
+    except Stop as error:
+        raise Stop(
+            message, blocked_by="record_changed", detail=f"comment {comment_id}: {error}", errors=error.errors
+        ) from None
+    if current != comment_id:
+        raise Stop(message, blocked_by="record_changed", detail=f"comment ID: expected {comment_id}, found {current}")
+    if posted_record(comments, current) != checked:
+        raise Stop(message, blocked_by="record_changed", detail=f"comment {current}: 記録の内容が一致しない")
+
+
+def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
+    return view.get("state") == "MERGED" and bool(view.get("mergedAt")) and view.get("headRefOid") == head
+
+
+def _request_merge(
+    repo: str, pr: int, head: str, *, runner: Any, read_view: Callable[[], dict[str, object]], recovery: _Recovery
+) -> dict[str, object]:
+    detail: str | None = None
+    delays = (0, 5, 10)
+    try:
+        # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
+        poster.run_gh(["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=runner)
+    except (poster.CommentError, OSError, ValueError) as error:
+        detail = str(error)
+        delays = (5, 10)
+    # 要求が失敗してもマージ済みのことがある。以降は PR を読むだけで、要求を再送しない。
+    for delay in delays:
+        if delay:
+            recovery.sleep(delay)
+        try:
+            view = read_view()
+        except (poster.CommentError, OSError, ValueError) as error:
+            if detail is None:
+                detail = str(error)
+        else:
+            if _merged_at_head(view, head):
+                if delay:
+                    recovery.note("reconcile:merge", "reconcile", resolved=True)
+                return view
+    recovery.note("reconcile:merge", "reconcile", resolved=False)
+    raise Stop("external: マージの要求の後にマージ済みを確認できない", blocked_by="merge_unconfirmed", detail=detail)
+
+
 class _ErrorInfo(TypedDict, total=False):
     target: dict[str, Any]
     pr_target: dict[str, Any]
@@ -490,7 +623,9 @@ def _pr_target(record: Mapping[str, Any]) -> dict[str, Any]:
     return target
 
 
-def build_rejection(result: Mapping[str, Any], error_info: _ErrorInfo) -> dict[str, Any]:
+def build_rejection(
+    result: Mapping[str, Any], error_info: _ErrorInfo, *, history: Sequence[_RecoveryEvent] = ()
+) -> dict[str, Any]:
     target: dict[str, Any] = dict(error_info.get("target", {"kind": "pull_request"}))
     pr_target = error_info.get("pr_target", target)
     if "observed" in error_info:
@@ -524,7 +659,7 @@ def build_rejection(result: Mapping[str, Any], error_info: _ErrorInfo) -> dict[s
         "next_operations": [
             dict(zip(("operation", "when", "effect"), _NEXT_OPERATIONS[key], strict=True)) for key in keys
         ],
-        "history": [],
+        "history": list(history),
     }
     if kind is not None:
         rejection.update(kind=kind, cause=error_info.get("cause", prior.get("cause")))
@@ -538,13 +673,35 @@ def finalize(
     *,
     runner: Any = None,
     registry_path: Path | None = None,
+    wait_seconds: int = 0,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
     now: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
-    """最終化する。`now` は復旧履歴の時刻用（ここでは履歴への追記はまだ行わない）。"""
+    """検証済みの PR を最終化し、状態の照合が必要な場合は指定の上限まで待つ。"""
+    return _finalize(
+        record,
+        markdown,
+        checks,
+        runner=runner,
+        registry_path=registry_path,
+        recovery=_Recovery(wait_seconds, sleep, clock, now),
+    )
+
+
+def _finalize(
+    record: Mapping[str, Any],
+    markdown: str,
+    checks: Mapping[str, Any],
+    *,
+    runner: Any = None,
+    registry_path: Path | None = None,
+    recovery: _Recovery,
+) -> dict[str, Any]:
     active = poster.GhRunner() if runner is None else runner
     merged = False
     step = "input"
-    result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": []}
+    result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": [], "wait": recovery.wait}
     error_info: _ErrorInfo = {"target": _pr_target(record)}
     try:
         checked = poster.records.validate_record(dict(record))
@@ -567,9 +724,12 @@ def finalize(
             registry = load_registry(registry_path)
         except WorkspaceError as exc:
             raise Stop(f"environment: projects.toml を読めない（{exc}）") from None
+
+        def read_view() -> dict[str, object]:
+            return cast(dict[str, object], poster.view_pr(pr, repo, active, FIELDS))
+
         step = "PR state/HEAD"
-        view = poster.view_pr(pr, repo, active, FIELDS)
-        check_view(view, head, allow_merged=True)
+        view = _await_ready(read_view, head=head, repo=repo, registry=registry, recovery=recovery)
         merged = view["state"] == "MERGED"
         closing_issues(view, repo)
         step = "round history"
@@ -581,27 +741,27 @@ def finalize(
                 raise Stop("external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた")
             result["comment"] = {"comment_id": existing}
         else:
-            check_ci(view, repo, registry)
             step = "status posting"
             result["comment"] = poster.upsert(
                 pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked
             )
             step = "pre-merge HEAD/CI"
-            view = poster.view_pr(pr, repo, active, FIELDS)
-            check_view(view, head, allow_merged=True)
+            before = recovery.wait["checks"]
+            view = _await_ready(read_view, head=head, repo=repo, registry=registry, recovery=recovery)
             merged = view["state"] == "MERGED"
-            if view["state"] != "MERGED":
-                check_ci(view, repo, registry)
+            if not merged:
+                if recovery.wait["checks"] > before:
+                    step = "pre-merge round history"
+                    comments = poster.list_comments(repo, pr, active)
+                    _check_waited_record(checked, comments, result["comment"]["comment_id"])
                 step = "merge"
-                # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
                 result["merge_requested"] = True
-                poster.run_gh(
-                    ["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=active
-                )
+                view = _request_merge(repo, pr, head, runner=active, read_view=read_view, recovery=recovery)
         step = "post-merge confirmation"
-        view = poster.view_pr(pr, repo, active, FIELDS)
-        if view.get("state") != "MERGED" or not view.get("mergedAt") or view.get("headRefOid") != head:
-            raise Stop("external: マージ済み状態と検証済みHEADの一致を確認できない")
+        if not result.get("merge_requested"):
+            view = read_view()
+            if not _merged_at_head(view, head):
+                raise Stop("external: マージ済み状態と検証済みHEADの一致を確認できない")
         merged = True
         result["merged"] = True
         for number in closing_issues(view, repo):
@@ -659,7 +819,7 @@ def finalize(
     result["merged"] = merged
     if result["outcome"] == "stopped":
         error_info["step"] = step
-        result["rejection"] = build_rejection(result, error_info)
+        result["rejection"] = build_rejection(result, error_info, history=recovery.history)
     return result
 
 
@@ -709,8 +869,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checks-file", required=True, type=Path)
     parser.add_argument("--result-file", required=True, type=Path)
     parser.add_argument("--registry", type=Path, default=None)
+    parser.add_argument("--wait-seconds", type=int, default=0)
     args = parser.parse_args(argv)
-    result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": []}
+    if args.wait_seconds < 0:
+        parser.error("--wait-seconds must be non-negative")
+    result: dict[str, Any] = {
+        "outcome": "stopped",
+        "merged": False,
+        "issues": [],
+        "wait": _empty_wait(args.wait_seconds),
+    }
+    history: Sequence[_RecoveryEvent] = ()
     temporary: Path | None = None
     pr_target: dict[str, Any] = {}
     stage = "入力読取り"
@@ -734,7 +903,10 @@ def main(argv: list[str] | None = None) -> int:
             delete=False,
         ) as stream:
             temporary = Path(stream.name)
-            result = finalize(record, markdown, checks, registry_path=args.registry)
+            # 結果の保存に失敗しても、その呼び出しの復旧履歴を stdout に残す。
+            recovery = _Recovery(args.wait_seconds)
+            result = _finalize(record, markdown, checks, registry_path=args.registry, recovery=recovery)
+            history = recovery.history
             pr_target = _pr_target(record)
             stage = "最終化結果の保存"
             stream.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
@@ -751,7 +923,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if stage == "最終化結果の保存":
             error_info.update(save_failed=True, pr_target=pr_target)
-        result["rejection"] = build_rejection(result, error_info)
+        result["rejection"] = build_rejection(result, error_info, history=history)
         print(json.dumps(result, ensure_ascii=False))
         print("finalize: environment: input/result file unavailable or invalid", file=sys.stderr)
         return 2

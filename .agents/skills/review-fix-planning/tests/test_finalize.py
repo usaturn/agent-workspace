@@ -91,6 +91,7 @@ class FakeGh:
         self.comments: list[dict[str, Any]] = []
         self.issue_state = "OPEN"
         self.post_fails = False
+        self.unknown_after_post = False
         self.issue_fails = False
         self.close_races_auto_close = False
         self.merge_stays_open = False
@@ -114,6 +115,8 @@ class FakeGh:
                 body = json.loads(input_text)["body"]
                 self.comments = [{"id": 99, "body": body, "author_association": "OWNER", "user": {"login": "usaturn"}}]
                 value = {"id": 99, "html_url": self.view["url"] + "#issuecomment-99"}
+                if self.unknown_after_post:
+                    self.view["mergeable"] = "UNKNOWN"
         elif argv[1:3] == ("pr", "merge"):
             if not self.merge_stays_open:
                 self.view.update(state="MERGED", mergedAt="2026-10-08T06:05:00Z")
@@ -227,6 +230,23 @@ def test_public_ci_failure_or_absence_stops_without_waiting(rollup: list[Any]) -
     assert gh.writes() == []
 
 
+def test_wait_limit_before_merge_stops_without_merging() -> None:
+    gh = FakeGh()
+    gh.unknown_after_post = True
+    elapsed = [0.0]
+
+    def sleep(seconds: float) -> None:
+        elapsed[0] += seconds
+
+    result = mod.finalize(
+        record(), "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=lambda: elapsed[0], now=lambda: 0.0
+    )
+    assert result["outcome"] == "stopped" and result["wait_for"] == "mergeable"
+    assert result["wait"]["exhausted"] is True and result["comment"]["comment_id"] == 99
+    assert all(call[1:3] != ("pr", "merge") for call in gh.calls)
+    assert sum(1 for call in gh.calls if "--method" in call) == 1
+
+
 def test_comment_rejection_cannot_be_bypassed_with_manual_post() -> None:
     gh = FakeGh()
     gh.post_fails = True
@@ -238,7 +258,9 @@ def test_comment_rejection_cannot_be_bypassed_with_manual_post() -> None:
 def test_merge_command_success_without_merged_state_is_not_completion() -> None:
     gh = FakeGh()
     gh.merge_stays_open = True
-    assert mod.finalize(record(), "状況", checks(), runner=gh)["outcome"] == "stopped"
+    delays: list[float] = []
+    result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=delays.append)
+    assert result["outcome"] == "stopped" and result["blocked_by"] == "merge_unconfirmed"
     assert all(call[1:3] != ("issue", "close") for call in gh.calls)
 
 
