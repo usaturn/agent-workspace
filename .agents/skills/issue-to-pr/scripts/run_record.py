@@ -177,6 +177,7 @@ class _LoopStatus(_LoopInput):
     owns_lock: bool
     lock_owner: str | None
     result: _LoopResult | None
+    original_result: _LoopResult | None = None
     pr: _LoopPr | None = None
 
 
@@ -1082,9 +1083,14 @@ def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, ru
     if args.recover_output is not None:
         recover_path = Path(args.recover_output)
         recover_output = _read_loop_json(recover_path, _RecoverOutput)
-        if (recover_output.run_id, recover_output.state, recover_output.result) != (status.run_id, state, result):
+        original_result = status.original_result if status.original_result is not None else result
+        if (recover_output.run_id, recover_output.state, recover_output.result) != (
+            status.run_id,
+            state,
+            original_result,
+        ):
             raise _LoopChainFailure(
-                "recover_output", recover_path, "recover の出力の run ID・state・result が status と一致しません"
+                "recover_output", recover_path, "recover の出力の run ID・state・元の result が status と一致しません"
             )
 
     return _LoopChainEntry(
@@ -1578,6 +1584,45 @@ def _pr_result(
     }
 
 
+def _pr_operation_rejection(
+    request: _PrRequest | argparse.Namespace,
+    errors: list[dict[str, str]],
+    next_operation: dict[str, str],
+) -> dict[str, object]:
+    return {
+        "scope": "operation",
+        "target": {"kind": "pr_create", "path": str(request.output)},
+        "errors": errors,
+        "preserved": [
+            {"kind": kind, "path": str(path)}
+            for kind, path in (("pr_create_output", request.output), ("pr_create_previous", request.previous))
+            if path is not None and os.path.lexists(path)
+        ],
+        "next_operations": [next_operation],
+        "history": [],
+    }
+
+
+def _pr_retry(when: str) -> dict[str, str]:
+    return _loop_operation("pr-create", when, "実行し直す。--previous を指定していた場合はその記録を引き継ぐ")
+
+
+def _reject_pr_create(
+    request: _PrRequest,
+    check: str,
+    location: Path,
+    message: str,
+    *,
+    when: str,
+) -> int:
+    return _loop_reject(
+        message,
+        rejection=_pr_operation_rejection(
+            request, [{"check": check, "location": str(location), "message": message}], _pr_retry(when)
+        ),
+    )
+
+
 def _finish_pr(request: _PrRequest, payload: dict[str, object], *, replace_checkpoint: bool = False) -> int:
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     try:
@@ -1592,18 +1637,19 @@ def _finish_pr(request: _PrRequest, payload: dict[str, object], *, replace_check
         else:
             _write_new(request.output, text)
     except OSError:
+        message = "PR の結果を保存できませんでした"
+        when = "保存先を直し、新しい --output を指定した"
         if not replace_checkpoint:
-            return _loop_reject("PR の記録を新しい出力先に保存できませんでした")
-        seen_before = cast(list[int], payload["seen_before"])
-        _print_json(
-            _pr_result(
-                request,
-                "outcome_unknown",
-                set(seen_before),
-                create_attempted=True,
-                read_error="PR の照合結果を保存できませんでした。作成前の記録から照合をやり直してください",
-            )
+            return _reject_pr_create(request, "result_write", request.output, message, when=when)
+        # 作成を試みた後なので、作成前の記録を使う照合だけを案内する。
+        rejection = _pr_operation_rejection(
+            request,
+            [{"check": "result_write", "location": str(request.output), "message": message}],
+            _loop_operation(
+                f"pr-create --previous {shlex.quote(str(request.output))}", when, "作成を試みずに照合する"
+            ),
         )
+        _print_json({**payload, "status": "outcome_unknown", "pr": None, "recovered": False, "rejection": rejection})
         return 1
     _print_json(payload)
     return 0 if payload["status"] in ("created", "already_exists") else 1
@@ -1612,17 +1658,52 @@ def _finish_pr(request: _PrRequest, payload: dict[str, object], *, replace_check
 def _run_pr_create(args: argparse.Namespace) -> int:
     try:
         request = _PrRequest.model_validate({key: value for key, value in vars(args).items() if key != "command"})
-        if os.path.lexists(request.output):
-            return _loop_reject("--output には新しいパスを指定してください")
-        previous = _PrPrevious.model_validate_json(request.previous.read_bytes()) if request.previous else None
-        previously_attempted = previous is not None and previous.create_attempted
-        if not previously_attempted:
-            if not request.body_file.is_file():
-                return _loop_reject("--body-file には読み取り可能なファイルを指定してください")
-            with request.body_file.open("rb"):
-                pass
-    except OSError, ValidationError:
-        return _loop_reject("PR の作成に必要な引数または入力ファイルを確認できませんでした")
+    except ValidationError as error:
+        message = "PR の作成に必要な引数を確認できませんでした"
+        errors = [
+            {"check": "arguments", "location": f"--{str(detail['loc'][0]).replace('_', '-')}", "message": message}
+            for detail in error.errors(include_url=False, include_context=False, include_input=False)
+        ]
+        return _loop_reject(message, rejection=_pr_operation_rejection(args, errors, _pr_retry("引数を直した")))
+
+    if os.path.lexists(request.output):
+        return _reject_pr_create(
+            request,
+            "output_exists",
+            request.output,
+            "--output には新しいパスを指定してください",
+            when="新しい --output を指定した",
+        )
+
+    previous = None
+    if request.previous is not None:
+        try:
+            previous = _PrPrevious.model_validate_json(request.previous.read_bytes())
+        except OSError, ValidationError:
+            return _reject_pr_create(
+                request,
+                "previous_input",
+                request.previous,
+                "--previous の記録を読み取れないか、形式が正しくありません",
+                when="前回の作成の試行を示す正しい記録を --previous に指定した",
+            )
+    previously_attempted = previous is not None and previous.create_attempted
+    if not previously_attempted:
+        try:
+            readable_body = request.body_file.is_file()
+            if readable_body:
+                with request.body_file.open("rb"):
+                    pass
+        except OSError:
+            readable_body = False
+        if not readable_body:
+            return _reject_pr_create(
+                request,
+                "body_file",
+                request.body_file,
+                "--body-file には読み取り可能なファイルを指定してください",
+                when="読み取り可能な本文ファイルを --body-file に指定した",
+            )
 
     seen_before: set[int] = set(previous.seen_before) if previous is not None and previously_attempted else set()
     try:
@@ -1652,7 +1733,13 @@ def _run_pr_create(args: argparse.Namespace) -> int:
             try:
                 _write_new(request.output, json.dumps(checkpoint, ensure_ascii=False, indent=2) + "\n")
             except OSError:
-                return _loop_reject("PR の作成前の記録を新しい出力先に保存できませんでした")
+                return _reject_pr_create(
+                    request,
+                    "checkpoint_write",
+                    request.output,
+                    "PR の作成前の記録を保存できませんでした",
+                    when="保存先を直し、新しい --output を指定した",
+                )
             attempted_here = True
             try:
                 _run_gh(
