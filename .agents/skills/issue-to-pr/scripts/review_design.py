@@ -405,7 +405,7 @@ def review(
         if review_spec._rerequest_pending(ledger, round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
         current_sha256 = review_spec._sha256(review_spec._read_spec(spec_path))
-        if review_spec._same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
+        if review_spec._same_round_format_failure(ledger, round_, assignment, current_sha256, request):
             raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
         return round_, change
 

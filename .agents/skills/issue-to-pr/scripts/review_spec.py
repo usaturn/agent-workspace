@@ -75,6 +75,7 @@ SPEC_CHANGED: str = "the Spec changed during the review"
 REQUEST_MISMATCH: str = "the result does not match the review request"
 CLOSE_RECORD = "close.json"
 STOP_UNRESOLVED = "the stop of a previous review is not confirmed: run close"
+_AWAITING_STATES = ("awaiting_authentication", "awaiting_approval")
 _STOP_SCAN_RETRIES = 5
 _STOP_SCAN_RETRY_SECONDS = 0.2
 CloseKind = Literal["no_result", "runner_did_not_return", "unconfirmed_stop", "broken_repair"]
@@ -1353,9 +1354,9 @@ def start(
 
 
 def _same_round_format_failure(
-    ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, revision: str
+    ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, request: ReviewRequest
 ) -> bool:
-    """最新のレビューから遡って同じ回・同じ担当・同じ依頼（Spec と HEAD）が続く間に形式だけの失敗があるか。
+    """同じ回・担当・Spec の内容・依頼（repository を含む）が続く間に形式だけの失敗があるか。
 
     あれば通常の review ではなく retry を使う（retry が形式以外で失敗しても同じ依頼が続く間は拒否する）。
     別の依頼を挟めばそこで遡るのを止め、それ以前の失敗は対象にしない。
@@ -1366,16 +1367,16 @@ def _same_round_format_failure(
         review_path = review_dir / "review.json"
         if not request_path.is_file() or not review_path.is_file():
             break
-        request: dict[str, Any] = _read(request_path)
-        if request.get("round") != round_ or request.get("assignment") != wanted:
+        try:
+            stored = _read_object(request_path)
+            stored_request = _stored_request(stored)
+        except ReviewInputError, OSError:
             break
-        if request.get("spec_sha256") != spec_sha256:
+        if stored.get("round") != round_ or stored.get("assignment") != wanted:
             break
-        stored = request.get("request")
-        if not isinstance(stored, dict):
+        if stored.get("spec_sha256") != spec_sha256:
             break
-        stored_request = cast(dict[str, Any], stored)
-        if stored_request.get("revision") != revision:
+        if stored_request.repository != request.repository or not _same_request_values(stored_request, request):
             break
         record: dict[str, Any] = _read(review_path)
         if record.get("state") == "failed" and record.get("recovery") in {"repairable", "retryable"}:
@@ -1491,7 +1492,7 @@ def review(
             raise ReviewInputError("--assignment-change-reason is only for a re-review")
         if _rerequest_pending(ledger, round_, assignment, request):
             raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
-        if _same_round_format_failure(ledger, round_, assignment, current_sha256, request.revision):
+        if _same_round_format_failure(ledger, round_, assignment, current_sha256, request):
             raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
         return round_, change
 
@@ -1618,14 +1619,19 @@ def _retry_blocked_by_later(later_reviews: list[Path], review_dir: Path) -> bool
 def _require_format_recovery_safe(review_dir: Path, record: dict[str, Any]) -> None:
     if _stop_unresolved(review_dir, record):
         raise ReviewInputError(STOP_UNRESOLVED)
-    # 古い記録では、機微な出力や承認の拒否があっても形式の復旧に分類される場合がある。
+    # 古い記録では、機微な出力・ツールの拒否・認証や承認の待ちがあっても形式の復旧に分類される場合がある。
     batch = _object_or_empty(record.get("batch"))
     if record.get("stop_unconfirmed") or record.get("outside_changes") or batch.get("outside_changes"):
         raise ReviewInputError("the previous attempts do not qualify for format recovery")
     for result in batch.get("results", []):
         for attempt in _object_or_empty(result).get("attempts", []):
             saved = _object_or_empty(attempt)
-            if saved.get("stop_confirmed") is not True or saved.get("sensitive_paths") or saved.get("denied_tools"):
+            if (
+                saved.get("stop_confirmed") is not True
+                or saved.get("sensitive_paths")
+                or saved.get("denied_tools")
+                or saved.get("state") in _AWAITING_STATES
+            ):
                 raise ReviewInputError("the previous attempts do not qualify for format recovery")
 
 
@@ -1903,7 +1909,7 @@ def assess(
 
     intake は text 経路の形式検査の結果。形式を検査できなかった場合にも、runner と worktree は検査する。
     候補に未完了の報告があれば、形式の不備があっても形式だけの失敗として扱わない。
-    機微な出力やツールの拒否が観測されていれば、形式の復旧だけを止める。
+    機微な出力・ツールの拒否・認証や承認の待ちが観測されていれば、形式の復旧だけを止める。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -1920,6 +1926,11 @@ def assess(
         denied = sorted({name for attempt in attempts for name in attempt.denied_tools})
         if denied:
             reasons.append(f"denied_tools: {', '.join(denied)}")
+        reasons.extend(
+            f"awaiting: {attempt.agent_id}: {attempt.state}"
+            for attempt in attempts
+            if attempt.state in _AWAITING_STATES
+        )
     result: Any = None
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")

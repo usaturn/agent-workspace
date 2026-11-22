@@ -153,6 +153,7 @@ class Fixture:
         self.feature = tmp_path / "feature"
         git(self.main, "worktree", "add", "-q", "-b", "feature", str(self.feature))
         self.revision = git(self.feature, "rev-parse", "HEAD")
+        self.context = "コメントは無い。\n"
         self.spec = tmp_path / "docs_draft/superpowers/x-design.md"
         self.spec.parent.mkdir(parents=True)
         self.spec.write_bytes(SPEC_TEXT.encode("utf-8"))
@@ -206,7 +207,7 @@ class Fixture:
                     "title": "Spec レビュー",
                     "body": "本文\n",
                 },
-                "context": "コメントは無い。\n",
+                "context": self.context,
             }
         )
 
@@ -720,11 +721,17 @@ def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:
     assert not runner_dir.exists()
 
 
-@pytest.mark.parametrize("changed", ["spec", "head", "spec_reverted"])
+@pytest.mark.parametrize("changed", ["none", "spec", "head", "spec_reverted", "context", "repository"])
 def test_a_changed_request_is_not_blocked_by_a_format_only_failure(fx: Fixture, changed: str) -> None:
     first = fx.run_external(fx.scenario("first", completed([]), raw="not JSON"))
     assert first["state"] == "failed"
     assert first["recovery"] == "retryable"
+    scenario = fx.scenario("second", completed([]))
+    if changed == "none":
+        with pytest.raises(mod.ReviewInputError):
+            fx.run_external(scenario)
+        assert not scenario.with_suffix(".request.json").exists()
+        return
     if changed == "spec":
         fx.spec.write_bytes(fx.spec.read_bytes() + "改訂\n".encode())
     elif changed == "spec_reverted":
@@ -734,13 +741,19 @@ def test_a_changed_request_is_not_blocked_by_a_format_only_failure(fx: Fixture, 
         assert middle["state"] == "failed"
         assert middle["recovery"] == "retryable"
         fx.spec.write_bytes(original)
-    else:
+    elif changed == "head":
         (fx.feature / "src/a.py").write_text("a = 2\n", encoding="utf-8")
         git(fx.feature, "add", "-A")
         git(fx.feature, "commit", "-qm", "moved")
         fx.revision = git(fx.feature, "rev-parse", "HEAD")
+    elif changed == "context":
+        fx.context += "追加のコメントを確認した。\n"
+    elif changed == "repository":
+        isolated = fx.tmp / "isolated"
+        git(fx.main, "worktree", "add", "-q", "--detach", str(isolated), fx.revision)
+        fx.feature = isolated
 
-    second = fx.run_external(fx.scenario("second", completed([])))
+    second = fx.run_external(scenario)
 
     assert second["state"] == "completed", second
 
@@ -858,6 +871,17 @@ def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixt
 
     assert summary["actual_agent"] == "c"
     assert summary["state"] == "failed"
+
+
+def test_pending_primary_approval_blocks_format_recovery_after_fallback(fx: Fixture) -> None:
+    primary = fx.scenario("a", {}, status="awaiting_approval")
+    fallback = fx.scenario("c", completed([]), raw="not JSON")
+
+    summary = fx.run_external_with_fallback(primary, fallback)
+
+    assert summary["actual_agent"] == "c"
+    assert summary["state"] == "failed"
+    assert summary["recovery"] is None
 
 
 def test_review_whose_reviewer_deleted_its_worktree_is_not_adopted(fx: Fixture) -> None:
