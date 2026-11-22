@@ -77,7 +77,9 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 template・割り当てを指定できる。例えば `--assign implement=self`。selfなら外部process/worktreeを起動せず、roles.jsonのself_prompts.implementを司令塔が実行する。外部成果は実Request/Resultのrole/agent/commit/work_dirと照合し、停止確認後に対象差分だけを確認して既存PR branchへ統合する。応答successをテスト合格/commit成功とみなさない。既存PR以外のbranch/PRを作ってpushしない。結果の転記と対象差分の取込後に、`$IMPLEMENT_RUN` を cleanup する。
 
-implement では役割固有の `payload_check` を渡さず、報告の形ではなく試行の commit と差分で取り込みを決める。外部担当の報告が無い・形が違うなどの失敗では、「担当の結果の受け取りと形式の不備」で原因を確認し、すべての試行の停止と所有・監査を確かめ、漏えいの疑いなどを解消してから次を選ぶ。
+implement では役割固有の `payload_check` を渡さず、報告の形ではなく試行の commit と差分で取り込みを決める。外部担当の報告が無い・形が違うなどの失敗では、「担当の結果の受け取りと形式の不備」で原因を確認する。
+
+A・B に進む前に、すべての試行の停止、成果の所有、変更を監査できることを確認し、漏えいの疑いを解消する。安全に進むための正規の手段が無ければ、A・B は行わず、`.agents/recoverable-failures.md` の「最終停止の条件」3 に従って根拠を記録する。
 
 - **A. 保存済みの commit を取り込む:** 停止確認済みの試行の HEAD が `revision` から進んでいれば、`rejection.preserved` の `attempt_commit` を手掛かりに、実 Request/Result との照合、対象差分の確認、関連検証を行う。採用した Fix を満たすと確かめられれば、報告の JSON が無くても取り込む。報告の欄を推測で作らない。
 - **B. 原因を伝えて再依頼する:** 取り込める commit が無いか、作業が残る場合は、新しい `implement-<n>` で同じ担当に依頼する。`rejection.errors` の全件、この節の結果 JSON に求める項目、試行の原文の保存先、再利用してよい commit（`rejection.preserved` のうち確認済みのもの）、残る作業を依頼に書く。原文・診断の受け渡しには秘匿の境界を適用する。
@@ -172,7 +174,7 @@ agy 以外で最終報告だけを回収できなかった場合、最後の試�
 
 `roles.json` の `self_review` は、`request_id`・`actual_agent` ごとの `verdict`（`accepted` / `rejected`）、受理した `payload`、`supplemented`・`recovered` の根拠、`review_file`・`findings_file` とそれぞれの SHA-256（`review_sha256`・`findings_sha256`）、`problems`・`preserved`・`supplementable`・`warnings` を持つ。後片付けが `success` ではないという警告があれば、残存パスを確かめる。拒否した外部 self-review は runner が `success` とした場合だけ結果を `invalid_result` にし、runner が既に失敗にした `state` は変えない。再回収して受理した場合も runner の失敗は記録に残るが、他の回収・停止・監査の条件を満たせば終了コードは 0 になる。
 
-**司令塔の読み方。** 終了コード 1 では標準出力の `rejection`（`scope`・`target`・`errors` 全件・`preserved`・条件付きの `next_operations`）と `roles.json` の `self_review` を読み、終了コードだけで `stopped` にしない。回収の記録が無い監査エラーでは `checkout_audit` などの診断と実体から状態を確かめる。`.agents/recoverable-failures.md` の「拒否と run の終了の区別」に従い、拒否した操作と対象を控え、停止・保存・対象/版/帰属・監査を照合し、原因に合う正規の操作を選ぶ。実行後は拒否した検査と影響する前段の検査をやり直し、元の工程に戻る。`next_operations` に載っていても、利用者の指定や操作の条件を満たさずに実行しない。終了コード 1 では `pending_self` を実行せず、復旧の判定前に planning を書き換えない。
+**司令塔の読み方。** 終了コード 1 では標準出力の `rejection`（`scope`・`target`・`errors` 全件・`preserved`・条件付きの `next_operations`）と `roles.json` の `self_review` を読み、終了コードだけで `stopped` にしない。回収の記録が無い監査エラーでは `checkout_audit` などの診断と実体から状態を確かめる。`.agents/recoverable-failures.md` の「拒否と run の終了の区別」に従い、拒否した操作と対象を控え、停止・保存・対象/版/帰属・監査を照合し、原因に合う正規の操作を選ぶ。実行後は拒否した検査と影響する前段の検査をやり直し、元の工程に戻る。`next_operations` に載っていても、利用者の指定や操作の条件を満たさずに実行しない。`pending_self` と planning の扱いは、上の「失敗した run からの復旧（1 回だけ）」に従う。
 
 | 原因 | 復旧の主体と手順 | 終える根拠（手段が残らないときの「最終停止の条件」） |
 | --- | --- | --- |
@@ -216,7 +218,9 @@ agy 以外で最終報告だけを回収できなかった場合、最後の試�
 | `verdict` と `missing_checks` の食い違い — B: 補正で判定は作らない | fix-check の担当である司令塔が根拠を確認して判定を直し、正式な validator を通す | `accept` が拒否する（verify-accept #1259）。補正できず確認を作り直す必要があれば第 3 段 |
 | `safety_path: null` — B: 補正で確認結果は作らない | fix-check の担当である司令塔が根拠を確認して報告を直し、正式な validator を通す | `accept` が拒否する（verify-accept #1259）。補正できず確認を作り直す必要があれば第 3 段 |
 
-**runner 観測の追記。** 受理した外部 self-review にだけ追記する。標準出力の `runner_attachment` が `failed` なら、`roles.json` の `runner_attachment` で原因を確かめ、同じ `self-review-result.json` が残っていれば次を 1 回だけ実行し直す。`REVIEW_ARTIFACT_DIR` には標準出力の `artifact_dir` を使う。同じ値は `unchanged` になり、違う値が既にあれば書き込まない。
+**runner 観測の追記。** 受理した外部 self-review にだけ追記する。追記に失敗しても、それだけでは終了コードは変わらない。終了コード 0 でも標準出力の `runner_attachment` を確かめる。`null` は追記対象なし。`success` のときは `roles.json` の `runner_attachment` に、今回追記したパスが `attached`、同じ値がすでに記録されていたパスが `unchanged` として残る。
+
+標準出力の `runner_attachment` が `failed` なら、`roles.json` の `runner_attachment` で原因を確かめ、同じ `self-review-result.json` が残っていれば次を 1 回だけ実行し直す。`REVIEW_ARTIFACT_DIR` には標準出力の `artifact_dir` を使う。再実行しても同じ値は書き直さず、違う値がすでにあれば書き込まない。
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
