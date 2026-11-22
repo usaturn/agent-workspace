@@ -1505,6 +1505,14 @@ def reviewer_prompt(
     )
 
 
+def _review_artifact_location(path: Path) -> Path:
+    """レビューディレクトリまでを解決し、成果と findings 自体の symlink は追わない。"""
+    parent = path.parent
+    if parent.name == "findings" and path.suffix == ".json":
+        return parent.parent.resolve() / parent.name / path.name
+    return parent.resolve() / path.name
+
+
 def verify_reviewer(
     result: Result,
     *,
@@ -1579,9 +1587,11 @@ def verify_reviewer(
         if result.requested_agent not in pair.agents and result.actual_agent not in pair.agents:
             continue
         for file, digest in ((pair.review_file, pair.review_sha256), (pair.findings_file, pair.findings_sha256)):
-            if file is None or digest is None or file in deferred_unverified:
+            if file is None or digest is None:
                 continue
             path = Path(file)
+            if deferred_unverified and str(_review_artifact_location(path)) in deferred_unverified:
+                continue
             try:
                 if path.is_file() and sha256_file(path) == digest:
                     remaining.add(path)
@@ -2561,7 +2571,8 @@ def _unresolved_artifacts(run: RunRecord, cycle: CycleRecord, entry: ReviewerEnt
     review_dir = Path(run.review_dir).resolve()
     suffix = f"-{cycle.head[:12]}.json"
     artifacts: list[UnresolvedArtifact] = []
-    for path, source in sorted(entry.identity_artifacts.items()):
+    for original, source in sorted(entry.identity_artifacts.items()):
+        path = _review_artifact_location(original)
         if path.parent == review_dir and path.suffix == ".md":
             data = path.read_bytes()
             if not history_matches_head(data.decode("utf-8"), cycle.head):
@@ -2578,7 +2589,7 @@ def _unresolved_artifacts(run: RunRecord, cycle: CycleRecord, entry: ReviewerEnt
         agents: set[str] = set()
         if source == "unverified_saved":
             for pair in cycle.review.unverified_saved:
-                if str(path) in (pair.review_file, pair.findings_file):
+                if str(original) in (pair.review_file, pair.findings_file):
                     agents.update(pair.agents)
         if (agent := _inspect_agent(_saved_json_object(candidates))) is not None:
             agents.add(agent)
@@ -3512,17 +3523,17 @@ def _identity_stop(
     run_dir: Path,
     entries: Sequence[ReviewerEntry],
     *,
-    not_rerun: Mapping[str, str] = {},
+    cycle: CycleRecord,
     unresolved: Sequence[UnresolvedArtifact] = (),
-    cycle: CycleRecord | None = None,
 ) -> LoopError:
+    part = cycle.review
     reasons = "; ".join(f"{entry.actual_agent}: {entry.reason}" for entry in entries)
     if unresolved:
         reasons = "元の未照合の成果が残っている: " + ", ".join(item.path for item in unresolved)
     next_command = command(
         "finish", "--run", str(run_dir), "--abort=external: レビュー成果の版または帰属を照合できない"
     )
-    errors = _review_errors(entries, not_rerun)
+    errors = _review_errors(entries, part.not_rerun)
     errors.extend(
         {
             "check": "identity",
@@ -3545,9 +3556,9 @@ def _identity_stop(
             "rejected": [_reviewer_summary(entry) for entry in entries],
             "rejection": _rejection(
                 scope="recovery_required",
-                target={"kind": "review", **({"id": cycle.cycle, "revision": cycle.head} if cycle else {})},
+                target={"kind": "review", "id": cycle.cycle, "revision": cycle.head},
                 errors=errors,
-                preserved=_review_preserved(entries, cycle.review.rerun if cycle else None),
+                preserved=_review_preserved(entries, part.rerun),
                 next_operations=[
                     {
                         "operation": next_command,
@@ -3555,8 +3566,8 @@ def _identity_stop(
                         "effect": "保存済みの成果を変更・削除せず run を終了する",
                     }
                 ],
-                history=_review_history(cycle.review) if cycle else (),
-                not_rerun=dict(not_rerun),
+                history=_review_history(part),
+                not_rerun=dict(part.not_rerun),
             ),
         },
     )
@@ -3572,7 +3583,9 @@ def _rerun_slots(rerun: RerunPart) -> dict[str, str]:
     }
 
 
-def _check_unresolved(run_dir: Path, rerun: RerunPart, entries: Sequence[ReviewerEntry]) -> None:
+def _check_unresolved(
+    run_dir: Path, rerun: RerunPart, entries: Sequence[ReviewerEntry], *, cycle: CycleRecord
+) -> None:
     accepted = {
         (path, digest)
         for entry in entries
@@ -3604,7 +3617,10 @@ def _check_unresolved(run_dir: Path, rerun: RerunPart, entries: Sequence[Reviewe
     if unresolved:
         slots = {item.slot for item in unresolved}
         raise _identity_stop(
-            run_dir, [entry for entry in rerun.replaced if entry.requested_agent in slots], unresolved=unresolved
+            run_dir,
+            [entry for entry in rerun.replaced if entry.requested_agent in slots],
+            cycle=cycle,
+            unresolved=unresolved,
         )
 
 
@@ -3616,7 +3632,7 @@ def _raise_identity_stop(run_dir: Path, cycle: CycleRecord) -> None:
         entry for entry in part.reviewers if entry.identity_rejected and entry.requested_agent not in pending_slots
     ]
     if failed:
-        raise _identity_stop(run_dir, failed, not_rerun=part.not_rerun, cycle=cycle)
+        raise _identity_stop(run_dir, failed, cycle=cycle)
 
 
 def _validate_review_for_planning(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> None:
@@ -3625,7 +3641,7 @@ def _validate_review_for_planning(run_dir: Path, run: RunRecord, cycle: CycleRec
     if rerun is not None and rerun.batch is not None:
         slots = set(_rerun_slots(rerun).values())
         _check_unresolved(
-            run_dir, rerun, [entry for entry in cycle.review.reviewers if entry.requested_agent in slots]
+            run_dir, rerun, [entry for entry in cycle.review.reviewers if entry.requested_agent in slots], cycle=cycle
         )
     _validate_saved_sources(run_dir, run, stage="review")
 
