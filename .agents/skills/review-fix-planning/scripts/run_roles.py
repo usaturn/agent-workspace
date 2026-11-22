@@ -1103,6 +1103,7 @@ def run(
         else adapter_loader,
         write_exceptions=exceptions,
         payload_check=_role_payload_check if phase == "self-review" else None,
+        references=[f"https://github.com/{data.pr.repository}/pull/{data.pr.number}"],
     )
     identity_errors: list[dict[str, Any]] = []
     self_review: list[dict[str, Any]] = []

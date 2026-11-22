@@ -3734,6 +3734,7 @@ def _review_batch(
                 adapter_loader=adapter_loader,
                 environment=child_environment(config, inspect_agents, run.env_overrides),
                 write_exceptions=review_write_exceptions(run),
+                references=[f"https://github.com/{run.pr.repository}/pull/{run.pr.number}"],
             )
         except (ConfigError, RunnerError) as error:
             if output_dir.exists():
