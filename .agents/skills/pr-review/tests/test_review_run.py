@@ -317,8 +317,9 @@ def test_verify_review_tools_keeps_the_index_and_sees_tracked_changes(
     review_run.verify_review_tools(runner, startup["commit"])
     assert index.read_bytes() == before
     (runner / startup["reference"]).write_text("changed by another process\n", encoding="utf-8")
-    with pytest.raises(review_run.ReviewToolChanged):
+    with pytest.raises(review_run.Rejected) as refusal:
         review_run.verify_review_tools(runner, startup["commit"])
+    assert refusal.value.reason_code == "review_tool_changed"
 
 
 def test_verify_review_tools_sees_a_staged_gitlink(
@@ -333,8 +334,9 @@ def test_verify_review_tools_sees_a_staged_gitlink(
     git(embedded, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "nested")
     # レビュー中に埋め込みリポジトリを誤って stage しても、index は固定した HEAD と違う
     git(runner, "add", "embedded")
-    with pytest.raises(review_run.ReviewToolChanged):
+    with pytest.raises(review_run.Rejected) as refusal:
         review_run.verify_review_tools(runner, startup["commit"])
+    assert refusal.value.reason_code == "review_tool_changed"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read directories regardless of their permissions")
@@ -347,8 +349,9 @@ def test_verify_review_tools_rejects_a_tracked_path_it_cannot_inspect(
     # git status は追跡パスの lstat に失敗しても stderr へ出すだけで 0 で終わる
     references.chmod(0)
     try:
-        with pytest.raises(review_run.ReviewToolChanged):
+        with pytest.raises(review_run.Rejected) as refusal:
             review_run.verify_review_tools(runner, startup["commit"])
+        assert refusal.value.reason_code == "review_tool_changed"
     finally:
         references.chmod(0o700)
 
@@ -543,8 +546,9 @@ def test_prepare_rejects_wrong_request_workdir_and_shape(prepared: dict[str, Any
     value = json.loads(prepared["request_path"].read_text(encoding="utf-8"))
     value["work_dir"] = str(prepared["source"])
     prepared["request_path"].write_text(json.dumps(value), encoding="utf-8")
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected) as refusal:
         review_run.prepare(prepared["args"])
+    assert refusal.value.action == "fix_invocation"
 
 
 def agy_attempt(root: Path, name: str, *, model: str, session: str) -> Path:
@@ -600,7 +604,7 @@ def test_prepare_agy_observes_only_the_current_attempt(
     sessions_before = sorted((tmp_path / "sessions").iterdir())
     args.request = str(attempts[0] / "request.json")
     args.model_name = None
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected):
         review_run.prepare(args)
     assert run_records(prepared["parent"]) == records_before
     assert sorted((tmp_path / "sessions").iterdir()) == sessions_before
@@ -649,7 +653,7 @@ def test_rereview_inherits_only_its_own_agents_previous_review(prepared: dict[st
 def test_new_session_rejects_the_reserved_separator_in_the_model_name(prepared: dict[str, Any]) -> None:
     argv = list(prepared["argv"])
     argv[argv.index("--model-name") + 1] = "observed--model"
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected):
         review_run.prepare(review_run.parser().parse_args(argv))
     assert not (prepared["parent"] / "reviews").exists()
 
@@ -756,7 +760,7 @@ def test_symlinked_review_directory_refuses_to_start(prepared: dict[str, Any], t
     reviews = prepared["parent"] / "reviews" / "example" / "syncer"
     reviews.mkdir(parents=True)
     (reviews / "#7-feature").symlink_to(elsewhere, target_is_directory=True)
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected):
         review_run.prepare(prepared["args"])
     assert list(elsewhere.iterdir()) == []
     assert not (tmp_path / "sessions").exists() or list((tmp_path / "sessions").iterdir()) == []

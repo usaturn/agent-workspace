@@ -15,11 +15,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, Literal, Never, cast
 
 # This CLI can be invoked from a different repository's review worktree.
 ROOT = Path(__file__).resolve().parents[4]
@@ -50,48 +51,97 @@ FAILURES = (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.S
 TOOL_COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 
 
-class ReviewToolChanged(workspace.WorkspaceError):
-    """固定したレビュー用 checkout の版が、prepare の時点から変わった。"""
-
-    def __init__(self, message: str, *, check: str = "target.review_tools") -> None:
-        super().__init__(message)  # pyright: ignore[reportUnknownMemberType]
-        self.check = check
+Action = Literal["fix_draft", "fix_invocation", "retry_once", "stop"]
 
 
-class PinnedToolCommitRequired(workspace.InvocationError):
-    """依頼の末尾で固定した commit を prepare に渡していない。"""
+class Rejected(RuntimeError):
+    def __init__(self, action: Action, problems: Sequence[dict[str, Any]], *, reason_code: str | None = None) -> None:
+        self.action: Action = action
+        self.problems = list(problems)
+        self.reason_code = reason_code
+        self.session_dir: Path | None = None
+        if action == "fix_draft":
+            message = "findings draft is invalid: " + "; ".join(f"{p['location']}: {p['message']}" for p in problems)
+        else:
+            message = "; ".join(str(p["message"]) for p in problems)
+        super().__init__(message)
 
-    def __init__(self, expected: str, actual: str | None) -> None:
-        super().__init__(  # pyright: ignore[reportUnknownMemberType]
-            f"run prepare from the invocation cwd's checkout with --tool-commit {expected}",
-            check="invocation.tool_commit",
+
+def rejected(action: Action, message: str, *, check: str, reason_code: str | None = None) -> Rejected:
+    return Rejected(action, [{"check": check, "location": check, "message": message}], reason_code=reason_code)
+
+
+def review_tool_changed(message: str, *, check: str = "target.review_tools", action: Action = "stop") -> Rejected:
+    return rejected(action, message, check=check, reason_code="review_tool_changed")
+
+
+def pinned_tool_commit_required(expected: str, actual: str | None) -> Rejected:
+    return Rejected(
+        "fix_invocation",
+        [
+            {
+                "check": "invocation.tool_commit",
+                "location": "--tool-commit",
+                "message": f"run prepare from the invocation cwd's checkout with --tool-commit {expected}",
+                "expected": expected,
+                "actual": actual,
+            }
+        ],
+    )
+
+
+def _target_error_code(error: BaseException) -> int | None:
+    # create / save は診断を補って投げ直すことがある。元の code は明示された原因から読む。
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        code = getattr(current, "code", None)
+        if isinstance(code, int):
+            return code
+        current = current.__cause__
+    return None
+
+
+@contextmanager
+def step(check: str, *, default: Action) -> Generator[None]:
+    try:
+        yield
+    except Rejected:
+        raise
+    except Exception as error:  # noqa: BLE001 - 想定外の例外も工程名を添えて止める
+        target = workspace.load_review_target()
+        code = _target_error_code(error)
+        problem_check = getattr(error, "check", f"{check}.error")
+        problems = getattr(error, "problems", None)
+        # state が object でないなど、呼び方を直しても解消しない内部エラーは止める。
+        action: Action = (
+            default
+            if isinstance(error, (OSError, ValueError, RuntimeError, subprocess.SubprocessError, target.TargetError))
+            else "stop"
         )
-        self.expected = expected
-        self.actual = actual
-
-
-class ReviewToolLocationError(workspace.InvocationError, ReviewToolChanged):
-    """固定したレビュー用 checkout とは別の場所から起動した。"""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message, check="invocation.helper_location")  # pyright: ignore[reportUnknownMemberType]
-        self.check = "invocation.helper_location"
-
-
-def classify(error: BaseException) -> str:
-    if isinstance(error, workspace.DraftRejected):
-        return "draft"
-    if isinstance(error, workspace.InvocationError):
-        return "invocation"
-    if isinstance(error, workspace.TransientFailure):
-        return "transient"
-    if isinstance(error, (workspace.TargetChanged, ReviewToolChanged)):
-        return "target"
-    return "unusable"
-
-
-def failure_fields(error: BaseException) -> dict[str, str]:
-    return {"reason_code": "review_tool_changed"} if isinstance(error, ReviewToolChanged) else {}
+        if code == target.EXIT_USAGE:
+            action = "fix_invocation"
+        elif check == "complete.save" and (code == target.EXIT_API or problem_check == "transient.pr_head_api"):
+            action = "retry_once"
+            problem_check = "transient.pr_head_api"
+        elif check in {"prepare.target", "prepare.session"} and problem_check in {
+            "invocation.source_root",
+            "invocation.review_commit",
+        }:
+            # workspace の複合工程内で行う明示引数の検査。clone 後でなければ検査できない commit もある。
+            action = "fix_invocation"
+        elif check == "complete.save" and problems is not None:
+            # ロック内でも下書きの検査を行い、その診断は事前検査と同じ行動にする。
+            action = "fix_draft"
+        rejection = Rejected(
+            action,
+            problems if problems is not None else [{"check": problem_check, "location": check, "message": str(error)}],
+        )
+        session_dir = getattr(error, "session_dir", None)
+        if isinstance(session_dir, (str, Path)):
+            rejection.session_dir = Path(session_dir)
+        raise rejection from error
 
 
 def review_tools_fields(value: Mapping[str, str] | None) -> dict[str, Any]:
@@ -104,9 +154,11 @@ def _startup_root() -> Path:
         root = Path(ROOT).resolve(strict=True)
         cwd = Path.cwd().resolve(strict=True)
     except OSError as error:
-        raise ReviewToolChanged(f"cannot read the review tool checkout: {error}") from error
+        raise review_tool_changed(f"cannot read the review tool checkout: {error}") from error
     if cwd != root:
-        raise ReviewToolLocationError(f"run the review helper from its own checkout: {root} != {cwd}")
+        raise review_tool_changed(
+            f"run the review helper from its own checkout: {root} != {cwd}", check="invocation.helper_location"
+        )
     return root
 
 
@@ -115,7 +167,7 @@ def skill_digest(path: Path) -> str:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as error:
-        raise ReviewToolChanged(f"cannot read the review skill {path}: {error}", check="target.skill") from error
+        raise review_tool_changed(f"cannot read the review skill {path}: {error}", check="target.skill") from error
 
 
 def _tracked_tool_changes(root: Path) -> bool:
@@ -145,35 +197,40 @@ def _tracked_tool_changes(root: Path) -> bool:
         env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
     )
     if result.returncode or result.stderr.strip():
-        raise ReviewToolChanged(f"cannot inspect the review tool checkout {root}: {result.stderr.strip()}")
+        raise review_tool_changed(f"cannot inspect the review tool checkout {root}: {result.stderr.strip()}")
     return bool(result.stdout.strip())
 
 
 def verify_review_tools(root: Path, commit: str) -> None:
     """完全な commit と HEAD の一致、index と作業ツリーを含む追跡差分なしを読み取りだけで確かめる。"""
     if TOOL_COMMIT_PATTERN.fullmatch(commit) is None:
-        raise ReviewToolChanged(f"review tool commit must be a full Git commit: {commit}")
+        raise review_tool_changed(f"review tool commit must be a full Git commit: {commit}")
     try:
         checkout = Path(root).resolve(strict=True)
     except OSError as error:
-        raise ReviewToolChanged(f"cannot read the review tool checkout {root}: {error}") from error
+        raise review_tool_changed(f"cannot read the review tool checkout {root}: {error}") from error
     try:
         top = Path(str(workspace.git(checkout, "rev-parse", "--show-toplevel"))).resolve(strict=True)
         head = str(workspace.git(checkout, "rev-parse", "--verify", "HEAD^{commit}"))
         target = str(workspace.git(checkout, "rev-parse", "--verify", f"{commit}^{{commit}}"))
     except (OSError, workspace.WorkspaceError) as error:
-        raise ReviewToolChanged(f"cannot read the review tool checkout {checkout}: {error}") from error
+        raise review_tool_changed(f"cannot read the review tool checkout {checkout}: {error}") from error
     if top != checkout:
-        raise ReviewToolChanged(f"review tool checkout {checkout} is not a Git worktree root")
+        raise review_tool_changed(f"review tool checkout {checkout} is not a Git worktree root")
     if head != commit or target != commit:
-        raise ReviewToolChanged(f"review tool checkout {checkout} is not at {commit}: HEAD is {head}")
+        raise review_tool_changed(f"review tool checkout {checkout} is not at {commit}: HEAD is {head}")
     if _tracked_tool_changes(checkout):
-        raise ReviewToolChanged(f"review tool checkout {checkout} has tracked changes")
+        raise review_tool_changed(f"review tool checkout {checkout} has tracked changes")
 
 
 def startup_review_tools(commit: str) -> dict[str, str]:
     """起動 checkout を指定 commit に固定し、後段へ渡す値を返す。"""
     root = _startup_root()
+    with step("invocation.tool_commit", default="fix_invocation"):
+        if TOOL_COMMIT_PATTERN.fullmatch(commit) is None:
+            raise review_tool_changed(
+                f"review tool commit must be a full Git commit: {commit}", action="fix_invocation"
+            )
     verify_review_tools(root, commit)
     return {"commit": commit, "worktree": str(root)}
 
@@ -183,8 +240,8 @@ def requested_review_tools(args: argparse.Namespace) -> dict[str, str] | None:
     if commit is None:
         return None
     if not getattr(args, "request", None):
-        raise workspace.InvocationError(
-            "--tool-commit requires the runner's --request", check="invocation.tool_commit"
+        raise rejected(
+            "fix_invocation", "--tool-commit requires the runner's --request", check="invocation.tool_commit"
         )
     return startup_review_tools(commit)
 
@@ -205,14 +262,19 @@ def saved_review_tools(context: Mapping[str, Any]) -> dict[str, str] | None:
 def verify_saved_review_tools(args: argparse.Namespace, context: Mapping[str, Any]) -> dict[str, str] | None:
     """state に保存した固定値を使い、呼び出し側による上書きを拒否する。"""
     if getattr(args, "tool_commit", None) is not None:
-        raise workspace.WorkspaceError("--tool-commit cannot override the version saved in the state")
+        raise rejected(
+            "fix_invocation",
+            "--tool-commit cannot override the version saved in the state",
+            check="invocation.tool_commit",
+        )
     saved = saved_review_tools(context)
     if saved is None:
         return None
     root = _startup_root()
     if not Path(saved["worktree"]).is_absolute() or Path(saved["worktree"]) != root:
-        raise ReviewToolLocationError(
-            f"review helper is running from {root}, not the pinned checkout {saved['worktree']}"
+        raise review_tool_changed(
+            f"review helper is running from {root}, not the pinned checkout {saved['worktree']}",
+            check="invocation.helper_location",
         )
     verify_review_tools(root, saved["commit"])
     return saved
@@ -232,13 +294,11 @@ def command(argv: list[str]) -> str:
     return result.stdout
 
 
-def _read_request(path: str) -> Request:
+def _read_request(path: str, *, action: Action = "fix_invocation") -> Request:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as error:
-        raise workspace.InvocationError(
-            f"cannot read --request {path}: {error}", check="invocation.request"
-        ) from error
+        raise rejected(action, f"cannot read --request {path}: {error}", check="invocation.request") from error
     return Request.model_validate_json(text)
 
 
@@ -262,13 +322,15 @@ def pinned_tool_commit(request_path: str) -> str | None:
     return None
 
 
-def request_binding(path: str | None, *, work_dir: Path | None = None) -> dict[str, str]:
+def request_binding(
+    path: str | None, *, work_dir: Path | None = None, action: Action = "fix_invocation"
+) -> dict[str, str]:
     if path is None:
         return dict.fromkeys(BINDING_KEYS, "unknown")
-    request = _read_request(path)
+    request = _read_request(path, action=action)
     if request.work_dir.resolve(strict=True) != (work_dir or Path.cwd()).resolve(strict=True):
-        raise workspace.InvocationError(
-            "request work_dir must match the invocation cwd, not the review worktree", check="invocation.cwd"
+        raise rejected(
+            action, "request work_dir must match the invocation cwd, not the review worktree", check="invocation.cwd"
         )
     if request.result_shape != "json":
         raise workspace.WorkspaceError("noninteractive review requires request result_shape=json")
@@ -282,8 +344,10 @@ def request_deadline(path: str) -> float:
 def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, str]:
     if runtime == "codex":
         if supplied is not None:
-            raise workspace.InvocationError(
-                "Codex model must come from the current rollout, not --model-name", check="invocation.model_name"
+            raise rejected(
+                "fix_invocation",
+                "Codex model must come from the current rollout, not --model-name",
+                check="invocation.model_name",
             )
         return None, "unknown"
     if runtime == "pi":
@@ -291,8 +355,8 @@ def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, 
         if not provider or not model:
             raise workspace.WorkspaceError("PI_PROVIDER and PI_MODEL must both be observed in this runtime")
         if supplied is not None and supplied != model:
-            raise workspace.InvocationError(
-                "--model-name does not match this runtime's PI_MODEL", check="invocation.model_name"
+            raise rejected(
+                "fix_invocation", "--model-name does not match this runtime's PI_MODEL", check="invocation.model_name"
             )
         return model, provider
     if not supplied:
@@ -306,8 +370,8 @@ def observed_agy_identity(request: str | None, supplied: str | None) -> Identity
         raise workspace.WorkspaceError("agy requires --request for the current attempt")
     identity = observe_agy_identity(Path(request), work_dir=Path.cwd())
     if supplied is not None and supplied != identity.model:
-        raise workspace.InvocationError(
-            "--model-name does not match the observed agy init model", check="invocation.model_name"
+        raise rejected(
+            "fix_invocation", "--model-name does not match the observed agy init model", check="invocation.model_name"
         )
     return identity
 
@@ -490,31 +554,39 @@ def _create_run_record(
         raise workspace.WorkspaceError(f"cannot write run record: {error}") from error
 
 
+@step("prepare", default="stop")
 def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, Any]:
     facts = facts if facts is not None else Facts()
     started_at, started_monotonic = utc_now(), time.monotonic()
     facts.started_monotonic = started_monotonic
-    binding = facts.binding = request_binding(args.request)
-    if args.request:
-        pinned = pinned_tool_commit(args.request)
-        supplied = getattr(args, "tool_commit", None)
-        if pinned is not None and pinned != supplied:
-            raise PinnedToolCommitRequired(pinned, supplied)
-    review_tools = facts.review_tools = requested_review_tools(args)
-    session_id = "unknown"
-    if args.runtime == "agy":
-        observed = observed_agy_identity(args.request, args.model_name)
-        model, provider = observed.model, "unknown"
-        session_id = observed.session_id or "unknown"
-    else:
-        model, provider = observed_model(args.runtime, args.model_name)
-    model_name, _source = workspace.resolve_runtime_model_name(model)
-    # 保存名や実行記録の検査より先に、引数の誤りとして分類する。
-    workspace.require_review_commit_format(args.review_commit)
-    parent = facts.parent = workspace._target_call("default_parent_root")
-    target = facts.target = workspace.resolve_prepare_target(args.pr, parent_root=parent, source_root=args.source_root)
-    facts.commit = args.review_commit or target["head_sha"]
-    skill = {"path": SKILL_PATH, "sha256": skill_digest(ROOT / SKILL_PATH)}
+    with step("prepare.request", default="fix_invocation"):
+        binding = facts.binding = request_binding(args.request)
+        if args.request:
+            pinned = pinned_tool_commit(args.request)
+            supplied = getattr(args, "tool_commit", None)
+            if pinned is not None and pinned != supplied:
+                raise pinned_tool_commit_required(pinned, supplied)
+    with step("prepare.review_tools", default="stop"):
+        review_tools = facts.review_tools = requested_review_tools(args)
+    with step("prepare.model_name", default="fix_invocation"):
+        session_id = "unknown"
+        if args.runtime == "agy":
+            observed = observed_agy_identity(args.request, args.model_name)
+            model, provider = observed.model, "unknown"
+            session_id = observed.session_id or "unknown"
+        else:
+            model, provider = observed_model(args.runtime, args.model_name)
+        model_name, _source = workspace.resolve_runtime_model_name(model)
+    with step("prepare.review_commit", default="fix_invocation"):
+        workspace.require_review_commit_format(args.review_commit)
+    with step("prepare.target", default="stop"):
+        parent = facts.parent = workspace._target_call("default_parent_root")
+        target = facts.target = workspace.resolve_prepare_target(
+            args.pr, parent_root=parent, source_root=args.source_root
+        )
+        facts.commit = args.review_commit or target["head_sha"]
+    with step("prepare.skill", default="stop"):
+        skill = {"path": SKILL_PATH, "sha256": skill_digest(ROOT / SKILL_PATH)}
     provenance = {
         **binding,
         "provider": provider,
@@ -526,36 +598,40 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
     identity = {"model": model or model_name, "runtime": args.runtime, "provenance": provenance}
     agent = binding["agent_id"] if args.request else None
     # 記録の reviewed_head は完全なハッシュなので、create と同じ検査を記録より先に行う
-    workspace.artifact_model(model_name, args.review_commit, agent)
-    workspace.require_new_artifact_names(model_name, agent)
+    with step("prepare.artifact_name", default="fix_invocation"):
+        workspace.artifact_model(model_name, args.review_commit, agent)
+        workspace.require_new_artifact_names(model_name, agent)
     # 記録の名前にセッションの接尾辞を使うので、セッションの名前を先に決めて create に渡す
     session_name, suffix = record.new_session_name(int(target["number"]))
     temp_root = Path(args.temp_root).resolve() if args.temp_root else Path(tempfile.gettempdir()).resolve()
-    record_path = facts.record_path = _create_run_record(
-        parent,
-        target,
-        started_at=started_at,
-        model_name=model_name,
-        suffix=suffix,
-        review_commit=args.review_commit,
-        reviewer=identity,
-    )
+    with step("prepare.run_record", default="stop"):
+        record_path = facts.record_path = _create_run_record(
+            parent,
+            target,
+            started_at=started_at,
+            model_name=model_name,
+            suffix=suffix,
+            review_commit=args.review_commit,
+            reviewer=identity,
+        )
     facts.stage = "prepare"
-    decision_state = read_records(target, args.records_comments)
-    session = facts.session = cast(
-        dict[str, Any],
-        workspace.create(
-            argparse.Namespace(
-                target=json.dumps(target),
-                model_name=model,
-                review_commit=args.review_commit,
-                source_root=args.source_root,
-                temp_root=str(temp_root),
-                session_dir=str(temp_root / session_name),
-                artifact_agent=agent,
-            )
-        ),
-    )
+    with step("prepare.records", default="stop"):
+        decision_state = read_records(target, args.records_comments)
+    with step("prepare.session", default="stop"):
+        session = facts.session = cast(
+            dict[str, Any],
+            workspace.create(
+                argparse.Namespace(
+                    target=json.dumps(target),
+                    model_name=model,
+                    review_commit=args.review_commit,
+                    source_root=args.source_root,
+                    temp_root=str(temp_root),
+                    session_dir=str(temp_root / session_name),
+                    artifact_agent=agent,
+                )
+            ),
+        )
     state_file = Path(session["state_file"])
     facts.state_file = str(state_file)
     facts.session_dir = state_file.parent
@@ -803,19 +879,6 @@ def _complete_draft_contents(
     return markdown, document
 
 
-def _rejection_errors(error: BaseException, operation: str, classification: str) -> list[dict[str, Any]]:
-    if isinstance(error, workspace.DraftRejected):
-        return list(cast(tuple[dict[str, Any], ...], cast(Any, error).problems))
-    problem = {
-        "check": getattr(error, "check", f"{classification}.error"),
-        "location": operation,
-        "message": str(error),
-    }
-    if isinstance(error, PinnedToolCommitRequired):
-        problem.update(expected=error.expected, actual=error.actual)
-    return [problem]
-
-
 def _complete_history(state: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     history = _state_context(state).get("complete_history")
     if not isinstance(history, list):
@@ -849,20 +912,19 @@ def _draft_digest(path: Path | None) -> str | None:
 
 
 def _append_complete_rejection(
-    error: BaseException, state: dict[str, Any], context: dict[str, Any], state_file: str
+    error: Rejected, state: dict[str, Any], context: dict[str, Any], state_file: str
 ) -> None:
-    classification = classify(error)
-    errors = _rejection_errors(error, "complete", classification)
+    errors = error.problems
     checks = ",".join(sorted({item["check"] for item in errors}))
     draft, findings = _known_draft_paths(state, state_file)
     context["complete_history"] = [
         *_complete_history(state),
         {
-            "signature": f"complete:{classification}:{checks}",
+            "signature": f"complete:{error.action}:{checks}",
             "means": "complete",
             "result": "rejected",
             "at": utc_now(),
-            "classification": classification,
+            "action": error.action,
             "draft_sha256": _draft_digest(draft),
             "findings_sha256": _draft_digest(findings),
             "errors": [{key: item[key] for key in ("check", "location", "message")} for item in errors],
@@ -871,53 +933,82 @@ def _append_complete_rejection(
     workspace.write_json(Path(state_file).resolve(strict=True), state)
 
 
+def _history_action(item: Mapping[str, Any]) -> object:
+    # 固定していない旧 state からの呼び直しでも、使った回数は数え直さない。
+    if "action" in item:
+        return item["action"]
+    legacy = item.get("classification")
+    if isinstance(legacy, str):
+        return {"draft": "fix_draft", "invocation": "fix_invocation", "transient": "retry_once"}.get(legacy)
+    return None
+
+
+def _complete_operations(action: Action, state_file: str, history: list[dict[str, Any]]) -> list[dict[str, str]]:
+    if action == "retry_once":
+        retry = sum(_history_action(item) == "retry_once" for item in history) == 1
+        when = "間をおいて 1 回だけ"
+    else:
+        unchanged = (
+            action == "fix_draft"
+            and len(history) >= 2
+            and _history_action(history[-2]) == _history_action(history[-1]) == "fix_draft"
+            and all(
+                history[-2].get(key) == history[-1].get(key) for key in ("draft_sha256", "findings_sha256", "errors")
+            )
+        )
+        count = sum(_history_action(item) in ("fix_draft", "fix_invocation") for item in history)
+        retry = count < 3 and not unchanged
+        when = "errors を読み、下書きを直した後" if action == "fix_draft" else "呼び方を直した後"
+    state_arg = shlex.quote(state_file)
+    operations: list[dict[str, str]] = []
+    if retry:
+        operations.append(
+            {"operation": f"complete --state {state_arg}", "when": when, "effect": "同じ対象を再検査する"}
+        )
+    operations.append(
+        {
+            "operation": f"fail --state {state_arg} --reason-code complete_rejected",
+            "when": "直せない、または呼び直しの上限に達したとき。--reason に理由を添える",
+            "effect": "成果を保存せずにこのセッションを終える",
+        }
+    )
+    return operations
+
+
 def _next_operations(
-    classification: str,
+    error: Rejected,
     operation: str,
     state_file: str | None,
     history: list[dict[str, Any]],
-    *,
-    required_tool_commit: str | None,
 ) -> list[dict[str, str]]:
-    if operation == "complete" and state_file is not None and classification in {"draft", "invocation", "transient"}:
-        if classification == "transient":
-            retry = sum(item.get("classification") == "transient" for item in history) == 1
-            when = "間をおいて 1 回だけ"
-        else:
-            unchanged = (
-                classification == "draft"
-                and len(history) >= 2
-                and history[-2].get("classification") == history[-1].get("classification") == "draft"
-                and all(
-                    history[-2].get(key) == history[-1].get(key)
-                    for key in ("draft_sha256", "findings_sha256", "errors")
-                )
-            )
-            count = sum(item.get("classification") in {"draft", "invocation"} for item in history)
-            retry = count < 3 and not unchanged
-            when = "errors を読み、下書きを直した後" if classification == "draft" else "呼び方を直した後"
-        state_arg = shlex.quote(state_file)
-        steps: list[dict[str, str]] = []
-        if retry:
-            steps.append(
-                {"operation": f"complete --state {state_arg}", "when": when, "effect": "同じ対象を再検査する"}
-            )
-        steps.append(
-            {
-                "operation": f"fail --state {state_arg} --reason-code complete_rejected",
-                "when": "直せない、または呼び直しの上限に達したとき。--reason に理由を添える",
-                "effect": "成果を保存せずにこのセッションを終える",
-            }
-        )
-        return steps
-    if classification == "invocation" and operation != "complete":
+    action = error.action
+    if action != "stop" and operation == "complete" and state_file is not None:
+        return _complete_operations(action, state_file, history)
+    if action == "fix_invocation":
+        retry = operation
         when = "呼び方を直した後"
+        if operation == "complete":
+            when += "。complete の拒否は下書きの修正と合わせて 3 回まで"
         if operation == "prepare":
             when += "。prepare の呼び直しは 2 回まで"
-            if required_tool_commit is not None:
-                operation = f"prepare --tool-commit {required_tool_commit}"
-                when += "。起動した cwd にある helper を使う"
-        return [{"operation": operation, "when": when, "effect": "同じ操作をやり直す"}]
+            for problem in error.problems:
+                expected = problem.get("expected")
+                if problem["check"] == "invocation.tool_commit" and isinstance(expected, str):
+                    retry = f"prepare --tool-commit {shlex.quote(expected)}"
+                    when += "。起動した cwd にある helper を使う"
+                    break
+        operations = [{"operation": retry, "when": when, "effect": "同じ操作をやり直す"}]
+        if operation in {"prepare", "complete"}:
+            reason = f"{operation}_rejected"
+            state_arg = f" --state {shlex.quote(state_file)}" if state_file is not None else ""
+            operations.append(
+                {
+                    "operation": f"fail{state_arg} --reason-code {reason}",
+                    "when": "直せない、または呼び直しの上限に達したとき。--reason に理由を添える",
+                    "effect": "成果を保存せずに終える",
+                }
+            )
+        return operations
     return [
         {
             "operation": "この payload を最終応答として返す",
@@ -928,19 +1019,18 @@ def _next_operations(
 
 
 def build_rejection(
-    error: BaseException,
+    error: Rejected,
     *,
     operation: str,
     facts: Facts,
 ) -> dict[str, Any]:
     """保全したパスと呼び直しの可否を、元の失敗の診断と合わせて返す。"""
-    classification = classify(error)
     state_file = facts.state_file
     draft, findings = _known_draft_paths(facts.state, state_file) if facts.inspect_drafts else (None, None)
     pr = facts.target or {}
     state = facts.state or {"pr_repo": pr.get("repository"), "pr_number": pr.get("number"), "commit": facts.commit}
     target: dict[str, Any]
-    if classification == "draft" and draft is not None and findings is not None:
+    if error.action == "fix_draft" and draft is not None and findings is not None:
         target = {
             "kind": "review_candidates",
             "path": str(findings),
@@ -978,14 +1068,10 @@ def build_rejection(
     return {
         "scope": "recovery_required" if facts.record_path is not None or facts.state is not None else "operation",
         "target": target,
-        "errors": _rejection_errors(error, operation, classification),
+        "errors": error.problems,
         "preserved": preserved,
         "next_operations": _next_operations(
-            classification,
-            operation,
-            state_file,
-            history,
-            required_tool_commit=error.expected if isinstance(error, PinnedToolCommitRequired) else None,
+            error, operation, state_file if facts.state is not None else None, history
         ),
         "history": [
             {key: item[key] for key in history_keys} for item in history if all(key in item for key in history_keys)
@@ -1058,16 +1144,14 @@ def _verify_complete_inputs(context: Mapping[str, Any]) -> None:
         try:
             request_changed = (
                 workspace.file_digest(Path(request_path)) != context["request_sha256"]
-                or request_binding(request_path) != context["binding"]
+                or request_binding(request_path, action="stop") != context["binding"]
             )
         except OSError as error:
-            raise workspace.TargetChanged(
-                f"cannot read the prepared request: {error}", check="target.request"
-            ) from error
+            raise rejected("stop", f"cannot read the prepared request: {error}", check="target.request") from error
         if request_changed:
-            raise workspace.TargetChanged("request binding changed during review", check="target.request")
+            raise rejected("stop", "request binding changed during review", check="target.request")
     if skill_digest(ROOT / SKILL_PATH) != context["skill"]["sha256"]:
-        raise ReviewToolChanged("loaded review skill changed during review", check="target.skill")
+        raise review_tool_changed("loaded review skill changed during review", check="target.skill")
 
 
 def _saved_outputs(saved: Mapping[str, Any], document: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -1083,9 +1167,11 @@ def _saved_outputs(saved: Mapping[str, Any], document: Mapping[str, Any]) -> tup
     return outputs, None
 
 
+@step("complete", default="stop")
 def complete(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, Any]:
     facts = facts if facts is not None else Facts()
-    parent, state = facts.load_state(args.state)
+    with step("complete.state", default="fix_invocation"):
+        parent, state = facts.load_state(args.state)
     record_path = facts.record_path
     context_value = state.get("run_context")
     if not isinstance(context_value, dict):
@@ -1095,12 +1181,14 @@ def complete(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, 
     prepared = context.get("prepared_monotonic")
     review_seconds = facts.review_seconds = complete_started - prepared if isinstance(prepared, (int, float)) else None
     facts.stage = "complete" if "immutable" in context else None
-    facts.review_tools = verify_saved_review_tools(args, context)
+    with step("complete.review_tools", default="stop"):
+        facts.review_tools = verify_saved_review_tools(args, context)
     if record_path is not None:
         # 終端の記録を確認できないときは、記録や draft を変更しない。
         facts.stage = None
         facts.inspect_drafts = False
-        terminal = _terminal_complete_result(parent, state, record_path)
+        with step("complete.terminal_record", default="stop"):
+            terminal = _terminal_complete_result(parent, state, record_path)
         facts.inspect_drafts = True
         if terminal is not None:
             # cleanup は同じロックを取るので、成果の照合を終えてから呼ぶ。
@@ -1109,20 +1197,24 @@ def complete(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, 
     if "immutable" not in context:
         raise workspace.WorkspaceError("state is missing the prepared request context")
     facts.stage = "complete"
-    _verify_complete_inputs(context)
-    draft, findings = _complete_draft_paths(state, args.state)
+    with step("complete.prepared_inputs", default="stop"):
+        _verify_complete_inputs(context)
+    with step("complete.pinned_paths", default="stop"):
+        draft, findings = _complete_draft_paths(state, args.state)
     timing = {
         "started_at": context["started_at"],
         "finished_at": utc_now(),
         "seconds": round(time.monotonic() - context["started_monotonic"], 6),
         "waiting_seconds": None,
     }
-    markdown, document = _complete_draft_contents(draft, findings, state, context, timing)
-    workspace.write_json(findings, document)
-    draft.write_text(markdown, encoding="utf-8")
-    facts.stage = "save"
-    save_started = facts.save_started = time.monotonic()
-    saved = workspace.save(argparse.Namespace(state=args.state, findings=True))
+    with step("complete.draft", default="fix_draft"):
+        markdown, document = _complete_draft_contents(draft, findings, state, context, timing)
+    with step("complete.save", default="stop"):
+        workspace.write_json(findings, document)
+        draft.write_text(markdown, encoding="utf-8")
+        facts.stage = "save"
+        save_started = facts.save_started = time.monotonic()
+        saved = workspace.save(argparse.Namespace(state=args.state, findings=True))
     facts.stage = None  # 成果を保存した後は、実行記録を保存前の失敗に戻さない。
     save_seconds = time.monotonic() - save_started
     outputs, output_error = _saved_outputs(saved, document)
@@ -1153,8 +1245,13 @@ def complete(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, 
     return result
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        raise ValueError(message)
+
+
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(description=__doc__)
+    root = _ArgumentParser(description=__doc__)
     commands = root.add_subparsers(dest="command", required=True)
     start = commands.add_parser("prepare")
     start.add_argument("--pr", required=True)
@@ -1304,7 +1401,7 @@ def _elapsed_since(now: float, started: object) -> float | None:
     return None
 
 
-def _record_rejection(error: Exception, facts: Facts) -> dict[str, str]:
+def _record_rejection(error: Rejected, facts: Facts) -> dict[str, str]:
     """記録の失敗は元の拒否と区別して返す。終端の確認で失敗したときは書き換えない。"""
     now = time.monotonic()
     details: dict[str, str] = {}
@@ -1331,7 +1428,7 @@ def _record_rejection(error: Exception, facts: Facts) -> dict[str, str]:
     return details
 
 
-def _failed_result(args: argparse.Namespace, facts: Facts, error: Exception | None = None) -> dict[str, Any]:
+def _failed_result(args: argparse.Namespace, facts: Facts, error: Rejected | None = None) -> dict[str, Any]:
     result = {
         **result_fields(facts.state),
         **(facts.binding or {}),
@@ -1354,7 +1451,8 @@ def _failed_result(args: argparse.Namespace, facts: Facts, error: Exception | No
     if paths:
         result["retained_paths"] = paths
     if error is not None:
-        result.update(failure_fields(error))
+        if error.reason_code is not None:
+            result["reason_code"] = error.reason_code
         if facts.state_file is not None:
             result["state_file"] = facts.state_file
         result["rejection"] = build_rejection(error, operation=args.command, facts=facts)
@@ -1364,21 +1462,25 @@ def _failed_result(args: argparse.Namespace, facts: Facts, error: Exception | No
 def _try_request_binding(path: str) -> dict[str, str] | None:
     try:
         return request_binding(path)
-    except FAILURES:
+    except (*FAILURES, AttributeError):
         return None
 
 
+@step("fail", default="stop")
 def fail(args: argparse.Namespace, facts: Facts) -> dict[str, Any]:
     if args.state is not None:
-        facts.load_state(args.state)
+        with step("fail.state", default="fix_invocation"):
+            facts.load_state(args.state)
     state, parent = facts.state, facts.parent
-    facts.review_tools = (
-        verify_saved_review_tools(args, cast(dict[str, Any], state.get("run_context") or {}))
-        if state is not None
-        else requested_review_tools(args)
-    )
+    with step("fail.review_tools", default="stop"):
+        facts.review_tools = (
+            verify_saved_review_tools(args, cast(dict[str, Any], state.get("run_context") or {}))
+            if state is not None
+            else requested_review_tools(args)
+        )
     if args.request:
-        facts.binding = request_binding(args.request)
+        with step("fail.request", default="fix_invocation"):
+            facts.binding = request_binding(args.request)
     result = _failed_result(args, facts)
     if parent is not None and state is not None:
         reason = f"{args.reason_code}: {args.reason}" if args.reason_code is not None else args.reason
@@ -1387,25 +1489,35 @@ def fail(args: argparse.Namespace, facts: Facts) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
-    if args.command == "attach-runner":
-        result = attach_runner(args.result, temp_root=args.temp_root)
-        collect_outputs("attach-runner", None, None, result)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 1 if result["status"] == "failed" else 0
+    arguments = sys.argv[1:] if argv is None else argv
+    args = None
+    argument_error = False
     facts = Facts()
     try:
-        result = fail(args, facts) if args.command == "fail" else args.handler(args, facts)
+        with step("main", default="stop"):
+            with step("main.arguments", default="fix_invocation"):
+                args = parser().parse_args(arguments)
+            if args.command == "attach-runner":
+                result = attach_runner(args.result, temp_root=args.temp_root)
+            else:
+                result = fail(args, facts) if args.command == "fail" else args.handler(args, facts)
     except Exception as error:  # noqa: BLE001 - CLI の境界では壊れた state でも JSON を返す
-        if args.command == "fail" and args.request and facts.binding is None:
+        argument_error = args is None
+        if args is None:
+            operations = {"prepare", "complete", "fail", "attach-runner"}
+            operation = arguments[0] if arguments and arguments[0] in operations else "review_run"
+            args = argparse.Namespace(command=operation)
+        if args.command == "fail" and getattr(args, "request", None) and facts.binding is None:
             facts.binding = _try_request_binding(args.request)
-        session_dir = getattr(error, "session_dir", None)
-        if isinstance(session_dir, (str, Path)):
-            facts.session_dir = Path(session_dir)
-        details = _record_rejection(error, facts)
-        result = {**_failed_result(args, facts, error), **details}
+        rejection = error if isinstance(error, Rejected) else rejected("stop", str(error), check="main.error")
+        if rejection.session_dir is not None:
+            facts.session_dir = rejection.session_dir
+        details = _record_rejection(rejection, facts)
+        result = {**_failed_result(args, facts, rejection), **details}
     collect_outputs(args.command, facts.parent, facts.state, result)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if argument_error:
+        return 2
     return 1 if result["status"] == "failed" else 0
 
 

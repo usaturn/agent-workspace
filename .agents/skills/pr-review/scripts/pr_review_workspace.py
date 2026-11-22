@@ -135,7 +135,9 @@ def target_errors() -> Generator[ModuleType]:
     try:
         yield module
     except module.TargetError as error:
-        raise WorkspaceError(str(error)) from error
+        wrapped = WorkspaceError(str(error))
+        cast(Any, wrapped).code = error.code
+        raise wrapped from error
 
 
 def _target_call(function: str, *args: Any, **kwargs: Any) -> Any:
