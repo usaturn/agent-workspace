@@ -108,6 +108,9 @@ CLI は実行の途中でも自動更新される（``~/.local/share/cursor-agen
 - ``{"type": "result", "subtype": "success", "is_error": false, "result": "..."}`` …
   最終応答。``is_error: true`` または result 不在は response_failed。
 
+``result`` イベントから最後に取得できた文字列の ``result`` を、失敗時も ``response_sink.text`` に入れる。
+該当する本文が無ければ ``response_missing``、本文がありいずれかの ``result`` イベントが ``is_error: true`` なら ``response_not_completed`` とする。
+
 identity
 --------
 

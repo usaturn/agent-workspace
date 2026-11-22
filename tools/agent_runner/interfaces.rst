@@ -108,10 +108,27 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   両方が literal True の場合だけ起動する。
   機能宣言はランタイム担当が実機で確かめる。対話への代替は不可。
 
-``AdapterContext(request, agent, role, work_dir, receipt_path)``
+``AdapterContext(request, agent, role, work_dir, receipt_path, environment=None, response_sink=...)``
   request は現在の識別情報と依頼、agent/role は有効な設定。
   receipt_path は attempt 領域の新規ファイル。
   スキル・追加引数・モデル・effort・承認設定を実際の CLI に適用するのは adapter の責務。
+  ``AdapterContext`` 自体は不変で、adapter は試行ごとに用意される可変の ``response_sink: ResponseSink`` に診断用の値を書く。
+
+``ResponseSink(text=None, error=None, json_reason=None)``
+  ``text`` はランタイムの規則で選んだ最終応答の本文（``str | None``）で、境界を確定した時点で payload や Receipt を作る前に書く。
+  ``error`` は結果を作れなかった理由（``ResponseError | None``）で、``response_missing`` / ``json_object`` / ``response_empty`` / ``response_not_completed`` のいずれかを使う。
+  ``json_reason`` は ``error`` が ``json_object`` のときの補足（``JsonReason | None``）で、runner は ``ResultError.detail`` に記録する。
+  本文を取得できた場合は、認証・承認待ちなどで早期に戻るときも ``text`` に書くが、診断の有無で ``AdapterOutcome`` の返し方や判定は変えない。
+
+``json_result.json_object_reason(text, *, first)``
+  ``first=True`` は ``first_json_object``、``first=False`` は ``json_object`` と同じ規則で走査し、取り出せない理由（``JsonReason``）を返す。
+  取り出せる場合は ``None`` を返し、adapter は結果を取り出せなかったときだけこの関数を呼ぶ。
+  戻り値は理由の分類であり、位置は報告せず、既存の先頭・最後の選択や壊れた候補の扱いは変えない。
+
+  - ``no_candidate``: 候補が無い（``first=True`` で空の object しか無い場合を含む）。
+  - ``malformed_candidate``: object の候補を JSON として読めない。
+  - ``malformed_container``: object の候補を含む配列や object に似た囲いが壊れている。
+  - ``not_object``: ``first=False`` で、本文全体が有効な JSON だが object ではない。
 
 ``LaunchSpec(argv: tuple[str, ...], stdin: bytes, env: dict[str, str] = {})``
   プロンプトは stdin または request ファイルで渡す。argv に埋め込まない。
@@ -138,6 +155,7 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   例外文・入力本文・stdout/stderr の本文・result.error の本文・JSON 断片を値にしない。
   terminal は拒否の後に診断目的だけで観測する宣言であり、検証済みの成功ではない。
   診断の形が不正な場合はその診断だけを落とし、receipt・state・payload の採否は変えない。
+  有効な診断に ``reason`` があれば、結果の診断を付ける試行では ``collection`` の ``detail`` にも記録する。
   参考記録に限り、runner の state 判定や fallback の判断には使わない。
   記録に無い場合は null として読む。
 
@@ -170,8 +188,8 @@ Receipt の JSON フィールド:
 - payload: JSON object または string または null
 
 成功時は role の result_shape と payload の型・非空を確認する。
-Python API に ``payload_check`` を渡すと、この確認に通った payload をその関数でも検査し、
-``True`` 以外を返すか例外を出したら invalid_result とする（明示 fallback の次の候補に進む。例外の文は出さない）。
+識別欄が一致し、payload がこの確認に通った場合だけ、Python API の ``payload_check`` が指定されていれば呼ぶ。
+``True`` 以外を返すか例外を出したら invalid_result とする（明示 fallback の次の候補に進む）。
 途中 JSON、古い ID、他の agent/role、未知版・キー、不正な payload は invalid_result。
 ファイルは準備時に存在してはいけない。symlink の receipt も拒否する。
 receipt は停止確認後に読む。リンク・特殊ファイル・16 MiB を超えるファイルを
@@ -202,7 +220,7 @@ Result
 Attempt
   agent_id / state / reported_state / identity / exit_code / elapsed_seconds / stop_confirmed /
   work_dir / stdout_path / stderr_path / request_path / sensitive_paths / payload / denied_tools /
-  collection_diagnostic。
+  collection_diagnostic / preparation_diagnostic / result_diagnostic。
   sensitive_paths は、停止未確認または安全な redact ができず、秘密が残る可能性のある
   receipt やランタイムの既知保持物（Devin の ``export.json`` など）のパス。
   プロセス作成前の unsupported などでは path が null の場合がある。
@@ -228,6 +246,56 @@ awaiting_authentication / awaiting_approval / response_failed / missing_result /
 invalid_result / timed_out / interrupted。
 ``stop_confirmed = false`` は停止未確認を示す。成功にせず、fallback も開始しない。
 ログ・worktree は残し、パスを報告する。
+
+結果を受け取れなかった試行の診断
+--------------------------------
+
+``Attempt.result_diagnostic`` は ``ResultDiagnostic | None`` で、古い記録に欄が無ければ ``null`` として読む。
+最終の ``state`` が ``response_failed`` / ``invalid_result`` / ``missing_result`` の試行だけに付けるが、``preparation_diagnostic`` の対象となる準備の失敗には付けない。
+起動前から receipt がある場合や、終了コード・停止確認・秘密を伏せる処理で失敗した場合も、上記の状態なら対象になる。
+この診断は参考記録であり、``state``・fallback・結果の採否の判断には使わない。
+
+``ResultDiagnostic`` の欄:
+
+- ``response: str | None``: adapter が選んだ最終応答の本文を、秘密を伏せてから上限まで残す。
+- ``response_length: int | None``: 秘密を伏せた後、切り詰める前の UTF-8 バイト数で、本文が無ければ ``null``。
+- ``response_truncated: bool``: 本文を切り詰めた場合に ``true``（既定は ``false``）。
+- ``errors: list[ResultError]``: 実施した検査のうち落ちたものを検出順に記録する。
+- ``payload_check: PayloadCheckDiagnostic | None``: 呼び出し側の検査の拒否または未実施の内訳で、記録が無ければ ``null``。
+
+``ResultError`` は検査の分類 ``check: ResultCheck`` と、任意の ``field: str | None``、``detail: str | None`` を持つ。
+receipt の識別欄の照合と payload の型・非空の検査は独立で、該当するエラーを両方とも記録する。
+不正な receipt ファイルのモデル検証で止まった場合は adapter を呼ばず、``response`` は ``null`` になる。
+停止を確認できず ``response_failed`` になった場合は収集せず、``stop_unconfirmed`` の 1 件だけで ``response`` は ``null`` になる。
+
+``ResultCheck`` の値と意味:
+
+- ``adapter_state``: adapter が許されない ``state`` を返した。
+- ``collect_exception``: 収集中の例外で、``detail`` に例外の型名だけを入れる。
+- ``receipt_invalid``: receipt のモデル検証で落ちた検査ごとに、``field`` に ``loc`` を ``.`` でつないだ位置、``detail`` に ``type`` を入れる。
+- ``receipt_missing``: receipt を得られなかった（例: ファイルが無く、adapter も返さなかった）。
+- ``receipt_preexisting``: 起動前の確認で receipt のパスに既存ファイルなどがあるか、シンボリックリンクだった。
+- ``receipt_mismatch``: receipt の識別欄が Request と一致せず、``field`` に異なる欄の名前を入れる。
+- ``payload_empty``: success の receipt で payload が ``null``、空の object、または空白だけか空の文字列だった。
+- ``payload_shape``: payload が ``result_shape`` に対応する型（json は object、text は文字列）でなかった。
+- ``payload_check``: 呼び出し側の検査が ``True`` を返さなかったか、例外を送出した。
+- ``response_missing``: adapter が最終応答を見つけられなかった。
+- ``json_object``: 最終応答から JSON object を取り出せず、理由があれば ``detail`` に入れる。
+- ``response_empty``: text を求めたときに最終応答が空か空白だけだった。
+- ``response_not_completed``: 最終応答は取得できたが、ランタイムの完了条件が満たされなかった。
+- ``exit_code``: 終了コードが 0 でなく、``detail`` にその値の文字列表現を入れる（取得できなければ ``"None"``）。
+- ``process_state``: プロセスの監視が ``response_failed`` を返した（例: 出力の読み取りに失敗した）。
+- ``collection``: collector の検査で拒否され、``detail`` に ``CollectionDiagnostic.reason`` を入れる。
+- ``stop_unconfirmed``: プロセスの停止を確認できず、収集しなかった。
+- ``redaction_failed``: receipt、Devin の export、または結果の診断から秘密を安全に伏せられなかった。
+
+診断には例外のメッセージや Pydantic の ``input``・``msg`` を入れない。
+
+呼び出し側は、失敗した ``Attempt`` の ``agent_id`` で担当を確かめ、``result_diagnostic.errors`` で落ちた検査を、``result_diagnostic.response`` で秘密を伏せた原文を読む。
+ログのパス（``stdout_path``・``stderr_path``）や ``sensitive_paths`` も確認し、秘密が残る可能性のあるファイルの内容は転載しない。
+形式の不備は `.agents/recoverable-failures.md <../../.agents/recoverable-failures.md>`_ の「形式の不備の補正と再依頼」に従い、値が根拠から一意に決まれば A（根拠による補正）で正規の検査に戻す。
+根拠が足りないか内容の追加・変更が必要なら、B（原因を伝えた再依頼）で全検査エラー、求める形式、原文またはその保存先、再利用できる成果を伝える。
+試行の ``state`` や終了コードだけを根拠に作業全体を終えない。
 
 期限と保持
 ----------
@@ -330,7 +398,15 @@ stdout/stderr・返す payload/identity から redact する。
 あいだはそのファイルを読み書きせず sensitive_paths に残し、成功として返さない。
 そのパスの内容をログやレビュー資料へ転載しない。
 意図的に保存する prompt は資格情報を含めないこと。
-値の変形・エンコード、名前から秘密と判別できない値までは自動で検出できない。
+
+結果の診断では、全試行で把握した秘密をまとめ、全試行が終わってから ``response``・``field``・``detail``・``payload_check.exception_type``・``payload_check.problems`` の文字列を伏せる。
+既知の秘密の値に完全一致する部分と、JSON のエスケープで表された同じ値（混在やサロゲートの組を含む）を ``[REDACTED]`` に置き換える。
+本文が正しい JSON であることを前提とせず、改行や日本語などの内容を補正しない。
+伏せた後に ``response`` は UTF-8 の先頭 128 KiB（131,072 バイト）以内で文字の境界まで、ほかの文字列は先頭 1,000 文字までを残す。
+伏せる処理に失敗した場合は、本文と補足文字列を ``null``、``problems`` を空の一覧にし、有限の分類値を残して ``redaction_failed`` を追加する。
+receipt や Devin の export を安全に伏せられない場合も ``response`` は ``null`` とし、``redaction_failed`` を記録する。
+伏せる前の本文は ``BatchResult`` に含めない。
+JSON エスケープ以外の変形・エンコード（base64 など）や、名前から秘密と判別できない値までは自動で検出できない。
 
 入れ子の深さ
 ------------
@@ -474,9 +550,19 @@ Cf は前後にあっても受け付けるので、ゼロ幅文字 1 文字だ�
 RunnerError で拒否する（CLI では ``{"error": "invalid_input"}``、終了コード 2）。
 列が空なら（CLI で ``--write-exception`` を付けなければ）、指示は従来と同じ文字列になる。
 
-``payload_check`` は、成功した試行の payload が呼び出し側の期待する形かを確かめる関数（既定は ``None`` で、検査しない）。
+``payload_check`` は、成功した試行の payload が呼び出し側の期待する形かを確かめる ``Callable[[Payload], object] | None``（既定は ``None`` で、検査しない）。
 例えば issue-to-pr の ``implement_task.py`` は、担当の結果が ``TaskResult`` に合うかを渡す。
-合わない結果は invalid_result になり、役割の期限の中で明示 fallback の次の候補を試す。
+戻り値が ``True`` そのものの場合だけ受理し、それ以外の戻り値や例外は通常 ``invalid_result`` になり、役割の期限の中で明示 fallback の次の候補を試す。
+
+結果の診断を付ける場合、``PayloadCheckDiagnostic.outcome`` は次のように記録する。
+
+- ``false``: 戻り値が ``False``。
+- ``exception``: 例外を送出し、``exception_type`` に型名だけを残す。
+- ``problems``: 戻り値が空でない list または tuple で要素がすべて文字列なら、``problems`` に全件を順に記録する。
+- ``other``: そのほかの戻り値（``None``、数値、空の list など）。
+- ``skipped``: 収集に入ったが、receipt の識別欄の一致や payload の形などの前提が成り立たず、指定された関数を呼ばなかった。
+
+``True`` の場合や、関数を指定していない場合は、``PayloadCheckDiagnostic`` を付けない。
 停止未確認の試行では呼ばれず、fallback も始めない。timed_out・interrupted の試行も fallback を始めない（上の扱いのまま）が、
 止まる前に担当が success の receipt を書いていれば、停止を確認した後に関数が呼ばれる。
 通らなければその試行の payload は null になり、state は timed_out・interrupted のまま変わらない。

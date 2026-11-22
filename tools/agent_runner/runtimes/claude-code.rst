@@ -58,6 +58,10 @@ stdin へ渡す。
 - それ以外の ``is_error`` / 非 success subtype → 下の「認証・承認の判定の入力」の
   認証・承認パターンを優先し、無ければ ``response_failed``。
 
+最後の ``result`` イベントの ``result`` が文字列なら、失敗時も ``response_sink.text`` に入れる。
+イベントが無いか ``result`` が文字列でなければ ``response_missing`` とする。
+本文があり、``is_error`` が真か ``subtype`` が ``success`` でなければ ``response_not_completed`` とする。
+
 認証・承認の判定の入力
 ~~~~~~~~~~~~~~~~~~~~~~
 

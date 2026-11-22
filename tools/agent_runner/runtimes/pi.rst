@@ -101,10 +101,8 @@ stdout は NDJSON。``{`` で始まらない行（OSC 777 の通知など、laun
   （``auto_retry_start``・``auto_retry_end`` など）はそれまでの失敗を
   捨て、``success`` が false なら ``finalError`` を終端の失敗にする。
 
-- ``agent_end`` と ``agent_settled`` の両方が無い → ``response_failed``
-  （終了コード 0 でも成立しない）。上の入力に認証・承認パターンが
-  あれば ``awaiting_authentication`` / ``awaiting_approval``。
-- ``agent_end`` に最終 assistant message が無い → ``response_failed``。
+- ``agent_end`` または ``agent_settled`` が無いか、``agent_end`` に最終 assistant message が無い → ``response_failed``。
+  上の入力に認証・承認パターンがあれば ``awaiting_authentication`` / ``awaiting_approval``。
 - ``stopReason`` が正常系（stop / endturn / completed 等）→ 最終テキストを
   result_shape に従って payload にする。payload を取り出せないときは
   上の入力の判定を使う。
@@ -112,6 +110,10 @@ stdout は NDJSON。``{`` で始まらない行（OSC 777 の通知など、laun
 - それ以外 → 上の入力に認証・承認パターンがあれば
   ``awaiting_authentication`` / ``awaiting_approval``、無ければ
   ``response_failed``。
+
+最後の ``agent_end`` にある最後の assistant message の本文（文字列の ``content`` または text 部分の連結）を、未完了でも ``response_sink.text`` に入れる。
+該当するイベントやメッセージが無ければ ``response_missing`` とする。
+メッセージがあっても ``agent_settled`` が無いか、停止理由（``stopReason`` または ``rawStopReason``）が正常系でなければ ``response_not_completed`` とする。
 
 identity の取り出し
 -------------------

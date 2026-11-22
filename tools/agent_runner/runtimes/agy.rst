@@ -108,6 +108,10 @@ collect は失敗を後から切り分けられるよう、``AdapterOutcome.coll
 例外文・入力本文・stdout/stderr の本文・result.error の本文・JSON 断片を含めない。
 この診断では state・reported_state・receipt・payload の採否を変えない。
 
+収集の走査が ``result`` に達して文字列の ``response`` を取得したら、後続の検査で拒否する場合も ``response_sink.text`` に入れる。
+先に拒否して ``result`` に届かない場合など、本文を取得できなければ ``response_missing`` とする。
+未完了の理由や空の JSON object の拒否（``invalid_response``）は ``collection`` に記録し、``response_not_completed`` は使わない。
+
 - ``reason`` は最初に拒否した検査の分類で、成功時は null。値は unreadable_output /
   malformed_json / unsupported_event / event_after_result / duplicate_init /
   step_before_init / missing_init / invalid_init / invalid_step / invalid_result /

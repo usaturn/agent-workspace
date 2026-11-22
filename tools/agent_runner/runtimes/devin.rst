@@ -77,6 +77,10 @@ stdout
   ``awaiting_authentication`` / ``awaiting_approval`` を優先する。
 - export が無い・壊れている場合も同じ経路で失敗に分類する。
 
+stdout が空でなければ、export が無い場合も stdout の本文を ``response_sink.text`` に入れる。
+stdout が空か読めなければ ``response_missing`` とする。
+本文があり、export が無いか読めない、または最後の agent step に有効な ``message`` が無ければ ``response_not_completed`` とする。
+
 export.json の保持と redact
 ---------------------------
 
