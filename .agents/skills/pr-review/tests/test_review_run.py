@@ -499,14 +499,16 @@ def test_complete_preserves_failure_as_failed_result(
 
 
 def test_recalled_complete_of_a_stale_session_keeps_the_newer_saved_review(
-    prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     stale = review_run.prepare(prepared["args"])
     mark_reviewed(stale)
     findings = Path(stale["findings_draft"])
     valid = json.loads(findings.read_text(encoding="utf-8"))
     findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": []}}), encoding="utf-8")
-    assert review_run.complete(argparse.Namespace(state=stale["state_file"]))["status"] == "failed"
+    argv = ["complete", "--state", stale["state_file"]]
+    assert review_run.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"
 
     source, remote = prepared["source"], prepared["remote"]
     (source / "README.md").write_text("new content in the PR\n", encoding="utf-8")
@@ -530,8 +532,8 @@ def test_recalled_complete_of_a_stale_session_keeps_the_newer_saved_review(
     review_bytes, findings_bytes = review.read_bytes(), candidates.read_bytes()
 
     findings.write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
-    recalled = review_run.complete(argparse.Namespace(state=stale["state_file"]))
-    assert recalled["status"] == "failed"
+    assert review_run.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"
     assert review.read_bytes() == review_bytes
     assert candidates.read_bytes() == findings_bytes
     assert not (candidates.parent / f"{review.stem}-{stale['reviewed_head'][:12]}.json").exists()
@@ -710,24 +712,28 @@ def test_success_record_matches_saved_outputs_and_candidates(prepared: dict[str,
     assert Path(result["run_record"]).name.endswith(f"-observed-model-{suffix}.json")
 
 
-def test_complete_retried_after_refusals_records_the_saved_review(prepared: dict[str, Any]) -> None:
+def test_complete_retried_after_refusals_records_the_saved_review(
+    prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
     # 成功したレビューが failed のまま残ると、loop の照合が保存済みの成果を見つけられずに止まる（Issue #1213）
     result = review_run.prepare(prepared["args"])
     mark_reviewed(result)
     findings = Path(result["findings_draft"])
     valid = json.loads(findings.read_text(encoding="utf-8"))
-    state = argparse.Namespace(state=result["state_file"])
+    argv = ["complete", "--state", result["state_file"]]
 
     # 1 回目: draft の書式の検査が拒否する（Issue の実例: coverage.read[0]: must be a string）
     findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": [1]}}), encoding="utf-8")
-    first = review_run.complete(state)
+    assert review_run.main(argv) == 1
+    first = json.loads(capsys.readouterr().out)
     first_record = only_record(prepared["parent"])
     assert first["status"] == "failed" and first_record["status"] == "failed"
     assert first_record["outputs"] is None
 
     # 2 回目: 別の不備で拒否する。記録は 2 回目の失敗の理由を持つ
     findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": []}}), encoding="utf-8")
-    second = review_run.complete(state)
+    assert review_run.main(argv) == 1
+    second = json.loads(capsys.readouterr().out)
     second_record = only_record(prepared["parent"])
     assert second["status"] == "failed"
     assert second_record["reason"] != first_record["reason"]
@@ -735,7 +741,8 @@ def test_complete_retried_after_refusals_records_the_saved_review(prepared: dict
 
     # 3 回目: 直した draft で保存する。記録は success で、outputs が保存された成果を指す
     findings.write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
-    third = review_run.complete(state)
+    assert review_run.main(argv) == 0
+    third = json.loads(capsys.readouterr().out)
     record = only_record(prepared["parent"])
     assert third["status"] == "success"
     assert (record["status"], record["failed_at"], record["reason"]) == ("success", None, None)
