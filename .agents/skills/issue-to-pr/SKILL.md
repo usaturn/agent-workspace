@@ -690,7 +690,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
    6. **`self` の続きを行う:** `self` の `submit` が `incomplete` なら、司令塔自身が未完了の点を続け、同じ `self` で新しい `review`（または `review --continue-from <review_dir>`）を出して、新しい依頼に対する結果を `submit` する。`spec_changed` ならこの run の司令塔自身の編集かを確かめ、確認できたときだけ今の Spec で新しい `self` の `review` を出して `submit` する。外部の担当の引き取りではない。
    7. **判断待ちを照合する:** `decide` が `next: stop` を返したら、5 の表の `stop` の行と 6 に従う。利用者に留保された判断に当たるものだけを尋ね、当たらないものは同じレビューのディレクトリで決め直す。
 
-   **`review`・`rerequest` の終了コード 2:** 記録を作る前の操作の拒否である。出力の `rejection` の `errors[].check` と `next_operations` を読み、使える条件を照合して次の表に従う。後の門は前の門が開いた後の状態で決まるため、helper は最初に閉じた門の所見だけを返す（同じ門で見つけた所見はすべて返す）。(a) と停止条件の番号は `.agents/recoverable-failures.md` を参照する。司令塔が `--design-review` の値を変えて依頼し直さない。
+   **`review`・`rerequest` の終了コード 2:** 記録を作る前の操作の拒否である。出力の `rejection` の `errors[].check` と `next_operations` を読み、使える条件を照合して次の表に従う。後の門は前の門が開いた後の状態で決まるため、helper は最初に閉じた門の所見だけを返す（同じ門で見つけた所見はすべて返す）。(a) と停止条件の番号は `.agents/recoverable-failures.md` を参照する。司令塔が `--design-review` の値を変えて依頼し直さない。`target.review_dir` は拒否の原因になった記録を指し、`source_review_dir` は `--review-dir` または `--continue-from` で指定した元の記録を指す。別の種類のレビューの記録が原因なら、`blocking_ledger` と、記録を特定できたときの `blocking_review.review_dir` を読む。
 
    | `review` の検査名 | 起きる条件 | 次の操作 | 続けられないときの最終停止 |
    | --- | --- | --- | --- |
@@ -698,29 +698,30 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
    | `config` | 設定に無い agent や `writes` など、担当の設定の誤り | 2 章の `check` と同じ手順で設定を照合し、写し違いなら直す | 4（指定どおりの担当を使えず、変更すると指定の読み替えになる） |
    | `checkout_audit` | worktree の登録の監査に失敗した | 所見の各パスの所有を確かめ、この run の資源で停止済みと確認できたものだけを片付けて 1 回実行し直す | 3（他者の登録、または所有・停止を確かめられない） |
    | `design_after_spec` | Spec レビューが既に始まっている | 設計レビューを行わなかったことを決定記録に書き、Spec レビューの手順へ進む | — |
-   | `unresolved` | 結果の無い記録や停止未確認の記録が残る、または記録を照合できない | 「異常停止の後のレビューの復旧」に従う（外部は `close`、結果の無い `self` は `submit`） | 復旧の手順のとおり（停止や記録の帰属を確かめられなければ 3） |
+   | `unresolved` | 結果の無い記録や停止未確認の記録が残る | 「異常停止の後のレビューの復旧」に従う（外部は `close`、結果の無い `self` は `submit`） | 復旧の手順のとおり（停止や記録の帰属を確かめられなければ 3） |
+   | `invalid_record` | 結果・採否などの記録を読めないか、照合できない | 記録を保全して読み取りと帰属を照合する。結果の未記録とみなして `submit` や `close` を重ねない。Spec の補正記録は「Spec のレビュー」の 3 に従う | 3（記録を照合できず、既存の記録を安全に復旧する手段もない） |
    | `undecided` | 採否の無い完了したレビューが残る | その記録に `decide` | — |
    | `redecide` | `stop` を決め直していない | その記録で 6 の決め直しを行う | 2（利用者に留保された判断が未回答で、司令塔では決められない） |
    | `gate_closed` | 門が閉じている（設計の再確認が不要または済み） | 新しいレビューは不要。採否の記録に従って 4 章の 4 へ進む | — |
-   | `use_retry` | 同じ依頼に、まだ `retry` を使っていない形式だけの失敗が残る | その記録に `retry` を使う | `retry` の手順のとおり |
-   | `format_exhausted` | 同じ依頼・同じ Spec の版の連鎖で `retry` を使い切った後も形式だけの失敗が続く | `retry` や同じ依頼の `review` を重ねない。`next_operations` に `review_continue` があれば、根拠のある新しい補足で 4 の手順を使う。別の依頼にする正当な根拠があるかも確かめる | 5（形式の失敗が続く同じ依頼を出し直す正規の経路が今の版に無いため、後続の変更に持ち越す） |
-   | `use_rerequest` | 同じ依頼の `rerequestable` の失敗が残り、連鎖で `rerequest` が未使用 | その記録に `rerequest` を使う | `rerequest` の手順のとおり |
+   | `use_retry` | 同じ依頼に、まだ `retry` を使っていない形式だけの失敗が残る | `next_operations` に `retry` があり、開始条件を満たすときだけ、その記録に使う | `retry` の手順のとおり |
+   | `format_exhausted` | 同じ依頼・同じ Spec の版の連鎖で `retry` を使い切った後も形式だけの失敗が続く | `retry` や同じ依頼の `review` を重ねない。Spec の古い記録に `repair` の案内があるときは、Spec の `repairable` の行と (g) に従って使えるかを確かめる。`next_operations` に `review_continue` があれば、根拠のある新しい補足で「担当の失敗からの継続」の 4 の手順を使う。別の依頼にする正当な根拠があるかも確かめる | 5（形式の失敗が続く同じ依頼を出し直す正規の経路が今の版に無いため、後続の変更に持ち越す） |
+   | `use_rerequest` | 同じ依頼の `rerequestable` の失敗が残り、連鎖で `rerequest` が未使用 | `next_operations` に `rerequest` があり、編集元を確認して開始条件を満たすときだけ、その記録に使う | `rerequest` の手順のとおり |
    | `assignment_change` | 2 回目の担当の変更の条件に合わない、または理由の指定を誤った | 利用者がこの run のオプションで別の担当を指定したなら、「2 回目のレビューの担当」のとおり `--assignment-change-reason` を付けて依頼する。担当が同じなのに理由を付けるなどの誤りは (a) として直す | 4（`fallback` だけが違う、または利用者の指定が無いまま担当が違い、指定を守って 2 回目を依頼できない） |
    | `continue_from` | `--continue-from` の条件を満たさない | 「担当の失敗からの継続」の 4 に従い、条件を満たし直すか、満たせないなら使わない | 同 4 のとおり（新しい補足を用意できなければ 1、固定した担当で続けられなければ 4） |
-   | `resubmit_limit` | 同じ依頼の依頼し直しが 2 回に達した | 同じ依頼は重ねず、`explain` を読み、`review_continue` で原因を解消できる新しい補足があるかを確かめる | 1（依頼し直しの上限に達し、原因を変える方法が残らない） |
+   | `resubmit_limit` | 同じ依頼の依頼し直しが 2 回に達した | 同じ依頼は重ねず、`explain` を読む。`next_operations` に `review_continue` があるときだけ、原因を解消できる新しい補足があるかを確かめる | 1（依頼し直しの上限に達し、原因を変える方法が残らない） |
    | `resubmit_unsafe` | 前の失敗が同じ依頼を出し直すための安全条件を満たさない | 依頼し直さず、失敗の記録の `failure`（`explain`）の原因と停止条件に従う | その失敗の原因と `failure.stop` のとおり |
    | `rerequest_history` | `rerequest` を使ったか照合できない | 下の `rerequest_history` の行と同じ。通常の `review` に切り替えても回避できない | 3（依頼の履歴や記録の帰属を確かめられない） |
 
    | `rerequest` の検査名 | 起きる条件 | 次の操作 | 続けられないときの最終停止 |
    | --- | --- | --- | --- |
-   | `not_latest` | 失敗したレビューが最後の記録ではない | 最後の記録の状態に合う行に従う | — |
+   | `not_latest` | 失敗したレビューが最後の記録ではない | 最後の記録があれば、その状態に合う行に従う。無ければ依頼の Spec とレビューの種類を照合する | — |
    | `not_rerequestable` | `rerequestable` でない（`recovery` が別の値など） | その記録の `state`・`recovery` に合う行に従う | — |
    | `rerequest_used` | 連鎖で `rerequest` を使ったと確認できた | `rerequest` は重ねない。このセッション自身の編集と安全条件を確かめ、`next_operations` に `review` があれば今の Spec で通常の `review` を出す。`use_rerequest` では拒否されないが、ほかの開始条件と依頼し直しの上限は適用される | 3（Spec の変化をこのセッションの編集と確認できない）。開始条件や上限による拒否は `review` の表に従う |
    | `rerequest_history` | 連鎖を読めず、`rerequest` を使ったか照合できない | 同じ ledger の `request.json` の `retry_of`・`rerequest_of`・`resubmit_of`・`continue_from` をたどって履歴を読み直す。照合できるまで `rerequest` も通常の `review` も出さず、既存の記録は書き換えない | 3（依頼の履歴や記録の帰属を確かめられない） |
    | `request_values` | 依頼の値（`repository` を除く）が違う | 今の値が意図どおりで通常の `review` の条件を満たすなら、今の `REQUEST_JSON` で `review` を出す（値が違うので `use_rerequest` には当たらない） | — |
    | `assignment` | 担当の構成（`agents`・`fallback`）が変わった | 写し違いなら (a) で直す。利用者が 2 回目に別の担当を指定したなら「2 回目のレビューの担当」に従う | 4（指定を守って依頼する経路が無く、司令塔が別の担当を選ぶと指定の読み替えになる） |
-   | `gate_closed` | 門が閉じている、または既に別の回へ進んでいる | 閉じていれば `review` の表と同じ。採否で別の回が必要と確認できれば、その回の手順に従う | — |
-   | `request`・`config`・`checkout_audit`・`unresolved`・`undecided`・`redecide`・`design_after_spec`・`assignment_change`・`resubmit_unsafe` | `review` の表と同じ | `review` の表と同じ。次の操作で元の依頼に戻る場合は `rerequest` の条件を改めて確かめる | `review` の表のとおり |
+   | `round_changed` | 元の依頼の回と今必要な回が異なる | `rerequest` は重ねず、採否と元の依頼を照合する。別の回が必要なら、その回の開始条件と担当を改めて確認する | 4（必要な回を利用者の指定どおりに依頼できない場合） |
+   | `request`・`config`・`checkout_audit`・`unresolved`・`invalid_record`・`gate_closed`・`undecided`・`redecide`・`design_after_spec`・`assignment_change`・`resubmit_unsafe` | `review` の表と同じ | `review` の表と同じ。次の操作で元の依頼に戻る場合は `rerequest` の条件を改めて確かめる | `review` の表のとおり |
 
    `retry` の終了コード 2 は再試行の拒否で、新しい記録は作られない。出力の `rejection` の `errors`・`preserved`・`next_operations` を読み、今の記録で使える操作を確かめる。使える手段がなければ理由を報告して止まる。
 4. **採否:** `<review_dir>/review.json` の `result.concerns` と `result.questions_for_user` を 1 件ずつ、Issue の目的・明示の制約・既存の根拠（リポジトリの規則・コード・決定済みの事項）と照合して司令塔が決める。`concerns` には `adopt`・`reject`・`needs_judgment` と `changes_what_is_built`（その別案を採ると、スコープ・利用者に見える挙動・安全・互換性・移行のどれかが変わるか）を決め、`questions_for_user` には `answers` で 1 件ずつ答える。指摘をすべて機械的に採用せず、理由なく拒否しない
@@ -816,13 +817,13 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 
    `repair` をやり直すと、helper は読めない `repair.json` を `repair.broken-<uuid>.json` に名前を変えて残す。残っていた `candidate.json` は、渡した候補とバイト列が同じなら使い、違えば `candidate.orphan-<uuid>.json` に名前を変えて残す。新しい `repair.json` の `replaced` に退避した名前が残る。読める `repair.json` があれば `repair` はやり直せない。`close` で閉じる場合は、読めない `repair.json` だけを退避し、名前を `close.json` の `kept` に残す。候補だけで完了扱いにしない。読めるが候補や依頼と値が食い違う記録はこの復旧の対象外である。読める記録を書き換える正規の操作が無く、候補や依頼との帰属を確かめられないため、記録を保全し、最終停止の条件 3 で止まる。
 
-   **`review`・`rerequest` の終了コード 2:** 記録を作る前の操作の拒否である。出力の `rejection` の `errors[].check` と `next_operations` を読み、使える条件を照合する。後の門は前の門が開いた後の状態で決まるため、helper は最初に閉じた門の所見だけを返す（同じ門で見つけた所見はすべて返す）。次の表に無い検査名は「設計のレビュー」の 3 の `review`・`rerequest` の表に従い、操作や参照先を Spec レビューの対応する手順に読み替える。
+   **`review`・`rerequest` の終了コード 2:** 記録を作る前の操作の拒否である。出力の `rejection` の `errors[].check` と `next_operations` を読み、使える条件を照合する。後の門は前の門が開いた後の状態で決まるため、helper は最初に閉じた門の所見だけを返す（同じ門で見つけた所見はすべて返す）。`target` の記録の読み方と次の表に無い検査名は「設計のレビュー」の 3 の `review`・`rerequest` の説明に従い、操作や参照先を Spec レビューの対応する手順に読み替える。
 
    | 検査名 | 起きる条件 | 次の操作 | 続けられないときの最終停止 |
    | --- | --- | --- | --- |
    | `design_gate` | 最初の Spec レビューで、設計レビューの門がまだ解決していない | 設計レビューに戻り、`close`・`submit`・`decide`・決め直し・再確認のうち記録の状態に合う操作を行う | 設計レビューの手順のとおり |
-   | `unresolved`（Spec の補正記録） | `repair.json` が読めないか、候補や依頼との照合に通らない | 上の「読めない `repair.json` の対処」に従う。読めるのに照合に通らない記録には、書き直しや退避を行わない。それ以外の未解決の記録は設計の表と同じ | 3（読める記録を書き換える正規の操作が無く、記録の帰属を確かめられない場合）。読めない場合は復旧の手順のとおり |
-   | `gate_closed` | `plan` で門が閉じているか、2 回目のレビューの採否が済んでいる | 新しいレビューは不要。採否の記録に従って writing-plans へ進む。`rerequest` で別の回が必要と確認できた場合は、その回の手順に従う | — |
+   | `invalid_record`（Spec の補正記録） | `repair.json` が読めないか、候補や依頼との照合に通らない | 上の「読めない `repair.json` の対処」に従う。読めるのに照合に通らない記録には、書き直しや退避を行わない。それ以外の記録の不備は設計の表と同じ | 3（読める記録を書き換える正規の操作が無く、記録の帰属を確かめられない場合）。読めない場合は復旧の手順のとおり |
+   | `gate_closed` | `plan` で門が閉じているか、2 回目のレビューの採否が済んでいる | 新しいレビューは不要。採否の記録に従って writing-plans へ進む | — |
 
    `retry` の終了コード 2 は、再試行を受け付けられない拒否（Spec・HEAD・担当が元のレビューと変わった、`repair` 済み、再試行の後の再試行など）で、何も記録されていない。`repair` の終了コード 2 は候補・原文・Spec・HEAD の検査に通らなかった拒否で、何も記録されていない。`repair`・`retry` のどちらの拒否でも、出力の `rejection` の `errors`・`preserved`・`next_operations` を読む。`next_operations` は記録の今の状態で使える操作を示す。`retry` を受け付けられないとき、または `repair` が拒否されて `retry` も受け付けられないときは、今の状態で使える手段が残っていなければ理由を報告して止まる。司令塔が `--spec-review` の値を変えて依頼し直さない。ただし、`repository` の HEAD と依頼の `revision` の食い違いによる拒否（`review`・`retry`・`repair`・`rerequest`）は、`isolate --repository <作業 worktree> --adopted <依頼の revision> --branch <branch> --git-root "$TARGET_ROOT"` で照合し、出力の `worktree` で依頼し直せる（「採用した SHA との照合と隔離」。依頼の前に作業 worktree がずれていたときも同じ）。`retry`・`repair` は元の依頼のまま使うので、隔離で作業 worktree が変わり元の `repository` に戻せないときは、`retry`・`repair` を使わず新しい依頼にする。`rerequest` は `--request` の `repository` を照合の出力にできる。読み取りだけのレビューなので外部の commit が PR に入る危険は無いが、依頼の対象を採用した SHA にそろえる。
 4. **採否:** 要約の `result_path` のファイルの指摘を 1 件ずつ、Issue の目的・明示の制約・既存の根拠（リポジトリの規則・コード・決定済みの事項）と照合して司令塔が決める。`review.json` なら `result.findings`、`candidate.json` なら最上位の `findings` を読む（`repaired` が真なら `candidate.json`。`review.json` は `failed` のまま残り、`decide` が候補を検証して使う）。指摘をすべて機械的に採用せず、理由なく拒否しない

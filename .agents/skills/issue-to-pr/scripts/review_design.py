@@ -649,7 +649,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command in {"review", "rerequest"}:
             return int(
                 review_spec._admission_error(
-                    DESIGN_REVIEW, args.command, error, request, review_spec._cli_review_dir(args)
+                    DESIGN_REVIEW, args.command, error, request, review_spec._cli_source_dir(args)
                 )
             )
         reason = "checkout_audit: registered checkouts cannot be audited before launch"
@@ -663,7 +663,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command in {"review", "rerequest"} and isinstance(error, (ReviewInputError, ConfigError)):
             return int(
                 review_spec._admission_error(
-                    DESIGN_REVIEW, args.command, error, request, review_spec._cli_review_dir(args)
+                    DESIGN_REVIEW, args.command, error, request, review_spec._cli_source_dir(args)
                 )
             )
         if args.command == "retry":
