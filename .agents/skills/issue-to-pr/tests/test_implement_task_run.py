@@ -515,6 +515,10 @@ def test_result_less_committed_attempt_is_kept_and_imported(fx: Fixture) -> None
     accepted = mod.accept(fx.output)
     assert accepted["commit"] == commit
     assert git(fx.feature, "rev-parse", "HEAD") == commit
+    cleaned = mod.cleanup(fx.output)
+    saved = Path(cleaned["raw_outputs"][0]["path"])
+    assert saved.read_text(encoding="utf-8") == REPORT
+    assert not fx.output.exists()
 
 
 def test_retained_paths_outside_agents_tmp_are_reported_and_recorded(

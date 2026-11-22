@@ -2,6 +2,7 @@
 
 check は設定（雛形（`--template`） < --implement）だけを検査し、worktree・runner・GitHub に触れない。
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
+resubmit は保全した試行の担当だけに、作業をやり直さず結果を出し直すよう依頼する。
 accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
 preserve は task.json が読めない run の依頼と試行の commit を記録し、worktree や出力先は残す。
 cleanup は、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
@@ -19,6 +20,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -312,6 +314,7 @@ class RunFile(_Strict):
     assessment: Assessment
     retained_outside_agents_tmp: list[str] | None = None
     pinned: bool | None = None
+    resubmission_of: dict[str, str] | None = None
 
 
 def allowed(path: str, entries: Sequence[str]) -> bool:
@@ -496,6 +499,12 @@ def check_feature(repository: Path, revision: str) -> None:
 # --- 判定 ---------------------------------------------------------------------------------------------------------
 
 
+def _attribution_mismatch(current: str, reported: str | None) -> str:
+    if reported is None:
+        return f"HEAD moved to {current} but commit is null"
+    return f"commit {reported} is not the runner worktree HEAD {current}"
+
+
 def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment:
     """取り込みの前の確認。runner の worktree を git で読み、報告を信用しない。
 
@@ -509,7 +518,7 @@ def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment
     touched: list[str] = []
     if result.commit is not None:
         if current != result.commit:
-            reasons.append(f"commit {result.commit} is not the runner worktree HEAD {current}")
+            reasons.append(_attribution_mismatch(current, result.commit))
         elif result.commit == request.revision:
             reasons.append("commit equals revision: nothing was committed")
         elif not is_ancestor(work, request.revision, result.commit):
@@ -524,7 +533,7 @@ def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment
         if leftovers:
             reasons.append(f"uncommitted changes remain after the commit: {', '.join(leftovers)}")
     elif current != request.revision:
-        reasons.append(f"HEAD moved to {current} but commit is null")
+        reasons.append(_attribution_mismatch(current, None))
     elif not leftovers:
         return Assessment(verdict="no_changes", reasons=[], work_dir=str(work), result=result)
     else:
@@ -549,18 +558,34 @@ def _inspect(request: TaskRequest, result: TaskResult, work: Path) -> Assessment
     )
 
 
-def _candidates(request: TaskRequest, batch: BatchResult) -> list[Attempt]:
-    """形式の失敗で終わった batch から、停止した commit 済みの試行を古い順に選ぶ。"""
+def _is_worktree_root(work: Path) -> bool:
+    # 試行の .git が無ければ Git は親を探す。親 checkout の HEAD を試行の成果にしない。
+    top = Path(_text(_git(work, "rev-parse", "--show-toplevel").stdout)).resolve()
+    return top == work.resolve()
+
+
+def _candidates(request: TaskRequest, batch: BatchResult, *, attribution: Assessment | None = None) -> list[Attempt]:
+    """形式の失敗、または最後の成功した試行の帰属の食い違いから候補を選ぶ。"""
     if len(batch.results) != 1:
         return []
     outcome = batch.results[0]
-    if outcome.state == "success" or not outcome.attempts or outcome.attempts[-1].state not in FORMAT_FAILURE_STATES:
+    if not outcome.attempts:
         return []
+    last = outcome.attempts[-1]
+    if outcome.state == "success":
+        if attribution is None or attribution.result is None or not attribution.reasons:
+            return []
+        attempts, states = [last], frozenset({"success"})
+    elif last.state in FORMAT_FAILURE_STATES:
+        attempts, states = outcome.attempts, FORMAT_FAILURE_STATES
+    else:
+        return []
+
     candidates: list[Attempt] = []
-    for attempt in outcome.attempts:
+    for attempt in attempts:
         work = attempt.work_dir
         if (
-            attempt.state not in FORMAT_FAILURE_STATES
+            attempt.state not in states
             or not attempt.stop_confirmed
             or attempt.sensitive_paths
             or attempt.exit_code != 0
@@ -568,19 +593,24 @@ def _candidates(request: TaskRequest, batch: BatchResult) -> list[Attempt]:
         ):
             continue
         with contextlib.suppress(subprocess.SubprocessError, OSError):
-            # 試行の .git が無ければ Git は親を探す。親 checkout の HEAD を試行の成果にしない。
-            top = Path(_text(_git(work, "rev-parse", "--show-toplevel").stdout)).resolve()
-            if top == work.resolve() and head(work) != request.revision:
-                candidates.append(attempt)
+            if not _is_worktree_root(work) or (current := head(work)) == request.revision:
+                continue
+            if attribution is not None and attribution.result is not None:
+                mismatch = _attribution_mismatch(current, attribution.result.commit)
+                if any(reason != mismatch for reason in attribution.reasons):
+                    continue
+            candidates.append(attempt)
     return candidates
 
 
-def _precheck(request: TaskRequest, work: Path) -> list[str]:
-    """担当の結果とは独立に、HEAD の変更範囲と worktree の状態を検査する。"""
+def _precheck(request: TaskRequest, work: Path, commit: str) -> list[str]:
+    """担当の結果とは独立に、指定した HEAD の変更範囲と worktree の状態を検査する。"""
     try:
+        if not _is_worktree_root(work):
+            return ["the path is not the runner worktree root"]
         result = TaskResult(
             status="DONE",
-            commit=head(work),
+            commit=commit,
             changed_files=[],
             commands=[],
             concerns=[],
@@ -710,28 +740,111 @@ def _reconstruct(request: TaskRequest, attempt: Attempt, work: Path, commit: str
     return assessment
 
 
-def _assess_format_failure(request: TaskRequest, batch: BatchResult, failed: Assessment) -> Assessment:
+def _checked_candidates(
+    request: TaskRequest, batch: BatchResult, assessment: Assessment
+) -> list[tuple[Attempt, Path, str]]:
     if _blocked(batch):
-        return failed
-    checked: list[tuple[Attempt, Path]] = []
-    for attempt in _candidates(request, batch):
+        return []
+    attribution = assessment if assessment.verdict == "rejected" else None
+    checked: list[tuple[Attempt, Path, str]] = []
+    for attempt in _candidates(request, batch, attribution=attribution):
         work = attempt.work_dir
         assert work is not None
-        reasons = _precheck(request, work)
-        if reasons:
-            failed.reasons.extend(f"pre-check of {work}: {reason}" for reason in reasons)
-        else:
-            checked.append((attempt, work))
-    if len(checked) == 1:
-        attempt, work = checked[0]
         try:
             commit = head(work)
-            can_reconstruct, status, _ = _declared(request, batch, attempt)
-            if can_reconstruct:
-                return _reconstruct(request, attempt, work, commit, status)
         except subprocess.SubprocessError, OSError:
-            failed.reasons.append(f"pre-check of {work}: the runner worktree cannot be read with git")
+            assessment.reasons.append(f"pre-check of {work}: the runner worktree cannot be read with git")
+            continue
+        reasons = _precheck(request, work, commit)
+        if reasons:
+            assessment.reasons.extend(f"pre-check of {work}: {reason}" for reason in reasons)
+        else:
+            checked.append((attempt, work, commit))
+    return checked
+
+
+def _commit_entry(attempt: Attempt, work: Path, commit: str) -> dict[str, str]:
+    return {"kind": "commit", "path": str(work), "agent_id": attempt.agent_id, "commit": commit}
+
+
+def _rejection(
+    request: TaskRequest,
+    batch: BatchResult,
+    kept: list[tuple[Attempt, Path, str]],
+    errors: list[dict[str, Any]],
+    *,
+    reported_commits: Sequence[dict[str, str]] = (),
+) -> dict[str, Any]:
+    raw_entries: list[dict[str, str | None]] = []
+    for attempt, _, _ in kept:
+        raw = attempt.stdout_path
+        if raw is not None:
+            raw_entries.append({"kind": "raw_output", "path": str(raw), "sha256": _raw_sha256(raw)})
+    return {
+        "scope": "recovery_required",
+        "target": {
+            "kind": "attempt",
+            "revision": request.revision,
+            "attempts": [
+                {"path": str(work), "agent_id": attempt.agent_id, "commit": commit} for attempt, work, commit in kept
+            ],
+        },
+        "errors": errors,
+        "preserved": [*raw_entries, *(_commit_entry(*item) for item in kept), *reported_commits],
+        "next_operations": [
+            {
+                "operation": f"implement_task.py resubmit --run-dir {shlex.quote(str(batch.artifact_dir))} "
+                f"--attempt {shlex.quote(str(work))} --output-dir <new RUN_DIR>",
+                "when": "recovery.retry is true and within the (d) retry limit; before cleanup of this RUN_DIR",
+                "effect": f"ask {attempt.agent_id} only to resubmit its result for commit {commit}",
+            }
+            for attempt, work, commit in reversed(kept)
+        ],
+        "history": [],
+    }
+
+
+def _assess_format_failure(request: TaskRequest, batch: BatchResult, failed: Assessment) -> Assessment:
+    kept = _checked_candidates(request, batch, failed)
+    errors: list[dict[str, Any]] = []
+    for attempt, work, commit in kept:
+        can_reconstruct, status, declarations = _declared(request, batch, attempt)
+        if len(kept) == 1 and can_reconstruct:
+            try:
+                return _reconstruct(request, attempt, work, commit, status)
+            except subprocess.SubprocessError, OSError:
+                failed.reasons.append(f"pre-check of {work}: the runner worktree cannot be read with git")
+                return failed
+        errors.extend({**error, "attempt": str(work), "state": attempt.state} for error in declarations)
+    if len(kept) > 1:
+        errors.append(_declaration_error("multiple_candidates", "attempts", f"{len(kept)} attempts passed pre-check"))
+    if kept:
+        failed.rejection = _rejection(request, batch, kept, errors)
     return failed
+
+
+def _assess_attribution(request: TaskRequest, batch: BatchResult, rejected: Assessment) -> Assessment:
+    kept = _checked_candidates(request, batch, rejected)
+    if len(kept) != 1:
+        return rejected
+    attempt, work, commit = kept[0]
+    reported = rejected.commit
+    reported_commits: list[dict[str, str]] = []
+    if reported is None:
+        error = _declaration_error("attribution_missing", "commit", rejected.reasons[0])
+    else:
+        parsed = _git(work, "rev-parse", "--verify", "--quiet", f"{reported}^{{commit}}", check=False)
+        if parsed.returncode != 0:
+            error = _declaration_error("attribution_unresolved", "commit", rejected.reasons[0])
+        else:
+            resolved = _text(parsed.stdout)
+            in_range = is_ancestor(work, resolved, commit) and not is_ancestor(work, resolved, request.revision)
+            error = _declaration_error("attribution_other_commit", "commit", rejected.reasons[0])
+            error["actual"] = "in revision..HEAD" if in_range else "outside revision..HEAD"
+            reported_commits.append(_commit_entry(attempt, work, resolved))
+    error.update(expected=commit, reported=reported)
+    rejected.rejection = _rejection(request, batch, kept, [error], reported_commits=reported_commits)
+    return rejected
 
 
 def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
@@ -769,7 +882,7 @@ def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
     if attempt.work_dir is None:
         return Assessment(verdict="rejected", reasons=["the successful attempt has no worktree"], result=result)
     try:
-        return _inspect(request, result, attempt.work_dir)
+        inspected = _inspect(request, result, attempt.work_dir)
     except subprocess.SubprocessError, OSError:
         return Assessment(
             verdict="rejected",
@@ -777,6 +890,12 @@ def assess(request: TaskRequest, batch: BatchResult) -> Assessment:
             work_dir=work_dir,
             result=result,
         )
+    if inspected.verdict == "rejected":
+        try:
+            return _assess_attribution(request, batch, inspected)
+        except subprocess.SubprocessError, OSError:
+            inspected.reasons.append(f"pre-check of {work_dir}: the runner worktree cannot be read with git")
+    return inspected
 
 
 @cache
@@ -862,6 +981,7 @@ def summarize(
         "changed_files": assessment.changed_files,
         "result": assessment.result.model_dump(mode="json") if assessment.result is not None else None,
         "reconstruction": assessment.reconstruction,
+        "rejection": assessment.rejection,
         "retained_outside_agents_tmp": retained_outside,
         "outside_changes": batch.outside_changes,
         "unprotected_changes": batch.unprotected_changes,
@@ -931,8 +1051,28 @@ def run(
     pinned: bool = False,
 ) -> dict[str, Any]:
     """Task 1 つを runner で依頼し（concurrency 1）、判定と記録を output_dir/task.json に残す。"""
-    selected = project(config)
-    assignment = assignment_of(selected)
+    return _launch(
+        project(config),
+        request,
+        output_dir,
+        compose_prompt(request),
+        adapter_loader=adapter_loader,
+        pinned=pinned,
+        extra_record={},
+    )
+
+
+def _launch(
+    selected_config: Config,
+    request: TaskRequest,
+    output_dir: Path,
+    prompt: str,
+    *,
+    adapter_loader: Callable[[str], Adapter],
+    pinned: bool,
+    extra_record: dict[str, Any],
+) -> dict[str, Any]:
+    assignment = assignment_of(selected_config)
     if assignment.agents == ["self"]:
         raise TaskInputError("issue.implement is self: the controller implements the Task itself (no runner launch)")
     repository = Path(request.repository)
@@ -947,7 +1087,6 @@ def run(
         raise TaskInputError("the output directory name is already used by a task record")
     require_auditable_checkouts(repository)
     write_exceptions = implement_write_exceptions(repository)
-    prompt = compose_prompt(request)
     owner = liveness.current_stamp()
     pending = pending_path(output_dir)
     _write_pending(
@@ -963,7 +1102,7 @@ def run(
     )
     try:
         batch = run_workflow(
-            selected,
+            selected_config,
             WORKFLOW,
             prompt,
             repository,
@@ -990,12 +1129,72 @@ def run(
         "assessment": assessment.model_dump(mode="json"),
         "retained_outside_agents_tmp": retained_outside,
         "pinned": pinned,
+        **extra_record,
     }
     _write_json_atomic(batch.artifact_dir / "task.json", record)
     pending.unlink(missing_ok=True)
     summary = summarize(assignment, batch, assessment, retained_outside)
     summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
     return summary
+
+
+def _resubmission_prompt(
+    request: TaskRequest, rejection: dict[str, Any], attempt: Path, agent_id: str, commit: str
+) -> str:
+    errors = json.dumps(rejection["errors"], ensure_ascii=False, indent=2)
+    prefix = [
+        f"RESULT RESUBMISSION. A previous attempt of this Task by you ({agent_id}) committed {commit} "
+        f"(worktree {attempt}) but its result could not be accepted:",
+        errors,
+        f"Do not redo the work. If {commit} is your work for this Task, run `git merge --ff-only {commit}` "
+        "in this worktree, run the related tests and static checks, and return only the JSON object below with "
+        f"commit set to the full SHA of HEAD. If you cannot confirm that {commit} is your work, or something "
+        "is missing, do not redo the work: return status NEEDS_CONTEXT and explain why in incomplete.",
+    ]
+    for entry in rejection["preserved"]:
+        if entry["kind"] == "commit" and entry["path"] == str(attempt) and entry["commit"] != commit:
+            other = entry["commit"]
+            prefix.append(
+                f"Choose which commit is your result: attempt HEAD {commit} or previously reported commit {other}; "
+                f"if you confirm {other}, fast-forward to that commit and report it as HEAD."
+            )
+        elif entry["kind"] == "raw_output" and Path(entry["path"]).parent == attempt.parent:
+            prefix.append(f"The original output is recorded at {entry['path']}.")
+    return "\n".join([*prefix, "", compose_prompt(request)])
+
+
+def resubmit(
+    config: Config,
+    run_dir: Path,
+    attempt: Path,
+    output_dir: Path,
+    *,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    run_dir, attempt = run_dir.absolute(), attempt.absolute()
+    record = load_record(run_dir)
+    rejection = record.assessment.rejection
+    if rejection is None:
+        raise TaskInputError("the run has no rejection to resubmit")
+    candidate = next((entry for entry in rejection["target"]["attempts"] if entry["path"] == str(attempt)), None)
+    if candidate is None:
+        raise TaskInputError("the attempt is not a resubmission candidate")
+    commit, agent_id = candidate["commit"], candidate["agent_id"]
+    if not isinstance(commit, str) or not SHA.fullmatch(commit) or _precheck(record.request, attempt, commit):
+        raise TaskInputError("the attempt is unavailable or no longer passes pre-check at the recorded commit")
+    if agent_id not in record.assignment.agents + record.assignment.fallback or agent_id not in config.agents:
+        raise TaskInputError("the attempt's agent is not in the recorded assignment")
+    selected = project(config)
+    selected.workflows[WORKFLOW].assignments[ROLE] = Assignment(agents=[agent_id])
+    return _launch(
+        validate_config(selected, WORKFLOW),
+        record.request,
+        output_dir,
+        _resubmission_prompt(record.request, rejection, attempt, agent_id, commit),
+        adapter_loader=adapter_loader,
+        pinned=bool(record.pinned),
+        extra_record={"resubmission_of": {"run_dir": str(run_dir), "attempt": str(attempt), "commit": commit}},
+    )
 
 
 def _fields(error: ValidationError) -> str:
@@ -1441,6 +1640,100 @@ def observed_commits(repository: Path, run_id: str, run_dir: Path) -> list[Prese
     return sorted(preserved, key=lambda item: item.ref)
 
 
+def _copy_raw_output(run_dir: Path, source: Path, expected_sha: str | None) -> dict[str, str] | None:
+    try:
+        source.lstat()
+    except FileNotFoundError:
+        return None
+    request_id, attempt, name = source.relative_to(run_dir).parts
+    if (
+        not _is_request_id(request_id)
+        or not _ATTEMPT_NAME.fullmatch(attempt)
+        or name != "stdout.log"
+        or source.resolve() != run_dir.resolve() / request_id / attempt / name
+    ):
+        raise ValueError("not an attempt's stdout.log")
+    sha = _raw_sha256(source)
+    if sha is None or (expected_sha is not None and sha != expected_sha):
+        raise ValueError("the raw output is not readable at its recorded digest")
+    directory = run_dir.with_name(run_dir.name + ".raw")
+    directory.mkdir(exist_ok=True)
+    if directory.is_symlink():
+        raise ValueError("the raw output directory must not be a symlink")
+    destination = directory / f"{request_id}-{attempt}.stdout.log"
+    if not destination.exists() and not destination.is_symlink():
+        # 書きかけの写しを公開せず、別の処理が先に置いた写しも上書きしない。
+        with tempfile.NamedTemporaryFile(dir=directory, delete_on_close=False) as temporary:
+            shutil.copyfile(source, temporary.name)
+            if _raw_sha256(Path(temporary.name)) != sha:
+                raise ValueError("the raw output changed while being copied")
+            with contextlib.suppress(FileExistsError):
+                os.link(temporary.name, destination)
+    if _raw_sha256(destination) != sha:
+        raise ValueError("the saved output does not match the source")
+    return {"source": str(source), "path": str(destination), "sha256": sha}
+
+
+def _save_raw_outputs(run_dir: Path, assessment: Assessment, retained: list[dict[str, str]]) -> list[dict[str, str]]:
+    entries: list[tuple[dict[str, Any], str, str]] = []
+    if assessment.reconstruction is not None:
+        entries.append((assessment.reconstruction, "raw_output", "raw_sha256"))
+    if assessment.rejection is not None:
+        entries.extend(
+            (entry, "path", "sha256") for entry in assessment.rejection["preserved"] if entry["kind"] == "raw_output"
+        )
+    saved: dict[str, dict[str, str] | None] = {}
+    for entry, path_key, sha_key in entries:
+        source = entry.get(path_key)
+        if not isinstance(source, str):
+            continue
+        if source not in saved:
+            try:
+                saved[source] = _copy_raw_output(run_dir.absolute(), Path(source), entry.get(sha_key))
+            except OSError, ValueError, RuntimeError:
+                saved[source] = None
+                retained.append(
+                    {"path": source, "reason": "the raw output could not be saved next to the run directory"}
+                )
+        if (copy := saved[source]) is not None:
+            entry["raw_output_original"] = source
+            entry[path_key] = copy["path"]
+            entry[sha_key] = copy["sha256"]
+    return [copy for copy in saved.values() if copy is not None]
+
+
+def _preserve_reported_commits(
+    repository: Path, record: RunFile, retained: list[dict[str, str]]
+) -> list[PreservedCommit]:
+    rejection = record.assessment.rejection
+    if rejection is None:
+        return []
+    heads = {entry["path"]: entry["commit"] for entry in rejection["target"]["attempts"]}
+    refs = {
+        str(work): f"refs/agent-attempts/{record.batch.run_id}/{outcome.request_id}/reported-{work.parent.name}"
+        for outcome in record.batch.results
+        for attempt in outcome.attempts
+        if (work := attempt.work_dir) is not None and _ATTEMPT_NAME.fullmatch(work.parent.name)
+    }
+    preserved: list[PreservedCommit] = []
+    for entry in rejection["preserved"]:
+        if entry["kind"] != "commit":
+            continue
+        path, commit = entry["path"], entry["commit"]
+        if path not in heads or commit == heads[path]:
+            continue  # HEAD の保全は remove_attempts が行う。
+        try:
+            if not SHA.fullmatch(commit):
+                raise PreservationFailed("the reported commit is not a full SHA")
+            kept = _preserve_commit(repository, path, commit, refs.get(path))
+        except subprocess.SubprocessError, OSError, PreservationFailed:
+            retained.append({"path": path, "reason": "the reported commit could not be saved to a ref"})
+        else:
+            if kept is not None:
+                preserved.append(kept)
+    return preserved
+
+
 def cleanup(run_dir: Path) -> dict[str, Any]:
     """Task の記録を RUN_DIR の外へ保存してから、停止を確認した試行の worktree と RUN_DIR を片付ける。
 
@@ -1459,11 +1752,18 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         retained_outside = record.retained_outside_agents_tmp
         if retained_outside is None:
             retained_outside = retained_outside_agents_tmp(record.batch)
-        cleaned = remove_attempts(repository, record.batch, record.request.revision)
+        retained: list[dict[str, str]] = []
+        reported = _preserve_reported_commits(repository, record, retained)
+        keep_worktrees = frozenset(item["path"] for item in retained)
+        raw_outputs = _save_raw_outputs(run_dir, record.assessment, retained)
+        cleaned = remove_attempts(repository, record.batch, record.request.revision, keep_worktrees=keep_worktrees)
+        cleaned.retained.extend(retained)
+        cleaned.preserved_commits.extend(reported)
         existing = {item.ref for item in cleaned.preserved_commits}
         added = [item for item in observed if item.ref not in existing]
         cleaned.preserved_commits.extend(added)
         summary = summarize(record.assignment, record.batch, record.assessment, retained_outside)
+        summary["raw_outputs"] = raw_outputs
         if added:
             summary["sensitive_paths_checked"] = False
         task_record = TaskRecord(
@@ -1484,6 +1784,8 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         **cleaned.model_dump(mode="json"),
         "removed_run_dir": removed_run_dir,
         "task_record": str(path),
+        "raw_outputs": raw_outputs,
+        "rejection": record.assessment.rejection,
         **({"sensitive_paths_checked": False} if added else {}),
     }
 
@@ -1725,7 +2027,9 @@ def preserve(run_dir: Path) -> dict[str, Any]:
     }
 
 
-def remove_attempts(repository: Path, batch: BatchResult, revision: str) -> CleanupRecord:
+def remove_attempts(
+    repository: Path, batch: BatchResult, revision: str, *, keep_worktrees: frozenset[str] = frozenset()
+) -> CleanupRecord:
     """停止を確認した試行の worktree の登録を外す（force しない）。
 
     外す前に、どの ref からも辿れない試行の commit を ref に残して記録する。
@@ -1741,6 +2045,8 @@ def remove_attempts(repository: Path, batch: BatchResult, revision: str) -> Clea
                 continue
             work = attempt.work_dir
             path = str(work)
+            if path in keep_worktrees:
+                continue  # 報告の commit を保全できなかった。cleanup が理由を記録する。
             if not attempt.stop_confirmed:
                 retained.append({"path": str(work.parent), "reason": "stop not confirmed"})
                 continue
@@ -1839,6 +2145,11 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--request", type=Path, required=True, help="TaskRequest の JSON")
     launch.add_argument("--output-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
     _add_config_arguments(launch)
+    resend = commands.add_parser("resubmit", help="元の試行の担当に結果だけの出し直しを依頼する")
+    resend.add_argument("--run-dir", type=Path, required=True)
+    resend.add_argument("--attempt", type=Path, required=True)
+    resend.add_argument("--output-dir", type=Path, required=True)
+    resend.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE)
     for name, help_text in (
         ("accept", "判定をやり直し、importable なら --ff-only で feature worktree に取り込む"),
         ("cleanup", "runner の worktree の登録を外し、何も残らなければ出力先を消す"),
@@ -1891,6 +2202,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.command == "check":
                 payload = check(template, args.implement)
                 code = 0
+            elif args.command == "resubmit":
+                payload = resubmit(
+                    load_config(template, workflow=WORKFLOW), args.run_dir, args.attempt, args.output_dir.absolute()
+                )
+                code = exit_code_for(payload["verdict"])
             else:
                 request = read_request(args.request)
                 payload = run(
