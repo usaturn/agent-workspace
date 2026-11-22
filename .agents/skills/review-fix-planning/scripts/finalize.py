@@ -443,7 +443,7 @@ def _await_ready(
 
 
 def _check_waited_record(checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]], comment_id: int) -> None:
-    message = "external: 待機の間にPR上の記録が変わった"
+    message = "external: PR上の記録を投稿時の内容と照合できない"
     try:
         current = round_target(checked, comments)
     except Stop as error:
@@ -749,11 +749,11 @@ def _finalize(
             before = recovery.wait["checks"]
             view = _await_ready(read_view, head=head, repo=repo, registry=registry, recovery=recovery)
             merged = view["state"] == "MERGED"
+            if result["comment"].get("reconciled") or recovery.wait["checks"] > before:
+                step = "posted round history"
+                comments = poster.list_comments(repo, pr, active)
+                _check_waited_record(checked, comments, result["comment"]["comment_id"])
             if not merged:
-                if recovery.wait["checks"] > before:
-                    step = "pre-merge round history"
-                    comments = poster.list_comments(repo, pr, active)
-                    _check_waited_record(checked, comments, result["comment"]["comment_id"])
                 step = "merge"
                 result["merge_requested"] = True
                 view = _request_merge(repo, pr, head, runner=active, read_view=read_view, recovery=recovery)

@@ -255,6 +255,26 @@ def test_comment_rejection_cannot_be_bypassed_with_manual_post() -> None:
     assert len(gh.writes()) == 1
 
 
+def test_lost_post_response_with_conflicting_round_does_not_merge() -> None:
+    value = record()
+    conflicting = record()
+    conflicting.update(outcome="stopped", stop_reason="external: 別の判断を記録した")
+
+    class LostPostResponse(FakeGh):
+        def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+            response = super().__call__(args, input_text=input_text)
+            if tuple(args[1:4]) == ("api", "--method", "POST"):
+                self.comments.append({**status_comment(conflicting), "id": 100})
+                return CompletedProcess(response.args, 1, "", "lost POST response")
+            return response
+
+    gh = LostPostResponse()
+    result = mod.finalize(value, "状況", checks(), runner=gh)
+
+    assert [call[1:4] for call in gh.writes()] == [("api", "--method", "POST")]
+    assert result["outcome"] == "stopped"
+
+
 def test_merge_command_success_without_merged_state_is_not_completion() -> None:
     gh = FakeGh()
     gh.merge_stays_open = True

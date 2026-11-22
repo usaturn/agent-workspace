@@ -272,6 +272,10 @@ def _check_pull_request(checked: Mapping[str, Any], repo: str, pr: int, runner: 
         raise CommentError(f"the PR head is {head}, but a {outcome} round must be posted at {expected}")
 
 
+def _comment_body(comments: Sequence[Mapping[str, Any]], comment_id: int) -> str:
+    return next(cast(str, comment["body"]) for comment in comments if comment["id"] == comment_id)
+
+
 def _round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]]) -> int | None:
     """Find this round's comment and check the record against every other record."""
     existing = find_round_comment_id(comments, checked)
@@ -281,7 +285,7 @@ def _round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, An
         records.check_against(checked, prior)
         existing_record: Mapping[str, Any] | None = None
         if existing is not None:
-            body = next(cast(str, comment["body"]) for comment in comments if comment["id"] == existing)
+            body = _comment_body(comments, existing)
             try:
                 existing_record = cast(Mapping[str, Any] | None, records.extract_record(body))
             except records.RecordError:
@@ -290,6 +294,19 @@ def _round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, An
     except records.RecordError as error:
         raise _record_problems(error) from error
     return existing
+
+
+def _check_target_pr(pr: int, repo: str, checked: Mapping[str, Any] | None, runner: Runner) -> None:
+    if checked is None:
+        resolve_pr(pr, repo, runner)
+    else:
+        _check_pull_request(checked, repo, pr, runner)
+
+
+def _comment_target(
+    comments: Sequence[Mapping[str, Any]], model_name: str, checked: Mapping[str, Any] | None
+) -> int | None:
+    return find_own_comment_id(comments, model_name) if checked is None else _round_target(checked, comments)
 
 
 def _find_posted(
@@ -352,7 +369,13 @@ def _reconcile_post(
         raise CommentError(
             f"multiple comments match the submitted body: {ids}", kind="post_unknown", cause="duplicate"
         )
-    return _reconciled_result("created", repo, pr, matches[0])
+    comment_id = matches[0]
+    try:
+        if _comment_target(comments, model_name, record) != comment_id:
+            raise CommentError("matching comment is not the current update target")
+    except CommentError as error:
+        raise CommentError(f"comment {comment_id}: {error}", kind="post_unknown", cause="duplicate") from error
+    return _reconciled_result("created", repo, pr, comment_id)
 
 
 def reconcile(
@@ -390,7 +413,17 @@ def _write_comment(method: str, endpoint: str, body: str, runner: Runner) -> dic
     }
 
 
-def _patch_comment(pr: int, repo: str, comment_id: int, before: str, body: str, runner: Runner) -> dict[str, Any]:
+def _patch_comment(
+    pr: int,
+    repo: str,
+    comment_id: int,
+    before: str,
+    body: str,
+    runner: Runner,
+    *,
+    checked: Mapping[str, Any] | None,
+    model_name: str,
+) -> dict[str, Any]:
     endpoint = f"repos/{repo}/issues/comments/{comment_id}"
     can_retry = True
     while True:
@@ -399,16 +432,23 @@ def _patch_comment(pr: int, repo: str, comment_id: int, before: str, body: str, 
         except CommentError as error:
             try:
                 current = _json_object(load_json(run_gh(["api", endpoint], runner=runner), "gh api comment"))
-            except (CommentError, OSError) as read_error:
-                raise CommentError(str(error), kind="patch_unknown") from read_error
-            if current is not None and type(current.get("id")) is int and current["id"] == comment_id:
-                observed = current.get("body")
-                if isinstance(observed, str):
-                    if _lines(observed) == _lines(body):
+                if current is not None and type(current.get("id")) is int and current["id"] == comment_id:
+                    observed = current.get("body")
+                    if isinstance(observed, str) and _lines(observed) == _lines(body):
                         return _reconciled_result("updated", repo, pr, comment_id)
-                    if can_retry and _lines(observed) == _lines(before):
+                    if can_retry and isinstance(observed, str) and _lines(observed) == _lines(before):
+                        _check_target_pr(pr, repo, checked, runner)
+                        comments = list_comments(repo, pr, runner)
+                        if _comment_target(comments, model_name, checked) != comment_id or _lines(
+                            _comment_body(comments, comment_id)
+                        ) != _lines(before):
+                            raise CommentError("update target or body changed before retry")
                         can_retry = False
                         continue
+            except (CommentError, OSError) as read_error:
+                raise CommentError(
+                    f"comment {comment_id}: {error}; readback: {read_error}", kind="patch_unknown"
+                ) from read_error
             raise CommentError(str(error), kind="patch_unknown") from error
 
 
@@ -424,20 +464,18 @@ def upsert(
     active = GhRunner() if runner is None else runner
     if record is None:
         checked, body = None, compose_body(model_name, markdown)
-        repo, pr_number = resolve_pr(pr, repo, active)
     else:
         checked, body = _checked_record(record, model_name, markdown)
-        _check_pull_request(checked, repo, pr, active)
-        pr_number = pr
-    comments = list_comments(repo, pr_number, active)
-    existing = find_own_comment_id(comments, model_name) if checked is None else _round_target(checked, comments)
+    _check_target_pr(pr, repo, checked, active)
+    comments = list_comments(repo, pr, active)
+    existing = _comment_target(comments, model_name, checked)
     if existing is None:
         try:
-            return _write_comment("POST", f"repos/{repo}/issues/{pr_number}/comments", body, active)
+            return _write_comment("POST", f"repos/{repo}/issues/{pr}/comments", body, active)
         except CommentError as error:
-            return _reconcile_post(pr_number, repo, model_name, body, checked, active, failure_message=str(error))
-    before = next(cast(str, comment["body"]) for comment in comments if comment["id"] == existing)
-    return _patch_comment(pr_number, repo, existing, before, body, active)
+            return _reconcile_post(pr, repo, model_name, body, checked, active, failure_message=str(error))
+    before = _comment_body(comments, existing)
+    return _patch_comment(pr, repo, existing, before, body, active, checked=checked, model_name=model_name)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
