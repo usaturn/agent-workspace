@@ -2811,7 +2811,7 @@ def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[
                 cleanup, review_when = True, "司令塔・ホストによる中断だと確かめた"
         case "preparation":
             reason = _object_or_empty(diagnostic.get("preparation_diagnostic")).get("reason")
-            stop = (3, "準備の失敗箇所がこの run の領域・資源だと確認できない")
+            stop = (3, "この run の領域・資源だけを修正して再依頼できない（review が開始条件を満たさない）")
             if reason in {"destination_exists", "destination_invalid"}:
                 ops.append(
                     _operation(
@@ -2895,11 +2895,11 @@ def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[
                 _operation("fix_storage", "review_dir の容量・権限をこの run で直せる", "結果を保存できる領域に戻す")
             )
             cleanup, review_when = True, "保存先を直して元の所見を確認した"
-            stop = (3, "結果の保存先や元の所見を確保できない")
+            stop = (3, "保存先を直した後の review が開始条件を満たさない")
         case "spec_unreadable":
             ops.append(_operation("fix_input", "依頼の Spec のパスと所有を確認できる", "Spec を読み直せるようにする"))
             review_when = "依頼の Spec を読み直せる"
-            stop = (3, "依頼の Spec を読めず、確認できない")
+            stop = (3, "依頼の Spec を読み直せないか、読み直せても review が開始条件を満たさない")
         case "spec_changed":
             review_when = "司令塔がこの run のレビュー中に行った編集と照合した。現在の Spec を使う"
             stop = (3, "Spec の変化を司令塔自身の編集と確認できない")
@@ -2938,12 +2938,14 @@ def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[
         if entries.external:
             when += "。cleanup 後に runner の領域が残っていない。監査可能な checkout と新しい --runner-dir を使う"
         launch.append(_operation("review_continue", when, "同じ担当に補足付きで依頼する"))
-    if launch and cleanup and entries.external:
+    # 再依頼への前準備だけを案内して、停止条件を隠さない。Spec を読み直せない場合も開始の検査で止まる。
+    if not launch:
+        return [], stop
+    if cleanup and entries.external:
         ops.append(
             _operation("cleanup", "停止と領域の帰属を確かめた", "試行の commit・応答を保全し、所有する領域を片付ける")
         )
-    ops.extend(launch)
-    return (ops, None) if ops else ([], stop)
+    return ops + launch, None
 
 
 def failure_guidance(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC_REVIEW) -> dict[str, Any] | None:
@@ -3017,7 +3019,11 @@ def failure_guidance(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC
 
 
 def _write_result(review_dir: Path, record: dict[str, Any], kind: Kind) -> None:
-    record["failure"] = failure_guidance(review_dir, record, kind)
+    try:
+        record["failure"] = failure_guidance(review_dir, record, kind)
+    except Exception:
+        # 後続の操作を案内できなくても、試行の結果と失敗の根拠は残す。
+        record["failure"] = None
     _write_new(review_dir / "review.json", record)
 
 
