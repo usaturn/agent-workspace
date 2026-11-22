@@ -424,7 +424,7 @@ class LoopEnv:
                         "diff": {"added": 1, "binary": 0, "deleted": 0, "files": 1},
                         "previous_review": None,
                         "records": {"decisions": {}, "sha256": "0" * 64},
-                        "request": {"deadline_seconds": 60.0, "sha256": "0" * 64},
+                        "request": None,
                     },
                     "status": "success",
                     "failed_at": None,
@@ -581,6 +581,9 @@ def save_artifacts():
     candidates = pathlib.Path(spec["findings_file"])
     candidates.parent.mkdir(parents=True, exist_ok=True)
     document = spec["document"]
+    if behavior == "missing_tools_other_skill":
+        document["skill"]["sha256"] = "1" * 64
+        document["reviewer"]["provenance"]["skills"][0]["sha256"] = "1" * 64
     document["reviewer"]["provenance"].update(
         {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
     )
@@ -598,7 +601,8 @@ if behavior == "saved_then_failed":
 payload = {key: request[key] for key in ("run_id", "request_id", "agent_id", "role")}
 payload.update(schema_version=1, repository=scenario["repository"], pr_number=scenario["number"],
                pr_head=parameters["pr_head"], reviewed_head=parameters["pr_head"])
-if behavior in ("success", "missing_status", "missing_status_bad_hash", "missing_status_bad_count"):
+if behavior in ("success", "missing_status", "missing_status_bad_hash", "missing_status_and_tools",
+                "missing_tools_other_skill"):
     review, candidates, document = save_artifacts()
     payload.update(status="success", review_file=str(review), findings_file=str(candidates),
                    active_findings=len(document["findings"]), cleanup="success", cleanup_details={},
@@ -607,9 +611,16 @@ if behavior in ("success", "missing_status", "missing_status_bad_hash", "missing
     if scenario.get("pinned") and not spec.get("old_helper"):
         payload["review_tools"] = {"commit": scenario["tool_commit"], "worktree": request["work_dir"]}
     if behavior != "success":
-        # PR #1230 の payload と同じく、status のキーが無く、helper の実行記録を指す
-        del payload["status"]
+        if behavior.startswith("missing_status"):
+            del payload["status"]
+        if behavior in ("missing_status_and_tools", "missing_tools_other_skill"):
+            payload.pop("review_tools", None)
         run_record = spec["run_record"]
+        request_path = pathlib.Path(request["work_dir"]).parent / "request.json"
+        run_record["inputs"]["request"] = {
+            "deadline_seconds": request["deadline_seconds"],
+            "sha256": hashlib.sha256(request_path.read_bytes()).hexdigest(),
+        }
         run_record["reviewer"]["provenance"] = document["reviewer"]["provenance"]
         by_severity = dict.fromkeys(("critical", "high", "info", "low", "medium"), 0)
         for finding in document["findings"]:
@@ -629,8 +640,6 @@ if behavior in ("success", "missing_status", "missing_status_bad_hash", "missing
         record_path = runs / f"20261121T130747Z-{agent}-{request['request_id'][:8]}.json"
         record_path.write_text(json.dumps(run_record, ensure_ascii=False), encoding="utf-8")
         payload["run_record"] = str(record_path)
-        if behavior == "missing_status_bad_count":
-            payload["active_findings"] += 1
 elif saved is not None:
     review, candidates, document = saved
     payload.update(status="failed", review_file=str(review), findings_file=str(candidates),

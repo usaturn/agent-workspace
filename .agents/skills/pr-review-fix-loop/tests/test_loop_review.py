@@ -339,29 +339,35 @@ def test_pinned_run_stops_when_a_successful_receipt_reports_a_failed_cleanup(loo
     assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
 
 
-def test_pinned_run_accepts_missing_status_when_the_run_record_matches(loop: Any, env: Any) -> None:
-    commit_pinned_skill(env)
+def test_pinned_run_supplements_missing_status_and_review_tools_from_the_run_record(loop: Any, env: Any) -> None:
+    commit = commit_pinned_skill(env)
     run_dir = Path(env.start(pinned=True)["run_dir"])
     loop.cycle_begin(run_dir, github=env.github)
 
     reviewed = loop.review(
         run_dir,
         github=env.github,
-        adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_status"}, findings=1),
+        adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_status_and_tools"}, findings=1),
         tmp_root=env.tmp_root,
     )
 
-    # 実行記録と成果のハッシュが合うので、status を補って計画へ進む
     assert sorted(item["agent"] for item in reviewed["accepted"]) == ["alpha", "beta"]
-    assert reviewed["rejected"] == []
     cycle = read(run_dir / "cycle-1.json")
     assert cycle["state"] == "planning"
     entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
-    status = entries["beta"]["supplemented"]["status"]
-    assert status["value"] == "success"
-    run_record = Path(status["run_record"])
+    supplemented = entries["beta"]["supplemented"]
+    fields = {item["field"]: item for item in supplemented["fields"]}
+    assert fields["status"]["original_present"] is False and fields["status"]["value"] == "success"
+    assert fields["review_tools"]["original_present"] is False
+    assert fields["review_tools"]["value"]["commit"] == commit
+    batch = read(Path(cycle["review"]["batch"]["result_file"]))
+    attempt = next(result for result in batch["results"] if result["actual_agent"] == "beta")["attempts"][-1]
+    assert fields["review_tools"]["value"]["worktree"] == attempt["work_dir"]
+    run_record = Path(supplemented["run_record"])
     assert run_record.parent == env.review_dir / "runs"
-    assert status["run_record_sha256"] == hashlib.sha256(run_record.read_bytes()).hexdigest()
+    assert supplemented["run_record_sha256"] == hashlib.sha256(run_record.read_bytes()).hexdigest()
+    assert supplemented["request_sha256"] == read(run_record)["inputs"]["request"]["sha256"]
+    assert supplemented["status"]["value"] == "success"
     assert entries["beta"]["warnings"]
     assert entries["alpha"]["supplemented"] is None
 
@@ -386,7 +392,7 @@ def test_pinned_run_stops_when_the_run_record_does_not_match_missing_status_payl
     assert entries["beta"]["supplemented"] is None
 
 
-def test_pinned_run_stops_when_a_supplemented_reviewer_fails_a_later_check(loop: Any, env: Any) -> None:
+def test_pinned_run_does_not_supplement_an_artifact_from_another_tool_version(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     run_dir = Path(env.start(pinned=True)["run_dir"])
     loop.cycle_begin(run_dir, github=env.github)
@@ -395,17 +401,18 @@ def test_pinned_run_stops_when_a_supplemented_reviewer_fails_a_later_check(loop:
         loop.review(
             run_dir,
             github=env.github,
-            adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_status_bad_count"}, findings=1),
+            adapter_loader=env.reviewers({"alpha": "success", "beta": "missing_tools_other_skill"}, findings=1),
             tmp_root=env.tmp_root,
         )
 
-    # 補った後の active_findings の不一致でも、未照合の成果が全件収集に混ざらないよう再実行せず止める
     assert (error.value.code, error.value.stage) == (4, "review")
     cycle = read(run_dir / "cycle-1.json")
     assert cycle["review"].get("rerun") is None
-    entries = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}
-    assert entries["beta"]["supplemented"] is not None
-    assert entries["beta"]["verdict"] == "rejected" and entries["beta"]["identity_rejected"] is True
+    beta = {entry["actual_agent"]: entry for entry in cycle["review"]["reviewers"]}["beta"]
+    assert beta["verdict"] == "rejected" and beta["identity_rejected"] is True
+    assert beta["supplemented"] is None
+    assert any(problem["field"] == "candidates.skill" and problem["pinned"] for problem in beta["problems"])
+    assert beta["preserved"] and all(Path(path).is_file() for path in beta["preserved"])
 
 
 def test_new_run_is_rejected_by_the_old_record_shape_and_old_runs_stay_unpinned(loop: Any, env: Any) -> None:
