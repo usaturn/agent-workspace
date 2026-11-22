@@ -16,9 +16,10 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
@@ -34,9 +35,17 @@ from tools.agent_runner import (  # noqa: E402
     load_config,
     run_workflow,
 )
-from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
+from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, LaunchSpec, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
-from tools.agent_runner.models import BatchResult, CheckoutAudit, Result, Runtime  # noqa: E402
+from tools.agent_runner.models import (  # noqa: E402
+    Attempt,
+    BatchResult,
+    CheckoutAudit,
+    Payload,
+    Request,
+    Result,
+    Runtime,
+)
 from tools.agent_runner.workspace import (  # noqa: E402
     CheckoutAuditError,
     WorkspaceError,
@@ -499,101 +508,262 @@ def fix_context(request: Mapping[str, Any], data: RoleInput, config: Config) -> 
     }
 
 
-def _self_review_leftover_agy(result: Result, runtimes: Mapping[str, Runtime], data: RoleInput) -> list[Path]:
-    """外部 self-review で失敗した agy 試行が残した未照合の成果。PR のレビューディレクトリを走査して見つける。
+_ROLE_SHAPES: dict[str, Callable[[Mapping[str, Any]], bool]] = {
+    "self-review": lambda payload: (
+        payload["status"] in ("success", "failed") if "status" in payload else isinstance(payload.get("cleanup"), str)
+    ),
+    "fix-check": lambda payload: isinstance(payload.get("verified"), dict),
+}
+_COLLECTED_ROLE: ContextVar[str | None] = ContextVar("collected_role", default=None)
 
-    fallback の実担当が agy でなくても先行する agy 試行の成果を見落とさない。payload が無い失敗（成果保存後に
-    payload を出さず終了）でも取りこぼさないよう、payload のパスではなく PR のレビューディレクトリ候補を対象にする。
-    成果を残さない失敗は空リストを返し、正常な fallback を妨げない。保存済み成果は変更・削除しない。
-    """
-    if not any(
-        runtimes.get(attempt.agent_id) == "agy"
-        and not (attempt.state == "success" and attempt.exit_code == 0)
-        and attempt.stop_confirmed
-        for attempt in result.attempts
+
+class _RoleAwareAdapter:
+    def __init__(self, inner: Adapter) -> None:
+        self._inner = inner
+        self.capabilities = inner.capabilities
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        return self._inner.prepare(context)
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        # runner は collect の直後、同じ coroutine で payload_check を呼ぶ。
+        _COLLECTED_ROLE.set(context.request.role)
+        return self._inner.collect(context, stdout_path, stderr_path)
+
+
+def _role_payload_check(payload: Payload) -> bool:
+    role = _COLLECTED_ROLE.get()
+    check = _ROLE_SHAPES.get(role) if role is not None else None
+    return check is not None and isinstance(payload, dict) and check(payload)
+
+
+class _ReviewWorkflowOptions(TypedDict, total=False):
+    payload_check: Callable[[Payload], bool]
+
+
+def _self_review_directory(payload: Payload, data: RoleInput, planning: Path) -> tuple[Path | None, list[Path]]:
+    root = review_target.repository_reviews_root(review_target.default_parent_root(), data.pr.repository)
+    directories = cast(list[Path], review_target.numbered_directories(root, data.pr.number))
+    if isinstance(payload, dict):
+        try:
+            return cast(
+                Path, review_identity.self_review_dir(payload, reviews_root=root, pr_number=data.pr.number)
+            ), directories
+        except ValueError, OSError, RuntimeError:
+            pass
+    fallback = planning.parent.parent.resolve()
+    return next((path for path in directories if path.resolve() == fallback), None), directories
+
+
+def _recovery_target(result: Result, runtime: Runtime, outside_changes: Sequence[str]) -> Attempt | None:
+    """回収対象は、停止済みで報告だけを失った最後の試行に限る。"""
+    attempt = result.attempts[-1] if result.attempts else None
+    recoverable = {"response_failed", "invalid_result", "missing_result"}
+    if (
+        attempt is None
+        or runtime == "agy"
+        or outside_changes
+        or result.state not in recoverable
+        or attempt.state not in recoverable
+        or attempt.exit_code != 0
+        or not all(item.stop_confirmed for item in result.attempts)
+        or attempt.request_path is None
+        or (isinstance(attempt.payload, dict) and "status" in attempt.payload)
     ):
-        return []
+        return None
     try:
-        reviews_root = review_target.repository_reviews_root(review_target.default_parent_root(), data.pr.repository)
-        directories = review_target.numbered_directories(reviews_root, data.pr.number)
-    except review_target.TargetError, WorkspaceError:
-        return []
-    leftover: list[Path] = []
-    for directory in directories:
-        for path in review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=directory):
-            if path not in leftover:
-                leftover.append(path)
-    return leftover
+        Request.model_validate_json(attempt.request_path.read_bytes())
+    except OSError, ValueError:
+        return None
+    return attempt
 
 
-def _validate_self_review(
-    batch: BatchResult, selected: Config, data: RoleInput
-) -> tuple[BatchResult, list[dict[str, Any]]]:
-    """caller が結果を受け取る前に、外部 self-review の agy 成果を照合する（after_run の attach だけに頼らない）。
+def _receive_self_review(
+    result: Result,
+    runtime: Runtime,
+    data: RoleInput,
+    planning_file: Path,
+    outside_changes: Sequence[str],
+    sensitive_paths: set[Path],
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "request_id": result.request_id,
+        "actual_agent": result.actual_agent,
+        "verdict": "rejected",
+        "payload": None,
+        "supplemented": None,
+        "recovered": None,
+        "review_file": None,
+        "review_sha256": None,
+        "findings_file": None,
+        "findings_sha256": None,
+        "problems": [],
+        "preserved": [],
+        "supplementable": [],
+        "warnings": [],
+    }
+    problems: list[dict[str, Any]] = []
+    preserved: set[Path] = set()
+    supplementable: list[dict[str, Any]] = []
 
-    必須照合の失敗は返却 batch の状態に反映し、成功を偽らない。他 runtime と self の既存の扱いは変えない。
-    失敗の理由は roles.json に残す。保存済み成果は改変・削除しない。
-    """
-    errors: list[dict[str, Any]] = []
-    results: list[Result] = []
-    runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in selected.agents.items()}
-    for result in batch.results:
-        if result.role == "self-review" and result.state == "success":
-            runtime = runtimes[result.actual_agent]
-            try:
-                # 実担当が agy でなくても、同じ実行で失敗した agy 試行が残した未照合の成果は受け入れない
-                leftover = _self_review_leftover_agy(result, runtimes, data)
-                if leftover:
-                    names = ", ".join(path.name for path in leftover)
-                    raise ValueError(f"failed agy attempt left unvalidated artifacts: {names}")
-                if runtime == "agy":
-                    payload = result.attempts[-1].payload if result.attempts else None
-                    if not isinstance(payload, dict):
-                        raise ValueError("self-review payload is not a success object")
-                    reviews_root = review_target.repository_reviews_root(
-                        review_target.default_parent_root(), data.pr.repository
-                    )
-                    review_dir = review_identity.self_review_dir(
-                        payload, reviews_root=reviews_root, pr_number=data.pr.number
-                    )
-                    review_identity.validate_result(
-                        result,
-                        runtime=runtime,
+    def problem(stage: str, field: str, message: str) -> None:
+        problems.append({"stage": stage, "field": field, "message": message, "pinned": False})
+
+    last_payload = result.attempts[-1].payload if result.attempts else None
+    target: Attempt | None = None
+    supplement: Any = None
+    assumed = {"cleanup": "success", "reason": None}
+    recovered = False
+    try:
+        review_dir, directories = _self_review_directory(last_payload, data, planning_file)
+        if review_dir is None:
+            problem("artifacts", "review_file", "この PR の self-review の保存先を確定できない")
+        else:
+            target = review_identity.supplement_target(result)
+            if target is None:
+                target = _recovery_target(result, runtime, outside_changes)
+                recovered = target is not None
+            if target is None:
+                problem("runner", "state", f"self-review を照合できる試行が無い（runner: {result.state}）")
+            else:
+                try:
+                    supplement = review_identity.supplement_payload(
+                        target.model_copy(update={"payload": assumed}) if recovered else target,
+                        actual_agent=result.actual_agent,
+                        review_dir=review_dir,
                         repository=data.pr.repository,
                         pr_number=data.pr.number,
                         pr_head=data.source_head,
                         reviewed_head=data.revision,
-                        review_dir=review_dir,
+                        tool_commit=None,
                     )
-            except (ValueError, review_target.TargetError, WorkspaceError) as error:
+                except review_identity.PayloadRejected as error:
+                    problems.extend(item.as_dict() for item in error.problems)
+                    supplementable.extend(item.as_dict() for item in error.supplementable)
+                    preserved.update(error.preserved)
+                else:
+                    supplementable.extend(item.as_dict() for item in supplement.fields)
+                    preserved.update((supplement.review, supplement.candidates))
+                    if recovered and (
+                        supplement.run_record is None or not any(item.field == "status" for item in supplement.fields)
+                    ):
+                        problem("artifacts", "run_record", "実行記録から self-review の status を回収できない")
+        if sensitive_paths:
+            problem("runner", "sensitive_paths", "機密情報が残っている可能性のある試行がある")
+            preserved.update(sensitive_paths)
+
+        # 回収時も、payload を差し替えた写しではなく attempts 内の試行を渡す。
+        verified = (
+            (target, frozenset({supplement.review.resolve(), supplement.candidates.resolve()}))
+            if target is not None and supplement is not None and not problems
+            else None
+        )
+        leftover: set[Path] = set()
+        for directory in directories:
+            leftover.update(review_identity.stopped_failed_artifacts(result, review_dir=directory, verified=verified))
+        if leftover:
+            names = ", ".join(path.name for path in sorted(leftover))
+            problem("artifacts", "preserved", f"停止確認済みの試行が未照合の成果を残している: {names}")
+            preserved.update(leftover)
+
+        if not problems and target is not None and supplement is not None and review_dir is not None:
+            if runtime == "agy":
+                checked = result
+                if isinstance(last_payload, dict) and any(item.field == "status" for item in supplement.fields):
+                    filled = target.model_copy(
+                        update={"payload": {**last_payload, "status": supplement.payload["status"]}}
+                    )
+                    checked = result.model_copy(update={"attempts": [*result.attempts[:-1], filled]})
+                review_identity.validate_result(
+                    checked,
+                    runtime=runtime,
+                    repository=data.pr.repository,
+                    pr_number=data.pr.number,
+                    pr_head=data.source_head,
+                    reviewed_head=data.revision,
+                    review_dir=review_dir,
+                )
+            warnings: list[str] = []
+            if supplement.payload.get("cleanup") != "success":
+                warnings.append("pr-review の後片付けが success ではない。残ったパスを確かめる")
+            if recovered:
+                warnings.append("runner が受け取れなかった self-review の報告を実行記録から回収した")
+            record = supplement.record()
+            entry.update(
+                verdict="accepted",
+                payload=supplement.payload,
+                supplemented=record,
+                recovered={"runner_state": result.state, "assumed": assumed, "run_record": str(supplement.run_record)}
+                if recovered
+                else None,
+                review_file=str(supplement.review),
+                review_sha256=record["review_sha256"]
+                if record
+                else hashlib.sha256(supplement.review.read_bytes()).hexdigest(),
+                findings_file=str(supplement.candidates),
+                findings_sha256=record["findings_sha256"]
+                if record
+                else hashlib.sha256(supplement.candidates.read_bytes()).hexdigest(),
+                warnings=warnings,
+            )
+            return entry
+    except (OSError, ValueError, RuntimeError, review_target.TargetError, WorkspaceError) as error:
+        problem("artifacts", "self-review", str(error))
+        # 保存先の決定など、漏えいの検査より先に例外が出た場合もパスを残す。
+        preserved.update(sensitive_paths)
+
+    entry.update(problems=problems, preserved=[str(path) for path in sorted(preserved)], supplementable=supplementable)
+    return entry
+
+
+def _validate_self_review(
+    batch: BatchResult, selected: Config, data: RoleInput, planning_file: Path
+) -> tuple[BatchResult, list[dict[str, Any]], list[dict[str, Any]]]:
+    """外部 self-review の受け取りを照合し、runner の試行の観測は書き換えない。"""
+    errors: list[dict[str, Any]] = []
+    self_review: list[dict[str, Any]] = []
+    results: list[Result] = []
+    sensitive_paths = {path for item in batch.results for attempt in item.attempts for path in attempt.sensitive_paths}
+    for result in batch.results:
+        if result.role == "self-review" and result.state != "self":
+            entry = _receive_self_review(
+                result,
+                selected.agents[result.actual_agent].runtime,
+                data,
+                planning_file,
+                batch.outside_changes,
+                sensitive_paths,
+            )
+            self_review.append(entry)
+            if entry["verdict"] == "rejected":
                 errors.append(
-                    {"request_id": result.request_id, "actual_agent": result.actual_agent, "reason": str(error)}
+                    {
+                        "request_id": result.request_id,
+                        "actual_agent": result.actual_agent,
+                        "reason": entry["problems"][0]["message"],
+                    }
                 )
                 result = result.model_copy(update={"state": "invalid_result"})
         results.append(result)
     if not errors:
-        return batch, errors
+        return batch, errors, self_review
     successful = sum(item.state in {"success", "self"} for item in results)
-    state = (
-        "self"
-        if all(item.state == "self" for item in results)
-        else ("success" if successful == len(results) else "partial_success" if successful else "failed")
-    )
-    return batch.model_copy(update={"results": results, "state": state}), errors
+    state = "success" if successful == len(results) else "partial_success" if successful else "failed"
+    return batch.model_copy(update={"results": results, "state": state}), errors, self_review
 
 
-def _attach_self_review_runner(batch: BatchResult, errors: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+def _accepted_self_review_ids(self_review: Sequence[Mapping[str, Any]]) -> set[str]:
+    return {str(entry["request_id"]) for entry in self_review if entry["verdict"] == "accepted"}
+
+
+def _attach_self_review_runner(batch: BatchResult, self_review: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """受理した外部 self-review の同じ attempt の runner 観測を pr-review の実行記録へ追記する。
 
     受け入れは返却前の照合で決まっており、attach は受け入れ条件の代用ではない。追記の失敗で受理は覆らない
     （観測の無い記録は再利用の照合で止まる）。却下した成果には追記せず、再利用の根拠を与えない。
     """
-    rejected = {error["request_id"] for error in errors}
-    results = [
-        item
-        for item in batch.results
-        if item.role == "self-review" and item.state == "success" and item.request_id not in rejected
-    ]
+    accepted = _accepted_self_review_ids(self_review)
+    results = [item for item in batch.results if item.role == "self-review" and item.request_id in accepted]
     if not results:
         return None
     try:
@@ -713,6 +883,7 @@ def run(
             ensure_ascii=False,
         )
     )
+    review_options: _ReviewWorkflowOptions = {"payload_check": _role_payload_check} if phase == "self-review" else {}
     batch = run_workflow(
         selected,
         "fix",
@@ -721,14 +892,19 @@ def run(
         revision=data.revision,
         concurrency=1 if phase == "implement" else 2,
         output_dir=output_dir,
-        adapter_loader=adapter_loader,
+        adapter_loader=(lambda runtime: _RoleAwareAdapter(adapter_loader(runtime)))
+        if phase == "self-review"
+        else adapter_loader,
         write_exceptions=exceptions,
+        **review_options,
     )
     identity_errors: list[dict[str, Any]] = []
+    self_review: list[dict[str, Any]] = []
     attachment: dict[str, Any] | None = None
     if phase == "self-review":
-        batch, identity_errors = _validate_self_review(batch, selected, data)
-        attachment = _attach_self_review_runner(batch, identity_errors)
+        assert planning_file is not None
+        batch, identity_errors, self_review = _validate_self_review(batch, selected, data, planning_file)
+        attachment = _attach_self_review_runner(batch, self_review)
     stopped = all(attempt.stop_confirmed for result in batch.results for attempt in result.attempts)
     changes = (
         verifier.review_changes(Path(context["request"]["review_dir"]), context["review_snapshot"])
@@ -743,6 +919,7 @@ def run(
         "review_changes": changes,
         "recovery": str(recovery) if recovery is not None else None,
         "review_identity": identity_errors,
+        "self_review": self_review,
         "runner_attachment": attachment,
     }
     (batch.artifact_dir / "roles.json").write_text(
@@ -885,8 +1062,10 @@ def _execute(args: argparse.Namespace) -> int:
             ensure_ascii=False,
         )
     )
+    accepted = _accepted_self_review_ids(saved["self_review"])
     collected = all(
-        result.state in {"self", "success"} and all(attempt.stop_confirmed for attempt in result.attempts)
+        (result.state in {"self", "success"} or (result.role == "self-review" and result.request_id in accepted))
+        and all(attempt.stop_confirmed for attempt in result.attempts)
         for result in batch.results
     )
     return (
