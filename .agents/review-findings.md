@@ -307,8 +307,8 @@ pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、
 | `fail --state` | `failed`（`review`） |
 | 強制終了・タイムアウト | 何も来ないので `started` のまま。集計では未完了に数える |
 
-- `started` からは `success` または `failed` に移れる。成果を保存する前の `failed`（`complete`・`save`）からは、complete の呼び直しで `success` または `failed`（`complete`・`save`）に、断念時の `fail --state` で `failed`（`review`）に移れる。呼び直せる分類、回数の上限、同じ draft と診断での打ち切り、`fail --state` で断念する条件は [pr-review の「拒否と呼び直し」](skills/pr-review/references/noninteractive.md#拒否と呼び直し)に従う。
-- レビュー結果が `success`、または `failed`（`prepare`・`review`・旧 helper の `cleanup`）で終端になった記録は、complete や `fail --state` では書き換えない。`success` の後の complete は、state を読み込めて保存済み成果の照合が通れば、後片付けだけをやり直す。`fail --state` で断念した後は complete を呼ばない。
+- `started` からは `success` または `failed` に移れる。成果を保存する前の `failed`（`complete`・`save`）からは、complete の呼び直しで `success` または `failed`（`complete`・`save`）に、断念時の `fail --state` で `failed`（`review`）に移れる。拒否後の操作は [pr-review の「拒否と呼び直し」](skills/pr-review/references/noninteractive.md#拒否と呼び直し)に従う。
+- レビュー結果が `success`、または `failed`（`prepare`・`review`・旧 helper の `cleanup`）で終端になった記録は、complete や `fail --state` では書き換えない。`success` の後の complete による保存済み成果の照合と後片付けも、上記の「拒否と呼び直し」を参照。
 - 読み書きは保存と同じロック（親の git common dir の `pr-review-save.lock`）の中で行う
 - 作成の後の更新に失敗しても、レビューの結果は変えない。helper の返却 JSON の `run_record_error` に理由を書く
 - resolve の前の失敗（PR やモデルが決まらない）は、置き場所が決まらないので記録しない
