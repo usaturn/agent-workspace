@@ -154,6 +154,7 @@ DESIGN_REVIEW = review_spec.Kind(
     result=DesignReviewResult,
     counted="concerns",
     scalars=("verdict",),
+    text_response=True,
 )
 
 

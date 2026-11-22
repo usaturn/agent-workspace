@@ -55,9 +55,8 @@ echo = {key: re.search('^' + key + r': (\S+)$', request['prompt'], re.M).group(1
 payload = {key: echo[key] if value == 'ECHO' else value for key, value in scenario['payload'].items()}
 if request['result_shape'] == 'text':
     if 'raw' in scenario:
-        payload = scenario['raw'].replace('ECHO_REVIEW_ID', echo['review_id']).replace(
-            'ECHO_SPEC_SHA256', echo['spec_sha256']
-        )
+        payload = (scenario['raw'].replace('ECHO_UPPER_REVIEW_ID', echo['review_id'].upper())
+                   .replace('ECHO_REVIEW_ID', echo['review_id']).replace('ECHO_SPEC_SHA256', echo['spec_sha256']))
     else:
         payload = json.dumps(payload, ensure_ascii=False)
 receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
@@ -246,9 +245,16 @@ class Fixture:
         assert marker in raw
         raw = raw.replace(marker, ',\n  ],\n  "incomplete"', 1)
         summary = self.run_external(self.scenario("repair", completed([]), raw=raw))
-        assert summary["state"] == "failed", summary
-        assert summary["recovery"] == "repairable", summary
-        return summary, Path(summary["review_dir"])
+        return self.legacy_repairable(summary), Path(summary["review_dir"])
+
+    def legacy_repairable(self, summary: dict[str, Any]) -> dict[str, Any]:
+        # 受け取り時に補正していなかった版の記録。実際の依頼・原文・runner の記録はそのまま使う。
+        path = Path(summary["review_dir"]) / "review.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record.pop("correction", None)
+        record.update(state="failed", reasons=["unreadable_response"], recovery="repairable", result=None)
+        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        return mod._summary(path.parent, record)
 
     def candidate(self, summary: dict[str, Any], *, problem: str | None = None, severity: str | None = None) -> Path:
         response = Path(summary["response_path"]).read_text(encoding="utf-8")
@@ -472,10 +478,32 @@ def test_result_for_another_spec_version_is_not_adopted(fx: Fixture) -> None:
     summary = fx.run_external(fx.scenario("a", payload))
 
     assert summary["state"] == "failed"
-    assert summary["recovery"] is None
+    assert summary["recovery"] == "retryable"
 
 
-def test_trailing_comma_response_is_saved_and_marked_repairable(fx: Fixture) -> None:
+def test_a_result_with_another_review_id_is_not_corrected(fx: Fixture) -> None:
+    raw = raw_result([finding("S1", "important")]).replace("ECHO_REVIEW_ID", "0" * 32)
+    summary = fx.run_external(fx.scenario("other", completed([]), raw=raw))
+    assert summary["state"] == "failed"
+    assert summary["recovery"] == "retryable"
+    record = json.loads((Path(summary["review_dir"]) / "review.json").read_text(encoding="utf-8"))
+    assert record["result"] is None and record["correction"] is None
+
+
+def test_correction_keeps_findings_verdict_and_severity(fx: Fixture) -> None:
+    item = {**finding("S1", "important"), "severity": "Important", "note": ""}
+    payload: dict[str, object] = {**completed([item]), "review_id": "ECHO_UPPER_REVIEW_ID", "extra": None}
+    payload["spec_sha256"] = "ECHO_SPEC_SHA256"
+    del payload["incomplete"]
+    raw = json.dumps(payload, ensure_ascii=False, indent=2)
+    summary = fx.run_external(fx.scenario("corrected", completed([]), raw=raw))
+    assert summary["state"] == "completed", summary
+    result = json.loads((Path(summary["review_dir"]) / "review.json").read_text(encoding="utf-8"))["result"]
+    assert result["status"] == "completed"
+    assert result["findings"] == [finding("S1", "important")]
+
+
+def test_corrected_trailing_comma_response_is_preserved(fx: Fixture) -> None:
     item = finding("S1", "minor")
     item["problem"] = '受け入れ基準が「無い」\n引用符 " を含む'
     raw = raw_result([item])
@@ -485,8 +513,8 @@ def test_trailing_comma_response_is_saved_and_marked_repairable(fx: Fixture) -> 
 
     summary = fx.run_external(fx.scenario("a", completed([]), raw=raw))
 
-    assert summary["state"] == "failed"
-    assert summary["recovery"] == "repairable"
+    assert summary["state"] == "completed"
+    assert any(item["kind"] == "trailing_commas" for item in summary["correction"]["items"])
     review_dir = Path(summary["review_dir"])
     expected = raw.replace("ECHO_REVIEW_ID", summary["review_id"]).replace("ECHO_SPEC_SHA256", summary["spec_sha256"])
     assert Path(summary["response_path"]).read_text(encoding="utf-8") == expected
@@ -531,22 +559,6 @@ def test_duplicate_keys_are_not_completed_or_repaired(fx: Fixture, trailing_comm
     if trailing_comma:
         with pytest.raises(mod.ReviewInputError):
             mod.repair(Path(summary["review_dir"]), fx.result(summary, []), "重複キーを残した")
-
-
-@pytest.mark.parametrize("shape", ["missing_key", "trailing_comma"])
-def test_mismatched_id_with_a_format_error_is_not_a_format_only_failure(fx: Fixture, shape: str) -> None:
-    if shape == "missing_key":
-        payload = {key: value for key, value in completed([]).items() if key != "incomplete"}
-        payload["review_id"] = "another-review"
-        scenario = fx.scenario("a", payload)
-    else:
-        raw = raw_result([]).replace("ECHO_REVIEW_ID", "another-review").replace("\n}", ",\n}", 1)
-        scenario = fx.scenario("a", completed([]), raw=raw)
-
-    summary = fx.run_external(scenario)
-
-    assert summary["state"] == "failed"
-    assert summary["recovery"] is None
 
 
 def test_repaired_trailing_comma_reaches_decide_and_rereview(fx: Fixture) -> None:
@@ -616,7 +628,8 @@ def test_repair_refuses_after_head_moved(fx: Fixture) -> None:
 
 
 def test_retry_after_invalid_shape_completes_in_the_same_round(fx: Fixture) -> None:
-    missing = {key: value for key, value in completed([]).items() if key != "incomplete"}
+    missing = completed([])
+    del missing["findings"]
     first = fx.run_external(fx.scenario("first", missing))
     assert first["state"] == "failed"
     assert first["recovery"] == "retryable"
@@ -639,7 +652,7 @@ def test_second_failure_after_retry_stops_without_launching(fx: Fixture) -> None
     steps = [{"kind": "append", "path": str(counter), "content": "x"}]
     first = fx.run_external(fx.scenario("first", completed([]), steps, raw="not JSON"))
     assert first["state"] == "failed"
-    assert first["recovery"] == "repairable"
+    assert first["recovery"] == "retryable"
     retry_scenario = fx.scenario("retry", completed([]), steps, raw="still not JSON")
     retried = mod.retry(
         fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", retry_scenario)}),
@@ -648,7 +661,7 @@ def test_second_failure_after_retry_stops_without_launching(fx: Fixture) -> None
         adapter_loader=FakeAdapter(),
     )
     assert retried["state"] == "failed"
-    assert retried["recovery"] == "repairable"
+    assert retried["recovery"] == "retryable"
     assert counter.read_text(encoding="utf-8") == "xx"
 
     with pytest.raises(mod.ReviewInputError):
@@ -670,7 +683,7 @@ def test_non_format_failure_after_retry_blocks_same_request_review(fx: Fixture) 
     steps = [{"kind": "append", "path": str(counter), "content": "x"}]
     first = fx.run_external(fx.scenario("first", completed([]), steps, raw="not JSON"))
     assert first["state"] == "failed"
-    assert first["recovery"] == "repairable"
+    assert first["recovery"] == "retryable"
     retry_scenario = fx.scenario("retry", {}, steps, status="response_failed")
     retried = mod.retry(
         fx.config(Assignment(agents=["a"]), {"a": fx.agent("a", retry_scenario)}),
@@ -691,7 +704,7 @@ def test_non_format_failure_after_retry_blocks_same_request_review(fx: Fixture) 
 
 def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:
     first = fx.run_external(fx.scenario("first", completed([]), raw="not JSON"))
-    assert first["recovery"] == "repairable"
+    assert first["recovery"] == "retryable"
     fx.spec.write_bytes(fx.spec.read_bytes() + "変更\n".encode())
     runner_dir = fx.runner_dir()
 
@@ -711,7 +724,7 @@ def test_retry_refuses_a_changed_spec_or_head(fx: Fixture) -> None:
 def test_a_changed_request_is_not_blocked_by_a_format_only_failure(fx: Fixture, changed: str) -> None:
     first = fx.run_external(fx.scenario("first", completed([]), raw="not JSON"))
     assert first["state"] == "failed"
-    assert first["recovery"] == "repairable"
+    assert first["recovery"] == "retryable"
     if changed == "spec":
         fx.spec.write_bytes(fx.spec.read_bytes() + "改訂\n".encode())
     elif changed == "spec_reverted":
@@ -719,7 +732,7 @@ def test_a_changed_request_is_not_blocked_by_a_format_only_failure(fx: Fixture, 
         fx.spec.write_bytes(original + "改訂\n".encode())
         middle = fx.run_external(fx.scenario("middle", completed([]), raw="not JSON"))
         assert middle["state"] == "failed"
-        assert middle["recovery"] == "repairable"
+        assert middle["recovery"] == "retryable"
         fx.spec.write_bytes(original)
     else:
         (fx.feature / "src/a.py").write_text("a = 2\n", encoding="utf-8")
@@ -733,7 +746,8 @@ def test_a_changed_request_is_not_blocked_by_a_format_only_failure(fx: Fixture, 
 
 
 def test_repair_of_a_retry_response(fx: Fixture) -> None:
-    missing = {key: value for key, value in completed([]).items() if key != "incomplete"}
+    missing = completed([])
+    del missing["findings"]
     first = fx.run_external(fx.scenario("first", missing))
     assert first["recovery"] == "retryable"
     raw = raw_result([finding("S1", "minor")])
@@ -747,8 +761,7 @@ def test_repair_of_a_retry_response(fx: Fixture) -> None:
         fx.runner_dir(),
         adapter_loader=FakeAdapter(),
     )
-    assert retried["state"] == "failed"
-    assert retried["recovery"] == "repairable"
+    retried = fx.legacy_repairable(retried)
 
     repaired = mod.repair(Path(retried["review_dir"]), fx.candidate(retried), "末尾カンマを除いた")
 
@@ -772,13 +785,13 @@ def test_secret_in_response_is_not_saved(fx: Fixture, monkeypatch: pytest.Monkey
     assert secret not in record
 
 
-def test_unsaved_response_keeps_runner_dir(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_oversized_response_keeps_runner_dir(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "RESPONSE_LIMIT", 8)
 
     summary = fx.run_external(fx.scenario("a", completed([]), raw=raw_result([finding("S1", "minor")])))
 
     assert summary["state"] == "failed"
-    assert summary["recovery"] is None
+    assert summary["recovery"] == "retryable"
     review_dir = Path(summary["review_dir"])
     assert not (review_dir / "response.txt").exists()
     request = json.loads((review_dir / "request.json").read_text(encoding="utf-8"))

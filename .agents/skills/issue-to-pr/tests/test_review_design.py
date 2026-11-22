@@ -38,7 +38,7 @@ keys = ('review_id', 'spec_sha256')
 echo = {key: re.search('^' + key + r': (\S+)$', request['prompt'], re.M).group(1) for key in keys}
 payload = {key: echo[key] if value == 'ECHO' else value for key, value in scenario['payload'].items()}
 receipt = {key: request[key] for key in ('schema_version', 'run_id', 'request_id', 'agent_id', 'role')}
-receipt.update(status='success', payload=payload)
+receipt.update(status='success', payload=json.dumps(payload, ensure_ascii=False))
 pathlib.Path(sys.argv[2]).write_text(json.dumps(receipt), encoding='utf-8')
 """
 

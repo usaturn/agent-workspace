@@ -34,7 +34,7 @@ from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, cast, get_args, get_origin
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -71,6 +71,7 @@ DESIGN_REVIEW_SUFFIX: str = ".design-review"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
+REQUEST_MISMATCH: str = "the result does not match the review request"
 CLOSE_RECORD = "close.json"
 STOP_UNRESOLVED = "the stop of a previous review is not confirmed: run close"
 _STOP_SCAN_RETRIES = 5
@@ -669,6 +670,7 @@ def _drop_trailing_commas(text: str) -> tuple[str, bool]:
     removed = False
     in_string = False
     escaped = False
+    previous = ""
     for index, character in enumerate(text):
         if in_string:
             output.append(character)
@@ -681,15 +683,15 @@ def _drop_trailing_commas(text: str) -> tuple[str, bool]:
             continue
         if character == '"':
             in_string = True
-            output.append(character)
-            continue
-        if character == ",":
+        elif character == "," and previous and previous not in "[{,:":
             after = index + 1
             while after < len(text) and text[after].isspace():
                 after += 1
             if after < len(text) and text[after] in "}]":
                 removed = True
                 continue
+        if not character.isspace():
+            previous = character
         output.append(character)
     return "".join(output), removed
 
@@ -716,6 +718,245 @@ def normalize(text: str) -> tuple[dict[str, object], list[str]] | None:
     return cast(dict[str, object], value), applied
 
 
+@dataclass(frozen=True)
+class Correction:
+    result: Any | None
+    candidate: dict[str, object] | None
+    source: dict[str, object] | None
+    corrections: list[dict[str, object]]
+    errors: list[dict[str, object]]
+    classification: Literal["one", "unreadable", "ambiguous"]
+    content_complete: bool
+    bound: bool
+
+
+def _correction_item(field: str, kind: str, original: object, corrected: object, ground: str) -> dict[str, object]:
+    return {"field": field, "kind": kind, "original": original, "corrected": corrected, "ground": ground}
+
+
+def _format_error(check: str, location: str, message: str, **values: object) -> dict[str, object]:
+    return {"check": check, "location": location, "message": message, **values}
+
+
+def _identical_candidates(text: str) -> dict[str, object] | None:
+    """本文が同じ値の object と空白だけで構成されている場合に限る。"""
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs)
+    first: dict[str, object] | None = None
+    fingerprint = ""
+    count = 0
+    index = 0
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+            continue
+        if text[index] != "{":
+            return None
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except json.JSONDecodeError, _DuplicateKey:
+            return None
+        candidate = cast(dict[str, object], value)
+        # JSON の型も比較する（Python の比較では true と 1 が同じになる）。
+        encoded = json.dumps(candidate, sort_keys=True)
+        if first is None:
+            first, fingerprint = candidate, encoded
+        elif encoded != fingerprint:
+            return None
+        count += 1
+    return first if count > 1 else None
+
+
+def _read_correction_source(
+    text: str, items: list[dict[str, object]]
+) -> tuple[Literal["one", "unreadable", "ambiguous"], dict[str, object] | None]:
+    try:
+        value: object = json.loads(text, object_pairs_hook=_unique_pairs)
+    except json.JSONDecodeError:
+        body, fenced = _outer_fence(text)
+        normalized, commas = _drop_trailing_commas(body)
+        controls = False
+        try:
+            value = json.loads(normalized, object_pairs_hook=_unique_pairs)
+        except json.JSONDecodeError:
+            try:
+                value = json.loads(normalized, strict=False, object_pairs_hook=_unique_pairs)
+            except json.JSONDecodeError:
+                classification, candidate = count_candidates(text)
+                if classification == "ambiguous" and (identical := _identical_candidates(text)) is not None:
+                    items.append(_correction_item("(root)", "duplicate_candidates", text, identical, "response"))
+                    return "one", identical
+                return classification, candidate
+            controls = True
+        if isinstance(value, dict):
+            parsed = cast(dict[str, object], value)
+            if fenced:
+                items.append(_correction_item("(root)", "outer_fence", text, body, "response"))
+            if commas:
+                items.append(_correction_item("(root)", "trailing_commas", body, normalized, "response"))
+            if controls:
+                items.append(_correction_item("(root)", "control_characters", normalized, parsed, "response"))
+    if not isinstance(value, dict):
+        return "ambiguous", None
+    return "one", cast(dict[str, object], value)
+
+
+def _key_form(name: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", name.casefold())
+
+
+def _enum_form(value: str) -> str:
+    return re.sub(r"[\s-]+", "_", value.strip().casefold())
+
+
+def _enum_value(value: object, annotation: object) -> object:
+    if isinstance(value, str) and get_origin(annotation) is Literal:
+        matches = [
+            item for item in get_args(annotation) if isinstance(item, str) and _enum_form(item) == _enum_form(value)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return value
+
+
+def _correct_fields(
+    source: dict[str, object],
+    model: type[BaseModel],
+    prefix: str,
+    corrections: list[dict[str, object]],
+    errors: list[dict[str, object]],
+) -> dict[str, object]:
+    candidate = source.copy()
+    fields = model.model_fields
+    forms = {name: _key_form(name) for name in fields}
+    unknown = {key: _key_form(key) for key in source if key not in fields}
+    missing = {
+        name: {key for key, form in unknown.items() if form in {base, base + "s", base.removesuffix("s")}}
+        for name, base in forms.items()
+        if name not in source
+    }
+    for key, form in unknown.items():
+        location = prefix + key
+        value = source[key]
+        present = [name for name, base in forms.items() if name in source and form == base]
+        if present:
+            if len(present) == 1:
+                name = present[0]
+                annotation = fields[name].annotation
+                left = _enum_value(value, annotation)
+                right = _enum_value(source[name], annotation)
+                if json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True):
+                    del candidate[key]
+                    corrections.append(_correction_item(location, "duplicate_key", value, None, prefix + name))
+                    continue
+            errors.extend(
+                _format_error("conflicting_key", prefix + name, f"conflicting value for key {key!r}")
+                for name in present
+            )
+            continue
+        targets = [name for name, keys in missing.items() if key in keys]
+        if len(targets) == 1 and len(missing[targets[0]]) == 1:
+            name = targets[0]
+            candidate[name] = candidate.pop(key)
+            corrections.append(_correction_item(location, "key_name", key, name, model.__name__))
+        elif value is None or value in ("", [], {}):
+            del candidate[key]
+            corrections.append(_correction_item(location, "extra_key", value, None, f"{model.__name__}: empty value"))
+    for name, field in fields.items():
+        if name in candidate:
+            value = candidate[name]
+            normalized = _enum_value(value, field.annotation)
+            if normalized != value:
+                candidate[name] = normalized
+                corrections.append(_correction_item(prefix + name, "enum_form", value, normalized, model.__name__))
+    return candidate
+
+
+def correct(text: str, kind: Kind, expected: tuple[str, str]) -> Correction:
+    """原文と依頼から一意に決まる表記だけを直し、結果モデルと帰属を検査する。"""
+    corrections: list[dict[str, object]] = []
+    duplicate_keys = False
+    try:
+        classification, source = _read_correction_source(text, corrections)
+        if source is not None:
+            # パースできても、非有限の数や対にならないサロゲートは JSON の記録に保存できない。
+            json.dumps(source, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except _DuplicateKey:
+        duplicate_keys = True
+        classification, source = "ambiguous", None
+    except ValueError, RecursionError:
+        classification, source = "unreadable", None
+    if source is None:
+        check = f"{classification}_response"
+        if duplicate_keys:
+            message = "the response contains duplicate JSON keys"
+        elif classification == "ambiguous":
+            message = "the response does not identify a single unambiguous JSON object"
+        else:
+            message = "the response does not contain a readable JSON object"
+        return Correction(
+            None, None, None, [], [_format_error(check, "response", message)], classification, False, False
+        )
+
+    errors: list[dict[str, object]] = []
+    model: type[BaseModel] = kind.result
+    candidate = _correct_fields(source, model, "", corrections, errors)
+    entries = candidate.get(kind.counted)
+    if isinstance(entries, list):
+        item_model: type[BaseModel] = get_args(model.model_fields[kind.counted].annotation)[0]
+        candidate[kind.counted] = [
+            _correct_fields(
+                cast(dict[str, object], entry), item_model, f"{kind.counted}.{index}.", corrections, errors
+            )
+            if isinstance(entry, dict)
+            else entry
+            for index, entry in enumerate(cast(list[object], entries))
+        ]
+    if "incomplete" not in candidate and candidate.get("status") == "completed":
+        candidate["incomplete"] = []
+        corrections.append(_correction_item("incomplete", "missing_incomplete", None, [], "completed status"))
+
+    id_fields = ("review_id", "spec_sha256")
+    bound = not any(error["location"] in id_fields for error in errors)
+    content_complete = not errors
+    for name, wanted in zip(id_fields, expected, strict=True):
+        value = candidate.get(name)
+        if isinstance(value, str) and value.strip().strip("\"'`").casefold() == wanted.casefold():
+            if value != wanted:
+                candidate[name] = wanted
+                corrections.append(_correction_item(name, "id_form", value, wanted, "request.json"))
+        else:
+            bound = False
+            errors.append(
+                _format_error("request_match", name, REQUEST_MISMATCH, expected=wanted, actual=value)
+                if isinstance(value, str)
+                else _format_error("request_match", name, REQUEST_MISMATCH, expected=wanted)
+            )
+
+    result: Any = None
+    try:
+        result = model.model_validate(candidate)
+    except ValidationError as error:
+        for detail in error.errors(include_url=False, include_input=False):
+            loc = detail["loc"]
+            location = ".".join(str(part) for part in loc) or "(root)"
+            errors.append(_format_error(detail["type"], location, detail["msg"]))
+            # 帰属は別に照合する。enum の値は許容外でも、空でない文字列なら元の値は読めている。
+            if loc not in {("review_id",), ("spec_sha256",)} and (
+                detail["type"] != "literal_error" or not _has_enum_text(candidate, loc)
+            ):
+                content_complete = False
+    return Correction(
+        result if not errors else None, candidate, source, corrections, errors, "one", content_complete, bound
+    )
+
+
+def _has_enum_text(candidate: dict[str, object], location: tuple[str | int, ...]) -> bool:
+    value: Any = candidate
+    for part in location:
+        value = value[part]
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _read_regular(path: Path, limit: int) -> bytes | None:
     """symlink でない通常ファイルを上限付きで読む。読めなければ None。"""
     try:
@@ -738,7 +979,7 @@ def save_response(review_dir: Path, text: str) -> tuple[dict[str, object] | None
     """回答の本文を response.txt に新規作成で保存する。既存のファイルは上書きしない。"""
     data = text.encode("utf-8")
     if len(data) > RESPONSE_LIMIT:
-        return None, "response_too_large", []
+        return {"path": None, "sha256": _sha256(data), "bytes": len(data)}, "response_too_large", []
     if not _real_directory(review_dir.parent) or not _real_directory(review_dir):
         return None, "response_unsaved", []
     target = review_dir / "response.txt"
@@ -800,6 +1041,8 @@ def _summary(
         "outside_changes": record["outside_changes"],
         "unprotected_changes": record["unprotected_changes"],
         "recovery": record.get("recovery"),
+        "correction": record.get("correction"),
+        "rejection": record.get("rejection"),
         "diagnostics": record.get("diagnostics"),
         "diagnostic_error": record.get("diagnostic_error"),
         "response_path": response.get("path") if response is not None else None,
@@ -846,6 +1089,52 @@ def _rerequest_used(review_dir: Path) -> bool:
             break
         current = ledger / parent_name
     return False
+
+
+def _format_reasons(intake: Correction) -> list[str]:
+    if intake.classification != "one":
+        return [f"{intake.classification}_response"]
+    locations = {str(error["location"]) for error in intake.errors if error["check"] != "request_match"}
+    reasons = [f"invalid_result: {', '.join(sorted(locations))}"] if locations else []
+    if any(error["check"] == "request_match" for error in intake.errors):
+        reasons.append(REQUEST_MISMATCH)
+    return reasons
+
+
+def _format_rejection(
+    target: dict[str, object],
+    errors: list[dict[str, object]],
+    response: dict[str, object] | None,
+    recovery: str | None,
+    retry_of: str | None,
+) -> dict[str, object]:
+    operations: list[dict[str, str]] = []
+    if recovery == "retryable" and retry_of is None:
+        operations.append(
+            {
+                "operation": "retry",
+                "when": "Spec と HEAD が依頼のままで、retry を使っていない",
+                "effect": "同じ担当に再依頼する",
+            }
+        )
+    elif recovery == "rerequestable":
+        operations.append(
+            {
+                "operation": "rerequest",
+                "when": "同じ依頼・担当で、rerequest を使っていない",
+                "effect": "現在の Spec で依頼し直す",
+            }
+        )
+    preserved: list[dict[str, object]] = []
+    if response is not None and response["path"] is not None:
+        preserved.append({"kind": "response", "path": response["path"], "sha256": response["sha256"]})
+    return {
+        "scope": "recovery_required",
+        "target": target,
+        "errors": errors,
+        "preserved": preserved,
+        "next_operations": operations,
+    }
 
 
 def start(
@@ -952,53 +1241,81 @@ def start(
         )
         _write_new(review_dir / "review.json", record)
         return _summary(review_dir, record, kind)
+    outcome = batch.results[0] if len(batch.results) == 1 else None
     response: dict[str, object] | None = None
+    intake: Correction | None = None
+    items: list[dict[str, object]] = []
+    errors: list[dict[str, object]] = []
+    format_reasons: list[str] = []
     response_reason: str | None = None
-    text_result: tuple[Any | None, str | None] | None = None
-    text_candidate: dict[str, object] | None = None
-    if kind.text_response:
-        payload: object = None
-        if len(batch.results) == 1 and batch.results[0].state == "success" and batch.results[0].attempts:
-            payload = batch.results[0].attempts[-1].payload
-        if isinstance(payload, str):
-            response, response_reason, _leftover = save_response(review_dir, payload)
-            if response is not None:
-                response["agent_id"] = batch.results[0].attempts[-1].agent_id
-            if response_reason is None:
-                classification, candidate = count_candidates(payload)
-                if classification == "unreadable":
-                    text_result = (None, "unreadable_response")
-                    normalized = normalize(payload)
-                    if normalized is not None:
-                        text_candidate = normalized[0]
-                elif classification == "ambiguous":
-                    text_result = (None, "ambiguous_response")
-                else:
-                    text_candidate = candidate
-                    try:
-                        text_result = (kind.result.model_validate(candidate), None)
-                    except ValidationError as error:
-                        text_result = (None, f"invalid_result: {_fields(error)}")
-            else:
-                text_result = (None, None)
-        elif len(batch.results) == 1 and batch.results[0].state == "success":
-            response_reason = "invalid_result: the text response is missing"
-            text_result = (None, None)
+    if kind.text_response and outcome is not None and outcome.state == "success" and outcome.attempts:
+        attempt = outcome.attempts[-1]
+        payload: object = attempt.payload
+        if isinstance(payload, dict):
+            text = json.dumps(payload, ensure_ascii=False)
+            items.append(_correction_item("(root)", "structured_payload", payload, text, "runner payload"))
         else:
-            text_result = (None, None)
-    reasons, format_reason, result = assess(
-        batch, spec_path, request.revision, expected, kind, text_result=text_result, text_candidate=text_candidate
-    )
+            text = payload if isinstance(payload, str) else None
+        if text is None:
+            message = "the text response is missing"
+            format_reasons = [f"invalid_result: {message}"]
+            errors = [_format_error("invalid_result", "response", message)]
+        else:
+            response, response_reason, _leftover = save_response(review_dir, text)
+            if response_reason == "response_too_large":
+                assert response is not None
+                format_reasons = [response_reason]
+                errors = [
+                    _format_error(
+                        response_reason,
+                        "response",
+                        "the response exceeds the byte limit",
+                        expected=RESPONSE_LIMIT,
+                        actual=response["bytes"],
+                    )
+                ]
+                response_reason = None
+            elif response is not None:
+                response["agent_id"] = attempt.agent_id
+                intake = correct(text, kind, expected)
+                items.extend(intake.corrections)
+                format_reasons = _format_reasons(intake)
+                errors = intake.errors
+    other_reasons, result = assess(batch, spec_path, request.revision, expected, kind, intake=intake)
     if response_reason is not None:
-        reasons.insert(0, response_reason)
-    if format_reason is not None:
-        reasons.insert(0, format_reason)
+        other_reasons.insert(0, response_reason)
     recovery: str | None = None
-    if kind.text_response and format_reason is not None and len(reasons) == 1:
-        recovery = "repairable" if format_reason == "unreadable_response" else "retryable"
-    elif reasons == [SPEC_CHANGED] and not _rerequest_used(review_dir):
+    if format_reasons and not other_reasons:
+        recovery = "retryable"
+    elif other_reasons == [SPEC_CHANGED] and not _rerequest_used(review_dir):
         recovery = "rerequestable"
+    reasons = format_reasons + other_reasons
     state = "failed" if reasons else "completed"
+    format_fields: dict[str, object] = {}
+    correction = None
+    if format_reasons:
+        format_fields = {
+            "format": {
+                "content_complete": intake is not None and intake.content_complete,
+                "bound": intake is not None and intake.bound,
+            },
+            "rejection": _format_rejection(
+                {"review_dir": str(review_dir), "review_id": review_id, "spec_sha256": spec_sha256, "round": round_},
+                errors + [_format_error("review", "(root)", reason) for reason in other_reasons],
+                response,
+                recovery,
+                retry_of,
+            ),
+        }
+    elif not reasons and response is not None and items:
+        correction = {
+            "response": {"path": response["path"], "sha256": response["sha256"]},
+            "items": items,
+            "checks": [
+                {"check": "result_model", "passed": True},
+                {"check": "request_match", "passed": True},
+            ],
+        }
     diagnostic_items, diagnostic_error = (
         _diagnose(selected, batch, runner_dir) if _needs_diagnostics(state, batch) else ([], None)
     )
@@ -1007,7 +1324,6 @@ def start(
         for item in batch_data["results"]:
             for attempt in item["attempts"]:
                 attempt["payload"] = None
-    outcome = batch.results[0] if len(batch.results) == 1 else None
     attempts = [attempt for item in batch.results for attempt in item.attempts]
     record = _record(
         "external",
@@ -1030,12 +1346,14 @@ def start(
         stop_unconfirmed=[attempt.agent_id for attempt in attempts if not attempt.stop_confirmed],
         outside_changes=batch.outside_changes,
         unprotected_changes=batch.unprotected_changes,
-        result=result.model_dump(mode="json") if result is not None else None,
+        result=result.model_dump(mode="json") if result is not None and not reasons else None,
         batch=batch_data,
         response=response,
         recovery=recovery,
+        correction=correction,
         diagnostics=diagnostic_items,
         diagnostic_error=diagnostic_error,
+        **format_fields,
     )
     _write_new(review_dir / "review.json", record)
     return _summary(review_dir, record, kind)
@@ -1362,6 +1680,7 @@ def _record(
         "batch": None,
         "response": None,
         "recovery": None,
+        "correction": None,
         "diagnostics": [],
         "diagnostic_error": None,
     }
@@ -1427,15 +1746,12 @@ def assess(
     expected: tuple[str, str],
     kind: Kind = SPEC_REVIEW,
     *,
-    text_result: tuple[Any | None, str | None] | None = None,
-    text_candidate: dict[str, object] | None = None,
-) -> tuple[list[str], str | None, Any | None]:
+    intake: Correction | None = None,
+) -> tuple[list[str], Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
-    text_result は text 経路で保存・抽出した結果（ReviewResult か None）と形式の失敗理由。None なら
-    json 経路として payload を検証する。text_candidate は形式の検証に失敗したときに読めた object で、
-    形式以外の不一致・未完了を失わないために使う。形式の失敗理由は、形式以外の理由が無いときだけ
-    recovery に使う。
+    intake は text 経路の形式検査の結果。形式を検査できなかった場合にも、runner と worktree は検査する。
+    候補に未完了の報告があれば、形式の不備があっても形式だけの失敗として扱わない。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -1446,23 +1762,22 @@ def assess(
     unstopped = [attempt.agent_id for attempt in attempts if not attempt.stop_confirmed]
     if unstopped:
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
+    if any(attempt.sensitive_paths for attempt in attempts):
+        reasons.append("sensitive_paths: attempts have outputs that may contain sensitive data")
+    denied = sorted({name for attempt in attempts for name in attempt.denied_tools})
+    if denied:
+        reasons.append(f"denied_tools: {', '.join(denied)}")
     result: Any = None
-    format_reason: str | None = None
-    if text_result is not None:
-        result, format_reason = text_result
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")
     elif batch.results[0].state != "success" or not batch.results[0].attempts:
         outcome = batch.results[0]
         reasons.append(f"runner: {outcome.state}{'; fallback exhausted' if outcome.fallback_exhausted else ''}")
-    elif text_result is not None:
-        if result is not None:
-            if (result.review_id, result.spec_sha256) != expected:
-                reasons.append("the result does not match the review request")
-            if result.status != "completed":
-                reasons.append("incomplete: the reviewer could not finish")
-        elif text_candidate is not None:
-            reasons.extend(_reported_failures(text_candidate, expected))
+    elif kind.text_response:
+        if intake is not None:
+            result = intake.result
+            if intake.candidate is not None:
+                reasons.extend(_reported_failures(intake.candidate))
     else:
         # runner の payload_check で検査済み。記録の取り違えへの防御として、戻った後にもう一度確かめる
         try:
@@ -1471,7 +1786,7 @@ def assess(
             reasons.append(f"invalid_result: {_fields(error)}")
         else:
             if (result.review_id, result.spec_sha256) != expected:
-                reasons.append("the result does not match the review request")
+                reasons.append(REQUEST_MISMATCH)
             if result.status != "completed":
                 reasons.append("incomplete: the reviewer could not finish")
     try:
@@ -1499,7 +1814,7 @@ def assess(
             continue
         if moved or changed:
             reasons.append(f"{attempt.agent_id} changed its worktree although the role does not write")
-    return reasons, format_reason, result
+    return reasons, result
 
 
 def _fields(error: ValidationError) -> str:
@@ -1511,22 +1826,9 @@ def _fields(error: ValidationError) -> str:
     return ", ".join(sorted(locations))
 
 
-def _reported_failures(candidate: dict[str, object], expected: tuple[str, str]) -> list[str]:
-    """形式の誤りと併存していても読める、依頼との不一致と未完了を返す。
-
-    値が文字列でない・欠けている項目は、形式の誤りとして扱う。
-    """
-    reasons: list[str] = []
-    review_id = candidate.get("review_id")
-    spec_sha256 = candidate.get("spec_sha256")
-    if (isinstance(review_id, str) and review_id != expected[0]) or (
-        isinstance(spec_sha256, str) and spec_sha256 != expected[1]
-    ):
-        reasons.append("the result does not match the review request")
-    status = candidate.get("status")
-    if isinstance(status, str) and status != "completed":
-        reasons.append("incomplete: the reviewer could not finish")
-    return reasons
+def _reported_failures(candidate: dict[str, object]) -> list[str]:
+    """形式の不備と併存していても、明示された未完了は担当の失敗として扱う。"""
+    return ["incomplete: the reviewer could not finish"] if candidate.get("status") == "incomplete" else []
 
 
 def _request_of(review_dir: Path) -> dict[str, Any]:
