@@ -809,7 +809,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 
    | `reason` | 原因 | 次の操作 |
    | --- | --- | --- |
-   | `the task was already accepted` | 取り込み済み（出力を失った後のやり直しなど） | `<RUN_DIR>/accept.json`（`cleanup` の後は TASK_RECORD の `accept`）の `commit`・`worktree` を読み、作業 worktree の HEAD がその commit であることを確かめて次へ進む。重ねて取り込まない |
+   | `the task was already accepted` | 取り込み済み（出力を失った後のやり直しなど） | `<RUN_DIR>/accept.json`（`cleanup` の後は TASK_RECORD の `accept`）の `commit`・`worktree` を読み、作業 worktree の HEAD からその commit を辿れることを確かめて次へ進む（先端の外部の commit は次の照合で隔離する）。重ねて取り込まない |
    | `not importable (<verdict>): …` | `run` の後に試行の worktree か作業 worktree が変わり、判定が変わった | その verdict の行に従う |
    | `isolation failed`（`isolation` に失敗の結果） | 隔離の失敗 | 「採用した SHA との照合と隔離」の失敗の表で直し、同じ `RUN_DIR` で `accept` をやり直す |
    | `plan.json could not be read`・`plan.json is not an object`・`branch does not match plan.json` | 記録の食い違い | Spec の「作業場所」・Plan・`base.json` を根拠に `plan.json` を作り直す。依頼の `branch` の誤りなら、正しい依頼で新しく依頼する |
@@ -889,7 +889,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 
          | `reason` | 次の操作 |
          | --- | --- |
-         | `the self task was already recorded` | `self-<k>.record.json` の `accept`（変更なしなら `summary.verdict` が `no_changes`）を読む。作業 worktree の HEAD が `accept.commit`（変更なしなら `revision`）と一致すれば、完了の行から続ける |
+         | `the self task was already recorded` | `self-<k>.record.json` の `accept`（変更なしなら `summary.verdict` が `no_changes`）を読む。作業 worktree の HEAD から `accept.commit`（変更なしなら `revision`）を辿れれば（HEAD がその commit と同じか、その上に外部の commit がある）、完了の行から続ける。先端の外部の commit は次の照合（`isolate --implement-session`）で隔離する |
          | `plan.json` を読めない・`base` が無い・連鎖の記録が食い違う | 「採用した SHA との照合と隔離」の失敗の表の `--implement-session` の行で直し、`self-start` または同じ `--run-dir` の `record-self` をやり直す |
          | `request.revision must match start.json and the adopted revision`・`request.branch must match start.json and plan.json`・`request.repository must match plan.json` | `import.json` があれば取り込み済みで未記録の commit がありうるので、`isolate` を実行しない。依頼の `repository` を今の `plan.json` の `worktree` に作り直し、同じ `--run-dir` でやり直す。`import.json` が無ければ `isolate --implement-session` で観測し直し、`adopted`・`worktree` で依頼を作り直す。採用した SHA が `start.json` の `revision` から進んでいれば、新しい `self-start` からやり直す。前の commit は専用の worktree に残す |
          | `--run-dir` が `self-<k>` でない、`start.json` を読めない、または `the dedicated worktree is missing before import` | 新しい `self-start` からやり直す |

@@ -2523,19 +2523,23 @@ def _git_root(repository: Path, *, accepted: AcceptResult | None, session: Path)
             registered = {os.path.realpath(path) for path in _registered_heads(candidate)}
         except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
             continue
-        # 候補に登録され、共通ディレクトリも一致する試行で裏付ける。壊れた試行は照合の根拠にしない。
-        has_registered_attempt = False
+        # 本体と登録がそろう試行だけを共通ディレクトリで照合する。
+        has_registered_worktree = False
         for work in worktrees:
             with contextlib.suppress(OSError, ValueError):
-                if os.path.realpath(work) in registered:
-                    has_registered_attempt = True
+                if os.path.realpath(work) in registered and work.exists(follow_symlinks=False):
+                    has_registered_worktree = True
                     if _worktree_matches_repository(work, common_dir):
                         return candidate
-        if not has_registered_attempt:
-            # 試行を回収した後のやり直しでは、この run の試行の保全 ref で裏付ける。
+        if not has_registered_worktree:
+            # ほかの試行の登録だけが残っていても、回収済みの試行の保全 ref で裏付ける。
             for work, ref in attempt_refs:
                 with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-                    if not work.exists(follow_symlinks=False) and _ref_commit(candidate, ref) is not None:
+                    if (
+                        not work.exists(follow_symlinks=False)
+                        and os.path.realpath(work) not in registered
+                        and _ref_commit(candidate, ref) is not None
+                    ):
                         return candidate
     return repository
 
