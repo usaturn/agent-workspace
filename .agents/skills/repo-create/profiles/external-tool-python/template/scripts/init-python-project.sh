@@ -24,9 +24,10 @@ uv lock --quiet
 UV_PROJECT_ENVIRONMENT="$probe/.venv" uv sync --quiet --locked --no-install-project
 
 # 生成中のソースや利用者の Python 設定を名前の判定に含めない。
-lock="$PWD/uv.lock"
+root="$PWD"
+lock="$root/uv.lock"
 names="$(
-    cd -- "$probe" && .venv/bin/python -I - "$lock" "$probe_dist" "$dist" "$module" <<'PY'
+    cd -- "$probe" && .venv/bin/python -I - "$root" "$lock" "$probe_dist" "$dist" "$module" <<'PY'
 import importlib.util
 import keyword
 import re
@@ -34,7 +35,9 @@ import sys
 import tomllib
 from pathlib import Path
 
-lock, probe_dist, dist, module = sys.argv[1:]
+root, lock, probe_dist, dist, module = sys.argv[1:]
+# 雛形自身の最上位のディレクトリ（tests/ など）は pytest が名前空間パッケージとして読むことがある。
+top_dirs = {path.name for path in Path(root).iterdir() if path.is_dir()}
 with Path(lock).open("rb") as file:
     dependencies = {pkg["name"] for pkg in tomllib.load(file)["package"]} - {probe_dist}
 
@@ -45,6 +48,7 @@ while (
     keyword.iskeyword(module)
     or keyword.issoftkeyword(module)
     or module in {"sitecustomize", "usercustomize"}
+    or module in top_dirs
     or importlib.util.find_spec(module) is not None
 ):
     module += "_tool"
