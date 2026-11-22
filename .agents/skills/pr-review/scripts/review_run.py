@@ -754,7 +754,8 @@ def _complete_draft_contents(
         raise workspace.DraftRejected(problems)
 
     document = {**cast(dict[str, Any], value), "timing": timing}
-    for key, expected in context["immutable"].items():
+    immutable = cast(Mapping[str, Any], context["immutable"])
+    for key, expected in immutable.items():
         actual = document.get(key)
         if actual != expected:
             problems.append(
@@ -775,7 +776,9 @@ def _complete_draft_contents(
                 "message": "review coverage is missing; an unreviewed scaffold is not zero findings",
             }
         )
-    problems.extend(workspace.findings_draft_problems(document, markdown, state, state["model_name"]))
+    # 固定項目に誤りがあっても、prepare が指定した形式で編集可能な欄を検査する。
+    validation_document = {**document, **immutable}
+    problems.extend(workspace.findings_draft_problems(validation_document, markdown, state, state["model_name"]))
     if problems:
         raise workspace.DraftRejected(problems)
     assert markdown is not None  # 読めなければ上の problems に入っている。

@@ -368,7 +368,7 @@ def snapshot_existing_review(
     try:
         source_fd = os.open(destination, flags)
     except OSError as error:
-        raise WorkspaceError("existing review changed while snapshotting") from error
+        raise TargetChanged("existing review changed while snapshotting", check="target.destination") from error
 
     previous = backup_dir / "previous-review.md"
     handle, temporary = tempfile.mkstemp(prefix=".previous-review.md.", dir=backup_dir)
@@ -384,7 +384,7 @@ def snapshot_existing_review(
             os.fsync(output.fileno())
         after = destination_fingerprint(destination)
         if after != before or digest.hexdigest() != before.get("sha256"):
-            raise WorkspaceError("existing review changed while snapshotting")
+            raise TargetChanged("existing review changed while snapshotting", check="target.destination")
         os.replace(temporary, previous)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
@@ -655,9 +655,15 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
                 review_target.fetch_pull_head(source, number, pr_head)
             add_detached_worktree(source, worktree, commit)
             if snapshot(source) != before:
-                raise WorkspaceError("creating the review worktree changed the target checkout")
-        if current_pr_head(repository, number) != pr_head:
-            raise WorkspaceError("PR head changed after fetch; resolve again without saving")
+                raise TargetChanged(
+                    "creating the review worktree changed the target checkout", check="target.source_checkout"
+                )
+        try:
+            head = current_pr_head(repository, number)
+        except WorkspaceError as error:
+            raise TransientFailure(str(error), check="transient.pr_head_api") from error
+        if head != pr_head:
+            raise TargetChanged("PR head changed after fetch; resolve again without saving", check="target.pr_head")
         require_created_worktree(worktree, commit)
         state_file = session_dir / "session.json"
         with review_save_lock(parent):
@@ -691,6 +697,8 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
         # 一時 clone でも、明示した commit の照合の失敗を呼び方の誤りとして返す。
         if review_commit is not None and isinstance(error, InvocationError):
             raise InvocationError(message, check=error.check) from error
+        if isinstance(error, (TargetChanged, TransientFailure)):
+            raise type(error)(message, check=error.check) from error
         raise WorkspaceError(message) from error
     return session_output(state, findings_draft, state_file)
 
