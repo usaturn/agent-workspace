@@ -17,6 +17,7 @@ import pytest
 from tools.test_support.repos import WORKSPACE_REPO, Workspace, create_workspace
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "followup.py"
+PR_FORMAT_SCRIPT = SCRIPT.parents[3] / "scripts" / "pr_format.py"
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +132,9 @@ def gh_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[s
         "elif args[:2] == ['issue', 'close']:\n"
         "    if '--repo' not in args:\n"
         "        sys.exit(64)\n"
+        "    fixture['issue'].update(state='CLOSED', stateReason='COMPLETED')\n"
+        "    with open(os.environ['GH_FIXTURE'], 'w', encoding='utf-8') as fh:\n"
+        "        json.dump(fixture, fh)\n"
         "    print('')\n"
         "else:\n"
         "    sys.exit(64)\n",
@@ -419,6 +423,228 @@ def _base_finish_request(repo: RepoFixture, *, close: bool, verified: bool = Tru
         "next": None,
         "close": close,
     }
+
+
+def _closing_issue(number: int) -> dict[str, Any]:
+    return {"number": number, "url": f"https://github.com/{WORKSPACE_REPO}/issues/{number}"}
+
+
+def _render_pr_body(tmp_path: Path, *, title: str, refs_target: bool) -> str:
+    issues = [{"repository": WORKSPACE_REPO, "number": 41, "relation": "closes"}]
+    if refs_target:
+        issues.append({"repository": WORKSPACE_REPO, "number": 42, "relation": "refs"})
+    data = {
+        "repository": WORKSPACE_REPO,
+        "title": title,
+        "summary": "作業用 worktree を追加する。",
+        "issues": issues,
+        "checks": [
+            {
+                "id": "studio",
+                "kind": "acceptance",
+                "issues": [{"repository": WORKSPACE_REPO, "number": 41}],
+                "target": "既存の作業環境と併用できる",
+                "status": "not_run",
+                "result": None,
+                "evidence": None,
+                "head": None,
+                "head_unknown_reason": None,
+                "reason": "環境未準備" if refs_target else "#42 未完了",
+                "next_step": "準備後に確認する",
+            }
+        ],
+        "remaining": []
+        if refs_target
+        else [
+            {
+                "description": f"残件は {WORKSPACE_REPO}#42 (https://github.com/{WORKSPACE_REPO}/issues/42)",
+                "reason": None,
+                "next_step": None,
+                "evidence": None,
+                "head": None,
+                "tracking": None,
+            }
+        ],
+        "details": "既存の作業環境はそのまま残す。",
+        "current_head": None,
+    }
+    input_path, output_path = tmp_path / "pr-input.json", tmp_path / "pr-body.md"
+    input_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    subprocess.run(
+        [sys.executable, str(PR_FORMAT_SCRIPT), "render", "--input", str(input_path), "--output", str(output_path)],
+        check=True,
+    )
+    return output_path.read_text(encoding="utf-8")
+
+
+def test_mention_only_open_pr_stops_no_stage_even_from_a_legacy_state(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    title = "Studio worktree setup (see also #42)"
+    pr = _make_pr(
+        13,
+        state="OPEN",
+        head_ref="feat/issue-41-studio-worktree",
+        head_oid="1" * 40,
+        commits=["1" * 40],
+        title=title,
+        body=_render_pr_body(tmp_path, title=title, refs_target=False),
+        closing_issues=[_closing_issue(41)],
+    )
+    gh_stub(
+        {
+            "issue": _make_issue(),
+            "prs": [pr],
+            "timeline": [
+                {
+                    "event": "cross-referenced",
+                    "source": {
+                        "type": "issue",
+                        "issue": {
+                            "number": pr["number"],
+                            "repository": {"full_name": WORKSPACE_REPO},
+                            "pull_request": {"html_url": pr["url"]},
+                        },
+                    },
+                }
+            ],
+        }
+    )
+
+    state = _run_survey(repo, "#42")
+    assert state.route == "initial"
+    assert state.open_prs == []
+    assert state.mentioned_prs == [13]
+
+    legacy_state = json.loads(repo.state_path.read_text(encoding="utf-8"))
+    legacy_state["route"] = "open_pr"
+    legacy_state["open_prs"] = [
+        {
+            "number": pr["number"],
+            "title": pr["title"],
+            "url": pr["url"],
+            "head_ref_name": pr["headRefName"],
+            "head_ref_oid": pr["headRefOid"],
+            "is_cross_repository": pr["isCrossRepository"],
+            "matched_by": ["mention"],
+        }
+    ]
+    repo.state_path.write_text(json.dumps(legacy_state), encoding="utf-8")
+    assert _run_recheck(repo).verdict == "ok"
+    resumed = _run_cli(
+        repo,
+        "survey",
+        "--state",
+        str(tmp_path / "resumed-state.json"),
+        "--resume-state",
+        str(repo.state_path),
+        "--registry",
+        str(repo.registry),
+        "--",
+        "#42",
+    )
+    assert resumed.returncode == 0, resumed.stderr
+    resumed_state = _parse_ns(resumed.stdout)
+    assert resumed_state.route == "initial"
+    assert resumed_state.open_prs == []
+
+    result = _run_finish(repo, _base_finish_request(repo, close=True))
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["status"] == "posted" and out["closed"] is True
+
+
+def test_explicit_refs_and_closing_are_detected_but_contextual_refs_are_not(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    contextual_bodies = [
+        "```\nRefs #42\n```",
+        "> Refs #42",
+        "<!--\nRefs #42\n-->",
+        "- Refs #42",
+        "- 記法の例:\n\n  Refs #42",
+        "説明文\nRefs #42",
+        "Refs #42\nは記法の例です。",
+        "Refs #42 (docs)",
+        "Refs other/repo#42",
+        "Refs #420",
+    ]
+    title = "Studio worktree setup"
+    candidates = [
+        (21, "feat/issue-41-x", _render_pr_body(tmp_path, title=title, refs_target=True), 41),
+        (22, "feat/issue-41-y", "## 関連 Issue\r\nCloses #41\r\nRefs #42\r\n", 41),
+        (24, "chore/upper", f"Refs {WORKSPACE_REPO.upper()}#42", None),
+        (25, "chore/closing", "Closes #42", 42),
+        (26, "fix/issue-420-x", "", None),
+        *((number, f"chore/example-{number}", body, None) for number, body in enumerate(contextual_bodies, 30)),
+    ]
+    gh_stub(
+        {
+            "issue": _make_issue(),
+            "prs": [
+                _make_pr(
+                    number,
+                    state="OPEN",
+                    head_ref=head,
+                    head_oid="1" * 40,
+                    commits=["1" * 40],
+                    title=title,
+                    body=body,
+                    closing_issues=[_closing_issue(closing)] if closing is not None else None,
+                )
+                for number, head, body, closing in candidates
+            ],
+        }
+    )
+
+    state = _run_survey(repo, "#42")
+    assert state.route == "open_pr"
+    assert {pr.number: pr.matched_by for pr in state.open_prs} == {
+        21: ["refs"],
+        22: ["refs"],
+        24: ["refs"],
+        25: ["closing"],
+    }
+
+
+def test_recheck_counts_a_fork_with_the_own_branch_name_but_not_the_own_pr(
+    repo: RepoFixture,
+    gh_stub: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    gh_stub({"issue": _make_issue()})
+    _run_survey(repo, "#42")
+    branch = "fix/issue-42-followup"
+    own_sha = _commit_on_new_branch(repo.root, branch, "followup.txt", "followup\n", "followup change")
+    own_worktree = tmp_path / "agent-own"
+    _git(repo.root, "worktree", "add", "-q", str(own_worktree), branch)
+    reg = _run_cli(repo, "register", "--state", str(repo.state_path), "--worktree", str(own_worktree))
+    assert reg.returncode == 0, reg.stderr
+    gh_stub(
+        {
+            "issue": _make_issue(),
+            "prs": [
+                _make_pr(
+                    number,
+                    state="OPEN",
+                    head_ref=branch,
+                    head_oid=own_sha,
+                    commits=[own_sha],
+                    is_cross_repository=is_fork,
+                )
+                for number, is_fork in [(12, False), (15, True)]
+            ],
+        }
+    )
+
+    out = _run_recheck(repo)
+    assert out.verdict == "open_pr"
+    assert {pr.number for pr in out.open_prs} == {12, 15}
+    assert len(out.reasons) == 1 and "#15" in out.reasons[0]
 
 
 def test_close_is_refused_when_an_acceptance_criterion_is_unverified(

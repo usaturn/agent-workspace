@@ -13,7 +13,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -180,6 +180,10 @@ class PullRequest(_StrictModel):
     sources: list[Literal["linked", "branch", "user"]]
 
 
+# mention は旧 STATE の読み込み専用。新しい収集結果には書かない。
+OpenPrReason = Literal["closing", "branch", "refs", "linked", "user", "mention"]
+
+
 class OpenPullRequest(_StrictModel):
     number: int = Field(gt=0)
     title: str
@@ -187,7 +191,7 @@ class OpenPullRequest(_StrictModel):
     head_ref_name: str
     head_ref_oid: str
     is_cross_repository: bool
-    matched_by: list[Literal["closing", "branch", "mention", "linked", "user"]]
+    matched_by: list[OpenPrReason]
 
 
 class Resource(_StrictModel):
@@ -728,6 +732,119 @@ def _fetch_mentioned_prs(repo: str, number: int, related_numbers: set[int]) -> l
     return mentioned
 
 
+_QUOTE_PREFIX = re.compile(r"^ {0,3}> ?")
+_LIST_PREFIX = re.compile(r"^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])(?P<padding> {1,4}(?=[^ ])| |$)")
+_FENCE_OPEN = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,}) *$")
+_COMMENT_MARKER = re.compile(r"<!--|-->")
+_PARAGRAPH_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|(?:=+|-+) *$)")
+_RELATION_LINE = re.compile(
+    r"^ {0,3}(?P<keyword>refs|clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed)):?[ \t]+(?P<refs>.+)$",
+    re.ASCII | re.IGNORECASE,
+)
+_REF_SEP = re.compile(r"[ \t]*,[ \t]*|[ \t]+")
+_REF_REPO = r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+"
+_ISSUE_REF = re.compile(
+    rf"(?:https://github\.com/(?P<url_repo>{_REF_REPO})/issues/|(?P<short_repo>{_REF_REPO})?#)"
+    r"(?P<number>[1-9][0-9]*)(?![0-9])"
+)
+
+
+def _continue_ref_containers(line: str, containers: Sequence[int | None]) -> tuple[str, int]:
+    """既存の引用・リストのうち、この行でも明示的に続いている深さを返す。"""
+    for depth, indent in enumerate(containers):
+        if indent is None and (quote := _QUOTE_PREFIX.match(line)):
+            line = line[quote.end() :]
+        elif indent is not None and (not line.strip(" ") or line.startswith(" " * indent)):
+            line = line[indent:]
+        else:
+            return line, depth
+    return line, len(containers)
+
+
+def _top_level_ref_lines(body: str) -> Iterator[str | None]:
+    """最上位の段落の行を元のテキストで返す。段落の区切りは None。"""
+    # None は引用、整数は親コンテナからリスト内容までの字下げ幅。
+    containers: list[int | None] = []
+    lazy = False
+    fence: str | None = None
+    in_comment = False
+    for raw in body.split("\n"):
+        line = raw.removesuffix("\r")
+        rest, depth = _continue_ref_containers(line.expandtabs(4), containers)
+        if depth < len(containers):
+            fence = None  # コンテナを抜けると、その中のフェンスも終わる。
+        if fence is not None:
+            if (close := _FENCE_CLOSE.match(rest)) and close["marker"].startswith(fence):
+                fence = None
+            yield None
+            continue
+
+        opened: list[int | None] = []
+        if not in_comment:
+            while True:
+                if quote := _QUOTE_PREFIX.match(rest):
+                    opened.append(None)
+                    rest = rest[quote.end() :]
+                elif item := _LIST_PREFIX.match(rest):
+                    content = rest[item.end() :]
+                    opened.append(item.end() if content.strip(" ") else item.start("padding") + 1)
+                    rest = content
+                else:
+                    break
+            # issue_format.scan_lines と同じ記号・長さ・字下げの条件。backtick の info に backtick は不可。
+            if (start := _FENCE_OPEN.match(rest)) and not (start["marker"][0] == "`" and "`" in start["info"]):
+                fence = start["marker"]
+
+        # 先に始まった囲みを優先。フェンスの info や中身はコメントとして読まない。
+        comment_line = in_comment
+        block_break = (
+            fence is not None
+            or in_comment
+            or not rest.strip(" ")
+            or _PARAGRAPH_BREAK.match(rest) is not None
+            or rest.lstrip(" ").startswith("<!--")
+        )
+        if fence is None:
+            for marker in _COMMENT_MARKER.finditer(rest):
+                comment_line = True
+                in_comment = marker[0] == "<!--"
+        if depth < len(containers) and lazy and not opened and not block_break:
+            # 接頭辞がなくても、空行や新しいブロックのない段落は同じコンテナ内。
+            yield None
+            continue
+        containers[depth:] = opened
+        lazy = bool(containers) and not block_break
+        # 行中のコメントはコンテナ内の段落を中断しないが、最上位の宣言からは除く。
+        yield None if containers or block_break or comment_line else line
+
+
+def _declares_issue_ref(body: str | None, repo: str, number: int) -> bool:
+    target_repo, target_number = repo.casefold(), str(number)
+    only_relations = True
+    found = False
+    for line in _top_level_ref_lines(body or ""):
+        if line is None:
+            if only_relations and found:
+                return True
+            only_relations, found = True, False
+        elif only_relations:
+            relation = _RELATION_LINE.fullmatch(line.rstrip(" \t"))
+            if relation is None:
+                only_relations = False
+                continue
+            is_refs = relation["keyword"].casefold() == "refs"
+            for token in _REF_SEP.split(relation["refs"]):
+                ref = _ISSUE_REF.fullmatch(token)
+                if ref is None:
+                    only_relations = False
+                    break
+                ref_repo = ref["url_repo"] or ref["short_repo"] or repo
+                if is_refs and ref_repo.casefold() == target_repo and ref["number"] == target_number:
+                    found = True
+    return only_relations and found
+
+
 def _fetch_open_prs(repo: str, number: int, issue_re: re.Pattern[str]) -> list[OpenPullRequest]:
     items = _validate_gh_list(
         _OPEN_PR_LIST_ADAPTER,
@@ -748,22 +865,17 @@ def _fetch_open_prs(repo: str, number: int, issue_re: re.Pattern[str]) -> list[O
     if len(items) >= PR_LIST_LIMIT:
         raise FollowupError(f"open PR の件数が上限 ({PR_LIST_LIMIT}) に達したため全件取得できません")
 
-    issue_url_re = re.compile(rf"https://github\.com/{re.escape(repo)}/issues/{number}(?![0-9])", re.IGNORECASE)
-    same_repo_ref_re = re.compile(rf"(?<![A-Za-z0-9._/-]){re.escape(repo)}#{number}(?![0-9])", re.IGNORECASE)
-    bare_ref_re = re.compile(rf"(?<![A-Za-z0-9._/-])#{number}(?![0-9])")
-
     matched: list[OpenPullRequest] = []
     for item in items:
-        reasons: list[Literal["closing", "branch", "mention", "linked", "user"]] = []
+        reasons: list[OpenPrReason] = []
         if any(
             ref.number == number and _ref_matches_repo(ref, repo) for ref in (item.closing_issues_references or ())
         ):
             reasons.append("closing")
         if issue_re.search(item.head_ref_name):
             reasons.append("branch")
-        text = f"{item.title}\n{item.body or ''}"
-        if issue_url_re.search(text) or same_repo_ref_re.search(text) or bare_ref_re.search(text):
-            reasons.append("mention")
+        if _declares_issue_ref(item.body, repo, number):
+            reasons.append("refs")
 
         if reasons:
             matched.append(
@@ -873,7 +985,7 @@ def _merge_open_prs(
             continue
         existing = by_number.get(pr.number)
         if existing is None:
-            matched_by: list[Literal["closing", "branch", "mention", "linked", "user"]] = [*pr.sources]
+            matched_by: list[OpenPrReason] = [*pr.sources]
             by_number[pr.number] = OpenPullRequest(
                 number=pr.number,
                 title=pr.title,
