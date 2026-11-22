@@ -521,11 +521,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = operation(args.pr, args.repo, args.model_name, read_body(args.body_file), record=record)
     except CommentError as error:
         print(str(error), file=sys.stderr)
-        if args.reconcile_only and error.kind == "post_unknown":
-            if error.cause == "not_found":
-                return 65
-            if error.cause == "read_failed":
-                return 66
+        if args.reconcile_only:
+            if error.kind == "post_unknown":
+                if error.cause == "not_found":
+                    return 65
+                if error.cause == "read_failed":
+                    return 66
+        elif error.kind in ("post_unknown", "patch_unknown"):
+            print(f"kind: {error.kind}", file=sys.stderr)
+            if error.cause is not None:
+                print(f"cause: {error.cause}", file=sys.stderr)
+            return 67 if error.kind == "post_unknown" else 68
         return 64
     json.dump(result, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")

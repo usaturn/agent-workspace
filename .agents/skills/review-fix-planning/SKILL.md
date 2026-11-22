@@ -183,9 +183,11 @@ uv run --no-project python "$HELPER" --pr "$PR_NUMBER" --repo "$PR_REPO" --model
 EOF
 ```
 
-helperは記録/全コメント/対象PR/open/head/自身のサイクルを照合する。拒否後にrecords無し・手書きgh投稿へ切り替えない。`--edit-last`、別agent/別サイクルの上書き、同サイクルの重複は禁止。記録・本文の不備や投稿前の読み取りの失敗は `references/round-records.md` 6章の原因別の手順に従う。単体 CLI の終了コード 64 だけで未投稿と判断しない。`finalize.py` 経由なら `rejection` の `kind`・`cause` を確認し、単体 CLI でどの操作が失敗したか確認できなければ書き込まずに止まる。
+helperは記録/全コメント/対象PR/open/head/自身のサイクルを照合する。拒否後にrecords無し・手書きgh投稿へ切り替えない。`--edit-last`、別agent/別サイクルの上書き、同サイクルの重複は禁止。通常の単体 CLI の終了コード 64 は書き込み前の拒否を示す。標準エラー出力で原因を確かめ、`references/round-records.md` 6 章の原因別の手順に従う。67 は `post_unknown`、68 は `patch_unknown` を示す。`finalize.py` 経由では `rejection.kind`・`rejection.cause` を確認する。
 
-`post_unknown` の `cause: duplicate` はコメント ID を示して止まる。記録付きの `not_found`・`read_failed` は元の記録・本文を保存し、helper の初回照合から 60 秒以上おいて、同じ引数と本文で `--reconcile-only` を実行する。読み直しは 2 回まで。0 なら `reconciled: true` の結果を投稿済みとして扱う。65（`not_found`）が 2 回続いた場合だけ同じ入力で通常の投稿を 1 回やり直せる。66（`read_failed`）は残りの回数で読み取りだけをやり直し、未確認のまま上限に達したら本文・結果を保全して止まる。64（重複などの拒否）は診断と分かったコメント ID を報告して止まる。記録無しの `post_unknown` は再投稿せず、進捗コメントを次の更新の機会まで保留して報告する。`patch_unknown` は helper の照合後も更新の成否が分からないため、再実行や POST への切り替えをせず、コメント ID と観測を保全して止まる（条件 3）。
+`post_unknown`（終了コード 67）では、単体 CLI の標準エラー出力にある `cause` を確認する。`duplicate` ならコメント ID を示して止まる。記録付きの `not_found`・`read_failed` は元の記録・本文を保存し、helper の初回照合から 60 秒以上おいて、同じ引数と本文で `--reconcile-only` を実行する。読み直しは 2 回まで。0 なら `reconciled: true` の結果を投稿済みとして扱う。65（`not_found`）が 2 回続いた場合だけ同じ入力で通常の投稿を 1 回やり直せる。66（`read_failed`）は残りの回数で読み取りだけをやり直し、未確認のまま上限に達したら本文・結果を保全して止まる。照合時の 64（重複などの拒否）は診断と確認できたコメント ID を報告して止まる。記録無しの `post_unknown` は再投稿せず、進捗コメントを次の更新の機会まで保留して報告する。
+
+`patch_unknown`（終了コード 68）は helper の照合後も更新の成否が分からないため、新たに書き込まず、確認できたコメント ID と照合の結果を保全して止まる（条件 3）。
 
 planning.jsonへ判定/実装/自己レビュー/修正確認/待機の実時間、活動担当、fix-checkファイルと件数、コメントID、最終結果を残す。call枠の件数と実作業時間は別物。helper終了後に残すSpecにはURL/担当/回数を写す。
 
