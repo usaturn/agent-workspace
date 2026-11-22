@@ -515,38 +515,89 @@ def _await_ready(
             recovery.note(f"wait:{waiting_for}", "wait", resolved=ready)
 
 
+def _reconcile_record(check: Callable[[], int | None], *, missing: Stop, recovery: _Recovery) -> int:
+    """記録が一覧に無い場合だけ、間をおいて読み直す。"""
+    found = check()
+    if found is not None:
+        return found
+    try:
+        for delay in (5, 10):
+            recovery.sleep(delay)
+            found = check()
+            if found is not None:
+                return found
+        raise missing
+    finally:
+        recovery.note("reconcile:record", "reconcile", resolved=found is not None)
+
+
 def _check_posted_record(
-    checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]], comment_id: int, *, after_merge: bool = False
+    checked: Mapping[str, Any],
+    read_comments: Callable[[], Sequence[Mapping[str, Any]]],
+    comment_id: int,
+    *,
+    recovery: _Recovery,
+    after_merge: bool = False,
 ) -> None:
     message = "external: PR上の記録を投稿時の内容と照合できない"
-    try:
-        current = _find_round_target(checked, comments)
-        # 一覧が未反映なら過去のサイクルも欠けうる。別 ID の記録や同じ ID の変更とは区別する。
-        missing = after_merge and current is None and not any(comment["id"] == comment_id for comment in comments)
-        if not missing:
+
+    def check() -> int | None:
+        comments = read_comments()
+        try:
+            current = _find_round_target(checked, comments)
+            # 一覧が未反映なら過去のサイクルも欠けうる。別 ID の記録や同じ ID の変更とは区別する。
+            if current is None and not any(comment["id"] == comment_id for comment in comments):
+                return None
             _check_round_history(checked, comments, current)
-    except Stop as error:
-        raise Stop(
+        except Stop as error:
+            raise Stop(
+                message,
+                ops=("record_changed",),
+                blocked_by="record_changed",
+                detail=f"comment {comment_id}: {error}",
+                errors=error.errors,
+            ) from None
+        changed: str | None = None
+        if current != comment_id:
+            changed = f"comment ID: expected {comment_id}, found {current}"
+        elif posted_record(comments, current) != checked:
+            changed = f"comment {current}: 記録の内容が一致しない"
+        if changed is not None:
+            raise Stop(message, ops=("record_changed",), blocked_by="record_changed", detail=changed)
+        return comment_id
+
+    _reconcile_record(
+        check,
+        missing=Stop(
             message,
-            ops=("record_changed",),
-            blocked_by="record_changed",
-            detail=f"comment {comment_id}: {error}",
-            errors=error.errors,
-        ) from None
-    if missing:
-        raise Stop(
-            message,
-            ops=("record_unconfirmed",),
+            ops=("record_unconfirmed" if after_merge else "read_failed",),
             blocked_by="record_unconfirmed",
             detail=f"comment {comment_id}: 一覧で確認できない",
-        )
-    changed: str | None = None
-    if current != comment_id:
-        changed = f"comment ID: expected {comment_id}, found {current}"
-    elif posted_record(comments, current) != checked:
-        changed = f"comment {current}: 記録の内容が一致しない"
-    if changed is not None:
-        raise Stop(message, ops=("record_changed",), blocked_by="record_changed", detail=changed)
+        ),
+        recovery=recovery,
+    )
+
+
+def _check_merged_record(
+    checked: Mapping[str, Any], read_comments: Callable[[], Sequence[Mapping[str, Any]]], *, recovery: _Recovery
+) -> int:
+    # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
+    mismatch = Stop(
+        "external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた",
+        ops=("merged_record_mismatch",),
+    )
+
+    def check() -> int | None:
+        comments = read_comments()
+        existing = _find_round_target(checked, comments)
+        if existing is None:
+            return None
+        _check_round_history(checked, comments, existing)
+        if posted_record(comments, existing) != checked:
+            raise mismatch
+        return existing
+
+    return _reconcile_record(check, missing=mismatch, recovery=recovery)
 
 
 def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
@@ -886,18 +937,12 @@ def _finalize(
         view = _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
         merged = view["state"] == "MERGED"
         closing_issues(view, repo)
-        comments = list_at("round history")
-        existing = round_target(checked, comments)
         posted_comment_id: int | None = None
         if merged:
-            # マージ後は投稿helperが拒否し、記録を足せない。PR上の記録と食い違う結果を返さない。
-            if posted_record(comments, existing) != checked:
-                raise Stop(
-                    "external: PR上の記録が渡したno_fix_needed記録と一致しない（無いを含む）ままマージされた",
-                    ops=("merged_record_mismatch",),
-                )
+            existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
             result["comment"] = {"comment_id": existing}
         else:
+            round_target(checked, list_at("round history"))
             step = "status posting"
             try:
                 comment = poster.upsert(pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked)
@@ -916,13 +961,15 @@ def _finalize(
                 ) from None
             result["comment"] = comment
             posted_comment_id = cast(int, comment["comment_id"])
+            _check_posted_record(
+                checked, lambda: list_at("posted round history"), posted_comment_id, recovery=recovery
+            )
+            # 記録の読み直しで時間が経っても、マージ要求の直前に最新の PR を検査する。
             view = _await_ready(
                 view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
             )
             merged = view["state"] == "MERGED"
             if not merged:
-                # マージの直前の検査は、照合や待機の有無によらず常にやり直す。
-                _check_posted_record(checked, list_at("posted round history"), posted_comment_id)
                 step = "pre-merge closing issues"
                 closing_issues(view, repo)
                 step = "merge"
@@ -936,16 +983,21 @@ def _finalize(
         result["merged"] = True
         if posted_comment_id is not None:
             step = "post-merge round history"
-            try:
-                comments = poster.list_comments(repo, pr, active)
-            except (poster.CommentError, OSError, ValueError) as error:
-                raise Stop(
-                    "external: マージ後のコメント一覧を取得できない",
-                    ops=("record_unconfirmed",),
-                    blocked_by="record_unconfirmed",
-                    detail=str(error),
-                ) from None
-            _check_posted_record(checked, comments, posted_comment_id, after_merge=True)
+
+            def read_post_merge_comments() -> list[dict[str, Any]]:
+                try:
+                    return cast(list[dict[str, Any]], poster.list_comments(repo, pr, active))
+                except (poster.CommentError, OSError, ValueError) as error:
+                    raise Stop(
+                        "external: マージ後のコメント一覧を取得できない",
+                        ops=("record_unconfirmed",),
+                        blocked_by="record_unconfirmed",
+                        detail=str(error),
+                    ) from None
+
+            _check_posted_record(
+                checked, read_post_merge_comments, posted_comment_id, recovery=recovery, after_merge=True
+            )
         step = "post-merge closing issues"
         for number in closing_issues(view, repo):
             issue = call(f"Issue #{number} state", lambda number=number: view_issue(active, repo, number))

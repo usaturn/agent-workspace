@@ -350,7 +350,7 @@ def test_merged_without_this_no_fix_record_is_stopped_but_merged(posted: str) ->
         other = record()
         other["recorded_at"] = "2026-10-08T05:59:00Z"
         gh.comments = [status_comment(other)]
-    result = mod.finalize(record(), "状況", checks(), runner=gh)
+    result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
     assert result["outcome"] == "stopped" and result["merged"] is True and result["issues"] == []
     assert result["stop_reason"].startswith("external:") and "wait_for" not in result
     assert gh.writes() == []
