@@ -49,7 +49,7 @@
 
 ## 追加の箇所
 
-追加行も同じ実装後の版の位置を示す。変更前の経路を示す場合は、その版を明記する。
+追加 1〜7 は上と同じ実装後の版、追加 8〜12 はサイクル 3 の修正後の版の位置を示す。変更前の経路を示す場合は、その版を明記する。追加 8〜12 の拒否では、まだ session state を返さない。失敗を実行記録に残し、セッションは理由欄に示した場所に残す（`review_run.py:609-644,952-977`、`pr_review_workspace.py:717-726`）。
 
 | ID | 起きた事実 | 原因 | 確定に要る証拠 | 復旧の主体と手順 | 再検証 | 続けられる条件 | 実際に終了する具体的な理由 | 変更した helper・文書 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -60,6 +60,11 @@
 | pr-review-complete-5 | 完全な SHA で明示した `--review-commit` を照合できず `invocation.review_commit`。既存 checkout と一時 clone のどちらでもこの分類を返す（`pr_review_workspace.py:582-590,617-618,645-650,689-694`） | 指定した object が source に無いか、commit でない。Task 4 の修正前は、一時 clone で照合に失敗すると例外を包み直す際に分類が失われていた | 元の依頼の SHA と `git cat-file -t` の結果。一時 clone では拒否理由に示された残存セッションも確認する | レビュアーが同じ commit を持つ正しい source を指定して prepare を呼び直す。別の SHA で代用せず、残ったセッションを手で削除しない | source のリポジトリ、commit object と依頼の SHA、現在の PR head を照合 | 正しい source と commit がそろえば prepare へ | なし | `pr_review_workspace.py:689-694`、`review_run.py:609-644,893-900` |
 | pr-review-complete-6 | 明示した `--source-root` が checkout の検査に通らず `invocation.source_root`。不正な登録 checkout 自体を明示しても同じ診断になる（`review_run.py:452-453`、`pr_review_workspace.py:295-305,524-540,543-558,611-616`） | 明示した source が PR の base repo の main checkout ではない。Task 4 の修正前は、不正な登録 checkout を明示した場合に自動解決の拒否が先に返り、明示パスの誤りとして分類されなかった | 実パスと Git の root・共通ディレクトリ、origin と PR の base repo、登録 checkout の検査結果 | レビュアーが委任内の正しい source で prepare を呼び直す。明示した source が正常でも、登録 checkout の不備は迂回しない | 明示パスと登録 checkout の検査、指定 commit の照合 | 登録 checkout の検査が通り、指定内の source で prepare できればレビューへ | なし | `review_run.py:452-453,893-900`、`pr_review_workspace.py:536-558,611-616` |
 | pr-review-complete-7 | 短縮 SHA や空文字の `--review-commit` を、PR の照会・保存名の検査・実行記録の作成より先に `invocation.review_commit` で拒否（`review_run.py:449-453,465-488`、`pr_review_workspace.py:577-579`） | 明示値が完全な SHA ではない。Task 6 のレビューで、修正前の `493a43e1` では保存名の検査が先に素の `WorkspaceError` を返し `unusable` に分類されると判明し、Task 4 の修正で検査順を直した | 実引数と依頼の完全な SHA、`rejection.errors` と `next_operations`。旧経路は `493a43e1` の `review_run.py:465` → `pr_review_workspace.py:231-233` → `review_target.py:140-141` の `TargetError` を `pr_review_workspace.py:132-144` で変換し、`review_run.py:81-90` で分類 | レビュアーが同じ対象を指す完全な SHA で prepare を呼び直す。値が不明なら推測しない | SHA の形式、source にある commit object、依頼の対象との一致を再検査 | 正しい指定で prepare が通ればレビューへ | なし | `review_run.py:449-453,893-900`、`pr_review_workspace.py:577-579,604-605` |
+| pr-review-complete-8 | prepare が fetch の時点で `target.pr_head`（既存 checkout または一時 clone、`pr_review_workspace.py:593-613,668-678`） | fetch が固定先 `refs/pr-review/<N>` に解決時と異なる PR head を取得し、照合に失敗 | 解決時の SHA と fetch 前後の ref の commit、元の fetch 診断。更新されずに残った古い ref は変化の証拠にしない（`review_target.py:662-696,722-724`） | レビュアーは拒否の JSON を返し、実行記録と残存セッションを保全。司令塔は最新の PR head を解決し、新しい依頼を出す | 新しい prepare で fetch した commit と解決時の PR head、後段の API の値を照合 | 最新の対象を固定して prepare が通ればレビューへ | なし。PR head の変化だけで run を終えない | `pr_review_workspace.py:593-613,668-678`、本表の追加 8 |
+| pr-review-complete-9 | prepare が fetch 後の API 再照会で `target.pr_head`（`pr_review_workspace.py:684-689`） | fetch 時には一致した PR head が再照会時には変わっていた | 解決時の SHA、fetch が通ったこと、再照会の SHA。API エラーや明示のレビュー対象 commit とは区別 | レビュアーは拒否の JSON を返し、残った worktree と実行記録を保全。司令塔は最新の PR head で新しい依頼を出す | 新しい prepare の解決、fetch、再照会の PR head とレビュー対象 worktree の commit を照合 | 最新の対象で prepare が通ればレビューへ | なし。再照会での不一致だけで run を終えない | `pr_review_workspace.py:684-689,719-725`、本表の追加 9 |
+| pr-review-complete-10 | prepare 中の PR head の API 再照会が失敗して `transient.pr_head_api`（`pr_review_workspace.py:684-687`） | fetch 後の API 読み取りが失敗。head が動いたかは未確定 | 再照会のエラーと認証の要否、失敗した段階と実行記録。異なる SHA を受け取った追加 9 とは別 | helper の `next_operations` は拒否の JSON をそのまま返す案内。レビュアーはその JSON を返し、実行記録と残った worktree を保全。司令塔は API の復帰を確認して最新の対象で新しい依頼を出す。`SKILL.md:48`・`noninteractive.md:108,138` の案内との食い違いは判断 `fix-check#V-1@78a4e3df8ce9` で持ち越し中 | 新しい依頼で API の読み取りが成功し、解決時と fetch 後の PR head が一致するか確認 | API が復帰し、最新の対象で prepare が通ればレビューへ | 2: API の利用に人の認証・承認が実際に必要で、許可済みの経路では解消できない場合。それ以外はなし | `pr_review_workspace.py:684-687,719-725`、`review_run.py:859-912`（案内は変更なし）、本表の追加 10 |
+| pr-review-complete-11 | prepare が既存レビューの snapshot 中に `target.destination`（`pr_review_workspace.py:357-392,691-693`） | 既存の保存先を開けなくなったか、取得前後の指紋・コピーした内容のハッシュが一致しない | 開く際のエラー、または取得前後の指紋とコピー時の SHA-256。保存直前の指紋比較（C-50a）とは別 | レビュアーは拒否の JSON を返し、保存先を上書きせず残存セッションと記録を保全。司令塔は既存成果の所有・帰属を確認し、最新の対象で新しい依頼を出す | 新しい prepare で安定した指紋と snapshot の整合を確認し、PR head も照合 | 保存先を安全に扱え、最新の対象で prepare が通ればレビューへ | 3: 既存成果の所有・変更元が確認できず、保全したまま続ける手段もない場合。それ以外はなし | `pr_review_workspace.py:369-387,719-725`、本表の追加 11 |
+| pr-review-complete-12 | prepare がレビュー用 worktree の作成後に `target.source_checkout`（`pr_review_workspace.py:308-328,674-683`） | 既存の対象 checkout の branch・HEAD・作業ツリーの状態が作成前後で変わった | 作成前後の checkout の snapshot と作成した worktree の HEAD。fetch が固定先の ref を更新しただけの場合とは区別 | レビュアーは拒否の JSON を返し、対象 checkout の変更、残った worktree、実行記録を保全。司令塔は変更の所有を確認し、安全な checkout を用意できれば最新の対象で新しい依頼を出す | 新しい prepare で worktree の作成前後の source の snapshot が一致し、レビュー対象 commit と PR head がそれぞれ正しいか確認 | 対象 checkout を変えずに最新の対象で prepare が通ればレビューへ | 3: checkout の変更の所有を確認できず、安全に隔離して取り直す方法もない場合。それ以外はなし | `pr_review_workspace.py:674-683,719-725`、本表の追加 12 |
 
 ## 行動比較・確認の結果
 
@@ -94,6 +99,7 @@
 
 - Task 4 の修正後の行番号付きのコード・文書を開き、対応表と追加の箇所を 1 行ずつ、記述した分岐・呼び出し・検査・既存テストと照合した。追加 7 の旧経路は修正前の `493a43e1` で読んだ。これはコードと記述の照合であり、各経路を実行した結果ではない。
 - 別途、README と同じ 9 列であること、引用した行番号が参照先の範囲内にあること、相対リンクと見出しのリンク先が存在することを確認した。`uv run --project tools/devenv --locked pytest -c tools/devenv/pyproject.toml --rootdir . .agents/skills/issue-to-pr -q` は 133 件成功、1 件スキップ。
+- 追加 8〜12 は、サイクル 1〜3 の修正確認の probe（サイクル 1・2 の記録 `verified/78a4e3df8ce9.fix-check.json`・`0c0fbe4727a6.fix-check.json` と、サイクル 3 の再確認）で照合した。サイクル 3 では古い ref が残ったまま fetch 自体が失敗した場合に `unusable` となることも確認した。
 
 ### 未確認
 

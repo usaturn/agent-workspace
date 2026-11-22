@@ -75,10 +75,6 @@ class TargetError(Exception):
         self.code = code
 
 
-class HeadChanged(TargetError):
-    """取得した PR head が解決時の SHA と一致しない。"""
-
-
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
 
@@ -692,7 +688,7 @@ def fetch_pull_head(checkout: Path, number: int, head_sha: str) -> str:
         raise TargetError(EXIT_CLONE, f"fetch し直しても {ref} がありません（{checkout}）")
     fetched_sha = current.stdout.strip()
     if fetched_sha != head_sha:
-        raise HeadChanged(
+        raise TargetError(
             EXIT_CLONE,
             f"PR #{number} の head が解決時の {head_sha[:12]} から {fetched_sha[:12]} に変わりました。"
             "解決からやり直してください",

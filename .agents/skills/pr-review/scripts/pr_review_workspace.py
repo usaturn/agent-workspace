@@ -130,12 +130,10 @@ def load_worktree_git() -> _WorktreeGit:
 
 @contextmanager
 def target_errors() -> Generator[ModuleType]:
-    """review_target を渡し、取得した head の変化を他の失敗と区別する。"""
+    """review_target を渡し、その TargetError を WorkspaceError にする。"""
     module = load_review_target()
     try:
         yield module
-    except module.HeadChanged as error:
-        raise TargetChanged(str(error), check="target.pr_head") from error
     except module.TargetError as error:
         raise WorkspaceError(str(error)) from error
 
@@ -592,6 +590,29 @@ def require_review_commit(source: Path, commit: str) -> None:
     raise InvocationError("review commit must identify a commit object", check="invocation.review_commit")
 
 
+def _fetched_pr_head(source: Path, number: int) -> str | None:
+    # 一時 clone が未作成なら、上位ディレクトリのリポジトリを探さない。
+    if not (source / ".git").exists():
+        return None
+    try:
+        return str(git(source, "rev-parse", "--verify", "--quiet", f"refs/pr-review/{number}^{{commit}}"))
+    except WorkspaceError:
+        return None
+
+
+@contextmanager
+def _classify_fetch_error(source: Path, number: int, pr_head: str) -> Generator[None]:
+    before = _fetched_pr_head(source, number)
+    try:
+        yield
+    except WorkspaceError as error:
+        after = _fetched_pr_head(source, number)
+        # fetch 自体が失敗して古い ref が残っただけなら、対象の変化とはみなさない。
+        if after is not None and after != before and after != pr_head:
+            raise TargetChanged(str(error), check="target.pr_head") from error
+        raise
+
+
 def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str, str | None]:
     """親のreviewsへ保存し、PR headと指定commitを別に固定する。"""
     model_name, model_source = resolve_runtime_model_name(getattr(args, "model_name", None))
@@ -646,14 +667,14 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
         )
         if checkout is None:
             source = session_dir / "repo"
-            with target_errors() as review_target:
+            with _classify_fetch_error(source, number, pr_head), target_errors() as review_target:
                 review_target.clone_repository(clone, source, checkout_branch=False)
             require_review_commit(source, commit)
             add_detached_worktree(source, worktree, commit)
         else:
             source = checkout
             before = snapshot(source)
-            with target_errors() as review_target:
+            with _classify_fetch_error(source, number, pr_head), target_errors() as review_target:
                 review_target.fetch_pull_head(source, number, pr_head)
             add_detached_worktree(source, worktree, commit)
             if snapshot(source) != before:
