@@ -36,20 +36,28 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
   <利用者が指定したオプション>
 ```
 
+`start` が成功したら、`next` に進む前に、その依頼の記録に出力の `run_id`・`run_dir`・`pr` を保存する。再開するときや、残ったロックの持ち主を照合するときは、この記録を使う。
+
+引数の書式の誤りでも、標準出力に `stage: arguments` と `rejection.cause: input` を含む JSON が出る。終了コード 2 と標準エラー出力の usage は変わらない。この場合は「守ること」の括弧書きよりも、ここで述べた出力に従う。
+
 - `--controller-model` は、review-fix-planning が状況コメントに使う `MODEL_NAME` と同じ値にする。`--controller-runtime` は `claude-code`・`devin`・`pi`・`codex`・`cursor` のどれか。
 - `--max-cycles N`: サイクルの上限（1〜10、既定 3）。
 - `--hold-action skip|fix`: 利用者が指定したときだけ渡す。新規起動で未指定なら helper が `skip` を適用する。明示した `skip`・`fix` はそのまま適用する。
 - `--assign ROLE=AGENT[,AGENT]`（複数可）: `inspect`（レビュアー、複数可）と、`implement`・`self-review`・`fix-check`（各 1 つ。review-fix-planning の `run_roles.py` に渡す）。agent は agent-runner の設定に定義された名前。
   - `inspect`・`self-review`・`fix-check` には、runtime が `codex` の担当（`codex` など）を一次担当にも fallback にも割り当てられない。codex は read-only の sandbox で起動し、helper を起動できない（理由は `tools/agent_runner/runtimes/codex.rst` の「制約・既知の限界」）。`implement` には割り当てられる。
   - `inspect`・`self-review` には、pr-review の prepare 対応外の runtime の担当も、一次担当にも fallback（`self` の後ろも含む）にも割り当てられない（#971。検査は `run_roles.py` の `reject_review_agents`）。agy は対応済みで、受け入れ・再利用には下の必須照合がある。`fix-check` はこの検査の対象外。
-  - `start` は、`run_roles.py` が設定だけで拒否する fix の割り当て（上の codex の担当のほか、一次担当が 2 つ以上、`self-review`・`fix-check` の `writes = true` など）と、完了できない `inspect` の割り当て（codex の担当、prepare 対応外の runtime）を、run を作る前に終了コード 2（`config`）で止める。`reason` を利用者に伝えて止まる。別の担当や `self` に自分で切り替えない。
+  - `start` は、`run_roles.py` が設定だけで拒否する fix の割り当て（上の codex の担当のほか、一次担当が 2 つ以上、`self-review`・`fix-check` の `writes = true` など）と、完了できない `inspect` の割り当て（codex の担当、prepare 対応外の runtime）を、run を作る前に終了コード 2（`config`）で拒否する。
 - `start` が作る新しい run は、レビュアーの skill・参照文書・helper を run の `tool_commit` に固定する（`run.json` の `pinned_review_tools: true`）。レビュアーは agent-runner が作った attempt worktree を起動 cwd とし、その版の skill・helper を使う。親 main checkout は `tools/devenv` の Python 環境と保存先にだけ使う。`start` 後に親の checkout が切り替わっても、run の `tool_commit` の版を使う。固定の印の無い旧 run は従来どおり親 checkout の skill・helper を使い、新しい司令塔でも続けられる。固定が有効な run は旧版の司令塔では厳格な記録検証で開けない。
 - `--template`: agent-runner の設定（既定は雛形 `.devcontainer/agent-runner.toml`）。
 - `--fresh-review`: 現在の HEAD のレビューの成果があっても、レビュアーを起動する。
 - `--base-merge <SHA>`: `--issue-number` と同じく、司令塔が base の取り込みの手順（[base-conflict.md](references/base-conflict.md)）で新しい run を始めるときに渡す内部の文脈である。利用者のオプションではなく、issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。`start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめ、違えば終了コード 2 で止まる。`run.json` の `base_merge` に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる。
-- `check-options`: `start` と同じオプション（`--fresh-review` を除く）と agent-runner の設定だけを、`start` と同じ関数で検査する。PR・ロック・run・GitHub・Herdr に触れず、記録を書かない。成功の出力の `options`・`assignments` は `start` が `run.json` に保存するものと同じで、`next` は null。issue-to-pr が `--merge` のとき、worktree を作る前に呼ぶ。終了コード 2 なら `reason` を利用者に伝えて止まる。
+- `check-options`: `start` と同じオプション（`--fresh-review` を除く）と agent-runner の設定だけを、`start` と同じ関数で検査する。PR・ロック・run・GitHub・Herdr に触れず、記録を書かない。成功の出力の `options`・`assignments` は `start` が `run.json` に保存するものと同じで、`next` は null。issue-to-pr が `--merge` のとき、worktree を作る前に呼ぶ。
+- `start` の `config` や `check-options` の拒否では、`rejection.errors` を読み、`--assign`・`--template` などを利用者の元の指定と照合する。司令塔の写し違いや引数の並べ方の誤りなら、元の指定どおりに直して同じ操作を 1 回やり直す。指定どおりで拒否されたら、別の担当や `self` に切り替えず、理由を利用者に伝えて止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 4）。
 - 対象は `usaturn` 配下の open な PR だけ（review-fix-planning と同じ）。
-- 終了コード 3（`lock_held`）は、別の run がこの PR を使っていることを示す。`next`（`status`）で持ち主を確かめ、利用者に報告して止まる。古く見えても消さない。
+- 終了コード 3（`lock_held`）では、`rejection.cause` を読む。ロックは古く見えても手で消さない。
+  - `lock_stale`: 終わった run のロックが残っている。`next` の `status` で持ち主を確かめ、この依頼で保存した `start` の出力と一致するときだけ「止まったとき」の手順で解放を完了させる。解放の出力が `completed_release: true` なら、利用者の元の指定どおりに `start` を 1 回やり直す。
+  - `lock_other`: 別の run がロックを持ち、終了済みとは確認できていない。`next` の `status` で確かめ、この依頼で起動した run と照合できるときだけ、その run を再開するか閉じる。それ以外は解放も上書きもせず、持ち主を報告して止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 3）。
+  - `lock_unreadable`: ロックを読めない。手で直さず、パスと理由を報告して止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 3）。
 - `warnings` に未 commit の変更があるときは、レビュアーが使う版を利用者に伝える。新しい run では commit `tool_commit` のスキル・helper を使い、未 commit の変更はレビュー用の版に含まれない。旧 run では親 checkout の作業ツリー（未 commit の変更を含む）を読む。
 - Herdr のペインの中（`HERDR_ENV=1` で `HERDR_PANE_ID` がある）で起動すると、`start` は run を始めた後で現在のペインを rename する。単独起動は従来どおり `PR#<PR番号>`。issue-to-pr が start 専用の `--issue-number N`（正整数）を渡した場合だけ、解決済み PR の `owner/repo` の `repo` 部分とその Issue 番号で `<repo>:#<Issue番号>` にする。PR 本文や現在のペイン名から Issue を推測しない。
   - start 時点の結果は出力と `run.json` の `herdr_pane` にある。ループ開始の rename を自分で重ねて呼ばない。名前を変えられなくても run は続き、理由が `warnings` に入るので利用者に伝える。
@@ -118,14 +126,33 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - `next` の `finish` を実行する。ロックを解放し、要約を返す。
 - 結果が `stopped` で [base-conflict.md](references/base-conflict.md) の手順に入る条件（停止の原因が競合で、読み直した PR が `CONFLICTING`）を満たすときは、その手順で取り込み、新しい run を `start` から始める（`--base-merge` 付き）。競合のたびに、base-conflict.md 1 節の取り込みの回数の上限まで繰り返す。上限に達した後の競合では、取り込まずに止まって利用者に戻す。
-- サイクルの途中で続けられなくなったとき（全レビュアーの失敗、計画を実行できない障害など）は、`finish --run <run_dir> --abort "<permission|environment|external>: <具体的な障害>"` で終える。
+- サイクルの途中で続けられなくなったとき（全レビュアーの失敗、計画を実行できない障害など）は、`finish --run <run_dir> --abort "<permission|environment|external>: <具体的な障害>"` で終える。理由には改行・日本語を含めてよい。分類と理由を合わせて `--abort` の 1 つの値として渡す。
+- `--abort` の有無で `finish` が拒否されたときは、`rejection.next_operations` のうち意図した終わり方に合う候補を使う。途中で止めるなら `requires_input` に従って `--abort` に具体的な理由を渡し、結果が決まった run を閉じるなら `--abort` を付けない。止めずに続ける候補は `finish` とは別に扱う。
+- 終わった run が持つロックの解放には、「止まったとき」の照合を先に行う。`finish`（`ended`）または `recover`（`abandoned`）の `completed_release: true` は、run の状態・結果を変えず、残っていた自分のロックの解放と記録の回収を完了したことを示す。サイクルをやり直す必要はない。
 - `finish` の終了コード 7（`resources`）は、runner の試行の停止を確認できない資源があることを示す。ロックは保持される（「止まったとき」）。
 
 ## 止まったとき（中断・再開・回収）
 
-- 失敗を直して続けるか止まるかの分類は `.agents/recoverable-failures.md` に従う。復旧してよい失敗は停止理由にせず、上限の中で直して続ける。
-- **再開**: `status --run <run_dir>`（PR しか分からなければ `status <PR>`）の `next` を実行する。状態は `<review_dir>/loop/` にだけあり、会話の記憶に頼らない。保存済みの `options.hold_action`（旧 run の null を含む）を維持し、新規起動の既定値で上書きしない。
-- **廃止した `--config` で始めた旧 run（終了コード 2 `config`）**: 続けられないため、`finish --abort` で終えてから `start` し直す（`status`・`finish --abort`・`recover` は使える）。
+失敗を直して続けるかは [.agents/recoverable-failures.md](../../recoverable-failures.md) に従う。復旧できる失敗は上限の中で直し、止まるときは [最終停止の条件](../../recoverable-failures.md#最終停止の条件) の番号と具体的な根拠を記録する。以下の「条件」の番号はこのリンク先を指す。
+
+- **再開**: `status --run <run_dir>`（PR しか分からなければ `status <PR>`）で状態を読む。`status <PR>` で見つけただけの run を自分のものとみなさない。この依頼で保存した `start` の出力と照合し、その run がロックを持つと確かめてから `next` に進む。計画中なら「サイクル」の手順で `cycle-end` の引数をそろえる。状態は `<review_dir>/loop/` にあり、会話の記憶に頼らない。保存済みの `options.hold_action`（旧 run の null を含む）を維持し、新規起動の既定値で上書きしない。
+- **`status` の `lingering_lock`**: `ended`・`abandoned` の run では `next` は `null`。その run のロックが残っていれば、持ち主と解放を完了させる操作、その条件が `lingering_lock` に入る。下の `lock_stale` と同じ照合を行い、一致したときだけ `lingering_lock.operation` を実行する。一致しなければ解放せず、持ち主を報告して止まる（条件 3）。終わっていない run でも、ロックを持たなければ `next` は `null` になる。`lock_owner`・`owns_lock` を確認し、その run に書き込みの操作をしない。
+
+**起動・ロック・状態遷移・終了の拒否**: 標準出力の `rejection.cause` で対応を分ける。`target` と `errors` の全件で対象と理由を確かめ、`preserved` と `history` で保全したものと試した手段を確認する。次に取れる操作は `next_operations` から `when` を満たすものを選び、`requires_input` があれば確かめた事実を渡す。`state_next` は保存した状態から見た進行先であり、拒否の原因に対する操作ではない。そのまま実行しない。
+
+- **`input`・`config`**: 利用者の元の指定と照合する。司令塔の組み立ての誤りなら指定どおりに直して同じ操作を 1 回やり直す。指定どおりの拒否なら、指定を変えず理由を利用者に伝えて止まる（条件 4）。ただし、廃止した `--config` で始めた自分の旧 run は続けられない。`next` の `finish --abort` で閉じてから、今の起動手順に従って `start` し直す（旧 run にも `status`・`finish --abort`・`recover` は使える）。
+- **`github`・`git`**: 拒否された操作が状態を書いておらず、ネットワーク・5xx・rate limit・タイムアウトなど一時的な原因だと確かめた場合だけ、[上限](../../recoverable-failures.md#上限) に従って間をおいて同じ操作を 1 回やり直す。認証・権限の拒否は迂回せず、人の操作が必要なら止まる（条件 2）。
+- **`order`**: 正しい順序に戻る `next` があれば実行する。`next` が `null` で、`next_operations` に計画を進める候補があれば、計画中であることを確かめてから review-fix-planning の計画を最後まで進め、判断の記録を投稿する。「サイクル」の手順に沿って必要な `--role-run`・`--finalize-result`・`--round-dir`・`--record-file` をそろえてから `cycle-end` を実行する。その際は、`status --run <run_dir>` の `next`（拒否の出力の `state_next` と同じ `cycle-end --run <run_dir>`）に「サイクル」の手順 4 で必要な引数を足して実行する。`finish` の `--abort` の要否は「終わり方」に従う。`reconcile` が照合対象外の run を拒否したときは `status --run` で状態を読むだけにする。
+- **`not_owner`（ロックが無い）**: `status --run` で状態を確かめる。run が `ended`・`abandoned` でロックが無ければ、解放済みと記録して続ける（issue-to-pr では `loop-chain` の記録、新しい run、または最終報告へ進む）。終わっていないのにロックが無ければ、その run を操作せず、所有を確認できないことを報告して止まる（条件 3）。
+- **`lock_stale`**: `rejection.lock` と持ち主の `status --run` を読み、その run が終了済みでまだロックを持ち、run ID・`run_dir`・PR がこの依頼で自分が保存した `start` の出力と一致することを確かめる。この条件を満たしたときだけ `next_operations` が示す `finish --run`（`ended`）または `recover --run`（`abandoned`）で解放を完了させてから続ける。解放の出力が `completed_release: true` なら、拒否された元の操作（`start` など）を利用者の元の指定どおりに 1 回やり直す。一致しないか確認できなければ、解放せず持ち主を報告して止まる（条件 3）。
+- **`lock_other`**: `rejection.lock` と持ち主の `status --run` を読み、持ち主の run ID がこの依頼で保存した `start` の出力と一致し、その run がロックを持つと確かめたときだけ、その run の `status` の `next` で続けるか閉じる。終了済みに変わっていれば `lingering_lock` の条件を確かめ直す。自分の run と確認できなければ解放も上書きもせず、持ち主を報告して止まる（条件 3）。
+- **`ended`**: 拒否された操作を繰り返さず、`status --run` で状態とロックを確かめる。終了済みでロックが残っていれば `lingering_lock` の手順に従う。
+- **`pr_not_open`・`limit`**: 手動のマージ・close など観測した PR の状態（`state`・`merged`・`merged_at`）、または利用者が明示した上限（条件 1）を記録して終える。`next` に `finish --abort` があれば、それで自分の run を閉じる。PR を開き直したり、上限を越えて続けたりしない。
+- **`saved_artifacts`（`cycle-begin` の `reuse`）**: 照合に足りなかった runner の観測が後から結び付いたか、同じ名前の成果が照合済みの成果に置き換わったと確かめた場合は、「サイクル」の `finish --abort` の案内より先に `next_operations` の照合のやり直しを使う。サイクルはまだ作られていない。成果は変更・削除しない。条件を満たさなければ「サイクル」の停止手順に従う。
+- **`record`**: `cycle-begin` で拒否された記録が、この依頼で自分が投稿した状況コメントと確かめられたときだけ、review-fix-planning の規則で直して投稿し直し、`cycle-begin` をやり直す。他者の投稿か、作り直す根拠が無ければ、`next_operations` の `finish --abort` で自分の run を閉じ、問題を報告して止まる。同じ記録を読む新しい run を始めない（条件 3、正規の経路が無い場合は 5）。`reconcile` で finalize の結果・コメント・PR の HEAD・時刻が元のサイクルと食い違ったときは、照合済みとせず、観測した値を報告して止まる（条件 3）。
+- **`resources`**: `next` の `recover --run` に、停止を確かめた事実を `--operator-confirmed-stopped` で渡す。確認の手順は下の「レビュー・修復の中断／停止未確認」に従う。停止を確かめられなければ、ロックと資源を残して止まる（条件 3）。
+- **`record_unreadable`・`lock_unreadable`・`internal`**: 記録を手で直したり作り直したりせず、パスと理由を報告して止まる（条件 3）。`internal` では候補にある読み取り専用の `status --run` で状態を確かめ、失敗した書き込みの操作を重ねて実行しない。
+
 - **レビュー段階の `details.rejection`**: `scope` で操作だけの拒否か復旧が必要かを区別する。`target` と `errors` の全件で対象と原因を特定し、`preserved` の成果・診断・ログへのパスと `history` の試行履歴を確認する。`next_operations` は操作の条件と効果を示す。実行するコマンドは `next` を使い、`requires_input` を満たすまで実行しない。
 - **必須照合の停止・全員の失敗**: 照合で止まった場合は `not_rerun`（全員の失敗では `remaining_means` の `rerun` 内）や `errors` を読む。全員の失敗では `remaining_means` の再実行・修復・割り当て内 fallback・割り当て外の担当について、使ったか、使えないならなぜかを確かめる。残る手段が無ければ、[最終停止の条件](../../recoverable-failures.md#最終停止の条件) の該当番号と具体的な根拠（同じ失敗を解消できないなら 1、人の認証・承認が必要なら 2、明示された割り当てを守る限り手段が無いなら 4、未照合の成果を置き換えたり計画の入力から外したりする正規の経路が無ければ 5 など）と、保全した成果を記録し、`next` の `finish --abort` で閉じる。終了コードだけで条件を決めない。
 - **レビュー・修復の中断／停止未確認**: `interrupted_review`（出力はあるが結果が無い）、`interrupted_repair`（`started` の修復が残る）、`resources`（`held` など）、停止・結果が未確認の `after_run` では、該当する runner・レビュアー・修復コマンド・後処理の停止を `ps` などで確かめる。停止を確認できない間は、ロックと資源を残し、完全パスと理由を利用者に報告して止まる（条件 3）。確認したら `next` の `recover --run <run_dir>` に `--operator-confirmed-stopped` でその事実を渡す。記録した資源だけを回収して中断した run を `abandoned` にする。同じ run で起動し直してはいけない。停止を確認しても未照合の成果を計画の入力から外す正規の経路が無いためである（条件 5）。続ける場合は同じ PR の新しい run を `start` し、`cycle-begin` の保存済み成果の照合を通す。成果は変更・削除しない。
