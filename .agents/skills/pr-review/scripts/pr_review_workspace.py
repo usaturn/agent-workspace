@@ -19,7 +19,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, Protocol, cast
@@ -27,6 +27,8 @@ from typing import Any, Protocol, cast
 
 class WorkspaceError(RuntimeError):
     """Report a safety invariant violation without changing repository state."""
+
+    code: int | None = None
 
 
 class DraftRejected(WorkspaceError):
@@ -39,28 +41,11 @@ class DraftRejected(WorkspaceError):
         )
 
 
-class TargetChanged(WorkspaceError):
-    """固定したレビュー対象や保存先が変化した。"""
-
-    def __init__(self, message: str, *, check: str) -> None:
-        super().__init__(message)
-        self.check = check
-
-
-class TransientFailure(WorkspaceError):
-    """一時的な失敗で検査を完了できなかった。"""
-
-    def __init__(self, message: str, *, check: str) -> None:
-        super().__init__(message)
-        self.check = check
-
-
-class InvocationError(WorkspaceError):
-    """呼び出し時の引数や実行場所を直す必要がある。"""
-
-    def __init__(self, message: str, *, check: str) -> None:
-        super().__init__(message)
-        self.check = check
+def session_failure_message(error: Exception) -> str:
+    session_dir = getattr(error, "session_dir", None)
+    if session_dir is not None:
+        return f"{error} (session kept for inspection: {session_dir})"
+    return str(error)
 
 
 MODEL_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -136,7 +121,7 @@ def target_errors() -> Generator[ModuleType]:
         yield module
     except module.TargetError as error:
         wrapped = WorkspaceError(str(error))
-        cast(Any, wrapped).code = error.code
+        wrapped.code = error.code
         raise wrapped from error
 
 
@@ -295,15 +280,12 @@ def git_path(repo: Path, argument: str) -> Path:
 
 
 def require_main_checkout(repo_value: str) -> Path:
-    try:
-        repo = Path(repo_value).resolve(strict=True)
-        top_level = Path(str(git(repo, "rev-parse", "--show-toplevel"))).resolve(strict=True)
-        if top_level != repo:
-            raise WorkspaceError(f"repo must name the exact repository root: {repo}")
-        if git_path(repo, "--git-dir") != git_path(repo, "--git-common-dir"):
-            raise WorkspaceError("repo must be the main checkout, not a linked worktree")
-    except OSError as error:
-        raise WorkspaceError(str(error)) from error
+    repo = Path(repo_value).resolve(strict=True)
+    top_level = Path(str(git(repo, "rev-parse", "--show-toplevel"))).resolve(strict=True)
+    if top_level != repo:
+        raise WorkspaceError(f"repo must name the exact repository root: {repo}")
+    if git_path(repo, "--git-dir") != git_path(repo, "--git-common-dir"):
+        raise WorkspaceError("repo must be the main checkout, not a linked worktree")
     return repo
 
 
@@ -370,7 +352,7 @@ def snapshot_existing_review(
     try:
         source_fd = os.open(destination, flags)
     except OSError as error:
-        raise TargetChanged("existing review changed while snapshotting", check="target.destination") from error
+        raise WorkspaceError("existing review changed while snapshotting") from error
 
     previous = backup_dir / "previous-review.md"
     handle, temporary = tempfile.mkstemp(prefix=".previous-review.md.", dir=backup_dir)
@@ -386,7 +368,7 @@ def snapshot_existing_review(
             os.fsync(output.fileno())
         after = destination_fingerprint(destination)
         if after != before or digest.hexdigest() != before.get("sha256"):
-            raise TargetChanged("existing review changed while snapshotting", check="target.destination")
+            raise WorkspaceError("existing review changed while snapshotting")
         os.replace(temporary, previous)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
@@ -412,21 +394,19 @@ def current_pr_head(repository: str, number: int) -> str:
     return str(_target_call("fetch_pull_request", repository, number).head_sha)
 
 
-def verify_state(state: dict[str, Any], destination: Path) -> None:
+def verify_state(
+    state: dict[str, Any], destination: Path, *, pr_head_check: AbstractContextManager[None] | None = None
+) -> None:
     require_destination_parent(destination)
     if destination_fingerprint(destination) != state["destination_fingerprint"]:
-        raise TargetChanged(
-            "review destination changed during PR review; stop without saving or cleanup", check="target.destination"
-        )
+        raise WorkspaceError("review destination changed during PR review; stop without saving or cleanup")
     if "pr_head" in state:
         if git(Path(state["worktree"]), "rev-parse", "HEAD") != state["commit"]:
-            raise TargetChanged("review worktree no longer matches the pinned commit", check="target.worktree_commit")
-        try:
+            raise WorkspaceError("review worktree no longer matches the pinned commit")
+        with pr_head_check or nullcontext():
             head = current_pr_head(state["pr_repo"], state["pr_number"])
-        except WorkspaceError as error:
-            raise TransientFailure(str(error), check="transient.pr_head_api") from error
         if head != state["pr_head"]:
-            raise TargetChanged("PR head changed during review; resolve again without saving", check="target.pr_head")
+            raise WorkspaceError("PR head changed during review; resolve again without saving")
 
 
 @contextmanager
@@ -535,27 +515,23 @@ def require_target_checkout(path: Path, repository: str) -> Path:
     return checkout
 
 
-def require_source_checkout(source_root: str, repository: str) -> Path:
-    try:
-        return require_target_checkout(Path(source_root), repository)
-    except (OSError, WorkspaceError) as error:
-        raise InvocationError(str(error), check="invocation.source_root") from error
-
-
-def resolve_prepare_target(argument: str, *, parent_root: Path, source_root: str | None) -> dict[str, Any]:
+def resolve_prepare_target(
+    argument: str,
+    *,
+    parent_root: Path,
+    source_root: str | None,
+    source_root_check: AbstractContextManager[None],
+) -> dict[str, Any]:
     with target_errors() as review_target:
         if not source_root:
             return cast(dict[str, Any], review_target.resolve(argument, parent_root=parent_root))
         parsed = review_target.parse_pull_request_argument(argument)
         repository = parsed.repository or review_target.parent_repository(parent_root)
         pr = review_target.fetch_pull_request(repository, parsed.number)
-        try:
-            target_root = review_target.target_checkout(parent_root, pr.repository)
-        except review_target.TargetError:
-            # 登録 checkout 自体を --source-root に指定した場合も、明示したパスの誤りを分類する。
-            # 明示したパスが正しくても、既存の登録 checkout の検査は省かない。
-            require_source_checkout(source_root, pr.repository)
-            raise
+        # 明示したパスを検査した後も、登録 checkout の検査は省かない。
+        with source_root_check:
+            require_target_checkout(Path(source_root), pr.repository)
+        target_root = review_target.target_checkout(parent_root, pr.repository)
         review_dir = review_target.review_directory(parent_root, pr.repository, pr.number, pr.head_ref)
         return cast(dict[str, Any], review_target.describe(parent_root, pr, review_dir, target_root))
 
@@ -578,7 +554,7 @@ def parse_target(value: str) -> dict[str, Any]:
 
 def require_review_commit_format(commit: object) -> None:
     if commit is not None and (not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None):
-        raise InvocationError("review commit must be a full 40-character SHA", check="invocation.review_commit")
+        raise WorkspaceError("review commit must be a full 40-character SHA")
 
 
 def require_review_commit(source: Path, commit: str) -> None:
@@ -586,36 +562,16 @@ def require_review_commit(source: Path, commit: str) -> None:
         if git(source, "cat-file", "-t", commit) == "commit":
             return
     except WorkspaceError as error:
-        raise InvocationError(
-            f"review commit is not available in {source}: {commit}", check="invocation.review_commit"
-        ) from error
-    raise InvocationError("review commit must identify a commit object", check="invocation.review_commit")
+        raise WorkspaceError(f"review commit is not available in {source}: {commit}") from error
+    raise WorkspaceError("review commit must identify a commit object")
 
 
-def _fetched_pr_head(source: Path, number: int) -> str | None:
-    # 一時 clone が未作成なら、上位ディレクトリのリポジトリを探さない。
-    if not (source / ".git").exists():
-        return None
-    try:
-        return str(git(source, "rev-parse", "--verify", "--quiet", f"refs/pr-review/{number}^{{commit}}"))
-    except WorkspaceError:
-        return None
-
-
-@contextmanager
-def _classify_fetch_error(source: Path, number: int, pr_head: str) -> Generator[None]:
-    before = _fetched_pr_head(source, number)
-    try:
-        yield
-    except WorkspaceError as error:
-        after = _fetched_pr_head(source, number)
-        # fetch 自体が失敗して古い ref が残っただけなら、対象の変化とはみなさない。
-        if after is not None and after != before and after != pr_head:
-            raise TargetChanged(str(error), check="target.pr_head") from error
-        raise
-
-
-def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str, str | None]:
+def create_from_target(
+    args: argparse.Namespace,
+    target_value: str,
+    *,
+    review_commit_check: AbstractContextManager[None] | None = None,
+) -> dict[str, str | None]:
     """親のreviewsへ保存し、PR headと指定commitを別に固定する。"""
     model_name, model_source = resolve_runtime_model_name(getattr(args, "model_name", None))
     target = parse_target(target_value)
@@ -633,14 +589,11 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     require_new_artifact_names(model_name, artifact_agent)
     commit = review_commit or pr_head
     review_directory_name(number, head_branch)
-    source_root = getattr(args, "source_root", None)
-    target_root = target["target_root"]
-    if source_root:
-        checkout = require_source_checkout(source_root, repository)
-    else:
-        checkout = require_target_checkout(Path(str(target_root)), repository) if target_root else None
+    source_root = getattr(args, "source_root", None) or target["target_root"]
+    checkout = require_target_checkout(Path(str(source_root)), repository) if source_root else None
     if checkout is not None and review_commit is not None:
-        require_review_commit(checkout, commit)
+        with review_commit_check or nullcontext():
+            require_review_commit(checkout, commit)
     session_dir = new_session_dir(args, number)
     try:
         worktree = session_dir / "worktree"
@@ -669,26 +622,22 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
         )
         if checkout is None:
             source = session_dir / "repo"
-            with _classify_fetch_error(source, number, pr_head), target_errors() as review_target:
+            with target_errors() as review_target:
                 review_target.clone_repository(clone, source, checkout_branch=False)
-            require_review_commit(source, commit)
+            # 一時 clone の場合だけ、明示した commit の有無は clone 後に検査する。
+            with (review_commit_check if review_commit is not None else None) or nullcontext():
+                require_review_commit(source, commit)
             add_detached_worktree(source, worktree, commit)
         else:
             source = checkout
             before = snapshot(source)
-            with _classify_fetch_error(source, number, pr_head), target_errors() as review_target:
+            with target_errors() as review_target:
                 review_target.fetch_pull_head(source, number, pr_head)
             add_detached_worktree(source, worktree, commit)
             if snapshot(source) != before:
-                raise TargetChanged(
-                    "creating the review worktree changed the target checkout", check="target.source_checkout"
-                )
-        try:
-            head = current_pr_head(repository, number)
-        except WorkspaceError as error:
-            raise TransientFailure(str(error), check="transient.pr_head_api") from error
-        if head != pr_head:
-            raise TargetChanged("PR head changed after fetch; resolve again without saving", check="target.pr_head")
+                raise WorkspaceError("creating the review worktree changed the target checkout")
+        if current_pr_head(repository, number) != pr_head:
+            raise WorkspaceError("PR head changed after fetch; resolve again without saving")
         require_created_worktree(worktree, commit)
         state_file = session_dir / "session.json"
         with review_save_lock(parent):
@@ -717,15 +666,10 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
                 "destination_fingerprint": fingerprint,
             }
             write_json(state_file, state)
-    except WorkspaceError as error:
-        message = f"{error} (session kept for inspection: {session_dir})"
-        # 一時 clone でも、明示した commit の照合の失敗を呼び方の誤りとして返す。
-        if review_commit is not None and isinstance(error, InvocationError):
-            raise InvocationError(message, check=error.check) from error
-        if isinstance(error, (TargetChanged, TransientFailure)):
-            raise type(error)(message, check=error.check) from error
-        raise WorkspaceError(message) from error
-    return session_output(state, findings_draft, state_file)
+        return session_output(state, findings_draft, state_file)
+    except Exception as error:
+        cast(Any, error).session_dir = session_dir
+        raise
 
 
 def create_from_repository(args: argparse.Namespace) -> dict[str, str | None]:
@@ -1119,16 +1063,19 @@ def atomic_copy(source: Path, destination: Path) -> None:
         raise
 
 
-def save(args: argparse.Namespace) -> dict[str, str]:
+def save(
+    args: argparse.Namespace,
+    *,
+    pr_head_check: AbstractContextManager[None] | None = None,
+    draft_check: AbstractContextManager[None] | None = None,
+) -> dict[str, str]:
     repo, state = load_state(args.state)
 
     with review_save_lock(repo):
         if state["model_source"] == MODEL_SOURCE_CODEX:
             runtime_model = resolve_codex_model_name()
             if runtime_model != state["model_name"]:
-                raise TargetChanged(
-                    "runtime model changed during PR review; stop without saving", check="target.codex_model"
-                )
+                raise WorkspaceError("runtime model changed during PR review; stop without saving")
         else:
             runtime_model = state["model_name"]
 
@@ -1153,7 +1100,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
         if not draft.is_file() or not is_within(draft, backup_dir):
             raise WorkspaceError("pinned draft must be a regular file inside the session backup directory")
         destination = safe_destination(repo, expected_destination, repository=repository)
-        verify_state(state, destination)
+        verify_state(state, destination, pr_head_check=pr_head_check)
         findings_draft, findings_value = findings_artifact_paths(
             backup_dir,
             state["head_branch"],
@@ -1174,7 +1121,8 @@ def save(args: argparse.Namespace) -> dict[str, str]:
                 saved["removed_stale_findings"] = str(findings_destination)
             return saved
 
-        check_findings_draft(findings_draft, draft, state, runtime_model)
+        with draft_check or nullcontext():
+            check_findings_draft(findings_draft, draft, state, runtime_model)
         previous = destination_fingerprint(findings_destination)
         if previous["kind"] not in {"missing", "file"}:
             raise WorkspaceError("findings destination must be a regular file")
@@ -1788,7 +1736,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = args.handler(args)
     except (WorkspaceError, OSError, ValueError, json.JSONDecodeError) as error:
-        print(f"error: {error}", file=sys.stderr)
+        print(f"error: {session_failure_message(error)}", file=sys.stderr)
         if getattr(args, "allow_failed", False):
             session = Path(os.path.abspath(args.state)).parent
             print(

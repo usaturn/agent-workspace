@@ -90,30 +90,17 @@ def pinned_tool_commit_required(expected: str, actual: str | None) -> Rejected:
     )
 
 
-def _target_error_code(error: BaseException) -> int | None:
-    # create / save は診断を補って投げ直すことがある。元の code は明示された原因から読む。
-    current: BaseException | None = error
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        code = getattr(current, "code", None)
-        if isinstance(code, int):
-            return code
-        current = current.__cause__
-    return None
-
-
 @contextmanager
-def step(check: str, *, default: Action) -> Generator[None]:
+def step(check: str, *, default: Action, retry_api: bool = False) -> Generator[None]:
     try:
         yield
     except Rejected:
         raise
     except Exception as error:  # noqa: BLE001 - 想定外の例外も工程名を添えて止める
         target = workspace.load_review_target()
-        code = _target_error_code(error)
-        problem_check = getattr(error, "check", f"{check}.error")
-        problems = getattr(error, "problems", None)
+        code = (
+            getattr(error, "code", None) if isinstance(error, (workspace.WorkspaceError, target.TargetError)) else None
+        )
         # state が object でないなど、呼び方を直しても解消しない内部エラーは止める。
         action: Action = (
             default
@@ -122,22 +109,14 @@ def step(check: str, *, default: Action) -> Generator[None]:
         )
         if code == target.EXIT_USAGE:
             action = "fix_invocation"
-        elif check == "complete.save" and (code == target.EXIT_API or problem_check == "transient.pr_head_api"):
+        elif retry_api and code == target.EXIT_API:
             action = "retry_once"
-            problem_check = "transient.pr_head_api"
-        elif check in {"prepare.target", "prepare.session"} and problem_check in {
-            "invocation.source_root",
-            "invocation.review_commit",
-        }:
-            # workspace の複合工程内で行う明示引数の検査。clone 後でなければ検査できない commit もある。
-            action = "fix_invocation"
-        elif check == "complete.save" and problems is not None:
-            # ロック内でも下書きの検査を行い、その診断は事前検査と同じ行動にする。
-            action = "fix_draft"
-        rejection = Rejected(
-            action,
-            problems if problems is not None else [{"check": problem_check, "location": check, "message": str(error)}],
+        problems = (
+            cast(Any, error).problems
+            if isinstance(error, workspace.DraftRejected)
+            else [{"check": f"{check}.error", "location": check, "message": str(error)}]
         )
+        rejection = Rejected(action, problems)
         session_dir = getattr(error, "session_dir", None)
         if isinstance(session_dir, (str, Path)):
             rejection.session_dir = Path(session_dir)
@@ -582,7 +561,10 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
     with step("prepare.target", default="stop"):
         parent = facts.parent = workspace._target_call("default_parent_root")
         target = facts.target = workspace.resolve_prepare_target(
-            args.pr, parent_root=parent, source_root=args.source_root
+            args.pr,
+            parent_root=parent,
+            source_root=args.source_root,
+            source_root_check=step("prepare.source_root", default="fix_invocation"),
         )
         facts.commit = args.review_commit or target["head_sha"]
     with step("prepare.skill", default="stop"):
@@ -620,16 +602,17 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
     with step("prepare.session", default="stop"):
         session = facts.session = cast(
             dict[str, Any],
-            workspace.create(
+            workspace.create_from_target(
                 argparse.Namespace(
-                    target=json.dumps(target),
                     model_name=model,
                     review_commit=args.review_commit,
                     source_root=args.source_root,
                     temp_root=str(temp_root),
                     session_dir=str(temp_root / session_name),
                     artifact_agent=agent,
-                )
+                ),
+                json.dumps(target),
+                review_commit_check=step("prepare.review_commit", default="fix_invocation"),
             ),
         )
     state_file = Path(session["state_file"])
@@ -1214,7 +1197,11 @@ def complete(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, 
         draft.write_text(markdown, encoding="utf-8")
         facts.stage = "save"
         save_started = facts.save_started = time.monotonic()
-        saved = workspace.save(argparse.Namespace(state=args.state, findings=True))
+        saved = workspace.save(
+            argparse.Namespace(state=args.state, findings=True),
+            pr_head_check=step("complete.pr_head", default="stop", retry_api=True),
+            draft_check=step("complete.draft", default="fix_draft"),
+        )
     facts.stage = None  # 成果を保存した後は、実行記録を保存前の失敗に戻さない。
     save_seconds = time.monotonic() - save_started
     outputs, output_error = _saved_outputs(saved, document)
@@ -1423,7 +1410,8 @@ def _record_rejection(error: Rejected, facts: Facts) -> dict[str, str]:
     else:
         return details
     if facts.parent is not None:
-        change = record.mark_failed(stage, str(error), finished_at=utc_now(), seconds=seconds)
+        reason = workspace.session_failure_message(error)
+        change = record.mark_failed(stage, reason, finished_at=utc_now(), seconds=seconds)
         facts.record_error = record_update(facts.parent, facts.record_path, change) or facts.record_error
     return details
 
@@ -1434,7 +1422,7 @@ def _failed_result(args: argparse.Namespace, facts: Facts, error: Rejected | Non
         **(facts.binding or {}),
         **review_tools_fields(facts.review_tools),
         "status": "failed",
-        "reason": str(error) if error is not None else args.reason,
+        "reason": workspace.session_failure_message(error) if error is not None else args.reason,
         **record_fields(facts.record_path, facts.record_error),
     }
     reason_code = getattr(args, "reason_code", None)
