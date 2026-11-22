@@ -462,7 +462,8 @@ def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
 
 def _request_merge(
     repo: str, pr: int, head: str, *, runner: Any, read_view: Callable[[], dict[str, object]], recovery: _Recovery
-) -> dict[str, object]:
+) -> tuple[dict[str, object], bool]:
+    """マージ済みの PR と、間をおいた読み直しで復帰したかを返す。"""
     detail: str | None = None
     delays = (0, 5, 10)
     try:
@@ -482,9 +483,10 @@ def _request_merge(
                 detail = str(error)
         else:
             if _merged_at_head(view, head):
-                if delay:
+                reconciled = delay > 0
+                if reconciled:
                     recovery.note("reconcile:merge", "reconcile", resolved=True)
-                return view
+                return view, reconciled
     recovery.note("reconcile:merge", "reconcile", resolved=False)
     raise Stop("external: マージの要求の後にマージ済みを確認できない", blocked_by="merge_unconfirmed", detail=detail)
 
@@ -754,9 +756,18 @@ def _finalize(
                 comments = poster.list_comments(repo, pr, active)
                 _check_waited_record(checked, comments, result["comment"]["comment_id"])
             if not merged:
+                step = "pre-merge closing issues"
+                closing_issues(view, repo)
                 step = "merge"
                 result["merge_requested"] = True
-                view = _request_merge(repo, pr, head, runner=active, read_view=read_view, recovery=recovery)
+                view, merge_reconciled = _request_merge(
+                    repo, pr, head, runner=active, read_view=read_view, recovery=recovery
+                )
+                merged = True
+                if merge_reconciled:
+                    step = "post-merge round history"
+                    comments = poster.list_comments(repo, pr, active)
+                    _check_waited_record(checked, comments, result["comment"]["comment_id"])
         step = "post-merge confirmation"
         if not result.get("merge_requested"):
             view = read_view()

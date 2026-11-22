@@ -247,6 +247,24 @@ def test_wait_limit_before_merge_stops_without_merging() -> None:
     assert sum(1 for call in gh.calls if "--method" in call) == 1
 
 
+def test_foreign_closing_issue_after_wait_stops_before_merge() -> None:
+    gh = FakeGh()
+    gh.unknown_after_post = True
+    elapsed = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        gh.view["mergeable"] = "MERGEABLE"
+        gh.view["closingIssuesReferences"] = [{"number": 901, "url": "https://github.com/other/repo/issues/901"}]
+
+    result = mod.finalize(record(), "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=lambda: elapsed)
+
+    assert [call[1:4] for call in gh.writes()] == [("api", "--method", "POST")]
+    assert result["outcome"] == "stopped" and result["merged"] is False
+    assert result["comment"]["comment_id"] == gh.comments[0]["id"]
+
+
 def test_comment_rejection_cannot_be_bypassed_with_manual_post() -> None:
     gh = FakeGh()
     gh.post_fails = True
