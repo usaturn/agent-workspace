@@ -28,13 +28,14 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, cast
+from typing import Any, Literal, NoReturn, cast
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
 
@@ -112,6 +113,10 @@ class LoopError(Exception):
         next_command: list[str] | None = None,
         requires_input: dict[str, str] | None = None,
         details: dict[str, Any] | None = None,
+        cause: str | None = None,
+        errors: list[dict[str, Any]] | None = None,
+        operations: list[dict[str, Any]] | None = None,
+        lock: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(reason)
         self.code = code
@@ -122,6 +127,10 @@ class LoopError(Exception):
         # 書きかけの値を実行させないよう、next_command には含めない
         self.requires_input = requires_input
         self.details = details
+        self.cause = cause
+        self.errors = errors
+        self.operations = operations
+        self.lock = lock
 
 
 _PLACEHOLDER = re.compile(r"<[^<>]*>")
@@ -612,21 +621,39 @@ def write_json(path: Path, value: BaseModel | Mapping[str, Any] | Sequence[Any],
         raise
 
 
-def read_json(path: Path, *, stage: str = "arguments") -> Any:
+def read_json(path: Path, *, stage: str = "arguments", cause: str = "input") -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise LoopError(2, stage, f"{path} を JSON として読めない: {error}") from error
+        raise LoopError(2, stage, f"{path} を JSON として読めない: {error}", cause=cause) from error
 
 
-def read_model[M: BaseModel](path: Path, model: type[M]) -> M:
+def read_model[M: BaseModel](path: Path, model: type[M], *, cause: str = "input") -> M:
     try:
-        return model.model_validate_json(path.read_text(encoding="utf-8"))
+        return model.model_validate_json(path.read_bytes())
     except OSError as error:
-        raise LoopError(2, "arguments", f"{path} を読めない: {error}") from error
+        reason = f"{path} を読めない: {error}"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            cause=cause,
+            errors=[{"check": "arguments", "location": str(path), "message": reason}],
+        ) from error
     except ValidationError as error:
         raise LoopError(
-            2, "arguments", f"{path} は {SCHEMA} の記録として読めない: {error.error_count()} 件の問題"
+            2,
+            "arguments",
+            f"{path} は {SCHEMA} の記録として読めない: {error.error_count()} 件の問題",
+            cause=cause,
+            errors=[
+                {
+                    "check": "schema",
+                    "location": f"{path}#{'.'.join(str(part) for part in item['loc'])}",
+                    "message": item["msg"],
+                }
+                for item in error.errors()
+            ],
         ) from error
 
 
@@ -647,7 +674,7 @@ def cycle_dir(run_dir: Path, number: int) -> Path:
 
 
 def load_run(run_dir: Path) -> RunRecord:
-    return read_model(run_dir / "run.json", RunRecord)
+    return read_model(run_dir / "run.json", RunRecord, cause="record_unreadable")
 
 
 def save_run(run_dir: Path, run: RunRecord) -> None:
@@ -662,7 +689,7 @@ def load_cycles(run_dir: Path) -> list[CycleRecord]:
     found: list[CycleRecord] = []
     number = 1
     while cycle_path(run_dir, number).exists():
-        found.append(read_model(cycle_path(run_dir, number), CycleRecord))
+        found.append(read_model(cycle_path(run_dir, number), CycleRecord, cause="record_unreadable"))
         number += 1
     return found
 
@@ -702,6 +729,12 @@ def command(subcommand: str, *args: str) -> list[str]:
         subcommand,
         *args,
     ]
+
+
+# 操作の順序を判定する後続 Task で使う。
+def _subcommand_of(argv: Sequence[str]) -> str | None:  # pyright: ignore[reportUnusedFunction]
+    items = list(argv)
+    return items[items.index(str(HELPER)) + 1] if str(HELPER) in items[:-1] else None
 
 
 def _check_git_result(args: tuple[str, ...], result: subprocess.CompletedProcess[str]) -> str:
@@ -798,7 +831,45 @@ def read_lock(review_dir: Path) -> LockRecord | None:
     path = lock_path(review_dir)
     if not path.exists():
         return None
-    return read_model(path, LockRecord)
+    return read_model(path, LockRecord, cause="lock_unreadable")
+
+
+def _lock_details(holder: LockRecord) -> dict[str, Any]:
+    details: dict[str, Any] = {"run_id": holder.run_id, "run_dir": holder.run_dir, "created_at": holder.created_at}
+    try:
+        run = load_run(Path(holder.run_dir))
+    except LoopError as error:
+        details.update(state=None, terminal=False, run_error=error.reason)
+    else:
+        details.update(
+            state=run.state,
+            controller=run.controller.model_dump(mode="json"),
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            terminal=run.state in ("ended", "abandoned"),
+        )
+    return details
+
+
+def _lock_conflict(stage: str, reason: str, holder: LockRecord, *, next_command: list[str] | None = None) -> LoopError:
+    details = _lock_details(holder)
+    if details["terminal"]:
+        cause = "lock_stale"
+        operation = _operation(
+            command("finish" if details["state"] == "ended" else "recover", "--run", holder.run_dir),
+            "持ち主の run ID・run_dir・PR が、この依頼で自分が保存した start の出力と一致すると確かめた"
+            "（一致しなければ解放せず、持ち主を報告して止まる。最終停止の条件 3）",
+            "終わった run のロックの解放を完了させる。run の状態は変えない",
+        )
+    else:
+        cause = "lock_other"
+        operation = _operation(
+            command("status", "--run", holder.run_dir),
+            "持ち主がこの依頼で自分が start した run と一致するときだけ、その next で続けるか閉じる。"
+            "一致しなければ解放も上書きもせず、持ち主を報告して止まる（条件 3）",
+            "読み取りだけ",
+        )
+    return LoopError(3, stage, reason, next_command=next_command, cause=cause, operations=[operation], lock=details)
 
 
 def acquire_lock(review_dir: Path, lock: LockRecord) -> None:
@@ -812,16 +883,30 @@ def acquire_lock(review_dir: Path, lock: LockRecord) -> None:
                 stream.write(lock.model_dump_json(indent=2) + "\n")
             os.link(temporary, path)
         except FileExistsError:
+            reason = f"読めないロック {path} がある。中身を確かめてから扱う"
+            errors = [{"check": "lock_held", "location": str(path), "message": reason}]
             try:
                 holder = read_lock(review_dir)
-            except LoopError:
+            except LoopError as error:
                 holder = None
+                errors = error.errors or [{"check": error.stage, "location": str(path), "message": error.reason}]
             if holder is None:
-                raise LoopError(3, "lock_held", f"読めないロック {path} がある。中身を確かめてから扱う") from None
-            raise LoopError(
-                3,
+                raise LoopError(
+                    3,
+                    "lock_held",
+                    reason,
+                    cause="lock_unreadable",
+                    errors=errors,
+                    operations=[
+                        _operation(
+                            "ロックのファイルを手で直さず、パスと理由を報告して止まる", "常に", "最終停止の条件 3"
+                        )
+                    ],
+                ) from None
+            raise _lock_conflict(
                 "lock_held",
                 f"この PR は run {holder.run_id}（{holder.run_dir}、{holder.created_at} 開始）が使用中",
+                holder,
                 next_command=command("status", "--run", holder.run_dir),
             ) from None
         finally:
@@ -840,9 +925,27 @@ def release_lock(review_dir: Path, run_id: str) -> bool:
 
 def require_owner(run: RunRecord) -> None:
     lock = read_lock(Path(run.review_dir))
-    if lock is None or lock.run_id != run.run_id:
-        holder = "無い" if lock is None else f"run {lock.run_id} のもの"
-        raise LoopError(3, "not_owner", f"この PR のロックは {holder}。run {run.run_id} は操作できない")
+    if lock is None:
+        run_dir = loop_dir(Path(run.review_dir)) / run.run_id
+        raise LoopError(
+            3,
+            "not_owner",
+            f"この PR のロックは 無い。run {run.run_id} は操作できない",
+            cause="not_owner",
+            operations=[
+                _operation(
+                    command("status", "--run", str(run_dir)),
+                    "run が ended/abandoned なら解放は済んでいるので、その事実を記録して続ける。"
+                    "終わっていないのにロックが無ければ所有を確認できないので、"
+                    "その run を操作せず報告して止まる（条件 3）",
+                    "読み取りだけ",
+                )
+            ],
+        )
+    if lock.run_id != run.run_id:
+        raise _lock_conflict(
+            "not_owner", f"この PR のロックは run {lock.run_id} のもの。run {run.run_id} は操作できない", lock
+        )
 
 
 # --- GitHub -------------------------------------------------------------------------------------------------------
@@ -2448,6 +2551,128 @@ def _rejection(
         "history": list(history),
         **extra,
     }
+
+
+_CAUSE_BY_STAGE: dict[str, str] = {
+    "arguments": "input",
+    "parent": "input",
+    "config": "config",
+    "lock_held": "lock_other",
+    "not_owner": "not_owner",
+    "github": "github",
+    "git": "git",
+    "state": "order",
+    "pr_not_open": "pr_not_open",
+    "head_moved": "head_moved",
+    "base_conflict": "base_conflict",
+    "reuse": "saved_artifacts",
+    "record_inconsistent": "record",
+    "record_missing": "record",
+    "merge_mismatch": "record",
+    "resources": "resources",
+    "interrupted_repair": "resources",
+    "internal": "internal",
+}
+_RECOVERY_CAUSES: frozenset[str] = frozenset(
+    {
+        "lock_other",
+        "lock_stale",
+        "lock_unreadable",
+        "not_owner",
+        "record_unreadable",
+        "record",
+        "resources",
+        "saved_artifacts",
+        "internal",
+    }
+)
+
+
+def _operation(operation: list[str] | str, when: str, effect: str) -> dict[str, Any]:
+    return {"operation": operation, "when": when, "effect": effect}
+
+
+def _default_rejection(error: LoopError, *, command_name: str | None, run_dir: Path | None) -> dict[str, Any]:
+    cause = error.cause or _CAUSE_BY_STAGE.get(error.stage, "internal")
+    scope = "recovery_required" if cause in _RECOVERY_CAUSES else "operation"
+    rejected_target: dict[str, Any] = {"kind": "operation", "command": command_name}
+    errors = error.errors or [
+        {
+            "check": error.stage,
+            "location": str(run_dir) if run_dir else (command_name or "loop.py"),
+            "message": error.reason,
+        }
+    ]
+    operations: list[dict[str, Any]] = []
+    if error.next_command:
+        operations.append(
+            _operation(
+                error.next_command,
+                "拒否の出力の next。requires_input があれば確かめた事実を書いてから",
+                "拒否の原因に対する正規の操作",
+            )
+        )
+    operations.extend(error.operations or ())
+    if cause == "input":
+        operations.append(
+            _operation(
+                "同じサブコマンドを、利用者の元の指定どおりに組み立て直して 1 回",
+                "司令塔の組み立て（写し・並べ方）の誤りと確かめた。利用者の指定そのものの拒否なら、"
+                "意味を読み替えず利用者に伝えて止まる（最終停止の条件 4）",
+                "副作用の前の拒否なので、状態は操作の前のまま",
+            )
+        )
+    elif cause == "config":
+        operations.append(
+            _operation(
+                "--assign・--template を利用者の元の指定と照合し、写し違いなら直して 1 回",
+                "指定どおりなら別の担当や self に切り替えず、利用者に伝えて止まる（最終停止の条件 4）",
+                "副作用の前の拒否なので、状態は操作の前のまま",
+            )
+        )
+    elif cause in ("github", "git"):
+        operations.append(
+            _operation(
+                "同じコマンドを間をおいて 1 回",
+                "ネットワーク・5xx・rate limit・タイムアウトなど一時的な原因と確かめた"
+                "（上限は recoverable-failures.md の「上限」）。認証・権限の失敗なら迂回せず止まる",
+                "読み取りの段階の拒否で、状態は書いていない",
+            )
+        )
+    state_next = None
+    if run_dir is not None:
+        rejected_target["run_dir"] = str(run_dir)
+        try:
+            run = load_run(run_dir)
+        except Exception:
+            # 拒否を補足するための読み取りで、元の拒否を上書きしない。
+            pass
+        else:
+            rejected_target.update(run_id=run.run_id, pr=run.pr.model_dump(mode="json"))
+            if cause != "record_unreadable":
+                operations.append(
+                    _operation(
+                        command("status", "--run", str(run_dir)),
+                        "状態・ロックの持ち主・進行先を確かめるとき",
+                        "読み取りだけ",
+                    )
+                )
+                try:
+                    state_next = status(run_dir)["next"]
+                except Exception:
+                    # status 自体の想定外の例外でも、元の拒否は返す。
+                    pass
+    rejection = _rejection(
+        scope=scope,
+        target=rejected_target,
+        errors=errors,
+        next_operations=operations,
+        cause=cause,
+        state_next=state_next,
+    )
+    if error.lock:
+        rejection["lock"] = error.lock
+    return rejection
 
 
 def _review_recovery_error(
@@ -4609,10 +4834,16 @@ def _check_reconcile_times(
 
 def _read_reconciliation(run_dir: Path, run: RunRecord, existing: Sequence[CycleRecord]) -> Reconciliation:
     try:
-        saved = read_model(run_dir / "reconcile.json", Reconciliation)
+        saved = read_model(run_dir / "reconcile.json", Reconciliation, cause="record_unreadable")
         cycle = _reconcile_cycle(run, existing)
     except LoopError as error:
-        raise LoopError(4, "record_inconsistent", "照合結果または元の中断記録を読み取れない") from error
+        raise LoopError(
+            4,
+            "record_inconsistent",
+            "照合結果または元の中断記録を読み取れない",
+            cause=error.cause,
+            errors=error.errors,
+        ) from error
     if (
         saved.run_id != run.run_id
         or saved.pr != run.pr
@@ -4790,8 +5021,41 @@ def _add_option_arguments(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE)
 
 
+class _Parser(argparse.ArgumentParser):
+    """書式の誤りでも、usage（標準エラー）と終了コード 2 を保ったまま、標準出力に拒否の JSON を書く。"""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: error: {message}", file=sys.stderr)
+        rejection = _rejection(
+            scope="operation",
+            target={"kind": "arguments", "command": self.prog},
+            errors=[{"check": "argparse", "location": self.prog, "message": message}],
+            next_operations=[
+                _operation(
+                    "同じサブコマンドを、利用者の元の指定どおりに組み立て直して 1 回",
+                    "司令塔の組み立て（写し・並べ方）の誤りと確かめた。利用者の指定そのものなら止まる（条件 4）",
+                    "何も実行していない",
+                )
+            ],
+            cause="input",
+            state_next=None,
+        )
+        output = {
+            "status": "error",
+            "stage": "arguments",
+            "reason": f"{self.prog}: {message}",
+            "run_dir": None,
+            "next": None,
+            "requires_input": None,
+            "rejection": rejection,
+        }
+        print(json.dumps(output, ensure_ascii=False))
+        raise SystemExit(2)
+
+
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="loop.py", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    root = _Parser(prog="loop.py", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     commands = root.add_subparsers(dest="command", required=True)
     begin = commands.add_parser("start", help="ロックを取り、run を作る")
     begin.add_argument("pr", help="PR の番号（#N・N。親の origin）か URL")
@@ -4893,27 +5157,40 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    run = cast(Path | None, getattr(args, "run", None))
+    run_dir = None
     try:
-        output = dispatch(args)
-    except LoopError as error:
-        run = getattr(args, "run", None)
-        print(
-            json.dumps(
-                {
-                    "status": "error",
-                    "stage": error.stage,
-                    "reason": error.reason,
-                    "run_dir": str(run) if run is not None else None,
-                    "next": error.next_command,
-                    "requires_input": error.requires_input,
-                    **(error.details or {}),
-                },
-                ensure_ascii=False,
-            )
+        if run is not None:
+            run_dir = args.run = run.resolve()
+        output = json.dumps(dispatch(args), ensure_ascii=False)
+    except LoopError as failure:
+        error = failure
+    except Exception as unexpected:
+        traceback.print_exc()
+        reason = f"想定外の例外: {type(unexpected).__name__}: {unexpected}"[:600]
+        error = LoopError(1, "internal", reason, cause="internal")
+    else:
+        print(output)
+        return 0
+
+    details = dict(error.details or {})
+    if "rejection" not in details:
+        details["rejection"] = _default_rejection(error, command_name=args.command, run_dir=run_dir)
+    print(
+        json.dumps(
+            {
+                "status": "error",
+                "stage": error.stage,
+                "reason": error.reason,
+                "run_dir": str(run) if run is not None else None,
+                "next": error.next_command,
+                "requires_input": error.requires_input,
+                **details,
+            },
+            ensure_ascii=False,
         )
-        return error.code
-    print(json.dumps(output, ensure_ascii=False))
-    return 0
+    )
+    return error.code
 
 
 if __name__ == "__main__":
