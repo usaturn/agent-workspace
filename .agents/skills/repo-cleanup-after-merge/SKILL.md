@@ -69,38 +69,167 @@ git fetch --all --prune
 
 ### 3. マージ済みか判定する
 
-まず対象リポジトリのマージ済み PR を取得する。`REPO` は route check で確定した `owner/repo` とする。
+対象リポジトリの PR を OPEN → MERGED の順で取得する。取得の間にマージされた PR も MERGED の一覧に載るため、統合先の保護から漏れない。`REPO` は route check で確定した `owner/repo` とする。
 
 ```bash
-gh pr list --repo "$REPO" --state merged --limit 1000 \
-  --json number,headRefName,headRefOid,mergeCommit,isCrossRepository
+PR_DIR="$(mktemp -d)" && printf 'PR_DIR=%s\n' "$PR_DIR" &&
+  gh pr list --repo "$REPO" --state open --limit 1000 \
+    --json number,headRefName,baseRefName > "$PR_DIR/open.json" &&
+  gh pr list --repo "$REPO" --state merged --limit 1000 \
+    --json number,headRefName,headRefOid,baseRefName,mergeCommit,isCrossRepository > "$PR_DIR/merged.json"
 ```
-
-一覧が上限件数に達した場合は全件と扱わず、上限を増やして取得し直す。手順 1 の Open PR 一覧も同様に、件数の打ち切りを解消してから判定する。取得に失敗したら停止する。`isCrossRepository` が true の PR は、同名でも対象リポジトリの branch の証拠にしない。PR が見つからない branch は削除せず残す。
-
-branch ごとに先端の完全 SHA と次の出力を記録し、同じ `headRefName` の MERGED PR と照合する。ローカル branch は `refs/heads/<branch>`、手順 10 のリモート側は `refs/remotes/origin/<branch>` を使い、先端を混同しない。
 
 ```bash
-git rev-parse --verify refs/heads/<branch>
-git log --oneline origin/main..refs/heads/<branch>
+# repo-cleanup-after-merge merge evidence
+merge_evidence() {
+  local root="$1" ref="$2" branch="$3" merged_json="$4" open_json="$5" mode="${6:-}"
+  local tip rows row number base head_oid merge_oid base_tip same_tip kind check_oid not_ancestor rc
+  local tab=$'\t' nl=$'\n' resolved='' reasons=''
+
+  if ! tip=$(git -C "$root" rev-parse --verify --quiet "$ref^{commit}"); then
+    printf '先端を解決できない: %s\n' "$ref" >&2
+    return 2
+  fi
+
+  if ! rows=$(jq -nr --arg branch "$branch" --slurpfile open "$open_json" --slurpfile merged "$merged_json" '
+    def pr_list: length == 1 and (.[0] | type == "array");
+    def pr_fields:
+      (.number | type == "number") and
+      (.headRefName | type == "string") and (.baseRefName | type == "string");
+    if (($open | pr_list) and ($merged | pr_list) and
+        all($open[0][]; pr_fields) and
+        all($merged[0][]; pr_fields and (.headRefOid | type == "string") and
+            (.isCrossRepository | type == "boolean") and ((.mergeCommit.oid // "") | type == "string")))
+    then
+      ([$open[0][] | select(.headRefName == $branch)][0]) as $open_head |
+      ([$open[0][], $merged[0][] | select(.baseRefName == $branch)][0]) as $base_pr |
+      if $open_head != null then "keep\tOpen PR #\($open_head.number) の head"
+      elif $base_pr != null then "keep\tPR #\($base_pr.number) の統合先"
+      else
+        [$merged[0][] | select(.headRefName == $branch and .isCrossRepository == false)] |
+        if length == 0 then "keep\tMERGED の PR が無い"
+        else sort_by(.number) | reverse | .[] |
+          [.number, .baseRefName, .headRefOid, (.mergeCommit.oid // "")] | @tsv
+        end
+      end
+    else error("PR 一覧の形式が不正") end
+  '); then
+    printf 'PR 一覧を読み込めない: %s, %s\n' "$open_json" "$merged_json" >&2
+    return 2
+  fi
+
+  if [[ "$rows" == "keep$tab"* ]]; then
+    reasons="${rows#*"$tab"}"
+  else
+    # タブを IFS にして read すると途中の空欄が詰まるため、1 行ずつ分ける。
+    while IFS= read -r row; do
+      [[ -n "$row" ]] || continue
+      number="${row%%"$tab"*}"
+      row="${row#*"$tab"}"
+      base="${row%%"$tab"*}"
+      row="${row#*"$tab"}"
+      head_oid="${row%%"$tab"*}"
+      merge_oid="${row#*"$tab"}"
+      if [[ -z "$base" ]] || ! base_tip=$(git -C "$root" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}"); then
+        reasons+="PR #$number: base の ref を解決できない ($base)$nl"
+        continue
+      fi
+      same_tip=no
+      if [[ "$tip" == "$head_oid" ]]; then
+        same_tip=yes
+      elif [[ "$base" != main ]]; then
+        reasons+="PR #$number: 先端が headRefOid と一致しない$nl"
+        continue
+      fi
+      resolved+="$number$tab$base$tab$base_tip$tab$same_tip$tab$merge_oid$nl"
+    done <<< "$rows"
+
+    for kind in ancestor pr; do
+      if [[ "$kind" == ancestor && "$mode" == pr ]]; then
+        continue
+      fi
+      # この時点で空になり得る欄は末尾の merge_oid だけ。
+      while IFS="$tab" read -r number base base_tip same_tip merge_oid; do
+        [[ -n "$number" ]] || continue
+        if [[ "$kind" == ancestor ]]; then
+          check_oid="$tip"
+          not_ancestor='先端が base に含まれない'
+        elif [[ "$same_tip" != yes ]]; then
+          reasons+="PR #$number: 先端が headRefOid と一致しない$nl"
+          continue
+        elif [[ -z "$merge_oid" ]]; then
+          reasons+="PR #$number: mergeCommit が無い$nl"
+          continue
+        else
+          check_oid="$merge_oid"
+          not_ancestor='base から mergeCommit に到達できない'
+        fi
+
+        if git -C "$root" merge-base --is-ancestor -- "$check_oid" "$base_tip"; then
+          jq -nc --arg ref "$ref" --arg branch "$branch" --arg tip "$tip" --argjson pr "$number" \
+            --arg base "$base" --arg kind "$kind" --arg merge_commit "$merge_oid" '
+            {$ref, $branch, $tip, $pr, $base, $kind, merge_commit: (if $merge_commit == "" then null else $merge_commit end)}
+          ' || return 2
+          return 0
+        else
+          rc=$?
+          if [[ "$rc" != 1 ]]; then
+            printf 'PR #%s: merge-base の確認に失敗した (終了コード %s)\n' "$number" "$rc" >&2
+            return 2
+          fi
+          reasons+="PR #$number: $not_ancestor ($base)$nl"
+        fi
+      done <<< "$resolved"
+    done
+  fi
+
+  jq -nc --arg ref "$ref" --arg branch "$branch" --arg tip "$tip" --arg reasons "$reasons" '
+    {$ref, $branch, $tip, reasons: ($reasons | split("\n") | map(select(length > 0)))}
+  ' || return 2
+  return 1
+}
 ```
 
-手順 1 の Open PR 除外を優先したうえで、次のいずれかを満たせば取り込み済みとする。
+一覧が上限件数に達した場合は全件と扱わず、上限を増やして取得し直す。手順 1 の Open PR 一覧も同様に、件数の打ち切りを解消してから判定する。取得に失敗したら停止する。
 
-- **祖先型:** `git log` が終了コード 0 で出力が空。従来どおり、対応 PR が MERGED であることも確認する。
-- **PR 型（squash / rebase など）:** `git log` に出力があっても、次のすべてを満たす。
-  1. 対応 PR が MERGED で、branch の先端 SHA がその PR の `headRefOid` と一致する。branch 名だけで古い PR を選ばない。
-  2. その PR の `mergeCommit.oid` が空でなく、次が終了コード 0 となる。
+シェルの状態は呼び出しをまたいで残らない。`PR_DIR` を使う各呼び出しの先頭で、表示された絶対パスを設定し直す。`merge_evidence` を使うときは、印付きの関数定義を呼び出しと同じシェルの実行に含める。
 
-  ```bash
-  git merge-base --is-ancestor <mergeCommit.oid> origin/main
-  ```
+一覧を取り直すときは `mktemp -d` をやり直さず、設定し直した `PR_DIR` の `open.json` と `merged.json` を OPEN → MERGED の順で上書きする。削除前は、一覧の取り直しと `merge_evidence` を同じシェルの実行で行う。
 
-  終了コード 1 は到達不能なので残す。それ以外の非 0 は確認エラーとして停止する。
+手順 10 の後に `rm -rf -- "${PR_DIR:?}"` で一覧のディレクトリを消す。後片付けの前に停止して `PR_DIR` が残った場合は、その完全パスを手順 11 で報告する。
 
-`git log` の出力があることだけで「未取り込み」と決めない。PR 型の証拠が欠け、祖先型でもない branch は worktree とともに残す。先端が PR の `headRefOid` と異なる、`mergeCommit` が無い・到達不能、PR が CLOSED で未マージの場合も、PR 型の証拠にはならない。SHA を解決できない・Git コマンドが失敗した場合を「出力が空」と扱わない。
+ローカル branch ごとに `merge_evidence <root> refs/heads/<branch> <branch> <merged.json> <open.json>` を実行する。`<root>` は対象リポジトリの root、一覧の引数は順に `"$PR_DIR/merged.json"` と `"$PR_DIR/open.json"` とする。手順 10 ではリモート側の ref を使い、ローカル側の先端と混同しない。
 
-判定に使った PR 番号・先端 SHA・`mergeCommit.oid`・判定区分を記録する。マージ後に revert されていても、マージ時点で取り込み済みとして扱う。現在の main との tree 一致や `git cherry` の結果で代替しない。削除直前にも Open PR の有無と対象の先端を確認し、変化があれば再判定する。
+`merge_evidence` は次の順に判定する。この判定を手作業で再現しない。
+
+1. 対象 ref の先端を完全な SHA に解決する。解決できなければ確認エラーとする。
+2. OPEN の一覧に `headRefName` が一致する PR があれば残す。
+3. OPEN または MERGED の一覧に `baseRefName` が一致する PR があれば、fork からの PR かどうかにかかわらず、統合先の branch として PR 番号を添えて残す。Open PR の head と統合先の branch は取り込み済みとせず、それらを checkout している worktree も手順 5 の削除対象にしない。
+4. MERGED の一覧で `headRefName` が一致し、`isCrossRepository` が偽の PR を、番号の大きい順に調べる。該当する PR が無ければ残す。CLOSED で未マージの PR や、fork からの PR は証拠にしない。
+5. 候補ごとに、その PR の base の remote-tracking ref（`refs/remotes/origin/<baseRefName>`）を解決する。解決できない候補は理由を記録し、証拠に使わない。
+6. **祖先型:** PR 型より先に、候補の先端がその PR の base に含まれるかを `git merge-base --is-ancestor` で調べる。base が `main` 以外なら、先端とその PR の `headRefOid` の一致も必要である。この場合、先端が遅れている、進んでいる、または branch が作り直されていて先端が違うなら、その PR を根拠にしない。
+7. **PR 型（squash / rebase など）:** 祖先型の証拠が無い場合だけ調べる。先端と PR の `headRefOid` が一致し、`mergeCommit.oid` が空でなく、`git merge-base --is-ancestor` でその PR の base から `mergeCommit.oid` に到達できることが必要である。`git log` に出力があるだけで未取り込みと決めず、PR 型の証拠も確かめる。証拠が欠ける候補は使わない。
+
+手順 8 の `-D` の例外では、第 6 引数に `pr` を付け、祖先型を飛ばして PR 型だけを調べる。Open PR の head・統合先の除外や、候補の PR と base の照合は省かない。`git merge-base --is-ancestor` の終了コード 1 は「祖先ではない」として扱うが、0・1 以外は確認エラーとする。先端 SHA の解決や Git の実行に失敗したときは、空の結果として扱わない。
+
+| 終了コード | 意味 | 標準出力 |
+|---|---|---|
+| 0 | 取り込み済み | 1 行の JSON: `ref`・`branch`・`tip`・`pr`・`base`（`baseRefName`）・`kind`（`ancestor` / `pr`）・`merge_commit`（PR 型は到達を確認した oid。祖先型は PR の `mergeCommit.oid` または `null` で、到達は未確認） |
+| 1 | 取り込み済みとせず、理由を報告して branch と worktree を残す | 1 行の JSON: `ref`・`branch`・`tip`・`reasons`（理由の配列） |
+| 2 | 確認エラー（PR 一覧を読み込めない場合など）。停止して標準エラーの理由を報告する | なし |
+
+0・1・2 以外も確認エラーとして停止し、終了コードと理由を報告する。
+
+判定に使った PR 番号・先端 SHA・base（`baseRefName`）・`merge_commit`・判定区分を記録する。マージ後に revert されていても、マージ時点で取り込み済みとして扱う。現在の base との tree の一致や `git cherry` の結果で代替しない。
+
+#### 削除の直前の取り直し（手順 5・8）
+
+手順 5 で branch を checkout している worktree を削除する直前と、手順 8 でローカル branch を削除する直前に、対象ごとに次を行う。
+
+1. 上記のとおり、既存の `PR_DIR` に OPEN → MERGED の順で一覧を取り直す。最初の判定後に開かれた PR の head と base も保護するためである。
+2. `merge_evidence` をやり直す。手順 8 の `-D` の例外では `pr` を付ける。終了コード 0 でなければ削除しない。
+3. 2 で得た証拠の base が `main` 以外なら、`git -C <root> fetch --no-tags origin "+refs/heads/<base>:refs/remotes/origin/<base>"` でその base の ref を取り直す。base が origin から消えた場合など、fetch が失敗したら、古い ref を使わず削除を見送り、理由を報告する。fetch 後に同じ引数で `merge_evidence` をもう一度実行し、終了コード 0 で、証拠の PR・base・先端 SHA が 2 の結果と同じときだけ削除へ進む。変わった場合は削除せず、再取得を繰り返さずに理由を報告する。
+4. この取り直しでは base の ref だけを更新し、`origin/main` は動かさない。手順 7 の後の HEAD と `origin/main` をずらさず、`git branch -d` の比較条件を変えないためである。証拠の base が `main` のときは、この fetch は行わない。
 
 ### 4. worktree ごとに clean を確認する
 
@@ -262,12 +391,12 @@ git branch -d <branch>
 `-d` が拒否した場合、理由で分岐する。拒否を未マージと同一視しない。
 
 - `used by worktree` または `checked out`: 未マージではない。手順 7 をまだ実行していなければ手順 7 に戻る。手順 7 が衝突で停止した場合は、メイン作業ツリーが checkout しているこの branch を削除せず報告する。他 worktree が掴んでいるならその worktree を残し、この branch は削除しない
-- `not fully merged`: 手順 3 の証拠で切り分ける
-  - **PR 型の例外:** 対応 PR が今も MERGED で、ローカル branch の先端がその `headRefOid` と一致し、`mergeCommit.oid` が `origin/main` の祖先であることを削除直前に確認できた場合だけ、`git branch -D <branch>` を使ってよい。Open PR に対応せず、どの worktree もその branch を checkout していないことも再確認する。先端が変わった・証拠が欠けた場合は削除せず残す。squash 取り込みでは履歴上の祖先でないため `-d` に拒否されても、この証拠で取り込み済みと判断できる。
-  - PR 型を満たさず、`git log --oneline origin/main..refs/heads/<branch>` に出力がある: 削除しない。
-  - `git log` が終了コード 0 で出力が空: `origin/main` には取り込み済みである。PR 型の例外も満たさなければ `-D` は使わず、削除を保留した理由を報告する。`git branch -d` は、upstream の remote-tracking ref があれば upstream と、無ければ HEAD と比較するため、次のどちらかで拒否される
+- `not fully merged`: 手順 3 の `merge_evidence` で切り分ける。通常の判定（`pr` なし）が終了コード 1 なら削除しない。
+  - **PR 型の例外:** 手順 3 の「削除の直前の取り直し」を `merge_evidence <root> refs/heads/<branch> <branch> <merged.json> <open.json> pr` で行う。取り直しを通過し、終了コード 0 で PR の base から `mergeCommit.oid` に到達できることを確認したときだけ `git branch -D <branch>` を使ってよい。Open PR に対応せず、どの worktree もその branch を checkout していないことも再確認する。squash 取り込みでは履歴上の祖先でないため `-d` に拒否されても、この証拠で取り込み済みと判断できる。
+  - 通常の判定が `kind: ancestor` で `pr` を付けた判定が終了コード 1 なら、`-D` を使わず、削除を保留した理由を報告する。`git branch -d` は、upstream の remote-tracking ref があれば upstream と、無ければ HEAD と比較する。
     - upstream が branch の tip を含まない（別の branch を upstream にしている、マージ後に remote branch が書き換えられた）: 手順 7 の checkout が成功していても拒否され、HEAD が tip を含むと git は `even though it is merged to HEAD` の warning を出す。upstream が tip を含まないため削除を保留したと報告する
     - upstream の remote-tracking ref が無い（remote branch の削除後に prune されたもの、upstream 未設定のもの）うえに、手順 7 が衝突で停止して HEAD が古い `origin/main` のまま: HEAD が古いため削除を保留したと報告する
+    - base が `main` 以外で、手順 7 の後の HEAD（`origin/main`）が先端を含まない場合は、upstream に先端が含まれないか upstream が無ければ拒否される。「base が `main` 以外で、`-d` が比べる upstream・HEAD が先端を含まないため保留した」と報告する
 
 detached HEAD では次の warning が出るが、**削除が成功していれば正常**である。upstream にマージ済みであることは確認できており、拒否ではない。
 
@@ -298,17 +427,13 @@ git update-ref -d refs/pr-review/<PR番号>
 
 手順 8 でローカル branch を消すと対象名が手元から消える。手順 3 のマージ済み PR 一覧の `headRefName` から、実在する `refs/remotes/origin/<branch>` を独立に洗い出す。`origin/HEAD`・`origin/main` と Open PR に対応する branch は候補から除外する。
 
-各候補の remote-tracking ref の先端を取得し、手順 3 と同じ判定をその先端に対して行う。
+各 branch に `merge_evidence <root> refs/remotes/origin/<branch> <branch> <merged.json> <open.json>` を実行し、終了コード 0 のものだけを候補にする。統合先の branch は候補にしない。ローカル branch を消せたことや、branch 名だけを根拠にしない。候補には **PR 番号・リモート側の先端 SHA・判定区分・base**（`baseRefName`）を添えて提示する。
 
-```bash
-git rev-parse --verify refs/remotes/origin/<branch>
-git log --oneline origin/main..refs/remotes/origin/<branch>
-git merge-base --is-ancestor <mergeCommit.oid> origin/main
-```
+マージ済みでも、リモート branch の削除を独断で実行しない。対象を提示してユーザー確認を求める。承認後は、次の順で照合する。
 
-PR 型ではリモート側の先端が PR の `headRefOid` と一致し、`mergeCommit.oid` の到達確認が終了コード 0 のものだけを候補にする。`mergeCommit` が無い場合も祖先型なら候補にできる。ローカル branch を消せたことや、branch 名だけを根拠にしない。対応 PR を照合できない、どちらの判定も満たさないものは残す。候補には **PR 番号・リモート側の先端 SHA・判定区分**を添えて提示する。
-
-マージ済みでも、リモート branch の削除を独断で実行しない。対象を提示してユーザー確認を求め、承認を得てから実行する。承認後にも fetch と Open PR・リモート側の先端の照合をやり直し、提示した SHA から変化したものは削除せず、再判定・再確認する。
+1. 手順 2 と同じ fetch をやり直し、リモート側の候補と PR の base の ref を更新する。失敗したら削除しない。ここでは手順 5・8 と異なり、base の ref だけに限定しない。
+2. 手順 3 の取り直し方に従い、既存の `PR_DIR` に OPEN → MERGED の順で一覧を取り直す。
+3. リモート側の ref に対して `merge_evidence` をやり直す。終了コード 0 で、先端 SHA が提示した値と同じものだけを削除する。SHA が変わったものは削除せず、再判定・再確認する。
 
 ```bash
 git push origin --delete <branch>
