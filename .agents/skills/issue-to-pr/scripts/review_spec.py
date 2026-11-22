@@ -31,7 +31,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +73,9 @@ SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
 REQUEST_MISMATCH: str = "the result does not match the review request"
+INCOMPLETE = "incomplete: the reviewer could not finish"
+SPEC_UNREADABLE = "the Spec cannot be read after the review"
+UNEXPECTED_RESULTS = "the runner returned an unexpected number of results"
 CLOSE_RECORD = "close.json"
 STOP_UNRESOLVED = "the stop of a previous review is not confirmed: run close"
 _AWAITING_STATES = ("awaiting_authentication", "awaiting_approval")
@@ -501,22 +504,39 @@ def _stop_unresolved(review_dir: Path, record: dict[str, Any]) -> bool:
     return False
 
 
-def next_round(ledger: Path) -> int:
+@dataclass(frozen=True)
+class _PendingFailure:
+    path: Path
+    record: dict[str, Any]
+
+    def matches(self, review_dir: Path) -> bool:
+        return self.path == review_dir.resolve()
+
+
+def _admission_records(ledger: Path, pending: _PendingFailure | None) -> Iterator[tuple[Path, dict[str, Any]]]:
+    for review_dir in _reviews(ledger):
+        if pending is not None and pending.matches(review_dir):
+            record = pending.record
+        else:
+            review_path = review_dir / "review.json"
+            if review_path.is_symlink() or not review_path.is_file():
+                raise ReviewInputError(
+                    "a review without a result exists: submit the self review, or run close after its runner stopped"
+                )
+            record = _read(review_path)
+        if _stop_unresolved(review_dir, record):
+            raise ReviewInputError(STOP_UNRESOLVED)
+        yield review_dir, record
+
+
+def next_round(ledger: Path, *, pending: _PendingFailure | None = None) -> int:
     """何回目のレビューかを決める。stop 後の決め直しを含む実効の採否を見て、始められなければ ReviewInputError。
 
     失敗したレビューは数えない。
     """
     round_ = 1
-    for review_dir in _reviews(ledger):
-        review_path = review_dir / "review.json"
-        if review_path.is_symlink() or not review_path.is_file():
-            raise ReviewInputError(
-                "a review without a result exists: submit the self review, or run close after its runner stopped"
-            )
-        record = _read(review_path)
-        if _stop_unresolved(review_dir, record):
-            raise ReviewInputError(STOP_UNRESOLVED)
-        state, _result = effective(review_dir)
+    for review_dir, record in _admission_records(ledger, pending):
+        state, _result = _effective(review_dir, _request_of(review_dir), record)
         if state != "completed":
             continue
         decisions = effective_decisions(review_dir)
@@ -1023,6 +1043,7 @@ def _summary(
         "outside_changes": record["outside_changes"],
         "unprotected_changes": record["unprotected_changes"],
         "recovery": record.get("recovery"),
+        "failure": record.get("failure"),
         "correction": record.get("correction"),
         "rejection": record.get("rejection"),
         "diagnostics": record.get("diagnostics"),
@@ -1236,7 +1257,7 @@ def start(
             reasons=[f"the runner did not finish: {failure_reason(error)}"],
             elapsed_seconds=_elapsed(_read(review_dir / "request.json")["created_at"]),
         )
-        _write_new(review_dir / "review.json", record)
+        _write_result(review_dir, record, kind)
         return _summary(review_dir, record, kind)
     outcome = batch.results[0] if len(batch.results) == 1 else None
     response: dict[str, object] | None = None
@@ -1327,10 +1348,14 @@ def start(
         for item in batch_data["results"]:
             for attempt in item["attempts"]:
                 attempt["payload"] = None
+    candidate = intake.candidate if intake is not None else result.model_dump() if result is not None else None
+    reported, truncated = _reported_incomplete(candidate, expected) if INCOMPLETE in reasons else (None, 0)
     record = _record(
         "external",
         reasons=reasons,
         elapsed_seconds=batch.elapsed_seconds,
+        reported_incomplete=reported,
+        reported_incomplete_truncated=truncated,
         requested_agent=outcome.requested_agent if outcome is not None else None,
         actual_agent=outcome.actual_agent if outcome is not None else None,
         identity=attempts[-1].identity.model_dump(mode="json") if attempts else None,
@@ -1359,12 +1384,18 @@ def start(
     )
     if recovery == "retryable" and retry_of is not None:
         record["rejection"]["history"] = _retry_history(review_dir, retry_of, record)
-    _write_new(review_dir / "review.json", record)
+    _write_result(review_dir, record, kind)
     return _summary(review_dir, record, kind)
 
 
 def _same_round_format_failure(
-    ledger: Path, round_: int, assignment: Assignment, spec_sha256: str, request: ReviewRequest
+    ledger: Path,
+    round_: int,
+    assignment: Assignment,
+    spec_sha256: str,
+    request: ReviewRequest,
+    *,
+    pending: _PendingFailure | None = None,
 ) -> bool:
     """同じ回・担当・Spec の内容・依頼（repository を含む）が続く間に形式だけの失敗があるか。
 
@@ -1375,7 +1406,8 @@ def _same_round_format_failure(
     for review_dir in reversed(_reviews(ledger)):
         request_path = review_dir / "request.json"
         review_path = review_dir / "review.json"
-        if not request_path.is_file() or not review_path.is_file():
+        overlay = pending is not None and pending.matches(review_dir)
+        if not request_path.is_file() or (not overlay and not review_path.is_file()):
             break
         try:
             stored = _read_object(request_path)
@@ -1388,7 +1420,7 @@ def _same_round_format_failure(
             break
         if stored_request.repository != request.repository or not _same_request_values(stored_request, request):
             break
-        record: dict[str, Any] = _read(review_path)
+        record: dict[str, Any] = pending.record if pending is not None and overlay else _read(review_path)
         if record.get("state") == "failed" and record.get("recovery") in {"repairable", "retryable"}:
             return True
     return False
@@ -1404,7 +1436,14 @@ def _same_request_values(left: ReviewRequest, right: ReviewRequest) -> bool:
     )
 
 
-def _rerequest_pending(ledger: Path, round_: int, assignment: Assignment, request: ReviewRequest) -> bool:
+def _rerequest_pending(
+    ledger: Path,
+    round_: int,
+    assignment: Assignment,
+    request: ReviewRequest,
+    *,
+    pending: _PendingFailure | None = None,
+) -> bool:
     """最後のレビューが同じ回・同じ担当・同じ依頼の rerequestable な失敗なら真。どれかが欠ければ偽。"""
     reviews = _reviews(ledger)
     if not reviews:
@@ -1412,16 +1451,17 @@ def _rerequest_pending(ledger: Path, round_: int, assignment: Assignment, reques
     last = reviews[-1]
     request_path = last / "request.json"
     review_path = last / "review.json"
+    overlay = pending is not None and pending.matches(last)
     if (
         last.is_symlink()
         or request_path.is_symlink()
         or review_path.is_symlink()
         or not request_path.is_file()
-        or not review_path.is_file()
+        or (not overlay and not review_path.is_file())
     ):
         return False
     raw_request: Any = _read(request_path)
-    raw_record: Any = _read(review_path)
+    raw_record: Any = pending.record if pending is not None and overlay else _read(review_path)
     if not isinstance(raw_request, dict) or not isinstance(raw_record, dict):
         return False
     stored_request = cast(dict[str, Any], raw_request)
@@ -1472,6 +1512,79 @@ def assignment_change(previous: dict[str, Any], current: Assignment, reason: str
     return {"from": previous, "reason": reason}
 
 
+def _require_before_spec_review(spec_path: Path) -> None:
+    if ledger_dir(spec_path).exists():
+        raise ReviewInputError("the Spec review has already started: the design review comes before it")
+
+
+def _admit_design(
+    spec_path: Path, assignment: Assignment, change_reason: str | None, *, pending: _PendingFailure | None = None
+) -> tuple[int, dict[str, Any] | None]:
+    _require_before_spec_review(spec_path)
+    ledger = spec_path.parent / f"{spec_path.stem}{DESIGN_REVIEW_SUFFIX}"
+    last_decided: tuple[Path, dict[str, Any]] | None = None
+    for review_dir, record in _admission_records(ledger, pending):
+        if record["state"] != "completed":
+            continue
+        decisions = effective_decisions(review_dir)
+        if decisions is None:
+            raise ReviewInputError("record the decisions on the completed review first")
+        last_decided = review_dir, decisions
+    if last_decided is None:
+        if change_reason is not None:
+            raise ReviewInputError("--assignment-change-reason is only for a re-review")
+        return 1, None
+    review_dir, decisions = last_decided
+    stored_request: dict[str, Any] = _read(review_dir / "request.json")
+    if int(stored_request["round"]) >= 2:
+        raise ReviewInputError("the design review is already done: only one recheck is allowed")
+    if decisions.get("next") == "stop":
+        raise ReviewInputError("the stopped review must be redecided before starting a recheck")
+    if not decisions.get("recheck", False):
+        raise ReviewInputError("the design review is already done: no recheck is needed")
+    return 2, assignment_change(stored_request["assignment"], assignment, change_reason)
+
+
+def _review_admission(
+    kind: Kind,
+    request: ReviewRequest,
+    assignment: Assignment,
+    change_reason: str | None,
+    *,
+    pending: _PendingFailure | None = None,
+    new_context: bool = False,
+) -> tuple[int, dict[str, Any] | None]:
+    """起動と案内で同じ門を検査する。案内では書き込み前の失敗を ledger に重ねて読む。"""
+    spec_path = Path(request.spec_path)
+    ledger = ledger_dir(spec_path, kind)
+    if kind.suffix == DESIGN_REVIEW_SUFFIX:
+        round_, change = _admit_design(spec_path, assignment, change_reason, pending=pending)
+        current_sha256 = _sha256(_read_spec(spec_path))
+    else:
+        if not _reviews(ledger) and design_gate_unresolved(spec_path):
+            raise ReviewInputError(
+                "the design review gate is not resolved: the last design review has no decisions, "
+                "a recheck is pending, or the stopped review is not redecided"
+            )
+        round_ = next_round(ledger, pending=pending)
+        current_sha256 = _sha256(_read_spec(spec_path))
+        change = None
+        if round_ > 1:
+            previous = _request_of(_last_decided(ledger))["assignment"]
+            change = assignment_change(previous, assignment, change_reason)
+        elif change_reason is not None:
+            raise ReviewInputError("--assignment-change-reason is only for a re-review")
+    # 最後の依頼と context が異なる場合は、同じ依頼に限る両ガードはそこで探索を止める。
+    reviews = _reviews(ledger) if new_context else []
+    if new_context and pending is not None and reviews and pending.matches(reviews[-1]):
+        return round_, change
+    if _rerequest_pending(ledger, round_, assignment, request, pending=pending):
+        raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
+    if _same_round_format_failure(ledger, round_, assignment, current_sha256, request, pending=pending):
+        raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
+    return round_, change
+
+
 def review(
     config: Config,
     request: ReviewRequest,
@@ -1485,26 +1598,8 @@ def review(
     再レビューは 1 回まで。利用者が別の担当を指定した場合だけ、その理由を付けて担当を変えられる。
     """
 
-    def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
-        ledger = ledger_dir(spec_path)
-        if not _reviews(ledger) and design_gate_unresolved(spec_path):
-            raise ReviewInputError(
-                "the design review gate is not resolved: the last design review has no decisions, "
-                "a recheck is pending, or the stopped review is not redecided"
-            )
-        round_ = next_round(ledger)
-        current_sha256 = _sha256(_read_spec(spec_path))
-        change = None
-        if round_ > 1:
-            previous = _request_of(_last_decided(ledger))["assignment"]
-            change = assignment_change(previous, assignment, assignment_change_reason)
-        elif assignment_change_reason is not None:
-            raise ReviewInputError("--assignment-change-reason is only for a re-review")
-        if _rerequest_pending(ledger, round_, assignment, request):
-            raise ReviewInputError("the last review failed only because the Spec changed during it; use rerequest")
-        if _same_round_format_failure(ledger, round_, assignment, current_sha256, request):
-            raise ReviewInputError("this round already has a format-only failure of the same assignment; use retry")
-        return round_, change
+    def admit(_spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
+        return _review_admission(SPEC_REVIEW, request, assignment, assignment_change_reason)
 
     return start(
         SPEC_REVIEW,
@@ -1616,10 +1711,13 @@ def _later_reviews(ledger: Path, review_dir: Path) -> list[Path]:
     return reviews[original + 1 :]
 
 
-def _retry_blocked_by_later(later_reviews: list[Path], review_dir: Path) -> bool:
+def _retry_blocked_by_later(
+    later_reviews: list[Path], review_dir: Path, *, pending: _PendingFailure | None = None
+) -> bool:
     for later in later_reviews:
         result = later / "review.json"
-        if result.is_symlink() or not result.is_file() or not stop_confirmed_later(later):
+        overlay = pending is not None and pending.matches(later)
+        if result.is_symlink() or (not overlay and not result.is_file()) or not stop_confirmed_later(later):
             return True
         if _request_of(later).get("retry_of") != review_dir.name:
             return True
@@ -1850,6 +1948,8 @@ def _record(
         "correction": None,
         "diagnostics": [],
         "diagnostic_error": None,
+        "reported_incomplete": None,
+        "reported_incomplete_truncated": 0,
     }
     record.update(fields)
     return record
@@ -1931,7 +2031,7 @@ def assess(
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
     result: Any = None
     if len(batch.results) != 1:
-        reasons.append("the runner returned an unexpected number of results")
+        reasons.append(UNEXPECTED_RESULTS)
     elif batch.results[0].state != "success" or not batch.results[0].attempts:
         outcome = batch.results[0]
         reasons.append(f"runner: {outcome.state}{'; fallback exhausted' if outcome.fallback_exhausted else ''}")
@@ -1950,12 +2050,12 @@ def assess(
             if (result.review_id, result.spec_sha256) != expected:
                 reasons.append(REQUEST_MISMATCH)
             if result.status != "completed":
-                reasons.append("incomplete: the reviewer could not finish")
+                reasons.append(INCOMPLETE)
     try:
         if _sha256(_read_spec(spec_path)) != expected[1]:
             reasons.append(SPEC_CHANGED)
     except ReviewInputError, OSError:
-        reasons.append("the Spec cannot be read after the review")
+        reasons.append(SPEC_UNREADABLE)
     if batch.outside_changes:
         reasons.append(f"outside_changes: {', '.join(batch.outside_changes)}")
     for attempt in attempts:
@@ -1990,7 +2090,21 @@ def _fields(error: ValidationError) -> str:
 
 def _reported_failures(candidate: dict[str, object]) -> list[str]:
     """形式の不備と併存していても、明示された未完了は担当の失敗として扱う。"""
-    return ["incomplete: the reviewer could not finish"] if candidate.get("status") == "incomplete" else []
+    return [INCOMPLETE] if candidate.get("status") == "incomplete" else []
+
+
+def _reported_incomplete(
+    candidate: dict[str, object] | None, expected: tuple[str, str]
+) -> tuple[list[str] | None, int]:
+    if candidate is None or (candidate.get("review_id"), candidate.get("spec_sha256")) != expected:
+        return None, 0
+    value = candidate.get("incomplete")
+    if not isinstance(value, list):
+        return None, 0
+    entries = [entry for entry in cast(list[object], value) if isinstance(entry, str)]
+    kept = entries[:20]
+    truncated = len(entries) - len(kept) + sum(len(entry) > 2000 for entry in kept)
+    return [entry[:2000] for entry in kept], truncated
 
 
 def _request_of(review_dir: Path) -> dict[str, Any]:
@@ -2099,18 +2213,17 @@ def _keep_record(path: Path, tag: str) -> str:
 
 def effective(review_dir: Path) -> tuple[str, ReviewResult | None]:
     """review.json と、あれば repair.json の差し替えを照合した実効の状態と結果。崩れていれば ReviewInputError。"""
-    request = _request_of(review_dir)
-    review_path = review_dir / "review.json"
-    if review_path.is_symlink() or not review_path.is_file():
-        raise ReviewInputError("the review has no result")
-    record: dict[str, Any] = _read(review_path)
-    if record["state"] == "completed":
+    return _effective(review_dir, _request_of(review_dir), _result_record(review_dir))
+
+
+def _effective(review_dir: Path, request: dict[str, Any], record: dict[str, Any]) -> tuple[str, ReviewResult | None]:
+    if record.get("state") == "completed":
         try:
             result = ReviewResult.model_validate(record["result"])
         except ValidationError as error:
             raise ReviewInputError(f"invalid result: {_fields(error)}") from None
         return "completed", result
-    if record["state"] != "failed":
+    if record.get("state") != "failed":
         raise ReviewInputError("the review has an unknown state")
     try:
         raw_repair: Any = _read_repair(review_dir / "repair.json")
@@ -2162,7 +2275,10 @@ def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dic
         raise ReviewInputError("the result does not match the review request")
     reasons: list[str] = []
     if result.status != "completed":
-        reasons.append("incomplete: the reviewer could not finish")
+        reasons.append(INCOMPLETE)
+    reported, truncated = (
+        _reported_incomplete(result.model_dump(), _expected(request)) if INCOMPLETE in reasons else (None, 0)
+    )
     spec_path = Path(request["request"]["spec_path"])
     if _sha256(_read_spec(spec_path)) != request["spec_sha256"]:
         reasons.append(SPEC_CHANGED)
@@ -2173,9 +2289,11 @@ def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dic
         elapsed_seconds=_elapsed(request["created_at"]),
         requested_agent="self",
         actual_agent="self",
-        result=result.model_dump(mode="json"),
+        result=result.model_dump(mode="json") if not reasons else None,
+        reported_incomplete=reported,
+        reported_incomplete_truncated=truncated,
     )
-    _write_new(review_dir / "review.json", record)
+    _write_result(review_dir, record, kind)
     return _summary(review_dir, record, kind)
 
 
@@ -2304,6 +2422,8 @@ def _operation_options(
     review_dir: Path,
     stored: dict[str, Any],
     record: dict[str, Any],
+    *,
+    pending: _PendingFailure | None = None,
 ) -> list[dict[str, str]]:
     request = _stored_request(stored)
     spec_path = Path(request.spec_path)
@@ -2349,7 +2469,11 @@ def _operation_options(
         options.append(
             {"operation": "repair", "when": "候補が原文の補正結果と一致する", "effect": "補正済みの候補を記録する"}
         )
-    if not broken_repair and stored.get("retry_of") is None and not _retry_blocked_by_later(later, review_dir):
+    if (
+        not broken_repair
+        and stored.get("retry_of") is None
+        and not _retry_blocked_by_later(later, review_dir, pending=pending)
+    ):
         options.append(
             {
                 "operation": "retry",
@@ -2358,6 +2482,561 @@ def _operation_options(
             }
         )
     return options
+
+
+# --- 形式の復旧に回さない失敗の案内 --------------------------------------------------------------------------------
+
+
+_CAUSE_ORDER = (
+    "stop_unconfirmed",
+    "sensitive",
+    "awaiting_human",
+    "unsupported",
+    "interrupted",
+    "preparation",
+    "setup",
+    "rate_limit",
+    "reviewer_wrote",
+    "unauditable",
+    "outside_changes",
+    "response_unsaved",
+    "spec_unreadable",
+    "spec_changed",
+    "request_mismatch",
+    "incomplete",
+    "transient",
+    "unclassified",
+)
+_TRANSIENT_STATES = {"timed_out", "response_failed", "launch_failed", "missing_result", "invalid_result"}
+
+
+@dataclass(frozen=True)
+class _FailureAttempt:
+    number: int
+    saved: dict[str, Any]
+    diagnostic: dict[str, Any]
+
+    @property
+    def agent(self) -> str | None:
+        return self.saved.get("agent_id")
+
+    @property
+    def state(self) -> str:
+        return self.saved["state"]
+
+
+@dataclass(frozen=True)
+class _FailureCause:
+    kind: str
+    reason: str | None = None
+    attempt: _FailureAttempt | None = None
+    informational: bool = False
+
+    def as_dict(self, role: str, last_state: str | None) -> dict[str, Any]:
+        attempt = self.attempt
+        state = last_state if attempt is not None else None
+        return {
+            "kind": self.kind,
+            "agent_id": attempt.agent if attempt is not None else None,
+            "attempt": attempt.number if attempt is not None else None,
+            "reason": self.reason,
+            "signature": f"d:{role}:{self.kind}" + (f".{state}" if state is not None else ""),
+        }
+
+
+def _failure_attempts(record: dict[str, Any]) -> list[_FailureAttempt]:
+    batch = _object_or_empty(record.get("batch"))
+    items: list[object] = record.get("diagnostics") or []
+    attempts: list[_FailureAttempt] = []
+    for outcome in batch.get("results", []):
+        for raw in _object_or_empty(outcome).get("attempts", []):
+            index = len(attempts)
+            saved = _object_or_empty(raw)
+            diagnostic = _object_or_empty(items[index]) if index < len(items) else {}
+            if diagnostic.get("agent_id") != saved.get("agent_id") or diagnostic.get("state") != saved.get("state"):
+                diagnostic = {}
+            attempts.append(_FailureAttempt(index + 1, saved, diagnostic))
+    return attempts
+
+
+def _attempt_failure(
+    attempt: _FailureAttempt, *, last: bool, unresolved: bool, diagnostic_missing: bool
+) -> tuple[str | None, bool]:
+    state = attempt.state
+    saved = attempt.saved
+    diagnostic = attempt.diagnostic
+    cause = diagnostic.get("cause")
+    if unresolved and saved.get("stop_confirmed") is False:
+        return "stop_unconfirmed", False
+    if saved.get("sensitive_paths"):
+        return "sensitive", False
+    if state in _AWAITING_STATES or saved.get("denied_tools") or (last and cause in {"authentication", "approval"}):
+        return "awaiting_human", not last
+    if state in {"unsupported", "interrupted"}:
+        return state, False
+    if diagnostic.get("preparation_diagnostic") is not None:
+        return "preparation", False
+    if last and (
+        cause in {"launcher_setup", "sandbox"}
+        or _object_or_empty(diagnostic.get("launcher_preflight")).get("kind") == "setup"
+    ):
+        return "setup", False
+    if last and cause == "rate_limit":
+        return "rate_limit", False
+    if state in _TRANSIENT_STATES:
+        return ("unclassified" if diagnostic_missing else "transient"), False
+    return None, False
+
+
+def _reason_failure(reason: str, attempts: list[_FailureAttempt], *, has_format_errors: bool) -> _FailureCause | None:
+    if reason == UNEXPECTED_RESULTS:
+        return _FailureCause("unauditable", reason)
+    for attempt in reversed(attempts):
+        if reason == f"{attempt.agent} changed its worktree although the role does not write":
+            return _FailureCause("reviewer_wrote", reason, attempt)
+        if reason in {
+            f"the worktree of {attempt.agent} is missing, so its changes cannot be audited",
+            f"the worktree of {attempt.agent} cannot be read with git",
+        }:
+            return _FailureCause("unauditable", reason, attempt)
+    if reason.endswith(" changed its worktree although the role does not write"):
+        return _FailureCause("reviewer_wrote", reason)
+    if reason.startswith("the worktree of ") and reason.endswith(
+        (" is missing, so its changes cannot be audited", " cannot be read with git")
+    ):
+        return _FailureCause("unauditable", reason)
+    if reason.startswith("outside_changes:"):
+        return _FailureCause("outside_changes", reason)
+    cause = {
+        "response_unsaved": "response_unsaved",
+        SPEC_UNREADABLE: "spec_unreadable",
+        SPEC_CHANGED: "spec_changed",
+        REQUEST_MISMATCH: "request_mismatch",
+        INCOMPLETE: "incomplete",
+    }.get(reason)
+    if cause is not None:
+        return _FailureCause(cause, reason)
+    if reason.startswith(("denied_tools:", "awaiting:", "sensitive_paths:")):
+        # 該当する試行に帰属させるため、理由の行だけから別の原因は作らない。
+        return None
+    if reason.startswith("invalid_result:"):
+        return None if has_format_errors else _FailureCause("transient", reason)
+    if reason in {"response_too_large", "unreadable_response", "ambiguous_response"}:
+        return None  # 併記された形式の不備は review-format の対象
+    return _FailureCause("unclassified", reason)
+
+
+def _failure_causes(
+    record: dict[str, Any], attempts: list[_FailureAttempt], *, unresolved: bool, stopped_or_not_started: bool
+) -> list[_FailureCause]:
+    reasons: list[str] = record.get("reasons", [])
+    stop_reasons = [
+        reason for reason in reasons if reason.startswith(("stop_unconfirmed:", "the runner did not finish"))
+    ]
+    runner_reason = next((reason for reason in reasons if reason.startswith("runner: ")), None)
+    diagnostic_missing = record.get("diagnostics", []) is None
+    causes: list[_FailureCause] = []
+    last_classified = False
+    for attempt in attempts:
+        last = attempt.number == len(attempts)
+        kind, informational = _attempt_failure(
+            attempt, last=last, unresolved=unresolved, diagnostic_missing=diagnostic_missing
+        )
+        if kind is None:
+            continue
+        last_classified = last
+        reason = runner_reason if last else None
+        if kind == "stop_unconfirmed" and stop_reasons:
+            reason = stop_reasons[0]
+        elif kind == "awaiting_human":
+            reason = next(
+                (
+                    line
+                    for line in reasons
+                    if line == f"awaiting: {attempt.agent}: {attempt.state}"
+                    or (line.startswith("denied_tools:") and attempt.saved.get("denied_tools"))
+                ),
+                reason,
+            )
+        elif kind == "sensitive":
+            reason = next((line for line in reasons if line.startswith("sensitive_paths:")), reason)
+        causes.append(_FailureCause(kind, reason, attempt, informational))
+    if unresolved and not any(cause.kind == "stop_unconfirmed" for cause in causes):
+        causes.append(_FailureCause("stop_unconfirmed", stop_reasons[0] if stop_reasons else None))
+    for reason in reasons:
+        if reason == runner_reason or reason in stop_reasons:
+            continue
+        cause = _reason_failure(reason, attempts, has_format_errors=record.get("format") is not None)
+        if cause is not None:
+            if diagnostic_missing and cause.kind == "transient":
+                cause = _FailureCause("unclassified", reason)
+            causes.append(cause)
+    if runner_reason is not None and not last_classified:
+        state = runner_reason.removeprefix("runner: ").split(";", 1)[0]
+        if state in _TRANSIENT_STATES and not diagnostic_missing:
+            causes.append(_FailureCause("transient", runner_reason))
+        elif state in {"unsupported", "interrupted"} or state in _AWAITING_STATES:
+            causes.append(_FailureCause("awaiting_human" if state in _AWAITING_STATES else state, runner_reason))
+        else:
+            causes.append(_FailureCause("unclassified", runner_reason))
+    if (record.get("outside_changes") or _object_or_empty(record.get("batch")).get("outside_changes")) and not any(
+        cause.kind == "outside_changes" for cause in causes
+    ):
+        causes.append(_FailureCause("outside_changes"))
+    if not causes or all(cause.informational for cause in causes):
+        # runner が戻らなかった記録は、停止済み、または試行が無いと確かめた場合に限り再依頼できる。
+        if stopped_or_not_started and not any(reason not in stop_reasons for reason in reasons):
+            causes.append(_FailureCause("transient"))
+        else:
+            causes.append(_FailureCause("unclassified"))
+    return sorted(causes, key=lambda cause: _CAUSE_ORDER.index(cause.kind))
+
+
+_Operation = dict[str, str]
+_Stop = tuple[int, str]
+_ADMISSION_ERRORS = (ReviewInputError, OSError, subprocess.SubprocessError)
+
+
+def _operation(name: str, when: str, effect: str) -> _Operation:
+    return {"operation": name, "when": when, "effect": effect}
+
+
+@dataclass(frozen=True)
+class _FailureEntries:
+    external: bool
+    review: bool
+    review_continue: bool
+    retry: _Operation | None
+    closed: bool
+
+
+def _failure_entries(
+    kind: Kind, review_dir: Path, stored: dict[str, Any], record: dict[str, Any], *, closed: bool
+) -> _FailureEntries:
+    external = stored.get("mode") == "external"
+    can_review = can_continue = False
+    retry = None
+    try:
+        request = _stored_request(stored)
+        ledger = ledger_dir(Path(request.spec_path), kind)
+        later = _later_reviews(ledger, review_dir)
+        assignment = Assignment.model_validate(stored.get("assignment"))
+        reason: str | None = _object_or_empty(stored.get("assignment_change")).get("reason")
+    except ReviewInputError, OSError, ValidationError:
+        return _FailureEntries(external, False, False, None, closed)
+    pending = _PendingFailure(review_dir.resolve(), record)
+    try:
+        _review_admission(kind, request, assignment, reason, pending=pending)
+    except _ADMISSION_ERRORS:
+        pass
+    else:
+        can_review = True
+    if not later and (not external or record.get("batch") is not None or closed):
+        try:
+            _review_admission(kind, request, assignment, reason, pending=pending, new_context=True)
+        except _ADMISSION_ERRORS:
+            pass
+        else:
+            can_continue = True
+    retry_of = stored.get("retry_of")
+    if closed and isinstance(retry_of, str) and REVIEW_DIR.fullmatch(retry_of):
+        original = ledger / retry_of
+        with suppress(*_ADMISSION_ERRORS):
+            retry = next(
+                (
+                    option
+                    for option in _operation_options(
+                        kind, original, _request_of(original), _result_record(original), pending=pending
+                    )
+                    if option["operation"] == "retry"
+                ),
+                None,
+            )
+            if retry is not None:
+                retry = {
+                    **retry,
+                    "when": f"{original} の記録で、停止を確認済み、Spec と HEAD が依頼のまま。"
+                    f"監査可能な checkout を使う。{retry['when']}（閉じた後の依頼として数える）",
+                }
+    return _FailureEntries(external, can_review, can_continue, retry, closed)
+
+
+def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[_Operation], _Stop | None]:
+    """各原因の操作と、その原因で操作が残らない場合の停止条件を返す。"""
+    ops: list[_Operation] = []
+    cleanup = False
+    retry = None
+    review_when = ""
+    continue_when = ""
+    stop: _Stop = (5, "現在のレビューの開始条件を満たす操作が無い")
+    attempt = cause.attempt
+    diagnostic = attempt.diagnostic if attempt is not None else {}
+    match cause.kind:
+        case "sensitive":
+            review_when = "機微な出力を使わず、必要なら依頼の入力から秘密を除いた"
+            stop = (3, "機微な出力を隔離したまま、出力を再利用せずに再依頼できない")
+            if entries.review:
+                ops.append(
+                    _operation(
+                        "isolate_sensitive",
+                        "機微な領域を消さず保持でき、複製・公開しない",
+                        "cleanup の retained に領域を残し、最終報告にパスを記す",
+                    )
+                )
+        case "awaiting_human":
+            stop = (2, "認証・承認の状態を確かめる正規の経路は無い。呼び出しの誤りでなければ人の対応が必要")
+            if entries.review:
+                ops.append(
+                    _operation(
+                        "reobserve",
+                        "値を表示せず、with_keys.py の経由、env の変数名、前回と同じ設定・ランチャー、"
+                        "denied_tools が依頼・設定で許可すべきでない操作かを照合する",
+                        "司令塔の誤りだけを直す。env の修正は誤りと確かめた場合に限り "
+                        "SESSION 内の写しを --template に渡す",
+                    )
+                )
+                cleanup, review_when = True, "司令塔の呼び出し・依頼の誤りを確認して直した"
+        case "unsupported":
+            review_when = (
+                "runtime・command と adapter の対応、割り当て済み fallback、最後の state・cause を調べ、"
+                "司令塔の --template の誤りなら SESSION 内の写しで直した（担当・既定設定は変えない）"
+            )
+            stop = (4, "固定した担当で対応済みの経路が無い")
+        case "interrupted":
+            stop = (4, "利用者が中断したか、司令塔・ホストによる中断と確かめられない")
+            if entries.review:
+                ops.append(
+                    _operation("interrupted_owner", "利用者の中断でないことを照合する", "中断した主体を確かめる")
+                )
+                cleanup, review_when = True, "司令塔・ホストによる中断だと確かめた"
+        case "preparation":
+            reason = _object_or_empty(diagnostic.get("preparation_diagnostic")).get("reason")
+            stop = (3, "準備の失敗箇所がこの run の領域・資源だと確認できない")
+            if reason in {"destination_exists", "destination_invalid"}:
+                ops.append(
+                    _operation(
+                        "fix_runner_dir",
+                        "この run の新しい出力先を確保できる",
+                        "存在しないパスを runner の出力先にする",
+                    )
+                )
+                review_when = "新しい出力先を用意した"
+            elif reason == "permission_denied":
+                ops.append(
+                    _operation("fix_runner_dir", "出力先がこの run の SESSION の下にある", "自分の出力先の権限を直す")
+                )
+                review_when = "この run の出力先の権限を直した"
+            elif reason == "revision_invalid":
+                ops.append(
+                    _operation("fix_input", "最初に採用した SHA を照合できる", "依頼の revision を確認して直す")
+                )
+                review_when = "依頼の revision を最初に採用した SHA と照合した"
+            elif reason in {"already_registered", "lock_held", "registration_unreadable"}:
+                ops.append(
+                    _operation(
+                        "fix_runner_dir",
+                        "登録・ロックがこの run の資源だと監査で確かめた",
+                        "確認済みの登録・ロックだけを外す",
+                    )
+                )
+                review_when = "この run が所有する登録・ロックを外した"
+            else:
+                return _failure_plan(_FailureCause("transient"), entries)
+        case "setup":
+            preflight = _object_or_empty(diagnostic.get("launcher_preflight"))
+            action = preflight.get("next_action")
+            detail = f"（診断の next_action: {action}）" if isinstance(action, str) else ""
+            stop = (5, f"レビューの起動設定を修復する正規の経路が無い{detail}")
+            script = preflight.get("setup_script")
+            launcher = preflight.get("launcher")
+            if (
+                entries.review
+                and preflight.get("repair") == "setup_provider"
+                and isinstance(script, str)
+                and isinstance(launcher, str)
+                and diagnostics.is_provider_setup_script(script, launcher=launcher)
+            ):
+                ops.append(
+                    _operation(
+                        "repair_setup",
+                        "利用者がこの run で固定した担当への再依頼を明示し、"
+                        "PI_CODING_AGENT_DIR は未設定か既定の $HOME/.pi/agent を指す",
+                        f"親の main worktree で zsh scripts/{script} を 1 回実行し、"
+                        "with_keys.py 経由の key を値を表示せず照合する",
+                    )
+                )
+                cleanup, review_when = True, "許可された provider の設定を修復し、key の受け渡しを確認した"
+        case "rate_limit":
+            stop = (
+                2,
+                "停止済みの試行で予算と期限内のリセット時刻を確かめられないか、人が上限・残高を解消する必要がある",
+            )
+            if entries.review:
+                ops.append(
+                    _operation(
+                        "wait",
+                        "停止済みの試行のログにリセット時刻があり、役割の期限と Issue の予算内",
+                        "リセット時刻を過ぎるまで待つ（予算を超える場合は条件 1 で止める）",
+                    )
+                )
+                cleanup, review_when = True, "リセット時刻を過ぎた"
+        case "reviewer_wrote":
+            stop = (3, "試行の変更を保全し、読み取り専用の条件を補足して再依頼できない")
+            cleanup = True
+            continue_when = "試行の commit を ref に保全し、読み取り専用の役割であることを context に足す"
+        case "unauditable":
+            cleanup, review_when = True, "停止と作業領域の帰属を確かめ、作業領域を作り直せる"
+            stop = (3, "停止・作業領域の帰属を確かめられない")
+        case "outside_changes":
+            cleanup, review_when = True, "一覧の登録と変更元を照合し、この run が所有する登録だけを保全して外した"
+            stop = (3, "他者の登録か、登録・変更元の所有を確かめられない")
+        case "response_unsaved":
+            ops.append(
+                _operation("fix_storage", "review_dir の容量・権限をこの run で直せる", "結果を保存できる領域に戻す")
+            )
+            cleanup, review_when = True, "保存先を直して元の所見を確認した"
+            stop = (3, "結果の保存先や元の所見を確保できない")
+        case "spec_unreadable":
+            ops.append(_operation("fix_input", "依頼の Spec のパスと所有を確認できる", "Spec を読み直せるようにする"))
+            review_when = "依頼の Spec を読み直せる"
+            stop = (3, "依頼の Spec を読めず、確認できない")
+        case "spec_changed":
+            review_when = "司令塔がこの run のレビュー中に行った編集と照合した。現在の Spec を使う"
+            stop = (3, "Spec の変化を司令塔自身の編集と確認できない")
+        case "incomplete":
+            incomplete = "reported_incomplete と依頼を照合し、実際に不足した点を確かめた"
+            cleanup = True
+            continue_when = f"{incomplete}上で、根拠のある補足を context に足す"
+            if not entries.external:
+                review_when = f"{incomplete}上で、同じ self の作業を続ける"
+            stop = (1, "未完了を解消するための新しい補足を組み立てられないか、その再依頼を出せない")
+        case "transient" | "request_mismatch":
+            cleanup = True
+            retry = entries.retry
+            if retry is None:
+                review_when = "同じ依頼での再依頼を使っておらず、予算内である"
+                if entries.closed:
+                    review_when += "（閉じた後の依頼として数える）"
+                if cause.kind == "request_mismatch":
+                    review_when += "。前の結果は採用しない"
+            stop = (5, "同じ依頼の review も元の記録への retry も開始条件を通らない")
+        case _:
+            stop = (5, "原因を分類できない。diagnostic_error と試行の停止結果を確認する")
+
+    launch: list[_Operation] = []
+    if retry is not None:
+        launch.append(retry)
+    if review_when and entries.review:
+        when = f"{review_when}。"
+        if entries.external:
+            when += "監査可能な checkout と新しい --runner-dir を使い、revision が HEAD と一致する"
+        else:
+            when += "revision が HEAD と一致する"
+        launch.append(_operation("review", when, "担当を変えずに新しく依頼する"))
+    if continue_when and entries.review_continue:
+        when = f"{continue_when}。連鎖内で未使用の context で、revision が HEAD と一致する"
+        if entries.external:
+            when += "。cleanup 後に runner の領域が残っていない。監査可能な checkout と新しい --runner-dir を使う"
+        launch.append(_operation("review_continue", when, "同じ担当に補足付きで依頼する"))
+    if launch and cleanup and entries.external:
+        ops.append(
+            _operation("cleanup", "停止と領域の帰属を確かめた", "試行の commit・応答を保全し、所有する領域を片付ける")
+        )
+    ops.extend(launch)
+    return (ops, None) if ops else ([], stop)
+
+
+def failure_guidance(review_dir: Path, record: dict[str, Any], kind: Kind = SPEC_REVIEW) -> dict[str, Any] | None:
+    """記録を変更せず、この失敗の原因と今の開始条件に合う操作を求める。"""
+    if record.get("state") != "failed" or record.get("recovery") is not None:
+        return None
+    stored = _request_of(review_dir)
+    repair = review_dir / "repair.json"
+    if kind == SPEC_REVIEW and (repair.exists() or repair.is_symlink()):
+        if _effective(review_dir, stored, record)[0] == "completed":
+            return None
+    attempts = _failure_attempts(record)
+    closed = stop_confirmed_later(review_dir)
+    unresolved = _stop_unresolved(review_dir, record)
+    external = stored.get("mode") == "external"
+    no_batch = external and record.get("batch") is None
+    no_attempts = False
+    if no_batch and not closed and not unresolved:
+        with suppress(ReviewInputError):
+            no_attempts = not _runner_may_have_attempts(_runner_directory(stored))
+    causes = _failure_causes(record, attempts, unresolved=unresolved, stopped_or_not_started=closed or no_attempts)
+    operations: list[_Operation] = []
+    stop: _Stop | None = None
+    if unresolved:
+        operations.append(
+            _operation(
+                "close",
+                "停止の根拠を確認できる。確認できなければ条件 3 で止める",
+                "停止を確かめて記録を閉じ、explain で残りの原因を読む",
+            )
+        )
+    elif no_batch and not (closed or no_attempts):
+        # owner の無い古い記録では既存の起動ガードは止めないが、停止や試行なしを推測して再依頼を案内しない。
+        stop = (3, "試行の停止、または試行が無いことを確かめられない")
+    else:
+        entries = _failure_entries(kind, review_dir, stored, record, closed=closed)
+        stops: list[_Stop] = []
+        for cause in causes:
+            if cause.informational:
+                continue
+            options, blocked = _failure_plan(cause, entries)
+            if blocked is not None:
+                stops.append(blocked)
+            operations.extend(option for option in options if option not in operations)
+        if stops:
+            priority = (3, 2, 4, 1, 5)
+            stop = min(stops, key=lambda entry: priority.index(entry[0]))
+            operations = []
+    last_state = attempts[-1].state if attempts else None
+    work_dirs = [attempt.saved["work_dir"] for attempt in attempts if attempt.saved.get("work_dir") is not None]
+    return {
+        "causes": [cause.as_dict(kind.role, last_state) for cause in causes],
+        "next_operations": operations,
+        "stop": {"condition": stop[0], "because": stop[1]}
+        if stop is not None
+        else {"condition": None, "because": None},
+        "takeover": {
+            "allowed": False,
+            "because": (
+                "利用者が指定した担当で独立したレビューを行うため、司令塔や他の担当に置き換えない"
+                if external
+                else "同じ self が続けるので、別の担当による引き取りではない"
+            ),
+        },
+        "preserved": {
+            "runner_dir": stored.get("runner_dir"),
+            "response": _object_or_empty(record.get("response")).get("path"),
+            "work_dirs": work_dirs,
+        },
+    }
+
+
+def _write_result(review_dir: Path, record: dict[str, Any], kind: Kind) -> None:
+    record["failure"] = failure_guidance(review_dir, record, kind)
+    _write_new(review_dir / "review.json", record)
+
+
+def explain(review_dir: Path, kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
+    stored = _request_of(review_dir)
+    record = _result_record(review_dir)
+    state = record.get("state")
+    if state not in ("failed", "completed"):
+        raise ReviewInputError("the review has an unknown state")
+    recovery = record.get("recovery")
+    repair = review_dir / "repair.json"
+    if state == "failed" and kind == SPEC_REVIEW and (repair.exists() or repair.is_symlink()):
+        state, _ = _effective(review_dir, stored, record)
+    return {
+        "review_dir": str(review_dir),
+        "state": state,
+        "recovery": recovery,
+        "failure": failure_guidance(review_dir, record, kind) if state == "failed" else None,
+    }
 
 
 def _operation_rejection(
@@ -2695,7 +3374,7 @@ def _check_close_stop(runner_dir: Path, owner: liveness.ProcessStamp | None, kin
     return check
 
 
-def close(review_dir: Path) -> dict[str, Any]:
+def close(review_dir: Path, review_kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
     """異常終了した外部レビューを閉じるか、読めない整形記録を退避する。runner の出力先は片付けない。"""
     request: Any = _request_of(review_dir)
     if not isinstance(request, dict):
@@ -2779,9 +3458,11 @@ def close(review_dir: Path) -> dict[str, Any]:
             review_dir / CLOSE_RECORD,
             _CloseRecord(by="close", kind=kind, check=check, kept=[], closed_at=_now()).model_dump(mode="json"),
         )
+    summary = outcome("closed", check, None)
     if missing_result is not None:
-        _write_new(review_path, missing_result)
-    return outcome("closed", check, None)
+        _write_result(review_dir, missing_result, review_kind)
+        summary["failure"] = missing_result["failure"]
+    return summary
 
 
 def _runner_retention_reason(record: dict[str, Any], batch: BatchResult) -> str | None:
@@ -2998,6 +3679,9 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("close", help="runner の停止を確かめ、外部レビューの記録を閉じる").add_argument(
         "--review-dir", type=Path, required=True
     )
+    commands.add_parser("explain", help="レビューの記録を変更せず、今の失敗の分類と次の操作を返す").add_argument(
+        "--review-dir", type=Path, required=True
+    )
     commands.add_parser("cleanup", help="runner の worktree の登録を外し、出力先を片付ける").add_argument(
         "--review-dir", type=Path, required=True
     )
@@ -3058,6 +3742,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "close":
             payload = close(args.review_dir.absolute())
             code = 0 if payload["state"] == "closed" else 1
+        elif args.command == "explain":
+            payload = explain(args.review_dir.absolute())
+            code = 0
         elif args.command == "cleanup":
             payload = cleanup(args.review_dir.absolute())
             code = 1 if payload["retained"] else 0
