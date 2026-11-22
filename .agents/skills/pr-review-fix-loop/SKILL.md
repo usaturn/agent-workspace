@@ -55,7 +55,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - `start` の `config` や `check-options` の拒否では、`rejection.errors` を読み、`--assign`・`--template` などを利用者の元の指定と照合する。司令塔の写し違いや引数の並べ方の誤りなら、元の指定どおりに直して同じ操作を 1 回やり直す。指定どおりで拒否されたら、別の担当や `self` に切り替えず、理由を利用者に伝えて止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 4）。
 - 対象は `usaturn` 配下の open な PR だけ（review-fix-planning と同じ）。
 - 終了コード 3（`lock_held`）では、`rejection.cause` を読む。ロックは古く見えても手で消さない。
-  - `lock_stale`: 終わった run のロックが残っている。`next` の `status` で持ち主を確かめ、この依頼で保存した `start` の出力と一致するときだけ「止まったとき」の手順で解放を完了させる。
+  - `lock_stale`: 終わった run のロックが残っている。`next` の `status` で持ち主を確かめ、この依頼で保存した `start` の出力と一致するときだけ「止まったとき」の手順で解放を完了させる。解放の出力が `completed_release: true` なら、利用者の元の指定どおりに `start` を 1 回やり直す。
   - `lock_other`: 別の run がロックを持ち、終了済みとは確認できていない。`next` の `status` で確かめ、この依頼で起動した run と照合できるときだけ、その run を再開するか閉じる。それ以外は解放も上書きもせず、持ち主を報告して止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 3）。
   - `lock_unreadable`: ロックを読めない。手で直さず、パスと理由を報告して止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 3）。
 - `warnings` に未 commit の変更があるときは、レビュアーが使う版を利用者に伝える。新しい run では commit `tool_commit` のスキル・helper を使い、未 commit の変更はレビュー用の版に含まれない。旧 run では親 checkout の作業ツリー（未 commit の変更を含む）を読む。
@@ -142,9 +142,9 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - **`input`・`config`**: 利用者の元の指定と照合する。司令塔の組み立ての誤りなら指定どおりに直して同じ操作を 1 回やり直す。指定どおりの拒否なら、指定を変えず理由を利用者に伝えて止まる（条件 4）。ただし、廃止した `--config` で始めた自分の旧 run は続けられない。`next` の `finish --abort` で閉じてから、今の起動手順に従って `start` し直す（旧 run にも `status`・`finish --abort`・`recover` は使える）。
 - **`github`・`git`**: 拒否された操作が状態を書いておらず、ネットワーク・5xx・rate limit・タイムアウトなど一時的な原因だと確かめた場合だけ、[上限](../../recoverable-failures.md#上限) に従って間をおいて同じ操作を 1 回やり直す。認証・権限の拒否は迂回せず、人の操作が必要なら止まる（条件 2）。
-- **`order`**: 正しい順序に戻る `next` があれば実行する。`next` が `null` で、`next_operations` に計画を進める候補があれば、計画中であることを確かめてから review-fix-planning の計画を最後まで進め、判断の記録を投稿する。「サイクル」の手順に沿って必要な `--role-run`・`--finalize-result`・`--round-dir`・`--record-file` をそろえてから `cycle-end` を実行する。`finish` の `--abort` の要否は「終わり方」に従う。`reconcile` が照合対象外の run を拒否したときは `status --run` で状態を読むだけにする。
+- **`order`**: 正しい順序に戻る `next` があれば実行する。`next` が `null` で、`next_operations` に計画を進める候補があれば、計画中であることを確かめてから review-fix-planning の計画を最後まで進め、判断の記録を投稿する。「サイクル」の手順に沿って必要な `--role-run`・`--finalize-result`・`--round-dir`・`--record-file` をそろえてから `cycle-end` を実行する。その際は、`status --run <run_dir>` の `next`（拒否の出力の `state_next` と同じ `cycle-end --run <run_dir>`）に「サイクル」の手順 4 で必要な引数を足して実行する。`finish` の `--abort` の要否は「終わり方」に従う。`reconcile` が照合対象外の run を拒否したときは `status --run` で状態を読むだけにする。
 - **`not_owner`（ロックが無い）**: `status --run` で状態を確かめる。run が `ended`・`abandoned` でロックが無ければ、解放済みと記録して続ける（issue-to-pr では `loop-chain` の記録、新しい run、または最終報告へ進む）。終わっていないのにロックが無ければ、その run を操作せず、所有を確認できないことを報告して止まる（条件 3）。
-- **`lock_stale`**: `rejection.lock` と持ち主の `status --run` を読み、その run が終了済みでまだロックを持ち、run ID・`run_dir`・PR がこの依頼で自分が保存した `start` の出力と一致することを確かめる。この条件を満たしたときだけ `next_operations` が示す `finish --run`（`ended`）または `recover --run`（`abandoned`）で解放を完了させてから続ける。一致しないか確認できなければ、解放せず持ち主を報告して止まる（条件 3）。
+- **`lock_stale`**: `rejection.lock` と持ち主の `status --run` を読み、その run が終了済みでまだロックを持ち、run ID・`run_dir`・PR がこの依頼で自分が保存した `start` の出力と一致することを確かめる。この条件を満たしたときだけ `next_operations` が示す `finish --run`（`ended`）または `recover --run`（`abandoned`）で解放を完了させてから続ける。解放の出力が `completed_release: true` なら、拒否された元の操作（`start` など）を利用者の元の指定どおりに 1 回やり直す。一致しないか確認できなければ、解放せず持ち主を報告して止まる（条件 3）。
 - **`lock_other`**: `rejection.lock` と持ち主の `status --run` を読み、持ち主の run ID がこの依頼で保存した `start` の出力と一致し、その run がロックを持つと確かめたときだけ、その run の `status` の `next` で続けるか閉じる。終了済みに変わっていれば `lingering_lock` の条件を確かめ直す。自分の run と確認できなければ解放も上書きもせず、持ち主を報告して止まる（条件 3）。
 - **`ended`**: 拒否された操作を繰り返さず、`status --run` で状態とロックを確かめる。終了済みでロックが残っていれば `lingering_lock` の手順に従う。
 - **`pr_not_open`・`limit`**: 手動のマージ・close など観測した PR の状態（`state`・`merged`・`merged_at`）、または利用者が明示した上限（条件 1）を記録して終える。`next` に `finish --abort` があれば、それで自分の run を閉じる。PR を開き直したり、上限を越えて続けたりしない。
