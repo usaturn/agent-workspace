@@ -739,6 +739,7 @@ _FENCE_CLOSE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,}) *$")
 _COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 _COMMENT_MARKER = re.compile(r"<!--|-->")
 _PARAGRAPH_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|(?:=+|-+) *$)")
+_THEMATIC_BREAK = re.compile(r"^ {0,3}(?P<marker>[-*_])(?: *(?P=marker)){2,} *$")
 _RELATION_LINE = re.compile(
     r"^ {0,3}(?:refs|clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed)):?[ \t]+(?P<refs>.+)$",
     re.ASCII | re.IGNORECASE,
@@ -788,9 +789,9 @@ def _top_level_ref_lines(body: str) -> Iterator[str | None]:
             yield None
             continue
 
-        # この行の接頭辞から始まる新しいコンテナ。
+        # この行の接頭辞から始まる新しいコンテナ。水平線はリスト項目より優先する。
         opened: list[int | None] = []
-        while True:
+        while (thematic_break := _THEMATIC_BREAK.match(rest)) is None:
             if quote := _QUOTE_PREFIX.match(rest):
                 opened.append(None)
                 rest = rest[quote.end() :]
@@ -813,6 +814,7 @@ def _top_level_ref_lines(body: str) -> Iterator[str | None]:
             or comment_start is not None
             or not rest.strip(" ")
             or _PARAGRAPH_BREAK.match(rest) is not None
+            or thematic_break is not None
         )
         if depth < len(containers) and can_continue_lazily and not opened and not block_break:
             # 接頭辞がなくても、空行や新しいブロックのない段落は同じコンテナ内。

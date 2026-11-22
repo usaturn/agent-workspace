@@ -577,6 +577,7 @@ def test_explicit_refs_and_closing_are_detected_but_contextual_refs_are_not(
     candidates = [
         (21, "feat/issue-41-x", _render_pr_body(tmp_path, title=title, refs_target=True), 41),
         (22, "feat/issue-41-y", "## 関連 Issue\r\nCloses #41\r\nRefs #42\r\n", 41),
+        (23, "chore/docs", "実装メモ\n***\nRefs #42", None),
         (24, "chore/upper", f"Refs {WORKSPACE_REPO.upper()}#42", None),
         (25, "chore/closing", "", 42),
         (26, "chore/stacked", "Fixes #42", None),
@@ -609,6 +610,7 @@ def test_explicit_refs_and_closing_are_detected_but_contextual_refs_are_not(
     assert {pr.number: pr.matched_by for pr in state.open_prs} == {
         21: ["refs"],
         22: ["refs"],
+        23: ["refs"],
         24: ["refs"],
         25: ["closing"],
         26: ["refs"],
