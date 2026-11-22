@@ -2576,10 +2576,17 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
             retained.append({"path": str(run_dir), "reason": "the attempts' repository could not be confirmed"})
             raw_outputs = _save_raw_outputs(run_dir, record.assessment, retained)
         else:
-            _write_json_atomic(
-                run_dir / "cleanup-repository.json",
-                {"schema_version": 1, "repository": str(repository.resolve()), "common_dir": str(common_dir)},
-            )
+            marker = run_dir / "cleanup-repository.json"
+            # 試行で同じリポジトリと確かめられたときだけ記録する。別のリポジトリを指す記録を残さない。
+            if marker.exists(follow_symlinks=False) or any(
+                attempt.work_dir is not None and _worktree_matches_repository(attempt.work_dir, common_dir)
+                for outcome in record.batch.results
+                for attempt in outcome.attempts
+            ):
+                _write_json_atomic(
+                    marker,
+                    {"schema_version": 1, "repository": str(repository.resolve()), "common_dir": str(common_dir)},
+                )
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 # 既存の ref を追記できなくても、試行ごとの片付けと記録は続ける。
                 observed = observed_commits(repository, record.batch.run_id, run_dir.absolute())

@@ -535,7 +535,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 
 `accept` の隔離の失敗もこの表で直し、同じ `RUN_DIR` で `accept` をやり直す。「停止時の報告」の一覧に隔離の失敗があっても、この表で続けられるときは続け、最終停止に当たるときだけ報告して止まる。それ以外の外部の変更は停止理由にしない。
 
-`cleanup`・`preserve` が git を実行する場所は、RUN_DIR に `cleanup-repository.json` が無ければ、まず依頼（`preserve` は pending）の `repository` を使う。元のパスが無ければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。`cleanup` は試行の登録を外す前に、確かめた worktree と共通ディレクトリを `cleanup-repository.json` に残す。この記録があるときは、依頼の `repository`、記録の `repository`、`accept.json` と `plan.json` の `worktree` の順に調べ、worktree の root で `--git-common-dir` が記録と一致する最初の候補を使う。どの候補でも確かめられなければ `retained` に理由を記録し、RUN_DIR を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
+`cleanup`・`preserve` が git を実行する場所は、RUN_DIR に `cleanup-repository.json` が無ければ、まず依頼（`preserve` は pending）の `repository` を使う。元のパスが無ければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。`cleanup` は試行の登録を外す前に、本体のある試行で同じリポジトリと確かめられたとき、確かめた worktree と共通ディレクトリを `cleanup-repository.json` に残す。この記録があるときは、依頼の `repository`、記録の `repository`、`accept.json` と `plan.json` の `worktree` の順に調べ、worktree の root で `--git-common-dir` が記録と一致する最初の候補を使う。どの候補でも確かめられなければ `retained` に理由を記録し、RUN_DIR を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
 
 ### 異常停止の後のレビューの復旧
 
@@ -787,7 +787,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
      | tee "$IMPLEMENT_SESSION/<RUN_DIR 名>.run.json"
    ```
 
-   `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。`run` の標準出力は `RUN_DIR` の兄弟の `"$IMPLEMENT_SESSION/<RUN_DIR 名>.run.json"` に保存し（`cleanup` が `RUN_DIR` を消すため中に入れない）、`set -o pipefail` で `run` の終了コードを保ったまま終了コード（0・1・2）で分岐する（終了コード 2 は 5 の「`run` が戻らなかったとき・終了コード 2 のとき」を参照）。`recovery` はこの `.run.json` の出力にだけあり、`TASK_RECORD` には残らない。`--implement` は利用者が指定したときだけ付け、再依頼・指摘の修正の依頼でも最初と同じ `--implement` を渡す（`--implement` を付けると、helper は担当を固定したものとして `recovery.takeover` を偽にする）。
+   `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。`run` の標準出力は `RUN_DIR` の兄弟の `"$IMPLEMENT_SESSION/<RUN_DIR 名>.run.json"` に保存し（`cleanup` が `RUN_DIR` を消すため中に入れない）、`set -o pipefail` で `run` の終了コードを保ったまま終了コード（0・1・2）で分岐する（終了コード 2 は 5 の「`run` が戻らなかったとき・終了コード 2 のとき」を参照）。`recovery` はこの `.run.json` の出力のほか、`task.json` と、`cleanup` の後の `TASK_RECORD` の `summary.recovery` にも残る。`--implement` は利用者が指定したときだけ付け、再依頼・指摘の修正の依頼でも最初と同じ `--implement` を渡す（`--implement` を付けると、helper は担当を固定したものとして `recovery.takeover` を偽にする）。
 
    出力の `verdict` で次を決める。次の依頼を出す前・引き取る前・止まる前に、その依頼の `RUN_DIR` を 5 のとおり片付ける（`stop_unconfirmed` で止まるときは片付けない）。verdict の処理を終えたら、その結果を台帳に書く（「実装の作業領域」の「台帳の書き方」）。
 
