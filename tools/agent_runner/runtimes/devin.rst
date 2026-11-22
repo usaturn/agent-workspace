@@ -232,6 +232,21 @@ adapter）では、``devin -p`` の子の ``devin acp`` が daemon（pid 1125007
 （同じ session）→ シェル。すべて CLI の本体の終了までに自分で終わった。
 setsid した子孫なし。listen なし。
 
+SWE-2 Flash Max（2026-11-23、CLI 3000.14.30821）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+雛形 ``.devcontainer/agent-runner.toml`` の写しに ``after_run`` の無い
+``workflows.audit`` を足し、``--template`` で渡した。
+``run --workflow audit --assign inspect=devin_swe2-flash_max`` を 1 回実行した。
+``inspect``（``result_shape = "json"``）への依頼は読み取りだけで、
+``git rev-parse HEAD`` を 1 回実行し、``{"head": "<SHA>"}`` だけを返す内容である。
+
+- agent: ``devin_swe2-flash_max``（command ``devin``、設定 model ``swe-2-flash-max``）
+- 実測 model: ``SWE-2 Flash Max``（export の ``agent.model_name``）
+- session_id: ``maroon-gear``
+- 結果: run と試行の state はともに ``success``（``exit_code`` 0、
+  ``stop_confirmed`` true、約 10.9 秒）
+
 ヘルプの選択肢と判定
 ~~~~~~~~~~~~~~~~~~~~
 

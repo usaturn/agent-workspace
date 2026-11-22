@@ -32,6 +32,15 @@ model = "swe-2-medium"
 model_key = "swe-2"
 env = ["HOME", "PATH"]
 
+# SWE-2 Flash は SWE-2 と別のモデル族（devin models list の swe-2-flash）なので、model_key を分ける。
+# effort は max だけを定義する（#1279）。
+[agents.devin_swe2-flash_max]
+runtime = "devin"
+command = ["devin"]
+model = "swe-2-flash-max"
+model_key = "swe-2-flash"
+env = ["HOME", "PATH"]
+
 [agents.pi_commandcode_deepseek4-flash_high]
 runtime = "pi"
 command = ["piccd"]
@@ -358,9 +367,10 @@ after_run = [[
 # workflow の割り当て既定値（#565）。
 # review の inspect（レビュアー）は固定しない。その回だけ変えるなら --assign inspect=agent-a,agent-b で選ぶ。
 # いつも使う構成を変えるなら、PR でこの節の agents を書き換える。
-# 下の 3 人は指定が無いときの既定値で、#616 で利用者が使っていた構成に合わせた。性能の順位ではない。
+# 下の 3 人は指定が無いときの既定値で、#616 で利用者が使っていた構成をもとにしている。性能の順位ではない。
+# 2026-11-23 に Devin を SWE-2 Max（devin_swe2_max）から SWE-2 Flash Max（devin_swe2-flash_max）に入れ替えた（#1279）。
 [workflows.review.assignments.inspect]
-agents = ["claude-code_opus_xhigh", "devin_swe2_max", "pi_opencode-go_deepseek4-flash_high"]
+agents = ["claude-code_opus_xhigh", "devin_swe2-flash_max", "pi_opencode-go_deepseek4-flash_high"]
 
 [workflows.fix.assignments.implement]
 agents = ["self"]
