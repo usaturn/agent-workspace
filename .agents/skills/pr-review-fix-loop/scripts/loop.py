@@ -3551,10 +3551,11 @@ def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -
         if existing[-1].review.batch is not None and (rerun is None or rerun.batch is not None):
             reviewers = existing[-1].review.reviewers
             # 照合（または held の保存）で止まったサイクルは、review が停止と照合を確かめ直す。
-            # 受け付けたレビュアーがいない（全員の失敗）サイクルは review をやり直さずに止める
-            if any(entry.verdict == "accepted" for entry in reviewers) and not any(
-                entry.identity_rejected for entry in reviewers
-            ):
+            # 必須照合に失敗したレビュアーがいるサイクルは、受け付けたレビュアーの有無によらず review に返す。
+            # review は冒頭の _raise_identity_stop でレビュアーを起動せずに同じ停止を返す。
+            # 停止理由はここに複製しない。
+            # 受け付けたレビュアーがおらず必須照合の失敗も無い（全員の失敗）サイクルは review をやり直さずに止める
+            if any(entry.verdict == "accepted" or entry.identity_rejected for entry in reviewers):
                 return command("review", "--run", str(run_dir))
             return command("finish", "--run", str(run_dir), f"--abort={_failed_review_reason(reviewers)}")
         return command("review", "--run", str(run_dir))

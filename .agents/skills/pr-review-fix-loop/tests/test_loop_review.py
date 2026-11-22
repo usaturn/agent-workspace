@@ -1528,9 +1528,12 @@ def test_failed_agy_artifacts_stop_review_even_when_fallback_succeeds(loop: Any,
     # 却下した成果は書き換えず、再実行の対象にせず、再呼び出しでも同じ停止を返す
     saved = candidates.read_bytes(), review.read_bytes()
     assert cycle["review"].get("rerun") is None
+    # 受け付けたレビュアーがいなくても、照合の失敗の停止は review に返させる（全員の失敗の理由の finish を案内しない）
+    assert loop.status(run_dir=run_dir)["next"][-3:] == ["review", "--run", str(run_dir)]
     with pytest.raises(loop.LoopError) as again:
         loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, launches), tmp_root=env.tmp_root)
     assert (again.value.code, again.value.stage) == (4, "review")
+    assert again.value.next_command == error.value.next_command
     assert launches.count("agy") == 1
     assert (candidates.read_bytes(), review.read_bytes()) == saved
     finished = loop.finish(run_dir, abort="external: agy レビュアーの成果を照合できない")
