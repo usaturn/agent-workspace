@@ -1278,11 +1278,22 @@ def start(
                 items.extend(intake.corrections)
                 format_reasons = _format_reasons(intake)
                 errors = intake.errors
-    other_reasons, result = assess(
-        batch, spec_path, request.revision, expected, kind, intake=intake, format_failure=bool(format_reasons)
-    )
+    other_reasons, result = assess(batch, spec_path, request.revision, expected, kind, intake=intake)
     if response_reason is not None:
         other_reasons.insert(0, response_reason)
+    attempts = [attempt for item in batch.results for attempt in item.attempts]
+    # 採用できる結果には影響させず、復旧に回す前に fallback の前の試行も確かめる。
+    if format_reasons or other_reasons == [SPEC_CHANGED]:
+        if any(attempt.sensitive_paths for attempt in attempts):
+            other_reasons.append("sensitive_paths: attempts have outputs that may contain sensitive data")
+        denied = sorted({name for attempt in attempts for name in attempt.denied_tools})
+        if denied:
+            other_reasons.append(f"denied_tools: {', '.join(denied)}")
+        other_reasons.extend(
+            f"awaiting: {attempt.agent_id}: {attempt.state}"
+            for attempt in attempts
+            if attempt.state in _AWAITING_STATES
+        )
     recovery: str | None = None
     if format_reasons and not other_reasons:
         recovery = "retryable"
@@ -1316,7 +1327,6 @@ def start(
         for item in batch_data["results"]:
             for attempt in item["attempts"]:
                 attempt["payload"] = None
-    attempts = [attempt for item in batch.results for attempt in item.attempts]
     record = _record(
         "external",
         reasons=reasons,
@@ -1619,10 +1629,10 @@ def _retry_blocked_by_later(later_reviews: list[Path], review_dir: Path) -> bool
 def _require_format_recovery_safe(review_dir: Path, record: dict[str, Any]) -> None:
     if _stop_unresolved(review_dir, record):
         raise ReviewInputError(STOP_UNRESOLVED)
-    # 古い記録では、機微な出力・ツールの拒否・認証や承認の待ちがあっても形式の復旧に分類される場合がある。
+    # 古い記録では、機微な出力・ツールの拒否・認証や承認の待ちがあっても復旧できると記録される場合がある。
     batch = _object_or_empty(record.get("batch"))
     if record.get("stop_unconfirmed") or record.get("outside_changes") or batch.get("outside_changes"):
-        raise ReviewInputError("the previous attempts do not qualify for format recovery")
+        raise ReviewInputError("the previous attempts do not qualify for review recovery")
     for result in batch.get("results", []):
         for attempt in _object_or_empty(result).get("attempts", []):
             saved = _object_or_empty(attempt)
@@ -1632,7 +1642,7 @@ def _require_format_recovery_safe(review_dir: Path, record: dict[str, Any]) -> N
                 or saved.get("denied_tools")
                 or saved.get("state") in _AWAITING_STATES
             ):
-                raise ReviewInputError("the previous attempts do not qualify for format recovery")
+                raise ReviewInputError("the previous attempts do not qualify for review recovery")
 
 
 def _retry_response(review_dir: Path, record: dict[str, Any]) -> str | None:
@@ -1761,6 +1771,7 @@ def rerequest_review(
     record: dict[str, Any] = _read(review_path)
     if record.get("state") != "failed" or record.get("recovery") != "rerequestable":
         raise ReviewInputError("this review cannot be rerequested")
+    _require_format_recovery_safe(review_dir, record)
     if _rerequest_used(review_dir):
         raise ReviewInputError("rerequest has already been used")
     if not _same_request_values(request, stored_request):
@@ -1903,13 +1914,11 @@ def assess(
     kind: Kind = SPEC_REVIEW,
     *,
     intake: Correction | None = None,
-    format_failure: bool = False,
 ) -> tuple[list[str], Any | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
     intake は text 経路の形式検査の結果。形式を検査できなかった場合にも、runner と worktree は検査する。
     候補に未完了の報告があれば、形式の不備があっても形式だけの失敗として扱わない。
-    機微な出力・ツールの拒否・認証や承認の待ちが観測されていれば、形式の復旧だけを止める。
     runner の checkout 監査は実行中に作られた試行の worktree を見ないので、停止を確認したすべての試行
     （fallback の前に失敗した一次担当を含む）の worktree を git で読み、writes = false の違反を探す。
     worktree が無い試行は、準備に失敗して作られなかった（試行の領域があり request.json が無い）ときだけ
@@ -1920,17 +1929,6 @@ def assess(
     unstopped = [attempt.agent_id for attempt in attempts if not attempt.stop_confirmed]
     if unstopped:
         reasons.append(f"stop_unconfirmed: attempts of {', '.join(unstopped)}; their areas are retained")
-    if format_failure:
-        if any(attempt.sensitive_paths for attempt in attempts):
-            reasons.append("sensitive_paths: attempts have outputs that may contain sensitive data")
-        denied = sorted({name for attempt in attempts for name in attempt.denied_tools})
-        if denied:
-            reasons.append(f"denied_tools: {', '.join(denied)}")
-        reasons.extend(
-            f"awaiting: {attempt.agent_id}: {attempt.state}"
-            for attempt in attempts
-            if attempt.state in _AWAITING_STATES
-        )
     result: Any = None
     if len(batch.results) != 1:
         reasons.append("the runner returned an unexpected number of results")

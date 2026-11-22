@@ -873,15 +873,44 @@ def test_changes_in_a_failed_primary_worktree_block_the_fallback_result(fx: Fixt
     assert summary["state"] == "failed"
 
 
-def test_pending_primary_approval_blocks_format_recovery_after_fallback(fx: Fixture) -> None:
-    primary = fx.scenario("a", {}, status="awaiting_approval")
-    fallback = fx.scenario("c", completed([]), raw="not JSON")
+@pytest.mark.parametrize(
+    ("primary_status", "invalid_response", "spec_changed", "state", "recovery"),
+    [
+        pytest.param("awaiting_approval", True, False, "failed", None, id="invalid-response"),
+        pytest.param("awaiting_approval", False, True, "failed", None, id="changed-spec-pending-approval"),
+        pytest.param("response_failed", False, True, "failed", "rerequestable", id="changed-spec-ordinary-failure"),
+        pytest.param("awaiting_approval", False, False, "completed", None, id="unchanged-spec"),
+    ],
+)
+def test_pending_primary_approval_blocks_recovery_after_fallback(
+    fx: Fixture, primary_status: str, invalid_response: bool, spec_changed: bool, state: str, recovery: str | None
+) -> None:
+    primary = fx.scenario("a", {}, status=primary_status)
+    steps = [{"kind": "append", "path": str(fx.spec), "content": "追記\n"}] if spec_changed else []
+    raw = "not JSON" if invalid_response else raw_result([]).removesuffix("\n}") + ",\n}"
+    fallback = fx.scenario("c", completed([]), steps, raw=raw)
+    config = fx.config(
+        Assignment(agents=["a"], fallback=["c"]), {"a": fx.agent("a", primary), "c": fx.agent("c", fallback)}
+    )
 
-    summary = fx.run_external_with_fallback(primary, fallback)
+    summary = mod.review(config, fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter())
 
     assert summary["actual_agent"] == "c"
-    assert summary["state"] == "failed"
-    assert summary["recovery"] is None
+    assert summary["state"] == state
+    assert summary["recovery"] == recovery
+    if spec_changed and recovery is None:
+        assert len(summary["reasons"]) > 1
+        # 以前の版が Spec の変更だけを理由に再依頼できると記録した場合も、起動前に止める。
+        review_dir = Path(summary["review_dir"])
+        path = review_dir / "review.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record.update(reasons=[mod.SPEC_CHANGED], recovery="rerequestable")
+        path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        runner_dir = fx.runner_dir()
+
+        with pytest.raises(mod.ReviewInputError):
+            mod.rerequest(config, review_dir, fx.request(), runner_dir, adapter_loader=FakeAdapter())
+        assert not runner_dir.exists()
 
 
 def test_review_whose_reviewer_deleted_its_worktree_is_not_adopted(fx: Fixture) -> None:
