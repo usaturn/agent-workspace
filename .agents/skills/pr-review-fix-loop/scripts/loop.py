@@ -1211,11 +1211,27 @@ def _check_saved_pair(markdown: str, raw: object, pr: PrRef, head: str) -> dict[
 
 
 def inspect_saved_pairs(
-    run_dir: Path, review_dir: Path, pr: PrRef, head: str, *, config: Config, tool_commit: str
+    run_dir: Path,
+    review_dir: Path,
+    pr: PrRef,
+    head: str,
+    *,
+    tool_commit: str,
+    config: Config | None = None,
+    current_reviewers: Sequence[ReviewerEntry] = (),
 ) -> list[SavedPair]:
-    """計画が読みうる本文から、固定した版で照合できない inspect の成果を探す。"""
+    """計画が読みうる本文から、固定した版で照合できない inspect の成果を探す。
+
+    config は cycle-begin で、未照合の対を一次担当が置き換えられるか確認するときにだけ渡す。
+    計画前は担当にかかわらず全件を返し、まだ保存していない今回の受け付けも照合に使う。
+    """
     review_dir = review_dir.absolute()
     accepted = _accepted_pairs(review_dir, tool_commit)
+    current_pairs = {
+        (entry.review_file, entry.review_sha256, entry.findings_file, entry.findings_sha256)
+        for entry in current_reviewers
+        if entry.verdict == "accepted"
+    }
     recorded_agents: dict[str, set[str]] = {}
     for path in (review_dir / "runs").glob("*.json"):
         try:
@@ -1265,7 +1281,11 @@ def inspect_saved_pairs(
             except ValueError as error:
                 reason = f"候補一覧と本文の対を照合できない: {error}"
             else:
-                if (str(candidates.resolve()), candidate_hash, review_hash) in accepted:
+                current_pair = (str(review), review_hash, str(candidates), candidate_hash)
+                if (
+                    current_pair in current_pairs
+                    or (str(candidates.resolve()), candidate_hash, review_hash) in accepted
+                ):
                     continue
                 reason = "同じ版に固定した run がこの対を受け付けた記録が無い"
         unverified.append(
@@ -1279,6 +1299,8 @@ def inspect_saved_pairs(
             )
         )
 
+    if config is None:
+        return unverified
     workflow = config.workflows.get("review")
     inspect = workflow.assignments.get("inspect") if workflow is not None else None
     primary: set[str] = set(inspect.agents) if inspect is not None else set()
@@ -3964,11 +3986,14 @@ def _identity_stop(
     *,
     cycle: CycleRecord,
     unresolved: Sequence[UnresolvedArtifact] = (),
+    unverified: Sequence[SavedPair] = (),
 ) -> LoopError:
     part = cycle.review
     reasons = "; ".join(f"{entry.actual_agent}: {entry.reason}" for entry in entries)
     if unresolved:
         reasons = "元の未照合の成果が残っている: " + ", ".join(item.path for item in unresolved)
+    if unverified:
+        reasons = "現在の HEAD に未照合の inspect 成果がある: " + ", ".join(pair.review_file for pair in unverified)
     next_command = command(
         "finish", "--run", str(run_dir), "--abort=external: レビュー成果の版または帰属を照合できない"
     )
@@ -3985,11 +4010,21 @@ def _identity_stop(
         }
         for item in unresolved
     )
+    errors.extend(
+        {
+            "check": "identity",
+            "field": "unverified_saved",
+            "location": pair.review_file,
+            "message": pair.reason,
+            **pair.model_dump(mode="json"),
+        }
+        for pair in unverified
+    )
+    summary = "レビュー成果の必須照合に失敗した" if unverified else "レビュー成果の必須照合に失敗したレビュアーがいる"
     return LoopError(
         4,
         "review",
-        f"レビュー成果の必須照合に失敗したレビュアーがいる: {reasons}。"
-        "他の成功レビューだけでは計画へ進まない。保存済み成果は変更・削除しない",
+        f"{summary}: {reasons}。他の成功レビューだけでは計画へ進まない。保存済み成果は変更・削除しない",
         next_command=next_command,
         details={
             "rejected": [_reviewer_summary(entry) for entry in entries],
@@ -4074,6 +4109,23 @@ def _raise_identity_stop(run_dir: Path, cycle: CycleRecord) -> None:
         raise _identity_stop(run_dir, failed, cycle=cycle)
 
 
+def _validate_planning_sources(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> None:
+    if run.pinned_review_tools:
+        # 計画は今回の受け付け一覧ではなくレビュー先の本文全件を読む。
+        # 再実行の追跡に載らなかった成果も含め、進む直前の内容を照合する。
+        unverified = inspect_saved_pairs(
+            run_dir,
+            Path(run.review_dir),
+            run.pr,
+            cycle.head,
+            tool_commit=run.tool_commit,
+            current_reviewers=cycle.review.reviewers,
+        )
+        if unverified:
+            raise _identity_stop(run_dir, [], cycle=cycle, unverified=unverified)
+    _validate_saved_sources(run_dir, run, stage="review")
+
+
 def _validate_review_for_planning(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> None:
     _raise_identity_stop(run_dir, cycle)
     rerun = cycle.review.rerun
@@ -4082,7 +4134,7 @@ def _validate_review_for_planning(run_dir: Path, run: RunRecord, cycle: CycleRec
         _check_unresolved(
             run_dir, rerun, [entry for entry in cycle.review.reviewers if entry.requested_agent in slots], cycle=cycle
         )
-    _validate_saved_sources(run_dir, run, stage="review")
+    _validate_planning_sources(run_dir, run, cycle)
 
 
 def _rerun_summary(part: ReviewPart) -> dict[str, Any]:
@@ -4334,7 +4386,7 @@ def repair(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
     if accepted:
         # 照合で止まったときは pending のまま保存せずに例外を伝える。再開した repair は
         # 処理済みの対象を実行し直さず（pending でないため）、この照合からやり直す
-        _validate_saved_sources(run_dir, run, stage="review")
+        _validate_planning_sources(run_dir, run, cycle)
         # 修復の間に PR が変わっていれば、古い HEAD のサイクルを計画へ進めない
         _require_open_pull_at(run_dir, run, cycle, github)
         part.state = "done"

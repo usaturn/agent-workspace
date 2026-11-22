@@ -322,6 +322,50 @@ def test_new_run_does_not_reuse_or_plan_with_an_unverified_saved_artifact(loop: 
     assert candidates.read_bytes() == saved  # 保存済みの成果は変えない
 
 
+def test_pinned_rerun_cannot_plan_with_an_unverified_fallback_pair(loop: Any, env: Any) -> None:
+    commit_pinned_skill(env)
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            'agents = ["alpha", "beta"]', 'agents = ["alpha"]\nfallback = ["beta"]'
+        ),
+        encoding="utf-8",
+    )
+    old_review, _ = env.place_review(env.gh.head(), "alpha-model", agent_id="alpha")
+    old_contents = old_review.read_bytes()
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    adapter = env.reviewers(
+        {
+            "alpha": [{"exit": 1, "stderr": "request failed: connection reset by peer\n"}, "success"],
+            "beta": "missing_tools_other_skill",
+        },
+        findings=1,
+    )
+    beta = read(adapter.scenario)["agents"]["beta"]
+    review, findings_path = (Path(beta[field]) for field in ("review_file", "findings_file"))
+
+    first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert first["next"][-3] == "review"
+    saved_review, saved_findings = review.read_bytes(), findings_path.read_bytes()
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+
+    assert (error.value.code, error.value.stage) == (4, "review")
+    assert any(arg.startswith("--abort=") for arg in error.value.next_command)
+    cycle = read(run_dir / "cycle-1.json")
+    assert cycle["state"] == "reviewing"
+    entry = cycle["review"]["reviewers"][0]
+    assert entry["verdict"] == "accepted" and entry["review_file"] == str(old_review)
+    assert old_review.read_bytes() != old_contents
+    pair = next(item for item in error.value.details["rejection"]["errors"] if item["location"] == str(review))
+    assert pair["agents"] == ["beta"] and pair["reason"]
+    assert Path(pair["findings_file"]) == findings_path
+    assert pair["review_sha256"] == hashlib.sha256(saved_review).hexdigest()
+    assert pair["findings_sha256"] == hashlib.sha256(saved_findings).hexdigest()
+    assert review.read_bytes() == saved_review and findings_path.read_bytes() == saved_findings
+
+
 def test_pinned_run_stops_when_a_stopped_attempt_saved_artifacts_without_a_payload(loop: Any, env: Any) -> None:
     commit_pinned_skill(env)
     head = env.gh.head()
