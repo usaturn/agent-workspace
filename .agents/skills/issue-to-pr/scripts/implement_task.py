@@ -568,7 +568,9 @@ def _candidates(request: TaskRequest, batch: BatchResult) -> list[Attempt]:
         ):
             continue
         with contextlib.suppress(subprocess.SubprocessError, OSError):
-            if head(work) != request.revision:
+            # 試行の .git が無ければ Git は親を探す。親 checkout の HEAD を試行の成果にしない。
+            top = Path(_text(_git(work, "rev-parse", "--show-toplevel").stdout)).resolve()
+            if top == work.resolve() and head(work) != request.revision:
                 candidates.append(attempt)
     return candidates
 
@@ -645,9 +647,10 @@ def _declared(
             with contextlib.suppress(subprocess.SubprocessError, OSError):
                 parsed = _git(work, "rev-parse", "--verify", "--quiet", f"{value}^{{commit}}", check=False)
                 sha = _text(parsed.stdout)
-                # rev-parse は同じ形の ref 名も解決する。ref の行き先を SHA の展開として扱わない。
+                # rev-parse は同じ形の ref 名も解決する。短い SHA は object の接頭辞としても一意であることを確かめる。
                 if parsed.returncode == 0 and sha.startswith(value):
-                    resolved, current = sha, head(work)
+                    if value == sha or _text(_git(work, "rev-parse", f"--disambiguate={value}").stdout) == sha:
+                        resolved, current = sha, head(work)
         if resolved is None or current is None:
             errors.append(
                 _declaration_error("commit_unresolved", "payload.commit", "the reported commit cannot be resolved")
