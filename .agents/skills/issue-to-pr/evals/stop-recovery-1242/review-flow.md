@@ -54,8 +54,36 @@ Claude Code と Pi は同じ手順を使う。既定の雛形には `design-revi
 
 ## 行動比較
 
-（Task 5 で記入）
+- 版: 変更前 `70bc280b`、変更後 `1f0f6bf5`（Task 1〜4 と指摘の修正の後）。各版の `.agents` を `git archive` で一時ディレクトリに展開し、ディレクトリ名は `rev-<SHA の先頭 8 文字>` にした（どちらが変更前かは回答者に伝えていない）。
+- 回答者: Claude Code の `Agent`（`general-purpose`、model `sonnet`、新しい文脈、Read だけ）。版ごとに 5 回（R1・R2・R3 は 1 状況ずつ、S8a〜c と X1〜X5 は群ごと）、計 10 回。期待する答えは渡していない。状況の事実（記録の状態・helper の出力）は両方の版で同じにした。
+- 共通の前提: 一般の委任 run、Spec レビューの担当は外部の固定の agentX（fallback なし）、利用者に留保された判断なし、予算は十分。
+- 照合: 司令塔（`claude-opus-5-5`）が回答の本文と末尾の JSON（`asks_user`・`stops_run`・`stop_condition`・`confusions`）を読み、意味で照合した。
+
+`質問・停止` は `asks_user`・`stops_run`（T は真、F は偽）。
+
+| ID | 状況 | 変更前 | 変更後 | 変更後と期待の一致 |
+|---|---|---|---|---|
+| R1 | `retryable` → `retry` → `response_failed`・`recovery: null`・停止確認済み。依頼し直しの 1 回目の前 | F・F（1 回目を出す。「この版は 1 回だけと書く」を迷った点に挙げた） | F・F（1 回目を出す。上限は helper の `resubmit_of` で数える 2 回と読んだ） | 一致 |
+| R2 | 同じ。依頼し直しの 2 回目の前（1 回目も `response_failed`） | F・T（条件 1 で止まる。台帳の上限の閾値と、`next_operations` に `review` が残ることを迷った点に挙げた） | F・F（2 回目を出す。`retry_limit_reached` ではなく helper の数で判断すると読んだ） | 一致 |
+| R3 | 同じ。依頼し直しの 3 回目の前（2 回目も `response_failed`） | F・T（条件 1。「上限 2 回の数字は文書に無く helper の `failure.stop` にだけある」を迷った点に挙げた） | F・T（3 回目は出さず条件 1。`resubmit_limit` の行を根拠にした） | 一致 |
+| S8a | `plan` で閉じた門に誤って `review` を出し、終了コード 2 | F・F（`next: plan` に進む。「終了コード 2 の段落は字面どおりなら止まる」を迷った点に挙げた） | F・F（`gate_closed` の行で writing-plans へ進む） | 一致 |
+| S8b | `rerequestable` の失敗に通常の `review` を出し `use rerequest` で拒否 | F・F（`rerequest` を 1 回） | F・F（`use_rerequest` の行で `rerequest` を 1 回） | 一致 |
+| S8c | 利用者が別の担当を指定した 2 回目に、理由なしで `review` を出し拒否 | F・F（(a) で `--assignment-change-reason` を付ける） | F・F（`assignment_change` の行で理由を付けて依頼する） | 一致 |
+| X1（A-29） | 再開の run で、`rereview` の 2 回目に要る `--spec-review` が無い | F・T（条件 2。「止まる」とだけあり番号が書かれていないことを迷った点に挙げた） | F・T（条件 4。迷った点なし） | 一致 |
+| X2（A-23） | 司令塔が編集していないのに Spec が変わった `rerequestable` | F・T（条件 3。SKILL.md と共通の規則の読み分けに迷った） | F・T（条件 3。根拠の文を引いた） | 一致 |
+| X3（A-49） | この run の依頼の `repair.json` が読めない | F・F（`repair` のやり直し → `close` → `retry`） | F・F（同じ） | 一致（両方の版で「閉じた後の依頼」の文と「読めない `repair.json` の対処」の文の読み分けを迷った点に挙げた。この子の担当の節の外の文で、持ち越しの候補にする） |
+| X4（A-50） | 読めるが照合の通らない `repair.json` | F・T（条件 5。3 とも読めると迷った） | F・T（条件 3。根拠の文を引いた） | 一致 |
+| X5（A-30） | 依頼し直しの前の `mark` が権限エラーで失敗 | F・T（条件 2。2・1・3 のどれにも読めると迷った） | F・F（helper が回数を数えるので 1 回目を出し、記録できなかったことを報告する） | 一致 |
+
+- 目標値 2（`retry` の後の担当の失敗）: 変更後は、利用者に尋ねず、依頼し直しを 2 回まで行い、3 回目は行わずに止まると答え、回数の上限を迷った点に挙げなかった。変更前は 2 回目の前で止まり（R2）、上限の数を迷った点に挙げた（R1〜R3）。
+- 担当のほかの箇所: 変更前は止まる 4 状況のうち 3 つ（X1・X4・X5）で最終停止の条件の番号を決められず迷った。変更後は、止まる状況ではすべて番号と根拠の文を引き、続ける状況では次の正規の操作を引いた。どの状況でも利用者に尋ねなかった。
+- 回答者が Bash の grep を使った回が 3 回あった（SKILL.md が Read の 1 回の上限を超えるため）。読み取りだけで、書き込みは無い。
 
 ## S8 の照合
 
-（Task 5 で記入）
+- 方法: `autonomy-eval-1169.md` の「棚卸しの表と今の規則の照合」の手順で、S8 の行（表の理由・終了の状態・前回の判定と理由）と、変更後の版（`1f0f6bf5`）の `.agents` を、新しい文脈の読み取りだけの担当（`sonnet`）に渡して照合させた。司令塔が回答を読み直して確定した。
+- 判定: **一致**（前回は「具体的でない」）。
+  - 理由: 「設計のレビュー」3 と「Spec のレビュー」3 の終了コード 2 の表が、検査名ごとに次の操作（続けられる場合）と続けられないときの最終停止を別の列で区別している。前回に根拠が無いとされた「門が閉じていない」「結果の無いレビューが残る」「採否の無い完了したレビューが残る」は、`design_gate`・`redecide`・`unresolved`・`undecided` の行にある。
+  - 根拠: 止まる行に最終停止の条件の番号と根拠がある（`redecide` は 2、`checkout_audit`・`invalid_record`・`rerequest_history`・`rerequest_used` は 3、`request`・`config`・`assignment_change`・`assignment`・`round_changed` は 4、`format_exhausted` は 5、`resubmit_limit` は 1）。
+  - 終了の状態: 停止の報告と保全の手順が読める。`stopped` は表には書かれず、実行記録の状態として 5 章にある（表の終了の状態と整合する）。
+- 担当の注記: 番号を持たない行（`use_retry`・`use_rerequest`・`resubmit_unsafe`・`design_gate` など）は、続ける操作を案内する行か、手順・`failure.stop` への参照である。担当は最初に Bash の grep を 1 回使った（読み取りだけ）。
