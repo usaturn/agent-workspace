@@ -883,7 +883,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 
          終了コード 1（`status: refused`）なら、残った専用の worktree と検証ログを使い、`rejection.errors` の原因を直して手順 3 からやり直す。隔離の失敗は `isolation` を「採用した SHA との照合と隔離」の失敗の表で扱う。隔離の後は依頼の `repository` を出力の `worktree`（今の `plan.json` の作業 worktree）に作り直す。
 
-         取り込み（`merge --ff-only`）が失敗したら、作業 worktree の HEAD と branch の先端を確かめる。先端が `import.json` の `base`（最初の取り込みでは依頼の `revision`）のままなら、原因（ignore されたファイルの重なりなど）を直し、同じ `--run-dir` で検証からやり直す。先端が `import.json` の `commit` なら取り込み済みなので、同じ `--run-dir` でやり直して記録する。どちらでもなければ書き手を確かめ、他者なら最終停止 3。`record-self` が中断・失敗したときは、取り込み済みの commit を隔離で外さないよう、ほかの操作（`isolate --implement-session` を含む）の前に同じ `--run-dir` でやり直す。隔離の失敗や入力の誤りが確認できた場合は、該当する手順で先に原因を直す。
+         取り込み（`merge --ff-only`）が失敗したら、branch の先端から `import.json` の `commit` を辿れるか確かめる。辿れれば取り込み済みなので、同じ `--run-dir` でやり直して記録する。先端にある外部の commit は次の照合で隔離する。辿れなければ、原因（ignore されたファイルの重なりなど）を直し、同じ `--run-dir` で検証からやり直す。外部の先端は取り込み時の隔離で残す。変更なしの Task では merge しないので、branch の先端によらず同じ `--run-dir` でやり直して記録する。`record-self` が中断・失敗したときは、取り込み済みの commit を隔離で外さないよう、ほかの操作（`isolate --implement-session` を含む）の前に同じ `--run-dir` でやり直す。隔離の失敗や入力の誤りが確認できた場合は、該当する手順で先に原因を直す。
 
          **`self-start`・`record-self` の終了コード 2（`status: error`）:**
 

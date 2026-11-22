@@ -2017,7 +2017,7 @@ def _self_cleanup(target: Path, work: Path) -> CleanupRecord:
 
 
 def _self_prior_isolation(session: Path, target: Path, branch: str, base: str) -> dict[str, Any] | None:
-    """取り込み済みのとき、その取り込み先を作った隔離の結果を新しい順に探す。"""
+    """やり直し時に、取り込み先を作った隔離の結果を新しい順に探す。"""
     paths = (
         (int(match[1]), path)
         for path in session.glob("isolation-*.json")
@@ -2158,13 +2158,20 @@ def _record_self_locked(
                 if range_errors:
                     return refused(*range_errors)
         prior = _self_import_intent(intent_path)
-        old_tip = _ref_commit(target, ref) if prior is not None else None
+        old_tip = None
         imported = False
         base = revision
         if prior is not None:
             if (prior.revision, prior.branch) != (revision, branch):
                 raise TaskInputError("import.json does not match the self task's revision and branch")
-            if old_tip == prior.commit:
+            # 変更なしの Task は merge しないので、branch の先端によらず記録を続ける。
+            if prior.commit != prior.base:
+                old_tip = _ref_commit(target, ref)
+            if (
+                prior.commit == prior.base
+                or old_tip == prior.commit
+                or (old_tip is not None and is_ancestor(target, prior.commit, old_tip))
+            ):
                 if commit is None:
                     if str(work) in _registered_heads(target):
                         raise TaskInputError("the dedicated worktree is missing but still registered")
@@ -2182,18 +2189,18 @@ def _record_self_locked(
                     base = prior.commit
                 else:
                     return refused("the dedicated HEAD does not descend from the imported commit")
-            elif old_tip == prior.base:
-                # 子孫を取り込む前に失敗しても、前回の取り込み済みの先端からやり直す。
+            else:
+                # 未取り込みなら前回と同じ base で検証し、外部の先端は取り込み時の隔離で残す。
                 base = prior.base
                 if not is_ancestor(target, revision, base):
                     return refused("the base in import.json does not descend from revision")
                 if commit is not None and not is_ancestor(work, base, commit):
                     return refused("the dedicated HEAD does not descend from the base in import.json")
-            else:
-                return refused("the branch tip matches neither the base nor the commit in import.json")
         if commit is None:
             raise TaskInputError("the dedicated worktree is missing before import")
         if not imported:
+            if target != original.resolve():
+                isolation = _self_prior_isolation(session, target, branch, base)
             results = [
                 _self_check(command, work, run_dir / f"check-{number}.log", timeout_seconds)
                 for number, command in enumerate(checks.commands, 1)
@@ -2221,7 +2228,7 @@ def _record_self_locked(
                 return refused(str(error))
             if (current.identity() if current else None) != (prior.identity() if prior else None):
                 return refused("the import intent changed during the checks")
-            if prior is not None and _ref_commit(target, ref) != old_tip:
+            if prior is not None and prior.commit != prior.base and _ref_commit(target, ref) != old_tip:
                 return refused("the branch tip changed since import.json was checked")
             if not imported:
                 intent = _SelfImport(
@@ -2320,7 +2327,8 @@ def _self_imported(run_dir: Path, request: TaskRequest) -> bool:
         return (
             intent.revision == request.revision
             and intent.branch == request.branch == branch
-            and _ref_commit(target, f"refs/heads/{branch}") == intent.commit
+            and (tip := _ref_commit(target, f"refs/heads/{branch}")) is not None
+            and is_ancestor(target, intent.commit, tip)
         )
     except TaskInputError, OSError, subprocess.SubprocessError:
         return False
@@ -2463,6 +2471,7 @@ def _git_root(repository: Path, *, accepted: AcceptResult | None, session: Path)
 
     # 依頼には元のパスしかない。回収済みなら、そのパスを記録した依頼の試行でリポジトリを確かめる。
     worktrees: list[Path] = []
+    attempt_refs: list[tuple[Path, str]] = []
     try:
         entries = list(session.iterdir())
     except OSError:
@@ -2491,6 +2500,8 @@ def _git_root(repository: Path, *, accepted: AcceptResult | None, session: Path)
                     with contextlib.suppress(OSError, ValueError):
                         if work.resolve().is_relative_to(physical):
                             worktrees.append(work)
+                            if (ref := _attempt_ref(record.batch, outcome.request_id, work)) is not None:
+                                attempt_refs.append((work, ref))
     if not worktrees:
         return repository
 
@@ -2513,10 +2524,19 @@ def _git_root(repository: Path, *, accepted: AcceptResult | None, session: Path)
         except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
             continue
         # 候補に登録され、共通ディレクトリも一致する試行で裏付ける。壊れた試行は照合の根拠にしない。
+        has_registered_attempt = False
         for work in worktrees:
             with contextlib.suppress(OSError, ValueError):
-                if os.path.realpath(work) in registered and _worktree_matches_repository(work, common_dir):
-                    return candidate
+                if os.path.realpath(work) in registered:
+                    has_registered_attempt = True
+                    if _worktree_matches_repository(work, common_dir):
+                        return candidate
+        if not has_registered_attempt:
+            # 試行を回収した後のやり直しでは、この run の試行の保全 ref で裏付ける。
+            for work, ref in attempt_refs:
+                with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                    if not work.exists(follow_symlinks=False) and _ref_commit(candidate, ref) is not None:
+                        return candidate
     return repository
 
 

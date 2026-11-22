@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -199,6 +200,55 @@ def test_record_self_requires_passing_checks_before_recording(fx: Fixture) -> No
     assert mod.task_record_path(run_dir).exists()
     assert git(fx.feature, "rev-parse", "HEAD") == own
     assert mod.adopted_from_session(session)[0] == own
+
+
+def test_record_self_retry_keeps_the_isolation_of_this_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fx = Fixture(tmp_path, "feat ure-é")
+    session = fx.tmp / "session"
+    session.mkdir()
+    plan = {
+        "repository": "usaturn/agent-workspace",
+        "issue": 1248,
+        "worktree": str(fx.feature),
+        "branch": "feature",
+        "base": fx.revision,
+        "spec": str(fx.tmp / "spec.md"),
+        "plan": str(fx.tmp / "plan.md"),
+    }
+    plan_path = session / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    started = mod.self_start(session)
+    run_dir = Path(started["run_dir"])
+    work = Path(started["worktree"])
+    (work / "src/a.py").write_text("a = 3\n", encoding="utf-8")
+    git(work, "add", "src/a.py")
+    git(work, "commit", "-qm", "takeover")
+    git(fx.feature, "commit", "--allow-empty", "-qm", "external")
+    request = fx.request(task="Task 2: 引き取った Task", branch="feature", revision=started["revision"])
+    checks = mod.SelfChecks.model_validate(
+        {"commands": [{"argv": [sys.executable, "-c", "import sys; print(sys.argv[1])", "検証\nの引数"]}]}
+    )
+    write_json_atomic = mod._write_json_atomic
+
+    def fail_import_intent(path: Path, payload: object) -> None:
+        if path.name == "import.json":
+            raise OSError(errno.ENOSPC, "no space left on device")
+        write_json_atomic(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_write_json_atomic", fail_import_intent)
+        with pytest.raises(mod._SelfWriteError):
+            mod.record_self(run_dir, request, checks)
+
+    target = json.loads(plan_path.read_text(encoding="utf-8"))["worktree"]
+    assert target != str(fx.feature)
+    recorded = mod.record_self(run_dir, request.model_copy(update={"repository": target}), checks)
+
+    assert recorded["status"] == "recorded"
+    record = json.loads(mod.task_record_path(run_dir).read_text(encoding="utf-8"))
+    assert record["accept"]["isolation"]["isolated"] is True
+    assert record["accept"]["isolation"]["worktree"] == target
+    assert recorded["isolation"]["isolated"] is True
 
 
 def budget(*args: str) -> subprocess.CompletedProcess[str]:
