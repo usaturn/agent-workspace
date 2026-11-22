@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from types import ModuleType
@@ -27,6 +27,40 @@ from typing import Any, Protocol, cast
 
 class WorkspaceError(RuntimeError):
     """Report a safety invariant violation without changing repository state."""
+
+
+class DraftRejected(WorkspaceError):
+    """レビュアーが下書きを直すための診断を保持する。"""
+
+    def __init__(self, problems: Sequence[Mapping[str, Any]]) -> None:
+        self.problems: tuple[dict[str, Any], ...] = tuple(dict(problem) for problem in problems)
+        super().__init__(
+            "findings draft is invalid: " + "; ".join(f"{p['location']}: {p['message']}" for p in self.problems)
+        )
+
+
+class TargetChanged(WorkspaceError):
+    """固定したレビュー対象や保存先が変化した。"""
+
+    def __init__(self, message: str, *, check: str) -> None:
+        super().__init__(message)
+        self.check = check
+
+
+class TransientFailure(WorkspaceError):
+    """一時的な失敗で検査を完了できなかった。"""
+
+    def __init__(self, message: str, *, check: str) -> None:
+        super().__init__(message)
+        self.check = check
+
+
+class InvocationError(WorkspaceError):
+    """呼び出し時の引数や実行場所を直す必要がある。"""
+
+    def __init__(self, message: str, *, check: str) -> None:
+        super().__init__(message)
+        self.check = check
 
 
 MODEL_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -259,12 +293,15 @@ def git_path(repo: Path, argument: str) -> Path:
 
 
 def require_main_checkout(repo_value: str) -> Path:
-    repo = Path(repo_value).resolve(strict=True)
-    top_level = Path(str(git(repo, "rev-parse", "--show-toplevel"))).resolve(strict=True)
-    if top_level != repo:
-        raise WorkspaceError(f"repo must name the exact repository root: {repo}")
-    if git_path(repo, "--git-dir") != git_path(repo, "--git-common-dir"):
-        raise WorkspaceError("repo must be the main checkout, not a linked worktree")
+    try:
+        repo = Path(repo_value).resolve(strict=True)
+        top_level = Path(str(git(repo, "rev-parse", "--show-toplevel"))).resolve(strict=True)
+        if top_level != repo:
+            raise WorkspaceError(f"repo must name the exact repository root: {repo}")
+        if git_path(repo, "--git-dir") != git_path(repo, "--git-common-dir"):
+            raise WorkspaceError("repo must be the main checkout, not a linked worktree")
+    except (OSError, WorkspaceError) as error:
+        raise InvocationError(str(error), check="invocation.source_root") from error
     return repo
 
 
@@ -376,12 +413,18 @@ def current_pr_head(repository: str, number: int) -> str:
 def verify_state(state: dict[str, Any], destination: Path) -> None:
     require_destination_parent(destination)
     if destination_fingerprint(destination) != state["destination_fingerprint"]:
-        raise WorkspaceError("review destination changed during PR review; stop without saving or cleanup")
+        raise TargetChanged(
+            "review destination changed during PR review; stop without saving or cleanup", check="target.destination"
+        )
     if "pr_head" in state:
         if git(Path(state["worktree"]), "rev-parse", "HEAD") != state["commit"]:
-            raise WorkspaceError("review worktree no longer matches the pinned commit")
-        if current_pr_head(state["pr_repo"], state["pr_number"]) != state["pr_head"]:
-            raise WorkspaceError("PR head changed during review; resolve again without saving")
+            raise TargetChanged("review worktree no longer matches the pinned commit", check="target.worktree_commit")
+        try:
+            head = current_pr_head(state["pr_repo"], state["pr_number"])
+        except WorkspaceError as error:
+            raise TransientFailure(str(error), check="transient.pr_head_api") from error
+        if head != state["pr_head"]:
+            raise TargetChanged("PR head changed during review; resolve again without saving", check="target.pr_head")
 
 
 @contextmanager
@@ -484,8 +527,9 @@ def require_target_checkout(path: Path, repository: str) -> Path:
     with target_errors() as review_target:
         actual = review_target.origin_repository(checkout)
         if not review_target.same_repository(actual, repository):
-            raise WorkspaceError(
-                f"target checkout origin {actual or 'unknown'} does not match {repository}: {checkout}"
+            raise InvocationError(
+                f"target checkout origin {actual or 'unknown'} does not match {repository}: {checkout}",
+                check="invocation.source_root",
             )
     return checkout
 
@@ -511,8 +555,10 @@ def require_review_commit(source: Path, commit: str) -> None:
         if git(source, "cat-file", "-t", commit) == "commit":
             return
     except WorkspaceError as error:
-        raise WorkspaceError(f"review commit is not available in {source}: {commit}") from error
-    raise WorkspaceError("review commit must identify a commit object")
+        raise InvocationError(
+            f"review commit is not available in {source}: {commit}", check="invocation.review_commit"
+        ) from error
+    raise InvocationError("review commit must identify a commit object", check="invocation.review_commit")
 
 
 def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str, str | None]:
@@ -527,6 +573,10 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     head_branch = str(clone.head_ref)
     pr_head = str(clone.head_sha)
     review_commit = getattr(args, "review_commit", None)
+    if review_commit is not None and (
+        not isinstance(review_commit, str) or re.fullmatch(r"[0-9a-f]{40}", review_commit) is None
+    ):
+        raise InvocationError("review commit must be a full 40-character SHA", check="invocation.review_commit")
     artifact_agent = getattr(args, "artifact_agent", None)
     artifact_model(model_name, review_commit, artifact_agent)
     require_new_artifact_names(model_name, artifact_agent)
@@ -835,31 +885,154 @@ def load_review_findings() -> ModuleType:
     return _load_script("review_findings", REVIEW_FINDINGS_SCRIPT)
 
 
+def _draft_validation_problems(check: str, messages: Sequence[str]) -> list[dict[str, Any]]:
+    problems: list[dict[str, Any]] = []
+    for text in messages:
+        location, separator, message = text.partition(": ")
+        problems.append(
+            {
+                "check": check,
+                "location": location if separator else "candidates",
+                "message": message if separator else text,
+            }
+        )
+    return problems
+
+
+def _draft_target_problems(
+    document: Mapping[str, object], state: Mapping[str, Any], model_name: str
+) -> list[dict[str, Any]]:
+    problems: list[dict[str, Any]] = []
+
+    def compare(location: str, message: str, expected: object, actual: object) -> None:
+        if actual != expected:
+            problems.append(
+                {
+                    "check": "draft.target",
+                    "location": location,
+                    "message": message,
+                    "expected": expected,
+                    "actual": actual,
+                }
+            )
+
+    document_type = "findings draft must be a candidates document written by the reviewer"
+    compare("kind", document_type, "candidates", document.get("kind"))
+    compare("source", document_type, "reviewer", document.get("source"))
+    compare(
+        "reviewed_head",
+        "findings draft reviewed_head does not match the pinned commit",
+        state["commit"],
+        document.get("reviewed_head"),
+    )
+    pr = _json_object(document.get("pr")) or {}
+    compare(
+        "pr.number", "findings draft PR number does not match the pinned review", state["pr_number"], pr.get("number")
+    )
+    stem = artifact_model(model_name, state.get("review_commit"), state.get("artifact_agent"))
+    reviewer = _json_object(document.get("reviewer")) or {}
+    compare(
+        "reviewer.review_file",
+        "findings draft review_file does not match the pinned review file",
+        f"{stem}.md",
+        reviewer.get("review_file"),
+    )
+    repository = session_repository(state)
+    if repository is not None:
+        compare(
+            "pr.repository",
+            "findings draft repository does not match the pinned review",
+            repository,
+            pr.get("repository"),
+        )
+    return problems
+
+
+def _pair_entries(value: object) -> list[dict[str, object]]:
+    if not isinstance(value, list):
+        return []
+    return [
+        item
+        for entry in cast(list[object], value)
+        if (item := _json_object(entry)) is not None and isinstance(item.get("id"), str)
+    ]
+
+
+def _pair_document(document: Mapping[str, object]) -> dict[str, object]:
+    # 形式に不備があっても、読み取れる候補を本文と照合する。元の候補一覧は変更しない。
+    findings: list[dict[str, object]] = []
+    for item in _pair_entries(document.get("findings")):
+        locations = item.get("locations")
+        texts = (
+            [entry for entry in cast(list[object], locations) if isinstance(entry, str)]
+            if isinstance(locations, list)
+            else []
+        )
+        findings.append({**item, "locations": texts})
+    return {
+        **document,
+        "findings": findings,
+        "unverified_candidates": _pair_entries(document.get("unverified_candidates")),
+    }
+
+
+def findings_draft_problems(
+    value: object, markdown: str | None, state: Mapping[str, Any], model_name: str
+) -> list[dict[str, Any]]:
+    """候補一覧の形式・対象・本文との食い違いを集める。"""
+    document = _json_object(value)
+    if document is None:
+        return [{"check": "draft.read", "location": "candidates", "message": "candidates must be a JSON object"}]
+
+    review_findings = load_review_findings()
+    try:
+        review_findings.validate_document(value)
+    except review_findings.FindingsError as error:
+        problems = _draft_validation_problems("draft.schema", error.problems)
+    else:
+        problems = _draft_target_problems(document, state, model_name)
+
+    if markdown is not None:
+        pair_document = _pair_document(document)
+        try:
+            review_findings.check_pair(markdown, pair_document)
+        except review_findings.FindingsError as error:
+            problems.extend(_draft_validation_problems("draft.pair", error.problems))
+        except (TypeError, KeyError, AttributeError, ValueError) as error:
+            problems.append(
+                {
+                    "check": "draft.pair",
+                    "location": "candidates",
+                    "message": f"the pair check could not run: {type(error).__name__}",
+                }
+            )
+    return problems
+
+
+def _draft_read_error(location: str, message: str) -> DraftRejected:
+    return DraftRejected([{"check": "draft.read", "location": location, "message": message}])
+
+
 def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, Any], model_name: str) -> None:
     """候補一覧の下書きを検査し、レビューの下書きと突き合わせる。問題があれば何も保存させない。"""
     if not findings_draft.is_file():
-        raise WorkspaceError(
-            f"findings draft is missing: {findings_draft}; write it, or save without --findings and say so"
+        raise _draft_read_error(
+            "candidates",
+            f"findings draft is missing: {findings_draft}; write it, or save without --findings and say so",
         )
-    review_findings = load_review_findings()
     try:
-        value = review_findings.validate_document(json.loads(findings_draft.read_text(encoding="utf-8")))
-        if value["kind"] != "candidates" or value["source"] != "reviewer":
-            raise WorkspaceError("findings draft must be a candidates document written by the reviewer")
-        if value["reviewed_head"] != state["commit"]:
-            raise WorkspaceError("findings draft reviewed_head does not match the pinned commit")
-        if value["pr"]["number"] != state["pr_number"]:
-            raise WorkspaceError("findings draft PR number does not match the pinned review")
-        expected_stem = artifact_model(model_name, state.get("review_commit"), state.get("artifact_agent"))
-        if value["reviewer"]["review_file"] != f"{expected_stem}.md":
-            raise WorkspaceError("findings draft review_file does not match the pinned review file")
-        if session_repository(state) is not None and value["pr"]["repository"] != session_repository(state):
-            raise WorkspaceError("findings draft repository does not match the pinned review")
-        review_findings.check_pair(draft.read_text(encoding="utf-8"), value)
+        value: object = json.loads(findings_draft.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
-        raise WorkspaceError(f"findings draft is not valid JSON: {error.msg}") from error
-    except review_findings.FindingsError as error:
-        raise WorkspaceError("findings draft is invalid: " + "; ".join(error.problems)) from error
+        raise _draft_read_error("candidates", f"findings draft is not valid JSON: {error.msg}") from error
+    except (OSError, ValueError) as error:
+        raise _draft_read_error("candidates", str(error)) from error
+    try:
+        markdown = draft.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise _draft_read_error("markdown", str(error)) from error
+    problems = findings_draft_problems(value, markdown, state, model_name)
+    if problems:
+        raise DraftRejected(problems)
 
 
 def atomic_copy(source: Path, destination: Path) -> None:
@@ -886,7 +1059,9 @@ def save(args: argparse.Namespace) -> dict[str, str]:
         if state["model_source"] == MODEL_SOURCE_CODEX:
             runtime_model = resolve_codex_model_name()
             if runtime_model != state["model_name"]:
-                raise WorkspaceError("runtime model changed during PR review; stop without saving")
+                raise TargetChanged(
+                    "runtime model changed during PR review; stop without saving", check="target.codex_model"
+                )
         else:
             runtime_model = state["model_name"]
 
