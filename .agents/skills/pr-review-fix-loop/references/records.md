@@ -86,24 +86,49 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `state` | `reviewing`・`planning`・`ended` |
 | `prior_round` | `cycle-begin` の時点で PR にあった判断の記録の最大の `round`。`cycle-end` はこれより後の記録だけをこのサイクルの記録として受け付ける（前の run の同じ HEAD の記録を拾わない） |
 | `review.mode` | `run`（レビュアーを起動した）・`reuse`（現在の HEAD の成果を使った。対象は `review.reused[]` の条件に合う成果だけで、1 件も無ければ `run`）。`base_merge` のある run の 1 サイクル目は必ず `run`（同じ HEAD の成果を再利用しない） |
-| `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合・固定したレビュー用 checkout の照合失敗）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。`identity_rejected` は agy の帰属照合または新しい run の固定した checkout の照合に失敗し、他の成功レビューがあっても工程を止める記録。新しい run では、停止確認済みで payload が success でない試行（runner が success・終了コード 0 でも payload が failed のものを含む）が残した保存成果も、固定した版と照合できなければここに入る。ただし、下記の条件で `status` を補い、その後の照合もすべて通って受け付けた試行は `identity_rejected` に入らない。補った後の照合で却下した試行は `identity_rejected` に入る。`supplemented` には補った根拠（`status.value`: `success`、`status.run_record`: 実行記録の絶対パス、`status.run_record_sha256`: その SHA-256）を残す。補わなければ `null`。補ったときは、そのことと実行記録のファイル名を `warnings` に 1 件追加する。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
+| `review.reviewers[]` | `requested_agent`・`actual_agent`、runner の state、`verdict`（`accepted`・`rejected`）と `reason`、runner が観測した `identity`、payload の `reviewer`・`timing`、成果 2 件のパスと SHA-256、`active_findings`、pr-review の `cleanup`・`warnings`・`retained_paths`。却下したときは `rejected_stage`（`runner`: 停止未確認・runner の失敗、`payload`: payload の形・pr-review の失敗、`binding`: request・担当・PR の不一致、`head`: レビューした HEAD の不一致、`artifacts`: 成果 2 件の欠落・不整合・固定した版の照合失敗など）と、その試行の `request.json` の写しの `request_file`・`request_sha256`（写せないときは null）。`problems` は検査で集めた問題の全件（各要素は `stage`・`field`・`message`・`pinned`）、`preserved` は却下時に見つかった保全した成果の絶対パスの一覧。項目の無い旧記録ではどちらも空として読む。`identity_rejected` は agy の必須照合・固定した版の照合などの失敗で、他の成功レビューがあっても計画に進まず、再実行もしないことを示す。`supplemented` は補って受け付けたときだけ記録する。`fields[]`（`field`・`original_present`・`original`・`value`・`evidence`）、実行記録の絶対パス `run_record` と `run_record_sha256`、`request_sha256`、成果 2 件のパス `review_file`・`findings_file` と `review_sha256`・`findings_sha256`、`recheck: passed` を含む。`original` は元の値（キーが無ければ null）、`original_present` は元のキーの有無、`value` は補った値、`evidence` は根拠の名前の一覧。`status` を補ったときは従来の `supplemented.status`（`value: success`・`run_record`・`run_record_sha256`）も残す。補って受け付けなければ `supplemented` は null。補った欄と実行記録のファイル名を `warnings` に 1 件追加する。失敗した担当がいるレビュアーには `diagnostic_file`・`diagnostic_sha256` と、保存できなかった理由の `diagnostic_error`（4.1 節） |
 | `review.repair` | 起動前の設定不足の修復を提案したときだけ。`state`（`pending`・`done`。`done` は次の段（再実行の対象、または `cycle.state = "planning"`）と同じ保存で書く。計画へ進む前の照合で止まったときは、全対象を処理済みでも `pending` が残る。4.2 節）と `targets[]`（`agent`・`request_id`・`diagnostic_file`（元の失敗の診断）・`preflight`（診断の `launcher_preflight`）・`state`（`pending`・`succeeded`・`failed`）・`next_action`・`probes[]`（`<launcher> --version` の `exit_code`・`cause`））。4.2 節 |
 | `review.rerun` | 再実行したときだけ。`agents`（起動し直した実担当）、`replaced`（置き換えた 1 回目の `reviewers[]` の記録。修復で再実行した担当の元の記録も入る）、`repaired`（修復で再実行に載せた担当）、再実行の `output_dir`・`started_at`・`ended_at`・`seconds`・`batch`・`after_run`・`cleanup`。`review.reviewers` は再実行の結果で置き換えた後の記録 |
 | `review.reused[]` | 再利用した成果 2 件のパスと SHA-256、`model`・`runtime`・`reviewed_head`・`active_findings`。対象は、成果の `reviewer.provenance` の `role` が `inspect` で、`agent_id` が実効 inspect（`assignments` の `review.inspect` の `agents`・`fallback`）にあるものだけ。司令塔の自己レビューなど条件に合わない同じ HEAD の成果は再利用しない（残った成果を計画の入力として読むのは変わらない） |
+| `review.unverified_saved` | 固定した run で `cycle-begin` の時点に未照合だった成果の対。`agents`（担当の配列）、`review_file`・`review_sha256`、`findings_file`・`findings_sha256`（候補一覧が無ければともに null）、`reason` を残す。項目の無い旧記録では空として読む。`cycle-begin` 時点の写しであり、成果が置き換わっても更新しない。置き換わらずに却下されたかは `review.reviewers[]` の `problems`（`field: unverified_saved`）と `identity_rejected` で確認する |
 | `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（識別した対象以外の監査できない登録）・`unprotected_changes`（対象とそれ以外の checkout の変化・回収と対象自身の監査の失敗。多くはほかのセッションの worktree。古い記録には無い） |
 | `review.output_dir`・`comments_file`・`started_at`・`ended_at`・`seconds`・`cleanup` | レビューの実行と回収 |
 | `planning` | `round`・`comment_id`・`posted`、`outcome`・`commit`・`stop_reason`・`merged`、判断の件数（`state` 別・`change` 別）、`planning_file`・`verified_file` とその SHA-256、`finalize`（結果の内容・`result_file`・`round_dir`）、`role_runs[]`（`run_roles.py` の出力ごとの実際の担当・状態と、試行の観測・有限の診断、保護対象の変化。4.3 節）、`ended_at` |
 
-**固定した run で `status` を補う条件（`review.reviewers[]`）**
+**payload の欄を補う条件（`review.reviewers[]`）**
 
-- runner の結果と最後の試行がともに `success` で、最後の試行の終了コードが 0、全試行の停止が確認済みである。
-- 最後の試行の payload は JSON object で、`status` のキーが無い。キーがあれば `null` でも補わない。`cleanup` は `success` で、`reason` はキー無しか `null` である。
-- その試行の `request.json` の binding（`run_id`・`request_id`・`agent_id`・`role`）と一致する pr-review の実行記録（`runs/*.json`）がちょうど 1 件ある。その記録の `status` は `success` で、PR・`pr_head`・`reviewed_head` がサイクルの対象と一致する。
-- payload の成果パスは絶対パスで、レビューディレクトリ内の通常ファイル（シンボリックリンクではない）を指す。本文と候補一覧のファイル名と SHA-256 が実行記録の `outputs` と一致する。payload に `run_record` があれば、照合した実行記録を指す。
+対象は runner の結果と最後の試行がともに `success`、最後の試行の終了コードが 0、全試行の停止を確認済みの場合の、最後の試行の JSON object の payload である。欄に欠けや写し違いがなく成果の検査も通るなら、補いのための実行記録は要求しない。
 
-実行記録との照合が通れば、その試行の検出分からだけ、照合済みの本文と候補一覧の 1 対を除く。同じ試行の他の成果や、先行試行が検出した成果は除かない。先行試行が同じパスを検出した場合も、そのパスは残る。未照合の成果が残っていれば、従来どおり `identity_rejected` で止める。
+補うときは、次をすべて満たす実行記録と成果 2 件を根拠にする。
 
-未照合の成果が残っていなければ、実行記録の照合を通った試行は `status: success` を補って通常の照合に進む。binding・PR・HEAD・`review_tools`・成果・主スキル・provenance を照合し、agy では init 観測と成果の帰属も引き続き照合する。実行記録の照合に失敗した試行は補わず、成果が検出されなければ `payload` の段階で却下する。保存済みの成果と runner の結果ファイルは書き換えない。
+1. レビューディレクトリの `runs/*.json` のうち、pr-review の実行記録として読める通常ファイルで、`reviewer.provenance` の binding（`run_id`・`request_id`・`agent_id`・`role`）が試行の `request.json` と一致するものがちょうど 1 件ある。
+2. 実行記録の `status` が `success` で、PR・`pr_head`・`reviewed_head` が対象と一致する。
+3. 実行記録の `outputs` が、レビューディレクトリ直下の本文と `findings/` 直下の候補一覧を指す。どちらも通常ファイル（シンボリックリンクではない）で、SHA-256 が `outputs` と一致する。
+4. 実行記録の `inputs.request.sha256` が試行の `request.json` のバイト列の SHA-256 と一致する。`--request` を受けた helper は起動時に `request.work_dir` と作業ディレクトリの一致を確かめる。
+5. payload に `run_record` のキーがあれば、その値は照合した実行記録を指す。
+
+| 補う欄 | 根拠の組に加えて確かめることと、補う値 |
+| --- | --- |
+| `status` | キーが無く、`cleanup: success` で `reason` が無いか null なら `success` を補う。キーがある場合は null でも補わない |
+| `run_id`・`request_id`・`agent_id`・`role` | `request.json` の `agent_id` が実際の担当と一致し、成果の帰属も依頼と一致するなら、`request.json` の値を写す |
+| `repository`・`pr_number` | 実行記録と候補一覧の PR が対象と一致するなら、対象のリポジトリと PR 番号を写す |
+| `pr_head`・`reviewed_head` | 実行記録と候補一覧の `reviewed_head`、本文の最後の Review history が期待する HEAD と一致するなら、期待値を写す |
+| `review_tools` | 固定した run だけで照合する。`review_tools` が無いか object でない場合は補う。object の場合は、`commit` が文字列でないか、試行の checkout で `tool_commit` に一意に解決する短い SHA（7 桁以上）なら `tool_commit` を使い、`worktree` が空か文字列でなければ試行の `work_dir` を使う。どちらもキーが無い場合を含み、試行の checkout と主スキルの照合が通ることが条件。同じ作業場所に解決する `worktree` の表記と余分なキーは残す |
+| `review_file`・`findings_file` | 欠け、置き場所・名前の不備、別のファイルを指すなどの写し違いは、実行記録の `outputs` が指し、内容の検査を通った成果の絶対パスで補う |
+| `active_findings` | 候補一覧の `findings` の件数が実行記録の `outputs.active_findings` と一致するときだけ、その件数を写す |
+
+`status` に明記された失敗、`status` が無いときの失敗の報告（`cleanup` が `success` でない、または `reason` が null でない）、別の版を指すか照合できない `review_tools.commit`、別の場所を指すか解決できない `review_tools.worktree`、照合した実行記録を指さない `run_record` は上書きしない。根拠の組がそろわない欄も補わない。候補一覧の `kind`・PR・HEAD、本文の Review history、形式と対の整合性、候補一覧の `reviewer.review_file`・`reviewer.provenance`（依頼との binding と実際の担当を含む）、固定した版の主スキルのパス・SHA-256 と `provenance.skills` は成果そのものを検査し、食い違いを補いで隠さない。指摘・結論・件数・作業報告を新たに作らない。
+
+検査は最初の問題で打ち切らず、必要な入力が得られない検査だけを省く。補った写しを再検査し、すべて通ったときだけ補いを確定する。agy の必須照合（init 観測と成果の帰属を含む）には、元の payload に `status` の補いだけを反映し、ほかの欄の補いで照合を通さない。元の payload、保存済みの成果、runner の結果ファイルは書き換えない。payload の原文は runner の結果の写しである `review.batch.result_file`（再実行分は `review.rerun.batch.result_file`）に残る。`supplemented.fields[]` の `original` も改行・日本語を含む元の値をそのまま残す。`review` の出力や停止時の `details` のレビュアー情報では、補った欄の名前を `supplemented_fields` で読める。
+
+`problems` の `pinned: true` は、次の固定した版の照合の失敗を示す。固定していない run では `review_tools` と主スキルの照合は行わない。
+
+- `review_tools` の欠け・写し違いを補えない、または `review_tools.commit`・`review_tools.worktree` が固定した版・作業場所と食い違う。
+- `attempt.work_dir` を解決できない、またはその checkout の HEAD・追跡差分の照合が通らない。
+- `candidates.skill`（主スキルのパス・固定した版の blob の SHA-256）が一致しない、または `candidates.provenance.skills` に固定した版の主スキルがない。
+- `unverified_saved`：今回の依頼先または実際の担当の、前の run の未照合の成果が置き換わっていない。記録した本文・候補一覧のどちらかが同じ SHA-256 のまま残っていれば、そのパスを `preserved` に残す。
+
+`pinned: true` の問題があれば `identity_rejected` になる。固定した run では、成功が確認できない停止済みの試行が残した成果の照合も従来どおり行う（runner が `success`・終了コード 0 でも payload の `status` が `success` でない場合を含む）。`supplement_payload` の検査を通った対だけを、その試行の検出分から除く。先行試行の検出分は同じパスでも除かない。未照合の成果が残れば `rejected_stage: artifacts` の `identity_rejected` で止まる。この検出による停止が無く、`supplement_payload` が問題を返した場合は、最初の問題の `stage` が `rejected_stage`、その `message` が `reason` になり、複数あるときは `reason` に「ほか N 件」を付ける。
 
 レビュー・確認・判断の中身は写さない。参考データ（`.agents/review-findings.md` の識別情報・時間）は、パスで参照する成果の側にある。
 
