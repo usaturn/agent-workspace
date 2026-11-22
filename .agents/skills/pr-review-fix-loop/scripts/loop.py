@@ -2232,9 +2232,10 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     run = load_run(run_dir)
     require_owner(run)
     if run.state != "running" or run.result is not None:
-        raise LoopError(
-            3, "state", f"run {run.run_id} は {run.state} で終わっている。新しいサイクルを始めない", cause="ended"
-        )
+        reason = f"run {run.run_id} は {run.state} で終わっている。新しいサイクルを始めない"
+        if run.state in ("ended", "abandoned"):
+            raise LoopError(3, "state", reason, cause="ended")
+        raise _order_error(run_dir, "cycle-begin", reason)
     existing = load_cycles(run_dir)
     if existing and existing[-1].state != "ended":
         raise _order_error(run_dir, "cycle-begin", f"サイクル {existing[-1].cycle} が {existing[-1].state} のまま")
@@ -2349,7 +2350,8 @@ def _read_records(github: GitHub, run: RunRecord) -> tuple[list[dict[str, Any]],
             ],
             operations=[
                 _operation(
-                    "review-fix-planning の記録の規則で記録を直して投稿し直し、cycle-begin をやり直す",
+                    "review-fix-planning の記録の規則で記録を直して投稿し直し、"
+                    "拒否された操作（cycle-begin なら cycle-begin、cycle-end なら同じ引数の cycle-end）をやり直す",
                     "壊れた記録がこの依頼の計画（自分が投稿した状況コメント）のものと確かめた",
                     "loop は PR に書かない。同じ照合をやり直す",
                 ),
