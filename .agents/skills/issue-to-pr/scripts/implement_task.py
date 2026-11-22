@@ -8,6 +8,7 @@ preserve は task.json が読めない run の依頼と試行の commit を記�
 cleanup は、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
 本体が消えて登録だけ残る場合も登録の HEAD から試行の commit を残し、登録は外さない。
 isolate は採用した SHA とのずれを調べ、ずれていれば外部の変更を残して隔離する（runner・GitHub に触れない）。
+self-start は引き取った Task の専用 worktree を作り、record-self は検証を実行してから取り込みと記録を行う。
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -258,6 +260,21 @@ class TaskRequest(_Strict):
         if value is not None:
             worktree_isolation.check_branch(value)
         return value
+
+
+class SelfCommand(_Strict):
+    argv: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+    @field_validator("argv")
+    @classmethod
+    def _argv(cls, value: list[str]) -> list[str]:
+        if any("\x00" in argument for argument in value):
+            raise ValueError("arguments must not contain NUL")
+        return value
+
+
+class SelfChecks(_Strict):
+    commands: list[SelfCommand] = Field(min_length=1)
 
 
 class PendingRequest(_Strict):
@@ -1701,6 +1718,566 @@ def _lock_run_dir(run_dir: Path) -> Generator[None]:
         os.close(fd)
 
 
+# --- 引き取った Task の作業領域と記録 -----------------------------------------------------------------------------
+
+
+class _SelfRun(_Strict):
+    schema_version: Literal[1]
+    revision: str
+    branch: str
+    created_at: str
+
+    @field_validator("revision")
+    @classmethod
+    def _revision(cls, value: str) -> str:
+        return _sha(value)
+
+
+class _SelfStart(_SelfRun):
+    worktree: str
+    feature_worktree: str
+
+    @field_validator("worktree", "feature_worktree")
+    @classmethod
+    def _absolute(cls, value: str) -> str:
+        if not Path(value).is_absolute() or "\x00" in value:
+            raise ValueError("worktree must be an absolute path without NUL")
+        return value
+
+
+class _SelfCheckResult(SelfCommand):
+    log: str
+    exit_code: int | None
+    error: str | None
+
+
+class _SelfImport(_SelfRun):
+    commit: str
+    checks: list[_SelfCheckResult] = Field(min_length=1)
+
+    @field_validator("commit")
+    @classmethod
+    def _commit(cls, value: str) -> str:
+        return _sha(value)
+
+    @field_validator("checks")
+    @classmethod
+    def _passed(cls, value: list[_SelfCheckResult]) -> list[_SelfCheckResult]:
+        if any(item.exit_code != 0 or item.error is not None for item in value):
+            raise ValueError("import intent must contain only passing checks")
+        return value
+
+
+def _self_read[Model: _Strict](path: Path, model: type[Model]) -> Model:
+    try:
+        if not path.is_file(follow_symlinks=False):
+            raise TaskInputError(f"{path.name} must be a regular file")
+        return model.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        raise TaskInputError(f"{path.name} could not be read") from None
+
+
+def _self_session(session: Path) -> tuple[str, str, Path]:
+    try:
+        revision, branch, feature = adopted_from_session(session)
+        worktree_isolation.check_branch(branch)
+        return revision, branch, feature.resolve()
+    except ValueError as error:
+        raise TaskInputError(str(error)) from None
+
+
+def _self_common_dir(work: Path) -> Path:
+    try:
+        return _worktree_common_dir(work)
+    except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
+        raise TaskInputError("the feature worktree is not a readable git worktree root") from None
+
+
+def _self_timestamp() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def self_start(session: Path) -> dict[str, Any]:
+    """採用した SHA から、引き取った Task の専用 worktree を作る。"""
+    session = session.resolve()
+    with _lock_run_dir(session):
+        revision, branch, feature = _self_session(session)
+        _self_common_dir(feature)
+        commit = _git(feature, "rev-parse", "--verify", f"{revision}^{{commit}}", check=False)
+        if commit.returncode or _text(commit.stdout) != revision:
+            raise TaskInputError("the adopted revision is not a commit in the feature worktree's repository")
+        number = 0
+        while True:
+            number += 1
+            run_dir = session / f"self-{number}"
+            if task_record_path(run_dir).exists(follow_symlinks=False):
+                continue
+            try:
+                run_dir.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            break
+        work = run_dir / "worktree"
+        try:
+            _git(feature, "worktree", "add", "--detach", "--", str(work), revision)
+            start = _SelfStart(
+                schema_version=1,
+                revision=revision,
+                branch=branch,
+                worktree=str(work),
+                feature_worktree=str(feature),
+                created_at=_self_timestamp(),
+            )
+            _write_json_atomic(run_dir / "start.json", start.model_dump(mode="json"))
+        except OSError, subprocess.SubprocessError:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                if str(work) in _registered_heads(feature):
+                    _remove_worktree(feature, str(work))
+                run_dir.rmdir()
+            raise
+    return {
+        "status": "started",
+        "run_dir": str(run_dir),
+        "worktree": str(work),
+        "revision": revision,
+        "branch": branch,
+    }
+
+
+def _self_target(run_dir: Path, request: TaskRequest, start: _SelfStart) -> tuple[Path, str]:
+    if task_record_path(run_dir).exists(follow_symlinks=False):
+        raise TaskInputError("the self task was already recorded")
+    revision, branch, target = _self_session(run_dir.parent)
+    if request.revision != revision or request.revision != start.revision:
+        raise TaskInputError("request.revision must match start.json and the adopted revision")
+    if request.branch != branch or request.branch != start.branch:
+        raise TaskInputError("request.branch must match start.json and plan.json")
+    try:
+        matches = Path(request.repository).resolve() == target
+    except ValueError:
+        matches = False
+    if not matches:
+        raise TaskInputError("request.repository must match plan.json")
+    return target, branch
+
+
+def _self_work_head(work: Path, target: Path, common: Path) -> str:
+    """専用の worktree の root・登録・リポジトリを照合して HEAD を読む。"""
+    if work.is_symlink() or not work.is_dir() or not _is_worktree_root(work):
+        raise AcceptRefused("the dedicated worktree is not a linked worktree root")
+    try:
+        matches = git_common_dir(work) == common
+    except WorkspaceError:
+        raise AcceptRefused("the dedicated worktree's git common directory could not be read") from None
+    if not matches:
+        raise TaskInputError("the dedicated and feature worktrees must share the same git common directory")
+    git_dir = _git(work, "rev-parse", "--path-format=absolute", "--git-dir")
+    if Path(_text(git_dir.stdout)).resolve() == common or str(work) not in _registered_heads(target):
+        raise AcceptRefused("the dedicated worktree is not a linked worktree root")
+    return head(work)
+
+
+def _self_check(command: SelfCommand, work: Path, path: Path, timeout_seconds: float) -> _SelfCheckResult:
+    """出力をファイルに直接書き、実行できなかったコマンドも結果に残す。"""
+    code: int | None = None
+    error: str | None = None
+    try:
+        fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "wb") as log:
+                # やり直しでは以前のログを置き換える。実行中に中断してもログは所定の名前で残す。
+                os.replace(temporary, path)
+                code = subprocess.run(
+                    command.argv,
+                    cwd=work,
+                    env=_git_env(),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=timeout_seconds,
+                    check=False,
+                ).returncode
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                Path(temporary).unlink()
+    except subprocess.TimeoutExpired:
+        error = "timed out"
+    except (OSError, ValueError) as exc:
+        error = f"could not run or log the check: {type(exc).__name__}"
+    return _SelfCheckResult(argv=command.argv, log=str(path), exit_code=code, error=error)
+
+
+def _self_refused(
+    run_dir: Path,
+    request: TaskRequest,
+    target: Path,
+    commit: str | None,
+    reasons: list[str],
+    checks: list[_SelfCheckResult],
+    isolation: dict[str, Any] | None,
+) -> dict[str, Any]:
+    work = run_dir / "worktree"
+    preserved: list[dict[str, Any]] = [{"kind": "worktree", "path": str(work)}]
+    preserved.extend({"kind": "check_log", "path": str(log)} for log in sorted(run_dir.glob("check-*.log")))
+    recovery = False
+    if isolation is not None:
+        new_worktree = isolation.get("new_worktree") or (isolation.get("isolated") and isolation.get("worktree"))
+        if new_worktree:
+            preserved.append({"kind": "worktree", "path": new_worktree})
+        preserved.extend({"kind": "ref", "ref": ref, "commit": sha} for ref, sha in isolation.get("refs", {}).items())
+        # 段階 5 以降の失敗では、HEAD の detach や branch の更新を済ませた可能性がある。
+        recovery = bool(isolation.get("isolated")) or isolation.get("stage", 0) >= 5
+    results = [check.model_dump(mode="json") for check in checks]
+    return {
+        "status": "refused",
+        "reasons": reasons,
+        "checks": results,
+        "worktree": str(target),
+        "isolation": isolation,
+        "rejection": {
+            "scope": "recovery_required" if recovery else "operation",
+            "target": {"kind": "self_task", "worktree": str(work), "revision": request.revision, "head": commit},
+            "errors": [{"message": reason} for reason in reasons] + results,
+            "preserved": preserved,
+            "next_operations": [
+                {
+                    "operation": f"implement_task.py record-self --run-dir {shlex.quote(str(run_dir))} "
+                    "--request <REQUEST_JSON> --checks <CHECKS_JSON>",
+                    "when": "after fixing the refusal; after isolation set request.repository to worktree",
+                    "effect": "retry recording the same self task",
+                }
+            ],
+            "history": [],
+        },
+    }
+
+
+def _self_cleanup(target: Path, work: Path) -> CleanupRecord:
+    """登録を外せなくても、取り込みの結果は記録する。"""
+    path = str(work)
+    try:
+        if path not in _registered_heads(target) and not work.exists(follow_symlinks=False):
+            return CleanupRecord(removed_worktrees=[path], retained=[])
+        result, race = _remove_worktree(target, path)
+        if result.returncode == 0:
+            return CleanupRecord(removed_worktrees=[path], retained=[])
+        reason = "worktree removal raced with another git operation" if race else "git worktree remove failed"
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        reason = f"worktree removal failed: {type(error).__name__}"
+    return CleanupRecord(removed_worktrees=[], retained=[{"path": path, "reason": reason}])
+
+
+def _write_self_record(path: Path, record: TaskRecord) -> None:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        delete_on_close=False,
+    ) as temporary:
+        temporary.write(record.model_dump_json())
+        temporary.flush()
+        os.fsync(temporary.fileno())
+        os.link(temporary.name, path)
+
+
+def _self_prior_isolation(session: Path, target: Path, branch: str, bases: tuple[str, str]) -> dict[str, Any] | None:
+    """途中で止まった取り込みを再開するとき、取り込み先を作った隔離の結果を取り戻す。"""
+    for path in session.glob("isolation-*.json"):
+        try:
+            data: object = json.loads(path.read_bytes())
+        except OSError, ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        result = cast(dict[str, Any], data)
+        if (
+            result.get("isolated") is True
+            and result.get("worktree") == str(target)
+            and result.get("branch") == branch
+            and result.get("adopted") in bases
+        ):
+            return result
+    return None
+
+
+def _self_follow_isolation(session: Path, previous: Path, target: Path) -> None:
+    """既定の命名規則外の実装セッションでも、隔離先を plan.json に反映してから取り込む。"""
+    _, _, current = _self_session(session)
+    if current == target.resolve():
+        return
+    if current != previous:
+        raise AcceptRefused("plan.json changed during isolation")
+    path = session / "plan.json"
+    plan = cast(dict[str, Any], json.loads(path.read_bytes()))
+    plan["worktree"] = str(target)
+    _write_json_atomic(path, plan)
+
+
+def _self_ff(
+    run_dir: Path,
+    request: TaskRequest,
+    work: Path,
+    target: Path,
+    branch: str,
+    base: str,
+    commit: str,
+) -> tuple[Path, dict[str, Any] | None]:
+    """検証した commit だけを取り込む。再開時は取り込み済みの先端を隔離の基準にする。"""
+    isolation: dict[str, Any] | None = None
+    try:
+        ref = f"refs/heads/{branch}"
+        task_paths = range_paths(work, request.revision, commit)
+        added = added_paths(work, base, diff_paths(work, base, commit))
+        import_request = request.model_copy(update={"revision": base, "repository": str(target)})
+        previous = target
+        target, result = _import_target(run_dir, import_request, work, task_paths, branch, added)
+        if result.get("isolated"):
+            isolation = result
+            try:
+                _self_follow_isolation(run_dir.parent, previous, target)
+            except OSError, ValueError:
+                raise AcceptRefused("could not confirm the isolation destination in plan.json") from None
+        if head(target) != base or _text(_git(target, "symbolic-ref", "HEAD").stdout) != ref:
+            raise AcceptRefused("the feature worktree changed before the merge")
+        _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
+        if head(target) != commit or _ref_commit(target, ref) != commit:
+            raise AcceptRefused("the feature worktree or branch is not at the imported commit after the merge")
+    except OSError, subprocess.SubprocessError:
+        raise AcceptRefused("git failed while importing the self task", isolation=isolation) from None
+    except AcceptRefused as error:
+        if error.isolation is None:
+            error.isolation = isolation
+        raise
+    return target, isolation
+
+
+def record_self(
+    run_dir: Path,
+    request: TaskRequest,
+    checks: SelfChecks,
+    *,
+    timeout_seconds: float = 3600.0,
+) -> dict[str, Any]:
+    """検証が通った専用 worktree の成果だけを取り込み、Task の連鎖に記録する。"""
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise TaskInputError("timeout-seconds must be finite and positive")
+    if re.fullmatch(r"self-[1-9][0-9]*", run_dir.name) is None:
+        raise TaskInputError("run directory must be an implement session's self-<number> directory")
+    run_dir = run_dir.parent.resolve() / run_dir.name
+    with _lock_run_dir(run_dir):
+        return _record_self_locked(run_dir, request, checks, timeout_seconds)
+
+
+def _record_self_locked(
+    run_dir: Path,
+    request: TaskRequest,
+    checks: SelfChecks,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    session = run_dir.parent
+    start = _self_read(run_dir / "start.json", _SelfStart)
+    work = run_dir / "worktree"
+    if work != Path(start.worktree):
+        raise TaskInputError("start.json does not name this run's dedicated worktree")
+    target, branch = _self_target(run_dir, request, start)
+    common = _self_common_dir(target)
+    original = Path(start.feature_worktree)
+    if original != target and original.is_dir() and _self_common_dir(original) != common:
+        raise TaskInputError("the feature worktrees in start.json and plan.json are from different repositories")
+    revision = request.revision
+    ref = f"refs/heads/{branch}"
+    intent_path = run_dir / "import.json"
+    commit: str | None = None
+    results: list[_SelfCheckResult] = []
+    isolation: dict[str, Any] | None = None
+
+    def refused(*reasons: str) -> dict[str, Any]:
+        return _self_refused(run_dir, request, target, commit, list(reasons), results, isolation)
+
+    try:
+        if work.exists(follow_symlinks=False):
+            commit = _self_work_head(work, target, common)
+            inspected = _inspect(
+                request,
+                TaskResult(
+                    status="DONE",
+                    commit=commit if commit != revision else None,
+                    changed_files=[],
+                    commands=[],
+                    concerns=[],
+                    incomplete=[],
+                    retained_paths=[],
+                ),
+                work,
+            )
+            if inspected.reasons:
+                return refused(*inspected.reasons)
+            changed = inspected.changed_files
+        else:
+            changed = []
+        prior = _self_read(intent_path, _SelfImport) if intent_path.exists(follow_symlinks=False) else None
+        old_tip = _ref_commit(target, ref) if prior is not None else None
+        imported = False
+        base = revision
+        if prior is not None:
+            if (prior.revision, prior.branch) != (revision, branch):
+                raise TaskInputError("import.json does not match the self task's revision and branch")
+            isolation = _self_prior_isolation(session, target, branch, (revision, prior.commit))
+            if old_tip == prior.commit:
+                if commit is None:
+                    if str(work) in _registered_heads(target):
+                        raise TaskInputError("the dedicated worktree is missing but still registered")
+                    commit = prior.commit
+                    if (
+                        not is_ancestor(target, revision, commit)
+                        or merge_commits(target, revision, commit)
+                        or any(
+                            not allowed(path, request.allowed_files) for path in range_paths(target, revision, commit)
+                        )
+                    ):
+                        return refused("the imported commit is not in the task's allowed linear range")
+                    changed = diff_paths(target, revision, commit)
+                if commit == prior.commit:
+                    imported = True
+                    results = prior.checks
+                elif is_ancestor(work, prior.commit, commit):
+                    base = prior.commit
+                else:
+                    return refused("the dedicated HEAD does not descend from the imported commit")
+            elif old_tip != revision:
+                return refused("the branch tip matches neither revision nor the commit in import.json")
+        if commit is None:
+            raise TaskInputError("the dedicated worktree is missing before import")
+        if not imported:
+            results = [
+                _self_check(command, work, run_dir / f"check-{number}.log", timeout_seconds)
+                for number, command in enumerate(checks.commands, 1)
+            ]
+            failed = [
+                f"check-{number}: {item.error or f'exit code {item.exit_code}'}"
+                for number, item in enumerate(results, 1)
+                if item.error is not None or item.exit_code != 0
+            ]
+            if failed:
+                return refused(*failed)
+
+        # 同じセッションの別の record-self が、採用した SHA の再確認から記録までの間に入らないようにする。
+        with _lock_run_dir(session):
+            try:
+                if _self_target(run_dir, request, start) != (target, branch) or _self_common_dir(target) != common:
+                    return refused("the feature worktree changed during the checks")
+                if work.exists(follow_symlinks=False):
+                    if _self_work_head(work, target, common) != commit or status_paths(work):
+                        return refused("the dedicated worktree HEAD or status changed during the checks")
+                elif not imported or str(work) in _registered_heads(target):
+                    return refused("the dedicated worktree disappeared during the checks")
+            except TaskInputError as error:
+                return refused(str(error))
+            if prior is not None and _ref_commit(target, ref) != old_tip:
+                return refused("the branch tip changed since import.json was checked")
+            if not imported:
+                intent = _SelfImport(
+                    schema_version=1,
+                    revision=revision,
+                    branch=branch,
+                    commit=commit,
+                    checks=results,
+                    created_at=_self_timestamp(),
+                )
+                _write_json_atomic(intent_path, intent.model_dump(mode="json"))
+                if commit != revision:
+                    try:
+                        target, new_isolation = _self_ff(run_dir, request, work, target, branch, base, commit)
+                        isolation = new_isolation or isolation
+                    except AcceptRefused as error:
+                        isolation = error.isolation or {
+                            **(isolation or {}),
+                            "status": "failed",
+                            "reason": str(error),
+                        }
+                        with contextlib.suppress(TaskInputError):
+                            _, _, target = _self_session(session)
+                        return refused(str(error))
+            return _finish_self_record(run_dir, request, work, target, commit, changed, results, isolation)
+    except AcceptRefused as error:
+        return refused(str(error))
+    except subprocess.SubprocessError:
+        return refused("git failed while checking the self task")
+
+
+def _finish_self_record(
+    run_dir: Path,
+    request: TaskRequest,
+    work: Path,
+    target: Path,
+    commit: str,
+    changed: list[str],
+    checks: list[_SelfCheckResult],
+    isolation: dict[str, Any] | None,
+) -> dict[str, Any]:
+    cleanup_result = _self_cleanup(target, work)
+    accepted = None
+    verdict = "no_changes"
+    if commit != request.revision:
+        verdict = "self"
+        accepted = AcceptedRecord(
+            state="accepted",
+            commit=commit,
+            helper_commit=False,
+            changed_files=changed,
+            worktree=str(target),
+            isolation=isolation,
+        )
+    summary = {
+        "verdict": verdict,
+        "reasons": [],
+        "checks": [check.model_dump(mode="json") for check in checks],
+        "commit": commit,
+        "changed_files": changed,
+        "work_dir": str(work),
+    }
+    path = task_record_path(run_dir)
+    _write_self_record(
+        path,
+        TaskRecord(
+            schema_version=1,
+            task=request.task,
+            run_dir=str(run_dir),
+            revision=request.revision,
+            summary=summary,
+            accept=accepted,
+            cleanup=cleanup_result,
+        ),
+    )
+    return {
+        "status": "recorded",
+        "task_record": str(path),
+        "verdict": verdict,
+        "revision": request.revision,
+        "commit": commit,
+        "changed_files": changed,
+        "worktree": str(target),
+        "isolation": isolation,
+        "checks": summary["checks"],
+        "retained": cleanup_result.retained,
+    }
+
+
+def _self_imported(run_dir: Path, request: TaskRequest) -> bool:
+    """書き込み失敗時、plan.json の取り込み先で意図した commit が branch にあるかを再確認する。"""
+    try:
+        intent = _self_read(run_dir / "import.json", _SelfImport)
+        _, branch, target = _self_session(run_dir.parent)
+        return (
+            intent.revision == request.revision
+            and intent.branch == request.branch == branch
+            and _ref_commit(target, f"refs/heads/{branch}") == intent.commit
+        )
+    except TaskInputError, OSError, subprocess.SubprocessError:
+        return False
+
+
 def _is_request_id(name: str) -> bool:
     try:
         _REQUEST_ID.validate_python(name)
@@ -2347,6 +2924,13 @@ def parser() -> argparse.ArgumentParser:
         ("preserve", "task.json が読めない run の依頼と試行の commit を記録する（登録や出力先は残す）"),
     ):
         commands.add_parser(name, help=help_text).add_argument("--run-dir", type=Path, required=True)
+    takeover = commands.add_parser("self-start", help="引き取った Task の専用 worktree を作る")
+    takeover.add_argument("--implement-session", type=Path, required=True)
+    record = commands.add_parser("record-self", help="専用 worktree を検証して取り込み、Task を記録する")
+    record.add_argument("--run-dir", type=Path, required=True)
+    record.add_argument("--request", type=Path, required=True)
+    record.add_argument("--checks", type=Path, required=True)
+    record.add_argument("--timeout-seconds", type=float, default=3600.0)
     isolation = commands.add_parser(
         "isolate", help="採用した SHA と作業 worktree のずれを調べ、ずれていれば外部の変更を残して隔離する"
     )
@@ -2385,6 +2969,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             except ValueError as error:
                 raise TaskInputError(str(error)) from None
             code = 0
+        elif args.command == "self-start":
+            payload = self_start(args.implement_session)
+            code = 0
+        elif args.command == "record-self":
+            run_dir = args.run_dir.absolute()
+            request = read_request(args.request)
+            try:
+                checks = SelfChecks.model_validate_json(args.checks.read_bytes())
+            except ValidationError as error:
+                raise TaskInputError(f"invalid checks: {_fields(error)}") from None
+            try:
+                payload = record_self(run_dir, request, checks, timeout_seconds=args.timeout_seconds)
+            except OSError as error:
+                return _error(
+                    f"could not save the self task record: {type(error).__name__}",
+                    imported=_self_imported(run_dir, request),
+                )
+            code = 0 if payload["status"] == "recorded" else 1
         elif args.command in {"accept", "cleanup", "preserve"}:
             action = {"accept": accept, "cleanup": cleanup, "preserve": preserve}[args.command]
             payload = action(args.run_dir.absolute())

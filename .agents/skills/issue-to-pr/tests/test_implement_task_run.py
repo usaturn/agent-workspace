@@ -147,6 +147,60 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
 
+def test_record_self_requires_passing_checks_before_recording(fx: Fixture) -> None:
+    # 引き取った Task を検証なしで記録すると、確かめていない commit が完了として連鎖に入る
+    session = fx.tmp / "session"
+    session.mkdir()
+    plan = {
+        "repository": "usaturn/agent-workspace",
+        "issue": 1248,
+        "worktree": str(fx.feature),
+        "branch": "feature",
+        "base": fx.revision,
+        "spec": str(fx.tmp / "spec.md"),
+        "plan": str(fx.tmp / "plan.md"),
+    }
+    (session / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    started = mod.self_start(session)
+    work = Path(started["worktree"])
+    (work / "src/a.py").write_text("a = 3\n", encoding="utf-8")
+    git(work, "add", "src/a.py")
+    git(work, "commit", "-qm", "takeover")
+    own = git(work, "rev-parse", "HEAD")
+    run_dir = Path(started["run_dir"])
+    request = fx.request(task="Task 2: 引き取った Task", branch="feature", revision=started["revision"])
+    marker = fx.tmp / "check-ran"
+    failing = mod.SelfChecks.model_validate(
+        {
+            "commands": [
+                {
+                    "argv": [
+                        sys.executable,
+                        "-c",
+                        f"import pathlib; pathlib.Path({str(marker)!r}).touch(); raise SystemExit(1)",
+                    ]
+                }
+            ]
+        }
+    )
+
+    refused = mod.record_self(run_dir, request, failing)
+
+    assert refused["status"] == "refused"
+    assert marker.exists()
+    assert not mod.task_record_path(run_dir).exists()
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+    assert mod.adopted_from_session(session)[0] == fx.revision
+
+    passing = mod.SelfChecks.model_validate({"commands": [{"argv": [sys.executable, "-c", "print('検証 ok')"]}]})
+    recorded = mod.record_self(run_dir, request, passing)
+
+    assert recorded["status"] == "recorded"
+    assert mod.task_record_path(run_dir).exists()
+    assert git(fx.feature, "rev-parse", "HEAD") == own
+    assert mod.adopted_from_session(session)[0] == own
+
+
 def budget(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, str(ISSUE_BUDGET), *args], capture_output=True, text=True, check=False)
 
