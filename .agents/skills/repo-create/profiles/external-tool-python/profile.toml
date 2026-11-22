@@ -1,0 +1,4 @@
+description = "Resonite と連携する外部ツール（Python 3.14 以上・uv）"
+verify = "./scripts/verify.sh"
+base = "external-tool"
+post_generate = [["bash", "scripts/init-python-project.sh"]]

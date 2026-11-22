@@ -1,0 +1,5 @@
+from @MODULE@ import describe
+
+
+def test_describe_includes_name() -> None:
+    assert "sample" in describe("sample")

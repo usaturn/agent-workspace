@@ -1,0 +1,6 @@
+"""@DIST@ の入口。"""
+
+
+def describe(name: str) -> str:
+    """ツールの名前を説明の文にする。"""
+    return f"{name} は Resonite と連携する外部ツールです"

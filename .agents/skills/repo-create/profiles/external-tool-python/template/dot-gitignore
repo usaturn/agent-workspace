@@ -1,0 +1,34 @@
+# 認証情報
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets/
+
+# ResoLoop の state
+.resoloop/
+flux-state/
+
+# 生成物（root のディレクトリだけ）
+/dist/
+/build/
+/out/
+/artifacts/
+/tmp/
+*.brson
+*.resonitepackage
+
+# エディタ
+.DS_Store
+*.swp
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
