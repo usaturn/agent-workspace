@@ -180,7 +180,7 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 
 `wait` は上限 `limit_seconds`、経過時間 `elapsed_seconds`、照合回数 `checks`（最初の照合と待機後の読み直し。工程間の通常の確認は足さない）、待った理由を順に並べた `history`、上限で打ち切ったかを示す `exhausted` を持つ。打ち切りでは `stopped` と最後の `wait_for`、投稿済みなら `comment` が残る。マージには進まず、実行予算が残り、`ci` なら `gh pr checks <PR> --repo <repo>` で実行中・待機中の検査が前回より減った場合、`mergeable` なら間をおいた場合だけ、同じ記録・本文・実証で 1 回再実行できる。投稿済みなら同じサイクルのコメントの更新になる。CI が進んでいない、または再試行できないときは最終停止の条件 1 で止まる。
 
-### 待っても解消しない停止
+### 待機を打ち切る停止と復旧
 
 | `blocked_by` | 原因 | 次の操作 |
 | --- | --- | --- |
@@ -191,11 +191,12 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 | `ci_failed` | CI に失敗した検査がある | この PR の変更に原因があれば `.agents/recoverable-failures.md` の (e) に従って直し、新しい commit をレビューに回す |
 | `ci_unknown` | CI 一覧が空、取得結果の形や状態が不明などで判定できない | `gh pr checks` で CI の登録と検査の形・結果を確かめ、報告して止まる。結果が無くても待たない |
 | `ci_no_success` | 失敗も未完了も無いが、成功が 1 件も無い（`NEUTRAL`・`SKIPPED` だけ） | `ci_unknown` と同じ |
-| `record_changed` | 投稿・更新した呼び出しで、Issue 更新前の再照合で PR 上の記録や履歴に食い違いがあった。投稿・更新の成否を照合して復帰した場合や投稿後に待機した場合は、マージ前の再照合でも同様に止まる | コメント ID と不一致を報告して止まる。マージ済みなら `merged: true` も保持する。再投稿・再マージ・Issue の更新は行わない |
+| `record_changed` | 投稿・更新した呼び出しで、Issue 更新前の再照合で別のコメント ID を指す、または投稿した ID はあるが記録や履歴が食い違う。マージ前の再照合では投稿した ID が見つからない場合も含む | コメント ID と不一致を報告して止まる。マージ済みなら `merged: true` も保持する。再投稿・再マージ・Issue の更新は行わない |
+| `record_unconfirmed` | 投稿・更新した呼び出しで、同じ HEAD でのマージ確認後にコメント一覧を取得できない、または投稿した ID も同サイクルの自分の記録も一覧に無い | `merged: true` とコメント ID を保持する。間をおいて同じ HEAD のマージと、保持した ID の記録が入力と一致することを読み取りで確認する。確認できた場合に限り、同じ入力で `finalize.py` を 1 回再実行する。マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。確認できなければ止まり、投稿・マージは重ねない |
 | `base_conflict` | `mergeable: CONFLICTING` で base と競合 | 同じ入力で再実行しない。ループに返して `pr-review-fix-loop/references/base-conflict.md` の手順へ進む。単独なら `stopped` とし、次の操作にその手順を示す |
 | `merge_unconfirmed` | マージを要求した後、同じ HEAD のマージを確認できない | 下の読み取り専用の照合に従う。マージを再送しない |
 
-`merge_requested: true` はマージ要求の直前に立つフラグで、成功の証拠ではない。失敗時は通常のマージ経路へ戻らず、間をおいて `gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid` で読み取る。`state: MERGED`、`mergedAt` あり、`headRefOid` が実証の HEAD と一致する場合に限り、必要なら同じ入力で `finalize.py` のマージ済みの経路に入り、Issue 更新だけを復旧する。それ以外は観測した state・HEAD と未確認の結果を分けて報告し、止まる。Issue 更新に失敗しても `merged: true` を隠さず、マージ済みと未完了の Issue を分けて報告する。
+`merge_requested: true` はマージ要求の直前に立つフラグで、成功の証拠ではない。マージ済みを確認できない場合は通常のマージ経路へ戻らず、間をおいて `gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid` で読み取る。`state: MERGED`、`mergedAt` あり、`headRefOid` が実証の HEAD と一致する場合に限り、必要なら同じ入力で `finalize.py` のマージ済みの経路に入り、Issue 更新だけを復旧する。それ以外は観測した state・HEAD と未確認の結果を分けて報告し、止まる。Issue 更新に失敗しても `merged: true` を隠さず、マージ済みと未完了の Issue を分けて報告する。
 
 ### 終了コードと `rejection`
 
