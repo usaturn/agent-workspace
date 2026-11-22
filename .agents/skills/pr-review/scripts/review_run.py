@@ -447,8 +447,10 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     else:
         model, provider = observed_model(args.runtime, args.model_name)
     model_name, _source = workspace.resolve_runtime_model_name(model)
+    # 保存名や実行記録の検査より先に、引数の誤りとして分類する。
+    workspace.require_review_commit_format(args.review_commit)
     parent = workspace._target_call("default_parent_root")
-    target = workspace._target_call("resolve", args.pr, parent_root=parent)
+    target = workspace.resolve_prepare_target(args.pr, parent_root=parent, source_root=args.source_root)
     skill = {"path": SKILL_PATH, "sha256": skill_digest(ROOT / SKILL_PATH)}
     provenance = {
         **binding,

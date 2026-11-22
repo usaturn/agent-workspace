@@ -533,6 +533,31 @@ def require_target_checkout(path: Path, repository: str) -> Path:
     return checkout
 
 
+def require_source_checkout(source_root: str, repository: str) -> Path:
+    try:
+        return require_target_checkout(Path(source_root), repository)
+    except (OSError, WorkspaceError) as error:
+        raise InvocationError(str(error), check="invocation.source_root") from error
+
+
+def resolve_prepare_target(argument: str, *, parent_root: Path, source_root: str | None) -> dict[str, Any]:
+    with target_errors() as review_target:
+        if not source_root:
+            return cast(dict[str, Any], review_target.resolve(argument, parent_root=parent_root))
+        parsed = review_target.parse_pull_request_argument(argument)
+        repository = parsed.repository or review_target.parent_repository(parent_root)
+        pr = review_target.fetch_pull_request(repository, parsed.number)
+        try:
+            target_root = review_target.target_checkout(parent_root, pr.repository)
+        except review_target.TargetError:
+            # 登録 checkout 自体を --source-root に指定した場合も、明示したパスの誤りを分類する。
+            # 明示したパスが正しくても、既存の登録 checkout の検査は省かない。
+            require_source_checkout(source_root, pr.repository)
+            raise
+        review_dir = review_target.review_directory(parent_root, pr.repository, pr.number, pr.head_ref)
+        return cast(dict[str, Any], review_target.describe(parent_root, pr, review_dir, target_root))
+
+
 def parse_target(value: str) -> dict[str, Any]:
     try:
         parsed: object = json.loads(value)
@@ -547,6 +572,11 @@ def parse_target(value: str) -> dict[str, Any]:
     ):
         raise WorkspaceError("--target needs parent_root and target_root (null for a temporary clone)")
     return target
+
+
+def require_review_commit_format(commit: object) -> None:
+    if commit is not None and (not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None):
+        raise InvocationError("review commit must be a full 40-character SHA", check="invocation.review_commit")
 
 
 def require_review_commit(source: Path, commit: str) -> None:
@@ -572,23 +602,18 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     head_branch = str(clone.head_ref)
     pr_head = str(clone.head_sha)
     review_commit = getattr(args, "review_commit", None)
-    if review_commit is not None and (
-        not isinstance(review_commit, str) or re.fullmatch(r"[0-9a-f]{40}", review_commit) is None
-    ):
-        raise InvocationError("review commit must be a full 40-character SHA", check="invocation.review_commit")
+    require_review_commit_format(review_commit)
     artifact_agent = getattr(args, "artifact_agent", None)
     artifact_model(model_name, review_commit, artifact_agent)
     require_new_artifact_names(model_name, artifact_agent)
     commit = review_commit or pr_head
     review_directory_name(number, head_branch)
     source_root = getattr(args, "source_root", None)
-    target_root = source_root or target["target_root"]
-    try:
+    target_root = target["target_root"]
+    if source_root:
+        checkout = require_source_checkout(source_root, repository)
+    else:
         checkout = require_target_checkout(Path(str(target_root)), repository) if target_root else None
-    except (OSError, WorkspaceError) as error:
-        if not source_root:
-            raise
-        raise InvocationError(str(error), check="invocation.source_root") from error
     if checkout is not None and review_commit is not None:
         require_review_commit(checkout, commit)
     session_dir = new_session_dir(args, number)
@@ -662,7 +687,11 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
             }
             write_json(state_file, state)
     except WorkspaceError as error:
-        raise WorkspaceError(f"{error} (session kept for inspection: {session_dir})") from error
+        message = f"{error} (session kept for inspection: {session_dir})"
+        # 一時 clone でも、明示した commit の照合の失敗を呼び方の誤りとして返す。
+        if review_commit is not None and isinstance(error, InvocationError):
+            raise InvocationError(message, check=error.check) from error
+        raise WorkspaceError(message) from error
     return session_output(state, findings_draft, state_file)
 
 
