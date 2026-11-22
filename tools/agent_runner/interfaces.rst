@@ -124,6 +124,8 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   ``first=True`` は ``first_json_object``、``first=False`` は ``json_object`` と同じ規則で走査し、取り出せない理由（``JsonReason``）を返す。
   取り出せる場合は ``None`` を返し、adapter は結果を取り出せなかったときだけこの関数を呼ぶ。
   戻り値は理由の分類であり、位置は報告せず、既存の先頭・最後の選択や壊れた候補の扱いは変えない。
+  先頭選択と最後選択を使い分ける理由、空の object や配列の扱い、抽出規則を変更するときの手順は
+  `JSON 結果の抽出規則 <json-results.rst>`__ を参照。
 
   - ``no_candidate``: 候補が無い（``first=True`` で空の object しか無い場合を含む）。
   - ``malformed_candidate``: object の候補を JSON として読めない。

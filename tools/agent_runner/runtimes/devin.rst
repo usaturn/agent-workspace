@@ -80,6 +80,8 @@ stdout
 stdout が空でなければ、export が無い場合も stdout の本文を ``response_sink.text`` に入れる。
 stdout が空か読めなければ ``response_missing`` とする。
 本文があり、export が無いか読めない、または最後の agent step に有効な ``message`` が無ければ ``response_not_completed`` とする。
+完了条件を満たした場合、JSON の役割では stdout の本文から共有の ``json_object`` で結果を取り出す（ ``70bc280b`` 時点）。
+抽出の詳細は `JSON 結果の抽出規則 <../json-results.rst>`__ を参照。
 
 export.json の保持と redact
 ---------------------------

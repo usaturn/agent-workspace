@@ -110,6 +110,8 @@ CLI は実行の途中でも自動更新される（``~/.local/share/cursor-agen
 
 ``result`` イベントから最後に取得できた文字列の ``result`` を、失敗時も ``response_sink.text`` に入れる。
 該当する本文が無ければ ``response_missing``、本文がありいずれかの ``result`` イベントが ``is_error: true`` なら ``response_not_completed`` とする。
+JSON の役割では、この文字列をそのまま ``first_json_object`` に渡し、抽出に成功した場合は最初の非空 object を payload にする（ ``70bc280b`` 時点）。
+先頭を選ぶのは互換性のための例外で、詳細は `JSON 結果の抽出規則 <../json-results.rst>`__ を参照。
 
 identity
 --------
@@ -241,7 +243,8 @@ stop_confirmed true、1.9 秒。CLI が認証されていない（``agent status
   新規ディレクトリで信頼済み扱いになる点を理解した上で使う。
 - init の model は表示名であり API 名ではない。provider/effort/cli_version は
   この出力形式では観測できない。
-- 応答が散文＋JSON の場合、adapter は最初に解釈できた JSON object を payload にする。
+- 応答に散文が混じる場合も、抽出に成功すれば ``first_json_object`` が返す最初の非空 object を payload にする（ ``70bc280b`` 時点）。
+  拒否の条件と他のランタイムとの違いは `JSON 結果の抽出規則 <../json-results.rst>`__ を参照。
 - ``writes = false`` は runner の指示であり、Cursor の sandbox でも OS でも保証しない。
   ``-f`` のため、担当はファイルを書き換えられる。ほかの checkout の変更は runner が報告し
   （識別した対象以外の監査できない登録は ``outside_changes``、対象とそれ以外の checkout の内容の変化・
