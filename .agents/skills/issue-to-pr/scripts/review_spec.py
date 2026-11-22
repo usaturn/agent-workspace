@@ -930,21 +930,12 @@ def correct(text: str, kind: Kind, expected: tuple[str, str]) -> Correction:
             loc = detail["loc"]
             location = ".".join(str(part) for part in loc) or "(root)"
             errors.append(_format_error(detail["type"], location, detail["msg"]))
-            # 帰属は別に照合する。enum の値は許容外でも、空でない文字列なら元の値は読めている。
-            if loc not in {("review_id",), ("spec_sha256",)} and (
-                detail["type"] != "literal_error" or not _has_enum_text(candidate, loc)
-            ):
+            # 帰属は別に照合する。表記を補正しても許容外の enum は、担当が判断し直す必要がある。
+            if loc not in {("review_id",), ("spec_sha256",)}:
                 content_complete = False
     return Correction(
         result if not errors else None, candidate, source, corrections, errors, "one", content_complete, bound
     )
-
-
-def _has_enum_text(candidate: dict[str, object], location: tuple[str | int, ...]) -> bool:
-    value: Any = candidate
-    for part in location:
-        value = value[part]
-    return isinstance(value, str) and bool(value.strip())
 
 
 def _read_regular(path: Path, limit: int) -> bytes | None:
