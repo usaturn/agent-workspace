@@ -4,9 +4,21 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from tools.agent_runner.models import Agent, CollectionDiagnostic, Identity, Receipt, Request, Role, State
+
+ResponseError = Literal["response_missing", "json_object", "response_empty", "response_not_completed"]
+JsonReason = Literal["no_candidate", "malformed_candidate", "malformed_container", "not_object"]
+
+
+@dataclass(slots=True)
+class ResponseSink:
+    """Hold response details for the current attempt before runner redaction."""
+
+    text: str | None = None
+    error: ResponseError | None = None
+    json_reason: JsonReason | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +29,7 @@ class AdapterContext:
     work_dir: Path
     receipt_path: Path
     environment: Mapping[str, str] | None = None
+    response_sink: ResponseSink = field(default_factory=ResponseSink)
 
 
 @dataclass(frozen=True, slots=True)

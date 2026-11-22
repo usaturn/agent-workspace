@@ -13,8 +13,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.adapters.json_result import json_object, request_prompt
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink
+from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
 
@@ -58,11 +58,18 @@ def _text(path: Path) -> str:
         return ""
 
 
-def _payload(text: str, shape: ResultShape) -> tuple[ReceiptStatus, Payload]:
+def _payload(text: str, shape: ResultShape, sink: ResponseSink) -> tuple[ReceiptStatus, Payload]:
     if shape == "text":
-        return ("success", text) if text.strip() else ("response_failed", None)
-    parsed = json_object(text)
-    return ("success", parsed) if parsed is not None else ("response_failed", None)
+        if text.strip():
+            return "success", text
+        sink.error = "response_empty"
+    else:
+        parsed = json_object(text)
+        if parsed is not None:
+            return "success", parsed
+        sink.error = "json_object"
+        sink.json_reason = json_object_reason(text, first=False)
+    return "response_failed", None
 
 
 def _failure_status(*texts: str) -> ReceiptStatus | None:
@@ -238,13 +245,20 @@ def _diagnostic_texts(events: list[dict[str, object]], result: dict[str, object]
 
 
 def _classify(context: AdapterContext, events: list[dict[str, object]], stderr: str) -> tuple[ReceiptStatus, Payload]:
+    sink = context.response_sink
     result = next((event for event in reversed(events) if event.get("type") == "result"), None)
     if result is None:
+        sink.error = "response_missing"
         return _failure_status(stderr, *_diagnostic_texts(events, None)) or "response_failed", None
-    text = _str(result.get("result")) or ""
+    text = _str(result.get("result"))
+    sink.text = text
     completed = result.get("subtype") == "success" and not result.get("is_error")
-    if completed:
-        status, payload = _payload(text, context.role.result_shape)
+    if text is None:
+        sink.error = "response_missing"
+    elif not completed:
+        sink.error = "response_not_completed"
+    else:
+        status, payload = _payload(text, context.role.result_shape, sink)
         # A completed, well-shaped result is kept even when denials were observed.
         if status == "success":
             return status, payload

@@ -7,7 +7,7 @@ from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.adapters.json_result import first_json_object as _json_object
-from tools.agent_runner.adapters.json_result import request_prompt
+from tools.agent_runner.adapters.json_result import json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
 from tools.agent_runner.adapters.skills import prompt_lines, verified_versions
 from tools.agent_runner.models import Identity, Receipt, State
@@ -176,12 +176,6 @@ class _CursorAdapter:
         def failed(state: State) -> AdapterOutcome:
             return AdapterOutcome(identity=identity, state=state)
 
-        diagnostics = _diagnostics(stdout, stderr)
-        if _AUTHENTICATION.search(diagnostics):
-            return failed("awaiting_authentication")
-        if _APPROVAL.search(diagnostics):
-            return failed("awaiting_approval")
-
         result: str | None = None
         errored = False
         for event in events:
@@ -192,14 +186,29 @@ class _CursorAdapter:
             candidate = event.get("result")
             if isinstance(candidate, str):
                 result = candidate
+        sink = context.response_sink
+        sink.text = result
+        if result is None:
+            sink.error = "response_missing"
+        elif errored:
+            sink.error = "response_not_completed"
+
+        diagnostics = _diagnostics(stdout, stderr)
+        if _AUTHENTICATION.search(diagnostics):
+            return failed("awaiting_authentication")
+        if _APPROVAL.search(diagnostics):
+            return failed("awaiting_approval")
         if errored or result is None:
             return failed("response_failed")
         if context.request.result_shape == "json":
             payload = _json_object(result)
             if payload is None:
+                sink.error = "json_object"
+                sink.json_reason = json_object_reason(result, first=True)
                 return failed("response_failed")
         else:
             if not result.strip():
+                sink.error = "response_empty"
                 return failed("response_failed")
             payload = result
         request = context.request

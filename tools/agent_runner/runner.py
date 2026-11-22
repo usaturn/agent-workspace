@@ -6,6 +6,7 @@ it. Adapters are trusted integrations, not a security sandbox.
 """
 
 import asyncio
+import json
 import os
 import re
 import tempfile
@@ -13,11 +14,23 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import combinations_with_replacement
 from pathlib import Path
 from typing import TypedDict, cast, get_args
 
-from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, LaunchSpec, load_adapter
+from pydantic import ValidationError
+
+from tools.agent_runner.adapters import (
+    Adapter,
+    AdapterContext,
+    AdapterOutcome,
+    JsonReason,
+    LaunchSpec,
+    ResponseError,
+    load_adapter,
+)
 from tools.agent_runner.config import check_depth, validate_config
 from tools.agent_runner.diagnostics import (
     classify_directory_error,
@@ -35,10 +48,13 @@ from tools.agent_runner.models import (
     Config,
     Identity,
     Payload,
+    PayloadCheckDiagnostic,
     PreparationDiagnostic,
     Receipt,
     Request,
     Result,
+    ResultDiagnostic,
+    ResultError,
     State,
 )
 from tools.agent_runner.process import execute, redact_file
@@ -70,12 +86,20 @@ class RunnerError(Exception):
         super().__init__(f"agent-runner error: {self.category}")
 
 
+_REDACTED = "[REDACTED]"
+_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HEX4 = re.compile(r"[0-9a-fA-F]{4}")
+
+
+def _replace_literals(value: str, secrets: Sequence[str]) -> str:
+    if not secrets:
+        return value
+    return re.sub("|".join(re.escape(secret) for secret in secrets), _REDACTED, value)
+
+
 def _scrub(value: object, secrets: set[str]) -> object:
     if isinstance(value, str):
-        values = sorted(secrets, key=len, reverse=True)
-        if not values:
-            return value
-        return re.sub("|".join(re.escape(secret) for secret in values), "[REDACTED]", value)
+        return _replace_literals(value, sorted(secrets, key=len, reverse=True))
     if isinstance(value, dict):
         return {
             cast(str, _scrub(key, secrets)): _scrub(child, secrets)
@@ -84,6 +108,133 @@ def _scrub(value: object, secrets: set[str]) -> object:
     if isinstance(value, list):
         return [_scrub(child, secrets) for child in cast(list[object], value)]
     return value
+
+
+def _decoded(text: str) -> tuple[str, list[int], list[int]]:
+    """Interpret JSON escapes and map each decoded character to its original span."""
+    chars: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    index = 0
+    while index < len(text):
+        char, end = text[index], index + 1
+        if char == "\\" and end < len(text):
+            marker = text[end]
+            if marker in _ESCAPES:
+                char, end = _ESCAPES[marker], index + 2
+            elif marker == "u" and _HEX4.fullmatch(text, index + 2, index + 6):
+                code, end = int(text[index + 2 : index + 6], 16), index + 6
+                if 0xD800 <= code < 0xDC00 and text.startswith("\\u", end) and _HEX4.fullmatch(text, end + 2, end + 6):
+                    low = int(text[end + 2 : end + 6], 16)
+                    if 0xDC00 <= low < 0xE000:
+                        code, end = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00), end + 6
+                char = chr(code)
+        chars.append(char)
+        starts.append(index)
+        ends.append(end)
+        index = end
+    return "".join(chars), starts, ends
+
+
+def _literal_spans(text: str, literal: str) -> Iterator[tuple[int, int]]:
+    index = text.find(literal)
+    while index != -1:
+        yield index, index + len(literal)
+        # Include overlaps so redacting one occurrence cannot leave part of another.
+        index = text.find(literal, index + 1)
+
+
+def _has_overlapping_secrets(secrets: set[str]) -> bool:
+    forms = secrets | {
+        json.dumps(secret, ensure_ascii=ascii_only)[1:-1] for secret in secrets for ascii_only in (True, False)
+    }
+    for left, right in combinations_with_replacement(forms, 2):
+        if left != right and (left in right or right in left):
+            return True
+        # Proper prefixes and suffixes can overlap even for two occurrences of the same form.
+        for length in range(1, min(len(left), len(right))):
+            if left.endswith(right[:length]) or right.endswith(left[:length]):
+                return True
+    return False
+
+
+def _redact_text(value: str, secrets: set[str]) -> str:
+    literals = secrets - {""}
+    if not literals:
+        return value
+    # A stream replacement may hide only part of an overlapping secret.
+    # The original span cannot be recovered reliably from the marker.
+    if _REDACTED in value and _has_overlapping_secrets(literals):
+        raise ValueError("cannot verify pre-redacted diagnostic text")
+    spans = [span for literal in literals for span in _literal_spans(value, literal)]
+    if "\\" in value:
+        decoded, starts, ends = _decoded(value)
+        spans.extend(
+            (starts[start], ends[end - 1]) for literal in literals for start, end in _literal_spans(decoded, literal)
+        )
+    if not spans:
+        return value
+    spans.sort()
+    ordered_spans = iter(spans)
+    chunks: list[str] = []
+    start, end = next(ordered_spans)
+    cursor = 0
+    for next_start, next_end in ordered_spans:
+        if next_start < end:
+            end = max(end, next_end)
+        else:
+            chunks.extend((value[cursor:start], _REDACTED))
+            cursor, start, end = end, next_start, next_end
+    chunks.extend((value[cursor:start], _REDACTED, value[end:]))
+    return "".join(chunks)
+
+
+def _truncate_utf8(text: str, limit: int = 128 * 1024) -> tuple[str, int, bool]:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text, len(encoded), False
+    return encoded[:limit].decode("utf-8", errors="ignore"), len(encoded), True
+
+
+def _scrub_result_diagnostic(diagnostic: ResultDiagnostic, secrets: set[str]) -> ResultDiagnostic:
+    def short(text: str | None) -> str | None:
+        if text is None:
+            return None
+        redacted = _redact_text(text, secrets)[:1000]
+        redacted.encode("utf-8")  # Reject unpaired surrogates before batch serialization.
+        return redacted
+
+    check = diagnostic.payload_check
+    try:
+        response, length, truncated = (
+            _truncate_utf8(_redact_text(diagnostic.response, secrets))
+            if diagnostic.response is not None
+            else (None, None, False)
+        )
+        return ResultDiagnostic(
+            response=response,
+            response_length=length,
+            response_truncated=truncated,
+            errors=[
+                ResultError(check=error.check, field=short(error.field), detail=short(error.detail))
+                for error in diagnostic.errors
+            ],
+            payload_check=(
+                PayloadCheckDiagnostic(
+                    outcome=check.outcome,
+                    exception_type=short(check.exception_type),
+                    problems=[cast(str, short(problem)) for problem in check.problems],
+                )
+                if check is not None
+                else None
+            ),
+        )
+    except Exception:
+        return ResultDiagnostic(
+            errors=[ResultError(check=error.check) for error in diagnostic.errors]
+            + [ResultError(check="redaction_failed")],
+            payload_check=PayloadCheckDiagnostic(outcome=check.outcome) if check is not None else None,
+        )
 
 
 EXCEPTIONS_HEADING = "Caller-authorized exceptions to the rules above (only these; everything else stays forbidden):"
@@ -104,6 +255,7 @@ def _single_line(value: object) -> bool:
 
 
 _STATES = frozenset(get_args(State))
+_RESULT_FAILURES = frozenset({"response_failed", "invalid_result", "missing_result"})
 
 
 def _reported(outcome: AdapterOutcome, receipt: Receipt | None) -> State | None:
@@ -129,71 +281,153 @@ def _collection_diagnostic(outcome: AdapterOutcome) -> CollectionDiagnostic | No
         return None
 
 
+@dataclass(slots=True)
+class _Collected:
+    state: State = "invalid_result"
+    identity: Identity = field(default_factory=Identity)
+    payload: Payload = None
+    reported: State | None = None
+    denied_tools: list[str] = field(default_factory=list[str])
+    collection_diagnostic: CollectionDiagnostic | None = None
+    response: str | None = None
+    findings: list[ResultError] = field(default_factory=list[ResultError])
+    check: PayloadCheckDiagnostic | None = None
+
+
+def _receipt_errors(exc: ValidationError) -> list[ResultError]:
+    return [
+        ResultError(check="receipt_invalid", field=".".join(map(str, error["loc"])), detail=error["type"])
+        for error in exc.errors(include_input=False, include_url=False, include_context=False)
+    ]
+
+
+def _check_payload(payload_check: Callable[[Payload], object], payload: Payload) -> PayloadCheckDiagnostic | None:
+    """Return no refusal when the caller explicitly accepts the payload."""
+    try:
+        verdict = payload_check(payload)
+        if verdict is True:
+            return None
+        if verdict is False:
+            return PayloadCheckDiagnostic(outcome="false")
+        if isinstance(verdict, (list, tuple)):
+            problems = list(cast(Sequence[object], verdict))
+            if problems and all(isinstance(problem, str) for problem in problems):
+                return PayloadCheckDiagnostic(outcome="problems", problems=cast(list[str], problems))
+        return PayloadCheckDiagnostic(outcome="other")
+    except Exception as error:
+        # A caller refusal is not an adapter failure; keep identity but no exception text.
+        return PayloadCheckDiagnostic(outcome="exception", exception_type=type(error).__name__)
+
+
 def _collect(
     adapter: Adapter,
     context: AdapterContext,
     stdout: Path,
     stderr: Path,
-    payload_check: Callable[[Payload], bool] | None,
-) -> tuple[State, Identity, Payload, State | None, list[str], CollectionDiagnostic | None]:
+    payload_check: Callable[[Payload], object] | None,
+) -> _Collected:
+    collected = _Collected(check=PayloadCheckDiagnostic(outcome="skipped") if payload_check is not None else None)
+    findings = collected.findings
     try:
         # Validate regular, bounded file content before a collector can open it.
-        receipt = read_receipt(context.receipt_path)
-        outcome = adapter.collect(context, stdout, stderr)
+        try:
+            receipt = read_receipt(context.receipt_path)
+        except ValidationError as error:
+            findings.extend(_receipt_errors(error))
+            return collected
+        try:
+            outcome = adapter.collect(context, stdout, stderr)
+        finally:
+            # The adapter can select the response and then raise while building a receipt.
+            sink = context.response_sink
+            collected.response = sink.text if isinstance(sink.text, str) else None
+            if sink.error is not None and sink.error in get_args(ResponseError):
+                reason = (
+                    sink.json_reason
+                    if sink.error == "json_object" and sink.json_reason in get_args(JsonReason)
+                    else None
+                )
+                findings.append(ResultError(check=sink.error, detail=reason))
         identity = Identity.model_validate(outcome.identity.model_dump(warnings=False))
         # Reference record only; ignore non-str entries like non-State reported_state.
         denied = [name for name in cast(list[object], outcome.denied_tools) if isinstance(name, str)]
         diagnostic = _collection_diagnostic(outcome)
+        if diagnostic is not None and diagnostic.reason is not None:
+            findings.append(ResultError(check="collection", detail=diagnostic.reason))
         failure = outcome.state
-        if failure not in {
-            None,
-            "success",
-            "awaiting_authentication",
-            "awaiting_approval",
-            "response_failed",
-            "interrupted",
-        }:
-            return "invalid_result", identity, None, None, denied, diagnostic
-        if receipt is None:
-            if outcome.receipt is not None:
+        try:
+            allowed_state = failure in {
+                None,
+                "success",
+                "awaiting_authentication",
+                "awaiting_approval",
+                "response_failed",
+                "interrupted",
+            }
+        except TypeError:
+            # An unhashable state previously failed before preserving outcome metadata.
+            findings.append(ResultError(check="adapter_state"))
+            return collected
+        if allowed_state and receipt is None and outcome.receipt is not None:
+            try:
                 receipt = Receipt.model_validate(outcome.receipt.model_dump(warnings=False))
-            else:
-                state = "missing_result" if failure is None or failure == "success" else failure
-                return state, identity, None, _reported(outcome, None), denied, diagnostic
-        reported = _reported(outcome, receipt)
+            except ValidationError as error:
+                findings.extend(_receipt_errors(error))
+                return collected
+        collected.identity, collected.denied_tools, collected.collection_diagnostic = identity, denied, diagnostic
+        if not allowed_state:
+            findings.append(ResultError(check="adapter_state", detail=failure if isinstance(failure, str) else None))
+            return collected
+        collected.reported = _reported(outcome, receipt)
+        if receipt is None:
+            findings.append(ResultError(check="receipt_missing"))
+            collected.state = "missing_result" if failure is None or failure == "success" else failure
+            return collected
         request = context.request
-        if (receipt.run_id, receipt.request_id, receipt.agent_id, receipt.role) != (
-            request.run_id,
-            request.request_id,
-            request.agent_id,
-            request.role,
-        ):
-            return "invalid_result", identity, None, reported, denied, diagnostic
+        mismatches = [
+            name
+            for name in ("run_id", "request_id", "agent_id", "role")
+            if getattr(receipt, name) != getattr(request, name)
+        ]
+        findings.extend(ResultError(check="receipt_mismatch", field=name) for name in mismatches)
         if receipt.status == "success":
             payload = receipt.payload
-            valid = (
-                isinstance(payload, dict) and bool(payload)
-                if context.role.result_shape == "json"
-                else isinstance(payload, str) and bool(payload.strip())
-            )
-            if not valid:
-                return "invalid_result", identity, None, reported, denied, diagnostic
-            if payload_check is not None:
-                # A caller refusal is not an adapter failure: keep the observed
-                # identity, but never expose the check's exception text.
-                try:
-                    accepted = payload_check(payload) is True
-                except Exception:
-                    accepted = False
-                if not accepted:
-                    return "invalid_result", identity, None, reported, denied, diagnostic
-        state = receipt.status if failure is None or failure == "success" else failure
-        return state, identity, receipt.payload, reported, denied, diagnostic
-    except FileNotFoundError:
-        return "missing_result", Identity(), None, None, [], None
-    except Exception:
-        # Includes adapter parsing/validation failures; never expose exception text.
-        return "invalid_result", Identity(), None, None, [], None
+            if payload is None:
+                findings.append(ResultError(check="payload_empty"))
+                return collected
+            if context.role.result_shape == "json":
+                valid_shape = isinstance(payload, dict)
+                nonempty = bool(payload)
+            else:
+                valid_shape = isinstance(payload, str)
+                nonempty = isinstance(payload, str) and bool(payload.strip())
+            if not valid_shape:
+                findings.append(ResultError(check="payload_shape"))
+                return collected
+            if not nonempty:
+                findings.append(ResultError(check="payload_empty"))
+                return collected
+            if not mismatches and payload_check is not None:
+                collected.check = _check_payload(payload_check, payload)
+                if collected.check is not None:
+                    findings.append(ResultError(check="payload_check"))
+                    return collected
+        if not mismatches:
+            collected.state = receipt.status if failure is None or failure == "success" else failure
+            collected.payload = receipt.payload
+        return collected
+    except Exception as error:
+        # Preserve the existing state/metadata defaults on exceptions without exposing exception text.
+        findings.append(ResultError(check="collect_exception", detail=type(error).__name__))
+        missing = isinstance(error, FileNotFoundError)
+        if missing:
+            findings.append(ResultError(check="receipt_missing"))
+        return _Collected(
+            state="missing_result" if missing else "invalid_result",
+            response=collected.response,
+            findings=findings,
+            check=collected.check,
+        )
 
 
 def _without_venv_bin(path: str, virtual_env: str) -> str:
@@ -229,7 +463,7 @@ def run_workflow(
     adapter_loader: Callable[[str], Adapter] = load_adapter,
     environment: Mapping[str, str] | None = None,
     write_exceptions: Sequence[str] = (),
-    payload_check: Callable[[Payload], bool] | None = None,
+    payload_check: Callable[[Payload], object] | None = None,
 ) -> BatchResult:
     """Execute a batch synchronously; keep every artifact/worktree, even on failure.
 
@@ -241,9 +475,10 @@ def run_workflow(
     artifacts; environment values never enter request.json or error diagnostics.
     write_exceptions are caller-authorized exceptions listed verbatim under the
     work-scope lines, one per line; the runner neither interprets nor enforces them.
-    payload_check, when given, also checks each well-shaped success payload (before
-    redaction); anything but True, or an exception, is invalid_result and moves on
-    to the next explicit fallback.
+    payload_check, when given, checks each well-shaped success payload from a
+    matching receipt before redaction. Only True accepts it; any other return or an
+    exception is invalid_result and allows the next explicit fallback. A nonempty
+    list or tuple of strings supplies problems for the redacted result diagnostic.
     """
     started = time.monotonic()
     depth = check_depth()
@@ -289,6 +524,8 @@ def run_workflow(
     ambient = {**literal_environ(), **(environment or {})}
     runs = chain_runs(run_id, ambient.get(RUNS_ENV))
     secrets = secret_values(dict(os.environ)) | secret_values(ambient)
+    # Keep raw diagnostics internal until every attempt has contributed its secrets.
+    pending_diagnostics: dict[Path, ResultDiagnostic] = {}
 
     async def attempt(role_name: str, agent_id: str, request_id: str, number: int, until: float) -> Attempt:
         attempt_started = time.monotonic()
@@ -397,6 +634,7 @@ def run_workflow(
             )
             spec = adapter.prepare(context)
             if context.receipt_path.exists() or context.receipt_path.is_symlink():
+                pending_diagnostics[request_path] = ResultDiagnostic(errors=[ResultError(check="receipt_preexisting")])
                 return finished("invalid_result")
             if not spec.argv or any(argument == prompt or request.prompt in argument for argument in spec.argv):
                 return finished("launch_failed")
@@ -424,34 +662,30 @@ def run_workflow(
             secrets=tuple(secrets),
         )
         sensitive_paths: list[Path] = []
-        reported: State | None = None
-        denied_tools: list[str] = []
-        collection_diagnostic: CollectionDiagnostic | None = None
+        collected = _Collected(state="response_failed")
         export_path = context.receipt_path.parent / "export.json" if agent.runtime == "devin" else None
-        export_unsafe = False
         if process.stop_confirmed:
             # Devin leaves an ATIF export next to the receipt; inherited values can
             # be repeated in the final answer, history, and tool arguments. Redact
             # it like the receipt, before any collection reads it.
-            if export_path is not None:
-                export_unsafe = not redact_file(export_path, tuple(secrets))
-            if export_path is not None and export_unsafe:
+            if export_path is not None and not redact_file(export_path, tuple(secrets)):
                 # Only a provably redacted managed file may reach a collector.
                 sensitive_paths.append(export_path)
-                state, identity, payload = "response_failed", Identity(), None
             else:
-                state, identity, payload, reported, denied_tools, collection_diagnostic = _collect(
-                    adapter, context, stdout_path, stderr_path, payload_check
-                )
+                collected = _collect(adapter, context, stdout_path, stderr_path, payload_check)
             if not redact_file(context.receipt_path, tuple(secrets)):
                 sensitive_paths.append(context.receipt_path)
+            if sensitive_paths:
+                collected.response = None
+                collected.findings.append(ResultError(check="redaction_failed"))
         else:
             # A live writer may hold a FIFO or replace the receipt. Never read or
             # rewrite its files before independent stop evidence is available.
-            state, identity, payload = "response_failed", Identity(), None
+            collected.findings.append(ResultError(check="stop_unconfirmed"))
             sensitive_paths.append(context.receipt_path)
             if export_path is not None:
                 sensitive_paths.append(export_path)
+        state = collected.state
         if process.state in {"timed_out", "launch_failed"}:
             state = process.state
         elif event.is_set() or process.state == "interrupted":
@@ -461,14 +695,23 @@ def run_workflow(
         elif process.state is not None or process.exit_code != 0:
             if state not in {"awaiting_authentication", "awaiting_approval", "interrupted"}:
                 state = "response_failed"
+        if state in _RESULT_FAILURES:
+            if state == "response_failed" and process.stop_confirmed:
+                if process.state == "response_failed":
+                    collected.findings.append(ResultError(check="process_state"))
+                if process.exit_code != 0:
+                    collected.findings.append(ResultError(check="exit_code", detail=str(process.exit_code)))
+            pending_diagnostics[request_path] = ResultDiagnostic(
+                response=collected.response, errors=collected.findings, payload_check=collected.check
+            )
         return Attempt(
             agent_id=agent_id,
             state=state,
-            reported_state=reported,
-            identity=identity,
-            payload=payload,
-            denied_tools=denied_tools,
-            collection_diagnostic=collection_diagnostic,
+            reported_state=collected.reported,
+            identity=collected.identity,
+            payload=collected.payload,
+            denied_tools=collected.denied_tools,
+            collection_diagnostic=collected.collection_diagnostic,
             elapsed_seconds=time.monotonic() - attempt_started,
             exit_code=process.exit_code,
             stop_confirmed=process.stop_confirmed,
@@ -538,6 +781,11 @@ def run_workflow(
             item.identity = Identity.model_validate(_scrub(item.identity.model_dump(), secrets))
             item.payload = cast(Payload, _scrub(item.payload, secrets))
             item.denied_tools = cast(list[str], _scrub(item.denied_tools, secrets))
+            if item.request_path is not None:
+                diagnostic = pending_diagnostics.pop(item.request_path, None)
+                # Cancellation between collection and fallback can replace the state.
+                if diagnostic is not None and item.state in _RESULT_FAILURES:
+                    item.result_diagnostic = _scrub_result_diagnostic(diagnostic, secrets)
     successful = sum(result.state in {"success", "self"} for result in results)
     state = (
         "self"

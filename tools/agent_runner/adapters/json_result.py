@@ -48,6 +48,7 @@ closing lines, and a line carrying a list marker never closes a fence.
 import json
 from typing import NamedTuple, cast
 
+from tools.agent_runner.adapters import JsonReason
 from tools.agent_runner.models import ResultShape
 
 _JSON_WHITESPACE = " \t\n\r"
@@ -1041,8 +1042,8 @@ def _object_extent(text: str, index: int, limit: int, *, line_quotes: bool = Fal
     return limit
 
 
-def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
-    """Scan *text*, rejecting any malformed JSON object candidate.
+def _scan(text: str, *, first: bool) -> tuple[dict[str, object] | None, JsonReason | None]:
+    """Scan *text* for a result object, reporting why no object was selected.
 
     A closed inline code span or a closed code fence with an explicit non-JSON
     language is an example: a malformed object candidate inside it does not
@@ -1140,7 +1141,7 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
                     in_example=example_end is not None,
                 )
                 if extent.contains_object and example_end is None:
-                    return None
+                    return None, "malformed_container"
                 if extent.contains_example:
                     index += 1
                     continue
@@ -1152,7 +1153,7 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
                 if example_end is not None:
                     index = _object_extent(text, index, example_end)
                     continue
-                return None
+                return None, "malformed_candidate"
             mapping = cast(dict[str, object], value)
             if not first:
                 candidate = mapping
@@ -1182,7 +1183,7 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
                 in_example=example_end is not None,
             )
             if extent.contains_object and example_end is None:
-                return None
+                return None, "malformed_container"
             if extent.contains_example:
                 index += 1
                 continue
@@ -1191,7 +1192,11 @@ def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
         if first and candidate is None:
             candidate = _first_object(value)
         index = end
-    return candidate
+    return candidate, "no_candidate" if candidate is None else None
+
+
+def _extract_object(text: str, *, first: bool) -> dict[str, object] | None:
+    return _scan(text, first=first)[0]
 
 
 def json_object(text: str) -> dict[str, object] | None:
@@ -1251,6 +1256,18 @@ def first_json_object(text: str) -> dict[str, object] | None:
     and arbitrary pseudo-language syntax is outside this helper's guarantees.
     """
     return _extract_object(text, first=True)
+
+
+def json_object_reason(text: str, *, first: bool) -> JsonReason | None:
+    """Return the selected policy's rejection reason, or ``None`` on success."""
+    if not first:
+        try:
+            whole: object = json.loads(text)
+        except json.JSONDecodeError:
+            pass
+        else:
+            return None if isinstance(whole, dict) else "not_object"
+    return _scan(text, first=first)[1]
 
 
 JSON_REQUEST = "Answer with a single JSON object as your final message."

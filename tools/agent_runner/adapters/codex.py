@@ -9,7 +9,7 @@ from typing import cast
 
 from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.adapters.json_result import first_json_object as _json_object
-from tools.agent_runner.adapters.json_result import request_prompt
+from tools.agent_runner.adapters.json_result import json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
 from tools.agent_runner.adapters.skills import prompt_lines, verified_versions
 from tools.agent_runner.models import Identity, Receipt, State
@@ -167,10 +167,6 @@ class _CodexAdapter:
         def failed(state: State) -> AdapterOutcome:
             return AdapterOutcome(identity=identity, state=state)
 
-        if _AUTHENTICATION.search(_diagnostics(stdout, stderr)):
-            return failed("awaiting_authentication")
-        if any(e.get("type") in {"error", "turn.failed"} for e in events):
-            return failed("response_failed")
         text: str | None = None
         for event in reversed(events):
             if event.get("type") != "item.completed":
@@ -185,14 +181,28 @@ class _CodexAdapter:
             if isinstance(candidate, str):
                 text = candidate
                 break
+        sink = context.response_sink
+        sink.text = text
+        if text is None:
+            sink.error = "response_missing"
+
+        if _AUTHENTICATION.search(_diagnostics(stdout, stderr)):
+            return failed("awaiting_authentication")
+        if any(e.get("type") in {"error", "turn.failed"} for e in events):
+            if text is not None:
+                sink.error = "response_not_completed"
+            return failed("response_failed")
         if text is None:
             return failed("response_failed")
         if context.request.result_shape == "json":
             payload = _json_object(text)
             if payload is None:
+                sink.error = "json_object"
+                sink.json_reason = json_object_reason(text, first=True)
                 return failed("response_failed")
         else:
             if not text.strip():
+                sink.error = "response_empty"
                 return failed("response_failed")
             payload = text
         request = context.request

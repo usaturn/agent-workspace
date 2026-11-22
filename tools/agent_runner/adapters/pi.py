@@ -14,8 +14,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.adapters.json_result import json_object, request_prompt
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink
+from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
 
@@ -105,11 +105,18 @@ def _terminal_error(events: list[dict[str, object]]) -> str:
     return terminal
 
 
-def _payload(text: str, shape: ResultShape) -> tuple[ReceiptStatus, Payload]:
+def _payload(text: str, shape: ResultShape, sink: ResponseSink) -> tuple[ReceiptStatus, Payload]:
     if shape == "text":
-        return ("success", text) if text.strip() else ("response_failed", None)
-    parsed = json_object(text)
-    return ("success", parsed) if parsed is not None else ("response_failed", None)
+        if text.strip():
+            return "success", text
+        sink.error = "response_empty"
+    else:
+        parsed = json_object(text)
+        if parsed is not None:
+            return "success", parsed
+        sink.error = "json_object"
+        sink.json_reason = json_object_reason(text, first=False)
+    return "response_failed", None
 
 
 def _failure_status(*texts: str) -> ReceiptStatus | None:
@@ -224,21 +231,28 @@ def _str(value: object) -> str | None:
 
 
 def _classify(
-    context: AdapterContext, events: list[dict[str, object]], hint: ReceiptStatus | None
+    context: AdapterContext, events: list[dict[str, object]], *diagnostics: str
 ) -> tuple[ReceiptStatus, Payload, dict[str, object] | None]:
     types = {event.get("type") for event in events}
-    if "agent_end" not in types or "agent_settled" not in types:
+    end = next((event for event in reversed(events) if event.get("type") == "agent_end"), None)
+    message = _last_assistant(end.get("messages")) if end is not None else None
+    sink = context.response_sink
+    text = _final_text(message) if message is not None else None
+    sink.text = text
+    hint = _failure_status(*diagnostics)
+    if message is None or text is None:
+        sink.error = "response_missing"
         return hint or "response_failed", None, None
-    end = next(event for event in reversed(events) if event.get("type") == "agent_end")
-    message = _last_assistant(end.get("messages"))
-    if message is None:
+    if "agent_settled" not in types:
+        sink.error = "response_not_completed"
         return hint or "response_failed", None, None
     reason = str(message.get("stopReason") or message.get("rawStopReason") or "").lower()
     if reason in _STOP_OK:
-        status, payload = _payload(_final_text(message), context.role.result_shape)
+        status, payload = _payload(text, context.role.result_shape, sink)
         if status != "success" and hint is not None:
             return hint, None, message
         return status, payload, message
+    sink.error = "response_not_completed"
     if "interrupt" in reason or "abort" in reason or "cancel" in reason:
         return "interrupted", None, message
     return hint or "response_failed", None, message
@@ -283,8 +297,9 @@ class Pi:
     def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
         stdout_text = _text(stdout_path)
         events = list(_events(stdout_path))
-        hint = _failure_status(_text(stderr_path), _cli_lines(stdout_text), _terminal_error(events))
-        status, payload, message = _classify(context, events, hint)
+        status, payload, message = _classify(
+            context, events, _text(stderr_path), _cli_lines(stdout_text), _terminal_error(events)
+        )
         return AdapterOutcome(
             receipt=_receipt(context.request, status, payload),
             identity=_identity(events, message, context),

@@ -37,8 +37,11 @@ stdout は 1 行 1 イベントの JSONL。
 
 - ``{"type": "thread.started", "thread_id": "..."}`` … session_id の取り出し元。
 - ``{"type": "item.completed", "item": {"type": "agent_message", "text": "..."}}`` …
-  最後の agent_message の ``text`` が最終応答。
+  最終応答の取り出し元。
 - ``{"type": "error"}`` / ``turn.failed`` … response_failed と分類する。
+
+``item.completed`` の ``agent_message`` のうち、最後に取得できた文字列の ``text`` を失敗時も ``response_sink.text`` に入れる。
+該当する本文が無ければ ``response_missing``、本文があり ``error`` または ``turn.failed`` があれば ``response_not_completed`` とする。
 
 identity
 --------
