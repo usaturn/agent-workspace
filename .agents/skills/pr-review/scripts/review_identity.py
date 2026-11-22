@@ -864,8 +864,9 @@ def supplement_payload(
     ):
         problems.extend(evidence.problems)
     preserved = sorted(set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set()))
-    # 保全分とは分けて、試行の依頼と出力の SHA-256 を照合できた実行記録の対だけを渡す。
-    run_record_artifacts = tuple(evidence.paths.values()) if evidence is not None and not evidence.problems else ()
+    # 保全分とは分けて、試行の binding と一意に一致した実行記録の対だけを渡す。記録の照合の問題
+    # （SHA-256 の食い違いなど）があっても同じ試行の成果なので、置き換えの検査から外さない。
+    run_record_artifacts = tuple(evidence.paths.values()) if evidence is not None else ()
     if problems:
         raise PayloadRejected(
             problems, supplementable=changes, preserved=preserved, run_record_artifacts=run_record_artifacts
