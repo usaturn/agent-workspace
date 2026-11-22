@@ -30,14 +30,14 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - active のみを件数表へ数える。Decided / Pending / Resolved / Unverified は active JSON に入れない。新規 ID は全節で衝突させない。確認不足は coverage と Pending も見て判定する。
 - 保存時の worktree commit / PR head / API / destination の検査は予算より優先する。不一致や取得不能を指摘0にしない。予算超過時は新規調査を止め、未確認を明記して保存へ進む。自動延長・再委譲をしない。
 - PR 修正ループの inspect として起動されたときは、依頼文に `tool_commit` がある場合だけ、起動した cwd（runner の attempt worktree）にあるこの SKILL.md・参照文書・helper を、その commit の版として使う。親 main checkout の同名ファイルを使わない。prepare と、state の無い fail には `--tool-commit` を渡す。固定した checkout の追跡ファイルが変わったときの失敗は、理由コード `review_tool_changed` で返す。`tool_commit` が無い旧 run では、依頼文の `tool_root` の版の skill・参照文書・helper を使い、`--tool-commit` を渡さない。
-- 非対話は質問せず、認証や権限を迂回しない。本文は日本語。**非対話では挨拶・開始宣言・進捗説明・完了説明を含む途中の自然言語メッセージを一切出さない**。ツールだけで作業し、phase の記録は draft へ書く。途中の拒否は[分類と呼び直しの上限](references/noninteractive.md#拒否と呼び直し)に従い、修正できるものは直して呼び直す。最終応答は最後に呼んだ complete または fail の標準出力の JSON object を、キーや値を変えずそのまま 1 回だけ返す（Devin は以下の JSON コードフェンスに載せる）。
+- 非対話は質問せず、認証や権限を迂回しない。本文は日本語。**非対話では挨拶・開始宣言・進捗説明・完了説明を含む途中の自然言語メッセージを一切出さない**。ツールだけで作業し、phase の記録は draft へ書く。途中の拒否は[分類と呼び直しの上限](references/noninteractive.md#拒否と呼び直し)に従い、修正できるものは直して呼び直す。最終応答は最後に呼んだ complete または fail の標準出力の JSON object を、キーや値を変えずそのまま 1 回だけ返す。prepare が `target`・`unusable` で拒否されたときは、`fail` を呼ばず prepare の拒否の JSON を同じように返す（Devin は以下の JSON コードフェンスに載せる）。
 - 必要な追加スクラッチは親 main の `agent_tmp.py mkdir pr-review-scratch-<PR>` で作る。セッション名 `pr-review-<PR>-*` を追加スクラッチに流用せず、session.json を複製しない。根拠を本文へ移し、不要と確認した自身の scratch だけを AGENTS.md「一時ファイル・ディレクトリの削除」のガード（`agent_tmp.py rm`）で削除する。残す場合は完全パスを報告する（[AGENTS.md](../../../AGENTS.md)の保存場所を参照）。
 - 補助委譲は time-budget の起動・期限・停止条件を全部満たす場合だけ最大 1 件。非対話 worker からの再委譲は禁止。補助 worker の停止を確認できなければ complete / cleanup を呼ばず、停止状態と残存パスを理由に添えて [`fail --reason-code worker_unstopped`](references/noninteractive.md#fail-でレビューを終える) で終える。
 
 ## ランタイムごとの違い
 
 - Claude Code の allowed-tools は許可確認用で、独自の保存手順ではない。`.claude/skills/pr-review` はこの実体へのリンク。
-- Devin headlessでは途中のassistant説明もstdoutへ連結されるため、中間messageを抑止する。禁止指示だけで漏れを保証できないので、**最終complete/fail JSONを1つの `json` コードフェンスで囲む**。JSONの外に説明を付けず、途中にJSONフェンスを出さない。既存Devin adapterがこの形式をobjectとして回収するため、共有Request/Receipt/Resultやpayloadの内容は変更しない。Devin は冒頭の対象 PR 行だけを補間する。本文の `＄ARGUMENTS` / `＄1`〜`＄9` を説明やシェルの位置引数へ半角で書かない。空欄・ドル記号始まりは PR 未指定。モデルは現在のシステム提示 `You are powered by <MODEL>` を使い、過去 transcript や要求した設定を使わない。
+- Devin headlessでは途中のassistant説明もstdoutへ連結されるため、中間messageを抑止する。禁止指示だけで漏れを保証できないので、**最終応答の JSON を 1 つの `json` コードフェンスで囲む**。JSONの外に説明を付けず、途中にJSONフェンスを出さない。既存Devin adapterがこの形式をobjectとして回収するため、共有Request/Receipt/Resultやpayloadの内容は変更しない。Devin は冒頭の対象 PR 行だけを補間する。本文の `＄ARGUMENTS` / `＄1`〜`＄9` を説明やシェルの位置引数へ半角で書かない。空欄・ドル記号始まりは PR 未指定。モデルは現在のシステム提示 `You are powered by <MODEL>` を使い、過去 transcript や要求した設定を使わない。
 - Pi は自身の bash で `PI_PROVIDER` と `PI_MODEL` の両方を確認する。どちらか空なら履歴の model_change・設定にfallbackせず失敗する。
 - Codex は `--model-name` を渡さず、helper が現在の `CODEX_THREAD_ID` の rollout から確定する。未完の末尾だけを無視し、壊れた完了行・モデル欠落は拒否する。
 - agy は `--model-name` を通常省略し、`--request` を必須で渡す。helper が同じ attempt の stdout 先頭 `init`（`init.model` と top-level `conversation_id`）から実測 model と会話 ID を観測して使う。明示した `--model-name` は観測値と一致しなければ拒否され、init を観測できなければ failed になる。設定の model・自己申告・最新ログの探索で観測を代用しない。
@@ -45,7 +45,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 
 ## 手順
 
-1. **開始・prepare**: 時刻と短縮できない保存枠を最初に決める。非対話は実 request の期限も上限にする。[入口](references/noninteractive.md#prepare)の prepare を呼び、request binding・対象・隔離 WT・draft・候補 draft・base・records を受け取る。`invocation` で拒否されたら呼び方を直し、[上限](references/noninteractive.md#拒否と呼び直し)に従って 2 回まで呼び直す。PR 未指定・識別不能などで続けられない場合は、理由を添えて [`fail`](references/noninteractive.md#fail-でレビューを終える) で終える。普段の対話で PR 指定がない場合だけ指定を求めてよい。
+1. **開始・prepare**: 時刻と短縮できない保存枠を最初に決める。非対話は実 request の期限も上限にする。[入口](references/noninteractive.md#prepare)の prepare を呼び、request binding・対象・隔離 WT・draft・候補 draft・base・records を受け取る。`invocation` で拒否されたら呼び方を直し、[上限](references/noninteractive.md#拒否と呼び直し)に従って 2 回まで呼び直す。`target`・`unusable` の拒否は `next_operations` に従って prepare の出力をそのまま返す。それ以外で続けられない場合（PR 未指定や `invocation` を直せないときなど）は、理由を添えて [`fail`](references/noninteractive.md#fail-でレビューを終える) で終える。普段の対話で PR 指定がない場合だけ指定を求めてよい。
 2. **要件・全体差分・精読**: 精読の前に、PR 本文（`gh pr view <PR> --repo <PRのrepo> --json body,closingIssuesReferences`）、PR が閉じる・参照する Issue の本文とコメント（`gh issue view <N> --repo <Issueのrepo> --json body,comments`）、それらが参照するリポジトリ内の仕様・設計文書、対象の `AGENTS.md`（テストの方針と規約）から、今回の受け入れ条件と対象外を数行に整理する。仕様・設計文書と `AGENTS.md` は base の版（`git -C "$WT" show <base>:<path>`）で読み、PR が書き換えた記述は PR 本文と同じく主張として扱う。PR が閉じる Issue は全条件を、参照するだけの Issue は PR 本文が満たすと述べた条件を、今回の受け入れ条件にする。閉じる Issue でも、PR 本文が一部だけを扱うと明示していれば、その範囲にする。PR のコメント・レビューは要件の出所にしない（他のレビューが含まれうる）。続けて prepare の `diff_command` をそのまま実行し、変更ファイルは全文、関連コード・依存・テストも WT で読む。規模は固定 diff の `git diff --numstat <base>..<reviewed_head>` と変更ファイル数で判断し、binary / 不明を0にしない。停止手段が使えない runtime は委譲を省略する。
 3. **既存指摘・判断・前回修正**: snapshot があれば active/Pending/Decided/history/Resolvedを読む。prepare の records（`--records-comments` でも渡せる）に skip があれば新しい根拠が無い同じ問題を Decided に置く。recordsは新候補を探す情報源にはしない。前回の修正の起点は最後のサイクルの reviewed_head、無ければsnapshotの最終history HEAD。現在の reviewed commitの祖先なら `git -C "$WT" log --first-parent --no-merges <起点>..<reviewed_head>` の範囲を重点確認する。起点不明・祖先でない場合はcoverageへ理由を書き、範囲を推測しない。
 4. **候補・draft**: 以下の検証プロトコルで反証・実行・分類を行う。本文のhistoryへ今回の時刻・reviewed commitの12桁・Modeを1行追記する。Modeは指定commitでも `Initial` / `Update` のみとし、指定commitは保存名・候補JSON・coverageで区別する。coverage / 未検証 / pendingを誤魔化さない。prepareが作った候補JSONの固定項目は触らず、coverage・findings・unverified_candidatesへ同じ内容を書く。
@@ -277,5 +277,5 @@ Merge recommendation の判定基準:
 - 対象リポジトリのテストの採用基準に沿い、文面や運用値の写しのテストを提案していないか。ワークスペースでは壊れたらエラーで分かる挙動のテストも提案していないか。登録プロジェクトでは、その規則で書くテストの不足を見落としていないか。
 - 実行時のCritical/High/Mediumの検証済みに実際の最小再現があり、「止まる」と「動く」を分けたか。
 - request binding、実測識別情報、skill hash、unknown/null、同一timingを維持したか。
-- `status: success` では成果 2 件の保存を確認したか。cleanup が失敗したときは `retained_paths` を含む JSON をそのまま返したか。failed/missing を指摘 0 件にしていないか。
-- cleanup後のWTを成果参照に使わず、残存領域は完全パスと理由を返したか。
+- `status: success` では成果 2 件の保存を確認したか。cleanup が失敗したときは `retained_paths` に残存確認先、`cleanup_details.error` に理由が入っていることを確かめ、JSON をそのまま返したか。failed/missing を指摘 0 件にしていないか。
+- cleanup 後の WT を成果の参照先にしていないか。

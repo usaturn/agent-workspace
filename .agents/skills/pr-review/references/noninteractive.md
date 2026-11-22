@@ -92,9 +92,9 @@ uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" complete --state "$
 | --- | --- | --- |
 | `draft` | 固定項目の変更、`coverage.read` が空、`result_kind.value` や `failure_scenario` の形式の誤り、本文との不一致 | draft を直して同じ state で complete を呼び直す。直せない、または打ち切りなら `fail --state` |
 | `invocation` | 起動 cwd・helper の場所・引数（`--model-name` や `--tool-commit` など）の誤り | 呼び方を直して同じ操作を呼び直す。complete を続けられなければ `fail --state`、prepare を続けられなければ `fail` |
-| `transient` | 保存前の GitHub API による PR head の取得失敗 | 間をおいて同じ state で complete を 1 回だけ呼び直す。再び失敗したらその拒否の分類に従い、`transient` が続くなら `fail --state` |
-| `target` | PR head・保存先の状態・worktree の commit・request・skill・固定した checkout・Codex のモデルが変わった | 保存も呼び直しもしない。complete の拒否ならこの payload を最終応答として返す。必要なら呼び出し側が現在の対象で新しい依頼を出す |
-| `unusable` | 終端の失敗記録、保存済み成果のハッシュ不一致、使えない state、固定パスの不一致 | 保存も呼び直しもしない。complete の拒否ならこの payload を最終応答として返す。終端の記録に `fail --state` を重ねない |
+| `transient` | 保存前の GitHub API による PR head の取得失敗 | 同じ state で最初の `transient` なら間をおいて complete を 1 回だけ呼び直す。間に別の分類の拒否があっても、同じ state で 2 回目の `transient` なら `fail --state` |
+| `target` | PR head・保存先の状態・worktree の commit・request・skill・固定した checkout・Codex のモデルが変わった | 保存も呼び直しもしない。`fail` を重ねず、この payload を最終応答として返す。必要なら呼び出し側が現在の対象で新しい依頼を出す |
+| `unusable` | 終端の失敗記録、保存済み成果のハッシュ不一致、使えない state、固定パスの不一致 | 保存も呼び直しもしない。`fail` を重ねず、この payload を最終応答として返す |
 
 - 同じ state の complete では `draft` と `invocation` の拒否を合わせて 3 回までとする。3 回目の拒否で呼び直しを打ち切り、`fail --state --reason-code complete_rejected` に `--reason` を添えて断念する。
 - 連続する 2 回の拒否がどちらも `draft` で、本文と候補 JSON をどちらも直さず、同じ診断（`check`・`location`・`message`）が返った場合は、上限前でも同様に打ち切る。検査名や場所が同じでも draft を変更していればこの条件には当たらない。
@@ -105,7 +105,7 @@ uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" complete --state "$
 
 ### 最終応答の payload
 
-最終応答は、最後に呼んだ complete（または fail）の標準出力の JSON object をそのまま使う。キーを足したり削ったりせず、値も書き換えない。以下の表は欄の説明であり、payload を組み立てる手順ではない。
+最終応答は、最後に呼んだ complete（または fail）の標準出力の JSON object をそのまま使う。prepare が `target`・`unusable` で拒否されたときは、`next_operations` に従って `fail` を呼ばず、prepare の拒否の JSON object をそのまま使う。いずれもキーを足したり削ったりせず、値も書き換えない。以下の表は欄の説明であり、payload を組み立てる手順ではない。
 
 | キー | 内容 |
 |---|---|
@@ -116,7 +116,7 @@ uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" complete --state "$
 | `pr_head` / `reviewed_head` | resolve 時の PR head と実レビュー対象の完全な SHA。指定 commit なら異なることがある |
 | `review_file` / `findings_file` | 保存された成果 2 件の完全パス。helper が決め、組として検査済み |
 | `active_findings` | active 指摘の件数。`success` かつ 0 で初めて「検査済み成果の指摘 0」と扱う |
-| `review_tools` | 固定した run の成功時は必須。固定した helper の `commit` と `worktree` |
+| `review_tools` | 固定した run で必須。固定した helper の `commit` と `worktree`。固定情報を取得できた失敗の payload にも含まれる。固定情報が確定する前の拒否などで欄がなくても補わない |
 | `cleanup` | 後片付けの結果。`success`、失敗なら `failed`、未実施なら `not_attempted`。`cleanup: failed` でも保存の成功は変わらない |
 | `cleanup_details` | helper の後片付け結果。`pr_ref_status: repinned` なら後続セッションの ref を残した理由と完全名を示し、`deleted`・`missing` と区別する。失敗時は `{"error": <理由>}` |
 | `retained_paths` | 保存前の失敗や保存後の cleanup の失敗で返る残存確認先（worktree・draft・セッション・ref）。途中で消えたパスを含み得る。残存確認先がないときは null。削除済み worktree を成果参照にしない |
@@ -135,7 +135,7 @@ worktree が残っていれば定期の掃除（`cleanup --strict-reap`）が保
 
 ### `fail` でレビューを終える
 
-prepare を続けられないとき、レビュー途中で止めるとき、complete の案内に従ってセッションを断念するときは、`fail` で最終応答の JSON を得る:
+prepare を続けられないとき（`target`・`unusable` の拒否は除く）、レビュー途中で止めるとき、complete の案内に従ってセッションを断念するときは、`fail` で最終応答の JSON を得る:
 
 ```bash
 uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" fail \
@@ -148,7 +148,7 @@ state がある場合は `--state "$STATE_FILE"` を追加する。非ランナ�
 | --- | --- |
 | `prepare_rejected` | prepare の拒否を直せなかった |
 | `complete_rejected` | complete の拒否を直せない、呼び直しの上限に達した、または無進捗で打ち切った |
-| `target_changed` | 対象の変化をレビュアーが検出して `fail` で止める（complete 自体が `target` で拒否したときはその出力を返す） |
+| `target_changed` | 対象の変化をレビュアーが検出して `fail` で止める（helper が `target` で拒否したときはその出力を返す） |
 | `budget_exhausted` | 期限または予算を使い切った |
 | `worker_unstopped` | 補助 worker の停止を確かめられない |
 | `missing_input` | PR・request・モデル情報などがない、または読めない |
