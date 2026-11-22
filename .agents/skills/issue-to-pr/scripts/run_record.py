@@ -27,7 +27,6 @@ import math
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -630,42 +629,107 @@ def _find_existing(record: Any) -> tuple[bool, str | None]:
     return False, None
 
 
+class _ScanFinding(BaseModel):
+    # 検出ルールの ID だけを読み、Secret や Match は保持しない。
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    rule_id: str | None = Field(default=None, alias="RuleID")
+
+
+_SCAN_REPORT = TypeAdapter(list[_ScanFinding])
+
+
+class _ScanFailure(Failure):
+    def __init__(self, kind: Literal["unavailable", "detected"], findings: Sequence[_ScanFinding] = ()) -> None:
+        self.kind = kind
+        self.finding_count = len(findings)
+        self.rule_ids = sorted({finding.rule_id for finding in findings if finding.rule_id is not None})
+        super().__init__("Gitleaks が秘密を検出したか、検査を実行できませんでした")
+
+
 def _scan_comment(comment: str) -> None:
-    """Run Gitleaks on an isolated copy of the comment and fail closed on any non-zero result."""
-    work: Path | None = None
+    """Scan one isolated file. Only a zero exit without findings allows posting."""
     try:
-        work = Path(tempfile.mkdtemp(prefix="issue-run-record-scan-"))
-        target = work / "comment"
-        target.mkdir(mode=0o700)
-        (target / "comment.md").write_text(comment, encoding="utf-8", newline="\n")
-        ignore = work / "gitleaksignore"
-        ignore.write_text("", encoding="utf-8")
-        env = {key: value for key, value in os.environ.items() if key not in REMOVED_ENV}
-        result = subprocess.run(
-            [
-                "gitleaks",
-                "dir",
-                str(target),
-                "--redact",
-                "--no-banner",
-                "--ignore-gitleaks-allow",
-                "--gitleaks-ignore-path",
-                str(ignore),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            timeout=120,
-            check=False,
-        )
-    except OSError, subprocess.TimeoutExpired:
-        raise Failure("Gitleaks を起動できませんでした") from None
-    finally:
-        if work is not None:
-            shutil.rmtree(work, ignore_errors=True)
-    if result.returncode:
-        raise Failure("Gitleaks が秘密を検出したか、検査を実行できませんでした")
+        with tempfile.TemporaryDirectory(prefix="issue-run-record-scan-") as directory:
+            work = Path(directory)
+            target = work / "comment"
+            target.mkdir(mode=0o700)
+            (target / "comment.md").write_text(comment, encoding="utf-8", newline="\n")
+            ignore = work / "gitleaksignore"
+            ignore.write_text("", encoding="utf-8")
+            report = work / "report.json"
+            env = {key: value for key, value in os.environ.items() if key not in REMOVED_ENV}
+            result = subprocess.run(
+                [
+                    "gitleaks",
+                    "dir",
+                    str(target),
+                    "--redact",
+                    "--no-banner",
+                    "--ignore-gitleaks-allow",
+                    "--gitleaks-ignore-path",
+                    str(ignore),
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    str(report),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+                timeout=120,
+                check=False,
+            )
+            try:
+                findings = _SCAN_REPORT.validate_json(report.read_bytes())
+            except FileNotFoundError:
+                # 終了コードが 0 のときに報告ファイルが無い場合も、検出なしとして扱う。
+                findings = []
+    except OSError, subprocess.TimeoutExpired, UnicodeError, ValidationError:
+        raise _ScanFailure("unavailable") from None
+    if result.returncode == 0 and not findings:
+        return
+    if result.returncode != 0 and findings:
+        raise _ScanFailure("detected", findings)
+    raise _ScanFailure("unavailable", findings)
+
+
+def _scan_error(location: str, error: _ScanFailure) -> dict[str, str]:
+    message = "秘密を検出しました" if error.kind == "detected" else "秘密の有無を確かめられませんでした"
+    return {"check": "gitleaks", "location": location, "kind": error.kind, "message": message}
+
+
+def _scan_rejection(error: _ScanFailure, request: PostRequest, output_dir: Path) -> dict[str, object]:
+    errors: list[dict[str, str]] = []
+    if error.kind == "detected":
+        for group, field, entries in (("tasks", "name", request.tasks), ("stops", "reason", request.stops)):
+            for index, entry in enumerate(entries):
+                # _build_record で確認済みの request の値を、整形せず 1 欄ずつ検査する。
+                try:
+                    _scan_comment(cast(str, entry[field]))
+                except _ScanFailure as field_error:
+                    errors.append(_scan_error(f"{group}[{index}].{field}", field_error))
+        when = "検出元を特定し、該当する欄から秘密を除いた新しい request を用意したとき"
+    else:
+        when = "Gitleaks を起動・実行できなかった原因を直したとき"
+    if not any(item["kind"] == "detected" for item in errors):
+        errors.insert(0, _scan_error("comment.md", error))
+    comment_path = str(output_dir / "comment.md")
+    return {
+        "scope": "operation",
+        "kind": error.kind,
+        "target": {"kind": "run_record_comment", "path": comment_path},
+        "errors": errors,
+        "finding_count": error.finding_count,
+        "rule_ids": error.rule_ids,
+        "preserved": [
+            {"kind": "record", "path": str(output_dir / "record.json")},
+            {"kind": "comment", "path": comment_path},
+        ],
+        "next_operations": [{"operation": "post", "when": when, "effect": "新しい出力先で 1 回だけ実行し直す"}],
+        "history": [],
+    }
 
 
 def _post_comment(record: Any, comment: str) -> str:
@@ -728,12 +792,16 @@ def _result_payload(
     *,
     record_saved: bool,
     comment_saved: bool,
+    stage: str | None,
+    rejection: dict[str, object] | None,
 ) -> dict[str, object]:
     return {
         "status": status,
         "outcome": outcome,
         "url": url,
         "error": error,
+        "stage": stage,
+        "rejection": rejection,
         "paths": {
             "record": str(output_dir / "record.json") if record_saved else None,
             "comment": str(output_dir / "comment.md") if comment_saved else None,
@@ -751,6 +819,8 @@ def _finish(
     *,
     record_saved: bool,
     comment_saved: bool,
+    stage: str | None = None,
+    rejection: dict[str, object] | None = None,
 ) -> int:
     payload = _result_payload(
         status,
@@ -760,6 +830,8 @@ def _finish(
         output_dir,
         record_saved=record_saved,
         comment_saved=comment_saved,
+        stage=stage,
+        rejection=rejection,
     )
     try:
         _write_new(output_dir / "result.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -829,15 +901,20 @@ def _run_post(args: argparse.Namespace) -> int:
     outcome: str | None = None
     record_saved = False
     comment_saved = False
+    stage = "request"
+    rejection: dict[str, object] | None = None
     try:
         request = _load_request(Path(args.request))
         outcome = request.outcome
+        stage = "binding"
         binding = _read_binding(Path(request.target))
         if binding.repository.casefold() != request.repository.casefold() or binding.number != request.number:
             raise Failure("inspect の state と request のリポジトリか Issue 番号が一致しません")
+        stage = "budget"
         summary = _show_budget(Path(request.ledger))
         tiers = _size_tiers(request.repository)
         actual_size = _size_for(tiers, summary.active_seconds / 60)
+        stage = "compose"
         record = _build_record(request, summary, actual_size)
         try:
             comment = fmt.compose_comment(_human_text(record), record)
@@ -847,6 +924,7 @@ def _run_post(args: argparse.Namespace) -> int:
         record_saved = True
         _write_new(output_dir / "comment.md", comment)
         comment_saved = True
+        stage = "lookup"
         _fetch_issue(request.repository, request.number)
         existing, existing_url = _find_existing(record)
         if existing:
@@ -859,7 +937,13 @@ def _run_post(args: argparse.Namespace) -> int:
                 record_saved=record_saved,
                 comment_saved=comment_saved,
             )
-        _scan_comment(comment)
+        stage = "scan"
+        try:
+            _scan_comment(comment)
+        except _ScanFailure as error:
+            rejection = _scan_rejection(error, request, output_dir)
+            raise
+        stage = "post"
         url = _post_comment(record, comment)
         return _finish(
             output_dir,
@@ -871,45 +955,25 @@ def _run_post(args: argparse.Namespace) -> int:
             comment_saved=comment_saved,
         )
     except _RequestFailure as error:
-        return _finish(
-            output_dir,
-            "failed",
-            error.outcome if outcome is None else outcome,
-            None,
-            str(error),
-            record_saved=record_saved,
-            comment_saved=comment_saved,
-        )
+        outcome = error.outcome if outcome is None else outcome
+        message = str(error)
     except Failure as error:
-        return _finish(
-            output_dir,
-            "failed",
-            outcome,
-            None,
-            str(error),
-            record_saved=record_saved,
-            comment_saved=comment_saved,
-        )
+        message = str(error)
     except OSError as error:
-        return _finish(
-            output_dir,
-            "failed",
-            outcome,
-            None,
-            f"ファイルを読み書きできませんでした（{error.strerror or type(error).__name__}）",
-            record_saved=record_saved,
-            comment_saved=comment_saved,
-        )
+        message = f"ファイルを読み書きできませんでした（{error.strerror or type(error).__name__}）"
     except Exception as error:  # noqa: BLE001 - the result file must record an unexpected stop without a traceback
-        return _finish(
-            output_dir,
-            "failed",
-            outcome,
-            None,
-            f"実行記録を作れませんでした（{type(error).__name__}）",
-            record_saved=record_saved,
-            comment_saved=comment_saved,
-        )
+        message = f"実行記録を作れませんでした（{type(error).__name__}）"
+    return _finish(
+        output_dir,
+        "failed",
+        outcome,
+        None,
+        message,
+        record_saved=record_saved,
+        comment_saved=comment_saved,
+        stage=stage,
+        rejection=rejection,
+    )
 
 
 def _read_loop_json[Model: _LoopInput](path: Path, model: type[Model]) -> Model:
