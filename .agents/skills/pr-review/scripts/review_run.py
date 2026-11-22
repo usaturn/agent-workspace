@@ -837,10 +837,11 @@ def build_rejection(
     state: Mapping[str, Any] | None,
     state_file: str | None,
     recorded: bool,
+    inspect_drafts: bool = True,
 ) -> dict[str, Any]:
     """保全したパスと呼び直しの可否を、元の失敗の診断と合わせて返す。"""
     classification = classify(error)
-    draft, findings = _known_draft_paths(state, state_file)
+    draft, findings = _known_draft_paths(state, state_file) if inspect_drafts else (None, None)
     state = state or {}
     target: dict[str, Any]
     if classification == "draft" and draft is not None and findings is not None:
@@ -893,13 +894,105 @@ def build_rejection(
     }
 
 
+def _complete_failure(
+    error: BaseException, state: dict[str, Any], state_file: str, *, inspect_drafts: bool = True
+) -> dict[str, Any]:
+    return {
+        **result_fields(state),
+        "status": "failed",
+        "reason": str(error),
+        "state_file": state_file,
+        "retained_paths": retained_paths(state),
+        **failure_fields(error),
+        "rejection": build_rejection(
+            error,
+            operation="complete",
+            state=state,
+            state_file=state_file,
+            recorded=True,
+            inspect_drafts=inspect_drafts,
+        ),
+    }
+
+
+def _complete_cleanup(state: dict[str, Any], state_file: str) -> dict[str, Any]:
+    started = time.monotonic()
+    try:
+        details = workspace.cleanup(argparse.Namespace(state=state_file))
+    except FAILURES as error:
+        return {
+            "cleanup": "failed",
+            "cleanup_details": {"error": str(error)},
+            "retained_paths": retained_paths(state),
+            "state_file": state_file,
+            "cleanup_seconds": time.monotonic() - started,
+        }
+    return {"cleanup": "success", "cleanup_details": details, "cleanup_seconds": time.monotonic() - started}
+
+
+def _terminal_complete_result(parent: Path, state: dict[str, Any], path: Path) -> dict[str, Any] | None:
+    """終端の記録では再保存せず、成功なら記録と同じ成果だけを返す。"""
+    with workspace.review_save_lock(parent):
+        try:
+            current = record.read(path)
+        except FAILURES:
+            return None  # 読めない実行記録を持つ旧セッションでも従来の保存検査を行う。
+        if current["status"] == "failed" and current["failed_at"] not in record.REFUSED_BEFORE_SAVING:
+            raise workspace.WorkspaceError(f"review run already ended at {current['failed_at']}: {path}")
+        if current["status"] != "success":
+            return None
+
+        outputs = current["outputs"]
+        review_dir = path.parent.parent.relative_to(parent)
+        repository = state["pr_repo"]
+        review_path: Path = workspace.safe_destination(
+            parent, str(review_dir / outputs["review_file"]), repository=repository
+        )
+        findings_path: Path = workspace.safe_findings_destination(
+            parent, str(review_dir / outputs["findings_file"]), repository=repository
+        )
+        review = workspace.destination_fingerprint(review_path)
+        if review["kind"] != "file" or review["sha256"] != outputs["review_sha256"]:
+            raise workspace.WorkspaceError(f"saved review does not match the run record: {review_path}")
+        if not _is_regular(findings_path):
+            raise workspace.WorkspaceError(f"saved findings must be a regular file: {findings_path}")
+        candidates = findings_path.read_bytes()
+        if hashlib.sha256(candidates).hexdigest() != outputs["findings_sha256"]:
+            raise workspace.WorkspaceError(f"saved findings do not match the run record: {findings_path}")
+        document = json.loads(candidates)
+        return {
+            **result_fields(state),
+            "status": "success",
+            "review_file": str(review_path),
+            "findings_file": str(findings_path),
+            "active_findings": outputs["active_findings"],
+            "reviewer": document["reviewer"],
+            "timing": document["timing"],
+            "save_seconds": current["timing"]["save_seconds"],
+            "total_seconds": current["timing"]["total_seconds"],
+            **record_fields(path, None),
+        }
+
+
 def complete(args: argparse.Namespace) -> dict[str, Any]:
     parent, state = workspace.load_state(args.state)
+    record_path, located = locate_record(parent, state)
+    if record_path is not None:
+        try:
+            terminal = _terminal_complete_result(parent, state, record_path)
+        except FAILURES as error:
+            return {
+                **_complete_failure(error, state, args.state, inspect_drafts=False),
+                **record_fields(record_path, located),
+            }
+        if terminal is not None:
+            # cleanup は同じロックを取るので、成果の照合を終えてから呼ぶ。
+            return {**terminal, **_complete_cleanup(state, args.state)}
+
     context_value = state.get("run_context")
     if not isinstance(context_value, dict) or "immutable" not in context_value:
         raise workspace.WorkspaceError("state is missing the prepared request context")
     context = cast(dict[str, Any], context_value)
-    record_path, located = locate_record(parent, state)
     complete_started = time.monotonic()
     prepared = context.get("prepared_monotonic")
     review_seconds = complete_started - prepared if isinstance(prepared, (int, float)) else None
@@ -951,17 +1044,9 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             parent, record_path, record.mark_failed(stage, str(error), finished_at=utc_now(), seconds=seconds)
         )
         return {
-            **result_fields(state),
-            "status": "failed",
-            "reason": str(error),
-            "state_file": args.state,
-            "retained_paths": retained_paths(state),
-            **failure_fields(error),
+            **_complete_failure(error, state, args.state),
             **record_fields(record_path, record_error or located),
             **history_fields,
-            "rejection": build_rejection(
-                error, operation="complete", state=state, state_file=args.state, recorded=True
-            ),
         }
     save_seconds = time.monotonic() - save_started
     # 保存は済んでいる。記録の参照を作れなくても、レビューの結果と後片付けは変えない
@@ -974,30 +1059,17 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
         )
     except FAILURES as error:
         located = located or f"run record not updated: {error}"
-    cleanup_started = time.monotonic()
     result = {
         **result_fields(state),
         "status": "success",
         "review_file": saved["destination"],
         "findings_file": saved["findings_destination"],
         "active_findings": len(document["findings"]),
-        "cleanup": "success",
         "reviewer": context["reviewer"],
         "timing": timing,
         "save_seconds": save_seconds,
+        **_complete_cleanup(state, args.state),
     }
-    try:
-        result["cleanup_details"] = workspace.cleanup(argparse.Namespace(state=args.state))
-    except (OSError, ValueError, RuntimeError) as error:
-        result.update(
-            status="failed",
-            cleanup="failed",
-            reason=str(error),
-            state_file=args.state,
-            retained_paths=retained_paths(state),
-            rejection=build_rejection(error, operation="complete", state=state, state_file=args.state, recorded=True),
-        )
-    result["cleanup_seconds"] = time.monotonic() - cleanup_started
     result["total_seconds"] = time.monotonic() - context["started_monotonic"]
     seconds = {
         "review_seconds": review_seconds,
@@ -1008,12 +1080,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
     if outputs is None:
         result.update(record_fields(record_path, located))
         return result
-    finished_at = utc_now()
-    change = (
-        record.mark_success(outputs, finished_at=finished_at, seconds=seconds)
-        if result["status"] == "success"
-        else record.mark_failed("cleanup", result["reason"], finished_at=finished_at, seconds=seconds, outputs=outputs)
-    )
+    change = record.mark_success(outputs, finished_at=utc_now(), seconds=seconds)
     result.update(record_fields(record_path, record_update(parent, record_path, change) or located))
     return result
 

@@ -652,7 +652,7 @@ def test_new_session_rejects_the_reserved_separator_in_the_model_name(prepared: 
     assert not (prepared["parent"] / "reviews").exists()
 
 
-def test_complete_reports_saved_but_uncleaned_result_as_failure(
+def test_complete_keeps_the_saved_review_successful_when_cleanup_fails(
     prepared: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -664,12 +664,13 @@ def test_complete_reports_saved_but_uncleaned_result_as_failure(
 
     monkeypatch.setattr(review_run.workspace, "cleanup", cleanup_failure)
     completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert completed["status"] == "failed"
+    assert completed["status"] == "success"
     assert completed["cleanup"] == "failed"
     assert completed["retained_paths"]["worktree"] == result["worktree"]
     assert Path(completed["review_file"]).is_file()
     assert Path(completed["findings_file"]).is_file()
     assert Path(result["state_file"]).exists()
+    assert only_record(prepared["parent"])["status"] == "success"
 
 
 # --- 実行記録（Issue #601） ---------------------------------------------------------------------------------------
