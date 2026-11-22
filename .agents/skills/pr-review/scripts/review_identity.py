@@ -406,6 +406,7 @@ class _RunEvidence:
     path: Path | None = None
     sha256: str | None = None
     paths: dict[str, Path] = field(default_factory=dict[str, Path])
+    verified_outputs: dict[Path, str] = field(default_factory=dict[Path, str])
     preserved: set[Path] = field(default_factory=set[Path])
     active_findings: int | None = None
     problems: list[PayloadProblem] = field(default_factory=list[PayloadProblem])
@@ -461,8 +462,11 @@ def _run_evidence(
             problem(f"実行記録の outputs.{key} が所定の場所にある通常のファイルを指していない")
             continue
         try:
-            if _sha256(artifact) != outputs[key.replace("_file", "_sha256")]:
+            digest = _sha256(artifact)
+            if digest != outputs[key.replace("_file", "_sha256")]:
                 problem(f"実行記録の {key} の SHA-256 が保存済みの成果と一致しない")
+            else:
+                evidence.verified_outputs[artifact] = digest
         except OSError as error:
             problem(f"実行記録が指す {key} を読めない: {error}")
     try:
@@ -470,6 +474,32 @@ def _run_evidence(
     except OSError as error:
         problem(f"実行記録を読めない: {error}")
     return evidence
+
+
+def attempt_run_evidence(
+    request_path: Path,
+    *,
+    request_sha256: str,
+    binding: Mapping[str, str],
+    review_dir: Path,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+) -> dict[Path, str]:
+    """payload の指すパスを使わず、元の試行の実行記録で照合した成果の対と SHA-256 を返す。"""
+    try:
+        contents = request_path.read_bytes()
+        if hashlib.sha256(contents).hexdigest() != request_sha256:
+            return {}
+        request = Request.model_validate_json(contents)
+        if any(binding.get(key) != getattr(request, key) for key in BINDING_KEYS):
+            return {}
+        target = _Target(review_dir.resolve(), repository, pr_number, pr_head, reviewed_head, request.agent_id)
+        evidence = _run_evidence(target, {}, request, request_sha256)
+    except OSError, ValueError, RuntimeError:
+        return {}
+    return evidence.verified_outputs if not evidence.problems else {}
 
 
 def _tool_blob_sha256(worktree: Path, commit: str, path: str) -> str | None:
@@ -729,8 +759,9 @@ def supplement_payload(
                 PayloadProblem(
                     "payload",
                     "status",
-                    f"pr-review の結果が success ではない（{values.get('status')}: {values.get('reason')}、"
-                    f"cleanup: {values.get('cleanup')}）",
+                    "pr-review の結果が failed を報告した"
+                    if values.get("status") == "failed"
+                    else "payload の status が無いか、complete・fail が返す値と違う",
                 )
             )
         if request is None:
