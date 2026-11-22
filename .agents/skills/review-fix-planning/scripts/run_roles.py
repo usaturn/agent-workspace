@@ -5,20 +5,26 @@ fix-checkの成果は既存review-verify dispatcherのacceptで別途検査し�
 """
 
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import secrets
+import shlex
+import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, NotRequired, TypedDict, cast
+from typing import IO, Any, Literal, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
@@ -31,6 +37,7 @@ from tools.agent_runner import (  # noqa: E402
     ConfigError,
     RunnerError,
     Workflow,
+    liveness,
     load_config,
     run_workflow,
 )
@@ -69,6 +76,7 @@ review_target = load_module("planning_review_target", ROOT / ".agents/scripts/re
 review_entry = load_module("planning_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
 review_identity = load_module("planning_review_identity", ROOT / ".agents/skills/pr-review/scripts/review_identity.py")
 
+LOCK_SCHEMA = "review-fix-planning/review-lock/v1"
 RESERVATION_SCHEMA = "review-fix-planning/self-review-reservation/v1"
 RECOVERY_SCHEMA = "review-fix-planning/self-review-recovery/v1"
 
@@ -145,6 +153,7 @@ class Progress:
     stage: Stage = "config"
     reservation: Literal["untouched", "consumed", "recovery_recorded", "unknown"] = "untouched"
     launched: bool = False
+    stale_lock: Path | None = None
 
 
 def _schema_refusal(error: ValidationError, stage: Literal["request", "fix_context"]) -> RoleRefusal:
@@ -326,19 +335,39 @@ def read_json(path: Path) -> Any:
 def _require_planning_path(path: Path) -> None:
     if not path.is_absolute() or path.is_symlink():
         raise RoleInputError("planning_file must be absolute and not a symlink")
-    if not path.is_file():
+    try:
+        regular = stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        regular = False
+    if not regular:
         raise RoleInputError(
             "planning_file must be an existing file; create the provisional v2 planning before launching"
         )
 
 
-def _planning_document(path: Path) -> dict[str, Any]:
+def _planning_document(path: Path, content: bytes, data: RoleInput) -> dict[str, Any]:
+    errors: list[RefusalError] = []
+    raw = None
     try:
-        planning = findings.validate_document(read_json(path))
-    except findings.FindingsError:
+        raw = _json_object(json.loads(content))
+        planning = findings.validate_document(raw)
+    except findings.FindingsError, ValueError:
         planning = None
     if planning is None or planning.get("schema") != "review-findings/v2" or planning.get("kind") != "planning":
-        raise RoleInputError("planning_file must be a complete v2 planning document")
+        errors.append(_review_error("planning.document", path, "planning", "Expected a complete v2 planning document"))
+    if raw is not None:
+        for key, expected in (("pr", data.pr.model_dump()), ("reviewed_head", data.source_head)):
+            if raw.get(key) != expected:
+                errors.append(
+                    _review_error(f"planning.{key}", path, "planning", f"Planning {key} differs from the request")
+                )
+    if path.name != f"{data.source_head[:12]}.planning.json":
+        errors.append(_review_error("planning.name", path, "planning", "Expected the planning name for source_head"))
+    if path.parent.name != "verified":
+        errors.append(_review_error("planning.parent", path, "planning", "Expected the verified directory"))
+    if errors:
+        raise RoleRefusal("planning", errors)
+    assert planning is not None
     return planning
 
 
@@ -376,7 +405,7 @@ def _link_evidence(
     record: Mapping[str, Any],
     *,
     prefix: str,
-    exists_reason: str,
+    exists_error: RoleRefusal,
     on_link: Callable[[], None] | None = None,
 ) -> None:
     """JSON を一時ファイルに書いてから os.link で置く。置き先が既にあれば失敗する（途中状態を残さない）。"""
@@ -389,61 +418,350 @@ def _link_evidence(
             stream.write(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, path)
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            raise exists_error from None
         if on_link is not None:
             on_link()
-    except FileExistsError:
-        raise RoleInputError(exists_reason) from None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
 
-def reserve_review(
+def _sidecar(planning: Path, suffix: str) -> Path:
+    return planning.with_name(f"{planning.name}.{suffix}")
+
+
+def _review_error(check: str, path: Path, cause: Cause, message: str) -> RefusalError:
+    return {"check": check, "location": str(path), "message": message, "cause": cause}
+
+
+_WAIT_FOR_HELPER = {
+    "operation": "先行の helper が終わるのを待つ",
+    "when": "実行中の helper が終わったとき",
+    "effect": "同じコマンドを 1 回だけ実行し直す。helper が予約・lock を照合し直す。",
+}
+_CONFIRM_OWNER = {
+    "operation": "保存した自分の記録から前の ROUND_DIR を照合する",
+    "when": "自分が作ったと示せる ROUND_DIR が記録の owner_id と一致するときだけ",
+    "effect": "その ROUND_DIR を --owner に付けて再実行する。拒否の出力や証跡の owner_id をそのまま使わない。",
+}
+
+
+@contextmanager
+def _guard(planning: Path) -> Generator[None]:
+    guard = _sidecar(planning, "review-guard")
+    fd = os.open(guard, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("planning guard is not a regular file")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RoleRefusal(
+                "reservation",
+                [_review_error("reservation.guard", guard, "lock_active", "The planning guard is held")],
+                operations=[_WAIT_FOR_HELPER],
+            ) from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _helper_stopped(process: object) -> Literal["stopped", "running", "unknown"]:
+    try:
+        recorded = liveness.ProcessStamp.model_validate(process)
+        current = liveness.current_stamp()
+        if current.boot_id != recorded.boot_id:
+            return "stopped"
+        if current.pid_namespace != recorded.pid_namespace:
+            return "unknown"
+        if current == recorded:
+            return "running"
+        # Use the runner's stat parser so PID reuse and zombies are treated consistently.
+        starttime = liveness._live_starttime(Path(f"/proc/{recorded.pid}"))  # pyright: ignore[reportPrivateUsage]
+        if starttime == recorded.starttime:
+            return "running"
+    except ValidationError, OSError:
+        return "unknown"
+    return "stopped"
+
+
+def _request_identity(data: RoleInput) -> dict[str, Any]:
+    return {"pr": data.pr.model_dump(), "source_head": data.source_head, "revision": data.revision}
+
+
+def _matches_request(record: Mapping[str, Any], data: RoleInput) -> bool:
+    return all(record.get(key) == value for key, value in _request_identity(data).items())
+
+
+def _valid_owner(owner: object) -> bool:
+    return isinstance(owner, str) and 0 < len(owner) <= 512 and owner.splitlines() == [owner]
+
+
+def _record_owner(record: Mapping[str, Any]) -> str | None:
+    owner = record.get("owner_id")
+    return owner if isinstance(owner, str) and _valid_owner(owner) else None
+
+
+def _owner_record(owner: str | None) -> dict[str, Any]:
+    return {"owner_id": owner, "process": liveness.current_stamp().model_dump()}
+
+
+@contextmanager
+def _open_record(path: Path) -> Generator[tuple[IO[bytes], os.stat_result]]:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        identity = os.fstat(stream.fileno())
+        if not stat.S_ISREG(identity.st_mode):
+            raise OSError("expected a regular record file")
+        yield stream, identity
+
+
+def _read_evidence(path: Path) -> dict[str, Any] | None:
+    try:
+        with _open_record(path) as (stream, _):
+            evidence = _json_object(json.load(stream))
+    except OSError, ValueError:
+        return None
+    return evidence if evidence is not None and evidence.get("schema") == RESERVATION_SCHEMA else None
+
+
+def _evidence_output(record: Mapping[str, Any]) -> str | None:
+    output = record.get("output_dir")
+    if not isinstance(output, str) or "\x00" in output or not Path(output).is_absolute():
+        return None
+    return output
+
+
+def _retry_recovery(output: str) -> dict[str, str]:
+    return {
+        "operation": f"--recover-from {shlex.quote(output)} を指定する",
+        "when": "証跡の出力先を参照し、新しい出力先と独立した staging を用意できるとき",
+        "effect": "1 回だけ実行し直す。未実施かは helper が判定する。",
+    }
+
+
+def _refuse_existing_reservation(
+    path: Path, data: RoleInput, assignment_record: Mapping[str, Any], owner: str | None, reserved: bool
+) -> None:
+    reservation = _sidecar(path, "reservation")
+    recovery = _sidecar(path, "recovery")
+    if not os.path.lexists(reservation):
+        if reserved:
+            raise RoleRefusal(
+                "reservation",
+                [
+                    _review_error(
+                        "reservation.evidence", reservation, "reservation_unrecorded", "Reservation has no evidence"
+                    )
+                ],
+            )
+        if os.path.lexists(recovery):
+            raise RoleRefusal(
+                "reservation",
+                [
+                    _review_error(
+                        "reservation.recovery", recovery, "recovery_limit", "A recovery record already exists"
+                    )
+                ],
+            )
+        return
+    evidence = _read_evidence(reservation)
+    recorded_owner = _record_owner(evidence) if evidence is not None else None
+    if (
+        evidence is None
+        or recorded_owner is None
+        or (owner is not None and owner != recorded_owner)
+        or not _matches_request(evidence, data)
+        or evidence.get("assignments") != assignment_record
+    ):
+        raise RoleRefusal(
+            "reservation",
+            [
+                _review_error(
+                    "reservation.evidence",
+                    reservation,
+                    "reservation_other",
+                    "Reservation ownership or request does not match",
+                )
+            ],
+        )
+    if owner is None:
+        error = _review_error(
+            "reservation.owner", reservation, "reservation_own", "Reservation ownership is not confirmed"
+        )
+        error["actual"] = recorded_owner
+        raise RoleRefusal("reservation", [error], operations=[_CONFIRM_OWNER])
+    if os.path.lexists(recovery):
+        raise RoleRefusal(
+            "reservation",
+            [_review_error("reservation.recovery", recovery, "recovery_limit", "A recovery record already exists")],
+        )
+    stopped = _helper_stopped(evidence.get("process"))
+    output = _evidence_output(evidence)
+    operations = [_WAIT_FOR_HELPER] if stopped == "running" else []
+    if reserved and stopped == "stopped" and output is not None:
+        operations = [_retry_recovery(output)]
+    error = _review_error(
+        "reservation.evidence", reservation, "reservation_own", "An owned reservation already exists"
+    )
+    error["actual"] = stopped
+    raise RoleRefusal("reservation", [error], operations=operations)
+
+
+def _unknown_lock(lock: Path) -> RoleRefusal:
+    return RoleRefusal(
+        "reservation",
+        [_review_error("reservation.lock", lock, "lock_unknown", "The review lock or its helper cannot be verified")],
+    )
+
+
+@contextmanager
+def _stopped_owned_lock(lock: Path, data: RoleInput, owner: str | None) -> Generator[os.stat_result]:
+    # Keep the fd open until the caller has finished checking or moving this inode.
+    with _open_lock(lock) as (record, identity):
+        stopped = _helper_stopped(record.get("process"))
+        if stopped == "unknown":
+            raise _unknown_lock(lock)
+        if stopped == "running":
+            raise RoleRefusal(
+                "reservation",
+                [_review_error("reservation.lock", lock, "lock_active", "The review lock's helper is still running")],
+                operations=[_WAIT_FOR_HELPER],
+            )
+        recorded_owner = _record_owner(record)
+        if (
+            recorded_owner is None
+            or (owner is not None and owner != recorded_owner)
+            or not _matches_request(record, data)
+        ):
+            raise RoleRefusal(
+                "reservation",
+                [
+                    _review_error(
+                        "reservation.lock",
+                        lock,
+                        "lock_stale_other",
+                        "The review lock's ownership or request does not match",
+                    )
+                ],
+            )
+        if owner is None:
+            error = _review_error(
+                "reservation.owner", lock, "lock_stale_own", "Review lock ownership is not confirmed"
+            )
+            error["actual"] = recorded_owner
+            raise RoleRefusal("reservation", [error], operations=[_CONFIRM_OWNER])
+        yield identity
+
+
+@contextmanager
+def _open_lock(lock: Path) -> Generator[tuple[dict[str, Any], os.stat_result]]:
+    # Translate only errors from opening and reading the record, not errors thrown by the caller.
+    with ExitStack() as stack:
+        try:
+            stream, identity = stack.enter_context(_open_record(lock))
+            record = _json_object(json.load(stream))
+        except OSError, ValueError:
+            raise _unknown_lock(lock) from None
+        if record is None or record.get("schema") != LOCK_SCHEMA:
+            raise _unknown_lock(lock)
+        yield record, identity
+
+
+def _same_inode(path: Path, identity: os.stat_result) -> bool:
+    try:
+        current = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino)
+
+
+def _retire_lock(lock: Path, identity: os.stat_result) -> Path:
+    while True:
+        stale = lock.with_name(f"{lock.name}.stale-{int(time.time())}-{secrets.token_hex(4)}")
+        if not os.path.lexists(stale):
+            break
+    if not _same_inode(lock, identity):
+        raise _unknown_lock(lock)
+    os.rename(lock, stale)
+    return stale
+
+
+@contextmanager
+def _review_lock(
     path: Path,
     data: RoleInput,
     output_dir: Path,
     *,
-    assignments: Mapping[str, Assignment],
-    progress: Progress | None = None,
-) -> None:
-    """失敗も一度として残す。slotを戻す・別HEADで上限をリセットする操作はない。
+    assignment_record: Mapping[str, Any],
+    reserved: bool,
+    owner: str | None,
+    release_stale_lock: bool,
+    progress: Progress,
+) -> Generator[dict[str, Any]]:
+    lock = _sidecar(path, "review-lock")
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            with _stopped_owned_lock(lock, data, owner) as identity:
+                _refuse_existing_reservation(path, data, assignment_record, owner, reserved)
+                if not release_stale_lock:
+                    raise RoleRefusal(
+                        "reservation",
+                        [
+                            _review_error(
+                                "reservation.lock",
+                                lock,
+                                "lock_stale_own",
+                                "The owned review lock's helper has stopped",
+                            )
+                        ],
+                        operations=[
+                            {
+                                "operation": "--release-stale-lock を付ける",
+                                "when": "同じ依頼と所有 ID で未予約のとき",
+                                "effect": "helper が照合し直し、lock を削除せず退避してから予約する。",
+                            }
+                        ],
+                    ) from None
+                progress.stale_lock = _retire_lock(lock, identity)
+        else:
+            break
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        identity = os.fstat(stream.fileno())
+        try:
+            owner_record = _owner_record(owner)
+            json.dump(
+                {
+                    "schema": LOCK_SCHEMA,
+                    **owner_record,
+                    **_request_identity(data),
+                    "output_dir": str(output_dir.absolute()),
+                    "created_at": datetime.now(UTC).isoformat(),
+                },
+                stream,
+                ensure_ascii=False,
+            )
+            stream.flush()
+            os.fsync(stream.fileno())
+            yield owner_record
+        finally:
+            if _same_inode(lock, identity):
+                lock.unlink()
 
-    同じロックの中で、planning の書き換えが成功した後に予約の証跡を置く。間で落ちたときは
-    「予約あり・証跡なし」になり、--recover-from は証跡の検査で止まる（証跡を先に置くと、
-    予約が無いのに予約も復旧もできない状態が残る）。
-    """
-    if progress is None:
-        progress = Progress()
-    progress.stage = "planning"
-    _require_planning_path(path)
-    progress.stage = "reservation"
-    reservation = path.with_name(path.name + ".reservation")
-    lock = path.with_suffix(path.suffix + ".review-lock")
-    try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        raise RoleInputError("planning review is locked") from None
-    identity = os.fstat(fd)
+
+def _consume_reservation(path: Path, planning: dict[str, Any], progress: Progress) -> bytes:
+    planning["activities"].append(
+        {"stage": "pre_push_review", "actor": planning["planner"], "seconds": None, "waiting_seconds": None}
+    )
+    findings.validate_document(planning)
+    written = (json.dumps(planning, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     temporary: Path | None = None
     try:
-        if os.path.lexists(reservation):
-            raise RoleInputError("self-review reservation evidence already exists; a reservation is never released")
-        progress.stage = "planning"
-        before = path.read_bytes()
-        planning = _planning_document(path)
-        if planning["pr"] != data.pr.model_dump() or planning["reviewed_head"] != data.source_head:
-            raise RoleInputError("planning PR/source_head mismatch")
-        progress.stage = "reservation"
-        if any(activity["stage"] == "pre_push_review" for activity in planning["activities"]):
-            raise RoleInputError(
-                "self-review already reserved; only run_roles.py reserves it and a reservation is never released"
-            )
-        planning["activities"].append(
-            {"stage": "pre_push_review", "actor": planning["planner"], "seconds": None, "waiting_seconds": None}
-        )
-        findings.validate_document(planning)
-        written = (json.dumps(planning, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         with tempfile.NamedTemporaryFile(
             mode="wb", dir=path.parent, prefix=".review-reserve-", delete=False
         ) as stream:
@@ -454,32 +772,72 @@ def reserve_review(
         os.replace(temporary, path)
         progress.reservation = "consumed"
         temporary = None
-        _link_evidence(
-            reservation,
-            {
-                "schema": RESERVATION_SCHEMA,
-                "pr": data.pr.model_dump(),
-                "source_head": data.source_head,
-                "revision": data.revision,
-                "output_dir": str(output_dir.absolute()),
-                "planning_sha256_before": hashlib.sha256(before).hexdigest(),
-                "planning_sha256_after": hashlib.sha256(written).hexdigest(),
-                "assignments": _assignment_record(assignments),
-                "reserved_at": datetime.now(UTC).isoformat(),
-            },
-            prefix=".review-reservation-",
-            exists_reason="self-review reservation evidence already exists; a reservation is never released",
-        )
     finally:
-        os.close(fd)
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-        try:
-            current = lock.lstat()
-        except FileNotFoundError:
-            current = None
-        if current is not None and (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
-            lock.unlink()
+    return written
+
+
+def reserve_review(
+    path: Path,
+    data: RoleInput,
+    output_dir: Path,
+    *,
+    assignments: Mapping[str, Assignment],
+    owner: str | None = None,
+    release_stale_lock: bool = False,
+    progress: Progress | None = None,
+) -> None:
+    """planning を置き換えてから証跡を置く。途中で失敗したら「予約あり・証跡なし」で止まる。"""
+    if progress is None:
+        progress = Progress()
+    progress.stage = "planning"
+    _require_planning_path(path)
+    with _guard(path):
+        _require_planning_path(path)
+        before = path.read_bytes()
+        planning = _planning_document(path, before, data)
+        progress.stage = "reservation"
+        assignment_record = _assignment_record(assignments)
+        reserved = any(activity["stage"] == "pre_push_review" for activity in planning["activities"])
+        reservation = _sidecar(path, "reservation")
+        with _review_lock(
+            path,
+            data,
+            output_dir,
+            assignment_record=assignment_record,
+            reserved=reserved,
+            owner=owner,
+            release_stale_lock=release_stale_lock,
+            progress=progress,
+        ) as owner_record:
+            _refuse_existing_reservation(path, data, assignment_record, owner, reserved)
+            written = _consume_reservation(path, planning, progress)
+            _link_evidence(
+                reservation,
+                {
+                    "schema": RESERVATION_SCHEMA,
+                    **owner_record,
+                    **_request_identity(data),
+                    "output_dir": str(output_dir.absolute()),
+                    "planning_sha256_before": hashlib.sha256(before).hexdigest(),
+                    "planning_sha256_after": hashlib.sha256(written).hexdigest(),
+                    "assignments": assignment_record,
+                    "reserved_at": datetime.now(UTC).isoformat(),
+                },
+                prefix=".review-reservation-",
+                exists_error=RoleRefusal(
+                    "reservation",
+                    [
+                        _review_error(
+                            "reservation.evidence",
+                            reservation,
+                            "reservation_other",
+                            "Reservation evidence already exists",
+                        )
+                    ],
+                ),
+            )
 
 
 def _has_blocking_audit(raw: object) -> bool:
@@ -492,6 +850,147 @@ def _has_blocking_audit(raw: object) -> bool:
         return True
 
 
+def _recovery_refusal(
+    check: str, path: Path, cause: Cause, message: str, *, operations: Sequence[dict[str, str]] = ()
+) -> RoleRefusal:
+    return RoleRefusal("recovery", [_review_error(f"recovery.{check}", path, cause, message)], operations=operations)
+
+
+def _recovery_evidence(
+    path: Path,
+    recovery: Path,
+    data: RoleInput,
+    assignments: Mapping[str, Assignment],
+    owner: str | None,
+    recover_from: Path,
+    planning_bytes: bytes,
+) -> dict[str, Any]:
+    evidence = _read_evidence(path)
+    if evidence is None:
+        raise _recovery_refusal(
+            "evidence", path, "recovery_unavailable", "Reservation evidence is absent or unreadable"
+        )
+    recorded_owner = _record_owner(evidence)
+    if recorded_owner is None or (owner is not None and owner != recorded_owner):
+        raise _recovery_refusal("owner", path, "reservation_other", "Reservation ownership does not match")
+    if owner is None:
+        error = _review_error("recovery.owner", path, "recovery_input", "Reservation ownership is not confirmed")
+        error["actual"] = recorded_owner
+        raise RoleRefusal("recovery", [error], operations=[_CONFIRM_OWNER])
+    if os.path.lexists(recovery):
+        raise _recovery_refusal("record", recovery, "recovery_limit", "A recovery record already exists")
+    stopped = _helper_stopped(evidence.get("process"))
+    if stopped != "stopped":
+        raise _recovery_refusal(
+            "process",
+            path,
+            "recovery_unavailable",
+            "The reservation helper's stop is not confirmed",
+            operations=[_WAIT_FOR_HELPER] if stopped == "running" else [],
+        )
+    if not _matches_request(evidence, data) or evidence.get("assignments") != _assignment_record(assignments):
+        raise _recovery_refusal(
+            "request",
+            path,
+            "recovery_input",
+            "The reservation request or assignments differ",
+            operations=[
+                {
+                    "operation": "依頼と --assign を証跡の値に戻す",
+                    "when": "予約時の値を確認でき、予約後に意図して変更した値ではないときだけ",
+                    "effect": "予約時の値で同じコマンドを実行し直す。意図して変えた値なら戻さない。",
+                }
+            ],
+        )
+    if hashlib.sha256(planning_bytes).hexdigest() != evidence.get("planning_sha256_after"):
+        raise _recovery_refusal("planning", path, "recovery_unavailable", "Planning changed after the reservation")
+    previous_output = _evidence_output(evidence)
+    if previous_output is None:
+        raise _recovery_refusal("output_dir", path, "recovery_unavailable", "The recorded output directory is invalid")
+    if previous_output != str(recover_from.absolute()):
+        raise _recovery_refusal(
+            "output_dir",
+            path,
+            "recovery_input",
+            "The previous output directory differs from the reservation",
+            operations=[_retry_recovery(previous_output)],
+        )
+    return evidence
+
+
+def _previous_attempt_entries(previous: Path) -> list[Path]:
+    try:
+        entries = list(previous.iterdir())
+    except FileNotFoundError:
+        if not os.path.lexists(previous):
+            return []
+        raise
+    # Path.glob() suppresses scan errors; recovery must not treat unreadable entries as an empty run.
+    attempts: list[Path] = []
+    for entry in entries:
+        if stat.S_ISDIR(entry.stat().st_mode):
+            attempts.extend(child for child in entry.iterdir() if child.name.startswith("attempt-"))
+    return sorted(attempts)
+
+
+def _preparation_failures_only(batch: dict[str, Any] | None) -> bool:
+    results = batch.get("results") if batch is not None else None
+    if not isinstance(results, list) or not _all_attempts_stopped(results):
+        return False
+    attempts = [attempt for result in cast(list[dict[str, Any]], results) for attempt in result["attempts"]]
+    return bool(attempts) and all(
+        attempt.get("state") == "launch_failed" and attempt.get("preparation_diagnostic") is not None
+        for attempt in attempts
+    )
+
+
+def _previous_run(previous: Path, attempts: Sequence[Path], data: RoleInput) -> tuple[bytes | None, list[str] | None]:
+    roles_path = previous / "roles.json"
+    roles_bytes = None
+    roles = None
+    has_roles = os.path.lexists(roles_path)
+    if has_roles:
+        try:
+            with _open_record(roles_path) as (stream, _):
+                roles_bytes = stream.read()
+            roles = _json_object(json.loads(roles_bytes))
+        except OSError, ValueError:
+            pass  # Diagnose below; an unreadable record never overrides the attempt limit.
+    batch = _json_object(roles.get("batch")) if roles is not None else None
+    if attempts:
+        error = _review_error("recovery.attempts", previous, "recovery_limit", "The previous run has attempt entries")
+        if _preparation_failures_only(batch):
+            error["actual"] = "preparation_failed_only"
+        raise RoleRefusal("recovery", [error], preserved=[{"kind": "attempt", "path": str(path)} for path in attempts])
+    if roles is None:
+        if has_roles:
+            raise _recovery_refusal(
+                "roles", roles_path, "recovery_unavailable", "The previous roles.json cannot be read"
+            )
+        return None, None
+    request = _json_object(roles.get("request"))
+    if (
+        request is None
+        or batch is None
+        or not _matches_request(request, data)
+        or roles.get("review_changes") != []
+        or batch.get("outside_changes") != []
+        or _has_blocking_audit(batch.get("checkout_audit"))
+    ):
+        raise _recovery_refusal(
+            "roles",
+            roles_path,
+            "recovery_unavailable",
+            "The previous roles.json does not describe an unperformed review",
+        )
+    if not _all_attempts_stopped(batch.get("results")):
+        raise _recovery_refusal(
+            "roles", roles_path, "recovery_unavailable", "The previous run has an attempt whose stop is not confirmed"
+        )
+    self_prompts = _json_object(roles.get("self_prompts"))
+    return roles_bytes, list(self_prompts) if self_prompts is not None else None
+
+
 def _recover_review(
     planning_file: Path,
     data: RoleInput,
@@ -499,106 +998,90 @@ def _recover_review(
     recover_from: Path,
     assignments: Mapping[str, Assignment],
     *,
+    owner: str | None = None,
     progress: Progress | None = None,
 ) -> Path:
-    """予約の証跡と前回の出力先から未実施と判定し、予約の代わりに復旧の記録を 1 回だけ残す。
-
-    判定のどれかに当たれば何も書かずに止まる。記録は os.link で置くので、2 回目の復旧は
-    既にある記録で失敗する（上限を守る側に倒れる）。planning は書き換えない。
-    """
+    """所有・停止・未実施を照合してから、planning を変えずに 1 回だけ復旧の記録を置く。"""
     tracked = progress if progress is not None else Progress()
     tracked.stage = "planning"
     _require_planning_path(planning_file)
-    tracked.stage = "recovery"
-    if output_dir.absolute() == recover_from.absolute():
-        raise RoleInputError("--recover-from must name the failed run's output directory, not the new one")
-    tracked.stage = "planning"
-    planning = _planning_document(planning_file)
-    tracked.stage = "recovery"
-    reserved = [activity for activity in planning["activities"] if activity["stage"] == "pre_push_review"]
-    if len(reserved) != 1:
-        raise RoleInputError("recovery requires exactly one pre_push_review reservation in planning_file")
-    reservation_path = planning_file.with_name(planning_file.name + ".reservation")
-    if not reservation_path.is_file():
-        raise RoleInputError("recovery requires the reservation evidence; records without it are not recovered")
-    evidence = _json_object(read_json(reservation_path))
-    if (
-        evidence is None
-        or evidence.get("schema") != RESERVATION_SCHEMA
-        or evidence.get("pr") != data.pr.model_dump()
-        or evidence.get("source_head") != data.source_head
-        or evidence.get("revision") != data.revision
-        or evidence.get("output_dir") != str(recover_from.absolute())
-        or evidence.get("assignments") != _assignment_record(assignments)
-    ):
-        raise RoleInputError("reservation evidence does not match this run; recovery is refused")
-    if hashlib.sha256(planning_file.read_bytes()).hexdigest() != evidence.get("planning_sha256_after"):
-        raise RoleInputError("planning_file changed after the reservation; recovery is refused")
-    recovery_path = planning_file.with_name(planning_file.name + ".recovery")
-    if os.path.lexists(recovery_path):
-        raise RoleInputError("a recovery record already exists; recovery is allowed only once per planning_file")
-    if any(recover_from.glob("*/attempt-*")):
-        raise RoleInputError("the previous run launched a reviewer; recovery is refused")
-    roles_bytes: bytes | None = None
-    previous_roles: dict[str, Any] | None = None
-    roles_path = recover_from / "roles.json"
-    if roles_path.exists():
-        try:
-            roles_bytes = roles_path.read_bytes()
-            document = json.loads(roles_bytes)
-        except OSError, ValueError:
-            raise RoleInputError("the previous roles.json cannot be read; recovery is refused") from None
-        if not isinstance(document, dict):
-            raise RoleInputError("the previous roles.json cannot be read; recovery is refused")
-        previous_roles = cast(dict[str, Any], document)
-        previous_request = _json_object(previous_roles.get("request"))
-        previous_batch = _json_object(previous_roles.get("batch"))
-        if (
-            previous_request is None
-            or previous_batch is None
-            or previous_request.get("pr") != data.pr.model_dump()
-            or previous_request.get("source_head") != data.source_head
-            or previous_request.get("revision") != data.revision
-            or previous_roles.get("review_changes") != []
-            or previous_batch.get("outside_changes") != []
-            or _has_blocking_audit(previous_batch.get("checkout_audit"))
-        ):
-            raise RoleInputError(
-                "the previous roles.json does not describe an unperformed review; recovery is refused"
+    with _guard(planning_file):
+        _require_planning_path(planning_file)
+        content = planning_file.read_bytes()
+        planning = _planning_document(planning_file, content, data)
+        tracked.stage = "recovery"
+        if output_dir.resolve() == recover_from.resolve():
+            raise _recovery_output_conflict(output_dir)
+        reserved = sum(activity["stage"] == "pre_push_review" for activity in planning["activities"])
+        lock = _sidecar(planning_file, "review-lock")
+        if os.path.lexists(lock):
+            # Recovery may use an owned, stopped reservation, but never moves the lock.
+            with _stopped_owned_lock(lock, data, owner) as identity:
+                if not _same_inode(lock, identity):
+                    raise _unknown_lock(lock)
+        if reserved > 1:
+            raise _recovery_refusal(
+                "planning", planning_file, "recovery_unavailable", "Planning has more than one reservation"
             )
-        if not _all_attempts_stopped(previous_batch.get("results")):
-            raise RoleInputError("the previous run has an attempt whose stop is not confirmed; recovery is refused")
-    pending_self: list[str] | None = None
-    if previous_roles is not None:
-        self_prompts = _json_object(previous_roles.get("self_prompts"))
-        if self_prompts is not None:
-            pending_self = list(self_prompts)
+        recovery = _sidecar(planning_file, "recovery")
+        evidence = None
+        if reserved:
+            evidence = _recovery_evidence(
+                _sidecar(planning_file, "reservation"), recovery, data, assignments, owner, recover_from, content
+            )
+        try:
+            attempts = _previous_attempt_entries(recover_from)
+        except OSError:
+            raise _recovery_refusal(
+                "attempts",
+                recover_from,
+                "recovery_unavailable" if reserved else "planning",
+                "The previous output cannot be checked",
+            ) from None
+        if evidence is None:
+            if attempts or os.path.lexists(recover_from / "roles.json"):
+                raise _recovery_refusal(
+                    "planning", planning_file, "planning", "Planning has no reservation but previous output exists"
+                )
+            raise _recovery_refusal(
+                "planning",
+                planning_file,
+                "recovery_input",
+                "Planning has no reservation and there is no previous run record",
+                operations=[
+                    {
+                        "operation": "--recover-from を外す",
+                        "when": "所定の planning に予約が無く、前回の run の記録が無いとき",
+                        "effect": "通常どおり実行する。helper が予約を照合し直す。",
+                    }
+                ],
+            )
+        roles_bytes, pending_self = _previous_run(recover_from, attempts, data)
 
-    def record_linked() -> None:
-        tracked.reservation = "recovery_recorded"
+        def record_linked() -> None:
+            tracked.reservation = "recovery_recorded"
 
-    _link_evidence(
-        recovery_path,
-        {
-            "schema": RECOVERY_SCHEMA,
-            "pr": data.pr.model_dump(),
-            "source_head": data.source_head,
-            "revision": data.revision,
-            "reservation": evidence,
-            "previous": {
-                "output_dir": str(recover_from.absolute()),
-                "roles_sha256": hashlib.sha256(roles_bytes).hexdigest() if roles_bytes is not None else None,
-                "pending_self": pending_self,
+        _link_evidence(
+            recovery,
+            {
+                "schema": RECOVERY_SCHEMA,
+                **_owner_record(owner),
+                **_request_identity(data),
+                "reservation": evidence,
+                "previous": {
+                    "output_dir": str(recover_from.absolute()),
+                    "roles_sha256": hashlib.sha256(roles_bytes).hexdigest() if roles_bytes is not None else None,
+                    "pending_self": pending_self,
+                },
+                "reason": "not_launched",
+                "output_dir": str(output_dir.absolute()),
+                "recorded_at": datetime.now(UTC).isoformat(),
             },
-            "reason": "not_launched",
-            "output_dir": str(output_dir.absolute()),
-            "recorded_at": datetime.now(UTC).isoformat(),
-        },
-        prefix=".review-recovery-",
-        exists_reason="a recovery record already exists; recovery is allowed only once per planning_file",
-        on_link=record_linked,
-    )
-    return recovery_path
+            prefix=".review-recovery-",
+            exists_error=_recovery_refusal("record", recovery, "recovery_limit", "A recovery record already exists"),
+            on_link=record_linked,
+        )
+    return recovery
 
 
 def write_exceptions(config: Config, data: RoleInput) -> tuple[str, ...]:
@@ -1201,8 +1684,23 @@ def _supplemented_output(self_review: Sequence[Mapping[str, Any]]) -> list[dict[
     return output
 
 
+def _recovery_output_conflict(output_dir: Path) -> RoleRefusal:
+    return _recovery_refusal(
+        "output_dir",
+        output_dir,
+        "recovery_input",
+        "Recovery requires a different output directory",
+        operations=[_PRELAUNCH_OPERATIONS["output_dir"]],
+    )
+
+
 def _validate_run_inputs(
-    data: RoleInput, roles: Sequence[str], output_dir: Path, progress: Progress
+    data: RoleInput,
+    roles: Sequence[str],
+    output_dir: Path,
+    progress: Progress,
+    *,
+    recover_from: Path | None = None,
 ) -> dict[str, str]:
     errors: list[RefusalError] = []
     progress.stage = "revision"
@@ -1236,7 +1734,13 @@ def _validate_run_inputs(
     first_stage: Stage | None = "revision" if errors else None
 
     progress.stage = "output_dir"
-    if os.path.lexists(output_dir):
+    operations: list[dict[str, str]] = []
+    if recover_from is not None and output_dir.resolve() == recover_from.resolve():
+        conflict = _recovery_output_conflict(output_dir)
+        first_stage = first_stage or conflict.stage
+        errors.extend(conflict.errors)
+        operations.extend(conflict.operations)
+    elif os.path.lexists(output_dir):
         first_stage = first_stage or "output_dir"
         errors.append(
             {
@@ -1265,8 +1769,47 @@ def _validate_run_inputs(
         else:
             role_prompts[role] = data.prompt[role]
     if first_stage is not None:
-        raise RoleRefusal(first_stage, errors)
+        raise RoleRefusal(first_stage, errors, operations=operations)
     return role_prompts
+
+
+def _validate_owner_options(phase: str, owner: str | None, release_stale_lock: bool) -> None:
+    errors: list[RefusalError] = []
+    operations: list[dict[str, str]] = []
+    if owner is not None and not _valid_owner(owner):
+        errors.append(
+            {
+                "check": "owner",
+                "location": "--owner",
+                "cause": "request",
+                "message": "--owner must be a nonempty single line of at most 512 characters",
+            }
+        )
+        operations.append(
+            {
+                "operation": "--owner に自分の記録にある ROUND_DIR を 1 行で指定する",
+                "when": "自分が作ったと確認できる ROUND_DIR があり、512 文字以内のとき",
+                "effect": "訂正した引数で再実行する。",
+            }
+        )
+    if release_stale_lock and phase != "self-review":
+        errors.append(
+            {
+                "check": "release_stale_lock",
+                "location": "--release-stale-lock",
+                "cause": "request",
+                "message": "--release-stale-lock is only valid with --phase self-review",
+            }
+        )
+        operations.append(
+            {
+                "operation": "--release-stale-lock を外す",
+                "when": "--phase implement を実行するとき",
+                "effect": "lock を退避せず、修正の依頼を実行する。",
+            }
+        )
+    if errors:
+        raise RoleRefusal("request", errors, operations=operations)
 
 
 def run(
@@ -1278,11 +1821,14 @@ def run(
     planning_file: Path | None = None,
     fix_input: Mapping[str, Any] | Path | None = None,
     recover_from: Path | None = None,
+    owner: str | None = None,
+    release_stale_lock: bool = False,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
     progress: Progress | None = None,
 ) -> BatchResult:
     if progress is None:
         progress = Progress()
+    _validate_owner_options(phase, owner, release_stale_lock)
     if recover_from is not None and phase != "self-review":
         raise RoleRefusal(
             "recovery",
@@ -1303,7 +1849,13 @@ def run(
     except ValidationError as error:
         raise _schema_refusal(error, "request") from None
     repository = Path(data.repository)
-    role_prompts = _validate_run_inputs(data, tuple(selected.workflows["fix"].assignments), output_dir, progress)
+    role_prompts = _validate_run_inputs(
+        data,
+        tuple(selected.workflows["fix"].assignments),
+        output_dir,
+        progress,
+        recover_from=recover_from,
+    )
     progress.stage = "checkout_audit"
     require_auditable_checkouts(repository)
     # 1 回枠の予約より前に求める。求められなければ枠を消費せずに止まる
@@ -1361,11 +1913,23 @@ def run(
         )
         if recover_from is not None:
             recovery = _recover_review(
-                planning_file, data, output_dir, recover_from, selected.workflows["fix"].assignments, progress=progress
+                planning_file,
+                data,
+                output_dir,
+                recover_from,
+                selected.workflows["fix"].assignments,
+                owner=owner,
+                progress=progress,
             )
         else:
             reserve_review(
-                planning_file, data, output_dir, assignments=selected.workflows["fix"].assignments, progress=progress
+                planning_file,
+                data,
+                output_dir,
+                assignments=selected.workflows["fix"].assignments,
+                owner=owner,
+                release_stale_lock=release_stale_lock,
+                progress=progress,
             )
     prompt = (
         "Perform ONLY the instruction for your actual Request.role from role_prompts. "
@@ -1470,6 +2034,9 @@ def failure_reason(error: Exception) -> str:
 
     loopのstartも、ここで拒否する設定を同じ理由で止める（#675）。
     """
+    if isinstance(error, RoleRefusal) and error.errors[0]["check"] in {"request.schema", "fix_input.schema"}:
+        fields = sorted({item["location"] for item in error.errors})
+        return "invalid request fields: " + ", ".join("\\n".join(field.splitlines()) for field in fields)
     return str(error) if isinstance(error, RoleInputError) else verifier.failure_category(error)
 
 
@@ -1536,8 +2103,8 @@ _PRELAUNCH_OPERATIONS: dict[Cause | Literal["revision", "prompt"], dict[str, str
         "when": "写し違いなら参照先だけを直す。訂正できるのは自分の仮の planning（outcome: stopped、"
         "comment_id: null、pre_push_review なし）で、ガードを取り .reservation・.recovery・lock が無いことを"
         "ガード内で確認できたときだけ。新規作成は所定のパスに何も無いときだけ。",
-        "effect": "訂正する場合は <planning>.review-guard の flock を持ったまま元の内容を"
-        " <planning>.bak-<unix 秒> に保存し、同じパスで pr・reviewed_head を訂正する。"
+        "effect": '訂正する場合は flock -n "$PLANNING_JSON.review-guard" <照合と訂正のコマンド> で、'
+        "照合し直し、元の内容を <planning>.bak-<unix 秒> に保存し、同じパスで pr・reviewed_head を訂正する。"
         "ガードを外してから再実行する。別のファイルに枠を作らず、所有や未予約が不明なら変更しない。",
     },
     "checkout": {
@@ -1558,6 +2125,8 @@ def _prelaunch_operation(error: RefusalError, stage: Stage) -> dict[str, str] | 
     cause = error["cause"]
     if cause == "request":
         check, _, _ = error["check"].partition(".")
+        if check in {"owner", "release_stale_lock"}:
+            return None  # An explicit operation accompanies each invalid CLI option.
         if check == "prompt" or stage == "prompt":
             return _PRELAUNCH_OPERATIONS["prompt"]
         if check == "revision" or stage == "revision":
@@ -1566,7 +2135,13 @@ def _prelaunch_operation(error: RefusalError, stage: Stage) -> dict[str, str] | 
 
 
 def refusal_output(
-    error: Exception, progress: Progress, *, phase: str, output_dir: Path, planning_file: Path | None
+    error: Exception,
+    progress: Progress,
+    *,
+    phase: str,
+    output_dir: Path,
+    planning_file: Path | None,
+    recover_from: Path | None = None,
 ) -> dict[str, Any]:
     stage: Stage = progress.stage
     preserved: list[dict[str, str]] = []
@@ -1586,19 +2161,36 @@ def refusal_output(
             for finding in error.findings
         ]
     else:
+        review_setup = stage in {"planning", "reservation", "recovery"}
         errors = [
             {
                 "check": type(error).__name__,
-                "location": str(planning_file) if stage == "planning" and planning_file is not None else stage,
+                "location": str(planning_file) if review_setup and planning_file is not None else stage,
                 "message": failure_reason(error),
-                "cause": _STAGE_CAUSES[stage],
+                "cause": "environment"
+                if review_setup and not isinstance(error, RoleInputError)
+                else _STAGE_CAUSES[stage],
             }
         ]
-    untouched = progress.reservation == "untouched" and not progress.launched
-    if not progress.launched and (output_dir / "roles.json").is_file():
-        previous = {"kind": "previous_output", "path": str(output_dir)}
-        if previous not in preserved:
-            preserved.append(previous)
+    untouched = progress.reservation == "untouched" and not progress.launched and progress.stale_lock is None
+
+    def preserve(kind: str, path: Path) -> None:
+        item = {"kind": kind, "path": str(path)}
+        if item not in preserved and os.path.lexists(path):
+            preserved.append(item)
+
+    if planning_file is not None and (stage in {"planning", "reservation", "recovery"} or not untouched):
+        preserve("planning", planning_file)
+        for suffix in ("reservation", "recovery", "review-lock"):
+            preserve(suffix, _sidecar(planning_file, suffix))
+    if progress.stale_lock is not None:
+        preserve("stale_lock", progress.stale_lock)
+    if recover_from is not None and stage in {"planning", "reservation", "recovery"}:
+        preserve("previous_output", recover_from)
+    if progress.launched:
+        preserve("output_dir", output_dir)
+    elif (output_dir / "roles.json").is_file():
+        preserve("previous_output", output_dir)
     if untouched:
         for item in errors:
             next_operation = _prelaunch_operation(item, stage)
@@ -1632,6 +2224,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--planning-file", type=Path)
     parser.add_argument("--fix-input", type=Path)
     parser.add_argument("--recover-from", type=Path)
+    parser.add_argument("--owner")
+    parser.add_argument("--release-stale-lock", action="store_true")
     parser.add_argument("--template", type=Path, default=ROOT / ".devcontainer/agent-runner.toml")
     parser.add_argument("--assign", action="append", default=[], metavar="ROLE=AGENT")
     args = parser.parse_args(argv)
@@ -1720,7 +2314,12 @@ def _execute(args: argparse.Namespace) -> int:
 
     def refusal(error: Exception) -> dict[str, Any]:
         return refusal_output(
-            error, progress, phase=args.phase, output_dir=args.output_dir, planning_file=args.planning_file
+            error,
+            progress,
+            phase=args.phase,
+            output_dir=args.output_dir,
+            planning_file=args.planning_file,
+            recover_from=args.recover_from,
         )
 
     try:
@@ -1734,6 +2333,8 @@ def _execute(args: argparse.Namespace) -> int:
             planning_file=args.planning_file,
             fix_input=args.fix_input,
             recover_from=args.recover_from,
+            owner=args.owner,
+            release_stale_lock=args.release_stale_lock,
             progress=progress,
         )
         saved = read_json(batch.artifact_dir / "roles.json")
