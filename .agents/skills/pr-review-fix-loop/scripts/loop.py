@@ -29,7 +29,7 @@ import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, cast
 
@@ -43,7 +43,6 @@ from tools.agent_runner import (  # noqa: E402
     BatchResult,
     Config,
     ConfigError,
-    Request,
     Result,
     RunnerError,
     agent_environment,
@@ -359,8 +358,10 @@ class ReviewerEntry(StrictModel):
     active_findings: int | None = None
     cleanup: str | None = None
     warnings: list[str] = Field(default_factory=list[str])
-    # status が無い payload を helper の実行記録で照合し、success を補ったときの根拠
+    # payload を補って受け付けた欄と、その根拠
     supplemented: dict[str, Any] | None = None
+    problems: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
+    preserved: list[str] = Field(default_factory=list[str])
     retained_paths: list[str] = Field(default_factory=list[str])
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
@@ -384,6 +385,15 @@ class ReusedReview(StrictModel):
     findings_sha256: str
     reviewed_head: str
     active_findings: int
+
+
+class SavedPair(StrictModel):
+    agents: list[str]
+    review_file: str
+    review_sha256: str
+    findings_file: str | None = None
+    findings_sha256: str | None = None
+    reason: str
 
 
 class BatchInfo(StrictModel):
@@ -431,6 +441,8 @@ class ReviewPart(StrictModel):
     after_run: list[dict[str, Any]] | None = None
     reviewers: list[ReviewerEntry] = Field(default_factory=list[ReviewerEntry])
     reused: list[ReusedReview] = Field(default_factory=list[ReusedReview])
+    # cycle_begin 時点の写し。レビュアーが置き換えた後も更新しない。
+    unverified_saved: list[SavedPair] = Field(default_factory=list[SavedPair])
     cleanup: CleanupInfo | None = None
     rerun: RerunPart | None = None
     repair: RepairPart | None = None
@@ -1096,14 +1108,178 @@ def history_matches_head(markdown: str, head: str) -> bool:
     return history_head is not None and len(history_head) >= 12 and head.startswith(history_head)
 
 
-def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reuse: bool = True) -> list[ReusedReview]:
+def _as_json_object(value: object) -> Mapping[str, object]:
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
+def _saved_json_object(path: Path) -> Mapping[str, object]:
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        return _as_json_object(read_json(path))
+    except LoopError, RecursionError:
+        return {}
+
+
+def _accepted_pairs(review_dir: Path, tool_commit: str) -> set[tuple[str, str, str]]:
+    """同じ版に固定した run の直接の受け付けだけを根拠にする。再利用の記録は数えない。"""
+    accepted: set[tuple[str, str, str]] = set()
+    folder = loop_dir(review_dir)
+    if folder.is_symlink():
+        return accepted
+    for path in folder.glob("*/run.json"):
+        if path.parent.is_symlink():
+            continue
+        run = _saved_json_object(path)
+        if run.get("pinned_review_tools") is not True or run.get("tool_commit") != tool_commit:
+            continue
+        for cycle_file in path.parent.glob("cycle-*.json"):
+            review = _as_json_object(_saved_json_object(cycle_file).get("review"))
+            reviewers = review.get("reviewers")
+            if not isinstance(reviewers, list):
+                continue
+            for item in cast(list[object], reviewers):
+                entry = _as_json_object(item)
+                if entry.get("verdict") != "accepted":
+                    continue
+                file = entry.get("findings_file")
+                candidate_hash = entry.get("findings_sha256")
+                review_hash = entry.get("review_sha256")
+                if not isinstance(file, str) or not file:
+                    continue
+                if not isinstance(candidate_hash, str) or not isinstance(review_hash, str):
+                    continue
+                try:
+                    accepted.add((str(Path(file).resolve()), candidate_hash, review_hash))
+                except OSError, ValueError:
+                    continue
+    return accepted
+
+
+def _inspect_agent(document: object) -> str | None:
+    reviewer = _as_json_object(_as_json_object(document).get("reviewer"))
+    provenance = _as_json_object(reviewer.get("provenance"))
+    agent = provenance.get("agent_id")
+    if provenance.get("role") == "inspect" and isinstance(agent, str) and agent:
+        return agent
+    return None
+
+
+def _check_saved_pair(markdown: str, raw: object, pr: PrRef, head: str) -> dict[str, Any]:
+    document = cast(dict[str, Any], findings.validate_document(raw))
+    if document["kind"] != "candidates" or document["reviewed_head"] != head or document["pr"] != pr.key():
+        raise ValueError("候補一覧の種類・PR・HEAD が対象と一致しない")
+    if not history_matches_head(markdown, head):
+        raise ValueError("本文の最後の Review history が現在の HEAD と一致しない")
+    findings.check_pair(markdown, document)
+    return document
+
+
+def inspect_saved_pairs(
+    run_dir: Path, review_dir: Path, pr: PrRef, head: str, *, config: Config, tool_commit: str
+) -> list[SavedPair]:
+    """計画が読みうる本文から、固定した版で照合できない inspect の成果を探す。"""
+    review_dir = review_dir.absolute()
+    accepted = _accepted_pairs(review_dir, tool_commit)
+    recorded_agents: dict[str, set[str]] = {}
+    for path in (review_dir / "runs").glob("*.json"):
+        try:
+            record = review_identity.record.read(path)
+        except OSError, ValueError, RuntimeError:
+            continue
+        if record["pr"] == pr.key() and record["reviewed_head"] == head and record["outputs"] is not None:
+            if (agent := _inspect_agent(record)) is not None:
+                recorded_agents.setdefault(record["outputs"]["review_file"], set()).add(agent)
+
+    unverified: list[SavedPair] = []
+    for review in sorted(review_dir.glob("*.md")):
+        if review.is_symlink() or not review.is_file():
+            continue
+        try:
+            review_bytes = review.read_bytes()
+            markdown = review_bytes.decode("utf-8")
+        except OSError, UnicodeError:
+            continue
+        if not history_matches_head(markdown, head):
+            continue
+        candidates = review_dir / "findings" / f"{review.stem}-{head[:12]}.json"
+        candidate_bytes = candidates.read_bytes() if candidates.is_file() else None
+        try:
+            raw = json.loads(candidate_bytes.decode("utf-8")) if candidate_bytes is not None else None
+        except ValueError, RecursionError:
+            raw = None
+        agents = recorded_agents.get(review.name, set()).copy()
+        if (agent := _inspect_agent(raw)) is not None:
+            agents.add(agent)
+        if not agents:
+            continue
+
+        review_hash = hashlib.sha256(review_bytes).hexdigest()
+        candidate_hash = hashlib.sha256(candidate_bytes).hexdigest() if candidate_bytes is not None else None
+        if len(agents) > 1:
+            reason = "候補一覧または実行記録の inspect 担当が食い違う"
+        elif candidate_hash is None:
+            reason = "対になる候補一覧が無い"
+        elif candidates.is_symlink() or candidates.parent.is_symlink():
+            reason = "候補一覧のパスにシンボリックリンクがある"
+        else:
+            try:
+                document = _check_saved_pair(markdown, raw, pr, head)
+                if document["reviewer"].get("review_file") != review.name:
+                    raise ValueError("候補一覧の reviewer.review_file が本文のファイル名と一致しない")
+            except ValueError as error:
+                reason = f"候補一覧と本文の対を照合できない: {error}"
+            else:
+                if (str(candidates.resolve()), candidate_hash, review_hash) in accepted:
+                    continue
+                reason = "同じ版に固定した run がこの対を受け付けた記録が無い"
+        unverified.append(
+            SavedPair(
+                agents=sorted(agents),
+                review_file=str(review),
+                review_sha256=review_hash,
+                findings_file=str(candidates) if candidate_hash is not None else None,
+                findings_sha256=candidate_hash,
+                reason=reason,
+            )
+        )
+
+    workflow = config.workflows.get("review")
+    inspect = workflow.assignments.get("inspect") if workflow is not None else None
+    primary: set[str] = set(inspect.agents) if inspect is not None else set()
+    if any(not primary.issuperset(pair.agents) for pair in unverified):
+        raise LoopError(
+            4,
+            "reuse",
+            "固定した版で照合できない保存済みの成果が現在の HEAD にあり、"
+            "この run の一次担当では置き換わらないので、計画の入力に混ざる",
+            next_command=command(
+                "finish",
+                "--run",
+                str(run_dir),
+                "--abort=external: 固定した版で照合できない保存済みの成果がこの run の担当で置き換わらない",
+            ),
+            details={"unverified": [pair.model_dump(mode="json") for pair in unverified]},
+        )
+    return unverified
+
+
+def find_reusable(
+    review_dir: Path,
+    pr: PrRef,
+    head: str,
+    *,
+    config: Config,
+    reuse: bool = True,
+    unverified: Sequence[SavedPair] = (),
+) -> list[ReusedReview]:
     """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
 
     agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
     全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
     再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
     （司令塔の自己レビューなどはレビュアーの代わりにしない）。
-    reuse=False（fresh_review）は再利用こそしないが、未照合成果の検出は同じく行う。
+    reuse=False（fresh_review）、または固定した版で未照合の対があるときは再利用しない。agy の照合は同じく行う。
     """
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
@@ -1120,16 +1296,8 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
         if path.is_symlink() or not path.is_file() or review.is_symlink() or not review.is_file():
             continue
         try:
-            document = cast(dict[str, Any], findings.validate_document(json.loads(path.read_text(encoding="utf-8"))))
-            markdown = review.read_text(encoding="utf-8")
-            if (
-                document["kind"] != "candidates"
-                or document["reviewed_head"] != head
-                or document["pr"] != pr.key()
-                or not history_matches_head(markdown, head)
-            ):
-                continue
-            findings.check_pair(markdown, document)
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            document = _check_saved_pair(review.read_text(encoding="utf-8"), raw, pr, head)
         except OSError, ValueError:
             continue
         try:
@@ -1143,7 +1311,7 @@ def find_reusable(review_dir: Path, pr: PrRef, head: str, *, config: Config, reu
                 f"agy の保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
-        if not reuse:
+        if not reuse or unverified:
             continue
         reviewer = cast(dict[str, Any], document["reviewer"])
         if reviewer.get("review_file") != review.name:
@@ -1305,37 +1473,6 @@ def reviewer_prompt(
     )
 
 
-def _artifact(review_dir: Path, value: object) -> Path | None:
-    """レビューディレクトリの中の通常のファイル（symlink でない絶対パス）だけを受け付ける。"""
-    if not isinstance(value, str) or not value:
-        return None
-    path = Path(value)
-    if not path.is_absolute() or path.is_symlink():
-        return None
-    resolved = path.resolve()
-    if not resolved.is_relative_to(review_dir.resolve()) or not resolved.is_file():
-        return None
-    return path
-
-
-def _tool_blob_sha256(worktree: Path, commit: str, path: str) -> str | None:
-    """固定した commit にあるファイルの SHA-256。パスを commit の外へ解釈させない。"""
-    relative = PurePosixPath(path)
-    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
-        return None
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(worktree), "cat-file", "blob", f"{commit}:{relative}"],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if result.returncode:
-        return None
-    return hashlib.sha256(result.stdout).hexdigest()
-
-
 def verify_reviewer(
     result: Result,
     *,
@@ -1344,6 +1481,7 @@ def verify_reviewer(
     head: str,
     review_dir: Path,
     pinned_tool_commit: str | None = None,
+    unverified_saved: Sequence[SavedPair] = (),
 ) -> ReviewerEntry:
     """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
 
@@ -1364,63 +1502,93 @@ def verify_reviewer(
         identity=attempt.identity.model_dump(mode="json") if attempt is not None else {},
     )
 
-    def reject(stage: RejectedStage, reason: str) -> ReviewerEntry:
+    def reject(
+        stage: RejectedStage,
+        reason: str,
+        *,
+        problems: Sequence[Any] = (),
+        preserved: Collection[Path] = (),
+    ) -> ReviewerEntry:
         entry.rejected_stage = stage
         entry.reason = reason
-        # agy の必須照合は runner の成功・停止・exit0 を含む。停止確認後の却下は早期 return でも工程停止へ反映する。
-        # 停止未確認は review の停止確認で hold になり、計画へ進まない
-        if acceptance_checks and runtime == "agy":
-            entry.identity_rejected = True
-        # 補わなければ未照合の成果として止まっていたので、補った後の却下も再実行・計画へ進めない
-        if entry.supplemented is not None:
+        entry.problems = [problem.as_dict() for problem in problems]
+        entry.preserved = sorted({str(path.resolve()) for path in preserved})
+        # agy の必須照合は runner の成功・停止・exit0 を含む。停止未確認は review の停止確認で hold になる。
+        if (acceptance_checks and runtime == "agy") or any(problem.pinned for problem in problems):
             entry.identity_rejected = True
         return entry
-
-    def reject_pinned(stage: RejectedStage, reason: str) -> ReviewerEntry:
-        """固定した版を照合できない成果は、他のレビューが成功しても計画へ進めない。"""
-        entry.identity_rejected = True
-        return reject(stage, reason)
 
     acceptance_checks = False
     if attempt is None or not all(item.stop_confirmed for item in result.attempts):
         return reject("runner", "runner が試行の停止を確認できていない")
-    # runner は成果保存後の非0終了でも payload と成果を保持しうる（response_failed）。agy はこれも必須照合の失敗にする
     acceptance_checks = True
-    # fallback の成否に関わらず、同じ実行で失敗した試行が残した未照合の成果は全件収集に入り得るので工程を
-    # 止める。runner 結果の success 判定より先に見て、fallback も失敗した結果での取りこぼしを防ぐ。固定した版の
-    # run は、payload の有無にかかわらず停止確認済み試行の保存成果を照合し、固定版を確かめられないもの（旧 helper
-    # を含む）を止める。成果を残さない失敗からの正常な fallback は妨げない。保存済み成果は変更・削除しない
-    supplemented: Any = None  # 動的に読み込む review_identity.SupplementedStatus
-    supplement_error: str | None = None
-    if pinned_tool_commit is not None:
-        target_attempt = review_identity.missing_status_target(result)
-        if target_attempt is not None:
+
+    # runner が成果を保存せず失敗しても、前の run の成果が計画に混ざらないようにする。
+    remaining: set[Path] = set()
+    for pair in unverified_saved:
+        if result.requested_agent not in pair.agents and result.actual_agent not in pair.agents:
+            continue
+        for file, digest in ((pair.review_file, pair.review_sha256), (pair.findings_file, pair.findings_sha256)):
+            if file is None or digest is None:
+                continue
+            path = Path(file)
             try:
-                supplemented = review_identity.verify_missing_status(
-                    target_attempt, review_dir=review_dir, repository=pr.repository, pr_number=pr.number, head=head
-                )
-            except ValueError as error:
-                supplement_error = str(error)[:200]
+                if path.is_file() and sha256_file(path) == digest:
+                    remaining.add(path)
+            except FileNotFoundError:
+                continue
+    if remaining:
+        paths = ", ".join(sorted(str(path) for path in remaining))
+        reason = f"固定した版で照合できない保存済みの成果が置き換わっていない: {paths}"
+        return reject(
+            "artifacts",
+            reason,
+            problems=[review_identity.PayloadProblem("artifacts", "unverified_saved", reason, pinned=True)],
+            preserved=remaining,
+        )
+
+    # B-34 は runner の失敗判定より先に行う。最後の成功試行の成果だけ、照合に通れば検出分から除く。
+    target_attempt = review_identity.supplement_target(result)
+    supplemented: Any = None
+    supplement_error: Any = None
+    if target_attempt is not None:
+        try:
+            supplemented = review_identity.supplement_payload(
+                target_attempt,
+                actual_agent=result.actual_agent,
+                review_dir=review_dir,
+                repository=pr.repository,
+                pr_number=pr.number,
+                pr_head=head,
+                reviewed_head=head,
+                tool_commit=pinned_tool_commit,
+            )
+        except review_identity.PayloadRejected as error:
+            supplement_error = error
+    if pinned_tool_commit is not None:
         verified = (
-            (target_attempt, supplemented.artifacts)
+            (target_attempt, frozenset({supplemented.review.resolve(), supplemented.candidates.resolve()}))
             if target_attempt is not None and supplemented is not None
             else None
         )
         leftover = review_identity.stopped_failed_artifacts(result, review_dir=review_dir, verified=verified)
         if leftover:
+            entry.identity_rejected = True
             names = ", ".join(path.name for path in leftover)
-            unsupplemented = (
-                f"（payload に status が無く、補えなかった: {supplement_error}）" if supplement_error else ""
-            )
-            return reject_pinned(
-                "artifacts", f"固定した run の停止確認済み試行が未照合の成果を残している{unsupplemented}: {names}"
-            )
+            reason = f"固定した run の停止確認済み試行が未照合の成果を残している: {names}"
+            problems = ()
+            preserved = set(leftover)
+            if supplement_error is not None:
+                reason += f"（照合に失敗: {supplement_error}）"
+                problems = supplement_error.problems
+                preserved.update(supplement_error.preserved)
+            return reject("artifacts", reason, problems=problems, preserved=preserved)
     else:
         leftover = review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
         if leftover:
             entry.identity_rejected = True
             names = ", ".join(path.name for path in leftover)
-            return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}")
+            return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}", preserved=leftover)
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
     if not isinstance(attempt.payload, dict):
@@ -1434,107 +1602,20 @@ def verify_reviewer(
         retained = list(cast(dict[str, object], retained).values())
     if isinstance(retained, list):
         entry.retained_paths = sorted({str(item) for item in cast(list[object], retained) if isinstance(item, str)})
-    if supplemented is not None:
-        entry.supplemented = {
-            "status": {
-                "value": "success",
-                "run_record": str(supplemented.run_record),
-                "run_record_sha256": supplemented.run_record_sha256,
-            }
-        }
-        entry.warnings.append(
-            f"payload に status が無かったため、実行記録 {supplemented.run_record.name} の照合で success を補った"
-        )
-    elif payload.get("status") != "success":
-        unsupplemented = f"。status を補えなかった: {supplement_error}" if supplement_error else ""
+    if supplement_error is not None:
         return reject(
-            "payload",
-            f"pr-review の結果が success ではない（{payload.get('status')}: {payload.get('reason')}）{unsupplemented}",
+            supplement_error.problems[0].stage,
+            str(supplement_error),
+            problems=supplement_error.problems,
+            preserved=supplement_error.preserved,
         )
-    if attempt.request_path is None:
-        return reject("binding", "試行の request.json が無い")
-    try:
-        request = Request.model_validate_json(attempt.request_path.read_text(encoding="utf-8"))
-    except OSError, ValidationError:
-        return reject("binding", "試行の request.json を読めない")
-    for key in ("run_id", "request_id", "agent_id", "role"):
-        if payload.get(key) != getattr(request, key):
-            return reject("binding", f"payload の {key} が依頼と一致しない")
-    if payload.get("agent_id") != result.actual_agent:
-        return reject("binding", "payload の agent_id が実際の担当と一致しない")
-    if payload.get("repository") != pr.repository or payload.get("pr_number") != pr.number:
-        return reject("binding", "payload が別の PR を指す")
-    if payload.get("pr_head") != head or payload.get("reviewed_head") != head:
-        return reject("head", "レビューした HEAD がサイクルの HEAD と一致しない")
-    pinned_worktree: Path | None = None
-    if pinned_tool_commit is not None:
-        tools = payload.get("review_tools")
-        if not isinstance(tools, dict):
-            return reject_pinned("artifacts", "固定した run の結果に review_tools が無い（旧 helper の成果）")
-        tools_map = cast(dict[str, Any], tools)
-        commit, worktree = tools_map.get("commit"), tools_map.get("worktree")
-        if commit != pinned_tool_commit:
-            return reject_pinned("artifacts", "結果の review_tools.commit が run の tool_commit と違う")
-        if not isinstance(worktree, str) or not worktree or attempt.work_dir is None:
-            return reject_pinned("artifacts", "結果の review_tools.worktree を試行の work_dir と照合できない")
-        try:
-            pinned_worktree = Path(worktree).resolve(strict=True)
-            attempt_worktree = attempt.work_dir.resolve(strict=True)
-        except OSError as error:
-            return reject_pinned("artifacts", f"固定したレビュー用 checkout を読めない: {error}")
-        if pinned_worktree != attempt_worktree:
-            return reject_pinned("artifacts", "結果の review_tools.worktree が試行の work_dir と違う")
-        try:
-            review_entry.verify_review_tools(pinned_worktree, pinned_tool_commit)
-        except (OSError, ValueError, RuntimeError) as error:
-            return reject_pinned("artifacts", f"固定したレビュー用 checkout の版を照合できない: {str(error)[:200]}")
-    review = _artifact(review_dir, payload.get("review_file"))
-    candidates = _artifact(review_dir, payload.get("findings_file"))
-    if review is None or candidates is None:
-        return reject("artifacts", "成果のパスが、レビューディレクトリの中の通常のファイルではない")
-    if (
-        review.resolve().parent != review_dir.resolve()
-        or candidates.resolve().parent != (review_dir / "findings").resolve()
-        or candidates.name != f"{review.stem}-{head[:12]}.json"
-    ):
-        return reject("artifacts", "成果 2 件の置き場所・名前が pr-review の保存の規則と合わない")
-    try:
-        document = cast(dict[str, Any], findings.validate_document(json.loads(candidates.read_text(encoding="utf-8"))))
-        markdown = review.read_text(encoding="utf-8")
-        if document["kind"] != "candidates" or document["reviewed_head"] != head or document["pr"] != pr.key():
-            return reject("artifacts", "候補一覧が別の対象を指す")
-        if not history_matches_head(markdown, head):
-            return reject("artifacts", "レビューファイルの最後の Review history の HEAD がサイクルの HEAD と違う")
-        findings.check_pair(markdown, document)
-    except (OSError, ValueError) as error:
-        return reject("artifacts", f"成果 2 件の検査に失敗した: {str(error)[:200]}")
-    active = len(cast(list[Any], document["findings"]))
-    if payload.get("active_findings") != active:
-        return reject("artifacts", "payload の active_findings が候補一覧と一致しない")
-    document_reviewer = cast(dict[str, Any], document["reviewer"])
-    if document_reviewer.get("review_file") != review.name:
-        return reject("binding", "候補一覧の reviewer.review_file が本文のファイル名と一致しない")
-    provenance = document_reviewer.get("provenance")
-    if not isinstance(provenance, dict):
-        return reject("binding", "候補一覧の reviewer.provenance が無い")
-    provenance_map = cast(dict[str, Any], provenance)
-    if pinned_worktree is not None and pinned_tool_commit is not None:
-        skill = document.get("skill")
-        expected_path = review_entry.SKILL_PATH
-        expected_digest = _tool_blob_sha256(pinned_worktree, pinned_tool_commit, expected_path)
-        expected = {"path": expected_path, "sha256": expected_digest}
-        if expected_digest is None or skill != expected:
-            return reject_pinned("artifacts", "候補一覧の主スキル path/hash が固定した tool_commit と違う")
-        provenance_skills = provenance_map.get("skills")
-        if not isinstance(provenance_skills, list) or expected not in provenance_skills:
-            return reject_pinned("artifacts", "候補一覧の provenance.skills が主スキルの path/hash を含まない")
-    for key in ("run_id", "request_id", "agent_id", "role"):
-        if provenance_map.get(key) != getattr(request, key):
-            return reject("binding", f"候補一覧の reviewer.provenance.{key} が依頼と一致しない")
-    if provenance_map.get("agent_id") != result.actual_agent:
-        return reject("binding", "候補一覧の reviewer.provenance.agent_id が実際の担当と一致しない")
+    if supplemented is None:
+        raise LoopError(4, "review", "成功したレビュアー試行の照合結果が無い")
+    run_record = supplemented.run_record
+    if supplemented.fields and run_record is None:
+        raise LoopError(4, "review", "payload を補った照合結果に実行記録が無い")
     checked = result
-    if supplemented is not None:
+    if any(item.field == "status" for item in supplemented.fields):
         filled = {**payload, "status": "success"}
         checked = result.model_copy(
             update={"attempts": [*result.attempts[:-1], attempt.model_copy(update={"payload": filled})]}
@@ -1551,18 +1632,27 @@ def verify_reviewer(
         )
     except ValueError as error:
         entry.identity_rejected = True
-        return reject("binding", f"agy の必須照合に失敗した: {error}")
+        return reject(
+            "binding", f"agy の必須照合に失敗した: {error}", preserved=[supplemented.review, supplemented.candidates]
+        )
+    payload = cast(dict[str, Any], supplemented.payload)
     reviewer = payload.get("reviewer")
     timing = payload.get("timing")
+    cleanup = payload.get("cleanup")
     entry.verdict = "accepted"
     entry.reason = None
     entry.reviewer = cast(dict[str, Any], reviewer) if isinstance(reviewer, dict) else None
     entry.timing = cast(dict[str, Any], timing) if isinstance(timing, dict) else None
-    entry.review_file = str(review)
-    entry.review_sha256 = sha256_file(review)
-    entry.findings_file = str(candidates)
-    entry.findings_sha256 = sha256_file(candidates)
-    entry.active_findings = active
+    entry.cleanup = cleanup if isinstance(cleanup, str) else None
+    entry.review_file = str(supplemented.review)
+    entry.review_sha256 = sha256_file(supplemented.review)
+    entry.findings_file = str(supplemented.candidates)
+    entry.findings_sha256 = sha256_file(supplemented.candidates)
+    entry.active_findings = len(cast(list[Any], supplemented.document["findings"]))
+    entry.supplemented = supplemented.record()
+    if entry.supplemented is not None:
+        names = ", ".join(item.field for item in supplemented.fields)
+        entry.warnings.append(f"payload の {names} を実行記録 {run_record.name} などの根拠で補った")
     if entry.cleanup != "success":
         entry.warnings.append(f"pr-review の後片付けが {entry.cleanup}。残ったパスを確かめる")
     return entry
@@ -1886,13 +1976,23 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     config = load_review_config(run)
     # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる
     reuse = not run.options.fresh_review and not (run.base_merge is not None and number == 1)
+    review_dir = Path(run.review_dir)
     try:
-        reused = find_reusable(Path(run.review_dir), run.pr, pull.head_sha, config=config, reuse=reuse)
-    except LoopError as error:
-        error.next_command = command(
-            "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+        unverified = (
+            inspect_saved_pairs(run_dir, review_dir, run.pr, pull.head_sha, config=config, tool_commit=run.tool_commit)
+            if run.pinned_review_tools
+            else []
         )
+        reused = find_reusable(review_dir, run.pr, pull.head_sha, config=config, reuse=reuse, unverified=unverified)
+    except LoopError as error:
+        if error.next_command is None:
+            error.next_command = command(
+                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+            )
         raise
+    if unverified:
+        names = ", ".join(Path(pair.review_file).name for pair in unverified)
+        notes.append(f"固定した版で照合できない保存済みの成果があるので再利用せず、レビュアーを起動する: {names}")
     prior = _read_records(github, run)[1]
     cycle = CycleRecord(
         run_id=run.run_id,
@@ -1901,7 +2001,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         started_at=now(),
         state="planning" if reused else "reviewing",
         prior_round=max((cast(int, entry["round"]) for entry in prior["rounds"]), default=0),
-        review=ReviewPart(mode="reuse" if reused else "run", reused=reused),
+        review=ReviewPart(mode="reuse" if reused else "run", reused=reused, unverified_saved=unverified),
     )
     cycle_dir(run_dir, number).mkdir(exist_ok=True)
     save_cycle(run_dir, cycle)
@@ -2163,6 +2263,9 @@ def _reviewer_summary(entry: ReviewerEntry) -> dict[str, Any]:
         "active_findings": entry.active_findings,
         "review_file": entry.review_file,
         "warnings": entry.warnings,
+        "problems": entry.problems,
+        "preserved": entry.preserved,
+        "supplemented_fields": [item["field"] for item in (entry.supplemented or {}).get("fields", [])],
         "diagnostic_file": entry.diagnostic_file,
         "diagnostic_error": entry.diagnostic_error,
     }
@@ -2855,6 +2958,7 @@ def _review_batch(
             head=cycle.head,
             review_dir=review_dir,
             pinned_tool_commit=run.tool_commit if run.pinned_review_tools else None,
+            unverified_saved=cycle.review.unverified_saved,
         )
         for item in batch.results
     ]

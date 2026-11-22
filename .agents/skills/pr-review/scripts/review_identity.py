@@ -13,12 +13,14 @@ import hashlib
 import importlib.util
 import json
 import re
+import subprocess
 import sys
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
@@ -43,6 +45,7 @@ def _load(name: str, path: Path) -> ModuleType:
 findings = _load("review_identity_findings", ROOT / ".agents/scripts/review_findings.py")
 record = _load("review_identity_run_record", Path(__file__).with_name("review_run_record.py"))
 source_identity = _load("review_identity_source_identity", ROOT / ".agents/scripts/review_source_identity.py")
+review_run = _load("review_identity_review_run", Path(__file__).with_name("review_run.py"))
 
 
 def _sha256(path: Path) -> str:
@@ -60,10 +63,13 @@ def _artifact(review_dir: Path, value: object) -> Path | None:
     if not isinstance(value, str) or not value:
         return None
     path = Path(value)
-    if not path.is_absolute() or path.is_symlink():
-        return None
-    resolved = path.resolve()
-    if not resolved.is_relative_to(review_dir.resolve()) or not resolved.is_file():
+    try:
+        if not path.is_absolute() or path.is_symlink():
+            return None
+        resolved = path.resolve(strict=True)
+        if not resolved.is_relative_to(review_dir.resolve()) or not resolved.is_file():
+            return None
+    except OSError, ValueError, RuntimeError:
         return None
     return path
 
@@ -252,20 +258,90 @@ def _leftover_by_provenance(attempt: Attempt, review_dir: Path) -> list[Path]:
     return found
 
 
+ProblemStage = Literal["payload", "binding", "head", "artifacts"]
+
+
 @dataclass(frozen=True)
-class SupplementedStatus:
-    """status の欠落を補った根拠。artifacts は照合した本文と候補一覧（resolve 済み）。"""
+class PayloadProblem:
+    stage: ProblemStage
+    field: str
+    message: str
+    pinned: bool = False
 
-    run_record: Path
-    run_record_sha256: str
-    artifacts: frozenset[Path]
+    def as_dict(self) -> dict[str, Any]:
+        return {"stage": self.stage, "field": self.field, "message": self.message, "pinned": self.pinned}
 
 
-def missing_status_target(result: Result) -> Attempt | None:
-    """runner が成功を記録し全試行の停止を確認したとき、status が無い最後の試行を返す。
+@dataclass(frozen=True)
+class SupplementedField:
+    field: str
+    original_present: bool
+    original: Any
+    value: Any
+    evidence: tuple[str, ...]
 
-    status のキーがあれば、値が null でも補う対象にしない。
-    """
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "field": self.field,
+            "original_present": self.original_present,
+            "original": self.original,
+            "value": self.value,
+            "evidence": list(self.evidence),
+        }
+
+
+@dataclass(frozen=True)
+class PayloadSupplement:
+    payload: dict[str, Any]
+    fields: tuple[SupplementedField, ...]
+    review: Path
+    candidates: Path
+    document: dict[str, Any]
+    run_record: Path | None
+    run_record_sha256: str | None
+    request_sha256: str | None
+
+    def record(self) -> dict[str, Any] | None:
+        if not self.fields:
+            return None
+        result: dict[str, Any] = {
+            "fields": [item.as_dict() for item in self.fields],
+            "run_record": str(self.run_record),
+            "run_record_sha256": self.run_record_sha256,
+            "request_sha256": self.request_sha256,
+            "review_file": str(self.review),
+            "review_sha256": _sha256(self.review),
+            "findings_file": str(self.candidates),
+            "findings_sha256": _sha256(self.candidates),
+            "recheck": "passed",
+        }
+        if any(item.field == "status" for item in self.fields):
+            result["status"] = {
+                "value": "success",
+                "run_record": str(self.run_record),
+                "run_record_sha256": self.run_record_sha256,
+            }
+        return result
+
+
+class PayloadRejected(ValueError):
+    def __init__(
+        self,
+        problems: Sequence[PayloadProblem],
+        *,
+        supplementable: Sequence[SupplementedField] = (),
+        preserved: Sequence[Path] = (),
+    ) -> None:
+        self.problems = tuple(problems)
+        self.supplementable = tuple(supplementable)
+        self.preserved = tuple(preserved)
+        first, *rest = self.problems
+        other = f"（ほか {len(rest)} 件）" if rest else ""
+        super().__init__(first.message + other)
+
+
+def supplement_target(result: Result) -> Attempt | None:
+    """runner の成功と全試行の停止を確認した。照合に使うのは最後の試行の payload だけ。"""
     attempt = result.attempts[-1] if result.attempts else None
     if (
         attempt is None
@@ -273,74 +349,517 @@ def missing_status_target(result: Result) -> Attempt | None:
         or attempt.state != "success"
         or attempt.exit_code != 0
         or not all(item.stop_confirmed for item in result.attempts)
+        or not isinstance(attempt.payload, dict)
     ):
-        return None
-    payload = attempt.payload
-    if not isinstance(payload, dict) or "status" in payload:
         return None
     return attempt
 
 
-def verify_missing_status(
-    attempt: Attempt, *, review_dir: Path, repository: str, pr_number: int, head: str
-) -> SupplementedStatus:
-    """payload と独立した helper の実行記録で成功を確かめる。通らなければ理由付きの ValueError。
+def _resolve(value: str | Path | None) -> Path | None:
+    if not value:
+        return None
+    try:
+        return Path(value).resolve(strict=True)
+    except OSError, ValueError, RuntimeError:
+        return None
 
-    実行記録は payload ではなく attempt の request.json の binding で探す。保存済みの成果は書き換えない。
-    """
-    payload = cast(dict[str, Any], attempt.payload)
-    if payload.get("cleanup") != "success":
-        raise ValueError("payload の cleanup が success ではない")
-    if payload.get("reason") is not None:
-        raise ValueError("payload に失敗理由がある")
-    review = _artifact(review_dir, payload.get("review_file"))
-    candidates = _artifact(review_dir, payload.get("findings_file"))
-    if review is None or candidates is None:
-        raise ValueError("成果のパスがレビューディレクトリ内の通常のファイルを指していない")
-    binding = _attempt_binding(attempt)
-    if binding is None:
-        raise ValueError("試行の request.json を読めない")
-    runs = review_dir / "runs"
-    matched: list[tuple[Path, dict[str, Any]]] = []
-    if runs.is_dir() and not runs.is_symlink():
+
+@dataclass(frozen=True)
+class _Target:
+    review_dir: Path
+    repository: str
+    pr_number: int
+    pr_head: str
+    reviewed_head: str
+    actual_agent: str
+
+    def pr(self) -> dict[str, str | int]:
+        return {"repository": self.repository, "number": self.pr_number}
+
+
+_ARTIFACT_FIELDS = ("review_file", "findings_file")
+
+
+def _payload_paths(directory: Path, payload: Mapping[str, Any]) -> dict[str, Path]:
+    return {key: path.resolve() for key in _ARTIFACT_FIELDS if (path := _artifact(directory, payload.get(key)))}
+
+
+def _output_paths(directory: Path, outputs: Mapping[str, Any]) -> dict[str, Path]:
+    paths: dict[str, Path] = {}
+    for key in _ARTIFACT_FIELDS:
+        value = outputs.get(key)
+        if not isinstance(value, str):
+            continue
+        relative = Path(value)
+        if value != relative.as_posix() or relative.is_absolute() or ".." in relative.parts:
+            continue
+        parent = Path("findings") if key == "findings_file" else Path(".")
+        if relative.parent != parent or (path := _artifact(directory, str(directory / relative))) is None:
+            continue
+        if path.resolve().parent == directory / parent:
+            paths[key] = path.resolve()
+    return paths
+
+
+@dataclass
+class _RunEvidence:
+    path: Path | None = None
+    sha256: str | None = None
+    paths: dict[str, Path] = field(default_factory=dict[str, Path])
+    preserved: set[Path] = field(default_factory=set[Path])
+    active_findings: int | None = None
+    problems: list[PayloadProblem] = field(default_factory=list[PayloadProblem])
+
+
+def _run_evidence(
+    target: _Target, payload: Mapping[str, Any], request: Request | None, request_sha256: str | None
+) -> _RunEvidence:
+    evidence = _RunEvidence()
+
+    def problem(message: str) -> None:
+        evidence.problems.append(PayloadProblem("artifacts", "run_record", message))
+
+    runs = target.review_dir / "runs"
+    matched: list[tuple[Path, dict[str, Any], dict[str, Path]]] = []
+    if request is not None and runs.is_dir() and not runs.is_symlink():
         for path in sorted(runs.glob("*.json")):
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != runs.resolve():
-                continue
             try:
-                document = record.read(path)
+                document = cast(dict[str, Any], record.read(path))
             except OSError, ValueError, RuntimeError:
                 continue
-            provenance = cast(dict[str, Any], document["reviewer"]["provenance"])
-            if all(provenance.get(key) == value for key, value in binding.items()):
-                matched.append((path, document))
+            provenance = document["reviewer"]["provenance"]
+            if all(provenance.get(key) == getattr(request, key) for key in BINDING_KEYS):
+                outputs = cast(dict[str, Any], document["outputs"] or {})
+                paths = _output_paths(target.review_dir, outputs)
+                evidence.preserved.update(paths.values())
+                matched.append((path, document, paths))
     if len(matched) != 1:
-        raise ValueError(f"試行の binding と一致する実行記録が 1 件ではない（{len(matched)} 件）")
-    path, document = matched[0]
+        problem(f"試行の依頼と binding が一致する実行記録が 1 件ではない（{len(matched)} 件）")
+        return evidence
+
+    path, document, evidence.paths = matched[0]
+    evidence.path = path
     if document["status"] != "success":
-        raise ValueError("実行記録の status が success ではない")
-    if document["pr"] != {"repository": repository, "number": pr_number}:
-        raise ValueError("実行記録が別のリポジトリまたは PR を指す")
-    if document["pr_head"] != head or document["reviewed_head"] != head:
-        raise ValueError("実行記録が別の HEAD を指す")
-    outputs = document["outputs"]
-    if not isinstance(outputs, dict):
-        raise ValueError("実行記録に成果の情報が無い")
-    outputs = cast(dict[str, Any], outputs)
-    if outputs.get("review_file") != review.name or outputs.get("findings_file") != f"findings/{candidates.name}":
-        raise ValueError("実行記録が別の成果を指す")
+        problem("実行記録の status が success ではない")
+    if document["pr"] != target.pr():
+        problem("実行記録が別のリポジトリまたは PR を指す")
+    if document["pr_head"] != target.pr_head or document["reviewed_head"] != target.reviewed_head:
+        problem("実行記録が別の HEAD を指す")
+    inputs = document["inputs"]
+    request_input = inputs.get("request") if inputs is not None else None
+    if request_input is None or request_input["sha256"] != request_sha256:
+        problem("実行記録の依頼の SHA-256 が試行の request.json と一致しない")
+    if "run_record" in payload:
+        pointer = payload["run_record"]
+        if not isinstance(pointer, str) or _resolve(pointer) != path:
+            problem("payload の run_record が照合した実行記録を指していない")
+    outputs = cast(dict[str, Any], document["outputs"] or {})
+    evidence.active_findings = outputs.get("active_findings")
+    for key in _ARTIFACT_FIELDS:
+        artifact = evidence.paths.get(key)
+        if artifact is None:
+            problem(f"実行記録の outputs.{key} が所定の場所にある通常のファイルを指していない")
+            continue
+        try:
+            if _sha256(artifact) != outputs[key.replace("_file", "_sha256")]:
+                problem(f"実行記録の {key} の SHA-256 が保存済みの成果と一致しない")
+        except OSError as error:
+            problem(f"実行記録が指す {key} を読めない: {error}")
     try:
-        if outputs.get("review_sha256") != _sha256(review) or outputs.get("findings_sha256") != _sha256(candidates):
-            raise ValueError("実行記録のハッシュが保存済みの成果と一致しない")
-        path = path.resolve()
-        record_sha256 = _sha256(path)
-        if "run_record" in payload:
-            pointer = payload["run_record"]
-            if not isinstance(pointer, str) or Path(pointer).resolve() != path:
-                raise ValueError("payload の run_record が照合した実行記録を指していない")
-        artifacts = frozenset({review.resolve(), candidates.resolve()})
+        evidence.sha256 = _sha256(path)
     except OSError as error:
-        raise ValueError(f"保存済みの成果または実行記録を読めない: {error}") from error
-    return SupplementedStatus(run_record=path, run_record_sha256=record_sha256, artifacts=artifacts)
+        problem(f"実行記録を読めない: {error}")
+    return evidence
+
+
+def _tool_blob_sha256(worktree: Path, commit: str, path: str) -> str | None:
+    relative = PurePosixPath(path)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "cat-file", "blob", f"{commit}:{relative}"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    return hashlib.sha256(result.stdout).hexdigest() if result.returncode == 0 else None
+
+
+def _short_commit_matches(value: str, worktree: Path | None, commit: str) -> bool:
+    if (
+        worktree is None
+        or not 7 <= len(value) < len(commit)
+        or re.fullmatch(r"[0-9a-fA-F]+", value) is None
+        or not commit.startswith(value.lower())
+    ):
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "rev-parse", "--verify", "--quiet", f"{value}^{{commit}}"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0 and not result.stderr and result.stdout.strip() == commit.encode()
+
+
+@dataclass
+class _PayloadCheck:
+    payload: Mapping[str, Any]
+    # 補いが未確定なら、写し違いも問題として同じ順で返す。
+    checks: list[tuple[PayloadProblem, SupplementedField | None]] = field(
+        default_factory=list[tuple[PayloadProblem, SupplementedField | None]]
+    )
+
+    def problem(self, problem: PayloadProblem) -> None:
+        self.checks.append((problem, None))
+
+    def propose(self, problem: PayloadProblem, value: Any, *evidence: str) -> None:
+        key = problem.field
+        change = SupplementedField(
+            key, key in self.payload, deepcopy(self.payload.get(key)), value, ("run_record", *evidence)
+        )
+        self.checks.append((problem, change))
+
+    def compare(self, stage: ProblemStage, key: str, value: str | int, message: str, *evidence: str) -> None:
+        original = self.payload.get(key)
+        if type(original) is not type(value) or original != value:
+            self.propose(PayloadProblem(stage, key, message), value, *evidence)
+
+    def review_tools(self, commit: str, worktree: Path | None, work_dir: Path | None) -> None:
+        raw = self.payload.get("review_tools")
+        tools = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+        reported_commit = tools.get("commit")
+        reported_path = tools.get("worktree")
+        conflicting = False
+        if (
+            isinstance(reported_commit, str)
+            and reported_commit != commit
+            and not _short_commit_matches(reported_commit, worktree, commit)
+        ):
+            self.problem(
+                PayloadProblem(
+                    "artifacts", "review_tools.commit", "結果の review_tools.commit が固定した版と違う", True
+                )
+            )
+            conflicting = True
+        resolved = _resolve(reported_path) if isinstance(reported_path, str) else None
+        if isinstance(reported_path, str) and reported_path:
+            if resolved is None or (worktree is not None and resolved != worktree):
+                self.problem(
+                    PayloadProblem(
+                        "artifacts",
+                        "review_tools.worktree",
+                        "結果の review_tools.worktree が試行の作業場所を指していない",
+                        True,
+                    )
+                )
+                conflicting = True
+        if conflicting or work_dir is None:
+            return
+        # 同じ作業場所に解決する表記は写し違いではなく、commit だけ補う場合も表記を残す。
+        path_matches = worktree is not None and resolved == worktree
+        if reported_commit == commit and path_matches:
+            return
+        self.propose(
+            PayloadProblem(
+                "artifacts", "review_tools", "結果の review_tools が固定した版と試行の作業場所に一致しない", True
+            ),
+            {**tools, "commit": commit, "worktree": reported_path if path_matches else str(work_dir)},
+            "run.tool_commit",
+            "attempt.work_dir",
+            "candidates.skill",
+        )
+
+
+def _inspect_pair(
+    target: _Target,
+    paths: Mapping[str, Path],
+    request: Request | None,
+    expected_skill: Mapping[str, str | None] | None,
+) -> tuple[dict[str, Any] | None, list[PayloadProblem]]:
+    problems: list[PayloadProblem] = []
+    review, candidates = (paths.get(key) for key in _ARTIFACT_FIELDS)
+    if review is not None and review.parent != target.review_dir:
+        problems.append(
+            PayloadProblem("artifacts", "review_file", "レビューファイルがレビューディレクトリの直下にない")
+        )
+    if candidates is not None and (
+        candidates.parent != target.review_dir / "findings"
+        or (review is not None and candidates.name != f"{review.stem}-{target.reviewed_head[:12]}.json")
+    ):
+        problems.append(
+            PayloadProblem("artifacts", "findings_file", "候補一覧の置き場所または名前が保存の規則と合わない")
+        )
+
+    markdown = None
+    if review is not None:
+        try:
+            markdown = review.read_text(encoding="utf-8")
+        except (OSError, ValueError) as error:
+            problems.append(PayloadProblem("artifacts", "review.history", f"レビューファイルを読めない: {error}"))
+        else:
+            if not _history_matches_head(markdown, target.reviewed_head):
+                problems.append(
+                    PayloadProblem(
+                        "artifacts", "review.history", "レビューファイルの最後の Review history の HEAD が期待値と違う"
+                    )
+                )
+    if candidates is None:
+        return None, problems
+    try:
+        document = cast(dict[str, Any], findings.validate_document(json.loads(candidates.read_text(encoding="utf-8"))))
+    except (OSError, ValueError) as error:
+        problems.append(PayloadProblem("artifacts", "candidates", f"候補一覧を検査できない: {error}"))
+        return None, problems
+    if document["kind"] != "candidates":
+        problems.append(PayloadProblem("artifacts", "candidates", "指定された成果は候補一覧ではない"))
+        return None, problems
+    if document["reviewed_head"] != target.reviewed_head or document["pr"] != target.pr():
+        problems.append(PayloadProblem("artifacts", "candidates", "候補一覧が別の PR または HEAD を指す"))
+    if markdown is not None:
+        try:
+            findings.check_pair(markdown, document)
+        except ValueError as error:
+            problems.append(PayloadProblem("artifacts", "pair", f"レビューファイルと候補一覧が一致しない: {error}"))
+
+    reviewer = document["reviewer"]
+    if review is not None and reviewer.get("review_file") != review.name:
+        problems.append(
+            PayloadProblem(
+                "binding",
+                "candidates.reviewer.review_file",
+                "候補一覧の reviewer.review_file が本文のファイル名と一致しない",
+            )
+        )
+    provenance = reviewer.get("provenance")
+    if not isinstance(provenance, dict):
+        problems.append(
+            PayloadProblem("binding", "candidates.reviewer.provenance", "候補一覧の reviewer.provenance が無い")
+        )
+    if expected_skill is not None:
+        if expected_skill["sha256"] is None or document.get("skill") != expected_skill:
+            problems.append(
+                PayloadProblem(
+                    "artifacts", "candidates.skill", "候補一覧の主スキルのパスまたは SHA-256 が固定した版と違う", True
+                )
+            )
+        if isinstance(provenance, dict) and expected_skill["sha256"] is not None:
+            skills = cast(dict[str, Any], provenance).get("skills")
+            if not isinstance(skills, list) or expected_skill not in skills:
+                problems.append(
+                    PayloadProblem(
+                        "artifacts",
+                        "candidates.provenance.skills",
+                        "候補一覧の provenance.skills が固定した版の主スキルを含まない",
+                        True,
+                    )
+                )
+    if isinstance(provenance, dict):
+        provenance = cast(dict[str, Any], provenance)
+        for key in BINDING_KEYS:
+            if request is not None and provenance.get(key) != getattr(request, key):
+                problems.append(
+                    PayloadProblem(
+                        "binding",
+                        "candidates.reviewer.provenance",
+                        f"候補一覧の reviewer.provenance.{key} が依頼と一致しない",
+                    )
+                )
+        if provenance.get("agent_id") != target.actual_agent:
+            problems.append(
+                PayloadProblem(
+                    "binding",
+                    "candidates.reviewer.provenance",
+                    "候補一覧の reviewer.provenance.agent_id が実際の担当と一致しない",
+                )
+            )
+    return document, problems
+
+
+def supplement_payload(
+    attempt: Attempt,
+    *,
+    actual_agent: str,
+    review_dir: Path,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+    tool_commit: str | None = None,
+) -> PayloadSupplement:
+    """成功・停止確認済みの試行を照合し、独立した根拠がそろった欄だけ写しを補う。"""
+    payload = cast(dict[str, Any], attempt.payload)
+    target = _Target(review_dir.resolve(), repository, pr_number, pr_head, reviewed_head, actual_agent)
+    request, request_sha256 = None, None
+    if attempt.request_path is not None:
+        try:
+            contents = attempt.request_path.read_bytes()
+            request = Request.model_validate_json(contents)
+            request_sha256 = hashlib.sha256(contents).hexdigest()
+        except OSError, ValueError:
+            pass  # 後続の比較で binding の問題にする
+
+    worktree = None
+    checkout_problem = None
+    expected_skill = None
+    if tool_commit is not None:
+        worktree = _resolve(attempt.work_dir)
+        if worktree is None:
+            checkout_problem = PayloadProblem("artifacts", "attempt.work_dir", "試行の work_dir を解決できない", True)
+        else:
+            try:
+                review_run.verify_review_tools(worktree, tool_commit)
+            except (OSError, ValueError, RuntimeError) as error:
+                checkout_problem = PayloadProblem(
+                    "artifacts", "attempt.work_dir", f"固定したレビュー用 checkout の版を照合できない: {error}", True
+                )
+            skill_path = cast(str, review_run.SKILL_PATH)
+            expected_skill = {"path": skill_path, "sha256": _tool_blob_sha256(worktree, tool_commit, skill_path)}
+
+    def compare(values: Mapping[str, Any], paths: Mapping[str, Path], active: int | None) -> _PayloadCheck:
+        check = _PayloadCheck(values)
+        if "status" not in values and values.get("cleanup") == "success" and values.get("reason") is None:
+            check.propose(PayloadProblem("payload", "status", "payload に status が無い"), "success")
+        elif values.get("status") != "success":
+            check.problem(
+                PayloadProblem(
+                    "payload",
+                    "status",
+                    f"pr-review の結果が success ではない（{values.get('status')}: {values.get('reason')}、"
+                    f"cleanup: {values.get('cleanup')}）",
+                )
+            )
+        if request is None:
+            check.problem(PayloadProblem("binding", "request_id", "試行の request.json を読めない"))
+            if values.get("agent_id") != actual_agent:
+                check.problem(PayloadProblem("binding", "agent_id", "payload の agent_id が実際の担当と一致しない"))
+        else:
+            if request.agent_id != actual_agent:
+                check.problem(PayloadProblem("binding", "agent_id", "試行の依頼の agent_id が実際の担当と一致しない"))
+            for key in BINDING_KEYS:
+                check.compare(
+                    "binding", key, getattr(request, key), f"payload の {key} が試行の依頼と一致しない", "request.json"
+                )
+        for key, expected in (("repository", repository), ("pr_number", pr_number)):
+            check.compare("binding", key, expected, f"payload の {key} が PR と一致しない", "candidates.pr")
+        for key, expected in (("pr_head", pr_head), ("reviewed_head", reviewed_head)):
+            check.compare(
+                "head",
+                key,
+                expected,
+                f"payload の {key} が期待する HEAD と一致しない",
+                "candidates.reviewed_head",
+                "review.history",
+            )
+        if tool_commit is not None:
+            check.review_tools(tool_commit, worktree, attempt.work_dir)
+        if checkout_problem is not None:
+            check.problem(checkout_problem)
+        supplied_paths = _payload_paths(target.review_dir, values)
+        for key in _ARTIFACT_FIELDS:
+            expected_path = paths.get(key)
+            problem = PayloadProblem("artifacts", key, f"payload の {key} が照合した成果を指していない")
+            if expected_path is None:
+                check.problem(problem)
+            elif supplied_paths.get(key) != expected_path:
+                check.propose(problem, str(expected_path))
+        if active is not None:
+            check.compare(
+                "artifacts",
+                "active_findings",
+                active,
+                "payload の active_findings が候補一覧の件数と一致しない",
+                "candidates.findings",
+            )
+        return check
+
+    supplied_paths = _payload_paths(target.review_dir, payload)
+    paths = supplied_paths
+    document, artifact_problems = _inspect_pair(target, paths, request, expected_skill)
+    active = len(cast(list[Any], document["findings"])) if document is not None else None
+    checked = compare(payload, paths, active)
+    evidence = None
+    # パスが正しい形式でも、内容が別の成果なら、実行記録が指す対で写し違いかを判定する。
+    if len(paths) != len(_ARTIFACT_FIELDS) or artifact_problems or any(change for _, change in checked.checks):
+        evidence = _run_evidence(target, payload, request, request_sha256)
+        # 根拠が揃わなければ、実行記録のパスを採用せず、payload が指す成果の問題を残す。
+        if not evidence.problems:
+            paths = evidence.paths
+        if paths != supplied_paths:
+            document, artifact_problems = _inspect_pair(target, paths, request, expected_skill)
+            active = len(cast(list[Any], document["findings"])) if document is not None else None
+            checked = compare(payload, paths, active)
+
+    needs_evidence = (
+        any(change for _, change in checked.checks)
+        or any(problem.field in _ARTIFACT_FIELDS for problem, _ in checked.checks)
+        or any(problem.field in _ARTIFACT_FIELDS for problem in artifact_problems)
+    )
+    problems: list[PayloadProblem] = []
+    changes: list[SupplementedField] = []
+    evidence_blockers = [item.message for item in evidence.problems] if evidence is not None else []
+    tool_blockers = [item.message for item in artifact_problems if item.pinned]
+    if checkout_problem is not None:
+        tool_blockers.insert(0, checkout_problem.message)
+    if document is None:
+        tool_blockers.extend(
+            [item.message for item in artifact_problems if item.field == "candidates"] or ["照合できる候補一覧が無い"]
+        )
+    for problem, change in checked.checks:
+        # 最初の問題だけを読む場合にも、写し違いを補えなかった理由が伝わるようにする。
+        blockers = evidence_blockers if change is not None or problem.field in _ARTIFACT_FIELDS else []
+        if change is not None and change.field == "review_tools":
+            blockers = blockers + tool_blockers
+        if blockers:
+            problems.append(replace(problem, message=f"{problem.message}（補えない理由: {'、'.join(blockers)}）"))
+        elif change is None or evidence is None:
+            problems.append(problem)
+        elif change.field == "active_findings" and evidence.active_findings != active:
+            problems.append(
+                PayloadProblem(
+                    "artifacts", "active_findings", "実行記録の active_findings が候補一覧の件数と一致しない"
+                )
+            )
+        else:
+            changes.append(change)
+    problems.extend(artifact_problems)
+    if evidence is not None and (
+        needs_evidence or any(supplied_paths.get(key) != path for key, path in evidence.paths.items())
+    ):
+        problems.extend(evidence.problems)
+    preserved = sorted(set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set()))
+    if problems:
+        raise PayloadRejected(problems, supplementable=changes, preserved=preserved)
+
+    if document is None:
+        raise PayloadRejected(
+            [PayloadProblem("artifacts", "candidates", "照合できる候補一覧が無い")],
+            supplementable=changes,
+            preserved=preserved,
+        )
+    result = deepcopy(payload)
+    for change in changes:
+        result[change.field] = deepcopy(change.value)
+    if changes:
+        rechecked = compare(result, paths, active)
+        if rechecked.checks:
+            raise PayloadRejected(
+                [problem for problem, _ in rechecked.checks], supplementable=changes, preserved=preserved
+            )
+    return PayloadSupplement(
+        payload=result,
+        fields=tuple(changes),
+        review=paths["review_file"],
+        candidates=paths["findings_file"],
+        document=document,
+        run_record=evidence.path if changes and evidence is not None else None,
+        run_record_sha256=evidence.sha256 if changes and evidence is not None else None,
+        request_sha256=request_sha256 if changes else None,
+    )
 
 
 def _stopped_failed_artifacts(
