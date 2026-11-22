@@ -192,7 +192,11 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 `rejection` は `scope`（その操作の拒否 `operation`／復旧が要る `recovery_required`）、`target`（`kind: "fix_check_result"`、`dispatch.json` の `path`、`revision`、分かれば `run_id`・`request_id`・`agent_id`）、`errors`（`check`・`location`・`message`、比較値がある場合は `expected`・`actual`）、`preserved`（読み取れた `dispatch.json` と `sha256`、試行の記録・変化したパス・予約など）、`next_operations`（`operation`・`when`・`effect`）、`history`（起点からの `signature`・`means`・`result`・`at`）を持つ。`signature` は `<分類>:fix-check:<要点>` で、同じ失敗かどうかの判断に使う。
 
-`record` は `dispatch.json` の隣の `accept.json` を指す。拒否時は出力に `at` を足して記録する。書けないか先行する記録を読めなければ `record` は null になるので、標準出力の JSON を記録として残す。保存前には `status: "publishing"`、`at`、`corrections` と、予定の 2 ファイルのパス・`sha256`（`files`）を記録し、両ファイルが予定と一致してから `accepted` に確定する。拒否で既存の `publishing`・`accepted` は上書きしない。`publishing` のままなら、ファイルがあっても受け取り済みとしない。同じ `accept` の再実行で照合し、予定外の変化がなく、予定のハッシュを再現できる場合だけ残りを保存して確定する。予定と実ファイルが合わない場合は保全し、下の判定手順に戻る。
+`record` は `dispatch.json` の隣の `accept.json` を指す。どの状態の記録にも、読み取った `dispatch.json` のバイト列の SHA-256 を `dispatch_sha256` に入れる。拒否時は出力に `at` と `dispatch_sha256` を足して記録する。`dispatch.json` を読めないか、新しい記録を書けなければ `record` は null になるので、標準出力の JSON を記録として残す。
+
+`accept.json` がシンボリックリンクではない通常ファイルで、JSON object として読め、`dispatch_sha256` が一致するときだけ、再開・再依頼・履歴に使う。結び付かない記録を見つけた場合は、参照先をたどらず `accept.unbound-<uuid>.json` に改名して保全する。保存先の変化も含め、通常の順に検査して拒否し、`rejection.errors` に `accept_record` の問題、`rejection.preserved` に保全したパスを載せる。改名できない場合は元の記録を上書きしない。次の操作に進む前に出所を確かめ、担当が作業範囲を越えて書いた場合はその違反として扱う。
+
+保存前には `status: "publishing"`、`at`、`corrections` と、予定の 2 ファイルのパス・`sha256`（`files`）を記録し、両ファイルが予定と一致してから `accepted` に確定する。拒否で、同じ `dispatch.json` に結び付いた `publishing`・`accepted` は上書きしない。`publishing` のままなら、ファイルがあっても受け取り済みとしない。同じ `accept` の再実行で照合し、予定外の変化がなく、予定のハッシュを再現できる場合だけ残りを保存して確定する。予定と実ファイルが合わない場合は保全し、下の判定手順に戻る。
 
 **補正する範囲。** runner が秘密を消した payload の写しだけを補正する。`verified`・`inventory` がともに object なら、payload と両文書の最上位の余分なキーを除く。`verified.kind`・`mode` の大小文字や区切りだけの違いと欠けた `schema`、対象版から決まる既存の候補ファイル名、実測 `verifier` を直す。`verified` の対象版の欄は、7 文字以上の短い SHA が Git で依頼の commit に一意に解決するか、欠けた欄に対して補正前の別の欄が依頼の完全 SHA と一致するときだけ直す。`fix_ids` の欠けは、もう一方の補正前の欄が依頼と同じ集合のときだけ補う。指摘では任意の `safety_path`・`cause_commit`・`first_present_head`・`late_detection` の `null`、`unverified` 以外の `missing_checks` の `null`・空白だけの文字列、`confirmed` 以外の `reproduction` の `null` を除く。
 
@@ -212,7 +216,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 ### 原因を伝えた再依頼
 
-単独の外部 run で、前の `accept.json` が `rejected` で `next_operations` に `--retry-of` があるときだけ、提示された前の `RUN_DIR` から続ける。起点の起動例と同じ wrapper を使い、`--request "$FIX_INPUT" --output-dir "$NEW_RUN_DIR"` を `--retry-of "$RUN_DIR" --output-dir "$NEW_RUN_DIR"` に替える。`$RUN_DIR` は提示された再依頼元を指す。`--request` は併用しない。**起点と同じ `--template`・`--assign` を付ける**（起点で省略したものは省略する）。割り当て・担当の定義・実効の期限・入力の確認済み一覧は変えない。
+単独の外部 run で、同じ run の `dispatch.json` に結び付いた `accept.json` が `rejected` で、`next_operations` に `--retry-of` があるときだけ、提示された前の `RUN_DIR` から続ける。起点の起動例と同じ wrapper を使い、`--request "$FIX_INPUT" --output-dir "$NEW_RUN_DIR"` を `--retry-of "$RUN_DIR" --output-dir "$NEW_RUN_DIR"` に替える。`$RUN_DIR` は提示された再依頼元を指す。`--request` は併用しない。**起点と同じ `--template`・`--assign` を付ける**（起点で省略したものは省略する）。割り当て・担当の定義・実効の期限・入力の確認済み一覧は変えない。
 
 新しい出力先は、起点の `RUN_DIR` と同じ親ディレクトリの直下にある未使用のパスにする。同じ依頼を `--request` で新たに始めて回数をリセットしない。helper が検出するのは同じ親に完成した `dispatch.json` がある場合だけで、実行中の起点や別の親の記録は検出しない。司令塔が同じ依頼の起動を管理する。再依頼は起点ごとに 2 回までで、予約した回は起動に失敗して記録が残らなくても数える。2 回目は、最初の再依頼で問題が減ったか原因が変わったと `history` と `errors` で確認できたときだけ使う。
 

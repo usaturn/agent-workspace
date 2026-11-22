@@ -575,6 +575,33 @@ def read_object(path: Path) -> dict[str, Any] | None:
         return None
 
 
+class UnboundAcceptRecord(Exception):
+    """既存の accept.json を今回の dispatch に結び付けられない。"""
+
+
+def read_accept_record(path: Path, digest: str | None) -> dict[str, Any] | None:
+    """記録がなければ None、あっても結び付かなければ拒む。"""
+    try:
+        # FIFO などは通常ファイルと確認するまで待ち受けも読み込みもしない。
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise UnboundAcceptRecord from None
+    try:
+        if digest is None or not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnboundAcceptRecord
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            record = as_object(json.load(stream))
+    except OSError, ValueError, RecursionError:
+        raise UnboundAcceptRecord from None
+    finally:
+        os.close(fd)
+    if record is None or record.get("dispatch_sha256") != digest:
+        raise UnboundAcceptRecord
+    return record
+
+
 def read_dispatch_bytes(run_dir: Path) -> bytes:
     try:
         return (run_dir / "dispatch.json").read_bytes()
@@ -1140,6 +1167,12 @@ def last_state(batch: Mapping[str, Any]) -> str:
     )
 
 
+ACCEPT_RECORD_SIGNATURE = "a:fix-check:accept_record"
+ACCEPT_RECORD_CONDITION = (
+    "RUN_DIR に accept 以外が書いた可能性のある記録があった。出所を確かめ、担当の作業範囲の違反として扱う"
+)
+
+
 RECOVERY_CHECKS = (
     ("dispatch_record", "a:fix-check:dispatch_record"),
     ("stop", "d:fix-check:stop_unconfirmed"),
@@ -1173,6 +1206,8 @@ def refuse(
         entry["check"] == "inventory" and entry["location"] == REPOSITORY_LOCATION for entry in errors
     ):
         recovery = PAYLOAD_ENVIRONMENT_SIGNATURE
+    if checks == {"accept_record"}:
+        recovery = ACCEPT_RECORD_SIGNATURE
     signature = recovery or (
         batch_signature(errors, state) if "batch" in checks else f"d:fix-check:{errors[0]['check']}"
     )
@@ -1217,8 +1252,17 @@ def retry_history(
     def event(path: Path | None, means: str) -> dict[str, Any]:
         if current is not None and path == current[0]:
             record = current[1]
+        elif path is None:
+            record = {}
         else:
-            record = (read_object(path / "accept.json") or {}) if path is not None else {}
+            try:
+                digest = hashlib.sha256(read_dispatch_bytes(path)).hexdigest()
+            except AcceptError:
+                digest = None
+            try:
+                record = read_accept_record(path / "accept.json", digest) or {}
+            except UnboundAcceptRecord:
+                record = {"status": "記録なし（結び付かない）"}
         return {
             "signature": record.get("signature"),
             "means": means,
@@ -1421,7 +1465,8 @@ def retry_addition(saved: Mapping[str, Any], batch: Mapping[str, Any], accept_re
 def retry_source(previous: Path, config: Config) -> RetrySource:
     previous = previous.absolute()
     try:
-        saved = read_dispatch(previous)
+        raw = read_dispatch_bytes(previous)
+        saved = decode_dispatch(raw)
         batch, data = check_dispatch_record(saved)
     except AcceptError:
         raise ValueError(INVALID_RETRY_SOURCE) from None
@@ -1442,7 +1487,10 @@ def retry_source(previous: Path, config: Config) -> RetrySource:
         or previous.parent != origin.parent
     ):
         raise ValueError(INVALID_RETRY_SOURCE)
-    accept_record = read_object(previous / "accept.json") or {}
+    try:
+        accept_record = read_accept_record(previous / "accept.json", hashlib.sha256(raw).hexdigest()) or {}
+    except UnboundAcceptRecord:
+        raise ValueError(RETRY_NOT_OFFERED) from None
     rejection = as_object(accept_record.get("rejection")) or {}
     if accept_record.get("status") != "rejected" or batch.get("state") == "self" or check_stop(batch):
         raise ValueError(RETRY_NOT_OFFERED)
@@ -1647,6 +1695,20 @@ def replace_bytes(path: Path, contents: bytes, *, mode: int = 0o600) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def publication_journal(record: Path, digest: str | None) -> dict[str, Any] | None:
+    saved = read_accept_record(record, digest)
+    return saved if saved is not None and saved.get("status") in ("publishing", "accepted") else None
+
+
+def preserve_unbound_accept_record(record: Path) -> tuple[Path, dict[str, Any]]:
+    preserved = record.with_name(f"accept.unbound-{uuid4().hex}.json")
+    try:
+        record.rename(preserved)
+    except OSError:
+        return record, issue("accept_record", record.name, "unbound accept record could not be moved; left in place")
+    return preserved, issue("accept_record", preserved.name, "preserved an accept record not bound to dispatch.json")
+
+
 def publishing_failure(message: str, *, corrections: list[dict[str, Any]] | None = None) -> AcceptError:
     return refuse([issue("publishing", "accept.json", message)], corrections=corrections)
 
@@ -1718,8 +1780,11 @@ def publish(
     batch: Mapping[str, Any],
     data: FixInput,
     before: dict[str, str],
+    digest: str,
     journal: dict[str, Any] | None,
+    record_problem: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    """検査済みの payload、または dispatch に結び付いた予定だけを保存する。"""
     review_dir = Path(data.review_dir)
     verified_dir = review_dir / "verified"
     paths = {
@@ -1749,6 +1814,8 @@ def publish(
                     0, issue("publishing", "accept.json", "the planned files cannot be rebuilt from dispatch.json")
                 )
             raise refuse(errors, corrections=corrections)
+        if record_problem is not None:
+            raise refuse([record_problem], corrections=corrections)
         assert corrected is not None
         contents = {
             "statement_candidates": json_bytes(corrected["inventory"]),
@@ -1774,6 +1841,7 @@ def publish(
         if journal is None:
             journal = {
                 "status": "publishing",
+                "dispatch_sha256": digest,
                 "at": datetime.now(UTC).isoformat(),
                 "files": manifest,
                 "corrections": corrections,
@@ -1842,6 +1910,7 @@ def rejection_result(
     digest: str | None,
     changes: list[str],
     journal: Mapping[str, Any] | None,
+    unbound_record: Path | None,
     at: str,
 ) -> dict[str, Any]:
     dispatch_path = run_dir / "dispatch.json"
@@ -1850,6 +1919,8 @@ def rejection_result(
     if digest is not None:
         preserved.insert(0, {"kind": "dispatch_record", "path": str(dispatch_path), "sha256": digest})
     preserved.extend({"kind": "review_change", "path": path} for path in changes)
+    if unbound_record is not None:
+        preserved.append({"kind": "accept_record", "path": str(unbound_record)})
     signature = error.signature or "d:fix-check:failed"
     chain_record = saved or {}
     origin = origin_path(chain_record)
@@ -1877,6 +1948,8 @@ def rejection_result(
             for op in next_operations(saved, run_dir, cause):
                 if op not in operations:
                     operations.append(op)
+    if unbound_record is not None:
+        operations = [{**op, "when": f"{op['when']}。{ACCEPT_RECORD_CONDITION}"} for op in operations]
     corrections = error.corrections
     if journal is not None:
         preserved.append({"kind": "accept_record", "path": str(record)})
@@ -1906,15 +1979,19 @@ def accept_result(run_dir: Path) -> dict[str, Any]:
     """段階ごとに検査し、結果を記録してから保存する。"""
     run_dir = run_dir.absolute()
     record = run_dir / "accept.json"
-    previous = read_object(record)
-    journal = previous if previous is not None and previous.get("status") in ("publishing", "accepted") else None
-    unreadable_record = previous is None and (record.exists() or record.is_symlink())
     saved: dict[str, Any] | None = None
     digest: str | None = None
+    journal: dict[str, Any] | None = None
+    unbound_record: Path | None = None
+    record_problem: dict[str, Any] | None = None
     changes: list[str] = []
     try:
         raw = read_dispatch_bytes(run_dir)
         digest = hashlib.sha256(raw).hexdigest()
+        try:
+            journal = publication_journal(record, digest)
+        except UnboundAcceptRecord:
+            unbound_record, record_problem = preserve_unbound_accept_record(record)
         saved = decode_dispatch(raw)
         batch, data = check_dispatch_record(saved)
         if stop_errors := check_stop(batch):
@@ -1937,21 +2014,25 @@ def accept_result(run_dir: Path) -> dict[str, Any]:
                 )
         if errors:
             raise refuse(errors, state=last_state(batch))
-        if unreadable_record:
-            raise publishing_failure("accept.json cannot be read; prior publication cannot be verified")
-        return publish(record, saved, batch, data, before, journal)
+        return publish(record, saved, batch, data, before, digest, journal, record_problem)
     except AcceptError as error:
         # 受け取り済みの記録も、今回 publish が作成した予定も、通常の拒否で上書きしない。
-        current = read_object(record)
-        if current is not None and current.get("status") in ("publishing", "accepted"):
-            journal = current
+        if unbound_record is None:
+            try:
+                journal = publication_journal(record, digest) or journal
+            except UnboundAcceptRecord:
+                unbound_record, record_problem = preserve_unbound_accept_record(record)
+        if record_problem is not None:
+            if record_problem not in error.errors:
+                error.errors.append(record_problem)
+            error.scope = "recovery_required"
         at = datetime.now(UTC).isoformat()
-        result = rejection_result(error, saved, run_dir, digest, changes, journal, at)
-        if unreadable_record:
+        result = rejection_result(error, saved, run_dir, digest, changes, journal, unbound_record, at)
+        if digest is None or unbound_record == record:
             result["record"] = None
         elif journal is None:
             try:
-                replace_bytes(record, json_bytes({**result, "at": at}))
+                replace_bytes(record, json_bytes({**result, "at": at, "dispatch_sha256": digest}))
             except OSError:
                 result["record"] = None
         error.result = result
