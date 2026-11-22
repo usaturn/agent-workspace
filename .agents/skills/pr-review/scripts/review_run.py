@@ -817,48 +817,16 @@ def _complete_draft_contents(
         markdown = text.split(EXECUTION_SECTION, 1)[0].rstrip() + EXECUTION_SECTION
         markdown += "```json\n" + json.dumps(execution, ensure_ascii=False, indent=2) + "\n```\n"
 
+    document: dict[str, Any] | None = None
     try:
-        value: object = json.loads(findings.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError) as error:
-        problems.append({"check": "draft.read", "location": "candidates", "message": str(error)})
-        raise workspace.DraftRejected(problems) from error
-    if not isinstance(value, dict):
-        problems.append(
-            {"check": "draft.read", "location": "candidates", "message": "candidates must be a JSON object"}
-        )
-        raise workspace.DraftRejected(problems)
+        document = {**workspace.read_findings_draft(findings), "timing": timing}
+    except workspace.DraftRejected as error:
+        problems.extend(error.problems)
 
-    document = {**cast(dict[str, Any], value), "timing": timing}
-    immutable = cast(Mapping[str, Any], context["immutable"])
-    for key, expected in immutable.items():
-        actual = document.get(key)
-        if json.dumps(actual, sort_keys=True, ensure_ascii=False) != json.dumps(
-            expected, sort_keys=True, ensure_ascii=False
-        ):
-            problems.append(
-                {
-                    "check": "draft.immutable",
-                    "location": key,
-                    "message": "value does not match the prepared draft",
-                    "expected": expected,
-                    "actual": actual,
-                }
-            )
-    coverage = document.get("coverage")
-    if not isinstance(coverage, dict) or not cast(dict[str, Any], coverage).get("read"):
-        problems.append(
-            {
-                "check": "draft.coverage",
-                "location": "coverage.read",
-                "message": "review coverage is missing; an unreviewed scaffold is not zero findings",
-            }
-        )
-    # 固定項目に誤りがあっても、prepare が指定した形式で編集可能な欄を検査する。
-    validation_document = {**document, **immutable}
-    problems.extend(workspace.findings_draft_problems(validation_document, markdown, state, state["model_name"]))
+    problems.extend(workspace.findings_draft_problems(document, markdown, state, state["model_name"]))
     if problems:
         raise workspace.DraftRejected(problems)
-    assert markdown is not None  # 読めなければ上の problems に入っている。
+    assert markdown is not None and document is not None  # 読めなければ上の problems に入っている。
     return markdown, document
 
 

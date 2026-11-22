@@ -959,89 +959,117 @@ def _draft_target_problems(
     return problems
 
 
-def _pair_entries(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        return []
-    return [
-        item
-        for entry in cast(list[object], value)
-        if (item := _json_object(entry)) is not None and isinstance(item.get("id"), str)
-    ]
-
-
-def _pair_document(document: Mapping[str, object]) -> dict[str, object]:
-    # 形式に不備があっても、読み取れる候補を本文と照合する。元の候補一覧は変更しない。
-    findings: list[dict[str, object]] = []
-    for item in _pair_entries(document.get("findings")):
-        locations = item.get("locations")
-        texts = (
-            [entry for entry in cast(list[object], locations) if isinstance(entry, str)]
-            if isinstance(locations, list)
-            else []
-        )
-        findings.append({**item, "locations": texts})
-    return {
-        **document,
-        "findings": findings,
-        "unverified_candidates": _pair_entries(document.get("unverified_candidates")),
-    }
+def _can_check_pair(document: Mapping[str, object]) -> bool:
+    # 要素を除外すると診断の添字がずれるので、照合に必要な型が揃った文書だけを渡す。
+    for key in ("findings", "unverified_candidates"):
+        entries = document.get(key)
+        if not isinstance(entries, list):
+            return False
+        for entry in cast(list[object], entries):
+            item = _json_object(entry)
+            if item is None or not isinstance(item.get("id"), str):
+                return False
+            if key == "findings":
+                locations = item.get("locations")
+                if not isinstance(locations, list) or not all(
+                    isinstance(location, str) for location in cast(list[object], locations)
+                ):
+                    return False
+    return True
 
 
 def findings_draft_problems(
-    value: object, markdown: str | None, state: Mapping[str, Any], model_name: str
+    value: dict[str, object] | None, markdown: str | None, state: Mapping[str, Any], model_name: str
 ) -> list[dict[str, Any]]:
-    """候補一覧の形式・対象・本文との食い違いを集める。"""
-    document = _json_object(value)
-    if document is None:
-        return [{"check": "draft.read", "location": "candidates", "message": "candidates must be a JSON object"}]
-
+    """読み取れた下書きを検査する。読み取りに失敗した側は None で受け取る。"""
+    problems: list[dict[str, Any]] = []
     review_findings = load_review_findings()
-    try:
-        review_findings.validate_document(value)
-    except review_findings.FindingsError as error:
-        problems = _draft_validation_problems("draft.schema", error.problems)
-    else:
-        problems = _draft_target_problems(document, state, model_name)
+    if value is not None:
+        validation_document = value
+        context = state.get("run_context", {})
+        if "immutable" in context:
+            immutable = context["immutable"]
+            for key, expected in immutable.items():
+                actual = value.get(key)
+                # キーの順は無視するが、数値など JSON の型の違いは区別する。
+                if key not in value or json.dumps(actual, sort_keys=True, ensure_ascii=False) != json.dumps(
+                    expected, sort_keys=True, ensure_ascii=False
+                ):
+                    problems.append(
+                        {
+                            "check": "draft.immutable",
+                            "location": key,
+                            "message": "value does not match the prepared draft",
+                            "expected": expected,
+                            "actual": actual,
+                        }
+                    )
+            coverage = _json_object(value.get("coverage"))
+            if coverage is None or not coverage.get("read"):
+                problems.append(
+                    {
+                        "check": "draft.coverage",
+                        "location": "coverage.read",
+                        "message": "review coverage is missing; an unreviewed scaffold is not zero findings",
+                    }
+                )
+            # 固定項目を直したときに現れる形式の不備も、最初の拒否で返す。
+            validation_document = {**value, **immutable}
+        try:
+            review_findings.validate_document(validation_document)
+        except review_findings.FindingsError as error:
+            problems.extend(_draft_validation_problems("draft.schema", error.problems))
+        else:
+            problems.extend(_draft_target_problems(validation_document, state, model_name))
 
     if markdown is not None:
-        pair_document = _pair_document(document)
         try:
-            review_findings.check_pair(markdown, pair_document)
+            if value is not None and _can_check_pair(value):
+                review_findings.check_pair(markdown, value)
+            else:
+                problems.extend(
+                    {"check": "draft.pair", "location": "markdown", "message": message}
+                    for message in review_findings.parse_review_markdown(markdown).problems()
+                )
         except review_findings.FindingsError as error:
             problems.extend(_draft_validation_problems("draft.pair", error.problems))
-        except (TypeError, KeyError, AttributeError, ValueError) as error:
-            problems.append(
-                {
-                    "check": "draft.pair",
-                    "location": "candidates",
-                    "message": f"the pair check could not run: {type(error).__name__}",
-                }
-            )
+        except ValueError as error:
+            problems.append({"check": "draft.pair", "location": "markdown", "message": str(error)})
     return problems
 
 
-def _draft_read_error(location: str, message: str) -> DraftRejected:
-    return DraftRejected([{"check": "draft.read", "location": location, "message": message}])
+def _findings_read_error(message: str) -> DraftRejected:
+    return DraftRejected([{"check": "draft.read", "location": "candidates", "message": message}])
+
+
+def read_findings_draft(findings_draft: Path) -> dict[str, object]:
+    """候補ファイルを JSON object として読む。"""
+    try:
+        if not findings_draft.is_file():
+            raise _findings_read_error(f"findings draft is missing or is not a regular file: {findings_draft}")
+        value: object = json.loads(findings_draft.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise _findings_read_error(str(error)) from error
+    document = _json_object(value)
+    if document is None:
+        raise _findings_read_error("candidates must be a JSON object")
+    return document
 
 
 def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, Any], model_name: str) -> None:
-    """候補一覧の下書きを検査し、レビューの下書きと突き合わせる。問題があれば何も保存させない。"""
-    if not findings_draft.is_file():
-        raise _draft_read_error(
-            "candidates",
-            f"findings draft is missing: {findings_draft}; write it, or save without --findings and say so",
-        )
+    """候補一覧と本文の下書きを検査し、問題があれば保存を拒否する。"""
+    problems: list[dict[str, Any]] = []
+    value = None
+    markdown = None
     try:
-        value: object = json.loads(findings_draft.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as error:
-        raise _draft_read_error("candidates", f"findings draft is not valid JSON: {error.msg}") from error
-    except (OSError, ValueError) as error:
-        raise _draft_read_error("candidates", str(error)) from error
+        value = read_findings_draft(findings_draft)
+    except DraftRejected as error:
+        problems.extend(error.problems)
     try:
         markdown = draft.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        raise _draft_read_error("markdown", str(error)) from error
-    problems = findings_draft_problems(value, markdown, state, model_name)
+        problems.append({"check": "draft.read", "location": "markdown", "message": str(error)})
+    problems.extend(findings_draft_problems(value, markdown, state, model_name))
     if problems:
         raise DraftRejected(problems)
 
