@@ -76,10 +76,11 @@ def test_saved_response_is_the_final_text_before_json_extraction(repository: Pat
     events = [_session(), _agent_end([_assistant(final_text)]), {"type": "agent_settled"}]
     ndjson = "\n".join(json.dumps(event) for event in events)
     script = f"print({ndjson!r})"
+    reference = "#1155"
     batch = run_workflow(
         _configuration(script, "json"),
         "audit",
-        "Inspect this patch",
+        f"対象は{reference}です",
         repository,
         output_dir=tmp_path / "run",
         response_store=tmp_path / "store",
@@ -91,6 +92,7 @@ def test_saved_response_is_the_final_text_before_json_extraction(repository: Pat
     shutil.rmtree(batch.artifact_dir)
     entry = json.loads(attempt.response_record.path.read_text(encoding="utf-8"))
     assert entry["response"] == final_text
+    assert entry["prompt_references"] == [reference]
     assert attempt.payload == {"ok": True, "note": "改行\nを含む"}
 
 

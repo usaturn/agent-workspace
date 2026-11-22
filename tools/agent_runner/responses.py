@@ -26,7 +26,7 @@ _REPOSITORY = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 _NUMBER = r"[1-9][0-9]*"
 SUBJECT_REFERENCE = re.compile(rf"https://github\.com/{_REPOSITORY}/(?:pull|issues)/{_NUMBER}")
 _PROMPT_REFERENCE = re.compile(
-    rf"(?:{SUBJECT_REFERENCE.pattern}|(?<![A-Za-z0-9_.-]){_REPOSITORY}#{_NUMBER}|(?<![^\W_])(?<![#&])#{_NUMBER})(?!\d)"
+    rf"(?:{SUBJECT_REFERENCE.pattern}|(?<![A-Za-z0-9_.-]){_REPOSITORY}#{_NUMBER}|(?<![0-9#&])#{_NUMBER})(?!\d)"
 )
 _DAY_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _ENTRY_NAME = re.compile(r"([a-f0-9]{32})\.([a-f0-9]{32})\.attempt-([1-9][0-9]*)\.json")
