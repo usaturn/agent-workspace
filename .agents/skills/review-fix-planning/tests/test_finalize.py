@@ -178,16 +178,16 @@ def test_missing_or_wrong_verification_stops_before_network(mutation: str) -> No
     assert result["outcome"] == "stopped" and gh.calls == []
 
 
-@pytest.mark.parametrize("condition", ["draft", "mergeable"])
-def test_invalid_pr_state_does_not_post_or_merge(condition: str) -> None:
+@pytest.mark.parametrize(
+    ("key", "value", "blocked_by"),
+    [("isDraft", True, "draft"), ("mergeable", "CONFLICTING", "base_conflict")],
+)
+def test_invalid_pr_state_does_not_post_or_merge(key: str, value: object, blocked_by: str) -> None:
     gh = FakeGh()
-    key, value = {
-        "draft": ("isDraft", True),
-        "mergeable": ("mergeable", "CONFLICTING"),
-    }[condition]
     gh.view[key] = value
     result = mod.finalize(record(), "状況", checks(), runner=gh)
     assert result["outcome"] == "stopped" and "wait_for" not in result
+    assert result["blocked_by"] == blocked_by
     assert gh.writes() == []
 
 

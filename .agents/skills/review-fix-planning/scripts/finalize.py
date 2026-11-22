@@ -13,10 +13,11 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("planning_final_post", SCRIPT_DIR / "upsert_pr_comment.py")
@@ -40,8 +41,10 @@ FIELDS = (
     "statusCheckRollup",
     "closingIssuesReferences",
 )
-GREEN_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
-PENDING_STATUSES = frozenset({"PENDING", "EXPECTED"})
+GREEN_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
+FAILED_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")
+PENDING_CHECK_STATUSES = ("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING")
+PENDING_STATUSES = ("PENDING", "EXPECTED")
 _SECRET_PATTERNS = (
     re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/-]{16,}"),
@@ -66,9 +69,9 @@ class Stop(Exception):
 
     wait_for は、待てば解消する状態（ci: 公開CIの実行中・待機中、mergeable: GitHubがマージ可否を計算中）。
     司令塔が待ってから同じ記録で再実行する。
-    blocked_by は、待っても解消しない停止の原因（base_conflict: PRがbaseと競合している）。
-    司令塔は同じ記録で再実行せず、ループの外のbase取り込みの手順に進む。
+    blocked_by は、待っても解消しない停止の原因。
     detail は gh の失敗の内容など、原因を後から調べるための補足（結果の stop_detail）。
+    errors は検査で見つかった問題、observed は検証済みの対象と食い違った PR の観測値。
     """
 
     def __init__(
@@ -78,37 +81,108 @@ class Stop(Exception):
         wait_for: str | None = None,
         blocked_by: str | None = None,
         detail: str | None = None,
+        errors: list[dict[str, Any]] | None = None,
+        observed: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(reason)
         self.wait_for = wait_for
         self.blocked_by = blocked_by
         self.detail = detail
+        self.errors = errors
+        self.observed = observed
+
+
+def _observed_value(value: object) -> str | int | bool | None:
+    # 不正な object や配列を診断に丸ごと写さない。
+    if isinstance(value, str):
+        return _detail(value)
+    if value is None or isinstance(value, (int, bool)):
+        return value
+    return type(value).__name__
 
 
 def check_evidence(checks: Mapping[str, Any], head: str) -> None:
+    errors: list[dict[str, Any]] = []
+
+    def add(location: str, message: str, **values: Any) -> None:
+        errors.append({"check": "evidence", "location": location, "message": message, **values})
+
+    missing = "environment: 同じHEADの正式検証の実行記録が無い"
+    extra = checks.keys() - {"head", "commands"}
+    if extra:
+        add("checks", missing, expected=["head", "commands"], actual=sorted(_detail(key) for key in checks))
+    if checks.get("head") != head:
+        add("head", missing, expected=head, actual=_observed_value(checks.get("head")))
     commands = checks.get("commands")
-    if (
-        set(checks) != {"head", "commands"}
-        or checks.get("head") != head
-        or not isinstance(commands, list)
-        or not commands
-    ):
-        raise Stop("environment: 同じHEADの正式検証の実行記録が無い")
-    for command in cast(list[Any], commands):
-        if not isinstance(command, dict):
-            raise Stop("environment: 検証コマンドの実行記録が不正")
-        command = cast(dict[str, Any], command)
-        if set(command) != {"argv", "exit_code"}:
-            raise Stop("environment: 検証コマンドの実行記録が不正")
-        argv = command["argv"]
+    if not isinstance(commands, list) or not commands:
+        add("commands", missing)
+    else:
+        for index, command in enumerate(cast(list[Any], commands)):
+            location = f"commands[{index}]"
+            invalid = "environment: 検証コマンドの実行記録が不正"
+            if not isinstance(command, dict):
+                add(location, invalid, expected="object", actual=type(command).__name__)
+                continue
+            command = cast(dict[str, Any], command)
+            if set(command) != {"argv", "exit_code"}:
+                add(location, invalid, expected=["argv", "exit_code"], actual=sorted(_detail(key) for key in command))
+            if "argv" in command:
+                argv = command["argv"]
+                if (
+                    not isinstance(argv, list)
+                    or not argv
+                    or any(
+                        not isinstance(arg, str) or not arg.strip() or "\x00" in arg for arg in cast(list[Any], argv)
+                    )
+                ):
+                    add(f"{location}.argv", "environment: 検証コマンドの引数が不正")
+            if "exit_code" in command:
+                code = command["exit_code"]
+                if type(code) is not int or code != 0:
+                    add(
+                        f"{location}.exit_code",
+                        "environment: 正式検証が成功していない",
+                        expected=0,
+                        actual=code if type(code) is int else type(code).__name__,
+                    )
+    if errors:
+        raise Stop(errors[0]["message"], errors=errors)
+
+
+_CI_FAILED = "external: 公開PRのCIに失敗した検査がある"
+_CI_NOT_GREEN = "external: 公開PRのCI状態が成功ではない"
+_CI_PENDING = "external: 公開PRのCIが完了していない（実行中・待機中）"
+_CI_NO_SUCCESS = "external: 公開PRのCIに成功した検査が無い"
+
+
+def _ci_item(check: Mapping[str, Any]) -> tuple[str, str, Any]:
+    """結果の区分・診断・観測値。未完了の CheckRun は結論が null になる。"""
+    kind = check.get("__typename")
+    if kind == "CheckRun":
+        status, conclusion = check.get("status"), check.get("conclusion")
+        if conclusion in FAILED_CONCLUSIONS:
+            return "ci_failed", _CI_FAILED, conclusion
         if (
-            not isinstance(argv, list)
-            or not argv
-            or any(not isinstance(arg, str) or not arg.strip() or "\x00" in arg for arg in cast(list[Any], argv))
+            status in PENDING_CHECK_STATUSES
+            and "conclusion" in check
+            and (conclusion is None or conclusion in GREEN_CONCLUSIONS)
         ):
-            raise Stop("environment: 検証コマンドの引数が不正")
-        if type(command["exit_code"]) is not int or command["exit_code"] != 0:
-            raise Stop("environment: 正式検証が成功していない")
+            return "pending", _CI_PENDING, status
+        if status == "COMPLETED":
+            if conclusion == "SUCCESS":
+                return "success", "", conclusion
+            if conclusion in GREEN_CONCLUSIONS:
+                return "ci_no_success", _CI_NO_SUCCESS, conclusion
+            return "ci_unknown", _CI_FAILED, conclusion
+        return "ci_unknown", _CI_NOT_GREEN, status if status not in PENDING_CHECK_STATUSES else conclusion
+    if kind == "StatusContext":
+        state = check.get("state")
+        if state == "SUCCESS":
+            return "success", "", state
+        if state in PENDING_STATUSES:
+            return "pending", _CI_PENDING, state
+        return ("ci_failed" if state in ("FAILURE", "ERROR") else "ci_unknown"), _CI_NOT_GREEN, state
+    return "ci_unknown", _CI_NOT_GREEN, kind
 
 
 def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
@@ -117,41 +191,70 @@ def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
         return
     checks = view.get("statusCheckRollup")
     if not isinstance(checks, list) or not checks:
-        raise Stop("external: 公開PRのCI結果が無い")
-    passed = pending = False
-    for check in cast(list[Any], checks):
-        if not isinstance(check, dict):
-            raise Stop("external: CI結果の形式が不明")
-        check = cast(dict[str, Any], check)
-        kind = check.get("__typename")
-        if kind == "CheckRun" and check.get("status") != "COMPLETED":
-            pending = True
-        elif kind == "CheckRun":
-            if check.get("conclusion") not in GREEN_CONCLUSIONS:
-                raise Stop("external: 公開PRのCIに失敗した検査がある")
-            passed |= check.get("conclusion") == "SUCCESS"
-        elif kind == "StatusContext" and check.get("state") in PENDING_STATUSES:
-            pending = True
-        elif kind == "StatusContext" and check.get("state") == "SUCCESS":
-            passed = True
+        message = "external: 公開PRのCI結果が無い"
+        raise Stop(
+            message,
+            blocked_by="ci_unknown",
+            errors=[
+                {
+                    "check": "ci",
+                    "location": "statusCheckRollup",
+                    "message": message,
+                    "actual": [] if isinstance(checks, list) else _observed_value(checks),
+                }
+            ],
+        )
+    passed = False
+    errors: dict[str, list[dict[str, Any]]] = {
+        key: [] for key in ("ci_failed", "ci_unknown", "pending", "ci_no_success")
+    }
+    for index, check in enumerate(cast(list[Any], checks)):
+        location = f"statusCheckRollup[{index}]"
+        if isinstance(check, dict):
+            check = cast(dict[str, Any], check)
+            category, message, actual = _ci_item(check)
+            if category == "success":
+                passed = True
+                continue
+            name = check.get("context" if check.get("__typename") == "StatusContext" else "name")
+            if isinstance(name, str) and (name := _detail(name)):
+                location = name
         else:
-            raise Stop("external: 公開PRのCI状態が成功ではない")
-    # 失敗はすぐ止める。未完了は、全件に失敗が無いときだけ待てば進む停止にする。
-    if pending:
-        raise Stop("external: 公開PRのCIが完了していない（実行中・待機中）", wait_for="ci")
+            category, message, actual = "ci_unknown", "external: CI結果の形式が不明", type(check).__name__
+        errors[category].append(
+            {"check": "ci", "location": location, "message": message, "actual": _observed_value(actual)}
+        )
+    failures = errors["ci_failed"] + errors["ci_unknown"] + errors["pending"]
+    if failures:
+        category = next(key for key in ("ci_failed", "ci_unknown", "pending") if errors[key])
+        raise Stop(
+            failures[0]["message"],
+            wait_for="ci" if category == "pending" else None,
+            blocked_by=None if category == "pending" else category,
+            errors=failures,
+        )
     if not passed:
-        raise Stop("external: 公開PRのCIに成功した検査が無い")
+        raise Stop(_CI_NO_SUCCESS, blocked_by="ci_no_success", errors=errors["ci_no_success"])
 
 
 def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False) -> None:
-    if view.get("headRefOid") != head:
-        raise Stop("external: PRのHEADが検証済みHEADから変わった")
-    if allow_merged and view.get("state") == "MERGED" and view.get("mergedAt"):
-        return
-    if view.get("state") != "OPEN":
-        raise Stop("external: PRがOPENではない")
+    state, actual_head = view.get("state"), view.get("headRefOid")
+    moved = "external: PRのHEADが検証済みHEADから変わった"
+    if allow_merged and state == "MERGED":
+        if actual_head != head:
+            raise Stop(
+                moved,
+                blocked_by="merged_head_mismatch",
+                observed={"state": state, "headRefOid": _observed_value(actual_head)},
+            )
+        if view.get("mergedAt"):
+            return
+    if state != "OPEN":
+        raise Stop("external: PRがOPENではない", blocked_by="not_open")
+    if actual_head != head:
+        raise Stop(moved, blocked_by="head_moved")
     if view.get("isDraft") is not False:
-        raise Stop("external: PRがdraftになっている")
+        raise Stop("external: PRがdraftになっている", blocked_by="draft")
     if view.get("mergeable") == "UNKNOWN":
         # GitHubはbaseが動くとmergeableを非同期に計算し直し、計算前の問い合わせにはUNKNOWNを返す。
         raise Stop("external: GitHubがマージ可否を計算中（mergeable=UNKNOWN）", wait_for="mergeable")
@@ -180,17 +283,53 @@ def closing_issues(view: Mapping[str, Any], repo: str) -> list[int]:
     return numbers
 
 
-def round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]]) -> int | None:
-    """このサイクルの自分のコメントIDを返す。過去の記録と照合できなければ記録の問題として止める。
+def _problem_errors(check: str, problems: Sequence[str]) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+    for problem in problems:
+        location, separator, message = problem.partition(": ")
+        if not separator or check == "duplicate_round":
+            location, message = check, problem
+        if check == "history":
+            location = location.removeprefix("comment ")
+        errors.append({"check": check, "location": _detail(location), "message": _detail(message)})
+    return errors
 
-    問題の文にはマーカーや '<!--' が入りうる。stopped の記録に写せるよう、判断IDだけを添える。
-    """
+
+def _round_stop(check: str, problems: Sequence[str], additional: Sequence[str] = ()) -> Stop:
+    # 問題の文にはマーカーが入りうる。stopped の記録に写す stop_reason には判断IDだけを添える。
+    ids = sorted({match.group(0) for match in poster.records.DECISION_ID.finditer("\n".join(problems))})
+    detail = f"（判断: {', '.join(ids)}）" if ids else ""
+    return Stop(
+        f"environment: PR上の過去の記録と照合できない{detail}", errors=_problem_errors(check, [*problems, *additional])
+    )
+
+
+def round_target(checked: Mapping[str, Any], comments: Sequence[Mapping[str, Any]]) -> int | None:
+    """このサイクルの自分のコメントIDを返し、更新対象以外の記録と照合する。"""
     try:
-        return cast(int | None, poster._round_target(checked, comments))
+        existing = cast(int | None, poster.find_round_comment_id(comments, checked))
     except poster.CommentError as error:
-        ids = sorted({match.group(0) for match in poster.records.DECISION_ID.finditer(str(error))})
-        detail = f"（判断: {', '.join(ids)}）" if ids else ""
-        raise Stop(f"environment: PR上の過去の記録と照合できない{detail}") from None
+        raise _round_stop("duplicate_round", [str(error)]) from None
+    excluded = () if existing is None else (existing,)
+    try:
+        prior = poster.records.read_state(comments, expected_pr=checked["pr"], exclude_comment_ids=excluded)
+    except poster.records.RecordError as error:
+        raise _round_stop("history", error.problems) from None
+
+    against: list[str] = []
+    try:
+        poster.records.check_against(checked, prior)
+    except poster.records.RecordError as error:
+        against = error.problems
+    try:
+        poster.records.check_input_basis(checked, prior, existing=posted_record(comments, existing))
+    except poster.records.RecordError as error:
+        if against:
+            raise _round_stop("against_history", against, error.problems) from None
+        raise _round_stop("against_history", error.problems) from None
+    if against:
+        raise _round_stop("against_history", against)
+    return existing
 
 
 def posted_record(comments: Sequence[Mapping[str, Any]], comment_id: int | None) -> dict[str, Any] | None:
@@ -217,6 +356,181 @@ def view_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
     return issue
 
 
+class _ErrorInfo(TypedDict, total=False):
+    target: dict[str, Any]
+    pr_target: dict[str, Any]
+    step: str
+    errors: list[dict[str, Any]]
+    observed: dict[str, Any]
+    kind: str
+    cause: str | None
+    read_failed: bool
+    save_failed: bool
+
+
+_NEXT_OPERATIONS = {
+    "wait": (
+        "同じ入力で `finalize.py --wait-seconds <N>`",
+        "実行予算の残りがあり、`gh pr checks` の状態が前回から進んだ（CI）／間をおいた（mergeable）",
+        "待ってから同じ工程の照合をやり直す",
+    ),
+    "head_moved": ("新しい HEAD でサイクルをやり直す", "常に", "新しい HEAD のレビューに戻る"),
+    "base_conflict": (
+        "`pr-review-fix-loop/references/base-conflict.md` の手順",
+        "ループから呼ばれた",
+        "base を取り込んで新しい run を始める",
+    ),
+    "ci_failed": (
+        "失敗した検査を直し、新しい commit をレビューに回す",
+        "失敗の原因がこの PR の変更にある",
+        "新しい HEAD のレビューに戻る",
+    ),
+    "merge_unconfirmed": (
+        "gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid",
+        "間をおいて（読み取りだけ）",
+        "同じ HEAD で `MERGED` なら、同じ入力で `finalize.py` を再実行する"
+        "（マージ済みの経路で Issue だけを更新し、マージを再送しない）。それ以外は止まる",
+    ),
+    "evidence": (
+        "検証のログから実証ファイルを作り直し、同じ入力で再実行",
+        "ログが記録の `reviewed_head`・終了コード 0 を示す",
+        "検査をやり直す",
+    ),
+    "evidence_head": (
+        "記録の `reviewed_head` で正式な検証を実行し直し、実証ファイルを作り直す",
+        "ログが同じ HEAD を示さない",
+        "新しい実証で再実行",
+    ),
+    "evidence_failed": (
+        "一時的な環境の失敗なら同じ HEAD で正式な検証を実行し直す。"
+        "コード・テストの失敗なら直して新しい commit にし、新しい HEAD のレビューに戻る",
+        "常に（`exit_code` を書き換えない）",
+        "再検証の後、新しい実証で再実行",
+    ),
+    "record": ("記録・本文を直し、`review_records.py validate` を通して再実行", "常に", "検査をやり直す"),
+    "against_history": (
+        "`fold` で最新の履歴を読み直し、今回の記録を作り直して "
+        "`review_records.py validate --comments-file` で照合し直す",
+        "問題が今回の記録の欄を指す",
+        "照合をやり直す。問題がほかのエージェントの記録・番号の大きいサイクルを指すなら止まる（条件 3）",
+    ),
+    "history": (
+        "壊れた記録を保全し、利用者に直す・消すことを求める",
+        "常に",
+        "止まる（条件 2）。自分の入力の作り直しでは解消しない。"
+        "`finalize.py`・`upsert` には除外する ID を渡す経路が無い"
+        "（読まない ID の指定は入口の `fold`・`validate` だけで使える）",
+    ),
+    "duplicate_round": ("上書きせず、コメント ID を示して報告", "常に", "止まる（条件 3）"),
+    "post_unknown": (
+        "60 秒以上おいて `upsert_pr_comment.py --reconcile-only`（読み直しは 2 回まで）",
+        "記録付きの投稿",
+        "見つかれば投稿済みとして同じ入力で `finalize.py` を再実行（更新になる）。"
+        "`not_found` が 2 回続けば未実施として同じ入力で 1 回だけ再実行。"
+        "`read_failed` のまま上限なら止まる（3.4）",
+    ),
+    "patch_unknown": ("上書きせず、コメント ID と観測を報告", "常に", "止まる（条件 3）"),
+    "read_failed": ("同じ入力で再実行", "読み取りの一時的な失敗（1 回）", "やり直す"),
+    "issue": ("同じ入力で再実行", "マージ済み（`merged: true`）", "マージ済みの経路で Issue の更新だけを行う"),
+    "cli_input": ("ファイルを作り直す／別の通常ファイルの結果パスを指定して再実行", "常に", "最初からやり直す"),
+    "cli_save": (
+        "stdout の結果を別の通常ファイルに保存し直す",
+        "常に",
+        "`merge_requested` が真なら finalize を再実行せず `merge_unconfirmed` の照合に従う",
+    ),
+}
+
+
+def _next_operation_keys(result: Mapping[str, Any], error_info: _ErrorInfo, *, recovery: bool) -> list[str]:
+    if error_info.get("target", {}).get("kind") != "pull_request":
+        return ["cli_save" if error_info.get("save_failed") else "cli_input"]
+    kind = error_info.get("kind")
+    if kind == "post_unknown":
+        cause = error_info.get("cause")
+        if cause == "duplicate":
+            return ["duplicate_round"]
+        return ["post_unknown"] if cause in ("not_found", "read_failed") else []
+    if kind == "patch_unknown":
+        return ["patch_unknown"]
+    if result.get("merged") and error_info.get("step", "").startswith("Issue #"):
+        return ["issue"]
+    if blocked := result.get("blocked_by"):
+        return [blocked] if blocked in _NEXT_OPERATIONS else []
+    if result.get("merge_requested") and not result.get("merged"):
+        return ["merge_unconfirmed"]
+    if result.get("wait_for"):
+        return ["wait"]
+    errors = error_info.get("errors", [])
+    if errors:
+        check = errors[0]["check"]
+        if check == "evidence":
+            if any(type(item.get("actual")) is int and item["location"].endswith(".exit_code") for item in errors):
+                return ["evidence_failed"]
+            return (
+                ["evidence", "evidence_head"] if any(item["location"] == "head" for item in errors) else ["evidence"]
+            )
+        if check in ("body", "record"):
+            return ["record"]
+        if check in ("history", "duplicate_round", "against_history"):
+            return [check]
+    return ["read_failed"] if error_info.get("read_failed") and not recovery and not result.get("merged") else []
+
+
+def _pr_target(record: Mapping[str, Any]) -> dict[str, Any]:
+    target: dict[str, Any] = {"kind": "pull_request"}
+    pr = record.get("pr")
+    if isinstance(pr, Mapping):
+        pr = cast(Mapping[str, Any], pr)
+        if isinstance(repo := pr.get("repository"), str):
+            target["repository"] = _detail(repo)
+        if type(number := pr.get("number")) is int:
+            target["number"] = number
+    if isinstance(head := record.get("reviewed_head"), str):
+        target["revision"] = _detail(head)
+    return target
+
+
+def build_rejection(result: Mapping[str, Any], error_info: _ErrorInfo) -> dict[str, Any]:
+    target: dict[str, Any] = dict(error_info.get("target", {"kind": "pull_request"}))
+    pr_target = error_info.get("pr_target", target)
+    if "observed" in error_info:
+        target["observed"] = error_info["observed"]
+    prior = result.get("rejection", {})
+    kind = error_info.get("kind", prior.get("kind"))
+    recovery = "comment" in result or bool(result.get("merge_requested")) or kind in ("post_unknown", "patch_unknown")
+    preserved: list[dict[str, Any]] = []
+    if "comment" in result:
+        comment = result["comment"]
+        comment_id = comment["comment_id"]
+        ref = comment.get("url") or (
+            f"https://github.com/{pr_target['repository']}/pull/{pr_target['number']}#issuecomment-{comment_id}"
+        )
+        preserved.append({"kind": "pr_comment", "ref": _detail(ref), "id": comment_id})
+    if result.get("merged"):
+        preserved.append({"kind": "merge", "commit": pr_target["revision"]})
+    step = error_info.get("step", "input")
+    errors = error_info.get("errors")
+    if errors is None:
+        reason = result["stop_reason"]
+        if detail := result.get("stop_detail"):
+            reason = f"{reason}: {detail}"
+        errors = [{"check": step, "location": step, "message": reason}]
+    keys = _next_operation_keys(result, error_info, recovery=recovery)
+    rejection: dict[str, Any] = {
+        "scope": "recovery_required" if recovery else "operation",
+        "target": target,
+        "errors": [{**item, "message": _detail(item["message"])} for item in errors],
+        "preserved": preserved,
+        "next_operations": [
+            dict(zip(("operation", "when", "effect"), _NEXT_OPERATIONS[key], strict=True)) for key in keys
+        ],
+        "history": [],
+    }
+    if kind is not None:
+        rejection.update(kind=kind, cause=error_info.get("cause", prior.get("cause")))
+    return rejection
+
+
 def finalize(
     record: Mapping[str, Any],
     markdown: str,
@@ -224,17 +538,26 @@ def finalize(
     *,
     runner: Any = None,
     registry_path: Path | None = None,
+    now: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
+    """最終化する。`now` は復旧履歴の時刻用（ここでは履歴への追記はまだ行わない）。"""
     active = poster.GhRunner() if runner is None else runner
     merged = False
     step = "input"
     result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": []}
+    error_info: _ErrorInfo = {"target": _pr_target(record)}
     try:
         checked = poster.records.validate_record(dict(record))
+        error_info["target"] = _pr_target(checked)
         try:
             checked, _ = poster._checked_record(checked, checked["planner"]["model"], markdown)
-        except poster.CommentError:
-            raise Stop("environment: 状況本文が投稿の条件を満たさない（空・マーカー・上限超過など）") from None
+        except poster.CommentError as error:
+            cause = error.__cause__
+            problems = cause.problems if isinstance(cause, poster.records.RecordError) else [str(error)]
+            raise Stop(
+                "environment: 状況本文が投稿の条件を満たさない（空・マーカー・上限超過など）",
+                errors=_problem_errors("body", problems),
+            ) from None
         if checked["outcome"] != "no_fix_needed":
             raise Stop("permission: Fix/Hold/Unverifiedの無いno_fix_needed記録だけを最終化できる")
         head = checked["reviewed_head"]
@@ -271,6 +594,7 @@ def finalize(
                 check_ci(view, repo, registry)
                 step = "merge"
                 # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
+                result["merge_requested"] = True
                 poster.run_gh(
                     ["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=active
                 )
@@ -315,14 +639,27 @@ def finalize(
             result["wait_for"] = error.wait_for
         if error.blocked_by is not None:
             result["blocked_by"] = error.blocked_by
-    except poster.records.RecordError:
+        if error.errors is not None:
+            error_info["errors"] = error.errors
+        if error.observed is not None:
+            error_info["observed"] = error.observed
+    except poster.records.RecordError as error:
         result["stop_reason"] = "environment: 状況記録が不正で最終化を開始できない"
+        error_info["errors"] = _problem_errors("record", error.problems)
     except poster.CommentError as error:
         result["stop_reason"] = f"external: {step} の取得・検査・書込みに失敗した"
         result["stop_detail"] = _detail(str(error))
+        if step == "status posting":
+            error_info.update(kind=error.kind, cause=error.cause)
+        else:
+            error_info["read_failed"] = step in ("PR state/HEAD", "round history")
     except OSError, ValueError:
         result["stop_reason"] = f"environment: {step} の実行に必要な入力・コマンドを利用できない"
+        error_info["read_failed"] = step in ("PR state/HEAD", "round history")
     result["merged"] = merged
+    if result["outcome"] == "stopped":
+        error_info["step"] = step
+        result["rejection"] = build_rejection(result, error_info)
     return result
 
 
@@ -375,13 +712,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": []}
     temporary: Path | None = None
+    pr_target: dict[str, Any] = {}
     stage = "入力読取り"
+    file_kind, path = "record_file", args.record_file
     try:
-        record = read_object(args.record_file)
-        markdown = args.body_file.read_text(encoding="utf-8")
-        checks = read_object(args.checks_file)
+        record = read_object(path)
+        file_kind, path = "body_file", args.body_file
+        markdown = path.read_text(encoding="utf-8")
+        file_kind, path = "checks_file", args.checks_file
+        checks = read_object(path)
         stage = "結果保存先の準備"
-        destination = args.result_file
+        file_kind, path = "result_file", args.result_file
+        destination = path
         if destination.is_symlink() or destination.exists() and not destination.is_file():
             raise ValueError("result must be a regular file, not a symlink")
         with tempfile.NamedTemporaryFile(
@@ -393,14 +735,23 @@ def main(argv: list[str] | None = None) -> int:
         ) as stream:
             temporary = Path(stream.name)
             result = finalize(record, markdown, checks, registry_path=args.registry)
+            pr_target = _pr_target(record)
             stage = "最終化結果の保存"
             stream.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
         temporary = None
-    except OSError, ValueError:
-        result.update(outcome="stopped", stop_reason=f"environment: {stage}を完了できない")
+    except (OSError, ValueError) as error:
+        reason = f"environment: {stage}を完了できない"
+        result.update(outcome="stopped", stop_reason=reason)
+        error_info: _ErrorInfo = {
+            "target": {"kind": file_kind, "path": str(path)},
+            "errors": [{"check": file_kind, "location": _detail(str(path)), "message": f"{reason}: {error}"}],
+        }
+        if stage == "最終化結果の保存":
+            error_info.update(save_failed=True, pr_target=pr_target)
+        result["rejection"] = build_rejection(result, error_info)
         print(json.dumps(result, ensure_ascii=False))
         print("finalize: environment: input/result file unavailable or invalid", file=sys.stderr)
         return 2
