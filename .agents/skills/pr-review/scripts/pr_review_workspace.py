@@ -300,8 +300,8 @@ def require_main_checkout(repo_value: str) -> Path:
             raise WorkspaceError(f"repo must name the exact repository root: {repo}")
         if git_path(repo, "--git-dir") != git_path(repo, "--git-common-dir"):
             raise WorkspaceError("repo must be the main checkout, not a linked worktree")
-    except (OSError, WorkspaceError) as error:
-        raise InvocationError(str(error), check="invocation.source_root") from error
+    except OSError as error:
+        raise WorkspaceError(str(error)) from error
     return repo
 
 
@@ -527,9 +527,8 @@ def require_target_checkout(path: Path, repository: str) -> Path:
     with target_errors() as review_target:
         actual = review_target.origin_repository(checkout)
         if not review_target.same_repository(actual, repository):
-            raise InvocationError(
-                f"target checkout origin {actual or 'unknown'} does not match {repository}: {checkout}",
-                check="invocation.source_root",
+            raise WorkspaceError(
+                f"target checkout origin {actual or 'unknown'} does not match {repository}: {checkout}"
             )
     return checkout
 
@@ -582,8 +581,14 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     require_new_artifact_names(model_name, artifact_agent)
     commit = review_commit or pr_head
     review_directory_name(number, head_branch)
-    source_root = getattr(args, "source_root", None) or target["target_root"]
-    checkout = require_target_checkout(Path(str(source_root)), repository) if source_root else None
+    source_root = getattr(args, "source_root", None)
+    target_root = source_root or target["target_root"]
+    try:
+        checkout = require_target_checkout(Path(str(target_root)), repository) if target_root else None
+    except (OSError, WorkspaceError) as error:
+        if not source_root:
+            raise
+        raise InvocationError(str(error), check="invocation.source_root") from error
     if checkout is not None and review_commit is not None:
         require_review_commit(checkout, commit)
     session_dir = new_session_dir(args, number)
