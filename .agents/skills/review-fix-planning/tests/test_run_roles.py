@@ -1096,7 +1096,7 @@ def test_external_self_review_failure_is_not_recovered_or_handed_to_self(
     (record_path,) = (review_dir / "runs").glob("*.json")
     assert json.loads(record_path.read_text())["failed_at"] == "cleanup"
     entry = next(item for item in saved["self_review"] if item["request_id"] == result["request_id"])
-    assert result["state"] != "success"
+    assert result["state"] == attempt["state"]
     assert entry["verdict"] == "rejected" and entry["recovered"] is None
     assert "self-review" not in saved["self_prompts"]
     assert "self-review" not in json.loads(capsys.readouterr().out)["pending_self"]
@@ -1122,8 +1122,9 @@ def test_supplement_does_not_accept_when_a_failed_attempt_left_unvalidated_artif
     entry = next(item for item in saved["self_review"] if item["request_id"] == result.request_id)
     assert result.state == "invalid_result"
     assert entry["verdict"] == "rejected"
-    # 拒否の理由が補いの失敗ではなく、補った後の未照合の成果であることも確かめる。
+    # status を補えたうえで、未照合の成果だけが拒否理由になっていることを確かめる。
     assert any(item["field"] == "status" for item in entry["supplementable"])
+    assert {item["field"] for item in entry["problems"]} == {"preserved"}
     document = scenario["document"]
     review_dir = Path(scenario["review_dir"])
     review = review_dir / document["reviewer"]["review_file"]

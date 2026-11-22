@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
@@ -537,10 +537,6 @@ def _role_payload_check(payload: Payload) -> bool:
     return check is not None and isinstance(payload, dict) and check(payload)
 
 
-class _ReviewWorkflowOptions(TypedDict, total=False):
-    payload_check: Callable[[Payload], bool]
-
-
 def _self_review_directory(payload: Payload, data: RoleInput, planning: Path) -> tuple[Path | None, list[Path]]:
     root = review_target.repository_reviews_root(review_target.default_parent_root(), data.pr.repository)
     directories = cast(list[Path], review_target.numbered_directories(root, data.pr.number))
@@ -719,7 +715,7 @@ def _receive_self_review(
 def _validate_self_review(
     batch: BatchResult, selected: Config, data: RoleInput, planning_file: Path
 ) -> tuple[BatchResult, list[dict[str, Any]], list[dict[str, Any]]]:
-    """外部 self-review の受け取りを照合し、runner の試行の観測は書き換えない。"""
+    """外部 self-review を照合し、拒否した結果は runner が成功とした場合だけ状態を変更する。"""
     errors: list[dict[str, Any]] = []
     self_review: list[dict[str, Any]] = []
     results: list[Result] = []
@@ -743,7 +739,8 @@ def _validate_self_review(
                         "reason": entry["problems"][0]["message"],
                     }
                 )
-                result = result.model_copy(update={"state": "invalid_result"})
+                if result.state == "success":
+                    result = result.model_copy(update={"state": "invalid_result"})
         results.append(result)
     if not errors:
         return batch, errors, self_review
@@ -883,7 +880,6 @@ def run(
             ensure_ascii=False,
         )
     )
-    review_options: _ReviewWorkflowOptions = {"payload_check": _role_payload_check} if phase == "self-review" else {}
     batch = run_workflow(
         selected,
         "fix",
@@ -896,7 +892,7 @@ def run(
         if phase == "self-review"
         else adapter_loader,
         write_exceptions=exceptions,
-        **review_options,
+        payload_check=_role_payload_check if phase == "self-review" else None,
     )
     identity_errors: list[dict[str, Any]] = []
     self_review: list[dict[str, Any]] = []
