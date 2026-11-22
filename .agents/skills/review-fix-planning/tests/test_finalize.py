@@ -353,6 +353,73 @@ def test_transient_failure_at_any_gh_call_names_a_next_operation_and_the_rerun_c
             assert (gh.view["state"], gh.issue_state, len(gh.comments)) == ("MERGED", "CLOSED", 1), where
 
 
+class ChangingGh(FakeGh):
+    """指定した番号の gh 呼び出し以降、外部からの変更が PR に残り続ける。記録の変更は投稿の後にだけ起こす。"""
+
+    change_at = -1
+    change = ""
+    posted = False
+
+    def apply(self) -> None:
+        if self.change == "head_moved":
+            self.view["headRefOid"] = "2" * 40
+        elif self.change == "foreign_issue":
+            self.view["closingIssuesReferences"] = [{"number": 7, "url": "https://github.com/other/repo/issues/7"}]
+        elif not self.posted:
+            return
+        elif self.change == "record_edited":
+            other = record()
+            other["recorded_at"] = "2026-10-08T05:59:00Z"
+            self.comments = [status_comment(other)]
+        elif self.change == "record_deleted":
+            self.comments = []
+        elif self.change == "second_record" and len(self.comments) == 1:
+            self.comments = [*self.comments, {**status_comment(record()), "id": 100}]
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        changing = len(self.calls) >= self.change_at
+        if changing:
+            self.apply()
+        result = super().__call__(args, input_text=input_text)
+        self.posted = self.posted or tuple(args)[1:3] == ("api", "--method")
+        if changing:
+            self.apply()
+        return result
+
+
+def test_external_change_two_calls_before_a_write_never_reaches_merge_or_issue_close() -> None:
+    """外部の変更が、マージの要求より 2 回以上前の gh 呼び出しの時点からあれば、マージを要求しない。
+
+    守れないのは、最後の照会からマージの要求までの間に起きた変更だけ。Issue の close も、記録の変更に対して同じ。
+    """
+    record_changes = ("record_edited", "record_deleted", "second_record")
+    for change in ("head_moved", "foreign_issue", *record_changes):
+        for waits in (False, True):
+            for change_at in range(14):
+                gh = ChangingGh()
+                gh.change_at, gh.change, gh.unknown_after_post = change_at, change, waits
+                elapsed = [0.0]
+
+                def sleep(seconds: float, gh: ChangingGh = gh, elapsed: list[float] = elapsed) -> None:
+                    elapsed[0] += seconds
+                    gh.view["mergeable"] = "MERGEABLE"
+
+                def clock(elapsed: list[float] = elapsed) -> float:
+                    return elapsed[0]
+
+                mod.finalize(record(), "状況", checks(), runner=gh, wait_seconds=60, sleep=sleep, clock=clock)
+                kinds = [call[1:3] for call in gh.calls]
+                start = change_at
+                guarded = [("pr", "merge")]
+                if change in record_changes:
+                    start = (
+                        max(change_at, kinds.index(("api", "--method")) + 1) if ("api", "--method") in kinds else 99
+                    )
+                    guarded.append(("issue", "close"))
+                late = [kind for index, kind in enumerate(kinds) if kind in guarded and index - start >= 2]
+                assert not late, (change, waits, change_at, kinds)
+
+
 def test_merge_command_success_without_merged_state_is_not_completion() -> None:
     gh = FakeGh()
     gh.merge_stays_open = True

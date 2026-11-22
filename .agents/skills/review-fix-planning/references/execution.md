@@ -200,6 +200,8 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 
 `merge_requested: true` はマージ要求の直前に立つフラグで、成功の証拠ではない。マージ済みを確認できない場合は通常のマージ経路へ戻らず、間をおいて `gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid` で読み取る。`state: MERGED`、`mergedAt` あり、`headRefOid` が実証の HEAD と一致する場合に限り、必要なら同じ入力で `finalize.py` のマージ済みの経路に入り、Issue 更新だけを復旧する。それ以外は観測した state・HEAD と未確認の結果を分けて報告し、止まる。Issue 更新に失敗しても `merged: true` を隠さず、マージ済みと未完了の Issue を分けて報告する。
 
+守る範囲（対象にする失敗・変更と、対象にしない挙動）は、`.agents/skills/issue-to-pr/evals/stop-recovery-1242/fix-finalize.md` の「守る範囲」に定義する。最後の照会からマージの要求までの間に起きた記録の変更は、マージの前には検出できない。マージの後の照合で見つけ、Issue の更新を止める。
+
 ### 終了コードと `rejection`
 
 結果ファイルの `outcome` が `no_fix_needed` で終了コード 0 のときだけ最終化完了。終了コード 1 は `stopped` で、`stop_reason`・`merged`・更新済みの `issues` を確認する。`gh`/API の失敗の補足は秘密を除いた `stop_detail`（500 文字以内の 1 行）に残る。終了コード 2 の入力・結果ファイル障害では、外部操作前の失敗か結果保存の失敗かを区別する。結果の一時保存先は外部操作前に確保され、ディレクトリ・symlink は拒否される。入力の障害なら作り直し、保存先の障害なら別の通常ファイルを指定する。外部操作後の保存失敗なら stdout の結果を別の通常ファイルに保存し直す。終了コードだけで未操作と推測せず、`merge_requested` が真なら再実行で結果を作り直さず、上の照合に従う。
