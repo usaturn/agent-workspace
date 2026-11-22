@@ -4,8 +4,6 @@ successは応答の回収であり修正の合格ではない。selfは返され
 fix-checkの成果は既存review-verify dispatcherのacceptで別途検査して受け取る。
 """
 
-from __future__ import annotations
-
 import argparse
 import hashlib
 import importlib.util
@@ -17,9 +15,10 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
@@ -76,6 +75,92 @@ RECOVERY_SCHEMA = "review-fix-planning/self-review-recovery/v1"
 
 class RoleInputError(ValueError):
     """run_roles自身の入力の誤り。文は値・パスを含まない固定の文で、stderrにそのまま出す。"""
+
+
+Cause = Literal[
+    "request",
+    "assign",
+    "config",
+    "output_dir",
+    "fix_input",
+    "planning",
+    "staging",
+    "checkout",
+    "environment",
+    "reservation_own",
+    "reservation_other",
+    "reservation_unrecorded",
+    "lock_active",
+    "lock_stale_own",
+    "lock_stale_other",
+    "lock_unknown",
+    "recovery_input",
+    "recovery_limit",
+    "recovery_unavailable",
+]
+Stage = Literal[
+    "config",
+    "request",
+    "revision",
+    "output_dir",
+    "prompt",
+    "checkout_audit",
+    "write_exceptions",
+    "fix_context",
+    "staging",
+    "planning",
+    "reservation",
+    "recovery",
+    "launch",
+]
+
+
+class RefusalError(TypedDict):
+    check: str
+    location: str
+    message: str
+    cause: Cause
+    expected: NotRequired[str]
+    actual: NotRequired[str]
+
+
+class RoleRefusal(RoleInputError):
+    def __init__(
+        self,
+        stage: Stage,
+        errors: Sequence[RefusalError],
+        *,
+        operations: Sequence[dict[str, str]] = (),
+        preserved: Sequence[dict[str, str]] = (),
+    ) -> None:
+        super().__init__(errors[0]["message"])
+        self.stage: Stage = stage
+        self.errors = list(errors)
+        self.operations = list(operations)
+        self.preserved = list(preserved)
+
+
+@dataclass
+class Progress:
+    stage: Stage = "config"
+    reservation: Literal["untouched", "consumed", "recovery_recorded", "unknown"] = "untouched"
+    launched: bool = False
+
+
+def _schema_refusal(error: ValidationError, stage: Literal["request", "fix_context"]) -> RoleRefusal:
+    cause: Literal["request", "fix_input"] = "request" if stage == "request" else "fix_input"
+    return RoleRefusal(
+        stage,
+        [
+            {
+                "check": f"{cause}.schema",
+                "location": ".".join(map(str, detail["loc"])) or cause,
+                "message": detail["msg"],
+                "cause": cause,
+            }
+            for detail in error.errors(include_input=False, include_url=False, include_context=False)
+        ],
+    )
 
 
 class PullRequest(BaseModel):
@@ -163,6 +248,15 @@ def _prepare_unsupported_agents(config: Config, workflow: str, role: str) -> lis
     ]
 
 
+class _ReviewAgentError(RoleInputError):
+    """loop の既存の表示と、run_roles の構造化診断を分けて持つ。"""
+
+    def __init__(self, reason: str, *, location: str, message: str) -> None:
+        super().__init__(reason)
+        self.location = location
+        self.message = message
+
+
 def reject_review_agents(config: Config, workflow: str, roles: Sequence[str]) -> None:
     """helper を実行する役割を、完了できない担当に割り当てた設定を、起動・1 回枠の予約の前に拒否する。
 
@@ -176,10 +270,21 @@ def reject_review_agents(config: Config, workflow: str, roles: Sequence[str]) ->
     """
     rejected = [role for role in roles if verifier.assigned_read_only_sandbox(config, workflow, role)]
     if rejected:
-        raise RoleInputError(
+        locations: list[str] = []
+        for role in rejected:
+            assignment = config.workflows[workflow].assignments[role]
+            agents = [
+                name
+                for name in assignment.agents + assignment.fallback
+                if name != "self" and config.agents[name].runtime in verifier.READ_ONLY_SANDBOX_RUNTIMES
+            ]
+            locations.append(f"{role}: {', '.join(agents)}")
+        raise _ReviewAgentError(
             f"{'/'.join(rejected)} cannot be assigned to a codex runtime agent (primary or fallback): codex runs "
             "writes=false roles in its read-only sandbox, where uv and the pr-review/review-verify helpers cannot "
-            "write their cache, temporary or output files"
+            "write their cache, temporary or output files",
+            location="; ".join(locations),
+            message="the assigned codex runtime cannot run the review helpers in its read-only sandbox",
         )
     unsupported = {
         role: _prepare_unsupported_agents(config, workflow, role) for role in roles if role in PREPARE_REVIEW_ROLES
@@ -187,11 +292,28 @@ def reject_review_agents(config: Config, workflow: str, roles: Sequence[str]) ->
     rejected = [role for role, agents in unsupported.items() if agents]
     if rejected:
         detail = "; ".join(f"{role}: {', '.join(unsupported[role])}" for role in rejected)
-        raise RoleInputError(
+        raise _ReviewAgentError(
             f"{'/'.join(rejected)} cannot be assigned to an agent whose runtime is outside pr-review prepare "
             f"support (primary or fallback): {detail}. The review helper would stop after the run started or the "
-            "one-time reservation was consumed"
+            "one-time reservation was consumed",
+            location=detail,
+            message="the assigned runtime is outside pr-review prepare support",
         )
+
+
+def _select_config(config: Config, phase: str) -> Config:
+    selected = project(config, phase)
+    if phase == "self-review":
+        reject_review_agents(selected, "fix", ("self-review", "fix-check"))
+    return selected
+
+
+def _config_cause(template: Path, phase: str) -> Literal["assign", "config"]:
+    try:
+        _select_config(load_config(template, assignments=None, workflow="fix"), phase)
+    except ConfigError, RoleInputError:
+        return "config"
+    return "assign"
 
 
 def read_json(path: Path) -> Any:
@@ -249,7 +371,14 @@ def _assignment_record(assignments: Mapping[str, Assignment]) -> dict[str, dict[
     }
 
 
-def _link_evidence(path: Path, record: Mapping[str, Any], *, prefix: str, exists_reason: str) -> None:
+def _link_evidence(
+    path: Path,
+    record: Mapping[str, Any],
+    *,
+    prefix: str,
+    exists_reason: str,
+    on_link: Callable[[], None] | None = None,
+) -> None:
     """JSON を一時ファイルに書いてから os.link で置く。置き先が既にあれば失敗する（途中状態を残さない）。"""
     temporary: Path | None = None
     try:
@@ -261,6 +390,8 @@ def _link_evidence(path: Path, record: Mapping[str, Any], *, prefix: str, exists
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, path)
+        if on_link is not None:
+            on_link()
     except FileExistsError:
         raise RoleInputError(exists_reason) from None
     finally:
@@ -268,14 +399,25 @@ def _link_evidence(path: Path, record: Mapping[str, Any], *, prefix: str, exists
             temporary.unlink(missing_ok=True)
 
 
-def reserve_review(path: Path, data: RoleInput, output_dir: Path, *, assignments: Mapping[str, Assignment]) -> None:
+def reserve_review(
+    path: Path,
+    data: RoleInput,
+    output_dir: Path,
+    *,
+    assignments: Mapping[str, Assignment],
+    progress: Progress | None = None,
+) -> None:
     """失敗も一度として残す。slotを戻す・別HEADで上限をリセットする操作はない。
 
     同じロックの中で、planning の書き換えが成功した後に予約の証跡を置く。間で落ちたときは
     「予約あり・証跡なし」になり、--recover-from は証跡の検査で止まる（証跡を先に置くと、
     予約が無いのに予約も復旧もできない状態が残る）。
     """
+    if progress is None:
+        progress = Progress()
+    progress.stage = "planning"
     _require_planning_path(path)
+    progress.stage = "reservation"
     reservation = path.with_name(path.name + ".reservation")
     lock = path.with_suffix(path.suffix + ".review-lock")
     try:
@@ -287,10 +429,12 @@ def reserve_review(path: Path, data: RoleInput, output_dir: Path, *, assignments
     try:
         if os.path.lexists(reservation):
             raise RoleInputError("self-review reservation evidence already exists; a reservation is never released")
+        progress.stage = "planning"
         before = path.read_bytes()
         planning = _planning_document(path)
         if planning["pr"] != data.pr.model_dump() or planning["reviewed_head"] != data.source_head:
             raise RoleInputError("planning PR/source_head mismatch")
+        progress.stage = "reservation"
         if any(activity["stage"] == "pre_push_review" for activity in planning["activities"]):
             raise RoleInputError(
                 "self-review already reserved; only run_roles.py reserves it and a reservation is never released"
@@ -308,6 +452,7 @@ def reserve_review(path: Path, data: RoleInput, output_dir: Path, *, assignments
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        progress.reservation = "consumed"
         temporary = None
         _link_evidence(
             reservation,
@@ -353,16 +498,23 @@ def _recover_review(
     output_dir: Path,
     recover_from: Path,
     assignments: Mapping[str, Assignment],
+    *,
+    progress: Progress | None = None,
 ) -> Path:
     """予約の証跡と前回の出力先から未実施と判定し、予約の代わりに復旧の記録を 1 回だけ残す。
 
     判定のどれかに当たれば何も書かずに止まる。記録は os.link で置くので、2 回目の復旧は
     既にある記録で失敗する（上限を守る側に倒れる）。planning は書き換えない。
     """
+    tracked = progress if progress is not None else Progress()
+    tracked.stage = "planning"
     _require_planning_path(planning_file)
+    tracked.stage = "recovery"
     if output_dir.absolute() == recover_from.absolute():
         raise RoleInputError("--recover-from must name the failed run's output directory, not the new one")
+    tracked.stage = "planning"
     planning = _planning_document(planning_file)
+    tracked.stage = "recovery"
     reserved = [activity for activity in planning["activities"] if activity["stage"] == "pre_push_review"]
     if len(reserved) != 1:
         raise RoleInputError("recovery requires exactly one pre_push_review reservation in planning_file")
@@ -421,6 +573,10 @@ def _recover_review(
         self_prompts = _json_object(previous_roles.get("self_prompts"))
         if self_prompts is not None:
             pending_self = list(self_prompts)
+
+    def record_linked() -> None:
+        tracked.reservation = "recovery_recorded"
+
     _link_evidence(
         recovery_path,
         {
@@ -440,6 +596,7 @@ def _recover_review(
         },
         prefix=".review-recovery-",
         exists_reason="a recovery record already exists; recovery is allowed only once per planning_file",
+        on_link=record_linked,
     )
     return recovery_path
 
@@ -477,24 +634,78 @@ def write_exceptions(config: Config, data: RoleInput) -> tuple[str, ...]:
     return tuple(lines)
 
 
-def fix_context(request: Mapping[str, Any], data: RoleInput, config: Config) -> dict[str, Any]:
-    fixed = verifier.FixInput.model_validate(request)
-    if (
-        Path(fixed.repository).resolve() != Path(data.repository).resolve()
-        or fixed.from_ != data.source_head
-        or fixed.to != data.revision
-    ):
-        raise RoleInputError("fix_input repository/from/to mismatch")
+def fix_context(request: Mapping[str, Any] | Path, data: RoleInput, config: Config) -> dict[str, Any]:
     try:
-        verified: dict[str, Any] = findings.validate_document(read_json(Path(fixed.verified_file)))
-    except findings.FindingsError:
-        raise RoleInputError("verified_file must be a valid review-findings document") from None
-    if verified["kind"] != "verified":
-        raise RoleInputError("verified_file must contain a verified document")
-    if verified["pr"] != data.pr.model_dump() or verified["reviewed_head"] != data.source_head:
-        raise RoleInputError("verified_file PR/source_head mismatch")
+        fixed = verifier.FixInput.model_validate(read_json(request) if isinstance(request, Path) else request)
+    except ValidationError as error:
+        raise _schema_refusal(error, "fix_context") from None
+    errors: list[RefusalError] = []
+    try:
+        expected_repo = Path(data.repository).resolve()
+        actual_repo = Path(fixed.repository).resolve()
+    except OSError, ValueError:
+        errors.append(
+            {
+                "check": "fix_input.match",
+                "location": "fix_input.repository",
+                "message": "fix_input repository cannot be resolved for comparison",
+                "cause": "fix_input",
+            }
+        )
+        # 比較できなかった repository は別に報告し、残りの欄を照合する。
+        expected_repo = actual_repo = None
+    for field, expected, actual in (
+        ("repository", expected_repo, actual_repo),
+        ("from", data.source_head, fixed.from_),
+        ("to", data.revision, fixed.to),
+    ):
+        if actual != expected:
+            errors.append(
+                {
+                    "check": "fix_input.match",
+                    "location": f"fix_input.{field}",
+                    "message": "fix_input field does not match the request",
+                    "cause": "fix_input",
+                    "expected": str(expected),
+                    "actual": str(actual),
+                }
+            )
+    verified: dict[str, Any] | None = None
+    verified_error: str | None = None
+    try:
+        verified = findings.validate_document(read_json(Path(fixed.verified_file)))
+    except OSError, ValueError, findings.FindingsError:
+        verified_error = "verified_file must be a readable, valid review-findings document"
+    else:
+        assert verified is not None
+        if verified["kind"] != "verified":
+            verified_error = "verified_file must contain a verified document"
+        elif verified["pr"] != data.pr.model_dump() or verified["reviewed_head"] != data.source_head:
+            verified_error = "verified_file PR/source_head mismatch"
+    if verified_error is not None:
+        errors.append(
+            {
+                "check": "fix_input.verified_file",
+                "location": fixed.verified_file,
+                "message": verified_error,
+                "cause": "fix_input",
+            }
+        )
     review_dir = Path(fixed.review_dir)
-    verifier.check_review_directories(review_dir)
+    try:
+        verifier.check_review_directories(review_dir)
+    except ValueError:
+        errors.append(
+            {
+                "check": "fix_input.review_dir",
+                "location": str(review_dir),
+                "message": "review_dir and verified must not be symlinks",
+                "cause": "fix_input",
+            }
+        )
+    if errors:
+        raise RoleRefusal("fix_context", errors)
+    assert verified is not None
     skill_bytes = verifier.SKILL.read_bytes()
     return {
         "request": fixed.model_dump(by_alias=True),
@@ -990,63 +1201,141 @@ def _supplemented_output(self_review: Sequence[Mapping[str, Any]]) -> list[dict[
     return output
 
 
+def _validate_run_inputs(
+    data: RoleInput, roles: Sequence[str], output_dir: Path, progress: Progress
+) -> dict[str, str]:
+    errors: list[RefusalError] = []
+    progress.stage = "revision"
+    repository = Path(data.repository)
+    for field, expected, ref in (
+        ("revision", data.revision, data.revision),
+        ("source_head", data.source_head, data.source_head),
+        ("repository.HEAD", data.revision, "HEAD"),
+    ):
+        try:
+            actual = resolve_revision(repository, ref)
+        except WorkspaceError, OSError, ValueError:
+            actual = None
+        if actual != expected:
+            if actual is None:
+                message = "repository/revisions cannot be resolved"
+            elif ref == "HEAD":
+                message = "repository must be the checkout whose HEAD is revision: the worktree holding the fixes"
+            else:
+                message = "revision is not a commit"
+            errors.append(
+                {
+                    "check": "revision.commit" if ref != "HEAD" else "revision.head",
+                    "location": field,
+                    "message": message,
+                    "cause": "request",
+                    "expected": expected,
+                    "actual": actual if actual is not None else "unresolved",
+                }
+            )
+    first_stage: Stage | None = "revision" if errors else None
+
+    progress.stage = "output_dir"
+    if os.path.lexists(output_dir):
+        first_stage = first_stage or "output_dir"
+        errors.append(
+            {
+                "check": "output_dir.new",
+                "location": str(output_dir),
+                "message": "output directory must be new",
+                "cause": "output_dir",
+                "actual": "previous run_roles output" if (output_dir / "roles.json").is_file() else "exists",
+            }
+        )
+
+    progress.stage = "prompt"
+    # 選んだ役割だけを、内容を出力せずに検査する。
+    role_prompts: dict[str, str] = {}
+    for role in roles:
+        if not data.prompt.get(role, "").strip():
+            first_stage = first_stage or "prompt"
+            errors.append(
+                {
+                    "check": "prompt.required",
+                    "location": f"prompt.{role}",
+                    "message": "each selected role needs a complete prompt",
+                    "cause": "request",
+                }
+            )
+        else:
+            role_prompts[role] = data.prompt[role]
+    if first_stage is not None:
+        raise RoleRefusal(first_stage, errors)
+    return role_prompts
+
+
 def run(
     config: Config,
     phase: str,
-    request: Mapping[str, Any],
+    request: Mapping[str, Any] | Path,
     output_dir: Path,
     *,
     planning_file: Path | None = None,
-    fix_input: Mapping[str, Any] | None = None,
+    fix_input: Mapping[str, Any] | Path | None = None,
     recover_from: Path | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
+    progress: Progress | None = None,
 ) -> BatchResult:
+    if progress is None:
+        progress = Progress()
     if recover_from is not None and phase != "self-review":
-        raise RoleInputError("--recover-from is only valid with --phase self-review")
-    selected = project(config, phase)
-    if phase == "self-review":
-        reject_review_agents(selected, "fix", ("self-review", "fix-check"))
-    data = RoleInput.model_validate(request)
-    repository = Path(data.repository)
-    try:
-        for revision in (data.source_head, data.revision):
-            if resolve_revision(repository, revision) != revision:
-                raise RoleInputError("revision is not a commit")
-        head = resolve_revision(repository)
-    except WorkspaceError:
-        raise RoleInputError("repository/revisions cannot be resolved") from None
-    # runner は渡された checkout と main worktree を保護する。修正を commit する worktree を渡させる（#756）
-    if head != data.revision:
-        raise RoleInputError(
-            "repository must be the checkout whose HEAD is revision: the worktree holding the fixes, "
-            "which the runner protects together with the main worktree"
+        raise RoleRefusal(
+            "recovery",
+            [
+                {
+                    "check": "recovery.phase",
+                    "location": "--recover-from",
+                    "message": "--recover-from is only valid with --phase self-review",
+                    "cause": "recovery_input",
+                }
+            ],
         )
-    if output_dir.exists() or output_dir.is_symlink():
-        raise RoleInputError("output directory must be new")
-    role_prompts: dict[str, str] = {}
-    for role in selected.workflows["fix"].assignments:
-        if not data.prompt.get(role, "").strip():
-            raise RoleInputError("each selected role needs a complete prompt")
-        role_prompts[role] = data.prompt[role]
+    progress.stage = "config"
+    selected = _select_config(config, phase)
+    progress.stage = "request"
+    try:
+        data = RoleInput.model_validate(read_json(request) if isinstance(request, Path) else request)
+    except ValidationError as error:
+        raise _schema_refusal(error, "request") from None
+    repository = Path(data.repository)
+    role_prompts = _validate_run_inputs(data, tuple(selected.workflows["fix"].assignments), output_dir, progress)
+    progress.stage = "checkout_audit"
     require_auditable_checkouts(repository)
     # 1 回枠の予約より前に求める。求められなければ枠を消費せずに止まる
+    progress.stage = "write_exceptions"
     exceptions = write_exceptions(selected, data) if phase == "self-review" else ()
+    progress.stage = "fix_context"
+    if phase == "implement" and isinstance(fix_input, Path):
+        read_json(fix_input)
     context = None
     recovery: Path | None = None
     if phase == "self-review":
-        if planning_file is None or fix_input is None:
-            raise RoleInputError("self-review requires planning_file and fix_input")
+        if fix_input is None:
+            raise RoleInputError("self-review requires fix_input")
         context = fix_context(fix_input, data, selected)
+        if planning_file is None:
+            progress.stage = "planning"
+            raise RoleInputError("self-review requires planning_file")
         # 予約・復旧の記録の前に止める（#891）。planning も出力先も fix-check の review_dir の外に置く
+        progress.stage = "staging"
         review_root = Path(context["request"]["review_dir"]).resolve()
-        if any(
-            candidate == review_root or review_root in candidate.parents
-            for candidate in (planning_file.resolve(), output_dir.absolute().resolve())
-        ):
-            raise RoleInputError(
-                "planning_file and output_dir must be outside the fix-check review_dir; "
-                "create an independent fix-check staging (references/execution.md)"
-            )
+        staging_errors: list[RefusalError] = [
+            {
+                "check": "staging.outside_review_dir",
+                "location": str(path),
+                "message": "planning_file and output_dir must be outside the fix-check review_dir",
+                "cause": "staging",
+            }
+            for path in (planning_file, output_dir)
+            if path.resolve().is_relative_to(review_root)
+        ]
+        if staging_errors:
+            raise RoleRefusal("staging", staging_errors)
         role_prompts["self-review"] += (
             f"\nReview the whole PR from its base to revision {data.revision} "
             f"with pr-review --review-commit {data.revision}; do not narrow the review to the adopted fixes. "
@@ -1072,10 +1361,12 @@ def run(
         )
         if recover_from is not None:
             recovery = _recover_review(
-                planning_file, data, output_dir, recover_from, selected.workflows["fix"].assignments
+                planning_file, data, output_dir, recover_from, selected.workflows["fix"].assignments, progress=progress
             )
         else:
-            reserve_review(planning_file, data, output_dir, assignments=selected.workflows["fix"].assignments)
+            reserve_review(
+                planning_file, data, output_dir, assignments=selected.workflows["fix"].assignments, progress=progress
+            )
     prompt = (
         "Perform ONLY the instruction for your actual Request.role from role_prompts. "
         "Never execute another role or invoke another agent. These prompts are independent complete inputs. "
@@ -1090,6 +1381,8 @@ def run(
             ensure_ascii=False,
         )
     )
+    progress.stage = "launch"
+    progress.launched = True
     batch = run_workflow(
         selected,
         "fix",
@@ -1180,6 +1473,157 @@ def failure_reason(error: Exception) -> str:
     return str(error) if isinstance(error, RoleInputError) else verifier.failure_category(error)
 
 
+_STAGE_CAUSES: dict[Stage, Cause] = {
+    "config": "config",
+    "request": "request",
+    "revision": "request",
+    "output_dir": "output_dir",
+    "prompt": "request",
+    "checkout_audit": "checkout",
+    "write_exceptions": "environment",
+    "fix_context": "fix_input",
+    "staging": "staging",
+    "planning": "planning",
+    "reservation": "reservation_other",
+    "recovery": "recovery_unavailable",
+    "launch": "environment",
+}
+
+_PRELAUNCH_OPERATIONS: dict[Cause | Literal["revision", "prompt"], dict[str, str]] = {
+    "assign": {
+        "operation": "--assign を planning.run_roles_options（単独起動では利用者の引数）と照合する",
+        "when": "司令塔が --assign を渡したとき",
+        "effect": "写し違いなら直して再実行する。一致するなら読み替えず、既定の担当にも差し替えない。",
+    },
+    "config": {
+        "operation": "--template・--assign を保存済みの引数と照合する",
+        "when": "planning.run_roles_options（単独起動では利用者の引数）を確認できるとき",
+        "effect": "違えば保存済みの引数で再実行する。一致するなら設定や指定を書き換えずに止まる。",
+    },
+    "request": {
+        "operation": "依頼 JSON を execution.md 1 節の 5 項目だけで作り直す",
+        "when": "依頼 JSON を読み込めないか、項目の形が合わないとき",
+        "effect": "作り直した JSON で同じコマンドを再実行する。",
+    },
+    "revision": {
+        "operation": "採用した commit と修正を保持する worktree を照合し、依頼を作り直す",
+        "when": "issue-to-pr では implement_task.py isolate の worktree と採用 SHA、"
+        "単独起動では修正を commit した worktree とその HEAD を確認できるとき",
+        "effect": "照合した値で依頼を作り直し、同じコマンドを再実行する。",
+    },
+    "output_dir": {
+        "operation": "新しい <role>-<n+1> を出力先にする",
+        "when": "出力先が既にあるとき。roles.json があれば先にその run の結果を扱う（cleanup_roles.py を含む）。",
+        "effect": "既存の出力を上書きせず、新しい出力先で再実行する。",
+    },
+    "prompt": {
+        "operation": "選んだ役割の完全な prompt を入れて依頼を作り直す",
+        "when": "選んだ役割の prompt が無いか空のとき",
+        "effect": "不足を補った依頼で同じコマンドを再実行する。",
+    },
+    "fix_input": {
+        "operation": "FIX_INPUT を execution.md に従い 7 項目で作り直す",
+        "when": "依頼と同じ repository/from/to と確認済み一覧の verified_file を確認できるとき",
+        "effect": "作り直した FIX_INPUT で同じコマンドを再実行する。",
+    },
+    "staging": {
+        "operation": "独立した fix-check staging を作り直し、planning・出力先をその外に置く",
+        "when": "planning または出力先が fix-check の review_dir の中にあるとき",
+        "effect": "既存の記録を保全し、独立した staging で再実行する。",
+    },
+    "planning": {
+        "operation": "SKILL.md 5 節の手順 5 の所定の planning を特定し、planning・.reservation・.recovery を照合する",
+        "when": "写し違いなら参照先だけを直す。訂正できるのは自分の仮の planning（outcome: stopped、"
+        "comment_id: null、pre_push_review なし）で、ガードを取り .reservation・.recovery・lock が無いことを"
+        "ガード内で確認できたときだけ。新規作成は所定のパスに何も無いときだけ。",
+        "effect": "訂正する場合は <planning>.review-guard の flock を持ったまま元の内容を"
+        " <planning>.bak-<unix 秒> に保存し、同じパスで pr・reviewed_head を訂正する。"
+        "ガードを外してから再実行する。別のファイルに枠を作らず、所有や未予約が不明なら変更しない。",
+    },
+    "checkout": {
+        "operation": "監査できなかった各パスの所有を確かめる",
+        "when": "この ROUND_DIR の先行の run の試行か、ほかのセッションの登録が動いている途中と確認できるとき",
+        "effect": "自分の先行の run は cleanup_roles.py で片付けてから再実行する。"
+        "ほかのセッションの登録が動いている途中なら、間をおいて 1 回だけ再実行する。所有が不明なら止まる。",
+    },
+    "environment": {
+        "operation": "親の main worktree を確かめる",
+        "when": "ワークスペースの親の main worktree とその Git データを確認できるとき",
+        "effect": "ワークスペースの checkout から同じコマンドを再実行する。",
+    },
+}
+
+
+def _prelaunch_operation(error: RefusalError, stage: Stage) -> dict[str, str] | None:
+    cause = error["cause"]
+    if cause == "request":
+        check, _, _ = error["check"].partition(".")
+        if check == "prompt" or stage == "prompt":
+            return _PRELAUNCH_OPERATIONS["prompt"]
+        if check == "revision" or stage == "revision":
+            return _PRELAUNCH_OPERATIONS["revision"]
+    return _PRELAUNCH_OPERATIONS.get(cause)
+
+
+def refusal_output(
+    error: Exception, progress: Progress, *, phase: str, output_dir: Path, planning_file: Path | None
+) -> dict[str, Any]:
+    stage: Stage = progress.stage
+    preserved: list[dict[str, str]] = []
+    operations: list[dict[str, str]] = []
+    errors: list[RefusalError]
+    if isinstance(error, RoleRefusal):
+        stage = error.stage
+        errors = error.errors
+        preserved.extend(error.preserved)
+        for operation in error.operations:
+            if operation not in operations:
+                operations.append(operation)
+    elif isinstance(error, CheckoutAuditError):
+        stage = "checkout_audit"
+        errors = [
+            {"check": "checkout_audit", "location": finding.path, "message": finding.reason, "cause": "checkout"}
+            for finding in error.findings
+        ]
+    else:
+        errors = [
+            {
+                "check": type(error).__name__,
+                "location": str(planning_file) if stage == "planning" and planning_file is not None else stage,
+                "message": failure_reason(error),
+                "cause": _STAGE_CAUSES[stage],
+            }
+        ]
+    untouched = progress.reservation == "untouched" and not progress.launched
+    if not progress.launched and (output_dir / "roles.json").is_file():
+        previous = {"kind": "previous_output", "path": str(output_dir)}
+        if previous not in preserved:
+            preserved.append(previous)
+    if untouched:
+        for item in errors:
+            next_operation = _prelaunch_operation(item, stage)
+            if next_operation is not None and next_operation not in operations:
+                operations.append(dict(next_operation))
+    return {
+        "state": "refused",
+        "stage": stage,
+        "launched": progress.launched,
+        "reservation": progress.reservation,
+        "rejection": {
+            "scope": "operation" if untouched else "recovery_required",
+            "target": {
+                "kind": "run_roles",
+                "phase": phase,
+                "output_dir": str(output_dir),
+                "planning_file": str(planning_file) if planning_file is not None else None,
+            },
+            "errors": errors,
+            "preserved": preserved,
+            "next_operations": operations,
+        },
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("implement", "self-review"), required=True)
@@ -1214,28 +1658,83 @@ def collect_review_dir(planning_file: Path | None, phase: str) -> None:
         return
 
 
-def _execute(args: argparse.Namespace) -> int:
-    try:
-        assignments: dict[str, list[str]] = {}
-        for entry in args.assign:
-            role, separator, agent = entry.partition("=")
-            if (
-                not separator
-                or role not in {"implement", "self-review", "fix-check"}
-                or not agent
-                or role in assignments
-            ):
-                raise RoleInputError("invalid role assignment")
+def _assignments(entries: Sequence[str]) -> dict[str, list[str]]:
+    assignments: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    errors: list[RefusalError] = []
+    for index, entry in enumerate(entries, start=1):
+        role, separator, agent = entry.partition("=")
+        location = f"--assign[{index}]"
+        if not separator or not role or not agent or "=" in agent:
+            errors.append(
+                {"check": "assign.syntax", "location": location, "message": "expected ROLE=AGENT", "cause": "assign"}
+            )
+        if not separator or not role:
+            continue
+        if role not in {"implement", "self-review", "fix-check"}:
+            errors.append(
+                {"check": "assign.role", "location": location, "message": "unknown assignment role", "cause": "assign"}
+            )
+        elif role in seen:
+            errors.append(
+                {
+                    "check": "assign.duplicate",
+                    "location": f"{location}.{role}",
+                    "message": "role is assigned more than once",
+                    "cause": "assign",
+                }
+            )
+        else:
+            seen.add(role)
             assignments[role] = [agent]
+    if errors:
+        raise RoleRefusal("config", errors)
+    return assignments
+
+
+def _config_refusal(
+    error: ConfigError | RoleInputError, template: Path, phase: str, assignments: Mapping[str, Sequence[str]]
+) -> RoleRefusal:
+    cause = _config_cause(template, phase) if assignments else "config"
+    if isinstance(error, _ReviewAgentError):
+        check, location, message = "config.review_agents", error.location, error.message
+    else:
+        check, message = type(error).__name__, failure_reason(error)
+        location = "--assign " + "/".join(assignments) if cause == "assign" else str(template)
+    errors: list[RefusalError] = [{"check": check, "location": location, "message": message, "cause": cause}]
+    if assignments:
+        errors.append(
+            {
+                "check": "config.without_assign",
+                "location": str(template),
+                "message": "--assign なしでは設定が通る" if cause == "assign" else "--assign なしでも設定が拒否される",
+                "cause": cause,
+            }
+        )
+    return RoleRefusal("config", errors)
+
+
+def _execute(args: argparse.Namespace) -> int:
+    progress = Progress()
+    assignments: dict[str, list[str]] = {}
+
+    def refusal(error: Exception) -> dict[str, Any]:
+        return refusal_output(
+            error, progress, phase=args.phase, output_dir=args.output_dir, planning_file=args.planning_file
+        )
+
+    try:
+        assignments = _assignments(args.assign)
         config = load_config(args.template, assignments=assignments or None, workflow="fix")
         batch = run(
             config,
             args.phase,
-            read_json(args.request),
+            args.request,
             args.output_dir,
             planning_file=args.planning_file,
-            fix_input=read_json(args.fix_input) if args.fix_input else None,
+            fix_input=args.fix_input,
             recover_from=args.recover_from,
+            progress=progress,
         )
         saved = read_json(batch.artifact_dir / "roles.json")
     except CheckoutAuditError as error:
@@ -1245,6 +1744,7 @@ def _execute(args: argparse.Namespace) -> int:
                     "state": "failed",
                     "category": "environment",
                     "checkout_audit": [finding.model_dump() for finding in error.findings],
+                    "rejection": refusal(error)["rejection"],
                 },
                 ensure_ascii=False,
             )
@@ -1256,6 +1756,13 @@ def _execute(args: argparse.Namespace) -> int:
             f"planning roles: input/config/run failed ({reason}); no verification success implied",
             file=sys.stderr,
         )
+        if (
+            progress.stage == "config"
+            and isinstance(error, (ConfigError, RoleInputError))
+            and not isinstance(error, RoleRefusal)
+        ):
+            error = _config_refusal(error, args.template, args.phase, assignments)
+        print(json.dumps(refusal(error), ensure_ascii=False))
         return 2
     attachment = _json_object(saved["runner_attachment"])
     print(
