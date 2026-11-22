@@ -18,8 +18,8 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
-from tools.agent_runner.adapters.json_result import json_object, request_prompt
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink
+from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
 
 _AUTH = re.compile(
@@ -47,11 +47,18 @@ def _text(path: Path) -> str:
         return ""
 
 
-def _payload(text: str, shape: ResultShape) -> tuple[ReceiptStatus, Payload]:
+def _payload(text: str, shape: ResultShape, sink: ResponseSink) -> tuple[ReceiptStatus, Payload]:
     if shape == "text":
-        return ("success", text) if text.strip() else ("response_failed", None)
-    parsed = json_object(text)
-    return ("success", parsed) if parsed is not None else ("response_failed", None)
+        if text.strip():
+            return "success", text
+        sink.error = "response_empty"
+    else:
+        parsed = json_object(text)
+        if parsed is not None:
+            return "success", parsed
+        sink.error = "json_object"
+        sink.json_reason = json_object_reason(text, first=False)
+    return "response_failed", None
 
 
 def _failure_status(*texts: str) -> ReceiptStatus | None:
@@ -223,15 +230,21 @@ class Devin:
 
     def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
         stdout = _text(stdout_path)
+        sink = context.response_sink
+        sink.text = stdout or None
         stderr = _text(stderr_path)
         hint = _failure_status(stderr)
         export = _export(context.receipt_path.parent / _EXPORT_FILE)
-        if stdout.strip() and export is not None and _final_agent_message(export) is not None:
-            status, payload = _payload(stdout, context.role.result_shape)
+        if not stdout:
+            sink.error = "response_missing"
+            status, payload = hint or "response_failed", None
+        elif export is None or _final_agent_message(export) is None:
+            sink.error = "response_not_completed"
+            status, payload = hint or "response_failed", None
+        else:
+            status, payload = _payload(stdout, context.role.result_shape, sink)
             if status != "success" and hint is not None:
                 status, payload = hint, None
-        else:
-            status, payload = hint or "response_failed", None
         return AdapterOutcome(
             receipt=_receipt(context.request, status, payload),
             identity=_identity(export, context) if export is not None else Identity(),

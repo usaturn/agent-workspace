@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, skills
-from tools.agent_runner.adapters.json_result import json_object, request_prompt
+from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink, skills
+from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.agy_identity import parse_init_identity
 from tools.agent_runner.models import (
     CollectionDiagnostic,
@@ -149,20 +149,26 @@ class _Stream:
         return self.result
 
 
-def _payload(result: dict[str, object], shape: ResultShape) -> dict[str, object] | str:
+def _payload(result: dict[str, object], shape: ResultShape, sink: ResponseSink) -> dict[str, object] | str:
     if result.get("status") != "SUCCESS" or not _empty(result.get("error")):
         raise _Rejected("unsuccessful_result")
     if result.get("finished_reason") not in (None, ""):
         raise _Rejected("unsupported_finished_reason")
     response = result.get("response")
-    if not isinstance(response, str) or not response.strip():
+    if not isinstance(response, str):
         raise _Rejected("invalid_response")
     if shape == "text":
+        if not response.strip():
+            sink.error = "response_empty"
+            raise _Rejected("invalid_response")
         return response
     try:
         payload = json_object(response)
     except ValueError:
         raise _Rejected("invalid_response") from None
+    if payload is None:
+        sink.error = "json_object"
+        sink.json_reason = json_object_reason(response, first=False)
     if not payload:
         raise _Rejected("invalid_response")
     return payload
@@ -292,6 +298,8 @@ class Agy:
 
     def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
         stream = _Stream()
+        sink = context.response_sink
+        sink.error = "response_missing"
         receipt: Receipt | None = None
         reason: CollectionReason | None = None
         try:
@@ -311,6 +319,11 @@ class Agy:
                 except ValueError:
                     reason = "malformed_json"
                     break
+                finally:
+                    # add() retains a result envelope even if its validation rejects it.
+                    if stream.result is not None and isinstance(response := stream.result.get("response"), str):
+                        sink.text = response
+                        sink.error = None
             else:
                 try:
                     result = stream.completed_result()
@@ -322,7 +335,7 @@ class Agy:
                         agent_id=context.request.agent_id,
                         role=context.request.role,
                         status="success",
-                        payload=_payload(result, context.request.result_shape),
+                        payload=_payload(result, context.request.result_shape, sink),
                     )
                 except _Rejected as error:
                     reason = error.reason
