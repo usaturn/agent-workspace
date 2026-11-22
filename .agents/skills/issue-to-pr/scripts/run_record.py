@@ -13,6 +13,7 @@ the rendered comment with Gitleaks. It never retries or edits a comment. A failu
 
 ``loop-chain`` records terminal review-loop runs against the same Issue budget; ``loop-chain-status``
 reads the accumulated cycle count and budget without updating either file.
+``pr-create`` checks GitHub before creating a PR and reconciles the result without retrying the write.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -37,7 +39,16 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Never, cast
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = ROOT / ".agents" / "scripts"
@@ -78,7 +89,7 @@ issue_budget = _load_module("issue_budget", ISSUE_BUDGET)
 
 
 class Failure(Exception):
-    """A check stopped the helper before it could post. The message never contains response bodies."""
+    """A failed check or command. The message never contains response bodies."""
 
 
 class _Strict(BaseModel):
@@ -1200,6 +1211,311 @@ def _run_loop_chain(args: argparse.Namespace) -> int:
     return 0
 
 
+class _PrRequest(_Strict):
+    repo: str = Field(pattern=REPOSITORY.pattern)
+    base: str = Field(min_length=1)
+    head: str = Field(min_length=1)
+    head_sha: str = Field(pattern=r"^[A-Fa-f0-9]{40}$")
+    title: str = Field(min_length=1)
+    body_file: Path
+    output: Path
+    previous: Path | None
+    reread_interval: float = Field(ge=0, allow_inf_nan=False)
+
+
+class _PrPrevious(BaseModel):
+    # Both the checkpoint and the final result contain these fields.
+    model_config = ConfigDict(extra="ignore", strict=True)
+    create_attempted: bool
+    seen_before: list[PositiveInt]
+
+
+class _ListedPr(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+    number: int = Field(gt=0)
+    url: str
+    state: Literal["OPEN", "CLOSED", "MERGED"]
+    base: str = Field(alias="baseRefName")
+    head: str = Field(alias="headRefName")
+    head_sha: str = Field(alias="headRefOid")
+    head_repository: dict[str, object] | None = Field(alias="headRepository", exclude=True)
+    head_owner: dict[str, object] | None = Field(alias="headRepositoryOwner", exclude=True)
+    cross_repository: bool = Field(alias="isCrossRepository", exclude=True)
+
+
+_PR_LIST = TypeAdapter(list[_ListedPr])
+_PR_FIELDS = "number,url,state,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository"
+_PrStatus = Literal["created", "already_exists", "mismatch", "outcome_unknown", "failed"]
+
+
+def _list_prs(request: _PrRequest) -> list[_ListedPr]:
+    raw = _run_gh(
+        ["pr", "list", "--repo", request.repo, "--head", request.head, "--state", "all", "--json", _PR_FIELDS]
+    )
+    try:
+        listed = _PR_LIST.validate_json(raw)
+    except ValidationError:
+        raise Failure("PR 一覧の応答の形式が正しくありません") from None
+
+    owner, name = request.repo.casefold().split("/")
+    matches: list[_ListedPr] = []
+    for pr in listed:
+        if pr.cross_repository or pr.head != request.head or pr.head_owner is None or pr.head_repository is None:
+            continue
+        observed_owner = pr.head_owner.get("login")
+        observed_name = pr.head_repository.get("name")
+        if not isinstance(observed_owner, str) or not isinstance(observed_name, str):
+            raise Failure("同じ branch の PR の head リポジトリを確認できません")
+        if observed_owner.casefold() != owner or observed_name.casefold() != name:
+            continue
+        url = PULL_URL.fullmatch(pr.url)
+        if url is None or url["repository"].casefold() != request.repo.casefold() or int(url["number"]) != pr.number:
+            raise Failure("PR 一覧の URL と対象リポジトリまたは PR 番号が一致しません")
+        matches.append(pr)
+    return matches
+
+
+@dataclass(frozen=True)
+class _PrObservation:
+    pr: _ListedPr
+    differences: tuple[str, ...]
+
+
+def _compare_prs(request: _PrRequest, candidates: Sequence[_ListedPr]) -> _PrObservation | None:
+    first: _PrObservation | None = None
+    for pr in candidates:
+        differences = tuple(
+            field
+            for field, expected, observed in (
+                ("state", "OPEN", pr.state),
+                ("base", request.base, pr.base),
+                ("head_sha", request.head_sha.lower(), pr.head_sha.lower()),
+            )
+            if expected != observed
+        )
+        observation = _PrObservation(pr, differences)
+        if differences:
+            return observation
+        if first is None:
+            first = observation
+    if first is not None and len(candidates) > 1:
+        return _PrObservation(first.pr, ("unique_pr",))
+    return first
+
+
+def _reconcile_pr_attempt(
+    request: _PrRequest, seen_before: set[int], *, initial: list[_ListedPr] | None = None
+) -> tuple[_PrObservation | None, str | None]:
+    # A resumed call also checks open PRs that were visible before the attempt.
+    resumed = initial is not None
+    delayed: _PrObservation | None = None
+    read_error: str | None = None
+    for read in range(3):
+        if read:
+            time.sleep(request.reread_interval)
+        try:
+            listed = initial if read == 0 and initial is not None else _list_prs(request)
+        except Failure as error:
+            read_error = str(error)
+            continue
+        read_error = None
+        candidates = [pr for pr in listed if pr.number not in seen_before or (resumed and pr.state == "OPEN")]
+        observed = _compare_prs(request, candidates)
+        if observed is None:
+            continue
+        if len(candidates) == 1 and observed.differences == ("head_sha",) and observed.pr.number not in seen_before:
+            delayed = observed
+            continue
+        return observed, None
+    return delayed, read_error
+
+
+def _pr_result(
+    request: _PrRequest,
+    status: _PrStatus,
+    seen_before: set[int],
+    *,
+    create_attempted: bool,
+    observed: _PrObservation | None = None,
+    recovered: bool = False,
+    read_error: str | None = None,
+    create_error: str | None = None,
+) -> dict[str, object]:
+    pr = observed.pr.model_dump(mode="json") if observed is not None else None
+    rejection = None
+    if status == "mismatch" and observed is not None and pr is not None:
+        rejection = {
+            "scope": "recovery_required",
+            "target": {"kind": "pr", **pr},
+            "errors": [
+                {
+                    "check": field,
+                    "location": f"pr.{field}" if field != "unique_pr" else "PR 一覧",
+                    "message": (
+                        "照合の対象となる PR が複数あります"
+                        if field == "unique_pr"
+                        else f"PR の {field} が一致しません"
+                    ),
+                }
+                for field in observed.differences
+            ],
+            "next_operations": [],
+        }
+    elif status in ("failed", "outcome_unknown"):
+        unknown = status == "outcome_unknown"
+        errors = [
+            {
+                "check": "pr_list",
+                "location": "gh pr list",
+                "message": read_error or "今回の作成に対応する PR を確認できません",
+            }
+        ]
+        if create_error is not None:
+            errors.insert(0, {"check": "pr_create", "location": "gh pr create", "message": create_error})
+        rejection = {
+            "scope": "recovery_required" if unknown else "operation",
+            "target": {"kind": "pr", "repository": request.repo, "base": request.base, "head": request.head},
+            "errors": errors,
+            "next_operations": [
+                {
+                    "operation": f"pr-create --previous {shlex.quote(str(request.output))}"
+                    if unknown
+                    else "pr-create",
+                    "when": "新しい出力先を指定した" if unknown else "読み取りの失敗の原因を直した",
+                    "effect": "作成を試みずに照合する" if unknown else "作成前の照合からやり直す",
+                }
+            ],
+        }
+    return {
+        "status": status,
+        "pr": pr,
+        "seen_before": sorted(seen_before),
+        "recovered": recovered,
+        "create_attempted": create_attempted,
+        "rejection": rejection,
+    }
+
+
+def _finish_pr(request: _PrRequest, payload: dict[str, object], *, replace_checkpoint: bool = False) -> int:
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    try:
+        if replace_checkpoint:
+            # Never truncate the checkpoint: if finalization is interrupted it is still usable with --previous.
+            with tempfile.TemporaryDirectory(
+                prefix=".pr-create-", dir=request.output.parent, ignore_cleanup_errors=True
+            ) as directory:
+                final = Path(directory) / "result.json"
+                _write_new(final, text)
+                os.replace(final, request.output)
+        else:
+            _write_new(request.output, text)
+    except OSError:
+        if not replace_checkpoint:
+            return _loop_reject("PR の記録を新しい出力先に保存できませんでした")
+        seen_before = cast(list[int], payload["seen_before"])
+        _print_json(
+            _pr_result(
+                request,
+                "outcome_unknown",
+                set(seen_before),
+                create_attempted=True,
+                read_error="PR の照合結果を保存できませんでした。作成前の記録から照合をやり直してください",
+            )
+        )
+        return 1
+    _print_json(payload)
+    return 0 if payload["status"] in ("created", "already_exists") else 1
+
+
+def _run_pr_create(args: argparse.Namespace) -> int:
+    try:
+        request = _PrRequest.model_validate({key: value for key, value in vars(args).items() if key != "command"})
+        if os.path.lexists(request.output):
+            return _loop_reject("--output には新しいパスを指定してください")
+        previous = _PrPrevious.model_validate_json(request.previous.read_bytes()) if request.previous else None
+        previously_attempted = previous is not None and previous.create_attempted
+        if not previously_attempted:
+            if not request.body_file.is_file():
+                return _loop_reject("--body-file には読み取り可能なファイルを指定してください")
+            with request.body_file.open("rb"):
+                pass
+    except OSError, ValidationError:
+        return _loop_reject("PR の作成に必要な引数または入力ファイルを確認できませんでした")
+
+    seen_before: set[int] = set(previous.seen_before) if previous is not None and previously_attempted else set()
+    try:
+        listed = _list_prs(request)
+    except Failure as error:
+        return _finish_pr(
+            request,
+            _pr_result(
+                request,
+                "outcome_unknown" if previously_attempted else "failed",
+                seen_before,
+                create_attempted=previously_attempted,
+                read_error=str(error),
+            ),
+        )
+
+    attempted_here = False
+    create_error: str | None = None
+    read_error: str | None = None
+    if previously_attempted:
+        observed, read_error = _reconcile_pr_attempt(request, seen_before, initial=listed)
+    else:
+        seen_before = {pr.number for pr in listed}
+        observed = _compare_prs(request, [pr for pr in listed if pr.state == "OPEN"])
+        if observed is None:
+            checkpoint = {"status": "creating", "create_attempted": True, "seen_before": sorted(seen_before)}
+            try:
+                _write_new(request.output, json.dumps(checkpoint, ensure_ascii=False, indent=2) + "\n")
+            except OSError:
+                return _loop_reject("PR の作成前の記録を新しい出力先に保存できませんでした")
+            attempted_here = True
+            try:
+                _run_gh(
+                    [
+                        "pr",
+                        "create",
+                        "--repo",
+                        request.repo,
+                        "--base",
+                        request.base,
+                        "--head",
+                        request.head,
+                        "--title",
+                        request.title,
+                        "--body-file",
+                        str(request.body_file.absolute()),
+                    ]
+                )
+            except Failure as error:
+                create_error = str(error)
+            observed, read_error = _reconcile_pr_attempt(request, seen_before)
+
+    status: _PrStatus
+    if observed is None:
+        status = "outcome_unknown"
+    elif observed.differences:
+        status = "mismatch"
+    else:
+        status = "created" if attempted_here else "already_exists"
+    return _finish_pr(
+        request,
+        _pr_result(
+            request,
+            status,
+            seen_before,
+            create_attempted=previously_attempted or attempted_here,
+            observed=observed,
+            recovered=status == "created" and create_error is not None,
+            read_error=read_error,
+            create_error=create_error,
+        ),
+        replace_checkpoint=attempted_here,
+    )
+
+
 def _positive_int(value: str) -> int:
     try:
         number = int(value)
@@ -1241,18 +1557,27 @@ def _build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argumen
     chain.add_argument("--next-means")
     chain.add_argument("--min-remaining-minutes", type=float, default=60.0)
     chain_status.add_argument("--current-run", type=Path)
+    create = commands.add_parser("pr-create", help="PR の状態を照合し、必要なときだけ作成する")
+    for option in ("--repo", "--base", "--head", "--head-sha", "--title"):
+        create.add_argument(option, required=True)
+    create.add_argument("--body-file", required=True, type=Path)
+    create.add_argument("--output", required=True, type=Path, help="新しく作る結果のパス")
+    create.add_argument("--previous", type=Path, help="前回の記録のパス")
+    create.add_argument("--reread-interval", type=float, default=5.0, metavar="SECONDS")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
-    loop_command = arguments and arguments[0] in ("loop-chain", "loop-chain-status")
-    parser = _build_parser(_LoopArgumentParser if loop_command else argparse.ArgumentParser)
+    structured_errors = arguments and arguments[0] in ("loop-chain", "loop-chain-status", "pr-create")
+    parser = _build_parser(_LoopArgumentParser if structured_errors else argparse.ArgumentParser)
     args = parser.parse_args(arguments)
     if args.command == "inspect":
         return _run_inspect(args)
     if args.command == "post":
         return _run_post(args)
+    if args.command == "pr-create":
+        return _run_pr_create(args)
     return _run_loop_chain(args)
 
 

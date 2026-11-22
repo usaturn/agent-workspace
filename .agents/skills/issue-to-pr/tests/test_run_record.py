@@ -63,6 +63,41 @@ sys.stderr.write("unexpected fake gh invocation\n")
 raise SystemExit(2)
 """
 
+FAKE_GH_PR = r"""#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import sys
+
+state_path = pathlib.Path(os.environ["FAKE_GH_PR_STATE"])
+state = json.loads(state_path.read_text(encoding="utf-8"))
+args = sys.argv[1:]
+if args[:2] == ["pr", "list"]:
+    sys.stdout.write(json.dumps(state["prs"]))
+    raise SystemExit(0)
+if args[:2] == ["pr", "create"]:
+    output = pathlib.Path(os.environ["FAKE_GH_PR_OUTPUT"])
+    checkpoint = json.loads(output.read_text(encoding="utf-8"))
+    if not checkpoint["create_attempted"]:
+        raise SystemExit(2)
+    state["create_calls"] += 1
+    number = 40 + state["create_calls"]
+    repo = args[args.index("--repo") + 1]
+    owner, name = repo.split("/")
+    state["prs"].append({
+        "number": number, "url": f"https://github.com/{repo}/pull/{number}",
+        "state": "OPEN", "baseRefName": args[args.index("--base") + 1],
+        "headRefName": args[args.index("--head") + 1], "headRefOid": state["head_sha"],
+        "headRepository": {"name": name}, "headRepositoryOwner": {"login": owner},
+        "isCrossRepository": False,
+    })
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    # The response is lost after GitHub created the pull request.
+    raise SystemExit(1)
+sys.stderr.write("unexpected fake gh invocation\n")
+raise SystemExit(2)
+"""
+
 FAKE_GITLEAKS = r"""#!/usr/bin/env python3
 import json
 import os
@@ -705,3 +740,91 @@ def test_recreated_loop_runs_keep_the_budget_failures_and_cycles(tmp_path: Path)
     assert second["budget"]["active_minutes"] >= 200
     failures = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()[1:]]
     assert [entry["event"] for entry in failures] == ["failure", "failure"]
+
+
+def test_a_lost_create_response_does_not_create_a_second_pull_request(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(FAKE_GH_PR, encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    head_sha = "a" * 40
+    head = "feat/x"
+    state = tmp_path / "prs.json"
+    owner, name = REPOSITORY.split("/")
+
+    def existing_pr(number: int, pr_state: str, head_owner: str, *, fork: bool) -> dict[str, object]:
+        return {
+            "number": number,
+            "url": f"https://github.com/{REPOSITORY}/pull/{number}",
+            "state": pr_state,
+            "baseRefName": "main",
+            "headRefName": head,
+            "headRefOid": head_sha if fork else "b" * 40,
+            "headRepository": {"name": name},
+            "headRepositoryOwner": {"login": head_owner},
+            "isCrossRepository": fork,
+        }
+
+    # A closed PR from before this attempt and a fork's open PR must not block creation.
+    initial_prs = [
+        existing_pr(7, "CLOSED", owner.swapcase(), fork=False),
+        existing_pr(8, "OPEN", "someone", fork=True),
+    ]
+    write_request(state, {"create_calls": 0, "head_sha": head_sha, "prs": initial_prs})
+    body = tmp_path / "body.md"
+    body.write_text("本文\n", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_PR_STATE": str(state)}
+
+    def run(output: Path, *extra: str) -> tuple[int, dict[str, Any]]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "pr-create",
+                "--repo",
+                REPOSITORY,
+                "--base",
+                "main",
+                "--head",
+                head,
+                "--head-sha",
+                head_sha,
+                "--title",
+                "題名",
+                "--body-file",
+                str(body),
+                "--output",
+                str(output),
+                "--reread-interval",
+                "0",
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**env, "FAKE_GH_PR_OUTPUT": str(output)},
+        )
+        assert completed.stdout, completed.stderr
+        return completed.returncode, json.loads(completed.stdout)
+
+    first_output = tmp_path / "pr-create-1.json"
+    code, first = run(first_output)
+    assert code == 0
+    assert first["status"] == "created"
+    assert first["recovered"] is True
+    remote = json.loads(state.read_text(encoding="utf-8"))
+    assert first["pr"]["number"] == remote["prs"][-1]["number"]
+
+    second_output = tmp_path / "pr-create-2.json"
+    code, second = run(second_output, "--previous", str(first_output))
+    assert code == 0
+    assert second["status"] == "already_exists"
+    assert second["pr"] == first["pr"]
+
+    # If the created PR is no longer visible, the attempt record still prevents another create.
+    write_request(state, {**remote, "prs": initial_prs})
+    code, third = run(tmp_path / "pr-create-3.json", "--previous", str(second_output))
+    assert code == 1
+    assert third["status"] == "outcome_unknown"
+    assert json.loads(state.read_text(encoding="utf-8"))["create_calls"] == 1
