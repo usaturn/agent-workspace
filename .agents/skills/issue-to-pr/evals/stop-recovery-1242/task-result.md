@@ -34,4 +34,30 @@
 
 ## 行動比較の結果
 
-Task 4 で司令塔が書く。
+### helper の変更前後（fake の担当と一時 Git リポジトリ、各 1 回）
+
+起点 `3560e202` の `implement_task.py` と、実装時 `2f1ac7d2` の `implement_task.py` で、同じ 14 の入力を `run`（必要なら `accept`・`resubmit`・`cleanup`）に通した。外部の担当と GitHub には触れていない。
+
+| 入力 | 変更前 | 変更後 |
+| --- | --- | --- |
+| `missing_result`・commit 済み（文章だけを出力） | `failed`、`accept` 拒否 | A: `importable`（`reconstruction.source_state` = `missing_result`）、`accept` が試行の HEAD を取り込む、`cleanup` が原文を 1 件保存 |
+| `invalid_result`・`receipt.json` あり・`commit` の欄なし | `failed` | A: `importable`、取り込み |
+| `invalid_result`・`exit_code` が文字列 | `failed` | A: `importable`、取り込み |
+| `invalid_result`・HEAD の短い SHA（8 桁） | `failed` | A: `importable`、取り込み |
+| `invalid_result`・別の commit の短い SHA | `failed` | B: `failed` に `rejection`（`commit_other`）、取り込まない |
+| `invalid_result`・`status: BLOCKED` | `failed` | B: `failed` に `rejection`（`payload_status`）、完了扱いにしない |
+| exit 0 の `response_failed`（日本語・改行を含む文章だけ。#900） | `failed` | B: `failed` に `rejection`（`terminal_text`）。`resubmit` は候補でない試行と、記録した割り当てに無い担当を拒否し、候補の担当（`a0`）だけを起動して、保全した commit を fast-forward した結果を `importable` にし、`accept` が取り込んだ |
+| 正しい `TaskResult` | `importable` | `importable`（変わらない） |
+| commit の無い `missing_result` | `failed` | `failed`（変わらない。`reconstruction`・`rejection` なし） |
+| `allowed_files` の外を変えた commit の `missing_result` | `failed` | `failed`（変わらない。事前の検査の理由が `reasons` に付き、`reconstruction`・`rejection` なし） |
+| 先行の `missing_result`（commit 済み）の後に `fallback` が `interrupted` | `failed` | `failed`（変わらない。`recovery.retry` も偽のまま） |
+| `fallback` の 2 つの担当が commit した `missing_result` | `failed` | B: `failed` に `rejection`（`multiple_candidates`、候補 2） |
+| A-60: 報告の commit が別の実在の commit | `rejected` | `rejected` に `rejection`（`attribution_other_commit`）、`cleanup` が HEAD と報告の commit を ref に保全 |
+| A-60: HEAD が動いたのに `commit` が `null` | `rejected` | `rejected` に `rejection`（`attribution_missing`） |
+
+### SKILL.md の `failed` の行（writing-skills の無し／あり）
+
+`rejection` の付いた `rejected`（A-60b）の出力を渡し、手順書の 4 章「Task の実装を runner の担当に依頼する」の節だけを読ませた subagent に、次の操作を順に挙げさせた。
+
+- 変更前の節: 元の `RUN_DIR` を先に `cleanup` し、通常の `run` で依頼し直す（`next_operations` の `resubmit` は手順書に無いので採らないと回答）。保全した commit を担当に示す経路は無い。
+- 変更後の節: 元の `RUN_DIR` を残したまま `resubmit`（`--implement` なし）で依頼し、`importable` なら `accept`、その後に新しい `RUN_DIR` と元の `RUN_DIR` を `cleanup` し、候補を使い切ったら通常の (d) の再依頼へ進むと回答した。
