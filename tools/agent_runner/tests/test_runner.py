@@ -1219,6 +1219,7 @@ def test_result_diagnostic_never_keeps_unredacted_response(
         return batch, attempt.result_diagnostic
 
     for name, merged, secrets, fragment in (
+        ("self-overlap", "ghp_ABC123ghp_ABC123ghp_ABC", ("ghp_ABC123ghp_ABC",), "123ghp_ABC"),
         ("edge-overlap", "abc123xyz", ("abc123", "123xyz"), "xyz"),
         ("containment", "abc\ndef-SECRETVALUE", ("abc\ndef-SECRETVALUE", "abc"), "def-SECRETVALUE"),
     ):

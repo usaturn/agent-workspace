@@ -6,6 +6,7 @@ it. Adapters are trusted integrations, not a security sandbox.
 """
 
 import asyncio
+import json
 import os
 import re
 import tempfile
@@ -15,7 +16,7 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import combinations
+from itertools import combinations_with_replacement
 from pathlib import Path
 from typing import TypedDict, cast, get_args
 
@@ -144,9 +145,13 @@ def _literal_spans(text: str, literal: str) -> Iterator[tuple[int, int]]:
 
 
 def _has_overlapping_secrets(secrets: set[str]) -> bool:
-    for left, right in combinations(secrets, 2):
-        if left in right or right in left:
+    forms = secrets | {
+        json.dumps(secret, ensure_ascii=ascii_only)[1:-1] for secret in secrets for ascii_only in (True, False)
+    }
+    for left, right in combinations_with_replacement(forms, 2):
+        if left != right and (left in right or right in left):
             return True
+        # Proper prefixes and suffixes can overlap even for two occurrences of the same form.
         for length in range(1, min(len(left), len(right))):
             if left.endswith(right[:length]) or right.endswith(left[:length]):
                 return True
