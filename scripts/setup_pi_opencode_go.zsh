@@ -26,7 +26,17 @@ set -euo pipefail
 readonly PROVIDER="opencode-go"
 readonly MODEL="muse-spark-1.3-contributor"
 
-readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+#
+# Expand a leading ~ or ~/ in PI_CODING_AGENT_DIR to HOME, as Pi does.
+# Without this, a quoted "~/.pi/agent" creates a "~" directory under cwd.
+#
+typeset PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+if [[ "${PI_DIR}" == "~" ]]; then
+    PI_DIR="${HOME}"
+elif [[ "${PI_DIR}" == "~/"* ]]; then
+    PI_DIR="${HOME}/${PI_DIR#'~/'}"
+fi
+readonly PI_DIR
 readonly AUTH_JSON="${PI_DIR}/auth.json"
 readonly MODELS_JSON="${PI_DIR}/models.json"
 
