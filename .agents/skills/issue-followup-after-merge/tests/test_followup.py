@@ -581,6 +581,8 @@ def test_explicit_refs_and_closing_are_detected_but_contextual_refs_are_not(
         (25, "chore/closing", "", 42),
         (26, "chore/stacked", "Fixes #42", None),
         (27, "fix/issue-420-x", "", None),
+        (28, "chore/comment-syntax", "コメントの開始は `<!--` です。\n\nRefs #42", None),
+        (29, "chore/issue-url", f"Refs https://github.com/{WORKSPACE_REPO}/issues/42/", None),
         *((number, f"chore/example-{number}", body, None) for number, body in enumerate(contextual_bodies, 30)),
     ]
     gh_stub(
@@ -610,6 +612,8 @@ def test_explicit_refs_and_closing_are_detected_but_contextual_refs_are_not(
         24: ["refs"],
         25: ["closing"],
         26: ["refs"],
+        28: ["refs"],
+        29: ["refs"],
     }
 
 
