@@ -10,27 +10,32 @@ accepted from the request: the active and waiting minutes come from ``issue_budg
 POST, the helper checks the binding, the target Issue, existing trusted run-record comments on every page, and
 the rendered comment with Gitleaks. It never retries or edits a comment. A failure is saved in
 ``result.json`` and returned as a non-zero exit code; the run's own outcome is left unchanged.
+
+``loop-chain`` records terminal review-loop runs against the same Issue budget; ``loop-chain-status``
+reads the accumulated cycle count and budget without updating either file.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import html
 import importlib.util
 import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, cast
+from typing import Any, Literal, Never, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -69,6 +74,7 @@ def _load_module(name: str, path: Path) -> ModuleType:
 
 
 fmt = _load_module("issue_format", ISSUE_FORMAT)
+issue_budget = _load_module("issue_budget", ISSUE_BUDGET)
 
 
 class Failure(Exception):
@@ -134,6 +140,103 @@ class BudgetSummary(BaseModel):
     wall_seconds: float = Field(ge=0, allow_inf_nan=False)
     active_seconds: float = Field(ge=0, allow_inf_nan=False)
     user_wait_seconds: float = Field(ge=0, allow_inf_nan=False)
+
+
+class _LoopInput(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+
+class _LoopResult(_LoopInput):
+    outcome: Literal["stopped", "no_fix_needed", "fixes_pushed"]
+    ended_by: Literal["abort", "outcome", "cycle_limit"]
+    stop_reason: str | None = None
+    merged: bool
+    cycles: int = Field(ge=0)
+
+
+class _LoopPr(_LoopInput):
+    url: str
+
+
+class _LoopStatus(_LoopInput):
+    status: Literal["ok"] = "ok"
+    run_id: str = Field(min_length=1)
+    state: str
+    owns_lock: bool
+    lock_owner: str | None
+    result: _LoopResult | None
+    pr: _LoopPr | None = None
+
+
+class _LoopOptions(_LoopInput):
+    max_cycles: int = Field(gt=0)
+
+
+class _BaseMerge(_LoopInput):
+    commit: str = Field(min_length=1)
+    parents: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class _LoopRun(_LoopInput):
+    run_id: str = Field(min_length=1)
+    state: str
+    options: _LoopOptions
+    base_merge: _BaseMerge | None = None
+
+
+class _LoopReviewer(_LoopInput):
+    verdict: Literal["accepted", "rejected"]
+
+
+class _LoopReview(_LoopInput):
+    reviewers: list[_LoopReviewer]
+
+
+class _LoopCycle(_LoopInput):
+    run_id: str | None = None
+    state: str
+    review: _LoopReview | None = None
+    planning: dict[str, object] | None = None
+
+
+class _RecoverOutput(_LoopInput):
+    status: Literal["ok"]
+    run_id: str
+    state: Literal["abandoned"]
+    result: None = None
+    lock_released: bool
+    retained: list[str]
+
+
+class _LoopBudget(_LoopInput):
+    active_seconds: float = Field(ge=0, allow_inf_nan=False)
+    budget_seconds: float = Field(gt=0, allow_inf_nan=False)
+    remaining_seconds: float = Field(allow_inf_nan=False)
+    retry_limit: int = Field(ge=0)
+
+    def minutes(self) -> dict[str, float]:
+        return {
+            "active_minutes": self.active_seconds / 60,
+            "budget_minutes": self.budget_seconds / 60,
+            "remaining_minutes": self.remaining_seconds / 60,
+        }
+
+
+class _LoopChainEntry(_Strict):
+    run_id: str = Field(min_length=1)
+    run_dir: str
+    state: Literal["ended", "abandoned"]
+    result: _LoopResult | None
+    cycles: int = Field(ge=0)
+    max_cycles: int = Field(gt=0)
+    base_merge: _BaseMerge | None
+    base_merge_reviewed: bool | None
+    signature: str | None
+    applied_means: str | None
+    planned_next_means: str | None
+    counted_failure: bool
+    at: AwareDatetime
+    recover_output: _RecoverOutput | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True)
@@ -798,6 +901,305 @@ def _run_post(args: argparse.Namespace) -> int:
         )
 
 
+def _read_loop_json[Model: _LoopInput](path: Path, model: type[Model]) -> Model:
+    try:
+        return model.model_validate_json(path.read_bytes())
+    except ValidationError:
+        raise Failure(f"{path} の JSON の形式が正しくありません") from None
+
+
+def _load_loop_chain(path: Path) -> list[_LoopChainEntry]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    if not text:
+        return []
+    if not text.endswith("\n"):
+        raise Failure(f"{path} の末尾の記録が完結していません")
+    records: list[_LoopChainEntry] = []
+    seen: set[str] = set()
+    for number, line in enumerate(text.removesuffix("\n").split("\n"), 1):
+        try:
+            record = _LoopChainEntry.model_validate_json(line)
+        except ValidationError:
+            raise Failure(f"{path}:{number} の記録の形式が正しくありません") from None
+        if record.run_id in seen:
+            raise Failure(f"{path}:{number} の run ID は重複しています")
+        seen.add(record.run_id)
+        records.append(record)
+    return records
+
+
+def _cycle_count(run_dir: Path) -> int:
+    return sum(path.is_file() and path.match("cycle-*.json") for path in run_dir.iterdir())
+
+
+def _base_merge_reviewed(run_dir: Path, run: _LoopRun) -> bool | None:
+    if run.base_merge is None:
+        return None
+    try:
+        cycle = _read_loop_json(run_dir / "cycle-1.json", _LoopCycle)
+    except FileNotFoundError:
+        return False
+    if cycle.run_id is not None and cycle.run_id != run.run_id:
+        raise Failure("cycle-1.json と run.json の run ID が一致しません")
+    return (
+        cycle.state in ("planning", "ended")
+        and cycle.planning is not None
+        and cycle.review is not None
+        and any(reviewer.verdict == "accepted" for reviewer in cycle.review.reviewers)
+    )
+
+
+def _loop_budget(ledger: Path, now: datetime) -> tuple[list[Any], _LoopBudget]:
+    entries = issue_budget.load(ledger)
+    return entries, _LoopBudget.model_validate(issue_budget.summarize(entries, now), from_attributes=True)
+
+
+def _one_line(text: str | None) -> str | None:
+    return re.sub(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", " ", text) if text is not None else None
+
+
+def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, run_dir: Path) -> _LoopChainEntry:
+    state = status.state
+    result = status.result
+    if state != run.state:
+        raise Failure("status と run.json の state が一致しません。status を取り直してください")
+    if state == "ended" and result is not None:
+        cycles = result.cycles
+    elif state == "abandoned" and result is None:
+        cycles = _cycle_count(run_dir)
+    else:
+        raise Failure("status の state と result が一致しません")
+
+    counted_failure = result is None or result.outcome == "stopped"
+    signature: str | None = args.signature
+    if signature is None and counted_failure:
+        raise Failure("失敗した run の記録には --signature が必要です")
+    if signature is not None and re.fullmatch(r"(?!-)[^:\s]+:[^:\s]+:[^:\s]+", signature) is None:
+        raise Failure("--signature は改行を含めず <分類>:<対象>:<要点> の形で指定してください")
+
+    recover_output = None
+    if args.recover_output is not None:
+        recover_output = _read_loop_json(Path(args.recover_output), _RecoverOutput)
+        if recover_output.run_id != run.run_id or state != "abandoned":
+            raise Failure("recover の出力が対象の abandoned run と一致しません")
+
+    return _LoopChainEntry(
+        run_id=run.run_id,
+        run_dir=str(run_dir),
+        state=state,
+        result=result,
+        cycles=cycles,
+        max_cycles=run.options.max_cycles,
+        base_merge=run.base_merge,
+        base_merge_reviewed=_base_merge_reviewed(run_dir, run),
+        signature=signature,
+        applied_means=_one_line(args.applied_means),
+        planned_next_means=_one_line(args.next_means),
+        counted_failure=counted_failure,
+        at=datetime.now(timezone.utc),
+        recover_output=recover_output,
+    )
+
+
+def _append_loop_entry(
+    chain: Path, ledger: Path, record: _LoopChainEntry
+) -> tuple[list[_LoopChainEntry], _LoopBudget]:
+    # 最初の記録でも、存在しない連鎖ファイルを作らずに重複確認から追記まで直列化する。
+    directory = os.open(chain.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        records = _load_loop_chain(chain)
+        if any(entry.run_id == record.run_id for entry in records):
+            raise Failure("同じ run ID がすでに連鎖に記録されています")
+        entries, summary = _loop_budget(ledger, record.at)
+        if record.counted_failure:
+            assert record.signature is not None
+            # ledger の追記後に中断した場合も、同じ run の失敗を重ねて数えない。
+            if any(entry.event == "failure" and entry.phase == record.run_dir for entry in entries):
+                raise Failure("この run の失敗がすでに ledger にあります。連鎖との食い違いを確認してください")
+            mark_args = [
+                "mark",
+                "--ledger",
+                str(ledger),
+                "--event",
+                "failure",
+                "--failure-class",
+                "reliability",
+                "--signature",
+                record.signature,
+                "--phase",
+                record.run_dir,
+            ]
+            if issue_budget.main(mark_args) != 0:
+                raise Failure("ledger に失敗を追記できなかったため、連鎖は更新していません")
+            _, summary = _loop_budget(ledger, datetime.now(timezone.utc))
+        if not chain.exists():
+            _write_new(chain, "")
+        with chain.open("a", encoding="utf-8") as stream:
+            stream.write(record.model_dump_json() + "\n")
+        records.append(record)
+        return records, summary
+    finally:
+        os.close(directory)
+
+
+def _loop_operation(operation: str, when: str, effect: str) -> dict[str, str]:
+    return {"operation": operation, "when": when, "effect": effect}
+
+
+def _loop_reject(message: str, *, rejection: dict[str, object] | None = None) -> int:
+    _print_json({"status": "rejected", "error": message, "rejection": rejection})
+    return 2
+
+
+def _unfinished_loop(run_dir: Path, status: _LoopStatus) -> int:
+    run_arg = shlex.quote(str(run_dir))
+    message = "ループの run の終了とロックの解放を確認できません"
+    return _loop_reject(
+        message,
+        rejection={
+            "scope": "operation",
+            "target": {"kind": "loop_run", "path": str(run_dir), "id": status.run_id},
+            "errors": [{"check": "terminal_run", "location": str(run_dir), "message": message}],
+            "next_operations": [
+                _loop_operation(f"loop.py finish --run {run_arg}", "run を通常の手順で終了できる", "run を終了する"),
+                _loop_operation(
+                    f"loop.py recover --run {run_arg} --operator-confirmed-stopped ...",
+                    "残るプロセスの停止を事実で確認した",
+                    "記録した資源を回収し、ロックを解放する",
+                ),
+            ],
+        },
+    )
+
+
+def _loop_decision(
+    args: argparse.Namespace, status: _LoopStatus, records: list[_LoopChainEntry], summary: _LoopBudget
+) -> dict[str, object]:
+    current = records[-1]
+    cycles_used = sum(entry.cycles for entry in records)
+    budget = summary.minutes()
+    blockers: list[str] = []
+    errors: list[dict[str, str]] = []
+    next_operations: list[dict[str, str]] = []
+
+    def block(check: str, location: str, message: str) -> None:
+        blockers.append(check)
+        errors.append({"check": check, "location": location, "message": message})
+
+    if current.result is not None and current.result.merged:
+        block("merged", "result.merged", "PR はマージ済みです")
+        next_operations.append(_loop_operation("マージ後の処理", "マージ済み", "作り直さずマージ後の手順に進む"))
+    if cycles_used >= current.max_cycles or (current.result is not None and current.result.ended_by == "cycle_limit"):
+        block("cycle_limit", str(args.chain), "ループのサイクルの上限に達しました")
+    if budget["remaining_minutes"] < args.min_remaining_minutes:
+        block("budget", str(args.ledger), "残り時間が次のサイクルに必要な時間を下回っています")
+    if status.lock_owner is not None:
+        block("lock_held", "lock_owner", "別の run が PR のロックを持っています")
+        pr_arg = shlex.quote(status.pr.url) if status.pr is not None else "<PR>"
+        next_operations.append(
+            _loop_operation(f"loop.py status {pr_arg}", "別の run がロックを保持している", "ロックの持ち主を確認する")
+        )
+
+    same_failure = None
+    if current.signature is not None:
+        matching = [entry for entry in records if entry.signature == current.signature]
+        count = sum(entry.counted_failure for entry in matching)
+        same_failure = {
+            "signature": current.signature,
+            "count": count,
+            "retry_limit": summary.retry_limit,
+            "mechanical_retry_exhausted": count > summary.retry_limit,
+            "history": [
+                {
+                    "run_id": entry.run_id,
+                    "applied_means": entry.applied_means,
+                    "result": entry.result.model_dump(mode="json") if entry.result is not None else None,
+                }
+                for entry in matching
+            ],
+        }
+
+    return {
+        "status": "ok",
+        "restart": not blockers,
+        "blockers": blockers,
+        "cycles_used": cycles_used,
+        "max_cycles": current.max_cycles,
+        "same_failure": same_failure,
+        "carry_base_merge": (
+            current.base_merge.commit
+            if current.base_merge is not None and current.base_merge_reviewed is False
+            else None
+        ),
+        "budget": budget,
+        "runs": [{"run_id": entry.run_id, "run_dir": entry.run_dir} for entry in records],
+        "rejection": (
+            {
+                "scope": "recovery_required",
+                "target": {"kind": "loop_run", "path": current.run_dir, "id": current.run_id},
+                "errors": errors,
+                "preserved": [{"kind": "loop_chain", "path": str(args.chain)}],
+                "next_operations": next_operations,
+                "history": [
+                    {
+                        "run_id": entry.run_id,
+                        "signature": entry.signature,
+                        "means": entry.applied_means,
+                        "result": entry.result.model_dump(mode="json") if entry.result is not None else None,
+                        "at": entry.at.isoformat(),
+                    }
+                    for entry in records
+                ],
+            }
+            if blockers
+            else None
+        ),
+    }
+
+
+def _run_loop_chain(args: argparse.Namespace) -> int:
+    try:
+        chain = Path(args.chain)
+        ledger = Path(args.ledger)
+        if args.command == "loop-chain-status":
+            records = _load_loop_chain(chain)
+            _, summary = _loop_budget(ledger, datetime.now(timezone.utc))
+            current_cycles = _cycle_count(Path(args.current_run)) if args.current_run is not None else 0
+            _print_json(
+                {
+                    "status": "ok",
+                    "cycles_used": sum(entry.cycles for entry in records) + current_cycles,
+                    "max_cycles": records[-1].max_cycles if records else None,
+                    "budget": summary.minutes(),
+                }
+            )
+            return 0
+
+        if not math.isfinite(args.min_remaining_minutes) or args.min_remaining_minutes < 0:
+            raise Failure("--min-remaining-minutes は 0 以上の有限の分数を指定してください")
+        run_dir = Path(args.run_dir).resolve()
+        status = _read_loop_json(Path(args.status_file), _LoopStatus)
+        run = _read_loop_json(run_dir / "run.json", _LoopRun)
+        if status.run_id != run.run_id:
+            raise Failure("status と run.json の run ID が一致しません")
+        if status.owns_lock or status.lock_owner == run.run_id or status.state not in ("ended", "abandoned"):
+            return _unfinished_loop(run_dir, status)
+        record = _loop_entry(args, status, run, run_dir)
+        records, summary = _append_loop_entry(chain, ledger, record)
+        _print_json(_loop_decision(args, status, records, summary))
+    except Failure as error:
+        return _loop_reject(str(error))
+    except issue_budget.LedgerError as error:
+        return _loop_reject(f"ledger の形式が正しくありません（{error}）")
+    except (OSError, UnicodeError, ValidationError) as error:
+        return _loop_reject(f"連鎖の入力を読み取るか、記録を保存できませんでした（{type(error).__name__}）")
+    return 0
+
+
 def _positive_int(value: str) -> int:
     try:
         number = int(value)
@@ -808,8 +1210,14 @@ def _positive_int(value: str) -> int:
     return number
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _LoopArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        # argparse のエラーには引数の値が含まれる場合がある。
+        raise SystemExit(_loop_reject("コマンドの引数が正しくありません。--help で指定方法を確認してください"))
+
+
+def _build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> argparse.ArgumentParser:
+    parser = parser_class(
         prog="run_record.py", description="issue-to-pr の実行記録を検査し、対象の Issue に 1 回だけ投稿する。"
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -820,15 +1228,32 @@ def _build_parser() -> argparse.ArgumentParser:
     post = commands.add_parser("post", help="ledger と規則から記録を組み立て、検査して投稿する")
     post.add_argument("--request", required=True, type=Path, metavar="PATH")
     post.add_argument("--output-dir", required=True, type=Path, metavar="PATH", help="新しく作る出力先")
+    chain = commands.add_parser("loop-chain", help="終わったループを記録し、作り直しの上限を判定する")
+    chain_status = commands.add_parser("loop-chain-status", help="連鎖のサイクル数と予算を読む")
+    for command in (chain, chain_status):
+        command.add_argument("--chain", required=True, type=Path)
+        command.add_argument("--ledger", required=True, type=Path)
+    chain.add_argument("--run-dir", required=True, type=Path)
+    chain.add_argument("--status-file", required=True, type=Path)
+    chain.add_argument("--recover-output", type=Path)
+    chain.add_argument("--signature")
+    chain.add_argument("--applied-means")
+    chain.add_argument("--next-means")
+    chain.add_argument("--min-remaining-minutes", type=float, default=60.0)
+    chain_status.add_argument("--current-run", type=Path)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _build_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    loop_command = arguments and arguments[0] in ("loop-chain", "loop-chain-status")
+    parser = _build_parser(_LoopArgumentParser if loop_command else argparse.ArgumentParser)
+    args = parser.parse_args(arguments)
     if args.command == "inspect":
         return _run_inspect(args)
-    return _run_post(args)
+    if args.command == "post":
+        return _run_post(args)
+    return _run_loop_chain(args)
 
 
 if __name__ == "__main__":

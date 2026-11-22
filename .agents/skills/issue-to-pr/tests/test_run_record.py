@@ -603,3 +603,105 @@ def test_an_existing_record_on_a_later_page_is_not_posted_again(tmp_path: Path) 
     assert payload["status"] == "already_posted"
     assert payload["url"] == comment_url
     assert posted_calls(fake) == []
+
+
+def _write_loop_run(
+    tmp_path: Path, name: str, *, state: str, result: dict[str, object] | None, cycles: int
+) -> tuple[Path, Path]:
+    run_dir = tmp_path / "loop" / name
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            {"run_id": name, "state": state, "options": {"max_cycles": 3}, "base_merge": None, "result": result}
+        ),
+        encoding="utf-8",
+    )
+    for number in range(1, cycles + 1):
+        (run_dir / f"cycle-{number}.json").write_text(json.dumps({"state": "ended"}), encoding="utf-8")
+    status = tmp_path / f"{name}.status.json"
+    status.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "run_id": name,
+                "run_dir": str(run_dir),
+                "state": state,
+                "lock_owner": None,
+                "owns_lock": False,
+                "result": result,
+                "cycles": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return run_dir, status
+
+
+def test_recreated_loop_runs_keep_the_budget_failures_and_cycles(tmp_path: Path) -> None:
+    ledger = tmp_path / "budget.jsonl"
+    started = datetime.now(timezone.utc) - timedelta(minutes=200)
+    ledger.write_text(
+        json.dumps(
+            {
+                "event": "start",
+                "at": started.isoformat(),
+                "budget_minutes": 480.0,
+                "retry_limit": 1,
+                "checkpoint_percents": [50, 100],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    chain = tmp_path / "loop-chain.jsonl"
+    stopped: dict[str, object] = {
+        "outcome": "stopped",
+        "ended_by": "abort",
+        "stop_reason": "external: head_moved\n日本語の理由",
+        "merged": False,
+        "cycles": 2,
+    }
+    first_dir, first_status = _write_loop_run(tmp_path, "run-1", state="ended", result=stopped, cycles=2)
+    second_dir, second_status = _write_loop_run(tmp_path, "run-2", state="abandoned", result=None, cycles=1)
+
+    def record(run_dir: Path, status: Path, means: str) -> dict[str, Any]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "loop-chain",
+                "--chain",
+                str(chain),
+                "--ledger",
+                str(ledger),
+                "--run-dir",
+                str(run_dir),
+                "--status-file",
+                str(status),
+                "--signature",
+                "loop:review:head_moved",
+                "--applied-means",
+                means,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+
+    first = record(first_dir, first_status, "")
+    assert first["restart"] is True
+    assert first["same_failure"]["mechanical_retry_exhausted"] is False
+
+    second = record(second_dir, second_status, "PUSHED_SHA を照合し直して\n再開")
+    # The second run must see the first run's cycles, failure, and the same ledger time.
+    assert second["cycles_used"] == 3
+    assert "cycle_limit" in second["blockers"]
+    assert second["restart"] is False
+    assert second["same_failure"]["count"] == 2
+    assert second["same_failure"]["mechanical_retry_exhausted"] is True
+    assert second["budget"]["active_minutes"] >= 200
+    failures = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()[1:]]
+    assert [entry["event"] for entry in failures] == ["failure", "failure"]
