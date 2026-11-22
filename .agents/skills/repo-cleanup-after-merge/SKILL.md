@@ -192,11 +192,15 @@ merge_evidence() {
 
 一覧が上限件数に達した場合は全件と扱わず、上限を増やして取得し直す。手順 1 の Open PR 一覧も同様に、件数の打ち切りを解消してから判定する。取得に失敗したら停止する。
 
-シェルの状態は呼び出しをまたいで残らない。`PR_DIR` を使う各呼び出しの先頭で、表示された絶対パスを設定し直す。`merge_evidence` を使うときは、印付きの関数定義を呼び出しと同じシェルの実行に含める。手順 10 の後に `rm -rf -- "${PR_DIR:?}"` で一覧のディレクトリを消す。
+シェルの状態は呼び出しをまたいで残らない。`PR_DIR` を使う各呼び出しの先頭で、表示された絶対パスを設定し直す。`merge_evidence` を使うときは、印付きの関数定義を呼び出しと同じシェルの実行に含める。
+
+一覧を取り直すときは `mktemp -d` をやり直さず、設定し直した `PR_DIR` の `open.json` と `merged.json` を OPEN → MERGED の順で上書きする。削除前は、一覧の取り直しと `merge_evidence` を同じシェルの実行で行う。
+
+手順 10 の後に `rm -rf -- "${PR_DIR:?}"` で一覧のディレクトリを消す。後片付けの前に停止して `PR_DIR` が残った場合は、その完全パスを手順 11 で報告する。
 
 ローカル branch ごとに `merge_evidence <root> refs/heads/<branch> <branch> <merged.json> <open.json>` を実行する。`<root>` は対象リポジトリの root、一覧の引数は順に `"$PR_DIR/merged.json"` と `"$PR_DIR/open.json"` とする。手順 10 ではリモート側の ref を使い、ローカル側の先端と混同しない。
 
-判定は次の順に行う。
+`merge_evidence` は次の順に判定する。この判定を手作業で再現しない。
 
 1. 対象 ref の先端を完全な SHA に解決する。解決できなければ確認エラーとする。
 2. OPEN の一覧に `headRefName` が一致する PR があれば残す。
@@ -216,13 +220,13 @@ merge_evidence() {
 
 0・1・2 以外も確認エラーとして停止し、終了コードと理由を報告する。
 
-判定に使った PR 番号・先端 SHA・base（`baseRefName`）・`merge_commit`・判定区分を記録する。マージ後に revert されていても、マージ時点で取り込み済みとして扱う。現在の tree の一致や `git cherry` の結果で代替しない。
+判定に使った PR 番号・先端 SHA・base（`baseRefName`）・`merge_commit`・判定区分を記録する。マージ後に revert されていても、マージ時点で取り込み済みとして扱う。現在の base との tree の一致や `git cherry` の結果で代替しない。
 
 #### 削除の直前の取り直し（手順 5・8）
 
 手順 5 で branch を checkout している worktree を削除する直前と、手順 8 でローカル branch を削除する直前に、対象ごとに次を行う。
 
-1. 手順 3 と同じ OPEN → MERGED の順で一覧を取り直す。最初の判定後に開かれた PR の head と base も保護するためである。
+1. 上記のとおり、既存の `PR_DIR` に OPEN → MERGED の順で一覧を取り直す。最初の判定後に開かれた PR の head と base も保護するためである。
 2. `merge_evidence` をやり直す。手順 8 の `-D` の例外では `pr` を付ける。終了コード 0 でなければ削除しない。
 3. 2 で得た証拠の base が `main` 以外なら、`git -C <root> fetch --no-tags origin "+refs/heads/<base>:refs/remotes/origin/<base>"` でその base の ref を取り直す。base が origin から消えた場合など、fetch が失敗したら、古い ref を使わず削除を見送り、理由を報告する。fetch 後に同じ引数で `merge_evidence` をもう一度実行し、終了コード 0 で、証拠の PR・base・先端 SHA が 2 の結果と同じときだけ削除へ進む。変わった場合は削除せず、再取得を繰り返さずに理由を報告する。
 4. この取り直しでは base の ref だけを更新し、`origin/main` は動かさない。手順 7 の後の HEAD と `origin/main` をずらさず、`git branch -d` の比較条件を変えないためである。証拠の base が `main` のときは、この fetch は行わない。
@@ -423,12 +427,12 @@ git update-ref -d refs/pr-review/<PR番号>
 
 手順 8 でローカル branch を消すと対象名が手元から消える。手順 3 のマージ済み PR 一覧の `headRefName` から、実在する `refs/remotes/origin/<branch>` を独立に洗い出す。`origin/HEAD`・`origin/main` と Open PR に対応する branch は候補から除外する。
 
-各 branch に `merge_evidence <root> refs/remotes/origin/<branch> <branch> <merged.json> <open.json>` を実行し、終了コード 0 のものだけを候補にする。統合先の branch は候補にしない。ローカル branch を消せたことや、branch 名だけを根拠にしない。候補には **PR 番号・リモート側の先端 SHA・判定区分・base（`baseRefName`）**を添えて提示する。
+各 branch に `merge_evidence <root> refs/remotes/origin/<branch> <branch> <merged.json> <open.json>` を実行し、終了コード 0 のものだけを候補にする。統合先の branch は候補にしない。ローカル branch を消せたことや、branch 名だけを根拠にしない。候補には **PR 番号・リモート側の先端 SHA・判定区分・base**（`baseRefName`）を添えて提示する。
 
 マージ済みでも、リモート branch の削除を独断で実行しない。対象を提示してユーザー確認を求める。承認後は、次の順で照合する。
 
 1. 手順 2 と同じ fetch をやり直し、リモート側の候補と PR の base の ref を更新する。失敗したら削除しない。ここでは手順 5・8 と異なり、base の ref だけに限定しない。
-2. 手順 3 と同じ OPEN → MERGED の順で一覧を取り直す。
+2. 手順 3 の取り直し方に従い、既存の `PR_DIR` に OPEN → MERGED の順で一覧を取り直す。
 3. リモート側の ref に対して `merge_evidence` をやり直す。終了コード 0 で、先端 SHA が提示した値と同じものだけを削除する。SHA が変わったものは削除せず、再判定・再確認する。
 
 ```bash
