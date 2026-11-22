@@ -77,7 +77,7 @@ rg -n "def test_.*${CURRENT_VERSION//./_}" tests -g '*.py'
 
 lock は `uv lock` で再生成し、worktree root の `./scripts/ci/verify.sh full` を通す。明示 stage 対象は上表の実際に変更したファイルだけ。
 
-公開 PR の CI matrix（full / minimum / latest）すべてを成功確認する。公開 main に secret scan job がある場合はその成功も必要。ワークスペースの CI 免除は適用しない。push 前は `repository-ownership` の base 設定による `scan_before_push maatlog` を実行し、検査済み SHA を push する。
+公開 PR の CI matrix（full / minimum / latest）すべてを成功確認する。公開 main に secret scan job がある場合はその成功も必要。ワークスペースの CI 免除は適用しない。commit 後・push 前に、`repository-ownership` の `scan_before_push maatlog <base-remote> <base-branch>` を実行する。base の `.gitleaks.toml` で未公開の commit を検査し、検査済み SHA を push する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。
 
 ### PR、タグ、公開確認
 

@@ -1043,6 +1043,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 - `--merge` のときは、commit してから正式な入口で検証し、検証した HEAD、そのときの `git status --porcelain` が空だったこと、終了コード、ログの完全パス（親の `tmp/agents/` に置く）を記録する。ループで再利用する条件になる。
 - 長時間の検証・子・CI は `monitoring-long-tasks` 必須。同期の終了を待ち、終了コードと実ログを確認する。
 - worktree で明示パスのみ stage、commit、push する（上の照合のとおり、検証した SHA を明示する）。push・PR 本文更新の成否が分からないときは、重ねて実行する前に `.agents/recoverable-failures.md` の (f) で照合する（push は `git ls-remote`、本文の更新は `gh pr view`）。
+  プロジェクトの規則が公開前の秘密検査を求める登録先では、push の前に、その規則の検査を `base.json` の `remote`・`branch` を base に渡して実行する（`repository-ownership` の「公開前の秘密検査」）。検査が返した SHA が、照合（`isolate`）で採用し正式に検証した SHA と一致したときだけ、その SHA を push する。一致しなければ push せず、照合（`isolate`）からやり直す。照合の後、検査が HEAD を読むまでの間に外部の commit が入ると、検査には通っても、この run が採用していない commit を push しうるためである。`scanned push` のブロックだけでは、検査後に変わった HEAD の push は防げても、検査前に入った commit の push は防げない。
 - **PR の作成と公開の照合:** 2 章の公開条件を再確認し、`pr-create` を使う。`BASE` は `base.json` の `branch`（既定は `main`）、`FEATURE` は feature branch である。draft にしない。helper は同じリポジトリ・head branch の PR を全状態で照合し、fork の同名 branch は除外する。作成を試みる前に既存の PR 番号（`seen_before`）と `create_attempted: true` を保存し、作成の応答の成否にかかわらず照合する。PR が見えないか、新しい PR の head SHA だけが違うときは、(f) の読み直しの範囲で反映を待つ。
 
   ```bash
