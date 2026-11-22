@@ -15,6 +15,7 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from pathlib import Path
 from typing import TypedDict, cast, get_args
 
@@ -142,21 +143,29 @@ def _literal_spans(text: str, literal: str) -> Iterator[tuple[int, int]]:
         index = text.find(literal, index + 1)
 
 
+def _has_overlapping_secrets(secrets: set[str]) -> bool:
+    for left, right in combinations(secrets, 2):
+        if left in right or right in left:
+            return True
+        for length in range(1, min(len(left), len(right))):
+            if left.endswith(right[:length]) or right.endswith(left[:length]):
+                return True
+    return False
+
+
 def _redact_text(value: str, secrets: set[str]) -> str:
-    ordered = sorted(filter(None, secrets), key=len, reverse=True)
-    if not ordered:
+    literals = secrets - {""}
+    if not literals:
         return value
-    # An adapter can decode stdout after the stream redactor has matched a
-    # shorter literal but missed the enclosing secret's JSON-escaped form.
-    targets = set(ordered) | {
-        _replace_literals(secret, [other for other in ordered if other != secret and other in secret])
-        for secret in ordered
-    }
-    spans = [span for target in targets for span in _literal_spans(value, target)]
+    # A stream replacement may hide only part of an overlapping secret.
+    # The original span cannot be recovered reliably from the marker.
+    if _REDACTED in value and _has_overlapping_secrets(literals):
+        raise ValueError("cannot verify pre-redacted diagnostic text")
+    spans = [span for literal in literals for span in _literal_spans(value, literal)]
     if "\\" in value:
         decoded, starts, ends = _decoded(value)
         spans.extend(
-            (starts[start], ends[end - 1]) for target in targets for start, end in _literal_spans(decoded, target)
+            (starts[start], ends[end - 1]) for literal in literals for start, end in _literal_spans(decoded, literal)
         )
     if not spans:
         return value

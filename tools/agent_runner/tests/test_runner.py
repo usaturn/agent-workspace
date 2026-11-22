@@ -1183,43 +1183,68 @@ def test_long_unknown_preparation_stderr_classifies_in_linear_time() -> None:
         assert elapsed < 1.0
 
 
-def test_result_diagnostic_never_keeps_unredacted_response(repository: Path, tmp_path: Path) -> None:
-    short_secret, fragment = "pass", "word-value"
-    partial_secret = f"{short_secret}\n{fragment}"
+def test_result_diagnostic_never_keeps_unredacted_response(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only fixture secrets should affect whether a pre-redacted response is safe to return.
+    monkeypatch.setattr(runner, "literal_environ", lambda: dict[str, str]())
+    for name, value in list(os.environ.items()):
+        if environ.secret_values({name: value}):
+            monkeypatch.delenv(name)
+
+    def run_case(name: str, response: str, *secrets: str):
+        class SinkAdapter(FakeAdapter):
+            def prepare(self, context: AdapterContext) -> LaunchSpec:
+                # The runner redacts the JSON event before the adapter decodes its response.
+                event = json.dumps({"type": "result", "result": response}, ensure_ascii=False)
+                return LaunchSpec(
+                    argv=(sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"),
+                    stdin=event.encode("utf-8"),
+                    env=self.env,
+                )
+
+            def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+                context.response_sink.text = json.loads(stdout_path.read_text(encoding="utf-8"))["result"]
+                context.response_sink.error = "json_object"
+                context.response_sink.json_reason = "malformed_candidate"
+                return AdapterOutcome(state="response_failed")
+
+        fake = SinkAdapter(env={f"Extra_Token_{index}": secret for index, secret in enumerate(secrets)})
+        batch = run_workflow(
+            configuration(), "audit", "prompt", repository, output_dir=tmp_path / name, adapter_loader=lambda _: fake
+        )
+        attempt = batch.results[0].attempts[0]
+        assert attempt.state == "response_failed"
+        assert attempt.result_diagnostic is not None
+        return batch, attempt.result_diagnostic
+
+    for name, merged, secrets, fragment in (
+        ("edge-overlap", "abc123xyz", ("abc123", "123xyz"), "xyz"),
+        ("containment", "abc\ndef-SECRETVALUE", ("abc\ndef-SECRETVALUE", "abc"), "def-SECRETVALUE"),
+    ):
+        batch, diagnostic = run_case(name, f"最終応答\n{merged}\n続き", *secrets)
+        assert fragment not in batch.model_dump_json()
+        assert diagnostic.response is None
+        assert any(error.check == "redaction_failed" for error in diagnostic.errors)
+
+    _, diagnostic = run_case("escaped-overlap", "最終応答\nabc\n12\nxyz\n続き", "abc\n12", "12\nxyz")
+    assert diagnostic.response == "最終応答\n[REDACTED]\n続き"
+
+    _, diagnostic = run_case("single-secret", "最終応答\nonly-token\n続き", "only-token")
+    assert diagnostic.response == "最終応答\n[REDACTED]\n続き"
+
+    fragment = "word-value"
+    partial_secret = f"password\n{fragment}"
     secret = f"{partial_secret}-end"
-
-    class SinkAdapter(FakeAdapter):
-        def prepare(self, context: AdapterContext) -> LaunchSpec:
-            # The runner redacts the JSON event before the adapter decodes its response.
-            event = json.dumps({"type": "result", "result": f"最終応答\n{secret}\n続き"}, ensure_ascii=False)
-            return LaunchSpec(
-                argv=(sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"),
-                stdin=event.encode("utf-8"),
-                env=self.env,
-            )
-
-        def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
-            streamed = json.loads(stdout_path.read_text(encoding="utf-8"))["result"]
-            escaped = secret.replace("\n", "\\u000A")
-            mixed = secret.replace("\n", "\\n")
-            prefix = f'{streamed}\n作業報告 {secret} {{"a": "{escaped}", "b": "{mixed}",}}\n'
-            # Raw truncation would leave a fragment without the end needed for matching.
-            filler = "x" * (128 * 1024 - len(prefix.encode("utf-8")) - len(partial_secret.encode("utf-8")))
-            context.response_sink.text = f"{prefix}{filler}{secret}\n{'x' * 64}"
-            context.response_sink.error = "json_object"
-            context.response_sink.json_reason = "malformed_candidate"
-            return AdapterOutcome(state="response_failed")
-
-    fake = SinkAdapter(env={"AGENT_RUNNER_DEPTH": "0", "Extra_Password": secret, "Extra_Token": short_secret})
-    batch = run_workflow(
-        configuration(), "audit", "prompt", repository, output_dir=tmp_path / "run", adapter_loader=lambda _: fake
+    escaped = secret.replace("\n", "\\u000A")
+    mixed = secret.replace("\n", "\\n")
+    prefix = f'最終応答\n{secret}\n続き\n作業報告 {{"a": "{escaped}", "b": "{mixed}",}}\n'
+    # Raw truncation would leave a fragment without the end needed for matching.
+    filler = "x" * (128 * 1024 - len(prefix.encode("utf-8")) - len(partial_secret.encode("utf-8")))
+    batch, diagnostic = run_case(
+        "truncate-after-redaction", f"{prefix}{filler}{secret}\n{'x' * 64}\nonly-token", secret, "only-token"
     )
-    attempt = batch.results[0].attempts[0]
-    assert attempt.state == "response_failed"
-    diagnostic = attempt.result_diagnostic
-    assert diagnostic is not None and diagnostic.response is not None
-    assert diagnostic.response_truncated
-    assert "[REDACTED]" in diagnostic.response
-    assert diagnostic.response.startswith("最終応答\n") and "\n続き\n作業報告 " in diagnostic.response
-    assert short_secret not in diagnostic.response and fragment not in diagnostic.response
+    assert diagnostic.response is not None and diagnostic.response_truncated
+    assert diagnostic.response.startswith("最終応答\n[REDACTED]\n続き\n作業報告 ")
+    assert "password" not in diagnostic.response
     assert fragment not in batch.model_dump_json()
