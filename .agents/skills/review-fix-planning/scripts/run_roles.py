@@ -753,6 +753,10 @@ def _accepted_self_review_ids(self_review: Sequence[Mapping[str, Any]]) -> set[s
     return {str(entry["request_id"]) for entry in self_review if entry["verdict"] == "accepted"}
 
 
+def _is_accepted_self_review(result: Result, accepted: set[str]) -> bool:
+    return result.role == "self-review" and result.request_id in accepted
+
+
 def _attach_self_review_runner(batch: BatchResult, self_review: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """受理した外部 self-review の同じ attempt の runner 観測を pr-review の実行記録へ追記する。
 
@@ -760,7 +764,7 @@ def _attach_self_review_runner(batch: BatchResult, self_review: Sequence[Mapping
     （観測の無い記録は再利用の照合で止まる）。却下した成果には追記せず、再利用の根拠を与えない。
     """
     accepted = _accepted_self_review_ids(self_review)
-    results = [item for item in batch.results if item.role == "self-review" and item.request_id in accepted]
+    results = [item for item in batch.results if _is_accepted_self_review(item, accepted)]
     if not results:
         return None
     try:
@@ -789,8 +793,7 @@ def _run_exit_code(
 ) -> int:
     accepted = _accepted_self_review_ids(self_review)
     collected = all(
-        result.state in {"self", "success"} or (result.role == "self-review" and result.request_id in accepted)
-        for result in batch.results
+        result.state in {"self", "success"} or _is_accepted_self_review(result, accepted) for result in batch.results
     )
     if (
         collected
@@ -883,10 +886,12 @@ def _rejection(
     errors: list[dict[str, Any]] = []
     preserved: list[dict[str, str]] = []
     sensitive_paths: set[Path] = set()
+    accepted = _accepted_self_review_ids(self_review)
     for result in batch.results:
         location = f"{result.role}:{result.request_id}"
+        review_accepted = _is_accepted_self_review(result, accepted)
         failed = result.state not in {"self", "success"}
-        if failed:
+        if failed and not review_accepted:
             errors.append(
                 {
                     "check": "runner.state",
@@ -896,10 +901,11 @@ def _rejection(
                 }
             )
         for number, attempt in enumerate(result.attempts, 1):
-            attempt_location = f"{location}:attempt-{number}"
+            attempt_name = f"attempt-{number}"
+            attempt_location = f"{location}:{attempt_name}"
             sensitive_paths.update(attempt.sensitive_paths)
             attempt_failed = attempt.state not in {"self", "success"}
-            if attempt_failed:
+            if attempt_failed and not review_accepted:
                 errors.append(
                     {
                         "check": "runner.state",
@@ -919,9 +925,10 @@ def _rejection(
                     }
                 )
             if attempt_failed or not attempt.stop_confirmed or (failed and number == len(result.attempts)):
-                path = attempt.request_path or attempt.work_dir or attempt.stdout_path or attempt.stderr_path
-                if path is not None and path.parent.is_dir():
-                    preserved.append({"kind": "attempt_dir", "path": str(path.parent)})
+                # 照合で受理しても試行の原文は残し、work_dir の親ではなく runner の保存先を示す。
+                directory = batch.artifact_dir / result.request_id / attempt_name
+                if not directory.is_symlink() and directory.is_dir():
+                    preserved.append({"kind": "attempt_dir", "path": str(directory)})
             commit = _attempt_commit(attempt, data.revision)
             if commit is not None:
                 preserved.append(commit)
