@@ -52,7 +52,7 @@ fi
 uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" "${prepare_args[@]}"
 ```
 
-固定した run では、prepare も complete も `HELPER_ROOT="$PWD"`（起動した cwd）の helper を、`TOOL_ROOT` の `tools/devenv` で実行する。旧 run と単独レビューは `HELPER_ROOT="$TOOL_ROOT"` のまま。
+固定した run では、prepare も complete も `HELPER_ROOT="$PWD"`（起動した cwd）の helper を、`TOOL_ROOT` の `tools/devenv` で実行する。依頼文の末尾の `json` コードフェンスに `tool_root`・`skill`・`helper` と 40 桁の `tool_commit` がある場合、prepare の `--tool-commit` の欠落・不一致は実行記録を作る前に拒否される。`next_operations` が示す SHA を渡して呼び直す。旧 run と単独レビューは `HELPER_ROOT="$TOOL_ROOT"` のまま、helper の HEAD を固定値として補わない。
 
 Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyはmodel-nameを省き、requestを必須で渡す。helperはrequestが属する同じattemptのstdout先頭init（`init.model`とtop-level `conversation_id`）からmodel/sessionを観測する。明示したmodel-nameは観測値と一致しなければならず、initを観測できなければprepareはfailedになる。通常headならreview-commitを省く。非runnerならrequestを省く（agyを除く）。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
 
@@ -63,15 +63,15 @@ Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyは
 - 保存名の stem は単独実行（`--request` なし）が `<model>`（指定 commit は `<model>-commit-<fullSHA>`）、runner 経由（`--request` あり）が `<model>--<agent_id>`（指定 commit は `<model>--<agent_id>--commit-<fullSHA>`）。同じ commit を PR head として読む場合と明示 commit として読む場合も別保存になる。区切り `--` は予約しており、新しく作るセッションではモデル名・`agent_id` に含められない。
 - そのsave先のsnapshotが無ければ `Initial`、有れば `Update`（変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める）。指定commitでもhistoryのModeはこの2値のみとし、列とheadの12桁は維持する。指定commitは保存名、候補JSONの `reviewed_head`、Review timing の `pr_head` / `review_kind`、Review coverage で区別し、判断の記録が受け付けないModeを追加しない。
 - `records.decisions` のsources/state/history、最後のroundsのreviewed_head/outcome/commitを読み、本体の判断済み指摘と前回修正の重点確認へ使う。記録の取得失敗は「記録なし」と推測せずfailed。無い記録は空の状態として正常。
-- scaffoldのschema/kind/source/pr/reviewed_head/base/reviewer/skillは固定。変更できるのはcoverage/findings/unverified_candidates。coverage.readを実際の精読範囲で埋める。空scaffoldを指摘0として完了させない。
+- scaffoldのschema/kind/source/pr/reviewed_head/base/reviewer/skillは固定。変更できるのはcoverage/findings/unverified_candidates。coverage.readを実際の精読範囲で埋める。空scaffoldを指摘0として完了させない。固定項目を書き換えて complete が拒否されたときは、`rejection.errors` の該当項目の `expected` に prepare 時の値が返る。
 - 本文は出力templateに従い、同じ指摘・ID・位置を書く。draftが無い・JSONが無い・不整合なら保存成功にならない。
 
 ## 実行記録
 
 helperは、resolveの後の実行ごとに、親の `reviews/<owner>/<repo>/#<PR>-<branch>/runs/<開始時刻>-<model>-<接尾辞>.json` へ実行記録（`kind: review_run`）を書く。形式・状態の移り方・書き込みの失敗の扱いは [review-findings](../../../review-findings.md) 4.1節に定義する。モデルは記録を書かず、手で直さない。
 
-- prepareはresolve直後に `started` で作り、完了時に入力の指紋（request・前回レビュー・判断の記録・差分の規模）を書き足す。作れなければprepareをfailedにする。resolve前の失敗は記録しない
-- completeは `success` か `failed`（`complete`・`save`・`cleanup`）、`fail --state` は `failed`（`review`）にする。拒否（`failed`（`complete`・`save`））の後にdraftを直してcompleteを呼び直すと、記録は呼び直しの結果（`success` か新しい失敗）に書き換わる。強制終了・タイムアウトでは `started` のまま残る
+- prepare は resolve と事前の引数検査を通った後に `started` で作り、完了時に入力の指紋（request・前回レビュー・判断の記録・差分の規模）を書き足す。作れなければ prepare を failed にする。`--records-comments` のファイルを開けないか JSON として読めない場合は、記録を作らずに呼び直しを案内する。コメント API や記録の内容の検査で失敗した場合は、作成済みの記録に失敗を記録する
+- complete は `success` か `failed`（`complete`・`save`）を記録する。ただし、呼び方の誤りで拒否したときは state と実行記録を変えない。成果 2 件の保存後に cleanup だけが失敗しても記録は `success`。`failed_at: cleanup` は旧 helper の記録だけに残る。`failed`（`complete`・`save`）からは、complete の呼び直しで記録を `success` か `failed`（`complete`・`save`）に更新するか、`fail --state` で `failed`（`review`）を記録して断念できる。次の操作は下の「拒否と呼び直し」に従う。強制終了・タイムアウトでは `started` のまま残る
 - prepare・complete・failの返却JSONは `run_record`（記録の完全パス、無ければnull）を持つ。作成後の更新に失敗したときだけ `run_record_error` を足し、レビューのstatusは変えない
 
 ## complete
@@ -80,39 +80,81 @@ helperは、resolveの後の実行ごとに、親の `reviews/<owner>/<repo>/#<P
 uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" complete --state "$STATE_FILE"
 ```
 
-completeはrequestのbytes/hashとbinding、読んだ主要skillのhash、候補の固定項目とcoverageを検査する。同じv2 reviewer/provenance/timingを候補と本文の自動生成 `Review timing` に記録してから、既存helperのsave --findingsを呼ぶ。lock内でworktree commit、現在のPR head、destination fingerprint、候補schema/pairを検査し、両ファイルを保存する。候補コピー後に本文保存が失敗すれば既存のrollbackを使う。成功後だけhelperのcleanupを呼ぶ。
+complete は state を読み込んで固定したレビュー用ツールの版を照合し、実行記録が終端かを確認する。新たに保存する場合は request のハッシュと binding、読んだ主要 skill のハッシュ、draft の固定パスを照合する。request に対して起動 cwd だけが違う場合は、依頼された cwd に戻って同じ state で呼び直す。draft の事前検査で見つかった問題はまとめて返し、本文と候補 JSON を書き換えない。候補 JSON が読めなくても、本文が読めれば本文だけで分かる問題も返す。問題がなければ同じ v2 reviewer/provenance/timing を候補と本文の自動生成 `Review timing` に記録し、`save --findings` を呼ぶ。保存ロックの中でも worktree の commit、現在の PR head、保存先の指紋を照合し、候補の固定項目・coverage・形式と本文との整合は事前検査と同じ関数で確かめてから両ファイルを保存する。候補コピー後に本文保存が失敗すれば既存のロールバックを使う。保存後にだけ helper が cleanup を呼ぶ。
 
 本文のReview timingを二重に手書きしない。全体予算・調査期限・phase内訳・委譲状態/省略理由・超過理由はReview coverageへ書き、自動生成の実測と区別する。timingはprepare開始からdraft確定までの実測UTC/経過秒数、waiting_secondsは未計測ならnull。save_seconds / cleanup_seconds / total_secondsは最終payloadの別計測であり、本文を保存後に追記しない。
 
-成功payloadの必須項目:
+### 拒否と呼び直し
+
+拒否されたときの次の操作は `rejection.next_operations` の `operation`・`when`・`effect` だけで決める。`errors` の `check` は検査の名前であり、行動を決める分類ではない。`location`・`message` と、あれば `expected`・`actual` を読み、修正して呼び直す案内なら直せる不備をまとめて直す。依頼・対象・担当を変えず、request や state、正式な保存先を手で書き換えない。
+
+候補 draft の修正に使うのは `target.reference`（helper の checkout にある `.agents/review-findings.md` の絶対パス）、`target.revision`、`target.editable`。残ったファイルは `preserved` で確認する。prepare の失敗で残ったセッションのパスは `preserved` と `retained_paths` に出る。`scope` は実行記録か読み込んだ state があれば `recovery_required`、なければ `operation` で、呼び直しの可否を示すものではない。`history` は記録された同じ state の complete の拒否履歴である。
+
+| 行動（helper 内の名前） | `next_operations` の案内 |
+| --- | --- |
+| `fix_draft` | draft を直して同じ state で complete を呼び直す。直せない、または打ち切りなら `fail --state --reason-code complete_rejected` に `--reason` を添える |
+| `fix_invocation` | 呼び方を直して同じ操作を呼び直す。prepare・complete を続けられなければ、案内の `fail` に `--reason` を添える |
+| `retry_once` | complete は間をおいて同じ state で 1 回だけ呼び直す。一時的な失敗が続くときは、次に案内された `fail` を使う。prepare では呼び直さず、その payload を返す |
+| `stop` | 保存も呼び直しもしない。`fail` を重ねず、この payload を最終応答として返す。必要なら呼び出し側が現在の対象で新しい依頼を出す |
+
+- complete の draft と呼び方の修正は、拒否を合わせて 3 回まで。3 回目の拒否で打ち切る。draft を直す案内が 2 回続き、本文と候補 JSON がどちらも変わらず、同じ診断（`check`・`location`・`message`）が返ったら、上限前でも打ち切る。
+- 一時的な失敗からの complete の呼び直しは、間に別の拒否があっても同じ state で 1 回まで。prepare の呼び方を直す場合は、最初の呼び出しとは別に 2 回まで。prepare の回数はレビュアーが数える。いずれも runner の期限を超えない。
+- 上限は手順上の規則であり、helper がそれ以降の検査を禁止するわけではない。呼び方の拒否や履歴の書き込み失敗など、state の履歴に載らない拒否も、レビュアーが数えて上限を超えず、案内された断念の操作を使う。
+
+実行記録が `success` の場合、同じ state を読み込めて固定版の照合が通れば、complete は成果 2 件のハッシュを記録と照合する。一致すれば保存を重ねずに後片付けだけをやり直し、保存済み成果を `status: success` で返す。実行記録は書き換えない。`fail --state` で断念した後や、`prepare`・旧 helper の `cleanup` で終端になった失敗記録がある場合は、新たに保存せず拒否する。
+
+### 最終応答の payload
+
+最終応答は、最後に呼んだ complete（または fail）の標準出力の JSON object をそのまま使う。拒否時に `next_operations` が「この payload を最終応答として返す」と案内したら、prepare の出力も含め、その拒否の JSON object を `fail` を重ねずそのまま返す。いずれもキーを足したり削ったりせず、値も書き換えない。以下の表は欄の説明であり、payload を組み立てる手順ではない。
 
 | キー | 内容 |
 |---|---|
-| schema_version | 1 |
-| status | success。fail/検査拒否/cleanup失敗はfailed |
-| run_id/request_id/agent_id/role | 実Requestの値。非runnerで取得不能ならunknown |
-| repository/pr_number | PR base側repoと番号 |
-| pr_head/reviewed_head | resolve時のPR headと実レビュー対象のfullSHA。指定commitなら違うことがある |
-| review_file/findings_file | 保存された成果2件の完全パス。helperが決定しpair検査済み |
-| active_findings | active件数。successかつ0で初めて「検査済み成果の指摘0」と扱う |
-| cleanup | success。削除拒否はfailed、未実施はnot_attempted |
-| cleanup_details | helperの削除結果。pr_ref_status=repinnedなら後続セッションのrefを残した理由と完全名を報告。deleted/missingも区別する |
-| retained_paths | failed時の残存確認先worktree/draft/session/pr_ref。途中cleanup済みを含み得る。成功ならnull。削除済みWTを成果参照にしない |
-| reason | successはnull、failedは具体的理由 |
-| reviewer/timing | 保存成果と同じ実行情報・時刻 |
-| save_seconds/cleanup_seconds/total_seconds | 実測。未実施を実測0にしない |
-| run_record | 実行記録の完全パス。更新に失敗したときだけ run_record_error に理由 |
+| `schema_version` | 1 |
+| `status` | 成果 2 件を保存できたら `success`（保存後の cleanup だけが失敗した場合も含む）。検査拒否・保存失敗・`fail` は `failed` |
+| `run_id` / `request_id` / `agent_id` / `role` | 実 Request の値。非ランナーで取得できなければ `unknown` |
+| `repository` / `pr_number` | PR の base 側リポジトリと番号 |
+| `pr_head` / `reviewed_head` | resolve 時の PR head と実レビュー対象の完全な SHA。指定 commit なら異なることがある |
+| `review_file` / `findings_file` | 保存された成果 2 件の完全パス。helper が決め、組として検査済み |
+| `active_findings` | active 指摘の件数。`success` かつ 0 で初めて「検査済み成果の指摘 0」と扱う |
+| `review_tools` | 固定した run の成功時は必須。固定した helper の `commit` と `worktree`。固定した prepare では版の照合を終えた後の失敗にも含まれるが、その照合自体に失敗した場合は含まれない。欄がなくても補わない |
+| `cleanup` | 後片付けの結果。`success`、失敗なら `failed`、未実施なら `not_attempted`。`cleanup: failed` でも保存の成功は変わらない |
+| `cleanup_details` | helper の後片付け結果。`pr_ref_status: repinned` なら後続セッションの ref を残した理由と完全名を示し、`deleted`・`missing` と区別する。失敗時は `{"error": <理由>}` |
+| `retained_paths` | 保存前の失敗や保存後の cleanup の失敗で返る残存確認先（worktree・draft・セッション・ref）。途中で消えたパスを含み得る。残存確認先がないときは null。削除済み worktree を成果参照にしない |
+| `state_file` | 拒否や cleanup の失敗時に返る state のパス（分かる場合） |
+| `reason` | `success` は null。保存後の cleanup の失敗理由は `cleanup_details.error` に入る。`failed` は具体的な理由 |
+| `reason_code` | `fail --reason-code` で指定した分類、または固定したレビュー用ツールの版や使用場所の不一致を示す `review_tool_changed`（該当時のみ） |
+| `rejection` | helper が操作を拒否したときの診断と次の操作。上の「拒否と呼び直し」を参照 |
+| `reviewer` / `timing` | 保存成果と同じ実行情報・時刻 |
+| `save_seconds` / `cleanup_seconds` / `total_seconds` | 実測。保存済み成果の cleanup をやり直した場合、`cleanup_seconds` は今回の実測、`save_seconds` と `total_seconds` は実行記録の値。未実施を実測 0 にしない |
+| `run_record` | 実行記録の完全パス。更新に失敗したときは `run_record_error` に理由 |
+| `complete_history_error` | complete の拒否履歴を state に書けなかったときの理由 |
 
-失敗payloadはstatus=failed・非ゼロ終了・reasonを返す。成果が無いときのactive_findingsとartifact pathはnull。保存済みでcleanupだけ失敗したときは保存した成果と件数、cleanup=failed、残るstate_fileを返す。完全パスのstate/draft/WT/refを添えて停止し、保存や削除を手で代行しない。補助worker停止未確認ならcomplete自体を呼ばない。
+失敗の payload は `status: failed`・非ゼロ終了・`reason` を返す。成果がなければ `active_findings` と成果のパスは null。保存後に cleanup だけが失敗した場合は、成果 2 件と件数、`cleanup: failed`、`cleanup_details.error`、`retained_paths`、`state_file` を含む `status: success` の payload をそのまま返す。`fail` は呼ばず、保存や削除を手で代行しない。
 
-prepare前やレビュー途中に終了するときは、同じ通常入口でfailed objectを作る:
+worktree が残っていれば定期の掃除（`cleanup --strict-reap`）が保存済みセッションを扱う。worktree を削除した後で cleanup が止まると、complete は state を読み込めず拒否され、定期の掃除でも扱えない。この場合は返された `retained_paths` と `cleanup_details.error` をもとに、人が `repo-cleanup-after-merge` の手順で確かめて片付ける。
+
+### `fail` でレビューを終える
+
+拒否の `next_operations` が `fail` を案内し、修正して続けられないときや、helper の拒否とは別の理由でレビューを始められないとき・途中で止めるときは、`fail` で最終応答の JSON を得る:
 
 ```bash
 uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" fail \
-  --request "$REQUEST" --reason "$REASON"
+  --request "$REQUEST" --reason-code "$REASON_CODE" --reason "$REASON"
 ```
 
-stateがある場合は `--state "$STATE_FILE"` を追加する。非runnerならrequestを省く。理由は観測した不足/失敗を具体的に書く。失敗後に通常headへfallbackしたり、別modelで保存したりしない。
+拒否の案内に `--state` があるか、レビュー途中の断念で prepare の state を使える場合は、`--state "$STATE_FILE"` を追加する。両方を渡す場合は、同じ試行の `--request` と `--state` を使う。組が違うと実行記録を変えずに拒否する。非ランナーなら `--request` を省く。固定した run で state を渡さない場合は依頼の `--tool-commit` も渡す。`--reason` には観測した不足や停止の根拠を具体的に書く。改行や日本語もそのまま渡せる。`--reason-code` は省略でき、指定するなら次から選ぶ。
+
+| 値 | 使う場面 |
+| --- | --- |
+| `prepare_rejected` | prepare の拒否を直せなかった |
+| `complete_rejected` | complete の拒否を直せない、呼び直しの上限に達した、または無進捗で打ち切った |
+| `target_changed` | helper の拒否とは別に、対象の変化をレビュアーが検出して `fail` で止める |
+| `budget_exhausted` | 期限または予算を使い切った |
+| `worker_unstopped` | 補助 worker の停止を確かめられない |
+| `missing_input` | PR・request・モデル情報などがない、または読めない |
+| `other` | 上記以外の停止理由 |
+
+`fail` 自体が拒否されなければ、payload の `reason` は渡した理由、`reason_code` は指定した分類になる。`fail` の呼び方が拒否されたら `next_operations` に従う。固定した版の照合で `review_tool_changed` になる場合はその診断を優先する。state があり実行記録を更新できるときは `failed`（`review`）になり、記録の `reason` に `<reason_code>: <reason>` が入る（分類を省略したときは理由だけ）。`fail --state` で断念した後は complete を呼ばない。やり直すなら呼び出し側が新しい依頼を出す。失敗後に通常 head や別のモデルへ切り替えて保存しない。
 
 ## callerが結果を回収するとき
 
@@ -141,4 +183,4 @@ runnerの `result.json` の各試行を、run_id/request_id/agent_id/roleが `re
 - draft も `previous-review.md` も無く、候補が無いか prepare 時の scaffold と意味的に完全一致し、未知ファイル・Git の変更も無い場合だけ削除する。空 findings だけで判断せず、coverage・unverified candidates・timing・固定項目・未知フィールドの編集も残す。結果には削除・保留の対象と理由を返す。worker の返却パスは削除根拠にしない
 - 定期掃除も同じ `reap-check --allow-failed` / `cleanup --strict-reap --allow-failed` を使い、年齢・使用中・dry-run の条件を維持する。after_run・定期掃除は operator 確認理由を生成しない。手動で停止を確認した人の理由付き再判定は `repo-cleanup-after-merge` の手順 5 に従い、helper の拒否後に WT だけを先に消さない
 
-停止条件: API/認証失敗、model未観測、wrong repo、commit object無し、moving PR head、worktree commit変更、request変更、skill変更、destination変更、成果欠落/不整合、cleanup拒否。いずれも利用者への確認待ちにせずfailedで終了する。
+helper の拒否では「拒否と呼び直し」に従う。helper の拒否とは別に、人にしかできない認証・承認が要る、補助 worker の停止を確かめられないなど、[最終停止の条件](../../../recoverable-failures.md#最終停止の条件)に当たるときは、その根拠を `fail --reason` に書いて終える。補助 worker の停止を確かめられないときは complete や cleanup を呼ばない。

@@ -317,8 +317,9 @@ def test_verify_review_tools_keeps_the_index_and_sees_tracked_changes(
     review_run.verify_review_tools(runner, startup["commit"])
     assert index.read_bytes() == before
     (runner / startup["reference"]).write_text("changed by another process\n", encoding="utf-8")
-    with pytest.raises(review_run.ReviewToolChanged):
+    with pytest.raises(review_run.Rejected) as refusal:
         review_run.verify_review_tools(runner, startup["commit"])
+    assert refusal.value.reason_code == "review_tool_changed"
 
 
 def test_verify_review_tools_sees_a_staged_gitlink(
@@ -333,8 +334,9 @@ def test_verify_review_tools_sees_a_staged_gitlink(
     git(embedded, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "nested")
     # レビュー中に埋め込みリポジトリを誤って stage しても、index は固定した HEAD と違う
     git(runner, "add", "embedded")
-    with pytest.raises(review_run.ReviewToolChanged):
+    with pytest.raises(review_run.Rejected) as refusal:
         review_run.verify_review_tools(runner, startup["commit"])
+    assert refusal.value.reason_code == "review_tool_changed"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read directories regardless of their permissions")
@@ -347,8 +349,9 @@ def test_verify_review_tools_rejects_a_tracked_path_it_cannot_inspect(
     # git status は追跡パスの lstat に失敗しても stderr へ出すだけで 0 で終わる
     references.chmod(0)
     try:
-        with pytest.raises(review_run.ReviewToolChanged):
+        with pytest.raises(review_run.Rejected) as refusal:
             review_run.verify_review_tools(runner, startup["commit"])
+        assert refusal.value.reason_code == "review_tool_changed"
     finally:
         references.chmod(0o700)
 
@@ -455,6 +458,23 @@ def test_complete_saves_zero_findings_with_provenance(prepared: dict[str, Any]) 
     assert not Path(result["state_file"]).parent.exists()
 
 
+def test_fail_does_not_end_the_review_of_another_attempt(
+    prepared: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = review_run.prepare(prepared["args"])
+    run_record = Path(result["run_record"])
+    before = run_record.read_bytes()
+    request = Request.model_validate_json(prepared["request_path"].read_bytes())
+    other_request = tmp_path / "other-request.json"
+    other_request.write_text(request.model_copy(update={"request_id": "another-attempt"}).model_dump_json(), "utf-8")
+    argv = ["fail", "--state", result["state_file"], "--request", str(other_request), "--reason", "review abandoned"]
+
+    assert review_run.main(argv) != 0
+    assert run_record.read_bytes() == before
+    refusal = json.loads(capsys.readouterr().out)
+    assert refusal["rejection"]["next_operations"][0]["operation"] == "fail"
+
+
 @pytest.mark.parametrize("failure", ["binding", "reviewer", "coverage", "head", "api"])
 def test_complete_preserves_failure_as_failed_result(
     prepared: dict[str, Any],
@@ -492,15 +512,60 @@ def test_complete_preserves_failure_as_failed_result(
     assert failed["reason"]
     assert failed["retained_paths"]["worktree"] == result["worktree"]
     assert failed["retained_paths"]["draft"] == result["draft"]
-    assert Path(result["state_file"]).exists()
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    destination = prepared["parent"] / state["destination"]
+    assert not destination.exists()
+    assert not (destination.parent / "findings" / f"{destination.stem}-{state['commit'][:12]}.json").exists()
+
+
+def test_recalled_complete_of_a_stale_session_keeps_the_newer_saved_review(
+    prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stale = review_run.prepare(prepared["args"])
+    mark_reviewed(stale)
+    findings = Path(stale["findings_draft"])
+    valid = json.loads(findings.read_text(encoding="utf-8"))
+    findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": []}}), encoding="utf-8")
+    argv = ["complete", "--state", stale["state_file"]]
+    assert review_run.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"
+
+    source, remote = prepared["source"], prepared["remote"]
+    (source / "README.md").write_text("new content in the PR\n", encoding="utf-8")
+    git(source, "add", "README.md")
+    git(source, "commit", "-m", "advance PR head")
+    head = git(source, "rev-parse", "HEAD")
+    git(source, "push", str(remote), "feature", "feature:refs/pull/7/head")
+    target = review_run.workspace.load_review_target()
+    fetch = target.fetch_pull_request
+
+    def live_pr(repository: str, number: int, *, runner: Any = None) -> Any:
+        return fetch(repository, number, runner=runner)._replace(head_sha=head)
+
+    monkeypatch.setattr(target, "fetch_pull_request", live_pr)
+    newer = review_run.prepare(prepared["args"])
+    mark_reviewed(newer)
+    saved = review_run.complete(argparse.Namespace(state=newer["state_file"]))
+    assert saved["status"] == "success"
+    review = Path(saved["review_file"])
+    candidates = Path(saved["findings_file"])
+    review_bytes, findings_bytes = review.read_bytes(), candidates.read_bytes()
+
+    findings.write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
+    assert review_run.main(argv) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"
+    assert review.read_bytes() == review_bytes
+    assert candidates.read_bytes() == findings_bytes
+    assert not (candidates.parent / f"{review.stem}-{stale['reviewed_head'][:12]}.json").exists()
 
 
 def test_prepare_rejects_wrong_request_workdir_and_shape(prepared: dict[str, Any]) -> None:
     value = json.loads(prepared["request_path"].read_text(encoding="utf-8"))
     value["work_dir"] = str(prepared["source"])
     prepared["request_path"].write_text(json.dumps(value), encoding="utf-8")
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected) as refusal:
         review_run.prepare(prepared["args"])
+    assert refusal.value.action == "fix_invocation"
 
 
 def agy_attempt(root: Path, name: str, *, model: str, session: str) -> Path:
@@ -556,7 +621,7 @@ def test_prepare_agy_observes_only_the_current_attempt(
     sessions_before = sorted((tmp_path / "sessions").iterdir())
     args.request = str(attempts[0] / "request.json")
     args.model_name = None
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected):
         review_run.prepare(args)
     assert run_records(prepared["parent"]) == records_before
     assert sorted((tmp_path / "sessions").iterdir()) == sessions_before
@@ -605,12 +670,12 @@ def test_rereview_inherits_only_its_own_agents_previous_review(prepared: dict[st
 def test_new_session_rejects_the_reserved_separator_in_the_model_name(prepared: dict[str, Any]) -> None:
     argv = list(prepared["argv"])
     argv[argv.index("--model-name") + 1] = "observed--model"
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected):
         review_run.prepare(review_run.parser().parse_args(argv))
     assert not (prepared["parent"] / "reviews").exists()
 
 
-def test_complete_reports_saved_but_uncleaned_result_as_failure(
+def test_complete_keeps_the_saved_review_successful_when_cleanup_fails(
     prepared: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -622,12 +687,13 @@ def test_complete_reports_saved_but_uncleaned_result_as_failure(
 
     monkeypatch.setattr(review_run.workspace, "cleanup", cleanup_failure)
     completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
-    assert completed["status"] == "failed"
+    assert completed["status"] == "success"
     assert completed["cleanup"] == "failed"
     assert completed["retained_paths"]["worktree"] == result["worktree"]
     assert Path(completed["review_file"]).is_file()
     assert Path(completed["findings_file"]).is_file()
     assert Path(result["state_file"]).exists()
+    assert only_record(prepared["parent"])["status"] == "success"
 
 
 # --- 実行記録（Issue #601） ---------------------------------------------------------------------------------------
@@ -667,32 +733,37 @@ def test_success_record_matches_saved_outputs_and_candidates(prepared: dict[str,
     assert Path(result["run_record"]).name.endswith(f"-observed-model-{suffix}.json")
 
 
-def test_complete_retried_after_refusals_records_the_saved_review(prepared: dict[str, Any]) -> None:
-    # 成功したレビューが failed（save）のまま残ると、loop の照合が保存済みの成果を見つけられずに止まる（Issue #1213）
+def test_complete_retried_after_refusals_records_the_saved_review(
+    prepared: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 成功したレビューが failed のまま残ると、loop の照合が保存済みの成果を見つけられずに止まる（Issue #1213）
     result = review_run.prepare(prepared["args"])
     mark_reviewed(result)
     findings = Path(result["findings_draft"])
     valid = json.loads(findings.read_text(encoding="utf-8"))
-    state = argparse.Namespace(state=result["state_file"])
+    argv = ["complete", "--state", result["state_file"]]
 
-    # 1 回目: save の中の draft の書式の検査が拒否する（Issue の実例: coverage.read[0]: must be a string）
+    # 1 回目: draft の書式の検査が拒否する（Issue の実例: coverage.read[0]: must be a string）
     findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": [1]}}), encoding="utf-8")
-    first = review_run.complete(state)
+    assert review_run.main(argv) == 1
+    first = json.loads(capsys.readouterr().out)
     first_record = only_record(prepared["parent"])
     assert first["status"] == "failed" and first_record["status"] == "failed"
     assert first_record["outputs"] is None
 
-    # 2 回目: 別の段階（complete の検査）が拒否する。記録は 2 回目の失敗の段階と理由を持つ
+    # 2 回目: 別の不備で拒否する。記録は 2 回目の失敗の理由を持つ
     findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": []}}), encoding="utf-8")
-    second = review_run.complete(state)
+    assert review_run.main(argv) == 1
+    second = json.loads(capsys.readouterr().out)
     second_record = only_record(prepared["parent"])
     assert second["status"] == "failed"
-    assert second_record["failed_at"] != first_record["failed_at"]
+    assert second_record["reason"] != first_record["reason"]
     assert second_record["reason"] == second["reason"]
 
     # 3 回目: 直した draft で保存する。記録は success で、outputs が保存された成果を指す
     findings.write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
-    third = review_run.complete(state)
+    assert review_run.main(argv) == 0
+    third = json.loads(capsys.readouterr().out)
     record = only_record(prepared["parent"])
     assert third["status"] == "success"
     assert (record["status"], record["failed_at"], record["reason"]) == ("success", None, None)
@@ -706,7 +777,7 @@ def test_symlinked_review_directory_refuses_to_start(prepared: dict[str, Any], t
     reviews = prepared["parent"] / "reviews" / "example" / "syncer"
     reviews.mkdir(parents=True)
     (reviews / "#7-feature").symlink_to(elsewhere, target_is_directory=True)
-    with pytest.raises(review_run.workspace.WorkspaceError):
+    with pytest.raises(review_run.Rejected):
         review_run.prepare(prepared["args"])
     assert list(elsewhere.iterdir()) == []
     assert not (tmp_path / "sessions").exists() or list((tmp_path / "sessions").iterdir()) == []

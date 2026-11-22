@@ -18,8 +18,8 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, Protocol, cast
@@ -27,6 +27,25 @@ from typing import Any, Protocol, cast
 
 class WorkspaceError(RuntimeError):
     """Report a safety invariant violation without changing repository state."""
+
+    code: int | None = None
+
+
+class DraftRejected(WorkspaceError):
+    """レビュアーが下書きを直すための診断を保持する。"""
+
+    def __init__(self, problems: Sequence[Mapping[str, Any]]) -> None:
+        self.problems: tuple[dict[str, Any], ...] = tuple(dict(problem) for problem in problems)
+        super().__init__(
+            "findings draft is invalid: " + "; ".join(f"{p['location']}: {p['message']}" for p in self.problems)
+        )
+
+
+def session_failure_message(error: Exception) -> str:
+    session_dir = getattr(error, "session_dir", None)
+    if session_dir is not None:
+        return f"{error} (session kept for inspection: {session_dir})"
+    return str(error)
 
 
 MODEL_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -101,7 +120,9 @@ def target_errors() -> Generator[ModuleType]:
     try:
         yield module
     except module.TargetError as error:
-        raise WorkspaceError(str(error)) from error
+        wrapped = WorkspaceError(str(error))
+        wrapped.code = error.code
+        raise wrapped from error
 
 
 def _target_call(function: str, *args: Any, **kwargs: Any) -> Any:
@@ -373,14 +394,18 @@ def current_pr_head(repository: str, number: int) -> str:
     return str(_target_call("fetch_pull_request", repository, number).head_sha)
 
 
-def verify_state(state: dict[str, Any], destination: Path) -> None:
+def verify_state(
+    state: dict[str, Any], destination: Path, *, pr_head_check: AbstractContextManager[None] | None = None
+) -> None:
     require_destination_parent(destination)
     if destination_fingerprint(destination) != state["destination_fingerprint"]:
         raise WorkspaceError("review destination changed during PR review; stop without saving or cleanup")
     if "pr_head" in state:
         if git(Path(state["worktree"]), "rev-parse", "HEAD") != state["commit"]:
             raise WorkspaceError("review worktree no longer matches the pinned commit")
-        if current_pr_head(state["pr_repo"], state["pr_number"]) != state["pr_head"]:
+        with pr_head_check or nullcontext():
+            head = current_pr_head(state["pr_repo"], state["pr_number"])
+        if head != state["pr_head"]:
             raise WorkspaceError("PR head changed during review; resolve again without saving")
 
 
@@ -490,6 +515,27 @@ def require_target_checkout(path: Path, repository: str) -> Path:
     return checkout
 
 
+def resolve_prepare_target(
+    argument: str,
+    *,
+    parent_root: Path,
+    source_root: str | None,
+    source_root_check: AbstractContextManager[None],
+) -> dict[str, Any]:
+    with target_errors() as review_target:
+        if not source_root:
+            return cast(dict[str, Any], review_target.resolve(argument, parent_root=parent_root))
+        parsed = review_target.parse_pull_request_argument(argument)
+        repository = parsed.repository or review_target.parent_repository(parent_root)
+        pr = review_target.fetch_pull_request(repository, parsed.number)
+        # 明示したパスを検査した後も、登録 checkout の検査は省かない。
+        with source_root_check:
+            require_target_checkout(Path(source_root), pr.repository)
+        target_root = review_target.target_checkout(parent_root, pr.repository)
+        review_dir = review_target.review_directory(parent_root, pr.repository, pr.number, pr.head_ref)
+        return cast(dict[str, Any], review_target.describe(parent_root, pr, review_dir, target_root))
+
+
 def parse_target(value: str) -> dict[str, Any]:
     try:
         parsed: object = json.loads(value)
@@ -506,6 +552,11 @@ def parse_target(value: str) -> dict[str, Any]:
     return target
 
 
+def require_review_commit_format(commit: object) -> None:
+    if commit is not None and (not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None):
+        raise WorkspaceError("review commit must be a full 40-character SHA")
+
+
 def require_review_commit(source: Path, commit: str) -> None:
     try:
         if git(source, "cat-file", "-t", commit) == "commit":
@@ -515,7 +566,12 @@ def require_review_commit(source: Path, commit: str) -> None:
     raise WorkspaceError("review commit must identify a commit object")
 
 
-def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str, str | None]:
+def create_from_target(
+    args: argparse.Namespace,
+    target_value: str,
+    *,
+    review_commit_check: AbstractContextManager[None] | None = None,
+) -> dict[str, str | None]:
     """親のreviewsへ保存し、PR headと指定commitを別に固定する。"""
     model_name, model_source = resolve_runtime_model_name(getattr(args, "model_name", None))
     target = parse_target(target_value)
@@ -527,6 +583,7 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     head_branch = str(clone.head_ref)
     pr_head = str(clone.head_sha)
     review_commit = getattr(args, "review_commit", None)
+    require_review_commit_format(review_commit)
     artifact_agent = getattr(args, "artifact_agent", None)
     artifact_model(model_name, review_commit, artifact_agent)
     require_new_artifact_names(model_name, artifact_agent)
@@ -535,7 +592,8 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
     source_root = getattr(args, "source_root", None) or target["target_root"]
     checkout = require_target_checkout(Path(str(source_root)), repository) if source_root else None
     if checkout is not None and review_commit is not None:
-        require_review_commit(checkout, commit)
+        with review_commit_check or nullcontext():
+            require_review_commit(checkout, commit)
     session_dir = new_session_dir(args, number)
     try:
         worktree = session_dir / "worktree"
@@ -566,7 +624,9 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
             source = session_dir / "repo"
             with target_errors() as review_target:
                 review_target.clone_repository(clone, source, checkout_branch=False)
-            require_review_commit(source, commit)
+            # 一時 clone の場合だけ、明示した commit の有無は clone 後に検査する。
+            with (review_commit_check if review_commit is not None else None) or nullcontext():
+                require_review_commit(source, commit)
             add_detached_worktree(source, worktree, commit)
         else:
             source = checkout
@@ -606,9 +666,10 @@ def create_from_target(args: argparse.Namespace, target_value: str) -> dict[str,
                 "destination_fingerprint": fingerprint,
             }
             write_json(state_file, state)
-    except WorkspaceError as error:
-        raise WorkspaceError(f"{error} (session kept for inspection: {session_dir})") from error
-    return session_output(state, findings_draft, state_file)
+        return session_output(state, findings_draft, state_file)
+    except Exception as error:
+        cast(Any, error).session_dir = session_dir
+        raise
 
 
 def create_from_repository(args: argparse.Namespace) -> dict[str, str | None]:
@@ -835,31 +896,182 @@ def load_review_findings() -> ModuleType:
     return _load_script("review_findings", REVIEW_FINDINGS_SCRIPT)
 
 
-def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, Any], model_name: str) -> None:
-    """候補一覧の下書きを検査し、レビューの下書きと突き合わせる。問題があれば何も保存させない。"""
-    if not findings_draft.is_file():
-        raise WorkspaceError(
-            f"findings draft is missing: {findings_draft}; write it, or save without --findings and say so"
+def _draft_validation_problems(check: str, messages: Sequence[str]) -> list[dict[str, Any]]:
+    problems: list[dict[str, Any]] = []
+    for text in messages:
+        location, separator, message = text.partition(": ")
+        problems.append(
+            {
+                "check": check,
+                "location": location if separator else "candidates",
+                "message": message if separator else text,
+            }
         )
+    return problems
+
+
+def _draft_target_problems(
+    document: Mapping[str, object], state: Mapping[str, Any], model_name: str
+) -> list[dict[str, Any]]:
+    problems: list[dict[str, Any]] = []
+
+    def compare(location: str, message: str, expected: object, actual: object) -> None:
+        if actual != expected:
+            problems.append(
+                {
+                    "check": "draft.target",
+                    "location": location,
+                    "message": message,
+                    "expected": expected,
+                    "actual": actual,
+                }
+            )
+
+    document_type = "findings draft must be a candidates document written by the reviewer"
+    compare("kind", document_type, "candidates", document.get("kind"))
+    compare("source", document_type, "reviewer", document.get("source"))
+    compare(
+        "reviewed_head",
+        "findings draft reviewed_head does not match the pinned commit",
+        state["commit"],
+        document.get("reviewed_head"),
+    )
+    pr = _json_object(document.get("pr")) or {}
+    compare(
+        "pr.number", "findings draft PR number does not match the pinned review", state["pr_number"], pr.get("number")
+    )
+    stem = artifact_model(model_name, state.get("review_commit"), state.get("artifact_agent"))
+    reviewer = _json_object(document.get("reviewer")) or {}
+    compare(
+        "reviewer.review_file",
+        "findings draft review_file does not match the pinned review file",
+        f"{stem}.md",
+        reviewer.get("review_file"),
+    )
+    repository = session_repository(state)
+    if repository is not None:
+        compare(
+            "pr.repository",
+            "findings draft repository does not match the pinned review",
+            repository,
+            pr.get("repository"),
+        )
+    return problems
+
+
+def _can_check_pair(document: Mapping[str, object]) -> bool:
+    # 要素を除外すると診断の添字がずれるので、照合に必要な型が揃った文書だけを渡す。
+    for key in ("findings", "unverified_candidates"):
+        entries = document.get(key)
+        if not isinstance(entries, list):
+            return False
+        for entry in cast(list[object], entries):
+            item = _json_object(entry)
+            if item is None or not isinstance(item.get("id"), str):
+                return False
+            if key == "findings":
+                locations = item.get("locations")
+                if not isinstance(locations, list) or not all(
+                    isinstance(location, str) for location in cast(list[object], locations)
+                ):
+                    return False
+    return True
+
+
+def findings_draft_problems(
+    value: dict[str, object] | None, markdown: str | None, state: Mapping[str, Any], model_name: str
+) -> list[dict[str, Any]]:
+    """読み取れた下書きを検査する。読み取りに失敗した側は None で受け取る。"""
+    problems: list[dict[str, Any]] = []
     review_findings = load_review_findings()
+    if value is not None:
+        validation_document = value
+        context = state.get("run_context", {})
+        if "immutable" in context:
+            immutable = context["immutable"]
+            for key, expected in immutable.items():
+                actual = value.get(key)
+                # キーの順は無視するが、数値など JSON の型の違いは区別する。
+                if key not in value or json.dumps(actual, sort_keys=True, ensure_ascii=False) != json.dumps(
+                    expected, sort_keys=True, ensure_ascii=False
+                ):
+                    problems.append(
+                        {
+                            "check": "draft.immutable",
+                            "location": key,
+                            "message": "value does not match the prepared draft",
+                            "expected": expected,
+                            "actual": actual,
+                        }
+                    )
+            coverage = _json_object(value.get("coverage"))
+            if coverage is None or not coverage.get("read"):
+                problems.append(
+                    {
+                        "check": "draft.coverage",
+                        "location": "coverage.read",
+                        "message": "review coverage is missing; an unreviewed scaffold is not zero findings",
+                    }
+                )
+            # 固定項目を直したときに現れる形式の不備も、最初の拒否で返す。
+            validation_document = {**value, **immutable}
+        try:
+            review_findings.validate_document(validation_document)
+        except review_findings.FindingsError as error:
+            problems.extend(_draft_validation_problems("draft.schema", error.problems))
+        else:
+            problems.extend(_draft_target_problems(validation_document, state, model_name))
+
+    if markdown is not None:
+        try:
+            if value is not None and _can_check_pair(value):
+                review_findings.check_pair(markdown, value)
+            else:
+                problems.extend(
+                    {"check": "draft.pair", "location": "markdown", "message": message}
+                    for message in review_findings.parse_review_markdown(markdown).problems()
+                )
+        except review_findings.FindingsError as error:
+            problems.extend(_draft_validation_problems("draft.pair", error.problems))
+        except ValueError as error:
+            problems.append({"check": "draft.pair", "location": "markdown", "message": str(error)})
+    return problems
+
+
+def _findings_read_error(message: str) -> DraftRejected:
+    return DraftRejected([{"check": "draft.read", "location": "candidates", "message": message}])
+
+
+def read_findings_draft(findings_draft: Path) -> dict[str, object]:
+    """候補ファイルを JSON object として読む。"""
     try:
-        value = review_findings.validate_document(json.loads(findings_draft.read_text(encoding="utf-8")))
-        if value["kind"] != "candidates" or value["source"] != "reviewer":
-            raise WorkspaceError("findings draft must be a candidates document written by the reviewer")
-        if value["reviewed_head"] != state["commit"]:
-            raise WorkspaceError("findings draft reviewed_head does not match the pinned commit")
-        if value["pr"]["number"] != state["pr_number"]:
-            raise WorkspaceError("findings draft PR number does not match the pinned review")
-        expected_stem = artifact_model(model_name, state.get("review_commit"), state.get("artifact_agent"))
-        if value["reviewer"]["review_file"] != f"{expected_stem}.md":
-            raise WorkspaceError("findings draft review_file does not match the pinned review file")
-        if session_repository(state) is not None and value["pr"]["repository"] != session_repository(state):
-            raise WorkspaceError("findings draft repository does not match the pinned review")
-        review_findings.check_pair(draft.read_text(encoding="utf-8"), value)
-    except json.JSONDecodeError as error:
-        raise WorkspaceError(f"findings draft is not valid JSON: {error.msg}") from error
-    except review_findings.FindingsError as error:
-        raise WorkspaceError("findings draft is invalid: " + "; ".join(error.problems)) from error
+        if not findings_draft.is_file():
+            raise _findings_read_error(f"findings draft is missing or is not a regular file: {findings_draft}")
+        value: object = json.loads(findings_draft.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise _findings_read_error(str(error)) from error
+    document = _json_object(value)
+    if document is None:
+        raise _findings_read_error("candidates must be a JSON object")
+    return document
+
+
+def check_findings_draft(findings_draft: Path, draft: Path, state: Mapping[str, Any], model_name: str) -> None:
+    """候補一覧と本文の下書きを検査し、問題があれば保存を拒否する。"""
+    problems: list[dict[str, Any]] = []
+    value = None
+    markdown = None
+    try:
+        value = read_findings_draft(findings_draft)
+    except DraftRejected as error:
+        problems.extend(error.problems)
+    try:
+        markdown = draft.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        problems.append({"check": "draft.read", "location": "markdown", "message": str(error)})
+    problems.extend(findings_draft_problems(value, markdown, state, model_name))
+    if problems:
+        raise DraftRejected(problems)
 
 
 def atomic_copy(source: Path, destination: Path) -> None:
@@ -879,7 +1091,12 @@ def atomic_copy(source: Path, destination: Path) -> None:
         raise
 
 
-def save(args: argparse.Namespace) -> dict[str, str]:
+def save(
+    args: argparse.Namespace,
+    *,
+    pr_head_check: AbstractContextManager[None] | None = None,
+    draft_check: AbstractContextManager[None] | None = None,
+) -> dict[str, str]:
     repo, state = load_state(args.state)
 
     with review_save_lock(repo):
@@ -911,7 +1128,7 @@ def save(args: argparse.Namespace) -> dict[str, str]:
         if not draft.is_file() or not is_within(draft, backup_dir):
             raise WorkspaceError("pinned draft must be a regular file inside the session backup directory")
         destination = safe_destination(repo, expected_destination, repository=repository)
-        verify_state(state, destination)
+        verify_state(state, destination, pr_head_check=pr_head_check)
         findings_draft, findings_value = findings_artifact_paths(
             backup_dir,
             state["head_branch"],
@@ -932,7 +1149,8 @@ def save(args: argparse.Namespace) -> dict[str, str]:
                 saved["removed_stale_findings"] = str(findings_destination)
             return saved
 
-        check_findings_draft(findings_draft, draft, state, runtime_model)
+        with draft_check or nullcontext():
+            check_findings_draft(findings_draft, draft, state, runtime_model)
         previous = destination_fingerprint(findings_destination)
         if previous["kind"] not in {"missing", "file"}:
             raise WorkspaceError("findings destination must be a regular file")
@@ -1546,7 +1764,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = args.handler(args)
     except (WorkspaceError, OSError, ValueError, json.JSONDecodeError) as error:
-        print(f"error: {error}", file=sys.stderr)
+        print(f"error: {session_failure_message(error)}", file=sys.stderr)
         if getattr(args, "allow_failed", False):
             session = Path(os.path.abspath(args.state)).parent
             print(

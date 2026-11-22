@@ -280,8 +280,8 @@ pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、
 | `inputs.records` | `{"sha256", "decisions"}`。sha256 は prepare が読んだ判断の記録の状態を、キーの順をそろえた JSON にしたものの値。`decisions` は state（review-records の `fix`・`hold`・`skip`・`resolved`・`unverified`）ごとの件数 |
 | `inputs.diff` | `{"files", "added", "deleted", "binary"}`。`git diff --numstat --find-renames <base>..<reviewed_head>` の件数 |
 | `status` | `"started"`・`"success"`・`"failed"` |
-| `failed_at` | 失敗した工程。`"prepare"`・`"review"`（モデルが `fail` で止めた）・`"complete"`（complete の検査が拒否した）・`"save"`・`"cleanup"`。失敗の種類は固定の値で分けず、`reason` に書く |
-| `reason` | 失敗の理由 |
+| `failed_at` | 失敗した工程。`"prepare"`・`"review"`（モデルが `fail` で止めた）・`"complete"`（候補の事前検査の拒否など、保存前の処理の失敗）・`"save"`・`"cleanup"`（旧 helper の記録のみ）。失敗の種類は `reason` に書く |
+| `reason` | 失敗の理由。`fail --reason-code` を指定して記録を更新した場合は `<reason_code>: <reason>` |
 | `outputs` | `{"review_file", "review_sha256", "findings_file", "findings_sha256", "active_findings", "by_severity", "unverified"}`。パスはレビューディレクトリからの相対（`<stem>.md`、`findings/<stem>-<HEAD 先頭 12 文字>.json`）。`by_severity` は `critical`・`high`・`medium`・`low`・`info` の件数で、合計は `active_findings` |
 | `timing` | `{"started_at", "finished_at", "prepare_seconds", "review_seconds", "save_seconds", "cleanup_seconds", "total_seconds"}`。秒数は有限の非負数か null（未計測） |
 | `runner` | ランナーが観測した値。`attach-runner` が書くまでは null（下の「ランナーの観測値」） |
@@ -294,7 +294,7 @@ pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、
 | --- | --- |
 | `started` | `failed_at`・`reason`・`outputs`・`timing.finished_at`・`timing.total_seconds` は null |
 | `success` | `failed_at`・`reason` は null。`mode`・`base`・`inputs`・`outputs`・`timing.finished_at` と 5 つの秒数は値を持つ |
-| `failed` | `failed_at`・`reason`・`timing.finished_at`・`timing.total_seconds` は値を持つ。`failed_at` が `prepare` 以外なら `mode`・`base`・`inputs` も値を持つ。`outputs` は `failed_at` が `cleanup`（保存は済んだ）のときだけ値を持つ |
+| `failed` | `failed_at`・`reason`・`timing.finished_at`・`timing.total_seconds` は値を持つ。`failed_at` が `prepare` 以外なら `mode`・`base`・`inputs` も値を持つ。`outputs` は null。ただし旧 helper の `failed_at: cleanup` では保存済み成果を示す値を持つ |
 
 書く時点と状態の移り方:
 
@@ -303,11 +303,12 @@ pr-review の helper（`.agents/skills/pr-review/scripts/review_run.py`）が、
 | prepare の resolve の直後 | `started` で新しく作る。作れなければ prepare を失敗にする（何も残らない実行を作らない） |
 | prepare の完了 | `mode`・`base`・`inputs`・`prepare_seconds` を書き足す |
 | resolve の後の prepare の失敗 | `failed`（`prepare`） |
-| complete | `success`、または `failed`（`complete`・`save`・`cleanup`） |
+| complete | `success`、または `failed`（`complete`・`save`）。成果 2 件の保存後に cleanup だけが失敗しても、成果と秒数を `success` として記録する |
 | `fail --state` | `failed`（`review`） |
 | 強制終了・タイムアウト | 何も来ないので `started` のまま。集計では未完了に数える |
 
-- `started` からはどの状態にも移れる。`failed`（`complete`・`save`）からは、complete を呼び直したときの `success`・`failed`（`complete`・`save`・`cleanup`）だけに移れる。どちらも成果を保存する前の失敗である（draft の書式の検査は `save` の中で行うので、書式の拒否は `failed_at: save` になる。`save` は失敗すると成果の対を残さず、`outputs` が指す成果は無い）。ほかの `failed`（保存の後の `cleanup` を含む）と `success` は書き換えない（例: prepare の失敗の後の `fail --state` は `failed_at: prepare` を残す）
+- `started` からは `success` または `failed` に移れる。成果を保存する前の `failed`（`complete`・`save`）からは、complete の呼び直しで `success` または `failed`（`complete`・`save`）に、断念時の `fail --state` で `failed`（`review`）に移れる。拒否後の操作は [pr-review の「拒否と呼び直し」](skills/pr-review/references/noninteractive.md#拒否と呼び直し)に従う。
+- レビュー結果が `success`、または `failed`（`prepare`・`review`・旧 helper の `cleanup`）で終端になった記録は、complete や `fail --state` では書き換えない。`success` の後の complete による保存済み成果の照合と後片付けも、上記の「拒否と呼び直し」を参照。
 - 読み書きは保存と同じロック（親の git common dir の `pr-review-save.lock`）の中で行う
 - 作成の後の更新に失敗しても、レビューの結果は変えない。helper の返却 JSON の `run_record_error` に理由を書く
 - resolve の前の失敗（PR やモデルが決まらない）は、置き場所が決まらないので記録しない
