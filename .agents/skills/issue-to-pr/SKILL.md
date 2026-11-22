@@ -522,7 +522,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 | `stage`・`reason` | 原因 | 次の操作 | 実際に止まる条件 |
 | --- | --- | --- | --- |
 | 0: `worktree path exists but is not a registered worktree`・`… must be the root of a linked worktree …` | 作業 worktree の指定の誤り | `plan.json`・`DOCUMENTS`・Spec の「作業場所」で最新の作業 worktree を確かめ、そのパスで実行し直す | — |
-| 0: `worktree registration is prunable …` | 作業 worktree が消えたか移動した | AGENTS.md の「一時ファイル・ディレクトリの削除」に従い所有を確かめる。移動していれば `git -C <repo> worktree repair <移動先>`、消えていれば `git -C <repo> worktree remove <path>` でその登録だけを外し、実行し直す。回収済みなら採用した SHA から新しい worktree を作る | 所有・移動先を確かめられなければ 3 |
+| 0: `worktree registration is prunable …` | 作業 worktree が消えたか移動した | AGENTS.md の「一時ファイル・ディレクトリの削除」に従い所有を確かめる。移動していれば `git -C <repo> worktree repair <移動先>` で接続を戻してやり直す。消えていれば `git -C <repo> worktree remove <path>` でその登録だけを外す。回収済みなら、`isolate` をやり直す（同じ `accept`・`record-self` で隔離まで進める場合は、その操作をやり直す）。helper が採用した SHA から新しい worktree を作り、`worktree` に出す。司令塔は手で作らず、成功時の `worktree` を以降の作業 worktree にする。隔離結果の `isolated` が真なら、上のとおり Spec の「作業場所」と `DOCUMENTS` を更新する | 所有・移動先を確かめられなければ 3 |
 | 0: `worktree is not a readable checkout`・`worktree is not a readable git checkout` | 作業 worktree が git で読めない | 原因を調べ、この run の範囲で直せたら実行し直す | 直せなければ 3 |
 | 3: `branch is the default branch` | branch の指定の誤り | Spec の「作業場所」の branch で実行し直す | — |
 | 3: `branch is checked out in another worktree` | 別の worktree が branch を使っている | この run の前の隔離で作った worktree（`<元の名前>-<k>`。`isolation-<n>.json`・`plan.json` で確認）なら、それを作業 worktree として実行し直す。未 commit の変更やロックで使い直せなければ、出所を確かめて保全する | 他者の worktree なら 3 |
@@ -533,7 +533,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 | 10: `plan.json could not be read`・`plan.json could not be written` | 実装セッションの記録の不備 | Spec の「作業場所」・Plan・`base.json`・隔離の結果を根拠に `plan.json` を作り直し、実行し直す | — |
 | `--implement-session` の形の終了コード 2（`plan.json` を読めない・`base` が無い、同じ `revision` の accepted が 2 つ、連鎖が輪、TASK_RECORD を読めない） | 古い形の記録か、記録の食い違い | `plan.json` を読めないときは 10 の行の根拠から作り直す。`base` が無いだけなら、Spec の「作業場所」の最初の採用した SHA を `plan.json` に足す。それ以外は TASK_RECORD を書き換えず、git の履歴と読める記録で採用した SHA を確かめ、`--repository` の形で照合する | 採用した SHA を確かめられなければ 3 |
 
-`accept` の隔離の失敗もこの表で直し、同じ `RUN_DIR` で `accept` をやり直す。「停止時の報告」の一覧に隔離の失敗があっても、この表で続けられるときは続け、最終停止に当たるときだけ報告して止まる。
+`accept` の隔離の失敗もこの表で直し、同じ `RUN_DIR` で `accept` をやり直す。「停止時の報告」の一覧に隔離の失敗があっても、この表で続けられるときは続け、最終停止に当たるときだけ報告して止まる。それ以外の外部の変更は停止理由にしない。
 
 `cleanup`・`preserve` が git を実行する場所は、依頼（`preserve` は pending）の `repository`、`accept.json` の `worktree`、実装セッションの `plan.json` の `worktree` の順に選び、記録と現存する試行の worktree が同じリポジトリを指すことを `--git-common-dir` で確かめられなければ `retained` に理由を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
 
@@ -799,7 +799,11 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
    | `rejected`（`outside_changes`（識別した対象以外の監査できない登録）、取り込みの前の確認に反した） | `recovery.retry` が偽なら、`recovery.denied_by.retry` の理由ごとに「再依頼を妨げる条件」の表で確かめる。偽というだけでは止まらない。真なら「失敗からの復旧」の原因の表で手段を選ぶ。取り込まず、`reasons` と判断の理由を最終報告に書く。依頼の記録は 5 の `cleanup` が TASK_RECORD に残す（`stop_unconfirmed` は除く） |
    | `failed`（停止を確認できない、期限切れ・認証待ち・起動の失敗、`fallback` が尽きた。結果の形の誤り（`TaskResult` に合わない）は runner が `fallback` の次の候補を試し、候補が無いか尽きたらここに入る） | まず出力の `recovery` を見る。`recovery.retry` が偽なら、`blockers` を停止の報告に書いてその Task で止まる。真なら、`.agents/recoverable-failures.md` の (d) として下の「失敗からの復旧」で続ける。結果の形の誤り（`invalid_result`・`missing_result`・exit 0 の `response_failed`）の試行を helper が組み立て直せたときは、`verdict` が `importable` になり `reconstruction` が付く（`importable` の行に従い、取り込んだ後の確認は報告の `commands` に頼らず実行し、`reconstruction` を最終報告と PR 本文に書く）。出力に `rejection` が付くときは、`rejected`（帰属の食い違い）でもこの行に従い、表の前と 5 の「前の依頼の `RUN_DIR` を片付けてから新しい依頼を出す」の例外として、元の `RUN_DIR` を `cleanup` する前に、(d) の再依頼として `rejection.next_operations` の順に `implement_task.py resubmit --run-dir <元の RUN_DIR> --attempt <試行> --output-dir <新しい RUN_DIR>`（`--template` は `run` と同じ。`--implement` は付けない）を 1 候補ずつ実行する（台帳の依頼の行・`.run.json` の保存・verdict の処理は `run` と同じ）。最初に `importable` になったものを `accept` し、`importable` 以外の結果や `accept` の拒否ではその候補を使い切ったものとして次の候補へ進む。候補を取り込んだ後か、すべての候補を使い切った後（止まるときは停止の報告の前）に元の `RUN_DIR` を `cleanup` し、使い切ったときは通常の (d) の再依頼へ進む。`cleanup` の `raw_outputs`（原文の保存先）と残した ref を最終報告に書く |
 
-   `failed` の行で `recovery.retry` が偽なら、止まる前に `recovery.denied_by.retry` の理由ごとに「再依頼を妨げる条件」の表で確かめる。その表で続けられると確かめたら続ける。真なら「失敗からの復旧」の原因の表で手段を選ぶ。結果の形式の手順は `failed` の行のとおり。
+   `failed` の行の「`blockers` を停止の報告に書いてその Task で止まる」は、次のように読む。`recovery.retry` が偽なら、`recovery.denied_by.retry` の理由ごとに「再依頼を妨げる条件」の表で確かめる。その表で続けられると確かめたら続ける。真なら「失敗からの復旧」の原因の表で手段を選ぶ。結果の形式の手順は `failed` の行のとおり。
+
+   - `run` の出力の `retained_outside_agents_tmp` には、停止を確認した試行の有効な `TaskResult` で担当が残したと申告したパスのうち、解決した絶対パスが親の main worktree の `tmp/agents/` の配下にあると確認できなかったものが、申告どおりの形で入る。取り込みの判定にかかわらず、失敗した試行（`fallback` の前の試行を含む）の申告も入る。`tmp/agents/` 自体は配下に含めず、名前の形やファイルの有無は見ない。この項目は `verdict`・`reasons`・`recovery` に影響せず、取り込み・完了・再依頼の判断には使わない。
+   - 空でなければ、Task 名とパスを最終報告（止まるときは停止の報告）に書く。司令塔はそのパスを消さず、移さない。`/tmp` の掃除は `.devcontainer/cleanup-workspace.bash` の役割である。
+   - 同じ Task を依頼し直すときは、前の試行が残したファイルをその試行の結果として担当に読ませない。前の試行の `retained_paths`（`retained_outside_agents_tmp` に入ったものを含む）と、`concerns`・`incomplete` に書かれたそれらのパスは `prompt` に写さず、必要なことをパスなしで書く。表の `retry` の行に従って文脈を足すときも同じである。
 
    **`accept` の拒否:** 終了コード 1（`status: refused`）のときは `reason` で分ける。
 
@@ -811,10 +815,6 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
    | `plan.json could not be read`・`plan.json is not an object`・`branch does not match plan.json` | 記録の食い違い | Spec の「作業場所」・Plan・`base.json` を根拠に `plan.json` を作り直す。依頼の `branch` の誤りなら、正しい依頼で新しく依頼する |
    | `the staged paths differ …`・`the helper commit differs …`・`the feature worktree HEAD is not the imported commit …`・`git … failed` | 取り込みの間に試行の worktree・作業 worktree が変わったか、git が失敗した | 両方の HEAD を確かめる。試行の HEAD が `run` の判定時、作業 worktree の HEAD が依頼の `revision` のままなら、`isolate --implement-session` で観測し直して `accept` を 1 回やり直す。試行に helper の commit が残った（元の結果の `commit` が `null` で試行の HEAD が `revision` から進んだ）なら、帰属の食い違いになるので `accept` を重ねない。`cleanup` でその commit を ref に保全して新しく依頼する。依頼文にその commit を示し、取り込み直して完全な SHA を返すよう求める。取り込みは新しい試行の範囲の検査を通す。作業 worktree の HEAD が動き続けるなら書き手を確かめ、他者なら最終停止 3 |
    | `not importable (reconstructed): …` | 組み立て直した試行の HEAD や帰属を確認できない | 新しい依頼にする |
-
-   - `run` の出力の `retained_outside_agents_tmp` には、停止を確認した試行の有効な `TaskResult` で担当が残したと申告したパスのうち、解決した絶対パスが親の main worktree の `tmp/agents/` の配下にあると確認できなかったものが、申告どおりの形で入る。取り込みの判定にかかわらず、失敗した試行（`fallback` の前の試行を含む）の申告も入る。`tmp/agents/` 自体は配下に含めず、名前の形やファイルの有無は見ない。この項目は `verdict`・`reasons`・`recovery` に影響せず、取り込み・完了・再依頼の判断には使わない。
-   - 空でなければ、Task 名とパスを最終報告（止まるときは停止の報告）に書く。司令塔はそのパスを消さず、移さない。`/tmp` の掃除は `.devcontainer/cleanup-workspace.bash` の役割である。
-   - 同じ Task を依頼し直すときは、前の試行が残したファイルをその試行の結果として担当に読ませない。前の試行の `retained_paths`（`retained_outside_agents_tmp` に入ったものを含む）と、`concerns`・`incomplete` に書かれたそれらのパスは `prompt` に写さず、必要なことをパスなしで書く。表の `retry` の行に従って文脈を足すときも同じである。
 
    **失敗からの復旧:**
 
@@ -839,7 +839,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
       | `rejected`（merge commit・`does not descend`・`uncommitted changes remain`・`changed_files does not match`・`commit equals revision`） | 試行の worktree の中の不備 | `reasons` の全件と残した commit の ref を伝えて再依頼する。直線の履歴にする、残った変更を commit する、報告を直すなど、不備に合った是正を求める | 是正しても進まないなら 1 |
       | `rejected`（`no worktree`・`cannot be read with git`） | 試行の作業領域の欠け | `cleanup` が登録の HEAD を ref に残したら（`preserved_commits`・`retained` の理由）それを示して再依頼する。残せなければ作業のやり直しを依頼する | 進まないなら 1 |
 
-   3. **再依頼を妨げる条件:** `recovery.denied_by.retry` の理由をすべて確かめる。一つでも最終停止の条件が残れば再依頼しない。
+   3. **再依頼を妨げる条件:** `recovery.denied_by.retry` の理由をすべて確かめる。1 つでも最終停止の条件が残れば再依頼しない。
 
       | 理由 | 確かめること | 続けられるとき | 実際に止まる条件 |
       | --- | --- | --- | --- |
@@ -853,7 +853,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 
       `denied_by` では `pinned` は `recovery.denied_by.takeover` にだけ出る。引き取り以外の方法変更を評価する。
 
-      **新しい依頼の前の照合:** どの理由の再依頼でも、分割した Task の依頼でも、Task を問わず実装セッションの前の依頼がすべて止まったことを確かめる。pending（`<名前>.pending.json`）が無く、`task.json` のある `RUN_DIR` に `stop_confirmed` が偽の試行が無く、TASK_RECORD の `cleanup.retained` に `stop not confirmed` で始まる理由が無いことを確認する。読めない `task.json`・TASK_RECORD も停止未確認として扱う。`self-<k>` の作業領域（`start.json`）は対象にしない。`run`・`resubmit` も起動前に照合し、該当すれば終了コード 2（`launched: false`、対象のパスは `unfinished`）で拒否する。この場合は新しい依頼を出さず、該当した依頼を 5 の「`run` が戻らなかったとき」か `stop_unconfirmed` の行で扱う。
+      **新しい依頼の前の照合:** どの理由の再依頼でも、分割した Task の依頼でも、Task を問わず実装セッションの前の依頼がすべて止まったことを確かめる。pending（`<名前>.pending.json`）が無く、`task.json` のある `RUN_DIR` に `stop_confirmed` が偽の試行が無く、TASK_RECORD の `cleanup.retained` に `stop not confirmed` で始まる理由が無いことを確認する。読めない `task.json`・TASK_RECORD も停止未確認として扱う。`self-<k>` の作業領域（`start.json`）は対象にしない。`run`・`resubmit` も起動前に照合し、該当すれば終了コード 2（`launched: false`、対象のパスは `unfinished`）で拒否する。残った pending は、`RUN_DIR` が無ければ 5 の「pending だけが残ったとき」で扱い、あれば 5 の「`run` が戻らなかったとき」の手順で扱う。停止未確認の結果は `stop_unconfirmed` の行で扱う。対処した後にもう一度照合し、すべて解消したと確かめるまで新しい依頼を出さない。
 
    4. **上限と進捗:** 同じ手段・同じ入力での再依頼は、同じ `signature` につき 1 回まで。上限に達しても、文脈の追加、分割・範囲の縮小、担当ファイル・Plan の訂正、作業領域の作り直し、引き取りを評価する。分割した Task の名前は元の Task の見出しで始め、分け方を台帳と Plan の「実行予算」の後ろに書く。
 
@@ -872,7 +872,7 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 
       2. 専用の worktree で実装し、commit する（TDD は選んだ実装スキルのとおり）。調べて変更が要らないと分かったら commit しない。
       3. 関連テストと静的チェックを実行し、Task のレビュー（SDD の reviewer）を行う。司令塔の自己承認で代えない。指摘を直して commit する。
-      4. `record-self` に手順 1 の `run_dir` と `revision` を使う依頼を渡す。`repository` は今の `plan.json` の作業 worktree の実パス、`branch` は `plan.json` の値、`task`・`allowed_files` は Plan のとおり。`--request` と `--checks` はそれぞれ JSON ファイルのパス。`--checks` は `{"commands": [{"argv": ["<program>", "<argument>"]}]}` の形で、関連テストと静的チェックを 1 件以上列挙する。各 `argv` は空でない文字列を 1 要素以上持ち、改行・非 ASCII も使える。
+      4. `record-self` に手順 1 の `run_dir` と `revision` を使う依頼を渡す。`repository` は今の `plan.json` の作業 worktree の実パス、`branch` は `plan.json` の値、`task`・`allowed_files` は Plan のとおり。`commit_message` には Plan のメッセージを、`prompt` には Task の要約を書く。helper はこの 2 項目を形の検査にだけ使う。`--request` と `--checks` はそれぞれ JSON ファイルのパス。`--checks` は `{"commands": [{"argv": ["<program>", "<argument>"]}]}` の形で、関連テストと静的チェックを 1 件以上列挙する。各 `argv` は空でない文字列を 1 要素以上持ち、改行・非 ASCII も使える。
 
          ```bash
          uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/implement_task.py" record-self \
@@ -894,7 +894,12 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
          | `request.revision must match start.json and the adopted revision`・`request.branch must match start.json and plan.json`・`request.repository must match plan.json` | `import.json` があれば取り込み済みで未記録の commit がありうるので、`isolate` を実行しない。依頼の `repository` を今の `plan.json` の `worktree` に作り直し、同じ `--run-dir` でやり直す。`import.json` が無ければ `isolate --implement-session` で観測し直し、`adopted`・`worktree` で依頼を作り直す。採用した SHA が `start.json` の `revision` から進んでいれば、新しい `self-start` からやり直す。前の commit は専用の worktree に残す |
          | `--run-dir` が `self-<k>` でない、`start.json` を読めない、または `the dedicated worktree is missing before import` | 新しい `self-start` からやり直す |
          | `invalid checks: …`・`invalid request: …` | JSON の形を直して実行し直す（(a)） |
-         | `import.json` または TASK_RECORD の保存に失敗（`imported`・`worktree` が出る） | 空き容量・権限などの原因を直す。依頼の `repository` を出力の `worktree` に作り直し、同じ `--run-dir` でやり直す。`imported` が真なら取り込み済みなので、記録から続ける。`isolate --implement-session` などほかの操作を先に実行しない |
+         | `timeout-seconds must be finite and positive` | `--timeout-seconds` を有限の正の値に直すか、省略してやり直す（(a)） |
+         | `import.json does not match the self task's revision and branch` | 依頼と `start.json`・`plan.json` がこの Task のものかを照合する。入力の誤りなら直し、同じ `--run-dir` でやり直す。`import.json` を書き換えたり `isolate` を先に実行したりしない。取り込みの帰属を確かめられなければ最終停止 3 |
+         | `the dedicated worktree is missing but still registered` | AGENTS.md の「一時ファイル・ディレクトリの削除」に従い、専用の worktree の所有と移動の有無を照合する。移動していれば登録を修復する。消えていれば登録の HEAD が `import.json` の `commit` と一致し branch から辿れることを確かめてから、その登録だけを外す。処置後は同じ `--run-dir` でやり直す。照合できなければ最終停止 3 |
+         | `the dedicated and feature worktrees must share the same git common directory`・`the feature worktrees in start.json and plan.json are from different repositories`・`start.json does not name this run's dedicated worktree` | `--run-dir` と `plan.json` がこの Task の記録を指すか確かめる。指定の誤りなら直してやり直す。記録や worktree の帰属を確かめられなければ、`start.json` は書き換えず最終停止 3 |
+         | `the adopted revision is not a commit in the feature worktree's repository` | 作業 worktree が対象リポジトリか、連鎖の先端がそのリポジトリの commit かを確かめる。「採用した SHA との照合と隔離」の失敗の表で直して `self-start` をやり直す。対象や SHA を確かめられなければ最終停止 3 |
+         | `could not save the self task import intent: …`・`could not save the self task record: …`（`imported`・`worktree` が出る） | 空き容量・権限などの原因を直す。依頼の `repository` を出力の `worktree` に作り直し、同じ `--run-dir` でやり直す。`imported` が真なら branch に取り込み済みの commit があり、helper が `import.json` と照合して続ける。`isolate --implement-session` などほかの操作を先に実行しない |
 
       5. `record-self` の記録の後にだけ、台帳に完了の行を書く。変更ありは `Task <n>: complete (commits <base7>..<head7>, review clean, self: <TASK_RECORD の絶対パス>)`、変更なしは `Task <n>: complete (no changes, review clean, self: <TASK_RECORD の絶対パス>)`。
 
@@ -934,9 +939,9 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    4. `preserved_commits` があれば、SHA と ref を最終報告（止まるときは停止の報告）に書く。取り出しは `git -C <repository> log <ref>`（`cherry-pick` など）。採るか消すかは利用者が決め、不要なら利用者が `git -C <repository> update-ref -d <ref>` で消す。司令塔は ref を消さず、自動で取り込まない。終了コードの意味（1 は `retained` があるとき）は変わらない
    5. stdout の `task_record` の絶対パスを読み、最終報告（止まるときは停止の報告）に書く。`TASK_RECORD` が残る `IMPLEMENT_SESSION` は `rmdir` で消さず、記録のある `IMPLEMENT_SESSION` の完全パスを報告する。空になったセッションだけ `rmdir` で消してよい
 
-   **`run` が戻らなかったとき・終了コード 2 のとき:** 司令塔のセッションやホストが止まって `run` が戻らなかったときは、`RUN_DIR` があれば `cleanup` ではなく `preserve` の手順に進む。pending だけなら下の pending の手順に従う。
+   **`run` が戻らなかったとき・終了コード 2 のとき:** 司令塔のセッションやホストが止まって `run` が戻らなかったときは、下の `launched` が真の場合と同じように扱う。`RUN_DIR` があり、`task.json` が読めるなら通常の手順に戻る。`RUN_DIR` はあるが読める `task.json` が無ければ、`preserve` で保全して最終停止 3 とする。`RUN_DIR` が無く pending だけなら、例外として下の「pending だけが残ったとき」に従う。
 
-   `run`・`resubmit` が終了コード 2（`status: error`）で終わったときは `launched` で分ける。真（キーが無い旧版も真とする）なら、担当を起動した可能性がある。`RUN_DIR` か pending があれば下の `preserve` の手順で保全する。読める `task.json` があるときは下の通常の手順に戻る。それ以外は試行の停止を確かめられないので、再依頼・引き取り・別名での実行をせず、最終停止 3 として保全したものを報告する。`RUN_DIR` も pending も無く、その `RUN_DIR` の下に worktree の登録も無い（`git worktree list --porcelain`）ときだけ、作業領域が作られず担当は起動していないと判断し、原因を確かめて 1 回実行し直す。
+   `run`・`resubmit` が終了コード 2（`status: error`）で終わったときは `launched` で分ける。真（キーが無い旧版も真とする）なら、担当を起動した可能性がある。読める `task.json` があるときは通常の手順に戻る。無ければ、`RUN_DIR` があるときは下の `preserve` の手順で保全し、pending だけなら退避せずそのまま残す。`RUN_DIR` も pending も無く、その `RUN_DIR` の下に worktree の登録も無い（`git worktree list --porcelain`）ときだけ、作業領域が作られず担当は起動していないと判断し、原因を確かめて 1 回実行し直す。それ以外は試行の停止を確かめられないので、再依頼・引き取り・別名での実行をせず、最終停止 3 として保全したものを報告する。
 
    `launched` が偽なら起動前の拒否で、何も起動していない。`unfinished` が出たときは、「失敗からの復旧」の「新しい依頼の前の照合」に従う。それ以外は `reason` で分ける。`check` は起動しないので `launched` は出ない。2 章の実装担当の設定検査でも `config: …` の行を適用し、値の写し違いを直せるときは止まらず同じ指定で検査をやり直す。
 
@@ -947,7 +952,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    | `branch must be the current branch …`・`revision must be the current HEAD …`・`the feature worktree has uncommitted changes`・`repository must be the root of a linked feature worktree`・`repository is not a readable git checkout` | 作業 worktree のずれか、依頼の値の誤り | `isolate --implement-session` をやり直し、出力の `worktree`・`adopted` で依頼の JSON を作り直す。新しい `RUN_DIR` で実行する |
    | `output directory must be new` | 同名のディレクトリがある | 中を確かめる。`task.json` があれば、その `RUN_DIR` を通常の手順（`accept`・`cleanup`）で扱ってから新しい名前で実行する。pending があれば下の pending の行に従う。どちらも無ければ触らずに新しい名前で実行する |
    | `the output directory name is already used by a task record` | 片付けた依頼の名前 | TASK_RECORD の `cleanup.retained` に `stop not confirmed` で始まる理由が無いことを確かめ、新しい名前で実行する。あれば再依頼せず最終停止 3 |
-   | `the output directory name is already used by a pending request` | 同じ名前の依頼が未完了 | 名前を替える前に「`run` が戻らなかったとき」として扱う。`RUN_DIR` があれば `preserve` で保全し、停止を確かめられなければ再依頼・引き取りをせず最終停止 3。`RUN_DIR` が無ければ、pending の `owner` の PID が同じ starttime で生きていないこと（`/proc/<pid>/stat`）と、その名前の下に worktree の登録が無いことを確かめる。生きていれば、その `run` が終わるまで待つ。生きておらず登録も無ければ、下の手順で pending が片付いたことを確認してから新しい名前で実行する |
+   | `the output directory name is already used by a pending request` | 同じ名前の依頼が未完了 | 名前を替える前に「`run` が戻らなかったとき」として扱う。`RUN_DIR` があれば読める `task.json` で通常の手順に戻るか、`preserve` で保全して最終停止 3。`RUN_DIR` が無ければ、下の「pending だけが残ったとき」に従う。`owner` の PID が同じ `starttime` で生きていれば待つ。生きておらず登録も無いと確かめたら、その pending だけを `<名前>.pending.json.stale-<unix 秒>` に退避して新しい名前で実行する。確かめられなければ最終停止 3 |
    | `checkout_audit: …` | 登録の監査の失敗 | `checkout_audit` の各パスの所有を確かめる。この run の前の依頼で停止を確認済みなら `cleanup`・`preserve` の手順で片付けてから実行し直す。ほかのセッションの登録なら間をおいて 1 回実行し直す。解消しなければ最終停止 3 |
    | `runner: …`・`OSError` など | 起動前の一時的な失敗か | 原因を確かめ、一時的なら 1 回実行し直す |
 
@@ -962,7 +967,8 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    - 司令塔は残った登録を外さず、`retained`（完全パスと理由）・`preserved_commits`（SHA と ref）・`TASK_RECORD` の完全パスを最終報告（止まるときは停止の報告）に書く。`observed` の ref は `sensitive_paths` の検査を経ていない（stdout の `sensitive_paths_checked` が偽）。`cleanup` に引き継いだ ref も含め、push せず、取り込む・公開する前に人が中身を確かめることも報告に書く。
    - 人が片付けるときは、runner と担当が止まっていることを確かめ、`preserve` をもう一度実行する。登録された各試行の worktree の HEAD（`git -C <worktree> rev-parse HEAD`）がどれかの ref から辿れることを `git -C <repository> for-each-ref --contains <HEAD>` で確かめる。必要な未 commit の変更は差分を保存し、`git -C <repository> worktree remove <path>` で force せずに登録を外す。本体の無い登録は上の 3 の手順で扱う。登録が残っていないことを確かめてから `RUN_DIR` と pending を消す。
    - `preserve` が扱うのは、この変更の後の `run` が作った pending があり、`runner.json` の `owner` が pending と一致する `RUN_DIR` だけである。読める `task.json` がある場合以外に拒否されたら（pending が無い古い `RUN_DIR` など）、`RUN_DIR` の完全パスと理由を報告する。人が片付けるときは、runner と担当が止まっていることを確かめ、登録された試行の HEAD がどの ref からも辿れなければ（`git -C <repository> for-each-ref --contains <HEAD>` が正常終了して出力が空）、`git -C <repository> update-ref refs/agent-attempts/manual/<RUN_DIR 名>/<request_id>/attempt-<n> <HEAD> ""` で残す。HEAD が ref に残っていることを確認できなければ登録を外さない。確認できたら、必要な未 commit の変更を差分として保存してから、force せずに登録を外す。
-   - `RUN_DIR` が無く pending だけが残っているときは `preserve` の対象外である。表の pending の行の PID と worktree の登録の確認が済めば、人が pending を消してよい。次の依頼には、pending が残っていないことを確認してから新しい名前を使う。`launched` が真で停止を確かめられない場合は、上のとおり最終停止 3 とする。
+
+   **pending だけが残ったとき:** `RUN_DIR` が無ければ `preserve` の対象外である。前の依頼の終了コード 2 の出力が `launched` 真（キーが無い旧版を含む）なら、上のとおり最終停止 3 とし、pending は退避しない。それ以外は、pending の `owner` の PID が同じ `starttime` で生きているかを `/proc/<pid>/stat` で確かめる。生きていれば、その `run` が終わるまで待ち、結果と残った記録を確かめ直す。生きていないことと、その `RUN_DIR` の下に worktree の登録が無いこと（`git worktree list --porcelain`）の両方を確かめたら、司令塔がその pending だけを `<名前>.pending.json.stale-<unix 秒>` に名前を変えて退避する。削除や上書きはしない。起動前に照合する pending は `*.pending.json` だけである。退避後に実装セッションを照合し直し、ほかに停止未確認の依頼が無ければ新しい名前で実行する。PID 名前空間が違うなどで確かめられない、登録が残る、または退避できないときは、新しい依頼も引き取りもせず最終停止 3 とし、残ったパスと理由を報告する。
 
    `cleanup` が TASK_RECORD の保存に失敗したら、`RUN_DIR` と `task.json`・`accept.json` を残す（`rm -rf` しない）。実装セッションの空き容量・権限などの原因を確かめ、この run の範囲で直せたら、同じ `RUN_DIR` で `cleanup` を 1 回やり直す。`task.json` が残るのでやり直せる。前に外した登録は `removed_worktrees` に載らないことがあるが、ref に残した commit は記録される。直せないか、やり直しても失敗したら、連鎖と再開の照合に必要な記録を確保できないので最終停止 3 とし、完全パスを報告する。
 
