@@ -29,7 +29,16 @@ if [[ -z "${PI_SUPERAGENTS_HELPER}" ]]; then
 fi
 source "${PI_SUPERAGENTS_HELPER}"
 
-readonly PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+#
+# Pi と同じく PI_CODING_AGENT_DIR の ~ と ~/ を HOME へ展開する。
+#
+typeset PI_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
+if [[ "${PI_DIR}" == "~" ]]; then
+    PI_DIR="${HOME}"
+elif [[ "${PI_DIR}" == "~/"* ]]; then
+    PI_DIR="${HOME}/${PI_DIR#'~/'}"
+fi
+readonly PI_DIR
 readonly MODELS_JSON="${PI_DIR}/models.json"
 readonly PROVIDER="commandcode"
 readonly MODEL="deepseek/deepseek-v4.1-flash"
