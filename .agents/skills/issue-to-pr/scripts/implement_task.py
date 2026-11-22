@@ -33,6 +33,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Generator, Iterator, Sequence
 from functools import cache
+from itertools import chain
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -353,6 +354,7 @@ class RunFile(_Strict):
     assessment: Assessment
     retained_outside_agents_tmp: list[str] | None = None
     pinned: bool | None = None
+    recovery: dict[str, Any] | None = None
     resubmission_of: dict[str, str] | None = None
 
 
@@ -1218,6 +1220,7 @@ def _launch(
             raise
         assessment = assess(request, batch)
         retained_outside = retained_outside_agents_tmp(batch)
+        recovery = recovery_of(batch, assessment, pinned=pinned)
         record = {
             "request": request.model_dump(mode="json"),
             "assignment": assignment.model_dump(mode="json"),
@@ -1225,12 +1228,13 @@ def _launch(
             "assessment": assessment.model_dump(mode="json"),
             "retained_outside_agents_tmp": retained_outside,
             "pinned": pinned,
+            "recovery": recovery,
             **extra_record,
         }
         _write_json_atomic(batch.artifact_dir / "task.json", record)
         pending.unlink(missing_ok=True)
         summary = summarize(assignment, batch, assessment, retained_outside)
-        summary["recovery"] = recovery_of(batch, assessment, pinned=pinned)
+        summary["recovery"] = recovery
         return summary
     except Exception as error:
         raise LaunchFailed(failure_reason(error)) from error
@@ -2464,31 +2468,46 @@ def _preserve_reported_commits(
     return preserved
 
 
+def _recorded_worktrees(accepted: AcceptResult | None, session: Path) -> Iterator[Path]:
+    if accepted is not None and accepted.worktree is not None:
+        yield Path(accepted.worktree)
+    plan_path = session / "plan.json"
+    if plan_path.is_file():
+        with contextlib.suppress(ValueError):
+            worktree = _read_session_plan(session).get("worktree")
+            if isinstance(worktree, str):
+                yield Path(worktree)
+
+
 def _git_root(repository: Path, *, accepted: AcceptResult | None, run_dir: Path) -> Path:
-    """元の worktree が無ければ、片付けの記録か現存する試行で実行場所を確かめる。"""
+    """片付けの記録があれば、元のパスも含めて記録の共通ディレクトリと照合する。"""
+    session = run_dir.parent
+    marker = run_dir / "cleanup-repository.json"
+    try:
+        marker_mode = marker.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(marker_mode):
+            raise PreservationFailed("cleanup repository record is not a regular file")
+        data: object = json.loads(marker.read_text(encoding="utf-8"))
+        saved = cast(dict[str, object], data) if isinstance(data, dict) else {}
+        version = saved.get("schema_version")
+        location, common = saved.get("repository"), saved.get("common_dir")
+        if type(version) is not int or version != 1 or not isinstance(location, str) or not isinstance(common, str):
+            raise PreservationFailed("invalid cleanup repository record")
+        saved_common = Path(common)
+        if not saved_common.is_absolute():
+            raise PreservationFailed("invalid cleanup repository common directory")
+        for candidate in chain((repository, Path(location)), _recorded_worktrees(accepted, session)):
+            if candidate.is_absolute() and _worktree_matches_repository(candidate, saved_common):
+                return candidate
+        raise PreservationFailed("no worktree matches the recorded cleanup repository")
+
     if repository.exists() or repository.is_symlink():
         return repository
 
-    # 前回の cleanup で試行の登録を外していても、実行場所と共通ディレクトリを照合できる。
-    marker = run_dir / "cleanup-repository.json"
-    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed):
-        if not marker.is_symlink() and marker.is_file():
-            data: object = json.loads(marker.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                saved = cast(dict[str, object], data)
-                version = saved.get("schema_version")
-                location, common = saved.get("repository"), saved.get("common_dir")
-                if type(version) is int and version == 1 and isinstance(location, str) and isinstance(common, str):
-                    candidate, saved_common = Path(location), Path(common)
-                    if (
-                        candidate.is_absolute()
-                        and saved_common.is_absolute()
-                        and _worktree_common_dir(candidate) == saved_common
-                    ):
-                        return candidate
-
     # 依頼には元のパスしかない。回収済みなら、そのパスを記録した依頼の試行でリポジトリを確かめる。
-    session = run_dir.parent
     worktrees: list[Path] = []
     try:
         entries = list(session.iterdir())
@@ -2521,17 +2540,7 @@ def _git_root(repository: Path, *, accepted: AcceptResult | None, run_dir: Path)
     if not worktrees:
         return repository
 
-    candidates: list[str] = []
-    if accepted is not None and accepted.worktree is not None:
-        candidates.append(accepted.worktree)
-    plan_path = session / "plan.json"
-    if plan_path.is_file():
-        with contextlib.suppress(OSError, ValueError):
-            plan: object = json.loads(plan_path.read_text(encoding="utf-8"))
-            if isinstance(plan, dict) and isinstance(worktree := cast(dict[str, object], plan).get("worktree"), str):
-                candidates.append(worktree)
-    for value in candidates:
-        candidate = Path(value)
+    for candidate in _recorded_worktrees(accepted, session):
         if not candidate.is_absolute() or not candidate.is_dir():
             continue
         try:
@@ -2556,10 +2565,10 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
     accepted = _load_accept(run_dir)
     path = task_record_path(run_dir).absolute()
     with _lock_run_dir(run_dir):
-        repository = _git_root(Path(record.request.repository), accepted=accepted, run_dir=run_dir)
         observed: list[PreservedCommit] = []
         retained: list[dict[str, str]] = []
         try:
+            repository = _git_root(Path(record.request.repository), accepted=accepted, run_dir=run_dir)
             common_dir = _worktree_common_dir(repository)
             _registered_heads(repository)
         except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:
@@ -2589,6 +2598,8 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         added = [item for item in observed if item.ref not in existing]
         cleaned.preserved_commits.extend(added)
         summary = summarize(record.assignment, record.batch, record.assessment, retained_outside)
+        if record.recovery is not None:
+            summary["recovery"] = record.recovery
         summary["raw_outputs"] = raw_outputs
         if added:
             summary["sensitive_paths_checked"] = False
@@ -2793,10 +2804,11 @@ def preserve(run_dir: Path) -> dict[str, Any]:
     with _lock_run_dir(run_dir):
         _require_unfinished_run(run_dir)
         _require_incomplete_record(path, run_dir)
-        repository = _git_root(Path(pending.repository), accepted=None, run_dir=run_dir)
+        repository = Path(pending.repository)
         incomplete = "the runner did not write task.json"
         run_reason = f"stop not confirmed; {incomplete}"
         try:
+            repository = _git_root(repository, accepted=None, run_dir=run_dir)
             common_dir = _worktree_common_dir(repository)
             heads = {os.path.realpath(path): commit for path, commit in _registered_heads(repository).items()}
         except OSError, ValueError, subprocess.SubprocessError, WorkspaceError, PreservationFailed:

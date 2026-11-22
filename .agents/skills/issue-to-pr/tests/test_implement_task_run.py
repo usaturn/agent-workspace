@@ -421,6 +421,35 @@ def test_blocked_asks_for_retry(fx: Fixture) -> None:
     assert fx.run(fx.scenario("a", done(None, [], status="BLOCKED")))["verdict"] == "retry"
 
 
+def test_blocked_recovery_survives_cleanup(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent = fx.scenario("a", done(None, [], status="BLOCKED"))
+    request = fx.tmp / "request.json"
+    request.write_text(fx.request().model_dump_json(), encoding="utf-8")
+    run = mod.run
+
+    def load_fixture_config(_template: Path, _implement: str | None) -> Config:
+        return fx.config(agent)
+
+    def run_with_fake_adapter(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return run(*args, **kwargs, adapter_loader=FakeAdapter())
+
+    monkeypatch.setattr(mod, "load", load_fixture_config)
+    monkeypatch.setattr(mod, "run", run_with_fake_adapter)
+
+    assert mod.main(["run", "--request", str(request), "--output-dir", str(fx.output)]) == 1
+    recovery = json.loads(capsys.readouterr().out)["recovery"]
+    task = json.loads((fx.output / "task.json").read_text(encoding="utf-8"))
+    assert task["recovery"] == recovery
+
+    cleaned = mod.cleanup(fx.output)
+
+    assert cleaned["removed_run_dir"]
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["summary"]["recovery"] == recovery
+
+
 def test_result_with_unknown_keys_is_accepted(fx: Fixture) -> None:
     result: dict[str, object] = {
         **done(),
@@ -792,6 +821,42 @@ def test_cleanup_keeps_unimported_commit_in_a_ref(fx: Fixture) -> None:
     saved = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
     assert saved["summary"]["commit"] is None
     assert saved["cleanup"]["preserved_commits"] == cleaned["preserved_commits"]
+
+
+def test_cleanup_retry_records_preserved_ref_when_original_path_is_reused(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))
+    work = Path(summary["work_dir"])
+    commit = git(work, "rev-parse", "HEAD")
+    relocated = fx.tmp / "relocated"
+    git(fx.main, "worktree", "move", str(fx.feature), str(relocated))
+    (fx.tmp / "plan.json").write_text(json.dumps({"worktree": str(relocated)}), encoding="utf-8")
+    task_record = mod.task_record_path(fx.output)
+    write_json_atomic = mod._write_json_atomic
+
+    def fail_task_record(path: Path, payload: object) -> None:
+        if path == task_record:
+            raise OSError(errno.ENOSPC, "no space left on device")
+        write_json_atomic(path, payload)
+
+    argv = ["cleanup", "--run-dir", str(fx.output)]
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_write_json_atomic", fail_task_record)
+        assert mod.main(argv) == 2
+    capsys.readouterr()
+    assert fx.output.is_dir()
+    assert str(work) not in registered(fx.main)
+
+    other = fx.tmp / "other-clone"
+    git(fx.tmp, "clone", "-q", str(fx.main), str(other))
+    git(other, "worktree", "add", "-q", "--detach", str(fx.feature))
+
+    assert mod.main(argv) == 0
+    saved = json.loads(task_record.read_text(encoding="utf-8"))
+    [kept] = saved["cleanup"]["preserved_commits"]
+    assert kept["commit"] == commit
+    assert git(fx.main, "rev-parse", "--verify", kept["ref"]) == commit
 
 
 def test_cleanup_keeps_commit_of_a_missing_registered_attempt_in_a_ref(fx: Fixture) -> None:

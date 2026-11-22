@@ -535,7 +535,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
 
 `accept` の隔離の失敗もこの表で直し、同じ `RUN_DIR` で `accept` をやり直す。「停止時の報告」の一覧に隔離の失敗があっても、この表で続けられるときは続け、最終停止に当たるときだけ報告して止まる。それ以外の外部の変更は停止理由にしない。
 
-`cleanup`・`preserve` が git を実行する場所は、まず依頼（`preserve` は pending）の `repository` を使う。`cleanup` は試行の登録を外す前に、確かめた worktree と共通ディレクトリを RUN_DIR の `cleanup-repository.json` に残す。保存の失敗の後のやり直しで元の `repository` が無ければ、その記録の worktree の `--git-common-dir` を照合して使う。記録で確かめられなければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。どの候補でも確かめられなければ `retained` に理由を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
+`cleanup`・`preserve` が git を実行する場所は、RUN_DIR に `cleanup-repository.json` が無ければ、まず依頼（`preserve` は pending）の `repository` を使う。元のパスが無ければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。`cleanup` は試行の登録を外す前に、確かめた worktree と共通ディレクトリを `cleanup-repository.json` に残す。この記録があるときは、依頼の `repository`、記録の `repository`、`accept.json` と `plan.json` の `worktree` の順に調べ、worktree の root で `--git-common-dir` が記録と一致する最初の候補を使う。どの候補でも確かめられなければ `retained` に理由を記録し、RUN_DIR を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
 
 ### 異常停止の後のレビューの復旧
 
@@ -939,7 +939,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    4. `preserved_commits` があれば、SHA と ref を最終報告（止まるときは停止の報告）に書く。取り出しは `git -C <repository> log <ref>`（`cherry-pick` など）。採るか消すかは利用者が決め、不要なら利用者が `git -C <repository> update-ref -d <ref>` で消す。司令塔は ref を消さず、自動で取り込まない。終了コードの意味（1 は `retained` があるとき）は変わらない
    5. stdout の `task_record` の絶対パスを読み、最終報告（止まるときは停止の報告）に書く。`TASK_RECORD` が残る `IMPLEMENT_SESSION` は `rmdir` で消さず、記録のある `IMPLEMENT_SESSION` の完全パスを報告する。空になったセッションだけ `rmdir` で消してよい
 
-   **`run` が戻らなかったとき・終了コード 2 のとき:** 司令塔のセッションやホストが止まって `run` が戻らなかったときは、下の `launched` が真の場合と同じように扱う。`RUN_DIR` があり、`task.json` が読めるなら通常の手順に戻る。`RUN_DIR` はあるが読める `task.json` が無ければ、`preserve` で保全して最終停止 3 とする。`RUN_DIR` が無く pending だけなら、例外として下の「pending だけが残ったとき」に従う。
+   **`run` が戻らなかったとき・終了コード 2 のとき:** 司令塔のセッションやホストが止まって `run` が戻らなかったときは、下の `launched` が真の場合と同じように扱う。`RUN_DIR` があり、`task.json` が読めるなら通常の手順に戻る。出力を失ったときは `task.json` の `recovery` を読む。`cleanup` の後は TASK_RECORD の `summary.recovery` を読む。`RUN_DIR` はあるが読める `task.json` が無ければ、`preserve` で保全して最終停止 3 とする。`RUN_DIR` が無く pending だけなら、例外として下の「pending だけが残ったとき」に従う。
 
    `run`・`resubmit` が終了コード 2（`status: error`）で終わったときは `launched` で分ける。真（キーが無い旧版も真とする）なら、担当を起動した可能性がある。読める `task.json` があるときは通常の手順に戻る。無ければ、`RUN_DIR` があるときは下の `preserve` の手順で保全し、pending だけなら退避せずそのまま残す。`RUN_DIR` も pending も無く、その `RUN_DIR` の下に worktree の登録も無い（`git worktree list --porcelain`）ときだけ、作業領域が作られず担当は起動していないと判断し、原因を確かめて 1 回実行し直す。それ以外は試行の停止を確かめられないので、再依頼・引き取り・別名での実行をせず、最終停止 3 として保全したものを報告する。
 
