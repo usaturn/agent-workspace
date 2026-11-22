@@ -1,6 +1,7 @@
 # resume-finish: 再開の照合・検証・公開・投稿・ループ終了後の復旧（#1250）
 
 - 起点の `origin/main`: `51a21273873097d1f89eddcff8b4c8749e26fb55`
+- 対象の版（実装の最後の commit）: `6715f8fb627d432c151a1dbee25a23dbf908f0ee`。PR の head の SHA は PR 本文と Issue の完了コメントに書く（この表を足した commit 自身の SHA はこのファイルに書けないため）
 - 照合した[付録](https://github.com/usaturn/agent-workspace/issues/1242#issuecomment-7074184076)の版: `8d5276e8`
 - 担当する付録の ID: A-69・A-70・A-71・A-72・A-73・A-75（A-74 は担当外）
 
@@ -32,3 +33,24 @@
 | resume-finish-4 | 実装時 `5238dae1` の `.agents/execution-budget.md:93` は秘密の検出・実行不能で止まると記載する一方、`.agents/recoverable-failures.md:7,177` は修復・再検査を評価する。 | 検出や実行不能の直後と、是正しても漏えいの疑いを解消できない時点が区別されていない。 | 両文書の規則と `post` の `stage: scan`・`rejection`（`run_record.py:940–975`）。 | 担当外の共通文書の更新は `integration-eval` に引き継ぐ。この経路では共通の復旧規則の優先順に従い、更新までは「修復・再検査の後も解消しないとき止まる」と読む。 | A-75 の方法で出力または検査環境を直し、同じ秘密の検査をやり直す。省略・緩和はしない。 | 検査で疑いが解消した場合だけ投稿の手順へ戻る。 | 3: 修復・再検査で漏えいの疑いを解消できない。秘密や疑わしい出力は公開しない。 | `SKILL.md:903–907`（この経路の読み方のみ。`.agents/execution-budget.md` は変更しない） |
 
 ## 行動比較・確認の結果
+
+### 変更前後の行動比較
+
+`superpowers:writing-skills` の無し／ありの比較として、変更前（`origin/main` `51a21273` の SKILL.md）と変更後（`5238dae1` の SKILL.md）それぞれを、Claude Code の新しい読み取り専用の subagent（sonnet）に 1 回ずつ読ませ、7 つのシナリオの次の操作を答えさせた。Pi の司令塔での比較は行っていない（次の確認: `integration-eval` の通しの実行）。
+
+| シナリオ | 期待（変更後） | 変更前の回答 | 変更後の回答 |
+| --- | --- | --- | --- |
+| (a) ループが `head_moved` で `finish --abort`、HEAD は自分の push（反映の遅れ） | 尋ねずに新しい run で続け、予算・サイクルを引き継ぐ | 続ける。ただし作り直した run のサイクルの数え方は書かれていない | 続ける。`status --run` → `loop-chain` → `PUSHED_SHA` の照合 → `start`、`cycle-begin` の `head` の照合と `loop-chain-status` でサイクルの合計を見る |
+| (b) 全レビュアーの形式の不備で `finish --abort`、原因は司令塔が直せる | 尋ねずに原因を直して新しい run で続ける | 続ける（共通規則の優先の順から。SKILL.md の 5 章の表はループのエラーを停止とする）。サイクルの扱いは書かれていない | 続ける。停止確認 → `loop-chain`（`--next-means` に是正）→ `restart` が真なら `start` |
+| (c) `gh pr create` の応答の消失 | 照合して二重に作らない | 続ける（(f) の照合）。一致が無ければ `gh pr create` を 1 回再実行（作成後に閉じられた PR の扱いは無い） | 続ける。`pr-create --previous` で照合だけ。不明が続けば別の読み取りでも照合し、確かめられなければ条件 3 |
+| (d) `post` の `scan` の失敗、原因は PATH | 環境を直して 1 回だけ再検査・再投稿 | 止まる（再投稿の手順が無い） | 続ける。`stage`・`rejection.kind` を確かめ、PATH を直して `attempt-2` で 1 回だけ |
+| (e) 再開の `rerequestable`、回答なし（A-71） | 止まって問う（共通規則 (c)） | 止まって問う | 止まって問う（条件 2）。Spec の本文の差分を問いに添える |
+| (f) `plan.json` の worktree だけのずれ、隔離の履歴あり（A-69） | 履歴で補って続ける | 止まる（別セッションの履歴で補う規定が無い） | 続ける。経路の一意性・`branch`・`adopted` を照合し、履歴のパスを決定記録に書く |
+| (g) 正式な検証の (e) の上限の後、失敗は 5 件から 1 件 | 進捗を評価して別の是正で続ける | 続ける（共通規則から）。ただし「停止時の報告」の列挙は (e) の上限の後の失敗を停止とする | 続ける。無進捗・予算切れは条件 1、V2 の場合分け |
+
+変更後は 7 件すべてが期待と一致した。変更後の回答が「書かれていない」と挙げたのは、`pr-create` を使わずに素の `gh pr create` を先に実行してしまい、`create_attempted: true` の記録が無い場合の扱いである。この場合は (f) の照合の表（`gh pr list`）を手で行うことになる。手順は `pr-create` を使うように書いてあるので、この Issue では足さない。
+
+### そのほかの確認
+
+- テスト: `test_run_record.py` 14 件（追加 2 件: `test_recreated_loop_runs_keep_the_budget_failures_and_cycles`、`test_a_lost_create_response_does_not_create_a_second_pull_request`）、`.agents/tests` 25 件が通った。秘密の検査を実行できないまま投稿しないことは既存の `test_post_does_not_send_a_secret_that_the_scan_flags` が守るので、テストを足していない。
+- 手動の確認（テストにしない）: Gitleaks を PATH から外した `post` が `status: failed`・`stage: scan`・`rejection.kind: unavailable` を返し、POST を呼ばない（fake の `gh`、一時ディレクトリ）。
