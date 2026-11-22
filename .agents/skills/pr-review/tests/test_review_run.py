@@ -492,7 +492,49 @@ def test_complete_preserves_failure_as_failed_result(
     assert failed["reason"]
     assert failed["retained_paths"]["worktree"] == result["worktree"]
     assert failed["retained_paths"]["draft"] == result["draft"]
-    assert Path(result["state_file"]).exists()
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    destination = prepared["parent"] / state["destination"]
+    assert not destination.exists()
+    assert not (destination.parent / "findings" / f"{destination.stem}-{state['commit'][:12]}.json").exists()
+
+
+def test_recalled_complete_of_a_stale_session_keeps_the_newer_saved_review(
+    prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = review_run.prepare(prepared["args"])
+    mark_reviewed(stale)
+    findings = Path(stale["findings_draft"])
+    valid = json.loads(findings.read_text(encoding="utf-8"))
+    findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": []}}), encoding="utf-8")
+    assert review_run.complete(argparse.Namespace(state=stale["state_file"]))["status"] == "failed"
+
+    source, remote = prepared["source"], prepared["remote"]
+    (source / "README.md").write_text("new content in the PR\n", encoding="utf-8")
+    git(source, "add", "README.md")
+    git(source, "commit", "-m", "advance PR head")
+    head = git(source, "rev-parse", "HEAD")
+    git(source, "push", str(remote), "feature", "feature:refs/pull/7/head")
+    target = review_run.workspace.load_review_target()
+    fetch = target.fetch_pull_request
+
+    def live_pr(repository: str, number: int, *, runner: Any = None) -> Any:
+        return fetch(repository, number, runner=runner)._replace(head_sha=head)
+
+    monkeypatch.setattr(target, "fetch_pull_request", live_pr)
+    newer = review_run.prepare(prepared["args"])
+    mark_reviewed(newer)
+    saved = review_run.complete(argparse.Namespace(state=newer["state_file"]))
+    assert saved["status"] == "success"
+    review = Path(saved["review_file"])
+    candidates = Path(saved["findings_file"])
+    review_bytes, findings_bytes = review.read_bytes(), candidates.read_bytes()
+
+    findings.write_text(json.dumps(valid, ensure_ascii=False), encoding="utf-8")
+    recalled = review_run.complete(argparse.Namespace(state=stale["state_file"]))
+    assert recalled["status"] == "failed"
+    assert review.read_bytes() == review_bytes
+    assert candidates.read_bytes() == findings_bytes
+    assert not (candidates.parent / f"{review.stem}-{stale['reviewed_head'][:12]}.json").exists()
 
 
 def test_prepare_rejects_wrong_request_workdir_and_shape(prepared: dict[str, Any]) -> None:
@@ -668,26 +710,26 @@ def test_success_record_matches_saved_outputs_and_candidates(prepared: dict[str,
 
 
 def test_complete_retried_after_refusals_records_the_saved_review(prepared: dict[str, Any]) -> None:
-    # 成功したレビューが failed（save）のまま残ると、loop の照合が保存済みの成果を見つけられずに止まる（Issue #1213）
+    # 成功したレビューが failed のまま残ると、loop の照合が保存済みの成果を見つけられずに止まる（Issue #1213）
     result = review_run.prepare(prepared["args"])
     mark_reviewed(result)
     findings = Path(result["findings_draft"])
     valid = json.loads(findings.read_text(encoding="utf-8"))
     state = argparse.Namespace(state=result["state_file"])
 
-    # 1 回目: save の中の draft の書式の検査が拒否する（Issue の実例: coverage.read[0]: must be a string）
+    # 1 回目: draft の書式の検査が拒否する（Issue の実例: coverage.read[0]: must be a string）
     findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": [1]}}), encoding="utf-8")
     first = review_run.complete(state)
     first_record = only_record(prepared["parent"])
     assert first["status"] == "failed" and first_record["status"] == "failed"
     assert first_record["outputs"] is None
 
-    # 2 回目: 別の段階（complete の検査）が拒否する。記録は 2 回目の失敗の段階と理由を持つ
+    # 2 回目: 別の不備で拒否する。記録は 2 回目の失敗の理由を持つ
     findings.write_text(json.dumps({**valid, "coverage": {**valid["coverage"], "read": []}}), encoding="utf-8")
     second = review_run.complete(state)
     second_record = only_record(prepared["parent"])
     assert second["status"] == "failed"
-    assert second_record["failed_at"] != first_record["failed_at"]
+    assert second_record["reason"] != first_record["reason"]
     assert second_record["reason"] == second["reason"]
 
     # 3 回目: 直した draft で保存する。記録は success で、outputs が保存された成果を指す

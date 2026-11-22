@@ -9,6 +9,8 @@ import importlib.util
 import json
 import os
 import re
+import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,6 +53,30 @@ TOOL_COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
 class ReviewToolChanged(workspace.WorkspaceError):
     """固定したレビュー用 checkout の版が、prepare の時点から変わった。"""
 
+    def __init__(self, message: str, *, check: str = "target.review_tools") -> None:
+        super().__init__(message)  # pyright: ignore[reportUnknownMemberType]
+        self.check = check
+
+
+class ReviewToolLocationError(workspace.InvocationError, ReviewToolChanged):
+    """固定したレビュー用 checkout とは別の場所から起動した。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, check="invocation.helper_location")  # pyright: ignore[reportUnknownMemberType]
+        self.check = "invocation.helper_location"
+
+
+def classify(error: BaseException) -> str:
+    if isinstance(error, workspace.DraftRejected):
+        return "draft"
+    if isinstance(error, workspace.InvocationError):
+        return "invocation"
+    if isinstance(error, workspace.TransientFailure):
+        return "transient"
+    if isinstance(error, (workspace.TargetChanged, ReviewToolChanged)):
+        return "target"
+    return "unusable"
+
 
 def failure_fields(error: BaseException) -> dict[str, str]:
     return {"reason_code": "review_tool_changed"} if isinstance(error, ReviewToolChanged) else {}
@@ -68,7 +94,7 @@ def _startup_root() -> Path:
     except OSError as error:
         raise ReviewToolChanged(f"cannot read the review tool checkout: {error}") from error
     if cwd != root:
-        raise ReviewToolChanged(f"run the review helper from its own checkout: {root} != {cwd}")
+        raise ReviewToolLocationError(f"run the review helper from its own checkout: {root} != {cwd}")
     return root
 
 
@@ -77,7 +103,7 @@ def skill_digest(path: Path) -> str:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as error:
-        raise ReviewToolChanged(f"cannot read the review skill {path}: {error}") from error
+        raise ReviewToolChanged(f"cannot read the review skill {path}: {error}", check="target.skill") from error
 
 
 def _tracked_tool_changes(root: Path) -> bool:
@@ -171,7 +197,9 @@ def verify_saved_review_tools(args: argparse.Namespace, context: Mapping[str, An
         return None
     root = _startup_root()
     if not Path(saved["worktree"]).is_absolute() or Path(saved["worktree"]) != root:
-        raise ReviewToolChanged(f"review helper is running from {root}, not the pinned checkout {saved['worktree']}")
+        raise ReviewToolLocationError(
+            f"review helper is running from {root}, not the pinned checkout {saved['worktree']}"
+        )
     verify_review_tools(root, saved["commit"])
     return saved
 
@@ -194,8 +222,10 @@ def request_binding(path: str | None, *, work_dir: Path | None = None) -> dict[s
     if path is None:
         return dict.fromkeys(BINDING_KEYS, "unknown")
     request = Request.model_validate_json(Path(path).read_text(encoding="utf-8"))
-    if request.work_dir.resolve(strict=True) != (work_dir or Path.cwd()).resolve(strict=True):
-        raise workspace.WorkspaceError("request work_dir must match the invocation cwd, not the review worktree")
+    if request.work_dir.resolve() != (work_dir or Path.cwd()).resolve(strict=True):
+        raise workspace.InvocationError(
+            "request work_dir must match the invocation cwd, not the review worktree", check="invocation.cwd"
+        )
     if request.result_shape != "json":
         raise workspace.WorkspaceError("noninteractive review requires request result_shape=json")
     return {key: str(getattr(request, key)) for key in BINDING_KEYS}
@@ -582,6 +612,287 @@ def result_fields(state: dict[str, Any] | None = None) -> dict[str, Any]:
     return fields
 
 
+def _complete_draft_paths(state: Mapping[str, Any], state_file: str) -> tuple[Path, Path]:
+    """固定パスの内側にある通常ファイルだけを扱う。不在は読み取り時に診断する。"""
+    backup_dir = Path(state["backup_dir"])
+    expected_backup = Path(state_file).resolve(strict=True).parent / "review-backup"
+    if backup_dir != expected_backup or backup_dir.resolve(strict=True) != expected_backup:
+        raise workspace.WorkspaceError("backup directory does not match the pinned session path")
+    artifact = {
+        "pr_number": state["pr_number"],
+        "repository": workspace.session_repository(state),
+        "review_commit": state.get("review_commit"),
+        "agent_id": state.get("artifact_agent"),
+    }
+    draft, destination = workspace.review_artifact_paths(
+        backup_dir, state["head_branch"], state["model_name"], **artifact
+    )
+    findings, _destination = workspace.findings_artifact_paths(
+        backup_dir, state["head_branch"], state["model_name"], commit=state["commit"], **artifact
+    )
+    if str(draft) != state["draft"] or destination != state["destination"]:
+        raise workspace.WorkspaceError("draft or destination does not match the pinned review path")
+    for path in (draft, findings):
+        if not path.resolve(strict=False).is_relative_to(backup_dir):
+            raise workspace.WorkspaceError(f"draft path escapes the session backup directory: {path}")
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue  # 固定パスに無いだけならレビュアーが直せる。
+        if not stat.S_ISREG(mode):
+            raise workspace.WorkspaceError(f"draft must be a regular file, not a symlink or directory: {path}")
+    return draft, findings
+
+
+def _complete_draft_contents(
+    draft: Path,
+    findings: Path,
+    state: Mapping[str, Any],
+    context: Mapping[str, Any],
+    timing: Mapping[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    problems: list[dict[str, Any]] = []
+    markdown = None
+    try:
+        text = draft.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        problems.append({"check": "draft.read", "location": "markdown", "message": str(error)})
+    else:
+        execution = {
+            "reviewer": context["reviewer"],
+            "timing": timing,
+            "pr_head": state["pr_head"],
+            "reviewed_head": state["commit"],
+            "review_kind": "commit" if state.get("review_commit") else "pr_head",
+        }
+        # 保存する本文そのもので照合し、呼び直しでも timing を重ねない。
+        markdown = text.split(EXECUTION_SECTION, 1)[0].rstrip() + EXECUTION_SECTION
+        markdown += "```json\n" + json.dumps(execution, ensure_ascii=False, indent=2) + "\n```\n"
+
+    try:
+        value: object = json.loads(findings.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        problems.append({"check": "draft.read", "location": "candidates", "message": str(error)})
+        raise workspace.DraftRejected(problems) from error
+    if not isinstance(value, dict):
+        problems.append(
+            {"check": "draft.read", "location": "candidates", "message": "candidates must be a JSON object"}
+        )
+        raise workspace.DraftRejected(problems)
+
+    document = {**cast(dict[str, Any], value), "timing": timing}
+    for key, expected in context["immutable"].items():
+        actual = document.get(key)
+        if actual != expected:
+            problems.append(
+                {
+                    "check": "draft.immutable",
+                    "location": key,
+                    "message": "value does not match the prepared draft",
+                    "expected": expected,
+                    "actual": actual,
+                }
+            )
+    coverage = document.get("coverage")
+    if not isinstance(coverage, dict) or not cast(dict[str, Any], coverage).get("read"):
+        problems.append(
+            {
+                "check": "draft.coverage",
+                "location": "coverage.read",
+                "message": "review coverage is missing; an unreviewed scaffold is not zero findings",
+            }
+        )
+    problems.extend(workspace.findings_draft_problems(document, markdown, state, state["model_name"]))
+    if problems:
+        raise workspace.DraftRejected(problems)
+    assert markdown is not None  # 読めなければ上の problems に入っている。
+    return markdown, document
+
+
+def _rejection_errors(error: BaseException, operation: str, classification: str) -> list[dict[str, Any]]:
+    if isinstance(error, workspace.DraftRejected):
+        return list(cast(tuple[dict[str, Any], ...], cast(Any, error).problems))
+    return [
+        {
+            "check": getattr(error, "check", f"{classification}.error"),
+            "location": operation,
+            "message": str(error),
+        }
+    ]
+
+
+def _complete_history(state: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    context = (state or {}).get("run_context")
+    history = cast(Mapping[str, Any], context).get("complete_history") if isinstance(context, Mapping) else None
+    if not isinstance(history, list):
+        return []
+    return [cast(dict[str, Any], item) for item in cast(list[object], history) if isinstance(item, dict)]
+
+
+def _known_draft_paths(state: Mapping[str, Any] | None, state_file: str | None) -> tuple[Path | None, Path | None]:
+    if state is not None and state_file is not None:
+        try:
+            return _complete_draft_paths(state, state_file)
+        except FAILURES:
+            pass  # エラーの説明のためにも、検査に通らないパスは読まない。
+    return None, None
+
+
+def _is_regular(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError, ValueError:
+        return False
+
+
+def _draft_digest(path: Path | None) -> str | None:
+    if path is not None and _is_regular(path):
+        try:
+            return workspace.file_digest(path)
+        except OSError:
+            pass
+    return None
+
+
+def _append_complete_rejection(
+    error: BaseException, state: dict[str, Any], context: dict[str, Any], state_file: str
+) -> None:
+    classification = classify(error)
+    errors = _rejection_errors(error, "complete", classification)
+    checks = ",".join(sorted({item["check"] for item in errors}))
+    draft, findings = _known_draft_paths(state, state_file)
+    context["complete_history"] = [
+        *_complete_history(state),
+        {
+            "signature": f"complete:{classification}:{checks}",
+            "means": "complete",
+            "result": "rejected",
+            "at": utc_now(),
+            "classification": classification,
+            "draft_sha256": _draft_digest(draft),
+            "findings_sha256": _draft_digest(findings),
+            "errors": [{key: item[key] for key in ("check", "location", "message")} for item in errors],
+        },
+    ]
+    workspace.write_json(Path(state_file).resolve(strict=True), state)
+
+
+def _next_operations(
+    classification: str, operation: str, state_file: str | None, history: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    if operation == "complete" and state_file is not None and classification in {"draft", "invocation", "transient"}:
+        if classification == "transient":
+            retry = sum(item.get("classification") == "transient" for item in history) == 1
+            when = "間をおいて 1 回だけ"
+        else:
+            unchanged = (
+                classification == "draft"
+                and len(history) >= 2
+                and history[-2].get("classification") == history[-1].get("classification") == "draft"
+                and all(
+                    history[-2].get(key) == history[-1].get(key)
+                    for key in ("draft_sha256", "findings_sha256", "errors")
+                )
+            )
+            count = sum(item.get("classification") in {"draft", "invocation"} for item in history)
+            retry = count < 3 and not unchanged
+            when = "errors を読み、下書きを直した後" if classification == "draft" else "呼び方を直した後"
+        state_arg = shlex.quote(state_file)
+        steps: list[dict[str, str]] = []
+        if retry:
+            steps.append(
+                {"operation": f"complete --state {state_arg}", "when": when, "effect": "同じ対象を再検査する"}
+            )
+        steps.append(
+            {
+                "operation": f"fail --state {state_arg} --reason-code complete_rejected",
+                "when": "直せない、または呼び直しの上限に達したとき。--reason に理由を添える",
+                "effect": "成果を保存せずにこのセッションを終える",
+            }
+        )
+        return steps
+    if classification == "invocation" and operation != "complete":
+        return [
+            {
+                "operation": operation,
+                "when": "呼び方を直した後。prepare の呼び直しは 2 回まで"
+                if operation == "prepare"
+                else "呼び方を直した後",
+                "effect": "同じ操作をやり直す",
+            }
+        ]
+    return [
+        {
+            "operation": "この payload を最終応答として返す",
+            "when": "同じ対象では続けられないとき",
+            "effect": "呼び出し側に拒否の理由と残っているものを伝える",
+        }
+    ]
+
+
+def build_rejection(
+    error: BaseException,
+    *,
+    operation: str,
+    state: Mapping[str, Any] | None,
+    state_file: str | None,
+    recorded: bool,
+) -> dict[str, Any]:
+    """保全したパスと呼び直しの可否を、元の失敗の診断と合わせて返す。"""
+    classification = classify(error)
+    draft, findings = _known_draft_paths(state, state_file)
+    state = state or {}
+    target: dict[str, Any]
+    if classification == "draft" and draft is not None and findings is not None:
+        target = {
+            "kind": "review_candidates",
+            "path": str(findings),
+            "review_draft": str(draft),
+            "revision": state.get("commit"),
+            "schema": "review-findings/v2",
+            "reference": str(ROOT / ".agents/review-findings.md"),
+            "editable": ["coverage", "findings", "unverified_candidates"],
+        }
+    else:
+        target = {"kind": "review_session" if state_file else operation}
+        if state_file is not None:
+            target["path"] = state_file
+        if state.get("pr_repo") is not None and state.get("pr_number") is not None:
+            target["pr"] = {"repository": state["pr_repo"], "number": state["pr_number"]}
+        if state.get("commit") is not None:
+            target["revision"] = state["commit"]
+
+    try:
+        parent = Path(state["parent_root"] if "parent_root" in state else state["main_root"])
+        run_record = run_record_path(parent, state)
+    except FAILURES:
+        run_record = None
+    preserved: list[dict[str, Any]] = []
+    for kind, path in (
+        ("review_draft", draft),
+        ("review_candidates", findings),
+        ("state", Path(state_file) if state_file is not None else None),
+        ("run_record", run_record),
+    ):
+        if path is not None and _is_regular(path):
+            entry: dict[str, Any] = {"kind": kind, "path": str(path)}
+            if kind == "review_candidates":
+                entry["sha256"] = _draft_digest(path)
+            preserved.append(entry)
+    history = _complete_history(state)
+    history_keys = ("signature", "means", "result", "at")
+    return {
+        "scope": "recovery_required" if recorded else "operation",
+        "target": target,
+        "errors": _rejection_errors(error, operation, classification),
+        "preserved": preserved,
+        "next_operations": _next_operations(classification, operation, state_file, history),
+        "history": [
+            {key: item[key] for key in history_keys} for item in history if all(key in item for key in history_keys)
+        ],
+    }
+
+
 def complete(args: argparse.Namespace) -> dict[str, Any]:
     parent, state = workspace.load_state(args.state)
     context_value = state.get("run_context")
@@ -597,51 +908,28 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
     try:
         verify_saved_review_tools(args, context)
         request_path = context["request_path"]
-        if request_path is not None and (
-            workspace.file_digest(Path(request_path)) != context["request_sha256"]
-            or request_binding(request_path) != context["binding"]
-        ):
-            raise workspace.WorkspaceError("request binding changed during review")
+        if request_path is not None:
+            try:
+                request_changed = (
+                    workspace.file_digest(Path(request_path)) != context["request_sha256"]
+                    or request_binding(request_path) != context["binding"]
+                )
+            except OSError as error:
+                raise workspace.TargetChanged(
+                    f"cannot read the prepared request: {error}", check="target.request"
+                ) from error
+            if request_changed:
+                raise workspace.TargetChanged("request binding changed during review", check="target.request")
         if skill_digest(ROOT / SKILL_PATH) != context["skill"]["sha256"]:
-            raise ReviewToolChanged("loaded review skill changed during review")
-        draft = Path(state["draft"])
-        markdown = draft.read_text(encoding="utf-8")
-        findings, _destination = workspace.findings_artifact_paths(
-            Path(state["backup_dir"]),
-            state["head_branch"],
-            state["model_name"],
-            pr_number=state["pr_number"],
-            commit=state["commit"],
-            repository=state["pr_repo"],
-            review_commit=state.get("review_commit"),
-            agent_id=state.get("artifact_agent"),
-        )
-        document_value = read_json(findings)
-        if not isinstance(document_value, dict):
-            raise workspace.WorkspaceError("candidates must be a JSON object")
-        document = cast(dict[str, Any], document_value)
-        if any(document.get(key) != value for key, value in context["immutable"].items()):
-            raise workspace.WorkspaceError("candidates do not match the prepared target or reviewer")
-        coverage = document.get("coverage")
-        if not isinstance(coverage, dict) or not cast(dict[str, Any], coverage).get("read"):
-            raise workspace.WorkspaceError("review coverage is missing; an unreviewed scaffold is not zero findings")
+            raise ReviewToolChanged("loaded review skill changed during review", check="target.skill")
+        draft, findings = _complete_draft_paths(state, args.state)
         timing = {
             "started_at": context["started_at"],
             "finished_at": utc_now(),
             "seconds": round(time.monotonic() - context["started_monotonic"], 6),
             "waiting_seconds": None,
         }
-        document["timing"] = timing
-        execution = {
-            "reviewer": context["reviewer"],
-            "timing": timing,
-            "pr_head": state["pr_head"],
-            "reviewed_head": state["commit"],
-            "review_kind": "commit" if state.get("review_commit") else "pr_head",
-        }
-        # Repeating a refused completion must not accumulate misleading timing blocks.
-        markdown = markdown.split(EXECUTION_SECTION, 1)[0].rstrip() + EXECUTION_SECTION
-        markdown += "```json\n" + json.dumps(execution, ensure_ascii=False, indent=2) + "\n```\n"
+        markdown, document = _complete_draft_contents(draft, findings, state, context, timing)
         workspace.write_json(findings, document)
         draft.write_text(markdown, encoding="utf-8")
         stage = "save"
@@ -654,6 +942,11 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             "save_seconds": now - save_started if save_started is not None else None,
             "total_seconds": now - context["started_monotonic"],
         }
+        history_fields: dict[str, str] = {}
+        try:
+            _append_complete_rejection(error, state, context, args.state)
+        except FAILURES as history_error:
+            history_fields["complete_history_error"] = str(history_error)
         record_error = record_update(
             parent, record_path, record.mark_failed(stage, str(error), finished_at=utc_now(), seconds=seconds)
         )
@@ -665,6 +958,10 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             "retained_paths": retained_paths(state),
             **failure_fields(error),
             **record_fields(record_path, record_error or located),
+            **history_fields,
+            "rejection": build_rejection(
+                error, operation="complete", state=state, state_file=args.state, recorded=True
+            ),
         }
     save_seconds = time.monotonic() - save_started
     # 保存は済んでいる。記録の参照を作れなくても、レビューの結果と後片付けは変えない
@@ -698,6 +995,7 @@ def complete(args: argparse.Namespace) -> dict[str, Any]:
             reason=str(error),
             state_file=args.state,
             retained_paths=retained_paths(state),
+            rejection=build_rejection(error, operation="complete", state=state, state_file=args.state, recorded=True),
         )
     result["cleanup_seconds"] = time.monotonic() - cleanup_started
     result["total_seconds"] = time.monotonic() - context["started_monotonic"]
