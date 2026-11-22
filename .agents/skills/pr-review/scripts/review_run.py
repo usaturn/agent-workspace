@@ -757,7 +757,9 @@ def _complete_draft_contents(
     immutable = cast(Mapping[str, Any], context["immutable"])
     for key, expected in immutable.items():
         actual = document.get(key)
-        if actual != expected:
+        if json.dumps(actual, sort_keys=True, ensure_ascii=False) != json.dumps(
+            expected, sort_keys=True, ensure_ascii=False
+        ):
             problems.append(
                 {
                     "check": "draft.immutable",

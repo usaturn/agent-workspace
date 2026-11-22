@@ -130,10 +130,12 @@ def load_worktree_git() -> _WorktreeGit:
 
 @contextmanager
 def target_errors() -> Generator[ModuleType]:
-    """review_target を渡し、その TargetError を WorkspaceError にする。"""
+    """review_target を渡し、取得した head の変化を他の失敗と区別する。"""
     module = load_review_target()
     try:
         yield module
+    except module.HeadChanged as error:
+        raise TargetChanged(str(error), check="target.pr_head") from error
     except module.TargetError as error:
         raise WorkspaceError(str(error)) from error
 
