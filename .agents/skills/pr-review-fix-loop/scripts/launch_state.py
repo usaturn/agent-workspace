@@ -371,11 +371,15 @@ def _last_terminal(launch: Launch) -> Investigation | None:
     return terminal
 
 
-def _replace_investigation(launch: Launch, updated: Investigation) -> Launch:
-    investigations = [
-        updated if (item.kind, item.n) == (updated.kind, updated.n) else item for item in launch.investigations
-    ]
-    return rebuilt(launch, investigations=investigations)
+def _replace_investigation(launch: Launch, original: Investigation, updated: Investigation) -> Launch:
+    """一覧の中の original と同じ位置の調査を置き換える。合わせ直しで n が変わっても、(kind, n) の
+    一致では別の調査を指してしまうので、元の値との同一性で位置を決める。"""
+    investigations = list(launch.investigations)
+    for index, item in enumerate(investigations):
+        if item is original:
+            investigations[index] = updated
+            return rebuilt(launch, investigations=investigations)
+    raise LaunchStateError("investigation", "置き換える調査が起動の記録に無い")
 
 
 def decide(launch: Launch, *, now: str) -> tuple[Launch, dict[str, Any]]:
@@ -396,13 +400,15 @@ def decide(launch: Launch, *, now: str) -> tuple[Launch, dict[str, Any]]:
             if _trigger_holds(launch, active):
                 last = launch.reviews[-1]
                 new_trigger = _trigger_of(last)
+                n = active.n
                 request_dir = active.request_dir
                 if new_trigger != active.trigger and Path(active.request_dir).exists():
-                    _, request_dir = _next_request_dir(launch)
+                    # 残った準備物を上書きしないよう新しい n と request_dir を一緒に取り替える
+                    n, request_dir = _next_request_dir(launch)
                 updated = active.model_copy(
-                    update={"trigger": new_trigger, "head": last.head, "request_dir": request_dir}
+                    update={"trigger": new_trigger, "head": last.head, "n": n, "request_dir": request_dir}
                 )
-                launch = _replace_investigation(launch, updated)
+                launch = _replace_investigation(launch, active, updated)
                 action = "exhausted" if len(active.attempts) >= MAX_ATTEMPTS else "start"
                 return launch, action_dict(action, updated, request_dir)
             reason = (
@@ -410,7 +416,7 @@ def decide(launch: Launch, *, now: str) -> tuple[Launch, dict[str, Any]]:
                 f"発火の条件（{TRIGGER_STREAK} 回）を満たさなくなった"
             )
             cancelled = active.model_copy(update={"state": "cancelled", "cancel_reason": reason})
-            launch = _replace_investigation(launch, cancelled)
+            launch = _replace_investigation(launch, active, cancelled)
             active = active_of(launch)
         else:
             action = "exhausted" if len(active.attempts) >= MAX_ATTEMPTS else "start"

@@ -2297,9 +2297,11 @@ def _continuation_notes(review_dir: Path, pr: PrRef, *, issue_flow: bool = False
     ]
 
 
-def _previous_run(review_dir: Path, pr: PrRef, previous_dir: Path) -> RunRecord:
+def _previous_run(
+    review_dir: Path, pr: PrRef, previous_dir: Path, *, option: Literal["--continue-from", "--launch-from"]
+) -> RunRecord:
     """--continue-from・--launch-from が引き継げる前の run の検査。ended/abandoned・同じ PR・この PR の
-    保存先・ロックが無い・マージ済みでない・後続が無いことを確かめて返す。"""
+    保存先・ロックが無い・マージ済みでない・後続が無いことを確かめて返す。option は呼び出し側の入口。"""
     previous = load_run(previous_dir)
     if previous.state not in ("ended", "abandoned"):
         raise LoopError(2, "arguments", f"前の run {previous.run_id} は {previous.state} のまま", cause="input")
@@ -2335,9 +2337,11 @@ def _previous_run(review_dir: Path, pr: PrRef, previous_dir: Path) -> RunRecord:
                 ],
                 operations=[
                     _operation(
-                        "連鎖の末尾の run を --continue-from に渡す",
+                        f"連鎖の末尾の run を {option} に渡す",
                         "後続の run が自分の依頼の run と確かめた",
-                        "後続のサイクルと失敗の回数も引き継ぐ",
+                        "後続のサイクルと失敗の回数も引き継ぐ"
+                        if option == "--continue-from"
+                        else "後続のサイクルと起動の記録も引き継ぐ",
                     )
                 ],
             )
@@ -2347,7 +2351,7 @@ def _previous_run(review_dir: Path, pr: PrRef, previous_dir: Path) -> RunRecord:
 def _continued_chain(
     review_dir: Path, pr: PrRef, previous_dir: Path, max_cycles: int, failure_signature: str
 ) -> Chain:
-    previous = _previous_run(review_dir, pr, previous_dir)
+    previous = _previous_run(review_dir, pr, previous_dir, option="--continue-from")
     result = previous.result
     prior_chain = previous.chain
     original_max = prior_chain.max_cycles if prior_chain is not None else previous.options.max_cycles
@@ -2484,11 +2488,8 @@ def start(
         acquire_lock(review_dir, LockRecord(run_id=run_id, pr=pr, run_dir=str(run_dir), created_at=now()))
     except LoopError as error:
         # 前の run 自身がまだ持ち主なら継続の入力として不可。別の持ち主の拒否はそのまま返す。
-        if (
-            previous_dir is not None
-            and error.lock is not None
-            and Path(error.lock["run_dir"]).resolve() == previous_dir
-        ):
+        carried_dir = previous_dir if previous_dir is not None else launch_previous_dir
+        if carried_dir is not None and error.lock is not None and Path(error.lock["run_dir"]).resolve() == carried_dir:
             error.cause = "input"
         raise
     chain = None
@@ -2500,8 +2501,10 @@ def start(
             options.max_cycles = max_cycles - chain.cycles_carried
             count = chain.failures[failure_signature]
             same_failure = {"signature": failure_signature, "count": count, "mechanical_retry_exhausted": count > 1}
-        else:
-            notes = _continuation_notes(review_dir, pr, issue_flow=issue_number is not None and launch_from is None)
+        elif launch_previous_dir is None:
+            # 引き継ぐ前の run を指定した start（--continue-from・--launch-from）では作り直しの案内を作らない。
+            # 引き継いだ前の run 自身を「後続の無い未マージの run」として載せると、正しい引き継ぎを閉じる案内になる。
+            notes = _continuation_notes(review_dir, pr, issue_flow=issue_number is not None)
         inv_base = loop_dir(review_dir) / "investigations"
         if previous_dir is not None:
             previous = load_run(previous_dir)
@@ -2524,7 +2527,7 @@ def start(
                 )
                 notes.append(_launch_missing_note(previous.run_id, previous_dir))
         elif launch_previous_dir is not None:
-            previous = _previous_run(review_dir, pr, launch_previous_dir)
+            previous = _previous_run(review_dir, pr, launch_previous_dir, option="--launch-from")
             previous_cycles = len(load_cycles(launch_previous_dir))
             if previous.launch is not None:
                 previous_launch = launch_state.Launch.model_validate(previous.launch)
