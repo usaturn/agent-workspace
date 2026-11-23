@@ -170,7 +170,7 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 
 - 各結果の状況を記録する。fixes_pushedはpush後、no_fix_neededは最終化前の採否/検証状況、stoppedは判明内容と未実施を記す。PRがopenでない等helperが拒否する場合や、書き込みの成否が分からず追加投稿できない場合は、投稿済みとせずローカル記録と理由を報告する。
 - 本文は日本語の3見出し、Skip全件のID・理由・見直す条件を省略しない。「今回の方針で追加修正する項目はない」と書き、Skipまで解消済みにしない。次欄にはレビュー/マージ/Issue等の実状態を記す。
-- `MODEL_NAME` はruntimeの正確な識別子。Piではpi-model-nameでPI_PROVIDER/PI_MODELを両方確認。片方でも無ければpermission障害として確認を求め、猜測で投稿しない。
+- `MODEL_NAME` はruntimeの正確な識別子。Piではpi-model-nameでPI_PROVIDER/PI_MODELを両方確認。片方でも無ければpermission障害として確認を求め、猜測で投稿しない。agyは `.agents/review-records.md` 3章の「司令塔のモデル識別子（agy）」に従い、確かめられなければPiと同じく確認を求め、推測で投稿しない。
 
 ```bash
 TOPLEVEL="$(git rev-parse --show-toplevel)"

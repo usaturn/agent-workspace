@@ -12,6 +12,7 @@
 | Claude Code | Bash `run_in_background: true` の完了通知（終了コードを含む）。サブエージェントは `Agent` の完了通知 | 既知の PID を `kill -0` | 完了通知やツール結果が返す出力ファイル path を `Read`。`verify.sh` は印字されたログ path を使い、固定パスを仮定しない | 下の参考実装を `run_in_background: true` に渡す。進捗を都度イベントとして受け取るときだけ `Monitor` を使う |
 | Devin | バックグラウンド `exec`（`timeout: 0`、または既定の自動バックグラウンド化）で起動した対象を `get_output` で待つ。`get_output` は対象プロセスの終了で即復帰し、終了コードは出力末尾の `Exit code: <n>` で確認する。1 回の待機上限は約 280 秒のため、タイムアウトしたら呼び直す。非同期の完了通知が届くのは `run_subagent` のサブエージェント（`<subagent_completion_notification>`）だけであり、シェルプロセスの終了は push されない | 既知の PID を `kill -0`（`exec` 経由）。`verify.sh` の PID 同一性確認はスキル step 3 のまま適用する | `verify.sh` が印字したログ path を `read` で読む。mtime / サイズが必要なら `exec` で `stat` を使う | 下の参考実装をそのままバックグラウンド `exec`（`timeout: 0`）で動かし、その監視シェルを `get_output` で待つ。ループの脱出がそのまま `report exists OR worker is not alive` の解消になる |
 | pi | 完了通知もバックグラウンド実行も無い（`.pi/APPEND_SYSTEM.md`）。PR 修正ループの `loop.py review` は同期で戻るので、bash ツールの foreground で実行し、標準出力の JSON と終了コードを確認する。期限は runner が守る | 生存は runner の監督が保持する。既知の PID は `kill -0`（bash ツール） | `cycle-<n>.json` の `review.output_dir` の下のログを読む。mtime / サイズは bash ツールの `stat`。10 分間隔で 2 回 mtime が変わらなければ stall を報告する | `loop.py review` を foreground で実行する。ターンを占有できない事情があるときは、バックグラウンドに置かず、中断・保持の回収に `loop.py status` と `recover --operator-confirmed-stopped "<確かめた事実>"`（`pr-review-fix-loop` の「止まったとき」）を使う |
+| agy | TBD（公式文書が示すのは、利用者が `/tasks` でバックグラウンドのシェルの出力を見て止められることまで。エージェント側のツールは未確認） | 既知の PID をシェルのコマンドで `kill -0` | ログをシェルのコマンドで読み、mtime・サイズは `stat` | TBD（下の「agy の TBD の間の手順」を参照） |
 | Cursor | TBD | TBD | TBD | TBD |
 
 ```bash
@@ -20,6 +21,12 @@ until [ -f "$REPORT" ] || ! kill -0 "$pid" 2>/dev/null; do
   sleep 30
 done
 ```
+
+### agy の TBD の間の手順
+
+- `loop.py review`・agent-runner のように同期で戻るコマンドは、終了コードまで受け取れる待ち方（foreground の同期の呼び出し）で実行し、終了コードと標準出力を確かめる。
+- 終了を待たずに戻ったとき（終了コードを受け取れなかったとき）は、`loop.py status --run`・runner の `result.json`・ログは進捗と復旧の判断にだけ使い、完了の根拠にしない。runner は `result.json` を保存してから後処理を行い、loop も `status` が読む状態を後処理とコマンドの終了より先に保存する。
+- 終了コードを受け取れなかったコマンドは、中断または結果の未確認として扱う。既知の PID の `kill -0` は生存の確認にだけ使い、PID が消えたことで成功・完了としない。同じコマンドを起動し直さず、`loop.py` のコマンドは `pr-review-fix-loop` の「止まったとき」、agent-runner はこの文書の「agent-runner の同期実行と停止確認」に従う。停止を確かめられなければ資源を保全して報告する。
 
 ## PR レビュー委譲の起動可否
 
@@ -30,6 +37,7 @@ done
 | Claude Code | TBD | TBD |
 | Devin | サブエージェント（`run_subagent`）に停止手段が無い。`kill_shell` は `exec` シェルのみが対象 | 起動条件を満たせず常時省略 |
 | pi | `subagent` ツール（pi-superagents）は同期の起動だけで、呼び出しは子が終わるまで戻らない（`.pi/APPEND_SYSTEM.md`）。バックグラウンドの起動と停止の手段が無い | 起動条件を満たせず常時省略 |
+| agy | TBD | TBD |
 | Cursor | TBD | TBD |
 
 ## task_watch による途中の判断と停止
@@ -41,6 +49,7 @@ done
 | Claude Code | `run` を Bash の `run_in_background: true` で起動する。watcher の終了が終了コード付きの完了通知になる | `status` を Bash で実行する | `stop` を Bash で実行する |
 | Devin | `run` をバックグラウンド `exec`（`timeout: 0`）で起動し、`get_output` で待つ | `status` を `exec` で実行する | `stop` を `exec` で実行する |
 | pi | `run` を bash ツールの foreground で実行する。bash ツールの `timeout` は付けない（既定の timeout は無い。期限は watcher が守る）。controller は戻るまで待ち、watcher が宣言どおりに判定・停止する | 途中では確認できない。戻った後に標準出力の JSON か `final.json` を読む。`final.json` が無ければ `status` を実行し、watcher と対象の生存を確認する | 途中ではできない。起動前に宣言した条件（期限・無進捗・予約枠・失敗）が代わりに働くので、止める条件は起動前に決めておく |
+| agy | TBD（`run` を終了コードまで受け取れる待ち方で実行できるかが未確認） | TBD | TBD。起動前に宣言した条件（期限・無進捗・予約枠・失敗）は watcher が守る |
 | Cursor | TBD | TBD | TBD |
 
 - `run` の終了コードは 0 = `completed`、1 = 完了していない、2 = 入力の誤り、3 = `hold`（停止を確認できない、終了後も同じ group にプロセスが残っている、または `--stop none` の watcher に `stop` を送った）。3 のときは `final.json` の `residual_pids` と `paths` を報告し、依存する作業を始めない
@@ -89,4 +98,4 @@ role の期限は実行枠を得た時点から準備・明示 fallback を含�
 - スキル step 1 が禁じる foreground sleep ループとは、エージェント本体のターンを `sleep` で占有することを指す。上の `sleep 30` のように監視スクリプト内に閉じた `sleep` は該当しない。待機はバックグラウンドへ置き、ターンは通知で戻す
 - `BashOutput` と `TaskOutput` は使わない
 - Devin にはシェルプロセス終了を届ける非同期通知が無く、`Monitor` 相当のツールも無い。controller は `get_output` のブロッキング呼び出しを繰り返してターンを保持し、stall ポーリングはその合間にログを読んで行う
-- TBD のセルは埋めない。ツール名をリポジトリまたは公式文書で確認できたときだけ書く。Cursor / Codex / Grok は CLI が導入済みでも、監視ツール名が確認できるまで行を追加しない。pi の行は `loop.py review` の同期実行と bash ツールという、このリポジトリで確認済みの仕組みだけを書く
+- TBD のセルは埋めない。ツール名をリポジトリまたは公式文書で確認できたときだけ書く。Cursor / Codex / Grok は CLI が導入済みでも、監視ツール名が確認できるまで行を追加しない。agy は Issue #1320 で、確認できた事実と TBD で行を足した例外である（司令塔として使われ、TBD の間の手順を示す必要があるため）。pi の行は `loop.py review` の同期実行と bash ツールという、このリポジトリで確認済みの仕組みだけを書く

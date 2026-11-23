@@ -40,7 +40,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 引数の書式の誤りでも、標準出力に `stage: arguments` と `rejection.cause: input` を含む JSON が出る。終了コード 2 と標準エラー出力の usage は変わらない。この場合は「守ること」の括弧書きよりも、ここで述べた出力に従う。
 
-- `--controller-model` は、review-fix-planning が状況コメントに使う `MODEL_NAME` と同じ値にする。`--controller-runtime` は `claude-code`・`devin`・`pi`・`codex`・`cursor` のどれか。
+- `--controller-model` は、review-fix-planning が状況コメントに使う `MODEL_NAME` と同じ値にする。`--controller-runtime` は司令塔のランタイムの小文字の名前（規則は [.agents/review-records.md](../../review-records.md) 3 章。`unknown` は使えない。例: `claude-code`・`devin`・`pi`・`codex`・`cursor`・`agy`）。
 - `--max-cycles N`: サイクルの上限（1〜10、既定 3）。
 - `--hold-action skip|fix`: 利用者が指定したときだけ渡す。新規起動で未指定なら helper が `skip` を適用する。明示した `skip`・`fix` はそのまま適用する。
 - `--assign ROLE=AGENT[,AGENT]`（複数可）: `inspect`（レビュアー、複数可）と、`implement`・`self-review`・`fix-check`（各 1 つ。review-fix-planning の `run_roles.py` に渡す）。agent は agent-runner の設定に定義された名前。
@@ -238,5 +238,8 @@ loop の記録の形式・置き場所・終了コードは [references/records.
 
 - **起動**: Claude Code は `/pr-review-fix-loop <PR> ...`、Pi は `/skill:pr-review-fix-loop <PR> ...`。そのほかのランタイムは、このスキル（`.agents/skills/pr-review-fix-loop`）を明示して呼ぶ。
 - **`disable-model-invocation: true`**: Claude Code がモデルの判断でこのスキルを起動しないようにする設定。ほかのランタイムでも、本文の「明示的に起動したときだけ使う」を守る。issue-to-pr が `--merge` で呼ぶときは、Skill ツールで起動できないので、親の main worktree のこのファイルを読んで従う。
-- **`--controller-model`**: Pi は pi-model-name で `PI_PROVIDER` と `PI_MODEL` を確かめる。ほかのランタイムも、現在提示されている正確なモデル ID を使い、設定や過去の記録から推測しない。
+- **`--controller-model`**: Pi は pi-model-name で `PI_PROVIDER` と `PI_MODEL` を確かめる。ほかのランタイムも、現在提示されている正確なモデル ID を使い、設定や過去の記録から推測しない。agy は [.agents/review-records.md](../../review-records.md) 3 章の「司令塔のモデル識別子（agy）」に従う。
+- **agy の司令塔の自己レビュー**: agy の司令塔は自己レビューを自分で行えない（pr-review の `prepare` は runtime `agy` に同じ runner の試行の `--request` を必須にし、その試行の `init` からモデルと会話 ID を観測する。対話の司令塔には試行が無い。[execution.md](../review-fix-planning/references/execution.md) の 2 節）。この項目を issue-to-pr・issue-followup-after-merge から参照する定義元とする。
+  - `start` の前に、利用者のオプションのうち `check-options` が受け付けるもの（`--max-cycles`・`--hold-action`・`--assign`・`--template`）だけを、値と順を変えずに `loop.py check-options` に渡す（`--fresh-review` は `start` 専用なので `start` にだけ渡す）。
+  - 出力の `assignments.fix.self-review` の `agents`・`fallback` に `self` が含まれれば `start` せず、`--assign self-review=<外部担当>` を付けて起動し直すよう案内する。司令塔は担当を自分で変えず、pr-review の照合を緩めない。
 - **監視の手段**: 上の「監視」と `.agents/monitoring-runtimes.md`。
