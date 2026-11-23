@@ -91,6 +91,7 @@ def _load(name: str, path: Path) -> ModuleType:
 
 
 diagnostics = _load("pr_review_fix_loop_diagnostics", HELPER.with_name("diagnostics.py"))
+launch_state = _load("pr_review_fix_loop_launch_state", HELPER.with_name("launch_state.py"))
 
 
 target = _load("pr_review_fix_loop_review_target", ROOT / ".agents/scripts/review_target.py")
@@ -373,10 +374,21 @@ class RunRecord(StrictModel):
     # --base-merge で渡された merge commit。この run のすべてのサイクルの依頼文に入れる
     base_merge: BaseMerge | None = None
     chain: Chain | None = Field(default=None, exclude_if=lambda value: value is None)
+    # 起動ごとの有効なレビューの通算と必須の Fix の連続・調査の状態。この項目より前に作った run には無い。
+    # launch_state は実行時に読み込む module なので型注記には使わず、dict で保存して読み書きで Launch を通す
+    launch: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     # 修復の実行結果と、転送した環境変数の名前（値は持たない）。この項目より前に作った run には無い
     repairs: list[RepairRecord] = Field(default_factory=list[RepairRecord])
     env_overrides: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
     repaired_agents: list[str] = Field(default_factory=list[str])
+
+    @field_validator("launch")
+    @classmethod
+    def _launch_consistent(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        # 起動の記録は Launch model として検証する（valid_reviews・required_streak の食い違いは record_unreadable）
+        if value is not None:
+            launch_state.Launch.model_validate(value)
+        return value
 
 
 RejectedStage = Literal["runner", "payload", "binding", "head", "artifacts"]
@@ -732,6 +744,11 @@ def _cycle_finalize_path(run_dir: Path, number: int) -> Path:
 
 def load_run(run_dir: Path) -> RunRecord:
     return read_model(run_dir / "run.json", RunRecord, cause="record_unreadable")
+
+
+def _launch_model(run: RunRecord) -> Any:
+    """dict で保存した run.launch を Launch model にして返す。無ければ None。"""
+    return None if run.launch is None else launch_state.Launch.model_validate(run.launch)
 
 
 def save_run(run_dir: Path, run: RunRecord) -> None:
@@ -2252,15 +2269,25 @@ def _run_history(review_dir: Path, *, ignore_unreadable: bool) -> list[tuple[Pat
     return history
 
 
-def _continuation_notes(review_dir: Path, pr: PrRef) -> list[dict[str, str]]:
+def _continuation_notes(review_dir: Path, pr: PrRef, *, issue_flow: bool = False) -> list[dict[str, str]]:
     history = _run_history(review_dir, ignore_unreadable=True)
     predecessors = {run.chain.previous_run_id for _, run in history if run.chain is not None}
+    predecessors |= {
+        run.launch["previous_run_id"]
+        for _, run in history
+        if run.launch is not None and run.launch["previous_run_id"] is not None
+    }
+    message = (
+        "同じ起動の中の作り直しなら --launch-from で始め直す"
+        if issue_flow
+        else "同じ起動の中の作り直しなら --continue-from で始め直す"
+    )
     return [
         {
             "run_id": run.run_id,
             "run_dir": str(run_dir),
             "state": run.state,
-            "message": "同じ起動の中の作り直しなら --continue-from で始め直す",
+            "message": message,
         }
         for run_dir, run in history
         if _same_pr(run.pr, pr)
@@ -2270,9 +2297,9 @@ def _continuation_notes(review_dir: Path, pr: PrRef) -> list[dict[str, str]]:
     ]
 
 
-def _continued_chain(
-    review_dir: Path, pr: PrRef, previous_dir: Path, max_cycles: int, failure_signature: str
-) -> Chain:
+def _previous_run(review_dir: Path, pr: PrRef, previous_dir: Path) -> RunRecord:
+    """--continue-from・--launch-from が引き継げる前の run の検査。ended/abandoned・同じ PR・この PR の
+    保存先・ロックが無い・マージ済みでない・後続が無いことを確かめて返す。"""
     previous = load_run(previous_dir)
     if previous.state not in ("ended", "abandoned"):
         raise LoopError(2, "arguments", f"前の run {previous.run_id} は {previous.state} のまま", cause="input")
@@ -2287,12 +2314,11 @@ def _continued_chain(
     result = previous.result
     if result is not None and result.merged:
         raise LoopError(2, "arguments", f"前の run {previous.run_id} で PR はマージ済み", cause="input")
-    prior_chain = previous.chain
-    original_max = prior_chain.max_cycles if prior_chain is not None else previous.options.max_cycles
-    if max_cycles != original_max:
-        raise LoopError(2, "arguments", f"--max-cycles は元の上限 {original_max} と同じ値にする", cause="input")
     for run_dir, run in _run_history(review_dir, ignore_unreadable=False):
-        if run.chain is not None and run.chain.previous_run_id == previous.run_id:
+        successor = (run.chain is not None and run.chain.previous_run_id == previous.run_id) or (
+            run.launch is not None and run.launch["previous_run_id"] == previous.run_id
+        )
+        if successor:
             reason = f"前の run {previous.run_id} には後続の run {run.run_id} がある"
             raise LoopError(
                 2,
@@ -2315,12 +2341,24 @@ def _continued_chain(
                     )
                 ],
             )
+    return previous
+
+
+def _continued_chain(
+    review_dir: Path, pr: PrRef, previous_dir: Path, max_cycles: int, failure_signature: str
+) -> Chain:
+    previous = _previous_run(review_dir, pr, previous_dir)
+    result = previous.result
+    prior_chain = previous.chain
+    original_max = prior_chain.max_cycles if prior_chain is not None else previous.options.max_cycles
+    if max_cycles != original_max:
+        raise LoopError(2, "arguments", f"--max-cycles は元の上限 {original_max} と同じ値にする", cause="input")
     runs = [
         *(prior_chain.runs if prior_chain is not None else []),
         ChainRun(
             run_id=previous.run_id,
             run_dir=str(previous_dir),
-            state=previous.state,
+            state=cast(Literal["ended", "abandoned"], previous.state),
             outcome=result.outcome if result is not None else None,
             ended_by=result.ended_by if result is not None else None,
             stop_reason=result.stop_reason if result is not None else None,
@@ -2349,6 +2387,14 @@ def _continued_chain(
     )
 
 
+def _launch_missing_note(previous_run_id: str, previous_dir: Path) -> dict[str, str]:
+    return {
+        "message": "前の run に起動の記録が無いので、この run から数え始める",
+        "run_id": previous_run_id,
+        "run_dir": str(previous_dir),
+    }
+
+
 def start(
     argument: str,
     *,
@@ -2362,6 +2408,7 @@ def start(
     issue_number: int | None = None,
     base_merge: str | None = None,
     continue_from: Path | None = None,
+    launch_from: Path | None = None,
     failure_signature: str | None = None,
     github: GitHub | None = None,
     parent_root: Path | None = None,
@@ -2381,6 +2428,11 @@ def start(
             raise LoopError(2, "arguments", "--issue-number と --continue-from は併用できない", cause="input")
         if issue_number < 1:
             raise LoopError(2, "arguments", "--issue-number は正整数にする")
+    if launch_from is not None:
+        if issue_number is None:
+            raise LoopError(2, "arguments", "--launch-from は --issue-number と一緒に指定する", cause="input")
+        if continue_from is not None:
+            raise LoopError(2, "arguments", "--launch-from と --continue-from は併用できない", cause="input")
     if base_merge is not None and SHA_PATTERN.fullmatch(base_merge) is None:
         raise LoopError(2, "arguments", "--base-merge は完全な SHA（40 桁か 64 桁の小文字の 16 進）にする")
     options, assignments = check_options(
@@ -2427,6 +2479,7 @@ def start(
     run_dir = loop_dir(review_dir) / run_id
     pr = PrRef(repository=pull.repository, number=pull.number, url=pull.url)
     previous_dir = continue_from.resolve() if continue_from is not None else None
+    launch_previous_dir = launch_from.resolve() if launch_from is not None else None
     try:
         acquire_lock(review_dir, LockRecord(run_id=run_id, pr=pr, run_dir=str(run_dir), created_at=now()))
     except LoopError as error:
@@ -2448,7 +2501,51 @@ def start(
             count = chain.failures[failure_signature]
             same_failure = {"signature": failure_signature, "count": count, "mechanical_retry_exhausted": count > 1}
         else:
-            notes = _continuation_notes(review_dir, pr)
+            notes = _continuation_notes(review_dir, pr, issue_flow=issue_number is not None and launch_from is None)
+        inv_base = loop_dir(review_dir) / "investigations"
+        if previous_dir is not None:
+            previous = load_run(previous_dir)
+            assert chain is not None
+            if previous.launch is not None:
+                launch = launch_state.inherited(
+                    launch_state.Launch.model_validate(previous.launch),
+                    origin="continue_from",
+                    previous_run_id=previous.run_id,
+                    run_id=run_id,
+                    cycles_carried=chain.cycles_carried,
+                )
+            else:
+                launch = launch_state.restarted(
+                    origin="continue_from",
+                    previous_run_id=previous.run_id,
+                    run_id=run_id,
+                    inv_dir=inv_base / run_id,
+                    cycles_carried=chain.cycles_carried,
+                )
+                notes.append(_launch_missing_note(previous.run_id, previous_dir))
+        elif launch_previous_dir is not None:
+            previous = _previous_run(review_dir, pr, launch_previous_dir)
+            previous_cycles = len(load_cycles(launch_previous_dir))
+            if previous.launch is not None:
+                previous_launch = launch_state.Launch.model_validate(previous.launch)
+                launch = launch_state.inherited(
+                    previous_launch,
+                    origin="launch_from",
+                    previous_run_id=previous.run_id,
+                    run_id=run_id,
+                    cycles_carried=previous_launch.cycles_carried + previous_cycles,
+                )
+            else:
+                launch = launch_state.restarted(
+                    origin="launch_from",
+                    previous_run_id=previous.run_id,
+                    run_id=run_id,
+                    inv_dir=inv_base / run_id,
+                    cycles_carried=previous_cycles,
+                )
+                notes.append(_launch_missing_note(previous.run_id, launch_previous_dir))
+        else:
+            launch = launch_state.new_launch(run_id, inv_base / run_id)
         run_dir.mkdir()
         run = RunRecord(
             run_id=run_id,
@@ -2464,6 +2561,7 @@ def start(
             state="running",
             base_merge=merge,
             chain=chain,
+            launch=launch.model_dump(mode="json"),
         )
         save_run(run_dir, run)
         # run を始めた後だけ変える（失敗する start や、別の run が使っている PR では変えない）
@@ -2489,6 +2587,7 @@ def start(
         "herdr_pane": pane.model_dump(mode="json"),
         "warnings": warnings,
         "chain": chain.model_dump(mode="json") if chain is not None else None,
+        "launch": launch_state.summary(launch, cycles_in_run=0),
         "same_failure": same_failure,
         "notes": notes,
         "next": command("cycle-begin", "--run", str(run_dir)),
@@ -3443,6 +3542,307 @@ def _check_cycle_push(
     )
 
 
+def _resolve_verified_input(review_dir: Path, resolved_root: Path, relative: str) -> Path | None:
+    """review_dir からの相対パスを解決する。外を指す・symlink・通常ファイルでないときは None。"""
+    if Path(relative).is_absolute():
+        return None
+    candidate = review_dir / relative
+    if candidate.is_symlink():
+        return None
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(resolved_root):
+        return None
+    if not resolved.is_file():
+        return None
+    return resolved
+
+
+def _verified_inputs(run: RunRecord, cycle: CycleRecord) -> tuple[str, list[str]]:
+    """確認済みの一覧から回の識別（review_key）と入力のレビューファイル名（input_stems）を求める。
+
+    読めない・別の HEAD のもの・入力が review_dir の外のときは終了コード 2 で拒否する。
+    """
+    review_dir = Path(run.review_dir)
+    verified_path = review_dir / "verified" / f"{cycle.head[:12]}.json"
+    location = str(verified_path)
+
+    def fail(message: str, where: str = location) -> LoopError:
+        return LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": "verified_inputs", "location": where, "message": message}],
+        )
+
+    try:
+        raw = read_json(verified_path)
+    except LoopError as error:
+        raise fail(f"確認済みの一覧を読めない: {verified_path}") from error
+    if not isinstance(raw, dict):
+        raise fail("確認済みの一覧は object にする")
+    document = cast(dict[str, Any], raw)
+    if document.get("kind") != "verified" or document.get("mode") != "cycle":
+        raise fail("確認済みの一覧は kind: verified・mode: cycle のものを使う")
+    if document.get("reviewed_head") != cycle.head:
+        raise fail(f"確認済みの一覧の reviewed_head がサイクルの HEAD {cycle.head[:12]} と違う")
+    raw_inputs = document.get("inputs")
+    if not isinstance(raw_inputs, list) or not raw_inputs:
+        raise fail("確認済みの一覧の inputs は空でない list にする")
+    inputs = cast(list[Any], raw_inputs)
+    resolved_root = review_dir.resolve()
+    entries: list[tuple[str, str, str | None, str | None]] = []
+    stems: list[str] = []
+    for index, raw_item in enumerate(inputs):
+        where = f"{location}#inputs[{index}]"
+        if not isinstance(raw_item, dict):
+            raise fail("inputs の要素は object にする", where)
+        item = cast(dict[str, Any], raw_item)
+        review_file = item.get("review_file")
+        if not isinstance(review_file, str) or not review_file:
+            raise fail("inputs[].review_file は空でない文字列にする", f"{where}.review_file")
+        review_path = _resolve_verified_input(review_dir, resolved_root, review_file)
+        if review_path is None:
+            raise fail(
+                f"inputs[].review_file が review_dir の内の通常ファイルでない: {review_file}", f"{where}.review_file"
+            )
+        findings_file = item.get("findings_file")
+        findings_rel: str | None = None
+        findings_sha: str | None = None
+        if findings_file is not None:
+            if not isinstance(findings_file, str) or not findings_file:
+                raise fail("inputs[].findings_file は null か空でない文字列にする", f"{where}.findings_file")
+            findings_path = _resolve_verified_input(review_dir, resolved_root, findings_file)
+            if findings_path is None:
+                raise fail(
+                    f"inputs[].findings_file が review_dir の内の通常ファイルでない: {findings_file}",
+                    f"{where}.findings_file",
+                )
+            findings_rel = findings_file
+            findings_sha = sha256_file(findings_path)
+        entries.append((review_file, sha256_file(review_path), findings_rel, findings_sha))
+        name = Path(review_file).name
+        stems.append(name[:-3] if name.endswith(".md") else name)
+    return launch_state.review_key_of(entries), stems
+
+
+def tally(run_dir: Path, *, decisions_file: Path) -> dict[str, Any]:
+    """採否を決めた後、修正の方針の確定・実装の前に呼ぶ。有効なレビューを登録し、初回調査の判定を返す。"""
+    run = load_run(run_dir)
+    if run.state in ("ended", "abandoned"):
+        raise LoopError(3, "state", f"run {run.run_id} は {run.state} で終わっている", cause="ended")
+    require_owner(run)
+    existing = load_cycles(run_dir)
+    if not existing or existing[-1].state != "planning":
+        state = existing[-1].state if existing else "未開始"
+        raise _order_error(run_dir, "tally", f"計画の段階のサイクルが無い（最後のサイクル: {state}）")
+    cycle = existing[-1]
+    if run.launch is None:
+        raise LoopError(
+            3,
+            "state",
+            f"run {run.run_id} に起動の記録が無い",
+            cause="launch_missing",
+            operations=[
+                _operation(
+                    "調査の判定を使わずに review-fix-planning の 4. へ進む",
+                    "この run に起動の記録が無い（この変更より前の run）",
+                    "数え始めは、この変更の後に始めた起動から",
+                )
+            ],
+        )
+    raw = read_json(decisions_file)
+    document = cast(dict[str, Any], raw) if isinstance(raw, dict) else None
+    if document is None or not isinstance(document.get("decisions"), list):
+        reason = f"{decisions_file} は decisions が list の object にする"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            cause="input",
+            errors=[{"check": "decisions", "location": f"{decisions_file}#decisions", "message": reason}],
+        )
+    decisions = cast(list[Any], document["decisions"])
+    errors: list[dict[str, Any]] = []
+    for index, raw_item in enumerate(decisions):
+        where = f"{decisions_file}#decisions[{index}]"
+        if not isinstance(raw_item, dict):
+            errors.append({"check": "decisions", "location": where, "message": "判断は object にする"})
+            continue
+        item = cast(dict[str, Any], raw_item)
+        id_value = item.get("id")
+        if not isinstance(id_value, str) or not id_value.strip():
+            errors.append({"check": "decisions", "location": f"{where}.id", "message": "id は空でない文字列にする"})
+        if item.get("state") not in ("fix", "hold", "skip", "resolved", "unverified"):
+            errors.append(
+                {
+                    "check": "decisions",
+                    "location": f"{where}.state",
+                    "message": "state は fix・hold・skip・resolved・unverified のどれか",
+                }
+            )
+        if item.get("change") not in ("new", "inherited", "changed"):
+            errors.append(
+                {
+                    "check": "decisions",
+                    "location": f"{where}.change",
+                    "message": "change は new・inherited・changed のどれか",
+                }
+            )
+        if not isinstance(item.get("reason"), str):
+            errors.append({"check": "decisions", "location": f"{where}.reason", "message": "reason は文字列にする"})
+        sources = item.get("sources")
+        if not isinstance(sources, list) or not all(isinstance(ref, str) for ref in cast(list[Any], sources)):
+            errors.append(
+                {"check": "decisions", "location": f"{where}.sources", "message": "sources は文字列の list にする"}
+            )
+    if errors:
+        raise LoopError(2, "arguments", f"{decisions_file} の判断の形が正しくない", cause="input", errors=errors)
+    if "reviewed_head" in document and document["reviewed_head"] != cycle.head:
+        reason = f"{decisions_file} の reviewed_head がサイクルの HEAD と違う"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            cause="input",
+            errors=[{"check": "decisions", "location": f"{decisions_file}#reviewed_head", "message": reason}],
+        )
+    if "pr" in document and document["pr"] != run.pr.key():
+        reason = f"{decisions_file} の pr がこの run の PR と違う"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            cause="input",
+            errors=[{"check": "decisions", "location": f"{decisions_file}#pr", "message": reason}],
+        )
+    review_key, input_stems = _verified_inputs(run, cycle)
+    entry = launch_state.LaunchReview(
+        run_id=run.run_id,
+        cycle=cycle.cycle,
+        head=cycle.head,
+        review_key=review_key,
+        input_stems=input_stems,
+        required=launch_state.required_fix_ids(decisions, input_stems),
+        decisions_sha256=launch_state.decisions_digest(decisions),
+        source="tally",
+        recorded_at=now(),
+    )
+    launch = launch_state.register(_launch_model(run), entry)
+    launch, investigation = launch_state.decide(launch, now=now())
+    run.launch = launch.model_dump(mode="json")
+    save_run(run_dir, run)
+    return {
+        "status": "ok",
+        "run_dir": str(run_dir),
+        "cycle": cycle.cycle,
+        "head": cycle.head,
+        "launch": launch_state.summary(launch, cycles_in_run=len(existing)),
+        "investigation": investigation,
+        "next": None,
+    }
+
+
+def _cycle_end_launch(
+    run_dir: Path, run: RunRecord, cycle: CycleRecord, record: Mapping[str, Any], outcome: str
+) -> Any:
+    """cycle-end での起動の照合。記録の decisions から必須の Fix を数えて補い・訂正する。
+
+    未処理の調査があれば拒否し、数えられないまま修正を完了させようとした場合も拒否する。
+    照合の材料が無いときは登録せずにそのまま返す。
+    """
+    launch = _launch_model(run)
+    assert launch is not None
+    target = _cycle_target(run_dir, run, cycle)
+    active = launch_state.active_of(launch)
+    if active is not None:
+        raise LoopError(
+            3,
+            "state",
+            f"修正の前に処理すべき調査（{active.name}）が {active.state} のまま残っている",
+            cause="investigation_unresolved",
+            target=target,
+            operations=[
+                _operation(
+                    "手順どおり調査を処理して investigation --mark で記録し、同じ cycle-end",
+                    "調査の担当が起動していて、停止と結果を確かめられる",
+                    "調査の状態を進めてからサイクルを終える",
+                ),
+                _operation(
+                    "起動できない理由があれば launch_failed の result.json を書いて --mark ended",
+                    "調査の担当を起動できないと確かめた",
+                    "調査を終端にしてからサイクルを終える",
+                ),
+            ],
+        )
+    existing = launch_state.review_of(launch, run.run_id, cycle.cycle)
+    if existing is not None:
+        review_key = existing.review_key
+        input_stems = existing.input_stems
+    else:
+        try:
+            review_key, input_stems = _verified_inputs(run, cycle)
+        except LoopError:
+            if outcome == "fixes_pushed" and any(
+                review.source == "tally" for review in cast(list[Any], launch.reviews)
+            ):
+                raise LoopError(
+                    4,
+                    "launch_skipped",
+                    f"確認済みの一覧を読めず、必須の Fix を数えられないまま"
+                    f"修正を完了させようとした（サイクル {cycle.cycle}）",
+                    cause="launch",
+                    target=target,
+                    operations=[
+                        _operation(
+                            "review-verify で確認済みの一覧を作り直してから同じ cycle-end",
+                            "確認済みの一覧が無い・読めないと確かめた",
+                            "必須の Fix を数えられるようにする",
+                        ),
+                        _operation(
+                            command("finish", "--run", str(run_dir), "--abort=external: 確認済みの一覧を作り直せない"),
+                            "確認済みの一覧を作り直せない",
+                            "この run を閉じる",
+                        ),
+                    ],
+                ) from None
+            return launch
+    decisions = cast(list[dict[str, Any]], record["decisions"])
+    entry = launch_state.LaunchReview(
+        run_id=run.run_id,
+        cycle=cycle.cycle,
+        head=cycle.head,
+        review_key=review_key,
+        input_stems=input_stems,
+        required=launch_state.required_fix_ids(decisions, input_stems),
+        decisions_sha256=launch_state.decisions_digest(decisions),
+        source="cycle_end",
+        recorded_at=now(),
+    )
+    updated, skipped = launch_state.cycle_end_update(launch, entry, outcome=outcome)
+    if skipped:
+        raise LoopError(
+            4,
+            "launch_skipped",
+            f"修正の前の初回調査の判定を通らずに push した（サイクル {cycle.cycle}）",
+            cause="launch",
+            target=target,
+            operations=[
+                _operation(
+                    command(
+                        "finish",
+                        "--run",
+                        str(run_dir),
+                        f"--abort=external: 修正の前の初回調査の判定を通らずに push した（サイクル {cycle.cycle}）",
+                    ),
+                    "初回調査の条件が成立したのに調査を起動せずに push したと確かめた",
+                    "この run を閉じる",
+                )
+            ],
+        )
+    return updated
+
+
 def cycle_end(
     run_dir: Path,
     *,
@@ -3547,6 +3947,8 @@ def cycle_end(
             if result.get("blocked_by") == "base_conflict":
                 follow_up = "base_conflict"
 
+    if run.launch is not None and outcome in ("fixes_pushed", "no_fix_needed"):
+        run.launch = _cycle_end_launch(run_dir, run, cycle, record, outcome).model_dump(mode="json")
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
     verified_file, verified_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.json")
     cycle.planning = PlanningPart(
@@ -3603,6 +4005,9 @@ def cycle_end(
         "merged": merged,
         "stop_reason": cycle.planning.stop_reason,
         "foreign_head": foreign_head,
+        "launch": launch_state.summary(_launch_model(run), cycles_in_run=len(existing))
+        if run.launch is not None
+        else None,
         "next": next_command,
         **({"follow_up": follow_up} if follow_up is not None else {}),
     }
@@ -6478,6 +6883,9 @@ def status(
         "result": run.result.model_dump(mode="json") if run.result else None,
         "cycles": [_cycle_summary(cycle) for cycle in existing],
         "chain": run.chain.model_dump(mode="json") if run.chain is not None else None,
+        "launch": launch_state.summary(_launch_model(run), cycles_in_run=len(existing))
+        if run.launch is not None
+        else None,
         "cycles_remaining": run.options.max_cycles - len(existing),
         "next": _next_step(run, existing, run_dir) if owns_lock else None,
         "lingering_lock": lingering_lock,
@@ -6589,6 +6997,12 @@ def parser() -> argparse.ArgumentParser:
         help="base を取り込んだ merge commit の完全な SHA（司令塔が渡す内部の文脈。check-options の対象外）",
     )
     begin.add_argument("--continue-from", type=Path, metavar="DIR", help="同じ依頼で閉じた前の run のディレクトリ")
+    begin.add_argument(
+        "--launch-from",
+        type=Path,
+        metavar="DIR",
+        help="issue-to-pr の作り直しで起動を引き継ぐ前の run のディレクトリ（--issue-number と一緒に使う）",
+    )
     begin.add_argument("--failure-signature", metavar="SIG", help="前の run を閉じた原因（分類:対象:要点）")
     _add_option_arguments(begin)
     begin.add_argument("--fresh-review", action="store_true", help="現在の HEAD の成果があってもレビュアーを起動する")
@@ -6607,6 +7021,9 @@ def parser() -> argparse.ArgumentParser:
     end.add_argument("--role-run", type=Path, action="append", default=[])
     end.add_argument("--record-file", type=Path)
     end.add_argument("--pushed-sha", metavar="SHA", help="fixes_pushed のとき、自分が push して読み戻した完全な SHA")
+    count = commands.add_parser("tally", help="採否の後に有効なレビューを数え、初回調査の判定を返す")
+    count.add_argument("--run", type=Path, required=True)
+    count.add_argument("--decisions", type=Path, required=True, help="採否の判断を入れた JSON（decisions が list）")
     done = commands.add_parser("finish")
     done.add_argument("--run", type=Path, required=True)
     done.add_argument("--abort", help="permission|environment|external: <具体的な障害>")
@@ -6640,6 +7057,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             issue_number=args.issue_number,
             base_merge=args.base_merge,
             continue_from=args.continue_from,
+            launch_from=args.launch_from,
             failure_signature=args.failure_signature,
         )
     if name == "check-options":
@@ -6658,6 +7076,8 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
         }
     if name == "cycle-begin":
         return cycle_begin(args.run.resolve())
+    if name == "tally":
+        return tally(args.run.resolve(), decisions_file=args.decisions.resolve())
     if name == "cycle-end":
         pushed_sha = cast(str | None, args.pushed_sha)
         if pushed_sha is not None and (len(pushed_sha) != 40 or SHA_PATTERN.fullmatch(pushed_sha) is None):
