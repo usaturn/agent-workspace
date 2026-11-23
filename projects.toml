@@ -52,3 +52,18 @@ repo = "usaturn/nova"
 verify = "./scripts/ci/verify.sh"
 ci_required = false
 setup = [["uv", "sync", "--locked", "--all-groups"]]
+
+[projects.resoloop]
+repo = "usaturn/resoloop"
+upstream = "orange3134/resoloop"
+verify = """
+dotnet restore ResoLoop.slnx \
+&& dotnet build ResoLoop.slnx --configuration Release --no-restore \
+&& dotnet test tests/RLoop.Tests/RLoop.Tests.csproj --configuration Release --no-build --no-restore --filter 'Category!=Blender&\
+FullyQualifiedName!~RLoop.Tests.ApplyWorkflowTests.CheckpointReaderRecoversAfterTemporarySharingViolation&\
+FullyQualifiedName!~RLoop.Tests.ApplyWorkflowTests.CheckpointReaderReportsPersistentSharingViolation&\
+FullyQualifiedName!~RLoop.Tests.ApplyWorkflowTests.CheckpointReaderRecoversWhenSharingViolationBecomesMissingPath&\
+FullyQualifiedName!~RLoop.Tests.CaptureTests.ScreenshotDirectoryFindsActiveLocalizedOneDrivePicturesFolder' \
+&& dotnet pack src/RLoop.Cli/RLoop.Cli.csproj --configuration Release --no-build --no-restore --output artifacts"""
+ci_required = true
+setup = [["dotnet", "restore", "ResoLoop.slnx"]]
