@@ -2,6 +2,8 @@
 // README at: https://github.com/devcontainers/templates/tree/main/src/ubuntu
 {
 	"name": "Ubuntu",
+	// #1194: 末尾の 2 本は Windows 側の写真と managed DLL の読み取り専用 mount。
+	// 配置・検証は README の「Resonite 資材の読み取り専用 mount（#1194）」を参照。
 	"mounts": [
 		"source=${localEnv:HOME}/.codex,target=/home/vscode/.codex,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.gemini,target=/home/vscode/.gemini,type=bind,consistency=cached",
@@ -14,7 +16,9 @@
 		"source=${localEnv:HOME}/.config/gh,target=/home/vscode/.config/gh,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.cursor,target=/home/vscode/.cursor,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.config/cursor,target=/home/vscode/.config/cursor,type=bind,consistency=cached",
-		"source=${localEnv:HOME}/.config/gcloud,target=/home/vscode/.config/gcloud,type=bind,consistency=cached"
+		"source=${localEnv:HOME}/.config/gcloud,target=/home/vscode/.config/gcloud,type=bind,consistency=cached",
+		"source=${localEnv:HOME}/.local/share/agent-workspace/resonite/photos,target=/mnt/resonite/photos,type=bind,readonly",
+		"source=${localEnv:HOME}/.local/share/agent-workspace/resonite/managed,target=/mnt/resonite/managed,type=bind,readonly"
 	],
     // 既定の loginInteractiveShell は ~/.zshrc を読むため herdrstart が走り、
     // herdr を起動したままハングする。残留シェルが herdr サーバを
@@ -30,7 +34,12 @@
         "UV_PYTHON_DOWNLOADS": "manual",
         // #892: 全画面 TUI（代替画面）を無効にし、会話を端末のスクロール履歴に残して
         // tmux や Herdr で遡れるようにする。理由・移行・確認手順は README を参照。
-        "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"
+        "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1",
+        // #1194: 写真の読み取り元・managed DLL・data モードのテクスチャ転送を対話シェルと
+        // ローカル agent runner の親環境へ渡す。runner は子へ渡すだけ値を作らない（README の同じ節を参照）。
+        "RESOLOOP_SCREENSHOTS_DIR": "/mnt/resonite/photos",
+        "RESONITE_MANAGED_DATA_PATH": "/mnt/resonite/managed",
+        "RESOLOOP_TEXTURE_TRANSFER": "data"
     },
 	"initializeCommand": "/bin/bash .devcontainer/initialize.bash",
 	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile

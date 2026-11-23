@@ -71,8 +71,14 @@
 - モデル識別子は、ランタイムが提示する正確な値を使う。推測・短縮・一般化しない。
 - `planner.agent_id` は、`planner.model` の `/` と半角空白を `-` にし、連続する `-` を 1 つにまとめた値である（`review_records.py` の `agent_id_for`）。状況コメントのマーカーもこの値を使う。
 - 席の `review_file` は、レビューファイルの名前そのもの（`.md` を除く）である。`agent_id` とは変換の規則が違うので、比べない。
-- ランタイムは、`[a-z0-9][a-z0-9._-]*` に合う小文字の名前にする。現在の値は `claude-code`・`codex`・`devin`・`pi`・`cursor` である。
+- ランタイムは、`[a-z0-9][a-z0-9._-]*` に合う小文字の名前にする。現在の値は `claude-code`・`codex`・`devin`・`pi`・`cursor`・`agy` である。
 - `unknown` は、`レビュアー` の行が無い旧形式・様式外のレビューファイルの席にだけ使い、その席の `note` に理由を書く。その場合、`model` にはファイル名を書く。planner の `runtime` には `unknown` を使えない。
+- PR 修正ループの司令塔の `--controller-runtime`（`run.json` の `controller.runtime`）も、planner の `runtime` と同じ規則に従う。`loop.py start` が `review_records.py` の同じ関数（`is_known_runtime`）で検査し、形式に合わない値と `unknown` を終了コード 2 で拒否する。
+- **司令塔のモデル識別子（agy）**: 対話の agy は、今の会話のモデルを、ステータスラインのコマンドに渡す JSON の `model` と TUI の `/model` で利用者に示す。エージェントがシェルから読める経路は公式文書（[statusline](https://antigravity.google/docs/cli/statusline)・[headless](https://antigravity.google/docs/cli/headless)）に無い（2026-11-24 確認）。示される値が slug か表示名かは確認できていない。
+  - 司令塔は、利用者が今の会話のモデルを `/model`（またはステータスライン）で確かめ、表示名なら `agy models` で slug に対応させ、起動の依頼の文か会話で伝えた slug（例: `gemini-4-argon-high`）だけを `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う。表示名は記録に使わない。
+  - 伝えられていなければ推測せず、ID が要る操作の前に止まって利用者に求める（review-fix-planning が Pi で定める扱いと同じ）。run の途中で利用者が `/model` を切り替えたときは、切り替え後の slug を伝え直してもらい、それ以後の記録に使う。
+  - 使わない値と理由: 会話の指示（システムの指示）に書かれた値（`/model` の切り替えに追随するかを確かめられない）、`~/.gemini/antigravity-cli/settings.json` の `model`（既定の選択の表示名。#1311 の実行記録の `gemini-4-neon-high` は、同じ環境の設定の `Gemini 4 Neon (Medium)` と一致しなかった）、`agy -p /model` などの別の起動の出力、過去の記録、推測。`agy models` は表示名と slug の対応にだけ使う。
+  - 利用者から受け取った値を使ったときは、出所（利用者が `/model` で確かめた）を報告に書く。
 
 ## 4. レビューファイルに書く項目（pr-review）
 
