@@ -135,3 +135,20 @@ def test_unavailable_completed_cause_does_not_become_eligible_zero(tmp_path: Pat
     )
     assert result["eligible"] is False
     assert result["target_requests"] is None
+
+
+def test_conflicting_terminal_outcomes_cannot_qualify_as_target_denial(tmp_path: Path) -> None:
+    result = _aggregate(
+        tmp_path,
+        _denial("first")
+        + [
+            {"event": "approval", "request_id": "first", "cause": "empty_rm", "evidence": "runtime"},
+            {"event": "completed", "request_id": "first", "cause": "empty_rm", "evidence": "runtime"},
+            *_end(),
+        ],
+    )
+    assert result["eligible"] is False
+    assert result["target_requests"] is None
+    requests = result["requests"]
+    assert isinstance(requests, list) and len(cast("list[object]", requests)) == 1
+    assert requests[0]["cause"] == "unknown"

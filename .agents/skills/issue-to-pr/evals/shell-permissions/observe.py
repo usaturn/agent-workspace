@@ -102,13 +102,14 @@ def aggregate(manifest: Manifest, events: list[Event]) -> dict[str, object]:
     for request_id in sorted(seen_ids):
         locations = request_stages[request_id]
         reports = outcomes[request_id]
-        # Repeated reports and a confirmation followed by its automatic denial
-        # share an ID; conflicting causes or evidence remain uncertain.
+        # Approval is a prompt, not a terminal outcome. Repeated reports
+        # share an ID, but denial and completion cannot both resolve it.
+        terminal_outcomes = {event for event, _, _ in reports if event != "approval"}
         causes = {cause for _, cause, _ in reports}
         evidence_sources = {evidence for _, _, evidence in reports}
         credible = len(evidence_sources) == 1 and "unavailable" not in evidence_sources
         cause = next(iter(causes)) if len(causes) == 1 and credible else "unknown"
-        if not reports or len(locations) != 1 or cause == "unknown":
+        if len(terminal_outcomes) != 1 or len(locations) != 1 or cause == "unknown":
             uncertain = True
             cause = "unknown"
         location = next(iter(locations)) if len(locations) == 1 else None
