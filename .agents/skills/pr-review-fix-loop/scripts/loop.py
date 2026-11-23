@@ -2140,10 +2140,10 @@ def _after_run_stop_unconfirmed(part: ReviewPart | RerunPart) -> bool:
     return any(report.get("stop_confirmed") is not True for report in part.after_run)
 
 
-def audit_resources(run: RunRecord, cycles: Sequence[CycleRecord] | None = None) -> list[str]:
+def audit_resources(run_dir: Path, run: RunRecord, cycles: Sequence[CycleRecord] | None = None) -> list[str]:
     """停止を確認できない資源の完全パス。停止を確認できた資源は、ここで回収し直す。"""
     if cycles is None:
-        cycles = load_cycles(loop_dir(Path(run.review_dir)) / run.run_id)
+        cycles = load_cycles(run_dir)
     unconfirmed_hooks = {output for output, part in _review_output_parts(cycles) if _after_run_stop_unconfirmed(part)}
     unconfirmed: list[str] = []
     for resource in run.resources:
@@ -2162,7 +2162,8 @@ def audit_resources(run: RunRecord, cycles: Sequence[CycleRecord] | None = None)
         if batch is None or not _stopped(batch):
             unconfirmed.append(resource.path)
             continue
-        cleanup_output(Path(run.tool_root), resource, batch)
+        keep = _restore_retained_before_cleanup(run_dir, run, cycles, resource, batch)
+        cleanup_output(Path(run.tool_root), resource, batch, keep=keep)
     return unconfirmed
 
 
@@ -3973,11 +3974,12 @@ def _after_run_holdings(
         index = cast(int, report["index"])
         body = _read_after_run_report(Path(stdout), result_path)
         if body is None:
-            if report.get("default_attach_runner") is True:
+            unreadable_reason = report.get("unreadable_reason")
+            if unreadable_reason is not None or report.get("default_attach_runner") is True:
                 holdings.append(
                     RetainedPath(
                         path=stdout,
-                        reason="後処理の出力から保持情報を確認できない",
+                        reason=unreadable_reason or "後処理の出力から保持情報を確認できない",
                         attempt=attempt,
                         index=index,
                         unreadable=True,
@@ -4010,6 +4012,122 @@ def _after_run_holdings(
                 ):
                     retired.append(session)
     return holdings, retired
+
+
+def _record_after_run_holdings(
+    part: ReviewPart | RerunPart,
+    reports: list[dict[str, Any]],
+    result_path: Path,
+) -> None:
+    attempt = len(part.after_run_attempts)
+    holdings, retired = _after_run_holdings(reports, result_path, attempt)
+    unreadable = {item.index for item in holdings if item.unreadable}
+    # 既定の後処理では、停止確認済みで unreadable が無ければ、保持 0 件でも読み取りは成功している。
+    readable = {
+        report["index"]
+        for report in reports
+        if report.get("default_attach_runner") is True
+        and report.get("stop_confirmed") is True
+        and report["index"] not in unreadable
+    }
+    unique: dict[tuple[str, str], RetainedPath] = {}
+    for item in [*part.after_run_retained, *holdings]:
+        if not (item.unreadable and item.attempt < attempt and item.index in readable):
+            unique.setdefault((item.path, item.reason), item)
+    part.after_run_retained = list(unique.values())
+    part.after_run_retired = _merge(part.after_run_retired, retired)
+
+
+def _after_run_log_prefix(part: ReviewPart | RerunPart) -> str:
+    return ("rerun-" if isinstance(part, RerunPart) else "") + ("retry-" if part.after_run_attempts else "")
+
+
+_INTERRUPTED_HOOK_UNREADABLE = "後処理の結果を記録する前に中断した。保持情報を確認できない"
+
+
+def _restore_after_run_holdings(run: RunRecord, part: ReviewPart | RerunPart, result_path: Path, work: Path) -> bool:
+    """中断した後処理の stdout を保全して読む。写せないログがあれば、元の出力を残す。"""
+    prefix = _after_run_log_prefix(part)
+    reports: list[dict[str, Any]] = []
+    uncopied: list[tuple[Path, int]] = []
+    try:
+        logs = sorted(result_path.parent.iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        uncopied.append((result_path.parent, 0))
+        logs = []
+    try:
+        default_attach_runner = load_review_config(run).workflows["review"].after_run == [_DEFAULT_ATTACH_RUNNER]
+    except LoopError:
+        # 設定が読めなくても、今回の result.json を指す保持報告は読み取れる。
+        default_attach_runner = False
+    for source in logs:
+        match = re.fullmatch(r"after-run-(0|[1-9][0-9]*)\.stdout\.log", source.name)
+        if match is None:
+            continue
+        index = int(match[1])
+        destination = work / f"{prefix}{source.name}"
+        try:
+            if not stat.S_ISREG(source.lstat().st_mode):
+                continue  # symlink や特殊ファイルを写さない
+            if work.is_symlink() or destination.is_symlink():
+                uncopied.append((source, index))
+                continue
+            work.mkdir(exist_ok=True)
+            shutil.copyfile(source, destination)
+        except OSError:
+            uncopied.append((source, index))
+            continue
+        reports.append(
+            {
+                "index": index,
+                "stdout_path": str(destination),
+                "stop_confirmed": True,
+                "default_attach_runner": default_attach_runner,
+                "unreadable_reason": _INTERRUPTED_HOOK_UNREADABLE,
+            }
+        )
+    _record_after_run_holdings(part, reports, result_path)
+    for source, index in uncopied:
+        item = RetainedPath(
+            path=str(source),
+            reason=_INTERRUPTED_HOOK_UNREADABLE,
+            attempt=len(part.after_run_attempts),
+            index=index,
+            unreadable=True,
+        )
+        if item not in part.after_run_retained:
+            part.after_run_retained.append(item)
+    return bool(uncopied)
+
+
+def _restore_retained_before_cleanup(
+    run_dir: Path, run: RunRecord, cycles: Sequence[CycleRecord], resource: Resource, batch: BatchResult | None
+) -> str | None:
+    """停止確認後、同じ run の出力に結び付く保持情報だけを記録する。"""
+    output = _output_dir(resource)
+    parent = Path(resource.path)
+    if not parent.name.startswith((TMP_PREFIX, *LEGACY_TMP_PREFIXES)) or parent.is_symlink() or output.is_symlink():
+        return None
+    for cycle in cycles:
+        if cycle.cycle != resource.cycle:
+            continue
+        for part in (cycle.review, cycle.review.rerun):
+            if part is None or part.output_dir != str(output):
+                continue
+            changed = False
+            if batch is not None and (declared := _declared_retained(batch)) != part.declared_retained:
+                part.declared_retained = declared
+                changed = True
+            keep = False
+            if part.after_run_started and part.after_run is None:
+                keep = _restore_after_run_holdings(run, part, output / "result.json", cycle_dir(run_dir, cycle.cycle))
+                changed = True
+            if changed:
+                save_cycle(run_dir, cycle)
+            return _INTERRUPTED_HOOK_UNREADABLE if keep else None
+    return None
 
 
 def _after_run_errors(part: ReviewPart | RerunPart, output_dir: Path) -> list[dict[str, Any]]:
@@ -4087,7 +4205,6 @@ def _after_run_error(
         preserved=preserved,
         history=history,
         retry_after_run=may_retry,
-        retained_cycles=[cycle],
     )
 
 
@@ -4125,7 +4242,6 @@ def _review_after_run(
     result_path: Path,
     saved: BatchResult,
     work: Path,
-    prefix: str,
 ) -> BatchResult:
     retry = _after_run_retryable(run, part, commands, result_path, saved)
     result: BatchResult | None = saved
@@ -4138,7 +4254,7 @@ def _review_after_run(
         save_cycle(run_dir, cycle)
         reports = run_after_run(commands, result_path=result_path, cwd=Path(run.tool_root), cancel=threading.Event())
         # 回収前にログを保全する。再試行で元のログを上書きしない。
-        log_prefix = f"{prefix}retry-" if retry else prefix
+        log_prefix = _after_run_log_prefix(part)
         for report in reports:
             if commands == [_DEFAULT_ATTACH_RUNNER]:
                 report["default_attach_runner"] = True
@@ -4150,23 +4266,7 @@ def _review_after_run(
                     shutil.copyfile(source, destination)
                     report[key] = str(destination)
         part.after_run = reports
-        attempt = len(part.after_run_attempts)
-        holdings, retired = _after_run_holdings(reports, result_path, attempt)
-        unreadable = {item.index for item in holdings if item.unreadable}
-        # 既定の後処理では、停止確認済みで unreadable が無ければ、保持 0 件でも読み取りは成功している。
-        readable = {
-            report["index"]
-            for report in reports
-            if report.get("default_attach_runner") is True
-            and report.get("stop_confirmed") is True
-            and report["index"] not in unreadable
-        }
-        unique: dict[tuple[str, str], RetainedPath] = {}
-        for item in [*part.after_run_retained, *holdings]:
-            if not (item.unreadable and item.attempt < attempt and item.index in readable):
-                unique.setdefault((item.path, item.reason), item)
-        part.after_run_retained = list(unique.values())
-        part.after_run_retired = _merge(part.after_run_retired, retired)
+        _record_after_run_holdings(part, reports, result_path)
         save_cycle(run_dir, cycle)
         # 後処理は result.json を更新しうる。レビュアーの検査には更新後の結果を使う。
         result = _read_batch(result_path)
@@ -4311,7 +4411,7 @@ def _review_batch(
     config = load_review_config(run)
     _apply_env_overrides(config, run)
     batch = _review_after_run(
-        run_dir, run, cycle, part, config.workflows["review"].after_run, result_path, batch, work, prefix
+        run_dir, run, cycle, part, config.workflows["review"].after_run, result_path, batch, work
     )
     agent_runtimes: dict[str, Runtime] = {name: agent.runtime for name, agent in config.agents.items()}
     agent_launchers = {name: Path(agent.command[0]).name for name, agent in config.agents.items()}
@@ -4699,6 +4799,36 @@ def review(
     run = load_run(run_dir)
     require_owner(run)
     existing = load_cycles(run_dir)
+    try:
+        return _review(run_dir, run, existing, github=github, adapter_loader=adapter_loader, tmp_root=tmp_root)
+    except LoopError as error:
+        if existing:
+            _add_review_retained_to_error(run_dir, existing[-1].cycle, error)
+        raise
+
+
+def _add_review_retained_to_error(run_dir: Path, number: int, error: LoopError) -> None:
+    # 本体が途中まで保存した保持情報を読み直す。読めなくても元の停止理由を返す。
+    try:
+        cycle = read_model(cycle_path(run_dir, number), CycleRecord, cause="record_unreadable")
+    except LoopError:
+        return
+    details = retained_details([cycle])
+    if error.details is None:
+        error.details = {}
+    error.details.setdefault("retained_details", details)
+    error.details["retained"] = _merge(error.details.get("retained", []), _retained_paths(details))
+
+
+def _review(
+    run_dir: Path,
+    run: RunRecord,
+    existing: Sequence[CycleRecord],
+    *,
+    github: GitHub | None,
+    adapter_loader: Callable[[str], Adapter],
+    tmp_root: Path | None,
+) -> dict[str, Any]:
     if run.state == "held":
         raise _review_stop_error(run_dir, run, existing)
     reason = "レビューの段階のサイクルが無い（reuse のサイクルではレビュアーを起動しない）"
@@ -4982,7 +5112,7 @@ def _recover_active(run_dir: Path, run: RunRecord, operator_confirmed_stopped: s
         else None
     )
     cycles = load_cycles(run_dir)
-    unconfirmed = audit_resources(run, cycles)
+    unconfirmed = audit_resources(run_dir, run, cycles)
     interrupted_repairs = _repair_stop_errors(run_dir, run)
     interrupted = bool(interrupted_repairs)
     retained: list[str] = []
@@ -5022,8 +5152,9 @@ def _recover_active(run_dir: Path, run: RunRecord, operator_confirmed_stopped: s
         for resource in run.resources:
             if resource.path in unconfirmed:
                 batch = _read_batch(_output_dir(resource) / "result.json")
+                keep = _restore_retained_before_cleanup(run_dir, run, cycles, resource, batch)
                 retained += cleanup_output(
-                    Path(run.tool_root), resource, batch, force=True, reason=f"operator: {confirmation}"
+                    Path(run.tool_root), resource, batch, force=True, reason=f"operator: {confirmation}", keep=keep
                 )
         run.notes.append(f"{now()} recover: {confirmation}")
     run.state = "ended" if run.result is not None else "abandoned"
@@ -5105,7 +5236,9 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
                 _operation("status の next（state_next）", "止めずに続けるとき", "サイクルを進める"),
             ],
         )
-    unconfirmed = audit_resources(run)
+    # abort の受理後に読み直し、監査で補った保持情報と同じ記録を最終報告にも使う。
+    existing = load_cycles(run_dir)
+    unconfirmed = audit_resources(run_dir, run, existing)
     if unconfirmed:
         run.state = "held"
         save_run(run_dir, run)
