@@ -19,13 +19,13 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --run-dir "$RUN_DIR"
 ```
 
-出力は `removed_worktrees`・`retained`（`path`・`reason`）・`preserved_commits`（`path`・`commit`・`ref`）の JSON。exit 0 は残りなし、1 は停止未確認・sensitive path・未commit/未追跡・commit を ref に残せないなどで残した worktree あり、2 は入力/実行エラー。helper はこの run の出力と所有 attempt を検証してから、`implement_task.py` の `remove_attempts` を force なしで使う。`remove_attempts` は worktree を外す前に、どの ref からも辿れない試行の commit を `refs/agent-attempts/...` に残し、ref を残せなければ worktree を `retained` にする。`roles.json`・ログ・fix-check receipt・run ディレクトリは消さない。記録と合わない work_dir・symlink 経由のパス・別 Git の worktree は外さず、入力エラーとして exit 2 で止める。他 run・他セッション・主 checkout の worktree、既存残骸は prune せず、force も使わない。
+終了コード 0 は残りなし、1 は残した worktree あり。どちらも標準出力の `removed_worktrees`・`retained`（`path`・`reason`）・`preserved_commits`（`path`・`commit`・`ref`）を読む。終了コード 2 は入力・実行エラーで `status: error` と `reason` を返す。1・2 では、標準出力の `rejection.target` で対象 run、`errors` 全件で失敗した検査・場所・理由、`preserved` で保全先を確認し、`next_operations` の `when` を満たす操作だけを選ぶ。2 の `scope: operation` は事前検査で拒否し、何も外していない。`scope: recovery_required` なら途中まで処理した可能性があるので、登録・worktree・保全した成果の実体を照合する。
 
-- `failed`・`response_failed` の試行も、結果または失敗内容を記録した後に cleanup する。停止確認済みの worktree だけが外れ、未確認は `retained` になる。
-- self のみの依頼は worktree を作らないので `removed_worktrees` は空でよい。出力と `roles.json` は cycle-end と再開の根拠として残す。
-- 停止時（未停止・領域変更など）は cleanup の `retained` を確認し、親領域を消さない。`roles.json` が無い出力は run_roles が記録を保存できていないので cleanup も exit 2 になり、消さずに完全パスを報告する。
-- exit 1（retained あり）・exit 2 では worktree の親、`ROUND_DIR`、`LAND_ROOT`、出力を含む scratch を消さない。force・prune・手作業の登録解除に切り替えない。
-- `LAND_ROOT/clone` と role 出力を含む scratch は、全 role-run の cleanup が終わるまで消さない。cleanup が exit 0 でも、run ディレクトリとログは loop の `cycle-end --role-run` が読むまで残す。
+- **終了コード 2:** `run_dir`（相対パス・symlink・`artifact_dir` 不一致など）なら、元の `run_roles.py` に渡した絶対の `--output-dir` を確かめて `--run-dir` に渡し直す。相対パスは helper が絶対パスに直すのではなく拒否する。`roles.json` が無いか読めないなら、出力を消さず完全パスを報告し、標準出力や runner の出力など別の根拠で結果を受け取れるかを確かめる。Git の起動・登録読み取りだけが失敗したなら、間をおいて同じコマンドを 1 回実行する。試行の `work_dir` が所有パスの外、symlink 経由、別の Git に属するなど記録と合わないときは、登録を外さない。`roles.json` が読めれば、試行の事前検査は全件行ってから拒否する。
+- **終了コード 1:** `retained` の全件と `preserved` の worktree・commit の ref を確認する。停止を待つか確かめ、秘密の疑いを解消し、未 commit・未追跡の成果を差分の保存や commit で保全してから、同じ `--run-dir` で実行し直す。登録解除を強制しない。取り込み・accept など成果の受け取りが済んでおり、補助の後片付けだけが残る場合は、1・2 とも本来の作業を続けてよい。残したパスを最終報告に書く。後片付けの拒否を、成果の受理や停止を確認した根拠にはしない。
+- **停止の再確認:** helper は `roles.json` に `stop_confirmed: false` があると runner の `RunStamp` を照合し、`check_stopped` が `stopped` で `run_id` が `batch.run_id` に一致するときだけ、今回の後片付けで停止済みとして扱う。`roles.json` は書き換えない。実行中・不明・run ID の不一致は停止未確認として理由を `retained` に残す。プロセスの印を捨てた子孫は `check_stopped` では見えない。生存を示す別の根拠がある場合は外さない。停止を確かめても `sensitive_paths` のある試行や未 commit・未追跡の変更が残る worktree は外さない。
+- helper はこの run の出力と試行の所有を確認してから `implement_task.py` の `remove_attempts` を使う。どの ref からも辿れない試行の commit は worktree を外す前に `refs/agent-attempts/...` に残し、ref を残せなければ `retained` にする。`failed`・`response_failed` の試行も結果または失敗内容を記録した後に片付ける。self のみで worktree を作らなければ `removed_worktrees` は空でよい。
+- 1・2 では worktree の親、`ROUND_DIR`、`LAND_ROOT`、出力を含む scratch を消さない。他 run・他セッション・主 checkout の worktree や既存残骸を含め、force・prune・手作業の登録解除に切り替えない。`LAND_ROOT/clone` と role 出力を含む scratch は全 role-run の後片付けが終わるまで残す。0 でも `roles.json`・ログ・fix-check receipt・run ディレクトリは loop の `cycle-end --role-run` や再開の根拠として残す。
 
 ## 1. 修正の依頼
 
@@ -75,7 +75,25 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
 
-template・割り当てを指定できる。例えば `--assign implement=self`。selfなら外部process/worktreeを起動せず、roles.jsonのself_prompts.implementを司令塔が実行する。外部成果は実Request/Resultのrole/agent/commit/work_dirと照合し、停止確認後に対象差分だけを確認して既存PR branchへ統合する。応答successをテスト合格/commit成功とみなさない。既存PR以外のbranch/PRを作ってpushしない。結果の転記と対象差分の取込後に、`$IMPLEMENT_RUN` を cleanup する。
+template・割り当てを指定できる。例えば `--assign implement=self`。両 phase とも、起動前の拒否は次の手順で扱う。
+
+**起動前の拒否の読み方。** 終了コード 2 では stderr の要約だけでなく、標準出力の `state: refused`、`stage`（拒否した段階）、`launched`（`true` なら runner を呼び、担当を起動した可能性がある）、`reservation`（`untouched` は今回未消費、`consumed` は予約済み、`recovery_recorded` は復旧の記録済み、`unknown` は不明）を見る。`rejection` の `target`、`errors` 全件の `check`・`location`・`cause`・`message`、`preserved` と `next_operations` の条件・効果を確認する。`untouched` と `launched: false` は今回の呼び出しで予約・起動を行っていない根拠であって、以前の予約や lock が無い証拠ではない。`scope` が `recovery_required` なら、退避した lock など今回残した記録も確認する。予約・復旧の記録があるか不明、または起動の可能性がある場合は、通常起動を重ねず、2 節の復旧手順で判断する。
+
+今回未予約・未起動の入力の誤りは、`.agents/recoverable-failures.md` の `(a)` として、次のとおり全件を直して同じコマンドを実行し直す。訂正が影響する前段の検査もやり直す。
+
+| `cause` と検査 | 司令塔の操作 |
+| --- | --- |
+| `assign` / `config` | `assign` は書式・役割・重複の誤り、または同じ雛形で `--assign` なしなら設定検査が通る場合。`config` は設定か指定かを断定できない拒否で、`config.without_assign` があれば補助診断として読む。実際の `--template`・`--assign` を loop の `cycle-begin` が返す保存済みの `planning.run_roles_options`（単独起動では利用者の引数）と照合し、写し違いだけを直す。一致するなら雛形や指定を書き換えず、既定の担当にも差し替えない。指定を守る手段が残らなければ最終停止の条件 4。 |
+| `request`（JSON） | この節の 5 項目だけで依頼 JSON を作り直す。 |
+| `request`（`revision.*`） | issue-to-pr の run では上の `isolate` で照合し、出力の `worktree` と採用した SHA で依頼を作り直す。単独起動では修正を commit した worktree とその HEAD を使う。 |
+| `request`（`prompt.required`） | 選んだ各役割の完全な prompt を入れる。診断に prompt の中身を転記しない。 |
+| `request`（`owner`・`release_stale_lock`） | `--owner` の写し違いなら、自分の記録で確認した `ROUND_DIR` を空でない 1 行（512 文字以内）で渡す。`--release-stale-lock` と `--recover-from` は self-review 専用。implement の引数に混入したなら外す（後者の `cause` は `recovery_input`）。 |
+| `output_dir` | 未使用の `<role>-<n+1>` を指定する。既存の出力は消さず、`roles.json` があれば先に前の結果を扱う（所有と停止を確認した後の cleanup を含む）。 |
+| `environment` | 親の main worktree とその Git データを確かめ、実行環境を正してワークスペースの checkout から実行し直す。段階が `fix_context` や `planning` でも、非入力の例外を入力の訂正で通そうとしない。 |
+
+起動前の checkout 監査の拒否は終了コード 1 で、`state: failed`・`category: environment`・`checkout_audit` と `rejection` を返す。`cause: checkout` の所見ごとにパスの所有を確認する。この `ROUND_DIR` の先行 run の試行なら上の手順で後片付けして監査をやり直す。他セッションの登録が動いている途中と確認できるなら、間をおいて 1 回だけ再実行する。所有・監査を確かめられなければ、登録を外さず最終停止の条件 3 を確認する。
+
+selfなら外部process/worktreeを起動せず、roles.jsonのself_prompts.implementを司令塔が実行する。外部成果は実Request/Resultのrole/agent/commit/work_dirと照合し、停止確認後に対象差分だけを確認して既存PR branchへ統合する。応答successをテスト合格/commit成功とみなさない。既存PR以外のbranch/PRを作ってpushしない。結果の転記と対象差分の取込後に、`$IMPLEMENT_RUN` を cleanup する。
 
 implement では役割固有の `payload_check` を渡さず、報告の形ではなく試行の commit と差分で取り込みを決める。外部担当の報告が無い・形が違うなどの失敗では、「担当の結果の受け取りと形式の不備」で原因を確認する。
 
@@ -108,18 +126,20 @@ Requestはそのattemptの実request.json、source_rootはcommitを持ちorigin�
 
 ### 修正確認の固定入力
 
-`FIX_INPUT` は #562 の7項目だけ。repositoryはrequestと同じ修正のworktree（HEADがto）、from=source_head、to=local revision、fix_idsは採用した元ID、fix_sectionsは採用変更/検証を含むSpec Fix節の全文。issue-to-pr の run では、fix-check の依頼の前にも 1 節の照合（`isolate`）を行い、出力の `worktree` を repository にする（`--adopted` は to）。verified_fileは確認済み一覧の絶対パス、review_dirは専用保存先の絶対パス。既存parserでv1/v2を検査し、一覧のpr/source HEADをrequestと照合してから1回枠を予約する。request・fix_input・確認済み一覧・planningの取り違えや不正では、起動も枠の消費もしない。予約の前に、planning・`--output-dir` が fix-check の `review_dir` の中にある（resolveした後）場合も終了コード 2 で止まり、planningも出力先も変えない（#891）。review_dirのほかの状態、`--output-dir` の親、入れ子の起動は予約前に確かめないので、下の独立stagingの手順に従い、出力先は既存の作業ディレクトリの中に新しく作る。自己レビューの範囲（baseからrevisionまでのPR全体。採用した修正だけに狭めない）は `run_roles.py` が依頼文の末尾に入れるので、司令塔は依頼文で範囲を狭めない。修正の確認（source_head → revision）は fix-check が行う。
+`FIX_INPUT` は #562 の7項目だけ。repositoryはrequestと同じ修正のworktree（HEADがto）、from=source_head、to=local revision、fix_idsは採用した元ID、fix_sectionsは採用変更/検証を含むSpec Fix節の全文。issue-to-pr の run では、fix-check の依頼の前にも 1 節の照合（`isolate`）を行い、出力の `worktree` を repository にする（`--adopted` は to）。verified_fileは確認済み一覧の絶対パス、review_dirは専用保存先の絶対パス。既存parserでv1/v2を検査し、一覧のpr/source HEADをrequestと照合してから1回枠を予約する。終了コード 2 の読み方と通常の入力・設定・環境の直し方は 1 節の「起動前の拒否の読み方」に従う。今回未予約・未起動で `cause: fix_input` なら、`FIX_INPUT` を上の 7 項目で作り直す。`repository`・`from`・`to` は依頼に合わせ、`verified_file` は同じ PR・`source_head` の確認済み一覧にする。`cause: staging` なら独立した staging を作り直し、planning・`--output-dir` を resolve 後も `review_dir` の外に置く（#891）。`cause: planning` は下の「planning の照合と訂正」へ、予約・lock の拒否は下の原因別の手順へ進む。出力先の親や入れ子の起動が安全かを helper の事前検査だけに任せず、出力先は既存の作業ディレクトリの中に新しく作る。自己レビューの範囲（baseからrevisionまでのPR全体。採用した修正だけに狭めない）は `run_roles.py` が依頼文の末尾に入れるので、司令塔は依頼文で範囲を狭めない。修正の確認（source_head → revision）は fix-check が行う。
 
 PR再レビューの保存とfix-check監査が混ざらないよう、司令塔が自分の一意なscratch内に **独立したfix-check stagingレビュー領域**を作る。必要な確認済み入力だけをコピーし、input/保存先のsymlinkを使わない。stagingはreview_dirとして渡す正式な保存先で、外部担当はそこへ直接書かない。変更が観測されたら消去せず、acceptedに見せない。accept/validator後に、司令塔が成果2件を同じ内容でREVIEW_DIR/verifiedへ取り込み、要約mdを作る。既存成果と同名で異なる内容なら無断上書きせず止める。
 
-`REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。
+`REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。`--owner` には通常入口で自分が作った一意の `ROUND_DIR` の絶対パスを渡す。出力先の親や依頼の一致だけでは所有を証明できないので、helper は lock・`.reservation`・`.recovery` に `owner_id` を記録し、lock と予約の証跡を調べるときは `--owner` と完全一致で照合する。省略して新しく起動することはできるが、`owner_id: null` の記録を復旧・退避には使えない。
+
+再開時の新しい `ROUND_DIR` は前の所有 ID とは別である。前の値を `--owner` に使ってよいのは、同じ run の会話に残した作成結果、`LOOP_CHAIN` が指す run の `cycle-<n>.json`・`role_runs`、停止時に報告した完全パスなど、自分の記録でその `ROUND_DIR` を自分が作ったと示せるときだけ。拒否の `actual` や証跡から読んだ `owner_id` をそのまま渡さない。証明できなければ他者の記録と同じく保全する。
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   "$TOPLEVEL/tools/agent_runner/with_keys.py" -- \
   python "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
   --phase self-review --request "$ROLE_INPUT" --output-dir "$REVIEW_RUN" \
-  --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT"
+  --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT" --owner "$ROUND_DIR"
 ```
 
 `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
@@ -132,7 +152,32 @@ self-review・fix-checkには、runtimeが `codex` の担当も、一次担当�
 
 ### 失敗した run からの復旧（1 回だけ）
 
-`run_roles.py` が失敗したら（終了コード 1 または 2）、終了コード 1 のときは `pending_self` を実行せず、復旧を試す前にplanningを更新しない（予約の後のハッシュが合わなくなる）。予約を消費した可能性があるなら、入力（新しいstagingの `--fix-input`・新しい `--output-dir`）を直して `--recover-from` に失敗した run の出力先を指定し、1 回だけ再実行する（利用者に尋ねない）。`PREVIOUS_REVIEW_RUN` は失敗した run の `--output-dir` とし、`--output-dir` に同じパスを渡さない。requestのrepository・source_head・revisionと担当は変えない。予約の前に止まった場合は、`--recover-from` を付けず入力を直して通常どおり再実行する。
+終了コード 1 では `pending_self` を実行しない。終了コード 1・2 とも `rejection` と保全した実体を読み、今回未予約・未起動で入力だけが違うなら上の手順で訂正する。以前の予約があるか、今回消費した可能性があるなら通常起動を重ねず、下の条件で `--recover-from` を選ぶ。予約後の planning は復旧前に更新しない（予約時のハッシュが合わなくなる）。元の repository・PR・`source_head`・`revision`・担当を維持し、新しい staging の `--fix-input` と未使用の `--output-dir` を使う。`PREVIOUS_REVIEW_RUN` は予約の証跡に対応する失敗 run の `--output-dir` にする。
+
+**planning の照合と訂正（`cause: planning`）。** 通常起動・復旧とも予約の分類より先に planning を照合する。元のサイクルの記録と SKILL.md 5 節の手順 5 から `REVIEW_DIR/verified/<source HEAD12>.planning.json` を特定し、`pr`・`reviewed_head` と、隣の `.reservation`・`.recovery`・`.review-lock` を確かめる。パスの写し違いなら参照先だけを直す。別のファイルで 2 つ目の枠を作らない。所定のパスに planning も予約・復旧・lock の記録も無いときだけ新規に仮の planning を作る。
+
+所定のパスの自分の仮の planning の `pr`・`reviewed_head` を訂正するには、helper と同じ、名前を変えないガードを使う。`PLANNING_JSON` は特定した絶対パスを指す。planning とガードは、存在する場合にそれぞれ symlink でない通常ファイルであることを確認し、確認できなければ操作しない。次の `<照合と訂正のコマンド>` は、後述の照合・バックアップ・訂正をまとめて実行するコマンドに置き換える。
+
+```bash
+flock -n "$PLANNING_JSON.review-guard" <照合と訂正のコマンド>
+```
+
+ガードを取れなければ変更しない。取得したまま、所定のパス・所有を確かめ直し、`.reservation`・`.recovery`・`.review-lock` が無く、planning が自分の仮の v2 文書（`outcome: stopped`、`comment_id: null`、`activities` に `pre_push_review` なし）である場合だけ、元の内容を `<planning>.bak-<unix 秒>` に上書きせず保存し、同じパスの `pr`・`reviewed_head` を依頼に合わせる。新規作成のときもガード内で何も無いことを確認する。所有や未予約が不明なら変更しない。ガードを外してから helper を再実行する。ガードのファイルそのものは消したり動かしたりしない。
+
+**通常起動が lock・予約で拒否されたとき。** 所有 ID、依頼の一致、helper の停止は別々に確かめる。依頼は PR・`source_head`・`revision`、予約の証跡では担当も照合する。成果が見当たらないことや経過時間は停止の証拠ではない。同じ process も実行中として扱う。
+
+| `cause` と観測 | 条件を満たす操作 |
+| --- | --- |
+| `lock_active`（ガードの競合、または lock の helper が実行中） | 先行の helper が終わるのを待ち、同じコマンドを 1 回だけ実行する。予約が残ったらその診断で判断する。 |
+| `lock_stale_own`（同じ所有・依頼、停止済み、未予約） | 同じ self-review のコマンドに `--release-stale-lock` を付ける。helper がガード内で所有・依頼・停止・予約の有無・inode を照合し直し、lock を `<lock>.stale-<unix 秒>-<乱数>` に退避してから通常の予約を行う。lock がなければ退避は行わない。既に予約等があれば退避せず、予約の診断を読む。 |
+| `lock_stale_own` / `reservation_own`（`--owner` を省略し所有を未照合） | 上の再開時の所有の規則に従い、自分の記録と一致する `ROUND_DIR` を証明できる場合だけ `--owner` を付けて実行し直す。 |
+| `lock_stale_other` / `lock_unknown` | 不一致・所有 ID が null、あるいは旧形式（空の lock を含む）・停止不明は保全し、退避しない。 |
+| `reservation_own`（自分の予約、依頼一致、停止済み、`.recovery` なし） | `next_operations` に示された証跡の出力先で、下の `--recover-from` を使う。証跡や出力先を確認できなければ進まない。 |
+| `reservation_own`（証跡の helper が実行中・不明） | 実行中なら停止を待って同じコマンドを 1 回だけ実行する。不明・process の識別が無い旧形式なら保全し、復旧しない。 |
+| `reservation_own`（停止済みだが復旧の案内が無い） | 証跡だけがあって予約が無い、または証跡の出力先が不正なら、記録を保全して元のサイクルと照合する。通常起動・復旧は重ねない。 |
+| `reservation_other` / `reservation_unrecorded` / `recovery_limit` | 所有・依頼が異なる、証跡が読めない・無い、または復旧の記録がある場合、保全する。別の枠を作らず、記録を上書きしたり手で外したりしない。 |
+
+**`--recover-from` を使うとき。** 次は例。`REVIEW_RUN` には次の未使用番号を使う。再開で前の所有を照合できたときは `--owner` にその前の `ROUND_DIR` を渡す。復旧では lock は退避しない。
 
 ```bash
 REVIEW_RUN="$ROUND_DIR/self-review-2"
@@ -141,16 +186,31 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   python "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
   --phase self-review --request "$ROLE_INPUT" --output-dir "$REVIEW_RUN" \
   --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT" \
-  --recover-from "$PREVIOUS_REVIEW_RUN"
+  --owner "$ROUND_DIR" --recover-from "$PREVIOUS_REVIEW_RUN"
 ```
 
-復旧してよいかはhelperが判定する（`.agents/recoverable-failures.md`）。予約の証跡 `<planning_file>.reservation` と前回の出力先から未実施と判定したときだけ、予約の代わりに復旧の記録 `<planning_file>.recovery` をplanningの隣に残して起動する。planningは書き換えず、予約は 1 件のまま。証跡と復旧の記録は中身がJSONでも名前に `.json` を付けない（`review_findings.py stats` は `verified/*.json` をすべて検査し、`kind` の無いJSONで止まる）。`--recover-from` が終了コード 2 で拒否したら、従来どおり止まり、`stop_reason` に拒否の理由と復旧を試みたことを書く。
+復旧してよいかは helper が判定する（`.agents/recoverable-failures.md`）。予約の証跡 `<planning_file>.reservation` と前回の出力先から未実施と判定したときだけ、復旧の記録 `<planning_file>.recovery` を planning の隣に残して起動する。planning は書き換えず予約は 1 件のまま。証跡と復旧の記録は中身が JSON でも名前に `.json` を付けない（`review_findings.py stats` は `verified/*.json` をすべて検査する）。復旧の記録を残したら起動に失敗しても復旧を重ねない。
+
+| `--recover-from` の拒否の原因・観測 | 条件を満たす操作 |
+| --- | --- |
+| `recovery_input`: 新旧の出力先が同じ | 新しい `--output-dir` に替える。 |
+| `recovery_input`: 所定の planning に `pre_push_review` がなく、前回の出力先に `roles.json` も `*/attempt-*` も無いと確認できた | `--recover-from` を外して通常起動へ。helper が予約を照合し直す。 |
+| `planning`: 所定の planning と照合できない、または予約がないのに前回の出力先に記録・試行があるか、それらの不在を確認できない | 通常起動には戻さず、上の「planning の照合と訂正」の手順で所定の planning と予約・復旧の記録を確認する。 |
+| `recovery_input`: 前回の出力先だけが証跡と違う | 証跡と元の依頼を照合し、`--recover-from` の値を証跡の出力先に直す。 |
+| `recovery_input`: 証跡の PR・両 SHA・担当が依頼と違う | 所定の planning を確認した後、写し違いと確認できた値だけを予約時の依頼・`--assign` に戻す。意図して変えた値は戻さない。 |
+| `recovery_input`: 証跡・lock の所有を未照合（`--owner` の省略） | 自分が作ったことを記録で示せる前の `ROUND_DIR` を `--owner` に付ける。 |
+| `reservation_other`: 証跡・lock の所有が違うか null、または lock の依頼が違う | 保全し、復旧も退避もしない。 |
+| `lock_active`（ガードの競合）または `recovery_unavailable`（lock・証跡の helper が実行中） | 停止を待ち、同じコマンドを 1 回だけ実行して照合し直す。停止不明・旧形式なら保全する。 |
+| `recovery_unavailable`: 複数の予約、証跡が無い・読めない、証跡の出力先が不正、予約後に planning が変わった、前回の出力を調べられない、または前回の `roles.json` が読めない・未実施の記録でない・停止未確認 | 保全する。予約後の内容を戻したり、成果の不在だけで未起動と決めたりして復旧しない。保存済みの成果は受け取りの手順で扱えるか確認する。 |
+| `recovery_limit`: `.recovery` がある、または前回の `*/attempt-*` がある | 復旧を重ねない。`recovery.attempts` の `actual: preparation_failed_only` は CLI 起動前の準備だけで止まったという診断であり、復旧の許可ではない。試行と記録を残す。 |
+
+`--recover-from` が終了コード 2 で拒否されたら、`rejection` の `cause` と `next_operations` を確かめ、使える正規の手段が残らないときだけ止まり、`stop_reason` に拒否の理由と復旧を試みたことを書く。終了条件の番号と、停止・所有・監査を確保できない、指定内で続けられない、必要な経路が今の版に無いなどの具体的な根拠も記録する。
 
 ### 回数と受け取り
 
 - PLANNING_JSONは司令塔が起動前に作る仮のv2 planning（SKILL.md 5節の手順5）。形は `.agents/review-findings.md` 6章のv2例と同じで、`outcome` は仮の `stopped`、`comment_id` はnull、`activities` に `pre_push_review` を入れない。共有定義の「サイクルの最後に書く」は、最後に同じファイルを更新することで満たす（共有定義は変えない）。
 - run_roles.pyがpr/source_headを照合し、起動前に排他lockと一括置換で `activities.stage=pre_push_review` を1枠予約する。司令塔は手で予約しない。**この件数が自己レビュー呼出数**。同時/2回目は拒否。失敗/中断でも枠を戻さず、時間は未計測nullから始める。最後の更新でも予約の行を消さない。`--recover-from` の復旧は予約を足さない（件数は 1 のまま）。復旧の記録も件数に足さない。
-- `roles.json`: `request`、実 `batch`、`self_prompts`、`review_changes`、`recovery`（復旧の記録の絶対パス。復旧でなければ null）、`review_identity`、`self_review`（外部 self-review の照合結果）、`rejection`（回収の拒否。該当しなければ null）、`runner_attachment`（追記の結果と診断）。通常の標準出力は `state`・`artifact_dir`・`pending_self`・`outside_changes`・`unprotected_changes`・`checkout_audit`・`review_changes` に加え、`rejection`・`supplemented`（補った欄と再回収の有無の要約）・`runner_attachment`（追記の状態。該当しなければ null）を返す。exit 0 は依頼の回収（self を含む）、1 は失敗/未停止/領域変更、2 は入力/設定/起動失敗（run_roles 自身の入力の誤りは stderr に理由を出す）。exit 0 はレビュー合格ではない。領域変更は runner が保護する checkout（request の `repository` の checkout と main worktree）の変化（条件を満たす clean な detached main HEAD の移動を除く）と監査できない登録（`outside_changes`）で、fix-check の staging は別途 `review_changes` で監査する。`unprotected_changes` はほかの checkout の変化・回収（多くは他セッションの worktree）とこの main HEAD の移動を含む観測で、終了コードに影響しない。
+- `roles.json`: `request`、実 `batch`、`self_prompts`、`review_changes`、`recovery`（復旧の記録の絶対パス。復旧でなければ null）、`review_identity`、`self_review`（外部 self-review の照合結果）、`rejection`（回収の拒否。該当しなければ null）、`runner_attachment`（追記の結果と診断）。通常の標準出力は `state`・`artifact_dir`・`pending_self`・`outside_changes`・`unprotected_changes`・`checkout_audit`・`review_changes` に加え、`rejection`・`supplemented`（補った欄と再回収の有無の要約）・`runner_attachment`（追記の状態。該当しなければ null）を返す。exit 0 は依頼の回収（self を含む）、1 は失敗/未停止/領域変更、2 は入力/設定/起動失敗（stderr に要約、標準出力に `state: refused`・`stage`・`launched`・`reservation`・`rejection`。今回の `roles.json` が無いこともあるので、まず 1 節の「起動前の拒否の読み方」に従う）。起動前の checkout 監査の拒否は 1 で、`checkout_audit` と `rejection` を読み、`roles.json` の保存や担当の起動を前提にしない。exit 0 はレビュー合格ではない。領域変更は runner が保護する checkout（request の `repository` の checkout と main worktree）の変化（条件を満たす clean な detached main HEAD の移動を除く）と監査できない登録（`outside_changes`）で、fix-check の staging は別途 `review_changes` で監査する。`unprotected_changes` はほかの checkout の変化・回収（多くは他セッションの worktree）とこの main HEAD の移動を含む観測で、終了コードに影響しない。
 - all-self/混合のself_promptsは司令塔が実行（失敗した run の終了コード 1 のときは実行しない。上の復旧の手順）。実行していないものを完了にしない。レビューと修正確認の両方を回収する。
 - `fix-check-receipt/dispatch.json` は既存dispatcherの固定request/verified/skill/time_limits/snapshot/verifierと、同じbatchからfix-checkだけを抽出した実結果。誰かが停止未確認ならaccept可能なsuccessを作らない。外部結果は次で受け取る。
 

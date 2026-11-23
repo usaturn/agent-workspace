@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from tools.agent_runner import liveness
+
 HELPER = Path(__file__).resolve().parents[1] / "scripts/cleanup_roles.py"
 SPEC = importlib.util.spec_from_file_location("planning_cleanup_roles", HELPER)
 assert SPEC is not None and SPEC.loader is not None
@@ -28,7 +30,9 @@ def registered(repo: Path) -> set[Path]:
     return {Path(line.removeprefix("worktree ")) for line in output.splitlines() if line.startswith("worktree ")}
 
 
-def test_cleanup_keeps_unstopped_worktree(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.fixture
+def unstopped_attempt(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """停止未確認と記録された試行と、実際に登録された worktree。"""
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "fixture")
@@ -42,7 +46,6 @@ def test_cleanup_keeps_unstopped_worktree(tmp_path: Path, capsys: pytest.Capture
     work_dir = run_dir / request_id / "attempt-1" / "worktree"
     work_dir.parent.mkdir(parents=True)
     git(repo, "worktree", "add", "-q", "--detach", str(work_dir), revision)
-    (work_dir / "kept.txt").write_text("keep\n", encoding="utf-8")
     roles = run_dir / "roles.json"
     roles.write_text(
         json.dumps(
@@ -87,6 +90,15 @@ def test_cleanup_keeps_unstopped_worktree(tmp_path: Path, capsys: pytest.Capture
         ),
         encoding="utf-8",
     )
+    return repo, run_dir, work_dir
+
+
+def test_cleanup_keeps_unstopped_worktree(
+    unstopped_attempt: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, run_dir, work_dir = unstopped_attempt
+    (work_dir / "kept.txt").write_text("keep\n", encoding="utf-8")
+    roles = run_dir / "roles.json"
     before = roles.read_bytes()
 
     code = mod.main(["--run-dir", str(run_dir)])
@@ -99,3 +111,26 @@ def test_cleanup_keeps_unstopped_worktree(tmp_path: Path, capsys: pytest.Capture
     assert (work_dir / "kept.txt").read_text(encoding="utf-8") == "keep\n"
     assert roles.read_bytes() == before
     assert run_dir.is_dir()
+
+
+def test_cleanup_after_stop_recheck_preserves_hidden_untracked_output(
+    unstopped_attempt: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, run_dir, work_dir = unstopped_attempt
+    git(repo, "config", "status.showUntrackedFiles", "no")
+    output = work_dir / "recovery.txt"
+    output.write_text("recover this\n", encoding="utf-8")
+    run_id = json.loads((run_dir / "roles.json").read_bytes())["batch"]["run_id"]
+    owner = liveness.current_stamp()
+    old_owner = owner.model_copy(update={"boot_id": f"previous-{owner.boot_id}"})
+    stamp = liveness.RunStamp(run_id=run_id, owner=old_owner)
+    (run_dir / liveness.RUN_STAMP).write_text(stamp.model_dump_json(), encoding="utf-8")
+    assert liveness.check_stopped(run_dir, launched=True).state == "stopped"
+
+    code = mod.main(["--run-dir", str(run_dir)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert work_dir in registered(repo)
+    assert output.read_text(encoding="utf-8") == "recover this\n"
+    assert code == 1
+    assert [item["path"] for item in payload["retained"]] == [str(work_dir)]

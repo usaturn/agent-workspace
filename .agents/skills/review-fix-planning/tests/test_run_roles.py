@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from tools.agent_runner import Config, ConfigError, RunnerError
+from tools.agent_runner import Config, ConfigError, RunnerError, liveness
 from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, Capabilities, LaunchSpec
 from tools.agent_runner.models import Agent, Assignment, BatchResult, Identity, Receipt, Role, Runtime, Workflow
 from tools.agent_runner.runner import EXCEPTIONS_HEADING
@@ -126,7 +127,8 @@ def make_inputs(tmp_path: Path) -> tuple[dict[str, Any], Path, dict[str, Any]]:
             "skills": [],
         },
     }
-    planning = tmp_path / "planning.json"
+    planning = tmp_path / "verified" / f"{source[:12]}.planning.json"
+    planning.parent.mkdir()
     planning.write_text(
         json.dumps(
             {
@@ -323,6 +325,52 @@ def test_existing_lock_does_not_start_or_erase_another_call(inputs: Any, tmp_pat
     assert json.loads(inputs[1].read_text())["activities"] == []
 
 
+@pytest.mark.usefixtures("parent")
+def test_release_stale_lock_never_moves_a_running_helpers_lock(inputs: Any, tmp_path: Path) -> None:
+    request, planning, fix_input = inputs
+    owner = str(tmp_path / "round")
+    stamp = liveness.current_stamp().model_dump()
+    pid = os.getppid()
+    parent = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+    stamp.update(pid=pid, starttime=int(parent[19]))
+    lock = planning.with_suffix(".json.review-lock")
+    lock.write_text(
+        json.dumps(
+            {
+                "schema": mod.LOCK_SCHEMA,
+                "owner_id": owner,
+                "process": stamp,
+                "pr": request["pr"],
+                "source_head": request["source_head"],
+                "revision": request["revision"],
+                "output_dir": str(tmp_path / "round" / "self-review-1"),
+                "created_at": "2026-11-23T00:00:00+00:00",
+            }
+        )
+    )
+    before = (lock.read_bytes(), planning.read_bytes())
+    adapter = FakeAdapter()
+    output = tmp_path / "round" / "self-review-2"
+    output.parent.mkdir()
+    with pytest.raises(mod.RoleRefusal) as refused:
+        mod.run(
+            config("a", "b"),
+            "self-review",
+            request,
+            output,
+            planning_file=planning,
+            fix_input=fix_input,
+            owner=owner,
+            release_stale_lock=True,
+            adapter_loader=adapter,
+        )
+    assert {(error["location"], error["cause"]) for error in refused.value.errors} == {(str(lock), "lock_active")}
+    assert (lock.read_bytes(), planning.read_bytes()) == before
+    assert not list(lock.parent.glob(lock.name + ".stale-*"))
+    assert not output.exists()
+    assert adapter.requests == []
+
+
 def test_environment_preflight_does_not_launch_or_consume_review(
     inputs: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -492,6 +540,38 @@ def test_prepare_unsupported_fallback_stops_before_reserving_the_review(
     assert not inputs[1].with_suffix(".json.review-lock").exists()
 
 
+def test_output_below_file_does_not_consume_the_review_reservation(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    request, planning, fix_input = inputs
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    fix_input_file = tmp_path / "fix-input.json"
+    fix_input_file.write_text(json.dumps(fix_input), encoding="utf-8")
+    before = planning.read_bytes()
+
+    code = mod.main(
+        [
+            "--phase",
+            "self-review",
+            "--request",
+            str(request_file),
+            "--output-dir",
+            str(request_file / "run"),
+            "--planning-file",
+            str(planning),
+            "--fix-input",
+            str(fix_input_file),
+        ]
+    )
+
+    assert planning.read_bytes() == before
+    assert not planning.with_name(planning.name + ".reservation").exists()
+    assert code == 2
+    reported = json.loads(capsys.readouterr().out)
+    assert not reported["launched"]
+
+
 def test_planning_inside_fix_check_review_dir_stops_before_reserving(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path
 ) -> None:
@@ -517,12 +597,22 @@ def restaged_inputs(inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_pat
     return dict(fix_input, review_dir=str(staging), verified_file=str(verified))
 
 
+@pytest.fixture
+def previous_helper_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    def stopped(_: object) -> str:
+        return "stopped"
+
+    monkeypatch.setattr(mod, "_helper_stopped", stopped)
+
+
+@pytest.mark.usefixtures("previous_helper_stopped")
 def test_recover_from_unperformed_reservation_runs_once(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """予約の後・起動の前に失敗した run は、正しい staging なら 1 回だけ復旧できる（無限の再試行にしない）。"""
     request, planning, _ = inputs
     first_output = tmp_path / "run"
+    owner = str(tmp_path)
     original = mod.run_workflow
 
     def broken(*args: Any, **kwargs: Any) -> Any:
@@ -530,7 +620,7 @@ def test_recover_from_unperformed_reservation_runs_once(
 
     monkeypatch.setattr(mod, "run_workflow", broken)
     with pytest.raises(RunnerError):
-        launch(inputs, tmp_path, config(), adapter_loader=FakeAdapter())
+        launch(inputs, tmp_path, config(), owner=owner, adapter_loader=FakeAdapter())
     activities = json.loads(planning.read_text())["activities"]
     assert len(activities) == 1 and activities[0]["stage"] == "pre_push_review"
     assert planning.with_name(planning.name + ".reservation").is_file()
@@ -544,6 +634,7 @@ def test_recover_from_unperformed_reservation_runs_once(
         planning_file=planning,
         fix_input=recovered_input,
         recover_from=first_output,
+        owner=owner,
         adapter_loader=FakeAdapter(),
     )
     activities = json.loads(planning.read_text())["activities"]
@@ -562,18 +653,21 @@ def test_recover_from_unperformed_reservation_runs_once(
             planning_file=planning,
             fix_input=recovered_input,
             recover_from=first_output,
+            owner=owner,
             adapter_loader=FakeAdapter(),
         )
     assert not (tmp_path / "third").exists()
 
 
+@pytest.mark.usefixtures("previous_helper_stopped")
 def test_recover_from_rejects_a_run_that_launched_a_reviewer(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path
 ) -> None:
     """試行のディレクトリがある（レビューが実施された可能性がある）run は未実施と判断しない。"""
     request, planning, _ = inputs
     first_output = tmp_path / "run"
-    launch(inputs, tmp_path, config("a", "self"), adapter_loader=FakeAdapter())
+    owner = str(tmp_path)
+    launch(inputs, tmp_path, config("a", "self"), owner=owner, adapter_loader=FakeAdapter())
     assert any(first_output.glob("*/attempt-*"))
     with pytest.raises(mod.RoleInputError):
         mod.run(
@@ -584,6 +678,7 @@ def test_recover_from_rejects_a_run_that_launched_a_reviewer(
             planning_file=planning,
             fix_input=restaged_inputs(inputs, tmp_path),
             recover_from=first_output,
+            owner=owner,
             adapter_loader=FakeAdapter(),
         )
     assert not planning.with_name(planning.name + ".recovery").exists()
@@ -1057,8 +1152,8 @@ def test_external_self_review_failure_is_not_recovered_or_handed_to_self(
     scenario = pi_self_review_scenario(selected, template, cleanup_failed=True, omit_payload=True)
     selected.workflows["fix"].assignments["self-review"] = Assignment(agents=["a"])
     review_dir = Path(json.loads(scenario.read_text())["review_dir"])
-    directory = review_dir / "planning"
-    directory.mkdir(parents=True)
+    directory = review_dir / "verified"
+    directory.mkdir(parents=True, exist_ok=True)
     planning = planning.rename(directory / planning.name)
     original = mod.run
 
