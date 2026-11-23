@@ -69,5 +69,9 @@ while IFS= read -r -d '' file; do
     sed -i -e "s/@DIST@/$dist/g" -e "s/@MODULE@/$module/g" "$file"
 done < <(find pyproject.toml docs src tests -type f \( -name '*.py' -o -name '*.md' -o -name '*.toml' \) -print0)
 
+# 置き換え後の import 名の長さに合わせ、生成した pyproject.toml の設定で整形する。
+"$probe/.venv/bin/ruff" check --no-cache --fix --select I src tests
+"$probe/.venv/bin/ruff" format --no-cache src tests
+
 uv lock --quiet
 rm -- "$0"
