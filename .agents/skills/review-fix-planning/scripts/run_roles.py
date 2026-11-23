@@ -348,7 +348,7 @@ def _require_planning_path(path: Path) -> None:
         raise RoleInputError("planning_file must be absolute and not a symlink")
     try:
         regular = stat.S_ISREG(path.lstat().st_mode)
-    except FileNotFoundError:
+    except FileNotFoundError, NotADirectoryError:
         regular = False
     if not regular:
         raise RoleInputError(
@@ -1228,9 +1228,12 @@ def fix_context(request: Mapping[str, Any] | Path, data: RoleInput, config: Conf
     review_dir = Path(fixed.review_dir)
     try:
         mode = review_dir.lstat().st_mode
+        non_directory = not (stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
     except FileNotFoundError:
-        mode = None
-    if mode is not None and not (stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+        non_directory = False
+    except NotADirectoryError:
+        non_directory = True
+    if non_directory:
         errors.append(
             {
                 "check": "fix_input.review_dir",

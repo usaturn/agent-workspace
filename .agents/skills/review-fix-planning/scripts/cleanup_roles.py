@@ -283,7 +283,15 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
                     work_dir = attempt.work_dir
                     # 秘密の疑いがある試行は remove_attempts が保持し、その理由を報告する。
                     if work_dir is not None and not attempt.sensitive_paths:
-                        reason = rechecked_worktree_failure(work_dir)
+                        try:
+                            work_dir.lstat()
+                        except FileNotFoundError, NotADirectoryError:
+                            # 本体が無ければ remove_attempts が登録と保全 ref を照合する。
+                            reason = None
+                        except OSError:
+                            reason = "could not inspect worktree path"
+                        else:
+                            reason = rechecked_worktree_failure(work_dir)
                         if reason is not None:
                             retained.append({"path": str(work_dir), "reason": reason})
                             continue
