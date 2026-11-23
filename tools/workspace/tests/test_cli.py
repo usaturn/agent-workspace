@@ -162,3 +162,45 @@ def test_which_resolves_origin_from_checkout_config(
 
     assert code == 0
     assert payload["repo"] == WORKSPACE_REPO
+
+
+def test_which_reads_origin_from_a_local_include(workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    included = workspace.root / ".git" / "included origin"
+    _git(
+        workspace.root, "config", "--file", str(included), "remote.origin.url", f"https://github.com/{WORKSPACE_REPO}"
+    )
+    _git(workspace.root, "config", "--local", "--unset", "remote.origin.url")
+    _git(workspace.root, "config", "--local", "include.path", str(included))
+
+    code, payload, _ = run(capsys, "--registry", str(workspace.registry), "which", str(workspace.root))
+
+    assert code == 0
+    assert payload["repo"] == WORKSPACE_REPO
+
+
+def test_which_uses_the_origin_configured_for_the_linked_worktree(
+    workspace: Workspace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worktree = workspace.root / "worktree"
+    _git(workspace.root, "config", "--local", "extensions.worktreeConfig", "true")
+    _git(workspace.root, "config", "--local", "--unset", "remote.origin.url")
+    _git(workspace.root, "worktree", "add", "-q", "--detach", str(worktree))
+    app_repo = workspace.projects["maatlog"].repo
+    _git(worktree, "config", "--worktree", "remote.origin.url", f"https://github.com/{app_repo}")
+
+    code, payload, _ = run(capsys, "--registry", str(workspace.registry), "which", str(worktree))
+
+    assert code == 0
+    assert payload["repo"] == app_repo
+
+
+def test_which_rejects_conflicting_checkout_origins(workspace: Workspace, capsys: pytest.CaptureFixture[str]) -> None:
+    worktree = workspace.root / "worktree"
+    _git(workspace.root, "config", "--local", "extensions.worktreeConfig", "true")
+    _git(workspace.root, "worktree", "add", "-q", "--detach", str(worktree))
+    app_repo = workspace.projects["maatlog"].repo
+    _git(worktree, "config", "--worktree", "remote.origin.url", f"https://github.com/{app_repo}")
+
+    code, _, _ = run(capsys, "--registry", str(workspace.registry), "which", str(worktree))
+
+    assert code == 2

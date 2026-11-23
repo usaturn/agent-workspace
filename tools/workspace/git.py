@@ -51,14 +51,37 @@ def origin_url(checkout: Path) -> str:
     insteadOf で向けた checkout でも、設定した GitHub の URL で登録先を判定できる。
     """
     result = subprocess.run(
-        ["git", "-C", str(checkout), "config", "--local", "--get", "remote.origin.url"],
+        [
+            "git",
+            "-C",
+            str(checkout),
+            "config",
+            "--includes",
+            "--show-scope",
+            "--null",
+            "--get-all",
+            "remote.origin.url",
+        ],
         capture_output=True,
         text=True,
         errors="replace",
     )
-    if result.returncode or not result.stdout.strip():
+    if result.returncode:
+        raise WorkspaceError(f"origin の設定を読めない: {checkout}")
+
+    fields = result.stdout.removesuffix("\0").split("\0")
+    if not result.stdout.endswith("\0") or len(fields) % 2:
+        raise WorkspaceError(f"origin の設定を解析できない: {checkout}")
+    # include の設定も、それを読み込んだ local / worktree のスコープを持つ。
+    urls = {
+        value.strip() for scope, value in zip(fields[::2], fields[1::2], strict=True) if scope in {"local", "worktree"}
+    }
+    if len(urls) != 1:
+        raise WorkspaceError(f"origin の URL をリポジトリの設定から一意に決められない: {checkout}")
+    (url,) = urls
+    if not url:
         raise WorkspaceError(f"origin が設定されていない: {checkout}")
-    return result.stdout.strip()
+    return url
 
 
 _USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@")
