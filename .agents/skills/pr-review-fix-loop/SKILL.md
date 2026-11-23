@@ -241,5 +241,5 @@ loop の記録の形式・置き場所・終了コードは [references/records.
 - **`--controller-model`**: Pi は pi-model-name で `PI_PROVIDER` と `PI_MODEL` を確かめる。ほかのランタイムも、現在提示されている正確なモデル ID を使い、設定や過去の記録から推測しない。agy は [.agents/review-records.md](../../review-records.md) 3 章の「司令塔のモデル識別子（agy）」に従う。
 - **agy の司令塔の自己レビュー**: agy の司令塔は自己レビューを自分で行えない（pr-review の `prepare` は runtime `agy` に同じ runner の試行の `--request` を必須にし、その試行の `init` からモデルと会話 ID を観測する。対話の司令塔には試行が無い。[execution.md](../review-fix-planning/references/execution.md) の 2 節）。この項目を issue-to-pr・issue-followup-after-merge から参照する定義元とする。
   - `start` の前に、利用者のオプションのうち `check-options` が受け付けるもの（`--max-cycles`・`--hold-action`・`--assign`・`--template`）だけを、値と順を変えずに `loop.py check-options` に渡す（`--fresh-review` は `start` 専用なので `start` にだけ渡す）。
-  - 出力の `assignments.fix.self-review` の `agents`・`fallback` に `self` が含まれれば `start` せず、`--assign self-review=<外部担当>` を付けて起動し直すよう案内する。司令塔は担当を自分で変えず、pr-review の照合を緩めない。
+  - 出力の `assignments.fix.self-review` の `agents`・`fallback` に `self` が含まれれば `start` せず、自己レビューの担当を外部担当にした再開のコマンドを案内する。作り方: 利用者が `--assign self-review=...` を指定していれば、その指定を `--assign self-review=<外部担当>` に置き換え、指定していなければ `--assign self-review=<外部担当>` を足す。`loop.py` は同じ役割の `--assign` を 2 回受け付けないので、元の指定を残して足すと再開のコマンドは拒否される。司令塔は担当を自分で変えず、pr-review の照合を緩めない。
 - **監視の手段**: 上の「監視」と `.agents/monitoring-runtimes.md`。
