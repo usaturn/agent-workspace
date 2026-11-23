@@ -4046,8 +4046,13 @@ _INTERRUPTED_HOOK_UNREADABLE = "後処理の結果を記録する前に中断し
 
 
 def _restore_after_run_holdings(run: RunRecord, part: ReviewPart | RerunPart, result_path: Path, work: Path) -> bool:
-    """中断した後処理の stdout を保全して読む。写せないログがあれば、元の出力を残す。"""
+    """停止確認後に未取得の後処理の stdout を保全して読む。写せないログは元の出力に残す。"""
     prefix = _after_run_log_prefix(part)
+    unreadable_reason = (
+        _INTERRUPTED_HOOK_UNREADABLE
+        if part.after_run is None
+        else "停止確認後に後処理の出力から保持情報を確認できない"
+    )
     reports: list[dict[str, Any]] = []
     uncopied: list[tuple[Path, int]] = []
     try:
@@ -4085,14 +4090,14 @@ def _restore_after_run_holdings(run: RunRecord, part: ReviewPart | RerunPart, re
                 "stdout_path": str(destination),
                 "stop_confirmed": True,
                 "default_attach_runner": default_attach_runner,
-                "unreadable_reason": _INTERRUPTED_HOOK_UNREADABLE,
+                "unreadable_reason": unreadable_reason,
             }
         )
     _record_after_run_holdings(part, reports, result_path)
     for source, index in uncopied:
         item = RetainedPath(
             path=str(source),
-            reason=_INTERRUPTED_HOOK_UNREADABLE,
+            reason=unreadable_reason,
             attempt=len(part.after_run_attempts),
             index=index,
             unreadable=True,
@@ -4121,7 +4126,8 @@ def _restore_retained_before_cleanup(
                 part.declared_retained = declared
                 changed = True
             keep = False
-            if part.after_run_started and part.after_run is None:
+            # audit は停止未確認の出力を除外する。この状態でここに来るのは操作者が停止を確認した recover だけ。
+            if part.after_run_started and _after_run_stop_unconfirmed(part):
                 keep = _restore_after_run_holdings(run, part, output / "result.json", cycle_dir(run_dir, cycle.cycle))
                 changed = True
             if changed:

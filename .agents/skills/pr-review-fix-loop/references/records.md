@@ -100,7 +100,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 `after_run_retained`・`after_run_retired`・`declared_retained` の無い旧記録は、`review` と `review.rerun` のどちらでも、それぞれ空の配列として読む。
 
-`review`（停止時はエラー出力の `details`）は対象サイクルの、`finish`・`recover` は run 全体の記録から `retained_details` を作る。各項目は `path`・`reason`・`source`・`cycle` を持ち、後処理の報告にあれば `state_file`・`run_record` も含む。`source: after_run` は後処理の保持報告または出力を読めなかった記録、`source: reviewer` は後処理で保持・回収を確認していないレビュアーの申告を表す。同じサイクルで後処理が退役を報告したセッションとその配下のパスは一覧に出さない。後処理で保持を確認できたパスとその配下は、レビュアーの申告として重ねて載せない。`retained` にもこれらのパスが文字列で入るが、loop の回収対象（`run.json` の `resources`）には登録しない。`finish`・`recover` は、停止を確認した runner 出力を回収する前に、保存済みの結果と中断した後処理の stdout ログから保持情報を補う。
+`review`（停止時はエラー出力の `details`）は対象サイクルの、`finish`・`recover` は run 全体の記録から `retained_details` を作る。各項目は `path`・`reason`・`source`・`cycle` を持ち、後処理の報告にあれば `state_file`・`run_record` も含む。`source: after_run` は後処理の保持報告または出力を読めなかった記録、`source: reviewer` は後処理で保持・回収を確認していないレビュアーの申告を表す。同じサイクルで後処理が退役を報告したセッションとその配下のパスは一覧に出さない。後処理で保持を確認できたパスとその配下は、レビュアーの申告として重ねて載せない。`retained` にもこれらのパスが文字列で入るが、loop の回収対象（`run.json` の `resources`）には登録しない。`finish`・`recover` は、停止を確認した runner 出力を回収する前に、保存済みの結果から保持情報を補う。後処理の結果が未記録、または停止未確認として記録済みの場合、`recover` は操作者が停止を確認してから同じ出力先の stdout ログを保全し、回収前に保持情報を補う。
 
 **payload の欄を補う条件（`review.reviewers[]`）**
 
