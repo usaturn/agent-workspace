@@ -691,7 +691,26 @@ def test_second_failure_after_retry_stops_without_launching(fx: Fixture) -> None
     assert not (mod.ledger_dir(fx.spec) / "review-3").exists()
 
 
-def test_same_request_is_resubmitted_twice_after_retry_and_the_third_is_refused(fx: Fixture) -> None:
+def test_same_request_after_outside_changes_is_refused_without_launching(fx: Fixture) -> None:
+    counter = fx.tmp / "launches"
+    steps = [{"kind": "append", "path": str(counter), "content": "x"}]
+    first = fx.run_external(fx.scenario("first", {}, steps, status="response_failed"))
+    assert first["state"] == "failed"
+    review_dir = Path(first["review_dir"])
+    record_path = review_dir / "review.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["outside_changes"] = [str(fx.tmp / "external")]
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    reviews_before = set(review_dir.parent.iterdir())
+
+    with pytest.raises(mod.AdmissionRejected):
+        fx.run_external(fx.scenario("again", completed([]), steps))
+
+    assert counter.read_text(encoding="utf-8") == "x"
+    assert set(review_dir.parent.iterdir()) == reviews_before
+
+
+def test_same_request_limit_still_applies_after_a_different_request(fx: Fixture) -> None:
     counter = fx.tmp / "launches"
     steps = [{"kind": "append", "path": str(counter), "content": "x"}]
     first = fx.run_external(fx.scenario("first", completed([]), steps, raw="not JSON"))
@@ -710,13 +729,18 @@ def test_same_request_is_resubmitted_twice_after_retry_and_the_third_is_refused(
     for name in ("again-1", "again-2"):
         resubmitted = fx.run_external(fx.scenario(name, {}, steps, status="response_failed"))
         assert resubmitted["state"] == "failed"
-    assert counter.read_text(encoding="utf-8") == "xxxx"
+    context = fx.context
+    fx.context += "追加のコメントを確認した。\n再現条件も追記した。\n"
+    other = fx.run_external(fx.scenario("other-context", {}, steps, status="response_failed"))
+    assert other["state"] == "failed"
+    fx.context = context
+    assert counter.read_text(encoding="utf-8") == "xxxxx"
     reviews_before = sorted(path.name for path in mod.ledger_dir(fx.spec).iterdir())
 
-    with pytest.raises(mod.ReviewInputError):
+    with pytest.raises(mod.AdmissionRejected):
         fx.run_external(fx.scenario("again-3", completed([]), steps))
 
-    assert counter.read_text(encoding="utf-8") == "xxxx"
+    assert counter.read_text(encoding="utf-8") == "xxxxx"
     assert sorted(path.name for path in mod.ledger_dir(fx.spec).iterdir()) == reviews_before
 
 
@@ -1149,6 +1173,8 @@ def test_unsaved_diagnostic_keeps_runner_logs_and_review_result(fx: Fixture, mon
         raise OSError(errno.EACCES, f"{hidden} {fx.tmp}")
 
     monkeypatch.setattr(mod.diagnostics, "diagnose_attempt", fail_diagnose)
+    # 認証の失敗を出し直すのではなく、診断を書けない別の依頼と比較する。
+    fx.context += "別の調査で確認した補足。\n"
     config = fx.config(
         Assignment(agents=["a"]),
         {"a": failing_agent(preflight_message("X" + uuid.uuid4().hex.upper() + "_TOKEN"))},
