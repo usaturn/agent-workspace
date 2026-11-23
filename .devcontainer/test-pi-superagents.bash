@@ -311,6 +311,53 @@ DATE_EOF
         || fail "${script##*/} must keep the first models.json backup when it reruns in the same second"
 }
 
+# opencode_go・commandcode_goat は定義が変わらないと退避を作らないので、同じ setup の再実行では
+# 退避名はぶつからない。同じ models.json を退避する別の setup を同じ秒に続けて実行すると、
+# 退避名（秒単位）が同じになり、2 つ目が 1 つ目の退避（最初の内容）を上書きすると、成功表示の
+# まま最初の models.json を失う。固定の時刻を返す fake の date で同じ秒を作り、最初の内容が
+# どれかの退避に残ることを確かめる。退避名の文字列は照合しない。
+test_setups_keep_first_backup_when_run_back_to_back_in_same_second() {
+    local home bin models original backup found
+    local -a backups
+    home="${TEST_ROOT}/setup-back-to-back"
+    bin="${TEST_ROOT}/setup-back-to-back-bin"
+    mkdir -p "${home}/.pi/agent" "$bin"
+    models="${home}/.pi/agent/models.json"
+    original="${TEST_ROOT}/setup-back-to-back-original.json"
+    printf '%s\n' '{"providers":{"commandcode":{"models":[{"id":"user-original"}]},"opencode-go":{"models":[{"id":"user-original"}]},"deepinfra-distill":{"models":[{"id":"openai/gpt-oss-20b"}]}}}' > "$models"
+    cp "$models" "$original"
+    cat > "${bin}/date" <<'DATE_EOF'
+#!/bin/sh
+printf '%s\n' '20261111-120000'
+DATE_EOF
+    # opencode_go は `pi --list-models <model>` の出力で provider とモデルの列の一致を確かめる。
+    cat > "${bin}/pi" <<'PI_EOF'
+#!/bin/sh
+if [ "${1:-}" = "--list-models" ]; then
+    printf 'opencode-go %s\n' "${2:-}"
+fi
+exit 0
+PI_EOF
+    chmod +x "${bin}/date" "${bin}/pi"
+    env -u PI_CODING_AGENT_DIR -u COMMANDCODE_API_KEY HOME="$home" PATH="${bin}:${PATH}" \
+        zsh "${REPO_ROOT}/scripts/setup_pi_commandcode_goat.zsh" >/dev/null 2>&1 \
+        || fail "setup_pi_commandcode_goat.zsh must succeed on an existing environment"
+    env -u PI_CODING_AGENT_DIR HOME="$home" PATH="${bin}:${PATH}" OPENCODE_API_KEY=dummy \
+        zsh "${REPO_ROOT}/scripts/setup_pi_opencode_go.zsh" >/dev/null 2>&1 \
+        || fail "setup_pi_opencode_go.zsh must succeed after another setup in the same second"
+    mapfile -t backups < <(find "${home}/.pi/agent" -maxdepth 1 -name 'models.json.bak.*')
+    assert_eq "${#backups[@]}" 2 "each setup must keep its own models.json backup"
+    found=0
+    for backup in "${backups[@]}"; do
+        if cmp -s "$backup" "$original"; then
+            found=1
+            break
+        fi
+    done
+    [ "$found" -eq 1 ] \
+        || fail "the first models.json must survive in a backup when another setup runs in the same second"
+}
+
 INSTALL_SCRIPT="${REPO_ROOT}/.devcontainer/install_beforehand.bash"
 
 # ---------------------------------------------------------------- pi-distill 撤去
@@ -410,6 +457,7 @@ test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi.zsh" deep
 test_setup_updates_existing_environment "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
 test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi.zsh" deepinfra DEEPINFRA_TOKEN=dummy
 test_setup_keeps_backup_on_same_second_rerun "${REPO_ROOT}/scripts/setup_pi_alibaba.zsh" alibaba
+test_setups_keep_first_backup_when_run_back_to_back_in_same_second
 make_fake_pi
 test_remove_distill_fails_when_manifest_residue_remains
 test_remove_distill_fails_when_still_registered
