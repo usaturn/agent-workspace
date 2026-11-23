@@ -23,10 +23,14 @@
 # 同じ材料で解決できるかを確かめる（pi_superagents_require_tier_models）。子 Pi は
 # 解決できないと警告だけを出して別の provider のモデルで動き、成功として終わるため。
 # 子 Pi の中でも、拡張（pi-superagents-tier-guard.ts）が同じ解決を確かめて止める。
+# pigs はその前に OpenDesign Go の推論拡張を確認する。不足があれば、読み込んだヘルパの
+# checkout、または setup が記録した配置元（ダイジェストが一致する場合）から修復する。
 #
 # PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 のときは exec せず、実行予定の argv を
 # 1 行 1 要素で出力する。テスト用。auth.json の読み取りと tier の確認はしない。
 #
+
+typeset -g _pi_superagents_helper_dir="${${(%):-%x}:A:h}"
 
 # OpenDesign Go の推論拡張専用。import なし・同期の factory・型注釈の除去だけで動く
 # 書き方を前提にする（Pi が一般に受け付ける拡張を検査するものではない）。
@@ -934,7 +938,160 @@ process.exit(1);
 ' "$(command -v pi)" "$@"
 }
 
+# 配置済みの tier だけを見る。設定が読めない場合は既存の tier の確認に任せる。
+# 呼び出し側の reply に不足の種類を、修復する順に返す。
+pi_superagents_reasoning_shortages() {
+    local config="$1" extension="$2"
+    reply=()
+    if ! node -e '
+const { readFileSync } = require("node:fs");
+const isObject = value => typeof value === "object" && value !== null && !Array.isArray(value);
+try {
+    const tiers = JSON.parse(readFileSync(process.argv[1], "utf8"))?.superagents?.modelTiers;
+    const targeted = isObject(tiers) && Object.values(tiers).some(value => {
+        const model = isObject(value) ? value.model : value;
+        return typeof model === "string" && /^opendesign-go\//i.test(model.trim());
+    });
+    process.exit(targeted ? 0 : 1);
+} catch { process.exit(1); }
+' -- "${config}" >/dev/null 2>&1; then
+        return 0
+    fi
+    if [[ ! -f "${extension}" ]] || ! pi_opendesign_go_reasoning_loads "${extension}"; then
+        reply+=(extension)
+    fi
+    if ! pi_superagents_config_lists_extension "${config}" "${extension}"; then
+        reply+=(registration)
+    fi
+}
+
+pi_superagents_has_repair_materials() {
+    local root="$1" launcher="$2" relative
+    for relative in scripts .devcontainer .devcontainer/pi-superagents; do
+        [[ -d "${root}/${relative}" && ! -L "${root}/${relative}" ]] || return 1
+    done
+    for relative in scripts/setup_pi_opendesign_go.zsh scripts/setup_pi_superagents.zsh \
+        ".devcontainer/pi-superagents/${launcher}.json" .devcontainer/pi-opendesign-go-reasoning.ts; do
+        [[ -f "${root}/${relative}" && ! -L "${root}/${relative}" ]] || return 1
+    done
+}
+
+# 呼び出し側の reply に、成功時は root を、失敗時は理由を返す。起動時の cwd は修復元にしない。
+pi_superagents_repair_root() {
+    local launcher="$1" root="${_pi_superagents_helper_dir:h}" digest
+    if [[ "${_pi_superagents_helper_dir:t}" == .devcontainer ]] && pi_superagents_has_repair_materials "${root}" "${launcher}"; then
+        reply=("${root}")
+        return 0
+    fi
+    if ! pi_superagents_read_source_record; then
+        reply=("修復に使うワークスペースが見つかりません（配置元の記録がないか、読み取れません）。")
+        return 1
+    fi
+    root="${reply[1]:A}"
+    if ! pi_superagents_has_repair_materials "${root}" "${launcher}"; then
+        reply=("記録されたワークスペースに修復の材料がそろっていません。")
+        return 1
+    fi
+    if ! digest="$(pi_superagents_repair_digest "${root}")" || [[ "${digest}" != "${reply[2]}" ]]; then
+        reply=("配置元の修復の材料が記録と一致しません。")
+        return 1
+    fi
+    reply=("${root}")
+}
+
+pi_superagents_reasoning_repair_failed() {
+    local launcher="$1" config="$2" extension="$3" reason="$4" log_file="$5" shortage
+    shift 5
+    if [[ "$1" == extension ]]; then
+        print -ru2 -- "[${launcher}] 子 Pi 用の拡張を読み込めません: ${(V)extension}"
+    else
+        print -ru2 -- "[${launcher}] tier 設定を読めないか、子 Pi 用の拡張が指定されていません: ${(V)config}"
+    fi
+    print -ru2 -- "  自動修復を中止しました: ${reason}"
+    if [[ -n "${log_file}" ]]; then
+        print -ru2 -- "  setup のログ: ${(V)log_file}"
+    fi
+    print -ru2 -- "  手動で直すには、更新済みのワークスペースのルートで次を実行してください:"
+    for shortage in "$@"; do
+        case "${shortage}" in
+            extension) print -ru2 -- "  zsh scripts/setup_pi_opendesign_go.zsh --extension-only" ;;
+            registration) print -ru2 -- "  zsh scripts/setup_pi_superagents.zsh" ;;
+        esac
+    done
+}
+
+# stdout には成功の要約だけを返す。ロックの FD はこのサブシェルの終了で閉じる。
+pi_superagents_repair_reasoning() (
+    local launcher="$1" config="$2" extension="${HOME}/.local/bin/pi-opendesign-go-reasoning.ts"
+    local -a reply repaired
+    pi_superagents_reasoning_shortages "${config}" "${extension}"
+    (( ${#reply} )) || return 0
+
+    local lock="${HOME}/.pi/agent/extensions/subagent.d/.pi-opendesign-go-reasoning-repair.lock" lock_fd
+    if ! { zmodload zsh/system && : >> "${lock}"; } 2>/dev/null; then
+        print -ru2 -- "[${launcher}] 子 Pi 用の推論拡張の修復に使うロックを用意できませんでした。"
+        return 1
+    fi
+    if ! zsystem flock -t 60 -f lock_fd "${lock}" 2>/dev/null; then
+        print -ru2 -- "[${launcher}] 別の起動が子 Pi 用の推論拡張を修復中のため、修復を始められませんでした。その修復が終わってから起動し直してください。"
+        return 1
+    fi
+    pi_superagents_reasoning_shortages "${config}" "${extension}"
+    (( ${#reply} )) || return 0
+
+    local -a shortages=("${reply[@]}")
+    if ! pi_superagents_repair_root "${launcher}"; then
+        pi_superagents_reasoning_repair_failed "${launcher}" "${config}" "${extension}" "${reply[1]}" "" "${shortages[@]}"
+        return 1
+    fi
+    local root="${reply[1]}" log_dir log_file shortage script status_code
+    if ! log_dir="$(mktemp -d 2>/dev/null)"; then
+        pi_superagents_reasoning_repair_failed "${launcher}" "${config}" "${extension}" "ログの保存先を作れません。" "" "${shortages[@]}"
+        return 1
+    fi
+    log_file="${log_dir}/repair.log"
+
+    local -a setup_args
+    for shortage in "${shortages[@]}"; do
+        case "${shortage}" in
+            extension) setup_args=(setup_pi_opendesign_go.zsh --extension-only) ;;
+            registration) setup_args=(setup_pi_superagents.zsh) ;;
+        esac
+        script="${setup_args[1]}"
+        if { zsh "${root}/scripts/${script}" "${setup_args[@]:1}" </dev/null >> "${log_file}" 2>&1; } 2>/dev/null; then
+            repaired+=("${shortage}")
+        else
+            status_code=$?
+            pi_superagents_reasoning_repair_failed "${launcher}" "${config}" "${extension}" \
+                "${script} が終了コード ${status_code} で止まりました。" "${log_file}" "${shortages[@]:${#repaired}}"
+            return 1
+        fi
+    done
+
+    pi_superagents_reasoning_shortages "${config}" "${extension}"
+    if (( ${#reply} )); then
+        pi_superagents_reasoning_repair_failed "${launcher}" "${config}" "${extension}" \
+            "置き直した後も不足が残っています。" "${log_file}" "${reply[@]}"
+        return 1
+    fi
+
+    if ! { rm -f -- "${log_file:?}" && rmdir -- "${log_dir:?}"; } 2>/dev/null; then
+        print -r -- "${launcher}: 一時ログの保存先を片付けられませんでした: ${(V)log_dir}"
+    fi
+    for shortage in "${repaired[@]}"; do
+        case "${shortage}" in
+            extension) print -r -- "${launcher}: 読み込めなかった推論拡張を setup_pi_opendesign_go.zsh --extension-only で置き直しました。" ;;
+            registration) print -r -- "${launcher}: 推論拡張の登録がなかったため setup_pi_superagents.zsh で tier 設定を置き直しました（以前の設定は .bak.<日時> に退避）。" ;;
+        esac
+    done
+)
+
 pi_superagents_exec() {
+    local repair_reasoning=0
+    if [[ "$1" == --repair-opendesign-go-reasoning ]]; then
+        repair_reasoning=1
+        shift
+    fi
     local launcher="$1"
     shift
 
@@ -1007,6 +1164,12 @@ pi_superagents_exec() {
         return 0
     fi
 
+    local repair_notes="" tier_status=0
+    if (( repair_reasoning )); then
+        # 判定と setup にプロンプトを読ませず、修復の要約は tier の確認より後に出す。
+        repair_notes="$(pi_superagents_repair_reasoning "${launcher}" "${config}" </dev/null)" || return 1
+    fi
+
     if (( vertex )); then
         pi_google_vertex_require_models "${launcher}" || return 1
         local auth_overlay
@@ -1034,16 +1197,23 @@ try {
         # <(...) は pipe。here-string / 一時ファイルや argv に秘密を置かず、
         # Pi の TUI 用 stdin は元の端末のままにする。FD 3 は bwrap が消費する。
         pi_superagents_require_tier_models "${launcher}" "${config}" "${agent_dir}" - "${tier_guard}" \
-            < <(printf '%s' "${auth_overlay}") || return 1
+            < <(printf '%s' "${auth_overlay}") || tier_status=1
+    else
+        pi_superagents_require_tier_models "${launcher}" "${config}" "${agent_dir}" "${auth_file}" "${tier_guard}" || tier_status=1
+    fi
+    if (( tier_status )); then
+        [[ -z "${repair_notes}" ]] || print -ru2 -- "${repair_notes}"
+        return 1
+    fi
+    if (( vertex )); then
         exec 3< <(printf '%s' "${auth_overlay}")
         unset auth_overlay
-    else
-        pi_superagents_require_tier_models "${launcher}" "${config}" "${agent_dir}" "${auth_file}" "${tier_guard}" || return 1
     fi
 
     # bwrap は bind 先が存在することを要求する。dry-run に副作用を残さないよう、
     # 実際に起動するときだけ用意する。
     mkdir -p "${shared_dir}"
 
+    [[ -z "${repair_notes}" ]] || print -ru2 -- "${repair_notes}"
     exec "${args_[@]}"
 }

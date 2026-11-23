@@ -2,21 +2,26 @@
 
 ランチャーの起動前の tier の確認（`.devcontainer/pi-superagents-exec.zsh`）は、Pi の SDK で
 親 Pi が読み込む pi-superagents を探し、同梱の `default-config.json` の tier も確かめる（#764）。
-一時 HOME でその確認を通すテストのために、次の 2 つを作る。ネットワークは使わない。
+一時 HOME でその確認を通すテストのために、次の補助を用意する。外部へは通信しない。
 実物の SDK の入口は、ヘルパと同じく PATH の Pi の実体から上へ辿って求める。
 
 - `install_pi_superagents`: `pi install npm:@teelicht/pi-superagents` と同じ配置
   （agent dir の `settings.json` の `packages` と `npm/node_modules/@teelicht/pi-superagents/`）
 - `write_pi_sdk_package`: CLI は偽で、SDK は PATH の実物の Pi を再 export するパッケージ
+- `serve_fake_openai_providers`: localhost の OpenAI 互換サーバ。Pi が過去の思考を再送する内容を記録する
 """
 
 from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Mapping
+import threading
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from tools.test_support.repos import TestSupportError
 
@@ -92,3 +97,86 @@ def write_pi_sdk_package(package_dir: Path, *, overrides: str = "") -> Path:
     reexport = f"export * from {json.dumps(_real_sdk_entry().as_uri())};\n"
     (package_dir / "sdk.mjs").write_text(reexport + overrides, encoding="utf-8")
     return package_dir
+
+
+@dataclass
+class FakeOpenAIProviders:
+    """偽の OpenAI 互換サーバ。2 回目以降の要求を messages ごと記録する。"""
+
+    port: int = 0
+    requests: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+
+    def url(self, provider: str) -> str:
+        return f"http://127.0.0.1:{self.port}/{provider}/v1"
+
+    @property
+    def messages(self) -> list[list[dict[str, Any]]]:
+        """2 回目以降の要求の messages（1 回目は会話の最初の user だけ）。"""
+        return [request["messages"] for request in self.requests[1:]]
+
+
+def _chunk(delta: dict[str, object], finish: str | None = None) -> dict[str, object]:
+    chunk: dict[str, object] = {
+        "id": "r",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "m",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+    if finish is not None:
+        chunk["usage"] = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+    return chunk
+
+
+def _sse(chunks: list[dict[str, object]]) -> bytes:
+    return b"".join(f"data: {json.dumps(chunk)}\n\n".encode() for chunk in chunks) + b"data: [DONE]\n\n"
+
+
+@contextmanager
+def serve_fake_openai_providers(thought: str) -> Generator[FakeOpenAIProviders]:
+    fake = FakeOpenAIProviders()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            fake.requests.append(body)
+            if len(fake.requests) == 1:
+                # 思考と、存在しない関数の tool call を返す。Pi はこれを assistant メッセージにする。
+                data = _sse(
+                    [
+                        _chunk({"role": "assistant", "reasoning": thought}),
+                        _chunk(
+                            {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {"name": "nonexistent_tool", "arguments": "{}"},
+                                    }
+                                ]
+                            }
+                        ),
+                        _chunk({}, "tool_calls"),
+                    ]
+                )
+            else:
+                data = _sse([_chunk({"role": "assistant", "content": "ok"}), _chunk({}, "stop")])
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    fake.port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield fake
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
