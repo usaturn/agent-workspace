@@ -761,7 +761,8 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
    ```bash
    ls -l /mnt/resonite/photos
    # 画像は内容を表示せず、読み取りが成功することだけ確かめる
-   head -c 64 /mnt/resonite/photos/<Windows から書いた既知のファイル> > /dev/null
+   known_photo='/mnt/resonite/photos/<Windows から書いた既知のファイル>'   # <...> を実際のファイル名に置き換える（単一引用符は残す。空白を含んでもよい）
+   head -c 64 -- "$known_photo" > /dev/null
    touch /mnt/resonite/photos/.ro-probe    # Read-only file system で失敗すること
    touch /mnt/resonite/managed/.ro-probe   # Read-only file system で失敗すること
    ```
