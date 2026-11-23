@@ -235,3 +235,21 @@ def test_a_differently_cased_pr_url_shares_the_lock(loop: Any, env: Any) -> None
         )
 
     assert (error.value.code, error.value.stage) == (3, "lock_held")
+
+
+def test_no_fix_needed_finalize_result_that_is_not_merged_does_not_end_the_cycle(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    env.start()
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
+    result = kit.finalize_result(tmp_path / "final.json", "no_fix_needed", merged=False)
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)
+
+    assert (error.value.code, error.value.stage) == (4, "merge_mismatch")
+    cycle = json.loads((env.run_dirs[-1] / "cycle-1.json").read_text(encoding="utf-8"))
+    assert cycle["state"] == "planning"
+    assert json.loads((env.run_dirs[-1] / "run.json").read_text(encoding="utf-8"))["result"] is None
