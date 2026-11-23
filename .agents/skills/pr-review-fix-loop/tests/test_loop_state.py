@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, cast
 
@@ -271,6 +272,12 @@ def test_finalize_from_an_earlier_cycle_at_the_same_head_does_not_end_this_cycle
     reuse_or_run(loop, env)
     old_comment = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
     stop_reason = "external: PR の base が一致しない"
+    loop.finish(first, abort=stop_reason)
+
+    second = Path(env.start()["run_dir"])
+    reuse_or_run(loop, env)
+    comment = env.gh.post_record(kit.round_record(2, head, "no_fix_needed", []))
+    # 更新時刻の照合とは別に、前のコメントを参照する結果の拒否を確かめる。
     result = tmp_path / "previous-final.json"
     result.write_text(
         json.dumps(
@@ -286,11 +293,6 @@ def test_finalize_from_an_earlier_cycle_at_the_same_head_does_not_end_this_cycle
         ),
         encoding="utf-8",
     )
-    loop.finish(first, abort=stop_reason)
-
-    second = Path(env.start()["run_dir"])
-    reuse_or_run(loop, env)
-    comment = env.gh.post_record(kit.round_record(2, head, "no_fix_needed", []))
 
     with pytest.raises(loop.LoopError) as error:
         loop.cycle_end(second, github=env.github, finalize_result=result)
@@ -300,6 +302,51 @@ def test_finalize_from_an_earlier_cycle_at_the_same_head_does_not_end_this_cycle
         item["check"] == "comment_id" and item["expected"] == comment and item["actual"] == old_comment
         for item in error.value.errors
     )
+    assert json.loads((second / "cycle-1.json").read_text(encoding="utf-8"))["state"] == "planning"
+    assert json.loads((second / "run.json").read_text(encoding="utf-8"))["result"] is None
+
+
+def test_stale_unposted_finalize_does_not_end_a_cycle_with_an_unposted_record(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    first = Path(env.start()["run_dir"])
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    stop_reason = "external: PR の base が一致しない"
+    result = tmp_path / "previous-final.json"
+    result.write_text(
+        json.dumps(
+            {
+                "outcome": "stopped",
+                "merged": False,
+                "issues": [],
+                "blocked_by": "base_conflict",
+                "stop_reason": stop_reason,
+                "rejection": {
+                    "target": {
+                        "kind": "pull_request",
+                        "repository": kit.repository,
+                        "number": kit.number,
+                        "revision": head,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    old_time = result.stat().st_mtime - 86_400
+    os.utime(result, (old_time, old_time))
+    loop.finish(first, abort=stop_reason)
+
+    second = Path(env.start()["run_dir"])
+    reuse_or_run(loop, env)
+    record_file = tmp_path / "record.json"
+    record_file.write_text(json.dumps(kit.round_record(1, head, "no_fix_needed", [])), encoding="utf-8")
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(second, github=env.github, record_file=record_file, finalize_result=result)
+
+    assert (error.value.code, error.value.stage, error.value.cause) == (2, "arguments", "input")
     assert json.loads((second / "cycle-1.json").read_text(encoding="utf-8"))["state"] == "planning"
     assert json.loads((second / "run.json").read_text(encoding="utf-8"))["result"] is None
 

@@ -2758,12 +2758,19 @@ def _read_cycle_finalize(
     )
     try:
         result = _read_finalize(path)
-    except LoopError as error:
-        error.target = cycle_target
-        error.errors = [{"check": "arguments", "location": str(path), "message": error.reason}]
-        error.preserved = preserved
-        error.operations = [_finalize_input_operation()]
-        raise
+        mtime = path.stat().st_mtime
+    except (LoopError, OSError) as error:
+        reason = error.reason if isinstance(error, LoopError) else f"{path} の更新時刻を取得できない: {error}"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            cause="input",
+            target=cycle_target,
+            errors=[{"check": "arguments", "location": str(path), "message": reason}],
+            preserved=preserved,
+            operations=[_finalize_input_operation()],
+        ) from error
     mismatches: list[dict[str, Any]] = []
     comment = _finalize_section(result, "comment")
     finalize_comment_id = comment.get("comment_id")
@@ -2784,11 +2791,22 @@ def _read_cycle_finalize(
     kind = None if mismatches else _finalize_pending_kind(result)
     if mismatches or kind is not None:
         mismatches.extend(_finalize_target_errors(run, cycle, path, result))
+    # started_at は秒単位なので、この比較では同じ秒の更新時刻も受け付ける。
+    if mtime < datetime.fromisoformat(cycle.started_at).timestamp():
+        mismatches.append(
+            {
+                "check": "finalize_age",
+                "location": str(path),
+                "message": "finalize の結果ファイルがこのサイクルの開始より前に書かれている",
+                "expected": f"{cycle.started_at} 以降",
+                "actual": datetime.fromtimestamp(mtime, UTC).isoformat(),
+            }
+        )
     if mismatches:
         raise LoopError(
             2,
             "arguments",
-            "finalize の対象がこのサイクルの PR・HEAD または判断の記録と一致しない",
+            "finalize の結果がこのサイクルと一致しない",
             cause="input",
             target=cycle_target,
             errors=mismatches,

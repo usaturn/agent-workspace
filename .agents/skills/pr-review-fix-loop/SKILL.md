@@ -114,7 +114,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | 3 `state` | `order` / `ended` | 計画中のサイクルが無いか、run が終了済み。別の工程が `next` にあればそちらへ進む。終わった run のサイクルはやり直さない |
 | 4 `record_missing` | `record` | このサイクルの記録が PR に無く、`--record-file` も無い。finalize の結果は読まない。finalize の待ち・確認待ちは `execution.md` 3 章に従って終端の結果を渡す。結果に `comment` があれば新しく投稿しない。`no_fix_needed` は finalize.py が投稿する。`fixes_pushed`・`stopped` は計画を完了して投稿し、同じ引数で呼ぶ。投稿 helper の失敗を確認したら `--record-file` を渡す。続けられなければ `finish --abort` |
 | 4 `record_inconsistent` | `record` | `--record-file` が壊れているか PR・HEAD・`round` が違う、または記録の整合検査に失敗した。`rejection.errors` の全件を読む。未投稿の記録は、正しいファイルを確認するか、根拠を確認し review-fix-planning の規則で直して、未投稿のまま `--record-file` で渡し直す。自分が投稿した記録は、直す根拠がある場合だけ、同じ規則で直して投稿し直す。他者の投稿、または直す根拠や正しいファイルが無ければ `finish --abort`（条件 3、経路が無ければ 5） |
-| 2 `arguments` | `input` | `no_fix_needed` の `--finalize-result` の欠落・形式違い、採用した PR コメントと結果の `comment.comment_id` の不一致、待ち・確認待ちの結果の `rejection.target` の欠落・PR や HEAD の不一致、`fixes_pushed` の `--pushed-sha` の欠落など。正しい引数で呼び直す。結果ファイルの取り違えなら、このサイクルの finalize が出した結果を渡し直す |
+| 2 `arguments` | `input` | `no_fix_needed` の `--finalize-result` の欠落・形式違い、このサイクルの開始より前に書かれた結果、採用した PR コメントと結果の `comment.comment_id` の不一致、待ち・確認待ちの結果の `rejection.target` の欠落・PR や HEAD の不一致、`fixes_pushed` の `--pushed-sha` の欠落など。正しい引数で呼び直す。結果ファイルの取り違えなら、このサイクルの finalize が出した結果を渡し直す |
 | 4 `pushed_head_mismatch` | `record` | `--pushed-sha` と記録の `commit` が違うか、`commit` が push 前のサイクルの HEAD と同じ。自分の push の記録との照合で SHA の写し違いと分かれば正しい SHA で 1 回。`--pushed-sha` と異なる未投稿の記録の `commit` に誤りがあると確認できたら、push して読み戻した SHA で直し、未投稿のまま `--record-file` で渡し直す。投稿済みの記録の訂正は review-fix-planning の規則で直して投稿し直す。訂正の根拠が無ければ自分の push として保存せず `finish --abort`（条件 3） |
 | 4 `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない。観測した状態を確認し `finish --abort` |
 | 4 `pushed_head_mismatch` | `wait` | PR の HEAD が push 前のサイクルの HEAD のままか、記録の commit より前（compare の `behind`）。下の remote 照合で続け方を決める |
@@ -156,6 +156,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - `cycle-end` が `follow_up: base_conflict` を返したら、待ちではなくサイクルが `stopped` で終わっている。finalize を繰り返さず、`finish` で閉じて [base-conflict.md](references/base-conflict.md) の手順へ進む。
 - base を取り込むのは、競合で停止し、読み直した PR が `CONFLICTING` であるなど、base-conflict.md の条件を満たすときだけとする。単独起動では、停止した工程（`cycle-begin`・最終化）にかかわらず、取り込みの前に閉じた run の `status --run <run_dir>` の `cycles_remaining` を確かめる。0 なら取り込まない。取り込みの merge commit をレビューする新しい run を始められないためである。取り込んで push したら、`--base-merge` を付け、下の手順で新しい run を始める。取り込みは同文書の 1 節の回数の上限にも従う。
+- 単独起動で base-conflict.md の手順から新しい run を `start` するときは、base の取り込みの有無にかかわらず、同文書が示す元のオプション（必要なら `--base-merge` も）に、下の「同じ起動の中での作り直し」の `--continue-from <前の run_dir>` と `--failure-signature` を足す。
 - 判断の記録が `stopped` なら、同じ run の中で計画を続ける経路は無い。`finish` の後、`stop_reason` の分類と内訳を下の表で確認する。待ち・競合以外で finalize が `stopped` なら、`stop_reason` と `blocked_by`（`head_moved`・`record_changed`・`ci_failed` など）を読んで原因に合う続け方を選ぶ。同じ入力を機械的に繰り返さない。
 
 | 停止の内訳 | 司令塔が確かめること | 続け方 | 終える理由（条件） |
