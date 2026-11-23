@@ -64,6 +64,7 @@
 
   helper が自分で照合する操作（`run_record.py post` の `already_posted`、`finalize.py`）は、helper の結果に従う。ただし `run_record.py post` が `failed` を返したときは、失敗の段階で分ける。`comment.md` は POST の前に保存されるので、その存在は書き込みの証拠にならない。
   - `result.json` の `error` が秘密の検査（Gitleaks）の検出・実行不能を示す: 書き込みは無い。「止まるもの」の秘密情報の疑いとして評価する。代わりの状況コメントは投稿しない。claim は解放せず、未解放の ref を報告する既存の扱いに従う。
+  - `rejection.kind: stop_stage`（`stage: compose`）: GitHub への読み書きは行っていない。照合・代わりの状況コメント・claim の解放には進まず、`issue-to-pr` 5 章「実行記録の投稿」の 3 に従い、各停止に `stage` を足した新しい request で次の番号の出力先に 1 回だけ実行し直す。実行し直しも失敗したら、秘密の検査の失敗は同節の 5 で扱い、それ以外は下の「それ以外の `failed`」に従う。
   - それ以外の `failed`: POST の応答が失われた可能性がある。代わりの状況コメント・claim の解放の前に、同じ Issue のコメントを読み取りだけで照合する。helper の `_find_existing` と同じく、作者の `author_association` が信頼できるもの（`OWNER`・`MEMBER`・`COLLABORATOR`）で、本文が保存した `comment.md` とバイト列で一致するコメントに限る。見つかれば投稿済みとして URL を記録し、代わりのコメントを足さない。読み取りに成功しても見つからなければ既存の手順（短い状況コメントを 1 回だけ）に進む。照合の上限後も読み取れなければ、投稿も claim の解放もせず、未解放の ref とローカル記録を報告する。
   - helper を同じ出力先で再実行しない。
 

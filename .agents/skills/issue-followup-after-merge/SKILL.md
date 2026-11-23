@@ -226,10 +226,12 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 2. **ボードの子（`<!-- planning-parallel-issues board:... -->`）:**
    - `finish` と下の 3（実行記録の投稿）まで自分の claim を保持してから、`.agents/skills/planning-parallel-issues/references/session-workflow.md`（「継続・公開・解放」）および `references/github-operations.md`（「固定 ref による claim のプロトコル」）の手順と調整役の権限に従って親への反映と claim の解放を行う（このスキルに具体的な操作手順を写さない）。親 Issue を自分の判断で close・書き換えしない。
 3. **実行記録の投稿（`run_record.py post`）:**
-   - `change` のある run は、`issue-to-pr` 5 章「実行記録の投稿」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" post`）の終端の規則のまま 1 回投稿する（`pr_created`・`merged`・`stopped`）。
-   - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回投稿する（`outcome` は `"stopped"`、`pr` は `null`）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
+   - `post` はどの経路でも原則 1 回とし、`issue-to-pr` 5 章「実行記録の投稿」の 3 の実行し直しの例外（秘密の検査・`stop_stage`）に従う。
+   - `change` のある run は、`issue-to-pr` 5 章「実行記録の投稿」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" post`）の終端の規則に従って投稿する（`pr_created`・`merged`・`stopped`）。
+   - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` で投稿する（`outcome` は `"stopped"`、`pr` は `null`）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
+   - `stops` の各停止に `stage` を書く。値は `.agents/issue-format.md` の 6 章「停止の段階」の表から、止まった工程に対応するものを選ぶ。
    - この `stopped` の記録の `stops` には、run を終えた理由を 1 件以上書く（`outcome` が `stopped` の記録は `stops` が空だと作れない。`issue-to-pr` 5 章の「停止が無ければ空」は、この記録には当てはめない）。
-     - `finish` まで終えて追加 PR が無い run: `kind: "expected"` の 1 件にする。`reason` には、実際に済ませた確認・記録（`verify` の項目と結果、`record` の内容、または残作業なし。未確認を `next` に残したときはその旨も）と、追加の変更が要らないため PR を作る工程に進まずに終えたことを書く。正常に済んだ作業を、失敗・中断・障害として書かない。
+     - `finish` まで終えて追加 PR が無い run: `kind: "expected"` の 1 件にする。この正常終了の 1 件の `stage` は、表の「マージ後の残作業」の行から選ぶ。`reason` には、実際に済ませた確認・記録（`verify` の項目と結果、`record` の内容、または残作業なし。未確認を `next` に残したときはその旨も）と、追加の変更が要らないため PR を作る工程に進まずに終えたことを書く。正常に済んだ作業を、失敗・中断・障害として書かない。
      - 実際の停止の理由がある run（2 章の 8 のオプション検査の拒否、`finish` の拒否を含む 7 章の停止）: その理由を書き、`kind` は `issue-to-pr` 3 章の停止の分類で決める。上の正常な終了の 1 件に置き換えない。
    - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では、`STATE` と `FINISH_REQUEST` を置いたセッションディレクトリ（`STATE_SESSION`）を `agent_tmp.py rm` で削除する。未確認・未完了を残して `finish`（`close: false`）で終える run（`--merge` なしの run を含む）と、7 章の止まる run では、再開のためにセッションディレクトリを残し、`STATE` の完全パスを報告する。
 4. **Issue 候補の選別:** 1〜3（`finish`、実行記録の投稿、ボードの子では claim の解放）を終えた後、5 の報告の前に、下の「Issue 候補の選別」を 1 回だけ行う。
@@ -468,7 +470,7 @@ PR ごとに次の順で行う。
 
 停止時は次を必ず行う。
 
-- 実行記録の準備（2 章の 7。引き継ぎでは `issue-to-pr` 2 章）が済んでいれば、`issue-to-pr`「停止時の報告」に従い `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を 1 回試みる（未マージなら `outcome: "stopped"`、マージ済みなら後続処理の失敗を `stops` に残した `outcome: "merged"`）。**単独指定で `survey` 失敗、または `route` が `open_pr`・`blocked`・`initial` で止まる場合は実行記録の準備の前なので、ledger も実行記録の投稿も無い。** Herdr ペイン名の更新規則も `issue-to-pr` 3 章に従う。
+- 実行記録の準備（2 章の 7。引き継ぎでは `issue-to-pr` 2 章）が済んでいれば、`issue-to-pr`「停止時の報告」に従い `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` を原則 1 回試みる（未マージなら `outcome: "stopped"`、マージ済みなら後続処理の失敗を `stops` に残した `outcome: "merged"`）。各停止の `stage` は 6 章の 3 に従い、実行し直しは `issue-to-pr` 5 章「実行記録の投稿」の 3 の例外（秘密の検査・`stop_stage`）に従う。**単独指定で `survey` 失敗、または `route` が `open_pr`・`blocked`・`initial` で止まる場合は実行記録の準備の前なので、ledger も実行記録の投稿も無い。** Herdr ペイン名の更新規則も `issue-to-pr` 3 章に従う。
 - **`STATE` を削除せずに残し**（単独指定の `initial` で `own` と `user_prs` が空のまま終える場合、および `STATE` 未作成で空のセッションディレクトリを削除した場合を除く）、停止報告に次をすべて書く。
   - 停止した理由
   - `STATE` の完全パス（入力確定前に止まった場合や削除した場合はその旨）
