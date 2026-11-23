@@ -95,6 +95,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - 挙動の再現が要るときは、review-fix-planning 2 章の専用 worktree で確かめる。
    - 関連検証が失敗したら、review-fix-planning の規則どおり原因を診断して直す。loop は計画の結果を待ち、サイクルを終えない。
    - 各 `run_roles.py` の出力は、結果の転記・取込・accept の後に review-fix-planning の `cleanup_roles.py` で worktree の登録だけを外す。`roles.json`・ログ・receipt・出力は `cycle-end` が読むので残す。retained/exit2/`roles.json` 不在のときは消さず、完全パスと理由を最終報告へ渡す。
+   - 採否を決めた後、修正の方針・実装の前に、review-fix-planning の「3. 採否を決める」の「pr-review-fix-loop から呼ばれたとき（初回調査の判定）」のとおり `tally --run <run_dir> --decisions <file>` を呼び、返った `investigation.action` に従って初回調査を行う。両入口（issue-to-pr の `--merge`・単独の起動）とも同じで、調査の状態は `investigation --run <run_dir> --mark <状態>` で記録する（[records.md](references/records.md) の 3.2 節）。
    - review-fix-planning は、状況コメント（判断の記録）を投稿して、`fixes_pushed`・`no_fix_needed`・`stopped` のどれかで終わる。
 4. **`cycle-end`**: 呼ぶ前に、この計画の全 role-run の cleanup が済んだことを planner の報告で確認する（role-run が無いサイクルはこの確認を省略する）。`ROUND_DIR` と role 出力はまだ消さない。次の引数を付けて呼ぶ。
    - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、出力ディレクトリの完全パスを渡す。実際の割り当てに加え、試行の観測・診断と保護対象の変化を記録する（[records.md](references/records.md) 4.3 節）。
@@ -104,6 +105,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - このサイクルの判断が `no_fix_needed` なら、finalize.py を呼ぶときに `cycle-begin` が返した `finalize_result_file`（再開時は計画中の `status --run <run_dir>` にも表示）を `--result-file` に渡す。`cycle-end` はその置き場所から結果を読むので `--finalize-result` は不要。指定するなら同じファイルに限る。`--round-dir <dir>` には記録・本文・検証記録を置いたディレクトリ（`ROUND_DIR`）を渡す。
    - finalize が待ち・確認待ちを返したら、[execution.md](../review-fix-planning/references/execution.md) の 3 章に従い、同じ `--result-file` で finalize を続け、終端の結果が書かれてから `cycle-end` を呼ぶ。採用した記録が `no_fix_needed` で、置き場所に待ちの結果があれば、`cycle-end` は `finalize_pending` で拒否し、状態を変えない。
    - `--record-file <file>`: 投稿 helper が失敗し、状況コメントを投稿できなかったと確かめた場合は、投稿しようとした記録の JSON を渡す。
+   - `--structural-fix`: 根本原因の調査の裁定に基づく構造修正を push したサイクルだけ付ける。`fixes_pushed` で push の照合を通り、確認表（`REVIEW_DIR/structural-checks/<push した SHA>.md`）が `role: initial` の調査の `result.json`・`verdict.json` を参照し、その調査が `completed`（停止確認済み）で裁定が `adopt`・`partially_adopt` のときだけ受け付け、push した SHA を起動の状態（`launch.structural_pushes`）に残す。条件を満たさなければ記録を書かずに終了コード 2 で拒否するので、付けずに同じ `cycle-end` をやり直す。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。
 
 `cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを、AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained` には、loop 自身が作って残した資源のほか、後処理が保持したセッションやレビュアーが申告したパス（`retained_details`）も入る。いずれも role-run の片付け結果ではないので、`retained` が空でも片付けの証拠にしない。
@@ -123,6 +125,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | 4 `merge_mismatch` | `wait` | finalize は `merged: true` だが PR が未マージ。マージを再送せず、反映を待って同じ引数で 1 回。まだ未マージならマージ済みと記録せず `finish --abort`（条件 3） |
 | 4 `merge_mismatch` | `record` | 別の HEAD がマージされた場合は、このサイクルのマージと扱わず `finish --abort`。finalize が `no_fix_needed` かつ `merged: false` なら、置き場所に誤った結果があったと確かめ、そこにこのサイクルの正しい結果がある場合だけ同じ `cycle-end` を 1 回。直せなければ `finish --abort`（いずれも条件 3） |
 | 4 `finalize_pending` | `wait` | `no_fix_needed` の記録に対し、同じ PR・HEAD の finalize が待ち・確認待ちを返した。`cycle-end` は状態を変えずに拒否する。`execution.md` 3 章に従い、終端の結果で呼び直すか、上限・予算に達した場合（条件 1）や必要な確認ができない場合（条件 3）は `finish --abort` |
+| 3 `state` | `investigation_unresolved` | 修正の前に処理する調査（`pending`・`launching`・`running`）が起動の状態に残っている（`fixes_pushed`・`no_fix_needed` のとき）。review-fix-planning の 3. の手順で調査を処理して `investigation --mark` で記録してから、同じ `cycle-end` を呼ぶ。起動できない理由があれば `launch_failed` の `result.json` を書いて `--mark ended` |
+| 4 `launch_skipped` | `launch` | 修正の前の初回調査の判定（`tally`）を通らずに push した（呼び忘れ・食い違いを補った結果で初めて発火の条件が成り立った、または `tally` を使っている起動で、このサイクルの `tally` の項目も確認済みの一覧も無い）。記録は書かれていない。確認済みの一覧を作り直せる場合はそれを先に行って同じ `cycle-end`、それ以外は `next_operations` の `finish --abort` で異常として閉じる |
 
 拒否では `run.json`・`cycle-<n>.json` を書き換えない。`cause: wait` ではサイクルを閉じず、run の結果も決めない。`rejection.next_operations` の `when` を満たす操作（待つ、finalize.py の再実行など）を行ってから、同じサイクルの `cycle-end` をやり直す。cause だけを見て繰り返さない。
 
@@ -233,6 +237,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 ## 記録
 
 loop の記録の形式・置き場所・終了コードは [references/records.md](references/records.md) にある。記録は進行と参考データの索引で、レビュー・確認・判断の中身は既存の成果（レビューファイル、`findings/`、`verified/`、判断の記録）をパスと SHA-256 で参照する。
+
+起動（同じ依頼を進める run の並び）の状態は `run.json` の `launch` にあり、`status --run` の `launch` で読む。起動の識別（`id`・`runs`）、通算の有効なレビュー回数（`valid_reviews`）、必須の Fix の連続の回数（`required_streak`）、予算上の消費の回数（`cycles_consumed`）、調査の状態と対象の HEAD（`investigations`）、裁定、構造修正の push の SHA（`structural_pushes`）を、両入口から同じ形で読める。単独起動の作り直し（`--continue-from`）と issue-to-pr の作り直し（`--launch-from`。issue-to-pr が渡す内部の文脈）で引き継ぎ、利用者が新しく起動した依頼は新しい起動になる。形と境界は [records.md](references/records.md) の 3.2 節。
 
 ## ランタイムごとの違い
 
