@@ -12,6 +12,7 @@
 - 規則の読み込み（``load_rules``・``missing_labels``）: 節とラベルの定義は ``.agents/issue-format.md``
   （``area:`` は登録プロジェクトなら ``.agents/projects/<name>.md``）の表から読み、Python に写さない
 - 本文・ラベル・タイトルの検査（``check_issue``）と CLI（``main``）
+- PR 本文の Issue 関係宣言の判定（``declares_issue_ref``）
 
 行の走査（``scan_lines``）は、コードブロックの囲みの中の行をブロックの候補にも見出しにもしない。
 CRLF の本文は、各行の末尾の CR を外して判定する（``unwrap_original`` だけは CR を落とさずに返す）。
@@ -25,7 +26,7 @@ import json
 import re
 import sys
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -377,6 +378,129 @@ def _candidates(lines: list[ScannedLine]) -> list[ScannedLine]:
 def block_candidates(text: str) -> list[ScannedLine]:
     """コードブロックの外で、行頭の空白 0〜3 個の後に ``<!-- issue-format:`` が来る行。"""
     return _candidates(scan_lines(text))
+
+
+# ---------------------------------------------------------------------------
+# PR 本文の Issue 関係宣言
+# ---------------------------------------------------------------------------
+
+_QUOTE_PREFIX = re.compile(r"^ {0,3}> ?")
+_LIST_PREFIX = re.compile(r"^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])(?P<padding> {1,4}(?=[^ ])| |$)")
+_REF_FENCE_OPEN = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
+_REF_FENCE_CLOSE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,}) *$")
+_COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
+_COMMENT_MARKER = re.compile(r"<!--|-->")
+_PARAGRAPH_BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|(?:=+|-+) *$)")
+_THEMATIC_BREAK = re.compile(r"^ {0,3}(?P<marker>[-*_])(?: *(?P=marker)){2,} *$")
+_RELATION_LINE = re.compile(
+    r"^ {0,3}(?:refs|clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed)):?[ \t]+(?P<refs>.+)$",
+    re.ASCII | re.IGNORECASE,
+)
+_REF_SEP = re.compile(r"[ \t]*,[ \t]*|[ \t]+")
+_REF_REPO = r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+"
+_ISSUE_REF = re.compile(
+    rf"(?:https://github\.com/(?P<url_repo>{_REF_REPO})/issues/|(?P<short_repo>{_REF_REPO})?#)"
+    r"(?P<number>[1-9][0-9]*)(?![0-9])(?(url_repo)/?)"
+)
+
+
+def _continue_ref_containers(line: str, containers: Sequence[int | None]) -> tuple[str, int]:
+    """既存の引用・リストのうち、この行でも明示的に続いている深さを返す。"""
+    for depth, indent in enumerate(containers):
+        if indent is None and (quote := _QUOTE_PREFIX.match(line)):
+            line = line[quote.end() :]
+        elif indent is not None and (not line.strip(" ") or line.startswith(" " * indent)):
+            line = line[indent:]
+        else:
+            return line, depth
+    return line, len(containers)
+
+
+def _top_level_ref_lines(body: str) -> Iterator[str | None]:
+    """最上位の段落の行を元のテキストで返す。段落の区切りは None。"""
+    # None は引用、整数は親コンテナからリスト内容までの字下げ幅。
+    containers: list[int | None] = []
+    # 直前の行がコンテナ内の段落の一部なら、接頭辞のない行も遅延継続できる。
+    can_continue_lazily = False
+    fence: str | None = None
+    in_comment = False
+    for raw in body.split("\n"):
+        line = raw.removesuffix("\r")
+        rest, depth = _continue_ref_containers(line.expandtabs(4), containers)
+        if depth < len(containers):
+            # コンテナを抜けると、その中のフェンスとコメントブロックも終わる。
+            fence = None
+            in_comment = False
+        if fence is not None:
+            if (close := _REF_FENCE_CLOSE.match(rest)) and close["marker"].startswith(fence):
+                fence = None
+            yield None
+            continue
+        if in_comment:
+            in_comment = "-->" not in rest
+            yield None
+            continue
+
+        # この行の接頭辞から始まる新しいコンテナ。水平線はリスト項目より優先する。
+        opened: list[int | None] = []
+        while (thematic_break := _THEMATIC_BREAK.match(rest)) is None:
+            if quote := _QUOTE_PREFIX.match(rest):
+                opened.append(None)
+                rest = rest[quote.end() :]
+            elif item := _LIST_PREFIX.match(rest):
+                content = rest[item.end() :]
+                opened.append(item.end() if content.strip(" ") else item.start("padding") + 1)
+                rest = content
+            else:
+                break
+        # scan_lines と同じ記号・長さ・字下げの条件。backtick の info に backtick は不可。
+        if (start := _REF_FENCE_OPEN.match(rest)) and not (start["marker"][0] == "`" and "`" in start["info"]):
+            fence = start["marker"]
+
+        # 行頭の HTML コメントブロックだけが後続行を隠す。行中の記号はその行だけを除く。
+        comment_start = _COMMENT_OPEN.match(rest)
+        if comment_start is not None:
+            in_comment = "-->" not in rest[comment_start.end() :]
+        block_break = (
+            fence is not None
+            or comment_start is not None
+            or not rest.strip(" ")
+            or _PARAGRAPH_BREAK.match(rest) is not None
+            or thematic_break is not None
+        )
+        if depth < len(containers) and can_continue_lazily and not opened and not block_break:
+            # 接頭辞がなくても、空行や新しいブロックのない段落は同じコンテナ内。
+            yield None
+            continue
+        containers[depth:] = opened
+        can_continue_lazily = bool(containers) and not block_break
+        yield None if containers or block_break or _COMMENT_MARKER.search(rest) else line
+
+
+def declares_issue_ref(body: str | None, repo: str, number: int) -> bool:
+    """関係の宣言（Refs または closing キーワード）だけの段落で対象 Issue を探す。"""
+    target_repo, target_number = repo.casefold(), str(number)
+    only_relations = True
+    found = False
+    for line in _top_level_ref_lines(body or ""):
+        if line is None:
+            if only_relations and found:
+                return True
+            only_relations, found = True, False
+        elif only_relations:
+            relation = _RELATION_LINE.fullmatch(line.rstrip(" \t"))
+            if relation is None:
+                only_relations = False
+                continue
+            for token in _REF_SEP.split(relation["refs"]):
+                ref = _ISSUE_REF.fullmatch(token)
+                if ref is None:
+                    only_relations = False
+                    break
+                ref_repo = ref["url_repo"] or ref["short_repo"] or repo
+                if ref_repo.casefold() == target_repo and ref["number"] == target_number:
+                    found = True
+    return only_relations and found
 
 
 # ---------------------------------------------------------------------------
@@ -850,7 +974,6 @@ def missing_labels(rules: Rules, existing: Iterable[str]) -> list[LabelDefinitio
 # ---------------------------------------------------------------------------
 
 _BOARD_START = re.compile(r"^<!-- planning-parallel-issues:(?P<name>.+):start -->$")
-_COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 # wrap_original が囲みの前後に付ける行（summary に < と > は入らない）
 _DETAILS_OPEN = re.compile(r"^<details><summary>[^<>]*</summary>$")
 _DETAILS_CLOSE = "</details>"
