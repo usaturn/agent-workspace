@@ -147,22 +147,27 @@ esac
 exit 0
 """
 
-# gitleaks の tarball 展開だけは本物の tar を通せないので、中身の代わりに
-# `gitleaks version` が成功するスクリプトを置く。
+# Gitleaks と gomi の tarball は展開せず、指定されたメンバー名で
+# バージョンを表示する実行可能なスクリプトを置く。
 TAR = """\
 #!/bin/bash
+set -e
 directory="."
+member=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
     -C)
         shift
         directory="$1"
         ;;
+    *)
+        member="$1"
+        ;;
     esac
     shift
 done
-printf '#!/bin/bash\\nprintf "0.0.0\\\\n"\\n' > "${directory}/gitleaks"
-exit 0
+printf '#!/bin/bash\\nprintf "0.0.0\\\\n"\\n' > "${directory}/${member:?}"
+chmod 0755 "${directory}/${member:?}"
 """
 
 
