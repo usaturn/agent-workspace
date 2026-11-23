@@ -120,6 +120,7 @@ Claude Code は `/context`、Pi は起動時の一覧または `/skill:` の補�
 | `area: cli` | `1d76db` | CLI のコマンド、引数、出力 |
 | `area: core` | `1d76db` | 宣言、モデル、変換、ワークフロー |
 | `area: adapters` | `1d76db` | ResoniteLink・Flux との連携 |
+| `area: resonite-blender` | `1d76db` | Resonite・Blender のワールド、モデル、ツール |
 | `area: tests` | `1d76db` | ローカルテスト、実機テスト、fixture |
 | `area: docs` | `1d76db` | README、利用・開発文書 |
 | `area: skills` | `1d76db` | 同梱スキルと同期 |
