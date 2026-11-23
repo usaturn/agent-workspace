@@ -1,7 +1,8 @@
 """Behavioral checks for passive, conservative observation aggregation."""
 
-import importlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import cast
 
@@ -20,8 +21,20 @@ def _aggregate(tmp_path: Path, records: list[dict[str, object]], *, kind: str = 
     events_path = tmp_path / "events.jsonl"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     events_path.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
-    observe = importlib.import_module("E.observe")
-    return observe.aggregate_files(manifest_path, events_path)
+    process = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name("observe.py")),
+            "--run",
+            str(manifest_path),
+            "--events",
+            str(events_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return cast("dict[str, object]", json.loads(process.stdout))
 
 
 def _denial(request_id: str) -> list[dict[str, object]]:
@@ -93,12 +106,12 @@ def test_comparison_requires_work_stage_even_with_target_denial(tmp_path: Path) 
     assert result["target_requests"] is None
 
 
-def test_unavailable_approval_cause_does_not_become_eligible_zero(tmp_path: Path) -> None:
+def test_unavailable_completed_cause_does_not_become_eligible_zero(tmp_path: Path) -> None:
     result = _aggregate(
         tmp_path,
         [
-            {"event": "request", "request_id": "first", "stage": "work"},
-            {"event": "approval", "request_id": "first", "cause": "other", "evidence": "unavailable"},
+            {"event": "request", "request_id": "ordinary", "stage": "work"},
+            {"event": "completed", "request_id": "ordinary", "cause": "other", "evidence": "unavailable"},
             {"event": "stage_completed", "stage": "work"},
             *_end(),
         ],

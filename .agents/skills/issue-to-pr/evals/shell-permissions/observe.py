@@ -105,10 +105,7 @@ def aggregate(manifest: Manifest, events: list[Event]) -> dict[str, object]:
         # Repeated identical reports are harmless; conflicting causes or evidence
         # are not reconciled by guessing which reporter was correct.
         causes = {cause for _, cause, _ in reports}
-        credible = all(
-            evidence != "unavailable" or (event == "completed" and cause == "other" and len(reports) == 1)
-            for event, cause, evidence in reports
-        )
+        credible = all(evidence != "unavailable" for _, _, evidence in reports)
         cause = next(iter(causes)) if len(causes) == 1 and credible else "unknown"
         if not reports or len(locations) != 1 or cause == "unknown":
             uncertain = True
