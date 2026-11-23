@@ -50,12 +50,12 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `tool_root`・`tool_commit` | helper とスキルを読んだ親 checkout と、その commit（レビュアーの worktree はこの commit から作る） |
 | `pinned_review_tools` | 新しい run だけ `true`。レビュアーの skill・参照文書・helper を `tool_commit` に固定し、起動 cwd（attempt worktree）の版を使う。この項目より前に作った旧 run では項目自体が無く、読み取り後に状態を更新しても書き足さない。旧版の司令塔は厳格な形式検証でこの run を開けない |
 | `controller` | `{"model", "runtime"}`（司令塔） |
-| `options` | `max_cycles`、`hold_action`、`assign`（`--assign` の値）、`template`、`config`、`fresh_review` |
+| `options` | `max_cycles`、`hold_action`、`assign`（`--assign` の値）、`template`、`config`、`fresh_review`。連鎖した run の `max_cycles` は元の上限ではなく、この run の開始時に残っていた枠 |
 | `assignments` | 読み込んだ設定の有効な割り当て。`review.inspect` と `fix.implement`・`fix.self-review`・`fix.fix-check`（`agents`・`fallback`） |
 | `started_at`・`ended_at` | run の開始・終了時刻 |
 | `aborted_at` | `finish --abort` を最初に受理した UTC の日時。中断していない run と、この項目を記録する前の run では `null` |
 | `state` | `running`・`ended`・`held`（停止を確認できない資源があり、ロックを保持）・`abandoned`（結果の無いまま回収した） |
-| `result` | `{"outcome", "ended_by", "stop_reason", "merged", "cycles"}`。`outcome` は `fixes_pushed`・`no_fix_needed`・`stopped`、`ended_by` は `outcome`・`cycle_limit`・`abort` |
+| `result` | `{"outcome", "ended_by", "stop_reason", "merged", "cycles"}`。`outcome` は `fixes_pushed`・`no_fix_needed`・`stopped`、`ended_by` は `outcome`・`cycle_limit`・`abort`。`cycles` は引き継いだ分を含めず、この run のサイクル数だけを記録する |
 | `resources` | `[{"path", "kind": "runner_output", "cycle", "state", "reason"}]`。`state` は `created`（未回収）・`removed`・`retained`（消さずに残した）。診断を保存できなかった場合や、成功していない試行の原因を分類できなかった場合（`cause: unknown`）、保存した診断を読み直せない場合も、ログを含む出力を `retained` にする（4.1 節） |
 | `notes` | `recover` で受け取った確認の事実など |
 | `herdr_pane` | `{"state", "pane_id", "label", "reason"}`。`start` が現在の Herdr ペインの名前を変えた結果。この項目より前に作った run では `null` |
@@ -63,6 +63,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `env_overrides` | `{<agent>: [<環境変数の名前>]}`。修復（`forward_env`）で、この run の間だけ担当の転送に足す名前。値は書かない。設定ファイルは変えない。無ければ空 |
 | `repaired_agents` | この run で修復の対象にしたレビュアー（`actual_agent`）。修復による再実行はレビュアーごとに run で 1 回まで。無ければ空 |
 | `base_merge` | `--base-merge` で渡された merge commit とその 2 つの親 `{"commit", "parents"}`（GitHub の順序のまま。1 つ目が feature 側、2 つ目が base 側）。その run のすべてのサイクルのレビュアーへの依頼文に入れる。無い run（この項目より前に作った run を含む）では `null` |
+| `chain` | `start --continue-from` で引き継いだ連鎖（下記 `Chain`）。連鎖の無い run には保存しない |
 
 `aborted_at` は `finish --abort` の受理時に結果とともに、資源監査より前に保存する。資源の停止を確認できず `held` になっても、後の `recover` や `finish` では変更しない。`ended_at` は回収などを終えて run が終了した時刻のままで、中断時刻の代わりには使わない。
 
@@ -77,6 +78,30 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `failed` | `herdr` が無い、0 以外で終わった、または期限（10 秒）までに終わらなかった | `HERDR_PANE_ID` | 失敗の理由（`start` の `warnings` にも入る） |
 
 名前を変えるのは、`start` がロックを取って `run.json` を保存した後だけである。`start` が失敗する場合は `herdr` を呼ばない。`failed` でも `start` は成功し、run はロックを持ったまま続く。
+
+### 3.1 run の連鎖（`chain`）
+
+| `Chain` のキー | 値 |
+| --- | --- |
+| `previous_run_id`・`previous_run_dir`・`previous_run_sha256` | 直前の run の ID・ディレクトリ・`run.json` の SHA-256 |
+| `max_cycles` | 連鎖全体の元のサイクル上限 |
+| `runs` | 直前の run までの各 run の記録（`ChainRun`、古い順）。新しく作る run 自身は含まない |
+| `cycles_carried` | `runs` の `cycles` の合計。新しい run の `options.max_cycles` は `max_cycles - cycles_carried` |
+| `failures` | `runs` の `failure_signature` ごとの回数 |
+
+| `ChainRun` のキー | 値 |
+| --- | --- |
+| `run_id`・`run_dir` | 引き継いだ run の ID・ディレクトリ |
+| `state` | `ended` または `abandoned` |
+| `outcome`・`ended_by`・`stop_reason` | 引き継いだ run の `result` の各欄。結果が無ければ `null` |
+| `cycles` | その run で始めたサイクルの数（途中で止まったものも含む） |
+| `failure_signature` | その run を閉じた原因として、次の `start` に渡された分類 |
+
+`start --continue-from <前の run_dir> --failure-signature <分類>:<対象>:<要点>` で前の run の連鎖を引き継ぐ。2 つの引数は一緒に指定し、原因は 1 行（空白なし）で渡す。`--issue-number` とは併用できない。対象はこの PR の保存先にある `ended` または `abandoned` の run で、ロックを持たず、マージ済みでなく、後続の run が無いものに限る。`--max-cycles` は元の上限と同じ値にする。PR のロックを取ってから後続の有無を照合し、履歴を読めなければ `record_unreadable`、引き継ぐサイクルが上限に達していれば `limit` で拒否し、新しい run は作らない。
+
+- `start` の出力の `chain` は `run.json` に保存する `Chain` と同じ。`same_failure` は `signature`（今回渡した原因）、`count`（直前の run を含む `runs` のうち、その原因で閉じた run の数）、`mechanical_retry_exhausted`（`count > 1`）を持つ。同じ原因での機械的な再試行の枠が尽きても、別の是正が可能なため `start` 自体は拒否しない。
+- `--continue-from` 無しの `start` では `chain`・`same_failure` は `null`。`notes` に同じ PR で未マージのまま終了または回収され、後続の run が無いものの `run_id`・`run_dir`・`state` と、同じ起動での作り直しなら引き継ぐよう案内する `message` を返す。通知であり、新しい run の作成は拒否しない。該当する run が無い場合や `--continue-from` を指定した場合の `notes` は空。
+- `status --run` の `chain` も `run.json` の `Chain` と同じで、連鎖の無い run では `null`。トップレベルの `cycles_remaining` は、連鎖の有無によらず `options.max_cycles` からこの run で始めたサイクル数を引いた値。
 
 ## 4. サイクル（`cycle-<n>.json`）
 
@@ -94,6 +119,10 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `review.batch` | runner の run ID・state・assignments・`result_file`（写し）・`outside_changes`（識別した対象以外の監査できない登録）・`unprotected_changes`（対象とそれ以外の checkout の変化・回収と対象自身の監査の失敗。多くはほかのセッションの worktree。古い記録には無い） |
 | `review.output_dir`・`comments_file`・`started_at`・`ended_at`・`seconds`・`cleanup` | レビューの実行と回収 |
 | `planning` | `round`・`comment_id`・`posted`、`outcome`・`commit`・`stop_reason`・`merged`、判断の件数（`state` 別・`change` 別）、`planning_file`・`verified_file` とその SHA-256、`finalize`（結果の内容・`result_file`・`round_dir`）、`role_runs[]`（`run_roles.py` の出力ごとの実際の担当・状態と、試行の観測・有限の診断、保護対象の変化。4.3 節）、`ended_at` |
+| `planning.pushed_sha` | `fixes_pushed` のときに必須の `cycle-end --pushed-sha <SHA>` で渡し、記録の `commit` と一致した、この依頼で push して読み戻した完全な SHA。無ければ項目を保存しない |
+| `planning.foreign_head` | `fixes_pushed` の記録の `commit` より先に進んだ PR の HEAD。ほかの push を `planning.commit` に混ぜない。該当しなければ項目を保存しない |
+
+`cycle-end` の成功出力の `foreign_head` は、`planning.foreign_head` の SHA（該当しなければ `null`）。SHA があるとき、サイクルの `outcome` は `fixes_pushed` のままだが、run は `stopped`（`ended_by: outcome`）になり、`next` は `finish`。finalize が `blocked_by: base_conflict` で停止したときは `outcome: stopped`、`next` は `finish` で、`follow_up: base_conflict` を返す。それ以外では `follow_up` は出力しない。
 
 **payload の欄を補う条件（`review.reviewers[]`）**
 
@@ -268,7 +297,7 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | 1 | 想定外の内部エラー（stderr に traceback） | ― |
 | 2 | 引数・入力の誤り | `arguments`、`config` |
 | 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`、`interrupted_review`、`interrupted_repair` |
-| 4 | 対象の食い違い | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch` |
+| 4 | 対象の食い違い、または待ち・確認待ち | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch`、`finalize_pending` |
 | 5 | 外部（GitHub・git・runner）の失敗 | `github`、`git`、`parent`、`runner` |
 | 6 | 全レビュアーの結果を受け付けられなかった | `review` |
 | 7 | 資源の停止を確認できない（ロックを保持） | `resources` |
@@ -278,6 +307,33 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 `check-options` は記録を書かない。成功の出力は `{"status": "ok", "options", "assignments", "next": null}` で、`options` は `run.json` の `options` から `fresh_review` を除いた形、`assignments` は `run.json` と同じ形である。失敗は終了コード 2（`arguments`・`config`）で、`run_dir` と `next` は null。
 
 失敗の出力は `{"status": "error", "stage", "reason", "run_dir", "next", "requires_input"}`。全レビュアーの失敗（終了コード 6）では、診断の参照や保存不能の理由を含む `rejected` も返す（4.1 節）。`requires_input` は、`next` に足すオプションと、そこに書く事実の説明（`recover` の `--operator-confirmed-stopped` など）。書きかけの値を実行させないよう、`next` にはそのオプションを含めない。失敗しても、それまでに保存した記録と runner の結果は書き換えない。引数の書式の誤り（argparse が拒否するもの）だけは、標準エラー出力の usage と終了コード 2 で、JSON を書かない。
+
+`cycle-end` の主な拒否と原因:
+
+| コード | `stage` | `rejection.cause` | 条件 |
+| --- | --- | --- | --- |
+| 3 | `state` | `order` / `ended` | 計画中のサイクルが無い、または run が終了済み |
+| 2 | `arguments` | `input` | `--finalize-result` の欠落・形式違い、待ちの結果の `rejection.target` の欠落・PR または HEAD の不一致、`fixes_pushed` の `--pushed-sha` の欠落など |
+| 4 | `record_missing` | `record` | このサイクルの判断の記録が PR に無く、`--record-file` も無い（finalize の待ち・確認待ちの判定が先） |
+| 4 | `record_inconsistent` | `record` | `--record-file` の記録が壊れているか PR・HEAD・`round` が違う、`check_input_basis`・`check_against` の失敗、受け付けない `outcome` など |
+| 4 | `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない |
+| 4 | `pushed_head_mismatch` | `record` | `--pushed-sha` と記録の `commit` が違うか、`commit` が push 前のサイクルの HEAD と同じ |
+| 4 | `pushed_head_mismatch` | `wait` | PR の HEAD が push 前のサイクルの HEAD のままか、記録の `commit` の祖先（compare の `behind`）。remote の読み取りへ進む |
+| 4 | `pushed_head_mismatch` | `head_moved` | PR の HEAD が記録の `commit` を含まない（`diverged`）、または compare が想定外の値 |
+| 4 | `merge_mismatch` | `wait` | finalize の結果は `merged: true` だが、PR は未マージ |
+| 4 | `merge_mismatch` | `record` | finalize は `merged: true` だが別の HEAD がマージされた、または finalize の結果は `no_fix_needed` だが `merged: false` |
+| 4 | `finalize_pending` | `wait` | この PR・HEAD に一致する finalize の `stopped` の結果で、`merged: false` かつ `wait_for` が `ci`・`mergeable` のいずれか、または `blocked_by` が `merge_unconfirmed`・`record_unconfirmed` のいずれか。判断の記録が PR にまだ無い場合も同じ |
+
+`cycle-end` は拒否で `run.json`・`cycle-<n>.json` を書き換えない。`cause: wait`（`scope: operation`）はサイクルも run も終えていないことを示す。`rejection.next_operations` の `operation`・`when`・`effect` を読み、条件を満たす操作の後に同じ `cycle-end` をやり直す。cause だけを見て繰り返さない。
+
+照合に関する拒否の `rejection.target` は `run_id`・`run_dir`・`pr` とサイクルの `cycle`・`head` を示す。`rejection.errors` は検査ごとの `check`・`location`・`message` と、照合した値の `expected`・`actual` などを持つ。`rejection.preserved` には、拒否の判断に用いた保全済みの情報を返す。該当するものだけが入り、拒否で変更・削除しない。
+
+| `rejection.preserved[].kind` | 値 |
+| --- | --- |
+| `record_file` | `--record-file` で渡した判断の記録の `path` |
+| `pr_comment` | 採用した判断の記録の `id`（`comment_id`）とコメントへの参照 `ref` |
+| `record_commit`・`pushed_sha` | 記録の `commit` と、引数 `--pushed-sha` で照合に使った `sha` |
+| `finalize_result`・`round_dir` | `--finalize-result`・`--round-dir` の各 `path` |
 
 ## 6. マージ後の中断記録の照合（`reconcile.json`）
 
