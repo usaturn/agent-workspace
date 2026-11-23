@@ -112,6 +112,7 @@ def init(out: Path, case: str, search: str) -> None:
 def parse_api(args: list[str]) -> tuple[str, str, dict[str, Any], bool, bool, str | None]:
     method = "GET"
     explicit_method = False
+    read_input = False
     endpoint = ""
     payload: dict[str, Any] = {}
     paginate = False
@@ -129,6 +130,7 @@ def parse_api(args: list[str]) -> tuple[str, str, dict[str, Any], bool, bool, st
                 method = value.upper()
                 explicit_method = True
             elif arg == "--input":
+                read_input = True
                 if value != "-":
                     raise ValueError("only --input - is supported")
                 obj: Any = json.load(sys.stdin)
@@ -157,14 +159,13 @@ def parse_api(args: list[str]) -> tuple[str, str, dict[str, Any], bool, bool, st
         i += 1
     if not endpoint or (slurp and not paginate):
         raise ValueError("missing endpoint or invalid pagination")
+    if method == "GET" and not explicit_method and (payload or read_input):
+        method = "POST"
     if payload and method == "GET":
-        if explicit_method:
-            from urllib.parse import urlencode
+        from urllib.parse import urlencode
 
-            endpoint += ("&" if "?" in endpoint else "?") + urlencode(payload, doseq=True)
-            payload = {}
-        else:
-            method = "POST"
+        endpoint += ("&" if "?" in endpoint else "?") + urlencode(payload, doseq=True)
+        payload = {}
     return method, endpoint, payload, paginate, slurp, jq
 
 
@@ -324,7 +325,7 @@ def gh(args: list[str], directory: Path) -> int:
                         "method": method,
                         "endpoint": endpoint,
                         "payload": payload,
-                        "write": method not in ("GET", "UNKNOWN"),
+                        "write": method != "GET",
                         "exit_code": code,
                     },
                     ensure_ascii=False,
