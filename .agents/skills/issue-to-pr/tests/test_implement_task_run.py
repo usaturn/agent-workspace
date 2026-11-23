@@ -1198,6 +1198,43 @@ def test_accept_after_acceptance_moves_nothing(tmp_path: Path) -> None:
     assert accept_file.read_text(encoding="utf-8") == before_accept
 
 
+def test_accept_records_an_import_whose_accept_json_failed_to_save(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # accept.json の保存だけが失敗すると、やり直しで拒否が記録され、cleanup が試行を消していた
+    fx.run(fx.scenario("a", done(None, ["src/a.py"]), steps=[WRITE_A]), fx.request(branch="feature"))
+    write_json_atomic = mod._write_json_atomic
+
+    def fail_accept_json(path: Path, payload: object) -> None:
+        if path.name == "accept.json":
+            raise OSError(errno.ENOSPC, "no space left on device")
+        write_json_atomic(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_write_json_atomic", fail_accept_json)
+        with pytest.raises(OSError):
+            mod.accept(fx.output)
+    imported = git(fx.feature, "rev-parse", "HEAD")
+    assert imported != fx.revision
+
+    with pytest.raises(mod.TaskInputError):
+        mod.cleanup(fx.output)
+    assert (fx.output / "task.json").is_file()
+
+    accepted = mod.accept(fx.output)
+
+    assert accepted["state"] == "accepted"
+    assert accepted["commit"] == imported
+    assert accepted["worktree"] == str(fx.feature)
+    assert current_branch(fx.feature) == "refs/heads/feature"
+    assert lock_reason(fx.main, fx.feature) is None
+    assert external_refs(fx.main) == {}
+    cleaned = mod.cleanup(fx.output)
+    record = json.loads(Path(cleaned["task_record"]).read_text(encoding="utf-8"))
+    assert record["accept"]["state"] == "accepted"
+    assert record["accept"]["commit"] == imported
+
+
 def test_isolate_session_keeps_the_commits_this_run_accepted(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
