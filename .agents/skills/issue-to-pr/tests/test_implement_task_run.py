@@ -1359,3 +1359,44 @@ def test_accept_leaves_readable_records_after_isolating_for_an_undecodable_name(
     capsys.readouterr()
     assert mod.main(["cleanup", "--run-dir", str(fx.output)]) != 2
     mod.TaskRecord.model_validate_json(mod.task_record_path(fx.output).read_bytes())
+
+
+def test_accept_refuses_a_case_that_passes_before_the_implementation(fx: Fixture) -> None:
+    # 実装の前でも通るケース（test_always）と RED になるケース（test_value）を同じファイルに足し、
+    # 司令塔が両方を RED として申告した形。申告漏れの検査ではなく RED の判定で拒否されることを確かめる
+    test_file = "tests/test_a.py"
+    test_source = (
+        "from pathlib import Path\n\n\n"
+        "def read() -> str:\n"
+        "    return Path(__file__).resolve().parents[1].joinpath('src/a.py').read_text(encoding='utf-8')\n\n\n"
+        "def test_value() -> None:\n"
+        "    assert read() == 'a = 2\\n'\n\n\n"
+        "def test_always() -> None:\n"
+        "    assert read()\n"
+    )
+    agent = fx.scenario(
+        "a",
+        done(files=["src/a.py", test_file]),
+        steps=[WRITE_A, {"kind": "write", "path": test_file, "content": test_source}, COMMIT],
+    )
+    cases = [f"{test_file}::test_value", f"{test_file}::test_always"]
+    red = {
+        "pytest": {
+            "argv": [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", "."],
+            "tests": [test_file],
+            "cases": cases,
+        }
+    }
+    fx.run(agent, fx.request(allowed_files=["src/a.py", "tests/"], red=red))
+
+    with pytest.raises(mod.AcceptRefused):
+        mod.accept(fx.output)
+
+    assert git(fx.feature, "rev-parse", "HEAD") == fx.revision
+    refused = json.loads((fx.output / "accept.json").read_text(encoding="utf-8"))
+    assert refused["state"] == "refused"
+    result = refused["red"]
+    assert result["state"] == "refused"
+    assert result["undeclared"] == []
+    confirmed = {case["nodeid"]: case["confirmed"] for case in result["cases"]}
+    assert confirmed == {cases[0]: True, cases[1]: False}

@@ -4,6 +4,7 @@ check は設定（雛形（`--template`） < --implement）だけを検査し、
 run は Task 1 つを runner で依頼し、停止の確認の後に取り込めるかを git で確かめて判定する（取り込みはしない）。
 resubmit は保全した試行の担当だけに、作業をやり直さず結果を出し直すよう依頼する。
 accept は判定を今の状態でやり直してから --ff-only で取り込み、cleanup は runner の worktree と出力先を片付ける。
+accept は取り込みの前に、追加・変更したテストの RED と GREEN を確かめる。
 preserve は task.json が読めない run の依頼と試行の commit を記録し、worktree や出力先は残す。
 cleanup は、どの ref からも辿れない試行の commit を refs/agent-attempts/... に残す。
 本体が消えて登録だけ残る場合も登録の HEAD から試行の commit を残し、登録は外さない。
@@ -36,7 +37,7 @@ from dataclasses import dataclass
 from functools import cache
 from itertools import chain
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
@@ -86,6 +87,10 @@ def _load_module(name: str, path: Path) -> Any:
 worktree_isolation: Any = _load_module(
     "issue_to_pr_worktree_isolation", Path(__file__).with_name("worktree_isolation.py")
 )
+if TYPE_CHECKING:
+    from . import red_check
+else:
+    red_check = _load_module("issue_to_pr_red_check", Path(__file__).with_name("red_check.py"))
 agent_tmp: Any = _load_module("issue_to_pr_agent_tmp", ROOT / ".agents/scripts/agent_tmp.py")
 
 DEFAULT_TEMPLATE = ROOT / ".devcontainer/agent-runner.toml"
@@ -223,6 +228,7 @@ class TaskRequest(_Strict):
     commit_message: str
     prompt: str
     branch: str | None = None
+    red: red_check.RedSpec | None = None
 
     @field_validator("repository")
     @classmethod
@@ -382,45 +388,56 @@ RESULT_SHAPE = json.dumps(
 )
 
 
-def compose_prompt(request: TaskRequest) -> str:
+def compose_prompt(request: TaskRequest, *, include_red: bool = True) -> str:
     """担当への依頼文。runner はこの前に作業範囲の指示（Work in this worktree only・writes=True）を付ける。"""
-    return "\n".join(
-        [
-            "Implement exactly ONE Task of an implementation plan in this runner worktree. Do not rely on any skill "
-            "or memory being available: everything you need is in this request.",
-            "",
-            "Files you may change inside this worktree (paths relative to its root; an entry ending with '/' is a "
-            "directory and everything below it). Do not create, modify, delete or rename anything else inside the "
-            "worktree. Outside it, follow the runner's scope instructions and listed exceptions:",
-            json.dumps(request.allowed_files, ensure_ascii=False),
-            "",
-            "Commits: you may commit in this worktree (detached HEAD). If you commit, make only linear commits on top "
-            "of the current HEAD and never create a merge commit; every commit is checked against the list above, so "
-            "do not touch other files even in a commit you later revert. If git refuses to stage or commit (for "
-            'example because a sandbox makes .git read-only), leave your changes uncommitted and return "commit": '
-            "null; the caller commits them after checking. If you commit, leave nothing uncommitted.",
-            "",
-            "Never: push, create or edit pull requests or issues, write to GitHub, start another agent (runner or "
-            "subagent), or use any other worktree or checkout.",
-            "",
-            "Run the related tests and static checks the Task names, and report each command's argv and exit code.",
-            "",
-            "Your final reply must be the JSON object alone: no prose, heading or code fence before or after it. "
-            "Put anything you would write in a work report (what you did, what you checked, your doubts) into "
-            "concerns, incomplete and commands instead.",
-            "commit must be the full 40-character SHA of HEAD (not an abbreviation); exit_code must be an integer.",
-            "Return exactly one JSON object with exactly these keys:",
-            RESULT_SHAPE,
-            "status: DONE (finished), DONE_WITH_CONCERNS (finished, but list your doubts in concerns), BLOCKED (you "
-            "cannot finish; say why in concerns), NEEDS_CONTEXT (information is missing; say what in incomplete). "
-            "changed_files: every path you added, changed or deleted, with both names for a rename, relative to the "
-            "worktree root.",
-            "",
-            f"Task: {request.task}",
-            "",
-            request.prompt,
+    lines = [
+        "Implement exactly ONE Task of an implementation plan in this runner worktree. Do not rely on any skill "
+        "or memory being available: everything you need is in this request.",
+        "",
+        "Files you may change inside this worktree (paths relative to its root; an entry ending with '/' is a "
+        "directory and everything below it). Do not create, modify, delete or rename anything else inside the "
+        "worktree. Outside it, follow the runner's scope instructions and listed exceptions:",
+        json.dumps(request.allowed_files, ensure_ascii=False),
+        "",
+        "Commits: you may commit in this worktree (detached HEAD). If you commit, make only linear commits on top "
+        "of the current HEAD and never create a merge commit; every commit is checked against the list above, so "
+        "do not touch other files even in a commit you later revert. If git refuses to stage or commit (for "
+        'example because a sandbox makes .git read-only), leave your changes uncommitted and return "commit": '
+        "null; the caller commits them after checking. If you commit, leave nothing uncommitted.",
+        "",
+        "Never: push, create or edit pull requests or issues, write to GitHub, start another agent (runner or "
+        "subagent), or use any other worktree or checkout.",
+        "",
+        "Run the related tests and static checks the Task names, and report each command's argv and exit code.",
+        "",
+        "Your final reply must be the JSON object alone: no prose, heading or code fence before or after it. "
+        "Put anything you would write in a work report (what you did, what you checked, your doubts) into "
+        "concerns, incomplete and commands instead.",
+        "commit must be the full 40-character SHA of HEAD (not an abbreviation); exit_code must be an integer.",
+        "Return exactly one JSON object with exactly these keys:",
+        RESULT_SHAPE,
+        "status: DONE (finished), DONE_WITH_CONCERNS (finished, but list your doubts in concerns), BLOCKED (you "
+        "cannot finish; say why in concerns), NEEDS_CONTEXT (information is missing; say what in incomplete). "
+        "changed_files: every path you added, changed or deleted, with both names for a rename, relative to the "
+        "worktree root.",
+        "",
+    ]
+    if include_red and request.red is not None and request.red.pytest is not None:
+        red = request.red.pytest
+        lines += [
+            "Test first: write the tests before the implementation and confirm that each new test case fails in its "
+            "body (the call phase) at the current HEAD. Before importing, the caller copies the test files and test "
+            "support files below onto the original revision, runs the new test cases with pytest, and refuses the "
+            "task if a case does not fail in its body there, or does not pass with your changes. Reference names "
+            "that do not exist yet (including importing a new module) only inside the test bodies, never at "
+            "module level or in fixtures. Add only the test cases listed below if a list is given.",
+            "Test files: " + json.dumps(red.tests, ensure_ascii=False),
+            "Test support files: " + json.dumps(red.support, ensure_ascii=False),
         ]
-    )
+        if red.cases:
+            lines.append("Test cases: " + json.dumps(red.cases, ensure_ascii=False))
+        lines.append("")
+    return "\n".join([*lines, f"Task: {request.task}", "", request.prompt])
 
 
 def implement_write_exceptions(repository: Path) -> tuple[str, ...]:
@@ -1263,7 +1280,7 @@ def _resubmission_prompt(
             )
         elif entry["kind"] == "raw_output" and Path(entry["path"]).parent == attempt.parent:
             prefix.append(f"The original output is recorded at {entry['path']}.")
-    return "\n".join([*prefix, "", compose_prompt(request)])
+    return "\n".join([*prefix, "", compose_prompt(request, include_red=False)])
 
 
 def resubmit(
@@ -1326,9 +1343,12 @@ class AcceptRefused(TaskInputError):
     branch を動かしたことがある（isolation に記録）。
     """
 
-    def __init__(self, message: str, *, isolation: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self, message: str, *, isolation: dict[str, Any] | None = None, red: dict[str, Any] | None = None
+    ) -> None:
         super().__init__(message)
         self.isolation = isolation
+        self.red = red
 
 
 class AcceptedRecord(_Strict):
@@ -1340,6 +1360,7 @@ class AcceptedRecord(_Strict):
     changed_files: list[str]
     worktree: str | None = None
     isolation: dict[str, Any] | None = None
+    red: dict[str, Any] | None = None
 
     @field_validator("commit")
     @classmethod
@@ -1354,6 +1375,7 @@ class RefusedRecord(_Strict):
     reason: str
     worktree: str | None = None
     isolation: dict[str, Any] | None = None
+    red: dict[str, Any] | None = None
 
 
 AcceptResult = Annotated[AcceptedRecord | RefusedRecord, Field(discriminator="state")]
@@ -1374,6 +1396,7 @@ class ImportIntent(_Strict):
     target_ref: str | None
     common_dir: str
     isolation: dict[str, Any] | None
+    red: dict[str, Any] | None = None
 
     @field_validator("revision", "commit")
     @classmethod
@@ -1395,6 +1418,7 @@ class ImportIntent(_Strict):
             changed_files=self.changed_files,
             worktree=self.target,
             isolation=self.isolation,
+            red=self.red,
         )
 
 
@@ -1576,6 +1600,7 @@ def _prepare_import(
     commit: str,
     target: Path,
     isolation: dict[str, Any] | None,
+    red: dict[str, Any],
 ) -> ImportIntent:
     symbolic = _git(target, "symbolic-ref", "-q", "HEAD", check=False)
     if symbolic.returncode not in {0, 1}:
@@ -1600,9 +1625,17 @@ def _prepare_import(
         target_ref=target_ref,
         common_dir=str(common_dir),
         isolation=isolation,
+        red=red,
     )
     _write_import_intent(run_dir, intent)
     return intent
+
+
+def _rollback_helper_commit(work: Path, revision: str, commit: str) -> None:
+    # 同じ RUN_DIR で accept をやり直せるよう、ステージ済みの変更を残して helper の commit だけ戻す。
+    with contextlib.suppress(subprocess.SubprocessError, OSError):
+        if head(work) == commit:
+            _git(work, "reset", "-q", "--soft", revision)
 
 
 def _prepare_import_or_rollback(
@@ -1614,15 +1647,15 @@ def _prepare_import_or_rollback(
     commit: str,
     target: Path,
     isolation: dict[str, Any] | None,
+    red: dict[str, Any],
 ) -> ImportIntent:
     try:
-        return _prepare_import(run_dir, request, assessment, commit=commit, target=target, isolation=isolation)
+        return _prepare_import(
+            run_dir, request, assessment, commit=commit, target=target, isolation=isolation, red=red
+        )
     except OSError:
         if assessment.helper_commit:
-            # 同じ RUN_DIR で accept をやり直せるよう、ステージ済みの変更を残して helper の commit だけ戻す。
-            with contextlib.suppress(subprocess.SubprocessError, OSError):
-                if head(work) == commit:
-                    _git(work, "reset", "-q", "--soft", request.revision)
+            _rollback_helper_commit(work, request.revision, commit)
         raise
 
 
@@ -1728,8 +1761,14 @@ def _import_target(
     return Path(result["worktree"]), result
 
 
-def accept(run_dir: Path) -> dict[str, Any]:
-    """今の状態で判定をやり直し、importable なら（必要なら helper が commit して）--ff-only で取り込む。
+def accept(
+    run_dir: Path,
+    *,
+    red: red_check.RedSpec | None = None,
+    withdraw_red: bool = False,
+    red_timeout_seconds: float = 1200.0,
+) -> dict[str, Any]:
+    """今の状態で判定をやり直し、RED の確認を通った importable な結果を --ff-only で取り込む。
 
     branch があれば、採用した SHA（revision）と今の worktree のずれを isolate で調べ、ずれていれば
     外部の変更を残して隔離した新しい worktree に取り込む。Task が新しく追跡するパスと重なる ignore されたファイルも
@@ -1738,6 +1777,10 @@ def accept(run_dir: Path) -> dict[str, Any]:
     check_feature）は helper の commit の前に行い、拒否の後のやり直しを assess と D の使い直しで続けられるようにする。
     取り込み済みで accept.json の保存だけが失敗していたら記録を復旧し、保存済みならやり直しを拒否する。
     """
+    if red is not None and withdraw_red:
+        raise TaskInputError("--red and --no-red cannot be used together")
+    if not math.isfinite(red_timeout_seconds) or red_timeout_seconds <= 0:
+        raise TaskInputError("--red-timeout-seconds must be finite and positive")
     record = load_record(run_dir)
     prior_accept = _load_accept(run_dir)
     if isinstance(prior_accept, AcceptedRecord):
@@ -1750,6 +1793,7 @@ def accept(run_dir: Path) -> dict[str, Any]:
             return {**_write_accept(run_dir, checked.accepted), "recovered": True}
         if checked.state == "unknown":
             raise TaskInputError(f"{_IMPORT_UNCONFIRMED}: {checked.reason}")
+    red_record: dict[str, Any] | None = None
     try:
         prior = record.assessment.reconstruction
         if prior is not None:
@@ -1776,8 +1820,30 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 raise AcceptRefused(
                     "not importable (reconstructed): the same attempt and commit could not be confirmed"
                 )
+        if red is not None:
+            spec, source = red, "accept"
+        elif withdraw_red:
+            spec, source = None, "withdrawn"
+        else:
+            spec, source = request.red, "request" if request.red is not None else "none"
         work = Path(assessment.work_dir)
         commit = assessment.commit
+        tree = red_check.candidate_tree(work, request.revision, commit)
+        red_result = red_check.verify(
+            work, request.revision, tree, spec, source, run_dir, timeout_seconds=red_timeout_seconds
+        )
+        red_record = red_result.model_dump(mode="json")
+        if red_result.state == "refused":
+            raise AcceptRefused("red check refused: " + "; ".join(red_result.reasons), red=red_record)
+        again = assess(request, batch)
+        if (again.verdict, again.work_dir, again.commit, again.changed_files) != (
+            assessment.verdict,
+            assessment.work_dir,
+            assessment.commit,
+            assessment.changed_files,
+        ):
+            raise AcceptRefused("the attempt changed during the red check", red=red_record)
+
         isolation_result: dict[str, Any] | None = None
         try:
             # plan.json の照合と隔離（branch が null なら check_feature）を helper の commit の前に。
@@ -1808,11 +1874,22 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 # hook は迂回しない。行頭の # を残すため、メッセージは空白の整理だけにする
                 _git(work, "commit", "-q", "--cleanup=whitespace", "-m", request.commit_message)
                 commit = head(work)
-                if diff_paths(work, request.revision, commit) != assessment.changed_files:
-                    raise AcceptRefused("the helper commit differs from the checked changes")
             assert commit is not None
+            if red_check.candidate_tree(work, request.revision, commit) != tree:
+                if assessment.helper_commit:
+                    _rollback_helper_commit(work, request.revision, commit)
+                raise AcceptRefused("red check: the commit tree differs from the verified tree", red=red_record)
+            if assessment.helper_commit and diff_paths(work, request.revision, commit) != assessment.changed_files:
+                raise AcceptRefused("the helper commit differs from the checked changes")
             intent = _prepare_import_or_rollback(
-                run_dir, request, assessment, work=work, commit=commit, target=target, isolation=isolation_result
+                run_dir,
+                request,
+                assessment,
+                work=work,
+                commit=commit,
+                target=target,
+                isolation=isolation_result,
+                red=red_record,
             )
             try:
                 _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
@@ -1824,7 +1901,14 @@ def accept(run_dir: Path) -> dict[str, Any]:
                     isolation_result = None
                     raise
                 intent = _prepare_import_or_rollback(
-                    run_dir, request, assessment, work=work, commit=commit, target=target, isolation=isolation_result
+                    run_dir,
+                    request,
+                    assessment,
+                    work=work,
+                    commit=commit,
+                    target=target,
+                    isolation=isolation_result,
+                    red=red_record,
                 )
                 _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
             if head(target) != commit:
@@ -1839,7 +1923,11 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 error.isolation = isolation_result
             raise
     except AcceptRefused as error:
-        _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error), isolation=error.isolation))
+        if error.red is None:
+            error.red = red_record
+        _write_accept(
+            run_dir, RefusedRecord(state="refused", reason=str(error), isolation=error.isolation, red=error.red)
+        )
         raise
     return _write_accept(run_dir, intent.accepted_record())
 
@@ -3206,8 +3294,13 @@ def parser() -> argparse.ArgumentParser:
     resend.add_argument("--attempt", type=Path, required=True)
     resend.add_argument("--output-dir", type=Path, required=True)
     resend.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE)
+    importer = commands.add_parser("accept", help="判定をやり直して RED を確かめ、--ff-only で取り込む")
+    importer.add_argument("--run-dir", type=Path, required=True)
+    red = importer.add_mutually_exclusive_group()
+    red.add_argument("--red", type=Path)
+    red.add_argument("--no-red", action="store_true")
+    importer.add_argument("--red-timeout-seconds", type=float, default=1200.0)
     for name, help_text in (
-        ("accept", "判定をやり直し、importable なら --ff-only で feature worktree に取り込む"),
         ("cleanup", "runner の worktree の登録を外し、何も残らなければ出力先を消す"),
         ("preserve", "task.json が読めない run の依頼と試行の commit を記録する（登録や出力先は残す）"),
     ):
@@ -3276,8 +3369,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     worktree=str(_self_current_worktree(run_dir.parent, error.worktree)),
                 )
             code = 0 if payload["status"] == "recorded" else 1
-        elif args.command in {"accept", "cleanup", "preserve"}:
-            action = {"accept": accept, "cleanup": cleanup, "preserve": preserve}[args.command]
+        elif args.command == "accept":
+            red = None
+            if args.red is not None:
+                try:
+                    red = red_check.RedSpec.model_validate_json(args.red.read_bytes())
+                except ValidationError as error:
+                    raise TaskInputError(f"red: invalid red: {_fields(error)}") from None
+                except OSError:
+                    raise TaskInputError("red: invalid red: the file could not be read") from None
+            payload = accept(
+                args.run_dir.absolute(),
+                red=red,
+                withdraw_red=args.no_red,
+                red_timeout_seconds=args.red_timeout_seconds,
+            )
+            code = 0
+        elif args.command in {"cleanup", "preserve"}:
+            action = {"cleanup": cleanup, "preserve": preserve}[args.command]
             payload = action(args.run_dir.absolute())
             code = 1 if payload.get("retained") else 0
         else:
@@ -3303,6 +3412,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         refused: dict[str, Any] = {"status": "refused", "reason": str(error)}
         if error.isolation is not None:
             refused["isolation"] = error.isolation
+        if error.red is not None:
+            refused["red"] = error.red
         print(json.dumps(refused, ensure_ascii=False))
         return 1
     except worktree_isolation.IsolationFailed as error:
