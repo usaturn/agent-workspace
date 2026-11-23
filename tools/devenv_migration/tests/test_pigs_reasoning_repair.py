@@ -319,25 +319,29 @@ def test_repair_notes_do_not_change_the_loop_classification(sandbox: Sandbox, mo
     monkeypatch.setitem(sys.modules, spec.name, diagnostics)
     spec.loader.exec_module(diagnostics)
 
+    # 登録とファイルを両方直しても、同梱の tier は残る。provider の無い tier なら
+    # モデルの確認は止まるが、修復用の setup は案内されない。
+    install_pi_superagents(sandbox.agent_dir, model_tiers={"bundled-without-provider": "model-id"})
     _write_json(sandbox.config(), _old_config())
     old_config = sandbox.config().read_bytes()
-    models = _read_json(sandbox.models)
-    del models["providers"][PROVIDER]
-    _write_json(sandbox.models, models)
+    extension = _break_extension(sandbox)
+    broken_extension = extension.read_bytes()
 
     first = sandbox.run_pigs()
     assert sandbox.config().read_bytes() != old_config
+    assert extension.read_bytes() != broken_extension
     second = sandbox.run_pigs()
 
     assert first.returncode != 0 and second.returncode != 0
     assert not sandbox.bwrap_calls
     assert first.stderr != second.stderr
 
-    def preflight(result: subprocess.CompletedProcess[str]) -> object:
+    def preflight(result: subprocess.CompletedProcess[str]):
         return diagnostics.launcher_preflight(
             result.stdout, result.stderr, launcher="pigs", tool_root=ROOT, agent_env=["OPENDESIGN_GO_API_KEY"]
         )
 
     classification = preflight(second)
     assert classification is not None
+    assert classification.repair is None
     assert preflight(first) == classification
