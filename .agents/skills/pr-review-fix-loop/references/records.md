@@ -313,8 +313,8 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | コード | `stage` | `rejection.cause` | 条件 |
 | --- | --- | --- | --- |
 | 3 | `state` | `order` / `ended` | 計画中のサイクルが無い、または run が終了済み |
-| 2 | `arguments` | `input` | finalize の待ち・確認待ちの結果に対して、採用した記録が `no_fix_needed` ではないか、その記録と一致する検査済みの `--record-file` が無い。ほかに、`--finalize-result` の欠落・形式違い、待ちの結果の `rejection.target` の欠落・PR または HEAD の不一致、結果の `comment.comment_id` と採用した PR 上の記録の不一致、`fixes_pushed` の `--pushed-sha` の欠落など |
-| 4 | `record_missing` | `record` | このサイクルの判断の記録が PR に無く、`--record-file` も無い。同じ PR・HEAD の finalize の結果を読めた場合だけ、`errors` に診断（`check: finalize.<元の check>`）、`preserved` に保全情報とコメントの参照を `unverified: true` 付きで足す。コメント ID があれば、書き込みを再実行せず `gh api repos/<owner>/<repo>/issues/comments/<id>` で記録を照合し、一覧に反映された後で同じ `cycle-end` |
+| 2 | `arguments` | `input` | `no_fix_needed` の `--finalize-result` の欠落・形式違い、待ち・確認待ちの結果の `rejection.target` の欠落・PR または HEAD の不一致、`fixes_pushed` の `--pushed-sha` の欠落など |
+| 4 | `record_missing` | `record` | このサイクルの記録が PR に無く、`--record-file` も無い。finalize の結果は読まず、渡されたパスだけを `preserved` に残す。待ち・確認待ちは [execution.md](../../review-fix-planning/references/execution.md) 3 章に従う。結果に `comment` があれば新しく投稿せず、`no_fix_needed` の投稿は finalize.py に任せる。`fixes_pushed`・`stopped` は計画を完了して投稿する。投稿 helper の失敗を確認したら `--record-file` を渡す。続けられなければ `finish --abort` |
 | 4 | `record_inconsistent` | `record` | `--record-file` の記録が壊れているか PR・HEAD・`round` が違う、`check_input_basis`・`check_against` の失敗、受け付けない `outcome` など。未投稿の記録の整合検査では両方の検査の問題を `errors` にまとめる |
 | 4 | `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない |
 | 4 | `pushed_head_mismatch` | `record` | `--pushed-sha` と記録の `commit` が違うか、`commit` が push 前のサイクルの HEAD と同じ |
@@ -322,7 +322,7 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | 4 | `pushed_head_mismatch` | `head_moved` | PR の HEAD が記録の `commit` を含まない（`diverged`）、または compare が想定外の値 |
 | 4 | `merge_mismatch` | `wait` | finalize の結果は `merged: true` だが、PR は未マージ |
 | 4 | `merge_mismatch` | `record` | finalize は `merged: true` だが別の HEAD がマージされた、または finalize の結果は `no_fix_needed` だが `merged: false` |
-| 4 | `finalize_pending` | `wait` | このサイクルの採用記録が `no_fix_needed` で、検査済みの `--record-file` と一致する。同じ PR・HEAD の finalize の `stopped` の結果で、`merged: false` かつ `wait_for` が `ci`・`mergeable` のいずれか、または `blocked_by` が `merge_unconfirmed`・`record_unconfirmed` のいずれか。finalize の診断を `errors`（`check: finalize.<元の check>`）、保全情報とコメントの参照を `preserved` に引き継ぐ。finalize にコメント ID があり、`--record-file` だけを採用した場合は、`gh api repos/<owner>/<repo>/issues/comments/<id>` でこのサイクルの記録と確かめ、一覧に反映されてから同じ `cycle-end`。PR の記録を採用してコメント ID の一致を確かめるまでは finalize.py を再実行しない。一覧に反映されず照合できなければ `finish --abort`（条件 3）。再実行できる場合は、`cycle-end` に渡した `--record-file` と同じ `--round-dir` の本文・検証記録を使う |
+| 4 | `finalize_pending` | `wait` | `no_fix_needed` の記録に対し、同じ PR・HEAD の finalize が待ち・確認待ちを返した。状態は書かず、診断を `errors`（finalize から引き継いだ項目の `check` は `finalize.<元の check>`）、保全情報とコメントの参照を `preserved` に残す。[execution.md](../../review-fix-planning/references/execution.md) 3 章に従って終端の結果で呼び直すか、上限・予算に達した場合（条件 1）や必要な確認ができない場合（条件 3）は `finish --abort` |
 
 `cycle-end` は拒否で `run.json`・`cycle-<n>.json` を書き換えない。`cause: wait`（`scope: operation`）はサイクルも run も終えていないことを示す。`rejection.next_operations` の `operation`・`when`・`effect` を読み、条件を満たす操作の後に同じ `cycle-end` をやり直す。cause だけを見て繰り返さない。
 
