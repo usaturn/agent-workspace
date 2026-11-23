@@ -28,6 +28,36 @@
 # 1 行 1 要素で出力する。テスト用。auth.json の読み取りと tier の確認はしない。
 #
 
+# OpenDesign Go の推論拡張専用。import なし・同期の factory・型注釈の除去だけで動く
+# 書き方を前提にする（Pi が一般に受け付ける拡張を検査するものではない）。
+pi_opendesign_go_reasoning_loads() {
+    node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const mod = await import(pathToFileURL(process.argv[1]).href);
+if (typeof mod.default !== "function") process.exit(1);
+let registered = 0;
+mod.default({ on(name, handler) { if (name === "before_provider_request" && typeof handler === "function") registered += 1; } });
+process.exit(registered > 0 ? 0 : 1);
+' "$1" >/dev/null 2>&1
+}
+
+# 引数: <tier 設定> <拡張の絶対パス>。子 Pi の cwd に依存する相対パスは一致としない。
+pi_superagents_config_lists_extension() {
+    node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import path from "node:path";
+const [configPath, home, target] = process.argv.slice(1);
+try {
+    const extensions = JSON.parse(readFileSync(configPath, "utf8"))?.superagents?.extensions;
+    if (!Array.isArray(extensions) || !extensions.some(entry => {
+        if (typeof entry !== "string") return false;
+        const expanded = entry.startsWith("~/") ? path.join(home, entry.slice(2)) : entry;
+        return path.isAbsolute(expanded) && path.resolve(expanded) === path.resolve(target);
+    })) process.exit(1);
+} catch { process.exit(1); }
+' "$1" "${HOME}" "$2" >/dev/null 2>&1
+}
+
 pi_openai_codex_require_oauth() {
     local agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
     if [[ "${agent_dir}" == "~" ]]; then

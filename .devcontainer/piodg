@@ -51,8 +51,6 @@ unset key
 # reasoning のまま再送するので、付け替える拡張を必ず読む。
 # Pi 1.5.2 は --extension の読み込みに失敗すると終了コード 1 で止まる（--list-models を除く）が、
 # setup を案内しない。そのため Pi を起動する前に、Pi と同じ Node で拡張を読み込んで確かめる。
-# この事前確認はこの拡張専用で、import なし・同期の factory・型注釈の除去だけで動く書き方を前提に
-# する（Pi が一般に受け付ける拡張を検査するものではない）。
 typeset extension=""
 for candidate in "${0:A:h}/pi-opendesign-go-reasoning.ts" "${HOME}/.local/bin/pi-opendesign-go-reasoning.ts"; do
     if [[ -f "${candidate}" ]]; then
@@ -60,17 +58,7 @@ for candidate in "${0:A:h}/pi-opendesign-go-reasoning.ts" "${HOME}/.local/bin/pi
         break
     fi
 done
-check_reasoning_extension() {
-    node --input-type=module -e '
-import { pathToFileURL } from "node:url";
-const mod = await import(pathToFileURL(process.argv[1]).href);
-if (typeof mod.default !== "function") process.exit(1);
-let registered = 0;
-mod.default({ on(name, handler) { if (name === "before_provider_request" && typeof handler === "function") registered += 1; } });
-process.exit(registered > 0 ? 0 : 1);
-' "$1" >/dev/null 2>&1
-}
-if [[ -z "${extension}" ]] || ! check_reasoning_extension "${extension}"; then
+if [[ -z "${extension}" ]] || ! pi_opendesign_go_reasoning_loads "${extension}"; then
     print -ru2 -- '[piodg] 親 Pi 用の拡張が見つからないか、読み込めません。'
     print -ru2 -- '[piodg] 更新済みのワークスペースの root で次を実行してください:'
     print -ru2 -- '[piodg] install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts'
@@ -81,24 +69,12 @@ fi
 typeset tier_config="${HOME}/.pi/agent/extensions/subagent.d/piodg/config.json"
 typeset child_extension="${HOME}/.local/bin/pi-opendesign-go-reasoning.ts"
 if [[ "${PI_SUPERAGENTS_LAUNCHER_DRY_RUN:-0}" != 1 && -e "${tier_config}" ]]; then
-    if ! node --input-type=module -e '
-import { readFileSync } from "node:fs";
-import path from "node:path";
-const [configPath, home, target] = process.argv.slice(1);
-try {
-    const extensions = JSON.parse(readFileSync(configPath, "utf8"))?.superagents?.extensions;
-    if (!Array.isArray(extensions) || !extensions.some(entry => {
-        if (typeof entry !== "string") return false;
-        const expanded = entry.startsWith("~/") ? path.join(home, entry.slice(2)) : entry;
-        return path.isAbsolute(expanded) && path.resolve(expanded) === path.resolve(target);
-    })) process.exit(1);
-} catch { process.exit(1); }
-' "${tier_config}" "${HOME}" "${child_extension}" >/dev/null 2>&1; then
+    if ! pi_superagents_config_lists_extension "${tier_config}" "${child_extension}"; then
         print -ru2 -- "[piodg] tier 設定を読めないか、子 Pi 用の拡張が指定されていません: ${tier_config}"
         print -ru2 -- '[piodg] JSON を確認し、superagents.extensions の配列に "~/.local/bin/pi-opendesign-go-reasoning.ts" を加えてください。'
         exit 1
     fi
-    if ! check_reasoning_extension "${child_extension}"; then
+    if ! pi_opendesign_go_reasoning_loads "${child_extension}"; then
         print -ru2 -- "[piodg] 子 Pi 用の拡張を読み込めません: ${child_extension}"
         print -ru2 -- '[piodg] 更新済みのワークスペースの root で次を実行してください:'
         print -ru2 -- '[piodg] install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts'
