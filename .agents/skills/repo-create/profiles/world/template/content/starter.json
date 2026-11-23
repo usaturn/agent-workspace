@@ -1,0 +1,6 @@
+{
+  "schemaVersion": "1",
+  "ownership": {"key": "world-{{name}}-main"},
+  "slot": {"key": "root", "name": "{{name}}", "parent": "Root"},
+  "components": []
+}

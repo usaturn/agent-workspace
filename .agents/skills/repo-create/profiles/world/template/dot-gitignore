@@ -1,0 +1,15 @@
+# Local production assets that are not shared through Git.
+/assets/local/
+/blender/local/
+
+# Generated artifacts and local state.
+/artifacts/
+/.resoloop/*
+!/.resoloop/.gitignore
+/flux/build/
+/flux/.protograph/
+*.blend1
+
+# Local settings and credentials.
+/.env
+/.env.*

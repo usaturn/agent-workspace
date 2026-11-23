@@ -88,7 +88,11 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 | `generic` | 汎用の開発リポジトリ（既定） | `./scripts/verify.sh` |
 | `external-tool` | Resonite と連携する外部ツール。言語を決めていない雛形で、Python の前提を含まない | `./scripts/verify.sh` |
 | `external-tool-python` | Resonite と連携する外部ツール。Python 3.14 以上・uv | `./scripts/verify.sh` |
+| `world` | Resonite のワールド。シーン用の所有 root と制作ガイド | `./scripts/verify.sh` |
+| `item` | Resonite のアイテム・ワールド内ツール。独立した item root と制作・再利用ガイド | `./scripts/verify.sh` |
 
+- `--kind world` / `--kind item` は作品ごとに 1 つのリポジトリを作る。Dev Container の公開版 `resoloop` と uv を使い、生成時に `resoloop init` で設定・Flux・同梱スキルを用意する。制作済みの checkout に対して init をやり直さない。
+- 作成後、制作を始める場合は別の作業として `repo-register` で登録し、生成された `docs/production.md` に沿って常設の studio worktree を用意する。`resoloop init` が表示する直接の diff・apply は使わず、AW の `studio_worktree.py run` を使う。オフライン検証は `./scripts/verify.sh`。実機での操作・保存は別に確認する。
 - 外部ツールは Resonite の外で動くツール（`resoloop import`・`bundle` で取り出したものを変換するツール、Blender で変換するツールなど）。Resonite 内のツール（装備ツール・操作 UI・ProtoFlux）は item の種類で扱う。
 - 外部ツールの検証入口は、最初に `./scripts/check-common.sh` で、空白の誤りと、`.gitignore` の対象なのに追跡されているファイル（認証情報・`.resoloop/` の state・生成物）を検査する。ほかの言語の雛形は、`external-tool-<言語>`（`base = "external-tool"`）として足し、`scripts/verify.sh` で `check-common.sh` の後に言語の検査を続ける。
 - `external-tool-python` は生成時に `uv lock` と `uv sync` を実行するため、ネットワークが必要。リポジトリ名から配布名と import 名を作り、末尾の区切り文字と import 名の数字始まりを補正する。配布名は依存の配布名との重複を、import 名は Python の予約語・ソフトキーワード、起動時に読み込まれる名前、雛形の最上位のディレクトリ名、検証用の Python 環境で見つかるモジュール名との重複を避ける。実際の名前の対応は生成した `docs/development.md` に書く。
