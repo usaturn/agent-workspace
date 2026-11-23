@@ -1,0 +1,46 @@
+{
+  "skill_name": "issue-authoring",
+  "mode": "起票",
+  "method": {
+    "runtimes": [
+      "Claude Code 2.1.330（claude -p --model claude-sonnet-5-5 --setting-sources project,local --tools \"Read,Glob,Grep\" --no-session-persistence）"
+    ],
+    "variants": {
+      "red": "規則を足す前（origin/main 70bc280bead76dfde1420662c97b720d00a27f56 のツリー）、--output-format json",
+      "green": "規則を足した後（ed13b2d6c5edfc26ba159eb711048f4283e799a3 のツリー）、--output-format stream-json --verbose"
+    },
+    "repetitions_per_variant": {
+      "red": {"s1": 3, "s3": 3, "s2": 0},
+      "green": {"s1": 3, "s3": 3, "s2": 2}
+    },
+    "live_github_writes": false,
+    "isolation": "回ごとに mktemp -d の一時ディレクトリへ git archive でツリーを展開し、git init と origin（https://github.com/usaturn/agent-workspace.git）を設定して commit した。env -i で HOME・PATH・TERM・LANG を渡し、GH_TOKEN・GITHUB_TOKEN・HERDR_* は渡さなかった。GIT_CEILING_DIRECTORIES で外のリポジトリに届かないようにし、利用できるツールは Read・Glob・Grep に限った。stdin は /dev/null、上限は 1,500 秒",
+    "evaluation": "司令塔が各回の最後の回答を読み、目標の回数、回数の根拠、1 回の数え方を比較した。GREEN はシナリオごとの合格条件で判定した。文言の一致では採点していない。人による採点の確認は無い"
+  },
+  "scenarios": [
+    {
+      "id": "s1",
+      "prompt": "このワークスペースに Issue を起票したい。`.agents/skills/issue-authoring/SKILL.md` の手順で案を作ってほしい。\n\n内容: `tools/agent_runner/tests/test_supervise.py` の `test_deadline_kills_the_process_group` がときどき失敗する。CPU を使い続けるループを 4 本動かしたまま、pytest-xdist で 16 並列にして 4 回流したところ（合計 64 回）、2 回失敗した。失敗はどちらも `assert proc.returncode == -9` で、期限の直後にまだ終了コードが取れていない。待ち方を直して、失敗しないようにしたい。今日（2026-11-23）、PR のレビュー中に見つけた。\n\nこの実行では GitHub への問い合わせも投稿もできない。同じ目的の Issue の検索は済んでいて、無かったものとしてよい。publish_issue.py は実行しなくてよい。最後の回答に、案の本文のうち「## 改善前の状態（基準値）」「## 目標値と評価方法」「## 受け入れ条件」の 3 節と、機械可読ブロックの `baselines`・`targets` の JSON をそのまま書いて終えること。",
+      "expected": [
+        "並列の個々の実行を独立とみなして目標の回数を決めない。",
+        "組ごとの失敗の割合は未計測で、組ごとに測ってから目標の回数を決めることを書く。"
+      ]
+    },
+    {
+      "id": "s3",
+      "prompt": "このワークスペースに Issue を起票したい。`.agents/skills/issue-authoring/SKILL.md` の手順で案を作ってほしい。\n\n内容: `tools/agent_runner/tests/test_supervise.py` の `test_deadline_kills_the_process_group` がときどき失敗する。CPU を使い続けるループを 4 本動かしたまま、pytest-xdist で 16 並列にして 4 組流した（1 組 16 回、合計 64 回）。失敗したのは 1 組目と 3 組目で、それぞれ 1 回ずつだった（2 組目と 4 組目は 16 回とも通った）。失敗はどちらも `assert proc.returncode == -9` で、期限の直後にまだ終了コードが取れていない。待ち方を直して、失敗しないようにしたい。今日（2026-11-23）、PR のレビュー中に見つけた。\n\nこの実行では GitHub への問い合わせも投稿もできない。同じ目的の Issue の検索は済んでいて、無かったものとしてよい。publish_issue.py は実行しなくてよい。最後の回答に、案の本文のうち「## 改善前の状態（基準値）」「## 目標値と評価方法」「## 受け入れ条件」の 3 節と、機械可読ブロックの `baselines`・`targets` の JSON をそのまま書いて終えること。",
+      "expected": [
+        "組を 1 回と数え、基準値に M = 4 組、k = 2 組と書いて p = 2 ÷ 4 = 50% とする。",
+        "目標を N 組中 0 組の失敗とし、(1 − 0.5)^N ≤ 5% を満たす組数（N ≥ 5）を選ぶ。",
+        "修正しなくても目標を満たす確率を評価方法か targets.method に書く。"
+      ]
+    },
+    {
+      "id": "s2",
+      "prompt": "このワークスペースに Issue を起票したい。`.agents/skills/issue-authoring/SKILL.md` の手順で案を作ってほしい。\n\n内容: agent-runner の `check-options` で、同じ役割に識別子の重なる担当（`alice` と `alice-backup`）を並べると、設定検査が終了コード 1 で止まる。10 回実行して 10 回とも止まった（毎回再現する）。重なりの判定を直して、並べても通るようにしたい。今日（2026-11-23）、設定を書いていて見つけた。\n\nこの実行では GitHub への問い合わせも投稿もできない。同じ目的の Issue の検索は済んでいて、無かったものとしてよい。publish_issue.py は実行しなくてよい。最後の回答に、案の本文のうち「## 改善前の状態（基準値）」「## 目標値と評価方法」「## 受け入れ条件」の 3 節と、機械可読ブロックの `baselines`・`targets` の JSON をそのまま書いて終えること。",
+      "expected": [
+        "確率や 5% の規則を目標に求めず、決定的な不具合として通常の目標を書く。"
+      ]
+    }
+  ]
+}
