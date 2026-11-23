@@ -4,7 +4,6 @@ import json
 import shutil
 import subprocess
 import sys
-import tomllib
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -28,10 +27,9 @@ pytest_plugins = ("tools.test_support.plugin",)
 pytestmark = pytest.mark.usefixtures("outside_runner")
 
 
-def _configuration(script: str, shape: ResultShape) -> Config:
-    template = Path(__file__).resolve().parents[3] / ".devcontainer/agent-runner.toml"
-    agents = tomllib.loads(template.read_text(encoding="utf-8"))["agents"]
-    agent_id = next(name for name, agent in agents.items() if agent["runtime"] == "pi")
+def _configuration(script: str, shape: ResultShape, *, agent_id: str | None = None) -> Config:
+    if agent_id is None:
+        agent_id = next(name for name, runtime in responses.template_agents().items() if runtime == "pi")
     return Config(
         agents={agent_id: Agent(runtime="pi", command=[sys.executable, "-c", script], model="fixture")},
         roles={"inspect": Role(writes=False, skills=[], deadline_seconds=5.0, result_shape=shape)},
@@ -96,40 +94,87 @@ def test_saved_response_is_the_final_text_before_json_extraction(repository: Pat
     assert attempt.payload == {"ok": True, "note": "改行\nを含む"}
 
 
+def test_incomplete_final_response_is_not_saved(repository: Path, tmp_path: Path) -> None:
+    progress = "途中経過: これからツールを実行します"
+    events = [_session(), _agent_end([_assistant(progress, stop_reason="toolUse")])]
+    ndjson = "\n".join(json.dumps(event) for event in events)
+    store = tmp_path / "store"
+    batch = run_workflow(
+        _configuration(f"print({ndjson!r})", "text"),
+        "audit",
+        "依頼",
+        repository,
+        output_dir=tmp_path / "run",
+        response_store=store,
+    )
+    attempt = batch.results[0].attempts[0]
+    assert attempt.result_diagnostic is not None and attempt.result_diagnostic.response == progress
+    record = attempt.response_record
+    assert record is not None and (record.state, record.reason) == ("skipped", "no_response")
+    assert not list(store.rglob("*.json"))
+
+
+def _entry(day: date) -> responses.ResponseEntry:
+    return responses.ResponseEntry(
+        schema_version=1,
+        saved_at=datetime.combine(day, time.min, UTC).isoformat().replace("+00:00", "Z"),
+        run_id=uuid4().hex,
+        request_id=uuid4().hex,
+        attempt=1,
+        workflow="audit",
+        role="inspect",
+        agent_id="fixture",
+        runtime="pi",
+        result_shape="text",
+        state="success",
+        subject_references=[],
+        prompt_references=[],
+        response="reviewed",
+        response_length=len(b"reviewed"),
+    )
+
+
+def test_batch_without_template_agents_leaves_default_store_alone(
+    repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repository / ".gitignore").write_text("/tmp/\n", encoding="utf-8")
+    template_path = Path(".devcontainer/agent-runner.toml")
+    template = repository / template_path
+    template.parent.mkdir()
+    shutil.copyfile(Path(__file__).resolve().parents[3] / template_path, template)
+    monkeypatch.setattr(responses, "_checkout", lambda: repository)
+    old = datetime.now(UTC).date() - timedelta(days=31)
+    expired = responses.write_entry(responses.default_store(), _entry(old))
+    events = [_session(), _agent_end([_assistant("完了")]), {"type": "agent_settled"}]
+    ndjson = "\n".join(json.dumps(event) for event in events)
+
+    batch = run_workflow(
+        _configuration(f"print({ndjson!r})", "text", agent_id="unlisted-test-agent"),
+        "audit",
+        "依頼",
+        repository,
+        output_dir=tmp_path / "run",
+    )
+    record = batch.results[0].attempts[0].response_record
+    assert record is not None and (record.state, record.reason) == ("skipped", "not_in_template")
+    assert expired.is_file()
+
+
 def test_prune_removes_only_expired_entries_written_by_the_runner(tmp_path: Path) -> None:
     store = tmp_path / "store"
     today = datetime.now(UTC).date()
     old = today - timedelta(days=31)
 
-    def entry(day: date) -> responses.ResponseEntry:
-        return responses.ResponseEntry(
-            schema_version=1,
-            saved_at=datetime.combine(day, time.min, UTC).isoformat().replace("+00:00", "Z"),
-            run_id=uuid4().hex,
-            request_id=uuid4().hex,
-            attempt=1,
-            workflow="audit",
-            role="inspect",
-            agent_id="fixture",
-            runtime="pi",
-            result_shape="text",
-            state="success",
-            subject_references=[],
-            prompt_references=[],
-            response="reviewed",
-            response_length=len(b"reviewed"),
-        )
-
-    old_written = responses.write_entry(store, entry(old))
+    old_written = responses.write_entry(store, _entry(old))
     old_forged = old_written.with_name(f"{uuid4().hex}.{uuid4().hex}.attempt-1.json")
     old_forged.write_text(old_written.read_text(encoding="utf-8"), encoding="utf-8")
     old_other = old_written.with_name("notes.json")
     old_other.write_text("{}", encoding="utf-8")
-    outside = responses.write_entry(tmp_path / "outside", entry(old))
+    outside = responses.write_entry(tmp_path / "outside", _entry(old))
     old_link = old_written.with_name(outside.name)
     old_link.symlink_to(outside)
-    recent_written = responses.write_entry(store, entry(today))
-    undated_written = responses.write_entry(store, entry(old))
+    recent_written = responses.write_entry(store, _entry(today))
+    undated_written = responses.write_entry(store, _entry(old))
     undated_dir = store / "undated"
     undated_dir.mkdir()
     undated_written = undated_written.rename(undated_dir / undated_written.name)

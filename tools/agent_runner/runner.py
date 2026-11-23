@@ -469,6 +469,7 @@ def _subject_references(value: object) -> tuple[str, ...]:
 @dataclass(frozen=True, slots=True)
 class _PendingResponse:
     text: str | None
+    final_unconfirmed: bool
     number: int
     runtime: Runtime
     result_shape: ResultShape
@@ -485,10 +486,8 @@ def _retain_responses(
     secrets: set[str],
     response_store: Path | None,
 ) -> None:
-    try:
-        store = responses.default_store() if response_store is None else response_store.absolute()
-    except Exception:
-        store = None
+    store: Path | None = None
+    store_resolved = False
     try:
         template = responses.template_agents() if pending else {}
     except Exception:
@@ -506,16 +505,24 @@ def _retain_responses(
         return redacted
 
     def retain(result: Result, item: Attempt, collected: _PendingResponse) -> ResponseRecord:
+        nonlocal store, store_resolved
         if not item.stop_confirmed:
             return ResponseRecord(state="skipped", reason="stop_unconfirmed")
         if item.sensitive_paths:
             return ResponseRecord(state="skipped", reason="sensitive")
-        if collected.text is None:
+        if collected.text is None or collected.final_unconfirmed:
             return ResponseRecord(state="skipped", reason="no_response")
         if template is None:
             return ResponseRecord(state="failed", reason="template_unreadable")
         if template.get(item.agent_id) != collected.runtime:
             return ResponseRecord(state="skipped", reason="not_in_template")
+        if not store_resolved:
+            # Only an eligible attempt triggers store lookup and end-of-batch pruning.
+            store_resolved = True
+            try:
+                store = responses.default_store() if response_store is None else response_store.absolute()
+            except Exception:
+                store = None
         if prompt_refs is None:
             return ResponseRecord(state="failed", reason="redaction_failed")
         try:
@@ -827,7 +834,11 @@ def run_workflow(
             )
         if process.state != "launch_failed":
             pending_responses[request_path] = _PendingResponse(
-                collected.response, number, agent.runtime, role.result_shape
+                text=collected.response,
+                final_unconfirmed=context.response_sink.error in ("response_not_completed", "response_missing"),
+                number=number,
+                runtime=agent.runtime,
+                result_shape=role.result_shape,
             )
         return Attempt(
             agent_id=agent_id,

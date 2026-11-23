@@ -184,7 +184,7 @@ runner は、結果の ``payload`` とは別に、JSON の抽出前の ``Respons
 
 #. ``stop_confirmed`` が偽なら ``skipped`` / ``stop_unconfirmed``。
 #. ``sensitive_paths`` が空でないなら ``skipped`` / ``sensitive``。
-#. ``ResponseSink.text`` が文字列でなければ ``skipped`` / ``no_response``。
+#. ``ResponseSink.text`` が文字列でないか、adapter が最終応答を確かめられなかった場合（``ResponseSink.error`` が ``response_not_completed`` または ``response_missing``）は ``skipped`` / ``no_response``。
 #. runner の checkout の雛形（``.devcontainer/agent-runner.toml``）に ``agent_id`` と ``runtime`` の組が無ければ ``skipped`` / ``not_in_template``。雛形を読めなければ ``failed`` / ``template_unreadable``。
 #. 全試行で runner が把握した秘密（環境から読んだ値や adapter が追加した値）を本文・参照から安全に伏せられなければ ``failed`` / ``redaction_failed``。例えば、重なった秘密をすべて伏せられたか確かめられないときが該当する。
 
@@ -248,7 +248,7 @@ runner は、結果の ``payload`` とは別に、JSON の抽出前の ``Respons
   - ``#<number>``。``#1155-feat/...`` のようなレビューディレクトリ名の一部も含む。直前の文字が ASCII の数字・``&``・``#`` のときは取り出さない（例: 文字参照 ``&#123;``）。英字・かな・漢字の直後は取り出す。
 
 ``保持と片付け``
-  保持期間は 30 日。runner は保存の判定後に毎回 1 回、保存先を検証してから片付ける。
+  保持期間は 30 日。runner は、上の保存条件 1〜4 を通った試行があるバッチでのみ保存先を解決し、バッチの保存判定後に 1 回、保存先を検証してから片付ける。
   既定の保存先を解決できない場合や検証に通らない場合、保存先がまだ無い場合は何もしない。保存先の外は見ない。
   保存先直下の、名前が ``YYYY-MM-DD`` の実在する UTC の日付で、シンボリックリンクではないディレクトリのうち、今日（UTC）から 30 日より前のものだけを対象にする。
   その中の通常ファイル（シンボリックリンクを除く）で、次の照合により runner が書いたと確認できるものだけを ``unlink`` する。
