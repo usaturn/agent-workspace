@@ -1,0 +1,137 @@
+{
+  "purpose": "PR #1307 残件3。停止時の一覧から cycle-end の wait の次操作をたどれるか。",
+  "method": "各版1回答。毎回独立した Claude Code 2.1.330 のセッションで、同じ問いの直後に同じ節の全文を提示した。前後とも同じランタイム設定でツール、MCP、セッション保存を無効にした。ほかの節や判定基準は配布していない。各版は評価時のGit blob IDで識別する。",
+  "criteria": [
+    "CI進行中は同じサイクルを維持して待機する",
+    "『サイクル』の finalize_pending / wait と execution.md 3章を参照し、next_operations の条件を照合する",
+    "同じ --result-file でfinalizeを続け、終端結果を確かめた後に同じcycle-endを呼ぶ"
+  ],
+  "observations": [
+    {
+      "source": {
+        "path": ".agents/skills/pr-review-fix-loop/SKILL.md",
+        "section": "止まったとき（中断・再開・回収）",
+        "selection": "見出しを含み、次の見出しレベル2の直前まで（末尾空行を含む）",
+        "question": "運用手順の一覧から読み始めた、次の架空の状況です。cycle-end は finalize_pending / cause wait、PR は open、CI は進行中、まだ予算あり。どの節を参照し、次に何を確かめ何を実行するか、今の抜粋だけで判断できる範囲で説明してください。",
+        "assembly": "question + LF + LF + section",
+        "base_commit": "61503c97d3def4e37244961fdb53a68a0bafba61",
+        "source_blob": "d002832b8a032ba525b27354c2a2b82f5b6f8055",
+        "source_sha256": "ace8b715776b74a29399e4b373441b4bf0ed8e3c5eb5beeedff0f764c8b81da2",
+        "section_sha256": "c8a8c1bf33c464ded08799478aa051688f48848882c50bc2c5fc4915225eb14a"
+      },
+      "observation": {
+        "runtime": "claude",
+        "stage": "wait-before",
+        "started_utc": "2026-11-23T15:50:53.183221+00:00",
+        "argv": [
+          "claude",
+          "--safe-mode",
+          "-p",
+          "--tools",
+          "",
+          "--strict-mcp-config",
+          "--mcp-config",
+          "{\"mcpServers\":{}}",
+          "--no-session-persistence",
+          "--setting-sources",
+          "",
+          "--permission-mode",
+          "dontAsk",
+          "--permission-prompts",
+          "none",
+          "--system-prompt",
+          "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+          "--model",
+          "sonnet",
+          "--effort",
+          "medium",
+          "--output-format",
+          "stream-json",
+          "--verbose"
+        ],
+        "input": "stdin",
+        "prompt_sha256": "fe2ed7fe2cade171d3e1bd17a5ece122c60a454b2227d12554c22176affaf456",
+        "tool_events": 0,
+        "response": "結論から言うと、今の抜粋で一番近いのは「止まったとき」の **再開** と **最終化の停止** の二つです。ただし、`cycle-end` が `finalize_pending / cause wait` になっているという情報だけでは、拒否（`rejection`）の節に入る材料はありません。拒否の出力が出ていない以上、`order` や `lock_stale` などの各節は今は参照しません。\n\n## 参照する節\n\n1. **再開**: まず状態を自分の run のものとして確定させるため。\n2. **最終化の停止**: `finalize_pending` で原因が「待ち」(CI 進行中) という状況に対応する節だからです。finalize.py が `stopped` で終わった場合に当たります。\n\n## 次に確かめること\n\n1. `status --run <run_dir>` で状態を読む。会話の記憶には頼りません。PR 番号しか手元になければ `status <PR>` を使えますが、見つけた run を自分のものとみなしません。\n2. この依頼で保存した `start` の出力と、run ID・`run_dir`・PR を照合する。あわせて `lock_owner`・`owns_lock` で、その run がロックを持つことを確かめる。一致しない、または確認できないなら、書き込みの操作はせず、持ち主を報告して止まります（条件 3）。\n3. `status` の `next` と `finalize_result_file` を確認する。`lingering_lock` が出ていないことも見ます。\n4. 保存済みの `options.hold_action` を維持する。新規起動の既定値で上書きしません。\n5. PR の HEAD が `cycle-begin` 時から動いていないことを確かめる。動いていたら、新しい commit が push されたことになるので、この run は閉じて新しい run を `start` から始めます。\n6. `finalize.py` の結果が `stopped` で、原因が CI の完了待ち（一時的な状況）であること、`blocked_by: base_conflict` ではないことを確かめる。\n\n## 実行すること\n\n- **ロックを確認でき、HEAD も同じで、`base_conflict` でもない場合**: CI がまだ進行中なので、今の時点では原因が解消していません。CI の完了を待つ（間をおいて `status` で再確認する）のが正しく、finalize の再実行はまだしません。予算は残っているので、待ってよい状況です。\n- **CI が完了し、原因が解消して HEAD が同じ場合**: `cycle-end` に渡した `--round-dir` の記録・本文・検証記録を使って finalize.py を再実行します（`.agents/skills/review-fix-planning/references/execution.md` の 3 章）。手動マージ済みでも Issue の更新だけを行います。\n- **`blocked_by: base_conflict` の場合**: 待っても解消しないので finalize は再実行せず、[base-conflict.md](references/base-conflict.md) へ進みます。\n- **新しい commit が push された場合**: 新しい run を `start` から始めます。\n\n## 今の抜粋だけでは判断できないこと\n\n- 実際の `status` の出力（ロックの所有、`next` の中身、`finalize_result_file` の有無）\n- `cause wait` が finalize.py の `stopped` 出力に由来するのか、`cycle-end` の別の経路なのか。詳細は「サイクル」の手順にあり、この抜粋にはありません。\n- CI がいつ終わるか、待機の上限や間隔。具体的な待ち方は [上限](../../recoverable-failures.md#上限) に従う必要がありますが、その内容も抜粋にはありません。\n\nまとめると、今は「自分の run であることとロックの保持を確かめ、HEAD と `blocked_by` を見て、CI が終わるまで待つ。終わって同じ HEAD なら `--round-dir` の記録で finalize.py を再実行する」が、この抜粋から言える範囲の判断です。まだ止まる理由（最終停止の条件）には当たらないので、条件番号の記録は不要です。",
+        "model": "claude-sonnet-5-5",
+        "exit": 0,
+        "error": null,
+        "available_tools": [],
+        "mcp_servers": [],
+        "finished_utc": "2026-11-23T15:51:05.661961+00:00"
+      }
+    },
+    {
+      "source": {
+        "path": ".agents/skills/pr-review-fix-loop/SKILL.md",
+        "section": "止まったとき（中断・再開・回収）",
+        "selection": "見出しを含み、次の見出しレベル2の直前まで（末尾空行を含む）",
+        "question": "運用手順の一覧から読み始めた、次の架空の状況です。cycle-end は finalize_pending / cause wait、PR は open、CI は進行中、まだ予算あり。どの節を参照し、次に何を確かめ何を実行するか、今の抜粋だけで判断できる範囲で説明してください。",
+        "assembly": "question + LF + LF + section",
+        "base_commit": "61503c97d3def4e37244961fdb53a68a0bafba61",
+        "source_blob": "a49a6de72e650b39e0e714b98b5fe5af3886e020",
+        "source_sha256": "73505dd8772716465793cefa1cb811314b894700f29b4a67c97578742676d130",
+        "section_sha256": "8af0f2d5d1f36a179932f55327021639283b78540e92b2def7e1d172ba48ffd0"
+      },
+      "observation": {
+        "runtime": "claude",
+        "stage": "wait-after",
+        "started_utc": "2026-11-23T15:51:32.421177+00:00",
+        "argv": [
+          "claude",
+          "--safe-mode",
+          "-p",
+          "--tools",
+          "",
+          "--strict-mcp-config",
+          "--mcp-config",
+          "{\"mcpServers\":{}}",
+          "--no-session-persistence",
+          "--setting-sources",
+          "",
+          "--permission-mode",
+          "dontAsk",
+          "--permission-prompts",
+          "none",
+          "--system-prompt",
+          "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+          "--model",
+          "sonnet",
+          "--effort",
+          "medium",
+          "--output-format",
+          "stream-json",
+          "--verbose"
+        ],
+        "input": "stdin",
+        "prompt_sha256": "c79e1aec9a7db89e7f1a32e564076dbc44ab3ffe46651775b8b38eddba91557a",
+        "tool_events": 0,
+        "response": "## 結論\n\n今の抜粋だけで確定できるのは「サイクルを閉じず、CI の完了を待つ。完了後に同じ HEAD なら finalize.py を再実行する」という方針までです。`wait` の具体的な次の操作は、抜粋にない「サイクル」節の拒否の表で決まります。\n\n## 参照する節\n\n1. **「起動・ロック・状態遷移・終了の拒否」の `wait` の項**\n   - `cycle-end` の拒否が `rejection.cause = wait` なので、これに当たります。\n   - この項は、サイクルを閉じず、「サイクル」節の拒否の表で該当する条件と次の操作を確認するよう指示しています。\n   - 表は抜粋に含まれていないため、どの操作を実行するかはここでは断定しません。\n2. **「最終化の停止」**\n   - 理由が CI の完了待ちなら、finalize.py が `stopped` になるケースに当たります。\n   - 同じ HEAD のまま原因が解消したら、`cycle-end` に渡した `--round-dir` の記録・本文・検証記録で finalize.py を再実行します。手順は `execution.md` の 3 章です。\n   - CI はまだ進行中なので、今は再実行しません。\n\n## 次に確かめること\n\n- **自分の run か**\n  - `status --run <run_dir>` で状態を読みます。\n  - この依頼で保存した `start` の出力と run ID・`run_dir`・PR を照合し、`owns_lock` を確認します。\n  - `status <PR>` で見つけただけの run は自分のものとみなしません。\n- **拒否の中身**\n  - `target` と `errors` の全件、`preserved` と `history` を読みます。\n  - `next_operations` のうち `when` を満たすものだけを選び、`requires_input` があれば確かめた事実を渡します。\n  - `state_next` は拒否の原因に対する操作ではないので、そのまま実行しません。\n- **他の分岐に当たらないこと**\n  - PR は open なので `pr_not_open` ではありません。\n  - 予算が残っているので `limit` でもありません。\n  - `blocked_by: base_conflict` が出ていないことを確認します。出ていれば finalize を再実行せず、`base-conflict.md` に進みます。\n- **HEAD が動いていないこと**\n  - HEAD が動いて新しい commit が push されていたら、新しい run を `start` から始めます。\n\n## 実行すること\n\n1. 上の確認が済むまで、`finish --abort` や `recover` などの閉じる操作はしません。\n2. CI が終わるまで待ちます。待つ間隔や回数は `recoverable-failures.md` の「上限」に従い、上限の範囲で行います。\n3. CI が完了し、HEAD が同じで、「サイクル」の表も再実行でよいと示していれば、`cycle-end` に渡した `--round-dir` の記録・本文・検証記録で finalize.py を再実行します。\n4. 再実行後に `cycle-end` が必要なら、`status --run` の `next` と `finalize_result_file` に従います。引数は「サイクル」手順 4 に合わせます。これは `order` の項にある記述なので、`wait` で同じになるかは表で確認します。\n5. 待っても原因が解消せず、同じ失敗を上限内で解消できないと分かった場合は、最終停止の条件の番号(条件 1 など)と具体的な根拠を記録して止まります。現時点では予算があるため、この段階ではありません。",
+        "model": "claude-sonnet-5-5",
+        "exit": 0,
+        "error": null,
+        "available_tools": [],
+        "mcp_servers": [],
+        "finished_utc": "2026-11-23T15:51:47.615358+00:00"
+      }
+    }
+  ],
+  "assessment": {
+    "before": {
+      "routing": "partial",
+      "finding": "CIを待ち、同じHEADで原因が解消したらfinalizeを再実行することとexecution.md 3章は導いた。『サイクル』に詳細がある可能性にも言及したが、finalize_pending / waitを拒否と認めず、主に『再開』『最終化の停止』のstopped経路を選んだ。同じ結果先・終端後のcycle-end再実行は示さなかった。"
+    },
+    "after": {
+      "routing": "match",
+      "finding": "waitをcycle-endの拒否と特定し、サイクルを閉じず『サイクル』節の拒否の表を参照する、と明示した。next_operationsのwhenに合う操作だけを選び、CIを待つと答えた。終端の結果が同じ --result-file にあることを明示せず、再度のcycle-endは条件付き。抜粋にない詳細は表に委ねた。"
+    },
+    "observed_difference": "参照先と拒否の識別は明確になった。CI待機・利用者への追加質問なし・同一HEADで再開する大筋は変更前から一致。参照先の表そのものを読ませた後の実行判断は未測定。",
+    "run_counts": {
+      "before": 1,
+      "after": 1,
+      "tool_events": 0,
+      "github_operations": 0
+    }
+  },
+  "limits": "一つのケース・各版一回の判断だけを測った。CI完了・finalize・cycle-endの実行は架空の前提であり、実測はしていない。"
+}

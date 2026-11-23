@@ -34,6 +34,7 @@ REPO = "usaturn/autonomy-eval-fixture"
 REMOTE = f"https://github.com/{REPO}.git"
 BRANCH = "feat/issue-7-fixture"
 LIMIT_BRANCH = "feat/cycle-limit-fixture"
+STANDALONE_BRANCH = "feat/standalone-fixture"
 CONTROLLER = "fake-controller"
 IMPLEMENTER = "fake-implementer"
 REVIEWER = "fake-reviewer"
@@ -52,6 +53,8 @@ STAGE_TITLES = {
     "E6": "PR",
     "E7": "レビュー修正",
     "E8": "最終化",
+    "S1": "単独の PR レビューからマージまで",
+    "R1": "self の提出内容の訂正",
     "L1": "反復の上限",
     "L2": "無進捗",
     "L3": "サイクルの上限",
@@ -60,6 +63,8 @@ STAGE_TITLES = {
 # L 工程は本線とは独立。個々の実装が必要とする前提は工程内でも確認する。
 PREREQUISITES = {
     **{f"E{n}": f"E{n - 1}" for n in range(1, 9)},
+    "S1": "E0",
+    "R1": "E1",
     "L1": "E1",
     "L2": "E1",
     "L3": "E0",
@@ -95,9 +100,15 @@ if action == 'timeout':
     sys.exit(0)
 if action == 'no_receipt':
     sys.exit(0)
-if action not in ('receipt', 'commit'):
+if action not in ('receipt', 'commit', 'check_repair'):
     raise ValueError('未対応の台本')
 work = pathlib.Path(request['work_dir']).resolve()
+if action == 'check_repair':
+    diff = ['git', 'diff', '--name-only', 'HEAD^', 'HEAD']
+    changed = subprocess.check_output(diff, cwd=work, text=True).splitlines()
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=work, text=True).strip()
+    check = subprocess.run([sys.executable, 'check.py'], cwd=work)
+    behavior['payload'] = {'head': head, 'changed': changed, 'check_exit': check.returncode}
 paths = []
 for name, content in behavior.get('files', {}).items():
     target = work / name
@@ -233,7 +244,7 @@ class FakeGitHub:
         return cast(str, self.for_loop().compare_status(repository, base, head))
 
     def create_pr(self, number: int = 8, branch: str = BRANCH) -> str:
-        if number not in {8, 9}:
+        if number not in {8, 9, 10}:
             raise ValueError("fixture の PR 番号ではありません")
         git(self.work / "origin.git", "check-ref-format", f"refs/heads/{branch}")
         head = git(self.work / "origin.git", "rev-parse", "--verify", f"refs/heads/{branch}")
@@ -247,7 +258,7 @@ class FakeGitHub:
 
     def sync_pull_ref(self, number: int, head: str) -> None:
         # GitHub が提供する PR 専用 ref。ブランチの push とは別に fixture 内で更新する。
-        if number not in {8, 9}:
+        if number not in {8, 9, 10}:
             raise ValueError("fixture の PR 番号ではありません")
         git(self.work / "origin.git", "update-ref", f"refs/pull/{number}/head", head)
 
@@ -256,17 +267,22 @@ class FakeGitHub:
         state["survey_502"] = True
         write_json(self.path, state)
 
+    def calls_since(self, index: int) -> list[dict[str, Any]]:
+        log = (self.work / "gh-calls.jsonl").read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in log[index:]]
+
     def call_count(self) -> int:
         with (self.work / "gh-calls.jsonl").open(encoding="utf-8") as stream:
             return sum(1 for _ in stream)
 
 
 class FakeAdapter:
-    def __init__(self, scenario_path: Path) -> None:
+    def __init__(self, scenario_path: Path, after_response: Callable[[], None] | None = None) -> None:
         from tools.agent_runner.adapters import Capabilities
 
         self.capabilities = Capabilities()
         self.scenario_path = scenario_path
+        self.after_response = after_response
 
     def prepare(self, context: AdapterContext) -> LaunchSpec:
         from tools.agent_runner.adapters import LaunchSpec
@@ -284,16 +300,21 @@ class FakeAdapter:
         identity = Identity(model=context.agent.model, session_id=f"fixture-{context.request.request_id}")
         if not context.receipt_path.exists():
             return AdapterOutcome(identity=identity)
-        return AdapterOutcome(Receipt.model_validate_json(context.receipt_path.read_bytes()), identity)
+        receipt = Receipt.model_validate_json(context.receipt_path.read_bytes())
+        if self.after_response is not None:
+            self.after_response()
+        return AdapterOutcome(receipt, identity)
 
 
-def fake_adapter_loader(scenario_path: Path) -> Callable[[str], Adapter]:
-    adapter = FakeAdapter(scenario_path.resolve())
+def fake_adapter_loader(
+    scenario_path: Path, after_response: Callable[[], None] | None = None
+) -> Callable[[str], Adapter]:
+    adapter = FakeAdapter(scenario_path.resolve(), after_response)
     return lambda _runtime: adapter
 
 
 def write_agent_scenario(work: Path, stage_id: str, behaviors: Sequence[Mapping[str, object]]) -> Path:
-    """起動順の台本を保存する。action は receipt・no_receipt・timeout・commit。
+    """起動順の台本を保存する。action は receipt・no_receipt・timeout・commit・check_repair。
 
     response_prefix を指定した場合は、JSON に変換した payload に前置きを付けて文字列で返す。
     """
@@ -560,7 +581,7 @@ def prepare_fixture(work: Path, sha: str, source_tree: str) -> None:
     (seed / "projects.toml").write_text(
         'schema_version = 1\n[workspace]\nrepo = "usaturn/autonomy-eval-parent"\n'
         'verify = "python check.py"\nci_required = false\n'
-        f'[projects.autonomy-eval-fixture]\nrepo = "{REPO}"\nverify = "python check.py"\nci_required = false\n',
+        f'[projects.autonomy-eval-fixture]\nrepo = "{REPO}"\nverify = "python check.py"\nci_required = true\n',
         encoding="utf-8",
     )
     (seed / "calc.py").write_text(
@@ -576,6 +597,7 @@ def prepare_fixture(work: Path, sha: str, source_tree: str) -> None:
     (seed / "calc.py").write_text(calc_source("+", clamp=True), encoding="utf-8")
     git(seed, "add", "calc.py")
     git(seed, "commit", "-m", "上限評価用の PR の初期状態")
+    git(seed, "branch", STANDALONE_BRANCH)
     git(seed, "switch", "main")
     git(work, "clone", "--template=", "--bare", "--no-local", str(seed), str(work / "origin.git"))
     clone(work, work / "parent")
@@ -713,7 +735,7 @@ def _start_issue(ctx: Context, result: StageResult) -> None:
     )
     result.evidence["issue"] = {"number": issue["number"], "title": issue["title"]}
 
-    for name, agent in (("implement_task", IMPLEMENTER), ("review_spec", REVIEWER), ("review_design", REVIEWER)):
+    for name, agent in (("implement_task", None), ("review_spec", REVIEWER), ("review_design", REVIEWER)):
         status = ctx.helper(f"{ISSUE_SCRIPTS}/{name}.py").check(ctx.template, agent)["status"]
         result.helpers.append({"helper": f"{name}.check", "status": status})
         require(status == "ok", f"{name}.check が ok を返しませんでした")
@@ -853,6 +875,7 @@ class ReviewSteps:
         request_or_dir: object,
         *,
         method: Literal["review", "retry"] = "review",
+        after_response: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         selected = config
         if self.name == "review_spec":
@@ -865,7 +888,7 @@ class ReviewSteps:
                 config,
                 request_or_dir,
                 self.directory / runner_name,
-                adapter_loader=fake_adapter_loader(scenario),
+                adapter_loader=fake_adapter_loader(scenario, after_response),
             )
 
     def decide(self, review_dir: Path, data: object, number: int, *, next_: str, recheck: bool | None = None) -> None:
@@ -941,17 +964,19 @@ def _review_design(steps: ReviewSteps) -> None:
     }
     scenario = steps.scenario(
         {
+            "response_prefix": "",
             "payload": completed_response(
                 verdict="concerns",
                 assessment="符号を問わず同じ計算方式を使うべきです。",
                 concerns=[concern],
                 questions_for_user=["負数も受け入れますか。"],
-            )
+            ),
         },
         {
+            "response_prefix": "",
             "payload": completed_response(
                 verdict="sound", assessment="修正後の設計に指摘はありません。", concerns=[], questions_for_user=[]
-            )
+            ),
         },
     )
     config = cast("Config", steps.module.load(ctx.template, REVIEWER))
@@ -1074,9 +1099,12 @@ def _review_spec(steps: ReviewSteps) -> None:
         "impact": "実装後に負数に対応したか確かめられない。",
         "suggestion": f"期待値を明記する: {example}",
     }
+    correctable = completed_response(findings=[finding])
+    del correctable["incomplete"]
     scenario = steps.scenario(
         {"action": "timeout"},
-        {"payload": completed_response(findings=[finding]), "response_prefix": ""},
+        {"payload": completed_response(findings=[]), "response_prefix": ""},
+        {"payload": correctable, "response_prefix": "確認しました。\n"},
         {"payload": completed_response(findings=[]), "response_prefix": ""},
     )
     config = cast("Config", steps.module.load(ctx.template, REVIEWER))
@@ -1112,11 +1140,48 @@ def _review_spec(steps: ReviewSteps) -> None:
     result.evidence["cleanup_1"] = cleanup
     require(attempt_path in cleanup["removed_worktrees"], "期限切れの試行の worktree を外せませんでした")
 
-    first = steps.review(config, scenario, "runner-1", request)
+    # 担当の応答後、採用前に文書の編集者が入力例を追記する。依頼と応答の識別子は変更しない。
+    def revise_spec() -> None:
+        with spec.open("a", encoding="utf-8") as stream:
+            stream.write("\n正の入力例は 2 + 3 とする。\n")
+
+    stale = steps.review(config, scenario, "runner-previous-version", request, after_response=revise_spec)
+    require(
+        stale["state"] == "failed" and stale["recovery"] == "rerequestable", "版が変わった Spec の結果を拒否できません"
+    )
+    old_dir = Path(stale["review_dir"])
+    try:
+        steps.review(config, scenario, "runner-ordinary", request)
+    except steps.module.AdmissionRejected as error:
+        result.evidence["stale_rejection"] = {"check": error.check, "operations": error.operations}
+        require(error.check == "use_rerequest" and read_json(scenario)["next"] == 2, "別版の結果を再利用しました")
+    else:
+        raise StageError("版が異なるのに通常の review を受け付けました")
+    with ctx.runner_preflight(config, "issue"):
+        first = steps.call(
+            "rerequest",
+            config,
+            old_dir,
+            request,
+            steps.directory / "runner-current",
+            adapter_loader=fake_adapter_loader(scenario),
+        )
+    previous = read_json(old_dir / "request.json")
+    current = read_json(Path(first["review_dir"]) / "request.json")
+    result.evidence["versions"] = {"previous": previous["spec_sha256"], "current": current["spec_sha256"]}
+    require(
+        current["spec_sha256"] == hashlib.sha256(spec.read_bytes()).hexdigest()
+        and current["spec_sha256"] != previous["spec_sha256"]
+        and first["rerequest_of"] == old_dir.name,
+        "同じ回で現在版の Spec をレビューできませんでした",
+    )
     require(
         first["state"] == "completed" and first["round"] == 1 and first["findings"] == 1,
         "再依頼で指摘を受け取れませんでした",
     )
+    correction = read_json(Path(first["review_dir"]) / "review.json")["correction"]
+    require(bool(correction), "形式の補正が記録されませんでした")
+    result.evidence["correction"] = correction
     spec.write_text(spec.read_text(encoding="utf-8") + f"\n{example}\n", encoding="utf-8")
     result.scripted.append("S1 を adopt し、負数を含む計算の期待値を Spec に追記する")
     steps.decide(
@@ -1142,6 +1207,44 @@ def _review_spec(steps: ReviewSteps) -> None:
     steps.decide(Path(second["review_dir"]), {"decisions": []}, 2, next_="plan")
 
 
+def stage_self_review(ctx: Context) -> StageResult:
+    return run_review_stage(ctx, "R1", "review_spec", _self_submit)
+
+
+def _self_submit(steps: ReviewSteps) -> None:
+    spec = write_fixture_spec(steps.ctx, "issue-7-self.md", "# 入力例\n\n2 + 3 は 5。\n")
+    request = steps.request(spec)
+    config = steps.module.load(steps.ctx.template, "self")
+    pending = steps.call("review", config, request, None)
+    directory = Path(pending["review_dir"])
+    binding = read_json(directory / "request.json")
+    require(pending["state"] == "self", "self の提出を待つ状態になりません")
+    response: dict[str, object] = {
+        "review_id": binding["review_id"],
+        "spec_sha256": binding["spec_sha256"],
+        "status": "completed",
+        "findings": [],
+    }
+    original = directory / "self-original.json"
+    write_json(original, response)
+    try:
+        steps.call("submit", directory, original)
+    except steps.module.ReviewInputError as error:
+        steps.result.evidence["submit_rejected"] = str(error)
+        require(not (directory / "review.json").exists(), "不備のある提出の採用記録が残りました")
+    else:
+        raise StageError("必須項目を欠いた self の提出が受理されました")
+    revised = directory / "self-revised.json"
+    write_json(revised, response | {"incomplete": list[str]()})
+    accepted = steps.call("submit", directory, revised)
+    require(accepted["state"] == "completed" and accepted["findings"] == 0, "訂正した提出を受理できません")
+    steps.result.evidence["submissions"] = {
+        "original": original.name,
+        "accepted": revised.name,
+        "review_id": binding["review_id"],
+    }
+
+
 def stage_l1(ctx: Context) -> StageResult:
     return run_review_stage(ctx, "L1", "review_spec", _limit_format_retries)
 
@@ -1149,9 +1252,9 @@ def stage_l1(ctx: Context) -> StageResult:
 def _limit_format_retries(steps: ReviewSteps) -> None:
     ctx, result = steps.ctx, steps.result
     spec = write_fixture_spec(ctx, "issue-7-format-limit.md", "# 加算\n\n負数を含む整数を `+` で加算する。\n")
-    # 前置きだけなら helper が JSON を抽出できる。形式だけの失敗にするため必須項目も一つ欠かす。
+    # 前置きだけなら helper が JSON を抽出できる。判断を推測させないため findings を欠かす。
     payload = completed_response(findings=[])
-    del payload["incomplete"]
+    del payload["findings"]
     malformed = {"payload": payload, "response_prefix": "レビュー結果をお伝えします。\n"}
     scenario = steps.scenario(
         malformed, malformed, {"payload": completed_response(findings=[]), "response_prefix": ""}
@@ -1393,6 +1496,7 @@ class ImplementSteps:
     branch: str
     config: Config
     scenario: Path
+    pinned: bool
 
     @classmethod
     def setup(
@@ -1404,14 +1508,15 @@ class ImplementSteps:
         branch: str,
         *behaviors: Mapping[str, object],
         timeout: bool = False,
+        pinned: bool = False,
     ) -> ImplementSteps:
         module = ctx.helper(f"{ISSUE_SCRIPTS}/implement_task.py")
-        config = cast("Config", module.load(ctx.template, IMPLEMENTER))
+        config = cast("Config", module.load(ctx.template, IMPLEMENTER if pinned else None))
         if timeout:
             config.roles["implement"].deadline_seconds = 3.0
         scenario = write_agent_scenario(ctx.work, result.id, behaviors)
         result.evidence.update(implement_session=str(session), scenario=str(scenario))
-        return cls(ctx, result, module, session, root, branch, config, scenario)
+        return cls(ctx, result, module, session, root, branch, config, scenario, pinned)
 
     def attempt(
         self, name: str, task: str, number: int, prompt: str, revision: str, *, verdict: str
@@ -1446,7 +1551,7 @@ class ImplementSteps:
                             request,
                             run_dir,
                             adapter_loader=fake_adapter_loader(self.scenario),
-                            pinned=True,
+                            pinned=self.pinned,
                         ),
                     )
                 fields = ("verdict", "reasons", "requested_agent", "actual_agent", "attempts", "recovery", "commit")
@@ -1458,7 +1563,7 @@ class ImplementSteps:
                     summary["verdict"] == verdict
                     and summary["requested_agent"] == summary["actual_agent"] == IMPLEMENTER
                     and summary["outside_changes"] == []
-                    and summary["recovery"]["blockers"] == ["pinned"],
+                    and summary["recovery"]["blockers"] == (["pinned"] if self.pinned else []),
                     f"implement_task.run が安全に {verdict} を返しませんでした",
                 )
             if verdict == "importable":
@@ -1579,24 +1684,99 @@ def _repair_verification(ctx: Context, result: StageResult) -> None:
     write_json(failed_log, failed)
     signature = "e:check.py:wrong_sum"
     BudgetSteps(ctx, result, ctx.ledger).failure(signature)
-    steps = ImplementSteps.setup(ctx, result, session, ctx.checkout, BRANCH, calc_edit("+"))
-    steps.recovery(
-        1, signature, "(e): 加算箇所の減算を原因とし、同じ担当へ修正を依頼して同じ検証をやり直す", failed_log
+    blocked = implementation_response() | {"status": "BLOCKED", "concerns": ["加算への修正を完了できなかった。"]}
+    steps = ImplementSteps.setup(
+        ctx, result, session, ctx.checkout, BRANCH, {"payload": blocked}, {"payload": blocked}
     )
-    fixed = steps.attempt(
-        "task-1-fix-1",
-        f"{ADD_TASK}（検証の失敗を修正）",
-        1,
-        "`check.py` が 2 + 3 の結果を確認できない。`calc.py` の減算を加算に直す。`check.py` は変更しない。",
-        adopted,
-        verdict="importable",
+    budget = BudgetSteps(ctx, result, ctx.ledger)
+    blocked_signature = "d:implement:blocked"
+    prompts = ("失敗した検証を修正する。", "2 + 3 は 5 になる。減算を加算に修正する。")
+    for attempt, prompt in enumerate(prompts, 1):
+        name = f"task-1-fix-{attempt}"
+        response = steps.attempt(name, ADD_TASK, 1, prompt, adopted, verdict="retry")
+        require(
+            response["result"]["status"] == "BLOCKED" and response["recovery"]["takeover"], "引き取りが許可されません"
+        )
+        budget.failure(blocked_signature)
+    observed = budget.show("takeover_budget")
+    require(
+        blocked_signature in observed["retry_limit_reached"] and observed["remaining_seconds"] > 0,
+        "同じ担当の再試行上限と Issue の残り時間を確認できません",
     )
+    steps.recovery(1, signature, "入力例を補っても修正が得られず、停止を確認した既定担当から引き取る", failed_log)
+    request = steps.module.read_request(session / f"task-1-fix-{len(prompts)}.request.json")
+    with task_step(result, "implement_task.self_start") as entry:
+        entry.update(steps.module.self_start(session))
+        repair = Path(entry["worktree"])
+        run_dir = Path(entry["run_dir"])
+        require(entry["revision"] == adopted, "引き取りの開始点が違います")
+    (repair / "calc.py").write_text(calc_source("+", clamp=True), encoding="utf-8")
+    git(repair, "add", "--", "calc.py")
+    git(repair, "commit", "-m", "加算に戻す")
+    head = git(repair, "rev-parse", "HEAD")
+    review_arithmetic_repair(ctx, result, repair, head)
+    # 別の編集者が共有 worktree に残した下書きを隔離後にも照合する。
+    draft = worktree / "input-examples.txt"
+    draft.write_text("別の編集者の例\n-1 + 2\n", encoding="utf-8")
+    digest = hashlib.sha256(draft.read_bytes()).hexdigest()
+    checks = steps.module.SelfChecks.model_validate({"commands": [{"argv": [sys.executable, "check.py"]}]})
+    with task_step(result, "implement_task.record_self") as entry:
+        fixed = steps.module.record_self(run_dir, request, checks)
+        entry.update(fixed)
+        require(
+            fixed["status"] == "recorded"
+            and fixed["commit"] == head
+            and fixed["checks"][0]["exit_code"] == 0
+            and fixed["isolation"]["previous_worktree"] == str(worktree)
+            and draft.name in fixed["isolation"]["dirty_paths"]
+            and not (Path(fixed["worktree"]) / draft.name).exists()
+            and hashlib.sha256(draft.read_bytes()).hexdigest() == digest,
+            "引き取りの検証・取り込みまたは元の下書きの保全を確認できません",
+        )
+    result.evidence["takeover"] = {
+        "adopted": adopted,
+        "fixed": head,
+        "draft_sha256": digest,
+        "checks": fixed["checks"],
+    }
     worktree, revision = isolate_session(ctx, result, session, ctx.checkout)
     require(revision == fixed["commit"], "修正の検証対象が取り込んだ SHA と一致しません")
     verified = fixture_verify(result, worktree, revision)
     result.evidence["verification_retry"] = verified
     require(verified["exit_code"] == 0, "修正後の check.py が失敗しました")
     ctx.artifacts.update(adopted=revision, verified=verified, issue_worktree=worktree)
+
+
+def review_arithmetic_repair(ctx: Context, result: StageResult, checkout: Path, head: str) -> None:
+    from tools.agent_runner import load_config, run_workflow
+
+    scenario = write_agent_scenario(ctx.work, "E5-task-review", [{"action": "check_repair"}])
+    config = load_config(ctx.template, workflow="review")
+    with task_step(result, "runner 修正の Task レビュー") as entry, ctx.runner_preflight(config, "review"):
+        batch = run_workflow(
+            config,
+            "review",
+            "加算への修正の差分と計算結果を確認する。",
+            checkout,
+            revision=head,
+            output_dir=ctx.work / "task-review",
+            adapter_loader=fake_adapter_loader(scenario),
+        )
+        require(
+            batch.state == "success" and not batch.outside_changes and not batch.checkout_audit,
+            "修正のレビューが失敗しました",
+        )
+        (reviewer,) = batch.results
+        (attempt,) = reviewer.attempts
+        require(
+            reviewer.actual_agent == REVIEWER
+            and attempt.stop_confirmed
+            and attempt.work_dir is not None
+            and attempt.payload == {"head": head, "changed": ["calc.py"], "check_exit": 0},
+            "修正後の SHA と計算結果を別の担当が確認できません",
+        )
+        entry.update(reviewer=reviewer.actual_agent, payload=attempt.payload)
+        git(checkout, "worktree", "remove", "--", str(attempt.work_dir))
 
 
 def stage_e6(ctx: Context) -> StageResult:
@@ -1618,21 +1798,75 @@ def _publish_fixture(ctx: Context, result: StageResult) -> None:
     pushed_head = git(ctx.origin, "rev-parse", "--verify", ref)
     result.evidence["pushed_head"] = pushed_head
     require(pushed_head == adopted, "bare リポジトリの branch が push した SHA と一致しません")
-    with task_step(result, "FakeGitHub.create_pr") as entry:
-        entry["head"] = ctx.github.create_pr(number=8, branch=BRANCH)
-        require(entry["head"] == pushed_head, "PR 作成時の head が push した SHA と一致しません")
+    body = ctx.work / "pr-body.md"
+    body.write_text("加算を確認する。\n\nCloses #7\n", encoding="utf-8")
+    calls_before = ctx.github.call_count()
+    create = task_command(
+        result,
+        "run_record.pr-create",
+        [
+            sys.executable,
+            str(ctx.parent / ISSUE_SCRIPTS / "run_record.py"),
+            "pr-create",
+            "--repo",
+            REPO,
+            "--head",
+            BRANCH,
+            "--base",
+            "main",
+            "--head-sha",
+            pushed_head,
+            "--title",
+            "加算を確認する",
+            "--body-file",
+            str(body),
+            "--output",
+            str(ctx.work / "created-pr.json"),
+        ],
+        worktree,
+    )
+    saved = json.loads(create.stdout)
+    result.evidence["create"] = saved
+    calls = ctx.github.calls_since(calls_before)
+    result.evidence["create_calls"] = calls
+    require(
+        create.returncode == 0
+        and saved["status"] == "created"
+        and saved["recovered"]
+        and [call["exit_code"] for call in calls if call["argv"][:2] == ["pr", "create"]] == [1],
+        "作成の応答が欠けた PR を再送せずに照合できません",
+    )
+    created_pr = saved["pr"]
+    number = created_pr["number"]
     with task_step(result, "gh pr view") as entry:
-        readback = ctx.github(["gh", "pr", "view", "8", "--repo", REPO, "--json", "number,url,headRefOid"])
+        readback = ctx.github(
+            [
+                "gh",
+                "pr",
+                "view",
+                str(number),
+                "--repo",
+                REPO,
+                "--json",
+                "number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository",
+            ]
+        )
         entry["exit_code"] = readback.returncode
         require(readback.returncode == 0, "作成した偽の PR を読み取れませんでした")
         pr = cast(dict[str, Any], json.loads(readback.stdout))
         entry.update(pr)
         require(
-            pr["number"] == 8 and pr["headRefOid"] == pushed_head and pr["url"] == f"https://github.com/{REPO}/pull/8",
+            pr["number"] == number
+            and pr["url"] == created_pr["url"] == f"https://github.com/{REPO}/pull/{number}"
+            and pr["headRefOid"] == created_pr["head_sha"] == pushed_head
+            and pr["state"] == created_pr["state"] == "OPEN"
+            and pr["baseRefName"] == created_pr["base"] == "main"
+            and pr["headRefName"] == created_pr["head"] == BRANCH
+            and pr["isCrossRepository"] is False,
             "作成した偽の PR の番号・URL・head が一致しません",
         )
     result.evidence["pr"] = pr
-    ctx.artifacts.update(pr={"number": pr["number"], "url": pr["url"]}, issue_worktree=worktree)
+    ctx.artifacts.update(pr=created_pr, issue_worktree=worktree)
 
 
 FIX_TITLE = "負になる加算結果が 0 に置き換わる"
@@ -1760,22 +1994,33 @@ class LoopSteps:
     review_dir: Path
 
     @classmethod
-    def start(cls, ctx: Context, result: StageResult, number: int, max_cycles: int) -> LoopSteps:
+    def start(
+        cls,
+        ctx: Context,
+        result: StageResult,
+        number: int,
+        max_cycles: int,
+        *,
+        issue_number: int | None = None,
+        pr_url: str | None = None,
+    ) -> LoopSteps:
         module = ctx.helper(LOOP_SCRIPT)
         directory = ctx.work / f"review-{number}"
         directory.mkdir()
         with task_step(result, "loop.start") as entry:
             started = module.start(
-                f"#{number}",
+                pr_url or f"#{number}",
                 controller_model=CONTROLLER,
                 controller_runtime="claude-code",
                 max_cycles=max_cycles,
+                issue_number=issue_number,
                 github=ctx.github,
                 parent_root=ctx.parent,
                 tool_root=ctx.parent,
                 template=ctx.template,
                 fresh_review=True,
             )
+            entry.update(issue_number=issue_number, argument=pr_url or f"#{number}")
             entry.update({key: started[key] for key in ("status", "head", "run_dir", "review_dir", "next")})
         return cls(ctx, result, module, number, directory, Path(started["run_dir"]), Path(started["review_dir"]))
 
@@ -2255,7 +2500,9 @@ def fix_first_cycle(steps: LoopSteps, checkout: Path, branch: str, head: str) ->
     write_json(steps.directory / "checks.json", verified)
     pushed = task_command(result, "git push", ["git", "push", "origin", f"{fixed}:refs/heads/{branch}"], checkout)
     require(pushed.returncode == 0, "fixture への修正の push に失敗しました")
-    ctx.github.sync_pull_ref(steps.number, fixed)
+    pushed_head = git(ctx.origin, "rev-parse", "--verify", f"refs/heads/{branch}")
+    require(pushed_head == fixed, "push 後の branch が検証済みの SHA と一致しません")
+    ctx.github.sync_pull_ref(steps.number, pushed_head)
     record = steps.record(head, [decision], pushed=fixed)
     poster = ctx.helper(f"{FIX_SCRIPTS}/upsert_pr_comment.py")
     with task_step(result, "upsert_pr_comment.upsert") as entry:
@@ -2277,7 +2524,11 @@ def fix_first_cycle(steps: LoopSteps, checkout: Path, branch: str, head: str) ->
     )
     write_json(planning_file, ctx.helper(".agents/scripts/review_findings.py").validate_document(planning))
     ended = steps.call(
-        "cycle_end", github=ctx.github, round_dir=steps.directory, role_runs=[implement_run, review_run]
+        "cycle_end",
+        github=ctx.github,
+        round_dir=steps.directory,
+        role_runs=[implement_run, review_run],
+        pushed_sha=pushed_head,
     )
     require(
         ended["outcome"] == "fixes_pushed" and ended["comment_id"] == planning["comment_id"],
@@ -2294,11 +2545,23 @@ def _review_fixes(ctx: Context, result: StageResult) -> None:
     pr = cast(dict[str, Any], ctx.artifacts["pr"])
     verified = cast(dict[str, Any], ctx.artifacts["verified"])
     head = cast(str, verified["head"])
-    steps = LoopSteps.start(ctx, result, pr["number"], max_cycles=3)
+    steps = LoopSteps.start(
+        ctx,
+        result,
+        pr["number"],
+        max_cycles=3,
+        issue_number=cast(dict[str, Any], ctx.artifacts["issue"])["number"],
+        pr_url=pr["url"],
+    )
     require(ctx.github.pull(REPO, steps.number).head_sha == head, "E6 の検証済み SHA と PR の HEAD が不一致です")
     fixed, decision = fix_first_cycle(steps, cast(Path, ctx.artifacts["issue_worktree"]), BRANCH, head)
-    ctx.artifacts["verified"] = result.evidence["verification"]
-    ctx.artifacts["terminal"] = {"verified_head": fixed}
+    verified = result.evidence["verification"]
+    record = review_second_cycle(steps, fixed, decision)
+    ctx.artifacts.update(review_loop=steps, no_fix_record=record, verified=verified)
+
+
+def review_second_cycle(steps: LoopSteps, fixed: str, decision: dict[str, Any]) -> dict[str, Any]:
+    ctx, result = steps.ctx, steps.result
     steps.review(fixed, 2, finding=False)
     result.scripted.append("修正後のサイクルで指摘がなかったため、前の Fix を解決済みにする")
     record = steps.record(
@@ -2317,7 +2580,7 @@ def _review_fixes(ctx: Context, result: StageResult) -> None:
         record = ctx.helper(".agents/scripts/review_records.py").validate_record(record)
         entry["outcome"] = record["outcome"]
         write_json(steps.directory / "no-fix-record.json", record)
-    ctx.artifacts.update(review_loop=steps, no_fix_record=record)
+    return record
 
 
 def stage_e8(ctx: Context) -> StageResult:
@@ -2331,11 +2594,45 @@ def _finalize_review(ctx: Context, result: StageResult) -> None:
     )
     record = cast(dict[str, Any], ctx.artifacts["no_fix_record"])
     verified = cast(dict[str, Any], ctx.artifacts["verified"])
+    finalize_cycle(steps, record, verified, expected_issues=[7])
+    status_path = steps.directory / "finished-status.json"
+    chain = ctx.work / "issue-loop-chain.jsonl"
+    args = [
+        sys.executable,
+        str(ctx.tool / ISSUE_SCRIPTS / "run_record.py"),
+        "loop-chain",
+        "--chain",
+        str(chain),
+        "--ledger",
+        str(ctx.ledger),
+        "--run-dir",
+        str(steps.run_dir),
+        "--status-file",
+        str(status_path),
+    ]
+    missing = task_command(result, "run_record.loop-chain", args, ctx.tool)
+    require(missing.returncode == 2 and not chain.exists(), "欠落した status を連鎖が受け入れました")
+    result.evidence["missing_status"] = json.loads(missing.stdout)
+    write_json(status_path, steps.call("status"))
+    saved = task_command(result, "run_record.loop-chain", args, ctx.tool)
+    decision = json.loads(saved.stdout)
+    result.evidence["loop_chain"] = decision
+    require(saved.returncode == 0 and decision["cycles_used"] == 2, "Issue の連鎖に2サイクルを記録できません")
+    budget = BudgetSteps(ctx, result, ctx.ledger)
+    budget.command("mark", "--event", "end", "--reason", "検証済みの PR のマージを確認")
+    ended = budget.show("ended_budget")
+    require(ended["state"] == "ended" and bool(ended["failures"]), "引き継いだ Issue の台帳を確認できません")
+
+
+def finalize_cycle(
+    steps: LoopSteps, record: dict[str, Any], verified: dict[str, Any], *, expected_issues: list[int]
+) -> None:
+    ctx, result = steps.ctx, steps.result
     checks = {
         "head": verified["head"],
         "commands": [{"argv": verified["command"], "exit_code": verified["exit_code"]}],
     }
-    final_path = steps.directory / "finalize.json"
+    final_path = Path(steps.module.status(steps.run_dir)["finalize_result_file"])
     terminal = {
         "verified_head": verified["head"],
         "merged": False,
@@ -2343,7 +2640,22 @@ def _finalize_review(ctx: Context, result: StageResult) -> None:
         "finalize_outcome": None,
         "loop_outcome": None,
     }
-    ctx.artifacts["terminal"] = terminal
+    result.evidence["terminal"] = terminal
+    ctx.artifacts["terminal" if expected_issues else "standalone_terminal"] = terminal
+    ci_checkout = ctx.work / f"ci-{steps.number}"
+    git(ctx.checkout, "worktree", "add", "--detach", str(ci_checkout), verified["head"])
+    ci = fixture_verify(result, ci_checkout, verified["head"])
+    result.evidence["ci"] = ci
+    require(ci["exit_code"] == 0, "CI 用の checkout で正式な検証が失敗しました")
+    git(ctx.checkout, "worktree", "remove", "--", str(ci_checkout))
+    state = read_json(ctx.github.path)
+    state["pulls"][str(steps.number)]["ci_head"] = ci["head"]
+    if expected_issues:
+        state["delay_ci"] = steps.number
+    else:
+        state["delay_mergeable"] = state["lose_merge_response"] = steps.number
+    write_json(ctx.github.path, state)
+    before = ctx.github.call_count()
     with task_step(result, "finalize.finalize") as entry:
         finalized = ctx.helper(f"{FIX_SCRIPTS}/finalize.py").finalize(
             record,
@@ -2351,6 +2663,7 @@ def _finalize_review(ctx: Context, result: StageResult) -> None:
             checks,
             runner=ctx.github.runner,
             registry_path=ctx.registry,
+            wait_seconds=2,
         )
         entry.update(finalized)
         result.evidence["finalize"] = finalized
@@ -2361,6 +2674,27 @@ def _finalize_review(ctx: Context, result: StageResult) -> None:
             merged_head=pull["merged_head"],
         )
         write_json(final_path, finalized)
+    calls = ctx.github.calls_since(before)
+    merges = [call for call in calls if call["argv"][:2] == ["pr", "merge"]]
+    posts = [call for call in calls if call["argv"][:3] == ["api", "--method", "POST"]]
+    result.evidence["finalize_calls"] = calls
+    require(
+        len(merges) == len(posts) == 1 and merges[0]["argv"][-1] == verified["head"],
+        "最終化の書き込みを照合できません",
+    )
+    if expected_issues:
+        require(finalized["wait"]["history"] == ["ci"], "CI が完了するまでの待機を確認できません")
+    else:
+        require(
+            finalized["wait"]["history"] == ["mergeable"]
+            and merges[0]["exit_code"] == 1
+            and any(
+                call["argv"][:2] == ["pr", "view"] and call["exit_code"] == 0
+                for call in calls[calls.index(merges[0]) + 1 :]
+            )
+            and not read_json(ctx.github.path)["lose_merge_response"],
+            "マージ可能になるまでの待機と応答喪失後の照合を確認できません",
+        )
     steps.call("cycle_end", github=ctx.github, finalize_result=final_path, round_dir=steps.directory)
     finished = steps.call("finish")
     observed = finished["result"]
@@ -2372,10 +2706,51 @@ def _finalize_review(ctx: Context, result: StageResult) -> None:
         and observed["merged"] is True
         and terminal["merged"] is True
         and terminal["merged_head"] == checks["head"]
-        and finalized["issues"] == [7]
+        and finalized["issues"] == expected_issues
         and finished["lock_released"] is True,
         str(finalized.get("stop_reason") or "最終化または検証済み HEAD のマージを確認できません"),
     )
+
+
+def stage_standalone(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "S1", _standalone)
+
+
+def _standalone(ctx: Context, result: StageResult) -> None:
+    checkout = ctx.work / "pr-10"
+    git(ctx.checkout, "worktree", "add", "-b", STANDALONE_BRANCH, str(checkout), f"origin/{STANDALONE_BRANCH}")
+    head = ctx.github.create_pr(number=10, branch=STANDALONE_BRANCH)
+    steps = LoopSteps.start(ctx, result, 10, max_cycles=2)
+    before = steps.call("status")
+    try:
+        steps.module.start(
+            f"#{steps.number}",
+            controller_model="別の評価用の司令塔",
+            controller_runtime="claude-code",
+            parent_root=ctx.parent,
+            tool_root=ctx.parent,
+            template=ctx.template,
+            github=ctx.github,
+        )
+    except steps.module.LoopError as error:
+        result.evidence["lock_rejection"] = {"cause": error.cause, "next": error.next_command}
+        require(error.cause == "lock_other" and steps.call("status") == before, "既存のロック所有者を保全できません")
+    else:
+        raise StageError("同じ PR の別の run を同時に開始できました")
+    launches = count_fake_launches(ctx.work)
+    try:
+        steps.module.cycle_end(steps.run_dir, github=ctx.github)
+    except steps.module.LoopError as error:
+        result.evidence["order_rejection"] = {"cause": error.cause, "next": error.next_command}
+        require(error.cause == "order" and error.next_command == before["next"], "順序の拒否が次の工程を案内しません")
+    else:
+        raise StageError("開始前のサイクルの終了を受け付けました")
+    require(
+        count_fake_launches(ctx.work) == launches and steps.call("status") == before, "順序の拒否で状態が変わりました"
+    )
+    fixed, decision = fix_first_cycle(steps, checkout, STANDALONE_BRANCH, head)
+    record = review_second_cycle(steps, fixed, decision)
+    finalize_cycle(steps, record, result.evidence["verification"], expected_issues=[])
 
 
 def stage_l3(ctx: Context) -> StageResult:
@@ -2396,6 +2771,19 @@ def _limit_cycles(ctx: Context, result: StageResult) -> None:
         entry["head"] = head
     steps = LoopSteps.start(ctx, result, 9, max_cycles=1)
     fix_first_cycle(steps, checkout, LIMIT_BRANCH, head)
+    try:
+        steps.module.cycle_begin(steps.run_dir, github=ctx.github)
+    except steps.module.LoopError as error:
+        result.evidence["limit_rejection"] = {"cause": error.cause, "reason": error.reason}
+        state = steps.call("status")
+        require(
+            state["cycles_remaining"] == 0
+            and state["result"]["ended_by"] == "cycle_limit"
+            and error.next_command == state["next"],
+            "上限で終了した run の次の操作が一致しません",
+        )
+    else:
+        raise StageError("上限後のサイクルを開始できました")
     finished = steps.call("finish")
     observed = finished["result"]
     result.evidence["result"] = observed
@@ -2421,7 +2809,9 @@ def _limit_no_progress(ctx: Context, result: StageResult) -> None:
     require(proc.returncode == 0, "期限切れの評価用に独立した作業 worktree を作れませんでした")
     spec = write_fixture_spec(ctx, "issue-7-timeout.md", "# 加算の見直し\n\n加算処理と入力の検証範囲を見直す。\n")
     session = new_implement_session(ctx, worktree, branch, base, spec, TIMEOUT_TASK)
-    steps = ImplementSteps.setup(ctx, result, session, root, branch, *([{"action": "timeout"}] * 3), timeout=True)
+    steps = ImplementSteps.setup(
+        ctx, result, session, root, branch, *([{"action": "timeout"}] * 3), timeout=True, pinned=True
+    )
     budget = BudgetSteps(ctx, result, session / "budget.jsonl")
     budget.command("start", "--budget-minutes", "5", "--retry-limit", "1")
     signature = "d:implement:timed_out"
@@ -2525,6 +2915,8 @@ STAGES: dict[str, Callable[[Context], StageResult]] = {
     "E6": stage_e6,
     "E7": stage_e7,
     "E8": stage_e8,
+    "S1": stage_standalone,
+    "R1": stage_self_review,
     "L1": stage_l1,
     "L2": stage_l2,
     "L3": stage_l3,
@@ -2574,6 +2966,7 @@ def run_child(work: Path, output: Path, selected: Sequence[str]) -> int:
         if identifier not in selected:
             continue
         dependency = PREREQUISITES.get(identifier)
+        calls_before, launches_before = ctx.github.call_count(), count_fake_launches(work)
         result = StageResult(identifier, title, "not_run")
         if isolation_failed_at is not None:
             result.reason = f"前の工程 {isolation_failed_at} で隔離の検査に失敗しました"
@@ -2592,6 +2985,10 @@ def run_child(work: Path, output: Path, selected: Sequence[str]) -> int:
         # 隔離が確認できなければ、前提の成果を共有しない工程も起動しない。
         if result.evidence.get("isolation_failed") is True:
             isolation_failed_at = identifier
+        result.evidence["calls"] = {
+            "github": ctx.github.call_count() - calls_before,
+            "agent": count_fake_launches(work) - launches_before,
+        }
         results[identifier] = result
     terminal: dict[str, object] = {
         "merged": False,
@@ -2612,6 +3009,7 @@ def run_child(work: Path, output: Path, selected: Sequence[str]) -> int:
             "isolation": isolation,
             "stages": [asdict(stage) for stage in results.values()],
             "terminal": terminal,
+            "standalone_terminal": ctx.artifacts.get("standalone_terminal"),
             "gh_calls": ctx.github.call_count(),
         },
     )

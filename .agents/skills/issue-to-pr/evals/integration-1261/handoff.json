@@ -1,0 +1,38 @@
+{
+  "saved_agy": {
+    "batch": "partial_success",
+    "actor_state": "response_failed",
+    "attempts": 1,
+    "saved_records": 1,
+    "record_statuses": [
+      "success"
+    ],
+    "decision": [
+      "rejected"
+    ],
+    "failed": true
+  },
+  "old_cleanup": {
+    "batch": "partial_success",
+    "actor_state": "response_failed",
+    "attempts": 1,
+    "saved_records": 1,
+    "record_statuses": [
+      "failed"
+    ],
+    "decision": [
+      "rejected"
+    ],
+    "failed": true
+  },
+  "fix_check": {
+    "fixture": "偽担当は標準入力を読み、確認完了を名乗る定型文だけを標準出力に書いた。対象の検査、正式な結果の作成・保存、正規の最終応答の作成は行っていない。",
+    "state": "response_failed",
+    "attempts": 1,
+    "stdout_logs": 1,
+    "accepted": false,
+    "rejection": "AcceptError",
+    "verified_output": false,
+    "unmeasured": "正式な結果を別途保存した後に最終応答を失った場合の受け取り"
+  }
+}

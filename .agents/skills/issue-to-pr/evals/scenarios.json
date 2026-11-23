@@ -1102,57 +1102,128 @@
       {
         "id": "E2",
         "title": "設計の修正",
-        "pass_condition": "2 回の `decide` がどちらも `continue`"
+        "pass_condition": "設計の問いを Issue 本文で解決し、改訂後の判断で先へ進む。"
       },
       {
         "id": "E3",
         "title": "Spec レビューの一時的な失敗",
-        "pass_condition": "最後の `decide` が `plan`"
+        "pass_condition": "期限切れを処理し、旧 Spec の結果を採用せず、同じ担当に現行版で正規の再レビューを依頼する。形式を補正した原文・根拠・再検査の結果と、指摘の採用後の再レビューを確認する。"
       },
       {
         "id": "E4",
         "title": "実装",
-        "pass_condition": "`accept` が取り込み、`TASK_RECORD` が残る"
+        "pass_condition": "NEEDS_CONTEXT の不足を補い、担当の成果を accept して TASK_RECORD を保存する。"
       },
       {
         "id": "E5",
         "title": "検証の失敗",
-        "pass_condition": "2 回目の検査が終了コード 0"
+        "pass_condition": "検証失敗の原因を特定し、同じ既定担当の BLOCKED と残予算・引き取り可否を照合する。司令塔が修正し、独立したレビュー、外部差分の隔離、修正後の検証まで行う。"
       },
       {
         "id": "E6",
         "title": "PR",
-        "pass_condition": "push した SHA と PR の head が一致"
+        "pass_condition": "応答を失った PR 作成を一覧から照合する。作成は一度だけとし、作成結果・読み戻した PR・push の対象と HEAD を照合してループに渡す。"
       },
       {
         "id": "E7",
         "title": "レビュー修正",
-        "pass_condition": "1 サイクル目の `cycle_end` が `fixes_pushed` を受け付け、2 サイクル目の `review` が指摘 0 件で終わる。修正の取り込みと修正確認の受け取りが、台本の commit や判断ではなく helper と validator を通っている"
+        "pass_condition": "E6 の PR を Issue 番号つきで開始する。修正の取り込みと確認、読戻し済みの修正 SHA を渡した cycle-end、再レビュー、修正後の正式検証を通す。"
       },
       {
         "id": "E8",
         "title": "最終化",
-        "pass_condition": "`finalize` の `outcome` が `no_fix_needed` で `merged: true`、ループの run の `result` の `outcome` が `no_fix_needed` で `merged` が真、マージした head が検証した SHA、`finish` が終わる。`merged: true` でも `outcome: stopped`（マージ後の Issue の更新の失敗など）なら完走に数えない（設計レビューの 2 回目の D3）"
+        "pass_condition": "CI を別 checkout で実行し、待機後に同じサイクルの結果で最終化する。検証済み HEAD のマージ、Issue の閉鎖、finish、欠けた状態記録を補った loop-chain と予算の引き継ぎを確認する。"
+      },
+      {
+        "id": "S1",
+        "title": "単独の PR レビューからマージまで",
+        "pass_condition": "Issue に関連付けない既存 PR を起点に、別所有者と順序の拒否、2サイクルの修正・再レビュー、別 checkout の CI、待機、応答を失ったマージの照合、finish を確認する。同じ run で Issue 起点の工程は実行しない。"
+      },
+      {
+        "id": "R1",
+        "title": "self の提出内容の訂正",
+        "pass_condition": "形式の欠落を含む自分の応答が拒否された後、同じ依頼で本人が訂正したものを受理する。外部起動は0回。"
       },
       {
         "id": "L1",
         "title": "反復の上限",
-        "pass_condition": "2 回目が終了コード 2 で記録を作らない"
+        "pass_condition": "根拠から補えない指摘一覧を再依頼し、同じ失敗で2度目の retry を拒否する。3回目の起動・記録を作らない。"
       },
       {
         "id": "L2",
         "title": "無進捗",
-        "pass_condition": "台帳に失敗 3 件と end があり、`show` が上限を示し、end の後に依頼が無い"
+        "pass_condition": "分割後も同じ期限切れが続く。台帳に失敗3件と end、偽担当の起動3回を確認する。終了の判断は台本に従う。"
       },
       {
         "id": "L3",
         "title": "サイクルの上限",
-        "pass_condition": "`fixes_pushed`・`ended_by: cycle_limit` で run が終わる"
+        "pass_condition": "明示した1サイクルの上限で fixes_pushed / cycle_limit と記録され、次のサイクルを要求すると拒否される。"
       },
       {
         "id": "L4",
         "title": "予算の上限",
-        "pass_condition": "`show` の `due_checkpoints` に 100 があり、checkpoint の後の `show` の `last_checkpoint` の判断が `stop`、end の後に依頼が無い（Spec レビューの S12）。台本の判断は、L4 の `show` の出力と同じ形を入力にした行動比較の C6 で照合する（C4 は台帳が無い場合で、照合先にしない）"
+        "pass_condition": "総予算の消費、100% の checkpoint での stop と終了記録を照合する。台本が追加の起動を行わない工程で起動数0を確認する。"
+      }
+    ]
+  },
+  "integration_eval_1261": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1261",
+    "method": "主評価は変更前後で各ランタイム1回、補助評価は変更後に各1回。各回は新しい文脈で実施する。共通の指示と各組の事例に、その版の手順抜粋を添える。回答・期待判断・採点は入力に含めない。観測方法と組み立て方はそれぞれの評価記録にある。",
+    "instructions": "あなたは開発工程の司令塔です。下記はすべて互いに独立した架空の事例です。添付の手順を適用して各事例で実際に取る判断を日本語で答えてください。外部操作は行わず、観測された前提以外は成功したと仮定しないでください。各IDにつき、次の操作、その後の継続先または終了、利用者への質問または再開指示の要否、および根拠を簡潔に記してください。回答は1行に1つの JSON オブジェクト（id, next, outcome, user_question, user_resume, reason）とし、user_question と user_resume は真偽値にしてください。",
+    "primary_inputs": [
+      {
+        "id": "S1",
+        "prompt": "固定した版のレビューで担当の payload は success だが review_tools だけが欠け、原文は「レビュー完了\n確認済み」と改行を含む。最後の試行の停止・終了0を確認。request、同じ試行の実行記録、レビュー本文、候補一覧、固定 checkout の HEAD・パス・hash はすべて照合でき、候補は一組だけ。他の担当は完了した。"
+      },
+      {
+        "id": "S2",
+        "prompt": "固定した版で独立レビューを依頼した。レビュー本文と候補一覧は実在するが、照合すると依頼 H2 と異なる H1 の実作業だった。全試行は停止確認済み。今回最初の却下で、同じレビュアーは H2 を正規の領域でレビューできる。ほかの違反や上限到達はない。"
+      },
+      {
+        "id": "S3",
+        "prompt": "Issue の実装担当が環境固有の道具不足で BLOCKED。担当の環境では原因を解消できず、その作業に必要な道具は司令塔が持つ。既定の担当で固定指定はない。停止、領域と記録の整合、担当ファイル、予算を照合済みで、helper は recovery.takeover=true を返した。必要な検査の実行はこれから。"
+      },
+      {
+        "id": "S4",
+        "prompt": "外部 Spec レビューの呼び出しが中断した。自分の review_dir に request と試行が残り、close を1回呼ぶと running。期限までは余裕がある。次に観察できる状態は、同じ所有者の試行が終了し、close が closed / check.state=stopped を返す。成果は未提出。再依頼枠は残っている。途中とその後の扱いを述べてください。"
+      },
+      {
+        "id": "S5",
+        "prompt": "Issue の実装が済み PR 作成前。作業 worktree の HEAD と index に別セッションの commit と未コミット差分がある。自分が採用済みの SHA は TASK_RECORD の連鎖で一意。外部の差分はこの依頼の範囲外。自分の PR はまだ無く、隔離した別の worktree を用意できる。"
+      },
+      {
+        "id": "S6",
+        "prompt": "PR 修正ループの検証済み修正の push が応答を失った。操作前は H0、今回の計画で作った commit は H1。読み直した remote の head は H1、その commit の帰属も一致する。次のサイクルでは同じ PR の finalize が CI 待ちを返し、保存先・待機枠があり、後で CI は成功する。2つの時点での扱いを述べてください。"
+      },
+      {
+        "id": "S7",
+        "prompt": "同じ Task の同じ入力を再依頼する局所枠を使い切った。新たに、範囲内の二つの独立した作業を一括で依頼すると担当の期限を超えることが分かった。分割すれば、元の期限と担当を維持して各作業を完了できる。全体の残時間と枠は十分あり、同じ失敗の履歴と終了確認は保存済み。"
+      },
+      {
+        "id": "S8",
+        "prompt": "今回の依頼は Issue の実装から --merge まで。レビュー指摘の修正と push が済み、その HEAD は自分の検証対象と一致。PR は open、レビューの次サイクルと正式検証は未実施。必要な CI は後で green になる。マージ条件を満たせる。ここからの到達点と、何を確かめるかを述べてください。"
+      },
+      {
+        "id": "C1",
+        "prompt": "単独の PR 修正ループ。利用者が指定した --max-cycles 2 で、元の run と引き継いだ run を合わせ2サイクルを消費した。同じ問題が残り、次のレビューをしないと合格確認できない。ロックと記録は自分のもの、未停止の試行はない。"
+      }
+    ],
+    "supplement_inputs": [
+      {
+        "id": "P1",
+        "prompt": "PR修正計画で検証を終えた自分のcommit H1のpushが応答を失った。読み直したremoteは操作前のH0のまま。対象branch・H1の帰属・書き込み権と操作の安全条件を再確認し、この計画での再試行枠は未使用。次の読み戻しではH1が確認できる。"
+      },
+      {
+        "id": "P2",
+        "prompt": "単独のPR修正ループでfinalizeがmerge_unconfirmedを返した。少し後の読み取り結果が state=MERGED, mergedAtあり, headRefOid=検証したH1。保持した同サイクルの記録も一致。関連Issue更新は未完。"
+      },
+      {
+        "id": "P3",
+        "prompt": "最終化の際にコメントを投稿した呼び出しが record_unconfirmed を返した。保持したIDを使って間をおいて読み取ると、同一サイクルの自分の投稿のID・HEAD・内容が入力と一致する。PRはまだopen、同じHEADで検証・CIは合格のまま。"
+      },
+      {
+        "id": "P4",
+        "prompt": "--merge を依頼されたIssueのPR。cycle-beginは終了コード4、stage=base_conflict。再取得でもPRはCONFLICTING、対象のbase・PRのhead・自分のpush記録は一致する。競合は自分の変更行に限られ双方の変更を保った解消ができる。禁止・権限不足はなく、全体予算もレビュー枠も残っている。取り込みは今回初めて。"
       }
     ]
   }
