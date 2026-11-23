@@ -261,6 +261,11 @@ def _single_line(value: object) -> bool:
 
 _STATES = frozenset(get_args(State))
 _RESULT_FAILURES = frozenset({"response_failed", "invalid_result", "missing_result"})
+# Collector refusals raised after the final response itself was confirmed. Any other
+# reason (agy's incomplete or unsuccessful stream, for example) leaves it unconfirmed.
+_CONFIRMED_RESPONSE_REASONS = frozenset(
+    {"invalid_response", "model_mismatch", "receipt_present", "receipt_unavailable"}
+)
 
 
 def _reported(outcome: AdapterOutcome, receipt: Receipt | None) -> State | None:
@@ -835,7 +840,12 @@ def run_workflow(
         if process.state != "launch_failed":
             pending_responses[request_path] = _PendingResponse(
                 text=collected.response,
-                final_unconfirmed=context.response_sink.error in ("response_not_completed", "response_missing"),
+                final_unconfirmed=context.response_sink.error in ("response_not_completed", "response_missing")
+                or (
+                    collected.collection_diagnostic is not None
+                    and collected.collection_diagnostic.reason is not None
+                    and collected.collection_diagnostic.reason not in _CONFIRMED_RESPONSE_REASONS
+                ),
                 number=number,
                 runtime=agent.runtime,
                 result_shape=role.result_shape,
