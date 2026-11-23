@@ -34,7 +34,7 @@ def aborted(loop: Any, env: Any, kit: Any, tmp_path: Path, clock: list[datetime]
     new_head = env.push("review fixes")
     ref = f"alpha#H-1@{head[:12]}"
     env.gh.post_record(kit.round_record(1, head, "fixes_pushed", [kit.decision(ref, "fix", "new")], commit=new_head))
-    loop.cycle_end(run_dir, github=env.github)
+    loop.cycle_end(run_dir, github=env.github, pushed_sha=new_head)
     env.place_review(new_head)
     loop.cycle_begin(run_dir, github=env.github)
     comment_id = env.gh.post_record(

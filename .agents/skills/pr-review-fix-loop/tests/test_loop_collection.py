@@ -54,7 +54,7 @@ def test_loop_cycles_link_outputs_without_double_registration(
             seats=[kit.seat(head1, "alpha-model")],
         )
     )
-    loop.cycle_end(run_dir, github=env.github)
+    loop.cycle_end(run_dir, github=env.github, pushed_sha=head2)
 
     assert loop.cycle_begin(run_dir, github=env.github)["review"]["mode"] == "reuse"
     record = kit.round_record(

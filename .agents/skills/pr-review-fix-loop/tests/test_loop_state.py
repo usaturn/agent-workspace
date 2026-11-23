@@ -106,6 +106,28 @@ def test_record_for_another_head_is_not_taken_as_this_cycle(loop: Any, env: Any,
     assert error.value.stage == "record_missing"
 
 
+def test_a_later_push_by_another_session_is_not_recorded_as_this_runs_fix(loop: Any, env: Any, kit: Any) -> None:
+    env.start()
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    ours = env.push("自分の修正")
+    ref = f"alpha#H-1@{head[:12]}"
+    env.gh.post_record(kit.round_record(1, head, "fixes_pushed", [kit.decision(ref, "fix", "new")], commit=ours))
+    theirs = env.push("ほかのセッションの push")
+
+    ended = loop.cycle_end(env.run_dirs[-1], github=env.github, pushed_sha=ours)
+
+    cycle = json.loads((env.run_dirs[-1] / "cycle-1.json").read_text(encoding="utf-8"))
+    assert cycle["planning"]["outcome"] == "fixes_pushed"
+    assert cycle["planning"]["commit"] == ours
+    assert cycle["planning"]["pushed_sha"] == ours
+    assert cycle["planning"]["foreign_head"] == theirs
+    assert ended["foreign_head"] == theirs
+    run = json.loads((env.run_dirs[-1] / "run.json").read_text(encoding="utf-8"))
+    assert run["result"]["outcome"] == "stopped"
+    assert ended["next"][-3:] == ["finish", "--run", str(env.run_dirs[-1])]
+
+
 def test_no_fix_needed_needs_a_merged_finalize_result_at_the_same_head(
     loop: Any, env: Any, kit: Any, tmp_path: Path
 ) -> None:

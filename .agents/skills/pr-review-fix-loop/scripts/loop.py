@@ -540,6 +540,8 @@ class PlanningPart(StrictModel):
     posted: bool
     outcome: Literal["fixes_pushed", "no_fix_needed", "stopped"]
     commit: str | None
+    pushed_sha: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    foreign_head: str | None = Field(default=None, exclude_if=lambda value: value is None)
     stop_reason: str | None
     merged: bool
     decisions: dict[str, dict[str, int]]
@@ -2398,6 +2400,8 @@ def _cycle_end_preserved(
     comment_id: int | None = None,
     finalize_result: Path | None = None,
     round_dir: Path | None = None,
+    commit: str | None = None,
+    pushed_sha: str | None = None,
 ) -> list[dict[str, Any]]:
     preserved: list[dict[str, Any]] = [
         {"kind": kind, "path": str(path)}
@@ -2410,6 +2414,11 @@ def _cycle_end_preserved(
     ]
     if comment_id is not None:
         preserved.append({"kind": "pr_comment", "ref": f"{run.pr.url}#issuecomment-{comment_id}", "id": comment_id})
+    preserved.extend(
+        {"kind": kind, "sha": sha}
+        for kind, sha in (("record_commit", commit), ("pushed_sha", pushed_sha))
+        if sha is not None
+    )
     return preserved
 
 
@@ -2859,6 +2868,173 @@ def _cycle_end_record(
     return record, comment_id, outcome
 
 
+def _push_wait_operations(remote_command: list[str], abort_command: list[str]) -> list[dict[str, Any]]:
+    return [
+        _operation(
+            remote_command,
+            "PR の HEAD が push 前の ref のまま、または記録の commit の祖先",
+            "remote の head branch を読み、記録の commit と push 前の ref に照合する",
+        ),
+        _operation(
+            "間をおいて同じ引数で cycle-end を 1 回",
+            "remote が記録の commit と一致し、push は届いている（PR の HEAD の反映待ち）",
+            "push を再送せず、PR の HEAD を読み直す",
+        ),
+        _operation(
+            "review-fix-planning の手順で push を 1 回やり直し、同じ引数で cycle-end",
+            "記録が --record-file だけで PR に未投稿、かつ remote が push 前の ref のまま"
+            "（recoverable-failures.md の (f)）",
+            "push 前の状態と確かめられた場合だけ push を再試行する",
+        ),
+        _operation(
+            abort_command,
+            "記録が投稿済みで remote が記録の commit と異なる。投稿時点では PR の HEAD が記録の commit と一致していた",
+            "後から外された commit を再送せず、この run を閉じる",
+        ),
+        _operation(
+            abort_command,
+            "記録が未投稿で、remote が記録の commit でも push 前の ref でもない",
+            "別の push を上書きせず、この run を閉じる",
+        ),
+    ]
+
+
+def _check_cycle_push(
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    *,
+    github: GitHub,
+    pull: PullState,
+    commit: str,
+    pushed_sha: str | None,
+    comment_id: int | None,
+    preserved: list[dict[str, Any]],
+) -> str | None:
+    """記録の commit の帰属を照合し、それより先に進んだ PR の HEAD だけを返す。"""
+    cycle_target = _cycle_target(run_dir, run, cycle)
+    if pushed_sha is None:
+        reason = "fixes_pushed の記録には --pushed-sha（自分が push して読み戻した SHA）が要る"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            target=cycle_target,
+            errors=[{"check": "arguments", "location": "--pushed-sha", "message": reason}],
+            preserved=preserved,
+            operations=[
+                _operation(
+                    "自分が push して読み戻した完全な SHA（issue-to-pr なら PUSHED_SHA）を --pushed-sha に渡し、"
+                    "ほかは同じ引数で cycle-end",
+                    "この依頼で push した SHA を確認できた",
+                    "判断の記録の commit と照合する",
+                )
+            ],
+        )
+    if pushed_sha != commit or commit == cycle.head:
+        if pushed_sha != commit:
+            reason = "--pushed-sha が判断の記録の commit と一致せず、この run の push と確かめられない"
+            comparison = {"location": "--pushed-sha", "expected": commit, "actual": pushed_sha}
+            operations = [
+                _operation(
+                    "正しい --pushed-sha を渡し、ほかは同じ引数で cycle-end を 1 回",
+                    "自分の push の記録と照合し、--pushed-sha の写し違いと確かめた",
+                    "判断の記録の commit と照合し直す",
+                )
+            ]
+        else:
+            reason = "判断の記録の commit が push 前のサイクルの HEAD と同じ"
+            comparison = {"location": "record.commit", "expected": f"{cycle.head} とは別の SHA", "actual": commit}
+            operations = []
+        operations.extend(
+            [
+                _operation(
+                    "review-fix-planning の規則で記録を直して投稿し直し、同じ引数で cycle-end",
+                    "記録の outcome・commit と実際の push を照合し、自分の記録に誤りがあると確かめた",
+                    "実際の push に基づいて記録を照合し直す",
+                ),
+                _operation(
+                    command("finish", "--run", str(run_dir), "--abort=external: 自分の push と記録を照合できない"),
+                    "ほかのセッションの記録、または誤りを直す根拠が無い",
+                    "記録の commit を自分の push として保存せず、この run を閉じる（最終停止の条件 3）",
+                ),
+            ]
+        )
+        raise LoopError(
+            4,
+            "pushed_head_mismatch",
+            reason,
+            cause="record",
+            target=cycle_target,
+            errors=[{"check": "push_attribution", "message": reason, **comparison}],
+            preserved=preserved,
+            operations=operations,
+        )
+    if not pull.open:
+        error = _pr_not_open(pull, f"PR が open ではない（state={pull.state}）", run_dir=run_dir)
+        error.target = cycle_target
+        error.preserved = preserved
+        raise error
+    if pull.head_sha == commit:
+        return None
+
+    # push 前の HEAD のままなら、記録の commit がまだ GitHub に無くても待てる。
+    comparison_status = None
+    if pull.head_sha != cycle.head:
+        try:
+            comparison_status = github.compare_status(run.pr.repository, commit, pull.head_sha)
+        except LoopError as error:
+            error.target = cycle_target
+            error.preserved = preserved
+            raise
+        if comparison_status == "ahead":
+            return pull.head_sha
+
+    reason = "PR の HEAD が自分の push を含まない"
+    abort_command = command("finish", "--run", str(run_dir), f"--abort=external: {reason}")
+    head_error: dict[str, Any] = {
+        "check": "pushed_head",
+        "location": pull.url,
+        "expected": commit,
+        "actual": pull.head_sha,
+        "cycle_head": cycle.head,
+        "pushed_sha": pushed_sha,
+        "comment_id": comment_id,
+    }
+    if comparison_status is not None:
+        head_error["compare_status"] = comparison_status
+    if pull.head_sha == cycle.head or comparison_status == "behind":
+        reason = "PR の HEAD が記録の commit より前のため、remote の head branch を照合する必要がある"
+        remote_command = ["gh", "api", f"repos/{run.pr.repository}/git/ref/heads/{pull.head_ref}"]
+        raise LoopError(
+            4,
+            "pushed_head_mismatch",
+            reason,
+            cause="wait",
+            target=cycle_target,
+            errors=[{**head_error, "message": reason, "remote_command": remote_command}],
+            preserved=preserved,
+            operations=_push_wait_operations(remote_command, abort_command),
+        )
+    raise LoopError(
+        4,
+        "pushed_head_mismatch",
+        reason,
+        cause="head_moved",
+        target=cycle_target,
+        errors=[{**head_error, "message": reason}],
+        preserved=preserved,
+        next_command=abort_command,
+        operations=[
+            _operation(
+                "自分の commit がローカルの branch に残っていることを確かめ、SHA を報告する",
+                "PR の HEAD がこの run の push で説明できない",
+                "push を再送せず、外部の変更を上書きしない",
+            ),
+        ],
+    )
+
+
 def cycle_end(
     run_dir: Path,
     *,
@@ -2866,6 +3042,7 @@ def cycle_end(
     round_dir: Path | None = None,
     role_runs: Sequence[Path] = (),
     record_file: Path | None = None,
+    pushed_sha: str | None = None,
     github: GitHub | None = None,
 ) -> dict[str, Any]:
     run = load_run(run_dir)
@@ -2892,14 +3069,23 @@ def cycle_end(
     merged = False
     finalize: FinalizePart | None = None
     follow_up: str | None = None
+    commit = cast(str | None, record.get("commit"))
+    foreign_head = None
     if outcome == "fixes_pushed":
-        commit = cast(str, record["commit"])
-        if commit == cycle.head or not pull.open or pull.head_sha != commit:
-            raise LoopError(
-                4,
-                "pushed_head_mismatch",
-                f"記録の commit {commit[:12]} と PR の HEAD {pull.head_sha[:12]}（state={pull.state}）が一致しない",
-            )
+        assert commit is not None  # 判断の記録の検査で必須
+        foreign_head = _check_cycle_push(
+            run_dir,
+            run,
+            cycle,
+            github=github,
+            pull=pull,
+            commit=commit,
+            pushed_sha=pushed_sha,
+            comment_id=comment_id,
+            preserved=_cycle_end_preserved(
+                run, record_file=record_file, comment_id=comment_id, commit=commit, pushed_sha=pushed_sha
+            ),
+        )
     elif outcome == "no_fix_needed":
         preserved = _cycle_end_preserved(
             run, record_file=record_file, comment_id=comment_id, finalize_result=finalize_result, round_dir=round_dir
@@ -2937,7 +3123,9 @@ def cycle_end(
         comment_id=comment_id,
         posted=comment_id is not None,
         outcome=final_outcome,
-        commit=cast(str | None, record.get("commit")),
+        commit=commit,
+        pushed_sha=pushed_sha if outcome == "fixes_pushed" else None,
+        foreign_head=foreign_head,
         stop_reason=stop_reason if final_outcome == "stopped" else None,
         merged=merged,
         decisions=_decision_counts(record),
@@ -2951,9 +3139,19 @@ def cycle_end(
     )
     cycle.state = "ended"
     cycle.ended_at = cycle.planning.ended_at
-    if final_outcome == "fixes_pushed" and cycle.cycle < run.options.max_cycles:
-        next_command = command("cycle-begin", "--run", str(run_dir))
-    else:
+    if foreign_head is not None:
+        assert commit is not None
+        run.result = RunResult(
+            outcome="stopped",
+            ended_by="outcome",
+            stop_reason=(
+                f"external: 自分の push {commit[:12]} の後に、"
+                f"ほかの push で PR の HEAD が {foreign_head[:12]} に進んだ"
+            ),
+            merged=False,
+            cycles=cycle.cycle,
+        )
+    elif final_outcome != "fixes_pushed" or cycle.cycle >= run.options.max_cycles:
         run.result = RunResult(
             outcome=final_outcome,
             ended_by="cycle_limit" if final_outcome == "fixes_pushed" else "outcome",
@@ -2961,7 +3159,7 @@ def cycle_end(
             merged=merged,
             cycles=cycle.cycle,
         )
-        next_command = command("finish", "--run", str(run_dir))
+    next_command = command("finish" if run.result is not None else "cycle-begin", "--run", str(run_dir))
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)
     collect_records("cycle_end", run_dir, run, cycle, record_file=record_file, finalize_result=finalize_result)
@@ -2973,6 +3171,7 @@ def cycle_end(
         "outcome": final_outcome,
         "merged": merged,
         "stop_reason": cycle.planning.stop_reason,
+        "foreign_head": foreign_head,
         "next": next_command,
         **({"follow_up": follow_up} if follow_up is not None else {}),
     }
@@ -5629,7 +5828,8 @@ def _order_error(run_dir: Path, rejected: str, reason: str) -> LoopError:
             operations = [
                 _operation(
                     "review-fix-planning の計画を最後まで進め、判断の記録を投稿し、"
-                    "必要な引数（--role-run・--finalize-result・--round-dir・--record-file）をそろえてから cycle-end",
+                    "必要な引数（--role-run・--finalize-result・--round-dir・--record-file・--pushed-sha）"
+                    "をそろえてから cycle-end",
                     "このサイクルが計画中（planning）",
                     "計画の結果を記録してサイクルを終える",
                 )
@@ -5710,6 +5910,7 @@ def parser() -> argparse.ArgumentParser:
     end.add_argument("--round-dir", type=Path)
     end.add_argument("--role-run", type=Path, action="append", default=[])
     end.add_argument("--record-file", type=Path)
+    end.add_argument("--pushed-sha", metavar="SHA", help="fixes_pushed のとき、自分が push して読み戻した完全な SHA")
     done = commands.add_parser("finish")
     done.add_argument("--run", type=Path, required=True)
     done.add_argument("--abort", help="permission|environment|external: <具体的な障害>")
@@ -5760,12 +5961,19 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
     if name == "cycle-begin":
         return cycle_begin(args.run.resolve())
     if name == "cycle-end":
+        pushed_sha = cast(str | None, args.pushed_sha)
+        if pushed_sha is not None and (len(pushed_sha) != 40 or SHA_PATTERN.fullmatch(pushed_sha) is None):
+            reason = "--pushed-sha には小文字の16進数40桁の SHA を指定する"
+            raise LoopError(
+                2, "arguments", reason, errors=[{"check": "sha", "location": "--pushed-sha", "message": reason}]
+            )
         return cycle_end(
             args.run.resolve(),
             finalize_result=args.finalize_result,
             round_dir=args.round_dir,
             role_runs=args.role_run,
             record_file=args.record_file,
+            pushed_sha=pushed_sha,
         )
     if name == "finish":
         return finish(args.run.resolve(), abort=args.abort)

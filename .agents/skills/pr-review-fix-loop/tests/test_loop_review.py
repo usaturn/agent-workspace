@@ -679,7 +679,7 @@ def test_two_cycles_run_reviewers_when_only_the_pre_push_self_review_exists(
             seats=[kit.seat(head1, "alpha-model")],
         )
     )
-    ended1 = loop.cycle_end(run_dir, github=env.github)
+    ended1 = loop.cycle_end(run_dir, github=env.github, pushed_sha=head2)
     assert ended1["next"][-3:] == ["cycle-begin", "--run", str(run_dir)]
 
     # サイクル 2: HEAD は push した commit。残っているのは自己レビューだけなので、レビュアーを起動する
@@ -744,7 +744,7 @@ def test_reviewers_receive_the_previous_round_when_the_head_moved(loop: Any, env
             seats=[kit.seat(head1, "alpha-model")],
         )
     )
-    loop.cycle_end(run_dir, github=env.github)
+    loop.cycle_end(run_dir, github=env.github, pushed_sha=pushed)
     head3 = env.push("別の人の push")
 
     second = loop.cycle_begin(run_dir, github=env.github)

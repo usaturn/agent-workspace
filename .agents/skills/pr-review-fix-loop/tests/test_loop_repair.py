@@ -367,7 +367,11 @@ def test_repaired_reviewer_is_not_repaired_again_in_the_run(
             commit=head2,
         )
     )
-    assert loop.cycle_end(run_dir, github=env.github)["next"][-3:] == ["cycle-begin", "--run", str(run_dir)]
+    assert loop.cycle_end(run_dir, github=env.github, pushed_sha=head2)["next"][-3:] == [
+        "cycle-begin",
+        "--run",
+        str(run_dir),
+    ]
     second_begin = loop.cycle_begin(run_dir, github=env.github)
     assert second_begin["head"] == head2
 
@@ -525,7 +529,7 @@ def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
             commit=head2,
         )
     )
-    loop.cycle_end(run_dir, github=env.github)
+    loop.cycle_end(run_dir, github=env.github, pushed_sha=head2)
     loop.cycle_begin(run_dir, github=env.github)
     adapter2 = env.reviewers({"alpha": "success", "beta": "success"})
     loop.review(run_dir, github=env.github, adapter_loader=adapter2, tmp_root=env.tmp_root)
