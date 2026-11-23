@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -149,7 +149,7 @@ def parse_input(text: str, cwd: Path) -> ParsedInput:
         raise ValueError(f"Issue を 1 つだけ指定してください（指定された語: {references or 'なし'}）")
     base = single_values.get("--base", [None])[0]
     if base is not None:
-        base_info.validate_branch(base)
+        base_info.split_base(base)
     return ParsedInput(
         reference=references[0],
         loop_args=loop_args if merge else None,
@@ -183,11 +183,21 @@ def resolve_target(argument: str, registry: Registry, cwd: Path) -> tuple[Entry,
     )
 
 
-def resolve_issue(argument: str, registry: Registry, cwd: Path) -> dict[str, str | int]:
+class ResolvedIssue(TypedDict):
+    repo: str
+    name: str
+    number: int
+    url: str
+    title: str
+    body: str
+
+
+def resolve_issue(argument: str, registry: Registry, cwd: Path, *, upstream_base: bool = False) -> ResolvedIssue:
     entry, number = resolve_target(argument, registry, cwd)
     repo = entry.repo
+    gh_repo = f"github.com/{repo}" if upstream_base else repo
     response = run_readonly(
-        "gh", "issue", "view", str(number), "--repo", repo, "--json", "number,title,body,state,url"
+        "gh", "issue", "view", str(number), "--repo", gh_repo, "--json", "number,title,body,state,url"
     )
     issue = Issue.model_validate_json(response)
     url_match = ISSUE_URL.fullmatch(issue.url)
@@ -213,21 +223,38 @@ def resolve_issue(argument: str, registry: Registry, cwd: Path) -> dict[str, str
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--registry", type=Path, default=None, help="projects.toml（既定はこの checkout の root）")
+    parser.add_argument(
+        "--registry",
+        type=Path,
+        default=None,
+        help="projects.toml（既定はこの checkout の root。上流の base では main worktree の一覧を使う）",
+    )
     parser.add_argument(
         "input",
         help="利用者が書いた引数の先頭から、Issue の参照とオプションのうち最後のものまでを書かれたまま切り出した"
         "文字列（後ろに続く自然文は含めない）。Issue は URL、owner/repo#N、<name>#N、現在の checkout の #N。"
-        "オプションは --implement AGENT、--spec-review AGENT、--design-review AGENT、--base BRANCH と、"
-        "--merge とループ用オプション。"
+        "オプションは --implement AGENT、--spec-review AGENT、--design-review AGENT、"
+        "--base BRANCH|upstream:BRANCH、--merge とループ用オプション。"
         "- で始まりうるので、前に -- を置いて渡す",
     )
     args = parser.parse_args()
     try:
-        parsed = parse_input(args.input, Path.cwd())
-        registry = load_registry(args.registry)
+        cwd = Path.cwd()
+        parsed = parse_input(args.input, cwd)
+        upstream_base = parsed.base is not None and parsed.base.startswith(base_info.UPSTREAM_PREFIX)
+        registry: Registry = base_info.load_publish_registry() if upstream_base else load_registry(args.registry)
+        resolved = resolve_issue(parsed.reference, registry, cwd, upstream_base=upstream_base)
+        if upstream_base:
+            entry = registry.find_repo(resolved["repo"])
+            if entry is None or entry.upstream is None:
+                raise ValueError(f"{resolved['repo']} は upstream を宣言していません")
+            resume_check: Any = _load_module(
+                "issue_to_pr_resume_check_for_resolve_issue", Path(__file__).with_name("resume_check.py")
+            )
+            if resume_check._has_board_child_marker(resolved["body"]):
+                raise ValueError("ボードの子 Issue では --base upstream:<branch> は使えません")
         payload: dict[str, object] = {
-            **resolve_issue(parsed.reference, registry, Path.cwd()),
+            **resolved,
             "merge": None if parsed.loop_args is None else {"loop_args": parsed.loop_args},
             "implement": parsed.implement,
             "spec_review": parsed.spec_review,

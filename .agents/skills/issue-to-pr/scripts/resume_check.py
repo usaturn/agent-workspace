@@ -32,6 +32,7 @@ IMPLEMENT_TASK = Path(__file__).resolve().parent / "implement_task.py"
 WORKTREE_ISOLATION = Path(__file__).resolve().parent / "worktree_isolation.py"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from tools.workspace import Registry, WorkspaceError  # noqa: E402
 
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 ISSUE_URL = re.compile(
@@ -57,6 +58,7 @@ def _load_module(name: str, path: Path) -> ModuleType:
 run_record: Any = _load_module("issue_to_pr_run_record_for_resume_check", RUN_RECORD)
 implement_task: Any = _load_module("issue_to_pr_implement_task_for_resume_check", IMPLEMENT_TASK)
 worktree_isolation: Any = _load_module("issue_to_pr_worktree_isolation_for_resume_check", WORKTREE_ISOLATION)
+base_info: Any = _load_module("issue_to_pr_base_info_for_resume_check", Path(__file__).with_name("base_info.py"))
 fmt: Any = run_record.fmt
 
 
@@ -267,7 +269,9 @@ def _comment_pages(raw: str) -> list[list[object]]:
 
 
 def _fetch_issue_body(repository: str, number: int) -> str:
-    issue = _json(_gh(["api", f"repos/{repository}/issues/{number}"]), "GitHub の Issue の応答")
+    issue = _json(
+        _gh(["api", "--hostname", "github.com", f"repos/{repository}/issues/{number}"]), "GitHub の Issue の応答"
+    )
     if not isinstance(issue, dict):
         raise Failure("GitHub の Issue の応答がオブジェクトではありません")
     value = cast(dict[str, object], issue)
@@ -301,7 +305,9 @@ def _has_board_child_marker(body: str) -> bool:
 
 def read_record_entries(repository: str, number: int) -> RecordEntries:
     """信頼できる作者の実行記録を全件読み、読めない記録があったかも返す。"""
-    raw = _gh(["api", "--paginate", "--slurp", f"repos/{repository}/issues/{number}/comments"])
+    raw = _gh(
+        ["api", "--hostname", "github.com", "--paginate", "--slurp", f"repos/{repository}/issues/{number}/comments"]
+    )
     valid: list[tuple[Any, str | None]] = []
     unreadable = False
     for page in _comment_pages(raw):
@@ -505,7 +511,9 @@ def _verify_chain(
 def _open_prs(repository: str, branch: str, cache: dict[str, list[int]]) -> list[int]:
     if branch in cache:
         return cache[branch]
-    raw = _gh(["pr", "list", "--repo", repository, "--state", "open", "--head", branch, "--json", "number"])
+    raw = _gh(
+        ["pr", "list", "--repo", f"github.com/{repository}", "--state", "open", "--head", branch, "--json", "number"]
+    )
     value = _json(raw, "gh pr list の応答")
     if not isinstance(value, list):
         raise Failure("gh pr list の応答が配列ではありません")
@@ -539,7 +547,8 @@ def _check_worktree(
     *,
     worktrees_root: Path,
     number: int,
-    base: str,
+    base_start: str,
+    expected_binding_ref: str | None,
     repository: str,
     remote_branches: Mapping[str, str],
     pr_cache: dict[str, list[int]],
@@ -559,11 +568,16 @@ def _check_worktree(
         problems.append("bad_branch")
     if _git(path, "status", "--porcelain").stdout:
         problems.append("dirty")
-    start_ref: str | None = f"origin/{base}"
+    start_ref: str | None = base_start
     if branch is not None:
         ref, start = _base_binding(path, branch)
         if ref is not None or start is not None:
-            if ref == f"refs/heads/{base}" and start is not None and re.fullmatch(r"[0-9a-f]{40}", start):
+            if (
+                ref is not None
+                and ref == expected_binding_ref
+                and start is not None
+                and re.fullmatch(r"[0-9a-f]{40}", start)
+            ):
                 start_ref = start
             else:
                 problems.append("base_mismatch")
@@ -722,6 +736,15 @@ def _run_check(args: argparse.Namespace) -> Report:
     checkout = Path(cast(Path, args.checkout)).resolve()
     worktrees_root = Path(cast(Path, args.worktrees_root)).resolve()
     base = cast(str, args.base)
+    remote, base_branch = base_info.split_base(base)
+    base_start = f"{remote}/{base_branch}"
+    ref = f"refs/heads/{base_branch}"
+    expected_binding_ref: str | None = ref
+    if remote == "upstream":
+        registry: Registry = base_info.load_publish_registry()
+        entry = registry.find_repo(repository)
+        declared = entry.upstream if entry is not None else None
+        expected_binding_ref = base_info.base_binding_ref(ref, declared) if declared is not None else None
     state_root = Path(cast(Path, args.state_root)).resolve() if args.state_root is not None else None
 
     body = _fetch_issue_body(repository, number)
@@ -738,7 +761,8 @@ def _run_check(args: argparse.Namespace) -> Report:
                 entry,
                 worktrees_root=worktrees_root,
                 number=number,
-                base=base,
+                base_start=base_start,
+                expected_binding_ref=expected_binding_ref,
                 repository=repository,
                 remote_branches=enumeration.remote_branches,
                 pr_cache=pr_cache,
@@ -867,7 +891,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         report = _run_check(args)
-    except Failure as error:
+    except (Failure, ValueError, WorkspaceError, base_info.ToolError) as error:
         sys.stderr.write(f"resume_check: {error}\n")
         return 2
     except OSError as error:
