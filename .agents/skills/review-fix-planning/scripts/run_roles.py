@@ -1809,14 +1809,14 @@ def _validate_run_inputs(
         try:
             output_dir.lstat()
         except FileNotFoundError, NotADirectoryError:
-            parent, mode = _output_ancestor(output_dir)
-            if mode is None or not stat.S_ISDIR(mode):
+            parent = output_dir.parent
+            if not parent.is_dir():
                 first_stage = first_stage or "output_dir"
                 errors.append(
                     {
                         "check": "output_dir.parent",
                         "location": str(parent),
-                        "message": "output directory must have an existing directory as its nearest ancestor",
+                        "message": "output directory parent must be an existing directory",
                         "cause": "output_dir",
                     }
                 )
@@ -1851,30 +1851,6 @@ def _validate_run_inputs(
     if first_stage is not None:
         raise RoleRefusal(first_stage, errors, operations=operations)
     return role_prompts
-
-
-def _prepare_output_parent(output_dir: Path, recover_from: Path | None) -> None:
-    # runner は出力先自身を排他的に作る。ここではまだ無い親だけを、予約より前に作る。
-    parent = output_dir.parent
-    try:
-        parent.stat()
-        return
-    except FileNotFoundError:
-        pass
-    ancestor, _ = _output_ancestor(output_dir)
-    message = None
-    if ".." in parent.absolute().relative_to(ancestor).parts:
-        # 解決済みの出力先に対する staging の検査を、途中の mkdir で迂回しない。
-        message = "a missing output parent must not be created through '..'"
-    elif recover_from is not None and parent.resolve().is_relative_to(recover_from.resolve()):
-        # 走査前に、前回の出力先にエントリを加えない。
-        message = "a missing output parent must not be created in the previous output"
-    if message is not None:
-        raise RoleRefusal(
-            "output_dir",
-            [{"check": "output_dir.parent", "location": str(parent), "message": message, "cause": "output_dir"}],
-        )
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
 def _validate_owner_options(phase: str, owner: str | None, release_stale_lock: bool) -> None:
@@ -2015,10 +1991,6 @@ def run(
             + "\nApplied skill:\n"
             + context["skill_body"]
         )
-    progress.stage = "output_dir"
-    _prepare_output_parent(output_dir, recover_from)
-    if phase == "self-review":
-        assert planning_file is not None
         if recover_from is not None:
             recovery = _recover_review(
                 planning_file,
@@ -2175,7 +2147,7 @@ _PRELAUNCH_OPERATIONS: dict[Cause | Literal["revision", "prompt"], dict[str, str
     },
     "output_dir": {
         "operation": "作成できる場所に未使用の <role>-<n+1> を指定する",
-        "when": "出力先が既にあるか、指定した親パスの下には作成できないとき。"
+        "when": "出力先が既にあるか、親が既存のディレクトリでないとき。"
         "roles.json があれば先にその run の結果を扱う（cleanup_roles.py を含む）。",
         "effect": "既存の出力を上書きせず、新しい出力先で再実行する。",
     },

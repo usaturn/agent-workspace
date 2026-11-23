@@ -351,6 +351,7 @@ def test_release_stale_lock_never_moves_a_running_helpers_lock(inputs: Any, tmp_
     before = (lock.read_bytes(), planning.read_bytes())
     adapter = FakeAdapter()
     output = tmp_path / "round" / "self-review-2"
+    output.parent.mkdir()
     with pytest.raises(mod.RoleRefusal) as refused:
         mod.run(
             config("a", "b"),
