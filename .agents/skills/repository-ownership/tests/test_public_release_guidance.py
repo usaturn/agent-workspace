@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import subprocess
-import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 
 from tools.test_support.registry import write_registry
-from tools.test_support.repos import Workspace, create_owned_worktree, create_workspace
+from tools.test_support.repos import Workspace, create_owned_worktree
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILL = ROOT / ".agents/skills/version-export/SKILL.md"
@@ -34,8 +33,8 @@ def git(cwd: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def workspace(tmp_path: Path) -> Workspace:
-    fixture = create_workspace(tmp_path / "repos", projects=("maatlog", "wabun-rst-ulint"))
+def workspace(tool_workspace: Callable[[Sequence[str]], Workspace]) -> Workspace:
+    fixture = tool_workspace(("maatlog", "wabun-rst-ulint"))
     write_registry(
         fixture.registry,
         workspace_repo="usaturn/maatlog-poc",
@@ -69,13 +68,8 @@ def run(cwd: Path, snippet: str, env: dict[str, str]) -> subprocess.CompletedPro
 
 def routing(fixture: Workspace, name: str) -> subprocess.CompletedProcess[str]:
     helpers = extract_block(OWNERSHIP, "# repository-ownership route check")
-    override = (
-        "workspace_cli() { "
-        f"PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(sys.executable)} -m tools.workspace "
-        f'--registry {shlex.quote(str(fixture.registry))} "$@"; }}\n'
-    )
     snippet = (
-        f"{helpers}\n{override}"
+        f"{helpers}\n"
         f"{extract_block(SKILL, '# version-export release route')}\n"
         'printf "%s\\n" "$REPO" "$APP_ROOT" "$RULES"\n'
     )

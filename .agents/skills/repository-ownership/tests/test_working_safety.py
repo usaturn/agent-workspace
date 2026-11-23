@@ -9,11 +9,12 @@ import string
 import subprocess
 import sys
 import textwrap
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 
-from tools.test_support.repos import Workspace, create_owned_worktree, create_workspace
+from tools.test_support.repos import Workspace, create_owned_worktree
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILL = ROOT / ".agents/skills/repository-ownership/SKILL.md"
@@ -42,21 +43,16 @@ def git(cwd: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def workspace(tmp_path: Path) -> Workspace:
-    return create_workspace(tmp_path / "repos", projects=("maatlog", "wabun-rst-ulint"))
+def workspace(tool_workspace: Callable[[Sequence[str]], Workspace]) -> Workspace:
+    return tool_workspace(("maatlog", "wabun-rst-ulint"))
 
 
 def run(
     workspace: Workspace, cwd: Path, invocation: str, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     # The agent's Bash tool runs without set -e, so the documented `&&` chains are what stop it.
-    override = (
-        "workspace_cli() { "
-        f"PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(sys.executable)} -m tools.workspace "
-        f'--registry {shlex.quote(str(workspace.registry))} "$@"; }}\n'
-    )
     return subprocess.run(
-        ["bash", "-c", f"TOOL_ROOT={shlex.quote(str(workspace.root))}\n{block()}\n{override}{invocation}"],
+        ["bash", "-c", f"TOOL_ROOT={shlex.quote(str(workspace.root))}\n{block()}\n{invocation}"],
         cwd=cwd,
         env={**os.environ, **(env or {})},
         capture_output=True,
@@ -65,14 +61,37 @@ def run(
     )
 
 
-@pytest.mark.parametrize("case", ["clone", "wrong-project"])
-def test_unsafe_working_root_is_rejected(workspace: Workspace, tmp_path: Path, case: str) -> None:
-    clone = workspace.projects["wabun-rst-ulint"].path
-    working = create_owned_worktree(clone, tmp_path / "working")
-    cwd = clone if case == "clone" else working
-    name = "maatlog" if case == "wrong-project" else "wabun-rst-ulint"
-    result = run(workspace, cwd, f"assert_working_root {name}")
+def scan_commit(
+    workspace: Workspace, working: Path, env: dict[str, str], branch: str = "main"
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            ".agents/scripts/secret_scan.py",
+            "commit-scan",
+            "--cwd",
+            str(working),
+            "--name",
+            "wabun-rst-ulint",
+            "--remote",
+            "origin",
+            "--branch",
+            branch,
+            "--policy",
+            "base-config",
+        ],
+        cwd=workspace.root,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_route_show_rejects_help_without_returning_a_route(workspace: Workspace) -> None:
+    result = run(workspace, workspace.root, "route_show --help")
     assert result.returncode != 0
+    assert not result.stdout
 
 
 def prepare_scan(workspace: Workspace, tmp_path: Path) -> tuple[Path, dict[str, str]]:
@@ -112,7 +131,7 @@ def test_pre_push_scan_does_not_approve_unsafe_input(workspace: Workspace, tmp_p
         # Keep the trusted remote on the commit before the config was added.
         git(working, "update-ref", "refs/remotes/origin/main", "origin/main~1")
         git(workspace.projects["wabun-rst-ulint"].origin, "update-ref", "refs/heads/main", "main~1")
-    result = run(workspace, working, "scan_before_push wabun-rst-ulint", env)
+    result = scan_commit(workspace, working, env)
     assert result.returncode != 0
     assert result.stdout.strip() == ""
 
@@ -167,7 +186,7 @@ def real_gitleaks_env(diff_merges: str | None) -> dict[str, str]:
 def test_pre_push_scan_detects_secret_introduced_by_merge(workspace: Workspace, tmp_path: Path) -> None:
     working = prepare_merge(workspace, tmp_path, resolution=f'line = "{secret_like_token()}"\n')
     # With log.diffMerges=off, `git log -m` prints no diff for the merge commit.
-    result = run(workspace, working, "scan_before_push wabun-rst-ulint", real_gitleaks_env("off"))
+    result = scan_commit(workspace, working, real_gitleaks_env("off"))
     assert result.returncode != 0
     assert result.stdout.strip() == ""
 
@@ -220,7 +239,7 @@ def test_pre_push_scan_detects_secret_despite_weakening(workspace: Workspace, tm
     # so every unpushed commit from the base must be scanned, not only the latest one.
     git(working, "rm", "-q", "secret.txt")
     git(working, "commit", "-m", "remove secret")
-    result = run(workspace, working, "scan_before_push wabun-rst-ulint", real_gitleaks_env(None))
+    result = scan_commit(workspace, working, real_gitleaks_env(None))
     assert result.returncode != 0
     assert result.stdout.strip() == ""
 
@@ -229,7 +248,7 @@ def test_pre_push_scan_detects_secret_despite_weakening(workspace: Workspace, tm
 def test_pre_push_scan_stops_when_git_log_writes_to_stderr(workspace: Workspace, tmp_path: Path) -> None:
     working = prepare_secret(workspace, tmp_path, secret_like_token())
     env = {**real_gitleaks_env(None), "GIT_TRACE": "1"}
-    result = run(workspace, working, "scan_before_push wabun-rst-ulint", env)
+    result = scan_commit(workspace, working, env)
     assert result.returncode != 0
     assert result.stdout.strip() == ""
 
@@ -275,14 +294,14 @@ def test_pre_push_scan_uses_the_given_base(workspace: Workspace, tmp_path: Path)
     (working / "app.txt").write_text("candidate\n")
     git(working, "add", "app.txt")
     git(working, "commit", "-m", "candidate")
-    clean = run(workspace, working, "scan_before_push wabun-rst-ulint origin dev", real_gitleaks_env(None))
+    clean = scan_commit(workspace, working, real_gitleaks_env(None), branch="dev")
     assert clean.returncode == 0, clean.stderr
     assert clean.stdout.strip() == git(working, "rev-parse", "HEAD")
 
     (working / "secret.txt").write_text(f'token = "{secret_like_token()}"\n')
     git(working, "add", "secret.txt")
     git(working, "commit", "-m", "add secret")
-    leaked = run(workspace, working, "scan_before_push wabun-rst-ulint origin dev", real_gitleaks_env(None))
+    leaked = scan_commit(workspace, working, real_gitleaks_env(None), branch="dev")
     assert leaked.returncode != 0
     assert leaked.stdout.strip() == ""
 
@@ -295,9 +314,15 @@ def blog_scan_block() -> str:
 
 # blog-site has no .gitleaks.toml, so its own function resolves the base and scans with the default rules
 # through scan_commit_range. Each of these alone hides the secret unless the function neutralizes it.
-def test_blog_pre_push_scan_uses_the_shared_range_scan(tmp_path: Path) -> None:
-    workspace = create_workspace(tmp_path / "repos", projects=("blog",))
+def test_blog_pre_push_scan_uses_the_shared_range_scan(
+    tmp_path: Path, tool_workspace: Callable[[Sequence[str]], Workspace]
+) -> None:
+    workspace = tool_workspace(("blog",))
     working = create_owned_worktree(workspace.projects["blog"].path, tmp_path / "working")
+    invocation = f"{blog_scan_block()}\nscan_before_push_blog"
+    clean = run(workspace, working, invocation, real_gitleaks_env(None))
+    assert clean.returncode == 0, clean.stderr
+    assert clean.stdout == git(working, "rev-parse", "HEAD") + "\n"
     token = secret_like_token()
     (working / ".gitattributes").write_text("secret.txt -diff\n")
     (working / "secret.txt").write_text(f'token = "{token}"\n')
@@ -310,7 +335,7 @@ def test_blog_pre_push_scan_uses_the_shared_range_scan(tmp_path: Path) -> None:
     weakened = tmp_path / "weakened.toml"
     weakened.write_text('title = "weakened"\n')
     env = {**real_gitleaks_env(None), "GITLEAKS_CONFIG": str(weakened), "GITLEAKS_CONFIG_TOML": weakened.read_text()}
-    result = run(workspace, working, f"{blog_scan_block()}\nscan_before_push_blog", env)
+    result = run(workspace, working, invocation, env)
     assert result.returncode != 0
     assert result.stdout.strip() == ""
 

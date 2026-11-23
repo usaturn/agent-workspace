@@ -22,14 +22,14 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = _Parser(allow_abbrev=False, description=__doc__)
+    parser = _Parser(add_help=False, allow_abbrev=False, description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
-    route = subcommands.add_parser("route", allow_abbrev=False)
+    route = subcommands.add_parser("route", add_help=False, allow_abbrev=False)
     route.add_argument("--registry", type=Path, required=True)
     route.add_argument("query", choices=("which", "show"))
     route.add_argument("target")
 
-    check = subcommands.add_parser("assert-working-root", allow_abbrev=False)
+    check = subcommands.add_parser("assert-working-root", add_help=False, allow_abbrev=False)
     check.add_argument("--cwd", type=Path, required=True)
     check.add_argument("--name", required=True)
     return parser

@@ -3,13 +3,12 @@ from __future__ import annotations
 import re
 import shlex
 import subprocess
-import sys
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
 
-from tools.test_support.repos import create_owned_worktree, create_workspace
+from tools.test_support.repos import Workspace, create_owned_worktree
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SKILL = REPO_ROOT / ".agents/skills/repository-ownership/SKILL.md"
@@ -60,34 +59,20 @@ def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     )
 
 
-@dataclass(frozen=True)
-class Ownership:
-    root: Path
-    registry: Path
-
-
 @pytest.fixture
-def ownership_fixture(tmp_path: Path) -> Ownership:
-    # ワークスペースと、一覧に登録した projects/maatlog の clone（tools.test_support の実環境の形）。
-    workspace = create_workspace(tmp_path / "repos")
-    return Ownership(workspace.root, workspace.registry)
+def ownership_fixture(tool_workspace: Callable[[Sequence[str]], Workspace]) -> Workspace:
+    return tool_workspace(("maatlog",))
 
 
-def clone_of(fixture: Ownership) -> Path:
+def clone_of(fixture: Workspace) -> Path:
     return fixture.root / "projects" / "maatlog"
 
 
-def harness(fixture: Ownership, snippet: str, invocation: str) -> str:
-    override = (
-        "workspace_cli() {\n"
-        f"    PYTHONPATH={shlex.quote(str(REPO_ROOT))} {shlex.quote(sys.executable)} -m tools.workspace "
-        f'--registry {shlex.quote(str(fixture.registry))} "$@"\n'
-        "}\n"
-    )
-    return f"TOOL_ROOT={shlex.quote(str(fixture.root))}\n{snippet}\n{override}{invocation}\n"
+def harness(fixture: Workspace, snippet: str, invocation: str) -> str:
+    return f"TOOL_ROOT={shlex.quote(str(fixture.root))}\n{snippet}\n{invocation}\n"
 
 
-def run_snippet(fixture: Ownership, snippet: str, invocation: str) -> subprocess.CompletedProcess[str]:
+def run_snippet(fixture: Workspace, snippet: str, invocation: str) -> subprocess.CompletedProcess[str]:
     """Run the skill's route-check block plus one invocation in the fixture."""
     return subprocess.run(
         ["bash", "-c", f"set -uo pipefail\n{harness(fixture, snippet, invocation)}"],
@@ -98,14 +83,14 @@ def run_snippet(fixture: Ownership, snippet: str, invocation: str) -> subprocess
     )
 
 
-def test_route_of_routes_a_project_worktree_under_the_workspace(ownership_fixture: Ownership) -> None:
+def test_route_of_routes_a_project_worktree_under_the_workspace(ownership_fixture: Workspace) -> None:
     """route_of reports the project of the given path, and of the current directory without one.
 
     The project worktree sits under the workspace's .claude/worktrees/, where the app worktree block puts it,
     so a check that looked at the containing path instead of the origin would call it the workspace.
     """
     worktree = create_owned_worktree(
-        clone_of(ownership_fixture), ownership_fixture.root / ".claude" / "worktrees", name="maatlog-topic"
+        clone_of(ownership_fixture), ownership_fixture.root / ".claude" / "worktrees", name="日本語 'topic'\n"
     )
     snippet = extract_route_check(read(SKILL))
     target = shlex.quote(str(worktree))
@@ -116,7 +101,7 @@ def test_route_of_routes_a_project_worktree_under_the_workspace(ownership_fixtur
     assert result.stdout.split() == ["maatlog", "maatlog"]
 
 
-def test_app_worktree_path_stays_outside_the_registered_clone(ownership_fixture: Ownership) -> None:
+def test_app_worktree_path_stays_outside_the_registered_clone(ownership_fixture: Workspace) -> None:
     """The documented app worktree must not land inside the registered clone."""
     content = read(SKILL)
     snippet = extract_route_check(content)
@@ -131,7 +116,7 @@ def test_app_worktree_path_stays_outside_the_registered_clone(ownership_fixture:
     assert _git(ownership_fixture.root, "status", "--porcelain").stdout.strip() == ""
 
 
-def test_project_clone_refuses_a_checkout_of_another_repository(ownership_fixture: Ownership) -> None:
+def test_project_clone_refuses_a_checkout_of_another_repository(ownership_fixture: Workspace) -> None:
     """A checkout of another registered repository (the workspace) at the clone's path is not the project's clone."""
     workspace_url = _git(ownership_fixture.root, "config", "--get", "remote.origin.url").stdout.strip()
     _git(clone_of(ownership_fixture), "remote", "set-url", "origin", workspace_url)
