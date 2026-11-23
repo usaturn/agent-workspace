@@ -103,13 +103,17 @@ def test_route_of_routes_a_project_worktree_under_the_workspace(ownership_fixtur
 
 def test_app_worktree_path_stays_outside_the_registered_clone(ownership_fixture: Workspace) -> None:
     """The documented app worktree must not land inside the registered clone."""
+    original = clone_of(ownership_fixture)
+    clone = original.rename(original.with_name("maatlog\n"))
+    with ownership_fixture.registry.open("a") as registry:
+        registry.write('path = "projects/maatlog\\n"\n')
+    _git(ownership_fixture.root, "commit", "-am", "register clone with trailing newline")
     content = read(SKILL)
     snippet = extract_route_check(content)
     block = extract_block(content, "# repository-ownership app worktree")
     driver = block.replace("<name>", "maatlog").replace("<topic>", "app-work").replace("<branch>", "feature-app")
     result = run_snippet(ownership_fixture, snippet, driver)
     assert result.returncode == 0, result.stderr
-    clone = clone_of(ownership_fixture)
     listed = _git(clone, "worktree", "list", "--porcelain").stdout.splitlines()
     assert len([line for line in listed if line.startswith("worktree ")]) == 2  # the block added one to the clone
     assert _git(clone, "status", "--porcelain").stdout.strip() == ""

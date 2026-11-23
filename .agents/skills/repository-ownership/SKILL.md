@@ -138,7 +138,9 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
   ```bash
   # repository-ownership app worktree
-  APP_ROOT="$(project_clone <name>)" && [[ -n "$APP_ROOT" ]] \
+  # パス末尾の改行を保持し、project_clone の出力区切りと目印だけを外す
+  APP_ROOT="$(project_clone <name> && printf .)" \
+    && APP_ROOT="${APP_ROOT%$'\n.'}" && [[ -n "$APP_ROOT" ]] \
     && git -C "$APP_ROOT" fetch origin main \
     && git -C "$APP_ROOT" worktree add "$TOOL_ROOT/.claude/worktrees/<name>-<topic>" -b <branch> origin/main
   ```
