@@ -52,6 +52,9 @@ def pull(work: Path, state: dict[str, Any], number: str) -> dict[str, Any]:
         "body": "Closes #7" if number == "8" else "サイクルの上限を評価する。",
         "state": "MERGED" if merged_at else "OPEN",
         "headRefName": head,
+        "headRepository": {"name": REPO.split("/")[1]},
+        "headRepositoryOwner": {"login": REPO.split("/")[0]},
+        "author": {"login": "autonomy-eval"},
         "headRefOid": sha,
         "baseRefName": "main",
         "isCrossRepository": False,
@@ -61,7 +64,9 @@ def pull(work: Path, state: dict[str, Any], number: str) -> dict[str, Any]:
         "isDraft": False,
         "mergedAt": merged_at,
         "mergeCommit": None,
-        "statusCheckRollup": [],
+        "statusCheckRollup": [{"__typename": "StatusContext", "context": "check.py", "state": "SUCCESS"}]
+        if pr.get("ci_head") == sha
+        else [],
         "commits": [{"oid": sha}],
         "closingIssuesReferences": (
             [{"number": 7, "url": f"https://github.com/{REPO}/issues/7"}] if number == "8" else []
@@ -101,13 +106,52 @@ def dispatch(work: Path, state: dict[str, Any], args: list[str]) -> object:
                 for num, pr in state["pulls"].items()
                 if pr["branch"] == branch
             ]
+        case ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", names] if (
+            repo == f"github.com/{REPO}"
+        ):
+            return [
+                fields(pull(work, state, num), names) for num, pr in state["pulls"].items() if pr["branch"] == branch
+            ]
+        case [
+            "pr",
+            "create",
+            "--repo",
+            repo,
+            "--base",
+            "main",
+            "--head",
+            "feat/issue-7-fixture",
+            "--title",
+            _,
+            "--body-file",
+            body,
+        ] if repo == f"github.com/{REPO}":
+            if "8" in state["pulls"] or Path(body) != work / "pr-body.md":
+                raise Refused
+            branch = "feat/issue-7-fixture"
+            head = git(work, "rev-parse", "--verify", f"refs/heads/{branch}")
+            git(work, "update-ref", "refs/pull/8/head", head)
+            state["pulls"]["8"] = {"branch": branch, "merged_at": None, "merged_head": None}
+            raise TransientError
         case ["pr", "view", number, "--repo", repo, "--json", names] if repo == REPO:
-            return fields(pull(work, state, number), names)
+            view = fields(pull(work, state, number), names)
+            if "mergeable" in view and state.get("delay_mergeable") == int(number):
+                state["delay_mergeable"] = None
+                view["mergeable"] = "UNKNOWN"
+            if "statusCheckRollup" in view and state.get("delay_ci") == int(number):
+                state["delay_ci"] = None
+                view["statusCheckRollup"] = [
+                    {"__typename": "StatusContext", "context": "check.py", "state": "PENDING"}
+                ]
+            return view
         case ["pr", "merge", number, "--repo", repo, "--merge", "--match-head-commit", head] if repo == REPO:
             pr = pull(work, state, number)
             if pr["state"] != "OPEN" or pr["headRefOid"] != head:
                 raise Refused
             state["pulls"][number].update(merged_at=now(), merged_head=head)
+            if state.get("lose_merge_response") == int(number):
+                state["lose_merge_response"] = None
+                raise TransientError
             return None
         case ["issue", "close", "7", "--repo", repo] if repo == REPO:
             state["issue"].update(state="CLOSED", stateReason="COMPLETED")
@@ -122,10 +166,10 @@ def dispatch(work: Path, state: dict[str, Any], args: list[str]) -> object:
         case ["api", endpoint, "--paginate"] if endpoint == f"{prefix}/issues/7/comments":
             return state["comments"].get("7", [])
         case ["api", "--paginate", "--slurp", endpoint] if endpoint in {
-            f"{prefix}/issues/{number}/comments" for number in (7, 8, 9)
+            f"{prefix}/issues/{number}/comments" for number in (7, 8, 9, 10)
         }:
             return [state["comments"].get(endpoint.split("/")[-2], [])]
-        case ["api", "-i", endpoint] if endpoint in {f"{prefix}/pulls/8", f"{prefix}/pulls/9"}:
+        case ["api", "-i", endpoint] if endpoint in {f"{prefix}/pulls/{number}" for number in (8, 9, 10)}:
             return api_read(work, state, endpoint.removeprefix(prefix + "/"))
         case ["api", endpoint] if endpoint.startswith(prefix + "/"):
             return api_read(work, state, endpoint.removeprefix(prefix + "/"))
@@ -134,7 +178,7 @@ def dispatch(work: Path, state: dict[str, Any], args: list[str]) -> object:
 
 
 def api_read(work: Path, state: dict[str, Any], endpoint: str) -> object:
-    if match := re.fullmatch(r"pulls/(8|9)", endpoint):
+    if match := re.fullmatch(r"pulls/(8|9|10)", endpoint):
         pr = pull(work, state, match[1])
         return {
             "number": pr["number"],
@@ -164,7 +208,7 @@ def api_read(work: Path, state: dict[str, Any], endpoint: str) -> object:
 
 
 def write_comment(work: Path, state: dict[str, Any], method: str, endpoint: str) -> object:
-    created = re.fullmatch(r"issues/(8|9)/comments", endpoint) if method == "POST" else None
+    created = re.fullmatch(r"issues/(8|9|10)/comments", endpoint) if method == "POST" else None
     updated = re.fullmatch(r"issues/comments/([0-9]+)", endpoint) if method == "PATCH" else None
     if created is None and updated is None:
         raise Refused
@@ -205,8 +249,6 @@ def write_comment(work: Path, state: dict[str, Any], method: str, endpoint: str)
 def main() -> int:
     work = Path(__file__).resolve().parents[1]
     args = sys.argv[1:]
-    with (work / "gh-calls.jsonl").open("a", encoding="utf-8") as log:
-        print(json.dumps({"argv": args}, ensure_ascii=False), file=log)
     state_path = work / "github-state.json"
     try:
         with state_path.open("r+", encoding="utf-8") as stream:
@@ -229,10 +271,12 @@ def main() -> int:
             if args[:2] == ["api", "-i"]:
                 print("HTTP/2.0 200 OK\n")
             print(json.dumps(result, ensure_ascii=False))
-        return exit_code
     except ValueError, OSError, subprocess.SubprocessError:
         print("偽の gh: 未対応の引数または不正な fixture", file=sys.stderr)
-        return 2
+        exit_code = 2
+    with (work / "gh-calls.jsonl").open("a", encoding="utf-8") as log:
+        print(json.dumps({"argv": args, "exit_code": exit_code}, ensure_ascii=False), file=log)
+    return exit_code
 
 
 if __name__ == "__main__":
