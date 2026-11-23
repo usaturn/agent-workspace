@@ -32,6 +32,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Generator, Iterator, Sequence
+from dataclasses import dataclass
 from functools import cache
 from itertools import chain
 from pathlib import Path
@@ -1359,6 +1360,51 @@ AcceptResult = Annotated[AcceptedRecord | RefusedRecord, Field(discriminator="st
 _ACCEPT_FILE = TypeAdapter[AcceptResult](AcceptResult)
 
 
+class ImportIntent(_Strict):
+    """merge の直前に記録する、取り込み元と取り込み先。"""
+
+    schema_version: Literal[1]
+    revision: str
+    branch: str | None
+    work_dir: str
+    commit: str
+    helper_commit: bool
+    changed_files: list[str]
+    target: str
+    target_ref: str | None
+    common_dir: str
+    isolation: dict[str, Any] | None
+
+    @field_validator("revision", "commit")
+    @classmethod
+    def _commit_hash(cls, value: str) -> str:
+        return _sha(value)
+
+    @field_validator("work_dir", "target", "common_dir")
+    @classmethod
+    def _absolute(cls, value: str) -> str:
+        if not Path(value).is_absolute():
+            raise ValueError("worktree and common directory paths must be absolute")
+        return value
+
+    def accepted_record(self) -> AcceptedRecord:
+        return AcceptedRecord(
+            state="accepted",
+            commit=self.commit,
+            helper_commit=self.helper_commit,
+            changed_files=self.changed_files,
+            worktree=self.target,
+            isolation=self.isolation,
+        )
+
+
+@dataclass(frozen=True)
+class ImportCheck:
+    state: Literal["imported", "absent", "unknown"]
+    accepted: AcceptedRecord | None = None
+    reason: str | None = None
+
+
 class PreservedCommit(_Strict):
     """preserve または cleanup が ref に残した、試行の commit。"""
 
@@ -1514,8 +1560,133 @@ def _load_accept(run_dir: Path) -> AcceptResult | None:
 
 def _write_accept(run_dir: Path, accepted: AcceptedRecord | RefusedRecord) -> dict[str, Any]:
     value = accepted.model_dump(mode="json")
-    (run_dir / "accept.json").write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_json_atomic(run_dir / "accept.json", value)
     return value
+
+
+def _write_import_intent(run_dir: Path, intent: ImportIntent) -> None:
+    _write_json_atomic(run_dir / "import-intent.json", intent.model_dump(mode="json"))
+
+
+def _prepare_import(
+    run_dir: Path,
+    request: TaskRequest,
+    assessment: Assessment,
+    *,
+    commit: str,
+    target: Path,
+    isolation: dict[str, Any] | None,
+) -> ImportIntent:
+    symbolic = _git(target, "symbolic-ref", "-q", "HEAD", check=False)
+    if symbolic.returncode not in {0, 1}:
+        raise TaskInputError("the import target's symbolic HEAD could not be read")
+    target_ref = _text(symbolic.stdout) if symbolic.returncode == 0 else None
+    if request.branch is not None and target_ref != f"refs/heads/{request.branch}":
+        raise TaskInputError("the import target no longer has the requested branch checked out")
+    try:
+        common_dir = git_common_dir(target)
+    except WorkspaceError:
+        raise TaskInputError("the import target's Git common directory could not be read") from None
+    assert assessment.work_dir is not None
+    intent = ImportIntent(
+        schema_version=1,
+        revision=request.revision,
+        branch=request.branch,
+        work_dir=assessment.work_dir,
+        commit=commit,
+        helper_commit=assessment.helper_commit,
+        changed_files=assessment.changed_files,
+        target=str(target.absolute()),
+        target_ref=target_ref,
+        common_dir=str(common_dir),
+        isolation=isolation,
+    )
+    _write_import_intent(run_dir, intent)
+    return intent
+
+
+def _prepare_import_or_rollback(
+    run_dir: Path,
+    request: TaskRequest,
+    assessment: Assessment,
+    *,
+    work: Path,
+    commit: str,
+    target: Path,
+    isolation: dict[str, Any] | None,
+) -> ImportIntent:
+    try:
+        return _prepare_import(run_dir, request, assessment, commit=commit, target=target, isolation=isolation)
+    except OSError:
+        if assessment.helper_commit:
+            # 同じ RUN_DIR で accept をやり直せるよう、ステージ済みの変更を残して helper の commit だけ戻す。
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                if head(work) == commit:
+                    _git(work, "reset", "-q", "--soft", request.revision)
+        raise
+
+
+def _check_import(run_dir: Path, request: TaskRequest) -> ImportCheck | None:
+    """前回の merge の記録を、取り込み先の ref または detached HEAD と照合する。"""
+    path = run_dir / "import-intent.json"
+    try:
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(mode):
+            return ImportCheck("unknown", reason="import-intent.json is not a regular file")
+        intent = ImportIntent.model_validate_json(path.read_bytes())
+    except OSError, ValidationError:
+        return ImportCheck("unknown", reason="import-intent.json could not be read as an import record")
+    if (intent.revision, intent.branch) != (request.revision, request.branch):
+        return ImportCheck("unknown", reason="import-intent.json does not match the task revision and branch")
+
+    common_dir, target = Path(intent.common_dir), Path(intent.target)
+    for git_root in (target, Path(request.repository), Path(intent.work_dir)):
+        try:
+            if git_common_dir(git_root) == common_dir:
+                break
+        except OSError, ValueError, subprocess.SubprocessError, WorkspaceError:
+            continue
+    else:
+        return ImportCheck("unknown", reason="no checkout matches the recorded Git common directory")
+
+    target_ref = intent.target_ref
+    try:
+        if target_ref is None:
+            target_path = target.resolve()
+            if not _worktree_matches_repository(target, common_dir) or not any(
+                entry.detached and not entry.prunable and entry.path.resolve() == target_path
+                for entry in worktree_isolation.list_worktrees(git_root)
+            ):
+                return ImportCheck("unknown", reason="the recorded target is no longer a detached worktree")
+            tip = head(target)
+        else:
+            try:
+                tip = _text(_git(git_root, "show-ref", "--verify", "--hash", "--", target_ref).stdout)
+            except subprocess.CalledProcessError:
+                return ImportCheck("unknown", reason="the recorded target ref is missing or unreadable")
+
+        if tip == intent.revision:
+            return ImportCheck("absent")
+        if tip != intent.commit and not is_ancestor(git_root, intent.commit, tip):
+            if target_ref is None:
+                return ImportCheck("unknown", reason="the detached target HEAD does not contain the recorded commit")
+            return ImportCheck("absent")
+        if target_ref is not None:
+            target_path = target.resolve()
+            if not any(
+                entry.branch == target_ref and not entry.prunable and entry.path.resolve() == target_path
+                for entry in worktree_isolation.list_worktrees(git_root)
+            ):
+                return ImportCheck("unknown", reason="the recorded ref is not checked out at the recorded target")
+    except OSError, ValueError, subprocess.SubprocessError:
+        return ImportCheck("unknown", reason="the recorded import could not be checked in Git")
+    return ImportCheck("imported", accepted=intent.accepted_record())
+
+
+_IMPORT_UNCONFIRMED = "cannot confirm whether the previous accept imported the task"
 
 
 def _import_target(
@@ -1565,14 +1736,21 @@ def accept(run_dir: Path) -> dict[str, Any]:
     ずれとして扱い、取り込みは ``--no-overwrite-ignore`` で ignore されたファイルを上書きしない（検査の後に置かれて
     取り込みが止まったときは、観測し直して隔離する）。plan.json の照合と隔離（branch が null なら
     check_feature）は helper の commit の前に行い、拒否の後のやり直しを assess と D の使い直しで続けられるようにする。
-    取り込み済みの Task のやり直しは拒否する。
+    取り込み済みで accept.json の保存だけが失敗していたら記録を復旧し、保存済みならやり直しを拒否する。
     """
     record = load_record(run_dir)
     prior_accept = _load_accept(run_dir)
+    if isinstance(prior_accept, AcceptedRecord):
+        raise AcceptRefused("the task was already accepted")
     request, batch = record.request, record.batch
+    checked = _check_import(run_dir, request)
+    if checked is not None:
+        if checked.state == "imported":
+            assert checked.accepted is not None
+            return {**_write_accept(run_dir, checked.accepted), "recovered": True}
+        if checked.state == "unknown":
+            raise TaskInputError(f"{_IMPORT_UNCONFIRMED}: {checked.reason}")
     try:
-        if isinstance(prior_accept, AcceptedRecord):
-            raise AcceptRefused("the task was already accepted")
         prior = record.assessment.reconstruction
         if prior is not None:
             prior_work, prior_commit = prior.get("work_dir"), prior.get("commit")
@@ -1633,6 +1811,9 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 if diff_paths(work, request.revision, commit) != assessment.changed_files:
                     raise AcceptRefused("the helper commit differs from the checked changes")
             assert commit is not None
+            intent = _prepare_import_or_rollback(
+                run_dir, request, assessment, work=work, commit=commit, target=target, isolation=isolation_result
+            )
             try:
                 _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
             except subprocess.CalledProcessError:
@@ -1642,6 +1823,9 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 if not isolation_result.get("isolated"):
                     isolation_result = None
                     raise
+                intent = _prepare_import_or_rollback(
+                    run_dir, request, assessment, work=work, commit=commit, target=target, isolation=isolation_result
+                )
                 _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
             if head(target) != commit:
                 raise AcceptRefused("the feature worktree HEAD is not the imported commit after the merge")
@@ -1654,19 +1838,10 @@ def accept(run_dir: Path) -> dict[str, Any]:
             if error.isolation is None:
                 error.isolation = isolation_result
             raise
-        accepted = AcceptedRecord(
-            state="accepted",
-            commit=commit,
-            helper_commit=assessment.helper_commit,
-            changed_files=assessment.changed_files,
-            worktree=str(target),
-            isolation=isolation_result if isolation_result is not None and isolation_result.get("isolated") else None,
-        )
     except AcceptRefused as error:
-        if not isinstance(prior_accept, AcceptedRecord):
-            _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error), isolation=error.isolation))
+        _write_accept(run_dir, RefusedRecord(state="refused", reason=str(error), isolation=error.isolation))
         raise
-    return _write_accept(run_dir, accepted)
+    return _write_accept(run_dir, intent.accepted_record())
 
 
 def _registered_heads(repository: Path) -> dict[str, str | None]:
@@ -2565,6 +2740,15 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
     accepted = _load_accept(run_dir)
     path = task_record_path(run_dir).absolute()
     with _lock_run_dir(run_dir):
+        if not isinstance(accepted, AcceptedRecord):
+            checked = _check_import(run_dir, record.request)
+            if checked is not None:
+                if checked.state == "imported":
+                    raise TaskInputError(
+                        "the task was imported but accept.json does not record it; run accept again on this RUN_DIR"
+                    )
+                if checked.state == "unknown":
+                    raise TaskInputError(f"{_IMPORT_UNCONFIRMED}: {checked.reason}")
         observed: list[PreservedCommit] = []
         retained: list[dict[str, str]] = []
         try:

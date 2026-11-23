@@ -32,9 +32,10 @@ pi_openai_codex_require_oauth || exit 1
 # OPENDESIGN_GO_API_KEY で解決され、auth.json には無い。空なら共通ヘルパの
 # 起動前の tier の確認が案内を出して起動を止める（#758）。親 Pi と
 # balanced / max tier は openai-codex のままなので、上の Codex OAuth
-# チェックは維持する。
+# チェックは維持する。共通ヘルパは起動前に子 Pi 用の推論拡張を確認し、
+# 不足があれば修復してから tier のモデルを確かめる。
 #
-pi_superagents_exec pigs \
+pi_superagents_exec --repair-opendesign-go-reasoning pigs \
     --provider openai-codex \
     --model gpt-6.2-sol \
     --thinking xhigh \

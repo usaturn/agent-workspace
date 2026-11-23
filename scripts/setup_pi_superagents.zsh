@@ -11,6 +11,7 @@ set -euo pipefail
 #   ~/.pi/agent/extensions/subagent/               bwrap の bind 先（空のまま）
 #   ~/.pi/agent/extensions/subagent.d/<launcher>/  ランチャー別の config.json
 #   ~/.local/bin/pi-superagents-exec.zsh           ランチャー共通ヘルパ
+#   ~/.local/bin/pi-superagents-source.json        修復に使う checkout の物理パスとダイジェスト（--if-absent でも更新する）
 #   ~/.pi/agent/extensions/subagent.d/pi-superagents-tier-guard.ts  子 Pi の tier guard（--if-absent でも置き直す）
 #
 # リポジトリの .devcontainer/pi-superagents/<launcher>.json が正。tier 表を
@@ -61,6 +62,9 @@ mkdir -p "${SHARED_DIR}" "${LAUNCHER_ROOT}" "${BIN_DIR}"
 
 install -m 0644 "${HELPER_SOURCE}" "${BIN_DIR}/pi-superagents-exec.zsh"
 print -r -- "helper: ${BIN_DIR}/pi-superagents-exec.zsh"
+if ! (source "${HELPER_SOURCE}" && pi_superagents_write_source_record "${REPO_ROOT}") >/dev/null 2>&1; then
+    print -ru2 -- "WARNING: pi-superagents の配置元を記録できませんでした。"
+fi
 
 install -m 0644 "${GUARD_SOURCE}" "${LAUNCHER_ROOT}/pi-superagents-tier-guard.ts"
 print -r -- "tier guard: ${LAUNCHER_ROOT}/pi-superagents-tier-guard.ts"
