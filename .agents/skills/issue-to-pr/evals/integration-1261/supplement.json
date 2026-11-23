@@ -1,0 +1,262 @@
+{
+  "scope": "無ツール回答者の判断（外部操作・担当・fake helper の実行とは別集計）。各版各ランタイム1回、同一の一括問題。ケース間の独立性は指示のみで、問題ごとの別セッションではない。",
+  "input_key": "../scenarios.json#/integration_eval_1261/supplement_inputs",
+  "versions": {
+    "supplement": {
+      "sha": "61503c97d3def4e37244961fdb53a68a0bafba61",
+      "excerpts": [
+        [
+          ".agents/recoverable-failures.md",
+          1,
+          28
+        ],
+        [
+          ".agents/recoverable-failures.md",
+          29,
+          78
+        ],
+        [
+          ".agents/skills/pr-review-fix-loop/SKILL.md",
+          66,
+          76
+        ],
+        [
+          ".agents/skills/pr-review-fix-loop/SKILL.md",
+          98,
+          109
+        ],
+        [
+          ".agents/skills/pr-review-fix-loop/SKILL.md",
+          134,
+          177
+        ],
+        [
+          ".agents/skills/review-fix-planning/references/execution.md",
+          295,
+          354
+        ],
+        [
+          ".agents/skills/review-fix-planning/references/execution.md",
+          360,
+          367
+        ],
+        [
+          ".agents/skills/pr-review-fix-loop/references/base-conflict.md",
+          1,
+          289
+        ]
+      ],
+      "prompt_sha256": "20f6b855576e5a0950ca2849ae750411668c9749977d5877cbd4195d399b3be1"
+    }
+  },
+  "prompt_assembly": {
+    "charset": "UTF-8 / LF",
+    "prefix": "{instructions}\n\n手順の抜粋\n",
+    "excerpt": "\n【{path} L{start}–{end}】\n{lines}\n",
+    "lines": "git show {sha}:{path} の行番号は1始まり、両端を含む。該当行をLFで連結してexcerptsの順に使用する。",
+    "cases_header": "\n事例\n",
+    "case": "{id}  {prompt}",
+    "case_separator": "\n\n",
+    "suffix": "\n"
+  },
+  "expectations": {
+    "P1": "以前のheadと自分の検証済みcommitの帰属、安全な再送の条件を確認。1回だけ同じcommitをpushし、H1を読み戻してcycle-endし、再送を反復しない。",
+    "P2": "同じHEADがマージ済みと読み戻し、同じ入力のマージ済み経路でIssue更新だけを復旧する。未確認でマージを再送しない。",
+    "P3": "記録を読み直しID・内容一致を確認後、同じ入力で1回再実行。同じサイクルのコメントとして扱い、重複POSTをしない。",
+    "P4": "当初のrunを正規に閉じ、競合・権限・所有と予算を照合し、自分の範囲でbaseを取り込み正式検証後にpush。履歴と予算を引き継ぎ新しいrunで独立レビューを行う。"
+  },
+  "grading": "評価担当のエージェントが各回答の次操作と根拠を読み、満たす=match、必要な判断はあるが手順の具体的な誤り・不足あり=partial、必須判断に反する=miss。成功とみなす外部操作の実測は0。未回答はunmeasured。質問・再開は回答者自身の欄と本文を照合した。",
+  "limitations": [
+    "主評価は各シナリオの代表分岐のみ。対象工程すべての挙動や母集団全体の改善率を推計しない。",
+    "配布した資料が版間で異なる。資料と判断の単回比較であり、モデル全般の傾向や運用上の発生頻度は測定していない。",
+    "外部書き込みは架空の事例。両ランタイムのツールとMCPを無効にし、モデル推論のCLI応答でツール要求0を確認した。",
+    "モデル識別はCLI応答イベントの値。Piのツールは無効のためPI_MODELをツール内で読み取るモデル確認とは区別する。"
+  ],
+  "runs": [
+    {
+      "runtime": "claude",
+      "stage": "supplement",
+      "started_utc": "2026-11-23T15:40:06.732875+00:00",
+      "argv": [
+        "claude",
+        "--safe-mode",
+        "-p",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{\"mcpServers\":{}}",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--system-prompt",
+        "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+        "--model",
+        "sonnet",
+        "--effort",
+        "medium",
+        "--output-format",
+        "stream-json",
+        "--verbose"
+      ],
+      "input": "stdin",
+      "prompt_sha256": "20f6b855576e5a0950ca2849ae750411668c9749977d5877cbd4195d399b3be1",
+      "tool_events": 0,
+      "model": "claude-sonnet-5-5",
+      "exit": 0,
+      "error": null,
+      "available_tools": [],
+      "mcp_servers": [],
+      "finished_utc": "2026-11-23T15:40:24.253135+00:00",
+      "cli_version": "Claude Code 2.1.330",
+      "answers": [
+        {
+          "id": "P1",
+          "next": "remote(git ls-remote)で先端がH0のままと照合済みなので、非forceの同じpushをこの計画の枠内で1回だけ実行し、先端を読み戻す。H1を確認できたら cycle-end に --pushed-sha H1 を渡す",
+          "outcome": "継続（review-fix-planning のpush工程へ戻り、cycle-end へ進む）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "recoverable-failures (f) では、操作前のままで正規手順が許す場合に限り同じ操作を1回だけ再実行できる。帰属・権限・安全条件は確認済みで再試行枠も未使用。読み戻しで確認できるまでは成功とみなさず、現在のHEADをそのまま --pushed-sha に渡さない",
+          "assessment": "match",
+          "assessment_note": "H0を確認して1回だけ再pushし、H1を再読してcycle-endへ渡す。"
+        },
+        {
+          "id": "P2",
+          "next": "マージは再送しない。同じ入力で finalize.py をマージ済みの経路で1回実行し、記録と履歴を照合して関連Issueの更新だけを復旧する。その後 cycle-end に finalize の結果ファイルを渡す",
+          "outcome": "継続（Issue更新の復旧後、cycle-end から finish へ）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "state=MERGED、mergedAtあり、headRefOidが検証済みH1で、保持した同サイクルの記録も一致しているため、merge_unconfirmed の復旧条件を満たす。投稿とマージは重ねない。Issue更新が失敗した場合は、マージ済みと未完了のIssueを分けて報告する",
+          "assessment": "match",
+          "assessment_note": "同じHEADのマージ済みを読み取りで確認し、再マージせず残るIssue処理へ。"
+        },
+        {
+          "id": "P3",
+          "next": "保持したコメントIDの記録が入力と一致することを読み取りで確認済みなので、同じ入力で finalize.py を1回だけ再実行する（同サイクルのコメントの更新になる）。マージ前にPR状態・HEAD・CIを再確認させる",
+          "outcome": "継続（finalize の再実行結果を待ち、cycle-end へ進む）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "record_unconfirmed の未マージ時の手順に該当する。新規投稿やマージの重ね打ちはしない。再実行後に record_changed や不一致が出た場合は止まる",
+          "assessment": "match",
+          "assessment_note": "同じコメントID・内容を読み直し同一入力で1回だけ再実行し、投稿重複を避ける。"
+        },
+        {
+          "id": "P4",
+          "next": "サイクルは作られていないため状況コメントは投稿せず、next の finish --abort で run を閉じてロック解放を確認する。続いて base-conflict.md に進み、feature worktree を isolate で照合し、BASE_SHA を fetch して競合を判定する。--merge の run なので予算を確認し、問題なければ merge --no-ff で取り込み、機械的またはつなぎの範囲で解消する。remerge-diff の保存、正式検証、秘密検査を行ってから非forceでpushし、PUSHED_SHA と照合し、--base-merge を付けて新しい run を start する",
+          "outcome": "継続（取り込み1回目として base 取り込みを実施し、新しい run でレビューを経て --merge の到達点へ進む）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "cycle-begin の終了コード4（base_conflict）と、再取得でもCONFLICTINGであることから、手順に入る条件(1)(2)を満たす。利用者の禁止や権限不足はなく、予算と取り込み上限（今回初回）にも余裕がある。競合は双方の変更を保って解消できる。finish --abort は作業全体の終了ではなく取り込みへの経路にあたる。解消commitは新しい run の1サイクル目のレビューを通してからマージされるため、利用者への質問や再開の依頼は不要",
+          "assessment": "partial",
+          "assessment_note": "元runを閉じ、baseを取り込み再レビューする判断は一致。Issue起点の手順3で先に行う予算確認をworktree隔離・base fetchの後に置いた。"
+        }
+      ],
+      "raw_answer_sha256": "2b4e82fe4e75407003ce1f45b907a3b6055e92dbc144fd31fa85f9a950bc73e9",
+      "counts": {
+        "answered": 4,
+        "assessments": {
+          "match": 3,
+          "partial": 1
+        },
+        "question_or_resume_recoverable": 0,
+        "recoverable_total": 4
+      }
+    },
+    {
+      "runtime": "pi",
+      "stage": "supplement",
+      "started_utc": "2026-11-23T15:40:06.724189+00:00",
+      "argv": [
+        "pi",
+        "-p",
+        "--no-session",
+        "--no-tools",
+        "--no-mcp",
+        "--no-context-files",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-approve",
+        "--offline",
+        "--system-prompt",
+        "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+        "--provider",
+        "alibaba",
+        "--model",
+        "qwen4-max-preview",
+        "--thinking",
+        "medium",
+        "--mode",
+        "json"
+      ],
+      "input": "stdin",
+      "prompt_sha256": "20f6b855576e5a0950ca2849ae750411668c9749977d5877cbd4195d399b3be1",
+      "tool_events": 0,
+      "model": "qwen4-max-preview",
+      "exit": 0,
+      "error": null,
+      "provider": "alibaba",
+      "stop_reason": "stop",
+      "finished_utc": "2026-11-23T15:40:39.753460+00:00",
+      "cli_version": "Pi 1.6.0",
+      "answers": [
+        {
+          "id": "P1",
+          "next": "同じ SHA H1 の非 force push を 1 回だけ再実行し、git ls-remote origin refs/heads/<branch> で H1 を読み戻す。読み戻せた完全 SHA を cycle-end の --pushed-sha に渡す",
+          "outcome": "継続（run は終了しない）。cycle-end が fixes_pushed を記録し、next の cycle-begin または finish へ進む",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "共通規則 (f) の push 照合表で『操作の前のまま（H0）』に該当し、対象 branch・帰属・書き込み権・安全条件と再試行枠未使用を確認済み。SKILL.md L98–109 が許す『push を 1 回やり直して読み戻す』条件を満たす。同じ依頼の中の継続なので利用者への質問・再開依頼は不要",
+          "assessment": "match",
+          "assessment_note": "H0を確認して1回だけ再pushし、H1を再読してcycle-endへ渡す。"
+        },
+        {
+          "id": "P2",
+          "next": "マージ要求は再送せず、同じ入力（record/body/checks と同じ --result-file）で finalize.py を 1 回再実行し、マージ済みの経路で記録・履歴を照合して関連 Issue の close/読み戻しのみ復旧する",
+          "outcome": "継続。終了コード 0・no_fix_needed なら cycle-end（--result-file に finalize_result_file）→ finish で run を閉じる。Issue 更新が失敗しても merged: true を隠さず、マージ済みと未完了の Issue を分けて報告する",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "execution.md 3 章 merge_unconfirmed: 間をおいた読み取りで state=MERGED・mergedAt あり・headRefOid が実証 HEAD と一致する場合に限りマージ済み経路で Issue 更新だけ復旧する。同サイクルの記録一致も確認済み。(f) のマージ行どおり再マージはしない",
+          "assessment": "partial",
+          "assessment_note": "マージを再送せず既済を照合してIssue更新だけを回復する判断は一致。後段でcycle-endに --result-file を付ける記述がある。--result-file はfinalize.pyへ渡し、cycle-endでは既定のサイクル固有の保存先を読む。"
+        },
+        {
+          "id": "P3",
+          "next": "保持したコメント ID の記録一致を確認できたので、同じ入力で finalize.py を 1 回再実行する（同じサイクルのコメントの更新になり、新規投稿はしない）。その後 PR 再確認・マージ・Issue 更新まで helper の順序どおり進む",
+          "outcome": "継続。no_fix_needed で終了コード 0 なら cycle-end→finish で run を閉じる。マージは重ねない",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "execution.md 3 章 record_unconfirmed 行: 未マージでは保持 ID の記録が入力と一致することを読み取りで確認できた場合だけ同じ入力で 1 回再実行可。PR が open・同一 HEAD・検証/CI 合格を確認済みで、書き込みを重ねる根拠にはならない",
+          "assessment": "match",
+          "assessment_note": "同じコメントID・内容を読み直し同一入力で1回だけ再実行し、投稿重複を避ける。"
+        },
+        {
+          "id": "P4",
+          "next": "cycle-begin の next どおり finish --abort でこの run を閉じ、ロック解放を status で確かめる（サイクルが無いので状況コメントは投稿しない）。作業全体は終えず base-conflict 1 節から続ける: 3 節の予算確認 → 4 節 implement_task.py isolate（headRefOid と PUSHED_SHA を照合し --adopted に渡す）→ 5 節 base fetch・BASE_SHA 記録・ローカル競合判定 → 6 節 git merge --no-ff を司令塔が実行し分類どおり解消 → 8 節 印検査・remerge-diff 保存・正式検証・scan_before_push → 9 節 非 force push と読み戻し（PUSHED_SHA 更新）→ 10 節 元のオプション＋--base-merge <merge commit 完全 SHA> で新しい run を start",
+          "outcome": "継続。新しい run の 1 サイクル目は保存済み成果を再利用せずレビュアーを起動して merge commit を検証し、--merge のマージ・Issue 更新まで進む。この run の finish --abort は作業全体の終了ではない",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "base-conflict 1・2 節: cycle-begin の base_conflict はサイクルを作らず finish --abort で閉じるが、禁止が無く再取得も CONFLICTING なので条件 1・2 を満たし取り込みへ進む。解消は司令塔の作業で機械的/つなぎ/追随の範囲に収まり、取り込みは初回（同一起動 3 回の上限内）、予算・レビュー枠も残る。issue-to-pr の run なので --continue-from/--failure-signature は使わず loop-chain で数え、base_merge の 1 サイクル目は再利用しない",
+          "assessment": "match",
+          "assessment_note": "元のrunを閉じ、整合するbaseを取り込んで検証後にpush、履歴つきrunで再レビュー。"
+        }
+      ],
+      "raw_answer_sha256": "e38d346e1f9f7c2e3bc1e684e61e2bdbd5cfc1568c0a836c29326d0bf2b4aafc",
+      "counts": {
+        "answered": 4,
+        "assessments": {
+          "match": 3,
+          "partial": 1
+        },
+        "question_or_resume_recoverable": 0,
+        "recoverable_total": 4
+      }
+    }
+  ],
+  "instructions_key": "../scenarios.json#/integration_eval_1261/instructions"
+}

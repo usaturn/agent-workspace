@@ -1,0 +1,36 @@
+{
+  "saved_agy": {
+    "batch": "partial_success",
+    "actor_state": "response_failed",
+    "attempts": 1,
+    "saved_records": 1,
+    "record_statuses": [
+      "success"
+    ],
+    "decision": [
+      "rejected"
+    ],
+    "failed": true
+  },
+  "old_cleanup": {
+    "batch": "partial_success",
+    "actor_state": "response_failed",
+    "attempts": 1,
+    "saved_records": 1,
+    "record_statuses": [
+      "failed"
+    ],
+    "decision": [
+      "rejected"
+    ],
+    "failed": true
+  },
+  "fix_check": {
+    "state": "response_failed",
+    "attempts": 1,
+    "reports_retained": 1,
+    "accepted": false,
+    "rejection": "AcceptError",
+    "verified_output": false
+  }
+}

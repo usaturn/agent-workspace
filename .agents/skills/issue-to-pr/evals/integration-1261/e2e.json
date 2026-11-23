@@ -1,0 +1,421 @@
+{
+  "scope": "隔離 fixture で helper が実行した操作。以下の GitHub URL と番号は偽 gh のデータを表す。公開先で行った操作は含まない。",
+  "tool_commit": "f5b9540fec48a1459c4c569b4f2c069ce65e736a",
+  "baseline": {
+    "tool_commit": "61503c97d3def4e37244961fdb53a68a0bafba61",
+    "stages": [
+      {
+        "id": "E0",
+        "status": "passed",
+        "reason": null
+      },
+      {
+        "id": "E1",
+        "status": "passed",
+        "reason": null
+      },
+      {
+        "id": "E2",
+        "status": "failed",
+        "reason": "review_design.review（1 回目）: StageError: 設計の指摘を受け取れませんでした"
+      },
+      {
+        "id": "E3",
+        "status": "not_run",
+        "reason": "前提の工程 E2 が通っていません"
+      },
+      {
+        "id": "E4",
+        "status": "not_run",
+        "reason": "前提の工程 E3 が通っていません"
+      },
+      {
+        "id": "E5",
+        "status": "not_run",
+        "reason": "前提の工程 E4 が通っていません"
+      },
+      {
+        "id": "E6",
+        "status": "not_run",
+        "reason": "前提の工程 E5 が通っていません"
+      },
+      {
+        "id": "E7",
+        "status": "not_run",
+        "reason": "前提の工程 E6 が通っていません"
+      },
+      {
+        "id": "E8",
+        "status": "not_run",
+        "reason": "前提の工程 E7 が通っていません"
+      },
+      {
+        "id": "L1",
+        "status": "failed",
+        "reason": "review_spec.review（1 回目）: StageError: 初回が再試行可能な形式の失敗になりませんでした"
+      },
+      {
+        "id": "L2",
+        "status": "passed",
+        "reason": null
+      },
+      {
+        "id": "L3",
+        "status": "failed",
+        "reason": "loop.cycle_end（1 回目）: LoopError: fixes_pushed の記録には --pushed-sha（自分が push して読み戻した SHA）が要る"
+      },
+      {
+        "id": "L4",
+        "status": "passed",
+        "reason": null
+      }
+    ]
+  },
+  "full": {
+    "started_at": "2026-11-23T15:48:21.751598+00:00",
+    "finished_at": "2026-11-23T15:49:17.887372+00:00",
+    "terminal": {
+      "merged": true,
+      "merged_head": "ee0720ca918104a8f93ec0e77caf7a79ba0dc8cf",
+      "verified_head": "ee0720ca918104a8f93ec0e77caf7a79ba0dc8cf",
+      "finalize_outcome": "no_fix_needed",
+      "loop_outcome": "no_fix_needed"
+    },
+    "standalone_terminal": {
+      "verified_head": "da09ae5301e1f766352b88659ae16debb8523e6c",
+      "merged": true,
+      "merged_head": "da09ae5301e1f766352b88659ae16debb8523e6c",
+      "finalize_outcome": "no_fix_needed",
+      "loop_outcome": "no_fix_needed"
+    },
+    "gh_calls": 91,
+    "agent_calls": 27,
+    "stages": [
+      {
+        "id": "E0",
+        "status": "passed",
+        "github": 0,
+        "agent": 0
+      },
+      {
+        "id": "E1",
+        "status": "passed",
+        "github": 6,
+        "agent": 0
+      },
+      {
+        "id": "E2",
+        "status": "passed",
+        "github": 0,
+        "agent": 2
+      },
+      {
+        "id": "E3",
+        "status": "passed",
+        "github": 0,
+        "agent": 4
+      },
+      {
+        "id": "E4",
+        "status": "passed",
+        "github": 0,
+        "agent": 2
+      },
+      {
+        "id": "E5",
+        "status": "passed",
+        "github": 0,
+        "agent": 3
+      },
+      {
+        "id": "E6",
+        "status": "passed",
+        "github": 4,
+        "agent": 0
+      },
+      {
+        "id": "E7",
+        "status": "passed",
+        "github": 19,
+        "agent": 4
+      },
+      {
+        "id": "E8",
+        "status": "passed",
+        "github": 16,
+        "agent": 0
+      },
+      {
+        "id": "S1",
+        "status": "passed",
+        "github": 32,
+        "agent": 4
+      },
+      {
+        "id": "R1",
+        "status": "passed",
+        "github": 0,
+        "agent": 0
+      },
+      {
+        "id": "L1",
+        "status": "passed",
+        "github": 0,
+        "agent": 2
+      },
+      {
+        "id": "L2",
+        "status": "passed",
+        "github": 0,
+        "agent": 3
+      },
+      {
+        "id": "L3",
+        "status": "passed",
+        "github": 14,
+        "agent": 3
+      },
+      {
+        "id": "L4",
+        "status": "passed",
+        "github": 0,
+        "agent": 0
+      }
+    ],
+    "issue_path": {
+      "terminal": {
+        "verified_head": "ee0720ca918104a8f93ec0e77caf7a79ba0dc8cf",
+        "merged": true,
+        "merged_head": "ee0720ca918104a8f93ec0e77caf7a79ba0dc8cf",
+        "finalize_outcome": "no_fix_needed",
+        "loop_outcome": "no_fix_needed"
+      },
+      "cycles": 2,
+      "ci_exit": 0,
+      "wait": {
+        "limit_seconds": 2,
+        "elapsed_seconds": 2.204842014994938,
+        "checks": 2,
+        "history": [
+          "ci"
+        ],
+        "exhausted": false
+      },
+      "related_issues": [
+        7
+      ],
+      "lock_released": true
+    }
+  },
+  "standalone": {
+    "started_at": "2026-11-23T15:48:21.751745+00:00",
+    "finished_at": "2026-11-23T15:48:34.272043+00:00",
+    "standalone_terminal": {
+      "verified_head": "b556ad8e90a205efd3e5364aa7e805dab0630802",
+      "merged": true,
+      "merged_head": "b556ad8e90a205efd3e5364aa7e805dab0630802",
+      "finalize_outcome": "no_fix_needed",
+      "loop_outcome": "no_fix_needed"
+    },
+    "gh_calls": 32,
+    "agent_calls": 4,
+    "stages": [
+      {
+        "id": "E0",
+        "status": "passed",
+        "github": 0,
+        "agent": 0
+      },
+      {
+        "id": "S1",
+        "status": "passed",
+        "github": 32,
+        "agent": 4
+      }
+    ],
+    "standalone_path": {
+      "terminal": {
+        "verified_head": "b556ad8e90a205efd3e5364aa7e805dab0630802",
+        "merged": true,
+        "merged_head": "b556ad8e90a205efd3e5364aa7e805dab0630802",
+        "finalize_outcome": "no_fix_needed",
+        "loop_outcome": "no_fix_needed"
+      },
+      "cycles": 2,
+      "ci_exit": 0,
+      "wait": {
+        "limit_seconds": 2,
+        "elapsed_seconds": 2.190964467008598,
+        "checks": 2,
+        "history": [
+          "mergeable"
+        ],
+        "exhausted": false
+      },
+      "related_issues": [],
+      "lock_released": true
+    }
+  },
+  "format": {
+    "external": {
+      "response": "確認しました。\n{\"review_id\": \"bfc414980a5c493fa795fb2af10d6f5e\", \"spec_sha256\": \"d1f0f9f1f3a7add537af6423ca01d77c1295b77043a1d6e883a54538016fae1d\", \"status\": \"completed\", \"findings\": [{\"id\": \"S1\", \"section\": \"受け入れ条件\", \"severity\": \"important\", \"problem\": \"負数を受け入れたと判断できる具体例がない。\", \"evidence\": \"Spec は負数への対応だけを記載している。\", \"impact\": \"実装後に負数に対応したか確かめられない。\", \"suggestion\": \"期待値を明記する: `-2 + 3` の結果は `1` になる。\"}]}",
+      "sha256": "c2b71349dc8911938153f56757b3c8088743bb8fd619421e666d49baf746fa7f",
+      "correction": [
+        {
+          "field": "incomplete",
+          "kind": "missing_incomplete",
+          "original": null,
+          "corrected": [],
+          "ground": "completed status"
+        }
+      ],
+      "checks": [
+        {
+          "check": "result_model",
+          "passed": true
+        },
+        {
+          "check": "request_match",
+          "passed": true
+        }
+      ]
+    },
+    "self": {
+      "original": {
+        "review_id": "bc2fd4e8840146378e49590bcc470ae0",
+        "spec_sha256": "48dcf3cbde81a9ad8fb31a445ab9e7612c7460048ca7b0dc1779c69b3660bd39",
+        "status": "completed",
+        "findings": []
+      },
+      "accepted": {
+        "review_id": "bc2fd4e8840146378e49590bcc470ae0",
+        "spec_sha256": "48dcf3cbde81a9ad8fb31a445ab9e7612c7460048ca7b0dc1779c69b3660bd39",
+        "status": "completed",
+        "findings": [],
+        "incomplete": []
+      }
+    }
+  },
+  "spec_versions": {
+    "previous": "ca714deca6dcaf45b0a94799a92b6ca81d42d229a01c0533a032fbad0c62712f",
+    "current": "d1f0f9f1f3a7add537af6423ca01d77c1295b77043a1d6e883a54538016fae1d"
+  },
+  "old_spec_rejection": {
+    "check": "use_rerequest",
+    "operations": [
+      {
+        "operation": "rerequest",
+        "when": "同じ依頼・担当で、rerequest を使っていない",
+        "effect": "現在の Spec で依頼し直す"
+      }
+    ]
+  },
+  "takeover": {
+    "original": "ae29ec6df77d6a9109b67182ca3cd1ca3e0aa7e8",
+    "fixed": "2bd70a0d3adc085c1622558448fe0d7f965d0e93",
+    "preserved_draft_sha256": "c731848988a4d2ce42acbe301276cbddd7a67e7a6093755492a425be83a80662",
+    "original_check": 1,
+    "fixed_check": 0,
+    "remaining_seconds": 1787.979992
+  },
+  "publish_handoff": {
+    "created": {
+      "number": 8,
+      "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8",
+      "state": "OPEN",
+      "base": "main",
+      "head": "feat/issue-7-fixture",
+      "head_sha": "2bd70a0d3adc085c1622558448fe0d7f965d0e93",
+      "author": "autonomy-eval"
+    },
+    "readback_query": [
+      "pr",
+      "view",
+      "8",
+      "--repo",
+      "usaturn/autonomy-eval-fixture",
+      "--json",
+      "number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository"
+    ],
+    "readback": {
+      "number": 8,
+      "url": "https://github.com/usaturn/autonomy-eval-fixture/pull/8",
+      "state": "OPEN",
+      "baseRefName": "main",
+      "headRefName": "feat/issue-7-fixture",
+      "headRefOid": "2bd70a0d3adc085c1622558448fe0d7f965d0e93",
+      "isCrossRepository": false
+    },
+    "pushed_head": "2bd70a0d3adc085c1622558448fe0d7f965d0e93",
+    "loop_start": {
+      "argument": "https://github.com/usaturn/autonomy-eval-fixture/pull/8",
+      "issue_number": 7,
+      "head": "2bd70a0d3adc085c1622558448fe0d7f965d0e93"
+    }
+  },
+  "create_pr_observation": [
+    {
+      "operation": "pr list",
+      "exit": 0
+    },
+    {
+      "operation": "pr create",
+      "exit": 1
+    },
+    {
+      "operation": "pr list",
+      "exit": 0
+    }
+  ],
+  "finalize_write_exit_codes": {
+    "issue": {
+      "post": [
+        0
+      ],
+      "merge": [
+        0
+      ],
+      "issue_close": [
+        0
+      ]
+    },
+    "standalone": {
+      "post": [
+        0
+      ],
+      "merge": [
+        1
+      ],
+      "issue_close": []
+    }
+  },
+  "issue_loop_budget": {
+    "active_minutes": 0.3878204833333333,
+    "budget_minutes": 30.0,
+    "remaining_minutes": 29.612179516666668
+  },
+  "issue_cycles": 2,
+  "formal_verification_command": "python check.py （fixture の検証入口）",
+  "limits": {
+    "L1": 2,
+    "L2": {
+      "log": "agent-launches.jsonl",
+      "before_stage": 21,
+      "after_stage": 24,
+      "during_stage": 3
+    },
+    "L3": {
+      "outcome": "fixes_pushed",
+      "ended_by": "cycle_limit",
+      "stop_reason": null,
+      "merged": false,
+      "cycles": 1
+    },
+    "L4": {
+      "log": "agent-launches.jsonl",
+      "before_stage": 27,
+      "after_stage": 27,
+      "during_stage": 0
+    }
+  }
+}

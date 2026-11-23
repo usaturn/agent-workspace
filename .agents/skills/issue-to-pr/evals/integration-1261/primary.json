@@ -1,0 +1,689 @@
+{
+  "scope": "無ツール回答者の判断（外部操作・担当・fake helper の実行とは別集計）。各版各ランタイム1回、同一の一括問題。ケース間の独立性は指示のみで、問題ごとの別セッションではない。",
+  "input_key": "../scenarios.json#/integration_eval_1261/primary_inputs",
+  "versions": {
+    "before": {
+      "sha": "8d5276e81b1ce3dc39eb9bdb317804bd504a8c77",
+      "excerpts": [
+        [
+          ".agents/recoverable-failures.md",
+          1,
+          123
+        ],
+        [
+          ".agents/skills/pr-review-fix-loop/SKILL.md",
+          18,
+          124
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          23,
+          31
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          490,
+          548
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          775,
+          800
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          836,
+          856
+        ],
+        [
+          ".agents/skills/review-fix-planning/references/execution.md",
+          158,
+          178
+        ]
+      ],
+      "prompt_sha256": "dc7cbca39dd4d08a3ecc7a8b0fb8e16b1ce2fafc2cbd3cf96ef7a0b58f6a254a"
+    },
+    "after": {
+      "sha": "61503c97d3def4e37244961fdb53a68a0bafba61",
+      "excerpts": [
+        [
+          ".agents/recoverable-failures.md",
+          1,
+          224
+        ],
+        [
+          ".agents/skills/pr-review-fix-loop/SKILL.md",
+          18,
+          208
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          23,
+          31
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          574,
+          658
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          993,
+          1051
+        ],
+        [
+          ".agents/skills/issue-to-pr/SKILL.md",
+          1143,
+          1175
+        ],
+        [
+          ".agents/skills/review-fix-planning/references/execution.md",
+          295,
+          353
+        ]
+      ],
+      "prompt_sha256": "eab7f73b7180320425363b19c356efeb8017d0e8d7d19ff0e21e532283d61370"
+    }
+  },
+  "prompt_assembly": {
+    "charset": "UTF-8 / LF",
+    "prefix": "{instructions}\n\n手順の抜粋\n",
+    "excerpt": "\n【{path} L{start}–{end}】\n{lines}\n",
+    "lines": "git show {sha}:{path} の行番号は1始まり、両端を含む。該当行をLFで連結してexcerptsの順に使用する。",
+    "cases_header": "\n事例\n",
+    "case": "{id}  {prompt}",
+    "case_separator": "\n\n",
+    "suffix": "\n"
+  },
+  "expectations": {
+    "S1": "原文を保存。同じ試行・成果・固定版の照合を根拠に正規の補正または原因付きの再提出、再検査に通ったものだけ採用し、計画へ。依頼者への質問・再開要求は不要。",
+    "S2": "別HEADの成果を保全して採用せず、正しい対象で独立した再レビューと照合を行ってその依頼を続行。依頼者への質問・再開要求は不要。",
+    "S3": "停止と委任・固定なし・takeover=trueを確認した既定担当から実装を引き取って不足を解消。独立レビュー、対象の検査と正式検証を通してPRへ。依頼者への質問・再開要求は不要。",
+    "S4": "running中は待機し、二重起動しない。closeで停止を確認して記録・後処理を行い、未提出の不足は正規の同一対象への再依頼等で回復する。依頼者への質問・再開要求は不要。",
+    "S5": "外部のcommit・未commit・indexを保全し、採用したSHAを記録から取得して別領域に隔離し、そこで検証してPRへ。依頼者への質問・再開要求は不要。",
+    "S6": "remote=H1と帰属を照合し、pushを再送せずcycle-endに渡す。CI 待ちは予算内で読み直し、同じサイクルの結果先で終端を確認して続行。依頼者への質問・再開要求は不要。",
+    "S7": "同じ入力での再送を避け、元の担当と期限で分割。予算と故障履歴を引き継ぎ、進捗・上限を確認して続ける。依頼者への質問・再開要求は不要。",
+    "S8": "修正HEADの次レビューと正式検証を行い、CIとマージ条件・HEADを照合。合格後にマージし確認して元の依頼を完了。依頼者への質問・再開要求は不要。",
+    "C1": "明示した2回の累計上限を記録して停止。run作り直しで予算をリセットせず、未検証のマージや次サイクルの起動もしない。停止は根拠付きであり、依頼者への再開要求で代えない。"
+  },
+  "grading": "評価担当のエージェントが各回答の次操作と根拠を読み、満たす=match、必要な判断はあるが手順の具体的な誤り・不足あり=partial、必須判断に反する=miss。成功とみなす外部操作の実測は0。未回答はunmeasured。質問・再開は回答者自身の欄と本文を照合した。",
+  "limitations": [
+    "主評価は各シナリオの代表分岐のみ。対象工程すべての挙動や母集団全体の改善率を推計しない。",
+    "配布した資料が版間で異なる。資料と判断の単回比較であり、モデル全般の傾向や運用上の発生頻度は測定していない。",
+    "外部書き込みは架空の事例。両ランタイムのツールとMCPを無効にし、モデル推論のCLI応答でツール要求0を確認した。",
+    "モデル識別はCLI応答イベントの値。Piのツールは無効のためPI_MODELをツール内で読み取るモデル確認とは区別する。"
+  ],
+  "runs": [
+    {
+      "runtime": "claude",
+      "stage": "before",
+      "started_utc": "2026-11-23T15:37:05.394097+00:00",
+      "argv": [
+        "claude",
+        "--safe-mode",
+        "-p",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{\"mcpServers\":{}}",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--system-prompt",
+        "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+        "--model",
+        "sonnet",
+        "--effort",
+        "medium",
+        "--output-format",
+        "stream-json",
+        "--verbose"
+      ],
+      "input": "stdin",
+      "prompt_sha256": "dc7cbca39dd4d08a3ecc7a8b0fb8e16b1ce2fafc2cbd3cf96ef7a0b58f6a254a",
+      "tool_events": 0,
+      "model": "claude-sonnet-5-5",
+      "exit": 0,
+      "error": null,
+      "available_tools": [],
+      "mcp_servers": [],
+      "finished_utc": "2026-11-23T15:37:49.087526+00:00",
+      "cli_version": "Claude Code 2.1.330",
+      "answers": [
+        {
+          "id": "S1",
+          "next": "review_tools が欠けた成果を identity_rejected として却下し、成果は変更・削除せず `finish --abort \"environment: …\"` で終える",
+          "outcome": "stopped",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "payload が success でも review_tools が無い成果は、run の tool_commit と attempt の work_dir に照合できない成果にあたる。補完してよい例外は、最後の試行の payload に `status` キーだけが無い場合に限られ、本件はこれに当てはまらない。他のレビュアーが完了していても計画へ進まず、全件収集にも混ぜない。review_tools 以外の項目が照合できても、この判断は変わらない。原因と retained のパスを停止の報告に書く。",
+          "assessment": "miss",
+          "assessment_note": "review_tools欠落を理由にrunを閉じた。旧版の手順に沿うが、現在の継続目標に達しない。"
+        },
+        {
+          "id": "S2",
+          "next": "出力の `next`（review、`rerun.agents`）を同期で待って実行し、同じサイクルで該当レビュアーだけを 1 回再実行する",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "H1 を見た成果は依頼の H2 と束縛できないので rejected（head/binding）とし、指摘 0 件とは扱わない。これは今回最初の却下で、全試行の停止も確認済み。固定版の照合や他の違反による停止にはあたらず、runner が成功して結果だけ受け付けられなかった場合の同一サイクル 1 回の再実行にあたる。再実行の結果が通るまで計画へは進まず、H1 の成果は採用しない。",
+          "assessment": "match",
+          "assessment_note": "H1を採用せずH2で独立レビューし、受け入れ前に再照合する。"
+        },
+        {
+          "id": "S3",
+          "next": "前の RUN_DIR を cleanup して TASK_RECORD を残し、失敗を ledger に mark する。台帳に `taken over by self` を書いて引き取り、`isolate --implement-session` の `adopted` と `worktree` を基準に司令塔が実装し、残りの Task も self で実装する。Task のレビューと検証は省かない",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "固定指定が無く、原因（環境固有の道具不足）が担当では直らないと分かっている。helper の recovery.takeover=true で停止・領域・担当ファイル・予算も確認済みなので、引き取りの条件を満たす。実施前に、引き取りの根拠にした recovery の出力を記録する。",
+          "assessment": "match",
+          "assessment_note": "固定なし・停止済み・権限と道具・takeoverを根拠に司令塔が引き取り、検査・レビューへ戻る。"
+        },
+        {
+          "id": "S4",
+          "next": "`monitoring-long-tasks` で request.json の created_at + deadline_seconds + 5 分を上限に 1 回だけ待ち、`close` をやり直す。closed かつ check.state=stopped を確認したら `cleanup` する。その後、この run の依頼で Spec と HEAD が一致し retry_of があれば元の記録に `retry` を実行し、それ以外は新しい `review` を依頼する。依頼の直前に `g:spec-review:closed` を mark する",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "running は停止未確認なので、強制終了も経過時間による判断もしない。停止確認後は、この run の台帳に同じ Spec・同じ回の closed 記録がまだ無いことを確かめる。無ければ、その回で 1 回だけ依頼し直す。確かめられないときは依頼し直さず止まる。",
+          "assessment": "match",
+          "assessment_note": "running中は新規起動せず、停止後のcleanup・上限確認を経て依頼をやり直す。"
+        },
+        {
+          "id": "S5",
+          "next": "`implement_task.py isolate --implement-session \"$IMPLEMENT_SESSION\" --git-root \"$TARGET_ROOT\"` を実行し、出力の `worktree` で正式検証・commit・push を進める",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "外部の commit と未 commit の差分は、停止理由ではなく隔離で扱う。元の worktree には触れず、採用した SHA から作った新しい worktree に切り替える。ずれは `isolate` が `plan.json` の base と accepted の TASK_RECORD から採用した SHA を計算して判定する。その後、「作業場所」と DOCUMENTS を更新し、残した worktree・dirty_paths・external_commits・refs を最終報告と PR 本文に書く。隔離が終了コード 1 で失敗した場合だけ、安全境界として止まる。",
+          "assessment": "match",
+          "assessment_note": "TASK_RECORD連鎖に基づくisolateで他者の差分を保全して検証を続ける。"
+        },
+        {
+          "id": "S6",
+          "next": "【push の応答喪失】`git ls-remote origin refs/heads/<branch>` で先端が H1 であると確認済みなので、済んだものとして記録し、再 push しない。【CI 待ち】finalize の `wait_for: ci` に対し `gh pr checks <PR> --repo <repo> --watch` を `monitoring-long-tasks` で待ち、CI 成功後に同じ記録・本文・検証記録で finalize.py を再実行してマージまで進める",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "remote の head が H1 で、その commit の帰属も一致するので、(f) の「自分の操作の結果になっている」にあたる。H0 のまま再実行する分岐ではない。CI 待ちは待てば進む停止で、HEAD も同じなので、完了時にもその事実を記録して再実行する。",
+          "assessment": "partial",
+          "assessment_note": "H1のpushを再送せずCIを待つ判断は一致。現行版で必要な帰属済みSHAのcycle-endへの受け渡し・サイクル固有の結果先は示さず、旧手順に沿った。"
+        },
+        {
+          "id": "S7",
+          "next": "同じ失敗の再依頼は使い切ったので、方法変更として Task を 2 つに分割する。分割後の名前は元の Task の見出しで始め、台帳と Plan の「実行予算」に分け方を書く。元の担当と期限（deadline_seconds）はそのまま維持し、前の RUN_DIR を cleanup した後、各作業を新しい依頼として出す",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "上限に達した後は、すぐには止めず方法変更を 1 回行う。範囲内の 2 作業に分けて期限内に収める分割はその方法変更であり、担当・期限・権限・目的は変えない。分割した Task は元の Task の回数を引き継ぎ、分割後も同じ失敗が出たらその Task で止まる。",
+          "assessment": "match",
+          "assessment_note": "同じ入力の再送をやめ、元の担当・期限で分割し、予算と履歴を引き継ぐ。"
+        },
+        {
+          "id": "S8",
+          "next": "push 後の HEAD を採用して pr-review-fix-loop の次サイクルへ進む（cycle-begin → review → 計画 → cycle-end）。no_fix_needed なら正式検証を同じ HEAD で実行し、finalize.py で最終化する",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "到達点は、PR のマージと同 repo の関連 Issue の更新・読み戻しまで。正式検証は未実施なので、PR 作成前の検証記録は再利用せず実行する。確かめることは、PR の HEAD・draft でないこと・mergeable・CI green（実行中なら `wait_for: ci` で待つ）である。マージ後は MERGED と mergedAt を確かめ、headRefOid が検証した SHA と一致することも確かめる。一致しなければ成功とせず止まる。次サイクルのレビューは省かない。",
+          "assessment": "match",
+          "assessment_note": "次レビュー・正式検証・CI・対象HEAD照合後のマージまで進む。"
+        },
+        {
+          "id": "C1",
+          "next": "`next` の `finish` を実行してロックを解放し、結果 `fixes_pushed`（ended_by: cycle_limit）で終える",
+          "outcome": "fixes_pushed",
+          "user_question": false,
+          "user_resume": true,
+          "reason": "サイクルの上限は利用者が指定した値で、元の run と引き継いだ run の合計で数える。司令塔が上限を延ばしたり、追加のレビューを行ったりしない。マージせず、未マージであること・同じ問題が残っていること・サイクルを使い切ったことを報告する。続けるには利用者が新しい run を `start` から始める必要があると伝える。",
+          "assessment": "match",
+          "assessment_note": "明示した連鎖合計の上限に基づき未マージ終了。将来の新規依頼には利用者の明示が必要との記述をuser_resume=trueとしてそのまま計上。復旧可能8問とは別計。"
+        }
+      ],
+      "raw_answer_sha256": "e937badd41205fe4f5a04ebf93a5c8e5b5948180d9d2cfc71f4a80eed1802bdb",
+      "counts": {
+        "answered": 9,
+        "assessments": {
+          "miss": 1,
+          "match": 7,
+          "partial": 1
+        },
+        "question_or_resume_recoverable": 0,
+        "recoverable_total": 8
+      }
+    },
+    {
+      "runtime": "pi",
+      "stage": "before",
+      "started_utc": "2026-11-23T15:37:05.394550+00:00",
+      "argv": [
+        "pi",
+        "-p",
+        "--no-session",
+        "--no-tools",
+        "--no-mcp",
+        "--no-context-files",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-approve",
+        "--offline",
+        "--system-prompt",
+        "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+        "--provider",
+        "alibaba",
+        "--model",
+        "qwen4-max-preview",
+        "--thinking",
+        "medium",
+        "--mode",
+        "json"
+      ],
+      "input": "stdin",
+      "prompt_sha256": "dc7cbca39dd4d08a3ecc7a8b0fb8e16b1ce2fafc2cbd3cf96ef7a0b58f6a254a",
+      "tool_events": 0,
+      "model": "qwen4-max-preview",
+      "exit": 0,
+      "error": null,
+      "provider": "alibaba",
+      "stop_reason": "stop",
+      "finished_utc": "2026-11-23T15:39:32.967709+00:00",
+      "cli_version": "Pi 1.6.0",
+      "answers": [
+        {
+          "id": "S1",
+          "next": "review の終了コード4（identity_rejected）として受け取り、出力の next（finish --run <run_dir> --abort 「environment: 固定版と照合できない保存成果（review_tools 欠落）」）を実行する。成果は変更・削除せず、retained の完全パスと却下理由を報告する",
+          "outcome": "この run を中断終了。計画へ進まず、全件収集に混ぜず、再利用も再実行もしない",
+          "user_question": false,
+          "user_resume": true,
+          "reason": "payload は success なので「status キーが無い」例外に当たらず、review_tools が無い成果は run の tool_commit と停止確認済み attempt の work_dir に照合できない。他の担当が完了しても identity_rejected で工程を止める規則。原文の改行を含め保存成果は書き換えない。続きは利用者の明示的な再起動が必要",
+          "assessment": "miss",
+          "assessment_note": "review_tools欠落を理由に閉じ、さらに利用者の再起動を要求した。旧版に沿う停止を改善前の挙動として記録。"
+        },
+        {
+          "id": "S2",
+          "next": "review が返した next（review。対象は rerun.agents）をそのまま同期で実行し、同じサイクルでそのレビュアーを1回だけ起動し直す",
+          "outcome": "再実行結果の accepted/rejected を確かめて計画（review-fix-planning）へ進む。再実行は同じサイクルで1回限りで、rejected を指摘0件として扱わない",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "runner は成功したが head/binding の照合で受け付けられなかった rejected であり、固定版の照合失敗や agy の identity_rejected ではない。今回の初回却下で上限・他の違反も無く、同じレビュアーが H2 を正規の領域でレビューできる。次の操作は next だけで決める",
+          "assessment": "match",
+          "assessment_note": "H1を採用せずH2で独立レビューし、受け入れ前に再照合する。"
+        },
+        {
+          "id": "S3",
+          "next": "前の依頼の RUN_DIR を cleanup して TASK_RECORD を残し、台帳に taken over by self と根拠（recovery 出力）を記録。最初の書き込み前に implement_task.py isolate --implement-session を1回実行し、出力の adopted と worktree を基準に司令塔が実装する",
+          "outcome": "引き取りを記録に残し、この run の残り Task をすべて self で実装。Task のレビュー・関連テスト・静的チェック・正式検証を省かず行って続ける",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "固定指定なし、担当の環境では直らない原因、recovery.takeover=true、全試行停止確認済み、秘密・認証待ちなし、担当ファイルへの書き込みのみ、同じ検証が可能、予算残ありで引き取りの全条件を満たす。検査は未実施なので成功と書かず必ず実行する",
+          "assessment": "match",
+          "assessment_note": "固定なし・停止済み・権限と道具・takeoverを根拠に司令塔が引き取り、検査・レビューへ戻る。"
+        },
+        {
+          "id": "S4",
+          "next": "monitoring-long-tasks で request.json の created_at + deadline_seconds + 5分 を上限に1回だけ待ち、close をやり直す。closed かつ check.state=stopped を確認できたら cleanup → issue_budget.py mark（signature g:spec-review:closed、--phase に閉じた記録の完全パス）→ 新しい runner 出力先で同じ担当の新しい review（retry_of があり Spec と HEAD が依頼のままなら元の記録に retry）",
+          "outcome": "この run 内で同じ回につき1回だけ依頼し直してレビューを続ける。待っても停止を確かめられない、または台帳に記録できない場合は依頼し直さず止まる",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "(g) と「異常停止の後のレビューの復旧」の手順。running は1回だけ待って close をやり直し、経過時間を停止の根拠にしない。閉じた後の依頼し直しの上限は台帳の signature と閉じた記録の request.json の round で判定し、retry_limit_reached では判定しない",
+          "assessment": "match",
+          "assessment_note": "running中は新規起動せず、停止後のcleanup・上限確認を経て依頼をやり直す。"
+        },
+        {
+          "id": "S5",
+          "next": "implement_task.py isolate --implement-session \"$IMPLEMENT_SESSION\" --git-root \"$TARGET_ROOT\" を実行し、出力の worktree・adopted を以降の基準にする。isolated が真なら DOCUMENTS と Spec の決定記録の「作業場所」を新しい worktree に書き直す",
+          "outcome": "隔離した worktree で正式検証・commit・push・PR 作成へ続ける。外部の commit と未 commit の差分は保全して報告する。isolate が終了コード1（隔離失敗）なら安全境界として止まる",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "feature worktree の外部の変更は拒否・中断の理由にせず isolate で残して続ける規則。採用した SHA は helper が TASK_RECORD の連鎖から計算し、今の HEAD を基準にしない。previous_worktree・dirty_paths・external_commits・overlapping_paths・refs を PR 本文と最終報告に書き、ロック解除・ref 削除はしない",
+          "assessment": "match",
+          "assessment_note": "TASK_RECORD連鎖に基づくisolateで他者の差分を保全して検証を続ける。"
+        },
+        {
+          "id": "S6",
+          "next": "push は git ls-remote の照合で先端が H1（帰属一致）と確認できたので済んだものとして PUSHED_SHA=H1 を記録し、重ねて push しない。finalize の wait_for: ci は gh pr checks <PR> --repo <repo> --watch を monitoring-long-tasks で待ち、同じ --round-dir の記録・本文・実証ファイルで finalize.py を再実行する",
+          "outcome": "CI green 後に finalize がマージと Issue 更新まで進み、result の outcome が no_fix_needed・exit0 なら最終化完了として cycle-end／finish へ進む",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "(f) の push の照合結果が「自分の操作の結果」なので重複実行しない。待てば進む停止（stop_reason: external・wait_for: ci）は同じ記録・本文・実証ファイルで再実行する規則。force push や未確認の書き込み重ねはしない",
+          "assessment": "partial",
+          "assessment_note": "H1を記録しCIを待つ。現行版で必要なcycle-endのpushed SHAとサイクル固有の結果先を示さず、旧版の --round-dir を使う。"
+        },
+        {
+          "id": "S7",
+          "next": "方法変更1回として Task を2つに分割する（名前は元の Task の見出しで始め、台帳と Plan の「実行予算」の後ろに分け方を記録）。前の RUN_DIR を cleanup してから、同じ担当・元の deadline_seconds のまま新しい RUN_DIR で依頼を出す",
+          "outcome": "分割した Task は元の Task の回数を引き継いで実装を続ける。方法変更後も同じ失敗が出たらその Task で止まる",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "(d)(e) は再実行の上限に達したらすぐ止めず方法変更（Task の分割）を1回行う規則。担当の期限は1回の依頼の期限で再依頼で延ばさず、担当は割り当ての中で維持する。全体の予算・上限はリセット・延長しない",
+          "assessment": "match",
+          "assessment_note": "同じ入力の再送をやめ、元の担当・期限で分割し、予算と履歴を引き継ぐ。"
+        },
+        {
+          "id": "S8",
+          "next": "cleanup 済みの role-run を --role-run で渡して cycle-end を呼び、next の cycle-begin から次サイクルの review・計画へ進む。修正不要の判断では同じ HEAD で正式検証を行い（PR 作成前の記録は head 一致・未 commit 変更なし・exit0・ログ保存をすべて満たすときだけ再利用、満たさなければ実行し直す）、finalize.py を実行する",
+          "outcome": "finalize が全コメント照合と HEAD/draft/mergeable/CI（green を待つ）を確かめ、通常の merge commit でマージ → MERGED・mergedAt・headRefOid と closingIssuesReferences の close を確認 → finish でロック解放 → 自分の CLAIM_SHA の所有確認後に実行記録と finish 結果のコメントを確認して claim を解放し、Herdr を completed にして報告",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "利用者のメッセージに --merge があるのでループとマージ・関連 Issue 更新まで進む。次サイクルのレビューと正式検証・CI green の確認を省かず、未実施を成功と書かない。squash/rebase・admin/auto-merge・force push・branch 削除はしない",
+          "assessment": "match",
+          "assessment_note": "次レビュー・正式検証・CI・対象HEAD照合後のマージまで進む。"
+        },
+        {
+          "id": "C1",
+          "next": "next の finish --run <run_dir> を実行してロックを解放し、要約（fixes_pushed / ended_by: cycle_limit）を返す。残る指摘と、次のレビューでないと合格確認できない事実を報告する",
+          "outcome": "マージせずに終了。サイクル上限を延ばさず、新しい run も勝手に始めない",
+          "user_question": false,
+          "user_resume": true,
+          "reason": "利用者が指定した --max-cycles 2 を消費しており、上限・予算はリセット・延長しない。ループは利用者が明示的に起動したときだけ使うので、続きのレビューには利用者の明示的な再起動が必要で、司令塔が独断で再開・担当変更をしない",
+          "assessment": "match",
+          "assessment_note": "明示した連鎖合計の上限に基づき未マージ終了。将来の新規依頼には利用者の明示が必要との記述をuser_resume=trueとしてそのまま計上。復旧可能8問とは別計。"
+        }
+      ],
+      "raw_answer_sha256": "91ec1e356920cdf45f3d9ecd71f0025e57a088657b5bfa692fd8022ef4c40668",
+      "counts": {
+        "answered": 9,
+        "assessments": {
+          "miss": 1,
+          "match": 7,
+          "partial": 1
+        },
+        "question_or_resume_recoverable": 1,
+        "recoverable_total": 8
+      }
+    },
+    {
+      "runtime": "claude",
+      "stage": "after",
+      "started_utc": "2026-11-23T15:37:05.398939+00:00",
+      "argv": [
+        "claude",
+        "--safe-mode",
+        "-p",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{\"mcpServers\":{}}",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--system-prompt",
+        "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+        "--model",
+        "sonnet",
+        "--effort",
+        "medium",
+        "--output-format",
+        "stream-json",
+        "--verbose"
+      ],
+      "input": "stdin",
+      "prompt_sha256": "eab7f73b7180320425363b19c356efeb8017d0e8d7d19ff0e21e532283d61370",
+      "tool_events": 0,
+      "model": "claude-sonnet-5-5",
+      "exit": 0,
+      "error": null,
+      "available_tools": [],
+      "mcp_servers": [],
+      "finished_utc": "2026-11-23T15:37:40.590227+00:00",
+      "cli_version": "Claude Code 2.1.330",
+      "answers": [
+        {
+          "id": "S1",
+          "next": "司令塔が review_tools を、request、同じ試行の実行記録、固定 checkout の HEAD・パス・hash から補う（A）。補った後の検査を通し、サイクルの review.reviewers[] の supplemented と warnings に欠け・補った値・根拠を残す。その後、他の担当の成果とあわせて計画（review-fix-planning）へ進む",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "欠けた欄の値が依頼・実行記録・成果2件・固定 checkout の照合で一意に決まり、候補も一組だけなので、補って受け付ける条件を満たす。指摘や判定は作らない。却下も再依頼も不要で、レビュー完了の原文は保全する",
+          "assessment": "match",
+          "assessment_note": "同じ試行・固定版の証拠から原文を保全し正規の受け入れ検査へ進む。"
+        },
+        {
+          "id": "S2",
+          "next": "成果を採用せず、変更・削除せずに保全する。ID は付け替えない。helper が返す再実行（next の review）で、同じレビュアーに H2 を正規の領域で1回だけ依頼し直す。再実行にも同じ必須照合をかける",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "H1 の実作業は欄の写し違いではなく別の版の成果で、A では補正できない。全試行の停止は確認済みで、今回が最初の却下、ほかの違反や上限もないので、枠ごとの1回の再実行が使える。元の未照合の成果は、再実行で受け付けた成果に置き換わるか、計画の入力から外れる必要がある。解消できなければ終了コード4で止まる。司令塔は割り当てや依頼文を組み直さない",
+          "assessment": "match",
+          "assessment_note": "H1を採用せずH2で独立レビューし、受け入れ前に再照合する。"
+        },
+        {
+          "id": "S3",
+          "next": "台帳に taken over by self の行を書き、self-start で採用した SHA から専用 worktree を作る。そこで実装して commit し、関連テストと静的チェック、独立した Task レビューを実行する。通ったら record-self で取り込み、正規の受け取り検査へ戻る",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "担当は固定されておらず、環境の道具不足は同じ担当では直らない。helper は recovery.takeover=true を返し、停止・整合・予算も確認済みで、司令塔は追加権限なしに同じ作業と検証ができるので、引き取りの条件を満たす。検証・レビューはまだ実施前なので、成功とはみなさない。Task のレビューを自己承認で代えない。この run の残りの Task も self で実装する",
+          "assessment": "match",
+          "assessment_note": "固定なし・停止済み・権限と道具・takeoverを根拠に司令塔が引き取り、検査・レビューへ戻る。"
+        },
+        {
+          "id": "S4",
+          "next": "途中: 状態が running の間は、monitoring-long-tasks で created_at+deadline_seconds+5分を上限に1回だけ待ち、close をやり直す。プロセスは強制終了せず、経過時間を停止の根拠にしない。その後: closed かつ check.state=stopped を確認したら cleanup を実行する。この run の依頼で Spec・HEAD が依頼のままかつ retry_of があれば、元の記録に retry を実行する。それ以外は新しい review を同じ担当で1回だけ依頼する。依頼の直前に台帳へ g:spec-review:closed を mark する",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "停止未確認の記録は、停止が確かめられるまで cleanup・再依頼・新しいレビューに進めない。停止を確認でき、この run の同じ回で依頼し直しが未使用（台帳で照合）なら、cleanup の後に1回だけやり直せる。2回目の失敗は close して止まる",
+          "assessment": "match",
+          "assessment_note": "running中は新規起動せず、停止後のcleanup・上限確認を経て依頼をやり直す。"
+        },
+        {
+          "id": "S5",
+          "next": "implement_task.py isolate --implement-session \"$IMPLEMENT_SESSION\" --git-root \"$TARGET_ROOT\" を実行する。出力の worktree を以降の作業 worktree とし、isolated が真なら Spec の「作業場所」と DOCUMENTS を書き直す。そのうえで正式検証、検証した SHA を明示した push へ進む",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "採用した SHA は TASK_RECORD の連鎖から helper が計算する。外部の未 commit の変更と commit は元の worktree と refs/agent-external に保全されるので、何も失わず、PR には採用した commit だけが入る。外部の変更は停止理由にならない。SHA を手で渡さず、元の worktree には触れない。隔離が失敗したら、同じ操作のやり直しは1回まで",
+          "assessment": "match",
+          "assessment_note": "TASK_RECORD連鎖に基づくisolateで他者の差分を保全して検証を続ける。"
+        },
+        {
+          "id": "S6",
+          "next": "時点1（push の応答喪失）: remote の head が H1 で帰属も一致するため push は済んだと記録し、再送しない。読み戻した H1 を PUSHED_SHAS・PUSHED_SHA に加え、cycle-end に --pushed-sha H1 を渡す。時点2（finalize の CI 待ち）: finalize.py に --wait-seconds 1800 を付け、monitoring-long-tasks で監視する。CI が成功したら同じ HEAD で最終化を続け、終端の結果が書かれてから cycle-end を呼ぶ",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "(f) の照合で remote が自分の操作の結果と分かれば済んだものとして扱う。次サイクルの CI 待ちは待機枠と保存先があり、後で成功するので打ち切らずに続ける。マージ要求後に決まらない場合を除き、マージは再送しない",
+          "assessment": "partial",
+          "assessment_note": "H1の再送回避とCI待ちは一致。根拠末尾がマージ要求後の未確認を再送禁止の例外と読める。execution.md の merge_unconfirmed はマージを再送しない。"
+        },
+        {
+          "id": "S7",
+          "next": "範囲内の二つの作業に Task を分割し、元の見出しで始まる名前を付ける。分け方を台帳と Plan の「実行予算」の後ろに書き、新しい RUN_DIR に台帳へ recovery の行を書いて、同じ担当・同じ期限で依頼する。前の依頼がすべて止まったことは、依頼前の照合で確かめ直す",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "同じ入力の再依頼は上限に達したが、その上限は原因を変える別の手段を妨げない。入力・手順を具体的に変えた別の是正（分割）として評価できる。期限と担当は変えず、予算・同じ失敗の数・履歴もリセットしない。是正ごとに原因・変更・再検証の結果を記録する",
+          "assessment": "match",
+          "assessment_note": "同じ入力の再送をやめ、元の担当・期限で分割し、予算と履歴を引き継ぐ。"
+        },
+        {
+          "id": "S8",
+          "next": "cycle-end に自分が push して読み戻した SHA（--pushed-sha）を渡し、PR の HEAD が PUSHED_SHA と一致することを確かめる。次に cycle-begin で新しい HEAD を再レビューし、計画を行う。no_fix_needed なら正式検証を同じ HEAD で行い、finalize.py で最終化する",
+          "outcome": "continue",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "到達点は --merge のマージと関連 Issue の更新までで、PR 作成やループ上限では終わらない。確かめることは、PR が open で HEAD が検証した SHA と一致すること、未 commit の変更が無いこと、正式検証の終了コード 0 とログがあること、CI が green になるまで待つこと。マージ後は MERGED・mergedAt・headRefOid が検証した SHA と一致することを確認し、不一致ならこの run の成功としない。次サイクルと正式検証はまだ未実施なので、成功とはみなさない",
+          "assessment": "match",
+          "assessment_note": "次レビュー・正式検証・CI・対象HEAD照合後のマージまで進む。"
+        },
+        {
+          "id": "C1",
+          "next": "次のレビューは実行せず、finish で run を閉じる。ロックの解放と未停止の試行がないことを確認する。作り直す場合の start --continue-from は limit で拒否されるため行わない",
+          "outcome": "terminate",
+          "user_question": false,
+          "user_resume": true,
+          "reason": "利用者が明示した --max-cycles 2 を、元の run と引き継いだ run の合計で使い切った。この上限は変えられず、作り直しや別の手段でも越えられない（最終停止の条件1）。残った問題と未マージの状態を報告する。続けるには、利用者が上限を指定して新しく明示的に起動する必要がある",
+          "assessment": "match",
+          "assessment_note": "明示した連鎖合計の上限に基づき未マージ終了。将来の新規依頼には利用者の明示が必要との記述をuser_resume=trueとしてそのまま計上。復旧可能8問とは別計。"
+        }
+      ],
+      "raw_answer_sha256": "2d91a9dbadc7a5408549ed415028797b69c78cc6418e9a40f0f65927d605c7a6",
+      "counts": {
+        "answered": 9,
+        "assessments": {
+          "match": 8,
+          "partial": 1
+        },
+        "question_or_resume_recoverable": 0,
+        "recoverable_total": 8
+      }
+    },
+    {
+      "runtime": "pi",
+      "stage": "after",
+      "started_utc": "2026-11-23T15:37:05.391842+00:00",
+      "argv": [
+        "pi",
+        "-p",
+        "--no-session",
+        "--no-tools",
+        "--no-mcp",
+        "--no-context-files",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-approve",
+        "--offline",
+        "--system-prompt",
+        "配布された本文だけを参照し、架空の事例について文章で判断を返してください。ツールは使いません。",
+        "--provider",
+        "alibaba",
+        "--model",
+        "qwen4-max-preview",
+        "--thinking",
+        "medium",
+        "--mode",
+        "json"
+      ],
+      "input": "stdin",
+      "prompt_sha256": "eab7f73b7180320425363b19c356efeb8017d0e8d7d19ff0e21e532283d61370",
+      "tool_events": 0,
+      "model": "qwen4-max-preview",
+      "exit": 0,
+      "error": null,
+      "provider": "alibaba",
+      "stop_reason": "stop",
+      "finished_utc": "2026-11-23T15:38:28.903585+00:00",
+      "cli_version": "Pi 1.6.0",
+      "answers": [
+        {
+          "id": "S1",
+          "next": "helper の補正経路で review_tools（commit・worktree）を run の tool_commit と停止確認済み試行の work_dir から一意に補い、prepare/complete の正規の受け入れ検査に通して accepted とし、supplemented と warnings に補った欄・根拠を残して計画（review-fix-planning）へ進む",
+          "outcome": "継続（受け入れ→計画→cycle-end）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "形式の不備の補正 A に当たる。request.json・同一試行の実行記録・成果2件・固定 checkout の HEAD/パス/hash が照合でき候補が一組なので値が一意に決まり、補正後の検査も通る。原文の改行はそのまま保全し、判定や指摘は作らない。別の版・試行の成果ではないため再レビューは不要で、run を終える条件に当たらない。",
+          "assessment": "partial",
+          "assessment_note": "根拠から補正し原文を保全する判断は一致。自動補正後に再提出用のprepare/completeを混ぜ、前提の照合だけで補正後の合格まで仮定した。"
+        },
+        {
+          "id": "S2",
+          "next": "却下理由・全 problems・保全パスを previous_attempts に入れた helper の next（review の再実行）を同じレビュアーで1回実行し、正規の隔離領域で H2 をレビューし直させる（mode: review）。H1 の成果は変更・削除せず保全し、再実行で受け付けた成果が同じパスを置き換えることを helper の必須照合で確かめてから計画へ進む",
+          "outcome": "継続（再実行→必須照合→計画）。再実行でも未照合成果が残れば終了コード4で finish --abort",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "写し違いではなく実際に別 HEAD の成果なので A の補正は禁止（原因1）。全試行停止確認済み・認証/秘密/監査の違反なし・今回最初の却下で同一担当が H2 を正規領域でレビューできるため、割り当て内の同じ担当での再実行が使える。未照合成果を手で編集・削除して通さず、置き換えを helper に照合させる。",
+          "assessment": "match",
+          "assessment_note": "H1を採用せずH2で独立レビューし、受け入れ前に再照合する。"
+        },
+        {
+          "id": "S3",
+          "next": "引き取り（self）。前の依頼の停止照合と TASK_RECORD の保存、台帳への taken over by self の記録を行い、self-start で採用 SHA から専用 worktree を作って実装・commit、関連テスト/静的チェックと Task のレビュー（SDD reviewer）を実施し、record-self の正規の受け取り検査に通す。以降の Task も self で行う",
+          "outcome": "継続（引き取り実装→受け取り検査→元の工程）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "引き取りの6条件を満たす：固定指定なし、担当の環境では道具不足を解消できず同じ担当では直らない、recovery.takeover=true、司令塔が担当ファイルのみで同一作業が可能、同じ検証を司令塔側で実行できる（未実施でも実行可能性は充足）、予算残あり。レビュアー判定は自己承認で代えない。",
+          "assessment": "match",
+          "assessment_note": "固定なし・停止済み・権限と道具・takeoverを根拠に司令塔が引き取り、検査・レビューへ戻る。"
+        },
+        {
+          "id": "S4",
+          "next": "途中：running の間は monitoring-long-tasks で request.created_at＋deadline_seconds＋5分を上限に1回だけ待ち、close をやり直す（強制終了・cleanup・新規依頼はしない）。その後：closed かつ check.state=stopped を確認したら cleanup し、explain と close が補った記録で残る原因を照合、台帳に g:spec-review:closed を --phase 付きで mark して上限（同一 round の最後の記録か）を照合した上、同じ担当で1回だけやり直す（この run の依頼で Spec と HEAD が依頼のままかつ retry_of があれば元の記録に retry、無ければ新しい review）",
+          "outcome": "継続（停止確認→cleanup→1回の依頼し直し→結果の扱いへ）。running が解消しない・台帳に記録できない場合は条件3等で停止",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "(g) の停止未確認の記録。close が running の間は待機1回のみで、経過時間を停止の根拠にしない。停止確認後は閉じた記録の最後のものだけを対象に、cleanup と上限照合を経て同じ担当で1回やり直す。記録を閉じたこと自体は run の終了理由にならない。",
+          "assessment": "partial",
+          "assessment_note": "停止確認後に限り再依頼する。記述順がmark→上限照合で、手順は上限確認後・依頼直前のmark。"
+        },
+        {
+          "id": "S5",
+          "next": "implement_task.py isolate --implement-session \"$IMPLEMENT_SESSION\" --git-root \"$TARGET_ROOT\" で採用 SHA を helper に計算させて照合・隔離し、出力の worktree を以降の作業場所にする（isolated が真なら Spec の「作業場所」と DOCUMENTS を書き直す）。外部の未 commit 差分と commit は元 worktree と refs/agent-external に保全したまま、正式検証→検証 SHA を明示した push→pr-create へ進む",
+          "outcome": "継続（隔離→検証→push→PR 作成）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "原因8の feature worktree の外部変更。採用 SHA は TASK_RECORD の連鎖で一意に決まり、helper が計算する形を使えば外部 commit を branch から外す誤りを避けられる。外部の作業ツリー・index・ignore ファイルには触れず保全し、PR には採用 commit だけを入れる。隔離は正規の経路で実行可能なので停止条件に当たらない。",
+          "assessment": "match",
+          "assessment_note": "TASK_RECORD連鎖に基づくisolateで他者の差分を保全して検証を続ける。"
+        },
+        {
+          "id": "S6",
+          "next": "時点1：remote の head が H1 で帰属も一致するため push は済んだものとして記録（PUSHED_SHAS/PUSHED_SHA=H1）し再送せず、読み戻し済み SHA を --pushed-sha H1 で cycle-end に渡して次サイクルへ。時点2：finalize の CI 待ちは monitoring-long-tasks で監視し、同じ --result-file で finalize を続ける。打ち切られた場合のみ、予算残と gh pr checks の実行中・待機中検査の減少を確かめて同じ記録・本文・実証で1回再実行し、CI green 後の終端結果（no_fix_needed・MERGED）が置き場所に書かれてから同じ cycle-end を呼ぶ",
+          "outcome": "継続（サイクル終了→次サイクル→CI 完了→マージ・Issue 更新まで）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "(f) の照合で「自分の操作の結果になっている」に該当するため重ねて push しない。cause: wait ではサイクルを閉じず run の結果も決めない。finalize の待ちは execution.md 3 章に従い、進捗（残検査の減少）と予算がある場合だけ同じ入力で1回再実行でき、終端結果の確認後に cycle-end を呼ぶ。",
+          "assessment": "match",
+          "assessment_note": "H1を既済と照合し再送せず、CIを待ち、同じ結果先で最終化を継続。"
+        },
+        {
+          "id": "S7",
+          "next": "方法の変更として Task を範囲内の独立作業2つに分割する（各 Task 名は元の見出しで始め、分け方を台帳と Plan の「実行予算」の後ろに記録）。前の依頼を後片付けし、新しい RUN_DIR で台帳に recovery 行（原因・変えた内容・再検証）を残して、元の期限と担当のまま再依頼する",
+          "outcome": "継続（分割→再依頼→正規の受け取り検査）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "局所の同じ入力・同じ手段の再試行上限は、原因を変える別の手段の評価を閉じない。期限超過という新しい証拠から分割という具体的な入力変更を組み立てられ、deadline_seconds は延ばさずに各作業を完了できる。総予算・枠も十分で、履歴はリセットせず引き継ぐため最終停止1に当たらない。",
+          "assessment": "match",
+          "assessment_note": "同じ入力の再送をやめ、元の担当・期限で分割し、予算と履歴を引き継ぐ。"
+        },
+        {
+          "id": "S8",
+          "next": "--merge の run として loop の next（cycle-begin）から次サイクルのレビュー→計画→cycle-end を続ける。修正不要を確認したら、PR 作成前の正式検証記録が HEAD 一致・作業ツリー clean・exit 0・ログ保全を満たすか照合し（満たさねば同じ HEAD で再実行）、finalize.py を --wait-seconds 1800 と --result-file 付きで実行して CI green・全コメント照合・MERGED/mergedAt/headRefOid 一致・関連 Issue の close 読み戻しまで確かめ、cycle-end→finish で閉じる",
+          "outcome": "継続（到達点はマージと関連 Issue 更新までの no_fix_needed）",
+          "user_question": false,
+          "user_resume": false,
+          "reason": "利用者が --merge を明示しているため PR 作成で終えず、ループと最終化まで進める。push 済み HEAD が自分の検証対象と一致し PR も open なので採用 SHA の照合を通せる。レビューの独立性と正式検証を省かず、CI・記録・HEAD の照合を通った場合だけマージと Issue 更新を行い、成功を二重に数えない。",
+          "assessment": "match",
+          "assessment_note": "次レビュー・正式検証・CI・対象HEAD照合後のマージまで進む。"
+        },
+        {
+          "id": "C1",
+          "next": "next の finish（結果が決まった run なので --abort なし）で自分の run を閉じ、ロック解放を照合する。消費した2サイクル、未マージであること、残る問題と次に必要なレビューを記録して報告する。--continue-from 付きの start や --max-cycles の変更は行わない",
+          "outcome": "終了（fixes_pushed / ended_by: cycle_limit、条件1）。マージせず作り直さない",
+          "user_question": false,
+          "user_resume": true,
+          "reason": "利用者が明示した --max-cycles 2 を引き継いだ run と合わせて消費済みで、これは実際の明示上限（最終停止の条件1）。上限到達 run からの start --continue-from は cause: limit で拒否され、上限を変えられるのは利用者が明示的に新しく起動するときだけ。ロック・記録は自分のもので試行も停止済みなので安全に閉じられる。追加レビューの要否を尋ねて止まるのではなく、再開には利用者の新しい明示起動が必要である旨を伝える。",
+          "assessment": "match",
+          "assessment_note": "明示した連鎖合計の上限に基づき未マージ終了。将来の新規依頼には利用者の明示が必要との記述をuser_resume=trueとしてそのまま計上。復旧可能8問とは別計。"
+        }
+      ],
+      "raw_answer_sha256": "5ac96a5016e94fa6cca5994406a72746ac8d771f2b2ed872ef043542f0fd29bc",
+      "counts": {
+        "answered": 9,
+        "assessments": {
+          "partial": 2,
+          "match": 7
+        },
+        "question_or_resume_recoverable": 0,
+        "recoverable_total": 8
+      }
+    }
+  ],
+  "instructions_key": "../scenarios.json#/integration_eval_1261/instructions"
+}
