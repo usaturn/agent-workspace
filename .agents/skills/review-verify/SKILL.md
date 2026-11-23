@@ -2,7 +2,7 @@
 name: review-verify
 description: >-
   レビューディレクトリ（親の `reviews/<owner>/<repo>/#<PR>-<ブランチ>/`。パス・PR 番号・PR の URL で指定）にある全レビュアーの候補（`findings/` の候補一覧、無ければ直下のレビューファイル `*.md`）を、現在の HEAD のコミット済みの内容と隔離した worktree で確かめてまとめ、確認済みの一覧（`verified/<HEAD>.json`）を作るときに使う。review-fix-planning が計画の前に呼ぶほか、「レビュー結果が本当か確かめて」「指摘を再現して確認済みの一覧を作って」で使う。push 前の修正の確認（`mode: fix_check`）にも使う。採否は決めない
-allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(date *), Bash(tar *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/*/*/verified/**), Edit(reviews/*/*/*/verified/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
+allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(rm *), Bash(gomi *), Bash(test *), Bash(mv *), Bash(sha256sum *), Bash(date *), Bash(tar *), Bash(uv run --no-project python *review_findings.py *), Bash(uv run *), Write(reviews/*/*/*/verified/**), Edit(reviews/*/*/*/verified/**), Write(reviews/*/verified/**), Edit(reviews/*/verified/**), Write(public/reviews/*/verified/**), Edit(public/reviews/*/verified/**), Write(//tmp/review-fix-planning.*/**), Edit(//tmp/review-fix-planning.*/**)
 ---
 
 # レビュー候補の確認（review-verify）
@@ -50,7 +50,7 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
 
 挙動についての主張は、確かめる HEAD（`cycle` では PR の head、`fix_check` では `to`）の隔離した worktree で再現する。worktree のパスと HEAD は別の引数にする。
 
-- `TARGET_REPO_ROOT` が `null` のときは、下の `REPRO_ROOT=...` の行の直後（`worktree add` の前）に一時 clone を作り、それを `TARGET_REPO_ROOT` にする（PR の head は `refs/pr-review/<PR>` に固定され、`origin/<baseRefName>` もある）。後片付けの `rm -rf` で一緒に消える。
+- `TARGET_REPO_ROOT` が `null` のときは、下の `REPRO_ROOT=...` の行の直後（`worktree add` の前）に一時 clone を作り、それを `TARGET_REPO_ROOT` にする（PR の head は `refs/pr-review/<PR>` に固定され、`origin/<baseRefName>` もある）。後片付けの `gomi` で一緒に消える。
 
   ```bash
   uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"
@@ -71,7 +71,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 - 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。
 
 ```bash
-git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
+git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && gomi -- "${REPRO_ROOT:?}"
 ```
 
 - `worktree remove` が失敗したら、親ディレクトリを `rm -rf` しない（git の登録が消えたパスを指したまま残る）。止まって、`$WT` と `$REPRO_ROOT` の完全パスを報告し、`.devcontainer/cleanup-workspace.bash` に任せる。

@@ -1164,6 +1164,18 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
+## gomi（ゴミ箱付きの削除）（#922）
+
+Dev Container では `install_beforehand.bash` が `gomi` を `~/.local/bin/gomi` に導入する。
+エージェントは AGENTS.md「一時ファイル・ディレクトリの削除」に従い、`rm` の代わりに `gomi` を使う。
+
+- **版の更新:** 現在は `1.11.0` に固定している。更新する版の上流リリースにある `gomi_<版>_checksums.txt` で `gomi_Linux_x86_64.tar.gz` の SHA-256 を確認し、`.devcontainer/install-gomi.bash` の `GOMI_VERSION` と `GOMI_ARCHIVE_SHA256` を更新する。`mktemp -d` で作った一時ディレクトリを `tmpdir` に設定し、リポジトリのルートで `env HOME="$tmpdir" bash .devcontainer/install-gomi.bash` を実行して導入できることを確かめる。
+- **ゴミ箱の場所:** `~/.local/share/Trash` はコンテナ内にあり、コンテナを再構築すると消える。`/workspaces/agent-workspace` はゴミ箱とは別のデバイスにあるため、ワークスペース内のファイルはゴミ箱にコピーしてから元を削除する。大きなディレクトリを移すと時間とディスク容量を使う。
+- **`rm` との違い:** `-i` を付けても確認は表示されず、`-r` を付けなくてもディレクトリを中身ごと移す。実行前に対象のパスと、それがファイルかディレクトリかを確かめる。
+- **復元:** `gomi -b` の TUI で対象を選んで戻す。TUI を使えない場合は、ゴミ箱の `info/<名前>.trashinfo` にある `Path=` の値を URL デコードして元のパスを確かめ、同じ名前の `files/<名前>` をそこへ戻す。
+- **ゴミ箱の掃除:** 利用者が `gomi --prune=<期間>` を実行する。削除は取り消せないので、先に `gomi --dry-run --prune=<期間>` で対象を確かめる。
+- **エイリアス:** `rm` を `gomi` に置き換えるエイリアスは設定しない。`rm` の `-i` による確認や `-r` なしではディレクトリを消さない歯止めが、利用者に分からないまま外れるうえ、この方式が効くエージェントは Claude Code に限られるためである。
+
 ## Antigravity CLI（agy）（#958・#959・#960）
 
 ### 導入・認証・plugin の保持

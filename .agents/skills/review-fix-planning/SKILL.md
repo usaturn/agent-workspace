@@ -79,7 +79,7 @@ SHA不一致を証拠に使わない。検証ログ/中間ファイルは全部 
 全必要確認が終わったら、Spec待ちにせず登録解除→親ディレクトリ削除の順で片付ける。後で再確認するなら新しいmktempを使う。
 
 ```bash
-git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
+git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && gomi -- "${REPRO_ROOT:?}"
 ```
 
 worktree remove失敗時は親を消さない。登録だけが残る削除に切り替えず、WT/REPRO_ROOTの完全パスを報告して残す。第三者のworktree/ログは消さない。残す証拠はSpecや親main rootのagent scratchへ移す。
