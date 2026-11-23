@@ -2613,6 +2613,7 @@ def _cycle_end_preserved(
     record_file: Path | None = None,
     comment_id: int | None = None,
     finalize_result: Path | None = None,
+    finalize_file: Path | None = None,
     round_dir: Path | None = None,
     commit: str | None = None,
     pushed_sha: str | None = None,
@@ -2626,6 +2627,8 @@ def _cycle_end_preserved(
         )
         if path is not None
     ]
+    if finalize_file is not None and finalize_file != finalize_result and finalize_file.is_file(follow_symlinks=False):
+        preserved.append({"kind": "finalize_result", "path": str(finalize_file)})
     if comment_id is not None:
         preserved.append({"kind": "pr_comment", "ref": f"{run.pr.url}#issuecomment-{comment_id}", "id": comment_id})
     preserved.extend(
@@ -2776,6 +2779,7 @@ def _read_cycle_finalize(
         record_file=record_file,
         comment_id=comment_id,
         finalize_result=requested_path or path,
+        finalize_file=path,
         round_dir=round_dir,
     )
     operations = [_finalize_input_operation(path)]
@@ -2846,8 +2850,8 @@ def _read_cycle_finalize(
                 "actual": finalize_comment_id,
             }
         )
-    kind = None if mismatches else _finalize_pending_kind(result)
-    if mismatches or kind is not None:
+    kind = _finalize_pending_kind(result)
+    if kind is not None or (result["outcome"] == "stopped" and "target" in _finalize_section(result, "rejection")):
         mismatches.extend(_finalize_target_errors(run, cycle, path, result))
     if mismatches:
         raise invalid_input("finalize の結果がこのサイクルと一致しない", mismatches)
@@ -3009,6 +3013,7 @@ def _cycle_end_record(
     record_file: Path | None,
     *,
     finalize_result: Path | None,
+    finalize_file: Path,
     round_dir: Path | None,
 ) -> tuple[dict[str, Any], int | None, Literal["fixes_pushed", "no_fix_needed", "stopped"]]:
     pr_key = run.pr.key()
@@ -3019,7 +3024,11 @@ def _cycle_end_record(
         if error.stage == "record_inconsistent":
             error.target = cycle_target
             error.preserved = _cycle_end_preserved(
-                run, record_file=record_file, finalize_result=finalize_result, round_dir=round_dir
+                run,
+                record_file=record_file,
+                finalize_result=finalize_result,
+                finalize_file=finalize_file,
+                round_dir=round_dir,
             )
         raise
     # このサイクルの記録は、cycle-begin の後に投稿された（round が増えた）ものだけ。
@@ -3033,7 +3042,9 @@ def _cycle_end_record(
     comment_id = cast(int, latest["comment_id"]) if latest is not None else None
     if comment_id is None and record_file is None:
         errors = [{"check": "record", "location": run.pr.url, "message": "このサイクルの判断の記録が無い"}]
-        preserved = _cycle_end_preserved(run, finalize_result=finalize_result, round_dir=round_dir)
+        preserved = _cycle_end_preserved(
+            run, finalize_result=finalize_result, finalize_file=finalize_file, round_dir=round_dir
+        )
         raise LoopError(
             4,
             "record_missing",
@@ -3105,6 +3116,7 @@ def _cycle_end_record(
                 record_file=record_file,
                 comment_id=comment_id,
                 finalize_result=finalize_result,
+                finalize_file=finalize_file,
                 round_dir=round_dir,
             ),
             operations=[
@@ -3357,11 +3369,19 @@ def cycle_end(
         raise error
     cycle = existing[-1]
     github = github or GitHub()
-    # このサイクルで採用した判断の記録が no_fix_needed の場合だけ finalize の結果を読む。
+    finalize_path = _cycle_finalize_path(run_dir, cycle.cycle)
     record, comment_id, outcome = _cycle_end_record(
-        github, run_dir, run, cycle, record_file, finalize_result=finalize_result, round_dir=round_dir
+        github,
+        run_dir,
+        run,
+        cycle,
+        record_file,
+        finalize_result=finalize_result,
+        finalize_file=finalize_path,
+        round_dir=round_dir,
     )
-    finalize_file = _cycle_finalize_path(run_dir, cycle.cycle) if outcome == "no_fix_needed" else None
+    # このサイクルで採用した判断の記録が no_fix_needed の場合だけ finalize の結果を読む。
+    finalize_file = finalize_path if outcome == "no_fix_needed" else None
     result = (
         _read_cycle_finalize(
             run_dir,
@@ -3396,13 +3416,24 @@ def cycle_end(
             pushed_sha=pushed_sha,
             comment_id=comment_id,
             preserved=_cycle_end_preserved(
-                run, record_file=record_file, comment_id=comment_id, commit=commit, pushed_sha=pushed_sha
+                run,
+                record_file=record_file,
+                comment_id=comment_id,
+                finalize_result=finalize_result,
+                finalize_file=finalize_path,
+                commit=commit,
+                pushed_sha=pushed_sha,
             ),
         )
     elif outcome == "no_fix_needed":
         assert finalize_file is not None and result is not None
         preserved = _cycle_end_preserved(
-            run, record_file=record_file, comment_id=comment_id, finalize_result=finalize_file, round_dir=round_dir
+            run,
+            record_file=record_file,
+            comment_id=comment_id,
+            finalize_result=finalize_result,
+            finalize_file=finalize_file,
+            round_dir=round_dir,
         )
         _check_cycle_merge(
             run_dir, run, cycle, result=result, finalize_result=finalize_file, pull=pull, preserved=preserved

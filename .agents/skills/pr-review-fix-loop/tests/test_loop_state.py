@@ -350,6 +350,38 @@ def test_finalize_from_an_earlier_run_does_not_end_a_cycle_with_an_unposted_reco
     assert json.loads((second / "run.json").read_text(encoding="utf-8"))["result"] is None
 
 
+def test_terminal_finalize_for_another_head_does_not_end_the_cycle(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    old_head = env.gh.head()
+    head = env.push("サイクルの対象となる commit")
+    run_dir = Path(env.start()["run_dir"])
+    begun = reuse_or_run(loop, env)
+    record_file = tmp_path / "record.json"
+    record_file.write_text(json.dumps(kit.round_record(1, head, "no_fix_needed", [])), encoding="utf-8")
+    result = Path(begun["finalize_result_file"])
+    result.write_text(
+        json.dumps(
+            {
+                "outcome": "stopped",
+                "merged": False,
+                "issues": [],
+                "blocked_by": "base_conflict",
+                "stop_reason": "external: PR の base が一致しない",
+                "rejection": {"target": {"repository": kit.repository, "number": kit.number, "revision": old_head}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(run_dir, github=env.github, record_file=record_file)
+
+    assert (error.value.code, error.value.stage) == (2, "arguments")
+    assert json.loads((run_dir / "cycle-1.json").read_text(encoding="utf-8"))["state"] == "planning"
+    assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["result"] is None
+
+
 def test_finalize_stopped_ends_the_run_as_stopped_and_not_merged(loop: Any, env: Any, kit: Any) -> None:
     env.start()
     head = env.gh.head()

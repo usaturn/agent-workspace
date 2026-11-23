@@ -315,7 +315,7 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | コード | `stage` | `rejection.cause` | 条件 |
 | --- | --- | --- | --- |
 | 3 | `state` | `order` / `ended` | 計画中のサイクルが無い、または run が終了済み |
-| 2 | `arguments` | `input` | `no_fix_needed` の結果ファイルが置き場所に無い・読めない・形式が違う、`--finalize-result` に置き場所と違うパスを渡した、採用した PR コメントと結果の `comment.comment_id` が一致しない、待ち・確認待ちの結果に `rejection.target` が無いか PR や HEAD が一致しない、`fixes_pushed` の `--pushed-sha` が無い、など。`errors` には置き場所（`check: finalize_result_file`）、コメント ID（`check: comment_id`）、`rejection.target` の照合で見つかった問題ごとに期待値・実値を返す |
+| 2 | `arguments` | `input` | `no_fix_needed` の結果ファイルが置き場所に無い・読めない・形式が違う、`--finalize-result` に置き場所と違うパスを渡した、採用した PR コメントと結果の `comment.comment_id` が一致しない、待ち・確認待ちの結果に `rejection.target` が無い、または `stopped` の結果の `rejection.target` が示す PR や HEAD が一致しない、`fixes_pushed` の `--pushed-sha` が無い、など。`errors` には置き場所（`check: finalize_result_file`）、コメント ID（`check: comment_id`）、`rejection.target` の照合で見つかった問題ごとに期待値・実値を返す |
 | 4 | `record_missing` | `record` | このサイクルの記録が PR に無く、`--record-file` も無い。finalize の結果は読まず、渡されたパスだけを `preserved` に残す。待ち・確認待ちは [execution.md](../../review-fix-planning/references/execution.md) 3 章に従う。結果に `comment` があれば新しく投稿せず、`no_fix_needed` の投稿は finalize.py に任せる。`fixes_pushed`・`stopped` は計画を完了して投稿する。投稿 helper の失敗を確認したら `--record-file` を渡す。続けられなければ `finish --abort` |
 | 4 | `record_inconsistent` | `record` | `--record-file` の記録が壊れているか PR・HEAD・`round` が違う、`check_input_basis`・`check_against` の失敗、受け付けない `outcome` など。未投稿の記録の整合検査では両方の検査の問題を `errors` にまとめる |
 | 4 | `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない |
