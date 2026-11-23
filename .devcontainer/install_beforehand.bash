@@ -7,7 +7,7 @@ set -u
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup、ResoLoop の開発ツールの導入）だけを明示的に続行させるため、
 # スクリプト全体には set -e を付けない。ResoLoop の導入に失敗した場合は最後に ERROR で終える。
-readonly STEP_TOTAL=32
+readonly STEP_TOTAL=33
 STEP_NUMBER=0
 RESOLOOP_TOOLCHAIN_FAILED=0
 
@@ -894,6 +894,11 @@ fi
 step "Installing the pinned Gitleaks"
 if ! install_pinned_gitleaks; then
     fail "Gitleaks installation failed."
+fi
+
+step "Installing the pinned gomi"
+if ! bash "${WORKSPACE_ROOT}/.devcontainer/install-gomi.bash"; then
+    fail "gomi installation failed."
 fi
 
 step "Appending the shell setup to ~/.zshrc"
