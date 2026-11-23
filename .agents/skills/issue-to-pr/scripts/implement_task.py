@@ -66,12 +66,7 @@ from tools.agent_runner.workspace import (  # noqa: E402
     git_common_dir,
     require_auditable_checkouts,
 )
-from tools.agent_runner.worktree_git import (  # noqa: E402
-    WINDOW_SECONDS,
-    is_race_failure,
-    remove_guard,
-    retry_git,
-)
+from tools.agent_runner.worktree_git import remove_worktree  # noqa: E402
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -1961,22 +1956,8 @@ def _worktree_matches_repository(work: Path, common_dir: Path, *, allow_missing:
         return False
 
 
-def _remove_worktree(repository: Path, path: str) -> tuple[subprocess.CompletedProcess[bytes], bool]:
-    env = _git_env()
-    result = retry_git(
-        lambda _remaining: subprocess.run(
-            ["git", "-C", str(repository), "worktree", "remove", "--", path],
-            capture_output=True,
-            check=False,
-            timeout=60,
-            env=env,
-        ),
-        remove_guard(repository, Path(path), env=env),
-    )
-    race = result.returncode != 0 and is_race_failure(
-        result.stderr, repository, env=env, deadline=time.monotonic() + WINDOW_SECONDS
-    )
-    return result, race
+def _remove_worktree(repository: Path, worktree: Path) -> str | None:
+    return remove_worktree(repository, worktree, env=_git_env())
 
 
 @contextlib.contextmanager
@@ -2139,7 +2120,7 @@ def self_start(session: Path) -> dict[str, Any]:
         except OSError, subprocess.SubprocessError:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 if str(work) in _registered_heads(feature):
-                    _remove_worktree(feature, str(work))
+                    _remove_worktree(feature, work)
                 run_dir.rmdir()
             raise
     return {
@@ -2274,10 +2255,9 @@ def _self_cleanup(target: Path, work: Path) -> CleanupRecord:
     try:
         if path not in _registered_heads(target) and not work.exists(follow_symlinks=False):
             return CleanupRecord(removed_worktrees=[path], retained=[])
-        result, race = _remove_worktree(target, path)
-        if result.returncode == 0:
+        reason = _remove_worktree(target, work)
+        if reason is None:
             return CleanupRecord(removed_worktrees=[path], retained=[])
-        reason = "worktree removal raced with another git operation" if race else "git worktree remove failed"
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         reason = f"worktree removal failed: {type(error).__name__}"
     return CleanupRecord(removed_worktrees=[], retained=[{"path": path, "reason": reason}])
@@ -3223,23 +3203,11 @@ def remove_attempts(
                 continue
             if kept is not None:
                 preserved.append(kept)
-            remove_result, race_failure = _remove_worktree(repository, path)
-            if remove_result.returncode == 0:
+            reason = _remove_worktree(repository, work)
+            if reason is None:
                 removed.append(path)
-            elif race_failure:
-                retained.append(
-                    {
-                        "path": path,
-                        "reason": (
-                            "git worktree remove failed while another git was changing worktree registrations;"
-                            " check the worktree by hand"
-                        ),
-                    }
-                )
             else:
-                retained.append(
-                    {"path": path, "reason": "git worktree remove refused (uncommitted or untracked files)"}
-                )
+                retained.append({"path": path, "reason": reason})
     return CleanupRecord(removed_worktrees=removed, retained=retained, preserved_commits=preserved)
 
 
