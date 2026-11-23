@@ -19,10 +19,38 @@ from typing import Annotated, Literal, cast
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 _PYTEST_ENV_NAMES = frozenset(
-    {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ", "PYTHONPATH"}
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LANGUAGE",
+        "TERM",
+        "TMPDIR",
+        "TZ",
+        "PYTHONPATH",
+        "UV_CACHE_DIR",
+        "UV_PYTHON",
+        "UV_PYTHON_DOWNLOADS",
+        "UV_PYTHON_INSTALL_DIR",
+        "UV_PYTHON_PREFERENCE",
+        "UV_PYTHON_BIN_DIR",
+        "UV_TOOL_DIR",
+        "UV_LINK_MODE",
+        "UV_OFFLINE",
+        "UV_NO_CACHE",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    }
 )
-_PYTEST_ENV_PREFIXES = ("LC_", "UV_", "XDG_")
+_PYTEST_ENV_PREFIXES = ("LC_",)
 _SECRET_NAME = re.compile(r"SECRET|TOKEN|CREDENTIAL|PASSWORD|API_KEY", re.IGNORECASE)
+_URL_USERINFO = re.compile(r"://[^/\s]*@")
 
 
 class _Strict(BaseModel):
@@ -141,7 +169,9 @@ def _pytest_environment() -> dict[str, str]:
     return {
         key: value
         for key, value in os.environ.items()
-        if (key in _PYTEST_ENV_NAMES or key.startswith(_PYTEST_ENV_PREFIXES)) and not _SECRET_NAME.search(key)
+        if (key in _PYTEST_ENV_NAMES or key.startswith(_PYTEST_ENV_PREFIXES))
+        and not _SECRET_NAME.search(key)
+        and not _URL_USERINFO.search(value)
     }
 
 
@@ -170,7 +200,8 @@ def candidate_tree(work: Path, revision: str, commit: str | None) -> str:
 def _test_like(path: str) -> bool:
     *directories, name = path.split("/")
     return any(part in {"test", "tests", "__tests__", "spec"} for part in directories) or any(
-        fnmatchcase(name, pattern) for pattern in ("test_*", "*_test.*", "*.test.*", "*.spec.*", "conftest.py")
+        fnmatchcase(name, pattern)
+        for pattern in ("test_*", "test-*", "*_test.*", "*.test.*", "*.spec.*", "conftest.py")
     )
 
 
