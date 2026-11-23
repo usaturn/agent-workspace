@@ -30,6 +30,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -67,6 +68,7 @@ FIX_ROLES = ("implement", "self-review", "fix-check")
 ROLES = ("inspect", *FIX_ROLES)
 OUTCOMES = ("fixes_pushed", "no_fix_needed", "stopped")
 STOP_REASON = re.compile(r"(?:permission|environment|external): \S.*", re.DOTALL)
+FAILURE_SIGNATURE = re.compile(r"[^\s:]+:[^\s:]+:[^\s]+")
 # commit の完全な SHA（GitHub の REST が返す形）
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 MAX_CYCLES_LIMIT = 10
@@ -255,6 +257,27 @@ class RunResult(StrictModel):
     cycles: int
 
 
+class ChainRun(StrictModel):
+    run_id: str
+    run_dir: str
+    state: Literal["ended", "abandoned"]
+    outcome: Literal["fixes_pushed", "no_fix_needed", "stopped"] | None
+    ended_by: Literal["outcome", "cycle_limit", "abort"] | None
+    stop_reason: str | None
+    cycles: int
+    failure_signature: str
+
+
+class Chain(StrictModel):
+    previous_run_id: str
+    previous_run_dir: str
+    previous_run_sha256: str
+    max_cycles: int
+    runs: list[ChainRun]
+    cycles_carried: int
+    failures: dict[str, int]
+
+
 class HerdrPane(StrictModel):
     """start が現在の Herdr ペインの名前を変えた結果。"""
 
@@ -349,6 +372,7 @@ class RunRecord(StrictModel):
     herdr_pane: HerdrPane | None = None
     # --base-merge で渡された merge commit。この run のすべてのサイクルの依頼文に入れる
     base_merge: BaseMerge | None = None
+    chain: Chain | None = Field(default=None, exclude_if=lambda value: value is None)
     # 修復の実行結果と、転送した環境変数の名前（値は持たない）。この項目より前に作った run には無い
     repairs: list[RepairRecord] = Field(default_factory=list[RepairRecord])
     env_overrides: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
@@ -2093,6 +2117,141 @@ def _pr_not_open(pull: PullState, reason: str, *, run_dir: Path | None = None) -
     )
 
 
+def _same_pr(left: PrRef, right: PrRef) -> bool:
+    return left.number == right.number and left.repository.lower() == right.repository.lower()
+
+
+def _run_history_read_error(path: Path, error: OSError) -> LoopError:
+    return LoopError(2, "arguments", f"{path} を読めない: {error}", cause="record_unreadable")
+
+
+def _run_history(review_dir: Path, *, ignore_unreadable: bool) -> list[tuple[Path, RunRecord]]:
+    """ロック取得後に保存済みの run を読む。継続時は読めない記録を飛ばして末尾と判断しない。"""
+    directory = loop_dir(review_dir)
+    try:
+        candidates = sorted(directory.iterdir())
+    except OSError as error:
+        if ignore_unreadable:
+            return []
+        raise _run_history_read_error(directory, error) from error
+    history: list[tuple[Path, RunRecord]] = []
+    for run_dir in candidates:
+        path = run_dir / "run.json"
+        try:
+            path.lstat()
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        except OSError as error:
+            if ignore_unreadable:
+                continue
+            raise _run_history_read_error(path, error) from error
+        try:
+            run = load_run(run_dir)
+        except LoopError:
+            if not ignore_unreadable:
+                raise
+        else:
+            history.append((run_dir, run))
+    return history
+
+
+def _continuation_notes(review_dir: Path, pr: PrRef) -> list[dict[str, str]]:
+    history = _run_history(review_dir, ignore_unreadable=True)
+    predecessors = {run.chain.previous_run_id for _, run in history if run.chain is not None}
+    return [
+        {
+            "run_id": run.run_id,
+            "run_dir": str(run_dir),
+            "state": run.state,
+            "message": "同じ起動の中の作り直しなら --continue-from で始め直す",
+        }
+        for run_dir, run in history
+        if _same_pr(run.pr, pr)
+        and run.state in ("ended", "abandoned")
+        and (run.result is None or not run.result.merged)
+        and run.run_id not in predecessors
+    ]
+
+
+def _continued_chain(
+    review_dir: Path, pr: PrRef, previous_dir: Path, max_cycles: int, failure_signature: str
+) -> Chain:
+    previous = load_run(previous_dir)
+    if previous.state not in ("ended", "abandoned"):
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} は {previous.state} のまま", cause="input")
+    if not _same_pr(previous.pr, pr):
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} は別の PR のもの", cause="input")
+    # ロックを取った保存先の run だけを使う。別の場所の写しでは、サイクルや後続の有無を照合できない。
+    if previous_dir.parent != loop_dir(review_dir).resolve() or previous_dir.name != previous.run_id:
+        raise LoopError(2, "arguments", f"前の run はこの PR の run の保存先にない: {previous_dir}", cause="input")
+    holder = read_lock(Path(previous.review_dir))
+    if holder is not None and holder.run_id == previous.run_id:
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} のロックが残っている", cause="input")
+    result = previous.result
+    if result is not None and result.merged:
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} で PR はマージ済み", cause="input")
+    prior_chain = previous.chain
+    original_max = prior_chain.max_cycles if prior_chain is not None else previous.options.max_cycles
+    if max_cycles != original_max:
+        raise LoopError(2, "arguments", f"--max-cycles は元の上限 {original_max} と同じ値にする", cause="input")
+    for run_dir, run in _run_history(review_dir, ignore_unreadable=False):
+        if run.chain is not None and run.chain.previous_run_id == previous.run_id:
+            reason = f"前の run {previous.run_id} には後続の run {run.run_id} がある"
+            raise LoopError(
+                2,
+                "arguments",
+                reason,
+                cause="input",
+                errors=[
+                    {
+                        "check": "chain_tip",
+                        "location": str(run_dir / "run.json"),
+                        "message": reason,
+                        "actual": {"run_id": run.run_id, "run_dir": str(run_dir)},
+                    }
+                ],
+                operations=[
+                    _operation(
+                        "連鎖の末尾の run を --continue-from に渡す",
+                        "後続の run が自分の依頼の run と確かめた",
+                        "後続のサイクルと失敗の回数も引き継ぐ",
+                    )
+                ],
+            )
+    runs = [
+        *(prior_chain.runs if prior_chain is not None else []),
+        ChainRun(
+            run_id=previous.run_id,
+            run_dir=str(previous_dir),
+            state=previous.state,
+            outcome=result.outcome if result is not None else None,
+            ended_by=result.ended_by if result is not None else None,
+            stop_reason=result.stop_reason if result is not None else None,
+            cycles=len(load_cycles(previous_dir)),
+            failure_signature=failure_signature,
+        ),
+    ]
+    cycles_carried = sum(run.cycles for run in runs)
+    if cycles_carried >= max_cycles:
+        raise LoopError(
+            3, "state", f"元の上限 {max_cycles} に達している（引き継いだ {cycles_carried}）", cause="limit"
+        )
+    path = previous_dir / "run.json"
+    try:
+        previous_sha = sha256_file(path)
+    except OSError as error:
+        raise _run_history_read_error(path, error) from error
+    return Chain(
+        previous_run_id=previous.run_id,
+        previous_run_dir=str(previous_dir),
+        previous_run_sha256=previous_sha,
+        max_cycles=max_cycles,
+        runs=runs,
+        cycles_carried=cycles_carried,
+        failures=dict(Counter(run.failure_signature for run in runs)),
+    )
+
+
 def start(
     argument: str,
     *,
@@ -2105,6 +2264,8 @@ def start(
     fresh_review: bool = False,
     issue_number: int | None = None,
     base_merge: str | None = None,
+    continue_from: Path | None = None,
+    failure_signature: str | None = None,
     github: GitHub | None = None,
     parent_root: Path | None = None,
     tool_root: Path = ROOT,
@@ -2114,8 +2275,15 @@ def start(
         raise LoopError(
             2, "arguments", f"--controller-runtime は {', '.join(RUNTIMES)}、--controller-model は空にしない"
         )
-    if issue_number is not None and issue_number < 1:
-        raise LoopError(2, "arguments", "--issue-number は正整数にする")
+    if (continue_from is None) != (failure_signature is None):
+        raise LoopError(2, "arguments", "--continue-from と --failure-signature は一緒に指定する", cause="input")
+    if failure_signature is not None and FAILURE_SIGNATURE.fullmatch(failure_signature) is None:
+        raise LoopError(2, "arguments", "--failure-signature は空白の無い 分類:対象:要点 の形にする", cause="input")
+    if issue_number is not None:
+        if continue_from is not None:
+            raise LoopError(2, "arguments", "--issue-number と --continue-from は併用できない", cause="input")
+        if issue_number < 1:
+            raise LoopError(2, "arguments", "--issue-number は正整数にする")
     if base_merge is not None and SHA_PATTERN.fullmatch(base_merge) is None:
         raise LoopError(2, "arguments", "--base-merge は完全な SHA（40 桁か 64 桁の小文字の 16 進）にする")
     options, assignments = check_options(
@@ -2161,8 +2329,29 @@ def start(
     run_id = uuid.uuid4().hex
     run_dir = loop_dir(review_dir) / run_id
     pr = PrRef(repository=pull.repository, number=pull.number, url=pull.url)
-    acquire_lock(review_dir, LockRecord(run_id=run_id, pr=pr, run_dir=str(run_dir), created_at=now()))
+    previous_dir = continue_from.resolve() if continue_from is not None else None
     try:
+        acquire_lock(review_dir, LockRecord(run_id=run_id, pr=pr, run_dir=str(run_dir), created_at=now()))
+    except LoopError as error:
+        # 前の run 自身がまだ持ち主なら継続の入力として不可。別の持ち主の拒否はそのまま返す。
+        if (
+            previous_dir is not None
+            and error.lock is not None
+            and Path(error.lock["run_dir"]).resolve() == previous_dir
+        ):
+            error.cause = "input"
+        raise
+    chain = None
+    same_failure = None
+    notes: list[dict[str, str]] = []
+    try:
+        if previous_dir is not None and failure_signature is not None:
+            chain = _continued_chain(review_dir, pr, previous_dir, max_cycles, failure_signature)
+            options.max_cycles = max_cycles - chain.cycles_carried
+            count = chain.failures[failure_signature]
+            same_failure = {"signature": failure_signature, "count": count, "mechanical_retry_exhausted": count > 1}
+        else:
+            notes = _continuation_notes(review_dir, pr)
         run_dir.mkdir()
         run = RunRecord(
             run_id=run_id,
@@ -2177,6 +2366,7 @@ def start(
             started_at=now(),
             state="running",
             base_merge=merge,
+            chain=chain,
         )
         save_run(run_dir, run)
         # run を始めた後だけ変える（失敗する start や、別の run が使っている PR では変えない）
@@ -2201,6 +2391,9 @@ def start(
         "assignments": assignments,
         "herdr_pane": pane.model_dump(mode="json"),
         "warnings": warnings,
+        "chain": chain.model_dump(mode="json") if chain is not None else None,
+        "same_failure": same_failure,
+        "notes": notes,
         "next": command("cycle-begin", "--run", str(run_dir)),
     }
 
@@ -2247,10 +2440,13 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         raise _order_error(run_dir, "cycle-begin", f"サイクル {existing[-1].cycle} が {existing[-1].state} のまま")
     number = len(existing) + 1
     if number > run.options.max_cycles:
+        reason = f"サイクルの上限 {run.options.max_cycles} に達している"
+        if run.chain is not None:
+            reason += f"。元の上限 {run.chain.max_cycles}（引き継いだ {run.chain.cycles_carried}）"
         raise LoopError(
             3,
             "state",
-            f"サイクルの上限 {run.options.max_cycles} に達している",
+            reason,
             cause="limit",
             next_command=command(
                 "finish", "--run", str(run_dir), f"--abort=external: サイクルの上限 {run.options.max_cycles} に達した"
@@ -5787,6 +5983,8 @@ def status(
         "owns_lock": owns_lock,
         "result": run.result.model_dump(mode="json") if run.result else None,
         "cycles": [_cycle_summary(cycle) for cycle in existing],
+        "chain": run.chain.model_dump(mode="json") if run.chain is not None else None,
+        "cycles_remaining": run.options.max_cycles - len(existing),
         "next": _next_step(run, existing, run_dir) if owns_lock else None,
         "lingering_lock": lingering_lock,
     }
@@ -5894,6 +6092,8 @@ def parser() -> argparse.ArgumentParser:
         metavar="SHA",
         help="base を取り込んだ merge commit の完全な SHA（司令塔が渡す内部の文脈。check-options の対象外）",
     )
+    begin.add_argument("--continue-from", type=Path, metavar="DIR", help="同じ依頼で閉じた前の run のディレクトリ")
+    begin.add_argument("--failure-signature", metavar="SIG", help="前の run を閉じた原因（分類:対象:要点）")
     _add_option_arguments(begin)
     begin.add_argument("--fresh-review", action="store_true", help="現在の HEAD の成果があってもレビュアーを起動する")
     check = commands.add_parser(
@@ -5943,6 +6143,8 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             fresh_review=args.fresh_review,
             issue_number=args.issue_number,
             base_merge=args.base_merge,
+            continue_from=args.continue_from,
+            failure_signature=args.failure_signature,
         )
     if name == "check-options":
         options, assignments = check_options(

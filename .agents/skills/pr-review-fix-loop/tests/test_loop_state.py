@@ -128,6 +128,60 @@ def test_a_later_push_by_another_session_is_not_recorded_as_this_runs_fix(loop: 
     assert ended["next"][-3:] == ["finish", "--run", str(env.run_dirs[-1])]
 
 
+def test_continued_runs_keep_the_cycle_limit_and_failure_counts(loop: Any, env: Any, kit: Any) -> None:
+    max_cycles = 2
+    signature = "loop:review:head_moved"
+    first = Path(env.start(max_cycles=max_cycles)["run_dir"])
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    pushed = env.push("1 サイクル目の修正")
+    first_ref = f"alpha#H-1@{head[:12]}"
+    env.gh.post_record(
+        kit.round_record(1, head, "fixes_pushed", [kit.decision(first_ref, "fix", "new")], commit=pushed)
+    )
+    loop.cycle_end(first, github=env.github, pushed_sha=pushed)
+    loop.finish(first, abort="external: テストの中断")
+
+    second_out = env.start(max_cycles=max_cycles, continue_from=first, failure_signature=signature)
+    second = Path(second_out["run_dir"])
+    assert second_out["same_failure"]["count"] == 1
+    assert not second_out["same_failure"]["mechanical_retry_exhausted"]
+    # サイクルを始める前に同じ原因で閉じても、失敗は数え、サイクルの枠は消費しない。
+    loop.finish(second, abort="external: 同じ原因で再び中断")
+
+    last_out = env.start(max_cycles=max_cycles, continue_from=second, failure_signature=signature)
+    last = Path(last_out["run_dir"])
+    assert last_out["chain"]["cycles_carried"] == 1
+    assert last_out["same_failure"]["count"] == 2
+    assert last_out["same_failure"]["mechanical_retry_exhausted"]
+    saved = json.loads((last / "run.json").read_text(encoding="utf-8"))
+    assert saved["options"]["max_cycles"] == loop.status(run_dir=last)["cycles_remaining"] == 1
+
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    assert loop.status(run_dir=last)["cycles_remaining"] == 0
+    pushed = env.push("2 サイクル目の修正")
+    decisions = [
+        kit.decision(first_ref, "resolved", "changed", previous_state="fix"),
+        kit.decision(f"alpha#H-1@{head[:12]}", "fix", "new"),
+    ]
+    env.gh.post_record(kit.round_record(2, head, "fixes_pushed", decisions, commit=pushed))
+    ended = loop.cycle_end(last, github=env.github, pushed_sha=pushed)
+    assert ended["next"][-3:] == ["finish", "--run", str(last)]
+    with pytest.raises(loop.LoopError):
+        loop.cycle_begin(last, github=env.github)
+    assert loop.finish(last)["result"]["ended_by"] == "cycle_limit"
+
+    # 古い run から枝を作ると、後続の run のサイクルと失敗を落とせるので拒否する。
+    with pytest.raises(loop.LoopError) as branched:
+        env.start(max_cycles=max_cycles, continue_from=first, failure_signature=signature)
+    assert branched.value.cause == "input"
+
+    with pytest.raises(loop.LoopError) as limited:
+        env.start(max_cycles=max_cycles, continue_from=last, failure_signature=signature)
+    assert limited.value.cause == "limit"
+
+
 def test_no_fix_needed_needs_a_merged_finalize_result_at_the_same_head(
     loop: Any, env: Any, kit: Any, tmp_path: Path
 ) -> None:
