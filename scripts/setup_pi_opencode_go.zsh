@@ -280,17 +280,21 @@ chmod 600 "${AUTH_JSON}"
 # ----------------------------------------------------------------------
 #
 
-python3 - "${MODELS_JSON}" "${MODELS_SOURCE}" "${PROVIDER}" <<'PY'
+# 退避名の時刻は、ほかの setup と同じく zsh の date で作って Python に渡す。
+typeset backup_timestamp
+backup_timestamp="$(date +%Y%m%d-%H%M%S)"
+
+python3 - "${MODELS_JSON}" "${MODELS_SOURCE}" "${PROVIDER}" "${backup_timestamp}" <<'PY'
 import json
 import os
 import shutil
 import sys
-from datetime import datetime
 from pathlib import Path
 
 path = Path(sys.argv[1])
 source = Path(sys.argv[2])
 provider = sys.argv[3]
+timestamp = sys.argv[4]
 
 try:
     definition = json.loads(source.read_text()).get("providers", {}).get(provider)
@@ -325,8 +329,15 @@ if providers.get(provider) == definition:
     sys.exit(0)
 
 if path.exists():
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = path.with_name(path.name + f".bak.{timestamp}")
+    # 退避名の基本形は <models.json>.bak.YYYYMMDD-HHMMSS。同じ秒に別の setup が退避して
+    # 基本名が既にある場合は、既存の退避を上書きしないよう .1, .2, … と空いている名前まで
+    # 連番を増やす（setup_pi_provider.zsh と同じ方法）。
+    base = path.with_name(path.name + f".bak.{timestamp}")
+    backup = base
+    i = 0
+    while backup.exists():
+        i += 1
+        backup = base.with_name(f"{base.name}.{i}")
     shutil.copy2(path, backup)
     print(f"backup:{backup}")
 
