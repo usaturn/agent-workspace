@@ -56,9 +56,16 @@ nova の文書の下書きは、ワークスペースの `docs_draft/` ではな
 
 ## プレビュー
 
-worktree の root で `uv run --locked --all-groups make serves` を実行すると、HTML をビルドしてから `_build/html` をポート 9200 で配信する。ワークスペースの Dev Container は 9200 を forward する（usaturn/agent-workspace#818 より前に作った Dev Container では、再ビルドの後に効く）。
+worktree の root で HTML をビルドし、loopback のポート 9200 で配信する。
 
-- `make serves` は、9200 で待ち受けているプロセスを `fuser -k` で止めてから配信する。ほかの worktree のプレビューも止まる
+```bash
+uv run --locked --all-groups make html &&
+  uv run --locked --all-groups python -m http.server --bind 127.0.0.1 --directory _build/html 9200
+```
+
+WSL mirrored と host network では Windows のブラウザーで `http://127.0.0.1:9200/` を開く。直接開けない環境でのみ VS Code の Ports 画面で転送する。
+
+- `make serves` は全インターフェースで待ち受け、先に `fuser -k` で 9200 のリスナーを停止する。host network ではほかのコンテナや WSL 上のプロセスにも影響しうるため、通常のプレビューには上の手順を使う
 - 2026-10-28 の時点で、ビルドには約 74 秒かかり、警告が 386 件出る（大半は `term not in glossary`）。警告は失敗ではない
 - `_build/` は nova の `.gitignore` が無視する
 

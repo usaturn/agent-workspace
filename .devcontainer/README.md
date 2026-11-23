@@ -354,6 +354,75 @@ bind mount の上）の本体の無い登録、`gitdir` が正規化された絶
 AGENT_WORKSPACE_CLEANUP_DRY_RUN=1 bash .devcontainer/cleanup-workspace.bash --after-create
 ```
 
+## WSL2 から Windows の ResoniteLink に接続する（#1193・#1318）
+
+Dev Container は `--network=host` で起動し、WSL 上の Docker ホストとネットワーク名前空間を共有する。
+この構成の前提は Windows 11 22H2 以降、mirrored networking に対応する WSL2、および WSL 内で動く
+Docker Engine である。Docker Desktop、WSL NAT、リモート Docker で同じ経路は保証しない。
+Docker の既定の bridge からは届かなかった記録がある（[#1193](https://github.com/usaturn/agent-workspace/issues/1193#issuecomment-7067143114)）。
+
+Windows の `%UserProfile%\.wslconfig` の既存の `[wsl2]` 節に、次の設定を入れる。
+Windows 側の PowerShell で `wsl --version` と `wsl -l -v` を実行し、対象が WSL2 であることを確認する。
+詳細は [Microsoft の WSL ネットワークの説明](https://learn.microsoft.com/en-us/windows/wsl/networking) を参照する。
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+変更の反映には Windows 側で `wsl --shutdown` を実行して WSL を起動し直す。**実行すると全 WSL ディストリビューションが停止する。**
+作業中のセッションがないときにホスト側で行う。既存の bridge コンテナは **Dev Containers: Rebuild Container** で作り直すまで bridge のままである。
+コンテナの作成や通常の開発に Resonite の起動は不要で、接続を確認するときだけ Windows 側で Resonite を起動する。
+
+### ResoniteLink の接続先と確認
+
+Windows 側で対象の Resonite セッションの ResoniteLink を有効にし、画面に表示されるポートを確認する。
+Resonite または WSL を再起動した後は、同じポートだと仮定せず表示を確認し直す。コンテナ内で次を実行する。
+
+```bash
+resoloop --version
+resoloop discover --json --discovery-seconds 25
+printf 'ResoniteLink port: '
+read -r port
+url="ws://localhost:${port}/"
+resoloop status --url "$url" --json
+resoloop doctor --url "$url" --json
+```
+
+`discover` の候補が複数なら、対象セッションと実際に表示されたポートを照合する。候補が 0 件でも、明示 URL の接続とは別に判定する。
+`--url` の代わりに `RESONITE_LINK_URL` に同じ URL を設定できる。固定ポートや固定 WSL IP は不要。
+`doctor` は終了コードだけでなく接続項目の結果を読み、CLI の導入確認とは区別する。
+`RESOLOOP_TEXTURE_TRANSFER=data` や写真・DLL の mount は画像やファイルの受け渡し用で、接続経路を変更しない。
+
+接続できないときは次の順に確認する。
+
+1. Windows 側: ResoniteLink が有効か確認する。PowerShell で `Get-NetTCPConnection -LocalPort <port> -State Listen` を使い、表示されたポートで対象が待ち受けているか調べる。
+2. WSL 側: mirrored が有効か確かめ、まず WSL のシェルから IPv4 の `127.0.0.1` と対象ポートへの TCP 到達を調べる。IPv6 の `::1` は Windows へのこの経路では使わない。
+3. Docker ホスト側: `docker inspect --format '{{.HostConfig.NetworkMode}}' <container>` が `host` になっているか確認する。
+4. コンテナ内: ResoniteLink 画面と明示 URL のポートを照合し、`status` と `doctor` を確認する。
+5. 名前解決: `getent ahostsv4 localhost` で IPv4 loopback を確認する。`host.docker.internal` の追加だけでは Windows の loopback への到達は保証されない。
+6. Firewall: Windows と WSL の Hyper-V ファイアウォールの適用規則を確認する。ファイアウォールを全面的に無効化しない。
+7. 転送競合: Windows 側の VS Code の **Ports** と WSL の `ss -ltn` を確認する。旧ウィンドウが同じポートを転送している場合は、その転送の所有者を確かめる。使用中のプロセスは勝手に終了しない。
+
+### プレビューと待受範囲
+
+WSL mirrored と host network の組み合わせでは、loopback で待ち受けるプレビューを Windows から同じポートで開く。
+`forwardPorts` は空にする。Docker の `-p` は host network では効かず、VS Code の自動・手動転送とは別の設定である。
+旧 bridge などプレビューを直接開けない環境では、必要なポートだけ VS Code の **Ports** 画面から転送する。
+この転送は ResoniteLink への経路を作るものではない。
+
+| ポート | 用途 |
+|---|---|
+| 8000 | blog の `sphinx-autobuild`、nova-parser-regional の既定ポート |
+| 8788 | blog の `wrangler pages dev`（#661） |
+| 9200 | nova の HTML プレビュー（#818） |
+| 起動時に選択 | Plannotator の loopback レビュー画面 |
+
+host network のコンテナと WSL 上のプロセスはポートを共有する。Windows 側の待受や別ウィンドウの転送も
+mirrored 環境ではポート競合の原因になる。LAN に公開しないサービスは `127.0.0.1` に bind する。
+`0.0.0.0` に bind すると WSL の全インターフェースで待ち受け、規則によっては LAN から到達できる。
+既存の localhost relay の待受設定は変更しない。
+
 ## uv の Python 実行環境（#561）
 
 通常の開発・検証では、uv で使う・入れる Python を **3.14 以上**に揃える。
@@ -1649,24 +1718,14 @@ Pi では `npm:@plannotator/pi-extension` 拡張だけでよく、既存の Node
 Plannotator CLI や Bun の追加導入は不要である。
 
 コンテナ作成／リビルド時は、`install_beforehand.bash` の既存の Pi 拡張導入処理が
-この拡張も登録する。`devcontainer.json` は `PLANNOTATOR_REMOTE=1` と
-`PLANNOTATOR_PORT=19432-19441` を設定し、19432〜19441 の 10 ポートを個別に転送する。
-拡張は範囲内の空きポートを選ぶため、19432 が使用中でも別のポートを使える。
-既存の 8000 / 3080、`~/.pi` の bind mount、認証・モデル・他のパッケージ設定、
-pi-superagents のランチャー別設定は保持する。
-
-反映作業は利用者が行う。推奨手順は **Dev Containers: Rebuild Container** を実行し、
-作成／リビルド後に Pi（使っているランチャー）を起動し直すことである。
-設定ファイルの保存や Pi の再起動だけでは、既存コンテナ全体に `containerEnv` は
-反映されない。
-
-リビルドしない既存環境では、利用者が次を実行する。環境変数はこの起動だけに渡す。
-普段のランチャーを使う場合は、末尾の `pi` をその実行ファイル名（例: `pigs`）に置き換える。
-起動済みの Pi は終了し、拡張を導入した後に起動し直す。
+この拡張も登録する。`devcontainer.json` は `PLANNOTATOR_REMOTE=0` を設定し、
+`PLANNOTATOR_PORT` は指定しない。ローカルモードでは `127.0.0.1` の空きポートが選ばれる。
+既存コンテナの `containerEnv` を反映するには **Dev Containers: Rebuild Container** を実行し、Pi を起動し直す。
+親シェルに以前の固定ポートや remote mode の設定が残っている場合は、次の起動だけ解除できる。
+通常使うランチャーがあれば末尾の `pi` を置き換える。
 
 ```bash
-pi install --approve npm:@plannotator/pi-extension
-env PLANNOTATOR_REMOTE=1 PLANNOTATOR_PORT=19432-19441 pi
+env -u PLANNOTATOR_PORT -u PLANNOTATOR_REMOTE PLANNOTATOR_REMOTE=0 pi
 ```
 
 レビューの手順は次のとおり。
@@ -1674,10 +1733,9 @@ env PLANNOTATOR_REMOTE=1 PLANNOTATOR_PORT=19432-19441 pi
 1. pi-superagents の実行時に `usePlannotatorReview: true` を指定し、Plan レビューを依頼する。
    受付時点ではレビュー待ちであり、まだ承認されたわけではない。
 2. Pi の端末に表示されるレビュー URL から、実際に使われたポートを確認する。
-   リビルドしない既存環境では、VS Code の **Ports** 画面でそのポートを追加転送する。
-3. Windows のブラウザーで、Ports 画面の転送先アドレス（Local Address）を開く。
-   レビュー URL にパスやクエリがある場合は、その部分も付ける。
-   コンテナ側の `localhost` ではなく、Windows ホストへの転送先を使う。
+3. WSL mirrored と host network では、Windows のブラウザーで表示されたレビュー URL をそのまま開く。
+   直接開けない環境では、必要なポートだけ VS Code の **Ports** 画面で転送できるか確かめ、転送先のアドレスを使う。
+   URL のパスやクエリはそのまま残す。
 4. ブラウザーで Plan を確認し、承認または注釈付きの修正要求を返す。
    承認は Pi 側へ戻り、修正要求は Plan の見直しと再レビューに使われる。
 
@@ -1685,13 +1743,8 @@ env PLANNOTATOR_REMOTE=1 PLANNOTATOR_PORT=19432-19441 pi
 いないか確認する。ランチャー利用時は、共通設定に加え、実際に使う
 `~/.pi/agent/extensions/subagent.d/<launcher>/config.json` も確認する。
 変更する場合は必要なキーだけを調整し、既存の model tier や他の設定は残す。
-19432〜19441 がすべて使用中なら、新しいレビューを開始できない。
-自分の不要なレビューを終了して空きを作り、再度依頼する。無制限の同時レビューには対応しない。
-
-remote mode はコンテナ内で `0.0.0.0` に bind する。この構成では VS Code の
-ローカル転送だけを使い、Docker の公開ポート、外部共有・トンネルは追加しない。
-レビュー URL を外部へ共有しない。ブラウザーの自動起動は保証しないため、
-Windows の実ブラウザーでの閲覧と承認／修正要求の往復は利用者が手動で確認する。
+remote mode は `0.0.0.0` に bind するため、host network の通常の回避策にはしない。
+レビュー URL は外部へ共有しない。動作確認では Windows のブラウザーで閲覧し、承認または修正要求が Pi 側に返るところまで確かめる。
 
 ### モデル定義の正
 

@@ -23,8 +23,8 @@
     "userEnvProbe": "loginShell",
     "containerEnv": {
         "SHELL": "/usr/bin/zsh",
-        "PLANNOTATOR_REMOTE": "1",
-        "PLANNOTATOR_PORT": "19432-19441",
+        // host network では loopback の空きポートを使い、VS Code の転送と競合させない。
+        "PLANNOTATOR_REMOTE": "0",
         // #561: cwd に依存せず system Python を優先し、旧版の暗黙 download を止める。
         "UV_PYTHON_PREFERENCE": "system",
         "UV_PYTHON_DOWNLOADS": "manual",
@@ -41,7 +41,10 @@
 		"--security-opt",
 		"seccomp=unconfined",
 		"--security-opt",
-		"apparmor=unconfined"
+		"apparmor=unconfined",
+		// Windows の Resonite に届くよう WSL のネットワーク名前空間を共有する。前提は WSL の mirrored モード。
+		// bridge では届かないことを確認済み（#1193）。詳しくは README の「Dev Container の network」を参照。
+		"--network=host"
 	],
   "features": {
 		"ghcr.io/devcontainers/features/github-cli:1": {},
@@ -69,12 +72,10 @@
 
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
-	// #661: 8788 は wrangler pages dev（blog の配信確認）の既定ポート。
-	// #818: 9200 は nova の Sphinx のプレビュー（uv run make serves）のポート。
-	"forwardPorts": [
-		8000, 8788, 9200,
-		19432, 19433, 19434, 19435, 19436, 19437, 19438, 19439, 19440, 19441
-	],
+	// host network では Windows から localhost:<同じ番号> でコンテナのサービスに直接届く。
+	// forwardPorts に載せると VS Code が Windows 側で待ち受け、mirrored モードではコンテナが同じ番号に bind できなくなる。
+	// 既存プレビューと Plannotator のポートの扱いは README の「Dev Container の network」を参照。
+	"forwardPorts": [],
 
 	// Use 'postCreateCommand' to run commands after the container is created.
 	// "postCreateCommand": "uname -a",
