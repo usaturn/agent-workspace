@@ -695,8 +695,10 @@ remote Docker daemon、ネットワーク、CLI 導入、Resonite 実機との�
 
 5. コンテナを作成・作り直す（Dev Containers: Rebuild Container）。起動済みコンテナに後付けの
    bind が伝わると仮定せず、bind の後に利用者が作り直す。
-6. WSL の再起動（`wsl --shutdown` や Windows の再起動）後は bind が消える。コンテナの起動前に
-   ホストで `mountpoint -- "$host_dir/photos"` を確認し、必要なら 3〜4 をやり直してから起動する。
+6. WSL の再起動（`wsl --shutdown` や Windows の再起動）後は bind が消える。再起動後の新しいシェルには
+   `host_dir` が残っていないので、コンテナの起動前にホストでまず手順 1 を実行して `host_dir` を定め、
+   同じシェルで `mountpoint -- "$host_dir/photos"` を確認する。必要なら 3〜4 をやり直してから起動する
+   （`windows_photos` は手順 3 で定義する）。
 7. 撮影を試す前に、Windows から書いた既知のファイルをコンテナから読めることを確認する（下の「利用者が行う確認」）。
 
 ### 読み取り元と書き出し先
