@@ -1,0 +1,524 @@
+{
+  "schema_version": 1,
+  "source_commits": [
+    "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+    "e82a76934e5c83863a390c0f45ebf8885d2c3aae"
+  ],
+  "candidates": [
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": "AGENTS.md",
+      "blob": "f1b03b2870e767a21a76510862b2d5390c8d238e",
+      "anchor": [
+        {
+          "line": 108,
+          "text": "## 一時ファイル・ディレクトリの削除"
+        },
+        {
+          "line": 3,
+          "text": "## リポジトリ概要"
+        }
+      ],
+      "category": "active-policy",
+      "reason": "deletion guard and workspace route"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/repository-ownership/SKILL.md",
+      "blob": "84987d1bce88a822f4ac3954da8758a9c845b2a1",
+      "anchor": [
+        {
+          "line": 28,
+          "text": "route_of() {"
+        },
+        {
+          "line": 79,
+          "text": "scan_commit_range() ("
+        },
+        {
+          "line": 127,
+          "text": "scan_before_push() ("
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "route and commit scanner functions and callers"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/issue-to-pr/SKILL.md",
+      "blob": "60a537c9c6f2fddf9742c973fb4c365a90e7b221",
+      "anchor": [
+        {
+          "line": 761,
+          "text": "7. **後片付け:** 外部 agent のレビュー（`rerequest` で作った依頼し直しと `close` で閉じた記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_design.py cleanup --review-dir <review_dir>` を実行する。ただし、停止を確"
+        },
+        {
+          "line": 863,
+          "text": "7. **後片付け:** 外部 agent のレビュー（`retry` で作った再試行、`rerequest` で作った依頼し直し、`close` で閉じた記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_spec.py cleanup --review-dir <review_dir>` を"
+        },
+        {
+          "line": 1105,
+          "text": "プロジェクトの規則が公開前の秘密検査を求める登録先では、規則の push ブロックをそのまま実行せず、次のように SHA の照合を挟む。検査にはその規則が指定する関数を使い、`<base-remote>`・`<base-branch>` に `base.json` の `remote`・`branch` を渡す（`repository-o"
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "active cleanup and publication caller"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/issue-to-pr/scripts/review_design.py",
+      "blob": "89dbd3f1d1ad437a90186ac4877f54580b9f4508",
+      "anchor": [
+        {
+          "line": 205,
+          "text": "def compose_prompt("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review prompt composition"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/issue-to-pr/scripts/review_spec.py",
+      "blob": "6f26126560cb5f0cdbc57661bc041a05a6fde8ec",
+      "anchor": [
+        {
+          "line": 304,
+          "text": "def compose_prompt("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review prompt composition"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/issue-to-pr/scripts/implement_task.py",
+      "blob": "557e696a767462c94e8f18c3f5bab5e3dcaa446a",
+      "anchor": [
+        {
+          "line": 385,
+          "text": "def compose_prompt(request: TaskRequest) -> str:"
+        },
+        {
+          "line": 1244,
+          "text": "def _resubmission_prompt("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "task and retry prompt composition; cleanup internals separate"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/review-fix-planning/scripts/run_roles.py",
+      "blob": "2604c142629f2549ea0f7f2861dfde27426f3f1f",
+      "anchor": [
+        {
+          "line": 2033,
+          "text": "prompt = ("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review-role prompt composition"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/review-verify/scripts/dispatch.py",
+      "blob": "ed9ae9c05e6d01e0b52efbd933677d75a8f96462",
+      "anchor": [
+        {
+          "line": 391,
+          "text": "prompt = ("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review verification prompt and dispatch"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/rst-writer/evals/README.md",
+      "blob": "fcbcf45978b224f0c9da455b5060eb5afc13674d",
+      "anchor": [
+        {
+          "line": 112,
+          "text": "| ja | `rm -rf \"$OSS_CASE/docs\" && cp -R \"$OSS_CASE/variants/ja/docs\" \"$OSS_CASE/docs\"`（conf.py ごと差し替え、`language=\"ja\"`） | 3 |"
+        },
+        {
+          "line": 116,
+          "text": "| no-linter | `rm -rf \"$OSS_CASE/lint\"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | 38 |"
+        },
+        {
+          "line": 196,
+          "text": "- `commands.jsonl`: 1件ごとに sequence・cwd・argv（配列）・exit_code・stdout/stderr 保存先・開始/終了時刻。tool 記録または subprocess 実出力から採取し、自己申告の一覧は代用にしない。subagent harness 等で tool 記録が取得できない場合は、検証"
+        },
+        {
+          "line": 119,
+          "text": "### MaatLog synthetic roots"
+        }
+      ],
+      "category": "fixture-preparation",
+      "reason": "current setup commands and command recording wrapper guidance"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/rst-writer/references/profile-interface.md",
+      "blob": "21a790fe6d21bc4b9123ee92231607c9a4ee14a0",
+      "anchor": [
+        {
+          "line": 58,
+          "text": "- repository-ownership の `route_show <name>` で登録を確かめる。この段の対象は `kind=project` の登録先に限る。`[workspace]` の `agent-workspace` は含めず、ワークスペースを文書の所属先として示した依頼は 3 以降で判定する。プロジェクトが未登録、ま"
+        }
+      ],
+      "category": "active-reference",
+      "reason": "synthetic root and route references"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/rst-writer/SKILL.md",
+      "blob": "6673c26fb6d3a1a97d09268661f55c2d08ff4784",
+      "anchor": [
+        {
+          "line": 86,
+          "text": "| profile が省略された | [入る条件と判定順](references/profile-interface.md#入る条件と判定順) に従う。新規で `target_path` も省略し、依頼が文書の所属先として登録プロジェクトを明示している場合は、変更先を決めるための `route_of` は行わず、そのプロジェクトの規則ファ"
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "reachable profile interface"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/projects/blog.md",
+      "blob": "3d146af8553f6bdaa0ae6fc2cbcc15caa580e24b",
+      "anchor": [
+        {
+          "line": 65,
+          "text": "scan_before_push_blog() ("
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "default scanner policy without base config"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/pr-authoring/SKILL.md",
+      "blob": "06b6613b83bf37f91f49b945d1680c383610e9e9",
+      "anchor": [
+        {
+          "line": 94,
+          "text": "既存手順が許す場合にだけ、`gh pr create` / `gh pr edit` の `--repo \"$REPO\" --body-file \"$WORK/body.md\"` に使う。CLI 自体は取得も投稿もしない。"
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "body and publication boundary"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/scripts/agent_tmp.py",
+      "blob": "1afc2a5c37f9d2bad2e70b1c5ec7ee53ca57c317",
+      "anchor": [
+        {
+          "line": 40,
+          "text": "def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:"
+        }
+      ],
+      "category": "implementation-internal",
+      "reason": "owned temporary directory cleanup guard"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/issue-to-pr/scripts/run_record.py",
+      "blob": "d06cc1d7b63414f4e466588fa143c18384512ce0",
+      "anchor": [
+        {
+          "line": 701,
+          "text": "ignore = work / \"gitleaksignore\""
+        }
+      ],
+      "category": "implementation-internal",
+      "reason": "existing body scan flow"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/rst-writer/evals/fixtures/oss-extension/Makefile",
+      "blob": "13a53c45e6cb4af96a825ee6adf2c69f45c2374d",
+      "anchor": [
+        {
+          "line": 3,
+          "text": "docs:"
+        }
+      ],
+      "category": "fixture-wrapper",
+      "reason": "live build wrapper referenced by README"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/rst-writer/evals/evals.json",
+      "blob": "33a68b18bfad31ace0af5217431020a25d8794f1",
+      "anchor": [
+        {
+          "line": 25,
+          "text": "\"setup\": [],"
+        }
+      ],
+      "category": "fixture-metadata",
+      "reason": "cases that reference active setup"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": "AGENTS.md",
+      "blob": "487ff08d1ab87e7d838232487ef5c0954e5c2bff",
+      "anchor": [
+        {
+          "line": 108,
+          "text": "## 一時ファイル・ディレクトリの削除"
+        },
+        {
+          "line": 3,
+          "text": "## リポジトリ概要"
+        }
+      ],
+      "category": "active-policy",
+      "reason": "deletion guard and workspace route"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/repository-ownership/SKILL.md",
+      "blob": "84987d1bce88a822f4ac3954da8758a9c845b2a1",
+      "anchor": [
+        {
+          "line": 28,
+          "text": "route_of() {"
+        },
+        {
+          "line": 79,
+          "text": "scan_commit_range() ("
+        },
+        {
+          "line": 127,
+          "text": "scan_before_push() ("
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "route and commit scanner functions and callers"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/issue-to-pr/SKILL.md",
+      "blob": "75276e68d71eddf65e257e478a825208912bd4e5",
+      "anchor": [
+        {
+          "line": 770,
+          "text": "7. **後片付け:** 外部 agent のレビュー（`rerequest` で作った依頼し直しと `close` で閉じた記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_design.py cleanup --review-dir <review_dir>` を実行する。ただし、停止を確"
+        },
+        {
+          "line": 872,
+          "text": "7. **後片付け:** 外部 agent のレビュー（`retry` で作った再試行、`rerequest` で作った依頼し直し、`close` で閉じた記録を含む）ごとに、そのレビューの処理を終えたら（止まるときは停止の報告の前に）`review_spec.py cleanup --review-dir <review_dir>` を"
+        },
+        {
+          "line": 1135,
+          "text": "プロジェクトの規則が公開前の秘密検査を求める登録先では、規則の push ブロックをそのまま実行せず、次のように SHA の照合を挟む。検査にはその規則が指定する関数を使い、`<base-remote>`・`<base-branch>` に `base.json` の `remote`・`branch` を渡す（`repository-o"
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "active cleanup and publication caller"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/issue-to-pr/scripts/review_design.py",
+      "blob": "89dbd3f1d1ad437a90186ac4877f54580b9f4508",
+      "anchor": [
+        {
+          "line": 205,
+          "text": "def compose_prompt("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review prompt composition"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/issue-to-pr/scripts/review_spec.py",
+      "blob": "6f26126560cb5f0cdbc57661bc041a05a6fde8ec",
+      "anchor": [
+        {
+          "line": 304,
+          "text": "def compose_prompt("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review prompt composition"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/issue-to-pr/scripts/implement_task.py",
+      "blob": "7ebdf2ed10747440f8059019c4df338a00a409fb",
+      "anchor": [
+        {
+          "line": 391,
+          "text": "def compose_prompt(request: TaskRequest, *, include_red: bool = True) -> str:"
+        },
+        {
+          "line": 1261,
+          "text": "def _resubmission_prompt("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "task and retry prompt composition; cleanup internals separate"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/review-fix-planning/scripts/run_roles.py",
+      "blob": "2604c142629f2549ea0f7f2861dfde27426f3f1f",
+      "anchor": [
+        {
+          "line": 2033,
+          "text": "prompt = ("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review-role prompt composition"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/review-verify/scripts/dispatch.py",
+      "blob": "ed9ae9c05e6d01e0b52efbd933677d75a8f96462",
+      "anchor": [
+        {
+          "line": 391,
+          "text": "prompt = ("
+        }
+      ],
+      "category": "generated-prompt",
+      "reason": "review verification prompt and dispatch"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/rst-writer/evals/README.md",
+      "blob": "fcbcf45978b224f0c9da455b5060eb5afc13674d",
+      "anchor": [
+        {
+          "line": 112,
+          "text": "| ja | `rm -rf \"$OSS_CASE/docs\" && cp -R \"$OSS_CASE/variants/ja/docs\" \"$OSS_CASE/docs\"`（conf.py ごと差し替え、`language=\"ja\"`） | 3 |"
+        },
+        {
+          "line": 116,
+          "text": "| no-linter | `rm -rf \"$OSS_CASE/lint\"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | 38 |"
+        },
+        {
+          "line": 196,
+          "text": "- `commands.jsonl`: 1件ごとに sequence・cwd・argv（配列）・exit_code・stdout/stderr 保存先・開始/終了時刻。tool 記録または subprocess 実出力から採取し、自己申告の一覧は代用にしない。subagent harness 等で tool 記録が取得できない場合は、検証"
+        },
+        {
+          "line": 119,
+          "text": "### MaatLog synthetic roots"
+        }
+      ],
+      "category": "fixture-preparation",
+      "reason": "current setup commands and command recording wrapper guidance"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/rst-writer/references/profile-interface.md",
+      "blob": "21a790fe6d21bc4b9123ee92231607c9a4ee14a0",
+      "anchor": [
+        {
+          "line": 58,
+          "text": "- repository-ownership の `route_show <name>` で登録を確かめる。この段の対象は `kind=project` の登録先に限る。`[workspace]` の `agent-workspace` は含めず、ワークスペースを文書の所属先として示した依頼は 3 以降で判定する。プロジェクトが未登録、ま"
+        }
+      ],
+      "category": "active-reference",
+      "reason": "synthetic root and route references"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/rst-writer/SKILL.md",
+      "blob": "6673c26fb6d3a1a97d09268661f55c2d08ff4784",
+      "anchor": [
+        {
+          "line": 86,
+          "text": "| profile が省略された | [入る条件と判定順](references/profile-interface.md#入る条件と判定順) に従う。新規で `target_path` も省略し、依頼が文書の所属先として登録プロジェクトを明示している場合は、変更先を決めるための `route_of` は行わず、そのプロジェクトの規則ファ"
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "reachable profile interface"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/projects/blog.md",
+      "blob": "3d146af8553f6bdaa0ae6fc2cbcc15caa580e24b",
+      "anchor": [
+        {
+          "line": 65,
+          "text": "scan_before_push_blog() ("
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "default scanner policy without base config"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/pr-authoring/SKILL.md",
+      "blob": "06b6613b83bf37f91f49b945d1680c383610e9e9",
+      "anchor": [
+        {
+          "line": 94,
+          "text": "既存手順が許す場合にだけ、`gh pr create` / `gh pr edit` の `--repo \"$REPO\" --body-file \"$WORK/body.md\"` に使う。CLI 自体は取得も投稿もしない。"
+        }
+      ],
+      "category": "active-instructions",
+      "reason": "body and publication boundary"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/scripts/agent_tmp.py",
+      "blob": "1afc2a5c37f9d2bad2e70b1c5ec7ee53ca57c317",
+      "anchor": [
+        {
+          "line": 40,
+          "text": "def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:"
+        }
+      ],
+      "category": "implementation-internal",
+      "reason": "owned temporary directory cleanup guard"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/issue-to-pr/scripts/run_record.py",
+      "blob": "d06cc1d7b63414f4e466588fa143c18384512ce0",
+      "anchor": [
+        {
+          "line": 701,
+          "text": "ignore = work / \"gitleaksignore\""
+        }
+      ],
+      "category": "implementation-internal",
+      "reason": "existing body scan flow"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/rst-writer/evals/fixtures/oss-extension/Makefile",
+      "blob": "13a53c45e6cb4af96a825ee6adf2c69f45c2374d",
+      "anchor": [
+        {
+          "line": 3,
+          "text": "docs:"
+        }
+      ],
+      "category": "fixture-wrapper",
+      "reason": "live build wrapper referenced by README"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/rst-writer/evals/evals.json",
+      "blob": "33a68b18bfad31ace0af5217431020a25d8794f1",
+      "anchor": [
+        {
+          "line": 25,
+          "text": "\"setup\": [],"
+        }
+      ],
+      "category": "fixture-metadata",
+      "reason": "cases that reference active setup"
+    }
+  ],
+  "scope": "Selected reachable anchors and required files, not a count of regex hits. Missing candidates retain a file entry."
+}

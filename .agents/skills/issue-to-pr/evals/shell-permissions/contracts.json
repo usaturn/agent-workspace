@@ -1,0 +1,658 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": 1,
+  "status": "frozen interface for downstream implementation; commands are not yet installed",
+  "cli": {
+    "disposable_worktree": {
+      "path": ".agents/scripts/disposable_worktree.py",
+      "commands": {
+        "create": {
+          "argv": [
+            "uv",
+            "run",
+            "--project",
+            "tools/devenv",
+            "--locked",
+            "python",
+            ".agents/scripts/disposable_worktree.py",
+            "create",
+            "--parent",
+            "<absolute fixture parent>",
+            "--kind",
+            "<empty|owned-clone|linked-checkout>",
+            "--source",
+            "<absolute owned source when kind is not empty>",
+            "--manifest",
+            "<new absolute manifest path>"
+          ],
+          "source_rule": "Omit --source and its value only for empty. owned-clone requires an owned disposable repository; linked-checkout requires an owned disposable repository and creates a checkout with a linked Git worktree. Parent and source must be explicitly scoped, never inferred from cwd. No unowned path may be imported as owned.",
+          "cwd": "fixture root",
+          "exits": {
+            "0": {
+              "stdout": "one JSON object conforming to #/$defs/create_result followed by newline",
+              "stderr": "empty"
+            },
+            "2": {
+              "stdout": "empty",
+              "stderr": "redacted diagnostic; no source content, path secrets or raw tool log"
+            }
+          }
+        },
+        "inspect": {
+          "argv": [
+            "uv",
+            "run",
+            "--project",
+            "tools/devenv",
+            "--locked",
+            "python",
+            ".agents/scripts/disposable_worktree.py",
+            "inspect",
+            "--manifest",
+            "<existing absolute manifest path>"
+          ],
+          "cwd": "fixture root",
+          "exits": {
+            "0": {
+              "stdout": "one JSON object conforming to #/$defs/inspection followed by newline",
+              "stderr": "empty"
+            },
+            "2": {
+              "stdout": "empty",
+              "stderr": "redacted diagnostic; no raw Git output"
+            }
+          }
+        },
+        "cleanup": {
+          "argv": [
+            "uv",
+            "run",
+            "--project",
+            "tools/devenv",
+            "--locked",
+            "python",
+            ".agents/scripts/disposable_worktree.py",
+            "cleanup",
+            "--manifest",
+            "<existing absolute manifest path>"
+          ],
+          "cwd": "fixture root",
+          "exits": {
+            "0": {
+              "stdout": "one JSON object conforming to #/$defs/cleanup_result followed by newline; only if all issued resources removed",
+              "stderr": "empty"
+            },
+            "1": {
+              "stdout": "one JSON object conforming to #/$defs/cleanup_result followed by newline; retained is nonempty",
+              "stderr": "redacted diagnostic or empty"
+            },
+            "2": {
+              "stdout": "empty",
+              "stderr": "redacted diagnostic; invalid manifest or failed verification"
+            }
+          }
+        }
+      },
+      "ownership": "create writes a new, exclusive manifest before resource use. inspect and cleanup accept only that issued manifest (not a path list). Check physical root, Git common dir and each worktree's .git gitdir independently; enumerate linked registrations even outside parent. Reject symlinks, read-only .git, missing or modified ownership proof, unknown/unowned nested paths and active/unconfirmed roles. On failed removal retain parent and report; never force, prune globally or remove a registered outside worktree by deleting its parent."
+    },
+    "workspace_ops": {
+      "path": ".agents/scripts/workspace_ops.py",
+      "route": {
+        "argv": [
+          "uv",
+          "run",
+          "--project",
+          "<absolute TOOL_ROOT>/tools/devenv",
+          "--locked",
+          "python",
+          "<absolute TOOL_ROOT>/.agents/scripts/workspace_ops.py",
+          "route",
+          "<which|show>",
+          "<absolute target root|registry key>",
+          "--registry",
+          "<absolute registry path>"
+        ],
+        "cwd": "absolute TOOL_ROOT; which target is physical checkout root, show target is registry name or owner/repo; --registry is passed through to existing tools.workspace wire format, not independently reinterpreted",
+        "exits": {
+          "0": {
+            "stdout": "one unmodified tools.workspace which/show JSON object followed by newline",
+            "stderr": "empty"
+          },
+          "2": {
+            "stdout": "empty",
+            "stderr": "redacted diagnostic; no fallback to another checkout"
+          }
+        },
+        "compatibility": "Preserve which/show JSON fields and --registry behavior. Existing route_of, route_show, project_clone, assert_working_root callers remain usable unchanged; no writes to registered clones."
+      }
+    },
+    "secret_scan": {
+      "path": ".agents/scripts/secret_scan.py",
+      "commit-scan": {
+        "argv": [
+          "uv",
+          "run",
+          "--project",
+          "<absolute TOOL_ROOT>/tools/devenv",
+          "--locked",
+          "python",
+          "<absolute TOOL_ROOT>/.agents/scripts/secret_scan.py",
+          "commit-scan",
+          "--cwd",
+          "<absolute linked worktree root>",
+          "--name",
+          "<registered name>",
+          "--remote",
+          "<base remote>",
+          "--branch",
+          "<base branch>",
+          "--policy",
+          "<base-config|default>"
+        ],
+        "cwd": "absolute TOOL_ROOT; --cwd selects and verifies the linked worktree root",
+        "exits": {
+          "0": {
+            "stdout": "exact scanned HEAD SHA once followed by newline; no other bytes",
+            "stderr": "redacted scanner progress or empty"
+          },
+          "1": {
+            "stdout": "empty",
+            "stderr": "redacted finding/scan-failed diagnostic"
+          },
+          "2": {
+            "stdout": "empty",
+            "stderr": "redacted invalid-input/base diagnostic"
+          }
+        },
+        "safety": "base-config uses the freshly fetched base's .gitleaks.toml; default is only for a registered project whose rule uses no config (blog) and rejects local config or ignore. Preserve scan_base_sha single-fetch SHA, no tracking-ref substitution, same base..scanned SHA and git log -p -U0 --text --no-textconv --no-color --diff-merges=separate preflight with stdout discarded and stderr required empty. Gitleaks git --redact --ignore-gitleaks-allow with empty excludes, unset GITLEAKS_CONFIG and GITLEAKS_CONFIG_TOML, and fail on detection, tool error or stderr from preflight. No push. Existing shell callers scan_before_push, scan_commit_range and blog variant remain functional until deliberate migration; caller compares stdout SHA with verified/publication SHA."
+      },
+      "body-scan": {
+        "argv": [
+          "uv",
+          "run",
+          "--project",
+          "<absolute TOOL_ROOT>/tools/devenv",
+          "--locked",
+          "python",
+          "<absolute TOOL_ROOT>/.agents/scripts/secret_scan.py",
+          "body-scan",
+          "--body",
+          "<absolute existing body file>",
+          "--cwd",
+          "<absolute owned scratch root>"
+        ],
+        "cwd": "absolute TOOL_ROOT; --cwd is an isolated owned scratch root",
+        "exits": {
+          "0": {
+            "stdout": "empty",
+            "stderr": "empty"
+          },
+          "1": {
+            "stdout": "empty",
+            "stderr": "redacted detection or scan-failed diagnostic"
+          },
+          "2": {
+            "stdout": "empty",
+            "stderr": "redacted invalid-input diagnostic"
+          }
+        },
+        "safety": "Scan the full body in isolated temporary scratch with approved Gitleaks, --redact, --ignore-gitleaks-allow and an empty exclude/ignore file; disallow local or environment config and fail closed on unreadable body, missing scanner, detection or scanner failure. Never publish or include body contents in output."
+      }
+    },
+    "observe": {
+      "path": ".agents/skills/issue-to-pr/evals/shell-permissions/observe.py",
+      "argv": [
+        "uv",
+        "run",
+        "--project",
+        "tools/devenv",
+        "--locked",
+        "python",
+        ".agents/skills/issue-to-pr/evals/shell-permissions/observe.py",
+        "--run",
+        "<manifest JSON>",
+        "--events",
+        "<events JSONL>"
+      ],
+      "exits": {
+        "0": {
+          "stdout": "one aggregate JSON object followed by newline; target_requests null unless eligible",
+          "stderr": "empty"
+        },
+        "2": {
+          "stdout": "empty",
+          "stderr": "redacted invalid observation input"
+        }
+      },
+      "input": "manifest: #/$defs/observation_manifest; each events JSONL line: #/$defs/observation_event. Duplicate stages rejected; unknown event fields rejected. An event marked stage_completed with stage fixture proves fixture creation; mere request or run end does not.",
+      "output": "#/$defs/observation_result"
+    }
+  },
+  "$defs": {
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "role",
+        "git_dir",
+        "git_common_dir"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "parent",
+            "owned-clone",
+            "linked-checkout"
+          ]
+        },
+        "git_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "git_common_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "issued_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "owner_id",
+        "kind",
+        "parent",
+        "resources"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "empty",
+            "owned-clone",
+            "linked-checkout"
+          ]
+        },
+        "parent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/resource"
+          }
+        }
+      }
+    },
+    "create_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifest",
+        "owner_id"
+      ],
+      "properties": {
+        "manifest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "inspection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "owner_id",
+        "resources",
+        "outside_registrations",
+        "safe_to_cleanup"
+      ],
+      "properties": {
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resource"
+          }
+        },
+        "outside_registrations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "safe_to_cleanup": {
+          "type": "boolean"
+        }
+      }
+    },
+    "cleanup_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "owner_id",
+        "removed",
+        "retained",
+        "removed_parent"
+      ],
+      "properties": {
+        "owner_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "retained": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "removed_parent": {
+          "type": "boolean"
+        }
+      }
+    },
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "observation_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "run_id",
+        "condition_sha256",
+        "role",
+        "kind",
+        "expected_stages"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "condition_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "role": {
+          "enum": [
+            "controller",
+            "agent-tool",
+            "runner",
+            "read-only"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "pilot",
+            "baseline",
+            "comparison",
+            "control"
+          ]
+        },
+        "expected_stages": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        }
+      }
+    },
+    "observation_event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "request_id",
+            "stage"
+          ],
+          "properties": {
+            "event": {
+              "const": "request"
+            },
+            "request_id": {
+              "$ref": "#/$defs/identifier"
+            },
+            "stage": {
+              "$ref": "#/$defs/identifier"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "request_id",
+            "cause",
+            "evidence"
+          ],
+          "properties": {
+            "event": {
+              "enum": [
+                "approval",
+                "automatic_denial",
+                "completed"
+              ]
+            },
+            "request_id": {
+              "$ref": "#/$defs/identifier"
+            },
+            "cause": {
+              "enum": [
+                "empty_rm",
+                "shell_c_rm",
+                "shell_parse",
+                "required",
+                "other",
+                "unknown"
+              ]
+            },
+            "evidence": {
+              "enum": [
+                "runtime",
+                "operator",
+                "unavailable"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "stage"
+          ],
+          "properties": {
+            "event": {
+              "const": "stage_completed"
+            },
+            "stage": {
+              "$ref": "#/$defs/identifier"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "exit_code"
+          ],
+          "properties": {
+            "event": {
+              "const": "run_ended"
+            },
+            "exit_code": {
+              "type": "integer"
+            }
+          }
+        }
+      ]
+    },
+    "observation_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "stage",
+        "approval",
+        "automatic_denial",
+        "completed",
+        "cause"
+      ],
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approval": {
+          "type": "boolean"
+        },
+        "automatic_denial": {
+          "type": "boolean"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "cause": {
+          "enum": [
+            "empty_rm",
+            "shell_c_rm",
+            "shell_parse",
+            "required",
+            "other",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "observation_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "run_id",
+        "condition_sha256",
+        "role",
+        "kind",
+        "missing",
+        "stages",
+        "requests",
+        "eligible",
+        "target_requests"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "run_id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "condition_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "role": {
+          "enum": [
+            "controller",
+            "agent-tool",
+            "runner",
+            "read-only"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "pilot",
+            "baseline",
+            "comparison",
+            "control"
+          ]
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          }
+        },
+        "stages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/observation_request"
+          }
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "target_requests": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/observation_request"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
