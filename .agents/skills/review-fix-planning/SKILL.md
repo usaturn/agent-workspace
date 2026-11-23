@@ -108,7 +108,9 @@ Unverifiedは必要確認を自力で続ける。Skip/Resolved/Holdへ隠さな�
 
 親main rootは `uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root` で得る。Spec/Planはその `docs_draft/superpowers/` に保存し、commitしない。feature worktree、public、他repoのclone、`docs/superpowers/`には置かない。
 
-Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断対応、現行/base SHA、変更種類、重大度と再評価、状態/基準/理由、継承/変更/新根拠、未確認、Hold選択、必須と追加Fix、持ち越し、全読/実行範囲を残す。各Fixに原因/性質/同種範囲/検索結果、手法、採用しない変更、全violates変種・inconsistent記述の対象/受け入れ基準を書く。uncheckedなら不足と理由を書く。使用一覧、verdict件数、レビュアー表、plannerの正確なモデル、fix-checkの回数/ファイル/指摘、状況コメントURL、結果/停止理由も追記する。構造修正（`references/decisions.md` の「構造修正の push の前の確認」。[根本原因の調査](references/root-cause-investigation.md)で特定した構造を直す修正と、それに影響する後続の修正）では「構造修正の確認」節に確認表のパス・実行した行と結果・後段の確認の状態を書き、外部への書き込み・復旧を扱う変更では、構造修正かどうかにかかわらず、同じ節の「防御範囲」に従ってSpecとPlanの受け入れ基準に防御範囲を書く。
+Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断対応、現行/base SHA、変更種類、重大度と再評価、状態/基準/理由、継承/変更/新根拠、未確認、Hold選択、必須と追加Fix、持ち越し、全読/実行範囲を残す。各Fixに原因/性質/同種範囲/検索結果、手法、採用しない変更、全violates変種・inconsistent記述の対象/受け入れ基準を書く。uncheckedなら不足と理由を書く。使用一覧、verdict件数、レビュアー表、plannerの正確なモデル、fix-checkの回数/ファイル/指摘、状況コメントURL、結果/停止理由も追記する。
+
+構造修正（`references/decisions.md` の「構造修正の push の前の確認」。[根本原因の調査](references/root-cause-investigation.md)で特定した構造を直す修正と、それに影響する後続の修正）では、Spec の「構造修正の確認」節に確認表のパス・実行した行と結果・後段の確認の状態を書く。外部への書き込み・復旧を扱う変更では、構造修正かどうかにかかわらず、`references/decisions.md` の「構造修正の push の前の確認」の「防御範囲」に従い、そこで定める場所に防御範囲を書く。
 
 `superpowers:writing-plans` でTask別の担当ファイル・操作・受け入れコマンド・テスト要否/理由を書く。テストの採否は **AGENTS.md「テストの採用基準」**のうち対象repositoryに当たる項で決める。文書の文言照合や運用値の写しのテストはどのrepositoryでも足さない。ワークスペースでは表に出ない失敗だけをテストにし、壊れたらエラーで分かる挙動のテストを足さない。登録プロジェクトでは `.agents/projects/<name>.md` の規則（無ければAGENTS.mdの登録プロジェクトの項）で書くテストを書く。テストを省くTaskは実行/構造/行動比較等の代替確認を書く。追加の拒否には、受け入れ続ける実入力をSpecに列挙する。その受け入れ確認も同じ採用基準でテスト要否を決め、必要なら挙動テスト、不要なら変更に合う代替確認をPlanに残す。既存の仕組みの削除/統合と、新しい分岐追加を比較する。
 
