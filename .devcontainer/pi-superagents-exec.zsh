@@ -58,6 +58,86 @@ try {
 ' "$1" "${HOME}" "$2" >/dev/null 2>&1
 }
 
+# 修復で実行・配置するファイルを、相対パスと内容の両方で照合する。
+pi_superagents_repair_digest() {
+    local digest
+    digest="$(node -e '
+const { createHash } = require("node:crypto");
+const { lstatSync, readdirSync, readFileSync } = require("node:fs");
+const path = require("node:path");
+const root = process.argv[1];
+const tierDir = ".devcontainer/pi-superagents";
+try {
+    // setup は自分の物理パスを基準に材料を読む。ディレクトリの symlink も辿らない。
+    for (const dir of ["scripts", ".devcontainer", tierDir]) {
+        if (!lstatSync(path.join(root, dir)).isDirectory()) process.exit(1);
+    }
+    const tiers = readdirSync(path.join(root, tierDir))
+        .filter(name => !name.startsWith(".") && name.endsWith(".json"))
+        .sort();
+    if (tiers.length === 0) process.exit(1);
+    const files = [
+        "scripts/setup_pi_superagents.zsh",
+        "scripts/setup_pi_opendesign_go.zsh",
+        ".devcontainer/pi-superagents-exec.zsh",
+        ".devcontainer/pi-superagents-tier-guard.ts",
+        ".devcontainer/pi-opendesign-go-reasoning.ts",
+        ...tiers.map(name => `${tierDir}/${name}`),
+    ];
+    const hash = createHash("sha256");
+    for (const relative of files) {
+        const file = path.join(root, relative);
+        if (!lstatSync(file).isFile()) process.exit(1);
+        const content = readFileSync(file);
+        // パス・内容ともバイト長を先に入れ、ファイル名や内容で境界を変えられないようにする。
+        hash.update(`${Buffer.byteLength(relative)}:`).update(relative);
+        hash.update(`${content.length}:`).update(content);
+    }
+    console.log(hash.digest("hex"));
+} catch {
+    process.exit(1);
+}
+' -- "$1" 2>/dev/null)" || return 1
+    [[ "${digest}" =~ '^[0-9a-f]{64}$' ]] || return 1
+    print -r -- "${digest}"
+}
+
+pi_superagents_write_source_record() (
+    local root="${1:A}" digest temp
+    local target="${HOME}/.local/bin/pi-superagents-source.json"
+    digest="$(pi_superagents_repair_digest "${root}")" || return 1
+    temp="$(mktemp -- "${target}.XXXXXX")" || return 1
+    trap 'rm -f -- "${temp:?}"' EXIT
+    node -e '
+const [root, digest] = process.argv.slice(1);
+console.log(JSON.stringify({ root, digest }));
+' -- "${root}" "${digest}" > "${temp}" || return 1
+    mv -fT -- "${temp}" "${target}"
+)
+
+# 呼び出し側は local -a reply を宣言しておく。
+pi_superagents_read_source_record() {
+    local record
+    reply=()
+    record="$(node -e '
+const { readFileSync, statSync } = require("node:fs");
+const { isAbsolute } = require("node:path");
+const file = process.argv[1];
+try {
+    if (!statSync(file).isFile()) process.exit(1);
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    const { root, digest } = record;
+    if (Object.keys(record).length !== 2 || typeof root !== "string" || !isAbsolute(root) || root.includes("\0") ||
+        typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) process.exit(1);
+    process.stdout.write(`${root}\n${digest}`);
+} catch {
+    process.exit(1);
+}
+' -- "${HOME}/.local/bin/pi-superagents-source.json" 2>/dev/null)" || return 1
+    # 最後の改行で区切る。root に空白や改行があってもそのまま返す。
+    reply=("${record%$'\n'*}" "${record##*$'\n'}")
+}
+
 pi_openai_codex_require_oauth() {
     local agent_dir="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}"
     if [[ "${agent_dir}" == "~" ]]; then
