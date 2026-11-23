@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -126,6 +126,33 @@ def test_a_later_push_by_another_session_is_not_recorded_as_this_runs_fix(loop: 
     run = json.loads((env.run_dirs[-1] / "run.json").read_text(encoding="utf-8"))
     assert run["result"]["outcome"] == "stopped"
     assert ended["next"][-3:] == ["finish", "--run", str(env.run_dirs[-1])]
+
+
+def test_read_back_push_is_not_retried_when_remote_returns_to_previous_head(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    run_dir = Path(env.start()["run_dir"])
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    pushed = env.push("自分の修正")
+    assert env.gh.head() == pushed
+    ref = f"alpha#H-1@{head[:12]}"
+    record_file = tmp_path / "record.json"
+    record = kit.round_record(1, head, "fixes_pushed", [kit.decision(ref, "fix", "new")], commit=pushed)
+    record_file.write_text(json.dumps(record), encoding="utf-8")
+    kit.git(env.work, "push", "-q", "-f", str(env.remote), f"{head}:refs/heads/feature/demo")
+    assert env.gh.head() == head
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(run_dir, github=env.github, record_file=record_file, pushed_sha=pushed)
+
+    assert (error.value.stage, error.value.cause) == ("pushed_head_mismatch", "wait")
+    rejection = loop._default_rejection(error.value, command_name="cycle-end", run_dir=run_dir)
+    operations = [cast(str | list[str], item["operation"]) for item in rejection["next_operations"]]
+    assert any(
+        isinstance(op, list) and "finish" in op and any(arg.startswith("--abort=") for arg in op) for op in operations
+    )
+    assert not any(isinstance(op, str) and "push" in op and "やり直" in op for op in operations)
 
 
 def test_continued_runs_keep_the_cycle_limit_and_failure_counts(loop: Any, env: Any, kit: Any) -> None:
@@ -294,6 +321,40 @@ def test_record_from_an_earlier_run_for_the_same_head_is_not_taken(loop: Any, en
     env.gh.post_record(kit.round_record(2, head, "stopped", [], stop_reason="external: 二回目の計画の停止", seats=[]))
     ended = loop.cycle_end(run_dir, github=env.github)
     assert (ended["round"], ended["stop_reason"]) == (2, "external: 二回目の計画の停止")
+
+
+def test_waiting_finalize_from_an_earlier_run_needs_this_cycles_record(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    first = Path(env.start()["run_dir"])
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    comment_id = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
+    result = tmp_path / "final.json"
+    result.write_text(
+        json.dumps(
+            {
+                "outcome": "stopped",
+                "merged": False,
+                "issues": [],
+                "wait_for": "mergeable",
+                "comment": {"comment_id": comment_id},
+                "rejection": {"target": {"repository": "Usaturn/Maatlog-POC", "number": kit.number, "revision": head}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(loop.LoopError) as pending:
+        loop.cycle_end(first, github=env.github, finalize_result=result)
+    assert pending.value.stage == "finalize_pending"
+    loop.finish(first, abort="external: テストの中断")
+
+    second = Path(env.start()["run_dir"])
+    reuse_or_run(loop, env)
+    with pytest.raises(loop.LoopError) as stale:
+        loop.cycle_end(second, github=env.github, finalize_result=result)
+
+    assert stale.value.stage == "record_missing"
 
 
 def test_a_differently_cased_pr_url_shares_the_lock(loop: Any, env: Any) -> None:

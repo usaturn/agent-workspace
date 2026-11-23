@@ -313,16 +313,16 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | コード | `stage` | `rejection.cause` | 条件 |
 | --- | --- | --- | --- |
 | 3 | `state` | `order` / `ended` | 計画中のサイクルが無い、または run が終了済み |
-| 2 | `arguments` | `input` | `--finalize-result` の欠落・形式違い、待ちの結果の `rejection.target` の欠落・PR または HEAD の不一致、`fixes_pushed` の `--pushed-sha` の欠落など |
-| 4 | `record_missing` | `record` | このサイクルの判断の記録が PR に無く、`--record-file` も無い（finalize の待ち・確認待ちの判定が先） |
-| 4 | `record_inconsistent` | `record` | `--record-file` の記録が壊れているか PR・HEAD・`round` が違う、`check_input_basis`・`check_against` の失敗、受け付けない `outcome` など |
+| 2 | `arguments` | `input` | `--finalize-result` の欠落・形式違い、待ちの結果の `rejection.target` の欠落・PR または HEAD の不一致、結果の `comment.comment_id` と採用した PR 上の記録の不一致、`fixes_pushed` の `--pushed-sha` の欠落など |
+| 4 | `record_missing` | `record` | このサイクルの判断の記録が PR に無く、`--record-file` も無い。finalize の待ち・確認待ちでも、先にこのサイクルの判断の記録を照合する |
+| 4 | `record_inconsistent` | `record` | `--record-file` の記録が壊れているか PR・HEAD・`round` が違う、`check_input_basis`・`check_against` の失敗、受け付けない `outcome` など。未投稿の記録の整合検査では両方の検査の問題を `errors` にまとめる |
 | 4 | `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない |
 | 4 | `pushed_head_mismatch` | `record` | `--pushed-sha` と記録の `commit` が違うか、`commit` が push 前のサイクルの HEAD と同じ |
-| 4 | `pushed_head_mismatch` | `wait` | PR の HEAD が push 前のサイクルの HEAD のままか、記録の `commit` の祖先（compare の `behind`）。remote の読み取りへ進む |
+| 4 | `pushed_head_mismatch` | `wait` | PR の HEAD が push 前のサイクルの HEAD のままか、記録の `commit` の祖先（compare の `behind`）。remote の読み取りへ進み、読み戻し済みの `--pushed-sha` と違えば push を再送せず中断する |
 | 4 | `pushed_head_mismatch` | `head_moved` | PR の HEAD が記録の `commit` を含まない（`diverged`）、または compare が想定外の値 |
 | 4 | `merge_mismatch` | `wait` | finalize の結果は `merged: true` だが、PR は未マージ |
 | 4 | `merge_mismatch` | `record` | finalize は `merged: true` だが別の HEAD がマージされた、または finalize の結果は `no_fix_needed` だが `merged: false` |
-| 4 | `finalize_pending` | `wait` | この PR・HEAD に一致する finalize の `stopped` の結果で、`merged: false` かつ `wait_for` が `ci`・`mergeable` のいずれか、または `blocked_by` が `merge_unconfirmed`・`record_unconfirmed` のいずれか。判断の記録が PR にまだ無い場合も同じ |
+| 4 | `finalize_pending` | `wait` | このサイクルの判断の記録（PR のコメントか `--record-file`）を照合し、同じ PR・HEAD の finalize の `stopped` の結果で、`merged: false` かつ `wait_for` が `ci`・`mergeable` のいずれか、または `blocked_by` が `merge_unconfirmed`・`record_unconfirmed` のいずれか。finalize の診断を `errors`（`check: finalize.<元の check>`）、保全情報とコメントの参照を `preserved` に引き継ぐ |
 
 `cycle-end` は拒否で `run.json`・`cycle-<n>.json` を書き換えない。`cause: wait`（`scope: operation`）はサイクルも run も終えていないことを示す。`rejection.next_operations` の `operation`・`when`・`effect` を読み、条件を満たす操作の後に同じ `cycle-end` をやり直す。cause だけを見て繰り返さない。
 

@@ -2750,48 +2750,94 @@ def _finalize_pending_operations(run_dir: Path, run: RunRecord, kind: str) -> li
 
 
 def _read_cycle_finalize(
-    run_dir: Path, run: RunRecord, cycle: CycleRecord, path: Path, round_dir: Path | None
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    path: Path,
+    round_dir: Path | None,
+    *,
+    record_file: Path | None,
+    comment_id: int | None,
 ) -> dict[str, Any]:
+    cycle_target = _cycle_target(run_dir, run, cycle)
+    preserved = _cycle_end_preserved(
+        run, record_file=record_file, comment_id=comment_id, finalize_result=path, round_dir=round_dir
+    )
     try:
         result = _read_finalize(path)
     except LoopError as error:
-        error.target = _cycle_target(run_dir, run, cycle)
+        error.target = cycle_target
         error.errors = [{"check": "arguments", "location": str(path), "message": error.reason}]
-        error.preserved = _cycle_end_preserved(run, finalize_result=path, round_dir=round_dir)
+        error.preserved = preserved
         error.operations = [_finalize_input_operation()]
         raise
     kind = _finalize_pending_kind(result)
-    if kind is None:
-        return result
-    cycle_target = _cycle_target(run_dir, run, cycle)
-    preserved = _cycle_end_preserved(run, finalize_result=path, round_dir=round_dir)
-    mismatches = _finalize_pending_target_errors(run, cycle, path, result)
+    mismatches = _finalize_pending_target_errors(run, cycle, path, result) if kind is not None else []
+    raw_comment = result.get("comment")
+    comment = cast(dict[str, Any], raw_comment) if isinstance(raw_comment, dict) else {}
+    finalize_comment_id = comment.get("comment_id")
+    if (
+        comment_id is not None
+        and "comment_id" in comment
+        and (type(finalize_comment_id) is not int or finalize_comment_id != comment_id)
+    ):
+        mismatches.append(
+            {
+                "check": "comment_id",
+                "location": f"{path}#comment.comment_id",
+                "message": "finalize のコメントとこのサイクルの判断の記録を照合する",
+                "expected": comment_id,
+                "actual": finalize_comment_id,
+            }
+        )
     if mismatches:
         raise LoopError(
             2,
             "arguments",
-            "待ちの finalize の対象がこのサイクルの PR・HEAD と一致しない",
+            "finalize の対象がこのサイクルの PR・HEAD または判断の記録と一致しない",
             target=cycle_target,
             errors=mismatches,
             preserved=preserved,
             operations=[_finalize_input_operation()],
         )
+    if kind is None:
+        return result
+
+    raw_rejection = result.get("rejection")
+    rejection = cast(dict[str, Any], raw_rejection) if isinstance(raw_rejection, dict) else {}
+    errors = [
+        {"check": key, "location": f"{path}#{key}", "message": message, "actual": result.get(key)}
+        for key, message in (
+            ("wait_for", "finalize が待っている状態"),
+            ("blocked_by", "finalize が確認できていない操作"),
+            ("wait", "finalize の待機の記録"),
+            ("stop_reason", "finalize の停止理由"),
+        )
+        if key == "stop_reason" or key in result
+    ]
+    raw_errors = rejection.get("errors")
+    if isinstance(raw_errors, list):
+        for item in cast(list[Any], raw_errors):
+            if isinstance(item, dict):
+                diagnostic = cast(dict[str, Any], item)
+                if isinstance(check := diagnostic.get("check"), str):
+                    errors.append({**diagnostic, "check": f"finalize.{check}"})
+    raw_preserved = rejection.get("preserved")
+    if isinstance(raw_preserved, list):
+        for item in cast(list[Any], raw_preserved):
+            if isinstance(item, dict) and item not in preserved:
+                preserved.append(cast(dict[str, Any], item))
+    if type(finalize_comment_id) is int and not any(
+        item.get("kind") == "pr_comment" and item.get("id") == finalize_comment_id for item in preserved
+    ):
+        preserved.extend(_cycle_end_preserved(run, comment_id=finalize_comment_id))
     raise LoopError(
         4,
         "finalize_pending",
         f"finalize の待ち・確認待ちが残っている（{kind}）",
         cause="wait",
         target=cycle_target,
-        errors=[
-            {"check": key, "location": f"{path}#{key}", "message": message, "actual": result.get(key)}
-            for key, message in (
-                ("wait_for", "finalize が待っている状態"),
-                ("blocked_by", "finalize が確認できていない操作"),
-                ("wait", "finalize の待機の記録"),
-                ("stop_reason", "finalize の停止理由"),
-            )
-            if key == "stop_reason" or key in result
-        ],
+        errors=errors,
         preserved=preserved,
         operations=_finalize_pending_operations(run_dir, run, kind),
     )
@@ -2922,7 +2968,14 @@ def _hash_if_file(path: Path) -> tuple[str | None, str | None]:
 
 
 def _cycle_end_record(
-    github: GitHub, run_dir: Path, run: RunRecord, cycle: CycleRecord, record_file: Path | None
+    github: GitHub,
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    record_file: Path | None,
+    *,
+    finalize_result: Path | None,
+    round_dir: Path | None,
 ) -> tuple[dict[str, Any], int | None, Literal["fixes_pushed", "no_fix_needed", "stopped"]]:
     pr_key = run.pr.key()
     cycle_target = _cycle_target(run_dir, run, cycle)
@@ -2931,7 +2984,9 @@ def _cycle_end_record(
     except LoopError as error:
         if error.stage == "record_inconsistent":
             error.target = cycle_target
-            error.preserved = _cycle_end_preserved(run, record_file=record_file)
+            error.preserved = _cycle_end_preserved(
+                run, record_file=record_file, finalize_result=finalize_result, round_dir=round_dir
+            )
         raise
     # このサイクルの記録は、cycle-begin の後に投稿された（round が増えた）ものだけ。
     # 前の run の同じ HEAD の記録を拾わない
@@ -2943,19 +2998,30 @@ def _cycle_end_record(
     latest = max(matching, key=lambda entry: (entry["round"], entry["comment_id"]), default=None)
     comment_id = cast(int, latest["comment_id"]) if latest is not None else None
     if comment_id is None and record_file is None:
+        operations: list[dict[str, Any]] = []
+        if finalize_result is not None:
+            operations.append(
+                _operation(
+                    "finalize.py に渡した記録の JSON を --record-file にも渡し、同じ引数で cycle-end",
+                    "finalize が投稿前に待ち・確認待ちを返し、JSON がこのサイクルの記録と確かめた",
+                    "未投稿の記録と finalize の結果をこのサイクルに照合する",
+                )
+            )
         raise LoopError(
             4,
             "record_missing",
             f"サイクル {cycle.cycle} の HEAD {cycle.head[:12]} の判断の記録が PR に無い。"
-            "計画を続け、状況コメントを投稿してから cycle-end を呼ぶ",
+            "このサイクルの判断の記録を確認してから cycle-end を呼ぶ",
             next_command=command("cycle-end", "--run", str(run_dir)),
             cause="record",
             target=cycle_target,
             errors=[{"check": "record", "location": run.pr.url, "message": "このサイクルの判断の記録が無い"}],
+            preserved=_cycle_end_preserved(run, finalize_result=finalize_result, round_dir=round_dir),
             operations=[
+                *operations,
                 _operation(
                     "計画を最後まで進めて状況コメントを投稿し、同じ引数で cycle-end",
-                    "計画・投稿を続けられる",
+                    "finalize の投稿前の待ち・確認待ちではなく、計画・投稿を続けられる",
                     "PR の判断の記録を読み直す",
                 ),
                 _operation(
@@ -2974,7 +3040,7 @@ def _cycle_end_record(
     location = f"{run.pr.url}#issuecomment-{comment_id}" if comment_id is not None else str(record_file)
 
     def inconsistent(
-        problems: Sequence[str], *, bad_file: bool = False, comparisons: Mapping[str, tuple[Any, Any]] | None = None
+        problems: Sequence[str], *, comparisons: Mapping[str, tuple[Any, Any]] | None = None
     ) -> LoopError:
         errors: list[dict[str, Any]] = []
         for problem in problems:
@@ -2983,12 +3049,11 @@ def _cycle_end_record(
             if comparisons is not None and field in comparisons:
                 item["expected"], item["actual"] = comparisons[field]
             errors.append(item)
-        if bad_file:
+        if comment_id is None:
             retry = _operation(
-                "正しい --record-file を渡して cycle-end を 1 回",
-                "投稿しようとしたこのサイクルの記録と照合し、別のファイルを渡していたと確かめた。"
-                "記録の作り直しは review-fix-planning の規則に従う",
-                "正しいファイルで記録を照合する",
+                "正しいファイルを未投稿のまま --record-file で渡し直し、同じ cycle-end を 1 回",
+                "このサイクルの正しいファイルを確認した、または根拠を確認し review-fix-planning の規則で記録を直した",
+                "訂正した入力を、投稿せずに照合する",
             )
         else:
             retry = _operation(
@@ -3003,7 +3068,13 @@ def _cycle_end_record(
             cause="record",
             target=cycle_target,
             errors=errors,
-            preserved=_cycle_end_preserved(run, record_file=record_file, comment_id=comment_id),
+            preserved=_cycle_end_preserved(
+                run,
+                record_file=record_file,
+                comment_id=comment_id,
+                finalize_result=finalize_result,
+                round_dir=round_dir,
+            ),
             operations=[
                 retry,
                 _operation(
@@ -3014,6 +3085,8 @@ def _cycle_end_record(
             ],
         )
 
+    problems: list[str] = []
+    stale_round = False
     if comment_id is not None:
         body = next(cast(str, comment["body"]) for comment in comments if comment["id"] == comment_id)
         record = cast(dict[str, Any], records.extract_record(body))
@@ -3025,36 +3098,37 @@ def _cycle_end_record(
         try:
             record = cast(dict[str, Any], records.validate_record(read_json(record_file)))
         except LoopError as error:
-            raise inconsistent([error.reason], bad_file=True) from error
+            raise inconsistent([error.reason]) from error
         except records.RecordError as error:
-            raise inconsistent(error.problems, bad_file=True) from error
+            raise inconsistent(error.problems) from error
         mismatches: dict[str, tuple[Any, Any]] = {}
         if record["pr"] != pr_key:
             mismatches["pr"] = (pr_key, record["pr"])
         if record["reviewed_head"] != cycle.head:
             mismatches["reviewed_head"] = (cycle.head, record["reviewed_head"])
-        if record["round"] <= cycle.prior_round:
-            mismatches["round"] = (f"> {cycle.prior_round}", record["round"])
+        stale_round = record["round"] <= cycle.prior_round
         if mismatches:
+            if stale_round:
+                mismatches["round"] = (f"> {cycle.prior_round}", record["round"])
             raise inconsistent(
                 [f"{field}: --record-file の記録は、このサイクルのものではない" for field in mismatches],
-                bad_file=True,
                 comparisons=mismatches,
             )
         prior = state
         try:
             records.check_input_basis(record, prior)
         except records.RecordError as error:
-            raise inconsistent(error.problems) from error
+            problems.extend(error.problems)
     try:
         records.check_against(record, prior)
     except records.RecordError as error:
+        problems.extend(error.problems)
+    if stale_round and not any(problem.startswith("round:") for problem in problems):
+        problems.append("round: --record-file の記録は、このサイクルのものではない")
+    if problems:
         expected_round = max((cast(int, entry["round"]) for entry in prior["rounds"]), default=0) + 1
-        raise inconsistent(
-            error.problems,
-            bad_file=comment_id is None and record["round"] != expected_round,
-            comparisons={"round": (expected_round, record["round"])},
-        ) from error
+        expected = f"> {cycle.prior_round}" if stale_round else expected_round
+        raise inconsistent(problems, comparisons={"round": (expected, record["round"])})
     outcome = cast(str, record["outcome"])
     if outcome not in OUTCOMES:
         raise inconsistent(
@@ -3077,20 +3151,9 @@ def _push_wait_operations(remote_command: list[str], abort_command: list[str]) -
             "push を再送せず、PR の HEAD を読み直す",
         ),
         _operation(
-            "review-fix-planning の手順で push を 1 回やり直し、同じ引数で cycle-end",
-            "記録が --record-file だけで PR に未投稿、かつ remote が push 前の ref のまま"
-            "（recoverable-failures.md の (f)）",
-            "push 前の状態と確かめられた場合だけ push を再試行する",
-        ),
-        _operation(
             abort_command,
-            "記録が投稿済みで remote が記録の commit と異なる。投稿時点では PR の HEAD が記録の commit と一致していた",
-            "後から外された commit を再送せず、この run を閉じる",
-        ),
-        _operation(
-            abort_command,
-            "記録が未投稿で、remote が記録の commit でも push 前の ref でもない",
-            "別の push を上書きせず、この run を閉じる",
+            "remote が読み戻し済みの --pushed-sha と異なる（push 前の HEAD に戻った場合も含む）",
+            "読み戻し後の変更を上書きしないよう、push を再送せずこの run を閉じる（最終停止の条件 3）",
         ),
     ]
 
@@ -3174,7 +3237,7 @@ def _check_cycle_push(
     if pull.head_sha == commit:
         return None
 
-    # push 前の HEAD のままなら、記録の commit がまだ GitHub に無くても待てる。
+    # PR の表示が push 前の HEAD のままなら、compare ではなく remote の読み直しを案内する。
     comparison_status = None
     if pull.head_sha != cycle.head:
         try:
@@ -3253,12 +3316,18 @@ def cycle_end(
             error.target = _cycle_target(run_dir, run, existing[-1])
         raise error
     cycle = existing[-1]
-    # finalize は判断の記録を投稿する前にも待つ。記録が無くても先に待ちを判定する。
-    result = (
-        _read_cycle_finalize(run_dir, run, cycle, finalize_result, round_dir) if finalize_result is not None else None
-    )
     github = github or GitHub()
-    record, comment_id, outcome = _cycle_end_record(github, run_dir, run, cycle, record_file)
+    # finalize の再実行を案内する前に、判断の記録がこのサイクルのものか確かめる。
+    record, comment_id, outcome = _cycle_end_record(
+        github, run_dir, run, cycle, record_file, finalize_result=finalize_result, round_dir=round_dir
+    )
+    result = (
+        _read_cycle_finalize(
+            run_dir, run, cycle, finalize_result, round_dir, record_file=record_file, comment_id=comment_id
+        )
+        if finalize_result is not None
+        else None
+    )
     pull = github.pull(run.pr.repository, run.pr.number)
     final_outcome = outcome
     stop_reason = cast(str | None, record.get("stop_reason"))
