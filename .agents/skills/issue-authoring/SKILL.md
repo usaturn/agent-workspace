@@ -19,7 +19,7 @@ Issue の書式は `.agents/issue-format.md` だけが定める。このスキ�
 
 ## 共通の動作
 
-- 対象のリポジトリは `repository-ownership` の `route_show`（名前・`owner/repo`）で決める。登録されていなければ止まる（登録を勧めない）。登録プロジェクトの clone が無くても続けられる
+- 対象のリポジトリは `repository-ownership` の `route_show`（名前・`owner/repo`）で決める。登録されていなければ止まる（登録を勧めない）。登録プロジェクトの clone が無くても続けられる。起票先は登録先のリポジトリとし、`upstream` に宣言した上流には起票しない。
 - 登録プロジェクトなら `.agents/projects/<name>.md` を読み、規則を守る（例: nova は、本文をほかのリポジトリの Issue に写さない）
 - 番号を受け取っても `gh issue view` で Issue かどうかを確かめない（PR の番号にも成功する）。`draft` が PR の番号を `not_an_issue` で止める
 
