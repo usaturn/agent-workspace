@@ -81,6 +81,19 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 
 `state.json` と `repo/` を含む作業領域は、後続の登録（`repo-register`）で使うため、完了しても消さない。登録しないと利用者が決めたときだけ、このスキルで作業領域を削除してよい。その場合は作成時の完全パスを `uv run --no-project python .agents/scripts/agent_tmp.py rm "${WORK_DIR:?}"` に渡す。
 
+## 用意している種類
+
+| `--kind` | 内容 | 既定の検証入口 |
+|---|---|---|
+| `generic` | 汎用の開発リポジトリ（既定） | `./scripts/verify.sh` |
+| `external-tool` | Resonite と連携する外部ツール。言語を決めていない雛形で、Python の前提を含まない | `./scripts/verify.sh` |
+| `external-tool-python` | Resonite と連携する外部ツール。Python 3.14 以上・uv | `./scripts/verify.sh` |
+
+- 外部ツールは Resonite の外で動くツール（`resoloop import`・`bundle` で取り出したものを変換するツール、Blender で変換するツールなど）。Resonite 内のツール（装備ツール・操作 UI・ProtoFlux）は item の種類で扱う。
+- 外部ツールの検証入口は、最初に `./scripts/check-common.sh` で、空白の誤りと、`.gitignore` の対象なのに追跡されているファイル（認証情報・`.resoloop/` の state・生成物）を検査する。ほかの言語の雛形は、`external-tool-<言語>`（`base = "external-tool"`）として足し、`scripts/verify.sh` で `check-common.sh` の後に言語の検査を続ける。
+- `external-tool-python` は生成時に `uv lock` と `uv sync` を実行するため、ネットワークが必要。リポジトリ名から配布名と import 名を作り、末尾の区切り文字と import 名の数字始まりを補正する。配布名は依存の配布名との重複を、import 名は Python の予約語・ソフトキーワード、起動時に読み込まれる名前、雛形の最上位のディレクトリ名、検証用の Python 環境で見つかるモジュール名との重複を避ける。実際の名前の対応は生成した `docs/development.md` に書く。
+- 試作から独立したリポジトリへ移す手順は [references/external-tool-migration.md](references/external-tool-migration.md)。
+
 ## ほかのスキル・profile が使うインターフェース
 
 ### helper の入力
