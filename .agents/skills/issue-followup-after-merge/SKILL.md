@@ -231,7 +231,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - `change` の無い run（`verify`・`record`・`none` だけ）と、`change` の前に止まった run も、準備した `LEDGER` を `end` で閉じて `"$ISSUE_TO_PR_DIR/scripts/run_record.py" post` で投稿する（`outcome` は `"stopped"`、`pr` は `null`）。`finish` のコメントは残作業の記録であり、実行記録とは別である。
    - `stops` の各停止に `stage` を書く。値は `.agents/issue-format.md` の 6 章「停止の段階」の表から、止まった工程に対応するものを選ぶ。
    - この `stopped` の記録の `stops` には、run を終えた理由を 1 件以上書く（`outcome` が `stopped` の記録は `stops` が空だと作れない。`issue-to-pr` 5 章の「停止が無ければ空」は、この記録には当てはめない）。
-     - `finish` まで終えて追加 PR が無い run: `kind: "expected"` の 1 件にする。この正常終了の 1 件の `stage` は、表の「マージ後の残作業」の行から選ぶ。`reason` には、実際に済ませた確認・記録（`verify` の項目と結果、`record` の内容、または残作業なし。未確認を `next` に残したときはその旨も）と、追加の変更が要らないため PR を作る工程に進まずに終えたことを書く。正常に済んだ作業を、失敗・中断・障害として書かない。
+     - `finish` まで終えて追加 PR が無い run: `kind: "expected"` の 1 件にする。この正常終了の 1 件の `stage` は、表の「マージ後の残作業」の行の値にする。`reason` には、実際に済ませた確認・記録（`verify` の項目と結果、`record` の内容、または残作業なし。未確認を `next` に残したときはその旨も）と、追加の変更が要らないため PR を作る工程に進まずに終えたことを書く。正常に済んだ作業を、失敗・中断・障害として書かない。
      - 実際の停止の理由がある run（2 章の 8 のオプション検査の拒否、`finish` の拒否を含む 7 章の停止）: その理由を書き、`kind` は `issue-to-pr` 3 章の停止の分類で決める。上の正常な終了の 1 件に置き換えない。
    - `close` まで終えた run（または既に `CLOSED` な Issue に `record`・`none` だけを記録して残作業が無くなった run）では、`STATE` と `FINISH_REQUEST` を置いたセッションディレクトリ（`STATE_SESSION`）を `agent_tmp.py rm` で削除する。未確認・未完了を残して `finish`（`close: false`）で終える run（`--merge` なしの run を含む）と、7 章の止まる run では、再開のためにセッションディレクトリを残し、`STATE` の完全パスを報告する。
 4. **Issue 候補の選別:** 1〜3（`finish`、実行記録の投稿、ボードの子では claim の解放）を終えた後、5 の報告の前に、下の「Issue 候補の選別」を 1 回だけ行う。
@@ -358,7 +358,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 **helper に渡す資料:** 候補ごとに、その案を作った司令塔が JSON を 1 つ書き、手順 1 の入力用のディレクトリに置く。権限の証明ではなく、照合する記録の場所である。未知のキー・壊れた JSON・相対パスは終了コード 2 で拒否される。
 
 ```json
-{"version": 1, "route": "merge", "interactive": false, "pr": "https://github.com/<owner>/<repo>/pull/<N>", "checkout": "<候補のファイルの checkout の絶対パス>", "run_record": "<RECORD_SESSION>/record/attempt-1/result.json"}
+{"version": 1, "route": "merge", "interactive": false, "pr": "https://github.com/<owner>/<repo>/pull/<N>", "checkout": "<候補のファイルの checkout の絶対パス>", "run_record": "<RECORD_SESSION>/record/attempt-<n>/result.json"}
 ```
 
 | キー | 値と取得元 |
@@ -366,7 +366,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 | `route`・`interactive` | 2 の判定（`merge`・`handoff`・`standalone`）。`interactive` は `standalone` でだけ使われ、確かめたときだけ `true` |
 | `pr` | 候補の出典の PR。対象 Issue と同じ repo |
 | `checkout` | 4 の route check に使った checkout（ワークスペースは `$PARENT`、プロジェクトは登録された clone） |
-| `run_record` | 今回の run の `run_record.py post` の `result.json`（`$RECORD_OUT/attempt-1/result.json`） |
+| `run_record` | 今回の run で最後に実行した `run_record.py post` の出力先にある `result.json` の絶対パス（`$RECORD_OUT/attempt-<n>/result.json` の `<n>` は最後の実行の番号）。起票には `status` が `posted` または `already_posted` の記録が必要 |
 
 `handoff`・`standalone` では、6 章の 1 で控えた `followup-survey.json`・`followup-finish-request.json`・`followup-finish.json` が、`run_record` と同じ `RECORD_SESSION` の直下に要る。
 
