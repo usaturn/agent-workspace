@@ -365,6 +365,10 @@ def review(
         )
         return admitted
 
+    def resubmit_of(assignment: Assignment, round_: int) -> Path | None:
+        source: Path | None = review_spec._resubmit_source(DESIGN_REVIEW, request, assignment, round_=round_)
+        return source
+
     summary: dict[str, Any] = review_spec.start(
         DESIGN_REVIEW,
         config,
@@ -372,6 +376,7 @@ def review(
         runner_dir,
         admit=admit,
         compose=_design_composer(request),
+        resubmit_of=resubmit_of,
         continue_from=continue_from,
         adapter_loader=adapter_loader,
     )
@@ -594,15 +599,18 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    request: Any = None
     try:
         if args.command == "check":
             payload = check(args.template.resolve(), args.design_review)
             code = 0
         elif args.command == "review":
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
+            config = load(args.template.resolve(), args.design_review)
+            request = review_spec.read_request(args.request)
             payload = review(
-                load(args.template.resolve(), args.design_review),
-                review_spec.read_request(args.request),
+                config,
+                request,
                 runner_dir,
                 assignment_change_reason=args.assignment_change_reason,
                 continue_from=args.continue_from,
@@ -616,12 +624,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             code = 0 if payload["state"] == "completed" else 1
         elif args.command == "rerequest":
-            payload = rerequest(
-                load(args.template.resolve(), args.design_review),
-                args.review_dir.absolute(),
-                review_spec.read_request(args.request),
-                args.runner_dir.absolute(),
-            )
+            config = load(args.template.resolve(), args.design_review)
+            request = review_spec.read_request(args.request)
+            payload = rerequest(config, args.review_dir.absolute(), request, args.runner_dir.absolute())
             code = 0 if payload["state"] == "completed" else 1
         elif args.command == "submit":
             payload = submit(args.review_dir.absolute(), args.result)
@@ -641,6 +646,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except review_spec.ReviewRejected as error:
         return int(review_spec._error(str(error), rejection=error.rejection))
     except CheckoutAuditError as error:
+        if args.command in {"review", "rerequest"}:
+            return int(
+                review_spec._admission_error(
+                    DESIGN_REVIEW, args.command, error, request, review_spec._cli_source_dir(args)
+                )
+            )
         reason = "checkout_audit: registered checkouts cannot be audited before launch"
         extra: dict[str, object] = {"checkout_audit": [finding.model_dump(mode="json") for finding in error.findings]}
         if args.command == "retry":
@@ -649,6 +660,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             ).rejection
         return int(review_spec._error(reason, **extra))
     except (ConfigError, ReviewInputError, RunnerError, OSError, subprocess.SubprocessError) as error:
+        if args.command in {"review", "rerequest"} and isinstance(error, (ReviewInputError, ConfigError)):
+            return int(
+                review_spec._admission_error(
+                    DESIGN_REVIEW, args.command, error, request, review_spec._cli_source_dir(args)
+                )
+            )
         if args.command == "retry":
             rejected = review_spec._operation_rejection(DESIGN_REVIEW, args.review_dir.absolute(), "retry", error)
             return int(review_spec._error(str(rejected), rejection=rejected.rejection))
