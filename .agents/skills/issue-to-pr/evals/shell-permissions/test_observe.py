@@ -7,13 +7,19 @@ from pathlib import Path
 from typing import cast
 
 
-def _aggregate(tmp_path: Path, records: list[dict[str, object]], *, kind: str = "baseline") -> dict[str, object]:
+def _aggregate(
+    tmp_path: Path,
+    records: list[dict[str, object]],
+    *,
+    kind: str = "baseline",
+    role: str = "controller",
+) -> dict[str, object]:
     # Grouping by command or treating ambiguous/unproven requests as clean zero breaks these tests.
     manifest = {
         "schema_version": 1,
         "run_id": "run-one",
         "condition_sha256": "a" * 64,
-        "role": "controller",
+        "role": role,
         "kind": kind,
         "expected_stages": ["fixture", "work"],
     }
@@ -54,12 +60,23 @@ def _end() -> list[dict[str, object]]:
 
 
 def test_repeated_reports_of_one_request_are_counted_once(tmp_path: Path) -> None:
-    result = _aggregate(tmp_path, _denial("first") + _denial("first") + _end())
+    result = _aggregate(
+        tmp_path,
+        _denial("first")
+        + [
+            {"event": "approval", "request_id": "first", "cause": "empty_rm", "evidence": "runtime"},
+        ]
+        + _denial("first")
+        + _end(),
+        role="read-only",
+    )
     assert result["eligible"] is True
     targets = result["target_requests"]
     requests = result["requests"]
     assert isinstance(targets, list) and len(cast("list[object]", targets)) == 1
     assert isinstance(requests, list) and len(cast("list[object]", requests)) == 1
+    assert targets[0]["approval"] is True
+    assert targets[0]["automatic_denial"] is True
 
 
 def test_distinct_request_ids_remain_distinct(tmp_path: Path) -> None:

@@ -102,10 +102,11 @@ def aggregate(manifest: Manifest, events: list[Event]) -> dict[str, object]:
     for request_id in sorted(seen_ids):
         locations = request_stages[request_id]
         reports = outcomes[request_id]
-        # Repeated identical reports are harmless; conflicting causes or evidence
-        # are not reconciled by guessing which reporter was correct.
+        # Repeated reports and a confirmation followed by its automatic denial
+        # share an ID; conflicting causes or evidence remain uncertain.
         causes = {cause for _, cause, _ in reports}
-        credible = all(evidence != "unavailable" for _, _, evidence in reports)
+        evidence_sources = {evidence for _, _, evidence in reports}
+        credible = len(evidence_sources) == 1 and "unavailable" not in evidence_sources
         cause = next(iter(causes)) if len(causes) == 1 and credible else "unknown"
         if not reports or len(locations) != 1 or cause == "unknown":
             uncertain = True
@@ -121,9 +122,6 @@ def aggregate(manifest: Manifest, events: list[Event]) -> dict[str, object]:
                 "cause": cause,
             }
         )
-        if len({event for event, _, _ in reports if event != "completed"}) > 1:
-            uncertain = True
-            requests[-1]["cause"] = "unknown"
 
     targets = [request for request in requests if request["cause"] in TARGET_CAUSES]
     fixture_proven = stages.get("fixture", False)
@@ -131,7 +129,6 @@ def aggregate(manifest: Manifest, events: list[Event]) -> dict[str, object]:
     positive_baseline = manifest.kind == "baseline" and any(request["automatic_denial"] for request in targets)
     eligible = bool(
         manifest.kind in ("baseline", "comparison")
-        and manifest.role != "read-only"
         and len(ended) == 1
         and ended[0] == 0
         and not uncertain
