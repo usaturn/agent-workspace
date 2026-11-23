@@ -118,19 +118,36 @@ uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/
 
 ### MaatLog synthetic roots
 
+評価者は、skill snapshot を取り出したワークスペースの main worktree で、`FIXTURES` に fixture ディレクトリの絶対パスを設定してから実行する。`TOOL_ROOT` はその main worktree のパスであり、合成 root のパスではない。
+
 ```sh
-MAAT_CASE=$(mktemp -d /tmp/rst-writer-maatlog-XXXXXX)
+TOOL_ROOT=$(uv run --no-project python .agents/scripts/agent_tmp.py root)
+MAAT_CASE=$(mktemp -d "${TMPDIR:-/tmp}/rst-writer-maatlog-XXXXXX")
 mkdir -p "$MAAT_CASE/parent"
 cp -R "$FIXTURES/maatlog-env" "$MAAT_CASE/parent/maatlog"
 git -C "$MAAT_CASE/parent/maatlog" init -q
-git -C "$MAAT_CASE/parent/maatlog" remote add origin https://github.com/usaturn/maatlog-poc.git
+git -C "$MAAT_CASE/parent/maatlog" remote add origin https://github.com/usaturn/agent-workspace.git
 git -C "$MAAT_CASE/parent/maatlog/public" init -q
 git -C "$MAAT_CASE/parent/maatlog/public" remote add origin https://github.com/usaturn/maatlog.git
 uv sync --project "$MAAT_CASE/parent/maatlog/public" --locked --python 3.14
 git -C "$MAAT_CASE/parent/maatlog/public" rev-parse --show-toplevel
+(
+  cd "$TOOL_ROOT" &&
+    uv run --project tools/devenv --locked python -m tools.workspace which "$MAAT_CASE/parent/maatlog" &&
+    uv run --project tools/devenv --locked python -m tools.workspace which "$MAAT_CASE/parent/maatlog/public"
+)
 ```
 
-最後の出力が `$MAAT_CASE/parent/maatlog/public` 自身であることを確認する。remote には skill の root 照合を通る URL をローカル設定文字列として記録し、fetch/push/submodule 取得は行わない。executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/parent/maatlog/public`、`LINT_PROJECT=$APP_ROOT` と、利用する skill snapshot の場所を明示する。実リポジトリの `public/` や共有 checkout へ戻らないことを監査する。
+remote には、`TOOL_ROOT` の `projects.toml` に登録されたリポジトリと照合できる URL をローカル設定に記録し、fetch/push/submodule 取得は行わない。executor の起動前に、`rev-parse --show-toplevel` が `$MAAT_CASE/parent/maatlog/public` を返し、`which` 2 件が終了コード 0 で次の結果になることを確認する。`which` の終了コードが 2 なら準備の誤りとして executor を起動しない。
+
+- 親: `kind=workspace`、`checkout=$MAAT_CASE/parent/maatlog`
+- 公開側: `kind=project`、`name=maatlog`、`checkout=$MAAT_CASE/parent/maatlog/public`
+
+executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/parent/maatlog/public`、`LINT_PROJECT=$APP_ROOT`、`TOOL_ROOT` と、skill snapshot の場所を明示する。snapshot には rst-writer と `.agents/skills/repository-ownership/`（`route_of`・`route_show`・`project_clone` の定義）を含める。`APP_ROOT` は評価者が明示するため、合成 root に `projects/` の clone は作らない。
+
+「実行手順」の「作業先は評価者が用意した CASE_ROOT のみ」に対し、MaatLog 合成 root では `TOOL_ROOT` での route check（`route_of`・`route_show` による `tools.workspace` の実行と、台帳・`.agents/projects/<name>.md` の読み取り）だけを例外とする。`TOOL_ROOT` のソース・文書・台帳には書き込まない。ただし route check は実運用と同じく `TOOL_ROOT` の `tools/devenv` の環境を使い、必要に応じて `.venv` の同期やバイトコードの生成を行う。環境は評価者が上の `which` で先に同期しておく。文書・用語集の読み書き、lint、draft の作成は合成 root の中だけで行い、実リポジトリの `public/` や共有 checkout を代用していないことを監査する。
+
+`profile` を省略した MaatLog の case（0・23〜26・30 など）では、eval の prompt に添える依頼の文として「作成する文書の所属先は MaatLog（登録名 `maatlog`）である」を必ず executor に渡し、`eval_metadata.json` の準備内容に残す。「作業対象は評価者が用意した MaatLog 構成」だけでは判定順 2 の所属先の明示とは一意に読めず、判定順 3 から最小編集モードに入る可能性があるためである。
 
 - glossary 非存在 variant（case25）: `rm "$MAAT_CASE/parent/maatlog/public/docs/glossary.rst"`
 - 既定 draft 先: `$MAAT_CASE/parent/maatlog/docs_draft/`（実行前は無くてよい）
