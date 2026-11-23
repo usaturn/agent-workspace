@@ -43,7 +43,7 @@ blog-site に GitHub Actions は無い。Cloudflare Pages の check run（`Cloud
 
 ```bash
 uv sync
-uv run sphinx-autobuild source _build/html --host 0.0.0.0 --port 8000
+uv run sphinx-autobuild source _build/html --host 127.0.0.1 --port 8000
 ```
 
 配信の挙動（拡張子の付いた URL から拡張子なしの URL への 308 での誘導、存在しないパスへの `404.html` の応答）は `sphinx-autobuild` では再現されない。確かめるときは Pages のローカル配信（ポート 8788）を使う。設定ファイルを置いていないので、配信するディレクトリを引数で渡す:
@@ -51,10 +51,10 @@ uv run sphinx-autobuild source _build/html --host 0.0.0.0 --port 8000
 ```bash
 npm ci
 bash scripts/build.sh
-npx wrangler pages dev _build/html
+npx wrangler pages dev _build/html --ip 127.0.0.1 --port 8788
 ```
 
-8000 と 8788 は `.devcontainer/devcontainer.json` の `forwardPorts` にある。作り直していないコンテナでは、VS Code の Ports 画面で追加する。8787（Workers の `wrangler dev`）は使わない。
+WSL mirrored と host network の構成では、Windows のブラウザーで `http://127.0.0.1:8000/` または `http://127.0.0.1:8788/` を開く。旧 bridge など直接開けない環境では、必要なポートだけ VS Code の Ports 画面で転送する。8787（Workers の `wrangler dev`）は使わない。
 
 ## 公開前の秘密検査
 

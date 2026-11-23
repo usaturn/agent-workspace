@@ -58,7 +58,7 @@ APP_ROOT="$(project_clone nova-parser)" && [[ -n "$APP_ROOT" ]] \
 - worktree に `.env`・`.secrets/`・`Images/` を写したり、symlink を置いたりしない。秘密の複写になるうえ、`.gitignore` の `Images/` はディレクトリにしか当たらないので、symlink は未追跡のファイルとして commit されうる
 - `schema/` は nova-parser の `.gitignore` に無い。clone に置くと未追跡のファイルになり、`prepare` はその clone を skipped にする（setup も実行しない）。`schema_propose` の出力は `--schema-output` で `Output/` の下に向け、`extract` の `--schema` にもそのパスを渡す
 - 実行の前後で clone の `git status --porcelain` が変わらない（実行が未追跡のファイルを作っていない）ことを確かめる
-- `nova-parser-regional` の既定のポート 8000 はワークスペースで forward 済み。blog の `sphinx-autobuild` も 8000 を使うので、同時に使うときは `--port` で変え、VS Code の Ports 画面で追加する
+- `nova-parser-regional` の既定の待受は `127.0.0.1:8000`。WSL mirrored と host network では Windows から同じ番号で開く。blog の `sphinx-autobuild` と同時に使う場合は `--port` で変える。直接開けない環境でのみ VS Code の Ports 画面で必要なポートを転送する
 
 ## 検証
 
