@@ -390,10 +390,36 @@ v1 のキー（`RunRecord`）:
 | `active_minutes`・`user_wait_minutes` | 数（0 以上） | `issue_budget.py show` の `active_seconds`・`user_wait_seconds` を分にしたもの |
 | `tasks` | 配列 | 主要 Task 別の内訳。各要素は `name`・`minutes` |
 | `actual_size` | `XS`〜`XL` | `active_minutes` を 4 章の `size:` の表に当てた区分 |
-| `stops` | 配列 | 停止。各要素は `reason`・`kind`（`expected`: 想定された停止、`unexpected`: 予期しない障害）。`outcome` が `stopped` なら 1 件以上 |
+| `stops` | 配列 | 停止。各要素は `reason`・`kind`（`expected`: 想定された停止、`unexpected`: 予期しない障害）・`stage`（止まった工程。下の「停止の段階」の表から選ぶ。省略・`null` は Issue #1039 より前の記録で、段階が記録されていないことを表す）。`outcome` が `stopped` なら 1 件以上 |
 | `resumes` | 整数（0 以上） | 停止の後に再開した回数 |
 | `review_cycles` | 整数（0 以上）か `null` | レビュー修正ループのサイクル数。ループを回さなかったら `null` |
 | `pr` | URL か `null` | `outcome` が `pr_created`・`merged` なら必須 |
+
+### 停止の段階（`stops[].stage`）
+
+止まった工程で選ぶ。工程の番号は `issue-to-pr` の SKILL.md の章である。
+
+| 値 | 段階 | 当てはめる停止 |
+|---|---|---|
+| `preflight` | 着手前の確認 | 1〜3 章と、2 章で対象を確定した直後に行う 4 章の「実行記録の準備」: 入力・オプションの解決と検査、Issue の読み取り（利用者に留保された判断が未解決）、実行記録の準備（base の解決・照合、再開の判定）、`survey`・競合・先行条件・所有権・claim、worktree の作成・引き継ぎ（worktree を作る直前・使う直前の再確認を含む）。`issue-followup-after-merge` の 2 章（`survey`・オプションの検査）。worktree を作った後に同じ確認（最新の Issue の状態・競合・所有権の再確認など）で止まったときは、その確認を求めた工程の値にする |
+| `spec` | Spec の作成 | 4 章の 1・2（brainstorming、Spec と決定記録）と、再開の run の前回の Spec・Plan の照合（下の 2 つのレビューの記録で止まったものを除く） |
+| `design_review` | 設計レビュー | 4 章の 3 と「設計のレビュー」。再開の照合で設計レビューの記録（`stop` の門、依頼し直しの確かめ、停止未確認の記録）で止まったものを含む |
+| `spec_review` | Spec レビュー | 4 章の 4 と「Spec のレビュー」（再開の照合で Spec レビューの記録で止まったものを含む）。`--spec-review` の無い run の builder check もここに入れる |
+| `plan` | Plan の作成 | 4 章の 5・6（writing-plans、実行方式の選択） |
+| `implement` | 実装 | 4 章の 7・8（実装の作業領域、Task の依頼・取り込み・レビュー、引き取り、隔離の失敗）、編集の前の最新の Issue の状態・競合・所有権の再確認（2 章の 4）、`--merge` の無い run の最終の全体レビュー |
+| `verify` | 正式な検証 | 5 章の正式な検証（AGENTS.md の検証入口と関連テストの失敗、その上限）。CI は含めない。ループの中の検証は `review_loop` |
+| `pr` | PR の作成 | 5 章の commit・秘密検査・push・PR の作成と公開の照合・本文と、その直前の公開条件・競合・所有権の再確認。`--merge` の無い run の CI の確認（待機・失敗・上限を含む） |
+| `review_loop` | レビュー修正ループ | 5 章「`--merge` のとき」のループ（`start`、サイクル、作り直しの判定、base の取り込み、サイクルの上限）。`finalize.py` で止まったものを除く |
+| `finalize` | 最終化 | ループの `finalize.py`（マージ前の CI・mergeable の確認、マージ、関連 Issue の更新）と、マージ後の後続処理の失敗（`outcome: merged` の停止） |
+| `followup` | マージ後の残作業 | `issue-followup-after-merge` の 3 章以降の、追加 PR を伴わない作業（残作業の切り分け、`verify`・`record`、`finish`）と、その run の正常終了の 1 件。追加 PR（`change`）の工程は上の値を使う |
+
+選び方の共通の規則:
+
+- 停止を決めた操作を、どの工程の手順として行ったかで値を選ぶ。同じ検査・helper を複数の工程で使うとき（Issue の状態・競合・所有権の再確認、`isolate` の照合、CI の確認など）は、検査の種類ではなく、その検査を求めた工程の値にする（例: 着手時の競合の確認は `preflight`、PR を作る直前の再確認は `pr`、`finalize.py` のマージ前の CI の確認は `finalize`）
+- 実行予算の上限で止まったときは、上限に達した時点の工程の値
+- 1 つの停止を 2 つの値に当てない。原因は `reason` に書き、`stage` には工程だけを書く
+
+`stage` は Issue #1039 で足した既定値 `null` のキーで、版は `v1` のまま（10 章）。`issue-to-pr` の `run_record.py post` は `stage` の無い停止を投稿しない。
 
 ## 7. 評価コメント
 
@@ -528,7 +554,7 @@ issue_format.py extract --kind {metadata,run-record,evaluation} --file PATH
 | 名前 | 使う場面 |
 |---|---|
 | `IssueMetadata`・`RunRecord`・`Evaluation` | ブロックのモデル。値を組み立てて `write_metadata`・`compose_comment` に渡す |
-| `BaseRef`・`Estimate`・`Baseline`・`Target`・`Discovery`・`Undetermined`・`IssueRef`・`TaskTime`・`Stop`・`EvaluationResult` | モデルの部品 |
+| `BaseRef`・`Estimate`・`Baseline`・`Target`・`Discovery`・`Undetermined`・`IssueRef`・`TaskTime`・`Stop`・`StopStage`・`EvaluationResult` | モデルの部品 |
 | `FormatError` | 書き込み・入力の拒否。`problems` に理由をすべて持つ |
 | `Extracted` | `extract_block` の結果（`status`・`kind`・`version`・`value`・`reason`・`line`・`end_line`） |
 | `render_block` | ブロックの文字列を描画する（読み戻して確かめる） |
@@ -577,4 +603,5 @@ rules = issue_format.load_rules("usaturn/agent-workspace")
 - 変更を扱う Issue を起票し、関連に #869 を書く。この文書と `issue_format.py` を同じ PR で変える
 - 既存のブロックが新しいモデルでも検査に通り、意味が変わらない変更（既定値のあるキーの追加など）は、版を変えない
 - それ以外は版を上げる（`v2`）。古い版のモデルは残し、古い版のブロックも読めるようにする（抽出 helper が古い Issue を壊れたと扱わないため）。知らない版は `unknown_version` として返す（成功にしない）
+- 版を変えずにキーを足した後は、そのキーを含む記録が投稿され得るので、読み取りのモデルからそのキーを外す変更（切り戻しを含む）をしない。外す必要があれば版を上げる。書き手だけを戻すのはよい
 - ラベルの名前を変えるときは、既存の Issue の付け替えの手順も同じ Issue で決める

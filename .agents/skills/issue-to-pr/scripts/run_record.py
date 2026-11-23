@@ -10,6 +10,7 @@ accepted from the request: the active and waiting minutes come from ``issue_budg
 POST, the helper checks the binding, the target Issue, existing trusted run-record comments on every page, and
 the rendered comment with Gitleaks. It never retries or edits a comment. A failure is saved in
 ``result.json`` and returned as a non-zero exit code; the run's own outcome is left unchanged.
+During composition, ``post`` rejects stops without a stage before reading or writing on GitHub.
 
 ``loop-chain`` records terminal review-loop runs against the same Issue budget; ``loop-chain-status``
 reads the accumulated cycle count and budget without updating either file.
@@ -510,12 +511,45 @@ def _check_pr(pr: str | None, repository: str) -> str | None:
     return pr
 
 
+_STOP_STAGE_GUIDANCE = "止まった工程を .agents/issue-format.md の 6 章の表から選んでください"
+
+
+class _StopStageFailure(Failure):
+    def __init__(self, locations: tuple[str, ...]) -> None:
+        self.locations = locations
+        super().__init__(f"{', '.join(locations)} が未指定です。{_STOP_STAGE_GUIDANCE}")
+
+
+def _stop_stage_rejection(error: _StopStageFailure, request_path: Path) -> dict[str, object]:
+    return {
+        "scope": "operation",
+        "kind": "stop_stage",
+        "target": {"kind": "run_record_request", "path": str(request_path)},
+        "errors": [
+            {"check": "stop_stage", "location": location, "message": _STOP_STAGE_GUIDANCE}
+            for location in error.locations
+        ],
+        "preserved": [],
+        "next_operations": [
+            {
+                "operation": "post",
+                "when": "各停止に stage を足した新しい request を用意したとき",
+                "effect": "GitHub に何も読み書きしていないので、新しい出力先で 1 回だけ実行し直す",
+            }
+        ],
+        "history": [],
+    }
+
+
 def _build_record(request: PostRequest, summary: BudgetSummary, actual_size: str) -> Any:
     try:
         tasks = tuple(fmt.TaskTime.model_validate(item) for item in request.tasks)
         stops = tuple(fmt.Stop.model_validate(item) for item in request.stops)
     except ValidationError as error:
         raise Failure(f"tasks か stops が形式に合いません（{_validation_message(error)}）") from None
+    missing_stages = tuple(f"stops[{index}].stage" for index, stop in enumerate(stops) if stop.stage is None)
+    if missing_stages:
+        raise _StopStageFailure(missing_stages)
     payload = {
         "issue": {"repository": request.repository, "number": request.number},
         "skill": "issue-to-pr",
@@ -577,7 +611,7 @@ def _human_text(record: Any) -> str:
         lines.append("- 停止:")
         for stop in record.stops:
             kind = "想定" if stop.kind == "expected" else "予期しない"
-            lines.extend(_details(f"  - {kind}: ", _human_free(stop.reason)))
+            lines.extend(_details(f"  - {kind}（{stop.stage}）: ", _human_free(stop.reason)))
     else:
         lines.append("- 停止: なし")
     lines.append(f"- 再開回数: {record.resumes}")
@@ -924,7 +958,11 @@ def _run_post(args: argparse.Namespace) -> int:
         tiers = _size_tiers(request.repository)
         actual_size = _size_for(tiers, summary.active_seconds / 60)
         stage = "compose"
-        record = _build_record(request, summary, actual_size)
+        try:
+            record = _build_record(request, summary, actual_size)
+        except _StopStageFailure as error:
+            rejection = _stop_stage_rejection(error, Path(args.request).resolve())
+            raise
         try:
             comment = fmt.compose_comment(_human_text(record), record)
         except (ValueError, UnicodeError) as error:

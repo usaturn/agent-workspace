@@ -160,11 +160,31 @@ class TaskTime(_Strict):
     minutes: Minutes
 
 
+StopStage = Literal[
+    "preflight",
+    "spec",
+    "design_review",
+    "spec_review",
+    "plan",
+    "implement",
+    "verify",
+    "pr",
+    "review_loop",
+    "finalize",
+    "followup",
+]
+
+
 class Stop(_Strict):
-    """run の停止。``expected`` は想定された停止、``unexpected`` は予期しない障害。"""
+    """run の停止。``expected`` は想定された停止、``unexpected`` は予期しない障害。
+
+    ``stage`` は止まった工程（``.agents/issue-format.md`` の 6 章の「停止の段階」の表）。
+    ``None`` はこの欄を足す前（Issue #1039 より前）の記録で、段階が記録されていないことを表す。
+    """
 
     reason: Text
     kind: Literal["expected", "unexpected"]
+    stage: StopStage | None = None
 
 
 class EvaluationResult(_Strict):
