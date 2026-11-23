@@ -2764,19 +2764,39 @@ def _read_cycle_finalize(
         error.preserved = preserved
         error.operations = [_finalize_input_operation()]
         raise
-    kind = _finalize_pending_kind(result)
-    if kind is None:
-        return result
-    if mismatches := _finalize_target_errors(run, cycle, path, result):
+    mismatches: list[dict[str, Any]] = []
+    comment = _finalize_section(result, "comment")
+    finalize_comment_id = comment.get("comment_id")
+    if (
+        comment_id is not None
+        and "comment_id" in comment
+        and (type(finalize_comment_id) is not int or finalize_comment_id != comment_id)
+    ):
+        mismatches.append(
+            {
+                "check": "comment_id",
+                "location": f"{path}#comment.comment_id",
+                "message": "finalize のコメントとこのサイクルの判断の記録を照合する",
+                "expected": comment_id,
+                "actual": finalize_comment_id,
+            }
+        )
+    kind = None if mismatches else _finalize_pending_kind(result)
+    if mismatches or kind is not None:
+        mismatches.extend(_finalize_target_errors(run, cycle, path, result))
+    if mismatches:
         raise LoopError(
             2,
             "arguments",
-            "finalize の対象がこのサイクルの PR・HEAD と一致しない",
+            "finalize の対象がこのサイクルの PR・HEAD または判断の記録と一致しない",
+            cause="input",
             target=cycle_target,
             errors=mismatches,
             preserved=preserved,
             operations=[_finalize_input_operation()],
         )
+    if kind is None:
+        return result
 
     errors = [
         {"check": key, "location": f"{path}#{key}", "message": message, "actual": result.get(key)}
@@ -3161,13 +3181,21 @@ def _check_cycle_push(
             reason = "判断の記録の commit が push 前のサイクルの HEAD と同じ"
             comparison = {"location": "record.commit", "expected": f"{cycle.head} とは別の SHA", "actual": commit}
             operations = []
+        if pushed_sha != commit and comment_id is None:
+            record_correction = _operation(
+                "push して読み戻した SHA で --record-file の commit を直し、未投稿のまま渡し直して cycle-end",
+                "この依頼で push して読み戻した SHA を確認し、未投稿の記録の commit に誤りがあると確かめた",
+                "訂正した記録を、投稿せずに実際の push と照合し直す",
+            )
+        else:
+            record_correction = _operation(
+                "review-fix-planning の規則で記録を直して投稿し直し、同じ引数で cycle-end",
+                "記録の outcome・commit と実際の push を照合し、自分の記録に誤りがあると確かめた",
+                "実際の push に基づいて記録を照合し直す",
+            )
         operations.extend(
             [
-                _operation(
-                    "review-fix-planning の規則で記録を直して投稿し直し、同じ引数で cycle-end",
-                    "記録の outcome・commit と実際の push を照合し、自分の記録に誤りがあると確かめた",
-                    "実際の push に基づいて記録を照合し直す",
-                ),
+                record_correction,
                 _operation(
                     command("finish", "--run", str(run_dir), "--abort=external: 自分の push と記録を照合できない"),
                     "ほかのセッションの記録、または誤りを直す根拠が無い",
