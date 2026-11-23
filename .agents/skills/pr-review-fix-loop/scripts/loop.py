@@ -8,7 +8,7 @@ check-options は start と同じオプションと agent-runner の設定だけ
 ``.agents/scripts/review_records.py`` で照合する。形式を足さず、既存の成果をパスと SHA-256 で参照する。
 
 終了コード: 0 成功、1 想定外の内部エラー（stderr に traceback）、2 引数・入力の誤り、3 排他・状態の順序の違反、
-4 対象の食い違い、5 外部（GitHub・git・runner）の失敗、6 全レビュアーの失敗、7 資源の停止を確認できない。
+4 対象の食い違い・待ち、5 外部（GitHub・git・runner）の失敗、6 全レビュアーの失敗、7 資源の停止を確認できない。
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -67,6 +68,7 @@ FIX_ROLES = ("implement", "self-review", "fix-check")
 ROLES = ("inspect", *FIX_ROLES)
 OUTCOMES = ("fixes_pushed", "no_fix_needed", "stopped")
 STOP_REASON = re.compile(r"(?:permission|environment|external): \S.*", re.DOTALL)
+FAILURE_SIGNATURE = re.compile(r"[^\s:]+:[^\s:]+:[^\s]+")
 # commit の完全な SHA（GitHub の REST が返す形）
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 MAX_CYCLES_LIMIT = 10
@@ -116,6 +118,8 @@ class LoopError(Exception):
         cause: str | None = None,
         errors: list[dict[str, Any]] | None = None,
         operations: list[dict[str, Any]] | None = None,
+        target: dict[str, Any] | None = None,
+        preserved: list[dict[str, Any]] | None = None,
         lock: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(reason)
@@ -130,6 +134,8 @@ class LoopError(Exception):
         self.cause = cause
         self.errors = errors
         self.operations = operations
+        self.target = target
+        self.preserved = preserved
         self.lock = lock
 
 
@@ -251,6 +257,27 @@ class RunResult(StrictModel):
     cycles: int
 
 
+class ChainRun(StrictModel):
+    run_id: str
+    run_dir: str
+    state: Literal["ended", "abandoned"]
+    outcome: Literal["fixes_pushed", "no_fix_needed", "stopped"] | None
+    ended_by: Literal["outcome", "cycle_limit", "abort"] | None
+    stop_reason: str | None
+    cycles: int
+    failure_signature: str
+
+
+class Chain(StrictModel):
+    previous_run_id: str
+    previous_run_dir: str
+    previous_run_sha256: str
+    max_cycles: int
+    runs: list[ChainRun]
+    cycles_carried: int
+    failures: dict[str, int]
+
+
 class HerdrPane(StrictModel):
     """start が現在の Herdr ペインの名前を変えた結果。"""
 
@@ -345,6 +372,7 @@ class RunRecord(StrictModel):
     herdr_pane: HerdrPane | None = None
     # --base-merge で渡された merge commit。この run のすべてのサイクルの依頼文に入れる
     base_merge: BaseMerge | None = None
+    chain: Chain | None = Field(default=None, exclude_if=lambda value: value is None)
     # 修復の実行結果と、転送した環境変数の名前（値は持たない）。この項目より前に作った run には無い
     repairs: list[RepairRecord] = Field(default_factory=list[RepairRecord])
     env_overrides: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
@@ -558,6 +586,8 @@ class PlanningPart(StrictModel):
     posted: bool
     outcome: Literal["fixes_pushed", "no_fix_needed", "stopped"]
     commit: str | None
+    pushed_sha: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    foreign_head: str | None = Field(default=None, exclude_if=lambda value: value is None)
     stop_reason: str | None
     merged: bool
     decisions: dict[str, dict[str, int]]
@@ -693,6 +723,11 @@ def cycle_path(run_dir: Path, number: int) -> Path:
 
 def cycle_dir(run_dir: Path, number: int) -> Path:
     return run_dir / f"cycle-{number}"
+
+
+def _cycle_finalize_path(run_dir: Path, number: int) -> Path:
+    # 結果ファイル自体の symlink はたどらず、run ディレクトリの中の置き場所を返す。
+    return run_dir.resolve() / f"cycle-{number}.finalize.json"
 
 
 def load_run(run_dir: Path) -> RunRecord:
@@ -2179,6 +2214,141 @@ def _pr_not_open(pull: PullState, reason: str, *, run_dir: Path | None = None) -
     )
 
 
+def _same_pr(left: PrRef, right: PrRef) -> bool:
+    return left.number == right.number and left.repository.lower() == right.repository.lower()
+
+
+def _run_history_read_error(path: Path, error: OSError) -> LoopError:
+    return LoopError(2, "arguments", f"{path} を読めない: {error}", cause="record_unreadable")
+
+
+def _run_history(review_dir: Path, *, ignore_unreadable: bool) -> list[tuple[Path, RunRecord]]:
+    """ロック取得後に保存済みの run を読む。継続時は読めない記録を飛ばして末尾と判断しない。"""
+    directory = loop_dir(review_dir)
+    try:
+        candidates = sorted(directory.iterdir())
+    except OSError as error:
+        if ignore_unreadable:
+            return []
+        raise _run_history_read_error(directory, error) from error
+    history: list[tuple[Path, RunRecord]] = []
+    for run_dir in candidates:
+        path = run_dir / "run.json"
+        try:
+            path.lstat()
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        except OSError as error:
+            if ignore_unreadable:
+                continue
+            raise _run_history_read_error(path, error) from error
+        try:
+            run = load_run(run_dir)
+        except LoopError:
+            if not ignore_unreadable:
+                raise
+        else:
+            history.append((run_dir, run))
+    return history
+
+
+def _continuation_notes(review_dir: Path, pr: PrRef) -> list[dict[str, str]]:
+    history = _run_history(review_dir, ignore_unreadable=True)
+    predecessors = {run.chain.previous_run_id for _, run in history if run.chain is not None}
+    return [
+        {
+            "run_id": run.run_id,
+            "run_dir": str(run_dir),
+            "state": run.state,
+            "message": "同じ起動の中の作り直しなら --continue-from で始め直す",
+        }
+        for run_dir, run in history
+        if _same_pr(run.pr, pr)
+        and run.state in ("ended", "abandoned")
+        and (run.result is None or not run.result.merged)
+        and run.run_id not in predecessors
+    ]
+
+
+def _continued_chain(
+    review_dir: Path, pr: PrRef, previous_dir: Path, max_cycles: int, failure_signature: str
+) -> Chain:
+    previous = load_run(previous_dir)
+    if previous.state not in ("ended", "abandoned"):
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} は {previous.state} のまま", cause="input")
+    if not _same_pr(previous.pr, pr):
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} は別の PR のもの", cause="input")
+    # ロックを取った保存先の run だけを使う。別の場所の写しでは、サイクルや後続の有無を照合できない。
+    if previous_dir.parent != loop_dir(review_dir).resolve() or previous_dir.name != previous.run_id:
+        raise LoopError(2, "arguments", f"前の run はこの PR の run の保存先にない: {previous_dir}", cause="input")
+    holder = read_lock(Path(previous.review_dir))
+    if holder is not None and holder.run_id == previous.run_id:
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} のロックが残っている", cause="input")
+    result = previous.result
+    if result is not None and result.merged:
+        raise LoopError(2, "arguments", f"前の run {previous.run_id} で PR はマージ済み", cause="input")
+    prior_chain = previous.chain
+    original_max = prior_chain.max_cycles if prior_chain is not None else previous.options.max_cycles
+    if max_cycles != original_max:
+        raise LoopError(2, "arguments", f"--max-cycles は元の上限 {original_max} と同じ値にする", cause="input")
+    for run_dir, run in _run_history(review_dir, ignore_unreadable=False):
+        if run.chain is not None and run.chain.previous_run_id == previous.run_id:
+            reason = f"前の run {previous.run_id} には後続の run {run.run_id} がある"
+            raise LoopError(
+                2,
+                "arguments",
+                reason,
+                cause="input",
+                errors=[
+                    {
+                        "check": "chain_tip",
+                        "location": str(run_dir / "run.json"),
+                        "message": reason,
+                        "actual": {"run_id": run.run_id, "run_dir": str(run_dir)},
+                    }
+                ],
+                operations=[
+                    _operation(
+                        "連鎖の末尾の run を --continue-from に渡す",
+                        "後続の run が自分の依頼の run と確かめた",
+                        "後続のサイクルと失敗の回数も引き継ぐ",
+                    )
+                ],
+            )
+    runs = [
+        *(prior_chain.runs if prior_chain is not None else []),
+        ChainRun(
+            run_id=previous.run_id,
+            run_dir=str(previous_dir),
+            state=previous.state,
+            outcome=result.outcome if result is not None else None,
+            ended_by=result.ended_by if result is not None else None,
+            stop_reason=result.stop_reason if result is not None else None,
+            cycles=len(load_cycles(previous_dir)),
+            failure_signature=failure_signature,
+        ),
+    ]
+    cycles_carried = sum(run.cycles for run in runs)
+    if cycles_carried >= max_cycles:
+        raise LoopError(
+            3, "state", f"元の上限 {max_cycles} に達している（引き継いだ {cycles_carried}）", cause="limit"
+        )
+    path = previous_dir / "run.json"
+    try:
+        previous_sha = sha256_file(path)
+    except OSError as error:
+        raise _run_history_read_error(path, error) from error
+    return Chain(
+        previous_run_id=previous.run_id,
+        previous_run_dir=str(previous_dir),
+        previous_run_sha256=previous_sha,
+        max_cycles=max_cycles,
+        runs=runs,
+        cycles_carried=cycles_carried,
+        failures=dict(Counter(run.failure_signature for run in runs)),
+    )
+
+
 def start(
     argument: str,
     *,
@@ -2191,6 +2361,8 @@ def start(
     fresh_review: bool = False,
     issue_number: int | None = None,
     base_merge: str | None = None,
+    continue_from: Path | None = None,
+    failure_signature: str | None = None,
     github: GitHub | None = None,
     parent_root: Path | None = None,
     tool_root: Path = ROOT,
@@ -2200,8 +2372,15 @@ def start(
         raise LoopError(
             2, "arguments", f"--controller-runtime は {', '.join(RUNTIMES)}、--controller-model は空にしない"
         )
-    if issue_number is not None and issue_number < 1:
-        raise LoopError(2, "arguments", "--issue-number は正整数にする")
+    if (continue_from is None) != (failure_signature is None):
+        raise LoopError(2, "arguments", "--continue-from と --failure-signature は一緒に指定する", cause="input")
+    if failure_signature is not None and FAILURE_SIGNATURE.fullmatch(failure_signature) is None:
+        raise LoopError(2, "arguments", "--failure-signature は空白の無い 分類:対象:要点 の形にする", cause="input")
+    if issue_number is not None:
+        if continue_from is not None:
+            raise LoopError(2, "arguments", "--issue-number と --continue-from は併用できない", cause="input")
+        if issue_number < 1:
+            raise LoopError(2, "arguments", "--issue-number は正整数にする")
     if base_merge is not None and SHA_PATTERN.fullmatch(base_merge) is None:
         raise LoopError(2, "arguments", "--base-merge は完全な SHA（40 桁か 64 桁の小文字の 16 進）にする")
     options, assignments = check_options(
@@ -2247,8 +2426,29 @@ def start(
     run_id = uuid.uuid4().hex
     run_dir = loop_dir(review_dir) / run_id
     pr = PrRef(repository=pull.repository, number=pull.number, url=pull.url)
-    acquire_lock(review_dir, LockRecord(run_id=run_id, pr=pr, run_dir=str(run_dir), created_at=now()))
+    previous_dir = continue_from.resolve() if continue_from is not None else None
     try:
+        acquire_lock(review_dir, LockRecord(run_id=run_id, pr=pr, run_dir=str(run_dir), created_at=now()))
+    except LoopError as error:
+        # 前の run 自身がまだ持ち主なら継続の入力として不可。別の持ち主の拒否はそのまま返す。
+        if (
+            previous_dir is not None
+            and error.lock is not None
+            and Path(error.lock["run_dir"]).resolve() == previous_dir
+        ):
+            error.cause = "input"
+        raise
+    chain = None
+    same_failure = None
+    notes: list[dict[str, str]] = []
+    try:
+        if previous_dir is not None and failure_signature is not None:
+            chain = _continued_chain(review_dir, pr, previous_dir, max_cycles, failure_signature)
+            options.max_cycles = max_cycles - chain.cycles_carried
+            count = chain.failures[failure_signature]
+            same_failure = {"signature": failure_signature, "count": count, "mechanical_retry_exhausted": count > 1}
+        else:
+            notes = _continuation_notes(review_dir, pr)
         run_dir.mkdir()
         run = RunRecord(
             run_id=run_id,
@@ -2263,6 +2463,7 @@ def start(
             started_at=now(),
             state="running",
             base_merge=merge,
+            chain=chain,
         )
         save_run(run_dir, run)
         # run を始めた後だけ変える（失敗する start や、別の run が使っている PR では変えない）
@@ -2287,6 +2488,9 @@ def start(
         "assignments": assignments,
         "herdr_pane": pane.model_dump(mode="json"),
         "warnings": warnings,
+        "chain": chain.model_dump(mode="json") if chain is not None else None,
+        "same_failure": same_failure,
+        "notes": notes,
         "next": command("cycle-begin", "--run", str(run_dir)),
     }
 
@@ -2333,14 +2537,29 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         raise _order_error(run_dir, "cycle-begin", f"サイクル {existing[-1].cycle} が {existing[-1].state} のまま")
     number = len(existing) + 1
     if number > run.options.max_cycles:
+        reason = f"サイクルの上限 {run.options.max_cycles} に達している"
+        if run.chain is not None:
+            reason += f"。元の上限 {run.chain.max_cycles}（引き継いだ {run.chain.cycles_carried}）"
         raise LoopError(
             3,
             "state",
-            f"サイクルの上限 {run.options.max_cycles} に達している",
+            reason,
             cause="limit",
             next_command=command(
                 "finish", "--run", str(run_dir), f"--abort=external: サイクルの上限 {run.options.max_cycles} に達した"
             ),
+        )
+    finalize_file = _cycle_finalize_path(run_dir, number)
+    if finalize_file.exists(follow_symlinks=False):
+        reason = "新しいサイクルの finalize の置き場所が既に使われている"
+        raise LoopError(
+            7,
+            "resources",
+            reason,
+            cause="resources",
+            errors=[{"check": "finalize_result_file", "location": str(finalize_file), "message": reason}],
+            preserved=[{"kind": "finalize_result", "path": str(finalize_file)}],
+            next_command=command("finish", "--run", str(run_dir), f"--abort=external: {reason}"),
         )
     github = github or GitHub()
     pull = github.pull(run.pr.repository, run.pr.number)
@@ -2411,6 +2630,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         "status": "ok",
         "cycle": number,
         "head": pull.head_sha,
+        "finalize_result_file": str(finalize_file),
         "review": {"mode": cycle.review.mode, "reused": [item.model_dump(mode="json") for item in reused]},
         "notes": notes,
     }
@@ -2467,16 +2687,370 @@ def _decision_counts(record: Mapping[str, Any]) -> dict[str, dict[str, int]]:
     return counts
 
 
+def _cycle_target(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> dict[str, Any]:
+    """拒否の rejection.target に足す、run とサイクルの識別情報。"""
+    return {
+        "kind": "cycle",
+        "run_id": run.run_id,
+        "run_dir": str(run_dir),
+        "pr": run.pr.model_dump(mode="json"),
+        "cycle": cycle.cycle,
+        "head": cycle.head,
+    }
+
+
+def _cycle_end_preserved(
+    run: RunRecord,
+    *,
+    record_file: Path | None = None,
+    comment_id: int | None = None,
+    finalize_result: Path | None = None,
+    finalize_file: Path | None = None,
+    round_dir: Path | None = None,
+    commit: str | None = None,
+    pushed_sha: str | None = None,
+) -> list[dict[str, Any]]:
+    preserved: list[dict[str, Any]] = [
+        {"kind": kind, "path": str(path)}
+        for kind, path in (
+            ("record_file", record_file),
+            ("finalize_result", finalize_result),
+            ("round_dir", round_dir),
+        )
+        if path is not None
+    ]
+    if finalize_file is not None and finalize_file != finalize_result and finalize_file.is_file(follow_symlinks=False):
+        preserved.append({"kind": "finalize_result", "path": str(finalize_file)})
+    if comment_id is not None:
+        preserved.append({"kind": "pr_comment", "ref": f"{run.pr.url}#issuecomment-{comment_id}", "id": comment_id})
+    preserved.extend(
+        {"kind": kind, "sha": sha}
+        for kind, sha in (("record_commit", commit), ("pushed_sha", pushed_sha))
+        if sha is not None
+    )
+    return preserved
+
+
 def _read_finalize(path: Path) -> dict[str, Any]:
     value = read_json(path)
-    if (
-        not isinstance(value, dict)
-        or cast(dict[str, Any], value).get("outcome") not in ("no_fix_needed", "stopped")
-        or not isinstance(cast(dict[str, Any], value).get("merged"), bool)
-        or not isinstance(cast(dict[str, Any], value).get("issues"), list)
+    if isinstance(value, dict):
+        result = cast(dict[str, Any], value)
+        if (
+            result.get("outcome") in ("no_fix_needed", "stopped")
+            and isinstance(result.get("merged"), bool)
+            and isinstance(result.get("issues"), list)
+        ):
+            return result
+    raise LoopError(2, "arguments", f"{path} は finalize.py の結果（outcome・merged・issues）ではない")
+
+
+_PENDING_BLOCKERS = frozenset({"merge_unconfirmed", "record_unconfirmed"})
+
+
+def _finalize_pending_kind(result: Mapping[str, Any]) -> str | None:
+    """待ち・確認待ちの finalize の結果なら wait_for か blocked_by の値を返す。"""
+    if result.get("outcome") != "stopped":
+        return None
+    if result.get("merged") is False and result.get("wait_for") in ("ci", "mergeable"):
+        return cast(str, result["wait_for"])
+    blocked_by = result.get("blocked_by")
+    if isinstance(blocked_by, str) and blocked_by in _PENDING_BLOCKERS:
+        return blocked_by
+    return None
+
+
+def _finalize_input_operation(path: Path) -> dict[str, Any]:
+    return _operation(
+        f"finalize.py の --result-file に {path} を渡して実行し、同じ cycle-end（--finalize-result は省略可）",
+        "置き場所にこのサイクルの正しい結果が無く、execution.md の手順で finalize を実行できると確かめた",
+        "このサイクルの置き場所へ結果を書き、cycle-end で照合する",
+    )
+
+
+def _finalize_section(result: Mapping[str, Any], key: str) -> dict[str, Any]:
+    value = result.get(key)
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _finalize_target_errors(
+    run: RunRecord, cycle: CycleRecord, path: Path, result: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    observed = _finalize_section(_finalize_section(result, "rejection"), "target")
+    repository, number, revision = (observed.get(key) for key in ("repository", "number", "revision"))
+    return [
+        {
+            "check": key,
+            "location": f"{path}#rejection.target.{key}",
+            "message": "finalize の対象とこのサイクルを照合する",
+            "expected": expected,
+            "actual": actual,
+        }
+        for key, expected, actual, matches in (
+            (
+                "repository",
+                run.pr.repository,
+                repository,
+                isinstance(repository, str) and repository.casefold() == run.pr.repository.casefold(),
+            ),
+            ("number", run.pr.number, number, type(number) is int and number == run.pr.number),
+            ("revision", cycle.head, revision, revision == cycle.head),
+        )
+        if not matches
+    ]
+
+
+_CONTINUE_FINALIZE = (
+    "review-fix-planning の execution.md 3 章（『待機と打ち切り』『待機を打ち切る停止と復旧』）に従って"
+    "同じ finalize_result_file を --result-file に渡して finalize を続け、終端の結果で同じ cycle-end"
+)
+
+
+def _finalize_pending_operations(run_dir: Path) -> list[dict[str, Any]]:
+    finish = command("finish", "--run", str(run_dir))
+    return [
+        _operation(
+            _CONTINUE_FINALIZE,
+            "同章の条件と上限の範囲内で続けられる",
+            "終端の結果でこのサイクルを照合する",
+        ),
+        _operation(
+            [*finish, "--abort=external: finalize の実行予算または再実行枠が尽きた"],
+            "同章の上限に達した、または実行予算が尽きた",
+            "この run を閉じる（最終停止の条件 1）",
+        ),
+        _operation(
+            [*finish, "--abort=external: finalize の結果を確認できない"],
+            "同章が求める確認ができない",
+            "この run を閉じる（最終停止の条件 3）",
+        ),
+    ]
+
+
+def _extend_finalize_rejection(
+    run: RunRecord,
+    result: Mapping[str, Any],
+    errors: list[dict[str, Any]],
+    preserved: list[dict[str, Any]],
+) -> None:
+    rejection = _finalize_section(result, "rejection")
+    raw_errors = rejection.get("errors")
+    if isinstance(raw_errors, list):
+        for item in cast(list[Any], raw_errors):
+            if isinstance(item, dict):
+                diagnostic = cast(dict[str, Any], item)
+                if isinstance(check := diagnostic.get("check"), str):
+                    errors.append({**diagnostic, "check": f"finalize.{check}"})
+    raw_preserved = rejection.get("preserved")
+    if isinstance(raw_preserved, list):
+        for item in cast(list[Any], raw_preserved):
+            if isinstance(item, dict):
+                ref = cast(dict[str, Any], item)
+                if ref not in preserved:
+                    preserved.append(ref.copy())
+    comment_id = _finalize_section(result, "comment").get("comment_id")
+    if type(comment_id) is int and not any(
+        item.get("kind") == "pr_comment" and item.get("id") == comment_id for item in preserved
     ):
-        raise LoopError(2, "arguments", f"{path} は finalize.py の結果（outcome・merged・issues）ではない")
-    return cast(dict[str, Any], value)
+        preserved.extend(_cycle_end_preserved(run, comment_id=comment_id))
+
+
+def _read_cycle_finalize(
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    path: Path,
+    round_dir: Path | None,
+    *,
+    requested_path: Path | None,
+    record_file: Path | None,
+    comment_id: int | None,
+) -> dict[str, Any]:
+    cycle_target = _cycle_target(run_dir, run, cycle)
+    preserved = _cycle_end_preserved(
+        run,
+        record_file=record_file,
+        comment_id=comment_id,
+        finalize_result=requested_path or path,
+        finalize_file=path,
+        round_dir=round_dir,
+    )
+    operations = [_finalize_input_operation(path)]
+
+    def invalid_input(reason: str, errors: list[dict[str, Any]]) -> LoopError:
+        return LoopError(
+            2,
+            "arguments",
+            reason,
+            cause="input",
+            target=cycle_target,
+            errors=errors,
+            preserved=preserved,
+            operations=operations,
+        )
+
+    if requested_path is not None:
+        try:
+            matches = requested_path.resolve() == path
+        except OSError:
+            matches = False
+        if not matches:
+            reason = "--finalize-result がこのサイクルの finalize の置き場所と一致しない"
+            operations.insert(
+                0,
+                _operation(
+                    "--finalize-result を付けず、ほかは同じ引数で cycle-end",
+                    "このサイクルの置き場所に正しい結果があると確かめた",
+                    "指定した別のファイルを使わず、このサイクルの結果を照合する",
+                ),
+            )
+            raise invalid_input(
+                reason,
+                [
+                    {
+                        "check": "finalize_result_file",
+                        "location": "--finalize-result",
+                        "message": reason,
+                        "expected": str(path),
+                        "actual": str(requested_path),
+                    }
+                ],
+            )
+    # 置き場所に後から別のサイクルを指す symlink ができても、その結果は読まない。
+    if not path.is_file(follow_symlinks=False):
+        reason = f"このサイクルの finalize の結果が通常ファイルとして存在しない: {path}"
+        raise invalid_input(reason, [{"check": "arguments", "location": str(path), "message": reason}])
+    try:
+        result = _read_finalize(path)
+    except LoopError as error:
+        raise invalid_input(
+            error.reason, [{"check": "arguments", "location": str(path), "message": error.reason}]
+        ) from error
+    mismatches: list[dict[str, Any]] = []
+    comment = _finalize_section(result, "comment")
+    finalize_comment_id = comment.get("comment_id")
+    if (
+        comment_id is not None
+        and "comment_id" in comment
+        and (type(finalize_comment_id) is not int or finalize_comment_id != comment_id)
+    ):
+        mismatches.append(
+            {
+                "check": "comment_id",
+                "location": f"{path}#comment.comment_id",
+                "message": "finalize のコメントとこのサイクルの判断の記録を照合する",
+                "expected": comment_id,
+                "actual": finalize_comment_id,
+            }
+        )
+    kind = _finalize_pending_kind(result)
+    if kind is not None or (
+        result["outcome"] == "stopped"
+        and "target" in (rejection := _finalize_section(result, "rejection"))
+        # 結果ファイルなど PR 以外の対象（kind が pull_request 以外）は、PR・HEAD の照合に使わない。
+        and _finalize_section(rejection, "target").get("kind", "pull_request") == "pull_request"
+    ):
+        mismatches.extend(_finalize_target_errors(run, cycle, path, result))
+    if mismatches:
+        raise invalid_input("finalize の結果がこのサイクルと一致しない", mismatches)
+    if kind is None:
+        return result
+
+    errors = [
+        {"check": key, "location": f"{path}#{key}", "message": message, "actual": result.get(key)}
+        for key, message in (
+            ("wait_for", "finalize が待っている状態"),
+            ("blocked_by", "finalize が確認できていない操作"),
+            ("wait", "finalize の待機の記録"),
+            ("stop_reason", "finalize の停止理由"),
+        )
+        if key == "stop_reason" or key in result
+    ]
+    _extend_finalize_rejection(run, result, errors, preserved)
+    raise LoopError(
+        4,
+        "finalize_pending",
+        f"finalize の待ち・確認待ちが残っている（{kind}）",
+        cause="wait",
+        target=cycle_target,
+        errors=errors,
+        preserved=preserved,
+        operations=_finalize_pending_operations(run_dir),
+    )
+
+
+def _check_cycle_merge(
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    *,
+    result: Mapping[str, Any],
+    finalize_result: Path,
+    pull: PullState,
+    preserved: list[dict[str, Any]],
+) -> None:
+    head = cycle.head
+    merged = cast(bool, result["merged"])
+    retry = None
+    if not merged and result["outcome"] == "no_fix_needed":
+        cause = "record"
+        reason = "finalize の結果が no_fix_needed なのにマージされていない"
+        location, actual_merged = str(finalize_result), merged
+        retry = _operation(
+            "このサイクルの置き場所にある結果で、同じ cycle-end を 1 回",
+            "誤った結果が置かれていたと確かめ、置き場所にこのサイクルの正しい結果がある",
+            "正しい入力で記録と PR を照合する",
+        )
+        abort_when = "正しい結果ファイルを用意できない、または照合し直しても食い違う"
+    elif merged and not pull.merged:
+        cause = "wait"
+        reason = "finalize はマージ済みと返したが、PR は未マージ"
+        location, actual_merged = pull.url, pull.merged
+        retry = _operation(
+            "間をおいて同じ引数で cycle-end を 1 回",
+            "GitHub の反映が遅れている可能性がある",
+            "マージを再送せず、PR を読み直して同じ HEAD のマージを照合する",
+        )
+        abort_when = "読み直しても PR が未マージ"
+    elif merged and pull.head_sha != head:
+        cause = "record"
+        reason = f"マージされた PR の HEAD {pull.head_sha[:12]} がサイクルの HEAD {head[:12]} と一致しない"
+        location, actual_merged = pull.url, pull.merged
+        abort_when = "別の HEAD がマージされており、このサイクルのマージとして照合できない"
+    else:
+        return
+    operations = [retry] if retry is not None else []
+    operations.append(
+        _operation(
+            command("finish", "--run", str(run_dir), f"--abort=external: {reason}"),
+            abort_when,
+            "マージ済みと記録せず、この run を閉じる（最終停止の条件 3）",
+        )
+    )
+    raise LoopError(
+        4,
+        "merge_mismatch",
+        reason,
+        cause=cause,
+        target=_cycle_target(run_dir, run, cycle),
+        errors=[
+            {
+                "check": "merged",
+                "location": location,
+                "message": "マージ済みかどうかを照合する",
+                "expected": True,
+                "actual": actual_merged,
+            },
+            {
+                "check": "head",
+                "location": pull.url,
+                "message": "PR の HEAD とサイクルの HEAD を照合する",
+                "expected": head,
+                "actual": pull.head_sha,
+            },
+        ],
+        preserved=preserved,
+        operations=operations,
+    )
 
 
 def _read_role_run(path: Path) -> RoleRun:
@@ -2528,25 +3102,32 @@ def _hash_if_file(path: Path) -> tuple[str | None, str | None]:
     return None, None
 
 
-def cycle_end(
+def _cycle_end_record(
+    github: GitHub,
     run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    record_file: Path | None,
     *,
-    finalize_result: Path | None = None,
-    round_dir: Path | None = None,
-    role_runs: Sequence[Path] = (),
-    record_file: Path | None = None,
-    github: GitHub | None = None,
-) -> dict[str, Any]:
-    run = load_run(run_dir)
-    require_owner(run)
-    existing = load_cycles(run_dir)
-    if not existing or existing[-1].state != "planning" or run.result is not None:
-        state = existing[-1].state if existing else "未開始"
-        raise LoopError(3, "state", f"計画の段階のサイクルが無い（最後のサイクル: {state}）")
-    cycle = existing[-1]
-    github = github or GitHub()
+    finalize_result: Path | None,
+    finalize_file: Path,
+    round_dir: Path | None,
+) -> tuple[dict[str, Any], int | None, Literal["fixes_pushed", "no_fix_needed", "stopped"]]:
     pr_key = run.pr.key()
-    comments, state = _read_records(github, run)
+    cycle_target = _cycle_target(run_dir, run, cycle)
+    try:
+        comments, state = _read_records(github, run)
+    except LoopError as error:
+        if error.stage == "record_inconsistent":
+            error.target = cycle_target
+            error.preserved = _cycle_end_preserved(
+                run,
+                record_file=record_file,
+                finalize_result=finalize_result,
+                finalize_file=finalize_file,
+                round_dir=round_dir,
+            )
+        raise
     # このサイクルの記録は、cycle-begin の後に投稿された（round が増えた）ものだけ。
     # 前の run の同じ HEAD の記録を拾わない
     matching = [
@@ -2554,82 +3135,417 @@ def cycle_end(
         for entry in cast(list[dict[str, Any]], state["rounds"])
         if entry["reviewed_head"] == cycle.head and entry["round"] > cycle.prior_round
     ]
-    comment_id: int | None = None
-    if matching:
-        latest = max(matching, key=lambda entry: (entry["round"], entry["comment_id"]))
-        comment_id = cast(int, latest["comment_id"])
+    latest = max(matching, key=lambda entry: (entry["round"], entry["comment_id"]), default=None)
+    comment_id = cast(int, latest["comment_id"]) if latest is not None else None
+    if comment_id is None and record_file is None:
+        errors = [{"check": "record", "location": run.pr.url, "message": "このサイクルの判断の記録が無い"}]
+        preserved = _cycle_end_preserved(
+            run, finalize_result=finalize_result, finalize_file=finalize_file, round_dir=round_dir
+        )
+        raise LoopError(
+            4,
+            "record_missing",
+            f"サイクル {cycle.cycle} の HEAD {cycle.head[:12]} の判断の記録が PR に無い。"
+            "このサイクルの判断の記録を確認してから cycle-end を呼ぶ",
+            next_command=command("cycle-end", "--run", str(run_dir)),
+            cause="record",
+            target=cycle_target,
+            errors=errors,
+            preserved=preserved,
+            operations=[
+                _operation(
+                    _CONTINUE_FINALIZE,
+                    "このサイクルで実行した finalize.py が待ち・確認待ちを返した",
+                    "結果に comment があれば投稿済みなので新しく投稿しない。"
+                    "no_fix_needed の記録は finalize.py が投稿する（upsert_pr_comment.py で投稿しない）",
+                ),
+                _operation(
+                    "計画を最後まで進めて状況コメントを投稿し、同じ引数で cycle-end",
+                    "fixes_pushed・stopped の記録をまだ投稿しておらず、計画と投稿を続けられる",
+                    "PR の判断の記録を読み直す",
+                ),
+                _operation(
+                    "投稿しようとした記録の JSON を --record-file に渡して cycle-end",
+                    "投稿 helper が失敗して投稿できなかったと確かめた",
+                    "このサイクルの記録をローカルのファイルから照合する",
+                ),
+                _operation(
+                    command("finish", "--run", str(run_dir), "--abort=external: 判断の記録を残せない"),
+                    "障害で計画を続けられない",
+                    "この run を閉じる",
+                ),
+            ],
+        )
+
+    location = f"{run.pr.url}#issuecomment-{comment_id}" if comment_id is not None else str(record_file)
+
+    def inconsistent(
+        problems: Sequence[str], *, comparisons: Mapping[str, tuple[Any, Any]] | None = None
+    ) -> LoopError:
+        errors: list[dict[str, Any]] = []
+        for problem in problems:
+            item: dict[str, Any] = {"check": "record", "location": location, "message": problem}
+            field = problem.partition(":")[0]
+            if comparisons is not None and field in comparisons:
+                item["expected"], item["actual"] = comparisons[field]
+            errors.append(item)
+        if comment_id is None:
+            retry = _operation(
+                "正しいファイルを未投稿のまま --record-file で渡し直し、同じ cycle-end を 1 回",
+                "このサイクルの正しいファイルを確認した、または根拠を確認し review-fix-planning の規則で記録を直した",
+                "訂正した入力を、投稿せずに照合する",
+            )
+        else:
+            retry = _operation(
+                "review-fix-planning の規則で記録を直して投稿し直し、同じ引数で cycle-end",
+                "自分が投稿した記録で、作り直す根拠があると確かめた",
+                "PR の判断の記録を読み直す",
+            )
+        return LoopError(
+            4,
+            "record_inconsistent",
+            "; ".join(problems)[:600],
+            cause="record",
+            target=cycle_target,
+            errors=errors,
+            preserved=_cycle_end_preserved(
+                run,
+                record_file=record_file,
+                comment_id=comment_id,
+                finalize_result=finalize_result,
+                finalize_file=finalize_file,
+                round_dir=round_dir,
+            ),
+            operations=[
+                retry,
+                _operation(
+                    command("finish", "--run", str(run_dir), "--abort=external: 判断の記録を照合できない"),
+                    "他者の投稿、または記録を作り直す根拠や正しいファイルが無い",
+                    "この run を閉じる（最終停止の条件 3、経路が無ければ 5）",
+                ),
+            ],
+        )
+
+    problems: list[str] = []
+    stale_round = False
+    if comment_id is not None:
         body = next(cast(str, comment["body"]) for comment in comments if comment["id"] == comment_id)
         record = cast(dict[str, Any], records.extract_record(body))
-        prior = records.read_state(comments, expected_pr=pr_key, exclude_comment_ids=[comment_id])
-    elif record_file is not None:
+        prior = cast(
+            dict[str, Any], records.read_state(comments, expected_pr=pr_key, exclude_comment_ids=[comment_id])
+        )
+    else:
+        assert record_file is not None
         try:
             record = cast(dict[str, Any], records.validate_record(read_json(record_file)))
+        except LoopError as error:
+            raise inconsistent([error.reason]) from error
         except records.RecordError as error:
-            raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
-        if record["reviewed_head"] != cycle.head or record["pr"] != pr_key or record["round"] <= cycle.prior_round:
-            raise LoopError(
-                4, "record_inconsistent", "--record-file の記録は、このサイクルの PR・HEAD・round のものではない"
+            raise inconsistent(error.problems) from error
+        mismatches: dict[str, tuple[Any, Any]] = {}
+        if record["pr"] != pr_key:
+            mismatches["pr"] = (pr_key, record["pr"])
+        if record["reviewed_head"] != cycle.head:
+            mismatches["reviewed_head"] = (cycle.head, record["reviewed_head"])
+        stale_round = record["round"] <= cycle.prior_round
+        if mismatches:
+            if stale_round:
+                mismatches["round"] = (f"> {cycle.prior_round}", record["round"])
+            raise inconsistent(
+                [f"{field}: --record-file の記録は、このサイクルのものではない" for field in mismatches],
+                comparisons=mismatches,
             )
         prior = state
         try:
             records.check_input_basis(record, prior)
         except records.RecordError as error:
-            raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
-    else:
-        raise LoopError(
-            4,
-            "record_missing",
-            f"サイクル {cycle.cycle} の HEAD {cycle.head[:12]} の判断の記録が PR に無い。"
-            "計画を続け、状況コメントを投稿してから cycle-end を呼ぶ",
-            next_command=command("cycle-end", "--run", str(run_dir)),
-        )
+            problems.extend(error.problems)
     try:
         records.check_against(record, prior)
     except records.RecordError as error:
-        raise LoopError(4, "record_inconsistent", "; ".join(error.problems)[:600]) from error
+        problems.extend(error.problems)
+    if stale_round and not any(problem.startswith("round:") for problem in problems):
+        problems.append("round: --record-file の記録は、このサイクルのものではない")
+    if problems:
+        expected_round = max((cast(int, entry["round"]) for entry in prior["rounds"]), default=0) + 1
+        expected = f"> {cycle.prior_round}" if stale_round else expected_round
+        raise inconsistent(problems, comparisons={"round": (expected, record["round"])})
     outcome = cast(str, record["outcome"])
     if outcome not in OUTCOMES:
-        raise LoopError(
-            4, "record_inconsistent", f"新しい loop は結果 {outcome} を受け付けない（{', '.join(OUTCOMES)}）"
+        raise inconsistent(
+            [f"outcome: 新しい loop は結果 {outcome} を受け付けない"],
+            comparisons={"outcome": (list(OUTCOMES), outcome)},
         )
+    return record, comment_id, outcome
 
+
+def _push_wait_operations(remote_command: list[str], abort_command: list[str]) -> list[dict[str, Any]]:
+    return [
+        _operation(
+            remote_command,
+            "PR の HEAD が push 前の ref のまま、または記録の commit の祖先",
+            "remote の head branch を読み、記録の commit と push 前の ref に照合する",
+        ),
+        _operation(
+            "間をおいて同じ引数で cycle-end を 1 回",
+            "remote が記録の commit と一致し、push は届いている（PR の HEAD の反映待ち）",
+            "push を再送せず、PR の HEAD を読み直す",
+        ),
+        _operation(
+            abort_command,
+            "remote が読み戻し済みの --pushed-sha と異なる（push 前の HEAD に戻った場合も含む）",
+            "読み戻し後の変更を上書きしないよう、push を再送せずこの run を閉じる（最終停止の条件 3）",
+        ),
+    ]
+
+
+def _check_cycle_push(
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    *,
+    github: GitHub,
+    pull: PullState,
+    commit: str,
+    pushed_sha: str | None,
+    comment_id: int | None,
+    preserved: list[dict[str, Any]],
+) -> str | None:
+    """記録の commit の帰属を照合し、それより先に進んだ PR の HEAD だけを返す。"""
+    cycle_target = _cycle_target(run_dir, run, cycle)
+    if pushed_sha is None:
+        reason = "fixes_pushed の記録には --pushed-sha（自分が push して読み戻した SHA）が要る"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            target=cycle_target,
+            errors=[{"check": "arguments", "location": "--pushed-sha", "message": reason}],
+            preserved=preserved,
+            operations=[
+                _operation(
+                    "自分が push して読み戻した完全な SHA（issue-to-pr なら PUSHED_SHA）を --pushed-sha に渡し、"
+                    "ほかは同じ引数で cycle-end",
+                    "この依頼で push した SHA を確認できた",
+                    "判断の記録の commit と照合する",
+                )
+            ],
+        )
+    if pushed_sha != commit or commit == cycle.head:
+        if pushed_sha != commit:
+            reason = "--pushed-sha が判断の記録の commit と一致せず、この run の push と確かめられない"
+            comparison = {"location": "--pushed-sha", "expected": commit, "actual": pushed_sha}
+            operations = [
+                _operation(
+                    "正しい --pushed-sha を渡し、ほかは同じ引数で cycle-end を 1 回",
+                    "自分の push の記録と照合し、--pushed-sha の写し違いと確かめた",
+                    "判断の記録の commit と照合し直す",
+                )
+            ]
+        else:
+            reason = "判断の記録の commit が push 前のサイクルの HEAD と同じ"
+            comparison = {"location": "record.commit", "expected": f"{cycle.head} とは別の SHA", "actual": commit}
+            operations = []
+        if pushed_sha != commit and comment_id is None:
+            record_correction = _operation(
+                "push して読み戻した SHA で --record-file の commit を直し、未投稿のまま渡し直して cycle-end",
+                "この依頼で push して読み戻した SHA を確認し、未投稿の記録の commit に誤りがあると確かめた",
+                "訂正した記録を、投稿せずに実際の push と照合し直す",
+            )
+        else:
+            record_correction = _operation(
+                "review-fix-planning の規則で記録を直して投稿し直し、同じ引数で cycle-end",
+                "記録の outcome・commit と実際の push を照合し、自分の記録に誤りがあると確かめた",
+                "実際の push に基づいて記録を照合し直す",
+            )
+        operations.extend(
+            [
+                record_correction,
+                _operation(
+                    command("finish", "--run", str(run_dir), "--abort=external: 自分の push と記録を照合できない"),
+                    "ほかのセッションの記録、または誤りを直す根拠が無い",
+                    "記録の commit を自分の push として保存せず、この run を閉じる（最終停止の条件 3）",
+                ),
+            ]
+        )
+        raise LoopError(
+            4,
+            "pushed_head_mismatch",
+            reason,
+            cause="record",
+            target=cycle_target,
+            errors=[{"check": "push_attribution", "message": reason, **comparison}],
+            preserved=preserved,
+            operations=operations,
+        )
+    if not pull.open:
+        error = _pr_not_open(pull, f"PR が open ではない（state={pull.state}）", run_dir=run_dir)
+        error.target = cycle_target
+        error.preserved = preserved
+        raise error
+    if pull.head_sha == commit:
+        return None
+
+    # PR の表示が push 前の HEAD のままなら、compare ではなく remote の読み直しを案内する。
+    comparison_status = None
+    if pull.head_sha != cycle.head:
+        try:
+            comparison_status = github.compare_status(run.pr.repository, commit, pull.head_sha)
+        except LoopError as error:
+            error.target = cycle_target
+            error.preserved = preserved
+            raise
+        if comparison_status == "ahead":
+            return pull.head_sha
+
+    reason = "PR の HEAD が自分の push を含まない"
+    abort_command = command("finish", "--run", str(run_dir), f"--abort=external: {reason}")
+    head_error: dict[str, Any] = {
+        "check": "pushed_head",
+        "location": pull.url,
+        "expected": commit,
+        "actual": pull.head_sha,
+        "cycle_head": cycle.head,
+        "pushed_sha": pushed_sha,
+        "comment_id": comment_id,
+    }
+    if comparison_status is not None:
+        head_error["compare_status"] = comparison_status
+    if pull.head_sha == cycle.head or comparison_status == "behind":
+        reason = "PR の HEAD が記録の commit より前のため、remote の head branch を照合する必要がある"
+        remote_command = ["gh", "api", f"repos/{run.pr.repository}/git/ref/heads/{pull.head_ref}"]
+        raise LoopError(
+            4,
+            "pushed_head_mismatch",
+            reason,
+            cause="wait",
+            target=cycle_target,
+            errors=[{**head_error, "message": reason, "remote_command": remote_command}],
+            preserved=preserved,
+            operations=_push_wait_operations(remote_command, abort_command),
+        )
+    raise LoopError(
+        4,
+        "pushed_head_mismatch",
+        reason,
+        cause="head_moved",
+        target=cycle_target,
+        errors=[{**head_error, "message": reason}],
+        preserved=preserved,
+        next_command=abort_command,
+        operations=[
+            _operation(
+                "自分の commit がローカルの branch に残っていることを確かめ、SHA を報告する",
+                "PR の HEAD がこの run の push で説明できない",
+                "push を再送せず、外部の変更を上書きしない",
+            ),
+        ],
+    )
+
+
+def cycle_end(
+    run_dir: Path,
+    *,
+    finalize_result: Path | None = None,
+    round_dir: Path | None = None,
+    role_runs: Sequence[Path] = (),
+    record_file: Path | None = None,
+    pushed_sha: str | None = None,
+    github: GitHub | None = None,
+) -> dict[str, Any]:
+    run = load_run(run_dir)
+    if run.state in ("ended", "abandoned"):
+        raise LoopError(3, "state", f"run {run.run_id} は {run.state} で終わっている", cause="ended")
+    require_owner(run)
+    existing = load_cycles(run_dir)
+    if not existing or existing[-1].state != "planning" or run.result is not None:
+        state = existing[-1].state if existing else "未開始"
+        error = _order_error(run_dir, "cycle-end", f"計画の段階のサイクルが無い（最後のサイクル: {state}）")
+        if existing:
+            error.target = _cycle_target(run_dir, run, existing[-1])
+        raise error
+    cycle = existing[-1]
+    github = github or GitHub()
+    finalize_path = _cycle_finalize_path(run_dir, cycle.cycle)
+    record, comment_id, outcome = _cycle_end_record(
+        github,
+        run_dir,
+        run,
+        cycle,
+        record_file,
+        finalize_result=finalize_result,
+        finalize_file=finalize_path,
+        round_dir=round_dir,
+    )
+    # このサイクルで採用した判断の記録が no_fix_needed の場合だけ finalize の結果を読む。
+    finalize_file = finalize_path if outcome == "no_fix_needed" else None
+    result = (
+        _read_cycle_finalize(
+            run_dir,
+            run,
+            cycle,
+            finalize_file,
+            round_dir,
+            requested_path=finalize_result,
+            record_file=record_file,
+            comment_id=comment_id,
+        )
+        if finalize_file is not None
+        else None
+    )
     pull = github.pull(run.pr.repository, run.pr.number)
     final_outcome = outcome
     stop_reason = cast(str | None, record.get("stop_reason"))
     merged = False
     finalize: FinalizePart | None = None
+    follow_up: str | None = None
+    commit = cast(str | None, record.get("commit"))
+    foreign_head = None
     if outcome == "fixes_pushed":
-        commit = cast(str, record["commit"])
-        if commit == cycle.head or not pull.open or pull.head_sha != commit:
-            raise LoopError(
-                4,
-                "pushed_head_mismatch",
-                f"記録の commit {commit[:12]} と PR の HEAD {pull.head_sha[:12]}（state={pull.state}）が一致しない",
-            )
+        assert commit is not None  # 判断の記録の検査で必須
+        foreign_head = _check_cycle_push(
+            run_dir,
+            run,
+            cycle,
+            github=github,
+            pull=pull,
+            commit=commit,
+            pushed_sha=pushed_sha,
+            comment_id=comment_id,
+            preserved=_cycle_end_preserved(
+                run,
+                record_file=record_file,
+                comment_id=comment_id,
+                finalize_result=finalize_result,
+                finalize_file=finalize_path,
+                commit=commit,
+                pushed_sha=pushed_sha,
+            ),
+        )
     elif outcome == "no_fix_needed":
-        if finalize_result is None:
-            raise LoopError(
-                2, "arguments", "no_fix_needed の記録には --finalize-result（finalize.py の結果ファイル）が要る"
-            )
-        result = _read_finalize(finalize_result)
+        assert finalize_file is not None and result is not None
+        preserved = _cycle_end_preserved(
+            run,
+            record_file=record_file,
+            comment_id=comment_id,
+            finalize_result=finalize_result,
+            finalize_file=finalize_file,
+            round_dir=round_dir,
+        )
+        _check_cycle_merge(
+            run_dir, run, cycle, result=result, finalize_result=finalize_file, pull=pull, preserved=preserved
+        )
         finalize = FinalizePart(
-            result_file=str(finalize_result.resolve()),
+            result_file=str(finalize_file),
             result=result,
             round_dir=str(round_dir.resolve()) if round_dir is not None else None,
         )
         merged = cast(bool, result["merged"])
-        if merged and (not pull.merged or pull.head_sha != cycle.head):
-            raise LoopError(
-                4,
-                "merge_mismatch",
-                f"finalize はマージ済みと返したが、PR は merged={pull.merged}・HEAD {pull.head_sha[:12]}",
-            )
-        if result["outcome"] == "no_fix_needed":
-            if not merged:
-                raise LoopError(4, "merge_mismatch", "finalize の結果が no_fix_needed なのにマージされていない")
-        else:
+        if result["outcome"] == "stopped":
             final_outcome = "stopped"
             stop_reason = cast(str | None, result.get("stop_reason")) or "external: finalize が停止理由を返さなかった"
+            if result.get("blocked_by") == "base_conflict":
+                follow_up = "base_conflict"
 
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
     verified_file, verified_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.json")
@@ -2638,7 +3554,9 @@ def cycle_end(
         comment_id=comment_id,
         posted=comment_id is not None,
         outcome=final_outcome,
-        commit=cast(str | None, record.get("commit")),
+        commit=commit,
+        pushed_sha=pushed_sha if outcome == "fixes_pushed" else None,
+        foreign_head=foreign_head,
         stop_reason=stop_reason if final_outcome == "stopped" else None,
         merged=merged,
         decisions=_decision_counts(record),
@@ -2652,9 +3570,19 @@ def cycle_end(
     )
     cycle.state = "ended"
     cycle.ended_at = cycle.planning.ended_at
-    if final_outcome == "fixes_pushed" and cycle.cycle < run.options.max_cycles:
-        next_command = command("cycle-begin", "--run", str(run_dir))
-    else:
+    if foreign_head is not None:
+        assert commit is not None
+        run.result = RunResult(
+            outcome="stopped",
+            ended_by="outcome",
+            stop_reason=(
+                f"external: 自分の push {commit[:12]} の後に、"
+                f"ほかの push で PR の HEAD が {foreign_head[:12]} に進んだ"
+            ),
+            merged=False,
+            cycles=cycle.cycle,
+        )
+    elif final_outcome != "fixes_pushed" or cycle.cycle >= run.options.max_cycles:
         run.result = RunResult(
             outcome=final_outcome,
             ended_by="cycle_limit" if final_outcome == "fixes_pushed" else "outcome",
@@ -2662,10 +3590,10 @@ def cycle_end(
             merged=merged,
             cycles=cycle.cycle,
         )
-        next_command = command("finish", "--run", str(run_dir))
+    next_command = command("finish" if run.result is not None else "cycle-begin", "--run", str(run_dir))
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)
-    collect_records("cycle_end", run_dir, run, cycle, record_file=record_file, finalize_result=finalize_result)
+    collect_records("cycle_end", run_dir, run, cycle, record_file=record_file, finalize_result=finalize_file)
     return {
         "status": "ok",
         "cycle": cycle.cycle,
@@ -2674,7 +3602,9 @@ def cycle_end(
         "outcome": final_outcome,
         "merged": merged,
         "stop_reason": cycle.planning.stop_reason,
+        "foreign_head": foreign_head,
         "next": next_command,
+        **({"follow_up": follow_up} if follow_up is not None else {}),
     }
 
 
@@ -2741,6 +3671,7 @@ _CAUSE_BY_STAGE: dict[str, str] = {
     "record_inconsistent": "record",
     "record_missing": "record",
     "merge_mismatch": "record",
+    "finalize_pending": "wait",
     "resources": "resources",
     "interrupted_repair": "resources",
     "internal": "internal",
@@ -2776,7 +3707,8 @@ def _default_rejection(error: LoopError, *, command_name: str | None, run_dir: P
         }
     ]
     operations: list[dict[str, Any]] = []
-    if error.next_command:
+    # record_missing の next は従来どおり返し、再実行の条件は個別の候補で案内する。
+    if error.next_command and error.stage != "record_missing":
         operations.append(
             _operation(
                 error.next_command,
@@ -2822,22 +3754,26 @@ def _default_rejection(error: LoopError, *, command_name: str | None, run_dir: P
         else:
             rejected_target.update(run_id=run.run_id, pr=run.pr.model_dump(mode="json"))
             if cause != "record_unreadable":
-                operations.append(
-                    _operation(
-                        command("status", "--run", str(run_dir)),
-                        "状態・ロックの持ち主・進行先を確かめるとき",
-                        "読み取りだけ",
+                # この 2 件では固定の候補だけを返し、進行先は state_next で示す。
+                if error.stage not in ("record_missing", "finalize_pending"):
+                    operations.append(
+                        _operation(
+                            command("status", "--run", str(run_dir)),
+                            "状態・ロックの持ち主・進行先を確かめるとき",
+                            "読み取りだけ",
+                        )
                     )
-                )
                 try:
                     state_next = status(run_dir)["next"]
                 except Exception:
                     # status 自体の想定外の例外でも、元の拒否は返す。
                     pass
+    rejected_target.update(error.target or {})
     rejection = _rejection(
         scope=scope,
         target=rejected_target,
         errors=errors,
+        preserved=error.preserved or (),
         next_operations=operations,
         cause=cause,
         state_next=state_next,
@@ -5541,9 +6477,13 @@ def status(
         "owns_lock": owns_lock,
         "result": run.result.model_dump(mode="json") if run.result else None,
         "cycles": [_cycle_summary(cycle) for cycle in existing],
+        "chain": run.chain.model_dump(mode="json") if run.chain is not None else None,
+        "cycles_remaining": run.options.max_cycles - len(existing),
         "next": _next_step(run, existing, run_dir) if owns_lock else None,
         "lingering_lock": lingering_lock,
     }
+    if run.state == "running" and existing and existing[-1].state == "planning":
+        output["finalize_result_file"] = str(_cycle_finalize_path(run_dir, existing[-1].cycle))
     if (run_dir / "reconcile.json").exists():
         saved = _read_reconciliation(run_dir, run, existing)
         output["original_result"] = output["result"]
@@ -5582,7 +6522,8 @@ def _order_error(run_dir: Path, rejected: str, reason: str) -> LoopError:
             operations = [
                 _operation(
                     "review-fix-planning の計画を最後まで進め、判断の記録を投稿し、"
-                    "必要な引数（--role-run・--finalize-result・--round-dir・--record-file）をそろえてから cycle-end",
+                    "必要な引数（--role-run・--round-dir・--record-file・--pushed-sha）をそろえてから cycle-end。"
+                    "finalize.py を実行するときは status の finalize_result_file を --result-file に渡す",
                     "このサイクルが計画中（planning）",
                     "計画の結果を記録してサイクルを終える",
                 )
@@ -5647,6 +6588,8 @@ def parser() -> argparse.ArgumentParser:
         metavar="SHA",
         help="base を取り込んだ merge commit の完全な SHA（司令塔が渡す内部の文脈。check-options の対象外）",
     )
+    begin.add_argument("--continue-from", type=Path, metavar="DIR", help="同じ依頼で閉じた前の run のディレクトリ")
+    begin.add_argument("--failure-signature", metavar="SIG", help="前の run を閉じた原因（分類:対象:要点）")
     _add_option_arguments(begin)
     begin.add_argument("--fresh-review", action="store_true", help="現在の HEAD の成果があってもレビュアーを起動する")
     check = commands.add_parser(
@@ -5663,6 +6606,7 @@ def parser() -> argparse.ArgumentParser:
     end.add_argument("--round-dir", type=Path)
     end.add_argument("--role-run", type=Path, action="append", default=[])
     end.add_argument("--record-file", type=Path)
+    end.add_argument("--pushed-sha", metavar="SHA", help="fixes_pushed のとき、自分が push して読み戻した完全な SHA")
     done = commands.add_parser("finish")
     done.add_argument("--run", type=Path, required=True)
     done.add_argument("--abort", help="permission|environment|external: <具体的な障害>")
@@ -5695,6 +6639,8 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             fresh_review=args.fresh_review,
             issue_number=args.issue_number,
             base_merge=args.base_merge,
+            continue_from=args.continue_from,
+            failure_signature=args.failure_signature,
         )
     if name == "check-options":
         options, assignments = check_options(
@@ -5713,12 +6659,19 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
     if name == "cycle-begin":
         return cycle_begin(args.run.resolve())
     if name == "cycle-end":
+        pushed_sha = cast(str | None, args.pushed_sha)
+        if pushed_sha is not None and (len(pushed_sha) != 40 or SHA_PATTERN.fullmatch(pushed_sha) is None):
+            reason = "--pushed-sha には小文字の16進数40桁の SHA を指定する"
+            raise LoopError(
+                2, "arguments", reason, errors=[{"check": "sha", "location": "--pushed-sha", "message": reason}]
+            )
         return cycle_end(
             args.run.resolve(),
             finalize_result=args.finalize_result,
             round_dir=args.round_dir,
             role_runs=args.role_run,
             record_file=args.record_file,
+            pushed_sha=pushed_sha,
         )
     if name == "finish":
         return finish(args.run.resolve(), abort=args.abort)

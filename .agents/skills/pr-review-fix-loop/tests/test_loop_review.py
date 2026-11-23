@@ -679,7 +679,7 @@ def test_two_cycles_run_reviewers_when_only_the_pre_push_self_review_exists(
             seats=[kit.seat(head1, "alpha-model")],
         )
     )
-    ended1 = loop.cycle_end(run_dir, github=env.github)
+    ended1 = loop.cycle_end(run_dir, github=env.github, pushed_sha=head2)
     assert ended1["next"][-3:] == ["cycle-begin", "--run", str(run_dir)]
 
     # サイクル 2: HEAD は push した commit。残っているのは自己レビューだけなので、レビュアーを起動する
@@ -701,9 +701,9 @@ def test_two_cycles_run_reviewers_when_only_the_pre_push_self_review_exists(
             seats=[kit.seat(head2, "alpha-model"), kit.seat(head2, "beta-model")],
         )
     )
-    final = kit.finalize_result(tmp_path / "final.json", "no_fix_needed", merged=True)
+    kit.finalize_result(Path(second["finalize_result_file"]), "no_fix_needed", merged=True)
     env.gh.merge()
-    ended2 = loop.cycle_end(run_dir, github=env.github, finalize_result=final, round_dir=tmp_path)
+    ended2 = loop.cycle_end(run_dir, github=env.github, round_dir=tmp_path)
     finished = loop.finish(run_dir)
 
     assert ended2["outcome"] == "no_fix_needed"
@@ -744,7 +744,7 @@ def test_reviewers_receive_the_previous_round_when_the_head_moved(loop: Any, env
             seats=[kit.seat(head1, "alpha-model")],
         )
     )
-    loop.cycle_end(run_dir, github=env.github)
+    loop.cycle_end(run_dir, github=env.github, pushed_sha=pushed)
     head3 = env.push("別の人の push")
 
     second = loop.cycle_begin(run_dir, github=env.github)

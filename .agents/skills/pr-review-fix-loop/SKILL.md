@@ -99,37 +99,81 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 4. **`cycle-end`**: 呼ぶ前に、この計画の全 role-run の cleanup が済んだことを planner の報告で確認する（role-run が無いサイクルはこの確認を省略する）。`ROUND_DIR` と role 出力はまだ消さない。次の引数を付けて呼ぶ。
    - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、出力ディレクトリの完全パスを渡す。実際の割り当てに加え、試行の観測・診断と保護対象の変化を記録する（[records.md](references/records.md) 4.3 節）。
      - self-review を復旧した run では、`roles.json` を持つ復旧側の出力先を渡す。さらに、`cycle-end` を呼ぶ時点で復旧の記録（`<planning_file>.recovery`）の `previous.output_dir` に `roles.json` が通常ファイルとしてあれば、復旧元の出力先も `--role-run` で渡す。復旧時の `previous.roles_sha256` ではなく、呼び出す時点のファイルの有無で決める。無ければ復旧側だけを渡す（`roles.json` が無い出力先を渡すと `cycle-end` は終了コード 2 で止まる）。
-   - `--finalize-result <file>` と `--round-dir <dir>`: 結果が `no_fix_needed` のとき。finalize.py の `--result-file` と、記録・本文・検証記録を置いたディレクトリ（`ROUND_DIR`）。
-   - `--record-file <file>`: 状況コメントを投稿できなかったときだけ。投稿しようとした記録の JSON。
+   - `--pushed-sha <SHA>`: `fixes_pushed` のとき必須。review-fix-planning の手順 8 で、この依頼で自分が push して読み戻した完全な SHA（issue-to-pr なら `PUSHED_SHA`）を渡す。再開時は、この依頼の push の記録（`PUSHED_SHAS`、前のセッションの報告・ログなど）を使う。この依頼の計画が投稿した状況コメントと確かめられたときに限り、その記録の `commit` も使える。現在の PR の HEAD をそのまま渡さない。
+     - push の応答が失われ、まだ読み戻せていない場合は `cycle-end` の前に [recoverable-failures.md](../../recoverable-failures.md) の (f) に従って remote を照合する。remote が今回の計画の commit なら読み戻し済みとして渡す。操作の前の HEAD のままだと確かめ、review-fix-planning の手順で許される場合だけ push を 1 回やり直して読み戻す。別の HEAD なら再送せず `finish --abort`（条件 3）。
+   - このサイクルの判断が `no_fix_needed` なら、finalize.py を呼ぶときに `cycle-begin` が返した `finalize_result_file`（再開時は計画中の `status --run <run_dir>` にも表示）を `--result-file` に渡す。`cycle-end` はその置き場所から結果を読むので `--finalize-result` は不要。指定するなら同じファイルに限る。`--round-dir <dir>` には記録・本文・検証記録を置いたディレクトリ（`ROUND_DIR`）を渡す。
+   - finalize が待ち・確認待ちを返したら、[execution.md](../review-fix-planning/references/execution.md) の 3 章に従い、同じ `--result-file` で finalize を続け、終端の結果が書かれてから `cycle-end` を呼ぶ。採用した記録が `no_fix_needed` で、置き場所に待ちの結果があれば、`cycle-end` は `finalize_pending` で拒否し、状態を変えない。
+   - `--record-file <file>`: 投稿 helper が失敗し、状況コメントを投稿できなかったと確かめた場合は、投稿しようとした記録の JSON を渡す。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。
 
 `cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを、AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained` には、loop 自身が作って残した資源のほか、後処理が保持したセッションやレビュアーが申告したパス（`retained_details`）も入る。いずれも role-run の片付け結果ではないので、`retained` が空でも片付けの証拠にしない。
 
-`cycle-end` が返す主な拒否:
+`cycle-end` が返す主な拒否（条件の番号は [最終停止の条件](../../recoverable-failures.md#最終停止の条件) を指す）:
 
-| 終了コード・`stage` | 意味と対応 |
-| --- | --- |
-| 4 `record_missing` | このサイクルの HEAD の判断の記録が、まだ PR に無い。計画を最後まで進めて投稿してから呼び直す。状態は変わらない |
-| 4 `record_inconsistent` | 記録が前の判断と食い違う（引き継いだ判断の状態を根拠なく変えた、など）。review-fix-planning の規則で記録を直して投稿し直す |
-| 4 `pushed_head_mismatch`・`merge_mismatch` | 記録と PR の実際の状態（HEAD・マージ）が合わない。実際の状態を確かめて利用者に報告する |
-| 2 `arguments` | `no_fix_needed` なのに `--finalize-result` が無い、など。正しい引数で呼び直す |
+| 終了コード・`stage` | `rejection.cause` | 意味と対応 |
+| --- | --- | --- |
+| 3 `state` | `order` / `ended` | 計画中のサイクルが無いか、run が終了済み。別の工程が `next` にあればそちらへ進む。終わった run のサイクルはやり直さない |
+| 4 `record_missing` | `record` | このサイクルの記録が PR に無く、`--record-file` も無い。finalize の結果は読まない。finalize の待ち・確認待ちは `execution.md` 3 章に従い、置き場所に終端の結果が書かれてから呼び直す。結果に `comment` があれば新しく投稿しない。`no_fix_needed` は finalize.py が投稿する。`fixes_pushed`・`stopped` は計画を完了して投稿し、同じ引数で呼ぶ。投稿 helper の失敗を確認したら `--record-file` を渡す。続けられなければ `finish --abort` |
+| 4 `record_inconsistent` | `record` | `--record-file` が壊れているか PR・HEAD・`round` が違う、または記録の整合検査に失敗した。`rejection.errors` の全件を読む。未投稿の記録は、正しいファイルを確認するか、根拠を確認し review-fix-planning の規則で直して、未投稿のまま `--record-file` で渡し直す。自分が投稿した記録は、直す根拠がある場合だけ、同じ規則で直して投稿し直す。他者の投稿、または直す根拠や正しいファイルが無ければ `finish --abort`（条件 3、経路が無ければ 5） |
+| 2 `arguments` | `input` | `no_fix_needed` の結果ファイルが置き場所に無い・読めない・形式が違う、`--finalize-result` に置き場所と違うパスを渡した、採用した PR コメントと結果の `comment.comment_id` が一致しない、待ち・確認待ちの結果に `rejection.target` が無い、または `stopped` の結果の PR の `rejection.target`（`kind` が無いか `pull_request`）が示す PR や HEAD が一致しない、`fixes_pushed` の `--pushed-sha` が無い、など。正しい結果が置き場所にあれば `--finalize-result` を省いて呼び直す。無ければ `next_operations` の条件を確かめ、finalize.py の `--result-file` に置き場所を渡して実行した後、同じ `cycle-end` を呼ぶ |
+| 4 `pushed_head_mismatch` | `record` | `--pushed-sha` と記録の `commit` が違うか、`commit` が push 前のサイクルの HEAD と同じ。自分の push の記録との照合で SHA の写し違いと分かれば正しい SHA で 1 回。`--pushed-sha` と異なる未投稿の記録の `commit` に誤りがあると確認できたら、push して読み戻した SHA で直し、未投稿のまま `--record-file` で渡し直す。投稿済みの記録の訂正は review-fix-planning の規則で直して投稿し直す。訂正の根拠が無ければ自分の push として保存せず `finish --abort`（条件 3） |
+| 4 `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない。観測した状態を確認し `finish --abort` |
+| 4 `pushed_head_mismatch` | `wait` | PR の HEAD が push 前のサイクルの HEAD のままか、記録の commit より前（compare の `behind`）。下の remote 照合で続け方を決める |
+| 4 `pushed_head_mismatch` | `head_moved` | PR の HEAD が自分の commit を含まないか、compare で祖先関係を確かめられない（`diverged`・想定外の値）。push を再送せず `finish --abort` し、「終わり方」の自分の commit が含まれない場合へ進む |
+| 4 `merge_mismatch` | `wait` | finalize は `merged: true` だが PR が未マージ。マージを再送せず、反映を待って同じ引数で 1 回。まだ未マージならマージ済みと記録せず `finish --abort`（条件 3） |
+| 4 `merge_mismatch` | `record` | 別の HEAD がマージされた場合は、このサイクルのマージと扱わず `finish --abort`。finalize が `no_fix_needed` かつ `merged: false` なら、置き場所に誤った結果があったと確かめ、そこにこのサイクルの正しい結果がある場合だけ同じ `cycle-end` を 1 回。直せなければ `finish --abort`（いずれも条件 3） |
+| 4 `finalize_pending` | `wait` | `no_fix_needed` の記録に対し、同じ PR・HEAD の finalize が待ち・確認待ちを返した。`cycle-end` は状態を変えずに拒否する。`execution.md` 3 章に従い、終端の結果で呼び直すか、上限・予算に達した場合（条件 1）や必要な確認ができない場合（条件 3）は `finish --abort` |
+
+拒否では `run.json`・`cycle-<n>.json` を書き換えない。`cause: wait` ではサイクルを閉じず、run の結果も決めない。`rejection.next_operations` の `when` を満たす操作（待つ、finalize.py の再実行など）を行ってから、同じサイクルの `cycle-end` をやり直す。cause だけを見て繰り返さない。
+
+- **push の remote 照合（`pushed_head_mismatch`・`wait`）**: `rejection.errors` にある push 前の HEAD・記録の commit・`--pushed-sha`・PR の HEAD・`comment_id`（投稿済みか）を読む。remote は `gh api repos/<owner>/<repo>/git/ref/heads/<head_ref>`（`head_ref` は PR の `head.ref`。コマンドは `errors` の `remote_command`）で読み、親 checkout の `origin` は使わない。
+  - remote が記録の commit なら push は届いている。再送せず、間をおいて同じ引数で `cycle-end` を 1 回。
+  - remote が読み戻し済みの `--pushed-sha` と異なる場合は、push 前の HEAD に戻った場合も、読み戻し後の別の変更と扱う。記録が未投稿でも再送せず、`head_moved` と同じ扱いで `finish --abort`（条件 3）。
+- finalize の待ち・確認待ちの復旧は [execution.md](../review-fix-planning/references/execution.md) 3 章の「待機と打ち切り」「待機を打ち切る停止と復旧」に従う。
 
 ## 終わり方
 
-ループの結果は、最後のサイクルの結果である。
+ループの結果は `finish` の `result` で確認する。`cycle-end` の `outcome` はサイクルの結果であり、ほかの push が重なった場合は run の結果と異なる。
 
-| 結果 | 意味 |
+| run の結果 | 意味 |
 | --- | --- |
 | `no_fix_needed` | 修正不要を確かめ、マージと関連 Issue の更新まで終えた |
 | `stopped` | 権限・環境・外部の具体的な障害で止まった（`stop_reason`） |
-| `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない |
+| `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない。`finish` で閉じ、作り直さない。上限に達した run からの `start --continue-from` は `cause: limit` で拒否される（条件 1）。上限を変えられるのは利用者が明示的に新しく起動するときだけ |
 
 - `next` の `finish` を実行する。ロックを解放し、要約を返す。
-- 結果が `stopped` で [base-conflict.md](references/base-conflict.md) の手順に入る条件（停止の原因が競合で、読み直した PR が `CONFLICTING`）を満たすときは、その手順で取り込み、新しい run を `start` から始める（`--base-merge` 付き）。競合のたびに、base-conflict.md 1 節の取り込みの回数の上限まで繰り返す。上限に達した後の競合では、取り込まずに止まって利用者に戻す。
 - サイクルの途中で続けられなくなったとき（全レビュアーの失敗、計画を実行できない障害など）は、`finish --run <run_dir> --abort "<permission|environment|external>: <具体的な障害>"` で終える。理由には改行・日本語を含めてよい。分類と理由を合わせて `--abort` の 1 つの値として渡す。
 - `--abort` の有無で `finish` が拒否されたときは、`rejection.next_operations` のうち意図した終わり方に合う候補を使う。途中で止めるなら `requires_input` に従って `--abort` に具体的な理由を渡し、結果が決まった run を閉じるなら `--abort` を付けない。止めずに続ける候補は `finish` とは別に扱う。
 - 終わった run が持つロックの解放には、「止まったとき」の照合を先に行う。`finish`（`ended`）または `recover`（`abandoned`）の `completed_release: true` は、run の状態・結果を変えず、残っていた自分のロックの解放と記録の回収を完了したことを示す。サイクルをやり直す必要はない。
 - `finish` の終了コード 7（`resources`）は、runner の試行の停止を確認できない資源があることを示す。ロックは保持される（「止まったとき」）。
+
+**ほかの push があった場合**
+
+- `cycle-end` が `foreign_head` に SHA を返したら、自分の push の後に別の push が入っている。サイクルは `fixes_pushed` で、`planning.commit` は自分の push のまま。PR の新しい HEAD は `planning.foreign_head` に別に残る。run は `stopped`（`ended_by: outcome`）で、`next` の `finish` で閉じる。同じ run で新しい HEAD をレビューしない。
+- 自分の commit が PR の HEAD に含まれない場合は、`cycle-end` は状態を書かずに拒否する。push を再送せず `finish --abort` で閉じる。未公開の自分の commit はローカルの branch に残っていることを確認し、その SHA を報告する。必要な修正は新しい run で外部の HEAD の上にやり直し、古い commit を force push しない。
+- 単独起動では、どちらの場合も、PR の timeline や commit の作者から外部の HEAD の出所を確認でき、利用者が取り込みや続行を禁じておらず、間をおいて PR を読み直しても HEAD が変わらず、残りのサイクルが 1 以上の場合だけ、下の手順で新しい run を始めて外部の HEAD をレビューし直す。外部の変更を上書きせず、自分の成果に数えない。出所・安定・帰属を確かめられなければ終える（条件 3）。issue-to-pr の run ではこの続け方を使わず、[issue-to-pr の 5 章の 4](../issue-to-pr/SKILL.md) に従い、PR の HEAD が `PUSHED_SHA` と一致しなければ採用しない（条件 3）。
+
+**base の競合と、計画・最終化の停止**
+
+- `cycle-end` が `follow_up: base_conflict` を返したら、待ちではなくサイクルが `stopped` で終わっている。finalize を繰り返さず、`finish` で閉じて [base-conflict.md](references/base-conflict.md) の手順へ進む。
+- base を取り込むのは、競合で停止し、読み直した PR が `CONFLICTING` であるなど、base-conflict.md の条件を満たすときだけとする。単独起動では、停止した工程（`cycle-begin`・最終化）にかかわらず、取り込みの前に閉じた run の `status --run <run_dir>` の `cycles_remaining` を確かめる。0 なら取り込まない。取り込みの merge commit をレビューする新しい run を始められないためである。取り込んで push したら、`--base-merge` を付け、下の手順で新しい run を始める。取り込みは同文書の 1 節の回数の上限にも従う。
+- 単独起動で base-conflict.md の手順から新しい run を `start` するときは、base の取り込みの有無にかかわらず、同文書が示す元のオプション（必要なら `--base-merge` も）に、下の「同じ起動の中での作り直し」の `--continue-from <前の run_dir>` と `--failure-signature` を足す。同文書の 1 節・10 節にある「最初の run と同じオプション」の指示より、単独起動ではこの項目を優先する。
+- 判断の記録が `stopped` なら、同じ run の中で計画を続ける経路は無い。`finish` の後、`stop_reason` の分類と内訳を下の表で確認する。待ち・競合以外で finalize が `stopped` なら、`stop_reason` と `blocked_by`（`head_moved`・`record_changed`・`ci_failed` など）を読んで原因に合う続け方を選ぶ。同じ入力を機械的に繰り返さない。
+
+| 停止の内訳 | 司令塔が確かめること | 続け方 | 終える理由（条件） |
+| --- | --- | --- | --- |
+| `permission: 1回枠を消費済みで追加レビューの認可が無い（…）` | 利用者が追加レビューを認可したか。同じ push 済み HEAD の予約が残るので、認可やサイクルの追加だけでは再開できない（[review-fix-planning の手順 7](../review-fix-planning/SKILL.md)） | 予約を保ったまま実行できる手順があると確かめた場合だけ、新しい run を始める | 2（人の認可が要る）。手順が無ければ 5 |
+| その他の `permission:` | 必要な権限・認証を人の操作で得られたか | 人の操作が済んだと確かめてから新しい run を始める | 2 |
+| `environment:` | コマンド・入力・道具の不足などを、この依頼の範囲で直せるか | 直して再検証できたら新しい run を始める。`--failure-signature` は原因の分類に基づける | 直せなければ 4。同じ原因が無進捗で続けば 1 |
+| `external:`（一時的な API の失敗・反映の遅れ） | 読み直して解消したか | 解消したら新しい run を始める | 1（上限・予算） |
+| `external:`（ほかのセッションの変更・PR の状態の変化・記録の食い違い） | 出所・帰属・安定を確かめられるか | 「ほかの push があった場合」と同じ続行条件を満たすときだけ新しい run を始める | 3 |
+
+**同じ起動の中での作り直し**
+
+- 単独起動では、前の run を閉じてロックが解放されたことを確認し、`status --run <run_dir>` の `cycles_remaining` が 1 以上の場合だけ、元のオプションに `--continue-from <前の run_dir>` と `--failure-signature <分類>:<対象>:<要点>` を必ず足して `start` する。`--max-cycles` は残りの枠ではなく元の指定のままにする。2 つの引数は利用者のオプションではなく、司令塔が渡す内部の文脈であり、「起動」の「オプションを足さない」の例外である。`--failure-signature` には前の run を閉じた原因を、[recoverable-failures.md の「上限」](../../recoverable-failures.md#上限) の書式（1 行、空白なし）で渡す。利用者が新しく起動した依頼には前の run を引き継がない。
+- `--issue-number` 付きで issue-to-pr から呼ばれた run では `--continue-from` と `--failure-signature` を使わず、`loop_args` にも足さない。issue-to-pr の 5 章の 6 に従い、そちらの `loop-chain` で上限を数える。
+- `start` の `next` へ進む前に `same_failure` を読む。`mechanical_retry_exhausted` が真なら、同じ入力・同じ手段の機械的な再試行を重ねず、[recoverable-failures.md の「上限」](../../recoverable-failures.md#上限) に従って別の是正を評価する。
+- `--continue-from` なしの `start` の `notes` に同じ PR の未マージの末尾の run が出たら、この依頼の run か照合する。同じ起動の中の作り直しだったと確認できた場合は、いま作った run を `finish --abort` で閉じ、ロックの解放を確かめ、引き継ぐべき前の run を `--continue-from` に渡して始め直す。新しい依頼なら `notes` だけを根拠に引き継がない。
 
 ## 止まったとき（中断・再開・回収）
 
@@ -142,7 +186,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - **`input`・`config`**: 利用者の元の指定と照合する。司令塔の組み立ての誤りなら指定どおりに直して同じ操作を 1 回やり直す。指定どおりの拒否なら、指定を変えず理由を利用者に伝えて止まる（条件 4）。ただし、廃止した `--config` で始めた自分の旧 run は続けられない。`next` の `finish --abort` で閉じてから、今の起動手順に従って `start` し直す（旧 run にも `status`・`finish --abort`・`recover` は使える）。
 - **`github`・`git`**: 拒否された操作が状態を書いておらず、ネットワーク・5xx・rate limit・タイムアウトなど一時的な原因だと確かめた場合だけ、[上限](../../recoverable-failures.md#上限) に従って間をおいて同じ操作を 1 回やり直す。認証・権限の拒否は迂回せず、人の操作が必要なら止まる（条件 2）。
-- **`order`**: 正しい順序に戻る `next` があれば実行する。`next` が `null` で、`next_operations` に計画を進める候補があれば、計画中であることを確かめてから review-fix-planning の計画を最後まで進め、判断の記録を投稿する。「サイクル」の手順に沿って必要な `--role-run`・`--finalize-result`・`--round-dir`・`--record-file` をそろえてから `cycle-end` を実行する。その際は、`status --run <run_dir>` の `next`（拒否の出力の `state_next` と同じ `cycle-end --run <run_dir>`）に「サイクル」の手順 4 で必要な引数を足して実行する。`finish` の `--abort` の要否は「終わり方」に従う。`reconcile` が照合対象外の run を拒否したときは `status --run` で状態を読むだけにする。
+- **`order`**: 正しい順序に戻る `next` があれば実行する。`next` が `null` で、`next_operations` に計画を進める候補があれば、計画中であることを確かめてから review-fix-planning の計画を最後まで進め、判断の記録を投稿する。「サイクル」の手順に沿って必要な `--role-run`・`--round-dir`・`--record-file` をそろえる。finalize を実行する場合は `status --run <run_dir>` の `finalize_result_file` を `--result-file` に渡してから `cycle-end` を実行する。その際は、`status --run <run_dir>` の `next`（拒否の出力の `state_next` と同じ `cycle-end --run <run_dir>`）に「サイクル」の手順 4 で必要な引数を足して実行する。`finish` の `--abort` の要否は「終わり方」に従う。`reconcile` が照合対象外の run を拒否したときは `status --run` で状態を読むだけにする。
 - **`not_owner`（ロックが無い）**: `status --run` で状態を確かめる。run が `ended`・`abandoned` でロックが無ければ、解放済みと記録して続ける（issue-to-pr では `loop-chain` の記録、新しい run、または最終報告へ進む）。終わっていないのにロックが無ければ、その run を操作せず、所有を確認できないことを報告して止まる（条件 3）。
 - **`lock_stale`**: `rejection.lock` と持ち主の `status --run` を読み、その run が終了済みでまだロックを持ち、run ID・`run_dir`・PR がこの依頼で自分が保存した `start` の出力と一致することを確かめる。この条件を満たしたときだけ `next_operations` が示す `finish --run`（`ended`）または `recover --run`（`abandoned`）で解放を完了させてから続ける。解放の出力が `completed_release: true` なら、拒否された元の操作（`start` など）を利用者の元の指定どおりに 1 回やり直す。一致しないか確認できなければ、解放せず持ち主を報告して止まる（条件 3）。
 - **`lock_other`**: `rejection.lock` と持ち主の `status --run` を読み、持ち主の run ID がこの依頼で保存した `start` の出力と一致し、その run がロックを持つと確かめたときだけ、その run の `status` の `next` で続けるか閉じる。終了済みに変わっていれば `lingering_lock` の条件を確かめ直す。自分の run と確認できなければ解放も上書きもせず、持ち主を報告して止まる（条件 3）。
@@ -150,7 +194,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - **`pr_not_open`・`limit`**: 手動のマージ・close など観測した PR の状態（`state`・`merged`・`merged_at`）、または利用者が明示した上限（条件 1）を記録して終える。`next` に `finish --abort` があれば、それで自分の run を閉じる。PR を開き直したり、上限を越えて続けたりしない。
 - **`saved_artifacts`（`cycle-begin` の `reuse`）**: 照合に足りなかった runner の観測が後から結び付いたか、同じ名前の成果が照合済みの成果に置き換わったと確かめた場合は、「サイクル」の `finish --abort` の案内より先に `next_operations` の照合のやり直しを使う。サイクルはまだ作られていない。成果は変更・削除しない。条件を満たさなければ「サイクル」の停止手順に従う。
 - **`record`**: `cycle-begin` で拒否された記録が、この依頼で自分が投稿した状況コメントと確かめられたときだけ、review-fix-planning の規則で直して投稿し直し、`cycle-begin` をやり直す。他者の投稿か、作り直す根拠が無ければ、`next_operations` の `finish --abort` で自分の run を閉じ、問題を報告して止まる。同じ記録を読む新しい run を始めない（条件 3、正規の経路が無い場合は 5）。`reconcile` で finalize の結果・コメント・PR の HEAD・時刻が元のサイクルと食い違ったときは、照合済みとせず、観測した値を報告して止まる（条件 3）。
-- **`resources`**: `next` の `recover --run` に、停止を確かめた事実を `--operator-confirmed-stopped` で渡す。確認の手順は下の「レビュー・修復の中断／停止未確認」に従う。停止を確かめられなければ、ロックと資源を残して止まる（条件 3）。
+- **`resources`**: `cycle-begin` が finalize の置き場所に既存のファイルなどを見つけた場合は、新しいサイクルを作らない。既存のものは上書き・削除せず、`next` の `finish --abort` で run を閉じ、パスを報告する。それ以外で `next` が `recover --run` の場合は、停止を確かめた事実を `--operator-confirmed-stopped` で渡す。確認の手順は下の「レビュー・修復の中断／停止未確認」に従う。停止を確かめられなければ、ロックと資源を残して止まる（条件 3）。
 - **`record_unreadable`・`lock_unreadable`・`internal`**: 記録を手で直したり作り直したりせず、パスと理由を報告して止まる（条件 3）。`internal` では候補にある読み取り専用の `status --run` で状態を確かめ、失敗した書き込みの操作を重ねて実行しない。
 
 - **レビュー段階の `details.rejection`**: `scope` で操作だけの拒否か復旧が必要かを区別する。`target` と `errors` の全件で対象と原因を特定し、`preserved` の成果・診断・ログへのパスと `history` の試行履歴を確認する。`next_operations` は操作の条件と効果を示す。実行するコマンドは `next` を使い、`requires_input` を満たすまで実行しない。

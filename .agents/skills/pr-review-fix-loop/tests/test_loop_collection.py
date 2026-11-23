@@ -54,9 +54,10 @@ def test_loop_cycles_link_outputs_without_double_registration(
             seats=[kit.seat(head1, "alpha-model")],
         )
     )
-    loop.cycle_end(run_dir, github=env.github)
+    loop.cycle_end(run_dir, github=env.github, pushed_sha=head2)
 
-    assert loop.cycle_begin(run_dir, github=env.github)["review"]["mode"] == "reuse"
+    second = loop.cycle_begin(run_dir, github=env.github)
+    assert second["review"]["mode"] == "reuse"
     record = kit.round_record(
         2,
         head2,
@@ -70,9 +71,9 @@ def test_loop_cycles_link_outputs_without_double_registration(
     record_file = tmp_path / "round-2.json"
     record_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     env.gh.post_record(record)
-    final = kit.finalize_result(tmp_path / "final.json", "no_fix_needed", merged=True)
+    kit.finalize_result(Path(second["finalize_result_file"]), "no_fix_needed", merged=True)
     env.gh.merge()
-    loop.cycle_end(run_dir, github=env.github, finalize_result=final, round_dir=tmp_path, record_file=record_file)
+    loop.cycle_end(run_dir, github=env.github, round_dir=tmp_path, record_file=record_file)
     loop.finish(run_dir)
 
     observations = store.observations(kit.repository, kit.number)
