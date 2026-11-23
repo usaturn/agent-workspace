@@ -10,7 +10,7 @@
 
 | 入力名 | MaatLog | OSS Python Extension（予約仕様） |
 |---|---|---|
-| `profile` | **省略時だけ**、route check で変更先が workspace なら[最小編集モード](#profile-適用外の最小編集モード)、project なら対象プロジェクト（依頼で示されたプロジェクト、または `target_path` の登録先）の規則ファイルが指定する profile（MaatLog は `maatlog`）。決まらなければ確認して停止 | 明示値 `oss-python-extension`。現在は未接続 |
+| `profile` | 明示値は `maatlog`。省略時の profile の選択・最小編集モードへの移行・停止は [入る条件と判定順](#入る条件と判定順) に従う | 明示値 `oss-python-extension`。現在は未接続 |
 | `document_type` | 明示値を優先。省略時は依頼から procedure / explanation / operational のいずれかに一意に判断できれば採用、曖昧なら確認 | 必須。種別表の14値を依頼の明示値で指定する。推定で補わない |
 | `target_path` | 新規・省略時は選択した親の `docs_draft/<目的に合う名前>.rst`。明示値は新規・既存とも尊重 | 必須。出力先を推測したり MaatLog の既定先に置換したりしない |
 | `language` | 省略時 `ja`。明示言語で執筆する | 必須。明示言語と対象設定が矛盾すれば報告 |
@@ -45,24 +45,31 @@ OSS の停止時は MaatLog のリソースを読み込んで代替生成しな�
 
 ## profile 適用外の最小編集モード
 
-`profile` を指定しない依頼で、変更先がワークスペース（`usaturn/agent-workspace` の checkout）の RST なら、profile を使わない最小編集モードで扱う。新しい profile ではなく、プロジェクトの規則ファイルを必要としない入力の扱いである。
+最小編集モードを使う条件は [入る条件と判定順](#入る条件と判定順) に従う。新規で `target_path` を省略し、依頼が文書の所属先としてプロジェクトを明示している場合は対象外である（判定順の 2）。最小編集モードは新しい profile ではなく、プロジェクトの規則ファイルを必要としない入力の扱いである。
 
 ### 入る条件と判定順
 
 既存の確認順 1（明示値と組み合わせ）・2（必要な情報）のうち、明示値の空値・未知値・矛盾の検査を先に行う。そのうえで次の順に判定する。最小編集モードに入った場合は、確認順 1 の profile/type の組の検査、3（利用可能性）、5（profile・template・用語集の実在）を適用しない。確認順 4（root と変更対象）はこの節の判定で代える。`document_type` の扱いは「使うもの・使わないもの」に従う。
 
 1. `profile` が明示されている（`maatlog`・`oss-python-extension`）場合は従来どおりで、最小編集モードには入らない。明示空値（`''`・空白だけ・`null`）と未知値は従来どおり停止する。明示した profile が対象に適用できない場合も停止し、最小編集モードへ落とさない。適用可否は各 profile の既存の規則（[MaatLog の root と所有関係](#maatlog-の-root-と所有関係)、OSS の必須値と対象 project の条件）で判定し、ここでは新しい判定を足さない。
-2. `profile` が省略されている場合は、変更先を repository-ownership の route check（`route_of`、`TOOL_ROOT` は親 main worktree）で調べる。`route_of` は存在しないパスを拒否し、対象へ `cd` するのでディレクトリだけを受け付ける。調べるパスは次のとおり、存在するディレクトリにする。
+2. `profile` が省略され、新規で `target_path` も省略され、依頼が文書の所属先としてプロジェクトを明示している場合は、変更先を決めるための `route_of` は行わない。そのプロジェクトの規則に従い、選んだ profile が定める root・clone の確認は従来どおり行う。この段では最小編集モードに入らない。
+
+   - 「明示している」とは、依頼が文書の所属先として `projects.toml` に登録されたプロジェクトを、登録名またはその表記で 1 つに指定していることをいう（「MaatLog の文書として」なら `maatlog`）。登録名と完全に一致する候補を優先する（「nova」なら `nova-parser` ではなく `nova`）。題材や参照先としての言及（「ワークスペースの運用メモとして、MaatLog の起動手順を書いて」など）は所属先の指定ではなく、3 以降で判定する。
+   - repository-ownership の `route_show <name>` で登録を確かめる。この段の対象は `kind=project` の登録先に限る。`[workspace]` の `agent-workspace` は含めず、ワークスペースを文書の所属先として示した依頼は 3 以降で判定する。プロジェクトが未登録、または所属先の候補が複数で 1 つに決まらない場合は、確認して停止する。
+   - 登録を確認できたら、`route_show` が返す `.rules`（`.agents/projects/<name>.md`）を読み、「rst-writer の profile」に従う。節が無い、または profile を指定しない規則なら停止する。
+   - `projects.toml` が無い eval の合成 root など、`route_show` を実行できない環境では、呼び出し元がそのプロジェクトの root を明示している場合に限り、登録の確認をその profile の root の確認で代える。MaatLog では、明示された `ENV_ROOT` と `APP_ROOT` を [MaatLog の root と所有関係](#maatlog-の-root-と所有関係) に従って確認し、`maatlog` の profile に従う。root も示されず、登録も確かめられなければ、必要な情報を確認して停止する。
+
+3. それ以外で `profile` が省略されている場合は、変更先を repository-ownership の route check（`route_of`、`TOOL_ROOT` は親 main worktree）で調べる。`route_of` は存在しないパスを拒否し、対象へ `cd` するのでディレクトリだけを受け付ける。調べるパスは次のとおり、存在するディレクトリにする。
 
    - 既存編集: `target_path` の親ディレクトリ
    - 新規で `target_path` 明示: その祖先のうち存在する最も近いディレクトリ
-   - 新規で `target_path` 省略: 親 main worktree の root（`agent_tmp.py root` の出力）
+   - 新規で `target_path` 省略、かつ依頼が文書の所属先としてプロジェクトを示さない場合: 親 main worktree の root（`agent_tmp.py root` の出力）
 
-   `route_of` が `kind=project` を返したら、従来どおりそのプロジェクトの `.agents/projects/<name>.md` の「rst-writer の profile」に従う。節が無い、または profile を指定しない規則なら停止する。依頼が登録プロジェクトを明示している場合も同じで、新規で `target_path` を省略していてもそのプロジェクトの規則に従う。
-3. `route_of` が `kind=workspace` を返したら最小編集モードに入る。ただし、変更先の実体パス（symlink を解決した物理パス）が、`route_of` が返す `checkout` の root からの相対で `.agents/skills/*/assets/**` または `.agents/skills/*/evals/fixtures/**` に当たる場合は、書く前に停止し、対象外であることとパスを報告する。`.claude/skills/<name>` のような symlink 経由の指定も、実体パスで判定する。
-4. `route_of` が失敗した場合（一覧に無い origin、所属先が決まらない、別 repository へ出るなど）は従来どおり停止する。
+4. `route_of` が `kind=project` を返したら、従来どおりそのプロジェクトの `.agents/projects/<name>.md` の「rst-writer の profile」に従う。節が無い、または profile を指定しない規則なら停止する。
+5. `route_of` が `kind=workspace` を返したら最小編集モードに入る。ただし、変更先の実体パス（symlink を解決した物理パス）が、`route_of` が返す `checkout` の root からの相対で `.agents/skills/*/assets/**` または `.agents/skills/*/evals/fixtures/**` に当たる場合は、書く前に停止し、対象外であることとパスを報告する。`.claude/skills/<name>` のような symlink 経由の指定も、実体パスで判定する。
+6. `route_of` が失敗した場合（一覧に無い origin、所属先が決まらない、別 repository へ出るなど）は従来どおり停止する。
 
-新規で `target_path` を省略し、依頼がプロジェクトを示さない場合は、親 main worktree（`agent_tmp.py root` の出力）を workspace として扱い、`docs_draft/<目的に合う名前>.rst` に作る。`docs_draft/` が無ければ、書く直前に作る。明示された `target_path` は尊重し、`route_of` が `kind=workspace` を返せば最小編集モードで扱う。
+新規で `target_path` を省略し、依頼が文書の所属先としてプロジェクトを示さない場合は、親 main worktree（`agent_tmp.py root` の出力）を workspace として扱い、`docs_draft/<目的に合う名前>.rst` に作る。`docs_draft/` が無ければ、書く直前に作る。明示された `target_path` は尊重し、`route_of` が `kind=workspace` を返せば最小編集モードで扱う。
 
 ### 使うもの・使わないもの
 
