@@ -917,6 +917,8 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
    | `the staged paths differ …`・`the helper commit differs …`・`the feature worktree HEAD is not the imported commit …`・`git … failed` | 取り込みの間に試行の worktree・作業 worktree が変わったか、git が失敗した | 両方の HEAD を確かめる。試行の HEAD が `run` の判定時、作業 worktree の HEAD が依頼の `revision` のままなら、`isolate --implement-session` で観測し直して `accept` を 1 回やり直す。試行に helper の commit が残った（元の結果の `commit` が `null` で試行の HEAD が `revision` から進んだ）なら、帰属の食い違いになるので `accept` を重ねない。`cleanup` でその commit を ref に保全して新しく依頼する。依頼文にその commit を示し、取り込み直して完全な SHA を返すよう求める。取り込みは新しい試行の範囲の検査を通す。作業 worktree の HEAD が動き続けるなら書き手を確かめ、他者なら最終停止 3 |
    | `not importable (reconstructed): …` | 組み立て直した試行の HEAD や帰属を確認できない | 新しい依頼にする |
 
+   **`accept`・`cleanup` の終了コード 2:** `accept` は merge の直前に、取り込む commit・取り込み先・更新する ref を `RUN_DIR/import-intent.json` に保存する。`accept` が終了コード 2（`status: error`。`accept.json` の保存の失敗など）で終わったら、空き容量・権限などの原因を直し、`cleanup`・`isolate` などほかの操作の前に、同じ `RUN_DIR` で `accept` をやり直す。取り込み済みなら、`accept` はこの記録と実際の取り込み先を照合して accepted を記録し、出力に `recovered: true` を付ける。以降は `importable` の行のとおり続ける。`cleanup` が `the task was imported but accept.json does not record it` で終了コード 2 になったら、同じ `RUN_DIR` で `accept` をやり直してから `cleanup` する。`accept`・`cleanup` が `cannot confirm whether the previous accept imported the task` で終了コード 2 になったら、理由に書かれた取り込み先・branch・試行の worktree を確かめる。この run の範囲で読める状態に戻せればやり直し、戻せなければ記録と資源を保全して最終停止 3 とする。どちらの拒否でも、`cleanup` は試行・ref・`RUN_DIR` に触れていない。
+
    **失敗からの復旧:**
 
    `.agents/recoverable-failures.md` の (d) として、失敗を記録し、状態と原因を確かめてから手段を選ぶ。是正後は取り込みの検査・レビュー・検証に戻る。表の右端の番号は同文書の「最終停止の条件」を指す。
@@ -1018,10 +1020,10 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 
 4. **確認とレビュー:** 取り込んだ後、`accept` の出力の `worktree`（以降の作業 worktree）で関連テストと静的チェックを実行し、SDD の Task のレビューを行う。関連テスト・静的チェックが失敗したら、`.agents/recoverable-failures.md` の (e) に従い原因を確かめ、この run の変更が原因なら同じ担当への修正の依頼（新しい `RUN_DIR`。再試行・上限・方法変更は (e) と 3 の「失敗からの復旧」に従う）にする。Task のレビューが済んだら、台帳に完了の行を書く（「実装の作業領域」の「台帳の書き方」）。指摘の修正も同じ担当に新しい依頼として出す（新しい `RUN_DIR`。`revision` は取り込んだ後の採用した SHA。次の依頼の前の `isolate --implement-session` の出力の `adopted`）
 5. **依頼ごとの記録と後片付け:** 依頼し直し（`retry`・`rejected`・`failed`）も指摘の修正も、それぞれ 1 つの依頼として数える。1 つの依頼の `verdict` を処理し終えるたびに、その依頼の `RUN_DIR` について次の順に行う。依頼し直すときも、前の依頼の `RUN_DIR` を片付けてから新しい依頼を出す（Task の最後にまとめると、止まる経路で前の依頼の runner の worktree の登録が残る）
-   1. `stop_unconfirmed` で止まるときは `cleanup` しない。それ以外では `implement_task.py cleanup --run-dir "$RUN_DIR"` を実行する。時点は、`importable` は `accept` の後（取り込めなかった場合も）、`no_changes`・再依頼や引き取りに進む `retry`・`rejected`・`failed` は verdict の処理の直後（次の依頼や引き取りの書き込みの前）。`sensitive_paths` で `accept` せずに止まる場合を含め、最終停止に当たるときは停止の報告の前に行う
+   1. `stop_unconfirmed` で止まるときは `cleanup` しない。それ以外では `implement_task.py cleanup --run-dir "$RUN_DIR"` を実行する。時点は、`importable` は `accept` の後（取り込めなかった場合も）（`accept` が終了コード 2 で終わったときは、上の「`accept`・`cleanup` の終了コード 2」のやり直しを先に行う）、`no_changes`・再依頼や引き取りに進む `retry`・`rejected`・`failed` は verdict の処理の直後（次の依頼や引き取りの書き込みの前）。`sensitive_paths` で `accept` せずに止まる場合を含め、最終停止に当たるときは停止の報告の前に行う
    2. `run` は runner を起動する前に、`RUN_DIR` の兄弟に pending（`<RUN_DIR 名>.pending.json`）を書き、`task.json` を書いた後に消す。pending には `schema_version` と依頼の識別情報（Task 名（`task`）・`repository`・`revision`・`branch`・`owner`）だけを入れ、`prompt` は入れない。
 
-      `cleanup` は `task.json` と、存在すれば `accept.json` を読み、必要な形を検証する。`task.json` が無いか読めないときは拒否する。停止を確認した試行の worktree を外す前に、試行の HEAD がどの ref からも辿れなければ、`refs/agent-attempts/<run_id>/<request_id>/attempt-<n>` を作って残し、`TASK_RECORD` の `cleanup.preserved_commits`（`path`・`commit`・`ref`）と stdout に記録する。ref を残せなければ worktree を外さず `retained` に理由を残す。
+      `cleanup` は `task.json` と、存在すれば `accept.json` を読み、必要な形を検証する。`accept.json` が accepted でなく `import-intent.json` があるときは、試行に触れる前に実際の取り込み先と照合し、取り込み済みか照合できなければ何も変えずに終了コード 2 で止まる。`task.json` が無いか読めないときは拒否する。停止を確認した試行の worktree を外す前に、試行の HEAD がどの ref からも辿れなければ、`refs/agent-attempts/<run_id>/<request_id>/attempt-<n>` を作って残し、`TASK_RECORD` の `cleanup.preserved_commits`（`path`・`commit`・`ref`）と stdout に記録する。ref を残せなければ worktree を外さず `retained` に理由を残す。
 
       worktree の本体が消えて Git の登録だけ残る試行（`RUN_DIR` の中を手で消したときなど）は、登録の HEAD が依頼の `revision` と違えば（担当が commit した）、その HEAD を同じ規則で ref に残す。保存した場合は `preserved_commits` に記録し、`retained` の理由に保存先の ref を書く。HEAD が `revision` と同じ試行には ref を作らず、その HEAD がどの ref からも辿れないか、辿れるかを確認できないときは `retained` の理由が HEAD の確認を促す。どの場合も本体の無い登録は外さない。
 
