@@ -123,6 +123,20 @@ def test_audit_detects_submodule_dirty_content(tmp_path: Path) -> None:
     assert changed_checkouts(before) == [str(parent.root)]
 
 
+# A repository that another session's pytest only `git init`ed inside its worktree has no
+# commit yet (#1300). Its working files are still auditable, so launching must not be
+# rejected, and a change to them after launch must not drop out of the findings.
+def test_unborn_nested_repository_is_audited(repository: Path, tmp_path: Path) -> None:
+    other = create_worktree(repository, "HEAD", tmp_path / "other session")
+    nested = other / "nested-check" / "pytest 一時" / "nested"
+    nested.mkdir(parents=True)
+    git(nested, "init", "-q")
+    before = workspace.require_auditable_checkouts(repository)
+    assert workspace.audit_checkouts(before) == []
+    (nested / "added.txt").write_text("written after launch\n")
+    assert [finding.path for finding in workspace.audit_checkouts(before)] == [str(other)]
+
+
 # A non-protected registration whose checkout is absent at the start has nothing a worker
 # could change, so the preflight records the absence instead of rejecting every run (#1080).
 # A checkout that appears there during the run must still be reported.
