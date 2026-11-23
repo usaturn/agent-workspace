@@ -64,7 +64,7 @@ def test_start_records_options_and_effective_assignments(
             "--controller-model",
             "test-planner",
             "--controller-runtime",
-            "pi",
+            "agy",
             "--max-cycles",
             "2",
             "--assign",
@@ -90,7 +90,42 @@ def test_start_records_options_and_effective_assignments(
     assert run["assignments"]["fix"]["implement"]["agents"] == ["beta"]
     if entrypoint == "api":
         assert run["tool_commit"] == kit.git(env.parent, "rev-parse", "HEAD")
+    if entrypoint == "cli":
+        assert run["controller"] == {"model": "test-planner", "runtime": "agy"}
     assert started["next"][-3:] == ["cycle-begin", "--run", started["run_dir"]]
+
+
+def test_start_refuses_a_malformed_controller_runtime_before_touching_github(
+    loop: Any,
+    env: Any,
+    kit: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 形式の検査が外れると、不正な値が黙って run.json に保存される。
+    # GitHub・ロック・run に触れる前に止まることを確かめる。
+    monkeypatch.setattr(loop, "GitHub", lambda: pytest.fail("GitHub に触れた"))
+    monkeypatch.setattr(loop.target, "default_parent_root", lambda: env.parent)
+
+    code = loop.main(
+        [
+            "start",
+            f"#{kit.number}",
+            "--controller-model",
+            "test-planner",
+            "--controller-runtime",
+            "Claude Code",
+            "--template",
+            str(env.template),
+        ]
+    )
+
+    output = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert output["status"] == "error"
+    assert output["stage"] == "arguments"
+    assert not (env.review_dir / "loop" / "lock.json").exists()
+    assert list((env.parent / "reviews").glob("**/run.json")) == []
 
 
 def test_record_for_another_head_is_not_taken_as_this_cycle(loop: Any, env: Any, kit: Any) -> None:

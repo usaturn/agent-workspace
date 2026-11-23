@@ -99,6 +99,11 @@ _OWN_REPRODUCERS = ("planner", "verifier")
 _CARRY_OVER_KEYS = frozenset({"issue", "candidate"})
 
 
+def is_known_runtime(value: object) -> bool:
+    """runtime の値が planner・司令塔の名前の規則（小文字の ``[a-z0-9][a-z0-9._-]*``、unknown 以外）に合うか。"""
+    return isinstance(value, str) and _RUNTIME.fullmatch(value) is not None and value != "unknown"
+
+
 class RecordError(ValueError):
     """記録が形式を満たさない。
 
@@ -324,9 +329,12 @@ def _check_planner(problems: _Problems, value: object, *, v2: bool = False) -> N
     if "model" in planner:
         _text(problems, "planner.model", model, free=False)
     if "runtime" in planner:
-        _pattern(problems, "planner.runtime", planner["runtime"], _RUNTIME, "a lowercase runtime name")
-        if planner["runtime"] == "unknown":
-            problems.add("planner.runtime", "must be known for the planner")
+        runtime = planner["runtime"]
+        if not is_known_runtime(runtime):
+            if runtime == "unknown":
+                problems.add("planner.runtime", "must be known for the planner")
+            else:
+                problems.add("planner.runtime", "must be a lowercase runtime name")
     if "agent_id" in planner:
         _pattern(problems, "planner.agent_id", agent_id, _FILE_NAME, "a file-name-safe agent id")
     if isinstance(model, str) and model.strip() and isinstance(agent_id, str):
