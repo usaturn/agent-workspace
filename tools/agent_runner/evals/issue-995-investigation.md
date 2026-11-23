@@ -95,9 +95,28 @@ main `a3f886b`（#990 の PR #993 を含む）の実際の `summarize` → clean
      `tools/agent_runner/runtimes/agy.rst` の「拒否理由と終端の診断」にあり、分類ごとの対象
      ファイルと次の操作は `issue-984-investigation.md` の表と `issue-990-investigation.md` の
      step 検査の表を使う。
-   - `reason` が null: collector の検査はどれも拒否していない。`state` が runner の検査
-     （終了コード・停止確認・期限）で置き換わったかを、`reported_state` との食い違いで見る。
-     `reason` が null でも `state` は `response_failed` になりうる。
+   - `reason` が null: collector の検査はどれも拒否していない。`state` と `reported_state` の
+     食い違いから、収集時の判定と後段の runner の優先順判定のどこで `state` が決まったかを
+     分けて見る。
+     - 収集時（adapter・`_collect`）: `runner.py` の `_collect` では `payload_check` の拒否、および
+       別 adapter が `reason: null` の診断を付けた場合の receipt 識別子不一致・payload の形や空が
+       `invalid_result` になる（現行 `agy` は自身の receipt を request の識別子と検証済み payload から
+       作り、receipt ファイルがあると `reason: "receipt_present"` にするため、`reason: null` のまま
+       `invalid_result` になるのは `payload_check` 拒否に限る）。また agy で stderr に認証・承認待ちの
+       診断がある場合は `awaiting_authentication`・`awaiting_approval` になる（`reason` が null のときは
+       `result.error` が空のため、`result.error` からの検出は起きない）。
+     - 後段の runner の最終判定（上位が優先）: 期限切れは `timed_out`、起動失敗は `launch_failed`、
+       中断は `interrupted` となり（いずれも `response_failed` にならず収集時の状態に優先）、
+       収集時 `success` で receipt の redact に失敗した（`sensitive_paths` がある）場合は
+       `response_failed` になる。さらに非 0 の `exit_code`、または終了 0 でも起こりうるプロセス
+       監視の失敗（上記以外の `process.state`）があると、収集時の状態が `awaiting_authentication`・
+       `awaiting_approval`・`interrupted` でない限り `response_failed` に上書きされる
+       （`invalid_result` 等も上書き）。なお停止を確認できない試行は収集を実行しないため、
+       4 のとおり診断自体が null になる。
+     - `TASK_RECORD` で確認・絞り込みできる範囲:
+       - 記録から直接確認できる事実: `summary.attempts[]` の `exit_code`・`stop_confirmed`・`sensitive_paths` から、非 0 終了・停止未確認・redact 失敗の有無を直接確認できる。
+       - 現行 `agy` の実装から絞り込める箇所: 現行 `agy`（`adapters/agy.py`）は `reason: null` で `response_failed` を返さないため、`exit_code` が 0・`stop_confirmed` が true・`sensitive_paths` が空のまま `state` が `response_failed` になった場合は、`runner.py` の `process.state` 側（プロセス監視の失敗）の分岐に絞れる（対象リビジョンの `agy` 実装に基づく絞り込み）。
+       - 記録だけでは確定できない範囲: `process.state` や `result_diagnostic` は cleanup 後の `TASK_RECORD` に残らないため、プロセス監視のどの処理（stdout/stderr の読み取り・ログ I/O・監督結果の取得など）がなぜ失敗したかという具体的な原因の内訳までは `TASK_RECORD` だけでは確定できない（推測で原因を断定しない）。
    - `terminal`: 生出力の result が宣言した status の分類（success / error / other /
      ambiguous / absent / unreadable）。検証済みの成功ではなく、成功の根拠にしない。
 3. `reported_state`: `tools/agent_runner/interfaces.rst` の定義どおり、`state` が置き換わる前の
