@@ -539,6 +539,38 @@ def test_prepare_unsupported_fallback_stops_before_reserving_the_review(
     assert not inputs[1].with_suffix(".json.review-lock").exists()
 
 
+def test_output_below_file_does_not_consume_the_review_reservation(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    request, planning, fix_input = inputs
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    fix_input_file = tmp_path / "fix-input.json"
+    fix_input_file.write_text(json.dumps(fix_input), encoding="utf-8")
+    before = planning.read_bytes()
+
+    code = mod.main(
+        [
+            "--phase",
+            "self-review",
+            "--request",
+            str(request_file),
+            "--output-dir",
+            str(request_file / "run"),
+            "--planning-file",
+            str(planning),
+            "--fix-input",
+            str(fix_input_file),
+        ]
+    )
+
+    assert planning.read_bytes() == before
+    assert not planning.with_name(planning.name + ".reservation").exists()
+    assert code == 2
+    reported = json.loads(capsys.readouterr().out)
+    assert not reported["launched"]
+
+
 def test_planning_inside_fix_check_review_dir_stops_before_reserving(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path
 ) -> None:

@@ -243,6 +243,28 @@ def stop_failure(run_dir: Path, run_id: str) -> str | None:
     return check.reason or "run_id mismatch"
 
 
+def rechecked_worktree_failure(work_dir: Path) -> str | None:
+    # 通常の worktree remove が見落とす未追跡・ignore の成果も確認する。
+    try:
+        status = git(
+            work_dir,
+            "-c",
+            "status.showUntrackedFiles=all",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+        )
+    except CleanupInputError:
+        status = None
+    if status is None:
+        return "could not check worktree for untracked or ignored files"
+    if status:
+        return "untracked or ignored files remain"
+    return None
+
+
 def cleanup(run_dir: Path) -> dict[str, Any]:
     """停止確認済みの role-run worktree だけを登録解除し、保持したものと理由を返す。"""
     request, batch = load_record(run_dir)
@@ -253,10 +275,19 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
         stop_reason = stop_failure(run_dir, batch.run_id)
         if stop_reason is None:
             for index, result in enumerate(removable):
-                attempts = [
-                    attempt if attempt.stop_confirmed else attempt.model_copy(update={"stop_confirmed": True})
-                    for attempt in result.attempts
-                ]
+                attempts: list[Attempt] = []
+                for attempt in result.attempts:
+                    if attempt.stop_confirmed:
+                        attempts.append(attempt)
+                        continue
+                    work_dir = attempt.work_dir
+                    # 秘密の疑いがある試行は remove_attempts が保持し、その理由を報告する。
+                    if work_dir is not None and not attempt.sensitive_paths:
+                        reason = rechecked_worktree_failure(work_dir)
+                        if reason is not None:
+                            retained.append({"path": str(work_dir), "reason": reason})
+                            continue
+                    attempts.append(attempt.model_copy(update={"stop_confirmed": True}))
                 removable[index] = result.model_copy(update={"attempts": attempts})
 
     filtered = batch.model_copy(update={"results": removable})

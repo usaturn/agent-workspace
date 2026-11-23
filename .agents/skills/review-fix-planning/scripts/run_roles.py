@@ -929,11 +929,33 @@ def _recovery_evidence(
     return evidence
 
 
+def _output_ancestor(path: Path) -> tuple[Path, int | None]:
+    """Return the nearest existing ancestor and its followed mode (None for a broken link)."""
+    for parent in path.absolute().parents:
+        try:
+            mode = parent.lstat().st_mode
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        if stat.S_ISLNK(mode):
+            try:
+                mode = parent.stat().st_mode
+            except FileNotFoundError, NotADirectoryError:
+                return parent, None
+        return parent, mode
+    raise FileNotFoundError("cannot find an existing output ancestor")
+
+
 def _previous_attempt_entries(previous: Path) -> list[Path]:
     try:
         entries = list(previous.iterdir())
     except FileNotFoundError:
         if not os.path.lexists(previous):
+            return []
+        raise
+    except NotADirectoryError:
+        # 古い予約の出力先がファイルの下なら、出力先自体を作れなかった。
+        _, mode = _output_ancestor(previous)
+        if mode is not None and stat.S_ISREG(mode):
             return []
         raise
     # Path.glob() suppresses scan errors; recovery must not treat unreadable entries as an empty run.
@@ -1205,16 +1227,30 @@ def fix_context(request: Mapping[str, Any] | Path, data: RoleInput, config: Conf
         )
     review_dir = Path(fixed.review_dir)
     try:
-        verifier.check_review_directories(review_dir)
-    except ValueError:
+        mode = review_dir.lstat().st_mode
+    except FileNotFoundError:
+        mode = None
+    if mode is not None and not (stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
         errors.append(
             {
                 "check": "fix_input.review_dir",
-                "location": str(review_dir),
-                "message": "review_dir and verified must not be symlinks",
+                "location": "fix_input.review_dir",
+                "message": "review_dir must be a directory",
                 "cause": "fix_input",
             }
         )
+    else:
+        try:
+            verifier.check_review_directories(review_dir)
+        except ValueError:
+            errors.append(
+                {
+                    "check": "fix_input.review_dir",
+                    "location": str(review_dir),
+                    "message": "review_dir and verified must not be symlinks",
+                    "cause": "fix_input",
+                }
+            )
     if errors:
         raise RoleRefusal("fix_context", errors)
     assert verified is not None
@@ -1769,17 +1805,32 @@ def _validate_run_inputs(
         first_stage = first_stage or conflict.stage
         errors.extend(conflict.errors)
         operations.extend(conflict.operations)
-    elif os.path.lexists(output_dir):
-        first_stage = first_stage or "output_dir"
-        errors.append(
-            {
-                "check": "output_dir.new",
-                "location": str(output_dir),
-                "message": "output directory must be new",
-                "cause": "output_dir",
-                "actual": "previous run_roles output" if (output_dir / "roles.json").is_file() else "exists",
-            }
-        )
+    else:
+        try:
+            output_dir.lstat()
+        except FileNotFoundError, NotADirectoryError:
+            parent, mode = _output_ancestor(output_dir)
+            if mode is None or not stat.S_ISDIR(mode):
+                first_stage = first_stage or "output_dir"
+                errors.append(
+                    {
+                        "check": "output_dir.parent",
+                        "location": str(parent),
+                        "message": "output directory must have an existing directory as its nearest ancestor",
+                        "cause": "output_dir",
+                    }
+                )
+        else:
+            first_stage = first_stage or "output_dir"
+            errors.append(
+                {
+                    "check": "output_dir.new",
+                    "location": str(output_dir),
+                    "message": "output directory must be new",
+                    "cause": "output_dir",
+                    "actual": "previous run_roles output" if (output_dir / "roles.json").is_file() else "exists",
+                }
+            )
 
     progress.stage = "prompt"
     # 選んだ役割だけを、内容を出力せずに検査する。
@@ -1800,6 +1851,30 @@ def _validate_run_inputs(
     if first_stage is not None:
         raise RoleRefusal(first_stage, errors, operations=operations)
     return role_prompts
+
+
+def _prepare_output_parent(output_dir: Path, recover_from: Path | None) -> None:
+    # runner は出力先自身を排他的に作る。ここではまだ無い親だけを、予約より前に作る。
+    parent = output_dir.parent
+    try:
+        parent.stat()
+        return
+    except FileNotFoundError:
+        pass
+    ancestor, _ = _output_ancestor(output_dir)
+    message = None
+    if ".." in parent.absolute().relative_to(ancestor).parts:
+        # 解決済みの出力先に対する staging の検査を、途中の mkdir で迂回しない。
+        message = "a missing output parent must not be created through '..'"
+    elif recover_from is not None and parent.resolve().is_relative_to(recover_from.resolve()):
+        # 走査前に、前回の出力先にエントリを加えない。
+        message = "a missing output parent must not be created in the previous output"
+    if message is not None:
+        raise RoleRefusal(
+            "output_dir",
+            [{"check": "output_dir.parent", "location": str(parent), "message": message, "cause": "output_dir"}],
+        )
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
 def _validate_owner_options(phase: str, owner: str | None, release_stale_lock: bool) -> None:
@@ -1940,6 +2015,10 @@ def run(
             + "\nApplied skill:\n"
             + context["skill_body"]
         )
+    progress.stage = "output_dir"
+    _prepare_output_parent(output_dir, recover_from)
+    if phase == "self-review":
+        assert planning_file is not None
         if recover_from is not None:
             recovery = _recover_review(
                 planning_file,
@@ -2095,8 +2174,9 @@ _PRELAUNCH_OPERATIONS: dict[Cause | Literal["revision", "prompt"], dict[str, str
         "effect": "照合した値で依頼を作り直し、同じコマンドを再実行する。",
     },
     "output_dir": {
-        "operation": "新しい <role>-<n+1> を出力先にする",
-        "when": "出力先が既にあるとき。roles.json があれば先にその run の結果を扱う（cleanup_roles.py を含む）。",
+        "operation": "作成できる場所に未使用の <role>-<n+1> を指定する",
+        "when": "出力先が既にあるか、指定した親パスの下には作成できないとき。"
+        "roles.json があれば先にその run の結果を扱う（cleanup_roles.py を含む）。",
         "effect": "既存の出力を上書きせず、新しい出力先で再実行する。",
     },
     "prompt": {
