@@ -1196,7 +1196,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    - `target`: `TARGET_STATE` の絶対パス（再開で `previous_target` があるときは前 run の state）
    - `repository`・`number`: `resolve_issue.py` の `repo`・`number`
    - `ledger`: `LEDGER` の絶対パス
-   - `runtime`: `claude-code` か `pi`。`model`: 実際に観測したモデル ID（推測しない）
+   - `runtime`: 司令塔のランタイムの小文字の名前（`--controller-runtime` と同じ値。例: `claude-code`・`pi`・`agy`）。`model`: 実際に観測したモデル ID（推測しない。agy は `.agents/review-records.md` 3 章の「司令塔のモデル識別子（agy）」に従う）
    - `session`: ランタイムのセッション ID。取れなければ `null`
    - `outcome`: `pr_created`・`merged`・`stopped`
    - `tasks`: 計測した主要 Task/phase の `{"name": ..., "minutes": ...}` の配列。`TASK_RECORD` の依頼回数・担当の所要時間はここへ足さず、能動時間に二重加算しない。会話の中の自然文で再開してオプションを引き継いだときは、1 章の「会話の中の自然文による再開」の「記録」にある文の形と実測時間で 1 件を加える。
@@ -1344,4 +1344,8 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 - **すべてのランタイム:** `--spec-review` を書いた run では、Pi の `/sp-brainstorm`・`/skill:issue-to-pr`・`/skill:planning-parallel-issues` から入った run でも、Spec レビュー（4 章の 4）を同じ手順で行う。opt-in と、ランタイムの承認・ツール制限は変えない。`--design-review` を書いた run も、Pi の入口から入った run でも、設計レビュー（4 章の 3 と「設計のレビュー」）を同じ手順で行う。
 - **完了通知の有無によらない操作:** Pi など完了通知の無いランタイムでも、`loop-chain`・`loop-chain-status`・`pr-create` は同じ手順で前景で実行し、終了コードと出力を確認してから次に進む。
 - **Pi:** `/skill:issue-to-pr` の引数（または明示 `/skill:planning-parallel-issues` で親から選択した子の完全 URL と利用者の元オプション）から、2 章の規則で `INPUT` を切り出す。`/sp-brainstorm` から入るときは、Issue の直後にオプションを続ける（`/sp-brainstorm <Issue URL> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] issue-to-pr を使い、推奨案で進めて途中で止めずに PR まで作成せよ`）。`--merge`・`--spec-review`・`--design-review` は利用者の入力にその語があるときだけ有効で、`INPUT` は `/sp-brainstorm` の引数から同じ規則で切り出す。1 章の入口を案内するときも、利用者が書いた `--implement`・`--spec-review`・`--design-review`・`--merge`・ループ用オプションだけを含める。`/sp-*`・`/skill:*` 限定のセッションでは自然文の再開でも入口の案内で終える。それ以外の明示入口から始めた会話では、1 章の「会話の中の自然文による再開」に従う。
-- **`--controller-model`・`--controller-runtime`:** `--controller-runtime` は Claude Code なら `claude-code`、Pi なら `pi`（ほかのランタイムの値は pr-review-fix-loop の「起動」）。`--controller-model` は pr-review-fix-loop の「ランタイムごとの違い」に従う（Pi は pi-model-name のスキルで `PI_PROVIDER` と `PI_MODEL` を確かめる）。
+- **`--controller-model`・`--controller-runtime`:** `--controller-runtime` は司令塔のランタイムの小文字の名前で、Claude Code なら `claude-code`、Pi なら `pi`、agy なら `agy`（ほかのランタイムは pr-review-fix-loop の「起動」の規則に従う）。`--controller-model` は pr-review-fix-loop の「ランタイムごとの違い」に従う（Pi は pi-model-name のスキルで `PI_PROVIDER` と `PI_MODEL` を確かめる）。
+- **agy の司令塔:**
+  - **モデル ID:** 2 章の 2 で対象（`repo` と `title`）を表示した直後、4 章の「実行記録の準備」の前に、`.agents/review-records.md` 3 章の「司令塔のモデル識別子（agy）」で決める。決められなければ session を作らずに止まり、`/model` で確かめた slug を依頼の文に書いて起動し直すよう案内する。利用者にしか確かめられない値なので、1 章の「人にしか出せない」場合に当たる。run を始めていないので実行記録は作らず、ペイン名は 3 章の想定された停止として変えない。
+  - **自己レビューの割り当て:** 2 章の 2 の `loop.py check-options` の出力の `assignments.fix.self-review`（`agents`・`fallback`）を着手時に保持し、この run がループを使う経路だと確定した後、worktree・claim・PR の操作より前に、pr-review-fix-loop の「ランタイムごとの違い」の「agy の司令塔の自己レビュー」で確かめ、`self` が含まれれば止まる。確定する時点は、`survey` の `route` が `initial` か `resume_check` で引き継ぐ経路で 2 章の 5 で `--merge` を適用すると決めた後（`BASE` が `main` で、上流の branch ではない）と、`followup` に引き継いだ run では `issue-followup-after-merge` が `change` を作り `--merge` を適用すると決めた後である。`change` が無い run と `--merge` を適用しない run はループを使わないので止めない。
+  - **止まるとき:** 「停止時の報告」に従う。利用者の指定どおりに続ける経路が無いので最終停止の条件 4 とする。一般 Issue は ledger を閉じて `stopped` で実行記録を投稿する。ボードの子は claim を取る前に止まるので、子へは実行記録も状況コメントも投稿しない。案内には `--assign self-review=<外部担当>` を足した再開のコマンドを書く。ペイン名は想定された停止として変えない。

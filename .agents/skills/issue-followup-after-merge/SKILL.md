@@ -483,3 +483,6 @@ PR ごとに次の順で行う。
 
 - **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`。引数から 2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときや自然文から選んだときは、`--merge`・`--spec-review`・`--design-review` を補わない。`change` で `pr-review-fix-loop`・`--spec-review`・`--design-review` を使う場合や `issue-to-pr` から引き継ぐ場合も、`issue-to-pr` の「ランタイムごとの違い」と同じ規則に従う。
 - **Pi:** `/skill:issue-followup-after-merge ...` から起動する。自然文だけで明示 `/skill:*` 限定の指示があるときは、読み取りだけで入力を解決して次の入口を案内して終える（`issue-to-pr` 1 章と同じ）。`--controller-runtime`・`--controller-model` の指定も `issue-to-pr` の「ランタイムごとの違い」に従う。
+- **agy の司令塔:** `issue-to-pr` から引き継いだ run は、`issue-to-pr` の「ランタイムごとの違い」の時点で確かめ済みなので重ねない。単独起動では次の 2 つを確かめる。
+  - **モデル ID:** 対象を表示した後、`STATE`・worktree を作る前に、`.agents/review-records.md` 3 章の「司令塔のモデル識別子（agy）」で決める。決められなければそこで止まり、`/model` で確かめた slug を依頼の文に書いて起動し直すよう案内する。
+  - **自己レビューの割り当て:** `--merge` を適用する `change` を作ると決めた後、ボードの子の claim の取得・`recheck`・worktree の前に、`pr-review-fix-loop` の「ランタイムごとの違い」の「agy の司令塔の自己レビュー」で割り当てを確かめる。`self` が含まれれば止まり、`--assign self-review=<外部担当>` を付けて起動し直すよう案内する。claim を取る前に止まるので、ボードの子へは投稿せず、このスキルの 7 章「停止時の報告」に従う。
