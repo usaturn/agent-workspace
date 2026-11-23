@@ -28,6 +28,13 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 
 ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.workspace import Registry, WorkspaceError, load_registry  # noqa: E402
+from tools.workspace.git import main_worktree, origin_url, repo_from_url  # noqa: E402
+from tools.workspace.registry import REPO_PATTERN  # noqa: E402
+
+UPSTREAM_PREFIX = "upstream:"
 SHA_PATTERN = r"^[0-9a-f]{40}$"
 FULL_SHA_PATTERN = r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$"
 HEAD_PREFIX = "refs/heads/"
@@ -55,19 +62,32 @@ class _VersionedRecord(BaseModel):
         return value
 
 
+def base_binding_ref(ref: str, repository: str | None) -> str:
+    return ref if repository is None else f"{UPSTREAM_PREFIX}{repository}:{ref}"
+
+
 class BaseInfo(_VersionedRecord):
-    remote: Literal["origin"]
+    remote: Literal["origin", "upstream"]
     branch: str
     ref: str
     sha: str = Field(pattern=SHA_PATTERN)
     source: Source
     resolved_at: int
+    repository: str | None = Field(default=None, pattern=rf"^{REPO_PATTERN}$")
 
     @model_validator(mode="after")
-    def ref_matches_branch(self) -> Self:
+    def validate_base(self) -> Self:
         if self.ref != f"refs/heads/{self.branch}":
             raise ValueError("ref と branch が一致しません")
+        if self.remote == "upstream" and self.repository is None:
+            raise ValueError("upstream の base には repository が必要です")
+        if self.remote == "origin" and self.repository is not None:
+            raise ValueError("origin の base には repository を指定できません")
         return self
+
+    @property
+    def binding_ref(self) -> str:
+        return base_binding_ref(self.ref, self.repository)
 
 
 class AttemptMarker(_VersionedRecord):
@@ -227,6 +247,18 @@ def validate_branch(name: str) -> None:
         raise _git_failure(ROOT, "check-ref-format", result)
 
 
+def split_base(value: str) -> tuple[Literal["origin", "upstream"], str]:
+    remote: Literal["origin", "upstream"] = "upstream" if value.startswith(UPSTREAM_PREFIX) else "origin"
+    branch = value.removeprefix(UPSTREAM_PREFIX)
+    validate_branch(branch)
+    return remote, branch
+
+
+def load_publish_registry() -> Registry:
+    """作業 worktree の変更で PR の宛先が変わらないよう、main worktree の一覧を読む。"""
+    return load_registry(main_worktree(ROOT) / "projects.toml")
+
+
 def validate_branch_for_issue(name: str, number: int) -> None:
     validate_branch(name)
     if re.search(rf"(?<![0-9A-Za-z])issue-{number}(?![0-9])", name):
@@ -249,8 +281,33 @@ def load_base_info(path: Path) -> BaseInfo:
     return info
 
 
-def _remote_tip(checkout: Path, ref: str) -> str | None:
-    result = _git(checkout, "ls-remote", "--exit-code", "origin", ref, check=False)
+def _resolve_upstream_repository(checkout: Path) -> str:
+    location = str(checkout)
+    try:
+        registry = load_publish_registry()
+        origin_repo = repo_from_url(origin_url(checkout))
+    except WorkspaceError as exc:
+        raise InputError(str(exc), check="upstream_remote", location=location) from exc
+    entry = registry.find_repo(origin_repo) if origin_repo is not None else None
+    if entry is None or entry.upstream is None:
+        raise InputError("origin の登録先に upstream の宣言がありません", check="upstream_remote", location=location)
+    declared = entry.upstream
+    result = _git(checkout, "config", "--null", "--get-all", "remote.upstream.url", check=False)
+    if result.returncode not in (0, 1):
+        raise _git_failure(checkout, "config", result)
+    # NUL で区切り、改行を含む一つの URL を複数の値と取り違えない。
+    repositories = [repo_from_url(url) for url in result.stdout.removesuffix("\0").split("\0")]
+    if result.returncode == 1 or any(repo is None or repo.casefold() != declared.casefold() for repo in repositories):
+        raise InputError(
+            f"remote.upstream.url のすべての値が宣言された上流 {declared} を指す必要があります",
+            check="upstream_remote",
+            location=location,
+        )
+    return declared
+
+
+def _remote_tip(checkout: Path, remote: Literal["origin", "upstream"], ref: str) -> str | None:
+    result = _git(checkout, "ls-remote", "--exit-code", remote, ref, check=False)
     if result.returncode == 2:
         return None
     if result.returncode:
@@ -258,7 +315,7 @@ def _remote_tip(checkout: Path, ref: str) -> str | None:
     sha, sep, reported_ref = result.stdout.removesuffix("\n").partition("\t")
     if not sep or reported_ref != ref or re.fullmatch(SHA_PATTERN, sha) is None:
         raise ToolError(
-            f"git ls-remote が {ref} の SHA を返しませんでした", check="remote_tip", location=f"origin/{ref}"
+            f"git ls-remote が {ref} の SHA を返しませんでした", check="remote_tip", location=f"{remote}/{ref}"
         )
     return sha
 
@@ -275,8 +332,9 @@ def _output_exists(
         next_operations=[
             {
                 "operation": f"cat -- {shlex.quote(str(path))}",
-                "when": "この run の先行の出力で、branch・source・ref・sha が今回の指定と照合できるとき",
-                "effect": "4 項目が一致すれば、上書きせず次の工程へ進む",
+                "when": "この run の先行の出力で、remote・repository・branch・source・ref・sha を"
+                "今回の指定と照合できるとき",
+                "effect": "すべて一致すれば、上書きせず次の工程へ進む",
             }
         ],
     )
@@ -301,14 +359,20 @@ def resolve(checkout: Path, branch: str, source: Source, issue: int, output: Pat
     if issue < 1:
         raise InputError("Issue 番号には正の整数を指定してください", check="issue", location="--issue")
     try:
+        remote, branch = split_base(branch)
         validate_branch_for_issue(branch, issue)
     except ValueError as exc:
         raise InputError(str(exc), check="branch", location="--branch") from exc
+    if remote == "upstream" and source == "board":
+        raise InputError("ボードの指定では upstream:<branch> は使えません", check="branch", location="--branch")
+    repository = _resolve_upstream_repository(checkout) if remote == "upstream" else None
     ref = f"refs/heads/{branch}"
-    tip = _remote_tip(checkout, ref)
+    tip = _remote_tip(checkout, remote, ref)
     if tip is None:
-        raise InputError(f"origin に branch {branch} がありません", check="remote_branch", location=f"origin/{ref}")
-    tracking_ref = f"refs/remotes/origin/{branch}"
+        raise InputError(
+            f"{remote} に branch {branch} がありません", check="remote_branch", location=f"{remote}/{ref}"
+        )
+    tracking_ref = f"refs/remotes/{remote}/{branch}"
     local = _git(checkout, "rev-parse", "--verify", f"{tracking_ref}^{{commit}}", check=False)
     if local.returncode or local.stdout.strip() != tip:
         message = "fetch してからやり直してください"
@@ -322,7 +386,14 @@ def resolve(checkout: Path, branch: str, source: Source, issue: int, output: Pat
     if output.exists(follow_symlinks=False):
         raise _output_exists(output, target={"revision": tip})
     info = BaseInfo(
-        schema_version=1, remote="origin", branch=branch, ref=ref, sha=tip, source=source, resolved_at=int(time.time())
+        schema_version=1,
+        remote=remote,
+        branch=branch,
+        ref=ref,
+        sha=tip,
+        source=source,
+        resolved_at=int(time.time()),
+        repository=repository,
     )
     _publish_base_info(output, info)
     return info.model_dump()
@@ -687,6 +758,8 @@ def adopt(
         except OSError, InputError, ValidationError:
             raise unknown(f"前回の base の情報を読めません: {saved_path}") from None
         previous = {"remote": saved.remote, "branch": saved.branch, "source": "recorded"}
+        if saved.repository is not None:
+            previous["repository"] = saved.repository
         recorded_source = {"url": url, "base_info": str(saved_path)}
         break
 
@@ -758,9 +831,17 @@ def adopt(
             f"過去の実行記録 ({recorded_source['url']}) に対応する {recorded_source['base_info']} と照合しました"
         )
 
-    if previous is not None and (previous["remote"], previous["branch"]) != (info.remote, info.branch):
+    if previous is not None and (previous["remote"], previous["branch"], previous.get("repository")) != (
+        info.remote,
+        info.branch,
+        info.repository,
+    ):
         expected = f"{previous['remote']}/{previous['branch']}"
+        if "repository" in previous:
+            expected += f" ({previous['repository']})"
         actual = f"{info.remote}/{info.branch}"
+        if info.repository is not None:
+            actual += f" ({info.repository})"
         message = f"前回の base ({expected}) は指定された base ({actual}) と異なります"
         if (missing_sessions or unrecorded_sessions) and recorded_source is not None:
             message = (
@@ -783,14 +864,14 @@ def adopt(
 
 
 def check(checkout: Path, info: BaseInfo) -> dict[str, object]:
-    tip = _remote_tip(checkout, info.ref)
+    tip = _remote_tip(checkout, info.remote, info.ref)
     if tip is None:
         raise Stop(
             "missing",
-            f"origin に branch {info.branch} がありません",
+            f"{info.remote} に branch {info.branch} がありません",
             {"recorded": info.sha, "tip": None},
             check="remote_branch",
-            location=f"origin/{info.ref}",
+            location=f"{info.remote}/{info.ref}",
         )
     if tip == info.sha:
         return {"state": "same", "recorded": info.sha, "tip": tip, "reasons": []}
@@ -808,7 +889,7 @@ def check(checkout: Path, info: BaseInfo) -> dict[str, object]:
             "diverged",
             message,
             {"recorded": info.sha, "tip": tip},
-            errors=[_error("ancestry", f"origin/{info.ref}", message, expected=info.sha, actual=tip)],
+            errors=[_error("ancestry", f"{info.remote}/{info.ref}", message, expected=info.sha, actual=tip)],
         )
     if ancestor.returncode:
         raise _git_failure(checkout, "merge-base", ancestor)
@@ -848,13 +929,17 @@ def bind(checkout: Path, info: BaseInfo, feature: str, start: str | None, *, ver
             location=f"branch.{feature}.{missing_key}",
         )
     if ref is not None and saved_start is not None:
-        if ref != info.ref:
-            message = f"branch の base ({ref}) は指定された base ({info.ref}) と異なります"
+        if ref != info.binding_ref:
+            message = f"branch の base ({ref}) は指定された base ({info.binding_ref}) と異なります"
             raise Stop(
                 "mismatch",
                 message,
                 saved,
-                errors=[_error("binding", f"branch.{feature}.{BINDING_REF}", message, expected=info.ref, actual=ref)],
+                errors=[
+                    _error(
+                        "binding", f"branch.{feature}.{BINDING_REF}", message, expected=info.binding_ref, actual=ref
+                    )
+                ],
             )
         if re.fullmatch(SHA_PATTERN, saved_start) is None:
             raise Stop(
@@ -871,10 +956,10 @@ def bind(checkout: Path, info: BaseInfo, feature: str, start: str | None, *, ver
         _git(checkout, "config", f"branch.{feature}.{BINDING_START}", start)
         return {"state": "updated", **saved, "start": start, "reasons": []}
 
-    if info.branch != "main":
+    if info.remote != "origin" or info.branch != "main":
         raise Stop(
             "unknown",
-            "main 以外の base との結び付けを確認できません",
+            "origin/main 以外の base との結び付けを確認できません",
             saved,
             check="binding",
             location=f"branch.{feature}",
@@ -896,8 +981,8 @@ def bind(checkout: Path, info: BaseInfo, feature: str, start: str | None, *, ver
                 check="merge_base",
                 location=f"refs/heads/{feature}",
             )
-    _write_binding(checkout, feature, info.ref, start)
-    return {"state": "bound", "branch": feature, "ref": info.ref, "start": start, "reasons": []}
+    _write_binding(checkout, feature, info.binding_ref, start)
+    return {"state": "bound", "branch": feature, "ref": info.binding_ref, "start": start, "reasons": []}
 
 
 def _existing_errors(checkout: Path, path: Path, feature: str) -> list[dict[str, str]]:
@@ -1035,7 +1120,7 @@ def _create(
         if head != info.sha:
             message = "作成した worktree の HEAD が記録した base の SHA と一致しません"
             raise ToolError(message, errors=[_error("head", path, message, expected=info.sha, actual=head)])
-        _write_binding(checkout, feature, info.ref, info.sha)
+        _write_binding(checkout, feature, info.binding_ref, info.sha)
         if attempt is not None:
             _git(checkout, "worktree", "unlock", str(path))
     except ToolError as exc:
@@ -1099,7 +1184,7 @@ def _check_binding_for_reuse(
 ) -> tuple[dict[str, str], list[dict[str, str]]]:
     missing: dict[str, str] = {}
     errors: list[dict[str, str]] = []
-    for key, expected in ((BINDING_REF, info.ref), (BINDING_START, info.sha)):
+    for key, expected in ((BINDING_REF, info.binding_ref), (BINDING_START, info.sha)):
         location = f"branch.{feature}.{key}"
         result = _git(checkout, "config", "--null", "--get-all", location, check=False)
         if result.returncode == 1:
@@ -1248,9 +1333,9 @@ def worktree(
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="base_info", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    resolve_parser = commands.add_parser("resolve", help="origin の base を解決して記録する")
+    resolve_parser = commands.add_parser("resolve", help="base を解決して記録する")
     resolve_parser.add_argument("--checkout", type=Path, required=True)
-    resolve_parser.add_argument("--branch", required=True)
+    resolve_parser.add_argument("--branch", required=True, help="branch 名か upstream:<branch>")
     resolve_parser.add_argument("--source", choices=get_args(Source), required=True)
     resolve_parser.add_argument("--issue", type=int, required=True)
     resolve_parser.add_argument("--output", type=Path, required=True)
@@ -1263,7 +1348,7 @@ def _parse_args() -> argparse.Namespace:
     adopt_parser.add_argument("--state-root", type=Path, required=True)
     adopt_parser.add_argument("--followup-state", type=Path, default=None)
 
-    check_parser = commands.add_parser("check", help="記録した base と origin の現在の tip を比べる")
+    check_parser = commands.add_parser("check", help="記録した base と remote の現在の tip を比べる")
     worktree_parser = commands.add_parser("worktree", help="記録した SHA から作業 worktree を作る")
     bind_parser = commands.add_parser("bind", help="作業 branch と base の結び付けを作成・照合・更新する")
     for command in (check_parser, worktree_parser, bind_parser):
@@ -1282,7 +1367,8 @@ def _target(args: argparse.Namespace) -> dict[str, str]:
     command: str = args.command
     target = {"kind": command}
     if command == "resolve":
-        target.update(path=str(args.output), branch=args.branch, ref=f"refs/heads/{args.branch}")
+        branch: str = args.branch
+        target.update(path=str(args.output), branch=branch, ref=f"refs/heads/{branch.removeprefix(UPSTREAM_PREFIX)}")
     elif command == "adopt":
         target["path"] = str(args.session / "base.pending.json")
     elif command == "worktree":
@@ -1312,7 +1398,7 @@ def _run(args: argparse.Namespace, target: dict[str, str]) -> dict[str, object]:
 def _retry_once(command: str) -> list[dict[str, str]]:
     operation = f"同じ引数で {command} を 1 回やり直す"
     if command in {"resolve", "check"}:
-        operation = f"git fetch origin --prune の後に {operation}"
+        operation = f"git fetch origin --prune（上流の base では upstream も）の後に {operation}"
     return [
         {"operation": operation, "when": "一時的な失敗の原因を解消できたとき", "effect": "同じ指定で検査をやり直す"}
     ]

@@ -197,6 +197,13 @@ scan_before_push() (
 
 - **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。`ci_required = false` の CI 免除は、`ci_required = true` の登録先には一切適用されない。
 
+## 上流を宣言した登録先
+
+- `origin` は登録先の fork、`upstream` は `prepare` が用意する上流の remote。既定の base は fork の `main` で、上流宛ての PR は `issue-to-pr` の `--base upstream:<branch>` を指定した run だけが作る。
+- Issue・PR の操作は引き続き `--repo <登録先の repo>` を使い、宣言した上流には Issue を作らない。上流へ `--repo <上流>` で書き込む例外は、`issue-to-pr` が `run_record.py pr-create` で上流宛ての PR を作るときだけ。
+- push は `origin` にだけ行い、fork の `main` を上流に合わせるために force push しない。
+- 上流宛ての PR の公開前の秘密検査は `scan_before_push <name> upstream <branch>` で行う。上流の base に `.gitleaks.toml` が無ければ、プロジェクトの規則の手順に従って `scan_commit_range` を使う。
+
 ## ワークスペースの振り分け先
 
 ワークスペースのファイルの作業は、`[workspace]` のリポジトリで行う。
