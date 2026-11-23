@@ -635,6 +635,157 @@ env -i HOME="$HOME" PATH="$PATH" bash .devcontainer/install-resoloop-toolchain.b
 #1184 より前に作ったコンテナには、Dev Containers: Rebuild Container で導入する。
 .NET SDK は feature で入れるため、スクリプトの再実行だけでは入らない。
 
+## Resonite 資材の読み取り専用 mount（#1194）
+
+Windows で動く Resonite の写真と、利用者の Resonite インストールと同じ版の managed DLL を、
+WSL2 ホストの専用ディレクトリからコンテナへ読み取り専用で公開する。対象は次の 2 ディレクトリだけで、
+Windows のユーザーフォルダ全体や Steam ライブラリ全体は公開しない。資材の取得・コピーは利用者が行い、
+初期化スクリプトは受け口のディレクトリを作るだけである。
+
+| 用途 | WSL ホスト側 | コンテナ側 | 環境変数 |
+|---|---|---|---|
+| 写真の読み取り元 | `$HOME/.local/share/agent-workspace/resonite/photos` | `/mnt/resonite/photos` | `RESOLOOP_SCREENSHOTS_DIR=/mnt/resonite/photos` |
+| managed DLL | `$HOME/.local/share/agent-workspace/resonite/managed` | `/mnt/resonite/managed` | `RESONITE_MANAGED_DATA_PATH=/mnt/resonite/managed` |
+| data モードのテクスチャ転送 | — | — | `RESOLOOP_TEXTURE_TRANSFER=data` |
+
+`devcontainer.json` の `mounts` は Docker の `type=bind,readonly` でこの 2 本だけを足し、
+`containerEnv` が表の 3 変数を常に設定する。`initializeCommand` の `initialize.bash` は
+WSL ホストで通常ユーザーとして動き、`mkdir -p` で source の実ディレクトリを用意する。
+実 HOME の資材を探さず、コピー・ダウンロード・削除・権限変更・特権操作はしない。
+存在するディレクトリと資材はそのまま残し、ファイル衝突などで受け口を作れないときは
+既存の初期化と同じく失敗を隠さない。写真の bind を作るために `initialize.bash` や
+ほかの導入スクリプトを `sudo` で起動しない。`sudo` を使うのは下の利用者の `mount --bind` だけである。
+
+ホストが空でもコンテナは作成でき、通常の開発と別の登録プロジェクトの `prepare` / `verify` は続く。
+資材が必要な操作だけは、その時点で CLI の診断が出る（下の「資材が足りないとき」）。
+防御範囲は Docker の通常の読み取り専用 bind までで、特権を得たプロセスに対する強制隔離はしない。
+remote Docker daemon、ネットワーク、CLI 導入、Resonite 実機との往復（#1196）は対象外。
+既存の mount・導入設定・接続先は変えない。
+
+### 写真の受け口と Windows フォルダの bind
+
+写真をライブで読む利用者は、WSL ホストで次の順に作業する。Windows の写真フォルダは空白を含みうるので、
+パスの変数は常に引用する。
+
+1. 専用受け口を通常ユーザーで作る（`initialize.bash` が作成済みでも、実ディレクトリであることを確かめる）。
+
+   ```bash
+   host_dir="$HOME/.local/share/agent-workspace/resonite"
+   mkdir -p -- "$host_dir/photos"
+   ```
+
+2. Resonite が実際に出力する Windows 側のフォルダを WSL から特定する。通常は
+   `/mnt/c/Users/<user>/Pictures/Resonite` で、Pictures を OneDrive に移動していれば
+   OneDrive 側の `Pictures/Resonite` になる。手動撮影時の出力先表示か `ls -lt` の新しいファイルで確認する。
+3. bind の前に、Windows の保存先が実在し、ホスト側の受け口が実ディレクトリ・空・未マウントであることを確かめる。
+
+   ```bash
+   windows_photos="/mnt/c/Users/<user>/Pictures/Resonite"   # 上で確認した実際のパスに置き換える
+   test -d "$windows_photos"
+   test -d "$host_dir/photos"
+   test -z "$(ls -A -- "$host_dir/photos")"
+   mountpoint -- "$host_dir/photos"   # "is not a mountpoint" を確認する
+   ```
+
+4. 受け口に Windows のフォルダを重ねる。
+
+   ```bash
+   sudo mount --bind -- "$windows_photos" "$host_dir/photos"
+   ```
+
+5. コンテナを作成・作り直す（Dev Containers: Rebuild Container）。起動済みコンテナに後付けの
+   bind が伝わると仮定せず、bind の後に利用者が作り直す。
+6. WSL の再起動（`wsl --shutdown` や Windows の再起動）後は bind が消える。コンテナの起動前に
+   ホストで `mountpoint -- "$host_dir/photos"` を確認し、必要なら 3〜4 をやり直してから起動する。
+7. 撮影を試す前に、Windows から書いた既知のファイルをコンテナから読めることを確認する（下の「利用者が行う確認」）。
+
+### 読み取り元と書き出し先
+
+両 mount は読み取り専用で、コンテナからの新規作成・変更は `Read-only file system` で拒否される。
+ホスト側の中身の管理は利用者が行う。撮影は Windows の Resonite が行い、`resoloop capture --output` の
+保存先はワークスペースなどの書き込み可能な別パスにする。閲覧だけなら対象ファイルのコピーでもよい。
+DLL や写真をリポジトリ・runner の素材・Git / PR・公開ログに入れない。受け口は `~/.local/share` 配下で
+ワークスペースの外にあり、資材をワークスペースへコピーしない。
+
+### managed DLL の配置と更新
+
+実際にプレイするユーザー自身の Resonite インストールから DLL を取る。Steam はローカルファイルの閲覧、
+別ランチャーは選択中のプロファイルのゲームディレクトリを開き、`FrooxEngine.dll` を探す。
+インストールレイアウトは固定せず、`FrooxEngine.dll` が直下にあるディレクトリから、同じ版の
+managed DLL 一式（依存 DLL も含む）を WSL 側の `managed` 直下に利用者が配置する。
+`managed` 側は bind を重ねず、WSL のディレクトリへファイルを直接置く。
+`FrooxEngine.dll` 単体、ゲーム全体、Windows のユーザーディレクトリ全体はコピーしない。
+
+版の異なるファイルを混ぜない。更新時は利用者が旧スナップショットを退避してから現行の一式を配置し、
+コンテナの停止・再作成の前後で中身を確認する。配置した DLL は `resoloop flux check` / `resoloop flux build` が
+`--library-path "$RESONITE_MANAGED_DATA_PATH"` で参照する。
+
+### 環境変数の届く範囲
+
+- ツール導入そのものは引き続き `HOME` / `PATH` で起動する（「ResoLoop の開発ツール（#1184）」の手順は変わらない）。
+- `containerEnv` の 3 変数は、対話シェル・各エージェント・同じコンテナのローカル agent runner の親環境に常に設定される。
+- runner は全 agent の `env` 許可リストにこの 3 名を加えてあり、親環境にある値だけを子プロセスへ渡す。
+  値がない実行環境に値を作らない。保証範囲はローカル runner の子プロセスまでで、mount や値を外部ホストへ転送しない。
+- `RESOLOOP_TEXTURE_TRANSFER=data` は、Windows 側からコンテナのファイルパスを開けない構成に合わせた
+  転送モードの指定で、接続経路は変えない（「WSL2 から Windows の ResoniteLink に接続する」を参照）。
+
+### 資材が足りないとき
+
+受け口が空でも通常起動は続き、不足はそれを使う操作の時点で分かる。`resoloop flux check` / `resoloop flux build` は
+DLL が無いとライブラリ不足の診断を出し、写真の読み取りは対象ファイルが無いことを報告する。
+コンテナの作成や `prepare` / `verify` の成否を資材の有無では判定しない。
+
+### 利用者が行う確認
+
+このリポジトリの自動検証は構成と runner の環境伝播までで、Docker / Dev Containers CLI とホスト資材を必要とする
+実測は利用者が同じ WSL2 ホストで行う。コマンド・終了コード・出力を記録する。
+
+1. **空のホスト**: 両受け口を空のままコンテナを作成し、別の登録プロジェクトの prepare / verify を実行する。
+
+   ```bash
+   uv run --project tools/devenv --locked python -m tools.workspace prepare <name>
+   ```
+
+   続いて `projects.toml` と `.agents/projects/<name>.md` の手順でそのプロジェクトの `verify` を実行し、
+   空の mount でも通ることを記録する。
+2. **mount と環境変数**: 資材を配置したコンテナ内で、両ディレクトリが mount で `ro` であることを確認する。
+
+   ```bash
+   findmnt -T /mnt/resonite/photos    # TARGET が /mnt/resonite/photos、OPTIONS に ro
+   findmnt -T /mnt/resonite/managed   # TARGET が /mnt/resonite/managed、OPTIONS に ro
+   printenv RESOLOOP_SCREENSHOTS_DIR RESONITE_MANAGED_DATA_PATH RESOLOOP_TEXTURE_TRANSFER
+   ```
+
+3. **読み書きの実測**: Windows から書いた既知のサンプルを読めることを確認し、両 mount への書き込みが拒否されることを確認する。
+
+   ```bash
+   ls -l /mnt/resonite/photos
+   # 画像は内容を表示せず、読み取りが成功することだけ確かめる
+   head -c 64 /mnt/resonite/photos/<Windows から書いた既知のファイル> > /dev/null
+   touch /mnt/resonite/photos/.ro-probe    # Read-only file system で失敗すること
+   touch /mnt/resonite/managed/.ro-probe   # Read-only file system で失敗すること
+   ```
+
+   書き込みが成功したら読み取り専用になっていないので、そこで止めて構成を直す。
+4. **Flux の check / build**: 専用の一時ディレクトリで、登録済み ResoLoop の `examples/flux/ResoLoopHello.pg` と
+   同等の入力を使う。
+
+   ```bash
+   tmp="$(mktemp -d)"
+   printf '%s\n' 'module ResoLoopHello where { "Hello from resoloop!"->display }' > "$tmp/ResoLoopHello.pg"
+   (
+     cd "$tmp"
+     resoloop flux check ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH"
+     resoloop flux build ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH" --out "$tmp/out.brson"
+   )
+   test -s "$tmp/out.brson"
+   ```
+
+   両コマンドの終了コードと出力を記録する。成功は、両方が 0 で、build の後に `.brson` が空でなく、
+   DLL が mount 内から使われていることを条件にする（`findmnt` でその場が mount であると確認済みであること）。
+   指定した mount を使わず DLL の自動検出だけで通過した場合は成功に数えない。
+5. **対照（可能なら）**: 空の受け口で同じ入力を実行し、DLL 不足の診断が出ることを記録する。
+
 ## 旧 `public/` の撤去（段階 2、#628）
 
 `public/` submodule を使っていた main worktree を新しい `origin/main` へ checkout すると、
