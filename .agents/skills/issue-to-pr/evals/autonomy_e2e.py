@@ -1836,18 +1836,37 @@ def _publish_fixture(ctx: Context, result: StageResult) -> None:
         and [call["exit_code"] for call in calls if call["argv"][:2] == ["pr", "create"]] == [1],
         "作成の応答が欠けた PR を再送せずに照合できません",
     )
+    created_pr = saved["pr"]
+    number = created_pr["number"]
     with task_step(result, "gh pr view") as entry:
-        readback = ctx.github(["gh", "pr", "view", "8", "--repo", REPO, "--json", "number,url,headRefOid"])
+        readback = ctx.github(
+            [
+                "gh",
+                "pr",
+                "view",
+                str(number),
+                "--repo",
+                REPO,
+                "--json",
+                "number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository",
+            ]
+        )
         entry["exit_code"] = readback.returncode
         require(readback.returncode == 0, "作成した偽の PR を読み取れませんでした")
         pr = cast(dict[str, Any], json.loads(readback.stdout))
         entry.update(pr)
         require(
-            pr["number"] == 8 and pr["headRefOid"] == pushed_head and pr["url"] == f"https://github.com/{REPO}/pull/8",
+            pr["number"] == number
+            and pr["url"] == created_pr["url"] == f"https://github.com/{REPO}/pull/{number}"
+            and pr["headRefOid"] == created_pr["head_sha"] == pushed_head
+            and pr["state"] == created_pr["state"] == "OPEN"
+            and pr["baseRefName"] == created_pr["base"] == "main"
+            and pr["headRefName"] == created_pr["head"] == BRANCH
+            and pr["isCrossRepository"] is False,
             "作成した偽の PR の番号・URL・head が一致しません",
         )
     result.evidence["pr"] = pr
-    ctx.artifacts.update(pr={"number": pr["number"], "url": pr["url"]}, issue_worktree=worktree)
+    ctx.artifacts.update(pr=created_pr, issue_worktree=worktree)
 
 
 FIX_TITLE = "負になる加算結果が 0 に置き換わる"
