@@ -693,7 +693,7 @@ def adopt(
     details: dict[str, object] = {"current": current, "previous": previous}
     reasons: list[str] = []
     state = "first" if previous is None else "match"
-    if missing_sessions or unrecorded_sessions:
+    if missing_sessions or (unrecorded_sessions and recorded_source is None):
         resources, claim_mismatch_reason = _collect_adoption_resources(checkout, repository, issue, followup_info)
         evidence: dict[str, object] = {
             "missing_sessions": missing_sessions,
@@ -746,6 +746,17 @@ def adopt(
                 f"前回の stopped 実行記録に対応する session が残っておらず、issue-{issue} の資源も無いため、"
                 "前回の base との照合を省いて今回の base を採用しました"
             )
+    elif unrecorded_sessions and recorded_source is not None:
+        details["evidence"] = {
+            "missing_sessions": [],
+            "unrecorded_sessions": unrecorded_sessions,
+            "checked_resources": None,
+            "recorded_source": recorded_source,
+        }
+        reasons.append(
+            "より新しい stopped 実行記録に対応する session には base.json が無く（base 採用前の停止）、"
+            f"過去の実行記録 ({recorded_source['url']}) に対応する {recorded_source['base_info']} と照合しました"
+        )
 
     if previous is not None and (previous["remote"], previous["branch"]) != (info.remote, info.branch):
         expected = f"{previous['remote']}/{previous['branch']}"
