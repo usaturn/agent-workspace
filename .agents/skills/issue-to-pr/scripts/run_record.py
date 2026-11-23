@@ -62,6 +62,7 @@ if str(ROOT) not in sys.path:
 
 from tools.workspace import Registry, WorkspaceError, load_registry  # noqa: E402
 from tools.workspace.git import repo_from_url  # noqa: E402
+from tools.workspace.registry import REPO_PATTERN  # noqa: E402
 
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -69,10 +70,7 @@ ISSUE_URL = re.compile(
     r"^https://github\.com/(?P<repository>[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)"
     r"/issues/(?P<number>[1-9][0-9]*)$"
 )
-PULL_URL = re.compile(
-    r"^https://github\.com/(?P<repository>[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)"
-    r"/pull/(?P<number>[1-9][0-9]*)$"
-)
+PULL_URL = re.compile(rf"^https://github\.com/(?P<repository>{REPO_PATTERN})/pull/(?P<number>[1-9][0-9]*)$")
 UP_TO = re.compile(r"^能動時間\s*(?P<number>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>分|時間)以内")
 OVER = re.compile(r"^能動時間\s*(?P<number>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>分|時間)を超える")
 REMOVED_ENV = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")
@@ -1519,8 +1517,8 @@ def _check_push_destination(checkout: Path, target: _PrTarget) -> None:
 
 
 class _PrTargetRequest(_Strict):
-    repo: str = Field(pattern=REPOSITORY.pattern)
-    head_repo: str | None = Field(pattern=REPOSITORY.pattern)
+    repo: str = Field(pattern=rf"^{REPO_PATTERN}$")
+    head_repo: str | None = Field(pattern=rf"^{REPO_PATTERN}$")
     base: str = Field(min_length=1)
     base_info: Path | None
 
