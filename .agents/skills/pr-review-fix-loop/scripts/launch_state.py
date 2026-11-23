@@ -402,7 +402,14 @@ def decide(launch: Launch, *, now: str) -> tuple[Launch, dict[str, Any]]:
                 new_trigger = _trigger_of(last)
                 n = active.n
                 request_dir = active.request_dir
-                if new_trigger != active.trigger and Path(active.request_dir).exists():
+                # request_dir は依頼（HEAD・review_key・採否）ごとに決める。run_id・cycle だけが
+                # 変わっても（作り直した run・同じ回の再判定）同じ依頼なら同じ request_dir で再開する
+                same_request = (
+                    new_trigger.head == active.trigger.head
+                    and new_trigger.review_key == active.trigger.review_key
+                    and new_trigger.decisions_sha256 == active.trigger.decisions_sha256
+                )
+                if not same_request and Path(active.request_dir).exists():
                     # 残った準備物を上書きしないよう新しい n と request_dir を一緒に取り替える
                     n, request_dir = _next_request_dir(launch)
                 updated = active.model_copy(
@@ -481,21 +488,33 @@ def cycle_end_update(launch: Launch, entry: LaunchReview, *, outcome: str) -> tu
 
 
 def mark_launching(launch: Launch, *, lookup: str, request_sha256: str, inputs_head: str, now: str) -> Launch:
-    """担当を起動する直前の試行の予約。pending で、準備した依頼が今の判定と一致し、試行が残るときだけ。"""
+    """担当を起動する直前の試行の予約。pending で、準備した依頼が今の判定と一致し、試行が残るときだけ。
+
+    起動した試行がある pending（relaunch の後）は、reviews の末尾が作り直した run や採否のやり直しで
+    変わっていても、前の試行と同じ依頼（request.md の SHA-256・対象の HEAD）なら起動し直しを受け付ける。
+    """
     active = active_of(launch)
     if active is None or active.state != "pending":
         state = active.state if active is not None else "無し"
         raise LaunchStateError("state", f"起動を待っている調査が無い（状態: {state}）")
-    launched = any(attempt.outcome == "launched" for attempt in active.attempts)
-    if not launched and not _trigger_holds(launch, active):
-        raise LaunchStateError("trigger", "発火の条件が崩れたので、この調査は起動できない")
-    if not launch.reviews:
-        raise LaunchStateError("request", "有効なレビューが無いので、準備した依頼を照合できない")
-    last = launch.reviews[-1]
-    if active.trigger.review_key != last.review_key or active.trigger.decisions_sha256 != last.decisions_sha256:
-        raise LaunchStateError(
-            "request", "準備した依頼の回・採否のハッシュが最新の有効なレビューと違う。今の採否で依頼を準備し直す"
-        )
+    launched = [attempt for attempt in active.attempts if attempt.outcome == "launched"]
+    if launched:
+        # relaunch 後の起動し直し。reviews の末尾とではなく、起動した試行の依頼と同じことを照合する
+        if request_sha256 != launched[-1].request_sha256:
+            raise LaunchStateError(
+                "request",
+                "request.md の SHA-256 が起動した試行の依頼と違う。起動し直しは同じ request_dir の同じ依頼で行う",
+            )
+    else:
+        if not _trigger_holds(launch, active):
+            raise LaunchStateError("trigger", "発火の条件が崩れたので、この調査は起動できない")
+        if not launch.reviews:
+            raise LaunchStateError("request", "有効なレビューが無いので、準備した依頼を照合できない")
+        last = launch.reviews[-1]
+        if active.trigger.review_key != last.review_key or active.trigger.decisions_sha256 != last.decisions_sha256:
+            raise LaunchStateError(
+                "request", "準備した依頼の回・採否のハッシュが最新の有効なレビューと違う。今の採否で依頼を準備し直す"
+            )
     if inputs_head != active.trigger.head:
         raise LaunchStateError(
             "request", f"inputs.json の target.head_sha が調査の対象の HEAD {active.trigger.head[:12]} と違う"
@@ -607,14 +626,17 @@ def structural_push(
     checks_text: str,
     checks_sha256: str,
 ) -> Launch:
-    """構造修正の push の記録。差分からは推測せず、確認表と初回調査の記録の対応だけを照合する。"""
+    """構造修正の push の記録。差分からは推測せず、確認表と調査の記録の対応だけを照合する。
+
+    確認表が複数の調査を参照する・どの調査も参照しないときは拒否し、参照できるのは初回調査
+    （role: initial）だけとする（追加の調査は構造修正の push の根拠にしない）。
+    """
     if sha not in checks_text:
         raise LaunchStateError("structural", f"確認表に push した SHA {sha[:12]} が無い")
     referenced = [
         investigation
         for investigation in launch.investigations
-        if investigation.role == "initial"
-        and investigation.result is not None
+        if investigation.result is not None
         and investigation.verdict is not None
         and investigation.result.result_file in checks_text
         and investigation.verdict.verdict_file in checks_text
@@ -622,10 +644,16 @@ def structural_push(
     if len(referenced) != 1:
         raise LaunchStateError(
             "structural",
-            f"確認表が参照する初回調査（result.json・verdict.json の両方のパスがあるもの）が"
+            f"確認表が参照する調査（result.json・verdict.json の両方のパスがあるもの）が"
             f"{len(referenced)} 件。ちょうど 1 件が要る",
         )
     investigation = referenced[0]
+    if investigation.role != "initial":
+        raise LaunchStateError(
+            "structural",
+            f"確認表が参照する調査 {investigation.name} は追加の調査（role: additional）。"
+            "構造修正の push の根拠にできるのは初回調査だけ",
+        )
     if investigation.state != "completed" or investigation.result is None or not investigation.result.stop_confirmed:
         raise LaunchStateError(
             "structural", f"確認表が参照する調査 {investigation.name} が completed・停止確認済みでない"
