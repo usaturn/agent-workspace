@@ -1605,6 +1605,27 @@ def _prepare_import(
     return intent
 
 
+def _prepare_import_or_rollback(
+    run_dir: Path,
+    request: TaskRequest,
+    assessment: Assessment,
+    *,
+    work: Path,
+    commit: str,
+    target: Path,
+    isolation: dict[str, Any] | None,
+) -> ImportIntent:
+    try:
+        return _prepare_import(run_dir, request, assessment, commit=commit, target=target, isolation=isolation)
+    except OSError:
+        if assessment.helper_commit:
+            # 同じ RUN_DIR で accept をやり直せるよう、ステージ済みの変更を残して helper の commit だけ戻す。
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                if head(work) == commit:
+                    _git(work, "reset", "-q", "--soft", request.revision)
+        raise
+
+
 def _check_import(run_dir: Path, request: TaskRequest) -> ImportCheck | None:
     """前回の merge の記録を、取り込み先の ref または detached HEAD と照合する。"""
     path = run_dir / "import-intent.json"
@@ -1790,8 +1811,8 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 if diff_paths(work, request.revision, commit) != assessment.changed_files:
                     raise AcceptRefused("the helper commit differs from the checked changes")
             assert commit is not None
-            intent = _prepare_import(
-                run_dir, request, assessment, commit=commit, target=target, isolation=isolation_result
+            intent = _prepare_import_or_rollback(
+                run_dir, request, assessment, work=work, commit=commit, target=target, isolation=isolation_result
             )
             try:
                 _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
@@ -1802,8 +1823,8 @@ def accept(run_dir: Path) -> dict[str, Any]:
                 if not isolation_result.get("isolated"):
                     isolation_result = None
                     raise
-                intent = _prepare_import(
-                    run_dir, request, assessment, commit=commit, target=target, isolation=isolation_result
+                intent = _prepare_import_or_rollback(
+                    run_dir, request, assessment, work=work, commit=commit, target=target, isolation=isolation_result
                 )
                 _git(target, "merge", "--ff-only", "--no-overwrite-ignore", "-q", commit)
             if head(target) != commit:
