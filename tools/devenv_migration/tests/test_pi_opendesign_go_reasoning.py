@@ -18,16 +18,14 @@ import json
 import os
 import shutil
 import subprocess
-import threading
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from tools.test_support.pi import install_pi_superagents
+from tools.test_support.pi import FakeOpenAIProviders, install_pi_superagents, serve_fake_openai_providers
 
 DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
 PIODG = DEVCONTAINER / "piodg"
@@ -42,87 +40,10 @@ THOUGHT = "合成の思考\n2 行目"
 OTHER = "reasoning-other"
 
 
-@dataclass
-class FakeProviders:
-    """偽の OpenAI 互換サーバ。2 回目以降の要求を messages ごと記録する。"""
-
-    port: int = 0
-    requests: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
-
-    def url(self, provider: str) -> str:
-        return f"http://127.0.0.1:{self.port}/{provider}/v1"
-
-    @property
-    def messages(self) -> list[list[dict[str, Any]]]:
-        """2 回目以降の要求の messages（1 回目は会話の最初の user だけ）。"""
-        return [request["messages"] for request in self.requests[1:]]
-
-
-def _chunk(delta: dict[str, object], finish: str | None = None) -> dict[str, object]:
-    chunk: dict[str, object] = {
-        "id": "r",
-        "object": "chat.completion.chunk",
-        "created": 0,
-        "model": "m",
-        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-    }
-    if finish is not None:
-        chunk["usage"] = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-    return chunk
-
-
-def _sse(chunks: list[dict[str, object]]) -> bytes:
-    return b"".join(f"data: {json.dumps(chunk)}\n\n".encode() for chunk in chunks) + b"data: [DONE]\n\n"
-
-
 @pytest.fixture
-def providers() -> Iterator[FakeProviders]:
-    fake = FakeProviders()
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            fake.requests.append(body)
-            if len(fake.requests) == 1:
-                # 思考と、存在しない関数の tool call を返す。Pi はこれを assistant メッセージにする。
-                data = _sse(
-                    [
-                        _chunk({"role": "assistant", "reasoning": THOUGHT}),
-                        _chunk(
-                            {
-                                "tool_calls": [
-                                    {
-                                        "index": 0,
-                                        "id": "call_1",
-                                        "type": "function",
-                                        "function": {"name": "nonexistent_tool", "arguments": "{}"},
-                                    }
-                                ]
-                            }
-                        ),
-                        _chunk({}, "tool_calls"),
-                    ]
-                )
-            else:
-                data = _sse([_chunk({"role": "assistant", "content": "ok"}), _chunk({}, "stop")])
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    fake.port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
+def providers() -> Iterator[FakeOpenAIProviders]:
+    with serve_fake_openai_providers(THOUGHT) as fake:
         yield fake
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
 @dataclass(frozen=True)
@@ -131,7 +52,7 @@ class Sandbox:
     cwd: Path
 
 
-def _definition(providers: FakeProviders, provider: str) -> dict[str, Any]:
+def _definition(providers: FakeOpenAIProviders, provider: str) -> dict[str, Any]:
     """pi-models.json の provider の定義を写し、送り先だけを偽サーバにする。"""
     definitions = json.loads(PI_MODELS.read_text(encoding="utf-8"))["providers"]
     return {**definitions[provider], "baseUrl": providers.url(provider)}
@@ -155,7 +76,7 @@ def _write_agent(sandbox: Sandbox, models: dict[str, Any]) -> None:
 
 
 @pytest.fixture
-def sandbox(tmp_path: Path, providers: FakeProviders) -> Sandbox:
+def sandbox(tmp_path: Path, providers: FakeOpenAIProviders) -> Sandbox:
     box = Sandbox(home=tmp_path / "home with spaces", cwd=tmp_path / "working directory")
     box.cwd.mkdir()
     _write_agent(box, {TARGET: _definition(providers, TARGET)})
@@ -190,7 +111,7 @@ def _assistants(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 # Break caught: piodg not reading the extension (or the extension not renaming), so that OpenDesign
 # Go silently drops the past reasoning Pi resends under the name `reasoning`.
-def test_piodg_resends_past_reasoning_as_reasoning_content(sandbox: Sandbox, providers: FakeProviders) -> None:
+def test_piodg_resends_past_reasoning_as_reasoning_content(sandbox: Sandbox, providers: FakeOpenAIProviders) -> None:
     result = _run(["zsh", str(PIODG), "--print", "--mode", "json", "--no-session", "Task: reply with ok"], sandbox)
     assert result.returncode == 0, result.stderr
     assert len(providers.requests) >= 2
@@ -200,7 +121,9 @@ def test_piodg_resends_past_reasoning_as_reasoning_content(sandbox: Sandbox, pro
 
 
 # Break caught: an old tier configuration silently starting children without the reasoning extension.
-def test_piodg_refuses_tier_config_without_the_reasoning_extension(sandbox: Sandbox, providers: FakeProviders) -> None:
+def test_piodg_refuses_tier_config_without_the_reasoning_extension(
+    sandbox: Sandbox, providers: FakeOpenAIProviders
+) -> None:
     config_file = sandbox.home / ".pi/agent/extensions/subagent.d/piodg/config.json"
     config = json.loads(config_file.read_text(encoding="utf-8"))
     extensions = config["superagents"].pop("extensions")
@@ -219,7 +142,9 @@ def test_piodg_refuses_tier_config_without_the_reasoning_extension(sandbox: Sand
 
 # Break caught: the installed tier configuration omitting the extension, so a child Pi silently
 # sends past reasoning under the wrong field name.
-def test_piodg_child_resends_past_reasoning_as_reasoning_content(tmp_path: Path, providers: FakeProviders) -> None:
+def test_piodg_child_resends_past_reasoning_as_reasoning_content(
+    tmp_path: Path, providers: FakeOpenAIProviders
+) -> None:
     pi = shutil.which("pi")
     assert pi is not None
     child = Sandbox(home=tmp_path / "child home with spaces", cwd=tmp_path / "child working directory")
@@ -266,7 +191,7 @@ def test_piodg_child_resends_past_reasoning_as_reasoning_content(tmp_path: Path,
 
 # Break caught: the extension renaming the reasoning of every provider, silently changing what
 # other providers receive.
-def test_extension_leaves_other_providers_reasoning_unchanged(tmp_path: Path, providers: FakeProviders) -> None:
+def test_extension_leaves_other_providers_reasoning_unchanged(tmp_path: Path, providers: FakeOpenAIProviders) -> None:
     pi = shutil.which("pi")
     assert pi is not None
     # provider 名もモデル ID も pi-models.json の定義から導く。対象の provider だけを合成の名前にする。
