@@ -272,7 +272,7 @@ def request_payload(state: Path, ledger: Path, number: int = 1, **changes: objec
         "session": "session-1",
         "outcome": "stopped",
         "tasks": [{"name": "Task 1", "minutes": 12.5}],
-        "stops": [{"reason": "利用者の返答待ち", "kind": "expected"}],
+        "stops": [{"reason": "利用者の返答待ち", "kind": "expected", "stage": "preflight"}],
         "resumes": 0,
         "review_cycles": None,
         "pr": None,
@@ -315,7 +315,7 @@ def test_posted_record_uses_the_ledger_and_the_rule_boundaries(tmp_path: Path) -
             state,
             ledger,
             tasks=[{"name": task_name, "minutes": 12.5}],
-            stops=[{"reason": stop_reason, "kind": "expected"}],
+            stops=[{"reason": stop_reason, "kind": "expected", "stage": "spec_review"}],
             resumes=2,
             review_cycles=3,
         ),
@@ -477,6 +477,33 @@ def test_inspect_reports_a_pull_request_and_keeps_the_state(tmp_path: Path) -> N
     assert completed.returncode == 0, completed.stderr
     assert json.loads(completed.stdout)["ok"] is False
     assert json.loads(state.read_text(encoding="utf-8")) == {"repository": REPOSITORY, "number": 3}
+
+
+def test_post_rejects_a_stop_without_a_stage_before_reading_github(tmp_path: Path) -> None:
+    fake = install_fake(tmp_path)
+    configure(fake, issue_payload(1))
+    state = tmp_path / "state.json"
+    assert inspect(fake, state).returncode == 0
+    ledger = tmp_path / "ledger.jsonl"
+    write_ledger(ledger, datetime(2026, 1, 2, tzinfo=timezone.utc), active_minutes=20)
+    request = tmp_path / "request.json"
+    write_request(
+        request,
+        request_payload(state, ledger, stops=[{"reason": "承認待ち\n（2 行目）", "kind": "expected"}]),
+    )
+    calls_before = len(fake.gh_log.read_text(encoding="utf-8").splitlines()) if fake.gh_log.exists() else 0
+    output = tmp_path / "record"
+
+    completed = post(fake, request, output)
+
+    assert completed.returncode != 0
+    payload = result(output)
+    assert payload["status"] == "failed"
+    assert payload["stage"] == "compose"
+    assert payload["rejection"]["kind"] == "stop_stage"
+    assert [op["operation"] for op in payload["rejection"]["next_operations"]] == ["post"]
+    assert len(fake.gh_log.read_text(encoding="utf-8").splitlines()) == calls_before
+    assert not (output / "comment.md").exists()
 
 
 def test_post_rejects_a_binding_for_another_number_without_posting(tmp_path: Path) -> None:
