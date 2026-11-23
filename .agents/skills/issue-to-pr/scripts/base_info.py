@@ -276,6 +276,8 @@ def resolve(checkout: Path, branch: str, source: Source, issue: int, output: Pat
         validate_branch_for_issue(branch, issue)
     except ValueError as exc:
         raise InputError(str(exc), check="branch", location="--branch") from exc
+    if remote == "upstream" and source == "board":
+        raise InputError("ボードの指定では upstream:<branch> は使えません", check="branch", location="--branch")
     repository = _resolve_upstream_repository(checkout) if remote == "upstream" else None
     ref = f"refs/heads/{branch}"
     tip = _remote_tip(checkout, remote, ref)
