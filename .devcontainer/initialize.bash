@@ -13,7 +13,9 @@ mkdir -p \
   "${HOME}/.local/share/devin" \
   "${HOME}/.config/devin" \
   "${HOME}/.config/cursor" \
-  "${HOME}/.local/share/cursor-agent"
+  "${HOME}/.local/share/cursor-agent" \
+  "${HOME}/.local/share/agent-workspace/resonite/photos" \
+  "${HOME}/.local/share/agent-workspace/resonite/managed"
 
 # Create required files
 touch \
