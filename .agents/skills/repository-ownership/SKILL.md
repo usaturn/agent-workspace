@@ -24,122 +24,96 @@ workspace_cli() {
     (cd -- "$TOOL_ROOT" && uv run --project tools/devenv --locked python -m tools.workspace "$@")
 }
 
-# 作業する場所（既定は現在のディレクトリ）の登録先を JSON で出す。一覧に無い origin なら終了コード 2 で止まる
-route_of() {
-    local target
-    target="$(cd -- "${1:-.}" && pwd -P)" || return 1
-    workspace_cli which "$target"
-}
+workspace_ops() (
+    cd -P -- "$TOOL_ROOT" &&
+        uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/workspace_ops.py" "$@"
+)
 
-# 名前か owner/repo の登録先を JSON で出す
+# 作業する場所（既定は現在のディレクトリ）の登録先を JSON で出す
+route_of() (
+    CDPATH= cd -P -- "${1:-.}" &&
+        workspace_ops route --registry "$TOOL_ROOT/projects.toml" which "$PWD"
+)
+
 route_show() {
-    workspace_cli show "$1"
+    workspace_ops route --registry "$TOOL_ROOT/projects.toml" show "$1"
 }
 
 # プロジェクトの登録された clone を確かめ、その絶対パスを出す。clone が無い・別のリポジトリなら止まる
 project_clone() {
     # zsh では path・status が特別な変数なので、これらの名前を変数に使わない
-    local route clone_path repo actual actual_repo actual_checkout
+    local route clone_path repo actual
     route="$(route_show "$1")" || return 1
-    clone_path="$(jq -er .path <<<"$route")" || return 1
+    # コマンド置換がパス末尾の改行を削らないよう、目印を付けて取り出す
+    clone_path="$(jq -ej '.path + "."' <<<"$route")" || return 1
+    clone_path="${clone_path%.}"
     repo="$(jq -er .repo <<<"$route")" || return 1
-    # route_of の標準エラー（workspace: の理由や uv の警告）は標準出力の JSON と混ぜず、そのまま見せる
+    # route_of の標準エラーは標準出力の JSON と混ぜず、そのまま見せる
     if ! actual="$(route_of "$clone_path")" \
-        || ! actual_repo="$(jq -er .repo <<<"$actual")" \
-        || ! actual_checkout="$(jq -er .checkout <<<"$actual")" \
-        || [[ "$actual_repo" != "$repo" || "$actual_checkout" != "$clone_path" ]]; then
+        || ! jq -e --arg repo "$repo" --arg clone "$clone_path" \
+            '.repo == $repo and .checkout == $clone' <<<"$actual" > /dev/null; then
         printf 'repository-ownership: %s is not a clone of %s; clone it with: (cd %s && uv run --project tools/devenv --locked python -m tools.workspace prepare %s)\n' \
             "$clone_path" "$repo" "$TOOL_ROOT" "$1" >&2
         printf 'repository-ownership: if something else is at %s, check it and move it away first\n' "$clone_path" >&2
         return 1
     fi
+    # コマンド置換でもディレクトリ名の末尾の改行が残るよう、この場合だけ / を添える
+    if [[ "$clone_path" == *$'\n' ]]; then
+        clone_path+=/
+    fi
     printf '%s\n' "$clone_path"
 }
 
 # 編集・検証・commit を行う登録先の linked worktree root であることを確認する
-assert_working_root() {
-    local expected actual repo clone_path checkout git_dir common_dir current_dir
-    [[ $# -eq 1 ]] || { printf 'usage: assert_working_root <name-or-repo>\n' >&2; return 1; }
-    expected="$(route_show "$1")" || return 1
-    actual="$(route_of)" || return 1
-    repo="$(jq -er .repo <<<"$expected")" || return 1
-    clone_path="$(jq -er .path <<<"$expected")" || return 1
-    checkout="$(jq -er .checkout <<<"$actual")" || return 1
-    current_dir="$(pwd -P)" || return 1
-    git_dir="$(git rev-parse --path-format=absolute --git-dir)" || return 1
-    common_dir="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
-    if [[ "$(jq -er .repo <<<"$actual")" != "$repo" || "$checkout" != "$current_dir" \
-        || "$checkout" == "$clone_path" || "$git_dir" == "$common_dir" ]]; then
-        printf 'repository-ownership: run this in a linked worktree root of %s, not a clone/main checkout or subdirectory\n' "$repo" >&2
-        return 1
-    fi
+assert_working_root() (
+    [[ $# -eq 1 ]] || return 1
+    cd -P -- . && workspace_ops assert-working-root --cwd "$PWD" --name "$1"
+)
+
+# 呼び出し元の物理パスを --cwd に渡し、検査コマンドは TOOL_ROOT で起動する
+secret_scan_worktree() (
+    local mode="$1" target
+    shift
+    cd -P -- . || return 1
+    target="$PWD"
+    cd -P -- "$TOOL_ROOT" &&
+        uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/secret_scan.py" \
+            "$mode" --cwd "$target" "$@"
+)
+
+scan_commit_range() {
+    [[ $# -ge 2 ]] || return 1
+    local base_sha="$1" scanned_sha="$2"
+    shift 2
+    secret_scan_worktree scan-range "$base_sha" "$scanned_sha" -- "$@"
 }
 
-# base_sha（base の commit）..scanned_sha の commit を Gitleaks で検査する。3 つ目以降の引数は gitleaks git に渡す
-scan_commit_range() (
-    set -euo pipefail
-    base_sha="$1"
-    scanned_sha="$2"
-    shift 2
-    range_dir="$(mktemp -d)" || return 1
-    trap 'rm -rf -- "${range_dir:?}"' EXIT
-    printf '' > "$range_dir/ignore" || return 1
-    # 属性（-diff・binary・textconv）・core.bigFileThreshold・color.diff で、追加した行が git log の出力から消えないようにする
-    # マージ commit も各親との差分として検査する。-m は利用者の log.diffMerges に従い、off や combined 系では Gitleaks が差分を検査できない
-    log_opts=(--text --no-textconv --no-color --diff-merges=separate "$base_sha..$scanned_sha")
-    # Gitleaks は自分の実行した git log が失敗しても stderr に出力しても、検出なしで 0 を返す。同じ git log を先に実行して確かめる
-    if ! git log -p -U0 "${log_opts[@]}" > /dev/null 2> "$range_dir/git-stderr" || [[ -s "$range_dir/git-stderr" ]]; then
-        cat -- "$range_dir/git-stderr" >&2
-        printf 'repository-ownership: git log failed or wrote to stderr, so Gitleaks would not scan every commit; stop before push\n' >&2
-        return 1
-    fi
-    # Gitleaks は --log-opts を半角空白で区切り直す。呼び出し元の IFS で連結の区切りが変わらないようにする（サブシェルなので呼び出し元には残らない）
-    IFS=' '
-    env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
-        gitleaks git --redact --ignore-gitleaks-allow --gitleaks-ignore-path "$range_dir/ignore" "$@" \
-        --log-opts="${log_opts[*]}" . >&2
-)
+scan_base_sha() {
+    [[ $# -eq 2 ]] || return 1
+    secret_scan_worktree scan-base --remote "$1" --branch "$2"
+}
 
-# 秘密検査の base（<remote> の <branch>）を remote から取得し直し、その commit SHA を出す
-scan_base_sha() (
-    set -euo pipefail
-    remote="$1"
-    branch="$2"
-    # - で始まる値を git の option として読ませない
-    [[ -n "$remote" && "$remote" != -* && -n "$branch" && "$branch" != -* ]] \
-        || { printf 'repository-ownership: base remote and branch must be non-empty and not start with -\n' >&2; return 1; }
-    git remote get-url "$remote" > /dev/null || return 1
-    git check-ref-format "refs/heads/$branch" \
-        || { printf 'repository-ownership: invalid base branch: %s\n' "$branch" >&2; return 1; }
-    # 追跡 ref は worktree 間で共有され、古い追跡 ref と名前がぶつかると更新に失敗する。
-    # --refmap= で追跡 ref を更新しない。後から FETCH_HEAD を読むと別の fetch の結果を読みうるため、同じ fetch の出力を使う。
-    fetched="$(git fetch --porcelain --no-tags --refmap= --write-fetch-head "$remote" "refs/heads/$branch")" || return 1
-    [[ -n "$fetched" && "$fetched" != *$'\n'* ]] \
-        || { printf 'repository-ownership: expected one line of fetch output for the base\n' >&2; return 1; }
-    # 呼び出し側の IFS（IFS=: など）にかかわらず、空白で区切る
-    IFS=' ' read -r _flag _old fetched_sha fetched_ref _rest <<< "$fetched"
-    [[ "$fetched_ref" == FETCH_HEAD && -z "$_rest" && "$fetched_sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] \
-        || { printf 'repository-ownership: could not determine the base SHA from fetch output\n' >&2; return 1; }
-    git rev-parse --verify "$fetched_sha^{commit}"
-)
+scan_before_push() {
+    [[ $# -eq 1 || $# -eq 3 ]] || return 1
+    secret_scan_worktree commit-scan --name "$1" --remote "${2-origin}" --branch "${3-main}" --policy base-config
+}
+```
 
-# base の .gitleaks.toml を CI で使う登録先向け。base は <remote> <branch>（省くと origin の main）。成功時だけ検査済み commit SHA を出す
-scan_before_push() (
-    set -euo pipefail
-    [[ $# -eq 1 || $# -eq 3 ]] || { printf 'usage: scan_before_push <name> [<remote> <branch>]\n' >&2; return 1; }
-    assert_working_root "$1" || return 1
-    if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
-        printf 'repository-ownership: Gitleaks also reads .gitleaksignore in the scanned tree, which can drop findings; stop before push\n' >&2
-        return 1
-    fi
-    base_sha="$(scan_base_sha "${2-origin}" "${3-main}")" || return 1
-    scanned_sha="$(git rev-parse --verify HEAD)" || return 1
-    scan_dir="$(mktemp -d)" || return 1
-    trap 'rm -rf -- "${scan_dir:?}"' EXIT
-    git show "$base_sha:.gitleaks.toml" > "$scan_dir/config.toml" || return 1
-    scan_commit_range "$base_sha" "$scanned_sha" --config "$scan_dir/config.toml" || return 1
-    printf '%s\n' "$scanned_sha"
-)
+次の各コマンドは物理パスの `TOOL_ROOT` で実行し、対象を絶対パスで渡す。`WORKTREE` は登録先 `NAME` の linked worktree のルート、`BODY` は `SCRATCH` 配下の本文ファイルを指す。commit の検査が成功したら、標準出力の SHA を検証済みの SHA と照合して公開に使う。
+
+```bash
+uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/workspace_ops.py" \
+    route --registry "$TOOL_ROOT/projects.toml" which "$WORKTREE"
+```
+
+```bash
+uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/secret_scan.py" \
+    commit-scan --cwd "$WORKTREE" --name "$NAME" --remote origin --branch main --policy base-config
+```
+
+```bash
+uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/secret_scan.py" \
+    body-scan --body "$BODY" --cwd "$SCRATCH"
 ```
 
 `route_of` か `project_clone` が失敗したら停止する（agent の bash は `set -e` ではないので、worktree のブロックは `&&` でつないで、失敗した時点で止まるようにしている）。代わりの root を推測しない。登録先がプロジェクトなら、作業の前に `route_show` の `rules`（`.agents/projects/<name>.md`）を読む。登録された clone が無い場合は、`project_clone` が示す `python -m tools.workspace prepare <name>` で clone する（Dev Container の作成時にも同じ処理が動く）。別のリポジトリが置かれている場合は、中身を確かめて退かしてから同じ手順を実行する。プロジェクトの checkout がおかしく見えるという理由で、プロジェクトの作業をワークスペースに振り替えてはならない。
