@@ -63,7 +63,6 @@ from tools.agent_runner.worktree_git import remove_worktree, retry_any, retry_gi
 SCHEMA = "pr-review-fix-loop/v1"
 HELPER = Path(__file__).resolve()
 DEFAULT_TEMPLATE = ROOT / ".devcontainer/agent-runner.toml"
-RUNTIMES = ("claude-code", "devin", "pi", "codex", "cursor")
 FIX_ROLES = ("implement", "self-review", "fix-check")
 ROLES = ("inspect", *FIX_ROLES)
 OUTCOMES = ("fixes_pushed", "no_fix_needed", "stopped")
@@ -2368,9 +2367,12 @@ def start(
     tool_root: Path = ROOT,
     pin_review_tools: bool = True,
 ) -> dict[str, Any]:
-    if controller_runtime not in RUNTIMES or not controller_model.strip():
+    if not records.is_known_runtime(controller_runtime) or not controller_model.strip():
         raise LoopError(
-            2, "arguments", f"--controller-runtime は {', '.join(RUNTIMES)}、--controller-model は空にしない"
+            2,
+            "arguments",
+            "--controller-runtime は小文字のランタイム名（[a-z0-9][a-z0-9._-]*。例: claude-code・pi・agy）にし、"
+            "unknown は使わない。--controller-model は空にしない",
         )
     if (continue_from is None) != (failure_signature is None):
         raise LoopError(2, "arguments", "--continue-from と --failure-signature は一緒に指定する", cause="input")
@@ -6581,7 +6583,12 @@ def parser() -> argparse.ArgumentParser:
     begin = commands.add_parser("start", help="ロックを取り、run を作る")
     begin.add_argument("pr", help="PR の番号（#N・N。親の origin）か URL")
     begin.add_argument("--controller-model", required=True, help="司令塔の正確なモデル ID")
-    begin.add_argument("--controller-runtime", required=True, choices=RUNTIMES)
+    begin.add_argument(
+        "--controller-runtime",
+        required=True,
+        help="司令塔のランタイムの小文字の名前（[a-z0-9][a-z0-9._-]*、unknown 以外。"
+        "例: claude-code・devin・pi・codex・cursor・agy）",
+    )
     begin.add_argument("--issue-number", type=int, help="issue-to-pr が解決済みの対象 Issue 番号（表示用）")
     begin.add_argument(
         "--base-merge",
