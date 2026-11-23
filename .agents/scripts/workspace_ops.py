@@ -11,6 +11,7 @@ TOOL_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOL_ROOT))
 
 from tools.workspace.errors import WorkspaceError  # noqa: E402
+from tools.workspace.git import reject_git_location_overrides  # noqa: E402
 from tools.workspace.locate import working_root  # noqa: E402
 from tools.workspace.registry import load_registry  # noqa: E402
 
@@ -35,6 +36,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _route(registry: Path, query: str, target: str) -> None:
+    reject_git_location_overrides()
     if not registry.is_absolute() or (query == "which" and not Path(target).is_absolute()):
         raise WorkspaceError("絶対パスが必要")
     if target.startswith("-"):

@@ -13,6 +13,11 @@ _GITHUB_URL = re.compile(
 )
 
 
+def reject_git_location_overrides() -> None:
+    if any(name in os.environ for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")):
+        raise WorkspaceError("Git の作業場所を上書きする環境変数が設定されている")
+
+
 def run_git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True)
     if result.returncode:
@@ -40,13 +45,13 @@ def is_linked_worktree(checkout: Path) -> bool:
 
 
 def origin_url(checkout: Path) -> str:
-    """設定した origin の URL を返す。
+    """リポジトリのローカル設定にある origin の URL を返す。
 
     `git remote get-url` と違って `url.<base>.insteadOf` を展開しない。ローカルの mirror に
     insteadOf で向けた checkout でも、設定した GitHub の URL で登録先を判定できる。
     """
     result = subprocess.run(
-        ["git", "-C", str(checkout), "config", "--get", "remote.origin.url"],
+        ["git", "-C", str(checkout), "config", "--local", "--get", "remote.origin.url"],
         capture_output=True,
         text=True,
         errors="replace",

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tools.test_support.repos import Workspace, create_workspace
+from tools.test_support.repos import WORKSPACE_REPO, Workspace, create_workspace
 from tools.workspace import locate
 from tools.workspace.cli import main
 from tools.workspace.errors import WorkspaceError
@@ -73,7 +73,7 @@ def test_working_root_rejects_a_worktree_of_another_registered_repo(workspace: W
     _git(workspace.projects["maatlog"].path, "worktree", "add", "-q", "--detach", str(worktree))
 
     with pytest.raises(WorkspaceError):
-        locate.working_root(load_registry(workspace.registry), worktree, "agent-workspace")
+        locate.working_root(load_registry(workspace.registry), worktree, WORKSPACE_REPO)
 
 
 def test_working_root_rejects_the_registered_clone(workspace: Workspace) -> None:
@@ -129,3 +129,36 @@ def test_route_rejects_forwarding_a_help_option_as_a_key(workspace: Workspace) -
 
     assert result.returncode == 2
     assert not result.stdout
+
+
+def test_route_rejects_an_overridden_git_checkout(
+    workspace: Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool_root = Path(__file__).resolve().parents[3]
+    script = tool_root / ".agents/scripts/workspace_ops.py"
+    target = tmp_path / "unrelated"
+    target.mkdir()
+    monkeypatch.setenv("GIT_DIR", str(workspace.root / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(target))
+
+    result = subprocess.run(
+        [sys.executable, str(script), "route", "--registry", str(workspace.registry), "which", str(target)],
+        cwd=tool_root,
+        capture_output=True,
+    )
+
+    assert result.returncode == 2
+    assert not result.stdout
+
+
+def test_which_resolves_origin_from_checkout_config(
+    workspace: Workspace, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "remote.origin.url")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "file:///example-mirror")
+
+    code, payload, _ = run(capsys, "--registry", str(workspace.registry), "which", str(workspace.root))
+
+    assert code == 0
+    assert payload["repo"] == WORKSPACE_REPO
