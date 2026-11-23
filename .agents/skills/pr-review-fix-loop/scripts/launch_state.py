@@ -119,9 +119,13 @@ class Investigation(_Strict):
 
 
 class StructuralPush(_Strict):
-    """構造修正を push したサイクルの記録。確認表と調査の記録の対応だけを照合する。"""
+    """構造修正を push したサイクルの記録。確認表と調査の記録の対応だけを照合する。
+
+    sha は push した SHA、commit は構造修正の commit の SHA（確認表の名前・本文の照合の基準）。
+    """
 
     sha: str
+    commit: str
     run_id: str
     cycle: int
     investigation: str
@@ -133,8 +137,8 @@ class StructuralPush(_Strict):
 
 
 def counted_decisions(decisions: Sequence[Mapping[str, Any]], input_stems: Collection[str]) -> list[Mapping[str, Any]]:
-    """数える判断を求める。前の巡から続く判断（inherited・changed）か、出典のレビューファイル名が
-    確認済みの一覧の入力にある判断（和集合）。7. で足した fix-check の new の Fix は数えない。"""
+    """数える判断を求める。前のサイクルの判断の記録から続く判断（inherited・changed）か、出典のレビュー
+    ファイル名が確認済みの一覧の入力にある判断（和集合）。7. で足した fix-check の new の Fix は数えない。"""
     stems = set(input_stems)
     counted: list[Mapping[str, Any]] = []
     for decision in decisions:
@@ -620,6 +624,7 @@ def structural_push(
     launch: Launch,
     *,
     sha: str,
+    commit: str,
     run_id: str,
     cycle: int,
     checks_file: str,
@@ -628,11 +633,12 @@ def structural_push(
 ) -> Launch:
     """構造修正の push の記録。差分からは推測せず、確認表と調査の記録の対応だけを照合する。
 
+    sha は push した SHA、commit は構造修正の commit の SHA。確認表の本文には commit の完全な SHA が要る。
     確認表が複数の調査を参照する・どの調査も参照しないときは拒否し、参照できるのは初回調査
     （role: initial）だけとする（追加の調査は構造修正の push の根拠にしない）。
     """
-    if sha not in checks_text:
-        raise LaunchStateError("structural", f"確認表に push した SHA {sha[:12]} が無い")
+    if commit not in checks_text:
+        raise LaunchStateError("structural", f"確認表に構造修正の commit の SHA {commit[:12]} が無い")
     referenced = [
         investigation
         for investigation in launch.investigations
@@ -664,6 +670,7 @@ def structural_push(
         )
     push = StructuralPush(
         sha=sha,
+        commit=commit,
         run_id=run_id,
         cycle=cycle,
         investigation=investigation.name,

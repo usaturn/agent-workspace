@@ -183,13 +183,14 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `StructuralPush` のキー | 値 |
 | --- | --- |
 | `sha` | push した完全な SHA（照合済みの `--pushed-sha`） |
+| `commit` | 構造修正の commit の完全な SHA（`--structural-commit`。省略時は `--pushed-sha` と同じ） |
 | `run_id`・`cycle` | push した run・サイクル |
 | `investigation` | 確認表が参照する初回調査（`<kind>-<n>`） |
 | `checks_file`・`checks_sha256` | 確認表の完全パスと内容の SHA-256 |
 
 **回の数え方**
 
-- **数える判断:** review-fix-planning の 3. の採否は外部のレビューの判断で、7. で自己レビュー・修正確認が見つけた Fix（`fix-check#V-<n>@…`、自己レビューのレビューファイルの参照）は修正の後の HEAD の判断である。数えるのは、`change` が `inherited`・`changed` の判断（前の巡から続く判断）**または** `sources` の参照のレビューファイル名（`#` の前）の 1 つ以上が確認済みの一覧の `inputs[].review_file`（`.md` を除いた名前）にある判断で、どちらかに当たれば数える（和集合）。例: 初めて出た外部のレビューの H（`change: new`、`sources: ["alpha#H-1@<HEAD12>"]`、入力に `alpha.md`）は数える。7. で足した `fix-check#V-1@<HEAD12>` の `new` の Fix は数えない。前の巡の `fix-check#V-1@…` の Fix が未解消で `inherited` なら数える。`tally` と `cycle-end` は同じ規則で数え、`tally` の項目には使った入力のレビューファイル名（`input_stems`）を残し、`cycle-end` はその `input_stems` で同じ和集合を適用する。
+- **数える判断:** review-fix-planning の 3. の採否は外部のレビューの判断で、7. で自己レビュー・修正確認が見つけた Fix（`fix-check#V-<n>@…`、自己レビューのレビューファイルの参照）は修正の後の HEAD の判断である。数えるのは、`change` が `inherited`・`changed` の判断（前のサイクルの判断の記録から続く判断）**または** `sources` の参照のレビューファイル名（`#` の前）の 1 つ以上が確認済みの一覧の `inputs[].review_file`（`.md` を除いた名前）にある判断で、どちらかに当たれば数える（和集合）。例: 初めて出た外部のレビューの H（`change: new`、`sources: ["alpha#H-1@<HEAD12>"]`、入力に `alpha.md`）は数える。7. で足した `fix-check#V-1@<HEAD12>` の `new` の Fix は数えない。前のサイクルの `fix-check#V-1@…` の Fix が未解消で `inherited` なら数える。`tally` と `cycle-end` は同じ規則で数え、`tally` の項目には使った入力のレビューファイル名（`input_stems`）を残し、`cycle-end` はその `input_stems` で同じ和集合を適用する。
 - **必須の Fix:** `state` が `fix` で、`d1` がある（object）か `reason` が `H:` で始まる判断の ID。`N:`・`Hold:` は数えない。
 - **回の識別（`review_key`）:** そのサイクルで採否に実際に使った確認済みの入力で回を識別する。`REVIEW_DIR/verified/<HEAD 先頭 12 文字>.json`（review-verify の確認済みの一覧、`kind: verified`・`mode: cycle`・`reviewed_head` がサイクルの HEAD）の `inputs[]` が指すレビューファイル（`review_file`）と候補一覧（`findings_file`、null なら無し）を `REVIEW_DIR` の中で解決し、「`review_file`・その内容の SHA-256・`findings_file`・その内容の SHA-256」の行を並べ替えて連結した文字列の SHA-256 である。今回受け付けたレビュアーだけでなく、採否で読んだ以前の成果も含まれる。成果の内容が同じなら、確認済みの一覧を作り直しても同じ回になる。HEAD は対象の照合に使い、回の識別には使わない。確認済みの一覧が無い・読めない・別の HEAD のもの、または入力のファイルが `REVIEW_DIR` の外・無い・通常ファイルでないときは、`tally` を終了コード 2 で拒否する（採否の前に一覧を作る review-fix-planning の 1. の手順をやり直す）。
 - **1 回の単位:** 起動の `reviews` に同じ `review_key` の項目があれば、その項目を置き換える（同じ成果に対する判定のやり直し。run の作り直し・再開の後に同じ成果を再利用した判定も含む）。無ければ足す。作り直した run が同じ HEAD を新しくレビューし直し、別の成果を受け付けて採否を終えたときは、HEAD が同じでも別の回として数える。レビュアーの再試行はサイクルの中なので数えない。
@@ -262,19 +263,21 @@ pending ──--mark launching──> launching ──--mark launched──> run
 `outcome` が `fixes_pushed`・`no_fix_needed` のとき、次の順に行う。
 
 1. 起動の最新の調査が `pending`・`launching`・`running` なら、修正の前に処理すべき調査が残っているので、何も書かずに終了コード 3（`state`、`cause: investigation_unresolved`）で拒否する。`next_operations` は「手順どおり調査を処理して `investigation --mark` で記録し、同じ `cycle-end`」と「起動できない理由があれば `launch_failed` の `result.json` を書いて `--mark ended`」。
-2. 採用した判断の記録（投稿済みのコメント、または `--record-file`）の `decisions` から、上の「数える判断」の規則で必須の Fix を求める。このサイクルの `tally` の項目（`run_id`・`cycle` が一致する項目）があれば、その `input_stems` で数えて比べ、違えば記録の値に直して `corrected: true` を付ける（必須の Fix が同じなら項目を書き換えない）。このサイクルの項目が無ければ、確認済みの一覧から `review_key`・`input_stems` を `tally` と同じ方法で求めて登録する（`source: cycle_end`。同じ `review_key` の項目が既にあれば、その項目を `corrected: true` で直す）。項目も確認済みの一覧も無い `fixes_pushed` は、この起動で `tally` を一度でも使っていれば（`reviews` に `source: tally` の項目がある）、数えられないまま修正を完了させないため、何も書かずに終了コード 4（`launch_skipped`、`cause: launch`）で拒否する。`next_operations` は「review-verify で確認済みの一覧を作り直してから同じ `cycle-end`」と `finish --abort`。この起動で `tally` を一度も使っていない（旧手順の司令塔・既存のテストの形）ときは、照合の材料が無いので拒否せず、登録しない。
+2. 採用した判断の記録（投稿済みのコメント、または `--record-file`）の `decisions` から、上の「数える判断」の規則で必須の Fix を求める。このサイクルの `tally` の項目（`run_id`・`cycle` が一致する項目）があれば、その `input_stems` で数えて比べ、違えば記録の値に直して `corrected: true` を付ける（`source` は元の項目の値のまま。必須の Fix が同じなら項目を書き換えない）。このサイクルの項目が無ければ、確認済みの一覧から `review_key`・`input_stems` を `tally` と同じ方法で求めて登録する（`source: cycle_end`。同じ `review_key` の項目が既にあれば、必須の Fix が違うときだけその項目を `corrected: true` で直し、`source` は元の値のまま残す。必須の Fix が同じなら書き換えない）。項目も確認済みの一覧も無い `fixes_pushed` は、この起動で `tally` を一度でも使っていれば（`reviews` に `source: tally` の項目がある）、数えられないまま修正を完了させないため、何も書かずに終了コード 4（`launch_skipped`、`cause: launch`）で拒否する。`next_operations` は「review-verify で確認済みの一覧を作り直してから同じ `cycle-end`」と `finish --abort`。この起動で `tally` を一度も使っていない（旧手順の司令塔・既存のテストの形）ときは、照合の材料が無いので拒否せず、登録しない。
 3. `fixes_pushed` で、2 で直した・足した結果で初めて初回調査の条件（`required_streak` ≥ 3）が成立し、初回調査がまだ無い（無いか `cancelled` だけ）なら、修正の前の判定を飛ばして push した異常である。何も書かずに終了コード 4（`launch_skipped`、`cause: launch`）で拒否し、`next_operations` は `finish --abort="external: 修正の前の初回調査の判定を通らずに push した（サイクル <n>）"` だけにする。通常のサイクルの完了や次の回への繰り越しにはしない。作り直した run では、次の有効なレビューで条件が続けば、その `tally` で初回調査を起動する。
 4. 3 に当たらない補い・訂正（条件が成立しない、`no_fix_needed` など）は、そのまま記録して続ける。
 
 - `stopped` は採否が決まったかを記録から区別できないので登録せず、`tally` の項目はそのまま残す。未処理の調査も拒否せずに次の run へ引き継ぐ（再開の後に上の「調査の状態」で処理する）。
 - 3 の拒否は、上限・`cycle_limit` の判定を変えない（記録を書かずに拒否する既存の拒否と同じ扱い）。
 
-**`--structural-fix`（構造修正の push の記録）:** 構造修正を push したサイクルの `cycle-end` に渡す。`fixes_pushed` の `cycle-end` にだけ渡せ、push の照合の後に照合する。次をすべて満たすときだけ受け付け、`--pushed-sha`（照合済みの自分の push）を `launch.structural_pushes` に `{sha, run_id, cycle, investigation: "<kind>-<n>", checks_file, checks_sha256}` で残す。
+**`--structural-fix`（構造修正の push の記録）:** 構造修正を push したサイクルの `cycle-end` に渡す。`fixes_pushed` の `cycle-end` にだけ渡せ、push の照合の後に照合する。次をすべて満たすときだけ受け付け、push した SHA（`sha`）と構造修正の commit の SHA（`commit`）を `launch.structural_pushes` に `{sha, commit, run_id, cycle, investigation: "<kind>-<n>", checks_file, checks_sha256}` で残す。
 
+- `--structural-commit <SHA>`: 構造修正の commit の完全な SHA（小文字の 16 進数 40 桁）。`--structural-fix` と一緒のときだけ受け付け、省略したら `--pushed-sha` を使う。自己確認による追加 commit で push した HEAD が構造修正の commit と違うときに渡す。
 - `outcome` が `fixes_pushed` で、push の照合（`--pushed-sha` と記録の `commit`、PR の HEAD）を通った。
-- 既存の確認表 `REVIEW_DIR/structural-checks/<push した完全な SHA>.md`（[decisions.md](../../review-fix-planning/references/decisions.md) の「構造修正の push の前の確認」が置く）が通常ファイルとしてあり、その本文に、push した完全な SHA と、起動のある調査の `result.json`・`verdict.json` の完全パス（`launch.investigations[].result.result_file`・`verdict.verdict_file`）がある。照合する調査は「最新の調査」ではなく、確認表が参照するこの調査である。確認表が複数の調査を参照する、どの調査も参照しないときは拒否する。照合できるのは `role: initial` の調査だけで、追加の調査（`role: additional`）は `--structural-fix` の根拠にしない（追加の調査の結果は修正の採否に使えるが、構造修正の push としては記録しない）。
+- 構造修正の commit が、このサイクルのレビューした HEAD（`cycle.head`）より後で、push した SHA 以前にある。GitHub の compare で `cycle.head` → commit が `ahead`、commit → `--pushed-sha` が `ahead` か `identical` であることを照合し、違えば終了コード 2 で拒否する。
+- 既存の確認表 `REVIEW_DIR/structural-checks/<構造修正の commit の完全な SHA>.md`（[decisions.md](../../review-fix-planning/references/decisions.md) の「構造修正の push の前の確認」が置く）が通常ファイルとしてあり、その本文に、構造修正の commit の完全な SHA と、起動のある調査の `result.json`・`verdict.json` の完全パス（`launch.investigations[].result.result_file`・`verdict.verdict_file`）がある。照合する調査は「最新の調査」ではなく、確認表が参照するこの調査である。確認表が複数の調査を参照する、どの調査も参照しないときは拒否する。照合できるのは `role: initial` の調査だけで、追加の調査（`role: additional`）は `--structural-fix` の根拠にしない（追加の調査の結果は修正の採否に使えるが、構造修正の push としては記録しない）。
 - 確認表が参照する調査が `completed`（停止確認済み）で、裁定が `adopt`・`partially_adopt`。helper は差分から構造修正かを推測せず、確認表と調査の記録の対応だけを照合する。
-- 条件を満たさなければ、何も書かずに終了コード 2 で拒否する（`--structural-fix` を外して同じ `cycle-end` をやり直せる）。`launch` の無い旧 run では終了コード 3（`state`、`cause: launch_missing`）で拒否し、`next_operations` は `--structural-fix` を外して同じ `cycle-end` をやり直す案内を返す。
+- 条件を満たさなければ、何も書かずに終了コード 2 で拒否する。確認表の名前・中身を decisions.md の規則（ファイル名は構造修正の commit の完全な SHA、本文にその SHA と `result.json`・`verdict.json` の完全パス）と照合して直してから同じ `cycle-end` をやり直す。`--structural-fix` を外してよいのは、その push が構造修正でなかったときだけである。確認表を直せないときは外さずに止まって報告する。`launch` の無い旧 run では終了コード 3（`state`、`cause: launch_missing`）で拒否し、`next_operations` は `--structural-fix` を外して同じ `cycle-end` をやり直す案内を返す（構造修正の push は、この変更の後に始めた起動から記録する）。
 
 **issue-to-pr の引き継ぎ（`loop-chain`・`loop-chain-status`）**
 

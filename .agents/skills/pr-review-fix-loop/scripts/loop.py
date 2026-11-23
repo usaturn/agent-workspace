@@ -4129,7 +4129,15 @@ def _cycle_end_launch(
     return updated
 
 
-def _structural_fix_push(run: RunRecord, cycle: CycleRecord, *, outcome: str, pushed_sha: str | None) -> Any:
+def _structural_fix_push(
+    run: RunRecord,
+    cycle: CycleRecord,
+    *,
+    outcome: str,
+    pushed_sha: str | None,
+    structural_commit: str | None,
+    github: GitHub,
+) -> Any:
     """--structural-fix の照合。確認表と初回調査の記録の対応を確かめ、push を足した起動を返す。"""
     if outcome != "fixes_pushed":
         message = "--structural-fix は fixes_pushed の cycle-end にだけ渡せる"
@@ -4156,17 +4164,29 @@ def _structural_fix_push(run: RunRecord, cycle: CycleRecord, *, outcome: str, pu
             ],
         )
     assert pushed_sha is not None  # fixes_pushed は _check_cycle_push を通っている
-    checks_path = Path(run.review_dir) / "structural-checks" / f"{pushed_sha}.md"
+    # 構造修正の commit（--structural-commit。省略時は push した SHA）を確認表の名前・本文の照合に使う
+    commit = structural_commit if structural_commit is not None else pushed_sha
+    checks_path = Path(run.review_dir) / "structural-checks" / f"{commit}.md"
 
-    def fail(message: str, check: str = "structural") -> LoopError:
+    def fail(message: str, check: str = "structural", location: str | None = None) -> LoopError:
         return LoopError(
             2,
             "arguments",
             message,
             cause="input",
-            errors=[{"check": check, "location": str(checks_path), "message": message}],
+            errors=[{"check": check, "location": location or str(checks_path), "message": message}],
         )
 
+    head_status = github.compare_status(run.pr.repository, cycle.head, commit)
+    push_status = github.compare_status(run.pr.repository, commit, pushed_sha)
+    if head_status != "ahead" or push_status not in ("ahead", "identical"):
+        raise fail(
+            f"構造修正の commit {commit[:12]} が、このサイクルのレビューした HEAD {cycle.head[:12]} より後で"
+            f"push した SHA {pushed_sha[:12]} 以前にない"
+            f"（compare: HEAD → commit は {head_status}、commit → push した SHA は {push_status}。"
+            "順に ahead、ahead か identical が要る）",
+            location="--structural-commit",
+        )
     if checks_path.is_symlink() or not checks_path.is_file():
         raise fail(f"構造修正の確認表が通常ファイルでない: {checks_path}")
     try:
@@ -4178,6 +4198,7 @@ def _structural_fix_push(run: RunRecord, cycle: CycleRecord, *, outcome: str, pu
         return launch_state.structural_push(
             launch,
             sha=pushed_sha,
+            commit=commit,
             run_id=run.run_id,
             cycle=cycle.cycle,
             checks_file=str(checks_path),
@@ -4197,8 +4218,18 @@ def cycle_end(
     record_file: Path | None = None,
     pushed_sha: str | None = None,
     structural_fix: bool = False,
+    structural_commit: str | None = None,
     github: GitHub | None = None,
 ) -> dict[str, Any]:
+    if structural_commit is not None and not structural_fix:
+        message = "--structural-commit は --structural-fix と一緒にだけ渡せる"
+        raise LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": "structural", "location": "--structural-commit", "message": message}],
+        )
     run = load_run(run_dir)
     if run.state in ("ended", "abandoned"):
         raise LoopError(3, "state", f"run {run.run_id} は {run.state} で終わっている", cause="ended")
@@ -4294,7 +4325,14 @@ def cycle_end(
                 follow_up = "base_conflict"
 
     if structural_fix:
-        run.launch = _structural_fix_push(run, cycle, outcome=outcome, pushed_sha=pushed_sha).model_dump(mode="json")
+        run.launch = _structural_fix_push(
+            run,
+            cycle,
+            outcome=outcome,
+            pushed_sha=pushed_sha,
+            structural_commit=structural_commit,
+            github=github,
+        ).model_dump(mode="json")
     if run.launch is not None and outcome in ("fixes_pushed", "no_fix_needed"):
         run.launch = _cycle_end_launch(run_dir, run, cycle, record, outcome).model_dump(mode="json")
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
@@ -7374,6 +7412,11 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="このサイクルの push を構造修正として記録する（確認表と初回調査の記録を照合）",
     )
+    end.add_argument(
+        "--structural-commit",
+        metavar="SHA",
+        help="構造修正の commit の完全な SHA（--structural-fix と一緒にだけ使う。省略時は --pushed-sha）",
+    )
     count = commands.add_parser("tally", help="採否の後に有効なレビューを数え、初回調査の判定を返す")
     count.add_argument("--run", type=Path, required=True)
     count.add_argument("--decisions", type=Path, required=True, help="採否の判断を入れた JSON（decisions が list）")
@@ -7445,6 +7488,14 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             raise LoopError(
                 2, "arguments", reason, errors=[{"check": "sha", "location": "--pushed-sha", "message": reason}]
             )
+        structural_commit = cast(str | None, args.structural_commit)
+        if structural_commit is not None and (
+            len(structural_commit) != 40 or SHA_PATTERN.fullmatch(structural_commit) is None
+        ):
+            reason = "--structural-commit には小文字の16進数40桁の SHA を指定する"
+            raise LoopError(
+                2, "arguments", reason, errors=[{"check": "sha", "location": "--structural-commit", "message": reason}]
+            )
         return cycle_end(
             args.run.resolve(),
             finalize_result=args.finalize_result,
@@ -7453,6 +7504,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             record_file=args.record_file,
             pushed_sha=pushed_sha,
             structural_fix=args.structural_fix,
+            structural_commit=structural_commit,
         )
     if name == "investigation":
         return investigation(args.run.resolve(), mark=args.mark, evidence=args.evidence, reason=args.reason)
