@@ -87,7 +87,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - agy のレビュアーは受け入れの前に、runner の成功・停止・exit 0 と、同じ試行の init 観測・成果の帰属を必ず照合する。fallback の後は最後の成功試行と実担当の設定 runtime を使う。ただし先行の agy 試行が未照合の成果を残した場合は、fallback が成功しても `identity_rejected` になる。payload が無くても成果の provenance と試行の request から検出する。成果を残さない失敗からの fallback は引き続き受け付ける。
    - **必須照合で却下したとき**: 1 回目は、`identity_rejected` の全枠を再実行に載せられる場合だけ `review` へ進む。再実行にも同じ必須照合をかける。受け付けたレビューが 1 件以上あっても、`identity_rejected` や元の未照合の成果が残れば計画に進めない。helper は元の成果ごとに、再実行で受け付けた成果のパスと現在の SHA-256 が一致するか、そのパスが無くなって計画の入力に入らないことを確かめる。司令塔が未照合の成果を手で編集・削除して通してはいけない。解消できなければ終了コード 4（`review`、`next` は `finish --abort`）。
    - **全員の失敗**: 再実行や修復の予定が残っていればそちらへ進む。手段を評価し終えても受け付けたレビューが 0 件なら終了コード 6（`review`）で、指摘 0 件として計画へは進まない。再実行後に 0 件なら、計画に進む場合の未照合成果の確認より先にこの判定を行う。`details.rejection.remaining_means` を読み、「止まったとき」に従う。
-   - 診断を保存できなかった（`diagnostic_error`）ときや、失敗の原因を分類できずにログを残したときは、その理由と出力先の完全パス（`retained`。終了コード 6 では `run.json` の `resources`）を利用者に伝える。保存した診断を読み直せなかった場合も同様に報告する。生ログやモデル本文、秘密値は転載しない。
+   - 診断を保存できなかった（`diagnostic_error`）ときや、失敗の原因を分類できずにログを残したときは、その理由と出力先の完全パス（`retained`。終了コード 6 では `run.json` の `resources`）を利用者に伝える。保存した診断を読み直せなかった場合も同様に報告する。停止時のエラー出力では `details.retained_details` も確認し、後処理が保持したセッションやレビュアーが申告したパスと理由を報告する。生ログやモデル本文、秘密値は転載しない。
 3. **計画**: review-fix-planning の SKILL.md を読み、`planning.review_dir`（レビューディレクトリの完全パス）を第 1 引数にして、その手順を最後まで行う。
    - `planning.hold_action` をこの run の Hold 方針として渡す。新規 run は未指定時の既定 `skip` または利用者の明示 `skip`・`fix` であり、既定の適用を利用者の明示選択と書かない。このループの既定 `skip` は Hold にだけ適用し、理由付き `Skip` として判断を残す（`Resolved` にしない）。必須修正や `Unverified` は、review-fix-planning の既存規則で扱う。
    - 旧 run の `planning.hold_action` が null なら未選択のまま扱い、Hold が残れば review-fix-planning の認可不足で `stopped` にする。単独の review-fix-planning の未指定時の規則は変えない。
@@ -103,7 +103,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - `--record-file <file>`: 状況コメントを投稿できなかったときだけ。投稿しようとした記録の JSON。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。
 
-`cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを、AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained: []` は loop 自身が作った資源の結果であり、role-run の片付けの証拠にしない。
+`cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを、AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained` には、loop 自身が作って残した資源のほか、後処理が保持したセッションやレビュアーが申告したパス（`retained_details`）も入る。いずれも role-run の片付け結果ではないので、`retained` が空でも片付けの証拠にしない。
 
 `cycle-end` が返す主な拒否:
 
@@ -182,7 +182,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - 起動前の設定不足の修復をしたとき: `run.json` の `repairs` の修復ごとの方法・状態・終了コードと、再実行した担当。`setup_pi_superagents` が `succeeded`（`rewrote_all_tiers` が真）なら「全ランチャーの tier 設定をリポジトリの定義で置き直した。既存スクリプトは差分があった設定だけを `.bak.<日時>` に退避した（差分が無ければ退避しない）」と書く。修復できなかった担当は `next_action`
 - 最終の結果、`ended_by`、マージしたか、`stop_reason`
 - 関連 Issue は、finalize の結果に含まれる、更新後に観測した state を書く。GitHub 側の自動 close を含め、Issue が閉じたことを要件が完了したことの証明として扱わない（要件の評価は review-fix-planning の記録に従う）
-- 残した資源（`retained`）の完全パスと、回収の操作。原因を分類できなかった失敗のログを含む出力先も書く。残した出力を削除するのは利用者。planner の role-run cleanup の exit・retained（role-run が無ければその旨）、`cycle-end` 後に削除した scratch も別に書く。`finish` の `retained: []` を role-run の片付けの証拠にしない
+- 残した資源（`retained`）の完全パスと、回収の操作。原因を分類できなかった失敗のログを含む出力先も書く。`retained_details` は各項目のパス・理由・出所を書く。`source: after_run` は後処理が保持を報告したもの（既定の後処理の出力から保持を確認できなかった場合は、その stdout のパスと確認できなかった理由）、`source: reviewer` はレビュアーの申告で、後処理で保持・回収を確認していないもの。loop はこれらのパスを回収対象にせず、残した出力やセッションを削除するのは利用者。planner の role-run cleanup の exit・retained（role-run が無ければその旨）、`cycle-end` 後に削除した scratch も別に書く。`finish` の `retained: []` を role-run の片付けの証拠にしない
 - 所要時間（全体とサイクルごと）
 
 ## 記録
