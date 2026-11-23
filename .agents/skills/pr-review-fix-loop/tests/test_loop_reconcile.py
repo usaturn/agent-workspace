@@ -225,9 +225,7 @@ def test_status_rejects_evidence_for_changed_original_records(
         loop.status(run_dir)
 
 
-def test_reconcile_cannot_adopt_later_runs_finalization(
-    loop: Any, env: Any, kit: Any, tmp_path: Path, clock: list[datetime]
-) -> None:
+def test_reconcile_cannot_adopt_later_runs_finalization(loop: Any, env: Any, kit: Any, clock: list[datetime]) -> None:
     first = Path(env.start()["run_dir"])
     head = env.gh.head()
     env.place_review(head)
@@ -237,9 +235,9 @@ def test_reconcile_cannot_adopt_later_runs_finalization(
 
     clock[0] += timedelta(minutes=1)
     second = Path(env.start()["run_dir"])
-    loop.cycle_begin(second, github=env.github)
+    begun = loop.cycle_begin(second, github=env.github)
     comment_id = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
-    result = finalized(tmp_path / "second-finalize.json", kit, comment_id)
+    result = finalized(Path(begun["finalize_result_file"]), kit, comment_id)
     env.gh.merge()
     clock[0] += timedelta(minutes=1)
     loop.cycle_end(second, finalize_result=result, github=env.github)

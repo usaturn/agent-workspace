@@ -703,6 +703,11 @@ def cycle_dir(run_dir: Path, number: int) -> Path:
     return run_dir / f"cycle-{number}"
 
 
+def _cycle_finalize_path(run_dir: Path, number: int) -> Path:
+    # 結果ファイル自体の symlink はたどらず、run ディレクトリの中の置き場所を返す。
+    return run_dir.resolve() / f"cycle-{number}.finalize.json"
+
+
 def load_run(run_dir: Path) -> RunRecord:
     return read_model(run_dir / "run.json", RunRecord, cause="record_unreadable")
 
@@ -2452,6 +2457,18 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
                 "finish", "--run", str(run_dir), f"--abort=external: サイクルの上限 {run.options.max_cycles} に達した"
             ),
         )
+    finalize_file = _cycle_finalize_path(run_dir, number)
+    if finalize_file.exists(follow_symlinks=False):
+        reason = "新しいサイクルの finalize の置き場所が既に使われている"
+        raise LoopError(
+            7,
+            "resources",
+            reason,
+            cause="resources",
+            errors=[{"check": "finalize_result_file", "location": str(finalize_file), "message": reason}],
+            preserved=[{"kind": "finalize_result", "path": str(finalize_file)}],
+            next_command=command("finish", "--run", str(run_dir), f"--abort=external: {reason}"),
+        )
     github = github or GitHub()
     pull = github.pull(run.pr.repository, run.pr.number)
     if not pull.open:
@@ -2521,6 +2538,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         "status": "ok",
         "cycle": number,
         "head": pull.head_sha,
+        "finalize_result_file": str(finalize_file),
         "review": {"mode": cycle.review.mode, "reused": [item.model_dump(mode="json") for item in reused]},
         "notes": notes,
     }
@@ -2646,12 +2664,11 @@ def _finalize_pending_kind(result: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _finalize_input_operation() -> dict[str, Any]:
+def _finalize_input_operation(path: Path) -> dict[str, Any]:
     return _operation(
-        "このサイクルの --round-dir で実行した finalize.py の --result-file を --finalize-result に渡し、"
-        "ほかは同じ引数で cycle-end",
-        "このサイクルの finalize.py の結果ファイルを確認できた",
-        "結果ファイルを読み、対象を照合する",
+        f"finalize.py の --result-file に {path} を渡して実行し、同じ cycle-end（--finalize-result は省略可）",
+        "置き場所にこのサイクルの正しい結果が無く、execution.md の手順で finalize を実行できると確かめた",
+        "このサイクルの置き場所へ結果を書き、cycle-end で照合する",
     )
 
 
@@ -2689,7 +2706,7 @@ def _finalize_target_errors(
 
 _CONTINUE_FINALIZE = (
     "review-fix-planning の execution.md 3 章（『待機と打ち切り』『待機を打ち切る停止と復旧』）に従って"
-    "このサイクルの finalize を続け、終端の結果を --finalize-result に渡して同じ cycle-end"
+    "同じ finalize_result_file を --result-file に渡して finalize を続け、終端の結果で同じ cycle-end"
 )
 
 
@@ -2749,27 +2766,68 @@ def _read_cycle_finalize(
     path: Path,
     round_dir: Path | None,
     *,
+    requested_path: Path | None,
     record_file: Path | None,
     comment_id: int | None,
 ) -> dict[str, Any]:
     cycle_target = _cycle_target(run_dir, run, cycle)
     preserved = _cycle_end_preserved(
-        run, record_file=record_file, comment_id=comment_id, finalize_result=path, round_dir=round_dir
+        run,
+        record_file=record_file,
+        comment_id=comment_id,
+        finalize_result=requested_path or path,
+        round_dir=round_dir,
     )
-    try:
-        result = _read_finalize(path)
-        mtime = path.stat().st_mtime
-    except (LoopError, OSError) as error:
-        reason = error.reason if isinstance(error, LoopError) else f"{path} の更新時刻を取得できない: {error}"
-        raise LoopError(
+    operations = [_finalize_input_operation(path)]
+
+    def invalid_input(reason: str, errors: list[dict[str, Any]]) -> LoopError:
+        return LoopError(
             2,
             "arguments",
             reason,
             cause="input",
             target=cycle_target,
-            errors=[{"check": "arguments", "location": str(path), "message": reason}],
+            errors=errors,
             preserved=preserved,
-            operations=[_finalize_input_operation()],
+            operations=operations,
+        )
+
+    if requested_path is not None:
+        try:
+            matches = requested_path.resolve() == path
+        except OSError:
+            matches = False
+        if not matches:
+            reason = "--finalize-result がこのサイクルの finalize の置き場所と一致しない"
+            operations.insert(
+                0,
+                _operation(
+                    "--finalize-result を付けず、ほかは同じ引数で cycle-end",
+                    "このサイクルの置き場所に正しい結果があると確かめた",
+                    "指定した別のファイルを使わず、このサイクルの結果を照合する",
+                ),
+            )
+            raise invalid_input(
+                reason,
+                [
+                    {
+                        "check": "finalize_result_file",
+                        "location": "--finalize-result",
+                        "message": reason,
+                        "expected": str(path),
+                        "actual": str(requested_path),
+                    }
+                ],
+            )
+    # 置き場所に後から別のサイクルを指す symlink ができても、その結果は読まない。
+    if not path.is_file(follow_symlinks=False):
+        reason = f"このサイクルの finalize の結果が通常ファイルとして存在しない: {path}"
+        raise invalid_input(reason, [{"check": "arguments", "location": str(path), "message": reason}])
+    try:
+        result = _read_finalize(path)
+    except LoopError as error:
+        raise invalid_input(
+            error.reason, [{"check": "arguments", "location": str(path), "message": error.reason}]
         ) from error
     mismatches: list[dict[str, Any]] = []
     comment = _finalize_section(result, "comment")
@@ -2791,28 +2849,8 @@ def _read_cycle_finalize(
     kind = None if mismatches else _finalize_pending_kind(result)
     if mismatches or kind is not None:
         mismatches.extend(_finalize_target_errors(run, cycle, path, result))
-    # started_at は秒単位なので、この比較では同じ秒の更新時刻も受け付ける。
-    if mtime < datetime.fromisoformat(cycle.started_at).timestamp():
-        mismatches.append(
-            {
-                "check": "finalize_age",
-                "location": str(path),
-                "message": "finalize の結果ファイルがこのサイクルの開始より前に書かれている",
-                "expected": f"{cycle.started_at} 以降",
-                "actual": datetime.fromtimestamp(mtime, UTC).isoformat(),
-            }
-        )
     if mismatches:
-        raise LoopError(
-            2,
-            "arguments",
-            "finalize の結果がこのサイクルと一致しない",
-            cause="input",
-            target=cycle_target,
-            errors=mismatches,
-            preserved=preserved,
-            operations=[_finalize_input_operation()],
-        )
+        raise invalid_input("finalize の結果がこのサイクルと一致しない", mismatches)
     if kind is None:
         return result
 
@@ -2857,8 +2895,8 @@ def _check_cycle_merge(
         reason = "finalize の結果が no_fix_needed なのにマージされていない"
         location, actual_merged = str(finalize_result), merged
         retry = _operation(
-            "正しい --finalize-result を渡し、ほかは同じ引数で cycle-end を 1 回",
-            "別の結果ファイルを渡していたと確かめ、同じサイクルの正しい結果ファイルがある",
+            "このサイクルの置き場所にある結果で、同じ cycle-end を 1 回",
+            "誤った結果が置かれていたと確かめ、置き場所にこのサイクルの正しい結果がある",
             "正しい入力で記録と PR を照合する",
         )
         abort_when = "正しい結果ファイルを用意できない、または照合し直しても食い違う"
@@ -3323,17 +3361,19 @@ def cycle_end(
     record, comment_id, outcome = _cycle_end_record(
         github, run_dir, run, cycle, record_file, finalize_result=finalize_result, round_dir=round_dir
     )
+    finalize_file = _cycle_finalize_path(run_dir, cycle.cycle) if outcome == "no_fix_needed" else None
     result = (
         _read_cycle_finalize(
             run_dir,
             run,
             cycle,
-            finalize_result,
+            finalize_file,
             round_dir,
+            requested_path=finalize_result,
             record_file=record_file,
             comment_id=comment_id,
         )
-        if outcome == "no_fix_needed" and finalize_result is not None
+        if finalize_file is not None
         else None
     )
     pull = github.pull(run.pr.repository, run.pr.number)
@@ -3360,25 +3400,15 @@ def cycle_end(
             ),
         )
     elif outcome == "no_fix_needed":
+        assert finalize_file is not None and result is not None
         preserved = _cycle_end_preserved(
-            run, record_file=record_file, comment_id=comment_id, finalize_result=finalize_result, round_dir=round_dir
+            run, record_file=record_file, comment_id=comment_id, finalize_result=finalize_file, round_dir=round_dir
         )
-        if finalize_result is None or result is None:
-            reason = "no_fix_needed の記録には --finalize-result（finalize.py の結果ファイル）が要る"
-            raise LoopError(
-                2,
-                "arguments",
-                reason,
-                target=_cycle_target(run_dir, run, cycle),
-                errors=[{"check": "arguments", "location": "--finalize-result", "message": reason}],
-                preserved=preserved,
-                operations=[_finalize_input_operation()],
-            )
         _check_cycle_merge(
-            run_dir, run, cycle, result=result, finalize_result=finalize_result, pull=pull, preserved=preserved
+            run_dir, run, cycle, result=result, finalize_result=finalize_file, pull=pull, preserved=preserved
         )
         finalize = FinalizePart(
-            result_file=str(finalize_result.resolve()),
+            result_file=str(finalize_file),
             result=result,
             round_dir=str(round_dir.resolve()) if round_dir is not None else None,
         )
@@ -3435,7 +3465,7 @@ def cycle_end(
     next_command = command("finish" if run.result is not None else "cycle-begin", "--run", str(run_dir))
     save_cycle(run_dir, cycle)
     save_run(run_dir, run)
-    collect_records("cycle_end", run_dir, run, cycle, record_file=record_file, finalize_result=finalize_result)
+    collect_records("cycle_end", run_dir, run, cycle, record_file=record_file, finalize_result=finalize_file)
     return {
         "status": "ok",
         "cycle": cycle.cycle,
@@ -6067,6 +6097,8 @@ def status(
         "next": _next_step(run, existing, run_dir) if owns_lock else None,
         "lingering_lock": lingering_lock,
     }
+    if run.state == "running" and existing and existing[-1].state == "planning":
+        output["finalize_result_file"] = str(_cycle_finalize_path(run_dir, existing[-1].cycle))
     if (run_dir / "reconcile.json").exists():
         saved = _read_reconciliation(run_dir, run, existing)
         output["original_result"] = output["result"]
@@ -6105,8 +6137,8 @@ def _order_error(run_dir: Path, rejected: str, reason: str) -> LoopError:
             operations = [
                 _operation(
                     "review-fix-planning の計画を最後まで進め、判断の記録を投稿し、"
-                    "必要な引数（--role-run・--finalize-result・--round-dir・--record-file・--pushed-sha）"
-                    "をそろえてから cycle-end",
+                    "必要な引数（--role-run・--round-dir・--record-file・--pushed-sha）をそろえてから cycle-end。"
+                    "finalize.py を実行するときは status の finalize_result_file を --result-file に渡す",
                     "このサイクルが計画中（planning）",
                     "計画の結果を記録してサイクルを終える",
                 )

@@ -701,9 +701,9 @@ def test_two_cycles_run_reviewers_when_only_the_pre_push_self_review_exists(
             seats=[kit.seat(head2, "alpha-model"), kit.seat(head2, "beta-model")],
         )
     )
-    final = kit.finalize_result(tmp_path / "final.json", "no_fix_needed", merged=True)
+    kit.finalize_result(Path(second["finalize_result_file"]), "no_fix_needed", merged=True)
     env.gh.merge()
-    ended2 = loop.cycle_end(run_dir, github=env.github, finalize_result=final, round_dir=tmp_path)
+    ended2 = loop.cycle_end(run_dir, github=env.github, round_dir=tmp_path)
     finished = loop.finish(run_dir)
 
     assert ended2["outcome"] == "no_fix_needed"

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any, cast
 
@@ -210,39 +209,35 @@ def test_continued_runs_keep_the_cycle_limit_and_failure_counts(loop: Any, env: 
     assert limited.value.cause == "limit"
 
 
-def test_no_fix_needed_needs_a_merged_finalize_result_at_the_same_head(
-    loop: Any, env: Any, kit: Any, tmp_path: Path
-) -> None:
+def test_no_fix_needed_needs_a_merged_finalize_result_at_the_same_head(loop: Any, env: Any, kit: Any) -> None:
     env.start()
     head = env.gh.head()
-    reuse_or_run(loop, env)
+    begun = reuse_or_run(loop, env)
     env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
 
     with pytest.raises(loop.LoopError) as missing:
         loop.cycle_end(env.run_dirs[-1], github=env.github)
     assert (missing.value.code, missing.value.stage) == (2, "arguments")
 
-    result = kit.finalize_result(tmp_path / "final.json", "no_fix_needed", merged=True)
+    result = kit.finalize_result(Path(begun["finalize_result_file"]), "no_fix_needed", merged=True)
     with pytest.raises(loop.LoopError) as unmerged:
         loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)
     assert (unmerged.value.code, unmerged.value.stage) == (4, "merge_mismatch")
 
     env.gh.merge()
-    ended = loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)
+    ended = loop.cycle_end(env.run_dirs[-1], github=env.github)
     assert ended["outcome"] == "no_fix_needed"
     run = json.loads((env.run_dirs[-1] / "run.json").read_text(encoding="utf-8"))
     assert run["result"]["merged"] is True
     assert run["result"]["ended_by"] == "outcome"
 
 
-def test_waiting_finalize_does_not_end_the_cycle_or_set_the_run_result(
-    loop: Any, env: Any, kit: Any, tmp_path: Path
-) -> None:
+def test_waiting_finalize_does_not_end_the_cycle_or_set_the_run_result(loop: Any, env: Any, kit: Any) -> None:
     run_dir = Path(env.start()["run_dir"])
     head = env.gh.head()
-    reuse_or_run(loop, env)
+    begun = reuse_or_run(loop, env)
     env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
-    result = tmp_path / "final.json"
+    result = Path(begun["finalize_result_file"])
     result.write_text(
         json.dumps(
             {
@@ -264,8 +259,8 @@ def test_waiting_finalize_does_not_end_the_cycle_or_set_the_run_result(
     assert json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["result"] is None
 
 
-def test_finalize_from_an_earlier_cycle_at_the_same_head_does_not_end_this_cycle(
-    loop: Any, env: Any, kit: Any, tmp_path: Path
+def test_finalize_with_an_earlier_comment_at_the_same_head_does_not_end_this_cycle(
+    loop: Any, env: Any, kit: Any
 ) -> None:
     first = Path(env.start()["run_dir"])
     head = env.gh.head()
@@ -275,10 +270,10 @@ def test_finalize_from_an_earlier_cycle_at_the_same_head_does_not_end_this_cycle
     loop.finish(first, abort=stop_reason)
 
     second = Path(env.start()["run_dir"])
-    reuse_or_run(loop, env)
+    begun = reuse_or_run(loop, env)
     comment = env.gh.post_record(kit.round_record(2, head, "no_fix_needed", []))
-    # 更新時刻の照合とは別に、前のコメントを参照する結果の拒否を確かめる。
-    result = tmp_path / "previous-final.json"
+    # 置き場所が正しくても、前のコメントを参照する結果は拒否する。
+    result = Path(begun["finalize_result_file"])
     result.write_text(
         json.dumps(
             {
@@ -306,14 +301,14 @@ def test_finalize_from_an_earlier_cycle_at_the_same_head_does_not_end_this_cycle
     assert json.loads((second / "run.json").read_text(encoding="utf-8"))["result"] is None
 
 
-def test_stale_unposted_finalize_does_not_end_a_cycle_with_an_unposted_record(
+def test_finalize_from_an_earlier_run_does_not_end_a_cycle_with_an_unposted_record(
     loop: Any, env: Any, kit: Any, tmp_path: Path
 ) -> None:
     first = Path(env.start()["run_dir"])
     head = env.gh.head()
-    reuse_or_run(loop, env)
+    begun = reuse_or_run(loop, env)
     stop_reason = "external: PR の base が一致しない"
-    result = tmp_path / "previous-final.json"
+    result = Path(begun["finalize_result_file"])
     result.write_text(
         json.dumps(
             {
@@ -334,12 +329,10 @@ def test_stale_unposted_finalize_does_not_end_a_cycle_with_an_unposted_record(
         ),
         encoding="utf-8",
     )
-    old_time = result.stat().st_mtime - 86_400
-    os.utime(result, (old_time, old_time))
     loop.finish(first, abort=stop_reason)
 
     second = Path(env.start()["run_dir"])
-    reuse_or_run(loop, env)
+    current = reuse_or_run(loop, env)
     record_file = tmp_path / "record.json"
     record_file.write_text(json.dumps(kit.round_record(1, head, "no_fix_needed", [])), encoding="utf-8")
 
@@ -347,19 +340,23 @@ def test_stale_unposted_finalize_does_not_end_a_cycle_with_an_unposted_record(
         loop.cycle_end(second, github=env.github, record_file=record_file, finalize_result=result)
 
     assert (error.value.code, error.value.stage, error.value.cause) == (2, "arguments", "input")
+    assert any(
+        item["check"] == "finalize_result_file"
+        and item["expected"] == current["finalize_result_file"]
+        and item["actual"] == str(result)
+        for item in error.value.errors
+    )
     assert json.loads((second / "cycle-1.json").read_text(encoding="utf-8"))["state"] == "planning"
     assert json.loads((second / "run.json").read_text(encoding="utf-8"))["result"] is None
 
 
-def test_finalize_stopped_ends_the_run_as_stopped_and_not_merged(
-    loop: Any, env: Any, kit: Any, tmp_path: Path
-) -> None:
+def test_finalize_stopped_ends_the_run_as_stopped_and_not_merged(loop: Any, env: Any, kit: Any) -> None:
     env.start()
     head = env.gh.head()
-    reuse_or_run(loop, env)
+    begun = reuse_or_run(loop, env)
     env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
     result = kit.finalize_result(
-        tmp_path / "final.json", "stopped", merged=False, stop_reason="external: mergeable が UNKNOWN"
+        Path(begun["finalize_result_file"]), "stopped", merged=False, stop_reason="external: mergeable が UNKNOWN"
     )
 
     ended = loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)
@@ -458,13 +455,13 @@ def test_a_differently_cased_pr_url_shares_the_lock(loop: Any, env: Any) -> None
 
 
 def test_no_fix_needed_finalize_result_that_is_not_merged_does_not_end_the_cycle(
-    loop: Any, env: Any, kit: Any, tmp_path: Path
+    loop: Any, env: Any, kit: Any
 ) -> None:
     env.start()
     head = env.gh.head()
-    reuse_or_run(loop, env)
+    begun = reuse_or_run(loop, env)
     env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
-    result = kit.finalize_result(tmp_path / "final.json", "no_fix_needed", merged=False)
+    result = kit.finalize_result(Path(begun["finalize_result_file"]), "no_fix_needed", merged=False)
 
     with pytest.raises(loop.LoopError) as error:
         loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)

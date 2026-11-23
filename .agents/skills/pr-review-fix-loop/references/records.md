@@ -1,6 +1,6 @@
 # pr-review-fix-loop の記録（`pr-review-fix-loop/v1`）
 
-helper（`scripts/loop.py`）が書く記録の形式・置き場所・終了コードを定める。記録を書くのは helper だけで、司令塔とレビュアーは書かない。
+helper（`scripts/loop.py`）が扱う記録の形式・置き場所・終了コードを定める。`cycle-<n>.finalize.json` は finalize.py が、ほかの run の記録は helper が書く。司令塔とレビュアーはこれらの記録を直接書かない。
 
 この文書では、レビュー修正ループの 1 回分を「サイクル」、レビューを行う 1 モデル分を「レビュアー」と書く。
 
@@ -15,6 +15,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
     └── <run_id>/
         ├── run.json                # run の設定・割り当て・状態・結果・資源
         ├── cycle-<n>.json          # サイクルごとの記録
+        ├── cycle-<n>.finalize.json # finalize.py の結果（実行したときだけ）
         ├── reconcile.json         # マージ後の中断について、後から照合した結果（存在するときだけ）
         └── cycle-<n>/
             ├── comments.json       # レビュアーに渡した PR の全コメント（gh api --paginate --slurp の出力）
@@ -27,6 +28,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 ```
 
 - レビューディレクトリの直下にはレビューファイル（単独実行は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き）以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
+- `cycle-begin` はサイクルの結果の置き場所を完全パスの `finalize_result_file` で返す。既にその場所にファイルなどがあれば `resources` で拒否する。計画中は `status --run` でも同じパスを確認できる。finalize.py の `--result-file` にこのパスを渡し、同じサイクルの再実行でも変えない。`cycle-end` は採用した記録が `no_fix_needed` の場合だけこのファイルを読む。`--finalize-result` は省略でき、指定する場合は解決したパスがこの置き場所と一致しなければならない。
 - runner の worktree と出力は、`${TMPDIR:-/tmp}/agent-workspace-pr-loop-XXXXXX/cycle-<n>-review/` に一意に作る。停止を確認した後に helper が回収する（`run.json` の `resources`）。
 
 ## 2. ロック（`lock.json`）
@@ -313,7 +315,7 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | コード | `stage` | `rejection.cause` | 条件 |
 | --- | --- | --- | --- |
 | 3 | `state` | `order` / `ended` | 計画中のサイクルが無い、または run が終了済み |
-| 2 | `arguments` | `input` | `no_fix_needed` の `--finalize-result` の欠落・形式違い、このサイクルの開始より前に書かれた結果、採用した PR コメントと結果の `comment.comment_id` の不一致、待ち・確認待ちの結果の `rejection.target` の欠落・PR または HEAD の不一致、`fixes_pushed` の `--pushed-sha` の欠落など。結果ファイルの更新時刻は秒単位で比べ、サイクルの開始と同じ秒は受け付ける。`errors` には更新時刻（`check: finalize_age`）、コメント ID（`check: comment_id`）、`rejection.target` の照合で見つかった問題ごとに期待値・実値をまとめて返す |
+| 2 | `arguments` | `input` | `no_fix_needed` の結果ファイルが置き場所に無い・読めない・形式が違う、`--finalize-result` に置き場所と違うパスを渡した、採用した PR コメントと結果の `comment.comment_id` が一致しない、待ち・確認待ちの結果に `rejection.target` が無いか PR や HEAD が一致しない、`fixes_pushed` の `--pushed-sha` が無い、など。`errors` には置き場所（`check: finalize_result_file`）、コメント ID（`check: comment_id`）、`rejection.target` の照合で見つかった問題ごとに期待値・実値を返す |
 | 4 | `record_missing` | `record` | このサイクルの記録が PR に無く、`--record-file` も無い。finalize の結果は読まず、渡されたパスだけを `preserved` に残す。待ち・確認待ちは [execution.md](../../review-fix-planning/references/execution.md) 3 章に従う。結果に `comment` があれば新しく投稿せず、`no_fix_needed` の投稿は finalize.py に任せる。`fixes_pushed`・`stopped` は計画を完了して投稿する。投稿 helper の失敗を確認したら `--record-file` を渡す。続けられなければ `finish --abort` |
 | 4 | `record_inconsistent` | `record` | `--record-file` の記録が壊れているか PR・HEAD・`round` が違う、`check_input_basis`・`check_against` の失敗、受け付けない `outcome` など。未投稿の記録の整合検査では両方の検査の問題を `errors` にまとめる |
 | 4 | `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない |
@@ -333,7 +335,8 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | `record_file` | `--record-file` で渡した判断の記録の `path` |
 | `pr_comment` | 採用した判断の記録の `id`（`comment_id`）とコメントへの参照 `ref` |
 | `record_commit`・`pushed_sha` | 記録の `commit` と、引数 `--pushed-sha` で照合に使った `sha` |
-| `finalize_result`・`round_dir` | `--finalize-result`・`--round-dir` の各 `path` |
+| `finalize_result` | finalize の結果の置き場所、または `--finalize-result` で渡した `path` |
+| `round_dir` | `--round-dir` で渡した `path` |
 
 ## 6. マージ後の中断記録の照合（`reconcile.json`）
 
