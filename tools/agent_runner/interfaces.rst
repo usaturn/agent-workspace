@@ -184,7 +184,13 @@ runner は、結果の ``payload`` とは別に、JSON の抽出前の ``Respons
 
 #. ``stop_confirmed`` が偽なら ``skipped`` / ``stop_unconfirmed``。
 #. ``sensitive_paths`` が空でないなら ``skipped`` / ``sensitive``。
-#. ``ResponseSink.text`` が文字列でないか、adapter が最終応答を確かめられなかった場合（``ResponseSink.error`` が ``response_not_completed`` または ``response_missing``、または ``collection_diagnostic.reason`` が最終応答を確かめた後の拒否 ``invalid_response`` / ``model_mismatch`` / ``receipt_present`` / ``receipt_unavailable`` 以外。agy は未完了・失敗の理由を ``response_not_completed`` ではなくこの理由で示す）は ``skipped`` / ``no_response``。
+#. 次の条件をすべて満たさなければ ``skipped`` / ``no_response``。
+
+   - ``ProcessResult.state`` が ``None`` かつ ``exit_code`` が ``0``（runner の監督結果が正常終了）。
+   - ``ResponseSink.error`` が ``None`` または ``json_object``（完了した本文から JSON を抽出できなかった場合）。
+   - ``collection_diagnostic.reason`` が無いか、最終応答を確かめた後の拒否 ``invalid_response`` / ``receipt_present`` / ``receipt_unavailable`` のいずれか。
+   - ``ResponseSink.text`` が文字列で、空文字列でも空白だけでもない。
+
 #. runner の checkout の雛形（``.devcontainer/agent-runner.toml``）に ``agent_id`` と ``runtime`` の組が無ければ ``skipped`` / ``not_in_template``。雛形を読めなければ ``failed`` / ``template_unreadable``。
 #. 全試行で runner が把握した秘密（環境から読んだ値や adapter が追加した値）を本文・参照から安全に伏せられなければ ``failed`` / ``redaction_failed``。例えば、重なった秘密をすべて伏せられたか確かめられないときが該当する。
 
