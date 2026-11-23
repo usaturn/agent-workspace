@@ -1,0 +1,29 @@
+"""Initialize a fresh profile tree before repo-create commits it."""
+
+import json
+import subprocess
+from pathlib import Path
+
+
+def main() -> None:
+    starter = Path("content/starter.json")
+    config = Path(".resoloop.json")
+    scene = Path("content/main.json")
+    if any(path.exists(follow_symlinks=False) for path in (config, scene)):
+        raise SystemExit("Already initialized; refusing to modify production files.")
+
+    manifest = json.loads(starter.read_text(encoding="utf-8"))
+    key = manifest["ownership"]["key"]
+    subprocess.run(["resoloop", "init", "."], check=True)
+
+    # init derives this reference from the temporary build directory, not the repository name.
+    flux_path = Path("flux/resoloop.flux.json")
+    flux = json.loads(flux_path.read_text(encoding="utf-8"))
+    flux["worldState"] = f"../.resoloop/state/{key}.json"
+    flux_path.write_text(json.dumps(flux, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    starter.replace(scene)
+    Path(__file__).unlink()
+
+
+if __name__ == "__main__":
+    main()

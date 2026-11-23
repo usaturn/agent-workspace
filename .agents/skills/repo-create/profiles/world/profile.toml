@@ -1,0 +1,4 @@
+description = "Resonite ワールドを制作する独立リポジトリ"
+verify = "./scripts/verify.sh"
+base = ""
+post_generate = [["uv", "run", "--no-project", "--python", "3.14", "python", ".repo-create-world.py.in"]]

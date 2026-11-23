@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "1",
+  "ownership": {"key": "item-{{name}}-main"},
+  "slot": {"key": "root", "name": "{{name}}", "parent": "Root"},
+  "components": [
+    {"type": "FrooxEngine.ObjectRoot"},
+    {"type": "FrooxEngine.Grabbable"}
+  ]
+}
