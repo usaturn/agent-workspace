@@ -1599,8 +1599,11 @@ def _same_round_format_failure(
     """同じ回・担当・版・依頼が続く間に、通常の review を妨げる形式の失敗を探す。
 
     最後が形式の失敗か、まだ retry していない形式の失敗が残れば拒否する。
+    すべて retry 済みでも、最後の失敗が形式の門の例外の安全条件を満たさなければ拒否する。
     """
     retry_sources: set[str] = set()
+    latest: tuple[Path, dict[str, Any], dict[str, Any]] | None = None
+    spent_retry = False
     wanted = assignment.model_dump(mode="json")
     for review_dir in reversed(_reviews(ledger)):
         stored = _admission_request(review_dir)
@@ -1611,15 +1614,20 @@ def _same_round_format_failure(
         ):
             break
         record = pending.record if pending is not None and pending.matches(review_dir) else _result_record(review_dir)
-        if (
-            record.get("state") == "failed"
-            and record.get("recovery") in {"repairable", "retryable"}
-            and review_dir.name not in retry_sources
-        ):
-            return review_dir, stored
+        if record.get("state") == "failed" and record.get("recovery") in {"repairable", "retryable"}:
+            if review_dir.name not in retry_sources:
+                return review_dir, stored
+            spent_retry = True
+        if latest is None:
+            latest = review_dir, stored, record
         retry_of = stored.get("retry_of")
         if isinstance(retry_of, str):
             retry_sources.add(retry_of)
+    if spent_retry:
+        assert latest is not None
+        review_dir, stored, record = latest
+        if record.get("state") != "failed" or not _resubmit_safe(stored, record, review_dir=review_dir):
+            raise _resubmit_unsafe(review_dir)
     return None
 
 
@@ -1855,7 +1863,7 @@ def _review_admission(
     if source is not None:
         stored = _admission_request(source)
         record = pending.record if pending is not None and pending.matches(source) else _result_record(source)
-        if not _resubmit_safe(stored, record, review_dir=source):
+        if not _resubmit_safe(stored, record, review_dir=source, check_all_blockers=False):
             raise _resubmit_unsafe(source)
         if _rerequest_pending(source, record):
             # pending を使う案内側では同じ門を検査するだけ。ここから再び案内を求めない。
@@ -3187,23 +3195,28 @@ def _outside_changes(record: dict[str, Any]) -> bool:
     return bool(record.get("outside_changes") or _object_or_empty(record.get("batch")).get("outside_changes"))
 
 
-def _resubmit_safe(stored: dict[str, Any], record: dict[str, Any], *, review_dir: Path | None = None) -> bool:
-    """確認済みの停止と、保全・承認のために再依頼を止める根拠の有無を照合する。"""
+def _resubmit_safe(
+    stored: dict[str, Any],
+    record: dict[str, Any],
+    *,
+    review_dir: Path | None = None,
+    check_all_blockers: bool = True,
+) -> bool:
+    """通常の再依頼では停止と書き込み違反を確認し、形式の門の例外などでは全項目を確認する。"""
     mode = stored.get("mode")
     reasons = record.get("reasons")
-    if (
-        mode not in ("self", "external")
-        or record.get("mode") != mode
-        or not isinstance(reasons, list)
-        or not isinstance(record.get("outside_changes"), list)
-        or _outside_changes(record)
-    ):
+    if mode not in ("self", "external") or record.get("mode") != mode or not isinstance(reasons, list):
         return False
+    if check_all_blockers and (not isinstance(record.get("outside_changes"), list) or _outside_changes(record)):
+        return False
+    blocked_reasons = (
+        {"reviewer_wrote", "unauditable", "outside_changes"} if check_all_blockers else {"reviewer_wrote"}
+    )
     for reason in cast(list[object], reasons):
         if not isinstance(reason, str):
             return False
         cause = _reason_failure(reason, [], has_format_errors=record.get("format") is not None)
-        if cause is not None and cause.kind in {"reviewer_wrote", "unauditable", "outside_changes"}:
+        if cause is not None and cause.kind in blocked_reasons:
             return False
     if mode == "self":
         return True
@@ -3223,7 +3236,9 @@ def _resubmit_safe(stored: dict[str, Any], record: dict[str, Any], *, review_dir
         return closed and not summaries and not diagnostics
     batch = _object_or_empty(record.get("batch"))
     results = batch.get("results")
-    if not isinstance(batch.get("outside_changes"), list) or not isinstance(results, list) or not results:
+    if not isinstance(results, list) or not results:
+        return False
+    if check_all_blockers and not isinstance(batch.get("outside_changes"), list):
         return False
     for result in cast(list[object], results):
         items = _object_or_empty(result).get("attempts")
@@ -3235,13 +3250,22 @@ def _resubmit_safe(stored: dict[str, Any], record: dict[str, Any], *, review_dir
                 not isinstance(saved.get("agent_id"), str)
                 or not isinstance(saved.get("state"), str)
                 or type(saved.get("stop_confirmed")) is not bool
-                or not isinstance(saved.get("sensitive_paths"), list)
-                or not isinstance(saved.get("denied_tools"), list)
+            ):
+                return False
+            if check_all_blockers and (
+                not isinstance(saved.get("sensitive_paths"), list) or not isinstance(saved.get("denied_tools"), list)
             ):
                 return False
     attempts = _failure_attempts(record)
     if len(attempts) != len(cast(list[object], summaries)) or len(attempts) != len(cast(list[object], diagnostics)):
         return False
+    if not check_all_blockers:
+        return all(
+            (closed or attempt.saved.get("stop_confirmed") is True)
+            and isinstance(cause := attempt.diagnostic.get("cause"), str)
+            and cause != "reviewer_wrote"
+            for attempt in attempts
+        )
     return all(
         isinstance(attempt.diagnostic.get("cause"), str)
         and _attempt_recovery_block(attempt, unresolved=not closed, check_diagnostic=True) is None
