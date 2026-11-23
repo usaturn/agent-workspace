@@ -2687,13 +2687,35 @@ def _finalize_target_errors(
     ]
 
 
-def _finalize_pending_operations(run_dir: Path, run: RunRecord, kind: str) -> list[dict[str, Any]]:
+def _read_finalize_comment_operation(run: RunRecord, comment_id: int, *, when: str) -> dict[str, Any]:
+    return _operation(
+        ["gh", "api", f"repos/{run.pr.repository}/issues/comments/{comment_id}"],
+        when,
+        "このサイクルの記録と確かめ、一覧に反映されてから同じ cycle-end。書き込みは再実行しない",
+    )
+
+
+def _finalize_pending_operations(
+    run_dir: Path, run: RunRecord, kind: str, *, unlisted_comment_id: int | None
+) -> list[dict[str, Any]]:
+    finish = command("finish", "--run", str(run_dir))
+    if unlisted_comment_id is not None:
+        return [
+            _read_finalize_comment_operation(
+                run, unlisted_comment_id, when="finalize が返したコメントを PR の一覧でまだ確認できない"
+            ),
+            _operation(
+                [*finish, "--abort=external: finalize のコメントを確認できない"],
+                "コメントが一覧に反映されず、このサイクルの投稿済み記録として照合できない",
+                "投稿・マージを重ねず、この run を閉じる（最終停止の条件 3）",
+            ),
+        ]
+
     retry = (
         "cycle-end に渡した --record-file（このサイクルの記録）と同じ --round-dir の本文・検証記録で "
         "finalize.py を再実行する"
     )
     resume = "新しい結果を --finalize-result に渡して同じ cycle-end"
-    finish = command("finish", "--run", str(run_dir))
     exhausted = _operation(
         [*finish, "--abort=external: finalize の実行予算または再実行枠が尽きた"],
         "進捗が無く実行予算が尽きた、または再実行の上限に達した",
@@ -2899,7 +2921,8 @@ def _read_cycle_finalize(
         )
         if key == "stop_reason" or key in result
     ]
-    _extend_finalize_rejection(run, result, errors, preserved)
+    reported_comment_id = _extend_finalize_rejection(run, result, errors, preserved)
+    unlisted_comment_id = reported_comment_id if comment_id is None else None
     raise LoopError(
         4,
         "finalize_pending",
@@ -2908,7 +2931,7 @@ def _read_cycle_finalize(
         target=cycle_target,
         errors=errors,
         preserved=preserved,
-        operations=_finalize_pending_operations(run_dir, run, kind),
+        operations=_finalize_pending_operations(run_dir, run, kind, unlisted_comment_id=unlisted_comment_id),
     )
 
 
@@ -3077,35 +3100,33 @@ def _cycle_end_record(
             )
         if unverified_comment_id is not None:
             operations.append(
+                _read_finalize_comment_operation(
+                    run, unverified_comment_id, when="保持したコメント ID がこのサイクルの記録を指す可能性がある"
+                )
+            )
+        elif finalize_result is not None:
+            operations.append(
                 _operation(
-                    ["gh", "api", f"repos/{run.pr.repository}/issues/comments/{unverified_comment_id}"],
-                    "保持したコメント ID のコメントを読み取りで照合する",
-                    "このサイクルの記録と確かめ、一覧に反映されてから同じ cycle-end。書き込みは再実行しない",
+                    "finalize.py に渡した記録の JSON を --record-file にも渡し、同じ引数で cycle-end",
+                    "finalize が投稿前に待ち・確認待ちを返し、JSON がこのサイクルの記録と確かめた",
+                    "未投稿の記録と finalize の結果をこのサイクルに照合する",
                 )
             )
-        else:
-            if finalize_result is not None:
-                operations.append(
-                    _operation(
-                        "finalize.py に渡した記録の JSON を --record-file にも渡し、同じ引数で cycle-end",
-                        "finalize が投稿前に待ち・確認待ちを返し、JSON がこのサイクルの記録と確かめた",
-                        "未投稿の記録と finalize の結果をこのサイクルに照合する",
-                    )
-                )
-            operations.extend(
-                [
-                    _operation(
-                        "計画を最後まで進めて状況コメントを投稿し、同じ引数で cycle-end",
-                        "finalize の投稿前の待ち・確認待ちではなく、計画・投稿を続けられる",
-                        "PR の判断の記録を読み直す",
-                    ),
-                    _operation(
-                        "投稿しようとした記録の JSON を --record-file に渡して cycle-end",
-                        "投稿 helper が失敗して投稿できなかったと確かめた",
-                        "このサイクルの記録をローカルのファイルから照合する",
-                    ),
-                ]
-            )
+        operations.extend(
+            [
+                _operation(
+                    "計画を最後まで進めて状況コメントを投稿し、同じ引数で cycle-end",
+                    "finalize の投稿前の待ち・確認待ちではなく、"
+                    "このサイクルの記録が未投稿だと確かめ、計画・投稿を続けられる",
+                    "PR の判断の記録を読み直す",
+                ),
+                _operation(
+                    "投稿しようとした記録の JSON を --record-file に渡して cycle-end",
+                    "投稿 helper が失敗して投稿できなかったと確かめた",
+                    "このサイクルの記録をローカルのファイルから照合する",
+                ),
+            ]
+        )
         raise LoopError(
             4,
             "record_missing",

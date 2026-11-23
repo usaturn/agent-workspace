@@ -112,7 +112,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | 終了コード・`stage` | `rejection.cause` | 意味と対応 |
 | --- | --- | --- |
 | 3 `state` | `order` / `ended` | 計画中のサイクルが無いか、run が終了済み。別の工程が `next` にあればそちらへ進む。終わった run のサイクルはやり直さない |
-| 4 `record_missing` | `record` | このサイクルの判断の記録が PR に無く、`--record-file` も無い。同じ PR・HEAD の finalize の結果を読めた場合は、その診断・保全情報を `unverified: true` 付きで返す。コメント ID があれば `gh api repos/<owner>/<repo>/issues/comments/<id>` で読み、このサイクルの記録と確かめて一覧に反映されてから同じ `cycle-end`。書き込みは再実行しない。投稿前の待ち・確認待ちと確かめた場合は、finalize.py に渡した記録の JSON を `--record-file` にも渡す。それ以外で計画・投稿を続けられる場合は計画を完了し状況コメントを投稿する。投稿 helper が失敗して投稿できなかったと確かめた場合は `--record-file` を渡す。計画を続けられない障害なら `finish --abort` |
+| 4 `record_missing` | `record` | このサイクルの判断の記録が PR に無く、`--record-file` も無い。同じ PR・HEAD の finalize の結果を読めた場合は、その診断・保全情報を `unverified: true` 付きで返す。コメント ID がこのサイクルの記録を指す可能性があれば `gh api repos/<owner>/<repo>/issues/comments/<id>` で読み、このサイクルの記録と確かめて一覧に反映されてから同じ `cycle-end`。書き込みは再実行しない。投稿前の待ち・確認待ちと確かめた場合は、finalize.py に渡した記録の JSON を `--record-file` にも渡す。前の run のコメント ID などが渡された場合でも、このサイクルの記録が未投稿だと確かめて計画・投稿を続けられるなら、計画を完了し状況コメントを投稿して同じ `cycle-end`。投稿 helper が失敗して投稿できなかったと確かめた場合は `--record-file` を渡す。計画を続けられない障害なら `finish --abort` |
 | 4 `record_inconsistent` | `record` | `--record-file` が壊れているか PR・HEAD・`round` が違う、または記録の整合検査に失敗した。`rejection.errors` の全件を読む。未投稿の記録は、正しいファイルを確認するか、根拠を確認し review-fix-planning の規則で直して、未投稿のまま `--record-file` で渡し直す。自分が投稿した記録は、直す根拠がある場合だけ、同じ規則で直して投稿し直す。他者の投稿、または直す根拠や正しいファイルが無ければ `finish --abort`（条件 3、経路が無ければ 5） |
 | 2 `arguments` | `input` | 待ち・確認待ちの結果を渡したが、このサイクルの判断が `no_fix_needed` ではない場合は `--finalize-result` を外して呼び直す。一致する `--record-file` が無い場合は、finalize.py に渡したこのサイクルの記録の JSON を渡し直す。他に、`--finalize-result` の欠落・形式違い、待ちの結果の `rejection.target` の欠落・PR や HEAD の不一致、結果の `comment.comment_id` と採用した PR 上の記録の不一致、`fixes_pushed` での `--pushed-sha` の欠落などもこの拒否になる。正しい引数で呼び直す |
 | 4 `pushed_head_mismatch` | `record` | `--pushed-sha` と記録の `commit` が違うか、`commit` が push 前のサイクルの HEAD と同じ。自分の push の記録との照合で SHA の写し違いと分かれば正しい SHA で 1 回。自分の記録の `outcome`・`commit` の誤りと確認できたら review-fix-planning の規則で直して投稿し直す。それ以外は自分の push として保存せず `finish --abort`（条件 3） |
@@ -121,7 +121,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | 4 `pushed_head_mismatch` | `head_moved` | PR の HEAD が自分の commit を含まないか、compare で祖先関係を確かめられない（`diverged`・想定外の値）。push を再送せず `finish --abort` し、「終わり方」の自分の commit が含まれない場合へ進む |
 | 4 `merge_mismatch` | `wait` | finalize は `merged: true` だが PR が未マージ。マージを再送せず、反映を待って同じ引数で 1 回。まだ未マージならマージ済みと記録せず `finish --abort`（条件 3） |
 | 4 `merge_mismatch` | `record` | 別の HEAD がマージされた場合は、このサイクルのマージと扱わず `finish --abort`。finalize が `no_fix_needed` かつ `merged: false` なら、別の結果ファイルを渡していたと確かめた場合だけ正しいファイルで 1 回。直せなければ `finish --abort`（いずれも条件 3） |
-| 4 `finalize_pending` | `wait` | 採用したこのサイクルの記録が `no_fix_needed` で、検査済みの `--record-file` と一致する。同じ PR・HEAD の finalize が `stopped` で、`merged: false` かつ `wait_for` が `ci`・`mergeable` のいずれか、または `blocked_by` が `merge_unconfirmed`・`record_unconfirmed` のいずれか。下の finalize の確認へ進む |
+| 4 `finalize_pending` | `wait` | 採用したこのサイクルの記録が `no_fix_needed` で、検査済みの `--record-file` と一致する。同じ PR・HEAD の finalize が `stopped` で、`merged: false` かつ `wait_for` が `ci`・`mergeable` のいずれか、または `blocked_by` が `merge_unconfirmed`・`record_unconfirmed` のいずれか。finalize がコメント ID を返し、`--record-file` だけを採用した場合は、コメントの読み取りから始め、finalize.py は再実行しない。下の finalize の確認へ進む |
 
 拒否では `run.json`・`cycle-<n>.json` を書き換えない。`cause: wait` ではサイクルを閉じず、run の結果も決めない。`rejection.next_operations` の `when` を満たす操作（待つ、finalize.py の再実行など）を行ってから、同じサイクルの `cycle-end` をやり直す。cause だけを見て繰り返さない。
 
@@ -129,6 +129,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
   - remote が記録の commit なら push は届いている。再送せず、間をおいて同じ引数で `cycle-end` を 1 回。
   - remote が読み戻し済みの `--pushed-sha` と異なる場合は、push 前の HEAD に戻った場合も、読み戻し後の別の変更と扱う。記録が未投稿でも再送せず、`head_moved` と同じ扱いで `finish --abort`（条件 3）。
 - **finalize の確認（`finalize_pending`）**: このサイクルの `no_fix_needed` の記録を `--record-file` と照合済みであることが前提。`rejection.errors` の finalize の診断と `rejection.preserved` のコメントなどの参照を読み、[execution.md](../review-fix-planning/references/execution.md) の 3 章と `next_operations` に従う。再実行には `cycle-end` に渡した `--record-file`（このサイクルの記録）と同じ `--round-dir` の本文・検証記録を使う。再実行したら、新しい結果ファイルを `--finalize-result` に渡して同じ `cycle-end`。未確認の `merged: false` をマージ済みとも未マージの確定とも扱わない。
+  - **コメント ID があるが PR の一覧から記録を採用できていない場合**: 以下の再実行手順に進まず、`gh api repos/<owner>/<repo>/issues/comments/<id>` でコメントを読む。このサイクルの記録であることを確かめ、一覧に反映されてから同じ引数で `cycle-end` を呼ぶ。PR の記録を採用してコメント ID の一致を確かめるまでは finalize.py を再実行しない。一覧に反映されず照合できなければ `finish --abort`（条件 3）。
   - `wait_for: ci` / `mergeable`: `wait.exhausted` と残り予算を確認し、間をおく。CI なら `gh pr checks` で実行中・待機中の検査が前回より減ったことも確かめる。上限内で finalize.py を再実行する。
   - `merge_unconfirmed`: マージを再送しない。`gh pr view --json state,mergedAt,headRefOid`（対象 PR・リポジトリを指定）で同じ HEAD のマージを確認できた場合だけ、同じ入力で finalize.py のマージ済みの経路（Issue の更新だけ）を実行する。
   - `record_unconfirmed`: 保持したコメント ID の記録と入力が一致することを読み取りで確かめる。`merged: true` なら同じ HEAD のマージも確かめる。確認できた場合だけ同じ入力で 1 回再実行する。

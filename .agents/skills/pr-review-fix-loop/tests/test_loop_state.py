@@ -360,6 +360,37 @@ def test_waiting_finalize_from_an_earlier_run_needs_this_cycles_record(
     assert stale.value.stage == "record_missing"
 
 
+def test_pending_finalize_cannot_repost_a_comment_missing_from_the_list(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    run_dir = Path(env.start()["run_dir"])
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    record_file = tmp_path / "record.json"
+    record_file.write_text(json.dumps(kit.round_record(1, head, "no_fix_needed", [])), encoding="utf-8")
+    result = tmp_path / "final.json"
+    result.write_text(
+        json.dumps(
+            {
+                "outcome": "stopped",
+                "merged": False,
+                "issues": [],
+                "blocked_by": "record_unconfirmed",
+                "comment": {"comment_id": 99},
+                "rejection": {"target": {"repository": kit.repository, "number": kit.number, "revision": head}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(run_dir, github=env.github, finalize_result=result, record_file=record_file)
+
+    assert error.value.stage == "finalize_pending"
+    rejection = loop._default_rejection(error.value, command_name="cycle-end", run_dir=run_dir)
+    assert not any("finalize.py" in str(item["operation"]) for item in rejection["next_operations"])
+
+
 def test_waiting_finalize_from_an_earlier_run_is_refused_with_a_stopped_record(
     loop: Any, env: Any, kit: Any, tmp_path: Path
 ) -> None:
