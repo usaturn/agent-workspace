@@ -1254,6 +1254,22 @@ def fix_context(request: Mapping[str, Any] | Path, data: RoleInput, config: Conf
                     "cause": "fix_input",
                 }
             )
+        else:
+            verified_dir = review_dir / "verified"
+            try:
+                mode = verified_dir.lstat().st_mode
+            except FileNotFoundError:
+                pass  # 未作成なら公開時に作る。
+            else:
+                if not (stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+                    errors.append(
+                        {
+                            "check": "fix_input.review_dir",
+                            "location": str(verified_dir),
+                            "message": "verified must be a directory",
+                            "cause": "fix_input",
+                        }
+                    )
     if errors:
         raise RoleRefusal("fix_context", errors)
     assert verified is not None
