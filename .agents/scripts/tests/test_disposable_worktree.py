@@ -142,3 +142,42 @@ def test_clone_keeps_diagnostic_created_after_inspection(tmp_path: Path, monkeyp
     assert module.main(["cleanup", "--manifest", str(manifest)]) == 1
     assert (clone / "diagnostic.log").read_text() == "new"
     assert git(clone, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+
+
+def test_progress_must_be_writable_before_releasing_root(tmp_path: Path) -> None:
+    manifest, root = issue(tmp_path, "empty")
+    manifest.chmod(0o400)
+    try:
+        cli(tmp_path, "cleanup", "--manifest", manifest, code=1)
+        assert root.is_dir()
+    finally:
+        manifest.chmod(0o600)
+    cli(tmp_path, "cleanup", "--manifest", manifest)
+    assert not root.exists()
+
+
+def test_linked_release_rechecks_for_a_late_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = seed(tmp_path)
+    manifest, linked = issue(tmp_path, "linked-checkout", source)
+    monkeypatch.setattr(sys, "path", [str(SCRIPT.parent), *sys.path])
+    module = importlib.import_module("disposable_worktree")
+    inspect = module.assess
+
+    def after_inspection(*args: object) -> object:
+        result = inspect(*args)
+        git(
+            linked,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "work",
+        )
+        return result
+
+    monkeypatch.setattr(module, "assess", after_inspection)
+    assert module.main(["cleanup", "--manifest", str(manifest)]) == 1
+    assert git(linked, "rev-parse", "HEAD") != git(source, "rev-parse", "HEAD")

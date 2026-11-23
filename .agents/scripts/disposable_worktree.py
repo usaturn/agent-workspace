@@ -120,10 +120,19 @@ def open_issued(path: Path, *, exclusive: bool) -> Generator[Issued]:
             or identity(path) != (opened.st_dev, opened.st_ino)
         ):
             raise Refused
-        data = file.read()
+        seal = os.getxattr(file.fileno(), SEAL)
+        limit = 1024 * 1024
+        data = file.read(limit + 1)
+        if len(data) > limit:
+            raise Refused
         manifest = Manifest.model_validate_json(data)
-        record = physical(receipt_path(path, manifest.owner_id)).read_bytes()
-        if sha(record).encode() != os.getxattr(file.fileno(), SEAL):
+        proof = physical(receipt_path(path, manifest.owner_id))
+        with os.fdopen(os.open(proof, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise Refused
+            record = handle.read(limit + 1)
+        if len(record) > limit or sha(record).encode() != seal:
             raise Refused
         receipt = Receipt.model_validate_json(record)
         if (
@@ -160,11 +169,13 @@ def git_path(repo: Path, flag: str) -> Path:
     return physical(Path(os.fsdecode(git(repo, "rev-parse", "--path-format=absolute", flag).removesuffix(b"\n"))))
 
 
-def snapshot(path: Path, entries: dict[Path, os.stat_result] | None = None) -> str:
+def snapshot(path: Path, entries: dict[Path, os.stat_result] | None = None, *, skip: Path | None = None) -> str:
     """Hash even ignored files, unreachable Git data, symlink targets and empty directories."""
     digest = hashlib.sha256()
 
     def visit(entry: Path) -> None:
+        if entry == skip:
+            return
         info = entry.lstat()
         if entries is not None:
             entries[entry] = info
@@ -306,7 +317,9 @@ def create(parent: Path, kind: Kind, source: Path | None, manifest_path: Path) -
                         admin_id=identity(admin),
                         common_id=identity(common),
                         content=snapshot(repo),
-                        linked_admin_content=snapshot(admin) if kind == "linked-checkout" else None,
+                        linked_admin_content=snapshot(admin, skip=admin / "gitdir")
+                        if kind == "linked-checkout"
+                        else None,
                         source_manifest=origin if kind == "linked-checkout" else None,
                     )
                 )
@@ -343,13 +356,13 @@ def assess(issued: Issued, owner: Issued | None, outside: list[str]) -> None:
     manifest, receipt = issued.manifest, issued.receipt
     root = manifest.parent
     check_root(issued)
-    if not writable(root) or not writable(root.parent):
-        raise Refused
+    if not writable(root) or not writable(root.parent) or not writable(receipt.manifest_path):
+        raise Refused("The directory or its completion record is read-only.")
     if manifest.kind == "empty" or issued.progress() == b"child-removed":
         if (root / ".git").is_dir() and manifest.kind == "empty":
             outside.extend(p for p in registrations(root) if not Path(p).is_relative_to(root))
         if any(root.iterdir()):
-            raise Refused
+            raise Refused("The issued root still contains unissued entries.")
         return
     resource = manifest.resources[-1]
     repo, admin, common = resource.path, resource.git_dir, resource.git_common_dir
@@ -365,20 +378,77 @@ def assess(issued: Issued, owner: Issued | None, outside: list[str]) -> None:
     regs = registrations(common.parent)
     outside.extend(p for p in regs if p != str(common.parent) and not Path(p).is_relative_to(root))
     if regs.get(str(repo)) is not False or set(root.iterdir()) != {repo}:
-        raise Refused
+        raise Refused("The registration is unavailable or the issued root has other entries.")
     if manifest.kind == "owned-clone":
         if admin != repo / ".git" or common != admin or set(regs) != {str(repo)}:
-            raise Refused
+            raise Refused("The clone or its registered worktrees have changed.")
     else:
         if owner is None or check_source(common.parent, owner) != common or admin.parent != common / "worktrees":
             raise Refused
         backref = os.fsdecode((admin / "gitdir").read_bytes().removesuffix(b"\n"))
         if (admin / backref).resolve(strict=True) != repo / ".git" or not writable(admin.parent):
             raise Refused
-        if snapshot(admin) != receipt.linked_admin_content:
+        if snapshot(admin, skip=admin / "gitdir") != receipt.linked_admin_content:
             raise Refused
     if snapshot(repo) != receipt.content:
-        raise Refused
+        raise Refused("The checkout contains changes since issuance.")
+
+
+def release_child(issued: Issued) -> None:
+    """Withdraw the published checkout name before the final inspection and removal.
+
+    A new Git command against the original path cannot acquire the tree while we
+    release it. Callers must already have stopped jobs using open directory handles.
+    Git itself relocates and unregisters linked checkouts.
+    """
+    resource = issued.manifest.resources[-1]
+    repo, admin, common = resource.path, resource.git_dir, resource.git_common_dir
+    assert admin is not None and common is not None
+    linked = issued.manifest.kind == "linked-checkout"
+    stage = issued.manifest.parent / (".retiring-" + issued.manifest.owner_id)
+    stage.mkdir(mode=0o700)
+    retired = stage / repo.name
+    try:
+        if linked:
+            git(common.parent, "worktree", "move", "--", repo, retired)
+        else:
+            repo.rename(retired)
+        if identity(retired) != issued.receipt.repo_id:
+            raise Refused
+        if linked:
+            if git_path(retired, "--absolute-git-dir") != admin or git_path(retired, "--git-common-dir") != common:
+                raise Refused
+            if (admin / os.fsdecode((admin / "gitdir").read_bytes().removesuffix(b"\n"))).resolve(
+                strict=True
+            ) != retired / ".git":
+                raise Refused
+            if snapshot(admin, skip=admin / "gitdir") != issued.receipt.linked_admin_content:
+                raise Refused
+            if (
+                snapshot(retired) != issued.receipt.content
+                or registrations(common.parent).get(str(retired)) is not False
+            ):
+                raise Refused
+            error = worktree_git.remove_worktree(common.parent, retired, env=git_env())
+            if error:
+                raise Refused(error)
+            if str(retired) in registrations(common.parent) or os.path.lexists(retired):
+                raise Refused
+        else:
+            if git_path(retired, "--git-common-dir") != retired / ".git" or registrations(retired) != {
+                str(retired): False
+            }:
+                raise Refused
+            remove_clone(retired, issued.receipt)
+        issued.advance(b"child-removed")
+    finally:
+        if os.path.lexists(retired) and not os.path.lexists(repo) and identity(retired) == issued.receipt.repo_id:
+            if linked:
+                git(common.parent, "worktree", "move", "--", retired, repo)
+            else:
+                retired.rename(repo)
+        if not any(stage.iterdir()):
+            stage.rmdir()
 
 
 def operate(path: Path, *, cleanup: bool) -> tuple[dict[str, object], int]:
@@ -395,27 +465,19 @@ def operate(path: Path, *, cleanup: bool) -> tuple[dict[str, object], int]:
                 with open_issued(origin, exclusive=cleanup) if origin else nullcontext() as owner:
                     assess(issued, owner, outside)
                     if cleanup:
+                        # Confirm the journal can be advanced before any irreversible change.
+                        issued.advance(progress)
                         if manifest.kind != "empty" and progress == b"issued":
-                            resource = manifest.resources[-1]
-                            if manifest.kind == "linked-checkout":
-                                assert resource.git_common_dir is not None
-                                source = resource.git_common_dir.parent
-                                error = worktree_git.remove_worktree(source, resource.path, env=git_env())
-                                if error:
-                                    reason = error
-                                    raise Refused
-                                if str(resource.path) in registrations(source) or os.path.lexists(resource.path):
-                                    raise Refused
-                            else:
-                                remove_clone(resource.path, receipt)
-                            issued.advance(b"child-removed")
-                            removed.append(str(resource.path))
+                            release_child(issued)
+                            removed.append(str(manifest.resources[-1].path))
                         check_root(issued)
                         root.rmdir()
                         issued.advance(b"done")
                         removed.append(str(root))
+            except Refused as error:
+                reason = str(error) or "Ownership, contents or registration could not be confirmed."
             except OSError, ValueError, subprocess.SubprocessError:
-                reason = reason or "Ownership, contents, registration or permissions could not be confirmed."
+                reason = "Filesystem or Git verification failed. Inspect the retained resources before retrying."
         if not cleanup:
             return dict(
                 owner_id=manifest.owner_id,
@@ -427,6 +489,10 @@ def operate(path: Path, *, cleanup: bool) -> tuple[dict[str, object], int]:
         if reason:
             if issued.progress() == b"child-removed":
                 retained = [str(root)]
+            if manifest.kind != "empty":
+                stage = root / (".retiring-" + manifest.owner_id)
+                if os.path.lexists(stage):
+                    retained.append(str(stage))
             print(reason, file=sys.stderr)
         return dict(owner_id=manifest.owner_id, removed=removed, retained=retained, removed_parent=not reason), int(
             bool(reason)
