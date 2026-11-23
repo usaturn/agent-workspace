@@ -1147,8 +1147,11 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 18. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
 19. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
 20. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
-21. `zsh scripts/setup_pi_superagents.zsh`
-22. Antigravity CLI は次の「Antigravity CLI（agy）」節の導入・サインイン・plugin 確認を行う。
+21. `install -m 0644 .devcontainer/claude-launcher-env.sh ~/.local/bin/claude-launcher-env.sh`
+22. `zsh scripts/setup_pi_superagents.zsh`
+23. Antigravity CLI は次の「Antigravity CLI（agy）」節の導入・サインイン・plugin 確認を行う。
+
+OpenDesign Go（`piodg`・`claude-opendesign-go-exec`）を使う場合は、続けて「OpenDesign Go の DeepSeek V4.1 Flash」の「導入とキー」の手順を行う。
 
 Command Code GOAT は契約停止中のため、`piccg`・`piccd` は通常の手順では配置しない。
 再契約し、有効な `COMMANDCODE_API_KEY` を用意したら、別途
