@@ -98,6 +98,10 @@
 - デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する。また、`repo-create` スキルの手順で usaturn 配下に新しいリポジトリを作る場合に限り、リポジトリの作成・Actions の無効化・初回 commit の `main` への push を許可する
 - `repo-register` スキル（`.agents/skills/repo-register/SKILL.md`）が作った登録の PR に限り、PR の差分が `projects.toml` の登録の 1 節と `.agents/projects/<name>.md` の 1 ファイルだけで、その head で `./scripts/ci/verify-devenv.sh` が通ったときは、同スキルが `main` をその head へ fast-forward で進めて PR をマージし、main worktree を `origin/main` へ更新して `prepare <name>` を実行してよい。条件を満たさなければマージせず、PR の URL を報告して止まる。ほかの PR のマージ、既存の登録の変更には広げない。
 
+## Claude Code のシェルコマンド
+
+- Claude Code では Read/Edit 等のファイルツールと、cwd・対象を明示した単一 argv を優先する。複数操作が不可欠な場合だけ用途を限定した helper を使う。汎用 interpreter の包括許可や、拒否された操作の別経路での実行はしない。既存の承認・sandbox・削除・秘密検査のガードを維持する。詳細は `.agents/claude-shell-commands.md`。
+
 ## 開発と検証
 
 - リポジトリ内の Python ツールは `uv` で実行する
