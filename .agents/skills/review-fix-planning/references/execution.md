@@ -365,4 +365,4 @@ fork拒否（exit12）を別のpush先で回避しない。修正を commit す�
 
 すべての条件が揃ったら `git -C "$LAND_ROOT/clone" push origin HEAD` を実行し、同じ PR に状況を投稿して読み戻す。成功後だけ `rm -rf -- "${LAND_ROOT:?}"`。ただし全 role-run の cleanup が終わるまでは `LAND_ROOT/clone` を消さない。ループ caller では `ROUND_DIR` と role 出力を残して返し、`LAND_ROOT` を消したかと残存 scratch の完全パスを報告する。失敗時はlocal commit/worktree/cloneの完全パスを残す。review-fix用の第2PR、main直push、force push、勝手なbranch削除はしない。
 
-全結果でSpec/Plan/planning/コメント/runner artifacts/未削除のscratchの絶対パスと実時間を報告する。第三者の資源を片付けず、消してよいと確認した自分のscratchだけ削除する。`tmp/agents` のセッション部分（`ROUND_DIR` と配下の role 出力）は AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。`LAND_ROOT` など `/tmp` mktemp の分は従来の空値ガードの規則のまま。
+全結果でSpec/Plan/planning/コメント/runner artifacts/未削除のscratchの絶対パスと実時間を報告する。第三者の資源を片付けず、消してよいと確認した自分のscratchだけ削除する。`tmp/agents` のセッション部分（`ROUND_DIR` と配下の role 出力）は AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。`LAND_ROOT` など自分で `mktemp -d` で作った `/tmp` の一時ディレクトリは、AGENTS.md「一時ファイル・ディレクトリの削除」のとおり、作成時に記録したパスに空値ガードを付けて `rm -rf --` で消す。

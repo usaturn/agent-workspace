@@ -31,8 +31,12 @@ import sys
 config = json.loads(pathlib.Path(os.environ["FAKE_GH_CONFIG"]).read_text(encoding="utf-8"))
 args = sys.argv[1:]
 if args[:2] == ["pr", "list"]:
-    branch = args[args.index("--head") + 1]
-    sys.stdout.write(json.dumps(config.get("prs", {}).get(branch, []), ensure_ascii=False))
+    if "--head" in args:
+        branch = args[args.index("--head") + 1]
+        prs = config.get("prs", {}).get(branch, [])
+    else:
+        prs = config.get("open_prs", [])
+    sys.stdout.write(json.dumps(prs, ensure_ascii=False))
     raise SystemExit(0)
 endpoint = next((arg for arg in args if arg.startswith("repos/")), "")
 if endpoint.endswith("/comments"):
@@ -232,6 +236,8 @@ def test_adopt_refuses_base_that_differs_from_previous_stopped_run(tmp_path: Pat
             repository,
             "--issue",
             "7",
+            "--checkout",
+            str(tmp_path),
             "--state-root",
             str(state_root),
         ],
@@ -245,6 +251,62 @@ def test_adopt_refuses_base_that_differs_from_previous_stopped_run(tmp_path: Pat
     assert json.loads(completed.stdout)["state"] == "mismatch"
     assert not (current / "base.json").exists()
     assert (current / "base.pending.json").exists()
+
+
+def test_adopt_refuses_when_session_missing_and_issue_branch_remains(tmp_path: Path) -> None:
+    clone, _, _ = make_diverged_origin(tmp_path)
+    branch = "feat/issue-7-existing"
+    git(clone, "branch", branch, "origin/main")
+    repository = "usaturn/agent-workspace"
+    issue_url = f"https://github.com/{repository}/issues/7"
+    env = fake_gh_env(tmp_path, issue_url, [stopped_comment(repository, 7, f"{issue_url}#issuecomment-1")])
+    state_root = tmp_path / "agents"
+    current = state_root / "issue-7-run-record.now"
+    current.mkdir(parents=True)
+    pending = current / "base.pending.json"
+    resolved = run(
+        "resolve",
+        "--checkout",
+        str(clone),
+        "--branch",
+        "main",
+        "--source",
+        "default",
+        "--issue",
+        "7",
+        "--output",
+        str(pending),
+    )
+    assert resolved.returncode == 0, resolved.stderr
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "adopt",
+            "--session",
+            str(current),
+            "--repo",
+            repository,
+            "--issue",
+            "7",
+            "--checkout",
+            str(clone),
+            "--state-root",
+            str(state_root),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 1, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["state"] == "unknown"
+    assert branch in payload["evidence"]["checked_resources"]["local_branches"]
+    assert not (current / "base.json").exists()
+    assert pending.exists()
 
 
 def test_worktree_attempt_record_refuses_reuse_when_binding_points_to_other_base(tmp_path: Path) -> None:

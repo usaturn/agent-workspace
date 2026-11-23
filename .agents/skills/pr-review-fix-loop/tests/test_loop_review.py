@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable, Never, cast
 
 import pytest
 from pydantic import ValidationError, create_model
@@ -1107,9 +1107,9 @@ def test_missing_output_parent_does_not_hide_registered_worktrees(
     if entrypoint == "cleanup":
         assert loop.cleanup_output(env.parent, resource, None, force=True) == [str(worktree)]
     else:
-        assert loop.audit_resources(run) == [str(parent)]
+        assert loop.audit_resources(run_dir, run) == [str(parent)]
         # A retained resource still requires stop evidence on later calls.
-        assert loop.audit_resources(run) == [str(parent)]
+        assert loop.audit_resources(run_dir, run) == [str(parent)]
     assert resource.state == "retained"
     assert str(worktree) in [str(path) for path in loop._registered_worktrees(env.parent)]
     assert (other / "untracked").read_text() == "do not remove"
@@ -2370,3 +2370,76 @@ def test_review_refuses_a_run_started_with_the_retired_config(loop: Any, env: An
 
     assert error.value.stage == "config"
     assert adapter.launched == []
+
+
+def configure_holding_hook(env: Any, session: Path, reason: str) -> None:
+    program = f"""
+import json, sys
+session = {str(session)!r}
+print(json.dumps({{
+    "schema_version": 1, "status": "success", "result_file": sys.argv[1],
+    "retained": [{{
+        "run_record": {str(session.parent / "run.json")!r}, "session_dir": session,
+        "state_file": session + "/session.json",
+        "reason": {reason!r},
+    }}],
+    "retired": [],
+}}, ensure_ascii=False))
+"""
+    with env.template.open("a") as stream:
+        stream.write(
+            "\n[workflows.review]\nafter_run = " + json.dumps([[sys.executable, "-c", program, "{result}"]]) + "\n"
+        )
+
+
+def test_review_and_finish_report_sessions_retained_by_after_run(loop: Any, env: Any, tmp_path: Path) -> None:
+    session = str(tmp_path / "pr-review-972-10111dff")
+    configure_holding_hook(env, Path(session), "レビューのバックアップに未確認のファイルがある")
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    reviewed = loop.review(
+        run_dir,
+        github=env.github,
+        adapter_loader=env.reviewers({"alpha": "success", "beta": "failed"}),
+        tmp_root=env.tmp_root,
+    )
+    assert session in reviewed["retained"]
+    detail = next(item for item in reviewed["retained_details"] if item["path"] == session)
+    assert detail["source"] == "after_run"
+    assert detail["reason"]
+
+    finished = loop.finish(run_dir, abort="external: 保持の報告の確認")
+    assert session in finished["retained"]
+    assert detail in finished["retained_details"]
+
+
+def test_recover_reports_hook_holdings_after_interruption(
+    loop: Any, env: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = tmp_path / "held-review-session"
+    session.mkdir()
+    reason = f"未保存のレビュー下書き: {session / 'review.md'}"
+    configure_holding_hook(env, session, reason)
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+
+    def interrupt(*_args: Any, **_kwargs: Any) -> Never:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "_after_run_holdings", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            loop.review(
+                run_dir,
+                github=env.github,
+                adapter_loader=env.reviewers({"alpha": "success", "beta": "failed"}),
+                tmp_root=env.tmp_root,
+            )
+    output = Path(read(run_dir / "cycle-1.json")["review"]["output_dir"])
+    recovered = loop.recover(run_dir, operator_confirmed_stopped="runner と後処理の全プロセスの停止を確かめた")
+
+    assert str(session) in recovered["retained"]
+    detail = next(item for item in recovered["retained_details"] if item["path"] == str(session))
+    assert (detail["source"], detail["reason"]) == ("after_run", reason)
+    assert session.is_dir()
+    assert not output.exists()
