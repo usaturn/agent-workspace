@@ -1400,3 +1400,38 @@ def test_accept_refuses_a_case_that_passes_before_the_implementation(fx: Fixture
     assert result["undeclared"] == []
     confirmed = {case["nodeid"]: case["confirmed"] for case in result["cases"]}
     assert confirmed == {cases[0]: True, cases[1]: False}
+
+
+def test_accept_does_not_pass_controller_environment_to_pytest(fx: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ISSUE1096_FAKE_TOKEN", "fake-not-a-secret")
+    monkeypatch.setenv("ISSUE1096_UNLISTED", "x")
+    monkeypatch.setenv("UV_INDEX_ISSUE1096_PASSWORD", "fake-not-a-secret")
+    test_file = "tests/test_a.py"
+    test_source = (
+        "import os\n"
+        "from pathlib import Path\n\n\n"
+        "def test_value() -> None:\n"
+        "    source = Path(__file__).resolve().parents[1] / 'src/a.py'\n"
+        "    assert source.read_text(encoding='utf-8') == 'a = 2\\n'\n"
+        "    assert os.getenv('ISSUE1096_FAKE_TOKEN') is None\n"
+        "    assert os.getenv('ISSUE1096_UNLISTED') is None\n"
+        "    assert os.getenv('UV_INDEX_ISSUE1096_PASSWORD') is None\n"
+    )
+    agent = fx.scenario(
+        "a",
+        done(files=["src/a.py", test_file]),
+        steps=[WRITE_A, {"kind": "write", "path": test_file, "content": test_source}, COMMIT],
+    )
+    red = {
+        "pytest": {
+            "argv": [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", "."],
+            "tests": [test_file],
+            "cases": [f"{test_file}::test_value"],
+        }
+    }
+    fx.run(agent, fx.request(allowed_files=["src/a.py", "tests/"], red=red))
+
+    accepted = mod.accept(fx.output)
+
+    assert accepted["red"]["state"] == "confirmed"
+    assert git(fx.feature, "rev-parse", "HEAD") == accepted["commit"]

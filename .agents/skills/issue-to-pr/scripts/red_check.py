@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,12 @@ from pathlib import Path
 from typing import Annotated, Literal, cast
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+_PYTEST_ENV_NAMES = frozenset(
+    {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ", "PYTHONPATH"}
+)
+_PYTEST_ENV_PREFIXES = ("LC_", "UV_", "XDG_")
+_SECRET_NAME = re.compile(r"SECRET|TOKEN|CREDENTIAL|PASSWORD|API_KEY", re.IGNORECASE)
 
 
 class _Strict(BaseModel):
@@ -127,6 +134,15 @@ class RedResult(_Strict):
 
 def _environment() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
+def _pytest_environment() -> dict[str, str]:
+    """担当のテストを実行する pytest に渡す環境変数を許可リストで絞る。"""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if (key in _PYTEST_ENV_NAMES or key.startswith(_PYTEST_ENV_PREFIXES)) and not _SECRET_NAME.search(key)
+    }
 
 
 def _git(work: Path, *args: str, index: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[bytes]:
@@ -293,7 +309,7 @@ def _run_phase(
     if any(path.startswith("-") for path in tests):
         command.append("--")
     command.extend(tests)
-    env = _environment()
+    env = _pytest_environment()
     pythonpath = str(worktree.parent)
     if previous := env.get("PYTHONPATH"):
         pythonpath += os.pathsep + previous
