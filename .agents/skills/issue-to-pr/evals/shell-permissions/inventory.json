@@ -518,7 +518,299 @@
       ],
       "category": "fixture-metadata",
       "reason": "cases that reference active setup"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/review-verify/SKILL.md",
+      "blob": "913fb489a938776eda769ae801082fdf8a98acaf",
+      "anchor": [
+        {
+          "line": 74,
+          "text": "git -C \"$TARGET_REPO_ROOT\" worktree remove --force \"$WT\" && rm -rf -- \"${REPRO_ROOT:?}\""
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "隔離再現後に登録を外し、成功時だけ専用 scratch を回収"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/review-fix-planning/SKILL.md",
+      "blob": "a85d9c76cf5b8b29364c7293bf6e9306756c9653",
+      "anchor": [
+        {
+          "line": 82,
+          "text": "git -C \"$TARGET_REPO_ROOT\" worktree remove --force \"$WT\" && rm -rf -- \"${REPRO_ROOT:?}\""
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "隔離再現後に登録を外し、成功時だけ専用 scratch を回収"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/pr-review-fix-loop/SKILL.md",
+      "blob": "e9c33e19249ef735c9523d47d832dc7cdcb331cf",
+      "anchor": [
+        {
+          "line": 163,
+          "text": "- 他の run のロック・資源・worktree を消さない。glob や `rm -rf` で推測して消さない。"
+        }
+      ],
+      "category": "active-policy",
+      "reason": "他の run の資源の削除を禁止する例。実行対象外"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/repo-cleanup-after-merge/SKILL.md",
+      "blob": "a6a5a3916eae2af59a949dfcfe5798f2c02e5eaf",
+      "anchor": [
+        {
+          "line": 199,
+          "text": "手順 10 の後に `rm -rf -- \"${PR_DIR:?}\"` で一覧のディレクトリを消す。後片付けの前に停止して `PR_DIR` が残った場合は、その完全パスを手順 11 で報告する。"
+        },
+        {
+          "line": 296,
+          "text": "git worktree remove --force <path>"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "一覧の scratch 回収と所有を確認した worktree の登録解除"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/issue-followup-after-merge/SKILL.md",
+      "blob": "513172a9553b76307d2b970be52def2688ac43cf",
+      "anchor": [
+        {
+          "line": 441,
+          "text": "trap 'rm -rf -- \"${scan_dir:?}\"' EXIT"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "一時の scanner 設定を回収する trap"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/repo-register/SKILL.md",
+      "blob": "4e3f60d0b269717adc257dd491da797b7ef0b6ce",
+      "anchor": [
+        {
+          "line": 183,
+          "text": "trap 'git -C \"$CLONE\" worktree remove \"$CHECK_TREE\" || printf \"確認用 worktree を外せませんでした: %s\\n\" \"$CHECK_TREE\" >&2' EXIT"
+        },
+        {
+          "line": 212,
+          "text": "既定の雛形には、作成元・種類・公開範囲、`prepare` と作業場所の照合、Issue・PR の `--repo`、標準入力なしの検証、CI・リリースについて記載する。新しいリポジトリでの push 前の秘密検査は、取り込み先に `.gitleaks.toml` があれば `scan_before_push`、なければ設定を指定せずに `scan_commit_range` を使う。非公開リポジトリの以後の HTTPS 認証は `gh auth setup-git` を案内する。Issue の `area:` ラベルの表には `area: code`、`area: docs`、`area: test-ci`（色は `1d76db`）を載せる。"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "確認用 worktree の回収と登録先の公開前の秘密検査"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/pr-review-fix-loop/references/base-conflict.md",
+      "blob": "b7bd10a90f6dffd3088b647e551af23e3d9eefff",
+      "anchor": [
+        {
+          "line": 216,
+          "text": "4. いずれでもなければ `mktemp -d` の一時ディレクトリに `git worktree add --detach <一時ディレクトリ内のパス> \"$BASE_SHA\"` で比較用 worktree を作る。同じ検証の入口・プロファイルを実行してログを比べ、用が済んだら `git worktree remove <一時 worktree>` で外す。同じ検査が同じ理由で失敗したら、base 自身の失敗（V2）である。"
+        },
+        {
+          "line": 222,
+          "text": "4. **公開前の秘密検査（秘密検査を要する登録先だけ）**: commit 後・push 前に `repository-ownership` の `scan_before_push <name>` を実行する。マージ commit で入った内容も検査する。検査範囲は `origin/main..HEAD` である。統合用の branch は `main` から作られるので、この範囲は `origin/<base>..HEAD` を含み、検査の漏れは起きない。検査した commit SHA をそのまま push に使う。base 設定が無い登録先は、その規則の検査手順（`scan_commit_range` を使う）に従う。検査を緩めない。"
+        },
+        {
+          "line": 235,
+          "text": "- 秘密検査を行った場合は、`scan_before_push` が返した SHA をそのまま push する（`git push origin <検査した SHA>:refs/heads/<headRefName>`）。検査後に変わった HEAD を push しない。"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "比較検証の一時 worktree と、検査済み SHA を使う公開入口"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/review-fix-planning/references/execution.md",
+      "blob": "e3c13e9c8387e531332330c23941361d7be62772",
+      "anchor": [
+        {
+          "line": 366,
+          "text": "すべての条件が揃ったら `git -C \"$LAND_ROOT/clone\" push origin HEAD` を実行し、同じ PR に状況を投稿して読み戻す。成功後だけ `rm -rf -- \"${LAND_ROOT:?}\"`。ただし全 role-run の cleanup が終わるまでは `LAND_ROOT/clone` を消さない。ループ caller では `ROUND_DIR` と role 出力を残して返し、`LAND_ROOT` を消したかと残存 scratch の完全パスを報告する。失敗時はlocal commit/worktree/cloneの完全パスを残す。review-fix用の第2PR、main直push、force push、勝手なbranch削除はしない。"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "既存 PR の反映後にだけ専用 scratch を回収"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/review-fix-planning/references/root-cause-investigation.md",
+      "blob": "1e89d743241243ffe65a043291e49b12746ffd6c",
+      "anchor": [
+        {
+          "line": 53,
+          "text": "sh -c 'exec pi --print --mode json --no-session --no-approve --tools read --no-mcp --provider \"$2\" --model \"$3\" ${4:+--thinking} ${4:+\"$4\"} < \"$1\"' \\"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "調査担当への標準入力の受け渡し。shell wrapper に削除はない"
+    },
+    {
+      "source_sha": "50b938e590f34bfe9a66e1b329c6a6a1c3d785fa",
+      "path": ".agents/skills/version-export/SKILL.md",
+      "blob": "1891af00bdb6e4a758317c40af27516a650cf762",
+      "anchor": [
+        {
+          "line": 65,
+          "text": "&& assert_working_root \"$NAME\""
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "公開前の checkout と対象 route の照合。#1326 の編集対象外"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/review-verify/SKILL.md",
+      "blob": "913fb489a938776eda769ae801082fdf8a98acaf",
+      "anchor": [
+        {
+          "line": 74,
+          "text": "git -C \"$TARGET_REPO_ROOT\" worktree remove --force \"$WT\" && rm -rf -- \"${REPRO_ROOT:?}\""
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "隔離再現後に登録を外し、成功時だけ専用 scratch を回収"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/review-fix-planning/SKILL.md",
+      "blob": "a85d9c76cf5b8b29364c7293bf6e9306756c9653",
+      "anchor": [
+        {
+          "line": 82,
+          "text": "git -C \"$TARGET_REPO_ROOT\" worktree remove --force \"$WT\" && rm -rf -- \"${REPRO_ROOT:?}\""
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "隔離再現後に登録を外し、成功時だけ専用 scratch を回収"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/pr-review-fix-loop/SKILL.md",
+      "blob": "8a98fb1af570be8f4b5b29e3e54d3aa6ae170863",
+      "anchor": [
+        {
+          "line": 163,
+          "text": "- 他の run のロック・資源・worktree を消さない。glob や `rm -rf` で推測して消さない。"
+        }
+      ],
+      "category": "active-policy",
+      "reason": "他の run の資源の削除を禁止する例。実行対象外"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/repo-cleanup-after-merge/SKILL.md",
+      "blob": "a6a5a3916eae2af59a949dfcfe5798f2c02e5eaf",
+      "anchor": [
+        {
+          "line": 199,
+          "text": "手順 10 の後に `rm -rf -- \"${PR_DIR:?}\"` で一覧のディレクトリを消す。後片付けの前に停止して `PR_DIR` が残った場合は、その完全パスを手順 11 で報告する。"
+        },
+        {
+          "line": 296,
+          "text": "git worktree remove --force <path>"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "一覧の scratch 回収と所有を確認した worktree の登録解除"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/issue-followup-after-merge/SKILL.md",
+      "blob": "513172a9553b76307d2b970be52def2688ac43cf",
+      "anchor": [
+        {
+          "line": 441,
+          "text": "trap 'rm -rf -- \"${scan_dir:?}\"' EXIT"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "一時の scanner 設定を回収する trap"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/repo-register/SKILL.md",
+      "blob": "4e3f60d0b269717adc257dd491da797b7ef0b6ce",
+      "anchor": [
+        {
+          "line": 183,
+          "text": "trap 'git -C \"$CLONE\" worktree remove \"$CHECK_TREE\" || printf \"確認用 worktree を外せませんでした: %s\\n\" \"$CHECK_TREE\" >&2' EXIT"
+        },
+        {
+          "line": 212,
+          "text": "既定の雛形には、作成元・種類・公開範囲、`prepare` と作業場所の照合、Issue・PR の `--repo`、標準入力なしの検証、CI・リリースについて記載する。新しいリポジトリでの push 前の秘密検査は、取り込み先に `.gitleaks.toml` があれば `scan_before_push`、なければ設定を指定せずに `scan_commit_range` を使う。非公開リポジトリの以後の HTTPS 認証は `gh auth setup-git` を案内する。Issue の `area:` ラベルの表には `area: code`、`area: docs`、`area: test-ci`（色は `1d76db`）を載せる。"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "確認用 worktree の回収と登録先の公開前の秘密検査"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/pr-review-fix-loop/references/base-conflict.md",
+      "blob": "b7bd10a90f6dffd3088b647e551af23e3d9eefff",
+      "anchor": [
+        {
+          "line": 216,
+          "text": "4. いずれでもなければ `mktemp -d` の一時ディレクトリに `git worktree add --detach <一時ディレクトリ内のパス> \"$BASE_SHA\"` で比較用 worktree を作る。同じ検証の入口・プロファイルを実行してログを比べ、用が済んだら `git worktree remove <一時 worktree>` で外す。同じ検査が同じ理由で失敗したら、base 自身の失敗（V2）である。"
+        },
+        {
+          "line": 222,
+          "text": "4. **公開前の秘密検査（秘密検査を要する登録先だけ）**: commit 後・push 前に `repository-ownership` の `scan_before_push <name>` を実行する。マージ commit で入った内容も検査する。検査範囲は `origin/main..HEAD` である。統合用の branch は `main` から作られるので、この範囲は `origin/<base>..HEAD` を含み、検査の漏れは起きない。検査した commit SHA をそのまま push に使う。base 設定が無い登録先は、その規則の検査手順（`scan_commit_range` を使う）に従う。検査を緩めない。"
+        },
+        {
+          "line": 235,
+          "text": "- 秘密検査を行った場合は、`scan_before_push` が返した SHA をそのまま push する（`git push origin <検査した SHA>:refs/heads/<headRefName>`）。検査後に変わった HEAD を push しない。"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "比較検証の一時 worktree と、検査済み SHA を使う公開入口"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/review-fix-planning/references/execution.md",
+      "blob": "48dde5bf54ae7abe5752dffe600f4c52a0756166",
+      "anchor": [
+        {
+          "line": 366,
+          "text": "すべての条件が揃ったら `git -C \"$LAND_ROOT/clone\" push origin HEAD` を実行し、同じ PR に状況を投稿して読み戻す。成功後だけ `rm -rf -- \"${LAND_ROOT:?}\"`。ただし全 role-run の cleanup が終わるまでは `LAND_ROOT/clone` を消さない。ループ caller では `ROUND_DIR` と role 出力を残して返し、`LAND_ROOT` を消したかと残存 scratch の完全パスを報告する。失敗時はlocal commit/worktree/cloneの完全パスを残す。review-fix用の第2PR、main直push、force push、勝手なbranch削除はしない。"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "既存 PR の反映後にだけ専用 scratch を回収"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/review-fix-planning/references/root-cause-investigation.md",
+      "blob": "1e89d743241243ffe65a043291e49b12746ffd6c",
+      "anchor": [
+        {
+          "line": 53,
+          "text": "sh -c 'exec pi --print --mode json --no-session --no-approve --tools read --no-mcp --provider \"$2\" --model \"$3\" ${4:+--thinking} ${4:+\"$4\"} < \"$1\"' \\"
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "調査担当への標準入力の受け渡し。shell wrapper に削除はない"
+    },
+    {
+      "source_sha": "e82a76934e5c83863a390c0f45ebf8885d2c3aae",
+      "path": ".agents/skills/version-export/SKILL.md",
+      "blob": "1891af00bdb6e4a758317c40af27516a650cf762",
+      "anchor": [
+        {
+          "line": 65,
+          "text": "&& assert_working_root \"$NAME\""
+        }
+      ],
+      "category": "active-guidance",
+      "reason": "公開前の checkout と対象 route の照合。#1326 の編集対象外"
     }
   ],
-  "scope": "Selected reachable anchors and required files, not a count of regex hits. Missing candidates retain a file entry."
+  "scope": "Selected reachable anchors and required files, not a count of regex hits. A policy-only anchor is not a migration instruction. An inspected required file without candidates retains a file entry."
 }
