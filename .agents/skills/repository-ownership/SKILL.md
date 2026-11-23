@@ -57,6 +57,10 @@ project_clone() {
         printf 'repository-ownership: if something else is at %s, check it and move it away first\n' "$clone_path" >&2
         return 1
     fi
+    # コマンド置換でもディレクトリ名の末尾の改行が残るよう、この場合だけ / を添える
+    if [[ "$clone_path" == *$'\n' ]]; then
+        clone_path+=/
+    fi
     printf '%s\n' "$clone_path"
 }
 
@@ -138,9 +142,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
   ```bash
   # repository-ownership app worktree
-  # パス末尾の改行を保持し、project_clone の出力区切りと目印だけを外す
-  APP_ROOT="$(project_clone <name> && printf .)" \
-    && APP_ROOT="${APP_ROOT%$'\n.'}" && [[ -n "$APP_ROOT" ]] \
+  APP_ROOT="$(project_clone <name>)" && [[ -n "$APP_ROOT" ]] \
     && git -C "$APP_ROOT" fetch origin main \
     && git -C "$APP_ROOT" worktree add "$TOOL_ROOT/.claude/worktrees/<name>-<topic>" -b <branch> origin/main
   ```
