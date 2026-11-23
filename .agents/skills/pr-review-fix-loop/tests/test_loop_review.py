@@ -2370,3 +2370,40 @@ def test_review_refuses_a_run_started_with_the_retired_config(loop: Any, env: An
 
     assert error.value.stage == "config"
     assert adapter.launched == []
+
+
+def test_review_and_finish_report_sessions_retained_by_after_run(loop: Any, env: Any, tmp_path: Path) -> None:
+    session = str(tmp_path / "pr-review-972-10111dff")
+    program = f"""
+import json, sys
+session = {session!r}
+print(json.dumps({{
+    "schema_version": 1, "status": "success", "result_file": sys.argv[1],
+    "retained": [{{
+        "run_record": {str(tmp_path / "run.json")!r}, "session_dir": session,
+        "state_file": session + "/session.json",
+        "reason": "レビューのバックアップに未確認のファイルがある",
+    }}],
+    "retired": [],
+}}, ensure_ascii=False))
+"""
+    with env.template.open("a") as stream:
+        stream.write(
+            "\n[workflows.review]\nafter_run = " + json.dumps([[sys.executable, "-c", program, "{result}"]]) + "\n"
+        )
+    run_dir = Path(env.start()["run_dir"])
+    loop.cycle_begin(run_dir, github=env.github)
+    reviewed = loop.review(
+        run_dir,
+        github=env.github,
+        adapter_loader=env.reviewers({"alpha": "success", "beta": "failed"}),
+        tmp_root=env.tmp_root,
+    )
+    assert session in reviewed["retained"]
+    detail = next(item for item in reviewed["retained_details"] if item["path"] == session)
+    assert detail["source"] == "after_run"
+    assert detail["reason"]
+
+    finished = loop.finish(run_dir, abort="external: 保持の報告の確認")
+    assert session in finished["retained"]
+    assert detail in finished["retained_details"]

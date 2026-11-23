@@ -398,6 +398,22 @@ class ReviewerEntry(StrictModel):
             self._identity_artifacts.setdefault(path, source)
 
 
+class RetainedPath(StrictModel):
+    path: str
+    reason: str
+    state_file: str | None = None
+    run_record: str | None = None
+    attempt: int
+    index: int
+    unreadable: bool = False
+
+
+class DeclaredPath(StrictModel):
+    path: str
+    agent: str
+    key: str | None = None
+
+
 class ReusedReview(StrictModel):
     model: str
     runtime: str
@@ -470,6 +486,9 @@ class RerunPart(StrictModel):
     after_run_started: bool = False
     after_run: list[dict[str, Any]] | None = None
     after_run_attempts: list[list[dict[str, Any]]] = Field(default_factory=list[list[dict[str, Any]]])
+    after_run_retained: list[RetainedPath] = Field(default_factory=list[RetainedPath])
+    after_run_retired: list[str] = Field(default_factory=list[str])
+    declared_retained: list[DeclaredPath] = Field(default_factory=list[DeclaredPath])
     cleanup: CleanupInfo | None = None
 
 
@@ -484,6 +503,9 @@ class ReviewPart(StrictModel):
     after_run_started: bool = False
     after_run: list[dict[str, Any]] | None = None
     after_run_attempts: list[list[dict[str, Any]]] = Field(default_factory=list[list[dict[str, Any]]])
+    after_run_retained: list[RetainedPath] = Field(default_factory=list[RetainedPath])
+    after_run_retired: list[str] = Field(default_factory=list[str])
+    declared_retained: list[DeclaredPath] = Field(default_factory=list[DeclaredPath])
     reviewers: list[ReviewerEntry] = Field(default_factory=list[ReviewerEntry])
     reused: list[ReusedReview] = Field(default_factory=list[ReusedReview])
     # cycle_begin 時点の写し。レビュアーが置き換えた後も更新しない。
@@ -696,6 +718,68 @@ def load_cycles(run_dir: Path) -> list[CycleRecord]:
 
 def save_cycle(run_dir: Path, cycle: CycleRecord) -> None:
     write_json(cycle_path(run_dir, cycle.cycle), cycle)
+
+
+def _at_or_below(path: Path, roots: set[Path]) -> bool:
+    return path in roots or any(parent in roots for parent in path.parents)
+
+
+def _combine_path_reasons(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_path: dict[str, dict[str, Any]] = {}
+    reasons: dict[str, dict[str, None]] = {}
+    for item in items:
+        path = item["path"]
+        first = by_path.setdefault(path, item)
+        for key in ("state_file", "run_record"):
+            if key in item:
+                first.setdefault(key, item[key])
+        reasons.setdefault(path, {})[item["reason"]] = None
+    for path, item in by_path.items():
+        item["reason"] = "; ".join(reasons[path])
+    return list(by_path.values())
+
+
+def retained_details(cycles: Sequence[CycleRecord]) -> list[dict[str, Any]]:
+    details: list[dict[str, Any]] = []
+    for cycle in cycles:
+        parts = [part for part in (cycle.review, cycle.review.rerun) if part is not None]
+        retired = {Path(path) for part in parts for path in part.after_run_retired}
+        confirmed: set[Path] = set()
+        items: list[dict[str, Any]] = []
+        for part in parts:
+            for item in part.after_run_retained:
+                path = Path(item.path)
+                if _at_or_below(path, retired):
+                    continue
+                if not item.unreadable:
+                    confirmed.add(path)
+                detail = {"path": item.path, "reason": item.reason, "source": "after_run", "cycle": cycle.cycle}
+                if item.state_file is not None:
+                    detail["state_file"] = item.state_file
+                if item.run_record is not None:
+                    detail["run_record"] = item.run_record
+                items.append(detail)
+        excluded = retired | confirmed
+        for part in parts:
+            for item in part.declared_retained:
+                if not _at_or_below(Path(item.path), excluded):
+                    reason = f"レビュアー {item.agent} が残したと申告した（後処理で保持・回収を確認していない）"
+                    items.append({"path": item.path, "reason": reason, "source": "reviewer", "cycle": cycle.cycle})
+        details.extend(_combine_path_reasons(items))
+    return details
+
+
+def _retained_paths(details: Sequence[dict[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(item["path"] for item in details))
+
+
+def _merge(paths: Iterable[str], more_paths: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys([*paths, *more_paths]))
+
+
+def _retained_error_details(cycles: Sequence[CycleRecord]) -> dict[str, Any]:
+    details = retained_details(cycles)
+    return {"retained": _retained_paths(details), "retained_details": details}
 
 
 def command(subcommand: str, *args: str) -> list[str]:
@@ -1681,6 +1765,30 @@ def _review_artifact_location(path: Path) -> Path:
     return parent.resolve() / path.name
 
 
+def _reported_retained_paths(result: Result) -> Iterable[tuple[str, str, str | None]]:
+    for attempt in result.attempts:
+        if not attempt.stop_confirmed or not isinstance(attempt.payload, dict):
+            continue
+        retained = attempt.payload.get("retained_paths")
+        if isinstance(retained, dict):
+            for key, path in cast(dict[object, object], retained).items():
+                if isinstance(key, str) and isinstance(path, str):
+                    yield path, attempt.agent_id, key
+        elif isinstance(retained, list):
+            for path in cast(list[object], retained):
+                if isinstance(path, str):
+                    yield path, attempt.agent_id, None
+
+
+def _declared_retained(batch: BatchResult) -> list[DeclaredPath]:
+    found: dict[tuple[str, str], DeclaredPath] = {}
+    for result in batch.results:
+        for path, agent, key in _reported_retained_paths(result):
+            if key != "pr_ref" and (path, agent) not in found:
+                found[path, agent] = DeclaredPath(path=path, agent=agent, key=key)
+    return list(found.values())
+
+
 def verify_reviewer(
     result: Result,
     *,
@@ -1750,6 +1858,7 @@ def verify_reviewer(
     if attempt is None or not all(item.stop_confirmed for item in result.attempts):
         return reject("runner", "runner が試行の停止を確認できていない")
     acceptance_checks = True
+    entry.retained_paths = sorted({path for path, _, _ in _reported_retained_paths(result)})
 
     # runner が成果を保存せず失敗しても、前の run の成果が計画に混ざらないようにする。
     remaining: set[Path] = set()
@@ -1835,12 +1944,6 @@ def verify_reviewer(
     payload = attempt.payload
     cleanup = payload.get("cleanup")
     entry.cleanup = cleanup if isinstance(cleanup, str) else None
-    # 失敗した結果でも、pr-review が残したパス（worktree・draft・session など）は報告する
-    retained = payload.get("retained_paths")
-    if isinstance(retained, dict):
-        retained = list(cast(dict[str, object], retained).values())
-    if isinstance(retained, list):
-        entry.retained_paths = sorted({str(item) for item in cast(list[object], retained) if isinstance(item, str)})
     if supplement_error is not None:
         return reject(
             supplement_error.problems[0].stage,
@@ -2767,6 +2870,7 @@ def _review_recovery_error(
     preserved: Sequence[Mapping[str, Any]] = (),
     history: Sequence[Mapping[str, Any]] = (),
     retry_after_run: bool = False,
+    retained_cycles: Sequence[CycleRecord] | None = None,
 ) -> LoopError:
     recover_command = command("recover", "--run", str(run_dir))
     next_operations: list[dict[str, Any]] = [
@@ -2799,6 +2903,7 @@ def _review_recovery_error(
         next_command=next_command,
         requires_input=None if retry_after_run else CONFIRM_STOPPED,
         details={
+            **(_retained_error_details(retained_cycles) if retained_cycles is not None else {}),
             "rejection": _rejection(
                 scope="recovery_required",
                 target=target,
@@ -2948,6 +3053,7 @@ def _all_failed(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> LoopError:
         "停止の理由が外部ではなく環境・権限なら、--abort の分類を書き換える",
         next_command=next_command,
         details={
+            **_retained_error_details([cycle]),
             "rejected": [_reviewer_summary(entry) for entry in entries],
             "rejection": _rejection(
                 scope="recovery_required",
@@ -3824,6 +3930,88 @@ def _known_nonconflicting_hook_failure(report: Mapping[str, Any]) -> bool:
     )
 
 
+def _read_after_run_report(stdout: Path, result_path: Path) -> dict[str, object] | None:
+    limit = 1024 * 1024
+    try:
+        if stdout.is_symlink() or not stdout.is_file() or stdout.stat().st_size > limit:
+            return None
+        with stdout.open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit:
+            return None
+        value: object = json.loads(data.decode("utf-8"))
+    except OSError, ValueError, RecursionError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    body = cast(dict[str, object], value)
+    if body.get("result_file") != str(result_path) or not isinstance(body.get("retained"), list):
+        return None
+    return body
+
+
+def _reported_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    # json.loads は単独のサロゲートも読めるが、UTF-8 のサイクル記録には書けない。
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
+def _after_run_holdings(
+    reports: list[dict[str, Any]], result_path: Path, attempt: int
+) -> tuple[list[RetainedPath], list[str]]:
+    holdings: list[RetainedPath] = []
+    retired: list[str] = []
+    for report in reports:
+        if report.get("stop_confirmed") is not True:
+            continue
+        stdout = cast(str, report["stdout_path"])
+        index = cast(int, report["index"])
+        body = _read_after_run_report(Path(stdout), result_path)
+        if body is None:
+            if report.get("default_attach_runner") is True:
+                holdings.append(
+                    RetainedPath(
+                        path=stdout,
+                        reason="後処理の出力から保持情報を確認できない",
+                        attempt=attempt,
+                        index=index,
+                        unreadable=True,
+                    )
+                )
+            continue
+        for item in cast(list[object], body["retained"]):
+            if not isinstance(item, dict):
+                continue
+            fields = cast(dict[str, object], item)
+            session = _reported_text(fields.get("session_dir"))
+            run_record = _reported_text(fields.get("run_record"))
+            reason = _reported_text(fields.get("reason"))
+            path = session if session is not None else run_record
+            holdings.append(
+                RetainedPath(
+                    path=path if path is not None else stdout,
+                    reason=reason if reason is not None else "後処理が保持を報告した（理由なし）",
+                    state_file=_reported_text(fields.get("state_file")),
+                    run_record=run_record,
+                    attempt=attempt,
+                    index=index,
+                )
+            )
+        if isinstance(retired_items := body.get("retired"), list):
+            for item in cast(list[object], retired_items):
+                if (
+                    isinstance(item, dict)
+                    and (session := _reported_text(cast(dict[str, object], item).get("session_dir"))) is not None
+                ):
+                    retired.append(session)
+    return holdings, retired
+
+
 def _after_run_errors(part: ReviewPart | RerunPart, output_dir: Path) -> list[dict[str, Any]]:
     if part.after_run is None:
         return [
@@ -3899,6 +4087,7 @@ def _after_run_error(
         preserved=preserved,
         history=history,
         retry_after_run=may_retry,
+        retained_cycles=[cycle],
     )
 
 
@@ -3956,10 +4145,28 @@ def _review_after_run(
             for key in ("stdout_path", "stderr_path"):
                 source = Path(str(report[key]))
                 destination = work / f"{log_prefix}{source.name}"
-                if source.is_file():
+                # stdout の symlink を写すと、通常ファイルに見えて保持情報の読み取り対象になってしまう。
+                if source.is_file() and (key != "stdout_path" or not source.is_symlink()):
                     shutil.copyfile(source, destination)
                     report[key] = str(destination)
         part.after_run = reports
+        attempt = len(part.after_run_attempts)
+        holdings, retired = _after_run_holdings(reports, result_path, attempt)
+        unreadable = {item.index for item in holdings if item.unreadable}
+        # 既定の後処理では、停止確認済みで unreadable が無ければ、保持 0 件でも読み取りは成功している。
+        readable = {
+            report["index"]
+            for report in reports
+            if report.get("default_attach_runner") is True
+            and report.get("stop_confirmed") is True
+            and report["index"] not in unreadable
+        }
+        unique: dict[tuple[str, str], RetainedPath] = {}
+        for item in [*part.after_run_retained, *holdings]:
+            if not (item.unreadable and item.attempt < attempt and item.index in readable):
+                unique.setdefault((item.path, item.reason), item)
+        part.after_run_retained = list(unique.values())
+        part.after_run_retired = _merge(part.after_run_retired, retired)
         save_cycle(run_dir, cycle)
         # 後処理は result.json を更新しうる。レビュアーの検査には更新後の結果を使う。
         result = _read_batch(result_path)
@@ -3992,9 +4199,9 @@ def _review_batch(
         output_dir = Path(part.output_dir)
         result_path = output_dir / "result.json"
         batch = _read_batch(result_path)
-        if _after_run_stop_unconfirmed(part) or (part.after_run is not None and batch is None):
-            raise _after_run_error(run_dir, run, cycle, part, result_path, saved=batch)
         if batch is None:
+            if _after_run_stop_unconfirmed(part) or part.after_run is not None:
+                raise _after_run_error(run_dir, run, cycle, part, result_path, saved=None)
             raise _review_recovery_error(
                 run_dir,
                 run,
@@ -4097,6 +4304,10 @@ def _review_batch(
         # 親の確定より前に runner の結果を残す。途中で止まっても、再開が同じ親の確定から続ける
         result_path = output_dir / "result.json"
         write_json(result_path, batch)
+    part.declared_retained = _declared_retained(batch)
+    save_cycle(run_dir, cycle)
+    if _after_run_stop_unconfirmed(part):
+        raise _after_run_error(run_dir, run, cycle, part, result_path, saved=batch)
     config = load_review_config(run)
     _apply_env_overrides(config, run)
     batch = _review_after_run(
@@ -4305,6 +4516,7 @@ def _review_stop_error(run_dir: Path, run: RunRecord, cycles: Sequence[CycleReco
         target={"kind": "review", "id": run.run_id, "paths": [error["location"] for error in errors]},
         errors=errors,
         preserved=preserved,
+        retained_cycles=cycles,
     )
 
 
@@ -4355,6 +4567,7 @@ def _identity_stop(
         f"{summary}: {reasons}。他の成功レビューだけでは計画へ進まない。保存済み成果は変更・削除しない",
         next_command=next_command,
         details={
+            **_retained_error_details([cycle]),
             "rejected": [_reviewer_summary(entry) for entry in entries],
             "rejection": _rejection(
                 scope="recovery_required",
@@ -4578,7 +4791,7 @@ def review(
     if not accepted and not pending and not repair_pending:
         raise _all_failed(run_dir, run, cycle)
     assert last.batch is not None
-    reviewer_retained = [path for entry in entries for path in entry.retained_paths]
+    details = retained_details([cycle])
     output: dict[str, Any] = {
         "status": "ok",
         "cycle": cycle.cycle,
@@ -4587,7 +4800,8 @@ def review(
         "rejected": [_reviewer_summary(entry) for entry in entries if entry.verdict == "rejected"],
         "outside_changes": last.batch.outside_changes,
         "unprotected_changes": last.batch.unprotected_changes,
-        "retained": retained + reviewer_retained,
+        "retained": _merge(retained, _retained_paths(details)),
+        "retained_details": details,
     }
     if part.rerun is not None or part.not_rerun:
         output["rerun"] = _rerun_summary(part)
@@ -4744,6 +4958,7 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
     require_owner(run)
     completing_release = run.state in ("ended", "abandoned")
     retained = [] if completing_release else _recover_active(run_dir, run, operator_confirmed_stopped)
+    details = retained_details(load_cycles(run_dir))
     released = release_lock(Path(run.review_dir), run.run_id)
     collect_records("recover", run_dir, run)
     return {
@@ -4752,7 +4967,10 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
         "state": run.state,
         "result": run.result.model_dump(mode="json") if run.result else None,
         "lock_released": released,
-        "retained": sorted({*retained, *(resource.path for resource in run.resources if resource.state != "removed")}),
+        "retained": sorted(
+            {*retained, *_retained_paths(details), *(r.path for r in run.resources if r.state != "removed")}
+        ),
+        "retained_details": details,
         "completed_release": completing_release and released,
     }
 
@@ -4937,6 +5155,7 @@ def _finish_recovery_error(run_dir: Path, run: RunRecord, code: int, stage: str,
 def _complete_finish(
     run_dir: Path, run: RunRecord, existing: Sequence[CycleRecord], *, completing_release: bool
 ) -> dict[str, Any]:
+    details = retained_details(existing)
     released = release_lock(Path(run.review_dir), run.run_id)
     collect_records("finish", run_dir, run)
     return {
@@ -4946,7 +5165,10 @@ def _complete_finish(
         "result": run.result.model_dump(mode="json") if run.result else None,
         "cycles": [_cycle_summary(cycle) for cycle in existing],
         "lock_released": released,
-        "retained": [resource.path for resource in run.resources if resource.state == "retained"],
+        "retained": _merge(
+            [resource.path for resource in run.resources if resource.state == "retained"], _retained_paths(details)
+        ),
+        "retained_details": details,
         "completed_release": completing_release and released,
     }
 
