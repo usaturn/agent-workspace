@@ -410,7 +410,7 @@ def _match_posting_attempt(attempt: Path, record: Any, url: str, unreadable: lis
                 raise ValueError("試行の状態が不明です")
             if status in ("posted", "already_posted"):
                 posted_url = result.get("url")
-                if not isinstance(posted_url, str):
+                if not isinstance(posted_url, str) or not posted_url:
                     raise ValueError("投稿した実行記録の URL が不明です")
                 return posted_url == url
             if status != "failed":
@@ -738,7 +738,7 @@ def adopt(
             reasons.append(
                 "より新しい stopped 実行記録の session が欠落または base.json 未記録であり、"
                 f"issue-{issue} の資源が無いことを確認したうえで、"
-                f"過去の実行記録 ({recorded_source['url']}) の base.json と照合しました"
+                f"過去の実行記録 ({recorded_source['url']}) に対応する {recorded_source['base_info']} と照合しました"
             )
         elif missing_sessions:
             state = "skipped_no_resources"
@@ -753,8 +753,8 @@ def adopt(
         message = f"前回の base ({expected}) は指定された base ({actual}) と異なります"
         if (missing_sessions or unrecorded_sessions) and recorded_source is not None:
             message = (
-                f"過去の実行記録 ({recorded_source['url']}) の base ({expected}) は"
-                f"指定された base ({actual}) と異なります"
+                f"過去の実行記録 ({recorded_source['url']}) に対応する {recorded_source['base_info']} の"
+                f" base ({expected}) は指定された base ({actual}) と異なります"
             )
         raise Stop(
             "mismatch",
