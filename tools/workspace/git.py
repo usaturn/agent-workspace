@@ -1,5 +1,6 @@
 """git の読み取りと、GitHub の URL の解析。"""
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -13,10 +14,11 @@ _GITHUB_URL = re.compile(
 
 
 def run_git(cwd: Path, *args: str) -> str:
-    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace")
+    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True)
     if result.returncode:
-        raise WorkspaceError(f"git {' '.join(args)} に失敗した（{cwd}）: {result.stderr.strip()}")
-    return result.stdout.strip()
+        raise WorkspaceError(f"git {' '.join(args)} に失敗した（{cwd}）: {os.fsdecode(result.stderr).strip()}")
+    # Git はパスに続けて改行を 1 つ出す。パスの末尾の空白や改行は残す。
+    return os.fsdecode(result.stdout.removesuffix(b"\n"))
 
 
 def main_worktree(anchor: Path) -> Path:
@@ -29,6 +31,12 @@ def main_worktree(anchor: Path) -> Path:
 
 def toplevel(path: Path) -> Path:
     return Path(run_git(path, "rev-parse", "--show-toplevel")).resolve()
+
+
+def is_linked_worktree(checkout: Path) -> bool:
+    git_dir = Path(run_git(checkout, "rev-parse", "--path-format=absolute", "--git-dir")).resolve()
+    common_dir = Path(run_git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    return git_dir != common_dir
 
 
 def origin_url(checkout: Path) -> str:
