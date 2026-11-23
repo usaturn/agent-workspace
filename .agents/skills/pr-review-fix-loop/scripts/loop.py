@@ -8,7 +8,7 @@ check-options は start と同じオプションと agent-runner の設定だけ
 ``.agents/scripts/review_records.py`` で照合する。形式を足さず、既存の成果をパスと SHA-256 で参照する。
 
 終了コード: 0 成功、1 想定外の内部エラー（stderr に traceback）、2 引数・入力の誤り、3 排他・状態の順序の違反、
-4 対象の食い違い、5 外部（GitHub・git・runner）の失敗、6 全レビュアーの失敗、7 資源の停止を確認できない。
+4 対象の食い違い・待ち、5 外部（GitHub・git・runner）の失敗、6 全レビュアーの失敗、7 資源の停止を確認できない。
 """
 
 from __future__ import annotations
@@ -2426,6 +2426,172 @@ def _read_finalize(path: Path) -> dict[str, Any]:
     raise LoopError(2, "arguments", f"{path} は finalize.py の結果（outcome・merged・issues）ではない")
 
 
+_PENDING_BLOCKERS = frozenset({"merge_unconfirmed", "record_unconfirmed"})
+
+
+def _finalize_pending_kind(result: Mapping[str, Any]) -> str | None:
+    """待ち・確認待ちの finalize の結果なら wait_for か blocked_by の値を返す。"""
+    if result.get("outcome") != "stopped":
+        return None
+    if result.get("merged") is False and result.get("wait_for") in ("ci", "mergeable"):
+        return cast(str, result["wait_for"])
+    blocked_by = result.get("blocked_by")
+    if isinstance(blocked_by, str) and blocked_by in _PENDING_BLOCKERS:
+        return blocked_by
+    return None
+
+
+def _finalize_input_operation() -> dict[str, Any]:
+    return _operation(
+        "このサイクルの --round-dir で実行した finalize.py の --result-file を --finalize-result に渡し、"
+        "ほかは同じ引数で cycle-end",
+        "このサイクルの finalize.py の結果ファイルを確認できた",
+        "結果ファイルを読み、対象を照合する",
+    )
+
+
+def _finalize_pending_target_errors(
+    run: RunRecord, cycle: CycleRecord, path: Path, result: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    rejection = result.get("rejection")
+    raw_target = cast(dict[str, Any], rejection).get("target") if isinstance(rejection, dict) else None
+    observed = cast(dict[str, Any], raw_target) if isinstance(raw_target, dict) else {}
+    repository, number, revision = (observed.get(key) for key in ("repository", "number", "revision"))
+    return [
+        {
+            "check": key,
+            "location": f"{path}#rejection.target.{key}",
+            "message": "finalize の対象とこのサイクルを照合する",
+            "expected": expected,
+            "actual": actual,
+        }
+        for key, expected, actual, matches in (
+            (
+                "repository",
+                run.pr.repository,
+                repository,
+                isinstance(repository, str) and repository.casefold() == run.pr.repository.casefold(),
+            ),
+            ("number", run.pr.number, number, type(number) is int and number == run.pr.number),
+            ("revision", cycle.head, revision, revision == cycle.head),
+        )
+        if not matches
+    ]
+
+
+def _finalize_pending_operations(run_dir: Path, run: RunRecord, kind: str) -> list[dict[str, Any]]:
+    retry = "同じ --round-dir の記録・本文・検証記録で finalize.py を再実行する"
+    resume = "新しい結果を --finalize-result に渡して同じ cycle-end"
+    finish = command("finish", "--run", str(run_dir))
+    exhausted = _operation(
+        [*finish, "--abort=external: finalize の実行予算または再実行枠が尽きた"],
+        "進捗が無く実行予算が尽きた、または再実行の上限に達した",
+        "この run を閉じる（最終停止の条件 1）",
+    )
+    if kind in ("ci", "mergeable"):
+        when = "wait.exhausted を確認し、実行予算が残っており、前回から間をおいた"
+        if kind == "ci":
+            when += "。gh pr checks で実行中・待機中の検査が前回より減ったことも確認した"
+        return [
+            _operation(
+                retry,
+                when,
+                f"review-fix-planning の execution.md 3 章と fix-finalize の再実行上限に従う。{resume}",
+            ),
+            exhausted,
+        ]
+    if kind == "merge_unconfirmed":
+        operations = [
+            _operation(
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    str(run.pr.number),
+                    "--repo",
+                    run.pr.repository,
+                    "--json",
+                    "state,mergedAt,headRefOid",
+                ],
+                "間をおいて、execution.md の読み取り専用の照合を行う",
+                "同じ HEAD のマージを確かめる。マージは再送しない",
+            ),
+            _operation(
+                retry,
+                "読み取りで同じ HEAD のマージを確かめた場合だけ",
+                f"マージ済みの経路で Issue だけを更新する。マージは再送しない。{resume}",
+            ),
+        ]
+        unconfirmed = "読み取りで同じ HEAD のマージを確かめられない"
+    else:
+        operations = [
+            _operation(
+                f"間をおいて {retry}（1 回だけ）",
+                "execution.md の record_unconfirmed の手順で、保持したコメント ID の記録と入力の一致を"
+                "読み取りで確かめた。merged: true なら同じ HEAD のマージも確かめた",
+                f"未マージなら同じサイクルのコメントの更新、マージ済みなら Issue の更新だけを行う。{resume}",
+            )
+        ]
+        unconfirmed = "保持したコメント ID の記録、またはマージ済みの場合に同じ HEAD のマージを確かめられない"
+    return [
+        *operations,
+        _operation(
+            [*finish, "--abort=external: finalize の結果を確認できない"],
+            unconfirmed,
+            "投稿・マージを重ねず、この run を閉じる（最終停止の条件 3）",
+        ),
+        exhausted,
+    ]
+
+
+def _read_cycle_finalize(
+    run_dir: Path, run: RunRecord, cycle: CycleRecord, path: Path, round_dir: Path | None
+) -> dict[str, Any]:
+    try:
+        result = _read_finalize(path)
+    except LoopError as error:
+        error.target = _cycle_target(run_dir, run, cycle)
+        error.errors = [{"check": "arguments", "location": str(path), "message": error.reason}]
+        error.preserved = _cycle_end_preserved(run, finalize_result=path, round_dir=round_dir)
+        error.operations = [_finalize_input_operation()]
+        raise
+    kind = _finalize_pending_kind(result)
+    if kind is None:
+        return result
+    cycle_target = _cycle_target(run_dir, run, cycle)
+    preserved = _cycle_end_preserved(run, finalize_result=path, round_dir=round_dir)
+    mismatches = _finalize_pending_target_errors(run, cycle, path, result)
+    if mismatches:
+        raise LoopError(
+            2,
+            "arguments",
+            "待ちの finalize の対象がこのサイクルの PR・HEAD と一致しない",
+            target=cycle_target,
+            errors=mismatches,
+            preserved=preserved,
+            operations=[_finalize_input_operation()],
+        )
+    raise LoopError(
+        4,
+        "finalize_pending",
+        f"finalize の待ち・確認待ちが残っている（{kind}）",
+        cause="wait",
+        target=cycle_target,
+        errors=[
+            {"check": key, "location": f"{path}#{key}", "message": message, "actual": result.get(key)}
+            for key, message in (
+                ("wait_for", "finalize が待っている状態"),
+                ("blocked_by", "finalize が確認できていない操作"),
+                ("wait", "finalize の待機の記録"),
+                ("stop_reason", "finalize の停止理由"),
+            )
+            if key == "stop_reason" or key in result
+        ],
+        preserved=preserved,
+        operations=_finalize_pending_operations(run_dir, run, kind),
+    )
+
+
 def _check_cycle_merge(
     run_dir: Path,
     run: RunRecord,
@@ -2714,6 +2880,10 @@ def cycle_end(
             error.target = _cycle_target(run_dir, run, existing[-1])
         raise error
     cycle = existing[-1]
+    # finalize は判断の記録を投稿する前にも待つ。記録が無くても先に待ちを判定する。
+    result = (
+        _read_cycle_finalize(run_dir, run, cycle, finalize_result, round_dir) if finalize_result is not None else None
+    )
     github = github or GitHub()
     record, comment_id, outcome = _cycle_end_record(github, run_dir, run, cycle, record_file)
     pull = github.pull(run.pr.repository, run.pr.number)
@@ -2721,6 +2891,7 @@ def cycle_end(
     stop_reason = cast(str | None, record.get("stop_reason"))
     merged = False
     finalize: FinalizePart | None = None
+    follow_up: str | None = None
     if outcome == "fixes_pushed":
         commit = cast(str, record["commit"])
         if commit == cycle.head or not pull.open or pull.head_sha != commit:
@@ -2733,25 +2904,17 @@ def cycle_end(
         preserved = _cycle_end_preserved(
             run, record_file=record_file, comment_id=comment_id, finalize_result=finalize_result, round_dir=round_dir
         )
-        try:
-            if finalize_result is None:
-                raise LoopError(
-                    2, "arguments", "no_fix_needed の記録には --finalize-result（finalize.py の結果ファイル）が要る"
-                )
-            result = _read_finalize(finalize_result)
-        except LoopError as error:
-            error.target = _cycle_target(run_dir, run, cycle)
-            location = str(finalize_result) if finalize_result is not None else "--finalize-result"
-            error.errors = [{"check": "arguments", "location": location, "message": error.reason}]
-            error.preserved = preserved
-            error.operations = [
-                _operation(
-                    "finalize.py の --result-file のパスを --finalize-result に渡し、ほかは同じ引数で cycle-end",
-                    "このサイクルの finalize.py の結果ファイルを確認できた",
-                    "結果ファイルを読み、PR の状態と照合する",
-                )
-            ]
-            raise
+        if finalize_result is None or result is None:
+            reason = "no_fix_needed の記録には --finalize-result（finalize.py の結果ファイル）が要る"
+            raise LoopError(
+                2,
+                "arguments",
+                reason,
+                target=_cycle_target(run_dir, run, cycle),
+                errors=[{"check": "arguments", "location": "--finalize-result", "message": reason}],
+                preserved=preserved,
+                operations=[_finalize_input_operation()],
+            )
         _check_cycle_merge(
             run_dir, run, cycle, result=result, finalize_result=finalize_result, pull=pull, preserved=preserved
         )
@@ -2761,9 +2924,11 @@ def cycle_end(
             round_dir=str(round_dir.resolve()) if round_dir is not None else None,
         )
         merged = cast(bool, result["merged"])
-        if result["outcome"] != "no_fix_needed":
+        if result["outcome"] == "stopped":
             final_outcome = "stopped"
             stop_reason = cast(str | None, result.get("stop_reason")) or "external: finalize が停止理由を返さなかった"
+            if result.get("blocked_by") == "base_conflict":
+                follow_up = "base_conflict"
 
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
     verified_file, verified_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.json")
@@ -2809,6 +2974,7 @@ def cycle_end(
         "merged": merged,
         "stop_reason": cycle.planning.stop_reason,
         "next": next_command,
+        **({"follow_up": follow_up} if follow_up is not None else {}),
     }
 
 
