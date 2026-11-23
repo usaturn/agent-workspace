@@ -2851,7 +2851,12 @@ def _read_cycle_finalize(
             }
         )
     kind = _finalize_pending_kind(result)
-    if kind is not None or (result["outcome"] == "stopped" and "target" in _finalize_section(result, "rejection")):
+    if kind is not None or (
+        result["outcome"] == "stopped"
+        and "target" in (rejection := _finalize_section(result, "rejection"))
+        # 結果ファイルなど PR 以外の対象（kind が pull_request 以外）は、PR・HEAD の照合に使わない。
+        and _finalize_section(rejection, "target").get("kind", "pull_request") == "pull_request"
+    ):
         mismatches.extend(_finalize_target_errors(run, cycle, path, result))
     if mismatches:
         raise invalid_input("finalize の結果がこのサイクルと一致しない", mismatches)
