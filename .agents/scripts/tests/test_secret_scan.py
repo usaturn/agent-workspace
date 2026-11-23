@@ -38,3 +38,13 @@ def test_body_scanner_checks_all_bytes_in_private_scratch(tmp_path: Path) -> Non
     assert (tmp_path / "inspected").is_file()
     assert not result.stdout
     assert body.read_bytes() not in result.stderr
+
+
+def test_body_scan_rejects_help_without_scanning() -> None:
+    result = subprocess.run(
+        [sys.executable, ROOT / ".agents/scripts/secret_scan.py", "body-scan", "--help"],
+        cwd=ROOT,
+        capture_output=True,
+    )
+    assert result.returncode == 2
+    assert not result.stdout

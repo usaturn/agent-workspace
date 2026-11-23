@@ -146,10 +146,10 @@ def body_scan(cwd: Path, body: Path) -> None:
 
 
 def main() -> int:
-    parser = Parser(allow_abbrev=False)
+    parser = Parser(allow_abbrev=False, add_help=False)
     modes = parser.add_subparsers(dest="mode", required=True)
     for mode in ("commit-scan", "body-scan", "scan-base", "scan-range"):
-        cmd = modes.add_parser(mode, allow_abbrev=False)
+        cmd = modes.add_parser(mode, allow_abbrev=False, add_help=False)
         cmd.add_argument("--cwd", required=True, type=Path)
         if mode in ("commit-scan", "scan-base"):
             cmd.add_argument("--remote", required=True)
