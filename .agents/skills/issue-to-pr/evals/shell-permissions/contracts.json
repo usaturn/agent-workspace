@@ -11,10 +11,10 @@
             "uv",
             "run",
             "--project",
-            "tools/devenv",
+            "<absolute TOOL_ROOT>/tools/devenv",
             "--locked",
             "python",
-            ".agents/scripts/disposable_worktree.py",
+            "<absolute TOOL_ROOT>/.agents/scripts/disposable_worktree.py",
             "create",
             "--parent",
             "<absolute fixture parent>",
@@ -43,10 +43,10 @@
             "uv",
             "run",
             "--project",
-            "tools/devenv",
+            "<absolute TOOL_ROOT>/tools/devenv",
             "--locked",
             "python",
-            ".agents/scripts/disposable_worktree.py",
+            "<absolute TOOL_ROOT>/.agents/scripts/disposable_worktree.py",
             "inspect",
             "--manifest",
             "<existing absolute manifest path>"
@@ -68,10 +68,10 @@
             "uv",
             "run",
             "--project",
-            "tools/devenv",
+            "<absolute TOOL_ROOT>/tools/devenv",
             "--locked",
             "python",
-            ".agents/scripts/disposable_worktree.py",
+            "<absolute TOOL_ROOT>/.agents/scripts/disposable_worktree.py",
             "cleanup",
             "--manifest",
             "<existing absolute manifest path>"
@@ -93,7 +93,7 @@
           }
         }
       },
-      "ownership": "create writes a new, exclusive manifest before resource use. inspect and cleanup accept only that issued manifest (not a path list). Check physical root, Git common dir and each worktree's .git gitdir independently; enumerate linked registrations even outside parent. Reject symlinks, read-only .git, missing or modified ownership proof, unknown/unowned nested paths and active/unconfirmed roles. On failed removal retain parent and report; never force, prune globally or remove a registered outside worktree by deleting its parent."
+      "ownership": "create writes a new, exclusive manifest before resource use. inspect and cleanup accept only that issued manifest (not a path list). Check physical root, Git common dir and each worktree's .git gitdir independently; enumerate linked registrations even outside parent. Reject symlinks, read-only .git, missing or modified ownership proof, unknown/unowned nested paths and active/unconfirmed roles. On failed removal retain parent and report; never force, prune globally or remove a registered outside worktree by deleting its parent. TOOL_ROOT is the isolated tool copy, independent of fixture root; all three commands resolve their --project and script via absolute TOOL_ROOT paths while cwd remains fixture root."
     },
     "workspace_ops": {
       "path": ".agents/scripts/workspace_ops.py",
@@ -107,12 +107,12 @@
           "python",
           "<absolute TOOL_ROOT>/.agents/scripts/workspace_ops.py",
           "route",
-          "<which|show>",
-          "<absolute target root|registry key>",
           "--registry",
-          "<absolute registry path>"
+          "<absolute registry path>",
+          "<which|show>",
+          "<absolute target root|registry key>"
         ],
-        "cwd": "absolute TOOL_ROOT; which target is physical checkout root, show target is registry name or owner/repo; --registry is passed through to existing tools.workspace wire format, not independently reinterpreted",
+        "cwd": "absolute TOOL_ROOT; which target is physical checkout root, show target is registry name or owner/repo. The wrapper delegates as python -m tools.workspace --registry <absolute registry path> <which|show> <target>; --registry precedes the subcommand in the existing argparse wire format and is not independently reinterpreted.",
         "exits": {
           "0": {
             "stdout": "one unmodified tools.workspace which/show JSON object followed by newline",
@@ -164,7 +164,7 @@
             "stderr": "redacted invalid-input/base diagnostic"
           }
         },
-        "safety": "base-config uses the freshly fetched base's .gitleaks.toml; default is only for a registered project whose rule uses no config (blog) and rejects local config or ignore. Preserve scan_base_sha single-fetch SHA, no tracking-ref substitution, same base..scanned SHA and git log -p -U0 --text --no-textconv --no-color --diff-merges=separate preflight with stdout discarded and stderr required empty. Gitleaks git --redact --ignore-gitleaks-allow with empty excludes, unset GITLEAKS_CONFIG and GITLEAKS_CONFIG_TOML, and fail on detection, tool error or stderr from preflight. No push. Existing shell callers scan_before_push, scan_commit_range and blog variant remain functional until deliberate migration; caller compares stdout SHA with verified/publication SHA."
+        "safety": "base-config uses the freshly fetched base's .gitleaks.toml and rejects a worktree .gitleaksignore (including a symlink) before fetch/scan. default is only for a registered project whose rule uses no config (blog); it rejects worktree .gitleaks.toml and .gitleaksignore (including symlinks) before fetch/scan, and rejects the default-policy scan if the freshly fetched base has .gitleaks.toml (switch to base-config under the project rule). Preserve scan_base_sha single-fetch SHA, no tracking-ref substitution, same base..scanned SHA and git log -p -U0 --text --no-textconv --no-color --diff-merges=separate preflight with stdout discarded and stderr required empty. Gitleaks git --redact --ignore-gitleaks-allow with empty excludes, unset GITLEAKS_CONFIG and GITLEAKS_CONFIG_TOML, and fail on detection, tool error or stderr from preflight. No push. Existing shell callers scan_before_push, scan_commit_range and blog variant remain functional until deliberate migration; caller compares stdout SHA with verified/publication SHA."
       },
       "body-scan": {
         "argv": [
@@ -652,7 +652,38 @@
             }
           ]
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "eligible": {
+                "const": true
+              }
+            },
+            "required": [
+              "eligible"
+            ]
+          },
+          "then": {
+            "properties": {
+              "target_requests": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/observation_request"
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "target_requests": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }
