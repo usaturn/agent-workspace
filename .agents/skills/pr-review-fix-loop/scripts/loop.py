@@ -3746,6 +3746,289 @@ def tally(run_dir: Path, *, decisions_file: Path) -> dict[str, Any]:
     }
 
 
+def _investigation_detail(before: Any, after: Any, target: Any) -> dict[str, Any]:
+    """遷移の前後で同じ位置の調査の dump を返す（mark_* は同じ位置を置き換える）。"""
+    for index, item in enumerate(before.investigations):
+        if item is target:
+            return cast(dict[str, Any], after.investigations[index].model_dump(mode="json"))
+    raise LoopError(1, "internal", "遷移した調査が起動の記録に無い", cause="internal")
+
+
+def _investigation_file_error(path: Path, message: str, *, check: str) -> LoopError:
+    return LoopError(
+        2, "arguments", message, cause="input", errors=[{"check": check, "location": str(path), "message": message}]
+    )
+
+
+def _investigation_regular_file(path: Path, *, check: str) -> None:
+    if path.is_symlink() or not path.is_file():
+        raise _investigation_file_error(path, f"調査の依頼の準備物が通常ファイルでない: {path}", check=check)
+
+
+def _investigation_inputs_head(path: Path) -> str:
+    """inputs.json の target.head_sha を読む。mark_launching が調査の対象の HEAD と照合する。"""
+    raw = read_json(path)
+    location = str(path)
+    if not isinstance(raw, dict):
+        raise _investigation_file_error(path, "inputs.json は object にする", check="request")
+    document = cast(dict[str, Any], raw)
+    target = document.get("target")
+    if not isinstance(target, dict):
+        raise _investigation_file_error(
+            path, f"inputs.json の target は object にする: {location}#target", check="request"
+        )
+    head = cast(dict[str, Any], target).get("head_sha")
+    if not isinstance(head, str) or not head:
+        raise _investigation_file_error(
+            path, f"inputs.json の target.head_sha は空でない文字列にする: {location}#target.head_sha", check="request"
+        )
+    return head
+
+
+def _read_investigation_result(path: Path, head: str) -> Any:
+    """result.json を読み、形と対象の HEAD を照合して InvestigationResult を作る。"""
+    location = str(path)
+
+    def fail(message: str, where: str = location) -> LoopError:
+        return LoopError(
+            2, "arguments", message, cause="input", errors=[{"check": "result", "location": where, "message": message}]
+        )
+
+    raw = read_json(path)
+    if not isinstance(raw, dict):
+        raise fail("result.json は object にする")
+    document = cast(dict[str, Any], raw)
+    if document.get("schema_version") != 1:
+        raise fail("result.json の schema_version は 1 にする", f"{location}#schema_version")
+    if document.get("kind") != "initial":
+        raise fail("result.json の kind は initial にする", f"{location}#kind")
+    target = document.get("target")
+    if not isinstance(target, dict) or cast(dict[str, Any], target).get("head_sha") != head:
+        raise fail(
+            f"result.json の target.head_sha が調査の対象の HEAD {head[:12]} と違う", f"{location}#target.head_sha"
+        )
+    status = document.get("status")
+    if status not in ("completed", "launch_failed", "failed", "timed_out"):
+        raise fail(
+            "result.json の status は completed・launch_failed・failed・timed_out のどれか", f"{location}#status"
+        )
+    agent = document.get("agent")
+    stop_confirmed = cast(dict[str, Any], agent).get("stop_confirmed") if isinstance(agent, dict) else None
+    if not isinstance(stop_confirmed, bool):
+        raise fail("result.json の agent.stop_confirmed は真偽値にする", f"{location}#agent.stop_confirmed")
+    status_reason = document.get("status_reason")
+    if status_reason is not None and not isinstance(status_reason, str):
+        raise fail("result.json の status_reason は文字列か null にする", f"{location}#status_reason")
+    recommendation = document.get("recommendation")
+    choice: str | None = None
+    if recommendation is not None:
+        if not isinstance(recommendation, dict):
+            raise fail("result.json の recommendation は null か object にする", f"{location}#recommendation")
+        choice_value = cast(dict[str, Any], recommendation).get("choice")
+        if choice_value not in ("fix_structure", "clarify_scope", "continue_current"):
+            raise fail(
+                "recommendation.choice は fix_structure・clarify_scope・continue_current のどれか",
+                f"{location}#recommendation.choice",
+            )
+        choice = cast(str, choice_value)
+    try:
+        digest = sha256_file(path)
+    except OSError as error:
+        raise fail(f"result.json を読めない: {error}") from error
+    return launch_state.InvestigationResult(
+        status=status,
+        status_reason=status_reason,
+        stop_confirmed=stop_confirmed,
+        recommendation=choice,
+        result_file=str(path),
+        result_sha256=digest,
+    )
+
+
+def _read_investigation_verdict(path: Path) -> Any:
+    """verdict.json を読み、形を照合して InvestigationVerdict を作る。"""
+    location = str(path)
+
+    def fail(message: str, where: str = location) -> LoopError:
+        return LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": "verdict", "location": where, "message": message}],
+        )
+
+    raw = read_json(path)
+    if not isinstance(raw, dict):
+        raise fail("verdict.json は object にする")
+    document = cast(dict[str, Any], raw)
+    if document.get("schema_version") != 1:
+        raise fail("verdict.json の schema_version は 1 にする", f"{location}#schema_version")
+    decision = document.get("decision")
+    if decision not in ("adopt", "partially_adopt", "reject", "not_applicable"):
+        raise fail(
+            "verdict.json の decision は adopt・partially_adopt・reject・not_applicable のどれか",
+            f"{location}#decision",
+        )
+    applies = document.get("applies_to_head")
+    if not isinstance(applies, dict):
+        raise fail("verdict.json の applies_to_head は object にする", f"{location}#applies_to_head")
+    applies_head = cast(dict[str, Any], applies).get("head")
+    if not isinstance(applies_head, str):
+        raise fail("applies_to_head.head は文字列にする", f"{location}#applies_to_head.head")
+    value = cast(dict[str, Any], applies).get("value")
+    if value not in ("yes", "partial", "no", "unknown"):
+        raise fail("applies_to_head.value は yes・partial・no・unknown のどれか", f"{location}#applies_to_head.value")
+    try:
+        digest = sha256_file(path)
+    except OSError as error:
+        raise fail(f"verdict.json を読めない: {error}") from error
+    return launch_state.InvestigationVerdict(
+        decision=decision,
+        applies_to_head=applies_head,
+        applies=value,
+        verdict_file=str(path),
+        verdict_sha256=digest,
+    )
+
+
+def investigation(
+    run_dir: Path, *, mark: str, evidence: str | None = None, reason: str | None = None
+) -> dict[str, Any]:
+    """初回調査の状態の遷移を記録する。拒否では run.json を書き換えない。"""
+    if mark not in ("launching", "launched", "reset", "relaunch", "ended", "additional"):
+        message = "--mark は launching・launched・reset・relaunch・ended・additional のどれか"
+        raise LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": "arguments", "location": "--mark", "message": message}],
+        )
+    run = load_run(run_dir)
+    if run.state in ("ended", "abandoned"):
+        raise LoopError(3, "state", f"run {run.run_id} は {run.state} で終わっている", cause="ended")
+    require_owner(run)
+    existing = load_cycles(run_dir)
+    if not existing or existing[-1].state != "planning":
+        state = existing[-1].state if existing else "未開始"
+        raise _order_error(run_dir, "investigation", f"計画の段階のサイクルが無い（最後のサイクル: {state}）")
+    if run.launch is None:
+        raise LoopError(
+            3,
+            "state",
+            f"run {run.run_id} に起動の記録が無い",
+            cause="launch_missing",
+            operations=[
+                _operation(
+                    "調査の判定を使わずに既存の手順で計画を続ける",
+                    "この run に起動の記録が無い（この変更より前の run）",
+                    "数え始めは、この変更の後に始めた起動から",
+                )
+            ],
+        )
+    fact: str | None = None
+    if mark in ("launching", "launched", "reset", "relaunch"):
+        if evidence is None:
+            message = f"--mark {mark} には --evidence（確かめた事実）が要る"
+            raise LoopError(
+                2,
+                "arguments",
+                message,
+                cause="input",
+                errors=[{"check": "arguments", "location": "--evidence", "message": message}],
+            )
+        fact = require_fact("--evidence", evidence)
+    if mark == "additional":
+        if reason is None:
+            message = "--mark additional には --reason（根拠）が要る"
+            raise LoopError(
+                2,
+                "arguments",
+                message,
+                cause="input",
+                errors=[{"check": "arguments", "location": "--reason", "message": message}],
+            )
+        fact = require_fact("--reason", reason)
+    launch = _launch_model(run)
+    assert launch is not None
+    timestamp = now()
+    detail: dict[str, Any]
+    try:
+        if mark == "launching":
+            assert fact is not None
+            target = launch_state.active_of(launch)
+            if target is None or target.state != "pending":
+                raise launch_state.LaunchStateError("state", "起動を待っている調査（pending）が無い")
+            request_dir = Path(target.request_dir)
+            request_path = request_dir / "request.md"
+            inputs_path = request_dir / "inputs.json"
+            _investigation_regular_file(request_path, check="request")
+            _investigation_regular_file(inputs_path, check="request")
+            inputs_head = _investigation_inputs_head(inputs_path)
+            try:
+                request_sha256 = sha256_file(request_path)
+            except OSError as error:
+                raise _investigation_file_error(
+                    request_path, f"request.md を読めない: {error}", check="request"
+                ) from error
+            updated = launch_state.mark_launching(
+                launch, lookup=fact, request_sha256=request_sha256, inputs_head=inputs_head, now=timestamp
+            )
+            detail = _investigation_detail(launch, updated, target)
+        elif mark == "launched":
+            assert fact is not None
+            target = launch_state.active_of(launch)
+            updated = launch_state.mark_launched(launch, evidence=fact, now=timestamp)
+            assert target is not None
+            detail = _investigation_detail(launch, updated, target)
+        elif mark == "reset":
+            assert fact is not None
+            updated, detail = launch_state.mark_reset(launch, evidence=fact, now=timestamp)
+        elif mark == "relaunch":
+            assert fact is not None
+            target = launch_state.active_of(launch)
+            updated = launch_state.mark_relaunch(launch, evidence=fact, now=timestamp)
+            assert target is not None
+            detail = _investigation_detail(launch, updated, target)
+        elif mark == "ended":
+            target = launch_state.ended_target(launch)
+            request_dir = Path(target.request_dir)
+            result_path = request_dir / "result.json"
+            _investigation_regular_file(result_path, check="result")
+            result = _read_investigation_result(result_path, target.head)
+            verdict = None
+            if result.status == "completed" and result.stop_confirmed:
+                verdict_path = request_dir / "verdict.json"
+                _investigation_regular_file(verdict_path, check="verdict")
+                verdict = _read_investigation_verdict(verdict_path)
+            updated = launch_state.mark_ended(launch, result=result, verdict=verdict, now=timestamp)
+            detail = _investigation_detail(launch, updated, target)
+        else:
+            assert fact is not None
+            updated, detail = launch_state.mark_additional(launch, reason=fact, now=timestamp)
+    except launch_state.LaunchStateError as error:
+        if error.check == "state":
+            raise _order_error(run_dir, "investigation", str(error)) from error
+        message = str(error)
+        raise LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": error.check, "location": str(run_dir / "run.json"), "message": message}],
+        ) from error
+    run.launch = updated.model_dump(mode="json")
+    save_run(run_dir, run)
+    return {
+        "status": "ok",
+        "run_dir": str(run_dir),
+        "launch": launch_state.summary(updated, cycles_in_run=len(existing)),
+        "investigation": detail,
+        "next": None,
+    }
+
+
 def _cycle_end_launch(
     run_dir: Path, run: RunRecord, cycle: CycleRecord, record: Mapping[str, Any], outcome: str
 ) -> Any:
@@ -3846,6 +4129,65 @@ def _cycle_end_launch(
     return updated
 
 
+def _structural_fix_push(run: RunRecord, cycle: CycleRecord, *, outcome: str, pushed_sha: str | None) -> Any:
+    """--structural-fix の照合。確認表と初回調査の記録の対応を確かめ、push を足した起動を返す。"""
+    if outcome != "fixes_pushed":
+        message = "--structural-fix は fixes_pushed の cycle-end にだけ渡せる"
+        raise LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": "structural", "location": "--structural-fix", "message": message}],
+        )
+    launch = _launch_model(run)
+    if launch is None:
+        raise LoopError(
+            3,
+            "state",
+            f"run {run.run_id} に起動の記録が無い",
+            cause="launch_missing",
+            operations=[
+                _operation(
+                    "--structural-fix を外して同じ cycle-end をやり直す",
+                    "この run に起動の記録が無い（この変更より前の run）",
+                    "構造修正の push は、この変更の後に始めた起動から記録する",
+                )
+            ],
+        )
+    assert pushed_sha is not None  # fixes_pushed は _check_cycle_push を通っている
+    checks_path = Path(run.review_dir) / "structural-checks" / f"{pushed_sha}.md"
+
+    def fail(message: str, check: str = "structural") -> LoopError:
+        return LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": check, "location": str(checks_path), "message": message}],
+        )
+
+    if checks_path.is_symlink() or not checks_path.is_file():
+        raise fail(f"構造修正の確認表が通常ファイルでない: {checks_path}")
+    try:
+        checks_text = checks_path.read_text(encoding="utf-8")
+        checks_sha256 = sha256_file(checks_path)
+    except (OSError, UnicodeDecodeError) as error:
+        raise fail(f"構造修正の確認表を読めない: {error}") from error
+    try:
+        return launch_state.structural_push(
+            launch,
+            sha=pushed_sha,
+            run_id=run.run_id,
+            cycle=cycle.cycle,
+            checks_file=str(checks_path),
+            checks_text=checks_text,
+            checks_sha256=checks_sha256,
+        )
+    except launch_state.LaunchStateError as error:
+        raise fail(str(error), check=error.check) from error
+
+
 def cycle_end(
     run_dir: Path,
     *,
@@ -3854,6 +4196,7 @@ def cycle_end(
     role_runs: Sequence[Path] = (),
     record_file: Path | None = None,
     pushed_sha: str | None = None,
+    structural_fix: bool = False,
     github: GitHub | None = None,
 ) -> dict[str, Any]:
     run = load_run(run_dir)
@@ -3950,6 +4293,8 @@ def cycle_end(
             if result.get("blocked_by") == "base_conflict":
                 follow_up = "base_conflict"
 
+    if structural_fix:
+        run.launch = _structural_fix_push(run, cycle, outcome=outcome, pushed_sha=pushed_sha).model_dump(mode="json")
     if run.launch is not None and outcome in ("fixes_pushed", "no_fix_needed"):
         run.launch = _cycle_end_launch(run_dir, run, cycle, record, outcome).model_dump(mode="json")
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
@@ -7024,9 +7369,21 @@ def parser() -> argparse.ArgumentParser:
     end.add_argument("--role-run", type=Path, action="append", default=[])
     end.add_argument("--record-file", type=Path)
     end.add_argument("--pushed-sha", metavar="SHA", help="fixes_pushed のとき、自分が push して読み戻した完全な SHA")
+    end.add_argument(
+        "--structural-fix",
+        action="store_true",
+        help="このサイクルの push を構造修正として記録する（確認表と初回調査の記録を照合）",
+    )
     count = commands.add_parser("tally", help="採否の後に有効なレビューを数え、初回調査の判定を返す")
     count.add_argument("--run", type=Path, required=True)
     count.add_argument("--decisions", type=Path, required=True, help="採否の判断を入れた JSON（decisions が list）")
+    invest = commands.add_parser("investigation", help="初回調査の状態の遷移を記録する")
+    invest.add_argument("--run", type=Path, required=True)
+    invest.add_argument(
+        "--mark", required=True, choices=("launching", "launched", "reset", "relaunch", "ended", "additional")
+    )
+    invest.add_argument("--evidence", help="launching・launched・reset・relaunch の根拠（確かめた事実）")
+    invest.add_argument("--reason", help="additional の根拠（判断 ID・確認済みの一覧の ID・欠陥の種類の ID）")
     done = commands.add_parser("finish")
     done.add_argument("--run", type=Path, required=True)
     done.add_argument("--abort", help="permission|environment|external: <具体的な障害>")
@@ -7095,7 +7452,10 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             role_runs=args.role_run,
             record_file=args.record_file,
             pushed_sha=pushed_sha,
+            structural_fix=args.structural_fix,
         )
+    if name == "investigation":
+        return investigation(args.run.resolve(), mark=args.mark, evidence=args.evidence, reason=args.reason)
     if name == "finish":
         return finish(args.run.resolve(), abort=args.abort)
     if name == "reconcile":
