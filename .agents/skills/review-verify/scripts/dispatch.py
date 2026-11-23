@@ -20,7 +20,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast, get_args
+from typing import Any, TypedDict, cast, get_args
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -323,6 +323,10 @@ def read_verified(data: FixInput) -> dict[str, Any]:
     return verified
 
 
+class _ReferenceKwargs(TypedDict, total=False):
+    references: list[str]
+
+
 def dispatch(
     config: Config,
     request: Mapping[str, Any],
@@ -366,6 +370,17 @@ def dispatch(
     verified = read_verified(data)
     if retry is not None and ordered_json(verified) != ordered_json(retry.verified):
         raise ValueError(RETRY_VERIFIED_CHANGED)
+    pr = as_object(verified.get("pr")) or {}
+    pr_repository = pr.get("repository")
+    pr_number = pr.get("number")
+    reference_kwargs: _ReferenceKwargs = (
+        {"references": [f"https://github.com/{pr_repository}/pull/{pr_number}"]}
+        if isinstance(pr_repository, str)
+        and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", pr_repository)
+        and type(pr_number) is int
+        and pr_number > 0
+        else {}
+    )
     review_dir = Path(data.review_dir)
     check_review_directories(review_dir)
     review_snapshot = snapshot_review(review_dir)
@@ -449,6 +464,7 @@ def dispatch(
         adapter_loader=adapter_loader,
         write_exceptions=exceptions,
         payload_check=payload_check,
+        **reference_kwargs,
     )
     result: dict[str, Any] = {
         "launcher": "dispatch",

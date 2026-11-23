@@ -167,6 +167,110 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   要求した設定を実測値としてコピーしない。未観測の項目は null / 空 map。
   collect はローカルの出力解析だけを行い、プロセスを起動したり無期限に待ったりしない。
 
+最終応答の保存
+--------------
+
+runner は、結果の ``payload`` とは別に、JSON の抽出前の ``ResponseSink.text`` を保存する。
+``json`` と ``text`` のどちらの役割でも、説明を含む最終応答を切り詰めずに残す。
+試行の成功・失敗や本文の大きさでは除かない。ループやスキルが試行の作業領域を片付けた後も読める。
+
+``Attempt.response_record``
+  起動した試行の保存結果を示す ``ResponseRecord | None``。
+  ``state`` は ``saved`` / ``skipped`` / ``failed``、``reason`` は以下の分類または ``null``。
+  ``path`` は ``saved`` のときだけ保存ファイルのパスで、それ以外は ``null``。
+  起動前に終わった試行（準備の失敗・``unsupported``・起動前の中断など）や、この欄が無い古い記録では ``null`` として読む。
+  CLI の ``result.json`` や、呼び出し元が ``Attempt`` を保存する記録に残る。
+  理由に例外のメッセージや本文は含めない。保存・判定・片付けの失敗は、試行の ``state``・``payload``・fallback の判断・バッチの ``state`` を変えない。
+
+保存の判定は、起動した試行ごとに次の順で行い、最初に該当した理由を記録する。
+
+#. ``stop_confirmed`` が偽なら ``skipped`` / ``stop_unconfirmed``。
+#. ``sensitive_paths`` が空でないなら ``skipped`` / ``sensitive``。
+#. 次の条件をすべて満たさなければ ``skipped`` / ``no_response``。
+
+   - ``ProcessResult.state`` が ``None`` かつ ``exit_code`` が ``0``（runner の監督結果が正常終了）。
+   - ``ResponseSink.error`` が ``None`` または ``json_object``（完了した本文から JSON を抽出できなかった場合）。
+   - ``collection_diagnostic.reason`` が無いか、最終応答を確かめた後の拒否 ``invalid_response`` / ``receipt_present`` / ``receipt_unavailable`` のいずれか。
+   - ``ResponseSink.text`` が文字列で、空文字列でも空白だけでもない。
+
+#. runner の checkout の雛形（``.devcontainer/agent-runner.toml``）に ``agent_id`` と ``runtime`` の組が無ければ ``skipped`` / ``not_in_template``。雛形を読めなければ ``failed`` / ``template_unreadable``。
+#. 全試行で runner が把握した秘密（環境から読んだ値や adapter が追加した値）を本文・参照から安全に伏せられなければ ``failed`` / ``redaction_failed``。例えば、重なった秘密をすべて伏せられたか確かめられないときが該当する。
+
+``保存先``
+  ``<ワークスペースの main worktree>/tmp/agents/agent-runner-responses/<YYYY-MM-DD>/<run_id>.<request_id>.attempt-<n>.json``。
+  runner のモジュールの置き場所から、``agent_tmp.py root`` と同じ規則で main worktree を解決する。
+  Git の common dir の名前が ``.git`` で、その親が ``git rev-parse --show-toplevel`` の結果と一致することを確かめる。
+  feature worktree から実行しても親の main worktree に書く。
+  ``tmp/agents`` が Git に無視されていることを確かめ、シンボリックリンクで別の場所へ転送されるパスは使わない。
+  日付は保存時点の UTC、``run_id`` と ``request_id`` は runner が生成する UUID v4 の 32 桁の 16 進文字列で、同時実行でも名前が衝突しない。
+  保存先と日付のディレクトリは 0700、ファイルは 0600。
+  保存先を解決・検証できない場合や、保存先・日付のディレクトリがシンボリックリンクまたはディレクトリ以外の場合は、書かずに ``failed`` / ``store_unavailable`` とする。
+  同じ日付のディレクトリの一時ファイルに書いて ``fsync`` し、``os.replace`` で配置する。
+  容量不足や UTF-8 に変換できない本文などで書き込めなければ、一時ファイルがあれば削除し、``failed`` / ``write_failed`` とする。
+  書けたときは ``saved`` とする。runner が知らない秘密や私的な内容は残りうるので、保存先は私的なデータとして扱う。
+
+``run_workflow(..., references: Sequence[str] = ())``
+  呼び出し元が構造として持つ対象の PR・Issue を、``https://github.com/<owner>/<repo>/pull/<number>`` または ``https://github.com/<owner>/<repo>/issues/<number>`` の形で渡すキーワード引数。
+  番号は先頭に 0 を付けない正の整数。文字列を直接渡した場合や、要素がこの形式に合わない場合は、作業領域を作る前に ``RunnerError`` で拒否する。
+  保存する ``subject_references`` にだけ使い、依頼文や結果の判定には使わない。
+  レビュー修正ループの ``loop.py`` のレビュアー起動、review-fix-planning の ``run_roles.py``、review-verify の ``dispatch.py`` の fix-check が対象 PR をこの引数で渡す。
+  fix-check は確認済み一覧の ``pr`` からリポジトリと番号を取得できないときは渡さない。
+
+``run_workflow(..., response_store: Path | None = None)``
+  保存と片付けの対象を差し替えるキーワード引数。``None`` なら上記の既定の保存先を使う。
+  テストでは ``tmp_path`` を渡して実際の保存先を使わずに検証できる。
+
+保存する形式は 1 試行につき 1 ファイルの JSON object。
+
+.. list-table::
+   :header-rows: 1
+
+   * - キー
+     - 中身
+   * - ``schema_version``
+     - ``1``。
+   * - ``saved_at``
+     - 保存時刻。UTC の ISO 8601 で秒まで、末尾に ``Z`` が付く。
+   * - ``run_id`` / ``request_id`` / ``attempt``
+     - 試行の識別情報。``attempt`` は 1 から始まる試行番号。
+   * - ``workflow`` / ``role`` / ``agent_id`` / ``runtime`` / ``result_shape``
+     - 依頼の識別情報。
+   * - ``state``
+     - 試行の最終状態（``Attempt.state``）。
+   * - ``subject_references``
+     - 呼び出し元が ``references`` で渡した対象の参照を伏せ字にした文字列の配列。件数の上限は設けない。
+   * - ``prompt_references``
+     - 依頼文から取り出した参照を伏せ字にした文字列の配列。件数の上限は設けない。
+   * - ``response``
+     - 伏せ字にした最終応答の全文。JSON を取り出す前の、説明を含む本文を切り詰めずに残す。
+   * - ``response_length``
+     - 伏せ字にした後の UTF-8 のバイト数。
+
+``prompt_references``
+  呼び出し元の依頼文から次の参照だけを取り出し、重複を除いて出現順に並べる。
+  runner が前置する作業範囲の指示は対象にせず、依頼文の全文も保存しない。
+  構造で渡された ``subject_references`` を補うための欄であり、依頼の対象を特定するときはこの欄だけに頼らない。
+
+  - GitHub の Issue・PR の URL（``https://github.com/<owner>/<repo>/issues/<number>`` または ``https://github.com/<owner>/<repo>/pull/<number>``。後続の ``#...``・``?...``・``/files`` などは落とす）。
+  - ``<owner>/<repo>#<number>``。
+  - ``#<number>``。``#1155-feat/...`` のようなレビューディレクトリ名の一部も含む。直前の文字が ASCII の数字・``&``・``#`` のときは取り出さない（例: 文字参照 ``&#123;``）。英字・かな・漢字の直後は取り出す。
+
+``保持と片付け``
+  保持期間は 30 日。runner は、上の保存条件 1〜4 を通った試行があるバッチでのみ保存先を解決し、バッチの保存判定後に 1 回、保存先を検証してから片付ける。
+  既定の保存先を解決できない場合や検証に通らない場合、保存先がまだ無い場合は何もしない。保存先の外は見ない。
+  保存先直下の、名前が ``YYYY-MM-DD`` の実在する UTC の日付で、シンボリックリンクではないディレクトリのうち、今日（UTC）から 30 日より前のものだけを対象にする。
+  その中の通常ファイル（シンボリックリンクを除く）で、次の照合により runner が書いたと確認できるものだけを ``unlink`` する。
+
+  - ファイル名が ``<32 桁の 16 進文字列>.<32 桁の 16 進文字列>.attempt-<試行番号>.json`` の形である。
+  - JSON object として読め、``schema_version`` が ``1`` で、``run_id``・``request_id``・``attempt`` がファイル名と一致する。
+  - ``saved_at`` の UTC の日付がディレクトリ名と一致する。
+
+  照合できないファイル、読めないファイル、異常終了で残った一時ファイルなど別の名前のファイルは消さない。
+  空になった日付のディレクトリだけを ``rmdir`` し、保存先自体は残す。
+  同時実行で先に消された場合などの ``OSError``（``FileNotFoundError`` を含む）は無視する。
+  片付けの失敗は ``response_record`` にも影響しない。
+  この保存先はセッションディレクトリではなく、``agent_tmp.py rm`` の対象外。人もエージェントも手で消さない。
+
 request と receipt
 ------------------
 
@@ -222,7 +326,8 @@ Result
 Attempt
   agent_id / state / reported_state / identity / exit_code / elapsed_seconds / stop_confirmed /
   work_dir / stdout_path / stderr_path / request_path / sensitive_paths / payload / denied_tools /
-  collection_diagnostic / preparation_diagnostic / result_diagnostic。
+  collection_diagnostic / preparation_diagnostic / result_diagnostic / response_record。
+  response_record の詳細は「最終応答の保存」の節。
   sensitive_paths は、停止未確認または安全な redact ができず、秘密が残る可能性のある
   receipt やランタイムの既知保持物（Devin の ``export.json`` など）のパス。
   プロセス作成前の unsupported などでは path が null の場合がある。

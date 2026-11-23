@@ -316,6 +316,24 @@ class ResultDiagnostic(StrictModel):
     payload_check: PayloadCheckDiagnostic | None = None
 
 
+class ResponseRecord(StrictModel):
+    state: Literal["saved", "skipped", "failed"]
+    reason: (
+        Literal[
+            "stop_unconfirmed",
+            "sensitive",
+            "no_response",
+            "not_in_template",
+            "template_unreadable",
+            "redaction_failed",
+            "store_unavailable",
+            "write_failed",
+        ]
+        | None
+    ) = None
+    path: Path | None = None
+
+
 class Attempt(StrictModel):
     agent_id: Identifier
     state: State
@@ -342,6 +360,9 @@ class Attempt(StrictModel):
     preparation_diagnostic: PreparationDiagnostic | None = None
     # Failed result checks; diagnostic only, never used for state or fallback.
     result_diagnostic: ResultDiagnostic | None = None
+    # Response retention; diagnostic only, never used for state or fallback.
+    # Records written before the field existed read as None.
+    response_record: ResponseRecord | None = None
 
 
 class Result(StrictModel):

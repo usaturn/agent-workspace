@@ -28,8 +28,10 @@ stdin へ渡す。
      [--skill <source>]... <agent.args...>
 
 ``--print --mode json`` が非対話の JSON イベント出力、``--no-session`` が
-セッションを保存しない ephemeral な実行にする。``agent.effort`` は
-``--thinking`` に変換する。
+セッションを保存しない ephemeral な実行にする。
+Pi のセッション記録には残らないが、runner が停止を確認し、ほかの保存条件も満たした試行の最終応答は、
+`インターフェース <../interfaces.rst>`_ の「最終応答の保存」に示す保存先に残る。
+``agent.effort`` は ``--thinking`` に変換する。
 
 ``--no-approve`` は、その run に限り project trust を拒否する指定である。
 ツール実行の承認プロンプトの抑止でも、sandbox のようなアクセス制限でもない。

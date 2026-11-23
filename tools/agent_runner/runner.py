@@ -16,12 +16,14 @@ import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from itertools import combinations_with_replacement
 from pathlib import Path
 from typing import TypedDict, cast, get_args
 
 from pydantic import ValidationError
 
+from tools.agent_runner import responses
 from tools.agent_runner.adapters import (
     Adapter,
     AdapterContext,
@@ -52,9 +54,12 @@ from tools.agent_runner.models import (
     PreparationDiagnostic,
     Receipt,
     Request,
+    ResponseRecord,
     Result,
     ResultDiagnostic,
     ResultError,
+    ResultShape,
+    Runtime,
     State,
 )
 from tools.agent_runner.process import execute, redact_file
@@ -256,6 +261,9 @@ def _single_line(value: object) -> bool:
 
 _STATES = frozenset(get_args(State))
 _RESULT_FAILURES = frozenset({"response_failed", "invalid_result", "missing_result"})
+# Collector refusals raised after the final response itself was confirmed. Any other
+# reason (agy's incomplete or unsuccessful stream, for example) leaves it unconfirmed.
+_CONFIRMED_RESPONSE_REASONS = frozenset({"invalid_response", "receipt_present", "receipt_unavailable"})
 
 
 def _reported(outcome: AdapterOutcome, receipt: Receipt | None) -> State | None:
@@ -450,6 +458,123 @@ def agent_environment(ambient: Mapping[str, str], agent: Agent) -> dict[str, str
     return environment
 
 
+def _subject_references(value: object) -> tuple[str, ...]:
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        raise RunnerError()
+    checked: list[str] = []
+    for ref in cast(Sequence[object], value):
+        if not isinstance(ref, str) or responses.SUBJECT_REFERENCE.fullmatch(ref) is None:
+            raise RunnerError()
+        checked.append(ref)
+    return tuple(checked)
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingResponse:
+    text: str | None
+    final_unconfirmed: bool
+    number: int
+    runtime: Runtime
+    result_shape: ResultShape
+
+
+def _retain_responses(
+    results: list[Result],
+    pending: dict[Path, _PendingResponse],
+    *,
+    run_id: str,
+    workflow: str,
+    prompt: str,
+    references: tuple[str, ...],
+    secrets: set[str],
+    response_store: Path | None,
+) -> None:
+    store: Path | None = None
+    store_resolved = False
+    try:
+        template = responses.template_agents() if pending else {}
+    except Exception:
+        template = None
+    try:
+        prompt_refs = responses.prompt_references(prompt) if pending else []
+    except Exception:
+        prompt_refs = None
+
+    def redact(value: str) -> str:
+        redacted = _redact_text(value, secrets)
+        # A credential can itself be part of the replacement marker.
+        if any(secret in redacted for secret in secrets):
+            raise ValueError("cannot retain redacted text")
+        return redacted
+
+    def retain(result: Result, item: Attempt, collected: _PendingResponse) -> ResponseRecord:
+        nonlocal store, store_resolved
+        if not item.stop_confirmed:
+            return ResponseRecord(state="skipped", reason="stop_unconfirmed")
+        if item.sensitive_paths:
+            return ResponseRecord(state="skipped", reason="sensitive")
+        if collected.text is None or collected.final_unconfirmed:
+            return ResponseRecord(state="skipped", reason="no_response")
+        if template is None:
+            return ResponseRecord(state="failed", reason="template_unreadable")
+        if template.get(item.agent_id) != collected.runtime:
+            return ResponseRecord(state="skipped", reason="not_in_template")
+        if not store_resolved:
+            # Only an eligible attempt triggers store lookup and end-of-batch pruning.
+            store_resolved = True
+            try:
+                store = responses.default_store() if response_store is None else response_store.absolute()
+            except Exception:
+                store = None
+        if prompt_refs is None:
+            return ResponseRecord(state="failed", reason="redaction_failed")
+        try:
+            text = redact(collected.text)
+            subjects = [redact(ref) for ref in references]
+            prompt_references = [redact(ref) for ref in prompt_refs]
+        except Exception:
+            return ResponseRecord(state="failed", reason="redaction_failed")
+        if store is None:
+            return ResponseRecord(state="failed", reason="store_unavailable")
+        path = responses.write_entry(
+            store,
+            responses.ResponseEntry(
+                schema_version=1,
+                saved_at=datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                run_id=run_id,
+                request_id=result.request_id,
+                attempt=collected.number,
+                workflow=workflow,
+                role=result.role,
+                agent_id=item.agent_id,
+                runtime=collected.runtime,
+                result_shape=collected.result_shape,
+                state=item.state,
+                subject_references=subjects,
+                prompt_references=prompt_references,
+                response=text,
+                response_length=len(text.encode("utf-8")),
+            ),
+        )
+        return ResponseRecord(state="saved", path=path)
+
+    for result in results:
+        for item in result.attempts:
+            if item.request_path is None or (collected := pending.pop(item.request_path, None)) is None:
+                continue
+            try:
+                item.response_record = retain(result, item, collected)
+            except responses.StoreUnavailable:
+                item.response_record = ResponseRecord(state="failed", reason="store_unavailable")
+            except Exception:
+                item.response_record = ResponseRecord(state="failed", reason="write_failed")
+    if store is not None:
+        try:
+            responses.prune(store, today=datetime.now(UTC).date())
+        except Exception:
+            pass
+
+
 def run_workflow(
     config: Config,
     workflow: str,
@@ -464,6 +589,8 @@ def run_workflow(
     environment: Mapping[str, str] | None = None,
     write_exceptions: Sequence[str] = (),
     payload_check: Callable[[Payload], object] | None = None,
+    references: Sequence[str] = (),
+    response_store: Path | None = None,
 ) -> BatchResult:
     """Execute a batch synchronously; keep every artifact/worktree, even on failure.
 
@@ -479,12 +606,15 @@ def run_workflow(
     matching receipt before redaction. Only True accepts it; any other return or an
     exception is invalid_result and allows the next explicit fallback. A nonempty
     list or tuple of strings supplies problems for the redacted result diagnostic.
+    references are canonical GitHub PR or issue URLs attached only to retained responses.
+    response_store overrides the default private response directory in the main worktree.
     """
     started = time.monotonic()
     depth = check_depth()
     config = validate_config(config, workflow)
     # A bare string is also a Sequence[str]; never list it one character per line.
     exceptions = () if isinstance(write_exceptions, str) else tuple(write_exceptions)
+    subject_references = _subject_references(references)
     if (
         type(concurrency) is not int
         or concurrency < 1
@@ -524,8 +654,9 @@ def run_workflow(
     ambient = {**literal_environ(), **(environment or {})}
     runs = chain_runs(run_id, ambient.get(RUNS_ENV))
     secrets = secret_values(dict(os.environ)) | secret_values(ambient)
-    # Keep raw diagnostics internal until every attempt has contributed its secrets.
+    # Keep raw diagnostics and responses internal until every attempt has contributed its secrets.
     pending_diagnostics: dict[Path, ResultDiagnostic] = {}
+    pending_responses: dict[Path, _PendingResponse] = {}
 
     async def attempt(role_name: str, agent_id: str, request_id: str, number: int, until: float) -> Attempt:
         attempt_started = time.monotonic()
@@ -704,6 +835,24 @@ def run_workflow(
             pending_diagnostics[request_path] = ResultDiagnostic(
                 response=collected.response, errors=collected.findings, payload_check=collected.check
             )
+        if process.state != "launch_failed":
+            response = collected.response
+            pending_responses[request_path] = _PendingResponse(
+                text=response,
+                final_unconfirmed=process.state is not None
+                or process.exit_code != 0
+                or context.response_sink.error not in (None, "json_object")
+                or (
+                    collected.collection_diagnostic is not None
+                    and collected.collection_diagnostic.reason is not None
+                    and collected.collection_diagnostic.reason not in _CONFIRMED_RESPONSE_REASONS
+                )
+                or response is None
+                or not response.strip(),
+                number=number,
+                runtime=agent.runtime,
+                result_shape=role.result_shape,
+            )
         return Attempt(
             agent_id=agent_id,
             state=state,
@@ -786,6 +935,16 @@ def run_workflow(
                 # Cancellation between collection and fallback can replace the state.
                 if diagnostic is not None and item.state in _RESULT_FAILURES:
                     item.result_diagnostic = _scrub_result_diagnostic(diagnostic, secrets)
+    _retain_responses(
+        results,
+        pending_responses,
+        run_id=run_id,
+        workflow=workflow,
+        prompt=prompt,
+        references=subject_references,
+        secrets=secrets,
+        response_store=response_store,
+    )
     successful = sum(result.state in {"success", "self"} for result in results)
     state = (
         "self"
