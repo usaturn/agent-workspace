@@ -26,7 +26,8 @@ class InvalidInput(Exception):
 
 
 class ScanFailed(Exception):
-    pass
+    def __init__(self, status: int = 1) -> None:
+        self.status = status
 
 
 class Parser(argparse.ArgumentParser):
@@ -106,7 +107,7 @@ def scan_range(cwd: Path, base: str, head: str, extra: list[str]) -> None:
         except OSError as exc:
             raise ScanFailed from exc
         if result.returncode:
-            raise ScanFailed
+            raise ScanFailed(result.returncode if result.returncode > 0 else 128 - result.returncode)
 
 
 def commit_scan(cwd: Path, name: str, remote: str, branch: str, policy: str) -> str:
@@ -162,6 +163,7 @@ def main() -> int:
             cmd.add_argument("base")
             cmd.add_argument("head")
             cmd.add_argument("extra", nargs=argparse.REMAINDER)
+    preserve_status = False
     try:
         args = parser.parse_args()
         if Path.cwd() != ROOT or not args.cwd.is_absolute() or not args.cwd.is_dir():
@@ -173,6 +175,7 @@ def main() -> int:
             if args.mode == "scan-base":
                 print(scan_base(args.cwd, args.remote, args.branch))
             elif args.mode == "scan-range":
+                preserve_status = True
                 scan_range(args.cwd, args.base, args.head, args.extra)
             else:
                 print(commit_scan(args.cwd, args.name, args.remote, args.branch, args.policy))
@@ -182,9 +185,9 @@ def main() -> int:
     except OSError:
         print("Cannot access scan input or tool", file=sys.stderr)
         return 2
-    except ScanFailed:
+    except ScanFailed as exc:
         print("Secret scan failed or found a secret", file=sys.stderr)
-        return 1
+        return exc.status if preserve_status else 1
     return 0
 
 
