@@ -1,12 +1,12 @@
 ---
 name: rst-writer
-description: 単一の reStructuredText（.rst）文書を作成・編集するときに使う。手順書・解説・短い運用ガイドも対象に含む。MaatLog・OSS Python Extension の profile による作成・編集に加え、profile を省略した場合に、ワークスペース（agent-workspace）の既存・新規 RST を profile を使わない最小編集モードで扱う（依頼が文書の所属先として登録プロジェクトを示す場合はそのプロジェクトの規則に従う）。文書群全体の構成ではなく、単一の RST ページの作成・追記・修正が対象。
+description: 単一の reStructuredText（.rst）文書を作成・編集するときに使う。手順書・解説・短い運用ガイドも対象に含む。MaatLog・OSS Python Extension の profile による作成・編集に加え、profile を省略した場合に、ワークスペース（agent-workspace）の既存・新規 RST を profile を使わない最小編集モードで扱う（ただし、profile と target_path を省略した新規作成で、依頼が文書の所属先として登録プロジェクトを明示している場合は、そのプロジェクトの規則に従う）。文書群全体の構成ではなく、単一の RST ページの作成・追記・修正が対象。
 ---
 
 # RST の作成・編集
 
 単一ページを、入力仕様と、判定結果に応じて選んだ profile または最小編集モードに従って書く。
-`profile` 省略時の扱い（依頼が文書の所属先として示すプロジェクトの規則、route check、最小編集モード）は [入る条件と判定順](references/profile-interface.md#入る条件と判定順) に従う。OSS Python Extension の14種は `profile=oss-python-extension` が明示されたときだけ利用する。
+`profile` 省略時は [入る条件と判定順](references/profile-interface.md#入る条件と判定順) に従う。このうち、新規で `target_path` も省略し、依頼が文書の所属先として登録プロジェクトを明示している場合は、そのプロジェクトの規則に従う。OSS Python Extension の14種は `profile=oss-python-extension` が明示されたときだけ利用する。
 利用可能な組み合わせと実在する template の定義元は [文書種別表](references/document-types.md) である。
 
 ## 入力を確認する
@@ -83,6 +83,6 @@ Git 管理外の root では `git status` に頼らず、予定する作成・li
 | 親 cwd から呼び出された | draft の親 root と用語集・lint の公開 root を分けて確認する |
 | 出力先や言語が明示された | profile の既定値で置換しない |
 | OSS を明示された | 入力仕様の必須値と対象 project の条件を確認し、OSS profile と対応 template を使う |
-| profile が省略された | [入る条件と判定順](references/profile-interface.md#入る条件と判定順) に従う。新規で `target_path` を省略し、依頼が文書の所属先としてプロジェクトを明示している場合は、route check に先立ってそのプロジェクトの規則ファイルに従う。それ以外は判定順の route check の結果で分ける |
+| profile が省略された | [入る条件と判定順](references/profile-interface.md#入る条件と判定順) に従う。新規で `target_path` も省略し、依頼が文書の所属先として登録プロジェクトを明示している場合は、変更先を決めるための `route_of` は行わず、そのプロジェクトの規則ファイルに従う |
 | lint の backup や lint/build が作った物を掃除する | 作業前の記録と照合し、今回の作業が新たに作った物だけを消す。作業前からの再生成可能な build 出力は上書きを報告して削除せず、その他の既存ファイルは untracked でも削除・変更しない |
 | 旧 guide を指定された | [移行案内](references/rst-style-guide.md) から共通 guide と MaatLog profile を読む |
