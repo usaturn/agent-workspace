@@ -13,19 +13,27 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from contextlib import suppress
+from functools import cache
 from pathlib import Path
-from typing import Any, Literal, Self, TypedDict, Unpack, cast, get_args
+from typing import Annotated, Any, Literal, Self, TypedDict, Unpack, cast, get_args
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 
 ROOT = Path(__file__).resolve().parents[4]
 SHA_PATTERN = r"^[0-9a-f]{40}$"
+FULL_SHA_PATTERN = r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$"
+HEAD_PREFIX = "refs/heads/"
+CLAIM_PREFIX = "agent-claims/"
+OPEN_PR_LIMIT = 1000
+FullSha = Annotated[str, Field(pattern=FULL_SHA_PATTERN)]
 ATTEMPT_FILE = "issue-to-pr-attempt.json"
 ATTEMPT_LOCK_PREFIX = "issue-to-pr-attempt: "
 BINDING_REF = "issueToPrBaseRef"
@@ -71,6 +79,85 @@ class AttemptRecord(AttemptMarker):
     branch: str
     ref: str
     sha: str = Field(pattern=SHA_PATTERN)
+
+
+class _AdoptFacts(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+
+class _FollowupIssue(_AdoptFacts):
+    repo: str
+    number: int
+    is_board_child: bool
+
+
+class _FollowupOwn(_AdoptFacts):
+    claim_sha: FullSha | None
+
+
+class _FollowupState(_AdoptFacts):
+    issue: _FollowupIssue
+    claim_sha: FullSha | None
+    own: _FollowupOwn
+
+
+class _ClosingIssueOwner(_AdoptFacts):
+    login: str
+
+
+class _ClosingIssueRepo(_AdoptFacts):
+    owner: _ClosingIssueOwner
+    name: str
+
+
+class _ClosingIssue(_AdoptFacts):
+    number: int = Field(gt=0)
+    repository: _ClosingIssueRepo | None = None
+    url: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def url_has_repo(cls, url: str | None) -> str | None:
+        if url is not None:
+            parsed = urlsplit(url)
+            if not (
+                parsed.scheme in ("http", "https")
+                and parsed.netloc
+                and re.fullmatch(r"/[^/]+/[^/]+/issues/[1-9][0-9]*", parsed.path)
+            ):
+                raise ValueError("関連 Issue の URL からリポジトリを特定できません")
+        return url
+
+    def matches_repo(self, repository: str) -> bool:
+        names: list[str] = []
+        if self.repository is not None:
+            names.append(f"{self.repository.owner.login}/{self.repository.name}")
+        if self.url is not None:
+            names.append("/".join(urlsplit(self.url).path.split("/")[1:3]))
+        return not names or any(name.casefold() == repository.casefold() for name in names)
+
+
+class _OpenPr(_AdoptFacts):
+    number: int = Field(gt=0)
+    head_ref_name: str = Field(alias="headRefName")
+    base_ref_name: str = Field(alias="baseRefName")
+    is_cross_repository: bool = Field(alias="isCrossRepository")
+    url: str
+    body: str | None
+    closing_issues: list[_ClosingIssue] | None = Field(alias="closingIssuesReferences")
+
+
+_OPEN_PRS = TypeAdapter(list[_OpenPr])
+
+
+class _CheckedResources(TypedDict):
+    worktrees: list[str]
+    local_branches: list[str]
+    remote_branches: list[str]
+    open_prs: list[int]
+    claim_sha: str | None
+    excluded_own_claim_sha: str | None
+    isolated_worktrees: list[str]
 
 
 class RejectionDetails(TypedDict, total=False):
@@ -241,30 +328,28 @@ def resolve(checkout: Path, branch: str, source: Source, issue: int, output: Pat
     return info.model_dump()
 
 
-def _matches_record_url(path: Path, url: str) -> bool:
+def _load_followup_state(path: Path, repository: str, issue: int) -> _FollowupState:
+    if not path.is_file():
+        raise InputError("followup の状態を読めません", check="followup_state", location=str(path))
     try:
-        result: object = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError, UnicodeError, json.JSONDecodeError:
-        return False
-    if not isinstance(result, dict):
-        return False
-    fields = cast(dict[str, object], result)
-    return fields.get("status") in ("posted", "already_posted") and fields.get("url") == url
+        state = _FollowupState.model_validate_json(path.read_bytes())
+    except (OSError, ValidationError) as exc:
+        raise InputError(
+            f"followup の状態を読めないか、形式が不正です: {path}", check="followup_state", location=str(path)
+        ) from exc
+    if state.issue.repo.casefold() != repository.casefold() or state.issue.number != issue:
+        raise InputError(
+            f"followup の状態が指定した Issue と一致しません: {path}", check="followup_state", location=str(path)
+        )
+    if state.claim_sha is not None:
+        state.claim_sha = state.claim_sha.lower()
+    if state.own.claim_sha is not None:
+        state.own.claim_sha = state.own.claim_sha.lower()
+    return state
 
 
-def _matching_sessions(state_root: Path, issue: int, current_session: Path, url: str | None) -> list[Path]:
-    if not url:
-        return []
-    return [
-        candidate
-        for candidate in state_root.glob(f"issue-{issue}-run-record.*")
-        if candidate.is_dir(follow_symlinks=False)
-        and candidate.resolve() != current_session
-        and any(_matches_record_url(result, url) for result in candidate.glob("record/*/result.json"))
-    ]
-
-
-def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[str, object]:
+@cache
+def _load_resume_check() -> Any:
     # resolve_issue.py が base の入力検査に使うときは、再開検査の依存を読み込まない。
     spec = importlib.util.spec_from_file_location(
         "issue_to_pr_resume_check_for_base_info", Path(__file__).resolve().with_name("resume_check.py")
@@ -273,11 +358,264 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
     resume_check: Any = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = resume_check
     spec.loader.exec_module(resume_check)
+    return resume_check
 
+
+def _read_json_object(path: Path) -> dict[str, object]:
+    value: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("JSON オブジェクトではありません")
+    return cast(dict[str, object], value)
+
+
+def _belongs_to_other_issue(candidate: Path, repository: str, issue: int) -> bool:
+    for name in ("target.json", "request.json"):
+        path = candidate / name
+        if not path.is_file():
+            continue
+        try:
+            fields = _read_json_object(path)
+        except OSError, ValueError:
+            continue
+        repo, number = fields.get("repository"), fields.get("number")
+        if (
+            isinstance(repo, str)
+            and type(number) is int
+            and (repo.casefold() != repository.casefold() or number != issue)
+        ):
+            return True
+    return False
+
+
+def _path_mode(path: Path) -> int:
+    # exists() は欠落と権限エラーを区別しない。リンクもたどらずに型を確かめる。
+    try:
+        return path.lstat().st_mode
+    except FileNotFoundError:
+        return 0
+
+
+def _match_posting_attempt(attempt: Path, record: Any, url: str, unreadable: list[str]) -> bool:
+    path = attempt
+    try:
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise ValueError("試行のディレクトリではありません")
+        path = attempt / "result.json"
+        if mode := _path_mode(path):
+            if not stat.S_ISREG(mode):
+                raise ValueError("結果のファイルではありません")
+            result = _read_json_object(path)
+            status = result.get("status")
+            if not isinstance(status, str):
+                raise ValueError("試行の状態が不明です")
+            if status in ("posted", "already_posted"):
+                posted_url = result.get("url")
+                if not isinstance(posted_url, str):
+                    raise ValueError("投稿した実行記録の URL が不明です")
+                return posted_url == url
+            if status != "failed":
+                return False
+
+        # 投稿後に result.json を保存できなかった試行も、run の識別情報で照合する。
+        path = attempt / "record.json"
+        if not (mode := _path_mode(path)):
+            return False
+        if not stat.S_ISREG(mode):
+            raise ValueError("実行記録のファイルではありません")
+        resume_check = _load_resume_check()
+        saved_record = resume_check.fmt.RunRecord.model_validate_json(path.read_bytes())
+        return bool(resume_check.run_record._same_run(saved_record, record))
+    except OSError, ValueError:  # UnicodeError と ValidationError も ValueError
+        unreadable.append(str(path))
+        return False
+
+
+def _match_sessions_for_entry(
+    state_root: Path, repository: str, issue: int, current_session: Path, record: Any, url: str
+) -> tuple[list[Path], list[str]]:
+    candidates: list[Path] = []
+    unreadable: list[str] = []
+    try:
+        # issue-N-run-record.* の候補を得る。glob が無視する一覧取得エラーは停止理由にする。
+        sessions = sorted(state_root.iterdir())
+    except FileNotFoundError:
+        return [], []
+    except OSError:
+        return [], [str(state_root)]
+    prefix = f"issue-{issue}-run-record."
+    for candidate in sessions:
+        if not candidate.name.startswith(prefix):
+            continue
+        path = candidate
+        try:
+            if not stat.S_ISDIR(candidate.lstat().st_mode) or candidate.resolve() == current_session:
+                continue
+            if _belongs_to_other_issue(candidate, repository, issue):
+                continue
+            path = candidate / "record"
+            if not (mode := _path_mode(path)):
+                continue
+            if not stat.S_ISDIR(mode):
+                unreadable.append(str(path))
+                continue
+            matched = False
+            for attempt in sorted(path.iterdir()):
+                # 一致後も残りの試行を調べ、照合不能な試行がないことを確認する。
+                if _match_posting_attempt(attempt, record, url, unreadable):
+                    matched = True
+            if matched:
+                candidates.append(candidate)
+        except OSError:
+            unreadable.append(str(path))
+    return candidates, unreadable
+
+
+def _worktrees_for_issue(checkout: Path, pattern: re.Pattern[str]) -> tuple[list[str], list[str]]:
+    isolation = _load_resume_check().worktree_isolation
+    worktrees: list[str] = []
+    isolated: list[str] = []
+    try:
+        target = checkout.resolve()
+        for entry in isolation.list_worktrees(checkout):
+            physical: Path = entry.path.resolve()
+            if physical == target:
+                continue
+            branch: str = (entry.branch or "").removeprefix(HEAD_PREFIX)
+            if pattern.search(physical.name) or pattern.search(branch):
+                locked: str = entry.locked or ""
+                matches = isolated if locked.startswith(isolation.LOCK_PREFIX) else worktrees
+                matches.append(str(physical))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ToolError(f"worktree の一覧を読めません: {exc}", check="worktrees", location=str(checkout)) from exc
+    return worktrees, isolated
+
+
+def _branch_matches(name: str, pattern: re.Pattern[str]) -> bool:
+    return not name.startswith(CLAIM_PREFIX) and pattern.search(name) is not None
+
+
+def _local_branches_for_issue(checkout: Path, pattern: re.Pattern[str]) -> list[str]:
+    listing = _git(checkout, "for-each-ref", "--format=%(refname)%09%(objectname)", HEAD_PREFIX).stdout
+    branches: list[str] = []
+    for line in listing.split("\n"):
+        if not line:
+            continue
+        ref, separator, _ = line.partition("\t")
+        if not separator or not ref.startswith(HEAD_PREFIX) or ref == HEAD_PREFIX:
+            raise ToolError(
+                "ローカル branch 一覧の応答の形式が不正です", check="local_branches", location=str(checkout)
+            )
+        name = ref.removeprefix(HEAD_PREFIX)
+        if _branch_matches(name, pattern):
+            branches.append(name)
+    return branches
+
+
+def _origin_resources(checkout: Path, issue: int, pattern: re.Pattern[str]) -> tuple[list[str], str | None]:
+    branches: list[str] = []
+    observed_claim_sha: str | None = None
+    claim_branch = f"{CLAIM_PREFIX}issue-{issue}"
+    listing = _git(checkout, "ls-remote", "--heads", "origin").stdout
+    for line in listing.split("\n"):
+        if not line:
+            continue
+        sha, separator, ref = line.partition("\t")
+        name = ref.removeprefix(HEAD_PREFIX)
+        if (
+            not separator
+            or not ref.startswith(HEAD_PREFIX)
+            or not name
+            or any(ord(ch) <= 32 or ord(ch) == 127 for ch in name)
+            or re.fullmatch(FULL_SHA_PATTERN, sha) is None
+        ):
+            raise ToolError("origin の branch 一覧の応答の形式が不正です", check="git ls-remote", location="origin")
+        if name == claim_branch:
+            observed_claim_sha = sha.lower()
+        elif _branch_matches(name, pattern):
+            branches.append(name)
+    return branches, observed_claim_sha
+
+
+def _open_prs_for_issue(repository: str, issue: int, pattern: re.Pattern[str]) -> list[int]:
+    fields = "number,headRefName,baseRefName,isCrossRepository,url,body,closingIssuesReferences"
+    args = [
+        "gh",
+        "pr",
+        "list",
+        "--repo",
+        repository,
+        "--state",
+        "open",
+        "--limit",
+        str(OPEN_PR_LIMIT),
+        "--json",
+        fields,
+    ]
+    try:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=120, check=True)
+        items = _OPEN_PRS.validate_json(result.stdout)
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValidationError) as exc:
+        raise ToolError(f"open PR の一覧を取得できません: {exc}", check="open_prs", location=repository) from exc
+    if len(items) >= OPEN_PR_LIMIT:
+        raise ToolError(
+            f"open PR の件数が上限 ({OPEN_PR_LIMIT}) に達したため全件取得できません",
+            check="open_prs",
+            location=repository,
+        )
+    declares_issue_ref = _load_resume_check().fmt.declares_issue_ref
+    return sorted(
+        {
+            item.number
+            for item in items
+            if any(ref.number == issue and ref.matches_repo(repository) for ref in (item.closing_issues or []))
+            or pattern.search(item.head_ref_name)
+            or declares_issue_ref(item.body, repository, issue)
+        }
+    )
+
+
+def _collect_adoption_resources(
+    checkout: Path, repository: str, issue: int, followup_info: _FollowupState | None
+) -> tuple[_CheckedResources, str | None]:
+    pattern = re.compile(rf"(?<![0-9A-Za-z])issue-{issue}(?![0-9])")
+    worktrees, isolated_worktrees = _worktrees_for_issue(checkout, pattern)
+    local_branches = _local_branches_for_issue(checkout, pattern)
+    remote_branches, observed_claim_sha = _origin_resources(checkout, issue, pattern)
+    claim_sha = observed_claim_sha
+    excluded_own_claim_sha: str | None = None
+    claim_mismatch_reason: str | None = None
+    if followup_info is not None and (own := followup_info.own.claim_sha) is not None:
+        if observed_claim_sha != own:
+            claim_mismatch_reason = (
+                f"今回の claim ({own}) と origin の claim ({observed_claim_sha or 'なし'}) が一致しません"
+            )
+        elif followup_info.issue.is_board_child and followup_info.claim_sha is None:
+            claim_sha = None
+            excluded_own_claim_sha = own
+    return {
+        "worktrees": sorted(worktrees),
+        "local_branches": sorted(local_branches),
+        "remote_branches": sorted(remote_branches),
+        "open_prs": _open_prs_for_issue(repository, issue, pattern),
+        "claim_sha": claim_sha,
+        "excluded_own_claim_sha": excluded_own_claim_sha,
+        "isolated_worktrees": sorted(isolated_worktrees),
+    }, claim_mismatch_reason
+
+
+def adopt(
+    session: Path, repository: str, issue: int, checkout: Path, state_root: Path, followup_state: Path | None = None
+) -> dict[str, object]:
+    resume_check = _load_resume_check()
     if issue < 1:
         raise InputError("Issue 番号には正の整数を指定してください", check="issue", location="--issue")
     if resume_check.REPOSITORY.fullmatch(repository) is None:
         raise InputError("--repo は OWNER/NAME の形で指定してください", check="repository", location="--repo")
+    if not checkout.is_dir():
+        raise InputError(
+            "--checkout は実在するディレクトリを指定してください", check="checkout", location="--checkout"
+        )
+    followup_info = _load_followup_state(followup_state, repository, issue) if followup_state is not None else None
     pending = session / "base.pending.json"
     adopted = session / "base.json"
     if adopted.exists(follow_symlinks=False):
@@ -287,15 +625,19 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
     target = {"path": str(pending), "branch": info.branch, "ref": info.ref, "revision": info.sha}
     preserved = [{"kind": "base_info", "path": str(pending), "commit": info.sha}]
 
-    def unknown(reason: str) -> Stop:
-        recovery = (
-            "再開するには、実行記録の URL と result.json で前回の run の session を特定し、"
-            "人が確かめた base をその session に base.json の形式で保存してから adopt をやり直してください。"
-        )
+    base_recovery = (
+        "再開するには、実行記録の URL とローカルの投稿試行を照合して session を特定し、"
+        "人が確かめた base をその session の base.json に保存してから adopt をやり直してください。"
+    )
+
+    def unknown(reason: str, *, recovery: str = base_recovery, evidence: dict[str, object] | None = None) -> Stop:
+        details: dict[str, object] = {"current": current, "previous": None}
+        if evidence is not None:
+            details["evidence"] = evidence
         return Stop(
             "unknown",
             f"{reason}。{recovery}",
-            {"current": current, "previous": None},
+            details,
             check="previous_base",
             location=str(state_root),
             target=target,
@@ -315,34 +657,109 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
     entries.sort(key=lambda entry: entry[0].ended_at, reverse=True)
     current_session = session.resolve()
     previous: dict[str, str] | None = None
+    recorded_source: dict[str, str] | None = None
+    missing_sessions: list[str] = []
+    unrecorded_sessions: list[str] = []
     for index, (record, url) in enumerate(entries):
         if index + 1 < len(entries) and record.ended_at == entries[index + 1][0].ended_at:
             raise unknown("照合対象の実行記録の ended_at が同着です")
         if record.outcome != "stopped":
             break
-        candidates = _matching_sessions(state_root, issue, current_session, url)
-        if len(candidates) != 1:
-            raise unknown(f"実行記録 ({url or 'URL 不明'}) に対応する session を 1 つに特定できません")
+        if not url:
+            raise unknown("実行記録 (URL 不明) に対応する session を 1 つに特定できません")
+        candidates, unreadable = _match_sessions_for_entry(state_root, repository, issue, current_session, record, url)
+        if unreadable:
+            raise unknown(f"実行記録 ({url}) と照合できない投稿試行があります: {', '.join(unreadable)}")
+        if len(candidates) > 1:
+            raise unknown(f"実行記録 ({url}) に対応する session を 1 つに特定できません")
+        if not candidates:
+            missing_sessions.append(url)
+            continue
         saved_path = candidates[0] / "base.json"
         try:
             saved_path.lstat()
+            if not saved_path.is_file():
+                raise InputError("base の記録が通常のファイルではありません")
             saved = load_base_info(saved_path)
         except FileNotFoundError:
-            # base.json が無い run は base を採用していないため、次に古い記録を見る。
+            unrecorded_sessions.append(url)
             continue
         except OSError, InputError, ValidationError:
             raise unknown(f"前回の base の情報を読めません: {saved_path}") from None
         previous = {"remote": saved.remote, "branch": saved.branch, "source": "recorded"}
+        recorded_source = {"url": url, "base_info": str(saved_path)}
         break
+
+    details: dict[str, object] = {"current": current, "previous": previous}
+    reasons: list[str] = []
+    state = "first" if previous is None else "match"
+    if missing_sessions or unrecorded_sessions:
+        resources, claim_mismatch_reason = _collect_adoption_resources(checkout, repository, issue, followup_info)
+        evidence: dict[str, object] = {
+            "missing_sessions": missing_sessions,
+            "unrecorded_sessions": unrecorded_sessions,
+            "checked_resources": resources,
+            "recorded_source": recorded_source,
+        }
+        found = [
+            f"{kind}: {', '.join(map(str, names))}"
+            for kind, names in (
+                ("worktree", resources["worktrees"]),
+                ("ローカル branch", resources["local_branches"]),
+                ("origin の branch", resources["remote_branches"]),
+                ("open PR", resources["open_prs"]),
+            )
+            if names
+        ]
+        if resources["claim_sha"] is not None:
+            found.append(f"claim: {resources['claim_sha']}")
+        if claim_mismatch_reason is not None:
+            found.append(claim_mismatch_reason)
+        if found:
+            gaps: list[str] = []
+            recovery: list[str] = []
+            if missing_sessions:
+                gaps.append(f"session の欠落: {', '.join(missing_sessions)}")
+                recovery.append(
+                    "session が残っていない場合は、残存資源と claim の状態を確認・整理してから"
+                    " adopt をやり直してください。"
+                )
+            if unrecorded_sessions:
+                gaps.append(f"base.json の未記録: {', '.join(unrecorded_sessions)}")
+                recovery.append(base_recovery)
+            raise unknown(
+                f"stopped 実行記録に {' / '.join(gaps)} があり、issue-{issue} の資源に問題があります"
+                f" ({'; '.join(found)})",
+                recovery="".join(recovery),
+                evidence=evidence,
+            )
+        details["evidence"] = evidence
+        if recorded_source is not None:
+            reasons.append(
+                "より新しい stopped 実行記録の session が欠落または base.json 未記録であり、"
+                f"issue-{issue} の資源が無いことを確認したうえで、"
+                f"過去の実行記録 ({recorded_source['url']}) の base.json と照合しました"
+            )
+        elif missing_sessions:
+            state = "skipped_no_resources"
+            reasons.append(
+                f"前回の stopped 実行記録に対応する session が残っておらず、issue-{issue} の資源も無いため、"
+                "前回の base との照合を省いて今回の base を採用しました"
+            )
 
     if previous is not None and (previous["remote"], previous["branch"]) != (info.remote, info.branch):
         expected = f"{previous['remote']}/{previous['branch']}"
         actual = f"{info.remote}/{info.branch}"
         message = f"前回の base ({expected}) は指定された base ({actual}) と異なります"
+        if (missing_sessions or unrecorded_sessions) and recorded_source is not None:
+            message = (
+                f"過去の実行記録 ({recorded_source['url']}) の base ({expected}) は"
+                f"指定された base ({actual}) と異なります"
+            )
         raise Stop(
             "mismatch",
             message,
-            {"current": current, "previous": previous},
+            details,
             errors=[_error("previous_base", pending, message, expected=expected, actual=actual)],
             target=target,
             preserved=preserved,
@@ -351,7 +768,7 @@ def adopt(session: Path, repository: str, issue: int, state_root: Path) -> dict[
     if adopted.exists(follow_symlinks=False):
         raise _output_exists(adopted, target=target, preserved=preserved)
     os.rename(pending, adopted)
-    return {"state": "first" if previous is None else "match", "current": current, "previous": previous, "reasons": []}
+    return {"state": state, **details, "reasons": reasons}
 
 
 def check(checkout: Path, info: BaseInfo) -> dict[str, object]:
@@ -831,7 +1248,9 @@ def _parse_args() -> argparse.Namespace:
     adopt_parser.add_argument("--session", type=Path, required=True)
     adopt_parser.add_argument("--repo", required=True, metavar="OWNER/NAME")
     adopt_parser.add_argument("--issue", type=int, required=True)
+    adopt_parser.add_argument("--checkout", type=Path, required=True)
     adopt_parser.add_argument("--state-root", type=Path, required=True)
+    adopt_parser.add_argument("--followup-state", type=Path, default=None)
 
     check_parser = commands.add_parser("check", help="記録した base と origin の現在の tip を比べる")
     worktree_parser = commands.add_parser("worktree", help="記録した SHA から作業 worktree を作る")
@@ -868,7 +1287,7 @@ def _run(args: argparse.Namespace, target: dict[str, str]) -> dict[str, object]:
     if args.command == "resolve":
         return resolve(args.checkout, args.branch, args.source, args.issue, args.output)
     if args.command == "adopt":
-        return adopt(args.session, args.repo, args.issue, args.state_root)
+        return adopt(args.session, args.repo, args.issue, args.checkout, args.state_root, args.followup_state)
     info = load_base_info(args.base_info)
     target.update(ref=info.ref, revision=info.sha)
     target.setdefault("branch", info.branch)
