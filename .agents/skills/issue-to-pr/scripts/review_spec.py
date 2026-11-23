@@ -524,6 +524,12 @@ def _runner_may_have_attempts(runner_dir: Path) -> bool:
     return False
 
 
+def _no_runner_attempts(stored: dict[str, Any]) -> bool:
+    with suppress(ReviewInputError):
+        return not _runner_may_have_attempts(_runner_directory(stored))
+    return False
+
+
 def _stop_unresolved(review_dir: Path, record: dict[str, Any]) -> bool:
     if record.get("stop_unconfirmed"):
         return not stop_confirmed_later(review_dir)
@@ -643,9 +649,10 @@ def next_round(ledger: Path, *, pending: _PendingFailure | None = None) -> int:
     round_ = 1
     last_decided: Path | None = None
     for review_dir, record in _admission_records(ledger, pending):
+        stored = _admission_request(review_dir)
         try:
-            state, _result = _effective(review_dir, _request_of(review_dir), record)
-        except ReviewInputError as error:
+            state, _result = _effective(review_dir, stored, record)
+        except (ReviewInputError, OSError) as error:
             operations: list[_Operation] = []
             if record.get("state") == "failed" and (review_dir / "repair.json").exists():
                 with suppress(ReviewInputError, OSError):
@@ -659,7 +666,7 @@ def next_round(ledger: Path, *, pending: _PendingFailure | None = None) -> int:
                             )
                         )
             raise AdmissionRejected(
-                str(error), check="invalid_record", target_dir=review_dir, operations=operations
+                failure_reason(error), check="invalid_record", target_dir=review_dir, operations=operations
             ) from None
         if state != "completed":
             continue
@@ -672,7 +679,7 @@ def next_round(ledger: Path, *, pending: _PendingFailure | None = None) -> int:
         if next_step != "rereview":
             raise _gate_closed("the review gate is already closed (plan)", review_dir)
         last_decided = review_dir
-        round_ = _read(review_dir / "request.json")["round"] + 1
+        round_ = stored["round"] + 1
     if round_ > 2:
         assert last_decided is not None
         raise _gate_closed("only one re-review is allowed", last_decided)
@@ -3233,7 +3240,7 @@ def _resubmit_safe(
     ):
         return False
     if record.get("batch") is None:
-        return closed and not summaries and not diagnostics
+        return not summaries and not diagnostics and (closed or _no_runner_attempts(stored))
     batch = _object_or_empty(record.get("batch"))
     results = batch.get("results")
     if not isinstance(results, list) or not results:
@@ -3353,6 +3360,7 @@ class _FailureEntries:
     review_continue: bool
     retry: _Operation | None
     closed: bool
+    review_unsafe: bool = False
     resubmits_remaining: int = RESUBMIT_LIMIT
     resubmit_limit_reached: bool = False
     rerequest_history: Literal["unused", "used", "unknown"] | None = None
@@ -3374,13 +3382,16 @@ def _failure_entries(
     except ReviewInputError, OSError, ValidationError:
         return _FailureEntries(external, False, False, None, closed)
     pending = _PendingFailure(review_dir.resolve(), record)
-    limit_reached = False
+    limit_reached = review_unsafe = False
     remaining = RESUBMIT_LIMIT
     try:
         round_, _ = _review_admission(kind, request, assignment, reason, pending=pending)
         remaining = max(0, RESUBMIT_LIMIT - _resubmit_count(ledger, round_, assignment, request))
     except AdmissionRejected as error:
         limit_reached = error.check == "resubmit_limit"
+        review_unsafe = (
+            error.check == "resubmit_unsafe" and error.target_dir is not None and pending.matches(error.target_dir)
+        )
     except _ADMISSION_ERRORS:
         pass
     else:
@@ -3423,6 +3434,7 @@ def _failure_entries(
         can_continue,
         retry,
         closed,
+        review_unsafe=review_unsafe,
         resubmits_remaining=remaining,
         resubmit_limit_reached=limit_reached,
         rerequest_history=history,
@@ -3430,7 +3442,9 @@ def _failure_entries(
     )
 
 
-def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[_Operation], _Stop | None]:
+def _failure_plan(
+    cause: _FailureCause, entries: _FailureEntries, *, continue_after_write: bool = False
+) -> tuple[list[_Operation], _Stop | None]:
     """各原因の操作と、その原因で操作が残らない場合の停止条件を返す。"""
     ops: list[_Operation] = []
     cleanup = False
@@ -3473,6 +3487,14 @@ def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[
             stop = (4, "固定した担当で対応済みの経路が無い")
         case "interrupted":
             stop = (4, "利用者が中断したか、司令塔・ホストによる中断と確かめられない")
+            if continue_after_write:
+                return [
+                    _operation(
+                        "interrupted_owner",
+                        "司令塔・ホストによる中断だと確かめた",
+                        "利用者による中断なら補足付きの再依頼も行わない",
+                    )
+                ], None
             if entries.review:
                 ops.append(
                     _operation("interrupted_owner", "利用者の中断でないことを照合する", "中断した主体を確かめる")
@@ -3572,7 +3594,8 @@ def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[
         case "spec_changed":
             if entries.rerequest_history == "unknown":
                 return [], (3, "依頼の履歴を確かめられない。連鎖の記録を読み直して照合する")
-            if entries.spec_changed_safe and (entries.rerequest_history == "used" or not entries.external):
+            # rerequest が必要な場合は共通の開始判定が通常の review を案内させない。
+            if entries.spec_changed_safe:
                 review_when = "司令塔がこの run のレビュー中に行った編集と照合した。現在の Spec を使う"
             stop = (3, "Spec の変化を司令塔自身の編集と確認できない")
         case "incomplete":
@@ -3585,7 +3608,9 @@ def _failure_plan(cause: _FailureCause, entries: _FailureEntries) -> tuple[list[
         case "transient" | "request_mismatch":
             cleanup = True
             retry = entries.retry
-            if retry is None and entries.resubmit_limit_reached:
+            if retry is None and (
+                entries.resubmit_limit_reached or (cause.kind == "transient" and continue_after_write)
+            ):
                 # 他の原因で review_continue が残るかを、すべての原因を確認してから判定する。
                 return [], None
             if retry is None:
@@ -3642,10 +3667,7 @@ def failure_guidance(
     unresolved = _stop_unresolved(review_dir, record)
     external = stored.get("mode") == "external"
     no_batch = external and record.get("batch") is None
-    no_attempts = False
-    if no_batch and not closed and not unresolved:
-        with suppress(ReviewInputError):
-            no_attempts = not _runner_may_have_attempts(_runner_directory(stored))
+    no_attempts = no_batch and not closed and not unresolved and _no_runner_attempts(stored)
     causes = _failure_causes(record, attempts, unresolved=unresolved, stopped_or_not_started=closed or no_attempts)
     operations: list[_Operation] = []
     stop: _Stop | None = None
@@ -3662,11 +3684,16 @@ def failure_guidance(
         stop = (3, "試行の停止、または試行が無いことを確かめられない")
     else:
         entries = _failure_entries(kind, review_dir, stored, record, closed=closed)
+        continue_after_write = (
+            entries.review_unsafe
+            and entries.review_continue
+            and any(cause.kind == "reviewer_wrote" and not cause.informational for cause in causes)
+        )
         stops: list[_Stop] = []
         for cause in causes:
             if cause.informational:
                 continue
-            options, blocked = _failure_plan(cause, entries)
+            options, blocked = _failure_plan(cause, entries, continue_after_write=continue_after_write)
             if blocked is not None:
                 stops.append(blocked)
             operations.extend(option for option in options if option not in operations)
