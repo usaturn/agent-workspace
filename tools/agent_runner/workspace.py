@@ -341,7 +341,38 @@ async def prepare_worktree(
             return dataclasses.replace(result, elapsed_seconds=time.monotonic() - started)
 
 
-def _fingerprint(checkout: Path, *, mark_incomplete: bool = False) -> str:
+def _nested_head(checkout: Path) -> bytes:
+    """HEAD of a nested repository for its fingerprint; an unborn branch yields a marker (#1300).
+
+    Only Git exit codes decide: a missing ref (``show-ref --exists`` exit 2) behind a valid
+    symbolic HEAD is unborn, while a broken ref, a failed lookup, an invalid ref name or a
+    detached unresolvable HEAD stays unauditable.
+    """
+    verified = _git(checkout, "rev-parse", "--verify", "-q", "HEAD", raw=True)
+    if verified.returncode == 0:
+        return verified.stdout
+    if verified.returncode != 1 or verified.stderr:
+        stderr = verified.stderr.decode("utf-8", errors="replace")
+        raise WorkspaceError("git_unavailable", stderr_form=classify_registration_stderr(stderr))
+    symbolic = _git(checkout, "symbolic-ref", "-q", "--no-recurse", "HEAD", raw=True)
+    lines = symbolic.stdout.split(b"\n")
+    if (
+        symbolic.returncode != 0
+        or symbolic.stderr
+        or len(lines) != 2
+        or lines[1]
+        or not lines[0].startswith(b"refs/heads/")
+    ):
+        raise WorkspaceError("git_unavailable")
+    ref = os.fsdecode(lines[0])
+    if _git(checkout, "check-ref-format", ref, raw=True).returncode != 0:
+        raise WorkspaceError("git_unavailable")
+    if _git(checkout, "show-ref", "--exists", ref, raw=True).returncode != 2:
+        raise WorkspaceError("git_unavailable")
+    return b"unborn\x00" + lines[0]
+
+
+def _fingerprint(checkout: Path, *, mark_incomplete: bool = False, allow_unborn: bool = False) -> str:
     digest = hashlib.sha256()
 
     def add(data: bytes) -> None:
@@ -357,7 +388,7 @@ def _fingerprint(checkout: Path, *, mark_incomplete: bool = False) -> str:
     if not stat.S_ISDIR(mode):
         raise WorkspaceError("not_directory")
     try:
-        head = _git(checkout, "rev-parse", "--verify", "HEAD")
+        head = _nested_head(checkout) if allow_unborn else _git(checkout, "rev-parse", "--verify", "HEAD")
     except WorkspaceError as error:
         if mark_incomplete and error.stderr_form is not None:
             raise WorkspaceError("git_unavailable", incomplete_registration=True) from None
@@ -406,7 +437,7 @@ def _fingerprint(checkout: Path, *, mark_incomplete: bool = False) -> str:
                     continue
                 add(content.digest())
             elif stat.S_ISDIR(mode) and (path / ".git").exists():
-                add(_fingerprint(path).encode())
+                add(_fingerprint(path, allow_unborn=True).encode())
     except OSError:
         raise WorkspaceError("filesystem_unavailable") from None
     return digest.hexdigest()
