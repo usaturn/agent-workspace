@@ -108,6 +108,7 @@ def scan_range(cwd: Path, base: str, head: str, extra: list[str]) -> None:
             raise ScanFailed from exc
         if result.returncode:
             raise ScanFailed(result.returncode if result.returncode > 0 else 128 - result.returncode)
+        print("Gitleaks completed the commit scan with no findings", file=sys.stderr)
 
 
 def commit_scan(cwd: Path, name: str, remote: str, branch: str, policy: str) -> str:
