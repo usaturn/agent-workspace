@@ -32,8 +32,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -59,7 +60,8 @@ ISSUE_BUDGET = SCRIPTS / "issue_budget.py"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.workspace import WorkspaceError, load_registry  # noqa: E402
+from tools.workspace import Registry, WorkspaceError, load_registry  # noqa: E402
+from tools.workspace.git import repo_from_url  # noqa: E402
 
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -88,6 +90,11 @@ def _load_module(name: str, path: Path) -> ModuleType:
 
 fmt = _load_module("issue_format", ISSUE_FORMAT)
 issue_budget = _load_module("issue_budget", ISSUE_BUDGET)
+base_info_module = _load_module("issue_to_pr_base_info_for_run_record", Path(__file__).with_name("base_info.py"))
+
+
+def _publish_registry() -> Registry:
+    return base_info_module.load_publish_registry()
 
 
 class Failure(Exception):
@@ -327,7 +334,7 @@ def _run_gh(args: Sequence[str], *, input_text: str | None = None) -> str:
 
 
 def _fetch_issue(repository: str, number: int) -> dict[str, object]:
-    raw = _run_gh(["api", f"repos/{repository}/issues/{number}"])
+    raw = _run_gh(["api", "--hostname", "github.com", f"repos/{repository}/issues/{number}"])
     try:
         value: object = json.loads(raw)
     except json.JSONDecodeError:
@@ -506,9 +513,16 @@ def _check_pr(pr: str | None, repository: str) -> str | None:
     match = PULL_URL.fullmatch(pr)
     if match is None:
         raise Failure("pr は Pull Request の URL で指定してください（PR 番号だけでは指定できません）")
-    if match["repository"].casefold() != repository.casefold():
-        raise Failure("pr が対象のリポジトリの Pull Request ではありません")
-    return pr
+    pr_repository = match["repository"].casefold()
+    if pr_repository == repository.casefold():
+        return pr
+    try:
+        entry = _publish_registry().find_repo(repository)
+    except WorkspaceError, OSError:
+        entry = None
+    if entry is not None and entry.upstream is not None and pr_repository == entry.upstream.casefold():
+        return pr
+    raise Failure("pr が対象のリポジトリまたは宣言された上流の Pull Request ではありません")
 
 
 _STOP_STAGE_GUIDANCE = "止まった工程を .agents/issue-format.md の 6 章の表から選んでください"
@@ -652,7 +666,7 @@ def _same_run(candidate: Any, record: Any) -> bool:
 
 def _find_existing(record: Any) -> tuple[bool, str | None]:
     endpoint = f"repos/{record.issue.repository}/issues/{record.issue.number}/comments"
-    raw = _run_gh(["api", "--paginate", "--slurp", endpoint])
+    raw = _run_gh(["api", "--hostname", "github.com", "--paginate", "--slurp", endpoint])
     for page in _comment_pages(raw):
         for item in page:
             if not isinstance(item, dict):
@@ -780,6 +794,8 @@ def _post_comment(record: Any, comment: str) -> str:
     raw = _run_gh(
         [
             "api",
+            "--hostname",
+            "github.com",
             "--method",
             "POST",
             f"repos/{record.issue.repository}/issues/{record.issue.number}/comments",
@@ -1413,9 +1429,152 @@ def _run_loop_chain(args: argparse.Namespace) -> int:
     return 0
 
 
-class _PrRequest(_Strict):
+class _TargetRejected(Failure):
+    def __init__(self, check: str, location: str | Path, message: str) -> None:
+        self.check = check
+        self.location = str(location)
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class _PrTarget:
+    kind: Literal["same_repository", "upstream"]
+    repository: str
+    head_repository: str
+    head_owner: str
+    # pr-check は作業 branch を受け取らない。pr-create でだけ head_ref を確定する。
+    head_ref: str = ""
+
+    @classmethod
+    def from_repositories(cls, repo: str, head_repo: str) -> Self:
+        kind = "same_repository" if repo.casefold() == head_repo.casefold() else "upstream"
+        return cls(kind, repo, head_repo, head_repo.split("/", 1)[0])
+
+    def with_head(self, branch: str) -> _PrTarget:
+        return replace(self, head_ref=f"{self.head_owner}:{branch}" if self.kind == "upstream" else branch)
+
+
+def _judge_pr_target(repo: str, head_repo: str, base: str, base_info: Path | None) -> _PrTarget:
+    try:
+        registry = _publish_registry()
+    except WorkspaceError, OSError:
+        raise _TargetRejected("registry", "projects.toml", "投稿先の一覧を読み取れないか、形式が不正です") from None
+    entry = registry.find_repo(head_repo)
+    if entry is None:
+        raise _TargetRejected("head_not_registered", "--head-repo", "head リポジトリが登録されていません")
+
+    info_remote: str | None = None
+    info_repository: str | None = None
+    if base_info is not None:
+        try:
+            info = base_info_module.load_base_info(base_info)
+        except base_info_module.Rejected, ValueError:
+            raise _TargetRejected("base_info", base_info, "base の情報を読み取れないか、形式が不正です") from None
+        if info.branch != base:
+            raise _TargetRejected("base_mismatch", base_info, "--base と base の記録の branch が一致しません")
+        info_remote = info.remote
+        info_repository = info.repository
+
+    target = _PrTarget.from_repositories(repo, head_repo)
+    if target.kind == "same_repository":
+        if info_remote == "upstream":
+            raise _TargetRejected(
+                "base_mismatch", "--repo", "上流の base を指定した run は上流に PR を作成してください"
+            )
+        return target
+
+    if info_remote != "upstream":
+        raise _TargetRejected(
+            "upstream_base_required", "--base-info", "上流への PR には上流を示す base の記録が必要です"
+        )
+    if entry.upstream is None:
+        raise _TargetRejected("upstream_not_declared", registry.source, "head リポジトリに上流の宣言がありません")
+    if (
+        info_repository is None
+        or entry.upstream.casefold() != repo.casefold()
+        or info_repository.casefold() != repo.casefold()
+    ):
+        raise _TargetRejected("upstream_mismatch", "--repo", "上流の宣言・base の記録・指定した投稿先が一致しません")
+    return target
+
+
+def _check_push_destination(checkout: Path, target: _PrTarget) -> None:
+    error = _TargetRejected(
+        "push_destination", checkout, "origin の push 先がすべて head リポジトリを指す必要があります"
+    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(checkout), "remote", "get-url", "--push", "--all", "origin"],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        urls = result.stdout.decode("utf-8").removesuffix("\n").split("\n")
+    except OSError, subprocess.SubprocessError, ValueError:
+        raise error from None
+    for url in urls:
+        repository = repo_from_url(url)
+        if repository is None or repository.casefold() != target.head_repository.casefold():
+            raise error
+
+
+class _PrTargetRequest(_Strict):
     repo: str = Field(pattern=REPOSITORY.pattern)
+    head_repo: str | None = Field(pattern=REPOSITORY.pattern)
     base: str = Field(min_length=1)
+    base_info: Path | None
+
+
+class _PrCheckRequest(_PrTargetRequest):
+    checkout: Path
+
+
+def _argument_errors(error: ValidationError, message: str) -> list[dict[str, str]]:
+    return [
+        {"check": "arguments", "location": f"--{str(detail['loc'][0]).replace('_', '-')}", "message": message}
+        for detail in error.errors(include_url=False, include_context=False, include_input=False)
+    ]
+
+
+def _run_pr_check(args: argparse.Namespace) -> int:
+    try:
+        request = _PrCheckRequest.model_validate(vars(args), extra="ignore")
+        target = _judge_pr_target(request.repo, request.head_repo or request.repo, request.base, request.base_info)
+        push_checked = target.kind == "upstream"
+        if push_checked:
+            _check_push_destination(request.checkout, target)
+    except (ValidationError, _TargetRejected) as error:
+        message = str(error) if isinstance(error, _TargetRejected) else "PR の投稿先の確認に必要な引数が不正です"
+        errors = (
+            [{"check": error.check, "location": error.location, "message": message}]
+            if isinstance(error, _TargetRejected)
+            else _argument_errors(error, message)
+        )
+        return _loop_reject(
+            message,
+            rejection={
+                "scope": "operation",
+                "target": {"kind": "pr_check", "repository": args.repo},
+                "errors": errors,
+                "preserved": [],
+                "next_operations": [_loop_operation("pr-check", "拒否の原因を直した", "投稿先を確認し直す")],
+                "history": [],
+            },
+        )
+    _print_json(
+        {
+            "status": "allowed",
+            "kind": target.kind,
+            "repository": target.repository,
+            "head_repository": target.head_repository,
+            "head_owner": target.head_owner,
+            "push_checked": push_checked,
+        }
+    )
+    return 0
+
+
+class _PrRequest(_PrTargetRequest):
     head: str = Field(min_length=1)
     head_sha: str = Field(pattern=r"^[A-Fa-f0-9]{40}$")
     title: str = Field(min_length=1)
@@ -1463,19 +1622,36 @@ _PR_FIELDS = (
 _PrStatus = Literal["created", "already_exists", "mismatch", "outcome_unknown", "failed"]
 
 
-def _list_prs(request: _PrRequest) -> list[_ListedPr]:
+def _list_prs(request: _PrRequest, target: _PrTarget) -> list[_ListedPr]:
     raw = _run_gh(
-        ["pr", "list", "--repo", request.repo, "--head", request.head, "--state", "all", "--json", _PR_FIELDS]
+        [
+            "pr",
+            "list",
+            "--repo",
+            f"github.com/{target.repository}",
+            "--head",
+            request.head,
+            "--state",
+            "all",
+            "--json",
+            _PR_FIELDS,
+        ]
     )
     try:
         listed = _PR_LIST.validate_json(raw)
     except ValidationError:
         raise Failure("PR 一覧の応答の形式が正しくありません") from None
 
-    owner, name = request.repo.casefold().split("/")
+    owner, name = target.head_repository.casefold().split("/")
+    cross_repository = target.kind == "upstream"
     matches: list[_ListedPr] = []
     for pr in listed:
-        if pr.cross_repository or pr.head != request.head or pr.head_owner is None or pr.head_repository is None:
+        if (
+            pr.cross_repository != cross_repository
+            or pr.head != request.head
+            or pr.head_owner is None
+            or pr.head_repository is None
+        ):
             continue
         observed_owner = pr.head_owner.get("login")
         observed_name = pr.head_repository.get("name")
@@ -1484,7 +1660,11 @@ def _list_prs(request: _PrRequest) -> list[_ListedPr]:
         if observed_owner.casefold() != owner or observed_name.casefold() != name:
             continue
         url = PULL_URL.fullmatch(pr.url)
-        if url is None or url["repository"].casefold() != request.repo.casefold() or int(url["number"]) != pr.number:
+        if (
+            url is None
+            or url["repository"].casefold() != target.repository.casefold()
+            or int(url["number"]) != pr.number
+        ):
             raise Failure("PR 一覧の URL と対象リポジトリまたは PR 番号が一致しません")
         matches.append(pr)
     return matches
@@ -1519,7 +1699,7 @@ def _compare_prs(request: _PrRequest, candidates: Sequence[_ListedPr]) -> _PrObs
 
 
 def _reconcile_pr_attempt(
-    request: _PrRequest, seen_before: set[int], *, initial: list[_ListedPr] | None = None
+    request: _PrRequest, target: _PrTarget, seen_before: set[int], *, initial: list[_ListedPr] | None = None
 ) -> tuple[_PrObservation | None, str | None]:
     # A resumed call also checks open PRs that were visible before the attempt.
     resumed = initial is not None
@@ -1529,7 +1709,7 @@ def _reconcile_pr_attempt(
         if read:
             time.sleep(request.reread_interval)
         try:
-            listed = initial if read == 0 and initial is not None else _list_prs(request)
+            listed = initial if read == 0 and initial is not None else _list_prs(request, target)
         except Failure as error:
             read_error = str(error)
             continue
@@ -1591,7 +1771,12 @@ def _pr_result(
             }
         ]
         if create_error is not None:
-            errors.insert(0, {"check": "pr_create", "location": "gh pr create", "message": create_error})
+            command = (
+                "gh api"
+                if request.repo.casefold() != (request.head_repo or request.repo).casefold()
+                else "gh pr create"
+            )
+            errors.insert(0, {"check": "pr_create", "location": command, "message": create_error})
         rejection = {
             "scope": "recovery_required" if unknown else "operation",
             "target": {"kind": "pr", "repository": request.repo, "base": request.base, "head": request.head},
@@ -1648,7 +1833,7 @@ def _pr_retry(when: str) -> dict[str, str]:
 def _reject_pr_create(
     request: _PrRequest,
     check: str,
-    location: Path,
+    location: Path | str,
     message: str,
     *,
     when: str,
@@ -1703,15 +1888,89 @@ def _pr_output_attempted(path: Path) -> bool:
     return isinstance(saved, dict) and cast(dict[str, object], saved).get("create_attempted") is True
 
 
+@contextmanager
+def _pr_create_command(request: _PrRequest, target: _PrTarget) -> Generator[list[str]]:
+    if target.kind == "same_repository":
+        yield [
+            "pr",
+            "create",
+            "--repo",
+            f"github.com/{target.repository}",
+            "--base",
+            request.base,
+            "--head",
+            target.head_ref,
+            "--title",
+            request.title,
+            "--body-file",
+            str(request.body_file.absolute()),
+        ]
+        return
+    payload = {
+        "title": request.title,
+        "body": request.body_file.read_bytes().decode("utf-8"),
+        "head": target.head_ref,
+        "base": request.base,
+    }
+    if target.repository.split("/", 1)[0].casefold() == target.head_owner.casefold():
+        payload["head_repo"] = target.head_repository
+    path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=".pr-create-input-",
+            suffix=".json",
+            dir=request.output.parent,
+            delete=False,
+        ) as stream:
+            path = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False)
+        yield [
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "POST",
+            f"repos/{target.repository}/pulls",
+            "--input",
+            str(path),
+        ]
+    finally:
+        if path is not None:
+            # 一時ファイルの後片付けに失敗しても、作成後の照合は続ける。
+            with suppress(OSError):
+                path.unlink()
+
+
+def _attempt_pr_create(request: _PrRequest, target: _PrTarget, seen_before: set[int]) -> str | None:
+    try:
+        with _pr_create_command(request, target) as command:
+            checkpoint = {"status": "creating", "create_attempted": True, "seen_before": sorted(seen_before)}
+            _judge_pr_target(target.repository, target.head_repository, request.base, request.base_info)
+            try:
+                _write_new(request.output, json.dumps(checkpoint, ensure_ascii=False, indent=2) + "\n")
+            except OSError:
+                raise _TargetRejected(
+                    "checkpoint_write", request.output, "PR の作成前の記録を保存できませんでした"
+                ) from None
+            try:
+                _run_gh(command)
+            except Failure as error:
+                return str(error)
+    except OSError, ValueError:
+        raise _TargetRejected(
+            "create_input", request.body_file, "PR の本文を読めないか、作成用の JSON を保存できません"
+        ) from None
+    return None
+
+
 def _run_pr_create(args: argparse.Namespace) -> int:
     try:
-        request = _PrRequest.model_validate({key: value for key, value in vars(args).items() if key != "command"})
+        request = _PrRequest.model_validate(vars(args), extra="ignore")
     except ValidationError as error:
         message = "PR の作成に必要な引数を確認できませんでした"
-        errors = [
-            {"check": "arguments", "location": f"--{str(detail['loc'][0]).replace('_', '-')}", "message": message}
-            for detail in error.errors(include_url=False, include_context=False, include_input=False)
-        ]
+        errors = _argument_errors(error, message)
         return _loop_reject(message, rejection=_pr_operation_rejection(args, errors, _pr_retry("引数を直した")))
 
     if os.path.lexists(request.output):
@@ -1744,7 +2003,14 @@ def _run_pr_create(args: argparse.Namespace) -> int:
                 when="前回の作成の試行を示す正しい記録を --previous に指定した",
             )
     previously_attempted = previous is not None and previous.create_attempted
-    if not previously_attempted:
+    head_repo = request.head_repo or request.repo
+    if previously_attempted:
+        target = _PrTarget.from_repositories(request.repo, head_repo)
+    else:
+        try:
+            target = _judge_pr_target(request.repo, head_repo, request.base, request.base_info)
+        except _TargetRejected as error:
+            return _reject_pr_create(request, error.check, error.location, str(error), when="拒否の原因を直した")
         try:
             readable_body = request.body_file.is_file()
             if readable_body:
@@ -1761,9 +2027,10 @@ def _run_pr_create(args: argparse.Namespace) -> int:
                 when="読み取り可能な本文ファイルを --body-file に指定した",
             )
 
+    target = target.with_head(request.head)
     seen_before: set[int] = set(previous.seen_before) if previous is not None and previously_attempted else set()
     try:
-        listed = _list_prs(request)
+        listed = _list_prs(request, target)
     except Failure as error:
         return _finish_pr(
             request,
@@ -1780,43 +2047,17 @@ def _run_pr_create(args: argparse.Namespace) -> int:
     create_error: str | None = None
     read_error: str | None = None
     if previously_attempted:
-        observed, read_error = _reconcile_pr_attempt(request, seen_before, initial=listed)
+        observed, read_error = _reconcile_pr_attempt(request, target, seen_before, initial=listed)
     else:
         seen_before = {pr.number for pr in listed}
         observed = _compare_prs(request, [pr for pr in listed if pr.state == "OPEN"])
         if observed is None:
-            checkpoint = {"status": "creating", "create_attempted": True, "seen_before": sorted(seen_before)}
             try:
-                _write_new(request.output, json.dumps(checkpoint, ensure_ascii=False, indent=2) + "\n")
-            except OSError:
-                return _reject_pr_create(
-                    request,
-                    "checkpoint_write",
-                    request.output,
-                    "PR の作成前の記録を保存できませんでした",
-                    when="保存先を直し、新しい --output を指定した",
-                )
+                create_error = _attempt_pr_create(request, target, seen_before)
+            except _TargetRejected as error:
+                return _reject_pr_create(request, error.check, error.location, str(error), when="拒否の原因を直した")
             attempted_here = True
-            try:
-                _run_gh(
-                    [
-                        "pr",
-                        "create",
-                        "--repo",
-                        request.repo,
-                        "--base",
-                        request.base,
-                        "--head",
-                        request.head,
-                        "--title",
-                        request.title,
-                        "--body-file",
-                        str(request.body_file.absolute()),
-                    ]
-                )
-            except Failure as error:
-                create_error = str(error)
-            observed, read_error = _reconcile_pr_attempt(request, seen_before)
+            observed, read_error = _reconcile_pr_attempt(request, target, seen_before)
 
     status: _PrStatus
     if observed is None:
@@ -1910,15 +2151,22 @@ def _build_parser(structured_command: str | None) -> argparse.ArgumentParser:
     chain.add_argument("--next-means")
     chain.add_argument("--min-remaining-minutes", type=float, default=60.0)
     chain_status.add_argument("--current-run", type=Path)
+    pr_check = commands.add_parser("pr-check", help="PR の投稿先と、上流宛ての場合は push 先を確認する")
     create = commands.add_parser("pr-create", help="PR の状態を照合し、必要なときだけ作成する")
-    for option in ("--repo", "--base", "--head", "--head-sha", "--title"):
+    for command in (pr_check, create):
+        command.add_argument("--repo", required=True)
+        command.add_argument("--head-repo")
+        command.add_argument("--base", required=True)
+        command.add_argument("--base-info", type=Path)
+    pr_check.add_argument("--checkout", required=True, type=Path)
+    for option in ("--head", "--head-sha", "--title"):
         create.add_argument(option, required=True)
     create.add_argument("--body-file", required=True, type=Path)
     create.add_argument("--output", required=True, type=Path, help="新しく作る結果のパス")
     create.add_argument("--previous", type=Path, help="前回の記録のパス")
     create.add_argument("--reread-interval", type=float, default=5.0, metavar="SECONDS")
     # 未知の引数は親、必須引数や型のエラーはサブパーサーが受け取る。
-    for argument_parser in (parser, chain, chain_status, create):
+    for argument_parser in (parser, chain, chain_status, pr_check, create):
         if isinstance(argument_parser, _LoopArgumentParser):
             argument_parser.command = structured_command
     return parser
@@ -1927,12 +2175,16 @@ def _build_parser(structured_command: str | None) -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     command = arguments[0] if arguments else None
-    parser = _build_parser(command if command in ("loop-chain", "loop-chain-status", "pr-create") else None)
+    parser = _build_parser(
+        command if command in ("loop-chain", "loop-chain-status", "pr-create", "pr-check") else None
+    )
     args = parser.parse_args(arguments)
     if args.command == "inspect":
         return _run_inspect(args)
     if args.command == "post":
         return _run_post(args)
+    if args.command == "pr-check":
+        return _run_pr_check(args)
     if args.command == "pr-create":
         return _run_pr_create(args)
     return _run_loop_chain(args)

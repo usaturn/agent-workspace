@@ -83,7 +83,7 @@ if args[:2] == ["pr", "create"]:
         raise SystemExit(2)
     state["create_calls"] += 1
     number = 40 + state["create_calls"]
-    repo = args[args.index("--repo") + 1]
+    repo = args[args.index("--repo") + 1].removeprefix("github.com/")
     owner, name = repo.split("/")
     state["prs"].append({
         "number": number, "url": f"https://github.com/{repo}/pull/{number}",
