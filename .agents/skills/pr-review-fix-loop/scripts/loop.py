@@ -2655,12 +2655,15 @@ def _finalize_input_operation() -> dict[str, Any]:
     )
 
 
-def _finalize_pending_target_errors(
+def _finalize_section(result: Mapping[str, Any], key: str) -> dict[str, Any]:
+    value = result.get(key)
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _finalize_target_errors(
     run: RunRecord, cycle: CycleRecord, path: Path, result: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
-    rejection = result.get("rejection")
-    raw_target = cast(dict[str, Any], rejection).get("target") if isinstance(rejection, dict) else None
-    observed = cast(dict[str, Any], raw_target) if isinstance(raw_target, dict) else {}
+    observed = _finalize_section(_finalize_section(result, "rejection"), "target")
     repository, number, revision = (observed.get(key) for key in ("repository", "number", "revision"))
     return [
         {
@@ -2685,7 +2688,10 @@ def _finalize_pending_target_errors(
 
 
 def _finalize_pending_operations(run_dir: Path, run: RunRecord, kind: str) -> list[dict[str, Any]]:
-    retry = "同じ --round-dir の記録・本文・検証記録で finalize.py を再実行する"
+    retry = (
+        "cycle-end に渡した --record-file（このサイクルの記録）と同じ --round-dir の本文・検証記録で "
+        "finalize.py を再実行する"
+    )
     resume = "新しい結果を --finalize-result に渡して同じ cycle-end"
     finish = command("finish", "--run", str(run_dir))
     exhausted = _operation(
@@ -2749,6 +2755,61 @@ def _finalize_pending_operations(run_dir: Path, run: RunRecord, kind: str) -> li
     ]
 
 
+def _matches_finalize_record(record: Mapping[str, Any], record_file: Path) -> bool:
+    try:
+        return records.validate_record(read_json(record_file)) == record
+    except LoopError, records.RecordError:
+        return False
+
+
+def _extend_finalize_rejection(
+    run: RunRecord,
+    result: Mapping[str, Any],
+    errors: list[dict[str, Any]],
+    preserved: list[dict[str, Any]],
+    *,
+    unverified: bool = False,
+) -> int | None:
+    marks = {"unverified": True} if unverified else {}
+    rejection = _finalize_section(result, "rejection")
+    raw_errors = rejection.get("errors")
+    if isinstance(raw_errors, list):
+        for item in cast(list[Any], raw_errors):
+            if isinstance(item, dict):
+                diagnostic = cast(dict[str, Any], item)
+                if isinstance(check := diagnostic.get("check"), str):
+                    errors.append({**diagnostic, "check": f"finalize.{check}", **marks})
+    raw_preserved = rejection.get("preserved")
+    if isinstance(raw_preserved, list):
+        for item in cast(list[Any], raw_preserved):
+            if isinstance(item, dict):
+                ref = {**cast(dict[str, Any], item), **marks}
+                if ref not in preserved:
+                    preserved.append(ref)
+    comment_id = _finalize_section(result, "comment").get("comment_id")
+    if type(comment_id) is not int:
+        return None
+    if not any(item.get("kind") == "pr_comment" and item.get("id") == comment_id for item in preserved):
+        preserved.extend({**ref, **marks} for ref in _cycle_end_preserved(run, comment_id=comment_id))
+    return comment_id
+
+
+def _extend_unverified_finalize_rejection(
+    run: RunRecord,
+    cycle: CycleRecord,
+    path: Path,
+    errors: list[dict[str, Any]],
+    preserved: list[dict[str, Any]],
+) -> int | None:
+    try:
+        result = _read_finalize(path)
+    except LoopError:
+        return None
+    if _finalize_target_errors(run, cycle, path, result):
+        return None
+    return _extend_finalize_rejection(run, result, errors, preserved, unverified=True)
+
+
 def _read_cycle_finalize(
     run_dir: Path,
     run: RunRecord,
@@ -2756,6 +2817,7 @@ def _read_cycle_finalize(
     path: Path,
     round_dir: Path | None,
     *,
+    record: Mapping[str, Any],
     record_file: Path | None,
     comment_id: int | None,
 ) -> dict[str, Any]:
@@ -2772,9 +2834,33 @@ def _read_cycle_finalize(
         error.operations = [_finalize_input_operation()]
         raise
     kind = _finalize_pending_kind(result)
-    mismatches = _finalize_pending_target_errors(run, cycle, path, result) if kind is not None else []
-    raw_comment = result.get("comment")
-    comment = cast(dict[str, Any], raw_comment) if isinstance(raw_comment, dict) else {}
+    if kind is not None:
+        outcome = record["outcome"]
+        problem = None
+        if outcome != "no_fix_needed":
+            reason = f"この finalize の結果はこのサイクルの判断（{outcome}）のものではない"
+            problem = ("--finalize-result", reason, "結果ファイルを渡さずに同じ cycle-end")
+        # PR に記録が無ければ、採用した record は検査済みの --record-file の内容そのもの。
+        elif record_file is None or (comment_id is not None and not _matches_finalize_record(record, record_file)):
+            problem = (
+                "--record-file",
+                "このサイクルの判断の記録と同じ --record-file が要る",
+                "finalize.py に渡したこのサイクルの記録の JSON を --record-file に渡し、同じ cycle-end",
+            )
+        if problem is not None:
+            location, reason, operation = problem
+            raise LoopError(
+                2,
+                "arguments",
+                reason,
+                cause="input",
+                target=cycle_target,
+                errors=[{"check": "arguments", "location": location, "message": reason}],
+                preserved=preserved,
+                operations=[_operation(operation, reason, "このサイクルの判断の記録を照合する")],
+            )
+    mismatches = _finalize_target_errors(run, cycle, path, result) if kind is not None else []
+    comment = _finalize_section(result, "comment")
     finalize_comment_id = comment.get("comment_id")
     if (
         comment_id is not None
@@ -2803,8 +2889,6 @@ def _read_cycle_finalize(
     if kind is None:
         return result
 
-    raw_rejection = result.get("rejection")
-    rejection = cast(dict[str, Any], raw_rejection) if isinstance(raw_rejection, dict) else {}
     errors = [
         {"check": key, "location": f"{path}#{key}", "message": message, "actual": result.get(key)}
         for key, message in (
@@ -2815,22 +2899,7 @@ def _read_cycle_finalize(
         )
         if key == "stop_reason" or key in result
     ]
-    raw_errors = rejection.get("errors")
-    if isinstance(raw_errors, list):
-        for item in cast(list[Any], raw_errors):
-            if isinstance(item, dict):
-                diagnostic = cast(dict[str, Any], item)
-                if isinstance(check := diagnostic.get("check"), str):
-                    errors.append({**diagnostic, "check": f"finalize.{check}"})
-    raw_preserved = rejection.get("preserved")
-    if isinstance(raw_preserved, list):
-        for item in cast(list[Any], raw_preserved):
-            if isinstance(item, dict) and item not in preserved:
-                preserved.append(cast(dict[str, Any], item))
-    if type(finalize_comment_id) is int and not any(
-        item.get("kind") == "pr_comment" and item.get("id") == finalize_comment_id for item in preserved
-    ):
-        preserved.extend(_cycle_end_preserved(run, comment_id=finalize_comment_id))
+    _extend_finalize_rejection(run, result, errors, preserved)
     raise LoopError(
         4,
         "finalize_pending",
@@ -2998,14 +3067,44 @@ def _cycle_end_record(
     latest = max(matching, key=lambda entry: (entry["round"], entry["comment_id"]), default=None)
     comment_id = cast(int, latest["comment_id"]) if latest is not None else None
     if comment_id is None and record_file is None:
+        errors = [{"check": "record", "location": run.pr.url, "message": "このサイクルの判断の記録が無い"}]
+        preserved = _cycle_end_preserved(run, finalize_result=finalize_result, round_dir=round_dir)
         operations: list[dict[str, Any]] = []
+        unverified_comment_id = None
         if finalize_result is not None:
+            unverified_comment_id = _extend_unverified_finalize_rejection(
+                run, cycle, finalize_result, errors, preserved
+            )
+        if unverified_comment_id is not None:
             operations.append(
                 _operation(
-                    "finalize.py に渡した記録の JSON を --record-file にも渡し、同じ引数で cycle-end",
-                    "finalize が投稿前に待ち・確認待ちを返し、JSON がこのサイクルの記録と確かめた",
-                    "未投稿の記録と finalize の結果をこのサイクルに照合する",
+                    ["gh", "api", f"repos/{run.pr.repository}/issues/comments/{unverified_comment_id}"],
+                    "保持したコメント ID のコメントを読み取りで照合する",
+                    "このサイクルの記録と確かめ、一覧に反映されてから同じ cycle-end。書き込みは再実行しない",
                 )
+            )
+        else:
+            if finalize_result is not None:
+                operations.append(
+                    _operation(
+                        "finalize.py に渡した記録の JSON を --record-file にも渡し、同じ引数で cycle-end",
+                        "finalize が投稿前に待ち・確認待ちを返し、JSON がこのサイクルの記録と確かめた",
+                        "未投稿の記録と finalize の結果をこのサイクルに照合する",
+                    )
+                )
+            operations.extend(
+                [
+                    _operation(
+                        "計画を最後まで進めて状況コメントを投稿し、同じ引数で cycle-end",
+                        "finalize の投稿前の待ち・確認待ちではなく、計画・投稿を続けられる",
+                        "PR の判断の記録を読み直す",
+                    ),
+                    _operation(
+                        "投稿しようとした記録の JSON を --record-file に渡して cycle-end",
+                        "投稿 helper が失敗して投稿できなかったと確かめた",
+                        "このサイクルの記録をローカルのファイルから照合する",
+                    ),
+                ]
             )
         raise LoopError(
             4,
@@ -3015,20 +3114,10 @@ def _cycle_end_record(
             next_command=command("cycle-end", "--run", str(run_dir)),
             cause="record",
             target=cycle_target,
-            errors=[{"check": "record", "location": run.pr.url, "message": "このサイクルの判断の記録が無い"}],
-            preserved=_cycle_end_preserved(run, finalize_result=finalize_result, round_dir=round_dir),
+            errors=errors,
+            preserved=preserved,
             operations=[
                 *operations,
-                _operation(
-                    "計画を最後まで進めて状況コメントを投稿し、同じ引数で cycle-end",
-                    "finalize の投稿前の待ち・確認待ちではなく、計画・投稿を続けられる",
-                    "PR の判断の記録を読み直す",
-                ),
-                _operation(
-                    "投稿しようとした記録の JSON を --record-file に渡して cycle-end",
-                    "投稿 helper が失敗して投稿できなかったと確かめた",
-                    "このサイクルの記録をローカルのファイルから照合する",
-                ),
                 _operation(
                     command("finish", "--run", str(run_dir), "--abort=external: 判断の記録を残せない"),
                     "障害で計画を続けられない",
@@ -3323,7 +3412,14 @@ def cycle_end(
     )
     result = (
         _read_cycle_finalize(
-            run_dir, run, cycle, finalize_result, round_dir, record_file=record_file, comment_id=comment_id
+            run_dir,
+            run,
+            cycle,
+            finalize_result,
+            round_dir,
+            record=record,
+            record_file=record_file,
+            comment_id=comment_id,
         )
         if finalize_result is not None
         else None

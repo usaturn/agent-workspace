@@ -329,7 +329,10 @@ def test_waiting_finalize_from_an_earlier_run_needs_this_cycles_record(
     first = Path(env.start()["run_dir"])
     head = env.gh.head()
     reuse_or_run(loop, env)
-    comment_id = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
+    record = kit.round_record(1, head, "no_fix_needed", [])
+    comment_id = env.gh.post_record(record)
+    record_file = tmp_path / "record.json"
+    record_file.write_text(json.dumps(record), encoding="utf-8")
     result = tmp_path / "final.json"
     result.write_text(
         json.dumps(
@@ -345,7 +348,7 @@ def test_waiting_finalize_from_an_earlier_run_needs_this_cycles_record(
         encoding="utf-8",
     )
     with pytest.raises(loop.LoopError) as pending:
-        loop.cycle_end(first, github=env.github, finalize_result=result)
+        loop.cycle_end(first, github=env.github, finalize_result=result, record_file=record_file)
     assert pending.value.stage == "finalize_pending"
     loop.finish(first, abort="external: テストの中断")
 
@@ -355,6 +358,40 @@ def test_waiting_finalize_from_an_earlier_run_needs_this_cycles_record(
         loop.cycle_end(second, github=env.github, finalize_result=result)
 
     assert stale.value.stage == "record_missing"
+
+
+def test_waiting_finalize_from_an_earlier_run_is_refused_with_a_stopped_record(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    first = Path(env.start()["run_dir"])
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    result = tmp_path / "waiting.json"
+    result.write_text(
+        json.dumps(
+            {
+                "outcome": "stopped",
+                "merged": False,
+                "issues": [],
+                "wait_for": "mergeable",
+                "rejection": {"target": {"repository": "Usaturn/Maatlog-POC", "number": kit.number, "revision": head}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loop.finish(first, abort="external: テストの中断")
+
+    second = Path(env.start()["run_dir"])
+    reuse_or_run(loop, env)
+    record = kit.round_record(1, head, "stopped", [], stop_reason="external: 計画の停止", seats=[])
+    env.gh.post_record(record)
+    record_file = tmp_path / "record.json"
+    record_file.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(second, github=env.github, finalize_result=result, record_file=record_file)
+
+    assert error.value.stage == "arguments"
 
 
 def test_a_differently_cased_pr_url_shares_the_lock(loop: Any, env: Any) -> None:
