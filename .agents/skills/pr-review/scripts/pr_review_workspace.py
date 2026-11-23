@@ -98,13 +98,7 @@ class _WorktreeGit(Protocol):
         env: Mapping[str, str] | None = None,
     ) -> Callable[[subprocess.CompletedProcess[Any], float], bool]: ...
 
-    def remove_guard(
-        self,
-        git_root: Path,
-        worktree: Path,
-        *,
-        env: Mapping[str, str] | None = None,
-    ) -> Callable[[subprocess.CompletedProcess[Any], float], bool]: ...
+    def remove_worktree(self, git_root: Path, worktree: Path, *, force: bool = False) -> str | None: ...
 
 
 @functools.cache
@@ -1269,12 +1263,9 @@ def add_detached_worktree(repo: Path, worktree: Path, commit: str) -> None:
 
 def remove_review_worktree(target: Path, worktree: Path) -> None:
     """Force-remove a review worktree, retrying transient concurrent-registration failures."""
-    worktree_git = load_worktree_git()
-    _run_mutating_worktree_git(
-        target,
-        ("worktree", "remove", "--force", str(worktree)),
-        worktree_git.remove_guard(target, worktree),
-    )
+    failure = load_worktree_git().remove_worktree(target, worktree, force=True)
+    if failure is not None:
+        raise WorkspaceError(failure)
 
 
 def _has_hidden_tracked_index_entries(listed_files: str) -> bool:

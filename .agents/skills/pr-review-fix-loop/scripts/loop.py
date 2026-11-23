@@ -57,7 +57,7 @@ from tools.agent_runner import (  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.hooks import run_after_run  # noqa: E402
 from tools.agent_runner.models import CheckoutAudit, CollectionDiagnostic, PreparationDiagnostic, Runtime  # noqa: E402
-from tools.agent_runner.worktree_git import remove_guard, retry_any, retry_git  # noqa: E402
+from tools.agent_runner.worktree_git import remove_worktree, retry_any, retry_git  # noqa: E402
 
 SCHEMA = "pr-review-fix-loop/v1"
 HELPER = Path(__file__).resolve()
@@ -2037,20 +2037,6 @@ def _registered_worktrees(root: Path) -> list[Path]:
     return [Path(field.removeprefix("worktree ")) for field in listing.split("\x00") if field.startswith("worktree ")]
 
 
-def _remove_worktree(root: Path, worktree: Path, *, force: bool) -> None:
-    args = ("worktree", "remove", *(["--force"] if force else []), str(worktree))
-    result = retry_git(
-        lambda _remaining: subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True,
-            text=True,
-            check=False,
-        ),
-        remove_guard(root, worktree),
-    )
-    _check_git_result(args, result)
-
-
 def cleanup_output(
     tool_root: Path,
     resource: Resource,
@@ -2098,14 +2084,15 @@ def cleanup_output(
     if not force and (batch is None or not _stopped(batch)):
         return [str(parent)]
     retained: list[str] = []
+    removal_reasons: set[str] = set()
     owned = parent.resolve()
     for worktree in _registered_worktrees(tool_root):
         if not worktree.resolve().is_relative_to(owned):
             continue
-        try:
-            _remove_worktree(tool_root, worktree, force=force)
-        except LoopError:
+        failure = remove_worktree(tool_root, worktree, force=force)
+        if failure is not None:
             retained.append(str(worktree))
+            removal_reasons.add(failure)
     if batch is not None:
         retained += [
             str(path) for item in batch.results for attempt in item.attempts for path in attempt.sensitive_paths
@@ -2119,7 +2106,8 @@ def cleanup_output(
         reason = reason or keep
     if retained:
         resource.state = "retained"
-        resource.reason = reason or "外せない worktree か、秘密が残りうるファイルがある"
+        summary = reason or "外せない worktree か、秘密が残りうるファイルがある"
+        resource.reason = "; ".join((summary, *sorted(removal_reasons)))
         return retained
     shutil.rmtree(parent)
     resource.state = "removed"

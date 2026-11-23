@@ -6,11 +6,13 @@ without project dependencies installed. Keep imports strictly to the Python
 standard library (no ``tools.agent_runner``, ``pydantic``, or ``dataclasses``).
 """
 
+import errno
 import os
 import random
 import re
 import stat
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -528,6 +530,114 @@ def remove_guard(
 ) -> Callable[[subprocess.CompletedProcess[Any], float], bool]:
     """Return a retry predicate confirming ``worktree`` kept its identity and registration."""
     return _existing_worktree_guard(git_root, worktree, env=env, require_unlocked=False)
+
+
+_ADMIN_UNCONFIRMED = "git worktree admin directory could not be confirmed"
+_ADMIN_DENIED = "git worktree admin directory is not writable (read-only or permission denied)"
+_PERMISSION_ERRNOS = {errno.EACCES, errno.EPERM, errno.EROFS}
+
+
+class _RemovalRefused(RuntimeError):
+    """Worktree removal was refused before running the destructive command."""
+
+
+def _require_writable_admin(git_root: Path, worktree: Path, env: Environ, timeout: float) -> None:
+    def rev_parse(cwd: Path, flag: str) -> Path:
+        result = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", flag],
+            capture_output=True,
+            timeout=timeout,
+            env=env,
+        )
+        if result.returncode:
+            raise _RemovalRefused(_ADMIN_DENIED if _removal_permission_denied(result.stderr) else _ADMIN_UNCONFIRMED)
+        path = Path(os.fsdecode(result.stdout.removesuffix(b"\n")))
+        if not path.is_absolute():
+            raise _RemovalRefused(_ADMIN_UNCONFIRMED)
+        return path.resolve(strict=True)
+
+    try:
+        gitfile = worktree / ".git"
+        if not stat.S_ISREG(gitfile.lstat().st_mode):
+            raise _RemovalRefused(_ADMIN_UNCONFIRMED)
+        registrations_dir = (rev_parse(git_root, "--git-common-dir") / "worktrees").resolve(strict=True)
+        entry = rev_parse(worktree, "--absolute-git-dir")
+        if entry.parent != registrations_dir:
+            raise _RemovalRefused(_ADMIN_UNCONFIRMED)
+        gitdir = os.fsdecode((entry / "gitdir").read_bytes().removesuffix(b"\n"))
+        if not gitdir or (entry / gitdir).resolve(strict=True) != gitfile.resolve(strict=True):
+            raise _RemovalRefused(_ADMIN_UNCONFIRMED)
+    except OSError as error:
+        reason = _ADMIN_DENIED if error.errno in _PERMISSION_ERRNOS else _ADMIN_UNCONFIRMED
+        raise _RemovalRefused(reason) from None
+    except ValueError, subprocess.TimeoutExpired:
+        raise _RemovalRefused(_ADMIN_UNCONFIRMED) from None
+
+    for directory in (registrations_dir, entry):
+        try:
+            fd, path = tempfile.mkstemp(prefix=".agent-remove-probe-", dir=directory)
+            try:
+                os.close(fd)
+            finally:
+                Path(path).unlink()
+        except OSError as error:
+            reason = _ADMIN_DENIED if error.errno in _PERMISSION_ERRNOS else "git worktree admin write probe failed"
+            raise _RemovalRefused(reason) from None
+
+
+def _removal_permission_denied(stderr: bytes) -> bool:
+    text = _collapse_quoted_spans(os.fsdecode(stderr))
+    return text is not None and any(_matches_permission_denied(line) for line in text.split("\n"))
+
+
+def _dirty_worktree(stderr: bytes, worktree: Path) -> bool:
+    # Git interpolates the path verbatim, including single quotes or newlines.
+    path = os.fsencode(os.path.realpath(worktree))
+    return stderr == b"fatal: '" + path + b"' contains modified or untracked files, use --force to delete it\n"
+
+
+def remove_worktree(
+    git_root: Path,
+    worktree: Path,
+    *,
+    env: Environ = None,
+    force: bool = False,
+    timeout: float = 60,
+) -> str | None:
+    """Remove a linked worktree, returning a safe failure reason or None on success.
+
+    Probe both admin directories first: Git may delete the checkout before it
+    discovers that removing the registration is prohibited. Repeat the probe
+    on a guarded retry; this cannot prevent permissions changing mid-removal.
+    """
+    run_env = dict(os.environ if env is None else env)
+    run_env["LC_ALL"] = "C"
+    args = ["git", "-C", str(git_root), "worktree", "remove"]
+    if force:
+        args.append("--force")
+    args.extend(("--", str(worktree)))
+
+    def run(remaining: float | None) -> subprocess.CompletedProcess[bytes]:
+        attempt_timeout = timeout if remaining is None else min(timeout, remaining)
+        _require_writable_admin(git_root, worktree, run_env, attempt_timeout)
+        return subprocess.run(args, capture_output=True, timeout=attempt_timeout, env=run_env)
+
+    try:
+        result = retry_git(run, remove_guard(git_root, worktree, env=run_env))
+    except _RemovalRefused as error:
+        return str(error)
+    except OSError, subprocess.SubprocessError:
+        return "git worktree remove could not run"
+
+    if result.returncode == 0:
+        return None
+    if _removal_permission_denied(result.stderr):
+        return "git worktree remove failed (read-only or permission denied)"
+    if _dirty_worktree(result.stderr, worktree):
+        return "git worktree remove refused (uncommitted or untracked files)"
+    if is_race_failure(result.stderr, git_root, env=run_env, deadline=time.monotonic() + WINDOW_SECONDS):
+        return "git worktree remove failed while another git was changing worktree registrations; check by hand"
+    return "git worktree remove failed"
 
 
 def lock_guard(

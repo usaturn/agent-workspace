@@ -9,11 +9,12 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import Future
 from pathlib import Path
 from threading import Thread
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -783,7 +784,9 @@ def test_cleanup_retains_dirty_worktree(fx: Fixture, capsys: pytest.CaptureFixtu
 
     assert code == 1
     payload = json.loads(capsys.readouterr().out)
-    assert [item["path"] for item in payload["retained"]] == [summary["work_dir"]]
+    [retained] = payload["retained"]
+    assert retained["path"] == summary["work_dir"]
+    assert "untracked" in retained["reason"].lower()
     assert payload["task_record"] == str(mod.task_record_path(fx.output))
     record = json.loads(Path(payload["task_record"]).read_text(encoding="utf-8"))
     assert record["cleanup"] == {
@@ -797,6 +800,41 @@ def test_cleanup_retains_dirty_worktree(fx: Fixture, capsys: pytest.CaptureFixtu
     ]
     assert fx.output.is_dir()
     assert summary["work_dir"] in registered(fx.main)
+
+
+def test_cleanup_keeps_worktree_when_git_admin_is_read_only(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    summary = fx.run(fx.scenario("a", done(), steps=[WRITE_A, COMMIT]))
+    work = Path(summary["work_dir"])
+    admin = Path(git(work, "rev-parse", "--absolute-git-dir")).resolve()
+    listing = git(fx.main, "worktree", "list", "--porcelain")
+    create_temp = tempfile.mkstemp
+    command = ["cleanup", "--run-dir", str(fx.output)]
+
+    for read_only in (admin.parent, admin):
+
+        def refuse_write(*args: Any, _read_only: Path = read_only, **kwargs: Any) -> tuple[int, str]:
+            if Path(kwargs["dir"]).resolve() == _read_only:
+                raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+            return cast(tuple[int, str], create_temp(*args, **kwargs))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(tempfile, "mkstemp", refuse_write)
+            code = mod.main(command)
+        assert work.is_dir()
+        [retained] = json.loads(capsys.readouterr().out)["retained"]
+        assert git(fx.main, "worktree", "list", "--porcelain") == listing
+        assert fx.output.is_dir()
+        assert code == 1
+        assert retained["path"] == str(work)
+        assert "read-only" in retained["reason"].lower() or "permission" in retained["reason"].lower()
+
+    assert mod.main(command) == 0
+    assert json.loads(capsys.readouterr().out)["retained"] == []
+    assert not work.exists()
+    assert str(work) not in registered(fx.main)
+    assert not fx.output.exists()
 
 
 def test_cleanup_keeps_unimported_commit_in_a_ref(fx: Fixture) -> None:
