@@ -57,9 +57,9 @@ OSS の停止時は MaatLog のリソースを読み込んで代替生成しな�
    - 「明示している」とは、依頼が文書の所属先として `projects.toml` に登録されたプロジェクトを、登録名またはその表記で 1 つに指定していることをいう（「MaatLog の文書として」なら `maatlog`）。登録名と完全に一致する候補を優先する（「nova」なら `nova-parser` ではなく `nova`）。題材や参照先としての言及（「ワークスペースの運用メモとして、MaatLog の起動手順を書いて」など）は所属先の指定ではなく、3 以降で判定する。
    - repository-ownership の `route_show <name>` で登録を確かめる。この段の対象は `kind=project` の登録先に限る。`[workspace]` の `agent-workspace` は含めず、ワークスペースを文書の所属先として示した依頼は 3 以降で判定する。プロジェクトが未登録、または所属先の候補が複数で 1 つに決まらない場合は、確認して停止する。
    - 登録を確認できたら、`route_show` が返す `.rules`（`.agents/projects/<name>.md`）を読み、「rst-writer の profile」に従う。節が無い、または profile を指定しない規則なら停止する。
-   - `projects.toml` が無い eval の合成 root など、`route_show` を実行できない環境では、呼び出し元がそのプロジェクトの root を明示している場合に限り、登録の確認をその profile の root の確認で代える。MaatLog では、明示された `ENV_ROOT` と `APP_ROOT` を [MaatLog の root と所有関係](#maatlog-の-root-と所有関係) に従って確認し、`maatlog` の profile に従う。root も示されず、登録も確かめられなければ、必要な情報を確認して停止する。
+   - `route_show` は [MaatLog の root と所有関係](#maatlog-の-root-と所有関係) で定める `TOOL_ROOT` の台帳で実行する。eval の合成 root など、作業先に `projects.toml` が無くても `TOOL_ROOT` の台帳で登録を確かめる。作業先から `TOOL_ROOT` を求められず、呼び出し元も値を示していないため `route_show` を実行できない場合は、登録を確認できないので、未登録の場合と同様に必要な情報を確認して停止する。
 
-3. それ以外で `profile` が省略されている場合は、変更先を repository-ownership の route check（`route_of`、`TOOL_ROOT` は親 main worktree）で調べる。`route_of` は存在しないパスを拒否し、対象へ `cd` するのでディレクトリだけを受け付ける。調べるパスは次のとおり、存在するディレクトリにする。
+3. それ以外で `profile` が省略されている場合は、変更先を repository-ownership の route check（`route_of`）で調べる。判定順 2 の `route_show` と同じ `TOOL_ROOT` を使う。`route_of` は存在しないパスを拒否し、対象へ `cd` するのでディレクトリだけを受け付ける。調べるパスは次のとおり、存在するディレクトリにする。
 
    - 既存編集: `target_path` の親ディレクトリ
    - 新規で `target_path` 明示: その祖先のうち存在する最も近いディレクトリ
@@ -115,7 +115,7 @@ OSS の停止時は MaatLog のリソースを読み込んで代替生成しな�
 
 | 内部名 | 意味 |
 |---|---|
-| `ENV_ROOT` | スキルを所有する親 `usaturn/maatlog-poc` の選択済み checkout |
+| `ENV_ROOT` | スキルを所有するワークスペース（`projects.toml` の `[workspace]` の `repo`）の選択済み checkout |
 | `APP_ROOT` | `maatlog` プロジェクトの選択済み checkout。通常は repository-ownership の `project_clone maatlog` の結果（既定は `ENV_ROOT/projects/maatlog`）か、そこから作った worktree |
 | `LINT_PROJECT` | profile が選ぶ検査用 Python project。MaatLog では `APP_ROOT` |
 
@@ -123,7 +123,9 @@ OSS の停止時は MaatLog のリソースを読み込んで代替生成しな�
 作業中のプロジェクトの worktree が明示されていれば、それを `APP_ROOT` とする。
 共有 main checkout や登録された clone そのものへ置き換えない。
 
-親 cwd から呼ばれた場合も、書く前に読み取り専用で、repository-ownership の route check（`TOOL_ROOT` は `ENV_ROOT`）で次を確認する。
+repository-ownership が使う内部名 `TOOL_ROOT` は、ワークスペースの main worktree（親 checkout で `uv run --no-project python .agents/scripts/agent_tmp.py root` が出力するパス）を指す。
+eval の合成 root など、作業先から `TOOL_ROOT` を求められない場合は、呼び出し元（評価者）が示した値を使う。
+親 cwd から呼ばれた場合も、書く前に `TOOL_ROOT` の台帳を使う repository-ownership の route check で、次を読み取り専用で確認する。
 
 ```sh
 route_of "$ENV_ROOT" | jq -r '.kind, .checkout'
@@ -132,7 +134,8 @@ route_of "$APP_ROOT" | jq -r '.kind, .name, .checkout'
 
 - `ENV_ROOT` の `kind` は `workspace`、`checkout` は `ENV_ROOT` 自身であること。
 - `APP_ROOT` の `kind` は `project`、`name` は `maatlog`、`checkout` は `APP_ROOT` 自身であること。
-  登録された clone が無い場合は、`project_clone maatlog` の案内（`python -m tools.workspace prepare maatlog`）を返す。ディレクトリがあるだけでは足りない。
+  明示された `APP_ROOT` は、登録された clone の有無にかかわらず、この route check の結果と下記のファイルの実在で確認する。
+  `APP_ROOT` が明示されず `project_clone maatlog` で求める場合に限り、登録された clone が無ければ `project_clone maatlog` の案内（`python -m tools.workspace prepare maatlog`）を返す。ディレクトリがあるだけでは足りない。
 - 外部のプロジェクトの worktree も、origin で同じリポジトリと判定されること（`route_of` は origin で判定する）。
 - `APP_ROOT/pyproject.toml` と `APP_ROOT/docs/glossary.rst` が存在すること。
   未初期化、origin 不一致、project/用語集欠落なら、その事実と必要な修復を返す。
