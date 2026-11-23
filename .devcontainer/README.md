@@ -2109,24 +2109,57 @@ pi-superagents が起動する子 Pi は、tier 設定の `superagents.extension
 `.devcontainer/pi-superagents/pigs.json` も同じ拡張を挙げ、`cheap` tier の子 Pi の
 `opendesign-go` への送信でも思考を付け替える。
 
-既存環境で tier 設定が古い場合は、`~/.pi/agent/extensions/subagent.d/piodg/config.json`
-（`pigs` は `subagent.d/pigs/config.json`）の
-`superagents.extensions` に `"~/.local/bin/pi-opendesign-go-reasoning.ts"` を加える。代わりに
-更新済みワークスペースの root で `zsh scripts/setup_pi_superagents.zsh` を実行することもできるが、
-全ランチャーの tier 設定がリポジトリの内容に置き換わり、それまでの設定は退避される。
-子 Pi 用の拡張が無い・読めない場合は、更新済みワークスペースの root で次を実行する。
-`models.json` は変更しない。
-
-```bash
-install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts
-```
-
 Pi 本体が `opencode-go` 限定の付け替えを一般化したら、この拡張は外せる。外すときは、拡張の
 ファイルだけを消さずに、`piodg` の親・子の事前確認と `--extension` の付与、
-`.devcontainer/pi-superagents/piodg.json` の拡張の項目、
+`pigs` の事前確認と自動修復、`.devcontainer/pi-superagents/` の `piodg.json` と `pigs.json` の拡張の項目、
 `scripts/setup_pi_opendesign_go.zsh` と `.devcontainer/install_beforehand.bash` の配置を
-まとめて外し、配置済みの tier 設定からも項目を外す。ファイルだけを消すと、`piodg` は
-起動しなくなる。
+まとめて外し、配置済みの tier 設定からも項目を外す。ファイルだけを消すと `piodg` は
+起動しなくなり、`pigs` は起動前に拡張を置き直そうとする。
+
+#### `pigs` の起動前の確認と自動修復
+
+`pigs` は、配置済みの `~/.pi/agent/extensions/subagent.d/pigs/config.json` に
+`opendesign-go` の tier があるとき、`superagents.extensions` に
+`~/.local/bin/pi-opendesign-go-reasoning.ts` が登録されていることと、拡張を読み込んで
+`before_provider_request` のハンドラを登録できることを起動前に確かめる。対象の tier がない場合や
+dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では、この確認も修復も行わない。
+自動修復を行うのは `pigs` だけで、資格情報やモデル定義の不足は修復しない。
+
+不足があれば、次の setup を実行する。両方が不足していれば拡張、登録の順に実行する。
+手動で復旧するときも、更新済みのワークスペースのルートで不足に応じて同じコマンドを実行する
+（`piodg` の子 Pi 用の拡張や登録を直す場合も同じ）。
+
+| 不足 | コマンド | 復旧内容 |
+| --- | --- | --- |
+| 拡張がない、または読み込めない | `zsh scripts/setup_pi_opendesign_go.zsh --extension-only` | 拡張だけを置き直す。`models.json` や tier 設定は変更しない。 |
+| tier 設定に拡張の登録がない | `zsh scripts/setup_pi_superagents.zsh` | 全ランチャーの tier 設定をリポジトリの内容にそろえる。置き換える既存の設定は `config.json.bak.<日時>` に退避する。 |
+
+手動で既存の tier 設定を残したい場合は、`~/.pi/agent/extensions/subagent.d/<launcher>/config.json`
+（`<launcher>` は `pigs` または `piodg`）の `superagents.extensions` に
+`"~/.local/bin/pi-opendesign-go-reasoning.ts"` を加えることでも登録を直せる。
+
+`.devcontainer/pigs` を直接起動し、そのチェックアウトに修復に必要なファイルがそろっていれば、
+そこから自動修復する。`~/.local/bin/pigs` から起動した場合や、そのチェックアウトを修復元に使えない場合は、
+`~/.local/bin/pi-superagents-source.json` の記録を参照する。setup はこのファイルに配置元のパスと、
+修復で使うファイルのダイジェストを記録する。
+記録した時点からファイルの内容が変わっていれば、その配置元の setup は自動で実行しない。
+起動時のカレントディレクトリは修復元にしない。配置元の記録はコンテナごとの `~/.local/bin` にあり、
+リビルド時にも作り直される。
+
+修復は 1 回の起動につき最大 1 回で、その後に不足が解消したかを確かめる。修復に成功すると、
+`pigs:` で始まる要約を標準エラー出力に出し、実行した setup と結果を伝える。要約は起動の直前に出すが、
+後続の tier の確認で止まる場合は、そのエラーの後に出す。setup はプロンプトを読み取らず、
+setup 自体の出力は一時ログに書くため、`pigs` の出力には混ざらない。
+
+修復元が見つからない、記録と一致しない、一時ログを用意できない、setup が失敗する、または再確認でも
+不足が残る場合は、Pi を起動せず終了コード 1 で止まる。不足の内容と手動の復旧コマンドを表示し、
+setup のログがあればそのパスも案内する。
+同じ HOME で別の起動が修復中で、上限時間内にロックを取れなかった場合も終了コード 1 で止まる。
+その場合は setup を手動で実行せず、先に始まった修復が終わってから起動し直す。
+
+`pr-review-fix-loop` の起動確認（#1057）が実行する `pigs --version` も、同じ確認と自動修復を通る。
+起動確認の時点で不足が残っていれば `pigs` 自身が修復することがあるため、ループの記録で起動確認が
+成功していても、実際に不足を解消したのがループ側の setup とは限らない。
 
 #### 導入とキー
 
@@ -2269,14 +2302,9 @@ OpenDesign Go の思考を付け替える `~/.local/bin/pi-opendesign-go-reasoni
 （`zsh scripts/setup_pi_opendesign_go.zsh`）を実行する。key が無いと、起動前の
 tier の確認（「pi-superagents のランチャー別 model tier」）が `cheap` tier の
 資格情報が無いことを表示し、`pigs` は起動しない（確認が無ければ、子 Pi は警告だけを
-出して別の provider のモデルで動く）。配置済みの
-`~/.pi/agent/extensions/subagent.d/pigs/config.json` の `superagents.extensions` が
-`"~/.local/bin/pi-opendesign-go-reasoning.ts"` を挙げていない場合は、その配列にこの
-拡張を加えるか、`zsh scripts/setup_pi_superagents.zsh` で置き直す。`cheap` が
-`opendesign-go` で拡張の無い配置済みの設定でも `pigs` は起動前の確認を通って起動し、
-子 Pi の過去の思考が黙って捨てられる。`cheap` が旧い
-`opencode-go/deepseek-v4.1-flash` のままなら、置き直すまで `cheap` は OpenCode Go
-（`auth.json` の opencode-go）を使う。
+出して別の provider のモデルで動く）。子 Pi 用の拡張や登録が不足している場合の挙動は、
+「`pigs` の起動前の確認と自動修復」を参照。`cheap` が旧い `opencode-go/deepseek-v4.1-flash`
+のままなら、tier 設定を更新するまで `cheap` は OpenCode Go（`auth.json` の opencode-go）を使う。
 
 ```bash
 jq '.superagents' ~/.pi/agent/extensions/subagent.d/pigs/config.json
@@ -2596,9 +2624,10 @@ pi remove npm:pi-lens
 共通ヘルパと `piaq` の tier 設定を置く（既存の tier 設定は変えない）。
 `setup_pi_alibaba.zsh` は設定のコピーに key を使わないため、`MAAS_ANTHROPIC_TOKEN` が
 無くても実行できる（key は `piaq` の起動時だけ必要になる）。
-`setup_pi_opendesign_go.zsh` もキーなしで対象 provider と `piodg` を配置し、
-`piodg` が読む `pi-opendesign-go-reasoning.ts` を `~/.local/bin/` に置き、
-同じ `--if-absent` で tier と共通ヘルパを置く。
+`setup_pi_opendesign_go.zsh` を引数なしで実行すると、キーなしで対象 provider と `piodg` を配置し、
+`pi-opendesign-go-reasoning.ts` を `~/.local/bin/` に置き、同じ `--if-absent` で tier と
+共通ヘルパを置く。`--extension-only` を付けると、provider の設定、ランチャー、tier 設定、
+共通ヘルパには触れず、推論拡張だけを置き直す。
 
 commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同居して
 受け持つのは、両者が同じ `providers.commandcode` エントリを共有するためで
