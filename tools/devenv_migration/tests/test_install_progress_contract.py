@@ -80,7 +80,60 @@ NOOP = """\
 exit 0
 """
 
+# uv は従来どおり exit 0。workspace prepare の呼び出しだけマーカーを残す。
+UV = """\
+#!/bin/bash
+if [ -n "${FAKE_UV_PREPARE_HIT:-}" ] && [[ "$*" == *"python -m tools.workspace prepare"* ]]; then
+    : > "${FAKE_UV_PREPARE_HIT}"
+fi
+exit 0
+"""
+
 NPX = "#!/bin/bash\n" + FAIL_HOOK + "exit 0\n"
+
+# npm は @xrift/cli に要求された版を「導入された版」として記録する。fake xrift はこの版を
+# 報告するので、テストは installer の固定版の値を写さない。
+NPM = (
+    "#!/bin/bash\n"
+    + FAIL_HOOK
+    + """\
+if [ -n "${FAKE_XRIFT_INSTALLED_VERSION:-}" ]; then
+    for arg in "$@"; do
+        case "$arg" in
+        @xrift/cli@*)
+            printf '%s\\n' "${arg#@xrift/cli@}" > "${FAKE_XRIFT_INSTALLED_VERSION}"
+            ;;
+        esac
+    done
+fi
+if [ -n "${FAKE_XRIFT_SENTINEL:-}" ]; then
+    printf '%s\\n' "${FAKE_XRIFT_SENTINEL}" >&2
+fi
+exit 0
+"""
+)
+
+# 実行されたことをマーカーに残し、--version には npm が記録した版を報告する。
+# FAKE_XRIFT_VERSION_SUFFIX を付けると要求版と異なる版になり、版の不一致を再現する。
+XRIFT = """\
+#!/bin/bash
+if [ -n "${FAKE_XRIFT_HIT:-}" ]; then
+    : > "${FAKE_XRIFT_HIT}"
+fi
+case "${1:-}" in
+--version | -v)
+    if [ -n "${FAKE_XRIFT_SENTINEL:-}" ]; then
+        printf '%s\\n' "${FAKE_XRIFT_SENTINEL}" >&2
+    fi
+    if [ -f "${FAKE_XRIFT_INSTALLED_VERSION:-}" ]; then
+        printf '%s%s\\n' "$(cat "${FAKE_XRIFT_INSTALLED_VERSION}")" "${FAKE_XRIFT_VERSION_SUFFIX:-}"
+    else
+        exit 1
+    fi
+    ;;
+esac
+exit 0
+"""
 
 PI = (
     "#!/bin/bash\n"
@@ -278,7 +331,7 @@ def _prepare_installer(tmp_path: Path) -> Path:
     home.mkdir(exist_ok=True)
 
     # zsh は fake にしない。`scripts/setup_pi_superagents.zsh` を実物の zsh で走らせる。
-    # uv は fake のまま（実物の tools.workspace prepare に clone させない）。
+    # uv は fake のまま（実物の tools.workspace prepare に clone させず、呼び出しマーカーだけ残す）。
     for name, body in (
         ("sudo", SUDO),
         ("apt", NOOP),
@@ -288,9 +341,10 @@ def _prepare_installer(tmp_path: Path) -> Path:
         ("tar", TAR),
         ("sha256sum", NOOP),
         ("npx", NPX),
-        ("uv", NOOP),
+        ("uv", UV),
         ("claude", NOOP),
-        ("npm", NOOP),
+        ("npm", NPM),
+        ("xrift", XRIFT),
         ("pi", PI),
         ("ctx7", CTX7),
         # bootstrap が配置しなくても実 HOME の agy には落とさない。
@@ -335,6 +389,9 @@ def _exec_installer(
         "FAKE_AGY_SENTINEL": agy_sentinel,
         "FAKE_AGY_MODELS_MARKER": str(tmp_path / "agy-models-hit"),
         "FAKE_AGY_PLUGIN_MARKER": str(tmp_path / "agy-plugin-hit"),
+        "FAKE_XRIFT_HIT": str(tmp_path / "xrift-hit"),
+        "FAKE_XRIFT_INSTALLED_VERSION": str(tmp_path / "xrift-installed-version"),
+        "FAKE_UV_PREPARE_HIT": str(tmp_path / "uv-prepare-hit"),
         # workspace cleanup は dry-run に固定し、テストから実ファイルを消させない。
         "AGENT_WORKSPACE_CLEANUP_TMP_ROOT": str(tmp_path / "cleanup"),
         "AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS": "0",
@@ -704,3 +761,53 @@ def test_run_removes_the_retired_agent_runner_files(tmp_path: Path) -> None:
     assert external_toml.read_text() == "sentinel"
     assert other_txt.read_text() == "keep\n"
     assert agent_runner_dir.is_dir()
+
+
+# --- XRift 固定版の導入（#1203） ----------------------------------------------
+
+
+def test_xrift_installer_rejects_version_mismatch(tmp_path: Path) -> None:
+    # 版照合が成功扱いになると、固定版と異なる XRift が黙って使われる。fake npm の成功と
+    # fake xrift の異なる版を注入し、版照合が実際に通った経路（fake xrift の呼び出し記録）を
+    # 通って入口が非 0 になることを確かめる。入口が存在しないだけでは通さない。
+    installer = DEVCONTAINER_DIR / "install-xrift.bash"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(bin_dir / "npm", NPM)
+    _write_executable(bin_dir / "xrift", XRIFT)
+    home = tmp_path / "home"
+    home.mkdir()
+    sentinel = f"private-diagnostic-{tmp_path.name}"
+
+    result = subprocess.run(
+        ["bash", str(installer)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FAKE_XRIFT_HIT": str(tmp_path / "xrift-hit"),
+            "FAKE_XRIFT_INSTALLED_VERSION": str(tmp_path / "xrift-installed-version"),
+            "FAKE_XRIFT_VERSION_SUFFIX": "-mismatch",
+            "FAKE_XRIFT_SENTINEL": sentinel,
+        },
+        capture_output=True,
+        text=True,
+    )
+
+    assert (tmp_path / "xrift-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    # npm・xrift の生の出力（秘密を含みうる）を診断へ流さない。
+    assert sentinel not in result.stdout
+    assert sentinel not in result.stderr
+
+
+def test_xrift_fetch_failure_does_not_stop_prepare(tmp_path: Path) -> None:
+    # XRift の取得失敗でコンテナ作成を止めない。npm の失敗マーカーが残り、失敗後に xrift を
+    # 呼ばず（呼び出しマーカーが無い）、workspace prepare まで進んで全体は成功で終える。
+    result = _run_installer(tmp_path, fail_on="npm install -g @xrift/cli")
+
+    assert (tmp_path / "fail-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert not (tmp_path / "xrift-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert (tmp_path / "uv-prepare-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"

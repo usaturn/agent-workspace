@@ -789,6 +789,84 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
    指定した mount を使わず DLL の自動検出だけで通過した場合は成功に数えない。
 5. **対照（可能なら）**: 空の受け口で同じ入力を実行し、DLL 不足の診断が出ることを記録する。
 
+## XRift CLI と認証ディレクトリのマウント（#1203）
+
+対象は WSL の同じホストで Docker を動かす構成（この Dev Container の既定）である。
+ホストの `~` が Docker daemon から見え、コンテナの `vscode` がホストの利用者と同じ uid で
+動くことを前提にする。リモートの Docker daemon など、ホストの `~` が daemon のホストに無い
+構成は対象外である。
+
+### CLI の導入と版の更新
+
+`install_beforehand.bash --after-create` が `.devcontainer/install-xrift.bash` を実行し、
+固定版の `@xrift/cli` を npm で入れる。失敗しても `WARN` を出してコンテナ作成は続ける。
+導入をやり直す入口は、ワークスペースの root で次を実行する。
+
+```bash
+bash .devcontainer/install-xrift.bash
+```
+
+版を更新するときは `.devcontainer/install-xrift.bash` の `XRIFT_VERSION` を更新先の版に
+合わせる。インストーラは `xrift --version` が固定版と完全一致したときだけ成功する。
+`xrift --version` は HOME 配下の更新確認キャッシュ（`~/.xrift/version-cache.json`）を読み、
+新しい版があると版の前に更新通知を出力する。完全一致を守るため、版照合だけは空の一時 HOME で
+実行し、その一時 HOME は照合の成否にかかわらず削除する。利用者の `~/.xrift`（キャッシュ・
+認証情報）は読み書きしない。
+更新の反映は Dev Containers: Rebuild Container で行う（`--after-create` の導入は
+コンテナ作成時だけ走る）。
+
+### 認証情報の保存先
+
+- **ホスト:** `~/.xrift`（実ディレクトリ）。無いときは `initialize.bash` が 0700 で作る。
+  既存の実ディレクトリは内容・モードとも変えない。
+- **コンテナ:** `/home/vscode/.xrift`。`devcontainer.json` の mounts が
+  `${localEnv:HOME}/.agent-workspace-xrift-mount` をここへ bind する。
+- **管理リンク:** `~/.agent-workspace-xrift-mount` は `initialize.bash` が準備する symlink で、
+  参照先は `${HOME}/.xrift`（正常）と `${HOME}/.agent-workspace-xrift-fallback`（異常）の
+  2 つの絶対パスだけを使う。既知の参照先の切り替えは一時リンクの rename で行い、
+  中途半端な参照先を残さない。最終的な参照先が選んだ実ディレクトリであることも確かめる。
+
+`initialize.bash` はコンテナの作成・リビルドのたびにホストで実行される（initializeCommand）。
+マウントの準備だけをやり直す入口は、ワークスペースの root で `bash .devcontainer/initialize.bash`
+を実行する。bind の反映にはコンテナの再作成が必要である。
+
+### 異常時の fallback と復旧
+
+`~/.xrift` が通常ファイル・symlink（切れたリンク・実ディレクトリ向けリンクを含む）の場合、
+それをたどらず・上書きせず、管理リンクを `~/.agent-workspace-xrift-fallback` へ振り替えて
+続行する。fallback は空の 0500 の実ディレクトリで、所有者に書込権が無いため、コンテナ内の
+`xrift` のログインは認証情報をそこへ保存できない。元のファイル・リンクとその参照先は
+ホストに残る。既存の fallback は、空・0500 の実ディレクトリであるときだけ使う。
+
+補助パスの衝突は上書きせず、理由と復旧の案内を stderr に出して非 0 で止める
+（コンテナ作成は続かない）。管理リンクが未知の参照先を向いている・リンク以外の実体である、
+fallback がリンクやファイル・空でない・モードが 0500 でない、といった場合である。
+固定 mount が未知の参照先を開かないようにするためである。
+
+復旧は利用者が行う。
+
+1. ホストの `~/.xrift` の通常ファイル・symlink を取り除き、実ディレクトリにする
+   （無くせば `initialize.bash` が 0700 で作る）。管理リンク・fallback が未知の実体と
+   衝突している場合も、利用者が解消する。
+2. Dev Containers: Rebuild Container を実行する（マウントの準備だけなら
+   `bash .devcontainer/initialize.bash`）。管理リンクが `~/.xrift` へ戻り、コンテナの
+   `/home/vscode/.xrift` はホストの認証情報を再び共有する。fallback は空の 0500 のまま
+   残り、削除もモード変更もしない。
+
+### 実機での確認
+
+この変更は実機の Docker・WSL での bind mount 確認は未実施である。導入後、利用者が
+実機で次を確かめる。
+
+- `~/.xrift` が無い状態でコンテナを作成し、ホストに `~/.xrift`（0700）と管理リンクが
+  できること。
+- コンテナ内で `xrift` にログインし、ダミーの `config.json` がホストの `~/.xrift` に
+  保存され、Rebuild Container 後も残ること。
+- `~/.xrift` を通常ファイル・切れたリンクに置き換えてリビルドし、fallback へ振り替わって
+  コンテナ内の `/home/vscode/.xrift` への書込が失敗すること。元のファイル・リンクが
+  残ること。
+- `~/.xrift` を実ディレクトリへ戻してリビルドし、認証情報の共有が復帰すること。
+
 ## 旧 `public/` の撤去（段階 2、#628）
 
 `public/` submodule を使っていた main worktree を新しい `origin/main` へ checkout すると、

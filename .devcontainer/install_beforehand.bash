@@ -293,6 +293,12 @@ step "Installing the Codex CLI"
 if ! npm install -g @openai/codex@latest; then
     fail "Codex CLI installation failed."
 fi
+# XRift CLI（ワールド・アバターのアップロード用）は固定版で導入する（#1203）。
+# 取得や版照合の失敗はコンテナ作成を止めない: warn で吸収して後続の prepare を続ける。
+# 進捗番号は増やさず、この npm 導入区画に 1 ブロックだけ置く。再実行は単体スクリプト。
+if ! bash .devcontainer/install-xrift.bash; then
+    warn "XRift CLI installation failed; continuing. Retry with: bash .devcontainer/install-xrift.bash"
+fi
 
 step "Installing the Cursor CLI"
 # ~/.local/share/cursor-agent は devcontainer.json で bind mount している。ホスト側に
