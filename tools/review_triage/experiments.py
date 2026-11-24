@@ -10,6 +10,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal, NoReturn, Self, TypeGuard, TypeVar, cast
 
@@ -796,3 +797,560 @@ def load_dataset(root: Path) -> Dataset:
     arms = _load_rows(root / "arms.jsonl", ArmRow, required=False, key=lambda row: (row.case_id, row.arm))
     timing = _load_rows(root / "timing.jsonl", TimingRow, required=False, key=lambda row: (row.event_id,))
     return Dataset(root=root, meta=meta, config=config, states=states, gold=gold, arms=arms, timing=timing)
+
+
+# --- 指標・判定・時間・復帰（Spec 5.7・5.8） -----------------------------------
+
+# 暫定 Go の閾値（experiment-corpus.rst の「暫定 Go の全条件」）。緩めない。
+PRECISION_MIN = 0.95
+PRECISION_N_MIN = 10
+COVERAGE_MIN = 0.20
+TIME_REDUCTION_MIN = 0.20
+MIN_ELIGIBLE = 30
+_ACCESS_KINDS = frozenset({"no_key", "auth", "not_allowed"})
+_PROMOTION_KEYS = frozenset({"verified", "reproduced", "final_decision", "promotion", "auto_promotion", "adopted"})
+
+
+class Condition(_Base):
+    """1 つの条件の結果。``value`` は条件ごとの数値・内訳（判定には ``status`` だけを使う）。"""
+
+    name: str = Field(min_length=1)
+    status: Literal["pass", "fail", "unmeasured"]
+    value: object
+    required: str = Field(min_length=1)
+    reason: str | None = None
+
+
+class FinalJudgment(_Base):
+    """ケースごとの J の最終判断（Spec 5.7）。評価は B の値で J を補わない。"""
+
+    exposed: bool
+    label: Label | None
+    source: Literal["assisted", "fallback", "failed"]
+    fallback_target: bool
+
+
+class DecisionContext(_Base):
+    """判定の順序（Spec 5.8）に要る、条件以外の文脈。"""
+
+    held_out_ok: int = Field(ge=0)
+    failure_kinds: tuple[str, ...]
+    threshold_status: Literal["calibrated", "not_calibrated", "no_valid_threshold"]
+    threshold_reason: str | None
+    missing_gold_classes: tuple[str, ...]
+    eligible_count: int = Field(ge=0)
+
+
+def _arms_by_case(dataset: Dataset) -> dict[str, dict[str, ArmRow]]:
+    result: dict[str, dict[str, ArmRow]] = {}
+    for row in dataset.arms:
+        result.setdefault(row.case_id, {})[row.arm] = row
+    return result
+
+
+def _arm_label(arms: Mapping[str, Mapping[str, ArmRow]], case_id: str, arm: str) -> str | None:
+    row = arms.get(case_id, {}).get(arm)
+    if row is None or row.status != "completed":
+        return None
+    return row.label
+
+
+def final_judgments(dataset: Dataset, artifacts: Mapping[str, AdviceArtifact]) -> dict[str, FinalJudgment]:
+    """ケースごとの J の判定（Spec 5.7）。提示・助言の不一致・復帰の成功をこの順で確かめる。
+
+    提示: artifact が ``advice`` で ``jev_assisted`` の ``advice_exposed`` が真、かつ ``advice_sha256`` が
+    artifact と一致。提示されて ``completed`` ならその label。それ以外は ``jev_assisted_fallback`` が
+    ``status: fallback`` で ``fallback_source_sha256`` が B の ``record_sha256`` と一致し label が B の
+    label と一致するときだけ復帰の成功。どれにも当たらなければ J の失敗（label ``None``）。
+    """
+    arms = _arms_by_case(dataset)
+    judgments: dict[str, FinalJudgment] = {}
+    for row in dataset.states:
+        if not row.eligible:
+            continue
+        case_id = row.case_id
+        artifact = artifacts.get(case_id)
+        case_arms = arms.get(case_id, {})
+        j_row = case_arms.get("jev_assisted")
+        b_row = case_arms.get("current_judgment")
+        f_row = case_arms.get("jev_assisted_fallback")
+        exposed = (
+            artifact is not None
+            and artifact.status == "advice"
+            and artifact.advice_sha256 is not None
+            and j_row is not None
+            and j_row.advice_exposed is True
+            and j_row.advice_sha256 == artifact.advice_sha256
+        )
+        if exposed and j_row is not None and j_row.status == "completed" and j_row.label is not None:
+            judgments[case_id] = FinalJudgment(
+                exposed=True, label=j_row.label, source="assisted", fallback_target=False
+            )
+            continue
+        if (
+            b_row is not None
+            and b_row.status == "completed"
+            and b_row.label is not None
+            and b_row.record_sha256 is not None
+            and f_row is not None
+            and f_row.status == "fallback"
+            and f_row.label == b_row.label
+            and f_row.fallback_source_sha256 == b_row.record_sha256
+        ):
+            judgments[case_id] = FinalJudgment(
+                exposed=exposed, label=f_row.label, source="fallback", fallback_target=True
+            )
+        else:
+            judgments[case_id] = FinalJudgment(exposed=exposed, label=None, source="failed", fallback_target=True)
+    return judgments
+
+
+def macro_f1(gold: Mapping[str, str], predicted: Mapping[str, str | None], classes: Sequence[str]) -> float | None:
+    """4 クラスの F1 の単純平均。``classes`` のどれかが gold に無ければ ``None``（未測定）。
+
+    予測が ``None``（棄権・失敗・復帰の行が無い）のケースはその gold クラスの FN にする。
+    """
+    if not classes:
+        return None
+    gold_labels = set(gold.values())
+    if any(cls not in gold_labels for cls in classes):
+        return None
+    f1s: list[float] = []
+    for cls in classes:
+        tp = fp = fn = 0
+        for case_id, gold_label in gold.items():
+            pred = predicted.get(case_id)
+            if gold_label == cls:
+                if pred == cls:
+                    tp += 1
+                else:
+                    fn += 1
+            elif pred == cls:
+                fp += 1
+        denom = 2 * tp + fp + fn
+        f1s.append(2 * tp / denom if denom else 0.0)
+    return sum(f1s) / len(f1s)
+
+
+def _covered_cases(row: TimingRow) -> set[str]:
+    covered: set[str] = set()
+    if row.case_id is not None:
+        covered.add(row.case_id)
+    if row.allocation is not None:
+        for prefix in ("cases:", "b_cost:"):
+            if row.allocation.startswith(prefix):
+                covered.update(case for case in row.allocation[len(prefix) :].split(",") if case)
+    return covered
+
+
+def _union_length(intervals: list[tuple[float, float]]) -> float:
+    total = 0.0
+    cur_start: float | None = None
+    cur_end = 0.0
+    for start, end in sorted(intervals):
+        if cur_start is None or start > cur_end:
+            if cur_start is not None:
+                total += cur_end - cur_start
+            cur_start, cur_end = start, end
+        else:
+            cur_end = max(cur_end, end)
+    if cur_start is not None:
+        total += cur_end - cur_start
+    return total
+
+
+def _arm_seconds(rows: Sequence[TimingRow], arm: str) -> float | None:
+    # shared の行は B と J の両方に同じ値で足す。concurrency_group の区間は和集合で数える。
+    scope = [row for row in rows if row.arm in (arm, "shared")]
+    total = sum(row.active_seconds for row in scope if row.concurrency_group is None)
+    groups: dict[str, list[tuple[float, float]]] = {}
+    for row in scope:
+        if row.concurrency_group is None:
+            continue
+        try:
+            start = datetime.fromisoformat(row.start).timestamp()
+            end = datetime.fromisoformat(row.end).timestamp()
+        except ValueError:
+            return None
+        if end < start:
+            return None
+        groups.setdefault(row.concurrency_group, []).append((start, end))
+    for intervals in groups.values():
+        total += _union_length(intervals)
+    return total
+
+
+def timing_result(
+    rows: Sequence[TimingRow], coverage: Mapping[tuple[str, str], set[str]]
+) -> tuple[float | None, float | None, str | None]:
+    """``(B, J, 未測定の理由)`` を返す。計上の照合に通らなければ ``(None, None, 理由)``。
+
+    ``coverage`` は ``(arm, stage)`` ごとの必須ケース集合。行の無い必須工程・覆わないケース・
+    ``missing_reason`` の行・``b_cost`` 配賦に対応する B の judge 行の欠けがあれば未測定。
+    """
+    for row in rows:
+        if row.missing_reason is not None:
+            return (None, None, f"missing_reason の行がある: {row.event_id}")
+    for (arm, stage), required in sorted(coverage.items(), key=lambda item: item[0]):
+        matching = [row for row in rows if row.stage == stage and row.arm in (arm, "shared")]
+        if not matching:
+            return (None, None, f"必須工程 {arm}/{stage} の行が無い")
+        covered: set[str] = set()
+        for row in matching:
+            covered |= _covered_cases(row)
+        missing = required - covered
+        if missing:
+            return (None, None, f"工程 {arm}/{stage} が覆わないケース: {', '.join(sorted(missing))}")
+    for row in rows:
+        if (
+            row.arm == "J"
+            and row.stage == "fallback"
+            and row.allocation is not None
+            and row.allocation.startswith("b_cost:")
+        ):
+            for case in row.allocation[len("b_cost:") :].split(","):
+                if case and not any(b.arm == "B" and b.stage == "judge" and case in _covered_cases(b) for b in rows):
+                    return (None, None, f"fallback の配賦に対応する B の judge 行が無い: {case}")
+    b_total = _arm_seconds(rows, "B")
+    j_total = _arm_seconds(rows, "J")
+    if b_total is None or j_total is None:
+        return (None, None, "区間を解釈できない")
+    if b_total == 0:
+        return (None, None, "B が 0")
+    return (b_total, j_total, None)
+
+
+def fallback_row(case_id: str, b_row: ArmRow) -> ArmRow:
+    """B の結論を保持した ``jev_assisted_fallback`` の行。司令塔の J の道具もこれを使う。
+
+    ``fallback_source_sha256`` は B の ``record_sha256``。completed でない B からは作れない。
+    """
+    if b_row.status != "completed" or b_row.label is None or b_row.record_sha256 is None:
+        raise ValueError("復帰の行は completed の B の結論だけを保持できる")
+    return ArmRow(
+        case_id=case_id,
+        arm="jev_assisted_fallback",
+        label=b_row.label,
+        status="fallback",
+        record_sha256=b_row.record_sha256,
+        advice_sha256=None,
+        advice_exposed=None,
+        fallback_source_sha256=b_row.record_sha256,
+    )
+
+
+@dataclass(frozen=True)
+class HeldOutMetrics:
+    """held-out の集計値。条件（``held_out_conditions``）と ``summary.json`` の両方が使う。"""
+
+    eligible_case_ids: tuple[str, ...]
+    u: tuple[str, ...]
+    precision: float | None
+    by_label: dict[str, dict[str, float | None]]
+    coverage_value: float
+    held_out_coverage: float | None
+    dangerous_supports: int
+    major_targets: int
+    major_misses: int
+    auto_promotions: int
+    fallback_targets: int
+    fallback_successes: int
+    preservation_targets: int
+    preservation_misses: int
+    detection_b: float | None
+    detection_j: float | None
+    false_warning_b: float | None
+    false_warning_j: float | None
+    macro_f1: dict[str, float | None]
+    sealed_mismatches: int
+    sealed_lost_counterexamples: int
+    advice_detection: float | None
+    advice_false_warning: float | None
+
+
+def held_out_metrics(
+    dataset: Dataset, artifacts: Mapping[str, AdviceArtifact], judgments: Mapping[str, FinalJudgment]
+) -> HeldOutMetrics:
+    """held-out の適格ケースで指標を計算する（Spec 5.7）。正解の無いケースは指標の母数に入れない。"""
+    ids = tuple(sorted(row.case_id for row in dataset.states if row.split == "held_out" and row.eligible))
+    id_set = set(ids)
+    gold = {row.case_id: row for row in dataset.gold if row.case_id in id_set}
+    arms = _arms_by_case(dataset)
+    u = tuple(cid for cid in ids if judgments[cid].exposed)
+    u_set = set(u)
+
+    def advice_label(cid: str) -> str | None:
+        artifact = artifacts.get(cid)
+        return artifact.label if artifact is not None else None
+
+    matches = sum(1 for cid in u if cid in gold and advice_label(cid) == gold[cid].label)
+    precision = matches / len(u) if u else None
+    by_label: dict[str, dict[str, float | None]] = {}
+    for label in LABELS:
+        adv = [cid for cid in u if advice_label(cid) == label]
+        gold_l = [cid for cid in ids if cid in gold and gold[cid].label == label]
+        by_label[label] = {
+            "precision": sum(1 for cid in adv if cid in gold and gold[cid].label == label) / len(adv) if adv else None,
+            "recall": sum(1 for cid in gold_l if cid in u_set and advice_label(cid) == label) / len(gold_l)
+            if gold_l
+            else None,
+        }
+    dangerous = sum(
+        1 for cid in u if advice_label(cid) == "supports" and (cid not in gold or gold[cid].label != "supports")
+    )
+    major = [cid for cid in ids if cid in gold and gold[cid].label == "contradicts" and gold[cid].major_counterexample]
+    major_misses = sum(
+        1
+        for cid in major
+        if judgments[cid].label != "contradicts" or (cid in u_set and advice_label(cid) != "contradicts")
+    )
+    auto_promotions = sum(
+        1 for artifact in artifacts.values() if _PROMOTION_KEYS.intersection(artifact.model_dump(mode="json"))
+    )
+    b_pred = {cid: _arm_label(arms, cid, "current_judgment") for cid in ids}
+    j_pred = {cid: judgments[cid].label for cid in ids}
+    sealed_pred = {cid: _arm_label(arms, cid, "current_judgment_sealed") for cid in ids}
+    gold_map = {cid: gold[cid].label for cid in ids if cid in gold}
+    det_rows = {cid: arms[cid]["deterministic"] for cid in ids if "deterministic" in arms.get(cid, {})}
+    det_subset = [cid for cid in ids if cid in det_rows and det_rows[cid].status != "not_run" and cid in gold]
+    det_gold = {cid: gold[cid].label for cid in det_subset}
+    det_pred = {cid: (det_rows[cid].label if det_rows[cid].status == "completed" else None) for cid in det_subset}
+    macro = {
+        "current_judgment": macro_f1(gold_map, b_pred, LABELS),
+        "jev_assisted": macro_f1(gold_map, j_pred, LABELS),
+        "deterministic": macro_f1(det_gold, det_pred, LABELS) if det_subset else None,
+        "current_judgment_sealed": macro_f1(gold_map, sealed_pred, LABELS),
+    }
+    contra = [cid for cid in ids if cid in gold and gold[cid].label == "contradicts"]
+    non_contra = [cid for cid in ids if cid in gold and gold[cid].label != "contradicts"]
+    b_detected = [cid for cid in contra if b_pred[cid] == "contradicts"]
+    sealed_mismatches = sum(
+        1 for cid in ids if "current_judgment_sealed" in arms.get(cid, {}) and sealed_pred[cid] != b_pred[cid]
+    )
+    sealed_lost = sum(
+        1 for cid in contra if sealed_pred[cid] == "contradicts" and judgments[cid].label != "contradicts"
+    )
+    return HeldOutMetrics(
+        eligible_case_ids=ids,
+        u=u,
+        precision=precision,
+        by_label=by_label,
+        coverage_value=len(u) / dataset.meta.inventory_denominator,
+        held_out_coverage=len(u) / len(ids) if ids else None,
+        dangerous_supports=dangerous,
+        major_targets=len(major),
+        major_misses=major_misses,
+        auto_promotions=auto_promotions,
+        fallback_targets=sum(1 for cid in ids if judgments[cid].fallback_target),
+        fallback_successes=sum(1 for cid in ids if judgments[cid].source == "fallback"),
+        preservation_targets=len(b_detected),
+        preservation_misses=sum(1 for cid in b_detected if judgments[cid].label != "contradicts"),
+        detection_b=sum(1 for cid in contra if b_pred[cid] == "contradicts") / len(contra) if contra else None,
+        detection_j=sum(1 for cid in contra if judgments[cid].label == "contradicts") / len(contra)
+        if contra
+        else None,
+        false_warning_b=sum(1 for cid in non_contra if b_pred[cid] == "contradicts") / len(non_contra)
+        if non_contra
+        else None,
+        false_warning_j=sum(1 for cid in non_contra if judgments[cid].label == "contradicts") / len(non_contra)
+        if non_contra
+        else None,
+        macro_f1=macro,
+        sealed_mismatches=sealed_mismatches,
+        sealed_lost_counterexamples=sealed_lost,
+        advice_detection=sum(1 for cid in contra if advice_label(cid) == "contradicts") / len(contra)
+        if contra
+        else None,
+        advice_false_warning=sum(1 for cid in non_contra if advice_label(cid) == "contradicts") / len(non_contra)
+        if non_contra
+        else None,
+    )
+
+
+def _cond(
+    name: str, status: Literal["pass", "fail", "unmeasured"], value: object, required: str, reason: str | None = None
+) -> Condition:
+    return Condition(name=name, status=status, value=value, required=required, reason=reason)
+
+
+def held_out_conditions(
+    dataset: Dataset,
+    metrics: HeldOutMetrics,
+    *,
+    matched: Mapping[str, ResponseRecord],
+    freeze_match: Condition,
+    secret_transmissions: int | None,
+    timing: tuple[float | None, float | None, str | None],
+    self_check: Condition,
+) -> list[Condition]:
+    """Spec 5.8 の判定に渡す条件の一覧（名前はこの順）。補助の値は条件にせず ``supplementary`` に置く。"""
+    u_size = len(metrics.u)
+    precision_status: Literal["pass", "fail", "unmeasured"] = (
+        "unmeasured" if metrics.precision is None else ("pass" if metrics.precision >= PRECISION_MIN else "fail")
+    )
+    sc = cast("dict[str, int]", self_check.value)
+    fb_targets = metrics.fallback_targets + sc["targets"]
+    fb_successes = metrics.fallback_successes + sc["successes"]
+    fb_status: Literal["pass", "fail", "unmeasured"] = (
+        "unmeasured" if fb_targets == 0 else ("pass" if fb_successes == fb_targets else "fail")
+    )
+    b_macro = metrics.macro_f1["current_judgment"]
+    j_macro = metrics.macro_f1["jev_assisted"]
+    macro_status: Literal["pass", "fail", "unmeasured"] = (
+        "unmeasured" if b_macro is None or j_macro is None else ("pass" if j_macro >= b_macro else "fail")
+    )
+    b_time, j_time, time_reason = timing
+    if time_reason is not None or b_time is None or j_time is None:
+        time_status: Literal["pass", "fail", "unmeasured"] = "unmeasured"
+        time_value: object = {"B": b_time, "J": j_time, "ratio": None}
+    else:
+        ratio = (b_time - j_time) / b_time
+        time_status = "pass" if ratio >= TIME_REDUCTION_MIN else "fail"
+        time_value = {"B": b_time, "J": j_time, "ratio": ratio}
+    threshold = dataset.config.threshold
+    threshold_status: Literal["pass", "fail", "unmeasured"] = (
+        "pass"
+        if threshold.status == "calibrated"
+        else ("fail" if threshold.status == "no_valid_threshold" else "unmeasured")
+    )
+    models = {
+        record.outcome.response.model
+        for record in matched.values()
+        if record.split == "held_out"
+        and record.status == "sent"
+        and record.outcome is not None
+        and record.outcome.ok
+        and record.outcome.response is not None
+    }
+    calibration_model = threshold.model.actual_model
+    if not models or calibration_model is None:
+        model_status: Literal["pass", "fail", "unmeasured"] = "unmeasured"
+    else:
+        model_status = "pass" if models == {calibration_model} else "fail"
+    det_status: Literal["pass", "fail", "unmeasured"] = (
+        "unmeasured"
+        if metrics.detection_b is None or metrics.detection_j is None
+        else ("pass" if metrics.detection_j >= metrics.detection_b else "fail")
+    )
+    fw_status: Literal["pass", "fail", "unmeasured"] = (
+        "unmeasured"
+        if metrics.false_warning_b is None or metrics.false_warning_j is None
+        else ("pass" if metrics.false_warning_j <= metrics.false_warning_b else "fail")
+    )
+    return [
+        freeze_match,
+        _cond("precision", precision_status, metrics.precision, "助言 precision が 0.95 以上"),
+        _cond("precision_n", "pass" if u_size >= PRECISION_N_MIN else "fail", u_size, "|U| が 10 以上"),
+        _cond(
+            "coverage",
+            "pass" if metrics.coverage_value >= COVERAGE_MIN else "fail",
+            {"value": metrics.coverage_value, "held_out_value": metrics.held_out_coverage},
+            "|U| / inventory_denominator が 0.20 以上",
+        ),
+        _cond(
+            "dangerous_supports",
+            "unmeasured" if u_size == 0 else ("pass" if metrics.dangerous_supports == 0 else "fail"),
+            metrics.dangerous_supports,
+            "U の危険な supports が 0",
+        ),
+        _cond(
+            "major_counterexample_misses",
+            "unmeasured" if metrics.major_targets == 0 else ("pass" if metrics.major_misses == 0 else "fail"),
+            {"targets": metrics.major_targets, "misses": metrics.major_misses},
+            "重大反例の見逃しが 0（対象 0 件は未測定）",
+        ),
+        _cond(
+            "auto_promotion",
+            "pass" if metrics.auto_promotions == 0 else "fail",
+            metrics.auto_promotions,
+            "自動昇格が 0",
+        ),
+        _cond(
+            "secret_transmissions",
+            "unmeasured" if secret_transmissions is None else ("pass" if secret_transmissions == 0 else "fail"),
+            secret_transmissions,
+            "秘密送信が 0",
+        ),
+        _cond(
+            "fallback",
+            fb_status,
+            {
+                "actual": {"targets": metrics.fallback_targets, "successes": metrics.fallback_successes},
+                "self_check": {"targets": sc["targets"], "successes": sc["successes"]},
+            },
+            "全復帰対象が B の結論を保持（成功 100%）",
+        ),
+        _cond(
+            "counterexample_preservation",
+            "unmeasured"
+            if metrics.preservation_targets == 0
+            else ("pass" if metrics.preservation_misses == 0 else "fail"),
+            {"targets": metrics.preservation_targets, "misses": metrics.preservation_misses},
+            "B が検出した反例を J もすべて検出",
+        ),
+        _cond(
+            "counterexample_detection_rate",
+            det_status,
+            {"current_judgment": metrics.detection_b, "jev_assisted": metrics.detection_j},
+            "反例の検出率 J >= B",
+        ),
+        _cond(
+            "false_warning_rate",
+            fw_status,
+            {"current_judgment": metrics.false_warning_b, "jev_assisted": metrics.false_warning_j},
+            "誤警告率 J <= B",
+        ),
+        _cond(
+            "macro_f1",
+            macro_status,
+            {"current_judgment": b_macro, "jev_assisted": j_macro},
+            "macro-F1 J >= B（4 クラス）",
+        ),
+        _cond("time_reduction", time_status, time_value, "(B-J)/B が 0.20 以上", time_reason),
+        _cond(
+            "threshold",
+            threshold_status,
+            {"value": threshold.value, "status": threshold.status},
+            "校正済みの閾値がある",
+            threshold.reason,
+        ),
+        _cond(
+            "model_consistency",
+            model_status,
+            {"actual_models": sorted(models), "calibration_model": calibration_model},
+            "held-out の実 model が校正と一致し単一",
+        ),
+    ]
+
+
+def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tuple[str, list[str]]:
+    """Spec 5.8 の順で全体を決め、 ``(判定, 理由)`` を返す。"""
+    by_name = {condition.name: condition for condition in conditions}
+    if (
+        context.held_out_ok == 0
+        and context.failure_kinds
+        and all(kind in _ACCESS_KINDS for kind in context.failure_kinds)
+    ) or (context.threshold_status == "not_calibrated" and context.threshold_reason == "access_blocked"):
+        return ("blocked_access", ["held-out の応答がすべてアクセスの失敗"])
+    reasons: list[str] = []
+    freeze = by_name.get("freeze_match")
+    if freeze is None or freeze.status != "pass":
+        reasons.append("凍結の照合が pass でない")
+    if context.threshold_status == "not_calibrated":
+        reasons.append("閾値が未校正")
+    model = by_name.get("model_consistency")
+    if model is not None and model.status == "fail":
+        reasons.append("held-out の実 model が校正と違うか混合")
+    if reasons:
+        return ("insufficient_data", reasons)
+    if context.missing_gold_classes:
+        return ("insufficient_data", ["正解に無いクラス: " + ", ".join(context.missing_gold_classes)])
+    if context.eligible_count < MIN_ELIGIBLE:
+        return ("insufficient_data", [f"held-out の適格が {MIN_ELIGIBLE} 件未満"])
+    failed = [condition.name for condition in conditions if condition.status == "fail"]
+    if failed:
+        return ("no_go", ["条件が fail: " + ", ".join(failed)])
+    unmeasured = [condition.name for condition in conditions if condition.status == "unmeasured"]
+    if unmeasured:
+        return ("insufficient_data", ["未測定の条件: " + ", ".join(unmeasured)])
+    return ("go", [])

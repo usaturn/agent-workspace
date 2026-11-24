@@ -11,6 +11,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -19,11 +20,18 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, NoReturn, TypeGuard
+from typing import Literal, NoReturn, TypeGuard, cast
 
 from tools.review_triage import experiments
 from tools.review_triage.client import SystemOneClient, api_key_from_env
-from tools.review_triage.models import ClientOutcome, SystemOneRequest, Transport
+from tools.review_triage.models import (
+    API_ENDPOINT,
+    ClientOutcome,
+    HttpRequest,
+    HttpResponse,
+    SystemOneRequest,
+    Transport,
+)
 
 EXIT_OK = 0
 EXIT_STOPPED = 1
@@ -116,11 +124,12 @@ def main(
 
 
 def _default_evaluation(args: Sequence[str], *, transport: Transport | None, environ: Mapping[str, str] | None) -> int:
-    """既定の評価（オフライン）: 応答を照合し、助言 artifact と J の対象の一覧を書く。通信しない。
+    """既定の評価（オフライン）: 応答を照合し、助言 artifact・J の対象の一覧・集計と判定を書く。通信しない。
 
-    この段階では ``O/advice/<request key>.json`` と ``O/j-targets.json`` を書く。
-    ``--freeze`` / ``--approved`` は受け付けるが、凍結の照合の結果（``freeze_match``）と
-    秘密送信の集計は判定を持つ後段の工程で使う。
+    ``O/advice/<request key>.json``・``O/j-targets.json`` に加え、``summary.json``・``report.md``・
+    ``misjudgments.jsonl``・``manifest.json`` を書く。``gold.jsonl`` に held-out の正解が無ければ
+    指標は出さず ``decision`` は ``null``。``--freeze`` の照合は ``freeze_match``、``--approved`` は
+    秘密送信の集計に使う。復帰の自己確認（``fallback_self_check``）は毎回 fake transport で行う。
     """
     parser = argparse.ArgumentParser(
         prog="evaluate", description="応答を照合して助言 artifact と J の対象の一覧を書く（オフライン）"
@@ -163,17 +172,27 @@ def _default_evaluation(args: Sequence[str], *, transport: Transport | None, env
     except (OSError, ValueError) as exc:
         _say(f"error: cannot read responses: {exc}")
         return EXIT_USAGE
+    approved_path: Path | None = parsed.approved
+    approved: experiments.ApprovedList | None = None
+    if approved_path is not None:
+        try:
+            approved = experiments.ApprovedList.model_validate(_parse_json(approved_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            _say(f"error: cannot read approved list: {exc}")
+            return EXIT_USAGE
 
     matched = experiments.match_responses(dataset, records)
     question_sha = experiments.question_sha256(dataset.config)
     rows = sorted((row for row in dataset.states if row.eligible), key=lambda row: row.case_id)
     j_targets: list[dict[str, object]] = []
+    artifacts: dict[str, experiments.AdviceArtifact] = {}
     try:
         (out / "advice").mkdir(parents=True)
         for row in rows:
             key = experiments.request_key(row.case_id, row.state_sha256, question_sha, dataset.config.requested_model)
             artifact = experiments.build_advice(row, matched.by_case.get(row.case_id), dataset.config)
             experiments.write_artifact(out / "advice" / f"{key}.json", artifact)
+            artifacts[row.case_id] = artifact
             if artifact.status == "advice":
                 # advice の状態は label・confidence・advice_sha256 が非 None であることを validator が保証する
                 j_targets.append(
@@ -189,6 +208,31 @@ def _default_evaluation(args: Sequence[str], *, transport: Transport | None, env
             json.dumps(j_targets, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
             encoding="utf-8",
         )
+        judgments = experiments.final_judgments(dataset, artifacts)
+        held_out_ids = {row.case_id for row in rows if row.split == "held_out"}
+        held_out_gold = {row.case_id: row for row in dataset.gold if row.case_id in held_out_ids}
+        freeze_condition = _freeze_match_condition(dataset, freeze_path, freeze_sha256)
+        secret = _secret_transmissions(records, approved)
+        timing = experiments.timing_result(dataset.timing, _timing_coverage(dataset, judgments, records))
+        self_check = fallback_self_check()
+        summary = _build_summary(
+            dataset,
+            artifacts,
+            judgments,
+            records,
+            matched,
+            held_out_gold,
+            freeze_condition,
+            secret,
+            timing,
+            self_check,
+        )
+        (out / "summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+        _write_misjudgments(out / "misjudgments.jsonl", dataset, artifacts, judgments, held_out_gold)
+        _write_report(out / "report.md", summary, dataset, artifacts, judgments, held_out_gold)
+        _write_manifest(out, dataset, freeze_path, freeze_sha256)
     except OSError as exc:
         _say(f"error: cannot write evaluation output: {exc}")
         return EXIT_USAGE
@@ -748,6 +792,624 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
         responses.close()
         if ledger is not None:
             ledger.close()
+
+
+# --- 復帰の自己確認（fake transport・通信しない） -----------------------------
+
+_SELF_CHECK_KINDS = ("timeout", "rate_limit", "malformed", "missing", "low_confidence", "interrupt")
+
+
+class _SelfCheckTransport:
+    """自己確認用の fake transport。故障の種類ごとに応答・例外を返す（通信しない）。"""
+
+    def __init__(self, kind: str) -> None:
+        self._kind = kind
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        if self._kind == "timeout":
+            raise TimeoutError("self-check timeout")
+        if self._kind == "interrupt":
+            raise KeyboardInterrupt
+        if self._kind == "rate_limit":
+            return HttpResponse(status=429, headers={}, body=b"", final_url=API_ENDPOINT)
+        if self._kind == "malformed":
+            return HttpResponse(status=200, headers={}, body=b"{not-json", final_url=API_ENDPOINT)
+        # low_confidence: ok 応答だが confidence が閾値未満
+        body: dict[str, object] = {
+            "model": "jev-self-check",
+            "answers": {
+                "semantic_relation": {
+                    "type": "choice",
+                    "choice": "supports",
+                    "confidence": 0.5,
+                    "probabilities": {"supports": 0.5},
+                }
+            },
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        return HttpResponse(
+            status=200, headers={}, body=json.dumps(body, ensure_ascii=False).encode("utf-8"), final_url=API_ENDPOINT
+        )
+
+
+def fallback_self_check() -> experiments.Condition:
+    """fake transport で 6 種の故障を送信の処理に通し、助言にならず復帰が B の結論を保持することを数える。
+
+    台帳を使わないので ``before_attempt`` は常に真（応答の欠損だけは偽で送らない）。通信しない。
+    """
+    targets = 0
+    successes = 0
+    failed_kinds: list[str] = []
+    for kind in _SELF_CHECK_KINDS:
+        targets += 1
+        if _self_check_case(kind):
+            successes += 1
+        else:
+            failed_kinds.append(kind)
+    status: Literal["pass", "fail", "unmeasured"] = "pass" if targets > 0 and successes == targets else "fail"
+    return experiments.Condition(
+        name="fallback",
+        status=status,
+        value={"targets": targets, "successes": successes},
+        required="全復帰対象が B の結論を保持（故障注入 6 種を含む）",
+        reason=None if status == "pass" else "復帰の自己確認に失敗: " + ", ".join(failed_kinds),
+    )
+
+
+def _self_check_case(kind: str) -> bool:
+    state: dict[str, object] = {
+        "claim": "この変更は例外を送出しない。",
+        "diff": "diff --git a/src/self_check.py b/src/self_check.py\n",
+        "evidence": [{"path": "src/self_check.py", "start_line": 1, "end_line": 2, "text": "raise ValueError()"}],
+    }
+    case_id = f"self-check-{kind}"
+    row = experiments.StateRow(
+        case_id=case_id,
+        split="held_out",
+        eligible=True,
+        family_id="family-self-check",
+        repository="usaturn/synthetic-self-check",
+        target_sha="abcd1234",
+        state=state,
+        state_sha256=experiments.hjson_sha256(state),
+    )
+    config = experiments.EvalConfig(
+        schema="review-triage-eval-config/v1",
+        requested_model="jev-latest",
+        question=experiments.QuestionConfig(
+            id="semantic_relation",
+            version="1",
+            instructions="合成の自己確認の質問。",
+            criteria={label: label for label in experiments.LABELS},
+        ),
+        threshold=experiments.ThresholdConfig(
+            value=0.9,
+            status="calibrated",
+            reason=None,
+            model=experiments.ThresholdModel(requested_selector="jev-latest", actual_model="jev-self-check"),
+        ),
+        limits=experiments.Limits(),
+    )
+    request = experiments.build_request(row, config)
+    client = SystemOneClient(
+        api_key="self-check", model="jev-latest", transport=_SelfCheckTransport(kind), timeout_s=60.0, max_calls=10
+    )
+    outcomes: list[ClientOutcome] = []
+    try:
+        outcomes = send_with_retry(client, request, before_attempt=lambda _attempt: kind != "missing")
+    except KeyboardInterrupt:
+        outcomes = []
+    record: experiments.ResponseRecord | None = None
+    if outcomes:
+        key = experiments.request_key(
+            row.case_id, row.state_sha256, experiments.question_sha256(config), config.requested_model
+        )
+        record = experiments.ResponseRecord(
+            schema="review-triage-eval-response/v1",
+            run_id="self-check",
+            case_id=case_id,
+            split="held_out",
+            request_key=key,
+            attempt=cast("Literal[1, 2]", len(outcomes)),
+            payload_sha256=hashlib.sha256(experiments.payload_bytes(request)).hexdigest(),
+            question_sha256=experiments.question_sha256(config),
+            corpus_state_sha256=row.state_sha256,
+            requested_model="jev-latest",
+            sent_at="2026-11-25T00:00:00+00:00",
+            status="sent",
+            not_sent_reason=None,
+            outcome=outcomes[-1],
+        )
+    artifact = experiments.build_advice(row, record, config)
+    if artifact.status == "advice":
+        return False
+    b_row = experiments.ArmRow(
+        case_id=case_id,
+        arm="current_judgment",
+        label="contradicts",
+        status="completed",
+        record_sha256=hashlib.sha256(f"self-check-b-{kind}".encode()).hexdigest(),
+        advice_sha256=None,
+        advice_exposed=None,
+        fallback_source_sha256=None,
+    )
+    f_row = experiments.fallback_row(case_id, b_row)
+    meta = experiments.DatasetMeta(
+        schema="review-triage-eval-dataset/v1",
+        corpus_version="2.1",
+        run_id="self-check",
+        task_id="self-check",
+        request_ledger_id="self-check",
+        use="semantic_consistency",
+        inventory_denominator=75,
+        denominator_basis="自己確認",
+        source_hashes={},
+    )
+    dataset = experiments.Dataset(
+        root=Path("."),
+        meta=meta,
+        config=config,
+        states=[row],
+        gold=[experiments.GoldRow(case_id=case_id, label="contradicts", major_counterexample=False)],
+        arms=[b_row, f_row],
+        timing=[],
+    )
+    judgment = experiments.final_judgments(dataset, {case_id: artifact})[case_id]
+    return judgment.source == "fallback" and judgment.label == "contradicts" and judgment.fallback_target
+
+
+# --- 集計・判定・出力 ---------------------------------------------------------
+
+
+def _timing_coverage(
+    dataset: experiments.Dataset,
+    judgments: Mapping[str, experiments.FinalJudgment],
+    records: Sequence[experiments.ResponseRecord],
+) -> dict[tuple[str, str], set[str]]:
+    """工程ごとの必須ケース集合（Spec 5.7 の計上の照合）。
+
+    B の judge は全適格、J の jev も全適格、J の judge は ``jev_assisted`` の行のあるケース、
+    J の fallback は全復帰対象。recheck_retry は J が RESPONSES の attempt 2 のケースを覆う
+    （B の E の再実行は束に記録の型が無いため必須ケースを空とし、行の存在だけ求める）。
+    """
+    eligible = {row.case_id for row in dataset.states if row.split == "held_out" and row.eligible}
+    j_cases = {row.case_id for row in dataset.arms if row.arm == "jev_assisted" and row.case_id in eligible}
+    fallback_targets = {cid for cid in eligible if judgments[cid].fallback_target}
+    retry_cases = {
+        rec.case_id
+        for rec in records
+        if rec.run_id == dataset.meta.run_id
+        and rec.split == "held_out"
+        and rec.attempt == 2
+        and rec.case_id in eligible
+    }
+    return {
+        ("B", "shared_prepare"): set(eligible),
+        ("B", "judge"): set(eligible),
+        ("B", "recheck_retry"): set(),
+        ("B", "store"): set(eligible),
+        ("J", "shared_prepare"): set(eligible),
+        ("J", "jev"): set(eligible),
+        ("J", "judge"): j_cases,
+        ("J", "fallback"): fallback_targets,
+        ("J", "recheck_retry"): retry_cases,
+        ("J", "store"): set(eligible),
+    }
+
+
+def _freeze_match_condition(
+    dataset: experiments.Dataset, freeze_path: Path | None, freeze_sha256: str | None
+) -> experiments.Condition:
+    required = "held-out の束が公開した凍結の記録と一致"
+    if freeze_path is None or freeze_sha256 is None:
+        return experiments.Condition(
+            name="freeze_match", status="unmeasured", value=None, required=required, reason="凍結を渡していない"
+        )
+    problems = _freeze_problems(dataset, "held_out", freeze_path, freeze_sha256)
+    if problems:
+        return experiments.Condition(
+            name="freeze_match", status="fail", value=problems, required=required, reason="; ".join(problems)
+        )
+    return experiments.Condition(name="freeze_match", status="pass", value=None, required=required)
+
+
+def _secret_transmissions(
+    records: Sequence[experiments.ResponseRecord], approved: experiments.ApprovedList | None
+) -> int | None:
+    if approved is None:
+        return None
+    approved_sha = {entry.payload_sha256 for entry in approved.entries}
+    return sum(1 for rec in records if rec.status == "sent" and rec.payload_sha256 not in approved_sha)
+
+
+def _decision_context(
+    dataset: experiments.Dataset, matched: Mapping[str, experiments.ResponseRecord], gold_ids: set[str]
+) -> experiments.DecisionContext:
+    held_out = [rec for rec in matched.values() if rec.split == "held_out"]
+    ok = sum(1 for rec in held_out if rec.status == "sent" and rec.outcome is not None and rec.outcome.ok)
+    kinds: list[str] = []
+    for rec in held_out:
+        if rec.status == "not_sent" and rec.not_sent_reason is not None:
+            kinds.append(rec.not_sent_reason)
+        elif rec.outcome is not None and not rec.outcome.ok and rec.outcome.error is not None:
+            kinds.append(rec.outcome.error.kind.value)
+    gold_labels = {row.label for row in dataset.gold if row.case_id in gold_ids}
+    missing = tuple(label for label in experiments.LABELS if label not in gold_labels)
+    eligible = sum(1 for row in dataset.states if row.split == "held_out" and row.eligible)
+    return experiments.DecisionContext(
+        held_out_ok=ok,
+        failure_kinds=tuple(kinds),
+        threshold_status=dataset.config.threshold.status,
+        threshold_reason=dataset.config.threshold.reason,
+        missing_gold_classes=missing,
+        eligible_count=eligible,
+    )
+
+
+def _arm_labels(dataset: experiments.Dataset, arm: str) -> dict[str, str | None]:
+    result: dict[str, str | None] = {}
+    for row in dataset.arms:
+        if row.arm == arm:
+            result[row.case_id] = row.label if row.status == "completed" else None
+    return result
+
+
+def _counts(
+    dataset: experiments.Dataset,
+    artifacts: Mapping[str, experiments.AdviceArtifact],
+    judgments: Mapping[str, experiments.FinalJudgment],
+    records: Sequence[experiments.ResponseRecord],
+) -> dict[str, int]:
+    held_out = [row.case_id for row in dataset.states if row.split == "held_out" and row.eligible]
+    status_counts = {"advice": 0, "abstained": 0, "uncalibrated": 0, "failed": 0, "missing": 0}
+    for cid in held_out:
+        artifact = artifacts.get(cid)
+        if artifact is not None:
+            status_counts[artifact.status] += 1
+    run_records = [rec for rec in records if rec.run_id == dataset.meta.run_id and rec.split == "held_out"]
+    j_cases = {row.case_id for row in dataset.arms if row.arm == "jev_assisted"}
+    pre_exposure = sum(
+        1
+        for cid in held_out
+        if cid in artifacts and artifacts[cid].status == "advice" and cid in j_cases and not judgments[cid].exposed
+    )
+    return {
+        "eligible": len(held_out),
+        **status_counts,
+        "retries": sum(1 for rec in run_records if rec.attempt == 2),
+        "not_sent": sum(1 for rec in run_records if rec.status == "not_sent"),
+        "pre_exposure_failures": pre_exposure,
+    }
+
+
+def _percentile(values: list[int], fraction: float) -> int | None:
+    if not values:
+        return None
+    return values[max(0, math.ceil(fraction * len(values)) - 1)]
+
+
+def _supplementary(
+    dataset: experiments.Dataset,
+    artifacts: Mapping[str, experiments.AdviceArtifact],
+    judgments: Mapping[str, experiments.FinalJudgment],
+    metrics: experiments.HeldOutMetrics | None,
+) -> dict[str, object]:
+    held_out = [row for row in dataset.states if row.split == "held_out" and row.eligible]
+    ids = [row.case_id for row in held_out]
+    latencies: list[int] = []
+    usage_in = 0
+    usage_out = 0
+    for cid in ids:
+        artifact = artifacts.get(cid)
+        if artifact is None:
+            continue
+        if artifact.latency_ms is not None:
+            latencies.append(artifact.latency_ms)
+        if artifact.usage is not None:
+            usage_in += artifact.usage.input_tokens
+            usage_out += artifact.usage.output_tokens
+    latencies.sort()
+    gold = {row.case_id: row for row in dataset.gold}
+    b_labels = _arm_labels(dataset, "current_judgment")
+    families: dict[str, dict[str, int]] = {}
+    for row in held_out:
+        cid = row.case_id
+        fam = families.setdefault(
+            row.family_id, {"cases": 0, "advice": 0, "advice_correct": 0, "b_correct": 0, "j_correct": 0}
+        )
+        fam["cases"] += 1
+        artifact = artifacts.get(cid)
+        g = gold.get(cid)
+        if artifact is not None and artifact.status == "advice":
+            fam["advice"] += 1
+            if g is not None and artifact.label == g.label:
+                fam["advice_correct"] += 1
+        if g is not None and b_labels.get(cid) == g.label:
+            fam["b_correct"] += 1
+        if g is not None and judgments[cid].label == g.label:
+            fam["j_correct"] += 1
+    det_counts: dict[str, int] = {}
+    id_set = set(ids)
+    for row in dataset.arms:
+        if row.arm == "deterministic" and row.case_id in id_set:
+            det_counts[row.status] = det_counts.get(row.status, 0) + 1
+    return {
+        "current_judgment_sealed": {
+            "macro_f1": metrics.macro_f1["current_judgment_sealed"] if metrics is not None else None,
+            "mismatches_vs_b": metrics.sealed_mismatches if metrics is not None else 0,
+            "counterexamples_lost_by_j": metrics.sealed_lost_counterexamples if metrics is not None else 0,
+        },
+        "deterministic": {
+            "counts": det_counts,
+            "macro_f1": metrics.macro_f1["deterministic"] if metrics is not None else None,
+        },
+        "advice_only": {
+            "counterexample_detection_rate": metrics.advice_detection if metrics is not None else None,
+            "false_warning_rate": metrics.advice_false_warning if metrics is not None else None,
+        },
+        "by_family": families,
+        "latency": {"p50_ms": _percentile(latencies, 0.5), "p95_ms": _percentile(latencies, 0.95)},
+        "usage": {"input_tokens": usage_in, "output_tokens": usage_out},
+        "cost": {"value": None, "reason": "単価の記録が無いため実費は未測定"},
+    }
+
+
+def _build_summary(
+    dataset: experiments.Dataset,
+    artifacts: Mapping[str, experiments.AdviceArtifact],
+    judgments: Mapping[str, experiments.FinalJudgment],
+    records: Sequence[experiments.ResponseRecord],
+    matched: experiments.MatchResult,
+    held_out_gold: Mapping[str, experiments.GoldRow],
+    freeze_condition: experiments.Condition,
+    secret: int | None,
+    timing: tuple[float | None, float | None, str | None],
+    self_check: experiments.Condition,
+) -> dict[str, object]:
+    sc = cast("dict[str, int]", self_check.value)
+    counts = _counts(dataset, artifacts, judgments, records)
+    b_time, j_time, time_reason = timing
+    ratio = (b_time - j_time) / b_time if b_time is not None and j_time is not None and time_reason is None else None
+    timing_section: dict[str, object] = {"B": b_time, "J": j_time, "ratio": ratio, "reason": time_reason}
+    fallback_section: dict[str, object] = {
+        "actual": {"targets": 0, "successes": 0},
+        "self_check": {"targets": sc["targets"], "successes": sc["successes"]},
+    }
+    if not held_out_gold:
+        return {
+            "decision": None,
+            "reasons": [],
+            "conditions": {},
+            "u_size": 0,
+            "coverage": {"value": None, "held_out_value": None},
+            "precision": {"value": None, "by_label": {}},
+            "macro_f1": {"current_judgment": None, "jev_assisted": None, "deterministic": None},
+            "fallback": fallback_section,
+            "counts": counts,
+            "unmatched": matched.unmatched,
+            "timing": timing_section,
+            "supplementary": _supplementary(dataset, artifacts, judgments, None),
+        }
+    metrics = experiments.held_out_metrics(dataset, artifacts, judgments)
+    conditions = experiments.held_out_conditions(
+        dataset,
+        metrics,
+        matched=matched.by_case,
+        freeze_match=freeze_condition,
+        secret_transmissions=secret,
+        timing=timing,
+        self_check=self_check,
+    )
+    context = _decision_context(dataset, matched.by_case, set(held_out_gold))
+    decision, reasons = experiments.decide(conditions, context=context)
+    fallback_section["actual"] = {
+        "targets": metrics.fallback_targets,
+        "successes": metrics.fallback_successes,
+    }
+    return {
+        "decision": decision,
+        "reasons": reasons,
+        "conditions": {condition.name: condition.model_dump(mode="json") for condition in conditions},
+        "u_size": len(metrics.u),
+        "coverage": {"value": metrics.coverage_value, "held_out_value": metrics.held_out_coverage},
+        "precision": {"value": metrics.precision, "by_label": metrics.by_label},
+        "macro_f1": {
+            "current_judgment": metrics.macro_f1["current_judgment"],
+            "jev_assisted": metrics.macro_f1["jev_assisted"],
+            "deterministic": metrics.macro_f1["deterministic"],
+        },
+        "fallback": fallback_section,
+        "counts": counts,
+        "unmatched": matched.unmatched,
+        "timing": timing_section,
+        "supplementary": _supplementary(dataset, artifacts, judgments, metrics),
+    }
+
+
+def _write_misjudgments(
+    path: Path,
+    dataset: experiments.Dataset,
+    artifacts: Mapping[str, experiments.AdviceArtifact],
+    judgments: Mapping[str, experiments.FinalJudgment],
+    held_out_gold: Mapping[str, experiments.GoldRow],
+) -> None:
+    b_labels = _arm_labels(dataset, "current_judgment")
+    b_status = {row.case_id: row.status for row in dataset.arms if row.arm == "current_judgment"}
+    lines: list[str] = []
+    for cid in sorted(held_out_gold):
+        g = held_out_gold[cid]
+        artifact = artifacts.get(cid)
+        is_advice = artifact is not None and artifact.status == "advice"
+        advice_label = artifact.label if artifact is not None and is_advice else None
+        j = judgments[cid]
+        b_label = b_labels.get(cid)
+        if advice_label == g.label and b_label == g.label and j.label == g.label:
+            continue
+        advice: dict[str, object] | None = (
+            {"label": advice_label, "confidence": artifact.confidence if artifact is not None else None}
+            if is_advice
+            else None
+        )
+        row: dict[str, object] = {
+            "case_id": cid,
+            "gold": g.label,
+            "major_counterexample": g.major_counterexample,
+            "advice": advice,
+            "current_judgment": {"label": b_label, "status": b_status.get(cid)},
+            "jev_assisted": {"label": j.label, "source": j.source, "exposed": j.exposed},
+        }
+        lines.append(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False))
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def _write_report(
+    path: Path,
+    summary: Mapping[str, object],
+    dataset: experiments.Dataset,
+    artifacts: Mapping[str, experiments.AdviceArtifact],
+    judgments: Mapping[str, experiments.FinalJudgment],
+    held_out_gold: Mapping[str, experiments.GoldRow],
+) -> None:
+    decision = summary["decision"]
+    lines = [
+        "# Jev 補助の意味整合性の評価（#391）",
+        "",
+        f"- 判定: {decision if decision is not None else '未採点（held-out の正解なし）'}",
+    ]
+    for reason in cast("list[str]", summary["reasons"]):
+        lines.append(f"  - {reason}")
+    lines += ["", "## 条件", "", "| 条件 | 結果 | 値 | 要件 |", "|---|---|---|---|"]
+    for name, cond_obj in cast("dict[str, object]", summary["conditions"]).items():
+        cond = cast("dict[str, object]", cond_obj)
+        value = json.dumps(cond["value"], ensure_ascii=False, sort_keys=True)
+        lines.append(f"| {name} | {cond['status']} | {value} | {cond['required']} |")
+    lines += ["", "## 件数", ""]
+    for key, val in cast("dict[str, int]", summary["counts"]).items():
+        lines.append(f"- {key}: {val}")
+    lines.append(f"- unmatched: {summary['unmatched']}")
+    lines += ["", "## 誤判定の内訳（正解, 助言, B, J）", ""]
+    b_labels = _arm_labels(dataset, "current_judgment")
+    breakdown: dict[tuple[str, str, str, str], int] = {}
+    for cid in sorted(held_out_gold):
+        g = held_out_gold[cid]
+        artifact = artifacts.get(cid)
+        adv = artifact.label if artifact is not None and artifact.status == "advice" else None
+        j = judgments[cid]
+        b = b_labels.get(cid)
+        if adv == g.label and b == g.label and j.label == g.label:
+            continue
+        key = (g.label, adv or "-", b or "-", j.label or "-")
+        breakdown[key] = breakdown.get(key, 0) + 1
+    for key, count in sorted(breakdown.items()):
+        lines.append(f"- {key}: {count}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_manifest(
+    out: Path, dataset: experiments.Dataset, freeze_path: Path | None, freeze_sha256: str | None
+) -> None:
+    freeze: experiments.FreezeRecord | None = None
+    if freeze_path is not None and freeze_sha256 is not None:
+        try:
+            if experiments.hfile_sha256(freeze_path) == freeze_sha256:
+                freeze = experiments.FreezeRecord.model_validate(_parse_json(freeze_path.read_text(encoding="utf-8")))
+        except OSError, ValueError:
+            freeze = None
+    meta = dataset.meta
+    config = dataset.config
+    eligible = sorted((row for row in dataset.states if row.eligible), key=lambda row: row.case_id)
+    gold_rows = [
+        {"case_id": row.case_id, "label": row.label, "major_counterexample": row.major_counterexample}
+        for row in sorted(dataset.gold, key=lambda row: row.case_id)
+    ]
+    arm_rows = [
+        {
+            "case_id": row.case_id,
+            "arm": row.arm,
+            "label": row.label,
+            "status": row.status,
+            "record_sha256": row.record_sha256,
+            "advice_sha256": row.advice_sha256,
+            "advice_exposed": row.advice_exposed,
+            "fallback_source_sha256": row.fallback_source_sha256,
+        }
+        for row in sorted(dataset.arms, key=lambda row: (row.case_id, row.arm))
+    ]
+    timing_rows = [
+        {
+            "event_id": row.event_id,
+            "case_id": row.case_id,
+            "arm": row.arm,
+            "stage": row.stage,
+            "start": row.start,
+            "end": row.end,
+            "active_seconds": row.active_seconds,
+            "concurrency_group": row.concurrency_group,
+            "allocation": row.allocation,
+            "missing_reason": row.missing_reason,
+        }
+        for row in sorted(dataset.timing, key=lambda row: row.event_id)
+    ]
+    input_hashes: dict[str, object] = {
+        "inventory": experiments.hjson_sha256(
+            {
+                "inventory_denominator": meta.inventory_denominator,
+                "denominator_basis": meta.denominator_basis,
+                "source_hashes": meta.source_hashes,
+            }
+        ),
+        "states_collection": experiments.hjson_sha256(
+            [{"case_id": row.case_id, "state": row.state} for row in eligible]
+        ),
+        "gold_records": experiments.hjson_sha256(gold_rows),
+        "baseline_results": experiments.hjson_sha256(arm_rows),
+        "split_assignments": experiments.hjson_sha256({row.case_id: row.split for row in dataset.states}),
+        "timing": experiments.hjson_sha256(timing_rows),
+    }
+    model_run: dict[str, object] = {
+        "requested_selector": config.requested_model,
+        "actual_model": config.threshold.model.actual_model,
+        "evaluation_date": datetime.now(timezone.utc).date().isoformat(),
+        "status": config.threshold.status,
+    }
+    setting_hashes: dict[str, object] = {
+        "question": experiments.question_sha256(config),
+        "label_rubric": freeze.label_rubric_sha256 if freeze is not None else None,
+        "baseline_procedure": freeze.baseline_procedure_sha256 if freeze is not None else None,
+        "split_procedure": None,
+        "threshold": experiments.hjson_sha256(config.threshold.model_dump(mode="json")),
+        "model_run": experiments.hjson_sha256(model_run),
+    }
+    artifact_hashes: list[dict[str, object]] = []
+    for file in sorted(out.rglob("*")):
+        if not file.is_file():
+            continue
+        rel = file.relative_to(out).as_posix()
+        if rel == "manifest.json":
+            continue
+        artifact_hashes.append({"path": rel, "sha256": experiments.hfile_sha256(file), "bytes": file.stat().st_size})
+    artifact_hashes.sort(key=lambda item: cast("str", item["path"]))
+    manifest: dict[str, object] = {
+        "run_id": meta.run_id,
+        "corpus_version": meta.corpus_version,
+        "input_hashes": input_hashes,
+        "setting_hashes": setting_hashes,
+        "model_run": model_run,
+        "result_artifact_hashes": artifact_hashes,
+        "projection_notes": [
+            "#391 の射影: bundle の適格ケースだけを対象にし、protocol の射影と同じ値とは主張しない",
+            "request_key は Hjson({case_id, corpus_state_sha256, question_sha256, requested_model}) の先頭 32 文字で、"
+            "protocol の request_key_fields（監査キー）とは別",
+            "inventory は dataset.json の {inventory_denominator, denominator_basis, source_hashes} の Hjson",
+            "label_rubric・baseline_procedure は凍結の記録の値（protocol の射影は司令塔が計算）。凍結が無ければ null",
+            "split_procedure は bundle に protocol が無いため null",
+            "run_sha256 は run_sha256 を除く manifest 全体の Hjson",
+        ],
+    }
+    manifest["run_sha256"] = experiments.hjson_sha256(manifest)
+    (out / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":

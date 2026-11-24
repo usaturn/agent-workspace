@@ -747,3 +747,553 @@ def test_mismatched_responses_are_not_used_as_advice(tmp_path: Path) -> None:
     assert arts["case-A"]["status"] == "missing" and arts["case-B"]["status"] == "missing"
     assert arts["case-C"]["status"] == "uncalibrated"
     assert json.loads((out / "j-targets.json").read_text()) == []
+
+
+# --- 既定の評価（集計・判定）用の helper ---------------------------------------
+
+_CALIBRATED_THRESHOLD: dict[str, object] = {
+    "value": 0.9,
+    "status": "calibrated",
+    "reason": None,
+    "model": {"requested_selector": "jev-latest", "actual_model": "jev-test-1"},
+}
+
+
+def _sub(value: object, *keys: str) -> object:
+    """summary.json の入れ子を型キャストしながら辿る。"""
+    for key in keys:
+        value = cast("dict[str, object]", value)[key]
+    return value
+
+
+def _held_out_rows(case_ids: list[str]) -> list[dict[str, object]]:
+    return [dict(STATE_ROW_A, case_id=case_id, split="held_out") for case_id in case_ids]
+
+
+def _gold(case_ids: list[str], labels: list[str]) -> list[dict[str, object]]:
+    return [
+        {"case_id": case_id, "label": label, "major_counterexample": False}
+        for case_id, label in zip(case_ids, labels, strict=True)
+    ]
+
+
+def _choice_outcome(
+    model: str, request_sha256: str, finding_id: str, *, choice: str = "supports", confidence: float = 0.97
+) -> dict[str, object]:
+    outcome = _ok_outcome(model, request_sha256, finding_id)
+    response = cast("dict[str, object]", outcome["response"])
+    answers = cast("dict[str, object]", response["answers"])
+    answers["semantic_relation"] = {
+        "type": "choice",
+        "choice": choice,
+        "confidence": confidence,
+        "probabilities": {choice: confidence},
+    }
+    return outcome
+
+
+def _failed_outcome(request_sha256: str, finding_id: str, *, kind: str = "timeout") -> dict[str, object]:
+    return {
+        "version": 1,
+        "ok": False,
+        "response": None,
+        "error": {
+            "kind": kind,
+            "http_status": None,
+            "message": "synthetic failure",
+            "retryable": kind in ("timeout", "connection", "rate_limit", "service"),
+        },
+        "model_requested": "jev-latest",
+        "request_sha256": request_sha256,
+        "purpose": "finding",
+        "finding_ids": [finding_id],
+        "elapsed_ms": 5,
+        "calls_made": 1,
+    }
+
+
+def _case_key_payload(root: Path, case_id: str) -> tuple[str, str]:
+    from tools.review_triage import experiments
+
+    ds = experiments.load_dataset(root)
+    row = next(r for r in ds.states if r.case_id == case_id)
+    question_sha = experiments.question_sha256(ds.config)
+    key = experiments.request_key(row.case_id, row.state_sha256, question_sha, ds.config.requested_model)
+    payload_sha = hashlib.sha256(experiments.payload_bytes(experiments.build_request(row, ds.config))).hexdigest()
+    return key, payload_sha
+
+
+def sent_record(
+    root: Path,
+    case_id: str,
+    *,
+    outcome: dict[str, object] | None = None,
+    model: str = "jev-test-1",
+    choice: str = "supports",
+    confidence: float = 0.97,
+    attempt: int = 1,
+    sent_at: str = "2026-11-25T00:00:01+00:00",
+) -> dict[str, object]:
+    """束と一致する sent の応答記録。outcome を渡せば失敗の記録にできる。"""
+    from tools.review_triage import experiments
+
+    ds = experiments.load_dataset(root)
+    row = next(r for r in ds.states if r.case_id == case_id)
+    key, payload_sha = _case_key_payload(root, case_id)
+    if outcome is None:
+        outcome = _choice_outcome(model, payload_sha, key, choice=choice, confidence=confidence)
+    return {
+        "schema": "review-triage-eval-response/v1",
+        "run_id": ds.meta.run_id,
+        "case_id": case_id,
+        "split": row.split,
+        "request_key": key,
+        "attempt": attempt,
+        "payload_sha256": payload_sha,
+        "question_sha256": experiments.question_sha256(ds.config),
+        "corpus_state_sha256": row.state_sha256,
+        "requested_model": "jev-latest",
+        "sent_at": sent_at,
+        "status": "sent",
+        "not_sent_reason": None,
+        "outcome": outcome,
+    }
+
+
+def advice_sha(root: Path, case_id: str, *, label: str = "supports", confidence: float = 0.97) -> str:
+    from tools.review_triage import experiments
+
+    _key, payload_sha = _case_key_payload(root, case_id)
+    return experiments.advice_digest(payload_sha, label, confidence)
+
+
+def arm_row(
+    case_id: str,
+    arm: str,
+    *,
+    label: str | None,
+    status: str,
+    record_sha256: str | None = None,
+    advice_sha256: str | None = None,
+    advice_exposed: bool | None = None,
+    fallback_source_sha256: str | None = None,
+) -> dict[str, object]:
+    return {
+        "case_id": case_id,
+        "arm": arm,
+        "label": label,
+        "status": status,
+        "record_sha256": record_sha256,
+        "advice_sha256": advice_sha256,
+        "advice_exposed": advice_exposed,
+        "fallback_source_sha256": fallback_source_sha256,
+    }
+
+
+def timing_row(
+    event_id: str,
+    *,
+    case_id: str | None,
+    arm: str,
+    stage: str,
+    active_seconds: float = 1.0,
+    start: str = "2026-11-25T00:00:00+00:00",
+    end: str = "2026-11-25T00:00:01+00:00",
+    concurrency_group: str | None = None,
+    allocation: str | None = None,
+) -> dict[str, object]:
+    return {
+        "event_id": event_id,
+        "case_id": case_id,
+        "arm": arm,
+        "stage": stage,
+        "start": start,
+        "end": end,
+        "active_seconds": active_seconds,
+        "concurrency_group": concurrency_group,
+        "allocation": allocation,
+        "missing_reason": None,
+    }
+
+
+def run_default(root: Path, responses: Path, out: Path, *, freeze: tuple[Path, str] | None = None) -> int:
+    from tools.review_triage import evaluate
+
+    args = ["--dataset", str(root), "--responses", str(responses), "--output-dir", str(out)]
+    if freeze is not None:
+        args += ["--freeze", str(freeze[0]), "--freeze-sha256", freeze[1]]
+    return evaluate.main(args)
+
+
+def write_freeze(root: Path, tmp_path: Path) -> tuple[Path, str]:
+    """束と一致する凍結の記録を書き、(path, Hfile) を返す（freeze_match を pass にするため）。"""
+    from tools.review_triage import experiments
+
+    ds = experiments.load_dataset(root)
+    eligible = sorted((row for row in ds.states if row.eligible), key=lambda row: row.case_id)
+    freeze: dict[str, object] = {
+        "schema": "review-triage-eval-freeze/v1",
+        "task_id": ds.meta.task_id,
+        "run_id": ds.meta.run_id,
+        "config_sha256": experiments.hfile_sha256(root / "config.json"),
+        "dataset_sha256": experiments.hfile_sha256(root / "dataset.json"),
+        "states_collection_sha256": experiments.hjson_sha256(
+            [{"case_id": row.case_id, "state": row.state} for row in eligible]
+        ),
+        "eligible_case_ids": [row.case_id for row in eligible],
+        "split_assignments": {row.case_id: row.split for row in ds.states},
+        "inventory_denominator": ds.meta.inventory_denominator,
+        "question_sha256": experiments.question_sha256(ds.config),
+        "label_rubric_sha256": experiments.hjson_sha256({"synthetic": "label-rubric"}),
+        "baseline_procedure_sha256": experiments.hjson_sha256({"synthetic": "baseline-procedure"}),
+        "threshold": ds.config.threshold.model_dump(mode="json"),
+        "calibration_summary_sha256": experiments.hjson_sha256({"synthetic": "calibration-summary"}),
+        "created_at": "2026-11-25T00:00:00+00:00",
+    }
+    path = tmp_path / "freeze.json"
+    path.write_text(json.dumps(freeze, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_summary(out: Path) -> dict[str, object]:
+    return cast("dict[str, object]", json.loads((out / "summary.json").read_text(encoding="utf-8")))
+
+
+def read_jsonl(path: Path) -> list[dict[str, object]]:
+    return [
+        cast("dict[str, object]", json.loads(line))
+        for line in path.read_text(encoding="utf-8").split("\n")
+        if line.strip()
+    ]
+
+
+def test_coverage_uses_inventory_denominator_and_missing_final_is_fn(tmp_path: Path) -> None:
+    # 適格 4 件: C1・C2 は助言が J に提示され completed、C3 は棄権・C4 は失敗で復帰の行なし。
+    # coverage は inventory_denominator=75 を分母にし、macro-F1 は C3・C4 を各 gold クラスの FN にする。
+    ids = ["case-C1", "case-C2", "case-C3", "case-C4"]
+    labels = ["supports", "contradicts", "not_addressed", "insufficient_context"]
+    root = write_dataset(
+        tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, labels), threshold=_CALIBRATED_THRESHOLD
+    )
+    arms = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label=label,
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid, label in zip(ids, labels, strict=True)
+    ]
+    arms.append(
+        arm_row(
+            "case-C1",
+            "jev_assisted",
+            label="supports",
+            status="completed",
+            advice_exposed=True,
+            advice_sha256=advice_sha(root, "case-C1"),
+        )
+    )
+    # C2 は助言 supports・gold contradicts。J は contradicts に補正して completed（U には残る）
+    arms.append(
+        arm_row(
+            "case-C2",
+            "jev_assisted",
+            label="contradicts",
+            status="completed",
+            advice_exposed=True,
+            advice_sha256=advice_sha(root, "case-C2"),
+        )
+    )
+    _write_jsonl(root / "arms.jsonl", arms)
+    key_c4, payload_c4 = _case_key_payload(root, "case-C4")
+    records = [
+        sent_record(root, "case-C1"),
+        sent_record(root, "case-C2"),
+        sent_record(root, "case-C3", confidence=0.5),  # 閾値未満で棄権
+        sent_record(root, "case-C4", outcome=_failed_outcome(payload_c4, key_c4)),  # client の失敗
+    ]
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, records)
+    out = tmp_path / "out"
+    assert run_default(root, resp, out) == 0
+    summary = read_summary(out)
+    assert summary["u_size"] == 2
+    assert _sub(summary, "coverage", "value") == pytest.approx(2 / 75)
+    # J の有効な最終判断: C1 supports・C2 contradicts・C3 None・C4 None。
+    # supports/contradicts は F1=1、not_addressed/insufficient_context は FN で F1=0 → 平均 0.5。
+    # 棄権・失敗を母数から落とすと 1.0 になるので、0.5 がその脱落を防いでいることの確認になる。
+    assert _sub(summary, "macro_f1", "jev_assisted") == pytest.approx(0.5)
+
+
+def test_unexposed_or_mismatched_advice_is_not_in_u(tmp_path: Path) -> None:
+    # 助言 2 件のうち U1 は advice_exposed=False、U2 は advice_sha256 が artifact と違う。
+    # どちらも U に入らず、J の label（contradicts）は最終判断に使われない。
+    ids = ["case-U1", "case-U2"]
+    root = write_dataset(
+        tmp_path / "ds",
+        states=_held_out_rows(ids),
+        gold=_gold(ids, ["supports", "supports"]),
+        threshold=_CALIBRATED_THRESHOLD,
+    )
+    arms = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label="supports",
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid in ids
+    ]
+    arms.append(
+        arm_row(
+            "case-U1",
+            "jev_assisted",
+            label="contradicts",
+            status="completed",
+            advice_exposed=False,
+            advice_sha256=advice_sha(root, "case-U1"),
+        )
+    )
+    arms.append(
+        arm_row(
+            "case-U2",
+            "jev_assisted",
+            label="contradicts",
+            status="completed",
+            advice_exposed=True,
+            advice_sha256=hashlib.sha256(b"other-advice").hexdigest(),
+        )
+    )
+    _write_jsonl(root / "arms.jsonl", arms)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, cid) for cid in ids])
+    out = tmp_path / "out"
+    assert run_default(root, resp, out) == 0
+    summary = read_summary(out)
+    assert summary["u_size"] == 0
+    # 復帰の行が無いので J は失敗（label None）。J の contradicts が使われていないことを誤判定例で確かめる
+    mis = {row["case_id"]: row for row in read_jsonl(out / "misjudgments.jsonl")}
+    for cid in ids:
+        assert _sub(mis[cid], "jev_assisted", "label") is None
+        assert _sub(mis[cid], "jev_assisted", "source") == "failed"
+
+
+def test_fallback_success_needs_a_record_bound_to_b(tmp_path: Path) -> None:
+    # 棄権 2 件: F1 は復帰の行なし、F2 は fallback_source_sha256 が B の record_sha256 と違う。
+    # どちらも復帰の成功に数えない。自己確認（故障注入 6 種）は 6/6 で成功する。
+    ids = ["case-F1", "case-F2"]
+    root = write_dataset(
+        tmp_path / "ds",
+        states=_held_out_rows(ids),
+        gold=_gold(ids, ["supports", "supports"]),
+        threshold=_CALIBRATED_THRESHOLD,
+    )
+    arms = [
+        arm_row(
+            "case-F1",
+            "current_judgment",
+            label="supports",
+            status="completed",
+            record_sha256=hashlib.sha256(b"b-record-F1").hexdigest(),
+        ),
+        arm_row(
+            "case-F2",
+            "current_judgment",
+            label="supports",
+            status="completed",
+            record_sha256=hashlib.sha256(b"b-record-F2").hexdigest(),
+        ),
+        arm_row(
+            "case-F2",
+            "jev_assisted_fallback",
+            label="supports",
+            status="fallback",
+            fallback_source_sha256=hashlib.sha256(b"wrong-record").hexdigest(),
+        ),
+    ]
+    _write_jsonl(root / "arms.jsonl", arms)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, cid, confidence=0.5) for cid in ids])
+    out = tmp_path / "out"
+    assert run_default(root, resp, out) == 0
+    summary = read_summary(out)
+    assert _sub(summary, "fallback", "actual", "targets") == 2
+    assert _sub(summary, "fallback", "actual", "successes") == 0
+    assert (
+        _sub(summary, "fallback", "self_check", "successes") == _sub(summary, "fallback", "self_check", "targets") == 6
+    )
+
+
+def test_absent_gold_class_is_insufficient_data(tmp_path: Path) -> None:
+    # held-out の正解に not_addressed が無い。precision は fail だが、判定は no_go でなく insufficient_data。
+    ids = ["case-G1", "case-G2", "case-G3"]
+    labels = ["supports", "contradicts", "insufficient_context"]
+    root = write_dataset(
+        tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, labels), threshold=_CALIBRATED_THRESHOLD
+    )
+    arms = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label=label,
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid, label in zip(ids, labels, strict=True)
+    ]
+    for cid in ids:
+        arms.append(
+            arm_row(
+                cid,
+                "jev_assisted",
+                label="supports",
+                status="completed",
+                advice_exposed=True,
+                advice_sha256=advice_sha(root, cid),
+            )
+        )
+    _write_jsonl(root / "arms.jsonl", arms)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, cid) for cid in ids])  # すべて助言 supports
+    out = tmp_path / "out"
+    # 凍結は一致させ（freeze_match pass）、判定が凍結でなく正解のクラス欠けによることを確かめる
+    assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
+    summary = read_summary(out)
+    assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
+    # precision = 1/3（G1 だけ一致）で条件は fail
+    assert _sub(summary, "conditions", "precision", "status") == "fail"
+    assert summary["decision"] == "insufficient_data"
+
+
+def test_model_change_between_calibration_and_held_out_is_insufficient_data(tmp_path: Path) -> None:
+    # 閾値の実 model は jev-test-1、held-out の応答は jev-test-2。助言にならず uncalibrated。
+    # coverage は fail だが、実 model の交代は判定を insufficient_data にする。
+    ids = ["case-M1", "case-M2"]
+    root = write_dataset(
+        tmp_path / "ds",
+        states=_held_out_rows(ids),
+        gold=_gold(ids, ["supports", "supports"]),
+        threshold=_CALIBRATED_THRESHOLD,
+    )
+    arms = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label="supports",
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid in ids
+    ]
+    _write_jsonl(root / "arms.jsonl", arms)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, cid, model="jev-test-2") for cid in ids])
+    out = tmp_path / "out"
+    # 凍結は一致させ（freeze_match pass）、判定が実 model の交代によることを確かめる
+    assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
+    arts = read_artifacts(out)
+    assert all(a["status"] == "uncalibrated" for a in arts)
+    summary = read_summary(out)
+    assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
+    assert _sub(summary, "conditions", "model_consistency", "status") == "fail"
+    assert _sub(summary, "conditions", "coverage", "status") == "fail"
+    assert summary["decision"] == "insufficient_data"
+
+
+def test_timing_with_uncovered_case_is_unmeasured(tmp_path: Path) -> None:
+    from tools.review_triage import experiments
+
+    # B の judge が適格 3 件のうち 2 件だけを覆う → 時間の条件は unmeasured。
+    ids = ["case-T1", "case-T2", "case-T3"]
+    root = write_dataset(
+        tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, ["supports"] * 3), threshold=_CALIBRATED_THRESHOLD
+    )
+    arms = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label="supports",
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid in ids
+    ]
+    for cid in ids:
+        arms.append(
+            arm_row(
+                cid,
+                "jev_assisted",
+                label="supports",
+                status="completed",
+                advice_exposed=True,
+                advice_sha256=advice_sha(root, cid),
+            )
+        )
+    _write_jsonl(root / "arms.jsonl", arms)
+    timing: list[dict[str, object]] = []
+    for cid in ids:
+        timing.append(timing_row(f"prep-{cid}", case_id=cid, arm="shared", stage="shared_prepare"))
+        timing.append(timing_row(f"store-b-{cid}", case_id=cid, arm="B", stage="store"))
+        timing.append(timing_row(f"jev-{cid}", case_id=cid, arm="J", stage="jev"))
+        timing.append(timing_row(f"judge-j-{cid}", case_id=cid, arm="J", stage="judge"))
+        timing.append(timing_row(f"store-j-{cid}", case_id=cid, arm="J", stage="store"))
+    timing.append(timing_row("judge-b-T1", case_id="case-T1", arm="B", stage="judge"))
+    timing.append(timing_row("judge-b-T2", case_id="case-T2", arm="B", stage="judge"))  # T3 の judge が無い
+    timing.append(timing_row("retry-b", case_id=None, arm="B", stage="recheck_retry", active_seconds=0.0))
+    timing.append(timing_row("retry-j", case_id=None, arm="J", stage="recheck_retry", active_seconds=0.0))
+    timing.append(timing_row("fallback-j", case_id=None, arm="J", stage="fallback", active_seconds=0.0))
+    _write_jsonl(root / "timing.jsonl", timing)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, cid) for cid in ids])
+    out = tmp_path / "out"
+    assert run_default(root, resp, out) == 0
+    summary = read_summary(out)
+    assert _sub(summary, "conditions", "time_reduction", "status") == "unmeasured"
+
+    # 重なる 2 区間（同じ concurrency_group）は和集合で数える: 5 + union([0,10],[5,15]) = 20（単純和 25 でない）
+    base = "2026-11-25T00:00:"
+    rows = [
+        experiments.TimingRow(
+            event_id="e1",
+            case_id="c1",
+            arm="B",
+            stage="judge",
+            start=base + "00+00:00",
+            end=base + "05+00:00",
+            active_seconds=5.0,
+            concurrency_group=None,
+            allocation=None,
+            missing_reason=None,
+        ),
+        experiments.TimingRow(
+            event_id="e2",
+            case_id="c2",
+            arm="B",
+            stage="judge",
+            start=base + "00+00:00",
+            end=base + "10+00:00",
+            active_seconds=10.0,
+            concurrency_group="g1",
+            allocation=None,
+            missing_reason=None,
+        ),
+        experiments.TimingRow(
+            event_id="e3",
+            case_id="c2",
+            arm="B",
+            stage="recheck_retry",
+            start=base + "05+00:00",
+            end=base + "15+00:00",
+            active_seconds=10.0,
+            concurrency_group="g1",
+            allocation=None,
+            missing_reason=None,
+        ),
+    ]
+    coverage = {("B", "judge"): {"c1", "c2"}, ("B", "recheck_retry"): {"c2"}}
+    b_total, _j_total, reason = experiments.timing_result(rows, coverage)
+    assert reason is None
+    assert b_total == pytest.approx(20.0)
