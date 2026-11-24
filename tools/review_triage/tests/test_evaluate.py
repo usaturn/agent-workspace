@@ -1,12 +1,18 @@
 """評価（#391）のオフライン試験。外部ネットワークと実キー・私有データを使わない。
 
-壊れてもエラーにならない失敗だけを確かめる: 正解・ID を持たないはずの payload にそれらが漏れること。
+壊れてもエラーにならない失敗だけを確かめる: 正解・ID を持たないはずの payload への漏れ、
+出典・凍結と一致しない state の送信、起動・再開をまたいだタスク全体の request 上限の超過。
 束の作成 helper は合成のデータだけを書き、state の hash は実装と独立に標準ライブラリで計算する。
 """
 
 import hashlib
 import json
 from pathlib import Path
+from typing import cast
+
+import pytest
+
+from tools.review_triage.models import API_ENDPOINT, HttpRequest, HttpResponse
 
 # 日本語・複数行・否定を含み、`at` を持つ要素（第 2 段階）と持たない要素（pilot）を混ぜた合成の state。
 STATE_ROW_A: dict[str, object] = {
@@ -145,4 +151,283 @@ def test_payload_has_only_state_model_questions_and_no_ids(tmp_path: Path) -> No
     assert body["state"] == to_jev_state(row.state)
     for value in (row.case_id, row.family_id, row.repository, row.target_sha):
         assert value.encode() not in payload
-    assert check_payload(payload, row, ds.config) == []
+    check = check_payload(payload, row, ds.config)
+    assert check.problems == []
+    assert not check.id_in_payload
+
+
+# --- collect 用の fake と helper -------------------------------------------------
+
+
+class FakeTransport:
+    """送られた HttpRequest を記録し、合成の Jev の応答を返す（通信しない）。"""
+
+    def __init__(self) -> None:
+        self.sent: list[HttpRequest] = []
+
+    def send(self, request: HttpRequest) -> HttpResponse:
+        self.sent.append(request)
+        body: dict[str, object] = {
+            "model": "jev-test-1",
+            "answers": {
+                "semantic_relation": {
+                    "type": "choice",
+                    "choice": "supports",
+                    "confidence": 0.97,
+                    "probabilities": {
+                        "supports": 0.97,
+                        "contradicts": 0.01,
+                        "not_addressed": 0.01,
+                        "insufficient_context": 0.01,
+                    },
+                }
+            },
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+        }
+        return HttpResponse(
+            status=200, headers={}, body=json.dumps(body, ensure_ascii=False).encode("utf-8"), final_url=API_ENDPOINT
+        )
+
+
+def read_responses(path: Path) -> list[dict[str, object]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+
+
+def write_source(root: Path, rows: list[dict[str, object]]) -> tuple[Path, str]:
+    """合成の #832 の出典（states.jsonl と sha256sum 形式の manifest）を書き、(manifest, Hfile) を返す。"""
+    root.mkdir(parents=True, exist_ok=True)
+    records: list[dict[str, object]] = []
+    for row in rows:
+        record = dict(row)
+        record.setdefault("state_sha256", _hjson_sha256(record["state"]))
+        records.append(record)
+    states = root / "states.jsonl"
+    _write_jsonl(states, records)
+    digest = hashlib.sha256(states.read_bytes()).hexdigest()
+    manifest = root / "MANIFEST.sha256"
+    manifest.write_text(f"{digest}  states.jsonl\n", encoding="utf-8")
+    return manifest, hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+
+def write_approved(path: Path, entries: list[dict[str, object]]) -> Path:
+    data: dict[str, object] = {
+        "schema": "review-triage-eval-approved/v1",
+        "scanner": "synthetic-scanner",
+        "entries": entries,
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
+def approved_entries(root: Path) -> list[dict[str, object]]:
+    """束と自己整合する承認の一覧の項目（payload の hash は束から計算する）。"""
+    from tools.review_triage import experiments
+
+    ds = experiments.load_dataset(root)
+    entries: list[dict[str, object]] = []
+    for row in ds.states:
+        payload = experiments.payload_bytes(experiments.build_request(row, ds.config))
+        entries.append(
+            {
+                "case_id": row.case_id,
+                "split": row.split,
+                "corpus_state_sha256": row.state_sha256,
+                "payload_sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        )
+    return entries
+
+
+def init_ledger(path: Path) -> str:
+    """CLI で台帳を 1 回作り、その ledger_id を返す。"""
+    from tools.review_triage import evaluate
+
+    assert evaluate.main(["init-ledger", "--path", str(path), "--task-id", "task-test"], environ={}) == 0
+    header = json.loads(path.read_text(encoding="utf-8").split("\n")[0])
+    ledger_id: str = header["ledger_id"]
+    return ledger_id
+
+
+def test_collect_skips_state_not_in_source(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # 出典は元の state のまま。束は 1 文字変え、hash と承認の一覧は束に合わせて作り直す（束と一覧は自己整合）
+    manifest, manifest_sha = write_source(tmp_path / "source", [STATE_ROW_A])
+    state = dict(cast("dict[str, object]", STATE_ROW_A["state"]))
+    state["claim"] = str(state["claim"]) + "！"
+    changed = dict(STATE_ROW_A, state=state)
+
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=[changed], ledger_id=ledger_id)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+
+    fake = FakeTransport()
+    responses = tmp_path / "responses.jsonl"
+    code = evaluate.main(
+        [
+            "collect",
+            "--dataset",
+            str(root),
+            "--split",
+            "calibration",
+            "--approved",
+            str(approved),
+            "--source-manifest",
+            f"{manifest}={manifest_sha}",
+            "--request-ledger",
+            str(ledger),
+            "--responses",
+            str(responses),
+        ],
+        transport=fake,
+        environ={"TYPESAFE_API_KEY": "k"},
+    )
+    assert code == 0
+    assert fake.sent == []  # 出典と一致しないケースは送らない
+    rec = read_responses(responses)[0]
+    assert rec["status"] == "not_sent"
+    assert rec["not_sent_reason"] == "not_in_source"
+
+
+def test_held_out_collect_sends_nothing_when_freeze_mismatches(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate, experiments
+
+    rows = [dict(STATE_ROW_A, split="held_out"), dict(STATE_ROW_A, case_id="case-b3c4", split="held_out")]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id)
+    ds = experiments.load_dataset(root)
+    manifest, manifest_sha = write_source(tmp_path / "source", rows)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+
+    # 凍結の eligible_case_ids から 1 件を外す（ほかの項目は束と一致させ、不一致の原因を凍結の集合だけにする）
+    eligible = sorted((row for row in ds.states if row.eligible), key=lambda row: row.case_id)
+    freeze: dict[str, object] = {
+        "schema": "review-triage-eval-freeze/v1",
+        "task_id": ds.meta.task_id,
+        "run_id": ds.meta.run_id,
+        "config_sha256": experiments.hfile_sha256(root / "config.json"),
+        "dataset_sha256": experiments.hfile_sha256(root / "dataset.json"),
+        "states_collection_sha256": experiments.hjson_sha256(
+            [{"case_id": row.case_id, "state": row.state} for row in eligible]
+        ),
+        "eligible_case_ids": [row.case_id for row in eligible][:-1],
+        "split_assignments": {row.case_id: row.split for row in ds.states},
+        "inventory_denominator": ds.meta.inventory_denominator,
+        "question_sha256": experiments.question_sha256(ds.config),
+        "label_rubric_sha256": experiments.hjson_sha256({"synthetic": "label-rubric"}),
+        "baseline_procedure_sha256": experiments.hjson_sha256({"synthetic": "baseline-procedure"}),
+        "threshold": ds.config.threshold.model_dump(mode="json"),
+        "calibration_summary_sha256": experiments.hjson_sha256({"synthetic": "calibration-summary"}),
+        "created_at": "2026-11-25T00:00:00+00:00",
+    }
+    freeze_path = tmp_path / "freeze.json"
+    freeze_path.write_text(json.dumps(freeze, ensure_ascii=False) + "\n", encoding="utf-8")
+    freeze_sha = hashlib.sha256(freeze_path.read_bytes()).hexdigest()
+
+    fake = FakeTransport()
+    responses = tmp_path / "responses.jsonl"
+    code = evaluate.main(
+        [
+            "collect",
+            "--dataset",
+            str(root),
+            "--split",
+            "held_out",
+            "--approved",
+            str(approved),
+            "--source-manifest",
+            f"{manifest}={manifest_sha}",
+            "--request-ledger",
+            str(ledger),
+            "--responses",
+            str(responses),
+            "--freeze",
+            str(freeze_path),
+            "--freeze-sha256",
+            freeze_sha,
+        ],
+        transport=fake,
+        environ={"TYPESAFE_API_KEY": "k"},
+    )
+    assert code == 1
+    assert fake.sent == []
+    records = read_responses(responses)
+    assert len(records) == len(rows)
+    assert all(record["not_sent_reason"] == "not_frozen" for record in records)
+
+
+def test_task_cap_counts_unsettled_reservations_across_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.review_triage import evaluate, experiments
+
+    monkeypatch.setattr(experiments, "TASK_REQUEST_CAP", 2)
+    rows = [STATE_ROW_A, dict(STATE_ROW_A, case_id="case-b3c4")]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    # 前の run で中断され settle の無い予約も上限に数える
+    reservation: dict[str, object] = {
+        "kind": "reserve",
+        "request_key": "0" * 32,
+        "attempt": 1,
+        "payload_sha256": hashlib.sha256(b"interrupted-request").hexdigest(),
+        "reserved_at": "2026-11-25T00:00:00+00:00",
+    }
+    with ledger.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(reservation, ensure_ascii=False) + "\n")
+
+    root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id)
+    manifest, manifest_sha = write_source(tmp_path / "source", rows)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+    responses = tmp_path / "responses.jsonl"
+    fake = FakeTransport()
+    code = evaluate.main(
+        [
+            "collect",
+            "--dataset",
+            str(root),
+            "--split",
+            "calibration",
+            "--approved",
+            str(approved),
+            "--source-manifest",
+            f"{manifest}={manifest_sha}",
+            "--request-ledger",
+            str(ledger),
+            "--responses",
+            str(responses),
+        ],
+        transport=fake,
+        environ={"TYPESAFE_API_KEY": "k"},
+    )
+    assert code == 1
+    assert len(fake.sent) == 1  # 上限 2 − 既存の予約 1 = 残り枠 1
+    assert read_responses(responses)[-1]["not_sent_reason"] == "task_cap"
+
+    # dataset.json の request_ledger_id と違う台帳では 1 件も送らない
+    other = tmp_path / "other-ledger.jsonl"
+    init_ledger(other)
+    fake2 = FakeTransport()
+    responses2 = tmp_path / "responses2.jsonl"
+    code2 = evaluate.main(
+        [
+            "collect",
+            "--dataset",
+            str(root),
+            "--split",
+            "calibration",
+            "--approved",
+            str(approved),
+            "--source-manifest",
+            f"{manifest}={manifest_sha}",
+            "--request-ledger",
+            str(other),
+            "--responses",
+            str(responses2),
+        ],
+        transport=fake2,
+        environ={"TYPESAFE_API_KEY": "k"},
+    )
+    assert code2 == 1
+    assert fake2.sent == []
+    assert all(record["not_sent_reason"] == "ledger_mismatch" for record in read_responses(responses2))
