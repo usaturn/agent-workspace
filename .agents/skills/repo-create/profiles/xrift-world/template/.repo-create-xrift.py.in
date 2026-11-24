@@ -1,0 +1,171 @@
+"""公式テンプレートを xrift create で生成し、AW の追記を足して生成先に置く（repo-create の post_generate）。
+
+生成先の root で実行し、終わったら自分自身と .repo-create-xrift/ を消す。失敗は非 0 で終わり、
+repo-create は初回 commit を作らずに止まる。
+"""
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+STAGING = Path(".repo-create-xrift")
+# 種類ごとに固定の版を使う（#1206 で verify が通った版）。種類から一意に選び、設定では変えない。
+TEMPLATES = {
+    "world": "WebXR-JP/xrift-world-template#21af15dfded7c0abc6493eed4f486782dc01f9e6",
+    "item": "WebXR-JP/xrift-item-template#e4719e065089c833eacef3e6bd159fe4eaf91604",
+}
+MERGED = {"README.md", "AGENTS.md", "CLAUDE.md", ".gitignore"}
+FORBIDDEN_NAMES = {".agents", ".claude", ".git", "SKILL.md"}
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"repo-create-xrift: {message}")
+
+
+def project_name(repository: str) -> str:
+    # xrift create は ^[a-z0-9-]+$ の名前しか受け付けない（@xrift/cli 0.26.0）。
+    name = re.sub(r"[^a-z0-9]+", "-", repository.lower()).strip("-")
+    if not name:
+        fail(f"リポジトリ名から XRift のプロジェクト名を作れません: {repository}")
+    return name
+
+
+def is_text(data: bytes) -> bool:
+    if b"\0" in data:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def generate(xrift_kind: str, name: str, scratch: Path) -> tuple[Path, str]:
+    argv = ["xrift", "create", xrift_kind, name, "-t", TEMPLATES[xrift_kind], "-y", "--skip-install"]
+    try:
+        result = subprocess.run(argv, cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        if result.returncode != 0:
+            tail = (result.stderr or result.stdout).strip()[-500:]
+            fail(f"xrift create が失敗しました（終了コード {result.returncode}）: {tail}")
+        version = subprocess.run(
+            ["xrift", "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
+        ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        fail(f"xrift を実行できません: {exc}")
+    out = scratch / name
+    for required in ("package.json", "xrift.json"):
+        path = out / required
+        if path.is_symlink() or not path.is_file():
+            fail(f"公式テンプレートの生成物に {required} がありません")
+    manifest = json.loads((out / "xrift.json").read_text(encoding="utf-8"))
+    other = "item" if xrift_kind == "world" else "world"
+    # CLI は無い種類のキーを足すので、反対の種類のキーが無いことも確かめる。
+    if not isinstance(manifest, dict) or xrift_kind not in manifest or other in manifest:
+        fail(f"xrift.json が {xrift_kind} のテンプレートのものではありません（種類の取り違え）")
+    return out, version
+
+
+def collect(out: Path) -> tuple[list[Path], list[Path]]:
+    # テンプレート作者のワールド ID などを持ち込まない。
+    shutil.rmtree(out / ".xrift", ignore_errors=True)
+    texts: list[Path] = []
+    binaries: list[Path] = []
+    for parent, dirs, files in out.walk():
+        for name in dirs + files:
+            path = parent / name
+            rel = path.relative_to(out)
+            if path.is_symlink():
+                fail(f"公式テンプレートに symlink があります: {rel}")
+            if name in FORBIDDEN_NAMES or rel.as_posix() == "docs/superpowers":
+                fail(f"公式テンプレートに含められないパスがあります: {rel}")
+        for name in files:
+            path = parent / name
+            (texts if is_text(path.read_bytes()) else binaries).append(path.relative_to(out))
+    return sorted(texts), sorted(binaries)
+
+
+def append_section(base: str, section: str) -> str:
+    return base.rstrip("\n") + "\n\n" + section.lstrip("\n")
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def merge(out: Path, generated: set[str], name: str) -> None:
+    readme = read(STAGING / "README.section.md").replace("@XRIFT_PROJECT@", name)
+    agents = read(STAGING / "AGENTS.section.md")
+    if "README.md" in generated:
+        Path("README.md").write_text(append_section(read(out / "README.md"), readme), encoding="utf-8")
+    else:
+        Path("README.md").write_text(append_section(read(STAGING / "README.md"), readme), encoding="utf-8")
+    if "AGENTS.md" in generated:
+        Path("AGENTS.md").write_text(append_section(read(out / "AGENTS.md"), agents), encoding="utf-8")
+    else:
+        Path("AGENTS.md").write_text(append_section(read(STAGING / "AGENTS.md"), agents), encoding="utf-8")
+    if "CLAUDE.md" in generated:
+        claude = read(out / "CLAUDE.md")
+        Path("CLAUDE.md").write_text(claude if "@AGENTS.md" in claude else append_section(claude, agents), encoding="utf-8")
+    else:
+        shutil.copyfile(STAGING / "CLAUDE.md", "CLAUDE.md")
+    ignore = read(out / ".gitignore") if ".gitignore" in generated else ""
+    present = set(ignore.splitlines())
+    extra = [line for line in read(STAGING / "gitignore").splitlines() if line and line not in present]
+    if extra:
+        ignore = ignore.rstrip("\n") + ("\n\n" if ignore else "") + "\n".join(extra) + "\n"
+    Path(".gitignore").write_text(ignore, encoding="utf-8")
+
+
+def main() -> None:
+    if any(Path(p).exists(follow_symlinks=False) for p in ("package.json", "xrift.json")):
+        fail("生成済みのリポジトリでは実行しません")
+    config = json.loads(read(STAGING / "config.json"))
+    xrift_kind = config.get("xrift_kind")
+    if xrift_kind not in TEMPLATES or config.get("kind") != f"xrift-{xrift_kind}":
+        fail(f"種類の設定が食い違っています: {config}")
+    if not isinstance(config.get("name"), str):
+        fail(f"リポジトリ名の設定がありません: {config}")
+    name = project_name(config["name"])
+    scratch = Path(tempfile.mkdtemp(prefix="repo-create-xrift-"))
+    try:
+        out, version = generate(xrift_kind, name, scratch)
+        texts, binaries = collect(out)
+        for rel in texts:
+            if rel.as_posix() in MERGED:
+                continue
+            if rel.exists(follow_symlinks=False):
+                fail(f"雛形のファイルと公式テンプレートのファイルが重なっています: {rel}")
+            rel.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(out / rel, rel)
+        merge(out, {p.as_posix() for p in texts}, name)
+        assets = [
+            {
+                "path": rel.as_posix(),
+                "sha256": hashlib.sha256((out / rel).read_bytes()).hexdigest(),
+                "size": (out / rel).stat().st_size,
+            }
+            for rel in binaries
+        ]
+        record = {
+            "kind": config["kind"],
+            "xrift_kind": xrift_kind,
+            "template": TEMPLATES[xrift_kind],
+            "project_name": name,
+            "cli": version,
+            "assets": assets,
+        }
+        Path("scripts/template-assets.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    shutil.rmtree(STAGING)
+    Path(__file__).unlink()
+
+
+if __name__ == "__main__":
+    main()

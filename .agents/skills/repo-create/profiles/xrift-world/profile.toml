@@ -1,0 +1,4 @@
+description = "XRift のワールドを制作する独立リポジトリ（公式テンプレートから生成）"
+verify = "./scripts/verify.sh"
+base = ""
+post_generate = [["uv", "run", "--no-project", "--python", "3.14", "python", ".repo-create-xrift.py.in"]]
