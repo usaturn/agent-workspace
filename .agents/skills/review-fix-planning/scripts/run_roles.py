@@ -2345,6 +2345,10 @@ def reemit_report(
         errors.append(_reemission_error("results", roles_path, "Expected exactly one external self-review result"))
         raise RoleRefusal("reemission", errors)
     result = external[0]
+    if result.actual_agent not in selected.agents:
+        errors.append(
+            _reemission_error("agent", roles_path, "The original self-review agent is not in the current config")
+        )
     entries = roles.get("self_review")
     entry: dict[str, Any] | None = None
     if isinstance(entries, list):
@@ -2412,7 +2416,13 @@ def reemit_report(
                 )
             ],
         )
-    review_dir, directories = _self_review_directory(original.payload, data, planning_file)
+    try:
+        review_dir, directories = _self_review_directory(original.payload, data, planning_file)
+    except review_target.TargetError, WorkspaceError, OSError, ValueError, RuntimeError:
+        raise RoleRefusal(
+            "reemission",
+            [_reemission_error("review_dir", planning_file, "Cannot determine the self-review save directory")],
+        ) from None
     if review_dir is None:
         raise RoleRefusal(
             "reemission",
