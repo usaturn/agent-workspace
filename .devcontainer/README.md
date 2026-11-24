@@ -933,6 +933,89 @@ fallback がリンクやファイル・空でない・モードが 0500 でな�
   残ること。
 - `~/.xrift` を実ディレクトリへ戻してリビルドし、認証情報の共有が復帰すること。
 
+### ポート（#1205）
+
+XRift のプレビュー（Vite）と `xrift login` のコールバックで使うポートの扱いである。
+
+**前提と設定:** この Dev Container は host network + WSL mirrored で動く
+（[WSL2 から Windows の ResoniteLink に接続する（#1193・#1318）](#wsl2-から-windows-の-resonitelink-に接続する11931318)）。
+XRift のポートも `forwardPorts`・`portsAttributes` に足さず（`forwardPorts` は `[]` のまま）、
+Windows のブラウザから `http://localhost:<番号>/` で開く。足すと VS Code が Windows 側で
+同じ番号を待ち受け、コンテナがその番号に bind できなくなる（同じ節の
+「[プレビューと待受範囲](#プレビューと待受範囲)」）。旧 bridge のコンテナでは、その節のとおり
+必要な番号だけ VS Code の **Ports** から転送する。
+
+**使うポート:**
+
+| ポート | 用途 | 番号を決めるもの |
+|---|---|---|
+| 5173 | 1 つ目のプレビュー（ワールド・アイテムの `npm run dev`） | Vite の既定 |
+| 5174〜5179 | 同時に起動した 2 つ目以降のプレビュー | Vite が空き番号を順に選ぶ |
+| 3000 | `xrift login` のコールバック（`http://localhost:3000/callback`） | `@xrift/cli` 0.26.0 が固定していて変えられない |
+
+5173〜5179 は xrift-poc と同じ範囲にそろえた運用上の範囲である。
+
+**2 つ目以降のプレビューの起動:** 別のワールド・アイテムの worktree で `npm run dev` を起動すると、
+使用中の番号は `Port 5173 is in use, trying another one...` と表示して次の空き番号へ移る。
+開く URL は Vite が表示する `Local:` の行で確かめる。番号を決めて起動したいときは
+`npm run dev -- --port 5174 --strictPort` とする（使用中なら `Port 5174 is already in use` で
+起動せずに終了する）。8 つ目以降は 5180 以降になる。host network では転送の範囲の制限が無いので
+表示された番号で開けるが、運用上の範囲を越えたら使っていないプレビューを止める。
+
+**待受範囲:** `npm run dev` は Vite の既定の `localhost`（このコンテナでは `127.0.0.1`）で
+待ち受ける。world の `npm run dev:vr` は `--host` で全アドレス・HTTPS で待ち受ける
+（ヘッドセットから LAN 越しに開くため）ので、LAN に公開しない作業では `npm run dev` を使う。
+`xrift login` のコールバックは CLI がホストを指定せずに待ち受けるので全アドレス（`*:3000`）になり、
+変えられない。全アドレスの待受には、ネットワークの節の
+「[プレビューと待受範囲](#プレビューと待受範囲)」の注意（`0.0.0.0` への bind は規則によっては
+LAN から到達できる）が当てはまる。コールバックの待受は認証が終わるまで（最大 5 分）続くので、
+ログインを始めたら終えるまで放置しない。
+
+**衝突したとき:**
+
+- プレビュー: エラーにならず次の番号へ移る。表示された URL を開く。意図しないサーバーが応答するときは、
+  コンテナ・WSL で `ss -ltnp`、Windows で `Get-NetTCPConnection -LocalPort <番号> -State Listen`、
+  VS Code の **Ports** で待受の持ち主を確かめる。
+- コールバック: 3000 が使用中だと `xrift login` は
+  `Error: listen EADDRINUSE: address already in use :::3000` で直ちに終了する（終了コード 1。
+  別の番号へ移らない）。上と同じ手段で 3000 の持ち主を確かめ、持ち主が止めてから `xrift login` を
+  やり直す。使用中のプロセスを勝手に終了しない。
+
+**xrift-poc と同時に起動しない運用:** このワークスペースと xrift-poc の Dev Container は
+同じホストで同時に起動しない（2026-11-21 の利用者の決定。
+[#1188](https://github.com/usaturn/agent-workspace/issues/1188) の「決定済みの事項」）。
+誤って同時に起動したときに起こりうることは、xrift-poc の設定と上の転送の仕組みからの推定であり、
+Windows 側の転送との競合は実測していない。ホストでの確認は `xrift-acceptance`
+（[#1208](https://github.com/usaturn/agent-workspace/issues/1208)）が行う。場合分けは起動順ではなく、
+Windows 側の各番号を実際にどの待受・転送が確保しているかで行う（起動順だけでは、どちらがどの番号を
+確保したかは決まらない）。同じ番号の待受を見つけただけでは、ブラウザがどちらに届くか、もう一方の
+bind や転送がどうなるかまでは分からないので、結果は断定せず次の項目で確かめる。
+
+- 確かめる項目: 番号だけでなく待受アドレスも見る。Windows で
+  `Get-NetTCPConnection -LocalPort <番号> -State Listen`（待受アドレスと持ち主のプロセス）、
+  各ウィンドウの VS Code の **Ports**（転送のローカルアドレス。希望した番号と違う番号に
+  振り替わっていないか）、このワークスペースのコンテナ・WSL で `ss -ltnp`（直接の待受アドレス）。
+- このワークスペースの Vite の起動結果: `Local:` の番号が 5173 のままか、
+  `Port … is in use, trying another one...` を出して別の番号へ移ったかを見る。プレビューは
+  Vite が表示した URL で開き、表示が意図したものと違えば上の項目で持ち主を確かめる。
+- xrift-poc の転送の結果: **Ports** のローカルアドレスが希望した番号のままか、別の番号へ
+  振り替わったか、転送できていないかを分けて見る。xrift-poc のプレビューは Vite の表示ではなく
+  **Ports** のローカルアドレスで開く（同じ番号をこのワークスペースの Vite が使っていると、
+  その番号ではこのワークスペースのプレビューが表示されうる）。
+- 3000（ログインのコールバック）: コールバックの URL は `http://localhost:3000/callback` に
+  固定されている。このワークスペースの `xrift login` は 3000 で待ち受けられなければ `EADDRINUSE` で
+  終了する（コンテナ内の待受との競合で実測）。xrift-poc 側の `requireLocalPort` は希望した番号を
+  使えないときに警告を出す設定で、別の番号への転送を禁止するものではない。3000 が使えなければ
+  別の番号へ転送されうるが、その場合もブラウザの `localhost:3000` が login を実行した CLI に
+  届かなければログインは完了しない。
+- 戻し方: どちらかのウィンドウを閉じて Dev Container を止め、残した側でプレビューと login を
+  やり直す。開く URL は、このワークスペースでは Vite の表示、xrift-poc では **Ports** で確かめる。
+  認証情報はどちらもホストの `~/.xrift` を共有する（「認証情報の保存先」）ので、login は
+  どちらか一方で 1 回行えばよい（このワークスペースの管理リンクが fallback に振り替わっている
+  ときを除く。「異常時の fallback と復旧」）。
+- 19432〜19441 はこのワークスペースでは使わないので、xrift-poc のその範囲の転送とは衝突しない
+  （Plannotator は起動時に空きポートを選ぶ。ネットワークの節の表）。
+
 ## 旧 `public/` の撤去（段階 2、#628）
 
 `public/` submodule を使っていた main worktree を新しい `origin/main` へ checkout すると、
