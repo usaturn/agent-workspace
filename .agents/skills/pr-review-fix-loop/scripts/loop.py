@@ -4579,13 +4579,21 @@ def _verify_is_single_command(verify: str) -> bool:
     return re.match(r"[A-Za-z_][A-Za-z0-9_]*=", first) is None
 
 
+# 単一コマンドの verify に受け付ける引数の追加（有限の許可リスト）。
+# full は引数を省くと full になる登録の正式な検証（例: verify.sh full）。
+# static・quick など工程を狭めるプロファイル・ほかの引数は受け付けない。
+_VERIFY_ALLOWED_SUFFIXES: tuple[list[str], ...] = ([], ["full"])
+
+
 def _verify_argv_matches(argv: list[str], verify: str) -> bool:
     """記録した argv が登録した verify の全体の実行と対応するか。
 
-    受け付けるのは 2 つの形だけ: 演算子・展開の無い単一コマンドの verify と shlex.split(verify) の完全一致、
+    受け付けるのは 3 つの形だけ: 演算子・展開の無い単一コマンドの verify と shlex.split(verify) の完全一致、
+    その末尾に full を 1 つだけ足した形（_VERIFY_ALLOWED_SUFFIXES。引数を省くと full になる登録の正式な検証）、
     verify の文字列そのものを bash -c / sh -c で実行する形（["bash", "-c", verify]・["sh", "-c", verify]）。
-    プロファイルなどの引数の追加・語に分けたコマンド列の argv は受け付けない（一部の工程だけの argv を
-    全体の実行と見なさない。工程を狭めるプロファイルの記録は延長の根拠にしない）。
+    static・quick など工程を狭めるプロファイルやほかの引数の追加・コマンド列の verify への full の追加・
+    語に分けたコマンド列の argv は受け付けない（一部の工程だけの argv を全体の実行と見なさない。
+    工程を狭めるプロファイルの記録は延長の根拠にしない）。
     """
     if argv in (["bash", "-c", verify], ["sh", "-c", verify]):
         return True
@@ -4595,7 +4603,7 @@ def _verify_argv_matches(argv: list[str], verify: str) -> bool:
         tokens = shlex.split(verify)
     except ValueError:
         return False
-    return bool(tokens) and argv == tokens
+    return bool(tokens) and any(argv == tokens + suffix for suffix in _VERIFY_ALLOWED_SUFFIXES)
 
 
 def _checks_row_ids(checks_text: str) -> set[str]:

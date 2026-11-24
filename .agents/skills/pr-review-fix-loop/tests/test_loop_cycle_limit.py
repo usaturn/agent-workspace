@@ -186,6 +186,14 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     assert saved_profile["cycle_limit"]["extension"] is None
     assert saved_profile["result"]["ended_by"] == "cycle_limit"
     loop.finish(tenth)
+    # DC-2: 引数を省くと full になる登録の正式な検証（verify.sh full）の記録では延長する
+    # （単一コマンドの verify の末尾に full を 1 つだけ足した形は全体の実行として受け付ける）
+    tenth_full = Path(env.start(issue_number=1285)["run_dir"])
+    ended_full = structural_cycle(
+        loop, env, kit, tmp_path, tenth_full, cycle_round=30, verify_argv=["./scripts/ci/verify.sh", "full"]
+    )
+    assert ended_full["cycle_limit"]["not_extended_reason"] is None
+    loop.finish(tenth_full, abort="external: テストの作り直し")
     # DC-3 の文法: インデント（4 つ以上の空白）の ``` はフェンスを開かないので、後ろの実際の表の行を数える
     # （インデントした ``` をフェンスの開始として表の行を読まず、延長しない側に倒れる表に出ない失敗の代表）
     _write_projects_toml(env, kit, "./scripts/ci/verify-devenv.sh")
@@ -196,7 +204,7 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
         kit,
         tmp_path,
         eleventh,
-        cycle_round=30,
+        cycle_round=33,
         checks_body="    ```\n| row-1 | 構造修正の確認 |\n",
     )
     assert ended_indented_fence["cycle_limit"]["not_extended_reason"] is None
@@ -213,7 +221,7 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
         kit,
         tmp_path,
         twelfth,
-        cycle_round=33,
+        cycle_round=36,
         checks_body="| row-1 | 内容 |\n|---|---|\n| row-2 | 構造修正の確認 |\n",
         rows=["row-1"],
     )
