@@ -1,7 +1,7 @@
 {
   "corpus_version": "2.1",
   "kind": "offline_evaluation_protocol",
-  "status": "pilot_partial",
+  "status": "data_prepared",
   "hypothesis": "semantic_consistency",
   "adopted_use": null,
   "question": {
@@ -145,7 +145,7 @@
       "missing_policy": "Missing/unmeasured, zero denominators, unexecuted safety/fallback or an absent gold class never become success/100%/0%-error. Report null and reason; all conditions AND.",
       "reporting": "Counts, exclusions, abstentions/failures, four-class precision/recall, coverage, dangerous errors, p50/p95 latency, usage/actual cost, active workflow time and tokens, exact ratios/counts and per-family uncertainty. No statistical/general-accuracy guarantee."
     },
-    "decision": "Only a completed paired #391 comparison passing every gate is provisional_go for one use and measured scope. #832 currently pilot_partial/unassessed, not a completed insufficient_data/no_candidate or API no_go decision. Future inadequate qualified data => insufficient_data; adequate survey but no residual useful candidate => no_candidate; missing source/permission/access is a separate blocker.",
+    "decision": "Only a completed paired #391 comparison passing every gate is provisional_go for one use and measured scope. #832 currently data_prepared/unassessed, not a completed insufficient_data/no_candidate or API no_go decision. Future inadequate qualified data => insufficient_data; adequate survey but no residual useful candidate => no_candidate; missing source/permission/access is a separate blocker.",
     "invalidation": "Changes to actual model, question, labels/precedence, gold, state, input scope/extraction/denominator, baseline conditions, family split or threshold invalidate dependent hashes/calibration/prior Go. Any held-out-informed adjustment requires a new revision and untouched held-out. Mixed actual models are uncalibrated: separate/re-evaluate, never pool."
   },
   "hash": {
@@ -225,7 +225,7 @@
     "restoration": "access-manifest.json must identify permitted owner/contact, acquisition conditions, authorized users/runtime scope, retention/deletion rules, obtainable version and transfer/restoration procedure without credentials. Restore private corpus into a separately authorized empty area; compare exact bytes/canonical JSON/hash and verify access there. Private metadata audit or public planning-bundle restoration is NOT private corpus restoration. If unavailable, preserve blocker; a local path/hash alone is insufficient.",
     "current_authorization": {
       "source_scope": "Controller-selected review records within the user-authorized source scope; private source identifiers and paths are not published here.",
-      "authorization_basis": "Existing user grants preserved from the approved handoff/execution context, not new permission inferred from availability or hashes.",
+      "authorization_basis": "Earlier bounded grants plus the user's 2026-11-24 grants on Issue #832: no active-time ceiling, new series from the #835 ledger, and presenting real data to the approved runtimes. Jev send/evaluation, publication and merge are not included.",
       "local_real_use_confirmed": true,
       "local_authorized_operations": [
         "extraction",
@@ -234,15 +234,15 @@
         "private_storage"
       ],
       "runtime_source_read_authorized": true,
-      "runtime_read_scope": "Existing bounded authorization exercised for the three preregistered private packets; completed G1/G2/E runs and designated independent Codex A were audited separately. No guarantee for future launches.",
+      "runtime_read_scope": "Phase 2 packets for 56 confirmed claims were presented to claude-code (G1), devin (G2) and pi (A with gpt-6.2-sol, E with gpt-6.1-sol); the acceptance reviewer ran in codex read-only. Every run was a fresh isolated session.",
       "jev_non_secret_key_material_send_authorized": true,
       "final_runtime_packet_approved": true,
-      "final_runtime_packet_status": "three pilot packets approved and used; two accepted for calibration, one remains ambiguous and ineligible",
+      "final_runtime_packet_status": "phase 2 packets exported per claim and role through the ledger, each scanned with gitleaks before presentation",
       "private_publication_approved": false,
       "external_api_execution_approved": false,
       "final_payload_send_approved": false,
       "currency_ceiling": null,
-      "execution_boundary": "Only the recorded pilot runtime presentations were authorized and exercised. Private corpus publication, Jev API execution/final payload, merge and future unbounded model launches are not authorized by this record."
+      "execution_boundary": "Only the recorded runtime presentations were exercised. Private corpus publication, Jev API execution or final payload, held-out scoring and merge are not authorized by this record."
     }
   },
   "budget": {
@@ -262,15 +262,15 @@
     "old_corpus_git_sha": "6ad8846f1ac5d36e48dec4741542ba2b7fe38243",
     "old_baseline_implementation_sha": "5af5e3f10fc667c0c298a8616d957e71d765fb47",
     "mapping": {
-      "protocol": "2.0 insufficient_data remains historical #826. 2.1 keeps the same question, four labels and evaluation gates; result_revision distinguishes the later #832 pilot_partial snapshot from the earlier blocked_before_pilot snapshot. No calibration or Go is inherited.",
-      "items": "8 historical survey tasks and 4 synthetic examples remain ineligible. The later private pilot has 3 selected candidates, 2 accepted calibration records and 1 ambiguous candidate retained as ineligible. The complete leaf denominator is still unknown.",
+      "protocol": "2.0 insufficient_data remains historical #826. 2.1 keeps the same question, four labels and evaluation gates; result_revision distinguishes the #832 phase 2 data_prepared snapshot from the earlier pilot_partial and blocked_before_pilot snapshots. No calibration or Go is inherited.",
+      "items": "8 historical survey tasks and 4 synthetic examples remain ineligible. The later private pilot has 3 selected candidates, 2 accepted calibration records and 1 ambiguous candidate retained as ineligible. The complete leaf denominator is still unknown. Phase 2 adds ledger-sourced records: 56 confirmed leaves (10 calibration, 46 held-out), with the phase 2 denominator 65; the combined denominator stays null because of the pilot slots.",
       "metrics": "2.0 partial nonempty-coverage gate replaced by all-AND #391 revision7 gates: precision>=.95 and n>=10, inventory coverage>=.20, zero dangerous supports/major misses/promotion/secrets, fallback=1, individual counterexamples/rates and four-class F1, total comparable time reduction>=.20.",
       "split": "Same connected-family basis and numeric minima; 2.1 explicitly audits all evaluator histories, excludes entire known families and seals held-out baselines/gold until #391 freeze and predictions complete.",
       "hashes": "2.0 label_rubric=question.labels only. 2.1 includes precedence. Old baseline/split procedure names are distinguished from actual results/assignments; examples use example_gold/example_baseline_results/split_procedure names. Original snapshot and its hashes retained verbatim in 2.1 snapshot. New file hashes are newly generated 2.1 values, not old provenance.",
       "invalidation": "All changed file/protocol/rubric/baseline/split/freeze projections need new hashes. No existing evaluation/calibration/Go is transferable; old question/state/example-gold hashes may remain equal only for equal defined values. No implicit legacy parser conversion."
     },
     "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record.",
-    "result_revision": "pilot-20261029-1",
+    "result_revision": "phase2-20261124-1",
     "prior_result_snapshot": {
       "git_sha": "66c86db003a2dbef1b0a04c5e547f2f6a4f52c02",
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/snapshot.json",
@@ -288,22 +288,42 @@
   },
   "current_result": {
     "issue": 832,
-    "status": "pilot_partial",
+    "status": "data_prepared",
     "data_ready": false,
-    "eligible_real_records": 2,
+    "eligible_real_records": 56,
     "claim_inventory_denominator": null,
-    "denominator_status": "incomplete; one unselected mixed candidate needs human splitting",
-    "adopted_use": null,
+    "denominator_status": "phase 2 opened batches: 56 confirmed leaves + 1 excluded (fix suggestion, not an assertion) + 1 held for a user split decision + 2 unresolved leaves + 4 failed (state over 16,384 bytes) + 1 missing (no recorded location) = 65; split parents are lineage only. The pilot candidate slots remain incomplete, so the combined denominator stays null. 775 candidates in unopened batches are outside the preregistered stop.",
+    "adopted_use": "semantic_consistency",
     "jev_assessment": "unassessed",
     "jev_requests": 0,
     "performance": null,
-    "data_preparation_cost": null,
-    "reason": "Three preregistered candidates have independent G1/G2 responses and blind same-state E predictions. Third-party adjudication and source/citation acceptance qualify two calibration records; one remains ambiguous despite reviewer agreement. Original timeout and successful single retry retained. Eight candidate slots are not the complete leaf denominator. Full data/families, complete timing, deterministic packet baseline, use selection and coordinator confirmation remain pending; no Jev call or score.",
-    "result_revision": "pilot-20261029-1",
+    "data_preparation_cost": {
+      "controller_active_seconds_by_stage": {
+        "selection": 332,
+        "anonymization_or_drafting": 245,
+        "independent_acceptance_and_other": 1695,
+        "annotation": 979,
+        "adjudication": 138,
+        "storage": 151
+      },
+      "model_run_seconds_sum": {
+        "g1": 805,
+        "g2": 4024,
+        "adjudicator": 354,
+        "evaluator": 1285,
+        "acceptance_reviewer": 2118
+      },
+      "claims": 56,
+      "note": "Phase 2 only. Drafting was scripted from recorded locations; no name/path rewriting was needed or performed. Model seconds are sums over parallel runs, not active time. The Jev-assisted arm (J) is unmeasured, so no reduction ratio exists."
+    },
+    "reason": "Phase 2 drew candidates from the #835 review-eval ledger with a preregistered order and stop rule, excluded 14 known-family PRs, drafted bounded states from recorded locations, and had an independent acceptance reviewer check claim units, verbatim text, leakage, citations and cross-PR relations before labels. Split was fixed by family before labels. G1/G2 labelled 56 claims (2 held-out claims lack G2 after one retry), A adjudicated 26 disagreements, blind E and deterministic abstention cover all 56, and held-out gold/predictions are sealed. Calibration (12 incl. 2 pilot records) selects semantic_consistency provisionally. Coordinator confirmation and the result PR merge remain; no Jev call or held-out score.",
+    "result_revision": "phase2-20261124-1",
     "pilot_candidates": 3,
     "unresolved_pilot_candidates": 1,
-    "baseline_predictions": 3,
-    "baseline_metrics_computed": false
+    "baseline_predictions": 59,
+    "baseline_metrics_computed": "calibration_only",
+    "phase2_claim_inventory_denominator": 65,
+    "adopted_use_status": "provisional; selected for the #391 comparison from calibration residual errors only. This is not Jev adoption or a Go."
   },
   "inventory": {
     "preregistration": "Before gold review, register permitted source scope, period, document boundaries and claim extraction procedure in inventory.json.preregistration. Do not choose sources or alter extraction based on gold or model outcomes.",
@@ -329,7 +349,7 @@
       "coordinator confirms corpus metrics/roles/hashes/access mapping matches #391 revision7",
       "necessary PR merged to main"
     ],
-    "current": "Two accepted calibration records from a three-candidate private pilot, locally restored. One ambiguous packet remains ineligible; the full leaf denominator, complete family graph/full data, deterministic matched baseline, complete timing/use selection, coordinator confirmation and required result PR merge remain pending. data_ready=false.",
+    "current": "Phase 2: 12 calibration (10 ledger + 2 pilot) and 44 held-out eligible records from 19 families, all Japanese, 27 held-out claims with negation/condition; blind E and deterministic baselines recorded; held-out gold/predictions sealed; calibration-only use selection is provisional semantic_consistency; private corpus v3 restored on the same host. Coordinator confirmation and the result PR merge remain. data_ready=false.",
     "downstream": "#391 selection additionally requires #832 closed/completed AND data_ready. Pilot-progress PR must not close #832, release #391 or imply API Go. No merge authorized in this run."
   },
   "issue391_mapping": {
@@ -351,5 +371,5 @@
     "hash_freeze_model_changes": "hash.projections, model_run and freeze.invalidation",
     "live_authorization": "permissions.current_authorization preserves existing bounded source/runtime and Jev non-secret-key-material grants; budget.live_allowed_now remains false. #391 account/API access confirmation, final payload creation/hash approval and request/currency execution gates remain pending; #832 calls=0."
   },
-  "result_revision": "pilot-20261029-1"
+  "result_revision": "phase2-20261124-1"
 }

@@ -9,31 +9,39 @@
 結論と適用範囲
 ==============
 
-corpus 2.1 の仕様に沿って、#832 の3候補の pilot を部分実施した。
-独立した G1/G2 の回答と、同一入力を用いた盲検の E baseline 予測は3候補分そろった。
-第三者 Codex の裁定と出典・引用・主張単位の独立確認により、2件を calibration 用の適格実レコードとした。
+#832 の第2段階（``result_revision=phase2-20261124-1``）で、#835 の収集台帳（``tools/review_eval``）の候補から実データを整備した。
+calibration 12件（第2段階10件と pilot の2件）と、held-out 44件・独立19系列が適格になった。
+held-out はすべて日本語で、ラベルの前に独立した確認担当が否定・条件・例外を含むと判定した主張が27件ある。
+件数の上では、calibration 10件、held-out 30件・独立5系列・日本語10件・否定など10件の下限を満たした。
+
+G1/G2 の正解、不一致を裁定する第三者 A、同一入力の盲検の E baseline、決定論処理の棄権を、主張ごとの新規コールドセッションで記録した。
+held-out の正解と予測は別々に封印し、採点していない。
+calibration だけの判断で、比較する用途を ``semantic_consistency`` に暫定で選んだ。
+E は calibration 12件中11件で正解と一致し、外れの1件は危険な supports だった。
+これは #391 で比較する用途の選定であり、Jev の採用や Go ではない。
+
+``data_ready=false`` のままである。
+coordinator による #391 改訂7との照合と、この結果を記録する PR の main merge が残る。
+#832 の Jev request は0件、閾値は未校正、別ホストからのアクセス確認は未実施である。
+第2段階の出典・手順・件数は :ref:`experiment-corpus_phase2` に記す。
+
+pilot（``result_revision=pilot-20261029-1``）では3候補を処理し、2件を calibration 用の適格実レコードとした。
 残る1件は G1/G2 が一致しても主張の対象範囲を一意に定められず、元の入力と回答を保持したまま非適格とする。
-G2 の初回120秒停止と、追加許可後の1回の再試行（約32秒、終了コード0）の両方を記録した。
-完了した実行の入力・文脈分離は監査済みだが、将来の起動まで保証するものではない。
-
-構造化候補は8枠で、未選択の混合候補1件に人による分割が必要なため、全 leaf 分母は null のままである。
+pilot の構造化候補8枠には人による分割が必要な混合候補が残るため、pilot を含めた全 leaf 分母は null のままである。
 出典数を独立系列数へ読み替えず、pilot と関連する既知系列は held-out に入れない。
-私有の部分成果は別の空ディレクトリへ復元し、exact bytes・hash・JSON を照合した。
-この確認は同じホスト・所有者の範囲であり、別ホストからの取得可能性や全量コーパスの完成を示さない。
-``readiness.json`` は件数・欠損・ゲートの状態だけを保持し、原文・正解・予測は公開しない。
-``result_revision=pilot-20261029-1`` は結果の更新を識別し、質問・4ラベル・評価条件は変更しない。
-
-``data_ready=false`` 、API Go は未評価、採用用途なし、held-out と #832 の Jev request は0件である。
-baseline の採点、全量への拡張、決定論的処理の同一入力実行は行っていない。
-工程別時間には過去の合算値・欠損が残り、準備費や時間削減率を推測で埋めない。
-今回の部分結果を、完了した ``insufficient_data`` / ``no_candidate`` 調査や API No-go としない。
+私有の成果は別の空ディレクトリへ復元し、exact bytes・hash・JSON を照合した。
+この確認は同じホスト・所有者の範囲であり、別ホストからの取得可能性を示さない。
+``readiness.json`` は件数・欠損・ゲートの状態だけを保持し、原文・正解・予測・私有 hash は公開しない。
+``result_revision`` は結果の更新を識別し、質問・4ラベル・評価条件は変更しない。
+今回の結果を、完了した ``insufficient_data`` / ``no_candidate`` 調査や API No-go としない。
 
 **以下の8タスクの調査は #826 / corpus 2.0 の歴史的な結果** である。
 2026-10-29の結論は ``insufficient_data / 採用用途なし / Jev 未評価`` 、
 独立実レコード0件・説明用合成例4件だった。この結論を #832 の測定結果に移さない。
 ``semantic_consistency`` （主張と提示根拠の意味整合性）は将来の評価仮説で、採用ではない。
 calibration 10件、held-out 30件・独立5系列、held-out 内の日本語10件、
-否定・反例・根拠不足10件の下限は今も未達である。候補行・最終採否・再レビュー・合成例で補充しない。
+否定・反例・根拠不足10件の下限は、#826 の時点では未達だった。
+第2段階で件数の上では満たしたが、候補行・最終採否・再レビュー・合成例では補充していない。
 
 旧調査の baseline 実装は ``usaturn/agent-workspace`` の
 ``5af5e3f10fc667c0c298a8616d957e71d765fb47`` であり、
@@ -41,8 +49,8 @@ calibration 10件、held-out 30件・独立5系列、held-out 内の日本語10�
 既存 v1 の質問・型・CLI・閾値は変更しない。
 ``interfaces.rst`` は旧 v1 の仕様で、新ラベルへの変換規則ではない。
 評価実装は #391、接続は #392 の担当である。
-この仕様のみの PR で #832 を完了・close せず、#391 を再開しない。
-Task4 全体と Issue の受け入れ基準は未充足で、必要 PR の main merge も未了である。
+この結果を記録する PR で #832 を完了・close せず、#391 を再開しない。
+coordinator の照合と、必要 PR の main merge が残る。
 
 .. _experiment-corpus_survey:
 
@@ -395,6 +403,7 @@ state の evidence ref も匿名化・許可の対象とし、ローカル結合
 秘密の鍵情報を除く資料の Jev への送信も、利用者から付与された許可として保持する。
 ただし、その許可は行使しておらず #832 の Jev request は0回のままである。
 この許可の範囲で3つの pilot packet を提示し、完了した実行を監査した。Jev の最終 payload は未作成のままである。
+第2段階では、2026-11-24 の利用者の許可に基づき、台帳の新しい系列の56件を G1/G2/A/E と確認担当に提示し、実行ごとに監査した。
 #391 の API 利用可能性確認・最終 payload/hash の許可・request/金額上限による実行ゲートは未充足である。
 出典コーパスの公開、merge、資格情報の出力、記録された範囲を超えるモデル起動は許可されていない。
 ``readiness.permissions`` と ``protocol.permissions.current_authorization`` がこの区別を記録する。
@@ -404,7 +413,118 @@ Jev に検証ゲート・route・監視・スキル読込・人数・停止・�
 
 将来、適格データが不足なら ``insufficient_data`` 、十分な調査でも残存課題/効果見通しなしなら ``no_candidate`` 。
 入手/権限/送信許可不足は個別 blocker または #391 の ``blocked_access`` と区別し、API 精度 No-go を捏造しない。
-現在は pilot の部分成果と具体的な未解決事項を保持しており、全量調査や API 評価の結論は無い。
+現在は第2段階のデータと具体的な未解決事項を保持しており、API 評価の結論は無い。
+
+.. _experiment-corpus_phase2:
+
+第2段階: 収集台帳からの整備
+============================
+
+出典と事前登録
+--------------
+
+出典は #835 / PR #838 の収集台帳で、利用者が承認した7 repo・4経路の記録（2026-10-22 以降）である。
+2026-11-24 に利用者が、能動時間の上限を設けないこと、新しい系列を取ること、実データを承認した runtime に見せることを許可した。
+Jev への送信・評価、公開、merge はこの許可に含まない。
+
+候補の本文を開く前に、次を私有の事前登録に記録して hash を取った。
+
+- 母集団: 台帳の journal seq 944 までに登録された候補944件（177 PR）
+- 既知系列の除外: pilot・#826 の調査・#826/#832 自身の記録の14 PR
+- 順序: PR を ``sha256('issue-832-phase2|' + repo + '#' + PR)`` の昇順に並べ、PR ごとに ``candidate_id`` の昇順で最大2件を取る
+- 単位と停止: 15 PR ずつのバッチ。確認済みの主張が50件以上、かつ held-out に割り当てられる見込みの系列が7以上になったら、次のバッチを開かない
+
+2バッチ（29 PR・57候補）で停止条件に届いた。
+未開封のバッチの775候補は範囲外として、件数だけを inventory に残す。
+
+主張の作成と独立した確認
+------------------------
+
+state は候補の記録から決定論的に作った。
+主張は、finding では title、verified の新規の問題では property を原文のまま使う。
+根拠は記録された場所の前後の行を reviewed head の blob から写し、diff は同じファイルの hunk のうち引用行の前後に限る。
+16,384 bytes を超える4件は切り詰めずに failed、場所の記録が無い1件は missing とした。
+名前やパスの置き換えは行っていない。
+
+ラベルの前に、独立した確認担当（Codex gpt-6.2-sol、読み取り専用）が、主張の単位・原文との一致・混入・引用・否定や条件の有無・PR をまたぐ関係を確かめた。
+受け入れ39件、分割の案による leaf 15件、controller の裁定による2件の計56件を確認済みとした。
+修正の提案として読める1件を除外し、命題にならない分割の2件を unresolved、分け方が一意でない1件を利用者の判断待ちとした。
+対象 SHA の文書そのものに書かれた実行の記録は、評価対象の本文なので混入に数えない。
+
+第2段階の分母は、確認済み56件、除外1件、利用者の判断待ち1件、unresolved 2件、failed 4件、missing 1件の65件である。
+分割の親は系譜としてだけ残し、分母に数えない。
+
+系列と split
+------------
+
+台帳の関係（同じ PR、同じ Issue の別 PR、確認担当が挙げた同一欠陥・修正前後・近重複・テンプレート派生）から25系列を作り、構成を確認した。
+既知の PR と同じ Issue の系列1つは calibration 専用とした。
+残りは ``sha256('issue-832-phase2-split|' + 系列の repo#PR を整列して連結)`` の昇順で、calibration が10件以上になるまで calibration に、残りを held-out に割り当てた。
+割り当ては G1/G2 の起動前に固定し、question・rubric・全 state・split・runner の hash を私有の凍結記録に残した。
+
+正解と baseline
+---------------
+
+G1 は Claude Code（claude-opus-5-5）、G2 は Devin（swe-2-max）、A は Codex の model gpt-6.2-sol、E は pi の openai-codex/gpt-6.1-sol とした。
+どの役割も主張1件ごとに新しいプロセスで、HOME・作業ディレクトリ・会話を毎回作り直し、道具を渡さない。
+4 runtime を実データの無い probe で確かめ、各実行の transcript で入力の hash・model・道具の呼び出し0件を照合した。
+Devin は無効化しても一部の道具の宣言が残るため、設定で読み書き・実行・取得を拒否し、呼び出しが無いことを実行ごとに確かめた。
+packet は台帳の ``packet export`` で役割・主張ごとに書き出し、提示の前に gitleaks で検査した。
+
+G1 は56件、G2 は54件に回答した。
+G2 の6件は空の応答で、1回の再試行で4件を回収した。残る2件は正解が未完了で非適格である。
+G1 と G2 は28件で一致し、不一致の26件を A が裁定した。
+台帳は packet を書き出した evaluator の識別子に系列への露出を記録するため、E は主張ごとのコールドセッションに合わせて識別子も主張ごとにした。
+E は56件すべてに回答した。
+決定論処理（``review_findings.py statement-candidates``）は56件とも実行し、意味を判定しないので棄権とした。
+
+封印と calibration だけの判断
+-----------------------------
+
+held-out の正解と E の予測は別々のファイルに封印し、管理担当は内容を読んでいない。
+報告に出すのは、件数・系列・言語・否定や条件を含む主張の数だけである。
+
+calibration 12件の正解は supports 4件、contradicts 1件、insufficient_context 7件で、not_addressed は無い。
+E は11件で一致し、外れの1件は正解 insufficient_context に supports を返した危険な supports である。
+この残存誤りが #391 の Go 条件（危険な supports 0件）に当たる種類であることから、比較する用途を ``semantic_consistency`` に暫定で選んだ。
+小標本であり、残存誤りの率や一般の精度を示さない。
+calibration に not_addressed が無いことは、#391 の4クラス macro-F1 の条件に影響しうる。
+
+controller の能動時間は、選択332秒、下書き245秒、確認の反映・裁定・準備などで1,695秒、正解と baseline の実行の監視979秒、裁定138秒、保存151秒だった。
+モデルの実行時間は並行実行の合計で、G1 805秒、G2 4,024秒、A 354秒、E 1,285秒、確認担当2,118秒である。
+Jev を使う側の工程時間は測っていないので、削減率は無い。
+
+台帳と corpus 2.1 の対応
+------------------------
+
+.. list-table:: 収集台帳（``tools/review_eval``）の記録と corpus 2.1 の論理レコード
+   :header-rows: 1
+   :widths: 2 5
+
+   * - corpus 2.1
+     - 台帳の記録と第2段階の扱い
+   * - ``case_id``
+     - 台帳の ``claim_id`` 。ランダムで、ラベルを符号化しない。
+   * - ``repository`` / ``pr`` / ``before_sha`` / ``after_sha``
+     - ``claim.create`` の ``target`` 。observation の ``base`` と ``reviewed_head`` の完全な SHA。
+   * - ``input_artifacts``
+     - state の evidence ごとの抜粋の SHA-256 と、元の blob の SHA-256。
+   * - ``state`` / ``state_sha256``
+     - ``claim.create`` の ``state`` と ``state_sha256`` 。分割は新しい claim、改訂は新しい revision。
+   * - ``gold``
+     - G1・G2・A の ``answer.import`` 。一致ならその値、不一致なら A の裁定。held-out は封印する。
+   * - ``baseline``
+     - E の ``answer.import`` （盲検）と、決定論処理の棄権の記録。held-out の E は封印する。
+   * - ``family_id`` / ``split``
+     - ``relation.add`` と同じ PR の自動の関係から作る系列、``family.confirm`` 、``split.assign`` 。
+   * - ``permissions``
+     - ``permission.set`` （repo ごとの local_use と runtime ごとの runtime_presentation）、``exposure.add`` と packet の書き出しが記録する露出。
+   * - ``timing``
+     - ``time.add`` の工程ごとの秒と、私有の工程の記録。
+
+私有コーパス v3 は、台帳と pilot の私有コーパス v2 から、corpus 2.1 の形式（inventory・states・gold・baselines・split・timing・freeze・access-manifest）で書き出した。
+held-out の正解と予測は封印のファイルを参照する。
+同じホストの別の空ディレクトリへ写し、exact bytes・JSON・hash が一致することを確かめた。
 
 .. _experiment-corpus_access:
 
@@ -428,10 +548,11 @@ repository_history は指定 repo/SHA の履歴から、local_history_required �
 安全な planning bundle の公開/別領域復元（
 `#826 の復元 manifest <https://github.com/usaturn/agent-workspace/issues/826#issuecomment-6488222692>`__
 等）も私有コーパスの取得や復元の代わりにならない。
-今回は pilot の実データ生成・独立照合・盲検の E 予測と、同じホスト内での部分成果の復元を確認した。
-私有集合は定義した inventory/gold/baseline/timing の形式で保存し、集合と run の canonical hash も記録した。
-全 leaf 分母と系列の連結成分は未確定で、全量の凍結・決定論 baseline・準備費比較・別ホストのアクセス確認は未了である。
-選択・匿名化・根拠照合・裁定・保存の5工程を実測したとは主張しない。
+pilot では実データ生成・独立照合・盲検の E 予測と、同じホスト内での部分成果の復元を確認した。
+第2段階では、私有コーパス v3 と held-out の封印を同じホストの別の空ディレクトリへ復元して照合した。
+私有集合は定義した inventory/gold/baseline/timing の形式で保存し、集合の canonical hash も記録した。
+pilot を含めた全 leaf 分母は未確定で、別ホストのアクセス確認は未了である。
+第2段階の工程時間は :ref:`experiment-corpus_phase2` に記す。Jev を使う側の時間は未測定である。
 
 4匿名例の過去の独立照合は説明形式の確認のみで、精度4/4や採用下限に用いない。
 今回の代替検査は JSON parse、旧 Git snapshot の読戻し、#547 の対象 blob/章確認、
@@ -453,7 +574,8 @@ exact bytes/canonical snapshot 監査と strict docutils 構文確認である�
        procedure_defined と evaluation_freeze_complete を分け、文書定義を実校正としない。
    * - items
      - 8歴史タスク・4合成例・4ラベルの意味は保持。全 leaf/unresolved inventory、私有集合の定義、readiness を追加。
-       最新の私有 pilot では2件を calibration 用に受け入れ、曖昧な1件は非適格として保持。過去の survey は不変。
+       私有 pilot では2件を calibration 用に受け入れ、曖昧な1件は非適格として保持。過去の survey は不変。
+       第2段階で台帳由来の確認済み leaf 56件（calibration 10件・held-out 46件、分母65件）を追加。
    * - metrics
      - 旧2.0の非空 coverage 等の部分条件を、#391 改訂7の全 AND 条件へ統合。
        precision/全 inventory coverage/安全/復帰/個別反例/4-class F1/全工程時間を緩和しない。
@@ -475,7 +597,8 @@ PR #830 の Skip3（hash 対応表、#547 引用、#391 指標差）は旧時点
 同一入力の盲検 baseline/封印、calibration に基づく用途1件、準備費の見通し、
 版/hash/許可/私有復元、coordinator による #391 一致確認、必要 PR の main merge が全て必要。
 #391 の選択にはさらに #832 の closed/completed が必要である。
-文書検査が通ってもデータ準備ゲートは未充足で、``data_ready=false`` のまま。
+第2段階で件数・独立照合・同一入力の baseline・封印・用途・私有復元を記録したが、
+coordinator の照合と main merge が残るので、``data_ready=false`` のまま。
 既存の限定的な出典/runtime 利用・Jev 向け資料送信の許可は保持し、許可待ちへ戻さない。
-この pilot の進捗を記録する PR は #832 を閉じず、#391 を解放せず、merge を認可しない。
+この結果を記録する PR は #832 を閉じず、#391 を解放せず、merge を認可しない。
 親 coordinator が将来の #391/#392 の状態を決め、この子は not_planned へ変更しない。
