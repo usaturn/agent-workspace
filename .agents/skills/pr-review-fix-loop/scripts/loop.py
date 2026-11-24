@@ -5595,9 +5595,17 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 )
                 _fail_target(target, record.next_action, probes)
                 return
-            exit_code, stderr = run_repair_command(
-                argv, cwd=Path(run.tool_root), env=environment, timeout=_REPAIR_TIMEOUT_SECONDS
-            )
+            try:
+                exit_code, stderr = run_repair_command(
+                    argv, cwd=Path(run.tool_root), env=environment, timeout=_REPAIR_TIMEOUT_SECONDS
+                )
+            except ProcessStopUnconfirmed as error:
+                run.notes.append(
+                    f"{now()} repair: {target.agent} の {repair_name} のコマンドが期限切れで、"
+                    f"プロセスグループ {error.process_group} の停止を確かめられなかった"
+                )
+                save_run(run_dir, run)
+                raise _interrupted_repair_error(run_dir, run) from error
             if exit_code is None:
                 _complete_repair(
                     run_dir,
@@ -5662,9 +5670,23 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
             _fail_target(target, "inspect_launcher", probes)
             return
         environment = agent_environment(child_environment(config, [target.agent], run.env_overrides), agent_config)
-        exit_code, stdout, stderr = probe_launcher(
-            [*agent_config.command, "--version"], env=environment, timeout=_PROBE_TIMEOUT_SECONDS
-        )
+        try:
+            exit_code, stdout, stderr = probe_launcher(
+                [*agent_config.command, "--version"], env=environment, timeout=_PROBE_TIMEOUT_SECONDS
+            )
+        except ProcessStopUnconfirmed as error:
+            # probe の前に保存した成功の記録を started に戻し、recover に停止確認を求める。
+            record.state = "started"
+            record.exit_code = None
+            record.ended_at = None
+            record.seconds = None
+            record.next_action = None
+            run.notes.append(
+                f"{now()} repair: {target.agent} の {repair_name} の後の probe が期限切れで、"
+                f"プロセスグループ {error.process_group} の停止を確かめられなかった"
+            )
+            save_run(run_dir, run)
+            raise _interrupted_repair_error(run_dir, run) from error
         if exit_code is None:
             probes.append(RepairProbe(exit_code=None, cause=None))
             _fail_target(target, "inspect_launcher", probes)
