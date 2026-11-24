@@ -477,3 +477,158 @@ def test_client_refusal_consumes_no_reservation(tmp_path: Path, monkeypatch: pyt
     code2 = evaluate.main(args, transport=fake2, environ={"TYPESAFE_API_KEY": "k"})
     assert code2 == 0
     assert len(fake2.sent) == 1
+
+
+# --- 既定の評価（助言 artifact）用の helper -------------------------------------
+
+
+def read_artifacts(out: Path) -> list[dict[str, object]]:
+    """出力ディレクトリの助言 artifact をすべて読む。"""
+    artifacts: list[dict[str, object]] = []
+    for path in sorted((out / "advice").glob("*.json")):
+        artifacts.append(cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8"))))
+    return artifacts
+
+
+def _ok_outcome(model: str, request_sha256: str, finding_id: str) -> dict[str, object]:
+    """合成の ok の ClientOutcome（実 model は引数で差し替える）。"""
+    return {
+        "version": 1,
+        "ok": True,
+        "response": {
+            "model": model,
+            "answers": {
+                "semantic_relation": {
+                    "type": "choice",
+                    "choice": "supports",
+                    "confidence": 0.97,
+                    "probabilities": {
+                        "supports": 0.97,
+                        "contradicts": 0.01,
+                        "not_addressed": 0.01,
+                        "insufficient_context": 0.01,
+                    },
+                }
+            },
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+        },
+        "error": None,
+        "model_requested": "jev-latest",
+        "request_sha256": request_sha256,
+        "purpose": "finding",
+        "finding_ids": [finding_id],
+        "elapsed_ms": 12,
+        "calls_made": 1,
+    }
+
+
+def test_mismatched_responses_are_not_used_as_advice(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate, experiments
+
+    # 閾値は校正済み（実 model は jev-test-1）。一致しない応答が助言に使われないことを確かめる
+    threshold: dict[str, object] = {
+        "value": 0.9,
+        "status": "calibrated",
+        "reason": None,
+        "model": {"requested_selector": "jev-latest", "actual_model": "jev-test-1"},
+    }
+    rows = [
+        dict(STATE_ROW_A, case_id="case-A", split="held_out"),
+        dict(STATE_ROW_A, case_id="case-B", split="held_out"),
+        dict(STATE_ROW_A, case_id="case-C", split="held_out"),
+    ]
+    root = write_dataset(tmp_path / "ds", states=rows, threshold=threshold)
+    ds = experiments.load_dataset(root)
+    question_sha = experiments.question_sha256(ds.config)
+    by_id = {row.case_id: row for row in ds.states}
+
+    def key_payload(case_id: str) -> tuple[str, str]:
+        row = by_id[case_id]
+        key = experiments.request_key(row.case_id, row.state_sha256, question_sha, ds.config.requested_model)
+        payload_sha = hashlib.sha256(experiments.payload_bytes(experiments.build_request(row, ds.config))).hexdigest()
+        return key, payload_sha
+
+    def sent_row(
+        case_id: str,
+        *,
+        run_id: str,
+        attempt: int,
+        payload_sha256: str,
+        model: str,
+        sent_at: str,
+        request_key: str,
+    ) -> dict[str, object]:
+        row = by_id[case_id]
+        return {
+            "schema": "review-triage-eval-response/v1",
+            "run_id": run_id,
+            "case_id": case_id,
+            "split": row.split,
+            "request_key": request_key,
+            "attempt": attempt,
+            "payload_sha256": payload_sha256,
+            "question_sha256": question_sha,
+            "corpus_state_sha256": row.state_sha256,
+            "requested_model": "jev-latest",
+            "sent_at": sent_at,
+            "status": "sent",
+            "not_sent_reason": None,
+            "outcome": _ok_outcome(model, payload_sha256, request_key),
+        }
+
+    key_a, payload_a = key_payload("case-A")
+    key_b, _payload_b = key_payload("case-B")
+    key_c, payload_c = key_payload("case-C")
+    other_payload = hashlib.sha256(b"another-payload").hexdigest()
+
+    records = [
+        # ケース A: 別の run_id の ok 応答
+        sent_row(
+            "case-A",
+            run_id="run-other",
+            attempt=1,
+            payload_sha256=payload_a,
+            model="jev-test-1",
+            sent_at="2026-11-25T00:00:01+00:00",
+            request_key=key_a,
+        ),
+        # ケース B: payload_sha256 が違う ok 応答
+        sent_row(
+            "case-B",
+            run_id="run-test",
+            attempt=1,
+            payload_sha256=other_payload,
+            model="jev-test-1",
+            sent_at="2026-11-25T00:00:02+00:00",
+            request_key=key_b,
+        ),
+        # ケース C: attempt 1 は ok（jev-test-1）・attempt 2 は別 model の ok 応答。
+        # attempt 2 の行を先に置き、照合がファイルの順でなく最後の attempt を使うことを確かめる
+        sent_row(
+            "case-C",
+            run_id="run-test",
+            attempt=2,
+            payload_sha256=payload_c,
+            model="jev-test-2",
+            sent_at="2026-11-25T00:00:04+00:00",
+            request_key=key_c,
+        ),
+        sent_row(
+            "case-C",
+            run_id="run-test",
+            attempt=1,
+            payload_sha256=payload_c,
+            model="jev-test-1",
+            sent_at="2026-11-25T00:00:03+00:00",
+            request_key=key_c,
+        ),
+    ]
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, records)
+
+    out = tmp_path / "out"
+    assert evaluate.main(["--dataset", str(root), "--responses", str(resp), "--output-dir", str(out)]) == 0
+    arts = {a["case_id"]: a for a in read_artifacts(out)}
+    assert arts["case-A"]["status"] == "missing" and arts["case-B"]["status"] == "missing"
+    assert arts["case-C"]["status"] == "uncalibrated"
+    assert json.loads((out / "j-targets.json").read_text()) == []

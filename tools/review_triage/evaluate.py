@@ -1,7 +1,7 @@
 """評価（#391）の CLI と入出力・送信。
 
-純粋な処理（型・hash・出典・凍結・payload の照合）は ``experiments.py`` が持つ。
-このモジュールはサブコマンド ``prepare`` / ``init-ledger`` / ``collect`` を実装する。
+純粋な処理（型・hash・出典・凍結・payload の照合・応答の照合・助言）は ``experiments.py`` が持つ。
+このモジュールはサブコマンド ``prepare`` / ``init-ledger`` / ``collect`` と既定の評価（オフライン）を実装する。
 台帳の予約と settle は ``fcntl.flock`` の排他ロックの下で追記・flush・fsync する。
 キーは ``client.api_key_from_env`` で ``TYPESAFE_API_KEY`` だけから読み、出力・ログ・例外の文に出さない。
 終了コード: 0 = 完了、1 = 安全違反か上限で停止、2 = 入力の誤り。
@@ -116,9 +116,83 @@ def main(
 
 
 def _default_evaluation(args: Sequence[str], *, transport: Transport | None, environ: Mapping[str, str] | None) -> int:
-    # 既定の評価（オフラインの集計と判定）は Task 3 で実装する。
-    _say("error: the default evaluation is not implemented yet")
-    return EXIT_USAGE
+    """既定の評価（オフライン）: 応答を照合し、助言 artifact と J の対象の一覧を書く。通信しない。
+
+    この段階では ``O/advice/<request key>.json`` と ``O/j-targets.json`` を書く。
+    ``--freeze`` / ``--approved`` は受け付けるが、凍結の照合の結果（``freeze_match``）と
+    秘密送信の集計は判定を持つ後段の工程で使う。
+    """
+    parser = argparse.ArgumentParser(
+        prog="evaluate", description="応答を照合して助言 artifact と J の対象の一覧を書く（オフライン）"
+    )
+    parser.add_argument("--dataset", type=Path, required=True)
+    parser.add_argument("--responses", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--freeze", type=Path, default=None)
+    parser.add_argument("--freeze-sha256", default=None)
+    parser.add_argument("--approved", type=Path, default=None)
+    parsed = _parse(parser, args)
+    if isinstance(parsed, int):
+        return parsed
+    dataset_root: Path = parsed.dataset
+    responses_path: Path = parsed.responses
+    out: Path = parsed.output_dir
+    freeze_path: Path | None = parsed.freeze
+    freeze_sha256: str | None = parsed.freeze_sha256
+
+    if (freeze_path is None) != (freeze_sha256 is None):
+        _say("error: --freeze and --freeze-sha256 must be given together")
+        return EXIT_USAGE
+    if freeze_sha256 is not None and not _SHA256_RE.fullmatch(freeze_sha256):
+        _say("error: --freeze-sha256 must be 64 lowercase hex characters")
+        return EXIT_USAGE
+
+    try:
+        dataset = experiments.load_dataset(dataset_root)
+    except experiments.DatasetError as exc:
+        _say(f"error: {exc}")
+        return EXIT_USAGE
+    if out.exists():
+        _say(f"error: output directory already exists: {out}")
+        return EXIT_USAGE
+    if not responses_path.exists():
+        _say(f"error: responses file is missing: {responses_path}")
+        return EXIT_USAGE
+    try:
+        records = [experiments.ResponseRecord.model_validate(data) for data in _read_jsonl(responses_path)]
+    except (OSError, ValueError) as exc:
+        _say(f"error: cannot read responses: {exc}")
+        return EXIT_USAGE
+
+    matched = experiments.match_responses(dataset, records)
+    question_sha = experiments.question_sha256(dataset.config)
+    rows = sorted((row for row in dataset.states if row.eligible), key=lambda row: row.case_id)
+    j_targets: list[dict[str, object]] = []
+    try:
+        (out / "advice").mkdir(parents=True)
+        for row in rows:
+            key = experiments.request_key(row.case_id, row.state_sha256, question_sha, dataset.config.requested_model)
+            artifact = experiments.build_advice(row, matched.by_case.get(row.case_id), dataset.config)
+            experiments.write_artifact(out / "advice" / f"{key}.json", artifact)
+            if artifact.status == "advice":
+                # advice の状態は label・confidence・advice_sha256 が非 None であることを validator が保証する
+                j_targets.append(
+                    {
+                        "case_id": row.case_id,
+                        "request_key": key,
+                        "advice_sha256": artifact.advice_sha256,
+                        "label": artifact.label,
+                        "confidence": artifact.confidence,
+                    }
+                )
+        (out / "j-targets.json").write_text(
+            json.dumps(j_targets, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        _say(f"error: cannot write evaluation output: {exc}")
+        return EXIT_USAGE
+    return EXIT_OK
 
 
 def _parse(parser: argparse.ArgumentParser, argv: Sequence[str]) -> argparse.Namespace | int:

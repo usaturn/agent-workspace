@@ -8,14 +8,21 @@ hash の定義（Hjson / Hfile）と payload の符号化は ``interfaces.rst`` 
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal, NoReturn, Self, TypeGuard, TypeVar
+from typing import Annotated, Literal, NoReturn, Self, TypeGuard, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
-from tools.review_triage.models import ChoiceQuestion, ClientOutcome, SystemOneRequest, state_digest
+from tools.review_triage.models import (
+    ChoiceAnswer,
+    ChoiceQuestion,
+    ClientOutcome,
+    SystemOneRequest,
+    Usage,
+    state_digest,
+)
 
 # ラベルはこの順で使う（Spec 5.3）。
 LABELS: tuple[str, ...] = ("supports", "contradicts", "not_addressed", "insufficient_context")
@@ -397,6 +404,189 @@ def size_problem(row: StateRow, config: EvalConfig) -> str | None:
     if len(payload_bytes(build_request(row, config))) > config.limits.max_payload_bytes:
         return "too_large"
     return None
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    """応答の照合の結果。``by_case`` はケースごとの最後の attempt、``unmatched`` は使えなかった記録の数。"""
+
+    by_case: dict[str, ResponseRecord]
+    unmatched: int
+
+
+def match_responses(dataset: Dataset, records: Sequence[ResponseRecord]) -> MatchResult:
+    """束から計算し直した期待値と応答を照合する（Spec 5.5）。
+
+    ``run_id``・``case_id``・``payload_sha256``・``question_sha256``・``requested_model`` がすべて
+    適格ケースの期待値と一致する記録だけを使う。一致しない記録（別の run・payload・model など）は
+    ``unmatched`` に数え、ケースの結果に使わない。attempt が複数あれば最後の attempt を使う。
+    """
+    question_sha = question_sha256(dataset.config)
+    expected_payload: dict[str, str] = {}
+    for row in dataset.states:
+        if row.eligible:
+            expected_payload[row.case_id] = hashlib.sha256(
+                payload_bytes(build_request(row, dataset.config))
+            ).hexdigest()
+    by_case: dict[str, ResponseRecord] = {}
+    unmatched = 0
+    for record in records:
+        expected = expected_payload.get(record.case_id)
+        if (
+            expected is None
+            or record.run_id != dataset.meta.run_id
+            or record.payload_sha256 != expected
+            or record.question_sha256 != question_sha
+            or record.requested_model != dataset.config.requested_model
+        ):
+            unmatched += 1
+            continue
+        current = by_case.get(record.case_id)
+        if current is None or record.attempt > current.attempt:
+            by_case[record.case_id] = record
+    return MatchResult(by_case=by_case, unmatched=unmatched)
+
+
+class AdviceQuestion(_Base):
+    """助言 artifact の質問の識別（質問の本文は入れない）。"""
+
+    id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    sha256: Sha256
+
+
+AdviceStatus = Literal["advice", "abstained", "uncalibrated", "failed", "missing"]
+
+
+class AdviceArtifact(_Base):
+    """ケースごとの助言 artifact（Spec 5.5）。正解・arm・family は入れず、昇格を表す項目も持たない。
+
+    ``label``・``confidence``・``advice_sha256`` は状態が ``advice`` のときだけ持つ。
+    ``evaluated_at`` は応答の記録の ``sent_at``（記録が無ければ ``None``）で、同じ入力から同じ bytes になる。
+    """
+
+    schema_: Literal["review-triage-advice/v1"] = Field(alias="schema")
+    case_id: str = Field(min_length=1)
+    repository: str = Field(min_length=1)
+    target_sha: str = Field(pattern=_HEAD)
+    corpus_state_sha256: Sha256
+    jev_state_sha256: Sha256
+    payload_sha256: Sha256
+    question: AdviceQuestion
+    requested_model: str = Field(min_length=1)
+    actual_model: str | None
+    threshold: ThresholdConfig
+    status: AdviceStatus
+    label: Label | None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    advice_sha256: Sha256 | None
+    error_kind: str | None
+    evaluated_at: str | None
+    latency_ms: int | None = Field(default=None, ge=0)
+    usage: Usage | None
+
+    @model_validator(mode="after")
+    def _check_advice(self) -> Self:
+        if self.status == "advice":
+            if self.label is None or self.confidence is None or self.advice_sha256 is None:
+                raise ValueError("advice status requires label, confidence and advice_sha256")
+            if self.advice_sha256 != advice_digest(self.payload_sha256, self.label, self.confidence):
+                raise ValueError("advice_sha256 does not match the advice content")
+        elif self.label is not None or self.confidence is not None or self.advice_sha256 is not None:
+            raise ValueError("only advice status may carry label, confidence or advice_sha256")
+        return self
+
+
+def advice_digest(payload_sha256: str, label: str, confidence: float) -> str:
+    """J に渡す助言の提示記録の Hjson。照合は artifact の bytes でなくこの値で行う。"""
+    return hjson_sha256({"payload_sha256": payload_sha256, "label": label, "confidence": confidence})
+
+
+def build_advice(row: StateRow, record: ResponseRecord | None, config: EvalConfig) -> AdviceArtifact:
+    """照合済みの応答の記録から助言の状態を決める（Spec 5.5）。
+
+    状態の判定の順: 実 model が閾値の実 model と違えば ``uncalibrated``（混合値で校正しない）、
+    閾値が null か閾値未満なら ``abstained``、条件をすべて満たすと ``advice``。
+    ``too_large`` の未送信は ``failed``、それ以外の未送信と記録の欠けは ``missing``。
+    """
+    question_sha = question_sha256(config)
+    payload_sha = hashlib.sha256(payload_bytes(build_request(row, config))).hexdigest()
+    actual_model: str | None = None
+    status: AdviceStatus = "missing"
+    label: Label | None = None
+    confidence: float | None = None
+    advice_sha: str | None = None
+    error_kind: str | None = None
+    evaluated_at: str | None = None
+    latency_ms: int | None = None
+    usage: Usage | None = None
+    if record is not None:
+        evaluated_at = record.sent_at
+        if record.status == "not_sent":
+            if record.not_sent_reason == "too_large":
+                status = "failed"
+                error_kind = "too_large"
+            else:
+                error_kind = record.not_sent_reason
+        elif record.outcome is not None:
+            outcome = record.outcome
+            latency_ms = outcome.elapsed_ms
+            if not outcome.ok:
+                status = "failed"
+                error_kind = outcome.error.kind.value if outcome.error is not None else "unknown"
+            elif outcome.response is not None:
+                response = outcome.response
+                actual_model = response.model
+                usage = response.usage
+                answer = response.answers.get(QUESTION_ID)
+                if isinstance(answer, ChoiceAnswer) and answer.choice in LABELS:
+                    if config.threshold.model.actual_model != actual_model:
+                        status = "uncalibrated"
+                    elif config.threshold.value is None or answer.confidence < config.threshold.value:
+                        status = "abstained"
+                    else:
+                        status = "advice"
+                        label = cast("Label", answer.choice)
+                        confidence = answer.confidence
+                        advice_sha = advice_digest(payload_sha, answer.choice, answer.confidence)
+                else:
+                    # ok でも 4 ラベルの Choice でなければ助言にしない
+                    status = "failed"
+                    error_kind = "malformed_response"
+    return AdviceArtifact(
+        schema="review-triage-advice/v1",
+        case_id=row.case_id,
+        repository=row.repository,
+        target_sha=row.target_sha,
+        corpus_state_sha256=row.state_sha256,
+        jev_state_sha256=state_digest(to_jev_state(row.state))[0],
+        payload_sha256=payload_sha,
+        question=AdviceQuestion(id=config.question.id, version=config.question.version, sha256=question_sha),
+        requested_model=config.requested_model,
+        actual_model=actual_model,
+        threshold=config.threshold,
+        status=status,
+        label=label,
+        confidence=confidence,
+        advice_sha256=advice_sha,
+        error_kind=error_kind,
+        evaluated_at=evaluated_at,
+        latency_ms=latency_ms,
+        usage=usage,
+    )
+
+
+def write_artifact(path: Path, artifact: AdviceArtifact) -> str:
+    """同じ入力から同じ bytes になるように artifact を書き（キー順・indent=2・末尾改行）、Hfile を返す。"""
+    text = json.dumps(
+        artifact.model_dump(mode="json", by_alias=True),
+        ensure_ascii=False,
+        sort_keys=True,
+        indent=2,
+        allow_nan=False,
+    )
+    path.write_text(text + "\n", encoding="utf-8")
+    return hfile_sha256(path)
 
 
 def states_collection_sha256(dataset: Dataset, split: str) -> str:
