@@ -433,11 +433,11 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 
 1. 修復を実行する。コマンドを起動する前に `repairs` に `started` を保存し、終わったら結果で更新する。同じ鍵の結果がこの run にあれば実行し直さずにその結果を使う。対象の状態を保存する前に止まった run を再開した `repair` も `repairs` の結果から対象の状態を決め直す。`forward_env` は `repairs` の `succeeded` と担当の `env_overrides` にある名前で成功とし、`env_overrides` を足した後の担当の `env` は判定に使わない。許可リストは `zsh scripts/setup_pi_superagents.zsh`（引数なし）・`install -m 0644 .devcontainer/pi-opendesign-go-reasoning.ts ~/.local/bin/pi-opendesign-go-reasoning.ts`・`zsh scripts/<setup_script>`・`pi update --models` で、cwd は `tool_root`、期限は 600 秒。`<setup_script>` は `setup_pi_<provider>.zsh`（`setup_pi_superagents.zsh`・`setup_pi_provider.zsh` を除く）か、対象の担当の設定の `command[0]` の basename が `pidid` のときの `setup_pi.zsh`（DeepInfra）で、実行の直前にもこの組を確かめる。`pi update --models` と `setup_provider`（`zsh scripts/<setup_script>`。`pidid` の `setup_pi.zsh` を含む）は、失敗した担当が実際に読むカタログや `models.json` を更新するため、probe と同じ担当の環境で実行する（ほかの修復は司令塔の環境）。`PI_CODING_AGENT_DIR` が設定されていれば、検査した agent dir の絶対パスに置き換えて渡す（コマンドの cwd に依らず検査した場所を書くため。未設定なら足さない）。担当の環境の agent dir（`PI_CODING_AGENT_DIR` があれば `~`・`~/` を `HOME` へ展開したもの、無ければ `HOME/.pi/agent`）が `HOME/.pi/agent` でない、または `HOME` が空のときは実行せず `unavailable` にする（`pi update --models` の `next_action` は分類のまま `refresh_pi_models`、`setup_provider` は `run_setup`）。`pidid` の `setup_pi.zsh` には、担当の `env` に無くても `DEEPINFRA_TOKEN` を `with_keys.py` の読み元から補ってこの環境に足し、値が無ければ setup を起動せず `failed`（`next_action: provide_credential`）にする。stdout は捨て、stderr はメモリでだけ読んで、非 0 のときの `next_action`（`install_bwrap`・`inspect_launcher`）にだけ使う。`forward_env` はコマンドを実行せず、名前の値が現在の環境か `with_keys.py` の読み元に空でなくあることを確かめて `env_overrides` に足す（値は書かない）。
 
-   修復コマンドは独立したプロセスグループで起動する。期限切れになったらグループごと `SIGKILL` で止め、猶予 5 秒の間に `/proc` を調べる。生きているプロセスが 2 回続けて見つからなかったときだけ停止を確認できたとし、`timed_out`（`next_action: inspect_launcher`）を記録する。読めないプロセスがあれば、その回は未確認とする。停止を確かめられなければ（確認が中断されたときを含む）、記録を `started` のまま残し、`notes` にプロセスグループの番号を書いて終了コード 3（`interrupted_repair`、`next` は `recover`）で止まる。
+   修復コマンドは独立したプロセスグループで起動する。期限切れになったらグループごと `SIGKILL` で止め、猶予 5 秒の間に `/proc` を調べる。状態が `Z`（ゾンビ）または `X`（終了済み）のプロセスは、`Z`・`X` 以外のスレッドが残っていなければ生きているメンバーに数えない。読み取りや解析ができない場合は、その回を未確認とする。生きているメンバーがいないことを 2 回続けて確認し、その後に直接の子を 1 秒以内に回収できたときだけ、`timed_out`（`next_action: inspect_launcher`）を記録する。グループの停止を確かめられない、確認が中断された、または直接の子の回収が 1 秒以内に終わらない場合は、記録を `started` のまま残し、`notes` にプロセスグループの番号を書いて終了コード 3（`interrupted_repair`、`next` は `recover`）で止まる。
 
 2. コマンドが終了コード 0 なら、担当の `command` に `--version` を付けた probe を、runner と同じ子の環境で、独立したプロセスグループで起動する（期限 60 秒、出力は記録しない）。0 なら成功。非 0 で、起動前確認の新しい既知の不足を示せば、その修復をして 2 に戻る（担当ごとに 3 種類まで）。
 
-   probe が期限切れになったら、1 と同じ手順でプロセスグループを止めて確認する。停止を確かめられた場合は probe の失敗として扱う。確かめられなければ（確認が中断されたときを含む）、修復の記録を `started` に戻し、`exit_code`・`ended_at`・`seconds`・`next_action` を `null` にする。`rewrote_all_tiers` は変更しない。`notes` にプロセスグループの番号を書いて終了コード 3（`interrupted_repair`、`next` は `recover`）で止まる。
+   probe が期限切れになったら、1 と同じ手順でプロセスグループの停止を確かめ、直接の子を回収する。両方を終えた場合は probe の失敗として扱う。1 と同じく停止が未確認となった場合は、修復の記録を `started` に戻し、`exit_code`・`ended_at`・`seconds`・`next_action` を `null` にする。`rewrote_all_tiers` は変更しない。`notes` にプロセスグループの番号を書いて終了コード 3（`interrupted_repair`、`next` は `recover`）で止まる。
 
 3. それ以外は失敗で、`next_action` を `review.repair.targets[]` に残す。2 の probe が `refresh_pi_models`・`setup_provider` の不足を示し、この run の同じ鍵（`repair`・`setup_script`・`missing_env`）の修復が成功済みのとき（カタログの更新や setup での定義の反映後もモデルが無い）は、もう一度勧めず `next_action` を `inspect_launcher` にする。
 
@@ -451,7 +451,7 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 
 `rewrote_all_tiers` が真になるのは `setup_pi_superagents` が終了コード 0 で終わったときだけ。このとき全ランチャーの tier 設定がリポジトリの定義で置き直されている（既存スクリプトは差分があった設定だけを `.bak.<日時>` に退避する）。その後の probe の停止を確かめられず記録を `started` に戻した場合も、値は真のまま残る。
 
-結果の無い `started` の修復には、期限切れになった修復コマンドや probe の停止を確かめられなかった場合も含む。この記録がある run では、`repair`・`review` は修復を実行せず終了コード 3（`interrupted_repair`）で止まり、`status` も `next` に `recover` を案内する。`finish` でも run を終えず、ロックを保持して `recover` を案内する。`recover` には、修復コマンドや probe のプロセスが残っていないことを確かめた事実を `--operator-confirmed-stopped` で渡す。渡した事実は `notes` に残る。
+結果の無い `started` の修復には、期限切れになった修復コマンドや probe の停止を確かめられなかった場合も含む。この記録がある run では、`repair`・`review` は修復を実行せず終了コード 3（`interrupted_repair`）で止まり、`status` も `next` に `recover` を案内する。`finish` でも run を終えず、ロックを保持して `recover` を案内する。`recover` には、[SKILL.md](../SKILL.md) の「レビュー・修復の中断／停止未確認」に従って修復コマンドや probe の停止を確かめた事実を `--operator-confirmed-stopped` で渡す。期限切れの場合は、`notes` の番号のグループに生きているメンバーが残っていないことを確かめる。渡した事実は `notes` に残る。
 
 ### 4.3 役割の実行の記録（`planning.role_runs[]`）
 
