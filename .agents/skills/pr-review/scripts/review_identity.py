@@ -1624,3 +1624,85 @@ def validate_saved_sources(review_dir: Path, *, repository: str, pr_number: int,
     """全 HEAD の保存済み agy 成果を実行記録・runner 観測と照合する（review_source_identity への薄い委譲）。"""
     runtimes = {agent_id: agent.runtime for agent_id, agent in config.agents.items()} if config is not None else None
     source_identity.validate_saved_sources(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes)
+
+
+def _observed_or_none(value: str | None) -> str | None:
+    return None if value is None or value == "unknown" else value
+
+
+def _validate_recovered_agy(original: Attempt, document: Mapping[str, Any], run_record: Path) -> None:
+    """回収した agy の成果を、元の試行の init の観測（先頭の完結した行）と照合する（Spec 3.5）。
+
+    runner の識別値の None・unknown は観測なしとして比較から外し、観測済みの値の食い違いだけを拒否する。
+    """
+    if original.request_path is None:
+        raise ValueError("the original attempt has no request.json")
+    try:
+        request = Request.model_validate_json(original.request_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"the original attempt's request.json is unreadable: {error}") from error
+    model, session_id = _observed_identity(original.request_path, request)
+    reviewer = cast(dict[str, Any], document["reviewer"])
+    provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
+    if reviewer.get("runtime") != "agy":
+        raise ValueError("saved reviewer runtime is not agy")
+    if reviewer.get("model") != model or provenance.get("session_id") != session_id:
+        raise ValueError("saved reviewer model/session_id does not match the original attempt's init observation")
+    observed = [(original.identity.model, original.identity.session_id)]
+    try:
+        runner = record.read(run_record)["runner"]
+    except (OSError, ValueError, RuntimeError) as error:
+        raise ValueError(f"the original run record is unreadable: {error}") from error
+    if isinstance(runner, dict):
+        identity = cast(dict[str, Any], runner)["identity"]
+        observed.append((identity.get("model"), identity.get("session_id")))
+    for seen_model, seen_session in observed:
+        if _observed_or_none(seen_model) not in (None, model) or _observed_or_none(seen_session) not in (
+            None,
+            session_id,
+        ):
+            raise ValueError("runner observed a model/session_id that differs from the original attempt's init")
+
+
+def validate_accepted(
+    result: Result,
+    accepted: PayloadSupplement | ReemittedReport | LegacySavedReview,
+    *,
+    runtime: Runtime,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+    review_dir: Path,
+) -> None:
+    """受け付けた成果に、agy の必須の照合を 1 つの規則で行う（ループと run_roles.py の共通の入口）。
+
+    通常の受け取りは、補った欄のうち status だけを最後の試行に入れて validate_result に渡す。
+    回収（出し直し・旧形式）は、元の試行の init の観測で照合する。agy 以外は何もしない。
+    """
+    if runtime != "agy":
+        return
+    if isinstance(accepted, PayloadSupplement):
+        checked = result
+        attempt = result.attempts[-1] if result.attempts else None
+        if (
+            attempt is not None
+            and isinstance(attempt.payload, dict)
+            and any(item.field == "status" for item in accepted.fields)
+        ):
+            filled = attempt.model_copy(update={"payload": {**attempt.payload, "status": accepted.payload["status"]}})
+            checked = result.model_copy(update={"attempts": [*result.attempts[:-1], filled]})
+        validate_result(
+            checked,
+            runtime=runtime,
+            repository=repository,
+            pr_number=pr_number,
+            pr_head=pr_head,
+            reviewed_head=reviewed_head,
+            review_dir=review_dir,
+        )
+        return
+    if isinstance(accepted, ReemittedReport):
+        _validate_recovered_agy(accepted.original_attempt, accepted.document, accepted.original_run_record)
+    else:
+        _validate_recovered_agy(accepted.attempt, accepted.document, accepted.run_record)
