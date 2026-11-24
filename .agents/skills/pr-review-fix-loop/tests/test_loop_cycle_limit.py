@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -116,11 +117,12 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     )
     loop.finish(fifth)
     # コマンド列の登録では、一部の工程だけの argv で延長しない（正式な検証の全体と対応しない表に出ない失敗の代表）
+    chain_verify = "./scripts/ci/verify-devenv.sh && ./scripts/ci/sweep.sh"
     (env.parent / "projects.toml").write_text(
         "schema_version = 1\n"
         '[workspace]\nrepo = "usaturn/agent-workspace"\nverify = "./scripts/ci/verify-devenv.sh"\n'
         f'[projects.poc]\nrepo = "{kit.repository}"\n'
-        'verify = "./scripts/ci/verify-devenv.sh && ./scripts/ci/sweep.sh"\n',
+        f'verify = "{chain_verify}"\n',
         encoding="utf-8",
     )
     sixth = Path(env.start(issue_number=1285)["run_dir"])
@@ -130,6 +132,16 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     assert saved_partial["cycle_limit"]["extension"] is None
     assert saved_partial["result"]["ended_by"] == "cycle_limit"
     loop.finish(sixth)
+    # コマンド列を語に分けた argv（そのままでは実行されない形）でも延長しない（種類 A の閉じる規則の代表）
+    seventh = Path(env.start(issue_number=1285)["run_dir"])
+    ended_split = structural_cycle(
+        loop, env, kit, tmp_path, seventh, cycle_round=18, verify_argv=shlex.split(chain_verify)
+    )
+    saved_split = json.loads((seventh / "run.json").read_text(encoding="utf-8"))
+    assert ended_split["cycle_limit"]["not_extended_reason"] == "verification_missing"
+    assert saved_split["cycle_limit"]["extension"] is None
+    assert saved_split["result"]["ended_by"] == "cycle_limit"
+    loop.finish(seventh)
 
 
 def _open_fix_ids(env: Any, kit: Any) -> list[str]:
@@ -161,12 +173,14 @@ def structural_cycle(
     cycle_round: int,
     evidence: bool = True,
     rows: list[str] | None = None,
+    verify_argv: list[str] | None = None,
 ) -> dict[str, Any]:
     """必須の Fix を 3 サイクル続けて初回調査を completed にし、構造修正を push して cycle-end する。
 
     cycle_round は 3 サイクル目（構造修正のサイクル）の PR 全体の巡番号。前の 2 サイクルは cycle_round-2・-1。
     初回調査の起動から結果・裁定の記録、確認表と延長の根拠のファイルの作成、push までを計画担当の代わりに行う。
     rows は延長の根拠の確認表の行の対応（省略時は確認表にある row-1）。
+    verify_argv は根拠の検証の argv（省略時は ["./scripts/ci/verify-devenv.sh"]）。
     """
     _ensure_projects_toml(env, kit)
     resolutions = [kit.decision(fid, "resolved", "changed", previous_state="fix") for fid in _open_fix_ids(env, kit)]
@@ -248,7 +262,13 @@ def structural_cycle(
                     "fixes": [{"id": ref, "rows": rows if rows is not None else ["row-1"]}],
                     "verification": {
                         "head": pushed,
-                        "commands": [{"argv": ["./scripts/ci/verify-devenv.sh"], "exit_code": 0, "log": str(log)}],
+                        "commands": [
+                            {
+                                "argv": verify_argv if verify_argv is not None else ["./scripts/ci/verify-devenv.sh"],
+                                "exit_code": 0,
+                                "log": str(log),
+                            }
+                        ],
                     },
                     "pending": [{"check": "sweep", "reason": "後段の確認は未完了\n（理由）"}],
                 },

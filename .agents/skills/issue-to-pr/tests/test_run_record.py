@@ -786,6 +786,9 @@ def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_pa
         + "\n",
         encoding="utf-8",
     )
+    # cycle 2 で延長（3→5）し、cycle 3 の 2 回目の構造修正を見送った判断を保存する。
+    # 呼び出し元が last_decision の理由をそのまま返すことを、置いた理由の到達で確かめる。
+    decline_reason = "already_extended"
     cycle_limit: dict[str, object] = {
         "source": "default",
         "requested": 3,
@@ -804,10 +807,16 @@ def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_pa
             "verification_head": "a" * 40,
             "pending": [],
             "run_id": "run-extended",
-            "cycle": 3,
+            "cycle": 2,
             "recorded_at": started.isoformat(),
         },
         "declined": None,
+        "last_decision": {
+            "reason": decline_reason,
+            "run_id": "run-extended",
+            "cycle": 3,
+            "recorded_at": started.isoformat(),
+        },
     }
 
     def extend(run_dir: Path) -> None:
@@ -867,7 +876,7 @@ def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_pa
         "cycles": 3,
     }
 
-    # 3 サイクルを終えて延長した run を記録しても、呼び出し元は cycle_limit で止めない。
+    # 延長した run を記録しても、呼び出し元は cycle_limit で止めない。
     extended_dir, extended_status = _write_loop_run(tmp_path, "run-extended", state="ended", result=pushed, cycles=3)
     extend(extended_dir)
     decision = record(tmp_path / "extended-chain.jsonl", extended_dir, extended_status)
@@ -875,6 +884,7 @@ def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_pa
     assert "cycle_limit" not in decision["blockers"]
     assert decision["max_cycles"] == 5
     assert decision["cycle_limit"]["effective"] == 5
+    assert decision["cycle_limit"]["last_decision"]["reason"] == decline_reason
 
     # 連鎖の最後の記録が 3 でも、--current-run は今の run の延長後の上限を返す。
     prior_dir, prior_status = _write_loop_run(
@@ -887,6 +897,7 @@ def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_pa
     current_status = chain_status(prior_chain, current_dir)
     assert current_status["max_cycles"] == 5
     assert current_status["cycle_limit"]["effective"] == 5
+    assert current_status["cycle_limit"]["last_decision"]["reason"] == decline_reason
 
 
 def test_a_lost_create_response_does_not_create_a_second_pull_request(tmp_path: Path) -> None:

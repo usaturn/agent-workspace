@@ -232,6 +232,7 @@ class _LoopCycleLimit(_LoopInput):
     effective: int = Field(gt=0)
     extension: dict[str, object] | None = None
     declined: dict[str, object] | None = None
+    last_decision: dict[str, object] | None = None
 
 
 class _LoopRun(_LoopInput):

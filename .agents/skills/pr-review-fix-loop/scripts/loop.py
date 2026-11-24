@@ -900,8 +900,8 @@ def cycle_limit_summary(
     extension = limit.extension
     if not_extended_reason is None:
         decision = limit.last_decision
-        if decision is not None and decision.reason != "already_extended":
-            # cycle-end が保存した見送りの理由をそのまま読み直す（already_extended は cycle-end の出力だけ）
+        if decision is not None:
+            # cycle-end が保存した見送りの理由を already_extended も含めてそのまま読み直す
             not_extended_reason = decision.reason
         elif extension is None:
             # 保存した判断の無い旧 run は今までどおり extension・declined・source から推し量る
@@ -4571,21 +4571,18 @@ def _verify_is_single_command(verify: str) -> bool:
 def _verify_argv_matches(argv: list[str], verify: str) -> bool:
     """記録した argv が登録した verify の全体の実行と対応するか。
 
-    shlex.split(verify) と完全一致、または（verify が単一コマンドのときだけ）その先頭と一致（プロファイルなどの
-    引数の追加を許す）、または verify の文字列そのものを bash -c / sh -c で実行する形。
-    一部の工程だけの argv は拒否する。
+    演算子の無い単一コマンドの verify は、argv の先頭が shlex.split(verify) と一致するとき（完全一致と、
+    プロファイルなどの引数の追加）だけ受け付ける。演算子を含むコマンド列の verify は、verify の文字列そのものを
+    bash -c / sh -c で実行する形（["bash", "-c", verify]・["sh", "-c", verify]）だけ受け付け、語に分けた argv は
+    受け付けない。一部の工程だけの argv は拒否する。
     """
-    if argv in (["bash", "-c", verify], ["sh", "-c", verify]):
-        return True
+    if not _verify_is_single_command(verify):
+        return argv in (["bash", "-c", verify], ["sh", "-c", verify])
     try:
         tokens = shlex.split(verify)
     except ValueError:
         return False
     if not tokens:
-        return False
-    if argv == tokens:
-        return True
-    if not _verify_is_single_command(verify):
         return False
     return argv[: len(tokens)] == tokens
 
