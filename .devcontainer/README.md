@@ -717,9 +717,12 @@ Windows のパスは空白や日本語を含みうるので、変数は常に引
 5. リンクを作る。`-T` は、受け口が残っていた場合にその配下へリンクを作らず失敗させるためである。
 
    ```bash
-   ln -sT -- "$windows_photos" "$photos"
-   test -d "$photos" && readlink -- "$photos"
+   ln -sT -- "$windows_photos" "$photos" &&
+     [ "$(readlink -- "$photos")" = "$windows_photos" ] &&
+     test -d "$photos" && echo "リンク先: $windows_photos"
    ```
+
+   途中で失敗するとブロック全体が失敗し、受け口は元のまま残る。失敗したら 6 へ進まず、4 から受け口の実体を確かめてやり直す。
 
 6. 初回の切り替えの後はコンテナを作り直す（Dev Containers: Rebuild Container）。以降の WSL 再起動では
    リンクの張り直しも手動の bind もせず、通常どおり起動する。リンク先を変えたとき・写真の利用をやめたときも
@@ -740,9 +743,12 @@ Windows のパスは空白や日本語を含みうるので、変数は常に引
 
   ```bash
   photos="$HOME/.local/share/agent-workspace/resonite/photos"
-  test -L "$photos" && rm -- "$photos"   # リンクだけを外す（末尾に / を付けない）
-  mkdir -p -- "$photos"
+  # リンクだけを外す（末尾に / を付けない）
+  test -L "$photos" && rm -- "$photos" &&
+    mkdir -- "$photos" && echo '空の受け口に戻した'
   ```
+
+  途中で失敗するとブロック全体が失敗し、リンクは外れない。コンテナの作り直しに進まず、受け口と親ディレクトリの権限・所有者を確かめてからやり直す。
 
 この事前の診断は、`initializeCommand` を実行する Dev Containers の作成・起動の経路だけで働く。
 `docker start` など初期化を通らない操作では診断されない。壊れたリンクのままなら、Docker 自身が
