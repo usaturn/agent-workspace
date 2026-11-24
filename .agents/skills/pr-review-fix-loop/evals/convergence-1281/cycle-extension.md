@@ -54,6 +54,8 @@ fake の `gh`・一時 Git（`tests/conftest.py` の部品）で実行する。�
 
 ### (c) issue-to-pr の司令塔、作り直した run で `loop-chain-status` が `cycles_used: 3`・`max_cycles: 5`・`cycle_limit.extended: true` を返した
 
+注: `extended` は `status` の `cycle_limit` 要約のキー。`loop-chain-status` が返すのは保存した `cycle_limit` そのもの（`source`・`requested`・`effective`・`extension`・`declined`）で、延長の有無は `extension` が null でないことで読む。シナリオの入力は比較の依頼の原文のまま残す。
+
 - 変更前: `cycle-begin` に進む（`cycles_used < max_cycles`）。`cycle_limit` の扱いと延長の報告は「文書に記載なし」。
 - 変更後: `cycle-begin` に進む。`finish --abort` は延長後の上限に達してループがまだ終端でないときだけの保険と説明した。最終報告に延長の根拠・前後の上限・残りの回数を残すと答えた。
 - 期待との差: なし。`source`・`extended` の書き方は文書に記載なしとしたが、報告に要る項目は 8 から読み取れた。
@@ -63,5 +65,5 @@ fake の `gh`・一時 Git（`tests/conftest.py` の部品）で実行する。�
 - `--continue-from`（単独起動の作り直し）での延長の引き継ぎは、`--launch-from` と同じ照合の経路（`_carried_cycle_limit`）を通る。テストは `--launch-from` で代表しており、単独起動の作り直しでの実行確認は行っていない。
 - `--decline-extension` の記録（最終停止の条件で延長を断る）と、明示の上限・構造修正の無いサイクルでは記録されないことは、コードの経路を読んで文書に合わせた。実行の確認は行っていない。
 - `--max-cycles 2`・`5`・`10` での延長の経路、`pending` の理由の非 ASCII、形の誤り（終了コード 2）の拒否の実行確認は行っていない（Plan の 3 件に絞ったため）。
-- Pi の司令塔での行動比較は行っていない（Task 4 の行動比較の結果は別の依頼でこの文書に足す）。
+- Pi の司令塔での行動比較は行っていない（上の行動比較は Claude Code の subagent での結果）。
 - この PR 自身のレビュー修正ループは親の main worktree の `loop.py` を使うので、この変更の判定はこの PR では動かない。

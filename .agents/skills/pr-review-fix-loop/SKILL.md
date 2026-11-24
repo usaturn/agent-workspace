@@ -153,7 +153,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | --- | --- |
 | `no_fix_needed` | 修正不要を確かめ、マージと関連 Issue の更新まで終えた |
 | `stopped` | 権限・環境・外部の具体的な障害で止まった（`stop_reason`） |
-| `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない。延長の有無と前後の上限は `status` の `cycle_limit` で読む（[records.md](references/records.md) の 3.3 節）。上限は起動全体の消費（引き継いだサイクル + この run のサイクル数）で判定する。`finish` で閉じ、作り直さない。上限に達した run からの `start --continue-from` は `cause: limit` で拒否される（条件 1）。上限を変えられるのは利用者が明示的に新しく起動するときだけ |
+| `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない。延長の有無と前後の上限は `status` の `cycle_limit` で読む（[records.md](references/records.md) の 3.3 節）。上限は `cycle_limit` と `launch` がある run では起動全体の消費（引き継いだサイクル + この run のサイクル数）で判定し、旧 run は今までどおり `options.max_cycles` で判定する。`finish` で閉じ、作り直さない。上限に達した run からの `start --continue-from` は `cause: limit` で拒否される（条件 1）。上限を変えられるのは利用者が明示的に新しく起動するときだけ |
 
 - `next` の `finish` を実行する。ロックを解放し、要約を返す。
 - サイクルの途中で続けられなくなったとき（全レビュアーの失敗、計画を実行できない障害など）は、`finish --run <run_dir> --abort "<permission|environment|external>: <具体的な障害>"` で終える。理由には改行・日本語を含めてよい。分類と理由を合わせて `--abort` の 1 つの値として渡す。

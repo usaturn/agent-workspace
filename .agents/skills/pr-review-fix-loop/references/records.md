@@ -385,9 +385,9 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 
 - 完了してから続ける操作: `cycle-end`（完了して、元の `cycle-end` と同じ形の出力を返す）・`cycle-begin`・`finish`（`--abort` を含む）・`recover`（ロックを解放する前に完了する。完了できなければロックを解放せずに拒否する）。
 - `status` は書き込まずに `pending_cycle_end`（`cycle`）を報告し、`next` を `cycle-end --run <run_dir>` にする。
-- `start --continue-from`・`--launch-from` は、前の run に `pending_cycle_end` が残っていれば何も変えずに拒否し、前の run での完了を案内する。
+- `start --continue-from`・`--launch-from` は、前の run に `pending_cycle_end` が残っていれば何も変えずに拒否し、前の run での完了を案内する（`next_command` は `finish --run <前の run>`。`finish` が未完了の保存を完了する）。終わった run に残っている場合は `finish`・`recover` が完了できなかった記録の不備なので、issue-to-pr はこの案内に従わず記録を保全して止まる。
 - `pending_cycle_end.record` を読めない・サイクル番号が最後のサイクルの記録と合わないときは、推測で完了せず、記録を保全して拒否する（`record_unreadable`）。
-- 呼び出し元（issue-to-pr の `run_record.py`）は、`pending_cycle_end` が残る run を `loop-chain` に記録せず（`pending_cycle_end` で拒否）、`loop-chain-status --current-run` は `pending_cycle_end` を返す。`cycles_used` は `cycle-*.json` の件数のままなので、完了するまで 1 少ない。
+- 呼び出し元（issue-to-pr の `run_record.py`）は、`pending_cycle_end` が残る run を `loop-chain` に記録せず（`pending_cycle_end` で拒否）、`loop-chain-status --current-run` は `pending_cycle_end` を返す。`cycles_used` は `cycle-*.json` の件数で、`cycle-begin` がサイクルの開始時に `cycle-<n>.json` を書くため、完了の前後で変わらない。完了するまで残るのは、ディスク上のそのサイクルの記録が `planning` のままで、終えた記録が `pending_cycle_end.record` にだけあること。
 
 **状態の出力（`status`・`cycle-end` の `cycle_limit`）**
 
@@ -403,7 +403,7 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 | `remaining` | `effective - consumed` |
 | `not_extended_reason` | 延長しなかった理由（延長したら `null`。`already_extended` は `cycle-end` の出力だけ） |
 
-`check-options` の出力にも `cycle_limit`（`source`・`requested`）が付き、issue-to-pr の決定記録に写す。
+`check-options` の出力にも `cycle_limit`（`source`・`requested`）が付き、issue-to-pr の決定記録に写せる（写す手順はこの変更では定義していない）。
 
 **呼び出し元（`run_record.py`）への写し**
 
