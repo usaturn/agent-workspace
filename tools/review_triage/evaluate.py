@@ -15,7 +15,7 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,15 +73,23 @@ def _retryable(outcome: ClientOutcome) -> bool:
     return not outcome.ok and outcome.error is not None and outcome.error.retryable
 
 
-def send_with_retry(client: SystemOneClient, request: SystemOneRequest) -> list[ClientOutcome]:
-    """1 回送り、retryable の失敗なら 1 回だけ送り直す。試行ごとの outcome を返す。
+def send_with_retry(
+    client: SystemOneClient, request: SystemOneRequest, *, before_attempt: Callable[[int], bool]
+) -> list[ClientOutcome]:
+    """各試行の前に ``before_attempt(attempt)``（attempt は 1 か 2）を呼び、偽なら送らずに終える。
 
-    台帳の予約は呼び出し側が試行の前に行う。``collect`` は予約・記録を挟むため試行ごとに
-    ``client.evaluate`` を呼び、この関数は台帳の無い自己確認（Task 4 の復帰など）で使う。
+    1 回送り、retryable の失敗なら 1 回だけ送り直す（attempt 2 まで）。再試行の規則はこの関数だけに置く。
+    台帳の予約は呼び出し側が ``before_attempt`` の中で行う（台帳の無い自己確認では常に真を返す関数を渡す）。
+    試行ごとの outcome を返す。
     """
-    outcomes = [client.evaluate(request)]
-    if _retryable(outcomes[0]):
-        outcomes.append(client.evaluate(request))
+    outcomes: list[ClientOutcome] = []
+    for attempt in _ATTEMPTS:
+        if not before_attempt(attempt):
+            break
+        outcome = client.evaluate(request)
+        outcomes.append(outcome)
+        if not _retryable(outcome):
+            break
     return outcomes
 
 
@@ -245,11 +253,13 @@ class _Ledger:
         """送る直前に予約する。上限に達していれば予約せず ``False`` を返す。
 
         予約の数は settle の有無によらず数える（送信されたか不明な予約も上限に含める）。
+        通信せずに拒否された試行の取り消し（release）は引く。
         上限はコードの定数 ``TASK_REQUEST_CAP`` より大きくできない。
         """
         with self._locked():
             header, rows = self._read()
             reservations = 0
+            releases = 0
             for data in rows:
                 if not _is_object(data):
                     raise ValueError("ledger row is not a JSON object")
@@ -259,9 +269,12 @@ class _Ledger:
                     reservations += 1
                 elif kind == "settle":
                     experiments.LedgerSettle.model_validate(data)
+                elif kind == "release":
+                    experiments.LedgerRelease.model_validate(data)
+                    releases += 1
                 else:
                     raise ValueError("ledger row has an unknown kind")
-            if reservations >= min(header.cap, experiments.TASK_REQUEST_CAP):
+            if reservations - releases >= min(header.cap, experiments.TASK_REQUEST_CAP):
                 return False
             row = experiments.LedgerReserve(
                 kind="reserve",
@@ -276,6 +289,14 @@ class _Ledger:
     def settle(self, request_key: str, attempt: Attempt) -> None:
         with self._locked():
             row = experiments.LedgerSettle(kind="settle", request_key=request_key, attempt=attempt, settled_at=_now())
+            self._append(row.model_dump(mode="json"))
+
+    def release(self, request_key: str, attempt: Attempt) -> None:
+        """通信せずに client が拒否した試行の予約を取り消す（送っていないので上限に数えない）。"""
+        with self._locked():
+            row = experiments.LedgerRelease(
+                kind="release", request_key=request_key, attempt=attempt, released_at=_now()
+            )
             self._append(row.model_dump(mode="json"))
 
     def _append(self, value: dict[str, object]) -> None:
@@ -438,20 +459,46 @@ class _Collector:
             self._not_sent(row, key, "id_in_payload")
             return "next"
         request = experiments.build_request(row, self.dataset.config)
-        for attempt in _ATTEMPTS:
-            if self.max_requests is not None and self.sent_this_run >= self.max_requests:
-                return "budget"  # この起動で送る数の上限（これ以上は送らずに完了）
+        stop_reason: str | None = None
+        budget_hit = False
+        reserved_attempts: list[Attempt] = []
+
+        def before_attempt(attempt: int) -> bool:
+            nonlocal stop_reason, budget_hit
+            # この起動で送る数の上限。このケースで予約済みの試行も数える
+            # （attempt 2 に進むのは attempt 1 が retryable の失敗、つまり送信済みのときだけ）
+            if self.max_requests is not None and self.sent_this_run + len(reserved_attempts) >= self.max_requests:
+                budget_hit = True
+                return False
+            if attempt not in _ATTEMPTS:
+                raise ValueError(f"unexpected attempt: {attempt}")
             try:
                 reserved = self.ledger.reserve(key, attempt, payload_sha)
             except (OSError, ValueError) as exc:
-                self._not_sent(row, key, "ledger_error")
                 _say(f"error: ledger reservation failed: {exc}")
-                return "stop"
+                stop_reason = "ledger_error"
+                return False
             if not reserved:
-                self._not_sent(row, key, "task_cap")
                 _say("error: task-wide request cap reached")
-                return "stop"
-            outcome = self.client.evaluate(request)
+                stop_reason = "task_cap"
+                return False
+            reserved_attempts.append(attempt)
+            return True
+
+        outcomes = send_with_retry(self.client, request, before_attempt=before_attempt)
+        for index, outcome in enumerate(outcomes):
+            attempt = _ATTEMPTS[index]
+            if outcome.calls_made == 0:
+                # 通信せずに client が拒否した試行は送っていない。予約を取り消して not_sent に記録する。
+                # sent にしないので done に入らず、sent_this_run も増やさないので、キーを設定した再開で送り直せる
+                reason = outcome.error.kind.value if outcome.error is not None else "client_refusal"
+                try:
+                    self.ledger.release(key, attempt)
+                except (OSError, ValueError) as exc:
+                    _say(f"error: ledger release failed: {exc}")
+                    return "stop"
+                self._not_sent(row, key, reason)
+                return "next"
             # 確定した outcome は settle の成否によらず先に記録する
             self.responses.write(
                 _response_record(
@@ -464,8 +511,12 @@ class _Collector:
                 _say(f"error: ledger settle failed: {exc}")
                 return "stop"
             self.sent_this_run += 1
-            if not _retryable(outcome):
-                break
+        if stop_reason is not None:
+            # 予約できなかった試行の not_sent は、確定済みの先行試行の記録の後に書く
+            self._not_sent(row, key, stop_reason)
+            return "stop"
+        if budget_hit:
+            return "budget"  # この起動で送る数の上限（これ以上は送らずに完了）
         return "next"
 
 

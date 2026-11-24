@@ -431,3 +431,49 @@ def test_task_cap_counts_unsettled_reservations_across_runs(tmp_path: Path, monk
     assert code2 == 1
     assert fake2.sent == []
     assert all(record["not_sent_reason"] == "ledger_mismatch" for record in read_responses(responses2))
+
+
+def test_client_refusal_consumes_no_reservation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.review_triage import evaluate, experiments
+
+    # 上限 1 にして、予約の消費を再開時の送信で観測できるようにする
+    monkeypatch.setattr(experiments, "TASK_REQUEST_CAP", 1)
+    rows = [STATE_ROW_A]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id)
+    manifest, manifest_sha = write_source(tmp_path / "source", rows)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+    responses = tmp_path / "responses.jsonl"
+    args = [
+        "collect",
+        "--dataset",
+        str(root),
+        "--split",
+        "calibration",
+        "--approved",
+        str(approved),
+        "--source-manifest",
+        f"{manifest}={manifest_sha}",
+        "--request-ledger",
+        str(ledger),
+        "--responses",
+        str(responses),
+    ]
+
+    # キー無し: client は通信せずに拒否する。送っていないので予約を消費せず sent にもしない
+    fake = FakeTransport()
+    code = evaluate.main(args, transport=fake, environ={})
+    assert code == 0
+    assert fake.sent == []
+    assert read_responses(responses)[0]["status"] == "not_sent"
+    ledger_rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").split("\n") if line.strip()]
+    reserved = sum(1 for row in ledger_rows if row.get("kind") == "reserve")
+    released = sum(1 for row in ledger_rows if row.get("kind") == "release")
+    assert reserved - released == 0
+
+    # キーを設定して再開: キー無しで走らせたケースが送り直せる（予約も done も消費していない）
+    fake2 = FakeTransport()
+    code2 = evaluate.main(args, transport=fake2, environ={"TYPESAFE_API_KEY": "k"})
+    assert code2 == 0
+    assert len(fake2.sent) == 1

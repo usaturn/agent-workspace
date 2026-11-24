@@ -278,6 +278,15 @@ class LedgerSettle(_Base):
     settled_at: str = Field(min_length=1)
 
 
+class LedgerRelease(_Base):
+    """通信せずに client が拒否した試行の予約の取り消し。送っていないので上限に数えない。"""
+
+    kind: Literal["release"]
+    request_key: str = Field(min_length=1)
+    attempt: Literal[1, 2]
+    released_at: str = Field(min_length=1)
+
+
 def hjson_sha256(value: object) -> str:
     """Hjson: compact・キー順・UTF-8 の JSON の SHA-256（末尾改行なし）。"""
     canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
