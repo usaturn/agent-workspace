@@ -1531,6 +1531,136 @@ OS 依存を省くと `libglib-2.0.so.0` が見つからず起動に失敗する
 プラグインの有効化は `.claude/settings.json` の `extraKnownMarketplaces` と
 `enabledPlugins` で行う。設定の反映には Claude Code の再起動が必要である。
 
+## yomiyasu（日本語の推敲スキル）のユーザーレベル導入（#856）
+
+[yomiyasu](https://github.com/nanaism/yomiyasu) は AI が生成した日本語を推敲するスキルである。
+Claude Code・pi・Codex・Cursor・Devin の 5 つの CLI からユーザーレベルで使い、プロジェクト単位には入れない。
+版は固定せず、Rebuild と zsh の `update` のたびに上流の既定ブランチの最新を取り直す。
+
+導入・更新は `~/.local/bin/user-skills`（`.devcontainer/user-skills.py` をセットアップが毎回上書きで置く）の
+`install-yomiyasu` が行い、セットアップ（`install_beforehand.bash`）と `update()` の両方から呼ばれる。
+セットアップの herdr・find-skills の導入（`skills add`）も `user-skills guard` を通り、同じ事前確認と導入記録の保護を受ける。
+
+### 配置とホストとの共有
+
+実体は共通の配置先 `~/.agents/skills/yomiyasu` の 1 か所だけに置く。`install-yomiyasu` は skills CLI で次を実行する。
+
+```bash
+npx -y skills@latest add nanaism/yomiyasu --skill yomiyasu -g -y -a pi -a codex -a cursor -a claude-code --json
+```
+
+- Claude Code 向けには `~/.claude/skills/yomiyasu` から実体への相対リンク（`../../.agents/skills/yomiyasu`）を張る。
+- pi・Codex・Cursor・Devin は共通の配置先 `~/.agents/skills` を直接読む。Devin も同じ配置先から読むため
+  （`devin skills list` で確認済み）、導入コマンドに `-a devin` は付けない。
+- 配置先は通常の HOME に固定する。`CLAUDE_CONFIG_DIR`・`CODEX_HOME` を設定した環境は対象外。
+
+`~/.agents` 全体はホストと共有する。`initialize.bash` がホスト側で `mkdir -p ~/.agents` を行い、
+`devcontainer.json` の `mounts` がコンテナの `/home/vscode/.agents` へ bind mount する。
+このため導入・更新は、ホストと同じ HOME を使うほかのコンテナにも反映される。
+mount を足した最初の Rebuild ではホスト側の `~/.agents` がコンテナ内の内容を覆うが、既存の herdr・find-skills は
+同じセットアップの中で入れ直されるので、移行の処理は無い。この入れ直しは `guard` の事前確認を通り、
+ホスト側の同名のスキル・導入記録を壊さない（管理元を確かめられない同名のパスがあれば、上書きせずに止まる）。
+
+### 確認の方法
+
+実体とリンク・導入記録は次で確かめる。
+
+```bash
+ls -ld ~/.agents/skills/yomiyasu ~/.claude/skills/yomiyasu
+readlink ~/.claude/skills/yomiyasu
+ls ~/.agents/skills/yomiyasu
+jq -r '.skills.yomiyasu.source, .skills.yomiyasu.commit' ~/.agents/.skill-lock.json
+git ls-remote https://github.com/nanaism/yomiyasu.git HEAD
+```
+
+実体は symlink でない実ディレクトリで `SKILL.md`・`scripts/`・`references/` があること、Claude Code 向けは実体への
+相対リンクであること、導入記録の `source` が `nanaism/yomiyasu` で `commit` が上流の最新（`git ls-remote` の HEAD）と
+一致することを確かめる。
+
+各 CLI での確認は、yomiyasu をプロジェクト側に置いていない作業ディレクトリから行う。次に挙げるのは PR の確認で実際に使えた方法である。
+
+- **Claude Code:** `claude -p '…' --output-format stream-json --verbose` の `system`/`init` イベントの `skills` と
+  `slash_commands` に `yomiyasu` が 1 つだけ出ることを確かめる（プラグイン由来の `yomiyasu:yomiyasu` は無い）。
+  明示の呼び出しは、依頼の文に「yomiyasu スキルを使って」と書いて推敲を頼み、`Skill` ツールでの読み込みと付属の検査の実行、
+  作業ディレクトリの `.yomiyasu/runs/<実行ID>/` の記録を確かめる。
+- **Devin:** `devin skills list` に `/yomiyasu [user,model] (~/.agents/skills/yomiyasu)` が 1 つだけ出ること、
+  `devin skills show yomiyasu` の Base directory が `~/.agents/skills/yomiyasu` であることを確かめる。明示の呼び出しは
+  `devin -p '…' --permission-mode dangerous --respect-workspace-trust false` で、出力の SKILL.md の読み込みと検査の実行、
+  `.yomiyasu/runs/<実行ID>/` の記録を確かめる。
+- **Codex:** 一覧の専用のコマンドは使っていない（実体は共通の配置先の 1 か所だけ）。
+  `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox '…'` で明示に呼び出し、
+  ログの `~/.agents/skills/yomiyasu/SKILL.md` の読み込みと `yomiyasu_check.py` の実行、`.yomiyasu/runs/<実行ID>/` の記録を確かめる。
+- **pi:** 一覧の専用のコマンドは使っていない。`pi -p --mode json --no-session '…'`（provider と model は環境の設定に従う）で
+  明示に呼び出し、ログの SKILL.md の読み込みと検査の実行、`.yomiyasu/runs/<実行ID>/` の記録を確かめる。
+- **Cursor:** 未確認。このコンテナでは `agent -p` が `Authentication required. Please run 'agent login' first` で止まる
+  （ログインは人の操作）。ログインした後の確認の候補は、`agent -p` で明示に呼び出し、作業ディレクトリの `.yomiyasu/runs/` の
+  記録を見ること（未確認）。
+
+付属の検査は `python3` と `uv run --no-project python` のどちらでも実行できる。
+
+```bash
+python3 ~/.agents/skills/yomiyasu/scripts/yomiyasu_check.py run --source 原文.md --final 最終稿.md
+python3 ~/.agents/skills/yomiyasu/scripts/yomiyasu_check.py verify --final 最終稿.md
+uv run --no-project python ~/.agents/skills/yomiyasu/scripts/yomiyasu_check.py run --source 原文.md --final 最終稿.md
+uv run --no-project python ~/.agents/skills/yomiyasu/scripts/yomiyasu_check.py verify --final 最終稿.md
+```
+
+実行の記録は状態フォルダ（既定は git の最上位、git の外では作業ディレクトリの `.yomiyasu/`）の `runs/<実行ID>/` に残る。
+検査を実行できたことと、推敲が意味を保っていることは別である。
+
+### 手での更新とシェルへの反映
+
+- 手での更新は `user-skills install-yomiyasu`、または zsh の `update`（ほかのツールの更新の最後に yomiyasu を更新する）。
+- 更新の有無だけを確認するなら `npx -y skills@latest check yomiyasu -g` を使う。更新があると終了コード 1 を返すが、
+  導入の失敗ではない（確認だけで、導入はしない）。
+- 更新した `update()` を使うには Rebuild が必要である。Rebuild しない場合は、`~/.zshrc` の `update()` の定義を最新の
+  `.devcontainer/zshrc.txt` の内容に置き換え、新しいシェルを開く。
+
+### プラグインから移る手順
+
+プラグイン `yomiyasu@yomiyasu` を手で入れた環境では、次で外す。
+
+```bash
+claude plugin uninstall yomiyasu@yomiyasu
+claude plugin marketplace remove yomiyasu   # マーケットプレイスも消す場合
+```
+
+呼び方は、プラグインの `yomiyasu:yomiyasu` から、ユーザーレベルスキルの `/yomiyasu`、または依頼の文に「yomiyasu で」と書く
+呼び方に変わる。`install-yomiyasu` はプラグインが残っていれば警告を出すだけで、自動では外さない（終了コードも変えない）。
+
+### 失敗したときの再実行
+
+失敗のメッセージには取得元・失敗した処理・対象のパス・再実行の方法が出る。yomiyasu は `user-skills install-yomiyasu`、
+セットアップの herdr・find-skills は `bash .devcontainer/install_beforehand.bash` で再実行する。
+
+- **同名のパスで止まったとき:** 事前確認は、実体 `~/.agents/skills/<NAME>` が symlink やファイルのとき、導入記録の
+  `skills.<NAME>.source` が導入元と違うとき、`~/.claude/skills/<NAME>` が実ディレクトリ・ファイル・別の場所へのリンクのときに、
+  上書きせずに止まる。対象のパスの中身を確かめ、管理元を確かめられないものは skills の配置先の外へ退かしてから再実行する。
+  例として実体を退かすには次を使う。
+
+  ```bash
+  mv ~/.agents/skills/yomiyasu ~/.agents/yomiyasu.moved-away
+  ```
+
+- **導入記録が読めないとき:** `~/.agents/.skill-lock.json` が symlink だったり通常のファイルでなかったりすると、事前確認で
+  止まる（herdr・find-skills の `guard` も同じ）。`ls -l ~/.agents/.skill-lock.json` と `readlink` でリンク先を確かめ、
+  通常のファイルにしてから再実行する。JSON として読めない・`skills` が object でないときも止まる。CLI がほかのスキルの記録を
+  空として書き戻すのを防ぐためである。中身を手で確かめ、必要なら退かしてから再実行する。
+- **記録が消えたと止まったとき:** CLI が元の記録を引き継げなかった（ほかのスキルの記録が消えた・変わった）とき、実行中に共有の
+  記録が変わっていたときは、共有の記録を変えずに止まる。記録が失われた可能性があるため、ホスト側の導入済みスキルと記録の中身を
+  手で確かめる。消えた記録は、そのスキルの `skills add` を再実行するなどして手で戻す。
+- **途中の失敗からの再実行:** skills CLI が途中で失敗しても、CLI が書いた記録はほかのスキルの記録が保たれていれば共有の記録に
+  反映される（実体と記録の食い違いを防ぐ）。通常の再実行で最新を取り直せる。実体だけ残って記録が無いなど管理元を確かめられない
+  状態は、事前確認がパスと手での確認・復旧の方法を案内して止まる。記録の自動書き換え・ロールバックはしない。
+
+### 独自の語や指示の置き場所
+
+独自の語（直さない語・見直す語）や指示は、インストール先 `~/.agents/skills/yomiyasu` の中に置かない。インストール先は更新のたびに
+置き換わるためである。上流が案内するスキルの外で管理する。
+
+- 作業フォルダの git の最上位（git の外では作業フォルダ）の `.yomiyasu-words/`（`allow.txt`・`flag.txt`・`flag-patterns.txt`）。
+- `AGENTS.md` など、エージェントが読む指示ファイル。
+
 ## gomi（ゴミ箱付きの削除）（#922）
 
 Dev Container では `install_beforehand.bash` が `gomi` を `~/.local/bin/gomi` に導入する。
