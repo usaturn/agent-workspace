@@ -941,7 +941,8 @@ def test_user_skills_rejects_copied_claude_entry(tmp_path: Path) -> None:
     result = _run_user_skills(tmp_path, ["install-yomiyasu"], extra_env={"FAKE_SKILLS_CLAUDE_MODE": "copy"})
 
     assert (tmp_path / "skills-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    # 使い方誤り（2）ではなく失敗（1）で報告する（成功する経路の事後確認で止まったことの切り分け）。
+    assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
 
 
 def test_user_skills_refetches_managed_yomiyasu(tmp_path: Path) -> None:
@@ -970,7 +971,8 @@ def test_user_skills_refetches_managed_yomiyasu(tmp_path: Path) -> None:
 def test_user_skills_keeps_other_lock_records(tmp_path: Path) -> None:
     # CLI が元の記録を引き継げず、ほかのスキルの記録を消して書き戻した場合、それを反映すると
     # ホスト側のスキルの管理情報が黙って失われる。共有の記録のバイト列を変えない。
-    # 失敗は使い方誤り（2）ではなく失敗（1）で報告する。
+    # 失敗は使い方誤り（2）ではなく失敗（1）で報告する。マーカーで「npx の前に止まった」のではなく
+    # 「CLI の書き戻しを保護が止めた」ことを区別する。
     lock = tmp_path / "home/.agents/.skill-lock.json"
     lock.parent.mkdir(parents=True)
     lock.write_text(json.dumps({"version": 3, "skills": {"other": {"source": "example/other", "commit": "keep"}}}))
@@ -978,5 +980,6 @@ def test_user_skills_keeps_other_lock_records(tmp_path: Path) -> None:
 
     result = _run_user_skills(tmp_path, ["install-yomiyasu"], extra_env={"FAKE_SKILLS_DROP_OTHERS": "1"})
 
+    assert (tmp_path / "skills-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert lock.read_bytes() == before
