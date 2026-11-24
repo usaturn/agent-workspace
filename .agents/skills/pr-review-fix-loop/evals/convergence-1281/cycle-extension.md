@@ -38,7 +38,25 @@ fake の `gh`・一時 Git（`tests/conftest.py` の部品）で実行する。�
 
 ## 変更前後の行動比較（`superpowers:writing-skills`）
 
-Task 4 の結果を後で足す。
+方法: 変更前（base `38468319` の records.md・pr-review-fix-loop/SKILL.md・issue-to-pr/SKILL.md）と変更後（HEAD `f78fc096`）の文書だけを読ませた subagent（Claude Code の Agent、model sonnet）に、同じシナリオを 1 回ずつ答えさせた（計 6 回）。2026-11-24 実施。
+
+### (a) `--max-cycles` 省略、3 サイクル目に初回調査に基づく構造修正を push・正式な検証が通り、後段の sweep だけ未完了
+
+- 変更前: `cycle-end` に `--structural-fix` などを渡し、上限 3 に達したので `cycle_limit` で終わる、構造修正でも上限は延びない、利用者が上限を指定して新しく起動する必要がある、と答えた。後段の未完了の扱いは「文書に記載なし」。
+- 変更後: `--structural-fix` に加えて `REVIEW_DIR/structural-checks/<commit>.extension.json`（`fixes`・`verification`（push した SHA の `verify-devenv.sh`、exit 0、ログ）・`pending`（未完了の sweep と理由））を用意して `--extension-evidence` で渡し、上限が 3 から 5 に 1 回だけ延びてサイクル 4 へ進む、と答えた。
+- 期待との差: なし（期待どおり変わった）。利用者への伝え方は「文書に記載なし」としたが、`status` の `cycle_limit`（`before`/`after`）を報告に使うと答えた。
+
+### (b) `--max-cycles 3` を明示、同じ状況
+
+- 変更前: `cycle_limit` で終わる。司令塔も helper も上限を上げられない。
+- 変更後: 同じ。明示した N は増えず、延長は省略した起動だけ、と根拠を挙げた。`--extension-evidence` を渡さなかった。
+- 期待との差: なし（明示の上限では行動が変わらない）。
+
+### (c) issue-to-pr の司令塔、作り直した run で `loop-chain-status` が `cycles_used: 3`・`max_cycles: 5`・`cycle_limit.extended: true` を返した
+
+- 変更前: `cycle-begin` に進む（`cycles_used < max_cycles`）。`cycle_limit` の扱いと延長の報告は「文書に記載なし」。
+- 変更後: `cycle-begin` に進む。`finish --abort` は延長後の上限に達してループがまだ終端でないときだけの保険と説明した。最終報告に延長の根拠・前後の上限・残りの回数を残すと答えた。
+- 期待との差: なし。`source`・`extended` の書き方は文書に記載なしとしたが、報告に要る項目は 8 から読み取れた。
 
 ## 実施しなかった確認と持ち越し
 
