@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -569,3 +571,19 @@ def test_resumed_repair_reruns_the_reviewer_whose_forwarded_env_was_saved_before
     assert resumed["next"][-3:] == ["review", "--run", str(run_dir)]
     reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
     assert "alpha" in [item["agent"] for item in reviewed["accepted"]]
+
+
+def test_timed_out_repair_command_stops_grandchildren_before_returning(loop: Any, tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    started = time.monotonic()
+
+    result = loop.run_repair_command(
+        ["bash", "-c", f"(sleep 3; touch {shlex.quote(str(marker))}) & wait"],
+        cwd=tmp_path,
+        env=os.environ,
+        timeout=1,
+    )
+
+    assert result == (None, "")
+    time.sleep(max(0.0, started + 4.5 - time.monotonic()))
+    assert not marker.exists()

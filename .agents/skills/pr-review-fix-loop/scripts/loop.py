@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -906,46 +907,209 @@ def child_environment(config: Config, agents: Iterable[str], overrides: Mapping[
     return environment
 
 
-def run_repair_command(
-    argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
-) -> tuple[int | None, str]:
-    """許可した修復のコマンドを起動する。stdout は捨て、stderr はメモリでだけ読む。"""
+_STOP_GRACE_SECONDS = 5.0
+_STOP_POLL_SECONDS = 0.05
+_REAP_SECONDS = 1.0
+
+
+class ProcessStopUnconfirmed(Exception):
+    """期限切れのコマンドのプロセスグループの停止を確かめられなかったときに上げる。
+
+    グループの番号（＝直接の子の PID）を持つ。呼び出し側は修復の記録を started のまま残し、recover に渡す。
+    """
+
+    def __init__(self, process_group: int) -> None:
+        super().__init__(process_group)
+        self.process_group = process_group
+
+
+def _stat_state_and_group(path: Path) -> tuple[bytes, int] | None:
+    """/proc の stat から状態と pgrp を取る。comm に空白や ')' が入りうるので最後の ')' より後ろで切る。
+
+    解析できない内容（')' が無い・項目が足りない・数値にならない）は None。
+    """
+    parts = path.read_bytes().rsplit(b")", 1)
+    if len(parts) != 2:
+        return None
+    fields = parts[1].split()
+    if len(fields) < 3:
+        return None
     try:
-        result = subprocess.run(
+        return fields[0], int(fields[2])
+    except ValueError:
+        return None
+
+
+def _has_live_thread(task_dir: Path) -> bool | None:
+    """task の下に Z・X 以外のスレッドが残っているか。消滅以外の理由で読めなければ None。"""
+    try:
+        threads = list(task_dir.iterdir())
+    except FileNotFoundError, ProcessLookupError:
+        return False
+    except OSError:
+        return None
+    for thread in threads:
+        try:
+            parsed = _stat_state_and_group(thread / "stat")
+        except FileNotFoundError, ProcessLookupError:
+            continue
+        except OSError:
+            return None
+        if parsed is None:
+            return None
+        if parsed[0] not in (b"Z", b"X"):
+            return True
+    return False
+
+
+def _live_group_members(group: int) -> list[int] | None:
+    """プロセスグループの生きたメンバーを /proc で列挙する。観測できなければ None。
+
+    リーダースレッドが Z・X のプロセスはスレッドで判定する。読めない・解析できないプロセスを
+    「消えた」とみなさない（安全側に倒す）。
+    """
+    try:
+        entries = list(Path("/proc").iterdir())
+    except OSError:
+        return None
+    live: list[int] = []
+    for entry in entries:
+        if not entry.name.isdecimal():
+            continue
+        try:
+            parsed = _stat_state_and_group(entry / "stat")
+        except FileNotFoundError, ProcessLookupError:
+            continue
+        except OSError:
+            return None
+        if parsed is None:
+            return None
+        state, pgrp = parsed
+        if pgrp != group:
+            continue
+        if state not in (b"Z", b"X"):
+            live.append(int(entry.name))
+            continue
+        has_live = _has_live_thread(entry / "task")
+        if has_live is None:
+            return None
+        if has_live:
+            live.append(int(entry.name))
+    return live
+
+
+def _kill_group_if_unreaped(process: subprocess.Popen[str]) -> None:
+    """直接の子が未回収の間だけグループに SIGKILL を送る（未回収なら PID は再利用されない）。
+
+    WNOWAIT の waitid は回収しない。OSError（回収済みの ChildProcessError を含む）や waitid が
+    使えないときは未回収を確かめられないので送らない。Popen.returncode は判定に使わない。
+    """
+    try:
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except AttributeError, OSError:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError, PermissionError:
+        pass
+
+
+def _stop_process_group(process: subprocess.Popen[str]) -> bool:
+    """グループに生きたメンバーが無いことを /proc で確かめる。確認が済むまで直接の子を回収しない。
+
+    「生きたメンバーが無い」が 2 回続いたときだけ真を返す（走査の直後に増えたメンバーを見落とさないため）。
+    猶予を過ぎても残っている・観測できないままなら偽。
+    """
+    deadline = time.monotonic() + _STOP_GRACE_SECONDS
+    empty_streak = 0
+    while time.monotonic() < deadline:
+        _kill_group_if_unreaped(process)
+        members = _live_group_members(process.pid)
+        if members == []:
+            empty_streak += 1
+            if empty_streak >= 2:
+                return True
+        else:
+            empty_streak = 0
+        time.sleep(_STOP_POLL_SECONDS)
+    return False
+
+
+def _close_pipes(process: subprocess.Popen[str]) -> None:
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            pipe.close()
+
+
+def _run_bounded(
+    argv: Sequence[str],
+    *,
+    cwd: Path | None,
+    env: Mapping[str, str],
+    timeout: float,
+    capture_stdout: bool,
+) -> tuple[int | None, str, str]:
+    """コマンドを独立したプロセスグループで起動し、期限切れではグループの停止を確かめてから戻る。
+
+    停止を確かめられなければ（確認の中断を含む）ProcessStopUnconfirmed を上げる。
+    """
+    try:
+        process = subprocess.Popen(
             list(argv),
             cwd=cwd,
             env=dict(env),
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
-            check=False,
-            timeout=timeout,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        return None, ""
     except OSError:
-        return 127, ""
-    return result.returncode, result.stderr or ""
+        return 127, "", ""
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+    except BaseException:
+        # 期限切れの前の中断: 送れる場合だけ SIGKILL を 1 回送り、元の例外を再送出する（記録の残り方は今のまま）
+        _kill_group_if_unreaped(process)
+        raise
+    else:
+        return process.returncode, stdout or "", stderr or ""
+    # 期限切れの出力は使わないので読み切らない。グループを抜けた子孫がパイプの書き込み側を持っていても
+    # 待ち続けないよう、停止の確認の後にパイプを閉じる（設計レビュー D2）。
+    confirmed = False
+    try:
+        confirmed = _stop_process_group(process)
+        _close_pipes(process)
+        if not confirmed:
+            raise ProcessStopUnconfirmed(process.pid)
+        try:
+            process.wait(timeout=_REAP_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            raise ProcessStopUnconfirmed(process.pid) from error
+        return None, "", ""
+    except ProcessStopUnconfirmed:
+        raise
+    except BaseException as error:
+        # 停止を確かめる前の中断なら SIGKILL を 1 回送る。確かめた後（回収の段階）では送らない
+        if not confirmed:
+            _kill_group_if_unreaped(process)
+        _close_pipes(process)
+        raise ProcessStopUnconfirmed(process.pid) from error
+
+
+def run_repair_command(
+    argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
+) -> tuple[int | None, str]:
+    """許可した修復のコマンドを起動する。stdout は捨て、stderr はメモリでだけ読む。"""
+    code, _stdout, stderr = _run_bounded(argv, cwd=cwd, env=env, timeout=timeout, capture_stdout=False)
+    return code, stderr
 
 
 def probe_launcher(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
     """ランチャーを ``--version`` で起動し、終了コード・stdout・stderr をメモリだけで返す。"""
-    try:
-        result = subprocess.run(
-            list(argv),
-            env=dict(env),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return None, "", ""
-    except OSError:
-        return 127, "", ""
-    return result.returncode, result.stdout or "", result.stderr or ""
+    return _run_bounded(argv, cwd=None, env=env, timeout=timeout, capture_stdout=True)
 
 
 # --- ロック -------------------------------------------------------------------------------------------------------
