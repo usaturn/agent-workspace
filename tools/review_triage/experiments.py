@@ -523,8 +523,9 @@ def advice_digest(payload_sha256: str, label: str, confidence: float) -> str:
 def build_advice(row: StateRow, record: ResponseRecord | None, config: EvalConfig) -> AdviceArtifact:
     """照合済みの応答の記録から助言の状態を決める（Spec 5.5）。
 
-    状態の判定の順: 実 model が閾値の実 model と違えば ``uncalibrated``（混合値で校正しない）、
-    閾値が null か閾値未満なら ``abstained``、条件をすべて満たすと ``advice``。
+    状態の判定の順: 閾値が null なら ``abstained``、校正済み（閾値が null でない）で実 model が
+    閾値の実 model と違えば ``uncalibrated``（混合値で校正しない）、confidence が閾値未満なら
+    ``abstained``、条件をすべて満たすと ``advice``。
     ``too_large`` の未送信は ``failed``、それ以外の未送信と記録の欠けは ``missing``。
     """
     question_sha = question_sha256(config)
@@ -558,9 +559,12 @@ def build_advice(row: StateRow, record: ResponseRecord | None, config: EvalConfi
                 usage = response.usage
                 answer = response.answers.get(QUESTION_ID)
                 if isinstance(answer, ChoiceAnswer) and answer.choice in LABELS:
-                    if config.threshold.model.actual_model != actual_model:
+                    threshold = config.threshold
+                    if threshold.value is None:
+                        status = "abstained"
+                    elif threshold.model.actual_model != actual_model:
                         status = "uncalibrated"
-                    elif config.threshold.value is None or answer.confidence < config.threshold.value:
+                    elif answer.confidence < threshold.value:
                         status = "abstained"
                     else:
                         status = "advice"
