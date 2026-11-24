@@ -317,6 +317,8 @@ def compose_prompt(
         "talk to the person who wrote it. Do not modify any file, do not start other agents or subagents, and do "
         "not write to GitHub.",
         "",
+        implement.shell_command_rules("read_only"),
+        "",
         "The Spec is NOT in this worktree: its full text is between the BEGIN/END lines below. Its path is only a "
         "record of where it is kept. The worktree is the target repository at the revision below; read it to check "
         "what the Spec says about the existing code and rules.",

@@ -383,6 +383,44 @@ RESULT_SHAPE = json.dumps(
 )
 
 
+_SHELL_COMMON = (
+    "Shell commands: read and edit files with your file tools when you have them. When you need a shell, run one "
+    "command at a time with an explicit target and working directory; do not wrap commands in sh -c or bash -c, "
+    "and do not use trap. If a command is denied or waits for approval, do not run it another way; report what you "
+    "could not do or check."
+)
+_SHELL_READ_ONLY = (
+    " You are read-only here: do not write scripts or other files, change permissions, prepare fixtures, or delete "
+    "anything. Report a check that would need such a step as not checked."
+)
+_SHELL_EXCEPTIONS = " Write only inside the exceptions listed under the runner's work-scope lines."
+_SHELL_CLEANUP = (
+    " Clean up only what you created yourself, and leave areas that a helper cleans up to that helper. Before "
+    "removing a detached worktree you added, confirm with single read-only commands that git worktree list "
+    "--porcelain lists its recorded path without prunable, that git -C <path> rev-parse --show-toplevel returns "
+    "that path, and that its registration directory (git -C <path> rev-parse --path-format=absolute "
+    "--absolute-git-dir) and the worktrees directory under git rev-parse --path-format=absolute --git-common-dir "
+    "are writable (test -w); then run git -C <repository> worktree remove <path> without --force. Only after that "
+    "succeeds, remove a temporary directory you created with mktemp -d with one rm -rf -- '<absolute path>' "
+    "command that writes the path you recorded at creation literally (no variables, no &&). If a check fails, git "
+    "or the command refuses, or approval is required, leave it in place and report its full path and the reason; "
+    "never use --force."
+)
+
+
+def shell_command_rules(mode: Literal["read_only", "exceptions", "writer"]) -> str:
+    """生成依頼文に足すシェルの規則。.agents/claude-shell-commands.md を担当の権限に合わせて短くしたもの。
+
+    read_only は書き込み例外の無い writes=False の担当、exceptions は書き込み例外のある writes=False の担当、
+    writer は writes=True の担当に使う。読み取り専用の担当には準備・削除を求めない。
+    """
+    if mode == "read_only":
+        return _SHELL_COMMON + _SHELL_READ_ONLY
+    if mode == "exceptions":
+        return _SHELL_COMMON + _SHELL_EXCEPTIONS + _SHELL_CLEANUP
+    return _SHELL_COMMON + _SHELL_CLEANUP
+
+
 def compose_prompt(request: TaskRequest, *, include_red: bool = True) -> str:
     """担当への依頼文。runner はこの前に作業範囲の指示（Work in this worktree only・writes=True）を付ける。"""
     lines = [
@@ -402,6 +440,8 @@ def compose_prompt(request: TaskRequest, *, include_red: bool = True) -> str:
         "",
         "Never: push, create or edit pull requests or issues, write to GitHub, start another agent (runner or "
         "subagent), or use any other worktree or checkout.",
+        "",
+        shell_command_rules("writer"),
         "",
         "Run the related tests and static checks the Task names, and report each command's argv and exit code.",
         "",
