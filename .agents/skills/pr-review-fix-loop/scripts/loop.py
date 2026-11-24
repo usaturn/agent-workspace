@@ -35,6 +35,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, NoReturn, cast
@@ -307,6 +308,7 @@ class RepairProbeRun(StrictModel):
 
     agent: str
     started_at: str
+    process_group: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RepairRecord(StrictModel):
@@ -325,6 +327,7 @@ class RepairRecord(StrictModel):
     tool_commit: str
     rewrote_all_tiers: bool
     next_action: NextAction | None
+    process_group: int | None = Field(default=None, exclude_if=lambda value: value is None)
     probe: RepairProbeRun | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -1056,9 +1059,11 @@ def _run_bounded(
     env: Mapping[str, str],
     timeout: float,
     capture_stdout: bool,
+    on_start: Callable[[int], None] | None = None,
 ) -> tuple[int | None, str, str]:
     """コマンドを独立したプロセスグループで起動し、期限切れではグループの停止を確かめてから戻る。
 
+    待機する前に on_start があればグループの番号を渡す。
     停止を確かめられなければ（確認の中断を含む）ProcessStopUnconfirmed を上げる。
     """
     try:
@@ -1075,15 +1080,18 @@ def _run_bounded(
     except OSError:
         return 127, "", ""
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        pass
+        if on_start is not None:
+            on_start(process.pid)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            return process.returncode, stdout or "", stderr or ""
     except BaseException:
-        # 期限切れの前の中断: 送れる場合だけ SIGKILL を 1 回送り、元の例外を再送出する（記録の残り方は今のまま）
+        # 期限切れの前の中断: 送れる場合だけ SIGKILL を 1 回送り、元の例外を再送出する。
         _kill_group_if_unreaped(process)
         raise
-    else:
-        return process.returncode, stdout or "", stderr or ""
     # 期限切れの出力は使わないので読み切らない。グループを抜けた子孫がパイプの書き込み側を持っていても
     # 待ち続けないよう、停止の確認の後にパイプを閉じる（設計レビュー D2）。
     confirmed = False
@@ -1108,16 +1116,25 @@ def _run_bounded(
 
 
 def run_repair_command(
-    argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
+    argv: Sequence[str],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    timeout: float,
+    on_start: Callable[[int], None] | None = None,
 ) -> tuple[int | None, str]:
     """許可した修復のコマンドを起動する。stdout は捨て、stderr はメモリでだけ読む。"""
-    code, _stdout, stderr = _run_bounded(argv, cwd=cwd, env=env, timeout=timeout, capture_stdout=False)
+    code, _stdout, stderr = _run_bounded(
+        argv, cwd=cwd, env=env, timeout=timeout, capture_stdout=False, on_start=on_start
+    )
     return code, stderr
 
 
-def probe_launcher(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+def probe_launcher(
+    argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None] | None = None
+) -> tuple[int | None, str, str]:
     """ランチャーを ``--version`` で起動し、終了コード・stdout・stderr をメモリだけで返す。"""
-    return _run_bounded(argv, cwd=None, env=env, timeout=timeout, capture_stdout=True)
+    return _run_bounded(argv, cwd=None, env=env, timeout=timeout, capture_stdout=True, on_start=on_start)
 
 
 # --- ロック -------------------------------------------------------------------------------------------------------
@@ -4841,17 +4858,17 @@ def _review_recovery_error(
     )
 
 
-type _UnfinishedRepairProcess = tuple[Literal["command", "probe"], RepairRecord, str, str]
+type _UnfinishedRepairProcess = tuple[Literal["command", "probe"], RepairRecord, str, str, int | None]
 
 
 def _unfinished_repair_processes(run: RunRecord) -> list[_UnfinishedRepairProcess]:
-    """結果を受け取っていない起動の種類、修復の記録、起動した担当、開始時刻。"""
+    """結果を受け取っていない起動の種類、修復の記録、起動した担当、開始時刻、グループの番号。"""
     processes: list[_UnfinishedRepairProcess] = []
     for record in run.repairs:
         if record.state == "started":
-            processes.append(("command", record, record.agent, record.started_at))
+            processes.append(("command", record, record.agent, record.started_at, record.process_group))
         if (probe := record.probe) is not None:
-            processes.append(("probe", record, probe.agent, probe.started_at))
+            processes.append(("probe", record, probe.agent, probe.started_at, probe.process_group))
     return processes
 
 
@@ -4869,8 +4886,9 @@ def _repair_stop_errors(run_dir: Path, run: RunRecord) -> list[dict[str, Any]]:
             "revision": record.tool_commit,
             "repair": record.repair,
             "started_at": started_at,
+            "process_group": process_group,
         }
-        for process, record, agent, started_at in _unfinished_repair_processes(run)
+        for process, record, agent, started_at, process_group in _unfinished_repair_processes(run)
     ]
 
 
@@ -5522,6 +5540,13 @@ def _fail_target(target: RepairTarget, next_action: str | None, probes: Sequence
     target.probes = list(probes)
 
 
+def _save_repair_process_group(
+    run_dir: Path, run: RunRecord, launch: RepairRecord | RepairProbeRun, process_group: int
+) -> None:
+    launch.process_group = process_group
+    save_run(run_dir, run)
+
+
 def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: RepairTarget, config: Config) -> None:
     """1 人の担当の修復を最大 3 種類まで行い、コマンドが成功したときだけ probe する。"""
     current = _repair_key(
@@ -5621,7 +5646,11 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
                 return
             try:
                 exit_code, stderr = run_repair_command(
-                    argv, cwd=Path(run.tool_root), env=environment, timeout=_REPAIR_TIMEOUT_SECONDS
+                    argv,
+                    cwd=Path(run.tool_root),
+                    env=environment,
+                    timeout=_REPAIR_TIMEOUT_SECONDS,
+                    on_start=partial(_save_repair_process_group, run_dir, run, record),
                 )
             except ProcessStopUnconfirmed as error:
                 run.notes.append(
@@ -5695,11 +5724,15 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
             return
         environment = agent_environment(child_environment(config, [target.agent], run.env_overrides), agent_config)
         # probe の途中で例外処理を通らずに停止しても、recover が停止確認を求めるよう先に保存する。
-        record.probe = RepairProbeRun(agent=target.agent, started_at=now())
+        probe = RepairProbeRun(agent=target.agent, started_at=now())
+        record.probe = probe
         save_run(run_dir, run)
         try:
             exit_code, stdout, stderr = probe_launcher(
-                [*agent_config.command, "--version"], env=environment, timeout=_PROBE_TIMEOUT_SECONDS
+                [*agent_config.command, "--version"],
+                env=environment,
+                timeout=_PROBE_TIMEOUT_SECONDS,
+                on_start=partial(_save_repair_process_group, run_dir, run, probe),
             )
         except ProcessStopUnconfirmed as error:
             run.notes.append(
@@ -7209,12 +7242,17 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
     if unconfirmed:
         run.state = "held"
         save_run(run_dir, run)
+        reason = "停止を確認できない資源があるので、ロックを保持する: " + ", ".join(unconfirmed)
         raise _finish_recovery_error(
             run_dir,
             run,
             7,
             "resources",
-            "停止を確認できない資源があるので、ロックを保持する: " + ", ".join(unconfirmed),
+            reason,
+            errors=[
+                {"check": "resources", "location": str(run_dir), "message": reason},
+                *_repair_stop_errors(run_dir, run),
+            ],
         )
     if _has_started_repair(run):
         run.state = "held"
@@ -7226,6 +7264,7 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
             "interrupted_repair",
             "結果の無い修復が残っているので、ロックを保持する。修復のプロセスが残っていないことを確かめ、"
             "recover にその事実を渡す",
+            errors=_repair_stop_errors(run_dir, run),
         )
     run.state = "ended"
     run.ended_at = now()
@@ -7233,12 +7272,15 @@ def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
     return _complete_finish(run_dir, run, existing, completing_release=False)
 
 
-def _finish_recovery_error(run_dir: Path, run: RunRecord, code: int, stage: str, reason: str) -> LoopError:
+def _finish_recovery_error(
+    run_dir: Path, run: RunRecord, code: int, stage: str, reason: str, *, errors: list[dict[str, Any]]
+) -> LoopError:
     return LoopError(
         code,
         stage,
         reason,
         cause="resources",
+        errors=errors,
         # next は、requires_input の確認を条件として next_operations の先頭に入る。
         next_command=command("recover", "--run", str(run_dir)),
         requires_input=CONFIRM_STOPPED,

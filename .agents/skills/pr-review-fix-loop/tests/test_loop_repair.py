@@ -10,9 +10,11 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -151,13 +153,13 @@ def test_failed_repair_command_skips_probe_and_rerun(loop: Any, env: Any, monkey
     probes: list[list[str]] = []
 
     def failed_command(
-        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
     ) -> tuple[int | None, str]:
         commands.append(list(argv))
         return 1, ""
 
     def unexpected_probe(
-        argv: Sequence[str], *, env: Mapping[str, str], timeout: float
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
     ) -> tuple[int | None, str, str]:
         probes.append(list(argv))
         return 0, "", ""
@@ -189,7 +191,7 @@ def test_repair_does_not_plan_when_the_pr_head_moved_during_the_repair(
     loop_env = env
 
     def failed_command_while_the_head_moves(
-        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
     ) -> tuple[int | None, str]:
         # 修復のコマンドの実行中に、別の作業が PR の HEAD を進める
         loop_env.push("修復の間に HEAD が動いた")
@@ -230,11 +232,15 @@ def test_probe_uses_the_agent_environment_like_the_runner(
     commands: list[list[str]] = []
     probes: list[dict[str, str]] = []
 
-    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+    def repaired(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str]:
         commands.append(list(argv))
         return 0, ""
 
-    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+    def probe(
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str, str]:
         probes.append(dict(env))
         return 0, "", ""
 
@@ -270,11 +276,15 @@ def test_catalog_refresh_does_not_inherit_the_controllers_agent_dir(
 
     commands: list[dict[str, str]] = []
 
-    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+    def repaired(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str]:
         commands.append(dict(env))
         return 0, ""
 
-    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+    def probe(
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str, str]:
         return 0, "", ""
 
     monkeypatch.setattr(loop, "run_repair_command", repaired)
@@ -309,14 +319,18 @@ def test_setup_provider_writes_the_checked_agent_dir_even_with_a_tilde_value(
     first = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
     assert first["next"][-3:] == ["repair", "--run", str(run_dir)]
 
-    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+    def repaired(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str]:
         # Command Code の setup を模す: PI_CODING_AGENT_DIR を展開せず cwd から解決したディレクトリに書く
         directory = cwd / env["PI_CODING_AGENT_DIR"]
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "models.json").write_text("{}\n", encoding="utf-8")
         return 0, ""
 
-    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+    def probe(
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str, str]:
         return 0, "", ""
 
     monkeypatch.setattr(loop, "run_repair_command", repaired)
@@ -339,11 +353,15 @@ def test_repaired_reviewer_is_not_repaired_again_in_the_run(
     commands: list[list[str]] = []
     probes: list[list[str]] = []
 
-    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+    def repaired(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str]:
         commands.append(list(argv))
         return 0, ""
 
-    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+    def probe(
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str, str]:
         probes.append(list(argv))
         return 0, "", ""
 
@@ -413,7 +431,9 @@ def test_started_repair_without_result_is_not_run_again(loop: Any, env: Any, mon
 
     commands: list[list[str]] = []
 
-    def command(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+    def command(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str]:
         commands.append(list(argv))
         return 0, ""
 
@@ -469,8 +489,8 @@ def test_recover_requires_stop_confirmation_for_a_started_repair(loop: Any, env:
     assert any("修復のプロセスが無いことを ps で確かめた" in note for note in saved["notes"])
 
 
-def test_interrupted_probe_of_a_shared_repair_points_recover_at_that_probe(
-    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+def test_interrupted_probe_reports_its_process_group_from_every_entry(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     env.template.write_text(
         env.template.read_text(encoding="utf-8").replace(
@@ -483,31 +503,78 @@ def test_interrupted_probe_of_a_shared_repair_points_recover_at_that_probe(
     adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": beta_failure})
     loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
 
-    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+    marker = tmp_path / "probe-pid"
+    child_pid: int | None = None
+    real_probe = loop.probe_launcher
+
+    def repaired(
+        argv: Sequence[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        timeout: float,
+        on_start: Callable[[int], None] | None = None,
+    ) -> tuple[int | None, str]:
         return 0, ""
 
-    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
-        if argv[0] == "fake-beta":
+    def probe(
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None] | None = None
+    ) -> tuple[int | None, str, str]:
+        if argv[0] != "fake-beta":
+            return 0, "", ""
+        assert on_start is not None
+
+        def interrupt_after_start(pid: int) -> None:
+            nonlocal child_pid
+            child_pid = pid
+            on_start(pid)
+            deadline = time.monotonic() + 5
+            while not (marker.exists() and marker.stat().st_size):
+                assert time.monotonic() < deadline, "probe did not write its PID"
+                time.sleep(0.01)
             raise SystemExit(143)
-        return 0, "", ""
+
+        return real_probe(
+            ["bash", "-c", 'echo "$$" > "$1"; exec sleep 30', "probe", str(marker)],
+            env=env,
+            timeout=timeout,
+            on_start=interrupt_after_start,
+        )
 
     monkeypatch.setattr(loop, "run_repair_command", repaired)
     monkeypatch.setattr(loop, "probe_launcher", probe)
 
-    with pytest.raises(SystemExit):
-        loop.repair(run_dir, github=env.github)
+    try:
+        with pytest.raises(SystemExit):
+            loop.repair(run_dir, github=env.github)
 
-    with pytest.raises(loop.LoopError) as error:
-        loop.recover(run_dir)
-    assert error.value.stage == "interrupted_repair"
-    assert (env.review_dir / "loop/lock.json").exists()
-    errors = error.value.details["rejection"]["errors"]
-    probe_agents = [
-        item["agent"] for item in errors if item["check"] == "interrupted_repair" and item.get("process") == "probe"
-    ]
-    assert probe_agents == ["beta"]
-    (repair,) = read(run_dir / "run.json")["repairs"]
-    assert (repair["state"], repair["exit_code"]) == ("succeeded", 0)
+        expected_group = int(marker.read_text(encoding="utf-8"))
+        capsys.readouterr()
+        diagnostic = None
+        for entry in ("recover", "review", "repair", "finish"):
+            args = [entry, "--run", str(run_dir)]
+            if entry == "finish":
+                args.extend(["--abort", "environment: 修復中に probe が中断された"])
+            assert loop.main(args) == 3, entry
+            result = json.loads(capsys.readouterr().out.splitlines()[-1])
+            assert result["stage"] == "interrupted_repair", entry
+            (item,) = [err for err in result["rejection"]["errors"] if err.get("process") == "probe"]
+            if diagnostic is None:
+                assert (item["agent"], item.get("process_group")) == ("beta", expected_group)
+                diagnostic = item
+            else:
+                assert item == diagnostic, entry
+            assert (env.review_dir / "loop/lock.json").exists(), entry
+        (repair,) = read(run_dir / "run.json")["repairs"]
+        assert (repair["state"], repair["exit_code"]) == ("succeeded", 0)
+    finally:
+        if child_pid is not None:
+            # bash は sleep に置き換わるので、自分の子が未回収の間だけグループを止めればよい。
+            with suppress(ChildProcessError):
+                if os.waitid(os.P_PID, child_pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child_pid, signal.SIGKILL)
+                os.waitpid(child_pid, 0)
 
 
 def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
@@ -539,11 +606,15 @@ def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
     commands: list[list[str]] = []
     probes: list[list[str]] = []
 
-    def command(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+    def command(
+        argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str]:
         commands.append(list(argv))
         return 0, ""
 
-    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+    def probe(
+        argv: Sequence[str], *, env: Mapping[str, str], timeout: float, on_start: Callable[[int], None]
+    ) -> tuple[int | None, str, str]:
         probes.append(list(argv))
         return 0, "", ""
 
