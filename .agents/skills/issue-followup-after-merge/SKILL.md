@@ -72,7 +72,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - オプションの検査より前に、`issue-to-pr` 4 章の「実行記録の準備」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" inspect` と `"$PARENT/.agents/scripts/issue_budget.py" start`）を 1 回行う。`inspect` の `--repo`・`--issue` には `survey` 出力の `issue.repo`・`issue.number` を渡す。
    - `issue-to-pr` からの引き継ぎでは、`issue-to-pr` が準備した ledger と `TARGET_STATE` をそのまま使い、やり直さない。
 8. **オプションの検査（単独指定のとき）:**
-   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper（`"$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options`、`"$ISSUE_TO_PR_DIR/scripts/implement_task.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_spec.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_design.py" check`）で、利用者が指定したオプションを検査する。終了コード 2 で拒否された場合は、準備した ledger を閉じて実行記録の投稿を試みてから（6 章の 3・7 章）、理由と `STATE` の完全パスを報告して止まる。
+   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper と同じ条件（`"$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options`、`--merge` が無ければ代わりに `"$PARENT/.agents/scripts/controller_runtimes.py" resolve`、`"$ISSUE_TO_PR_DIR/scripts/implement_task.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_spec.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_design.py" check`）で、利用者が指定したオプションと司令塔の登録を検査する。`check-options` には `--controller-runtime`（と、現在のモデルを得られた場合の `--controller-model`）を渡す。出力の `controller.model`（`resolve` では `model`）を保持し、`pr-review-fix-loop` の `start` の `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う。終了コード 2 で拒否された場合は、準備した ledger を閉じて実行記録の投稿を試みてから（6 章の 3・7 章）、理由と `STATE` の完全パスを報告して止まる。拒否は worktree・claim・PR の前に起きる。
    - `issue-to-pr` からの引き継ぎでは検査済みのため省略する。
 
 ## 3. 残作業の切り分け
@@ -483,6 +483,4 @@ PR ごとに次の順で行う。
 
 - **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`。引数から 2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときや自然文から選んだときは、`--merge`・`--spec-review`・`--design-review` を補わない。`change` で `pr-review-fix-loop`・`--spec-review`・`--design-review` を使う場合や `issue-to-pr` から引き継ぐ場合も、`issue-to-pr` の「ランタイムごとの違い」と同じ規則に従う。
 - **Pi:** `/skill:issue-followup-after-merge ...` から起動する。自然文だけで明示 `/skill:*` 限定の指示があるときは、読み取りだけで入力を解決して次の入口を案内して終える（`issue-to-pr` 1 章と同じ）。`--controller-runtime`・`--controller-model` の指定も `issue-to-pr` の「ランタイムごとの違い」に従う。
-- **agy の司令塔:** `issue-to-pr` から引き継いだ run は、`issue-to-pr` の「ランタイムごとの違い」の時点で確かめ済みなので重ねない。単独起動では次の 2 つを確かめる。
-  - **モデル ID:** 2 章の 5 の `survey` の出力で対象を表示した直後、2 章の 7 の「実行記録の準備」と worktree の前に、`.agents/review-records.md` 3 章の「司令塔のモデル識別子（agy）」で決める。決められなければそこで止まり、`/model` で確かめた slug を依頼の文に書いて起動し直すよう案内する。
-  - **自己レビューの割り当て:** `--merge` を適用する `change` を作ると決めた後、ボードの子の claim の取得・`recheck`・worktree の前に、`pr-review-fix-loop` の「ランタイムごとの違い」の「agy の司令塔の自己レビュー」で割り当てを確かめる。`self` が含まれれば止まり、pr-review-fix-loop の同じ項目の書き方（指定があれば置き換え、無ければ足す）で、自己レビューの担当を外部担当にして起動し直すよう案内する。claim を取る前に止まるので、ボードの子へは投稿せず、このスキルの 7 章「停止時の報告」に従う。
+- **司令塔の登録と自己レビュー:** `issue-to-pr` から引き継いだ run は、`issue-to-pr` の 2 章の 2 で確かめ済みで、保持した `controller.model`（`resolve` では `model`）をそのまま使う。単独起動では 2 章の 8 の検査が、未登録の司令塔と、自己レビューに対応していない司令塔への `self-review` の `self` の割り当てを終了コード 2 で拒否する。扱いは `pr-review-fix-loop` の「ランタイムごとの違い」の「司令塔の登録と自己レビュー」に従い、拒否が claim の取得の前なので、ボードの子へは投稿せず、このスキルの 7 章「停止時の報告」に従う。agy の司令塔も、モデルの slug が無いことや既定の `self-review = self` を理由に止まらない（モデルは `issue-to-pr` の「ランタイムごとの違い」の `--controller-model` のとおり）。

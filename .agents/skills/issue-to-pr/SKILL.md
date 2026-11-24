@@ -139,14 +139,23 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
    - **ボードの親の直接入力の判定（実行記録の準備より前）:** `resolve_issue.py` 成功 JSON の `body` のコードフェンス外・行頭に親 board 開始マーカー `<!-- planning-parallel-issues:board:` がある（かつ子マーカー `<!-- planning-parallel-issues board:... -->` ではない）ことを確認した場合、このスキルは親からの子の選択や親丸ごとの実装を担当しないため、**4 章の実行記録の準備・設定検査（`check-options` 等）・worktree・claim に進む前に対象外として案内のみで停止する**。親を丸ごと実装せず、自動で親選択へも戻らない。利用者に `planning-parallel-issues`（Pi の `/sp-*`・`/skill:*` 限定セッションでは `/skill:planning-parallel-issues` 等）で子を選ぶか、実装したい子の URL・`#番号` を直接指定して再開するよう案内して終える。なお、子マーカー `<!-- planning-parallel-issues board:... -->` がある子、native Sub Issue があるだけの通常 Issue、コードフェンスや引用内の例としてマーカーが書かれているだけの Issue はこの対象外判定で止めない。
    - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。求められないとき、登録された `path` に何も無い（clone が無いだけ）なら、`project_clone` が案内する `prepare <name>` を 1 回実行してから `project_clone` をやり直す（AGENTS.md の「clone が無ければ」の手順）。`path` に別のリポジトリやファイルがある、`prepare` が失敗した、またはやり直しても求められないときは、下の「着手前の確認の拒否の扱い」に従う。入力・所有者を確定できずに止まる場合は、session・ledger を作らない。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧でプロジェクトを検査したことにしない。
    - **対象が確定したら（ボード親でないと確認した後）、設定検査の前に 4 章の「実行記録の準備」を行う。**`inspect` を行ったときは、その `metadata`（見積もり）と `size` を報告し、観測不能・旧書式・壊れ/未知・L/XL でも停止しない（4 章）。
-   - `merge` が `null` でなければ、続けて**親の main worktree の** `loop.py` でループ用オプションと agent-runner の設定を検査する。`loop_args` の要素を順に、それぞれ 1 つの引数として渡す。
+   - `merge` が `null` でなければ、続けて**親の main worktree の** `loop.py` でループ用オプション・司令塔の登録・agent-runner の設定を検査する。司令塔の `--controller-runtime` と、現在のモデルを得られた場合だけ `--controller-model` を渡し（「ランタイムごとの違い」）、その後に `loop_args` の要素を順に、それぞれ 1 つの引数として渡す。
 
      ```bash
      uv run --project "$PARENT/tools/devenv" --locked python \
-       "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options <loop_args の各要素>
+       "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options \
+       --controller-runtime "<ランタイム>" [--controller-model "<現在のモデル>"] <loop_args の各要素>
      ```
 
-     `loop_args` が空なら引数なしで実行する（既定の雛形を検査する）。exit 0 なら、出力の `options`・`assignments` を Spec の決定記録に写す。exit 2 なら `reason`（argparse の拒否は stderr）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
+     `loop_args` が空なら司令塔の引数だけで実行する（既定の雛形を検査する）。exit 0 なら、出力の `options`・`assignments` を Spec の決定記録に写し、出力の `controller.model` を保持する（5 章の `start` の `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う）。exit 2 なら `reason`（argparse の拒否は stderr）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
+   - `merge` が `null` なら、`loop.py check-options` の代わりに、実行記録の `model` を `controller_runtimes.py resolve` で決める。`--model` は現在のモデルを得られた場合だけ渡す。
+
+     ```bash
+     uv run --project "$PARENT/tools/devenv" --locked python \
+       "$PARENT/.agents/scripts/controller_runtimes.py" resolve --runtime "<ランタイム>" [--model "<現在のモデル>"]
+     ```
+
+     exit 0 なら出力の `model` を保持する。exit 2 なら標準エラー出力の理由を読み、下の「着手前の確認の拒否の扱い」に従う。
    - `--merge` の有無と関係なく、続けて Plan の実装の担当を検査する。`implement` が `null` でなければ `--implement <implement の値>` を付け、`null` なら付けない。
 
      ```bash
@@ -235,6 +244,7 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
 `base_info.py` は拒否時（argparse の usage エラーを除く）に stdout の `rejection` で `target`（拒否した対象）、`errors`（検査の全エラー）、`preserved`（保全した記録・資源）、`next_operations`（次に取れる正規の操作とその条件）を返す。`next_operations` が空なら、helper の中で続ける正規の操作は無い。司令塔が入力を組み立て直す場合は、元の指定を変えず、拒否された操作で新たな記録や起動が無かったことを確かめる。`resume_check.py` は `stop` のとき `reasons`・`resources`・`checks` で検出した全エラーと資源を返す。終了コード 2 で JSON が無いときは stderr を読む。停止の報告には、実際に当たった分岐、根拠、保全したものと使えなかった手段を残す。
 
 - **`resolve_issue.py`・`loop.py check-options`・`implement_task.py check`・`review_spec.py check`・`review_design.py check`（A-1・A-4）:** 終了コード 2 の拒否を読み、司令塔が `INPUT` の切り出しや引数の並べ方を誤っただけなら、利用者の指定を変えず組み立てだけを直し、同じ検査をやり直す（(a)。同じ訂正は繰り返さない）。未知・重複・値の無いオプション、`--merge` なしのループ用オプション、設定に無い agent、未登録のリポジトリ、PR や closed の参照など、利用者の指定そのものが拒否された場合は、指定を読み替えると別の run になるため条件 4 で止まる。未登録のリポジトリから別の登録先を推測しない。設定・雛形の不整合（`agents` が 2 つ以上、役割の `writes` の不一致、`fallback` と同じ名前の agent など）は作業範囲外の設定を書き換えず、理由を報告して条件 4 で止まる。`resolve_issue.py` で読み取りが一時的に失敗した場合は「停止時の報告」に従い、間をおいて 1 回だけ実行し直す。
+- **司令塔の登録の拒否（`loop.py check-options`・`controller_runtimes.py resolve`）:** 司令塔の runtime 名の写し違いなら、正しい名前で同じ検査をやり直す。未登録の司令塔は登録と対応が要るので、自分で登録せずに条件 4 で止まる。自己レビューに対応していない司令塔への `self-review` の `self` の割り当ても条件 4 とし、pr-review-fix-loop の「ランタイムごとの違い」の「司令塔の登録と自己レビュー」の書き方で再開のコマンドを案内する。どちらも worktree・claim・PR の前に止まる。
 - **ボードの親の判定（A-2）:** 2 章 2 の案内のみとし、司令塔は子の選択を自動でやり直さない。親からの子の選択は担当外であり、この範囲のまま実装に進めない（条件 4）。
 - **`project_clone`・`prepare`（A-3）:** 初回の `prepare` がネットワークや API の一時的な原因で失敗したら、司令塔は登録された `path` に何も作られていないことを確かめ、間をおいて 1 回だけ `prepare` を実行し直し、成功したら `project_clone` をやり直す。`path` に別のリポジトリ・ファイルがある場合や、やり直しても登録先の checkout を確定できない場合は、他者の物を退かしたり未確認の checkout を使ったりせず、条件 3 で止まる。
 - **`survey` の拒否（A-8）:** 2 章 4 のとおり、司令塔は組み立ての誤りを (a) として直すか、一時的な失敗なら新しい `--state` で間をおいて 1 回だけ実行し直す。それでも競合を判定できなければ、他者の作業に重ねるおそれがあるため条件 3 で止まる。
@@ -1196,7 +1206,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    - `target`: `TARGET_STATE` の絶対パス（再開で `previous_target` があるときは前 run の state）
    - `repository`・`number`: `resolve_issue.py` の `repo`・`number`
    - `ledger`: `LEDGER` の絶対パス
-   - `runtime`: 司令塔のランタイムの小文字の名前（`--controller-runtime` と同じ値。例: `claude-code`・`pi`・`agy`）。`model`: 実際に観測したモデル ID（推測しない。agy は `.agents/review-records.md` 3 章の「司令塔のモデル識別子（agy）」に従う）
+   - `runtime`: 司令塔のランタイムの小文字の名前（`--controller-runtime` と同じ値。例: `claude-code`・`pi`・`agy`）。`model`: 2 章の 2 で保持した値（`check-options` の出力の `controller.model`、`merge` が `null` の run は `controller_runtimes.py resolve` の `model`）。未観測の値（`<runtime>-unobserved`）もそのまま書き、推測で置き換えない。値を得る前に止まったときは、得られた現在の値か `<runtime>-unobserved` を書く
    - `session`: ランタイムのセッション ID。取れなければ `null`
    - `outcome`: `pr_created`・`merged`・`stopped`
    - `tasks`: 計測した主要 Task/phase の `{"name": ..., "minutes": ...}` の配列。`TASK_RECORD` の依頼回数・担当の所要時間はここへ足さず、能動時間に二重加算しない。会話の中の自然文で再開してオプションを引き継いだときは、1 章の「会話の中の自然文による再開」の「記録」にある文の形と実測時間で 1 件を加える。
@@ -1235,10 +1245,12 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 
    作り直しで照合した `PUSHED_SHA` は新しい run の開始時の `ADOPTED_HEAD` として保持する。新しい run の各 `cycle-begin` が返す `head` が、その時点の `PUSHED_SHA`（最初は `ADOPTED_HEAD`、修正の push の後は更新後の値）と一致した場合だけレビュー・計画へ進む。一致しなければ後続の操作をせず `finish --abort` で終え、6 とこの照合をやり直す。ループ内の `head_moved` の判定は変えない。
 
+   `--controller-model` には、初回は 2 章の 2 の `check-options` の出力の `controller.model` を、作り直しでは前の run の `run.json` の `controller.model` を渡す（未観測の値もそのまま渡し、モデルを取り直さない）。`--controller-runtime` も同じ run の値を渡す。
+
    ```bash
    uv run --project "$PARENT/tools/devenv" --locked python \
      "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" start "$PR_URL" \
-     --controller-model "<あなたの正確なモデル ID>" --controller-runtime "<ランタイム>" \
+     --controller-runtime "<ランタイム>" --controller-model "<check-options または前の run の controller.model>" \
      --issue-number "$NUMBER" \
      <loop_args の各要素>
    ```
@@ -1344,8 +1356,5 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 - **すべてのランタイム:** `--spec-review` を書いた run では、Pi の `/sp-brainstorm`・`/skill:issue-to-pr`・`/skill:planning-parallel-issues` から入った run でも、Spec レビュー（4 章の 4）を同じ手順で行う。opt-in と、ランタイムの承認・ツール制限は変えない。`--design-review` を書いた run も、Pi の入口から入った run でも、設計レビュー（4 章の 3 と「設計のレビュー」）を同じ手順で行う。
 - **完了通知の有無によらない操作:** Pi など完了通知の無いランタイムでも、`loop-chain`・`loop-chain-status`・`pr-create` は同じ手順で前景で実行し、終了コードと出力を確認してから次に進む。
 - **Pi:** `/skill:issue-to-pr` の引数（または明示 `/skill:planning-parallel-issues` で親から選択した子の完全 URL と利用者の元オプション）から、2 章の規則で `INPUT` を切り出す。`/sp-brainstorm` から入るときは、Issue の直後にオプションを続ける（`/sp-brainstorm <Issue URL> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] issue-to-pr を使い、推奨案で進めて途中で止めずに PR まで作成せよ`）。`--merge`・`--spec-review`・`--design-review` は利用者の入力にその語があるときだけ有効で、`INPUT` は `/sp-brainstorm` の引数から同じ規則で切り出す。1 章の入口を案内するときも、利用者が書いた `--implement`・`--spec-review`・`--design-review`・`--merge`・ループ用オプションだけを含める。`/sp-*`・`/skill:*` 限定のセッションでは自然文の再開でも入口の案内で終える。それ以外の明示入口から始めた会話では、1 章の「会話の中の自然文による再開」に従う。
-- **`--controller-model`・`--controller-runtime`:** `--controller-runtime` は司令塔のランタイムの小文字の名前で、Claude Code なら `claude-code`、Pi なら `pi`、agy なら `agy`（ほかのランタイムは pr-review-fix-loop の「起動」の規則に従う）。`--controller-model` は pr-review-fix-loop の「ランタイムごとの違い」に従う（Pi は pi-model-name のスキルで `PI_PROVIDER` と `PI_MODEL` を確かめる）。
-- **agy の司令塔:**
-  - **モデル ID:** 2 章の 2 で対象（`repo` と `title`）を表示した直後、4 章の「実行記録の準備」の前に、`.agents/review-records.md` 3 章の「司令塔のモデル識別子（agy）」で決める。決められなければ session を作らずに止まり、`/model` で確かめた slug を依頼の文に書いて起動し直すよう案内する。利用者にしか確かめられない値なので、1 章の「人にしか出せない」場合に当たる。run を始めていないので実行記録は作らず、ペイン名は 3 章の想定された停止として変えない。
-  - **自己レビューの割り当て:** 2 章の 2 の `loop.py check-options` の出力の `assignments.fix.self-review`（`agents`・`fallback`）を着手時に保持し、この run がループを使う経路だと確定した後、worktree・claim・PR の操作より前に、pr-review-fix-loop の「ランタイムごとの違い」の「agy の司令塔の自己レビュー」で確かめ、`self` が含まれれば止まる。確定する時点は、`survey` の `route` が `initial` か `resume_check` で引き継ぐ経路で 2 章の 5 で `--merge` を適用すると決めた後（`BASE` が `main` で、上流の branch ではない）と、`followup` に引き継いだ run では `issue-followup-after-merge` が `change` を作り `--merge` を適用すると決めた後である。`change` が無い run と `--merge` を適用しない run はループを使わないので止めない。
-  - **止まるとき:** 「停止時の報告」に従う。利用者の指定どおりに続ける経路が無いので最終停止の条件 4 とする。一般 Issue は ledger を閉じて `stopped` で実行記録を投稿する。ボードの子は claim を取る前に止まるので、子へは実行記録も状況コメントも投稿しない。案内には、pr-review-fix-loop の「ランタイムごとの違い」の「agy の司令塔の自己レビュー」の書き方（指定があれば置き換え、無ければ足す）で、自己レビューの担当を外部担当にした再開のコマンドを書く。ペイン名は想定された停止として変えない。
+- **`--controller-model`・`--controller-runtime`:** `--controller-runtime` は司令塔のランタイムの小文字の名前で、`.agents/scripts/controller_runtimes.py` に登録した名前（Claude Code なら `claude-code`、Pi なら `pi`、agy なら `agy`。ほかのランタイムは pr-review-fix-loop の「起動」の規則に従う）。`--controller-model`（`controller_runtimes.py resolve` では `--model`）は pr-review-fix-loop の「ランタイムごとの違い」の方法で得た現在の値で、得られなければ省く（Pi は pi-model-name のスキルで `PI_PROVIDER` と `PI_MODEL` を確かめる。agy は利用者が依頼の文か会話で伝えた slug だけを使い、無ければ省いて `agy-unobserved` で進める）。モデルを得られないことだけを理由に止まらない。
+- **司令塔の登録と自己レビュー:** 未登録の司令塔と、自己レビューに対応していない司令塔への `self-review` の `self` の割り当ては、2 章の 2 の `check-options`（`merge` が `null` の run は `controller_runtimes.py resolve` で未登録だけ）が終了コード 2 で拒否する。worktree・claim・PR の前に止まり、扱いは 2 章の「着手前の確認の拒否の扱い」と pr-review-fix-loop の「ランタイムごとの違い」の「司令塔の登録と自己レビュー」に従う。agy の司令塔は登録済みで自己レビューにも対応しているので、既定の `self-review = self` のまま進める。

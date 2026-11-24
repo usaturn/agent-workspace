@@ -23,12 +23,13 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - 保存先は親の main worktree の `reviews/<owner>/<repo>/#<PR>-<branch>/`。PR 番号は親 origin の repo、URL はその repo を使う。別 repo の同じ番号を探さない。プロジェクト・外部の PR も保存先と対象 checkout を混同しない。
 - 自モデルの既存レビューは `previous_review` の snapshot だけを読む。ライブ destination、他モデルのレビュー本文は、重複確認・重点観点・反証を含むどんな目的でも読まない。親の旧配置・旧配置の `public/reviews/`・PR に同梱された reviews も同じ。
 - PR head と reviewed commit を区別する。通常は同じ SHA。明示 `--review-commit` は未 push でもよいが full SHA を渡し、その object を持つ main checkout を `--source-root` に指定する。linked worktree の object はmain checkoutと共有される。
-- 単独実行（`--request` なし）は `<model>.md`（明示 commit は `<model>-commit-<fullSHA>.md`）、runner 経由（`--request`）は `<model>--<agent_id>.md`（明示 commit は `<model>--<agent_id>--commit-<fullSHA>.md`）。同じ PR・model・担当（runner 経由）・モード・対象の更新は同じファイルを上書きする。区切り `--` は予約しており、新しく作るセッションではモデル名・`agent_id` に含められない。変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める。通常 head・指定 commit・別 commit の結果は混ぜない。パスを手で組み立てない。
+- 単独実行（`--request` なし）は `<model>.md`（明示 commit は `<model>-commit-<fullSHA>.md`）、runner 経由（`--request`）は `<model>--<agent_id>.md`（明示 commit は `<model>--<agent_id>--commit-<fullSHA>.md`）。司令塔自身の自己レビュー（`--self-review-planning`）は `agent_id` を `self` とした同じ形（`<model>--self--commit-<fullSHA>.md`）。同じ PR・model・担当（runner 経由）・モード・対象の更新は同じファイルを上書きする。区切り `--` は予約しており、新しく作るセッションではモデル名・`agent_id` に含められない。変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める。通常 head・指定 commit・別 commit の結果は混ぜない。パスを手で組み立てない。
 - 初回も更新も、prepare が返した merge-base から reviewed commit までの**全体 diff**を読む。commit 単体差分、前回からの増分、動いている PR の live diff を代用しない。rebase 後も同じ。
 - 継続指摘は ID・タイトル・検出時 HEAD を保持する。解消を確かめたものだけ Resolved へ、未再検証は Pending previous findings へ。既存 history / Resolved は順序を保持する。旧形式の不明 SHA を推測せず、安全に解釈できなければ上書きしない。
 - 実コードパス・依存関係・既存のガードを読み、報告前に反証する。推測・非現実的なエッジケース・好み・大規模改変の提案ではなく、具体的で実行可能な欠陥を報告する。
 - active のみを件数表へ数える。Decided / Pending / Resolved / Unverified は active JSON に入れない。新規 ID は全節で衝突させない。確認不足は coverage と Pending も見て判定する。
 - 保存時の worktree commit / PR head / API / destination の検査は予算より優先する。不一致や取得不能を指摘0にしない。予算超過時は新規調査を止め、未確認を明記して保存へ進む。自動延長・再委譲をしない。
+- **司令塔自身の自己レビュー:** PR 修正ループの司令塔が、担当が `self` の自己レビューを自分で行うときは、`--request` の代わりに `--self-review-planning <planning_file>`（`run_roles.py --phase self-review` に渡した planning）と `--self-review-owner <ROUND_DIR>`（`run_roles.py` の `--owner` に渡した値）を、`--review-commit`・`--source-root` と一緒に渡す。helper は現在のループの run と `run_roles.py` の 1 回枠の証跡・`roles.json` に結び付くことを照合し、binding を `agent_id: self`・`role: self-review` にする。`--request`・`--tool-commit` とは併用できない。`complete` が実行記録を確定できなければ、公開を取り消して `stop` を返す（やり直しは無い）。手順は [noninteractive.md](references/noninteractive.md#prepare)。単独の `/pr-review` はこの経路を使えない（#1345）。
 - PR 修正ループの inspect として起動されたときは、依頼文に `tool_commit` がある場合だけ、起動した cwd（runner の attempt worktree）にあるこの SKILL.md・参照文書・helper を、その commit の版として使う。親 main checkout の同名ファイルを使わない。prepare と、state の無い fail には `--tool-commit` を渡す。固定した checkout の追跡ファイルが変わったときの失敗は、理由コード `review_tool_changed` で返す。`tool_commit` が無い旧 run では、依頼文の `tool_root` の版の skill・参照文書・helper を使い、`--tool-commit` を渡さない。
 - 非対話は質問せず、認証や権限を迂回しない。本文は日本語。**非対話では挨拶・開始宣言・進捗説明・完了説明を含む途中の自然言語メッセージを一切出さない**。ツールだけで作業し、phase の記録は draft へ書く。helper の拒否は[拒否と呼び直し](references/noninteractive.md#拒否と呼び直し)に従う。最終応答は、[最終応答の payload](references/noninteractive.md#最終応答の-payload)が示す helper の標準出力の JSON object を、キーや値を変えずそのまま 1 回だけ返す（Devin は以下の JSON コードフェンスに載せる）。
 - 必要な追加スクラッチは親 main の `agent_tmp.py mkdir pr-review-scratch-<PR>` で作る。セッション名 `pr-review-<PR>-*` を追加スクラッチに流用せず、session.json を複製しない。根拠を本文へ移し、不要と確認した自身の scratch だけを AGENTS.md「一時ファイル・ディレクトリの削除」のガード（`agent_tmp.py rm`）で削除する。残す場合は完全パスを報告する（[AGENTS.md](../../../AGENTS.md)の保存場所を参照）。
@@ -40,8 +41,9 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - Devin headlessでは途中のassistant説明もstdoutへ連結されるため、中間messageを抑止する。禁止指示だけで漏れを保証できないので、**最終応答の JSON を 1 つの `json` コードフェンスで囲む**。JSONの外に説明を付けず、途中にJSONフェンスを出さない。既存Devin adapterがこの形式をobjectとして回収するため、共有Request/Receipt/Resultやpayloadの内容は変更しない。Devin は冒頭の対象 PR 行だけを補間する。本文の `＄ARGUMENTS` / `＄1`〜`＄9` を説明やシェルの位置引数へ半角で書かない。空欄・ドル記号始まりは PR 未指定。モデルは現在のシステム提示 `You are powered by <MODEL>` を使い、過去 transcript や要求した設定を使わない。
 - Pi は自身の bash で `PI_PROVIDER` と `PI_MODEL` の両方を確認する。どちらか空なら履歴の model_change・設定にfallbackせず失敗する。
 - Codex は `--model-name` を渡さず、helper が現在の `CODEX_THREAD_ID` の rollout から確定する。未完の末尾だけを無視し、壊れた完了行・モデル欠落は拒否する。
-- agy は `--model-name` を通常省略し、`--request` を必須で渡す。helper が同じ attempt の stdout 先頭 `init`（`init.model` と top-level `conversation_id`）から実測 model と会話 ID を観測して使う。明示した `--model-name` は観測値と一致しなければ拒否され、init を観測できなければ failed になる。設定の model・自己申告・最新ログの探索で観測を代用しない。
+- agy には 2 つの経路がある。外部担当（runner の試行）は `--model-name` を通常省略し、`--request` を必須で渡す。helper が同じ attempt の stdout 先頭 `init`（`init.model` と top-level `conversation_id`）から実測 model と会話 ID を観測して使う。明示した `--model-name` は観測値と一致しなければ拒否され、init を観測できなければ failed になる。設定の model・自己申告・最新ログの探索で観測を代用しない。司令塔自身の自己レビューは `--request` の代わりに `--self-review-planning` を渡し（上の「実行時の共通規則」）、`--model-name` には利用者がその時点で伝えた slug だけを渡し、無ければ省く（`agy-unobserved` で保存する）。単独の `/pr-review` を agy の司令塔で実行する経路は #1345 で扱う。
 - Codex・agy 以外の runtime は、現在提示された正確な model ID だけを `--model-name` に渡す。系列名・過去成果・設定から推測しない。未知の provider / effort / session / CLI は unknown、未計測の待ちは null。設定のrequested値をactualに写さない。
+- 司令塔自身の自己レビューで現在の値の取得元が無いとき（Codex は `CODEX_THREAD_ID` が無い、Pi は `PI_PROVIDER`・`PI_MODEL` がどちらも無い、ほかは `--model-name` を省いた）は、失敗せず `<runtime>-unobserved` で保存する。観測元の矛盾（Pi の片方だけ、`--model-name` の食い違い、Codex への `--model-name`）は今までどおり拒否する（`.agents/review-records.md` 3 章の「司令塔のモデル」）。
 
 ## 手順
 
@@ -248,7 +250,7 @@ Issue・仕様に無い機能や形式を受け入れ条件に足して、実装
 - Review history の時刻は `$REVIEWED_AT`（`date -u +"%Y-%m-%dT%H:%M:%SZ"`）を使う。HEAD は `$SHORT_HEAD`（prepare が返す `short_head`。`reviewed_head` の先頭 12 文字）。Mode は `$PREVIOUS_REVIEW` が空なら `Initial`、snapshot があれば `Update`。明示 commit でも同じ値を使い、指定内容は保存名、候補JSONの `reviewed_head`、Review timing の `pr_head` / `review_kind`、Review coverage に残す
 - 既存 Review history 行と既存 Resolved findings は削除・並べ替えず、今回分だけ追記する。同じ HEAD でも追記する
 - Resolved findings が無い初回で解消も無い場合はセクションを省略してよい。更新で既存 Resolved findings がある場合は維持する
-- `レビュアー` の行には、ランタイムが提示した正確なモデル識別子（`prepare` に渡した実測値。Codex では現在の session metadata から確定した値、agy では helper が同じ attempt の init から観測した値）と、ランタイムの小文字の名前（Claude Code は `claude-code`、Devin は `devin`、Codex は `codex`、pi は `pi`、agy は `agy`）を書く（形式の定義元 3 章）
+- `レビュアー` の行には、ランタイムが提示した正確なモデル識別子（`prepare` に渡した実測値。Codex では現在の session metadata から確定した値、agy では helper が同じ attempt の init から観測した値。司令塔自身の自己レビューで取得元が無ければ `<runtime>-unobserved`）と、ランタイムの小文字の名前（Claude Code は `claude-code`、Devin は `devin`、Codex は `codex`、pi は `pi`、agy は `agy`）を書く（形式の定義元 3 章）
 - Merge recommendation は `Request changes`・`Needs manual verification`・`Approve` のどれかをそのまま先頭に書き、続けて理由を 1 文書く
 - `## Review history` の見出しと 3 つの列は変えない（PR 修正ループが読む）
 

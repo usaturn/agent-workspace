@@ -28,11 +28,17 @@ argument-hint: "<PR番号またはURL> [--max-cycles N] [--hold-action skip|fix]
 
 利用者が渡した PR とオプションを、そのまま `start` に渡す。オプションを足したり、既定値を作ったりしない。issue-to-pr から呼ぶときだけ、検査済みの `merge.loop_args` とは別に、入力解決・所有者確認済みの対象 Issue 番号を `--issue-number N` として渡す（表示用の内部コンテキストで、マージ権限や対象 Issue を推測する用途には使わない）。`TOOL_ROOT` は親の main worktree（`.agents/scripts/agent_tmp.py root` が出力するパス）にする。feature worktree の `loop.py` を使わない（PR で変更中のスキル・helper でレビューさせない）。
 
+`start` の前に、利用者のオプションのうち `check-options` が受け付けるもの（`--max-cycles`・`--hold-action`・`--assign`・`--template`）だけを、値と順を変えずに `check-options` に渡す（`--fresh-review` は `start` 専用なので `start` にだけ渡す）。`--controller-model` は現在のモデルを得られたときだけ渡す（「ランタイムごとの違い」）。出力の `controller.model` を、`start` の `--controller-model` と、review-fix-planning が状況コメントに使う `MODEL_NAME` にする。
+
 ```bash
 TOOL_ROOT="$(git rev-parse --show-toplevel)"  # このスキルを読んだ親リポジトリの checkout
 uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
+  "$TOOL_ROOT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options \
+  --controller-runtime "<ランタイム>" [--controller-model "<現在のモデル>"] \
+  <check-options が受け付ける利用者のオプション>
+uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
   "$TOOL_ROOT/.agents/skills/pr-review-fix-loop/scripts/loop.py" start "<PR>" \
-  --controller-model "<あなたの正確なモデル ID>" --controller-runtime "<ランタイム>" \
+  --controller-runtime "<ランタイム>" --controller-model "<check-options の controller.model>" \
   <利用者が指定したオプション>
 ```
 
@@ -40,7 +46,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 引数の書式の誤りでも、標準出力に `stage: arguments` と `rejection.cause: input` を含む JSON が出る。終了コード 2 と標準エラー出力の usage は変わらない。この場合は「守ること」の括弧書きよりも、ここで述べた出力に従う。
 
-- `--controller-model` は、review-fix-planning が状況コメントに使う `MODEL_NAME` と同じ値にする。`--controller-runtime` は司令塔のランタイムの小文字の名前（規則は [.agents/review-records.md](../../review-records.md) 3 章。`unknown` は使えない。例: `claude-code`・`devin`・`pi`・`codex`・`cursor`・`agy`）。
+- `--controller-runtime` は司令塔のランタイムの小文字の名前で、`.agents/scripts/controller_runtimes.py` に登録した名前（規則は [.agents/review-records.md](../../review-records.md) 3 章。`unknown` は使えない。例: `claude-code`・`devin`・`pi`・`codex`・`cursor`・`agy`）。`--controller-model` は省くと `<runtime>-unobserved` になる。`start` の `--controller-model` は `MODEL_NAME` と同じ値にし、run の途中でモデルが変わっても、その run では変えない。
+- 作り直し（`--continue-from`・`--launch-from`・`--base-merge` で始める新しい run）の `start` には、前の run の `run.json` の `controller`（`runtime`・`model`）をそのまま渡す。未観測の値も渡し直す。
 - `--max-cycles N`: サイクルの上限（1〜10、既定 3）。
 - `--hold-action skip|fix`: 利用者が指定したときだけ渡す。新規起動で未指定なら helper が `skip` を適用する。明示した `skip`・`fix` はそのまま適用する。
 - `--assign ROLE=AGENT[,AGENT]`（複数可）: `inspect`（レビュアー、複数可）と、`implement`・`self-review`・`fix-check`（各 1 つ。review-fix-planning の `run_roles.py` に渡す）。agent は agent-runner の設定に定義された名前。
@@ -51,8 +58,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 - `--template`: agent-runner の設定（既定は雛形 `.devcontainer/agent-runner.toml`）。
 - `--fresh-review`: 現在の HEAD のレビューの成果があっても、レビュアーを起動する。
 - `--base-merge <SHA>`: `--issue-number` と同じく、司令塔が base の取り込みの手順（[base-conflict.md](references/base-conflict.md)）で新しい run を始めるときに渡す内部の文脈である。利用者のオプションではなく、issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。`start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめ、違えば終了コード 2 で止まる。`run.json` の `base_merge` に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる。
-- `check-options`: `start` と同じオプション（`--fresh-review` を除く）と agent-runner の設定だけを、`start` と同じ関数で検査する。PR・ロック・run・GitHub・Herdr に触れず、記録を書かない。成功の出力の `options`・`assignments` は `start` が `run.json` に保存するものと同じで、`next` は null。issue-to-pr が `--merge` のとき、worktree を作る前に呼ぶ。
-- `start` の `config` や `check-options` の拒否では、`rejection.errors` を読み、`--assign`・`--template` などを利用者の元の指定と照合する。司令塔の写し違いや引数の並べ方の誤りなら、元の指定どおりに直して同じ操作を 1 回やり直す。指定どおりで拒否されたら、別の担当や `self` に切り替えず、理由を利用者に伝えて止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 4）。
+- `check-options`: `start` と同じオプション（`--fresh-review` を除く）・司令塔の登録・agent-runner の設定だけを、`start` と同じ関数で検査する。PR・ロック・run・GitHub・Herdr に触れず、記録を書かない。成功の出力の `options`・`assignments`・`controller`（`runtime`・`model`・`model_source`）は `start` が `run.json` に保存するものと同じで、`next` は null。単独起動では `start` の前に、issue-to-pr が `--merge` のときは worktree を作る前に呼ぶ。
+- `start` の `config` や `check-options` の拒否では、`rejection.errors` を読み、`--assign`・`--template` などを利用者の元の指定と照合する。司令塔の写し違いや引数の並べ方の誤りなら、元の指定どおりに直して同じ操作を 1 回やり直す。指定どおりで拒否されたら、別の担当や `self` に切り替えず、理由を利用者に伝えて止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 4）。司令塔の登録と自己レビューの対応による拒否は「ランタイムごとの違い」の「司令塔の登録と自己レビュー」に従う。
 - 対象は `usaturn` 配下の open な PR だけ（review-fix-planning と同じ）。
 - 終了コード 3（`lock_held`）では、`rejection.cause` を読む。ロックは古く見えても手で消さない。
   - `lock_stale`: 終わった run のロックが残っている。`next` の `status` で持ち主を確かめ、この依頼で保存した `start` の出力と一致するときだけ「止まったとき」の手順で解放を完了させる。解放の出力が `completed_release: true` なら、利用者の元の指定どおりに `start` を 1 回やり直す。
@@ -72,6 +79,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
      - 未照合の対の担当がすべて一次担当なら、どの成果も再利用せず、`review.mode: run` としてレビュアーを起動する。未照合の対はサイクルの記録の `review.unverified_saved` に残し、出力の `notes` に再利用しない理由を返す。一次担当でない担当（fallback だけの担当、割り当てに無い担当）が 1 人でも含まれる場合、その成果はこの run の一次担当では置き換わらず、計画の入力に混ざるため、サイクルを作らず終了コード 4（`reuse`）で止める。
      - この停止では `details.unverified` の担当、本文と候補一覧のパス・SHA-256、未照合の理由を読み、成果は変更・削除しない。`next` の `finish --abort`（`--abort=external: 固定した版で照合できない保存済みの成果がこの run の担当で置き換わらない`）でこの run を閉じる。利用者が指定した担当の割り当てを変えずに置き換える経路が無いことと、今の版には計画の入力から外す正規の経路が無いことを、[.agents/recoverable-failures.md](../../recoverable-failures.md) の「最終停止の条件」4・5 として、保全した成果とともに記録する。
      - 保存済み agy 成果は、同じ成果を指す実行記録の `runner` 欄（runner の後処理 attach-runner が書く）に停止確認済みの成功観測があり、model/session が一致することも必要である。この照合に失敗した成果は、終了コード 4（`reuse`、`next` は `finish --abort`）で止め、計画に渡さない。成果は変更・削除しない。この検査も `--fresh-review` で省かない。
+     - 司令塔自身の自己レビューの成果（provenance の `agent_id` が `self`、`role` が `self-review`）は、runtime を問わず、同じ reviewer・HEAD・成果 2 件のハッシュを持ち、`status` が `success` で `runner` 欄の無い実行記録が必要である。無ければ上と同じく止める（候補一覧が無く本文だけ残った場合も同じ）。この成果は外部 inspect の再利用には数えない。
    - 終了コード 4（`base_conflict`）: PR が base と競合している（`mergeable: false` かつ `mergeable_state: dirty`）。サイクルは作られない。`next` の `finish --abort` で終え、[base-conflict.md](references/base-conflict.md) の取り込みの手順に進む。レビュアーは起動しない。`mergeable` が `null`（計算中）・`true`、または `mergeable_state` がそれ以外なら、今までどおり進む。
    - `base_merge` のある run（`run.json`）の 1 サイクル目は、同じ HEAD の成果がレビューディレクトリにあっても再利用しない（`review.mode` は `run`）。解消を必ずレビュアーに確かめさせるためである。レビュアーは、PR の履歴にあるすべての取り込みの merge commit（前の run がレビューを経ずに終わった取り込みを含む）と、追随で直した箇所を確かめる（[base-conflict.md](references/base-conflict.md) の 10 節）。
 2. **`review`**: 全レビュアーが終わるまで同期で待つ（「監視」）。`accepted` と `rejected` を確かめる。`rejected` は失敗したレビュアーで、指摘 0 件ではない。`rejected_stage` は却下した段階（`runner`・`payload`・`binding`・`head`・`artifacts`）である。成功の出力で `next` が `review` または `repair` なら計画に進まず、返されたコマンドをそのまま実行する。`rerun` は再実行を終えた後の出力にも残るので、実行の要否は `next` で判断する。
@@ -246,8 +254,11 @@ loop の記録の形式・置き場所・終了コードは [references/records.
 
 - **起動**: Claude Code は `/pr-review-fix-loop <PR> ...`、Pi は `/skill:pr-review-fix-loop <PR> ...`。そのほかのランタイムは、このスキル（`.agents/skills/pr-review-fix-loop`）を明示して呼ぶ。
 - **`disable-model-invocation: true`**: Claude Code がモデルの判断でこのスキルを起動しないようにする設定。ほかのランタイムでも、本文の「明示的に起動したときだけ使う」を守る。issue-to-pr が `--merge` で呼ぶときは、Skill ツールで起動できないので、親の main worktree のこのファイルを読んで従う。
-- **`--controller-model`**: Pi は pi-model-name で `PI_PROVIDER` と `PI_MODEL` を確かめる。ほかのランタイムも、現在提示されている正確なモデル ID を使い、設定や過去の記録から推測しない。agy は [.agents/review-records.md](../../review-records.md) 3 章の「司令塔のモデル識別子（agy）」に従う。
-- **agy の司令塔の自己レビュー**: agy の司令塔は自己レビューを自分で行えない（pr-review の `prepare` は runtime `agy` に同じ runner の試行の `--request` を必須にし、その試行の `init` からモデルと会話 ID を観測する。対話の司令塔には試行が無い。[execution.md](../review-fix-planning/references/execution.md) の 2 節）。この項目を issue-to-pr・issue-followup-after-merge から参照する定義元とする。
-  - `start` の前に、利用者のオプションのうち `check-options` が受け付けるもの（`--max-cycles`・`--hold-action`・`--assign`・`--template`）だけを、値と順を変えずに `loop.py check-options` に渡す（`--fresh-review` は `start` 専用なので `start` にだけ渡す）。
-  - 出力の `assignments.fix.self-review` の `agents`・`fallback` に `self` が含まれれば `start` せず、自己レビューの担当を外部担当にした再開のコマンドを案内する。作り方: 利用者が `--assign self-review=...` を指定していれば、その指定を `--assign self-review=<外部担当>` に置き換え、指定していなければ `--assign self-review=<外部担当>` を足す。`loop.py` は同じ役割の `--assign` を 2 回受け付けないので、元の指定を残して足すと再開のコマンドは拒否される。司令塔は担当を自分で変えず、pr-review の照合を緩めない。
+- **`--controller-model`**: 現在のモデルは [.agents/review-records.md](../../review-records.md) 3 章の「司令塔のモデル」の表の方法で得る（Pi は pi-model-name で `PI_PROVIDER` と `PI_MODEL` を確かめる。agy は利用者が伝えた slug だけを使う）。得られなければ省き、設定や過去の記録から推測しない。
+- **司令塔の登録と自己レビュー**: この項目を issue-to-pr・issue-followup-after-merge から参照する定義元とする。
+  - `check-options`・`start` は、`.agents/scripts/controller_runtimes.py` に登録していない司令塔（`stage: arguments`）と、司令塔自身の自己レビューに対応していない司令塔への `self-review` の `self` の割り当て（`agents`・`fallback` のどちらでも。`stage: config`）を、終了コード 2 で拒否する。どちらも PR・ロック・run を作る前に止まる。
+  - 司令塔の runtime 名の写し違いなら、正しい名前で 1 回やり直す。未登録の司令塔は、登録と対応（review-records 3 章の「新しい司令塔を足すとき」）が要るので、自分で登録せずに理由を伝えて止まる（[最終停止の条件](../../recoverable-failures.md#最終停止の条件) 4）。
+  - 自己レビューに対応していない司令塔では、担当を自分で変えず、自己レビューの担当を外部担当にした再開のコマンドを案内して止まる（条件 4）。作り方: 利用者が `--assign self-review=...` を指定していれば、その指定を `--assign self-review=<外部担当>` に置き換え、指定していなければ `--assign self-review=<外部担当>` を足す。`loop.py` は同じ役割の `--assign` を 2 回受け付けないので、元の指定を残して足すと再開のコマンドは拒否される。
+  - 自己レビューに対応した司令塔（登録の `self_review` が真。agy もこれに当たる）は、`self-review = self` のまま `start` する。司令塔自身の自己レビューは、review-fix-planning の [execution.md](../review-fix-planning/references/execution.md) の 2 節のとおり、pr-review の `prepare --self-review-planning` で行う。単独の `/review-fix-planning`・`/pr-review` を agy の司令塔で実行する経路は #1345 で扱う。
+  - 外部担当の agy の成果の必須照合（「サイクル」の受け入れ・再利用）は変わらない。pr-review の照合を緩めない。
 - **監視の手段**: 上の「監視」と `.agents/monitoring-runtimes.md`。

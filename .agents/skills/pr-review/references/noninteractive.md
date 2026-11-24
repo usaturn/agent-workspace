@@ -8,8 +8,10 @@
 |---|---|
 | `--pr` | 必須。番号・`#番号`は親origin、URLはそのrepo。非対話で欠けたらfailed。別repoの同じ番号を探さない |
 | `--runtime` | 必須。claude-code / devin / pi / codex / cursor / agy |
-| `--model-name` | 現runtimeが提示した正確なモデルだけ。Codexは省略。Piは省略すれば実PI_MODELを使うがPI_PROVIDERも必須。agyは通常省略（helperが同じattemptのinitから観測）。明示時は観測値との一致が必要。指定値の不一致は拒否 |
-| `--request` | runnerが渡した実Request JSON。run_id/request_id/agent_id/roleを使用し、work_dir=cwd、result_shape=jsonを照合。agyでは必須（model/sessionの観測元は同じattemptのstdout）。非runnerなら省略し未観測をunknownにする |
+| `--model-name` | 現runtimeが提示した正確なモデルだけ。Codexは省略。Piは省略すれば実PI_MODELを使うがPI_PROVIDERも必須。agyは通常省略（helperが同じattemptのinitから観測）。明示時は観測値との一致が必要。指定値の不一致は拒否。司令塔自身の自己レビューでは、取得元が無ければ省いて `<runtime>-unobserved` で保存する（下の「司令塔自身の自己レビュー」） |
+| `--request` | runnerが渡した実Request JSON。run_id/request_id/agent_id/roleを使用し、work_dir=cwd、result_shape=jsonを照合。外部担当のagyでは必須（model/sessionの観測元は同じattemptのstdout）。非runnerなら省略し未観測をunknownにする |
+| `--self-review-planning` | 司令塔自身の自己レビューだけ。`run_roles.py --phase self-review` に渡した planning_file（`REVIEW_DIR/verified/<source HEAD 12 桁>.planning.json` の絶対パス）。`--request`・`--tool-commit` とは併用できず、`--review-commit` と `--self-review-owner` が必須 |
+| `--self-review-owner` | `--self-review-planning` と一緒にだけ使う。`run_roles.py` の `--owner` に渡した自分の `ROUND_DIR`。1 回枠の証跡の `owner_id` と完全一致で照合する |
 | `--review-commit` | 任意の40桁SHA。省略はresolve時のPR head。明示指定はPR全体の対象commitであり、commit単体diffの指定ではない |
 | `--source-root` | 対象commitを持つmain checkout（linked worktreeではない）。origin設定がPR base repoと一致すること。linked worktreeの未push commitはGitオブジェクトを共有するmain checkoutから読む。linked worktreeからは`git worktree list`の先頭等の既存main確認手順でmain checkoutを特定して渡す。省略は登録checkoutか一時clone |
 | `--records-comments` | 任意。PRコメントの全ページJSON（`gh api --paginate --slurp`の結果）。ローカル判断の記録も渡せる。共有parserで対象PRを照合・集約。省略なら同じPRのコメントを全ページ取得する |
@@ -54,17 +56,25 @@ uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" "${prepare_args[@]}
 
 固定した run では、prepare も complete も `HELPER_ROOT="$PWD"`（起動した cwd）の helper を、`TOOL_ROOT` の `tools/devenv` で実行する。依頼文の末尾の `json` コードフェンスに `tool_root`・`skill`・`helper` と 40 桁の `tool_commit` がある場合、prepare の `--tool-commit` の欠落・不一致は実行記録を作る前に拒否される。`next_operations` が示す SHA を渡して呼び直す。旧 run と単独レビューは `HELPER_ROOT="$TOOL_ROOT"` のまま、helper の HEAD を固定値として補わない。
 
-Codexはmodel-nameを省き、Piも現在envから読むときは省く。agyはmodel-nameを省き、requestを必須で渡す。helperはrequestが属する同じattemptのstdout先頭init（`init.model`とtop-level `conversation_id`）からmodel/sessionを観測する。明示したmodel-nameは観測値と一致しなければならず、initを観測できなければprepareはfailedになる。通常headならreview-commitを省く。非runnerならrequestを省く（agyを除く）。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
+Codexはmodel-nameを省き、Piも現在envから読むときは省く。外部担当のagyはmodel-nameを省き、requestを必須で渡す。helperはrequestが属する同じattemptのstdout先頭init（`init.model`とtop-level `conversation_id`）からmodel/sessionを観測する。明示したmodel-nameは観測値と一致しなければならず、initを観測できなければprepareはfailedになる。通常headならreview-commitを省く。非runnerならrequestを省く（agyは、下の司令塔自身の自己レビューのときだけ省ける）。source-rootやrecords-commentsも省略できる。既存の `pr_review_workspace.py create --target` / legacy呼び方は他callerの互換のため残すが、このskillの別手順にはしない。
 
 成功はexit0・`status: prepared`。返されたstate_file / worktree / draft / findings_draft / previous_review / destination / reviewer / reviewed_head / short_head / pr_head / base / records / diff_commandをそのまま使う。モデル名・パス・対象を作り直さない。`short_head` は `reviewed_head` の先頭 12 文字である。prepareはresolve、origin/commit object照合、PR head fetch、API head照合、fresh detached worktree、destination snapshot、merge-base、v2候補scaffoldを作る。merge-base用のbase fetchは、そのfresh worktreeの専用refに固定し、共有の追跡ref・tag・FETCH_HEADを更新しない。専用refは既存helperのworktree cleanupで一緒に消える。
 
 - 本体・参照の変数はprepareの値に対応する。WT=worktree、BASE=base、REVIEWED_HEAD=reviewed_head、SHORT_HEAD=short_head、PR_HEAD=pr_head、PREVIOUS_REVIEW=previous_review（nullなら空）。呼び出しを跨いでシェル変数が残るとは仮定しない。
 - `diff_command` は `git -C <WT> diff --find-renames <base>..<reviewed_head>`。全体を読み、変更ファイルは全文を読む。指定commitにliveのgh pr diffを混ぜない。
-- 保存名の stem は単独実行（`--request` なし）が `<model>`（指定 commit は `<model>-commit-<fullSHA>`）、runner 経由（`--request` あり）が `<model>--<agent_id>`（指定 commit は `<model>--<agent_id>--commit-<fullSHA>`）。同じ commit を PR head として読む場合と明示 commit として読む場合も別保存になる。区切り `--` は予約しており、新しく作るセッションではモデル名・`agent_id` に含められない。
+- 保存名の stem は単独実行（`--request` なし）が `<model>`（指定 commit は `<model>-commit-<fullSHA>`）、runner 経由（`--request` あり）が `<model>--<agent_id>`（指定 commit は `<model>--<agent_id>--commit-<fullSHA>`）、司令塔自身の自己レビューが `<model>--self--commit-<fullSHA>`。同じ commit を PR head として読む場合と明示 commit として読む場合も別保存になる。区切り `--` は予約しており、新しく作るセッションではモデル名・`agent_id` に含められない。
 - そのsave先のsnapshotが無ければ `Initial`、有れば `Update`（変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める）。指定commitでもhistoryのModeはこの2値のみとし、列とheadの12桁は維持する。指定commitは保存名、候補JSONの `reviewed_head`、Review timing の `pr_head` / `review_kind`、Review coverage で区別し、判断の記録が受け付けないModeを追加しない。
 - `records.decisions` のsources/state/history、最後のroundsのreviewed_head/outcome/commitを読み、本体の判断済み指摘と前回修正の重点確認へ使う。記録の取得失敗は「記録なし」と推測せずfailed。無い記録は空の状態として正常。
 - scaffoldのschema/kind/source/pr/reviewed_head/base/reviewer/skillは固定。変更できるのはcoverage/findings/unverified_candidates。coverage.readを実際の精読範囲で埋める。空scaffoldを指摘0として完了させない。固定項目を書き換えて complete が拒否されたときは、`rejection.errors` の該当項目の `expected` に prepare 時の値が返る。
 - 本文は出力templateに従い、同じ指摘・ID・位置を書く。draftが無い・JSONが無い・不整合なら保存成功にならない。
+
+### 司令塔自身の自己レビュー
+
+agy には 2 つの経路がある。外部担当（runner の試行）は上のとおり `--request` を渡し、同じ attempt の init で観測する。PR 修正ループの司令塔自身が、担当が `self` の自己レビューを行うときは、`--request` の代わりに `--self-review-planning` と `--self-review-owner` を渡す（agy に限らず、登録した司令塔の runtime すべてで同じ）。呼び方は review-fix-planning の `references/execution.md` の 2 節にある。単独の `/pr-review`（ループを使わない実行）はこの経路を使えない。agy の司令塔で単独の `/pr-review` を実行する経路は #1345 で扱う。
+
+- helper は、対象の解決の後・実行記録を作る前に、読み取りだけで次を照合する（失敗は `check: prepare.self_review`）。PR 修正ループのロックが指す run が `running` で、司令塔の runtime が `--runtime` と同じで、最新のサイクルが planning の `reviewed_head` を計画中である。planning の隣の 1 回枠の証跡（`.recovery` があればそれ、無ければ `.reservation`）が同じ PR・`--review-commit`・source head のもので、`owner_id` が `--self-review-owner` と一致する。証跡の出力先の `roles.json` の `rejection` が null で、self-review が `self` に割り当てられている（`run_roles.py` が終了コード 1 を返した batch や、外部担当に割り当てた自己レビューでは通らない）。
+- 通れば binding は `run_id`（batch）・`request_id`（self-review の Result）・`agent_id: self`・`role: self-review` になり、保存名に `self` が入る。
+- モデルはレビュー時点の値を使う。取得元が無ければ `<runtime>-unobserved` で保存し、観測元の矛盾は拒否する（`.agents/review-records.md` 3 章の「司令塔のモデル」）。agy は試行の init が無いので観測せず、利用者がその時点で伝えた slug だけを `--model-name` に渡す。`session_id`・`provider` は `unknown` のまま。
 
 ## 実行記録
 
@@ -81,6 +91,8 @@ uv run --project "$UV_PROJECT" --locked python "$RUN_HELPER" complete --state "$
 ```
 
 complete は state を読み込んで固定したレビュー用ツールの版を照合し、実行記録が終端かを確認する。新たに保存する場合は request のハッシュと binding、読んだ主要 skill のハッシュ、draft の固定パスを照合する。request に対して起動 cwd だけが違う場合は、依頼された cwd に戻って同じ state で呼び直す。draft の事前検査で見つかった問題はまとめて返し、本文と候補 JSON を書き換えない。候補 JSON が読めなくても、本文が読めれば本文だけで分かる問題も返す。問題がなければ同じ v2 reviewer/provenance/timing を候補と本文の自動生成 `Review timing` に記録し、`save --findings` を呼ぶ。保存ロックの中でも worktree の commit、現在の PR head、保存先の指紋を照合し、候補の固定項目・coverage・形式と本文との整合は事前検査と同じ関数で確かめてから両ファイルを保存する。候補コピー後に本文保存が失敗すれば既存のロールバックを使う。保存後にだけ helper が cleanup を呼ぶ。
+
+司令塔自身の自己レビュー（`--self-review-planning` で作った state）では、保存の前に公開先 2 件（レビューファイルと候補一覧）の保存前の状態を控える。保存・後片付けの後で実行記録を `success` に確定できなかったときは、公開先 2 件がこの保存の内容のままなら保存前の状態へ戻し、`status: success` を返さずに `check: complete.run_record` の `stop` の拒否を返す。ほかの保存が入っていれば戻さずに残し、そのパスを拒否に含める。この失敗からのやり直しは無い（後片付け済みで、1 回枠も使っている）。司令塔は review-fix-planning の `references/execution.md` の「失敗した run からの復旧（1 回だけ）」に従い、続けられなければ止まる。外部担当と単独実行の complete は変わらない。
 
 本文のReview timingを二重に手書きしない。全体予算・調査期限・phase内訳・委譲状態/省略理由・超過理由はReview coverageへ書き、自動生成の実測と区別する。timingはprepare開始からdraft確定までの実測UTC/経過秒数、waiting_secondsは未計測ならnull。save_seconds / cleanup_seconds / total_secondsは最終payloadの別計測であり、本文を保存後に追記しない。
 

@@ -120,7 +120,23 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --records-comments "$COMMENTS_JSON"
 ```
 
-Requestはそのattemptの実request.json、source_rootはcommitを持ちoriginがPR repoと一致するcheckout。未push commitのobjectはlinked worktreeと共有されるので、`--source-root` にはlinked worktreeではなくmain checkoutを渡す（linked worktreeからは `git worktree list` の先頭等の既存main確認手順で特定する）。外部担当はrunner worktreeを対象codeのrootにし、旧別attemptを探さない。正確なmodel指定はpr-reviewのruntime手順どおり（Piの実PI_PROVIDER/PI_MODEL、Codexは省略、agyは通常 `--model-name` を省略し `--request` が必須で、helperが同じattemptのinitからmodel/sessionを観測する）。agyは同じattemptの観測が必要なので外部担当に割り当てる。selfではrequestを省略し、取得不能をunknownにする。prepareのdiff_command/base/HEAD、destination/state/draftをそのまま使い、live gh pr diffを混ぜない。prepareだけのprepared objectを「指摘なし」にしない。
+Requestはそのattemptの実request.json、source_rootはcommitを持ちoriginがPR repoと一致するcheckout。未push commitのobjectはlinked worktreeと共有されるので、`--source-root` にはlinked worktreeではなくmain checkoutを渡す（linked worktreeからは `git worktree list` の先頭等の既存main確認手順で特定する）。外部担当はrunner worktreeを対象codeのrootにし、旧別attemptを探さない。外部担当の正確なmodel指定はpr-reviewのruntime手順どおり（Piの実PI_PROVIDER/PI_MODEL、Codexは省略、agyは通常 `--model-name` を省略し `--request` が必須で、helperが同じattemptのinitからmodel/sessionを観測する）。prepareのdiff_command/base/HEAD、destination/state/draftをそのまま使い、live gh pr diffを混ぜない。prepareだけのprepared objectを「指摘なし」にしない。
+
+**担当が `self` の自己レビュー（PR 修正ループの中）。** 司令塔が自分で行い、runtime を問わず（agy を含む）次の形で呼ぶ。`--request` は渡さない。この経路はループを経由する場合だけが対象で、ループを使わない単独実行は #1345 で扱う。
+
+```bash
+uv run --project "$TOPLEVEL/tools/devenv" --locked python \
+  "$TOPLEVEL/.agents/skills/pr-review/scripts/review_run.py" prepare \
+  --pr "$PR_URL" --runtime "$RUNTIME" [--model-name "$CURRENT_MODEL"] \
+  --self-review-planning "$PLANNING_JSON" --self-review-owner "$ROUND_DIR" \
+  --review-commit "$LOCAL_HEAD" --source-root "$SOURCE_ROOT" \
+  --records-comments "$COMMENTS_JSON"
+```
+
+- `--self-review-planning` には下の `run_roles.py` に渡した `--planning-file` を、`--self-review-owner` には `--owner` に渡した `ROUND_DIR` をそのまま渡す。helper は、現在のループの run（ロック・`running`・計画中のサイクル・司令塔の runtime）、`run_roles.py` が残した 1 回枠の証跡（`.recovery` があればそれ、無ければ `.reservation`）とその `owner_id`、証跡の出力先の `roles.json`（`rejection` が null で、self-review が `self` に割り当てられている）を読み取りだけで照合し、合わなければ `prepare.self_review` で拒否する。
+- `--model-name` は `.agents/review-records.md` 3章の「司令塔のモデル」の表のとおりにする。レビュー時点の値を得られなければ省き（`<runtime>-unobserved` で保存する）、Codex は渡さない。`run.json` の `controller.model`（開始時の記録キー）を観測値として渡さない。
+- `run_roles.py` が終了コード 1 を返した batch では、この `prepare` を実行しない（下の「回数と受け取り」）。
+- `complete` が実行記録を確定できなかったときは、公開を取り消して `check: complete.run_record` の `stop` を返す。やり直しは無く、下の「失敗した run からの復旧（1 回だけ）」の規則で続けられなければ止まる（pr-review の `references/noninteractive.md` の「complete」）。
 
 自己レビュー担当にはpr-reviewの本体と `.agents/skills/pr-review/references/noninteractive.md` を読み、complete/fail/cleanupを通常入口で行うことまで明示する。出力はcompleteの実payload。`run_roles.py` はランタイムを問わず外部 self-review を返却前に照合する。agy では同じ試行の init で観測した model/session などの必須照合も行う。司令塔は実試行の state/exit/stop、`self_review` の判定と payload、依頼への帰属、PR/local commit、成果 2 件の組とハッシュ、active 数、cleanup と残存パスを照合する。補い・再回収・拒否の読み方は「担当の結果の受け取りと形式の不備」に従う。保存後の成果を直接修正せず、担当が観測できなかった値を設定から補わない。
 
@@ -130,7 +146,7 @@ Requestはそのattemptの実request.json、source_rootはcommitを持ちorigin�
 
 PR再レビューの保存とfix-check監査が混ざらないよう、司令塔が自分の一意なscratch内に **独立したfix-check stagingレビュー領域**を作る。必要な確認済み入力だけをコピーし、input/保存先のsymlinkを使わない。stagingはreview_dirとして渡す正式な保存先で、外部担当はそこへ直接書かない。変更が観測されたら消去せず、acceptedに見せない。accept/validator後に、司令塔が成果2件を同じ内容でREVIEW_DIR/verifiedへ取り込み、要約mdを作る。既存成果と同名で異なる内容なら無断上書きせず止める。
 
-`REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。`--owner` には通常入口で自分が作った一意の `ROUND_DIR` の絶対パスを渡す。出力先の親や依頼の一致だけでは所有を証明できないので、helper は lock・`.reservation`・`.recovery` に `owner_id` を記録し、lock と予約の証跡を調べるときは `--owner` と完全一致で照合する。省略して新しく起動することはできるが、`owner_id: null` の記録を復旧・退避には使えない。
+`REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。`--owner` には通常入口で自分が作った一意の `ROUND_DIR` の絶対パスを渡す。出力先の親や依頼の一致だけでは所有を証明できないので、helper は lock・`.reservation`・`.recovery` に `owner_id` を記録し、lock と予約の証跡を調べるときは `--owner` と完全一致で照合する。PR 修正ループの中では `--owner` を必ず渡す（省くと証跡の `owner_id` が `null` になり、枠を使った後で、担当が `self` の自己レビューの `prepare --self-review-planning` が拒否する。`owner_id: null` の記録は復旧にも使えない）。ループを使わない単独実行に限り、省略して新しく起動することはできるが、`owner_id: null` の記録を復旧・退避には使えない。
 
 再開時の新しい `ROUND_DIR` は前の所有 ID とは別である。前の値を `--owner` に使ってよいのは、同じ run の会話に残した作成結果、`LOOP_CHAIN` が指す run の `cycle-<n>.json`・`role_runs`、停止時に報告した完全パスなど、自分の記録でその `ROUND_DIR` を自分が作ったと示せるときだけ。拒否の `actual` や証跡から読んだ `owner_id` をそのまま渡さない。証明できなければ他者の記録と同じく保全する。
 
