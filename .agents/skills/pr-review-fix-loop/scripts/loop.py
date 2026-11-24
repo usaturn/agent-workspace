@@ -302,6 +302,13 @@ class BaseMerge(StrictModel):
     parents: list[str]
 
 
+class RepairProbeRun(StrictModel):
+    """修復の結果とは別に記録する、結果をまだ受け取っていない probe の起動。"""
+
+    agent: str
+    started_at: str
+
+
 class RepairRecord(StrictModel):
     """1 回の修復の実行。stdout・stderr の本文と値は記録しない。"""
 
@@ -318,6 +325,7 @@ class RepairRecord(StrictModel):
     tool_commit: str
     rewrote_all_tiers: bool
     next_action: NextAction | None
+    probe: RepairProbeRun | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RepairProbe(StrictModel):
@@ -4833,20 +4841,36 @@ def _review_recovery_error(
     )
 
 
+type _UnfinishedRepairProcess = tuple[Literal["command", "probe"], RepairRecord, str, str]
+
+
+def _unfinished_repair_processes(run: RunRecord) -> list[_UnfinishedRepairProcess]:
+    """結果を受け取っていない起動の種類、修復の記録、起動した担当、開始時刻。"""
+    processes: list[_UnfinishedRepairProcess] = []
+    for record in run.repairs:
+        if record.state == "started":
+            processes.append(("command", record, record.agent, record.started_at))
+        if (probe := record.probe) is not None:
+            processes.append(("probe", record, probe.agent, probe.started_at))
+    return processes
+
+
 def _repair_stop_errors(run_dir: Path, run: RunRecord) -> list[dict[str, Any]]:
     return [
         {
             "check": "interrupted_repair",
             "location": str(run_dir / "run.json"),
-            "message": "修復を開始した記録はあるが結果が無い",
-            "agent": record.agent,
+            "message": "probe を開始した記録はあるが結果が無い"
+            if process == "probe"
+            else "修復を開始した記録はあるが結果が無い",
+            "process": process,
+            "agent": agent,
             "cycle": record.cycle,
             "revision": record.tool_commit,
             "repair": record.repair,
-            "started_at": record.started_at,
+            "started_at": started_at,
         }
-        for record in run.repairs
-        if record.state == "started"
+        for process, record, agent, started_at in _unfinished_repair_processes(run)
     ]
 
 
@@ -5049,8 +5073,8 @@ def _find_repair(run: RunRecord, key: tuple[str, str | None, str | None]) -> Rep
 
 
 def _has_started_repair(run: RunRecord) -> bool:
-    """結果を保存する前に止まった修復があるか。"""
-    return any(record.state == "started" for record in run.repairs)
+    """結果を保存する前に止まった修復コマンドか probe があるか。"""
+    return bool(_unfinished_repair_processes(run))
 
 
 def _saved_diagnostic(entry: ReviewerEntry) -> Any | None:
@@ -5671,12 +5695,7 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
             return
         environment = agent_environment(child_environment(config, [target.agent], run.env_overrides), agent_config)
         # probe の途中で例外処理を通らずに停止しても、recover が停止確認を求めるよう先に保存する。
-        completed = record.model_copy()
-        record.state = "started"
-        record.exit_code = None
-        record.ended_at = None
-        record.seconds = None
-        record.next_action = None
+        record.probe = RepairProbeRun(agent=target.agent, started_at=now())
         save_run(run_dir, run)
         try:
             exit_code, stdout, stderr = probe_launcher(
@@ -5689,11 +5708,7 @@ def _repair_target(run_dir: Path, run: RunRecord, cycle: CycleRecord, target: Re
             )
             save_run(run_dir, run)
             raise _interrupted_repair_error(run_dir, run) from error
-        record.state = completed.state
-        record.exit_code = completed.exit_code
-        record.ended_at = completed.ended_at
-        record.seconds = completed.seconds
-        record.next_action = completed.next_action
+        record.probe = None
         save_run(run_dir, run)
         if exit_code is None:
             probes.append(RepairProbe(exit_code=None, cause=None))

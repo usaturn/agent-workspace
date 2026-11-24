@@ -469,34 +469,45 @@ def test_recover_requires_stop_confirmation_for_a_started_repair(loop: Any, env:
     assert any("修復のプロセスが無いことを ps で確かめた" in note for note in saved["notes"])
 
 
-def test_probe_interrupted_without_handlers_still_needs_stop_confirmation(
+def test_interrupted_probe_of_a_shared_repair_points_recover_at_that_probe(
     loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    env.template.write_text(
+        env.template.read_text(encoding="utf-8").replace(
+            '[agents.beta]\nruntime = "claude-code"', '[agents.beta]\nruntime = "pi"'
+        ),
+        encoding="utf-8",
+    )
     run_dir = started_cycle(loop, env)
-    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    beta_failure = {**TIER_FAILURE, "stderr": str(TIER_FAILURE["stderr"]).replace("fake-alpha", "fake-beta")}
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": beta_failure})
     loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
-    run_file = run_dir / "run.json"
-    states_during_probe: list[str] = []
 
     def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
         return 0, ""
 
-    def interrupted_probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> None:
-        states_during_probe.append(read(run_file)["repairs"][0]["state"])
-        raise SystemExit(143)
+    def probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> tuple[int | None, str, str]:
+        if argv[0] == "fake-beta":
+            raise SystemExit(143)
+        return 0, "", ""
 
     monkeypatch.setattr(loop, "run_repair_command", repaired)
-    monkeypatch.setattr(loop, "probe_launcher", interrupted_probe)
+    monkeypatch.setattr(loop, "probe_launcher", probe)
 
     with pytest.raises(SystemExit):
         loop.repair(run_dir, github=env.github)
 
-    assert states_during_probe == ["started"]
-    assert read(run_file)["repairs"][0]["state"] == "started"
     with pytest.raises(loop.LoopError) as error:
         loop.recover(run_dir)
     assert error.value.stage == "interrupted_repair"
     assert (env.review_dir / "loop/lock.json").exists()
+    errors = error.value.details["rejection"]["errors"]
+    probe_agents = [
+        item["agent"] for item in errors if item["check"] == "interrupted_repair" and item.get("process") == "probe"
+    ]
+    assert probe_agents == ["beta"]
+    (repair,) = read(run_dir / "run.json")["repairs"]
+    assert (repair["state"], repair["exit_code"]) == ("succeeded", 0)
 
 
 def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
