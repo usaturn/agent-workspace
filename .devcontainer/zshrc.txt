@@ -421,6 +421,12 @@ function update(){
     agent update
     devin update
     devin plugins update superpowers
+    local previous_status=$?
+    if ! "${HOME}/.local/bin/user-skills" install-yomiyasu; then
+        print -ru2 -- 'yomiyasu の導入・更新に失敗しました。user-skills install-yomiyasu で再実行してください。'
+        return 1
+    fi
+    return $previous_status
 }
 
 function agent-runner-update(){

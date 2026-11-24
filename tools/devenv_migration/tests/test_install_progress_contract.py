@@ -94,6 +94,8 @@ exit 0
 # 導入記録・JSON を一時 HOME に作る）。導入記録は実物と同じく XDG_STATE_HOME があればその配下へ書く。
 # FAKE_SKILLS_CLAUDE_MODE=copy で Claude Code 向けを実ディレクトリの写しに、FAKE_SKILLS_DROP_OTHERS=1 で
 # yomiyasu 以外の記録を消して書き戻す。herdr・find-skills の呼び出しは今までどおり何もせず 0 を返す。
+# 既定の commit は呼び出しごとに変える（再取得は上流が進んだ模擬。固定値だと再実行の記録が写した
+# バイト列と同一になり、user-skills の事後確認が「記録を更新していない」として止める）。
 NPX = (
     "#!/bin/bash\n"
     + FAIL_HOOK
@@ -145,7 +147,7 @@ skills = {} if os.environ.get("FAKE_SKILLS_DROP_OTHERS") == "1" else data["skill
 skills["yomiyasu"] = {
     "source": "nanaism/yomiyasu",
     "sourceType": "github",
-    "commit": os.environ.get("FAKE_SKILLS_COMMIT", "fake-commit"),
+    "commit": os.environ.get("FAKE_SKILLS_COMMIT", f"fake-commit-{os.getpid()}"),
 }
 data["skills"] = skills
 lock.parent.mkdir(parents=True, exist_ok=True)
@@ -540,6 +542,7 @@ FAIL_LOUD_INJECTIONS = (
     "pi install --approve git:",
     "herdrdev/herdr",
     "vercel-labs/skills@find-skills",
+    "nanaism/yomiyasu",
 )
 
 
