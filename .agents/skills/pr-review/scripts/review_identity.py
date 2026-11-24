@@ -478,6 +478,124 @@ def _run_evidence(
     return evidence
 
 
+def _matched_records(target: _Target, request: Request) -> list[tuple[Path, dict[str, Any]]]:
+    """runs/ の直下の、形式を満たし、試行の依頼と binding の 4 値が一致する実行記録。"""
+    runs = target.review_dir / "runs"
+    matched: list[tuple[Path, dict[str, Any]]] = []
+    if not runs.is_dir() or runs.is_symlink():
+        return matched
+    for path in sorted(runs.glob("*.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            document = cast(dict[str, Any], record.read(path))
+        except OSError, ValueError, RuntimeError:
+            continue
+        provenance = document["reviewer"]["provenance"]
+        if all(provenance.get(key) == getattr(request, key) for key in BINDING_KEYS):
+            matched.append((path.resolve(), document))
+    return matched
+
+
+def _record_mismatches(
+    target: _Target,
+    document: Mapping[str, Any],
+    payload_paths: Mapping[str, Path],
+    request_sha256: str | None,
+    active: int | None,
+    *,
+    require_request: bool,
+) -> list[str]:
+    """1 件の実行記録が、成果のパスとハッシュ・PR・HEAD・依頼・件数で食い違う理由。空なら一致。"""
+    reasons: list[str] = []
+    outputs = cast(dict[str, Any], document["outputs"] or {})
+    recorded = _output_paths(target.review_dir, outputs)
+    for key in _ARTIFACT_FIELDS:
+        path = recorded.get(key)
+        if path is None or payload_paths.get(key) != path:
+            reasons.append(f"実行記録の outputs.{key} が受け取る成果を指していない")
+            continue
+        try:
+            if _sha256(path) != outputs.get(key.replace("_file", "_sha256")):
+                reasons.append(f"実行記録の {key} の SHA-256 が保存済みの成果と一致しない")
+        except OSError as error:
+            reasons.append(f"実行記録が指す {key} を読めない: {error}")
+    if document["pr"] != target.pr():
+        reasons.append("実行記録が別のリポジトリまたは PR を指す")
+    if document["pr_head"] != target.pr_head or document["reviewed_head"] != target.reviewed_head:
+        reasons.append("実行記録が別の HEAD を指す")
+    inputs = document["inputs"]
+    request_input = cast(Mapping[str, Any], inputs).get("request") if isinstance(inputs, Mapping) else None
+    if request_input is None:
+        if require_request:
+            reasons.append("実行記録に依頼の SHA-256 が無い")
+    elif request_input.get("sha256") != request_sha256:
+        reasons.append("実行記録の依頼の SHA-256 が試行の request.json と一致しない")
+    if active is not None and outputs.get("active_findings") != active:
+        reasons.append("実行記録の active_findings が候補一覧の件数と一致しない")
+    return reasons
+
+
+def _complete_run_check(
+    target: _Target,
+    payload: Mapping[str, Any],
+    request: Request,
+    request_sha256: str | None,
+    payload_paths: Mapping[str, Path],
+    active: int | None,
+) -> tuple[list[PayloadProblem], set[Path]]:
+    """補う欄の無い完全な応答を、同じ試行の実行記録と照合する（Issue #1352、Spec 3.1）。
+
+    記録が無い・started だけなら問題にしない。success の記録を 1 件に決めて、成果のパス・ハッシュ・
+    PR・HEAD・依頼・件数を照合する。旧形式の failed_at: cleanup は通常の受け取りの成功に数えない。
+    """
+    matched = _matched_records(target, request)
+    recorded: set[Path] = set()
+    for _path, document in matched:
+        recorded.update(_output_paths(target.review_dir, cast(dict[str, Any], document["outputs"] or {})).values())
+    if not matched:
+        return [], recorded
+
+    def problem(message: str) -> PayloadProblem:
+        return PayloadProblem("artifacts", "run_record", message)
+
+    # request.json は同じ内容の再シリアライズ写し（バイト列が違う）のことがある。記録の SHA-256 が
+    # 解析済み依頼の正規シリアライズ（runner の model_dump_json）と一致するなら同じ依頼として扱う。
+    canonical_sha256 = hashlib.sha256(request.model_dump_json().encode("utf-8")).hexdigest()
+
+    def mismatches(document: Mapping[str, Any]) -> list[str]:
+        inputs = document["inputs"]
+        request_input = cast(Mapping[str, Any], inputs).get("request") if isinstance(inputs, Mapping) else None
+        recorded_sha = (
+            cast(Mapping[str, Any], request_input).get("sha256") if isinstance(request_input, Mapping) else None
+        )
+        expected = canonical_sha256 if recorded_sha == canonical_sha256 else request_sha256
+        return _record_mismatches(target, document, payload_paths, expected, active, require_request=False)
+
+    pointer = payload.get("run_record")
+    if pointer is not None:
+        resolved = _resolve(pointer) if isinstance(pointer, str) else None
+        hit = next((document for path, document in matched if path == resolved), None)
+        if hit is None:
+            return [
+                problem("payload の run_record が、試行の依頼と binding が一致する実行記録を指していない")
+            ], recorded
+        if hit["status"] == "success":
+            return [problem(reason) for reason in mismatches(hit)], recorded
+    success = [(path, document) for path, document in matched if document["status"] == "success"]
+    if not success:
+        if any(document["status"] == "failed" for _path, document in matched):
+            return [problem("試行の依頼と binding が一致する実行記録が success ではない")], recorded
+        return [], recorded
+    checked = [(path, mismatches(document)) for path, document in success]
+    clean = [path for path, reasons in checked if not reasons]
+    if len(clean) == 1:
+        return [], recorded
+    if len(clean) > 1:
+        return [problem(f"受け取る成果と一致する success の実行記録が 1 件に決まらない（{len(clean)} 件）")], recorded
+    return [problem(f"{path.name}: {reason}") for path, reasons in checked for reason in reasons], recorded
+
+
 def attempt_run_evidence(
     request_path: Path,
     *,
@@ -859,11 +977,19 @@ def supplement_payload(
         else:
             changes.append(change)
     problems.extend(artifact_problems)
-    if evidence is not None and (
+    evidence_reported = evidence is not None and (
         needs_evidence or any(supplied_paths.get(key) != path for key, path in evidence.paths.items())
-    ):
+    )
+    if evidence is not None and evidence_reported:
         problems.extend(evidence.problems)
-    preserved = sorted(set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set()))
+    # 補う経路で実行記録を照合していなければ、完全な応答でも同じ試行の記録と照合する（Spec 3.1）。
+    record_paths: set[Path] = set()
+    if request is not None and (evidence is None or (evidence.problems and not evidence_reported)):
+        complete_problems, record_paths = _complete_run_check(target, payload, request, request_sha256, paths, active)
+        problems.extend(complete_problems)
+    preserved = sorted(
+        set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set[Path]()) | record_paths
+    )
     # 保全分とは分けて、試行の binding と一意に一致した実行記録の対だけを渡す。記録の照合の問題
     # （SHA-256 の食い違いなど）があっても同じ試行の成果なので、置き換えの検査から外さない。
     run_record_artifacts = tuple(evidence.paths.values()) if evidence is not None else ()
