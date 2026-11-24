@@ -40,7 +40,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 引数の書式の誤りでも、標準出力に `stage: arguments` と `rejection.cause: input` を含む JSON が出る。終了コード 2 と標準エラー出力の usage は変わらない。この場合は「守ること」の括弧書きよりも、ここで述べた出力に従う。
 
-- `--controller-model` は、review-fix-planning が状況コメントに使う `MODEL_NAME` と同じ値にする。`--controller-runtime` は `claude-code`・`devin`・`pi`・`codex`・`cursor` のどれか。
+- `--controller-model` は、review-fix-planning が状況コメントに使う `MODEL_NAME` と同じ値にする。`--controller-runtime` は司令塔のランタイムの小文字の名前（規則は [.agents/review-records.md](../../review-records.md) 3 章。`unknown` は使えない。例: `claude-code`・`devin`・`pi`・`codex`・`cursor`・`agy`）。
 - `--max-cycles N`: サイクルの上限（1〜10、既定 3）。
 - `--hold-action skip|fix`: 利用者が指定したときだけ渡す。新規起動で未指定なら helper が `skip` を適用する。明示した `skip`・`fix` はそのまま適用する。
 - `--assign ROLE=AGENT[,AGENT]`（複数可）: `inspect`（レビュアー、複数可）と、`implement`・`self-review`・`fix-check`（各 1 つ。review-fix-planning の `run_roles.py` に渡す）。agent は agent-runner の設定に定義された名前。
@@ -95,6 +95,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - 挙動の再現が要るときは、review-fix-planning 2 章の専用 worktree で確かめる。
    - 関連検証が失敗したら、review-fix-planning の規則どおり原因を診断して直す。loop は計画の結果を待ち、サイクルを終えない。
    - 各 `run_roles.py` の出力は、結果の転記・取込・accept の後に review-fix-planning の `cleanup_roles.py` で worktree の登録だけを外す。`roles.json`・ログ・receipt・出力は `cycle-end` が読むので残す。retained/exit2/`roles.json` 不在のときは消さず、完全パスと理由を最終報告へ渡す。
+   - 採否を決めた後、修正の方針・実装の前に、review-fix-planning の「3. 採否を決める」の「pr-review-fix-loop から呼ばれたとき（初回調査の判定）」のとおり `tally --run <run_dir> --decisions <file>` を呼び、返った `investigation.action` に従って初回調査を行う。両入口（issue-to-pr の `--merge`・単独の起動）とも同じで、調査の状態は `investigation --run <run_dir> --mark <状態>` で記録する（[records.md](references/records.md) の 3.2 節）。
    - review-fix-planning は、状況コメント（判断の記録）を投稿して、`fixes_pushed`・`no_fix_needed`・`stopped` のどれかで終わる。
 4. **`cycle-end`**: 呼ぶ前に、この計画の全 role-run の cleanup が済んだことを planner の報告で確認する（role-run が無いサイクルはこの確認を省略する）。`ROUND_DIR` と role 出力はまだ消さない。次の引数を付けて呼ぶ。
    - `--role-run <dir>`: この計画で実行した `run_roles.py` の出力ディレクトリ（`--output-dir`）ごとに 1 つ。cleanup 後も `roles.json` を読めるので、出力ディレクトリの完全パスを渡す。実際の割り当てに加え、試行の観測・診断と保護対象の変化を記録する（[records.md](references/records.md) 4.3 節）。
@@ -104,6 +105,9 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
    - このサイクルの判断が `no_fix_needed` なら、finalize.py を呼ぶときに `cycle-begin` が返した `finalize_result_file`（再開時は計画中の `status --run <run_dir>` にも表示）を `--result-file` に渡す。`cycle-end` はその置き場所から結果を読むので `--finalize-result` は不要。指定するなら同じファイルに限る。`--round-dir <dir>` には記録・本文・検証記録を置いたディレクトリ（`ROUND_DIR`）を渡す。
    - finalize が待ち・確認待ちを返したら、[execution.md](../review-fix-planning/references/execution.md) の 3 章に従い、同じ `--result-file` で finalize を続け、終端の結果が書かれてから `cycle-end` を呼ぶ。採用した記録が `no_fix_needed` で、置き場所に待ちの結果があれば、`cycle-end` は `finalize_pending` で拒否し、状態を変えない。
    - `--record-file <file>`: 投稿 helper が失敗し、状況コメントを投稿できなかったと確かめた場合は、投稿しようとした記録の JSON を渡す。
+   - `--structural-fix`: 初回調査（`role: initial`）の裁定に基づく構造修正を push したサイクルだけ付ける。追加の調査（`role: additional`）の裁定に基づく修正は構造修正に当たらないので付けない（review-fix-planning の「3. 採否を決める」の 4）。`fixes_pushed` で push の照合を通り、確認表（`REVIEW_DIR/structural-checks/<構造修正の commit の完全な SHA>.md`。[decisions.md](../review-fix-planning/references/decisions.md) の「構造修正の push の前の確認」が置く）の本文にその commit の完全な SHA と、`role: initial` の調査の `result.json`・`verdict.json` の完全パスがあり、その調査が `completed`（停止確認済み）で裁定が `adopt`・`partially_adopt` のときだけ受け付け、push した SHA（`sha`）と構造修正の commit の SHA（`commit`）を起動の状態（`launch.structural_pushes`）に残す。
+     - `--structural-commit <SHA>`: 構造修正の commit の完全な SHA（小文字の 16 進数 40 桁）。`--structural-fix` と一緒のときだけ受け付け、省略したら `--pushed-sha` を使う。自己確認による追加 commit で push した HEAD が構造修正の commit と違うときに渡す。その commit がこのサイクルのレビューした HEAD より後で、push した SHA 以前にあること（GitHub の compare で HEAD → commit が `ahead`、commit → push した SHA が `ahead` か `identical`）を照合し、違えば終了コード 2 で拒否する。
+     - 条件を満たさなければ記録を書かずに終了コード 2 で拒否するので、確認表の名前・中身を decisions.md の規則と照合して直してから同じ `cycle-end` をやり直す。`--structural-fix` を外してよいのは、その push が構造修正でなかったときだけである。確認表を直せないときは外さずに止まって報告する。
 5. `next` が `cycle-begin` なら 1 へ戻る。`finish` なら「終わり方」へ進む。
 
 `cycle-end` が成功したら、planner が `cleanup_roles.py` の exit 0 と retained なしを確認し（role-run が無いサイクルはこの確認を省略する）、消してよいと示した `ROUND_DIR`（および自分の scratch）だけを、AGENTS.md「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）で削除する。cleanup が exit 1/2、`roles.json` 不在、`cycle-end` の失敗、記録の取込み待ち・復旧待ちなら、`ROUND_DIR` と role 出力を残し、完全パスと保持理由を報告する。`finish` の `retained` には、loop 自身が作って残した資源のほか、後処理が保持したセッションやレビュアーが申告したパス（`retained_details`）も入る。いずれも role-run の片付け結果ではないので、`retained` が空でも片付けの証拠にしない。
@@ -123,6 +127,8 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | 4 `merge_mismatch` | `wait` | finalize は `merged: true` だが PR が未マージ。マージを再送せず、反映を待って同じ引数で 1 回。まだ未マージならマージ済みと記録せず `finish --abort`（条件 3） |
 | 4 `merge_mismatch` | `record` | 別の HEAD がマージされた場合は、このサイクルのマージと扱わず `finish --abort`。finalize が `no_fix_needed` かつ `merged: false` なら、置き場所に誤った結果があったと確かめ、そこにこのサイクルの正しい結果がある場合だけ同じ `cycle-end` を 1 回。直せなければ `finish --abort`（いずれも条件 3） |
 | 4 `finalize_pending` | `wait` | `no_fix_needed` の記録に対し、同じ PR・HEAD の finalize が待ち・確認待ちを返した。`cycle-end` は状態を変えずに拒否する。`execution.md` 3 章に従い、終端の結果で呼び直すか、上限・予算に達した場合（条件 1）や必要な確認ができない場合（条件 3）は `finish --abort` |
+| 3 `state` | `investigation_unresolved` | 修正の前に処理する調査（`pending`・`launching`・`running`）が起動の状態に残っている（`fixes_pushed`・`no_fix_needed` のとき）。review-fix-planning の 3. の手順で調査を処理して `investigation --mark` で記録してから、同じ `cycle-end` を呼ぶ。起動できない理由があれば `launch_failed` の `result.json` を書いて `--mark ended` |
+| 4 `launch_skipped` | `launch` | 修正の前の初回調査の判定（`tally`）を通らずに push した（呼び忘れ・食い違いを補った結果で初めて発火の条件が成り立った、または `tally` を使っている起動で、このサイクルの `tally` の項目も確認済みの一覧も無い）。記録は書かれていない。確認済みの一覧が無い場合だけ、review-verify で作り直してから同じ `cycle-end` をやり直す（作り直せないなら `finish --abort`）。食い違いを補った結果で初めて発火の条件が成り立った場合は、一覧を作り直しても同じ拒否になるので、`next_operations` の `finish --abort` で異常として閉じる |
 
 拒否では `run.json`・`cycle-<n>.json` を書き換えない。`cause: wait` ではサイクルを閉じず、run の結果も決めない。`rejection.next_operations` の `when` を満たす操作（待つ、finalize.py の再実行など）を行ってから、同じサイクルの `cycle-end` をやり直す。cause だけを見て繰り返さない。
 
@@ -234,9 +240,14 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 loop の記録の形式・置き場所・終了コードは [references/records.md](references/records.md) にある。記録は進行と参考データの索引で、レビュー・確認・判断の中身は既存の成果（レビューファイル、`findings/`、`verified/`、判断の記録）をパスと SHA-256 で参照する。
 
+起動（同じ依頼を進める run の並び）の状態は `run.json` の `launch` にあり、`status --run` の `launch` で読む。起動の識別（`id`・`runs`）、通算の有効なレビュー回数（`valid_reviews`）、必須の Fix の連続の回数（`required_streak`）、予算上の消費の回数（`cycles_consumed`）、調査の状態と対象の HEAD（`investigations`）、裁定、構造修正の push の SHA（`structural_pushes`）を、両入口から同じ形で読める。単独起動の作り直し（`--continue-from`）と issue-to-pr の作り直し（`--launch-from`。issue-to-pr が渡す内部の文脈）で引き継ぎ、利用者が新しく起動した依頼は新しい起動になる。形と境界は [records.md](references/records.md) の 3.2 節。
+
 ## ランタイムごとの違い
 
 - **起動**: Claude Code は `/pr-review-fix-loop <PR> ...`、Pi は `/skill:pr-review-fix-loop <PR> ...`。そのほかのランタイムは、このスキル（`.agents/skills/pr-review-fix-loop`）を明示して呼ぶ。
 - **`disable-model-invocation: true`**: Claude Code がモデルの判断でこのスキルを起動しないようにする設定。ほかのランタイムでも、本文の「明示的に起動したときだけ使う」を守る。issue-to-pr が `--merge` で呼ぶときは、Skill ツールで起動できないので、親の main worktree のこのファイルを読んで従う。
-- **`--controller-model`**: Pi は pi-model-name で `PI_PROVIDER` と `PI_MODEL` を確かめる。ほかのランタイムも、現在提示されている正確なモデル ID を使い、設定や過去の記録から推測しない。
+- **`--controller-model`**: Pi は pi-model-name で `PI_PROVIDER` と `PI_MODEL` を確かめる。ほかのランタイムも、現在提示されている正確なモデル ID を使い、設定や過去の記録から推測しない。agy は [.agents/review-records.md](../../review-records.md) 3 章の「司令塔のモデル識別子（agy）」に従う。
+- **agy の司令塔の自己レビュー**: agy の司令塔は自己レビューを自分で行えない（pr-review の `prepare` は runtime `agy` に同じ runner の試行の `--request` を必須にし、その試行の `init` からモデルと会話 ID を観測する。対話の司令塔には試行が無い。[execution.md](../review-fix-planning/references/execution.md) の 2 節）。この項目を issue-to-pr・issue-followup-after-merge から参照する定義元とする。
+  - `start` の前に、利用者のオプションのうち `check-options` が受け付けるもの（`--max-cycles`・`--hold-action`・`--assign`・`--template`）だけを、値と順を変えずに `loop.py check-options` に渡す（`--fresh-review` は `start` 専用なので `start` にだけ渡す）。
+  - 出力の `assignments.fix.self-review` の `agents`・`fallback` に `self` が含まれれば `start` せず、自己レビューの担当を外部担当にした再開のコマンドを案内する。作り方: 利用者が `--assign self-review=...` を指定していれば、その指定を `--assign self-review=<外部担当>` に置き換え、指定していなければ `--assign self-review=<外部担当>` を足す。`loop.py` は同じ役割の `--assign` を 2 回受け付けないので、元の指定を残して足すと再開のコマンドは拒否される。司令塔は担当を自分で変えず、pr-review の照合を緩めない。
 - **監視の手段**: 上の「監視」と `.agents/monitoring-runtimes.md`。

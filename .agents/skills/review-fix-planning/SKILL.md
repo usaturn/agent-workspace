@@ -102,6 +102,20 @@ worktree remove失敗時は親を消さない。登録だけが残る削除に�
 
 Unverifiedは必要確認を自力で続ける。Skip/Resolved/Holdへ隠さない。明示Hold選択が無い場合は、通常判断の質問待ちではなく `permission: <ID> のhold-action選択が無い` と未完了に残す。Hold=skipなら理由付きSkip、Hold=fixなら追加Fix（`Hold:`）で、Skip/Unverified等には適用しない。
 
+**pr-review-fix-loop から呼ばれたとき（初回調査の判定）:** 全件の採否を決めたら、4. の前に、必須の Fix が 3 回続いたかを判定する（形と条件は [pr-review-fix-loop の records.md](../pr-review-fix-loop/references/records.md) の 3.2 節）。単独で呼ばれたとき（pr-review-fix-loop の run が無い）はこの判定をせず、Spec に 1 行残して 4. へ進む。
+
+1. 決めた判断を、判断の記録の `decisions` と同じ形で `ROUND_DIR/tally-decisions.json`（`{"decisions": [...]}`。下書きの判断の記録でもよい）に書き、`loop.py tally --run <run_dir> --decisions <そのファイル>` を呼ぶ。`run_dir` は 5. の 7 の条件 3 と同じ方法（自分が進めている run の `run_dir` が `$REVIEW_DIR/loop/lock.json` の `run_dir` と一致し、その `run.json` の `state` が `running`、同じ run の番号の最も大きい `cycle-<n>.json` の `state` が `planning` で `head` がこのサイクルの `reviewed_head` と一致する）で確かめた、自分が進めている run である。条件 3 の「単独の review-fix-planning とループの最後のサイクルでは満たさない」は追加レビューなしで push するかの判定の条件で、この確かめ方には適用しない。ループの最後のサイクル（既定の上限 3 の単独の起動で発火が最後のサイクルになる場合を含む）でも `tally` を呼ぶ。採否をやり直したら、同じファイルを書き直して `tally` をやり直す（同じ成果の判定は数え直さない）。
+2. 出力の `investigation.action` に従う。
+   - `none`: 4. へ進む。
+   - `start`: [根本原因の調査](references/root-cause-investigation.md) の `initial` を、出力の `inv_dir` を `INV_DIR`、`request_dir` を依頼の `<kind>-<n>/` として行う。担当を起動する直前に `loop.py investigation --run <run_dir> --mark launching --evidence "<照会先>"`（Claude Code は司令塔のセッション ID と `subagents/` のディレクトリ、Pi はこの試行の `WATCH_DIR` と `request.md` の完全パス）、起動の証跡を得たら `--mark launched --evidence "<根拠>"`、結果（`result.json`。`completed` で停止確認済みなら `verdict.json` も）を保存したら `--mark ended` を呼ぶ。手順が起動し直しを求めるときは、停止を確かめてから `--mark relaunch --evidence "<停止を確かめた事実と理由>"` を呼び、`--mark launching` からやり直す。
+   - `reconcile_launch`: 前に予約した起動の有無が分からない。起動し直さず、records.md 3.2 節の確かめ方で、起動の痕跡があれば `--mark launched`、この試行の処理も痕跡も無ければ `--mark reset` を呼び、その出力の `investigation.action` に従う（`start` なら起動し直し、`exhausted` なら `launch_failed` の `result.json` を書いて `--mark ended`）。どちらとも確かめられなければ修正に進まず止まる（`.agents/recoverable-failures.md` の最終停止の条件 3）。
+   - `confirm`: 起動した調査がある。起動し直さず、手順の §9 で停止と結果を確かめて `--mark ended`。
+   - `exhausted`: 試行が上限（2 回）に達した。`launch_failed` の `result.json` を書いて `--mark ended`。
+   - `consider_additional`: 初回調査の後に、必須の Fix を含む採否がまた 3 回続いた。records.md 3.2 節の対応付けで、初回調査の欠陥の種類に寄せられない必須の Fix があるときだけ、`--mark additional --reason "<対応付けの根拠>"` で追加の調査（1 起動に 1 回）を始め、`start` と同じ手順で行う。無ければ 4. へ進む。
+3. 調査の状態が終端の失敗（`launch_failed`・`failed`・`timed_out`）でも、停止と対象の保全を確かめたら 4. へ戻り、既存の手順で直す。調査の成功としては扱わない。`pending`・`launching`・`running` はこの項目の対象ではない（2. の判定どおりに処理する）。停止を確かめられないときは修正に進まず止まる（条件 3）。
+4. 調査が `completed` なら、`--mark ended` の前に手順の §8 で裁定して `verdict.json` を書く（helper は `--mark ended` の時点で `verdict.json` を読むので、その後に裁定は記録し直せない）。Spec の採否の節に、対象の SHA、分類、入力の種類・件数、結果、裁定を書く。構造を直すと裁定したら、対応する必須の Fix を構造の修正としてまとめ、ほかの種類の必須の Fix も落とさない。構造修正（`references/decisions.md` の「構造修正の push の前の確認」）に当たるのは、初回調査（`role: initial`）の裁定で構造を直す修正だけである。その確認表（`REVIEW_DIR/structural-checks/<構造修正の commit の完全な SHA>.md`）の冒頭には、構造修正の commit の完全な SHA と、初回調査の `result.json`・`verdict.json` の完全パスを書き、構造修正を push したサイクルの `cycle-end` には `--structural-fix` を渡す（pr-review-fix-loop の「サイクル」4）。追加の調査（`role: additional`）の裁定で構造を直す修正は構造修正に当たらないので、その調査を参照する確認表を作らず、`cycle-end` に `--structural-fix` を付けない（helper は追加の調査を根拠にした `--structural-fix` を終了コード 2 で拒否する。records.md 3.2 節）。その修正が初回調査の構造修正の後続の修正に当たるときは、decisions.md の「後続の修正」に従う。
+5. `tally`・`investigation` が拒否されたら、調査済みとも未調査とも決めつけず、拒否の `next_operations` に従う。`launch_missing`（起動の記録の無い旧 run）のときだけは、調査の判定を使わずに 4. へ進む（数え始めは過去にさかのぼらない）。
+
 ## 4. SpecとPlanを完成させる
 
 `superpowers:brainstorming` で経路を分類し、推奨案を選ぶ。すべての経路にSpecを残す。利用者から委任された通常判断は自分で決めて続ける。仕様・範囲・名指し採用の認可を捏造しない。
@@ -170,7 +184,8 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 
 - 各結果の状況を記録する。fixes_pushedはpush後、no_fix_neededは最終化前の採否/検証状況、stoppedは判明内容と未実施を記す。PRがopenでない等helperが拒否する場合や、書き込みの成否が分からず追加投稿できない場合は、投稿済みとせずローカル記録と理由を報告する。
 - 本文は日本語の3見出し、Skip全件のID・理由・見直す条件を省略しない。「今回の方針で追加修正する項目はない」と書き、Skipまで解消済みにしない。次欄にはレビュー/マージ/Issue等の実状態を記す。
-- `MODEL_NAME` はruntimeの正確な識別子。Piではpi-model-nameでPI_PROVIDER/PI_MODELを両方確認。片方でも無ければpermission障害として確認を求め、猜測で投稿しない。
+- `MODEL_NAME` はruntimeの正確な識別子。Piではpi-model-nameでPI_PROVIDER/PI_MODELを両方確認。片方でも無ければpermission障害として確認を求め、猜測で投稿しない。agyは `.agents/review-records.md` 3章の「司令塔のモデル識別子（agy）」に従い、確かめられなければPiと同じく確認を求め、推測で投稿しない。
+- このサイクルで根本原因の調査を扱ったときは、「作業判断」に [根本原因の調査](references/root-cause-investigation.md) の §8 の公開する要約（対象の SHA、依頼の種類と状態、担当のモデルとランタイム、入力の種類と件数、欠陥の種類ごとの原因の要約と同種箇所の件数、実行件数、推奨、裁定）を書く。依頼文・返答の原文・ログ・ローカルのパスは書かない。状態が `completed` 以外なら、状態と理由、既存の修正の手順で続けたことを書く。
 
 ```bash
 TOPLEVEL="$(git rev-parse --show-toplevel)"

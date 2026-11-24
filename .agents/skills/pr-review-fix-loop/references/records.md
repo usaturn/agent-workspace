@@ -66,6 +66,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `repaired_agents` | この run で修復の対象にしたレビュアー（`actual_agent`）。修復による再実行はレビュアーごとに run で 1 回まで。無ければ空 |
 | `base_merge` | `--base-merge` で渡された merge commit とその 2 つの親 `{"commit", "parents"}`（GitHub の順序のまま。1 つ目が feature 側、2 つ目が base 側）。その run のすべてのサイクルのレビュアーへの依頼文に入れる。無い run（この項目より前に作った run を含む）では `null` |
 | `chain` | `start --continue-from` で引き継いだ連鎖（下記 `Chain`）。連鎖の無い run には保存しない |
+| `launch` | 起動の状態（3.2 節の `Launch`）。この項目より前に作った run には保存しない |
 
 `aborted_at` は `finish --abort` の受理時に結果とともに、資源監査より前に保存する。資源の停止を確認できず `held` になっても、後の `recover` や `finish` では変更しない。`ended_at` は回収などを終えて run が終了した時刻のままで、中断時刻の代わりには使わない。
 
@@ -104,6 +105,191 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 - `start` の出力の `chain` は `run.json` に保存する `Chain` と同じ。`same_failure` は `signature`（今回渡した原因）、`count`（直前の run を含む `runs` のうち、その原因で閉じた run の数）、`mechanical_retry_exhausted`（`count > 1`）を持つ。同じ原因での機械的な再試行の枠が尽きても、別の是正が可能なため `start` 自体は拒否しない。
 - `--continue-from` 無しの `start` では `chain`・`same_failure` は `null`。`notes` に同じ PR で未マージのまま終了または回収され、後続の run が無いものの `run_id`・`run_dir`・`state` と、同じ起動での作り直しなら引き継ぐよう案内する `message` を返す。通知であり、新しい run の作成は拒否しない。該当する run が無い場合や `--continue-from` を指定した場合の `notes` は空。
 - `status --run` の `chain` も `run.json` の `Chain` と同じで、連鎖の無い run では `null`。トップレベルの `cycles_remaining` は、連鎖の有無によらず `options.max_cycles` からこの run で始めたサイクル数を引いた値。
+
+### 3.2 起動（`launch`）
+
+起動（同じ依頼を進める run の並び）の状態。`start` が作り、`tally`・`investigation`・`cycle-end` が更新する。`valid_reviews`・`required_streak` は `reviews` から決まる値で、読み込み時に `reviews` と一致することを検証する（helper だけが書く）。拒否では `run.json` を書き換えない。
+
+**起動の境界**
+
+| 操作 | 起動 |
+| --- | --- |
+| `start`（`--continue-from`・`--launch-from` なし）: 利用者の新しい `/pr-review-fix-loop`、issue-to-pr の最初のループの run（5 章の 4）、利用者が起動し直した新しい issue-to-pr | 新しい起動を始める。起動の ID は、この run の `run_id` |
+| `start --continue-from <前の run_dir>`: 単独起動の作り直し（base の競合の取り込み後を含む） | 前の run の起動を引き継ぐ |
+| `start --issue-number N --launch-from <前の run_dir>`: issue-to-pr の 5 章の 6 の作り直し（base の競合の取り込み後を含む） | 前の run の起動を引き継ぐ |
+| 同じ run の再開（`status --run` からの続き） | 同じ run の起動のまま |
+
+- 利用者が明示的に起動し直した依頼（新しい `/pr-review-fix-loop`、または issue-to-pr の再開が open PR を見つけて `/pr-review-fix-loop` を案内した後の起動）は、前の run を引き継がない既存の規則（SKILL の「同じ起動の中での作り直し」）のとおり新しい起動にする。別の依頼・別の PR の履歴は混ぜない。
+- `--launch-from` は `--issue-number` と一緒のときだけ受け付け、`--continue-from` とは併用しない（単独起動は `--continue-from` が起動も引き継ぐ）。前の run の条件は `--continue-from` と同じ（同じ PR の保存先にあり、`ended`・`abandoned`、ロックを持たない、マージ済みでない、後続の run が無い）。後続の有無は、`chain.previous_run_id` と `launch.previous_run_id` の両方で照合する。
+- 前の run に `launch` が無い（この変更より前の run）ときは、引き継げる記録が無いので新しい起動（`id` はこの run の `run_id`、`previous_run_id` は前の run）として始め、`notes` にその旨を残す（数え始めを過去にさかのぼらない）。
+- `--issue-number` 付きで `--launch-from` の無い `start` の `notes`（同じ PR の未マージの末尾の run）は、案内の文を「同じ起動の中の作り直しなら --launch-from で始め直す」にする（単独起動の文は今のまま）。
+
+**`Launch` のキー**
+
+| `Launch` のキー | 値 |
+| --- | --- |
+| `id` | 起動の ID（最初の run の `run_id`） |
+| `origin` | `new`（新しい起動）・`continue_from`（`--continue-from` で引き継ぎ）・`launch_from`（`--launch-from` で引き継ぎ）。前の run に `launch` が無く新しい起動として始める場合も、入口の値のまま |
+| `previous_run_id` | 引き継いだ前の run の ID。新しい起動では `null` |
+| `runs` | 起動に属する run の ID（古い順、自分を含む） |
+| `cycles_carried` | 前の run までに始めたサイクルの合計。初期値は「回の数え方」のとおり |
+| `inv_dir` | `INV_DIR` の完全パス（`<review_dir>/loop/investigations/<起動の ID>/`） |
+| `reviews` | 採否を終えた有効なレビュー 1 回ごとの項目（`LaunchReview`、古い順） |
+| `valid_reviews` | `reviews` の件数 |
+| `required_streak` | `reviews` の末尾から、必須の Fix が 1 件以上ある項目が続く数 |
+| `investigations` | 調査ごとの記録（`Investigation`、作った順） |
+| `structural_pushes` | 構造修正を push したサイクルの記録（`StructuralPush`） |
+
+| `LaunchReview` のキー | 値 |
+| --- | --- |
+| `run_id`・`cycle`・`head` | 採否した run・サイクル番号・対象の PR HEAD |
+| `review_key` | 回の識別（SHA-256。「回の数え方」） |
+| `input_stems` | 確認済みの一覧の入力のレビューファイル名（`.md` を除いた名前） |
+| `required` | 必須の Fix の判断 ID（元の順） |
+| `decisions_sha256` | 採否の判断の列の SHA-256（キーを並べた JSON の UTF-8 から求める） |
+| `source` | `tally`（`tally` が登録）・`cycle_end`（`cycle-end` の補いが登録） |
+| `corrected` | `cycle-end` が既存の項目を記録の値に直したか |
+| `recorded_at` | 登録・訂正した時刻（UTC） |
+
+| `Investigation` のキー | 値 |
+| --- | --- |
+| `kind`・`n` | `kind` は常に `initial`。`n` は依頼ごとの通し番号（`initial-<n>` の `n`） |
+| `role` | `initial`（初回調査）・`additional`（追加の調査） |
+| `state` | `pending`・`launching`・`running`・`completed`・`launch_failed`・`failed`・`timed_out`・`cancelled` |
+| `head` | 対象の HEAD |
+| `trigger` | 調査を発火した回（`run_id`・`cycle`・`head`・`review_key`・`decisions_sha256`） |
+| `request_dir` | 依頼の `<kind>-<n>/` の完全パス |
+| `reason` | 追加の調査の根拠（`--reason`）。初回調査では `null` |
+| `cancel_reason` | `cancelled` にした理由。それ以外は `null` |
+| `created_at`・`ended_at` | 作成・終端の記録時刻（UTC）。終端前は `ended_at` は `null` |
+| `attempts` | 起動の試行ごとの記録（`Attempt`）。消さずに履歴に残す |
+| `result` | 担当の結果の要約。終端の記録前は `null` |
+| `verdict` | 司令塔の裁定。`completed` で停止確認済みのとき以外は `null` |
+
+`result` は `result.json` から読む要約で、キーは `status`（`completed`・`launch_failed`・`failed`・`timed_out`）・`status_reason`・`stop_confirmed`・`recommendation`（`recommendation.choice` の値: `fix_structure`・`clarify_scope`・`continue_current` か `null`）・`result_file`・`result_sha256`（完全パスと内容の SHA-256）。
+
+`verdict` は `verdict.json` から読む要約で、キーは `decision`（`adopt`・`partially_adopt`・`reject`・`not_applicable`）・`applies_to_head`（裁定時点の HEAD）・`applies`（`yes`・`partial`・`no`・`unknown`）・`verdict_file`・`verdict_sha256`（完全パスと内容の SHA-256）。
+
+| `Attempt` のキー | 値 |
+| --- | --- |
+| `number` | 試行の通し番号（1 から） |
+| `lookup` | `--mark launching` に渡した照会先（Claude Code は司令塔のセッション ID とその `subagents/` のディレクトリ、Pi はこの試行の `WATCH_DIR` と `request.md` の完全パス） |
+| `request_sha256` | 予約時の `request.md` の SHA-256 |
+| `launching_at` | 予約した時刻（UTC） |
+| `outcome` | `launched`（起動の痕跡を確認）・`reset`（処理も痕跡も無いと確認）・`null`（予約のみで未確認）。`launching` の試行は `outcome` が `null` の最後の 1 件 |
+| `evidence`・`marked_at` | `launched`・`reset` の根拠と記録時刻。未確認は `null` |
+| `relaunch_evidence` | 起動した試行の停止を確かめた後の起動し直しの根拠（`--mark relaunch`）。起動し直しが無ければ `null` |
+
+| `StructuralPush` のキー | 値 |
+| --- | --- |
+| `sha` | push した完全な SHA（照合済みの `--pushed-sha`） |
+| `commit` | 構造修正の commit の完全な SHA（`--structural-commit`。省略時は `--pushed-sha` と同じ） |
+| `run_id`・`cycle` | push した run・サイクル |
+| `investigation` | 確認表が参照する初回調査（`<kind>-<n>`） |
+| `checks_file`・`checks_sha256` | 確認表の完全パスと内容の SHA-256 |
+
+**回の数え方**
+
+- **数える判断:** review-fix-planning の 3. の採否は外部のレビューの判断で、7. で自己レビュー・修正確認が見つけた Fix（`fix-check#V-<n>@…`、自己レビューのレビューファイルの参照）は修正の後の HEAD の判断である。数えるのは、`change` が `inherited`・`changed` の判断（前のサイクルの判断の記録から続く判断）**または** `sources` の参照のレビューファイル名（`#` の前）の 1 つ以上が確認済みの一覧の `inputs[].review_file`（`.md` を除いた名前）にある判断で、どちらかに当たれば数える（和集合）。例: 初めて出た外部のレビューの H（`change: new`、`sources: ["alpha#H-1@<HEAD12>"]`、入力に `alpha.md`）は数える。7. で足した `fix-check#V-1@<HEAD12>` の `new` の Fix は数えない。前のサイクルの `fix-check#V-1@…` の Fix が未解消で `inherited` なら数える。`tally` と `cycle-end` は同じ規則で数え、`tally` の項目には使った入力のレビューファイル名（`input_stems`）を残し、`cycle-end` はその `input_stems` で同じ和集合を適用する。
+- **必須の Fix:** `state` が `fix` で、`d1` がある（object）か `reason` が `H:` で始まる判断の ID。`N:`・`Hold:` は数えない。
+- **回の識別（`review_key`）:** そのサイクルで採否に実際に使った確認済みの入力で回を識別する。`REVIEW_DIR/verified/<HEAD 先頭 12 文字>.json`（review-verify の確認済みの一覧、`kind: verified`・`mode: cycle`・`reviewed_head` がサイクルの HEAD）の `inputs[]` が指すレビューファイル（`review_file`）と候補一覧（`findings_file`、null なら無し）を `REVIEW_DIR` の中で解決し、「`review_file`・その内容の SHA-256・`findings_file`・その内容の SHA-256」の行を並べ替えて連結した文字列の SHA-256 である。今回受け付けたレビュアーだけでなく、採否で読んだ以前の成果も含まれる。成果の内容が同じなら、確認済みの一覧を作り直しても同じ回になる。HEAD は対象の照合に使い、回の識別には使わない。確認済みの一覧が無い・読めない・別の HEAD のもの、または入力のファイルが `REVIEW_DIR` の外・無い・通常ファイルでないときは、`tally` を終了コード 2 で拒否する（採否の前に一覧を作る review-fix-planning の 1. の手順をやり直す）。
+- **1 回の単位:** 起動の `reviews` に同じ `review_key` の項目があれば、その項目を置き換える（同じ成果に対する判定のやり直し。run の作り直し・再開の後に同じ成果を再利用した判定も含む）。無ければ足す。作り直した run が同じ HEAD を新しくレビューし直し、別の成果を受け付けて採否を終えたときは、HEAD が同じでも別の回として数える。レビュアーの再試行はサイクルの中なので数えない。
+- **連続の回数（`required_streak`）:** `reviews` の末尾から、必須の Fix が 1 件以上ある項目が続く数。必須の Fix の無い項目で 0 に戻る。採否の前に中断した回（`tally` を呼ばずに止まった回）は項目にならないので、数えず、連続を切りもしない。
+- 有効なレビューの回数（`valid_reviews`）は `reviews` の件数である。予算上の消費（`cycles_consumed`）は、前の run までに始めたサイクルの合計（`cycles_carried`）とこの run のサイクル数の和で、既存のサイクルの上限・予算の数え方とは別に返すだけにする（`options.max_cycles` は変えない）。
+- **`cycles_carried` の初期値:** 新しい起動は 0。`--continue-from` は `chain.cycles_carried`（前の run に `launch` が無い場合も同じ）。`--launch-from` は前の run の `cycles_consumed`（前の `cycles_carried` + 前の run のサイクル数）。前の run に `launch` が無い（この変更より前の run）ときは、新しい起動（`id` はこの run の `run_id`、`origin` は入口の値、`previous_run_id` は前の run）として始め、`cycles_carried` は `--continue-from` では `chain.cycles_carried`、`--launch-from` では前の run のサイクル数にして、`notes` にその旨を残す（0 にしない）。issue-to-pr では、連鎖の記録がすべて `launch` を持つときだけ、`loop-chain-status --current-run` の `cycles_used` と現在の run の `launch.cycles_consumed` が一致することを照合し、違えば `launch_mismatch` で拒否する。`launch` の無い記録を含む連鎖では、この一致は照合しない（古い run のサイクルを `launch` が知らないため）。
+
+**`tally`（有効なレビューの登録と初回調査の判定）**
+
+```text
+loop.py tally --run <run_dir> --decisions <file>
+```
+
+- **登録する時点:** review-fix-planning の「3. 採否を決める」で全件の採否を決めた後、修正の方針の確定・実装（4.）の前に、司令塔が呼ぶ。計画中（`planning`）のサイクルだけが対象で、計画に進んだサイクルは、受け付けたレビュアーの成果か照合済みの再利用があることを意味する。`tally` の判定と、それが求める調査の処理を終えることを、4. へ進む条件にする。
+- **入力:** `--decisions` は、3. で決めた判断を判断の記録の `decisions` と同じ形で入れた JSON の object（`{"decisions": [...]}`）で、司令塔が `ROUND_DIR/tally-decisions.json` に書く（下書きの判断の記録をそのまま渡してもよい。そのときは `reviewed_head`・`pr` も照合する）。各判断の `id`（空でない文字列）・`state`（`fix`・`hold`・`skip`・`resolved`・`unverified`）・`change`（`new`・`inherited`・`changed`）・`reason`（文字列）・`sources`（文字列の list）を検査する。採否をやり直したら同じファイルを書き直して `tally` をやり直す。`run_dir` は、review-fix-planning の 5. の 7 の条件 3 と同じ方法で確かめた、自分が進めている run である。pr-review-fix-loop から呼ばれていない単独の review-fix-planning では `tally` を呼ばない。`launch` の無い旧 run では `launch_missing` を返す（下記「状態を読めないとき」）。
+- **出力:** 成功では `cycle`・`head`・`launch`（`cycles_consumed` を含む）と `investigation`（`action`・対象の `investigation`・`inv_dir`・`request_dir`）を返す。登録の後、起動の `investigations` を見て `investigation.action` を返す:
+
+| 状態 | `action` | 司令塔がすること |
+| --- | --- | --- |
+| 初回調査が無い（無いか `cancelled` だけ）で、`required_streak` < 3 | `none` | そのまま 4. へ |
+| 初回調査が無く、`required_streak` ≥ 3 | `start` | `pending` の初回調査（`kind: initial`、`role: initial`）を作って返す。手順のとおり調査を行う |
+| `pending`（発火の条件が今も成り立つ） | `start` | `trigger` を末尾の回に合わせ直して返す。まだ起動していないので起動する。起動した試行がある `pending`（`relaunch` の後）は `trigger` を合わせ直さず、同じ依頼のまま返す |
+| `pending` で試行が上限（2 回）に達した | `exhausted` | 起動し直さない。`launch_failed` の `result.json` を書いて `--mark ended` |
+| `pending`（発火の条件が崩れた） | （取り消して判定し直す） | `cancelled` にした後の判定の `action` に従う |
+| `launching` | `reconcile_launch` | 下の「起動の予約と確認」で `--mark launched` か `--mark reset` |
+| `running`、または終端だが `stop_confirmed` が偽 | `confirm` | 起動し直さない。手順の §9 で停止と結果を確かめて `investigation --mark ended`（手順が起動し直しを求めるときだけ `--mark relaunch`） |
+| 終端（停止確認済み）で、追加の調査の条件に当たらない | `none` | 4. へ（二重に起動しない） |
+| 初回調査が `completed`（停止確認済み）で、その `trigger` の回より後の項目だけで `required_streak` が 3 以上、追加の調査が未実施 | `consider_additional` | 新しい種類の必須の Fix があるときだけ追加の調査を始める（下記「追加の調査」）。出力の `investigation`・`request_dir` は `null` で、追加の調査は `--mark additional` が作る |
+
+**調査の状態（`investigation --mark`）**
+
+調査の状態は次のとおり遷移する。
+
+```text
+pending ──--mark launching──> launching ──--mark launched──> running ──--mark ended──> completed | launch_failed | failed | timed_out
+   ▲                                                          │
+   └──────────────────--mark relaunch（停止を確かめた試行の起動し直し）──┘
+   │                              │
+   │                              └──--mark reset──> pending（この試行の処理が残っておらず、痕跡も結果も無いと確かめた）
+   ├──--mark ended（launch_failed だけ）──> launch_failed（起動前に止めた）
+   └──（tally・reset の照合で発火の条件が崩れた）──> cancelled（未起動のまま取り消す）
+```
+
+- **予約と発火の回の結び付け:** `pending` は、発火した回（`trigger`: `run_id`・`cycle`・`head`・`review_key`・`decisions_sha256`）に結び付ける。`tally`・`--mark reset` のたびに、今の `reviews` の末尾で `required_streak` ≥ 3 かを照合し、成り立てば `trigger` を末尾の回に合わせ直す（対象の HEAD もその回の HEAD、採否のハッシュも今の判定）。成り立たなければ（同じ成果の再判定で必須の Fix が無くなった、新しい回で連続が切れた）、未起動のまま `cancelled` にして理由を残し、今の列で判定し直す。`cancelled` は初回調査を起動したことに数えない。
+- **準備した依頼と今の判定の照合:** `--mark launching` は、`trigger` の `review_key`・`decisions_sha256` が `reviews` の末尾の回と一致し、`request_dir/inputs.json` の `target.head_sha` が `trigger.head` と一致するときだけ受け付ける。`request_dir` は依頼（対象の HEAD・`review_key`・採否のハッシュ）ごとに決め、合わせ直しで依頼が変わった後に前の `request_dir` が既にあれば新しい `n` を返す。同じ回の採否をやり直して必須の Fix の内訳が変わったときは、今の採否で依頼を準備し直す（前の準備物は上書きしない）。HEAD と採否が変わらなければ、`run_id`・`cycle` が変わっても（作り直した run・同じ回の再判定）同じ依頼のまま再開できる。起動した試行がある `pending`（`relaunch` の後）は、`reviews` の末尾ではなく起動した試行の依頼と同じこと（`request.md` の SHA-256）を照合し、同じ依頼の起動し直しを受け付ける。
+- **起動の予約と確認を分ける:** 司令塔は担当を起動する直前に `--mark launching --evidence "<照会先>"` で試行 k（`attempts` の通し番号）を予約する。照会先は、Claude Code では司令塔のセッション ID とその `subagents/` のディレクトリ、Pi ではこの試行の `WATCH_DIR` と `request.md` の完全パス。起動の証跡を得たら `--mark launched --evidence "<根拠>"` で `running` にする。`launching` が残ったまま再開したら（`reconcile_launch`）、起動し直す前に次のどちらかを確かめる。「送っていない」ことは記録の不在だけでは確かめられないので、判定するのは「この試行の処理が残っていないか」と「痕跡・結果が無いか」である。
+  - **起動の痕跡がある（`--mark launched`）:** Claude Code では、予約した司令塔のセッションの `subagents/agent-*.jsonl` のうち、最初の `user` の本文が `request.md` の全文と一致し（手順 §2.2 の照合と同じ規則）、前の試行の `agentId` として記録したものでないものがある。Pi では、`WATCH_DIR/declaration.json` がある、または `WATCH_DIR/target.stdout.log` が空でない。以降は手順 §9 で停止と結果を確かめる（完了した応答が残っていれば、それを使い起動し直さない）。
+  - **処理も痕跡も無い（`--mark reset`）:** Claude Code では、予約した司令塔のセッションがこのセッションであるか、終わっていることを確かめ（担当は司令塔のプロセスの中で動くため）、そのセッションの `subagents/` に上の一致するものが無い。Pi では、`--state-dir` がこの `WATCH_DIR` の `task_watch.py run` のプロセスも、標準入力（`/proc/<pid>/fd/0`）がこの `request.md` のプロセスも無く、`declaration.json` が無く、`target.stdout.log` が無いか空である。`reset` は試行を消さずに履歴に残し、`pending` に戻す。
+  - **起動し直しの上限:** 1 つの調査の試行は 2 回まで（手順 §2 の「停止が確認できた場合に限り 1 回まで起動し直す」と同じ）。2 回目の試行で `reset` に当たったら起動し直さず、`launch_failed` の `result.json` を書いて `--mark ended` にする（`pending` から `ended` に進める例外と同じ扱い）。
+  - **起動した試行からの起動し直し:** 手順 §2.2 の 5（モデルの不一致）・§2.3（Pi）のとおり、起動した試行の停止を確かめてから起動し直すときは、`--mark relaunch --evidence "<停止を確かめた事実と、起動し直す理由>"` で `running` から `pending` に戻す（試行は `outcome: launched` のまま残し、根拠を `relaunch_evidence` に足す）。試行が 2 回に達していれば拒否する（`launch_failed` の `result.json` を書いて `--mark ended`）。その後は同じ `request_dir` で `--mark launching` から続ける（Pi の `watch/` の移動は手順 §2.3 のとおり）。
+  - どちらとも確かめられなければ（予約したセッションが生きているか分からない、プロセスの有無を確かめられないなど）、起動し直さず、修正にも進まない（最終停止の条件 3）。二重起動と、調査を飛ばした修正の両方を防ぐためである。起動側に試行の ID を渡す新しい仕組みは作らない（両ランタイムとも上の既存の記録とプロセスの確認で区別できるため）。
+- **各 `--mark` の受け付け条件:** `--evidence`（`launching`・`launched`・`reset`・`relaunch`）と `--reason`（`additional`）は必須で、空や `<...>` の形を拒否する（既存の `require_fact`）。
+  - `--mark launching`: 最新の調査が `pending` で、発火の条件と上の「準備した依頼と今の判定の照合」が成り立ち、`request_dir` に `request.md` と `inputs.json`（通常ファイル）があり、試行が 2 回未満のときだけ受け付け、試行（番号・照会先・`request.md` の SHA-256・時刻）を保存する。
+  - `--mark launched`・`--mark reset`: `launching` のときだけ受け付け、根拠を試行に残す。`reset` の出力の `investigation` は、`pending` に戻した後の判定し直しの結果（`tally` の `investigation` と同じ形）。
+  - `--mark relaunch`: `running` で試行が 2 回未満のときだけ受け付ける。
+  - `--mark ended`: `request_dir/result.json` を読み、`schema_version: 1`・`kind: initial`・`target.head_sha` が調査の対象の HEAD と一致・`status` が 4 値のどれか・`agent.stop_confirmed` が真偽値であることを確かめて、状態を `status` の値にし、結果の要約を保存する。`status` が `completed` で停止確認済みなら `verdict.json` も読み、`schema_version: 1`・`decision`・`applies_to_head`（`head`・`value`）を確かめて裁定の要約を保存する。`running` から受け付ける。`pending` から直接 `ended` にできるのは `launch_failed` だけ（起動前に止めた場合、または 2 回目の試行の `reset` の後）。`launching` からは受け付けない（先に起動の痕跡を確かめる）。終端の記録は、前の記録の `stop_confirmed` が偽のときだけ記録し直せる。
+  - `--mark additional`: 判定が `consider_additional` のときだけ受け付ける（下記「追加の調査」）。
+  - 状態の順序の誤り（対象の状態の調査が無いなど）は終了コード 3（`state`）、それ以外の受け付け条件の失敗（依頼・発火の条件・試行の上限）は終了コード 2（`arguments`）で拒否する。
+- **調査の依頼の置き場所:** `INV_DIR` は `<review_dir>/loop/investigations/<起動の ID>/`。依頼ごとの `<kind>-<n>/` は、まだ存在せず、どの調査の `request_dir` でもない最小の `n` を helper が決めて返す（`request_dir`）。`trigger` を別の回に合わせ直したとき、または `cancelled` の後に新しく予約したときに、前の `request_dir` が既にあれば、新しい `n` を返し、残った準備物を上書きしない。
+- 調査の状態が `completed` 以外（起動不能・失敗・期限切れ）でも、停止と対象の保全を確かめたら、司令塔は既存の修正の手順（4.）へ戻る。調査の成功としては記録しない。停止を確かめられないときは修正に進まず止まる（最終停止の条件 3）。
+
+**追加の調査**
+
+- **条件:** 初回調査が `completed`（停止確認済み）で、その `trigger` の回より後の `reviews` の項目だけで必須の Fix を含む採否がまた 3 回続き（同じ HEAD を新しくレビューし直した回も、`trigger` より後の項目なら数える）、かつ最新の採否の必須の Fix に、初回調査の `defect_classes` のどれにも当たらない種類があると司令塔が確かめたとき。種類の判定は次の対応付けで行い、根拠（判断 ID・確認済みの一覧の ID・`defect_classes` の ID）を `--reason` に書く。判断の記録の判断 ID は、その `sources` の参照を、そのサイクルの確認済みの一覧（`verified/<HEAD12>.json`）の `findings[].sources` と照合して確認済みの一覧の ID（`V-<n>`）に対応付ける。初回調査の `findings_map` は（`cycle`・`head`・`finding`）で確認済みの一覧の ID を欠陥の種類に対応付けているので、同じ判断 ID が以前のサイクルで対応付いた種類も引き継ぐ。比べるのは、最新の外部のレビューの確認済みの一覧に解決できる必須の Fix だけで、`fix-check`・自己レビューの出典の Fix は比べない。既存の種類の新しい入力（新しい `V-<n>` で `findings_map` に無いもの）は、司令塔が初回調査の `defect_classes[].description`・`structural_cause` と照合して同じ種類に寄せ、その対応を `--reason` に残す。どの種類にも寄せられない必須の Fix があるときだけ「新しい種類」とする。初回調査が `launch_failed`・`failed`・`timed_out` だっただけでは追加しない（同じ入力・調査の失敗を理由に起動を重ねない）。
+- **回数:** 1 つの起動で 1 回まで（初回と合わせて 2 回まで）。追加の調査も手順の `kind: initial` の依頼で、`request_dir` は同じ `INV_DIR` の次の `initial-<n>/` にし、`role: additional` で区別する（手順を変えずに `--mark ended` の `kind: initial` の検証と合わせる）。`investigation --mark additional --reason "<根拠>"` で `pending`（`role: additional`、`trigger` は最新の回）を作り、以降は初回と同じ `launching`・`launched`・`ended` で記録する。2 回目の追加は拒否する。`pending` の追加の調査も、初回と同じく発火の条件（初回の `trigger` より後の項目だけで 3 回続く）を照合し、崩れたら `cancelled` にする。
+- **時間:** 手順の既定の期限（45 分）を使い、Issue 全体の能動時間・既存の期限に含める。予算を別枠にせず、リセットしない。
+
+**`cycle-end` の照合と `--structural-fix`**
+
+`outcome` が `fixes_pushed`・`no_fix_needed` のとき、次の順に行う。
+
+1. 起動の最新の調査が `pending`・`launching`・`running` なら、修正の前に処理すべき調査が残っているので、何も書かずに終了コード 3（`state`、`cause: investigation_unresolved`）で拒否する。`next_operations` は「手順どおり調査を処理して `investigation --mark` で記録し、同じ `cycle-end`」と「起動できない理由があれば `launch_failed` の `result.json` を書いて `--mark ended`」。
+2. 採用した判断の記録（投稿済みのコメント、または `--record-file`）の `decisions` から、上の「数える判断」の規則で必須の Fix を求める。このサイクルの `tally` の項目（`run_id`・`cycle` が一致する項目）があれば、その `input_stems` で数えて比べ、違えば記録の値に直して `corrected: true` を付ける（`source` は元の項目の値のまま。必須の Fix が同じなら項目を書き換えない）。このサイクルの項目が無ければ、確認済みの一覧から `review_key`・`input_stems` を `tally` と同じ方法で求めて登録する（`source: cycle_end`。同じ `review_key` の項目が既にあれば、必須の Fix が違うときだけその項目を `corrected: true` で直し、`source` は元の値のまま残す。必須の Fix が同じなら書き換えない）。項目も確認済みの一覧も無い `fixes_pushed` は、この起動で `tally` を一度でも使っていれば（`reviews` に `source: tally` の項目がある）、数えられないまま修正を完了させないため、何も書かずに終了コード 4（`launch_skipped`、`cause: launch`）で拒否する。`next_operations` は「review-verify で確認済みの一覧を作り直してから同じ `cycle-end`」と `finish --abort`。この起動で `tally` を一度も使っていない（旧手順の司令塔・既存のテストの形）ときは、照合の材料が無いので拒否せず、登録しない。
+3. `fixes_pushed` で、2 で直した・足した結果で初めて初回調査の条件（`required_streak` ≥ 3）が成立し、初回調査がまだ無い（無いか `cancelled` だけ）なら、修正の前の判定を飛ばして push した異常である。何も書かずに終了コード 4（`launch_skipped`、`cause: launch`）で拒否し、`next_operations` は `finish --abort="external: 修正の前の初回調査の判定を通らずに push した（サイクル <n>）"` だけにする。通常のサイクルの完了や次の回への繰り越しにはしない。作り直した run では、次の有効なレビューで条件が続けば、その `tally` で初回調査を起動する。
+4. 3 に当たらない補い・訂正（条件が成立しない、`no_fix_needed` など）は、そのまま記録して続ける。
+
+- `stopped` は採否が決まったかを記録から区別できないので登録せず、`tally` の項目はそのまま残す。未処理の調査も拒否せずに次の run へ引き継ぐ（再開の後に上の「調査の状態」で処理する）。
+- 3 の拒否は、上限・`cycle_limit` の判定を変えない（記録を書かずに拒否する既存の拒否と同じ扱い）。
+
+**`--structural-fix`（構造修正の push の記録）:** 構造修正を push したサイクルの `cycle-end` に渡す。`fixes_pushed` の `cycle-end` にだけ渡せ、push の照合の後に照合する。次をすべて満たすときだけ受け付け、push した SHA（`sha`）と構造修正の commit の SHA（`commit`）を `launch.structural_pushes` に `{sha, commit, run_id, cycle, investigation: "<kind>-<n>", checks_file, checks_sha256}` で残す。
+
+- `--structural-commit <SHA>`: 構造修正の commit の完全な SHA（小文字の 16 進数 40 桁）。`--structural-fix` と一緒のときだけ受け付け、省略したら `--pushed-sha` を使う。自己確認による追加 commit で push した HEAD が構造修正の commit と違うときに渡す。
+- `outcome` が `fixes_pushed` で、push の照合（`--pushed-sha` と記録の `commit`、PR の HEAD）を通った。
+- 構造修正の commit が、このサイクルのレビューした HEAD（`cycle.head`）より後で、push した SHA 以前にある。GitHub の compare で `cycle.head` → commit が `ahead`、commit → `--pushed-sha` が `ahead` か `identical` であることを照合し、違えば終了コード 2 で拒否する。
+- 既存の確認表 `REVIEW_DIR/structural-checks/<構造修正の commit の完全な SHA>.md`（[decisions.md](../../review-fix-planning/references/decisions.md) の「構造修正の push の前の確認」が置く）が通常ファイルとしてあり、その本文に、構造修正の commit の完全な SHA と、起動のある調査の `result.json`・`verdict.json` の完全パス（`launch.investigations[].result.result_file`・`verdict.verdict_file`）がある。照合する調査は「最新の調査」ではなく、確認表が参照するこの調査である。確認表が複数の調査を参照する、どの調査も参照しないときは拒否する。照合できるのは `role: initial` の調査だけで、追加の調査（`role: additional`）は `--structural-fix` の根拠にしない（追加の調査の結果は修正の採否に使えるが、構造修正の push としては記録しない）。
+- 確認表が参照する調査が `completed`（停止確認済み）で、裁定が `adopt`・`partially_adopt`。helper は差分から構造修正かを推測せず、確認表と調査の記録の対応だけを照合する。
+- 条件を満たさなければ、何も書かずに終了コード 2 で拒否する。確認表の名前・中身を decisions.md の規則（ファイル名は構造修正の commit の完全な SHA、本文にその SHA と `result.json`・`verdict.json` の完全パス）と照合して直してから同じ `cycle-end` をやり直す。`--structural-fix` を外してよいのは、その push が構造修正でなかったときだけである。確認表を直せないときは外さずに止まって報告する。`launch` の無い旧 run では終了コード 3（`state`、`cause: launch_missing`）で拒否し、`next_operations` は `--structural-fix` を外して同じ `cycle-end` をやり直す案内を返す（構造修正の push は、この変更の後に始めた起動から記録する）。
+
+**issue-to-pr の引き継ぎ（`loop-chain`・`loop-chain-status`）**
+
+issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`previous_run_id`・`valid_reviews`・`required_streak`・`cycles_consumed`・調査の状態と対象の HEAD・裁定・構造修正の SHA）を連鎖の記録に写す。連鎖に記録があり、その記録が `launch` を持つときは、新しい記録の `launch.id` が連鎖の最初の `launch` を持つ記録と同じで、`launch.previous_run_id` が直前の記録の `run_id` であることを確かめ、違えば `launch_mismatch` で拒否する（連鎖は書き換えない）。`loop-chain-status --current-run <run_dir>` は、同じ照合を現在の run の `run.json` の `launch` で行い、さらに連鎖の記録がすべて `launch` を持つときは出力の `cycles_used` と現在の run の `launch.cycles_consumed` の一致を確かめる。出力に `launch` を足す。`launch` を持たない記録（この変更より前の loop.py）は照合しない（既存の連鎖をそのまま読む）。既存のキー（`cycles_used`・`max_cycles`・`budget`・`runs` など）は消さず、意味も変えない。
+
+**状態を読めないとき**
+
+- `status --run` は `launch` に `cycles_consumed`（`cycles_carried` + この run のサイクル数）を足して返す。`launch` の無い旧 run は `null`。`tally`・`investigation` の出力も同じ `launch` を返す。
+- `launch` の無い旧 run への `tally`・`investigation` は、終了コード 3（`state`、`cause: launch_missing`）で拒否し、`next_operations` に「調査の判定を使わずに既存の手順で計画を続ける」を返す。調査済みとも未調査とも決めつけない。
+- `run.json` の `launch` の検証の失敗（`valid_reviews`・`required_streak` の食い違いなど）は、既存の `record_unreadable` として扱い、手で直さない（[.agents/recoverable-failures.md](../../../recoverable-failures.md)）。
+- `result.json`・`verdict.json` が無い・形が違う・`result.json` の対象の HEAD が違うときは、終了コード 2 で拒否し、状態を変えない。
+- 確認済みの一覧（`review_key` の元）を読めないときの `tally` の拒否は「回の数え方」のとおり。
 
 ## 4. サイクル（`cycle-<n>.json`）
 
@@ -304,9 +490,9 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | --- | --- | --- |
 | 0 | 成功 | ― |
 | 1 | 想定外の内部エラー（stderr に traceback） | ― |
-| 2 | 引数・入力の誤り | `arguments`、`config` |
-| 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`、`interrupted_review`、`interrupted_repair` |
-| 4 | 対象の食い違い、または待ち・確認待ち | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch`、`finalize_pending` |
+| 2 | 引数・入力の誤り | `arguments`（`tally`・`investigation`・`--structural-fix` の入力の誤りを含む）、`config` |
+| 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`（`launch_missing`・`investigation_unresolved`・`investigation` の順序の誤りを含む）、`interrupted_review`、`interrupted_repair` |
+| 4 | 対象の食い違い、または待ち・確認待ち | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch`、`finalize_pending`、`launch_skipped` |
 | 5 | 外部（GitHub・git・runner）の失敗 | `github`、`git`、`parent`、`runner` |
 | 6 | 全レビュアーの結果を受け付けられなかった | `review` |
 | 7 | 資源の停止を確認できない（ロックを保持） | `resources` |
