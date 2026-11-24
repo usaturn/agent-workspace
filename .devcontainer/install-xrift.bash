@@ -23,7 +23,13 @@ fi
 if ! command -v xrift >/dev/null 2>&1; then
     fail "xrift is not on PATH after installing @xrift/cli@${XRIFT_VERSION}."
 fi
-if ! version="$(xrift --version </dev/null 2>/dev/null)"; then
+# xrift --version は HOME 配下の更新確認キャッシュ（~/.xrift/version-cache.json）を読み、
+# 新しい版があると版の前に更新通知を stdout へ出す。完全一致を守るため、版照合だけを
+# 空の一時 HOME（mktemp の 0700）で実行する。利用者のキャッシュ・認証情報は読み書きしない。
+# 一時 HOME は成否にかかわらず終了時に削除する。
+version_home="$(mktemp -d)" || fail "Failed to create a temporary HOME for xrift --version."
+trap 'rm -rf -- "${version_home:?}"' EXIT
+if ! version="$(env HOME="${version_home}" xrift --version </dev/null 2>/dev/null)"; then
     fail "Failed to run xrift --version after installing @xrift/cli@${XRIFT_VERSION}."
 fi
 if [ "${version}" != "${XRIFT_VERSION}" ]; then

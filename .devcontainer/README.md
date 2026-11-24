@@ -808,6 +808,10 @@ bash .devcontainer/install-xrift.bash
 
 版を更新するときは `.devcontainer/install-xrift.bash` の `XRIFT_VERSION` を更新先の版に
 合わせる。インストーラは `xrift --version` が固定版と完全一致したときだけ成功する。
+`xrift --version` は HOME 配下の更新確認キャッシュ（`~/.xrift/version-cache.json`）を読み、
+新しい版があると版の前に更新通知を出力する。完全一致を守るため、版照合だけは空の一時 HOME で
+実行し、その一時 HOME は照合の成否にかかわらず削除する。利用者の `~/.xrift`（キャッシュ・
+認証情報）は読み書きしない。
 更新の反映は Dev Containers: Rebuild Container で行う（`--after-create` の導入は
 コンテナ作成時だけ走る）。
 
