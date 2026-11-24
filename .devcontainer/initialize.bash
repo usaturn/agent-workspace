@@ -89,11 +89,14 @@ fi
 # 置き換え、中途半端な参照先を残さない。未知の参照先・リンク以外の実体は上書きせず、
 # 非 0 で止める。
 if [ -L "${xrift_mount}" ]; then
-    if ! xrift_current="$(readlink -- "${xrift_mount}")"; then
+    # 参照先は末尾の改行も含めてそのまま比較する。$(...) は末尾の改行を全て失うため、
+    # readlink -n の出力に印を付けて受け取り、印だけを取り除く。
+    if ! xrift_current="$(readlink -n -- "${xrift_mount}" && printf x)"; then
         xrift_fail "Cannot read the managed link ${xrift_mount}; refusing to continue with an unverified mount source."
     fi
+    xrift_current="${xrift_current%x}"
     if [ "${xrift_current}" != "${xrift_dir}" ] && [ "${xrift_current}" != "${xrift_fallback}" ]; then
-        xrift_fail "${xrift_mount} points to an unmanaged destination (${xrift_current}); leaving it untouched. Remove the link or point it to ${xrift_dir} or ${xrift_fallback}, then retry."
+        xrift_fail "${xrift_mount} points to an unmanaged destination; leaving it untouched. Remove the link or point it to ${xrift_dir} or ${xrift_fallback}, then retry."
     fi
     if [ "${xrift_current}" != "${xrift_target}" ]; then
         xrift_tmp="${xrift_mount}.tmp.$$"
@@ -112,6 +115,7 @@ elif ! ln -s -- "${xrift_target}" "${xrift_mount}"; then
 fi
 
 # 最終的な管理リンクが、選んだ実ディレクトリへ解決することを確かめる。
-if [ "$(readlink -- "${xrift_mount}" 2>/dev/null)" != "${xrift_target}" ] || [ ! -d "${xrift_mount}" ]; then
+# 参照先は末尾の改行も含めてそのまま比較する（readlink の失敗は印だけの出力になり不一致）。
+if [ "$(readlink -n -- "${xrift_mount}" 2>/dev/null; printf x)" != "${xrift_target}x" ] || [ ! -d "${xrift_mount}" ]; then
     xrift_fail "${xrift_mount} does not resolve to the expected real directory ${xrift_target}."
 fi
