@@ -176,6 +176,35 @@ class _LoopPr(_LoopInput):
     url: str
 
 
+class _LoopInvestigationResultInput(_LoopInput):
+    recommendation: str | None = None
+
+
+class _LoopInvestigationVerdictInput(_LoopInput):
+    decision: str | None = None
+
+
+class _LoopInvestigationInput(_LoopInput):
+    kind: str
+    n: int
+    role: str
+    state: str
+    head: str
+    result: _LoopInvestigationResultInput | None = None
+    verdict: _LoopInvestigationVerdictInput | None = None
+
+
+class _LoopLaunch(_LoopInput):
+    id: str
+    previous_run_id: str | None = None
+    valid_reviews: int = 0
+    required_streak: int = 0
+    cycles_carried: int = 0
+    cycles_consumed: int | None = None
+    investigations: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
+    structural_pushes: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
+
+
 class _LoopStatus(_LoopInput):
     status: Literal["ok"] = "ok"
     run_id: str = Field(min_length=1)
@@ -185,6 +214,7 @@ class _LoopStatus(_LoopInput):
     result: _LoopResult | None
     original_result: _LoopResult | None = None
     pr: _LoopPr | None = None
+    launch: _LoopLaunch | None = None
 
 
 class _LoopOptions(_LoopInput):
@@ -201,6 +231,7 @@ class _LoopRun(_LoopInput):
     state: str
     options: _LoopOptions
     base_merge: _BaseMerge | None = None
+    launch: _LoopLaunch | None = None
 
 
 class _LoopReviewer(_LoopInput):
@@ -247,6 +278,25 @@ class _LoopBudget(_LoopInput):
         }
 
 
+class _LoopChainInvestigation(_Strict):
+    name: str
+    role: str
+    state: str
+    head: str
+    recommendation: str | None = None
+    verdict: str | None = None
+
+
+class _LoopChainLaunch(_Strict):
+    id: str
+    previous_run_id: str | None = None
+    valid_reviews: int = 0
+    required_streak: int = 0
+    cycles_consumed: int | None = None
+    investigations: list[_LoopChainInvestigation] = Field(default_factory=list[_LoopChainInvestigation])
+    structural_pushes: list[str] = Field(default_factory=list[str])
+
+
 class _LoopChainEntry(_Strict):
     run_id: str = Field(min_length=1)
     run_dir: str
@@ -262,6 +312,7 @@ class _LoopChainEntry(_Strict):
     counted_failure: bool
     at: AwareDatetime
     recover_output: _RecoverOutput | None = Field(default=None, exclude_if=lambda value: value is None)
+    launch: _LoopChainLaunch | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True)
@@ -1108,6 +1159,40 @@ def _one_line(text: str | None) -> str | None:
     return re.sub(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", " ", text) if text is not None else None
 
 
+def _chain_launch(launch: _LoopLaunch, *, cycles_consumed: int | None, location: Path | str) -> _LoopChainLaunch:
+    investigations: list[_LoopChainInvestigation] = []
+    for raw in launch.investigations:
+        try:
+            item = _LoopInvestigationInput.model_validate(raw)
+        except ValidationError:
+            raise _LoopChainFailure("loop_json", location, "launch の調査の記録の形式が正しくありません") from None
+        investigations.append(
+            _LoopChainInvestigation(
+                name=f"{item.kind}-{item.n}",
+                role=item.role,
+                state=item.state,
+                head=item.head,
+                recommendation=item.result.recommendation if item.result is not None else None,
+                verdict=item.verdict.decision if item.verdict is not None else None,
+            )
+        )
+    pushes: list[str] = []
+    for raw in launch.structural_pushes:
+        sha = raw.get("sha")
+        if not isinstance(sha, str):
+            raise _LoopChainFailure("loop_json", location, "launch の構造修正の push の SHA がありません")
+        pushes.append(sha)
+    return _LoopChainLaunch(
+        id=launch.id,
+        previous_run_id=launch.previous_run_id,
+        valid_reviews=launch.valid_reviews,
+        required_streak=launch.required_streak,
+        cycles_consumed=cycles_consumed,
+        investigations=investigations,
+        structural_pushes=pushes,
+    )
+
+
 def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, run_dir: Path) -> _LoopChainEntry:
     state = status.state
     result = status.result
@@ -1145,6 +1230,11 @@ def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, ru
                 "recover_output", recover_path, "recover の出力の run ID・state・元の result が status と一致しません"
             )
 
+    chain_launch = (
+        _chain_launch(status.launch, cycles_consumed=status.launch.cycles_consumed, location=args.status_file)
+        if status.launch is not None
+        else None
+    )
     return _LoopChainEntry(
         run_id=run.run_id,
         run_dir=str(run_dir),
@@ -1160,7 +1250,40 @@ def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, ru
         counted_failure=counted_failure,
         at=datetime.now(timezone.utc),
         recover_output=recover_output,
+        launch=chain_launch,
     )
+
+
+def _check_launch_link(
+    records: list[_LoopChainEntry],
+    launch: _LoopChainLaunch | _LoopLaunch | None,
+    cycles_used: int | None,
+    location: str,
+) -> None:
+    if launch is None:
+        return
+    linked = [entry.launch for entry in records if entry.launch is not None]
+    if not linked:
+        return
+    if launch.id != linked[0].id or launch.previous_run_id != records[-1].run_id:
+        raise _LoopChainFailure(
+            "launch_mismatch",
+            location,
+            "作り直した run の起動が連鎖の引き継ぎと一致しません（起動の ID か直前の run が違います）",
+        )
+    if cycles_used is None or not all(entry.launch is not None for entry in records):
+        return
+    if isinstance(launch, _LoopLaunch):
+        current_cycles = cycles_used - sum(entry.cycles for entry in records)
+        consumed = launch.cycles_carried + current_cycles
+    else:
+        consumed = launch.cycles_consumed
+    if consumed != cycles_used:
+        raise _LoopChainFailure(
+            "launch_mismatch",
+            location,
+            "作り直した run の起動の消費サイクル数が連鎖の合計と一致しません",
+        )
 
 
 def _append_loop_entry(
@@ -1173,6 +1296,7 @@ def _append_loop_entry(
         records = _load_loop_chain(chain)
         if any(entry.run_id == record.run_id for entry in records):
             raise _LoopChainFailure("loop_chain", chain, "同じ run ID がすでに連鎖に記録されています")
+        _check_launch_link(records, record.launch, None, str(chain))
         entries, summary = _loop_budget(ledger, record.at)
         if record.counted_failure:
             assert record.signature is not None
@@ -1238,6 +1362,27 @@ def _reject_loop_chain(args: argparse.Namespace, run_dir: Path | None, error: _L
         next_operation = _loop_operation(
             "loop-chain-status", "同じ run の失敗がすでに ledger にある", "連鎖を読み取り、ledger の記録と照合する"
         )
+    elif error.check == "launch_mismatch":
+        last_run_dir = "<連鎖の最後の run_dir>"
+        try:
+            prior = _load_loop_chain(Path(args.chain))
+            if prior:
+                last_run_dir = prior[-1].run_dir
+        except OSError, UnicodeError, _LoopChainFailure:
+            pass
+        if args.command == "loop-chain-status":
+            next_operation = _loop_operation(
+                "loop.py finish --abort ・ start --launch-from",
+                "作り直した run の起動が連鎖の引き継ぎと一致しない",
+                f"新しい run を finish --abort で閉じ、連鎖の最後の run の run_dir（{last_run_dir}）を "
+                "--launch-from に渡して start し直す",
+            )
+        else:
+            next_operation = _loop_operation(
+                "loop-chain",
+                "作り直した run の起動が連鎖の引き継ぎと一致しない",
+                "--launch-from で始め直した run か確かめる。違えば連鎖を書き換えずに止まる",
+            )
     else:
         next_operation = _loop_operation(
             args.command, "入力や記録の問題を直した", "同じ操作を実行し直す。追記は既存の記録を確認してから行う"
@@ -1341,6 +1486,7 @@ def _loop_decision(
         ),
         "budget": budget,
         "runs": [{"run_id": entry.run_id, "run_dir": entry.run_dir} for entry in records],
+        "launch": current.launch.model_dump(mode="json") if current.launch is not None else None,
         "rejection": (
             {
                 "scope": "recovery_required",
@@ -1377,12 +1523,25 @@ def _run_loop_chain(args: argparse.Namespace) -> int:
             _, summary = _loop_budget(ledger, datetime.now(timezone.utc))
             location = run_dir or chain
             current_cycles = _cycle_count(run_dir) if run_dir is not None else 0
+            chain_cycles = sum(entry.cycles for entry in records)
+            current_launch: _LoopChainLaunch | None = None
+            if run_dir is not None:
+                current_run = _read_loop_json(run_dir / "run.json", _LoopRun)
+                _check_launch_link(records, current_run.launch, chain_cycles + current_cycles, str(run_dir))
+                if current_run.launch is not None:
+                    current_launch = _chain_launch(
+                        current_run.launch,
+                        cycles_consumed=current_run.launch.cycles_carried + current_cycles,
+                        location=run_dir / "run.json",
+                    )
+            launch = current_launch if current_launch is not None else (records[-1].launch if records else None)
             _print_json(
                 {
                     "status": "ok",
-                    "cycles_used": sum(entry.cycles for entry in records) + current_cycles,
+                    "cycles_used": chain_cycles + current_cycles,
                     "max_cycles": records[-1].max_cycles if records else None,
                     "budget": summary.minutes(),
+                    "launch": launch.model_dump(mode="json") if launch is not None else None,
                 }
             )
             return 0
