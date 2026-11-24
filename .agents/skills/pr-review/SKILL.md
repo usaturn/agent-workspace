@@ -43,7 +43,7 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - Codex は `--model-name` を渡さず、helper が現在の `CODEX_THREAD_ID` の rollout から確定する。未完の末尾だけを無視し、壊れた完了行・モデル欠落は拒否する。
 - agy には 2 つの経路がある。外部担当（runner の試行）は `--model-name` を通常省略し、`--request` を必須で渡す。helper が同じ attempt の stdout 先頭 `init`（`init.model` と top-level `conversation_id`）から実測 model と会話 ID を観測して使う。明示した `--model-name` は観測値と一致しなければ拒否され、init を観測できなければ failed になる。設定の model・自己申告・最新ログの探索で観測を代用しない。司令塔自身の自己レビューは `--request` の代わりに `--self-review-planning` を渡し（上の「実行時の共通規則」）、`--model-name` には利用者がその時点で伝えた slug だけを渡し、無ければ省く（`agy-unobserved` で保存する）。単独の `/pr-review` を agy の司令塔で実行する経路は #1345 で扱う。
 - Codex・agy 以外の runtime は、現在提示された正確な model ID だけを `--model-name` に渡す。系列名・過去成果・設定から推測しない。未知の provider / effort / session / CLI は unknown、未計測の待ちは null。設定のrequested値をactualに写さない。
-- 司令塔自身の自己レビューで現在の値の取得元が無いとき（Codex は `CODEX_THREAD_ID` が無い、Pi は `PI_PROVIDER`・`PI_MODEL` がどちらも無い、ほかは `--model-name` を省いた）は、失敗せず `<runtime>-unobserved` で保存する。観測元の矛盾（Pi の片方だけ、`--model-name` の食い違い、Codex への `--model-name`）は今までどおり拒否する（`.agents/review-records.md` 3 章の「司令塔のモデル」）。
+- 司令塔自身の自己レビューで現在の値の取得元が無いとき（Codex は `CODEX_THREAD_ID` が無い、Pi は `PI_PROVIDER`・`PI_MODEL` がどちらも無い、ほかは `--model-name` を省いた）は、失敗せず `<runtime>-unobserved` で保存する。観測元の矛盾（Pi の片方だけ、`--model-name` の食い違い、Codex への `--model-name`、全 runtime で `--model-name` に `unknown`・空・ほかの runtime の未観測の値を渡した）は今までどおり拒否する（`.agents/review-records.md` 3 章の「司令塔のモデル」）。
 
 ## 手順
 

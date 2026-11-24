@@ -27,7 +27,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
                 └── <request_id>.json  # 失敗した担当がいるレビュアーの試行ごとの診断（4.1 節）
 ```
 
-- レビューディレクトリの直下にはレビューファイル（単独実行は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き）以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
+- レビューディレクトリの直下にはレビューファイル（単独実行は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き。司令塔自身の自己レビューは `<model>--self--commit-<fullSHA>.md`）以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
 - `cycle-begin` はサイクルの結果の置き場所を完全パスの `finalize_result_file` で返す。既にその場所にファイルなどがあれば `resources` で拒否する。計画中は `status --run` でも同じパスを確認できる。finalize.py の `--result-file` にこのパスを渡し、同じサイクルの再実行でも変えない。`cycle-end` は採用した記録が `no_fix_needed` の場合だけこのファイルを読む。`--finalize-result` は省略でき、指定する場合は解決したパスがこの置き場所と一致しなければならない。
 - runner の worktree と出力は、`${TMPDIR:-/tmp}/agent-workspace-pr-loop-XXXXXX/cycle-<n>-review/` に一意に作る。停止を確認した後に helper が回収する（`run.json` の `resources`）。
 

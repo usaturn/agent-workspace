@@ -24,7 +24,7 @@
 
 ```text
 reviews/<owner>/<repo>/#<PR>-<ブランチ>/
-├── <stem>.md                                   # レビューファイル（単独は <model>.md、runner 経由は <model>--<agent_id>.md）
+├── <stem>.md                                   # レビューファイル（単独は <model>.md、runner 経由は <model>--<agent_id>.md、司令塔の自己レビューは <model>--self--commit-<fullSHA>.md）
 ├── findings/
 │   └── <stem>-<HEAD 先頭 12 文字>.json           # 候補一覧
 ├── runs/
@@ -38,7 +38,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
     └── <HEAD 先頭 12 文字>.planning.json         # 工程の記録
 ```
 
-- 保存名 `<stem>` の規則は `review_target.py` の `review_artifact_stem` が定める。単独実行（`--request` なし）は `<model>`（明示 commit は `<model>-commit-<fullSHA>`）、runner 経由（`--request` あり）は `<model>--<agent_id>`（明示 commit は `<model>--<agent_id>--commit-<fullSHA>`）で、新規セッションでは `--` をモデル名・`agent_id` に含められない。変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める。
+- 保存名 `<stem>` の規則は `review_target.py` の `review_artifact_stem` が定める。単独実行（`--request` なし）は `<model>`（明示 commit は `<model>-commit-<fullSHA>`）、runner 経由（`--request` あり）は `<model>--<agent_id>`（明示 commit は `<model>--<agent_id>--commit-<fullSHA>`）、PR 修正ループの司令塔自身の自己レビュー（`--self-review-planning`。`--request` は無く、対象は常に明示 commit）は `agent_id` を `self` とした `<model>--self--commit-<fullSHA>` で、新規セッションでは `--` をモデル名・`agent_id` に含められない。変更後に runner 経由で初めてレビューする担当は、既存の `<model>.md` を前回履歴として読まず `Initial` から始める。
 - 保存先のパスは、短く書くとき `findings/<stem>-<HEAD 先頭 12 文字>.json`、`verified/<HEAD 先頭 12 文字>.json`、`verified/<修正後 HEAD 先頭 12 文字>.fix-check.json`、`verified/<修正後 HEAD 先頭 12 文字>.statement-candidates.json`、`verified/<HEAD 先頭 12 文字>.planning.json` と書く。
 - 直下にはレビューファイル（`<stem>.md`）以外のファイルを置かない。旧 PR 修正ループの成果物の監視（`tools/herdr_pr_review/artifacts.py`。#571 で削除）と `tools/review_triage` は直下の `*.md` だけを読むので、`findings/`・`verified/`・`runs/` はその動きを変えない（`review_triage` はディレクトリを読み飛ばした項目として数える）。保存前の検査（レビューファイルの fingerprint）もファイル単位なので、`runs/` が増えても保存先の変化とはみなさない。新しい PR 修正ループは、自分の記録（ロック・run・サイクル）を `loop/` の下に置く（形式は `.agents/skills/pr-review-fix-loop/references/records.md`）。
 - 候補一覧はサイクルごとに別のファイルになる（HEAD が名前に入る）。レビューファイルは今までどおり上書きする。

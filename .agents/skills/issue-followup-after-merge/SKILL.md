@@ -72,7 +72,9 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - オプションの検査より前に、`issue-to-pr` 4 章の「実行記録の準備」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" inspect` と `"$PARENT/.agents/scripts/issue_budget.py" start`）を 1 回行う。`inspect` の `--repo`・`--issue` には `survey` 出力の `issue.repo`・`issue.number` を渡す。
    - `issue-to-pr` からの引き継ぎでは、`issue-to-pr` が準備した ledger と `TARGET_STATE` をそのまま使い、やり直さない。
 8. **オプションの検査（単独指定のとき）:**
-   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper と同じ条件（`"$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options`、`--merge` が無ければ代わりに `"$PARENT/.agents/scripts/controller_runtimes.py" resolve`、`"$ISSUE_TO_PR_DIR/scripts/implement_task.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_spec.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_design.py" check`）で、利用者が指定したオプションと司令塔の登録を検査する。`check-options` には `--controller-runtime`（と、現在のモデルを得られた場合の `--controller-model`）を渡す。出力の `controller.model`（`resolve` では `model`）を保持し、`pr-review-fix-loop` の `start` の `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う。終了コード 2 で拒否された場合は、準備した ledger を閉じて実行記録の投稿を試みてから（6 章の 3・7 章）、理由と `STATE` の完全パスを報告して止まる。拒否は worktree・claim・PR の前に起きる。
+   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper と同じ条件で、利用者が指定したオプションと司令塔の登録を検査する。helper は `"$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options`（`--merge` が無ければ代わりに `"$PARENT/.agents/scripts/controller_runtimes.py" resolve`）、`"$ISSUE_TO_PR_DIR/scripts/implement_task.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_spec.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_design.py" check` である。
+     - `check-options` への引数と出力の使い方: `--controller-runtime`（と、現在のモデルを得られた場合の `--controller-model`）を渡す。出力の `controller.model`（`resolve` では `model`）を保持し、`pr-review-fix-loop` の `start` の `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う。
+     - 拒否されたとき: 終了コード 2 で拒否された場合は、準備した ledger を閉じて実行記録の投稿を試みてから（6 章の 3・7 章）、理由と `STATE` の完全パスを報告して止まる。拒否は worktree・claim・PR の前に起きる。
    - `issue-to-pr` からの引き継ぎでは検査済みのため省略する。
 
 ## 3. 残作業の切り分け
