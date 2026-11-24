@@ -2304,6 +2304,7 @@ def reemit_report(
 ) -> BatchResult:
     """保存の後に最終応答だけを失った自己レビューの報告を、同じ担当に 1 回だけ出し直させて受け取る。
 
+    元の試行の payload が `status: failed` を明示しているときは、担当が失敗を報告しているので出し直さない。
     run() の予約・復旧は使わず、予約を足さずに `<planning>.reemission` を 1 件だけ作って self-review だけを起動する。
     """
     if progress is None:
@@ -2365,6 +2366,12 @@ def reemit_report(
         errors.append(
             _reemission_error(
                 "attempt", roles_path, "The original attempt is not a stopped exit-0 attempt with a request"
+            )
+        )
+    if original is not None and isinstance(original.payload, dict) and original.payload.get("status") == "failed":
+        errors.append(
+            _reemission_error(
+                "attempt", roles_path, "The original attempt explicitly reported status failed; not re-emitting"
             )
         )
     if not all(attempt.stop_confirmed for item in previous_batch.results for attempt in item.attempts):
@@ -2681,6 +2688,9 @@ def reemit_report(
                 findings_file=str(report.candidates),
                 findings_sha256=reemitted["findings_sha256"],
             )
+    if received["verdict"] == "rejected":
+        # 拒否のときは、記録した元の成果 2 件を必ず preserved に載せる。
+        preserved.update(Path(item["path"]) for item in cast(list[dict[str, str]], reemission_record["artifacts"]))
     received.update(problems=problems, preserved=[str(path) for path in sorted(preserved)])
     self_review = [received]
     identity_errors: list[dict[str, Any]] = []

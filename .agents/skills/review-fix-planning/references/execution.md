@@ -244,7 +244,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --reemit-report-from "$PREVIOUS_REVIEW_RUN"
 ```
 
-起動前に helper が照合するのは: 前回の `roles.json` の依頼が今回の依頼と一致すること、外部 self-review の結果がちょうど 1 件で `self_review` の照合結果が `rejected` であること、元の試行（その結果の最後の試行）が停止確認済み・終了コード 0 で `state` が `success`・`response_failed`・`invalid_result`・`missing_result` のいずれかであること、元の `request.json` の binding が batch の記録と一致すること、成果 2 件の保存が終わっていること（実行記録で照合）、未照合の成果が残っていないこと、batch の全試行が停止確認済みで `outside_changes` が無く、どの試行にも `sensitive_paths` が無いこと。1 つでも満たさなければ何も起動・記録せず終了コード 2、`stage: reemission`、`rejection.errors` に全件。通れば同じガードの中で `<planning>.reemission` を排他作成してから、元の試行の実担当・fallback 空の設定で self-review だけを起動する。記録を作った後に起動が失敗しても、出し直しを重ねない。担当はレビューをやり直さず、保存済みの成果を変えず、読み取りだけの helper を 1 回実行して標準出力の JSON をそのまま最終応答として返す。
+起動前に helper が照合するのは: 前回の `roles.json` の依頼が今回の依頼と一致すること、外部 self-review の結果がちょうど 1 件で `self_review` の照合結果が `rejected` であること、元の試行（その結果の最後の試行）が停止確認済み・終了コード 0 で `state` が `success`・`response_failed`・`invalid_result`・`missing_result` のいずれかであること、元の試行の payload が `status: failed` を明示していないこと、元の `request.json` の binding が batch の記録と一致すること、成果 2 件の保存が終わっていること（実行記録で照合）、未照合の成果が残っていないこと、batch の全試行が停止確認済みで `outside_changes` が無く、どの試行にも `sensitive_paths` が無いこと。1 つでも満たさなければ何も起動・記録せず終了コード 2、`stage: reemission`、`rejection.errors` に全件。通れば同じガードの中で `<planning>.reemission` を排他作成してから、元の試行の実担当・fallback 空の設定で self-review だけを起動する。記録を作った後に起動が失敗しても、出し直しを重ねない。担当はレビューをやり直さず、保存済みの成果を変えず、読み取りだけの helper を 1 回実行して標準出力の JSON をそのまま最終応答として返す。
 
 ```bash
 uv run --project <tool_root>/tools/devenv --locked python \
