@@ -584,6 +584,47 @@ def test_accept_rejects_a_failed_run(dispatch: Any, scenario: Scenario, tmp_path
     assert written(scenario.review_dir) == []
 
 
+def test_accept_refuses_a_saved_result_bound_to_another_request(
+    dispatch: Any, scenario: Scenario, tmp_path: Path
+) -> None:
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    record = run_dir / "dispatch.json"
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    attempt = saved["batch"]["results"][0]["attempts"][-1]
+    request_path = Path(attempt["request_path"])
+    result_file = request_path.parent / dispatch.SAVED_RESULT_FILE
+    content = json.dumps(
+        {
+            **scenario.payload(),
+            "token": "another-run-token",
+            "request_sha256": hashlib.sha256(request_path.read_bytes()).hexdigest(),
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    result_file.write_bytes(content)
+    payload = attempt.pop("payload")
+    assert payload is not None
+    attempt["payload"] = None
+    attempt["state"] = "response_failed"
+    saved["batch"]["results"][0]["state"] = "response_failed"
+    saved["batch"]["state"] = "failed"
+    saved["saved_result"] = {
+        "token": "this-run-token",
+        "file_name": dispatch.SAVED_RESULT_FILE,
+        "path": str(result_file),
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "checked": ["runner_secrets", "gitleaks"],
+        "unavailable": None,
+        "attempt": 1,
+        "verifier": saved["verifier"],
+    }
+    saved["verifier"] = None
+    record.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+
+    assert accept(dispatch, run_dir) != 0
+    assert written(Path(scenario.request["review_dir"])) == []
+
+
 def test_accept_never_trusts_an_accept_record_written_during_the_run(
     dispatch: Any, scenario: Scenario, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
