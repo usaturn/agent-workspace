@@ -69,11 +69,11 @@
       "held_out_japanese": 10
     },
     "current": {
-      "calibration": 2,
-      "held_out": 0,
-      "held_out_series": 0,
-      "held_out_negative_counterexample_or_missing": 0,
-      "held_out_japanese": 0
+      "calibration": 12,
+      "held_out": 44,
+      "held_out_series": 19,
+      "held_out_negative_counterexample_or_missing": 20,
+      "held_out_japanese": 44
     },
     "failure_status": "insufficient_data",
     "example_split": "example; always excluded, even after independent example-label review",
@@ -272,9 +272,9 @@
     "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record.",
     "result_revision": "phase2-20261124-1",
     "prior_result_snapshot": {
-      "git_sha": "66c86db003a2dbef1b0a04c5e547f2f6a4f52c02",
+      "git_sha": "f4ec55b01c512171879fd7cd0d276ae00c7ba0ba",
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/snapshot.json",
-      "status": "blocked_before_pilot",
+      "status": "pilot_partial",
       "meaning": "Prior exact bytes recoverable from Git; result-only continuation, unchanged question/rubric/gates. Recompute changed file/projection hashes; no prior data freeze or Go exists."
     }
   },
@@ -293,16 +293,18 @@
     "eligible_real_records": 56,
     "claim_inventory_denominator": null,
     "denominator_status": "phase 2 opened batches: 56 confirmed leaves + 1 excluded (fix suggestion, not an assertion) + 1 held for a user split decision + 2 unresolved leaves + 4 failed (state over 16,384 bytes) + 1 missing (no recorded location) = 65; split parents are lineage only. The pilot candidate slots remain incomplete, so the combined denominator stays null. 775 candidates in unopened batches are outside the preregistered stop.",
-    "adopted_use": "semantic_consistency",
+    "adopted_use": null,
     "jev_assessment": "unassessed",
     "jev_requests": 0,
     "performance": null,
     "data_preparation_cost": {
       "controller_active_seconds_by_stage": {
+        "planning_approx_including_user_wait": 622,
+        "setup_probes_permissions": 291,
         "selection": 332,
-        "anonymization_or_drafting": 245,
-        "independent_acceptance_and_other": 1695,
-        "annotation": 979,
+        "drafting": 245,
+        "acceptance_reflection_split_freeze": 782,
+        "annotation_monitoring": 979,
         "adjudication": 138,
         "storage": 151
       },
@@ -323,7 +325,8 @@
     "baseline_predictions": 59,
     "baseline_metrics_computed": "calibration_only",
     "phase2_claim_inventory_denominator": 65,
-    "adopted_use_status": "provisional; selected for the #391 comparison from calibration residual errors only. This is not Jev adoption or a Go."
+    "selected_use_for_391": "semantic_consistency",
+    "selected_use_status": "provisional; selected for the #391 comparison from calibration residual errors only. This is not Jev adoption or a Go, so adopted_use stays null."
   },
   "inventory": {
     "preregistration": "Before gold review, register permitted source scope, period, document boundaries and claim extraction procedure in inventory.json.preregistration. Do not choose sources or alter extraction based on gold or model outcomes.",
@@ -349,8 +352,8 @@
       "coordinator confirms corpus metrics/roles/hashes/access mapping matches #391 revision7",
       "necessary PR merged to main"
     ],
-    "current": "Phase 2: 12 calibration (10 ledger + 2 pilot) and 44 held-out eligible records from 19 families, all Japanese, 27 held-out claims with negation/condition; blind E and deterministic baselines recorded; held-out gold/predictions sealed; calibration-only use selection is provisional semantic_consistency; private corpus v3 restored on the same host. Coordinator confirmation and the result PR merge remain. data_ready=false.",
-    "downstream": "#391 selection additionally requires #832 closed/completed AND data_ready. Pilot-progress PR must not close #832, release #391 or imply API Go. No merge authorized in this run."
+    "current": "Phase 2: 12 calibration (10 ledger + 2 pilot) and 44 held-out eligible records from 19 families, all Japanese, 20 held-out claims with explicit negation (27 with negation, condition or exception); blind E and deterministic baselines recorded; held-out gold/predictions sealed; calibration-only use selection is provisional semantic_consistency; private corpus v3 restored on the same host. Coordinator confirmation and the result PR merge remain. data_ready=false.",
+    "downstream": "#391 selection additionally requires #832 closed/completed AND data_ready. The result PR must not close #832, release #391 or imply API Go. No merge authorized in this run."
   },
   "issue391_mapping": {
     "revision": 7,

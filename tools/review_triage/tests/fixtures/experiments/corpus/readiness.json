@@ -14,19 +14,21 @@
     "held_out": 44,
     "held_out_families": 19,
     "held_out_japanese": 44,
-    "held_out_negative_counterexample_or_missing": 27
+    "held_out_negative_counterexample_or_missing": 20
   },
-  "adopted_use": "semantic_consistency",
+  "adopted_use": null,
   "candidate_hypothesis": "semantic_consistency",
   "jev_requests": 0,
   "api_go": "not_assessed",
   "performance": null,
   "data_preparation_cost": {
     "controller_active_seconds_by_stage": {
+      "planning_approx_including_user_wait": 622,
+      "setup_probes_permissions": 291,
       "selection": 332,
-      "anonymization_or_drafting": 245,
-      "independent_acceptance_and_other": 1695,
-      "annotation": 979,
+      "drafting": 245,
+      "acceptance_reflection_split_freeze": 782,
+      "annotation_monitoring": 979,
       "adjudication": 138,
       "storage": 151
     },
@@ -69,7 +71,7 @@
     "cold_session_independence": "audited per run: isolated probes for all four runtimes plus transcript/trace audit of every G1/G2/A/E run; Devin keeps declared-but-unused tools and every run showed zero tool calls",
     "pilot_3_to_5_independent_real_candidates": "done in pilot-20261029-1 (two accepted calibration records)",
     "five_stage_measured_preparation": "measured for phase 2 (selection, drafting, independent acceptance, annotation, adjudication, storage); the Jev-assisted arm is unmeasured",
-    "qualified_full_data_minima_and_families": "met by counts: calibration 12; held-out 44 claims, 19 families, 44 Japanese, 27 negation/condition",
+    "qualified_full_data_minima_and_families": "met by counts: calibration 12; held-out 44 claims, 19 families, 44 Japanese, 20 with explicit negation (counting rule pending coordinator confirmation)",
     "same_state_blind_baselines_and_seal": "done: blind E for all 56 claims with one cold session per claim, deterministic abstention for all 56, held-out gold and predictions sealed without scoring",
     "calibration_based_use_selection": "provisional: semantic_consistency (E missed 1 of 12 calibration records as a dangerous supports)",
     "private_bytes_hash_access_restore": "private corpus v3 restored locally with exact bytes/JSON/hash; cross-host access unverified",
@@ -78,6 +80,7 @@
   },
   "missing_categories": [
     "coordinator confirmation against #391 revision 7",
+    "coordinator confirmation of the negation counting rule (explicit negation in claim text; counterexample/missing gold not counted while sealed)",
     "result PR main merge",
     "two held-out claims without a G2 answer after one retry (empty responses); gold incomplete and ineligible",
     "one claim split held for a user decision; two unresolved leaves; one excluded fix suggestion",
@@ -133,8 +136,10 @@
     "eligibility_rule": "Reviewer agreement alone does not resolve ambiguous input scope. Preserve original packet and both answers; no outcome-based replacement."
   },
   "phase2_claim_inventory_denominator": 65,
-  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts claims that the independent acceptance reviewer judged, before labels, to contain negation, a condition or an exception. The held-out gold label distribution stays sealed.",
-  "adopted_use_status": "provisional; selected for the #391 comparison from calibration residual errors only. This is not Jev adoption or a Go.",
+  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains an explicit negation word under a fixed mechanical rule (20). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. The independent acceptance reviewer judged 27 held-out claims, before labels, to contain negation, a condition or an exception; that broader count is reported separately. The coordinator confirms this counting rule.",
+  "held_out_negation_condition_or_exception_by_reviewer": 27,
+  "selected_use_for_391": "semantic_consistency",
+  "selected_use_status": "provisional; selected for the #391 comparison from calibration residual errors only. This is not Jev adoption or a Go, so adopted_use stays null.",
   "calibration_summary": {
     "records": 12,
     "phase2_records": 10,

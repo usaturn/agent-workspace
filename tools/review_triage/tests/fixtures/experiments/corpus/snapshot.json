@@ -8,8 +8,8 @@
   "files": [
     {
       "path": "tools/review_triage/experiment-corpus.rst",
-      "sha256": "f4d1baa24e07a3cb2f3e93efec5d4e4b8a041fc4627051e2e67981c7458f1a77",
-      "bytes": 45644
+      "sha256": "0ac833343e1f4e4506fd16eedda9d11c325b24ed2a9a6d762a32043a82420ce8",
+      "bytes": 47481
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/examples.json",
@@ -19,15 +19,15 @@
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/protocol.json",
-      "sha256": "ce8e77b4123a3b726cd9d763560947d650c9cc90385d2a1fd9c7979d1dbf4244",
-      "bytes": 34469,
-      "canonical_json_sha256": "58145af386eb402f35d0e358f4a6d06607fa353111059109c56821f42d4c3e8f"
+      "sha256": "61104ba45d315e7ad910aa4ef55129372416f82bf8eaaecf2dfb407850172fe3",
+      "bytes": 34655,
+      "canonical_json_sha256": "754033040d1f70e8b79b73cb3e3ad41842af9f1dd2a3121e27a580888d33ac0a"
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/readiness.json",
-      "sha256": "c4c562a3542a2f53ead950c8e9f576fdf022c905883132c9b6ae7ea068225316",
-      "bytes": 9380,
-      "canonical_json_sha256": "ef0fdac70913c6cb785e1553a9c2eaaef3a0ee881c90c8ad0b06ef7d28adcbb1"
+      "sha256": "f7ecb2d5baf2e91f751e3a9b6a3fc15c0989a2cedabab546249d1c24a9ab7498",
+      "bytes": 10053,
+      "canonical_json_sha256": "b38a3f06aae4ad71e846a45a21ad1e6a32e3aa776b583b7b638b2fbb62de1f02"
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/survey.json",
@@ -45,7 +45,7 @@
     "threshold": "a64abae315fe3bcee6cc82dc4e7c97e186c0bb275503e85a6196a66094b75f82",
     "model_run": "a429d6823199daa28cd28b2755d387394893b60bb87bd193fd4d82ff57ec12e0",
     "hash_procedure": "7ee434fba16d5762bf030596ab7c5d63e765512994ad24c017f7ee813664f4cc",
-    "version_mapping": "2520bf48ce772b2264a8827690db948b15e67384d098b1269ced3f296be976bd"
+    "version_mapping": "34763bb75045b7dc570c135bc3e95e1d88a45e2655545d08ee07374a7080c2ee"
   },
   "protocol_value_projections": {
     "question": "protocol.question",
@@ -124,9 +124,9 @@
     "future_change": "Bump corpus version, publish field/label mapping and invalidate affected hashes/splits/calibration. Never silently treat legacy markdown as a v2 record.",
     "result_revision": "phase2-20261124-1",
     "prior_result_snapshot": {
-      "git_sha": "66c86db003a2dbef1b0a04c5e547f2f6a4f52c02",
+      "git_sha": "f4ec55b01c512171879fd7cd0d276ae00c7ba0ba",
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/snapshot.json",
-      "status": "blocked_before_pilot",
+      "status": "pilot_partial",
       "meaning": "Prior exact bytes recoverable from Git; result-only continuation, unchanged question/rubric/gates. Recompute changed file/projection hashes; no prior data freeze or Go exists."
     }
   },
