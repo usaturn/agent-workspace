@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import traceback
 import uuid
 from collections import Counter
@@ -283,6 +284,29 @@ class CycleDeclined(StrictModel):
     recorded_at: str
 
 
+class ExtensionCommand(StrictModel):
+    """延長の根拠の検証コマンド 1 件（--extension-evidence の verification.commands）。"""
+
+    argv: list[str]
+    exit_code: int
+    log: str
+
+
+class ExtensionVerification(StrictModel):
+    """正式な検証の実行記録（--extension-evidence の verification）。"""
+
+    head: str
+    commands: list[ExtensionCommand]
+
+
+class ExtensionEvidence(StrictModel):
+    """--extension-evidence の JSON の形。必須の Fix と確認表の行の対応と、正式な検証の実行記録。"""
+
+    fixes: list[ExtensionFix] = Field(min_length=1)
+    verification: ExtensionVerification
+    pending: list[PendingCheck] = Field(default_factory=list[PendingCheck])
+
+
 class CycleLimit(StrictModel):
     """起動全体のサイクル上限の元の指定と延長の記録。run の作り直しではそのまま引き継ぐ。"""
 
@@ -440,6 +464,8 @@ class RunRecord(StrictModel):
     launch: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     # サイクル上限の元の指定と延長の記録。この項目より前に作った run には無い
     cycle_limit: CycleLimit | None = Field(default=None, exclude_if=lambda value: value is None)
+    # cycle-end の保存の途中で止まったときに残る、終えたサイクルの記録。この項目より前に作った run には無い
+    pending_cycle_end: PendingCycleEnd | None = Field(default=None, exclude_if=lambda value: value is None)
     # 修復の実行結果と、転送した環境変数の名前（値は持たない）。この項目より前に作った run には無い
     repairs: list[RepairRecord] = Field(default_factory=list[RepairRecord])
     env_overrides: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
@@ -690,6 +716,17 @@ class CycleRecord(StrictModel):
     planning: PlanningPart | None = None
 
 
+class PendingCycleEnd(StrictModel):
+    """cycle-end の保存の途中で止まったときに run.json に残る、終えたサイクルの記録の全体。"""
+
+    cycle: int
+    record: CycleRecord
+
+
+# RunRecord.pending_cycle_end は CycleRecord の後に定義した PendingCycleEnd を前方参照するので、ここで解決する
+RunRecord.model_rebuild()
+
+
 class Reconciliation(StrictModel):
     """原記録を変更せず、マージ後の中断について後から照合した証拠を保存する。"""
 
@@ -893,6 +930,29 @@ def load_cycles(run_dir: Path) -> list[CycleRecord]:
 
 def save_cycle(run_dir: Path, cycle: CycleRecord) -> None:
     write_json(cycle_path(run_dir, cycle.cycle), cycle)
+
+
+def _complete_pending_cycle_end(run_dir: Path, run: RunRecord) -> bool:
+    """未完了の cycle-end の保存を完了する。run.json だけで結果が決まっているので、GitHub・push の照合はやり直さない。
+
+    pending_cycle_end があれば cycle-<n>.json をその記録で書き、pending を外した run.json を書いて True。
+    無ければ False。記録のサイクル番号が合わないときは推測で完了せず、記録を保全して拒否する。
+    """
+    pending = run.pending_cycle_end
+    if pending is None:
+        return False
+    last = len(load_cycles(run_dir))
+    if pending.record.cycle != pending.cycle or pending.cycle not in (last, last + 1):
+        raise LoopError(
+            3,
+            "state",
+            f"未完了の cycle-end の記録（サイクル {pending.cycle}）がサイクルの記録と合わない",
+            cause="record_unreadable",
+        )
+    save_cycle(run_dir, pending.record)
+    run.pending_cycle_end = None
+    save_run(run_dir, run)
+    return True
 
 
 def _at_or_below(path: Path, roots: set[Path]) -> bool:
@@ -2462,6 +2522,14 @@ def _previous_run(
     """--continue-from・--launch-from が引き継げる前の run の検査。ended/abandoned・同じ PR・この PR の
     保存先・ロックが無い・マージ済みでない・後続が無いことを確かめて返す。option は呼び出し側の入口。"""
     previous = load_run(previous_dir)
+    if previous.pending_cycle_end is not None:
+        raise LoopError(
+            3,
+            "state",
+            f"前の run {previous.run_id} に未完了の cycle-end の保存がある。前の run で完了してから作り直す",
+            cause="input",
+            next_command=command("finish", "--run", str(previous_dir)),
+        )
     if previous.state not in ("ended", "abandoned"):
         raise LoopError(2, "arguments", f"前の run {previous.run_id} は {previous.state} のまま", cause="input")
     if not _same_pr(previous.pr, pr):
@@ -2841,6 +2909,7 @@ def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> Non
 def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
     run = load_run(run_dir)
     require_owner(run)
+    _complete_pending_cycle_end(run_dir, run)
     if run.state != "running" or run.result is not None:
         reason = f"run {run.run_id} は {run.state} で終わっている。新しいサイクルを始めない"
         if run.state in ("ended", "abandoned"):
@@ -4422,6 +4491,177 @@ def _structural_fix_push(
         raise fail(str(error), check=error.check) from error
 
 
+def _read_extension_evidence(path: Path) -> ExtensionEvidence:
+    """--extension-evidence のファイルを通常ファイルとして読み、形を照合する。形の誤りは何も記録せず拒否する。"""
+    location = str(path)
+
+    def fail(message: str) -> LoopError:
+        return LoopError(
+            2,
+            "arguments",
+            message,
+            cause="input",
+            errors=[{"check": "extension_evidence", "location": location, "message": message}],
+        )
+
+    if path.is_symlink() or not path.is_file():
+        raise fail(f"--extension-evidence のファイルが通常ファイルでない: {path}")
+    raw = read_json(path)
+    try:
+        return ExtensionEvidence.model_validate(raw)
+    except ValidationError as error:
+        raise fail(f"--extension-evidence の形が正しくない: {error.error_count()} 件の問題") from error
+
+
+def _registered_verify_entry(run: RunRecord) -> str | None:
+    """PR のリポジトリの projects.toml の verify の最初の語。読めない・登録が無ければ None。"""
+    path = Path(run.tool_root) / "projects.toml"
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        return None
+    sections: list[Any] = [data.get("workspace")]
+    projects = data.get("projects")
+    if isinstance(projects, dict):
+        sections.extend(cast(dict[str, Any], projects).values())
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+        item = cast(dict[str, Any], section)
+        if str(item.get("repo", "")).casefold() != run.pr.repository.casefold():
+            continue
+        verify = item.get("verify")
+        if isinstance(verify, str) and verify.split():
+            return verify.split()[0]
+    return None
+
+
+def _apply_cycle_extension(
+    run: RunRecord,
+    cycle: CycleRecord,
+    record: Mapping[str, Any],
+    *,
+    structural_fix: bool,
+    pushed_sha: str | None,
+    evidence: ExtensionEvidence | None,
+    evidence_path: Path | None,
+    decline_reason: str | None,
+) -> str | None:
+    """cycle-end の照合の結果から既定の上限の延長を決める。戻り値は not_extended_reason（延長したら None）。
+
+    延長の記録と effective の更新だけを行い、保存は呼び出し側（cycle_end）の保存の順に任せる。
+    """
+    limit = run.cycle_limit
+    if limit is None:
+        return "unknown_source"
+    if limit.source != "default":
+        return "explicit" if limit.source == "explicit" else "unknown_source"
+    if limit.extension is not None:
+        return "already_extended"
+    if limit.declined is not None:
+        return "declined"
+    if not structural_fix:
+        return "no_structural_push"
+    if decline_reason is not None:
+        limit.declined = CycleDeclined(reason=decline_reason, run_id=run.run_id, cycle=cycle.cycle, recorded_at=now())
+        return "declined"
+    if evidence is None or evidence_path is None:
+        return "evidence_missing"
+    launch = _launch_model(run)
+    assert launch is not None  # structural_fix は _structural_fix_push が起動の記録を照合済み
+    assert pushed_sha is not None
+    push = next(
+        (
+            item
+            for item in reversed(launch.structural_pushes)
+            if item.run_id == run.run_id and item.cycle == cycle.cycle and item.sha == pushed_sha
+        ),
+        None,
+    )
+    if push is None:
+        return "no_structural_push"
+    # 条件 4: このサイクルの数える必須の Fix と、確認表の行の対応
+    review = launch_state.review_of(launch, run.run_id, cycle.cycle)
+    required: set[str] = set(review.required) if review is not None else set()
+    states = {str(item.get("id")): item.get("state") for item in cast(list[dict[str, Any]], record["decisions"])}
+    try:
+        checks_text = Path(push.checks_file).read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return "no_required_fix"
+    for fix in evidence.fixes:
+        if fix.id not in required or states.get(fix.id) != "fix":
+            return "no_required_fix"
+        if not fix.rows or any(row not in checks_text for row in fix.rows):
+            return "no_required_fix"
+    # 条件 5: 正式な検証の実行記録（push した SHA・終了コード 0・ログ・登録の verify の入口）
+    verification = evidence.verification
+    if verification.head != pushed_sha or not verification.commands:
+        return "verification_missing"
+    verify_entry = _registered_verify_entry(run)
+    entry_matched = False
+    for command_entry in verification.commands:
+        if command_entry.exit_code != 0:
+            return "verification_missing"
+        log = Path(command_entry.log)
+        if log.is_symlink() or not log.is_file():
+            return "verification_missing"
+        if command_entry.argv and verify_entry is not None and command_entry.argv[0] == verify_entry:
+            entry_matched = True
+    if not entry_matched:
+        return "verification_missing"
+    limit.extension = CycleExtension(
+        added=2,
+        before=limit.effective,
+        after=limit.effective + 2,
+        structural_sha=pushed_sha,
+        structural_commit=push.commit,
+        investigation=push.investigation,
+        checks_file=push.checks_file,
+        fixes=evidence.fixes,
+        evidence_file=str(evidence_path),
+        evidence_sha256=sha256_file(evidence_path),
+        verification_head=verification.head,
+        pending=evidence.pending,
+        run_id=run.run_id,
+        cycle=cycle.cycle,
+        recorded_at=now(),
+    )
+    limit.effective += 2
+    return None
+
+
+def _replay_pending_cycle_end(run_dir: Path, run: RunRecord) -> dict[str, Any]:
+    """未完了の cycle-end の保存を完了し、元の cycle-end と同じ形の出力を保存した記録から組み立てて返す。"""
+    pending = run.pending_cycle_end
+    assert pending is not None
+    _complete_pending_cycle_end(run_dir, run)
+    cycle = pending.record
+    planning = cycle.planning
+    assert planning is not None  # cycle-end が終えたサイクルの記録
+    existing = load_cycles(run_dir)
+    follow_up = (
+        "base_conflict"
+        if planning.finalize is not None and planning.finalize.result.get("blocked_by") == "base_conflict"
+        else None
+    )
+    return {
+        "status": "ok",
+        "cycle": cycle.cycle,
+        "round": planning.round,
+        "comment_id": planning.comment_id,
+        "outcome": planning.outcome,
+        "merged": planning.merged,
+        "stop_reason": planning.stop_reason,
+        "foreign_head": planning.foreign_head,
+        "launch": launch_state.summary(_launch_model(run), cycles_in_run=len(existing))
+        if run.launch is not None
+        else None,
+        "cycle_limit": cycle_limit_summary(run, len(existing)),
+        "next": command("finish" if run.result is not None else "cycle-begin", "--run", str(run_dir)),
+        **({"follow_up": follow_up} if follow_up is not None else {}),
+    }
+
+
 def cycle_end(
     run_dir: Path,
     *,
@@ -4432,6 +4672,8 @@ def cycle_end(
     pushed_sha: str | None = None,
     structural_fix: bool = False,
     structural_commit: str | None = None,
+    extension_evidence: Path | None = None,
+    decline_extension: str | None = None,
     github: GitHub | None = None,
 ) -> dict[str, Any]:
     if structural_commit is not None and not structural_fix:
@@ -4443,10 +4685,19 @@ def cycle_end(
             cause="input",
             errors=[{"check": "structural", "location": "--structural-commit", "message": message}],
         )
+    # 延長の根拠・断った理由の照合は、どの書き込みよりも前に行う（形の誤りは何も記録しない）
+    decline_reason = require_fact("--decline-extension", decline_extension) if decline_extension is not None else None
+    evidence: ExtensionEvidence | None = None
+    evidence_path: Path | None = None
+    if extension_evidence is not None:
+        evidence_path = extension_evidence.resolve()
+        evidence = _read_extension_evidence(evidence_path)
     run = load_run(run_dir)
     if run.state in ("ended", "abandoned"):
         raise LoopError(3, "state", f"run {run.run_id} は {run.state} で終わっている", cause="ended")
     require_owner(run)
+    if run.pending_cycle_end is not None:
+        return _replay_pending_cycle_end(run_dir, run)
     existing = load_cycles(run_dir)
     if not existing or existing[-1].state != "planning" or run.result is not None:
         state = existing[-1].state if existing else "未開始"
@@ -4548,6 +4799,16 @@ def cycle_end(
         ).model_dump(mode="json")
     if run.launch is not None and outcome in ("fixes_pushed", "no_fix_needed"):
         run.launch = _cycle_end_launch(run_dir, run, cycle, record, outcome).model_dump(mode="json")
+    not_extended_reason = _apply_cycle_extension(
+        run,
+        cycle,
+        record,
+        structural_fix=structural_fix,
+        pushed_sha=pushed_sha,
+        evidence=evidence,
+        evidence_path=evidence_path,
+        decline_reason=decline_reason,
+    )
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
     verified_file, verified_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.json")
     cycle.planning = PlanningPart(
@@ -4592,7 +4853,12 @@ def cycle_end(
             cycles=cycle.cycle,
         )
     next_command = command("finish" if run.result is not None else "cycle-begin", "--run", str(run_dir))
+    # まず run.json に結果・延長・未完了のサイクルの記録を書き、次に cycle-<n>.json、最後に pending を外して書く。
+    # 途中で止まっても run.json だけで結果が決まり、次の操作が未完了の保存を完了する
+    run.pending_cycle_end = PendingCycleEnd(cycle=cycle.cycle, record=cycle)
+    save_run(run_dir, run)
     save_cycle(run_dir, cycle)
+    run.pending_cycle_end = None
     save_run(run_dir, run)
     collect_records("cycle_end", run_dir, run, cycle, record_file=record_file, finalize_result=finalize_file)
     return {
@@ -4607,7 +4873,7 @@ def cycle_end(
         "launch": launch_state.summary(_launch_model(run), cycles_in_run=len(existing))
         if run.launch is not None
         else None,
-        "cycle_limit": cycle_limit_summary(run, len(existing)),
+        "cycle_limit": cycle_limit_summary(run, len(existing), not_extended_reason=not_extended_reason),
         "next": next_command,
         **({"follow_up": follow_up} if follow_up is not None else {}),
     }
@@ -7021,6 +7287,8 @@ def recover(run_dir: Path, *, operator_confirmed_stopped: str | None = None) -> 
     """中断・保持した run の、記録した資源だけを回収してロックを解放する。"""
     run = load_run(run_dir)
     require_owner(run)
+    # ロックを解放する前に未完了の保存を完了する。完了できなければロックを解放せずに拒否する
+    _complete_pending_cycle_end(run_dir, run)
     completing_release = run.state in ("ended", "abandoned")
     retained = [] if completing_release else _recover_active(run_dir, run, operator_confirmed_stopped)
     details = retained_details(load_cycles(run_dir))
@@ -7117,6 +7385,7 @@ def _cycle_summary(cycle: CycleRecord) -> dict[str, Any]:
 def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
     run = load_run(run_dir)
     require_owner(run)
+    _complete_pending_cycle_end(run_dir, run)
     existing = load_cycles(run_dir)
     if run.state in ("ended", "abandoned"):
         return _complete_finish(run_dir, run, existing, completing_release=True)
@@ -7420,6 +7689,8 @@ def _next_step(run: RunRecord, existing: Sequence[CycleRecord], run_dir: Path) -
         return None
     if run.state == "held":
         return command("recover", "--run", str(run_dir))
+    if run.pending_cycle_end is not None:
+        return command("cycle-end", "--run", str(run_dir))
     if run.result is not None:
         return command("finish", "--run", str(run_dir))
     if _has_started_repair(run):
@@ -7488,6 +7759,7 @@ def status(
         if run.launch is not None
         else None,
         "cycle_limit": cycle_limit_summary(run, len(existing)),
+        "pending_cycle_end": {"cycle": run.pending_cycle_end.cycle} if run.pending_cycle_end is not None else None,
         "cycles_remaining": cap - (_launch_consumed(run, len(existing)) if limit is not None else len(existing)),
         "next": _next_step(run, existing, run_dir) if owns_lock else None,
         "lingering_lock": lingering_lock,
@@ -7641,6 +7913,17 @@ def parser() -> argparse.ArgumentParser:
         metavar="SHA",
         help="構造修正の commit の完全な SHA（--structural-fix と一緒にだけ使う。省略時は --pushed-sha）",
     )
+    end.add_argument(
+        "--extension-evidence",
+        type=Path,
+        metavar="PATH",
+        help="既定の上限を延ばす根拠の JSON（必須の Fix と確認表の行の対応・正式な検証の実行記録）",
+    )
+    end.add_argument(
+        "--decline-extension",
+        metavar="REASON",
+        help="最終停止の条件で延長を断った理由（延長せず理由を記録する）",
+    )
     count = commands.add_parser("tally", help="採否の後に有効なレビューを数え、初回調査の判定を返す")
     count.add_argument("--run", type=Path, required=True)
     count.add_argument("--decisions", type=Path, required=True, help="採否の判断を入れた JSON（decisions が list）")
@@ -7736,6 +8019,8 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             pushed_sha=pushed_sha,
             structural_fix=args.structural_fix,
             structural_commit=structural_commit,
+            extension_evidence=args.extension_evidence,
+            decline_extension=args.decline_extension,
         )
     if name == "investigation":
         return investigation(args.run.resolve(), mark=args.mark, evidence=args.evidence, reason=args.reason)

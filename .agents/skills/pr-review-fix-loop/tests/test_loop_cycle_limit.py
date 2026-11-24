@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 
 def write_verified(env: Any, head: str, model: str = "alpha") -> None:
     """確認済みの一覧の最小の形（tally が読む kind・mode・reviewed_head・inputs だけ）。"""
@@ -82,3 +84,219 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     third = Path(env.start(issue_number=1285)["run_dir"])
     limit = json.loads((third / "run.json").read_text(encoding="utf-8"))["cycle_limit"]
     assert (limit["source"], limit["requested"]) == ("default", 3)
+
+
+def _open_fix_ids(env: Any, kit: Any) -> list[str]:
+    """PR のこれまでの記録で fix のままの判断の ID（作り直した run の最初のサイクルで解消する）。"""
+    prior = kit.records.read_state(env.gh.comments, expected_pr={"repository": kit.repository, "number": kit.number})
+    return [str(item["id"]) for item in prior["decisions"] if item["state"] == "fix"]
+
+
+def _ensure_projects_toml(env: Any, kit: Any) -> None:
+    """PR のリポジトリの verify の入口を projects.toml に登録する（延長の検証の照合に使う）。"""
+    projects = env.parent / "projects.toml"
+    if projects.exists():
+        return
+    projects.write_text(
+        "schema_version = 1\n"
+        '[workspace]\nrepo = "usaturn/agent-workspace"\nverify = "./scripts/ci/verify-devenv.sh"\n'
+        f'[projects.poc]\nrepo = "{kit.repository}"\nverify = "./scripts/ci/verify-devenv.sh"\n',
+        encoding="utf-8",
+    )
+
+
+def structural_cycle(
+    loop: Any, env: Any, kit: Any, tmp_path: Path, run_dir: Path, *, cycle_round: int, evidence: bool = True
+) -> dict[str, Any]:
+    """必須の Fix を 3 サイクル続けて初回調査を completed にし、構造修正を push して cycle-end する。
+
+    cycle_round は 3 サイクル目（構造修正のサイクル）の PR 全体の巡番号。前の 2 サイクルは cycle_round-2・-1。
+    初回調査の起動から結果・裁定の記録、確認表と延長の根拠のファイルの作成、push までを計画担当の代わりに行う。
+    """
+    _ensure_projects_toml(env, kit)
+    resolutions = [kit.decision(fid, "resolved", "changed", previous_state="fix") for fid in _open_fix_ids(env, kit)]
+    previous_ref: str | None = None
+    head = ""
+    ref = ""
+    decisions: list[dict[str, Any]] = []
+    request_dir = Path()
+    for index in range(3):
+        head = begin_cycle(loop, env)
+        ref = f"alpha#H-1@{head[:12]}"
+        decisions = list(resolutions)
+        if previous_ref is not None:
+            decisions.append(kit.decision(previous_ref, "resolved", "changed", previous_state="fix"))
+        decisions.append(kit.decision(ref, "fix", "new", reason="H: 構造修正の対象"))
+        resolutions = []
+        round_number = cycle_round - 2 + index
+        counted = tally(loop, run_dir, tmp_path, decisions)
+        if index < 2:
+            pushed = env.push(f"{round_number} サイクル目の修正")
+            env.gh.post_record(kit.round_record(round_number, head, "fixes_pushed", decisions, commit=pushed))
+            loop.cycle_end(run_dir, github=env.github, pushed_sha=pushed)
+            previous_ref = ref
+            continue
+        # 3 サイクル目: 必須の Fix の連続が 3 に達し、初回調査の pending が作られる
+        assert counted["investigation"]["action"] == "start"
+        request_dir = Path(counted["investigation"]["request_dir"])
+    request_dir.mkdir(parents=True, exist_ok=True)
+    (request_dir / "request.md").write_text("初回調査の依頼\n", encoding="utf-8")
+    (request_dir / "inputs.json").write_text(
+        json.dumps({"target": {"head_sha": head}}, ensure_ascii=False), encoding="utf-8"
+    )
+    loop.investigation(run_dir, mark="launching", evidence="controller session test-session")
+    loop.investigation(run_dir, mark="launched", evidence="agent-test の transcript の最初の行が request.md と一致")
+    result_path = request_dir / "result.json"
+    verdict_path = request_dir / "verdict.json"
+    result_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "kind": "initial",
+                "target": {"head_sha": head},
+                "status": "completed",
+                "agent": {"stop_confirmed": True},
+                "recommendation": {"choice": "fix_structure"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    verdict_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "decision": "adopt",
+                "applies_to_head": {"head": head, "value": "yes"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    loop.investigation(run_dir, mark="ended")
+    pushed = env.push("構造修正")
+    checks = env.review_dir / "structural-checks" / f"{pushed}.md"
+    checks.parent.mkdir(parents=True, exist_ok=True)
+    checks.write_text(
+        f"# 構造修正の確認表\n\n- commit: {pushed}\n- 調査の結果: {result_path}\n- 裁定: {verdict_path}\n\n"
+        "| 行 | 内容 |\n|---|---|\n| row-1 | 構造修正の確認 |\n",
+        encoding="utf-8",
+    )
+    evidence_path: Path | None = None
+    if evidence:
+        log = tmp_path / f"verify-{pushed[:12]}.log"
+        log.write_text("verify ok\n", encoding="utf-8")
+        evidence_file = env.review_dir / "structural-checks" / f"{pushed}.extension.json"
+        evidence_file.write_text(
+            json.dumps(
+                {
+                    "fixes": [{"id": ref, "rows": ["row-1"]}],
+                    "verification": {
+                        "head": pushed,
+                        "commands": [{"argv": ["./scripts/ci/verify-devenv.sh"], "exit_code": 0, "log": str(log)}],
+                    },
+                    "pending": [{"check": "sweep", "reason": "後段の確認は未完了\n（理由）"}],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        evidence_path = evidence_file
+    env.gh.post_record(kit.round_record(cycle_round, head, "fixes_pushed", decisions, commit=pushed))
+    result: dict[str, Any] = loop.cycle_end(
+        run_dir, github=env.github, pushed_sha=pushed, structural_fix=True, extension_evidence=evidence_path
+    )
+    return result
+
+
+def test_default_limit_extends_once_after_a_verified_structural_fix_but_explicit_does_not(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    # 省略の起動: 3 サイクル目の構造修正の push で上限が 5 に延び、終わらずに次のサイクルへ進む
+    first = Path(env.start(issue_number=1285)["run_dir"])
+    ended = structural_cycle(loop, env, kit, tmp_path, first, cycle_round=3)
+    assert loop._subcommand_of(ended["next"]) == "cycle-begin"
+    saved = json.loads((first / "run.json").read_text(encoding="utf-8"))
+    assert saved["result"] is None
+    assert saved["cycle_limit"]["effective"] == 5
+    extension = saved["cycle_limit"]["extension"]
+    assert (extension["before"], extension["after"]) == (3, 5)
+    assert "\n" in extension["pending"][0]["reason"]
+    loop.finish(first, abort="external: テストの作り直し")
+    # 明示の 3 の起動: 同じ構造修正の push でも延長せず、通算 3 回目で cycle_limit で終わる
+    second = Path(env.start(max_cycles=3, issue_number=1285)["run_dir"])
+    ended_explicit = structural_cycle(loop, env, kit, tmp_path, second, cycle_round=6)
+    saved_explicit = json.loads((second / "run.json").read_text(encoding="utf-8"))
+    assert saved_explicit["result"]["ended_by"] == "cycle_limit"
+    assert saved_explicit["cycle_limit"]["extension"] is None
+    assert ended_explicit["cycle_limit"]["not_extended_reason"] == "explicit"
+
+
+def test_extension_is_applied_once_across_rebuilt_runs_and_interrupted_saves(
+    loop: Any, env: Any, kit: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = Path(env.start(issue_number=1285)["run_dir"])
+    first_run_id = json.loads((first / "run.json").read_text(encoding="utf-8"))["run_id"]
+    # 3 サイクル目の cycle-end の 2 つ目の保存（save_cycle）の前で止める
+    original_save_cycle = loop.save_cycle
+    interrupted = {"done": False}
+
+    def save_cycle_interrupted(run_dir: Path, cycle: Any) -> None:
+        if cycle.cycle == 3 and cycle.state == "ended" and not interrupted["done"]:
+            interrupted["done"] = True
+            raise RuntimeError("save_cycle の途中で中断")
+        original_save_cycle(run_dir, cycle)
+
+    monkeypatch.setattr(loop, "save_cycle", save_cycle_interrupted)
+    with pytest.raises(RuntimeError):
+        structural_cycle(loop, env, kit, tmp_path, first, cycle_round=3)
+    monkeypatch.setattr(loop, "save_cycle", original_save_cycle)
+    # run.json に未完了の保存が残り、延長は最初の書き込みで確定している
+    saved = json.loads((first / "run.json").read_text(encoding="utf-8"))
+    assert saved["pending_cycle_end"]["cycle"] == 3
+    assert saved["cycle_limit"]["effective"] == 5
+    # cycle-3.json は cycle-begin が書いたまま（ended になっていない）。ended の記録は run.json の pending にだけある
+    assert json.loads((first / "cycle-3.json").read_text(encoding="utf-8"))["state"] != "ended"
+    # 次の cycle-begin が未完了の保存を完了し、拒否せずに 4 サイクル目を始める
+    head4 = env.gh.head()
+    env.place_review(head4)
+    write_verified(env, head4)
+    begun = loop.cycle_begin(first, github=env.github)
+    assert begun["cycle"] == 4
+    saved = json.loads((first / "run.json").read_text(encoding="utf-8"))
+    assert saved.get("pending_cycle_end") is None
+    assert saved["cycle_limit"]["effective"] == 5
+    assert json.loads((first / "cycle-3.json").read_text(encoding="utf-8"))["state"] == "ended"
+    # 閉じて --launch-from で作り直しても、延長は同じ記録のまま引き継ぐ
+    loop.finish(first, abort="external: テストの作り直し")
+    second = Path(env.start(issue_number=1285, launch_from=first)["run_dir"])
+    carried = json.loads((second / "run.json").read_text(encoding="utf-8"))["cycle_limit"]
+    assert carried["effective"] == 5
+    assert carried["extension"]["run_id"] == first_run_id
+    assert carried["extension"]["cycle"] == 3
+    # 作り直した run の 1 サイクル目（通算 4 回目）で 2 回目の構造修正をしても延長は二度付かない
+    head = begin_cycle(loop, env)
+    decisions = [kit.decision(fid, "resolved", "changed", previous_state="fix") for fid in _open_fix_ids(env, kit)]
+    ref = f"alpha#H-1@{head[:12]}"
+    decisions.append(kit.decision(ref, "fix", "new", reason="H: 2 回目の構造修正"))
+    tally(loop, second, tmp_path, decisions)
+    pushed = env.push("2 回目の構造修正")
+    launch = json.loads((second / "run.json").read_text(encoding="utf-8"))["launch"]
+    investigation = launch["investigations"][0]
+    checks = env.review_dir / "structural-checks" / f"{pushed}.md"
+    checks.write_text(
+        f"# 2 回目の構造修正の確認表\n\n- commit: {pushed}\n"
+        f"- 調査の結果: {investigation['result']['result_file']}\n"
+        f"- 裁定: {investigation['verdict']['verdict_file']}\n\n"
+        "| 行 | 内容 |\n|---|---|\n| row-1 | 構造修正の確認 |\n",
+        encoding="utf-8",
+    )
+    evidence_path = Path(carried["extension"]["evidence_file"])
+    env.gh.post_record(kit.round_record(4, head, "fixes_pushed", decisions, commit=pushed))
+    again = loop.cycle_end(
+        second, github=env.github, pushed_sha=pushed, structural_fix=True, extension_evidence=evidence_path
+    )
+    assert again["cycle_limit"]["not_extended_reason"] == "already_extended"
+    saved_second = json.loads((second / "run.json").read_text(encoding="utf-8"))
+    assert saved_second["cycle_limit"]["effective"] == 5
+    assert saved_second["cycle_limit"]["extension"]["run_id"] == first_run_id
