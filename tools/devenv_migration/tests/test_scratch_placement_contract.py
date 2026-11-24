@@ -9,6 +9,7 @@ AGENTS.md「コミットしないファイルの置き場所」の安全規則�
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -22,11 +23,36 @@ TMP_PATH = re.compile(r"(?<![A-Za-z0-9_.)}\]-])(?:\$\{TMPDIR:-/tmp\}|/?/tmp)(?P<
 UNIQUE_NAME = re.compile(r"X{3,}|\*|<[^>]+>")
 
 
+def ignored_skill_entries() -> set[Path]:
+    """各スキルの置き場所の直下の項目のうち、Git で無視されるもの（外部から取得する XRift 公式スキル）。
+
+    リンクの先は Git に渡せない（beyond a symbolic link）ので、項目自身のパスで判定する。
+    本体はディレクトリなので末尾に / を付ける。無視されていない未追跡のスキルは従来どおり検査する。
+    """
+    entries = [entry for skill_root in SKILL_ROOTS if skill_root.is_dir() for entry in skill_root.iterdir()]
+    queries = {
+        entry.relative_to(ROOT).as_posix() + ("/" if entry.is_dir() and not entry.is_symlink() else ""): entry
+        for entry in entries
+    }
+    if not queries:
+        return set()
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "check-ignore", "--stdin", "-z"],
+        input=b"\0".join(query.encode() for query in queries),
+        capture_output=True,
+    )
+    assert result.returncode in (0, 1), result.stderr.decode()
+    return {queries[query.decode()] for query in result.stdout.split(b"\0") if query}
+
+
 def instruction_files() -> list[Path]:
-    """エージェントが従う指示文書（各スキルの SKILL.md と references/*.md）。"""
+    """エージェントが従う指示文書（各スキルの SKILL.md と references/*.md）。Git で無視されるスキルは除く。"""
+    ignored = ignored_skill_entries()
     files: set[Path] = set()
     for skill_root in SKILL_ROOTS:
         for path in skill_root.rglob("*.md"):
+            if any(path.is_relative_to(entry) for entry in ignored):
+                continue
             if path.name == "SKILL.md" or path.parent.name == "references":
                 files.add(path.resolve())
     return sorted(files)
@@ -51,7 +77,13 @@ def test_scan_rejects_fixed_name_tmp_paths() -> None:
 
 def test_scan_covers_every_skill_file() -> None:
     # symlink のスキル（`.claude/skills/<name>` → `.agents/skills/<name>`）も実体で数える。
-    skills = {path.resolve() for skill_root in SKILL_ROOTS for path in skill_root.glob("*/SKILL.md")}
+    ignored = ignored_skill_entries()
+    skills = {
+        path.resolve()
+        for skill_root in SKILL_ROOTS
+        for path in skill_root.glob("*/SKILL.md")
+        if not any(path.is_relative_to(entry) for entry in ignored)
+    }
 
     assert skills
     assert skills <= set(instruction_files())
