@@ -87,6 +87,7 @@ secret_scan = load_module("planning_secret_scan", ROOT / ".agents/scripts/secret
 LOCK_SCHEMA = "review-fix-planning/review-lock/v1"
 RESERVATION_SCHEMA = "review-fix-planning/self-review-reservation/v1"
 RECOVERY_SCHEMA = "review-fix-planning/self-review-recovery/v1"
+REEMISSION_SCHEMA = "review-fix-planning/self-review-reemission/v1"
 
 
 class RoleInputError(ValueError):
@@ -113,6 +114,8 @@ Cause = Literal[
     "recovery_input",
     "recovery_limit",
     "recovery_unavailable",
+    "reemission",
+    "reemission_limit",
 ]
 Stage = Literal[
     "config",
@@ -127,6 +130,7 @@ Stage = Literal[
     "planning",
     "reservation",
     "recovery",
+    "reemission",
     "launch",
 ]
 
@@ -1370,6 +1374,16 @@ def _recovery_target(result: Result, runtime: Runtime, outside_changes: Sequence
     return attempt
 
 
+def _unvalidated_artifacts(
+    result: Result, directories: Sequence[Path], verified: tuple[Attempt, frozenset[Path]] | None
+) -> set[Path]:
+    """この PR の候補ディレクトリ全件に、停止済み失敗試行の未照合の成果の検査を適用する。"""
+    leftover: set[Path] = set()
+    for directory in directories:
+        leftover.update(review_identity.stopped_failed_artifacts(result, review_dir=directory, verified=verified))
+    return leftover
+
+
 def _receive_self_review(
     result: Result,
     runtime: Runtime,
@@ -1389,6 +1403,7 @@ def _receive_self_review(
         "review_sha256": None,
         "findings_file": None,
         "findings_sha256": None,
+        "reemitted": None,
         "problems": [],
         "preserved": [],
         "supplementable": [],
@@ -1450,31 +1465,23 @@ def _receive_self_review(
             if target is not None and supplement is not None and not problems
             else None
         )
-        leftover: set[Path] = set()
-        for directory in directories:
-            leftover.update(review_identity.stopped_failed_artifacts(result, review_dir=directory, verified=verified))
+        leftover = _unvalidated_artifacts(result, directories, verified)
         if leftover:
             names = ", ".join(path.name for path in sorted(leftover))
             problem("artifacts", "preserved", f"停止確認済みの試行が未照合の成果を残している: {names}")
             preserved.update(leftover)
 
         if not problems and target is not None and supplement is not None and review_dir is not None:
-            if runtime == "agy":
-                checked = result
-                if isinstance(last_payload, dict) and any(item.field == "status" for item in supplement.fields):
-                    filled = target.model_copy(
-                        update={"payload": {**last_payload, "status": supplement.payload["status"]}}
-                    )
-                    checked = result.model_copy(update={"attempts": [*result.attempts[:-1], filled]})
-                review_identity.validate_result(
-                    checked,
-                    runtime=runtime,
-                    repository=data.pr.repository,
-                    pr_number=data.pr.number,
-                    pr_head=data.source_head,
-                    reviewed_head=data.revision,
-                    review_dir=review_dir,
-                )
+            review_identity.validate_accepted(
+                result,
+                supplement,
+                runtime=runtime,
+                repository=data.pr.repository,
+                pr_number=data.pr.number,
+                pr_head=data.source_head,
+                reviewed_head=data.revision,
+                review_dir=review_dir,
+            )
             warnings: list[str] = []
             if supplement.payload.get("cleanup") != "success":
                 warnings.append("pr-review の後片付けが success ではない。残ったパスを確かめる")
@@ -1666,7 +1673,12 @@ def _inspect_saved_fix_check(
 
 
 def _run_exit_code(
-    phase: str, batch: BatchResult, self_review: Sequence[Mapping[str, Any]], review_changes: list[str] | None
+    phase: str,
+    batch: BatchResult,
+    self_review: Sequence[Mapping[str, Any]],
+    review_changes: list[str] | None,
+    *,
+    reemission: bool = False,
 ) -> int:
     accepted = _accepted_self_review_ids(self_review)
     collected = all(
@@ -1676,7 +1688,7 @@ def _run_exit_code(
         collected
         and _attempts_stopped(batch)
         and not batch.outside_changes
-        and (phase == "implement" or review_changes == [])
+        and (phase == "implement" or reemission or review_changes == [])
     ):
         return 0
     return 1
@@ -1705,6 +1717,8 @@ def _rejection_operations(
     *,
     has_attempt_commit: bool,
     has_sensitive_paths: bool,
+    self_review: Sequence[Mapping[str, Any]] = (),
+    planning_file: Path | None = None,
 ) -> list[dict[str, str]]:
     operations: list[dict[str, str]] = []
     safe_to_continue = _attempts_stopped(batch) and not batch.outside_changes and not has_sensitive_paths
@@ -1739,6 +1753,22 @@ def _rejection_operations(
                 "effect": "元の予約を使い、新しい出力先で未実施の run を 1 回だけ復旧する",
             }
         )
+    if (
+        phase == "self-review"
+        and safe_to_continue
+        and any(entry["verdict"] == "rejected" for entry in self_review)
+        and planning_file is not None
+        and not os.path.lexists(_sidecar(planning_file, "reemission"))
+    ):
+        operations.append(
+            {
+                "operation": "run_roles.py --phase self-review --reemit-report-from <artifact_dir>",
+                "when": "最後の試行が停止確認済み・終了コード 0 で、成果 2 件を保存し終えた実行記録があり、"
+                "予約が 1 件のままのとき（helper が起動前に照合する）",
+                "effect": "同じ担当に報告だけを 1 回出し直させ、元の試行の成果として照合する。"
+                "予約を足さず、レビューをやり直さない",
+            }
+        )
     operations.append(
         {
             "operation": "cleanup_roles.py --run-dir <artifact_dir>",
@@ -1756,8 +1786,11 @@ def _rejection(
     self_review: Sequence[Mapping[str, Any]],
     review_changes: list[str] | None,
     roles_path: Path,
+    planning_file: Path | None = None,
+    *,
+    reemission: bool = False,
 ) -> dict[str, Any] | None:
-    if _run_exit_code(phase, batch, self_review, review_changes) != 1:
+    if _run_exit_code(phase, batch, self_review, review_changes, reemission=reemission) != 1:
         return None
 
     errors: list[dict[str, Any]] = []
@@ -1846,6 +1879,8 @@ def _rejection(
             review_changes,
             has_attempt_commit=any(item["kind"] == "attempt_commit" for item in preserved),
             has_sensitive_paths=bool(sensitive_paths),
+            self_review=self_review,
+            planning_file=planning_file,
         ),
     }
 
@@ -2189,7 +2224,7 @@ def run(
     )
     self_prompts = {result.role: role_prompts[result.role] for result in batch.results if result.state == "self"}
     roles_path = batch.artifact_dir / "roles.json"
-    rejection = _rejection(phase, batch, data, self_review, changes, roles_path)
+    rejection = _rejection(phase, batch, data, self_review, changes, roles_path, planning_file)
     if rejection is not None and changes and context is not None:
         rejection["preserved"].append({"kind": "review_staging", "path": context["request"]["review_dir"]})
     summary = {
@@ -2198,6 +2233,7 @@ def run(
         "self_prompts": self_prompts,
         "review_changes": changes,
         "recovery": str(recovery) if recovery is not None else None,
+        "reemission": None,
         "review_identity": identity_errors,
         "self_review": self_review,
         "runner_attachment": attachment,
@@ -2249,6 +2285,506 @@ def run(
             json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
     return batch
+
+
+def _reemission_error(check: str, path: Path, message: str, *, cause: Cause = "reemission") -> RefusalError:
+    return {"check": f"reemission.{check}", "location": str(path), "message": message, "cause": cause}
+
+
+def reemit_report(
+    config: Config,
+    request: Mapping[str, Any] | Path,
+    output_dir: Path,
+    *,
+    planning_file: Path,
+    previous: Path,
+    owner: str | None,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+    progress: Progress | None = None,
+) -> BatchResult:
+    """保存の後に最終応答だけを失った自己レビューの報告を、同じ担当に 1 回だけ出し直させて受け取る。
+
+    run() の予約・復旧は使わず、予約を足さずに `<planning>.reemission` を 1 件だけ作って self-review だけを起動する。
+    """
+    if progress is None:
+        progress = Progress()
+    progress.stage = "config"
+    selected = _select_config(config, "self-review")
+    progress.stage = "request"
+    try:
+        data = RoleInput.model_validate(_read_input_json(request, "request") if isinstance(request, Path) else request)
+    except ValidationError as error:
+        raise _schema_refusal(error, "request") from None
+    repository = Path(data.repository)
+    _validate_run_inputs(data, ("self-review",), output_dir, progress)
+    progress.stage = "checkout_audit"
+    require_auditable_checkouts(repository)
+
+    roles_path = previous / "roles.json"
+    try:
+        roles = _json_object(read_json(roles_path))
+    except OSError, ValueError:
+        roles = None
+    if roles is None:
+        raise RoleRefusal(
+            "reemission", [_reemission_error("roles", roles_path, "The previous roles.json cannot be read")]
+        )
+    errors: list[RefusalError] = []
+    if roles.get("request") != data.model_dump():
+        errors.append(_reemission_error("request", roles_path, "The previous request differs from ROLE_INPUT"))
+    try:
+        previous_batch = BatchResult.model_validate_json(json.dumps(roles.get("batch")))
+    except ValidationError:
+        previous_batch = None
+    if previous_batch is None:
+        errors.append(_reemission_error("batch", roles_path, "The previous batch cannot be read"))
+        raise RoleRefusal("reemission", errors)
+    external = [item for item in previous_batch.results if item.role == "self-review" and item.state != "self"]
+    if len(external) != 1:
+        errors.append(_reemission_error("results", roles_path, "Expected exactly one external self-review result"))
+        raise RoleRefusal("reemission", errors)
+    result = external[0]
+    entries = roles.get("self_review")
+    entry: dict[str, Any] | None = None
+    if isinstance(entries, list):
+        for item in cast(list[Any], entries):
+            member = _json_object(item)
+            if member is not None and member.get("request_id") == result.request_id:
+                entry = member
+                break
+    if entry is None or entry.get("verdict") != "rejected":
+        errors.append(_reemission_error("self_review", roles_path, "The previous self-review verdict is not rejected"))
+    original = result.attempts[-1] if result.attempts else None
+    if (
+        original is None
+        or not original.stop_confirmed
+        or original.exit_code != 0
+        or original.state not in {"success", "response_failed", "invalid_result", "missing_result"}
+        or original.request_path is None
+    ):
+        errors.append(
+            _reemission_error(
+                "attempt", roles_path, "The original attempt is not a stopped exit-0 attempt with a request"
+            )
+        )
+    if not all(attempt.stop_confirmed for item in previous_batch.results for attempt in item.attempts):
+        errors.append(
+            _reemission_error("stopped", roles_path, "The previous run has an attempt whose stop is unconfirmed")
+        )
+    if previous_batch.outside_changes:
+        errors.append(
+            _reemission_error("outside_changes", roles_path, "The previous run changed checkouts outside the target")
+        )
+    if any(attempt.sensitive_paths for item in previous_batch.results for attempt in item.attempts):
+        errors.append(_reemission_error("sensitive_paths", roles_path, "The previous run has sensitive paths"))
+    if errors:
+        raise RoleRefusal("reemission", errors)
+    assert original is not None and original.request_path is not None
+
+    original_binding = {
+        "run_id": previous_batch.run_id,
+        "request_id": result.request_id,
+        "agent_id": original.agent_id,
+        "role": "self-review",
+    }
+    try:
+        request_bytes = original.request_path.read_bytes()
+        original_request = Request.model_validate_json(request_bytes)
+    except OSError, ValueError:
+        raise RoleRefusal(
+            "reemission",
+            [_reemission_error("request", original.request_path, "The original request.json cannot be read")],
+        ) from None
+    original_sha256 = hashlib.sha256(request_bytes).hexdigest()
+    if any(getattr(original_request, key) != value for key, value in original_binding.items()):
+        raise RoleRefusal(
+            "reemission",
+            [
+                _reemission_error(
+                    "binding", original.request_path, "The original request binding differs from the batch"
+                )
+            ],
+        )
+    review_dir, directories = _self_review_directory(original.payload, data, planning_file)
+    if review_dir is None:
+        raise RoleRefusal(
+            "reemission",
+            [_reemission_error("review_dir", planning_file, "Cannot determine the self-review save directory")],
+        )
+    evidence = review_identity.attempt_run_evidence(
+        original.request_path,
+        request_sha256=original_sha256,
+        binding=original_binding,
+        review_dir=review_dir,
+        repository=data.pr.repository,
+        pr_number=data.pr.number,
+        pr_head=data.source_head,
+        reviewed_head=data.revision,
+    )
+    if len(evidence) != 2:
+        raise RoleRefusal(
+            "reemission",
+            [
+                _reemission_error(
+                    "artifacts", original.request_path, "The original attempt has not finished saving both artifacts"
+                )
+            ],
+        )
+    leftover = _unvalidated_artifacts(result, directories, (original, frozenset(evidence)))
+    if leftover:
+        raise RoleRefusal(
+            "reemission",
+            [
+                _reemission_error(
+                    "preserved",
+                    planning_file,
+                    "Unvalidated artifacts remain: " + ", ".join(p.name for p in sorted(leftover)),
+                )
+            ],
+            preserved=[{"kind": "artifact", "path": str(path)} for path in sorted(leftover)],
+        )
+
+    reemission = _sidecar(planning_file, "reemission")
+    with _guard(planning_file):
+        _require_planning_path(planning_file)
+        planning = _planning_document(planning_file, planning_file.read_bytes(), data)
+        errors = []
+        reservation_path = _sidecar(planning_file, "reservation")
+        reservation = _read_evidence(reservation_path)
+        if reservation is None:
+            errors.append(
+                _reemission_error("reservation", reservation_path, "Reservation evidence is absent or unreadable")
+            )
+        else:
+            recorded_owner = _record_owner(reservation)
+            if recorded_owner is None or owner is None or recorded_owner != owner:
+                errors.append(
+                    _reemission_error("owner", reservation_path, "Reservation ownership does not match --owner")
+                )
+            if not _matches_request(reservation, data):
+                errors.append(_reemission_error("request", reservation_path, "The reservation request differs"))
+            recovery_path = _sidecar(planning_file, "recovery")
+            if os.path.lexists(recovery_path):
+                recovery_record = None
+                try:
+                    with _open_record(recovery_path) as (stream, _):
+                        candidate = _json_object(json.load(stream))
+                    if candidate is not None and candidate.get("schema") == RECOVERY_SCHEMA:
+                        recovery_record = candidate
+                except OSError, ValueError:
+                    recovery_record = None
+                if recovery_record is None:
+                    errors.append(_reemission_error("recovery", recovery_path, "The recovery record cannot be read"))
+                recorded_output = _evidence_output(recovery_record) if recovery_record is not None else None
+            else:
+                recorded_output = _evidence_output(reservation)
+            if recorded_output != str(previous.absolute()):
+                errors.append(
+                    _reemission_error(
+                        "output_dir", reservation_path, "The recorded output directory differs from the previous run"
+                    )
+                )
+            assignments = reservation.get("assignments")
+            recorded_agents: dict[str, Any] | None = None
+            if isinstance(assignments, dict):
+                recorded_agents = {}
+                for role, item in cast(dict[str, Any], assignments).items():
+                    member = _json_object(item)
+                    recorded_agents[role] = member.get("agents") if member is not None else None
+            if recorded_agents != previous_batch.assignments:
+                errors.append(
+                    _reemission_error(
+                        "assignments", reservation_path, "The reservation assignments differ from the previous run"
+                    )
+                )
+        if sum(activity["stage"] == "pre_push_review" for activity in planning["activities"]) != 1:
+            errors.append(
+                _reemission_error("planning", planning_file, "Planning must have exactly one pre_push_review")
+            )
+        lock = _sidecar(planning_file, "review-lock")
+        if os.path.lexists(lock):
+            lock_record = None
+            try:
+                with _open_record(lock) as (stream, _):
+                    lock_record = _json_object(json.load(stream))
+            except OSError, ValueError:
+                lock_record = None
+            if lock_record is None or _helper_stopped(lock_record.get("process")) != "stopped":
+                errors.append(_reemission_error("lock", lock, "The review lock's helper is not confirmed stopped"))
+        if os.path.lexists(reemission):
+            errors.append(
+                _reemission_error("limit", reemission, "A reemission record already exists", cause="reemission_limit")
+            )
+        if errors:
+            raise RoleRefusal("reemission", errors)
+        reemission_record = {
+            "schema": REEMISSION_SCHEMA,
+            **_owner_record(owner),
+            "created_at": datetime.now(UTC).isoformat(),
+            "previous_run": str(previous.absolute()),
+            "output_dir": str(output_dir.absolute()),
+            "original_binding": original_binding,
+            "original_request": str(original.request_path),
+            "original_request_sha256": original_sha256,
+            "actual_agent": result.actual_agent,
+            "artifacts": [{"path": str(path), "sha256": digest} for path, digest in evidence.items()],
+            **_request_identity(data),
+        }
+        fd = os.open(reemission, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(reemission_record, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    runtime = selected.agents[result.actual_agent].runtime
+    narrowed = Config(
+        agents=selected.agents,
+        roles=selected.roles,
+        workflows={
+            "fix": Workflow(assignments={"self-review": Assignment(agents=[result.actual_agent], fallback=[])})
+        },
+    )
+    command = (
+        f"uv run --project {ROOT}/tools/devenv --locked python "
+        f"{ROOT}/.agents/skills/review-fix-planning/scripts/run_roles.py reemit-report "
+        f"--record {reemission} --work-dir <your work worktree>"
+    )
+    prompt = (
+        "Perform ONLY the self-review report re-emission for your actual Request.role. "
+        "Do not redo the review and do not change the saved artifacts. Run the following command exactly once "
+        "and return its standard output JSON object, with keys and values unchanged, as your final response "
+        "exactly once.\n"
+        f"{command}\n" + implement_task.shell_command_rules("exceptions")
+    )
+    write_exception = (
+        f"{ROOT / 'tools/devenv/.venv'} and uv's cache: the environment uv run maintains for the helper "
+        "(self-review role only)"
+    )
+    progress.stage = "launch"
+    progress.launched = True
+    batch = run_workflow(
+        narrowed,
+        "fix",
+        prompt,
+        repository,
+        revision=data.revision,
+        concurrency=1,
+        output_dir=output_dir,
+        adapter_loader=lambda runtime: _RoleAwareAdapter(adapter_loader(runtime)),
+        write_exceptions=[write_exception],
+        payload_check=_role_payload_check,
+        references=[f"https://github.com/{data.pr.repository}/pull/{data.pr.number}"],
+    )
+
+    new_result = next(item for item in batch.results if item.role == "self-review" and item.state != "self")
+    attempt = new_result.attempts[-1] if new_result.attempts else None
+    received: dict[str, Any] = {
+        "request_id": new_result.request_id,
+        "actual_agent": new_result.actual_agent,
+        "verdict": "rejected",
+        "payload": None,
+        "supplemented": None,
+        "recovered": None,
+        "reemitted": None,
+        "review_file": None,
+        "review_sha256": None,
+        "findings_file": None,
+        "findings_sha256": None,
+        "problems": [],
+        "preserved": [],
+        "supplementable": [],
+        "warnings": [],
+    }
+    problems: list[dict[str, Any]] = []
+    preserved: set[Path] = set()
+    report = None
+    if attempt is None:
+        problems.append({"stage": "runner", "field": "state", "message": "出し直しの試行が無い", "pinned": False})
+    else:
+        try:
+            report = review_identity.match_reemitted_report(
+                attempt,
+                original_attempt=original,
+                original_request_sha256=original_sha256,
+                original_binding=original_binding,
+                actual_agent=result.actual_agent,
+                review_dir=review_dir,
+                repository=data.pr.repository,
+                pr_number=data.pr.number,
+                pr_head=data.source_head,
+                reviewed_head=data.revision,
+            )
+            review_identity.validate_accepted(
+                new_result,
+                report,
+                runtime=runtime,
+                repository=data.pr.repository,
+                pr_number=data.pr.number,
+                pr_head=data.source_head,
+                reviewed_head=data.revision,
+                review_dir=review_dir,
+            )
+        except review_identity.PayloadRejected as error:
+            problems.extend(item.as_dict() for item in error.problems)
+            preserved.update(error.preserved)
+        except (OSError, ValueError, RuntimeError) as error:
+            problems.append({"stage": "artifacts", "field": "reemission", "message": str(error), "pinned": False})
+    if report is not None:
+        sensitive = {path for item in batch.results for attempt in item.attempts for path in attempt.sensitive_paths}
+        if sensitive:
+            problems.append(
+                {
+                    "stage": "runner",
+                    "field": "sensitive_paths",
+                    "message": "機密情報が残っている可能性のある試行がある",
+                    "pinned": False,
+                }
+            )
+            preserved.update(sensitive)
+        verified = (original, frozenset({report.review.resolve(), report.candidates.resolve()}))
+        leftover = _unvalidated_artifacts(result, directories, verified)
+        if leftover:
+            problems.append(
+                {
+                    "stage": "artifacts",
+                    "field": "preserved",
+                    "message": "停止確認済みの試行が未照合の成果を残している: "
+                    + ", ".join(p.name for p in sorted(leftover)),
+                    "pinned": False,
+                }
+            )
+            preserved.update(leftover)
+        reemitted = report.record()
+        recorded = {
+            item["path"]: item["sha256"] for item in cast(list[dict[str, str]], reemission_record["artifacts"])
+        }
+        if reemitted["review_sha256"] != recorded.get(str(report.review)) or reemitted[
+            "findings_sha256"
+        ] != recorded.get(str(report.candidates)):
+            problems.append(
+                {
+                    "stage": "artifacts",
+                    "field": "reemission",
+                    "message": "出し直しの成果の SHA-256 が記録と一致しない",
+                    "pinned": False,
+                }
+            )
+        preserved.update((report.review, report.candidates))
+        if not problems:
+            received.update(
+                verdict="accepted",
+                payload=report.payload,
+                reemitted=reemitted,
+                review_file=str(report.review),
+                review_sha256=reemitted["review_sha256"],
+                findings_file=str(report.candidates),
+                findings_sha256=reemitted["findings_sha256"],
+            )
+    received.update(problems=problems, preserved=[str(path) for path in sorted(preserved)])
+    self_review = [received]
+    identity_errors: list[dict[str, Any]] = []
+    if received["verdict"] == "rejected":
+        identity_errors.append(
+            {
+                "request_id": new_result.request_id,
+                "actual_agent": new_result.actual_agent,
+                "reason": problems[0]["message"] if problems else "reemission rejected",
+            }
+        )
+        if new_result.state == "success":
+            new_result = new_result.model_copy(update={"state": "invalid_result"})
+        results = [
+            new_result if item.role == "self-review" and item.request_id == new_result.request_id else item
+            for item in batch.results
+        ]
+        successful = sum(item.state in {"success", "self"} for item in results)
+        state = "success" if successful == len(results) else "partial_success" if successful else "failed"
+        batch = batch.model_copy(update={"results": results, "state": state})
+    attachment = _attach_self_review_runner(batch, self_review)
+    roles_path = batch.artifact_dir / "roles.json"
+    rejection = _rejection("self-review", batch, data, self_review, None, roles_path, planning_file, reemission=True)
+    summary = {
+        "request": data.model_dump(),
+        "batch": batch.model_dump(mode="json"),
+        "self_prompts": {},
+        "review_changes": None,
+        "recovery": None,
+        "reemission": str(reemission),
+        "review_identity": identity_errors,
+        "self_review": self_review,
+        "runner_attachment": attachment,
+        "rejection": rejection,
+    }
+    roles_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return batch
+
+
+def reemit_report_payload(record: Path, work_dir: Path) -> dict[str, Any]:
+    """出し直しの担当が実行する読み取りだけの helper。保存済み成果を照合して pr-review の最終応答の形を返す。"""
+
+    def failed(reason: str) -> dict[str, Any]:
+        return {"schema_version": 1, "status": "failed", "reason": reason}
+
+    try:
+        evidence = _json_object(read_json(record))
+        if evidence is None or evidence.get("schema") != REEMISSION_SCHEMA:
+            return failed("the reemission record is unreadable")
+        request_path = work_dir.parent / "request.json"
+        request = Request.model_validate_json(request_path.read_bytes())
+        output_dir = evidence.get("output_dir")
+        if not isinstance(output_dir, str) or not request_path.resolve().is_relative_to(Path(output_dir).resolve()):
+            return failed("request.json is not under the recorded output_dir")
+        if request.role != "self-review" or request.agent_id != evidence.get("actual_agent"):
+            return failed("the request binding does not match the reemission record")
+        artifacts = evidence.get("artifacts")
+        if not isinstance(artifacts, list):
+            return failed("the reemission record has no artifacts")
+        review_file: Path | None = None
+        findings_file: Path | None = None
+        for item in cast(list[Any], artifacts):
+            member = _json_object(item)
+            if member is None:
+                return failed("invalid artifact entry")
+            path = Path(member["path"])
+            if hashlib.sha256(path.read_bytes()).hexdigest() != member.get("sha256"):
+                return failed("a saved artifact no longer matches the recorded SHA-256")
+            if path.parent.name == "findings":
+                findings_file = path
+            else:
+                review_file = path
+        if (
+            review_file is None
+            or findings_file is None
+            or review_file.suffix != ".md"
+            or findings_file.suffix != ".json"
+        ):
+            return failed("the artifacts are not a review markdown and a findings json")
+        candidates = _json_object(json.loads(findings_file.read_text(encoding="utf-8")))
+        if candidates is None or not isinstance(candidates.get("findings"), list):
+            return failed("the findings document is unreadable")
+        pr = evidence.get("pr")
+        if not isinstance(pr, dict):
+            return failed("the reemission record has no PR")
+        return {
+            "schema_version": 1,
+            "status": "success",
+            "run_id": request.run_id,
+            "request_id": request.request_id,
+            "agent_id": request.agent_id,
+            "role": "self-review",
+            "repository": pr["repository"],
+            "pr_number": pr["number"],
+            "pr_head": evidence["source_head"],
+            "reviewed_head": evidence["revision"],
+            "review_file": str(review_file),
+            "findings_file": str(findings_file),
+            "active_findings": len(candidates["findings"]),
+            "cleanup": "not_attempted",
+            "reason": None,
+        }
+    except OSError, ValueError, KeyError, TypeError:
+        return failed("the reemission inputs cannot be read")
 
 
 def failure_reason(error: Exception) -> str:
@@ -2371,7 +2907,7 @@ def refusal_output(
             for finding in error.findings
         ]
     else:
-        review_setup = stage in {"planning", "reservation", "recovery"}
+        review_setup = stage in {"planning", "reservation", "recovery", "reemission"}
         errors = [
             {
                 "check": type(error).__name__,
@@ -2389,9 +2925,9 @@ def refusal_output(
         if item not in preserved and os.path.lexists(path):
             preserved.append(item)
 
-    if planning_file is not None and (stage in {"planning", "reservation", "recovery"} or not untouched):
+    if planning_file is not None and (stage in {"planning", "reservation", "recovery", "reemission"} or not untouched):
         preserve("planning", planning_file)
-        for suffix in ("reservation", "recovery", "review-lock"):
+        for suffix in ("reservation", "recovery", "review-lock", "reemission"):
             preserve(suffix, _sidecar(planning_file, suffix))
     if progress.stale_lock is not None:
         preserve("stale_lock", progress.stale_lock)
@@ -2427,6 +2963,15 @@ def refusal_output(
 
 
 def main(argv: list[str] | None = None) -> int:
+    effective = list(sys.argv[1:] if argv is None else argv)
+    if effective[:1] == ["reemit-report"]:
+        parser = argparse.ArgumentParser(description="Re-emit a saved self-review report (read-only).")
+        parser.add_argument("--record", type=Path, required=True)
+        parser.add_argument("--work-dir", type=Path, required=True)
+        args = parser.parse_args(effective[1:])
+        payload = reemit_report_payload(args.record, args.work_dir)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0 if payload.get("status") == "success" else 1
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("implement", "self-review"), required=True)
     parser.add_argument("--request", type=Path, required=True)
@@ -2434,11 +2979,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--planning-file", type=Path)
     parser.add_argument("--fix-input", type=Path)
     parser.add_argument("--recover-from", type=Path)
+    parser.add_argument("--reemit-report-from", type=Path)
     parser.add_argument("--owner")
     parser.add_argument("--release-stale-lock", action="store_true")
     parser.add_argument("--template", type=Path, default=ROOT / ".devcontainer/agent-runner.toml")
     parser.add_argument("--assign", action="append", default=[], metavar="ROLE=AGENT")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(effective)
     try:
         return _execute(args)
     finally:
@@ -2518,6 +3064,39 @@ def _config_refusal(
     return RoleRefusal("config", errors)
 
 
+def _validate_reemit_options(args: argparse.Namespace) -> None:
+    """--reemit-report-from と併用できない引数を、起動の前に拒否する。"""
+    errors: list[RefusalError] = []
+    if args.phase != "self-review":
+        errors.append(
+            _reemission_error("phase", Path("--phase"), "--reemit-report-from is only valid with --phase self-review")
+        )
+    if args.fix_input is not None:
+        errors.append(
+            _reemission_error("fix_input", Path("--fix-input"), "--reemit-report-from does not accept --fix-input")
+        )
+    if args.recover_from is not None:
+        errors.append(
+            _reemission_error(
+                "recover_from", Path("--recover-from"), "--reemit-report-from does not accept --recover-from"
+            )
+        )
+    if args.release_stale_lock:
+        errors.append(
+            _reemission_error(
+                "release_stale_lock",
+                Path("--release-stale-lock"),
+                "--reemit-report-from does not accept --release-stale-lock",
+            )
+        )
+    if args.planning_file is None:
+        errors.append(
+            _reemission_error("planning", Path("--planning-file"), "--reemit-report-from requires --planning-file")
+        )
+    if errors:
+        raise RoleRefusal("reemission", errors)
+
+
 def _execute(args: argparse.Namespace) -> int:
     progress = Progress()
     assignments: dict[str, list[str]] = {}
@@ -2533,20 +3112,34 @@ def _execute(args: argparse.Namespace) -> int:
         )
 
     try:
+        if args.reemit_report_from is not None:
+            _validate_reemit_options(args)
         assignments = _assignments(args.assign)
         config = load_config(args.template, assignments=assignments or None, workflow="fix")
-        batch = run(
-            config,
-            args.phase,
-            args.request,
-            args.output_dir,
-            planning_file=args.planning_file,
-            fix_input=args.fix_input,
-            recover_from=args.recover_from,
-            owner=args.owner,
-            release_stale_lock=args.release_stale_lock,
-            progress=progress,
-        )
+        if args.reemit_report_from is not None:
+            assert args.planning_file is not None
+            batch = reemit_report(
+                config,
+                args.request,
+                args.output_dir,
+                planning_file=args.planning_file,
+                previous=args.reemit_report_from,
+                owner=args.owner,
+                progress=progress,
+            )
+        else:
+            batch = run(
+                config,
+                args.phase,
+                args.request,
+                args.output_dir,
+                planning_file=args.planning_file,
+                fix_input=args.fix_input,
+                recover_from=args.recover_from,
+                owner=args.owner,
+                release_stale_lock=args.release_stale_lock,
+                progress=progress,
+            )
         saved = read_json(batch.artifact_dir / "roles.json")
     except CheckoutAuditError as error:
         print(
@@ -2593,7 +3186,13 @@ def _execute(args: argparse.Namespace) -> int:
             ensure_ascii=False,
         )
     )
-    return _run_exit_code(args.phase, batch, saved["self_review"], saved["review_changes"])
+    return _run_exit_code(
+        args.phase,
+        batch,
+        saved["self_review"],
+        saved["review_changes"],
+        reemission=args.reemit_report_from is not None,
+    )
 
 
 if __name__ == "__main__":

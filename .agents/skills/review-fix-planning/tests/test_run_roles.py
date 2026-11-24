@@ -707,6 +707,35 @@ request_bytes = (pathlib.Path.cwd().parent / "request.json").read_bytes()
 request = json.loads(request_bytes)
 scenario = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 message = json.load(sys.stdin)
+with pathlib.Path(str(sys.argv[1]) + ".launches").open("a", encoding="utf-8") as launches_file:
+    launches_file.write("launch\n")
+# 出し直し: 成果を保存し直さず、依頼文の helper を実行して標準出力をそのまま最終応答にする
+if scenario.get("reemit") and scenario["document"]["reviewer"]["runtime"] == "agy":
+    import shlex, subprocess
+    conversation = scenario["conversation_id"] + "-reemit"
+    model = scenario["document"]["reviewer"]["model"]
+    def emit_reemit(event):
+        print(json.dumps(event, ensure_ascii=False))
+        sys.stdout.flush()
+    emit_reemit({"event": "init", "conversation_id": conversation, "init": {"model": model}})
+    emit_reemit({"event": "step_update", "step_update": {
+        "conversation_id": conversation, "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+    emit_reemit({"event": "step_update", "step_update": {
+        "conversation_id": conversation, "step_index": 1, "state": "DONE", "step_type": "agent_response",
+        "text_delta": "reemit report"}})
+    prompt = message["message"]["content"]
+    command_line = next(line for line in prompt.splitlines() if "reemit-report" in line)
+    tokens = shlex.split(command_line)
+    script = next(token for token in tokens if token.endswith("run_roles.py"))
+    record_path = tokens[tokens.index("--record") + 1]
+    completed = subprocess.run(
+        [sys.executable, script, "reemit-report", "--record", record_path,
+         "--work-dir", str(pathlib.Path.cwd())],
+        capture_output=True, text=True, check=False)
+    emit_reemit({"event": "result", "result": {
+        "conversation_id": conversation, "status": "SUCCESS",
+        "response": completed.stdout.strip(), "num_turns": 1}})
+    sys.exit(completed.returncode)
 document = scenario["document"]
 document["reviewer"]["provenance"].update({key: request[key] for key in ("run_id", "request_id", "agent_id", "role")})
 review_dir = pathlib.Path(scenario["review_dir"])
@@ -1233,3 +1262,71 @@ def test_supplement_does_not_accept_when_a_failed_attempt_left_unvalidated_artif
     )
     assert review.read_bytes() == scenario["markdown"].encode()
     assert candidates.read_bytes() == json.dumps(document, ensure_ascii=False).encode()
+
+
+def launches(scenario: Path) -> int:
+    """fake の担当が起動するたびに scenario の隣へ 1 行追記される起動記録の行数。"""
+    path = scenario.with_name(scenario.name + ".launches")
+    return len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0
+
+
+def test_reemitted_report_launches_the_reviewer_once_and_keeps_one_reservation(tmp_path: Path, parent: Path) -> None:
+    """保存後に最終応答を失った自己レビューは、報告の出し直しで 1 回だけ担当を起動し、予約を 1 件に保つ。"""
+    request, planning, fix_input, selected, scenario = agy_self_review_setup(
+        tmp_path, parent, session_id="conversation-self-review"
+    )
+    # payload を失った試行の保存先を _self_review_directory が planning から辿れるよう、
+    # planning を review_dir の verified に置く
+    review_dir = Path(json.loads(scenario.read_text(encoding="utf-8"))["review_dir"])
+    verified = review_dir / "verified"
+    verified.mkdir(parents=True, exist_ok=True)
+    planning = planning.rename(verified / planning.name)
+    (tmp_path / "round").mkdir()
+    options = json.loads(scenario.read_text(encoding="utf-8"))
+    options["crash_after_save"] = True
+    options["exit_code"] = 0
+    scenario.write_text(json.dumps(options, ensure_ascii=False), encoding="utf-8")
+    first = tmp_path / "round" / "self-review-1"
+    batch = mod.run(
+        selected,
+        "self-review",
+        request,
+        first,
+        planning_file=planning,
+        fix_input=fix_input,
+        owner=str(tmp_path / "round"),
+        adapter_loader=self_review_adapter,
+    )
+    roles = json.loads((batch.artifact_dir / "roles.json").read_text(encoding="utf-8"))
+    assert [entry["verdict"] for entry in roles["self_review"]] == ["rejected"]
+
+    options["crash_after_save"] = False
+    options["reemit"] = True
+    scenario.write_text(json.dumps(options, ensure_ascii=False), encoding="utf-8")
+    second = tmp_path / "round" / "self-review-2"
+    reemitted = mod.reemit_report(
+        selected,
+        request,
+        second,
+        planning_file=planning,
+        previous=first,
+        owner=str(tmp_path / "round"),
+        adapter_loader=self_review_adapter,
+    )
+    saved = json.loads((reemitted.artifact_dir / "roles.json").read_text(encoding="utf-8"))
+    assert [entry["verdict"] for entry in saved["self_review"]] == ["accepted"]
+    assert saved["self_review"][0]["reemitted"]["kind"] == "reemitted"
+    assert launches(scenario) == 2  # 元のレビュー 1 回と報告の出し直し 1 回だけ
+    planning_document = json.loads(planning.read_text(encoding="utf-8"))
+    assert [a["stage"] for a in planning_document["activities"]].count("pre_push_review") == 1
+    with pytest.raises(mod.RoleRefusal):
+        mod.reemit_report(
+            selected,
+            request,
+            tmp_path / "round" / "self-review-3",
+            planning_file=planning,
+            previous=first,
+            owner=str(tmp_path / "round"),
+            adapter_loader=self_review_adapter,
+        )
+    assert launches(scenario) == 2
