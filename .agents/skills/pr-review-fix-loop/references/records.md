@@ -306,6 +306,7 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 | `effective` | 起動全体の上限（`requested` + 延長分）。延長が無ければ `requested` と同じ |
 | `extension` | 延長の記録（下記の `CycleExtension`）。延長は起動に 1 回だけで、未延長なら `null` |
 | `declined` | 司令塔が最終停止の条件で延長を断った記録（`reason`・`run_id`・`cycle`・`recorded_at`）。無ければ `null`。`declined` のある起動は以後も延長しない |
+| `last_decision` | 直近の `cycle-end` が決めた延長の判断の記録（`reason`・`run_id`・`cycle`・`recorded_at`）。延長したら `reason` は `null`。`status`・保存の途中からの再開はこの値を読み直す。保存の無い旧 run は `null` |
 
 | `CycleExtension` のキー | 値 |
 | --- | --- |
@@ -326,13 +327,13 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 - `cycle-begin` は、始めるサイクルの前の消費が `effective` 以上なら終了コード 3（`state`、`cause: limit`）で拒否する。理由に延長の有無と `effective` を含む。
 - `cycle-end` は、`fixes_pushed` でこのサイクルまでの消費が `effective` 以上なら run を `ended_by: cycle_limit` で終える。
 - `--continue-from`・`--launch-from` のどちらでも同じ式で、ループ自身が通算の上限を守る（呼び出し元の照合を挟まずに `status.next` から再開しても超えない）。
-- `options.max_cycles` は今までどおり保存する（`--continue-from` は `effective - chain.cycles_carried`、それ以外は渡した上限）が、判定には使わない。
+- `options.max_cycles` はこの run の上限（`effective - launch.cycles_carried`。`start` の 3 経路とも同じ式で、引き継いだ消費が上限に達していても 1 は保つ）として保存し、延長で `effective` と同じく 2 増やす。ループ自身の判定には使わないが、review-fix-planning の条件 3（この run の cycle < `options.max_cycles`）が読むので、起動全体の残り（`cycles_remaining`）と一致させる。
 - `cycle_limit` か `launch` の無い旧 run は、今までどおり `options.max_cycles` で判定する。
 - `status` の `cycles_remaining` は、`cycle_limit` と `launch` がある run では `effective - 起動全体の消費`。
 
 **引き継ぎ（`--continue-from`・`--launch-from`）**
 
-- 前の run の `cycle_limit`（`extension`・`declined` を含む）をそのまま引き継ぐ。`source` と `requested` は起動の最初の run の値から変わらない。
+- 前の run の `cycle_limit`（`extension`・`declined`・`last_decision` を含む）をそのまま引き継ぐ。`source` と `requested` は起動の最初の run の値から変わらない。
 - 前の run の `source` が `default`・`explicit` のときは、`--max-cycles` が元の指定（省略か同じ N）と一致しなければ終了コード 2 で拒否する。整数が同じでも、省略と明示の区別が違えば拒否する。
 - `source: unknown` の起動と `cycle_limit` の無い旧 run は、今までどおり整数だけで比べ（省略は既定の 3）、`unknown` として引き継ぐ。旧 run は元の整数を `unknown` として記録する。
 - 引き継いだ起動で延長済みなら、2 回目の構造修正の push でも延長しない。延長の可否は延長を記録した `cycle-end` だけで決め、`start` では延長しない（`start` は検証の実証や必須の Fix の対応を照合できないため）。
@@ -346,10 +347,10 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 2. `cycle_limit.extension` が `null`（同じ起動の 2 回目は延長しない）。
 3. このサイクルの `cycle-end` に `--structural-fix` があり、3.2 節の照合（初回調査の `completed`・停止確認・裁定 `adopt`/`partially_adopt`、確認表の commit と調査の参照、push した SHA の PR での確認）を通って `launch.structural_pushes` に記録された。
 4. **必須の Fix との対応:** `cycle-end` の `--extension-evidence <JSON>` の `fixes`（`[{"id": "<必須の Fix の ID>", "rows": ["<確認表の行の id>", ...]}]`、1 件以上）。各 `id` がこのサイクルの採否の記録の数える必須の Fix（`launch.reviews` の `required`）で、採用した判断の記録で `state: fix` であること。各 `rows` が 1 件以上で、どの行も確認表の本文の行 ID と一致すること。確認表は push の記録時と同じ内容（`checks_sha256` の一致）だけを使い、後から書き換えられた表は信用しない。行 ID は確認表の Markdown の表の行の先頭のセルと完全一致で照合する（見出し行・区切り行・空のセルは除く）。行の実行結果の意味は helper は解釈せず、確認表の書式（[decisions.md](../../review-fix-planning/references/decisions.md)）どおり司令塔が記録したものを根拠にする。
-5. **必要な検証:** 同じ `--extension-evidence` の `verification`（`{"head": "<SHA>", "commands": [{"argv": [...], "exit_code": 0, "log": "<ログのパス>"}]}`）。`head` が push した SHA と一致し、`commands` が 1 件以上ですべて終了コード 0、各 `log` が通常ファイルで、少なくとも 1 件の `argv[0]` が PR のリポジトリの `projects.toml` の `verify` の最初の語（ワークスペースは `./scripts/ci/verify-devenv.sh`）と一致すること。`exit_code` は整数だけを受け付け、真偽値や文字列を 0 に変換して成功扱いにしない。`log` の相対パスは cwd ではなく根拠のファイルの位置で解決する。任意の `pending`（`[{"check": "<名前>", "reason": "<理由>"}]`）で、後段の確認（sweep-and-scope の確認など）だけが未完了であることと理由を渡せる。`pending` は延長を妨げず、延長の記録に写す。必要な検証の欠落（無い・head が違う・失敗がある・正式な入口が無い）は `pending` で代えられない。
+5. **必要な検証:** 同じ `--extension-evidence` の `verification`（`{"head": "<SHA>", "commands": [{"argv": [...], "exit_code": 0, "log": "<ログのパス>"}]}`）。`head` が push した SHA と一致し、`commands` が 1 件以上ですべて終了コード 0、各 `log` が通常ファイルで、少なくとも 1 件の `argv` が PR のリポジトリの `projects.toml` の `verify`（ワークスペースは `./scripts/ci/verify-devenv.sh`）の全体の実行と対応すること。対応は次のいずれか: `argv` が `shlex.split(verify)` と完全一致、`verify` にシェルの演算子（`&&`・`||`・`;`・`|`・`>`・`<`・改行など）が無いときに `argv` の先頭が `shlex.split(verify)` と一致（プロファイルなどの引数の追加を許す）、`argv` が `["bash", "-c", verify]` か `["sh", "-c", verify]`（`verify` の文字列と完全一致）。restore だけなど一部の工程だけの `argv` や、先頭の実行ファイルだけが同じ `argv` は対応しない。`exit_code` は整数だけを受け付け、真偽値や文字列を 0 に変換して成功扱いにしない。`log` の相対パスは cwd ではなく根拠のファイルの位置で解決する。任意の `pending`（`[{"check": "<名前>", "reason": "<理由>"}]`）で、後段の確認（sweep-and-scope の確認など）だけが未完了であることと理由を渡せる。`pending` は延長を妨げず、延長の記録に写す。必要な検証の欠落（無い・head が違う・失敗がある・正式な入口が無い）は `pending` で代えられない。
 6. **最終停止の条件を優先:** 司令塔が既存の最終停止の条件（利用者の明示の中止・編集の禁止・マージの禁止、実際の予算・期限の超過）に当たると確かめたときは、`cycle-end` に `--decline-extension "<理由>"` を渡す。push の事実と構造修正の記録は残し、延長はせず、理由を `declined` に残す。
 
-条件を満たさないときは延長せず、`cycle-end` はエラーにしない（構造修正の push の記録は従来どおり）。理由は `status`・`cycle-end` の `cycle_limit.not_extended_reason` に出す。
+条件を満たさないときは延長せず、`cycle-end` はエラーにしない（構造修正の push の記録は従来どおり）。理由は `cycle_limit.last_decision` に保存し、`status`・`cycle-end`・保存の途中からの再開の `cycle_limit.not_extended_reason` に出す（読み直しても理由が変わらない）。
 
 | 値 | 意味 |
 | --- | --- |
@@ -364,13 +365,13 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 
 `--extension-evidence`・`--decline-extension` の形の誤り（JSON として読めない・型が違う・`--decline-extension` が空や `<...>` の形）は終了コード 2 で拒否し、何も記録しない。
 
-適用: `extension` に上記のキーを残し、`effective` を 2 増やす。延長は最初の `run.json` の書き込みで確定するので、途中で止まっても延長だけが残る・二度付く状態にならない。延長の確定の後に最終停止の条件（中止・期限・予算）が生じても、延長は上限を上げるだけで続行を強制しない。`finish --abort`・呼び出し元の予算の判定は、未完了の保存を完了した後にそのまま効く。
+適用: `extension` に上記のキーを残し、`effective` と `options.max_cycles` を 2 増やす。延長の判断（見送りの理由。延長したら `null`）は `last_decision` に保存する。延長は最初の `run.json` の書き込みで確定するので、途中で止まっても延長だけが残る・二度付く状態にならない。延長の確定の後に最終停止の条件（中止・期限・予算）が生じても、延長は上限を上げるだけで続行を強制しない。`finish --abort`・呼び出し元の予算の判定は、未完了の保存を完了した後にそのまま効く。
 
 **司令塔の手順（`--extension-evidence`・`--decline-extension`）**
 
 - `--extension-evidence` を渡すのは、初回調査（`role: initial`）の裁定に基づく構造修正を push したサイクル（`--structural-fix` を付けるサイクル）で、既定の上限の起動のとき。組み立て方:
   - `fixes`: 構造修正で対応した必須の Fix の ID（このサイクルの採否で `state: fix` のもの）と、最終 HEAD で確かめた確認表（`structural-checks/<構造修正の commit>.md`）の行の id の対応。
-  - `verification`: push した SHA で実行した正式な検証（登録の `verify`）の `argv`・終了コード・ログ。少なくとも 1 件は登録の `verify` の入口のコマンドにする。
+  - `verification`: push した SHA で実行した正式な検証（登録の `verify`）の `argv`・終了コード・ログ。少なくとも 1 件は登録の `verify` の全体の実行と対応するコマンドにする（条件 5 の照合。一部の工程だけでは延長しない）。
   - `pending`: 後段の確認（sweep-and-scope の確認など）だけが未完了なら、その名前と理由。未完了とその理由は review-fix-planning の手順どおり確認表にも残す。
   - ファイルは `REVIEW_DIR/structural-checks/<構造修正の commit>.extension.json` に置く。
 - `--decline-extension` は、利用者の明示の中止・編集の禁止・マージの禁止、実際の予算・期限の超過に当たると確かめたときに渡す。理由には改行・日本語を含めてよい（空や `<...>` の形は拒否する）。明示の上限や構造修正の無いサイクルでは、延長の候補でないため記録されない。
@@ -401,7 +402,7 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 | `before`・`after` | 延長の前後の上限（延長が無ければ両方 `effective`） |
 | `consumed` | 起動全体の消費（上記の式） |
 | `remaining` | `effective - consumed` |
-| `not_extended_reason` | 延長しなかった理由（延長したら `null`。`already_extended` は `cycle-end` の出力だけ） |
+| `not_extended_reason` | 延長しなかった理由（延長したら `null`）。`cycle-end` が保存した `last_decision.reason` を読み直す（保存の無い旧 run は `extension`・`declined`・`source` から推し量る）。`already_extended` は `cycle-end` の出力だけ |
 
 `check-options` の出力にも `cycle_limit`（`source`・`requested`）が付き、issue-to-pr の決定記録に写せる（写す手順はこの変更では定義していない）。
 

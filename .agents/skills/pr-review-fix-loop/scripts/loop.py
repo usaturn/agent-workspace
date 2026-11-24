@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -284,6 +285,15 @@ class CycleDeclined(StrictModel):
     recorded_at: str
 
 
+class CycleLastDecision(StrictModel):
+    """cycle-end が決めた延長の判断の見送りの理由（延長したら reason は null）。保存して status・再開で読み直す。"""
+
+    reason: str | None
+    run_id: str
+    cycle: int
+    recorded_at: str
+
+
 class ExtensionCommand(StrictModel):
     """延長の根拠の検証コマンド 1 件（--extension-evidence の verification.commands）。"""
 
@@ -316,6 +326,7 @@ class CycleLimit(StrictModel):
     effective: int
     extension: CycleExtension | None = None
     declined: CycleDeclined | None = None
+    last_decision: CycleLastDecision | None = None
 
 
 class Options(StrictModel):
@@ -887,15 +898,21 @@ def cycle_limit_summary(
     if limit is None:
         return None
     extension = limit.extension
-    if not_extended_reason is None and extension is None:
-        if limit.declined is not None:
-            not_extended_reason = "declined"
-        elif limit.source == "explicit":
-            not_extended_reason = "explicit"
-        elif limit.source == "unknown":
-            not_extended_reason = "unknown_source"
-        else:
-            not_extended_reason = "no_structural_push"
+    if not_extended_reason is None:
+        decision = limit.last_decision
+        if decision is not None and decision.reason != "already_extended":
+            # cycle-end が保存した見送りの理由をそのまま読み直す（already_extended は cycle-end の出力だけ）
+            not_extended_reason = decision.reason
+        elif extension is None:
+            # 保存した判断の無い旧 run は今までどおり extension・declined・source から推し量る
+            if limit.declined is not None:
+                not_extended_reason = "declined"
+            elif limit.source == "explicit":
+                not_extended_reason = "explicit"
+            elif limit.source == "unknown":
+                not_extended_reason = "unknown_source"
+            else:
+                not_extended_reason = "no_structural_push"
     consumed = _launch_consumed(run, cycles_in_run)
     return {
         "source": limit.source,
@@ -2781,7 +2798,6 @@ def start(
             chain = _continued_chain(
                 previous, previous_dir, cycle_limit.effective, failure_signature, launch_consumed=previous_consumed
             )
-            options.max_cycles = cycle_limit.effective - chain.cycles_carried
             count = chain.failures[failure_signature]
             same_failure = {"signature": failure_signature, "count": count, "mechanical_retry_exhausted": count > 1}
         elif launch_previous_dir is None:
@@ -2813,7 +2829,6 @@ def start(
         elif launch_previous_dir is not None:
             previous = _previous_run(review_dir, pr, launch_previous_dir, option="--launch-from")
             cycle_limit = _carried_cycle_limit(previous, max_cycles)
-            options.max_cycles = cycle_limit.effective
             previous_cycles = len(load_cycles(launch_previous_dir))
             if previous.launch is not None:
                 previous_launch = launch_state.Launch.model_validate(previous.launch)
@@ -2839,6 +2854,9 @@ def start(
                 notes.append(_launch_missing_note(previous.run_id, launch_previous_dir))
         else:
             launch = launch_state.new_launch(run_id, inv_base / run_id)
+        # この run の上限 = 起動全体の上限 - 引き継いだ消費（start 時点の cycles_remaining と一致）。
+        # 引き継いだ消費が上限に達していても --launch-from は始められる（cycle-begin が拒否）ので 1 は保つ。
+        options.max_cycles = max(1, cycle_limit.effective - cast(int, launch.cycles_carried))
         run_dir.mkdir()
         run = RunRecord(
             run_id=run_id,
@@ -4523,7 +4541,7 @@ def _read_extension_evidence(path: Path) -> ExtensionEvidence:
 
 
 def _registered_verify_entry(run: RunRecord) -> str | None:
-    """PR のリポジトリの projects.toml の verify の最初の語。読めない・登録が無ければ None。"""
+    """PR のリポジトリの projects.toml の verify の文字列全体。読めない・登録が無ければ None。"""
     path = Path(run.tool_root) / "projects.toml"
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
@@ -4541,8 +4559,35 @@ def _registered_verify_entry(run: RunRecord) -> str | None:
             continue
         verify = item.get("verify")
         if isinstance(verify, str) and verify.split():
-            return verify.split()[0]
+            return verify
     return None
+
+
+def _verify_is_single_command(verify: str) -> bool:
+    """verify にシェルの演算子（&&・||・;・|・>・<・改行・コマンド置換など）が無く単一のコマンドか。"""
+    return not any(ch in "&|;<>()`\n\r" for ch in verify)
+
+
+def _verify_argv_matches(argv: list[str], verify: str) -> bool:
+    """記録した argv が登録した verify の全体の実行と対応するか。
+
+    shlex.split(verify) と完全一致、または（verify が単一コマンドのときだけ）その先頭と一致（プロファイルなどの
+    引数の追加を許す）、または verify の文字列そのものを bash -c / sh -c で実行する形。
+    一部の工程だけの argv は拒否する。
+    """
+    if argv in (["bash", "-c", verify], ["sh", "-c", verify]):
+        return True
+    try:
+        tokens = shlex.split(verify)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    if argv == tokens:
+        return True
+    if not _verify_is_single_command(verify):
+        return False
+    return argv[: len(tokens)] == tokens
 
 
 def _checks_row_ids(checks_text: str) -> set[str]:
@@ -4581,7 +4626,7 @@ def _apply_cycle_extension(
 ) -> str | None:
     """cycle-end の照合の結果から既定の上限の延長を決める。戻り値は not_extended_reason（延長したら None）。
 
-    延長の記録と effective の更新だけを行い、保存は呼び出し側（cycle_end）の保存の順に任せる。
+    延長の記録と effective・options.max_cycles の更新だけを行い、保存は呼び出し側（cycle_end）の保存の順に任せる。
     """
     limit = run.cycle_limit
     if limit is None:
@@ -4648,7 +4693,7 @@ def _apply_cycle_extension(
             log = evidence_path.parent / log
         if log.is_symlink() or not log.is_file():
             return "verification_missing"
-        if command_entry.argv and verify_entry is not None and command_entry.argv[0] == verify_entry:
+        if verify_entry is not None and _verify_argv_matches(command_entry.argv, verify_entry):
             entry_matched = True
     if not entry_matched:
         return "verification_missing"
@@ -4670,6 +4715,7 @@ def _apply_cycle_extension(
         recorded_at=now(),
     )
     limit.effective += 2
+    run.options.max_cycles += 2
     return None
 
 
@@ -4852,6 +4898,11 @@ def cycle_end(
         evidence_path=evidence_path,
         decline_reason=decline_reason,
     )
+    if run.cycle_limit is not None:
+        # 見送りの理由（延長したら null）を保存し、status・保存の途中からの再開でそのまま読み直す
+        run.cycle_limit.last_decision = CycleLastDecision(
+            reason=not_extended_reason, run_id=run.run_id, cycle=cycle.cycle, recorded_at=now()
+        )
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
     verified_file, verified_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.json")
     cycle.planning = PlanningPart(

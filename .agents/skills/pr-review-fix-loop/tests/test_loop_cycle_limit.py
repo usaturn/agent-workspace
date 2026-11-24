@@ -109,6 +109,27 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     assert saved_empty_rows["result"]["ended_by"] == "cycle_limit"
     assert saved_empty_rows["cycle_limit"]["extension"] is None
     assert ended_empty_rows["cycle_limit"]["not_extended_reason"] == "no_required_fix"
+    # 保存した見送りの理由を読み直しても変わらない（status が別の理由に化ける表に出ない失敗の代表）
+    assert (
+        loop.status(run_dir=fifth)["cycle_limit"]["not_extended_reason"]
+        == ended_empty_rows["cycle_limit"]["not_extended_reason"]
+    )
+    loop.finish(fifth)
+    # コマンド列の登録では、一部の工程だけの argv で延長しない（正式な検証の全体と対応しない表に出ない失敗の代表）
+    (env.parent / "projects.toml").write_text(
+        "schema_version = 1\n"
+        '[workspace]\nrepo = "usaturn/agent-workspace"\nverify = "./scripts/ci/verify-devenv.sh"\n'
+        f'[projects.poc]\nrepo = "{kit.repository}"\n'
+        'verify = "./scripts/ci/verify-devenv.sh && ./scripts/ci/sweep.sh"\n',
+        encoding="utf-8",
+    )
+    sixth = Path(env.start(issue_number=1285)["run_dir"])
+    ended_partial = structural_cycle(loop, env, kit, tmp_path, sixth, cycle_round=15)
+    saved_partial = json.loads((sixth / "run.json").read_text(encoding="utf-8"))
+    assert ended_partial["cycle_limit"]["not_extended_reason"] == "verification_missing"
+    assert saved_partial["cycle_limit"]["extension"] is None
+    assert saved_partial["result"]["ended_by"] == "cycle_limit"
+    loop.finish(sixth)
 
 
 def _open_fix_ids(env: Any, kit: Any) -> list[str]:
@@ -277,6 +298,8 @@ def test_extension_is_applied_once_across_rebuilt_runs_and_interrupted_saves(
     saved = json.loads((first / "run.json").read_text(encoding="utf-8"))
     assert saved.get("pending_cycle_end") is None
     assert saved["cycle_limit"]["effective"] == 5
+    # 延長後は options.max_cycles も起動全体の上限にそろい、条件 3 の判定が起動全体の残りと一致する
+    assert saved["options"]["max_cycles"] == saved["cycle_limit"]["effective"] - saved["launch"]["cycles_carried"]
     assert json.loads((first / "cycle-3.json").read_text(encoding="utf-8"))["state"] == "ended"
     # 閉じて --launch-from で作り直しても、延長は同じ記録のまま引き継ぐ
     loop.finish(first, abort="external: テストの作り直し")
@@ -285,6 +308,9 @@ def test_extension_is_applied_once_across_rebuilt_runs_and_interrupted_saves(
     assert carried["effective"] == 5
     assert carried["extension"]["run_id"] == first_run_id
     assert carried["extension"]["cycle"] == 3
+    # 作り直しの run でも options.max_cycles は起動全体の上限から引き継いだ消費を引いた値（この run の残り）
+    rebuilt = json.loads((second / "run.json").read_text(encoding="utf-8"))
+    assert rebuilt["options"]["max_cycles"] == carried["effective"] - rebuilt["launch"]["cycles_carried"]
     # 作り直した run の 1 サイクル目（通算 4 回目）で 2 回目の構造修正をしても延長は二度付かない
     head = begin_cycle(loop, env)
     decisions = [kit.decision(fid, "resolved", "changed", previous_state="fix") for fid in _open_fix_ids(env, kit)]
