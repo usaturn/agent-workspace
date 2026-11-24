@@ -1,6 +1,38 @@
 #!/bin/bash
 set -e
 
+# 写真の受け口（#1347）。利用者は受け口を Windows の写真フォルダへの symlink にしてよい。
+# 下の mkdir -p はディレクトリへ解決する symlink と実ディレクトリを既に受け入れるので、
+# ここでは mkdir -p の前に、ディレクトリへ解決しない symlink（切れたリンク、ファイルへの
+# リンク、権限で解決できないリンク）と、ディレクトリでも symlink でもないものだけを止める。
+# リンク・リンク先・既存のファイルは変更しない（壊れたリンクを空ディレクトリで置き換えない）。
+# 移行・mount・umount・保存先の探索はしない。手順は README の「写真の受け口を Windows
+# フォルダへの symlink にする」を参照。
+photos_dir="${HOME}/.local/share/agent-workspace/resonite/photos"
+photos_hint='See "写真の受け口を Windows フォルダへの symlink にする" in .devcontainer/README.md, then retry with "Dev Containers: Rebuild Container" (or: bash .devcontainer/initialize.bash).'
+
+photos_fail() {
+    printf '[initialize-photos] ERROR: %s\n' "$1" >&2
+    printf '[initialize-photos] %s\n' "${photos_hint}" >&2
+    exit 1
+}
+
+# symlink はたどる前に判定する（-L を先に見る）。
+if [ -L "${photos_dir}" ]; then
+    if [ ! -d "${photos_dir}" ]; then
+        # 参照先は末尾の改行も含めて表示する。$(...) は末尾の改行を全て失うため、
+        # readlink -n の出力に印を付けて受け取り、印だけを取り除く。
+        if photos_link="$(readlink -n -- "${photos_dir}" && printf x)"; then
+            photos_link="${photos_link%x}"
+        else
+            photos_link="(unreadable)"
+        fi
+        photos_fail "${photos_dir} is a symlink to '${photos_link}', which does not resolve to a directory; leaving the link and its target untouched. Check that the Windows drive is mounted in WSL, that the photo folder exists, and that you can access it. To stop using photos, remove only the link (rm -- \"${photos_dir}\"; the photos it points to stay untouched) and retry: an empty receiving directory will be created."
+    fi
+elif [ -e "${photos_dir}" ] && [ ! -d "${photos_dir}" ]; then
+    photos_fail "${photos_dir} exists and is neither a directory nor a symlink to one; leaving it untouched. Move it away and retry."
+fi
+
 # Create required directories
 mkdir -p \
   "${HOME}/.codex" \

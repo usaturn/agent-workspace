@@ -47,6 +47,47 @@ def test_initialize_prepares_mounts_without_changing_existing_credentials(tmp_pa
         assert cursor.stat().st_mode == cursor_mode
 
 
+def _run_initialize(home: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["/bin/bash", str(DEVCONTAINER / "initialize.bash")],
+        env={"HOME": str(home), "PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+# Break caught: the photo receiving-directory guard replaces the user's symlink to the Windows
+# photo folder, or creates the missing link target, and still exits 0 — silently changing the
+# user's photo setup or the Windows side instead of reporting the broken link.
+def test_initialize_keeps_photo_symlink_and_its_target(tmp_path: Path) -> None:
+    home = tmp_path / "ホーム dir"
+    photos = home / ".local/share/agent-workspace/resonite/photos"
+    photos.parent.mkdir(parents=True)
+    windows = tmp_path / "Windows Pictures 写真"
+    windows.mkdir()
+    sample = windows / "photo 1.webp"
+    sample.write_bytes(b"synthetic")
+    photos.symlink_to(windows)
+
+    for _ in range(2):
+        result = _run_initialize(home)
+        assert result.returncode == 0, result.stderr
+        assert photos.is_symlink()
+        assert os.readlink(photos) == str(windows)
+        assert [entry.name for entry in windows.iterdir()] == ["photo 1.webp"]
+        assert sample.read_bytes() == b"synthetic"
+
+    missing = tmp_path / "Unmounted 写真"
+    photos.unlink()
+    photos.symlink_to(missing)
+    result = _run_initialize(home)
+    assert result.returncode != 0
+    assert photos.is_symlink()
+    assert os.readlink(photos) == str(missing)
+    assert not missing.exists()
+
+
 def _cursor_mount() -> dict[str, str]:
     text = (DEVCONTAINER / "devcontainer.json").read_text()
     match = re.search(r'"mounts"\s*:\s*(\[.*?\])', text, re.DOTALL)
