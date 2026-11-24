@@ -187,12 +187,18 @@ def fix_check_write_exceptions(repository: Path) -> tuple[str, ...]:
     )
 
 
-def observed_verifier(batch: BatchResult, config: Config, skill: Mapping[str, str]) -> dict[str, Any] | None:
-    """受領した実測値だけをv2へ変換する。self/失敗に担当の成功記録を作らない。"""
-    if batch.state != "success":
+def attempt_verifier(
+    attempt: Attempt,
+    config: Config,
+    skill: Mapping[str, str],
+    *,
+    run_id: str,
+    request_id: str,
+) -> dict[str, Any] | None:
+    """実測の identity を v2 verifier へ変換する。batch の状態によらず任意の試行に使える。"""
+    agent = config.agents.get(attempt.agent_id)
+    if agent is None:
         return None
-    result = batch.results[0]
-    attempt = result.attempts[-1]
     identity = attempt.identity
     by_path: dict[str, str] = {}
     for name, version in identity.skill_versions.items():
@@ -214,19 +220,27 @@ def observed_verifier(batch: BatchResult, config: Config, skill: Mapping[str, st
     skills = [{"path": path, "sha256": digest} for path, digest in by_path.items()]
     return {
         "model": identity.model or "unknown",
-        "runtime": config.agents[result.actual_agent].runtime,
+        "runtime": agent.runtime,
         "provenance": {
-            "agent_id": result.actual_agent,
+            "agent_id": attempt.agent_id,
             "role": "fix_check",
             "provider": identity.provider or "unknown",
             "effort": identity.effort or "unknown",
             "session_id": identity.session_id or "unknown",
             "cli_version": identity.cli_version or "unknown",
-            "run_id": batch.run_id,
-            "request_id": result.request_id,
+            "run_id": run_id,
+            "request_id": request_id,
             "skills": skills,
         },
     }
+
+
+def observed_verifier(batch: BatchResult, config: Config, skill: Mapping[str, str]) -> dict[str, Any] | None:
+    """受領した実測値だけをv2へ変換する。self/失敗に担当の成功記録を作らない。"""
+    if batch.state != "success":
+        return None
+    result = batch.results[0]
+    return attempt_verifier(result.attempts[-1], config, skill, run_id=batch.run_id, request_id=result.request_id)
 
 
 def time_limits(started: datetime, deadline_seconds: int) -> dict[str, Any]:
@@ -877,6 +891,191 @@ def final_payload(batch: Mapping[str, Any]) -> object:
     return batch["results"][0]["attempts"][-1].get("payload")
 
 
+SAVED_RESULT_FILE = "fix-check-result.json"
+SAVED_RESULT_LIMIT = 1 << 20
+SAVED_RESULT_STATES = frozenset({"response_failed", "invalid_result", "missing_result"})
+SAVED_RESULT_METADATA_KEYS = frozenset({"token", "request_sha256"})
+
+
+def read_saved_result(path: Path) -> bytes:
+    """保存結果を symlink を辿らず、通常ファイルだけを上限付きで 1 回読む。"""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("saved result is not a regular file")
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            content = handle.read(SAVED_RESULT_LIMIT + 1)
+    finally:
+        os.close(descriptor)
+    if len(content) > SAVED_RESULT_LIMIT:
+        raise ValueError("saved result exceeds the size limit")
+    return content
+
+
+def evaluate_saved_candidate(
+    attempt: Mapping[str, Any],
+    *,
+    run_id: object,
+    request_id: object,
+    token: object,
+    data: FixInput,
+    input_verified: Mapping[str, Any],
+    observed: Mapping[str, Any],
+    content: bytes | None = None,
+) -> tuple[dict[str, Any], bytes] | list[str]:
+    """1 つの試行の保存結果が候補ごとの受け取り条件をすべて満たすか評価する。
+
+    満たすときは (照合用メタデータを除いた本文, 読んだバイト列) を、満たさないときは理由の一覧を返す。
+    起動側の候補選び（run_roles.py）と accept の saved_result_payload がこの同じ評価を使う。
+    content を渡したときはファイルを読み直さずそのバイト列を解析・検査する（accept は sha256 の
+    照合に使ったのと同じ読み取りのバイト列を渡す）。理由はコードで定義した固定の短い文だけで、
+    本文由来の文字列（キー名・値・場所）は含めない。本文の検査は実測の verifier（observed）を適用した
+    publish と同じ inspect_payload で、skill と verifier.provenance.skills の照合もここで行う。
+    検査が送出する FindingsError・OSError・CalledProcessError は make_payload_check と同じく
+    保留として accept に判断を任せる。それ以外の例外は固定の理由で候補を落とす
+    （秘密を消す前の例外の文や戻り値は記録しない）。
+    """
+    reasons: list[str] = []
+    if attempt.get("stop_confirmed") is not True:
+        reasons.append("stop not confirmed")
+    if attempt.get("exit_code") != 0:
+        reasons.append("exit code is not 0")
+    if attempt.get("state") not in SAVED_RESULT_STATES:
+        reasons.append("state is not a lost final response")
+    request_path = absolute_path(attempt.get("request_path"))
+    if request_path is None:
+        reasons.append("the saved attempt has no request.json")
+        return reasons
+    request_bytes: bytes | None = None
+    try:
+        request_bytes = request_path.read_bytes()
+        request = Request.model_validate_json(request_bytes)
+    except OSError, ValueError:
+        reasons.append("request.json cannot be read")
+    else:
+        expected = (run_id, request_id, attempt.get("agent_id"), "fix-check")
+        if (request.run_id, request.request_id, request.agent_id, request.role) != expected:
+            reasons.append("request.json binding differs from the attempt record")
+        if str(request.work_dir) != str(attempt.get("work_dir")):
+            reasons.append("request.json work_dir differs from the attempt record")
+    if content is None:
+        path = request_path.parent / SAVED_RESULT_FILE
+        try:
+            content = read_saved_result(path)
+        except OSError, ValueError:
+            reasons.append("saved result cannot be read")
+            return reasons
+    try:
+        parsed = json.loads(content.decode("utf-8"))
+    except UnicodeDecodeError, ValueError, RecursionError:
+        reasons.append("saved result is not UTF-8 JSON")
+        return reasons
+    document = as_object(parsed)
+    if document is None:
+        reasons.append("saved result is not a JSON object")
+        return reasons
+    if document.get("token") != token:
+        reasons.append("token does not match")
+    if request_bytes is not None and document.get("request_sha256") != hashlib.sha256(request_bytes).hexdigest():
+        reasons.append("request_sha256 does not match")
+    body = {key: value for key, value in document.items() if key not in SAVED_RESULT_METADATA_KEYS}
+    try:
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError, ValueError:
+        reasons.append("saved result body cannot be encoded as UTF-8")
+        return reasons
+    if reasons:
+        return reasons
+    findings = load_review_findings()
+    try:
+        _, _, errors = inspect_payload(findings, data, body, observed, input_verified)
+    except findings.FindingsError, OSError, subprocess.CalledProcessError:
+        # 検査が送出する観測失敗は accept に任せる。秘密を消す前の例外は記録しない。
+        return body, content
+    except Exception:  # noqa: BLE001
+        # 観測失敗以外で検査できない本文は固定の理由で候補を落とす。
+        return ["saved result body cannot be inspected"]
+    if errors:
+        return [f"saved result body fails {check}" for check in sorted({error["check"] for error in errors})]
+    return body, content
+
+
+def saved_result_payload(
+    saved: Mapping[str, Any], batch: Mapping[str, Any]
+) -> tuple[object | None, dict[str, Any] | None, list[dict[str, Any]]]:
+    """保存結果を payload として使えるときだけ (payload, verifier, []) を返す。使えなければ理由を全件返す。"""
+    record = as_object(saved.get("saved_result"))
+    if record is None or batch.get("state") == "success":
+        return None, None, []
+    errors: list[dict[str, Any]] = []
+
+    def reject(location: str, message: str) -> None:
+        errors.append(issue("saved_result", location, message))
+
+    results = as_items(batch.get("results"))
+    if len(results) != 1:
+        reject("batch.results", "the saved result needs exactly one fix-check result")
+        return None, None, errors
+    result = as_object(results[0]) or {}
+    attempts = as_items(result.get("attempts"))
+    number = record.get("attempt")
+    if record.get("unavailable") is not None:
+        reject("saved_result.unavailable", f"saved result unavailable: {record.get('unavailable')}")
+    if type(number) is not int or not 1 <= number <= len(attempts):
+        reject("saved_result.attempt", "saved_result.attempt does not name an attempt")
+        return None, None, errors
+    for index, raw in enumerate(attempts):
+        item = as_object(raw) or {}
+        if item.get("stop_confirmed") is not True:
+            reject(f"batch.results[0].attempts[{index}]", "an attempt did not confirm its stop")
+        if item.get("sensitive_paths"):
+            reject(f"batch.results[0].attempts[{index}].sensitive_paths", "an attempt may hold secrets")
+    attempt = as_object(attempts[number - 1]) or {}
+    request_path = absolute_path(attempt.get("request_path"))
+    path = absolute_path(record.get("path"))
+    expected_path = request_path.parent / SAVED_RESULT_FILE if request_path is not None else None
+    if path is None or expected_path is None or path != expected_path:
+        reject("saved_result.path", "the saved result is not next to the saved attempt's request.json")
+        return None, None, errors
+    try:
+        content = read_saved_result(path)
+    except (OSError, ValueError) as error:
+        reject("saved_result.path", f"the saved result cannot be read safely: {type(error).__name__}")
+        return None, None, errors
+    if hashlib.sha256(content).hexdigest() != record.get("sha256"):
+        reject("saved_result.sha256", "the saved result changed after the caller checked it for secrets")
+    verifier = as_object(record.get("verifier"))
+    if verifier is None:
+        reject("saved_result.verifier", "the saved result has no observed verifier")
+        return None, None, errors
+    try:
+        data = FixInput.model_validate(saved.get("request"))
+    except ValidationError:
+        reject("saved_result.request", "the saved result has no readable fix input")
+        return None, None, errors
+    # 候補ごとの受け取り条件は起動側の候補選びと同じ評価で確かめ直す。sha256 を照合したのと同じ
+    # 読み取りのバイト列を渡し、照合と本文の検査の間にファイルが変わる隙を作らない。本文の検査は
+    # receipt の実測 verifier を publish と同じ引数で適用する。
+    outcome = evaluate_saved_candidate(
+        attempt,
+        run_id=batch.get("run_id"),
+        request_id=result.get("request_id"),
+        token=record.get("token"),
+        data=data,
+        input_verified=as_object(saved.get("verified")) or {},
+        observed=verifier,
+        content=content,
+    )
+    if isinstance(outcome, list):
+        for reason in outcome:
+            reject("saved_result", reason)
+        return None, None, errors
+    payload, _ = outcome
+    if errors:
+        return None, None, errors
+    return payload, verifier, []
+
+
 REPOSITORY_LOCATION = "request.repository"
 PAYLOAD_ENVIRONMENT_SIGNATURE = "e:fix-check:payload_environment"
 
@@ -1161,10 +1360,12 @@ def recorded_payload_issues(saved: Mapping[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def check_batch(saved: Mapping[str, Any], batch: Mapping[str, Any]) -> list[dict[str, Any]]:
+def check_batch(
+    saved: Mapping[str, Any], batch: Mapping[str, Any], *, use_saved_result: bool = False
+) -> list[dict[str, Any]]:
     """停止確認後、状態と監査の問題を全件集める。監査は runner と同じ条件で判定する。"""
     errors: list[dict[str, Any]] = []
-    if batch.get("state") != "success":
+    if batch.get("state") != "success" and not use_saved_result:
         errors.append(issue("batch", "batch.state", f"batch state is {batch.get('state')}, not success"))
         errors.extend(recorded_payload_issues(saved))
     raw_diagnostics = batch.get("checkout_audit", [])
@@ -1707,8 +1908,10 @@ def check_review_dir(review_dir: Path, snapshot: object) -> dict[str, str]:
     return cast(dict[str, str], before)
 
 
-def run_issues(saved: Mapping[str, Any], batch: Mapping[str, Any], review_dir: Path) -> list[dict[str, Any]]:
-    errors = check_batch(saved, batch)
+def run_issues(
+    saved: Mapping[str, Any], batch: Mapping[str, Any], review_dir: Path, *, use_saved_result: bool = False
+) -> list[dict[str, Any]]:
+    errors = check_batch(saved, batch, use_saved_result=use_saved_result)
     for where, path in (("review_dir", review_dir), ("verified", review_dir / "verified")):
         if path.is_symlink():
             errors.append(issue("symlink", where, f"{where} must not be a symlink"))
@@ -1802,12 +2005,17 @@ def reconcile_publication(
 
 
 def published_result(record: Path, paths: Mapping[str, Path], journal: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    result: dict[str, Any] = {
         "status": "accepted",
         **{name: str(path) for name, path in paths.items()},
         "corrections": journal["corrections"],
         "record": str(record),
+        "source": journal.get("source", "final_response"),
     }
+    saved_info = journal.get("saved_result")
+    if saved_info is not None:
+        result["saved_result"] = saved_info
+    return result
 
 
 def publish(
@@ -1819,6 +2027,10 @@ def publish(
     digest: str,
     journal: dict[str, Any] | None,
     record_problem: dict[str, Any] | None,
+    *,
+    payload: object | None = None,
+    verifier: Mapping[str, Any] | None = None,
+    source: str = "final_response",
 ) -> dict[str, Any]:
     """検査済みの payload、または dispatch に結び付いた予定だけを保存する。"""
     review_dir = Path(data.review_dir)
@@ -1832,13 +2044,17 @@ def publish(
         if installed != paths.keys():
             raise publishing_failure("the accepted files no longer match accept.json")
         return published_result(record, paths, journal)
-    observed = cast(dict[str, Any], saved["verifier"])
+    observed = cast(dict[str, Any], saved["verifier"] if verifier is None else verifier)
     corrections: list[dict[str, Any]] = []
     contents: dict[str, bytes] = {}
     if installed != paths.keys():
         try:
             corrected, corrections, errors = inspect_payload(
-                load_review_findings(), data, final_payload(batch), observed, as_object(saved.get("verified")) or {}
+                load_review_findings(),
+                data,
+                final_payload(batch) if payload is None else payload,
+                observed,
+                as_object(saved.get("verified")) or {},
             )
         except OSError, subprocess.CalledProcessError:
             if journal is not None:
@@ -1875,6 +2091,7 @@ def publish(
             ]
             raise refuse(errors) if errors else publishing_failure("rebuilt publication plan does not match")
         if journal is None:
+            saved_record = as_object(saved.get("saved_result")) or {}
             journal = {
                 "status": "publishing",
                 "dispatch_sha256": digest,
@@ -1884,6 +2101,12 @@ def publish(
                 "reason": None,
                 "signature": None,
                 "rejection": None,
+                "source": source,
+                "saved_result": (
+                    {"path": saved_record.get("path"), "sha256": saved_record.get("sha256")}
+                    if source == "saved_result"
+                    else None
+                ),
             }
             try:
                 replace_bytes(record, json_bytes(journal))
@@ -2034,7 +2257,9 @@ def accept_result(run_dir: Path) -> dict[str, Any]:
             raise refuse(stop_errors)
         review_dir = Path(data.review_dir)
         before = check_review_dir(review_dir, saved["review_snapshot"])
-        errors = run_issues(saved, batch, review_dir)
+        saved_payload, saved_verifier, saved_errors = saved_result_payload(saved, batch)
+        errors = run_issues(saved, batch, review_dir, use_saved_result=saved_payload is not None)
+        errors.extend(saved_errors)
         if journal is None and not any(
             entry["location"] == "review_dir" and entry["check"] == "symlink" for entry in errors
         ):
@@ -2050,7 +2275,19 @@ def accept_result(run_dir: Path) -> dict[str, Any]:
                 )
         if errors:
             raise refuse(errors, state=last_state(batch))
-        return publish(record, saved, batch, data, before, digest, journal, record_problem)
+        return publish(
+            record,
+            saved,
+            batch,
+            data,
+            before,
+            digest,
+            journal,
+            record_problem,
+            payload=saved_payload,
+            verifier=saved_verifier,
+            source="saved_result" if saved_payload is not None else "final_response",
+        )
     except AcceptError as error:
         # 受け取り済みの記録も、今回 publish が作成した予定も、通常の拒否で上書きしない。
         if unbound_record is None:
