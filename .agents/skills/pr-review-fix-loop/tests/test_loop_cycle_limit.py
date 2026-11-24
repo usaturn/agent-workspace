@@ -84,6 +84,31 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     third = Path(env.start(issue_number=1285)["run_dir"])
     limit = json.loads((third / "run.json").read_text(encoding="utf-8"))["cycle_limit"]
     assert (limit["source"], limit["requested"]) == ("default", 3)
+    # 3 サイクル目の構造修正の push で上限が 5 に延び、終わらずに次のサイクルへ進む
+    ended = structural_cycle(loop, env, kit, tmp_path, third, cycle_round=6)
+    assert loop._subcommand_of(ended["next"]) == "cycle-begin"
+    saved = json.loads((third / "run.json").read_text(encoding="utf-8"))
+    assert saved["result"] is None
+    assert saved["cycle_limit"]["effective"] == 5
+    extension = saved["cycle_limit"]["extension"]
+    assert (extension["before"], extension["after"]) == (3, 5)
+    assert "\n" in extension["pending"][0]["reason"]
+    loop.finish(third, abort="external: テストの作り直し")
+    # 明示の 3 の起動: 同じ構造修正の push でも延長せず、3 サイクル目で cycle_limit で終わる
+    fourth = Path(env.start(max_cycles=3, issue_number=1285)["run_dir"])
+    ended_explicit = structural_cycle(loop, env, kit, tmp_path, fourth, cycle_round=9)
+    saved_explicit = json.loads((fourth / "run.json").read_text(encoding="utf-8"))
+    assert saved_explicit["result"]["ended_by"] == "cycle_limit"
+    assert saved_explicit["cycle_limit"]["extension"] is None
+    assert ended_explicit["cycle_limit"]["not_extended_reason"] == "explicit"
+    loop.finish(fourth)
+    # 行の対応が中身の無い根拠では延長しない（誤った上限のまま進む表に出ない失敗の代表）
+    fifth = Path(env.start(issue_number=1285)["run_dir"])
+    ended_empty_rows = structural_cycle(loop, env, kit, tmp_path, fifth, cycle_round=12, rows=[""])
+    saved_empty_rows = json.loads((fifth / "run.json").read_text(encoding="utf-8"))
+    assert saved_empty_rows["result"]["ended_by"] == "cycle_limit"
+    assert saved_empty_rows["cycle_limit"]["extension"] is None
+    assert ended_empty_rows["cycle_limit"]["not_extended_reason"] == "no_required_fix"
 
 
 def _open_fix_ids(env: Any, kit: Any) -> list[str]:
@@ -106,12 +131,21 @@ def _ensure_projects_toml(env: Any, kit: Any) -> None:
 
 
 def structural_cycle(
-    loop: Any, env: Any, kit: Any, tmp_path: Path, run_dir: Path, *, cycle_round: int, evidence: bool = True
+    loop: Any,
+    env: Any,
+    kit: Any,
+    tmp_path: Path,
+    run_dir: Path,
+    *,
+    cycle_round: int,
+    evidence: bool = True,
+    rows: list[str] | None = None,
 ) -> dict[str, Any]:
     """必須の Fix を 3 サイクル続けて初回調査を completed にし、構造修正を push して cycle-end する。
 
     cycle_round は 3 サイクル目（構造修正のサイクル）の PR 全体の巡番号。前の 2 サイクルは cycle_round-2・-1。
     初回調査の起動から結果・裁定の記録、確認表と延長の根拠のファイルの作成、push までを計画担当の代わりに行う。
+    rows は延長の根拠の確認表の行の対応（省略時は確認表にある row-1）。
     """
     _ensure_projects_toml(env, kit)
     resolutions = [kit.decision(fid, "resolved", "changed", previous_state="fix") for fid in _open_fix_ids(env, kit)]
@@ -190,7 +224,7 @@ def structural_cycle(
         evidence_file.write_text(
             json.dumps(
                 {
-                    "fixes": [{"id": ref, "rows": ["row-1"]}],
+                    "fixes": [{"id": ref, "rows": rows if rows is not None else ["row-1"]}],
                     "verification": {
                         "head": pushed,
                         "commands": [{"argv": ["./scripts/ci/verify-devenv.sh"], "exit_code": 0, "log": str(log)}],
@@ -207,29 +241,6 @@ def structural_cycle(
         run_dir, github=env.github, pushed_sha=pushed, structural_fix=True, extension_evidence=evidence_path
     )
     return result
-
-
-def test_default_limit_extends_once_after_a_verified_structural_fix_but_explicit_does_not(
-    loop: Any, env: Any, kit: Any, tmp_path: Path
-) -> None:
-    # 省略の起動: 3 サイクル目の構造修正の push で上限が 5 に延び、終わらずに次のサイクルへ進む
-    first = Path(env.start(issue_number=1285)["run_dir"])
-    ended = structural_cycle(loop, env, kit, tmp_path, first, cycle_round=3)
-    assert loop._subcommand_of(ended["next"]) == "cycle-begin"
-    saved = json.loads((first / "run.json").read_text(encoding="utf-8"))
-    assert saved["result"] is None
-    assert saved["cycle_limit"]["effective"] == 5
-    extension = saved["cycle_limit"]["extension"]
-    assert (extension["before"], extension["after"]) == (3, 5)
-    assert "\n" in extension["pending"][0]["reason"]
-    loop.finish(first, abort="external: テストの作り直し")
-    # 明示の 3 の起動: 同じ構造修正の push でも延長せず、通算 3 回目で cycle_limit で終わる
-    second = Path(env.start(max_cycles=3, issue_number=1285)["run_dir"])
-    ended_explicit = structural_cycle(loop, env, kit, tmp_path, second, cycle_round=6)
-    saved_explicit = json.loads((second / "run.json").read_text(encoding="utf-8"))
-    assert saved_explicit["result"]["ended_by"] == "cycle_limit"
-    assert saved_explicit["cycle_limit"]["extension"] is None
-    assert ended_explicit["cycle_limit"]["not_extended_reason"] == "explicit"
 
 
 def test_extension_is_applied_once_across_rebuilt_runs_and_interrupted_saves(

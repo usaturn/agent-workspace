@@ -288,7 +288,8 @@ class ExtensionCommand(StrictModel):
     """延長の根拠の検証コマンド 1 件（--extension-evidence の verification.commands）。"""
 
     argv: list[str]
-    exit_code: int
+    # strict: bool（false）や文字列（"0"）を 0 に変換して成功扱いにしない（形の誤りは終了コード 2）
+    exit_code: int = Field(strict=True)
     log: str
 
 
@@ -936,13 +937,14 @@ def _complete_pending_cycle_end(run_dir: Path, run: RunRecord) -> bool:
     """未完了の cycle-end の保存を完了する。run.json だけで結果が決まっているので、GitHub・push の照合はやり直さない。
 
     pending_cycle_end があれば cycle-<n>.json をその記録で書き、pending を外した run.json を書いて True。
-    無ければ False。記録のサイクル番号が合わないときは推測で完了せず、記録を保全して拒否する。
+    無ければ False。記録のサイクル番号が最後のサイクルの記録と合わないときは推測で完了せず、記録を保全して拒否する。
     """
     pending = run.pending_cycle_end
     if pending is None:
         return False
+    # cycle-begin が cycle-<n>.json を書いてから cycle-end が pending を残すので、対象は最後のサイクルの記録
     last = len(load_cycles(run_dir))
-    if pending.record.cycle != pending.cycle or pending.cycle not in (last, last + 1):
+    if pending.record.cycle != pending.cycle or pending.cycle != last:
         raise LoopError(
             3,
             "state",
@@ -952,6 +954,13 @@ def _complete_pending_cycle_end(run_dir: Path, run: RunRecord) -> bool:
     save_cycle(run_dir, pending.record)
     run.pending_cycle_end = None
     save_run(run_dir, run)
+    # 中断で実行されなかった cycle-end の記録の収集も行う（失敗しても loop の結果は変えない）。
+    # finalize の結果は run_dir に保存した写しを使う。判断の記録の bytes は計画 helper での投稿時に収集済み
+    planning = pending.record.planning
+    finalize_copy = (
+        Path(planning.finalize.result_file) if planning is not None and planning.finalize is not None else None
+    )
+    collect_records("cycle_end", run_dir, run, pending.record, finalize_result=finalize_copy)
     return True
 
 
@@ -4536,6 +4545,29 @@ def _registered_verify_entry(run: RunRecord) -> str | None:
     return None
 
 
+def _checks_row_ids(checks_text: str) -> set[str]:
+    """確認表（Markdown の表）の行の先頭のセルの行 ID の集合。
+
+    見出しの行（|---| のような区切り行の直前の行）と空のセルは含めない。
+    行 ID はセルとの完全一致で照合する（空文字や row-1 と row-10 のような重なりを通さない）。
+    """
+    leading: list[str | None] = []
+    for line in checks_text.splitlines():
+        text = line.strip()
+        if not text.startswith("|"):
+            leading.append(None)
+            continue
+        cells = [cell.strip() for cell in text.strip("|").split("|")]
+        if all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+            # 区切り行。直前の行は見出しなので、その先頭のセルは行 ID にしない
+            leading.append(None)
+            if len(leading) >= 2:
+                leading[-2] = None
+        else:
+            leading.append(cells[0])
+    return {cell for cell in leading if cell}
+
+
 def _apply_cycle_extension(
     run: RunRecord,
     cycle: CycleRecord,
@@ -4580,18 +4612,26 @@ def _apply_cycle_extension(
     )
     if push is None:
         return "no_structural_push"
-    # 条件 4: このサイクルの数える必須の Fix と、確認表の行の対応
+    # 条件 4: このサイクルの数える必須の Fix と、確認表の行の対応。
+    # push の記録の照合時と同じ内容（SHA-256 の一致）だけを使い、後から書き換えられた表は信用しない
     review = launch_state.review_of(launch, run.run_id, cycle.cycle)
     required: set[str] = set(review.required) if review is not None else set()
     states = {str(item.get("id")): item.get("state") for item in cast(list[dict[str, Any]], record["decisions"])}
+    checks_path = Path(push.checks_file)
+    if checks_path.is_symlink():
+        return "no_required_fix"
     try:
-        checks_text = Path(push.checks_file).read_text(encoding="utf-8")
+        checks_raw = checks_path.read_bytes()
+        checks_text = checks_raw.decode("utf-8")
     except OSError, UnicodeDecodeError:
         return "no_required_fix"
+    if hashlib.sha256(checks_raw).hexdigest() != push.checks_sha256:
+        return "no_required_fix"
+    row_ids = _checks_row_ids(checks_text)
     for fix in evidence.fixes:
         if fix.id not in required or states.get(fix.id) != "fix":
             return "no_required_fix"
-        if not fix.rows or any(row not in checks_text for row in fix.rows):
+        if not fix.rows or any(row not in row_ids for row in fix.rows):
             return "no_required_fix"
     # 条件 5: 正式な検証の実行記録（push した SHA・終了コード 0・ログ・登録の verify の入口）
     verification = evidence.verification
@@ -4603,6 +4643,9 @@ def _apply_cycle_extension(
         if command_entry.exit_code != 0:
             return "verification_missing"
         log = Path(command_entry.log)
+        if not log.is_absolute():
+            # 相対パスは cwd ではなく延長の根拠のファイルの位置で解決する
+            log = evidence_path.parent / log
         if log.is_symlink() or not log.is_file():
             return "verification_missing"
         if command_entry.argv and verify_entry is not None and command_entry.argv[0] == verify_entry:
@@ -7385,30 +7428,31 @@ def _cycle_summary(cycle: CycleRecord) -> dict[str, Any]:
 def finish(run_dir: Path, *, abort: str | None = None) -> dict[str, Any]:
     run = load_run(run_dir)
     require_owner(run)
+    # --abort の形の照合は、未完了の保存の完了を含むどの書き込みよりも前に行う
+    if abort is not None and (STOP_REASON.fullmatch(abort) is None or _PLACEHOLDER.search(abort)):
+        reason = "--abort は「permission|environment|external: 具体的な障害」の形で書く"
+        raise LoopError(
+            2,
+            "arguments",
+            reason,
+            errors=[
+                {
+                    "check": "abort_format",
+                    "location": "--abort",
+                    "message": reason,
+                    "expected": (
+                        "permission|environment|external: 具体的な障害（<...> を含めない。改行・日本語は可）"
+                    ),
+                    "actual": abort,
+                }
+            ],
+        )
     _complete_pending_cycle_end(run_dir, run)
     existing = load_cycles(run_dir)
     if run.state in ("ended", "abandoned"):
         return _complete_finish(run_dir, run, existing, completing_release=True)
     finish_command = command("finish", "--run", str(run_dir))
     if abort is not None:
-        if STOP_REASON.fullmatch(abort) is None or _PLACEHOLDER.search(abort):
-            reason = "--abort は「permission|environment|external: 具体的な障害」の形で書く"
-            raise LoopError(
-                2,
-                "arguments",
-                reason,
-                errors=[
-                    {
-                        "check": "abort_format",
-                        "location": "--abort",
-                        "message": reason,
-                        "expected": (
-                            "permission|environment|external: 具体的な障害（<...> を含めない。改行・日本語は可）"
-                        ),
-                        "actual": abort,
-                    }
-                ],
-            )
         if run.result is not None:
             raise LoopError(
                 3,
