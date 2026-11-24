@@ -612,6 +612,8 @@ def _retained_paths(
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     """後片付けが残したパスを、payload の retained_paths か、元の起動のセッションの場所で確かめる。
 
+    pr_ref は Git の ref 名でパスではないので、pr_ref だけの申告は残ったパスの証拠にせず、元の起動の
+    セッションで確かめる（報告が失われたことを「残ったパスが無い」とみなさない）。
     推測した場所（既定の一時ディレクトリ）の不在は証拠にしない。確かめられなければ (None, 理由)。
     """
     raw = cast(Mapping[str, Any], payload).get("retained_paths") if isinstance(payload, Mapping) else None
@@ -621,11 +623,12 @@ def _retained_paths(
         if any(not isinstance(value, str) for value in claimed.values()):
             return None, "残ったパスを確かめられない（payload の retained_paths に文字列でない値がある）"
         values = {str(key): value for key, value in claimed.items()}
-    if not values:
+    # pr_ref だけの申告は空の申告と同じく、残ったパスの証拠にしない（Spec 3.3 の 5）。
+    if not any(name != "pr_ref" for name in values):
         if session_dir is None and temp_root is None:
             return (
                 None,
-                "残ったパスを確かめる証拠が無い（retained_paths が空か無く、元の起動のセッションの場所も無い）",
+                "残ったパスを確かめる証拠が無い（pr_ref 以外のパスの申告も、元の起動のセッションの場所も無い）",
             )
         if session_dir is None:
             assert temp_root is not None
