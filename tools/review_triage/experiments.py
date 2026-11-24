@@ -318,7 +318,9 @@ def _read_jsonl(path: Path) -> list[object]:
     except OSError as exc:
         raise DatasetError(f"cannot read {path.name}: {exc}") from exc
     rows: list[object] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    # splitlines() は U+2028・U+2029・\x85 でも分けるため、本文にこれらを含む正当な行が
+    # 途中で切れる。JSONL の区切りは \n だけにする
+    for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
         try:
