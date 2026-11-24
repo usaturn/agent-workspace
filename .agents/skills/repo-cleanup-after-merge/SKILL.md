@@ -196,7 +196,7 @@ merge_evidence() {
 
 一覧を取り直すときは `mktemp -d` をやり直さず、設定し直した `PR_DIR` の `open.json` と `merged.json` を OPEN → MERGED の順で上書きする。削除前は、一覧の取り直しと `merge_evidence` を同じシェルの実行で行う。
 
-手順 10 の後に `rm -rf -- "${PR_DIR:?}"` で一覧のディレクトリを消す。後片付けの前に停止して `PR_DIR` が残った場合は、その完全パスを手順 11 で報告する。
+手順 10 の後に、`mktemp -d` の行が表示した `PR_DIR` の絶対パスを単一引用符で囲んで書いた単独のコマンド `rm -rf -- '<PR_DIR の絶対パス>'` で一覧のディレクトリを消す。変数・`&&`・`trap` を使わない。パスに単一引用符か改行が含まれるとき、またはコマンドが拒否された・承認を求められたときは、消さずに残す。後片付けの前に停止した場合も含め、`PR_DIR` が残った場合は、その完全パスを手順 11 で報告する。
 
 ローカル branch ごとに `merge_evidence <root> refs/heads/<branch> <branch> <merged.json> <open.json>` を実行する。`<root>` は対象リポジトリの root、一覧の引数は順に `"$PR_DIR/merged.json"` と `"$PR_DIR/open.json"` とする。手順 10 ではリモート側の ref を使い、ローカル側の先端と混同しない。
 
