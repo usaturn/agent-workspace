@@ -211,7 +211,17 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 `accept` は記録 → 試行の停止 → 保存先の有無と `review_snapshot` の形式 → run の状態・監査・保存先の変化やリンク → 補正後の payload の順に検査する。各段階の問題をまとめて返し、前段が通らなければ後段へ進まない。停止未確認なら保存先を読み直さない。payload は入力の PR（入力の `pr` が object の場合）、Fix、`inventory` と道具の出力、両文書の形式、候補と判定の対応を照合する。`inventory` は道具の出力を消したり書き換えたりせず、担当が見つけた語・候補だけを後ろに足す。
 
-- 0: 受け取った。標準出力の JSON 1 行に `status: "accepted"`、保存した `statement_candidates` と `fix_check` のパス、`corrections`、`record` がある。
+receipt に `saved_result` があり batch が `success` でないときに限り、保存結果を payload として最終応答と同じ検査に通して受け取る。`saved_result` は呼び出し側（`run_roles.py`）が起動側で検査して `fix-check-receipt/dispatch.json` に記録したもので、単独の dispatch は記録しない。次をすべて満たすときだけ使う。満たさなければ従来の拒否に、保存結果を使えなかった理由を全件足す。
+
+1. 結果がちょうど 1 件で、`saved_result.attempt` が指す保存した試行が停止確認済み・終了コード 0 で、`state` が `response_failed`・`invalid_result`・`missing_result` のいずれか。その結果の全試行（先行・fallback を含む）が停止確認済みで、`sensitive_paths` が無い。
+2. 保存した試行の `request.json` が読め、binding（`run_id` = batch の `run_id`・`request_id`・`agent_id`・`role: fix-check`）と `work_dir` が記録と一致し、保存内容の `request_sha256` がその `request.json` の実ファイルの SHA-256 と一致する。
+3. ファイルが `request.json` と同じディレクトリの `file_name` にあり、symlink でない通常ファイルで、1 MiB 以下、UTF-8 の JSON object で、`token` が `saved_result.token` と一致する。
+4. `saved_result.unavailable` が `null` で、ファイルの今の内容の SHA-256 が `saved_result.sha256`（`run_roles.py` が起動側の秘密の実値と gitleaks で検査した内容）と一致する。`accept` を実行する環境には元の秘密の値が無いので、検査は起動側で行い、ハッシュで結び付ける。
+5. `token`・`request_sha256` を除いた object を、最終応答の結果と同じ `inspect_payload`（依頼の `fix_ids`・`from`/`to` の inventory の再生成・PR・形式・判定）に通す。
+
+使う場合、`batch.state` の拒否と `recorded_payload_issues` は行わない（停止・監査・`outside_changes`・保存先の変化の検査は従来どおり）。publish は保存結果と `saved_result.verifier` を使う。`accept` の再実行（予定の照合）も同じ選び方で同じ payload を作る。完了を名乗る定型文だけでファイルが無い場合、別の依頼（token・場所・binding が違う）・別の HEAD（inventory の `from`/`to` が違う）の結果は受け付けない。
+
+- 0: 受け取った。標準出力の JSON 1 行に `status: "accepted"`、保存した `statement_candidates` と `fix_check` のパス、`corrections`、`record`、`source`（`final_response` または `saved_result`。保存結果を使ったときは `saved_result` にファイルのパス・SHA-256）がある。
 - 1: 受け取らない。2: `dispatch.json` が読めないか内容が不正、または `review_dir` が無いか `review_snapshot` の形式が不正。どちらも標準出力の JSON 1 行に `status: "rejected"`、最初の問題の `reason`、`signature`、`rejection`、`corrections`、`record` がある。stderr は問題ごとに `fix-check accept: not accepted: <message>` を 1 行出す。改行を含む診断は `rejection.errors` で読む。
 
 `rejection` は `scope`（その操作の拒否 `operation`／復旧が要る `recovery_required`）、`target`（`kind: "fix_check_result"`、`dispatch.json` の `path`、`revision`、分かれば `run_id`・`request_id`・`agent_id`）、`errors`（`check`・`location`・`message`、比較値がある場合は `expected`・`actual`）、`preserved`（読み取れた `dispatch.json` と `sha256`、試行の記録・変化したパス・予約など）、`next_operations`（`operation`・`when`・`effect`）、`history`（起点からの `signature`・`means`・`result`・`at`）を持つ。`signature` は `<分類>:fix-check:<要点>` で、同じ失敗かどうかの判断に使う。
@@ -220,7 +230,7 @@ uv run --project "$TOPLEVEL/tools/devenv" python "$SKILL_DIR/scripts/dispatch.py
 
 `accept.json` がシンボリックリンクではない通常ファイルで、JSON object として読め、`dispatch_sha256` が一致するときだけ、再開・再依頼・履歴に使う。結び付かない記録を見つけた場合は、参照先をたどらず `accept.unbound-<uuid>.json` に改名して保全する。保存先の変化も含め、通常の順に検査して拒否し、`rejection.errors` に `accept_record` の問題、`rejection.preserved` に保全したパスを載せる。改名できない場合は元の記録を上書きしない。次の操作に進む前に出所を確かめ、担当が作業範囲を越えて書いた場合はその違反として扱う。
 
-保存前には `status: "publishing"`、`at`、`corrections` と、予定の 2 ファイルのパス・`sha256`（`files`）を記録し、両ファイルが予定と一致してから `accepted` に確定する。拒否で、同じ `dispatch.json` に結び付いた `publishing`・`accepted` は上書きしない。`publishing` のままなら、ファイルがあっても受け取り済みとしない。同じ `accept` の再実行で照合し、予定外の変化がなく、予定のハッシュを再現できる場合だけ残りを保存して確定する。予定と実ファイルが合わない場合は保全し、下の判定手順に戻る。
+保存前には `status: "publishing"`、`at`、`corrections` と、予定の 2 ファイルのパス・`sha256`（`files`）を記録し、両ファイルが予定と一致してから `accepted` に確定する。`publishing`・`accepted` の記録には `source`（`final_response` または `saved_result`）を残し、保存結果を使ったときはそのファイルのパス・SHA-256（`saved_result`）も残す。拒否で、同じ `dispatch.json` に結び付いた `publishing`・`accepted` は上書きしない。`publishing` のままなら、ファイルがあっても受け取り済みとしない。同じ `accept` の再実行で照合し、予定外の変化がなく、予定のハッシュを再現できる場合だけ残りを保存して確定する。予定と実ファイルが合わない場合は保全し、下の判定手順に戻る。
 
 **補正する範囲。** runner が秘密を消した payload の写しだけを補正する。`verified`・`inventory` がともに object なら、payload と両文書の最上位の余分なキーを除く。`verified.kind`・`mode` の大小文字や区切りだけの違いと欠けた `schema`、対象版から決まる既存の候補ファイル名、実測 `verifier` を直す。`verified` の対象版の欄は、7 文字以上の短い SHA が Git で依頼の commit に一意に解決するか、欠けた欄に対して補正前の別の欄が依頼の完全 SHA と一致するときだけ直す。`fix_ids` の欠けは、もう一方の補正前の欄が依頼と同じ集合のときだけ補う。指摘では任意の `safety_path`・`cause_commit`・`first_present_head`・`late_detection` の `null`、`unverified` 以外の `missing_checks` の `null`・空白だけの文字列、`confirmed` 以外の `reproduction` の `null` を除く。
 
