@@ -91,7 +91,7 @@ def test_start_records_options_and_effective_assignments(
     if entrypoint == "api":
         assert run["tool_commit"] == kit.git(env.parent, "rev-parse", "HEAD")
     if entrypoint == "cli":
-        assert run["controller"] == {"model": "test-planner", "runtime": "agy"}
+        assert run["controller"] == {"model": "test-planner", "runtime": "agy", "model_source": "declared"}
     assert started["next"][-3:] == ["cycle-begin", "--run", started["run_dir"]]
 
 
