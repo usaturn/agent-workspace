@@ -422,6 +422,10 @@ function update(){
     devin update
     devin plugins update superpowers
     local previous_status=$?
+    if [[ ! -x "${HOME}/.local/bin/user-skills" ]]; then
+        print -ru2 -- '~/.local/bin/user-skills がありません。Rebuild するか、ワークスペースの root で install -m 0755 .devcontainer/user-skills.py ~/.local/bin/user-skills を実行してから update を再実行してください。'
+        return 1
+    fi
     if ! "${HOME}/.local/bin/user-skills" install-yomiyasu; then
         print -ru2 -- 'yomiyasu の導入・更新に失敗しました。user-skills install-yomiyasu で再実行してください。'
         return 1

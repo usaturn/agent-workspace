@@ -1613,8 +1613,12 @@ uv run --no-project python ~/.agents/skills/yomiyasu/scripts/yomiyasu_check.py v
 - 手での更新は `user-skills install-yomiyasu`、または zsh の `update`（ほかのツールの更新の最後に yomiyasu を更新する）。
 - 更新の有無だけを確認するなら `npx -y skills@latest check yomiyasu -g` を使う。更新があると終了コード 1 を返すが、
   導入の失敗ではない（確認だけで、導入はしない）。
-- 更新した `update()` を使うには Rebuild が必要である。Rebuild しない場合は、`~/.zshrc` の `update()` の定義を最新の
-  `.devcontainer/zshrc.txt` の内容に置き換え、新しいシェルを開く。
+- 更新した `update()` を使うには Rebuild が必要である。Rebuild しない場合は、次の順に行う。
+  1. ワークスペースの root で `install -m 0755 .devcontainer/user-skills.py ~/.local/bin/user-skills` を実行して
+     helper を置く。これが無いと `update()` は `~/.local/bin/user-skills` が無くて失敗する。
+  2. `~/.zshrc` の `update()` の定義を最新の `.devcontainer/zshrc.txt` の内容に置き換え、新しいシェルを開く。
+
+  `~/.agents` の bind mount は Rebuild するまで効かない。それまではコンテナの中の `~/.agents` に入る。
 
 ### プラグインから移る手順
 
