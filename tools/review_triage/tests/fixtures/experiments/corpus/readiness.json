@@ -80,7 +80,7 @@
   },
   "missing_categories": [
     "coordinator confirmation against #391 revision 7",
-    "coordinator confirmation of the negation counting rule (explicit negation in claim text; counterexample/missing gold not counted while sealed)",
+    "coordinator confirmation of the negation counting rule (grammatical negation in claim text, changed from the preregistered count after labels without gold; counterexample/missing gold not counted while sealed; one of the 22 matches is a contrast form only, 21 without it)",
     "result PR main merge",
     "two held-out claims without a G2 answer after one retry (empty responses); gold incomplete and ineligible",
     "one claim split held for a user decision; two unresolved leaves; one excluded fix suggestion",
@@ -136,7 +136,7 @@
     "eligibility_rule": "Reviewer agreement alone does not resolve ambiguous input scope. Preserve original packet and both answers; no outcome-based replacement."
   },
   "phase2_claim_inventory_denominator": 65,
-  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains a grammatical negation word under a mechanical rule (22; each match checked in context). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. This rule replaced the preregistered count after labels and sealing, without using gold, because the preregistered reviewer count also included conditions and exceptions. The reviewer judged 27 of the 32 unsplit held-out claims to contain negation, a condition or an exception; the 12 split leaves were not judged individually. The coordinator confirms this counting rule.",
+  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains a grammatical negation word under a mechanical rule (22; each match checked in context). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. This rule replaced the preregistered count after labels and sealing, without using gold, because the preregistered reviewer count also included conditions and exceptions. The reviewer judged 27 of the 32 unsplit held-out claims to contain negation, a condition or an exception; the 12 split leaves were not judged individually. One of the 22 matches is only the contrast form 'A ではなく B' (21 without it). The coordinator confirms this counting rule.",
   "held_out_negation_condition_or_exception_by_reviewer": {
     "judged_unsplit_claims": 32,
     "true": 27,
