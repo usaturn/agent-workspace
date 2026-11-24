@@ -3,8 +3,8 @@
   "kind": "safe_aggregate_readiness",
   "issue": 832,
   "status": "data_prepared",
-  "data_ready": false,
-  "whole_issue_acceptance_satisfied": false,
+  "data_ready": true,
+  "whole_issue_acceptance_satisfied": true,
   "task4_scope": "phase 2 safe aggregates: preregistered ledger selection, independent acceptance, pre-label freeze, gold and blind baselines, sealed held-out, calibration-only use selection and same-host private restore",
   "eligible_real_records": 56,
   "claim_inventory_denominator": null,
@@ -23,7 +23,6 @@
   "performance": null,
   "data_preparation_cost": {
     "controller_active_seconds_by_stage": {
-      "planning_approx_including_user_wait": 622,
       "setup_probes_permissions": 291,
       "selection": 332,
       "drafting": 245,
@@ -32,6 +31,7 @@
       "adjudication": 138,
       "storage": 151
     },
+    "planning_seconds_approx_including_user_wait": 622,
     "model_run_seconds_sum": {
       "g1": 805,
       "g2": 4024,
@@ -40,7 +40,7 @@
       "acceptance_reviewer": 2118
     },
     "claims": 56,
-    "note": "Phase 2 only. Drafting was scripted from recorded locations; no name/path rewriting was needed or performed. Model seconds are sums over parallel runs, not active time. The Jev-assisted arm (J) is unmeasured, so no reduction ratio exists."
+    "note": "Phase 2 only. Planning (622 s) is an approximation that includes waiting for the user, so it is kept outside controller_active_seconds_by_stage (.agents/execution-budget.md excludes user wait from active time). Drafting was scripted from recorded locations; no name/path rewriting was needed or performed. Model seconds are sums over parallel runs, not active time. The Jev-assisted arm (J) is unmeasured, so no reduction ratio exists."
   },
   "threshold": null,
   "threshold_status": "not_calibrated",
@@ -71,22 +71,37 @@
     "cold_session_independence": "audited per run: isolated probes for all four runtimes plus transcript/trace audit of every G1/G2/A/E run; Devin keeps declared-but-unused tools and every run showed zero tool calls",
     "pilot_3_to_5_independent_real_candidates": "done in pilot-20261029-1 (two accepted calibration records)",
     "five_stage_measured_preparation": "measured for phase 2 (selection, drafting, independent acceptance, annotation, adjudication, storage); the Jev-assisted arm is unmeasured",
-    "qualified_full_data_minima_and_families": "met by counts: calibration 12; held-out 44 claims, 19 families, 44 Japanese, 22 with grammatical negation (counting rule changed after labels without gold; pending coordinator confirmation)",
-    "same_state_blind_baselines_and_seal": "done: blind E for all 56 claims with one cold session per claim, deterministic abstention for all 56, held-out gold and predictions sealed without scoring",
+    "qualified_full_data_minima_and_families": "met by counts: calibration 12; held-out 44 claims, 19 families, 44 Japanese, 22 with grammatical negation (21 without the contrast-only form). The coordinator accepted the counting rule changed after labels without gold; the minimum holds under either rule.",
+    "same_state_blind_baselines_and_seal": "met with a coordinator-approved narrow exception: every phase 2 claim (56) has blind E with one cold session per claim and deterministic abstention, so every eligible held-out claim (44) has both the deterministic and the blind E arm; held-out gold and predictions are sealed without scoring. The 2 pilot calibration records have blind E, but their deterministic arm was not run. The coordinator accepted this gap because the deterministic process does not judge meaning and the held-out comparison is unaffected; #391 treats those 2 deterministic arms as not run, never as abstention or zero.",
     "calibration_based_use_selection": "provisional: semantic_consistency (E missed 1 of 12 calibration records as a dangerous supports)",
     "private_bytes_hash_access_restore": "private corpus v3 restored locally with exact bytes/JSON/hash; cross-host access unverified",
-    "coordinator_issue391_revision7_confirmation": "pending",
-    "necessary_pr_merged_to_main": false
+    "coordinator_issue391_revision7_confirmation": "confirmed 2026-11-24 by the #330 coordinator: conditions, roles, hashes and data location/access/restore match #391 revision 7 (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090)",
+    "necessary_pr_merged_to_main": "result PR #1358 (merge 5ce15e225f653daab85c249fc23b7a3a1553ef44) and the coordinator follow-up PR that records this confirmation; data_ready holds once the follow-up PR is on main"
+  },
+  "coordinator_rulings": {
+    "source": "https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090",
+    "rulings": [
+      {
+        "subject": "held-out negation counting rule changed after labels",
+        "decision": "accepted",
+        "reason": "The rule does not use gold, and its criterion is narrower than the preregistered judgment (conditions and exceptions are not counted); the minimum of 10 holds under either count (22, 21 without the contrast-only form, 27 by the preregistered reviewer judgment). 'A ではなく B' negates A, so it counts; 21 is the conservative lower bound."
+      },
+      {
+        "subject": "deterministic arm missing for the 2 pilot calibration records",
+        "decision": "accepted as a narrow exception to the same-input baseline requirement",
+        "reason": "The deterministic process does not judge meaning, so its result adds no comparison information; all eligible held-out claims have both the deterministic and the blind E arm (the Jev-assisted arm is first run in #391). Recorded as not run; no data or baseline was regenerated."
+      }
+    ]
   },
   "missing_categories": [
-    "coordinator confirmation against #391 revision 7",
-    "coordinator confirmation of the negation counting rule (grammatical negation in claim text, changed from the preregistered count after labels without gold; counterexample/missing gold not counted while sealed; one of the 22 matches is a contrast form only, 21 without it)",
-    "result PR main merge",
     "two held-out claims without a G2 answer after one retry (empty responses); gold incomplete and ineligible",
     "one claim split held for a user decision; two unresolved leaves; one excluded fix suggestion",
+    "combined claim inventory denominator: the pilot structured candidate slots keep one ambiguous selected candidate and one mixed candidate awaiting user decisions, so the whole-inventory denominator stays null; #391 must settle its whole-inventory coverage handling before freezing",
+    "deterministic baseline arm for the 2 pilot calibration records (not run; accepted by the coordinator as a narrow exception)",
     "calibration has no not_addressed gold record",
     "Jev-assisted (J) timing and any reduction ratio",
-    "cross-host private access confirmation if the receiving environment needs it"
+    "cross-host private access confirmation if the receiving environment needs it",
+    "user approval before any Jev send: whether phase 2 data may be sent, account/API access confirmation, currency ceiling and the exact final payload hash"
   ],
   "permissions": {
     "source_scope": "Controller-selected review records within the user-authorized source scope; private source identifiers and paths are not published here.",
@@ -101,6 +116,7 @@
     "runtime_source_read_authorized": true,
     "runtime_read_scope": "Phase 2 packets for 56 confirmed claims were presented to claude-code (G1), devin (G2) and pi (A with gpt-6.2-sol, E with gpt-6.1-sol); the acceptance reviewer ran in codex read-only. Every run was a fresh isolated session.",
     "jev_non_secret_key_material_send_authorized": true,
+    "jev_send_scope": "The true value above records the 2026-10-29 grant for non-secret material within the pilot-era source scope. The 2026-11-24 grants exclude Jev send and the private phase 2 access manifest records jev=false, so sending phase 2 data to Jev is not authorized until the user decides. Neither grant approves an API execution or a final payload; those gates stay false/null.",
     "final_runtime_packet_approved": true,
     "final_runtime_packet_status": "phase 2 packets exported per claim and role through the ledger, each scanned with gitleaks before presentation",
     "private_publication_approved": false,
@@ -118,7 +134,7 @@
     "survey_tasks": 8,
     "synthetic_examples": 4
   },
-  "interpretation": "Phase 2 meets the numeric data minima and seals held-out gold/predictions, but data_ready stays false until the coordinator confirms the #391 mapping and the result PR is merged. No score on held-out, Jev call, calibrated threshold or #391 reopening.",
+  "interpretation": "Phase 2 meets the numeric data minima and seals held-out gold/predictions. The #330 coordinator confirmed the #391 revision 7 mapping and the negation counting rule and accepted the missing deterministic arm of the 2 pilot calibration records as a narrow exception (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090). With result PR #1358 and this follow-up record on main, data_ready is true. The remaining missing_categories are recorded limits and handovers to #391; they do not block data_ready or the #832 acceptance. No score on held-out, Jev call or calibrated threshold; #391 selection still requires #832 closed/completed.",
   "final_payload_bytes": null,
   "result_revision": "phase2-20261124-1",
   "pilot": {
@@ -132,15 +148,22 @@
     "G2_retry_elapsed_seconds": 32.28014841899858,
     "independent_adjudicator": "user-designated Codex, fresh context; never evaluator E",
     "baseline_predictions": 3,
+    "deterministic_baseline": "not_run for the 3 selected candidates (blind E only); the coordinator's exception covers the 2 accepted calibration records",
     "metrics_computed": false,
     "eligibility_rule": "Reviewer agreement alone does not resolve ambiguous input scope. Preserve original packet and both answers; no outcome-based replacement."
   },
   "phase2_claim_inventory_denominator": 65,
-  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains a grammatical negation word under a mechanical rule (22; each match checked in context). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. This rule replaced the preregistered count after labels and sealing, without using gold, because the preregistered reviewer count also included conditions and exceptions. The reviewer judged 27 of the 32 unsplit held-out claims to contain negation, a condition or an exception; the 12 split leaves were not judged individually. One of the 22 matches is only the contrast form 'A ではなく B' (21 without it). The coordinator confirms this counting rule.",
+  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains a grammatical negation word under a mechanical rule (22; each match checked in context). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. This rule replaced the preregistered count after labels and sealing, without using gold, because the preregistered reviewer count also included conditions and exceptions. Among the 44 eligible held-out claims, the reviewer judged 27 of the 32 unsplit claims to contain negation, a condition or an exception; the 12 split leaves were not judged individually (before labels the 46 held-out claims were 33 unsplit and 13 leaves, also with 27 judged true). One of the 22 matches is only the contrast form 'A ではなく B' (21 without it). The coordinator accepted this counting rule: it does not use gold, its criterion is narrower than the preregistered judgment (conditions and exceptions are not counted), and the minimum of 10 holds under either count. The contrast form negates A, so it counts (22); 21 is the conservative lower bound.",
   "held_out_negation_condition_or_exception_by_reviewer": {
+    "scope": "eligible held-out claims (44)",
     "judged_unsplit_claims": 32,
     "true": 27,
-    "split_leaves_not_judged": 12
+    "split_leaves_not_judged": 12,
+    "pre_label_held_out": {
+      "judged_unsplit_claims": 33,
+      "true": 27,
+      "split_leaves_not_judged": 13
+    }
   },
   "selected_use_for_391": "semantic_consistency",
   "selected_use_status": "provisional; selected for the #391 comparison from calibration residual errors only. This is not Jev adoption or a Go, so adopted_use stays null.",
