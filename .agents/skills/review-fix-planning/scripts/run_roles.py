@@ -66,6 +66,8 @@ def load_module(name: str, path: Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    # implement_task.py の dataclass・pydantic が自分のモジュールで型を解決できるよう、実行の前に登録する
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -75,6 +77,9 @@ findings = verifier.load_review_findings()
 review_target = load_module("planning_review_target", ROOT / ".agents/scripts/review_target.py")
 review_entry = load_module("planning_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
 review_identity = load_module("planning_review_identity", ROOT / ".agents/skills/pr-review/scripts/review_identity.py")
+implement_task = load_module(
+    "planning_roles_implement_task", ROOT / ".agents/skills/issue-to-pr/scripts/implement_task.py"
+)
 
 LOCK_SCHEMA = "review-fix-planning/review-lock/v1"
 RESERVATION_SCHEMA = "review-fix-planning/self-review-reservation/v1"
@@ -2030,6 +2035,10 @@ def run(
                 release_stale_lock=release_stale_lock,
                 progress=progress,
             )
+    for role in role_prompts:
+        role_prompts[role] += "\n" + implement_task.shell_command_rules(
+            "writer" if role == "implement" else "exceptions"
+        )
     prompt = (
         "Perform ONLY the instruction for your actual Request.role from role_prompts. "
         "Never execute another role or invoke another agent. These prompts are independent complete inputs. "

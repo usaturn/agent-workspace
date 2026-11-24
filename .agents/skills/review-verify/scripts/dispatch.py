@@ -54,6 +54,19 @@ SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
 REVIEW_FINDINGS = ROOT / ".agents/scripts/review_findings.py"
 
 
+def _load_implement_task() -> Any:
+    """生成依頼文のシェルの規則（shell_command_rules）を issue-to-pr の implement_task.py から使う。"""
+    name = "review_verify_dispatch_implement_task"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, ROOT / ".agents/skills/issue-to-pr/scripts/implement_task.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 class FixInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -161,10 +174,14 @@ def fix_check_write_exceptions(repository: Path) -> tuple[str, ...]:
         "unique temporary directories that you create yourself with mktemp -d under ${TMPDIR:-/tmp} (named "
         "review-fix-planning.XXXXXX as the applied skill shows): the committed from/to content you extract or check "
         "out there, build, test and lint output, generated artifacts, the claims and statement-candidates files, "
-        "candidate JSON, validation logs and one-shot temporary HOME directories. Remove them when you are done",
+        "candidate JSON, validation logs and one-shot temporary HOME directories. When you are done, remove such a "
+        "directory only after any worktree inside it has been unregistered, with one rm -rf -- '<absolute path>' "
+        "command that writes the path recorded at creation literally; if that is refused or needs approval, leave "
+        "it and report its full path",
         f"{common}: only the registration of a detached worktree that you add inside your own temporary directory "
-        "with git worktree add --detach and remove with git worktree remove --force, as the applied skill's "
-        "reproduction steps do",
+        "with git worktree add --detach and remove with git worktree remove <path> without --force, after the "
+        "checks in the applied skill's cleanup steps; if a check fails or git refuses, keep the registration and "
+        "the directory and report both full paths",
         f"{ROOT / 'tools/devenv/.venv'} and uv's cache: the environments that uv run maintains for the helpers in "
         "tool_root and for the checks you run",
     )
@@ -394,6 +411,8 @@ def dispatch(
         "leave unobservable identity unknown rather than pretending this is self. "
         "For self the caller executes these instructions. The provenance role is fix_check, not fix-check. "
         "Do not invoke another agent. Use only committed from/to and isolated execution. "
+        + _load_implement_task().shell_command_rules("exceptions")
+        + " "
         "For an external agent, the writes that temporary probes need are the caller-authorized exceptions "
         "under the runner's work-scope lines; keep every probe inside them. "
         "Do not downgrade executable checks to unchecked merely because they need temporary output. "
