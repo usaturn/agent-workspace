@@ -64,9 +64,18 @@ class EvidenceItem(_Base):
     at: str | None = None
 
 
+class DiffSection(_Base):
+    """pilot（v2）の diff の要素。第 2 段階の diff は文字列で、この形は使わない。"""
+
+    path: str = Field(min_length=1)
+    text: str
+
+
 class CorpusState(_Base):
+    """diff は第 2 段階では文字列、pilot（v2）では ``{path, text}`` の配列（Spec 5.2）。"""
+
     claim: str
-    diff: str
+    diff: str | list[DiffSection]
     evidence: list[EvidenceItem]
 
 
@@ -306,10 +315,19 @@ def hfile_sha256(path: Path) -> str:
 
 
 def to_jev_state(state: Mapping[str, object]) -> dict[str, str]:
-    """Jev に渡す 3 節の state（Spec 5.3）。根拠は見出しと本文を連結し、``at`` は使わない。"""
+    """Jev に渡す 3 節の state（Spec 5.3）。根拠は見出しと本文を連結し、``at`` は使わない。
+
+    ``diff`` が配列（pilot）のときは、各要素を ``### <path>`` の見出しと本文にして
+    ``\n\n`` で連結した文字列にする。文字列（第 2 段階）のときはそのまま使う。
+    """
     parsed = CorpusState.model_validate(dict(state), strict=True)
+    diff = (
+        parsed.diff
+        if isinstance(parsed.diff, str)
+        else "\n\n".join(f"### {section.path}\n{section.text}" for section in parsed.diff)
+    )
     blocks = [f"### {item.path}:{item.start_line}-{item.end_line}\n{item.text}" for item in parsed.evidence]
-    return {"claim": parsed.claim, "diff": parsed.diff, "evidence": "\n\n".join(blocks)}
+    return {"claim": parsed.claim, "diff": diff, "evidence": "\n\n".join(blocks)}
 
 
 def question_sha256(config: EvalConfig) -> str:

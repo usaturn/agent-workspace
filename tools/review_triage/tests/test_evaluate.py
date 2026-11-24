@@ -43,6 +43,54 @@ STATE_ROW_A: dict[str, object] = {
     },
 }
 
+# pilot（v2）の形: diff は {path, text} の配列で、evidence の要素は `at` を持たない。
+STATE_ROW_B: dict[str, object] = {
+    "case_id": "case-p7q8",
+    "split": "calibration",
+    "eligible": True,
+    "family_id": "family-v2w3",
+    "repository": "usaturn/synthetic-app",
+    "target_sha": "5678efab" * 5,
+    "state": {
+        "claim": "このハンドラは入力が空でも例外を送出しない。",
+        "diff": [
+            {
+                "path": "src/handler.py",
+                "text": (
+                    "@@ -4,3 +4,6 @@\n"
+                    " def handle(items):\n"
+                    "+    if not items:\n"
+                    '+        raise ValueError("空の入力は受け付けません")\n'
+                    "     return run(items)\n"
+                ),
+            },
+            {
+                "path": "docs/handler.md",
+                "text": "空の入力は既定では拒否する。\n例外を送出しないのは有効化時のみ。",
+            },
+        ],
+        "evidence": [
+            {
+                "path": "src/handler.py",
+                "start_line": 4,
+                "end_line": 9,
+                "text": (
+                    "def handle(items):\n"
+                    "    if not items:\n"
+                    '        raise ValueError("空の入力は受け付けません")\n'
+                    "    return run(items)"
+                ),
+            },
+            {
+                "path": "docs/handler.md",
+                "start_line": 1,
+                "end_line": 2,
+                "text": "空の入力は既定では拒否する。\n例外を送出しないのは有効化時のみ。",
+            },
+        ],
+    },
+}
+
 _QUESTION: dict[str, object] = {
     "id": "semantic-consistency",
     "version": "1",
@@ -140,20 +188,24 @@ def test_payload_has_only_state_model_questions_and_no_ids(tmp_path: Path) -> No
 
     root = write_dataset(
         tmp_path / "ds",
-        states=[STATE_ROW_A],
-        gold=[{"case_id": "case-a1b2", "label": "contradicts", "major_counterexample": True}],
+        states=[STATE_ROW_A, STATE_ROW_B],
+        gold=[
+            {"case_id": "case-a1b2", "label": "contradicts", "major_counterexample": True},
+            {"case_id": "case-p7q8", "label": "contradicts", "major_counterexample": False},
+        ],
     )
     ds = load_dataset(root)
-    row = ds.states[0]
-    payload = payload_bytes(build_request(row, ds.config))
-    body = json.loads(payload)
-    assert set(body) == {"state", "model", "questions"}
-    assert body["state"] == to_jev_state(row.state)
-    for value in (row.case_id, row.family_id, row.repository, row.target_sha):
-        assert value.encode() not in payload
-    check = check_payload(payload, row, ds.config)
-    assert check.problems == []
-    assert not check.id_in_payload
+    # 第 2 段階の文字列 diff と pilot の配列 diff の両方を同じ照合に通す
+    for row in ds.states:
+        payload = payload_bytes(build_request(row, ds.config))
+        body = json.loads(payload)
+        assert set(body) == {"state", "model", "questions"}
+        assert body["state"] == to_jev_state(row.state)
+        for value in (row.case_id, row.family_id, row.repository, row.target_sha):
+            assert value.encode() not in payload
+        check = check_payload(payload, row, ds.config)
+        assert check.problems == []
+        assert not check.id_in_payload
 
 
 # --- collect 用の fake と helper -------------------------------------------------
@@ -362,7 +414,8 @@ def test_task_cap_counts_unsettled_reservations_across_runs(tmp_path: Path, monk
     from tools.review_triage import evaluate, experiments
 
     monkeypatch.setattr(experiments, "TASK_REQUEST_CAP", 2)
-    rows = [STATE_ROW_A, dict(STATE_ROW_A, case_id="case-b3c4")]
+    # 送信される 1 件を pilot の形（配列 diff）にして、送信の経路もその形を通るようにする
+    rows = [STATE_ROW_B, dict(STATE_ROW_A, case_id="case-b3c4")]
     ledger = tmp_path / "ledger.jsonl"
     ledger_id = init_ledger(ledger)
     # 前の run で中断され settle の無い予約も上限に数える
