@@ -816,8 +816,9 @@ def _launch_model(run: RunRecord) -> Any:
 
 def _launch_consumed(run: RunRecord, cycles_in_run: int) -> int:
     """起動全体の消費。launch の引き継ぎがあればそれを使い、無ければ chain の引き継ぎ（どちらも無ければ 0）。"""
-    if run.launch is not None:
-        carried = cast(int, run.launch["cycles_carried"])
+    launch = _launch_model(run)
+    if launch is not None:
+        carried = cast(int, launch.cycles_carried)
     elif run.chain is not None:
         carried = run.chain.cycles_carried
     else:
@@ -825,12 +826,19 @@ def _launch_consumed(run: RunRecord, cycles_in_run: int) -> int:
     return carried + cycles_in_run
 
 
-def _limit_reached(run: RunRecord, number: int) -> bool:
-    """この run で number サイクル済みの時点で上限に達しているか。
-    cycle_limit と launch がある run は起動全体の消費で判定する（旧 run は options.max_cycles のまま）。"""
+def _judged_limit(run: RunRecord) -> tuple[int, CycleLimit | None]:
+    """判定に使う上限と、その根拠の cycle_limit。cycle_limit と launch がある run は起動全体の effective で判定し、
+    旧 run は options.max_cycles で判定する（cycle_limit は None）。上限の判定と表示でこの条件を共有する。"""
     if run.cycle_limit is not None and run.launch is not None:
-        return _launch_consumed(run, number) >= run.cycle_limit.effective
-    return number >= run.options.max_cycles
+        return run.cycle_limit.effective, run.cycle_limit
+    return run.options.max_cycles, None
+
+
+def _limit_reached(run: RunRecord, number: int) -> bool:
+    """この run で number サイクル済みの時点で上限に達しているか。"""
+    cap, limit = _judged_limit(run)
+    consumed = _launch_consumed(run, number) if limit is not None else number
+    return consumed >= cap
 
 
 def cycle_limit_summary(
@@ -2523,9 +2531,26 @@ def _carried_cycle_limit(previous: RunRecord, max_cycles: int | None) -> CycleLi
     return prior if prior is not None else CycleLimit(source="unknown", requested=original_int, effective=original_int)
 
 
-def _continued_chain(previous: RunRecord, previous_dir: Path, effective: int, failure_signature: str) -> Chain:
+def _previous_launch_consumed(previous: RunRecord, previous_dir: Path) -> int | None:
+    """前の run から作り直すときに引き継ぐ起動全体の消費（前の run 自身のサイクルを含む）。
+    前の run に起動の記録が無ければ None。--launch-from で引き継いだ消費を連鎖の合計で落とさないために使う。"""
+    launch = _launch_model(previous)
+    if launch is None:
+        return None
+    return cast(int, launch.cycles_carried) + len(load_cycles(previous_dir))
+
+
+def _continued_chain(
+    previous: RunRecord,
+    previous_dir: Path,
+    effective: int,
+    failure_signature: str,
+    *,
+    launch_consumed: int | None = None,
+) -> Chain:
     """--continue-from の連鎖。previous は _previous_run で検査済みの前の run。
-    元の上限の指定の照合は _carried_cycle_limit が行い、ここでは引き継いだ effective で判定する。"""
+    元の上限の指定の照合は _carried_cycle_limit が行い、ここでは引き継いだ effective で判定する。
+    起動の記録があるときは起動全体の消費（launch_consumed）でも判定し、--launch-from の引き継ぎを落とさない。"""
     result = previous.result
     prior_chain = previous.chain
     runs = [
@@ -2542,8 +2567,10 @@ def _continued_chain(previous: RunRecord, previous_dir: Path, effective: int, fa
         ),
     ]
     cycles_carried = sum(run.cycles for run in runs)
-    if cycles_carried >= effective:
-        raise LoopError(3, "state", f"元の上限 {effective} に達している（引き継いだ {cycles_carried}）", cause="limit")
+    # 起動の記録があるときは、連鎖の合計と起動全体の消費の大きい方で判定する（--launch-from の引き継ぎを含む）
+    consumed = cycles_carried if launch_consumed is None else max(cycles_carried, launch_consumed)
+    if consumed >= effective:
+        raise LoopError(3, "state", f"元の上限 {effective} に達している（引き継いだ {consumed}）", cause="limit")
     path = previous_dir / "run.json"
     try:
         previous_sha = sha256_file(path)
@@ -2663,6 +2690,7 @@ def start(
     same_failure = None
     notes: list[dict[str, str]] = []
     previous: RunRecord | None = None
+    previous_consumed: int | None = None
     cycle_limit = CycleLimit(
         source="default" if max_cycles is None else "explicit",
         requested=DEFAULT_MAX_CYCLES if max_cycles is None else max_cycles,
@@ -2672,7 +2700,10 @@ def start(
         if previous_dir is not None and failure_signature is not None:
             previous = _previous_run(review_dir, pr, previous_dir, option="--continue-from")
             cycle_limit = _carried_cycle_limit(previous, max_cycles)
-            chain = _continued_chain(previous, previous_dir, cycle_limit.effective, failure_signature)
+            previous_consumed = _previous_launch_consumed(previous, previous_dir)
+            chain = _continued_chain(
+                previous, previous_dir, cycle_limit.effective, failure_signature, launch_consumed=previous_consumed
+            )
             options.max_cycles = cycle_limit.effective - chain.cycles_carried
             count = chain.failures[failure_signature]
             same_failure = {"signature": failure_signature, "count": count, "mechanical_retry_exhausted": count > 1}
@@ -2685,12 +2716,13 @@ def start(
             assert previous is not None
             assert chain is not None
             if previous.launch is not None:
+                assert previous_consumed is not None
                 launch = launch_state.inherited(
                     launch_state.Launch.model_validate(previous.launch),
                     origin="continue_from",
                     previous_run_id=previous.run_id,
                     run_id=run_id,
-                    cycles_carried=chain.cycles_carried,
+                    cycles_carried=previous_consumed,
                 )
             else:
                 launch = launch_state.restarted(
@@ -2716,12 +2748,16 @@ def start(
                     cycles_carried=previous_launch.cycles_carried + previous_cycles,
                 )
             else:
+                # 起動の記録が無くても、前の run が連鎖で引き継いだサイクルは数える（元の上限を超えないため）
+                carried = previous_cycles
+                if previous.chain is not None:
+                    carried += previous.chain.cycles_carried
                 launch = launch_state.restarted(
                     origin="launch_from",
                     previous_run_id=previous.run_id,
                     run_id=run_id,
                     inv_dir=inv_base / run_id,
-                    cycles_carried=previous_cycles,
+                    cycles_carried=carried,
                 )
                 notes.append(_launch_missing_note(previous.run_id, launch_previous_dir))
         else:
@@ -2815,8 +2851,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         raise _order_error(run_dir, "cycle-begin", f"サイクル {existing[-1].cycle} が {existing[-1].state} のまま")
     number = len(existing) + 1
     if _limit_reached(run, number - 1):
-        limit = run.cycle_limit if run.launch is not None else None
-        cap = limit.effective if limit is not None else run.options.max_cycles
+        cap, limit = _judged_limit(run)
         reason = f"サイクルの上限 {cap} に達している"
         if limit is not None:
             reason += f"（延長{'あり' if limit.extension is not None else 'なし'}）"
@@ -7437,6 +7472,7 @@ def status(
             "operation": command("finish" if run.state == "ended" else "recover", "--run", str(run_dir)),
             "when": "この run が、この依頼で自分が保存した start の出力と一致すると確かめた",
         }
+    cap, limit = _judged_limit(run)
     output: dict[str, Any] = {
         "status": "ok",
         "run_id": run.run_id,
@@ -7452,11 +7488,7 @@ def status(
         if run.launch is not None
         else None,
         "cycle_limit": cycle_limit_summary(run, len(existing)),
-        "cycles_remaining": (
-            run.cycle_limit.effective - _launch_consumed(run, len(existing))
-            if run.cycle_limit is not None and run.launch is not None
-            else run.options.max_cycles - len(existing)
-        ),
+        "cycles_remaining": cap - (_launch_consumed(run, len(existing)) if limit is not None else len(existing)),
         "next": _next_step(run, existing, run_dir) if owns_lock else None,
         "lingering_lock": lingering_lock,
     }
