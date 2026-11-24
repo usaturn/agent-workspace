@@ -1,8 +1,8 @@
 """PR 修正ループ（pr-review-fix-loop）の helper。
 
 司令塔が start → cycle-begin → review → （review-fix-planning）→ cycle-end → … → finish を順に呼ぶ。
-check-options は start と同じオプションと agent-runner の設定だけを検査し、PR・ロック・run・GitHub に触れない
-（issue-to-pr が worktree を作る前に使う）。
+check-options は start と同じオプション・司令塔の登録（``.agents/scripts/controller_runtimes.py``）・agent-runner の
+設定だけを検査し、PR・ロック・run・GitHub に触れない（issue-to-pr が worktree を作る前に使う）。
 状態は ``<review_dir>/loop/`` に保存し、どのサブコマンドも標準出力に 1 つの JSON を書く。JSON の ``next`` は、
 次に実行する完全なコマンド（argv の配列）である。レビュアーは agent-runner で起動し、判断の記録は
 ``.agents/scripts/review_records.py`` で照合する。形式を足さず、既存の成果をパスと SHA-256 で参照する。
@@ -95,6 +95,7 @@ launch_state = _load("pr_review_fix_loop_launch_state", HELPER.with_name("launch
 
 target = _load("pr_review_fix_loop_review_target", ROOT / ".agents/scripts/review_target.py")
 records = _load("pr_review_fix_loop_review_records", ROOT / ".agents/scripts/review_records.py")
+controller_runtimes = _load("pr_review_fix_loop_controller_runtimes", ROOT / ".agents/scripts/controller_runtimes.py")
 findings = _load("pr_review_fix_loop_review_findings", ROOT / ".agents/scripts/review_findings.py")
 review_entry = _load("pr_review_fix_loop_review_run", ROOT / ".agents/skills/pr-review/scripts/review_run.py")
 review_identity = _load(
@@ -227,8 +228,14 @@ class LockRecord(StrictModel):
 
 
 class Controller(StrictModel):
+    """run を進める司令塔。start が controller_runtimes.resolve で決めた値を保存し、以後は確かめ直さない。"""
+
     model: str
     runtime: str
+    # model の出所（declared: 司令塔が申告した値、unobserved: 未観測の値）。この項目より前に作った run には無い
+    model_source: Literal["declared", "unobserved"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Options(StrictModel):
@@ -1318,15 +1325,50 @@ def load_assignments(template: Path, assign: Mapping[str, list[str]]) -> dict[st
     }
 
 
+def check_controller(runtime: str, model: str | None, assignments: Mapping[str, Mapping[str, Any]]) -> Controller:
+    """司令塔の名前の形式・登録・モデルと、自己レビューの割り当てへの対応を確かめ、run に保存する司令塔を返す。
+
+    check_options から呼ぶ（start と check-options が同じ検査を通る）。self-review の枠の予約より前に止める
+    （run_roles.py は start の後にしか動かない）。再開・recover・status は保存済みの run.json を使い、ここを通らない。
+    """
+    if not records.is_known_runtime(runtime):
+        raise LoopError(
+            2,
+            "arguments",
+            "--controller-runtime は小文字のランタイム名（[a-z0-9][a-z0-9._-]*。例: claude-code・pi・agy）にし、"
+            "unknown は使わない",
+        )
+    try:
+        resolved = controller_runtimes.resolve(runtime, model)
+    except controller_runtimes.ControllerError as error:
+        raise LoopError(2, "arguments", str(error)) from error
+    self_review = assignments["fix"]["self-review"]
+    if not resolved["self_review"] and "self" in [*self_review["agents"], *self_review.get("fallback", [])]:
+        raise LoopError(
+            2,
+            "config",
+            f"workflows.fix の self-review に self を割り当てているが、司令塔の {runtime} は司令塔自身の自己レビューに"
+            f"対応していない（{controller_runtimes.REGISTRY}）。self-review を外部の担当に割り当てるか、"
+            "対応を済ませてから使う",
+        )
+    return Controller(
+        runtime=runtime,
+        model=cast(str, resolved["model"]),
+        model_source=cast(Literal["declared", "unobserved"], resolved["model_source"]),
+    )
+
+
 def check_options(
     *,
+    controller_runtime: str,
+    controller_model: str | None,
     max_cycles: int,
     hold_action: str | None,
     assign: Sequence[str],
     template: Path,
     fresh_review: bool = False,
-) -> tuple[Options, dict[str, dict[str, Any]]]:
-    """start のオプションと agent-runner の設定を検査し、run に保存する options と有効な割り当てを返す。
+) -> tuple[Options, dict[str, dict[str, Any]], Controller]:
+    """start のオプション・司令塔・agent-runner の設定を検査し、run に保存する options・有効な割り当て・司令塔を返す。
 
     start と check-options の両方から呼び、検査が食い違わないようにする（#678）。PR・ロック・GitHub に触れない。
     """
@@ -1344,7 +1386,7 @@ def check_options(
         config=None,
         fresh_review=fresh_review,
     )
-    return options, assignments
+    return options, assignments, check_controller(controller_runtime, controller_model, assignments)
 
 
 def planning_guidance(run: RunRecord) -> dict[str, Any]:
@@ -1628,7 +1670,7 @@ def find_reusable(
             raise LoopError(
                 4,
                 "reuse",
-                f"agy の保存済み成果 {path.name} を照合できない: {error}。"
+                f"保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
         if not reuse or unverified:
@@ -2401,8 +2443,8 @@ def _launch_missing_note(previous_run_id: str, previous_dir: Path) -> dict[str, 
 def start(
     argument: str,
     *,
-    controller_model: str,
     controller_runtime: str,
+    controller_model: str | None = None,
     max_cycles: int = 3,
     hold_action: str | None = None,
     assign: Sequence[str] = (),
@@ -2418,13 +2460,6 @@ def start(
     tool_root: Path = ROOT,
     pin_review_tools: bool = True,
 ) -> dict[str, Any]:
-    if not records.is_known_runtime(controller_runtime) or not controller_model.strip():
-        raise LoopError(
-            2,
-            "arguments",
-            "--controller-runtime は小文字のランタイム名（[a-z0-9][a-z0-9._-]*。例: claude-code・pi・agy）にし、"
-            "unknown は使わない。--controller-model は空にしない",
-        )
     if (continue_from is None) != (failure_signature is None):
         raise LoopError(2, "arguments", "--continue-from と --failure-signature は一緒に指定する", cause="input")
     if failure_signature is not None and FAILURE_SIGNATURE.fullmatch(failure_signature) is None:
@@ -2441,7 +2476,9 @@ def start(
             raise LoopError(2, "arguments", "--launch-from と --continue-from は併用できない", cause="input")
     if base_merge is not None and SHA_PATTERN.fullmatch(base_merge) is None:
         raise LoopError(2, "arguments", "--base-merge は完全な SHA（40 桁か 64 桁の小文字の 16 進）にする")
-    options, assignments = check_options(
+    options, assignments, controller = check_options(
+        controller_runtime=controller_runtime,
+        controller_model=controller_model,
         max_cycles=max_cycles,
         hold_action=hold_action,
         assign=assign,
@@ -2559,7 +2596,7 @@ def start(
             tool_root=str(tool_root),
             tool_commit=tool_commit,
             pinned_review_tools=True if pin_review_tools else None,
-            controller=Controller(model=controller_model, runtime=controller_runtime),
+            controller=controller,
             options=options,
             assignments=assignments,
             started_at=now(),
@@ -2620,10 +2657,8 @@ def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> Non
         raise LoopError(
             4,
             stage,
-            f"保存済み agy 成果の共通照合に失敗した（{error}）",
-            next_command=command(
-                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
-            ),
+            f"保存済み成果の共通照合に失敗した（{error}）",
+            next_command=command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"),
             operations=_retry_saved_sources(run_dir) if stage == "reuse" else None,
         ) from error
 
@@ -2712,7 +2747,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
             error.operations = _retry_saved_sources(run_dir)
         if error.next_command is None:
             error.next_command = command(
-                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+                "finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"
             )
         raise
     if unverified:
@@ -7332,6 +7367,16 @@ def _order_error(run_dir: Path, rejected: str, reason: str) -> LoopError:
 
 def _add_option_arguments(sub: argparse.ArgumentParser) -> None:
     """start と check-options が同じ定義で受け付けるオプション（--fresh-review は start だけ）。"""
+    sub.add_argument(
+        "--controller-runtime",
+        required=True,
+        help="司令塔のランタイムの小文字の名前（.agents/scripts/controller_runtimes.py に登録した名前。"
+        "例: claude-code・devin・pi・codex・cursor・agy）",
+    )
+    sub.add_argument(
+        "--controller-model",
+        help="司令塔の現在のモデル。得られなければ省く（<runtime>-unobserved として記録する）",
+    )
     sub.add_argument("--max-cycles", type=int, default=3)
     sub.add_argument("--hold-action", choices=("skip", "fix"), default="skip", help="Hold の方針（既定: skip）")
     sub.add_argument("--assign", action="append", default=[], metavar="ROLE=AGENT[,AGENT]")
@@ -7376,13 +7421,6 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     begin = commands.add_parser("start", help="ロックを取り、run を作る")
     begin.add_argument("pr", help="PR の番号（#N・N。親の origin）か URL")
-    begin.add_argument("--controller-model", required=True, help="司令塔の正確なモデル ID")
-    begin.add_argument(
-        "--controller-runtime",
-        required=True,
-        help="司令塔のランタイムの小文字の名前（[a-z0-9][a-z0-9._-]*、unknown 以外。"
-        "例: claude-code・devin・pi・codex・cursor・agy）",
-    )
     begin.add_argument("--issue-number", type=int, help="issue-to-pr が解決済みの対象 Issue 番号（表示用）")
     begin.add_argument(
         "--base-merge",
@@ -7471,7 +7509,9 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             failure_signature=args.failure_signature,
         )
     if name == "check-options":
-        options, assignments = check_options(
+        options, assignments, controller = check_options(
+            controller_runtime=args.controller_runtime,
+            controller_model=args.controller_model,
             max_cycles=args.max_cycles,
             hold_action=args.hold_action,
             assign=args.assign,
@@ -7482,6 +7522,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             "status": "ok",
             "options": options.model_dump(mode="json", exclude={"fresh_review"}),
             "assignments": assignments,
+            "controller": controller.model_dump(mode="json"),
             "next": None,
         }
     if name == "cycle-begin":

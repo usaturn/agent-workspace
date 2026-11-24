@@ -1011,12 +1011,19 @@ def validate_reusable(
 ) -> None:
     """保存済み成果の再利用前に、同じ対象を指す実行記録の runner 欄を照合する。agy だけ必須。
 
-    runtime の選択は実担当（provenance.agent_id）の config と照合する。agy を名乗る成果も必須照合の対象。
+    司令塔自身の来歴（provenance が source_identity.is_controller_self）の成果は runner の試行を持たないので、
+    runtime の判定より先に、runner 欄の無い成功した実行記録との一致を runtime を問わず確かめる。
+    それ以外は、runtime の選択を実担当（provenance.agent_id）の config と照合する。agy を名乗る成果も必須照合の対象。
     対応する記録が無い・runner の観測が無い・不一致なら ValueError（caller は工程を止める）。
-    complete の status=success だけでは受け入れない。既存成果は改変・削除しない。
+    complete の status=success だけでは受け入れない（司令塔自身の来歴を除く）。既存成果は改変・削除しない。
     """
     reviewer = cast(dict[str, Any], document["reviewer"])
     provenance = cast(dict[str, Any], reviewer["provenance"])
+    if source_identity.is_controller_self(provenance):
+        source_identity.validate_controller_self_pair(
+            review_dir, document, findings_path=findings_path, review_path=review_path
+        )
+        return
     agent_id = provenance.get("agent_id")
     agent = config.agents.get(agent_id) if isinstance(agent_id, str) else None
     runtime = agent.runtime if agent is not None else None

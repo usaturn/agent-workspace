@@ -27,7 +27,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
                 └── <request_id>.json  # 失敗した担当がいるレビュアーの試行ごとの診断（4.1 節）
 ```
 
-- レビューディレクトリの直下にはレビューファイル（単独実行は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き）以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
+- レビューディレクトリの直下にはレビューファイル（単独実行は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、明示 commit は `-commit-<fullSHA>` / `--commit-<fullSHA>` 付き。司令塔自身の自己レビューは `<model>--self--commit-<fullSHA>.md`）以外のファイルを置かない（`.agents/review-findings.md` 2 章）。`loop/` はサブディレクトリである。
 - `cycle-begin` はサイクルの結果の置き場所を完全パスの `finalize_result_file` で返す。既にその場所にファイルなどがあれば `resources` で拒否する。計画中は `status --run` でも同じパスを確認できる。finalize.py の `--result-file` にこのパスを渡し、同じサイクルの再実行でも変えない。`cycle-end` は採用した記録が `no_fix_needed` の場合だけこのファイルを読む。`--finalize-result` は省略でき、指定する場合は解決したパスがこの置き場所と一致しなければならない。
 - runner の worktree と出力は、`${TMPDIR:-/tmp}/agent-workspace-pr-loop-XXXXXX/cycle-<n>-review/` に一意に作る。停止を確認した後に helper が回収する（`run.json` の `resources`）。
 
@@ -51,7 +51,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `run_id`・`pr`・`review_dir` | 対象 |
 | `tool_root`・`tool_commit` | helper とスキルを読んだ親 checkout と、その commit（レビュアーの worktree はこの commit から作る） |
 | `pinned_review_tools` | 新しい run だけ `true`。レビュアーの skill・参照文書・helper を `tool_commit` に固定し、起動 cwd（attempt worktree）の版を使う。この項目より前に作った旧 run では項目自体が無く、読み取り後に状態を更新しても書き足さない。旧版の司令塔は厳格な形式検証でこの run を開けない |
-| `controller` | `{"model", "runtime"}`（司令塔） |
+| `controller` | `{"model", "runtime", "model_source"}`（司令塔）。`start` が `.agents/scripts/controller_runtimes.py` の `resolve` で決めた値で、`model_source` は申告した値なら `declared`、未観測の値（`<runtime>-unobserved`）なら `unobserved`。この項目より前に作った run には `model_source` が無い。再開・`recover`・`status` は保存済みの値をそのまま使い、登録を確かめ直さない |
 | `options` | `max_cycles`、`hold_action`、`assign`（`--assign` の値）、`template`、`config`、`fresh_review`。連鎖した run の `max_cycles` は元の上限ではなく、この run の開始時に残っていた枠 |
 | `assignments` | 読み込んだ設定の有効な割り当て。`review.inspect` と `fix.implement`・`fix.self-review`・`fix.fix-check`（`agents`・`fallback`） |
 | `started_at`・`ended_at` | run の開始・終了時刻 |
@@ -499,7 +499,7 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 
 `cycle-begin` の終了コード 4（`base_conflict`）は、PR が base と競合している（REST の `mergeable: false` かつ `mergeable_state: dirty`）ことを示す。サイクルを作らず、状況コメントも投稿せず、`next` は `finish --abort`（理由は base との競合）である。base の取り込みと新しい run の開始は [base-conflict.md](base-conflict.md) の手順に従う。`mergeable` が `null`（計算中）・`true`、または `mergeable_state` がそれ以外なら、`cycle-begin` は今までどおり進む。
 
-`check-options` は記録を書かない。成功の出力は `{"status": "ok", "options", "assignments", "next": null}` で、`options` は `run.json` の `options` から `fresh_review` を除いた形、`assignments` は `run.json` と同じ形である。失敗は終了コード 2（`arguments`・`config`）で、`run_dir` と `next` は null。
+`check-options` は記録を書かない。成功の出力は `{"status": "ok", "options", "assignments", "controller", "next": null}` で、`options` は `run.json` の `options` から `fresh_review` を除いた形、`assignments`・`controller` は `run.json` と同じ形である。失敗は終了コード 2（`arguments`・`config`）で、`run_dir` と `next` は null。
 
 失敗の出力は `{"status": "error", "stage", "reason", "run_dir", "next", "requires_input"}`。全レビュアーの失敗（終了コード 6）では、診断の参照や保存不能の理由を含む `rejected` も返す（4.1 節）。`requires_input` は、`next` に足すオプションと、そこに書く事実の説明（`recover` の `--operator-confirmed-stopped` など）。書きかけの値を実行させないよう、`next` にはそのオプションを含めない。失敗しても、それまでに保存した記録と runner の結果は書き換えない。引数の書式の誤り（argparse が拒否するもの）だけは、標準エラー出力の usage と終了コード 2 で、JSON を書かない。
 

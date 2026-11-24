@@ -43,7 +43,7 @@ ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py"
 
 runtimeのTask/Todo、無ければPlanのチェックボックスに作業順を置く。
 
-1. `REVIEW_DIR` 直下の全レビューファイル（`*.md`。単独は `<model>.md`、runner 経由は `<model>--<agent_id>.md`）を読む。`findings/`（候補）と `verified/`（確認済み）はレビュアーではない。レビュー成果はgitignored/未commitでも、このディレクトリ内なら有効な入力。
+1. `REVIEW_DIR` 直下の全レビューファイル（`*.md`。単独は `<model>.md`、runner 経由は `<model>--<agent_id>.md`、司令塔の自己レビューは `<model>--self--commit-<fullSHA>.md`）を読む。`findings/`（候補）と `verified/`（確認済み）はレビュアーではない。レビュー成果はgitignored/未commitでも、このディレクトリ内なら有効な入力。
 2. ファイル名、レビュアー行のmodel/runtime、最後のReview historyのHEAD/Mode、Merge recommendationを表にする。旧形式はファイル名・runtime=unknown・理由を記録。HEADの違う版を黙って混ぜない。
 3. PRの現行HEADとbaseをGit/ghで確認し、前の判断を読む。
 
@@ -139,7 +139,7 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 1. 対象PRがopen、計画HEADに基づくことを再確認。移動範囲は再確認し、証拠を再利用できなければ完了扱いにしない。新しいreview-fixes branch/PRを作らない。
 2. 採用したFixだけを実装。対象repositoryのテストの採用基準で書くテストに当たる挙動（ワークスペースは表に出ない失敗、登録プロジェクトはその規則で書くテスト）だけRED→GREEN、それ以外は代替確認。問題は原因を調べて最小修正し、関連検証とrepository規則の正式入口を実行する。落ちたままcommit/pushしない。
 3. fetchして対象branchの先端を照合し、既存PRのhead branchにローカルcommit。基本は1サイクル1commit。自己確認で必要な追加commitは許容するが、commitの書換え・force pushで減らさない。
-4. `run_roles.py --phase self-review` **1回**でPR全体のローカルcommit再レビュー（pr-reviewの通常指定commit入口）と修正確認（review-verifyのfix_check）をconcurrency=2で動かす。再レビューは初回検出base→local HEAD、修正確認はpush済みHEAD→local HEADで、範囲が異なる。全入力/全変更ファイル全文/関連コード/関連テストを確認する。設定がself/混合なら未実行の依頼を司令塔が実行する。
+4. `run_roles.py --phase self-review` **1回**でPR全体のローカルcommit再レビュー（pr-reviewの通常指定commit入口）と修正確認（review-verifyのfix_check）をconcurrency=2で動かす。再レビューは初回検出base→local HEAD、修正確認はpush済みHEAD→local HEADで、範囲が異なる。全入力/全変更ファイル全文/関連コード/関連テストを確認する。設定がself/混合なら未実行の依頼を司令塔が実行する。PR 修正ループの中で担当が `self` の自己レビューは、`run_roles.py` に `--owner "$ROUND_DIR"` を必ず渡し、pr-review の `prepare` に `--self-review-planning`（`run_roles.py` に渡した planning_file）と `--self-review-owner`（`--owner` に渡した `ROUND_DIR`）を渡す（runtime を問わない。agy を含む。`references/execution.md` の 2 節）。`run_roles.py` が終了コード 1 を返した batch では実行しない。単独実行のこの経路は #1345 で扱う。
 5. 起動前に司令塔がv2 planningの仮の版を `REVIEW_DIR/verified/<source HEAD12>.planning.json` に作る。必須キーを全部入れ、`outcome` は仮に `stopped`、`comment_id` はnull、`activities` は実施済みの工程だけ（`pre_push_review` は入れない）。`stage=pre_push_review` の呼出枠1件は `run_roles.py` が起動前に予約する。手で書き足さない（予約済みとして拒否され、その枠は消せない）。この件数を回数として記録する。失敗/中断でも消さず、別モデル・別HEAD・別phase名で2回目を起動しない。サイクルの最後に同じファイルを更新し、予約を消さない。fix-checkの `review_dir` は `references/execution.md` の独立staging（REVIEW_DIRではない）。`run_roles.py` は予約の前に、planning・出力先が fix-check の `review_dir` の中にあれば終了コード 2 で止める（planningも出力先も変えない）。自己レビューの範囲（baseからrevisionまでのPR全体）はhelperが依頼文に入れるので、司令塔は依頼文で範囲を狭めない。
 
    - 終了コード 1 では `pending_self` を実行せず、復旧を試す前に planning を更新しない。標準出力の `rejection` と `roles.json` の `self_review` があれば読み、回収の記録が無い監査エラーなら `checkout_audit` などの診断を確認する。
@@ -184,7 +184,7 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
 
 - 各結果の状況を記録する。fixes_pushedはpush後、no_fix_neededは最終化前の採否/検証状況、stoppedは判明内容と未実施を記す。PRがopenでない等helperが拒否する場合や、書き込みの成否が分からず追加投稿できない場合は、投稿済みとせずローカル記録と理由を報告する。
 - 本文は日本語の3見出し、Skip全件のID・理由・見直す条件を省略しない。「今回の方針で追加修正する項目はない」と書き、Skipまで解消済みにしない。次欄にはレビュー/マージ/Issue等の実状態を記す。
-- `MODEL_NAME` はruntimeの正確な識別子。Piではpi-model-nameでPI_PROVIDER/PI_MODELを両方確認。片方でも無ければpermission障害として確認を求め、猜測で投稿しない。agyは `.agents/review-records.md` 3章の「司令塔のモデル識別子（agy）」に従い、確かめられなければPiと同じく確認を求め、推測で投稿しない。
+- `MODEL_NAME` はruntimeの正確な識別子。PR 修正ループの中では `run.json` の `controller.model`（開始時の値。未観測の `<runtime>-unobserved` を含む）を使い、run の途中でモデルが変わっても変えない（`.agents/review-records.md` 3章の「司令塔のモデル」）。単独実行では、Piはpi-model-nameでPI_PROVIDER/PI_MODELを両方確認。片方でも無ければpermission障害として確認を求め、推測で投稿しない。agyは同3章の「司令塔のモデル識別子（agy）」に従う。
 - このサイクルで根本原因の調査を扱ったときは、「作業判断」に [根本原因の調査](references/root-cause-investigation.md) の §8 の公開する要約（対象の SHA、依頼の種類と状態、担当のモデルとランタイム、入力の種類と件数、欠陥の種類ごとの原因の要約と同種箇所の件数、実行件数、推奨、裁定）を書く。依頼文・返答の原文・ログ・ローカルのパスは書かない。状態が `completed` 以外なら、状態と理由、既存の修正の手順で続けたことを書く。
 
 ```bash

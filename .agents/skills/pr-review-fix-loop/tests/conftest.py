@@ -459,11 +459,20 @@ class LoopEnv:
         )
         return ReviewerAdapter(scenario)
 
-    def start(self, argument: str = f"#{NUMBER}", *, pinned: bool = False, **options: Any) -> dict[str, Any]:
+    def start(
+        self,
+        argument: str = f"#{NUMBER}",
+        *,
+        pinned: bool = False,
+        controller_runtime: str = "claude-code",
+        controller_model: str | None = PLANNER_MODEL,
+        **options: Any,
+    ) -> dict[str, Any]:
+        """controller_model=None は、モデルを申告しない司令塔（agy など）の start。"""
         result: dict[str, Any] = LOOP.start(
             argument,
-            controller_model=PLANNER_MODEL,
-            controller_runtime="claude-code",
+            controller_model=controller_model,
+            controller_runtime=controller_runtime,
             github=self.github,
             parent_root=self.parent,
             tool_root=self.parent,
@@ -513,7 +522,10 @@ def round_record(
     commit: str | None = None,
     stop_reason: str | None = None,
     seats: list[dict[str, Any]] | None = None,
+    controller: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """controller は run.json の controller（runtime・model）。省略は env.start の既定の司令塔。"""
+    planner_model = str(controller["model"]) if controller is not None else PLANNER_MODEL
     record: dict[str, Any] = {
         "schema": "review-records/v1",
         "pr": {"repository": REPOSITORY, "number": NUMBER},
@@ -521,9 +533,9 @@ def round_record(
         "reviewed_head": head,
         "recorded_at": "2026-10-08T15:00:00Z",
         "planner": {
-            "model": PLANNER_MODEL,
-            "runtime": "claude-code",
-            "agent_id": RECORDS.agent_id_for(PLANNER_MODEL),
+            "model": planner_model,
+            "runtime": str(controller["runtime"]) if controller is not None else "claude-code",
+            "agent_id": RECORDS.agent_id_for(planner_model),
         },
         "seats": seats if seats is not None else [seat(head)],
         "decisions": decisions,

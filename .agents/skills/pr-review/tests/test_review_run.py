@@ -1587,3 +1587,232 @@ def test_parallel_agy_attempts_keep_their_own_identity_from_prepare_to_acceptanc
                 reviewed_head=prepared["head"],
                 review_dir=review_dir,
             )
+
+
+# --- 司令塔自身の自己レビュー（Issue #1344） -----------------------------------------------------------------------
+
+
+def write_document(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def controller_slot(prepared: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+    """ループの計画中のサイクルで、run_roles.py が self の自己レビューの 1 回枠を使った後の状態を置く。
+
+    run.json・cycle-<n>.json・lock.json は loop.py、予約の証跡と roles.json は run_roles.py が書く形にする。
+    """
+    source, head = prepared["source"], prepared["head"]
+    (source / "fix.txt").write_text("unpushed fix\n", encoding="utf-8")
+    git(source, "add", "fix.txt")
+    git(source, "commit", "-m", "adopted fix")
+    revision = git(source, "rev-parse", "HEAD")
+    review_dir = prepared["parent"] / "reviews" / "example" / "syncer" / "#7-feature"
+    pr = {"repository": REPOSITORY, "number": 7}
+    url = f"https://github.com/{REPOSITORY}/pull/7"
+    loop = {"schema": "pr-review-fix-loop/v1"}
+    run_dir = review_dir / "loop" / "run-1344"
+    write_document(
+        review_dir / "loop" / "lock.json",
+        {**loop, "kind": "lock", "run_id": "run-1344", "pr": {**pr, "url": url}, "run_dir": str(run_dir)},
+    )
+    write_document(
+        run_dir / "run.json",
+        {
+            **loop,
+            "kind": "run",
+            "run_id": "run-1344",
+            "pr": {**pr, "url": url},
+            "controller": {"model": "agy-unobserved", "runtime": "agy", "model_source": "unobserved"},
+            "state": "running",
+        },
+    )
+    write_document(
+        run_dir / "cycle-1.json",
+        {**loop, "kind": "cycle", "run_id": "run-1344", "cycle": 1, "head": head, "state": "planning"},
+    )
+    planner: dict[str, Any] = {
+        "model": "agy-unobserved",
+        "runtime": "agy",
+        "provenance": {
+            "agent_id": "self",
+            "role": "decide",
+            "provider": "unknown",
+            "effort": "unknown",
+            "session_id": "unknown",
+            "cli_version": "unknown",
+            "run_id": "unknown",
+            "request_id": "unknown",
+            "skills": [],
+        },
+    }
+    planning = review_dir / "verified" / f"{head[:12]}.planning.json"
+    write_document(
+        planning,
+        {
+            "schema": "review-findings/v2",
+            "kind": "planning",
+            "pr": pr,
+            "reviewed_head": head,
+            "planner": planner,
+            "verified_file": f"verified/{head[:12]}.json",
+            "stages": {"decide_seconds": None, "fix_seconds": None, "fix_check_seconds": []},
+            "fix_checks": [],
+            "outcome": "stopped",
+            "comment_id": None,
+            "activities": [{"stage": "pre_push_review", "actor": planner, "seconds": None, "waiting_seconds": None}],
+            "rework": [],
+        },
+    )
+    round_dir = tmp_path / "round-1"
+    output = round_dir / "self-review"
+    request_id = uuid.uuid4().hex
+    batch = BatchResult(
+        run_id="batch-1344",
+        state="self",
+        assignments={"self-review": ["self"], "fix-check": ["self"]},
+        results=[
+            Result(
+                request_id=request_id,
+                role="self-review",
+                requested_agent="self",
+                actual_agent="self",
+                state="self",
+                attempts=[],
+            ),
+            Result(
+                request_id=uuid.uuid4().hex,
+                role="fix-check",
+                requested_agent="self",
+                actual_agent="self",
+                state="self",
+                attempts=[],
+            ),
+        ],
+        outside_changes=[],
+        elapsed_seconds=0.5,
+        artifact_dir=output,
+    )
+    identity = {"pr": pr, "source_head": head, "revision": revision}
+    write_document(
+        output / "roles.json",
+        {
+            "request": {
+                **identity,
+                "repository": str(source),
+                "prompt": {"self-review": "review", "fix-check": "check"},
+            },
+            "batch": batch.model_dump(mode="json"),
+            "self_prompts": {"self-review": "review the whole PR", "fix-check": "check the fixes"},
+            "review_changes": None,
+            "recovery": None,
+            "review_identity": [],
+            "self_review": [],
+            "runner_attachment": None,
+            "rejection": None,
+        },
+    )
+    write_document(
+        planning.with_name(planning.name + ".reservation"),
+        {
+            "schema": "review-fix-planning/self-review-reservation/v1",
+            "owner_id": str(round_dir),
+            **identity,
+            "output_dir": str(output),
+            "assignments": {
+                "self-review": {"agents": ["self"], "fallback": []},
+                "fix-check": {"agents": ["self"], "fallback": []},
+            },
+        },
+    )
+    argv = [
+        "prepare",
+        "--pr",
+        url,
+        "--runtime",
+        "agy",
+        "--self-review-planning",
+        str(planning),
+        "--self-review-owner",
+        str(round_dir),
+        "--review-commit",
+        revision,
+        "--source-root",
+        str(source),
+        "--records-comments",
+        str(prepared["comments"]),
+        "--temp-root",
+        str(tmp_path / "sessions"),
+    ]
+    return {"argv": argv, "review_dir": review_dir, "request_id": request_id, "revision": revision}
+
+
+def files_under(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def test_controller_self_review_refuses_a_slot_reserved_by_another_round(
+    prepared: dict[str, Any], tmp_path: Path
+) -> None:
+    # 前の run や単独実行が残した同じ HEAD の枠を取り違えると、司令塔自身の binding を誤った成果に付ける。
+    slot = controller_slot(prepared, tmp_path)
+    argv = list(slot["argv"])
+    argv[argv.index("--self-review-owner") + 1] = str(tmp_path / "another-round")
+    with pytest.raises(review_run.Rejected) as refusal:
+        review_run.prepare(review_run.parser().parse_args(argv))
+    assert refusal.value.action == "fix_invocation"
+    assert run_records(prepared["parent"]) == []
+    assert not (tmp_path / "sessions").exists() or list((tmp_path / "sessions").iterdir()) == []
+    # 枠を予約した ROUND_DIR なら同じ入力で準備できる（拒否の理由が所有の違いだけであることを確かめる）
+    assert review_run.prepare(review_run.parser().parse_args(slot["argv"]))["status"] == "prepared"
+
+
+def test_controller_self_review_saves_its_own_binding_for_an_unpushed_commit(
+    prepared: dict[str, Any], tmp_path: Path
+) -> None:
+    # agy の司令塔はモデルを観測できず --request も無い。binding が unknown のまま保存されると、
+    # 後段の照合が司令塔自身の成果と単独の /pr-review の成果を区別できない。
+    slot = controller_slot(prepared, tmp_path)
+    result = review_run.prepare(review_run.parser().parse_args(slot["argv"]))
+    assert result["status"] == "prepared"
+    assert result["reviewed_head"] == slot["revision"]
+    mark_reviewed(result)
+    completed = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert completed["status"] == "success"
+    binding = {"run_id": "batch-1344", "request_id": slot["request_id"], "agent_id": "self", "role": "self-review"}
+    review_file, findings_file = Path(completed["review_file"]), Path(completed["findings_file"])
+    candidates = json.loads(findings_file.read_text(encoding="utf-8"))
+    markdown = review_file.read_text(encoding="utf-8")
+    execution = json.loads(markdown.split("<!-- pr-review:execution -->\n```json\n", 1)[1].split("\n```", 1)[0])
+    record = only_record(prepared["parent"])
+    for reviewer in (candidates["reviewer"], execution["reviewer"], record["reviewer"]):
+        assert {key: reviewer["provenance"][key] for key in binding} == binding
+        assert reviewer["runtime"] == "agy"
+        assert reviewer["model"] == record["reviewer"]["model"] != "unknown"
+    assert (record["status"], record["runner"]) == ("success", None)
+    assert record["reviewed_head"] == candidates["reviewed_head"] == slot["revision"]
+    assert record["outputs"]["review_sha256"] == sha256(review_file)
+    assert record["outputs"]["findings_sha256"] == sha256(findings_file)
+    assert candidates["reviewer"]["review_file"] == review_file.name
+    for path in (review_file, findings_file):
+        assert path.parent in {slot["review_dir"], slot["review_dir"] / "findings"}
+        assert "--self--" in path.name
+
+
+def test_controller_self_review_withdraws_the_saved_review_when_its_record_cannot_be_finalized(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 記録を確定できないまま成果が残ると、同じ PR の以後の run が保存済み成果の照合で止まり続ける。
+    slot = controller_slot(prepared, tmp_path)
+    result = review_run.prepare(review_run.parser().parse_args(slot["argv"]))
+    mark_reviewed(result)
+    before = files_under(slot["review_dir"])
+
+    def disk_full(_path: Path, _value: dict[str, Any]) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(review_run.record.workspace, "write_json", disk_full)
+    with pytest.raises(review_run.Rejected) as refusal:
+        review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert refusal.value.action == "stop"
+    assert files_under(slot["review_dir"]) == before

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import shutil
@@ -768,6 +769,246 @@ def test_reviewers_receive_the_previous_round_when_the_head_moved(loop: Any, env
     ended = loop.cycle_end(run_dir, github=env.github)
     assert ended["outcome"] == "stopped"
     assert loop.finish(run_dir)["result"]["outcome"] == "stopped"
+
+
+def write_document(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def controller_self_review(
+    loop: Any, env: Any, kit: Any, run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """計画中のサイクルで、司令塔が採用した修正を未 push の commit にし、self の自己レビューを保存する。
+
+    1 回枠の予約の証跡と roles.json は run_roles.py、ループの状態は loop.py が書いたものを使い、pr-review の helper の
+    prepare --self-review-planning → complete で成果 2 件と実行記録を保存する。計画担当の代わりにテストが置くのは、
+    暫定の v2 planning と fix-check の入力（確認済みの一覧）だけである。
+    """
+    run = read(run_dir / "run.json")
+    controller, source_head = run["controller"], read(run_dir / "cycle-1.json")["head"]
+    (env.work / "change.txt").write_text("H-1 の修正\n", encoding="utf-8")
+    kit.git(env.work, "add", "change.txt")
+    kit.git(env.work, "commit", "-qm", "H-1 の修正")
+    revision = kit.git(env.work, "rev-parse", "HEAD")
+    pr = {"repository": kit.repository, "number": kit.number}
+    planner: dict[str, Any] = {
+        "model": controller["model"],
+        "runtime": controller["runtime"],
+        "provenance": {
+            "agent_id": "self",
+            "role": "decide",
+            **dict.fromkeys(("provider", "effort", "session_id", "cli_version", "run_id", "request_id"), "unknown"),
+            "skills": [],
+        },
+    }
+    planning = env.review_dir / "verified" / f"{source_head[:12]}.planning.json"
+    write_document(
+        planning,
+        {
+            "schema": "review-findings/v2",
+            "kind": "planning",
+            "pr": pr,
+            "reviewed_head": source_head,
+            "planner": planner,
+            "verified_file": f"verified/{source_head[:12]}.json",
+            "stages": {"decide_seconds": None, "fix_seconds": None, "fix_check_seconds": []},
+            "fix_checks": [],
+            "outcome": "stopped",
+            "comment_id": None,
+            "activities": [],
+            "rework": [],
+        },
+    )
+    staging = tmp_path / "fix-staging"
+    write_document(
+        staging / "verified-input.json",
+        {
+            "schema": "review-findings/v1",
+            "kind": "verified",
+            "mode": "cycle",
+            "pr": pr,
+            "reviewed_head": source_head,
+            "base": env.base(),
+            "verifier": {"model": controller["model"], "runtime": controller["runtime"]},
+            "skill": {"path": ".agents/skills/review-verify/SKILL.md", "sha256": "0" * 64},
+            "timing": {"started_at": "2026-10-08T06:00:00Z", "finished_at": "2026-10-08T06:00:00Z", "seconds": 0},
+            "inputs": [],
+            "coverage": {"closed": [], "remaining": []},
+            "findings": [],
+            "accuracy": {"reviewers": [], "find_seconds": {}, "verify_seconds": 0},
+        },
+    )
+    round_dir = tmp_path / "round-1"
+    round_dir.mkdir()
+    batch = loop.run_roles.run(
+        load_config(env.template, workflow="fix"),
+        "self-review",
+        {
+            "repository": str(env.work),
+            "source_head": source_head,
+            "revision": revision,
+            "pr": pr,
+            "prompt": {role: f"{role}: テストの依頼" for role in ("implement", "self-review", "fix-check")},
+        },
+        round_dir / "self-review",
+        planning_file=planning,
+        fix_input={
+            "repository": str(env.work),
+            "from": source_head,
+            "to": revision,
+            "fix_ids": [f"alpha-model#H-1@{source_head[:12]}"],
+            "fix_sections": "## Fix\nH-1 を直した。",
+            "verified_file": str(staging / "verified-input.json"),
+            "review_dir": str(staging),
+        },
+        owner=str(round_dir),
+    )
+    assert read(batch.artifact_dir / "roles.json")["rejection"] is None
+
+    review_run = loop.review_entry
+    origin = f"https://github.com/{kit.repository}.git"
+    kit.git(env.work, "remote", "add", "origin", origin)
+    # GitHub が PR に持つ ref。helper は PR の head をここから取る
+    kit.git(env.remote, "update-ref", f"refs/pull/{kit.number}/head", env.gh.head())
+    comments = tmp_path / "comments.json"
+    comments.write_text(json.dumps([env.gh.comments]), encoding="utf-8")
+    with monkeypatch.context() as patch:
+        # pr-review の helper は PR を GitHub から、base を PR の checkout の origin から読む。
+        # 偽の gh と bare remote に向ける
+        review_target = review_run.workspace.load_review_target()
+
+        def live_pr(repository: str, number: int, **_: Any) -> Any:
+            return review_target.PullRequest(
+                kit.repository,
+                kit.number,
+                f"https://github.com/{kit.repository}/pull/{kit.number}",
+                kit.branch,
+                env.gh.head(),
+                kit.repository,
+                "main",
+                "open",
+                origin,
+            )
+
+        patch.setattr(review_target, "default_parent_root", lambda: env.parent)
+        patch.setattr(review_target, "fetch_pull_request", live_pr)
+        patch.setenv("GIT_CONFIG_COUNT", "1")
+        patch.setenv("GIT_CONFIG_KEY_0", f"url.{env.remote.as_uri()}.insteadOf")
+        patch.setenv("GIT_CONFIG_VALUE_0", origin)
+        # agy の司令塔はモデルを観測できないので --model-name を渡さない
+        prepared = review_run.prepare(
+            review_run.parser().parse_args(
+                [
+                    "prepare",
+                    "--pr",
+                    f"https://github.com/{kit.repository}/pull/{kit.number}",
+                    "--runtime",
+                    controller["runtime"],
+                    "--self-review-planning",
+                    str(planning),
+                    "--self-review-owner",
+                    str(round_dir),
+                    "--review-commit",
+                    revision,
+                    "--source-root",
+                    str(env.work),
+                    "--records-comments",
+                    str(comments),
+                    "--temp-root",
+                    str(tmp_path / "sessions"),
+                ]
+            )
+        )
+        short = prepared["reviewed_head"][:12]
+        Path(prepared["draft"]).write_text(
+            f"- 対象: PR #{kit.number} / head {short} / 2026-10-08\n"
+            f"- レビュアー: {prepared['reviewer']['model']}（ランタイム: {controller['runtime']}）\n\n"
+            "## Review history\n\n| Reviewed at (UTC) | HEAD | Mode |\n|---|---|---|\n"
+            f"| 2026-10-08T00:00:00Z | `{short}` | Initial |\n\n"
+            "## Summary\n\nPR 全体の差分を確認。active な指摘なし。\n",
+            encoding="utf-8",
+        )
+        draft = Path(prepared["findings_draft"])
+        document = read(draft)
+        document["coverage"]["read"] = ["PR 全体の差分と change.txt の全文"]
+        draft.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+        completed: dict[str, Any] = review_run.complete(argparse.Namespace(state=prepared["state_file"]))
+    return {**completed, "revision": revision, "round_dir": round_dir}
+
+
+def test_agy_controller_self_review_of_an_unpushed_fix_does_not_stop_or_feed_the_next_cycle(
+    loop: Any, env: Any, kit: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 既定の割り当て（self-review = self）の agy の司令塔が保存した自己レビューの成果は、次のサイクルの
+    # 保存済み成果の照合で黙ってループを止めてはならず、外部 inspect の代わりに再利用されてもならない。
+    # モデルは申告しない
+    started = env.start(controller_runtime="agy", controller_model=None)
+    run_dir = Path(started["run_dir"])
+    controller = read(run_dir / "run.json")["controller"]
+
+    # サイクル 1: レビュアー → 計画が fix を決め、未 push の commit を司令塔自身が自己レビューしてから push する
+    head1 = loop.cycle_begin(run_dir, github=env.github)["head"]
+    review_through_rerun(loop, env, run_dir, env.reviewers({"alpha": "success", "beta": "success"}, findings=1))
+    assert read(run_dir / "cycle-1.json")["state"] == "planning"
+    saved = controller_self_review(loop, env, kit, run_dir, tmp_path, monkeypatch)
+    assert saved["status"] == "success"
+    head2 = saved["revision"]
+    kit.git(env.work, "push", "-q", str(env.remote), f"HEAD:refs/heads/{kit.branch}")
+    assert env.gh.head() == head2
+    candidates = read(Path(saved["findings_file"]))
+    assert candidates["reviewed_head"] == head2
+    assert candidates["reviewer"]["provenance"]["agent_id"] == "self"
+    # 次のサイクルの HEAD の成果として、保存済み成果の照合と再利用の判定の対象になる
+    assert Path(saved["findings_file"]).name.endswith(f"-{head2[:12]}.json")
+    skip_ref, fix_ref = f"alpha-model#M-1@{head1[:12]}", f"alpha-model#H-1@{head1[:12]}"
+    env.gh.post_record(
+        kit.round_record(
+            1,
+            head1,
+            "fixes_pushed",
+            [kit.decision(skip_ref, "skip", "new"), kit.decision(fix_ref, "fix", "new")],
+            commit=head2,
+            seats=[kit.seat(head1, "alpha-model"), kit.seat(head1, "beta-model")],
+            controller=controller,
+        )
+    )
+    loop.cycle_end(run_dir, github=env.github, pushed_sha=head2, round_dir=saved["round_dir"])
+
+    # サイクル 2: 保存済み成果の照合が自己レビューの成果で止まらず、自己レビューは inspect の再利用に数えない
+    second = loop.cycle_begin(run_dir, github=env.github)
+    assert second["head"] == head2
+    assert (second["review"]["mode"], second["review"]["reused"]) == ("run", [])
+    adapter = env.reviewers({"alpha": "success", "beta": "success"})
+    reviewed = loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    assert sorted(adapter.launched) == ["alpha", "beta"]
+    assert reviewed["next"][-3:] == ["cycle-end", "--run", str(run_dir)]
+    assert read(run_dir / "cycle-2.json")["state"] == "planning"
+
+    # 計画が修正不要と決め、最終化（マージ）の結果で run を閉じる
+    env.gh.post_record(
+        kit.round_record(
+            2,
+            head2,
+            "no_fix_needed",
+            [
+                kit.decision(skip_ref, "skip", "inherited"),
+                kit.decision(fix_ref, "resolved", "changed", previous_state="fix"),
+            ],
+            seats=[kit.seat(head2, "alpha-model"), kit.seat(head2, "beta-model")],
+            controller=controller,
+        )
+    )
+    kit.finalize_result(Path(second["finalize_result_file"]), "no_fix_needed", merged=True)
+    env.gh.merge()
+    assert loop.cycle_end(run_dir, github=env.github, round_dir=tmp_path)["outcome"] == "no_fix_needed"
+    assert loop.finish(run_dir)["result"] == {
+        "outcome": "no_fix_needed",
+        "ended_by": "outcome",
+        "stop_reason": None,
+        "merged": True,
+        "cycles": 2,
+    }
 
 
 # --- 排他の保持・中断と再開 ---------------------------------------------------------------------------------------
