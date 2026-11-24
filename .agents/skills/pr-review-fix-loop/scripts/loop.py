@@ -4602,36 +4602,47 @@ def _checks_row_ids(checks_text: str) -> set[str]:
     """確認表（Markdown）の行 ID の集合。records.md 3.3 節の文法だけを受け付ける。
 
     フェンスのコードブロック（``` か ~~~ で始まる行から閉じる行まで）とインデント（4 つ以上の空白かタブ）の
-    コードブロックの行は読まない。残りの行のうち | を含む行を表の行とし、先頭の | を除いた最初の | までを
+    コードブロックの行は読まない。インデントの行はフェンスの開閉の判定より先に除外する（インデントした ``` は
+    フェンスを開かない・閉じない）。残りの行のうち | を含む行を表の行とし、先頭の | を除いた最初の | までを
     先頭のセルとする（両端の | の無い表も同じ規則で読む）。先頭のセルの前後の空白と、全体を囲むバッククォート
-    1 組を除いた値が row-<n> に完全一致するものだけを行 ID とする。見出し（id など）・区切り行・空のセル・
-    ほかの値は数えない（row-1 と row-10 のような重なりも通さない）。
+    1 組を除いた値が row-<n> に完全一致するものだけを行 ID とする。見出し（区切り行の直前の行）・区切り行
+    （|・-・:・空白だけの行）・空のセル・ほかの値は数えない（row-1 と row-10 のような重なりも通さない）。
     """
-    ids: set[str] = set()
+    leading: list[str | None] = []
     fence: str | None = None
     for line in checks_text.splitlines():
+        if line.startswith(("    ", "\t")):
+            # インデントのコードブロックの行は読まない。フェンスの開閉の判定より先に除外する
+            leading.append(None)
+            continue
         if fence is not None:
             # フェンスの中は閉じる行（同じ記号で開く行以上の長さ・ほかの文字なし）だけを探す
             closing = line.strip()
             if closing and set(closing) == {fence[0]} and len(closing) >= len(fence):
                 fence = None
+            leading.append(None)
             continue
         opening = re.match(r"`{3,}|~{3,}", line.lstrip())
         if opening is not None:
             fence = opening.group(0)
-            continue
-        if line.startswith(("    ", "\t")):
+            leading.append(None)
             continue
         if "|" not in line:
+            leading.append(None)
             continue
         text = line.strip()
+        if set(text) <= set("|-: \t"):
+            # 区切り行。直前の行は見出しなので、その先頭のセルは行 ID にしない
+            leading.append(None)
+            if len(leading) >= 2:
+                leading[-2] = None
+            continue
         body = text[1:] if text.startswith("|") else text
         cell = body.split("|", 1)[0].strip()
         if len(cell) >= 2 and cell.startswith("`") and cell.endswith("`"):
             cell = cell[1:-1].strip()
-        if re.fullmatch(r"row-[0-9]+", cell):
-            ids.add(cell)
-    return ids
+        leading.append(cell if re.fullmatch(r"row-[0-9]+", cell) else None)
+    return {cell for cell in leading if cell is not None}
 
 
 def _apply_cycle_extension(

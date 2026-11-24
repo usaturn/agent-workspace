@@ -186,6 +186,42 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     assert saved_profile["cycle_limit"]["extension"] is None
     assert saved_profile["result"]["ended_by"] == "cycle_limit"
     loop.finish(tenth)
+    # DC-3 の文法: インデント（4 つ以上の空白）の ``` はフェンスを開かないので、後ろの実際の表の行を数える
+    # （インデントした ``` をフェンスの開始として表の行を読まず、延長しない側に倒れる表に出ない失敗の代表）
+    _write_projects_toml(env, kit, "./scripts/ci/verify-devenv.sh")
+    eleventh = Path(env.start(issue_number=1285)["run_dir"])
+    ended_indented_fence = structural_cycle(
+        loop,
+        env,
+        kit,
+        tmp_path,
+        eleventh,
+        cycle_round=30,
+        checks_body="    ```\n| row-1 | 構造修正の確認 |\n",
+    )
+    assert ended_indented_fence["cycle_limit"]["not_extended_reason"] is None
+    saved_indented_fence = json.loads((eleventh / "run.json").read_text(encoding="utf-8"))
+    assert saved_indented_fence["result"] is None
+    assert saved_indented_fence["cycle_limit"]["effective"] == 5
+    loop.finish(eleventh, abort="external: テストの作り直し")
+    # DC-3 の文法: 見出しの先頭のセルが row-<n> でも、区切り行の直前の見出しは行 ID に数えない
+    # （見出しを行 ID に数えて延長の根拠にしてしまう表に出ない失敗の代表）
+    twelfth = Path(env.start(issue_number=1285)["run_dir"])
+    ended_header = structural_cycle(
+        loop,
+        env,
+        kit,
+        tmp_path,
+        twelfth,
+        cycle_round=33,
+        checks_body="| row-1 | 内容 |\n|---|---|\n| row-2 | 構造修正の確認 |\n",
+        rows=["row-1"],
+    )
+    assert ended_header["cycle_limit"]["not_extended_reason"] == "no_required_fix"
+    saved_header = json.loads((twelfth / "run.json").read_text(encoding="utf-8"))
+    assert saved_header["cycle_limit"]["extension"] is None
+    assert saved_header["result"]["ended_by"] == "cycle_limit"
+    loop.finish(twelfth)
 
 
 def _open_fix_ids(env: Any, kit: Any) -> list[str]:
