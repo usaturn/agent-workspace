@@ -14,7 +14,7 @@
     "held_out": 44,
     "held_out_families": 19,
     "held_out_japanese": 44,
-    "held_out_negative_counterexample_or_missing": 20
+    "held_out_negative_counterexample_or_missing": 22
   },
   "adopted_use": null,
   "candidate_hypothesis": "semantic_consistency",
@@ -27,7 +27,7 @@
       "setup_probes_permissions": 291,
       "selection": 332,
       "drafting": 245,
-      "acceptance_reflection_split_freeze": 782,
+      "acceptance_wait_reflection_split_freeze": 782,
       "annotation_monitoring": 979,
       "adjudication": 138,
       "storage": 151
@@ -71,7 +71,7 @@
     "cold_session_independence": "audited per run: isolated probes for all four runtimes plus transcript/trace audit of every G1/G2/A/E run; Devin keeps declared-but-unused tools and every run showed zero tool calls",
     "pilot_3_to_5_independent_real_candidates": "done in pilot-20261029-1 (two accepted calibration records)",
     "five_stage_measured_preparation": "measured for phase 2 (selection, drafting, independent acceptance, annotation, adjudication, storage); the Jev-assisted arm is unmeasured",
-    "qualified_full_data_minima_and_families": "met by counts: calibration 12; held-out 44 claims, 19 families, 44 Japanese, 20 with explicit negation (counting rule pending coordinator confirmation)",
+    "qualified_full_data_minima_and_families": "met by counts: calibration 12; held-out 44 claims, 19 families, 44 Japanese, 22 with grammatical negation (counting rule changed after labels without gold; pending coordinator confirmation)",
     "same_state_blind_baselines_and_seal": "done: blind E for all 56 claims with one cold session per claim, deterministic abstention for all 56, held-out gold and predictions sealed without scoring",
     "calibration_based_use_selection": "provisional: semantic_consistency (E missed 1 of 12 calibration records as a dangerous supports)",
     "private_bytes_hash_access_restore": "private corpus v3 restored locally with exact bytes/JSON/hash; cross-host access unverified",
@@ -136,8 +136,12 @@
     "eligibility_rule": "Reviewer agreement alone does not resolve ambiguous input scope. Preserve original packet and both answers; no outcome-based replacement."
   },
   "phase2_claim_inventory_denominator": 65,
-  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains an explicit negation word under a fixed mechanical rule (20). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. The independent acceptance reviewer judged 27 held-out claims, before labels, to contain negation, a condition or an exception; that broader count is reported separately. The coordinator confirms this counting rule.",
-  "held_out_negation_condition_or_exception_by_reviewer": 27,
+  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains a grammatical negation word under a mechanical rule (22; each match checked in context). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. This rule replaced the preregistered count after labels and sealing, without using gold, because the preregistered reviewer count also included conditions and exceptions. The reviewer judged 27 of the 32 unsplit held-out claims to contain negation, a condition or an exception; the 12 split leaves were not judged individually. The coordinator confirms this counting rule.",
+  "held_out_negation_condition_or_exception_by_reviewer": {
+    "judged_unsplit_claims": 32,
+    "true": 27,
+    "split_leaves_not_judged": 12
+  },
   "selected_use_for_391": "semantic_consistency",
   "selected_use_status": "provisional; selected for the #391 comparison from calibration residual errors only. This is not Jev adoption or a Go, so adopted_use stays null.",
   "calibration_summary": {

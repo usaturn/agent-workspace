@@ -72,7 +72,7 @@
       "calibration": 12,
       "held_out": 44,
       "held_out_series": 19,
-      "held_out_negative_counterexample_or_missing": 20,
+      "held_out_negative_counterexample_or_missing": 22,
       "held_out_japanese": 44
     },
     "failure_status": "insufficient_data",
@@ -303,7 +303,7 @@
         "setup_probes_permissions": 291,
         "selection": 332,
         "drafting": 245,
-        "acceptance_reflection_split_freeze": 782,
+        "acceptance_wait_reflection_split_freeze": 782,
         "annotation_monitoring": 979,
         "adjudication": 138,
         "storage": 151
@@ -352,7 +352,7 @@
       "coordinator confirms corpus metrics/roles/hashes/access mapping matches #391 revision7",
       "necessary PR merged to main"
     ],
-    "current": "Phase 2: 12 calibration (10 ledger + 2 pilot) and 44 held-out eligible records from 19 families, all Japanese, 20 held-out claims with explicit negation (27 with negation, condition or exception); blind E and deterministic baselines recorded; held-out gold/predictions sealed; calibration-only use selection is provisional semantic_consistency; private corpus v3 restored on the same host. Coordinator confirmation and the result PR merge remain. data_ready=false.",
+    "current": "Phase 2: 12 calibration (10 ledger + 2 pilot) and 44 held-out eligible records from 19 families, all Japanese, 22 held-out claims with grammatical negation; blind E and deterministic baselines recorded; held-out gold/predictions sealed; calibration-only use selection is provisional semantic_consistency; private corpus v3 restored on the same host. Coordinator confirmation and the result PR merge remain. data_ready=false.",
     "downstream": "#391 selection additionally requires #832 closed/completed AND data_ready. The result PR must not close #832, release #391 or imply API Go. No merge authorized in this run."
   },
   "issue391_mapping": {

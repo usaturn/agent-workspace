@@ -8,8 +8,8 @@
   "files": [
     {
       "path": "tools/review_triage/experiment-corpus.rst",
-      "sha256": "0ac833343e1f4e4506fd16eedda9d11c325b24ed2a9a6d762a32043a82420ce8",
-      "bytes": 47481
+      "sha256": "347dec8c9d2a9abe89fd0e052771745e51587625c942add5193b905a36e4fcef",
+      "bytes": 48343
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/examples.json",
@@ -19,15 +19,15 @@
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/protocol.json",
-      "sha256": "61104ba45d315e7ad910aa4ef55129372416f82bf8eaaecf2dfb407850172fe3",
-      "bytes": 34655,
-      "canonical_json_sha256": "754033040d1f70e8b79b73cb3e3ad41842af9f1dd2a3121e27a580888d33ac0a"
+      "sha256": "9b9f560133b370d6f1f75e81b6ea5de270f661cd0f1cb2ff34675fa7a1f55342",
+      "bytes": 34620,
+      "canonical_json_sha256": "0f5a95a73fd60351419b544fee7ae717f7caf5b35ff90053953e06371f967ffc"
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/readiness.json",
-      "sha256": "f7ecb2d5baf2e91f751e3a9b6a3fc15c0989a2cedabab546249d1c24a9ab7498",
-      "bytes": 10053,
-      "canonical_json_sha256": "b38a3f06aae4ad71e846a45a21ad1e6a32e3aa776b583b7b638b2fbb62de1f02"
+      "sha256": "5805e027a8290aaa65e5f4d10c9b4685bfa468224dcad607a3f4c47abf067fde",
+      "bytes": 10366,
+      "canonical_json_sha256": "7d72e690aac3f444bbb08d282e79a13d196a35c8f3368e54c941a0f6b8c34f6a"
     },
     {
       "path": "tools/review_triage/tests/fixtures/experiments/corpus/survey.json",
