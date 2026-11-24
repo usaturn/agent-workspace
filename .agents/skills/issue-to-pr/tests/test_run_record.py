@@ -770,6 +770,125 @@ def test_recreated_loop_runs_keep_the_budget_failures_and_cycles(tmp_path: Path)
     assert [entry["event"] for entry in failures] == ["failure", "failure"]
 
 
+def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_path: Path) -> None:
+    ledger = tmp_path / "budget.jsonl"
+    started = datetime.now(timezone.utc) - timedelta(minutes=200)
+    ledger.write_text(
+        json.dumps(
+            {
+                "event": "start",
+                "at": started.isoformat(),
+                "budget_minutes": 480.0,
+                "retry_limit": 1,
+                "checkpoint_percents": [50, 100],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cycle_limit: dict[str, object] = {
+        "source": "default",
+        "requested": 3,
+        "effective": 5,
+        "extension": {
+            "added": 2,
+            "before": 3,
+            "after": 5,
+            "structural_sha": "a" * 40,
+            "structural_commit": "b" * 40,
+            "investigation": "initial-1",
+            "checks_file": str(tmp_path / "checks.md"),
+            "fixes": [{"id": "fix-1", "rows": ["row-1"]}],
+            "evidence_file": str(tmp_path / "extension.json"),
+            "evidence_sha256": "c" * 64,
+            "verification_head": "a" * 40,
+            "pending": [],
+            "run_id": "run-extended",
+            "cycle": 3,
+            "recorded_at": started.isoformat(),
+        },
+        "declined": None,
+    }
+
+    def extend(run_dir: Path) -> None:
+        path = run_dir / "run.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["options"]["max_cycles"] = 5
+        data["cycle_limit"] = cycle_limit
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def record(chain: Path, run_dir: Path, status: Path) -> dict[str, Any]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "loop-chain",
+                "--chain",
+                str(chain),
+                "--ledger",
+                str(ledger),
+                "--run-dir",
+                str(run_dir),
+                "--status-file",
+                str(status),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+
+    def chain_status(chain: Path, current: Path) -> dict[str, Any]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "loop-chain-status",
+                "--chain",
+                str(chain),
+                "--ledger",
+                str(ledger),
+                "--current-run",
+                str(current),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+
+    pushed: dict[str, object] = {
+        "outcome": "fixes_pushed",
+        "ended_by": "outcome",
+        "stop_reason": None,
+        "merged": False,
+        "cycles": 3,
+    }
+
+    # 3 サイクルを終えて延長した run を記録しても、呼び出し元は cycle_limit で止めない。
+    extended_dir, extended_status = _write_loop_run(tmp_path, "run-extended", state="ended", result=pushed, cycles=3)
+    extend(extended_dir)
+    decision = record(tmp_path / "extended-chain.jsonl", extended_dir, extended_status)
+    assert decision["restart"] is True
+    assert "cycle_limit" not in decision["blockers"]
+    assert decision["max_cycles"] == 5
+    assert decision["cycle_limit"]["effective"] == 5
+
+    # 連鎖の最後の記録が 3 でも、--current-run は今の run の延長後の上限を返す。
+    prior_dir, prior_status = _write_loop_run(
+        tmp_path, "run-prior", state="ended", result={**pushed, "cycles": 1}, cycles=1
+    )
+    prior_chain = tmp_path / "prior-chain.jsonl"
+    record(prior_chain, prior_dir, prior_status)
+    current_dir, _ = _write_loop_run(tmp_path, "run-current", state="running", result=None, cycles=0)
+    extend(current_dir)
+    current_status = chain_status(prior_chain, current_dir)
+    assert current_status["max_cycles"] == 5
+    assert current_status["cycle_limit"]["effective"] == 5
+
+
 def test_a_lost_create_response_does_not_create_a_second_pull_request(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
