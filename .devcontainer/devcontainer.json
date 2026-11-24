@@ -5,6 +5,7 @@
 	// #1194: 末尾の 2 本は Windows 側の写真と managed DLL の読み取り専用 mount。
 	// 配置・検証は README の「Resonite 資材の読み取り専用 mount（#1194）」を参照。
 	"mounts": [
+		"source=${localEnv:HOME}/.agent-workspace-xrift-mount,target=/home/vscode/.xrift,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.codex,target=/home/vscode/.codex,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.gemini,target=/home/vscode/.gemini,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.claude,target=/home/vscode/.claude,type=bind,consistency=cached",
