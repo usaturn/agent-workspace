@@ -615,14 +615,17 @@ def _retained_paths(
     推測した場所（既定の一時ディレクトリ）の不在は証拠にしない。確かめられなければ (None, 理由)。
     """
     raw = cast(Mapping[str, Any], payload).get("retained_paths") if isinstance(payload, Mapping) else None
-    values: dict[str, str]
+    values: dict[str, str] = {}
     if isinstance(raw, Mapping):
-        values = {str(key): value for key, value in cast(Mapping[str, Any], raw).items() if isinstance(value, str)}
-    else:
+        claimed = cast(Mapping[str, Any], raw)
+        if any(not isinstance(value, str) for value in claimed.values()):
+            return None, "残ったパスを確かめられない（payload の retained_paths に文字列でない値がある）"
+        values = {str(key): value for key, value in claimed.items()}
+    if not values:
         if session_dir is None and temp_root is None:
             return (
                 None,
-                "残ったパスを確かめる証拠が無い（payload の retained_paths も、元の起動のセッションの場所も無い）",
+                "残ったパスを確かめる証拠が無い（retained_paths が空か無く、元の起動のセッションの場所も無い）",
             )
         if session_dir is None:
             assert temp_root is not None
@@ -796,7 +799,7 @@ def match_legacy_saved_review(
             ("pr_head", pr_head),
             ("reviewed_head", reviewed_head),
         ):
-            if key in payload and payload.get(key) != expected:
+            if payload.get(key) != expected:
                 reject(
                     f"payload の {key} が受け取りの対象と一致しない",
                     key,
