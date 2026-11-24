@@ -1670,7 +1670,7 @@ def find_reusable(
             raise LoopError(
                 4,
                 "reuse",
-                f"agy の保存済み成果 {path.name} を照合できない: {error}。"
+                f"保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
         if not reuse or unverified:
@@ -2657,10 +2657,8 @@ def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> Non
         raise LoopError(
             4,
             stage,
-            f"保存済み agy 成果の共通照合に失敗した（{error}）",
-            next_command=command(
-                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
-            ),
+            f"保存済み成果の共通照合に失敗した（{error}）",
+            next_command=command("finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"),
             operations=_retry_saved_sources(run_dir) if stage == "reuse" else None,
         ) from error
 
@@ -2749,7 +2747,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
             error.operations = _retry_saved_sources(run_dir)
         if error.next_command is None:
             error.next_command = command(
-                "finish", "--run", str(run_dir), "--abort=external: agy の保存済み成果を照合できない"
+                "finish", "--run", str(run_dir), "--abort=external: 保存済み成果を照合できない"
             )
         raise
     if unverified:
