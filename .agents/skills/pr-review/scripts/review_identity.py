@@ -12,7 +12,9 @@
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -596,6 +598,241 @@ def _complete_run_check(
     return [problem(f"{path.name}: {reason}") for path, reasons in checked for reason in reasons], recorded
 
 
+_SESSION_SUFFIX = re.compile(r"[a-z0-9_]{8}")
+
+
+def _retained_paths(
+    target: _Target,
+    record_path: Path,
+    document: Mapping[str, Any],
+    payload: object,
+    *,
+    temp_root: Path | None,
+    session_dir: Path | None,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """後片付けが残したパスを、payload の retained_paths か、元の起動のセッションの場所で確かめる。
+
+    推測した場所（既定の一時ディレクトリ）の不在は証拠にしない。確かめられなければ (None, 理由)。
+    """
+    raw = cast(Mapping[str, Any], payload).get("retained_paths") if isinstance(payload, Mapping) else None
+    values: dict[str, str]
+    if isinstance(raw, Mapping):
+        values = {str(key): value for key, value in cast(Mapping[str, Any], raw).items() if isinstance(value, str)}
+    else:
+        if session_dir is None and temp_root is None:
+            return (
+                None,
+                "残ったパスを確かめる証拠が無い（payload の retained_paths も、元の起動のセッションの場所も無い）",
+            )
+        if session_dir is None:
+            assert temp_root is not None
+            suffix = record_path.stem.rsplit("-", 1)[-1]
+            if _SESSION_SUFFIX.fullmatch(suffix) is None:
+                return None, "実行記録の名前にセッションの接尾辞が無い"
+            session_dir = temp_root / f"pr-review-{document['pr']['number']}-{suffix}"
+        try:
+            session_dir.lstat()
+        except FileNotFoundError:
+            return [], None
+        except OSError as error:
+            return None, f"元の起動のセッションを読めない: {error}"
+        state_path = session_dir / "session.json"
+        try:
+            if any(part.is_symlink() for part in (state_path, *state_path.parents)) or not stat.S_ISREG(
+                state_path.lstat().st_mode
+            ):
+                return None, "元の起動の session.json が通常のファイルではない"
+            state = cast(dict[str, Any], json.loads(state_path.read_text(encoding="utf-8")))
+            pointer = state["run_context"]["run_record"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return None, f"元の起動の session.json を読めない: {error}"
+        relative = PurePosixPath(pointer) if isinstance(pointer, str) else None
+        if (
+            relative is None
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or not record_path.as_posix().endswith("/" + relative.as_posix())
+        ):
+            return None, "元の起動の session.json がこの実行記録を指し返さない"
+        values = {"session_dir": str(session_dir)}
+        for key in ("worktree", "draft"):
+            value = state.get(key)
+            if isinstance(value, str):
+                values[key] = value
+    retained: list[dict[str, Any]] = []
+    for name, value in values.items():
+        if name == "pr_ref":
+            retained.append({"name": name, "path": value, "exists": None})
+            continue
+        path = Path(value)
+        if not path.is_absolute():
+            return None, f"残ったパス {name} が絶対パスではない"
+        if Path(os.path.realpath(path)).is_relative_to(target.review_dir):
+            return None, f"残ったパス {name} がレビューディレクトリの中を指す"
+        retained.append({"name": name, "path": value, "exists": os.path.lexists(path)})
+    return retained, None
+
+
+def _legacy_record_problems(
+    target: _Target,
+    attempt: Attempt,
+    record_path: Path,
+    document: Mapping[str, Any],
+    *,
+    temp_root: Path | None,
+    session_dir: Path | None,
+) -> tuple[list[PayloadProblem], list[dict[str, Any]]]:
+    """旧 helper の後片付けだけの失敗として受け付けられない理由（状態・停止・残ったパス）。"""
+    problems: list[PayloadProblem] = []
+
+    def problem(message: str) -> None:
+        problems.append(PayloadProblem("artifacts", "run_record", message))
+
+    if document["status"] != "failed" or document["failed_at"] != "cleanup" or document["outputs"] is None:
+        problem("実行記録が、成果を保存した後の後片付けだけの失敗（status: failed・failed_at: cleanup）ではない")
+    if not attempt.stop_confirmed:
+        problem("元の試行の停止を確かめられない")
+    runner = document.get("runner")
+    if isinstance(runner, Mapping) and cast(Mapping[str, Any], runner)["attempt"].get("stop_confirmed") is not True:
+        problem("実行記録の runner 欄が試行の停止を確かめていない")
+    retained, reason = _retained_paths(
+        target, record_path, document, attempt.payload, temp_root=temp_root, session_dir=session_dir
+    )
+    if reason is not None:
+        problem(reason)
+    return problems, retained or []
+
+
+@dataclass(frozen=True)
+class LegacySavedReview:
+    review: Path
+    candidates: Path
+    document: dict[str, Any]
+    attempt: Attempt
+    run_record: Path
+    run_record_sha256: str
+    request_sha256: str
+    retained: tuple[dict[str, Any], ...]
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "kind": "legacy_cleanup_failure",
+            "run_record": str(self.run_record),
+            "run_record_sha256": self.run_record_sha256,
+            "request_sha256": self.request_sha256,
+            "review_file": str(self.review),
+            "review_sha256": _sha256(self.review),
+            "findings_file": str(self.candidates),
+            "findings_sha256": _sha256(self.candidates),
+            "retained": [dict(item) for item in self.retained],
+            "recheck": "passed",
+        }
+
+
+def match_legacy_saved_review(
+    attempt: Attempt,
+    *,
+    actual_agent: str,
+    review_dir: Path,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+    temp_root: Path | None = None,
+    session_dir: Path | None = None,
+    tool_commit: str | None = None,
+) -> LegacySavedReview:
+    """旧 helper が成果を保存した後、後片付けだけに失敗した試行の成果を受け付ける（Issue #1352、Spec 3.3）。
+
+    元の試行・停止・保存の完了・残ったパスをすべて確かめたときだけ受け付ける。payload は補わない。
+    """
+    target = _Target(review_dir.resolve(), repository, pr_number, pr_head, reviewed_head, actual_agent)
+    problems: list[PayloadProblem] = []
+
+    def reject(message: str, field_name: str = "run_record", stage: ProblemStage = "artifacts") -> None:
+        problems.append(PayloadProblem(stage, field_name, message))
+
+    if attempt.request_path is None:
+        raise PayloadRejected([PayloadProblem("binding", "request_id", "試行に request.json が無い")])
+    try:
+        contents = attempt.request_path.read_bytes()
+        request = Request.model_validate_json(contents)
+    except (OSError, ValueError) as error:
+        raise PayloadRejected(
+            [PayloadProblem("binding", "request_id", f"試行の request.json を読めない: {error}")]
+        ) from error
+    request_sha256 = hashlib.sha256(contents).hexdigest()
+    if not attempt.agent_id == request.agent_id == actual_agent:
+        reject("試行・依頼・実際の担当の agent_id が一致しない", "agent_id", "binding")
+    matched = _matched_records(target, request)
+    if len(matched) != 1:
+        raise PayloadRejected(
+            [
+                *problems,
+                PayloadProblem(
+                    "artifacts",
+                    "run_record",
+                    f"試行の依頼と binding が一致する実行記録が 1 件ではない（{len(matched)} 件）",
+                ),
+            ]
+        )
+    record_path, document = matched[0]
+    legacy_problems, retained = _legacy_record_problems(
+        target, attempt, record_path, document, temp_root=temp_root, session_dir=session_dir
+    )
+    problems.extend(legacy_problems)
+    paths = _output_paths(target.review_dir, cast(dict[str, Any], document["outputs"] or {}))
+    payload = attempt.payload
+    if isinstance(payload, Mapping):
+        payload = cast(Mapping[str, Any], payload)
+        if payload.get("status") == "success":
+            reject("payload が success なので、旧形式の回収ではなく通常の受け取りを使う", "status", "payload")
+        for key in BINDING_KEYS:
+            if payload.get(key) != getattr(request, key):
+                reject(f"payload の {key} が試行の依頼と一致しない", key, "binding")
+        for key, expected in (
+            ("repository", repository),
+            ("pr_number", pr_number),
+            ("pr_head", pr_head),
+            ("reviewed_head", reviewed_head),
+        ):
+            if key in payload and payload.get(key) != expected:
+                reject(
+                    f"payload の {key} が受け取りの対象と一致しない",
+                    key,
+                    "head" if key.endswith("head") else "binding",
+                )
+        supplied = _payload_paths(target.review_dir, payload)
+        for key in _ARTIFACT_FIELDS:
+            if payload.get(key) is not None and supplied.get(key) != paths.get(key):
+                reject(f"payload の {key} が実行記録の成果を指していない", key)
+    _worktree, checkout_problem, expected_skill = _pinned_checkout(attempt, tool_commit)
+    if checkout_problem is not None:
+        problems.append(checkout_problem)
+    pair, pair_problems = _inspect_pair(target, paths, request, expected_skill)
+    problems.extend(pair_problems)
+    active = len(cast(list[Any], pair["findings"])) if pair is not None else None
+    problems.extend(
+        PayloadProblem("artifacts", "run_record", reason)
+        for reason in _record_mismatches(target, document, paths, request_sha256, active, require_request=True)
+    )
+    preserved = sorted(paths.values())
+    if problems or pair is None or len(paths) != len(_ARTIFACT_FIELDS):
+        if not problems:
+            problems.append(PayloadProblem("artifacts", "candidates", "照合できる候補一覧が無い"))
+        raise PayloadRejected(problems, preserved=preserved, run_record_artifacts=preserved)
+    return LegacySavedReview(
+        review=paths["review_file"],
+        candidates=paths["findings_file"],
+        document=pair,
+        attempt=attempt,
+        run_record=record_path,
+        run_record_sha256=_sha256(record_path),
+        request_sha256=request_sha256,
+        retained=tuple(retained),
+    )
+
+
 def attempt_run_evidence(
     request_path: Path,
     *,
@@ -723,6 +960,27 @@ class _PayloadCheck:
             "attempt.work_dir",
             "candidates.skill",
         )
+
+
+def _pinned_checkout(
+    attempt: Attempt, tool_commit: str | None
+) -> tuple[Path | None, PayloadProblem | None, dict[str, str | None] | None]:
+    """固定した版の run で、試行の作業場所の版と、期待する主スキルのパス・SHA-256 を求める。"""
+    if tool_commit is None:
+        return None, None, None
+    worktree = _resolve(attempt.work_dir)
+    if worktree is None:
+        return None, PayloadProblem("artifacts", "attempt.work_dir", "試行の work_dir を解決できない", True), None
+    checkout_problem = None
+    try:
+        review_run.verify_review_tools(worktree, tool_commit)
+    except (OSError, ValueError, RuntimeError) as error:
+        checkout_problem = PayloadProblem(
+            "artifacts", "attempt.work_dir", f"固定したレビュー用 checkout の版を照合できない: {error}", True
+        )
+    skill_path = cast(str, review_run.SKILL_PATH)
+    expected_skill = {"path": skill_path, "sha256": _tool_blob_sha256(worktree, tool_commit, skill_path)}
+    return worktree, checkout_problem, expected_skill
 
 
 def _inspect_pair(
@@ -853,22 +1111,7 @@ def supplement_payload(
         except OSError, ValueError:
             pass  # 後続の比較で binding の問題にする
 
-    worktree = None
-    checkout_problem = None
-    expected_skill = None
-    if tool_commit is not None:
-        worktree = _resolve(attempt.work_dir)
-        if worktree is None:
-            checkout_problem = PayloadProblem("artifacts", "attempt.work_dir", "試行の work_dir を解決できない", True)
-        else:
-            try:
-                review_run.verify_review_tools(worktree, tool_commit)
-            except (OSError, ValueError, RuntimeError) as error:
-                checkout_problem = PayloadProblem(
-                    "artifacts", "attempt.work_dir", f"固定したレビュー用 checkout の版を照合できない: {error}", True
-                )
-            skill_path = cast(str, review_run.SKILL_PATH)
-            expected_skill = {"path": skill_path, "sha256": _tool_blob_sha256(worktree, tool_commit, skill_path)}
+    worktree, checkout_problem, expected_skill = _pinned_checkout(attempt, tool_commit)
 
     def compare(values: Mapping[str, Any], paths: Mapping[str, Path], active: int | None) -> _PayloadCheck:
         check = _PayloadCheck(values)
