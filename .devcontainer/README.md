@@ -853,6 +853,34 @@ fallback がリンクやファイル・空でない・モードが 0500 でな�
    `/home/vscode/.xrift` はホストの認証情報を再び共有する。fallback は空の 0500 のまま
    残り、削除もモード変更もしない。
 
+### 公式スキル（#1204）
+
+`install-xrift.bash` は CLI の導入に成功した後、`.devcontainer/install-xrift-skills.bash` で
+XRift 公式スキル（`xrift-world`・`xrift-sdk`・`xrift-public-api`）を
+`https://github.com/WebXR-JP/xrift-skills` の既定ブランチのその時点の最新版へ更新する。
+コンテナの新規作成と通常の Rebuild Container（no-cache の指定は不要）のたびに走り、
+公式スキルの版は固定しない。固定するのは取得ツール（`skills` CLI）の版だけである。
+
+- **置き場所:** 本体は `.agents/skills/<name>/`、Claude Code 用のリンクは
+  `.claude/skills/<name>`（`../../.agents/skills/<name>` への相対リンク）。取得した版の記録は
+  ワークスペースの root の `xrift-skills-lock.json`。どれも Git で無視する。ユーザー全体（`-g`）には入れない。
+- **扱い:** 上流の原文のまま使い、編集・翻訳しない。次の更新で上書きされる。
+- **更新の流れ:** 使い捨ての作業ディレクトリで取得し、3 スキルがそろったことを確かめてから、
+  ワークスペースの取得物を置き換える。前回の取得物や記録は更新を妨げず、次の取得の版も固定しない。
+  利用者が別に `skills add` した `skills-lock.json` には触れない。
+- **失敗時:** 上流への接続・取得の失敗、3 スキルがそろわない、反映先が Git で無視されていない・
+  追跡されている、のどれかでは、成功の行を出さず理由と再実行の方法を表示する。既存の取得物は
+  残るが、最新化されてはいない。コンテナ作成は続く。CLI の導入が失敗したときは、入口がそこで
+  終わるので公式スキルの更新も走らない。
+- **手動で更新する:** ワークスペースの root で次を実行する。
+
+  ```bash
+  bash .devcontainer/install-xrift-skills.bash
+  ```
+
+  成功すると `[install-xrift-skills] Updated ... at <commit>` を出す。取得した版は
+  `xrift-skills-lock.json` の各スキルの `commit` でも確かめられる。
+
 ### 実機での確認
 
 この変更は実機の Docker・WSL での bind mount 確認は未実施である。導入後、利用者が

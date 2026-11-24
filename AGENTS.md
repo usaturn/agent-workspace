@@ -230,3 +230,4 @@ Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 L
 - ランタイムによって違う部分は、同じ `SKILL.md` の中で「ランタイムごとの違い」節に分けて書く。frontmatter はランタイム固有のキー（Devin の `subagent` など）を併記し、その意味を同じ節に書く。`allowed-tools` は Claude Code と Devin が読むが、どちらも一覧のツールを許可の確認なしで実行するだけで、使えるツールを制限しない
 - スキルのテストは `.agents/skills/<name>/` の実体のパスだけを読む。置き場所は `.agents/tests/test_skill_layout.py` がすべてのスキルについて検査する
 - eval 用の架空のプロジェクトは `evals/fixtures/` に置く。外してあるのは pyright の対象からだけで、ruff と pytest の収集の対象には残るため、`test_*.py` や ruff を通らない Python を置かない
+- 例外: XRift 公式スキル（`xrift-world`・`xrift-sdk`・`xrift-public-api`）は、`.devcontainer/install-xrift-skills.bash` が上流（`WebXR-JP/xrift-skills` の既定ブランチ）から `.agents/skills/<name>/` と `.claude/skills/<name>` に取得し、Git で無視する。Dev Container の新規作成・リビルドのたびにその時点の最新版へ更新し、版を固定しない。上流の原文のまま使い、編集・翻訳しない（日本語で書く規則の対象外）。スキルの配置の検査は Git が追跡しているスキルだけを対象にするので、取得物はその対象に入らない
