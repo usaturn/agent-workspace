@@ -20,6 +20,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,7 +90,72 @@ fi
 exit 0
 """
 
-NPX = "#!/bin/bash\n" + FAIL_HOOK + "exit 0\n"
+# nanaism/yomiyasu を含む呼び出しだけ skills CLI の yomiyasu 導入を模擬する（実体・Claude Code 向け・
+# 導入記録・JSON を一時 HOME に作る）。導入記録は実物と同じく XDG_STATE_HOME があればその配下へ書く。
+# FAKE_SKILLS_CLAUDE_MODE=copy で Claude Code 向けを実ディレクトリの写しに、FAKE_SKILLS_DROP_OTHERS=1 で
+# yomiyasu 以外の記録を消して書き戻す。herdr・find-skills の呼び出しは今までどおり何もせず 0 を返す。
+NPX = (
+    "#!/bin/bash\n"
+    + FAIL_HOOK
+    + """\
+if [[ "$*" == *nanaism/yomiyasu* ]]; then
+    if [ -n "${FAKE_SKILLS_HIT:-}" ]; then
+        : > "${FAKE_SKILLS_HIT}"
+    fi
+    python3 - <<'SKILL'
+import json
+import os
+import shutil
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+skill = home / ".agents/skills/yomiyasu"
+if os.path.lexists(skill):
+    if skill.is_symlink() or not skill.is_dir():
+        skill.unlink()
+    else:
+        shutil.rmtree(skill)
+(skill / "scripts").mkdir(parents=True)
+(skill / "references").mkdir()
+(skill / "SKILL.md").write_text("fake yomiyasu\\n")
+(skill / "references/notes.md").write_text("fake reference\\n")
+check = skill / "scripts/yomiyasu_check.py"
+check.write_text(
+    "#!/usr/bin/env python3\\n"
+    "import os\\n"
+    "from pathlib import Path\\n"
+    'Path(os.environ["HOME"], "yomiyasu-check-ran").touch()\\n'
+)
+check.chmod(0o755)
+claude = home / ".claude/skills/yomiyasu"
+claude.parent.mkdir(parents=True, exist_ok=True)
+if os.path.lexists(claude):
+    if claude.is_symlink() or not claude.is_dir():
+        claude.unlink()
+    else:
+        shutil.rmtree(claude)
+if os.environ.get("FAKE_SKILLS_CLAUDE_MODE") == "copy":
+    shutil.copytree(skill, claude)
+else:
+    claude.symlink_to("../../.agents/skills/yomiyasu")
+state = os.environ.get("XDG_STATE_HOME")
+lock = Path(state) / "skills/.skill-lock.json" if state else home / ".agents/.skill-lock.json"
+data = json.loads(lock.read_text()) if lock.exists() else {"version": 3, "skills": {}}
+skills = {} if os.environ.get("FAKE_SKILLS_DROP_OTHERS") == "1" else data["skills"]
+skills["yomiyasu"] = {
+    "source": "nanaism/yomiyasu",
+    "sourceType": "github",
+    "commit": os.environ.get("FAKE_SKILLS_COMMIT", "fake-commit"),
+}
+data["skills"] = skills
+lock.parent.mkdir(parents=True, exist_ok=True)
+lock.write_text(json.dumps(data))
+print('[{"name": "yomiyasu", "status": "installed", "mode": "symlink"}]')
+SKILL
+fi
+exit 0
+"""
+)
 
 # npm は @xrift/cli に要求された版を「導入された版」として記録する。fake xrift はこの版を
 # 報告するので、テストは installer の固定版の値を写さない。
@@ -811,3 +877,106 @@ def test_xrift_fetch_failure_does_not_stop_prepare(tmp_path: Path) -> None:
     assert not (tmp_path / "xrift-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert (tmp_path / "uv-prepare-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+# --- user-skills（#856） ------------------------------------------------------
+
+USER_SKILLS = DEVCONTAINER_DIR / "user-skills.py"
+
+# プラグイン確認用の fake claude。一覧は空。
+CLAUDE_NO_PLUGINS = """\
+#!/bin/bash
+printf '[]\\n'
+exit 0
+"""
+
+
+def _run_user_skills(
+    tmp_path: Path, args: list[str], *, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    _write_executable(bin_dir / "npx", NPX)
+    _write_executable(bin_dir / "claude", CLAUDE_NO_PLUGINS)
+    env = {k: v for k, v in os.environ.items() if k not in {"XDG_STATE_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"}}
+    env.update(
+        {
+            "HOME": str(home),
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FAKE_SKILLS_HIT": str(tmp_path / "skills-hit"),
+        }
+    )
+    if extra_env is not None:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, str(USER_SKILLS), *args],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_user_skills_refuses_unknown_same_name_skill(tmp_path: Path) -> None:
+    # skills add -y は同名の導入先を確認なしで消して作り直す。導入記録が無く管理元を確かめられない
+    # パスは、npx を呼ぶ前に止まり、利用者のファイルを残さなければならない。失敗は使い方誤り（2）では
+    # なく失敗（1）で報告する（スクリプトが無いだけの状態と区別する）。
+    skill_dir = tmp_path / "home/.agents/skills/yomiyasu"
+    skill_dir.mkdir(parents=True)
+    user_file = skill_dir / "SKILL.md"
+    user_file.write_text("user's own skill\n")
+
+    result = _run_user_skills(tmp_path, ["install-yomiyasu"])
+
+    assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert not (tmp_path / "skills-hit").exists(), "npx must not be called"
+    assert user_file.read_text() == "user's own skill\n"
+
+
+def test_user_skills_rejects_copied_claude_entry(tmp_path: Path) -> None:
+    # CLI が installed・終了コード 0 を返しても、Claude Code 向けがコピーだと実体の更新を
+    # 追わないので、成功扱いにしない。
+    result = _run_user_skills(tmp_path, ["install-yomiyasu"], extra_env={"FAKE_SKILLS_CLAUDE_MODE": "copy"})
+
+    assert (tmp_path / "skills-hit").exists(), f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+def test_user_skills_refetches_managed_yomiyasu(tmp_path: Path) -> None:
+    # 導入済みであることを理由に取得を飛ばすと、Rebuild・update() が黙って古い版を使い続ける。
+    # 管理下の記録・実体・相対リンクがあっても npx を呼び、記録の commit を新しい値にする。
+    home = tmp_path / "home"
+    skill_dir = home / ".agents/skills/yomiyasu"
+    (skill_dir / "scripts").mkdir(parents=True)
+    (skill_dir / "references").mkdir()
+    (skill_dir / "SKILL.md").write_text("managed skill\n")
+    claude_skills = home / ".claude/skills"
+    claude_skills.mkdir(parents=True)
+    (claude_skills / "yomiyasu").symlink_to("../../.agents/skills/yomiyasu")
+    lock = home / ".agents/.skill-lock.json"
+    lock.write_text(
+        json.dumps({"version": 3, "skills": {"yomiyasu": {"source": "nanaism/yomiyasu", "commit": "old"}}})
+    )
+
+    result = _run_user_skills(tmp_path, ["install-yomiyasu"], extra_env={"FAKE_SKILLS_COMMIT": "new"})
+
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert (tmp_path / "skills-hit").exists(), "the fetch must not be skipped"
+    assert json.loads(lock.read_text())["skills"]["yomiyasu"]["commit"] == "new"
+
+
+def test_user_skills_keeps_other_lock_records(tmp_path: Path) -> None:
+    # CLI が元の記録を引き継げず、ほかのスキルの記録を消して書き戻した場合、それを反映すると
+    # ホスト側のスキルの管理情報が黙って失われる。共有の記録のバイト列を変えない。
+    # 失敗は使い方誤り（2）ではなく失敗（1）で報告する。
+    lock = tmp_path / "home/.agents/.skill-lock.json"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(json.dumps({"version": 3, "skills": {"other": {"source": "example/other", "commit": "keep"}}}))
+    before = lock.read_bytes()
+
+    result = _run_user_skills(tmp_path, ["install-yomiyasu"], extra_env={"FAKE_SKILLS_DROP_OTHERS": "1"})
+
+    assert result.returncode == 1, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert lock.read_bytes() == before
