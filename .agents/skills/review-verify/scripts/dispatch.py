@@ -405,13 +405,14 @@ def dispatch(
     raw_skill = SKILL.read_bytes()
     body = raw_skill.decode("utf-8")
     skill = {"path": ".agents/skills/review-verify/SKILL.md", "sha256": hashlib.sha256(raw_skill).hexdigest()}
+    external = assigned_externally(config, "fix-check")
     prompt = (
         "Use review-verify in mode fix_check under the following complete input. "
         "For external execution the caller attaches observed verifier metadata after the response; "
         "leave unobservable identity unknown rather than pretending this is self. "
         "For self the caller executes these instructions. The provenance role is fix_check, not fix-check. "
         "Do not invoke another agent. Use only committed from/to and isolated execution. "
-        + _load_implement_task().shell_command_rules("exceptions")
+        + _load_implement_task().shell_command_rules("exceptions" if external else "writer")
         + " "
         "For an external agent, the writes that temporary probes need are the caller-authorized exceptions "
         "under the runner's work-scope lines; keep every probe inside them. "
@@ -450,7 +451,7 @@ def dispatch(
         + "\n\nApplied skill:\n"
         + body
     )
-    exceptions = fix_check_write_exceptions(repository) if assigned_externally(config, "fix-check") else ()
+    exceptions = fix_check_write_exceptions(repository) if external else ()
     payload_checks: list[dict[str, Any]] = []
     payload_check = make_payload_check(data, verified, payload_checks) if assignment["fallback"] else None
     chain: dict[str, Any] = {

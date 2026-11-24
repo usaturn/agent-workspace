@@ -2036,9 +2036,8 @@ def run(
                 progress=progress,
             )
     for role in role_prompts:
-        role_prompts[role] += "\n" + implement_task.shell_command_rules(
-            "writer" if role == "implement" else "exceptions"
-        )
+        external = role != "implement" and verifier.assigned_externally(selected, role)
+        role_prompts[role] += "\n" + implement_task.shell_command_rules("exceptions" if external else "writer")
     prompt = (
         "Perform ONLY the instruction for your actual Request.role from role_prompts. "
         "Never execute another role or invoke another agent. These prompts are independent complete inputs. "
