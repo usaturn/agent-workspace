@@ -435,19 +435,11 @@ PR ごとに次の順で行う。
 
 1. コメント本文を `RECORD_SESSION` の下のファイルに書く。
 2. `gh api "repos/<repo>/issues/<PR>/comments" --paginate` で対象の PR のコメントを読み、本文に同じ識別子があるコメントが見つかれば投稿せず、そのコメントの `html_url` を使う。
-3. 手順 1 の本文ファイルのパスを `BODY_FILE` に入れ、次のコマンドで検査する。新しい一時ディレクトリで空の除外ファイルを使い、作業ディレクトリの設定や本文中の `gitleaks:allow` で検出を除外しない。
+3. 手順 1 の本文ファイルを、親の main worktree を cwd にして、マージ済みの `secret_scan.py body-scan` で検査する。`--body` には本文ファイルの絶対パス、`--cwd` には自分が作った `RECORD_SESSION`（`body-scan` がその下に一時ディレクトリを作り、所有者を確かめる）を渡す。`body-scan` は空の除外ファイルを使い、`GITLEAKS_CONFIG`・`GITLEAKS_CONFIG_TOML` を外し、本文中の `gitleaks:allow` を無視して検査する。一時ディレクトリの作成と後片付けは `body-scan` が行うので、自分では作らず消さない。
 
    ```bash
-   (
-       scan_dir="$(mktemp -d)" || exit 1
-       trap 'rm -rf -- "${scan_dir:?}"' EXIT
-       : > "$scan_dir/ignore" || exit 1
-       (
-           CDPATH= cd -- "$scan_dir" || exit 1
-           env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML \
-               gitleaks stdin --redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path ./ignore
-       )
-   ) < "$BODY_FILE"
+   cd -P -- "$PARENT" && uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/.agents/scripts/secret_scan.py" \
+     body-scan --body "<本文ファイルの絶対パス>" --cwd "$RECORD_SESSION"
    ```
 
    検査が終了コード 0 のときだけ、`gh pr comment <PR の URL> --body-file <本文>` で投稿する。投稿先は「3. 読む記録」で決めた対象の PR の URL で指定し、PR 番号を渡さない。
