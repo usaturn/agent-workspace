@@ -236,6 +236,7 @@
       "runtime_source_read_authorized": true,
       "runtime_read_scope": "Phase 2 packets for 56 confirmed claims were presented to claude-code (G1), devin (G2) and pi (A with gpt-6.2-sol, E with gpt-6.1-sol); the acceptance reviewer ran in codex read-only. Every run was a fresh isolated session.",
       "jev_non_secret_key_material_send_authorized": true,
+      "jev_send_scope": "The true value above records the 2026-10-29 grant for non-secret material within the pilot-era source scope. The 2026-11-24 grants exclude Jev send and the private phase 2 access manifest records jev=false, so sending phase 2 data to Jev is not authorized until the user decides. Neither grant approves an API execution or a final payload; those gates stay false/null.",
       "final_runtime_packet_approved": true,
       "final_runtime_packet_status": "phase 2 packets exported per claim and role through the ledger, each scanned with gitleaks before presentation",
       "private_publication_approved": false,
@@ -289,7 +290,7 @@
   "current_result": {
     "issue": 832,
     "status": "data_prepared",
-    "data_ready": false,
+    "data_ready": true,
     "eligible_real_records": 56,
     "claim_inventory_denominator": null,
     "denominator_status": "phase 2 opened batches: 56 confirmed leaves + 1 excluded (fix suggestion, not an assertion) + 1 held for a user split decision + 2 unresolved leaves + 4 failed (state over 16,384 bytes) + 1 missing (no recorded location) = 65; split parents are lineage only. The pilot candidate slots remain incomplete, so the combined denominator stays null. 775 candidates in unopened batches are outside the preregistered stop.",
@@ -299,7 +300,6 @@
     "performance": null,
     "data_preparation_cost": {
       "controller_active_seconds_by_stage": {
-        "planning_approx_including_user_wait": 622,
         "setup_probes_permissions": 291,
         "selection": 332,
         "drafting": 245,
@@ -308,6 +308,7 @@
         "adjudication": 138,
         "storage": 151
       },
+      "planning_seconds_approx_including_user_wait": 622,
       "model_run_seconds_sum": {
         "g1": 805,
         "g2": 4024,
@@ -316,9 +317,9 @@
         "acceptance_reviewer": 2118
       },
       "claims": 56,
-      "note": "Phase 2 only. Drafting was scripted from recorded locations; no name/path rewriting was needed or performed. Model seconds are sums over parallel runs, not active time. The Jev-assisted arm (J) is unmeasured, so no reduction ratio exists."
+      "note": "Phase 2 only. Planning (622 s) is an approximation that includes waiting for the user, so it is kept outside controller_active_seconds_by_stage (.agents/execution-budget.md excludes user wait from active time). Drafting was scripted from recorded locations; no name/path rewriting was needed or performed. Model seconds are sums over parallel runs, not active time. The Jev-assisted arm (J) is unmeasured, so no reduction ratio exists."
     },
-    "reason": "Phase 2 drew candidates from the #835 review-eval ledger with a preregistered order and stop rule, excluded 14 known-family PRs, drafted bounded states from recorded locations, and had an independent acceptance reviewer check claim units, verbatim text, leakage, citations and cross-PR relations before labels. Split was fixed by family before labels. G1/G2 labelled 56 claims (2 held-out claims lack G2 after one retry), A adjudicated 26 disagreements, blind E and deterministic abstention cover all 56, and held-out gold/predictions are sealed. Calibration (12 incl. 2 pilot records) selects semantic_consistency provisionally. Coordinator confirmation and the result PR merge remain; no Jev call or held-out score.",
+    "reason": "Phase 2 drew candidates from the #835 review-eval ledger with a preregistered order and stop rule, excluded 14 known-family PRs, drafted bounded states from recorded locations, and had an independent acceptance reviewer check claim units, verbatim text, leakage, citations and cross-PR relations before labels. Split was fixed by family before labels. G1/G2 labelled 56 claims (2 held-out claims lack G2 after one retry), A adjudicated 26 disagreements, blind E and deterministic abstention cover all 56 phase 2 claims (the 2 pilot calibration records have blind E only), and held-out gold/predictions are sealed. Calibration (12 incl. 2 pilot records) selects semantic_consistency provisionally. The #330 coordinator confirmed the #391 revision 7 mapping and the counting rule; no Jev call or held-out score.",
     "result_revision": "phase2-20261124-1",
     "pilot_candidates": 3,
     "unresolved_pilot_candidates": 1,
@@ -352,12 +353,12 @@
       "coordinator confirms corpus metrics/roles/hashes/access mapping matches #391 revision7",
       "necessary PR merged to main"
     ],
-    "current": "Phase 2: 12 calibration (10 ledger + 2 pilot) and 44 held-out eligible records from 19 families, all Japanese, 22 held-out claims with grammatical negation; blind E and deterministic baselines recorded; held-out gold/predictions sealed; calibration-only use selection is provisional semantic_consistency; private corpus v3 restored on the same host. Coordinator confirmation and the result PR merge remain. data_ready=false.",
-    "downstream": "#391 selection additionally requires #832 closed/completed AND data_ready. The result PR must not close #832, release #391 or imply API Go. No merge authorized in this run."
+    "current": "Phase 2: 12 calibration (10 ledger + 2 pilot) and 44 held-out eligible records from 19 families, all Japanese, 22 held-out claims with grammatical negation; blind E for all 56 phase 2 claims and both pilot calibration records, deterministic abstention for the 56 phase 2 claims (not run for the 2 pilot records, accepted by the coordinator as a narrow exception); held-out gold/predictions sealed; calibration-only use selection is provisional semantic_consistency; private corpus v3 restored on the same host. The #330 coordinator confirmed the #391 revision 7 mapping on 2026-11-24 (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090). With result PR #1358 and the coordinator follow-up PR merged, data_ready=true.",
+    "downstream": "#391 selection additionally requires #832 closed/completed AND data_ready. #832 is completed after the coordinator follow-up PR merges; neither PR implies API Go or authorizes Jev send."
   },
   "issue391_mapping": {
     "revision": 7,
-    "confirmation": "pending coordinator; definitions proposed here are not confirmed readiness",
+    "confirmation": "confirmed by the #330 coordinator on 2026-11-24: definitions, roles, hashes and data location/access/restore match #391 revision 7 (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090). This confirms the mapping only; nothing here is measured, calibrated or a Go.",
     "same_input_and_independence": [
       "inventory",
       "gold",
@@ -372,7 +373,7 @@
     "total_workflow_time_20": "baselines.timing and freeze.held_out_gate.time_formula",
     "counts_recall_latency_usage_cost_tokens_uncertainty": "freeze.held_out_gate.reporting",
     "hash_freeze_model_changes": "hash.projections, model_run and freeze.invalidation",
-    "live_authorization": "permissions.current_authorization preserves existing bounded source/runtime and Jev non-secret-key-material grants; budget.live_allowed_now remains false. #391 account/API access confirmation, final payload creation/hash approval and request/currency execution gates remain pending; #832 calls=0."
+    "live_authorization": "permissions.current_authorization records the existing bounded source/runtime grants and the 2026-10-29 Jev non-secret-material grant for the pilot-era source scope only (see jev_send_scope); sending phase 2 data is not authorized. budget.live_allowed_now remains false. #391 account/API access confirmation, the user's decision on sending phase 2 data, final payload creation/hash approval and request/currency execution gates remain pending; #832 calls=0."
   },
   "result_revision": "phase2-20261124-1"
 }
