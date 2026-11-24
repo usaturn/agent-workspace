@@ -38,6 +38,7 @@ mkdir -p \
   "${HOME}/.codex" \
   "${HOME}/.gemini" \
   "${HOME}/.claude" \
+  "${HOME}/.agents" \
   "${HOME}/.config/gh" \
   "${HOME}/.pi" \
   "${HOME}/.cursor" \

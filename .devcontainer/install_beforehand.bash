@@ -7,7 +7,7 @@ set -u
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup、ResoLoop の開発ツールの導入）だけを明示的に続行させるため、
 # スクリプト全体には set -e を付けない。ResoLoop の導入に失敗した場合は最後に ERROR で終える。
-readonly STEP_TOTAL=33
+readonly STEP_TOTAL=34
 STEP_NUMBER=0
 RESOLOOP_TOOLCHAIN_FAILED=0
 
@@ -218,10 +218,13 @@ for dir in \
     "${HOME}/.config/gh" \
     "${HOME}/.config/gcloud" \
     "${HOME}/.claude" \
+    "${HOME}/.claude/skills" \
     "${HOME}/.codex" \
     "${HOME}/.gemini" \
     "${HOME}/.pi" \
-    "${HOME}/.cursor"; do
+    "${HOME}/.cursor" \
+    "${HOME}/.agents" \
+    "${HOME}/.agents/skills"; do
     if ! ensure_user_writable_dir "$dir"; then
         fail "Failed to prepare writable directory: ${dir}"
     fi
@@ -825,11 +828,19 @@ if ! install_ctx7_cli; then
 fi
 
 step "Installing the shared skills (herdr / find-skills)"
-if ! npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi; then
-    fail "Failed to install the herdr skill."
+if ! install -m 0755 .devcontainer/user-skills.py "${HOME}/.local/bin/user-skills"; then
+    fail "Failed to place user-skills."
 fi
-if ! npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi; then
-    fail "Failed to install the find-skills skill."
+if ! "${HOME}/.local/bin/user-skills" guard herdr -- npx -y skills add herdrdev/herdr --skill herdr -g -y -a claude-code -a pi; then
+    fail "Failed to install the herdr skill. Retry with: bash .devcontainer/install_beforehand.bash"
+fi
+if ! "${HOME}/.local/bin/user-skills" guard find-skills -- npx -y skills add vercel-labs/skills@find-skills -g -y -a claude-code -a pi; then
+    fail "Failed to install the find-skills skill. Retry with: bash .devcontainer/install_beforehand.bash"
+fi
+
+step "Installing the yomiyasu skill"
+if ! "${HOME}/.local/bin/user-skills" install-yomiyasu; then
+    fail "Failed to install the yomiyasu skill (nanaism/yomiyasu). Retry with: user-skills install-yomiyasu"
 fi
 
 step "Installing uv"
