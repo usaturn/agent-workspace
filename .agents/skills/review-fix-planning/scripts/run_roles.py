@@ -19,12 +19,13 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, chdir, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Literal, NotRequired, TypedDict, cast
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
@@ -43,6 +44,7 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, AdapterContext, AdapterOutcome, LaunchSpec, load_adapter  # noqa: E402
 from tools.agent_runner.config import validate_config  # noqa: E402
+from tools.agent_runner.environ import secret_values  # noqa: E402
 from tools.agent_runner.models import (  # noqa: E402
     Attempt,
     BatchResult,
@@ -80,6 +82,7 @@ review_identity = load_module("planning_review_identity", ROOT / ".agents/skills
 implement_task = load_module(
     "planning_roles_implement_task", ROOT / ".agents/skills/issue-to-pr/scripts/implement_task.py"
 )
+secret_scan = load_module("planning_secret_scan", ROOT / ".agents/scripts/secret_scan.py")
 
 LOCK_SCHEMA = "review-fix-planning/review-lock/v1"
 RESERVATION_SCHEMA = "review-fix-planning/self-review-reservation/v1"
@@ -1168,6 +1171,11 @@ def write_exceptions(config: Config, data: RoleInput) -> tuple[str, ...]:
         lines += [
             f"{line} (fix-check role only)" for line in verifier.fix_check_write_exceptions(Path(data.repository))
         ]
+        lines.append(
+            "fix-check-result.json in the parent directory of your work worktree "
+            "(<output_dir>/<request id>/attempt-<n>/fix-check-result.json): write it once with the JSON the role "
+            "prompt describes; never write any other file there (fix-check role only)"
+        )
     return tuple(lines)
 
 
@@ -1301,12 +1309,17 @@ _COLLECTED_ROLE: ContextVar[str | None] = ContextVar("collected_role", default=N
 
 
 class _RoleAwareAdapter:
-    def __init__(self, inner: Adapter) -> None:
+    def __init__(self, inner: Adapter, secrets: set[str] | None = None) -> None:
         self._inner = inner
+        self._secrets = secrets
         self.capabilities = inner.capabilities
 
     def prepare(self, context: AdapterContext) -> LaunchSpec:
-        return self._inner.prepare(context)
+        spec = self._inner.prepare(context)
+        # 起動した process の環境に加えて、各試行の LaunchSpec.env の秘密の実値も起動側のメモリにだけ集める。
+        if self._secrets is not None:
+            self._secrets.update(secret_values(dict(spec.env)))
+        return spec
 
     def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
         # runner は collect の直後、同じ coroutine で payload_check を呼ぶ。
@@ -1569,6 +1582,87 @@ def _attach_self_review_runner(batch: BatchResult, self_review: Sequence[Mapping
 
 def _attempts_stopped(batch: BatchResult) -> bool:
     return all(attempt.stop_confirmed for result in batch.results for attempt in result.attempts)
+
+
+def _saved_result_contains_secret(value: Any, secrets: set[str]) -> bool:
+    """デコードした JSON のすべての文字列（キーと値）に秘密の実値が部分文字列として含まれるか。"""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if any(secret in item for secret in secrets):
+                return True
+        elif isinstance(item, dict):
+            members = cast(dict[str, Any], item)
+            stack.extend(members.keys())
+            stack.extend(members.values())
+        elif isinstance(item, list):
+            stack.extend(cast(list[Any], item))
+    return False
+
+
+def _inspect_saved_fix_check(
+    result: Result,
+    *,
+    token: str,
+    secrets: set[str],
+    config: Config,
+    skill: Mapping[str, str],
+    run_id: str,
+) -> dict[str, Any]:
+    """fix-check の保存結果を起動側で検査し、receipt の saved_result の記録を作る。
+
+    試行を新しい順に調べて保存ファイルがある最初の試行を選び、読んだ内容を秘密の検査とハッシュの計算の両方に使う。
+    内容と秘密の値は記録せず、使えないときは理由だけを unavailable に残す。
+    """
+    record: dict[str, Any] = {
+        "token": token,
+        "file_name": verifier.SAVED_RESULT_FILE,
+        "path": None,
+        "sha256": None,
+        "checked": [],
+        "unavailable": None,
+        "attempt": None,
+        "verifier": None,
+    }
+    chosen: tuple[int, Attempt, Path] | None = None
+    for number in range(len(result.attempts), 0, -1):
+        attempt = result.attempts[number - 1]
+        if attempt.request_path is None:
+            continue
+        candidate = attempt.request_path.parent / verifier.SAVED_RESULT_FILE
+        if candidate.exists():
+            chosen = (number, attempt, candidate)
+            break
+    if chosen is None:
+        record["unavailable"] = "no saved result"
+        return record
+    number, attempt, path = chosen
+    record["attempt"] = number
+    record["path"] = str(path.absolute())
+    record["verifier"] = verifier.attempt_verifier(attempt, config, skill, run_id=run_id, request_id=result.request_id)
+    try:
+        content = verifier.read_saved_result(path)
+    except OSError, ValueError:
+        record["unavailable"] = "cannot read saved result"
+        return record
+    record["sha256"] = hashlib.sha256(content).hexdigest()
+    try:
+        document = json.loads(content.decode("utf-8"))
+    except UnicodeDecodeError, ValueError, RecursionError:
+        record["unavailable"] = "saved result is not UTF-8 JSON"
+        return record
+    record["checked"].append("runner_secrets")
+    if _saved_result_contains_secret(document, secrets):
+        record["unavailable"] = "runner secret value found"
+        return record
+    # body_scan と同じく、内容を一時ディレクトリに置いて gitleaks を 1 回起動する。
+    with tempfile.TemporaryDirectory() as temp, chdir(temp):
+        scanned = secret_scan.scan([content], workdir=Path(temp), argv=None, timeout=120)
+    record["checked"].append("gitleaks")
+    if scanned.failed or scanned.flagged:
+        record["unavailable"] = "gitleaks"
+    return record
 
 
 def _run_exit_code(
@@ -1970,6 +2064,7 @@ def run(
         _read_input_json(fix_input, "fix_context")
     context = None
     recovery: Path | None = None
+    token: str | None = None
     if phase == "self-review":
         if fix_input is None:
             raise RoleInputError("self-review requires fix_input")
@@ -2015,6 +2110,15 @@ def run(
             + "\nApplied skill:\n"
             + context["skill_body"]
         )
+        if verifier.assigned_externally(selected, "fix-check"):
+            token = uuid4().hex
+            role_prompts["fix-check"] += (
+                "\nBefore your final response, write the same JSON object, with two extra keys "
+                f'"token": "{token}" and "request_sha256": <SHA-256 hex of the request.json in the parent '
+                "directory of your work worktree>, to fix-check-result.json in that same parent directory, "
+                "once, with no other content. Then return the final response as usual. "
+                "If you cannot return the final response, the caller can still check that file."
+            )
         if recover_from is not None:
             recovery = _recover_review(
                 planning_file,
@@ -2052,6 +2156,7 @@ def run(
             ensure_ascii=False,
         )
     )
+    secrets: set[str] = set(secret_values(dict(os.environ))) if phase == "self-review" else set()
     progress.stage = "launch"
     progress.launched = True
     batch = run_workflow(
@@ -2062,7 +2167,7 @@ def run(
         revision=data.revision,
         concurrency=1 if phase == "implement" else 2,
         output_dir=output_dir,
-        adapter_loader=(lambda runtime: _RoleAwareAdapter(adapter_loader(runtime)))
+        adapter_loader=(lambda runtime: _RoleAwareAdapter(adapter_loader(runtime), secrets))
         if phase == "self-review"
         else adapter_loader,
         write_exceptions=exceptions,
@@ -2131,6 +2236,15 @@ def run(
         )
         if state == "self":
             receipt["prompt"] = role_prompts["fix-check"]
+        if token is not None and stopped and not batch.outside_changes and len(fixed_results) == 1 and state != "self":
+            receipt["saved_result"] = _inspect_saved_fix_check(
+                fixed_results[0],
+                token=token,
+                secrets=secrets,
+                config=selected,
+                skill=context["skill"],
+                run_id=batch.run_id,
+            )
         (receipt_dir / "dispatch.json").write_text(
             json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
