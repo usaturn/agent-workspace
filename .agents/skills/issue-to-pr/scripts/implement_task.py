@@ -390,8 +390,9 @@ _SHELL_COMMON = (
     "could not do or check."
 )
 _SHELL_READ_ONLY = (
-    " You are read-only here: do not write scripts or other files, change permissions, prepare fixtures, or delete "
-    "anything. Report a check that would need such a step as not checked."
+    " You are read-only here: do not write scripts, change permissions, prepare fixtures, or delete anything, "
+    "and do not write files other than the result this request asks you to return. Report a check that would "
+    "need such a step as not checked."
 )
 _SHELL_EXCEPTIONS = " Write only inside the exceptions listed under the runner's work-scope lines."
 _SHELL_CLEANUP = (
