@@ -47,13 +47,17 @@ def is_text(data: bytes) -> bool:
 def generate(xrift_kind: str, name: str, scratch: Path) -> tuple[Path, str]:
     argv = ["xrift", "create", xrift_kind, name, "-t", TEMPLATES[xrift_kind], "-y", "--skip-install"]
     try:
-        result = subprocess.run(argv, cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        # 内側の timeout の合計は helper の post_generate の上限（120 s）より小さくする（uv の起動時間が加わるため）。
+        result = subprocess.run(argv, cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=80)
         if result.returncode != 0:
             tail = (result.stderr or result.stdout).strip()[-500:]
             fail(f"xrift create が失敗しました（終了コード {result.returncode}）: {tail}")
-        version = subprocess.run(
+        version_result = subprocess.run(
             ["xrift", "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
-        ).stdout.strip()
+        )
+        version = version_result.stdout.strip()
+        if version_result.returncode != 0 or not version:
+            fail(f"xrift --version から版を取得できません（終了コード {version_result.returncode}）")
     except (OSError, subprocess.TimeoutExpired) as exc:
         fail(f"xrift を実行できません: {exc}")
     out = scratch / name

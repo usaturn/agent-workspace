@@ -7,15 +7,24 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const record = JSON.parse(readFileSync(join(root, 'scripts/template-assets.json'), 'utf8'))
 const mode = process.argv[2]
 
+function destination(asset) {
+  const target = resolve(root, asset.path)
+  if (!target.startsWith(root + sep)) {
+    console.error(`template asset path is outside the repository: ${asset.path}`)
+    process.exit(1)
+  }
+  return target
+}
+
 function missing() {
-  return record.assets.filter((asset) => !existsSync(join(root, asset.path)))
+  return record.assets.filter((asset) => !existsSync(destination(asset)))
 }
 
 function uncommitted() {
@@ -66,8 +75,14 @@ if (mode === 'check') {
         problems.push(`${asset.path}: content differs from the record`)
         continue
       }
-      mkdirSync(dirname(join(root, asset.path)), { recursive: true })
-      copyFileSync(source, join(root, asset.path))
+      const target = destination(asset)
+      // dangling symlink は existsSync では無いことになるので、lstat で写し先を確かめる（リンク先へ書き込まない）。
+      if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) {
+        problems.push(`${asset.path}: destination already exists (not overwriting)`)
+        continue
+      }
+      mkdirSync(dirname(target), { recursive: true })
+      copyFileSync(source, target)
       console.log(`restored ${asset.path}`)
     }
     if (problems.length > 0) {
