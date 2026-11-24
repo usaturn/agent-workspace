@@ -893,7 +893,8 @@ def final_payload(batch: Mapping[str, Any]) -> object:
 
 SAVED_RESULT_FILE = "fix-check-result.json"
 SAVED_RESULT_LIMIT = 1 << 20
-_SAVED_RESULT_STATES = frozenset({"response_failed", "invalid_result", "missing_result"})
+SAVED_RESULT_STATES = frozenset({"response_failed", "invalid_result", "missing_result"})
+SAVED_RESULT_METADATA_KEYS = frozenset({"token", "request_sha256"})
 
 
 def read_saved_result(path: Path) -> bytes:
@@ -909,6 +910,82 @@ def read_saved_result(path: Path) -> bytes:
     if len(content) > SAVED_RESULT_LIMIT:
         raise ValueError("saved result exceeds the size limit")
     return content
+
+
+def evaluate_saved_candidate(
+    attempt: Mapping[str, Any],
+    *,
+    run_id: object,
+    request_id: object,
+    token: object,
+    data: FixInput,
+    input_verified: Mapping[str, Any],
+) -> tuple[dict[str, Any], bytes] | list[str]:
+    """1 つの試行の保存結果が候補ごとの受け取り条件をすべて満たすか評価する。
+
+    満たすときは (照合用メタデータを除いた本文, 読んだバイト列) を、満たさないときは理由の一覧を返す。
+    起動側の候補選び（run_roles.py）と accept の saved_result_payload がこの同じ評価を使う。
+    本文の検査は最終応答と同じ inspect_payload で、Git の観測の失敗は make_payload_check と同じく
+    保留として accept に判断を任せる（秘密を消す前の例外の文や戻り値は記録しない）。
+    """
+    reasons: list[str] = []
+    if attempt.get("stop_confirmed") is not True:
+        reasons.append("stop not confirmed")
+    if attempt.get("exit_code") != 0:
+        reasons.append("exit code is not 0")
+    if attempt.get("state") not in SAVED_RESULT_STATES:
+        reasons.append("state is not a lost final response")
+    request_path = absolute_path(attempt.get("request_path"))
+    if request_path is None:
+        reasons.append("the saved attempt has no request.json")
+        return reasons
+    request_bytes: bytes | None = None
+    try:
+        request_bytes = request_path.read_bytes()
+        request = Request.model_validate_json(request_bytes)
+    except OSError, ValueError:
+        reasons.append("request.json cannot be read")
+    else:
+        expected = (run_id, request_id, attempt.get("agent_id"), "fix-check")
+        if (request.run_id, request.request_id, request.agent_id, request.role) != expected:
+            reasons.append("request.json binding differs from the attempt record")
+        if str(request.work_dir) != str(attempt.get("work_dir")):
+            reasons.append("request.json work_dir differs from the attempt record")
+    path = request_path.parent / SAVED_RESULT_FILE
+    try:
+        content = read_saved_result(path)
+    except OSError, ValueError:
+        reasons.append("saved result cannot be read")
+        return reasons
+    try:
+        parsed = json.loads(content.decode("utf-8"))
+    except UnicodeDecodeError, ValueError, RecursionError:
+        reasons.append("saved result is not UTF-8 JSON")
+        return reasons
+    document = as_object(parsed)
+    if document is None:
+        reasons.append("saved result is not a JSON object")
+        return reasons
+    if document.get("token") != token:
+        reasons.append("token does not match")
+    if request_bytes is not None and document.get("request_sha256") != hashlib.sha256(request_bytes).hexdigest():
+        reasons.append("request_sha256 does not match")
+    body = {key: value for key, value in document.items() if key not in SAVED_RESULT_METADATA_KEYS}
+    try:
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError, ValueError:
+        reasons.append("saved result body cannot be encoded as UTF-8")
+        return reasons
+    if reasons:
+        return reasons
+    try:
+        _, _, errors = inspect_payload(load_review_findings(), data, body, None, input_verified)
+    except Exception:  # noqa: BLE001
+        # Git 等の観測失敗は accept に任せる。秘密を消す前の例外は記録しない。
+        return body, content
+    if errors:
+        return [f"saved result body fails {error['check']} at {error['location'] or 'payload'}" for error in errors]
+    return body, content
 
 
 def saved_result_payload(
@@ -942,24 +1019,7 @@ def saved_result_payload(
         if item.get("sensitive_paths"):
             reject(f"batch.results[0].attempts[{index}].sensitive_paths", "an attempt may hold secrets")
     attempt = as_object(attempts[number - 1]) or {}
-    if attempt.get("exit_code") != 0 or attempt.get("state") not in _SAVED_RESULT_STATES:
-        reject("saved_result.attempt", "the saved attempt did not end with exit 0 and a lost final response")
     request_path = absolute_path(attempt.get("request_path"))
-    request_bytes: bytes | None = None
-    if request_path is None:
-        reject("saved_result.attempt.request_path", "the saved attempt has no request.json")
-    else:
-        try:
-            request_bytes = request_path.read_bytes()
-            request = Request.model_validate_json(request_bytes)
-        except OSError, ValueError:
-            reject("saved_result.attempt.request_path", "the saved attempt request.json cannot be read")
-        else:
-            expected = (batch.get("run_id"), result.get("request_id"), attempt.get("agent_id"), "fix-check")
-            if (request.run_id, request.request_id, request.agent_id, request.role) != expected:
-                reject("saved_result.attempt.request_path", "request.json binding differs from the attempt record")
-            if str(request.work_dir) != str(attempt.get("work_dir")):
-                reject("saved_result.attempt.work_dir", "request.json work_dir differs from the attempt record")
     path = absolute_path(record.get("path"))
     expected_path = request_path.parent / SAVED_RESULT_FILE if request_path is not None else None
     if path is None or expected_path is None or path != expected_path:
@@ -972,25 +1032,30 @@ def saved_result_payload(
         return None, None, errors
     if hashlib.sha256(content).hexdigest() != record.get("sha256"):
         reject("saved_result.sha256", "the saved result changed after the caller checked it for secrets")
-    try:
-        parsed = json.loads(content.decode("utf-8"))
-    except UnicodeDecodeError, ValueError:
-        reject("saved_result.path", "the saved result is not UTF-8 JSON")
-        return None, None, errors
-    document = as_object(parsed)
-    if document is None:
-        reject("saved_result.path", "the saved result is not a JSON object")
-        return None, None, errors
-    if document.get("token") != record.get("token"):
-        reject("saved_result.token", "the saved result belongs to another fix-check request")
-    if request_bytes is not None and document.get("request_sha256") != hashlib.sha256(request_bytes).hexdigest():
-        reject("saved_result.request_sha256", "the saved result belongs to another attempt")
     verifier = as_object(record.get("verifier"))
     if verifier is None:
         reject("saved_result.verifier", "the saved result has no observed verifier")
+    try:
+        data = FixInput.model_validate(saved.get("request"))
+    except ValidationError:
+        reject("saved_result.request", "the saved result has no readable fix input")
+        return None, None, errors
+    # 候補ごとの受け取り条件は起動側の候補選びと同じ評価で確かめ直す。
+    outcome = evaluate_saved_candidate(
+        attempt,
+        run_id=batch.get("run_id"),
+        request_id=result.get("request_id"),
+        token=record.get("token"),
+        data=data,
+        input_verified=as_object(saved.get("verified")) or {},
+    )
+    if isinstance(outcome, list):
+        for reason in outcome:
+            reject("saved_result", reason)
+        return None, None, errors
+    payload, _ = outcome
     if errors:
         return None, None, errors
-    payload = {key: value for key, value in document.items() if key not in {"token", "request_sha256"}}
     return payload, verifier, []
 
 

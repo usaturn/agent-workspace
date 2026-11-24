@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -1330,3 +1331,243 @@ def test_reemitted_report_launches_the_reviewer_once_and_keeps_one_reservation(t
             adapter_loader=self_review_adapter,
         )
     assert launches(scenario) == 2
+
+
+FINDINGS_HELPERS = Path(__file__).resolve().parents[3] / "scripts/tests/test_review_findings.py"
+
+
+def saved_fix_check_inputs(tmp_path: Path) -> tuple[dict[str, Any], Path, dict[str, Any], dict[str, Any]]:
+    """accept の本文の検査を通る有効な v2 fix_check と、それを保存する run の入力一式を作る。"""
+    spec = importlib.util.spec_from_file_location("run_roles_findings_helpers", FINDINGS_HELPERS)
+    assert spec is not None and spec.loader is not None
+    h: Any = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = h
+    spec.loader.exec_module(h)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "fixture")
+    git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "user.email", "fixture@example.invalid")
+    (repo / "tool.py").write_text("a = 1\n", encoding="utf-8")
+    (repo / "README.md").write_text("LIMIT_VALUE を守る\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    source = git(repo, "rev-parse", "HEAD")
+    (repo / "tool.py").write_text("a = LIMIT_VALUE\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fix")
+    target = git(repo, "rev-parse", "HEAD")
+    fix_id = f"claude-opus-5-5#H-1@{source[:12]}"
+    claims = {
+        "fix_ids": [fix_id],
+        "claims": [
+            {"id": "C-1", "fix_id": fix_id, "claim": "LIMIT_VALUE を使う", "source": "Spec Fix F1", "kind": "static"}
+        ],
+    }
+    inventory = h.review_findings.statement_candidates(
+        repo, source, target, generated_at="2026-10-08T00:00:00Z", claims=claims
+    )
+    document = h.document_v2("verified")
+    shape = h.fix_check()
+    for key in ("mode", "reviewed_head", "fix_check", "findings", "statement_candidates"):
+        document[key] = shape[key]
+    text = json.dumps(document)
+    for old, new in ((h.HEAD, source), (h.FIX, target)):
+        text = text.replace(old, new)
+    document = json.loads(text)
+    document["fix_check"]["fix_ids"] = [fix_id]
+    document["statement_candidates"] = {
+        "file": f"{target[:12]}.statement-candidates.json",
+        "judgments": [{"ids": ["S-1"], "result": "unrelated", "basis": "別の説明"}],
+    }
+    document["findings"][0]["statement_sites"] = []
+    check = {
+        "command": "git show HEAD:tool.py",
+        "head": target,
+        "mode": "executed",
+        "exit_code": 0,
+        "result": "LIMIT_VALUE を使う",
+        "artifact": "tool.py",
+    }
+    document["fix_evidence"] = {
+        "claims": [{"id": "C-1", "result": "holds", "basis": "読んだ", "checks": [check], "findings": []}],
+        "files": [
+            {
+                "path": "tool.py",
+                "result": "passed",
+                "rule": "AGENTS.md: lint",
+                "basis": "lint 実行",
+                "checks": [check],
+                "findings": [],
+            }
+        ],
+    }
+    document["pr"] = {"repository": "usaturn/maatlog-poc", "number": 900}
+    h.review_findings.validate_document(document)
+    h.review_findings.check_statement_judgments(document, inventory)
+    request = {
+        "repository": str(repo),
+        "source_head": source,
+        "revision": target,
+        "pr": {"repository": "usaturn/maatlog-poc", "number": 900},
+        "prompt": {
+            name: f"{name}: inspect all assigned committed input" for name in ("implement", "self-review", "fix-check")
+        },
+    }
+    actor: dict[str, Any] = {
+        "model": "fixture",
+        "runtime": "pi",
+        "provenance": {
+            "agent_id": "self",
+            "role": "decide",
+            "provider": "unknown",
+            "effort": "unknown",
+            "session_id": "unknown",
+            "cli_version": "unknown",
+            "run_id": "unknown",
+            "request_id": "unknown",
+            "skills": [],
+        },
+    }
+    planning = tmp_path / "verified" / f"{source[:12]}.planning.json"
+    planning.parent.mkdir()
+    planning.write_text(
+        json.dumps(
+            {
+                "schema": "review-findings/v2",
+                "kind": "planning",
+                "pr": request["pr"],
+                "reviewed_head": source,
+                "planner": actor,
+                "verified_file": f"verified/{source[:12]}.json",
+                "stages": {"decide_seconds": None, "fix_seconds": None, "fix_check_seconds": []},
+                "fix_checks": [],
+                "outcome": "stopped",
+                "comment_id": None,
+                "activities": [],
+                "rework": [],
+            }
+        )
+    )
+    review_dir = tmp_path / "fix-staging"
+    review_dir.mkdir()
+    verified_file = review_dir / "verified-input.json"
+    verified_file.write_text(
+        json.dumps(
+            {
+                "schema": "review-findings/v1",
+                "kind": "verified",
+                "mode": "cycle",
+                "pr": request["pr"],
+                "reviewed_head": source,
+                "base": source,
+                "verifier": {"model": "fixture", "runtime": "pi"},
+                "skill": {"path": ".agents/skills/review-verify/SKILL.md", "sha256": "0" * 64},
+                "timing": {"started_at": "2026-10-08T06:00:00Z", "finished_at": "2026-10-08T06:00:00Z", "seconds": 0},
+                "inputs": [],
+                "coverage": {"closed": [], "remaining": []},
+                "findings": [],
+                "accuracy": {"reviewers": [], "find_seconds": {}, "verify_seconds": 0},
+            }
+        )
+    )
+    fix_input = {
+        "repository": str(repo),
+        "from": source,
+        "to": target,
+        "fix_ids": [fix_id],
+        "fix_sections": "## Fix\nCorrect the introduced defect; relevant checks passed.",
+        "verified_file": str(verified_file),
+        "review_dir": str(review_dir),
+    }
+    return request, planning, fix_input, {"verified": document, "inventory": inventory}
+
+
+class SavedResultAdapter:
+    """fix-check の担当が依頼の token と request.json の SHA-256 で本文を保存し、最終応答を失う。"""
+
+    capabilities = Capabilities()
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    def __call__(self, runtime: str) -> SavedResultAdapter:
+        return self
+
+    def prepare(self, context: AdapterContext) -> LaunchSpec:
+        code = (
+            "import hashlib, json, pathlib, re, sys\n"
+            "request = json.load(sys.stdin)\n"
+            "role_prompts = json.loads(request['prompt'].split('approval.\\n', 1)[1])['role_prompts']\n"
+            "token = re.search(r'\"token\": \"([0-9a-f]{32})\"', role_prompts['fix-check']).group(1)\n"
+            "directory = pathlib.Path(sys.argv[1]).parent\n"
+            "request_sha256 = hashlib.sha256((directory / 'request.json').read_bytes()).hexdigest()\n"
+            f"body = json.loads({json.dumps(json.dumps(self.body))})\n"
+            "body.update(token=token, request_sha256=request_sha256)\n"
+            "(directory / 'fix-check-result.json').write_text(\n"
+            "    json.dumps(body, ensure_ascii=False), encoding='utf-8')\n"
+        )
+        return LaunchSpec(
+            argv=(sys.executable, "-c", code, str(context.receipt_path)),
+            stdin=context.request.model_dump_json().encode(),
+        )
+
+    def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
+        identity = Identity(model=context.agent.model, session_id="fake-session")
+        if not context.receipt_path.exists():
+            return AdapterOutcome(identity=identity, state="response_failed")
+        return AdapterOutcome(Receipt.model_validate_json(context.receipt_path.read_bytes()), identity)
+
+
+def test_saved_fix_check_result_with_a_runner_secret_is_never_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """照合用の欄が正しく本文が公開できる保存結果でも、runner の秘密の実値を含めば受け取らない。
+
+    認証情報の漏れを守る表に出ない失敗の代表。秘密を含まない対照は同じ経路で受け取るので、
+    秘密の検査だけが拒否の理由になっていることを確かめる。
+    """
+    secret = "fixture-runner-secret-value"
+    monkeypatch.setenv("FIXTURE_API_KEY", secret)
+    for leak in (True, False):
+        case = tmp_path / ("leak" if leak else "clean")
+        case.mkdir()
+        request, planning, fix_input, body = saved_fix_check_inputs(case)
+        basis = "読んだ committed tool.py"
+        if leak:
+            basis += " " + secret
+        body["verified"]["fix_evidence"]["claims"][0]["basis"] = basis
+        body["verified"]["skill"] = {
+            "path": ".agents/skills/review-verify/SKILL.md",
+            "sha256": hashlib.sha256(mod.verifier.SKILL.read_bytes()).hexdigest(),
+        }
+        batch = mod.run(
+            config("self", "b"),
+            "self-review",
+            request,
+            case / "run",
+            planning_file=planning,
+            fix_input=fix_input,
+            adapter_loader=SavedResultAdapter(body),
+        )
+        receipt_dir = batch.artifact_dir / "fix-check-receipt"
+        saved = json.loads((receipt_dir / "dispatch.json").read_text(encoding="utf-8"))
+        roles = json.loads((batch.artifact_dir / "roles.json").read_text(encoding="utf-8"))
+        review_dir = Path(fix_input["review_dir"])
+        if leak:
+            assert saved["saved_result"]["unavailable"] is not None
+            assert roles["saved_fix_check"] is None
+            payload, _, _ = mod.verifier.saved_result_payload(saved, saved["batch"])
+            assert payload is None
+            with pytest.raises(mod.verifier.AcceptError):
+                mod.verifier.accept(receipt_dir)
+            assert not (review_dir / "verified").exists()
+        else:
+            assert saved["saved_result"]["unavailable"] is None
+            assert roles["saved_fix_check"] is not None and roles["rejection"] is None
+            result = mod.verifier.accept(receipt_dir)
+            assert sorted(Path(path).name for path in result.values()) == sorted(
+                path.name for path in (review_dir / "verified").iterdir()
+            )
+            published = json.loads(Path(result["fix_check"]).read_text(encoding="utf-8"))
+            assert published["fix_evidence"]["claims"][0]["basis"] == basis

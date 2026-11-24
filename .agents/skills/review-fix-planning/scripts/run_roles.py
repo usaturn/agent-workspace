@@ -1613,43 +1613,6 @@ def _saved_result_contains_secret(value: Any, secrets: set[str]) -> bool:
     return False
 
 
-def _saved_fix_check_candidate(
-    attempt: Attempt, request_path: Path, token: str
-) -> tuple[Path, bytes, dict[str, Any]] | str:
-    """試行と保存ファイルが受理候補の条件をすべて満たすか確かめる。
-
-    満たすときは (保存パス, 読んだバイト列, デコードした JSON object) を返す。満たさないときは
-    skipped に残す短い理由を返す。保存ファイルの有無は呼び出し側が先に調べる。
-    """
-    if not attempt.stop_confirmed:
-        return "stop not confirmed"
-    if attempt.exit_code != 0:
-        return "exit code is not 0"
-    if attempt.state not in {"response_failed", "invalid_result", "missing_result"}:
-        return "state is not a lost final response"
-    try:
-        request_bytes = request_path.read_bytes()
-    except OSError:
-        return "request.json cannot be read"
-    path = request_path.parent / verifier.SAVED_RESULT_FILE
-    try:
-        content = verifier.read_saved_result(path)
-    except OSError, ValueError:
-        return "saved result cannot be read"
-    try:
-        parsed = json.loads(content.decode("utf-8"))
-    except UnicodeDecodeError, ValueError, RecursionError:
-        return "saved result is not UTF-8 JSON"
-    if not isinstance(parsed, dict):
-        return "saved result is not a JSON object"
-    document = cast(dict[str, Any], parsed)
-    if document.get("token") != token:
-        return "token does not match"
-    if document.get("request_sha256") != hashlib.sha256(request_bytes).hexdigest():
-        return "request_sha256 does not match"
-    return path, content, document
-
-
 def _inspect_saved_fix_check(
     result: Result,
     *,
@@ -1658,15 +1621,17 @@ def _inspect_saved_fix_check(
     config: Config,
     skill: Mapping[str, str],
     run_id: str,
+    data: Any,
+    input_verified: Mapping[str, Any],
 ) -> dict[str, Any]:
     """fix-check の保存結果を起動側で検査し、receipt の saved_result の記録を作る。
 
-    試行を新しい順に調べ、試行の条件（停止確認・終了コード 0・最終応答を失った state・読める request.json）と
-    ファイルの条件（安全に読める・UTF-8 の JSON object・token と request_sha256 の一致）をすべて満たす
-    最初の試行を選ぶ。条件を満たさない試行は理由を skipped に残して次へ進む（ファイルの無い試行は記録しない）。
-    秘密の検査（runner の実値・gitleaks）は照合用メタデータ（token・request_sha256）を除いた本文だけを対象にし、
-    ハッシュは読んだファイル全体のバイト列で計算する。内容と秘密の値は記録せず、使えないときは理由だけを
-    unavailable に残す。
+    試行を新しい順に調べ、accept と共有の候補ごとの受け取り条件（evaluate_saved_candidate: 試行・ファイル・
+    binding・本文）を通り、実測の verifier を作れる最初の試行を選ぶ。条件を満たさない試行は理由を skipped に
+    残して次へ進む（ファイルの無い試行は記録しない）。秘密の検査（runner の実値・gitleaks）は選んだ試行の
+    本文（照合用メタデータ token・request_sha256 を除く）だけを対象にし、ハッシュは読んだファイル全体の
+    バイト列で計算する。選んだ本文に秘密があれば先行へ戻らず batch 全体の停止にする。内容と秘密の値は
+    記録せず、使えないときは理由だけを unavailable に残す。
     """
     skipped: list[dict[str, Any]] = []
     record: dict[str, Any] = {
@@ -1681,7 +1646,7 @@ def _inspect_saved_fix_check(
         "skipped": skipped,
     }
     saw_file = False
-    chosen: tuple[int, Attempt, Path, bytes, dict[str, Any]] | None = None
+    chosen: tuple[int, Path, dict[str, Any], bytes, dict[str, Any]] | None = None
     for number in range(len(result.attempts), 0, -1):
         attempt = result.attempts[number - 1]
         request_path = attempt.request_path
@@ -1690,22 +1655,32 @@ def _inspect_saved_fix_check(
         if not (request_path.parent / verifier.SAVED_RESULT_FILE).exists():
             continue
         saw_file = True
-        outcome = _saved_fix_check_candidate(attempt, request_path, token)
-        if isinstance(outcome, str):
-            skipped.append({"attempt": number, "reason": outcome})
+        outcome = verifier.evaluate_saved_candidate(
+            attempt.model_dump(mode="json"),
+            run_id=run_id,
+            request_id=result.request_id,
+            token=token,
+            data=data,
+            input_verified=input_verified,
+        )
+        if isinstance(outcome, list):
+            skipped.append({"attempt": number, "reason": "; ".join(cast(list[str], outcome))})
             continue
-        path, content, document = outcome
-        chosen = (number, attempt, path, content, document)
+        body, content = outcome
+        observed = verifier.attempt_verifier(attempt, config, skill, run_id=run_id, request_id=result.request_id)
+        if observed is None:
+            skipped.append({"attempt": number, "reason": "no observed verifier for the attempt"})
+            continue
+        chosen = (number, request_path.parent / verifier.SAVED_RESULT_FILE, body, content, observed)
         break
     if chosen is None:
         record["unavailable"] = "no eligible saved result" if saw_file else "no saved result"
         return record
-    number, attempt, path, content, document = chosen
+    number, path, body, content, observed = chosen
     record["attempt"] = number
     record["path"] = str(path.absolute())
-    record["verifier"] = verifier.attempt_verifier(attempt, config, skill, run_id=run_id, request_id=result.request_id)
+    record["verifier"] = observed
     record["sha256"] = hashlib.sha256(content).hexdigest()
-    body = {key: value for key, value in document.items() if key not in {"token", "request_sha256"}}
     record["checked"].append("runner_secrets")
     if _saved_result_contains_secret(body, secrets):
         record["unavailable"] = "runner secret value found"
@@ -2281,8 +2256,9 @@ def run(
         else None
     )
     self_prompts = {result.role: role_prompts[result.role] for result in batch.results if result.state == "self"}
-    # 保存結果の検査は rejection の計算より前に行う。保存結果から回収できた fix-check は、終了コードと
-    # rejection では失敗に数えない（内容の検査は司令塔の accept が行う。runner の記録は書き換えない）。
+    # 保存結果の検査は rejection の計算より前に行う。候補ごとの受け取り条件（本文の検査を含む）は
+    # evaluate_saved_candidate で accept と共有する。保存結果から回収できた fix-check は、終了コードと
+    # rejection では失敗に数えない（runner の記録は書き換えない）。最終応答が success なら保存候補を読まない。
     fixed_batch: BatchResult | None = None
     saved_result: dict[str, Any] | None = None
     saved_fix_check: str | None = None
@@ -2304,7 +2280,13 @@ def run(
                 "assignments": {"fix-check": batch.assignments["fix-check"]},
             }
         )
-        if token is not None and stopped and not batch.outside_changes and len(fixed_results) == 1 and state != "self":
+        if (
+            token is not None
+            and stopped
+            and not batch.outside_changes
+            and len(fixed_results) == 1
+            and state == "failed"
+        ):
             saved_result = _inspect_saved_fix_check(
                 fixed_results[0],
                 token=token,
@@ -2312,9 +2294,12 @@ def run(
                 config=selected,
                 skill=context["skill"],
                 run_id=batch.run_id,
+                data=verifier.FixInput.model_validate(context["request"]),
+                input_verified=context["verified"],
             )
             payload, _, _ = verifier.saved_result_payload(
-                {"saved_result": saved_result}, fixed_batch.model_dump(mode="json")
+                {"saved_result": saved_result, "request": context["request"], "verified": context["verified"]},
+                fixed_batch.model_dump(mode="json"),
             )
             if payload is not None:
                 saved_fix_check = fixed_results[0].request_id
@@ -2638,9 +2623,9 @@ def reemit_report(
         },
     )
     command = (
-        f"uv run --project {ROOT}/tools/devenv --locked python "
-        f"{ROOT}/.agents/skills/review-fix-planning/scripts/run_roles.py reemit-report "
-        f"--record {reemission} --work-dir <your work worktree>"
+        f"uv run --project {shlex.quote(str(ROOT / 'tools/devenv'))} --locked python "
+        f"{shlex.quote(str(ROOT / '.agents/skills/review-fix-planning/scripts/run_roles.py'))} reemit-report "
+        f"--record {shlex.quote(str(reemission))} --work-dir <your work worktree>"
     )
     prompt = (
         "Perform ONLY the self-review report re-emission for your actual Request.role. "
