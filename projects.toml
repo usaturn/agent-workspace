@@ -73,3 +73,9 @@ repo = "usaturn/hand-deck-world01"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.hand-deck-kit01]
+repo = "usaturn/hand-deck-kit01"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
