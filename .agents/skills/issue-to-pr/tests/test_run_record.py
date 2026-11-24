@@ -848,23 +848,19 @@ def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_pa
         assert completed.returncode == 0, completed.stderr
         return json.loads(completed.stdout)
 
-    def chain_status(chain: Path, current: Path) -> dict[str, Any]:
-        completed = subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPT),
-                "loop-chain-status",
-                "--chain",
-                str(chain),
-                "--ledger",
-                str(ledger),
-                "--current-run",
-                str(current),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    def chain_status(chain: Path, current: Path | None) -> dict[str, Any]:
+        argv = [
+            sys.executable,
+            str(SCRIPT),
+            "loop-chain-status",
+            "--chain",
+            str(chain),
+            "--ledger",
+            str(ledger),
+        ]
+        if current is not None:
+            argv += ["--current-run", str(current)]
+        completed = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert completed.returncode == 0, completed.stderr
         return json.loads(completed.stdout)
 
@@ -898,6 +894,14 @@ def test_an_extended_cycle_limit_is_read_by_the_chain_and_the_current_run(tmp_pa
     assert current_status["max_cycles"] == 5
     assert current_status["cycle_limit"]["effective"] == 5
     assert current_status["cycle_limit"]["last_decision"]["reason"] == decline_reason
+
+    # --current-run が無くても、連鎖の末尾の記録の cycle_limit と保存した理由を返す
+    # （経路によって項目が落ちる表に出ない失敗の代表）
+    without_current = chain_status(tmp_path / "extended-chain.jsonl", None)
+    assert without_current["cycle_limit"]["effective"] == 5
+    assert without_current["cycle_limit"]["last_decision"]["reason"] == decline_reason
+    # cycle_limit の保存が無い旧い記録は null（推し量らない）
+    assert chain_status(prior_chain, None)["cycle_limit"] is None
 
 
 def test_a_lost_create_response_does_not_create_a_second_pull_request(tmp_path: Path) -> None:

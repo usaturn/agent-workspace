@@ -4564,50 +4564,74 @@ def _registered_verify_entry(run: RunRecord) -> str | None:
 
 
 def _verify_is_single_command(verify: str) -> bool:
-    """verify にシェルの演算子（&&・||・;・|・>・<・改行・コマンド置換など）が無く単一のコマンドか。"""
-    return not any(ch in "&|;<>()`\n\r" for ch in verify)
+    """verify がシェルの演算子・展開の無い単一のコマンドか。
+
+    演算子（&&・||・;・|・>・<・()）・コマンド置換（バッククォート）・変数展開（$）・glob（*・?・[）・改行に加え、
+    先頭の変数代入（FOO=1 cmd）も単一のコマンドとして扱わない（シェルで実行すると展開前の字句と別の argv になるため）。
+    """
+    if any(ch in "&|;<>()`$*?[\n\r" for ch in verify):
+        return False
+    try:
+        tokens = shlex.split(verify)
+    except ValueError:
+        return False
+    first = tokens[0] if tokens else ""
+    return re.match(r"[A-Za-z_][A-Za-z0-9_]*=", first) is None
 
 
 def _verify_argv_matches(argv: list[str], verify: str) -> bool:
     """記録した argv が登録した verify の全体の実行と対応するか。
 
-    演算子の無い単一コマンドの verify は、argv の先頭が shlex.split(verify) と一致するとき（完全一致と、
-    プロファイルなどの引数の追加）だけ受け付ける。演算子を含むコマンド列の verify は、verify の文字列そのものを
-    bash -c / sh -c で実行する形（["bash", "-c", verify]・["sh", "-c", verify]）だけ受け付け、語に分けた argv は
-    受け付けない。一部の工程だけの argv は拒否する。
+    受け付けるのは 2 つの形だけ: 演算子・展開の無い単一コマンドの verify と shlex.split(verify) の完全一致、
+    verify の文字列そのものを bash -c / sh -c で実行する形（["bash", "-c", verify]・["sh", "-c", verify]）。
+    プロファイルなどの引数の追加・語に分けたコマンド列の argv は受け付けない（一部の工程だけの argv を
+    全体の実行と見なさない。工程を狭めるプロファイルの記録は延長の根拠にしない）。
     """
+    if argv in (["bash", "-c", verify], ["sh", "-c", verify]):
+        return True
     if not _verify_is_single_command(verify):
-        return argv in (["bash", "-c", verify], ["sh", "-c", verify])
+        return False
     try:
         tokens = shlex.split(verify)
     except ValueError:
         return False
-    if not tokens:
-        return False
-    return argv[: len(tokens)] == tokens
+    return bool(tokens) and argv == tokens
 
 
 def _checks_row_ids(checks_text: str) -> set[str]:
-    """確認表（Markdown の表）の行の先頭のセルの行 ID の集合。
+    """確認表（Markdown）の行 ID の集合。records.md 3.3 節の文法だけを受け付ける。
 
-    見出しの行（|---| のような区切り行の直前の行）と空のセルは含めない。
-    行 ID はセルとの完全一致で照合する（空文字や row-1 と row-10 のような重なりを通さない）。
+    フェンスのコードブロック（``` か ~~~ で始まる行から閉じる行まで）とインデント（4 つ以上の空白かタブ）の
+    コードブロックの行は読まない。残りの行のうち | を含む行を表の行とし、先頭の | を除いた最初の | までを
+    先頭のセルとする（両端の | の無い表も同じ規則で読む）。先頭のセルの前後の空白と、全体を囲むバッククォート
+    1 組を除いた値が row-<n> に完全一致するものだけを行 ID とする。見出し（id など）・区切り行・空のセル・
+    ほかの値は数えない（row-1 と row-10 のような重なりも通さない）。
     """
-    leading: list[str | None] = []
+    ids: set[str] = set()
+    fence: str | None = None
     for line in checks_text.splitlines():
-        text = line.strip()
-        if not text.startswith("|"):
-            leading.append(None)
+        if fence is not None:
+            # フェンスの中は閉じる行（同じ記号で開く行以上の長さ・ほかの文字なし）だけを探す
+            closing = line.strip()
+            if closing and set(closing) == {fence[0]} and len(closing) >= len(fence):
+                fence = None
             continue
-        cells = [cell.strip() for cell in text.strip("|").split("|")]
-        if all(re.fullmatch(r":?-+:?", cell) for cell in cells):
-            # 区切り行。直前の行は見出しなので、その先頭のセルは行 ID にしない
-            leading.append(None)
-            if len(leading) >= 2:
-                leading[-2] = None
-        else:
-            leading.append(cells[0])
-    return {cell for cell in leading if cell}
+        opening = re.match(r"`{3,}|~{3,}", line.lstrip())
+        if opening is not None:
+            fence = opening.group(0)
+            continue
+        if line.startswith(("    ", "\t")):
+            continue
+        if "|" not in line:
+            continue
+        text = line.strip()
+        body = text[1:] if text.startswith("|") else text
+        cell = body.split("|", 1)[0].strip()
+        if len(cell) >= 2 and cell.startswith("`") and cell.endswith("`"):
+            cell = cell[1:-1].strip()
+        if re.fullmatch(r"row-[0-9]+", cell):
+            ids.add(cell)
+    return ids
 
 
 def _apply_cycle_extension(

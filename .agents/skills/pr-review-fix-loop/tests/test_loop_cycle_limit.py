@@ -118,13 +118,7 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     loop.finish(fifth)
     # コマンド列の登録では、一部の工程だけの argv で延長しない（正式な検証の全体と対応しない表に出ない失敗の代表）
     chain_verify = "./scripts/ci/verify-devenv.sh && ./scripts/ci/sweep.sh"
-    (env.parent / "projects.toml").write_text(
-        "schema_version = 1\n"
-        '[workspace]\nrepo = "usaturn/agent-workspace"\nverify = "./scripts/ci/verify-devenv.sh"\n'
-        f'[projects.poc]\nrepo = "{kit.repository}"\n'
-        f'verify = "{chain_verify}"\n',
-        encoding="utf-8",
-    )
+    _write_projects_toml(env, kit, chain_verify)
     sixth = Path(env.start(issue_number=1285)["run_dir"])
     ended_partial = structural_cycle(loop, env, kit, tmp_path, sixth, cycle_round=15)
     saved_partial = json.loads((sixth / "run.json").read_text(encoding="utf-8"))
@@ -142,6 +136,56 @@ def test_explicit_limit_is_not_exceeded_and_is_kept_apart_from_the_default(
     assert saved_split["cycle_limit"]["extension"] is None
     assert saved_split["result"]["ended_by"] == "cycle_limit"
     loop.finish(seventh)
+    # 単一コマンドの登録に戻し、両端の | の無い表・インラインコードの行 ID でも延長する
+    # （Markdown の書き方で延長の判定が変わる表に出ない失敗の代表）
+    _write_projects_toml(env, kit, "./scripts/ci/verify-devenv.sh")
+    eighth = Path(env.start(issue_number=1285)["run_dir"])
+    ended_plain = structural_cycle(
+        loop,
+        env,
+        kit,
+        tmp_path,
+        eighth,
+        cycle_round=21,
+        checks_body="行 | 内容\n--- | ---\n`row-1` | 構造修正の確認\n",
+    )
+    assert ended_plain["cycle_limit"]["not_extended_reason"] is None
+    saved_plain = json.loads((eighth / "run.json").read_text(encoding="utf-8"))
+    assert saved_plain["result"] is None
+    assert saved_plain["cycle_limit"]["effective"] == 5
+    loop.finish(eighth, abort="external: テストの作り直し")
+    # コードブロック（フェンス・インデント）の中の記入例だけでは延長しない
+    # （記入例を実際の行として数える表に出ない失敗の代表）
+    ninth = Path(env.start(issue_number=1285)["run_dir"])
+    ended_example = structural_cycle(
+        loop,
+        env,
+        kit,
+        tmp_path,
+        ninth,
+        cycle_round=24,
+        checks_body=(
+            "```markdown\n| 行 | 内容 |\n|---|---|\n| row-1 | 構造修正の確認 |\n```\n\n"
+            "    | 行 | 内容 |\n    |---|---|\n    | row-1 | 構造修正の確認 |\n"
+        ),
+    )
+    assert ended_example["cycle_limit"]["not_extended_reason"] == "no_required_fix"
+    saved_example = json.loads((ninth / "run.json").read_text(encoding="utf-8"))
+    assert saved_example["cycle_limit"]["extension"] is None
+    assert saved_example["result"]["ended_by"] == "cycle_limit"
+    loop.finish(ninth)
+    # 単一コマンドの verify に工程を狭めるプロファイルを足した argv では延長しない
+    # （一部の工程の実行を全体と見なす表に出ない失敗の代表）
+    _write_projects_toml(env, kit, "./scripts/ci/verify.sh")
+    tenth = Path(env.start(issue_number=1285)["run_dir"])
+    ended_profile = structural_cycle(
+        loop, env, kit, tmp_path, tenth, cycle_round=27, verify_argv=["./scripts/ci/verify.sh", "static"]
+    )
+    assert ended_profile["cycle_limit"]["not_extended_reason"] == "verification_missing"
+    saved_profile = json.loads((tenth / "run.json").read_text(encoding="utf-8"))
+    assert saved_profile["cycle_limit"]["extension"] is None
+    assert saved_profile["result"]["ended_by"] == "cycle_limit"
+    loop.finish(tenth)
 
 
 def _open_fix_ids(env: Any, kit: Any) -> list[str]:
@@ -150,17 +194,20 @@ def _open_fix_ids(env: Any, kit: Any) -> list[str]:
     return [str(item["id"]) for item in prior["decisions"] if item["state"] == "fix"]
 
 
-def _ensure_projects_toml(env: Any, kit: Any) -> None:
-    """PR のリポジトリの verify の入口を projects.toml に登録する（延長の検証の照合に使う）。"""
-    projects = env.parent / "projects.toml"
-    if projects.exists():
-        return
-    projects.write_text(
+def _write_projects_toml(env: Any, kit: Any, verify: str) -> None:
+    """PR のリポジトリの verify の入口を projects.toml に書く（延長の検証の照合に使う）。"""
+    (env.parent / "projects.toml").write_text(
         "schema_version = 1\n"
         '[workspace]\nrepo = "usaturn/agent-workspace"\nverify = "./scripts/ci/verify-devenv.sh"\n'
-        f'[projects.poc]\nrepo = "{kit.repository}"\nverify = "./scripts/ci/verify-devenv.sh"\n',
+        f'[projects.poc]\nrepo = "{kit.repository}"\nverify = "{verify}"\n',
         encoding="utf-8",
     )
+
+
+def _ensure_projects_toml(env: Any, kit: Any) -> None:
+    """PR のリポジトリの verify の入口が未登録なら、既定の単一コマンドを登録する。"""
+    if not (env.parent / "projects.toml").exists():
+        _write_projects_toml(env, kit, "./scripts/ci/verify-devenv.sh")
 
 
 def structural_cycle(
@@ -174,6 +221,7 @@ def structural_cycle(
     evidence: bool = True,
     rows: list[str] | None = None,
     verify_argv: list[str] | None = None,
+    checks_body: str | None = None,
 ) -> dict[str, Any]:
     """必須の Fix を 3 サイクル続けて初回調査を completed にし、構造修正を push して cycle-end する。
 
@@ -181,6 +229,7 @@ def structural_cycle(
     初回調査の起動から結果・裁定の記録、確認表と延長の根拠のファイルの作成、push までを計画担当の代わりに行う。
     rows は延長の根拠の確認表の行の対応（省略時は確認表にある row-1）。
     verify_argv は根拠の検証の argv（省略時は ["./scripts/ci/verify-devenv.sh"]）。
+    checks_body は確認表の表の本文（省略時は両端の | のある通常の表）。
     """
     _ensure_projects_toml(env, kit)
     resolutions = [kit.decision(fid, "resolved", "changed", previous_state="fix") for fid in _open_fix_ids(env, kit)]
@@ -248,7 +297,7 @@ def structural_cycle(
     checks.parent.mkdir(parents=True, exist_ok=True)
     checks.write_text(
         f"# 構造修正の確認表\n\n- commit: {pushed}\n- 調査の結果: {result_path}\n- 裁定: {verdict_path}\n\n"
-        "| 行 | 内容 |\n|---|---|\n| row-1 | 構造修正の確認 |\n",
+        + (checks_body if checks_body is not None else "| 行 | 内容 |\n|---|---|\n| row-1 | 構造修正の確認 |\n"),
         encoding="utf-8",
     )
     evidence_path: Path | None = None
