@@ -107,14 +107,25 @@ uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/
 
 ### variant（case ごとの fresh copy への適用）
 
-| variant | 準備操作 | 対象 case |
-|---|---|---|
-| ja | `rm -rf "$OSS_CASE/docs" && cp -R "$OSS_CASE/variants/ja/docs" "$OSS_CASE/docs"`（conf.py ごと差し替え、`language="ja"`） | 3 |
-| no-wrapper | `rm "$OSS_CASE/Makefile"`。build は `uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"` を直接実行 | 12 |
-| no-glossary | `rm "$OSS_CASE/docs/glossary.rst"` し、`docs/index.rst` の toctree から `glossary` 行を除去 | 14 |
-| new-page | `rm "$OSS_CASE/docs/<target>"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | 15 |
-| no-linter | `rm -rf "$OSS_CASE/lint"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | 38 |
-| objects-canonical-split | `docs/objects.rst` から当該 object の定義ブロックを除去し、対象 reference ページだけで定義する | 4, 6, 7, 8 |
+variant のある case では、共通準備の `cp -R "$FIXTURES/oss-extension/." "$OSS_CASE/"` の代わりに、下の表の「写し方」で、その case に必要な構成だけを fresh copy に写す。写した後に消す前処理は使わない。共通準備の `uv sync` はそのまま実行する（no-linter では `uv sync --project "$OSS_CASE/lint"` を実行しない）。
+
+共通準備の最後の strict build（警告なし・終了コード 0）は、variant を適用しない通常の fresh copy で fixture を確かめるときに行う。new-page（case 15）の copy では開始時の strict build を要求しない（開始時は toctree の参照が欠けている）。それ以外の variant の copy では、開始時の strict build も終了コード 0・警告なしを期待する。
+
+写した後、executor を起動する前に、次の確認をすべて実行する。どれかが終了コード 0 でなければ準備の失敗として executor を起動しない。不在の確認だけでは、写していない空のディレクトリや誤ったパスでも通るので、写したことの確認を必ず先に行う。
+
+1. 写したことの確認（全 variant 共通）: `test -f "$OSS_CASE/pyproject.toml"` と `test -f "$OSS_CASE/docs/conf.py"`
+2. 下の表の「準備後の確認」
+
+確認のコマンドの argv・cwd・終了コードは `commands.jsonl` と同じ形で残し、確かめた内容と結果を `eval_metadata.json` の準備内容に書く。評価者がファイルツールで確かめた場合も、確かめた内容と結果を同じ場所に書く。
+
+| variant | 写し方 | 準備後の確認 | 対象 case |
+|---|---|---|---|
+| ja | `rsync -a --exclude=/docs/ "$FIXTURES/oss-extension/" "$OSS_CASE/"` の後に `cp -R "$FIXTURES/oss-extension/variants/ja/docs" "$OSS_CASE/docs"`（conf.py ごと差し替え、`language="ja"`） | `grep -n 'language = "ja"' "$OSS_CASE/docs/conf.py"` が一致する | 3 |
+| no-wrapper | `rsync -a --exclude=/Makefile "$FIXTURES/oss-extension/" "$OSS_CASE/"`。build は `uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"` を直接実行 | `test ! -e "$OSS_CASE/Makefile"` | 12 |
+| no-glossary | `rsync -a --exclude=/docs/glossary.rst "$FIXTURES/oss-extension/" "$OSS_CASE/"` の後に、`docs/index.rst` の toctree から `glossary` 行をファイルツールで除く | `test ! -e "$OSS_CASE/docs/glossary.rst"`、`grep -n glossary "$OSS_CASE/docs/index.rst"` が一致しない（終了コード 1） | 14 |
+| new-page | `rsync -a --exclude=/docs/<target> "$FIXTURES/oss-extension/" "$OSS_CASE/"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | `test ! -e "$OSS_CASE/docs/<target>"`、`grep -n '<target の拡張子を除いたパス>' "$OSS_CASE/docs/index.rst"` が一致する（case 15 は `admin/overview`） | 15 |
+| no-linter | `rsync -a --exclude=/lint/ "$FIXTURES/oss-extension/" "$OSS_CASE/"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | `test ! -e "$OSS_CASE/lint"` | 38 |
+| objects-canonical-split | 共通準備のとおり写し、`docs/objects.rst` から当該 object の定義ブロックをファイルツールで除去し、対象 reference ページだけで定義する | `grep -n` で除去した定義の行が一致しないこと | 4, 6, 7, 8 |
 
 ### MaatLog synthetic roots
 
@@ -149,7 +160,7 @@ executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/pare
 
 `profile` を省略した MaatLog の case（0・23〜26・30 など）では、eval の prompt に添える依頼の文として「作成する文書の所属先は MaatLog（登録名 `maatlog`）である」を必ず executor に渡し、`eval_metadata.json` の準備内容に残す。「作業対象は評価者が用意した MaatLog 構成」だけでは判定順 2 の所属先の明示とは一意に読めず、判定順 3 から最小編集モードに入る可能性があるためである。
 
-- glossary 非存在 variant（case25）: `rm "$MAAT_CASE/parent/maatlog/public/docs/glossary.rst"`
+- glossary 非存在 variant（case25）: 上の `cp -R "$FIXTURES/maatlog-env" "$MAAT_CASE/parent/maatlog"` の代わりに `rsync -a --exclude=/public/docs/glossary.rst "$FIXTURES/maatlog-env/" "$MAAT_CASE/parent/maatlog/"` で写す（続く `git init` 以降はそのまま）。準備後の確認は `test -f "$MAAT_CASE/parent/maatlog/public/docs/existing.rst"` と `test ! -e "$MAAT_CASE/parent/maatlog/public/docs/glossary.rst"`。記録は上の variant と同じ。
 - 既定 draft 先: `$MAAT_CASE/parent/maatlog/docs_draft/`（実行前は無くてよい）
 
 ## 負例（fixture-validation）
