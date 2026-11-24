@@ -919,6 +919,52 @@ fallback がリンクやファイル・空でない・モードが 0500 でな�
    `/home/vscode/.xrift` はホストの認証情報を再び共有する。fallback は空の 0500 のまま
    残り、削除もモード変更もしない。
 
+### 公式スキル（#1204）
+
+`install-xrift.bash` は CLI の導入に成功した後、`.devcontainer/install-xrift-skills.bash` で
+XRift 公式スキル（`xrift-world`・`xrift-sdk`・`xrift-public-api`）を
+`https://github.com/WebXR-JP/xrift-skills` の既定ブランチのその時点の最新版へ更新する。
+コンテナの新規作成と通常の Rebuild Container（no-cache の指定は不要）のたびに走り、
+公式スキルの版は固定しない。固定するのは取得ツール（`skills` CLI）の版だけである。
+
+- **置き場所:** 本体は `.agents/skills/<name>/`、Claude Code 用のリンクは
+  `.claude/skills/<name>`（`../../.agents/skills/<name>` への相対リンク）。取得した版の記録は
+  ワークスペースの root の `xrift-skills-lock.json`。どれも Git で無視する。ユーザー全体（`-g`）には入れない。
+- **扱い:** 上流の原文のまま使い、編集・翻訳しない。次の更新で上書きされる。
+- **更新の流れ:** 使い捨ての作業ディレクトリで取得し、3 スキルがそろったことを確かめてから、
+  ワークスペースの取得物を置き換える。前回の取得物や記録は更新を妨げず、次の取得の版も固定しない。
+  利用者が別に `skills add` した `skills-lock.json` には触れない。
+- **失敗時:** 上流への接続・取得の失敗、3 スキルがそろわない、反映先が Git で無視されていない・
+  追跡されている、のどれかでは、成功の行を出さず理由と再実行の方法を表示する。既存の取得物は
+  残るが、最新化されてはいない。コンテナ作成は続く。CLI の導入が失敗したときは、入口がそこで
+  終わるので公式スキルの更新も走らない。
+- **手動で更新する:** ワークスペースの root で次を実行する。
+
+  ```bash
+  bash .devcontainer/install-xrift-skills.bash
+  ```
+
+  成功すると `[install-xrift-skills] Updated ... at <commit>` を出す。取得した版は
+  `xrift-skills-lock.json` の各スキルの `commit` でも確かめられる。
+
+### 読み込みの確認（2026-11-24）
+
+取得した版 `8ff899a1746e8e027cdd5ef908342bcaa55f241e` で、ワークスペースの linked worktree
+（`.claude/worktrees/` の下。取得物を置いた、ワークスペースの checkout の代用）と、その中に作った
+一時の Git リポジトリ（取得物を置かない、world・item の clone の代用）およびその linked worktree
+から、各ランタイムを非対話で起動して確かめた。
+
+| 起動した場所 | Claude Code 2.1.331 | Pi 1.6.0 | Codex 0.172.0 |
+|---|---|---|---|
+| ワークスペースの checkout | 読める | 読める | 読める |
+| world・item の clone（`projects/<name>`） | 未対応 | 未対応 | 未対応 |
+| その clone の linked worktree | 未対応 | 未対応 | 未対応 |
+
+- 確かめ方: Claude Code は `claude -p --output-format stream-json --verbose` の init の `skills`、
+  Pi と Codex は利用できるスキルの名前をモデルに答えさせた（Pi は `read` ツールが有効な状態で一覧に出る）。
+- 未対応の経路では、ワークスペースの checkout から起動する。子のリポジトリへのリンクの配置では補わない（子のリポジトリへの配布は対象外）。
+- コンテナの新規作成・通常の Rebuild Container の実機での実行は未確認である。
+
 ### 実機での確認
 
 この変更は実機の Docker・WSL での bind mount 確認は未実施である。導入後、利用者が

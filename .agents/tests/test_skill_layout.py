@@ -1,8 +1,9 @@
-"""スキルの置き場所の規則（AGENTS.md「スキルの置き場所」）を、すべてのスキルについて確かめる。"""
+"""スキルの置き場所の規則（AGENTS.md「スキルの置き場所」）を、Git が追跡しているすべてのスキルについて確かめる。"""
 
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from typing import cast
 
@@ -18,8 +19,20 @@ RUNTIME_SKILL_DIRS = tuple(
 )
 
 
+def tracked_names(base: Path) -> set[str]:
+    """base の直下で Git が追跡している項目の名前。Git で無視される取得物（XRift 公式スキル）を検査に入れない。"""
+    relative = base.relative_to(REPO_ROOT)
+    listed = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", relative.as_posix()],
+        check=True,
+        capture_output=True,
+    ).stdout
+    depth = len(relative.parts)
+    return {Path(os.fsdecode(entry)).parts[depth] for entry in listed.split(b"\0") if entry}
+
+
 def skill_names() -> list[str]:
-    return sorted(path.name for path in AGENTS_SKILLS.iterdir())
+    return sorted(tracked_names(AGENTS_SKILLS))
 
 
 def frontmatter(skill_md: Path) -> dict[str, object]:
@@ -55,7 +68,8 @@ def test_claude_skills_are_relative_links_to_every_body() -> None:
             and entry.resolve() == (AGENTS_SKILLS / entry.name).resolve()
         )
 
-    entries = {entry.name: links_to_its_body(entry) for entry in CLAUDE_SKILLS.iterdir()}
+    tracked = tracked_names(CLAUDE_SKILLS)
+    entries = {entry.name: links_to_its_body(entry) for entry in CLAUDE_SKILLS.iterdir() if entry.name in tracked}
     assert entries == dict.fromkeys(skill_names(), True)
 
 
