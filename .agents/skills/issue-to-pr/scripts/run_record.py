@@ -226,12 +226,24 @@ class _BaseMerge(_LoopInput):
     parents: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class _LoopCycleLimit(_Strict):
+    # loop.py の CycleLimit の全項目を持つ。loop.py に項目を足してここに足し忘れると、読み取りがエラーで止まる
+    source: str
+    requested: int = Field(gt=0)
+    effective: int = Field(gt=0)
+    extension: dict[str, object] | None = None
+    declined: dict[str, object] | None = None
+    last_decision: dict[str, object] | None = None
+
+
 class _LoopRun(_LoopInput):
     run_id: str = Field(min_length=1)
     state: str
     options: _LoopOptions
     base_merge: _BaseMerge | None = None
     launch: _LoopLaunch | None = None
+    cycle_limit: _LoopCycleLimit | None = None
+    pending_cycle_end: dict[str, object] | None = None
 
 
 class _LoopReviewer(_LoopInput):
@@ -313,6 +325,7 @@ class _LoopChainEntry(_Strict):
     at: AwareDatetime
     recover_output: _RecoverOutput | None = Field(default=None, exclude_if=lambda value: value is None)
     launch: _LoopChainLaunch | None = Field(default=None, exclude_if=lambda value: value is None)
+    cycle_limit: _LoopCycleLimit | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True)
@@ -1193,7 +1206,23 @@ def _chain_launch(launch: _LoopLaunch, *, cycles_consumed: int | None, location:
     )
 
 
+def _cycle_limit_output(run: _LoopRun | None, records: list[_LoopChainEntry]) -> dict[str, object] | None:
+    """記録・出力する cycle_limit のただ 1 つの組み立て。
+
+    今の run があればその run.json の保存した値、無ければ連鎖の末尾の記録の値を、全項目（last_decision を含む）
+    そのまま写す。保存の無い旧 run・旧記録は null（推し量らない）。
+    """
+    limit = run.cycle_limit if run is not None else (records[-1].cycle_limit if records else None)
+    return limit.model_dump(mode="json") if limit is not None else None
+
+
 def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, run_dir: Path) -> _LoopChainEntry:
+    if run.pending_cycle_end is not None:
+        raise _LoopChainFailure(
+            "pending_cycle_end",
+            run_dir,
+            "ループの run の保存が途中で止まっています。loop.py cycle-end --run <run_dir> で完了してください",
+        )
     state = status.state
     result = status.result
     if state != run.state:
@@ -1235,13 +1264,16 @@ def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, ru
         if status.launch is not None
         else None
     )
+    max_cycles = run.cycle_limit.effective if run.cycle_limit is not None else run.options.max_cycles
+    # 記録する run の保存した値を、出力と同じ組み立てで写す（連鎖にはまだこの run の記録が無い）
+    cycle_limit = _cycle_limit_output(run, [])
     return _LoopChainEntry(
         run_id=run.run_id,
         run_dir=str(run_dir),
         state=state,
         result=result,
         cycles=cycles,
-        max_cycles=run.options.max_cycles,
+        max_cycles=max_cycles,
         base_merge=run.base_merge,
         base_merge_reviewed=_base_merge_reviewed(run_dir, run),
         signature=signature,
@@ -1251,6 +1283,7 @@ def _loop_entry(args: argparse.Namespace, status: _LoopStatus, run: _LoopRun, ru
         at=datetime.now(timezone.utc),
         recover_output=recover_output,
         launch=chain_launch,
+        cycle_limit=_LoopCycleLimit.model_validate(cycle_limit) if cycle_limit is not None else None,
     )
 
 
@@ -1383,6 +1416,13 @@ def _reject_loop_chain(args: argparse.Namespace, run_dir: Path | None, error: _L
                 "作り直した run の起動が連鎖の引き継ぎと一致しない",
                 "--launch-from で始め直した run か確かめる。違えば連鎖を書き換えずに止まる",
             )
+    elif error.check == "pending_cycle_end":
+        run_arg = shlex.quote(str(run_dir)) if run_dir is not None else "<run_dir>"
+        next_operation = _loop_operation(
+            f"loop.py cycle-end --run {run_arg}",
+            "ループの run の保存が途中で止まっている",
+            "未完了の cycle-end の保存を完了する",
+        )
     else:
         next_operation = _loop_operation(
             args.command, "入力や記録の問題を直した", "同じ操作を実行し直す。追記は既存の記録を確認してから行う"
@@ -1478,6 +1518,7 @@ def _loop_decision(
         "blockers": blockers,
         "cycles_used": cycles_used,
         "max_cycles": current.max_cycles,
+        "cycle_limit": _cycle_limit_output(None, records),
         "same_failure": same_failure,
         "carry_base_merge": (
             current.base_merge.commit
@@ -1525,6 +1566,7 @@ def _run_loop_chain(args: argparse.Namespace) -> int:
             current_cycles = _cycle_count(run_dir) if run_dir is not None else 0
             chain_cycles = sum(entry.cycles for entry in records)
             current_launch: _LoopChainLaunch | None = None
+            current_run: _LoopRun | None = None
             if run_dir is not None:
                 current_run = _read_loop_json(run_dir / "run.json", _LoopRun)
                 _check_launch_link(records, current_run.launch, chain_cycles + current_cycles, str(run_dir))
@@ -1535,15 +1577,26 @@ def _run_loop_chain(args: argparse.Namespace) -> int:
                         location=run_dir / "run.json",
                     )
             launch = current_launch if current_launch is not None else (records[-1].launch if records else None)
-            _print_json(
-                {
-                    "status": "ok",
-                    "cycles_used": chain_cycles + current_cycles,
-                    "max_cycles": records[-1].max_cycles if records else None,
-                    "budget": summary.minutes(),
-                    "launch": launch.model_dump(mode="json") if launch is not None else None,
-                }
-            )
+            if current_run is not None:
+                max_cycles = (
+                    current_run.cycle_limit.effective
+                    if current_run.cycle_limit is not None
+                    else current_run.options.max_cycles
+                )
+            else:
+                max_cycles = records[-1].max_cycles if records else None
+            payload: dict[str, object] = {
+                "status": "ok",
+                "cycles_used": chain_cycles + current_cycles,
+                "max_cycles": max_cycles,
+                "budget": summary.minutes(),
+                "launch": launch.model_dump(mode="json") if launch is not None else None,
+                # --current-run の有無にかかわらず、同じ組み立てで保存した cycle_limit を返す
+                "cycle_limit": _cycle_limit_output(current_run, records),
+            }
+            if current_run is not None and current_run.pending_cycle_end is not None:
+                payload["pending_cycle_end"] = {"cycle": current_run.pending_cycle_end.get("cycle")}
+            _print_json(payload)
             return 0
 
         if not math.isfinite(args.min_remaining_minutes) or args.min_remaining_minutes < 0:

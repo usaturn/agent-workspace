@@ -48,7 +48,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - `--controller-runtime` は司令塔のランタイムの小文字の名前で、`.agents/scripts/controller_runtimes.py` に登録した名前（規則は [.agents/review-records.md](../../review-records.md) 3 章。`unknown` は使えない。例: `claude-code`・`devin`・`pi`・`codex`・`cursor`・`agy`）。`--controller-model` は省くと `<runtime>-unobserved` になる。`start` の `--controller-model` は `MODEL_NAME` と同じ値にし、run の途中でモデルが変わっても、その run では変えない。
 - 作り直し（`--continue-from`・`--launch-from`・`--base-merge` で始める新しい run）の `start` には、前の run の `run.json` の `controller`（`runtime`・`model`）をそのまま渡す。未観測の値も渡し直す。
-- `--max-cycles N`: サイクルの上限（1〜10、既定 3）。
+- `--max-cycles N`: サイクルの上限（1〜10、既定 3）。省略した起動に限り、初回調査の裁定に基づく構造修正を検証して push できたら 1 回だけ 5 に延びる（[records.md](references/records.md) の 3.3 節）。明示した N は増えない。作り直し（`--continue-from`・`--launch-from`）では元の指定のままにする。
 - `--hold-action skip|fix`: 利用者が指定したときだけ渡す。新規起動で未指定なら helper が `skip` を適用する。明示した `skip`・`fix` はそのまま適用する。
 - `--assign ROLE=AGENT[,AGENT]`（複数可）: `inspect`（レビュアー、複数可）と、`implement`・`self-review`・`fix-check`（各 1 つ。review-fix-planning の `run_roles.py` に渡す）。agent は agent-runner の設定に定義された名前。
   - `inspect`・`self-review`・`fix-check` には、runtime が `codex` の担当（`codex` など）を一次担当にも fallback にも割り当てられない。codex は read-only の sandbox で起動し、helper を起動できない（理由は `tools/agent_runner/runtimes/codex.rst` の「制約・既知の限界」）。`implement` には割り当てられる。
@@ -153,7 +153,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 | --- | --- |
 | `no_fix_needed` | 修正不要を確かめ、マージと関連 Issue の更新まで終えた |
 | `stopped` | 権限・環境・外部の具体的な障害で止まった（`stop_reason`） |
-| `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない。`finish` で閉じ、作り直さない。上限に達した run からの `start --continue-from` は `cause: limit` で拒否される（条件 1）。上限を変えられるのは利用者が明示的に新しく起動するときだけ |
+| `fixes_pushed`（`ended_by: cycle_limit`） | 修正を push したが、サイクルの上限に達した。マージしていない。延長の有無と前後の上限は `status` の `cycle_limit` で読む（[records.md](references/records.md) の 3.3 節）。上限は `cycle_limit` と `launch` がある run では起動全体の消費（引き継いだサイクル + この run のサイクル数）で判定し、旧 run は今までどおり `options.max_cycles` で判定する。`finish` で閉じ、作り直さない。上限に達した run からの `start --continue-from` は `cause: limit` で拒否される（条件 1）。上限を変えられるのは利用者が明示的に新しく起動するときだけ |
 
 - `next` の `finish` を実行する。ロックを解放し、要約を返す。
 - サイクルの途中で続けられなくなったとき（全レビュアーの失敗、計画を実行できない障害など）は、`finish --run <run_dir> --abort "<permission|environment|external>: <具体的な障害>"` で終える。理由には改行・日本語を含めてよい。分類と理由を合わせて `--abort` の 1 つの値として渡す。
