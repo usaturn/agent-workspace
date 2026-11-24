@@ -469,6 +469,36 @@ def test_recover_requires_stop_confirmation_for_a_started_repair(loop: Any, env:
     assert any("修復のプロセスが無いことを ps で確かめた" in note for note in saved["notes"])
 
 
+def test_probe_interrupted_without_handlers_still_needs_stop_confirmation(
+    loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = started_cycle(loop, env)
+    adapter = env.reviewers({"alpha": TIER_FAILURE, "beta": "success"})
+    loop.review(run_dir, github=env.github, adapter_loader=adapter, tmp_root=env.tmp_root)
+    run_file = run_dir / "run.json"
+    states_during_probe: list[str] = []
+
+    def repaired(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float) -> tuple[int | None, str]:
+        return 0, ""
+
+    def interrupted_probe(argv: Sequence[str], *, env: Mapping[str, str], timeout: float) -> None:
+        states_during_probe.append(read(run_file)["repairs"][0]["state"])
+        raise SystemExit(143)
+
+    monkeypatch.setattr(loop, "run_repair_command", repaired)
+    monkeypatch.setattr(loop, "probe_launcher", interrupted_probe)
+
+    with pytest.raises(SystemExit):
+        loop.repair(run_dir, github=env.github)
+
+    assert states_during_probe == ["started"]
+    assert read(run_file)["repairs"][0]["state"] == "started"
+    with pytest.raises(loop.LoopError) as error:
+        loop.recover(run_dir)
+    assert error.value.stage == "interrupted_repair"
+    assert (env.review_dir / "loop/lock.json").exists()
+
+
 def test_forwarded_env_reaches_the_reviewer_in_the_next_cycle(
     loop: Any, env: Any, kit: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
