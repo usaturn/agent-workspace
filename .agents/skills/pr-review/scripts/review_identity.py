@@ -12,7 +12,9 @@
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -478,6 +480,533 @@ def _run_evidence(
     return evidence
 
 
+def _matched_records(target: _Target, request: Request) -> list[tuple[Path, dict[str, Any]]]:
+    """runs/ の直下の、形式を満たし、試行の依頼と binding の 4 値が一致する実行記録。"""
+    runs = target.review_dir / "runs"
+    matched: list[tuple[Path, dict[str, Any]]] = []
+    if not runs.is_dir() or runs.is_symlink():
+        return matched
+    for path in sorted(runs.glob("*.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            document = cast(dict[str, Any], record.read(path))
+        except OSError, ValueError, RuntimeError:
+            continue
+        provenance = document["reviewer"]["provenance"]
+        if all(provenance.get(key) == getattr(request, key) for key in BINDING_KEYS):
+            matched.append((path.resolve(), document))
+    return matched
+
+
+def _record_mismatches(
+    target: _Target,
+    document: Mapping[str, Any],
+    payload_paths: Mapping[str, Path],
+    request_sha256: str | None,
+    active: int | None,
+    *,
+    require_request: bool,
+) -> list[str]:
+    """1 件の実行記録が、成果のパスとハッシュ・PR・HEAD・依頼・件数で食い違う理由。空なら一致。"""
+    reasons: list[str] = []
+    outputs = cast(dict[str, Any], document["outputs"] or {})
+    recorded = _output_paths(target.review_dir, outputs)
+    for key in _ARTIFACT_FIELDS:
+        path = recorded.get(key)
+        if path is None or payload_paths.get(key) != path:
+            reasons.append(f"実行記録の outputs.{key} が受け取る成果を指していない")
+            continue
+        try:
+            if _sha256(path) != outputs.get(key.replace("_file", "_sha256")):
+                reasons.append(f"実行記録の {key} の SHA-256 が保存済みの成果と一致しない")
+        except OSError as error:
+            reasons.append(f"実行記録が指す {key} を読めない: {error}")
+    if document["pr"] != target.pr():
+        reasons.append("実行記録が別のリポジトリまたは PR を指す")
+    if document["pr_head"] != target.pr_head or document["reviewed_head"] != target.reviewed_head:
+        reasons.append("実行記録が別の HEAD を指す")
+    inputs = document["inputs"]
+    request_input = cast(Mapping[str, Any], inputs).get("request") if isinstance(inputs, Mapping) else None
+    if request_input is None:
+        if require_request:
+            reasons.append("実行記録に依頼の SHA-256 が無い")
+    elif request_input.get("sha256") != request_sha256:
+        reasons.append("実行記録の依頼の SHA-256 が試行の request.json と一致しない")
+    if active is not None and outputs.get("active_findings") != active:
+        reasons.append("実行記録の active_findings が候補一覧の件数と一致しない")
+    return reasons
+
+
+def _complete_run_check(
+    target: _Target,
+    payload: Mapping[str, Any],
+    request: Request,
+    request_sha256: str | None,
+    payload_paths: Mapping[str, Path],
+    active: int | None,
+) -> tuple[list[PayloadProblem], set[Path]]:
+    """補う欄の無い完全な応答を、同じ試行の実行記録と照合する（Issue #1352、Spec 3.1）。
+
+    記録が無い・started だけなら問題にしない。success の記録を 1 件に決めて、成果のパス・ハッシュ・
+    PR・HEAD・依頼・件数を照合する。旧形式の failed_at: cleanup は通常の受け取りの成功に数えない。
+    """
+    matched = _matched_records(target, request)
+    recorded: set[Path] = set()
+    for _path, document in matched:
+        recorded.update(_output_paths(target.review_dir, cast(dict[str, Any], document["outputs"] or {})).values())
+    if not matched:
+        return [], recorded
+
+    def problem(message: str) -> PayloadProblem:
+        return PayloadProblem("artifacts", "run_record", message)
+
+    # request.json は同じ内容の再シリアライズ写し（バイト列が違う）のことがある。記録の SHA-256 が
+    # 解析済み依頼の正規シリアライズ（runner の model_dump_json）と一致するなら同じ依頼として扱う。
+    canonical_sha256 = hashlib.sha256(request.model_dump_json().encode("utf-8")).hexdigest()
+
+    def mismatches(document: Mapping[str, Any]) -> list[str]:
+        inputs = document["inputs"]
+        request_input = cast(Mapping[str, Any], inputs).get("request") if isinstance(inputs, Mapping) else None
+        recorded_sha = (
+            cast(Mapping[str, Any], request_input).get("sha256") if isinstance(request_input, Mapping) else None
+        )
+        expected = canonical_sha256 if recorded_sha == canonical_sha256 else request_sha256
+        return _record_mismatches(target, document, payload_paths, expected, active, require_request=False)
+
+    pointer = payload.get("run_record")
+    if pointer is not None:
+        resolved = _resolve(pointer) if isinstance(pointer, str) else None
+        hit = next((document for path, document in matched if path == resolved), None)
+        if hit is None:
+            return [
+                problem("payload の run_record が、試行の依頼と binding が一致する実行記録を指していない")
+            ], recorded
+        if hit["status"] == "success":
+            return [problem(reason) for reason in mismatches(hit)], recorded
+    success = [(path, document) for path, document in matched if document["status"] == "success"]
+    if not success:
+        if any(document["status"] == "failed" for _path, document in matched):
+            return [problem("試行の依頼と binding が一致する実行記録が success ではない")], recorded
+        return [], recorded
+    checked = [(path, mismatches(document)) for path, document in success]
+    clean = [path for path, reasons in checked if not reasons]
+    if len(clean) == 1:
+        return [], recorded
+    if len(clean) > 1:
+        return [problem(f"受け取る成果と一致する success の実行記録が 1 件に決まらない（{len(clean)} 件）")], recorded
+    return [problem(f"{path.name}: {reason}") for path, reasons in checked for reason in reasons], recorded
+
+
+_SESSION_SUFFIX = re.compile(r"[a-z0-9_]{8}")
+
+
+def _retained_paths(
+    target: _Target,
+    record_path: Path,
+    document: Mapping[str, Any],
+    payload: object,
+    *,
+    temp_root: Path | None,
+    session_dir: Path | None,
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """後片付けが残したパスを、payload の retained_paths か、元の起動のセッションの場所で確かめる。
+
+    pr_ref は Git の ref 名でパスではないので、pr_ref だけの申告は残ったパスの証拠にせず、元の起動の
+    セッションで確かめる（報告が失われたことを「残ったパスが無い」とみなさない）。
+    推測した場所（既定の一時ディレクトリ）の不在は証拠にしない。確かめられなければ (None, 理由)。
+    """
+    raw = cast(Mapping[str, Any], payload).get("retained_paths") if isinstance(payload, Mapping) else None
+    values: dict[str, str] = {}
+    if isinstance(raw, Mapping):
+        claimed = cast(Mapping[str, Any], raw)
+        if any(not isinstance(value, str) for value in claimed.values()):
+            return None, "残ったパスを確かめられない（payload の retained_paths に文字列でない値がある）"
+        values = {str(key): value for key, value in claimed.items()}
+    # pr_ref だけの申告は空の申告と同じく、残ったパスの証拠にしない（Spec 3.3 の 5）。
+    if not any(name != "pr_ref" for name in values):
+        if session_dir is None and temp_root is None:
+            return (
+                None,
+                "残ったパスを確かめる証拠が無い（pr_ref 以外のパスの申告も、元の起動のセッションの場所も無い）",
+            )
+        if session_dir is None:
+            assert temp_root is not None
+            suffix = record_path.stem.rsplit("-", 1)[-1]
+            if _SESSION_SUFFIX.fullmatch(suffix) is None:
+                return None, "実行記録の名前にセッションの接尾辞が無い"
+            session_dir = temp_root / f"pr-review-{document['pr']['number']}-{suffix}"
+        try:
+            session_dir.lstat()
+        except FileNotFoundError:
+            return [], None
+        except OSError as error:
+            return None, f"元の起動のセッションを読めない: {error}"
+        state_path = session_dir / "session.json"
+        try:
+            if any(part.is_symlink() for part in (state_path, *state_path.parents)) or not stat.S_ISREG(
+                state_path.lstat().st_mode
+            ):
+                return None, "元の起動の session.json が通常のファイルではない"
+            state = cast(dict[str, Any], json.loads(state_path.read_text(encoding="utf-8")))
+            pointer = state["run_context"]["run_record"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return None, f"元の起動の session.json を読めない: {error}"
+        relative = PurePosixPath(pointer) if isinstance(pointer, str) else None
+        if (
+            relative is None
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or not record_path.as_posix().endswith("/" + relative.as_posix())
+        ):
+            return None, "元の起動の session.json がこの実行記録を指し返さない"
+        values = {"session_dir": str(session_dir)}
+        for key in ("worktree", "draft"):
+            value = state.get(key)
+            if isinstance(value, str):
+                values[key] = value
+    retained: list[dict[str, Any]] = []
+    for name, value in values.items():
+        if name == "pr_ref":
+            retained.append({"name": name, "path": value, "exists": None})
+            continue
+        path = Path(value)
+        if not path.is_absolute():
+            return None, f"残ったパス {name} が絶対パスではない"
+        if Path(os.path.realpath(path)).is_relative_to(target.review_dir):
+            return None, f"残ったパス {name} がレビューディレクトリの中を指す"
+        retained.append({"name": name, "path": value, "exists": os.path.lexists(path)})
+    return retained, None
+
+
+def _legacy_record_problems(
+    target: _Target,
+    attempt: Attempt,
+    record_path: Path,
+    document: Mapping[str, Any],
+    *,
+    temp_root: Path | None,
+    session_dir: Path | None,
+) -> tuple[list[PayloadProblem], list[dict[str, Any]]]:
+    """旧 helper の後片付けだけの失敗として受け付けられない理由（状態・停止・残ったパス）。"""
+    problems: list[PayloadProblem] = []
+
+    def problem(message: str) -> None:
+        problems.append(PayloadProblem("artifacts", "run_record", message))
+
+    if document["status"] != "failed" or document["failed_at"] != "cleanup" or document["outputs"] is None:
+        problem("実行記録が、成果を保存した後の後片付けだけの失敗（status: failed・failed_at: cleanup）ではない")
+    if not attempt.stop_confirmed:
+        problem("元の試行の停止を確かめられない")
+    runner = document.get("runner")
+    if isinstance(runner, Mapping) and cast(Mapping[str, Any], runner)["attempt"].get("stop_confirmed") is not True:
+        problem("実行記録の runner 欄が試行の停止を確かめていない")
+    retained, reason = _retained_paths(
+        target, record_path, document, attempt.payload, temp_root=temp_root, session_dir=session_dir
+    )
+    if reason is not None:
+        problem(reason)
+    return problems, retained or []
+
+
+@dataclass(frozen=True)
+class LegacySavedReview:
+    review: Path
+    candidates: Path
+    document: dict[str, Any]
+    attempt: Attempt
+    run_record: Path
+    run_record_sha256: str
+    request_sha256: str
+    retained: tuple[dict[str, Any], ...]
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "kind": "legacy_cleanup_failure",
+            "run_record": str(self.run_record),
+            "run_record_sha256": self.run_record_sha256,
+            "request_sha256": self.request_sha256,
+            "review_file": str(self.review),
+            "review_sha256": _sha256(self.review),
+            "findings_file": str(self.candidates),
+            "findings_sha256": _sha256(self.candidates),
+            "retained": [dict(item) for item in self.retained],
+            "recheck": "passed",
+        }
+
+
+def match_legacy_saved_review(
+    attempt: Attempt,
+    *,
+    actual_agent: str,
+    review_dir: Path,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+    temp_root: Path | None = None,
+    session_dir: Path | None = None,
+    tool_commit: str | None = None,
+) -> LegacySavedReview:
+    """旧 helper が成果を保存した後、後片付けだけに失敗した試行の成果を受け付ける（Issue #1352、Spec 3.3）。
+
+    元の試行・停止・保存の完了・残ったパスをすべて確かめたときだけ受け付ける。payload は補わない。
+    """
+    target = _Target(review_dir.resolve(), repository, pr_number, pr_head, reviewed_head, actual_agent)
+    problems: list[PayloadProblem] = []
+
+    def reject(message: str, field_name: str = "run_record", stage: ProblemStage = "artifacts") -> None:
+        problems.append(PayloadProblem(stage, field_name, message))
+
+    if attempt.request_path is None:
+        raise PayloadRejected([PayloadProblem("binding", "request_id", "試行に request.json が無い")])
+    try:
+        contents = attempt.request_path.read_bytes()
+        request = Request.model_validate_json(contents)
+    except (OSError, ValueError) as error:
+        raise PayloadRejected(
+            [PayloadProblem("binding", "request_id", f"試行の request.json を読めない: {error}")]
+        ) from error
+    request_sha256 = hashlib.sha256(contents).hexdigest()
+    if not attempt.agent_id == request.agent_id == actual_agent:
+        reject("試行・依頼・実際の担当の agent_id が一致しない", "agent_id", "binding")
+    matched = _matched_records(target, request)
+    if len(matched) != 1:
+        raise PayloadRejected(
+            [
+                *problems,
+                PayloadProblem(
+                    "artifacts",
+                    "run_record",
+                    f"試行の依頼と binding が一致する実行記録が 1 件ではない（{len(matched)} 件）",
+                ),
+            ]
+        )
+    record_path, document = matched[0]
+    legacy_problems, retained = _legacy_record_problems(
+        target, attempt, record_path, document, temp_root=temp_root, session_dir=session_dir
+    )
+    problems.extend(legacy_problems)
+    paths = _output_paths(target.review_dir, cast(dict[str, Any], document["outputs"] or {}))
+    payload = attempt.payload
+    if isinstance(payload, Mapping):
+        payload = cast(Mapping[str, Any], payload)
+        if payload.get("status") == "success":
+            reject("payload が success なので、旧形式の回収ではなく通常の受け取りを使う", "status", "payload")
+        for key in BINDING_KEYS:
+            if payload.get(key) != getattr(request, key):
+                reject(f"payload の {key} が試行の依頼と一致しない", key, "binding")
+        for key, expected in (
+            ("repository", repository),
+            ("pr_number", pr_number),
+            ("pr_head", pr_head),
+            ("reviewed_head", reviewed_head),
+        ):
+            if payload.get(key) != expected:
+                reject(
+                    f"payload の {key} が受け取りの対象と一致しない",
+                    key,
+                    "head" if key.endswith("head") else "binding",
+                )
+        supplied = _payload_paths(target.review_dir, payload)
+        for key in _ARTIFACT_FIELDS:
+            if payload.get(key) is not None and supplied.get(key) != paths.get(key):
+                reject(f"payload の {key} が実行記録の成果を指していない", key)
+    _worktree, checkout_problem, expected_skill = _pinned_checkout(attempt, tool_commit)
+    if checkout_problem is not None:
+        problems.append(checkout_problem)
+    pair, pair_problems = _inspect_pair(target, paths, request, expected_skill)
+    problems.extend(pair_problems)
+    active = len(cast(list[Any], pair["findings"])) if pair is not None else None
+    problems.extend(
+        PayloadProblem("artifacts", "run_record", reason)
+        for reason in _record_mismatches(target, document, paths, request_sha256, active, require_request=True)
+    )
+    preserved = sorted(paths.values())
+    if problems or pair is None or len(paths) != len(_ARTIFACT_FIELDS):
+        if not problems:
+            problems.append(PayloadProblem("artifacts", "candidates", "照合できる候補一覧が無い"))
+        raise PayloadRejected(problems, preserved=preserved, run_record_artifacts=preserved)
+    return LegacySavedReview(
+        review=paths["review_file"],
+        candidates=paths["findings_file"],
+        document=pair,
+        attempt=attempt,
+        run_record=record_path,
+        run_record_sha256=_sha256(record_path),
+        request_sha256=request_sha256,
+        retained=tuple(retained),
+    )
+
+
+@dataclass(frozen=True)
+class ReemittedReport:
+    payload: dict[str, Any]
+    review: Path
+    candidates: Path
+    document: dict[str, Any]
+    original_attempt: Attempt
+    original_run_record: Path
+    original_run_record_sha256: str
+    original_request: Path
+    original_request_sha256: str
+    retained: tuple[dict[str, Any], ...]
+
+    def record(self) -> dict[str, Any]:
+        identity = self.original_attempt.identity
+        return {
+            "kind": "reemitted",
+            "original_run_record": str(self.original_run_record),
+            "original_run_record_sha256": self.original_run_record_sha256,
+            "original_request": str(self.original_request),
+            "original_request_sha256": self.original_request_sha256,
+            "original_attempt": {
+                "agent_id": self.original_attempt.agent_id,
+                "state": self.original_attempt.state,
+                "stop_confirmed": self.original_attempt.stop_confirmed,
+                "model": identity.model,
+                "session_id": identity.session_id,
+            },
+            "reemitted_binding": {key: self.payload.get(key) for key in BINDING_KEYS},
+            "review_file": str(self.review),
+            "review_sha256": _sha256(self.review),
+            "findings_file": str(self.candidates),
+            "findings_sha256": _sha256(self.candidates),
+            "retained": [dict(item) for item in self.retained],
+            "recheck": "passed",
+        }
+
+
+def _read_request(path: Path | None) -> tuple[Request | None, str | None, bytes | None]:
+    if path is None:
+        return None, None, None
+    try:
+        contents = path.read_bytes()
+        return Request.model_validate_json(contents), hashlib.sha256(contents).hexdigest(), contents
+    except OSError, ValueError:
+        return None, None, None
+
+
+def match_reemitted_report(
+    attempt: Attempt,
+    *,
+    original_attempt: Attempt,
+    original_request_sha256: str,
+    original_binding: Mapping[str, str],
+    actual_agent: str,
+    review_dir: Path,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+    temp_root: Path | None = None,
+    session_dir: Path | None = None,
+    tool_commit: str | None = None,
+) -> ReemittedReport:
+    """保存の後に最終応答だけを失った試行の成果を、新しい試行が出し直した報告で受け取る（Spec 3.2）。
+
+    報告は新しい試行のもの、成果と実行記録は元の試行のものとして、それぞれの依頼で照合する。補いはしない。
+    """
+    target = _Target(review_dir.resolve(), repository, pr_number, pr_head, reviewed_head, actual_agent)
+    problems: list[PayloadProblem] = []
+
+    def reject(stage: ProblemStage, field_name: str, message: str) -> None:
+        problems.append(PayloadProblem(stage, field_name, message))
+
+    original, original_sha, _ = _read_request(original_attempt.request_path)
+    if original is None or original_sha != original_request_sha256:
+        reject("binding", "original_request", "元の試行の request.json を読めない、または SHA-256 が一致しない")
+    elif any(original_binding.get(key) != getattr(original, key) for key in BINDING_KEYS):
+        reject("binding", "original_request", "元の試行の依頼の binding が指定と一致しない")
+    if not original_attempt.stop_confirmed:
+        reject("artifacts", "original_attempt", "元の試行の停止を確かめられない")
+    if (
+        attempt.state != "success"
+        or attempt.exit_code != 0
+        or not attempt.stop_confirmed
+        or not isinstance(attempt.payload, dict)
+    ):
+        reject("payload", "status", "出し直した試行が、停止を確かめた成功の試行ではない")
+    reissued, _reissued_sha, _ = _read_request(attempt.request_path)
+    if reissued is None:
+        reject("binding", "request_id", "出し直した試行の request.json を読めない")
+    if problems or original is None or reissued is None or not isinstance(attempt.payload, dict):
+        raise PayloadRejected(problems)
+    payload = cast(dict[str, Any], attempt.payload)
+    if (
+        not (original.agent_id == reissued.agent_id == attempt.agent_id == original_attempt.agent_id == actual_agent)
+        or original.role != reissued.role
+    ):
+        reject("binding", "agent_id", "元の試行と出し直した試行の担当または役割が同じではない")
+    if (original.run_id, original.request_id) == (reissued.run_id, reissued.request_id):
+        reject("binding", "request_id", "出し直しではない（元の試行と同じ依頼）。通常の受け取りを使う")
+    for key in BINDING_KEYS:
+        if payload.get(key) != getattr(reissued, key):
+            reject("binding", key, f"payload の {key} が出し直した試行の依頼と一致しない")
+    if payload.get("status") != "success":
+        reject("payload", "status", "出し直した報告が success ではない")
+    for key, expected in (("repository", repository), ("pr_number", pr_number)):
+        if payload.get(key) != expected:
+            reject("binding", key, f"payload の {key} が PR と一致しない")
+    for key, expected in (("pr_head", pr_head), ("reviewed_head", reviewed_head)):
+        if payload.get(key) != expected:
+            reject("head", key, f"payload の {key} が期待する HEAD と一致しない")
+
+    matched = _matched_records(target, original)
+    retained: list[dict[str, Any]] = []
+    record_path: Path | None = None
+    paths = _payload_paths(target.review_dir, payload)
+    if len(matched) != 1:
+        reject(
+            "artifacts",
+            "run_record",
+            f"元の試行の依頼と binding が一致する実行記録が 1 件ではない（{len(matched)} 件）",
+        )
+        document = None
+    else:
+        record_path, document = matched[0]
+        if document["status"] != "success":
+            legacy_problems, retained = _legacy_record_problems(
+                target, original_attempt, record_path, document, temp_root=temp_root, session_dir=session_dir
+            )
+            problems.extend(legacy_problems)
+    _worktree, checkout_problem, expected_skill = _pinned_checkout(attempt, tool_commit)
+    if checkout_problem is not None:
+        problems.append(checkout_problem)
+    pair, pair_problems = _inspect_pair(
+        replace(target, actual_agent=original.agent_id), paths, original, expected_skill
+    )
+    problems.extend(pair_problems)
+    active = len(cast(list[Any], pair["findings"])) if pair is not None else None
+    if active is not None and payload.get("active_findings") != active:
+        reject("artifacts", "active_findings", "payload の active_findings が候補一覧の件数と一致しない")
+    if document is not None:
+        problems.extend(
+            PayloadProblem("artifacts", "run_record", reason)
+            for reason in _record_mismatches(
+                target, document, paths, original_request_sha256, active, require_request=True
+            )
+        )
+    preserved = sorted(paths.values())
+    if problems or pair is None or record_path is None or len(paths) != len(_ARTIFACT_FIELDS):
+        if not problems:
+            problems.append(PayloadProblem("artifacts", "candidates", "照合できる候補一覧が無い"))
+        raise PayloadRejected(problems, preserved=preserved, run_record_artifacts=preserved)
+    assert original_attempt.request_path is not None
+    return ReemittedReport(
+        payload=deepcopy(payload),
+        review=paths["review_file"],
+        candidates=paths["findings_file"],
+        document=pair,
+        original_attempt=original_attempt,
+        original_run_record=record_path,
+        original_run_record_sha256=_sha256(record_path),
+        original_request=original_attempt.request_path,
+        original_request_sha256=original_request_sha256,
+        retained=tuple(retained),
+    )
+
+
 def attempt_run_evidence(
     request_path: Path,
     *,
@@ -605,6 +1134,27 @@ class _PayloadCheck:
             "attempt.work_dir",
             "candidates.skill",
         )
+
+
+def _pinned_checkout(
+    attempt: Attempt, tool_commit: str | None
+) -> tuple[Path | None, PayloadProblem | None, dict[str, str | None] | None]:
+    """固定した版の run で、試行の作業場所の版と、期待する主スキルのパス・SHA-256 を求める。"""
+    if tool_commit is None:
+        return None, None, None
+    worktree = _resolve(attempt.work_dir)
+    if worktree is None:
+        return None, PayloadProblem("artifacts", "attempt.work_dir", "試行の work_dir を解決できない", True), None
+    checkout_problem = None
+    try:
+        review_run.verify_review_tools(worktree, tool_commit)
+    except (OSError, ValueError, RuntimeError) as error:
+        checkout_problem = PayloadProblem(
+            "artifacts", "attempt.work_dir", f"固定したレビュー用 checkout の版を照合できない: {error}", True
+        )
+    skill_path = cast(str, review_run.SKILL_PATH)
+    expected_skill = {"path": skill_path, "sha256": _tool_blob_sha256(worktree, tool_commit, skill_path)}
+    return worktree, checkout_problem, expected_skill
 
 
 def _inspect_pair(
@@ -735,22 +1285,7 @@ def supplement_payload(
         except OSError, ValueError:
             pass  # 後続の比較で binding の問題にする
 
-    worktree = None
-    checkout_problem = None
-    expected_skill = None
-    if tool_commit is not None:
-        worktree = _resolve(attempt.work_dir)
-        if worktree is None:
-            checkout_problem = PayloadProblem("artifacts", "attempt.work_dir", "試行の work_dir を解決できない", True)
-        else:
-            try:
-                review_run.verify_review_tools(worktree, tool_commit)
-            except (OSError, ValueError, RuntimeError) as error:
-                checkout_problem = PayloadProblem(
-                    "artifacts", "attempt.work_dir", f"固定したレビュー用 checkout の版を照合できない: {error}", True
-                )
-            skill_path = cast(str, review_run.SKILL_PATH)
-            expected_skill = {"path": skill_path, "sha256": _tool_blob_sha256(worktree, tool_commit, skill_path)}
+    worktree, checkout_problem, expected_skill = _pinned_checkout(attempt, tool_commit)
 
     def compare(values: Mapping[str, Any], paths: Mapping[str, Path], active: int | None) -> _PayloadCheck:
         check = _PayloadCheck(values)
@@ -859,11 +1394,19 @@ def supplement_payload(
         else:
             changes.append(change)
     problems.extend(artifact_problems)
-    if evidence is not None and (
+    evidence_reported = evidence is not None and (
         needs_evidence or any(supplied_paths.get(key) != path for key, path in evidence.paths.items())
-    ):
+    )
+    if evidence is not None and evidence_reported:
         problems.extend(evidence.problems)
-    preserved = sorted(set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set()))
+    # 補う経路で実行記録を照合していなければ、完全な応答でも同じ試行の記録と照合する（Spec 3.1）。
+    record_paths: set[Path] = set()
+    if request is not None and (evidence is None or (evidence.problems and not evidence_reported)):
+        complete_problems, record_paths = _complete_run_check(target, payload, request, request_sha256, paths, active)
+        problems.extend(complete_problems)
+    preserved = sorted(
+        set(supplied_paths.values()) | (evidence.preserved if evidence is not None else set[Path]()) | record_paths
+    )
     # 保全分とは分けて、試行の binding と一意に一致した実行記録の対だけを渡す。記録の照合の問題
     # （SHA-256 の食い違いなど）があっても同じ試行の成果なので、置き換えの検査から外さない。
     run_record_artifacts = tuple(evidence.paths.values()) if evidence is not None else ()
@@ -1084,3 +1627,85 @@ def validate_saved_sources(review_dir: Path, *, repository: str, pr_number: int,
     """全 HEAD の保存済み agy 成果を実行記録・runner 観測と照合する（review_source_identity への薄い委譲）。"""
     runtimes = {agent_id: agent.runtime for agent_id, agent in config.agents.items()} if config is not None else None
     source_identity.validate_saved_sources(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes)
+
+
+def _observed_or_none(value: str | None) -> str | None:
+    return None if value is None or value == "unknown" else value
+
+
+def _validate_recovered_agy(original: Attempt, document: Mapping[str, Any], run_record: Path) -> None:
+    """回収した agy の成果を、元の試行の init の観測（先頭の完結した行）と照合する（Spec 3.5）。
+
+    runner の識別値の None・unknown は観測なしとして比較から外し、観測済みの値の食い違いだけを拒否する。
+    """
+    if original.request_path is None:
+        raise ValueError("the original attempt has no request.json")
+    try:
+        request = Request.model_validate_json(original.request_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"the original attempt's request.json is unreadable: {error}") from error
+    model, session_id = _observed_identity(original.request_path, request)
+    reviewer = cast(dict[str, Any], document["reviewer"])
+    provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
+    if reviewer.get("runtime") != "agy":
+        raise ValueError("saved reviewer runtime is not agy")
+    if reviewer.get("model") != model or provenance.get("session_id") != session_id:
+        raise ValueError("saved reviewer model/session_id does not match the original attempt's init observation")
+    observed = [(original.identity.model, original.identity.session_id)]
+    try:
+        runner = record.read(run_record)["runner"]
+    except (OSError, ValueError, RuntimeError) as error:
+        raise ValueError(f"the original run record is unreadable: {error}") from error
+    if isinstance(runner, dict):
+        identity = cast(dict[str, Any], runner)["identity"]
+        observed.append((identity.get("model"), identity.get("session_id")))
+    for seen_model, seen_session in observed:
+        if _observed_or_none(seen_model) not in (None, model) or _observed_or_none(seen_session) not in (
+            None,
+            session_id,
+        ):
+            raise ValueError("runner observed a model/session_id that differs from the original attempt's init")
+
+
+def validate_accepted(
+    result: Result,
+    accepted: PayloadSupplement | ReemittedReport | LegacySavedReview,
+    *,
+    runtime: Runtime,
+    repository: str,
+    pr_number: int,
+    pr_head: str,
+    reviewed_head: str,
+    review_dir: Path,
+) -> None:
+    """受け付けた成果に、agy の必須の照合を 1 つの規則で行う（ループと run_roles.py の共通の入口）。
+
+    通常の受け取りは、補った欄のうち status だけを最後の試行に入れて validate_result に渡す。
+    回収（出し直し・旧形式）は、元の試行の init の観測で照合する。agy 以外は何もしない。
+    """
+    if runtime != "agy":
+        return
+    if isinstance(accepted, PayloadSupplement):
+        checked = result
+        attempt = result.attempts[-1] if result.attempts else None
+        if (
+            attempt is not None
+            and isinstance(attempt.payload, dict)
+            and any(item.field == "status" for item in accepted.fields)
+        ):
+            filled = attempt.model_copy(update={"payload": {**attempt.payload, "status": accepted.payload["status"]}})
+            checked = result.model_copy(update={"attempts": [*result.attempts[:-1], filled]})
+        validate_result(
+            checked,
+            runtime=runtime,
+            repository=repository,
+            pr_number=pr_number,
+            pr_head=pr_head,
+            reviewed_head=reviewed_head,
+            review_dir=review_dir,
+        )
+        return
+    if isinstance(accepted, ReemittedReport):
+        _validate_recovered_agy(accepted.original_attempt, accepted.document, accepted.original_run_record)
+    else:
+        _validate_recovered_agy(accepted.attempt, accepted.document, accepted.run_record)

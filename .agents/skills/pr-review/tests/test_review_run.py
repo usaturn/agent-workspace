@@ -1589,6 +1589,59 @@ def test_parallel_agy_attempts_keep_their_own_identity_from_prepare_to_acceptanc
             )
 
 
+# --- 完全な応答と実行記録の照合（Issue #1352） ----------------------------------------------------------------------
+
+
+def test_complete_payload_pointing_at_another_attempts_artifacts_is_rejected(prepared: dict[str, Any]) -> None:
+    """補う欄の無い完全な応答でも、同じ試行の実行記録が指す成果と違う成果を指せば受け付けない。
+
+    別の試行が同じ binding で保存した成果の対（内容は形式どおり）に payload が向いていると、
+    成果の対の検査だけでは通ってしまう。実行記録の outputs と照合して拒否する。
+    """
+    result = review_run.prepare(prepared["args"])
+    mark_reviewed(result)
+    done = review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert done["status"] == "success", done
+    review_dir = prepared["parent"] / "reviews" / "example" / "syncer" / "#7-feature"
+    attempt = Attempt(
+        agent_id="fixture-reviewer",
+        state="success",
+        identity=Identity(model="observed-model", session_id="session-1"),
+        exit_code=0,
+        elapsed_seconds=1.0,
+        stop_confirmed=True,
+        payload=done,
+        request_path=prepared["request_path"],
+    )
+    target = {
+        "actual_agent": "fixture-reviewer",
+        "review_dir": review_dir,
+        "repository": REPOSITORY,
+        "pr_number": 7,
+        "pr_head": prepared["head"],
+        "reviewed_head": prepared["head"],
+    }
+    # 記録と同じ成果を指す完全な応答は受け付ける
+    accepted = review_identity.supplement_payload(attempt, **target)
+    assert accepted.fields == ()
+
+    # 別の試行が保存した成果の対を作る（同じ binding、形式どおりの名前と内容）
+    review = Path(done["review_file"])
+    candidates = Path(done["findings_file"])
+    other_review = review.with_name("other-attempt.md")
+    shutil.copyfile(review, other_review)
+    other_candidates = candidates.with_name(f"other-attempt-{prepared['head'][:12]}.json")
+    document = json.loads(candidates.read_text(encoding="utf-8"))
+    document["reviewer"]["review_file"] = other_review.name
+    other_candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    pointing_elsewhere = attempt.model_copy(
+        update={"payload": {**done, "review_file": str(other_review), "findings_file": str(other_candidates)}}
+    )
+    with pytest.raises(review_identity.PayloadRejected) as rejected:
+        review_identity.supplement_payload(pointing_elsewhere, **target)
+    assert any(problem.field == "run_record" for problem in rejected.value.problems)
+
+
 # --- 司令塔自身の自己レビュー（Issue #1344） -----------------------------------------------------------------------
 
 
