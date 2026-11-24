@@ -1,0 +1,3 @@
+description = "XRift のアイテムを制作する独立リポジトリ（公式テンプレートから生成）"
+verify = "./scripts/verify.sh"
+base = "xrift-world"
