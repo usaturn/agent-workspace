@@ -41,6 +41,15 @@ test('CLI の更新通知が JSON の前にあっても全件 APPROVE なら合�
   assert.equal(result.status, 0, result.stderr)
 })
 
+test('JSON の外に更新通知以外の出力（設定の警告など）があれば失敗し、その行を示す', () => {
+  const notice = '\n━━━━━━━━\n  A new version of XRift CLI is available!\n━━━━━━━━\n\n'
+  const warning = '\n⚠ Permission warnings:\n  - "no-such-rule" は不明なルールです\n\n'
+  const report = { results: [approve], hasReject: false, hasReview: false }
+  const result = run(notice + warning + JSON.stringify(report, null, 2) + '\n')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /no-such-rule/)
+})
+
 test('検査した JS が 0 件なら失敗する', () => {
   const result = run({ results: [], hasReject: false, hasReview: false })
   assert.equal(result.status, 1)
