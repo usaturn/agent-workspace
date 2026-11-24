@@ -327,6 +327,8 @@ def test_collect_skips_state_not_in_source(tmp_path: Path) -> None:
             str(approved),
             "--source-manifest",
             f"{manifest}={manifest_sha}",
+            "--source-file",
+            "states.jsonl",
             "--request-ledger",
             str(ledger),
             "--responses",
@@ -340,6 +342,58 @@ def test_collect_skips_state_not_in_source(tmp_path: Path) -> None:
     rec = read_responses(responses)[0]
     assert rec["status"] == "not_sent"
     assert rec["not_sent_reason"] == "not_in_source"
+
+
+def test_collect_uses_only_selected_source_rows(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # manifest に 2 版の states の行を置く: 旧版は case-a1b2 の state が違い、case-p7q8 は旧版にだけある。
+    # 束は新版と一致する。--source-file で選んだ行だけが照合する出典になる
+    old_state = dict(cast("dict[str, object]", STATE_ROW_A["state"]))
+    old_state["claim"] = str(old_state["claim"]) + "（旧版）"
+    source = tmp_path / "source"
+    write_source(source / "old", [dict(STATE_ROW_A, state=old_state), STATE_ROW_B])
+    write_source(source / "new", [STATE_ROW_A])
+    old_digest = hashlib.sha256((source / "old" / "states.jsonl").read_bytes()).hexdigest()
+    new_digest = hashlib.sha256((source / "new" / "states.jsonl").read_bytes()).hexdigest()
+    manifest = source / "MANIFEST.sha256"
+    manifest.write_text(f"{old_digest}  old/states.jsonl\n{new_digest}  new/states.jsonl\n", encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=[STATE_ROW_A, STATE_ROW_B], ledger_id=ledger_id)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+
+    fake = FakeTransport()
+    responses = tmp_path / "responses.jsonl"
+    code = evaluate.main(
+        [
+            "collect",
+            "--dataset",
+            str(root),
+            "--split",
+            "calibration",
+            "--approved",
+            str(approved),
+            "--source-manifest",
+            f"{manifest}={manifest_sha}",
+            "--source-file",
+            "new/states.jsonl",
+            "--request-ledger",
+            str(ledger),
+            "--responses",
+            str(responses),
+        ],
+        transport=fake,
+        environ={"TYPESAFE_API_KEY": "k"},
+    )
+    assert code == 0
+    assert len(fake.sent) == 1  # 選んだ行の state と一致するケースだけが送られる
+    records = {record["case_id"]: record for record in read_responses(responses)}
+    assert records["case-a1b2"]["status"] == "sent"
+    assert records["case-p7q8"]["status"] == "not_sent"
+    assert records["case-p7q8"]["not_sent_reason"] == "not_in_source"
 
 
 def test_held_out_collect_sends_nothing_when_freeze_mismatches(tmp_path: Path) -> None:
@@ -391,6 +445,8 @@ def test_held_out_collect_sends_nothing_when_freeze_mismatches(tmp_path: Path) -
             str(approved),
             "--source-manifest",
             f"{manifest}={manifest_sha}",
+            "--source-file",
+            "states.jsonl",
             "--request-ledger",
             str(ledger),
             "--responses",
@@ -445,6 +501,8 @@ def test_task_cap_counts_unsettled_reservations_across_runs(tmp_path: Path, monk
             str(approved),
             "--source-manifest",
             f"{manifest}={manifest_sha}",
+            "--source-file",
+            "states.jsonl",
             "--request-ledger",
             str(ledger),
             "--responses",
@@ -473,6 +531,8 @@ def test_task_cap_counts_unsettled_reservations_across_runs(tmp_path: Path, monk
             str(approved),
             "--source-manifest",
             f"{manifest}={manifest_sha}",
+            "--source-file",
+            "states.jsonl",
             "--request-ledger",
             str(other),
             "--responses",
@@ -508,6 +568,8 @@ def test_client_refusal_consumes_no_reservation(tmp_path: Path, monkeypatch: pyt
         str(approved),
         "--source-manifest",
         f"{manifest}={manifest_sha}",
+        "--source-file",
+        "states.jsonl",
         "--request-ledger",
         str(ledger),
         "--responses",

@@ -641,13 +641,17 @@ def freeze_problems(freeze: FreezeRecord, dataset: Dataset, split: str) -> list[
 _MANIFEST_LINE = re.compile(r"^([0-9a-f]{64}) [ *](.+)$")
 
 
-def load_source_manifests(specs: list[tuple[Path, str]]) -> dict[str, dict[str, str]]:
+def load_source_manifests(specs: list[tuple[Path, str]], *, source_files: list[str]) -> dict[str, dict[str, str]]:
     """#832 の出典を照合し、``{case_id: {"state_sha256": <Hjson>}}`` を返す。
 
-    各 manifest の Hfile を期待値と照合し、manifest の行のうち ``states.jsonl`` で終わるパスの
-    ファイルの Hfile を確かめる。行のパスは manifest のあるディレクトリからの相対。
+    各 manifest の Hfile を期待値と照合し、manifest の行のうち ``states.jsonl`` で終わるパスでも
+    ``source_files`` で指定した行だけを、照合する出典のファイルとして Hfile を確かめる。
+    行のパスは manifest のあるディレクトリからの相対。指定しない行（旧版を含む）は出典に使わない。
+    指定したパスがどの manifest の states の行にも無いときは ``SourceError``（送らない）。
     不一致は ``SourceError``。state の hash は読み込んだ JSON の値そのものから計算する。
     """
+    selected = set(source_files)
+    found: set[str] = set()
     sources: dict[str, dict[str, str]] = {}
     for manifest_path, expected in specs:
         try:
@@ -667,8 +671,9 @@ def load_source_manifests(specs: list[tuple[Path, str]]) -> dict[str, dict[str, 
             if match is None:
                 raise SourceError(f"{manifest_path.name} line {number} is not in sha256sum format")
             digest, relative = match.groups()
-            if not relative.endswith("states.jsonl"):
+            if not relative.endswith("states.jsonl") or relative not in selected:
                 continue
+            found.add(relative)
             states_path = manifest_path.parent / relative
             try:
                 states_actual = hfile_sha256(states_path)
@@ -695,6 +700,9 @@ def load_source_manifests(specs: list[tuple[Path, str]]) -> dict[str, dict[str, 
                 if previous is not None and previous["state_sha256"] != state_sha:
                     raise SourceError(f"case {case_id} has different states across sources")
                 sources[case_id] = {"state_sha256": state_sha}
+    missing = selected - found
+    if missing:
+        raise SourceError(f"selected source files are not states rows of the manifests: {', '.join(sorted(missing))}")
     return sources
 
 

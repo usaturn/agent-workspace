@@ -602,6 +602,10 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
     parser.add_argument("--split", choices=("calibration", "held_out"), required=True)
     parser.add_argument("--approved", type=Path, required=True)
     parser.add_argument("--source-manifest", action="append", required=True, metavar="PATH=SHA256")
+    # 出典に使う states の行を明示する（manifest からの相対パス、繰り返し可）。
+    # 必須: 行を指定しない既定（すべての states の行を出典にする）は、旧版の行と一致する
+    # state を送れてしまうため、Spec の「出典と一致しない state を送らない」に反する
+    parser.add_argument("--source-file", action="append", required=True, metavar="PATH")
     parser.add_argument("--request-ledger", type=Path, required=True)
     parser.add_argument("--responses", type=Path, required=True)
     parser.add_argument("--freeze", type=Path, default=None)
@@ -621,6 +625,7 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
     max_requests: int | None = parsed.max_requests
     batch_size: int = parsed.batch_size
     manifest_args: list[str] = parsed.source_manifest
+    source_files: list[str] = parsed.source_file
 
     if (freeze_path is None) != (freeze_sha256 is None):
         _say("error: --freeze and --freeze-sha256 must be given together")
@@ -685,7 +690,7 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
     try:
         # 出典・承認・凍結・台帳の照合はケースの処理より前に 1 回行う
         try:
-            sources = experiments.load_source_manifests(specs)
+            sources = experiments.load_source_manifests(specs, source_files=source_files)
         except (experiments.SourceError, experiments.DatasetError) as exc:
             _say(f"error: {exc}")
             return stop_all("not_in_source")
