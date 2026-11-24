@@ -67,3 +67,9 @@ FullyQualifiedName!~RLoop.Tests.CaptureTests.ScreenshotDirectoryFindsActiveLocal
 && dotnet pack src/RLoop.Cli/RLoop.Cli.csproj --configuration Release --no-build --no-restore --output artifacts"""
 ci_required = true
 setup = [["dotnet", "restore", "ResoLoop.slnx"]]
+
+[projects.hand-deck-world01]
+repo = "usaturn/hand-deck-world01"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
