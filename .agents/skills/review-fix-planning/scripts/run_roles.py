@@ -1560,6 +1560,11 @@ def _is_accepted_self_review(result: Result, accepted: set[str]) -> bool:
     return result.role == "self-review" and result.request_id in accepted
 
 
+def _is_saved_fix_check(result: Result, saved_fix_check: str | None) -> bool:
+    """保存結果の受け取り条件を満たし、回収済みとして数える fix-check の結果か。"""
+    return saved_fix_check is not None and result.role == "fix-check" and result.request_id == saved_fix_check
+
+
 def _attach_self_review_runner(batch: BatchResult, self_review: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     """受理した外部 self-review の同じ attempt の runner 観測を pr-review の実行記録へ追記する。
 
@@ -1608,6 +1613,43 @@ def _saved_result_contains_secret(value: Any, secrets: set[str]) -> bool:
     return False
 
 
+def _saved_fix_check_candidate(
+    attempt: Attempt, request_path: Path, token: str
+) -> tuple[Path, bytes, dict[str, Any]] | str:
+    """試行と保存ファイルが受理候補の条件をすべて満たすか確かめる。
+
+    満たすときは (保存パス, 読んだバイト列, デコードした JSON object) を返す。満たさないときは
+    skipped に残す短い理由を返す。保存ファイルの有無は呼び出し側が先に調べる。
+    """
+    if not attempt.stop_confirmed:
+        return "stop not confirmed"
+    if attempt.exit_code != 0:
+        return "exit code is not 0"
+    if attempt.state not in {"response_failed", "invalid_result", "missing_result"}:
+        return "state is not a lost final response"
+    try:
+        request_bytes = request_path.read_bytes()
+    except OSError:
+        return "request.json cannot be read"
+    path = request_path.parent / verifier.SAVED_RESULT_FILE
+    try:
+        content = verifier.read_saved_result(path)
+    except OSError, ValueError:
+        return "saved result cannot be read"
+    try:
+        parsed = json.loads(content.decode("utf-8"))
+    except UnicodeDecodeError, ValueError, RecursionError:
+        return "saved result is not UTF-8 JSON"
+    if not isinstance(parsed, dict):
+        return "saved result is not a JSON object"
+    document = cast(dict[str, Any], parsed)
+    if document.get("token") != token:
+        return "token does not match"
+    if document.get("request_sha256") != hashlib.sha256(request_bytes).hexdigest():
+        return "request_sha256 does not match"
+    return path, content, document
+
+
 def _inspect_saved_fix_check(
     result: Result,
     *,
@@ -1619,9 +1661,14 @@ def _inspect_saved_fix_check(
 ) -> dict[str, Any]:
     """fix-check の保存結果を起動側で検査し、receipt の saved_result の記録を作る。
 
-    試行を新しい順に調べて保存ファイルがある最初の試行を選び、読んだ内容を秘密の検査とハッシュの計算の両方に使う。
-    内容と秘密の値は記録せず、使えないときは理由だけを unavailable に残す。
+    試行を新しい順に調べ、試行の条件（停止確認・終了コード 0・最終応答を失った state・読める request.json）と
+    ファイルの条件（安全に読める・UTF-8 の JSON object・token と request_sha256 の一致）をすべて満たす
+    最初の試行を選ぶ。条件を満たさない試行は理由を skipped に残して次へ進む（ファイルの無い試行は記録しない）。
+    秘密の検査（runner の実値・gitleaks）は照合用メタデータ（token・request_sha256）を除いた本文だけを対象にし、
+    ハッシュは読んだファイル全体のバイト列で計算する。内容と秘密の値は記録せず、使えないときは理由だけを
+    unavailable に残す。
     """
+    skipped: list[dict[str, Any]] = []
     record: dict[str, Any] = {
         "token": token,
         "file_name": verifier.SAVED_RESULT_FILE,
@@ -1631,41 +1678,43 @@ def _inspect_saved_fix_check(
         "unavailable": None,
         "attempt": None,
         "verifier": None,
+        "skipped": skipped,
     }
-    chosen: tuple[int, Attempt, Path] | None = None
+    saw_file = False
+    chosen: tuple[int, Attempt, Path, bytes, dict[str, Any]] | None = None
     for number in range(len(result.attempts), 0, -1):
         attempt = result.attempts[number - 1]
-        if attempt.request_path is None:
+        request_path = attempt.request_path
+        if request_path is None:
             continue
-        candidate = attempt.request_path.parent / verifier.SAVED_RESULT_FILE
-        if candidate.exists():
-            chosen = (number, attempt, candidate)
-            break
+        if not (request_path.parent / verifier.SAVED_RESULT_FILE).exists():
+            continue
+        saw_file = True
+        outcome = _saved_fix_check_candidate(attempt, request_path, token)
+        if isinstance(outcome, str):
+            skipped.append({"attempt": number, "reason": outcome})
+            continue
+        path, content, document = outcome
+        chosen = (number, attempt, path, content, document)
+        break
     if chosen is None:
-        record["unavailable"] = "no saved result"
+        record["unavailable"] = "no eligible saved result" if saw_file else "no saved result"
         return record
-    number, attempt, path = chosen
+    number, attempt, path, content, document = chosen
     record["attempt"] = number
     record["path"] = str(path.absolute())
     record["verifier"] = verifier.attempt_verifier(attempt, config, skill, run_id=run_id, request_id=result.request_id)
-    try:
-        content = verifier.read_saved_result(path)
-    except OSError, ValueError:
-        record["unavailable"] = "cannot read saved result"
-        return record
     record["sha256"] = hashlib.sha256(content).hexdigest()
-    try:
-        document = json.loads(content.decode("utf-8"))
-    except UnicodeDecodeError, ValueError, RecursionError:
-        record["unavailable"] = "saved result is not UTF-8 JSON"
-        return record
+    body = {key: value for key, value in document.items() if key not in {"token", "request_sha256"}}
     record["checked"].append("runner_secrets")
-    if _saved_result_contains_secret(document, secrets):
+    if _saved_result_contains_secret(body, secrets):
         record["unavailable"] = "runner secret value found"
         return record
-    # body_scan と同じく、内容を一時ディレクトリに置いて gitleaks を 1 回起動する。
+    # body_scan と同じく、本文を一時ディレクトリに置いて gitleaks を 1 回起動する。照合用メタデータは
+    # 起動側が作った値なので検査の対象にしない（正規の保存結果を誤検出で拒否しないため）。
+    scanned_content = json.dumps(body, ensure_ascii=False).encode("utf-8")
     with tempfile.TemporaryDirectory() as temp, chdir(temp):
-        scanned = secret_scan.scan([content], workdir=Path(temp), argv=None, timeout=120)
+        scanned = secret_scan.scan([scanned_content], workdir=Path(temp), argv=None, timeout=120)
     record["checked"].append("gitleaks")
     if scanned.failed or scanned.flagged:
         record["unavailable"] = "gitleaks"
@@ -1679,10 +1728,14 @@ def _run_exit_code(
     review_changes: list[str] | None,
     *,
     reemission: bool = False,
+    saved_fix_check: str | None = None,
 ) -> int:
     accepted = _accepted_self_review_ids(self_review)
     collected = all(
-        result.state in {"self", "success"} or _is_accepted_self_review(result, accepted) for result in batch.results
+        result.state in {"self", "success"}
+        or _is_accepted_self_review(result, accepted)
+        or _is_saved_fix_check(result, saved_fix_check)
+        for result in batch.results
     )
     if (
         collected
@@ -1789,8 +1842,12 @@ def _rejection(
     planning_file: Path | None = None,
     *,
     reemission: bool = False,
+    saved_fix_check: str | None = None,
 ) -> dict[str, Any] | None:
-    if _run_exit_code(phase, batch, self_review, review_changes, reemission=reemission) != 1:
+    exit_code = _run_exit_code(
+        phase, batch, self_review, review_changes, reemission=reemission, saved_fix_check=saved_fix_check
+    )
+    if exit_code != 1:
         return None
 
     errors: list[dict[str, Any]] = []
@@ -1800,8 +1857,9 @@ def _rejection(
     for result in batch.results:
         location = f"{result.role}:{result.request_id}"
         review_accepted = _is_accepted_self_review(result, accepted)
+        recovered = _is_saved_fix_check(result, saved_fix_check)
         failed = result.state not in {"self", "success"}
-        if failed and not review_accepted:
+        if failed and not review_accepted and not recovered:
             errors.append(
                 {
                     "check": "runner.state",
@@ -1815,7 +1873,7 @@ def _rejection(
             attempt_location = f"{location}:{attempt_name}"
             sensitive_paths.update(attempt.sensitive_paths)
             attempt_failed = attempt.state not in {"self", "success"}
-            if attempt_failed and not review_accepted:
+            if attempt_failed and not review_accepted and not recovered:
                 errors.append(
                     {
                         "check": "runner.state",
@@ -2223,23 +2281,11 @@ def run(
         else None
     )
     self_prompts = {result.role: role_prompts[result.role] for result in batch.results if result.state == "self"}
-    roles_path = batch.artifact_dir / "roles.json"
-    rejection = _rejection(phase, batch, data, self_review, changes, roles_path, planning_file)
-    if rejection is not None and changes and context is not None:
-        rejection["preserved"].append({"kind": "review_staging", "path": context["request"]["review_dir"]})
-    summary = {
-        "request": data.model_dump(),
-        "batch": batch.model_dump(mode="json"),
-        "self_prompts": self_prompts,
-        "review_changes": changes,
-        "recovery": str(recovery) if recovery is not None else None,
-        "reemission": None,
-        "review_identity": identity_errors,
-        "self_review": self_review,
-        "runner_attachment": attachment,
-        "rejection": rejection,
-    }
-    roles_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # 保存結果の検査は rejection の計算より前に行う。保存結果から回収できた fix-check は、終了コードと
+    # rejection では失敗に数えない（内容の検査は司令塔の accept が行う。runner の記録は書き換えない）。
+    fixed_batch: BatchResult | None = None
+    saved_result: dict[str, Any] | None = None
+    saved_fix_check: str | None = None
     if context is not None:
         fixed_results = [result for result in batch.results if result.role == "fix-check"]
         state = (
@@ -2258,6 +2304,42 @@ def run(
                 "assignments": {"fix-check": batch.assignments["fix-check"]},
             }
         )
+        if token is not None and stopped and not batch.outside_changes and len(fixed_results) == 1 and state != "self":
+            saved_result = _inspect_saved_fix_check(
+                fixed_results[0],
+                token=token,
+                secrets=secrets,
+                config=selected,
+                skill=context["skill"],
+                run_id=batch.run_id,
+            )
+            payload, _, _ = verifier.saved_result_payload(
+                {"saved_result": saved_result}, fixed_batch.model_dump(mode="json")
+            )
+            if payload is not None:
+                saved_fix_check = fixed_results[0].request_id
+    roles_path = batch.artifact_dir / "roles.json"
+    rejection = _rejection(
+        phase, batch, data, self_review, changes, roles_path, planning_file, saved_fix_check=saved_fix_check
+    )
+    if rejection is not None and changes and context is not None:
+        rejection["preserved"].append({"kind": "review_staging", "path": context["request"]["review_dir"]})
+    summary = {
+        "request": data.model_dump(),
+        "batch": batch.model_dump(mode="json"),
+        "self_prompts": self_prompts,
+        "review_changes": changes,
+        "recovery": str(recovery) if recovery is not None else None,
+        "reemission": None,
+        "review_identity": identity_errors,
+        "self_review": self_review,
+        "runner_attachment": attachment,
+        "saved_fix_check": saved_fix_check,
+        "rejection": rejection,
+    }
+    roles_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if context is not None:
+        assert fixed_batch is not None
         receipt_dir = batch.artifact_dir / "fix-check-receipt"
         receipt_dir.mkdir()
         receipt = {
@@ -2270,17 +2352,10 @@ def run(
             verifier=verifier.observed_verifier(fixed_batch, selected, context["skill"]),
             review_changes=changes,
         )
-        if state == "self":
+        if fixed_batch.state == "self":
             receipt["prompt"] = role_prompts["fix-check"]
-        if token is not None and stopped and not batch.outside_changes and len(fixed_results) == 1 and state != "self":
-            receipt["saved_result"] = _inspect_saved_fix_check(
-                fixed_results[0],
-                token=token,
-                secrets=secrets,
-                config=selected,
-                skill=context["skill"],
-                run_id=batch.run_id,
-            )
+        if saved_result is not None:
+            receipt["saved_result"] = saved_result
         (receipt_dir / "dispatch.json").write_text(
             json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
@@ -2723,6 +2798,7 @@ def reemit_report(
         batch = batch.model_copy(update={"results": results, "state": state})
     attachment = _attach_self_review_runner(batch, self_review)
     roles_path = batch.artifact_dir / "roles.json"
+    # 出し直しは fix-check を起動しないので、回収済みの fix-check は無い（saved_fix_check は既定の null）。
     rejection = _rejection("self-review", batch, data, self_review, None, roles_path, planning_file, reemission=True)
     summary = {
         "request": data.model_dump(),
@@ -2734,6 +2810,7 @@ def reemit_report(
         "review_identity": identity_errors,
         "self_review": self_review,
         "runner_attachment": attachment,
+        "saved_fix_check": None,
         "rejection": rejection,
     }
     roles_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -3212,6 +3289,7 @@ def _execute(args: argparse.Namespace) -> int:
         saved["self_review"],
         saved["review_changes"],
         reemission=args.reemit_report_from is not None,
+        saved_fix_check=saved.get("saved_fix_check"),
     )
 
 
