@@ -79,3 +79,9 @@ repo = "usaturn/hand-deck-kit01"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.resonite-creative-skills]
+repo = "usaturn/resonite-creative-skills"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
