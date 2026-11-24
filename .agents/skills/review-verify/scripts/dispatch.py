@@ -920,13 +920,18 @@ def evaluate_saved_candidate(
     token: object,
     data: FixInput,
     input_verified: Mapping[str, Any],
+    content: bytes | None = None,
 ) -> tuple[dict[str, Any], bytes] | list[str]:
     """1 つの試行の保存結果が候補ごとの受け取り条件をすべて満たすか評価する。
 
     満たすときは (照合用メタデータを除いた本文, 読んだバイト列) を、満たさないときは理由の一覧を返す。
     起動側の候補選び（run_roles.py）と accept の saved_result_payload がこの同じ評価を使う。
-    本文の検査は最終応答と同じ inspect_payload で、Git の観測の失敗は make_payload_check と同じく
-    保留として accept に判断を任せる（秘密を消す前の例外の文や戻り値は記録しない）。
+    content を渡したときはファイルを読み直さずそのバイト列を解析・検査する（accept は sha256 の
+    照合に使ったのと同じ読み取りのバイト列を渡す）。理由はコードで定義した固定の短い文だけで、
+    本文由来の文字列（キー名・値・場所）は含めない。本文の検査は最終応答と同じ inspect_payload で、
+    Git の観測の失敗（FindingsError・OSError・CalledProcessError）は make_payload_check と同じく
+    保留として accept に判断を任せる。それ以外の例外は固定の理由で候補を落とす
+    （秘密を消す前の例外の文や戻り値は記録しない）。
     """
     reasons: list[str] = []
     if attempt.get("stop_confirmed") is not True:
@@ -951,12 +956,13 @@ def evaluate_saved_candidate(
             reasons.append("request.json binding differs from the attempt record")
         if str(request.work_dir) != str(attempt.get("work_dir")):
             reasons.append("request.json work_dir differs from the attempt record")
-    path = request_path.parent / SAVED_RESULT_FILE
-    try:
-        content = read_saved_result(path)
-    except OSError, ValueError:
-        reasons.append("saved result cannot be read")
-        return reasons
+    if content is None:
+        path = request_path.parent / SAVED_RESULT_FILE
+        try:
+            content = read_saved_result(path)
+        except OSError, ValueError:
+            reasons.append("saved result cannot be read")
+            return reasons
     try:
         parsed = json.loads(content.decode("utf-8"))
     except UnicodeDecodeError, ValueError, RecursionError:
@@ -978,13 +984,17 @@ def evaluate_saved_candidate(
         return reasons
     if reasons:
         return reasons
+    findings = load_review_findings()
     try:
-        _, _, errors = inspect_payload(load_review_findings(), data, body, None, input_verified)
-    except Exception:  # noqa: BLE001
-        # Git 等の観測失敗は accept に任せる。秘密を消す前の例外は記録しない。
+        _, _, errors = inspect_payload(findings, data, body, None, input_verified)
+    except findings.FindingsError, OSError, subprocess.CalledProcessError:
+        # Git の観測失敗は accept に任せる。秘密を消す前の例外は記録しない。
         return body, content
+    except Exception:  # noqa: BLE001
+        # 観測失敗以外で検査できない本文は固定の理由で候補を落とす。
+        return ["saved result body cannot be inspected"]
     if errors:
-        return [f"saved result body fails {error['check']} at {error['location'] or 'payload'}" for error in errors]
+        return [f"saved result body fails {check}" for check in sorted({error["check"] for error in errors})]
     return body, content
 
 
@@ -1040,7 +1050,8 @@ def saved_result_payload(
     except ValidationError:
         reject("saved_result.request", "the saved result has no readable fix input")
         return None, None, errors
-    # 候補ごとの受け取り条件は起動側の候補選びと同じ評価で確かめ直す。
+    # 候補ごとの受け取り条件は起動側の候補選びと同じ評価で確かめ直す。sha256 を照合したのと同じ
+    # 読み取りのバイト列を渡し、照合と本文の検査の間にファイルが変わる隙を作らない。
     outcome = evaluate_saved_candidate(
         attempt,
         run_id=batch.get("run_id"),
@@ -1048,6 +1059,7 @@ def saved_result_payload(
         token=record.get("token"),
         data=data,
         input_verified=as_object(saved.get("verified")) or {},
+        content=content,
     )
     if isinstance(outcome, list):
         for reason in outcome:
