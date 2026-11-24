@@ -650,11 +650,15 @@ Windows のユーザーフォルダ全体や Steam ライブラリ全体は公�
 
 `devcontainer.json` の `mounts` は Docker の `type=bind,readonly` でこの 2 本だけを足し、
 `containerEnv` が表の 3 変数を常に設定する。`initializeCommand` の `initialize.bash` は
-WSL ホストで通常ユーザーとして動き、`mkdir -p` で source の実ディレクトリを用意する。
-実 HOME の資材を探さず、コピー・ダウンロード・削除・権限変更・特権操作はしない。
-存在するディレクトリと資材はそのまま残し、ファイル衝突などで受け口を作れないときは
-既存の初期化と同じく失敗を隠さない。写真の bind を作るために `initialize.bash` や
-ほかの導入スクリプトを `sudo` で起動しない。`sudo` を使うのは下の利用者の `mount --bind` だけである。
+WSL ホストで通常ユーザーとして動き、`mkdir -p` で source のディレクトリを用意する。
+写真の受け口は、利用者が Windows の写真フォルダへの symlink にしてよい（下の「写真の受け口を
+Windows フォルダへの symlink にする」）。`initialize.bash` はディレクトリへ解決する symlink を
+そのまま受け入れ、ディレクトリへ解決できない symlink と、ディレクトリでも symlink でもないものは
+変更せずに理由を示して非 0 で止める。
+実 HOME の資材を探さず、移行・コピー・ダウンロード・削除・権限変更・`mount`・`umount`・特権操作はしない。
+存在するディレクトリ・リンクと資材はそのまま残し、受け口を使えないときは既存の初期化と同じく失敗を隠さない。
+`initialize.bash` やほかの導入スクリプトを `sudo` で起動しない。`sudo` を使うのは、旧方式の bind から
+移行するときの利用者の `umount` だけである。
 
 ホストが空でもコンテナは作成でき、通常の開発と別の登録プロジェクトの `prepare` / `verify` は続く。
 資材が必要な操作だけは、その時点で CLI の診断が出る（下の「資材が足りないとき」）。
@@ -662,44 +666,81 @@ WSL ホストで通常ユーザーとして動き、`mkdir -p` で source の実
 remote Docker daemon、ネットワーク、CLI 導入、Resonite 実機との往復（#1196）は対象外。
 既存の mount・導入設定・接続先は変えない。
 
-### 写真の受け口と Windows フォルダの bind
+### 写真の受け口を Windows フォルダへの symlink にする
 
-写真をライブで読む利用者は、WSL ホストで次の順に作業する。Windows の写真フォルダは空白を含みうるので、
-パスの変数は常に引用する。
+写真をライブで読む利用者は、WSL ホストの受け口 `$HOME/.local/share/agent-workspace/resonite/photos` を、
+Windows の実際の写真フォルダへの symlink にする。設定は初回だけで、WSL の再起動やコンテナの作り直しの後に
+`mount --bind` もリンクの張り直しも要らない。Docker の bind は読み取り専用のまま、コンテナ内の参照先
+`/mnt/resonite/photos` と `RESOLOOP_SCREENSHOTS_DIR` も変わらない。
+前提は、Windows のドライブが WSL の automount などでコンテナの起動前に手動操作なしで見えることと、
+Docker daemon が同じ WSL の中で動き、同じパスを参照できることである（`/mnt/c` は一例で、別ドライブでもよい）。
+Windows のパスは空白や日本語を含みうるので、変数は常に引用する。
 
-1. 専用受け口を通常ユーザーで作る（`initialize.bash` が作成済みでも、実ディレクトリであることを確かめる）。
-
-   ```bash
-   host_dir="$HOME/.local/share/agent-workspace/resonite"
-   mkdir -p -- "$host_dir/photos"
-   ```
-
-2. Resonite が実際に出力する Windows 側のフォルダを WSL から特定する。通常は
-   `/mnt/c/Users/<user>/Pictures/Resonite` で、Pictures を OneDrive に移動していれば
-   OneDrive 側の `Pictures/Resonite` になる。手動撮影時の出力先表示か `ls -lt` の新しいファイルで確認する。
-3. bind の前に、Windows の保存先が実在し、ホスト側の受け口が実ディレクトリ・空・未マウントであることを確かめる。
-
-   ```bash
-   windows_photos="/mnt/c/Users/<user>/Pictures/Resonite"   # 上で確認した実際のパスに置き換える
-   test -d "$windows_photos"
-   test -d "$host_dir/photos"
-   test -z "$(ls -A -- "$host_dir/photos")"
-   mountpoint -- "$host_dir/photos"   # "is not a mountpoint" を確認する
-   ```
-
-4. 受け口に Windows のフォルダを重ねる。
+1. Windows 側で実際の写真の保存先を確認する。PowerShell の `[Environment]::GetFolderPath('MyPictures')` で
+   ピクチャフォルダの場所（OneDrive に移動していればその場所）を調べ、Resonite の手動撮影時の出力先表示や
+   新しいファイルの場所で、Resonite が書き出すフォルダ（通常は `Pictures\Resonite`）を特定する。
+   フォルダがまだ無ければ、先に Resonite で写真を 1 枚保存する。公開するのはこの写真フォルダだけで、
+   ユーザーフォルダやピクチャフォルダ全体にリンクしない。
+2. WSL の通常ユーザーのターミナルで、その保存先が見えることを確かめる。作業対象のコンテナは停止してから受け口を変える。
 
    ```bash
-   sudo mount --bind -- "$windows_photos" "$host_dir/photos"
+   windows_photos='/mnt/c/Users/<user>/Pictures/Resonite'   # 確認した実際のパスに置き換える（OneDrive・別ドライブでもよい）
+   photos="$HOME/.local/share/agent-workspace/resonite/photos"
+   test -d "$windows_photos" && ls -- "$windows_photos" | head
+   mkdir -p -- "$(dirname -- "$photos")"   # 新しいホストでは受け口の親だけを作る
    ```
 
-5. コンテナを作成・作り直す（Dev Containers: Rebuild Container）。起動済みコンテナに後付けの
-   bind が伝わると仮定せず、bind の後に利用者が作り直す。
-6. WSL の再起動（`wsl --shutdown` や Windows の再起動）後は bind が消える。再起動後の新しいシェルには
-   `host_dir` が残っていないので、コンテナの起動前にホストでまず手順 1 を実行して `host_dir` を定め、
-   同じシェルで `mountpoint -- "$host_dir/photos"` を確認する。必要なら 3〜4 をやり直してから起動する
-   （`windows_photos` は手順 3 で定義する）。
+3. 旧方式（`sudo mount --bind`）を使っていた場合は、受け口自身が mount point かを確かめる。
+
+   ```bash
+   findmnt --mountpoint "$photos"   # 何も出なければ bind は残っていない
+   ```
+
+   意図した写真の bind が残っているときだけ `sudo umount -- "$photos"` で外す。WSL の再起動で既に
+   消えていれば不要である。`-f`・`-l` の強制・遅延 unmount や、ほかの mount の解除はしない。
+4. 受け口の実体を確かめる。
+
+   ```bash
+   ls -ld -- "$photos"
+   ```
+
+   - 存在しない: 5 へ進む。
+   - 目的の保存先への symlink（`readlink -- "$photos"` が `$windows_photos` と同じ）: 作り直さず 6 へ進む。
+   - 実ディレクトリ: 空なら `rmdir -- "$photos"` で外す。中身があれば作業を止め、bind で隠れていた既存の
+     データを確かめて退避する。自動で削除しない。
+   - それ以外（別のリンク先への symlink、ファイル）: 何であるかを確かめてから利用者が判断する。
+5. リンクを作る。`-T` は、受け口が残っていた場合にその配下へリンクを作らず失敗させるためである。
+
+   ```bash
+   ln -sT -- "$windows_photos" "$photos"
+   test -d "$photos" && readlink -- "$photos"
+   ```
+
+6. 初回の切り替えの後はコンテナを作り直す（Dev Containers: Rebuild Container）。以降の WSL 再起動では
+   リンクの張り直しも手動の bind もせず、通常どおり起動する。リンク先を変えたとき・写真の利用をやめたときも
+   作り直して反映する。
 7. 撮影を試す前に、Windows から書いた既知のファイルをコンテナから読めることを確認する（下の「利用者が行う確認」）。
+
+#### 写真未設定と、リンクが壊れたとき
+
+受け口が空の実ディレクトリ（または未作成）なら「写真未設定」で、コンテナは作成でき、#1194 の資材なしの運用と同じく
+写真を読む操作の時点で対象ファイルが無いと分かる。受け口が symlink なのにディレクトリへ解決できない
+（Windows のドライブが見えない、保存先が移動・削除された、ファイルへのリンク、権限が無い）場合は、
+写真の設定不良として `initialize.bash` が受け口とリンク先を示して止まる。リンクもリンク先も変えず、
+空のディレクトリで黙って置き換えない。
+
+- ドライブのマウント・保存先の存在・アクセス権を確かめ、直したらコンテナを作り直す。
+- 保存先を直せない、または写真の利用をやめるときは、リンク自身だけを外して空の受け口に戻し、コンテナを作り直す。
+  リンク先の写真は消えない。
+
+  ```bash
+  photos="$HOME/.local/share/agent-workspace/resonite/photos"
+  test -L "$photos" && rm -- "$photos"   # リンクだけを外す（末尾に / を付けない）
+  mkdir -p -- "$photos"
+  ```
+
+この事前の診断は、`initializeCommand` を実行する Dev Containers の作成・起動の経路だけで働く。
+`docker start` など初期化を通らない操作では診断されない。
 
 ### 読み取り元と書き出し先
 
@@ -788,6 +829,19 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
    DLL が mount 内から使われていることを条件にする（`findmnt` でその場が mount であると確認済みであること）。
    指定した mount を使わず DLL の自動検出だけで通過した場合は成功に数えない。
 5. **対照（可能なら）**: 空の受け口で同じ入力を実行し、DLL 不足の診断が出ることを記録する。
+6. **写真のリンクの 3 場面（#1347）**: 受け口を symlink にした構成で、次の 3 場面を分けて記録する。
+   各場面で、Windows 側で新しく保存した写真か検証用ファイルを上の 3 の手順で読み（コピーの残骸ではなく
+   ライブの参照であることを確かめる）、コンテナの通常ユーザーの `touch` が `Read-only file system` で
+   拒否されることを確かめる。単なる権限不足を読み取り専用の合格に数えない。どの場面でも手動の `mount --bind` をしない。
+
+   | 場面 | 確認すること |
+   |---|---|
+   | 初回移行の後 | リンクを作り、コンテナを作り直して既知の写真を読める |
+   | WSL 再起動の後 | `wsl --shutdown` などで WSL を実際に止めて起動し、通常の Dev Containers の起動で既存のコンテナを再開して読める。ホストの `docker ps` などでコンテナ ID を記録し、作り直した結果と混同しない |
+   | 明示的な作り直しの後 | 同じリンクを残したまま Rebuild Container で新しいコンテナを作り、読める |
+
+   再開に失敗したときは、作り直しの成功で代用せず、原因と未確認の点を記録する。
+   対象 commit、WSL・Docker の構成、操作、結果を残す。
 
 ## XRift CLI と認証ディレクトリのマウント（#1203）
 
