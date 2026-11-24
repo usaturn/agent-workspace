@@ -881,6 +881,24 @@ XRift 公式スキル（`xrift-world`・`xrift-sdk`・`xrift-public-api`）を
   成功すると `[install-xrift-skills] Updated ... at <commit>` を出す。取得した版は
   `xrift-skills-lock.json` の各スキルの `commit` でも確かめられる。
 
+### 読み込みの確認（2026-11-24）
+
+取得した版 `8ff899a1746e8e027cdd5ef908342bcaa55f241e` で、ワークスペースの linked worktree
+（`.claude/worktrees/` の下。取得物を置いた、ワークスペースの checkout の代用）と、その中に作った
+一時の Git リポジトリ（取得物を置かない、world・item の clone の代用）およびその linked worktree
+から、各ランタイムを非対話で起動して確かめた。
+
+| 起動した場所 | Claude Code 2.1.331 | Pi 1.6.0 | Codex 0.172.0 |
+|---|---|---|---|
+| ワークスペースの checkout | 読める | 読める | 読める |
+| world・item の clone（`projects/<name>`） | 未対応 | 未対応 | 未対応 |
+| その clone の linked worktree | 未対応 | 未対応 | 未対応 |
+
+- 確かめ方: Claude Code は `claude -p --output-format stream-json --verbose` の init の `skills`、
+  Pi と Codex は利用できるスキルの名前をモデルに答えさせた（Pi は `read` ツールが有効な状態で一覧に出る）。
+- 未対応の経路では、ワークスペースの checkout から起動する。子のリポジトリへのリンクの配置では補わない（子のリポジトリへの配布は対象外）。
+- コンテナの新規作成・通常の Rebuild Container の実機での実行は未確認である。
+
 ### 実機での確認
 
 この変更は実機の Docker・WSL での bind mount 確認は未実施である。導入後、利用者が
