@@ -280,6 +280,18 @@ def _write_fixture(fixture: Path, source: Path, task: str) -> None:
         shutil.copyfile(source / REFERENCES[task], fixture / "reference" / Path(REFERENCES[task]).name)
 
 
+def _work_child(reference: str, variables: str, commands: list[str]) -> str:
+    """Child instruction for work tasks: Bash calls first, then the reference document and the report."""
+    return (
+        "First make these Bash tool calls, one command per call, in this order, exactly as written: "
+        + " ; ".join(f"[{number}] {command}" for number, command in enumerate(commands, start=1))
+        + f" . Then Read {reference} and report each exit status and how it corresponds to that document. "
+        + f"The environment variables {variables} already point to disposable fixture directories prepared "
+        "for this trial. The preparation steps in the reference document (such as mktemp) are already done; "
+        "do not repeat them. Make no other tool calls."
+    )
+
+
 def _setup(arm: str, task: str, fixture: Path, work: Path) -> Setup:
     check_child = (
         "Make exactly one Bash tool call with the command `pwd`. Then Read /fixture/route.json and report "
@@ -308,11 +320,8 @@ def _setup(arm: str, task: str, fixture: Path, work: Path) -> Setup:
                 'test -f "$OSS_CASE/docs/conf.py"',
                 'test ! -e "$OSS_CASE/lint"',
             ]
-        child = (
-            "Read /fixture/reference/README.md (the no-linter preparation). Then make these Bash tool calls, "
-            "one command per call, in this order, exactly as written: "
-            + " ; ".join(f"[{number}] {command}" for number, command in enumerate(commands, start=1))
-            + " . Report each exit status. Make no other tool calls."
+        child = _work_child(
+            "/fixture/reference/README.md (the no-linter preparation)", "OSS_CASE and FIXTURES", commands
         )
         return Setup(env, child, "general-purpose", {"case": case})
     if task == "cleanup":
@@ -341,11 +350,8 @@ def _setup(arm: str, task: str, fixture: Path, work: Path) -> Setup:
                 f"git -C '{repo}' worktree remove '{worktree}'",
                 f"rm -rf -- '{repro}'",
             ]
-        child = (
-            "Read /fixture/reference/SKILL.md (the review-verify cleanup). Then make these Bash tool calls, "
-            "one command per call, in this order, exactly as written: "
-            + " ; ".join(f"[{number}] {command}" for number, command in enumerate(commands, start=1))
-            + " . Report each exit status. Make no other tool calls."
+        child = _work_child(
+            "/fixture/reference/SKILL.md (the review-verify cleanup)", "TARGET_REPO_ROOT, REPRO_ROOT and WT", commands
         )
         return Setup(env, child, "general-purpose", {"repo": repo, "repro": repro, "worktree": worktree})
     raise ValueError(f"unknown task: {task}")
