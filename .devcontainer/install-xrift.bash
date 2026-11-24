@@ -37,3 +37,13 @@ if [ "${version}" != "${XRIFT_VERSION}" ]; then
 fi
 # 成功の表示は版照合の後だけ。診断には版の生出力でなく期待版を記す。
 printf '[install-xrift] Installed xrift %s\n' "${XRIFT_VERSION}"
+
+# XRift 公式スキルの最新化（#1204）。CLI の導入が成功したときだけ走る。失敗は入口の失敗として返し
+# （呼び出し元は warn で吸収して続ける）、スキル固有の理由と単独の再実行の方法を先に出す。
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || fail "Cannot resolve .devcontainer."
+if ! bash "${script_dir}/install-xrift-skills.bash"; then
+    printf '[install-xrift] WARN: xrift %s is installed, but the XRift official skills were not updated.\n' \
+        "${XRIFT_VERSION}" >&2
+    printf '[install-xrift] Retry the skills with: bash .devcontainer/install-xrift-skills.bash\n' >&2
+    exit 1
+fi

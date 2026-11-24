@@ -165,3 +165,15 @@ docs_draft/
 # context7-pi の抑止の項目（.pi/settings.json）で Pi が project に導入する npm パッケージ（#738）。
 # Pi が置く .pi/npm/.gitignore だけが未追跡で残り、runner の監査と git worktree remove を止めるため、ディレクトリごと無視する
 /.pi/npm/
+
+# XRift 公式スキル（.devcontainer/install-xrift-skills.bash が WebXR-JP/xrift-skills から取得する。#1204）。
+# 編集・翻訳・追跡しない。本体はディレクトリ、.claude/skills はリンクなので末尾の / を付けない。
+/.agents/skills/xrift-world/
+/.agents/skills/xrift-sdk/
+/.agents/skills/xrift-public-api/
+/.claude/skills/xrift-world
+/.claude/skills/xrift-sdk
+/.claude/skills/xrift-public-api
+/xrift-skills-lock.json
+# 反映の途中の一時名・退避名（終了時に消す。強制終了で残っても追跡しない）
+/.agents/skills/.xrift-skills-tmp.*/
