@@ -451,7 +451,9 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 
 `rewrote_all_tiers` が真になるのは `setup_pi_superagents` が終了コード 0 で終わったときだけ。このとき全ランチャーの tier 設定がリポジトリの定義で置き直されている（既存スクリプトは差分があった設定だけを `.bak.<日時>` に退避する）。
 
-修復コマンドの `started` の記録か `probe` の目印が残る run では、`repair`・`review` は修復を実行せず終了コード 3（`interrupted_repair`）で止まり、`status` も `next` に `recover` を案内する。`finish` でも run を終えず、ロックを保持して `recover` を案内する。`repair`・`review`・`finish` と停止確認の事実を渡していない `recover` は、CLI の標準出力にある最上位の `rejection.errors[]` に同じ停止対象の項目を返す。`process` が `command` なら修復コマンド、`probe` なら probe を指す。`agent`・`started_at`・`process_group` はその起動の担当・開始時刻・グループ番号を示す。`process_group` が `null` で、その起動の番号が `notes` にも無い場合は、対象を特定できないため、ロックと資源を残して利用者に報告する。番号が分かる場合は [SKILL.md](../SKILL.md) の「レビュー・修復の中断／停止未確認」に従い、対象の停止を確かめた事実を `recover` の `--operator-confirmed-stopped` に渡す。渡した事実は `notes` に残る。
+修復の `started` の記録か `probe` の目印が残る run では、`repair`・`review` は修復を実行せず終了コード 3（`interrupted_repair`）で止まり、`status` も `next` に `recover` を案内する。`finish` でも run を終えず、ロックを保持して `recover` を案内する。停止確認は [SKILL.md](../SKILL.md) の「レビュー・修復の中断／停止未確認」に従う。まず、その run の `repair` を実行した `loop.py` のコマンドが終わったことを、起動したツールが返した終了コードか終了コード付きの完了通知で確かめる。子のグループが空でも `loop.py` は動いていることがある。`loop.py` の終了を確かめられなければ、`next` が `recover` でも実行せず、ロックと資源を残して利用者に報告する。終了を確かめたら状態を読み直す。
+
+`repair`・`review`・`finish` と停止確認の事実を渡していない `recover` は、CLI の標準出力にある最上位の `rejection.errors[]` に同じ停止対象の項目を返す。`process` が `command` なら修復の記録、`probe` なら probe を指し、`agent`・`started_at`・`process_group` はその起動の担当・開始時刻・グループ番号を示す。`repair` が `forward_env` の項目は子コマンドも probe も起動しないため、`process_group` は常に `null` で、その項目では `loop.py` の終了だけを確かめる。それ以外の項目ではグループの停止も確かめる。その場合、`process_group` が `null` で、その起動の番号が `notes` にも無ければ、ロックと資源を残して利用者に報告する。該当する停止対象をすべて確認したら、`loop.py` の終了の根拠とグループの観測結果（`forward_env` の項目では子を起動しないこと）を `recover` の `--operator-confirmed-stopped` に渡す。渡した事実は `notes` に残る。
 
 ### 4.3 役割の実行の記録（`planning.role_runs[]`）
 
