@@ -1626,9 +1626,10 @@ def _inspect_saved_fix_check(
 ) -> dict[str, Any]:
     """fix-check の保存結果を起動側で検査し、receipt の saved_result の記録を作る。
 
-    試行を新しい順に調べ、accept と共有の候補ごとの受け取り条件（evaluate_saved_candidate: 試行・ファイル・
-    binding・本文）を通り、実測の verifier を作れる最初の試行を選ぶ。条件を満たさない試行は理由を skipped に
-    残して次へ進む（ファイルの無い試行は記録しない）。秘密の検査（runner の実値・gitleaks）は選んだ試行の
+    試行を新しい順に調べ、試行ごとに先に実測の verifier を作る。作れなければ理由を skipped に残して
+    次へ進む。作れたらその verifier を accept と共有の候補ごとの受け取り条件（evaluate_saved_candidate:
+    試行・ファイル・binding・実測の verifier を適用した本文の検査）に渡し、すべて通る最初の試行を選ぶ
+    （ファイルの無い試行は記録しない）。秘密の検査（runner の実値・gitleaks）は選んだ試行の
     本文（照合用メタデータ token・request_sha256 を除く）だけを対象にし、ハッシュは読んだファイル全体の
     バイト列で計算する。選んだ本文に秘密があれば先行へ戻らず batch 全体の停止にする。内容と秘密の値は
     記録せず、使えないときは理由だけを unavailable に残す。
@@ -1655,6 +1656,10 @@ def _inspect_saved_fix_check(
         if not (request_path.parent / verifier.SAVED_RESULT_FILE).exists():
             continue
         saw_file = True
+        observed = verifier.attempt_verifier(attempt, config, skill, run_id=run_id, request_id=result.request_id)
+        if observed is None:
+            skipped.append({"attempt": number, "reason": "no observed verifier for the attempt"})
+            continue
         outcome = verifier.evaluate_saved_candidate(
             attempt.model_dump(mode="json"),
             run_id=run_id,
@@ -1662,15 +1667,12 @@ def _inspect_saved_fix_check(
             token=token,
             data=data,
             input_verified=input_verified,
+            observed=observed,
         )
         if isinstance(outcome, list):
             skipped.append({"attempt": number, "reason": "; ".join(cast(list[str], outcome))})
             continue
         body, content = outcome
-        observed = verifier.attempt_verifier(attempt, config, skill, run_id=run_id, request_id=result.request_id)
-        if observed is None:
-            skipped.append({"attempt": number, "reason": "no observed verifier for the attempt"})
-            continue
         chosen = (number, request_path.parent / verifier.SAVED_RESULT_FILE, body, content, observed)
         break
     if chosen is None:

@@ -217,9 +217,9 @@ receipt に `saved_result` があり batch が `success` でないときに限�
 2. 保存した試行の `request.json` が読め、binding（`run_id` = batch の `run_id`・`request_id`・`agent_id`・`role: fix-check`）と `work_dir` が記録と一致し、保存内容の `request_sha256` がその `request.json` の実ファイルの SHA-256 と一致する。
 3. ファイルが `request.json` と同じディレクトリの `file_name` にあり、symlink でない通常ファイルで、1 MiB 以下、UTF-8 の JSON object で、`token` が `saved_result.token` と一致する。
 4. `saved_result.unavailable` が `null` で、ファイルの今の内容の SHA-256 が `saved_result.sha256`（`run_roles.py` が起動側で読んだファイル全体の SHA-256。秘密の実値と gitleaks の検査は、同じ読み取りの内容から照合用メタデータを除いた本文に対して行う）と一致する。`accept` を実行する環境には元の秘密の値が無いので、検査は起動側で行い、ハッシュで結び付ける。
-5. `token`・`request_sha256` を除いた object を、最終応答の結果と同じ `inspect_payload`（依頼の `fix_ids`・`from`/`to` の inventory の再生成・PR・形式・判定）に通す。
+5. `token`・`request_sha256` を除いた object を、`saved_result.verifier` を実測の verifier として適用した publish と同じ `inspect_payload`（依頼の `fix_ids`・`from`/`to` の inventory の再生成・PR・形式・判定・`skill` と `verifier.provenance.skills` の照合）に通す。
 
-候補ごとの条件（1 の保存した試行の停止・終了コード・state、2 の binding・`work_dir`・`request_sha256`、3 のファイル・`token`、5 の本文の `inspect_payload`）は `evaluate_saved_candidate` に 1 か所で定義し、呼び出し側（`run_roles.py`）の候補選びとこの `accept` が同じ評価を使う。`accept` は receipt の候補をこの同じ関数で評価し直してから公開する。本文は照合用メタデータを除いて `json.dumps(..., ensure_ascii=False)` で UTF-8 にし直せることも求め、できない本文は候補として受け付けない。batch 全体の条件（1 の結果がちょうど 1 件・全試行の停止確認・`sensitive_paths` の不在）と record との照合（`attempt`・`path`・`sha256`・`unavailable`・`verifier`）は従来どおり。
+候補ごとの条件（1 の保存した試行の停止・終了コード・state、2 の binding・`work_dir`・`request_sha256`、3 のファイル・`token`、5 の本文の `inspect_payload`）は `evaluate_saved_candidate` に 1 か所で定義し、呼び出し側（`run_roles.py`）の候補選びとこの `accept` が同じ評価を使う。本文の検査はどちらでも実測の verifier を適用した publish と同じ検査で、呼び出し側は試行の実測 identity から作ったものを、`accept` は `saved_result.verifier` を使う。呼び出し側は試行ごとに先に実測の verifier を作り、作れない試行は候補から落とす。`accept` は receipt の候補をこの同じ関数で評価し直してから公開する。本文は照合用メタデータを除いて `json.dumps(..., ensure_ascii=False)` で UTF-8 にし直せることも求め、できない本文は候補として受け付けない。batch 全体の条件（1 の結果がちょうど 1 件・全試行の停止確認・`sensitive_paths` の不在）と record との照合（`attempt`・`path`・`sha256`・`unavailable`・`verifier`）は従来どおり。
 
 使う場合、`batch.state` の拒否と `recorded_payload_issues` は行わない（停止・監査・`outside_changes`・保存先の変化の検査は従来どおり）。publish は保存結果と `saved_result.verifier` を使う。`accept` の再実行（予定の照合）も同じ選び方で同じ payload を作る。完了を名乗る定型文だけでファイルが無い場合、別の依頼（token・場所・binding が違う）・別の HEAD（inventory の `from`/`to` が違う）の結果は受け付けない。
 

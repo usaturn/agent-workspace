@@ -920,6 +920,7 @@ def evaluate_saved_candidate(
     token: object,
     data: FixInput,
     input_verified: Mapping[str, Any],
+    observed: Mapping[str, Any],
     content: bytes | None = None,
 ) -> tuple[dict[str, Any], bytes] | list[str]:
     """1 つの試行の保存結果が候補ごとの受け取り条件をすべて満たすか評価する。
@@ -928,8 +929,9 @@ def evaluate_saved_candidate(
     起動側の候補選び（run_roles.py）と accept の saved_result_payload がこの同じ評価を使う。
     content を渡したときはファイルを読み直さずそのバイト列を解析・検査する（accept は sha256 の
     照合に使ったのと同じ読み取りのバイト列を渡す）。理由はコードで定義した固定の短い文だけで、
-    本文由来の文字列（キー名・値・場所）は含めない。本文の検査は最終応答と同じ inspect_payload で、
-    Git の観測の失敗（FindingsError・OSError・CalledProcessError）は make_payload_check と同じく
+    本文由来の文字列（キー名・値・場所）は含めない。本文の検査は実測の verifier（observed）を適用した
+    publish と同じ inspect_payload で、skill と verifier.provenance.skills の照合もここで行う。
+    検査が送出する FindingsError・OSError・CalledProcessError は make_payload_check と同じく
     保留として accept に判断を任せる。それ以外の例外は固定の理由で候補を落とす
     （秘密を消す前の例外の文や戻り値は記録しない）。
     """
@@ -986,9 +988,9 @@ def evaluate_saved_candidate(
         return reasons
     findings = load_review_findings()
     try:
-        _, _, errors = inspect_payload(findings, data, body, None, input_verified)
+        _, _, errors = inspect_payload(findings, data, body, observed, input_verified)
     except findings.FindingsError, OSError, subprocess.CalledProcessError:
-        # Git の観測失敗は accept に任せる。秘密を消す前の例外は記録しない。
+        # 検査が送出する観測失敗は accept に任せる。秘密を消す前の例外は記録しない。
         return body, content
     except Exception:  # noqa: BLE001
         # 観測失敗以外で検査できない本文は固定の理由で候補を落とす。
@@ -1045,13 +1047,15 @@ def saved_result_payload(
     verifier = as_object(record.get("verifier"))
     if verifier is None:
         reject("saved_result.verifier", "the saved result has no observed verifier")
+        return None, None, errors
     try:
         data = FixInput.model_validate(saved.get("request"))
     except ValidationError:
         reject("saved_result.request", "the saved result has no readable fix input")
         return None, None, errors
     # 候補ごとの受け取り条件は起動側の候補選びと同じ評価で確かめ直す。sha256 を照合したのと同じ
-    # 読み取りのバイト列を渡し、照合と本文の検査の間にファイルが変わる隙を作らない。
+    # 読み取りのバイト列を渡し、照合と本文の検査の間にファイルが変わる隙を作らない。本文の検査は
+    # receipt の実測 verifier を publish と同じ引数で適用する。
     outcome = evaluate_saved_candidate(
         attempt,
         run_id=batch.get("run_id"),
@@ -1059,6 +1063,7 @@ def saved_result_payload(
         token=record.get("token"),
         data=data,
         input_verified=as_object(saved.get("verified")) or {},
+        observed=verifier,
         content=content,
     )
     if isinstance(outcome, list):
