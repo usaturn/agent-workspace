@@ -3,6 +3,9 @@
 
 通常入口（review_target --for-planning）と PR 修正ループ（cycle_begin・planning 移行前）の両方から呼ばれ、
 過去の HEAD を含む未照合の agy 成果を候補収集・計画へ通さずに停止する。保存済みファイルは変更・削除しない。
+
+司令塔自身の自己レビュー（provenance が is_controller_self の成果）は runner の試行を持たないので、runtime の
+分類より先に見分け、runtime を問わず runner 欄の無い成功した実行記録との一致を必須にする。
 """
 
 from __future__ import annotations
@@ -18,6 +21,13 @@ from types import ModuleType
 from typing import Any, cast
 
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
+# agent-runner の設定は担当名 self を予約しているので、設定上の担当がこの agent_id を名乗ることは無い
+CONTROLLER_SELF_AGENT = "self"
+CONTROLLER_SELF_ROLE = "self-review"
+_REVIEWER_IDENTITY_KEYS = ("model", "runtime", "provenance")
+# review_run.py の complete がレビューファイルの末尾に書く実行情報の節
+_EXECUTION_MARKER = "<!-- pr-review:execution -->"
+_EXECUTION_BLOCK = re.compile(r"\A\s*```json\n(?P<body>.*)\n```\s*\Z", re.DOTALL)
 _REVIEWER_LINE = re.compile(
     r"^-\s*レビュアー\s*[:：]\s*(?P<model>.+?)\s*[（(]ランタイム\s*[:：]\s*(?P<runtime>[^）)\s]+)\s*[）)]\s*$"
 )
@@ -71,6 +81,28 @@ def _known_str(value: object) -> str | None:
     if isinstance(value, str) and value.strip() and value != "unknown":
         return value
     return None
+
+
+def is_controller_self(provenance: Mapping[str, Any]) -> bool:
+    """司令塔自身の自己レビュー（run_roles.py の self の 1 回枠から prepare が作った binding）の来歴か。
+
+    run_id・request_id が unknown の self（この変更より前の記録・単独実行）は含めない。
+    """
+    return (
+        provenance.get("agent_id") == CONTROLLER_SELF_AGENT
+        and provenance.get("role") == CONTROLLER_SELF_ROLE
+        and _known_str(provenance.get("run_id")) is not None
+        and _known_str(provenance.get("request_id")) is not None
+    )
+
+
+def _controller_self_reviewer(value: object) -> dict[str, Any] | None:
+    """provenance が司令塔自身の来歴を示す reviewer。それ以外は None。"""
+    reviewer = _as_dict(value)
+    provenance = _as_dict(reviewer.get("provenance")) if reviewer is not None else None
+    if reviewer is None or provenance is None or not is_controller_self(provenance):
+        return None
+    return reviewer
 
 
 def _same_repository(left: str, right: str) -> bool:
@@ -128,6 +160,23 @@ def _parse_markdown_meta(text: str) -> _MarkdownMeta:
         if row_match is not None:
             heads.append(row_match.group("head"))
     return _MarkdownMeta(model=model, runtime=runtime, history_heads=tuple(heads))
+
+
+def _execution_info(text: str) -> dict[str, Any] | None:
+    """complete が本文の末尾に書いた実行情報の節の JSON。節が無い・読めなければ None。
+
+    complete は節の前の本文から同じ節を取り除いてから末尾に足すので、最後のマーカーの後ろだけを読む。
+    """
+    if _EXECUTION_MARKER not in text:
+        return None
+    match = _EXECUTION_BLOCK.match(text.rsplit(_EXECUTION_MARKER, 1)[1])
+    if match is None:
+        return None
+    try:
+        parsed = json.loads(match.group("body"))
+    except json.JSONDecodeError:
+        return None
+    return _as_dict(parsed)
 
 
 class _RunRecord:
@@ -369,6 +418,160 @@ def _findings_is_agy(
     return False
 
 
+def _checked_candidates(
+    path: Path,
+    raw_doc: dict[str, Any] | None,
+    read_error: str | None,
+    *,
+    repository: str,
+    pr_number: int,
+    label: str,
+) -> tuple[dict[str, Any], dict[str, Any], str, str]:
+    """候補一覧の形式・kind・source・PR・reviewer.model・ファイル名を検査する。
+
+    文書・reviewer・model・review_file を返す。
+    """
+    if raw_doc is None:
+        raise ValueError(f"{path}: {label}候補一覧を読めません: {read_error}")
+    try:
+        doc = findings.validate_document(raw_doc)
+    except Exception as error:
+        raise ValueError(f"{path}: {label}候補一覧の形式が不正です: {error}") from error
+    if doc.get("kind") != "candidates" or doc.get("schema") != findings.PROVENANCE_SCHEMA_ID:
+        raise ValueError(f"{path}: {label}候補一覧の kind または schema が不正です")
+    if doc.get("source") != "reviewer":
+        raise ValueError(f"{path}: {label}候補一覧の source が reviewer ではありません")
+    pr = cast(dict[str, Any], doc["pr"])
+    if not _same_repository(str(pr["repository"]), repository) or pr["number"] != pr_number:
+        raise ValueError(f"{path}: 対象の PR（{repository} #{pr_number}）と一致しません")
+    reviewer = cast(dict[str, Any], doc["reviewer"])
+    model = _known_str(reviewer.get("model"))
+    if model is None:
+        raise ValueError(f"{path}: {label}成果に有効な reviewer.model がありません")
+    review_file = reviewer.get("review_file")
+    reviewed_head = str(doc["reviewed_head"])
+    if not isinstance(review_file, str) or path.name != f"{Path(review_file).stem}-{reviewed_head[:12]}.json":
+        raise ValueError(f"{path}: ファイル名が review_file・reviewed_head と一致しません")
+    return doc, reviewer, model, review_file
+
+
+def _matches_controller_self_record(
+    rec: _RunRecord,
+    reviewer: Mapping[str, Any],
+    *,
+    reviewed_head: object,
+    review_name: str,
+    review_digest: str,
+    findings_rel: str | None = None,
+    findings_digest: str | None = None,
+) -> bool:
+    """runner 欄の無い（runner の試行でない）成功した実行記録が、同じ reviewer・HEAD・成果とハッシュを指すか。"""
+    if rec.document.get("status") != "success" or rec.document.get("runner") is not None:
+        return False
+    if rec.document.get("reviewed_head") != reviewed_head:
+        return False
+    if rec.reviewer != {key: reviewer.get(key) for key in _REVIEWER_IDENTITY_KEYS}:
+        return False
+    outputs = rec.outputs
+    if outputs is None or outputs.get("review_file") != review_name or outputs.get("review_sha256") != review_digest:
+        return False
+    return findings_rel is None or (
+        outputs.get("findings_file") == findings_rel and outputs.get("findings_sha256") == findings_digest
+    )
+
+
+def _validate_controller_self_findings(
+    path: Path,
+    raw_doc: dict[str, Any],
+    *,
+    repository: str,
+    pr_number: int,
+    records: list[_RunRecord],
+    reviews: Mapping[str, Path],
+) -> None:
+    doc, reviewer, _model, review_file = _checked_candidates(
+        path, raw_doc, None, repository=repository, pr_number=pr_number, label="司令塔自身の"
+    )
+    review_path = reviews.get(review_file)
+    if review_path is None:
+        raise ValueError(f"{path}: 対になるレビューファイル {review_file} がありません")
+    review_digest = _sha256(review_path)
+    findings_digest = _sha256(path)
+    if any(
+        _matches_controller_self_record(
+            rec,
+            reviewer,
+            reviewed_head=doc["reviewed_head"],
+            review_name=review_file,
+            review_digest=review_digest,
+            findings_rel=f"findings/{path.name}",
+            findings_digest=findings_digest,
+        )
+        for rec in records
+    ):
+        return
+    raise ValueError(
+        f"{path}: 司令塔自身の成果に、runner 欄の無い成功した実行記録"
+        "（reviewer・HEAD・成果 2 件のハッシュ）の一致がありません"
+    )
+
+
+def _validate_controller_self_markdown(path: Path, execution: Mapping[str, Any], *, records: list[_RunRecord]) -> None:
+    reviewer = cast(dict[str, Any], execution["reviewer"])
+    if _known_str(reviewer.get("model")) is None:
+        raise ValueError(f"{path}: 司令塔自身のレビューファイルに有効な reviewer.model がありません")
+    digest = _sha256(path)
+    if any(
+        _matches_controller_self_record(
+            rec, reviewer, reviewed_head=execution.get("reviewed_head"), review_name=path.name, review_digest=digest
+        )
+        for rec in records
+    ):
+        return
+    raise ValueError(
+        f"{path}: 司令塔自身のレビューファイルに、runner 欄の無い成功した実行記録"
+        "（reviewer・HEAD・ハッシュ）の一致がありません"
+    )
+
+
+def validate_controller_self_pair(
+    review_dir: Path, document: Mapping[str, Any], *, findings_path: Path, review_path: Path
+) -> None:
+    """司令塔自身の来歴の候補一覧と対の本文を、runner 欄の無い成功した実行記録と照合する（再利用の判定の前）。
+
+    document は形式を検査済みの候補一覧。一致する記録が無ければ ValueError。保存済みのファイルは変更しない。
+    """
+    reviewer = _controller_self_reviewer(document.get("reviewer"))
+    if reviewer is None:
+        raise ValueError("saved candidates do not carry a controller self-review binding")
+    if _known_str(reviewer.get("model")) is None:
+        raise ValueError("controller self-review candidates have no known reviewer.model")
+    pr = cast(dict[str, Any], document["pr"])
+    records = _load_run_records(review_dir, repository=str(pr["repository"]), pr_number=pr["number"], runtimes={})
+    try:
+        review_digest = _sha256(review_path)
+        findings_digest = _sha256(findings_path)
+    except OSError as error:
+        raise ValueError(f"controller self-review artifacts are unreadable: {error}") from error
+    if any(
+        _matches_controller_self_record(
+            rec,
+            reviewer,
+            reviewed_head=document.get("reviewed_head"),
+            review_name=review_path.name,
+            review_digest=review_digest,
+            findings_rel=f"findings/{findings_path.name}",
+            findings_digest=findings_digest,
+        )
+        for rec in records
+    ):
+        return
+    raise ValueError(
+        "no successful run record without a runner attempt points at these controller self-review artifacts "
+        "for the same PR, head, reviewer and hashes"
+    )
+
+
 def _validate_agy_findings(
     path: Path,
     raw_doc: dict[str, Any] | None,
@@ -379,24 +582,10 @@ def _validate_agy_findings(
     records: list[_RunRecord],
     runtimes: Mapping[str, str],
 ) -> None:
-    if raw_doc is None:
-        raise ValueError(f"{path}: agy 候補一覧を読めません: {read_error}")
-    try:
-        doc = findings.validate_document(raw_doc)
-    except Exception as error:
-        raise ValueError(f"{path}: agy 候補一覧の形式が不正です: {error}") from error
-    if doc.get("kind") != "candidates" or doc.get("schema") != findings.PROVENANCE_SCHEMA_ID:
-        raise ValueError(f"{path}: agy 候補一覧の kind または schema が不正です")
-    if doc.get("source") != "reviewer":
-        raise ValueError(f"{path}: agy 候補一覧の source が reviewer ではありません")
-    pr = cast(dict[str, Any], doc["pr"])
-    if not _same_repository(str(pr["repository"]), repository) or pr["number"] != pr_number:
-        raise ValueError(f"{path}: 対象の PR（{repository} #{pr_number}）と一致しません")
-    reviewer = cast(dict[str, Any], doc["reviewer"])
+    doc, reviewer, model, review_file = _checked_candidates(
+        path, raw_doc, read_error, repository=repository, pr_number=pr_number, label="agy "
+    )
     provenance = cast(dict[str, Any], reviewer["provenance"])
-    model = _known_str(reviewer.get("model"))
-    if model is None:
-        raise ValueError(f"{path}: agy 成果に有効な reviewer.model がありません")
     if reviewer.get("runtime") != "agy":
         raise ValueError(f"{path}: agy 成果の reviewer.runtime が agy ではありません")
     agent_id = _known_str(provenance.get("agent_id"))
@@ -409,12 +598,9 @@ def _validate_agy_findings(
         raise ValueError(f"{path}: agy 成果に有効な session_id がありません")
     if _extract_binding(provenance) is None:
         raise ValueError(f"{path}: agy 成果に有効な request binding（run_id/request_id/agent_id/role）がありません")
-    review_file = reviewer.get("review_file")
     reviewed_head = str(doc["reviewed_head"])
-    if not isinstance(review_file, str) or path.name != f"{Path(review_file).stem}-{reviewed_head[:12]}.json":
-        raise ValueError(f"{path}: ファイル名が review_file・reviewed_head と一致しません")
 
-    expected_reviewer = {key: reviewer[key] for key in ("model", "runtime", "provenance")}
+    expected_reviewer = {key: reviewer[key] for key in _REVIEWER_IDENTITY_KEYS}
     digest = _sha256(path)
     expected_rel = f"findings/{path.name}"
     for rec in records:
@@ -481,7 +667,12 @@ def validate_saved_sources(
     pr_number: int,
     runtimes: Mapping[str, str] | None = None,
 ) -> None:
-    """レビューディレクトリ内の全 HEAD の保存済み agy 成果（JSON・Markdown）を実行記録・runner 観測と照合する。"""
+    """レビューディレクトリ内の全 HEAD の保存済み agy 成果（JSON・Markdown）を実行記録・runner 観測と照合する。
+
+    司令塔自身の来歴の成果（候補一覧の reviewer.provenance、または本文の実行情報の節の reviewer.provenance が
+    is_controller_self）は runtime の分類より先に分け、runtime を問わず runner 欄の無い成功した実行記録との
+    一致を必須にする。それ以外の成果は従来どおり（agy だけ runner の観測と照合する）。
+    """
     if review_dir.is_symlink():
         raise ValueError(f"{review_dir}: symlink のレビューディレクトリは許可されません")
     if not review_dir.exists():
@@ -495,15 +686,20 @@ def validate_saved_sources(
 
     md_dir_entries = [entry for entry in sorted(review_dir.iterdir()) if entry.suffix == ".md"]
     md_files: list[tuple[Path, _MarkdownMeta, str]] = []
+    controller_md: list[tuple[Path, dict[str, Any]]] = []
     for md_path in md_dir_entries:
         _require_regular_no_symlink(md_path, parent=review_dir)
         text = md_path.read_text(encoding="utf-8")
         md_files.append((md_path, _parse_markdown_meta(text), text))
+        execution = _execution_info(text)
+        if execution is not None and _controller_self_reviewer(execution.get("reviewer")) is not None:
+            controller_md.append((md_path, execution))
 
     findings_dir = review_dir / "findings"
     if findings_dir.is_symlink():
         raise ValueError(f"{findings_dir}: symlink の findings ディレクトリは許可されません")
     findings_entries: list[tuple[Path, dict[str, Any] | None, str | None]] = []
+    controller_findings: list[tuple[Path, dict[str, Any]]] = []
     if findings_dir.exists():
         if not findings_dir.is_dir():
             raise ValueError(f"{findings_dir}: findings がディレクトリではありません")
@@ -512,7 +708,20 @@ def validate_saved_sources(
                 continue
             _require_regular_no_symlink(f_path, parent=findings_dir)
             raw_doc, read_error = _json_object(f_path)
+            if raw_doc is not None and _controller_self_reviewer(raw_doc.get("reviewer")) is not None:
+                controller_findings.append((f_path, raw_doc))
+                continue
             findings_entries.append((f_path, raw_doc, read_error))
+
+    # 司令塔自身の来歴は runner の試行を持たないので、runtime の分類（agy の必須照合）より先に照合する
+    reviews = {md_path.name: md_path for md_path, _meta, _text in md_files}
+    for f_path, raw_doc in controller_findings:
+        _validate_controller_self_findings(
+            f_path, raw_doc, repository=repository, pr_number=pr_number, records=records, reviews=reviews
+        )
+    for md_path, execution in controller_md:
+        _validate_controller_self_markdown(md_path, execution, records=records)
+    controller_md_names = {md_path.name for md_path, _execution in controller_md}
 
     md_by_name = {md_path.name: (md_path, meta) for md_path, meta, _ in md_files}
     agy_md_names: set[str] = {
@@ -561,5 +770,5 @@ def validate_saved_sources(
         )
 
     for md_path, meta, text in md_files:
-        if md_path.name in agy_md_names:
+        if md_path.name in agy_md_names and md_path.name not in controller_md_names:
             _validate_agy_markdown(md_path, meta, text, records=records, runtimes=runtimes_map)
