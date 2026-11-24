@@ -19,6 +19,7 @@ TEMPLATES = {
     "item": "WebXR-JP/xrift-item-template#e4719e065089c833eacef3e6bd159fe4eaf91604",
 }
 MERGED = {"README.md", "AGENTS.md", "CLAUDE.md", ".gitignore"}
+VERSION_LINE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$")
 FORBIDDEN_NAMES = {".agents", ".claude", ".git", "SKILL.md"}
 
 
@@ -55,9 +56,14 @@ def generate(xrift_kind: str, name: str, scratch: Path) -> tuple[Path, str]:
         version_result = subprocess.run(
             ["xrift", "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
         )
-        version = version_result.stdout.strip()
-        if version_result.returncode != 0 or not version:
-            fail(f"xrift --version から版を取得できません（終了コード {version_result.returncode}）")
+        # 新しい版があると CLI は更新通知を版の前に標準出力へ出すので、版の形の行だけを取る。
+        versions = [line.strip() for line in version_result.stdout.splitlines() if VERSION_LINE.match(line.strip())]
+        if version_result.returncode != 0 or len(versions) != 1:
+            fail(
+                f"xrift --version から版を取得できません（終了コード {version_result.returncode}、"
+                f"版の形の行 {len(versions)} 件）"
+            )
+        version = versions[0]
     except (OSError, subprocess.TimeoutExpired) as exc:
         fail(f"xrift を実行できません: {exc}")
     out = scratch / name

@@ -13,7 +13,7 @@ function run(report, status = '0') {
   const dir = mkdtempSync(join(tmpdir(), 'check-report-'))
   try {
     const file = join(dir, 'report.json')
-    writeFileSync(file, JSON.stringify(report))
+    writeFileSync(file, typeof report === 'string' ? report : JSON.stringify(report))
     return spawnSync(process.execPath, [script, file, status], { encoding: 'utf8' })
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -32,6 +32,13 @@ test('REVIEW だけでも CLI の終了コードが 0 でも失敗する', () =>
   const result = run({ results: [approve, review], hasReject: false, hasReview: true })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /b\.js/)
+})
+
+test('CLI の更新通知が JSON の前にあっても全件 APPROVE なら合格する', () => {
+  const notice = '\n━━━━━━━━\n  A new version of XRift CLI is available!\n  Current version: 0.26.0\n  Latest version: 0.27.0\n━━━━━━━━\n\n'
+  const report = { results: [approve], hasReject: false, hasReview: false }
+  const result = run(notice + JSON.stringify(report, null, 2) + '\n')
+  assert.equal(result.status, 0, result.stderr)
 })
 
 test('検査した JS が 0 件なら失敗する', () => {

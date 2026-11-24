@@ -10,9 +10,22 @@ if (statusText !== '0') {
   problems.push(`xrift check exited with status ${statusText}`)
 }
 
+// 新しい版があると CLI は更新通知を JSON の前後に標準出力へ出すので、そのときは JSON の本体だけを読む。
+function parseReport(text) {
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    const lines = text.split('\n')
+    const start = lines.findIndex((line) => line.trimStart().startsWith('{'))
+    const end = lines.findLastIndex((line) => line.trimEnd().endsWith('}'))
+    if (start === -1 || end < start) throw error
+    return JSON.parse(lines.slice(start, end + 1).join('\n'))
+  }
+}
+
 let report
 try {
-  report = JSON.parse(readFileSync(reportPath, 'utf8'))
+  report = parseReport(readFileSync(reportPath, 'utf8'))
 } catch (error) {
   problems.push(`cannot read the check report: ${error.message}`)
 }
