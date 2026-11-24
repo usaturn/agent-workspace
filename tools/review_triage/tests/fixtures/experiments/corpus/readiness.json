@@ -72,7 +72,7 @@
     "pilot_3_to_5_independent_real_candidates": "done in pilot-20261029-1 (two accepted calibration records)",
     "five_stage_measured_preparation": "measured for phase 2 (selection, drafting, independent acceptance, annotation, adjudication, storage); the Jev-assisted arm is unmeasured",
     "qualified_full_data_minima_and_families": "met by counts: calibration 12; held-out 44 claims, 19 families, 44 Japanese, 22 with grammatical negation (21 without the contrast-only form). The coordinator accepted the counting rule changed after labels without gold; the minimum holds under either rule.",
-    "same_state_blind_baselines_and_seal": "met with a coordinator-approved narrow exception: every phase 2 claim (56) has blind E with one cold session per claim and deterministic abstention, so every eligible held-out claim (44) has all arms; held-out gold and predictions are sealed without scoring. The 2 pilot calibration records have blind E, but their deterministic arm was not run. The coordinator accepted this gap because the deterministic process does not judge meaning and the held-out comparison is unaffected; #391 treats those 2 deterministic arms as not run, never as abstention or zero.",
+    "same_state_blind_baselines_and_seal": "met with a coordinator-approved narrow exception: every phase 2 claim (56) has blind E with one cold session per claim and deterministic abstention, so every eligible held-out claim (44) has both the deterministic and the blind E arm; held-out gold and predictions are sealed without scoring. The 2 pilot calibration records have blind E, but their deterministic arm was not run. The coordinator accepted this gap because the deterministic process does not judge meaning and the held-out comparison is unaffected; #391 treats those 2 deterministic arms as not run, never as abstention or zero.",
     "calibration_based_use_selection": "provisional: semantic_consistency (E missed 1 of 12 calibration records as a dangerous supports)",
     "private_bytes_hash_access_restore": "private corpus v3 restored locally with exact bytes/JSON/hash; cross-host access unverified",
     "coordinator_issue391_revision7_confirmation": "confirmed 2026-11-24 by the #330 coordinator: conditions, roles, hashes and data location/access/restore match #391 revision 7 (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090)",
@@ -84,12 +84,12 @@
       {
         "subject": "held-out negation counting rule changed after labels",
         "decision": "accepted",
-        "reason": "The rule does not use gold and is narrower than the preregistered count; the minimum of 10 holds under either count (22, 21 without the contrast-only form, 27 by the preregistered reviewer judgment). 'A ではなく B' negates A, so it counts; 21 is the conservative lower bound."
+        "reason": "The rule does not use gold, and its criterion is narrower than the preregistered judgment (conditions and exceptions are not counted); the minimum of 10 holds under either count (22, 21 without the contrast-only form, 27 by the preregistered reviewer judgment). 'A ではなく B' negates A, so it counts; 21 is the conservative lower bound."
       },
       {
         "subject": "deterministic arm missing for the 2 pilot calibration records",
         "decision": "accepted as a narrow exception to the same-input baseline requirement",
-        "reason": "The deterministic process does not judge meaning, so its result adds no comparison information; all eligible held-out claims have every arm. Recorded as not run; no data or baseline was regenerated."
+        "reason": "The deterministic process does not judge meaning, so its result adds no comparison information; all eligible held-out claims have both the deterministic and the blind E arm (the Jev-assisted arm is first run in #391). Recorded as not run; no data or baseline was regenerated."
       }
     ]
   },
@@ -134,7 +134,7 @@
     "survey_tasks": 8,
     "synthetic_examples": 4
   },
-  "interpretation": "Phase 2 meets the numeric data minima and seals held-out gold/predictions. The #330 coordinator confirmed the #391 revision 7 mapping and the negation counting rule and accepted the missing deterministic arm of the 2 pilot calibration records as a narrow exception (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090). With result PR #1358 and this follow-up record on main, data_ready is true. No score on held-out, Jev call or calibrated threshold; #391 selection still requires #832 closed/completed.",
+  "interpretation": "Phase 2 meets the numeric data minima and seals held-out gold/predictions. The #330 coordinator confirmed the #391 revision 7 mapping and the negation counting rule and accepted the missing deterministic arm of the 2 pilot calibration records as a narrow exception (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090). With result PR #1358 and this follow-up record on main, data_ready is true. The remaining missing_categories are recorded limits and handovers to #391; they do not block data_ready or the #832 acceptance. No score on held-out, Jev call or calibrated threshold; #391 selection still requires #832 closed/completed.",
   "final_payload_bytes": null,
   "result_revision": "phase2-20261124-1",
   "pilot": {
@@ -148,12 +148,12 @@
     "G2_retry_elapsed_seconds": 32.28014841899858,
     "independent_adjudicator": "user-designated Codex, fresh context; never evaluator E",
     "baseline_predictions": 3,
-    "deterministic_baseline": "not_run (blind E only; accepted by the coordinator as a narrow exception)",
+    "deterministic_baseline": "not_run for the 3 selected candidates (blind E only); the coordinator's exception covers the 2 accepted calibration records",
     "metrics_computed": false,
     "eligibility_rule": "Reviewer agreement alone does not resolve ambiguous input scope. Preserve original packet and both answers; no outcome-based replacement."
   },
   "phase2_claim_inventory_denominator": 65,
-  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains a grammatical negation word under a mechanical rule (22; each match checked in context). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. This rule replaced the preregistered count after labels and sealing, without using gold, because the preregistered reviewer count also included conditions and exceptions. Among the 44 eligible held-out claims, the reviewer judged 27 of the 32 unsplit claims to contain negation, a condition or an exception; the 12 split leaves were not judged individually (before labels the 46 held-out claims were 33 unsplit and 13 leaves, also with 27 judged true). One of the 22 matches is only the contrast form 'A ではなく B' (21 without it). The coordinator accepted this counting rule: it does not use gold, it is narrower than the preregistered count, and the minimum of 10 holds under either count. The contrast form negates A, so it counts (22); 21 is the conservative lower bound.",
+  "qualified_count_basis": "held_out_negative_counterexample_or_missing counts held-out eligible claims whose claim text contains a grammatical negation word under a mechanical rule (22; each match checked in context). Counterexample and missing-evidence cases are gold labels and are not counted while held-out stays sealed. This rule replaced the preregistered count after labels and sealing, without using gold, because the preregistered reviewer count also included conditions and exceptions. Among the 44 eligible held-out claims, the reviewer judged 27 of the 32 unsplit claims to contain negation, a condition or an exception; the 12 split leaves were not judged individually (before labels the 46 held-out claims were 33 unsplit and 13 leaves, also with 27 judged true). One of the 22 matches is only the contrast form 'A ではなく B' (21 without it). The coordinator accepted this counting rule: it does not use gold, its criterion is narrower than the preregistered judgment (conditions and exceptions are not counted), and the minimum of 10 holds under either count. The contrast form negates A, so it counts (22); 21 is the conservative lower bound.",
   "held_out_negation_condition_or_exception_by_reviewer": {
     "scope": "eligible held-out claims (44)",
     "judged_unsplit_claims": 32,

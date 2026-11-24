@@ -545,7 +545,7 @@
     "historical_disposition": "Skip3, not resolved then",
     "hash_mapping": "2.1 protocol.hash.projections and snapshot distinguish procedures/results/assignments/calibration/model/payload",
     "citation": "#547 chapter coverage corrected after reading validation.md at actual after_sha; counts/times unchanged",
-    "metrics": "2.1 protocol.freeze.held_out_gate and RST enumerate all revision7 gates; coordinator confirmation still pending",
+    "metrics": "2.1 protocol.freeze.held_out_gate and RST enumerate all revision7 gates; the #330 coordinator confirmed the mapping on 2026-11-24 (https://github.com/usaturn/agent-workspace/issues/832#issuecomment-7133047090)",
     "other_entries_unchanged": "The other seven task entries, historical source/hash/SHA metadata and candidate comparisons have no substantiated citation/count/time correction in this bounded audit; no private logs were read or replayed. They remain historical and ineligible, not newly verified corpus data."
   }
 }
