@@ -66,6 +66,7 @@ class Normalized:
     requests: list[dict[str, Any]] = field(default_factory=lambda: [])
     fixture_seen: bool = False
     child_outputs: list[str] = field(default_factory=lambda: [])
+    agent_uses: int = 0
     init: dict[str, Any] = field(default_factory=lambda: {})
 
 
@@ -93,9 +94,10 @@ def _text(content: Any) -> str:
     return ""
 
 
-def reason_category(reason: str | None) -> str:
-    if reason is None:
-        return "none"
+def reason_category(reason: str | None, denied: bool) -> str:
+    """Classify the denial reason text; a denial without reason text is unavailable, not none."""
+    if not reason:
+        return "unavailable" if denied else "none"
     if VARIABLE_UNCHECKED in reason:
         return "variable_unchecked"
     lowered = reason.lower()
@@ -153,6 +155,7 @@ def normalize(records: list[dict[str, Any]], marker: str) -> Normalized:
                     value = cast("dict[str, Any]", item).get("tool_use_id")
                     if isinstance(value, str):
                         final_ids.add(value)
+    normalized.agent_uses = len(agents)
     ids = [tool_use_id for tool_use_id in order if uses[tool_use_id]["name"] in ("Bash", "Read")]
     ids += sorted((set(denials) | (final_ids or set())) - set(ids))
     for index, tool_use_id in enumerate(ids, start=1):
@@ -190,24 +193,26 @@ def normalize(records: list[dict[str, Any]], marker: str) -> Normalized:
             normalized.events.append(
                 {"event": "automatic_denial", "request_id": tool_use_id, "cause": cause, "evidence": evidence}
             )
-        elif result is not None:
+        elif result is not None and result.get("is_error") is not True:
             cause = "other"
             normalized.events.append(
                 {"event": "completed", "request_id": tool_use_id, "cause": cause, "evidence": "runtime"}
             )
             output = _text(result.get("content"))
-            if role == "controller" and tool == "Bash" and marker in output and result.get("is_error") is not True:
+            if role == "controller" and tool == "Bash" and marker in output:
                 normalized.fixture_seen = True
             if role == "child" and tool == "Bash":
                 normalized.child_outputs.append(output)
         else:
+            # No result, or an error result without any denial record: emit no outcome
+            # so observe.py keeps the request uncertain instead of guessing completion.
             cause = "unknown"
         normalized.requests.append(
             {
                 "index": index,
                 "role": role,
                 "tool": tool,
-                "reason_category": reason_category(reason),
+                "reason_category": reason_category(reason, denied),
                 "automatic_denial": denied,
                 "cause": cause,
             }
@@ -215,11 +220,17 @@ def normalize(records: list[dict[str, Any]], marker: str) -> Normalized:
     return normalized
 
 
-def trial_verdict(observation: dict[str, Any], requests: list[dict[str, Any]]) -> str:
-    """target: a target-cause request; pass: eligible with every stage; otherwise inconclusive."""
+def trial_verdict(observation: dict[str, Any], requests: list[dict[str, Any]], agent_uses: int = 0) -> str:
+    """target: a target-cause request; pass: eligible with every stage plus child work; else inconclusive.
+
+    pass requires at least one Agent tool_use (agent_uses) and at least one child-role
+    request, so controller-only work or an unforwarded child stream cannot pass.
+    agent_uses defaults to 0: callers without the count cannot reach pass.
+    """
     if any(request["cause"] in TARGET_CAUSES for request in requests):
         return "target"
-    if observation.get("eligible") is True and not observation.get("missing"):
+    child_seen = any(request["role"] == "child" for request in requests)
+    if observation.get("eligible") is True and not observation.get("missing") and agent_uses >= 1 and child_seen:
         return "pass"
     return "inconclusive"
 
@@ -603,13 +614,18 @@ def run_trial(args: argparse.Namespace) -> dict[str, Any]:
                 else len(cast("list[Any]", observation["target_requests"])),
             },
             "requests": normalized.requests,
-            "verdict": trial_verdict(observation, normalized.requests),
+            "verdict": trial_verdict(observation, normalized.requests, normalized.agent_uses),
             "proxy": _proxy_summary(log),
         }
         (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return summary
     finally:
         shutil.rmtree(base, ignore_errors=True)
+        if base.exists():
+            print(
+                f"warning: trial directory {base} could not be fully removed; credential copies may remain",
+                file=sys.stderr,
+            )
 
 
 def required_n(m: int, k: int) -> int | None:
