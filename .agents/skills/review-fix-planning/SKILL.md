@@ -67,6 +67,7 @@ gh api --paginate --slurp "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
 ```bash
 REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
 WT="$REPRO_ROOT/worktree"
+printf 'REPRO_ROOT=%s\nWT=%s\n' "$REPRO_ROOT" "$WT"
 # TARGET_REPO_ROOT が null の場合だけ:
 # uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"
 # TARGET_REPO_ROOT="$REPRO_ROOT/repo"
@@ -76,13 +77,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 
 SHA不一致を証拠に使わない。検証ログ/中間ファイルは全部 `REPRO_ROOT` 内に置き、/tmp直下の固定名や独自のハイフン名を使わない。認証/環境の例は[共有fake preflight手順](../../review-fake-preflight.md)に従いhelperで準備・起動前確認してから実行する（ワンショットの一時HOMEは同手順の一部）。不成立なら停止して未確認を記録し、実CLIへfallbackしない。Pythonは3.14以上。未実行・タイムアウト・失敗は「再現しない」ではない。
 
-全必要確認が終わったら、Spec待ちにせず登録解除→親ディレクトリ削除の順で片付ける。後で再確認するなら新しいmktempを使う。
-
-```bash
-git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
-```
-
-worktree remove失敗時は親を消さない。登録だけが残る削除に切り替えず、WT/REPRO_ROOTの完全パスを報告して残す。第三者のworktree/ログは消さない。残す証拠はSpecや親main rootのagent scratchへ移す。
+全必要確認が終わったら、Spec待ちにせず片付ける。手順は review-verify の [隔離した worktree での再現](../review-verify/SKILL.md#隔離した-worktree-での再現) の後片付け（外す前の照合 → `--force` なしの `git worktree remove` → 作成時に表示した絶対パスを単一引用符で書いた単独の `rm -rf --`）と同じで、どれも単独のコマンドで行う。照合が通らない、Git が拒否した、削除が拒否された・承認を求められたときは、`--force` や別の削除に切り替えず、WT/REPRO_ROOTの完全パスと理由を報告して残す。後で再確認するなら新しいmktempを使う。第三者のworktree/ログは消さない。残す証拠はSpecや親main rootのagent scratchへ移す。
 
 ## 3. 採否を決める
 

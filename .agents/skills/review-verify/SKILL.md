@@ -60,6 +60,7 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
 ```bash
 REPRO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/review-fix-planning.XXXXXX")"
 WT="$REPRO_ROOT/worktree"
+printf 'REPRO_ROOT=%s\nWT=%s\n' "$REPRO_ROOT" "$WT"
 git -C "$TARGET_REPO_ROOT" worktree add --detach "$WT" "$VERIFY_HEAD"
 test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse "$VERIFY_HEAD^{commit}")"
 ```
@@ -68,13 +69,33 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 - 作業領域の名前は、review-fix-planning と同じ `review-fix-planning.XXXXXX` にする。このスキルは review-fix-planning の検証の工程を引き継いだもので、AGENTS.md の「コミットしないファイルの置き場所」と `.devcontainer/cleanup-workspace.bash` の片付けは、この名前の作業領域だけを対象にしている。
 - 再現に使う一時ファイル（スクリプト、ログ、出力）はすべて `$REPRO_ROOT` の下に置く。`$WT` の中にファイルを作らない（`__pycache__` を作らないよう、Python は `-B` か `PYTHONDONTWRITEBYTECODE=1` で動かす）。`${TMPDIR:-/tmp}` の直下に固定名で作らない。
 - gh・資格情報・環境変数の例を試す危険な最小再現は、[共有 fake preflight 手順](../../review-fake-preflight.md)に従い helper で kit を準備し、危険な子プロセスを起動する自分のプロセスで起動前確認してから実行する。不成立・未準備なら実行せず、同文書の「停止と未確認」に従って記録する（cycle は `unverified` + `missing_checks`、fix_check は `unchecked` + `coverage.remaining`）。実 CLI へ fallback しない。
-- 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。
+- 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。シェルの状態は呼び出しをまたいで残らないので、作成のときに表示した `REPRO_ROOT`・`WT` と、`TARGET_REPO_ROOT` の絶対パスを控え、以下のコマンドにはその絶対パスを単一引用符で囲んで書く（`<WT>`・`<REPRO_ROOT>`・`<TARGET_REPO_ROOT>`）。パスに単一引用符か改行が含まれるときは消さずに報告する。後片付けは次の順に、どれも単独のコマンドで行う。`&&` でつながない。`trap` や `sh -c` に入れない。
 
-```bash
-git -C "$TARGET_REPO_ROOT" worktree remove --force "$WT" && rm -rf -- "${REPRO_ROOT:?}"
-```
+  1. **外す前の照合:** 次の 4 つを実行する。
 
-- `worktree remove` が失敗したら、親ディレクトリを `rm -rf` しない（git の登録が消えたパスを指したまま残る）。止まって、`$WT` と `$REPRO_ROOT` の完全パスを報告し、`.devcontainer/cleanup-workspace.bash` に任せる。
+     ```bash
+     git -C '<TARGET_REPO_ROOT>' worktree list --porcelain
+     git -C '<WT>' rev-parse --show-toplevel
+     git -C '<WT>' rev-parse --path-format=absolute --absolute-git-dir
+     git -C '<TARGET_REPO_ROOT>' rev-parse --path-format=absolute --git-common-dir
+     ```
+
+     1 つ目の出力に `worktree <WT>` の項目があり、その項目に `prunable` が無いこと。2 つ目が `<WT>` を返すこと。3 つ目（登録のディレクトリ）が、4 つ目の下の `worktrees` の直下にあること。続けて `test -w '<登録のディレクトリ>'` と `test -w '<4 つ目の出力>/worktrees'` がどちらも終了コード 0 を返すこと。
+  2. **登録を外す:** 照合がすべて通ったときだけ、`--force` を付けずに外す。
+
+     ```bash
+     git -C '<TARGET_REPO_ROOT>' worktree remove '<WT>'
+     ```
+
+  3. **作業領域を消す:** 2 が終了コード 0 のときだけ消す。
+
+     ```bash
+     rm -rf -- '<REPRO_ROOT>'
+     ```
+
+- 1 のどれかに当たらない（実体が無い、移動した、`prunable`、管理領域に書けない、照合できない）とき、または 2 を Git が拒否したとき（未コミットの変更、lock、登録の食い違い）は、`--force` や `rm` に切り替えない。登録と `$REPRO_ROOT` を残し、`$WT` と `$REPRO_ROOT` の完全パスと理由を報告し、`.devcontainer/cleanup-workspace.bash` に任せる。存在しないパスへの `worktree remove` は `--force` が無くても登録を消し、管理領域が読み取り専用だと Git は本体を消した後に登録の解除で失敗して本体を戻せないので、1 を省かない。
+- 3 が拒否された、または承認を求められたときは、別の方法で消さず、`$REPRO_ROOT` の完全パスを報告して残す。
+- 後片付けの保留・失敗は、確認の結果の根拠にしない。後片付けの非 0 を成功に変えない（`|| true` を付けない）。
 - 一覧に書く再現の `place` には、どの HEAD の隔離 worktree で、何を置いたかを書く。一時ディレクトリのパスは書かない。
 
 ## 時間
