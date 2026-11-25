@@ -74,6 +74,8 @@ STOP_REASON = re.compile(r"(?:permission|environment|external): \S.*", re.DOTALL
 FAILURE_SIGNATURE = re.compile(r"[^\s:]+:[^\s:]+:[^\s]+")
 # commit の完全な SHA（GitHub の REST が返す形）
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# start --merge-into が run のディレクトリに残す照合先の base の記録（finalize が同じ名前で読む）
+MERGE_TARGET_FILE = "merge-target.json"
 MAX_CYCLES_LIMIT = 10
 # --max-cycles を省略したときの既定のサイクル上限。省略の起動は cycle_limit.source で明示と区別する
 DEFAULT_MAX_CYCLES = 3
@@ -2873,6 +2875,22 @@ def _launch_missing_note(previous_run_id: str, previous_dir: Path) -> dict[str, 
     }
 
 
+def _previous_merge_base(previous_dir: Path) -> str | None:
+    """--launch-from の前の run が残した照合先の base。記録が無い（この記録より前に始めた）run は None。
+    記録があるのに読めない・base が無いときは、照合先を引き継げないので拒否する。"""
+    path = previous_dir / MERGE_TARGET_FILE
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise LoopError(2, "arguments", f"前の run の {path} を読めない: {error}", cause="input") from error
+    base = cast(dict[str, Any], value).get("base") if isinstance(value, dict) else None
+    if not isinstance(base, str) or not base:
+        raise LoopError(2, "arguments", f"前の run の {path} に base が無い", cause="input")
+    return base
+
+
 def start(
     argument: str,
     *,
@@ -2885,6 +2903,7 @@ def start(
     fresh_review: bool = False,
     issue_number: int | None = None,
     base_merge: str | None = None,
+    merge_into: str | None = None,
     continue_from: Path | None = None,
     launch_from: Path | None = None,
     failure_signature: str | None = None,
@@ -2907,6 +2926,20 @@ def start(
             raise LoopError(2, "arguments", "--launch-from は --issue-number と一緒に指定する", cause="input")
         if continue_from is not None:
             raise LoopError(2, "arguments", "--launch-from と --continue-from は併用できない", cause="input")
+        # 作り直しで照合先を外さない。前の run に記録が無い（この記録より前に始めた）run は求めない
+        previous_base = _previous_merge_base(launch_from)
+        if previous_base is not None and merge_into != previous_base:
+            raise LoopError(
+                2,
+                "arguments",
+                f"前の run は照合先の base（{previous_base}）を記録している。同じ値の --merge-into を指定する",
+                cause="input",
+            )
+    if merge_into is not None:
+        if issue_number is None:
+            raise LoopError(2, "arguments", "--merge-into は --issue-number と一緒に指定する", cause="input")
+        if not merge_into:
+            raise LoopError(2, "arguments", "--merge-into は空にできない", cause="input")
     if base_merge is not None and SHA_PATTERN.fullmatch(base_merge) is None:
         raise LoopError(2, "arguments", "--base-merge は完全な SHA（40 桁か 64 桁の小文字の 16 進）にする")
     options, assignments, controller = check_options(
@@ -2923,6 +2956,10 @@ def start(
     pull = github.pull(repository, number)
     if not pull.open:
         raise _pr_not_open(pull, f"{repository}#{number} は open ではない（state={pull.state}、merged={pull.merged}）")
+    if merge_into is not None and pull.base_ref != merge_into:
+        raise LoopError(
+            2, "arguments", f"PR の base（{pull.base_ref}）が --merge-into（{merge_into}）と一致しない", cause="input"
+        )
     merge: BaseMerge | None = None
     if base_merge is not None:
         # 親の checkout は対象リポジトリの commit を持たないので、検査は GitHub API で行う
@@ -3042,6 +3079,11 @@ def start(
         # 引き継いだ消費が上限に達していても --launch-from は始められる（cycle-begin が拒否）ので 1 は保つ。
         options.max_cycles = max(1, cycle_limit.effective - cast(int, launch.cycles_carried))
         run_dir.mkdir()
+        if merge_into is not None:
+            write_json(
+                run_dir / MERGE_TARGET_FILE,
+                {"schema_version": 1, "repository": pr.repository, "pr": pr.number, "base": merge_into},
+            )
         run = RunRecord(
             run_id=run_id,
             pr=pr,
@@ -3085,6 +3127,7 @@ def start(
         "chain": chain.model_dump(mode="json") if chain is not None else None,
         "launch": launch_state.summary(launch, cycles_in_run=0),
         "same_failure": same_failure,
+        "merge_into": merge_into,
         "notes": notes,
         "next": command("cycle-begin", "--run", str(run_dir)),
     }
@@ -8273,6 +8316,14 @@ def parser() -> argparse.ArgumentParser:
         metavar="SHA",
         help="base を取り込んだ merge commit の完全な SHA（司令塔が渡す内部の文脈。check-options の対象外）",
     )
+    begin.add_argument(
+        "--merge-into",
+        metavar="BRANCH",
+        help=(
+            "issue-to-pr が渡す照合先の base の branch"
+            "（内部の文脈。--issue-number と一緒に使う。check-options の対象外）"
+        ),
+    )
     begin.add_argument("--continue-from", type=Path, metavar="DIR", help="同じ依頼で閉じた前の run のディレクトリ")
     begin.add_argument(
         "--launch-from",
@@ -8361,6 +8412,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             fresh_review=args.fresh_review,
             issue_number=args.issue_number,
             base_merge=args.base_merge,
+            merge_into=args.merge_into,
             continue_from=args.continue_from,
             launch_from=args.launch_from,
             failure_signature=args.failure_signature,
