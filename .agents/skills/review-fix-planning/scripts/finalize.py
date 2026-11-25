@@ -19,6 +19,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
+from urllib.parse import quote
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("planning_final_post", SCRIPT_DIR / "upsert_pr_comment.py")
@@ -41,7 +42,10 @@ FIELDS = (
     "mergedAt",
     "statusCheckRollup",
     "closingIssuesReferences",
+    "baseRefName",
+    "mergeCommit",
 )
+MERGE_TARGET_FILE = "merge-target.json"
 GREEN_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 FAILED_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")
 PENDING_CHECK_STATUSES = ("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING")
@@ -73,6 +77,8 @@ _Op = Literal[
     "ci_unknown",
     "ci_no_success",
     "merged_head_mismatch",
+    "base_mismatch",
+    "merge_not_in_base",
     "not_open",
     "draft",
     "not_mergeable",
@@ -373,8 +379,22 @@ def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
         raise Stop(_CI_NO_SUCCESS, ops=("ci_no_success",), blocked_by="ci_no_success", errors=errors["ci_no_success"])
 
 
-def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False) -> None:
+def _base_mismatch(view: Mapping[str, Any], base: str) -> Stop:
+    message = "external: PRのbaseが照合先（merge-target.json）のbaseと一致しない"
+    actual = _observed_value(view.get("baseRefName"))
+    return Stop(
+        message,
+        ops=("base_mismatch",),
+        blocked_by="base_mismatch",
+        errors=[{"check": "base", "location": "baseRefName", "message": message, "expected": base, "actual": actual}],
+        observed={"state": _observed_value(view.get("state")), "baseRefName": actual},
+    )
+
+
+def check_view(view: Mapping[str, Any], head: str, *, allow_merged: bool = False, base: str | None = None) -> None:
     state, actual_head = view.get("state"), view.get("headRefOid")
+    if base is not None and view.get("baseRefName") != base:
+        raise _base_mismatch(view, base)
     moved = "external: PRのHEADが検証済みHEADから変わった"
     if allow_merged and state == "MERGED":
         if actual_head != head:
@@ -553,7 +573,13 @@ class _Recovery:
 
 
 def _await_ready(
-    read_view: Callable[[], dict[str, object]], *, head: str, repo: str, registry: Registry, recovery: _Recovery
+    read_view: Callable[[], dict[str, object]],
+    *,
+    head: str,
+    repo: str,
+    registry: Registry,
+    recovery: _Recovery,
+    base: str | None = None,
 ) -> dict[str, object]:
     """投稿もマージも行わず、その工程の状態だけを照合し直す。"""
     wait = recovery.wait
@@ -565,7 +591,7 @@ def _await_ready(
         while True:
             try:
                 view = read_view()
-                check_view(view, head, allow_merged=True)
+                check_view(view, head, allow_merged=True, base=base)
                 if view["state"] != "MERGED":
                     check_ci(view, repo, registry)
             except Stop as error:
@@ -719,8 +745,25 @@ def _check_merged_record(
     return _reconcile_record(check, missing=mismatch, recovery=recovery)
 
 
-def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
-    return view.get("state") == "MERGED" and bool(view.get("mergedAt")) and view.get("headRefOid") == head
+def _merge_commit(view: Mapping[str, Any]) -> str | None:
+    """PR の merge commit の oid（40 桁か 64 桁の小文字 16 進数）。まだ無い・形が不正なら None。"""
+    merge_commit = view.get("mergeCommit")
+    if not isinstance(merge_commit, dict):
+        return None
+    oid = cast(dict[str, Any], merge_commit).get("oid")
+    if isinstance(oid, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid):
+        return oid
+    return None
+
+
+def _merged_at_head(view: Mapping[str, Any], head: str, base: str | None) -> bool:
+    # 照合先のある run は、merge commit の oid が付くまでマージ済みと確かめない（付くまで読み直す）。
+    return (
+        view.get("state") == "MERGED"
+        and bool(view.get("mergedAt"))
+        and view.get("headRefOid") == head
+        and (base is None or _merge_commit(view) is not None)
+    )
 
 
 def _confirm_merged(
@@ -730,6 +773,7 @@ def _confirm_merged(
     recovery: _Recovery,
     delays: tuple[int, ...],
     detail: str | None,
+    base: str | None = None,
 ) -> dict[str, object]:
     """同じ HEAD のマージを読み取りだけで確かめる。確かめられなければ待ち（merge_unconfirmed）で止まる。"""
     for delay in delays:
@@ -741,7 +785,7 @@ def _confirm_merged(
             if detail is None:
                 detail = str(error)
         else:
-            if _merged_at_head(view, head):
+            if _merged_at_head(view, head, base):
                 if delay:
                     recovery.note("reconcile:merge", "reconcile", resolved=True)
                 return view
@@ -763,6 +807,7 @@ def _request_merge(
     read_view: Callable[[], dict[str, object]],
     recovery: _Recovery,
     attempts: _Attempts,
+    base: str | None = None,
 ) -> dict[str, object]:
     """マージ済みと確認した PR を返す。間をおいて復帰した場合は履歴に残す。"""
     detail: str | None = None
@@ -775,7 +820,34 @@ def _request_merge(
         detail = str(error)
         delays = (5, 10)
     # 要求が失敗してもマージ済みのことがある。以降は PR を読むだけで、要求を再送しない。
-    return _confirm_merged(read_view, head, recovery=recovery, delays=delays, detail=detail)
+    return _confirm_merged(read_view, head, recovery=recovery, delays=delays, detail=detail, base=base)
+
+
+def _read_object_payload(text: str, what: str) -> dict[str, Any]:
+    value = poster.load_json(text, what)
+    if not isinstance(value, dict):
+        raise poster.CommentError(f"unexpected {what} payload")
+    return cast(dict[str, Any], value)
+
+
+def _base_tip(runner: Any, repo: str, base: str) -> str:
+    """base の branch の先端の commit。"""
+    endpoint = f"repos/{repo}/git/ref/heads/{quote(base, safe='/')}"
+    payload = _read_object_payload(poster.run_gh(["api", endpoint], runner=runner), "base tip")
+    target = payload.get("object")
+    sha = cast(dict[str, Any], target).get("sha") if isinstance(target, dict) else None
+    if not isinstance(sha, str) or not sha:
+        raise poster.CommentError("unexpected base tip payload")
+    return sha
+
+
+def _compare_status(runner: Any, repo: str, commit: str, tip: str) -> str | None:
+    """merge commit から base の先端への compare の `status`（`identical`・`ahead` なら先端から辿れる）。"""
+    payload = _read_object_payload(
+        poster.run_gh(["api", f"repos/{repo}/compare/{commit}...{tip}"], runner=runner), "merge in base"
+    )
+    status = payload.get("status")
+    return status if isinstance(status, str) else None
 
 
 class _ErrorInfo(TypedDict, total=False):
@@ -807,9 +879,10 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
         "新しい HEAD のレビューに戻る",
     ),
     "merge_unconfirmed": (
-        "gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid",
+        "gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid,mergeCommit",
         "間をおいて（読み取りだけ）",
-        "同じ HEAD で `MERGED` なら、同じ入力で `finalize.py` を再実行する"
+        "同じ HEAD で `MERGED`（`merge-target.json` がある run では `mergeCommit.oid` もある）なら、"
+        "同じ入力で `finalize.py` を再実行する"
         "（マージ済みの経路で Issue だけを更新し、マージを再送しない）。それ以外は止まる",
     ),
     "attempt_save": (
@@ -888,6 +961,17 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
         "`rejection.target.observed` の `state`・`headRefOid` を報告する",
         "常に",
         "止まる。この run の成功にせず、再マージしない",
+    ),
+    "base_mismatch": (
+        "PR の `baseRefName` と照合先（`merge-target.json` の `base`）を報告する",
+        "常に",
+        "止まる。PR の base を書き換えず、別の base へマージしない。"
+        "`merged: true` ならマージ済みと食い違いを分けて報告する",
+    ),
+    "merge_not_in_base": (
+        "merge commit・base の先端・compare の `status` を報告する",
+        "常に",
+        "止まる。マージを再送せず、Issue を更新しない",
     ),
     "not_open": ("PR を開き直さず、閉じられた事実を報告する", "常に", "止まる（条件 4）"),
     "draft": ("ready に戻さず、draft であることを報告する", "常に", "止まる（条件 4）"),
@@ -1006,6 +1090,7 @@ def finalize(
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], float] = time.time,
     attempts_path: Path | None = None,
+    base: str | None = None,
 ) -> dict[str, Any]:
     """検証済みの PR を最終化し、状態の照合が必要な場合は指定の上限まで待つ。"""
     return _finalize(
@@ -1016,6 +1101,7 @@ def finalize(
         registry_path=registry_path,
         recovery=_Recovery(wait_seconds, sleep, clock, now),
         attempts_path=attempts_path,
+        base=base,
     )
 
 
@@ -1028,6 +1114,7 @@ def _finalize(
     registry_path: Path | None = None,
     recovery: _Recovery,
     attempts_path: Path | None = None,
+    base: str | None = None,
 ) -> dict[str, Any]:
     active = poster.GhRunner() if runner is None else runner
     merged = False
@@ -1137,9 +1224,11 @@ def _finalize(
             # 前回マージを要求した、またはマージ済みを観測した。古い OPEN に見えても投稿・マージを送らない。
             step = "post-merge confirmation"
         view = (
-            _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
+            _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None, base=base)
             if attempts.merge is not None
-            else _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
+            else _await_ready(
+                view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery, base=base
+            )
         )
         merged = view["state"] == "MERGED"
         closing_issues(view, repo)
@@ -1192,7 +1281,12 @@ def _finalize(
                 # 記録の読み直し後は最新の PR を確認し、PR を待った後は記録の照合に戻る。
                 checks_before_wait = recovery.wait["checks"]
                 view = _await_ready(
-                    view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
+                    view_at("pre-merge HEAD/CI"),
+                    head=head,
+                    repo=repo,
+                    registry=registry,
+                    recovery=recovery,
+                    base=base,
                 )
                 merged = view["state"] == "MERGED"
                 if merged:
@@ -1207,7 +1301,14 @@ def _finalize(
                 result["merge_requested"] = True
                 try:
                     view = _request_merge(
-                        repo, pr, head, runner=active, read_view=read_view, recovery=recovery, attempts=attempts
+                        repo,
+                        pr,
+                        head,
+                        runner=active,
+                        read_view=read_view,
+                        recovery=recovery,
+                        attempts=attempts,
+                        base=base,
                     )
                 except AttemptSaveError as error:
                     result.pop("merge_requested")
@@ -1218,14 +1319,40 @@ def _finalize(
                     ) from None
         if not result.get("merge_requested"):
             step = "post-merge confirmation"
-            view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
+            view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None, base=base)
         merged = True
         result["merged"] = True
+        merge: dict[str, str] | None = None
+        if base is not None:
+            # マージ済みの PR が照合先の base に入ったことを確かめる。違えば Issue を更新せず止まる。
+            step = "post-merge base"
+            if view.get("baseRefName") != base:
+                raise _base_mismatch(view, base)
+            commit = _merge_commit(view)
+            assert commit is not None  # _confirm_merged が mergeCommit.oid を確かめている
+            tip = call("base tip", lambda: _base_tip(active, repo, base))
+            status = call("merge in base", lambda: _compare_status(active, repo, commit, tip))
+            if status not in ("identical", "ahead"):
+                raise Stop(
+                    "external: merge commit が base の先端から辿れない",
+                    ops=("merge_not_in_base",),
+                    blocked_by="merge_not_in_base",
+                    observed={
+                        "state": _observed_value(view.get("state")),
+                        "baseRefName": _observed_value(view.get("baseRefName")),
+                        "mergeCommit": commit,
+                        "baseTip": _observed_value(tip),
+                        "compareStatus": _observed_value(status),
+                    },
+                )
+            merge = {"base": base, "commit": commit}
         if posted_comment_id is not None:
             step = "post-merge round history"
             _check_posted_record(
                 checked, lambda: list_at("post-merge round history"), posted_comment_id, recovery=recovery
             )
+        if merge is not None:
+            result["merge"] = merge
         step = "post-merge closing issues"
         for number in closing_issues(view, repo):
             issue = call(f"Issue #{number} state", lambda number=number: view_issue(active, repo, number))
@@ -1276,6 +1403,41 @@ def read_object(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("JSON must be an object")
     return cast(dict[str, Any], value)
+
+
+def load_merge_target(result_file: Path, record: Mapping[str, Any]) -> str | None:
+    """結果ファイルの隣の照合先の記録（merge-target.json）を読み、マージ先の base を返す。無ければ None。
+
+    記録があるのに symlink・通常ファイルでない・形式が不正・記録の PR と別の PR のものなら ValueError。
+    """
+    path = result_file.parent / MERGE_TARGET_FILE
+    if path.is_symlink():
+        raise ValueError("merge target must be a regular file, not a symlink")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise ValueError("merge target must be a regular file")
+    target = read_object(path)
+    if set(target) != {"schema_version", "repository", "pr", "base"}:
+        raise ValueError("merge target must have exactly schema_version, repository, pr and base")
+    number, base = target["pr"], target["base"]
+    if (
+        type(target["schema_version"]) is not int
+        or target["schema_version"] != 1
+        or not isinstance(target["repository"], str)
+        or type(number) is not int
+        or number < 1
+        or not isinstance(base, str)
+        or not base
+    ):
+        raise ValueError("merge target has an invalid value")
+    pr = record.get("pr")
+    if not isinstance(pr, Mapping) or (
+        cast(Mapping[str, Any], pr).get("repository"),
+        cast(Mapping[str, Any], pr).get("number"),
+    ) != (target["repository"], number):
+        raise ValueError("merge target is for a different pull request")
+    return base
 
 
 def collect_result(record: Mapping[str, Any], record_file: Path, result_file: Path, result: Mapping[str, Any]) -> None:
@@ -1335,6 +1497,9 @@ def main(argv: list[str] | None = None) -> int:
         markdown = path.read_text(encoding="utf-8")
         file_kind, path = "checks_file", args.checks_file
         checks = read_object(path)
+        stage = "照合先の読み取り"
+        file_kind, path = "merge_target_file", args.result_file.parent / MERGE_TARGET_FILE
+        base = load_merge_target(args.result_file, record)
         stage = "結果保存先の準備"
         file_kind, path = "result_file", args.result_file
         destination = path
@@ -1357,6 +1522,7 @@ def main(argv: list[str] | None = None) -> int:
                 registry_path=args.registry,
                 recovery=recovery,
                 attempts_path=args.result_file.with_name(args.result_file.name + ".attempts.json"),
+                base=base,
             )
             history = recovery.history
             pr_target = _pr_target(record)

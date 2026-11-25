@@ -605,6 +605,34 @@ def test_unusable_result_path_stops_before_gh(tmp_path: Path, monkeypatch: pytes
     assert gh.calls == []
 
 
+class BaseChangesAfterPost(FakeGh):
+    """状況コメントの POST の後に PR の向き先が変わる（マージの直前の照合だけが止められる）。"""
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        result = super().__call__(args, input_text=input_text)
+        if tuple(args)[1:3] == ("api", "--method"):
+            self.view["baseRefName"] = "main"
+        return result
+
+
+def test_merge_target_base_changed_before_merge_stops_without_merging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "merge-target.json").write_text(
+        json.dumps({"schema_version": 1, "repository": REPO, "pr": PR, "base": "dev"})
+    )
+    gh = BaseChangesAfterPost()
+    gh.view["baseRefName"] = "dev"
+    monkeypatch.setattr(mod.poster, "GhRunner", lambda: gh)
+    result = tmp_path / "cycle-1.finalize.json"
+
+    assert mod.main(cli_args(tmp_path, result)) == 1
+    saved = json.loads(result.read_text())
+    assert saved["blocked_by"] == "base_mismatch" and saved["merged"] is False
+    assert any(call[1:3] == ("api", "--method") for call in gh.calls)
+    assert not any(call[1:3] == ("pr", "merge") for call in gh.calls)
+
+
 def test_post_operation_save_failure_preserves_observed_effects_in_stdout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
