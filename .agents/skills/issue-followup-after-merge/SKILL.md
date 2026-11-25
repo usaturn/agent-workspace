@@ -22,7 +22,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 - **`base`:** 引数にはしない。PR の向き先（`BASE`）は `issue-to-pr` 2 章の 5 の `BASE` の規則を参照して決める（指定同士が食い違う場合は勝手に選ばず停止する）。利用者がこの run の追加指示（自然文）で base を書いたときは、その規則で決まる `BASE` を基準に次のように扱う。
   - 上の規則で決まる `BASE` と一致する: 適用する。
   - 上の規則が統合用の branch を指定しており、利用者の指定と食い違う: 止まって利用者に尋ねる（どちらの指定を使うかは利用者しか決められない）。
-  - 上の規則に統合用の branch の指定が無く（既定の `main` になり）、利用者が `main` 以外を書いた: その branch を base にする。`--merge` は `issue-to-pr` 2 章の 5 と同じ理由で適用しない。
+  - 上の規則に統合用の branch の指定が無く（既定の `main` になり）、利用者が `main` 以外を書いた: その branch を base にする。`--merge` は適用しない（追加 PR の Issue の close は `finish` に統一しており、`main` 以外へのマージの記録と close の手順を持たないため）。
   - どの場合も、4 章の表に `base` の値・適用の有無・根拠を書く。
 
 ## 2. 対象の確定と振り分け
@@ -110,7 +110,8 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 | --- | --- | --- | --- |
 
 規則:
-- `change` がある: `--implement`・`--spec-review`・`--design-review`・`--merge` とループ用オプションを `issue-to-pr` 1 章と同じ意味で適用する（ただし 1 章の規則で `base` が統合用の branch の場合、`--merge` は適用しない）。
+- `change` がある: `--implement`・`--spec-review`・`--design-review`・`--merge` とループ用オプションを `issue-to-pr` 1 章と同じ意味で適用する（ただし 1 章の規則で `base` が `main` 以外（統合用の branch を含む）の場合、`--merge` は適用しない。追加 PR の Issue の close は `finish` に統一しており、`main` 以外へのマージの記録と close の手順を持たないため）。
+- `issue-to-pr` から引き継いだ run（`route: followup`）で、`--merge` があり `base` が `main` 以外のときも、同じく `--merge` を適用しない。上の表に `--merge` を適用 `false` として書き、理由に上の理由を書く。
 - `change` が無い（`verify`・`record`・`none` だけ）: `--implement`・`--spec-review`・`--design-review`・`--merge` とループ用オプションは適用しない（PR を作らないため実装・レビュー・マージの対象が無い）。
 - `--merge`: この run の利用者のメッセージに `--merge` という語が書かれているときだけ有効にする。過去の run の `--merge` や、Issue・コメント・handoff の自然文からマージの権限を作らない。
 - `base`: 1 章の規則で決め、値・適用の有無・根拠（`issue-to-pr` 2 章の 5 の `BASE` の規則による指定か、既定の `main` か、自然文指定との整合）を必ず書く。
@@ -160,6 +161,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - `--merge` が無い run: PR を作った後（`ci_required = true` の登録先は CI green を確認後）に、`close: false` で `finish` を 1 回呼ぶ。`next` に「PR のマージと、マージ後の完了の確認（`/issue-followup-after-merge <Issue>`。マージ後に `repo-cleanup-after-merge` で worktree・branch を片付けてから再実行する場合は、残した `STATE` を `--resume-state` で引き継ぐか `--pr` で PR を指定する）」を書く。Issue は close しない。
    - `--merge` の run: レビュー修正ループが終わった後に `finish` を 1 回呼ぶ。マージされた（`no_fix_needed`）なら、残っている `verify` を実行し、受け入れ条件をすべて確認できたら `close: true`、未確認が残るなら `close: false` で `next` に次の操作を残す。マージせずに終わったら `close: false` で呼ぶ。
 7. **内側のループの終了では Issue 候補を選別しない:** `--merge` のループが追加 PR をマージしても、`issue-to-pr` 5 章「`--merge` のとき」の 8 にある Issue 候補の選別はここで行わない。6 章の `finish`・実行記録の投稿・claim の解放の後に、6 章の 4 で 1 回だけ行う（単独指定の run も `issue-to-pr` からの引き継ぎも同じ）。
+8. **対象 Issue の記録と close は行わない:** `issue-to-pr` 5 章の「対象 Issue の記録と close」は行わない（close は `finish` に統一）。`--merge` のループが追加 PR をマージしても、Issue への記録と close は 6 章の `finish` だけで行う。
 
 ### `verify` がある場合（`change` なし、または `change` の PR マージ後）
 
@@ -251,9 +253,9 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 #### 1. 行う時点と回数
 
-- **このスキルの run（単独指定・引き継ぎ）:** `finish` が `posted`・`already_posted` を返し、実行記録の投稿と、ボードの子では claim の解放を終えた後、報告の前に 1 回だけ行う。元の関連 PR はマージ済みなので、`change` の有無、追加 PR の状態（`OPEN`・`cycle_limit`・統合用の branch 向け・マージ済み）、`STATE_SESSION` を消したかどうかによらず行う。5 章の差し替えで回した内側のループの終了では行わない（5 章の `change` の 7）。
+- **このスキルの run（単独指定・引き継ぎ）:** `finish` が `posted`・`already_posted` を返し、実行記録の投稿と、ボードの子では claim の解放を終えた後、報告の前に 1 回だけ行う。元の関連 PR はマージ済みなので、`change` の有無、追加 PR の状態（`OPEN`・`cycle_limit`・`main` 以外へ向けて `--merge` を適用しなかった PR・マージ済み）、`STATE_SESSION` を消したかどうかによらず行う。5 章の差し替えで回した内側のループの終了では行わない（5 章の `change` の 7）。
 - **`issue-to-pr` の `--merge` の run:** finalize が `merged: true` を返したときだけ、同じ順（実行記録の投稿と claim の解放の後、最終報告の前）で 1 回行う。
-- **行わない run:** `finish` の前に止まった run（7 章）、`finish` が拒否された run、通常の `issue-to-pr` の run で未マージのもの、統合用の branch への PR。
+- **行わない run:** `finish` の前に止まった run（7 章）、`finish` が拒否された run、通常の `issue-to-pr` の run で未マージのもの、`main` 以外へ向けて `--merge` を適用しなかった PR。
 - このために新しい run・`survey`・`finish`・親 Issue への追記・実行記録の投稿を行わない。選別と起票の失敗は補助の失敗として報告し、元の run の結果（outcome・close の条件・停止の理由）を変えない。選別のために本来の run を止めない。
 
 マージ後に後続の処理が失敗したときは、既存の結果を保ったまま次のように扱う。
@@ -263,7 +265,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 | finalize の Issue の更新が失敗し、`merged: true` | 行う。元の失敗は実行記録の `stops` に残す | 実行記録の投稿と、必要な claim の解放を確かめられれば可 |
 | 実行記録の投稿が失敗した | 禁止されていない読み取りで選別し、元の失敗と案を報告する | 起票に必要な公開記録が無いので見送る |
 | claim を解放できない、失権した、秘密情報の検査（Gitleaks）が拒否した | 既存の停止・記録の規則を守り、既に読んだ記録とローカルの記録で示せる範囲の候補と、保留の理由を報告する | 書き込まない |
-| 通常の `issue-to-pr` の run で未マージ、統合用の branch への PR | 通常の終了の結果を報告する | 選別を始めない |
+| 通常の `issue-to-pr` の run で未マージ、`main` 以外へ向けて `--merge` を適用しなかった PR | 通常の終了の結果を報告する | 選別を始めない |
 
 #### 2. 経路と環境の判定（司令塔）
 
