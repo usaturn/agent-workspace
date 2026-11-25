@@ -436,6 +436,8 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 | `planning.pushed_sha` | `fixes_pushed` のときに必須の `cycle-end --pushed-sha <SHA>` で渡し、記録の `commit` と一致した、この依頼で push して読み戻した完全な SHA。無ければ項目を保存しない |
 | `planning.foreign_head` | `fixes_pushed` の記録の `commit` より先に進んだ PR の HEAD。ほかの push を `planning.commit` に混ぜない。該当しなければ項目を保存しない |
 
+`cycle-end` は、`planning_file`（`verified/<HEAD 先頭 12 文字>.planning.json`）が通常ファイルとしてあるとき、ハッシュを固定する前に、このサイクルの判断の記録（投稿済みの状況コメント、または `--record-file`）と照合する。確かめるのは、JSON の object で `kind` が `planning` であること、`pr`・`reviewed_head` がこのサイクルと同じであること、`comment_id` が採用した状況コメントの ID と同じであること（投稿済みのサイクルだけ）、`outcome` が判断の記録の `outcome` と同じであること、判断の記録に判断が 1 件以上あれば `schema` が `review-findings/v2` で `activities` に `decide` が 1 件以上あること。合わなければ何も保存せず、`planning_incomplete` で止まる。`cycle-end` は planning.json を書き換えない。planning.json が無いサイクルは照合せず、今までどおりパスとハッシュを null で記録する。finalize の停止でサイクルの `outcome` が `stopped` になっても、planning.json の `outcome` は判断の記録と同じ `no_fix_needed` のままでよい（停止はサイクルの記録の `outcome`・`stop_reason` に残る）。
+
 `cycle-end` の成功出力の `foreign_head` は、`planning.foreign_head` の SHA（該当しなければ `null`）。SHA があるとき、サイクルの `outcome` は `fixes_pushed` のままだが、run は `stopped`（`ended_by: outcome`）になり、`next` は `finish`。finalize が `blocked_by: base_conflict` で停止したときは `outcome: stopped`、`next` は `finish` で、`follow_up: base_conflict` を返す。それ以外では `follow_up` は出力しない。
 
 `after_run_retained`・`after_run_retired`・`declared_retained` の無い旧記録は、`review` と `review.rerun` のどちらでも、それぞれ空の配列として読む。
@@ -625,7 +627,7 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | 1 | 想定外の内部エラー（stderr に traceback） | ― |
 | 2 | 引数・入力の誤り | `arguments`（`tally`・`investigation`・`--structural-fix` の入力の誤りを含む）、`config` |
 | 3 | 排他・状態の順序の違反 | `lock_held`、`not_owner`、`state`（`launch_missing`・`investigation_unresolved`・`investigation` の順序の誤りを含む）、`interrupted_review`、`interrupted_repair` |
-| 4 | 対象の食い違い、または待ち・確認待ち | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`pushed_head_mismatch`、`merge_mismatch`、`finalize_pending`、`launch_skipped` |
+| 4 | 対象の食い違い、または待ち・確認待ち | `pr_not_open`、`base_conflict`、`head_moved`、`record_missing`、`record_inconsistent`、`planning_incomplete`、`pushed_head_mismatch`、`merge_mismatch`、`finalize_pending`、`launch_skipped` |
 | 5 | 外部（GitHub・git・runner）の失敗 | `github`、`git`、`parent`、`runner` |
 | 6 | 全レビュアーの結果を受け付けられなかった | `review` |
 | 7 | 資源の停止を確認できない（ロックを保持） | `resources` |
@@ -644,6 +646,7 @@ self-review を復旧した計画（`run_roles.py --recover-from`）では、`cy
 | 2 | `arguments` | `input` | `no_fix_needed` の結果ファイルが置き場所に無い・読めない・形式が違う、`--finalize-result` に置き場所と違うパスを渡した、採用した PR コメントと結果の `comment.comment_id` が一致しない、待ち・確認待ちの結果に `rejection.target` が無い、または `stopped` の結果の PR の `rejection.target`（`kind` が無いか `pull_request`）が示す PR や HEAD が一致しない、`fixes_pushed` の `--pushed-sha` が無い、など。`errors` には置き場所（`check: finalize_result_file`）、コメント ID（`check: comment_id`）、`rejection.target` の照合で見つかった問題ごとに期待値・実値を返す |
 | 4 | `record_missing` | `record` | このサイクルの記録が PR に無く、`--record-file` も無い。`preserved` には渡されたパスを示す。置き場所に通常ファイルとして結果があれば、中身を読まずにそのパスも `preserved` に示す。待ち・確認待ちは [execution.md](../../review-fix-planning/references/execution.md) 3 章に従う。結果に `comment` があれば新しく投稿せず、`no_fix_needed` の投稿は finalize.py に任せる。`fixes_pushed`・`stopped` は計画を完了して投稿する。投稿 helper の失敗を確認したら `--record-file` を渡す。続けられなければ `finish --abort` |
 | 4 | `record_inconsistent` | `record` | `--record-file` の記録が壊れているか PR・HEAD・`round` が違う、`check_input_basis`・`check_against` の失敗、受け付けない `outcome` など。未投稿の記録の整合検査では両方の検査の問題を `errors` にまとめる |
+| 4 | `planning_incomplete` | `record` | `planning_file` が仮の版のまま、またはこのサイクルの判断の記録と合わない（読めない・`kind`・`pr`・`reviewed_head`・`comment_id`・`outcome`・`decide`）。`errors`（`check: planning`）に食い違いごとの期待値・実値を返す。何も保存しない。司令塔が planning.json を完成させ、元の呼び出しと同じ引数で `cycle-end` をやり直す。`next` は `record_missing` と同じ `cycle-end --run <run_dir>` で、元の引数（`--pushed-sha`・`--record-file`・`--role-run`・`--round-dir` など）は含まない。PR がマージ済みでも同じで、やり直した `cycle-end` が今までどおり PR の状態からマージを確かめる。直す根拠が無ければ `finish --abort` |
 | 4 | `pr_not_open` | `pr_not_open` | push の照合先の PR が open ではない |
 | 4 | `pushed_head_mismatch` | `record` | `--pushed-sha` と記録の `commit` が違うか、`commit` が push 前のサイクルの HEAD と同じ |
 | 4 | `pushed_head_mismatch` | `wait` | PR の HEAD が push 前のサイクルの HEAD のままか、記録の `commit` の祖先（compare の `behind`）。remote の読み取りへ進み、読み戻し済みの `--pushed-sha` と違えば push を再送せず中断する |

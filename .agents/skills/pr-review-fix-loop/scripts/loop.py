@@ -3887,6 +3887,89 @@ def _cycle_end_record(
     return record, comment_id, outcome
 
 
+def _check_cycle_planning(
+    run_dir: Path,
+    run: RunRecord,
+    cycle: CycleRecord,
+    record: Mapping[str, Any],
+    comment_id: int | None,
+    *,
+    preserved: list[dict[str, Any]],
+) -> None:
+    """planning.json のハッシュを固定する前に、このサイクルの判断の記録と照合する。
+
+    通常ファイルが無ければ何もしない。cycle-end は planning.json を書き換えない（完成させるのは司令塔）。
+    """
+    path = Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json"
+    if not path.is_file() or path.is_symlink():
+        return
+    errors: list[dict[str, Any]] = []
+
+    def problem(message: str, **comparison: Any) -> None:
+        errors.append({"check": "planning", "location": str(path), "message": message, **comparison})
+
+    planning: dict[str, Any] | None = None
+    try:
+        loaded: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        problem(f"read: planning.json を読めない（{type(error).__name__}）")
+    else:
+        if isinstance(loaded, dict) and cast(dict[str, Any], loaded).get("kind") == "planning":
+            planning = cast(dict[str, Any], loaded)
+        else:
+            problem("kind: 工程の記録（kind: planning の object）ではない")
+    if planning is not None:
+        expected: dict[str, Any] = {
+            "pr": run.pr.key(),
+            "reviewed_head": cycle.head,
+            "outcome": record["outcome"],
+        }
+        if comment_id is not None:
+            expected["comment_id"] = comment_id
+        for field, value in expected.items():
+            if planning.get(field) != value:
+                problem(f"{field}: このサイクルの判断の記録と違う", expected=value, actual=planning.get(field))
+        if record["decisions"]:
+            activities: Any = planning.get("activities")
+            decided = (
+                planning.get("schema") == "review-findings/v2"
+                and isinstance(activities, list)
+                and any(
+                    isinstance(item, dict) and cast(dict[str, Any], item).get("stage") == "decide"
+                    for item in cast(list[Any], activities)
+                )
+            )
+            if not decided:
+                problem("decide: 判断があるサイクルなのに、v2 の activities に decide の活動が無い")
+    if not errors:
+        return
+    raise LoopError(
+        4,
+        "planning_incomplete",
+        f"サイクル {cycle.cycle} の planning.json が仮の版のまま、またはこのサイクルの判断の記録と合わない: "
+        + "; ".join(cast(str, item["message"]) for item in errors)[:400],
+        next_command=command("cycle-end", "--run", str(run_dir)),
+        cause="record",
+        target=_cycle_target(run_dir, run, cycle),
+        errors=errors,
+        preserved=preserved,
+        operations=[
+            _operation(
+                "planning.json を完成させ（comment_id、判断の記録と同じ outcome、判断があれば v2 の decide の活動）、"
+                "元の呼び出しと同じ引数（--pushed-sha・--record-file・--role-run・--round-dir など）で cycle-end",
+                "自分のサイクルの planning.json で、実際に行った工程を書ける"
+                "（時間が分からなければ未計測。0 秒を補わない）",
+                "何も保存していないので、状態は cycle-end の前のまま",
+            ),
+            _operation(
+                command("finish", "--run", str(run_dir), "--abort=external: planning.json を完成できない"),
+                "planning.json を直す根拠が無い、または自分の記録ではない",
+                "この run を閉じる（最終停止の条件 3）",
+            ),
+        ],
+    )
+
+
 def _push_wait_operations(remote_command: list[str], abort_command: list[str]) -> list[dict[str, Any]]:
     return [
         _operation(
@@ -5141,6 +5224,21 @@ def cycle_end(
         run.cycle_limit.last_decision = CycleLastDecision(
             reason=not_extended_reason, run_id=run.run_id, cycle=cycle.cycle, recorded_at=now()
         )
+    _check_cycle_planning(
+        run_dir,
+        run,
+        cycle,
+        record,
+        comment_id,
+        preserved=_cycle_end_preserved(
+            run,
+            record_file=record_file,
+            comment_id=comment_id,
+            finalize_result=finalize_result,
+            finalize_file=finalize_path,
+            round_dir=round_dir,
+        ),
+    )
     planning_file, planning_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.planning.json")
     verified_file, verified_sha = _hash_if_file(Path(run.review_dir) / "verified" / f"{cycle.head[:12]}.json")
     cycle.planning = PlanningPart(
@@ -5273,6 +5371,7 @@ _CAUSE_BY_STAGE: dict[str, str] = {
     "reuse": "saved_artifacts",
     "record_inconsistent": "record",
     "record_missing": "record",
+    "planning_incomplete": "record",
     "merge_mismatch": "record",
     "finalize_pending": "wait",
     "resources": "resources",
@@ -5310,8 +5409,8 @@ def _default_rejection(error: LoopError, *, command_name: str | None, run_dir: P
         }
     ]
     operations: list[dict[str, Any]] = []
-    # record_missing の next は従来どおり返し、再実行の条件は個別の候補で案内する。
-    if error.next_command and error.stage != "record_missing":
+    # record_missing・planning_incomplete の next は従来の形で返し、再実行の条件は個別の候補で案内する。
+    if error.next_command and error.stage not in ("record_missing", "planning_incomplete"):
         operations.append(
             _operation(
                 error.next_command,
