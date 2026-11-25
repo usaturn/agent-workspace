@@ -1149,10 +1149,12 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 
    両方のウィンドウの **Ports** の一覧（ローカルアドレスが希望した番号のままか）も記録する。
    このワークスペースの端末で次を順に実行し、結果を見たら Ctrl-C で止める（`xrift login` の認証は終えない）。
+   `<world の worktree>` は、段 1 と同じく world の確認用リポジトリから作った `node_modules` の無い新しい
+   worktree（`npm ci` 済み）の絶対パスに置き換える。段 1 の worktree は確認の後に片付けたので残っていない。
 
    ```bash
    ss -ltnp | grep -E ':(517[3-9]|3000|1943[2-9]|1944[01])\b'
-   cd /workspaces/agent-workspace/.claude/worktrees/hand-deck-world01-acceptance-1208 && npm run dev
+   cd '<world の worktree>' && npm run dev
    xrift login
    ```
 
@@ -1166,7 +1168,7 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 
 | 段 | 日付 | 実ディレクトリ・起動コマンド | ホスト側の URL・観測 | 結果 |
 |---|---|---|---|---|
-| 1 | 2026-11-25 | world: `.claude/worktrees/hand-deck-world01-acceptance-1208`（`fd9dcf0`、新しい worktree で `npm ci`）で `npm run dev`。item: `.claude/worktrees/hand-deck-kit01-acceptance-1208`（`675e6d2`）で `npm run dev`。2 つとも起動したまま | world は `http://localhost:5173/`、item は 5173 が使用中のため `Port 5173 is in use, trying another one...` を出して `http://localhost:5174/`。Windows のブラウザで 2 つを同時に開いた | 成功（利用者の目視で、両方とも表示・操作できた） |
+| 1 | 2026-11-25 | world: `.claude/worktrees/hand-deck-world01-acceptance-1208`（`fd9dcf0`、新しい worktree で `npm ci`）で `npm run dev`。item: `.claude/worktrees/hand-deck-kit01-acceptance-1208`（`675e6d2`）で `npm run dev`。2 つとも起動したまま（どちらの worktree も確認の後に片付けた） | world は `http://localhost:5173/`、item は 5173 が使用中のため `Port 5173 is in use, trying another one...` を出して `http://localhost:5174/`。Windows のブラウザで 2 つを同時に開いた | 成功（利用者の目視で、両方とも表示・操作できた） |
 | 2 | 2026-11-25 | このコンテナの Herdr の pane で `xrift login`。Claude Code の `!` と Herdr の pane では URL が出ずに待ち続けた（「認証」のブラウザが開かないとき）ので、URL を書き出す方法で実行した | URL を Windows のブラウザで開いて認証した。コールバックは 3000 で届いた | 成功（`whoami` の判定の行が `Logged in`。`~/.xrift` は 0700 のまま、`config.json` ができた） |
 | 3 | 2026-11-25 | このワークスペースを止め、xrift-poc の Dev Container（CLI 0.25.0）の端末で `xrift whoami` の判定の行だけを見た。npm・プレビュー・`xrift login` は実行していない | 段 2 でこのワークスペースが保存したホストの `~/.xrift` を、xrift-poc の CLI が読んだ | 成功（判定の行が `Logged in`） |
 | 4 | — | — | — | 不要（2026-11-25 に利用者が xrift-poc の利用をやめると決めたため、行わない） |
