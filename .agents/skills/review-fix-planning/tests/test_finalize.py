@@ -321,13 +321,13 @@ def no_sleep(_seconds: float) -> None:
 
 
 class LaggingListGh(FakeGh):
-    """POST は届くが応答を失い、一覧には反映されない（GitHub の反映の遅れ）。"""
+    """POST は届くが応答のデコードに失敗し、一覧には反映されない（GitHub の反映の遅れ）。"""
 
     def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
         argv = tuple(args)
         if argv[1:4] == ("api", "--method", "POST"):
             self.calls.append(argv)
-            return CompletedProcess(list(args), 1, "", "lost POST response")
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
         return super().__call__(args, input_text=input_text)
 
 
@@ -421,6 +421,10 @@ def test_transient_failure_at_any_gh_call_names_a_next_operation_and_the_rerun_c
             result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
             if result["outcome"] == "stopped":
                 assert result["rejection"]["next_operations"], where
+                if gh.writes() or result["merged"]:
+                    assert (
+                        result.get("blocked_by") in ("record_unconfirmed", "merge_unconfirmed") or "wait_for" in result
+                    ), where
                 gh.fail_at = -1
                 result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
             assert result["outcome"] == "no_fix_needed", where
@@ -598,32 +602,6 @@ def test_known_manual_merge_is_not_lost_on_later_read_failure() -> None:
     actual = mod.finalize(record(), "状況", checks(), runner=gh)
     assert actual["outcome"] == "stopped" and actual["merged"] is True
     assert actual["stop_reason"].startswith("external:")
-    assert gh.writes() == []
-
-
-def test_recorded_merge_comment_read_failure_waits_for_reread(tmp_path: Path) -> None:
-    # マージを要求した記録があるやり直しで、コメント一覧が一時的に読めなくても終端の停止にせず待ちにする。
-    attempts = tmp_path / "result.json.attempts.json"
-    attempts.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "repository": REPO,
-                "pr": PR,
-                "round": 1,
-                "reviewed_head": HEAD,
-                "post": None,
-                "merge": {"at": 0, "requested": True},
-            }
-        ),
-        encoding="utf-8",
-    )
-    gh = FakeGh(state="MERGED")
-    gh.list_fail_once = True
-    actual = mod.finalize(record(), "状況", checks(), runner=gh, attempts_path=attempts)
-    assert actual["outcome"] == "stopped"
-    assert actual["merged"] is True
-    assert actual["blocked_by"] == "record_unconfirmed"
     assert gh.writes() == []
 
 

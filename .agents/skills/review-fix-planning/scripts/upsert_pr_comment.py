@@ -357,7 +357,7 @@ def _reconcile_post(
 ) -> dict[str, Any]:
     try:
         comments = list_comments(repo, pr, runner)
-    except (CommentError, OSError) as error:
+    except (CommentError, OSError, ValueError) as error:
         raise CommentError(failure_message or str(error), kind="post_unknown", cause="read_failed") from error
     matches = _find_posted(comments, body, model_name, record)
     if len(matches) > 1:
@@ -452,7 +452,7 @@ def _patch_comment(
                             raise CommentError("update target or body changed before retry")
                         can_retry = False
                         continue
-            except (CommentError, OSError) as read_error:
+            except (CommentError, OSError, ValueError) as read_error:
                 raise CommentError(
                     f"comment {comment_id}: {error}; readback: {read_error}", kind="patch_unknown"
                 ) from read_error
