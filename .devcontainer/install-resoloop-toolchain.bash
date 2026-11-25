@@ -29,7 +29,7 @@ esac
 readonly check_only
 
 if (( EUID == 0 )); then
-    log 'ERROR: run without sudo; the script uses sudo only for apt, dpkg --configure -a and the links in /usr/local/bin' >&2
+    log 'ERROR: run without sudo; the script uses sudo only for apt, dpkg --configure -a and the wrappers in /usr/local/bin' >&2
     exit 2
 fi
 
@@ -70,6 +70,27 @@ check_dotnet() {
     done <<< "$list"
     if (( ! has_2xx || ! has_other_10 )); then
         reason='requires a 10.0.2xx SDK and another 10.0 SDK'
+        return 1
+    fi
+}
+
+check_dotnet_runtime_11() {
+    local list line
+    location="$(command -v dotnet)" || location='dotnet not found on PATH'
+    if ! list="$(dotnet --list-runtimes 2>/dev/null)"; then
+        reason='dotnet --list-runtimes failed'
+        return 1
+    fi
+    # Resonite 2026.11.24.1272 以降の managed DLL は .NET 11 を参照する（#1373）。
+    # 一覧は版の昇順なので、最後に見つかった 11 の版を表示する。
+    while IFS= read -r line; do
+        if [[ "$line" == 'Microsoft.NETCore.App 11.'* ]]; then
+            line="${line#Microsoft.NETCore.App }"
+            version="${line%% *}"
+        fi
+    done <<< "$list"
+    if [[ -z "$version" ]]; then
+        reason='requires the .NET 11 runtime (Microsoft.NETCore.App 11.x); rebuild the Dev Container'
         return 1
     fi
 }
@@ -141,36 +162,51 @@ has_pinned_tool() {
     return 1
 }
 
-check_tool_link() {
-    local target="$1" destination
+# /usr/local/bin の入口の内容。Resonite の managed DLL が .NET 11 を参照するので（#1373）、
+# global tool を入っている最新のメジャー版のランタイムで起動する。
+tool_wrapper() {
+    printf '#!/bin/bash\n'
+    printf '# install-resoloop-toolchain.bash が生成する（#1373）。Resonite の managed DLL が .NET 11 を参照するので、\n'
+    printf '# この global tool を入っている最新のメジャー版のランタイムで動かす。\n'
+    printf 'export DOTNET_ROLL_FORWARD=LatestMajor\n'
+    printf 'exec %q "$@"\n' "$1"
+}
+
+check_tool_entry() {
+    local target="$1" expected content destination
+    expected="$(tool_wrapper "$target")"
     if [[ ! -e "$location" && ! -L "$location" ]]; then
         if (( check_only )); then
-            reason="$location is missing; expected a symlink to $target"
+            reason="$location is missing; expected the wrapper for $target"
             return 1
         fi
         if [[ ! -f "$target" || ! -x "$target" ]]; then
             reason="$target is not executable"
             return 1
         fi
-        # -T は確認後に同名のディレクトリができても、その中にリンクを作らない。
-        if ! run_logged sudo ln -sT -- "$target" "$location"; then
-            reason="could not link $location to $target"
+        # noclobber の下の > は O_EXCL で開くので、確認の後に現れたファイルも置き換えない。
+        # 自分で作った後に書き込みか chmod が失敗したときだけ、作ったファイルを消す。
+        # スクリプトの標準入力は /dev/null なので、内容は明示したパイプで渡す。
+        if ! printf '%s\n' "$expected" | sudo bash -c \
+            'set -o noclobber; exec 3>"$1" || exit 1; cat >&3 && exec 3>&- && chmod 0755 -- "$1" || { rm -f -- "$1"; exit 1; }' \
+            bash "$location"; then
+            reason="could not write the wrapper $location"
             return 1
         fi
     fi
 
     if [[ -L "$location" ]]; then
-        if ! destination="$(readlink -- "$location" 2>/dev/null)"; then
-            destination='unreadable symlink'
-        elif [[ ! -e "$location" ]]; then
-            destination+=" (broken symlink)"
-        elif [[ "$destination" == "$target" ]]; then
-            return 0
+        if destination="$(readlink -- "$location" 2>/dev/null)" && [[ "$destination" == "$target" ]]; then
+            reason="$location is a symlink to $target from before #1373 and does not run on .NET 11; rebuild the Dev Container"
+        else
+            reason="$location (symlink to ${destination:-an unreadable target}); expected the wrapper for $target; check it and move it away, then rerun"
         fi
-    else
-        destination='not a symlink'
+        return 1
     fi
-    reason="$location ($destination); expected a symlink to $target; check it and move it away, then rerun"
+    if [[ -f "$location" ]] && content="$(cat -- "$location" 2>/dev/null)" && [[ "$content" == "$expected" ]]; then
+        return 0
+    fi
+    reason="$location is not the expected wrapper for $target; check it and move it away, then rerun"
     return 1
 }
 
@@ -241,7 +277,7 @@ check_dotnet_tool() {
         fi
         warn "dotnet tool update failed; using installed $package $pinned"
     fi
-    check_tool_link "$TOOLS_DIR/$name" || return 1
+    check_tool_entry "$TOOLS_DIR/$name" || return 1
     if [[ ! -f "$location" || ! -x "$location" ]]; then
         reason="$location is not executable"
         return 1
@@ -282,6 +318,7 @@ dotnet_ready=0
 if run_component dotnet check_dotnet; then
     dotnet_ready=1
 fi
+run_component dotnet-runtime-11 check_dotnet_runtime_11
 run_component blender check_blender
 run_component resoloop check_dotnet_tool resoloop ResoLoop "$RESOLOOP_VERSION" read_resoloop_version
 run_component flux-sdk check_dotnet_tool flux-sdk Papaltine.FluxSDK "$FLUX_SDK_VERSION" read_flux_sdk_version
