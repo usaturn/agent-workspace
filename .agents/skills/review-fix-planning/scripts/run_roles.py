@@ -979,14 +979,45 @@ def _previous_attempt_entries(previous: Path) -> list[Path]:
 
 
 def _preparation_failures_only(batch: dict[str, Any] | None) -> bool:
+    """全試行が停止確認済みで、CLI を起動する前の準備でだけ付く診断を持つか（状態は問わない）。"""
     results = batch.get("results") if batch is not None else None
     if not isinstance(results, list) or not _all_attempts_stopped(results):
         return False
     attempts = [attempt for result in cast(list[dict[str, Any]], results) for attempt in result["attempts"]]
-    return bool(attempts) and all(
-        attempt.get("state") == "launch_failed" and attempt.get("preparation_diagnostic") is not None
-        for attempt in attempts
-    )
+    return bool(attempts) and all(attempt.get("preparation_diagnostic") is not None for attempt in attempts)
+
+
+# runner の準備（試行のディレクトリの作成と prepare_worktree）だけが作るエントリ。
+# CLI を起動する直前に request.json、起動後に stdout.log・stderr.log を書くので、それ以外は起動の形跡とみなす。
+_PREPARATION_FILES = re.compile(r"worktree|worktree\.(?:stdout|stderr)(?:\.try-[1-9][0-9]*)?\.log")
+
+
+def _launch_evidence(attempts: Sequence[Path], batch: Mapping[str, Any]) -> str | None:
+    """ディスクの試行のディレクトリに起動の形跡が無いかを、記録と独立に確かめる。
+
+    ディスクの試行は記録の work_dir の親の部分集合でなければならない（記録にあってディスクに無いのは、
+    試行のディレクトリの作成に失敗した試行）。形跡があれば "launch_evidence"、確かめられなければ
+    "launch_unverified"、無いと確かめられたら None。
+    """
+    recorded: set[str] = set()
+    for result in cast(list[dict[str, Any]], batch["results"]):
+        for attempt in cast(list[dict[str, Any]], result["attempts"]):
+            work_dir = attempt.get("work_dir")
+            if not isinstance(work_dir, str) or not Path(work_dir).is_absolute():
+                return "launch_unverified"
+            recorded.add(os.path.abspath(Path(work_dir).parent))
+    for path in attempts:
+        if os.path.abspath(path) not in recorded:
+            return "launch_unverified"
+        try:
+            if not stat.S_ISDIR(path.lstat().st_mode):
+                return "launch_unverified"
+            names = [entry.name for entry in path.iterdir()]
+        except OSError:
+            return "launch_unverified"
+        if any(_PREPARATION_FILES.fullmatch(name) is None for name in names):
+            return "launch_evidence"
+    return None
 
 
 def _previous_run(previous: Path, attempts: Sequence[Path], data: RoleInput) -> tuple[bytes | None, list[str] | None]:
@@ -1003,10 +1034,18 @@ def _previous_run(previous: Path, attempts: Sequence[Path], data: RoleInput) -> 
             pass  # Diagnose below; an unreadable record never overrides the attempt limit.
     batch = _json_object(roles.get("batch")) if roles is not None else None
     if attempts:
-        error = _review_error("recovery.attempts", previous, "recovery_limit", "The previous run has attempt entries")
-        if _preparation_failures_only(batch):
-            error["actual"] = "preparation_failed_only"
-        raise RoleRefusal("recovery", [error], preserved=[{"kind": "attempt", "path": str(path)} for path in attempts])
+        prepared_only = batch is not None and _preparation_failures_only(batch)
+        evidence = _launch_evidence(attempts, cast(dict[str, Any], batch)) if prepared_only else None
+        if not prepared_only or evidence is not None:
+            error = _review_error(
+                "recovery.attempts", previous, "recovery_limit", "The previous run has attempt entries"
+            )
+            if prepared_only and evidence is not None:
+                error["expected"] = "preparation_failed_only"
+                error["actual"] = evidence
+            raise RoleRefusal(
+                "recovery", [error], preserved=[{"kind": "attempt", "path": str(path)} for path in attempts]
+            )
     if roles is None:
         if has_roles:
             raise _recovery_refusal(
