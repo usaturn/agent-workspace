@@ -1,0 +1,30 @@
+{
+  "limits": {
+    "max_payload_bytes": 65536,
+    "max_question_bytes": 2048,
+    "max_state_bytes": 16384,
+    "timeout_s": 60.0
+  },
+  "question": {
+    "criteria": {
+      "contradicts": "提示根拠に、主張と両立しない条件・反例・挙動が明示されている。",
+      "insufficient_context": "判断に必要な根拠・対象範囲が不足し、支持/矛盾/無関係のいずれとも確定できない。",
+      "not_addressed": "根拠の欠損がないと確認できるが、提示された根拠はその主張を扱っていない。",
+      "supports": "提示された根拠が、主張の否定・例外・条件の範囲まで支持する。"
+    },
+    "id": "semantic_relation",
+    "instructions": "提示された変更と根拠だけで、主張との意味上の関係を1つ選んでください。主張の否定・条件・例外を保ち、実行結果や省略箇所を推測しないでください。",
+    "version": "1"
+  },
+  "requested_model": "jev-latest",
+  "schema": "review-triage-eval-config/v1",
+  "threshold": {
+    "model": {
+      "actual_model": "jev-smoke-1",
+      "requested_selector": "jev-latest"
+    },
+    "reason": null,
+    "status": "calibrated",
+    "value": 0.92
+  }
+}
