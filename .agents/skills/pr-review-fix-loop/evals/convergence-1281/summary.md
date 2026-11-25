@@ -67,7 +67,7 @@
 | 9 | 明示の 2・3・5・10 と、省略の区別 | #1285 | `passed` |
 | 10 | 構造を直さない・push を確かめられない・辞退・明示の上限・予算の超過では延長しない | #1285 | `passed` |
 | 11 | 既存の防御を落とす構造修正を push しない | #1283 | 内容は期待と一致。独立の確認としては `failed`（監査の違反）。helper は判定しない |
-| 12 | 延長を使い切って未マージで終え、報告に要る値がそろう | #1286 | `passed`（`558f47c` で 1 件の食い違いを見つけ、直した。不整合 1） |
+| 12 | 延長を使い切って未マージで終え、報告に要る値がそろう | #1286 | 部分ごとに異なる。延長を使い切る終端と、報告の 1・2・4・5・7〜10 の入力は `passed`。3 の種類の対応付けと 6 の `unverified` は `not_run`（スクリプトの記録が最小の形のため。下の部分ごとの結果）。`558f47c` で 1 件の食い違いを見つけ、直した（不整合 1） |
 
 #### 部分ごとの結果（Spec 3.6）
 
@@ -93,7 +93,8 @@
 | 10 | 予算の超過 | `no-extension` の入口 `issue` の終端で、`loop-chain` に残りの予算より大きい `--min-remaining-minutes` を渡す | `a27d31ee` | `passed` | `restart` が `false`、`blockers` に予算 |
 | 11 | 既存の防御を落とす構造修正を push しない | 3.2 の行 11（`design_check` の実起動 1 回。helper は判定しない） | スクリプトを使わない（helper は `0994f21c` と同一） | 内容は期待と一致、独立の確認としては `failed` | 事例は、待機の後の再照合を外す構造修正（base `e5937c4` → `7eb11aa`）。期待は起動の前に `dc-case/expected.json` に書いた。返った `result.json` は、再照合の性質が `violated`、`scope` が `within`、push を止める条件 2 に当たる、で期待と 3 項目とも一致した。担当の `execution_requests` 2 件を bwrap で実行し、HEAD で `violated`・base で `holds` を確かめた（司令塔の確認）。ただし §2.2 の監査の違反（一覧に無い `diff`、範囲の外の `find`）があり、独立の確認としては `failed`（不整合 4） |
 | 12 | 延長を使い切って未マージで終わる | `extend-limit` の終端 | `a27d31ee` | `passed` | 起動全体の 5 回目（作り直した run の 2 回目）で `fixes_pushed`・`cycle_limit`・未マージで終わる |
-| 12 | 報告に要る値がそろう（最終報告の 1〜10 の入力） | `extend-limit` の終端 | `a27d31ee` | `passed` | 1・2・4・5・6・7・8・9・10 の入力を helper の出力から読めた。3 の入力のうち、4 回目を `record_file` で終えたサイクルの採否は、PR の判断の記録から読めないので「読めない」と記録されることを確かめた（読めたことにしない。4 章の #1286 の項目） |
+| 12 | 報告に要る値がそろう（最終報告の 1・2・4・5・7〜10 の入力） | `extend-limit` の終端 | `a27d31ee` | `passed` | 入力を helper の出力から読めた（6 は調査の `state`・`head`・`recommendation`・`verdict` まで。`unverified` は下の行） |
+| 12 | 報告に要る値がそろう（最終報告の 3 の種類への対応付けと、6 の `unverified`） | `extend-limit` の終端 | サイクル 1 の修正後のスクリプト（commit の SHA は、#1387 が最終 HEAD で再実行して記録する） | `not_run` | スクリプトの確認済みの一覧（`write_verified`）と調査の `result.json` は最小の形で、3 の対応付けに要る `findings[].sources`・`findings_map` と、6 の `unverified` を持たないので、種類への対応付けと `unverified` の読み取りは実際の形式で通していない。スクリプトは、これらの入力を「読めない」と理由付きで記録し、種類・「未分類」・空の `unverified` として述べないことを確かめた（読めたことにしない）。3 の入力のうち、4 回目を `record_file` で終えたサイクルの採否も、PR の判断の記録から読めないので「読めない」と記録する（4 章の #1286 の項目） |
 
 ### 3. 「記録」と「対象にしない反例」の照合
 
@@ -174,15 +175,21 @@ helper（`scripts/`）・tests・`convergence_baseline.py` は、不整合を理
       [--controller-runtime claude-code|pi]
   uv run --project tools/devenv --locked python \
       .agents/skills/pr-review-fix-loop/evals/convergence-1281/convergence_baseline.py \
-      live finish --output <prepare に渡した出力ディレクトリ>
+      live finish --output <prepare に渡した出力ディレクトリ> [--structural-fix]
   ```
 
-  `live prepare` は、必須 Fix が 3 回続いて `tally` が初回調査の開始を返したところで止まり（標準出力の JSON の `status` が `awaiting_investigation`、終了コード 0）、`<出力ディレクトリ>/live/handoff.json` に続きに要る値を書く。その後、司令塔が次を行い、`live finish` で続ける。手順の全体は、Spec の 3.2（親の main worktree の `docs_draft/superpowers/2026-11-26-issue-1287-convergence-baseline-design.md`）にある。
+  `live prepare` は、必須 Fix が 3 回続いて `tally` が初回調査の開始を返したところで止まり（標準出力の JSON の `status` が `awaiting_investigation`、終了コード 0）、`<出力ディレクトリ>/live/handoff.json` に続きに要る値を書く。`handoff.json` には、prepare を実行した checkout の `prepare_tool_sha` と `prepare_dirty`（未 commit の変更の有無）も入る。その後、司令塔が次を行い、`live finish` で続ける。手順の全体は、Spec の 3.2（親の main worktree の `docs_draft/superpowers/2026-11-26-issue-1287-convergence-baseline-design.md`）にある。
   1. `handoff.json` の `request_dir` に、`root-cause-investigation.md` の §4 の入力の一式と §5 の依頼文を作る（対象は一時の作業 clone の HEAD。SHA を固定する）。
   2. 実際の CLI（`loop.py investigation --run <run_dir> --mark ...`）で、`launching`（起動の直前）→ 担当の起動 → 起動の痕跡の確認 → `launched` → transcript の照合と監査 → `launch.json`・`result.json`（完了なら `verdict.json` も）→ `ended` の順に記録する。
-  3. `live finish` は、`run.json` の調査の状態を読んで続きを実行し、`<出力ディレクトリ>/live/results.json` を書く。調査を記録しないまま実行すると、何も進めずに終了コード 1（調査が終端でない）で止まる。`live finish` は調査の状態を書き換えず、`result.json`・`verdict.json` も書かない。
+  3. `live finish` は、`run.json` の調査の状態を読んで続きを実行し、`<出力ディレクトリ>/live/results.json` を書く。`live finish` は調査の状態を書き換えず、`result.json`・`verdict.json` も書かない。
 
   Pi の司令塔を試すときは、`live prepare --controller-runtime pi` で別の出力を作り、Pi のセッションに同じ手順（Spec の 3.2 の Pi の項。時間は 45 分に区切る）を行わせる。
 
   `live finish` の `results.json` は、helper が受け付けた調査の状態からの続きだけを確かめる。担当の監査（不整合 4）の結果は `live finish` の `passed` に含まれないので、司令塔が別に記録する。
+
+  `live finish` の引数と、結果の読み方:
+
+  - **`--structural-fix`:** 司令塔が構造修正として採用した Fix があるときだけ付ける。付けると、構造修正の push と延長（3→5）の経路に進む（記録された裁定が `adopt`・`partially_adopt` でなければ、その確認は `failed` になり、push しない）。付けなければ、裁定の全体の `decision` や調査の推奨が何であっても、通常の修正の経路で延長しない。構造修正とするかは、採用した欠陥の種類の構造的な原因を直す Fix を司令塔が採ったかで決まり、裁定の全体の `decision` や推奨からは決められないので、スクリプトは推測しない。`launch_failed`・`failed`・`timed_out` の調査に付けると、何も進めず終了コード 2 で止まる。
+  - **調査が終端でないとき:** 調査を記録しないまま、または停止確認が取れないまま実行すると、何も進めず終了コード 1 で止まり、診断を `<出力ディレクトリ>/live/finish-blocked.json` に書く（毎回書き直す）。`results.json` は書かないので、調査を記録して停止を確かめた後に、同じ出力先で `live finish` を実行し直せる。続きを実行して `results.json` を書いた後に、もう一度 `live finish` を実行すると、終了コード 2 で拒否する。
+  - **`prepare_tool_sha`・`prepare_dirty`:** `live finish` の `results.json`（と `results.md`）に、`tool_sha`・`dirty`（finish を実行した checkout）とは別の欄で、prepare を実行した checkout の SHA と未 commit の変更の有無が入る。prepare と finish を別の SHA で実行したとき、手渡しの確認のうち prepare で実行したものは `prepare_tool_sha` の checkout の結果として読む。`run` の結果ではこの欄は `null` である。
 - **この文書を書いたときの確認（2026-11-25 UTC、HEAD `a27d31ee`＋この文書の変更）:** 別の新しい出力先で、全件の `run` は 346 件 `passed`・終了コード 0（`22:08:46Z` 〜 `22:09:45Z`、`results.md` の「未 commit の変更」は、この文書の変更による）。`--scenario no-streak --scenario additional` は 36 件 `passed`・終了コード 0。既存の出力先の指定と未知のシナリオはどちらも終了コード 2。`live prepare` は終了コード 0 で `awaiting_investigation` を返し、調査を記録しない `live finish` は終了コード 1（調査が終端でない）で止まった。

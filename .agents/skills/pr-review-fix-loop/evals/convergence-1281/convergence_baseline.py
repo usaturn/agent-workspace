@@ -22,12 +22,20 @@ tool root はこのファイルの置き場所から決める（cwd や固定の
 
     ... convergence_baseline.py live prepare --output <dir> [--entrance single|issue] \\
         [--controller-runtime claude-code|pi]
-    ... convergence_baseline.py live finish --output <dir>
+    ... convergence_baseline.py live finish --output <dir> [--structural-fix]
 
 `prepare` は必須の Fix が 3 回続いて tally が初回調査の開始を返したところで止まり、`<dir>/live/handoff.json` に続きに
-要る値と偽の gh の状態を書く。司令塔が `request_dir` の依頼を作り、実際の CLI（`loop.py investigation --mark ...`）で
-調査の状態を記録した後、`finish` が `run.json` の調査の状態を読んで続きを実行し、`<dir>/live/results.json` に書く。
-`finish` は調査の状態を書き換えず、`result.json`・`verdict.json` も書かない。
+要る値と偽の gh の状態、prepare を実行した checkout の SHA・未 commit の変更の有無を書く。司令塔が `request_dir` の
+依頼を作り、実際の CLI（`loop.py investigation --mark ...`）で調査の状態を記録した後、`finish` が `run.json` の調査の
+状態を読んで続きを実行し、`<dir>/live/results.json` に書く（`prepare_tool_sha`・`prepare_dirty` は prepare の
+checkout、`tool_sha`・`dirty` は finish の checkout）。`finish` は調査の状態を書き換えず、`result.json`・
+`verdict.json` も書かない。
+
+構造修正と延長の経路は、司令塔が構造修正として採用した Fix があるときだけ `--structural-fix` で指定する（裁定の全体の
+decision や調査の推奨からは推測しない）。調査が終端で停止確認済みでない間は、何も進めず
+`<dir>/live/finish-blocked.json` に診断を書いて終了コード 1 で終わり、`results.json` は書かない（調査を記録した後、
+同じ引数で実行し直せる）。失敗・期限切れ・起動不能の調査に `--structural-fix` を付けると、何も進めず終了コード 2 で
+終わる。
 """
 
 from __future__ import annotations
@@ -132,8 +140,13 @@ class Check(_Strict):
 
 
 class Results(_Strict):
+    # 結果を集計した checkout の SHA と、未 commit の変更の有無
     tool_sha: str
     dirty: bool
+    # live finish の結果だけ: live prepare を実行した checkout の SHA と未 commit の変更の有無。手渡しの確認のうち
+    # prepare で実行したものは、この SHA の checkout の結果である（tool_sha は finish 時点）。run の結果では null
+    prepare_tool_sha: str | None = None
+    prepare_dirty: bool | None = None
     python: str
     started_at: str
     finished_at: str
@@ -955,8 +968,40 @@ class Reading:
         else:
             self.unreadable.append(name)
 
+    def note_unreadable(self, name: str) -> None:
+        """読めなかった入力を、まだ書いていなければ足す（同じ入力を複数の判断が必要とするときに重ねない）。"""
+        if name not in self.unreadable:
+            self.unreadable.append(name)
+
     def summary(self) -> dict[str, Any]:
         return {"values": self.values, "unreadable": self.unreadable}
+
+
+def load_json_object(path: object) -> dict[str, Any] | None:
+    """path の JSON object。path が無い・読めない・object でないときは None（読めなかった入力として扱う）。"""
+    if not isinstance(path, str | Path):
+        return None
+    try:
+        loaded: object = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return cast(dict[str, Any], loaded) if isinstance(loaded, dict) else None
+
+
+# 最終報告の入力のうち、欄が無いために読めなかったものの名前。report_readings と、それを確かめるシナリオが共有する
+NO_INVESTIGATION_INPUT = "調査の findings_map（調査が無い）"
+
+
+def findings_input_name(head: str) -> str:
+    return f"確認済みの一覧 {head[:12]} の findings（欄が無い・読めない）"
+
+
+def findings_map_input_name(investigation: str) -> str:
+    return f"調査 {investigation} の findings_map（欄が無い・読めない）"
+
+
+def unverified_input_name(investigation: str) -> str:
+    return f"調査 {investigation} の unverified（欄が無い・読めない）"
 
 
 def report_readings(
@@ -992,11 +1037,17 @@ def report_readings(
     target: dict[str, Any] | None = reviews[-1] if reviews else None
     for key in ("run_id", "cycle", "head"):
         second.take(f"launch.reviews[-1].{key}", target, key)
-    planning: dict[str, Any] | None = None
-    if target is not None:
-        target_cycles: list[dict[str, Any]] = cycles.get(str(target["run_id"]), [])
-        if 0 < int(target["cycle"]) <= len(target_cycles):
-            planning = cast(dict[str, Any] | None, target_cycles[int(target["cycle"]) - 1]["planning"])
+
+    def planning_of(review: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """そのレビューのサイクルの記録の planning（サイクルの記録が無ければ None）。"""
+        if review is None:
+            return None
+        review_cycles: list[dict[str, Any]] = cycles.get(str(review["run_id"]), [])
+        if 0 < int(review["cycle"]) <= len(review_cycles):
+            return cast(dict[str, Any] | None, review_cycles[int(review["cycle"]) - 1]["planning"])
+        return None
+
+    planning = planning_of(target)
 
     # 判断の記録（偽の gh のコメント）から読める判断 ID と、報告対象のレビューの記録
     comment_records: dict[int, dict[str, Any]] = {
@@ -1015,11 +1066,63 @@ def report_readings(
     third.values["verdict_files"] = [
         item["verdict"]["verdict_file"] for item in investigations if item["verdict"] is not None
     ]
+    # 種類への対応付け（SKILL.md の項目 3）: 判断 ID の sources → そのサイクルの確認済みの一覧の findings[].sources
+    # → 調査の findings_map（finding・head）→ defect_class。対応付けに要る欄が無ければ、種類を読めなかった入力として
+    # 理由付きで残し、パスが取れたことだけでは読めたとしない。欄が揃ったのに対応が無い判断は「未分類」として読める
+    decision_sources: dict[str, set[str]] = {
+        str(item["id"]): {str(source) for source in item.get("sources", [])}
+        for record in comment_records.values()
+        for item in record["decisions"]
+    }
+    mapping_entries: list[Mapping[str, Any]] = []
+    findings_maps_readable = bool(investigations)
+    if not investigations:
+        third.note_unreadable(NO_INVESTIGATION_INPUT)
+    for item in investigations:
+        loaded_result = load_json_object(item["result"]["result_file"] if item["result"] is not None else None)
+        entries = loaded_result.get("findings_map") if loaded_result is not None else None
+        if isinstance(entries, list):
+            mapping_entries.extend(cast(list[Mapping[str, Any]], entries))
+        else:
+            findings_maps_readable = False
+            third.note_unreadable(findings_map_input_name(f"{item['kind']}-{item['n']}"))
+    defect_classes: dict[str, list[str]] = {}
+    unclassified: list[str] = []
     for review in reviews:
-        # 同じ判断 ID が以前のサイクルで対応付いた種類も引き継ぐので、以前のサイクルの必須の判断 ID も PR の記録で読む
-        for decision_id in review["required"]:
-            if str(decision_id) not in readable_ids:
-                third.unreadable.append(f"判断 {decision_id}（PR の判断の記録に無い）")
+        # 同じ判断 ID が以前のサイクルで対応付いた種類も引き継ぐので、以前のサイクルの必須の判断 ID も読む
+        if not review["required"]:
+            continue
+        review_planning = planning_of(review)
+        verified = load_json_object(review_planning["verified_file"] if review_planning is not None else None)
+        verified_findings = verified.get("findings") if verified is not None else None
+        if not isinstance(verified_findings, list):
+            third.note_unreadable(findings_input_name(str(review["head"])))
+        for decision_id in (str(item) for item in review["required"]):
+            if decision_id not in readable_ids:
+                third.note_unreadable(f"判断 {decision_id}（PR の判断の記録に無い）")
+                continue
+            if not isinstance(verified_findings, list) or not findings_maps_readable:
+                continue
+            finding_ids = {
+                str(finding.get("id"))
+                for finding in cast(list[Mapping[str, Any]], verified_findings)
+                if decision_sources[decision_id] & {str(source) for source in finding.get("sources", [])}
+            }
+            classes = sorted(
+                {
+                    str(entry.get("defect_class"))
+                    for entry in mapping_entries
+                    if str(entry.get("finding")) in finding_ids
+                    and str(entry.get("head", ""))[:12] == str(review["head"])[:12]
+                    and entry.get("defect_class") is not None
+                }
+            )
+            if classes:
+                defect_classes[decision_id] = classes
+            else:
+                unclassified.append(decision_id)
+    third.values["defect_classes"] = defect_classes
+    third.values["unclassified"] = unclassified
 
     # 4. Skip の件数（報告対象のサイクルの planning の state 別の件数）。state 別の件数は、その回にある state の
     # キーだけを持つので、skip のキーが無ければ件数を読めなかった入力にする（0 件として読み替えない）
@@ -1054,13 +1157,15 @@ def report_readings(
         for item in investigations
     ]
     for item in investigations:
-        result_file = item["result"]["result_file"] if item["result"] is not None else None
-        if result_file is None or not Path(result_file).is_file():
-            sixth.unreadable.append(f"{item['kind']}-{item['n']} の result_file")
+        name = f"{item['kind']}-{item['n']}"
+        loaded = load_json_object(item["result"]["result_file"] if item["result"] is not None else None)
+        if loaded is None:
+            sixth.unreadable.append(f"{name} の result_file")
+        elif isinstance(loaded.get("unverified"), list):
+            sixth.values[f"{name}.unverified"] = loaded["unverified"]
         else:
-            sixth.values[f"{item['kind']}-{item['n']}.unverified"] = json.loads(
-                Path(result_file).read_text(encoding="utf-8")
-            ).get("unverified", [])
+            # unverified が結果に無いときは、空（未確認の事項なし）に置き換えず、読めなかった入力にする
+            sixth.unreadable.append(unverified_input_name(name))
 
     # 7. 構造修正（launch.structural_pushes の SHA）
     readings[7].take(
@@ -1753,7 +1858,10 @@ def extend_limit(ctx: Context) -> None:
         2: readings[2].values.get("launch.reviews[-1].run_id") == saved_run(second)["run_id"]
         and readings[2].values.get("launch.reviews[-1].cycle") == 2
         and readings[2].values.get("launch.reviews[-1].head") == fifth.head,
-        3: readings[3].values.get("launch.reviews[-1].required") == fix_ids[5],
+        # 種類への対応付けに要る欄が無いので、種類も「未分類」も述べない（述べると読めたことになる）
+        3: readings[3].values.get("launch.reviews[-1].required") == fix_ids[5]
+        and readings[3].values.get("defect_classes") == {}
+        and readings[3].values.get("unclassified") == [],
         4: skip_count == 1 and readings[4].values.get("planning.decisions.state.skip") == skip_count,
         5: bool(reasons := readings[5].values.get("判断の記録の必須の Fix の reason"))
         and all(str(reason).startswith("H:") for reason in reasons),
@@ -1773,19 +1881,36 @@ def extend_limit(ctx: Context) -> None:
         9: readings[9].values.get("classification") == "未レビュー",
         10: readings[10].values["investigations"] == [{"recommendation": "fix_structure", "verdict": "adopt"}],
     }
-    # 4 回目のサイクルの採否は PR の判断の記録に無いので、それに頼る入力（以前の必須の判断 ID の照合）は読めない
+    # 読めない入力（読めたことにしない）:
+    # - 3: 4 回目のサイクルの採否は PR の判断の記録に無い。このスクリプトの確認済みの一覧（write_verified）と調査の
+    #   result.json（run_investigation）は最小の形で、種類への対応付けに要る findings・findings_map を持たない
+    # - 6: 同じ result.json に unverified が無い（空の「未確認の事項なし」に置き換えない）
+    investigation_names = [f"{item['kind']}-{item['n']}" for item in launch["investigations"]]
     expected_unreadable: dict[int, list[str]] = {number: [] for number in range(1, 11)}
-    expected_unreadable[3] = [f"判断 {fix_ids[4][0]}（PR の判断の記録に無い）"]
+    expected_unreadable[3] = [
+        f"判断 {fix_ids[4][0]}（PR の判断の記録に無い）",
+        *dict.fromkeys(findings_input_name(str(review["head"])) for review in launch["reviews"] if review["required"]),
+        *(findings_map_input_name(name) for name in investigation_names),
+    ]
+    expected_unreadable[6] = [unverified_input_name(name) for name in investigation_names]
     for number in range(1, 11):
         reading = readings[number]
         wanted = expected_unreadable[number]
         ctx.expect(
             ["12"],
-            f"最終報告（未マージで終わる起動）の {number}（{REPORT_TITLES[number]}）の入力を、helper の出力から読める",
+            f"最終報告（未マージで終わる起動）の {number}（{REPORT_TITLES[number]}）の入力を helper の出力から読み、"
+            "読めない入力は読めないと記録する（読めたことにしない）",
             f"値が読め、読めない入力は {wanted}"
-            + ("（4 回目の採否は PR の判断の記録から読めないので「読めない」と記録する）" if number == 3 else ""),
+            + (
+                "（確認済みの一覧の findings と調査の findings_map は、このスクリプトの記録が最小の形で持たない。"
+                "4 回目の採否は PR の判断の記録から読めない）"
+                if number == 3
+                else "（調査の result.json に unverified が無いので、空に置き換えず読めないと記録する）"
+                if number == 6
+                else ""
+            ),
             reading.summary(),
-            reading.unreadable == wanted and value_ok[number],
+            sorted(reading.unreadable) == sorted(wanted) and value_ok[number],
         )
 
 
@@ -2342,7 +2467,8 @@ GH_ATTRIBUTES: frozenset[str] = frozenset(
 )
 # 調査が終端の状態（launch_state.TERMINAL_STATES のうち、cancelled を除く 4 つ。cancelled は調査の結果ではない）
 INVESTIGATION_TERMINAL = ("completed", "launch_failed", "failed", "timed_out")
-# 構造修正を採る裁定（root-cause-investigation.md 8 節の decision のうち、調査の指摘を採用するもの）
+# helper が構造修正の push の根拠として受け付ける裁定（root-cause-investigation.md 8 節の decision のうち、調査の指摘を
+# 採用するもの）。司令塔が --structural-fix を指定したときに、記録された裁定がこれに当たることを確かめる
 STRUCTURE_ADOPTING_DECISIONS = ("adopt", "partially_adopt")
 
 
@@ -2374,6 +2500,9 @@ class Handoff(_Strict):
     pushes: int
     started_at: str
     checks: list[Check]
+    # prepare を実行した checkout の SHA と未 commit の変更の有無（finish の結果に別の欄で残す）
+    prepare_tool_sha: str
+    prepare_dirty: bool
 
     @field_validator("gh")
     @classmethod
@@ -2381,6 +2510,19 @@ class Handoff(_Strict):
         if frozenset(value) != GH_ATTRIBUTES:
             raise ValueError(f"gh のキーが偽の gh の属性（{sorted(GH_ATTRIBUTES)}）と違う: {sorted(value)}")
         return value
+
+
+class FinishBlocked(_Strict):
+    """live finish が、続きを実行できる前提（終端で停止確認済みの調査）が無く、何も進めなかったときの診断。
+
+    live/results.json（続きを実行した確定の結果）とは別のファイルで、live finish の再実行を塞がない。
+    """
+
+    status: Literal["blocked"] = "blocked"
+    reason: str
+    observed: dict[str, Any]
+    structural_fix: bool
+    at: str
 
 
 def gh_snapshot(gh: Any) -> dict[str, Any]:
@@ -2419,6 +2561,7 @@ def restore_context(handoff: Handoff, checks: list[Check]) -> Context:
 
 
 def _live_prepare(ctx: Context, started_at: str, prepared: list[Handoff]) -> None:
+    prepare_tool_sha, prepare_dirty = tool_state()
     ctx.mark(
         ["2"],
         "既定の上限で必須の Fix を 3 サイクル進める",
@@ -2455,6 +2598,8 @@ def _live_prepare(ctx: Context, started_at: str, prepared: list[Handoff]) -> Non
             pushes=ctx.pushes,
             started_at=started_at,
             checks=list(ctx.checks),
+            prepare_tool_sha=prepare_tool_sha,
+            prepare_dirty=prepare_dirty,
         )
     )
 
@@ -2509,54 +2654,96 @@ def expect_comments_preserved(ctx: Context, handoff: Handoff) -> None:
     )
 
 
-def _live_finish(ctx: Context, handoff: Handoff) -> None:
-    run = Path(handoff.run_dir)
-    round_number = max(int(key) for key in handoff.decisions_by_round)
-    cycle = Cycle(run, round_number, handoff.head, handoff.decisions_by_round[str(round_number)], counted={})
-    ctx.mark(["6"], "司令塔が記録した調査の状態を run.json から読む", "調査が終端で停止確認済み")
+@dataclass
+class RecordedInvestigation:
+    """司令塔が run.json に記録した初回調査の状態（live finish が読むだけで、書き換えない）。"""
+
+    item: dict[str, Any] | None
+    result: dict[str, Any] | None
+    verdict: dict[str, Any] | None
+    state: str | None
+    stop_confirmed: bool | None
+
+    @property
+    def terminal(self) -> bool:
+        """調査が終端で、停止確認済み（続きを実行できる状態）。"""
+        return (
+            self.item is not None
+            and self.result is not None
+            and self.state in INVESTIGATION_TERMINAL
+            and self.stop_confirmed is True
+        )
+
+    @property
+    def observed(self) -> dict[str, Any]:
+        observed: dict[str, Any] = {
+            "role": self.item["role"] if self.item is not None else None,
+            "state": self.state,
+            "stop_confirmed": self.stop_confirmed,
+            "recommendation": self.result["recommendation"] if self.result is not None else None,
+            "verdict": self.verdict["decision"] if self.verdict is not None else None,
+        }
+        if not self.terminal:
+            observed["reason"] = "調査が終端でない"
+        return observed
+
+
+def read_investigation(run: Path) -> RecordedInvestigation:
+    """run.json の最後の調査（無ければ空）の状態。run.json は書き換えない。"""
     investigations: list[dict[str, Any]] = saved_run(run)["launch"]["investigations"]
     item = investigations[-1] if investigations else None
     result: dict[str, Any] | None = item["result"] if item is not None else None
     verdict: dict[str, Any] | None = item["verdict"] if item is not None else None
-    state = item["state"] if item is not None else None
-    stop_confirmed = result["stop_confirmed"] if result is not None else None
-    terminal = item is not None and result is not None and state in INVESTIGATION_TERMINAL and stop_confirmed is True
-    observed: dict[str, Any] = {
-        "role": item["role"] if item is not None else None,
-        "state": state,
-        "stop_confirmed": stop_confirmed,
-        "recommendation": result["recommendation"] if result is not None else None,
-        "verdict": verdict["decision"] if verdict is not None else None,
-    }
-    if not terminal:
-        observed["reason"] = "調査が終端でない"
+    return RecordedInvestigation(
+        item=item,
+        result=result,
+        verdict=verdict,
+        state=item["state"] if item is not None else None,
+        stop_confirmed=result["stop_confirmed"] if result is not None else None,
+    )
+
+
+def _live_finish(ctx: Context, handoff: Handoff, recorded: RecordedInvestigation, structural_fix: bool) -> None:
+    """終端の調査（呼び出し側が確かめ済み）から続きを実行する。
+
+    構造修正の経路にするかは、司令塔が --structural-fix で指定したときだけ。裁定の全体の decision や調査の推奨からは
+    推測しない（構造修正とするのは、採用した欠陥の種類の structural_cause を直す Fix を司令塔が採ったとき。
+    decisions.md）。
+    """
+    run = Path(handoff.run_dir)
+    round_number = max(int(key) for key in handoff.decisions_by_round)
+    cycle = Cycle(run, round_number, handoff.head, handoff.decisions_by_round[str(round_number)], counted={})
+    ctx.mark(["6"], "司令塔が記録した調査の状態を run.json から読む", "調査が終端で停止確認済み")
+    item, result, verdict, state = recorded.item, recorded.result, recorded.verdict, recorded.state
     ctx.expect(
         ["6"],
         "司令塔が記録した初回調査が終端で、停止確認済みになっている（そうでなければ何も進めずに止まる）",
         "state が completed・launch_failed・failed・timed_out のどれかで、result.stop_confirmed が true",
-        observed,
-        terminal,
+        recorded.observed,
+        recorded.terminal,
     )
-    if item is None or result is None or not terminal:
+    if item is None or result is None or not recorded.terminal:
         return
     request_dir = Path(item["request_dir"])
-    # 構造修正の経路は、調査が completed・停止確認済みで、裁定が adopt か partially_adopt で、推奨が fix_structure の
-    # ときだけ。helper は裁定の adopt・partially_adopt だけで構造修正の push を受け付けるが（launch_state.py）、
-    # 推奨が continue_current・clarify_scope なら、司令塔は構造を直さない推奨を採ったので通常の修正の経路にする
-    # （decisions.md は、採用した欠陥の種類の structural_cause を直す Fix を採ったときだけを構造修正と呼ぶ）
-    adopts_structure = (
-        verdict is not None
-        and verdict["decision"] in STRUCTURE_ADOPTING_DECISIONS
-        and result["recommendation"] == "fix_structure"
-    )
-    if state == "completed" and adopts_structure:
-        # 構造修正を採る裁定: 構造修正の push と延長（3→5）から、修正した HEAD の再レビューへ進める
+    verdict_decision = verdict["decision"] if verdict is not None else None
+    if state == "completed" and structural_fix:
+        # 司令塔が構造修正を採った: 構造修正の push と延長（3→5）から、修正した HEAD の再レビューへ進める
         ctx.mark(
             ["7", "8"],
-            "初回調査が completed・停止確認済みで、裁定が adopt か partially_adopt、推奨が fix_structure なので、"
+            "初回調査が completed・停止確認済みで、司令塔が --structural-fix を指定したので、"
             "構造修正を push する（後段の確認は未完了）",
-            "cycle_end が受け付けられて上限が延びる",
+            "裁定が adopt か partially_adopt で、cycle_end が受け付けられて上限が延びる",
         )
+        adopted = verdict_decision in STRUCTURE_ADOPTING_DECISIONS
+        ctx.expect(
+            ["7"],
+            "司令塔が --structural-fix を指定したとき、記録された裁定が構造修正の根拠になる（adopt・partially_adopt）",
+            "裁定の decision が adopt か partially_adopt",
+            {"verdict": verdict_decision},
+            adopted,
+        )
+        if not adopted:
+            return  # helper は adopt・partially_adopt 以外の裁定では構造修正を受け付けない。push しない
         ended = structural_push(
             ctx,
             run,
@@ -2571,7 +2758,7 @@ def _live_finish(ctx: Context, handoff: Handoff) -> None:
         investigation_name = f"{item['kind']}-{item['n']}"
         ctx.expect(
             ["7"],
-            "初回調査が completed・停止確認済みで、裁定が adopt か partially_adopt、推奨が fix_structure のとき、"
+            "初回調査が completed・停止確認済みで、司令塔が --structural-fix を指定したとき、"
             "構造修正の push が、根拠にした初回調査の記録に結び付いて残る",
             f"launch.structural_pushes が 1 件で、investigation が {investigation_name}",
             [{"sha": push["sha"], "investigation": push["investigation"]} for push in pushes],
@@ -2588,25 +2775,24 @@ def _live_finish(ctx: Context, handoff: Handoff) -> None:
         )
         finish_run(ctx, run, abort=ABORT_REASON)
     elif state == "completed":
-        # 構造修正を採らない裁定・推奨（裁定が adopt・partially_adopt でも推奨が fix_structure でなければここ）:
-        # 延長なしで通常の修正に進む
+        # 司令塔が構造修正を採っていない（--structural-fix の指定が無い。裁定が adopt・partially_adopt でも、推奨が
+        # fix_structure でも同じ）: 延長なしで通常の修正に進む
         ctx.mark(
             ["10"],
-            "初回調査は completed だが、裁定が adopt か partially_adopt で推奨が fix_structure という条件を満たさない"
-            "（推奨が continue_current・clarify_scope、または裁定が adopt・partially_adopt 以外）ので、"
+            "初回調査は completed だが、司令塔が --structural-fix を指定していない（構造修正を採っていない）ので、"
             "通常の push で cycle_end する",
             "cycle_end が受け付けられて上限は延びない",
         )
         observe_plain_continuation(
             ctx,
             cycle,
-            label=f"[live completed・裁定 {verdict['decision'] if verdict is not None else None}・推奨 "
-            f"{result['recommendation']}: 構造修正の条件（裁定が adopt か partially_adopt、"
-            "かつ推奨が fix_structure）を満たさないので通常の修正] ",
+            label=f"[live completed・裁定 {verdict_decision}・推奨 {result['recommendation']}: "
+            "司令塔が --structural-fix を指定していないので通常の修正] ",
         )
         finish_run(ctx, run)
     else:
-        # failed・launch_failed・timed_out: --structural-fix は拒否され、既存の手順に戻る
+        # failed・launch_failed・timed_out（--structural-fix の指定は呼び出し側が使い方の誤りとして止める）:
+        # 構造修正の cycle_end は拒否され、既存の手順に戻る
         observe_failed_continuation(
             ctx,
             cycle,
@@ -2633,14 +2819,51 @@ def command_live_finish(args: argparse.Namespace) -> int:
     except ValueError as error:
         print(f"{handoff_path} を読めない: {error}", file=sys.stderr)
         return 2
+    structural_fix: bool = args.structural_fix
+    # 続きを実行する前に、調査の状態を読むだけで確かめる。実行できない前提不足は、run も確定ファイルも進めない
+    recorded: RecordedInvestigation | None = None
+    unreadable: str | None = None
+    try:
+        recorded = read_investigation(Path(handoff.run_dir))
+    except (OSError, ValueError, KeyError) as error:
+        unreadable = describe_error(error)
+    if recorded is None or not recorded.terminal:
+        blocked = FinishBlocked(
+            reason=unreadable
+            or "調査が終端でない（停止確認済みの completed・launch_failed・failed・timed_out ではない）",
+            observed=recorded.observed if recorded is not None else {},
+            structural_fix=structural_fix,
+            at=_timestamp(),
+        )
+        # results.json ではなく別名で残す。同じ出力先で、調査を記録した後の live finish を塞がない（毎回書き直す）
+        blocked_path = live / "finish-blocked.json"
+        blocked_path.write_text(blocked.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        print(
+            f"live finish を進められない: {blocked.reason}。何も進めていない（診断: {blocked_path}）。"
+            "調査を記録して停止を確かめた後、同じ引数でもう一度実行する",
+            file=sys.stderr,
+        )
+        return 1
+    if structural_fix and recorded.state != "completed":
+        print(
+            f"--structural-fix は、構造修正の根拠になる completed の調査にだけ付ける（調査は {recorded.state}）。"
+            "何も進めていない",
+            file=sys.stderr,
+        )
+        return 2
     checks = list(handoff.checks)
     try:
         context = restore_context(handoff, checks)
     except Exception as error:
         checks.append(context_failure(LIVE_SCENARIO, handoff.entrance, handoff.controller_runtime, error))
     else:
-        context.guarded(lambda: _live_finish(context, handoff))
-    return finalize_results(live, checks, handoff.started_at)
+        context.guarded(lambda: _live_finish(context, handoff, recorded, structural_fix))
+    return finalize_results(
+        live,
+        checks,
+        handoff.started_at,
+        prepare=(handoff.prepare_tool_sha, handoff.prepare_dirty),
+    )
 
 
 # --- 実行と出力 ---------------------------------------------------------------------------------------------------
@@ -2650,6 +2873,11 @@ def _git_output(*args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(TOOL_ROOT), *args], check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def tool_state() -> tuple[str, bool]:
+    """このスクリプトを実行している checkout の HEAD の SHA と、未 commit の変更の有無。"""
+    return _git_output("rev-parse", "HEAD"), bool(_git_output("status", "--porcelain"))
 
 
 def context_failure(scenario: str, entrance: Entrance, runtime: ControllerRuntime, error: BaseException) -> Check:
@@ -2691,6 +2919,14 @@ def render_markdown(results: Results) -> str:
         "# 基準確認の結果（Issue #1287）",
         "",
         f"- tool_sha: `{results.tool_sha}`（未 commit の変更: {'あり' if results.dirty else 'なし'}）",
+        *(
+            [
+                f"- prepare_tool_sha: `{results.prepare_tool_sha}`"
+                f"（未 commit の変更: {'あり' if results.prepare_dirty else 'なし'}。prepare を実行した checkout）"
+            ]
+            if results.prepare_tool_sha is not None
+            else []
+        ),
         f"- python: {results.python}",
         f"- 実行: {results.started_at} 〜 {results.finished_at}",
         f"- 確認: {len(results.checks)} 件（passed {len(results.checks) - len(failed)}・failed {len(failed)}）",
@@ -2726,11 +2962,20 @@ def _claim_output(output: Path) -> bool:
     return True
 
 
-def finalize_results(directory: Path, checks: list[Check], started_at: str) -> int:
-    """results.json・results.md を directory に書き、結果を表示して終了コード（0 か 1）を返す。"""
+def finalize_results(
+    directory: Path, checks: list[Check], started_at: str, *, prepare: tuple[str, bool] | None = None
+) -> int:
+    """results.json・results.md を directory に書き、結果を表示して終了コード（0 か 1）を返す。
+
+    prepare は live finish だけが渡す、live prepare を実行した checkout の（SHA, 未 commit の変更の有無）。
+    tool_sha・dirty は、ここで集計する checkout の値。
+    """
+    tool_sha, dirty = tool_state()
     results = Results(
-        tool_sha=_git_output("rev-parse", "HEAD"),
-        dirty=bool(_git_output("status", "--porcelain")),
+        tool_sha=tool_sha,
+        dirty=dirty,
+        prepare_tool_sha=prepare[0] if prepare is not None else None,
+        prepare_dirty=prepare[1] if prepare is not None else None,
         python=sys.version.split()[0],
         started_at=started_at,
         finished_at=_timestamp(),
@@ -2782,6 +3027,11 @@ def _parser() -> argparse.ArgumentParser:
         "finish", help="run.json の調査の状態を読んで続きを実行し、live/results.json を書く"
     )
     finish.add_argument("--output", type=Path, required=True, help="live prepare に渡した出力ディレクトリ")
+    finish.add_argument(
+        "--structural-fix",
+        action="store_true",
+        help="司令塔が構造修正として採用した Fix があるときだけ付ける（完了していない調査では終了コード 2）",
+    )
     return parser
 
 
