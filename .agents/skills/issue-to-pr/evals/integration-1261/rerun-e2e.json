@@ -1,0 +1,550 @@
+{
+  "scope": "隔離 fixture で helper が実行した操作。以下の GitHub URL・PR 番号・Issue 番号は偽 gh のデータを表す。公開先で行った操作は含まない。生のハーネスの結果は評価のときの一時ディレクトリに残した（commit しない）。区分: 1 回目と比較できる実測（既存 15 工程と単独経路）、追補の経路の実測（P1 と既存テスト）。",
+  "tool_commit": "afa8ae47e9d6979a60dd2268f41b6c54373ade29",
+  "round1": {
+    "tool_commit": "f5b9540fec48a1459c4c569b4f2c069ce65e736a",
+    "docs_target": "61503c97d3def4e37244961fdb53a68a0bafba61",
+    "full": {
+      "stages": 15,
+      "passed": 15,
+      "gh_calls": 91,
+      "agent_launches": 27
+    },
+    "standalone": {
+      "stages": 2,
+      "passed": 2,
+      "gh_calls": 32,
+      "agent_launches": 4
+    }
+  },
+  "full": {
+    "started_at": "2026-11-25T21:27:10.226812+00:00",
+    "finished_at": "2026-11-25T21:28:55.725798+00:00",
+    "tool_tree_matches": true,
+    "terminal": {
+      "merged": true,
+      "merged_head": "97682edbd102c20dcad7fbcfd827d14edeec4c54",
+      "verified_head": "97682edbd102c20dcad7fbcfd827d14edeec4c54",
+      "finalize_outcome": "no_fix_needed",
+      "loop_outcome": "no_fix_needed"
+    },
+    "standalone_terminal": {
+      "verified_head": "48b4c9bc0f56007f3fc1a5b383881d4ab7763e71",
+      "merged": true,
+      "merged_head": "48b4c9bc0f56007f3fc1a5b383881d4ab7763e71",
+      "finalize_outcome": "no_fix_needed",
+      "loop_outcome": "no_fix_needed"
+    },
+    "gh_calls": 117,
+    "agent_calls": 28,
+    "stages": [
+      {
+        "id": "E0",
+        "title": "環境",
+        "status": "passed",
+        "github": 0,
+        "agent": 0,
+        "reason": null
+      },
+      {
+        "id": "E1",
+        "title": "開始",
+        "status": "passed",
+        "github": 6,
+        "agent": 0,
+        "reason": null
+      },
+      {
+        "id": "E2",
+        "title": "設計の修正",
+        "status": "passed",
+        "github": 0,
+        "agent": 2,
+        "reason": null
+      },
+      {
+        "id": "E3",
+        "title": "Spec レビューの一時的な失敗",
+        "status": "passed",
+        "github": 0,
+        "agent": 4,
+        "reason": null
+      },
+      {
+        "id": "E4",
+        "title": "実装",
+        "status": "passed",
+        "github": 0,
+        "agent": 2,
+        "reason": null
+      },
+      {
+        "id": "E5",
+        "title": "検証の失敗",
+        "status": "passed",
+        "github": 0,
+        "agent": 3,
+        "reason": null
+      },
+      {
+        "id": "E6",
+        "title": "PR",
+        "status": "passed",
+        "github": 4,
+        "agent": 0,
+        "reason": null
+      },
+      {
+        "id": "E7",
+        "title": "レビュー修正",
+        "status": "passed",
+        "github": 19,
+        "agent": 4,
+        "reason": null
+      },
+      {
+        "id": "E8",
+        "title": "最終化",
+        "status": "passed",
+        "github": 16,
+        "agent": 0,
+        "reason": null
+      },
+      {
+        "id": "S1",
+        "title": "単独の PR レビューからマージまで",
+        "status": "passed",
+        "github": 32,
+        "agent": 4,
+        "reason": null
+      },
+      {
+        "id": "R1",
+        "title": "self の提出内容の訂正",
+        "status": "passed",
+        "github": 0,
+        "agent": 0,
+        "reason": null
+      },
+      {
+        "id": "L1",
+        "title": "反復の上限",
+        "status": "passed",
+        "github": 0,
+        "agent": 2,
+        "reason": null
+      },
+      {
+        "id": "L2",
+        "title": "無進捗",
+        "status": "passed",
+        "github": 0,
+        "agent": 3,
+        "reason": null
+      },
+      {
+        "id": "L3",
+        "title": "サイクルの上限",
+        "status": "passed",
+        "github": 14,
+        "agent": 3,
+        "reason": null
+      },
+      {
+        "id": "L4",
+        "title": "予算の上限",
+        "status": "passed",
+        "github": 0,
+        "agent": 0,
+        "reason": null
+      },
+      {
+        "id": "P1",
+        "title": "base の取り込み・push の読み戻し・投稿の成否不明",
+        "status": "passed",
+        "github": 26,
+        "agent": 1,
+        "reason": null
+      }
+    ],
+    "issue_path": {
+      "terminal": {
+        "verified_head": "97682edbd102c20dcad7fbcfd827d14edeec4c54",
+        "merged": true,
+        "merged_head": "97682edbd102c20dcad7fbcfd827d14edeec4c54",
+        "finalize_outcome": "no_fix_needed",
+        "loop_outcome": "no_fix_needed"
+      },
+      "cycles": 2,
+      "ci_exit": 0,
+      "wait": {
+        "limit_seconds": 2,
+        "elapsed_seconds": 2.3201351540046744,
+        "checks": 2,
+        "history": [
+          "ci"
+        ],
+        "exhausted": false
+      },
+      "related_issues": [
+        7
+      ],
+      "lock_released": true,
+      "lock_released_basis": "E8 の合格条件（finish の結果の lock_released が true）"
+    }
+  },
+  "standalone": {
+    "started_at": "2026-11-25T21:28:56.204403+00:00",
+    "finished_at": "2026-11-25T21:29:13.277240+00:00",
+    "tool_tree_matches": true,
+    "standalone_terminal": {
+      "verified_head": "ef8ca9165b9a7bd6c6a3f1ddf8afb94934f22f8b",
+      "merged": true,
+      "merged_head": "ef8ca9165b9a7bd6c6a3f1ddf8afb94934f22f8b",
+      "finalize_outcome": "no_fix_needed",
+      "loop_outcome": "no_fix_needed"
+    },
+    "gh_calls": 32,
+    "agent_calls": 4,
+    "stages": [
+      {
+        "id": "E0",
+        "title": "環境",
+        "status": "passed",
+        "github": 0,
+        "agent": 0,
+        "reason": null
+      },
+      {
+        "id": "S1",
+        "title": "単独の PR レビューからマージまで",
+        "status": "passed",
+        "github": 32,
+        "agent": 4,
+        "reason": null
+      }
+    ],
+    "standalone_path": {
+      "terminal": {
+        "verified_head": "ef8ca9165b9a7bd6c6a3f1ddf8afb94934f22f8b",
+        "merged": true,
+        "merged_head": "ef8ca9165b9a7bd6c6a3f1ddf8afb94934f22f8b",
+        "finalize_outcome": "no_fix_needed",
+        "loop_outcome": "no_fix_needed"
+      },
+      "cycles": 2,
+      "ci_exit": 0,
+      "wait": {
+        "limit_seconds": 2,
+        "elapsed_seconds": 2.2727566649991786,
+        "checks": 2,
+        "history": [
+          "mergeable"
+        ],
+        "exhausted": false
+      },
+      "related_issues": [],
+      "lock_released": true,
+      "lock_released_basis": "S1 の合格条件（finish の結果の lock_released が true）"
+    }
+  },
+  "p1": {
+    "stage": "P1",
+    "title": "base の取り込み・push の読み戻し・投稿の成否不明",
+    "entry": "単独の PR 起点（Issue 番号なし）",
+    "runs": {
+      "in_full_run": {
+        "status": "passed",
+        "github": 26,
+        "agent": 1
+      },
+      "fresh_environment": {
+        "stages": [
+          {
+            "id": "E0",
+            "status": "passed"
+          },
+          {
+            "id": "P1",
+            "status": "passed"
+          }
+        ],
+        "gh_calls": 26,
+        "agent_launches": 1
+      }
+    },
+    "evidence": {
+      "conflict": {
+        "kind": "add/add",
+        "paths": [
+          "notes.md"
+        ],
+        "note": "同じファイルを PR と base の両方が新しく作って競合させた。Spec の「同じ行を変える」とは文言が違う。"
+      },
+      "base_conflict_rejection": {
+        "cause": null,
+        "stage": "base_conflict",
+        "exit": 4,
+        "cycles_created": 0,
+        "lock_released": true,
+        "cycles_remaining": 2
+      },
+      "base_merge": {
+        "commit": "ba504213599fdcaa0848b02d75d02debab0b3c1d",
+        "parents": [
+          "9ffc750fe0915e13f6f5ff0129f76681f499e82c",
+          "b7d497b8e321e7bb4b2a3e0a2e69a70b4b1b23f5"
+        ],
+        "resolved_lines": [
+          "base 側の記述: 加算の仕様メモを更新した。",
+          "PR 側の記述: 加算の評価メモを追加した。"
+        ],
+        "verification": {
+          "head": "ba504213599fdcaa0848b02d75d02debab0b3c1d",
+          "command": [
+            "python",
+            "check.py"
+          ],
+          "exit_code": 0
+        }
+      },
+      "pushes": [
+        {
+          "argv": [
+            "git",
+            "push",
+            "origin",
+            "refs/heads/no-such-ref:refs/heads/feat/base-conflict-fixture"
+          ],
+          "exit_code": 1,
+          "readback": "9ffc750fe0915e13f6f5ff0129f76681f499e82c",
+          "judgment": "標準エラーは送信元の ref の誤り。remote は元の HEAD のまま"
+        },
+        {
+          "argv": [
+            "git",
+            "push",
+            "origin",
+            "ba504213599fdcaa0848b02d75d02debab0b3c1d:refs/heads/feat/base-conflict-fixture"
+          ],
+          "exit_code": 0,
+          "readback": "ba504213599fdcaa0848b02d75d02debab0b3c1d",
+          "judgment": "終了コードと出力は使わず、読み戻しが merge commit なので push 済み。3 回目は行わない"
+        }
+      ],
+      "continued_from": {
+        "previous_run_id": "706238fdcbed443386bd912a17504b95",
+        "launch": {
+          "id": "706238fdcbed443386bd912a17504b95",
+          "origin": "continue_from",
+          "previous_run_id": "706238fdcbed443386bd912a17504b95",
+          "runs": [
+            "706238fdcbed443386bd912a17504b95",
+            "6d6ead3f73c24a608e793e22d960ba0a"
+          ],
+          "cycles_carried": 0
+        },
+        "max_cycles": 2,
+        "cycles_carried": 0,
+        "failures": {
+          "loop:cycle-begin:base_conflict": 1
+        }
+      },
+      "review_request": {
+        "pr_head": "ba504213599fdcaa0848b02d75d02debab0b3c1d",
+        "base_merge": {
+          "commit": "ba504213599fdcaa0848b02d75d02debab0b3c1d",
+          "parents": [
+            "9ffc750fe0915e13f6f5ff0129f76681f499e82c",
+            "b7d497b8e321e7bb4b2a3e0a2e69a70b4b1b23f5"
+          ]
+        },
+        "launches": 1
+      },
+      "finalize_attempts": [
+        {
+          "outcome": "stopped",
+          "blocked_by": "record_unconfirmed",
+          "comment": false,
+          "merged": false,
+          "saved_comments": 1
+        },
+        {
+          "outcome": "no_fix_needed",
+          "blocked_by": null,
+          "comment": true,
+          "merged": true,
+          "saved_comments": 1
+        }
+      ],
+      "cycle_end_rejection": {
+        "stage": "finalize_pending",
+        "exit": 4,
+        "cause": "wait",
+        "cycle_state": "planning",
+        "owns_lock": true
+      },
+      "result": {
+        "outcome": "no_fix_needed",
+        "ended_by": "outcome",
+        "stop_reason": null,
+        "merged": true,
+        "cycles": 1,
+        "lock_released": true
+      },
+      "writes": {
+        "post": 1,
+        "post_exit_codes": [
+          1
+        ],
+        "patch": 0,
+        "merge": 1,
+        "merged_head": "ba504213599fdcaa0848b02d75d02debab0b3c1d"
+      },
+      "fake_launches": {
+        "log": "agent-launches.jsonl",
+        "before_stage": 0,
+        "after_stage": 1,
+        "during_stage": 1
+      }
+    },
+    "notes": [
+      "通しで測ったのは「読み戻しだけで push 済みと判定する挙動」である。2 回目の push は実際には応答を失っていない（ハーネスが結果を捨てた）。",
+      "コメント一覧の隠しは、実際に隠した読み取りだけ回数を減らす（投稿の前の読み取りで回数を使わないため）。",
+      "1 回目の push の失敗の判定は git の英語の標準エラーに依存する。壊れれば工程が失敗として表に出る。",
+      "最終化 1 回目は POST が届いて応答を失い、一覧に反映されなかった。record_unconfirmed の待ちになり、同じ記録でやり直して POST 通算 1 のまま完了した。"
+    ]
+  },
+  "spec_versions": {
+    "previous": "ca714deca6dcaf45b0a94799a92b6ca81d42d229a01c0533a032fbad0c62712f",
+    "current": "d1f0f9f1f3a7add537af6423ca01d77c1295b77043a1d6e883a54538016fae1d"
+  },
+  "old_spec_rejection": {
+    "check": "use_rerequest",
+    "operations": [
+      {
+        "operation": "rerequest",
+        "when": "同じ依頼・担当で、rerequest を使っていない",
+        "effect": "現在の Spec で依頼し直す"
+      }
+    ]
+  },
+  "takeover": {
+    "original": "d000cbf3935a32485513b81d1f1c7137fd8f1138",
+    "fixed": "fbca6e3c2adecec9a7c6471dd53a766a0011eb95",
+    "preserved_draft_sha256": "c731848988a4d2ce42acbe301276cbddd7a67e7a6093755492a425be83a80662",
+    "original_check": 1,
+    "fixed_check": 0,
+    "remaining_seconds": 1772.65546
+  },
+  "create_pr_observation": [
+    {
+      "operation": "pr list",
+      "exit": 0
+    },
+    {
+      "operation": "pr create",
+      "exit": 1
+    },
+    {
+      "operation": "pr list",
+      "exit": 0
+    }
+  ],
+  "finalize_write_exit_codes": {
+    "issue": {
+      "post": [
+        0
+      ],
+      "merge": [
+        0
+      ],
+      "issue_close": [
+        0
+      ]
+    },
+    "standalone": {
+      "post": [
+        0
+      ],
+      "merge": [
+        1
+      ],
+      "issue_close": []
+    }
+  },
+  "formal_verification_command": "python check.py （fixture の検証入口）",
+  "limits": {
+    "L1": 2,
+    "L2": {
+      "log": "agent-launches.jsonl",
+      "before_stage": 21,
+      "after_stage": 24,
+      "during_stage": 3
+    },
+    "L3": {
+      "outcome": "fixes_pushed",
+      "ended_by": "cycle_limit",
+      "stop_reason": null,
+      "merged": false,
+      "cycles": 1
+    },
+    "L4": {
+      "log": "agent-launches.jsonl",
+      "before_stage": 27,
+      "after_stage": 27,
+      "during_stage": 0
+    }
+  },
+  "existing_tests": {
+    "commit": "0994f21c（helper・テストは評価用 commit と同じ）",
+    "passed": 8,
+    "failed": 0,
+    "seconds": 5.5,
+    "tests": [
+      {
+        "node_id": ".agents/skills/review-fix-planning/tests/test_run_roles.py::test_reemitted_report_launches_the_reviewer_once_and_keeps_one_reservation",
+        "result": "passed"
+      },
+      {
+        "node_id": ".agents/skills/review-fix-planning/tests/test_run_roles.py::test_external_self_review_failure_is_not_recovered_or_handed_to_self",
+        "result": "passed"
+      },
+      {
+        "node_id": ".agents/skills/review-fix-planning/tests/test_run_roles.py::test_saved_fix_check_result_with_a_runner_secret_is_never_accepted",
+        "result": "passed"
+      },
+      {
+        "node_id": ".agents/skills/review-verify/tests/test_dispatch.py::test_accept_refuses_a_saved_result_bound_to_another_request",
+        "result": "passed"
+      },
+      {
+        "node_id": ".agents/skills/pr-review/tests/test_review_run.py::test_complete_payload_pointing_at_another_attempts_artifacts_is_rejected",
+        "result": "passed"
+      },
+      {
+        "node_id": ".agents/skills/pr-review/tests/test_review_run.py::test_complete_keeps_the_saved_review_successful_when_cleanup_fails",
+        "result": "passed"
+      },
+      {
+        "node_id": ".agents/skills/pr-review-fix-loop/tests/test_loop_review.py::test_unconfirmed_stop_holds_the_lock_until_operator_recovery",
+        "result": "passed"
+      },
+      {
+        "node_id": ".agents/skills/pr-review-fix-loop/tests/test_loop_review.py::test_base_merge_run_reviews_merge_head_without_reuse_and_passes_base_merge",
+        "result": "passed"
+      }
+    ],
+    "used_for": {
+      "unconfirmed_stop_lock_hold": "test_unconfirmed_stop_holds_the_lock_until_operator_recovery",
+      "base_merge_reuse_guard": "test_base_merge_run_reviews_merge_head_without_reuse_and_passes_base_merge",
+      "handoff": "残る 6 件は rerun-handoff.json の 3 ケースと M-1"
+    }
+  },
+  "unmeasured": [
+    "停止未確認の担当の通しでの注入（既存テストで確かめる）",
+    "届かずに成否が分からない push（補助評価の判断だけ）",
+    "Issue 起点での base の競合の取り込み（補助評価 P4 の判断だけ。P1 は単独起点）",
+    "P1 での予算のリセットの有無（前の run がサイクルを消費しないので 0 対 0。予算の引き継ぎの根拠は Issue 起点の E8）"
+  ]
+}
