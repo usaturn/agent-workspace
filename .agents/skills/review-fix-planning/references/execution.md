@@ -23,7 +23,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 - **終了コード 2:** `run_dir`（相対パス・symlink・`artifact_dir` 不一致など）なら、元の `run_roles.py` に渡した絶対の `--output-dir` を確かめて `--run-dir` に渡し直す。相対パスは helper が絶対パスに直すのではなく拒否する。`roles.json` が無いか読めないなら、出力を消さず完全パスを報告し、標準出力や runner の出力など別の根拠で結果を受け取れるかを確かめる。Git の起動・登録読み取りだけが失敗したなら、間をおいて同じコマンドを 1 回実行する。試行の `work_dir` が所有パスの外、symlink 経由、別の Git に属するなど記録と合わないときは、登録を外さない。`roles.json` が読めれば、試行の事前検査は全件行ってから拒否する。
 - **終了コード 1:** `retained` の全件と `preserved` の worktree・commit の ref を確認する。停止を待つか確かめ、秘密の疑いを解消し、未 commit・未追跡の成果を差分の保存や commit で保全してから、同じ `--run-dir` で実行し直す。登録解除を強制しない。取り込み・accept など成果の受け取りが済んでおり、補助の後片付けだけが残る場合は、1・2 とも本来の作業を続けてよい。残したパスを最終報告に書く。後片付けの拒否を、成果の受理や停止を確認した根拠にはしない。
-- **停止の再確認:** helper は `roles.json` に `stop_confirmed: false` があると runner の `RunStamp` を照合し、`check_stopped` が `stopped` で `run_id` が `batch.run_id` に一致するときだけ、今回の後片付けで停止済みとして扱う。`roles.json` は書き換えない。実行中・不明・run ID の不一致は停止未確認として理由を `retained` に残す。プロセスの印を捨てた子孫は `check_stopped` では見えない。生存を示す別の根拠がある場合は外さない。停止を確かめても `sensitive_paths` のある試行や未 commit・未追跡の変更が残る worktree は外さない。
+- **停止の再確認:** helper は `roles.json` に `stop_confirmed: false` があると runner の `RunStamp` を照合し、`check_stopped` が `stopped` で `run_id` が `batch.run_id` に一致するときだけ、今回の後片付けで停止済みとして扱う。`roles.json` は書き換えない。実行中・不明・run ID の不一致は停止未確認として理由を `retained` に残す。プロセスの印を捨てた子孫は `check_stopped` では見えない。生存を示す別の根拠がある場合は外さない。停止を確かめても `sensitive_paths` のある試行は外さない。もともと停止確認済みの試行を含め、未 commit・未追跡・ignore されたファイルが残る worktree も外さない（`git worktree remove` は force なしでも ignore されたファイルを消すので、helper が外す前に `git status --ignored` で確かめる）。担当の実行が作ったキャッシュだけの worktree も `retained` に残る。受け取りが済んでいれば、終了コード 1 でも本来の作業を続けてよい。
 - helper はこの run の出力と試行の所有を確認してから `implement_task.py` の `remove_attempts` を使う。どの ref からも辿れない試行の commit は worktree を外す前に `refs/agent-attempts/...` に残し、ref を残せなければ `retained` にする。`failed`・`response_failed` の試行も結果または失敗内容を記録した後に片付ける。self のみで worktree を作らなければ `removed_worktrees` は空でよい。
 - 1・2 では worktree の親、`ROUND_DIR`、`LAND_ROOT`、出力を含む scratch を消さない。他 run・他セッション・主 checkout の worktree や既存残骸を含め、force・prune・手作業の登録解除に切り替えない。`LAND_ROOT/clone` と role 出力を含む scratch は全 role-run の後片付けが終わるまで残す。0 でも `roles.json`・ログ・fix-check receipt・run ディレクトリは loop の `cycle-end --role-run` や再開の根拠として残す。
 
@@ -197,7 +197,7 @@ flock -n "$PLANNING_JSON.review-guard" <照合と訂正のコマンド>
 | `reservation_own`（停止済みだが復旧の案内が無い） | 証跡だけがあって予約が無い、または証跡の出力先が不正なら、記録を保全して元のサイクルと照合する。通常起動・復旧は重ねない。 |
 | `reservation_other` / `reservation_unrecorded` / `recovery_limit` | 所有・依頼が異なる、証跡が読めない・無い、または復旧の記録がある場合、保全する。別の枠を作らず、記録を上書きしたり手で外したりしない。 |
 
-**`--recover-from` を使うとき。** 次は例。`REVIEW_RUN` には次の未使用番号を使う。再開で前の所有を照合できたときは `--owner` にその前の `ROUND_DIR` を渡す。復旧では lock は退避しない。
+**`--recover-from` を使うとき。** 次は例。`REVIEW_RUN` には今のセッションの `ROUND_DIR` の下の次の未使用番号を使う。復旧では lock は退避しない。`--owner` には予約を作った run の `ROUND_DIR` を渡す。同じセッションでの復旧なら通常入口で作った同じ `ROUND_DIR`（`--owner "$ROUND_DIR"`）、セッションをまたいだ再開なら下の「再開時の所有」で照合した前の `ROUND_DIR`（`--owner "$PREVIOUS_ROUND_DIR"`）にする。再開のセッションで新しく作った `ROUND_DIR` は渡さない。
 
 ```bash
 REVIEW_RUN="$ROUND_DIR/self-review-2"
@@ -206,8 +206,10 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   python "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
   --phase self-review --request "$ROLE_INPUT" --output-dir "$REVIEW_RUN" \
   --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT" \
-  --owner "$ROUND_DIR" --recover-from "$PREVIOUS_REVIEW_RUN"
+  --owner "$PREVIOUS_ROUND_DIR" --recover-from "$PREVIOUS_REVIEW_RUN"
 ```
+
+**再開時の所有。** 前の `ROUND_DIR` を `--owner` に渡してよいのは、次の 2 つがそろうときだけとする。(1) `$REVIEW_DIR/verified/round-dirs/<その ROUND_DIR の名前>.json` があり、その `round_dir` が完全パスと完全一致し、`pr` が同じ（通常入口の作成の記録）。(2) その記録の `run` が、再開元として独立に特定した run と一致する。ループではロック・`LOOP_CHAIN`・`status --run` で特定した引き継ぐ run の `run_dir`、単独実行では停止の報告に書いた `ROUND_DIR` の完全パス。拒否の `actual`、証跡・出力の `owner_id` は作成の記録や再開元の代わりにしない。どちらかが欠ける `ROUND_DIR` には `--owner` を付けず、他者の記録と同じく保全する。「PR全体の自己レビュー」の節の再開時の所有の規則にある根拠（会話に残した作成結果、`LOOP_CHAIN` が指す `cycle-<n>.json`・`role_runs`、停止時に報告した完全パス）は (2) の再開元を特定する手段として使い、記録の無い `ROUND_DIR` にはそれらの根拠があっても `--owner` を付けない（この節の規則を優先する）。
 
 復旧してよいかは helper が判定する（`.agents/recoverable-failures.md`）。予約の証跡 `<planning_file>.reservation` と前回の出力先から未実施と判定したときだけ、復旧の記録 `<planning_file>.recovery` を planning の隣に残して起動する。planning は書き換えず予約は 1 件のまま。証跡と復旧の記録は中身が JSON でも名前に `.json` を付けない（`review_findings.py stats` は `verified/*.json` をすべて検査する）。復旧の記録を残したら起動に失敗しても復旧を重ねない。
 
@@ -222,7 +224,9 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 | `reservation_other`: 証跡・lock の所有が違うか null、または lock の依頼が違う | 保全し、復旧も退避もしない。 |
 | `lock_active`（ガードの競合）または `recovery_unavailable`（lock・証跡の helper が実行中） | 停止を待ち、同じコマンドを 1 回だけ実行して照合し直す。停止不明・旧形式なら保全する。 |
 | `recovery_unavailable`: 複数の予約、証跡が無い・読めない、証跡の出力先が不正、予約後に planning が変わった、前回の出力を調べられない、または前回の `roles.json` が読めない・未実施の記録でない・停止未確認 | 保全する。予約後の内容を戻したり、成果の不在だけで未起動と決めたりして復旧しない。保存済みの成果は受け取りの手順で扱えるか確認する。 |
-| `recovery_limit`: `.recovery` がある、または前回の `*/attempt-*` がある | 復旧を重ねない。`recovery.attempts` の `actual: preparation_failed_only` は CLI 起動前の準備だけで止まったという診断であり、復旧の許可ではない。試行と記録を残す。 |
+| `recovery_limit`: `.recovery` がある、または前回の `*/attempt-*` があり、下の準備だけの失敗の例外に当たらない | 復旧を重ねない。`expected: preparation_failed_only` と `actual: launch_evidence`（試行のディレクトリに起動の形跡がある）・`launch_unverified`（記録に無い試行がある、読めないなど確かめられない）は、記録の上では準備だけの失敗だがディスクで未起動を確かめられなかったという診断で、復旧の許可ではない。試行と記録を残す。 |
+
+**準備だけで止まった試行の例外（C-18c）。** 前回の出力先に `*/attempt-*` があっても、helper は次をすべて確かめたときだけ、試行の無い run と同じく 1 回だけ復旧する。(1) 前回の `roles.json` の全試行が停止確認済みで、CLI を起動する前の準備でだけ付く `preparation_diagnostic` を持つ（状態は `launch_failed` に限らない。`git worktree add` の非 0 終了は `response_failed` で記録される）。(2) ディスクの試行のディレクトリがすべて記録の試行に含まれ、中身が準備のファイル（`worktree`・`worktree.stdout.log`・`worktree.stderr.log`・`worktree.stdout.try-<n>.log`・`worktree.stderr.try-<n>.log`）だけで、`request.json`・`stdout.log`・`stderr.log` など担当の起動の形跡が無い。(3) 予約がちょうど 1 件、証跡の所有・依頼・停止・planning のハッシュ・出力先が一致し、復旧の記録が無い（試行の無い run と同じ検査）。どれかを確かめられなければ `recovery_limit` で拒否する。司令塔は試行を消したり記録を書き換えたりして例外に当てはめない。
 
 `--recover-from` が終了コード 2 で拒否されたら、`rejection` の `cause` と `next_operations` を確かめ、使える正規の手段が残らないときだけ止まり、`stop_reason` に拒否の理由と復旧を試みたことを書く。終了条件の番号と、停止・所有・監査を確保できない、指定内で続けられない、必要な経路が今の版に無いなどの具体的な根拠も記録する。
 
@@ -287,7 +291,7 @@ agy 以外で最終報告だけを回収できなかった場合、最後の試�
 | 外部 fix-check の報告が最終応答に載らない | `run_roles.py`: 試行の隣に保存された `fix-check-result.json` を起動側で検査し、receipt に `saved_result` を記録する。`accept`: batch が `success` でなく `saved_result` があるときだけ、「回数と受け取り」の条件で保存結果を最終応答と同じ検査に通して受け取る。報告が届いた場合の形式の不備は `accept` の補正が扱う | 4（保存結果が無い・検査に通らない場合の確認のやり直し） |
 | self-review phase の試行の停止が未確認 | 司令塔: 再依頼・引き取り・worktree の登録解除をせず、`cleanup_roles.py` の `retained` で保全し、停止を確かめ直す | 3 |
 | `timed_out`・`interrupted`（ホストの停止） | 司令塔: 停止を確かめ、成果が保存済みなら下記の第 2 段、無ければ第 3 段。利用者が中止した場合は再開しない | 5・4 |
-| `launch_failed` | 司令塔: 担当を起動していなければ上の復旧手順へ。`--recover-from` の可否は helper が判断する。起動の有無を区別する経路の追加は fix-roles-setup #1257 | 5 |
+| `launch_failed`（準備だけで止まった `response_failed` を含む） | 司令塔: 担当を起動していなければ上の復旧手順へ。`--recover-from` の可否は helper が判断する。試行があっても、準備だけで止まったと記録とディスクで確かめられれば 1 回だけ復旧する（「失敗した run からの復旧（1 回だけ）」の準備だけで止まった試行の例外） | 5 |
 | `awaiting_authentication`・`awaiting_approval` | 司令塔: 人の操作が済んだかを再観測。済んでいても再起動の可否は `launch_failed` と同じ | 2・5 |
 | `outside_changes` が空でない | 司令塔: 採用せず保全し、所有と変更元を確かめる。自分の操作の取り違えなら訂正する。監査できない変更は採用しない | 3 |
 | fix-check の staging が起動前の snapshot から変化 | 司令塔: 消さずに保全し、`accept` に渡さず書き手を確かめる。自分の担当が書いた場合、確認の作り直しは 2 回目に当たる | 3・4 |

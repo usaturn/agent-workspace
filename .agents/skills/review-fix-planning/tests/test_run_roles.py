@@ -685,6 +685,43 @@ def test_recover_from_rejects_a_run_that_launched_a_reviewer(
     assert not planning.with_name(planning.name + ".recovery").exists()
 
 
+@pytest.mark.usefixtures("previous_helper_stopped")
+def test_recover_from_does_not_relaunch_when_attempts_show_a_launch(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path
+) -> None:
+    """記録が準備だけの失敗でも、試行のディレクトリに起動の形跡があれば復旧せず、担当を二重に起動しない。"""
+    request, planning, _ = inputs
+    first_output = tmp_path / "run"
+    owner = str(tmp_path)
+    launch(inputs, tmp_path, config("a", "self"), owner=owner, adapter_loader=FakeAdapter())
+    roles_path = first_output / "roles.json"
+    roles = json.loads(roles_path.read_text())
+    for result in roles["batch"]["results"]:
+        for attempt in result["attempts"]:
+            attempt.update(
+                state="launch_failed",
+                stop_confirmed=True,
+                preparation_diagnostic={"stage": "worktree", "reason": "unknown"},
+            )
+    roles_path.write_text(json.dumps(roles))
+    assert any(path.name == "request.json" for path in first_output.glob("*/attempt-*/*"))
+
+    with pytest.raises(mod.RoleInputError):
+        mod.run(
+            config("a", "self"),
+            "self-review",
+            request,
+            tmp_path / "recovered",
+            planning_file=planning,
+            fix_input=restaged_inputs(inputs, tmp_path),
+            recover_from=first_output,
+            owner=owner,
+            adapter_loader=FakeAdapter(),
+        )
+    assert not planning.with_name(planning.name + ".recovery").exists()
+    assert not (tmp_path / "recovered").exists()
+
+
 def test_review_directory_tampering_is_not_accepted_or_cleaned(inputs: Any, tmp_path: Path) -> None:
     class Tampering(FakeAdapter):
         def collect(self, context: AdapterContext, stdout_path: Path, stderr_path: Path) -> AdapterOutcome:
