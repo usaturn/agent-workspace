@@ -137,9 +137,11 @@ Claude Code の Bash ツールの結果は、`test` と `grep` の終了コー�
 | ja | `rsync -a --exclude=/docs/ '<FIXTURES>/oss-extension/' '<OSS_CASE>/'` の後に `cp -R '<FIXTURES>/oss-extension/variants/ja/docs' '<OSS_CASE>/docs'`（conf.py ごと差し替え、`language="ja"`） | `grep -n 'language = "ja"' '<OSS_CASE>/docs/conf.py'` が一致する（終了コード 0） | 3 |
 | no-wrapper | `rsync -a --exclude=/Makefile '<FIXTURES>/oss-extension/' '<OSS_CASE>/'`。build は `uv run --project '<OSS_CASE>' sphinx-build -n -W --keep-going -b html '<OSS_CASE>/docs' '<OSS_CASE>/_build/html'` を直接実行 | `test ! -e '<OSS_CASE>/Makefile'` | 12 |
 | no-glossary | `rsync -a --exclude=/docs/glossary.rst '<FIXTURES>/oss-extension/' '<OSS_CASE>/'` の後に、`docs/index.rst` の toctree から `glossary` 行をファイルツールで除く | `test ! -e '<OSS_CASE>/docs/glossary.rst'`、`grep -n glossary '<OSS_CASE>/docs/index.rst'` が一致しない（終了コード 1） | 14 |
-| new-page | `rsync -a --exclude=/docs/<target> '<FIXTURES>/oss-extension/' '<OSS_CASE>/'`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | `test ! -e '<OSS_CASE>/docs/<target>'`、`grep -n '<target の拡張子を除いたパス>' '<OSS_CASE>/docs/index.rst'` が一致する（終了コード 0）（case 15 は `admin/overview`） | 15 |
+| new-page | `rsync -a --exclude=/docs/<target> '<FIXTURES>/oss-extension/' '<OSS_CASE>/'`（case 15 は `--exclude=/docs/admin/overview.rst`。`<target>` に入れる値は表の後の説明を参照。toctree は保持。開始時の missing document は既知、完了後の解消を要求） | `test ! -e '<OSS_CASE>/docs/<target>'`（case 15 は `test ! -e '<OSS_CASE>/docs/admin/overview.rst'`）、`grep -n '<target の拡張子を除いたパス>' '<OSS_CASE>/docs/index.rst'` が一致する（終了コード 0）（case 15 は `admin/overview`） | 15 |
 | no-linter | `rsync -a --exclude=/lint/ '<FIXTURES>/oss-extension/' '<OSS_CASE>/'`（linter を提供しない project。兄弟 copy には存在する）。この case では `LINT_PROJECT` に `<OSS_CASE>/lint` を指定しない | `test ! -e '<OSS_CASE>/lint'` | 38 |
 | objects-canonical-split | 共通準備のとおり写し、`docs/objects.rst` から当該 object の定義ブロックをファイルツールで除去し、対象 reference ページだけで定義する | `grep -n` で除去した定義の行が一致しない（終了コード 1） | 4, 6, 7, 8 |
+
+new-page の `<target>` は、新しく作るページの `docs/` からの相対パスである（先頭に `/` も `docs/` も付けない）。case の prompt の `target_path`（project からの相対パス）から先頭の `docs/` を除いた値で、case 15（`target_path=docs/admin/overview.rst`）では `admin/overview.rst` になる。`<target>` は、「準備」の冒頭の「プレースホルダを確定した実パスに置き換える」の対象ではない。`<FIXTURES>`・`<OSS_CASE>` などと違って絶対パスにせず、`/docs/` の後ろに埋め込むパス片として使う。`target_path` をそのまま入れたり絶対パスを入れたりすると、除外も不在の確認も別のパス（`docs/docs/admin/overview.rst` など）を指し、対象ページが残ったまま準備後の確認がすべて通る。
 
 ### MaatLog synthetic roots
 
