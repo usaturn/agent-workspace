@@ -1033,10 +1033,12 @@ LAN から到達できる）が当てはまる。コールバックの待受は�
 **xrift-poc と同時に起動しない運用:** このワークスペースと xrift-poc の Dev Container は
 同じホストで同時に起動しない（2026-11-21 の利用者の決定。
 [#1188](https://github.com/usaturn/agent-workspace/issues/1188) の「決定済みの事項」）。
-誤って同時に起動したときに起こりうることは、xrift-poc の設定と上の転送の仕組みからの推定であり、
-Windows 側の転送との競合は実測していない（[#1208](https://github.com/usaturn/agent-workspace/issues/1208) の
-ホストでの確認でも段 4 は未実施。「ホストでの確認（#1208）」）。認証情報の共有は実測した: このワークスペースで
-保存した `~/.xrift` を、止めた後に起動した xrift-poc の CLI 0.25.0 がそのまま読めた（同じ節の段 3）。場合分けは起動順ではなく、
+2026-11-25 に、利用者は xrift-poc の利用をやめると決めた（[#1208](https://github.com/usaturn/agent-workspace/issues/1208)）。
+xrift-poc の Dev Container を起動しなければ、この段落の衝突は起こらない。このため、同時に起動したときの
+ホストでの確認（「ホストでの確認（#1208）」の段 4）は行わないことにした。以下は、誤って xrift-poc を
+起動したときのための推定であり、Windows 側の転送との競合は実測していない。認証情報の共有は実測した:
+このワークスペースで保存した `~/.xrift` を、止めた後に起動した xrift-poc の CLI 0.25.0 がそのまま読めた
+（同じ節の段 3）。場合分けは起動順ではなく、
 Windows 側の各番号を実際にどの待受・転送が確保しているかで行う（起動順だけでは、どちらがどの番号を
 確保したかは決まらない）。同じ番号の待受を見つけただけでは、ブラウザがどちらに届くか、もう一方の
 bind や転送がどうなるかまでは分からないので、結果は断定せず次の項目で確かめる。
@@ -1134,7 +1136,8 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 3. **xrift-poc の CLI 0.25.0（利用者）:** このワークスペースのウィンドウを閉じて Dev Container を止め、
    xrift-poc の Dev Container を起動して、その端末で `xrift whoami` の判定の行を見る（`Logged in` か）。xrift-poc の側では npm の
    コマンド・プレビュー・`xrift login` を実行しない（`worlds/`・`items/` に書き込まない）。
-4. **誤って同時に起動したとき（利用者、1 回だけ）:** xrift-poc を起動したまま、このワークスペースの
+4. **誤って同時に起動したとき（不要。2026-11-25 に xrift-poc の利用をやめたため行わない。手順は、
+   xrift-poc を再び使うことになったときのために残す）:** xrift-poc を起動したまま、このワークスペースの
    Dev Container を起動する。Windows の PowerShell で次を実行し、待受アドレスと持ち主を記録する。
 
    ```powershell
@@ -1166,12 +1169,12 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 | 1 | 2026-11-25 | world: `.claude/worktrees/hand-deck-world01-acceptance-1208`（`fd9dcf0`、新しい worktree で `npm ci`）で `npm run dev`。item: `.claude/worktrees/hand-deck-kit01-acceptance-1208`（`675e6d2`）で `npm run dev`。2 つとも起動したまま | world は `http://localhost:5173/`、item は 5173 が使用中のため `Port 5173 is in use, trying another one...` を出して `http://localhost:5174/`。Windows のブラウザで 2 つを同時に開いた | 成功（利用者の目視で、両方とも表示・操作できた） |
 | 2 | 2026-11-25 | このコンテナの Herdr の pane で `xrift login`。Claude Code の `!` と Herdr の pane では URL が出ずに待ち続けた（「認証」のブラウザが開かないとき）ので、URL を書き出す方法で実行した | URL を Windows のブラウザで開いて認証した。コールバックは 3000 で届いた | 成功（`whoami` の判定の行が `Logged in`。`~/.xrift` は 0700 のまま、`config.json` ができた） |
 | 3 | 2026-11-25 | このワークスペースを止め、xrift-poc の Dev Container（CLI 0.25.0）の端末で `xrift whoami` の判定の行だけを見た。npm・プレビュー・`xrift login` は実行していない | 段 2 でこのワークスペースが保存したホストの `~/.xrift` を、xrift-poc の CLI が読んだ | 成功（判定の行が `Logged in`） |
-| 4 | — | — | — | 未実施（利用者が実施しなかった） |
+| 4 | — | — | — | 不要（2026-11-25 に利用者が xrift-poc の利用をやめると決めたため、行わない） |
 | 5 | 2026-11-25 | xrift-poc を止め、このワークスペースを Dev Containers: Rebuild Container で作り直した（コンテナの起動 15:20 JST、作成時の公式スキルの取得 15:21 JST）。作り直した後、エージェントが `xrift whoami` の判定の行を見た | `~/.xrift/config.json` は段 2 の時刻（14:15 JST）のまま残り、`~/.xrift` は 0700 のまま | 成功（判定の行が `Logged in`） |
 
-**未実施の項目（通常利用へ切り替える前に確かめる）:**
-
-- 段 4（誤って同時に起動したとき）。Windows 側の待受・**Ports** の振り替わり・Vite の番号・`xrift login` の 3000 の競合は、ホストでは実測していない。「xrift-poc と同時に起動しない運用」の段落の内容は推定のままである。同時に起動しない運用（#1188 の決定）を続ける限り、通常の利用には影響しない。
+**未実施の項目（通常利用へ切り替える前に確かめる）:** 無い。段 4 は不要とした（上の表）。xrift-poc を
+再び使うときは、同時に起動する前に段 4 を行う。ワークスペース側でポートが使用中のときの挙動は、段 1
+（Vite が次の番号へ移る）と「ポート（#1205）」（`xrift login` が `EADDRINUSE` で終了する）で確かめてある。
 
 ### xrift-poc からの移植の記録（#1208）
 
@@ -1183,7 +1186,7 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 |---|---|---|---|---|---|
 | CLI の導入と版の固定 | `.devcontainer/install_beforehand.bash` の `install_xrift_cli`（0.25.0） | 調整して採用: 別のスクリプト `install-xrift.bash` に分け、0.26.0 に固定。版の照合は空の一時 HOME で行う | 導入の失敗で AW の作成全体を止めない（移植元は `fail` で止める）。`xrift --version` が `~/.xrift` の更新通知を出して照合を崩すため | [#1346](https://github.com/usaturn/agent-workspace/pull/1346)（#1203） | 「CLI の導入と版の更新」。作り直した後も 0.26.0（段 5） |
 | 認証ディレクトリの保持 | `.devcontainer/initialize.bash`・`devcontainer.json` の `~/.xrift` の bind | 調整して採用: 管理リンクと fallback を介して bind する | 移植元は `~/.xrift` が symlink・通常ファイルのときにコンテナを起動させない。AW では警告して続ける | #1346（#1203） | 段 2・5（作り直しても `Logged in` のまま）、段 3（xrift-poc の 0.25.0 と共有できた） |
-| ポート | `devcontainer.json` の `forwardPorts`（5173〜5179・3000・19432〜19441）と 3000 の `requireLocalPort` | 不採用: 転送の設定に足さない。README に運用を書いた | AW は host network + WSL mirrored で、転送を足すと VS Code が同じ番号を Windows 側で待ち受けて bind を妨げる | [#1349](https://github.com/usaturn/agent-workspace/pull/1349)（#1205） | 「ポート（#1205）」はコンテナ内の実測。ホストでは段 1（2 つのプレビュー）が成功、同時に起動したとき（段 4）は未実施 |
+| ポート | `devcontainer.json` の `forwardPorts`（5173〜5179・3000・19432〜19441）と 3000 の `requireLocalPort` | 不採用: 転送の設定に足さない。README に運用を書いた | AW は host network + WSL mirrored で、転送を足すと VS Code が同じ番号を Windows 側で待ち受けて bind を妨げる | [#1349](https://github.com/usaturn/agent-workspace/pull/1349)（#1205） | 「ポート（#1205）」はコンテナ内の実測。ホストでは段 1（2 つのプレビュー）が成功。xrift-poc と同時に起動したとき（段 4）は、xrift-poc の利用をやめたので不要 |
 | 公式スキルの取得 | `scripts/install_xrift_skills.bash` | 調整して採用: `install-xrift-skills.bash` で作成・リビルドのたびに最新版へ更新し、版を固定しない。取得物は Git で無視する | 利用者の決定（#1204）。AW のスキル配置の検査と両立させるため | [#1350](https://github.com/usaturn/agent-workspace/pull/1350)（#1204） | 「読み込みの確認（2026-11-24）」（版 `8ff899a1`） |
 | 制作物の置き場所 | `worlds/`・`items/`（環境のリポジトリの中） | 不採用: 作品ごとに独立したリポジトリを登録する | AW の登録の仕組み（`projects.toml`）で扱い、親の Git に混ぜない | [#1361](https://github.com/usaturn/agent-workspace/pull/1361)（#1206） | 確認用の `hand-deck-world01`・`hand-deck-kit01` の verify |
 | `xrift check` のビルド省略の回避（xrift-poc #57） | README・verify の手順（種類を書かない `xrift check --build`） | 調整して採用: verify で `npm run build` を分けて実行し、`xrift check --json` の結果を `check-report.mjs` で判定する（警告も失敗） | 0.26.0 でも種類を書くとビルドを省略し、警告だけなら終了コード 0 を返す | #1361・[#1365](https://github.com/usaturn/agent-workspace/pull/1365)（#1207） | 確認用リポジトリの verify |
@@ -1195,7 +1198,7 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 （2026-11-24 の取得）、ワールドのテンプレート `WebXR-JP/xrift-world-template` の `21af15df`、アイテムの
 テンプレート `WebXR-JP/xrift-item-template` の `e4719e06`。
 
-**確認できていない範囲:** 「ホストでの確認（#1208）」の段 4（xrift-poc と同時に起動したときのポートとログイン）。
+**確認できていない範囲:** xrift-poc と同時に起動したときのポートとログイン（「ホストでの確認（#1208）」の段 4）。xrift-poc の利用をやめたので確かめない。
 
 ## 旧 `public/` の撤去（段階 2、#628）
 
