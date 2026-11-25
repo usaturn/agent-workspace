@@ -1098,6 +1098,18 @@ def _finalize(
         def list_at(label: str) -> list[dict[str, Any]]:
             return call(label, lambda: cast(list[dict[str, Any]], poster.list_comments(repo, pr, active)))
 
+        def read_comments_unconfirmed(label: str) -> list[dict[str, Any]]:
+            # 送信済み・成否不明の操作を照合する読み取り。一覧の取得失敗は待ち（record_unconfirmed）で止める。
+            try:
+                return cast(list[dict[str, Any]], poster.list_comments(repo, pr, active))
+            except (poster.CommentError, OSError, ValueError) as error:
+                raise Stop(
+                    f"external: {label} のコメント一覧を取得できない",
+                    ops=("record_unconfirmed",),
+                    blocked_by="record_unconfirmed",
+                    detail=str(error),
+                ) from None
+
         posted_comment_id: int | None = None
         if attempts.merge is not None:
             # 前回マージを要求した、またはマージ済みを観測した。古い OPEN に見えても投稿・マージを送らない。
@@ -1105,7 +1117,9 @@ def _finalize(
             view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
             merged = True
             closing_issues(view, repo)
-            existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
+            existing = _check_merged_record(
+                checked, lambda: read_comments_unconfirmed("round history"), recovery=recovery
+            )
             result["comment"] = {"comment_id": existing}
         else:
             view = _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
@@ -1116,10 +1130,13 @@ def _finalize(
                     attempts.record_merge(requested=False)
                 except AttemptSaveError:
                     pass  # 書き込みは送らないので、記録できなくても続ける
-                existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
+                existing = _check_merged_record(
+                    checked, lambda: read_comments_unconfirmed("round history"), recovery=recovery
+                )
                 result["comment"] = {"comment_id": existing}
             else:
-                round_target(checked, list_at("round history"))
+                read_history = read_comments_unconfirmed if attempts.post is not None else list_at
+                round_target(checked, read_history("round history"))
                 step = "status posting"
                 try:
                     if attempts.post is not None:
@@ -1194,20 +1211,12 @@ def _finalize(
         result["merged"] = True
         if posted_comment_id is not None:
             step = "post-merge round history"
-
-            def read_post_merge_comments() -> list[dict[str, Any]]:
-                try:
-                    return cast(list[dict[str, Any]], poster.list_comments(repo, pr, active))
-                except (poster.CommentError, OSError, ValueError) as error:
-                    raise Stop(
-                        "external: マージ後のコメント一覧を取得できない",
-                        ops=("record_unconfirmed",),
-                        blocked_by="record_unconfirmed",
-                        detail=str(error),
-                    ) from None
-
             _check_posted_record(
-                checked, read_post_merge_comments, posted_comment_id, recovery=recovery, after_merge=True
+                checked,
+                lambda: read_comments_unconfirmed("post-merge round history"),
+                posted_comment_id,
+                recovery=recovery,
+                after_merge=True,
             )
         step = "post-merge closing issues"
         for number in closing_issues(view, repo):

@@ -97,6 +97,7 @@ class FakeGh:
         self.close_races_auto_close = False
         self.merge_stays_open = False
         self.list_fails = False
+        self.list_fail_once = False
 
     def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
         argv = tuple(args)
@@ -106,7 +107,8 @@ class FakeGh:
         if argv[1:3] == ("pr", "view"):
             value = self.view
         elif argv[1:4] == ("api", "--paginate", "--slurp"):
-            code = 1 if self.list_fails else 0
+            code = 1 if self.list_fails or self.list_fail_once else 0
+            self.list_fail_once = False
             value = self.comments
         elif argv[1:3] == ("api", "--method"):
             if self.post_fails:
@@ -596,6 +598,32 @@ def test_known_manual_merge_is_not_lost_on_later_read_failure() -> None:
     actual = mod.finalize(record(), "状況", checks(), runner=gh)
     assert actual["outcome"] == "stopped" and actual["merged"] is True
     assert actual["stop_reason"].startswith("external:")
+    assert gh.writes() == []
+
+
+def test_recorded_merge_comment_read_failure_waits_for_reread(tmp_path: Path) -> None:
+    # マージを要求した記録があるやり直しで、コメント一覧が一時的に読めなくても終端の停止にせず待ちにする。
+    attempts = tmp_path / "result.json.attempts.json"
+    attempts.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "repository": REPO,
+                "pr": PR,
+                "round": 1,
+                "reviewed_head": HEAD,
+                "post": None,
+                "merge": {"at": 0, "requested": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    gh = FakeGh(state="MERGED")
+    gh.list_fail_once = True
+    actual = mod.finalize(record(), "状況", checks(), runner=gh, attempts_path=attempts)
+    assert actual["outcome"] == "stopped"
+    assert actual["merged"] is True
+    assert actual["blocked_by"] == "record_unconfirmed"
     assert gh.writes() == []
 
 
