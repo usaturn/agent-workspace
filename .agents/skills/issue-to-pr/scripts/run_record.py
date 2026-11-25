@@ -1170,7 +1170,8 @@ def _base_merge_reviewed(run_dir: Path, run: _LoopRun) -> bool | None:
 
 def _loop_budget(ledger: Path, now: datetime) -> tuple[list[Any], _LoopBudget]:
     entries = issue_budget.load(ledger)
-    return entries, _LoopBudget.model_validate(issue_budget.summarize(entries, now), from_attributes=True)
+    summary = issue_budget.summarize(entries, now, issue_budget.current_boot_id())
+    return entries, _LoopBudget.model_validate(summary, from_attributes=True)
 
 
 def _one_line(text: str | None) -> str | None:
