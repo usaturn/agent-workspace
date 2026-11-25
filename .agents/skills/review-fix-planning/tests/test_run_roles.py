@@ -687,7 +687,7 @@ def test_recover_from_rejects_a_run_that_launched_a_reviewer(
 
 @pytest.mark.usefixtures("previous_helper_stopped")
 def test_recover_from_does_not_relaunch_when_attempts_show_a_launch(
-    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, parent: Path
 ) -> None:
     """記録が準備だけの失敗でも、試行のディレクトリに起動の形跡があれば復旧せず、担当を二重に起動しない。"""
     request, planning, _ = inputs
