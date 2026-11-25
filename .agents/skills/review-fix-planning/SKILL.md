@@ -223,7 +223,7 @@ helperは記録/全コメント/対象PR/open/head/自身のサイクルを照�
 
 `patch_unknown`（終了コード 68）は helper の照合後も更新の成否が分からないため、新たに書き込まず、確認できたコメント ID と照合の結果を保全して止まる（条件 3）。
 
-planning.jsonへ判定/実装/自己レビュー/修正確認/待機の実時間、活動担当、fix-checkファイルと件数、コメントID、最終結果を残す。call枠の件数と実作業時間は別物。helper終了後に残すSpecにはURL/担当/回数を写す。
+planning.jsonへ判定/実装/自己レビュー/修正確認/待機の実時間、活動担当、fix-checkファイルと件数、コメントID、`outcome`（判断の記録と同じ値）を残す。PR 修正ループの中では、この最終更新を `cycle-end` の前に済ませる: `kind`・`pr`・`reviewed_head` はこのサイクルのまま、`comment_id` は投稿した状況コメントの ID（`no_fix_needed` は finalize の終端の結果の後に書く）、`outcome` は判断の記録と同じ値（finalize が停止しても `no_fix_needed` のまま。停止はループのサイクルの記録に残る）、判断が 1 件以上あれば v2 の `activities` に `decide` の活動を入れる（時間が分からなければ未計測。0 秒を補わない）。仮の版のままだと `cycle-end` は `planning_incomplete` で止まり、何も保存しない。call枠の件数と実作業時間は別物。helper終了後に残すSpecにはURL/担当/回数を写す。
 
 ## ランタイムごとの違い・移植
 
