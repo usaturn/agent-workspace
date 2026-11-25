@@ -746,8 +746,9 @@ case ID・主張の本文・正解・私有のパスの中身は書かない。
 
 判定は ``insufficient_data`` である。
 
-- held-out の正解に ``not_addressed`` が無く、4 クラスの macro-F1 を比べられない
-  （Issue #391 の 2026-11-25 の決定により、他の条件が fail でも No-go とは書かない）。
+- held-out の正解に ``not_addressed`` が無く、4 クラスの macro-F1 を比べられない。
+  Issue #391 の 2026-11-25 の決定（4 クラスを比べられないときは 3 クラスで代えず、
+  No-go とも書かず ``insufficient_data`` とする）に従った。
 - 欠けたクラスが無くても、測った条件のうち precision・危険な supports・重大反例の見逃し・反例の保持・時間が fail で、
   Go の条件を満たさない。
 
@@ -920,7 +921,8 @@ arm の比較
      - ``shared_prepare`` 2918.09・ ``jev`` 37.62・ ``judge`` 255.5・ ``fallback`` 18.01・ ``recheck_retry`` 0・ ``store`` 0.0
 
 (B-J)/B = -0.0148。共有の準備費を除くと B 264.09 秒・J 311.13 秒で、
-J の固有の工程（Jev の送信と復帰）の分だけ J が長い。
+J の ``judge`` は B より 8.59 秒短いが、J だけの工程（Jev の送信と助言の作成 37.62 秒、
+復帰したケースの配賦 18.01 秒）が加わり、合計で 47.04 秒長い。
 calibration の時間は測り方の確認にだけ使い、Go の判定に使っていない。
 
 usage と実費
@@ -1089,10 +1091,8 @@ held-out の送信の前に
      - ``28a37a78432a6ccda41ae7e6410430cabce1b9eedbdbcb31832969f9b6535510``
    * - ``run_sha256``
      - ``7e30fdcca08f5379717700ca7b3f11cab81228bd227ca548a30cc7b203b30e21``
-   * - 私有の manifest
-     - ``875812155e06cb857813414156ae8e8f542235f81461672b55e7f2b7c7405a32``
 
-私有の出力（親 checkout の ``private/review-eval/issue-391/eval-20261125-1/`` 、commit・公開しない）の Hfile。
+私有の出力（親 checkout の ``private/review-eval/issue-391/eval-20261125-1/`` 、commit・公開しない）のファイルの SHA-256。
 正解・state・inventory の hash は公開しない。
 
 データの所在と取得の条件
