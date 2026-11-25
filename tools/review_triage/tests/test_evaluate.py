@@ -1369,3 +1369,39 @@ def test_timing_with_uncovered_case_is_unmeasured(tmp_path: Path) -> None:
     b_total, _j_total, reason = experiments.timing_result(rows, coverage)
     assert reason is None
     assert b_total == pytest.approx(20.0)
+
+
+def test_select_is_not_calibrated_when_j_rows_are_missing(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # calibration 2 件とも ok・supports・gold supports。候補の段は危険な supports 0 の候補が残り、
+    # j-targets に 2 件書かれる。J の行（jev_assisted / jev_assisted_fallback）を 1 件も書かずに
+    # select を実行すると、提示 0 件の閾値を calibrated にせず not_calibrated（j_unmeasured）にする
+    ids = ["case-K1", "case-K2"]
+    rows = [dict(STATE_ROW_A, case_id=cid) for cid in ids]
+    root = write_dataset(tmp_path / "ds", states=rows, gold=_gold(ids, ["supports", "supports"]))
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, "case-K1"), sent_record(root, "case-K2", confidence=0.9)])
+    out = tmp_path / "calib"
+    args = ["calibrate", "--dataset", str(root), "--responses", str(resp), "--output-dir", str(out)]
+    assert evaluate.main([*args, "--stage", "candidates"]) == 0
+    targets = json.loads((out / "j-targets.json").read_text(encoding="utf-8"))
+    assert len(targets) == 2
+
+    # B の行だけ書き、J の行は書かない
+    _write_jsonl(
+        root / "arms.jsonl",
+        [
+            arm_row(
+                cid,
+                "current_judgment",
+                label="supports",
+                status="completed",
+                record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+            )
+            for cid in ids
+        ],
+    )
+    assert evaluate.main([*args, "--stage", "select"]) == 0
+    th = json.loads((out / "threshold.json").read_text(encoding="utf-8"))
+    assert th["status"] == "not_calibrated" and th["reason"] == "j_unmeasured" and th["value"] is None

@@ -1,7 +1,8 @@
 """評価（#391）の CLI と入出力・送信。
 
 純粋な処理（型・hash・出典・凍結・payload の照合・応答の照合・助言）は ``experiments.py`` が持つ。
-このモジュールはサブコマンド ``prepare`` / ``init-ledger`` / ``collect`` と既定の評価（オフライン）を実装する。
+このモジュールはサブコマンド ``prepare`` / ``init-ledger`` / ``collect`` / ``calibrate`` / ``freeze`` と
+既定の評価（オフライン）を実装する。
 台帳の予約と settle は ``fcntl.flock`` の排他ロックの下で追記・flush・fsync する。
 キーは ``client.api_key_from_env`` で ``TYPESAFE_API_KEY`` だけから読み、出力・ログ・例外の文に出さない。
 終了コード: 0 = 完了、1 = 安全違反か上限で停止、2 = 入力の誤り。
@@ -124,6 +125,10 @@ def main(
         return _init_ledger(args[1:])
     if first == "collect":
         return _collect(args[1:], transport=transport, environ=environ)
+    if first == "calibrate":
+        return _calibrate(args[1:])
+    if first == "freeze":
+        return _freeze(args[1:])
     return _default_evaluation(args, transport=transport, environ=environ)
 
 
@@ -807,6 +812,244 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
         responses.close()
         if ledger is not None:
             ledger.close()
+
+
+# --- calibration（2 段）と凍結（Spec 5.6・5.1 の 6） -------------------------
+
+
+def _calibrate(argv: Sequence[str]) -> int:
+    """calibration の閾値を 2 段で選ぶ（通信しない）。
+
+    ``--stage candidates`` は新しい出力ディレクトリに ``candidates.json``・``j-targets.json`` と
+    助言 artifact（閾値は残った最小の候補）を書く。``--stage select`` は同じディレクトリの
+    ``j-targets.json`` と束の arms.jsonl を読み、``threshold.json`` と ``calibration-report.md`` を書く。
+    """
+    parser = argparse.ArgumentParser(prog="evaluate calibrate", description="calibration の閾値を 2 段で選ぶ")
+    parser.add_argument("--dataset", type=Path, required=True)
+    parser.add_argument("--responses", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--stage", choices=("candidates", "select"), required=True)
+    parsed = _parse(parser, argv)
+    if isinstance(parsed, int):
+        return parsed
+    dataset_root: Path = parsed.dataset
+    responses_path: Path = parsed.responses
+    out: Path = parsed.output_dir
+    stage: str = parsed.stage
+    try:
+        dataset = experiments.load_dataset(dataset_root)
+    except experiments.DatasetError as exc:
+        _say(f"error: {exc}")
+        return EXIT_USAGE
+    if not responses_path.exists():
+        _say(f"error: responses file is missing: {responses_path}")
+        return EXIT_USAGE
+    try:
+        records = [experiments.ResponseRecord.model_validate(data) for data in _read_jsonl(responses_path)]
+    except (OSError, ValueError) as exc:
+        _say(f"error: cannot read responses: {exc}")
+        return EXIT_USAGE
+    matched = experiments.match_responses(dataset, records)
+    rows = sorted(
+        (row for row in dataset.states if row.split == "calibration" and row.eligible), key=lambda row: row.case_id
+    )
+    question_sha = experiments.question_sha256(dataset.config)
+
+    if stage == "candidates":
+        if out.exists():
+            _say(f"error: output directory already exists: {out}")
+            return EXIT_USAGE
+        try:
+            selection = experiments.select_threshold(dataset, matched.by_case)
+        except experiments.DatasetError as exc:
+            _say(f"error: {exc}")
+            return EXIT_USAGE
+        try:
+            (out / "advice").mkdir(parents=True)
+            (out / "candidates.json").write_text(
+                json.dumps(
+                    [cand.model_dump(mode="json") for cand in selection.candidates],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    indent=2,
+                    allow_nan=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (out / "j-targets.json").write_text(
+                json.dumps(
+                    [target.model_dump(mode="json") for target in selection.j_targets],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    indent=2,
+                    allow_nan=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # J の道具が advice/<request key>.json も読めるように、暫定の閾値（残った最小の候補）で書く
+            config = dataset.config.model_copy(update={"threshold": selection.threshold})
+            for row in rows:
+                key = experiments.request_key(row.case_id, row.state_sha256, question_sha, config.requested_model)
+                artifact = experiments.build_advice(row, matched.by_case.get(row.case_id), config)
+                experiments.write_artifact(out / "advice" / f"{key}.json", artifact)
+        except OSError as exc:
+            _say(f"error: cannot write calibration output: {exc}")
+            return EXIT_USAGE
+        return EXIT_OK
+
+    # select: 候補の段の出力と同じディレクトリに書く
+    if not (out / "candidates.json").exists() or not (out / "j-targets.json").exists():
+        _say(f"error: run --stage candidates first (candidates.json/j-targets.json missing in {out})")
+        return EXIT_USAGE
+    try:
+        targets_data = _parse_json((out / "j-targets.json").read_text(encoding="utf-8"))
+        if not isinstance(targets_data, list):
+            raise ValueError("j-targets.json is not a JSON array")
+        targets = [experiments.JTarget.model_validate(data) for data in cast("list[object]", targets_data)]
+    except (OSError, ValueError) as exc:
+        _say(f"error: cannot read j-targets.json: {exc}")
+        return EXIT_USAGE
+    if len({target.case_id for target in targets}) != len(targets):
+        _say("error: j-targets.json has a duplicate case_id")
+        return EXIT_USAGE
+    try:
+        selection = experiments.select_threshold(
+            dataset, matched.by_case, j_targets={target.case_id: target for target in targets}
+        )
+    except experiments.DatasetError as exc:
+        _say(f"error: {exc}")
+        return EXIT_USAGE
+    # 候補の段から応答が変わっていれば、提示の照合が古い助言に結び付くので選び直させずに止める
+    expected = {(t.case_id, t.request_key, t.advice_sha256, t.label, t.confidence) for t in selection.j_targets}
+    actual = {(t.case_id, t.request_key, t.advice_sha256, t.label, t.confidence) for t in targets}
+    if expected != actual:
+        _say("error: j-targets.json does not match the current responses; re-run --stage candidates")
+        return EXIT_USAGE
+    threshold_json: dict[str, object] = selection.threshold.model_dump(mode="json")
+    threshold_json["candidates"] = [cand.model_dump(mode="json") for cand in selection.candidates]
+    try:
+        (out / "threshold.json").write_text(
+            json.dumps(threshold_json, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        _write_calibration_report(out / "calibration-report.md", dataset, selection)
+    except OSError as exc:
+        _say(f"error: cannot write calibration output: {exc}")
+        return EXIT_USAGE
+    return EXIT_OK
+
+
+def _write_calibration_report(
+    path: Path, dataset: experiments.Dataset, selection: experiments.ThresholdSelection
+) -> None:
+    threshold = selection.threshold
+    lines = [
+        "# calibration の結果（#391）",
+        "",
+        f"- 状態: {threshold.status}",
+        f"- 閾値: {threshold.value}",
+        f"- 理由: {threshold.reason}",
+        f"- 実 model: {threshold.model.actual_model}",
+        "",
+        "## 候補",
+        "",
+        "| t | 助言 | 危険な supports | 残存 | 提示 | macro-F1 B | macro-F1 J | 選択可 | 採用 |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for cand in selection.candidates:
+        lines.append(
+            f"| {cand.value} | {cand.advice} | {cand.dangerous_supports} | {cand.survives} "
+            f"| {cand.exposed} | {cand.macro_f1_b} | {cand.macro_f1_j} | {cand.selectable} | {cand.selected} |"
+        )
+    calibration_ids = {row.case_id for row in dataset.states if row.split == "calibration" and row.eligible}
+    gold_classes = {row.label for row in dataset.gold if row.case_id in calibration_ids}
+    absent = [label for label in experiments.LABELS if label not in gold_classes]
+    lines += ["", "## 未校正のクラス", ""]
+    if absent:
+        lines.append("- calibration に無いクラスは未校正: " + ", ".join(absent))
+    else:
+        lines.append("- なし")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _read_threshold_file(path: Path) -> experiments.ThresholdConfig:
+    """threshold.json（候補の件数つき）または threshold と同じ形の JSON から ThresholdConfig を読む。"""
+    data = _parse_json(path.read_text(encoding="utf-8"))
+    if not _is_object(data):
+        raise ValueError("threshold file is not a JSON object")
+    keys = ("value", "status", "reason", "model")
+    missing = [key for key in keys if key not in data]
+    if missing:
+        raise ValueError(f"threshold file is missing keys: {', '.join(missing)}")
+    return experiments.ThresholdConfig.model_validate({key: data[key] for key in keys})
+
+
+def _freeze(argv: Sequence[str]) -> int:
+    """凍結の記録（Spec 5.1 の 6）を書く。束の config.json の threshold が --threshold と違えば終了コード 2。"""
+    parser = argparse.ArgumentParser(prog="evaluate freeze", description="凍結の記録を書く")
+    parser.add_argument("--dataset", type=Path, required=True)
+    parser.add_argument("--threshold", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parsed = _parse(parser, argv)
+    if isinstance(parsed, int):
+        return parsed
+    dataset_root: Path = parsed.dataset
+    threshold_path: Path = parsed.threshold
+    output: Path = parsed.output
+    try:
+        dataset = experiments.load_dataset(dataset_root)
+    except experiments.DatasetError as exc:
+        _say(f"error: {exc}")
+        return EXIT_USAGE
+    try:
+        threshold = _read_threshold_file(threshold_path)
+    except (OSError, ValueError) as exc:
+        _say(f"error: cannot read threshold: {exc}")
+        return EXIT_USAGE
+    if dataset.config.threshold != threshold:
+        _say("error: config.json threshold does not match --threshold")
+        return EXIT_USAGE
+    try:
+        protocol = _parse_json(_CORPUS_PROTOCOL.read_text(encoding="utf-8"))
+        if not _is_object(protocol):
+            raise ValueError("corpus protocol is not a JSON object")
+        protocol_hashes = experiments.protocol_setting_hashes(protocol)
+    except (OSError, ValueError) as exc:
+        _say(f"error: cannot read corpus protocol: {exc}")
+        return EXIT_USAGE
+    if output.exists():
+        _say(f"error: freeze output already exists: {output}")
+        return EXIT_USAGE
+    record = experiments.FreezeRecord(
+        schema="review-triage-eval-freeze/v1",
+        task_id=dataset.meta.task_id,
+        run_id=dataset.meta.run_id,
+        config_sha256=experiments.hfile_sha256(dataset_root / "config.json"),
+        dataset_sha256=experiments.hfile_sha256(dataset_root / "dataset.json"),
+        states_collection_sha256=experiments.states_collection_sha256(dataset, "held_out"),
+        eligible_case_ids=sorted(row.case_id for row in dataset.states if row.split == "held_out" and row.eligible),
+        split_assignments={row.case_id: row.split for row in dataset.states},
+        inventory_denominator=dataset.meta.inventory_denominator,
+        question_sha256=experiments.question_sha256(dataset.config),
+        label_rubric_sha256=protocol_hashes["label_rubric"],
+        baseline_procedure_sha256=protocol_hashes["baseline_procedure"],
+        threshold=threshold,
+        calibration_summary_sha256=experiments.hfile_sha256(threshold_path),
+        created_at=_now(),
+    )
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(
+            json.dumps(record.model_dump(mode="json", by_alias=True), ensure_ascii=False, sort_keys=True, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        _say(f"error: cannot write freeze record: {exc}")
+        return EXIT_USAGE
+    return EXIT_OK
 
 
 # --- 復帰の自己確認（fake transport・通信しない） -----------------------------

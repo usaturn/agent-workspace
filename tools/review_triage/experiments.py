@@ -1411,3 +1411,244 @@ def protocol_setting_hashes(protocol: Mapping[str, object]) -> dict[str, str]:
         "baseline_procedure": hjson_sha256(baselines),
         "split_procedure": hjson_sha256({key: split[key] for key in split_keys}),
     }
+
+
+# --- calibration と閾値の選択（Spec 5.6） -------------------------------------
+
+
+class JTarget(_Base):
+    """j-targets.json の 1 項目。既定の評価の j-targets.json と同じ形。"""
+
+    case_id: str = Field(min_length=1)
+    request_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    advice_sha256: Sha256
+    label: Label
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class CandidateResult(_Base):
+    """候補 t ごとの件数と条件の値（candidates.json・threshold.json に書く）。"""
+
+    value: float = Field(ge=0.0, le=1.0)
+    advice: int = Field(ge=0)
+    dangerous_supports: int = Field(ge=0)
+    survives: bool
+    exposed: int | None = None
+    macro_f1_b: float | None = None
+    macro_f1_j: float | None = None
+    selectable: bool | None = None
+    selected: bool = False
+
+
+@dataclass(frozen=True)
+class ThresholdSelection:
+    """calibrate の計算結果。``j_targets`` は残った最小の候補で助言になるケース（J の対象）。"""
+
+    threshold: ThresholdConfig
+    candidates: tuple[CandidateResult, ...]
+    j_targets: tuple[JTarget, ...]
+
+
+def select_threshold(
+    dataset: Dataset,
+    matched: Mapping[str, ResponseRecord],
+    *,
+    j_targets: Mapping[str, JTarget] | None = None,
+) -> ThresholdSelection:
+    """calibration の適格ケースで閾値を選ぶ（Spec 5.6）。
+
+    ``j_targets`` が ``None`` なら候補の段（1 段目）: 危険な supports が 0 で助言 1 件以上の候補を
+    残し、最小の候補で助言になるケースを ``j_targets`` に返す（threshold はその最小候補の暫定値）。
+    渡された場合は選択の段: J の提示と復帰の成功（``final_judgments``）で補助後の判断を作り、
+    macro-F1 が B 以上の候補から提示件数が最大（同数なら大きい t）のものを選ぶ。
+    測定が完了しなければ理由つき ``not_calibrated`` を返し、``no_valid_threshold`` と混同しない。
+    呼び出し側は、渡す ``j_targets`` が同じ応答から計算し直した値と一致することを確かめる。
+    """
+    rows = sorted(
+        (row for row in dataset.states if row.split == "calibration" and row.eligible),
+        key=lambda row: row.case_id,
+    )
+    ids = tuple(row.case_id for row in rows)
+    gold_by_case = {row.case_id: row.label for row in dataset.gold}
+    gold_map: dict[str, str] = {}
+    for cid in ids:
+        label = gold_by_case.get(cid)
+        if label is None:
+            raise DatasetError(f"calibration needs gold for case {cid}")
+        gold_map[cid] = label
+
+    # 有効な応答（ok・4 ラベルの Choice）と実 model・失敗の種類を集める
+    valid: dict[str, tuple[Label, float]] = {}
+    models: set[str] = set()
+    failure_kinds: list[str] = []
+    for cid in ids:
+        record = matched.get(cid)
+        if record is None:
+            continue
+        if record.status == "not_sent":
+            if record.not_sent_reason is not None:
+                failure_kinds.append(record.not_sent_reason)
+            continue
+        outcome = record.outcome
+        if outcome is None:
+            continue
+        if not outcome.ok:
+            if outcome.error is not None:
+                failure_kinds.append(outcome.error.kind.value)
+            continue
+        if outcome.response is None:
+            continue
+        models.add(outcome.response.model)
+        answer = outcome.response.answers.get(QUESTION_ID)
+        if isinstance(answer, ChoiceAnswer) and answer.choice in LABELS:
+            valid[cid] = (cast("Label", answer.choice), answer.confidence)
+
+    selector = dataset.config.requested_model
+
+    def unmeasured(
+        reason: str,
+        actual: str | None,
+        candidates: tuple[CandidateResult, ...] = (),
+        targets: tuple[JTarget, ...] = (),
+    ) -> ThresholdSelection:
+        return ThresholdSelection(
+            threshold=ThresholdConfig(
+                value=None,
+                status="not_calibrated",
+                reason=reason,
+                model=ThresholdModel(requested_selector=selector, actual_model=actual),
+            ),
+            candidates=candidates,
+            j_targets=targets,
+        )
+
+    if len(models) >= 2:
+        return unmeasured("mixed_models", None)
+    actual_model = sorted(models)[0] if models else None
+    if not valid:
+        if failure_kinds and all(kind in _ACCESS_KINDS for kind in failure_kinds):
+            return unmeasured("access_blocked", None)
+        return unmeasured("no_valid_responses", None)
+
+    # 候補は有効な応答の confidence の異なる値（昇順）。各 t で助言と危険な supports を数える
+    question_sha = question_sha256(dataset.config)
+    advice_sets: dict[float, tuple[str, ...]] = {}
+    candidates: list[CandidateResult] = []
+    for t in sorted({confidence for _, confidence in valid.values()}):
+        adv = tuple(cid for cid in ids if cid in valid and valid[cid][1] >= t)
+        dangerous = sum(1 for cid in adv if valid[cid][0] == "supports" and gold_map[cid] != "supports")
+        advice_sets[t] = adv
+        candidates.append(
+            CandidateResult(
+                value=t, advice=len(adv), dangerous_supports=dangerous, survives=dangerous == 0 and len(adv) >= 1
+            )
+        )
+    survivors = [cand for cand in candidates if cand.survives]
+    targets: list[JTarget] = []
+    if survivors:
+        smallest = survivors[0].value
+        for row in rows:
+            cid = row.case_id
+            if cid not in advice_sets[smallest]:
+                continue
+            label, confidence = valid[cid]
+            payload_sha = hashlib.sha256(payload_bytes(build_request(row, dataset.config))).hexdigest()
+            targets.append(
+                JTarget(
+                    case_id=cid,
+                    request_key=request_key(cid, row.state_sha256, question_sha, selector),
+                    advice_sha256=advice_digest(payload_sha, label, confidence),
+                    label=label,
+                    confidence=confidence,
+                )
+            )
+    target_tuple = tuple(targets)
+
+    if j_targets is None:
+        # 候補の段: 残った最小の候補を暫定の閾値にする（選択は J の実行の後）
+        if survivors:
+            threshold = ThresholdConfig(
+                value=survivors[0].value,
+                status="calibrated",
+                reason=None,
+                model=ThresholdModel(requested_selector=selector, actual_model=actual_model),
+            )
+        else:
+            threshold = ThresholdConfig(
+                value=None,
+                status="no_valid_threshold",
+                reason="危険な supports が 0 で助言 1 件以上の候補が無い",
+                model=ThresholdModel(requested_selector=selector, actual_model=actual_model),
+            )
+        return ThresholdSelection(threshold=threshold, candidates=tuple(candidates), j_targets=target_tuple)
+
+    # 選択の段: まず測定がそろっていることを確かめる（欠測を no_valid_threshold にしない）
+    arms = _arms_by_case(dataset)
+    for cid in j_targets:
+        case_arms = arms.get(cid, {})
+        if "jev_assisted" not in case_arms and "jev_assisted_fallback" not in case_arms:
+            return unmeasured("j_unmeasured", actual_model, tuple(candidates), target_tuple)
+    for cid in ids:
+        if "current_judgment" not in arms.get(cid, {}):
+            return unmeasured("b_unmeasured", actual_model, tuple(candidates), target_tuple)
+
+    # macro-F1 は calibration にあるクラスの単純平均。正解に無いクラス（not_addressed など）は対象にしない
+    classes = tuple(label for label in LABELS if label in set(gold_map.values()))
+    b_pred = {cid: _arm_label(arms, cid, "current_judgment") for cid in ids}
+    b_macro = macro_f1(gold_map, b_pred, classes)
+    results: list[CandidateResult] = []
+    best: tuple[int, float] | None = None
+    selected_value: float | None = None
+    for cand in candidates:
+        config_t = dataset.config.model_copy(
+            update={
+                "threshold": ThresholdConfig(
+                    value=cand.value,
+                    status="calibrated",
+                    reason=None,
+                    model=ThresholdModel(requested_selector=selector, actual_model=actual_model),
+                )
+            }
+        )
+        artifacts = {row.case_id: build_advice(row, matched.get(row.case_id), config_t) for row in rows}
+        judgments = final_judgments(dataset, artifacts)
+        exposed = sum(1 for cid in ids if judgments[cid].exposed)
+        j_pred = {cid: judgments[cid].label for cid in ids}
+        j_macro = macro_f1(gold_map, j_pred, classes)
+        selectable = (
+            cand.survives and exposed >= 1 and b_macro is not None and j_macro is not None and j_macro >= b_macro
+        )
+        results.append(
+            CandidateResult(
+                value=cand.value,
+                advice=cand.advice,
+                dangerous_supports=cand.dangerous_supports,
+                survives=cand.survives,
+                exposed=exposed,
+                macro_f1_b=b_macro,
+                macro_f1_j=j_macro,
+                selectable=selectable,
+                selected=False,
+            )
+        )
+        if selectable:
+            rank = (exposed, cand.value)
+            if best is None or rank > best:
+                best = rank
+                selected_value = cand.value
+    if selected_value is not None:
+        results = [cand.model_copy(update={"selected": cand.value == selected_value}) for cand in results]
+        threshold = ThresholdConfig(
+            value=selected_value,
+            status="calibrated",
+            reason=None,
+            model=ThresholdModel(requested_selector=selector, actual_model=actual_model),
+        )
+    else:
+        threshold = ThresholdConfig(
+            value=None,
+            status="no_valid_threshold",
+            reason="条件を満たす候補が無い（提示 1 件以上・macro-F1 が B 以上）",
+            model=ThresholdModel(requested_selector=selector, actual_model=actual_model),
+        )
+    return ThresholdSelection(threshold=threshold, candidates=tuple(results), j_targets=target_tuple)
