@@ -39,6 +39,19 @@ TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_targe
 ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "review-fix-planning-pr$PR_NUMBER")"
 ```
 
+作ったらすぐに、作成の記録を PR のレビューディレクトリの `verified/round-dirs.jsonl` に 1 行追記する。再開で `ROUND_DIR` の所有を示す根拠はこの記録だけである（`references/execution.md` の「失敗した run からの復旧（1 回だけ）」）。`ROUND_RUN`・`ROUND_CYCLE` は、5. の 7 の条件 3 と同じ方法（`$REVIEW_DIR/loop/lock.json` の `run_dir` が自分の進めている run で、その `run.json` の `state` が `running`、同じ run の番号の最も大きい `cycle-<n>.json` の `state` が `planning`）でループの run を確かめられたら、その `run_dir` の絶対パスと `n` にする。確かめられなければ単独実行として `ROUND_RUN="$ROUND_DIR"`、`ROUND_CYCLE` は設定しない。
+
+```bash
+ROUND_RECORD_DIR="$REVIEW_DIR/verified"
+[[ ! -L "$ROUND_RECORD_DIR" ]] && mkdir -p -- "$ROUND_RECORD_DIR" && [[ -d "$ROUND_RECORD_DIR" && ! -L "$ROUND_RECORD_DIR" ]] \
+  && jq -nc --arg round_dir "$ROUND_DIR" --arg pr "$PR_REPO#$PR_NUMBER" --arg run "$ROUND_RUN" \
+    --argjson cycle "${ROUND_CYCLE:-null}" --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{schema: "review-fix-planning/round-dir/v1", round_dir: $round_dir, pr: $pr, run: $run, cycle: $cycle, created_at: $created_at}' \
+    >> "$ROUND_RECORD_DIR/round-dirs.jsonl"
+```
+
+終了コードが 0 でなければ先に進まない。`verified/` が symlink なら作らずに失敗する。容量・権限・symlink の原因を直してから、同じ `ROUND_DIR` で追記だけをやり直す。レビューディレクトリの直下には `*.md` 以外を置かない（`.agents/review-findings.md`）ので、直下には書かない。
+
 ## 1. 入力を全件読む
 
 runtimeのTask/Todo、無ければPlanのチェックボックスに作業順を置く。
