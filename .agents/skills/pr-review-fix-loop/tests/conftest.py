@@ -549,8 +549,18 @@ def round_record(
     return record
 
 
-def finalize_result(path: Path, outcome: str, *, merged: bool, stop_reason: str | None = None) -> Path:
-    value: dict[str, Any] = {"outcome": outcome, "merged": merged, "issues": []}
+def finalize_result(
+    path: Path,
+    outcome: str,
+    *,
+    merged: bool,
+    round_: int,
+    comment_id: int | None = None,
+    stop_reason: str | None = None,
+) -> Path:
+    value: dict[str, Any] = {"outcome": outcome, "merged": merged, "issues": [], "round": round_}
+    if comment_id is not None:
+        value["comment"] = {"comment_id": comment_id}
     if stop_reason is not None:
         value["stop_reason"] = stop_reason
     path.write_text(json.dumps(value), encoding="utf-8")
@@ -782,8 +792,18 @@ class Kit:
         return round_record(round_, head, outcome, decisions, **extra)
 
     @staticmethod
-    def finalize_result(path: Path, outcome: str, *, merged: bool, stop_reason: str | None = None) -> Path:
-        return finalize_result(path, outcome, merged=merged, stop_reason=stop_reason)
+    def finalize_result(
+        path: Path,
+        outcome: str,
+        *,
+        merged: bool,
+        round_: int,
+        comment_id: int | None = None,
+        stop_reason: str | None = None,
+    ) -> Path:
+        return finalize_result(
+            path, outcome, merged=merged, round_=round_, comment_id=comment_id, stop_reason=stop_reason
+        )
 
 
 @pytest.fixture

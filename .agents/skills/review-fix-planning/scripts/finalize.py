@@ -1064,6 +1064,7 @@ def _finalize(
 
     try:
         checked = poster.records.validate_record(dict(record))
+        result["round"] = checked["round"]
         error_info["target"] = _pr_target(checked)
         try:
             checked, body = poster._checked_record(checked, checked["planner"]["model"], markdown)

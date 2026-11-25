@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 
-def finalized(path: Path, kit: Any, comment_id: int) -> Path:
-    kit.finalize_result(path, "no_fix_needed", merged=True)
+def finalized(path: Path, kit: Any, comment_id: int, round_: int) -> Path:
+    kit.finalize_result(path, "no_fix_needed", merged=True, round_=round_)
     value = json.loads(path.read_text(encoding="utf-8"))
     value["comment"] = {"action": "created", "comment_id": comment_id}
     path.write_text(json.dumps(value), encoding="utf-8")
@@ -46,7 +46,7 @@ def aborted(loop: Any, env: Any, kit: Any, tmp_path: Path, clock: list[datetime]
             seats=[kit.seat(head, rerun=False), kit.seat(new_head, "beta")],
         )
     )
-    result = finalized(tmp_path / "finalize.json", kit, comment_id)
+    result = finalized(tmp_path / "finalize.json", kit, comment_id, 2)
     env.gh.merge()
     clock[0] += timedelta(minutes=1)
     loop.finish(run_dir, abort="external: cycle-end GitHub API unavailable")
@@ -108,7 +108,7 @@ def test_reconcile_keeps_the_abort_cutoff_after_held_resource_recovery(
         run_dir = Path(env.start()["run_dir"])
         loop.cycle_begin(run_dir, github=env.github)
         comment_id = env.gh.post_record(kit.round_record(round_, head, "no_fix_needed", []))
-        result = finalized(tmp_path / f"{recovery}-finalize.json", kit, comment_id)
+        result = finalized(tmp_path / f"{recovery}-finalize.json", kit, comment_id, round_)
         env.gh.merge()
         comment = next(item for item in env.gh.comments if item["id"] == comment_id)
         created, updated, merged = comment["created_at"], comment["updated_at"], env.gh.merged_at
@@ -160,7 +160,7 @@ def test_reconcile_refuses_a_finalize_for_another_comment(
     loop: Any, env: Any, kit: Any, aborted: tuple[Path, Path, int]
 ) -> None:
     run_dir, result, comment_id = aborted
-    finalized(result, kit, comment_id + 1)
+    finalized(result, kit, comment_id + 1, 2)
     with pytest.raises(loop.LoopError):
         loop.reconcile(run_dir, finalize_result=result, comment_id=comment_id, github=env.github)
     assert not (run_dir / "reconcile.json").exists()
@@ -177,7 +177,7 @@ def test_reconcile_does_not_adopt_an_earlier_round_at_the_same_head(
     env.gh.merge()
     clock[0] += timedelta(minutes=1)
     loop.finish(run_dir, abort="external: no new cycle-end record")
-    result = finalized(tmp_path / "finalize.json", kit, comment_id)
+    result = finalized(tmp_path / "finalize.json", kit, comment_id, 1)
     with pytest.raises(loop.LoopError):
         loop.reconcile(run_dir, finalize_result=result, comment_id=comment_id, github=env.github)
     assert not (run_dir / "reconcile.json").exists()
@@ -237,7 +237,7 @@ def test_reconcile_cannot_adopt_later_runs_finalization(loop: Any, env: Any, kit
     second = Path(env.start()["run_dir"])
     begun = loop.cycle_begin(second, github=env.github)
     comment_id = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
-    result = finalized(Path(begun["finalize_result_file"]), kit, comment_id)
+    result = finalized(Path(begun["finalize_result_file"]), kit, comment_id, 1)
     env.gh.merge()
     clock[0] += timedelta(minutes=1)
     loop.cycle_end(second, finalize_result=result, github=env.github)

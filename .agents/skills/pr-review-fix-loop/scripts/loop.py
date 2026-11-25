@@ -3464,6 +3464,7 @@ def _read_cycle_finalize(
     requested_path: Path | None,
     record_file: Path | None,
     comment_id: int | None,
+    record_round: int,
 ) -> dict[str, Any]:
     cycle_target = _cycle_target(run_dir, run, cycle)
     preserved = _cycle_end_preserved(
@@ -3526,11 +3527,23 @@ def _read_cycle_finalize(
             error.reason, [{"check": "arguments", "location": str(path), "message": error.reason}]
         ) from error
     mismatches: list[dict[str, Any]] = []
+    result_round = result.get("round")
+    if type(result_round) is not int or result_round != record_round:
+        mismatches.append(
+            {
+                "check": "round",
+                "location": f"{path}#round",
+                "message": "finalize の結果のサイクルとこのサイクルの判断の記録を照合する",
+                "expected": record_round,
+                "actual": result_round,
+            }
+        )
     comment = _finalize_section(result, "comment")
     finalize_comment_id = comment.get("comment_id")
+    # no_fix_needed は投稿済みのコメントの結果なので comment を必須にする。stopped は comment があるときだけ照合する。
     if (
         comment_id is not None
-        and "comment_id" in comment
+        and ("comment_id" in comment or result["outcome"] == "no_fix_needed")
         and (type(finalize_comment_id) is not int or finalize_comment_id != comment_id)
     ):
         mismatches.append(
@@ -5048,6 +5061,7 @@ def cycle_end(
             requested_path=finalize_result,
             record_file=record_file,
             comment_id=comment_id,
+            record_round=cast(int, record["round"]),
         )
         if finalize_file is not None
         else None

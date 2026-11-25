@@ -70,8 +70,10 @@ def test_loop_cycles_link_outputs_without_double_registration(
     )
     record_file = tmp_path / "round-2.json"
     record_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-    env.gh.post_record(record)
-    kit.finalize_result(Path(second["finalize_result_file"]), "no_fix_needed", merged=True)
+    comment = env.gh.post_record(record)
+    kit.finalize_result(
+        Path(second["finalize_result_file"]), "no_fix_needed", merged=True, round_=2, comment_id=comment
+    )
     env.gh.merge()
     loop.cycle_end(run_dir, github=env.github, round_dir=tmp_path, record_file=record_file)
     loop.finish(run_dir)
