@@ -388,7 +388,7 @@ issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`prev
 - `status` は書き込まずに `pending_cycle_end`（`cycle`）を報告し、`next` を `cycle-end --run <run_dir>` にする。
 - `start --continue-from`・`--launch-from` は、前の run に `pending_cycle_end` が残っていれば何も変えずに拒否し、前の run での完了を案内する（`next_command` は `finish --run <前の run>`。`finish` が未完了の保存を完了する）。終わった run に残っている場合は `finish`・`recover` が完了できなかった記録の不備なので、issue-to-pr はこの案内に従わず記録を保全して止まる。
 - `pending_cycle_end.record` を読めない・サイクル番号が最後のサイクルの記録と合わないときは、推測で完了せず、記録を保全して拒否する（`record_unreadable`）。
-- 呼び出し元（issue-to-pr の `run_record.py`）は、`pending_cycle_end` が残る run を `loop-chain` に記録せず（`pending_cycle_end` で拒否）、`loop-chain-status --current-run` は `pending_cycle_end` を返す。`cycles_used` は `cycle-*.json` の件数で、`cycle-begin` がサイクルの開始時に `cycle-<n>.json` を書くため、完了の前後で変わらない。完了するまで残るのは、ディスク上のそのサイクルの記録が `planning` のままで、終えた記録が `pending_cycle_end.record` にだけあること。
+- 呼び出し元（issue-to-pr の `run_record.py`）は、`pending_cycle_end` が残る run を `loop-chain` に記録せず（`pending_cycle_end` で拒否）、`loop-chain-status --current-run` は `pending_cycle_end` を返す。`cycles_used` は `cycle-1.json` から連番で存在する `cycle-<n>.json` の件数（`cycle-<n>.finalize.json` などは数えない）で、`cycle-begin` がサイクルの開始時に `cycle-<n>.json` を書くため、完了の前後で変わらない。完了するまで残るのは、ディスク上のそのサイクルの記録が `planning` のままで、終えた記録が `pending_cycle_end.record` にだけあること。
 
 **状態の出力（`status`・`cycle-end` の `cycle_limit`）**
 

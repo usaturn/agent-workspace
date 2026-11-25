@@ -184,7 +184,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 **同じ起動の中での作り直し**
 
-- 単独起動では、前の run を閉じてロックが解放されたことを確認し、`status --run <run_dir>` の `cycles_remaining` が 1 以上の場合だけ、元のオプションに `--continue-from <前の run_dir>` と `--failure-signature <分類>:<対象>:<要点>` を必ず足して `start` する。`--max-cycles` は残りの枠ではなく元の指定のままにする。2 つの引数は利用者のオプションではなく、司令塔が渡す内部の文脈であり、「起動」の「オプションを足さない」の例外である。`--failure-signature` には前の run を閉じた原因を、[recoverable-failures.md の「上限」](../../recoverable-failures.md#上限) の書式（1 行、空白なし）で渡す。利用者が新しく起動した依頼には前の run を引き継がない。
+- 作り直す前に、[issue-to-pr の 5 章の 6](../issue-to-pr/SKILL.md) の「新しい run」と同じく、終わった run の最後のサイクルの finalize の結果とその隣の試行の記録（`.attempts.json`）を読み、投稿の成否が不明なら PR のコメント一覧で同じ `round`・HEAD の自分の記録を読み取りで探し、確認できなければ作り直さない（条件 3）。単独起動では、前の run を閉じてロックが解放されたことを確認し、`status --run <run_dir>` の `cycles_remaining` が 1 以上の場合だけ、元のオプションに `--continue-from <前の run_dir>` と `--failure-signature <分類>:<対象>:<要点>` を必ず足して `start` する。`--max-cycles` は残りの枠ではなく元の指定のままにする。2 つの引数は利用者のオプションではなく、司令塔が渡す内部の文脈であり、「起動」の「オプションを足さない」の例外である。`--failure-signature` には前の run を閉じた原因を、[recoverable-failures.md の「上限」](../../recoverable-failures.md#上限) の書式（1 行、空白なし）で渡す。利用者が新しく起動した依頼には前の run を引き継がない。
 - `--issue-number` 付きで issue-to-pr から呼ばれた run では `--continue-from` と `--failure-signature` を使わず、`loop_args` にも足さない。issue-to-pr の 5 章の 6 に従い、そちらの `loop-chain` で上限を数える。
 - `start` の `next` へ進む前に `same_failure` を読む。`mechanical_retry_exhausted` が真なら、同じ入力・同じ手段の機械的な再試行を重ねず、[recoverable-failures.md の「上限」](../../recoverable-failures.md#上限) に従って別の是正を評価する。
 - `--continue-from` なしの `start` の `notes` に同じ PR の未マージの末尾の run が出たら、この依頼の run か照合する。同じ起動の中の作り直しだったと確認できた場合は、いま作った run を `finish --abort` で閉じ、ロックの解放を確かめ、引き継ぐべき前の run を `--continue-from` に渡して始め直す。新しい依頼なら `notes` だけを根拠に引き継がない。

@@ -359,6 +359,8 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 
 `wait` は上限 `limit_seconds`、経過時間 `elapsed_seconds`、照合回数 `checks`（最初の照合と待機後の読み直し。工程間の通常の確認は足さない）、待った理由を順に並べた `history`、上限で打ち切ったかを示す `exhausted` を持つ。打ち切りでは `stopped` と最後の `wait_for`、投稿済みなら `comment` が残る。マージには進まず、実行予算が残り、`ci` なら `gh pr checks <PR> --repo <repo>` で実行中・待機中の検査が前回より減った場合、`mergeable` なら間をおいた場合だけ、同じ記録・本文・実証で 1 回再実行できる。投稿済みなら同じサイクルのコメントの更新になる。CI が進んでいない、または再試行できないときは最終停止の条件 1 で止まる。
 
+`finalize.py` は `--result-file` の隣に `<result-file>.attempts.json` を書く。新規の POST を送る直前に `post`、マージを要求する直前とマージ済みを観測したときに `merge` を記録する。同じ PR・round・HEAD の記録がある再実行は、POST・PATCH・マージの要求を送らず、読み取りで照合する。記録を書けないときは何も送らずに止まる（`attempt_save`）。やり直しでは同じ `--result-file` を渡す。
+
 ### 待機を打ち切る停止と復旧
 
 | `blocked_by` | 原因 | 次の操作 |
@@ -371,9 +373,9 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 | `ci_unknown` | CI 一覧が空、取得結果の形や状態が不明などで判定できない | `gh pr checks` で CI の登録と検査の形・結果を確かめ、報告して止まる。結果が無くても待たない |
 | `ci_no_success` | 失敗も未完了も無いが、成功が 1 件も無い（`NEUTRAL`・`SKIPPED` だけ） | `ci_unknown` と同じ |
 | `record_changed` | 投稿・更新した呼び出しで、マージ前または Issue 更新前の照合で別のコメント ID を指す、または記録や履歴が食い違う | コメント ID と不一致を報告して止まる。マージ済みなら `merged: true` も保持する。再投稿・再マージ・Issue の更新は行わない |
-| `record_unconfirmed` | 投稿・更新した呼び出しで、マージ前または後に一覧を読み直しても投稿した ID と同サイクルの自分の記録がどちらも無い。またはマージ確認後にコメント一覧を取得できない | コメント ID を保持する。未マージなら、一時的な読み取り失敗と同様に、間をおいて保持した ID の記録が入力と一致することを読み取りで確認できた場合だけ、同じ入力で `finalize.py` を 1 回再実行する（同じサイクルのコメントの更新）。マージ済みなら `merged: true` も保持し、さらに同じ HEAD のマージを読み取りで確認する。確認できた場合だけ同じ入力で 1 回再実行し、記録と履歴を照合して Issue の更新だけを行う。確認できなければ止まり、投稿・マージは重ねない |
+| `record_unconfirmed` | 投稿・更新した呼び出しで、マージ前または後に一覧を読み直しても投稿した ID と同サイクルの自分の記録がどちらも無い。またはマージ確認後にコメント一覧を取得できない。または POST の応答を失い一覧に無い、または前回の投稿の試行の記録（`<result-file>.attempts.json`）があるのに一覧に無い（投稿の成否が不明） | コメント ID を保持する。未マージなら、一時的な読み取り失敗と同様に、間をおいて保持した ID の記録が入力と一致することを読み取りで確認できた場合だけ、同じ入力で `finalize.py` を 1 回再実行する（同じサイクルのコメントの更新）。マージ済みなら `merged: true` も保持し、さらに同じ HEAD のマージを読み取りで確認する。確認できた場合だけ同じ入力で 1 回再実行し、記録と履歴を照合して Issue の更新だけを行う。確認できなければ止まり、投稿・マージは重ねない。投稿の成否が不明なら、60 秒以上おいて同じ入力・同じ `--result-file` で再実行する。試行の記録があるので投稿せず照合だけを行う。読み直しは 2 回まで。見つからないまま上限に達したら止まり（条件 3）、ループでは `finish --abort` で根拠を記録して閉じる |
 | `base_conflict` | `mergeable: CONFLICTING` で base と競合 | 同じ入力で再実行しない。ループに返して `pr-review-fix-loop/references/base-conflict.md` の手順へ進む。単独なら `stopped` とし、次の操作にその手順を示す |
-| `merge_unconfirmed` | マージを要求した後、同じ HEAD のマージを確認できない | 下の読み取り専用の照合に従う。マージを再送しない |
+| `merge_unconfirmed` | マージを要求した後、または開始時にマージ済みだった PR の最後の読み直しで、同じ HEAD のマージを確認できない | 下の読み取り専用の照合に従う。マージを再送しない。再実行は試行の記録（`merge`）により確認専用の経路に入り、投稿・マージの要求を送らない |
 
 `merge_requested: true` はマージ要求の直前に立つフラグで、成功の証拠ではない。マージ済みを確認できない場合は通常のマージ経路へ戻らず、間をおいて `gh pr view <PR> --repo <repo> --json state,mergedAt,headRefOid` で読み取る。`state: MERGED`、`mergedAt` あり、`headRefOid` が実証の HEAD と一致する場合に限り、必要なら同じ入力で `finalize.py` のマージ済みの経路に入り、Issue 更新だけを復旧する。それ以外は観測した state・HEAD と未確認の結果を分けて報告し、止まる。Issue 更新に失敗しても `merged: true` を隠さず、マージ済みと未完了の Issue を分けて報告する。
 
@@ -389,7 +391,7 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 - `evidence` の形や HEAD の写しが違うだけなら、元のログが記録の `reviewed_head` と終了コード 0 を示す場合だけ、そのログから実証ファイルを作り直す。ログが別の HEAD の検証なら、`reviewed_head` で正式検証を実行し直して実証を作る。実際に `exit_code` が 0 でない場合はファイルだけを作り直さない。一時的な環境の失敗なら同じ HEAD で正式検証を再実行し、コード・テストの失敗なら修正して新しい commit をレビューに回す。`exit_code` は書き換えない。
 - `record`・`body` は自分の記録・本文を直し、`review_records.py validate` を通す。`against_history` で今回の記録の欄に問題があるなら `fold` で最新の履歴を読み直して記録を作り、`validate --comments-file` で照合する。ほかのエージェントの記録・番号の大きいサイクルを指すなら上書きせず止まる（条件 3）。`history` は壊れた過去の記録を保全して利用者に修復・削除を求め、`duplicate_round` は重複するコメント ID を示して止まる。`finalize.py` や `upsert_pr_comment.py` に除外する ID は渡せない。
 - PR の状態・HEAD・CI、コメント一覧、関連 Issue の状態の読み取りだけを行う工程で、`gh` の失敗や JSON の読み取り失敗が一時的に起きた場合は、間をおいて同じ入力で `finalize.py` を 1 回だけ再実行できる。未マージで書き込み前なら、書き込んでいないことを確認してから再実行する。投稿済みなら、保持したコメント ID の記録が入力と一致することを読み取りで確認してから再実行する（同じサイクルのコメントの更新になる）。`merged: true` なら、マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。投稿・マージは重ねない。記録が無い・食い違う場合は再実行しない。状況コメントの投稿 helper が書き込みの前に拒否した場合（helper の中の読み取りの失敗、直前の検査の後に HEAD が動いた・PR が閉じられた）も、`kind` は `rejected` で同じ操作を返す。何も書き込んでいないので、再実行の最初の検査が原因（`head_moved`・`not_open` など）を確定する。マージ要求後にマージを確認できない場合は `merge_unconfirmed`、投稿・更新した呼び出しでマージ確認後にコメント一覧を取得できない場合は `record_unconfirmed` の手順に従う。
-- 投稿の `kind`・`cause` は `round-records.md` 6 章の手順に従う。`post_unknown` は読み取り専用で照合し、`patch_unknown` は重ねて書き込まない。`no_fix_needed` 以外の記録の投稿には `upsert_pr_comment.py` を使う。
+- 投稿の `kind`・`cause` は `round-records.md` 6 章の手順に従う。`finalize.py` の結果の `post_unknown` のうち `not_found`・`read_failed` は `blocked_by: record_unconfirmed` の手順に従う（`round-records.md` 6 章の単独の CLI の手順は使わない）。`post_unknown` は読み取り専用で照合し、`patch_unknown` は重ねて書き込まない。`no_fix_needed` 以外の記録の投稿には `upsert_pr_comment.py` を使う。
 
 ## 4. 既存PRだけに反映・後片付け
 
