@@ -17,11 +17,23 @@ in-process に動かし、親 #1281 の受け入れ条件の表の「観察で�
 終了コード: 0 = すべての確認が passed、1 = failed が 1 件以上、2 = 入力の誤り（`--output` が既にある場合を含む）。
 tool root はこのファイルの置き場所から決める（cwd や固定のパスは使わない）ので、別の checkout にコピーした
 スクリプトではなく、その checkout の中のスクリプトを実行すれば、その checkout の helper を読む。
+
+実起動の調査（司令塔が実際の担当を起動する確認）につなぐ 2 段の入口（`run` の全件には含めない）::
+
+    ... convergence_baseline.py live prepare --output <dir> [--entrance single|issue] \\
+        [--controller-runtime claude-code|pi]
+    ... convergence_baseline.py live finish --output <dir>
+
+`prepare` は必須の Fix が 3 回続いて tally が初回調査の開始を返したところで止まり、`<dir>/live/handoff.json` に続きに
+要る値と偽の gh の状態を書く。司令塔が `request_dir` の依頼を作り、実際の CLI（`loop.py investigation --mark ...`）で
+調査の状態を記録した後、`finish` が `run.json` の調査の状態を読んで続きを実行し、`<dir>/live/results.json` に書く。
+`finish` は調査の状態を書き換えず、`result.json`・`verdict.json` も書かない。
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib.util
 import io
 import json
@@ -35,7 +47,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 # helper の読み込みで __pycache__ を checkout に残さない。Herdr のペインの名前は実在のセッションの状態なので、
 # start が変えないように外す。GIT_* は git -C の対象を上書きするので外す
@@ -668,25 +680,49 @@ class Investigated:
     actions: list[str]
 
 
-def reach_investigation(
-    ctx: Context, run: Path, *, recommendation: str, lead_cycles: int = 0, verdict: str = "adopt"
-) -> Investigated:
-    """必須の Fix が 3 回続くまでサイクルを進め、初回調査を completed・停止確認済み・裁定ありで記録する。
+def reach_start(ctx: Context, run: Path, *, lead_cycles: int = 0) -> tuple[list[Cycle], list[str]]:
+    """必須の Fix が 3 回続くまでサイクルを進め、3 回目の tally（初回調査の開始を返す）で止める。
 
     lead_cycles は先頭に置く、必須ではない Fix（`N:`）だけのサイクルの数（連続を数え始める前の回）。
-    戻り値の third は tally まで終えた 3 回目のサイクルで、続きの push（通常・構造修正）は呼び出し側が行う。
+    戻り値は (進めたサイクル（最後が tally まで終えた 3 回目）, 各サイクルの investigation.action)。
     """
+    cycles: list[Cycle] = []
     actions: list[str] = []
     for _ in range(lead_cycles):
         lead = plan_cycle(ctx, run, next_round(ctx), lambda head: [non_required_fix(head)])
         actions.append(str(lead.counted["investigation"]["action"]))
         close_cycle(ctx, lead)
+        cycles.append(lead)
     for _ in range(2):
         earlier = plan_cycle(ctx, run, next_round(ctx), lambda head: [required_fix(head)])
         actions.append(str(earlier.counted["investigation"]["action"]))
         close_cycle(ctx, earlier)
+        cycles.append(earlier)
     third = plan_cycle(ctx, run, next_round(ctx), lambda head: [required_fix(head)])
     actions.append(str(third.counted["investigation"]["action"]))
+    cycles.append(third)
+    return cycles, actions
+
+
+def expect_trigger_actions(ctx: Context, actions: Sequence[str]) -> None:
+    """必須の Fix 3 回の採否の investigation.action（親の行 2: 3 回連続で一度だけ起動する）。"""
+    ctx.expect_equal(
+        ["2"],
+        "必須の Fix が 1・2・3 回目の採否の investigation.action が none・none・start（3 回連続で一度だけ起動する）",
+        ["none", "none", "start"],
+        list(actions),
+    )
+
+
+def reach_investigation(
+    ctx: Context, run: Path, *, recommendation: str, lead_cycles: int = 0, verdict: str = "adopt"
+) -> Investigated:
+    """必須の Fix が 3 回続くまでサイクルを進め、初回調査を completed・停止確認済み・裁定ありで記録する。
+
+    戻り値の third は tally まで終えた 3 回目のサイクルで、続きの push（通常・構造修正）は呼び出し側が行う。
+    """
+    cycles, actions = reach_start(ctx, run, lead_cycles=lead_cycles)
+    third = cycles[-1]
     request_dir = Path(third.counted["investigation"]["request_dir"])
     result_file, verdict_file = run_investigation(
         ctx, run, request_dir, third.head, status="completed", recommendation=recommendation, verdict=verdict
@@ -740,6 +776,49 @@ def structural_push(
     if decline is not None:
         options["decline_extension"] = decline
     return end_cycle(ctx, run_dir, round_number, head, decisions, pushed=pushed, **options)
+
+
+def observe_first_extension(ctx: Context, run_dir: Path, ended: Mapping[str, Any]) -> dict[str, Any] | None:
+    """初回調査の構造修正の push（後段の確認は未完了）の cycle_end の結果から、一度目の延長（親の行 7・8）を観測する。
+
+    延長の記録（run.json の cycle_limit.extension）を返す。作り直した run が引き継ぐ値と比べるために使う。
+    """
+    limit = ended["cycle_limit"]
+    extension = limit["extension"]
+    ctx.expect(
+        ["8"],
+        "構造修正の push で cycle_limit.effective が 3 から 5 になる（source は default のまま）",
+        "effective が 5、extended が true、extension の before が 3・after が 5、source が default・requested が 3",
+        {
+            "effective": limit["effective"],
+            "extended": limit["extended"],
+            "before": extension["before"] if extension is not None else None,
+            "after": extension["after"] if extension is not None else None,
+            "source": limit["source"],
+            "requested": limit["requested"],
+        },
+        limit["effective"] == 5
+        and limit["extended"] is True
+        and extension is not None
+        and (extension["before"], extension["after"]) == (3, 5)
+        and (limit["source"], limit["requested"]) == ("default", 3),
+    )
+    ctx.expect_equal(
+        ["7"],
+        "後段の確認が未完了のままでも延長され、extension.pending が渡した内容（改行・日本語）のまま残る",
+        PENDING,
+        extension["pending"] if extension is not None else None,
+    )
+    after_extension = saved_run(run_dir)
+    ctx.expect(
+        ["8"],
+        "延長しても run は終わらず、次は cycle-begin に進む（修正した HEAD の再レビューへ）",
+        "result が null で、next が cycle-begin",
+        {"result": after_extension["result"], "next": ended["next"]},
+        after_extension["result"] is None and "cycle-begin" in ended["next"],
+    )
+    recorded: dict[str, Any] | None = after_extension["cycle_limit"]["extension"]
+    return recorded
 
 
 def close_cycle_by_record_file(ctx: Context, cycle: Cycle) -> dict[str, Any]:
@@ -890,6 +969,7 @@ def report_readings(
     """終端の `status --run`・サイクルの記録・偽の gh の判断の記録・loop-chain-status と loop-chain の出力から、
     SKILL.md「最終報告」の「未マージで終わる起動」の 1〜10 が名指す値を読む。報告の文面は作らない。
     status_chain（loop-chain-status の出力）と record_chain_output（loop-chain の出力）は入口 issue だけ。
+    runs を返すのは loop-chain（loop-chain-status の出力に runs は無い）なので、1 の runs はそちらから読む。
     """
     launch: Mapping[str, Any] = status["launch"]
     limit: Mapping[str, Any] = status["cycle_limit"]
@@ -903,7 +983,8 @@ def report_readings(
     first.values["cycles_per_run"] = [len(cycles.get(run_id, [])) for run_id in launch["runs"]]
     if status_chain is not None:
         first.take("loop-chain-status.cycles_used", status_chain, "cycles_used")
-        first.take("loop-chain-status.runs", status_chain, "runs")
+    if record_chain_output is not None:
+        first.take("loop-chain.runs", record_chain_output, "runs")
 
     # 2. 報告対象のレビュー（launch.reviews の最後の項目）
     second = readings[2]
@@ -940,12 +1021,11 @@ def report_readings(
             if str(decision_id) not in readable_ids:
                 third.unreadable.append(f"判断 {decision_id}（PR の判断の記録に無い）")
 
-    # 4. Skip の件数（報告対象のサイクルの planning の state 別の件数）
+    # 4. Skip の件数（報告対象のサイクルの planning の state 別の件数）。state 別の件数は、その回にある state の
+    # キーだけを持つので、skip のキーが無ければ件数を読めなかった入力にする（0 件として読み替えない）
     fourth = readings[4]
     counts = cast(dict[str, int], planning["decisions"]["state"]) if planning is not None else None
-    fourth.take(
-        "planning.decisions.state.skip", {"skip": counts.get("skip", 0)} if counts is not None else None, "skip"
-    )
+    fourth.take("planning.decisions.state.skip", counts, "skip")
 
     # 5. 前のサイクル由来の件数（必須の Fix の reason を、報告対象の判断の記録から読む）
     fifth = readings[5]
@@ -1271,8 +1351,80 @@ def investigation_failed(ctx: Context) -> None:
         sub.guarded(lambda sub=sub, variant=variant: _investigation_failed_variant(sub, variant))
 
 
+FAILED_ROWS: tuple[str, ...] = ("6", "10", "反例: 構造修正なしの自動延長")
+
+
+def observe_failed_continuation(
+    ctx: Context, cycle: Cycle, *, result_file: Path, verdict_file: Path, label: str
+) -> None:
+    """初回調査が失敗・期限切れ・起動不能で終わった後の続き（親の行 6・10・反例「構造修正なしの自動延長」）。
+
+    cycle は調査を起動した回（tally まで終えている）。参照する確認表で --structural-fix の cycle_end が拒否され、
+    付けない cycle_end で延長なしの終端になることを観測する。run を閉じる処理は呼び出し側が行う。
+    """
+    rows = FAILED_ROWS
+    run = cycle.run_dir
+    # 構造修正の push に --structural-fix を付けると拒否される
+    ctx.mark(rows, label + "構造修正の push を --structural-fix 付きで cycle_end する", "終了コード 2 で拒否される")
+    pushed = push_fix(ctx, "構造修正")
+    post_record(ctx, cycle.round_number, cycle.head, cycle.decisions, pushed)
+    write_checks_file(ctx, pushed, result_file=result_file, verdict_file=verdict_file)
+    rejection = refused(lambda: LOOP.cycle_end(run, github=ctx.env.github, pushed_sha=pushed, structural_fix=True))
+    ctx.expect(
+        rows,
+        label + "構造修正の根拠にならない初回調査では --structural-fix の cycle_end が拒否される",
+        "LoopError の終了コード 2（run.json は書き換えない）",
+        describe_error(rejection) if rejection is not None else "受け付けられた",
+        rejection is not None and rejection.code == 2,
+    )
+    after_refusal = saved_run(run)
+    ctx.expect(
+        rows,
+        label + "拒否された cycle_end は構造修正の push も結果も記録しない",
+        "launch.structural_pushes が空で result が null",
+        {"structural_pushes": after_refusal["launch"]["structural_pushes"], "result": after_refusal["result"]},
+        after_refusal["launch"]["structural_pushes"] == [] and after_refusal["result"] is None,
+    )
+    # 既存の手順（通常の cycle_end）では受け付けられ、上限は延びない
+    ctx.mark(rows, label + "--structural-fix を付けずに同じ cycle_end を呼ぶ", "受け付けられて上限は延びない")
+    ended = end_cycle(ctx, run, cycle.round_number, cycle.head, cycle.decisions, pushed=pushed, post=False)
+    limit = ended["cycle_limit"]
+    ctx.expect(
+        rows,
+        label + "通常の cycle_end は受け付けられ、cycle_limit.effective が 3 のまま延長しない",
+        "outcome が fixes_pushed、effective が 3、extended が false、not_extended_reason が no_structural_push",
+        {
+            "outcome": ended["outcome"],
+            "effective": limit["effective"],
+            "extended": limit["extended"],
+            "not_extended_reason": limit["not_extended_reason"],
+        },
+        ended["outcome"] == "fixes_pushed"
+        and limit["effective"] == 3
+        and limit["extended"] is False
+        and limit["not_extended_reason"] == "no_structural_push",
+    )
+    saved = saved_run(run)
+    last_decision = saved["cycle_limit"]["last_decision"]
+    ctx.expect(
+        rows,
+        label + "run.json の cycle_limit.last_decision が構造修正なしを示し、延長の記録が無い",
+        "last_decision.reason が no_structural_push、extension が null、通算 3 サイクルで cycle_limit の終了",
+        {
+            "last_decision": last_decision["reason"] if last_decision is not None else None,
+            "extension": saved["cycle_limit"]["extension"],
+            "ended_by": saved["result"]["ended_by"] if saved["result"] is not None else None,
+        },
+        last_decision is not None
+        and last_decision["reason"] == "no_structural_push"
+        and saved["cycle_limit"]["extension"] is None
+        and saved["result"] is not None
+        and saved["result"]["ended_by"] == "cycle_limit",
+    )
+
+
 def _investigation_failed_variant(ctx: Context, variant: str) -> None:
-    rows = ["6", "10", "反例: 構造修正なしの自動延長"]
+    rows = FAILED_ROWS
     label = f"[{variant}] "
     ctx.mark(rows, label + "既定の上限で必須の Fix を 2 サイクル進める", "2 サイクルが終わる")
     run = start_run(ctx)
@@ -1308,63 +1460,7 @@ def _investigation_failed_variant(ctx: Context, variant: str) -> None:
         {"verdict_file_exists": verdict_file.is_file(), "recorded_verdict": investigation["verdict"]},
         verdict_file.is_file() and investigation["verdict"] is None,
     )
-    # 構造修正の push に --structural-fix を付けると拒否される
-    ctx.mark(rows, label + "構造修正の push を --structural-fix 付きで cycle_end する", "終了コード 2 で拒否される")
-    pushed = push_fix(ctx, "構造修正")
-    post_record(ctx, 3, third.head, third.decisions, pushed)
-    write_checks_file(ctx, pushed, result_file=result_file, verdict_file=verdict_file)
-    rejection = refused(lambda: LOOP.cycle_end(run, github=ctx.env.github, pushed_sha=pushed, structural_fix=True))
-    ctx.expect(
-        rows,
-        label + "構造修正の根拠にならない初回調査では --structural-fix の cycle_end が拒否される",
-        "LoopError の終了コード 2（run.json は書き換えない）",
-        describe_error(rejection) if rejection is not None else "受け付けられた",
-        rejection is not None and rejection.code == 2,
-    )
-    after_refusal = saved_run(run)
-    ctx.expect(
-        rows,
-        label + "拒否された cycle_end は構造修正の push も結果も記録しない",
-        "launch.structural_pushes が空で result が null",
-        {"structural_pushes": after_refusal["launch"]["structural_pushes"], "result": after_refusal["result"]},
-        after_refusal["launch"]["structural_pushes"] == [] and after_refusal["result"] is None,
-    )
-    # 既存の手順（通常の cycle_end）では受け付けられ、上限は延びない
-    ctx.mark(rows, label + "--structural-fix を付けずに同じ cycle_end を呼ぶ", "受け付けられて上限は延びない")
-    ended = end_cycle(ctx, run, 3, third.head, third.decisions, pushed=pushed, post=False)
-    limit = ended["cycle_limit"]
-    ctx.expect(
-        rows,
-        label + "通常の cycle_end は受け付けられ、cycle_limit.effective が 3 のまま延長しない",
-        "outcome が fixes_pushed、effective が 3、extended が false、not_extended_reason が no_structural_push",
-        {
-            "outcome": ended["outcome"],
-            "effective": limit["effective"],
-            "extended": limit["extended"],
-            "not_extended_reason": limit["not_extended_reason"],
-        },
-        ended["outcome"] == "fixes_pushed"
-        and limit["effective"] == 3
-        and limit["extended"] is False
-        and limit["not_extended_reason"] == "no_structural_push",
-    )
-    saved = saved_run(run)
-    last_decision = saved["cycle_limit"]["last_decision"]
-    ctx.expect(
-        rows,
-        label + "run.json の cycle_limit.last_decision が構造修正なしを示し、延長の記録が無い",
-        "last_decision.reason が no_structural_push、extension が null、通算 3 サイクルで cycle_limit の終了",
-        {
-            "last_decision": last_decision["reason"] if last_decision is not None else None,
-            "extension": saved["cycle_limit"]["extension"],
-            "ended_by": saved["result"]["ended_by"] if saved["result"] is not None else None,
-        },
-        last_decision is not None
-        and last_decision["reason"] == "no_structural_push"
-        and saved["cycle_limit"]["extension"] is None
-        and saved["result"] is not None
-        and saved["result"]["ended_by"] == "cycle_limit",
-    )
+    observe_failed_continuation(ctx, third, result_file=result_file, verdict_file=verdict_file, label=label)
     finish_run(ctx, run)
     if ctx.entrance == "issue":
         ctx.mark(rows, label + "終端を loop-chain に記録する", "延長しない上限が連鎖に写る")
@@ -1412,12 +1508,7 @@ def extend_limit(ctx: Context) -> None:
     ctx.mark(["2"], "既定の上限で必須の Fix を 3 サイクル進め、初回調査を記録する", "3 回目の採否で調査が始まる")
     first = start_run(ctx)
     reached = reach_investigation(ctx, first, recommendation="fix_structure")
-    ctx.expect_equal(
-        ["2"],
-        "必須の Fix が 1・2・3 回目の採否の investigation.action が none・none・start（3 回連続で一度だけ起動する）",
-        ["none", "none", "start"],
-        reached.actions,
-    )
+    expect_trigger_actions(ctx, reached.actions)
     ctx.mark(["7", "8"], "構造修正を push する（後段の確認は未完了）", "cycle_end が受け付けられて上限が延びる")
     ended = structural_push(
         ctx,
@@ -1428,41 +1519,7 @@ def extend_limit(ctx: Context) -> None:
         investigation_dir=reached.request_dir,
         pending=PENDING,
     )
-    limit = ended["cycle_limit"]
-    extension = limit["extension"]
-    ctx.expect(
-        ["8"],
-        "構造修正の push で cycle_limit.effective が 3 から 5 になる（source は default のまま）",
-        "effective が 5、extended が true、extension の before が 3・after が 5、source が default・requested が 3",
-        {
-            "effective": limit["effective"],
-            "extended": limit["extended"],
-            "before": extension["before"] if extension is not None else None,
-            "after": extension["after"] if extension is not None else None,
-            "source": limit["source"],
-            "requested": limit["requested"],
-        },
-        limit["effective"] == 5
-        and limit["extended"] is True
-        and extension is not None
-        and (extension["before"], extension["after"]) == (3, 5)
-        and (limit["source"], limit["requested"]) == ("default", 3),
-    )
-    ctx.expect_equal(
-        ["7"],
-        "後段の確認が未完了のままでも延長され、extension.pending が渡した内容（改行・日本語）のまま残る",
-        PENDING,
-        extension["pending"] if extension is not None else None,
-    )
-    after_extension = saved_run(first)
-    ctx.expect(
-        ["8"],
-        "延長しても run は終わらず、次は cycle-begin に進む（修正した HEAD の再レビューへ）",
-        "result が null で、next が cycle-begin",
-        {"result": after_extension["result"], "next": ended["next"]},
-        after_extension["result"] is None and "cycle-begin" in ended["next"],
-    )
-    first_extension = after_extension["cycle_limit"]["extension"]
+    first_extension = observe_first_extension(ctx, first, ended)
     # 延長の後に run を作り直す
     ctx.mark(["8"], "延長の後に run を閉じて作り直す", "作り直した run が延長の後の上限を持つ")
     finish_run(ctx, first, abort=ABORT_REASON)
@@ -1558,9 +1615,15 @@ def extend_limit(ctx: Context) -> None:
             {"effective": before_limit["effective"], "remaining": before_limit["remaining"]},
             before_limit["effective"] == 5 and before_limit["remaining"] == 1,
         )
-    # 5 回目: 構造修正の印を付けて push しても、延長は二度付かない
+    # 5 回目: 構造修正の印を付けて push しても、延長は二度付かない。最終報告の 4（Skip の件数）が 0 件の読み替えでなく
+    # 件数を読めることを確かめるため、この回（報告対象のレビュー）に skip の判断を 1 件置く
     ctx.mark(["反例: 二度目の延長"], "5 回目の必須の Fix を構造修正として push する", "cycle_end が受け付けられる")
-    fifth = plan_cycle(ctx, second, next_round(ctx), lambda head: [required_fix(head)])
+    fifth = plan_cycle(
+        ctx,
+        second,
+        next_round(ctx),
+        lambda head: [required_fix(head), decision(f"alpha#S-1@{head[:12]}", "skip", "new")],
+    )
     ended5 = structural_push(
         ctx,
         second,
@@ -1659,29 +1722,39 @@ def extend_limit(ctx: Context) -> None:
     )
     # 最終報告「未マージで終わる起動」の 1〜10 が名指す入力を読めるか
     readings = report_readings(ctx, [first, second], status, chained_status, chained)
-    if chained_status is not None:
-        # SKILL.md の最終報告の 1 は「issue-to-pr では loop-chain-status の cycles_used・runs も使える」と書く
+    run_ids = [saved_run(first)["run_id"], saved_run(second)["run_id"]]
+    if chained is not None:
+        # 最終報告の 1 の runs は、終端の loop-chain の出力（連鎖に記録した run の run_id・run_dir）から読む。
+        # loop-chain-status の出力には runs が無く、cycles_used だけを返す
+        chained_runs = chained.get("runs")
         ctx.expect(
             ["12"],
-            "loop-chain-status の出力に、最終報告の 1 が名指す runs がある",
-            "loop-chain-status の出力のキーに runs がある",
-            sorted(chained_status.keys()),
-            "runs" in chained_status,
+            "入口 issue の終端の loop-chain の出力に、最終報告の 1 が名指す runs があり、起動の run と一致する",
+            "runs の run_id が起動の runs（2 件）と同じ順で並ぶ",
+            chained_runs,
+            isinstance(chained_runs, list)
+            and [entry["run_id"] for entry in cast(list[dict[str, Any]], chained_runs)] == run_ids,
         )
     fix_ids = {
         5: [item["id"] for item in fifth.decisions if item["state"] == "fix"],
         4: [item["id"] for item in fourth.decisions if item["state"] == "fix"],
     }
     extension_sha = final_limit["extension"]["structural_sha"] if final_limit["extension"] is not None else None
+    skip_count = sum(1 for item in fifth.decisions if item["state"] == "skip")
+    chain_ok = ctx.entrance == "single" or (
+        readings[1].values.get("loop-chain-status.cycles_used") == 5
+        and [entry["run_id"] for entry in readings[1].values.get("loop-chain.runs", [])] == run_ids
+    )
     value_ok: dict[int, bool] = {
-        1: readings[1].values.get("launch.runs") == [saved_run(first)["run_id"], saved_run(second)["run_id"]]
+        1: readings[1].values.get("launch.runs") == run_ids
         and readings[1].values.get("cycles_per_run") == [3, 2]
-        and readings[1].values.get("launch.cycles_consumed") == 5,
+        and readings[1].values.get("launch.cycles_consumed") == 5
+        and chain_ok,
         2: readings[2].values.get("launch.reviews[-1].run_id") == saved_run(second)["run_id"]
         and readings[2].values.get("launch.reviews[-1].cycle") == 2
         and readings[2].values.get("launch.reviews[-1].head") == fifth.head,
         3: readings[3].values.get("launch.reviews[-1].required") == fix_ids[5],
-        4: readings[4].values.get("planning.decisions.state.skip") == 0,
+        4: skip_count == 1 and readings[4].values.get("planning.decisions.state.skip") == skip_count,
         5: bool(reasons := readings[5].values.get("判断の記録の必須の Fix の reason"))
         and all(str(reason).startswith("H:") for reason in reasons),
         6: [
@@ -1702,19 +1775,17 @@ def extend_limit(ctx: Context) -> None:
     }
     # 4 回目のサイクルの採否は PR の判断の記録に無いので、それに頼る入力（以前の必須の判断 ID の照合）は読めない
     expected_unreadable: dict[int, list[str]] = {number: [] for number in range(1, 11)}
-    expected_unreadable[1] = ["loop-chain-status.runs"] if ctx.entrance == "issue" else []
     expected_unreadable[3] = [f"判断 {fix_ids[4][0]}（PR の判断の記録に無い）"]
     for number in range(1, 11):
         reading = readings[number]
-        shown = [name for name in reading.unreadable if name != "loop-chain-status.runs"]
-        wanted = [name for name in expected_unreadable[number] if name != "loop-chain-status.runs"]
+        wanted = expected_unreadable[number]
         ctx.expect(
             ["12"],
             f"最終報告（未マージで終わる起動）の {number}（{REPORT_TITLES[number]}）の入力を、helper の出力から読める",
             f"値が読め、読めない入力は {wanted}"
             + ("（4 回目の採否は PR の判断の記録から読めないので「読めない」と記録する）" if number == 3 else ""),
             reading.summary(),
-            shown == wanted and value_ok[number],
+            reading.unreadable == wanted and value_ok[number],
         )
 
 
@@ -2005,21 +2076,20 @@ def no_extension(ctx: Context) -> None:
         sub.guarded(lambda sub=sub, action=action: action(sub))
 
 
-def _no_extension_a(ctx: Context) -> None:
-    rows = ["10", "反例: 構造修正なしの自動延長"]
-    ctx.mark(
-        rows,
-        "(a) 必須の Fix 3 回の後、初回調査（continue_current・adopt）を記録して通常の push で終える",
-        "cycle_end が受け付けられる",
-    )
-    run = start_run(ctx)
-    reached = reach_investigation(ctx, run, recommendation="continue_current")
-    ended = close_cycle(ctx, reached.third)
+NO_EXTENSION_ROWS: tuple[str, ...] = ("10", "反例: 構造修正なしの自動延長")
+
+
+def observe_plain_continuation(ctx: Context, cycle: Cycle, *, label: str) -> None:
+    """初回調査が完了していても、構造修正を push せず通常の修正だけで cycle_end すれば延長しない（親の行 10）。
+
+    cycle は調査を起動した回（tally まで終えている）。run を閉じる処理は呼び出し側が行う。
+    """
+    ended = close_cycle(ctx, cycle)
     limit = ended["cycle_limit"]
-    saved = saved_run(run)
+    saved = saved_run(cycle.run_dir)
     ctx.expect(
-        rows,
-        "(a) 初回調査が完了していても、構造修正を push しなければ上限は延びない"
+        NO_EXTENSION_ROWS,
+        label + "初回調査が完了していても、構造修正を push しなければ上限は延びない"
         "（not_extended_reason が no_structural_push、declined が null）",
         "effective が 3、extended が false、not_extended_reason が no_structural_push、declined が null",
         {
@@ -2036,6 +2106,18 @@ def _no_extension_a(ctx: Context) -> None:
         and saved["result"] is not None
         and saved["result"]["ended_by"] == "cycle_limit",
     )
+
+
+def _no_extension_a(ctx: Context) -> None:
+    rows = NO_EXTENSION_ROWS
+    ctx.mark(
+        rows,
+        "(a) 必須の Fix 3 回の後、初回調査（continue_current・adopt）を記録して通常の push で終える",
+        "cycle_end が受け付けられる",
+    )
+    run = start_run(ctx)
+    reached = reach_investigation(ctx, run, recommendation="continue_current")
+    observe_plain_continuation(ctx, reached.third, label="(a) ")
     finish_run(ctx, run)
     if ctx.entrance == "issue":
         # 予算の超過: 残りの予算より大きい --min-remaining-minutes を渡す
@@ -2251,6 +2333,289 @@ SCENARIOS: dict[str, Callable[[Context], None]] = {
 }
 
 
+# --- 実起動につなぐ live prepare・live finish ----------------------------------------------------------------------
+
+LIVE_SCENARIO = "live"
+# 偽の gh（FakeGitHub）の JSON にできる属性。prepare が handoff.json に書き、finish が新しい FakeGitHub に戻す
+GH_ATTRIBUTES: frozenset[str] = frozenset(
+    {"state", "merged", "merged_head", "merged_at", "mergeable", "mergeable_state", "comments", "_next_id"}
+)
+# 調査が終端の状態（launch_state.TERMINAL_STATES のうち、cancelled を除く 4 つ。cancelled は調査の結果ではない）
+INVESTIGATION_TERMINAL = ("completed", "launch_failed", "failed", "timed_out")
+
+
+class Handoff(_Strict):
+    """prepare が finish に渡す値。run の場所・対象の HEAD・偽の gh の状態・各サイクルの採否と、prepare の確認の結果。
+
+    finish は同じ属性を新しい FakeGitHub に戻し、過去のサイクルの判断の記録を合成し直さない。
+    """
+
+    run_dir: str
+    request_dir: str
+    review_dir: str
+    work: str
+    remote: str
+    head: str
+    base: str
+    entrance: Entrance
+    controller_runtime: ControllerRuntime
+    gh: dict[str, Any]
+    decisions_by_round: dict[str, list[dict[str, Any]]]
+    # finish が同じ環境（LoopEnv・Context）を組み直すための値
+    context_root: str
+    env_root: str
+    parent: str
+    tmp_root: str
+    scratch: str
+    ledger: str | None
+    chain: str | None
+    pushes: int
+    started_at: str
+    checks: list[Check]
+
+    @field_validator("gh")
+    @classmethod
+    def _gh_has_every_attribute(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if frozenset(value) != GH_ATTRIBUTES:
+            raise ValueError(f"gh のキーが偽の gh の属性（{sorted(GH_ATTRIBUTES)}）と違う: {sorted(value)}")
+        return value
+
+
+def gh_snapshot(gh: Any) -> dict[str, Any]:
+    """偽の gh の JSON にできる属性（本文・元の ID を持つコメントと、次に使う ID の採番を含む）。"""
+    return {name: copy.deepcopy(getattr(gh, name)) for name in sorted(GH_ATTRIBUTES)}
+
+
+def restore_context(handoff: Handoff, checks: list[Check]) -> Context:
+    """handoff.json から LoopEnv・FakeGitHub・Context を作り直す（gh の属性を戻す。本文・ID・採番を失わない）。"""
+    remote = Path(handoff.remote)
+    gh = CONFTEST.FakeGitHub(remote)
+    for name in GH_ATTRIBUTES:
+        setattr(gh, name, copy.deepcopy(handoff.gh[name]))
+    env = CONFTEST.LoopEnv(
+        root=Path(handoff.env_root),
+        parent=Path(handoff.parent),
+        remote=remote,
+        work=Path(handoff.work),
+        tmp_root=Path(handoff.tmp_root),
+        github=LOOP.GitHub(gh.runner),
+        gh=gh,
+        run_dirs=[Path(handoff.run_dir)],
+    )
+    return Context(
+        scenario=LIVE_SCENARIO,
+        root=Path(handoff.context_root),
+        env=env,
+        entrance=handoff.entrance,
+        controller_runtime=handoff.controller_runtime,
+        checks=checks,
+        work=Path(handoff.scratch),
+        ledger=Path(handoff.ledger) if handoff.ledger is not None else None,
+        chain=Path(handoff.chain) if handoff.chain is not None else None,
+        pushes=handoff.pushes,
+    )
+
+
+def _live_prepare(ctx: Context, started_at: str, prepared: list[Handoff]) -> None:
+    ctx.mark(
+        ["2"],
+        "既定の上限で必須の Fix を 3 サイクル進める",
+        "3 回目の採否で初回調査の開始（investigation.action が start）を得る",
+    )
+    run = start_run(ctx)
+    cycles, actions = reach_start(ctx, run)
+    expect_trigger_actions(ctx, actions)
+    if actions != ["none", "none", "start"]:
+        return  # 確認は failed で記録済み。調査の依頼を作れないので handoff を書かない
+    third = cycles[-1]
+    request_dir = Path(third.counted["investigation"]["request_dir"])
+    request_dir.mkdir(parents=True, exist_ok=True)  # 司令塔が依頼の一式（request.md・inputs.json）を置く
+    prepared.append(
+        Handoff(
+            run_dir=str(run),
+            request_dir=str(request_dir),
+            review_dir=str(ctx.env.review_dir),
+            work=str(ctx.env.work),
+            remote=str(ctx.env.remote),
+            head=third.head,
+            base=str(ctx.env.base()),
+            entrance=ctx.entrance,
+            controller_runtime=ctx.controller_runtime,
+            gh=gh_snapshot(ctx.env.gh),
+            decisions_by_round={str(cycle.round_number): cycle.decisions for cycle in cycles},
+            context_root=str(ctx.root),
+            env_root=str(ctx.env.root),
+            parent=str(ctx.env.parent),
+            tmp_root=str(ctx.env.tmp_root),
+            scratch=str(ctx.work),
+            ledger=str(ctx.ledger) if ctx.ledger is not None else None,
+            chain=str(ctx.chain) if ctx.chain is not None else None,
+            pushes=ctx.pushes,
+            started_at=started_at,
+            checks=list(ctx.checks),
+        )
+    )
+
+
+def command_live_prepare(args: argparse.Namespace) -> int:
+    output = Path(args.output).resolve()
+    if not _claim_output(output):
+        return 2
+    entrance: Entrance = args.entrance
+    runtime: ControllerRuntime = args.controller_runtime
+    started_at = _timestamp()
+    checks: list[Check] = []
+    live = output / "live"
+    prepared: list[Handoff] = []
+    try:
+        context = make_context(LIVE_SCENARIO, live / "context", entrance, runtime, checks)
+    except Exception as error:
+        checks.append(context_failure(LIVE_SCENARIO, entrance, runtime, error))
+    else:
+        context.guarded(lambda: _live_prepare(context, started_at, prepared))
+    if not prepared:
+        # 調査の依頼を作れる状態にならなかった。handoff は書かず、確認の結果だけを残す
+        return finalize_results(live, checks, started_at)
+    handoff_path = live / "handoff.json"
+    handoff_path.write_text(prepared[0].model_dump_json(indent=2) + "\n", encoding="utf-8")
+    print(
+        json.dumps(
+            {
+                "status": "awaiting_investigation",
+                "handoff": str(handoff_path),
+                "run_dir": prepared[0].run_dir,
+                "request_dir": prepared[0].request_dir,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def expect_comments_preserved(ctx: Context, handoff: Handoff) -> None:
+    """prepare が保存した偽の gh のコメント（ID・本文）が finish の後も同じで、新しい投稿は保存した採番の続き。"""
+    saved: list[dict[str, Any]] = handoff.gh["comments"]
+    now: list[dict[str, Any]] = ctx.env.gh.comments
+    next_id = int(handoff.gh["_next_id"])
+    new_ids = [int(comment["id"]) for comment in now[len(saved) :]]
+    ctx.expect(
+        ["記録"],
+        "prepare が保存した偽の gh のコメントが finish の後も同じ ID・本文で残り、新しい投稿の ID が採番の続きになる",
+        "保存したコメントが先頭にそのまま残り、新しい投稿の ID が保存した次の ID の続き（1 ずつ増える）",
+        {"saved_ids": [comment["id"] for comment in saved], "new_ids": new_ids, "saved_next_id": next_id},
+        now[: len(saved)] == saved and new_ids == [next_id + offset for offset in range(1, len(new_ids) + 1)],
+    )
+
+
+def _live_finish(ctx: Context, handoff: Handoff) -> None:
+    run = Path(handoff.run_dir)
+    round_number = max(int(key) for key in handoff.decisions_by_round)
+    cycle = Cycle(run, round_number, handoff.head, handoff.decisions_by_round[str(round_number)], counted={})
+    ctx.mark(["6"], "司令塔が記録した調査の状態を run.json から読む", "調査が終端で停止確認済み")
+    investigations: list[dict[str, Any]] = saved_run(run)["launch"]["investigations"]
+    item = investigations[-1] if investigations else None
+    result: dict[str, Any] | None = item["result"] if item is not None else None
+    verdict: dict[str, Any] | None = item["verdict"] if item is not None else None
+    state = item["state"] if item is not None else None
+    stop_confirmed = result["stop_confirmed"] if result is not None else None
+    terminal = item is not None and result is not None and state in INVESTIGATION_TERMINAL and stop_confirmed is True
+    observed: dict[str, Any] = {
+        "role": item["role"] if item is not None else None,
+        "state": state,
+        "stop_confirmed": stop_confirmed,
+        "recommendation": result["recommendation"] if result is not None else None,
+        "verdict": verdict["decision"] if verdict is not None else None,
+    }
+    if not terminal:
+        observed["reason"] = "調査が終端でない"
+    ctx.expect(
+        ["6"],
+        "司令塔が記録した初回調査が終端で、停止確認済みになっている（そうでなければ何も進めずに止まる）",
+        "state が completed・launch_failed・failed・timed_out のどれかで、result.stop_confirmed が true",
+        observed,
+        terminal,
+    )
+    if item is None or result is None or not terminal:
+        return
+    request_dir = Path(item["request_dir"])
+    adopts_structure = (
+        verdict is not None and verdict["decision"] == "adopt" and result["recommendation"] == "fix_structure"
+    )
+    if state == "completed" and adopts_structure:
+        # 構造修正を採る裁定: 構造修正の push と延長（3→5）から、修正した HEAD の再レビューへ進める
+        ctx.mark(["7", "8"], "構造修正を push する（後段の確認は未完了）", "cycle_end が受け付けられて上限が延びる")
+        ended = structural_push(
+            ctx,
+            run,
+            cycle.round_number,
+            cycle.head,
+            cycle.decisions,
+            investigation_dir=request_dir,
+            pending=PENDING,
+        )
+        observe_first_extension(ctx, run, ended)
+        pushes: list[dict[str, Any]] = saved_run(run)["launch"]["structural_pushes"]
+        investigation_name = f"{item['kind']}-{item['n']}"
+        ctx.expect(
+            ["7"],
+            "構造修正の push が、根拠にした初回調査の記録に結び付いて残る",
+            f"launch.structural_pushes が 1 件で、investigation が {investigation_name}",
+            [{"sha": push["sha"], "investigation": push["investigation"]} for push in pushes],
+            len(pushes) == 1 and pushes[0]["investigation"] == investigation_name,
+        )
+        ctx.mark(["8"], "延長の後の修正 HEAD で次の cycle_begin に進む", "修正 HEAD の成果を再利用して始められる")
+        next_head = begin_cycle(ctx)
+        ctx.expect(
+            ["8"],
+            "延長の後は、構造修正で push した HEAD の再レビューへ進める（cycle_begin が受け付けられる）",
+            "対象の HEAD が構造修正で push した SHA で、調査を起動した回の HEAD と違う",
+            {"head": next_head, "structural_sha": pushes[-1]["sha"], "triggering_head": cycle.head},
+            next_head == pushes[-1]["sha"] and next_head != cycle.head,
+        )
+        finish_run(ctx, run, abort=ABORT_REASON)
+    elif state == "completed":
+        # 構造修正を採らない裁定・推奨: 延長なしで通常の修正に進む
+        ctx.mark(["10"], "通常の push で cycle_end する", "cycle_end が受け付けられて上限は延びない")
+        observe_plain_continuation(ctx, cycle, label="[live completed] ")
+        finish_run(ctx, run)
+    else:
+        # failed・launch_failed・timed_out: --structural-fix は拒否され、既存の手順に戻る
+        observe_failed_continuation(
+            ctx,
+            cycle,
+            result_file=Path(result["result_file"]),
+            verdict_file=request_dir / "verdict.json",
+            label=f"[live {state}] ",
+        )
+        finish_run(ctx, run)
+    expect_comments_preserved(ctx, handoff)
+
+
+def command_live_finish(args: argparse.Namespace) -> int:
+    output = Path(args.output).resolve()
+    live = output / "live"
+    handoff_path = live / "handoff.json"
+    if not handoff_path.is_file():
+        print(f"{handoff_path} が無い。先に live prepare を実行する", file=sys.stderr)
+        return 2
+    if os.path.lexists(live / "results.json"):
+        print(f"{live / 'results.json'} が既にある。finish は 1 回だけ実行する", file=sys.stderr)
+        return 2
+    try:
+        handoff = Handoff.model_validate_json(handoff_path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        print(f"{handoff_path} を読めない: {error}", file=sys.stderr)
+        return 2
+    checks = list(handoff.checks)
+    try:
+        context = restore_context(handoff, checks)
+    except Exception as error:
+        checks.append(context_failure(LIVE_SCENARIO, handoff.entrance, handoff.controller_runtime, error))
+    else:
+        context.guarded(lambda: _live_finish(context, handoff))
+    return finalize_results(live, checks, handoff.started_at)
+
+
 # --- 実行と出力 ---------------------------------------------------------------------------------------------------
 
 
@@ -2258,6 +2623,20 @@ def _git_output(*args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(TOOL_ROOT), *args], check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def context_failure(scenario: str, entrance: Entrance, runtime: ControllerRuntime, error: BaseException) -> Check:
+    """シナリオの作業 root（偽の gh・親 repo など）を作れなかった確認。"""
+    return Check(
+        scenario=scenario,
+        rows=[],
+        entrance=entrance,
+        controller_runtime=runtime,
+        check="シナリオの作業 root を作る",
+        expected="作業 root・偽の gh・親 repo を作れる",
+        observed=describe_error(error),
+        status="failed",
+    )
 
 
 def run_all(scenarios: Sequence[str], output: Path) -> list[Check]:
@@ -2269,18 +2648,7 @@ def run_all(scenarios: Sequence[str], output: Path) -> list[Check]:
                 try:
                     context = make_context(scenario, root, entrance, runtime, checks)
                 except Exception as error:
-                    checks.append(
-                        Check(
-                            scenario=scenario,
-                            rows=[],
-                            entrance=entrance,
-                            controller_runtime=runtime,
-                            check="シナリオの作業 root を作る",
-                            expected="作業 root・偽の gh・親 repo を作れる",
-                            observed=describe_error(error),
-                            status="failed",
-                        )
-                    )
+                    checks.append(context_failure(scenario, entrance, runtime, error))
                     continue
                 context.guarded(lambda context=context, scenario=scenario: SCENARIOS[scenario](context))
     return checks
@@ -2318,23 +2686,21 @@ def render_markdown(results: Results) -> str:
     return "\n".join(lines) + "\n"
 
 
-def command_run(args: argparse.Namespace) -> int:
-    requested: list[str] = list(dict.fromkeys(args.scenario or SCENARIOS))
-    unknown = [scenario for scenario in requested if scenario not in SCENARIOS]
-    if unknown:
-        print(f"未知のシナリオ: {', '.join(unknown)}（{', '.join(SCENARIOS)}）", file=sys.stderr)
-        return 2
-    output = Path(args.output).resolve()
+def _claim_output(output: Path) -> bool:
+    """存在しない出力ディレクトリを作る。既にあれば前の結果と混ざるので、作らずに False を返す。"""
     if os.path.lexists(output):
         print(f"--output が既にある: {output}（前の結果と混ざらないよう、存在しないパスを指定する）", file=sys.stderr)
-        return 2
+        return False
     try:
         output.mkdir(parents=True)
     except FileExistsError:
         print(f"--output が既にある: {output}", file=sys.stderr)
-        return 2
-    started_at = _timestamp()
-    checks = run_all(requested, output)
+        return False
+    return True
+
+
+def finalize_results(directory: Path, checks: list[Check], started_at: str) -> int:
+    """results.json・results.md を directory に書き、結果を表示して終了コード（0 か 1）を返す。"""
     results = Results(
         tool_sha=_git_output("rev-parse", "HEAD"),
         dirty=bool(_git_output("status", "--porcelain")),
@@ -2343,14 +2709,28 @@ def command_run(args: argparse.Namespace) -> int:
         finished_at=_timestamp(),
         checks=checks,
     )
-    (output / "results.json").write_text(results.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    (output / "results.md").write_text(render_markdown(results), encoding="utf-8")
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "results.json").write_text(results.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    (directory / "results.md").write_text(render_markdown(results), encoding="utf-8")
     failed = [check for check in checks if check.status == "failed"]
-    print(f"{len(checks)} 件の確認: passed {len(checks) - len(failed)}・failed {len(failed)}（{output}）")
+    print(f"{len(checks)} 件の確認: passed {len(checks) - len(failed)}・failed {len(failed)}（{directory}）")
     for check in failed:
         where = f"{check.scenario} {check.entrance}-{check.controller_runtime}"
         print(f"FAILED {where}: {check.check}\n  観測: {check.observed}", file=sys.stderr)
     return 1 if failed else 0
+
+
+def command_run(args: argparse.Namespace) -> int:
+    requested: list[str] = list(dict.fromkeys(args.scenario or SCENARIOS))
+    unknown = [scenario for scenario in requested if scenario not in SCENARIOS]
+    if unknown:
+        print(f"未知のシナリオ: {', '.join(unknown)}（{', '.join(SCENARIOS)}）", file=sys.stderr)
+        return 2
+    output = Path(args.output).resolve()
+    if not _claim_output(output):
+        return 2
+    started_at = _timestamp()
+    return finalize_results(output, run_all(requested, output), started_at)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -2359,6 +2739,22 @@ def _parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="シナリオを通しで実行し、results.json・results.md を書く")
     run.add_argument("--output", type=Path, required=True, help="存在しない出力ディレクトリ")
     run.add_argument("--scenario", action="append", metavar="ID", help="実行するシナリオ（複数可。省略は全件）")
+    live = commands.add_parser(
+        "live", help="実起動の調査につなぐ（prepare で止まり、司令塔が調査を記録した後に finish で続ける）"
+    )
+    live_commands = live.add_subparsers(dest="live_command", required=True)
+    prepare = live_commands.add_parser(
+        "prepare", help="必須の Fix 3 回で初回調査の開始を得て止まり、live/handoff.json を書く"
+    )
+    prepare.add_argument("--output", type=Path, required=True, help="存在しない出力ディレクトリ")
+    prepare.add_argument("--entrance", choices=ENTRANCES, default="single", help="入口（既定: single）")
+    prepare.add_argument(
+        "--controller-runtime", choices=RUNTIMES, default="claude-code", help="司令塔のランタイム（既定: claude-code）"
+    )
+    finish = live_commands.add_parser(
+        "finish", help="run.json の調査の状態を読んで続きを実行し、live/results.json を書く"
+    )
+    finish.add_argument("--output", type=Path, required=True, help="live prepare に渡した出力ディレクトリ")
     return parser
 
 
@@ -2366,6 +2762,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "run":
         return command_run(args)
+    if args.command == "live" and args.live_command == "prepare":
+        return command_live_prepare(args)
+    if args.command == "live" and args.live_command == "finish":
+        return command_live_finish(args)
     raise ScriptError(f"未対応のサブコマンド: {args.command}")
 
 
