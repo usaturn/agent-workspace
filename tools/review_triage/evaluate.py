@@ -42,6 +42,10 @@ _ATTEMPTS: tuple[Attempt, ...] = (1, 2)
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _CaseResult = Literal["next", "stop", "budget"]
 
+# setting_hashes の protocol 射影（label_rubric / baseline_procedure / split_procedure）の計算に使う、
+# 公開して commit 済みの corpus 2.1 の protocol。束（DATASET）は corpus_version 2.1 に固定される
+_CORPUS_PROTOCOL = Path(__file__).resolve().parent / "tests" / "fixtures" / "experiments" / "corpus" / "protocol.json"
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -181,6 +185,17 @@ def _default_evaluation(args: Sequence[str], *, transport: Transport | None, env
             _say(f"error: cannot read approved list: {exc}")
             return EXIT_USAGE
 
+    # setting_hashes の 3 つ（label_rubric / baseline_procedure / split_procedure）は protocol の射影で
+    # 計算する（Spec 5.9）。読み込めなければ出力を書かずに止まる
+    try:
+        protocol = _parse_json(_CORPUS_PROTOCOL.read_text(encoding="utf-8"))
+        if not _is_object(protocol):
+            raise ValueError("corpus protocol is not a JSON object")
+        protocol_hashes = experiments.protocol_setting_hashes(protocol)
+    except (OSError, ValueError) as exc:
+        _say(f"error: cannot read corpus protocol: {exc}")
+        return EXIT_USAGE
+
     matched = experiments.match_responses(dataset, records)
     question_sha = experiments.question_sha256(dataset.config)
     rows = sorted((row for row in dataset.states if row.eligible), key=lambda row: row.case_id)
@@ -232,7 +247,7 @@ def _default_evaluation(args: Sequence[str], *, transport: Transport | None, env
         )
         _write_misjudgments(out / "misjudgments.jsonl", dataset, artifacts, judgments, held_out_gold)
         _write_report(out / "report.md", summary, dataset, artifacts, judgments, held_out_gold)
-        _write_manifest(out, dataset, freeze_path, freeze_sha256)
+        _write_manifest(out, dataset, protocol_hashes)
     except OSError as exc:
         _say(f"error: cannot write evaluation output: {exc}")
         return EXIT_USAGE
@@ -1036,12 +1051,20 @@ def _decision_context(
     gold_labels = {row.label for row in dataset.gold if row.case_id in gold_ids}
     missing = tuple(label for label in experiments.LABELS if label not in gold_labels)
     eligible = sum(1 for row in dataset.states if row.split == "held_out" and row.eligible)
+    missing_cases = tuple(
+        sorted(
+            row.case_id
+            for row in dataset.states
+            if row.split == "held_out" and row.eligible and row.case_id not in gold_ids
+        )
+    )
     return experiments.DecisionContext(
         held_out_ok=ok,
         failure_kinds=tuple(kinds),
         threshold_status=dataset.config.threshold.status,
         threshold_reason=dataset.config.threshold.reason,
         missing_gold_classes=missing,
+        missing_gold_cases=missing_cases,
         eligible_count=eligible,
     )
 
@@ -1305,16 +1328,7 @@ def _write_report(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _write_manifest(
-    out: Path, dataset: experiments.Dataset, freeze_path: Path | None, freeze_sha256: str | None
-) -> None:
-    freeze: experiments.FreezeRecord | None = None
-    if freeze_path is not None and freeze_sha256 is not None:
-        try:
-            if experiments.hfile_sha256(freeze_path) == freeze_sha256:
-                freeze = experiments.FreezeRecord.model_validate(_parse_json(freeze_path.read_text(encoding="utf-8")))
-        except OSError, ValueError:
-            freeze = None
+def _write_manifest(out: Path, dataset: experiments.Dataset, protocol_hashes: Mapping[str, str]) -> None:
     meta = dataset.meta
     config = dataset.config
     eligible = sorted((row for row in dataset.states if row.eligible), key=lambda row: row.case_id)
@@ -1374,9 +1388,9 @@ def _write_manifest(
     }
     setting_hashes: dict[str, object] = {
         "question": experiments.question_sha256(config),
-        "label_rubric": freeze.label_rubric_sha256 if freeze is not None else None,
-        "baseline_procedure": freeze.baseline_procedure_sha256 if freeze is not None else None,
-        "split_procedure": None,
+        "label_rubric": protocol_hashes["label_rubric"],
+        "baseline_procedure": protocol_hashes["baseline_procedure"],
+        "split_procedure": protocol_hashes["split_procedure"],
         "threshold": experiments.hjson_sha256(config.threshold.model_dump(mode="json")),
         "model_run": experiments.hjson_sha256(model_run),
     }
@@ -1401,8 +1415,8 @@ def _write_manifest(
             "request_key は Hjson({case_id, corpus_state_sha256, question_sha256, requested_model}) の先頭 32 文字で、"
             "protocol の request_key_fields（監査キー）とは別",
             "inventory は dataset.json の {inventory_denominator, denominator_basis, source_hashes} の Hjson",
-            "label_rubric・baseline_procedure は凍結の記録の値（protocol の射影は司令塔が計算）。凍結が無ければ null",
-            "split_procedure は bundle に protocol が無いため null",
+            "label_rubric・baseline_procedure・split_procedure は公開 corpus 2.1 の protocol"
+            "（tests/fixtures/experiments/corpus/protocol.json）の射影で計算",
             "run_sha256 は run_sha256 を除く manifest 全体の Hjson",
         ],
     }

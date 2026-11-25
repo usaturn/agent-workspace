@@ -1169,33 +1169,48 @@ def test_absent_gold_class_is_insufficient_data(tmp_path: Path) -> None:
 
 
 def test_model_change_between_calibration_and_held_out_is_insufficient_data(tmp_path: Path) -> None:
-    # 閾値の実 model は jev-test-1、held-out の応答は jev-test-2。助言にならず uncalibrated。
-    # coverage は fail だが、実 model の交代は判定を insufficient_data にする。
-    ids = ["case-M1", "case-M2"]
+    # 校正が実 model を記録できず actual_model=null（no_valid_threshold）。held-out の ok 応答は
+    # jev-test-1 / jev-test-2 の混合。校正時の実 model の値に頼らず「混合」「一致を確認できない」を
+    # それぞれ単独で fail にし、判定は coverage などの fail より先に insufficient_data で止まる
+    # （Spec 5.8 の 2）。適格 30 件・正解 4 クラスをそろえ、判定が「30 件未満」「クラス欠け」でなく
+    # 実 model の照合によることを isolate する。
+    ids = [f"case-M{i:02d}" for i in range(1, 31)]
+    four = ["supports", "contradicts", "not_addressed", "insufficient_context"]
+    labels = [four[i % 4] for i in range(len(ids))]
+    threshold: dict[str, object] = {
+        "value": None,
+        "status": "no_valid_threshold",
+        "reason": "条件を満たす閾値が無い",
+        "model": {"requested_selector": "jev-latest", "actual_model": None},
+    }
     root = write_dataset(
         tmp_path / "ds",
         states=_held_out_rows(ids),
-        gold=_gold(ids, ["supports", "supports"]),
-        threshold=_CALIBRATED_THRESHOLD,
+        gold=_gold(ids, labels),
+        threshold=threshold,
     )
     arms = [
         arm_row(
             cid,
             "current_judgment",
-            label="supports",
+            label=label,
             status="completed",
             record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
         )
-        for cid in ids
+        for cid, label in zip(ids, labels, strict=True)
     ]
     _write_jsonl(root / "arms.jsonl", arms)
     resp = tmp_path / "responses.jsonl"
-    _write_jsonl(resp, [sent_record(root, cid, model="jev-test-2") for cid in ids])
+    # 前半 jev-test-1・後半 jev-test-2 の混合。閾値が null なので助言にはならない
+    _write_jsonl(
+        resp,
+        [sent_record(root, cid, model=("jev-test-1" if i < 15 else "jev-test-2")) for i, cid in enumerate(ids)],
+    )
     out = tmp_path / "out"
-    # 凍結は一致させ（freeze_match pass）、判定が実 model の交代によることを確かめる
+    # 凍結は一致させ（freeze_match pass）、判定が実 model の照合によることを確かめる
     assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
     arts = read_artifacts(out)
-    assert all(a["status"] == "uncalibrated" for a in arts)
+    assert all(a["status"] != "advice" for a in arts)
     summary = read_summary(out)
     assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
     assert _sub(summary, "conditions", "model_consistency", "status") == "fail"
@@ -1203,10 +1218,49 @@ def test_model_change_between_calibration_and_held_out_is_insufficient_data(tmp_
     assert summary["decision"] == "insufficient_data"
 
 
+def test_missing_held_out_gold_makes_metrics_unmeasured(tmp_path: Path) -> None:
+    # 適格 30 件のうち 1 件（case-G30）に正解の行が無い。正解のあるケースだけで母数を狭めて
+    # 判定まで進むと、警告なしに go/no_go になりうる。正解の欠けた適格ケースがあれば指標は
+    # unmeasured、判定は insufficient_data（Spec 5.7・5.8）。正解 4 クラスはそろえ、適格も 30 件
+    # にして、判定が「クラス欠け」「30 件未満」でなく正解の欠落によることを isolate する。
+    ids = [f"case-G{i:02d}" for i in range(1, 31)]
+    four = ["supports", "contradicts", "not_addressed", "insufficient_context"]
+    labels = [four[i % 4] for i in range(29)]  # G01..G29 の正解（4 クラスすべてを含む）
+    root = write_dataset(
+        tmp_path / "ds",
+        states=_held_out_rows(ids),
+        gold=_gold(ids[:29], labels),
+        threshold=_CALIBRATED_THRESHOLD,
+    )
+    arms = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label=(labels[i] if i < 29 else "supports"),
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for i, cid in enumerate(ids)
+    ]
+    _write_jsonl(root / "arms.jsonl", arms)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, cid, confidence=0.5) for cid in ids])  # すべて棄権
+    out = tmp_path / "out"
+    assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
+    summary = read_summary(out)
+    assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
+    # 正解が欠けているので macro-F1 は母数を狭めて計算せず unmeasured
+    assert _sub(summary, "conditions", "macro_f1", "status") == "unmeasured"
+    assert summary["decision"] == "insufficient_data"
+
+
 def test_timing_with_uncovered_case_is_unmeasured(tmp_path: Path) -> None:
     from tools.review_triage import experiments
 
-    # B の judge が適格 3 件のうち 2 件だけを覆う → 時間の条件は unmeasured。
+    # 復帰対象 case-T3 の J の fallback が case_id だけの 0 秒行で、b_cost: 配賦が無い。
+    # J の fallback は復帰したケースの B の judge・recheck_retry の実測を b_cost: で配賦した行で
+    # 計上し、対応する B の行が無ければ unmeasured（Spec 5.7）。B の judge が全適格を覆っていても、
+    # case_id だけで覆ったと数えると pass になってしまう。
     ids = ["case-T1", "case-T2", "case-T3"]
     root = write_dataset(
         tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, ["supports"] * 3), threshold=_CALIBRATED_THRESHOLD
@@ -1221,7 +1275,8 @@ def test_timing_with_uncovered_case_is_unmeasured(tmp_path: Path) -> None:
         )
         for cid in ids
     ]
-    for cid in ids:
+    # T1・T2 は助言が提示され completed。T3 は棄権で復帰（B の結論を保持）
+    for cid in ["case-T1", "case-T2"]:
         arms.append(
             arm_row(
                 cid,
@@ -1232,22 +1287,39 @@ def test_timing_with_uncovered_case_is_unmeasured(tmp_path: Path) -> None:
                 advice_sha256=advice_sha(root, cid),
             )
         )
+    arms.append(
+        arm_row(
+            "case-T3",
+            "jev_assisted_fallback",
+            label="supports",
+            status="fallback",
+            fallback_source_sha256=hashlib.sha256(b"case-T3").hexdigest(),
+        )
+    )
     _write_jsonl(root / "arms.jsonl", arms)
     timing: list[dict[str, object]] = []
     for cid in ids:
         timing.append(timing_row(f"prep-{cid}", case_id=cid, arm="shared", stage="shared_prepare"))
         timing.append(timing_row(f"store-b-{cid}", case_id=cid, arm="B", stage="store"))
         timing.append(timing_row(f"jev-{cid}", case_id=cid, arm="J", stage="jev"))
-        timing.append(timing_row(f"judge-j-{cid}", case_id=cid, arm="J", stage="judge"))
         timing.append(timing_row(f"store-j-{cid}", case_id=cid, arm="J", stage="store"))
-    timing.append(timing_row("judge-b-T1", case_id="case-T1", arm="B", stage="judge"))
-    timing.append(timing_row("judge-b-T2", case_id="case-T2", arm="B", stage="judge"))  # T3 の judge が無い
+        timing.append(timing_row(f"judge-b-{cid}", case_id=cid, arm="B", stage="judge", active_seconds=10.0))
+    for cid in ["case-T1", "case-T2"]:
+        timing.append(timing_row(f"judge-j-{cid}", case_id=cid, arm="J", stage="judge"))
     timing.append(timing_row("retry-b", case_id=None, arm="B", stage="recheck_retry", active_seconds=0.0))
     timing.append(timing_row("retry-j", case_id=None, arm="J", stage="recheck_retry", active_seconds=0.0))
-    timing.append(timing_row("fallback-j", case_id=None, arm="J", stage="fallback", active_seconds=0.0))
+    # T3 の復帰の費用を b_cost: で配賦せず case_id だけで置いた 0 秒行（照合を素通りしようとする形）
+    timing.append(timing_row("fallback-j", case_id="case-T3", arm="J", stage="fallback", active_seconds=0.0))
     _write_jsonl(root / "timing.jsonl", timing)
     resp = tmp_path / "responses.jsonl"
-    _write_jsonl(resp, [sent_record(root, cid) for cid in ids])
+    _write_jsonl(
+        resp,
+        [
+            sent_record(root, "case-T1"),
+            sent_record(root, "case-T2"),
+            sent_record(root, "case-T3", confidence=0.5),  # 棄権 → 復帰の対象
+        ],
+    )
     out = tmp_path / "out"
     assert run_default(root, resp, out) == 0
     summary = read_summary(out)

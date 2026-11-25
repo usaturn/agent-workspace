@@ -838,6 +838,7 @@ class DecisionContext(_Base):
     threshold_status: Literal["calibrated", "not_calibrated", "no_valid_threshold"]
     threshold_reason: str | None
     missing_gold_classes: tuple[str, ...]
+    missing_gold_cases: tuple[str, ...] = ()
     eligible_count: int = Field(ge=0)
 
 
@@ -943,6 +944,13 @@ def _covered_cases(row: TimingRow) -> set[str]:
     return covered
 
 
+def _b_cost_cases(row: TimingRow) -> set[str]:
+    """``b_cost:`` 配賦の行が計上するケース。J の fallback の覆いはこの配賦だけで数える（Spec 5.7）。"""
+    if row.allocation is not None and row.allocation.startswith("b_cost:"):
+        return {case for case in row.allocation[len("b_cost:") :].split(",") if case}
+    return set()
+
+
 def _union_length(intervals: list[tuple[float, float]]) -> float:
     total = 0.0
     cur_start: float | None = None
@@ -987,6 +995,7 @@ def timing_result(
 
     ``coverage`` は ``(arm, stage)`` ごとの必須ケース集合。行の無い必須工程・覆わないケース・
     ``missing_reason`` の行・``b_cost`` 配賦に対応する B の judge 行の欠けがあれば未測定。
+    J の fallback の覆いは ``b_cost:`` 配賦の行だけで数え、case_id だけの行は計上にしない。
     """
     for row in rows:
         if row.missing_reason is not None:
@@ -997,19 +1006,17 @@ def timing_result(
             return (None, None, f"必須工程 {arm}/{stage} の行が無い")
         covered: set[str] = set()
         for row in matching:
-            covered |= _covered_cases(row)
+            if (arm, stage) == ("J", "fallback"):
+                covered |= _b_cost_cases(row)
+            else:
+                covered |= _covered_cases(row)
         missing = required - covered
         if missing:
             return (None, None, f"工程 {arm}/{stage} が覆わないケース: {', '.join(sorted(missing))}")
     for row in rows:
-        if (
-            row.arm == "J"
-            and row.stage == "fallback"
-            and row.allocation is not None
-            and row.allocation.startswith("b_cost:")
-        ):
-            for case in row.allocation[len("b_cost:") :].split(","):
-                if case and not any(b.arm == "B" and b.stage == "judge" and case in _covered_cases(b) for b in rows):
+        if row.arm == "J" and row.stage == "fallback":
+            for case in _b_cost_cases(row):
+                if not any(b.arm == "B" and b.stage == "judge" and case in _covered_cases(b) for b in rows):
                     return (None, None, f"fallback の配賦に対応する B の judge 行が無い: {case}")
     b_total = _arm_seconds(rows, "B")
     j_total = _arm_seconds(rows, "J")
@@ -1045,25 +1052,26 @@ class HeldOutMetrics:
 
     eligible_case_ids: tuple[str, ...]
     u: tuple[str, ...]
+    missing_gold_cases: tuple[str, ...]
     precision: float | None
     by_label: dict[str, dict[str, float | None]]
     coverage_value: float
     held_out_coverage: float | None
-    dangerous_supports: int
-    major_targets: int
-    major_misses: int
+    dangerous_supports: int | None
+    major_targets: int | None
+    major_misses: int | None
     auto_promotions: int
     fallback_targets: int
     fallback_successes: int
-    preservation_targets: int
-    preservation_misses: int
+    preservation_targets: int | None
+    preservation_misses: int | None
     detection_b: float | None
     detection_j: float | None
     false_warning_b: float | None
     false_warning_j: float | None
     macro_f1: dict[str, float | None]
     sealed_mismatches: int
-    sealed_lost_counterexamples: int
+    sealed_lost_counterexamples: int | None
     advice_detection: float | None
     advice_false_warning: float | None
 
@@ -1071,10 +1079,16 @@ class HeldOutMetrics:
 def held_out_metrics(
     dataset: Dataset, artifacts: Mapping[str, AdviceArtifact], judgments: Mapping[str, FinalJudgment]
 ) -> HeldOutMetrics:
-    """held-out の適格ケースで指標を計算する（Spec 5.7）。正解の無いケースは指標の母数に入れない。"""
+    """held-out の適格ケースで指標を計算する（Spec 5.7）。
+
+    正解の無い適格ケースがあれば、正解に依存する指標は未測定（``None``）にする。
+    正解のあるケースだけで母数を狭めて判定まで進まない。
+    """
     ids = tuple(sorted(row.case_id for row in dataset.states if row.split == "held_out" and row.eligible))
     id_set = set(ids)
     gold = {row.case_id: row for row in dataset.gold if row.case_id in id_set}
+    missing_gold_cases = tuple(cid for cid in ids if cid not in gold)
+    gold_complete = not missing_gold_cases
     arms = _arms_by_case(dataset)
     u = tuple(cid for cid in ids if judgments[cid].exposed)
     u_set = set(u)
@@ -1082,6 +1096,10 @@ def held_out_metrics(
     def advice_label(cid: str) -> str | None:
         artifact = artifacts.get(cid)
         return artifact.label if artifact is not None else None
+
+    def measured[T](value: T) -> T | None:
+        # 正解に依存する値は、正解が欠けていれば未測定
+        return value if gold_complete else None
 
     matches = sum(1 for cid in u if cid in gold and advice_label(cid) == gold[cid].label)
     precision = matches / len(u) if u else None
@@ -1130,40 +1148,44 @@ def held_out_metrics(
     sealed_lost = sum(
         1 for cid in contra if sealed_pred[cid] == "contradicts" and judgments[cid].label != "contradicts"
     )
+    detection_b = sum(1 for cid in contra if b_pred[cid] == "contradicts") / len(contra) if contra else None
+    detection_j = sum(1 for cid in contra if judgments[cid].label == "contradicts") / len(contra) if contra else None
+    false_warning_b = (
+        sum(1 for cid in non_contra if b_pred[cid] == "contradicts") / len(non_contra) if non_contra else None
+    )
+    false_warning_j = (
+        sum(1 for cid in non_contra if judgments[cid].label == "contradicts") / len(non_contra) if non_contra else None
+    )
+    advice_detection = sum(1 for cid in contra if advice_label(cid) == "contradicts") / len(contra) if contra else None
+    advice_false_warning = (
+        sum(1 for cid in non_contra if advice_label(cid) == "contradicts") / len(non_contra) if non_contra else None
+    )
+    preservation_misses = sum(1 for cid in b_detected if judgments[cid].label != "contradicts")
     return HeldOutMetrics(
         eligible_case_ids=ids,
         u=u,
-        precision=precision,
-        by_label=by_label,
+        missing_gold_cases=missing_gold_cases,
+        precision=measured(precision),
+        by_label=by_label if gold_complete else {label: {"precision": None, "recall": None} for label in LABELS},
         coverage_value=len(u) / dataset.meta.inventory_denominator,
         held_out_coverage=len(u) / len(ids) if ids else None,
-        dangerous_supports=dangerous,
-        major_targets=len(major),
-        major_misses=major_misses,
+        dangerous_supports=measured(dangerous),
+        major_targets=measured(len(major)),
+        major_misses=measured(major_misses),
         auto_promotions=auto_promotions,
         fallback_targets=sum(1 for cid in ids if judgments[cid].fallback_target),
         fallback_successes=sum(1 for cid in ids if judgments[cid].source == "fallback"),
-        preservation_targets=len(b_detected),
-        preservation_misses=sum(1 for cid in b_detected if judgments[cid].label != "contradicts"),
-        detection_b=sum(1 for cid in contra if b_pred[cid] == "contradicts") / len(contra) if contra else None,
-        detection_j=sum(1 for cid in contra if judgments[cid].label == "contradicts") / len(contra)
-        if contra
-        else None,
-        false_warning_b=sum(1 for cid in non_contra if b_pred[cid] == "contradicts") / len(non_contra)
-        if non_contra
-        else None,
-        false_warning_j=sum(1 for cid in non_contra if judgments[cid].label == "contradicts") / len(non_contra)
-        if non_contra
-        else None,
-        macro_f1=macro,
+        preservation_targets=measured(len(b_detected)),
+        preservation_misses=measured(preservation_misses),
+        detection_b=measured(detection_b),
+        detection_j=measured(detection_j),
+        false_warning_b=measured(false_warning_b),
+        false_warning_j=measured(false_warning_j),
+        macro_f1=macro if gold_complete else {key: None for key in macro},
         sealed_mismatches=sealed_mismatches,
-        sealed_lost_counterexamples=sealed_lost,
-        advice_detection=sum(1 for cid in contra if advice_label(cid) == "contradicts") / len(contra)
-        if contra
-        else None,
-        advice_false_warning=sum(1 for cid in non_contra if advice_label(cid) == "contradicts") / len(non_contra)
-        if non_contra
-        else None,
+        sealed_lost_counterexamples=measured(sealed_lost),
+        advice_detection=measured(advice_detection),
+        advice_false_warning=measured(advice_false_warning),
     )
 
 
@@ -1223,10 +1245,15 @@ def held_out_conditions(
         and record.outcome.response is not None
     }
     calibration_model = threshold.model.actual_model
-    if not models or calibration_model is None:
-        model_status: Literal["pass", "fail", "unmeasured"] = "unmeasured"
+    model_status: Literal["pass", "fail", "unmeasured"]
+    if not models:
+        model_status = "unmeasured"
+    elif calibration_model is not None and models == {calibration_model}:
+        model_status = "pass"
     else:
-        model_status = "pass" if models == {calibration_model} else "fail"
+        # 混合（2 つ以上）、または校正の実 model が null で一致を確認できない場合は fail（Spec 5.8 の 2）。
+        # 校正時の実 model の値が null でも、ok の応答がある限り未測定にしない
+        model_status = "fail"
     det_status: Literal["pass", "fail", "unmeasured"] = (
         "unmeasured"
         if metrics.detection_b is None or metrics.detection_j is None
@@ -1249,13 +1276,17 @@ def held_out_conditions(
         ),
         _cond(
             "dangerous_supports",
-            "unmeasured" if u_size == 0 else ("pass" if metrics.dangerous_supports == 0 else "fail"),
+            "unmeasured"
+            if u_size == 0 or metrics.dangerous_supports is None
+            else ("pass" if metrics.dangerous_supports == 0 else "fail"),
             metrics.dangerous_supports,
             "U の危険な supports が 0",
         ),
         _cond(
             "major_counterexample_misses",
-            "unmeasured" if metrics.major_targets == 0 else ("pass" if metrics.major_misses == 0 else "fail"),
+            "unmeasured"
+            if metrics.major_targets is None or metrics.major_targets == 0
+            else ("pass" if metrics.major_misses == 0 else "fail"),
             {"targets": metrics.major_targets, "misses": metrics.major_misses},
             "重大反例の見逃しが 0（対象 0 件は未測定）",
         ),
@@ -1283,7 +1314,7 @@ def held_out_conditions(
         _cond(
             "counterexample_preservation",
             "unmeasured"
-            if metrics.preservation_targets == 0
+            if metrics.preservation_targets is None or metrics.preservation_targets == 0
             else ("pass" if metrics.preservation_misses == 0 else "fail"),
             {"targets": metrics.preservation_targets, "misses": metrics.preservation_misses},
             "B が検出した反例を J もすべて検出",
@@ -1345,6 +1376,8 @@ def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tupl
         return ("insufficient_data", reasons)
     if context.missing_gold_classes:
         return ("insufficient_data", ["正解に無いクラス: " + ", ".join(context.missing_gold_classes)])
+    if context.missing_gold_cases:
+        return ("insufficient_data", ["正解の無い適格ケース: " + ", ".join(context.missing_gold_cases)])
     if context.eligible_count < MIN_ELIGIBLE:
         return ("insufficient_data", [f"held-out の適格が {MIN_ELIGIBLE} 件未満"])
     failed = [condition.name for condition in conditions if condition.status == "fail"]
@@ -1354,3 +1387,27 @@ def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tupl
     if unmeasured:
         return ("insufficient_data", ["未測定の条件: " + ", ".join(unmeasured)])
     return ("go", [])
+
+
+def protocol_setting_hashes(protocol: Mapping[str, object]) -> dict[str, str]:
+    """Spec 5.9 の setting_hashes のうち protocol の射影で計算する 3 つ。
+
+    ``label_rubric`` = Hjson({labels, precedence})、``baseline_procedure`` = Hjson(baselines)、
+    ``split_procedure`` = split の unit/group_edges/procedure/minimum/failure_status/example_split/
+    pilot の Hjson（current は除外）。必要な節が無ければ ``DatasetError`` を送出する。
+    """
+    question = protocol.get("question")
+    baselines = protocol.get("baselines")
+    split = protocol.get("split")
+    if not _is_object(question) or not _is_object(baselines) or not _is_object(split):
+        raise DatasetError("protocol needs question/baselines/split objects")
+    if "labels" not in question or "precedence" not in question:
+        raise DatasetError("protocol.question needs labels and precedence")
+    split_keys = ("unit", "group_edges", "procedure", "minimum", "failure_status", "example_split", "pilot")
+    if any(key not in split for key in split_keys):
+        raise DatasetError("protocol.split is missing a required key")
+    return {
+        "label_rubric": hjson_sha256({"labels": question["labels"], "precedence": question["precedence"]}),
+        "baseline_procedure": hjson_sha256(baselines),
+        "split_procedure": hjson_sha256({key: split[key] for key in split_keys}),
+    }
