@@ -436,7 +436,7 @@ def _patch_comment(
     while True:
         try:
             return _write_comment("PATCH", endpoint, body, runner)
-        except CommentError as error:
+        except (CommentError, ValueError) as error:
             try:
                 current = _json_object(load_json(run_gh(["api", endpoint], runner=runner), "gh api comment"))
                 if current is not None and type(current.get("id")) is int and current["id"] == comment_id:
@@ -483,7 +483,7 @@ def upsert(
             before_post()
         try:
             return _write_comment("POST", f"repos/{repo}/issues/{pr}/comments", body, active)
-        except CommentError as error:
+        except (CommentError, ValueError) as error:
             return _reconcile_post(pr, repo, model_name, body, checked, active, failure_message=str(error))
     before = _comment_body(comments, existing)
     return _patch_comment(pr, repo, existing, before, body, active, checked=checked, model_name=model_name)
