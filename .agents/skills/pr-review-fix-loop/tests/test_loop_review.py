@@ -964,7 +964,7 @@ def test_agy_controller_self_review_of_an_unpushed_fix_does_not_stop_or_feed_the
     # 次のサイクルの HEAD の成果として、保存済み成果の照合と再利用の判定の対象になる
     assert Path(saved["findings_file"]).name.endswith(f"-{head2[:12]}.json")
     skip_ref, fix_ref = f"alpha-model#M-1@{head1[:12]}", f"alpha-model#H-1@{head1[:12]}"
-    env.gh.post_record(
+    posted = env.gh.post_record(
         kit.round_record(
             1,
             head1,
@@ -975,6 +975,14 @@ def test_agy_controller_self_review_of_an_unpushed_fix_does_not_stop_or_feed_the
             controller=controller,
         )
     )
+    # 司令塔がサイクルの最後に planning を完成させる（run_roles.py の pre_push_review の予約は残す）
+    planning_file = env.review_dir / "verified" / f"{head1[:12]}.planning.json"
+    planning = read(planning_file)
+    planning.update(outcome="fixes_pushed", comment_id=posted)
+    planning["activities"].append(
+        {"stage": "decide", "actor": planning["planner"], "seconds": None, "waiting_seconds": None}
+    )
+    write_document(planning_file, planning)
     loop.cycle_end(run_dir, github=env.github, pushed_sha=head2, round_dir=saved["round_dir"])
 
     # サイクル 2: 保存済み成果の照合が自己レビューの成果で止まらず、自己レビューは inspect の再利用に数えない
