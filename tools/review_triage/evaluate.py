@@ -244,17 +244,19 @@ def _default_evaluation(args: Sequence[str], *, transport: Transport | None, env
             json.dumps(j_targets, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
             encoding="utf-8",
         )
-        judgments = experiments.final_judgments(dataset, artifacts)
+        states = experiments.case_states(dataset, "held_out", matched.by_case, artifacts)
+        judgments = {cid: state.judgment for cid, state in states.items()}
         held_out_ids = {row.case_id for row in rows if row.split == "held_out"}
         held_out_gold = {row.case_id: row for row in dataset.gold if row.case_id in held_out_ids}
         freeze_condition = _freeze_match_condition(dataset, freeze_path, freeze_sha256)
         secret = _secret_transmissions(records, approved)
-        timing = experiments.timing_result(dataset.timing, _timing_coverage(dataset, judgments, records))
+        timing = experiments.timing_result(dataset.timing, _timing_coverage(dataset, states, records))
         self_check = fallback_self_check()
         summary = _build_summary(
             dataset,
             artifacts,
             judgments,
+            states,
             records,
             matched,
             held_out_gold,
@@ -1225,27 +1227,7 @@ def _self_check_case(kind: str) -> bool:
         fallback_source_sha256=None,
     )
     f_row = experiments.fallback_row(case_id, b_row)
-    meta = experiments.DatasetMeta(
-        schema="review-triage-eval-dataset/v1",
-        corpus_version="2.1",
-        run_id="self-check",
-        task_id="self-check",
-        request_ledger_id="self-check",
-        use="semantic_consistency",
-        inventory_denominator=75,
-        denominator_basis="自己確認",
-        source_hashes={},
-    )
-    dataset = experiments.Dataset(
-        root=Path("."),
-        meta=meta,
-        config=config,
-        states=[row],
-        gold=[experiments.GoldRow(case_id=case_id, label="contradicts", major_counterexample=False)],
-        arms=[b_row, f_row],
-        timing=[],
-    )
-    judgment = experiments.final_judgments(dataset, {case_id: artifact})[case_id]
+    judgment = experiments.final_judgment({"current_judgment": b_row, "jev_assisted_fallback": f_row}, artifact)
     return judgment.source == "fallback" and judgment.label == "contradicts" and judgment.fallback_target
 
 
@@ -1254,18 +1236,18 @@ def _self_check_case(kind: str) -> bool:
 
 def _timing_coverage(
     dataset: experiments.Dataset,
-    judgments: Mapping[str, experiments.FinalJudgment],
+    states: Mapping[str, experiments.CaseState],
     records: Sequence[experiments.ResponseRecord],
 ) -> dict[tuple[str, str], set[str]]:
-    """工程ごとの必須ケース集合（Spec 5.7 の計上の照合）。
+    """工程ごとの必須ケース集合（Spec 5.7 の計上の照合）。ケースごとの測定状態だけを読む。
 
-    B の judge は全適格、J の jev も全適格、J の judge は ``jev_assisted`` の行のあるケース、
-    J の fallback は全復帰対象。recheck_retry は J が RESPONSES の attempt 2 のケースを覆う
-    （B の E の再実行は束に記録の型が無いため必須ケースを空とし、行の存在だけ求める）。
+    B の judge は全適格、J の jev も全適格、J の judge は J の提示対象（``target``）、
+    J の fallback は全復帰対象（``judgment.fallback_target``）。recheck_retry は J が RESPONSES の
+    attempt 2 のケースを覆う（B の E の再実行は束に記録の型が無いため必須ケースを空とし、行の存在だけ求める）。
     """
     eligible = {row.case_id for row in dataset.states if row.split == "held_out" and row.eligible}
-    j_cases = {row.case_id for row in dataset.arms if row.arm == "jev_assisted" and row.case_id in eligible}
-    fallback_targets = {cid for cid in eligible if judgments[cid].fallback_target}
+    j_cases = {cid for cid in eligible if states[cid].target}
+    fallback_targets = {cid for cid in eligible if states[cid].judgment.fallback_target}
     retry_cases = {
         rec.case_id
         for rec in records
@@ -1317,8 +1299,7 @@ def _decision_context(
     dataset: experiments.Dataset,
     matched: Mapping[str, experiments.ResponseRecord],
     gold_ids: set[str],
-    responses_incomplete: tuple[str, ...],
-    arm_unmeasured: tuple[str, ...] = (),
+    gaps: Mapping[str, tuple[str, ...]],
 ) -> experiments.DecisionContext:
     held_out = [rec for rec in matched.values() if rec.split == "held_out"]
     sent = sum(1 for rec in held_out if rec.status == "sent")
@@ -1332,13 +1313,6 @@ def _decision_context(
     gold_labels = {row.label for row in dataset.gold if row.case_id in gold_ids}
     missing = tuple(label for label in experiments.LABELS if label not in gold_labels)
     eligible = sum(1 for row in dataset.states if row.split == "held_out" and row.eligible)
-    missing_cases = tuple(
-        sorted(
-            row.case_id
-            for row in dataset.states
-            if row.split == "held_out" and row.eligible and row.case_id not in gold_ids
-        )
-    )
     return experiments.DecisionContext(
         held_out_ok=ok,
         held_out_sent=sent,
@@ -1346,10 +1320,8 @@ def _decision_context(
         threshold_status=dataset.config.threshold.status,
         threshold_reason=dataset.config.threshold.reason,
         missing_gold_classes=missing,
-        missing_gold_cases=missing_cases,
         eligible_count=eligible,
-        responses_incomplete=responses_incomplete,
-        arm_unmeasured=arm_unmeasured,
+        gaps=dict(gaps),
     )
 
 
@@ -1465,6 +1437,7 @@ def _build_summary(
     dataset: experiments.Dataset,
     artifacts: Mapping[str, experiments.AdviceArtifact],
     judgments: Mapping[str, experiments.FinalJudgment],
+    states: Mapping[str, experiments.CaseState],
     records: Sequence[experiments.ResponseRecord],
     matched: experiments.MatchResult,
     held_out_gold: Mapping[str, experiments.GoldRow],
@@ -1497,8 +1470,8 @@ def _build_summary(
             "timing": timing_section,
             "supplementary": _supplementary(dataset, artifacts, judgments, None),
         }
-    metrics = experiments.held_out_metrics(dataset, artifacts, judgments)
-    gaps = experiments.measurement_gaps(dataset, "held_out", matched.by_case, judgments)
+    gaps = experiments.aggregate_gaps(states)
+    metrics = experiments.held_out_metrics(dataset, artifacts, states)
     conditions = experiments.held_out_conditions(
         dataset,
         metrics,
@@ -1509,13 +1482,7 @@ def _build_summary(
         self_check=self_check,
         gaps=gaps,
     )
-    context = _decision_context(
-        dataset,
-        matched.by_case,
-        set(held_out_gold),
-        gaps.responses_incomplete,
-        tuple(sorted(set(gaps.b_unmeasured) | set(gaps.j_unmeasured))),
-    )
+    context = _decision_context(dataset, matched.by_case, set(held_out_gold), gaps)
     decision, reasons = experiments.decide(conditions, context=context)
     fallback_section["actual"] = {
         "targets": metrics.fallback_targets,

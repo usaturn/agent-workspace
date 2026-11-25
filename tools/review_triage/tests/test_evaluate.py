@@ -897,6 +897,25 @@ def timing_row(
     }
 
 
+def _full_timing(ids: list[str], fallback_cases: list[str]) -> list[dict[str, object]]:
+    """全工程を覆う timing（B judge 10 秒・J judge 1 秒）。復帰の費用は b_cost: で配賦する。"""
+    rows: list[dict[str, object]] = []
+    for cid in ids:
+        rows.append(timing_row(f"prep-{cid}", case_id=cid, arm="shared", stage="shared_prepare", active_seconds=0.1))
+        rows.append(timing_row(f"store-b-{cid}", case_id=cid, arm="B", stage="store", active_seconds=0.1))
+        rows.append(timing_row(f"jev-{cid}", case_id=cid, arm="J", stage="jev", active_seconds=0.1))
+        rows.append(timing_row(f"store-j-{cid}", case_id=cid, arm="J", stage="store", active_seconds=0.1))
+        rows.append(timing_row(f"judge-b-{cid}", case_id=cid, arm="B", stage="judge", active_seconds=10.0))
+        rows.append(timing_row(f"judge-j-{cid}", case_id=cid, arm="J", stage="judge", active_seconds=1.0))
+    rows.append(timing_row("retry-b", case_id=None, arm="B", stage="recheck_retry", active_seconds=0.0))
+    rows.append(timing_row("retry-j", case_id=None, arm="J", stage="recheck_retry", active_seconds=0.0))
+    alloc = "b_cost:" + ",".join(fallback_cases) if fallback_cases else None
+    rows.append(
+        timing_row("fallback-j", case_id=None, arm="J", stage="fallback", active_seconds=0.0, allocation=alloc)
+    )
+    return rows
+
+
 def run_default(root: Path, responses: Path, out: Path, *, freeze: tuple[Path, str] | None = None) -> int:
     from tools.review_triage import evaluate
 
@@ -1178,6 +1197,17 @@ def test_model_change_between_calibration_and_held_out_is_insufficient_data(tmp_
         )
         for cid, label in zip(ids, labels, strict=True)
     ]
+    # 助言の無い（閾値 null）ケースは復帰の行を書く。J の測定を完了させ、判定を実 model の照合だけに絞る
+    arms += [
+        arm_row(
+            cid,
+            "jev_assisted_fallback",
+            label=label,
+            status="fallback",
+            fallback_source_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid, label in zip(ids, labels, strict=True)
+    ]
     _write_jsonl(root / "arms.jsonl", arms)
     resp = tmp_path / "responses.jsonl"
     # 前半 jev-test-1・後半 jev-test-2 の混合。閾値が null なので助言にはならない
@@ -1353,10 +1383,10 @@ def test_timing_with_uncovered_case_is_unmeasured(tmp_path: Path) -> None:
 def test_select_is_not_calibrated_when_j_rows_are_missing(tmp_path: Path) -> None:
     from tools.review_triage import evaluate
 
-    # calibration 2 件とも ok・supports・gold supports。候補の段は危険な supports 0 の候補が残り、
-    # j-targets に 2 件書かれる。J の行（jev_assisted / jev_assisted_fallback）を 1 件も書かずに
-    # select を実行すると、提示 0 件の閾値を calibrated にせず not_calibrated（j_unmeasured）にする。
-    # さらに欠けた J の行を not_run の行に替えても、同じように測定未完了になることを確かめる
+    # R-J: calibration 2 件とも ok・supports・gold supports。候補の段は危険な supports 0 の候補が残り、
+    # j-targets に 2 件書かれる。対象の K2 の J を not_run にし、B に結び付く復帰の行を置いても、
+    # 復帰の行が J の欠けを覆って calibrated にしてはいけない（not_calibrated・j_unmeasured）。
+    # 復帰の行だけで測定済みとすると提示 1 件でも calibrated になる（表に出ない失敗）。
     ids = ["case-K1", "case-K2"]
     rows = [dict(STATE_ROW_A, case_id=cid) for cid in ids]
     root = write_dataset(tmp_path / "ds", states=rows, gold=_gold(ids, ["supports", "supports"]))
@@ -1368,8 +1398,7 @@ def test_select_is_not_calibrated_when_j_rows_are_missing(tmp_path: Path) -> Non
     targets = json.loads((out / "j-targets.json").read_text(encoding="utf-8"))
     assert len(targets) == 2
 
-    # B の行だけ書き、J の行は書かない → 測定未完了（j_unmeasured）
-    b_rows = [
+    arms = [
         arm_row(
             cid,
             "current_judgment",
@@ -1379,20 +1408,55 @@ def test_select_is_not_calibrated_when_j_rows_are_missing(tmp_path: Path) -> Non
         )
         for cid in ids
     ]
-    _write_jsonl(root / "arms.jsonl", b_rows)
+    arms.append(
+        arm_row(
+            "case-K1",
+            "jev_assisted",
+            label="supports",
+            status="completed",
+            advice_exposed=True,
+            advice_sha256=next(t["advice_sha256"] for t in targets if t["case_id"] == "case-K1"),
+        )
+    )
+    # K2 は対象なのに J が not_run。B に結び付く復帰の行を置く
+    arms.append(arm_row("case-K2", "jev_assisted", label=None, status="not_run"))
+    arms.append(
+        arm_row(
+            "case-K2",
+            "jev_assisted_fallback",
+            label="supports",
+            status="fallback",
+            fallback_source_sha256=hashlib.sha256(b"case-K2").hexdigest(),
+        )
+    )
+    _write_jsonl(root / "arms.jsonl", arms)
     assert evaluate.main([*args, "--stage", "select"]) == 0
     th = json.loads((out / "threshold.json").read_text(encoding="utf-8"))
     assert th["status"] == "not_calibrated" and th["reason"] == "j_unmeasured" and th["value"] is None
 
-    # 欠けた J の行を not_run の行に替える。同じ判定の関数がこれも測定未完了にする。
-    # not_run を測定済みとして扱うと macro-F1 が下がって no_valid_threshold になる（誤った判定）
-    _write_jsonl(
-        root / "arms.jsonl",
-        [*b_rows, *[arm_row(cid, "jev_assisted", label=None, status="not_run") for cid in ids]],
-    )
+
+def test_select_all_no_key_is_access_blocked(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # R-R: calibration が全件 not_sent(no_key)（アクセスの拒否・確定でない）なら、収集の途中
+    # （responses_incomplete）でなく access_blocked の not_calibrated にする。全ケースに記録があり
+    # ok が 0 件・失敗がすべてアクセスの種類、という access_blocked の判定を R-R より先に置く。
+    ids = ["case-N1", "case-N2"]
+    rows = [dict(STATE_ROW_A, case_id=cid) for cid in ids]
+    root = write_dataset(tmp_path / "ds", states=rows, gold=_gold(ids, ["supports", "supports"]))
+    recs: list[dict[str, object]] = []
+    for cid in ids:
+        rec = sent_record(root, cid)
+        rec.update(status="not_sent", not_sent_reason="no_key", outcome=None)
+        recs.append(rec)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, recs)
+    out = tmp_path / "calib"
+    args = ["calibrate", "--dataset", str(root), "--responses", str(resp), "--output-dir", str(out)]
+    assert evaluate.main([*args, "--stage", "candidates"]) == 0
     assert evaluate.main([*args, "--stage", "select"]) == 0
     th = json.loads((out / "threshold.json").read_text(encoding="utf-8"))
-    assert th["status"] == "not_calibrated" and th["reason"] == "j_unmeasured" and th["value"] is None
+    assert th["status"] == "not_calibrated" and th["reason"] == "access_blocked" and th["value"] is None
 
 
 def test_resume_after_no_key_uses_the_confirmed_send(tmp_path: Path) -> None:
@@ -1577,9 +1641,10 @@ def test_held_out_b_not_run_on_preservation_case_is_insufficient_data(tmp_path: 
 
 
 def test_held_out_missing_one_response_is_insufficient_data(tmp_path: Path) -> None:
-    # R2: 全適格ケースに照合した記録があれば no_go（precision fail）の束から 1 件の記録を外すと、
-    # 収集が完了していないので insufficient_data にする（未収集を残して no_go を確定する表に出ない失敗）。
-    # 全ケースに復帰の行を置いて、記録を外したケースが J の欠けでなく応答の欠けだけで未完了になるようにする。
+    # R2: 全適格ケースに確定した記録があれば no_go（precision fail）の束から、1 件を収集の途中の
+    # not_sent(not_frozen) にすると、収集が完了していないので insufficient_data にする（未収集を残して
+    # no_go を確定する表に出ない失敗）。not_frozen は再開で送り直せる拒否なので確定でない。
+    # 全ケースに復帰の行を置いて、そのケースが J の欠けでなく応答の未確定だけで未完了になるようにする。
     ids = [f"case-R{i:02d}" for i in range(1, 31)]
     four = ["supports", "contradicts", "not_addressed", "insufficient_context"]
     labels = [four[i % 4] for i in range(len(ids))]
@@ -1611,9 +1676,11 @@ def test_held_out_missing_one_response_is_insufficient_data(tmp_path: Path) -> N
     out_full = tmp_path / "out_full"
     assert run_default(root, resp_full, out_full, freeze=freeze) == 0
     assert read_summary(out_full)["decision"] == "no_go"
-    # 最後の 1 件の記録を外す（29/30）: 収集が完了していないので insufficient_data
+    # 最後の 1 件を not_sent(not_frozen) にする（29/30 確定）: 収集が完了していないので insufficient_data
+    pending = sent_record(root, ids[-1])
+    pending.update(status="not_sent", not_sent_reason="not_frozen", outcome=None)
     resp_partial = tmp_path / "responses_partial.jsonl"
-    _write_jsonl(resp_partial, records[:-1])
+    _write_jsonl(resp_partial, [*records[:-1], pending])
     out_partial = tmp_path / "out_partial"
     assert run_default(root, resp_partial, out_partial, freeze=freeze) == 0
     assert read_summary(out_partial)["decision"] == "insufficient_data"
@@ -1723,33 +1790,90 @@ def test_retry_interrupt_keeps_the_first_attempt_record(tmp_path: Path) -> None:
 
 
 def test_held_out_j_not_run_is_insufficient_data_not_no_go(tmp_path: Path) -> None:
-    # R1: 助言を提示するはずの J の行がすべて not_run だと、提示した助言の集合 U も空になり、
-    # U を使う条件（precision_n・coverage など）が fail になる。J の測定が完了していないのに
-    # no_go を出すのは表に出ない失敗なので、判定が比較未成立（insufficient_data）になることを確かめる。
-    # 適格 30 件・正解 4 クラス・凍結 pass・全件 sent・B は全件 completed にして、ほかの分岐を除く。
-    ids = [f"case-J{i:02d}" for i in range(1, 31)]
+    # R-J: 助言の対象（j-target）のケースで J を実行せず復帰の行だけ書くと、提示されないので U から
+    # 落ち、危険な supports が消えて go になりうる（表に出ない失敗）。対象の J が未実行なら復帰の行が
+    # あっても測定未完了（insufficient_data）にする。危険な supports の助言を 1 件（D04）に置き、
+    # J を実行した対照では no_go になることも確かめる。適格 30 件・正解 4 クラス・凍結 pass・全件 sent・
+    # B は全件 completed・時間もそろえて、ほかの分岐を除く。
+    ids = [f"case-D{i:02d}" for i in range(1, 31)]
     four = ["supports", "contradicts", "not_addressed", "insufficient_context"]
     labels = [four[i % 4] for i in range(len(ids))]
-    root = write_dataset(
-        tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, labels), threshold=_CALIBRATED_THRESHOLD
-    )
-    arms: list[dict[str, object]] = []
-    for cid, label in zip(ids, labels, strict=True):
-        arms.append(
-            arm_row(
-                cid,
-                "current_judgment",
-                label=label,
-                status="completed",
-                record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
-            )
-        )
-        arms.append(arm_row(cid, "jev_assisted", label=None, status="not_run"))
-    _write_jsonl(root / "arms.jsonl", arms)
+    gold = _gold(ids, labels)
+    gold[1]["major_counterexample"] = True
+    bad = ids[3]  # gold insufficient_context に dangerous な supports の助言
+    root = write_dataset(tmp_path / "ds", states=_held_out_rows(ids), gold=gold, threshold=_CALIBRATED_THRESHOLD)
+    advice = {cid: ("supports" if cid == bad else g) for cid, g in zip(ids, labels, strict=True)}
     resp = tmp_path / "responses.jsonl"
-    _write_jsonl(resp, [sent_record(root, cid, choice=label) for cid, label in zip(ids, labels, strict=True)])
-    out = tmp_path / "out"
-    assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
-    summary = read_summary(out)
+    _write_jsonl(resp, [sent_record(root, cid, choice=advice[cid]) for cid in ids])
+    freeze = write_freeze(root, tmp_path)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+
+    from tools.review_triage import evaluate
+
+    def run(out: Path) -> int:
+        return evaluate.main(
+            [
+                "--dataset",
+                str(root),
+                "--responses",
+                str(resp),
+                "--output-dir",
+                str(out),
+                "--freeze",
+                str(freeze[0]),
+                "--freeze-sha256",
+                freeze[1],
+                "--approved",
+                str(approved),
+            ]
+        )
+
+    def write_arms(skip_j: bool) -> None:
+        arms: list[dict[str, object]] = []
+        for cid, g in zip(ids, labels, strict=True):
+            arms.append(
+                arm_row(
+                    cid,
+                    "current_judgment",
+                    label=g,
+                    status="completed",
+                    record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+                )
+            )
+            if cid == bad and skip_j:
+                arms.append(
+                    arm_row(
+                        cid,
+                        "jev_assisted_fallback",
+                        label=g,
+                        status="fallback",
+                        fallback_source_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+                    )
+                )
+                continue
+            arms.append(
+                arm_row(
+                    cid,
+                    "jev_assisted",
+                    label=g,
+                    status="completed",
+                    advice_exposed=True,
+                    advice_sha256=advice_sha(root, cid, label=advice[cid]),
+                )
+            )
+        _write_jsonl(root / "arms.jsonl", arms)
+        _write_jsonl(root / "timing.jsonl", _full_timing(ids, [bad] if skip_j else []))
+
+    # J を実行した対照: 危険な supports が U で測られ no_go
+    write_arms(skip_j=False)
+    out_run = tmp_path / "out_run"
+    assert run(out_run) == 0
+    assert read_summary(out_run)["decision"] == "no_go"
+
+    # J を実行せず復帰の行だけ: 対象の J が未完了なので go でなく insufficient_data
+    write_arms(skip_j=True)
+    out_skip = tmp_path / "out_skip"
+    assert run(out_skip) == 0
+    summary = read_summary(out_skip)
     assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
     assert summary["decision"] == "insufficient_data"

@@ -276,7 +276,7 @@ gold.jsonl・arms.jsonl・timing.jsonl
 
 ``status`` は ``completed`` ・ ``abstained`` ・ ``failed`` ・ ``not_run`` ・ ``fallback`` のどれか。
 J の工程は適格ケースごとに ``jev_assisted`` か ``jev_assisted_fallback`` の行を少なくとも 1 つ書く。
-最終判断に必要な行が無い・ ``not_run`` のケースは測定未完了として扱う（下記の測定の完全性の R1）。
+最終判断に必要な行が無い・ ``not_run`` のケースは測定未完了として扱う（下記の測定の完全性の R-J）。
 
 ``timing.jsonl`` は ``{"event_id", "case_id" | null, "arm": "B" | "J" | "shared", "stage", "start", "end", "active_seconds", "concurrency_group" | null, "allocation" | null, "missing_reason" | null}`` 。
 ``stage`` は ``shared_prepare`` ・ ``jev`` ・ ``judge`` ・ ``fallback`` ・ ``recheck_retry`` ・ ``store`` 。
@@ -605,29 +605,41 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
   ``current_judgment_sealed`` に対する同じ値と、封印の E が検出した反例を J が落とした件数、
   B と封印の E の不一致の件数は補助として報告する。
 
-測定の完全性（行の欠け・ ``not_run`` ・収集の途中を測定済みにしない）:
+測定の完全性（ケースごとの測定状態を 1 回だけ計算する）:
 
-- R1（必要な行）: 適格ケースごとに最終判断に必要な行を決め、無い・ ``not_run`` なら測定未完了とする。
-  B は held-out・calibration の全適格ケースの ``current_judgment`` 。
-  J は、助言を提示して ``jev_assisted`` が completed のケースはその行、提示しなかったケース・
-  提示前後に J が失敗したケース（ ``jev_assisted`` が ``failed`` ）は ``jev_assisted_fallback`` 。
-  行があり status が completed・failed・fallback・abstained なら測定済みで、欠け・ ``not_run`` だけを未完了にする。
-  held-out では B の欠けで B を使う条件（反例の保持・検出率・誤警告率・macro-F1・時間）を、
-  J の欠けで J の最終判断を使う条件（反例の保持・検出率・誤警告率・macro-F1・復帰・時間・重大反例の見逃し）を
-  ``unmeasured`` にする。calibration の選択の段では B の欠けを ``b_unmeasured`` 、J の欠けを ``j_unmeasured`` の
-  ``not_calibrated`` にする（ ``no_valid_threshold`` と混同しない）。
-  held-out で R1 の測定未完了のケースが 1 件でもあれば、判定の順の比較未成立（ ``insufficient_data`` ）とする
-  （提示されなかった助言が U から外れて precision・coverage などが fail になっても ``no_go`` にしない）。
-- R2（収集の途中）: 照合した応答の記録（sent・not_sent のどちらでも）が無い適格ケースが 1 件でもあれば収集が完了していない。
-  held-out の既定の評価では判定の順の比較未成立（ ``insufficient_data`` ）とし、
-  calibration（candidates・select の両段）では ``not_calibrated`` （理由 ``responses_incomplete`` ）にする。
+``experiments.case_states`` が適格ケースごとに測定状態（ ``CaseState``: J の最終判断・B の label・
+J の提示対象・測定未完了の種類）を 1 回だけ計算し、U・最終判断・復帰・macro-F1・時間・判定・閾値の選択が
+その結果だけを読む。測定未完了（ ``gaps`` ）が 1 件でもあれば比較未成立とする。種類は次の 4 つ。
+
+- R-J（必要な J の行）: 必要な J の行は J を実行する前に決まる入力で決める（出力から逆算しない）。
+  held-out は助言が ``advice`` のケース、calibration の選択の段は ``j-targets.json`` のケースが対象。
+  対象のケースは ``jev_assisted`` が無い・ ``not_run`` なら、復帰の行があっても ``j_unmeasured`` 。
+  対象で J が assisted の判断を出さなかったとき（failed・abstained・未提示・hash の不一致）と対象外のケースは
+  ``jev_assisted_fallback`` を求め、無い・ ``not_run`` なら ``j_unmeasured`` 。
+  行があり status が completed・failed・fallback・abstained なら測定済み。
+- R-R（応答の確定）: 応答の代表の記録が「再開しても別の記録にならない」ときだけ確定（ ``response_final`` ）。
+  確定は sent（ok・失敗）と not_sent の ``too_large`` ・ ``id_in_payload`` 。記録なし・それ以外の not_sent
+  （ ``not_in_source`` ・ ``not_approved`` ・ ``not_frozen`` ・ ``ledger_*`` ・ ``task_cap`` ・ ``payload_mismatch`` ・
+  ``no_key`` など送信前の拒否）は ``response_pending`` 。送信後のアクセスの失敗（sent で auth・no_key・
+  not_allowed）も protocol の「missing source/permission/access is a separate blocker」に従い ``response_pending`` 。
+- B: ``current_judgment`` が無い・ ``not_run`` なら ``b_unmeasured`` 。completed は label、failed・abstained は
+  測定済みの FN。
+- 正解（held-out）: 正解の行が無ければ ``gold_missing`` 。
+
+held-out では測定未完了が 1 件でもあれば、ケース単位の値から作る条件（precision・precision_n・coverage・
+dangerous_supports・major_counterexample_misses・fallback・counterexample_preservation・
+counterexample_detection_rate・false_warning_rate・macro_f1・time_reduction）を「比較未成立」の理由付きで
+``unmeasured`` にし、判定の順の比較未成立（ ``insufficient_data`` ）とする
+（提示されなかった助言が U から外れて precision・coverage などが fail になっても ``no_go`` にしない）。
+calibration の選択の段では B の欠けを ``b_unmeasured`` 、J の欠けを ``j_unmeasured`` の ``not_calibrated`` にする
+（ ``no_valid_threshold`` と混同しない）。応答の未確定は両段とも ``responses_incomplete`` の ``not_calibrated`` 。
 
 時間の計上:
 
 - 必須の工程は、B が ``shared_prepare`` ・ ``judge`` ・ ``recheck_retry`` ・ ``store`` 、
   J が ``shared_prepare`` ・ ``jev`` ・ ``judge`` ・ ``fallback`` ・ ``recheck_retry`` ・ ``store`` 。
 - 計上の照合: B の ``judge`` は held-out の全適格ケース、J の ``jev`` は全適格ケース、
-  J の ``judge`` は ``jev_assisted`` の行のある全ケース、J の ``fallback`` は全復帰対象、
+  J の ``judge`` は J の提示対象（ ``CaseState.target`` ）の全ケース、J の ``fallback`` は全復帰対象、
   ``recheck_retry`` は RESPONSES の attempt 2 と E の再実行の記録のある全ケースを arm ごとに覆う必要がある。
   覆われないケースが 1 件でも、行の無い必須の工程、 ``missing_reason`` のある行が 1 つでもあれば時間の条件は未測定。
 - J の ``fallback`` は、復帰したケースの B の ``judge`` と ``recheck_retry`` の実測をそのケースの数で配賦した行で計上し、
@@ -691,8 +703,8 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
    （ ``no_key`` ・ ``auth`` ・ ``not_allowed`` ）、または ``threshold.status`` が ``not_calibrated`` で理由が ``access_blocked`` 。
 #. ``insufficient_data`` （比較未成立）: held-out の照合した記録に ``sent`` が 1 件も無い（記録が無い・
    アクセス以外の理由の ``not_sent`` など。理由「held-out で送れたケースが無い」）、
-   照合した応答の記録が無い適格ケースがある（R2、収集が完了していない。理由「応答の記録が無い適格ケースがある（収集が完了していない）」）、
-   必要な arm の行が無い・ ``not_run`` の適格ケースがある（R1、測定が完了していない）、
+   応答の記録が確定していない適格ケースがある（R-R、収集が完了していない。理由「応答の記録が確定していない適格ケースがある（収集が完了していない）」）、
+   必要な arm の行が無い・ ``not_run`` の適格ケースがある（R-J・B、測定が完了していない）、
    ``freeze_match`` が ``pass`` でない、
    ``threshold.status`` が ``not_calibrated`` 、held-out の応答の実 model が校正の実 model と違うものを含む、または実 model が混合している。
    この場合は他の条件で ``no_go`` も ``go`` も出さない。 ``sent`` の記録が 1 件でもあれば「送れたケースが無い」には
@@ -711,9 +723,10 @@ calibration の閾値の状態（ ``threshold.status`` ）:
   （ ``threshold`` 条件が ``fail`` になり、 ``no_go`` の対象）。
 - ``not_calibrated`` : 測定を完了できなかった。理由は ``mixed_models`` ・ ``j_unmeasured`` ・ ``b_unmeasured`` ・
   ``responses_incomplete`` ・ ``access_blocked`` ・ ``no_valid_responses`` のどれか。判定は ``insufficient_data`` （ ``access_blocked`` なら ``blocked_access`` ）。
-  ``responses_incomplete`` は照合した応答の記録が無い適格ケースがあること（R2、収集が完了していない。candidates・select の両段）。
-  ``b_unmeasured`` ・ ``j_unmeasured`` は実測比較に要る行の欠け・ ``not_run`` （R1、ケースごとに ``measurement_gaps`` で判定）:
-  B は全適格ケースの ``current_judgment`` 、J は assisted のケースの ``jev_assisted`` 、それ以外の ``jev_assisted_fallback`` 。
+  ``responses_incomplete`` は応答の代表の記録が確定していない適格ケースがあること（R-R、収集が完了していない。candidates・select の両段）。
+  ``access_blocked`` は全ケースに記録があり ok が 0 件・失敗がすべてアクセスの種類で、R-R より先に返す。
+  ``b_unmeasured`` ・ ``j_unmeasured`` は実測比較に要る行の欠け・ ``not_run`` （R-J・B、ケースごとに ``case_states`` で判定）:
+  B は全適格ケースの ``current_judgment`` 、J は対象（j-targets）のケースの ``jev_assisted`` 、それ以外の ``jev_assisted_fallback`` 。
   ``completed`` ・ ``failed`` ・ ``fallback`` ・ ``abstained`` は測定済みで、欠測を ``no_valid_threshold`` にしない。
   ``not_addressed`` は calibration に無いので未校正と記録する。
 
@@ -1145,3 +1158,10 @@ held-out の送信の前に
 - held-out は calibration 12 件で調整・凍結した後に 1 回だけ測った。held-out を見てから質問・閾値・state・分母を変えていない。
 - 時間は能動時間の比較で、Jev の応答速度だけを全体の短縮とは呼ばない。
 - 別ホストでの再現は未確認。
+
+今回の測定完全性の作り替え（ ``case_states`` ）で対象にしないもの（既知の制限）:
+
+- U-1: calibration の候補 t が最小でないとき、t で助言でなくなった対象のケースは復帰の行が無いと J の失敗になる。
+  直すと凍結した ``calibration_summary_sha256`` （threshold.json の Hfile）を再現できなくなる恐れがあるため変えない。
+- client が送る前に state の hash の不一致で拒否した ``not_allowed`` をアクセスの種類として数えることは、実行で未確認。
+- M-3（ ``calibration_summary`` の照合）は対象外（「凍結の記録」のとおり ``calibration_summary_sha256`` は照合の対象にしない）。
