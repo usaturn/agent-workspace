@@ -1128,9 +1128,13 @@ def test_fallback_success_needs_a_record_bound_to_b(tmp_path: Path) -> None:
 
 
 def test_absent_gold_class_is_insufficient_data(tmp_path: Path) -> None:
-    # held-out の正解に not_addressed が無い。precision は fail だが、判定は no_go でなく insufficient_data。
-    ids = ["case-G1", "case-G2", "case-G3"]
-    labels = ["supports", "contradicts", "insufficient_context"]
+    # held-out の正解に not_addressed が無い（3 クラスだけ）。precision は fail だが、判定は
+    # no_go でなく insufficient_data（Spec 5.8 の 3）。適格 30 件・全件に正解・凍結 pass・
+    # 実 model は校正と一致する単一にして、判定が「30 件未満」や凍結・model の不一致でなく
+    # 正解のクラス欠けの分岐だけによることを isolate する。
+    ids = [f"case-G{i:02d}" for i in range(1, 31)]
+    three = ["supports", "contradicts", "insufficient_context"]
+    labels = [three[i % 3] for i in range(len(ids))]
     root = write_dataset(
         tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, labels), threshold=_CALIBRATED_THRESHOLD
     )
@@ -1163,7 +1167,10 @@ def test_absent_gold_class_is_insufficient_data(tmp_path: Path) -> None:
     assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
     summary = read_summary(out)
     assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
-    # precision = 1/3（G1 だけ一致）で条件は fail
+    assert _sub(summary, "conditions", "model_consistency", "status") == "pass"
+    # 適格は束の 30 件がそのまま数えられ、「30 件未満」の分岐に入らないことを確かめる
+    assert _sub(summary, "counts", "eligible") == 30
+    # precision = 10/30（gold supports だけ一致）で条件は fail
     assert _sub(summary, "conditions", "precision", "status") == "fail"
     assert summary["decision"] == "insufficient_data"
 
