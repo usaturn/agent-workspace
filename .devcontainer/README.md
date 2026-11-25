@@ -2011,6 +2011,81 @@ claude plugin marketplace remove yomiyasu   # マーケットプレイスも消�
 - 作業フォルダの git の最上位（git の外では作業フォルダ）の `.yomiyasu-words/`（`allow.txt`・`flag.txt`・`flag-patterns.txt`）。
 - `AGENTS.md` など、エージェントが読む指示ファイル。
 
+## Modern Web Guidance のユーザーレベル導入（#921）
+
+[Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) は、モダンな Web プラットフォームのベストプラクティスをエージェントに渡すスキル（`modern-web-guidance`）である。
+herdr・find-skills・yomiyasu と並ぶ共有スキルで、Claude Code・pi・Codex・Cursor・Devin の 5 つの CLI からユーザーレベルで使い、プロジェクト単位には入れない。
+上流のリポジトリにある `chrome-extensions` は入れない。
+
+### 導入と配置
+
+セットアップ（`install_beforehand.bash`）が、yomiyasu の導入に続けて `user-skills install-modern-web-guidance` を実行する。実行されるコマンドは次のとおりである。
+
+```bash
+npx -y skills@latest add GoogleChrome/modern-web-guidance --skill modern-web-guidance -g -y -a pi -a codex -a cursor -a claude-code --json
+```
+
+- 実体は共通の配置先 `~/.agents/skills/modern-web-guidance` の 1 か所だけに置く。
+- Claude Code 向けには `~/.claude/skills/modern-web-guidance` から実体への相対リンクを張る。
+- pi・Codex・Cursor・Devin は共通の配置先 `~/.agents/skills` を直接読む。Devin も同じ配置先から読むため、導入コマンドに `-a devin` は付けない。
+- 事前確認・導入記録（`~/.agents/.skill-lock.json`）の保護・事後確認は、yomiyasu と同じ処理を通る。事後確認では、実体の `SKILL.md` と `guides/`
+  （在って中身があること）、Claude Code 向けが相対リンクであることを確かめる。
+- `npx skills add` が失敗したときと、配置が一部でも欠けたときは、セットアップが非 0 で止まる。失敗のメッセージの読み方と、同名のパスや導入記録で止まったときの対処は、
+  yomiyasu の「失敗したときの再実行」と同じである（再実行は `user-skills install-modern-web-guidance`）。
+- `~/.agents` のホストとの共有と、配置先を通常の HOME に固定すること（`CLAUDE_CONFIG_DIR`・`CODEX_HOME` を設定した環境は対象外）も、yomiyasu と同じである。
+
+### 確認の方法
+
+実体とリンク・導入記録・実行時の動作は次で確かめる。
+
+```bash
+ls -ld ~/.agents/skills/modern-web-guidance ~/.claude/skills/modern-web-guidance
+readlink ~/.claude/skills/modern-web-guidance
+ls ~/.agents/skills/modern-web-guidance
+jq -r '.skills["modern-web-guidance"].source, .skills["modern-web-guidance"].commit' ~/.agents/.skill-lock.json
+git ls-remote https://github.com/GoogleChrome/modern-web-guidance.git HEAD
+npx -y modern-web-guidance@latest search "css nesting"
+```
+
+実体は symlink でない実ディレクトリで `SKILL.md` と `guides/` があること、Claude Code 向けは実体への相対リンクであること、導入記録の `source` が
+`GoogleChrome/modern-web-guidance` であることを確かめる。再実行（`user-skills install-modern-web-guidance`）の後は、導入記録の `commit` が
+上流の最新（`git ls-remote` の HEAD）と一致することも確かめる。最後の `npx … search` は、実行時にスキルが使うコマンドで、案内の一覧（JSON）が返れば動作している。
+
+各 CLI での確認は、スキルをプロジェクト側に置いていない作業ディレクトリから行う。次に挙げるのは、実機で実際に使えた方法である。
+
+- **Claude Code:** `claude -p '…' --output-format stream-json --verbose` の `system`/`init` イベントの `skills` と
+  `slash_commands` に `modern-web-guidance` が 1 つだけ出ることを確かめる。
+- **Devin:** `devin skills list` に `/modern-web-guidance [user,model] (~/.agents/skills/modern-web-guidance)` が 1 つだけ出ることを確かめる。
+- **Codex:** 一覧の専用のコマンドは使っていない。`codex exec --skip-git-repo-check '…'` で、ツールを使わずに名前に `modern-web` を含むスキルの名前と
+  パスを答えさせ、`~/.agents/skills/modern-web-guidance/SKILL.md` の 1 件だけが返ることを確かめる。
+- **pi:** 一覧の専用のコマンドは使っていない。`pi -p --no-session '…'` で Codex と同じ問いをし、
+  `~/.agents/skills/modern-web-guidance/SKILL.md` の 1 件だけが返ることを確かめる。
+- **Cursor:** 一覧の専用のコマンドは使っていない。`agent -p --trust '…'` で同じ問いをし、1 件だけが返ることを確かめる。
+  パスは `~/.claude/skills/modern-web-guidance/SKILL.md` と出るが、共通の実体への相対リンクなので同じ実体である。
+  `--trust` が無いと、作業ディレクトリの信頼の確認で止まる。
+
+### 更新
+
+- Rebuild（セットアップの再実行）のたびに、上流の既定ブランチの最新を取り直す。導入済みの `modern-web-guidance` がある状態でも飛ばさず、取り直す。
+- 版は固定しない。上流のタグ・commit や skills CLI の版は指定しない。
+- 手での更新は `user-skills install-modern-web-guidance`。zsh の `update` には含めない。
+- Rebuild していない既存の環境では、`~/.local/bin/user-skills` が古くこのサブコマンドが無い。ワークスペースの root で
+  `install -m 0755 .devcontainer/user-skills.py ~/.local/bin/user-skills` を実行してから使う。
+
+### 実行時の前提
+
+スキルは実行時に `npx -y modern-web-guidance@latest search`・`retrieve` で案内を取得する。このため、外向きのネットワークと Node.js が要る。
+sandbox でネットワークを閉じる CLI では、スキルが承認を求める。このワークスペースの sandbox・権限の設定は変えない。
+
+上流の `SKILL.md` が実行時のコマンドに書く `--skill-version <値>` は、上流のスキル本体が持つ値である。このリポジトリでは固定も書き換えもしない。
+Rebuild でスキルを取り直すと、一緒に新しくなる。
+
+### プラグインと併用しない
+
+上流は Claude Code・Codex・Cursor などのプラグイン（`/plugin install modern-web-guidance@googlechrome` など）も配っているが、使わない。
+併用すると同じスキルが 2 つ並ぶ。プラグインを入れた場合は、プラグインのほうを外す。`install-modern-web-guidance` は、yomiyasu と違い、
+プラグインが残っていても警告を出さず、自動でも外さない。
+
 ## gomi（ゴミ箱付きの削除）（#922）
 
 Dev Container では `install_beforehand.bash` が `gomi` を `~/.local/bin/gomi` に導入する。

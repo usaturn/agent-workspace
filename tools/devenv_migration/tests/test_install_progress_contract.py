@@ -90,46 +90,60 @@ fi
 exit 0
 """
 
-# nanaism/yomiyasu を含む呼び出しだけ skills CLI の yomiyasu 導入を模擬する（実体・Claude Code 向け・
-# 導入記録・JSON を一時 HOME に作る）。導入記録は実物と同じく XDG_STATE_HOME があればその配下へ書く。
+# nanaism/yomiyasu・GoogleChrome/modern-web-guidance を含む呼び出しだけ、skills CLI のそのスキルの導入を
+# 模擬する（実体・Claude Code 向け・導入記録・JSON を一時 HOME に作る。yomiyasu は scripts/・references/、
+# modern-web-guidance は guides/ を持つ）。導入記録は実物と同じく XDG_STATE_HOME があればその配下へ書く。
 # FAKE_SKILLS_CLAUDE_MODE=copy で Claude Code 向けを実ディレクトリの写しに、FAKE_SKILLS_DROP_OTHERS=1 で
-# yomiyasu 以外の記録を消して書き戻す。herdr・find-skills の呼び出しは今までどおり何もせず 0 を返す。
+# 導入するスキル以外の記録を消して書き戻す。herdr・find-skills の呼び出しは今までどおり何もせず 0 を返す。
 # 既定の commit は呼び出しごとに変える（再取得は上流が進んだ模擬。固定値だと再実行の記録が写した
 # バイト列と同一になり、user-skills の事後確認が「記録を更新していない」として止める）。
 NPX = (
     "#!/bin/bash\n"
     + FAIL_HOOK
     + """\
+skill_name=""
 if [[ "$*" == *nanaism/yomiyasu* ]]; then
+    skill_name="yomiyasu"
+elif [[ "$*" == *GoogleChrome/modern-web-guidance* ]]; then
+    skill_name="modern-web-guidance"
+fi
+if [ -n "${skill_name}" ]; then
     if [ -n "${FAKE_SKILLS_HIT:-}" ]; then
         : > "${FAKE_SKILLS_HIT}"
     fi
-    python3 - <<'SKILL'
+    FAKE_SKILL_NAME="${skill_name}" python3 - <<'SKILL'
 import json
 import os
 import shutil
 from pathlib import Path
 
+name = os.environ["FAKE_SKILL_NAME"]
+source = {"yomiyasu": "nanaism/yomiyasu", "modern-web-guidance": "GoogleChrome/modern-web-guidance"}[name]
 home = Path(os.environ["HOME"])
-skill = home / ".agents/skills/yomiyasu"
+skill = home / ".agents/skills" / name
 if os.path.lexists(skill):
     if skill.is_symlink() or not skill.is_dir():
         skill.unlink()
     else:
         shutil.rmtree(skill)
-(skill / "scripts").mkdir(parents=True)
-(skill / "references").mkdir()
-(skill / "SKILL.md").write_text("fake yomiyasu\\n")
-(skill / "references/notes.md").write_text("fake reference\\n")
-check = skill / "scripts/yomiyasu_check.py"
-check.write_text(
-    "#!/usr/bin/env python3\\n"
-    "import os\\n"
-    "from pathlib import Path\\n"
-    'Path(os.environ["HOME"], "yomiyasu-check-ran").touch()\\n'
-)
-check.chmod(0o755)
-claude = home / ".claude/skills/yomiyasu"
+skill.mkdir(parents=True)
+(skill / "SKILL.md").write_text(f"fake {name}\\n")
+if name == "yomiyasu":
+    (skill / "scripts").mkdir()
+    (skill / "references").mkdir()
+    (skill / "references/notes.md").write_text("fake reference\\n")
+    check = skill / "scripts/yomiyasu_check.py"
+    check.write_text(
+        "#!/usr/bin/env python3\\n"
+        "import os\\n"
+        "from pathlib import Path\\n"
+        'Path(os.environ["HOME"], "yomiyasu-check-ran").touch()\\n'
+    )
+    check.chmod(0o755)
+else:
+    (skill / "guides").mkdir()
+    (skill / "guides/guide.md").write_text("fake guide\\n")
+claude = home / ".claude/skills" / name
 claude.parent.mkdir(parents=True, exist_ok=True)
 if os.path.lexists(claude):
     if claude.is_symlink() or not claude.is_dir():
@@ -139,20 +153,20 @@ if os.path.lexists(claude):
 if os.environ.get("FAKE_SKILLS_CLAUDE_MODE") == "copy":
     shutil.copytree(skill, claude)
 else:
-    claude.symlink_to("../../.agents/skills/yomiyasu")
+    claude.symlink_to(f"../../.agents/skills/{name}")
 state = os.environ.get("XDG_STATE_HOME")
 lock = Path(state) / "skills/.skill-lock.json" if state else home / ".agents/.skill-lock.json"
 data = json.loads(lock.read_text()) if lock.exists() else {"version": 3, "skills": {}}
 skills = {} if os.environ.get("FAKE_SKILLS_DROP_OTHERS") == "1" else data["skills"]
-skills["yomiyasu"] = {
-    "source": "nanaism/yomiyasu",
+skills[name] = {
+    "source": source,
     "sourceType": "github",
     "commit": os.environ.get("FAKE_SKILLS_COMMIT", f"fake-commit-{os.getpid()}"),
 }
 data["skills"] = skills
 lock.parent.mkdir(parents=True, exist_ok=True)
 lock.write_text(json.dumps(data))
-print('[{"name": "yomiyasu", "status": "installed", "mode": "symlink"}]')
+print(json.dumps([{"name": name, "status": "installed", "mode": "symlink"}]))
 SKILL
 fi
 exit 0
@@ -543,6 +557,7 @@ FAIL_LOUD_INJECTIONS = (
     "herdrdev/herdr",
     "vercel-labs/skills@find-skills",
     "nanaism/yomiyasu",
+    "GoogleChrome/modern-web-guidance",
 )
 
 
