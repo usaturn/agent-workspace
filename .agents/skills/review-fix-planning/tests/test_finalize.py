@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -317,6 +318,33 @@ def no_sleep(_seconds: float) -> None:
     """待機を実時間で行わない。"""
 
 
+class LaggingListGh(FakeGh):
+    """POST は届くが応答を失い、一覧には反映されない（GitHub の反映の遅れ）。"""
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        argv = tuple(args)
+        if argv[1:4] == ("api", "--method", "POST"):
+            self.calls.append(argv)
+            return CompletedProcess(list(args), 1, "", "lost POST response")
+        return super().__call__(args, input_text=input_text)
+
+
+def test_retry_after_a_lost_post_with_a_lagging_list_does_not_post_twice(tmp_path: Path) -> None:
+    attempts = tmp_path / "cycle-1.finalize.json.attempts.json"
+    markdown = "### 状況\n最終化の確認\n改行を含む日本語の本文"
+    gh = LaggingListGh()
+
+    first = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+    second = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+
+    posts = [call for call in gh.calls if call[1:4] == ("api", "--method", "POST")]
+    assert len(posts) == 1
+    for result in (first, second):
+        assert result["outcome"] == "stopped"
+        assert result["blocked_by"] == "record_unconfirmed"
+    assert [call for call in gh.writes() if call[1:3] == ("pr", "merge")] == []
+
+
 class FaultyGh(FakeGh):
     """指定した番号の gh 呼び出しを 1 回だけ失敗させる。lose_response なら操作は届き、応答だけが失われる。"""
 
@@ -502,8 +530,13 @@ def test_post_operation_save_failure_preserves_observed_effects_in_stdout(
     gh = FakeGh()
     monkeypatch.setattr(mod.poster, "GhRunner", lambda: gh)
 
+    real_replace = os.replace
+
     def failed_replace(source: Any, destination: Any) -> None:
-        raise OSError("simulated result persistence failure")
+        # 結果の保存だけを失敗させる。試行の記録の保存は別の操作なので成功させる。
+        if Path(destination) == result:
+            raise OSError("simulated result persistence failure")
+        real_replace(source, destination)
 
     monkeypatch.setattr("os.replace", failed_replace)
     assert mod.main(cli_args(tmp_path, result)) == 2

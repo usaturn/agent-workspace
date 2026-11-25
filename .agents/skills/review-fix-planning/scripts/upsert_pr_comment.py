@@ -15,7 +15,7 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol, cast
@@ -467,6 +467,7 @@ def upsert(
     *,
     runner: Runner | None = None,
     record: Mapping[str, Any] | None = None,
+    before_post: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     active = GhRunner() if runner is None else runner
     if record is None:
@@ -477,6 +478,9 @@ def upsert(
     comments = list_comments(repo, pr, active)
     existing = _comment_target(comments, model_name, checked)
     if existing is None:
+        # 新規の POST を選んだ後、送る直前にだけ呼ぶ。例外を出せば POST しない（PATCH では呼ばない）。
+        if before_post is not None:
+            before_post()
         try:
             return _write_comment("POST", f"repos/{repo}/issues/{pr}/comments", body, active)
         except CommentError as error:
