@@ -1092,8 +1092,27 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 公開範囲（誰に見えるか）の設定は公式の資料に記載が無く、確かめていない。
 
 **認証:** `xrift login` は利用者が行う（ホストのブラウザで認証し、コールバックは `localhost:3000`）。
-認証の状態は `xrift whoami` の終了コードで確かめ、出力（アカウント名）を記録・ログ・PR に写さない。
 認証情報はホストの `~/.xrift` に保存され、Dev Container を作り直しても残る（「認証情報の保存先」）。
+
+- **ブラウザが開かないとき:** CLI 0.26.0 はブラウザを開く処理（`xdg-open`）が起動できたときは URL を
+  表示しない。このコンテナには `xdg-open` が無く、`BROWSER` は VS Code の統合ターミナル（Herdr を
+  経由しないもの）にだけ設定されるので、Herdr の pane や Claude Code の `!` から実行すると、ブラウザも
+  開かず URL も出ないまま、3000 で最大 5 分待ち続ける（2026-11-25 に確認）。その場合は Ctrl-C で止めて、
+  URL を一時ファイルに書き出させてから自分で開く。
+
+  ```bash
+  t=$(mktemp -d); printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s/url"\n' "$t" > "$t/b"; chmod 700 "$t/b"; BROWSER="$t/b" xrift login & sleep 3; cat "$t/url"; wait; rm -rf -- "${t:?}"
+  ```
+
+- **状態の確かめ方:** CLI 0.26.0 の `xrift whoami` は、未ログイン（`Not logged in`）やトークンが無効
+  （`Token is invalid`）でも終了コード 0 で終わる（2026-11-25 に空の HOME で確認）。終了コードでは判定せず、
+  次のように判定の行だけを取り出す。アカウント名などの行は出さず、記録・ログ・PR に写さない。
+
+  ```bash
+  xrift whoami 2>&1 | grep -o -E 'Not logged in|Token is invalid|Failed to fetch user info|Logged in' | head -1
+  ```
+
+  `Logged in` ならログイン済み。
 
 ### ホストでの確認（#1208）
 
@@ -1105,10 +1124,11 @@ bind や転送がどうなるかまでは分からないので、結果は断定
    手順で `npm run dev` を 2 つとも起動したままにする。各ログの `Local:` の番号を記録し、利用者が Windows の
    ブラウザで `http://localhost:<番号>/` を 2 つ同時に開いて、表示と基本操作（視点の移動、アイテムの表示）を
    確かめる。確かめた後、プロセスグループごと止める。
-2. **ログイン（利用者）:** このコンテナの端末で `xrift login` を実行し、ホストのブラウザで認証する。
-   続けて `xrift whoami` が成功することを確かめる。
+2. **ログイン（利用者）:** このコンテナの端末で `xrift login` を実行し、ホストのブラウザで認証する
+   （ブラウザが開かないときは「運用（#1208）」の「認証」）。続けて `xrift whoami` の判定の行が
+   `Logged in` であることを確かめる（同じ箇所の「状態の確かめ方」）。
 3. **xrift-poc の CLI 0.25.0（利用者）:** このワークスペースのウィンドウを閉じて Dev Container を止め、
-   xrift-poc の Dev Container を起動して、その端末で `xrift whoami` を実行する。xrift-poc の側では npm の
+   xrift-poc の Dev Container を起動して、その端末で `xrift whoami` の判定の行を見る（`Logged in` か）。xrift-poc の側では npm の
    コマンド・プレビュー・`xrift login` を実行しない（`worlds/`・`items/` に書き込まない）。
 4. **誤って同時に起動したとき（利用者、1 回だけ）:** xrift-poc を起動したまま、このワークスペースの
    Dev Container を起動する。Windows の PowerShell で次を実行し、待受アドレスと持ち主を記録する。
@@ -1131,16 +1151,16 @@ bind や転送がどうなるかまでは分からないので、結果は断定
 
    `npm run dev` は `Local:` の番号、`xrift login` は 3000 で待ち受けたか `EADDRINUSE` で終了したかを見る。
 5. **作り直した後の認証（利用者）:** xrift-poc の Dev Container を止め、このワークスペースで
-   Dev Containers: Rebuild Container を実行する。作り直した後、`xrift whoami` が成功することを確かめる。
+   Dev Containers: Rebuild Container を実行する。作り直した後、`xrift whoami` の判定の行が `Logged in` であることを確かめる。
 
-`xrift whoami` の出力は、どの段でも記録に写さず、成否だけを書く。
+`xrift whoami` の出力は、どの段でも判定の行だけを見て、アカウント名などは記録に写さない。終了コードは判定に使わない（未ログインでも 0）。
 
 **結果:**
 
 | 段 | 日付 | 実ディレクトリ・起動コマンド | ホスト側の URL・観測 | 結果 |
 |---|---|---|---|---|
-| 1 | — | — | — | 未実施 |
-| 2 | — | — | — | 未実施 |
+| 1 | 2026-11-25 | world: `.claude/worktrees/hand-deck-world01-acceptance-1208`（`fd9dcf0`、新しい worktree で `npm ci`）で `npm run dev`。item: `.claude/worktrees/hand-deck-kit01-acceptance-1208`（`675e6d2`）で `npm run dev`。2 つとも起動したまま | world は `http://localhost:5173/`、item は 5173 が使用中のため `Port 5173 is in use, trying another one...` を出して `http://localhost:5174/`。Windows のブラウザで 2 つを同時に開いた | 成功（利用者の目視で、両方とも表示・操作できた） |
+| 2 | 2026-11-25 | このコンテナの Herdr の pane で `xrift login`。Claude Code の `!` と Herdr の pane では URL が出ずに待ち続けた（「認証」のブラウザが開かないとき）ので、URL を書き出す方法で実行した | URL を Windows のブラウザで開いて認証した。コールバックは 3000 で届いた | 成功（`whoami` の判定の行が `Logged in`。`~/.xrift` は 0700 のまま、`config.json` ができた） |
 | 3 | — | — | — | 未実施 |
 | 4 | — | — | — | 未実施 |
 | 5 | — | — | — | 未実施 |

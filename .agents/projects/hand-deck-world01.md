@@ -62,7 +62,7 @@
 - Spec・Plan は AW の `docs_draft/superpowers/` に保存し、このリポジトリに commit しない。
 - verify の `xrift check` は手元の検査だけで、XRift には何も送らない。
 - `xrift upload` は利用者が対象を指定したときだけ行う。upload すると XRift の審査を経て公開まで進む。`--skip-check` は使わない。
-- `xrift login` は利用者が行う。認証の状態は `xrift whoami` の終了コードで確かめ、出力（アカウント名）を記録に写さない。
+- `xrift login` は利用者が行う。認証の状態は `xrift whoami` の判定の行（`Logged in`・`Not logged in` など）で確かめる。終了コードは未ログインでも 0 なので使わない。アカウント名などの行は記録に写さない。
 - check・upload・公開の区別と認証の扱いは `.devcontainer/README.md` の「運用（#1208）」を参照。
 
 ## テンプレートの指示との優先順位
