@@ -4,6 +4,8 @@
 
 プロジェクトの Issue、worktree、変更、検証、PR はそのリポジトリで行ってください。このリポジトリの変更は開発環境とエージェント設定に限定します。
 
+XRift のワールド・アイテムも、それぞれ独立したリポジトリとして `projects.toml` に登録します（例: `hand-deck-world01`・`hand-deck-kit01`）。XRift CLI と公式スキルの導入、ポート、ホストでの確認と運用は [`.devcontainer/README.md` の XRift の節](.devcontainer/README.md#xrift-cli-と認証ディレクトリのマウント1203)を参照してください。
+
 Dev Container の作成時に、一覧のプロジェクトの clone と準備（`setup`）が行われます。手で行う場合は次を実行します。
 
 ```sh
