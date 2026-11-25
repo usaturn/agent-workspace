@@ -562,14 +562,28 @@ Dev Container に次のツールを入れる。
 - **.NET SDK**: `ghcr.io/devcontainers/features/dotnet:2` が、`10.0.2xx` の最新、
   `10.0` 系の最新の順に入れる。前者は上流の `global.json`（`10.0.201`、
   `rollForward: latestPatch`）が指定する feature band に合わせるため、後者は
-  global tool に最新の 10.0 ランタイムを使うためである。
+  .NET 10 で動かすもの（source からビルドした ResoLoop、ResoLoop のテスト）に
+  10.0 系の最新を使うためである。
   `/usr/bin/dotnet` は `/usr/share/dotnet/dotnet` へのシンボリックリンクである。
+- **.NET 11 ランタイム**（#1373）: 同じ feature の `dotnetRuntimeVersions` で、
+  .NET 11 のランタイムだけを入れる。Resonite 2026.11.24.1272 以降の managed DLL は
+  .NET 11 を参照し、Flux-SDK はそれを実行用に読み込むので、.NET 10 のランタイムでは読めない。
+  SDK は足さないので、`dotnet` が選ぶ SDK は変わらない。
 - **Blender**: Ubuntu の apt から `blender`、`python3-numpy`、`libegl1`、`libgl1` を入れる。
   Blender の実行ファイルは `/usr/bin/blender` にある。
 - **ResoLoop CLI**: NuGet の `ResoLoop` 0.2.0 を .NET の global tool として入れる。
-  `/usr/local/bin/resoloop` は `~/.dotnet/tools/resoloop` を指す。
+  `/usr/local/bin/resoloop` は、`~/.dotnet/tools/resoloop` を
+  `DOTNET_ROLL_FORWARD=LatestMajor` で起動するラッパーである。
 - **Flux-SDK**: NuGet の `Papaltine.FluxSDK` 1.9.0 を .NET の global tool として入れる。
-  `/usr/local/bin/flux-sdk` は `~/.dotnet/tools/flux-sdk` を指す。
+  `/usr/local/bin/flux-sdk` は、`~/.dotnet/tools/flux-sdk` を同じく
+  `DOTNET_ROLL_FORWARD=LatestMajor` で起動するラッパーである。
+
+どちらの global tool も `net10.0` 向けで、`LatestMajor` は入っている最新のメジャー版
+（.NET 11）のランタイムを選ぶ。.NET 11 が無いコンテナでは .NET 10 で動く。
+環境変数は子プロセスに引き継がれるので、ResoLoop が起動する Flux-SDK も .NET 11 で動く。
+コンテナ全体には設定しない（SDK やほかの .NET のツールまで .NET 11 に移るため）。
+source からビルドした ResoLoop（`.agents/projects/resoloop.md`）で .NET 11 版の
+managed DLL を読む作業では、`DOTNET_ROLL_FORWARD=LatestMajor` を付けて起動する。
 
 このツール一式の起動に必要な環境変数は `HOME` と `PATH` だけで、agent runner の `env` は
 変えない。.NET は既定の `/usr/share/dotnet` にあるので `DOTNET_ROOT` は渡さなくてよい。
@@ -601,7 +615,7 @@ Blender の導入が失敗し、`dpkg --audit` が未完了のパッケージを
 MaatLog の `playwright install --with-deps` が使う apt も失敗しうる。
 
 導入をやり直すには、利用者が bwrap の sandbox の外の端末で、ワークスペースの root から
-次を実行する。スクリプトが apt・dpkg の操作とシンボリックリンクの作成に `sudo` を使うので、
+次を実行する。スクリプトが apt・dpkg の操作と `/usr/local/bin` の入口のラッパーの作成に `sudo` を使うので、
 コマンド自体には `sudo` を付けない。
 
 ```bash
@@ -624,6 +638,31 @@ env -i HOME="$HOME" PATH="$PATH" bash .devcontainer/install-resoloop-toolchain.b
 結果はツールごとの `OK` または `FAILED` 行に出る。`--check` では ResoLoop の版が
 公開版と異なるだけなら `WARN` にとどめる。別の `resoloop` や `flux-sdk` が
 `PATH` の先にある場合も `WARN` を出す。
+
+.NET 11 のランタイムは `dotnet-runtime-11` の行で確かめる。無ければ `FAILED` になる。
+`/usr/local/bin` の入口は、何も無い場所にだけラッパーを置き、既存のファイルや
+シンボリックリンクは置き換えない。#1373 より前に作ったコンテナの入口は
+`~/.dotnet/tools/<name>` へのシンボリックリンクで、`FAILED`（.NET 11 で動かない）になる。
+.NET 11 のランタイムと同じく、Dev Containers: Rebuild Container でラッパーに替わる。
+
+Rebuild Container の後、Resonite 2026.11.24.1272 以降の managed DLL を受け口に写したら、
+次で .NET と Flux の読み込みを確かめる。
+
+```bash
+dotnet --list-sdks
+dotnet --list-runtimes
+/usr/local/bin/resoloop doctor
+(cd "$(mktemp -d)" && /usr/local/bin/resoloop flux node search DynamicImpulse --refresh --json)
+```
+
+- `dotnet --list-sdks` に `10.0.2xx` が残り、`dotnet --list-runtimes` に
+  `Microsoft.NETCore.App 11.0.x` が出る。
+- `doctor` は終了コードも `ready` の行も managed DLL の読み込みの成否を表さない
+  （`resonite-managed-data` は必須の確認ではない）。`[pass] resonite-managed-data:` の
+  行が出ることで判定する。
+- `flux node search` はキャッシュの鍵が DLL の内容を見ないので、`--refresh` を付けて
+  新しい一時ディレクトリで実行する。終了コード 0 で、結果に `DynamicImpulse` を含む
+  ノードがあれば読めている。
 
 - ResoLoop を更新するときは、更新先の `FluxCompatibility.SupportedSeries` を確認し、
   `install-resoloop-toolchain.bash` の ResoLoop と Flux-SDK の版を合わせる。
