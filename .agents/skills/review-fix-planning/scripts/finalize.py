@@ -1148,10 +1148,16 @@ def _finalize(
             except poster.CommentError as error:
                 if error.kind == "patch_unknown" or error.cause == "duplicate":
                     raise _post_stop(error) from None
-                raise gh_stop(step, error) from None
+                stop = gh_stop(step, error)
+                stop.kind, stop.cause = error.kind, error.cause
+                raise stop from None
             except (OSError, ValueError) as error:
                 # 記録は消さない。送ったかもしれない POST はやり直しで照合だけになる。
-                raise gh_stop(step, error) from None
+                stop = gh_stop(step, error)
+                if attempts.post is not None:
+                    # POST の結果を読めていない。成否不明の書き込みとして kind・cause を残す。
+                    stop.kind, stop.cause = "post_unknown", "read_failed"
+                raise stop from None
             result["comment"] = comment
             posted_comment_id = cast(int, comment["comment_id"])
             while True:

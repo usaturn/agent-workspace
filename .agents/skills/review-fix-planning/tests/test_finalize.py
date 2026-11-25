@@ -339,6 +339,7 @@ def test_retry_after_a_lost_post_with_a_lagging_list_does_not_post_twice(tmp_pat
     first = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
     second = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
 
+    assert first["rejection"]["scope"] == "recovery_required"
     posts = [call for call in gh.calls if call[1:4] == ("api", "--method", "POST")]
     assert len(posts) == 1
     for result in (first, second):
