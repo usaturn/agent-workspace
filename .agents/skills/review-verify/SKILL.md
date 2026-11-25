@@ -50,7 +50,7 @@ allowed-tools: Read, Grep, Glob, Bash(git *), Bash(gh *), Bash(mktemp *), Bash(r
 
 挙動についての主張は、確かめる HEAD（`cycle` では PR の head、`fix_check` では `to`）の隔離した worktree で再現する。worktree のパスと HEAD は別の引数にする。
 
-- `TARGET_REPO_ROOT` が `null` のときは、下の `REPRO_ROOT=...` の行の直後（`worktree add` の前）に一時 clone を作り、それを `TARGET_REPO_ROOT` にする（PR の head は `refs/pr-review/<PR>` に固定され、`origin/<baseRefName>` もある）。後片付けの `rm -rf` で一緒に消える。
+- `TARGET_REPO_ROOT` が `null` のときは、下の `REPRO_ROOT=...` の行の直後（`worktree add` の前）に一時 clone を作り、それを `TARGET_REPO_ROOT` にする（PR の head は `refs/pr-review/<PR>` に固定され、`origin/<baseRefName>` もある）。後片付けの 3 の確認が通れば、`rm -rf` で一緒に消える。
 
   ```bash
   uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone --target "$TARGET_JSON" --dest "$REPRO_ROOT/repo"
@@ -87,14 +87,21 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
      git -C '<TARGET_REPO_ROOT>' worktree remove '<WT>'
      ```
 
-  3. **作業領域を消す:** 2 が終了コード 0 のときだけ消す。
+  3. **作業領域を消す:** 2 が終了コード 0 のときだけ消す。`TARGET_REPO_ROOT` が `null` で `$REPRO_ROOT/repo` に一時 clone を作った場合は、消す前に次を実行する。
+
+     ```bash
+     git -C '<TARGET_REPO_ROOT>' worktree list --porcelain
+     ```
+
+     出力のうち `worktree ` で始まる行（worktree の項目の見出し。`HEAD`・`branch`・`detached` などの行は数えない）がちょうど 1 行で、その行が `worktree <TARGET_REPO_ROOT>` と一致するときだけ消す。`worktree ` で始まる行が 2 行以上ある（`prunable` の項目を含む）、一時 clone 自身と一致しない、または確かめられない（コマンドの失敗・承認要求・拒否を含む）ときは消さない。親領域を消すと、残っている linked worktree の Git の管理情報も消えるためである。
 
      ```bash
      rm -rf -- '<REPRO_ROOT>'
      ```
 
-- 1 のどれかに当たらない（実体が無い、移動した、`prunable`、管理領域に書けない、照合できない）とき、または 2 を Git が拒否したとき（未コミットの変更、lock、登録の食い違い）は、`--force` や `rm` に切り替えない。登録と `$REPRO_ROOT` を残し、`$WT` と `$REPRO_ROOT` の完全パスと理由を報告し、`.devcontainer/cleanup-workspace.bash` に任せる。ただし、`TARGET_REPO_ROOT` が `null` で `$REPRO_ROOT/repo` に一時 clone を作った場合、その clone は通常の clone（main worktree）なので同スクリプトは回収しない。そのことも報告し、回収は利用者が停止・登録を確かめて個別に判断する。存在しないパスへの `worktree remove` は `--force` が無くても登録を消し、管理領域が読み取り専用だと Git は本体を消した後に登録の解除で失敗して本体を戻せないので、1 を省かない。
-- 3 が拒否された、または承認を求められたときは、別の方法で消さず、`$REPRO_ROOT` の完全パスを報告して残す。
+- 1 のどれかに当たらない（実体が無い、移動した、`prunable`、管理領域に書けない、照合できない）とき、または 2 を Git が拒否したとき（未コミットの変更、lock、登録の食い違い）は、`--force` や `rm` に切り替えない。登録と `$REPRO_ROOT` を残し、`$WT` と `$REPRO_ROOT` の完全パスと理由を報告し、`.devcontainer/cleanup-workspace.bash` に任せる。存在しないパスへの `worktree remove` は `--force` が無くても登録を消し、管理領域が読み取り専用だと Git は本体を消した後に登録の解除で失敗して本体を戻せないので、1 を省かない。
+- 3 が拒否された、承認を求められた、または 3 の一時 clone の確認が通らなかった（別の項目が残る、確かめられない）ときは、別の方法で消さず、`$REPRO_ROOT` の完全パスと理由を報告して残す。確認で見つかった登録と checkout は変えない。
+- 上の 2 つのどちらで残す場合も、`TARGET_REPO_ROOT` が `null` で `$REPRO_ROOT/repo` に一時 clone を作ったときは、その clone は通常の clone（main worktree）なので `.devcontainer/cleanup-workspace.bash` は回収しない。そのことも報告し、回収は利用者が停止・登録を確かめて個別に判断する。
 - 後片付けの保留・失敗は、確認の結果の根拠にしない。後片付けの非 0 を成功に変えない（`|| true` を付けない）。
 - 一覧に書く再現の `place` には、どの HEAD の隔離 worktree で、何を置いたかを書く。一時ディレクトリのパスは書かない。
 
