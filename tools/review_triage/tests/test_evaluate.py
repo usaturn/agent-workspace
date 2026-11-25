@@ -1877,3 +1877,25 @@ def test_held_out_j_not_run_is_insufficient_data_not_no_go(tmp_path: Path) -> No
     summary = read_summary(out_skip)
     assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
     assert summary["decision"] == "insufficient_data"
+
+
+def test_partial_no_key_held_out_is_not_blocked_access(tmp_path: Path) -> None:
+    # blocked_access は全適格ケースに記録があり、ok が 0 件で失敗がすべてアクセスの種類のときだけ。
+    # キー無しの collect が途中で止まり、一部のケースだけに not_sent(no_key) があり残りに記録が無い
+    # ときは、収集の途中（比較未成立）であり、アクセスの不足とは分類しない（分類の誤りは表に出ない）。
+    ids = [f"case-K{i:02d}" for i in range(1, 31)]
+    four = ["supports", "contradicts", "not_addressed", "insufficient_context"]
+    labels = [four[i % 4] for i in range(len(ids))]
+    root = write_dataset(
+        tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, labels), threshold=_CALIBRATED_THRESHOLD
+    )
+    recs: list[dict[str, object]] = []
+    for cid in ids[:5]:
+        rec = sent_record(root, cid)
+        rec.update(status="not_sent", not_sent_reason="no_key", outcome=None)
+        recs.append(rec)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, recs)
+    out = tmp_path / "out"
+    assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
+    assert read_summary(out)["decision"] == "insufficient_data"

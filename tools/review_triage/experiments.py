@@ -869,6 +869,7 @@ class DecisionContext(_Base):
 
     held_out_ok: int = Field(ge=0)
     held_out_sent: int = Field(ge=0)
+    held_out_recorded: int = Field(ge=0)
     failure_kinds: tuple[str, ...]
     threshold_status: Literal["calibrated", "not_calibrated", "no_valid_threshold"]
     threshold_reason: str | None
@@ -1517,6 +1518,7 @@ def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tupl
     by_name = {condition.name: condition for condition in conditions}
     if (
         context.held_out_ok == 0
+        and context.held_out_recorded == context.eligible_count
         and context.failure_kinds
         and all(kind in _ACCESS_KINDS for kind in context.failure_kinds)
     ) or (context.threshold_status == "not_calibrated" and context.threshold_reason == "access_blocked"):

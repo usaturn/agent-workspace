@@ -1316,6 +1316,7 @@ def _decision_context(
     return experiments.DecisionContext(
         held_out_ok=ok,
         held_out_sent=sent,
+        held_out_recorded=len(held_out),
         failure_kinds=tuple(kinds),
         threshold_status=dataset.config.threshold.status,
         threshold_reason=dataset.config.threshold.reason,

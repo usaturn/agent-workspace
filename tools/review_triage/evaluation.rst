@@ -699,7 +699,7 @@ calibration の選択の段では B の欠けを ``b_unmeasured`` 、J の欠け
 
 判定の順:
 
-#. ``blocked_access`` : held-out の応答に ok が 1 件も無く失敗がすべてアクセスの種類
+#. ``blocked_access`` : held-out の全適格ケースに照合した記録があり、ok が 1 件も無く失敗がすべてアクセスの種類
    （ ``no_key`` ・ ``auth`` ・ ``not_allowed`` ）、または ``threshold.status`` が ``not_calibrated`` で理由が ``access_blocked`` 。
 #. ``insufficient_data`` （比較未成立）: held-out の照合した記録に ``sent`` が 1 件も無い（記録が無い・
    アクセス以外の理由の ``not_sent`` など。理由「held-out で送れたケースが無い」）、
