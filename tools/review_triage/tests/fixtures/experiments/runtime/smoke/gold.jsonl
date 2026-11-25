@@ -1,0 +1,7 @@
+{"case_id":"smk-c1a2","label":"supports","major_counterexample":false}
+{"case_id":"smk-c3b4","label":"contradicts","major_counterexample":false}
+{"case_id":"smk-c5c6","label":"insufficient_context","major_counterexample":false}
+{"case_id":"smk-h1d2","label":"supports","major_counterexample":false}
+{"case_id":"smk-h3e4","label":"contradicts","major_counterexample":true}
+{"case_id":"smk-h5f6","label":"not_addressed","major_counterexample":false}
+{"case_id":"smk-h7a8","label":"insufficient_context","major_counterexample":false}

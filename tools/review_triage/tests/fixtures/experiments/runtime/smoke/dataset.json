@@ -1,0 +1,13 @@
+{
+  "corpus_version": "2.1",
+  "denominator_basis": "合成の束: 第 2 段階 65 + pilot 10 の分母の形を再現（実測ではない）",
+  "inventory_denominator": 75,
+  "request_ledger_id": "ledger-smoke-391",
+  "run_id": "run-smoke-391",
+  "schema": "review-triage-eval-dataset/v1",
+  "source_hashes": {
+    "smoke-states": "aed6f3f62f35238057adf381d86af077bea67be4d120f3724187bc2144fb13ec"
+  },
+  "task_id": "task-smoke-391",
+  "use": "semantic_consistency"
+}
