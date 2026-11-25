@@ -1502,6 +1502,66 @@ def test_resume_after_no_key_uses_the_confirmed_send(tmp_path: Path) -> None:
     assert arts["case-R1"]["status"] == "advice"
 
 
+def test_resume_after_post_send_auth_failure_resends_and_measures(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # 送信後の auth の失敗（HTTP 401・calls_made 1）は確定でない（R-R）のに、collect の再開が
+    # sent の記録をすべて送信済みに数えると、キーを直して再開しても送り直せず未完了のままになる
+    # （表に出ない失敗）。1 回目 401 のケースが再開で送り直され、評価で測定済みになることを確かめる
+    class AuthFailTransport:
+        def __init__(self) -> None:
+            self.sent: list[HttpRequest] = []
+
+        def send(self, request: HttpRequest) -> HttpResponse:
+            self.sent.append(request)
+            return HttpResponse(status=401, headers={}, body=b"{}", final_url=API_ENDPOINT)
+
+    rows = [dict(STATE_ROW_A, case_id="case-F401")]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id, threshold=_CALIBRATED_THRESHOLD)
+    manifest, manifest_sha = write_source(tmp_path / "source", rows)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+    responses = tmp_path / "responses.jsonl"
+    args = [
+        "collect",
+        "--dataset",
+        str(root),
+        "--split",
+        "calibration",
+        "--approved",
+        str(approved),
+        "--source-manifest",
+        f"{manifest}={manifest_sha}",
+        "--source-file",
+        "states.jsonl",
+        "--request-ledger",
+        str(ledger),
+        "--responses",
+        str(responses),
+        "--max-requests",
+        "1",
+    ]
+    # 1 回目: 疎通の 1 件が HTTP 401（送信後の auth の失敗）で sent に記録される
+    first = AuthFailTransport()
+    assert evaluate.main(args, transport=first, environ={"TYPESAFE_API_KEY": "k-bad"}) == 0
+    assert len(first.sent) == 1
+    rec = read_responses(responses)[0]
+    assert rec["status"] == "sent"
+    outcome = cast("dict[str, object]", rec["outcome"])
+    assert outcome["ok"] is False
+    assert cast("dict[str, object]", outcome["error"])["kind"] == "auth"
+    # キーを直して再開: 確定でない sent は送信済みに数えず送り直す
+    fake = FakeTransport()
+    assert evaluate.main(args, transport=fake, environ={"TYPESAFE_API_KEY": "k-fixed"}) == 0
+    assert len(fake.sent) == 1
+    # 既定の評価は送り直した ok の記録を使い、ケースは測定済み（助言）になる
+    out = tmp_path / "out"
+    assert evaluate.main(["--dataset", str(root), "--responses", str(responses), "--output-dir", str(out)]) == 0
+    arts = {a["case_id"]: a for a in read_artifacts(out)}
+    assert arts["case-F401"]["status"] == "advice"
+
+
 def test_empty_held_out_responses_are_insufficient_data(tmp_path: Path) -> None:
     # 適格 30 件・正解 4 クラス・校正済み閾値・凍結 pass だが RESPONSES が空（collect 未実行）。
     # 1 件も送れていないので比較は未成立であり、no_go でなく insufficient_data にする

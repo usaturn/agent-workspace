@@ -100,7 +100,10 @@ collect（出典・承認・凍結・台帳を照合して送信）
 - ``--max-requests`` はこの起動で送る数をさらに減らすだけ（上限 1000 は引き上げられない）。
 - ``--batch-size`` は 1〜5（既定 5）。
 - 応答の記録 ``R`` には 1 回の試行ごとに 1 行を追記する。
-  既に終わった ``(run_id, request_key)`` は送り直さない（再開できる）。
+  既に終わった ``(run_id, request_key)`` は送り直さない（再開できる）。終わったかは応答の確定（R-R）と同じ基準で、
+  キーごとの代表の sent の記録（attempt が最大・同じ attempt は後の記録）が確定のときだけ送信済みに数える。
+  送信後のアクセスの失敗（auth・no_key・not_allowed）は確定でないので、キー・権限を直した再開で送り直す。
+  ok とそれ以外の失敗（timeout など）は確定なので送り直さない。
 
 calibrate（calibration の閾値の選択）
 -------------------------------------
@@ -603,7 +606,9 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
   ``not_run`` を棄権や 0 点に読み替えない。Go の判定には使わない。
 - 反例と macro-F1 の Go の比較先は ``current_judgment`` （同条件の B）だけ。
   ``current_judgment_sealed`` に対する同じ値と、封印の E が検出した反例を J が落とした件数、
-  B と封印の E の不一致の件数は補助として報告する。
+  B と封印の E の不一致の件数は補助として報告する。適格ケースに ``current_judgment_sealed`` の行が無い・
+  ``not_run`` が 1 件でもあれば、これらの補助の値は未測定（ ``null`` ）にして理由を付ける
+  （0 点・0 件を測定済みの値にしない）。行がそろえばそのままの値で、判定・条件には使わない。
 
 測定の完全性（ケースごとの測定状態を 1 回だけ計算する）:
 
@@ -622,6 +627,8 @@ J の提示対象・測定未完了の種類）を 1 回だけ計算し、U・�
   （ ``not_in_source`` ・ ``not_approved`` ・ ``not_frozen`` ・ ``ledger_*`` ・ ``task_cap`` ・ ``payload_mismatch`` ・
   ``no_key`` など送信前の拒否）は ``response_pending`` 。送信後のアクセスの失敗（sent で auth・no_key・
   not_allowed）も protocol の「missing source/permission/access is a separate blocker」に従い ``response_pending`` 。
+  collect の再開も同じ基準で、送信後のアクセスの失敗の sent は送信済みに数えず送り直す
+  （キー・権限を直して再開すれば完了できる）。
 - B: ``current_judgment`` が無い・ ``not_run`` なら ``b_unmeasured`` 。completed は label、failed・abstained は
   測定済みの FN。
 - 正解（held-out）: 正解の行が無ければ ``gold_missing`` 。

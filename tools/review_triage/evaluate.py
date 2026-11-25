@@ -757,17 +757,23 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
     rows = sorted((row for row in dataset.states if row.split == split and row.eligible), key=lambda row: row.case_id)
     question_sha = experiments.question_sha256(dataset.config)
 
-    # 再開: 同じ run_id で sent の記録がある (run_id, request_key) は送り直さない
-    done: set[str] = set()
+    # 再開: 同じ run_id の (run_id, request_key) でも、代表の sent の記録（attempt が最大・同じ attempt は
+    # 後の記録。照合と同じ基準）が確定（R-R）のときだけ送信済みに数えて送り直さない。送信後のアクセスの
+    # 失敗（auth・no_key・not_allowed）は確定でないので、キー・権限を直した再開で送り直す
+    last_sent: dict[str, experiments.ResponseRecord] = {}
     if responses_path.exists():
         try:
             for data in _read_jsonl(responses_path):
                 record = experiments.ResponseRecord.model_validate(data)
-                if record.run_id == dataset.meta.run_id and record.status == "sent":
-                    done.add(record.request_key)
+                if record.run_id != dataset.meta.run_id or record.status != "sent":
+                    continue
+                current = last_sent.get(record.request_key)
+                if current is None or record.attempt >= current.attempt:
+                    last_sent[record.request_key] = record
         except (OSError, ValueError) as exc:
             _say(f"error: cannot read responses: {exc}")
             return EXIT_STOPPED
+    done = {key for key, record in last_sent.items() if experiments.response_final(record)}
 
     try:
         responses = _Responses(responses_path)
@@ -1413,12 +1419,22 @@ def _supplementary(
     for row in dataset.arms:
         if row.arm == "deterministic" and row.case_id in id_set:
             det_counts[row.status] = det_counts.get(row.status, 0) + 1
+    # 封印の E の補助の値: 行が無い・not_run の適格ケースが 1 件でもあれば未測定（null）にして理由を残す。
+    # 行がそろえば今の値のまま（理由も付けない）。判定・条件には使わない
+    sealed_missing = (
+        metrics.sealed_missing_cases if metrics is not None else experiments.sealed_missing_cases(dataset, ids)
+    )
+    sealed: dict[str, object] = {
+        "macro_f1": metrics.macro_f1["current_judgment_sealed"] if metrics is not None else None,
+        "mismatches_vs_b": metrics.sealed_mismatches if metrics is not None else (None if sealed_missing else 0),
+        "counterexamples_lost_by_j": (
+            metrics.sealed_lost_counterexamples if metrics is not None else (None if sealed_missing else 0)
+        ),
+    }
+    if sealed_missing:
+        sealed["reason"] = "current_judgment_sealed の行が無い・not_run の適格ケース: " + ", ".join(sealed_missing)
     return {
-        "current_judgment_sealed": {
-            "macro_f1": metrics.macro_f1["current_judgment_sealed"] if metrics is not None else None,
-            "mismatches_vs_b": metrics.sealed_mismatches if metrics is not None else 0,
-            "counterexamples_lost_by_j": metrics.sealed_lost_counterexamples if metrics is not None else 0,
-        },
+        "current_judgment_sealed": sealed,
         "deterministic": {
             "counts": det_counts,
             "macro_f1": metrics.macro_f1["deterministic"] if metrics is not None else None,

@@ -1163,9 +1163,26 @@ def fallback_row(case_id: str, b_row: ArmRow) -> ArmRow:
     )
 
 
+def sealed_missing_cases(dataset: Dataset, ids: Sequence[str]) -> tuple[str, ...]:
+    """適格ケースのうち ``current_judgment_sealed`` の行が無い・``not_run`` のもの（case_id 昇順）。
+
+    封印の E の補助の値のためだけの検査。判定・条件（``case_states`` の gaps）には使わない。
+    """
+    arms = _arms_by_case(dataset)
+    return tuple(
+        cid
+        for cid in sorted(ids)
+        if (row := arms.get(cid, {}).get("current_judgment_sealed")) is None or row.status == "not_run"
+    )
+
+
 @dataclass(frozen=True)
 class HeldOutMetrics:
-    """held-out の集計値。条件（``held_out_conditions``）と ``summary.json`` の両方が使う。"""
+    """held-out の集計値。条件（``held_out_conditions``）と ``summary.json`` の両方が使う。
+
+    ``sealed_missing_cases`` は封印の E の行が無い・``not_run`` の適格ケース。このケースが 1 件でも
+    あれば封印の E の補助の値（macro-F1・不一致の件数・落とした反例の件数）は未測定（``None``）にする。
+    """
 
     eligible_case_ids: tuple[str, ...]
     u: tuple[str, ...]
@@ -1187,7 +1204,8 @@ class HeldOutMetrics:
     false_warning_b: float | None
     false_warning_j: float | None
     macro_f1: dict[str, float | None]
-    sealed_mismatches: int
+    sealed_missing_cases: tuple[str, ...]
+    sealed_mismatches: int | None
     sealed_lost_counterexamples: int | None
     advice_detection: float | None
     advice_false_warning: float | None
@@ -1200,6 +1218,8 @@ def held_out_metrics(
 
     正解の無い適格ケースがあれば、正解に依存する指標は未測定（``None``）にする。
     正解のあるケースだけで母数を狭めて判定まで進まない。
+    封印の E の補助の値は、 ``current_judgment_sealed`` の行が無い・``not_run`` の適格ケースが
+    1 件でもあれば未測定（``None``）にする（0 点・0 件を測定済みの値にしない）。判定・条件には使わない。
     """
     ids = tuple(sorted(row.case_id for row in dataset.states if row.split == "held_out" and row.eligible))
     id_set = set(ids)
@@ -1245,6 +1265,7 @@ def held_out_metrics(
     b_pred = {cid: states[cid].b_label for cid in ids}
     j_pred = {cid: states[cid].judgment.label for cid in ids}
     sealed_pred = {cid: _arm_label(arms, cid, "current_judgment_sealed") for cid in ids}
+    sealed_missing = sealed_missing_cases(dataset, ids)
     gold_map = {cid: gold[cid].label for cid in ids if cid in gold}
     det_rows = {cid: arms[cid]["deterministic"] for cid in ids if "deterministic" in arms.get(cid, {})}
     det_subset = [cid for cid in ids if cid in det_rows and det_rows[cid].status != "not_run" and cid in gold]
@@ -1254,16 +1275,20 @@ def held_out_metrics(
         "current_judgment": macro_f1(gold_map, b_pred, LABELS),
         "jev_assisted": macro_f1(gold_map, j_pred, LABELS),
         "deterministic": macro_f1(det_gold, det_pred, LABELS) if det_subset else None,
-        "current_judgment_sealed": macro_f1(gold_map, sealed_pred, LABELS),
+        "current_judgment_sealed": macro_f1(gold_map, sealed_pred, LABELS) if not sealed_missing else None,
     }
     contra = [cid for cid in ids if cid in gold and gold[cid].label == "contradicts"]
     non_contra = [cid for cid in ids if cid in gold and gold[cid].label != "contradicts"]
     b_detected = [cid for cid in contra if b_pred[cid] == "contradicts"]
-    sealed_mismatches = sum(
-        1 for cid in ids if "current_judgment_sealed" in arms.get(cid, {}) and sealed_pred[cid] != b_pred[cid]
+    sealed_mismatches = (
+        sum(1 for cid in ids if "current_judgment_sealed" in arms.get(cid, {}) and sealed_pred[cid] != b_pred[cid])
+        if not sealed_missing
+        else None
     )
-    sealed_lost = sum(
-        1 for cid in contra if sealed_pred[cid] == "contradicts" and states[cid].judgment.label != "contradicts"
+    sealed_lost = (
+        sum(1 for cid in contra if sealed_pred[cid] == "contradicts" and states[cid].judgment.label != "contradicts")
+        if not sealed_missing
+        else None
     )
     detection_b = sum(1 for cid in contra if b_pred[cid] == "contradicts") / len(contra) if contra else None
     detection_j = (
@@ -1303,6 +1328,7 @@ def held_out_metrics(
         false_warning_b=measured(false_warning_b),
         false_warning_j=measured(false_warning_j),
         macro_f1=macro if gold_complete else {key: None for key in macro},
+        sealed_missing_cases=sealed_missing,
         sealed_mismatches=sealed_mismatches,
         sealed_lost_counterexamples=measured(sealed_lost),
         advice_detection=measured(advice_detection),
