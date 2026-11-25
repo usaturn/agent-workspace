@@ -397,38 +397,19 @@ def test_collect_uses_only_selected_source_rows(tmp_path: Path) -> None:
 
 
 def test_held_out_collect_sends_nothing_when_freeze_mismatches(tmp_path: Path) -> None:
-    from tools.review_triage import evaluate, experiments
+    from tools.review_triage import evaluate
 
     rows = [dict(STATE_ROW_A, split="held_out"), dict(STATE_ROW_A, case_id="case-b3c4", split="held_out")]
     ledger = tmp_path / "ledger.jsonl"
     ledger_id = init_ledger(ledger)
     root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id)
-    ds = experiments.load_dataset(root)
     manifest, manifest_sha = write_source(tmp_path / "source", rows)
     approved = write_approved(tmp_path / "approved.json", approved_entries(root))
 
-    # 凍結の eligible_case_ids から 1 件を外す（ほかの項目は束と一致させ、不一致の原因を凍結の集合だけにする）
-    eligible = sorted((row for row in ds.states if row.eligible), key=lambda row: row.case_id)
-    freeze: dict[str, object] = {
-        "schema": "review-triage-eval-freeze/v1",
-        "task_id": ds.meta.task_id,
-        "run_id": ds.meta.run_id,
-        "config_sha256": experiments.hfile_sha256(root / "config.json"),
-        "dataset_sha256": experiments.hfile_sha256(root / "dataset.json"),
-        "states_collection_sha256": experiments.hjson_sha256(
-            [{"case_id": row.case_id, "state": row.state} for row in eligible]
-        ),
-        "eligible_case_ids": [row.case_id for row in eligible][:-1],
-        "split_assignments": {row.case_id: row.split for row in ds.states},
-        "inventory_denominator": ds.meta.inventory_denominator,
-        "question_sha256": experiments.question_sha256(ds.config),
-        "label_rubric_sha256": experiments.hjson_sha256({"synthetic": "label-rubric"}),
-        "baseline_procedure_sha256": experiments.hjson_sha256({"synthetic": "baseline-procedure"}),
-        "threshold": ds.config.threshold.model_dump(mode="json"),
-        "calibration_summary_sha256": experiments.hjson_sha256({"synthetic": "calibration-summary"}),
-        "created_at": "2026-11-25T00:00:00+00:00",
-    }
-    freeze_path = tmp_path / "freeze.json"
+    # 束と一致する凍結を書いてから eligible_case_ids を 1 件外す（不一致の原因を凍結の集合だけにする）
+    freeze_path, _freeze_sha = write_freeze(root, tmp_path)
+    freeze = cast("dict[str, object]", json.loads(freeze_path.read_text(encoding="utf-8")))
+    freeze["eligible_case_ids"] = cast("list[str]", freeze["eligible_case_ids"])[:-1]
     freeze_path.write_text(json.dumps(freeze, ensure_ascii=False) + "\n", encoding="utf-8")
     freeze_sha = hashlib.sha256(freeze_path.read_bytes()).hexdigest()
 
@@ -926,32 +907,23 @@ def run_default(root: Path, responses: Path, out: Path, *, freeze: tuple[Path, s
 
 
 def write_freeze(root: Path, tmp_path: Path) -> tuple[Path, str]:
-    """束と一致する凍結の記録を書き、(path, Hfile) を返す（freeze_match を pass にするため）。"""
-    from tools.review_triage import experiments
+    """``evaluate freeze`` で束と一致する凍結の記録を書き、(path, Hfile) を返す。
+
+    実際の凍結の書き手を使うので、label_rubric・baseline_procedure は commit 済み protocol の
+    射影の値になり、freeze_match が pass になる。
+    """
+    from tools.review_triage import evaluate, experiments
 
     ds = experiments.load_dataset(root)
-    eligible = sorted((row for row in ds.states if row.eligible), key=lambda row: row.case_id)
-    freeze: dict[str, object] = {
-        "schema": "review-triage-eval-freeze/v1",
-        "task_id": ds.meta.task_id,
-        "run_id": ds.meta.run_id,
-        "config_sha256": experiments.hfile_sha256(root / "config.json"),
-        "dataset_sha256": experiments.hfile_sha256(root / "dataset.json"),
-        "states_collection_sha256": experiments.hjson_sha256(
-            [{"case_id": row.case_id, "state": row.state} for row in eligible]
-        ),
-        "eligible_case_ids": [row.case_id for row in eligible],
-        "split_assignments": {row.case_id: row.split for row in ds.states},
-        "inventory_denominator": ds.meta.inventory_denominator,
-        "question_sha256": experiments.question_sha256(ds.config),
-        "label_rubric_sha256": experiments.hjson_sha256({"synthetic": "label-rubric"}),
-        "baseline_procedure_sha256": experiments.hjson_sha256({"synthetic": "baseline-procedure"}),
-        "threshold": ds.config.threshold.model_dump(mode="json"),
-        "calibration_summary_sha256": experiments.hjson_sha256({"synthetic": "calibration-summary"}),
-        "created_at": "2026-11-25T00:00:00+00:00",
-    }
+    threshold_path = tmp_path / "threshold.json"
+    threshold_path.write_text(
+        json.dumps(ds.config.threshold.model_dump(mode="json"), ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     path = tmp_path / "freeze.json"
-    path.write_text(json.dumps(freeze, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert (
+        evaluate.main(["freeze", "--dataset", str(root), "--threshold", str(threshold_path), "--output", str(path)])
+        == 0
+    )
     return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -1383,7 +1355,8 @@ def test_select_is_not_calibrated_when_j_rows_are_missing(tmp_path: Path) -> Non
 
     # calibration 2 件とも ok・supports・gold supports。候補の段は危険な supports 0 の候補が残り、
     # j-targets に 2 件書かれる。J の行（jev_assisted / jev_assisted_fallback）を 1 件も書かずに
-    # select を実行すると、提示 0 件の閾値を calibrated にせず not_calibrated（j_unmeasured）にする
+    # select を実行すると、提示 0 件の閾値を calibrated にせず not_calibrated（j_unmeasured）にする。
+    # さらに欠けた J の行を not_run の行に替えても、同じように測定未完了になることを確かめる
     ids = ["case-K1", "case-K2"]
     rows = [dict(STATE_ROW_A, case_id=cid) for cid in ids]
     root = write_dataset(tmp_path / "ds", states=rows, gold=_gold(ids, ["supports", "supports"]))
@@ -1395,20 +1368,205 @@ def test_select_is_not_calibrated_when_j_rows_are_missing(tmp_path: Path) -> Non
     targets = json.loads((out / "j-targets.json").read_text(encoding="utf-8"))
     assert len(targets) == 2
 
-    # B の行だけ書き、J の行は書かない
+    # B の行だけ書き、J の行は書かない → 測定未完了（j_unmeasured）
+    b_rows = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label="supports",
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid in ids
+    ]
+    _write_jsonl(root / "arms.jsonl", b_rows)
+    assert evaluate.main([*args, "--stage", "select"]) == 0
+    th = json.loads((out / "threshold.json").read_text(encoding="utf-8"))
+    assert th["status"] == "not_calibrated" and th["reason"] == "j_unmeasured" and th["value"] is None
+
+    # 欠けた J の行を not_run の行に替える。同じ判定の関数がこれも測定未完了にする。
+    # not_run を測定済みとして扱うと macro-F1 が下がって no_valid_threshold になる（誤った判定）
     _write_jsonl(
         root / "arms.jsonl",
-        [
-            arm_row(
-                cid,
-                "current_judgment",
-                label="supports",
-                status="completed",
-                record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
-            )
-            for cid in ids
-        ],
+        [*b_rows, *[arm_row(cid, "jev_assisted", label=None, status="not_run") for cid in ids]],
     )
     assert evaluate.main([*args, "--stage", "select"]) == 0
     th = json.loads((out / "threshold.json").read_text(encoding="utf-8"))
     assert th["status"] == "not_calibrated" and th["reason"] == "j_unmeasured" and th["value"] is None
+
+
+def test_resume_after_no_key_uses_the_confirmed_send(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # キー無しの collect は not_sent(no_key, attempt 1) を記録する。キーを設定して同じ応答ファイルへ
+    # 再開すると sent(attempt 1) が追記される。照合が sent を使えば助言になる。not_sent が sent を
+    # 覆い隠すと missing のまま評価が進む（表に出ない失敗）ので、再開後の sent が使われることを確かめる
+    rows = [dict(STATE_ROW_A, case_id="case-R1")]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id, threshold=_CALIBRATED_THRESHOLD)
+    manifest, manifest_sha = write_source(tmp_path / "source", rows)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+    responses = tmp_path / "responses.jsonl"
+    args = [
+        "collect",
+        "--dataset",
+        str(root),
+        "--split",
+        "calibration",
+        "--approved",
+        str(approved),
+        "--source-manifest",
+        f"{manifest}={manifest_sha}",
+        "--source-file",
+        "states.jsonl",
+        "--request-ledger",
+        str(ledger),
+        "--responses",
+        str(responses),
+    ]
+    # キー無し: client は通信せずに拒否し not_sent(no_key) を記録する
+    assert evaluate.main(args, transport=FakeTransport(), environ={}) == 0
+    # キーを設定して再開: 同じケースに sent が追記される
+    fake = FakeTransport()
+    assert evaluate.main(args, transport=fake, environ={"TYPESAFE_API_KEY": "k"}) == 0
+    assert len(fake.sent) == 1
+    # 既定の評価は sent を使い、ケースは助言になる
+    out = tmp_path / "out"
+    assert evaluate.main(["--dataset", str(root), "--responses", str(responses), "--output-dir", str(out)]) == 0
+    arts = {a["case_id"]: a for a in read_artifacts(out)}
+    assert arts["case-R1"]["status"] == "advice"
+
+
+def test_empty_held_out_responses_are_insufficient_data(tmp_path: Path) -> None:
+    # 適格 30 件・正解 4 クラス・校正済み閾値・凍結 pass だが RESPONSES が空（collect 未実行）。
+    # 1 件も送れていないので比較は未成立であり、no_go でなく insufficient_data にする
+    # （未測定を測定済みの失敗として扱う誤った判定）。全件アクセス失敗なら blocked_access だが、
+    # ここは記録が無いので insufficient_data になることを確かめる
+    ids = [f"case-E{i:02d}" for i in range(1, 31)]
+    four = ["supports", "contradicts", "not_addressed", "insufficient_context"]
+    labels = [four[i % 4] for i in range(len(ids))]
+    root = write_dataset(
+        tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, labels), threshold=_CALIBRATED_THRESHOLD
+    )
+    arms = [
+        arm_row(
+            cid,
+            "current_judgment",
+            label=label,
+            status="completed",
+            record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+        )
+        for cid, label in zip(ids, labels, strict=True)
+    ]
+    _write_jsonl(root / "arms.jsonl", arms)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [])  # 空の RESPONSES
+    out = tmp_path / "out"
+    assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
+    summary = read_summary(out)
+    assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
+    assert summary["decision"] == "insufficient_data"
+
+
+def test_held_out_collect_sends_nothing_when_freeze_rubric_mismatches(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # label_rubric_sha256 だけが commit 済み protocol の射影と違う凍結の記録（ほかの項目は束と一致）。
+    # 凍結の照合がこれを検出し、held-out の collect は 1 件も送らないようにする。照合が素通りすると
+    # 誤った rubric のまま送信が進む（表に出ない失敗）
+    rows = [dict(STATE_ROW_A, case_id="case-Z1", split="held_out")]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id)
+    manifest, manifest_sha = write_source(tmp_path / "source", rows)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+    freeze_path, _sha = write_freeze(root, tmp_path)
+    freeze = cast("dict[str, object]", json.loads(freeze_path.read_text(encoding="utf-8")))
+    freeze["label_rubric_sha256"] = hashlib.sha256(b"different-label-rubric").hexdigest()
+    freeze_path.write_text(json.dumps(freeze, ensure_ascii=False) + "\n", encoding="utf-8")
+    freeze_sha = hashlib.sha256(freeze_path.read_bytes()).hexdigest()
+    fake = FakeTransport()
+    responses = tmp_path / "responses.jsonl"
+    code = evaluate.main(
+        [
+            "collect",
+            "--dataset",
+            str(root),
+            "--split",
+            "held_out",
+            "--approved",
+            str(approved),
+            "--source-manifest",
+            f"{manifest}={manifest_sha}",
+            "--source-file",
+            "states.jsonl",
+            "--request-ledger",
+            str(ledger),
+            "--responses",
+            str(responses),
+            "--freeze",
+            str(freeze_path),
+            "--freeze-sha256",
+            freeze_sha,
+        ],
+        transport=fake,
+        environ={"TYPESAFE_API_KEY": "k"},
+    )
+    assert code == 1
+    assert fake.sent == []
+    assert all(rec["not_sent_reason"] == "not_frozen" for rec in read_responses(responses))
+
+
+def test_retry_interrupt_keeps_the_first_attempt_record(tmp_path: Path) -> None:
+    from tools.review_triage import evaluate
+
+    # 1 回目が retryable な timeout、2 回目の送信中に KeyboardInterrupt。1 回目の確定した sent の記録は
+    # 次の試行の予約・送信の前に保存されているので、中断しても RESPONSES に残る。確定済みの outcome が
+    # 消えて台帳に予約だけが残る failure は表に出ないため、記録の取りこぼしを防ぐことを確かめる
+    class RetryInterruptTransport:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def send(self, request: HttpRequest) -> HttpResponse:
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError("synthetic first-attempt timeout")
+            raise KeyboardInterrupt
+
+    rows = [dict(STATE_ROW_A, case_id="case-I1")]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger_id = init_ledger(ledger)
+    root = write_dataset(tmp_path / "ds", states=rows, ledger_id=ledger_id)
+    manifest, manifest_sha = write_source(tmp_path / "source", rows)
+    approved = write_approved(tmp_path / "approved.json", approved_entries(root))
+    responses = tmp_path / "responses.jsonl"
+    fake = RetryInterruptTransport()
+    code = evaluate.main(
+        [
+            "collect",
+            "--dataset",
+            str(root),
+            "--split",
+            "calibration",
+            "--approved",
+            str(approved),
+            "--source-manifest",
+            f"{manifest}={manifest_sha}",
+            "--source-file",
+            "states.jsonl",
+            "--request-ledger",
+            str(ledger),
+            "--responses",
+            str(responses),
+        ],
+        transport=fake,
+        environ={"TYPESAFE_API_KEY": "k"},
+    )
+    assert code == 1  # 中断（KeyboardInterrupt）は終了コード 1
+    assert fake.calls == 2
+    records = read_responses(responses)
+    assert len(records) == 1
+    assert records[0]["status"] == "sent"
+    assert records[0]["attempt"] == 1
+    assert cast("dict[str, object]", records[0]["outcome"])["ok"] is False

@@ -68,6 +68,17 @@ def _parse_json(text: str) -> object:
     return json.loads(text, parse_constant=_reject_constant)
 
 
+def _corpus_protocol_hashes() -> dict[str, str]:
+    """commit 済み corpus protocol の射影（label_rubric・baseline_procedure・split_procedure）。
+
+    読み込めない・形が違うときは OSError・ValueError を送出する（呼び出し側が止まる）。
+    """
+    protocol = _parse_json(_CORPUS_PROTOCOL.read_text(encoding="utf-8"))
+    if not _is_object(protocol):
+        raise ValueError("corpus protocol is not a JSON object")
+    return experiments.protocol_setting_hashes(protocol)
+
+
 def _read_jsonl(path: Path) -> list[object]:
     """JSONL は \\n だけで分ける（splitlines() は本文中の U+2028・U+2029・\\x85 でも分けてしまう）。"""
     rows: list[object] = []
@@ -87,13 +98,19 @@ def _retryable(outcome: ClientOutcome) -> bool:
 
 
 def send_with_retry(
-    client: SystemOneClient, request: SystemOneRequest, *, before_attempt: Callable[[int], bool]
+    client: SystemOneClient,
+    request: SystemOneRequest,
+    *,
+    before_attempt: Callable[[int], bool],
+    on_outcome: Callable[[Attempt, ClientOutcome], None] | None = None,
 ) -> list[ClientOutcome]:
     """各試行の前に ``before_attempt(attempt)``（attempt は 1 か 2）を呼び、偽なら送らずに終える。
 
     1 回送り、retryable の失敗なら 1 回だけ送り直す（attempt 2 まで）。再試行の規則はこの関数だけに置く。
     台帳の予約は呼び出し側が ``before_attempt`` の中で行う（台帳の無い自己確認では常に真を返す関数を渡す）。
-    試行ごとの outcome を返す。
+    ``on_outcome`` を渡すと、各試行の outcome が確定した直後・次の試行の予約と送信の前に呼ぶ。
+    中断しても確定済みの outcome を残せるように、応答の記録と台帳の settle はここで行う。
+    試行ごとの outcome も返す（記録の無い自己確認が使う）。
     """
     outcomes: list[ClientOutcome] = []
     for attempt in _ATTEMPTS:
@@ -101,6 +118,8 @@ def send_with_retry(
             break
         outcome = client.evaluate(request)
         outcomes.append(outcome)
+        if on_outcome is not None:
+            on_outcome(attempt, outcome)
         if not _retryable(outcome):
             break
     return outcomes
@@ -193,10 +212,7 @@ def _default_evaluation(args: Sequence[str], *, transport: Transport | None, env
     # setting_hashes の 3 つ（label_rubric / baseline_procedure / split_procedure）は protocol の射影で
     # 計算する（Spec 5.9）。読み込めなければ出力を書かずに止まる
     try:
-        protocol = _parse_json(_CORPUS_PROTOCOL.read_text(encoding="utf-8"))
-        if not _is_object(protocol):
-            raise ValueError("corpus protocol is not a JSON object")
-        protocol_hashes = experiments.protocol_setting_hashes(protocol)
+        protocol_hashes = _corpus_protocol_hashes()
     except (OSError, ValueError) as exc:
         _say(f"error: cannot read corpus protocol: {exc}")
         return EXIT_USAGE
@@ -510,7 +526,11 @@ def _freeze_problems(
         freeze = experiments.FreezeRecord.model_validate(_parse_json(freeze_path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as exc:
         return [f"cannot read the freeze record: {exc}"]
-    return experiments.freeze_problems(freeze, dataset, split)
+    try:
+        protocol_hashes = _corpus_protocol_hashes()
+    except (OSError, ValueError) as exc:
+        return [f"cannot read corpus protocol: {exc}"]
+    return experiments.freeze_problems(freeze, dataset, split, protocol_hashes=protocol_hashes)
 
 
 class _Collector:
@@ -599,10 +619,16 @@ class _Collector:
         request = experiments.build_request(row, self.dataset.config)
         stop_reason: str | None = None
         budget_hit = False
+        refused = False
+        record_failed = False
+        sent_this_case = 0
         reserved_attempts: list[Attempt] = []
 
         def before_attempt(attempt: int) -> bool:
             nonlocal stop_reason, budget_hit
+            # 確定済みの outcome の記録に失敗したら次の試行を送らない
+            if record_failed:
+                return False
             # この起動で送る数の上限。このケースで予約済みの試行も数える
             # （attempt 2 に進むのは attempt 1 が retryable の失敗、つまり送信済みのときだけ）
             if self.max_requests is not None and self.sent_this_run + len(reserved_attempts) >= self.max_requests:
@@ -623,9 +649,9 @@ class _Collector:
             reserved_attempts.append(attempt)
             return True
 
-        outcomes = send_with_retry(self.client, request, before_attempt=before_attempt)
-        for index, outcome in enumerate(outcomes):
-            attempt = _ATTEMPTS[index]
+        def record_outcome(attempt: Attempt, outcome: ClientOutcome) -> None:
+            nonlocal refused, record_failed, sent_this_case
+            # 各試行の確定した outcome は次の試行の予約・送信の前に記録する（中断しても残るように）
             if outcome.calls_made == 0:
                 # 通信せずに client が拒否した試行は送っていない。予約を取り消して not_sent に記録する。
                 # sent にしないので done に入らず、sent_this_run も増やさないので、キーを設定した再開で送り直せる
@@ -634,9 +660,11 @@ class _Collector:
                     self.ledger.release(key, attempt)
                 except (OSError, ValueError) as exc:
                     _say(f"error: ledger release failed: {exc}")
-                    return "stop"
+                    record_failed = True
+                    return
                 self._not_sent(row, key, reason)
-                return "next"
+                refused = True
+                return
             # 確定した outcome は settle の成否によらず先に記録する
             self.responses.write(
                 _response_record(
@@ -647,8 +675,16 @@ class _Collector:
                 self.ledger.settle(key, attempt)
             except (OSError, ValueError) as exc:
                 _say(f"error: ledger settle failed: {exc}")
-                return "stop"
-            self.sent_this_run += 1
+                record_failed = True
+                return
+            sent_this_case += 1
+
+        send_with_retry(self.client, request, before_attempt=before_attempt, on_outcome=record_outcome)
+        self.sent_this_run += sent_this_case
+        if refused:
+            return "next"
+        if record_failed:
+            return "stop"
         if stop_reason is not None:
             # 予約できなかった試行の not_sent は、確定済みの先行試行の記録の後に書く
             self._not_sent(row, key, stop_reason)
@@ -1012,10 +1048,7 @@ def _freeze(argv: Sequence[str]) -> int:
         _say("error: config.json threshold does not match --threshold")
         return EXIT_USAGE
     try:
-        protocol = _parse_json(_CORPUS_PROTOCOL.read_text(encoding="utf-8"))
-        if not _is_object(protocol):
-            raise ValueError("corpus protocol is not a JSON object")
-        protocol_hashes = experiments.protocol_setting_hashes(protocol)
+        protocol_hashes = _corpus_protocol_hashes()
     except (OSError, ValueError) as exc:
         _say(f"error: cannot read corpus protocol: {exc}")
         return EXIT_USAGE
@@ -1284,6 +1317,7 @@ def _decision_context(
     dataset: experiments.Dataset, matched: Mapping[str, experiments.ResponseRecord], gold_ids: set[str]
 ) -> experiments.DecisionContext:
     held_out = [rec for rec in matched.values() if rec.split == "held_out"]
+    sent = sum(1 for rec in held_out if rec.status == "sent")
     ok = sum(1 for rec in held_out if rec.status == "sent" and rec.outcome is not None and rec.outcome.ok)
     kinds: list[str] = []
     for rec in held_out:
@@ -1303,6 +1337,7 @@ def _decision_context(
     )
     return experiments.DecisionContext(
         held_out_ok=ok,
+        held_out_sent=sent,
         failure_kinds=tuple(kinds),
         threshold_status=dataset.config.threshold.status,
         threshold_reason=dataset.config.threshold.reason,

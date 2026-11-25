@@ -427,7 +427,11 @@ def size_problem(row: StateRow, config: EvalConfig) -> str | None:
 
 @dataclass(frozen=True)
 class MatchResult:
-    """応答の照合の結果。``by_case`` はケースごとの最後の attempt、``unmatched`` は使えなかった記録の数。"""
+    """応答の照合の結果。
+
+    ``by_case`` はケースごとに sent があれば attempt が最大の sent（無ければ最後の not_sent）、
+    ``unmatched`` は使えなかった記録の数。
+    """
 
     by_case: dict[str, ResponseRecord]
     unmatched: int
@@ -438,7 +442,9 @@ def match_responses(dataset: Dataset, records: Sequence[ResponseRecord]) -> Matc
 
     ``run_id``・``case_id``・``payload_sha256``・``question_sha256``・``requested_model`` がすべて
     適格ケースの期待値と一致する記録だけを使う。一致しない記録（別の run・payload・model など）は
-    ``unmatched`` に数え、ケースの結果に使わない。attempt が複数あれば最後の attempt を使う。
+    ``unmatched`` に数え、ケースの結果に使わない。同じケースに sent が 1 件でもあれば attempt が
+    最大の sent を使い（送信前の拒否の not_sent が後の sent を覆い隠さない）、sent が無ければ
+    最後に書かれた not_sent を使う。同じ status・attempt なら後の記録を優先する。
     """
     question_sha = question_sha256(dataset.config)
     expected_payload: dict[str, str] = {}
@@ -461,7 +467,14 @@ def match_responses(dataset: Dataset, records: Sequence[ResponseRecord]) -> Matc
             unmatched += 1
             continue
         current = by_case.get(record.case_id)
-        if current is None or record.attempt > current.attempt:
+        if current is None:
+            by_case[record.case_id] = record
+            continue
+        # sent は not_sent より優先。同じ status なら attempt が大きい方、同 attempt なら後の記録
+        if (record.status == "sent") != (current.status == "sent"):
+            if record.status == "sent":
+                by_case[record.case_id] = record
+        elif record.attempt >= current.attempt:
             by_case[record.case_id] = record
     return MatchResult(by_case=by_case, unmatched=unmatched)
 
@@ -620,8 +633,16 @@ def states_collection_sha256(dataset: Dataset, split: str) -> str:
     return hjson_sha256([{"case_id": row.case_id, "state": row.state} for row in eligible])
 
 
-def freeze_problems(freeze: FreezeRecord, dataset: Dataset, split: str) -> list[str]:
-    """Spec 5.4 の 3 の項目の照合。問題を列挙し、空なら一致（不一致ならその split の送信を 1 件も始めない）。"""
+def freeze_problems(
+    freeze: FreezeRecord, dataset: Dataset, split: str, *, protocol_hashes: Mapping[str, str]
+) -> list[str]:
+    """Spec 5.4 の 3 の項目の照合。問題を列挙し、空なら一致（不一致ならその split の送信を 1 件も始めない）。
+
+    公開した Hfile に加え、記録の項目も照合する: ``question_sha256`` は ``Hjson(config.question)``、
+    ``threshold`` は ``config.json`` の threshold、``label_rubric_sha256``・``baseline_procedure_sha256`` は
+    commit 済み protocol の射影（``protocol_setting_hashes``）。``calibration_summary_sha256`` は照合に使う
+    閾値のファイルを collect・既定の評価が受け取らないので対象にしない（閾値の値は ``threshold`` で照合する）。
+    """
     problems: list[str] = []
     if freeze.config_sha256 != hfile_sha256(dataset.root / "config.json"):
         problems.append("config_sha256 does not match config.json")
@@ -636,6 +657,14 @@ def freeze_problems(freeze: FreezeRecord, dataset: Dataset, split: str) -> list[
         problems.append("split_assignments do not match states.jsonl")
     if freeze.inventory_denominator != dataset.meta.inventory_denominator:
         problems.append("inventory_denominator does not match dataset.json")
+    if freeze.question_sha256 != question_sha256(dataset.config):
+        problems.append("question_sha256 does not match config.question")
+    if freeze.threshold != dataset.config.threshold:
+        problems.append("threshold does not match config.json")
+    if freeze.label_rubric_sha256 != protocol_hashes["label_rubric"]:
+        problems.append("label_rubric_sha256 does not match the corpus protocol")
+    if freeze.baseline_procedure_sha256 != protocol_hashes["baseline_procedure"]:
+        problems.append("baseline_procedure_sha256 does not match the corpus protocol")
     return problems
 
 
@@ -834,6 +863,7 @@ class DecisionContext(_Base):
     """判定の順序（Spec 5.8）に要る、条件以外の文脈。"""
 
     held_out_ok: int = Field(ge=0)
+    held_out_sent: int = Field(ge=0)
     failure_kinds: tuple[str, ...]
     threshold_status: Literal["calibrated", "not_calibrated", "no_valid_threshold"]
     threshold_reason: str | None
@@ -1355,7 +1385,11 @@ def held_out_conditions(
 
 
 def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tuple[str, list[str]]:
-    """Spec 5.8 の順で全体を決め、 ``(判定, 理由)`` を返す。"""
+    """Spec 5.8 の順で全体を決め、 ``(判定, 理由)`` を返す。
+
+    held-out の照合した記録に sent が 1 件も無いときは比較未成立（アクセスの失敗だけなら
+    ``blocked_access``、それ以外は ``insufficient_data``）とし、``no_go`` や ``go`` を出さない。
+    """
     by_name = {condition.name: condition for condition in conditions}
     if (
         context.held_out_ok == 0
@@ -1364,6 +1398,10 @@ def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tupl
     ) or (context.threshold_status == "not_calibrated" and context.threshold_reason == "access_blocked"):
         return ("blocked_access", ["held-out の応答がすべてアクセスの失敗"])
     reasons: list[str] = []
+    if context.held_out_sent == 0:
+        # sent が 1 件も無い（記録が無い・not_approved など）と比較は未成立。アクセスの失敗だけは
+        # 上の blocked_access が先に拾う。欠測を no_go にしない
+        reasons.append("held-out で送れたケースが無い")
     freeze = by_name.get("freeze_match")
     if freeze is None or freeze.status != "pass":
         reasons.append("凍結の照合が pass でない")
@@ -1462,6 +1500,8 @@ def select_threshold(
     渡された場合は選択の段: J の提示と復帰の成功（``final_judgments``）で補助後の判断を作り、
     macro-F1 が B 以上の候補から提示件数が最大（同数なら大きい t）のものを選ぶ。
     測定が完了しなければ理由つき ``not_calibrated`` を返し、``no_valid_threshold`` と混同しない。
+    選択の段では、対象ケースの ``jev_assisted`` ・対象外の calibration 適格ケースの
+    ``jev_assisted_fallback`` の行の欠け・``not_run`` を測定未完了（``j_unmeasured``）とする。
     呼び出し側は、渡す ``j_targets`` が同じ応答から計算し直した値と一致することを確かめる。
     """
     rows = sorted(
@@ -1582,11 +1622,19 @@ def select_threshold(
             )
         return ThresholdSelection(threshold=threshold, candidates=tuple(candidates), j_targets=target_tuple)
 
-    # 選択の段: まず測定がそろっていることを確かめる（欠測を no_valid_threshold にしない）
+    # 選択の段: まず測定がそろっていることを確かめる（欠測を no_valid_threshold にしない）。
+    # 対象ケースは jev_assisted、対象外の calibration 適格ケースは jev_assisted_fallback の行が要る。
+    # 行の欠け・not_run は測定未完了、completed・failed・fallback は測定済みとして扱う
     arms = _arms_by_case(dataset)
     for cid in j_targets:
-        case_arms = arms.get(cid, {})
-        if "jev_assisted" not in case_arms and "jev_assisted_fallback" not in case_arms:
+        j_row = arms.get(cid, {}).get("jev_assisted")
+        if j_row is None or j_row.status == "not_run":
+            return unmeasured("j_unmeasured", actual_model, tuple(candidates), target_tuple)
+    for cid in ids:
+        if cid in j_targets:
+            continue
+        f_row = arms.get(cid, {}).get("jev_assisted_fallback")
+        if f_row is None or f_row.status == "not_run":
             return unmeasured("j_unmeasured", actual_model, tuple(candidates), target_tuple)
     for cid in ids:
         if "current_judgment" not in arms.get(cid, {}):

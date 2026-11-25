@@ -336,7 +336,9 @@ JSONL に追記する。1 回の試行ごとに 1 行 ::
 
 既定の評価は DATASET の各適格ケースについて ``config.json`` と state から期待する ``payload_sha256`` ・
 ``question_sha256`` を計算し直し、RESPONSES のうち ``run_id`` ・ ``case_id`` ・ ``payload_sha256`` ・
-``question_sha256`` ・ ``requested_model`` がすべて一致する記録だけを使う（最後の attempt）。
+``question_sha256`` ・ ``requested_model`` がすべて一致する記録だけを使う。同じケースに ``sent`` が 1 件でもあれば
+attempt が最大の ``sent`` を使い（送信前の拒否の ``not_sent`` が後の ``sent`` を覆い隠さない）、``sent`` が無ければ
+最後に書かれた ``not_sent`` を使う。同じ status・attempt なら後の記録を優先する。
 一致しない記録（別の run・別の payload・別の model）は ``unmatched`` として数え、ケースの結果に使わない。
 
 助言の状態
@@ -454,8 +456,13 @@ JSONL。 ``fcntl`` の排他ロックの下で追記・flush・fsync する。
   ``baseline_procedure_sha256`` は ``Hjson(protocol.baselines)`` 。
 - ``calibration_summary_sha256`` は ``--threshold`` に渡したファイルの Hfile。
 
-照合は公開した Hfile（ ``--freeze-sha256`` ）と記録の項目の両方。
+照合は公開した Hfile（ ``--freeze-sha256`` ）と記録の項目の両方。記録の項目は ``config_sha256`` ・ ``dataset_sha256`` ・
+``states_collection_sha256`` ・ ``eligible_case_ids`` ・ ``split_assignments`` ・ ``inventory_denominator`` に加え、
+``question_sha256`` （ ``Hjson(config.question)`` ）・ ``threshold`` （ ``config.json`` の threshold）・
+``label_rubric_sha256`` ・ ``baseline_procedure_sha256`` （commit 済み protocol の射影）も現在の値と比べる。
 公開の値は承認の一覧や束から取らない。
+``calibration_summary_sha256`` は照合の対象にしない。照合に使う閾値のファイル（ ``--threshold`` ）を collect・既定の評価が
+受け取らないためで、閾値の値は ``threshold`` で照合する。
 凍結と一致しなければその split の送信を 1 件も始めない（ ``not_frozen`` ）。
 既定の評価では照合の結果を条件 ``freeze_match`` （ ``pass`` ・ ``fail`` ・ ``unmeasured`` ）として判定に渡す。
 凍結を渡さなければ ``unmeasured`` 。
@@ -662,9 +669,11 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
 
 #. ``blocked_access`` : held-out の応答に ok が 1 件も無く失敗がすべてアクセスの種類
    （ ``no_key`` ・ ``auth`` ・ ``not_allowed`` ）、または ``threshold.status`` が ``not_calibrated`` で理由が ``access_blocked`` 。
-#. ``insufficient_data`` （比較未成立）: ``freeze_match`` が ``pass`` でない、 ``threshold.status`` が ``not_calibrated`` 、
-   held-out の応答の実 model が校正の実 model と違うものを含む、または実 model が混合している。
-   この場合は他の条件で ``no_go`` も ``go`` も出さない。
+#. ``insufficient_data`` （比較未成立）: held-out の照合した記録に ``sent`` が 1 件も無い（記録が無い・
+   アクセス以外の理由の ``not_sent`` など。理由「held-out で送れたケースが無い」）、 ``freeze_match`` が ``pass`` でない、
+   ``threshold.status`` が ``not_calibrated`` 、held-out の応答の実 model が校正の実 model と違うものを含む、または実 model が混合している。
+   この場合は他の条件で ``no_go`` も ``go`` も出さない。送れた記録が 1 件でもあればこの限りでない
+   （全件 ``sent`` の失敗の判定は通常の条件に従う）。
 #. ``insufficient_data`` : held-out の正解に 4 クラスのどれかが無い、正解の無い適格ケースがある、
    または held-out の適格が 30 件未満。この場合も他の条件が fail でも ``no_go`` と書かない。
 #. ``no_go`` : 測った条件のどれかが ``fail`` （有効な閾値が無いことを含む）。
@@ -679,7 +688,9 @@ calibration の閾値の状態（ ``threshold.status`` ）:
   （ ``threshold`` 条件が ``fail`` になり、 ``no_go`` の対象）。
 - ``not_calibrated`` : 測定を完了できなかった。理由は ``mixed_models`` ・ ``j_unmeasured`` ・ ``b_unmeasured`` ・
   ``access_blocked`` ・ ``no_valid_responses`` のどれか。判定は ``insufficient_data`` （ ``access_blocked`` なら ``blocked_access`` ）。
-  ``not_addressed`` は calibration に無いので未校正と記録する。
+  ``j_unmeasured`` は J の実測比較に要る行の欠け・ ``not_run`` : 対象ケース（ ``j-targets.json`` ）の ``jev_assisted`` 、
+  対象外の calibration 適格ケースの ``jev_assisted_fallback`` 。 ``completed`` ・ ``failed`` ・ ``fallback`` は測定済みで、
+  欠測を ``no_valid_threshold`` にしない。 ``not_addressed`` は calibration に無いので未校正と記録する。
 
 .. _evaluation_output:
 
