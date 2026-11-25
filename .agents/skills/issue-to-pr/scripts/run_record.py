@@ -1141,7 +1141,12 @@ def _load_loop_chain(path: Path) -> list[_LoopChainEntry]:
 
 
 def _cycle_count(run_dir: Path) -> int:
-    return sum(path.is_file() and path.match("cycle-*.json") for path in run_dir.iterdir())
+    # loop.py の load_cycles と同じく、cycle-1.json から連番で存在する記録だけを数える。
+    # cycle-<n>.finalize.json などの結果ファイルはサイクルではない。
+    number = 0
+    while (run_dir / f"cycle-{number + 1}.json").is_file():
+        number += 1
+    return number
 
 
 def _base_merge_reviewed(run_dir: Path, run: _LoopRun) -> bool | None:
