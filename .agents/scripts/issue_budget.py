@@ -4,8 +4,9 @@
 
 - ``start``: ledger を新しく作り、予算・再試行上限・checkpoint の閾値を記録する
 - ``mark``: 利用者待ちの開始と再開、checkpoint の判断、失敗、終了を 1 行ずつ追記する
-- ``show``: 能動時間（壁時計の経過から利用者待ちを除いたもの）と、期日を過ぎた checkpoint、
-  再試行上限に達した失敗を JSON で返す
+- ``show``: 能動時間（壁時計の経過から利用者待ちと、ホストの再起動をまたいだ区間（連続する 2 つの
+  記録で boot_id が違う区間）を除いたもの）と、期日を過ぎた checkpoint、再試行上限に達した失敗を
+  JSON で返す
 
 並行する worker の時間は controller の壁時計の内側にあるので加算しない。壊れた行・時刻の逆転・
 閉じていない利用者待ちの後の記録は、黙って捨てずに行番号付きで拒否する。
@@ -25,6 +26,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, V
 
 Decision = Literal["continue", "shrink", "split", "change-method", "stop"]
 FailureClass = Literal["reliability", "safety"]
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 
 
 class LedgerError(Exception):
@@ -45,6 +47,7 @@ class StartEntry(_Strict):
     budget_minutes: float = Field(gt=0)
     retry_limit: int = Field(default=1, ge=0)
     checkpoint_percents: tuple[int, ...] = (50, 100)
+    boot_id: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _percents(self) -> Self:
@@ -58,12 +61,14 @@ class AwaitUserEntry(_Strict):
     at: AwareDatetime
     phase: str | None = None
     reason: str | None = None
+    boot_id: str | None = Field(default=None, min_length=1)
 
 
 class ResumeEntry(_Strict):
     event: Literal["resume"]
     at: AwareDatetime
     phase: str | None = None
+    boot_id: str | None = Field(default=None, min_length=1)
 
 
 class CheckpointEntry(_Strict):
@@ -72,6 +77,7 @@ class CheckpointEntry(_Strict):
     phase: str | None = None
     decision: Decision
     reason: str = Field(min_length=1)
+    boot_id: str | None = Field(default=None, min_length=1)
 
 
 class FailureEntry(_Strict):
@@ -80,6 +86,7 @@ class FailureEntry(_Strict):
     phase: str | None = None
     failure_class: FailureClass
     signature: str = Field(min_length=1)
+    boot_id: str | None = Field(default=None, min_length=1)
 
 
 class EndEntry(_Strict):
@@ -87,6 +94,7 @@ class EndEntry(_Strict):
     at: AwareDatetime
     phase: str | None = None
     reason: str | None = None
+    boot_id: str | None = Field(default=None, min_length=1)
 
 
 Entry = StartEntry | AwaitUserEntry | ResumeEntry | CheckpointEntry | FailureEntry | EndEntry
@@ -105,11 +113,19 @@ class CheckpointView(_Strict):
     reason: str
 
 
+class HostRestart(_Strict):
+    from_at: AwareDatetime
+    to_at: AwareDatetime
+    excluded_seconds: float
+
+
 class Summary(_Strict):
     state: Literal["active", "waiting_user", "ended"]
     started_at: AwareDatetime
     wall_seconds: float
     user_wait_seconds: float
+    host_restart_seconds: float
+    host_restarts: tuple[HostRestart, ...]
     active_seconds: float
     budget_seconds: float
     remaining_seconds: float
@@ -138,14 +154,26 @@ def load(path: Path) -> list[Entry]:
     return entries
 
 
-def summarize(entries: Sequence[Entry], now: datetime) -> Summary:
+def current_boot_id() -> str | None:
+    """今の boot の識別子。読めない・空なら None（例外は送出しない）。"""
+    try:
+        return BOOT_ID_PATH.read_text(encoding="utf-8").strip() or None
+    except OSError, UnicodeDecodeError:
+        return None
+
+
+def summarize(entries: Sequence[Entry], now: datetime, boot_id: str | None = None) -> Summary:
+    """boot_id は now の時点の boot で、閉じていない末尾にだけ使う。"""
     if not entries or not isinstance(entries[0], StartEntry):
         raise LedgerError(1, "the first entry must be start")
     start = entries[0]
     previous = start.at
+    previous_boot = start.boot_id
     waiting_since: datetime | None = None
     ended_at: datetime | None = None
     user_wait = 0.0
+    host_restart = 0.0
+    host_restarts: list[HostRestart] = []
     tallies: dict[str, FailureTally] = {}
     checkpoint_actives: list[float] = []
     last: CheckpointView | None = None
@@ -156,6 +184,12 @@ def summarize(entries: Sequence[Entry], now: datetime) -> Summary:
             raise LedgerError(number, "time goes backwards")
         if waiting_since is not None and not isinstance(entry, ResumeEntry | EndEntry):
             raise LedgerError(number, "only resume or end may follow await-user")
+        # 利用者待ちの外で boot_id が変わった区間（ホストの再起動）は、能動時間に数えない
+        if waiting_since is None and None not in (previous_boot, entry.boot_id) and previous_boot != entry.boot_id:
+            excluded = (entry.at - previous).total_seconds()
+            host_restart += excluded
+            host_restarts.append(HostRestart(from_at=previous, to_at=entry.at, excluded_seconds=excluded))
+        previous_boot = entry.boot_id
         previous = entry.at
         match entry:
             case StartEntry():
@@ -173,7 +207,7 @@ def summarize(entries: Sequence[Entry], now: datetime) -> Summary:
                     waiting_since = None
                 ended_at = entry.at
             case CheckpointEntry():
-                active = (entry.at - start.at).total_seconds() - user_wait
+                active = (entry.at - start.at).total_seconds() - user_wait - host_restart
                 checkpoint_actives.append(active)
                 last = CheckpointView(at=entry.at, active_seconds=active, decision=entry.decision, reason=entry.reason)
             case FailureEntry():
@@ -182,8 +216,13 @@ def summarize(entries: Sequence[Entry], now: datetime) -> Summary:
     finish = ended_at if ended_at is not None else max(now, previous)
     if waiting_since is not None:
         user_wait += (finish - waiting_since).total_seconds()
+    elif ended_at is None and None not in (previous_boot, boot_id) and previous_boot != boot_id:
+        # 閉じていない ledger の末尾（最後の記録の後に再起動した区間）
+        excluded = (finish - previous).total_seconds()
+        host_restart += excluded
+        host_restarts.append(HostRestart(from_at=previous, to_at=finish, excluded_seconds=excluded))
     wall = (finish - start.at).total_seconds()
-    active = wall - user_wait
+    active = wall - user_wait - host_restart
     budget = start.budget_minutes * 60
     due = tuple(
         percent
@@ -195,6 +234,8 @@ def summarize(entries: Sequence[Entry], now: datetime) -> Summary:
         started_at=start.at,
         wall_seconds=wall,
         user_wait_seconds=user_wait,
+        host_restart_seconds=host_restart,
+        host_restarts=tuple(host_restarts),
         active_seconds=active,
         budget_seconds=budget,
         remaining_seconds=budget - active,
@@ -249,23 +290,26 @@ def _fail(message: str) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     now = _now()
+    boot = current_boot_id()
     try:
         if args.command == "start":
             fields: dict[str, object] = {"event": "start", "at": now, "budget_minutes": args.budget_minutes}
             fields["retry_limit"] = args.retry_limit
             if args.percents:
                 fields["checkpoint_percents"] = tuple(sorted(set(args.percents)))
+            if boot is not None:
+                fields["boot_id"] = boot
             _append(args.ledger, StartEntry.model_validate(fields, strict=False), create=True)
             return 0
         entries = load(args.ledger)
         if args.command == "show":
-            print(summarize(entries, now).model_dump_json(indent=2))
+            print(summarize(entries, now, boot).model_dump_json(indent=2))
             return 0
         values = {"phase": args.phase, "decision": args.decision, "reason": args.reason}
-        values |= {"failure_class": args.failure_class, "signature": args.signature}
+        values |= {"failure_class": args.failure_class, "signature": args.signature, "boot_id": boot}
         given = {name: value for name, value in values.items() if value is not None}
         entry = _ENTRY.validate_python({"event": args.event, "at": now, **given}, strict=False)
-        summarize([*entries, entry], now)
+        summarize([*entries, entry], now, boot)
         _append(args.ledger, entry, create=False)
         return 0
     except FileExistsError:
