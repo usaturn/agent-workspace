@@ -125,3 +125,37 @@ def test_cli_rejects_corrupted_ledger_with_line_number(tmp_path: Path) -> None:
     shown = run("show", "--ledger", str(ledger))
 
     assert shown.returncode == 2
+
+
+def test_host_restart_interval_is_not_active_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ledger = str(tmp_path / "budget.jsonl")
+    clock = {"now": T0}
+    monkeypatch.setattr(budget, "_now", lambda: clock["now"])
+
+    def show() -> dict[str, Any]:
+        capsys.readouterr()
+        assert budget.main(["show", "--ledger", ledger]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    # start は実際の boot_id を記録する（読めなければ再起動を検出できず、下の検査が失敗する）
+    assert budget.main(["start", "--ledger", ledger, "--budget-minutes", "60"]) == 0
+    # ホストが再起動した後の boot
+    monkeypatch.setattr(budget, "current_boot_id", lambda: "boot-after-restart")
+    clock["now"] = at(600)
+
+    # 閉じていない ledger の末尾（最後の記録の後に再起動した区間）も数えない
+    open_tail = show()
+    assert (open_tail["active_seconds"], open_tail["host_restart_seconds"]) == (0, 36000)
+    assert [item["excluded_seconds"] for item in open_tail["host_restarts"]] == [36000]
+
+    # 再起動の後の最初の記録を mark が書く。その boot_id で区間を検出し、後の 20 分だけを数える
+    checkpoint = ["mark", "--ledger", ledger, "--event", "checkpoint", "--decision", "continue", "--reason", "再開"]
+    assert budget.main(checkpoint) == 0
+    clock["now"] = at(620)
+    assert budget.main(["mark", "--ledger", ledger, "--event", "end"]) == 0
+
+    ended = show()
+    assert (ended["wall_seconds"], ended["active_seconds"], ended["host_restart_seconds"]) == (37200, 1200, 36000)
+    assert [item["excluded_seconds"] for item in ended["host_restarts"]] == [36000]
