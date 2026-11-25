@@ -91,7 +91,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 | `previous_run_id`・`previous_run_dir`・`previous_run_sha256` | 直前の run の ID・ディレクトリ・`run.json` の SHA-256 |
 | `max_cycles` | 連鎖全体のサイクル上限（引き継いだ `cycle_limit.effective`。延長を含む。3.3 節） |
 | `runs` | 直前の run までの各 run の記録（`ChainRun`、古い順）。新しく作る run 自身は含まない |
-| `cycles_carried` | `runs` の `cycles` の合計。新しい run の `options.max_cycles` は `max_cycles - cycles_carried` |
+| `cycles_carried` | `runs` の `cycles` の合計。新しい run の `options.max_cycles` は 3.3 節の「上限の判定」の式（`effective - launch.cycles_carried`）で決める |
 | `failures` | `runs` の `failure_signature` ごとの回数 |
 
 | `ChainRun` のキー | 値 |
@@ -283,7 +283,7 @@ pending ──--mark launching──> launching ──--mark launched──> run
 
 **issue-to-pr の引き継ぎ（`loop-chain`・`loop-chain-status`）**
 
-issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`previous_run_id`・`valid_reviews`・`required_streak`・`cycles_consumed`・調査の状態と対象の HEAD・裁定・構造修正の SHA）を連鎖の記録に写す。連鎖に記録があり、その記録が `launch` を持つときは、新しい記録の `launch.id` が連鎖の最初の `launch` を持つ記録と同じで、`launch.previous_run_id` が直前の記録の `run_id` であることを確かめ、違えば `launch_mismatch` で拒否する（連鎖は書き換えない）。`loop-chain-status --current-run <run_dir>` は、同じ照合を現在の run の `run.json` の `launch` で行い、さらに連鎖の記録がすべて `launch` を持つときは出力の `cycles_used` と現在の run の `launch.cycles_consumed` の一致を確かめる。出力に `launch` を足す。`launch` を持たない記録（この変更より前の loop.py）は照合しない（既存の連鎖をそのまま読む）。既存のキー（`cycles_used`・`max_cycles`・`budget`・`runs` など）は消さず、意味も変えない。
+issue-to-pr の `run_record.py` は、`status --run` の `launch`（`id`・`previous_run_id`・`valid_reviews`・`required_streak`・`cycles_consumed`・調査の状態と対象の HEAD・裁定・構造修正の SHA）を連鎖の記録に写す。連鎖に記録があり、その記録が `launch` を持つときは、新しい記録の `launch.id` が連鎖の最初の `launch` を持つ記録と同じで、`launch.previous_run_id` が直前の記録の `run_id` であることを確かめ、違えば `launch_mismatch` で拒否する（連鎖は書き換えない）。`loop-chain-status --current-run <run_dir>` は、同じ照合を現在の run の `run.json` の `launch` で行い、さらに連鎖の記録がすべて `launch` を持つときは出力の `cycles_used` と現在の run の `launch.cycles_consumed` の一致を確かめる。出力に `launch` を足す。`launch` を持たない記録（この変更より前の loop.py）は照合しない（既存の連鎖をそのまま読む）。既存のキーは消さず、意味も変えない（`loop-chain-status` の出力は `cycles_used`・`max_cycles`・`budget`、`loop-chain` の出力は `cycles_used`・`max_cycles`・`budget`・`runs` など。`runs` は `loop-chain` の出力にだけある）。
 
 **状態を読めないとき**
 
