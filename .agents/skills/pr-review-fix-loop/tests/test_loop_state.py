@@ -248,13 +248,15 @@ def test_no_fix_needed_needs_a_merged_finalize_result_at_the_same_head(loop: Any
     env.start()
     head = env.gh.head()
     begun = reuse_or_run(loop, env)
-    env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
+    comment = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
 
     with pytest.raises(loop.LoopError) as missing:
         loop.cycle_end(env.run_dirs[-1], github=env.github)
     assert (missing.value.code, missing.value.stage) == (2, "arguments")
 
-    result = kit.finalize_result(Path(begun["finalize_result_file"]), "no_fix_needed", merged=True)
+    result = kit.finalize_result(
+        Path(begun["finalize_result_file"]), "no_fix_needed", merged=True, round_=1, comment_id=comment
+    )
     with pytest.raises(loop.LoopError) as unmerged:
         loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)
     assert (unmerged.value.code, unmerged.value.stage) == (4, "merge_mismatch")
@@ -279,6 +281,7 @@ def test_waiting_finalize_does_not_end_the_cycle_or_set_the_run_result(loop: Any
                 "outcome": "stopped",
                 "merged": False,
                 "issues": [],
+                "round": 1,
                 "wait_for": "mergeable",
                 "rejection": {"target": {"repository": "Usaturn/Maatlog-POC", "number": kit.number, "revision": head}},
             }
@@ -315,6 +318,7 @@ def test_finalize_with_an_earlier_comment_at_the_same_head_does_not_end_this_cyc
                 "outcome": "stopped",
                 "merged": False,
                 "issues": [],
+                "round": 2,
                 "blocked_by": "base_conflict",
                 "stop_reason": stop_reason,
                 "comment": {"comment_id": old_comment},
@@ -336,6 +340,45 @@ def test_finalize_with_an_earlier_comment_at_the_same_head_does_not_end_this_cyc
     assert json.loads((second / "run.json").read_text(encoding="utf-8"))["result"] is None
 
 
+def test_a_stopped_finalize_of_an_earlier_cycle_at_the_same_head_does_not_end_this_cycle(
+    loop: Any, env: Any, kit: Any
+) -> None:
+    first = Path(env.start()["run_dir"])
+    head = env.gh.head()
+    reuse_or_run(loop, env)
+    env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
+    stop_reason = "external: PR の base が一致しない"
+    loop.finish(first, abort=stop_reason)
+
+    second = Path(env.start()["run_dir"])
+    begun = reuse_or_run(loop, env)
+    env.gh.post_record(kit.round_record(2, head, "no_fix_needed", []))
+    # 前のサイクル（round 1）の投稿前の停止。comment は無く、PR・HEAD は同じ。
+    result = Path(begun["finalize_result_file"])
+    result.write_text(
+        json.dumps(
+            {
+                "outcome": "stopped",
+                "merged": False,
+                "issues": [],
+                "round": 1,
+                "blocked_by": "base_conflict",
+                "stop_reason": stop_reason,
+                "rejection": {"target": {"repository": kit.repository, "number": kit.number, "revision": head}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(loop.LoopError) as error:
+        loop.cycle_end(second, github=env.github, finalize_result=result)
+
+    assert (error.value.code, error.value.stage, error.value.cause) == (2, "arguments", "input")
+    assert any(item["check"] == "round" and item["actual"] == 1 for item in error.value.errors)
+    assert json.loads((second / "cycle-1.json").read_text(encoding="utf-8"))["state"] == "planning"
+    assert json.loads((second / "run.json").read_text(encoding="utf-8"))["result"] is None
+
+
 def test_finalize_from_an_earlier_run_does_not_end_a_cycle_with_an_unposted_record(
     loop: Any, env: Any, kit: Any, tmp_path: Path
 ) -> None:
@@ -350,6 +393,7 @@ def test_finalize_from_an_earlier_run_does_not_end_a_cycle_with_an_unposted_reco
                 "outcome": "stopped",
                 "merged": False,
                 "issues": [],
+                "round": 1,
                 "blocked_by": "base_conflict",
                 "stop_reason": stop_reason,
                 "rejection": {
@@ -401,6 +445,7 @@ def test_terminal_finalize_for_another_head_does_not_end_the_cycle(
                 "outcome": "stopped",
                 "merged": False,
                 "issues": [],
+                "round": 1,
                 "blocked_by": "base_conflict",
                 "stop_reason": "external: PR の base が一致しない",
                 "rejection": {"target": {"repository": kit.repository, "number": kit.number, "revision": old_head}},
@@ -423,7 +468,11 @@ def test_finalize_stopped_ends_the_run_as_stopped_and_not_merged(loop: Any, env:
     begun = reuse_or_run(loop, env)
     env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
     result = kit.finalize_result(
-        Path(begun["finalize_result_file"]), "stopped", merged=False, stop_reason="external: mergeable が UNKNOWN"
+        Path(begun["finalize_result_file"]),
+        "stopped",
+        merged=False,
+        round_=1,
+        stop_reason="external: mergeable が UNKNOWN",
     )
 
     ended = loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)
@@ -527,8 +576,10 @@ def test_no_fix_needed_finalize_result_that_is_not_merged_does_not_end_the_cycle
     env.start()
     head = env.gh.head()
     begun = reuse_or_run(loop, env)
-    env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
-    result = kit.finalize_result(Path(begun["finalize_result_file"]), "no_fix_needed", merged=False)
+    comment = env.gh.post_record(kit.round_record(1, head, "no_fix_needed", []))
+    result = kit.finalize_result(
+        Path(begun["finalize_result_file"]), "no_fix_needed", merged=False, round_=1, comment_id=comment
+    )
 
     with pytest.raises(loop.LoopError) as error:
         loop.cycle_end(env.run_dirs[-1], github=env.github, finalize_result=result)

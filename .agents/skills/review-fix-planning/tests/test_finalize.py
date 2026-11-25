@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -96,6 +97,7 @@ class FakeGh:
         self.close_races_auto_close = False
         self.merge_stays_open = False
         self.list_fails = False
+        self.list_fail_once = False
 
     def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
         argv = tuple(args)
@@ -105,7 +107,8 @@ class FakeGh:
         if argv[1:3] == ("pr", "view"):
             value = self.view
         elif argv[1:4] == ("api", "--paginate", "--slurp"):
-            code = 1 if self.list_fails else 0
+            code = 1 if self.list_fails or self.list_fail_once else 0
+            self.list_fail_once = False
             value = self.comments
         elif argv[1:3] == ("api", "--method"):
             if self.post_fails:
@@ -317,6 +320,112 @@ def no_sleep(_seconds: float) -> None:
     """待機を実時間で行わない。"""
 
 
+class LaggingListGh(FakeGh):
+    """POST は届くが応答のデコードに失敗し、一覧には反映されない（GitHub の反映の遅れ）。"""
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        argv = tuple(args)
+        if argv[1:4] == ("api", "--method", "POST"):
+            self.calls.append(argv)
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return super().__call__(args, input_text=input_text)
+
+
+def test_retry_after_a_lost_post_with_a_lagging_list_does_not_post_twice(tmp_path: Path) -> None:
+    attempts = tmp_path / "cycle-1.finalize.json.attempts.json"
+    markdown = "### 状況\n最終化の確認\n改行を含む日本語の本文"
+    gh = LaggingListGh()
+
+    first = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+    second = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+
+    assert first["rejection"]["scope"] == "recovery_required"
+    posts = [call for call in gh.calls if call[1:4] == ("api", "--method", "POST")]
+    assert len(posts) == 1
+    for result in (first, second):
+        assert result["outcome"] == "stopped"
+        assert result["blocked_by"] == "record_unconfirmed"
+    assert [call for call in gh.writes() if call[1:3] == ("pr", "merge")] == []
+
+
+class MergedAfterPostGh(FakeGh):
+    """投稿の後に外部でマージされ、以降の pr view が失敗する。やり直しでは古い OPEN を返す。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.posted = False
+        self.merge_observed = False
+        self.stale_open = False
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        argv = tuple(args)
+        if argv[1:3] == ("pr", "view") and self.posted:
+            self.calls.append(argv)
+            if self.stale_open:
+                view = {**self.view, "state": "OPEN", "mergedAt": None}
+            elif not self.merge_observed:
+                self.merge_observed = True
+                self.view.update(state="MERGED", mergedAt="2026-10-08T06:05:00Z")
+                view = self.view
+            else:
+                return CompletedProcess(list(args), 1, "", "fake read failure")
+            return CompletedProcess(list(args), 0, json.dumps(copy.deepcopy(view)), "")
+        response = super().__call__(args, input_text=input_text)
+        if argv[1:4] == ("api", "--method", "POST"):
+            self.posted = True
+        return response
+
+
+def test_retry_after_observed_merge_with_stale_open_sends_no_write(tmp_path: Path) -> None:
+    attempts = tmp_path / "cycle-1.finalize.json.attempts.json"
+    markdown = "### 状況\n最終化の確認\n改行を含む日本語の本文"
+    gh = MergedAfterPostGh()
+
+    first = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+    assert first["outcome"] == "stopped" and first["blocked_by"] == "merge_unconfirmed"
+    assert first["merged"] is True
+
+    gh.stale_open = True
+    gh.calls.clear()
+    mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+
+    assert gh.writes() == []
+
+
+def test_attempt_save_failure_stops_as_operation_without_writes(tmp_path: Path) -> None:
+    # 試行の記録を保存できない停止は、投稿・マージを送っていないので不確かさ（recovery_required）にしない。
+    attempts = tmp_path / "missing" / "result.json.attempts.json"
+    gh = FakeGh()
+    result = mod.finalize(record(), "状況", checks(), runner=gh, attempts_path=attempts)
+    assert result["outcome"] == "stopped"
+    assert gh.writes() == []
+    assert result["rejection"]["scope"] == "operation"
+
+
+def test_empty_body_stop_with_attempts_file_is_recovery_required(tmp_path: Path) -> None:
+    # この呼び出しが書き込む前の停止（本文が空）でも、結果パスの隣に試行の記録のファイルがあれば不確かさとして扱う。
+    attempts = tmp_path / "result.json.attempts.json"
+    attempts.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "repository": REPO,
+                "pr": PR,
+                "round": 1,
+                "reviewed_head": HEAD,
+                "post": {"body_sha256": "0" * 64, "at": 0},
+                "merge": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    gh = FakeGh()
+    result = mod.finalize(record(), "", checks(), runner=gh, attempts_path=attempts)
+    assert result["outcome"] == "stopped"
+    assert gh.writes() == []
+    assert result["rejection"]["scope"] == "recovery_required"
+
+
 class FaultyGh(FakeGh):
     """指定した番号の gh 呼び出しを 1 回だけ失敗させる。lose_response なら操作は届き、応答だけが失われる。"""
 
@@ -347,6 +456,10 @@ def test_transient_failure_at_any_gh_call_names_a_next_operation_and_the_rerun_c
             result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
             if result["outcome"] == "stopped":
                 assert result["rejection"]["next_operations"], where
+                if gh.writes() or result["merged"]:
+                    assert (
+                        result.get("blocked_by") in ("record_unconfirmed", "merge_unconfirmed") or "wait_for" in result
+                    ), where
                 gh.fail_at = -1
                 result = mod.finalize(record(), "状況", checks(), runner=gh, sleep=no_sleep)
             assert result["outcome"] == "no_fix_needed", where
@@ -502,8 +615,13 @@ def test_post_operation_save_failure_preserves_observed_effects_in_stdout(
     gh = FakeGh()
     monkeypatch.setattr(mod.poster, "GhRunner", lambda: gh)
 
+    real_replace = os.replace
+
     def failed_replace(source: Any, destination: Any) -> None:
-        raise OSError("simulated result persistence failure")
+        # 結果の保存だけを失敗させる。試行の記録の保存は別の操作なので成功させる。
+        if Path(destination) == result:
+            raise OSError("simulated result persistence failure")
+        real_replace(source, destination)
 
     monkeypatch.setattr("os.replace", failed_replace)
     assert mod.main(cli_args(tmp_path, result)) == 2
@@ -519,6 +637,33 @@ def test_known_manual_merge_is_not_lost_on_later_read_failure() -> None:
     actual = mod.finalize(record(), "状況", checks(), runner=gh)
     assert actual["outcome"] == "stopped" and actual["merged"] is True
     assert actual["stop_reason"].startswith("external:")
+    assert gh.writes() == []
+
+
+def test_recorded_merge_comment_read_failure_waits_for_reread(tmp_path: Path) -> None:
+    # マージを要求した記録があるやり直しで、コメント一覧が一時的に読めなくても終端の停止にせず待ちにする。
+    attempts = tmp_path / "result.json.attempts.json"
+    attempts.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "repository": REPO,
+                "pr": PR,
+                "round": 1,
+                "reviewed_head": HEAD,
+                "post": None,
+                "merge": {"at": 0, "requested": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    gh = FakeGh(state="MERGED")
+    gh.list_fail_once = True
+    actual = mod.finalize(record(), "状況", checks(), runner=gh, attempts_path=attempts)
+    assert actual["outcome"] == "stopped"
+    assert actual["merged"] is True
+    assert actual["blocked_by"] == "record_unconfirmed"
+    assert actual["rejection"]["scope"] == "recovery_required"
     assert gh.writes() == []
 
 

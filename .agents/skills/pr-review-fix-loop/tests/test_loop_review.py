@@ -690,7 +690,7 @@ def test_two_cycles_run_reviewers_when_only_the_pre_push_self_review_exists(
     assert second["review"]["reused"] == []
     loop.review(run_dir, github=env.github, adapter_loader=adapter2, tmp_root=env.tmp_root)
     assert adapter2.launched  # 設定された inspect のレビュアーが起動した
-    env.gh.post_record(
+    comment = env.gh.post_record(
         kit.round_record(
             2,
             head2,
@@ -702,7 +702,9 @@ def test_two_cycles_run_reviewers_when_only_the_pre_push_self_review_exists(
             seats=[kit.seat(head2, "alpha-model"), kit.seat(head2, "beta-model")],
         )
     )
-    kit.finalize_result(Path(second["finalize_result_file"]), "no_fix_needed", merged=True)
+    kit.finalize_result(
+        Path(second["finalize_result_file"]), "no_fix_needed", merged=True, round_=2, comment_id=comment
+    )
     env.gh.merge()
     ended2 = loop.cycle_end(run_dir, github=env.github, round_dir=tmp_path)
     finished = loop.finish(run_dir)
@@ -986,7 +988,7 @@ def test_agy_controller_self_review_of_an_unpushed_fix_does_not_stop_or_feed_the
     assert read(run_dir / "cycle-2.json")["state"] == "planning"
 
     # 計画が修正不要と決め、最終化（マージ）の結果で run を閉じる
-    env.gh.post_record(
+    comment = env.gh.post_record(
         kit.round_record(
             2,
             head2,
@@ -999,7 +1001,9 @@ def test_agy_controller_self_review_of_an_unpushed_fix_does_not_stop_or_feed_the
             controller=controller,
         )
     )
-    kit.finalize_result(Path(second["finalize_result_file"]), "no_fix_needed", merged=True)
+    kit.finalize_result(
+        Path(second["finalize_result_file"]), "no_fix_needed", merged=True, round_=2, comment_id=comment
+    )
     env.gh.merge()
     assert loop.cycle_end(run_dir, github=env.github, round_dir=tmp_path)["outcome"] == "no_fix_needed"
     assert loop.finish(run_dir)["result"] == {

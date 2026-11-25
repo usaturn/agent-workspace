@@ -669,7 +669,13 @@ def test_an_existing_record_on_a_later_page_is_not_posted_again(tmp_path: Path) 
 
 
 def _write_loop_run(
-    tmp_path: Path, name: str, *, state: str, result: dict[str, object] | None, cycles: int
+    tmp_path: Path,
+    name: str,
+    *,
+    state: str,
+    result: dict[str, object] | None,
+    cycles: int,
+    finalize_files: bool = False,
 ) -> tuple[Path, Path]:
     run_dir = tmp_path / "loop" / name
     run_dir.mkdir(parents=True)
@@ -681,6 +687,10 @@ def _write_loop_run(
     )
     for number in range(1, cycles + 1):
         (run_dir / f"cycle-{number}.json").write_text(json.dumps({"state": "ended"}), encoding="utf-8")
+        if finalize_files:
+            # 最終化の結果と試行の記録は cycle-*.json に一致するが、サイクルではない
+            (run_dir / f"cycle-{number}.finalize.json").write_text("{}", encoding="utf-8")
+            (run_dir / f"cycle-{number}.finalize.json.attempts.json").write_text("{}", encoding="utf-8")
     status = tmp_path / f"{name}.status.json"
     status.write_text(
         json.dumps(
@@ -726,7 +736,9 @@ def test_recreated_loop_runs_keep_the_budget_failures_and_cycles(tmp_path: Path)
         "cycles": 2,
     }
     first_dir, first_status = _write_loop_run(tmp_path, "run-1", state="ended", result=stopped, cycles=2)
-    second_dir, second_status = _write_loop_run(tmp_path, "run-2", state="abandoned", result=None, cycles=1)
+    second_dir, second_status = _write_loop_run(
+        tmp_path, "run-2", state="abandoned", result=None, cycles=1, finalize_files=True
+    )
 
     def record(run_dir: Path, status: Path, means: str) -> dict[str, Any]:
         completed = subprocess.run(

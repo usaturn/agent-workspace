@@ -15,7 +15,7 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol, cast
@@ -357,7 +357,7 @@ def _reconcile_post(
 ) -> dict[str, Any]:
     try:
         comments = list_comments(repo, pr, runner)
-    except (CommentError, OSError) as error:
+    except (CommentError, OSError, ValueError) as error:
         raise CommentError(failure_message or str(error), kind="post_unknown", cause="read_failed") from error
     matches = _find_posted(comments, body, model_name, record)
     if len(matches) > 1:
@@ -436,7 +436,7 @@ def _patch_comment(
     while True:
         try:
             return _write_comment("PATCH", endpoint, body, runner)
-        except CommentError as error:
+        except (CommentError, ValueError) as error:
             try:
                 current = _json_object(load_json(run_gh(["api", endpoint], runner=runner), "gh api comment"))
                 if current is not None and type(current.get("id")) is int and current["id"] == comment_id:
@@ -452,7 +452,7 @@ def _patch_comment(
                             raise CommentError("update target or body changed before retry")
                         can_retry = False
                         continue
-            except (CommentError, OSError) as read_error:
+            except (CommentError, OSError, ValueError) as read_error:
                 raise CommentError(
                     f"comment {comment_id}: {error}; readback: {read_error}", kind="patch_unknown"
                 ) from read_error
@@ -467,6 +467,7 @@ def upsert(
     *,
     runner: Runner | None = None,
     record: Mapping[str, Any] | None = None,
+    before_post: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     active = GhRunner() if runner is None else runner
     if record is None:
@@ -477,9 +478,12 @@ def upsert(
     comments = list_comments(repo, pr, active)
     existing = _comment_target(comments, model_name, checked)
     if existing is None:
+        # 新規の POST を選んだ後、送る直前にだけ呼ぶ。例外を出せば POST しない（PATCH では呼ばない）。
+        if before_post is not None:
+            before_post()
         try:
             return _write_comment("POST", f"repos/{repo}/issues/{pr}/comments", body, active)
-        except CommentError as error:
+        except (CommentError, ValueError) as error:
             return _reconcile_post(pr, repo, model_name, body, checked, active, failure_message=str(error))
     before = _comment_body(comments, existing)
     return _patch_comment(pr, repo, existing, before, body, active, checked=checked, model_name=model_name)

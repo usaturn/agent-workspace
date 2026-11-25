@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -79,6 +80,7 @@ _Op = Literal[
     "merge_unconfirmed",
     "record_changed",
     "record_unconfirmed",
+    "attempt_save",
     "merged_record_mismatch",
     "evidence",
     "evidence_head",
@@ -90,7 +92,6 @@ _Op = Literal[
     "post_unknown",
     "patch_unknown",
     "read_failed",
-    "read_failed_merged",
     "issue",
     "not_finalizable",
     "registry",
@@ -138,6 +139,85 @@ class Stop(Exception):
         self.detail = detail
         self.errors = errors
         self.observed = observed
+
+
+class AttemptSaveError(Exception):
+    """試行の記録を保存できない。この保存の失敗の時点では新しい書き込み（POST・マージの要求）は送っていない。"""
+
+
+_ATTEMPT_SCHEMA = 1
+
+
+class _Attempts:
+    """結果ファイルの隣の試行の記録。同じ PR・round・HEAD の記録だけを使う。"""
+
+    def __init__(self, path: Path | None, checked: Mapping[str, Any], now: Callable[[], float]) -> None:
+        self.path = path
+        self.now = now
+        pr = cast(Mapping[str, Any], checked["pr"])
+        self.key: dict[str, Any] = {
+            "repository": pr["repository"],
+            "pr": pr["number"],
+            "round": checked["round"],
+            "reviewed_head": checked["reviewed_head"],
+        }
+        self.post: dict[str, Any] | None = None
+        self.merge: dict[str, Any] | None = None
+        if path is None or not path.exists():
+            return
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            value = None
+        saved = cast(dict[str, Any], value) if isinstance(value, dict) else {}
+        if saved.get("schema_version") != _ATTEMPT_SCHEMA:
+            raise Stop(
+                "external: 前回の書き込みの試行の記録を読めない",
+                ops=("record_unconfirmed",),
+                blocked_by="record_unconfirmed",
+                kind="post_unknown",
+                cause="read_failed",
+                detail=str(path),
+            )
+        if any(saved.get(key) != expected for key, expected in self.key.items()):
+            return  # 別の判断の記録。次に書くときに置き換える
+        self.post = saved.get("post") if isinstance(saved.get("post"), dict) else None
+        self.merge = saved.get("merge") if isinstance(saved.get("merge"), dict) else None
+
+    def _save(self, post: dict[str, Any] | None, merge: dict[str, Any] | None) -> None:
+        if self.path is None:
+            return
+        value = {"schema_version": _ATTEMPT_SCHEMA, **self.key, "post": post, "merge": merge}
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.path.parent, prefix=".finalize-attempts-", delete=False
+            ) as stream:
+                temporary = Path(stream.name)
+                stream.write(json.dumps(value, ensure_ascii=False) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.path)
+        except OSError as error:
+            raise AttemptSaveError(str(error)) from error
+
+    def record_post(self, body: str) -> None:
+        # 保存に成功してから記憶上の記録を進める。失敗した呼び出しを「送ったかもしれない」にしない。
+        new_post: dict[str, Any] = {
+            "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "at": self.now(),
+        }
+        self._save(new_post, self.merge)
+        self.post = new_post
+
+    def record_merge(self, *, requested: bool) -> None:
+        new_merge: dict[str, Any] = {"at": self.now(), "requested": requested}
+        self._save(self.post, new_merge)
+        self.merge = new_merge
+
+
+def _attempts_present(path: Path | None) -> bool:
+    """結果パスの隣に試行の記録のファイルがある。中身が今の記録と一致するかは問わない（scope の判定だけに使う）。"""
+    return path is not None and path.exists()
 
 
 def _observed_value(value: object) -> str | int | bool | None:
@@ -531,13 +611,52 @@ def _reconcile_record(check: Callable[[], int | None], *, missing: Stop, recover
         recovery.note("reconcile:record", "reconcile", resolved=found is not None)
 
 
+def _post_stop(error: Any) -> Stop:
+    """投稿 helper の失敗のうち、読めた内容が食い違う patch_unknown・duplicate だけ終端の停止にする。"""
+    ops: tuple[_Op, ...] = ("patch_unknown",) if error.kind == "patch_unknown" else ("duplicate_round",)
+    return Stop(
+        "external: status posting の取得・検査・書込みに失敗した",
+        ops=ops,
+        kind=error.kind,
+        cause=error.cause,
+        detail=str(error),
+    )
+
+
+def _reconcile_attempted_post(
+    pr: int, repo: str, checked: Mapping[str, Any], markdown: str, *, runner: Any, recovery: _Recovery
+) -> dict[str, Any]:
+    """前回の POST の試行を、投稿せずに一覧で照合する。"""
+
+    def check() -> int | None:
+        try:
+            found = poster.reconcile(pr, repo, checked["planner"]["model"], markdown, runner=runner, record=checked)
+        except poster.CommentError as error:
+            if error.kind == "post_unknown" and error.cause == "not_found":
+                return None
+            raise
+        return cast(int, found["comment_id"])
+
+    comment_id = _reconcile_record(
+        check,
+        missing=Stop(
+            "external: 前回の投稿の試行を一覧で確認できない（投稿は重ねない）",
+            ops=("record_unconfirmed",),
+            blocked_by="record_unconfirmed",
+            kind="post_unknown",
+            cause="not_found",
+        ),
+        recovery=recovery,
+    )
+    return poster._reconciled_result("created", repo, pr, comment_id)
+
+
 def _check_posted_record(
     checked: Mapping[str, Any],
     read_comments: Callable[[], Sequence[Mapping[str, Any]]],
     comment_id: int,
     *,
     recovery: _Recovery,
-    after_merge: bool = False,
 ) -> None:
     message = "external: PR上の記録を投稿時の内容と照合できない"
 
@@ -570,7 +689,7 @@ def _check_posted_record(
         check,
         missing=Stop(
             message,
-            ops=("record_unconfirmed" if after_merge else "read_failed",),
+            ops=("record_unconfirmed",),
             blocked_by="record_unconfirmed",
             detail=f"comment {comment_id}: 一覧で確認できない",
         ),
@@ -604,19 +723,15 @@ def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
     return view.get("state") == "MERGED" and bool(view.get("mergedAt")) and view.get("headRefOid") == head
 
 
-def _request_merge(
-    repo: str, pr: int, head: str, *, runner: Any, read_view: Callable[[], dict[str, object]], recovery: _Recovery
+def _confirm_merged(
+    read_view: Callable[[], dict[str, object]],
+    head: str,
+    *,
+    recovery: _Recovery,
+    delays: tuple[int, ...],
+    detail: str | None,
 ) -> dict[str, object]:
-    """マージ済みと確認した PR を返す。間をおいて復帰した場合は履歴に残す。"""
-    detail: str | None = None
-    delays = (0, 5, 10)
-    try:
-        # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
-        poster.run_gh(["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=runner)
-    except (poster.CommentError, OSError, ValueError) as error:
-        detail = str(error)
-        delays = (5, 10)
-    # 要求が失敗してもマージ済みのことがある。以降は PR を読むだけで、要求を再送しない。
+    """同じ HEAD のマージを読み取りだけで確かめる。確かめられなければ待ち（merge_unconfirmed）で止まる。"""
     for delay in delays:
         if delay:
             recovery.sleep(delay)
@@ -632,11 +747,35 @@ def _request_merge(
                 return view
     recovery.note("reconcile:merge", "reconcile", resolved=False)
     raise Stop(
-        "external: マージの要求の後にマージ済みを確認できない",
+        "external: 同じ HEAD のマージ済みを確認できない",
         ops=("merge_unconfirmed",),
         blocked_by="merge_unconfirmed",
         detail=detail,
     )
+
+
+def _request_merge(
+    repo: str,
+    pr: int,
+    head: str,
+    *,
+    runner: Any,
+    read_view: Callable[[], dict[str, object]],
+    recovery: _Recovery,
+    attempts: _Attempts,
+) -> dict[str, object]:
+    """マージ済みと確認した PR を返す。間をおいて復帰した場合は履歴に残す。"""
+    detail: str | None = None
+    delays: tuple[int, ...] = (0, 5, 10)
+    attempts.record_merge(requested=True)  # AttemptSaveError なら要求しない
+    try:
+        # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
+        poster.run_gh(["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=runner)
+    except (poster.CommentError, OSError, ValueError) as error:
+        detail = str(error)
+        delays = (5, 10)
+    # 要求が失敗してもマージ済みのことがある。以降は PR を読むだけで、要求を再送しない。
+    return _confirm_merged(read_view, head, recovery=recovery, delays=delays, detail=detail)
 
 
 class _ErrorInfo(TypedDict, total=False):
@@ -647,6 +786,7 @@ class _ErrorInfo(TypedDict, total=False):
     observed: dict[str, Any]
     kind: str
     cause: str | None
+    uncertain: bool
 
 
 _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
@@ -672,10 +812,22 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
         "同じ HEAD で `MERGED` なら、同じ入力で `finalize.py` を再実行する"
         "（マージ済みの経路で Issue だけを更新し、マージを再送しない）。それ以外は止まる",
     ),
+    "attempt_save": (
+        "空き容量・権限を直し、同じ入力・同じ `--result-file` で `finalize.py` を再実行する",
+        "常に（この保存の失敗の時点では新しい投稿・マージの要求は送っていない。"
+        "結果に `comment` があれば、それより前の投稿は済んでいる）。"
+        "`merged: true` なら、再実行の前に `gh pr view` で同じ HEAD の MERGED を確かめる",
+        "最初からやり直す",
+    ),
     "record_unconfirmed": (
-        "間をおいて同じ入力で `finalize.py` を再実行する",
-        "同じ HEAD のマージと、保持したコメント ID・記録の一致を読み取りで確認できた場合に 1 回だけ",
-        "マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。投稿・マージは重ねない",
+        "間をおいて同じ入力・同じ `--result-file` で `finalize.py` を再実行する",
+        "書き込みを送った後・送ったかもしれない記録がある・マージ済みを確かめた後の gh の読み取り"
+        "（PR・コメント一覧・関連 Issue）の失敗、または投稿の成否が不明"
+        "（60 秒以上おいて再実行。試行の記録があるので投稿せず照合だけを行う。読み直しは 2 回まで）。"
+        "読み直しで、同じ round・HEAD の自分の記録（結果に `comment` があればそのコメント ID）が記録と一致し、"
+        "マージ済みの経路では同じ HEAD のマージも確認できた場合に 1 回だけ",
+        "照合できれば投稿済みとして続ける。マージ済みの経路では記録と履歴を照合し、Issue の更新だけを行う。"
+        "投稿・マージは重ねない。上限に達したら止まる（条件 3）",
     ),
     "evidence": (
         "検証のログから実証ファイルを作り直し、同じ入力で再実行",
@@ -718,14 +870,8 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
     "patch_unknown": ("上書きせず、コメント ID と観測を報告", "常に", "止まる（条件 3）"),
     "read_failed": (
         "間をおいて同じ入力で `finalize.py` を再実行する",
-        "読み取りの一時的な失敗（再実行は 1 回まで）。"
-        "投稿済みなら保持したコメント ID と記録の一致を読み取りで確認してから",
-        "検査をやり直す。投稿済みなら同じサイクルのコメントの更新になる",
-    ),
-    "read_failed_merged": (
-        "間をおいて同じ入力で `finalize.py` を再実行する",
-        "マージ済み（`merged: true`）で読み取りの一時的な失敗（再実行は 1 回まで）",
-        "マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。投稿・マージは重ねない",
+        "書き込み前の読み取りの一時的な失敗（再実行は 1 回まで）",
+        "検査をやり直す",
     ),
     "issue": ("同じ入力で再実行", "マージ済み（`merged: true`）", "マージ済みの経路で Issue の更新だけを行う"),
     "ci_unknown": (
@@ -768,9 +914,15 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
     ),
     "registry": ("`projects.toml` を読める状態に直し、同じ入力で再実行する", "常に", "最初からやり直す"),
     "unclassified": ("停止の原因と観測を報告する", "常に", "止まる。同じ入力を機械的に再実行しない"),
-    "cli_input": ("ファイルを作り直す／別の通常ファイルの結果パスを指定して再実行", "常に", "最初からやり直す"),
+    "cli_input": (
+        "ファイルを作り直す。結果パスの置き場所を直し、同じ `--result-file` で再実行する"
+        "（隣の `<result-file>.attempts.json` を引き継ぐため、試行の記録がある間は別のパスにしない）",
+        "常に",
+        "最初からやり直す",
+    ),
     "cli_save": (
-        "stdout の結果を別の通常ファイルに保存し直す",
+        "stdout の結果を別の通常ファイルに保存し直し、その結果の `blocked_by`・`stop_reason` に従う。"
+        "`finalize.py` を再実行するときは同じ `--result-file` を使う（隣の試行の記録を引き継ぐため）",
         "常に",
         "`merge_requested` が真なら finalize を再実行せず `merge_unconfirmed` の照合に従う",
     ),
@@ -804,7 +956,12 @@ def build_rejection(
         target["observed"] = error_info["observed"]
     prior = result.get("rejection", {})
     kind = error_info.get("kind", prior.get("kind"))
-    recovery = "comment" in result or bool(result.get("merge_requested")) or kind in ("post_unknown", "patch_unknown")
+    recovery = (
+        "comment" in result
+        or bool(result.get("merge_requested"))
+        or kind in ("post_unknown", "patch_unknown")
+        or bool(error_info.get("uncertain"))
+    )
     preserved: list[dict[str, Any]] = []
     if "comment" in result:
         comment = result["comment"]
@@ -848,6 +1005,7 @@ def finalize(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], float] = time.time,
+    attempts_path: Path | None = None,
 ) -> dict[str, Any]:
     """検証済みの PR を最終化し、状態の照合が必要な場合は指定の上限まで待つ。"""
     return _finalize(
@@ -857,6 +1015,7 @@ def finalize(
         runner=runner,
         registry_path=registry_path,
         recovery=_Recovery(wait_seconds, sleep, clock, now),
+        attempts_path=attempts_path,
     )
 
 
@@ -868,6 +1027,7 @@ def _finalize(
     runner: Any = None,
     registry_path: Path | None = None,
     recovery: _Recovery,
+    attempts_path: Path | None = None,
 ) -> dict[str, Any]:
     active = poster.GhRunner() if runner is None else runner
     merged = False
@@ -875,36 +1035,73 @@ def _finalize(
     result: dict[str, Any] = {"outcome": "stopped", "merged": False, "issues": [], "wait": recovery.wait}
     error_info: _ErrorInfo = {"target": _pr_target(record)}
     ops: Sequence[_Op] = ("unclassified",)
+    attempts: _Attempts | None = None
 
-    def reread() -> tuple[_Op, ...]:
-        return ("read_failed_merged" if merged else "read_failed",)
+    def uncertain() -> bool:
+        """書き込みを送った・送ったかもしれない・マージ済みを確かめた、のどれかなら真。"""
+        return (
+            merged
+            or "comment" in result
+            or (attempts is not None and (attempts.post is not None or attempts.merge is not None))
+        )
 
-    def call[T](label: str, action: Callable[[], T], on_failure: Callable[[], Sequence[_Op]] = reread) -> T:
-        """gh を呼ぶ工程。失敗は、その工程が宣言した次の操作を持つ停止にする。"""
+    def gh_stop(label: str, error: Exception) -> Stop:
+        """gh の呼び出しの失敗を停止にする。不確かなら待ち（record_unconfirmed）、書き込み前なら read_failed。"""
+        detail: str | None
+        if isinstance(error, poster.CommentError):
+            reason = f"external: {label} の取得・検査・書込みに失敗した"
+            detail = str(error)
+        else:
+            reason = f"environment: {label} の実行に必要な入力・コマンドを利用できない"
+            detail = None
+        if uncertain():
+            return Stop(reason, ops=("record_unconfirmed",), blocked_by="record_unconfirmed", detail=detail)
+        return Stop(reason, ops=("read_failed",), detail=detail)
+
+    def note_merged() -> None:
+        """マージ済みの観測を記録する。記録は消さない。保存できなければ attempt_save で止まる。"""
+        if attempts is not None and attempts.merge is None:
+            try:
+                attempts.record_merge(requested=False)
+            except AttemptSaveError as error:
+                raise Stop(
+                    "environment: マージ済みの観測の記録を保存できない",
+                    ops=("attempt_save",),
+                    detail=str(error),
+                ) from None
+
+    def note_stop(error: Stop) -> None:
+        nonlocal ops
+        result["stop_reason"] = str(error)
+        if error.detail is not None:
+            result["stop_detail"] = _detail(error.detail)
+        if error.wait_for is not None:
+            result["wait_for"] = error.wait_for
+        if error.blocked_by is not None:
+            result["blocked_by"] = error.blocked_by
+        if error.errors is not None:
+            error_info["errors"] = error.errors
+        if error.observed is not None:
+            error_info["observed"] = error.observed
+        if error.kind is not None:
+            error_info.update(kind=error.kind, cause=error.cause)
+        ops = error.ops
+
+    def call[T](label: str, action: Callable[[], T]) -> T:
+        """gh を呼ぶ工程。失敗は gh_stop が不確かさで待ちか read_failed を決める。"""
         nonlocal step
         step = label
         try:
             return action()
-        except poster.CommentError as error:
-            raise Stop(
-                f"external: {label} の取得・検査・書込みに失敗した", ops=on_failure(), detail=str(error)
-            ) from None
-        except OSError, ValueError:
-            raise Stop(f"environment: {label} の実行に必要な入力・コマンドを利用できない", ops=on_failure()) from None
-
-    def post_ops(error: Any) -> tuple[_Op, ...]:
-        if error.kind == "patch_unknown":
-            return ("patch_unknown",)
-        if error.kind == "post_unknown":
-            return ("duplicate_round",) if error.cause == "duplicate" else ("post_unknown",)
-        # helper が書き込みの前に拒否した。直前の検査は通っているので、再実行の検査が原因を確定する。
-        return ("read_failed",)
+        except (poster.CommentError, OSError, ValueError) as error:
+            raise gh_stop(label, error) from None
 
     try:
         checked = poster.records.validate_record(dict(record))
+        result["round"] = checked["round"]
         error_info["target"] = _pr_target(checked)
         try:
-            checked, _ = poster._checked_record(checked, checked["planner"]["model"], markdown)
+            checked, body = poster._checked_record(checked, checked["planner"]["model"], markdown)
         except poster.CommentError as error:
             cause = error.__cause__
             problems = cause.problems if isinstance(cause, poster.records.RecordError) else [str(error)]
@@ -919,6 +1116,7 @@ def _finalize(
             )
         head = checked["reviewed_head"]
         repo, pr = checked["pr"]["repository"], checked["pr"]["number"]
+        attempts = _Attempts(attempts_path, checked, recovery.now)
         check_evidence(checks, head)
         try:
             registry = load_registry(registry_path)
@@ -934,31 +1132,57 @@ def _finalize(
         def list_at(label: str) -> list[dict[str, Any]]:
             return call(label, lambda: cast(list[dict[str, Any]], poster.list_comments(repo, pr, active)))
 
-        view = _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
+        posted_comment_id: int | None = None
+        if attempts.merge is not None:
+            # 前回マージを要求した、またはマージ済みを観測した。古い OPEN に見えても投稿・マージを送らない。
+            step = "post-merge confirmation"
+        view = (
+            _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
+            if attempts.merge is not None
+            else _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
+        )
         merged = view["state"] == "MERGED"
         closing_issues(view, repo)
-        posted_comment_id: int | None = None
         if merged:
+            note_merged()
             existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
             result["comment"] = {"comment_id": existing}
         else:
             round_target(checked, list_at("round history"))
             step = "status posting"
             try:
-                comment = poster.upsert(pr, repo, checked["planner"]["model"], markdown, runner=active, record=checked)
-            except poster.CommentError as error:
+                if attempts.post is not None:
+                    # 前回の呼び出しが POST を試みた。一覧に反映されていなくても重ねて投稿しない。
+                    comment = _reconcile_attempted_post(pr, repo, checked, markdown, runner=active, recovery=recovery)
+                else:
+                    comment = poster.upsert(
+                        pr,
+                        repo,
+                        checked["planner"]["model"],
+                        markdown,
+                        runner=active,
+                        record=checked,
+                        before_post=lambda: attempts.record_post(body),
+                    )
+            except AttemptSaveError as error:
                 raise Stop(
-                    "external: status posting の取得・検査・書込みに失敗した",
-                    ops=post_ops(error),
-                    kind=error.kind,
-                    cause=error.cause,
+                    "environment: 投稿の試行の記録を保存できない（投稿していない）",
+                    ops=("attempt_save",),
                     detail=str(error),
                 ) from None
-            except OSError, ValueError:
-                # gh を起動できていない。照合まで進んだ失敗は helper が post_unknown・patch_unknown にする。
-                raise Stop(
-                    "environment: status posting の実行に必要な入力・コマンドを利用できない", ops=("read_failed",)
-                ) from None
+            except poster.CommentError as error:
+                if error.kind == "patch_unknown" or error.cause == "duplicate":
+                    raise _post_stop(error) from None
+                stop = gh_stop(step, error)
+                stop.kind, stop.cause = error.kind, error.cause
+                raise stop from None
+            except (OSError, ValueError) as error:
+                # 記録は消さない。送ったかもしれない POST はやり直しで照合だけになる。
+                stop = gh_stop(step, error)
+                if attempts.post is not None:
+                    # POST の結果を読めていない。成否不明の書き込みとして kind・cause を残す。
+                    stop.kind, stop.cause = "post_unknown", "read_failed"
+                raise stop from None
             result["comment"] = comment
             posted_comment_id = cast(int, comment["comment_id"])
             while True:
@@ -971,6 +1195,9 @@ def _finalize(
                     view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
                 )
                 merged = view["state"] == "MERGED"
+                if merged:
+                    # 投稿後にマージを観測した。最後の読み直しが失敗しても、やり直しでマージを再送しない。
+                    note_merged()
                 if merged or recovery.wait["checks"] == checks_before_wait:
                     break
             if not merged:
@@ -978,71 +1205,49 @@ def _finalize(
                 closing_issues(view, repo)
                 step = "merge"
                 result["merge_requested"] = True
-                view = _request_merge(repo, pr, head, runner=active, read_view=read_view, recovery=recovery)
+                try:
+                    view = _request_merge(
+                        repo, pr, head, runner=active, read_view=read_view, recovery=recovery, attempts=attempts
+                    )
+                except AttemptSaveError as error:
+                    result.pop("merge_requested")
+                    raise Stop(
+                        "environment: マージの試行の記録を保存できない（マージを要求していない）",
+                        ops=("attempt_save",),
+                        detail=str(error),
+                    ) from None
         if not result.get("merge_requested"):
-            view = view_at("post-merge confirmation")()
-            if not _merged_at_head(view, head):
-                raise Stop("external: マージ済み状態と検証済みHEADの一致を確認できない", ops=("merge_unconfirmed",))
+            step = "post-merge confirmation"
+            view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
         merged = True
         result["merged"] = True
         if posted_comment_id is not None:
             step = "post-merge round history"
-
-            def read_post_merge_comments() -> list[dict[str, Any]]:
-                try:
-                    return cast(list[dict[str, Any]], poster.list_comments(repo, pr, active))
-                except (poster.CommentError, OSError, ValueError) as error:
-                    raise Stop(
-                        "external: マージ後のコメント一覧を取得できない",
-                        ops=("record_unconfirmed",),
-                        blocked_by="record_unconfirmed",
-                        detail=str(error),
-                    ) from None
-
             _check_posted_record(
-                checked, read_post_merge_comments, posted_comment_id, recovery=recovery, after_merge=True
+                checked, lambda: list_at("post-merge round history"), posted_comment_id, recovery=recovery
             )
         step = "post-merge closing issues"
         for number in closing_issues(view, repo):
             issue = call(f"Issue #{number} state", lambda number=number: view_issue(active, repo, number))
             if issue.get("state") == "OPEN":
-                issue = call(
-                    f"Issue #{number} close",
-                    lambda number=number: _close_issue(active, repo, number),
-                    lambda: ("issue",),
-                )
+                issue = call(f"Issue #{number} close", lambda number=number: _close_issue(active, repo, number))
             if issue.get("state") != "CLOSED":
                 raise Stop("external: 関連IssueがCLOSEDになったことを確認できない", ops=("issue",))
             result["issues"].append(number)
         result["outcome"] = "no_fix_needed"
     except Stop as error:
-        result["stop_reason"] = str(error)
-        if error.detail is not None:
-            result["stop_detail"] = _detail(error.detail)
-        if error.wait_for is not None:
-            result["wait_for"] = error.wait_for
-        if error.blocked_by is not None:
-            result["blocked_by"] = error.blocked_by
-        if error.errors is not None:
-            error_info["errors"] = error.errors
-        if error.observed is not None:
-            error_info["observed"] = error.observed
-        if error.kind is not None:
-            error_info.update(kind=error.kind, cause=error.cause)
-        ops = error.ops
+        note_stop(error)
     except poster.records.RecordError as error:
         result["stop_reason"] = "environment: 状況記録が不正で最終化を開始できない"
         error_info["errors"] = _problem_errors("record", error.problems)
         ops = ("record",)
-    except poster.CommentError as error:
-        # gh を呼ぶ工程は call が停止に変える。ここへ来るのは分類していない失敗だけ。
-        result["stop_reason"] = f"external: {step} の取得・検査・書込みに失敗した"
-        result["stop_detail"] = _detail(str(error))
-    except OSError, ValueError:
-        result["stop_reason"] = f"environment: {step} の実行に必要な入力・コマンドを利用できない"
+    except (poster.CommentError, OSError, ValueError) as error:
+        # call が止めなかった gh の失敗も、不確かさで待ちか read_failed を決める。
+        note_stop(gh_stop(step, error))
     result["merged"] = merged
     if result["outcome"] == "stopped":
         error_info["step"] = step
+        error_info["uncertain"] = uncertain() or _attempts_present(attempts_path)
         result["rejection"] = build_rejection(result, error_info, ops, history=recovery.history)
     return result
 
@@ -1057,9 +1262,8 @@ def _close_issue(runner: Any, repo: str, number: int) -> dict[str, Any]:
         except poster.CommentError as reread_error:
             raise poster.CommentError(f"close: {close_error} / reread: {reread_error}") from None
         if issue.get("state") != "CLOSED":
-            raise Stop(
-                "external: 関連IssueがCLOSEDになったことを確認できない", ops=("issue",), detail=f"close: {close_error}"
-            ) from None
+            # close の失敗を送出し直して call に任せる。マージ済みなら不確かさで待ちになる。
+            raise close_error
         return issue
     return view_issue(runner, repo, number)
 
@@ -1146,7 +1350,14 @@ def main(argv: list[str] | None = None) -> int:
             temporary = Path(stream.name)
             # 結果の保存に失敗しても、その呼び出しの復旧履歴を stdout に残す。
             recovery = _Recovery(args.wait_seconds)
-            result = _finalize(record, markdown, checks, registry_path=args.registry, recovery=recovery)
+            result = _finalize(
+                record,
+                markdown,
+                checks,
+                registry_path=args.registry,
+                recovery=recovery,
+                attempts_path=args.result_file.with_name(args.result_file.name + ".attempts.json"),
+            )
             history = recovery.history
             pr_target = _pr_target(record)
             stage = "最終化結果の保存"
@@ -1162,6 +1373,9 @@ def main(argv: list[str] | None = None) -> int:
             "target": {"kind": file_kind, "path": str(path)},
             "errors": [{"check": file_kind, "location": _detail(str(path)), "message": f"{reason}: {error}"}],
         }
+        prior_scope = result.get("rejection", {}).get("scope")
+        attempts_path = args.result_file.with_name(args.result_file.name + ".attempts.json")
+        error_info["uncertain"] = prior_scope == "recovery_required" or _attempts_present(attempts_path)
         if stage == "最終化結果の保存":
             error_info["pr_target"] = pr_target
         cli_op: _Op = "cli_save" if stage == "最終化結果の保存" else "cli_input"
