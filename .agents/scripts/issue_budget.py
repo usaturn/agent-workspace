@@ -18,7 +18,7 @@ import argparse
 import os
 import sys
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -171,8 +171,10 @@ def summarize(entries: Sequence[Entry], now: datetime, boot_id: str | None = Non
     previous_boot = start.boot_id
     waiting_since: datetime | None = None
     ended_at: datetime | None = None
-    user_wait = 0.0
-    host_restart = 0.0
+    # 区間は timedelta のまま足し、秒（float）にするのは差し引いた後の 1 回だけにする。区間ごとに
+    # float にして足すと丸めが壁時計と合わず、除外の区間が全体を占めるとき能動時間が負になる。
+    user_wait = timedelta(0)
+    host_restart = timedelta(0)
     host_restarts: list[HostRestart] = []
     tallies: dict[str, FailureTally] = {}
     checkpoint_actives: list[float] = []
@@ -186,9 +188,11 @@ def summarize(entries: Sequence[Entry], now: datetime, boot_id: str | None = Non
             raise LedgerError(number, "only resume or end may follow await-user")
         # 利用者待ちの外で boot_id が変わった区間（ホストの再起動）は、能動時間に数えない
         if waiting_since is None and None not in (previous_boot, entry.boot_id) and previous_boot != entry.boot_id:
-            excluded = (entry.at - previous).total_seconds()
+            excluded = entry.at - previous
             host_restart += excluded
-            host_restarts.append(HostRestart(from_at=previous, to_at=entry.at, excluded_seconds=excluded))
+            host_restarts.append(
+                HostRestart(from_at=previous, to_at=entry.at, excluded_seconds=excluded.total_seconds())
+            )
         previous_boot = entry.boot_id
         previous = entry.at
         match entry:
@@ -199,15 +203,15 @@ def summarize(entries: Sequence[Entry], now: datetime, boot_id: str | None = Non
             case ResumeEntry():
                 if waiting_since is None:
                     raise LedgerError(number, "resume requires a preceding await-user")
-                user_wait += (entry.at - waiting_since).total_seconds()
+                user_wait += entry.at - waiting_since
                 waiting_since = None
             case EndEntry():
                 if waiting_since is not None:
-                    user_wait += (entry.at - waiting_since).total_seconds()
+                    user_wait += entry.at - waiting_since
                     waiting_since = None
                 ended_at = entry.at
             case CheckpointEntry():
-                active = (entry.at - start.at).total_seconds() - user_wait - host_restart
+                active = (entry.at - start.at - user_wait - host_restart).total_seconds()
                 checkpoint_actives.append(active)
                 last = CheckpointView(at=entry.at, active_seconds=active, decision=entry.decision, reason=entry.reason)
             case FailureEntry():
@@ -215,14 +219,14 @@ def summarize(entries: Sequence[Entry], now: datetime, boot_id: str | None = Non
                 tallies[entry.signature] = FailureTally(failure_class=entry.failure_class, count=count)
     finish = ended_at if ended_at is not None else max(now, previous)
     if waiting_since is not None:
-        user_wait += (finish - waiting_since).total_seconds()
+        user_wait += finish - waiting_since
     elif ended_at is None and None not in (previous_boot, boot_id) and previous_boot != boot_id:
         # 閉じていない ledger の末尾（最後の記録の後に再起動した区間）
-        excluded = (finish - previous).total_seconds()
+        excluded = finish - previous
         host_restart += excluded
-        host_restarts.append(HostRestart(from_at=previous, to_at=finish, excluded_seconds=excluded))
-    wall = (finish - start.at).total_seconds()
-    active = wall - user_wait - host_restart
+        host_restarts.append(HostRestart(from_at=previous, to_at=finish, excluded_seconds=excluded.total_seconds()))
+    wall = finish - start.at
+    active = (wall - user_wait - host_restart).total_seconds()
     budget = start.budget_minutes * 60
     due = tuple(
         percent
@@ -232,9 +236,9 @@ def summarize(entries: Sequence[Entry], now: datetime, boot_id: str | None = Non
     return Summary(
         state="ended" if ended_at is not None else "waiting_user" if waiting_since is not None else "active",
         started_at=start.at,
-        wall_seconds=wall,
-        user_wait_seconds=user_wait,
-        host_restart_seconds=host_restart,
+        wall_seconds=wall.total_seconds(),
+        user_wait_seconds=user_wait.total_seconds(),
+        host_restart_seconds=host_restart.total_seconds(),
         host_restarts=tuple(host_restarts),
         active_seconds=active,
         budget_seconds=budget,
