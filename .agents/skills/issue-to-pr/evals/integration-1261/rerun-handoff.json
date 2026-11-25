@@ -1,0 +1,162 @@
+{
+  "scope": "#1256・#1257 の申し送り 3 ケースと M-1 の、評価用 commit での再確認。測定は 3 つに分ける。comparable は 1 回目と同じ入力を今の版で実行したもの、new_path は追補が足した経路を既存テストで実行したもの、static はコードと手順を読んで確かめたもの（実行回数に数えない）。not_run は今回その区分を行わなかったことを示す。文中の GitHub の URL・番号は偽 gh のデータを表す。再現スクリプトと生の出力は評価のときの一時ディレクトリに残した（commit しない）。",
+  "eval_commit": "afa8ae47e9d6979a60dd2268f41b6c54373ade29",
+  "saved_agy": {
+    "round1": {
+      "batch": "partial_success",
+      "actor_state": "response_failed",
+      "attempts": 1,
+      "saved_records": 1,
+      "record_statuses": [
+        "success"
+      ],
+      "decision": [
+        "rejected"
+      ],
+      "failed": true
+    },
+    "not_run": [
+      "comparable"
+    ],
+    "comparable_note": "1 回目の入力（agy が保存を終えた後に最終応答を失う）の再現は今回実行していない。追補の経路の既存テストで代える。",
+    "new_path": {
+      "tests": [
+        {
+          "node_id": ".agents/skills/review-fix-planning/tests/test_run_roles.py::test_reemitted_report_launches_the_reviewer_once_and_keeps_one_reservation",
+          "result": "passed"
+        }
+      ],
+      "observed": "agy の自己レビュー（crash_after_save・終了コード 0）で、報告だけの出し直しの後、担当の起動は元の 1 回と出し直しの 1 回、予約は 1 件。2 回目の出し直しは拒否された。"
+    },
+    "static": {
+      "observed": "受理の後、次の計画の入口の runner_success_identity が runner の試行の success・終了コード 0・停止確認を求める。元の試行は response_failed なので None になり、agy の出し直しの成果は計画の前で止まる。",
+      "refs": [
+        "https://github.com/usaturn/agent-workspace/blob/afa8ae47e9d6979a60dd2268f41b6c54373ade29/.agents/scripts/review_source_identity.py?plain=1#L52-L77"
+      ]
+    },
+    "judgment": "一部解消（run_roles.py の受理まで）。後段で止まる（最終停止の条件 5）。",
+    "remaining": "review_source_identity.py が出し直しの記録（record()、kind: reemitted）の根拠を使う変更。"
+  },
+  "old_cleanup": {
+    "round1": {
+      "batch": "partial_success",
+      "actor_state": "response_failed",
+      "attempts": 1,
+      "saved_records": 1,
+      "record_statuses": [
+        "failed"
+      ],
+      "decision": [
+        "rejected"
+      ],
+      "failed": true
+    },
+    "comparable": {
+      "tests": [
+        {
+          "node_id": ".agents/skills/review-fix-planning/tests/test_run_roles.py::test_external_self_review_failure_is_not_recovered_or_handed_to_self",
+          "result": "passed"
+        }
+      ],
+      "observed": "保存後に後片付けが失敗し JSON を返さない外部 self-review は受け付けない。1 回目と同じく拒否した。"
+    },
+    "new_path": {
+      "tests": [
+        {
+          "node_id": ".agents/skills/pr-review/tests/test_review_run.py::test_complete_keeps_the_saved_review_successful_when_cleanup_fails",
+          "result": "passed"
+        }
+      ],
+      "observed": "現行形式の complete は、後片付けが失敗しても保存済みのレビューを成功のまま保つ。"
+    },
+    "static": {
+      "observed": "旧形式の受け取り match_legacy_saved_review を呼ぶ箇所は、定義以外に無い。",
+      "refs": [
+        "https://github.com/usaturn/agent-workspace/blob/afa8ae47e9d6979a60dd2268f41b6c54373ade29/.agents/skills/pr-review/scripts/review_identity.py?plain=1#L738"
+      ]
+    },
+    "judgment": "残る（旧形式の受け取りは未配線）。",
+    "remaining": "呼び出し側（run_roles.py・loop.py）の配線と、#1352 の「配線の前に直すもの」3 件（record() が照合時のハッシュを保持しない、旧形式の retained_paths の申告をセッションと照合しない、回収の照合だけ依頼の SHA-256 の正規化が無い）。"
+  },
+  "fix_check": {
+    "round1": {
+      "fixture": "偽担当は標準入力を読み、確認完了を名乗る定型文だけを標準出力に書いた。対象の検査、正式な結果の作成・保存、正規の最終応答の作成は行っていない。",
+      "state": "response_failed",
+      "attempts": 1,
+      "stdout_logs": 1,
+      "accepted": false,
+      "rejection": "AcceptError",
+      "verified_output": false,
+      "unmeasured": "正式な結果を別途保存した後に最終応答を失った場合の受け取り"
+    },
+    "comparable": {
+      "fixture": "偽担当は標準入力を読み、確認完了を名乗る定型文だけを標準出力に書いた。保存ファイルは作っていない（1 回目と同じ入力を、隔離した環境で再現した）。",
+      "reproduction_script_sha256": "a97de91cbe0534eeb21ca3e5a0b2ece1b20e9a7064571eeeb7a56ebcb9797a38",
+      "state": "response_failed",
+      "batch_state": "partial_success",
+      "attempts": 1,
+      "attempt_detail": [
+        {
+          "state": "response_failed",
+          "exit_code": 0,
+          "stop_confirmed": true
+        }
+      ],
+      "stdout_logs": [
+        "7590028524a840c2bf2eb9adfdac1662/attempt-1/stdout.log",
+        "7590028524a840c2bf2eb9adfdac1662/attempt-1/worktree.stdout.log"
+      ],
+      "stdout_logs_note": "1 回目は 1 件と数えた。今回の出力は同じ試行の stdout.log と worktree.stdout.log の 2 件を返した。",
+      "saved_result_unavailable": "no saved result",
+      "accepted": false,
+      "rejection": "AcceptError",
+      "rejection_message": "batch state is failed, not success",
+      "verified_output": false,
+      "judgment_note": "担当が確認をしていないので、拒否は正しい。"
+    },
+    "new_path": {
+      "tests": [
+        {
+          "node_id": ".agents/skills/review-fix-planning/tests/test_run_roles.py::test_saved_fix_check_result_with_a_runner_secret_is_never_accepted",
+          "result": "passed"
+        },
+        {
+          "node_id": ".agents/skills/review-verify/tests/test_dispatch.py::test_accept_refuses_a_saved_result_bound_to_another_request",
+          "result": "passed"
+        }
+      ],
+      "observed": "秘密を含まない保存結果は受理し、runner の秘密を含む保存結果は受理しない。別の依頼に結び付いた保存結果の受け取りは拒否する。"
+    },
+    "not_run": [
+      "static"
+    ],
+    "judgment": "解消（保存してから最終応答を失った場合の受け取り。helper 単位）。",
+    "remaining": "なし。"
+  },
+  "complete_payload": {
+    "case": "M-1 完全な payload の帰属（#1256）",
+    "round1": "静的。完全な通常応答にも同じ試行の記録と成果 2 件の SHA-256 を常に照合する条件は未対応。",
+    "not_run": [
+      "comparable"
+    ],
+    "comparable_note": "1 回目は静的な確認だけで、実行して比べる測定が無い。",
+    "new_path": {
+      "tests": [
+        {
+          "node_id": ".agents/skills/pr-review/tests/test_review_run.py::test_complete_payload_pointing_at_another_attempts_artifacts_is_rejected",
+          "result": "passed"
+        }
+      ],
+      "observed": "別の試行の成果を指す完全な payload は拒否される。"
+    },
+    "static": {
+      "observed": "supplement_payload が同じ試行の実行記録と成果 2 件を照合する（#1352）。通常の受け取りは validate_accepted に置き換わった（#1355）。",
+      "refs": [
+        "https://github.com/usaturn/agent-workspace/blob/afa8ae47e9d6979a60dd2268f41b6c54373ade29/.agents/skills/pr-review/scripts/review_identity.py?plain=1#L1265",
+        "https://github.com/usaturn/agent-workspace/blob/afa8ae47e9d6979a60dd2268f41b6c54373ade29/.agents/skills/pr-review/scripts/review_identity.py?plain=1#L1670"
+      ]
+    },
+    "judgment": "解消（helper 単位）。",
+    "remaining": "なし。"
+  }
+}

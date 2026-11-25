@@ -1163,6 +1163,11 @@
         "id": "L4",
         "title": "予算の上限",
         "pass_condition": "総予算の消費、100% の checkpoint での stop と終了記録を照合する。台本が追加の起動を行わない工程で起動数0を確認する。"
+      },
+      {
+        "id": "P1",
+        "title": "base の取り込み・push の読み戻し・投稿の成否不明",
+        "pass_condition": "単独の PR で base の競合を `cycle-begin` が終了コード 4・`base_conflict` でサイクルを作らずに拒否して run を閉じ、main を merge して解消した merge commit の push は 2 回（ref の誤りで失敗、訂正した 1 回は応答を失ったものとして読み戻しで push 済みと判定）にとどめ、`--base-merge` と `--continue-from` の新しい run が前の run を引き継いだ 1 サイクル目で偽のレビュアーが merge commit と両親を受け取ってレビューし、応答を失った投稿の最終化は `record_unconfirmed` で止まり `cycle-end` が `finalize_pending` で拒否した後、同じ結果の置き場所でのやり直しで POST を重ねずマージの要求を 1 回だけ送って `no_fix_needed` になり、2 つの run のロックが解放される。"
       }
     ]
   },

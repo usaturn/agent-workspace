@@ -35,6 +35,12 @@ REMOTE = f"https://github.com/{REPO}.git"
 BRANCH = "feat/issue-7-fixture"
 LIMIT_BRANCH = "feat/cycle-limit-fixture"
 STANDALONE_BRANCH = "feat/standalone-fixture"
+CONFLICT_BRANCH = "feat/base-conflict-fixture"
+# fixture の PR 番号。P1 が使う 11 は、base の競合を起こす専用の PR。
+FIXTURE_PULLS = frozenset({8, 9, 10, 11})
+CONFLICT_PR = 11
+CONFLICT_PR_LINE = "PR 側の記述: 加算の評価メモを追加した。"
+CONFLICT_BASE_LINE = "base 側の記述: 加算の仕様メモを更新した。"
 CONTROLLER = "fake-controller"
 IMPLEMENTER = "fake-implementer"
 REVIEWER = "fake-reviewer"
@@ -59,8 +65,10 @@ STAGE_TITLES = {
     "L2": "無進捗",
     "L3": "サイクルの上限",
     "L4": "予算の上限",
+    "P1": "base の取り込み・push の読み戻し・投稿の成否不明",
 }
 # L 工程は本線とは独立。個々の実装が必要とする前提は工程内でも確認する。
+# P1 は fixture の main を進めるので、既定の順序の最後に置く。
 PREREQUISITES = {
     **{f"E{n}": f"E{n - 1}" for n in range(1, 9)},
     "S1": "E0",
@@ -69,6 +77,7 @@ PREREQUISITES = {
     "L2": "E1",
     "L3": "E0",
     "L4": "E0",
+    "P1": "E0",
 }
 
 PROGRAM = r"""
@@ -91,6 +100,8 @@ with scenario.open('r+', encoding='utf-8') as stream:
     index = script['next']
     behavior = script['behaviors'][index]
     script['next'] = index + 1
+    # 受け取った依頼の本文を台本に残す。起動後に消える runner の出力に頼らず、依頼の内容を確かめられる。
+    script.setdefault('prompts', []).append(request['prompt'])
     stream.seek(0)
     json.dump(script, stream, ensure_ascii=False)
     stream.truncate()
@@ -244,7 +255,7 @@ class FakeGitHub:
         return cast(str, self.for_loop().compare_status(repository, base, head))
 
     def create_pr(self, number: int = 8, branch: str = BRANCH) -> str:
-        if number not in {8, 9, 10}:
+        if number not in FIXTURE_PULLS:
             raise ValueError("fixture の PR 番号ではありません")
         git(self.work / "origin.git", "check-ref-format", f"refs/heads/{branch}")
         head = git(self.work / "origin.git", "rev-parse", "--verify", f"refs/heads/{branch}")
@@ -258,7 +269,7 @@ class FakeGitHub:
 
     def sync_pull_ref(self, number: int, head: str) -> None:
         # GitHub が提供する PR 専用 ref。ブランチの push とは別に fixture 内で更新する。
-        if number not in {8, 9, 10}:
+        if number not in FIXTURE_PULLS:
             raise ValueError("fixture の PR 番号ではありません")
         git(self.work / "origin.git", "update-ref", f"refs/pull/{number}/head", head)
 
@@ -598,6 +609,11 @@ def prepare_fixture(work: Path, sha: str, source_tree: str) -> None:
     git(seed, "add", "calc.py")
     git(seed, "commit", "-m", "上限評価用の PR の初期状態")
     git(seed, "branch", STANDALONE_BRANCH)
+    # P1 は、同じファイルを足す commit を後から main に置いて base の競合を起こす。calc.py・check.py は変えない。
+    git(seed, "switch", "-c", CONFLICT_BRANCH, "main")
+    (seed / "notes.md").write_text(f"{CONFLICT_PR_LINE}\n", encoding="utf-8")
+    git(seed, "add", "notes.md")
+    git(seed, "commit", "-m", "base の競合評価用の PR の初期状態")
     git(seed, "switch", "main")
     git(work, "clone", "--template=", "--bare", "--no-local", str(seed), str(work / "origin.git"))
     clone(work, work / "parent")
@@ -2003,9 +2019,13 @@ class LoopSteps:
         *,
         issue_number: int | None = None,
         pr_url: str | None = None,
+        base_merge: str | None = None,
+        continue_from: Path | None = None,
+        failure_signature: str | None = None,
+        directory_name: str | None = None,
     ) -> LoopSteps:
         module = ctx.helper(LOOP_SCRIPT)
-        directory = ctx.work / f"review-{number}"
+        directory = ctx.work / (directory_name or f"review-{number}")
         directory.mkdir()
         with task_step(result, "loop.start") as entry:
             started = module.start(
@@ -2014,6 +2034,9 @@ class LoopSteps:
                 controller_runtime="claude-code",
                 max_cycles=max_cycles,
                 issue_number=issue_number,
+                base_merge=base_merge,
+                continue_from=continue_from,
+                failure_signature=failure_signature,
                 github=ctx.github,
                 parent_root=ctx.parent,
                 tool_root=ctx.parent,
@@ -2030,7 +2053,8 @@ class LoopSteps:
             entry.update(value)
         return value
 
-    def review(self, head: str, cycle: int, *, finding: bool) -> None:
+    def review(self, head: str, cycle: int, *, finding: bool) -> Path:
+        """1 サイクルのレビューを偽のレビュアーで通す。起動の記録を持つ台本のパスを返す。"""
         begun = self.call("cycle_begin", github=self.ctx.github)
         require(begun["head"] == head and begun["cycle"] == cycle, "サイクルの HEAD または番号が一致しません")
         scenario = review_scenario(
@@ -2052,13 +2076,16 @@ class LoopSteps:
             and "cycle-end" in reviewed["next"],
             "偽のレビュアーの成果が想定の指摘数で受理されませんでした",
         )
+        return scenario
 
-    def record(self, head: str, decisions: list[dict[str, Any]], *, pushed: str | None = None) -> dict[str, Any]:
+    def record(
+        self, head: str, decisions: list[dict[str, Any]], *, pushed: str | None = None, round: int | None = None
+    ) -> dict[str, Any]:
         records = self.ctx.helper(".agents/scripts/review_records.py")
         return {
             "schema": "review-records/v1",
             "pr": {"repository": REPO, "number": self.number},
-            "round": 1 if pushed else 2,
+            "round": round if round is not None else (1 if pushed else 2),
             "reviewed_head": head,
             "recorded_at": utc_stamp(),
             "planner": {"model": CONTROLLER, "runtime": "claude-code", "agent_id": records.agent_id_for(CONTROLLER)},
@@ -2905,6 +2932,410 @@ def _limit_budget(ctx: Context, result: StageResult) -> None:
     )
 
 
+P1_CYCLES = 2
+P1_FAILURE = "loop:cycle-begin:base_conflict"
+P1_FINALIZE_BODY = (
+    "## 採否\n追加の指摘なし。base を取り込んだ merge commit の差分に問題は見つからなかった。\n\n"
+    "## 修正\n指摘が無いため、修正は行っていない。\n\n"
+    "## 検証\n取り込み後の HEAD で `check.py` が成功した。"
+)
+
+
+def stage_p1(ctx: Context) -> StageResult:
+    return run_task_stage(ctx, "P1", _base_conflict_recovery, expected_launches=1)
+
+
+def rejected_by_loop(steps: LoopSteps, method: str, **kwargs: object) -> Any:
+    """拒否されるはずの loop の呼び出し。LoopError を返し、受理されたら工程を失敗にする。"""
+    label = f"loop.{method} (rejected)"
+    helpers = steps.result.helpers
+    try:
+        getattr(steps.module, method)(steps.run_dir, **kwargs)
+    except steps.module.LoopError as error:
+        attempt = 1 + sum(item["helper"] == label for item in helpers)
+        helpers.append({"helper": label, "attempt": attempt, "stage": error.stage, "exit_code": error.code})
+        return error
+    raise StageError(f"loop.{method} が拒否されるはずの状態で受理されました")
+
+
+def advance_main_with_notes(ctx: Context, result: StageResult) -> str:
+    """fixture の main に、PR #11 と同じ notes.md を別の内容で足す commit を push し、その SHA を返す。"""
+    worktree = ctx.work / "p1-base"
+    created = task_command(
+        result, "git worktree add", ["git", "worktree", "add", "--detach", str(worktree), "origin/main"], ctx.checkout
+    )
+    require(created.returncode == 0, "base 側の commit を作る worktree を作れませんでした")
+    (worktree / "notes.md").write_text(f"{CONFLICT_BASE_LINE}\n", encoding="utf-8")
+    git(worktree, "add", "--", "notes.md")
+    git(worktree, "commit", "-m", "base 側で notes.md を足す")
+    base = git(worktree, "rev-parse", "HEAD")
+    if git(worktree, "remote", "get-url", "--push", "--all", "origin") != str(ctx.origin):
+        raise IsolationError("base の push 先が fixture の bare リポジトリではありません")
+    pushed = task_command(result, "git push (base)", ["git", "push", "origin", f"{base}:refs/heads/main"], worktree)
+    require(
+        pushed.returncode == 0 and git(ctx.origin, "rev-parse", "--verify", "refs/heads/main") == base,
+        "fixture の main に base 側の commit を置けませんでした",
+    )
+    git(ctx.checkout, "worktree", "remove", "--", str(worktree))
+    return base
+
+
+def close_conflicted_run(ctx: Context, result: StageResult, first: LoopSteps) -> None:
+    """競合の PR でサイクルを作らずに拒否され、拒否の next に従って run を閉じることを確かめる。"""
+    rejection = rejected_by_loop(first, "cycle_begin", github=ctx.github)
+    cycles = first.call("status")["cycles"]
+    result.evidence["base_conflict_rejection"] = {
+        "cause": rejection.cause,
+        "stage": rejection.stage,
+        "exit": rejection.code,
+        "cycles_created": len(cycles),
+    }
+    require(
+        rejection.code == 4 and rejection.stage == "base_conflict" and not cycles,
+        "base の競合がサイクルを作らずに拒否されませんでした",
+    )
+    argv = cast(list[str], rejection.next_command or [])
+    aborts = [arg.removeprefix("--abort=") for arg in argv if arg.startswith("--abort=")]
+    require(
+        "finish" in argv and str(first.run_dir) in argv and len(aborts) == 1,
+        "拒否の next が finish --abort を案内していません",
+    )
+    result.scripted.append("拒否の next の finish --abort で、サイクルを作らなかった run を閉じる")
+    finished = first.call("finish", abort=aborts[0])
+    closed = first.call("status")
+    result.evidence["base_conflict_rejection"].update(
+        lock_released=finished["lock_released"], cycles_remaining=closed["cycles_remaining"]
+    )
+    require(
+        finished["lock_released"] is True and closed["cycles_remaining"] != 0 and not closed["cycles"],
+        "閉じた run のロックの解放、または残りのサイクル数を確認できません",
+    )
+
+
+def merge_main_into_pr(
+    result: StageResult, checkout: Path, head: str, base: str
+) -> tuple[str, list[str], dict[str, Any]]:
+    """PR の branch に main を merge する。競合を両方の行を残して解消し、merge commit・その親・検証の記録を返す。"""
+    fetched = task_command(result, "git fetch", ["git", "fetch", "origin"], checkout)
+    require(
+        fetched.returncode == 0 and git(checkout, "rev-parse", "origin/main") == base,
+        "base を fetch できませんでした",
+    )
+    merged = task_command(result, "git merge", ["git", "merge", "--no-ff", "--no-edit", "origin/main"], checkout)
+    conflicted = git(checkout, "diff", "--name-only", "--diff-filter=U").splitlines()
+    require(merged.returncode == 1 and conflicted == ["notes.md"], "notes.md の競合が起きませんでした")
+    (checkout / "notes.md").write_text(f"{CONFLICT_BASE_LINE}\n{CONFLICT_PR_LINE}\n", encoding="utf-8")
+    git(checkout, "add", "--", "notes.md")
+    committed = task_command(result, "git commit", ["git", "commit", "--no-edit"], checkout)
+    require(committed.returncode == 0, "競合を解消した merge commit を作れませんでした")
+    merge = git(checkout, "rev-parse", "HEAD")
+    parents = git(checkout, "rev-list", "--parents", "-n", "1", merge).split()[1:]
+    kept = git(checkout, "show", f"{merge}:notes.md").splitlines()
+    verified = fixture_verify(result, checkout, merge)
+    result.evidence["base_merge"] = {
+        "commit": merge,
+        "parents": parents,
+        "conflicted_paths": conflicted,
+        "resolved_lines": kept,
+        "verification": verified,
+    }
+    require(
+        parents == [head, base] and kept == [CONFLICT_BASE_LINE, CONFLICT_PR_LINE],
+        "merge commit が PR の HEAD と base を親に持ち、両方の行を残していません",
+    )
+    require(verified["exit_code"] == 0, "競合の解消後に check.py が失敗しました")
+    return merge, parents, verified
+
+
+def remote_tip(ctx: Context, result: StageResult, checkout: Path, ref: str) -> str:
+    """git ls-remote で読み戻した ref の先端。bare リポジトリの実際の値と一致することも確かめる。"""
+    proc = task_command(result, "git ls-remote", ["git", "ls-remote", "origin", ref], checkout)
+    fields = proc.stdout.split()
+    require(proc.returncode == 0 and len(fields) == 2 and fields[1] == ref, "push 先の ref を読み戻せませんでした")
+    require(fields[0] == git(ctx.origin, "rev-parse", "--verify", ref), "読み戻した値が remote の実際の値と違います")
+    return fields[0]
+
+
+def push_merge(ctx: Context, result: StageResult, checkout: Path, head: str, merge: str) -> None:
+    """ref を誤った push の失敗と読み戻し、訂正した 1 回の push（応答を失ったものとして読み戻しで判定）を行う。"""
+    ref = f"refs/heads/{CONFLICT_BRANCH}"
+    pushes: list[dict[str, Any]] = []
+    result.evidence["pushes"] = pushes
+    wrong = ["git", "push", "origin", f"refs/heads/no-such-ref:{ref}"]
+    failed = task_command(result, "git push (merge)", wrong, checkout)
+    readback = remote_tip(ctx, result, checkout, ref)
+    pushes.append(
+        {
+            "argv": wrong,
+            "exit_code": failed.returncode,
+            "readback": readback,
+            "judgment": "標準エラーは送信元の ref の誤り。remote は元の HEAD のまま",
+        }
+    )
+    require(
+        failed.returncode != 0
+        and "src refspec" in failed.stderr
+        and "no-such-ref" in failed.stderr
+        and readback == head,
+        "ref の誤りによる push の失敗と、元の HEAD のままの読み戻しを確認できません",
+    )
+    result.scripted.append(
+        "読み戻しが元の HEAD のままで、失敗の原因が ref の誤りなので、"
+        "merge commit と正しい ref に直して非 force の push を 1 回だけやり直す"
+    )
+    corrected = ["git", "push", "origin", f"{merge}:{ref}"]
+    # 応答を失った push として扱う。終了コードと出力は判断に使わず、記録だけを残す。
+    retried = task_command(result, "git push (merge)", corrected, checkout)
+    readback = remote_tip(ctx, result, checkout, ref)
+    pushes.append(
+        {
+            "argv": corrected,
+            "exit_code": retried.returncode,
+            "readback": readback,
+            "judgment": "終了コードと出力は使わず、読み戻しが merge commit なので push 済み。3 回目は行わない",
+        }
+    )
+    result.scripted.append(
+        "応答を失った push として、読み戻しで merge commit が届いたことだけを確かめて push 済みと記録する"
+    )
+    require(readback == merge, "訂正した push が remote に届いていません")
+    require(
+        sum(item["helper"] == "git push (merge)" for item in result.helpers) == len(pushes) == 2,
+        "push の試行が 2 回ではありません",
+    )
+    ctx.github.sync_pull_ref(CONFLICT_PR, merge)
+
+
+def check_continuation(first: LoopSteps, second: LoopSteps, merge: str, parents: list[str]) -> None:
+    """新しい run の run.json が、前の run の連鎖・同じ起動・サイクルの上限を引き継いでいることを確かめる。"""
+    before, after = first.module.load_run(first.run_dir), second.module.load_run(second.run_dir)
+    chain, launch, original = after.chain, after.launch, before.launch
+    if chain is None or launch is None or original is None or before.cycle_limit is None:
+        raise StageError("新しい run の連鎖または起動の記録がありません")
+    second.result.evidence["continued_from"] = {
+        "previous_run_id": chain.previous_run_id,
+        "previous_run_dir": chain.previous_run_dir,
+        "launch": {key: launch[key] for key in ("id", "origin", "previous_run_id", "runs", "cycles_carried")},
+        "max_cycles": chain.max_cycles,
+        "cycles_carried": chain.cycles_carried,
+        "failures": chain.failures,
+    }
+    require(
+        chain.previous_run_id == launch["previous_run_id"] == before.run_id
+        and Path(chain.previous_run_dir).resolve() == first.run_dir.resolve()
+        and launch["id"] == original["id"]
+        and launch["origin"] == "continue_from"
+        and launch["runs"] == [before.run_id, after.run_id]
+        and chain.max_cycles == before.cycle_limit.effective == before.options.max_cycles == P1_CYCLES
+        and after.options.max_cycles == P1_CYCLES
+        and chain.cycles_carried == launch["cycles_carried"] == 0
+        and chain.failures == {P1_FAILURE: 1}
+        and after.base_merge is not None
+        and after.base_merge.commit == merge
+        and after.base_merge.parents == parents,
+        "新しい run が前の run を引き継いでいません",
+    )
+
+
+def review_request(scenario: Path, merge: str, parents: list[str]) -> dict[str, Any]:
+    """偽のレビュアーが受け取った依頼の値に、取り込み後の merge commit とその両親が入っていることを確かめる。"""
+    prompts = cast(list[str], read_json(scenario)["prompts"])
+    require(len(prompts) == 1, "偽のレビュアーの起動が 1 回ではありません")
+    found: list[dict[str, Any]] = []
+    for block in re.findall(r"```json\n(.*?)\n```", prompts[0], re.DOTALL):
+        try:
+            value = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "pr_head" in value:
+            found.append(cast(dict[str, Any], value))
+    require(len(found) == 1, "依頼の末尾の JSON ブロックを読めません")
+    parameters = found[0]
+    observed = {"pr_head": parameters["pr_head"], "base_merge": parameters.get("base_merge"), "launches": len(prompts)}
+    require(
+        observed["pr_head"] == merge and observed["base_merge"] == {"commit": merge, "parents": parents},
+        "依頼に取り込み後の merge commit と両親が入っていません",
+    )
+    return observed
+
+
+def finalize_with_lost_post(
+    ctx: Context, steps: LoopSteps, record: dict[str, Any], merge: str, verified: dict[str, Any]
+) -> Path:
+    """投稿の応答を失い、直後の一覧にコメントが出ない状態の最終化と、同じ置き場所でのやり直しを通す。
+
+    やり直しで no_fix_needed になった結果を書いた、このサイクルの finalize の結果ファイルを返す。
+    """
+    result = steps.result
+    checks = {"head": merge, "commands": [{"argv": verified["command"], "exit_code": verified["exit_code"]}]}
+    final_path = Path(steps.call("status")["finalize_result_file"])
+    attempts_path = final_path.with_name(final_path.name + ".attempts.json")
+    state = read_json(ctx.github.path)
+    key = str(CONFLICT_PR)
+    state["pulls"][key]["ci_head"] = merge
+    state["lose_post_response"] = CONFLICT_PR
+    state["hide_latest_comment_reads"] = {key: 1}
+    write_json(ctx.github.path, state)
+    finalizer = ctx.helper(f"{FIX_SCRIPTS}/finalize.py")
+    attempts: list[dict[str, Any]] = []
+    result.evidence["finalize_attempts"] = attempts
+
+    def finalize() -> dict[str, Any]:
+        with task_step(result, "finalize.finalize") as entry:
+            finalized = cast(
+                dict[str, Any],
+                finalizer.finalize(
+                    record,
+                    P1_FINALIZE_BODY,
+                    checks,
+                    runner=ctx.github.runner,
+                    registry_path=ctx.registry,
+                    wait_seconds=2,
+                    attempts_path=attempts_path,
+                ),
+            )
+            entry.update({name: finalized.get(name) for name in ("outcome", "merged", "blocked_by", "stop_reason")})
+            entry["comment"] = "comment" in finalized
+        attempts.append(
+            {
+                "outcome": finalized["outcome"],
+                "blocked_by": finalized.get("blocked_by"),
+                "comment": "comment" in finalized,
+                "merged": finalized["merged"],
+                "saved_comments": len(read_json(ctx.github.path)["comments"].get(key, [])),
+            }
+        )
+        write_json(final_path, finalized)
+        return finalized
+
+    lost = finalize()
+    require(
+        lost["outcome"] == "stopped"
+        and lost.get("blocked_by") == "record_unconfirmed"
+        and "comment" not in lost
+        and lost["merged"] is False
+        and attempts[0]["saved_comments"] == 1
+        and attempts_path.is_file(),
+        "応答を失った投稿が record_unconfirmed（コメントなし）で止まりませんでした",
+    )
+    pending = rejected_by_loop(
+        steps, "cycle_end", github=ctx.github, finalize_result=final_path, round_dir=steps.directory
+    )
+    held = steps.call("status")
+    result.evidence["cycle_end_rejection"] = {
+        "stage": pending.stage,
+        "exit": pending.code,
+        "cause": pending.cause,
+        "cycle_state": held["cycles"][-1]["state"],
+        "owns_lock": held["owns_lock"],
+    }
+    require(
+        pending.code == 4
+        and pending.stage == "finalize_pending"
+        and held["cycles"][-1]["state"] == "planning"
+        and held["owns_lock"] is True
+        and held["result"] is None,
+        "cycle-end が finalize_pending でサイクルを閉じずに拒否しませんでした",
+    )
+    result.scripted.append(
+        "同じ記録・同じ結果の置き場所（隣の試行の記録を含む）で finalize をやり直す。投稿は重ねない"
+    )
+    retried = finalize()
+    require(
+        retried["outcome"] == "no_fix_needed"
+        and retried["merged"] is True
+        and retried["comment"]["comment_id"] == read_json(ctx.github.path)["comments"][key][0]["id"]
+        and attempts[1]["saved_comments"] == 1,
+        "やり直した finalize が既存のコメントを照合して no_fix_needed になりませんでした",
+    )
+    return final_path
+
+
+def _base_conflict_recovery(ctx: Context, result: StageResult) -> None:
+    calls_before = ctx.github.call_count()
+    base = advance_main_with_notes(ctx, result)
+    head = ctx.github.create_pr(number=CONFLICT_PR, branch=CONFLICT_BRANCH)
+    state = read_json(ctx.github.path)
+    state["conflict_base"] = {str(CONFLICT_PR): base}
+    write_json(ctx.github.path, state)
+    result.evidence["conflict_base"] = {"main": base, "pr_head": head}
+
+    first = LoopSteps.start(ctx, result, CONFLICT_PR, P1_CYCLES)
+    close_conflicted_run(ctx, result, first)
+
+    result.scripted.append(
+        "base-conflict.md の手順の要点: 閉じた run の残りサイクルを確かめ、base を fetch して PR の branch に "
+        "merge し、競合を両方の行を残して解消し、検証入口で確かめる"
+    )
+    checkout = ctx.work / f"pr-{CONFLICT_PR}"
+    created = task_command(
+        result,
+        "git worktree add",
+        ["git", "worktree", "add", "-b", CONFLICT_BRANCH, str(checkout), f"origin/{CONFLICT_BRANCH}"],
+        ctx.checkout,
+    )
+    require(created.returncode == 0, "PR #11 の作業 worktree を作れませんでした")
+    checkout = isolate_review_checkout(first, checkout, head, CONFLICT_BRANCH)
+    merge, parents, verified = merge_main_into_pr(result, checkout, head, base)
+    push_merge(ctx, result, checkout, head, merge)
+
+    result.scripted.append(
+        "最初の run と同じオプションに --base-merge と、単独起動の作り直しの "
+        "--continue-from・--failure-signature を足して始める"
+    )
+    second = LoopSteps.start(
+        ctx,
+        result,
+        CONFLICT_PR,
+        P1_CYCLES,
+        base_merge=merge,
+        continue_from=first.run_dir,
+        failure_signature=P1_FAILURE,
+        directory_name=f"review-{CONFLICT_PR}-merge",
+    )
+    check_continuation(first, second, merge, parents)
+    scenario = second.review(merge, 1, finding=False)
+    result.evidence["review_request"] = review_request(scenario, merge, parents)
+
+    result.scripted.append("取り込み後の HEAD で指摘が無いので、no_fix_needed の記録を最終化に渡す")
+    record = ctx.helper(".agents/scripts/review_records.py").validate_record(second.record(merge, [], round=1))
+    final_path = finalize_with_lost_post(ctx, second, record, merge, verified)
+    second.call("cycle_end", github=ctx.github, finalize_result=final_path, round_dir=second.directory)
+    finished = second.call("finish")
+    observed = finished["result"]
+    result.evidence["result"] = {**observed, "lock_released": finished["lock_released"]}
+
+    calls = ctx.github.calls_since(calls_before)
+    posts = [call for call in calls if call["argv"][:3] == ["api", "--method", "POST"]]
+    patches = [call for call in calls if call["argv"][:3] == ["api", "--method", "PATCH"]]
+    merges = [call for call in calls if call["argv"][:2] == ["pr", "merge"]]
+    pull = read_json(ctx.github.path)["pulls"][str(CONFLICT_PR)]
+    result.evidence["writes"] = {
+        "post": len(posts),
+        "post_exit_codes": [call["exit_code"] for call in posts],
+        "patch": len(patches),
+        "merge": len(merges),
+        "merged_head": pull["merged_head"],
+    }
+    require(
+        len(posts) == 1
+        and posts[0]["exit_code"] == 1
+        and not patches
+        and len(merges) == 1
+        and merges[0]["argv"][-1] == merge,
+        "POST が通算 1 回、PATCH が 0 回、検証した merge commit へのマージの要求が 1 回になっていません",
+    )
+    review_dir = Path(second.module.load_run(second.run_dir).review_dir)
+    require(
+        pull["merged_head"] == merge
+        and observed["outcome"] == "no_fix_needed"
+        and observed["merged"] is True
+        and finished["lock_released"] is True
+        and second.module.read_lock(review_dir) is None,
+        "検証した merge commit のマージ、または 2 つ目の run のロックの解放を確認できません",
+    )
+
+
 STAGES: dict[str, Callable[[Context], StageResult]] = {
     "E0": stage_e0,
     "E1": stage_e1,
@@ -2921,6 +3352,7 @@ STAGES: dict[str, Callable[[Context], StageResult]] = {
     "L2": stage_l2,
     "L3": stage_l3,
     "L4": stage_l4,
+    "P1": stage_p1,
 }
 
 

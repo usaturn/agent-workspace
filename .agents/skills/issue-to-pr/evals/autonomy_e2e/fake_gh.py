@@ -38,12 +38,42 @@ def fields(value: dict[str, Any], names: str) -> dict[str, Any]:
     return {key: value[key] for key in keys}
 
 
+def conflicts(work: Path, state: dict[str, Any], number: str, head: str) -> bool:
+    """conflict_base に指定した commit を PR の head が含むまで競合とみなす。状態のキーに無い PR には効かない。"""
+    base = state.get("conflict_base", {}).get(number)
+    if base is None:
+        return False
+    proc = subprocess.run(
+        ["git", "--git-dir", str(work / "origin.git"), "merge-base", "--is-ancestor", base, head],
+        capture_output=True,
+        timeout=15,
+    )
+    if proc.returncode not in (0, 1):
+        raise Refused
+    return proc.returncode == 1
+
+
+def listed_comments(state: dict[str, Any], number: str) -> list[dict[str, Any]]:
+    """コメント一覧の読み取り。hide_latest_comment_reads の回数が残る間は、最後のコメントを返さない。
+
+    隠すコメントが無い読み取りでは回数を減らさない。投稿の前の読み取りで回数を使い切らず、
+    投稿の直後の 1 回だけがコメントを返さないようにする。
+    """
+    comments = list(state["comments"].get(number, []))
+    hidden = state.get("hide_latest_comment_reads", {})
+    if comments and hidden.get(number, 0) > 0:
+        hidden[number] -= 1
+        return comments[:-1]
+    return comments
+
+
 def pull(work: Path, state: dict[str, Any], number: str) -> dict[str, Any]:
     pr: dict[str, Any] | None = state["pulls"].get(number)
     if pr is None:
         raise Refused
     head = str(pr["branch"])
     sha = pr.get("merged_head") or git(work, "rev-parse", "--verify", f"refs/heads/{head}")
+    conflicting = conflicts(work, state, number, sha)
     merged_at = pr.get("merged_at")
     return {
         "number": int(number),
@@ -58,8 +88,8 @@ def pull(work: Path, state: dict[str, Any], number: str) -> dict[str, Any]:
         "headRefOid": sha,
         "baseRefName": "main",
         "isCrossRepository": False,
-        "mergeable": "MERGEABLE",
-        "mergeStateStatus": "CLEAN",
+        "mergeable": "CONFLICTING" if conflicting else "MERGEABLE",
+        "mergeStateStatus": "DIRTY" if conflicting else "CLEAN",
         "reviewDecision": "",
         "isDraft": False,
         "mergedAt": merged_at,
@@ -163,13 +193,15 @@ def dispatch(work: Path, state: dict[str, Any], args: list[str]) -> object:
                 state["survey_502"] = False
                 raise TransientError
             return []
-        case ["api", endpoint, "--paginate"] if endpoint == f"{prefix}/issues/7/comments":
-            return state["comments"].get("7", [])
-        case ["api", "--paginate", "--slurp", endpoint] if endpoint in {
-            f"{prefix}/issues/{number}/comments" for number in (7, 8, 9, 10)
+        case ["api", endpoint, "--paginate"] if endpoint in {
+            f"{prefix}/issues/{number}/comments" for number in (7, 11)
         }:
-            return [state["comments"].get(endpoint.split("/")[-2], [])]
-        case ["api", "-i", endpoint] if endpoint in {f"{prefix}/pulls/{number}" for number in (8, 9, 10)}:
+            return listed_comments(state, endpoint.split("/")[-2])
+        case ["api", "--paginate", "--slurp", endpoint] if endpoint in {
+            f"{prefix}/issues/{number}/comments" for number in (7, 8, 9, 10, 11)
+        }:
+            return [listed_comments(state, endpoint.split("/")[-2])]
+        case ["api", "-i", endpoint] if endpoint in {f"{prefix}/pulls/{number}" for number in (8, 9, 10, 11)}:
             return api_read(work, state, endpoint.removeprefix(prefix + "/"))
         case ["api", endpoint] if endpoint.startswith(prefix + "/"):
             return api_read(work, state, endpoint.removeprefix(prefix + "/"))
@@ -178,8 +210,9 @@ def dispatch(work: Path, state: dict[str, Any], args: list[str]) -> object:
 
 
 def api_read(work: Path, state: dict[str, Any], endpoint: str) -> object:
-    if match := re.fullmatch(r"pulls/(8|9|10)", endpoint):
+    if match := re.fullmatch(r"pulls/(8|9|10|11)", endpoint):
         pr = pull(work, state, match[1])
+        conflicting = pr["mergeable"] == "CONFLICTING"
         return {
             "number": pr["number"],
             "html_url": pr["url"],
@@ -188,8 +221,8 @@ def api_read(work: Path, state: dict[str, Any], endpoint: str) -> object:
             "head": {"sha": pr["headRefOid"], "ref": pr["headRefName"], "repo": {"full_name": REPO}},
             "base": {"ref": "main", "repo": {"full_name": REPO, "clone_url": f"https://github.com/{REPO}.git"}},
             "merged_at": pr["mergedAt"],
-            "mergeable": True,
-            "mergeable_state": "clean",
+            "mergeable": not conflicting,
+            "mergeable_state": "dirty" if conflicting else "clean",
         }
     if match := re.fullmatch(r"commits/([0-9a-f]{40})", endpoint):
         sha, *parents = git(work, "rev-list", "--parents", "-n", "1", match[1]).split()
@@ -208,7 +241,7 @@ def api_read(work: Path, state: dict[str, Any], endpoint: str) -> object:
 
 
 def write_comment(work: Path, state: dict[str, Any], method: str, endpoint: str) -> object:
-    created = re.fullmatch(r"issues/(8|9|10)/comments", endpoint) if method == "POST" else None
+    created = re.fullmatch(r"issues/(8|9|10|11)/comments", endpoint) if method == "POST" else None
     updated = re.fullmatch(r"issues/comments/([0-9]+)", endpoint) if method == "PATCH" else None
     if created is None and updated is None:
         raise Refused
@@ -236,6 +269,10 @@ def write_comment(work: Path, state: dict[str, Any], method: str, endpoint: str)
             "author_association": "OWNER",
         }
         by_pr.setdefault(created[1], []).append(comment)
+        if state.get("lose_post_response") == int(created[1]):
+            # コメントは保存した後で、応答だけを失う。
+            del state["lose_post_response"]
+            raise TransientError
         return comment
     if updated is not None:
         for number, group in by_pr.items():

@@ -148,7 +148,7 @@ PR再レビューの保存とfix-check監査が混ざらないよう、司令塔
 
 `REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。`--owner` には通常入口で自分が作った一意の `ROUND_DIR` の絶対パスを渡す。出力先の親や依頼の一致だけでは所有を証明できないので、helper は lock・`.reservation`・`.recovery` に `owner_id` を記録し、lock と予約の証跡を調べるときは `--owner` と完全一致で照合する。PR 修正ループの中では `--owner` を必ず渡す（省くと証跡の `owner_id` が `null` になり、枠を使った後で、担当が `self` の自己レビューの `prepare --self-review-planning` が拒否する）。ループを使わない単独実行に限り、省略して新しく起動することはできるが、`owner_id: null` の記録を復旧・退避には使えない。
 
-再開時の新しい `ROUND_DIR` は前の所有 ID とは別である。前の値を `--owner` に使ってよいのは、同じ run の会話に残した作成結果、`LOOP_CHAIN` が指す run の `cycle-<n>.json`・`role_runs`、停止時に報告した完全パスなど、自分の記録でその `ROUND_DIR` を自分が作ったと示せるときだけ。拒否の `actual` や証跡から読んだ `owner_id` をそのまま渡さない。証明できなければ他者の記録と同じく保全する。
+再開時の新しい `ROUND_DIR` は前の所有 ID とは別である。前の `ROUND_DIR` を `--owner` に渡してよいのは、下の「失敗した run からの復旧（1 回だけ）」の「再開時の所有」にある 2 つの条件がそろうときだけ。会話に残した作成結果、`LOOP_CHAIN` が指す run の `cycle-<n>.json`・`role_runs`、停止時に報告した完全パスは、その (2) の再開元の run を特定する手段として使う。これらの根拠だけでは渡せない。拒否の `actual` や証跡から読んだ `owner_id` をそのまま渡さない。証明できなければ他者の記録と同じく保全する。
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
