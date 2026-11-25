@@ -1390,8 +1390,20 @@ def _self_review_directory(payload: Payload, data: RoleInput, planning: Path) ->
     return next((path for path in directories if path.resolve() == fallback), None), directories
 
 
-def _recovery_target(result: Result, runtime: Runtime, outside_changes: Sequence[str]) -> Attempt | None:
-    """回収対象は、停止済みで報告だけを失った最後の試行に限る。"""
+def _recovery_target(
+    result: Result,
+    runtime: Runtime,
+    outside_changes: Sequence[str],
+    *,
+    data: RoleInput,
+    review_dir: Path,
+    run_id: str,
+) -> Attempt | None:
+    """回収対象は、停止済みで報告だけを失った最後の試行に限る。
+
+    invalid_result（最終応答を受け取ったが形が合わない）は、応答に成功を仮定しないため、元の依頼の
+    実行記録が成果 2 件を裏付けたときだけ候補にする（ループの _rerun_feedback と同じ照合）。
+    """
     attempt = result.attempts[-1] if result.attempts else None
     recoverable = {"response_failed", "invalid_result", "missing_result"}
     if (
@@ -1407,9 +1419,28 @@ def _recovery_target(result: Result, runtime: Runtime, outside_changes: Sequence
     ):
         return None
     try:
-        Request.model_validate_json(attempt.request_path.read_bytes())
+        request_bytes = attempt.request_path.read_bytes()
+        Request.model_validate_json(request_bytes)
     except OSError, ValueError:
         return None
+    if "invalid_result" in {result.state, attempt.state}:
+        evidence = review_identity.attempt_run_evidence(
+            attempt.request_path,
+            request_sha256=hashlib.sha256(request_bytes).hexdigest(),
+            binding={
+                "run_id": run_id,
+                "request_id": result.request_id,
+                "agent_id": attempt.agent_id,
+                "role": "self-review",
+            },
+            review_dir=review_dir,
+            repository=data.pr.repository,
+            pr_number=data.pr.number,
+            pr_head=data.source_head,
+            reviewed_head=data.revision,
+        )
+        if len(evidence) != 2:
+            return None
     return attempt
 
 
@@ -1430,6 +1461,8 @@ def _receive_self_review(
     planning_file: Path,
     outside_changes: Sequence[str],
     sensitive_paths: set[Path],
+    *,
+    run_id: str,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "request_id": result.request_id,
@@ -1467,7 +1500,9 @@ def _receive_self_review(
         else:
             target = review_identity.supplement_target(result)
             if target is None:
-                target = _recovery_target(result, runtime, outside_changes)
+                target = _recovery_target(
+                    result, runtime, outside_changes, data=data, review_dir=review_dir, run_id=run_id
+                )
                 recovered = target is not None
             if target is None:
                 problem("runner", "state", f"self-review を照合できる試行が無い（runner: {result.state}）")
@@ -1571,6 +1606,7 @@ def _validate_self_review(
                 planning_file,
                 batch.outside_changes,
                 sensitive_paths,
+                run_id=batch.run_id,
             )
             self_review.append(entry)
             if entry["verdict"] == "rejected":
