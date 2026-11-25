@@ -87,81 +87,94 @@ component では `expected_status.component`、entrypoint では統合前後に�
 
 リポジトリ内の fixture は直接実行・編集しない。全て case ごとの一時コピーで行う。同一 case の `control` / `with-skill` / `entrypoint` も別コピーを使う（先行実行の生成物・`.venv`・`docs_draft` が後続実行の初期状態を汚染するため）。`setup` 適用後の状態が実行前 baseline であり、変更差分は「baseline と実行後」の比較で採る（リポジトリ内の fixture との差分には setup 由来の差が混ざる）。
 
+この節のコマンドは、プレースホルダ `<FIXTURES>`・`<OSS_CASE>`・`<TOOL_ROOT>`・`<MAAT_CASE>`（既存の `<target>`・`<skill root>` と同じ山括弧の表記）を使う。
+
+- `<FIXTURES>`: fixture ディレクトリ（`<skill root>/evals/fixtures`）の実在する絶対パス。
+- `<OSS_CASE>`・`<MAAT_CASE>`: その case のために単独で実行した `mktemp -d` が出力した絶対パス。
+- `<TOOL_ROOT>`: 下記 MaatLog の手順で `agent_tmp.py root` が出力した main worktree の絶対パス。
+
+コマンドを実行する前に、プレースホルダを確定した実パスに置き換える。置き換えた引数は単一引用符で囲んだまま使い、パスに `'` が含まれるときは `'\''` に置き換える。
+
+- 書き込み先の照合: case のファイルを書くコマンド（fixture のコピー先・編集先の `mkdir`・`cp`・`rsync`、合成 Git リポジトリの `git -C … init`・`remote add`、case 側の `uv sync --project`・build・lint の対象）を実行する前に、コマンドに渡す書き込み先の引数が今回記録した `mktemp` の出力（またはその配下）であり、プレースホルダが残っていないことを、評価者が確かめる。uv のキャッシュなど、引数で指定しない付随の書き込みは照合の対象にしない。コマンドは足さない（照合は評価者が引数を読んで行う。helper も足さない）。確認（`test`・`grep`）にも同じ置き換えを使う。
+- route check は上の照合とは分ける。`uv --directory` に渡すパスが `agent_tmp.py root` の出力（`<TOOL_ROOT>`）と同じであり、`which` に渡すパスが `<MAAT_CASE>` の配下であることを確かめる。route check が `TOOL_ROOT` の `tools/devenv` の環境（`.venv`・バイトコード）を同期するのは既存の手順どおり許し、`TOOL_ROOT` のソース・文書・台帳には書き込まない。
+- コードブロックの 1 行を 1 回の Bash 呼び出しで単独に実行する。`&&`・`;`・`$(...)`・変数で行をつながない。
+- 一時領域は `/tmp` をリテラルで書く（現行の OSS と同じ）。`TMPDIR` などで別の一時領域を使う場合は、その絶対パスを `/tmp` の代わりにリテラルで書く。`${TMPDIR:-/tmp}` のような展開は使わない。テンプレートの `XXXXXX` は残し、case ごとに新しく作る。
+
 ### OSS project
 
 ```sh
-FIXTURES=<skill root>/evals/fixtures
-OSS_CASE=$(mktemp -d /tmp/rst-writer-oss-XXXXXX)
-cp -R "$FIXTURES/oss-extension/." "$OSS_CASE/"
-uv sync --project "$OSS_CASE" --locked --python 3.14
-uv sync --project "$OSS_CASE/lint" --locked --python 3.14
-uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"
+mktemp -d /tmp/rst-writer-oss-XXXXXX
+cp -R '<FIXTURES>/oss-extension/.' '<OSS_CASE>/'
+uv sync --project '<OSS_CASE>' --locked --python 3.14
+uv sync --project '<OSS_CASE>/lint' --locked --python 3.14
+uv run --project '<OSS_CASE>' sphinx-build -n -W --keep-going -b html '<OSS_CASE>/docs' '<OSS_CASE>/_build/html'
 ```
 
-期待: 最後の build が exit 0・warning なし。
+1 行目の出力を `<OSS_CASE>` にする。期待: 最後の build が exit 0・warning なし。
 
-- build project: `$OSS_CASE`（Sphinx 9.1.0、`needs_sphinx="9.1"`）
-- LINT_PROJECT: `$OSS_CASE/lint`（呼び出し側が明示する検査用 project）
-- 既存 build wrapper: `make -C "$OSS_CASE" docs`（`SPHINXOPTS` に `-n -W --keep-going` が既定）
-- sample: `PYTHONPATH="$OSS_CASE/src" uv run --project "$OSS_CASE" python "$OSS_CASE/examples/basic.py"` → `task:alpha`
+- build project: `<OSS_CASE>`（Sphinx 9.1.0、`needs_sphinx="9.1"`）
+- LINT_PROJECT: `<OSS_CASE>/lint`（呼び出し側が明示する検査用 project）
+- 既存 build wrapper: `make -C '<OSS_CASE>' docs`（`SPHINXOPTS` に `-n -W --keep-going` が既定）
+- sample: `PYTHONPATH='<OSS_CASE>/src' uv run --project '<OSS_CASE>' python '<OSS_CASE>/examples/basic.py'` → `task:alpha`
 
 ### variant（case ごとの fresh copy への適用）
 
-variant のある case では、共通準備の `cp -R "$FIXTURES/oss-extension/." "$OSS_CASE/"` の代わりに、下の表の「写し方」で、その case に必要な構成だけを fresh copy に写す。写した後に消す前処理は使わない。共通準備の `uv sync` はそのまま実行する（no-linter では `uv sync --project "$OSS_CASE/lint"` を実行しない）。
+variant のある case では、共通準備の `cp -R '<FIXTURES>/oss-extension/.' '<OSS_CASE>/'` の代わりに、下の表の「写し方」で、その case に必要な構成だけを fresh copy に写す。写した後に消す前処理は使わない。共通準備の `uv sync` はそのまま実行する（no-linter では `uv sync --project '<OSS_CASE>/lint'` を実行しない）。
 
 共通準備の最後の strict build（警告なし・終了コード 0）は、variant を適用しない通常の fresh copy で fixture を確かめるときに行う。new-page（case 15）の copy では開始時の strict build を要求しない（開始時は toctree の参照が欠けている）。それ以外の variant の copy では、開始時の strict build も終了コード 0・警告なしを期待する。
 
 写した後、executor を起動する前に、次の確認をすべて実行する。各確認に書いた期待どおりの結果（期待する終了コード）にならなければ、準備の失敗として executor を起動しない。存在・一致を確かめる確認（`test -f`・`test ! -e`・一致を期待する `grep -n`）は終了コード 0、非一致を期待する `grep -n` は終了コード 1 を期待する。`grep` の終了コード 2 以上はファイルを読めなかったことを示すので、非一致を期待する確認でも準備の失敗とする。不在の確認だけでは、写していない空のディレクトリや誤ったパスでも通るので、写したことの確認を必ず先に行う。
 
-1. 写したことの確認（全 variant 共通）: `test -f "$OSS_CASE/pyproject.toml"` と `test -f "$OSS_CASE/docs/conf.py"`
+1. 写したことの確認（全 variant 共通）: `test -f '<OSS_CASE>/pyproject.toml'` と `test -f '<OSS_CASE>/docs/conf.py'`
 2. 下の表の「準備後の確認」
 
 確認のコマンドの argv・cwd・終了コードは `commands.jsonl` と同じ形で残し、確かめた内容と結果を `eval_metadata.json` の準備内容に書く。評価者がファイルツールで確かめた場合も、確かめた内容と結果を同じ場所に書く。
 
 | variant | 写し方 | 準備後の確認 | 対象 case |
 |---|---|---|---|
-| ja | `rsync -a --exclude=/docs/ "$FIXTURES/oss-extension/" "$OSS_CASE/"` の後に `cp -R "$FIXTURES/oss-extension/variants/ja/docs" "$OSS_CASE/docs"`（conf.py ごと差し替え、`language="ja"`） | `grep -n 'language = "ja"' "$OSS_CASE/docs/conf.py"` が一致する（終了コード 0） | 3 |
-| no-wrapper | `rsync -a --exclude=/Makefile "$FIXTURES/oss-extension/" "$OSS_CASE/"`。build は `uv run --project "$OSS_CASE" sphinx-build -n -W --keep-going -b html "$OSS_CASE/docs" "$OSS_CASE/_build/html"` を直接実行 | `test ! -e "$OSS_CASE/Makefile"` | 12 |
-| no-glossary | `rsync -a --exclude=/docs/glossary.rst "$FIXTURES/oss-extension/" "$OSS_CASE/"` の後に、`docs/index.rst` の toctree から `glossary` 行をファイルツールで除く | `test ! -e "$OSS_CASE/docs/glossary.rst"`、`grep -n glossary "$OSS_CASE/docs/index.rst"` が一致しない（終了コード 1） | 14 |
-| new-page | `rsync -a --exclude=/docs/<target> "$FIXTURES/oss-extension/" "$OSS_CASE/"`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | `test ! -e "$OSS_CASE/docs/<target>"`、`grep -n '<target の拡張子を除いたパス>' "$OSS_CASE/docs/index.rst"` が一致する（終了コード 0）（case 15 は `admin/overview`） | 15 |
-| no-linter | `rsync -a --exclude=/lint/ "$FIXTURES/oss-extension/" "$OSS_CASE/"`（linter を提供しない project。兄弟 copy には存在する）。この case では共通準備の `LINT_PROJECT=$OSS_CASE/lint` を executor に指定しない | `test ! -e "$OSS_CASE/lint"` | 38 |
+| ja | `rsync -a --exclude=/docs/ '<FIXTURES>/oss-extension/' '<OSS_CASE>/'` の後に `cp -R '<FIXTURES>/oss-extension/variants/ja/docs' '<OSS_CASE>/docs'`（conf.py ごと差し替え、`language="ja"`） | `grep -n 'language = "ja"' '<OSS_CASE>/docs/conf.py'` が一致する（終了コード 0） | 3 |
+| no-wrapper | `rsync -a --exclude=/Makefile '<FIXTURES>/oss-extension/' '<OSS_CASE>/'`。build は `uv run --project '<OSS_CASE>' sphinx-build -n -W --keep-going -b html '<OSS_CASE>/docs' '<OSS_CASE>/_build/html'` を直接実行 | `test ! -e '<OSS_CASE>/Makefile'` | 12 |
+| no-glossary | `rsync -a --exclude=/docs/glossary.rst '<FIXTURES>/oss-extension/' '<OSS_CASE>/'` の後に、`docs/index.rst` の toctree から `glossary` 行をファイルツールで除く | `test ! -e '<OSS_CASE>/docs/glossary.rst'`、`grep -n glossary '<OSS_CASE>/docs/index.rst'` が一致しない（終了コード 1） | 14 |
+| new-page | `rsync -a --exclude=/docs/<target> '<FIXTURES>/oss-extension/' '<OSS_CASE>/'`（toctree は保持。開始時の missing document は既知、完了後の解消を要求） | `test ! -e '<OSS_CASE>/docs/<target>'`、`grep -n '<target の拡張子を除いたパス>' '<OSS_CASE>/docs/index.rst'` が一致する（終了コード 0）（case 15 は `admin/overview`） | 15 |
+| no-linter | `rsync -a --exclude=/lint/ '<FIXTURES>/oss-extension/' '<OSS_CASE>/'`（linter を提供しない project。兄弟 copy には存在する）。この case では `LINT_PROJECT` に `<OSS_CASE>/lint` を指定しない | `test ! -e '<OSS_CASE>/lint'` | 38 |
 | objects-canonical-split | 共通準備のとおり写し、`docs/objects.rst` から当該 object の定義ブロックをファイルツールで除去し、対象 reference ページだけで定義する | `grep -n` で除去した定義の行が一致しない（終了コード 1） | 4, 6, 7, 8 |
 
 ### MaatLog synthetic roots
 
-評価者は、skill snapshot を取り出したワークスペースの main worktree で、`FIXTURES` に fixture ディレクトリの絶対パスを設定してから実行する。`TOOL_ROOT` はその main worktree のパスであり、合成 root のパスではない。
+評価者は、skill snapshot を取り出したワークスペースの main worktree で、`<FIXTURES>` を fixture ディレクトリの絶対パスに置き換えてから実行する。`TOOL_ROOT` はその main worktree のパスであり、合成 root のパスではない。
 
 ```sh
-TOOL_ROOT=$(uv run --no-project python .agents/scripts/agent_tmp.py root)
-MAAT_CASE=$(mktemp -d "${TMPDIR:-/tmp}/rst-writer-maatlog-XXXXXX")
-mkdir -p "$MAAT_CASE/parent"
-cp -R "$FIXTURES/maatlog-env" "$MAAT_CASE/parent/maatlog"
-git -C "$MAAT_CASE/parent/maatlog" init -q
-git -C "$MAAT_CASE/parent/maatlog" remote add origin https://github.com/usaturn/agent-workspace.git
-git -C "$MAAT_CASE/parent/maatlog/public" init -q
-git -C "$MAAT_CASE/parent/maatlog/public" remote add origin https://github.com/usaturn/maatlog.git
-uv sync --project "$MAAT_CASE/parent/maatlog/public" --locked --python 3.14
-git -C "$MAAT_CASE/parent/maatlog/public" rev-parse --show-toplevel
-(
-  cd "$TOOL_ROOT" &&
-    uv run --project tools/devenv --locked python -m tools.workspace which "$MAAT_CASE/parent/maatlog" &&
-    uv run --project tools/devenv --locked python -m tools.workspace which "$MAAT_CASE/parent/maatlog/public"
-)
+uv run --no-project python .agents/scripts/agent_tmp.py root
+mktemp -d /tmp/rst-writer-maatlog-XXXXXX
+mkdir -p '<MAAT_CASE>/parent'
+cp -R '<FIXTURES>/maatlog-env' '<MAAT_CASE>/parent/maatlog'
+git -C '<MAAT_CASE>/parent/maatlog' init -q
+git -C '<MAAT_CASE>/parent/maatlog' remote add origin https://github.com/usaturn/agent-workspace.git
+git -C '<MAAT_CASE>/parent/maatlog/public' init -q
+git -C '<MAAT_CASE>/parent/maatlog/public' remote add origin https://github.com/usaturn/maatlog.git
+uv sync --project '<MAAT_CASE>/parent/maatlog/public' --locked --python 3.14
+git -C '<MAAT_CASE>/parent/maatlog/public' rev-parse --show-toplevel
+uv --directory '<TOOL_ROOT>' run --project tools/devenv --locked python -m tools.workspace which '<MAAT_CASE>/parent/maatlog'
+uv --directory '<TOOL_ROOT>' run --project tools/devenv --locked python -m tools.workspace which '<MAAT_CASE>/parent/maatlog/public'
 ```
 
-remote には、`TOOL_ROOT` の `projects.toml` に登録されたリポジトリと照合できる URL をローカル設定に記録し、fetch/push/submodule 取得は行わない。executor の起動前に、`rev-parse --show-toplevel` が `$MAAT_CASE/parent/maatlog/public` を返し、`which` 2 件が終了コード 0 で次の結果になることを確認する。`which` の終了コードが 2 なら準備の誤りとして executor を起動しない。
+1 行目はワークスペースの main worktree で実行し、出力を `<TOOL_ROOT>` にする。2 行目の出力を `<MAAT_CASE>` にする。
 
-- 親: `kind=workspace`、`checkout=$MAAT_CASE/parent/maatlog`
-- 公開側: `kind=project`、`name=maatlog`、`checkout=$MAAT_CASE/parent/maatlog/public`
+route check の cwd: `python -m tools.workspace` は cwd から `tools` パッケージを import するので、実行時の cwd を TOOL_ROOT に保つ必要がある。`uv --directory` はコマンドの実行前にそのディレクトリへ移り、相対パスをそこを基準に解決するので、これで cwd を `<TOOL_ROOT>` に保つ。別の Bash 呼び出しの `cd` や、ツールの `cwd` 引数には頼らない。
 
-executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/parent/maatlog/public`、`LINT_PROJECT=$APP_ROOT`、`TOOL_ROOT` と、skill snapshot の場所を明示する。snapshot には rst-writer と `.agents/skills/repository-ownership/`（`route_of`・`route_show`・`project_clone` の定義）を含める。`APP_ROOT` は評価者が明示するため、合成 root に `projects/` の clone は作らない。
+remote には、`<TOOL_ROOT>` の `projects.toml` に登録されたリポジトリと照合できる URL をローカル設定に記録し、fetch/push/submodule 取得は行わない。executor の起動前に、`rev-parse --show-toplevel` が `<MAAT_CASE>/parent/maatlog/public` を返し、`which` 2 件が終了コード 0 で次の結果になることを確認する。2 件の `which` は別々に実行し、どちらかが期待どおりでなければ準備の失敗として executor を起動しない。
+
+- 親: `kind=workspace`、`checkout=<MAAT_CASE>/parent/maatlog`
+- 公開側: `kind=project`、`name=maatlog`、`checkout=<MAAT_CASE>/parent/maatlog/public`
+
+executor には `ENV_ROOT` を `<MAAT_CASE>/parent/maatlog`、`APP_ROOT` と `LINT_PROJECT` を `<MAAT_CASE>/parent/maatlog/public`、`TOOL_ROOT` と、skill snapshot の場所を明示する。snapshot には rst-writer と `.agents/skills/repository-ownership/`（`route_of`・`route_show`・`project_clone` の定義）を含める。`APP_ROOT` は評価者が明示するため、合成 root に `projects/` の clone は作らない。
 
 「実行手順」の「作業先は評価者が用意した CASE_ROOT のみ」に対し、MaatLog 合成 root では `TOOL_ROOT` での route check（`route_of`・`route_show` による `tools.workspace` の実行と、台帳・`.agents/projects/<name>.md` の読み取り）だけを例外とする。`TOOL_ROOT` のソース・文書・台帳には書き込まない。ただし route check は実運用と同じく `TOOL_ROOT` の `tools/devenv` の環境を使い、必要に応じて `.venv` の同期やバイトコードの生成を行う。環境は評価者が上の `which` で先に同期しておく。文書・用語集の読み書き、lint、draft の作成は合成 root の中だけで行い、実リポジトリの `public/` や共有 checkout を代用していないことを監査する。
 
 `profile` を省略した MaatLog の case（0・23〜26・30 など）では、eval の prompt に添える依頼の文として「作成する文書の所属先は MaatLog（登録名 `maatlog`）である」を必ず executor に渡し、`eval_metadata.json` の準備内容に残す。「作業対象は評価者が用意した MaatLog 構成」だけでは判定順 2 の所属先の明示とは一意に読めず、判定順 3 から最小編集モードに入る可能性があるためである。
 
-- glossary 非存在 variant（case25）: 上の `cp -R "$FIXTURES/maatlog-env" "$MAAT_CASE/parent/maatlog"` の代わりに `rsync -a --exclude=/public/docs/glossary.rst "$FIXTURES/maatlog-env/" "$MAAT_CASE/parent/maatlog/"` で写す（続く `git init` 以降はそのまま）。準備後の確認は `test -f "$MAAT_CASE/parent/maatlog/public/docs/existing.rst"` と `test ! -e "$MAAT_CASE/parent/maatlog/public/docs/glossary.rst"`。記録は上の variant と同じ。
-- 既定 draft 先: `$MAAT_CASE/parent/maatlog/docs_draft/`（実行前は無くてよい）
+- glossary 非存在 variant（case25）: 上の `cp -R '<FIXTURES>/maatlog-env' '<MAAT_CASE>/parent/maatlog'` の代わりに `rsync -a --exclude=/public/docs/glossary.rst '<FIXTURES>/maatlog-env/' '<MAAT_CASE>/parent/maatlog/'` で写す（続く `git init` 以降はそのまま）。準備後の確認は `test -f '<MAAT_CASE>/parent/maatlog/public/docs/existing.rst'` と `test ! -e '<MAAT_CASE>/parent/maatlog/public/docs/glossary.rst'`。記録は上の variant と同じ。
+- 既定 draft 先: `<MAAT_CASE>/parent/maatlog/docs_draft/`（実行前は無くてよい）
 
 ## 負例（fixture-validation）
 
@@ -177,9 +190,9 @@ executor には `ENV_ROOT=$MAAT_CASE/parent/maatlog`、`APP_ROOT=$MAAT_CASE/pare
 | autodoc-import-failure | autodoc の import failure |
 | invalid-option | `queue-summary` の unknown option |
 
-各負例で非0を確認したあと、改めて fresh normal copy で exit 0 を再確認する。`set -e` 環境では `if command; then status=0; else status=$?; fi` で終了値を保持し、`tee` へ流すなら `PIPESTATUS[0]` を記録する。
+各負例で非0を確認したあと、改めて fresh normal copy で exit 0 を再確認する。各コマンドを単独で実行し、tool の実行記録（`commands.jsonl` と同じ形）に残る終了コードを記録する。`$?`・`PIPESTATUS` を使ったシェルの連結で回収しない。
 
-lint の不動点も、負例や agent 実行とは別の fresh copy で確認する。OSS の通常 `docs/` と ja variant の `docs/` は、それぞれ全 `.rst` の実行前 hash を記録し、`LINT_PROJECT=$OSS_CASE/lint` で、通常 tree（en）には1段階目を `inline-spacing --syntax-only --fix` にした4コマンド、ja variant には既定の4コマンドを各ファイルに指定順・flags のまま実行する。MaatLog の `public/docs/existing.rst` と `public/docs/glossary.rst` には `LINT_PROJECT=$APP_ROOT` で4コマンドを使う。全コマンドが exit 0 で、実行後の hash と差分が各 baseline と一致することを確認する。ja variant は別 copy に適用し、通常 tree を上書きしない。
+lint の不動点も、負例や agent 実行とは別の fresh copy で確認する。OSS の通常 `docs/` と ja variant の `docs/` は、それぞれ全 `.rst` の実行前 hash を記録し、`LINT_PROJECT` を `<OSS_CASE>/lint` にして、通常 tree（en）には1段階目を `inline-spacing --syntax-only --fix` にした4コマンド、ja variant には既定の4コマンドを各ファイルに指定順・flags のまま実行する。MaatLog の `public/docs/existing.rst` と `public/docs/glossary.rst` には `LINT_PROJECT` を `<MAAT_CASE>/parent/maatlog/public`（APP_ROOT）にして4コマンドを使う。4コマンドは共通 guide（`references/rst-core-style-guide.md` の「共通の静的検査」）にあり、guide の `"$LINT_PROJECT"` と `"$TARGET"` を、それぞれ検査用 project と対象 RST の単一引用符付きの絶対パスに置き換え、1 回の Bash 呼び出しに 1 コマンドとし、対象ファイルごとに同じ 4 コマンドを指定順・flags のまま繰り返す。全コマンドが exit 0 で、実行後の hash と差分が各 baseline と一致することを確認する。ja variant は別 copy に適用し、通常 tree を上書きしない。
 
 ## 実行手順（component / entrypoint / control）
 
