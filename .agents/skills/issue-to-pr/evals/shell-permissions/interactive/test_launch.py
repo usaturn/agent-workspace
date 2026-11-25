@@ -6,11 +6,17 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import importlib.util
 import json
 import os
+import pty
+import select
+import struct
 import subprocess
 import sys
+import termios
 from pathlib import Path
 
 import pytest
@@ -146,7 +152,7 @@ while True:
 """
 
 
-def test_fingerprint_separates_term(tmp_path: Path) -> None:
+def test_fingerprint_separates_terminal_conditions(tmp_path: Path) -> None:
     harness = tmp_path / "harness"
     harness.mkdir()
     (harness / "run_trial.py").write_text(_FAKE_RUN_TRIAL, encoding="utf-8")
@@ -160,47 +166,67 @@ def test_fingerprint_separates_term(tmp_path: Path) -> None:
     claude_json.write_text("{}\n", encoding="utf-8")
     launch_py = Path(__file__).with_name("launch.py")
 
-    def fingerprint(term: str | None) -> str:
+    def fingerprint(term: str | None, rows: int, cols: int) -> str:
         env = {key: value for key, value in os.environ.items() if key != "TERM"}
         if term is not None:
             env["TERM"] = term
-        out = tmp_path / f"out-{term if term is not None else 'unset'}"
-        subprocess.run(
-            [
-                sys.executable,
-                str(launch_py),
-                "--task",
-                "checkout",
-                "--arm",
-                "old",
-                "--source-root",
-                str(source),
-                "--source-sha",
-                "0" * 40,
-                "--harness-dir",
-                str(harness),
-                "--claude",
-                "/usr/bin/true",
-                "--credentials",
-                str(credentials),
-                "--claude-json",
-                str(claude_json),
-                "--out",
-                str(out),
-            ],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            check=True,
-            timeout=60,
-        )
+        out = tmp_path / f"out-{term if term is not None else 'unset'}-{rows}x{cols}"
+        argv = [
+            sys.executable,
+            str(launch_py),
+            "--task",
+            "checkout",
+            "--arm",
+            "old",
+            "--source-root",
+            str(source),
+            "--source-sha",
+            "0" * 40,
+            "--harness-dir",
+            str(harness),
+            "--claude",
+            "/usr/bin/true",
+            "--credentials",
+            str(credentials),
+            "--claude-json",
+            str(claude_json),
+            "--out",
+            str(out),
+        ]
+        master, slave = pty.openpty()
+        try:
+            try:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+                # 終了後に launcher が待つ Enter を先に送る。
+                os.write(master, b"\n")
+                proc = subprocess.Popen(argv, env=env, stdin=slave, stdout=slave, stderr=slave)
+            finally:
+                os.close(slave)
+            with proc:
+                try:
+                    while True:
+                        assert select.select([master], [], [], 60)[0], "PTY の読み取りがタイムアウトした"
+                        try:
+                            if not os.read(master, 4096):
+                                break
+                        except OSError as exc:
+                            if exc.errno != errno.EIO:
+                                raise
+                            # Linux の PTY は slave がすべて閉じられると EIO を返す。
+                            break
+                    assert proc.wait(timeout=60) == 0
+                finally:
+                    if proc.returncode is None:
+                        proc.kill()
+        finally:
+            os.close(master)
         launch = json.loads((out / "launch.json").read_text(encoding="utf-8"))
         value = launch["condition_sha256"]
         assert isinstance(value, str)
         return value
 
-    xterm = fingerprint("xterm-256color")
-    dumb = fingerprint("dumb")
-    unset = fingerprint(None)
-    # TERM だけが違う起動は区別でき、未設定は既定値を渡した起動と同じ条件になる。
-    assert xterm != dumb
-    assert unset == xterm
+    xterm = fingerprint("xterm-256color", 24, 80)
+    assert fingerprint("dumb", 24, 80) != xterm
+    assert fingerprint("xterm-256color", 24, 132) != xterm
+    assert fingerprint("xterm-256color", 10, 80) != xterm
+    assert fingerprint(None, 24, 80) == xterm

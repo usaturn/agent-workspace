@@ -4,6 +4,7 @@
 再利用する。harness は ``main`` に無いので、モジュールの先頭では import しない（harness の無い
 checkout でも収集・型検査・テストが通るようにする）。bwrap の束縛は harness ``78a055d4`` の ``_launch``
 と同じで、対話用に ``--new-session`` と ``TERM`` を足し、標準入出力は TTY を引き継ぐ。
+``TERM`` と標準出力の TTY の開始時の行・桁数を条件に記録する。
 """
 
 from __future__ import annotations
@@ -166,8 +167,13 @@ def main(argv: list[str] | None = None) -> int:
     claude = Path(args.claude).resolve()
     source = Path(args.source_root).resolve()
     harness_dir = Path(args.harness_dir).resolve()
-    # sandbox に渡す TERM と condition に記録する TERM は同じ値にする（表示の前提を fingerprint で区別する）。
+    # 表示の前提を区別するため、sandbox に渡す TERM と標準出力の TTY の大きさを起動前に読む。
     term = os.environ.get("TERM", "xterm-256color")
+    try:
+        size = os.get_terminal_size(sys.stdout.fileno())
+        tty_size = {"lines": size.lines, "columns": size.columns}
+    except OSError:
+        tty_size = None
 
     spec = importlib.util.spec_from_file_location("cc_interactive_harness", harness_dir / "run_trial.py")
     if spec is None or spec.loader is None:
@@ -240,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
             "permission_mode": "default",
             "shell": SHELL,
             "term": term,
+            "tty_size": tty_size,
             "role": "agent-tool",
             "checkout": "fixture",
             "interaction": "interactive",

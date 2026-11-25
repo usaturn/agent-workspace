@@ -38,7 +38,7 @@
 - 種類: `control`（陽性対照）・`representative`（代表観測）・`zero`（正常な表示 0 件）・`pilot`（起動条件の確かめ）・`missing-check`（欠測の判定確認のコピー。実行していない）。どれも #1327 の比較 M/k/N に入れない。この子は比較の run を作らない
 - 作業: `control`・`checkout`・`no-linter`
 - 条件 fingerprint: `launch.json` の `condition_sha256`
-- 条件の要約: CLI の版と SHA-256、model、起動フラグ、permission mode（起動フラグ。runtime 未観測）、shell、ask 規則、腕、ソース SHA、fixture の SHA-256、harness の commit と `harness_sha256`、渡した `TERM` の値（`condition.term`）、`launcher_sha256`、`legacy_tiocsti` の値、TTY（run 専用の端末。例: Herdr の新しい pane）、native Agent の実行形態（`launch.json` の `agent_type` と foreground）。#1327 の無人計測からの差分（`--print` 専用フラグの除去、`--new-session`、`TERM` の受け渡し、TTY の引き継ぎ、人の応答）
+- 条件の要約: CLI の版と SHA-256、model、起動フラグ、permission mode（起動フラグ。runtime 未観測）、shell、ask 規則、腕、ソース SHA、fixture の SHA-256、harness の commit と `harness_sha256`、渡した `TERM` の値（`condition.term`）、`launcher_sha256`、`legacy_tiocsti` の値、TTY（run 専用の端末。例: Herdr の新しい pane）と開始時の行・桁数（`condition.tty_size`）、native Agent の実行形態（`launch.json` の `agent_type` と foreground）。#1327 の無人計測からの差分（`--print` 専用フラグの除去、`--new-session`、`TERM` の受け渡し、TTY の引き継ぎ、人の応答）
 - 対象役割・工程: 例「controller（fixture）・子（work）」
 - 観測者・承認者: 役割（「利用者」）。名前は書かない
 - 観測開始: 起動の直前に観測者が記入した UTC 時刻

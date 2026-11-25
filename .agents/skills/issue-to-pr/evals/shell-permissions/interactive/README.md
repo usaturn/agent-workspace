@@ -80,6 +80,7 @@ flock <Git 共通ディレクトリ>/agent-locks/issue-1322-claude-eval.lock \
 - `<作業>` は `control`・`checkout`・`no-linter` のいずれか。この子の実測は旧腕（`--arm old`）・旧 SHA `50b938e590f34bfe9a66e1b329c6a6a1c3d785fa`・harness `78a055d4` に固定する
 - `--claude` は既定値を持たないので、版を固定するバイナリのパスを明示して渡す。`--credentials`・`--claude-json` は harness の `_home` にそのまま渡す
 - `--out` は存在しないディレクトリのパス。launcher が作り、`launch.json` と `proxy.log` を置く
+- 同じ条件で比べる run は、起動前に端末の大きさ（行・桁）をそろえる。大きさが違えば別の条件になる
 - 実行中に端末の大きさを変えない。sandbox は `--new-session` で操作者の端末セッションと分けているので、大きさを変えても sandbox の中の CLI に通知が届かない
 
 sandbox の中の argv は、`INTERACTIVE_FLAGS` に続けて `--` と harness の `_prompt` の文を初期 prompt として渡す。
@@ -94,7 +95,7 @@ sandbox の中の argv は、`INTERACTIVE_FLAGS` に続けて `--` と harness �
 - `--new-session` を付ける（操作者の制御端末と端末セッションを共有しない）。`TERM` を渡す。標準入出力をファイルに流さず TTY を引き継ぐ。期限で殺さない
 - 自動拒否ではなく、人が許可・拒否を返す
 
-launcher が `launch.json` に書くもの: `condition`・`condition_sha256`・起動と終了の時刻（UTC）の `started_at`・`ended_at`・CLI の終了コードの `cli_exit_code`・native Agent の種類の `agent_type`（作業で決まり、作業は `condition` の `task` に入っているので `condition` の外に書く）・`proxy`（`allowed_connections`・`denied_hosts`）。`condition` のキーは harness と同じもの（`arm`・`checkout`・`cli_sha256`・`cli_version`・`fixture_sha256`・`flags`・`interaction`・`model`・`permission_mode`・`reference_sha256`・`role`・`rules`・`settings_layers`・`shell`・`source_sha`・`task`）に `harness_sha256`・`term`・`launcher_sha256` を足したもの。`term` は sandbox に実際に渡す `TERM` の値（未設定のときは既定の `xterm-256color`）、`launcher_sha256` は `launch.py` 自体の生バイトの SHA-256。`flags` は対話のフラグ、`interaction` は `interactive`、`permission_mode` は起動フラグの値（対話では stream の `init` を観測しないので、その旨を記録に書く）、`rules.ask` は実際に置いた規則。TTY 出力は採らない。
+launcher が `launch.json` に書くもの: `condition`・`condition_sha256`・起動と終了の時刻（UTC）の `started_at`・`ended_at`・CLI の終了コードの `cli_exit_code`・native Agent の種類の `agent_type`（作業で決まり、作業は `condition` の `task` に入っているので `condition` の外に書く）・`proxy`（`allowed_connections`・`denied_hosts`）。`condition` のキーは harness と同じもの（`arm`・`checkout`・`cli_sha256`・`cli_version`・`fixture_sha256`・`flags`・`interaction`・`model`・`permission_mode`・`reference_sha256`・`role`・`rules`・`settings_layers`・`shell`・`source_sha`・`task`）に `harness_sha256`・`term`・`tty_size`・`launcher_sha256` を足したもの。`term` は sandbox に実際に渡す `TERM` の値（未設定のときは既定の `xterm-256color`）、`tty_size` は標準出力の TTY の開始時の行数（`lines`）と桁数（`columns`。標準出力が TTY でないなど、大きさを読めないときは `tty_size` が `null`）、`launcher_sha256` は `launch.py` 自体の生バイトの SHA-256。`flags` は対話のフラグ、`interaction` は `interactive`、`permission_mode` は起動フラグの値（対話では stream の `init` を観測しないので、その旨を記録に書く）、`rules.ask` は実際に置いた規則。TTY 出力は採らない。
 
 起動時の trust などの確認はシェル承認ではない。run の欄の「起動時の確認」に別に記録し、件数に入れない。
 
@@ -195,6 +196,6 @@ CLI が終わると、launcher は使い捨て HOME の `.claude/projects` の�
 
 launcher が自前で持つ bwrap の束縛と `condition` のキーは、harness `78a055d4` の `_launch`・`run_trial` の `condition` を元にした写しである。harness は `--harness-dir` から実行時に読み込む（モジュールの先頭では import しない。harness の無い checkout でも `launch.py` の収集・型検査・テストが通るようにするため）。別の版の harness を `--harness-dir` に渡すときは、その版の `_launch` の束縛と `condition` のキーを launcher と比べ、違いがあれば launcher を直すか、違いを記録の条件の要約に書く。`harness_sha256` が変わったことだけで隔離が同じとはみなさない。
 
-#1327 は、修正後の SHA（`--source-sha`）・それに対応する harness の版（`--harness-dir`）・腕（`--arm new`）を指定して、同じ launcher で測れる。使った組み合わせは、既存の条件項目（`arm`・`task`・`source_sha`・`fixture_sha256`）と、追加の項目 `harness_sha256`（`--harness-dir` から実際に使う `run_trial.py` と `allow_proxy.py` の生バイトの SHA-256 を、ファイル名をキーにした object）・`term`（sandbox に実際に渡す `TERM` の値）・`launcher_sha256`（`launch.py` 自体の生バイトの SHA-256）で fingerprint に入る。harness の版は prompt・fixture の準備と接続先の許可リストを決めるので、同じ条件の証拠に混ぜないために fingerprint に入れる（`protocol.md` の「skill/helper SHA」に当たる。起動フラグ・hook の項目ではない）。`term` と `launcher_sha256` も、表示の前提と起動の束縛が違う run を区別できるように fingerprint に入れる。この修正より前の `records/` の fingerprint は、この 2 項目を含まない版（`63fe575f` の `launch.py`）で算出したものである。
+#1327 は、修正後の SHA（`--source-sha`）・それに対応する harness の版（`--harness-dir`）・腕（`--arm new`）を指定して、同じ launcher で測れる。使った組み合わせは、既存の条件項目（`arm`・`task`・`source_sha`・`fixture_sha256`）と、追加の項目 `harness_sha256`（`--harness-dir` から実際に使う `run_trial.py` と `allow_proxy.py` の生バイトの SHA-256 を、ファイル名をキーにした object）・`term`（sandbox に実際に渡す `TERM` の値）・`tty_size`（標準出力の TTY の開始時の行・桁数。読めなければ `null`）・`launcher_sha256`（`launch.py` 自体の生バイトの SHA-256）で fingerprint に入る。harness の版は prompt・fixture の準備と接続先の許可リストを決めるので、同じ条件の証拠に混ぜないために fingerprint に入れる（`protocol.md` の「skill/helper SHA」に当たる。起動フラグ・hook の項目ではない）。sandbox に入るホスト由来の表示条件（`TERM` と TTY の開始時の行・桁数）はすべて fingerprint に入れる。`launcher_sha256` は起動の束縛が違う run を区別できるように fingerprint に入れる。既存の `records/` の fingerprint は、`term`・`tty_size`・`launcher_sha256` を含まない版（`63fe575f` の `launch.py`）で算出したものである。
 
 無人の run や別の条件の fingerprint の記録を流用しないこと。
