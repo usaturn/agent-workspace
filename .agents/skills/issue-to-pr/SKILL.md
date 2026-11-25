@@ -1301,7 +1301,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 
    表のうちマージしていない行で終えるときは、[pr-review-fix-loop の「最終報告」](../pr-review-fix-loop/SKILL.md#最終報告)の「未マージで終わる起動」の項目も最終報告に書く。5 章の実行記録の request の `stops` に入れる未マージの停止の `reason` には、停止の理由に続けて同じ箇所の「公開できる要約」を書く。別のコメントは足さない。実行記録を投稿できず短い状況コメントに進む場合も、同じ要約を使う。
 
-   **マージ済みの run の終了:** 実効の `result.merged` が真の run では、`outcome`（`no_fix_needed`・`stopped`）によらず、最後の run の最後のサイクルの finalize の結果 `<run_dir>/cycle-<n>.finalize.json` を読む（`n` は `status --run` の `cycles` の最後。6 の「新しい run」と同じ読み方）。ループの `cycle-end`・`status` の出力は `merge` を含まないので、このファイルから読む。
+   **マージ済みの run の終了:** 実効の `result.merged` が真の run では、`outcome`（`no_fix_needed`・`stopped`）によらず、最後の run の最後のサイクルの finalize の結果 `<run_dir>/cycle-<n>.finalize.json` を読む（`n` は `status --run` の `cycles` の最後。6 の「新しい run」と同じ読み方）。ループの `cycle-end`・`status` の出力は `merge` を含まないので、このファイルから読む。照合先がある run（run のディレクトリに `merge-target.json` がある run）では finalize は関連 Issue を閉じず（結果の `issues` は空）、対象 Issue の記録と close は終端だけが行う。既定の branch では GitHub が閉じる語の Issue をマージで自動で閉じる。
 
    - 結果に `merge` があり、`merge.base` が `BASE` と一致するときだけ、下の「対象 Issue の記録と close」を行う。`stopped` でも、Issue の更新の段階で止まった（`merge` がある）なら行う。`merge` があっても `merge.base` が `BASE` と一致しないときは行わず、マージ後の後続処理の失敗として `stops` に残す。
    - 結果に `merge` が無いとき:

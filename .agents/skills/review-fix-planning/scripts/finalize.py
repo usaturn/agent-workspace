@@ -1354,13 +1354,16 @@ def _finalize(
         if merge is not None:
             result["merge"] = merge
         step = "post-merge closing issues"
-        for number in closing_issues(view, repo):
-            issue = call(f"Issue #{number} state", lambda number=number: view_issue(active, repo, number))
-            if issue.get("state") == "OPEN":
-                issue = call(f"Issue #{number} close", lambda number=number: _close_issue(active, repo, number))
-            if issue.get("state") != "CLOSED":
-                raise Stop("external: 関連IssueがCLOSEDになったことを確認できない", ops=("issue",))
-            result["issues"].append(number)
+        # 照合先がある run（issue-to-pr の --merge）の対象 Issue は、
+        # 書き込みの直前に claim を照合する終端が記録して閉じる。
+        if base is None:
+            for number in closing_issues(view, repo):
+                issue = call(f"Issue #{number} state", lambda number=number: view_issue(active, repo, number))
+                if issue.get("state") == "OPEN":
+                    issue = call(f"Issue #{number} close", lambda number=number: _close_issue(active, repo, number))
+                if issue.get("state") != "CLOSED":
+                    raise Stop("external: 関連IssueがCLOSEDになったことを確認できない", ops=("issue",))
+                result["issues"].append(number)
         result["outcome"] = "no_fix_needed"
     except Stop as error:
         note_stop(error)
