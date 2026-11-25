@@ -739,19 +739,15 @@ def _merged_at_head(view: Mapping[str, Any], head: str) -> bool:
     return view.get("state") == "MERGED" and bool(view.get("mergedAt")) and view.get("headRefOid") == head
 
 
-def _request_merge(
-    repo: str, pr: int, head: str, *, runner: Any, read_view: Callable[[], dict[str, object]], recovery: _Recovery
+def _confirm_merged(
+    read_view: Callable[[], dict[str, object]],
+    head: str,
+    *,
+    recovery: _Recovery,
+    delays: tuple[int, ...],
+    detail: str | None,
 ) -> dict[str, object]:
-    """マージ済みと確認した PR を返す。間をおいて復帰した場合は履歴に残す。"""
-    detail: str | None = None
-    delays = (0, 5, 10)
-    try:
-        # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
-        poster.run_gh(["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=runner)
-    except (poster.CommentError, OSError, ValueError) as error:
-        detail = str(error)
-        delays = (5, 10)
-    # 要求が失敗してもマージ済みのことがある。以降は PR を読むだけで、要求を再送しない。
+    """同じ HEAD のマージを読み取りだけで確かめる。確かめられなければ待ち（merge_unconfirmed）で止まる。"""
     for delay in delays:
         if delay:
             recovery.sleep(delay)
@@ -767,11 +763,40 @@ def _request_merge(
                 return view
     recovery.note("reconcile:merge", "reconcile", resolved=False)
     raise Stop(
-        "external: マージの要求の後にマージ済みを確認できない",
+        "external: 同じ HEAD のマージ済みを確認できない",
         ops=("merge_unconfirmed",),
         blocked_by="merge_unconfirmed",
         detail=detail,
     )
+
+
+def _request_merge(
+    repo: str,
+    pr: int,
+    head: str,
+    *,
+    runner: Any,
+    read_view: Callable[[], dict[str, object]],
+    recovery: _Recovery,
+    attempts: _Attempts,
+) -> dict[str, object]:
+    """マージ済みと確認した PR を返す。間をおいて復帰した場合は履歴に残す。"""
+    detail: str | None = None
+    delays: tuple[int, ...] = (0, 5, 10)
+    attempts.record_merge(requested=True)  # AttemptSaveError なら要求しない
+    try:
+        # loopの最終化と同じmerge commit。squashは祖先関係によるマージ済みの判定で未取り込みに見える。
+        poster.run_gh(["pr", "merge", str(pr), "--repo", repo, "--merge", "--match-head-commit", head], runner=runner)
+    except OSError as error:
+        # gh を起動できず、要求は送っていない
+        attempts.clear_merge()
+        detail = str(error)
+        delays = (5, 10)
+    except (poster.CommentError, ValueError) as error:
+        detail = str(error)
+        delays = (5, 10)
+    # 要求が失敗してもマージ済みのことがある。以降は PR を読むだけで、要求を再送しない。
+    return _confirm_merged(read_view, head, recovery=recovery, delays=delays, detail=detail)
 
 
 class _ErrorInfo(TypedDict, total=False):
@@ -1077,6 +1102,17 @@ def _finalize(
         closing_issues(view, repo)
         posted_comment_id: int | None = None
         if merged:
+            try:
+                attempts.record_merge(requested=False)
+            except AttemptSaveError:
+                pass  # 書き込みは送らないので、記録できなくても続ける
+            existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
+            result["comment"] = {"comment_id": existing}
+        elif attempts.merge is not None:
+            # 前回マージを要求した、またはマージ済みを観測した。古い OPEN に見えても投稿・マージを送らない。
+            step = "post-merge confirmation"
+            view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
+            merged = True
             existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
             result["comment"] = {"comment_id": existing}
         else:
@@ -1129,11 +1165,20 @@ def _finalize(
                 closing_issues(view, repo)
                 step = "merge"
                 result["merge_requested"] = True
-                view = _request_merge(repo, pr, head, runner=active, read_view=read_view, recovery=recovery)
+                try:
+                    view = _request_merge(
+                        repo, pr, head, runner=active, read_view=read_view, recovery=recovery, attempts=attempts
+                    )
+                except AttemptSaveError as error:
+                    result.pop("merge_requested")
+                    raise Stop(
+                        "environment: マージの試行の記録を保存できない（マージを要求していない）",
+                        ops=("attempt_save",),
+                        detail=str(error),
+                    ) from None
         if not result.get("merge_requested"):
-            view = view_at("post-merge confirmation")()
-            if not _merged_at_head(view, head):
-                raise Stop("external: マージ済み状態と検証済みHEADの一致を確認できない", ops=("merge_unconfirmed",))
+            step = "post-merge confirmation"
+            view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
         merged = True
         result["merged"] = True
         if posted_comment_id is not None:
