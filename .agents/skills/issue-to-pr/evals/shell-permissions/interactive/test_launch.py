@@ -1,4 +1,5 @@
-"""隔離した対話起動の sandbox が外れないことを、claude の代わりの探針の実行で確かめる。
+"""隔離した対話起動の sandbox が外れないことを claude の代わりの探針の実行で、条件 fingerprint が
+端末の条件を区別することを偽 harness での起動で確かめる。
 
 実 Claude・proxy の接続先・TUI は使わない。bwrap が使えない環境では失敗する（skip にしない）。
 """
@@ -6,6 +7,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -81,3 +84,123 @@ def test_sandbox_keeps_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         "interfaces": "lo",
         "session": "new",
     }
+
+
+# fingerprint の確認用の最小の偽 harness。実 harness（#1327）の代わりで、fixture の SHA-256 は
+# 内容だけから決める（実行ごとの一時パスや時刻を含めない）。
+_FAKE_RUN_TRIAL = '''\
+"""launch.py が名前で取り出す関数・定数だけを持つ偽 harness。"""
+
+import hashlib
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+CONTROL_COMMAND = "echo CONTROL_1327"
+REFERENCES = ()
+
+
+def _write_fixture(fixture: Path, source: Path, task: str) -> None:
+    shutil.copytree(source, fixture)
+
+
+def _setup(arm: str, task: str, fixture: Path, work: Path) -> SimpleNamespace:
+    return SimpleNamespace(env={}, child="child", agent_type="general-purpose", paths={})
+
+
+def _home(base: Path, credentials: Path, claude_json: Path, task: str) -> Path:
+    home = base / "home"
+    (home / ".claude").mkdir(parents=True)
+    return home
+
+
+def _prompt(setup: object) -> str:
+    return "probe"
+
+
+def _tree_sha256(tree: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(tree.rglob("*")):
+        if path.is_file():
+            digest.update(str(path.relative_to(tree)).encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _proxy_summary(log: Path) -> dict[str, object]:
+    return {"allowed_connections": [], "denied_hosts": []}
+'''
+
+_FAKE_ALLOW_PROXY = """\
+import sys
+import time
+from pathlib import Path
+
+Path(sys.argv[1]).touch()
+while True:
+    time.sleep(1)
+"""
+
+
+def test_fingerprint_separates_term(tmp_path: Path) -> None:
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    (harness / "run_trial.py").write_text(_FAKE_RUN_TRIAL, encoding="utf-8")
+    (harness / "allow_proxy.py").write_text(_FAKE_ALLOW_PROXY, encoding="utf-8")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "task.md").write_text("fixture\n", encoding="utf-8")
+    credentials = tmp_path / "credentials.json"
+    credentials.write_text("{}\n", encoding="utf-8")
+    claude_json = tmp_path / "claude.json"
+    claude_json.write_text("{}\n", encoding="utf-8")
+    launch_py = Path(__file__).with_name("launch.py")
+
+    def fingerprint(term: str | None) -> str:
+        env = {key: value for key, value in os.environ.items() if key != "TERM"}
+        if term is not None:
+            env["TERM"] = term
+        out = tmp_path / f"out-{term if term is not None else 'unset'}"
+        subprocess.run(
+            [
+                sys.executable,
+                str(launch_py),
+                "--task",
+                "checkout",
+                "--arm",
+                "old",
+                "--source-root",
+                str(source),
+                "--source-sha",
+                "0" * 40,
+                "--harness-dir",
+                str(harness),
+                "--claude",
+                "/usr/bin/true",
+                "--credentials",
+                str(credentials),
+                "--claude-json",
+                str(claude_json),
+                "--out",
+                str(out),
+            ],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=60,
+        )
+        launch = json.loads((out / "launch.json").read_text(encoding="utf-8"))
+        value = launch["condition_sha256"]
+        assert isinstance(value, str)
+        return value
+
+    xterm = fingerprint("xterm-256color")
+    dumb = fingerprint("dumb")
+    unset = fingerprint(None)
+    # TERM だけが違う起動は区別でき、未設定は既定値を渡した起動と同じ条件になる。
+    assert xterm != dumb
+    assert unset == xterm

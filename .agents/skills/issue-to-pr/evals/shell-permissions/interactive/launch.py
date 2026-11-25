@@ -166,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     claude = Path(args.claude).resolve()
     source = Path(args.source_root).resolve()
     harness_dir = Path(args.harness_dir).resolve()
+    # sandbox に渡す TERM と condition に記録する TERM は同じ値にする（表示の前提を fingerprint で区別する）。
+    term = os.environ.get("TERM", "xterm-256color")
 
     spec = importlib.util.spec_from_file_location("cc_interactive_harness", harness_dir / "run_trial.py")
     if spec is None or spec.loader is None:
@@ -215,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                     work=work,
                     sock=sock,
                     env=setup.env,
-                    term=os.environ.get("TERM", "xterm-256color"),
+                    term=term,
                     prompt=make_prompt(setup),
                 ),
                 check=False,
@@ -237,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             "flags": INTERACTIVE_FLAGS,
             "permission_mode": "default",
             "shell": SHELL,
+            "term": term,
             "role": "agent-tool",
             "checkout": "fixture",
             "interaction": "interactive",
@@ -262,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
                 "run_trial.py": sha256_file(harness_dir / "run_trial.py"),
                 "allow_proxy.py": sha256_file(harness_dir / "allow_proxy.py"),
             },
+            # 対話用の起動を組み立てる launcher 自体の版（harness_sha256 は harness の 2 ファイルだけ）。
+            "launcher_sha256": sha256_file(Path(__file__).resolve()),
         }
         condition_sha256 = hashlib.sha256(
             json.dumps(condition, sort_keys=True, separators=(",", ":")).encode()
