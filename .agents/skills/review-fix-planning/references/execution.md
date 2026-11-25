@@ -209,7 +209,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --owner "$PREVIOUS_ROUND_DIR" --recover-from "$PREVIOUS_REVIEW_RUN"
 ```
 
-**再開時の所有。** 前の `ROUND_DIR` を `--owner` に渡してよいのは、次の 2 つがそろうときだけとする。(1) `$REVIEW_DIR/verified/round-dirs.jsonl` に、その完全パスと完全一致する `round_dir` と同じ `pr` の行がある（通常入口の作成の記録）。(2) その行の `run` が、再開元として独立に特定した run と一致する。ループではロック・`LOOP_CHAIN`・`status --run` で特定した引き継ぐ run の `run_dir`、単独実行では停止の報告に書いた `ROUND_DIR` の完全パス。拒否の `actual`、証跡・出力の `owner_id` は作成の記録や再開元の代わりにしない。どちらかが欠ける `ROUND_DIR` には `--owner` を付けず、他者の記録と同じく保全する。「PR全体の自己レビュー」の節の再開時の所有の規則にある根拠（会話に残した作成結果、`LOOP_CHAIN` が指す `cycle-<n>.json`・`role_runs`、停止時に報告した完全パス）は (2) の再開元を特定する手段として使い、作成の記録が無い `ROUND_DIR` にはそれらの根拠があっても `--owner` を付けない（この節の規則を優先する）。
+**再開時の所有。** 前の `ROUND_DIR` を `--owner` に渡してよいのは、次の 2 つがそろうときだけとする。(1) `$REVIEW_DIR/verified/round-dirs/<その ROUND_DIR の名前>.json` があり、その `round_dir` が完全パスと完全一致し、`pr` が同じ（通常入口の作成の記録）。(2) その記録の `run` が、再開元として独立に特定した run と一致する。ループではロック・`LOOP_CHAIN`・`status --run` で特定した引き継ぐ run の `run_dir`、単独実行では停止の報告に書いた `ROUND_DIR` の完全パス。拒否の `actual`、証跡・出力の `owner_id` は作成の記録や再開元の代わりにしない。どちらかが欠ける `ROUND_DIR` には `--owner` を付けず、他者の記録と同じく保全する。「PR全体の自己レビュー」の節の再開時の所有の規則にある根拠（会話に残した作成結果、`LOOP_CHAIN` が指す `cycle-<n>.json`・`role_runs`、停止時に報告した完全パス）は (2) の再開元を特定する手段として使い、記録の無い `ROUND_DIR` にはそれらの根拠があっても `--owner` を付けない（この節の規則を優先する）。
 
 復旧してよいかは helper が判定する（`.agents/recoverable-failures.md`）。予約の証跡 `<planning_file>.reservation` と前回の出力先から未実施と判定したときだけ、復旧の記録 `<planning_file>.recovery` を planning の隣に残して起動する。planning は書き換えず予約は 1 件のまま。証跡と復旧の記録は中身が JSON でも名前に `.json` を付けない（`review_findings.py stats` は `verified/*.json` をすべて検査する）。復旧の記録を残したら起動に失敗しても復旧を重ねない。
 

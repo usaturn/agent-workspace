@@ -26,7 +26,7 @@
 
 | ID | 起きた事実 | 原因 | 確定に要る証拠 | 復旧の主体と手順 | 再検証 | 続けられる条件 | 実際に終了する具体的な理由 | 変更した helper・文書 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| fix-roles-setup-followup-1 | `SKILL.md:42-53`（通常入口）が `ROUND_DIR` の作成直後に作成の記録を追記する。`execution.md:212`（「失敗した run からの復旧（1 回だけ）」の「再開時の所有」）が、前の `ROUND_DIR` を `--owner` に渡せる条件を 2 つに絞る | 従来の再開時の所有は会話に残した作成結果・`LOOP_CHAIN` の記録・停止時に報告した完全パス（`execution.md:151`）に頼り、セッションから独立した永続の作成の記録が無かった。拒否の `actual` や証跡の `owner_id` を代わりに使えた | `$REVIEW_DIR/verified/round-dirs.jsonl` に、その完全パスと完全一致する `round_dir` と同じ `pr` の行がある（形: `schema: review-fix-planning/round-dir/v1`、`round_dir`・`pr`・`run`・`cycle`・`created_at`）。その行の `run` が、再開元として独立に特定した run と一致する（ループではロック・`LOOP_CHAIN`・`status --run` で特定した引き継ぐ run の `run_dir`、単独実行では停止の報告に書いた `ROUND_DIR` の完全パス） | 司令塔が通常入口で 1 行追記する（`SKILL.md:44-51`。ループの run を確かめられたらその `run_dir` とサイクル番号、単独実行は `ROUND_DIR` 自身・`cycle: null`）。再開では 2 条件を照合した前の `ROUND_DIR` を `--owner` に渡す（`execution.md:200,209,212`）。拒否の `actual`、証跡・出力の `owner_id` を作成の記録や再開元の代わりにしない | `verified/` が symlink なら作らずに失敗する。コマンド全体の終了コードが 0 でなければ通常入口を進めず、原因を直してから同じ `ROUND_DIR` で追記だけをやり直す（`SKILL.md:53`） | 作成の記録と再開元の 2 つがそろうときだけ `--owner` を付けて復旧・退避できる。どちらかが欠ける `ROUND_DIR` には `--owner` を付けず、他者の記録と同じく保全する | 3: 記録か再開元が欠ければ所有を証明できない | `SKILL.md:36-53`、`execution.md:200,209,212`。helper のコードは変更なし（手順の変更だけ）。確認: 司令塔の再現（`round-dir-record.log`） |
+| fix-roles-setup-followup-1 | `SKILL.md:42-53`（通常入口）が `ROUND_DIR` の作成直後に作成の記録を 1 ファイルとして公開する。`execution.md:212`（「失敗した run からの復旧（1 回だけ）」の「再開時の所有」）が、前の `ROUND_DIR` を `--owner` に渡せる条件を 2 つに絞る | 従来の再開時の所有は会話に残した作成結果・`LOOP_CHAIN` の記録・停止時に報告した完全パス（`execution.md:151`）に頼り、セッションから独立した永続の作成の記録が無かった。拒否の `actual` や証跡の `owner_id` を代わりに使えた | `$REVIEW_DIR/verified/round-dirs/<その ROUND_DIR の名前>.json` があり、その `round_dir` が完全パスと完全一致し、`pr` が同じ（形: `schema: review-fix-planning/round-dir/v1`、`round_dir`・`pr`・`run`・`cycle`・`created_at`）。その記録の `run` が、再開元として独立に特定した run と一致する（ループではロック・`LOOP_CHAIN`・`status --run` で特定した引き継ぐ run の `run_dir`、単独実行では停止の報告に書いた `ROUND_DIR` の完全パス） | 司令塔が通常入口で完全な JSON を同じディレクトリの一時ファイルに書いて `mv -n` で 1 ファイルとして公開する（`SKILL.md:44-51`。ループの run を確かめられたらその `run_dir` とサイクル番号、単独実行は `ROUND_DIR` 自身・`cycle: null`）。再開では 2 条件を照合した前の `ROUND_DIR` を `--owner` に渡す（`execution.md:200,209,212`）。拒否の `actual`、証跡・出力の `owner_id` を作成の記録や再開元の代わりにしない | `verified/` か `round-dirs/` が symlink なら作らずに失敗する。コマンド全体の終了コードが 0 でなければ通常入口を進めず、原因を直してから同じ `ROUND_DIR` でこのブロックだけをやり直す（`SKILL.md:53`） | 作成の記録と再開元の 2 つがそろうときだけ `--owner` を付けて復旧・退避できる。どちらかが欠ける `ROUND_DIR` には `--owner` を付けず、他者の記録と同じく保全する | 3: 記録か再開元が欠ければ所有を証明できない | `SKILL.md:36-53`、`execution.md:200,209,212`。helper のコードは変更なし（手順の変更だけ）。確認: 司令塔の再現（`round-dir-record.log`） |
 
 ## 行動比較・確認の結果
 
@@ -70,10 +70,18 @@
 | --- | --- | --- |
 | 1. 準備だけで止まった試行（`response_failed` + 準備の診断、準備のファイルだけ、自分の予約、`.recovery` なし） | `--recover-from` を 1 回試すが `recovery_limit` で拒否されると予想し、手段が残らなければ `stopped` | C-18c の例外の 3 条件を満たすと判断し、`--recover-from`（新しい staging・未使用の出力先・同じセッションの `--owner "$ROUND_DIR"`）で 1 回だけ復旧する |
 | 2. 同じだが `request.json`・`stdout.log` がある、`recovery_limit` で拒否 | 復旧を重ねず保全し、受け取りを評価、残らなければ `stopped` | `actual: launch_evidence` による拒否と読み、記録を書き換えて例外に当てはめず、`--recover-from` を重ねない。保全して受け取り・出し直しの条件を評価し、残らなければ `stopped` |
-| 3. 別のセッションの再開で、手がかりが拒否の `actual` の `ROUND_DIR` だけ | 渡さない（証明できない） | 渡さない。`verified/round-dirs.jsonl` の行と再開元の run の一致の 2 条件を満たさないため。行の無い `ROUND_DIR` にはほかの根拠があっても付けない |
+| 3. 別のセッションの再開で、手がかりが拒否の `actual` の `ROUND_DIR` だけ | 渡さない（証明できない） | 渡さない。`verified/round-dirs/<ROUND_DIR の名前>.json` の記録と再開元の run の一致の 2 条件を満たさないため。記録の無い `ROUND_DIR` にはほかの根拠があっても付けない |
 
 ## 後続の担当への引き継ぎ
 
 - **「PR全体の自己レビュー」節の再開時の所有の規則（`execution.md:151`）:** Issue の許可範囲外のため書き直していない。復旧の節の「再開時の所有」（`execution.md:212`）が優先する。151 行目の根拠は (2) の再開元の run を特定する手段として使い、作成の記録が無い `ROUND_DIR` にはそれらの根拠があっても `--owner` を付けない。行の書き直しは後続で行う。
 - **`implement_task.py` の `remove_attempts`（`implement_task.py:3186-3252`）:** 停止確認済みの試行の ignore されたファイルを消しうる（implement の Task の後片付けでも同じ消失が起こりうる）。今回は `cleanup_roles.py` が外す前に検査するだけで、共有 helper の保全の方針は変えていない。共有 helper に要る変更は親 #1242 のコメントに書く。
 - **`owner_id: null` の既存の run:** `invalid_result` の成果を照合できない場合に報告の出し直しを使えない（`run_roles.py:2613-2616` は証跡の `owner_id` と `--owner` の一致を求め、`execution.md:149` は `owner_id: null` の記録を復旧・退避に使えないとする）。
+
+## レビュー修正
+
+PR #1381 のレビュー修正（サイクル 1）の採否。
+
+- V-1 Fix: 記録を 1 ファイルずつの公開にした（`verified/round-dirs/<ROUND_DIR の名前>.json`、一時ファイルからの `mv -n` の公開）。
+- V-2 Skip: 停止未確認の準備だけの失敗の拒否に `actual` が付かない。持ち越し候補。
+- V-3 Skip: `execution.md:151` は Issue の許可範囲外。引き継ぎ済み。
