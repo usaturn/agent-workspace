@@ -1318,6 +1318,7 @@ def _decision_context(
     matched: Mapping[str, experiments.ResponseRecord],
     gold_ids: set[str],
     responses_incomplete: tuple[str, ...],
+    arm_unmeasured: tuple[str, ...] = (),
 ) -> experiments.DecisionContext:
     held_out = [rec for rec in matched.values() if rec.split == "held_out"]
     sent = sum(1 for rec in held_out if rec.status == "sent")
@@ -1348,6 +1349,7 @@ def _decision_context(
         missing_gold_cases=missing_cases,
         eligible_count=eligible,
         responses_incomplete=responses_incomplete,
+        arm_unmeasured=arm_unmeasured,
     )
 
 
@@ -1507,7 +1509,13 @@ def _build_summary(
         self_check=self_check,
         gaps=gaps,
     )
-    context = _decision_context(dataset, matched.by_case, set(held_out_gold), gaps.responses_incomplete)
+    context = _decision_context(
+        dataset,
+        matched.by_case,
+        set(held_out_gold),
+        gaps.responses_incomplete,
+        tuple(sorted(set(gaps.b_unmeasured) | set(gaps.j_unmeasured))),
+    )
     decision, reasons = experiments.decide(conditions, context=context)
     fallback_section["actual"] = {
         "targets": metrics.fallback_targets,

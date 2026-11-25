@@ -871,6 +871,7 @@ class DecisionContext(_Base):
     missing_gold_cases: tuple[str, ...] = ()
     eligible_count: int = Field(ge=0)
     responses_incomplete: tuple[str, ...] = ()
+    arm_unmeasured: tuple[str, ...] = ()
 
 
 def _arms_by_case(dataset: Dataset) -> dict[str, dict[str, ArmRow]]:
@@ -1451,7 +1452,8 @@ def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tupl
     """Spec 5.8 の順で全体を決め、 ``(判定, 理由)`` を返す。
 
     held-out の照合した記録に sent が 1 件も無いとき、または照合した記録の無い適格ケースが
-    あるとき（R2、収集が完了していない）は比較未成立（アクセスの失敗だけなら ``blocked_access`` 、
+    あるとき（R2、収集が完了していない）、必要な arm の行が無い・``not_run`` の適格ケースがあるとき
+    （R1、測定が完了していない）は比較未成立（アクセスの失敗だけなら ``blocked_access`` 、
     それ以外は ``insufficient_data`` ）とし、``no_go`` や ``go`` を出さない。
     """
     by_name = {condition.name: condition for condition in conditions}
@@ -1469,6 +1471,10 @@ def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tupl
     if context.responses_incomplete:
         # R2: 照合した記録の無い適格ケースがある（収集の途中）なら比較は未成立。no_go/go を確定しない
         reasons.append("応答の記録が無い適格ケースがある（収集が完了していない）")
+    if context.arm_unmeasured:
+        # R1: 必要な arm の行が無い・not_run の適格ケースがあれば比較は未成立。U から外れたケースで
+        # precision・coverage などが fail になっても no_go/go を確定しない
+        reasons.append("必要な arm の行が無い・not_run の適格ケースがある（測定が完了していない）")
     freeze = by_name.get("freeze_match")
     if freeze is None or freeze.status != "pass":
         reasons.append("凍結の照合が pass でない")

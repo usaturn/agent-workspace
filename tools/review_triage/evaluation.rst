@@ -276,7 +276,7 @@ gold.jsonl・arms.jsonl・timing.jsonl
 
 ``status`` は ``completed`` ・ ``abstained`` ・ ``failed`` ・ ``not_run`` ・ ``fallback`` のどれか。
 J の工程は適格ケースごとに ``jev_assisted`` か ``jev_assisted_fallback`` の行を少なくとも 1 つ書く。
-行が無いケースは J の欠測（失敗）として数える。
+最終判断に必要な行が無い・ ``not_run`` のケースは測定未完了として扱う（下記の測定の完全性の R1）。
 
 ``timing.jsonl`` は ``{"event_id", "case_id" | null, "arm": "B" | "J" | "shared", "stage", "start", "end", "active_seconds", "concurrency_group" | null, "allocation" | null, "missing_reason" | null}`` 。
 ``stage`` は ``shared_prepare`` ・ ``jev`` ・ ``judge`` ・ ``fallback`` ・ ``recheck_retry`` ・ ``store`` 。
@@ -596,7 +596,8 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
 - macro-F1 = held-out の共通の適格ケースでの 4 クラスの F1 の単純平均。
   有効な最終判断が無いケース（J の失敗、復帰の行が無い・無効）をその正解クラスの FN にする。
   B の ``failed`` （実行して失敗した）も測定済みの誤りとして同じく FN にする。
-  ただし B の行の欠け・ ``not_run`` は FN でなく測定未完了（下記の測定の完全性）。
+  B の行の欠け・ ``not_run`` があれば条件 ``macro_f1`` は測定未完了（ ``unmeasured`` ）にする（下記の測定の完全性）。
+  summary.json の macro-F1 の値はそのケースを FN として計算した参考値で、判定には使わない。
   正解に無いクラスがあれば未測定。
 - 決定論の arm: 件数と状態を報告し、同じ共通の適格ケースで macro-F1 と反例の値を B・J と並べて出す（棄権は FN）。
   ``not_run`` を棄権や 0 点に読み替えない。Go の判定には使わない。
@@ -615,6 +616,8 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
   J の欠けで J の最終判断を使う条件（反例の保持・検出率・誤警告率・macro-F1・復帰・時間・重大反例の見逃し）を
   ``unmeasured`` にする。calibration の選択の段では B の欠けを ``b_unmeasured`` 、J の欠けを ``j_unmeasured`` の
   ``not_calibrated`` にする（ ``no_valid_threshold`` と混同しない）。
+  held-out で R1 の測定未完了のケースが 1 件でもあれば、判定の順の比較未成立（ ``insufficient_data`` ）とする
+  （提示されなかった助言が U から外れて precision・coverage などが fail になっても ``no_go`` にしない）。
 - R2（収集の途中）: 照合した応答の記録（sent・not_sent のどちらでも）が無い適格ケースが 1 件でもあれば収集が完了していない。
   held-out の既定の評価では判定の順の比較未成立（ ``insufficient_data`` ）とし、
   calibration（candidates・select の両段）では ``not_calibrated`` （理由 ``responses_incomplete`` ）にする。
@@ -689,6 +692,7 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
 #. ``insufficient_data`` （比較未成立）: held-out の照合した記録に ``sent`` が 1 件も無い（記録が無い・
    アクセス以外の理由の ``not_sent`` など。理由「held-out で送れたケースが無い」）、
    照合した応答の記録が無い適格ケースがある（R2、収集が完了していない。理由「応答の記録が無い適格ケースがある（収集が完了していない）」）、
+   必要な arm の行が無い・ ``not_run`` の適格ケースがある（R1、測定が完了していない）、
    ``freeze_match`` が ``pass`` でない、
    ``threshold.status`` が ``not_calibrated`` 、held-out の応答の実 model が校正の実 model と違うものを含む、または実 model が混合している。
    この場合は他の条件で ``no_go`` も ``go`` も出さない。 ``sent`` の記録が 1 件でもあれば「送れたケースが無い」には

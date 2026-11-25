@@ -1720,3 +1720,36 @@ def test_retry_interrupt_keeps_the_first_attempt_record(tmp_path: Path) -> None:
     assert records[0]["status"] == "sent"
     assert records[0]["attempt"] == 1
     assert cast("dict[str, object]", records[0]["outcome"])["ok"] is False
+
+
+def test_held_out_j_not_run_is_insufficient_data_not_no_go(tmp_path: Path) -> None:
+    # R1: 助言を提示するはずの J の行がすべて not_run だと、提示した助言の集合 U も空になり、
+    # U を使う条件（precision_n・coverage など）が fail になる。J の測定が完了していないのに
+    # no_go を出すのは表に出ない失敗なので、判定が比較未成立（insufficient_data）になることを確かめる。
+    # 適格 30 件・正解 4 クラス・凍結 pass・全件 sent・B は全件 completed にして、ほかの分岐を除く。
+    ids = [f"case-J{i:02d}" for i in range(1, 31)]
+    four = ["supports", "contradicts", "not_addressed", "insufficient_context"]
+    labels = [four[i % 4] for i in range(len(ids))]
+    root = write_dataset(
+        tmp_path / "ds", states=_held_out_rows(ids), gold=_gold(ids, labels), threshold=_CALIBRATED_THRESHOLD
+    )
+    arms: list[dict[str, object]] = []
+    for cid, label in zip(ids, labels, strict=True):
+        arms.append(
+            arm_row(
+                cid,
+                "current_judgment",
+                label=label,
+                status="completed",
+                record_sha256=hashlib.sha256(cid.encode()).hexdigest(),
+            )
+        )
+        arms.append(arm_row(cid, "jev_assisted", label=None, status="not_run"))
+    _write_jsonl(root / "arms.jsonl", arms)
+    resp = tmp_path / "responses.jsonl"
+    _write_jsonl(resp, [sent_record(root, cid, choice=label) for cid, label in zip(ids, labels, strict=True)])
+    out = tmp_path / "out"
+    assert run_default(root, resp, out, freeze=write_freeze(root, tmp_path)) == 0
+    summary = read_summary(out)
+    assert _sub(summary, "conditions", "freeze_match", "status") == "pass"
+    assert summary["decision"] == "insufficient_data"
