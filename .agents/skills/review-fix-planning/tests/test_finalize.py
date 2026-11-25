@@ -629,6 +629,7 @@ def test_recorded_merge_comment_read_failure_waits_for_reread(tmp_path: Path) ->
     assert actual["outcome"] == "stopped"
     assert actual["merged"] is True
     assert actual["blocked_by"] == "record_unconfirmed"
+    assert actual["rejection"]["scope"] == "recovery_required"
     assert gh.writes() == []
 
 

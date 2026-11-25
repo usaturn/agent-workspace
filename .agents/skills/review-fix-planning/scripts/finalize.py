@@ -775,6 +775,7 @@ class _ErrorInfo(TypedDict, total=False):
     observed: dict[str, Any]
     kind: str
     cause: str | None
+    uncertain: bool
 
 
 _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
@@ -811,7 +812,8 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
         "書き込みを送った後・送ったかもしれない記録がある・マージ済みを確かめた後の gh の読み取り"
         "（PR・コメント一覧・関連 Issue）の失敗、または投稿の成否が不明"
         "（60 秒以上おいて再実行。試行の記録があるので投稿せず照合だけを行う。読み直しは 2 回まで）。"
-        "投稿済みなら、同じ HEAD のマージと、保持したコメント ID・記録の一致を読み取りで確認できた場合に 1 回だけ",
+        "投稿済みなら、保持したコメント ID・記録の一致（マージ済みの経路では同じ HEAD のマージも）を"
+        "読み取りで確認できた場合に 1 回だけ",
         "照合できれば投稿済みとして続ける。マージ済みの経路では記録と履歴を照合し、Issue の更新だけを行う。"
         "投稿・マージは重ねない。上限に達したら止まる（条件 3）",
     ),
@@ -936,7 +938,12 @@ def build_rejection(
         target["observed"] = error_info["observed"]
     prior = result.get("rejection", {})
     kind = error_info.get("kind", prior.get("kind"))
-    recovery = "comment" in result or bool(result.get("merge_requested")) or kind in ("post_unknown", "patch_unknown")
+    recovery = (
+        "comment" in result
+        or bool(result.get("merge_requested"))
+        or kind in ("post_unknown", "patch_unknown")
+        or bool(error_info.get("uncertain"))
+    )
     preserved: list[dict[str, Any]] = []
     if "comment" in result:
         comment = result["comment"]
@@ -1222,6 +1229,7 @@ def _finalize(
     result["merged"] = merged
     if result["outcome"] == "stopped":
         error_info["step"] = step
+        error_info["uncertain"] = uncertain()
         result["rejection"] = build_rejection(result, error_info, ops, history=recovery.history)
     return result
 
