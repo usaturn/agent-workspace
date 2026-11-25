@@ -606,6 +606,32 @@ def test_known_manual_merge_is_not_lost_on_later_read_failure() -> None:
     assert gh.writes() == []
 
 
+def test_recorded_merge_comment_read_failure_waits_for_reread(tmp_path: Path) -> None:
+    # マージを要求した記録があるやり直しで、コメント一覧が一時的に読めなくても終端の停止にせず待ちにする。
+    attempts = tmp_path / "result.json.attempts.json"
+    attempts.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "repository": REPO,
+                "pr": PR,
+                "round": 1,
+                "reviewed_head": HEAD,
+                "post": None,
+                "merge": {"at": 0, "requested": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    gh = FakeGh(state="MERGED")
+    gh.list_fail_once = True
+    actual = mod.finalize(record(), "状況", checks(), runner=gh, attempts_path=attempts)
+    assert actual["outcome"] == "stopped"
+    assert actual["merged"] is True
+    assert actual["blocked_by"] == "record_unconfirmed"
+    assert gh.writes() == []
+
+
 def test_foreign_or_malformed_closing_issue_is_never_closed() -> None:
     gh = FakeGh()
     gh.view["closingIssuesReferences"] = [{"number": 901, "url": "https://github.com/other/repo/issues/901"}]
