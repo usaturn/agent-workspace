@@ -30,6 +30,8 @@ gh pr view <PR> --repo <repo> --json mergeable,mergeStateStatus,baseRefName,head
 
 読み取りに失敗したら標準エラーを読み、PR・リポジトリの指定の誤りは直し、一時的な失敗は間をおいて 1 回読み直す。人の認証・権限が実際に必要なら最終停止の条件 2、読み直しても対象や HEAD を確定できなければ最終停止の条件 3 とし、取り込まない。
 
+止まった run のディレクトリ（`start` の出力の `run_dir`）に `merge-target.json`（issue-to-pr から `--merge-into` 付きで始めた run が持つ照合先の記録）があるときは、読み直した `baseRefName` がその `base` と一致する場合だけ、下の取り込みへ進む。違えば、取り込み・push をせず、PR の向き先（base）も書き換えずに止まる（最終停止の条件 3）。9 節の push の直前にも同じ照合を行う。記録が無い run（単独起動など）は照合せず、従来どおり進む。
+
 - **`CONFLICTING`**: 条件 2 を満たす。`baseRefName`・`headRefName`・`headRefOid` を記録して進む。
 - **`UNKNOWN`**: `monitoring-long-tasks` で期限を決め、30 秒・1 分・2 分・4 分（計 7.5 分）の間隔で読み直す。期限まで `UNKNOWN` なら、`repository-ownership` で `TARGET_ROOT` を決め、5 節の手順で base を fetch して `BASE_SHA` を記録する。その checkout で `headRefOid` と `BASE_SHA` を 5 節の「ローカルの競合判定」で照合する。競合ありなら `UNKNOWN` が続いたことと判定に使った SHA・結果を記録し、条件 2 を満たすとして進む。競合なしなら下の `MERGEABLE` と同じに扱う。
   - fetch・SHA の読み取りに失敗したら 5 節の原因ごとの照合を行う。判定不能のときのやり直しも 5 節に従う。
@@ -219,13 +221,15 @@ git show --remerge-diff <merge commit> > "$SESSION/remerge-diff.log"
         - 5 節と同じく `git fetch origin <baseRefName>` の後に `refs/remotes/origin/<baseRefName>` を読み直す。fetch・SHA の読み取りに失敗したら 5 節の原因ごとの照合を行い、base が変わって 1 節に戻る場合も、5 節の最終停止の条件 2・3 に当たる場合も、先に 7 節で戻す。先端を読み直せて `BASE_SHA` から進んでいて 6 節の「base が進んでいたとき」の回数が残っていれば、7 節で戻して 5 節からやり直す。base のやり直しには数えるが、取り込みの回数には数えない。先端が進んでいないか、やり直しを使い切ったなら、base の修正を待つほかに正規の手段が無いため、7 節で戻して止まる（上記の最終停止の条件 4・5）。
      5. base だけでは失敗せず、解消・追随の範囲で直せない（base 側の変更か PR の差分に無い箇所の修正が要る）なら、6 節の食い違いとして 7 節で戻して止まる（最終停止の条件 4）。
    - 検証は省かず、入口やプロファイルを軽いものに変えない。
-4. **公開前の秘密検査（秘密検査を要する登録先だけ）**: commit 後・push 前に `repository-ownership` の `scan_before_push <name>` を実行する。マージ commit で入った内容も検査する。検査範囲は `origin/main..HEAD` である。統合用の branch は `main` から作られるので、この範囲は `origin/<base>..HEAD` を含み、検査の漏れは起きない。検査した commit SHA をそのまま push に使う。base 設定が無い登録先は、その規則の検査手順（`scan_commit_range` を使う）に従う。検査を緩めない。
+4. **公開前の秘密検査（秘密検査を要する登録先だけ）**: commit 後・push 前に `repository-ownership` の `scan_before_push <name> origin <baseRefName>` を実行する。マージ commit で入った内容も検査する。検査範囲は、PR の base（`origin/<baseRefName>`）から HEAD までである。`main` 以外の base に向けた PR も、その base を渡して検査する。検査した commit SHA をそのまま push に使う。base 設定が無い登録先は、その規則の検査手順（`scan_commit_range` を使う）に従う。検査を緩めない。
    - 検出したら場所で分ける。秘密の中身は報告・ログ・コメントに写さず、ファイル・行・規則の ID だけを控える。司令塔が解消・つなぎ・追随で足した行なら、6 節の「追随の修正」と同じ未 push の照合を行い、その行を直して `git commit --amend` する。この節の 1〜3 からやり直し、秘密検査を再実行する。それ以外（PR の既存の commit や base 側の内容）なら、公開済みかどうかにかかわらず漏えいの疑いがあるため、push せずに 7 節で戻して止まる（最終停止の条件 3）。
    - 検査を実行できなければ `scan_before_push` の出力を読み、`GIT_TRACE` などの診断の出力、設定の警告、`.gitleaksignore` の存在など、`repository-ownership` が案内する原因を直し、検査を緩めずに 1 回やり直す。原因を直せないか、やり直しても検査できなければ、秘密が無いことを確かめられないため push せずに止まる（最終停止の条件 3）。
 
 ## 9. push
 
 3 節の所要時間を記録から読めなかった場合は、push の直前にも残りが 60 分以上あることを確かめる。足りなければ 3 節のとおり push せず、7 節で戻して止まる（最終停止の条件 1: レビューを終える予算が足りない）。
+
+run のディレクトリに `merge-target.json` があるときは、push の直前に `gh pr view <PR> --repo <repo> --json baseRefName` で `baseRefName` を読み直し、その `base` と一致することを確かめる。違えば push せず、7 節で戻して止まる（最終停止の条件 3）。PR の向き先は書き換えない。記録が無い run は照合しない。
 
 ```bash
 git push origin HEAD:refs/heads/<headRefName>
@@ -251,7 +255,7 @@ git push origin HEAD:refs/heads/<headRefName>
 push の後は、9 節の照合を通したうえで、同じ起動（issue-to-pr の run、または利用者が起動した `/pr-review-fix-loop` の 1 回の起動）の中で、必ず新しい run を `start` から 1 つ始める（push した merge commit をレビューに通すため）。その run がまた競合で止まったら、1 節の上限まで、この手順を 1 節から繰り返す。
 
 - `start` の前に 1 節の `status`・`finish` の手順で前の run を閉じ、ロックの解放を確かめる。issue-to-pr の run では PR の HEAD と `PUSHED_SHA` の照合も行う（4 節・9 節）。
-- オプションは最初の run と同じもの（利用者が書いたものだけ。issue-to-pr は `--issue-number` も同じ）に、新しい取り込みがあれば `--base-merge <merge commit の完全な SHA>` を足す。`--max-cycles` を計算し直して足さない。利用者が書いていないオプションを足さない。
+- オプションは最初の run と同じもの（利用者が書いたものだけ。issue-to-pr は `--issue-number` と、`--merge-into` を付けた run なら `--merge-into` も同じ）に、新しい取り込みがあれば `--base-merge <merge commit の完全な SHA>` を足す。`--max-cycles` を計算し直して足さない。利用者が書いていないオプションを足さない。
 - `--controller-runtime`・`--controller-model` には、前の run の `run.json` の `controller` の `runtime`・`model` をそのまま渡す（未観測の値も同じ）。モデルを取り直さない。
 - **未レビューの取り込みの引き継ぎ**: 取り込み以外の理由で新しい run を始めるときも、前の run の `run.json` に `base_merge` があれば、`status --run <前の run_dir>` の `cycles` から `cycle: 1` の記録を読む。`state` が `planning` または `ended` で、`reviewers` に `verdict: accepted` があれば、レビューが済んでいるので、新しい取り込みが無い限り `--base-merge` は付けない。1 サイクル目が無い（`cycle-begin` で止まったなど）か、レビューが済んでいなければ、`start` に同じ `--base-merge <base_merge.commit>` を渡す。同じ値を引き継いだ run は 1 節の取り込みの上限に重ねて数えない。
 - `--base-merge` は `--issue-number` と同じく、司令塔がこの手順で渡す内部の文脈である。issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。
