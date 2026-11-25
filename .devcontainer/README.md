@@ -715,7 +715,7 @@ remote Docker daemon、ネットワーク、CLI 導入、Resonite 実機との�
 - 対象のコンテナを停止してから実行し、完了後に Dev Containers: Rebuild Container で作り直す。
 - コピー元は Windows 側で確認したフォルダの WSL 絶対パス（`/mnt/c/...` など。別ドライブでもよい）で、単一引用符で囲む。
   アポストロフィを含むパスは `"..."` で囲む。相対パス・Windows 形式のパスは受け付けない。
-- DLL は Resoniteの更新が終わり、コピー中にインストールが変わらない状態で実行する。
+- DLL は Resonite の更新が終わり、コピー中にインストールが変わらない状態で実行する。
 
 ```bash
 cd /path/to/agent-workspace   # この checkout（WSL ホスト側）
