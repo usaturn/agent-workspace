@@ -705,6 +705,43 @@ Windows フォルダへの symlink にする」）。`initialize.bash` はディ
 remote Docker daemon、ネットワーク、CLI 導入、Resonite 実機との往復（#1196）は対象外。
 既存の mount・導入設定・接続先は変えない。
 
+### 配置スクリプト（#1376）
+
+写真の受け口のリンクと managed DLL 一式の初回配置は、WSL ホストの
+`.devcontainer/setup-resonite-assets.bash` で資材ごとに 1 コマンドで行える。下の手動手順は補助として残す。
+前提は次のとおりで、スクリプトはこれらを確かめず、代わりに行うこともしない。
+
+- Docker daemon と同じ WSL の通常ユーザーのターミナルで実行する（コンテナの中・`sudo` では実行しない）。
+- 対象のコンテナを停止してから実行し、完了後に Dev Containers: Rebuild Container で作り直す。
+- コピー元は Windows 側で確認したフォルダの WSL 絶対パス（`/mnt/c/...` など。別ドライブでもよい）で、単一引用符で囲む。
+  アポストロフィを含むパスは `"..."` で囲む。相対パス・Windows 形式のパスは受け付けない。
+- DLL は Resoniteの更新が終わり、コピー中にインストールが変わらない状態で実行する。
+
+```bash
+cd /path/to/agent-workspace   # この checkout（WSL ホスト側）
+# 写真だけ（保存先は「写真の受け口を Windows フォルダへの symlink にする」の手順 1 で確認する）
+bash .devcontainer/setup-resonite-assets.bash photos '/mnt/c/Users/<user>/Pictures/Resonite'
+# DLL だけ（FrooxEngine.dll が直下にある、実際にプレイするインストールのディレクトリ）
+bash .devcontainer/setup-resonite-assets.bash managed '/mnt/c/Program Files (x86)/Steam/steamapps/common/Resonite/<FrooxEngine.dll のあるディレクトリ>'
+```
+
+両方使うときは 2 つのコマンドを続けて実行し、最後に 1 回作り直す。
+
+- `photos`: 受け口が未作成か空の実ディレクトリなら、指定したフォルダの実パスへの symlink にする。
+  同じ実ディレクトリへのリンクが既にあれば何も変えずに成功する。別のリンク先・切れたリンク・非空のディレクトリ・
+  ファイル・受け口自身の mount（旧方式の bind）は変えずに止まる。受け口自身・その中・その祖先（HOME など）の指定は、何も変えずに拒否する。
+  写真はコピーせず、保存先の中身も変えない。
+- `managed`: 指定したディレクトリ直下の通常ファイルの `*.dll` 一式（サブディレクトリは含まない）を、同じ親の一時領域へ
+  すべてコピーしてから受け口へまとめて移す。途中で失敗しても受け口に一部の DLL は残らず、原因を直して同じコマンドで
+  やり直せる。受け口は未作成か空の実ディレクトリに限り、既存の一式・symlink・mount は上書きしない。
+  版の照合はしない。
+
+作り直した後の確認は下の「利用者が行う確認」に従う。リビルドでは配置済みのホストの資材をそのまま使い、
+スクリプトを再実行する必要はない。DLL は配置したスナップショットのままで、Resonite の更新には追従しない。
+
+DLL を更新するときは、コンテナを停止し、旧一式を受け口の外へ退避してから（例: `mv -- "$HOME/.local/share/agent-workspace/resonite/managed" "$HOME/resonite-managed-old"`）
+同じ `managed` コマンドを実行し、作り直す。退避した旧一式は確認の後に利用者が片付ける。
+
 ### 写真の受け口を Windows フォルダへの symlink にする
 
 写真をライブで読む利用者は、WSL ホストの受け口 `$HOME/.local/share/agent-workspace/resonite/photos` を、
@@ -748,7 +785,8 @@ Windows のパスは空白や日本語を含みうるので、変数は常に引
    ```
 
    - 存在しない: 5 へ進む。
-   - 目的の保存先への symlink（`readlink -- "$photos"` が `$windows_photos` と同じ）: 作り直さず 6 へ進む。
+   - 目的の保存先への symlink（`[ "$(realpath -- "$photos")" = "$(realpath -- "$windows_photos")" ]` が成功する）: 作り直さず 6 へ進む。
+     配置スクリプト（上の「配置スクリプト（#1376）」）はリンク先を実パスで保存するので、`readlink` の文字列ではなく実パスで比べる。
    - 実ディレクトリ: 空なら `rmdir -- "$photos"` で外して 5 へ進む。`rmdir` は空でなければ失敗して
      止まるので、空かどうかは `rmdir` の成否で分かる。中身があれば作業を止め、bind で隠れていた既存の
      データを確かめて退避する。自動で削除しない。
@@ -757,7 +795,7 @@ Windows のパスは空白や日本語を含みうるので、変数は常に引
 
    ```bash
    ln -sT -- "$windows_photos" "$photos" &&
-     [ "$(readlink -- "$photos")" = "$windows_photos" ] &&
+     [ "$(realpath -- "$photos")" = "$(realpath -- "$windows_photos")" ] &&
      test -d "$photos" && echo "リンク先: $windows_photos"
    ```
 
