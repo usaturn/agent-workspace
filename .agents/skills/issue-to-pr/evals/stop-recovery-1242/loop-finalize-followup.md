@@ -1,7 +1,7 @@
 # loop-finalize-followup: 最終化の書き込みの重複・古い結果の採用・マージ後の確認の失敗の復旧（#1355）
 
-- 対象の版（実装時の PR の head の SHA）: （PR 作成後に記入）
-- 行番号を確かめた実装の commit: `456b4214336ae7397b9caed8f4c0c93eea9bdd91`（Task 1〜6 の実装と文書がそろった head）
+- 対象の版（実装を取り込んだ PR の head の SHA）: `e221273de078f7ee5b5a6cfb7faddae1bf0616a4`（レビュー修正を含む最後の実装の commit。この記入の commit 自身は含まない）
+- 行番号を確かめた実装の commit: `456b4214336ae7397b9caed8f4c0c93eea9bdd91`（Task 1〜6 の実装と文書がそろった head）。対象の版とは別の版で、その後のレビュー修正により `finalize.py`・`test_finalize.py` の行番号は対象の版とずれている（`loop.py`・`run_record.py` の行番号は対象の版でも同じ）
 - [照合した #1242 の付録](https://github.com/usaturn/agent-workspace/issues/1242#issuecomment-7074184076)の版: `8d5276e81b1ce3dc39eb9bdb317804bd504a8c77`
 - 作業の起点（`origin/main`）: `819148555f538b5ca30ec53341f4e00a035041bb`
 - 担当する付録の ID: なし。この子は付録の ID を持たない追補であり、下の行はすべて追加の箇所である。扱うのは Issue #1355 の項目 1・5・6・7・10 と、先行する #1352 の配線（通常の受け取り）・回収経路の持ち越し。
@@ -58,9 +58,24 @@ worktree の root で実行した。終了コード 0。
 
 この Task の変更は文書だけのため、新しいテストは書いていない（項目 7 の直す前の失敗は終端の `stopped` として表に出る失敗）。ruff・pyright の対象になる Python ファイルの変更は無い。
 
+### マージ前の通し確認（対象の版 `e221273d`）
+
+マージ前のレビューで、レビュアー 3 人が対象の版の隔離 worktree（`mktemp -d` のディレクトリの中。確認後に削除）で実行した。GitHub は PATH の先頭に置いた fake の `gh`（呼び出しをすべて記録）と一時 Git リポジトリで、実在の PR・Issue には書き込んでいない。再現スクリプトは commit していない。`finalize.py` と `loop.py` の `cycle-end`・`finish` は実際の CLI を起動し、`finalize.py` が出力した結果ファイルをそのまま `cycle-end` に渡した（`start`・`cycle-begin` だけは親を一時リポジトリにするため `loop.py` の関数を直接呼んだ）。
+
+| 流れ | 入力 | 結果 |
+| --- | --- | --- |
+| 投稿の成否不明（項目 5） | POST は届いたが応答を失い、一覧にも未反映 | `finalize.py` は `blocked_by: record_unconfirmed`（`comment` 無し）。`cycle-end` は終了コード 4 でサイクルを閉じず、ロックを保持。同じ `--result-file` の再実行は POST を送らず、一覧に反映された後の再実行で `no_fix_needed`。同じ `cycle-end` → `finish` が通り、ロックを解放。通算 POST 1・PATCH 0・マージの要求 1 |
+| マージ後の確認の失敗（項目 7） | マージの要求の後の `pr view` が失敗 | `blocked_by: merge_unconfirmed`。`cycle-end` は `finalize_pending` で拒否し、サイクルは `planning` のまま、ロックを保持。読み取りで同じ HEAD の `MERGED` を確かめた後の再実行は書き込みを `issue close` だけ送り `no_fix_needed`。`cycle-end` → `finish` が通る。通算 POST 1・マージの要求 1。`--issue-number` を付けた run でも同じ |
+| 確認できないまま打ち切る | 読み直しが失敗し続ける | 再実行しても POST・マージの要求は増えない。`finalize_pending` の案内どおりの `finish --abort` が通り、`stopped` で閉じてロックを解放 |
+| 前のサイクルの結果（項目 6） | 前の run の `finalize.py` が出力した `round: 1` の結果を、`round: 2` の記録を持つサイクルの置き場所に置く | `cycle-end` は終了コード 2（検査名 `round`）で拒否し、サイクルを閉じない。正しい `round` の結果は通る |
+| 連鎖の残り枠（項目 1） | 旧形式の run を含む連鎖の通算最後のサイクル。全 run に結果ファイル・試行の記録・同名のディレクトリを混在 | `loop-chain-status --current-run` は `cycles_used` 3・`max_cycles` 3（残り 0）。残り 1 の連鎖・単独起動は従来どおり。`finalize_pending` の間も `cycles_used` は増えない |
+| 失敗の位置の総当たり（項目 5・7） | 正常経路の `gh` の呼び出し 13 か所 × 失敗 5 種（届かず非 0 終了・届いて応答喪失・届かずデコード失敗・届いてデコード失敗・`OSError`）を 1 か所ずつ注入し、同じ `attempts_path` で最大 3 回やり直す | 全 65 通りで POST 1 回以下・PATCH 0・マージの要求 1 回以下。書き込みの前の失敗は待ちにならず `rejection.scope: operation`、書き込みの後の失敗は待ちで `recovery_required` |
+
+`execution.md` 3 章の `record_unconfirmed`・`merge_unconfirmed` の手順は、上の実際の結果（`comment` が無い待ちを含む）に対してそのまま実行できた。同じ版で、変更した 3 スキルのテスト 421 件成功、変更した Python ファイルの ruff・pyright は通過した。
+
 ### 未確認・担当外
 
-- **再現の範囲**: 隔離した再現は `finalize` 関数の呼び出しと `_finalize_pending_kind` の入力まで。結果を `cycle-end` に渡して `finalize_pending` で拒否する流れは `test_loop_state.py:272-298`（待ちの結果でサイクルを閉じない）が確かめる。待機の後の実際の再実行・実在の PR での復旧は実行していない。
-- **文書の行動比較**: `superpowers:writing-skills` の無し／ありの比較（条件 3 の文・`record_unconfirmed` の手順・作り直しの入口の照合）は Task 8（司令塔）で行う。
+- **再現の範囲**: 待ちの上限まで実時間で待つ流れ（`--wait-seconds`）、`wait_for: ci`・`mergeable` を実際の `finalize.py` の出力で通す流れ、単独起動の `--continue-from` での作り直し、実在の PR での復旧は実行していない。
+- **文書の行動比較**: `superpowers:writing-skills` の無し／ありの比較（条件 3 の文・`record_unconfirmed` の手順・作り直しの入口の照合。表の -1・-3 の「再検証」が Task 8 とするもの）は、実施の記録が無く未確認。代わりに、上の通し確認で手順が実際の結果に対して実行できることを確かめた。
 - **回収経路の配線**: -7 のとおり持ち越し。この子では通常の受け取りの置き換えだけを行った。
 - **実在の PR・Issue への書き込み・実担当の起動**: 行っていない。
