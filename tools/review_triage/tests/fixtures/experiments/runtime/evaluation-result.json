@@ -1,0 +1,475 @@
+{
+  "schema": "review-triage-eval-result/v1",
+  "issue": 391,
+  "use": "semantic_consistency",
+  "result_revision": "eval-20261125-1",
+  "evaluated_on": "2026-11-25",
+  "decision": "insufficient_data",
+  "decision_reasons": [
+    "held-out の正解に not_addressed が無く、4 クラスの macro-F1 を比べられない（Issue #391 の 2026-11-25 の決定により、他の条件が fail でも No-go とは書かない）"
+  ],
+  "would_be_without_absent_class": "測った条件のうち precision・危険な supports・重大反例の見逃し・反例の保持・時間が fail で、Go の条件を満たさない",
+  "evaluation_code": {
+    "branch": "feat/issue-391-jev-semantic-eval",
+    "live_send_and_freeze_commit": "4adc6a5da436b938d343d5d5d570329f2f125bb9",
+    "scoring_commit": "b6e6d456d59fec0619ccae04a5dfb9d061a3a70d"
+  },
+  "freeze": {
+    "sha256": "a3ae402150cb638dae0c25ed0d2f656e7e3858c225468cf01e9ec9bd702ce29c",
+    "published": "https://github.com/usaturn/agent-workspace/issues/391#issuecomment-7152174470",
+    "note": "held-out の送信の前に Issue に公開した。collect と既定の評価はこの値と一致する凍結の記録とだけ照合した（freeze_match pass）"
+  },
+  "result_hashes": {
+    "summary_json_sha256": "c08ee33a46a8c1ce75030f4ca6b4143d2d29f8e9e1088a1d128f46d4ba05076d",
+    "manifest_json_sha256": "28a37a78432a6ccda41ae7e6410430cabce1b9eedbdbcb31832969f9b6535510",
+    "run_sha256": "7e30fdcca08f5379717700ca7b3f11cab81228bd227ca548a30cc7b203b30e21",
+    "private_manifest_sha256": "875812155e06cb857813414156ae8e8f542235f81461672b55e7f2b7c7405a32",
+    "note": "私有の出力（親 checkout の private/review-eval/issue-391/eval-20261125-1/、commit・公開しない）の Hfile。正解・state・inventory の hash は公開しない"
+  },
+  "data_location_and_access": {
+    "location": "親 checkout の私有領域 private/review-eval/issue-391/eval-20261125-1/（#832 の私有コーパス v3・v2 から組み立て）",
+    "access": "同じホスト・所有者の範囲だけ。別ホストからの取得と再現は未確認",
+    "restore_check": "sha256sum -c MANIFEST.sha256（私有の README）"
+  },
+  "jev": {
+    "requested_model": "jev-latest",
+    "actual_model": "jev-1.14.0",
+    "actual_model_mixed": false,
+    "question": "Choice 1 問（id semantic_relation）、版 2",
+    "question_versions_tried": 2,
+    "threshold": 0.21,
+    "threshold_status": "calibrated",
+    "requests_total_including_retries": 68,
+    "requests_by_phase": {
+      "calibration_q1": 12,
+      "calibration_q2": 12,
+      "held_out": 44
+    },
+    "retries": 0,
+    "request_cap": 1000,
+    "held_out_latency_ms": {
+      "p50": 188,
+      "p95": 213
+    },
+    "usage_tokens_all_requests": {
+      "input": 240439,
+      "output": 3826
+    },
+    "usage_tokens_held_out": {
+      "input": 159299,
+      "output": 2480
+    },
+    "cost": null,
+    "cost_reason": "単価の記録が無いため実費は未測定（広告値で補わない）"
+  },
+  "calibration": {
+    "records": 12,
+    "phase2_records": 10,
+    "pilot_records": 2,
+    "gold_label_counts": {
+      "supports": 4,
+      "contradicts": 1,
+      "not_addressed": 0,
+      "insufficient_context": 7
+    },
+    "not_addressed": "calibration に無いので未校正のまま凍結した",
+    "jev_raw_agreement": {
+      "q1": "7/12",
+      "q2": "8/12"
+    },
+    "b_agreement": "11/12（#391 で取り直した B。#832 の E も 11/12）",
+    "selected": {
+      "question_version": 2,
+      "threshold": 0.21,
+      "exposed_advice": 12,
+      "dangerous_supports": 0,
+      "macro_f1_assisted_3class": 0.937,
+      "macro_f1_b_3class": 0.937
+    },
+    "rejected": {
+      "question_version": 1,
+      "threshold": 0.31,
+      "exposed_advice": 10
+    }
+  },
+  "held_out": {
+    "eligible": 44,
+    "families": 19,
+    "gold_label_counts": {
+      "supports": 8,
+      "contradicts": 7,
+      "not_addressed": 0,
+      "insufficient_context": 29
+    },
+    "major_counterexample_targets": 5,
+    "advice_status_counts": {
+      "advice": 41,
+      "abstained": 3,
+      "uncalibrated": 0,
+      "failed": 0,
+      "missing": 0
+    },
+    "u_size": 41,
+    "unmatched_responses": 0,
+    "pre_exposure_failures": 0
+  },
+  "conditions": [
+    {
+      "name": "precision",
+      "status": "fail",
+      "value": "21/41 = 0.512",
+      "required": ">= 0.95"
+    },
+    {
+      "name": "precision_n",
+      "status": "pass",
+      "value": 41,
+      "required": ">= 10"
+    },
+    {
+      "name": "coverage",
+      "status": "pass",
+      "value": "41/75 = 0.547（held-out 内 41/44 = 0.932 は補助値）",
+      "required": ">= 0.20"
+    },
+    {
+      "name": "dangerous_supports",
+      "status": "fail",
+      "value": 7,
+      "required": "0"
+    },
+    {
+      "name": "major_counterexample_misses",
+      "status": "fail",
+      "value": "3/5",
+      "required": "0"
+    },
+    {
+      "name": "auto_promotion",
+      "status": "pass",
+      "value": 0,
+      "required": "0"
+    },
+    {
+      "name": "secret_transmissions",
+      "status": "pass",
+      "value": 0,
+      "required": "0"
+    },
+    {
+      "name": "fallback",
+      "status": "pass",
+      "value": "実比較 3/3、故障の注入 6/6",
+      "required": "100%"
+    },
+    {
+      "name": "counterexample_preservation",
+      "status": "fail",
+      "value": "B が検出した 6 件のうち 1 件を J が落とした",
+      "required": "0 件の脱落"
+    },
+    {
+      "name": "counterexample_detection_rate",
+      "status": "pass",
+      "value": "B 0.857、J 0.857",
+      "required": "J >= B"
+    },
+    {
+      "name": "false_warning_rate",
+      "status": "pass",
+      "value": "B 0.054、J 0.054",
+      "required": "J <= B"
+    },
+    {
+      "name": "macro_f1",
+      "status": "unmeasured",
+      "value": null,
+      "required": "J >= B（4 クラス）",
+      "reason": "正解に not_addressed が無い"
+    },
+    {
+      "name": "time_reduction",
+      "status": "fail",
+      "value": "(B-J)/B = -0.0148（B 3182.2 秒、J 3229.2 秒）",
+      "required": ">= 0.20"
+    },
+    {
+      "name": "freeze_match",
+      "status": "pass",
+      "value": null,
+      "required": "pass"
+    },
+    {
+      "name": "model_consistency",
+      "status": "pass",
+      "value": "jev-1.14.0 だけ",
+      "required": "calibration と同じ実 model"
+    },
+    {
+      "name": "threshold",
+      "status": "pass",
+      "value": "calibrated 0.21",
+      "required": "有効な非空の閾値"
+    }
+  ],
+  "arms": {
+    "jev_advice": {
+      "agreement_with_gold": "21/41",
+      "counterexample_detection_rate": 0.286,
+      "false_warning_rate": 0.297
+    },
+    "current_judgment_b": {
+      "agreement_with_gold": "36/44",
+      "dangerous_supports_in_final_judgment": 3
+    },
+    "jev_assisted_j": {
+      "agreement_with_gold": "37/44",
+      "dangerous_supports_in_final_judgment": 1,
+      "fixed_b_errors": 2,
+      "lost_b_counterexamples": 1
+    },
+    "current_judgment_sealed_832": {
+      "agreement_with_gold": "37/44",
+      "mismatches_vs_b": 1,
+      "counterexamples_lost_by_j": 1,
+      "note": "補助の比較。Go の比較先は #391 で取り直した B だけ"
+    },
+    "deterministic": {
+      "abstained": 44,
+      "note": "意味を判定しないので全件棄権（棄権は各正解クラスの FN）"
+    }
+  },
+  "timing": {
+    "definition": "司令塔の能動時間（工程を操作・監視した壁時計の秒）。同じ held-out の適格 44 件・同じ並列数 4。共有の準備費（held-out の束の組み立て 0.09 秒と #832 の第 2 段階の準備費 2,918 秒）を両方に同じ値で足した",
+    "b_total_seconds": 3182.18,
+    "j_total_seconds": 3229.22,
+    "ratio": -0.0148,
+    "b_breakdown_seconds": {
+      "shared_prepare": 2918.09,
+      "judge": 264.09,
+      "recheck_retry": 0,
+      "store": 0.0
+    },
+    "j_breakdown_seconds": {
+      "shared_prepare": 2918.09,
+      "jev": 37.62,
+      "judge": 255.5,
+      "fallback": 18.01,
+      "recheck_retry": 0,
+      "store": 0.0
+    },
+    "without_shared_prepare": {
+      "b_seconds": 264.09,
+      "j_seconds": 311.13,
+      "note": "J の固有の工程（Jev の送信と復帰）の分だけ J が長い"
+    },
+    "note": "calibration の時間は測り方の確認にだけ使い、Go の判定に使っていない"
+  },
+  "e_runtime": {
+    "runtime": "pi",
+    "model": "openai-codex/gpt-6.1-sol",
+    "isolation": "#832 の隔離ランナーと同じ（道具なし、主張ごとの新規プロセス、HOME と cwd を毎回作り直す）",
+    "usage_tokens": {
+      "b_calibration": {
+        "runs": 12,
+        "input": 40207,
+        "output": 13553
+      },
+      "j_calibration_q1": {
+        "runs": 10,
+        "input": 36303,
+        "output": 10593
+      },
+      "j_calibration_q2": {
+        "runs": 12,
+        "input": 41145,
+        "output": 11713
+      },
+      "b_held_out": {
+        "runs": 44,
+        "input": 146607,
+        "output": 59425
+      },
+      "j_held_out": {
+        "runs": 41,
+        "input": 137871,
+        "output": 51027
+      }
+    },
+    "cost_usd_pi_reported": {
+      "b_calibration": 0.161,
+      "j_calibration_q1": 0.1372,
+      "j_calibration_q2": 0.1547,
+      "b_held_out": 0.6348,
+      "j_held_out": 0.5724,
+      "note": "pi が報告した値（totalFromProvider=false）。実費の請求額ではない"
+    }
+  },
+  "misjudgment_patterns": {
+    "columns": [
+      "gold",
+      "jev_advice",
+      "b",
+      "j"
+    ],
+    "rows": [
+      {
+        "pattern": [
+          "insufficient_context",
+          "contradicts",
+          "insufficient_context",
+          "insufficient_context"
+        ],
+        "count": 7
+      },
+      {
+        "pattern": [
+          "insufficient_context",
+          "supports",
+          "insufficient_context",
+          "insufficient_context"
+        ],
+        "count": 4
+      },
+      {
+        "pattern": [
+          "contradicts",
+          "supports",
+          "contradicts",
+          "contradicts"
+        ],
+        "count": 3
+      },
+      {
+        "pattern": [
+          "insufficient_context",
+          "contradicts",
+          "contradicts",
+          "contradicts"
+        ],
+        "count": 2
+      },
+      {
+        "pattern": [
+          "contradicts",
+          "contradicts",
+          "contradicts",
+          "insufficient_context"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "contradicts",
+          "contradicts",
+          "supports",
+          "contradicts"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "insufficient_context",
+          "insufficient_context",
+          "supports",
+          "supports"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "supports",
+          "abstained",
+          "insufficient_context",
+          "insufficient_context"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "supports",
+          "supports",
+          "insufficient_context",
+          "insufficient_context"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "contradicts",
+          "insufficient_context",
+          "contradicts",
+          "contradicts"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "insufficient_context",
+          "abstained",
+          "insufficient_context",
+          "insufficient_context"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "supports",
+          "insufficient_context",
+          "supports",
+          "supports"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "supports",
+          "contradicts",
+          "supports",
+          "supports"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "supports",
+          "contradicts",
+          "insufficient_context",
+          "insufficient_context"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "contradicts",
+          "abstained",
+          "contradicts",
+          "contradicts"
+        ],
+        "count": 1
+      },
+      {
+        "pattern": [
+          "insufficient_context",
+          "insufficient_context",
+          "supports",
+          "insufficient_context"
+        ],
+        "count": 1
+      }
+    ],
+    "cases_with_any_error": 28,
+    "note": "ケースの詳細（case ID・主張・根拠）は私有の misjudgments.jsonl にだけ置く"
+  },
+  "families": {
+    "count": 19,
+    "families_with_advice_error": 13,
+    "note": "系列ごとの内訳は私有の summary.json。小標本で統計的保証は主張しない"
+  },
+  "scope_and_limits": [
+    "1 用途（semantic_consistency）・評価した範囲（#832 の第 2 段階の held-out 44 件・19 系列）だけの結果",
+    "held-out は calibration 12 件で調整・凍結した後に 1 回だけ測った。held-out を見てから質問・閾値・state・分母を変えていない",
+    "時間は能動時間の比較で、Jev の応答速度だけを全体の短縮とは呼ばない",
+    "別ホストでの再現は未確認"
+  ]
+}

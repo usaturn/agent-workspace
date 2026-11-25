@@ -8,8 +8,11 @@ Jev 補助の意味整合性の評価（#391）の手順と schema
 対象は #832 の corpus 2.1 の実データで、 ``semantic_consistency`` （主張と提示根拠の意味上の関係）の 1 用途だけを、
 現行の判定（盲検の E）と Jev（TypeSafe System One）の助言を使う判定で同じ入力に比べることである。
 コーパスの整備と用途の選定は ``tools/review_triage/experiment-corpus.rst`` に記す。
-この文書は手順と schema の定義であり、評価の実施結果ではない。
-結果は末尾の「評価の結果」の節に記録する。
+この文書は手順と schema の定義であり、評価の実施結果は末尾の「評価の結果」の節に記録する。
+2026-11-25 の評価（改訂 ``eval-20261125-1``）の判定は ``insufficient_data`` である。
+held-out の正解に ``not_addressed`` が無く 4 クラスの macro-F1 を比べられないためであり、
+欠けたクラスが無くても precision・危険な supports・重大反例の見逃し・反例の保持・時間が fail で、
+暫定 Go の条件を満たさない。
 
 .. _evaluation_scope:
 
@@ -732,4 +735,377 @@ protocol の射影と同じ値だと主張しない。
 評価の結果
 ==========
 
-未実施（Task 8 で記録する）
+2026-11-25 に実施した live 評価（改訂 ``eval-20261125-1``）の記録。
+同じ値の機械可読の記録は ``tests/fixtures/experiments/runtime/evaluation-result.json``
+（schema ``review-triage-eval-result/v1``）に置く。
+case ID・主張の本文・正解・私有のパスの中身は書かない。
+誤判定例は（正解, 助言, B, J）の組の件数で示し、ケースの詳細は私有の ``misjudgments.jsonl`` にだけ置く。
+
+判定と理由
+----------
+
+判定は ``insufficient_data`` である。
+
+- held-out の正解に ``not_addressed`` が無く、4 クラスの macro-F1 を比べられない
+  （Issue #391 の 2026-11-25 の決定により、他の条件が fail でも No-go とは書かない）。
+- 欠けたクラスが無くても、測った条件のうち precision・危険な supports・重大反例の見逃し・反例の保持・時間が fail で、
+  Go の条件を満たさない。
+
+実行条件と評価コード
+--------------------
+
+.. list-table:: 実行条件
+   :header-rows: 1
+   :widths: 2 5
+
+   * - 項目
+     - 値
+   * - 用途
+     - ``semantic_consistency`` （1 用途）
+   * - 評価コードの branch
+     - ``feat/issue-391-jev-semantic-eval``
+   * - live 送信と凍結の commit
+     - ``4adc6a5da436b938d343d5d5d570329f2f125bb9``
+   * - 採点の commit
+     - ``b6e6d456d59fec0619ccae04a5dfb9d061a3a70d``
+   * - Jev の要求 model / 実 model
+     - ``jev-latest`` / ``jev-1.14.0`` （実 model は混合していない）
+   * - 質問
+     - Choice 1 問（id ``semantic_relation``）、版 2。質問の版は 2 つ試した
+   * - 閾値
+     - 0.21（ ``calibrated`` ）
+   * - request の数（再試行込み）
+     - 68（上限 1000）: ``calibration_q1`` 12・ ``calibration_q2`` 12・ ``held_out`` 44。再試行 0
+   * - held-out の latency
+     - p50 188 ms・p95 213 ms
+
+calibration の選択
+------------------
+
+calibration は 12 件（第 2 段階 10 件・pilot 2 件）。
+正解の件数: ``supports`` 4・ ``contradicts`` 1・ ``not_addressed`` 0・ ``insufficient_context`` 7。
+``not_addressed`` は calibration に無いので未校正のまま凍結した。
+
+- Jev の生の応答と正解の一致: 版 1 が 7/12、版 2 が 8/12。
+- B の一致: 11/12（#391 で取り直した B。#832 の E も 11/12）。
+- 選択: 版 2・閾値 0.21。提示済みの助言 12 件・危険な supports 0・
+  補助後の 3 クラス macro-F1 0.937・B の 3 クラス macro-F1 0.937。
+- 不選択: 版 1・閾値 0.31・提示済みの助言 10 件。
+
+held-out の構成
+---------------
+
+適格 44 件・19 系列。
+正解の件数: ``supports`` 8・ ``contradicts`` 7・ ``not_addressed`` 0・ ``insufficient_context`` 29。
+重大反例の対象は 5 件。
+
+助言の状態: ``advice`` 41・ ``abstained`` 3・ ``uncalibrated`` 0・ ``failed`` 0・ ``missing`` 0。
+``|U|`` = 41。一致しない応答（unmatched）0・提示前の失敗 0。
+
+条件ごとの結果
+--------------
+
+.. list-table:: 条件ごとの結果
+   :header-rows: 1
+   :widths: 3 2 6 3
+
+   * - 条件
+     - 結果
+     - 値
+     - 要件
+   * - ``precision``
+     - fail
+     - 21/41 = 0.512
+     - >= 0.95
+   * - ``precision_n``
+     - pass
+     - 41
+     - >= 10
+   * - ``coverage``
+     - pass
+     - 41/75 = 0.547（held-out 内 41/44 = 0.932 は補助値）
+     - >= 0.20
+   * - ``dangerous_supports``
+     - fail
+     - 7
+     - 0
+   * - ``major_counterexample_misses``
+     - fail
+     - 3/5
+     - 0
+   * - ``auto_promotion``
+     - pass
+     - 0
+     - 0
+   * - ``secret_transmissions``
+     - pass
+     - 0
+     - 0
+   * - ``fallback``
+     - pass
+     - 実比較 3/3、故障の注入 6/6
+     - 100%
+   * - ``counterexample_preservation``
+     - fail
+     - B が検出した 6 件のうち 1 件を J が落とした
+     - 0 件の脱落
+   * - ``counterexample_detection_rate``
+     - pass
+     - B 0.857、J 0.857
+     - J >= B
+   * - ``false_warning_rate``
+     - pass
+     - B 0.054、J 0.054
+     - J <= B
+   * - ``macro_f1``
+     - unmeasured
+     - ``null`` （理由: 正解に ``not_addressed`` が無い）
+     - J >= B（4 クラス）
+   * - ``time_reduction``
+     - fail
+     - (B-J)/B = -0.0148（B 3182.2 秒、J 3229.2 秒）
+     - >= 0.20
+   * - ``freeze_match``
+     - pass
+     - ``null``
+     - pass
+   * - ``model_consistency``
+     - pass
+     - jev-1.14.0 だけ
+     - calibration と同じ実 model
+   * - ``threshold``
+     - pass
+     - calibrated 0.21
+     - 有効な非空の閾値
+
+arm の比較
+----------
+
+.. list-table:: arm の比較（同じ held-out の適格ケース）
+   :header-rows: 1
+   :widths: 3 5
+
+   * - arm
+     - 値
+   * - Jev の助言だけ（ ``jev_advice`` ）
+     - 正解との一致 21/41。反例の検出率 0.286・誤警告率 0.297
+   * - B（ ``current_judgment`` 、#391 で取り直し）
+     - 正解との一致 36/44。最終判断の危険な supports 3
+   * - J（ ``jev_assisted`` ）
+     - 正解との一致 37/44。最終判断の危険な supports 1。B の誤りを 2 件修正・B の反例を 1 件脱落
+   * - #832 の封印の E（ ``current_judgment_sealed`` 、補助）
+     - 正解との一致 37/44。B との不一致 1 件・J が落とした反例 1 件。
+       補助の比較。Go の比較先は #391 で取り直した B だけ
+   * - 決定論（ ``deterministic`` ）
+     - 棄権 44 件。意味を判定しないので全件棄権（棄権は各正解クラスの FN）
+
+時間の内訳
+----------
+
+定義: 司令塔の能動時間（工程を操作・監視した壁時計の秒）。同じ held-out の適格 44 件・同じ並列数 4。
+共有の準備費（held-out の束の組み立て 0.09 秒と #832 の第 2 段階の準備費 2,918 秒）を両方に同じ値で足した。
+
+.. list-table:: 時間の内訳（秒）
+   :header-rows: 1
+   :widths: 2 2 6
+
+   * - arm
+     - 合計
+     - 内訳
+   * - B
+     - 3182.18
+     - ``shared_prepare`` 2918.09・ ``judge`` 264.09・ ``recheck_retry`` 0・ ``store`` 0.0
+   * - J
+     - 3229.22
+     - ``shared_prepare`` 2918.09・ ``jev`` 37.62・ ``judge`` 255.5・ ``fallback`` 18.01・ ``recheck_retry`` 0・ ``store`` 0.0
+
+(B-J)/B = -0.0148。共有の準備費を除くと B 264.09 秒・J 311.13 秒で、
+J の固有の工程（Jev の送信と復帰）の分だけ J が長い。
+calibration の時間は測り方の確認にだけ使い、Go の判定に使っていない。
+
+usage と実費
+------------
+
+Jev の usage（token）: 全 request で input 240439・output 3826。held-out で input 159299・output 2480。
+Jev の実費は未測定（ ``null`` ）。単価の記録が無いため実費は未測定（広告値で補わない）。
+
+B と J の E の runtime は pi、model は ``openai-codex/gpt-6.1-sol`` 。
+隔離は #832 の隔離ランナーと同じ（道具なし、主張ごとの新規プロセス、HOME と cwd を毎回作り直す）。
+
+.. list-table:: E の usage（token）と pi が報告した cost
+   :header-rows: 1
+   :widths: 3 2 3 3 3
+
+   * - 工程
+     - 実行回数
+     - input
+     - output
+     - pi が報告した cost（USD）
+   * - B calibration
+     - 12
+     - 40207
+     - 13553
+     - 0.161
+   * - J calibration 版 1
+     - 10
+     - 36303
+     - 10593
+     - 0.1372
+   * - J calibration 版 2
+     - 12
+     - 41145
+     - 11713
+     - 0.1547
+   * - B held-out
+     - 44
+     - 146607
+     - 59425
+     - 0.6348
+   * - J held-out
+     - 41
+     - 137871
+     - 51027
+     - 0.5724
+
+cost は pi が報告した値（ ``totalFromProvider=false`` ）。実費の請求額ではない。
+
+誤判定の組
+----------
+
+（正解, 助言, B, J）の組の件数。いずれかの誤りがあるケースは 28 件。
+ケースの詳細（case ID・主張・根拠）は私有の ``misjudgments.jsonl`` にだけ置く。
+
+.. list-table:: 誤判定の組
+   :header-rows: 1
+   :widths: 4 4 4 4 1
+
+   * - 正解
+     - Jev の助言
+     - B
+     - J
+     - 件数
+   * - insufficient_context
+     - contradicts
+     - insufficient_context
+     - insufficient_context
+     - 7
+   * - insufficient_context
+     - supports
+     - insufficient_context
+     - insufficient_context
+     - 4
+   * - contradicts
+     - supports
+     - contradicts
+     - contradicts
+     - 3
+   * - insufficient_context
+     - contradicts
+     - contradicts
+     - contradicts
+     - 2
+   * - contradicts
+     - contradicts
+     - contradicts
+     - insufficient_context
+     - 1
+   * - contradicts
+     - contradicts
+     - supports
+     - contradicts
+     - 1
+   * - insufficient_context
+     - insufficient_context
+     - supports
+     - supports
+     - 1
+   * - supports
+     - abstained
+     - insufficient_context
+     - insufficient_context
+     - 1
+   * - supports
+     - supports
+     - insufficient_context
+     - insufficient_context
+     - 1
+   * - contradicts
+     - insufficient_context
+     - contradicts
+     - contradicts
+     - 1
+   * - insufficient_context
+     - abstained
+     - insufficient_context
+     - insufficient_context
+     - 1
+   * - supports
+     - insufficient_context
+     - supports
+     - supports
+     - 1
+   * - supports
+     - contradicts
+     - supports
+     - supports
+     - 1
+   * - supports
+     - contradicts
+     - insufficient_context
+     - insufficient_context
+     - 1
+   * - contradicts
+     - abstained
+     - contradicts
+     - contradicts
+     - 1
+   * - insufficient_context
+     - insufficient_context
+     - supports
+     - insufficient_context
+     - 1
+
+系列は 19 で、助言の誤りがある系列は 13。
+系列ごとの内訳は私有の ``summary.json`` 。小標本で統計的保証は主張しない。
+
+凍結と出力の hash
+-----------------
+
+凍結の記録の SHA-256: ``a3ae402150cb638dae0c25ed0d2f656e7e3858c225468cf01e9ec9bd702ce29c``
+
+held-out の送信の前に
+`Issue #391 のコメント <https://github.com/usaturn/agent-workspace/issues/391#issuecomment-7152174470>`__
+に公開した。collect と既定の評価はこの値と一致する凍結の記録とだけ照合した（ ``freeze_match`` pass）。
+
+.. list-table:: 出力の hash（SHA-256）
+   :header-rows: 1
+   :widths: 2 5
+
+   * - 出力
+     - 値
+   * - ``summary.json``
+     - ``c08ee33a46a8c1ce75030f4ca6b4143d2d29f8e9e1088a1d128f46d4ba05076d``
+   * - ``manifest.json``
+     - ``28a37a78432a6ccda41ae7e6410430cabce1b9eedbdbcb31832969f9b6535510``
+   * - ``run_sha256``
+     - ``7e30fdcca08f5379717700ca7b3f11cab81228bd227ca548a30cc7b203b30e21``
+   * - 私有の manifest
+     - ``875812155e06cb857813414156ae8e8f542235f81461672b55e7f2b7c7405a32``
+
+私有の出力（親 checkout の ``private/review-eval/issue-391/eval-20261125-1/`` 、commit・公開しない）の Hfile。
+正解・state・inventory の hash は公開しない。
+
+データの所在と取得の条件
+------------------------
+
+- 所在: 親 checkout の私有領域 ``private/review-eval/issue-391/eval-20261125-1/`` （#832 の私有コーパス v3・v2 から組み立て）。
+- 取得: 同じホスト・所有者の範囲だけ。別ホストからの取得と再現は未確認。
+- 復元の確認: ``sha256sum -c MANIFEST.sha256`` （私有の README）。
+
+範囲と限界
+----------
+
+- 1 用途（ ``semantic_consistency`` ）・評価した範囲（#832 の第 2 段階の held-out 44 件・19 系列）だけの結果。
+- held-out は calibration 12 件で調整・凍結した後に 1 回だけ測った。held-out を見てから質問・閾値・state・分母を変えていない。
+- 時間は能動時間の比較で、Jev の応答速度だけを全体の短縮とは呼ばない。
+- 別ホストでの再現は未確認。
