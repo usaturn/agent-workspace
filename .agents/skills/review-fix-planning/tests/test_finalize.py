@@ -402,6 +402,30 @@ def test_attempt_save_failure_stops_as_operation_without_writes(tmp_path: Path) 
     assert result["rejection"]["scope"] == "operation"
 
 
+def test_empty_body_stop_with_attempts_file_is_recovery_required(tmp_path: Path) -> None:
+    # この呼び出しが書き込む前の停止（本文が空）でも、結果パスの隣に試行の記録のファイルがあれば不確かさとして扱う。
+    attempts = tmp_path / "result.json.attempts.json"
+    attempts.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "repository": REPO,
+                "pr": PR,
+                "round": 1,
+                "reviewed_head": HEAD,
+                "post": {"body_sha256": "0" * 64, "at": 0},
+                "merge": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    gh = FakeGh()
+    result = mod.finalize(record(), "", checks(), runner=gh, attempts_path=attempts)
+    assert result["outcome"] == "stopped"
+    assert gh.writes() == []
+    assert result["rejection"]["scope"] == "recovery_required"
+
+
 class FaultyGh(FakeGh):
     """指定した番号の gh 呼び出しを 1 回だけ失敗させる。lose_response なら操作は届き、応答だけが失われる。"""
 

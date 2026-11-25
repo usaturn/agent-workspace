@@ -142,7 +142,7 @@ class Stop(Exception):
 
 
 class AttemptSaveError(Exception):
-    """試行の記録を保存できない。書き込み（POST・マージの要求）は送っていない。"""
+    """試行の記録を保存できない。この保存の失敗の時点では新しい書き込み（POST・マージの要求）は送っていない。"""
 
 
 _ATTEMPT_SCHEMA = 1
@@ -213,6 +213,11 @@ class _Attempts:
         new_merge: dict[str, Any] = {"at": self.now(), "requested": requested}
         self._save(self.post, new_merge)
         self.merge = new_merge
+
+
+def _attempts_present(path: Path | None) -> bool:
+    """結果パスの隣に試行の記録のファイルがある。中身が今の記録と一致するかは問わない（scope の判定だけに使う）。"""
+    return path is not None and path.exists()
 
 
 def _observed_value(value: object) -> str | int | bool | None:
@@ -809,7 +814,8 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
     ),
     "attempt_save": (
         "空き容量・権限を直し、同じ入力・同じ `--result-file` で `finalize.py` を再実行する",
-        "常に（試行の記録を書けず、投稿・マージの要求は送っていない）。"
+        "常に（この保存の失敗の時点では新しい投稿・マージの要求は送っていない。"
+        "結果に `comment` があれば、それより前の投稿は済んでいる）。"
         "`merged: true` なら、再実行の前に `gh pr view` で同じ HEAD の MERGED を確かめる",
         "最初からやり直す",
     ),
@@ -915,7 +921,8 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
         "最初からやり直す",
     ),
     "cli_save": (
-        "stdout の結果を別の通常ファイルに保存し直す",
+        "stdout の結果を別の通常ファイルに保存し直し、その結果の `blocked_by`・`stop_reason` に従う。"
+        "`finalize.py` を再実行するときは同じ `--result-file` を使う（隣の試行の記録を引き継ぐため）",
         "常に",
         "`merge_requested` が真なら finalize を再実行せず `merge_unconfirmed` の照合に従う",
     ),
@@ -1240,7 +1247,7 @@ def _finalize(
     result["merged"] = merged
     if result["outcome"] == "stopped":
         error_info["step"] = step
-        error_info["uncertain"] = uncertain()
+        error_info["uncertain"] = uncertain() or _attempts_present(attempts_path)
         result["rejection"] = build_rejection(result, error_info, ops, history=recovery.history)
     return result
 
@@ -1366,9 +1373,11 @@ def main(argv: list[str] | None = None) -> int:
             "target": {"kind": file_kind, "path": str(path)},
             "errors": [{"check": file_kind, "location": _detail(str(path)), "message": f"{reason}: {error}"}],
         }
+        prior_scope = result.get("rejection", {}).get("scope")
+        attempts_path = args.result_file.with_name(args.result_file.name + ".attempts.json")
+        error_info["uncertain"] = prior_scope == "recovery_required" or _attempts_present(attempts_path)
         if stage == "最終化結果の保存":
             error_info["pr_target"] = pr_target
-            error_info["uncertain"] = result.get("rejection", {}).get("scope") == "recovery_required"
         cli_op: _Op = "cli_save" if stage == "最終化結果の保存" else "cli_input"
         result["rejection"] = build_rejection(result, error_info, (cli_op,), history=history)
         print(json.dumps(result, ensure_ascii=False))
