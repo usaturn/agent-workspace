@@ -2443,15 +2443,10 @@ def verify_reviewer(
     run_record = supplemented.run_record
     if supplemented.fields and run_record is None:
         raise LoopError(4, "review", "payload を補った照合結果に実行記録が無い")
-    checked = result
-    if any(item.field == "status" for item in supplemented.fields):
-        filled = {**payload, "status": "success"}
-        checked = result.model_copy(
-            update={"attempts": [*result.attempts[:-1], attempt.model_copy(update={"payload": filled})]}
-        )
     try:
-        review_identity.validate_result(
-            checked,
+        review_identity.validate_accepted(
+            result,
+            supplemented,
             runtime=runtime,
             repository=pr.repository,
             pr_number=pr.number,
