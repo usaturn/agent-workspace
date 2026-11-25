@@ -7,7 +7,7 @@ set -u
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup、ResoLoop の開発ツールの導入）だけを明示的に続行させるため、
 # スクリプト全体には set -e を付けない。ResoLoop の導入に失敗した場合は最後に ERROR で終える。
-readonly STEP_TOTAL=34
+readonly STEP_TOTAL=35
 STEP_NUMBER=0
 RESOLOOP_TOOLCHAIN_FAILED=0
 
@@ -841,6 +841,11 @@ fi
 step "Installing the yomiyasu skill"
 if ! "${HOME}/.local/bin/user-skills" install-yomiyasu; then
     fail "Failed to install the yomiyasu skill (nanaism/yomiyasu). Retry with: user-skills install-yomiyasu"
+fi
+
+step "Installing the Modern Web Guidance skill"
+if ! "${HOME}/.local/bin/user-skills" install-modern-web-guidance; then
+    fail "Failed to install the modern-web-guidance skill (GoogleChrome/modern-web-guidance). Retry with: user-skills install-modern-web-guidance"
 fi
 
 step "Installing uv"

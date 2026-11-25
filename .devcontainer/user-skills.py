@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Dev Container のユーザーレベルスキル導入ヘルパー（Issue #856）。
+"""Dev Container のユーザーレベルスキル導入ヘルパー（Issue #856・#921）。
 
-サブコマンドはこの 2 つだけ（汎用のスキル管理には広げない）:
+サブコマンドはこの 3 つだけ（汎用のスキル管理には広げない）:
 - install-yomiyasu: skills CLI で nanaism/yomiyasu から yomiyasu を取得して導入・更新する
+- install-modern-web-guidance: skills CLI で GoogleChrome/modern-web-guidance から
+  modern-web-guidance を取得して導入・更新する
 - guard <NAME> -- <COMMAND...>: 既存の skills add（herdr・find-skills）を事前確認と
   導入記録の保護で包んで実行する
+
+install-* は MANAGED_SKILLS の固定の定義にあるスキルだけを導入・更新する（任意のスキル名は受け付けない）。
 
 共有の導入記録（~/.agents/.skill-lock.json）は CLI に直接書かせず、一時 XDG_STATE_HOME の下に
 CLI が書いた記録を確かめてから、ほかのスキルの記録が保たれている場合だけ共有の記録へ反映する。
@@ -34,31 +38,39 @@ SKILL_SOURCES: dict[str, str] = {
     "yomiyasu": "nanaism/yomiyasu",
 }
 
-YOMIYASU_COMMAND: list[str] = [
-    "npx",
-    "-y",
-    "skills@latest",
-    "add",
-    "nanaism/yomiyasu",
-    "--skill",
-    "yomiyasu",
-    "-g",
-    "-y",
-    "-a",
-    "pi",
-    "-a",
-    "codex",
-    "-a",
-    "cursor",
-    "-a",
-    "claude-code",
-    "--json",
-]
+
+@dataclass(frozen=True)
+class ManagedSkill:
+    """install-<name> で導入・更新するスキルの固定の定義（任意のスキルは受け付けない）。"""
+
+    name: str
+    source: str
+    # 事後確認で、在って中身を一覧できる（1 件以上ある）ことを確かめるサブディレクトリ。
+    required_dirs: tuple[str, ...]
+    warn_leftover_plugin: bool
+
+
+MANAGED_SKILLS: dict[str, ManagedSkill] = {
+    "yomiyasu": ManagedSkill("yomiyasu", SKILL_SOURCES["yomiyasu"], ("scripts", "references"), True),
+    "modern-web-guidance": ManagedSkill("modern-web-guidance", "GoogleChrome/modern-web-guidance", ("guides",), False),
+}
+
+
+def _install_command(skill: ManagedSkill) -> list[str]:
+    # 版は固定しない（skills CLI も取得元も、その時点の最新を使う）。-a devin は付けない（~/.agents/skills を読む）。
+    return [
+        "npx", "-y", "skills@latest", "add", skill.source, "--skill", skill.name, "-g", "-y",
+        "-a", "pi", "-a", "codex", "-a", "cursor", "-a", "claude-code", "--json",
+    ]  # fmt: skip
+
+
+def _install_retry(skill: ManagedSkill) -> str:
+    return f"user-skills install-{skill.name}"
+
 
 # プラグイン一覧の確認が対話待ちなどで止まらないための上限。警告だけなので終了コードは変えない。
 PLUGIN_LIST_TIMEOUT_SECONDS = 30
 
-INSTALL_RETRY = "user-skills install-yomiyasu"
 GUARD_RETRY = "fix the cause, then re-run the setup or the original command"
 
 
@@ -82,6 +94,7 @@ def _failure(source: str, action: str, path: object, detail: str, retry: str) ->
 def _usage(message: str) -> int:
     print(f"[user-skills] ERROR: {message}", file=sys.stderr)
     print("[user-skills] usage: user-skills install-yomiyasu", file=sys.stderr)
+    print("[user-skills] usage: user-skills install-modern-web-guidance", file=sys.stderr)
     print("[user-skills] usage: user-skills guard <NAME> -- <COMMAND...>", file=sys.stderr)
     return 2
 
@@ -271,8 +284,15 @@ def _shared_record(paths: SkillPaths, name: str) -> dict[str, Json] | None:
     return record if isinstance(record, dict) else None
 
 
-def _postcheck(paths: SkillPaths, name: str, source: str, snapshot: LockSnapshot, temp_bytes: bytes | None) -> str:
-    """install-yomiyasu の事後確認（Spec 5.2 の 4）。導入した commit を返す。
+def _postcheck(
+    paths: SkillPaths,
+    name: str,
+    source: str,
+    required_dirs: tuple[str, ...],
+    snapshot: LockSnapshot,
+    temp_bytes: bytes | None,
+) -> str:
+    """install-<name> の事後確認（Spec 5.2 の 4）。導入した commit を返す。
 
     どれかを満たさなければ _CheckFailed（CLI の 0 と installed だけを成功の根拠にしない）。
     """
@@ -286,9 +306,16 @@ def _postcheck(paths: SkillPaths, name: str, source: str, snapshot: LockSnapshot
             pass
     except OSError as exc:
         raise _CheckFailed(f"cannot read {skill_md}: {exc}") from exc
-    for required in ("scripts", "references"):
-        if not (paths.body / required).is_dir():
-            raise _CheckFailed(f"{paths.body / required} is missing")
+    for required in required_dirs:
+        directory = paths.body / required
+        if not directory.is_dir():
+            raise _CheckFailed(f"{directory} is missing")
+        try:
+            entries = os.listdir(directory)
+        except OSError as exc:
+            raise _CheckFailed(f"cannot list {directory}: {exc}") from exc
+        if not entries:
+            raise _CheckFailed(f"{directory} is empty")
     if not paths.claude.is_symlink():
         raise _CheckFailed(f"{paths.claude} is not a symlink (a copy would not follow updates of the skill)")
     link_value = os.readlink(paths.claude)
@@ -424,62 +451,62 @@ def _warn_leftover_plugin() -> None:
             )
 
 
-def _install_yomiyasu(home: Path) -> int:
-    name = "yomiyasu"
-    source = SKILL_SOURCES[name]
+def _install(home: Path, skill: ManagedSkill) -> int:
+    name = skill.name
+    source = skill.source
+    retry = _install_retry(skill)
     paths = _paths(home, name)
     try:
         snapshot = _precheck(paths, name, source)
     except _CheckFailed as exc:
-        return _failure(source, "Precheck", paths.body, str(exc), INSTALL_RETRY)
+        return _failure(source, "Precheck", paths.body, str(exc), retry)
     # Claude Code・Codex の配置先を通常の場所に固定する（任意の HOME・XDG への対応は対象外）。
     run = _run_with_lock_protection(
         paths,
         name,
         snapshot,
-        YOMIYASU_COMMAND,
+        _install_command(skill),
         drop_env=frozenset({"CLAUDE_CONFIG_DIR", "CODEX_HOME"}),
         empty_cwd=True,
         capture_stdout=True,
     )
     if run.protect_error is not None:
-        return _failure(source, "Lock protection", paths.lock, run.protect_error, INSTALL_RETRY)
+        return _failure(source, "Lock protection", paths.lock, run.protect_error, retry)
     if run.run_error is not None:
-        return _failure(source, "Running the skills CLI", "npx", run.run_error, INSTALL_RETRY)
+        return _failure(source, "Running the skills CLI", "npx", run.run_error, retry)
     proc = run.proc
     if proc is None:
-        return _failure(source, "Running the skills CLI", "npx", "the command did not run", INSTALL_RETRY)
+        return _failure(source, "Running the skills CLI", "npx", "the command did not run", retry)
     if proc.returncode != 0:
-        return _failure(source, "Running the skills CLI", "npx", f"exit code {proc.returncode}", INSTALL_RETRY)
+        return _failure(source, "Running the skills CLI", "npx", f"exit code {proc.returncode}", retry)
     try:
         # バイト列で受けて読む（デコードの失敗で反映が飛ばされないように、保護は実行後に必ず通る）。
         result = cast(Json, json.loads(proc.stdout))
     except ValueError as exc:
-        return _failure(source, "Checking the CLI result", "npx stdout", f"not readable as JSON: {exc}", INSTALL_RETRY)
+        return _failure(source, "Checking the CLI result", "npx stdout", f"not readable as JSON: {exc}", retry)
     if not isinstance(result, list):
-        return _failure(source, "Checking the CLI result", "npx stdout", "not a JSON array", INSTALL_RETRY)
+        return _failure(source, "Checking the CLI result", "npx stdout", "not a JSON array", retry)
     if not any(isinstance(entry, dict) and entry.get("name") == name for entry in result):
-        return _failure(source, "Checking the CLI result", "npx stdout", f"no entry with name {name}", INSTALL_RETRY)
+        return _failure(source, "Checking the CLI result", "npx stdout", f"no entry with name {name}", retry)
     for entry in result:
         if not isinstance(entry, dict):
-            return _failure(
-                source, "Checking the CLI result", "npx stdout", "an entry is not an object", INSTALL_RETRY
-            )
+            return _failure(source, "Checking the CLI result", "npx stdout", "an entry is not an object", retry)
         if entry.get("status") != "installed":
             return _failure(
                 source,
                 "Checking the CLI result",
                 "npx stdout",
                 f"status={entry.get('status')!r} error={entry.get('error')!r}",
-                INSTALL_RETRY,
+                retry,
             )
     try:
-        commit = _postcheck(paths, name, source, snapshot, run.temp_bytes)
+        commit = _postcheck(paths, name, source, skill.required_dirs, snapshot, run.temp_bytes)
     except _CheckFailed as exc:
-        return _failure(source, "Post-install check", paths.body, str(exc), INSTALL_RETRY)
+        return _failure(source, "Post-install check", paths.body, str(exc), retry)
     # 付属の検査（scripts/ の Python）は実行しない。
-    _warn_leftover_plugin()
-    _info(f"Installed yomiyasu from {source} at commit {commit}")
+    if skill.warn_leftover_plugin:
+        _warn_leftover_plugin()
+    _info(f"Installed {name} from {source} at commit {commit}")
     return 0
 
 
@@ -514,10 +541,11 @@ def main(argv: list[str]) -> int:
     sub = argv[0]
     name = ""
     command: list[str] = []
-    if sub == "install-yomiyasu":
+    managed = MANAGED_SKILLS.get(sub.removeprefix("install-")) if sub.startswith("install-") else None
+    if managed is not None:
         if len(argv) != 1:
-            return _usage("install-yomiyasu takes no arguments")
-        name = "yomiyasu"
+            return _usage(f"{sub} takes no arguments")
+        name = managed.name
     elif sub == "guard":
         rest = argv[1:]
         if "--" not in rest:
@@ -534,15 +562,15 @@ def main(argv: list[str]) -> int:
             return _usage("the command after '--' is empty")
     else:
         return _usage(f"unknown subcommand: {sub}")
-    source = SKILL_SOURCES[name]
-    retry = INSTALL_RETRY if sub == "install-yomiyasu" else GUARD_RETRY
+    source = managed.source if managed is not None else SKILL_SOURCES[name]
+    retry = _install_retry(managed) if managed is not None else GUARD_RETRY
     home_value = os.environ.get("HOME", "")
     if not os.path.isabs(home_value):
         return _failure(source, "Checking HOME", "HOME", f"not an absolute path (got: {home_value!r})", retry)
     home = Path(home_value)
     try:
-        if sub == "install-yomiyasu":
-            return _install_yomiyasu(home)
+        if managed is not None:
+            return _install(home, managed)
         return _guard(home, name, command)
     except (OSError, ValueError) as exc:
         return _failure(source, sub, home, f"unexpected error: {exc}", retry)
