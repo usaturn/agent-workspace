@@ -392,6 +392,16 @@ def test_retry_after_observed_merge_with_stale_open_sends_no_write(tmp_path: Pat
     assert gh.writes() == []
 
 
+def test_attempt_save_failure_stops_as_operation_without_writes(tmp_path: Path) -> None:
+    # 試行の記録を保存できない停止は、投稿・マージを送っていないので不確かさ（recovery_required）にしない。
+    attempts = tmp_path / "missing" / "result.json.attempts.json"
+    gh = FakeGh()
+    result = mod.finalize(record(), "状況", checks(), runner=gh, attempts_path=attempts)
+    assert result["outcome"] == "stopped"
+    assert gh.writes() == []
+    assert result["rejection"]["scope"] == "operation"
+
+
 class FaultyGh(FakeGh):
     """指定した番号の gh 呼び出しを 1 回だけ失敗させる。lose_response なら操作は届き、応答だけが失われる。"""
 

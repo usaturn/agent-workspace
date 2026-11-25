@@ -184,10 +184,10 @@ class _Attempts:
         self.post = saved.get("post") if isinstance(saved.get("post"), dict) else None
         self.merge = saved.get("merge") if isinstance(saved.get("merge"), dict) else None
 
-    def _save(self) -> None:
+    def _save(self, post: dict[str, Any] | None, merge: dict[str, Any] | None) -> None:
         if self.path is None:
             return
-        value = {"schema_version": _ATTEMPT_SCHEMA, **self.key, "post": self.post, "merge": self.merge}
+        value = {"schema_version": _ATTEMPT_SCHEMA, **self.key, "post": post, "merge": merge}
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", dir=self.path.parent, prefix=".finalize-attempts-", delete=False
@@ -201,12 +201,18 @@ class _Attempts:
             raise AttemptSaveError(str(error)) from error
 
     def record_post(self, body: str) -> None:
-        self.post = {"body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(), "at": self.now()}
-        self._save()
+        # 保存に成功してから記憶上の記録を進める。失敗した呼び出しを「送ったかもしれない」にしない。
+        new_post: dict[str, Any] = {
+            "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "at": self.now(),
+        }
+        self._save(new_post, self.merge)
+        self.post = new_post
 
     def record_merge(self, *, requested: bool) -> None:
-        self.merge = {"at": self.now(), "requested": requested}
-        self._save()
+        new_merge: dict[str, Any] = {"at": self.now(), "requested": requested}
+        self._save(self.post, new_merge)
+        self.merge = new_merge
 
 
 def _observed_value(value: object) -> str | int | bool | None:
@@ -812,8 +818,8 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
         "書き込みを送った後・送ったかもしれない記録がある・マージ済みを確かめた後の gh の読み取り"
         "（PR・コメント一覧・関連 Issue）の失敗、または投稿の成否が不明"
         "（60 秒以上おいて再実行。試行の記録があるので投稿せず照合だけを行う。読み直しは 2 回まで）。"
-        "投稿済みなら、保持したコメント ID・記録の一致（マージ済みの経路では同じ HEAD のマージも）を"
-        "読み取りで確認できた場合に 1 回だけ",
+        "読み直しで、同じ round・HEAD の自分の記録（結果に `comment` があればそのコメント ID）が記録と一致し、"
+        "マージ済みの経路では同じ HEAD のマージも確認できた場合に 1 回だけ",
         "照合できれば投稿済みとして続ける。マージ済みの経路では記録と履歴を照合し、Issue の更新だけを行う。"
         "投稿・マージは重ねない。上限に達したら止まる（条件 3）",
     ),
@@ -902,7 +908,12 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
     ),
     "registry": ("`projects.toml` を読める状態に直し、同じ入力で再実行する", "常に", "最初からやり直す"),
     "unclassified": ("停止の原因と観測を報告する", "常に", "止まる。同じ入力を機械的に再実行しない"),
-    "cli_input": ("ファイルを作り直す／別の通常ファイルの結果パスを指定して再実行", "常に", "最初からやり直す"),
+    "cli_input": (
+        "ファイルを作り直す。結果パスの置き場所を直し、同じ `--result-file` で再実行する"
+        "（隣の `<result-file>.attempts.json` を引き継ぐため、試行の記録がある間は別のパスにしない）",
+        "常に",
+        "最初からやり直す",
+    ),
     "cli_save": (
         "stdout の結果を別の通常ファイルに保存し直す",
         "常に",
@@ -1357,6 +1368,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if stage == "最終化結果の保存":
             error_info["pr_target"] = pr_target
+            error_info["uncertain"] = result.get("rejection", {}).get("scope") == "recovery_required"
         cli_op: _Op = "cli_save" if stage == "最終化結果の保存" else "cli_input"
         result["rejection"] = build_rejection(result, error_info, (cli_op,), history=history)
         print(json.dumps(result, ensure_ascii=False))
