@@ -1018,6 +1018,9 @@ XRift 公式スキル（`xrift-world`・`xrift-sdk`・`xrift-public-api`）を
   残ること。
 - `~/.xrift` を実ディレクトリへ戻してリビルドし、認証情報の共有が復帰すること。
 
+2 つ目（ログインの保存と Rebuild Container 後の保持）は、ダミーではなく実際のログインで
+2026-11-25 に確かめた（「ホストでの確認（#1208）」の段 2・5）。ほかの 3 つは未確認である。
+
 ### ポート（#1205）
 
 XRift のプレビュー（Vite）と `xrift login` のコールバックで使うポートの扱いである。
@@ -1069,9 +1072,12 @@ LAN から到達できる）が当てはまる。コールバックの待受は�
 **xrift-poc と同時に起動しない運用:** このワークスペースと xrift-poc の Dev Container は
 同じホストで同時に起動しない（2026-11-21 の利用者の決定。
 [#1188](https://github.com/usaturn/agent-workspace/issues/1188) の「決定済みの事項」）。
-誤って同時に起動したときに起こりうることは、xrift-poc の設定と上の転送の仕組みからの推定であり、
-Windows 側の転送との競合は実測していない。ホストでの確認は `xrift-acceptance`
-（[#1208](https://github.com/usaturn/agent-workspace/issues/1208)）が行う。場合分けは起動順ではなく、
+2026-11-25 に、利用者は xrift-poc の利用をやめると決めた（[#1208](https://github.com/usaturn/agent-workspace/issues/1208)）。
+xrift-poc の Dev Container を起動しなければ、この段落の衝突は起こらない。このため、同時に起動したときの
+ホストでの確認（「ホストでの確認（#1208）」の段 4）は行わないことにした。以下は、誤って xrift-poc を
+起動したときのための推定であり、Windows 側の転送との競合は実測していない。認証情報の共有は実測した:
+このワークスペースで保存した `~/.xrift` を、止めた後に起動した xrift-poc の CLI 0.25.0 がそのまま読めた
+（同じ節の段 3）。場合分けは起動順ではなく、
 Windows 側の各番号を実際にどの待受・転送が確保しているかで行う（起動順だけでは、どちらがどの番号を
 確保したかは決まらない）。同じ番号の待受を見つけただけでは、ブラウザがどちらに届くか、もう一方の
 bind や転送がどうなるかまでは分からないので、結果は断定せず次の項目で確かめる。
@@ -1100,6 +1106,140 @@ bind や転送がどうなるかまでは分からないので、結果は断定
   ときを除く。「異常時の fallback と復旧」）。
 - 19432〜19441 はこのワークスペースでは使わないので、xrift-poc のその範囲の転送とは衝突しない
   （Plannotator は起動時に空きポートを選ぶ。ネットワークの節の表）。
+
+### 運用（#1208）
+
+**リポジトリの扱い:** XRift のワールド・アイテムは、ほかのプロジェクトと同じく独立したリポジトリとして
+`projects.toml` に登録し、`.agents/projects/<name>.md` に規則を書く（例: `hand-deck-world01`・
+`hand-deck-kit01`）。新しく作るときは `repo-create` の `xrift-world`・`xrift-item` の profile と
+`repo-register` を使う。worktree はワークスペースの `.claude/worktrees/` の下に作る。
+
+**world・item 以外の XRift 関連リポジトリ:** プラグイン・外部ツールなども、種類を問わない通常の経路
+（`repo-create` の汎用の profile、`repo-register`、`.agents/projects/<name>.md`）で扱う。XRift 専用の
+雛形は無い。作品のアップロードを支援するツールは `@xrift/sdk`（公式スキル `xrift-sdk`）、XRift の
+データを読むだけのツールは Public API（公式スキル `xrift-public-api`、API キーで読む）と、使う仕組みが
+違うので、どちらを使うかを規則ファイルに書く。
+
+**エージェントの起動場所:** エージェントはワークスペースの checkout（main worktree か
+`.claude/worktrees/` の下の worktree）から起動する。world・item の clone やその worktree から直接
+起動すると、AW の規則と XRift 公式スキルを読めない（「読み込みの確認（2026-11-24）」）。
+
+**check・upload・公開の区別:**
+
+| 段階 | コマンド | 何が起こるか | 誰が行うか |
+|---|---|---|---|
+| ローカルの check | 各リポジトリの `./scripts/verify.sh`（中で `npm run build` と `xrift check --json`） | 手元のビルド成果物を XRift の規則で検査するだけ。XRift には何も送らない。認証は不要 | エージェントが通常の検証で行う |
+| XRift への upload | `xrift upload world`・`xrift upload item` | ビルドした成果物を利用者のアカウントへ送る。認証が要る。送った時点では公開されない | 利用者が対象（リポジトリ・ワールドかアイテムか）を指定したときだけ。エージェントは指定なしに実行しない。`--skip-check` は使わない |
+| 審査と公開 | （操作なし。XRift 側で自動で進む） | upload の後に XRift がコードを審査し、通れば公開される（通常数分）。落ちたときは、最後に審査を通った版が公開されたまま残る | XRift が行う。upload を指示した時点で公開まで進むと考える |
+
+審査と公開の流れは [CLI コマンド](https://docs.xrift.net/cli/commands) と
+[アイテムを作る](https://docs.xrift.net/item/create-first-item) の記載による（2026-11-25 に確認）。
+公開範囲（誰に見えるか）の設定は公式の資料に記載が無く、確かめていない。
+
+**認証:** `xrift login` は利用者が行う（ホストのブラウザで認証し、コールバックは `localhost:3000`）。
+認証情報はホストの `~/.xrift` に保存され、Dev Container を作り直しても残る（「認証情報の保存先」）。
+
+- **ブラウザが開かないとき:** CLI 0.26.0 はブラウザを開く処理（`xdg-open`）が起動できたときは URL を
+  表示しない。このコンテナには `xdg-open` が無く、`BROWSER` は VS Code の統合ターミナル（Herdr を
+  経由しないもの）にだけ設定されるので、Herdr の pane や Claude Code の `!` から実行すると、ブラウザも
+  開かず URL も出ないまま、3000 で最大 5 分待ち続ける（2026-11-25 に確認）。その場合は Ctrl-C で止めて、
+  URL を一時ファイルに書き出させてから自分で開く。
+
+  ```bash
+  t=$(mktemp -d); printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s/url"\n' "$t" > "$t/b"; chmod 700 "$t/b"; BROWSER="$t/b" xrift login & sleep 3; cat "$t/url"; wait; rm -rf -- "${t:?}"
+  ```
+
+- **状態の確かめ方:** CLI 0.26.0 の `xrift whoami` は、未ログイン（`Not logged in`）やトークンが無効
+  （`Token is invalid`）でも終了コード 0 で終わる（2026-11-25 に空の HOME で確認）。終了コードでは判定せず、
+  次のように判定の行だけを取り出す。アカウント名などの行は出さず、記録・ログ・PR に写さない。
+
+  ```bash
+  xrift whoami 2>&1 | grep -o -E 'Not logged in|Token is invalid|Failed to fetch user info|Logged in' | head -1
+  ```
+
+  `Logged in` ならログイン済み。
+
+### ホストでの確認（#1208）
+
+コンテナの中の確認（HTTP 200、ヘッドレスの描画）は、ホストのブラウザでの表示の成功に数えない。
+次の順に行う。セッションを止める操作（コンテナの停止・作り直し）は最後にまとめてある。
+
+1. **プレビュー 2 つ（エージェント → 利用者）:** world・item の確認用リポジトリの、`node_modules` の無い
+   新しい worktree で `npm ci` の後、規則ファイル（`.agents/projects/hand-deck-*.md`）の「開発サーバー」の
+   手順で `npm run dev` を 2 つとも起動したままにする。各ログの `Local:` の番号を記録し、利用者が Windows の
+   ブラウザで `http://localhost:<番号>/` を 2 つ同時に開いて、表示と基本操作（視点の移動、アイテムの表示）を
+   確かめる。確かめた後、プロセスグループごと止める。
+2. **ログイン（利用者）:** このコンテナの端末で `xrift login` を実行し、ホストのブラウザで認証する
+   （ブラウザが開かないときは「運用（#1208）」の「認証」）。続けて `xrift whoami` の判定の行が
+   `Logged in` であることを確かめる（同じ箇所の「状態の確かめ方」）。
+3. **xrift-poc の CLI 0.25.0（利用者）:** このワークスペースのウィンドウを閉じて Dev Container を止め、
+   xrift-poc の Dev Container を起動して、その端末で `xrift whoami` の判定の行を見る（`Logged in` か）。xrift-poc の側では npm の
+   コマンド・プレビュー・`xrift login` を実行しない（`worlds/`・`items/` に書き込まない）。
+4. **誤って同時に起動したとき（不要。2026-11-25 に xrift-poc の利用をやめたため行わない。手順は、
+   xrift-poc を再び使うことになったときのために残す）:** xrift-poc を起動したまま、このワークスペースの
+   Dev Container を起動する。Windows の PowerShell で次を実行し、待受アドレスと持ち主を記録する。
+
+   ```powershell
+   Get-NetTCPConnection -State Listen |
+     Where-Object { ($_.LocalPort -ge 5173 -and $_.LocalPort -le 5179) -or $_.LocalPort -eq 3000 -or ($_.LocalPort -ge 19432 -and $_.LocalPort -le 19441) } |
+     Sort-Object LocalPort |
+     Select-Object LocalAddress, LocalPort, OwningProcess, @{n='Process';e={(Get-Process -Id $_.OwningProcess).ProcessName}}
+   ```
+
+   両方のウィンドウの **Ports** の一覧（ローカルアドレスが希望した番号のままか）も記録する。
+   このワークスペースの端末で次を順に実行し、結果を見たら Ctrl-C で止める（`xrift login` の認証は終えない）。
+   `<world の worktree>` は、段 1 と同じく world の確認用リポジトリから作った `node_modules` の無い新しい
+   worktree（`npm ci` 済み）の絶対パスに置き換える。段 1 の worktree は確認の後に片付けたので残っていない。
+
+   ```bash
+   ss -ltnp | grep -E ':(517[3-9]|3000|1943[2-9]|1944[01])\b'
+   cd '<world の worktree>' && npm run dev
+   xrift login
+   ```
+
+   `npm run dev` は `Local:` の番号、`xrift login` は 3000 で待ち受けたか `EADDRINUSE` で終了したかを見る。
+5. **作り直した後の認証（利用者）:** xrift-poc の Dev Container を止め、このワークスペースで
+   Dev Containers: Rebuild Container を実行する。作り直した後、`xrift whoami` の判定の行が `Logged in` であることを確かめる。
+
+`xrift whoami` の出力は、どの段でも判定の行だけを見て、アカウント名などは記録に写さない。終了コードは判定に使わない（未ログインでも 0）。
+
+**結果:**
+
+| 段 | 日付 | 実ディレクトリ・起動コマンド | ホスト側の URL・観測 | 結果 |
+|---|---|---|---|---|
+| 1 | 2026-11-25 | world: `.claude/worktrees/hand-deck-world01-acceptance-1208`（`fd9dcf0`、新しい worktree で `npm ci`）で `npm run dev`。item: `.claude/worktrees/hand-deck-kit01-acceptance-1208`（`675e6d2`）で `npm run dev`。2 つとも起動したまま（どちらの worktree も確認の後に片付けた） | world は `http://localhost:5173/`、item は 5173 が使用中のため `Port 5173 is in use, trying another one...` を出して `http://localhost:5174/`。Windows のブラウザで 2 つを同時に開いた | 成功（利用者の目視で、両方とも表示・操作できた） |
+| 2 | 2026-11-25 | このコンテナの Herdr の pane で `xrift login`。Claude Code の `!` と Herdr の pane では URL が出ずに待ち続けた（「認証」のブラウザが開かないとき）ので、URL を書き出す方法で実行した | URL を Windows のブラウザで開いて認証した。コールバックは 3000 で届いた | 成功（`whoami` の判定の行が `Logged in`。`~/.xrift` は 0700 のまま、`config.json` ができた） |
+| 3 | 2026-11-25 | このワークスペースを止め、xrift-poc の Dev Container（CLI 0.25.0）の端末で `xrift whoami` の判定の行だけを見た。npm・プレビュー・`xrift login` は実行していない | 段 2 でこのワークスペースが保存したホストの `~/.xrift` を、xrift-poc の CLI が読んだ | 成功（判定の行が `Logged in`） |
+| 4 | — | — | — | 不要（2026-11-25 に利用者が xrift-poc の利用をやめると決めたため、行わない） |
+| 5 | 2026-11-25 | xrift-poc を止め、このワークスペースを Dev Containers: Rebuild Container で作り直した（コンテナの起動 15:20 JST、作成時の公式スキルの取得 15:21 JST）。作り直した後、エージェントが `xrift whoami` の判定の行を見た | `~/.xrift/config.json` は段 2 の時刻（14:15 JST）のまま残り、`~/.xrift` は 0700 のまま | 成功（判定の行が `Logged in`） |
+
+**未実施の項目（通常利用へ切り替える前に確かめる）:** 無い。段 4 は不要とした（上の表）。xrift-poc を
+再び使うときは、同時に起動する前に段 4 を行う。ワークスペース側でポートが使用中のときの挙動は、段 1
+（Vite が次の番号へ移る）と「ポート（#1205）」（`xrift login` が `EADDRINUSE` で終了する）で確かめてある。
+
+### xrift-poc からの移植の記録（#1208）
+
+移植元は [usaturn/xrift-poc](https://github.com/usaturn/xrift-poc) の
+`6e034572f5cba067f7d5270557af9348a558a31e`（2026-11-09）で、読むだけにした。xrift-poc での過去の
+成功は、AW での成功として扱わない。「AW での確認」の列は AW で実際に確かめたことだけを書く。
+
+| 機能 | 移植元のファイル | AW での扱い | 理由 | AW の変更 | AW での確認 |
+|---|---|---|---|---|---|
+| CLI の導入と版の固定 | `.devcontainer/install_beforehand.bash` の `install_xrift_cli`（0.25.0） | 調整して採用: 別のスクリプト `install-xrift.bash` に分け、0.26.0 に固定。版の照合は空の一時 HOME で行う | 導入の失敗で AW の作成全体を止めない（移植元は `fail` で止める）。`xrift --version` が `~/.xrift` の更新通知を出して照合を崩すため | [#1346](https://github.com/usaturn/agent-workspace/pull/1346)（#1203） | 「CLI の導入と版の更新」。作り直した後も 0.26.0（段 5） |
+| 認証ディレクトリの保持 | `.devcontainer/initialize.bash`・`devcontainer.json` の `~/.xrift` の bind | 調整して採用: 管理リンクと fallback を介して bind する | 移植元は `~/.xrift` が symlink・通常ファイルのときにコンテナを起動させない。AW では警告して続ける | #1346（#1203） | 段 2・5（作り直しても `Logged in` のまま）、段 3（xrift-poc の 0.25.0 と共有できた） |
+| ポート | `devcontainer.json` の `forwardPorts`（5173〜5179・3000・19432〜19441）と 3000 の `requireLocalPort` | 不採用: 転送の設定に足さない。README に運用を書いた | AW は host network + WSL mirrored で、転送を足すと VS Code が同じ番号を Windows 側で待ち受けて bind を妨げる | [#1349](https://github.com/usaturn/agent-workspace/pull/1349)（#1205） | 「ポート（#1205）」はコンテナ内の実測。ホストでは段 1（2 つのプレビュー）が成功。xrift-poc と同時に起動したとき（段 4）は、xrift-poc の利用をやめたので不要 |
+| 公式スキルの取得 | `scripts/install_xrift_skills.bash` | 調整して採用: `install-xrift-skills.bash` で作成・リビルドのたびに最新版へ更新し、版を固定しない。取得物は Git で無視する | 利用者の決定（#1204）。AW のスキル配置の検査と両立させるため | [#1350](https://github.com/usaturn/agent-workspace/pull/1350)（#1204） | 「読み込みの確認（2026-11-24）」（版 `8ff899a1`） |
+| 制作物の置き場所 | `worlds/`・`items/`（環境のリポジトリの中） | 不採用: 作品ごとに独立したリポジトリを登録する | AW の登録の仕組み（`projects.toml`）で扱い、親の Git に混ぜない | [#1361](https://github.com/usaturn/agent-workspace/pull/1361)（#1206） | 確認用の `hand-deck-world01`・`hand-deck-kit01` の verify |
+| `xrift check` のビルド省略の回避（xrift-poc #57） | README・verify の手順（種類を書かない `xrift check --build`） | 調整して採用: verify で `npm run build` を分けて実行し、`xrift check --json` の結果を `check-report.mjs` で判定する（警告も失敗） | 0.26.0 でも種類を書くとビルドを省略し、警告だけなら終了コード 0 を返す | #1361・[#1365](https://github.com/usaturn/agent-workspace/pull/1365)（#1207） | 確認用リポジトリの verify |
+| 操作先の判定 | `.agents/scripts/route_target.py` | 不採用 | AW の `tools.workspace`（route check）と並立させない | — | — |
+| 制作物からの起動のためのリンク | `.agents/scripts/project_link.py`（`xrift-link`）、環境変数 `XRIFT_POC_ROOT` | 不採用 | エージェントは AW の checkout から起動する。子のリポジトリへのリンクの配置は対象外 | — | 直接起動は未対応と記録（#1204） |
+| 新規作成の雛形 | （移植元は `xrift create` を直接使う） | AW で新設: `repo-create` の `xrift-world`・`xrift-item` の profile | AW の作成と登録の仕組み（`repo-create`・`repo-register`）に接続するため | #1365（#1207） | profile のテスト |
+
+**使った版:** XRift CLI 0.26.0（AW）・0.25.0（xrift-poc）、公式スキル `8ff899a1746e8e027cdd5ef908342bcaa55f241e`
+（2026-11-24 の取得）、ワールドのテンプレート `WebXR-JP/xrift-world-template` の `21af15df`、アイテムの
+テンプレート `WebXR-JP/xrift-item-template` の `e4719e06`。
+
+**確認できていない範囲:** xrift-poc と同時に起動したときのポートとログイン（「ホストでの確認（#1208）」の段 4）。xrift-poc の利用をやめたので確かめない。
 
 ## 旧 `public/` の撤去（段階 2、#628）
 

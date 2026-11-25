@@ -55,12 +55,15 @@
 - ほかの worktree で動いているプレビューは止めない。`npm` のプロセスだけを止めない（vite が残って待ち受け続ける）。
 - 採用したテンプレートの版（概要を参照）に `dev:vr` は無い。`dev:vr` を持つ版（main の `7225715` 以降）に上げたときは、全アドレス・HTTPS で待ち受けるので、LAN に公開しない作業では使わない。
 - ポートの扱いは `.devcontainer/README.md` の XRift のポートの節（「ポート（#1205）」）を参照。5173〜5179 をプレビューに使い、`forwardPorts` には足さない。
+- ホストのブラウザでは `http://localhost:<Local: の番号>/` で開く。コンテナの中での HTTP 200 は、ホストで表示できたことの確認にならない（「ホストでの確認（#1208）」）。
 
 ## Spec・Plan と公開
 
 - Spec・Plan は AW の `docs_draft/superpowers/` に保存し、このリポジトリに commit しない。
-- `xrift upload` は利用者が対象を指定したときだけ行う。
-- `xrift login` は利用者が行う。
+- verify の `xrift check` は手元の検査だけで、XRift には何も送らない。
+- `xrift upload` は利用者が対象を指定したときだけ行う。upload すると XRift の審査を経て公開まで進む。`--skip-check` は使わない。
+- `xrift login` は利用者が行う。認証の状態は `xrift whoami` の判定の行（`Logged in`・`Not logged in` など）で確かめる。終了コードは未ログインでも 0 なので使わない。アカウント名などの行は記録に写さない。
+- check・upload・公開の区別と認証の扱いは `.devcontainer/README.md` の「運用（#1208）」を参照。
 
 ## テンプレートの指示との優先順位
 

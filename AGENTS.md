@@ -221,6 +221,12 @@ Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 L
 - ユーザの質問を具体的な query にし、機密情報を含めない。1件につき3回までとし、指定バージョンがある場合は返された version ID を使う
 - quota error の場合はその旨を伝え、`CONTEXT7_API_KEY` の設定または `ctx7 login` を案内する。黙って別情報へ切り替えない
 
+## XRift
+
+- XRift のワールド・アイテム・関連ツールは、独立したリポジトリとして `projects.toml` に登録し、ほかのプロジェクトと同じく扱う。エージェントはワークスペースの checkout から起動する
+- `xrift login` は利用者が行う。`xrift upload` は利用者が対象を指定したときだけ行う（upload の後は XRift の審査を経て公開まで進む）
+- 詳細（導入・ポート・ホストでの確認・check と upload と公開の区別・移植の記録）は `.devcontainer/README.md` の XRift の節、リポジトリごとの手順は `.agents/projects/<name>.md` に書く
+
 ## スキルの置き場所
 
 - スキルの本体は `.agents/skills/<name>/` に 1 つだけ置き、日本語で書く（frontmatter の `description` を含む）。コードブロック・識別子・コマンド・パスは原文のまま書く
