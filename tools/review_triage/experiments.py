@@ -429,7 +429,7 @@ def size_problem(row: StateRow, config: EvalConfig) -> str | None:
 class MatchResult:
     """応答の照合の結果。
 
-    ``by_case`` はケースごとに sent があれば最も新しい sent（無ければ最も新しい not_sent）、
+    ``by_case`` はケースごとに sent があれば最後に書かれた sent（無ければ最後に書かれた not_sent）、
     ``unmatched`` は使えなかった記録の数。
     """
 
@@ -437,29 +437,14 @@ class MatchResult:
     unmatched: int
 
 
-def is_newer_record(record: ResponseRecord, current: ResponseRecord) -> bool:
-    """``record`` が ``current`` より新しい（後に送った）記録なら真。照合と collect の再開が同じ基準で使う。
-
-    送った時刻（``sent_at``）で比べ、同じ時刻か、どちらかを ISO 8601 として読めなければ後に読んだ
-    ``record`` を新しいとする（ファイルの順）。再開の送り直しは attempt 1 から始まるので、attempt の
-    大小では新しさを決めない。
-    """
-    try:
-        new_at = datetime.fromisoformat(record.sent_at)
-        cur_at = datetime.fromisoformat(current.sent_at)
-        return new_at >= cur_at
-    except ValueError, TypeError:
-        return True
-
-
 def match_responses(dataset: Dataset, records: Sequence[ResponseRecord]) -> MatchResult:
     """束から計算し直した期待値と応答を照合する（Spec 5.5）。
 
     ``run_id``・``case_id``・``payload_sha256``・``question_sha256``・``requested_model`` がすべて
     適格ケースの期待値と一致する記録だけを使う。一致しない記録（別の run・payload・model など）は
-    ``unmatched`` に数え、ケースの結果に使わない。同じケースに sent が 1 件でもあれば最も
-    新しい sent を使い（送信前の拒否の not_sent が後の sent を覆い隠さない）、sent が無ければ最も新しい
-    not_sent を使う。新しさは ``is_newer_record``（送った時刻、同時刻・読めない時刻はファイルの順）で決める。
+    ``unmatched`` に数え、ケースの結果に使わない。同じケースに sent が 1 件でもあれば最後に
+    書かれた sent を使い（送信前の拒否の not_sent が後の sent を覆い隠さない）、sent が無ければ最後に
+    書かれた not_sent を使う。RESPONSES は追記だけで書くので、ファイルの順が新しさの順になる。
     """
     question_sha = question_sha256(dataset.config)
     expected_payload: dict[str, str] = {}
@@ -485,11 +470,13 @@ def match_responses(dataset: Dataset, records: Sequence[ResponseRecord]) -> Matc
         if current is None:
             by_case[record.case_id] = record
             continue
-        # sent は not_sent より優先。同じ status なら新しい記録（is_newer_record: 送った時刻、同時刻はファイルの順）
+        # sent は not_sent より優先。同じ status なら後に書かれた記録（collect は追記だけで書き、再試行・
+        # 送り直しも必ず後に追記する。attempt の番号は送り直しで 1 から始まり、送った時刻は時計の後退で
+        # 前後するので、どちらでも新しさを決めない）
         if (record.status == "sent") != (current.status == "sent"):
             if record.status == "sent":
                 by_case[record.case_id] = record
-        elif is_newer_record(record, current):
+        else:
             by_case[record.case_id] = record
     return MatchResult(by_case=by_case, unmatched=unmatched)
 
@@ -1701,6 +1688,7 @@ def select_threshold(
     valid: dict[str, tuple[Label, float]] = {}
     models: set[str] = set()
     failure_kinds: list[str] = []
+    ok_count = 0
     for cid in ids:
         record = matched.get(cid)
         if record is None:
@@ -1716,6 +1704,7 @@ def select_threshold(
             if outcome.error is not None:
                 failure_kinds.append(outcome.error.kind.value)
             continue
+        ok_count += 1
         if outcome.response is None:
             continue
         models.add(outcome.response.model)
@@ -1745,7 +1734,7 @@ def select_threshold(
     # access_blocked: 全ケースに記録があり ok が 0 件・失敗がすべてアクセスなら、R-R より先に返す
     # （キー無しの not_sent は確定でないので、先に R-R を見ると responses_incomplete になってしまう）
     if (
-        not valid
+        ok_count == 0
         and all(cid in matched for cid in ids)
         and failure_kinds
         and all(kind in _ACCESS_KINDS for kind in failure_kinds)

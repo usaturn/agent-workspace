@@ -757,8 +757,8 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
     rows = sorted((row for row in dataset.states if row.split == split and row.eligible), key=lambda row: row.case_id)
     question_sha = experiments.question_sha256(dataset.config)
 
-    # 再開: 同じ run_id の (run_id, request_key) でも、代表の sent の記録（最も新しい sent。照合と
-    # 同じ基準の is_newer_record）が確定（R-R）のときだけ送信済みに数えて送り直さない。送信後のアクセスの
+    # 再開: 同じ run_id の (run_id, request_key) でも、代表の sent の記録（最後に書かれた sent。照合と
+    # 同じ基準）が確定（R-R）のときだけ送信済みに数えて送り直さない。送信後のアクセスの
     # 失敗（auth・no_key・not_allowed）は確定でないので、キー・権限を直した再開で送り直す
     last_sent: dict[str, experiments.ResponseRecord] = {}
     if responses_path.exists():
@@ -767,9 +767,7 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
                 record = experiments.ResponseRecord.model_validate(data)
                 if record.run_id != dataset.meta.run_id or record.status != "sent":
                     continue
-                current = last_sent.get(record.request_key)
-                if current is None or experiments.is_newer_record(record, current):
-                    last_sent[record.request_key] = record
+                last_sent[record.request_key] = record
         except (OSError, ValueError) as exc:
             _say(f"error: cannot read responses: {exc}")
             return EXIT_STOPPED
@@ -1426,13 +1424,14 @@ def _supplementary(
     )
     sealed: dict[str, object] = {
         "macro_f1": metrics.macro_f1["current_judgment_sealed"] if metrics is not None else None,
-        "mismatches_vs_b": metrics.sealed_mismatches if metrics is not None else (None if sealed_missing else 0),
-        "counterexamples_lost_by_j": (
-            metrics.sealed_lost_counterexamples if metrics is not None else (None if sealed_missing else 0)
-        ),
+        "mismatches_vs_b": metrics.sealed_mismatches if metrics is not None else None,
+        "counterexamples_lost_by_j": metrics.sealed_lost_counterexamples if metrics is not None else None,
     }
     if sealed_missing:
         sealed["reason"] = "current_judgment_sealed の行が無い・not_run の適格ケース: " + ", ".join(sealed_missing)
+    elif metrics is None:
+        # 正解の無い束（運用向け）では集計値を作らないので、0 を測定済みの値として出さない
+        sealed["reason"] = "held-out の正解が無いので計算しない"
     return {
         "current_judgment_sealed": sealed,
         "deterministic": {

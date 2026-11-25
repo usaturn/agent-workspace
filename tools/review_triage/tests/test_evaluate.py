@@ -698,23 +698,23 @@ def test_mismatched_responses_are_not_used_as_advice(tmp_path: Path) -> None:
             sent_at="2026-11-25T00:00:02+00:00",
             request_key=key_b,
         ),
-        # ケース C: attempt 1 は ok（jev-test-1）・attempt 2 は別 model の ok 応答。
-        # attempt 2 の行を先に置き、照合がファイルの順でなく送った時刻で新しい記録を使うことを確かめる
-        sent_row(
-            "case-C",
-            run_id="run-test",
-            attempt=2,
-            payload_sha256=payload_c,
-            model="jev-test-2",
-            sent_at="2026-11-25T00:00:04+00:00",
-            request_key=key_c,
-        ),
+        # ケース C: attempt 1 は ok（jev-test-1）・後に追記した attempt 2 は別 model の ok 応答。
+        # attempt 2 の sent_at を前にして（時計の後退）、照合が送った時刻でなく後に書かれた記録を使うことを確かめる
         sent_row(
             "case-C",
             run_id="run-test",
             attempt=1,
             payload_sha256=payload_c,
             model="jev-test-1",
+            sent_at="2026-11-25T00:00:04+00:00",
+            request_key=key_c,
+        ),
+        sent_row(
+            "case-C",
+            run_id="run-test",
+            attempt=2,
+            payload_sha256=payload_c,
+            model="jev-test-2",
             sent_at="2026-11-25T00:00:03+00:00",
             request_key=key_c,
         ),
