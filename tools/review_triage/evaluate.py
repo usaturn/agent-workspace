@@ -757,8 +757,8 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
     rows = sorted((row for row in dataset.states if row.split == split and row.eligible), key=lambda row: row.case_id)
     question_sha = experiments.question_sha256(dataset.config)
 
-    # 再開: 同じ run_id の (run_id, request_key) でも、代表の sent の記録（attempt が最大・同じ attempt は
-    # 後の記録。照合と同じ基準）が確定（R-R）のときだけ送信済みに数えて送り直さない。送信後のアクセスの
+    # 再開: 同じ run_id の (run_id, request_key) でも、代表の sent の記録（最も新しい sent。照合と
+    # 同じ基準の is_newer_record）が確定（R-R）のときだけ送信済みに数えて送り直さない。送信後のアクセスの
     # 失敗（auth・no_key・not_allowed）は確定でないので、キー・権限を直した再開で送り直す
     last_sent: dict[str, experiments.ResponseRecord] = {}
     if responses_path.exists():
@@ -768,7 +768,7 @@ def _collect(argv: Sequence[str], *, transport: Transport | None, environ: Mappi
                 if record.run_id != dataset.meta.run_id or record.status != "sent":
                     continue
                 current = last_sent.get(record.request_key)
-                if current is None or record.attempt >= current.attempt:
+                if current is None or experiments.is_newer_record(record, current):
                     last_sent[record.request_key] = record
         except (OSError, ValueError) as exc:
             _say(f"error: cannot read responses: {exc}")

@@ -699,7 +699,7 @@ def test_mismatched_responses_are_not_used_as_advice(tmp_path: Path) -> None:
             request_key=key_b,
         ),
         # ケース C: attempt 1 は ok（jev-test-1）・attempt 2 は別 model の ok 応答。
-        # attempt 2 の行を先に置き、照合がファイルの順でなく最後の attempt を使うことを確かめる
+        # attempt 2 の行を先に置き、照合がファイルの順でなく送った時刻で新しい記録を使うことを確かめる
         sent_row(
             "case-C",
             run_id="run-test",
@@ -1507,13 +1507,16 @@ def test_resume_after_post_send_auth_failure_resends_and_measures(tmp_path: Path
 
     # 送信後の auth の失敗（HTTP 401・calls_made 1）は確定でない（R-R）のに、collect の再開が
     # sent の記録をすべて送信済みに数えると、キーを直して再開しても送り直せず未完了のままになる
-    # （表に出ない失敗）。1 回目 401 のケースが再開で送り直され、評価で測定済みになることを確かめる
-    class AuthFailTransport:
+    # （表に出ない失敗）。attempt 1 が timeout で attempt 2 が 401 のケースも、再開で送り直した記録
+    # （attempt 1 から始まる）が後に書かれた記録として代表になり、評価で測定済みになることを確かめる
+    class TimeoutThenAuthFailTransport:
         def __init__(self) -> None:
             self.sent: list[HttpRequest] = []
 
         def send(self, request: HttpRequest) -> HttpResponse:
             self.sent.append(request)
+            if len(self.sent) == 1:
+                raise TimeoutError("synthetic timeout")
             return HttpResponse(status=401, headers={}, body=b"{}", final_url=API_ENDPOINT)
 
     rows = [dict(STATE_ROW_A, case_id="case-F401")]
@@ -1539,14 +1542,12 @@ def test_resume_after_post_send_auth_failure_resends_and_measures(tmp_path: Path
         str(ledger),
         "--responses",
         str(responses),
-        "--max-requests",
-        "1",
     ]
-    # 1 回目: 疎通の 1 件が HTTP 401（送信後の auth の失敗）で sent に記録される
-    first = AuthFailTransport()
+    # 1 回目: attempt 1 が timeout、再試行の attempt 2 が HTTP 401（送信後の auth の失敗）で sent に記録される
+    first = TimeoutThenAuthFailTransport()
     assert evaluate.main(args, transport=first, environ={"TYPESAFE_API_KEY": "k-bad"}) == 0
-    assert len(first.sent) == 1
-    rec = read_responses(responses)[0]
+    assert len(first.sent) == 2
+    rec = read_responses(responses)[-1]
     assert rec["status"] == "sent"
     outcome = cast("dict[str, object]", rec["outcome"])
     assert outcome["ok"] is False
