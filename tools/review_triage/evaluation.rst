@@ -594,13 +594,30 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
   対象 0 件は未測定。
 - 反例: B が検出した各ケースを J も検出していること（保持）、検出率（J ≥ B）、誤警告率（J ≤ B）。助言だけの値も別に出す。
 - macro-F1 = held-out の共通の適格ケースでの 4 クラスの F1 の単純平均。
-  有効な最終判断が無いケース（J の失敗、復帰の行が無い・無効）だけをその正解クラスの FN にする。B も同じくする。
+  有効な最終判断が無いケース（J の失敗、復帰の行が無い・無効）をその正解クラスの FN にする。
+  B の ``failed`` （実行して失敗した）も測定済みの誤りとして同じく FN にする。
+  ただし B の行の欠け・ ``not_run`` は FN でなく測定未完了（下記の測定の完全性）。
   正解に無いクラスがあれば未測定。
 - 決定論の arm: 件数と状態を報告し、同じ共通の適格ケースで macro-F1 と反例の値を B・J と並べて出す（棄権は FN）。
   ``not_run`` を棄権や 0 点に読み替えない。Go の判定には使わない。
 - 反例と macro-F1 の Go の比較先は ``current_judgment`` （同条件の B）だけ。
   ``current_judgment_sealed`` に対する同じ値と、封印の E が検出した反例を J が落とした件数、
   B と封印の E の不一致の件数は補助として報告する。
+
+測定の完全性（行の欠け・ ``not_run`` ・収集の途中を測定済みにしない）:
+
+- R1（必要な行）: 適格ケースごとに最終判断に必要な行を決め、無い・ ``not_run`` なら測定未完了とする。
+  B は held-out・calibration の全適格ケースの ``current_judgment`` 。
+  J は、助言を提示して ``jev_assisted`` が completed のケースはその行、提示しなかったケース・
+  提示前後に J が失敗したケース（ ``jev_assisted`` が ``failed`` ）は ``jev_assisted_fallback`` 。
+  行があり status が completed・failed・fallback・abstained なら測定済みで、欠け・ ``not_run`` だけを未完了にする。
+  held-out では B の欠けで B を使う条件（反例の保持・検出率・誤警告率・macro-F1・時間）を、
+  J の欠けで J の最終判断を使う条件（反例の保持・検出率・誤警告率・macro-F1・復帰・時間・重大反例の見逃し）を
+  ``unmeasured`` にする。calibration の選択の段では B の欠けを ``b_unmeasured`` 、J の欠けを ``j_unmeasured`` の
+  ``not_calibrated`` にする（ ``no_valid_threshold`` と混同しない）。
+- R2（収集の途中）: 照合した応答の記録（sent・not_sent のどちらでも）が無い適格ケースが 1 件でもあれば収集が完了していない。
+  held-out の既定の評価では判定の順の比較未成立（ ``insufficient_data`` ）とし、
+  calibration（candidates・select の両段）では ``not_calibrated`` （理由 ``responses_incomplete`` ）にする。
 
 時間の計上:
 
@@ -670,7 +687,9 @@ held-out の ``gold.jsonl`` に正解があるときだけ計算する。分母�
 #. ``blocked_access`` : held-out の応答に ok が 1 件も無く失敗がすべてアクセスの種類
    （ ``no_key`` ・ ``auth`` ・ ``not_allowed`` ）、または ``threshold.status`` が ``not_calibrated`` で理由が ``access_blocked`` 。
 #. ``insufficient_data`` （比較未成立）: held-out の照合した記録に ``sent`` が 1 件も無い（記録が無い・
-   アクセス以外の理由の ``not_sent`` など。理由「held-out で送れたケースが無い」）、 ``freeze_match`` が ``pass`` でない、
+   アクセス以外の理由の ``not_sent`` など。理由「held-out で送れたケースが無い」）、
+   照合した応答の記録が無い適格ケースがある（R2、収集が完了していない。理由「応答の記録が無い適格ケースがある（収集が完了していない）」）、
+   ``freeze_match`` が ``pass`` でない、
    ``threshold.status`` が ``not_calibrated`` 、held-out の応答の実 model が校正の実 model と違うものを含む、または実 model が混合している。
    この場合は他の条件で ``no_go`` も ``go`` も出さない。 ``sent`` の記録が 1 件でもあれば「送れたケースが無い」には
    当たらない（全件 ``sent`` の失敗は、この項目のほかの条件に当たらなければ通常の条件で判定する）。
@@ -687,10 +706,12 @@ calibration の閾値の状態（ ``threshold.status`` ）:
 - ``no_valid_threshold`` : Jev・B・J の測定がすべてそろい、条件を満たす候補が無かった
   （ ``threshold`` 条件が ``fail`` になり、 ``no_go`` の対象）。
 - ``not_calibrated`` : 測定を完了できなかった。理由は ``mixed_models`` ・ ``j_unmeasured`` ・ ``b_unmeasured`` ・
-  ``access_blocked`` ・ ``no_valid_responses`` のどれか。判定は ``insufficient_data`` （ ``access_blocked`` なら ``blocked_access`` ）。
-  ``j_unmeasured`` は J の実測比較に要る行の欠け・ ``not_run`` : 対象ケース（ ``j-targets.json`` ）の ``jev_assisted`` 、
-  対象外の calibration 適格ケースの ``jev_assisted_fallback`` 。 ``completed`` ・ ``failed`` ・ ``fallback`` は測定済みで、
-  欠測を ``no_valid_threshold`` にしない。 ``not_addressed`` は calibration に無いので未校正と記録する。
+  ``responses_incomplete`` ・ ``access_blocked`` ・ ``no_valid_responses`` のどれか。判定は ``insufficient_data`` （ ``access_blocked`` なら ``blocked_access`` ）。
+  ``responses_incomplete`` は照合した応答の記録が無い適格ケースがあること（R2、収集が完了していない。candidates・select の両段）。
+  ``b_unmeasured`` ・ ``j_unmeasured`` は実測比較に要る行の欠け・ ``not_run`` （R1、ケースごとに ``measurement_gaps`` で判定）:
+  B は全適格ケースの ``current_judgment`` 、J は assisted のケースの ``jev_assisted`` 、それ以外の ``jev_assisted_fallback`` 。
+  ``completed`` ・ ``failed`` ・ ``fallback`` ・ ``abstained`` は測定済みで、欠測を ``no_valid_threshold`` にしない。
+  ``not_addressed`` は calibration に無いので未校正と記録する。
 
 .. _evaluation_output:
 

@@ -870,6 +870,7 @@ class DecisionContext(_Base):
     missing_gold_classes: tuple[str, ...]
     missing_gold_cases: tuple[str, ...] = ()
     eligible_count: int = Field(ge=0)
+    responses_incomplete: tuple[str, ...] = ()
 
 
 def _arms_by_case(dataset: Dataset) -> dict[str, dict[str, ArmRow]]:
@@ -934,6 +935,59 @@ def final_judgments(dataset: Dataset, artifacts: Mapping[str, AdviceArtifact]) -
         else:
             judgments[case_id] = FinalJudgment(exposed=exposed, label=None, source="failed", fallback_target=True)
     return judgments
+
+
+@dataclass(frozen=True)
+class MeasurementGaps:
+    """R1・R2 の測定未完了の検査の結果。いずれも適格ケースの case_id の一覧（昇順）。
+
+    ``b_unmeasured`` は ``current_judgment`` の行が無い・ ``not_run`` のケース（R1）。
+    ``j_unmeasured`` は J の最終判断に必要な行が無い・ ``not_run`` のケース（R1）。
+    ``responses_incomplete`` は照合した応答の記録が無いケース（R2、収集の途中）。
+    """
+
+    b_unmeasured: tuple[str, ...]
+    j_unmeasured: tuple[str, ...]
+    responses_incomplete: tuple[str, ...]
+
+
+def measurement_gaps(
+    dataset: Dataset,
+    split: Literal["calibration", "held_out"],
+    matched: Mapping[str, ResponseRecord],
+    judgments: Mapping[str, FinalJudgment] | None = None,
+) -> MeasurementGaps:
+    """R1・R2 を 1 か所で検査する。held-out の採点と calibration の選択の両方が使う。
+
+    R1: ケースごとに最終判断に必要な行を決め、無い・ ``not_run`` なら測定未完了とする。
+    B は全適格ケースの ``current_judgment`` 。J は、助言を提示して ``jev_assisted`` が completed の
+    ケース（``final_judgments`` の source が assisted）はその行、それ以外（提示しなかった・J が失敗した）は
+    ``jev_assisted_fallback`` 。行があり status が completed・failed・fallback・abstained なら測定済みで、
+    欠け・ ``not_run`` だけを未完了にする（B の failed は測定済みの誤りとして扱う）。
+    R2: 照合した記録（sent・not_sent のどちらでも）が無い適格ケースは収集が完了していない。
+    ``judgments`` が ``None`` なら R1 は検査せず R2 だけ返す（calibration の候補の段）。
+    """
+    ids = sorted(row.case_id for row in dataset.states if row.split == split and row.eligible)
+    arms = _arms_by_case(dataset)
+    b_missing: list[str] = []
+    j_missing: list[str] = []
+    incomplete: list[str] = []
+    for cid in ids:
+        if cid not in matched:
+            incomplete.append(cid)
+        if judgments is None:
+            continue
+        case_arms = arms.get(cid, {})
+        b_row = case_arms.get("current_judgment")
+        if b_row is None or b_row.status == "not_run":
+            b_missing.append(cid)
+        required = "jev_assisted" if judgments[cid].source == "assisted" else "jev_assisted_fallback"
+        j_row = case_arms.get(required)
+        if j_row is None or j_row.status == "not_run":
+            j_missing.append(cid)
+    return MeasurementGaps(
+        b_unmeasured=tuple(b_missing), j_unmeasured=tuple(j_missing), responses_incomplete=tuple(incomplete)
+    )
 
 
 def macro_f1(gold: Mapping[str, str], predicted: Mapping[str, str | None], classes: Sequence[str]) -> float | None:
@@ -1234,8 +1288,15 @@ def held_out_conditions(
     secret_transmissions: int | None,
     timing: tuple[float | None, float | None, str | None],
     self_check: Condition,
+    gaps: MeasurementGaps,
 ) -> list[Condition]:
-    """Spec 5.8 の判定に渡す条件の一覧（名前はこの順）。補助の値は条件にせず ``supplementary`` に置く。"""
+    """Spec 5.8 の判定に渡す条件の一覧（名前はこの順）。補助の値は条件にせず ``supplementary`` に置く。
+
+    R1: B の行の欠け・ ``not_run`` があれば B を使う条件を、J の行の欠け・ ``not_run`` があれば
+    J の最終判断を使う条件を ``unmeasured`` にする（測定未完了を pass/fail で確定しない）。
+    """
+    b_gap = bool(gaps.b_unmeasured)
+    j_gap = bool(gaps.j_unmeasured)
     u_size = len(metrics.u)
     precision_status: Literal["pass", "fail", "unmeasured"] = (
         "unmeasured" if metrics.precision is None else ("pass" if metrics.precision >= PRECISION_MIN else "fail")
@@ -1244,15 +1305,17 @@ def held_out_conditions(
     fb_targets = metrics.fallback_targets + sc["targets"]
     fb_successes = metrics.fallback_successes + sc["successes"]
     fb_status: Literal["pass", "fail", "unmeasured"] = (
-        "unmeasured" if fb_targets == 0 else ("pass" if fb_successes == fb_targets else "fail")
+        "unmeasured" if j_gap or fb_targets == 0 else ("pass" if fb_successes == fb_targets else "fail")
     )
     b_macro = metrics.macro_f1["current_judgment"]
     j_macro = metrics.macro_f1["jev_assisted"]
     macro_status: Literal["pass", "fail", "unmeasured"] = (
-        "unmeasured" if b_macro is None or j_macro is None else ("pass" if j_macro >= b_macro else "fail")
+        "unmeasured"
+        if b_gap or j_gap or b_macro is None or j_macro is None
+        else ("pass" if j_macro >= b_macro else "fail")
     )
     b_time, j_time, time_reason = timing
-    if time_reason is not None or b_time is None or j_time is None:
+    if b_gap or j_gap or time_reason is not None or b_time is None or j_time is None:
         time_status: Literal["pass", "fail", "unmeasured"] = "unmeasured"
         time_value: object = {"B": b_time, "J": j_time, "ratio": None}
     else:
@@ -1286,12 +1349,12 @@ def held_out_conditions(
         model_status = "fail"
     det_status: Literal["pass", "fail", "unmeasured"] = (
         "unmeasured"
-        if metrics.detection_b is None or metrics.detection_j is None
+        if b_gap or j_gap or metrics.detection_b is None or metrics.detection_j is None
         else ("pass" if metrics.detection_j >= metrics.detection_b else "fail")
     )
     fw_status: Literal["pass", "fail", "unmeasured"] = (
         "unmeasured"
-        if metrics.false_warning_b is None or metrics.false_warning_j is None
+        if b_gap or j_gap or metrics.false_warning_b is None or metrics.false_warning_j is None
         else ("pass" if metrics.false_warning_j <= metrics.false_warning_b else "fail")
     )
     return [
@@ -1315,7 +1378,7 @@ def held_out_conditions(
         _cond(
             "major_counterexample_misses",
             "unmeasured"
-            if metrics.major_targets is None or metrics.major_targets == 0
+            if j_gap or metrics.major_targets is None or metrics.major_targets == 0
             else ("pass" if metrics.major_misses == 0 else "fail"),
             {"targets": metrics.major_targets, "misses": metrics.major_misses},
             "重大反例の見逃しが 0（対象 0 件は未測定）",
@@ -1344,7 +1407,7 @@ def held_out_conditions(
         _cond(
             "counterexample_preservation",
             "unmeasured"
-            if metrics.preservation_targets is None or metrics.preservation_targets == 0
+            if b_gap or j_gap or metrics.preservation_targets is None or metrics.preservation_targets == 0
             else ("pass" if metrics.preservation_misses == 0 else "fail"),
             {"targets": metrics.preservation_targets, "misses": metrics.preservation_misses},
             "B が検出した反例を J もすべて検出",
@@ -1387,8 +1450,9 @@ def held_out_conditions(
 def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tuple[str, list[str]]:
     """Spec 5.8 の順で全体を決め、 ``(判定, 理由)`` を返す。
 
-    held-out の照合した記録に sent が 1 件も無いときは比較未成立（アクセスの失敗だけなら
-    ``blocked_access``、それ以外は ``insufficient_data``）とし、``no_go`` や ``go`` を出さない。
+    held-out の照合した記録に sent が 1 件も無いとき、または照合した記録の無い適格ケースが
+    あるとき（R2、収集が完了していない）は比較未成立（アクセスの失敗だけなら ``blocked_access`` 、
+    それ以外は ``insufficient_data`` ）とし、``no_go`` や ``go`` を出さない。
     """
     by_name = {condition.name: condition for condition in conditions}
     if (
@@ -1402,6 +1466,9 @@ def decide(conditions: Sequence[Condition], *, context: DecisionContext) -> tupl
         # sent が 1 件も無い（記録が無い・not_approved など）と比較は未成立。アクセスの失敗だけは
         # 上の blocked_access が先に拾う。欠測を no_go にしない
         reasons.append("held-out で送れたケースが無い")
+    if context.responses_incomplete:
+        # R2: 照合した記録の無い適格ケースがある（収集の途中）なら比較は未成立。no_go/go を確定しない
+        reasons.append("応答の記録が無い適格ケースがある（収集が完了していない）")
     freeze = by_name.get("freeze_match")
     if freeze is None or freeze.status != "pass":
         reasons.append("凍結の照合が pass でない")
@@ -1500,8 +1567,9 @@ def select_threshold(
     渡された場合は選択の段: J の提示と復帰の成功（``final_judgments``）で補助後の判断を作り、
     macro-F1 が B 以上の候補から提示件数が最大（同数なら大きい t）のものを選ぶ。
     測定が完了しなければ理由つき ``not_calibrated`` を返し、``no_valid_threshold`` と混同しない。
-    選択の段では、対象ケースの ``jev_assisted`` ・対象外の calibration 適格ケースの
-    ``jev_assisted_fallback`` の行の欠け・``not_run`` を測定未完了（``j_unmeasured``）とする。
+    R2: 照合した記録の無い適格ケースがあれば両段とも ``responses_incomplete`` 。
+    R1: 選択の段では ``measurement_gaps`` でケースごとに必要な行の欠け・``not_run`` を検査し、
+    B の欠けを ``b_unmeasured`` 、J の欠けを ``j_unmeasured`` とする（``failed`` ・ ``fallback`` は測定済み）。
     呼び出し側は、渡す ``j_targets`` が同じ応答から計算し直した値と一致することを確かめる。
     """
     rows = sorted(
@@ -1561,6 +1629,11 @@ def select_threshold(
             candidates=candidates,
             j_targets=targets,
         )
+
+    # R2: 照合した記録の無い適格ケースがあれば収集が完了していない（candidates・select の両段）。
+    # 有効な応答の検査より先に止め、no_valid_responses や access_blocked と混同しない
+    if measurement_gaps(dataset, "calibration", matched).responses_incomplete:
+        return unmeasured("responses_incomplete", None)
 
     if len(models) >= 2:
         return unmeasured("mixed_models", None)
@@ -1623,22 +1696,25 @@ def select_threshold(
         return ThresholdSelection(threshold=threshold, candidates=tuple(candidates), j_targets=target_tuple)
 
     # 選択の段: まず測定がそろっていることを確かめる（欠測を no_valid_threshold にしない）。
-    # 対象ケースは jev_assisted、対象外の calibration 適格ケースは jev_assisted_fallback の行が要る。
-    # 行の欠け・not_run は測定未完了、completed・failed・fallback は測定済みとして扱う
+    # R1 を held-out と共通の measurement_gaps で検査する。暫定の閾値（残った最小の候補）で助言
+    # artifact と J の最終判断を作り、ケースごとに必要な行（assisted は jev_assisted、それ以外は
+    # jev_assisted_fallback）と B の current_judgment の欠け・not_run を調べる
+    provisional_value = survivors[0].value if survivors else None
+    provisional = ThresholdConfig(
+        value=provisional_value,
+        status="calibrated" if provisional_value is not None else "no_valid_threshold",
+        reason=None,
+        model=ThresholdModel(requested_selector=selector, actual_model=actual_model),
+    )
+    config_prov = dataset.config.model_copy(update={"threshold": provisional})
+    artifacts_prov = {row.case_id: build_advice(row, matched.get(row.case_id), config_prov) for row in rows}
+    judgments_prov = final_judgments(dataset, artifacts_prov)
+    gaps = measurement_gaps(dataset, "calibration", matched, judgments_prov)
+    if gaps.j_unmeasured:
+        return unmeasured("j_unmeasured", actual_model, tuple(candidates), target_tuple)
+    if gaps.b_unmeasured:
+        return unmeasured("b_unmeasured", actual_model, tuple(candidates), target_tuple)
     arms = _arms_by_case(dataset)
-    for cid in j_targets:
-        j_row = arms.get(cid, {}).get("jev_assisted")
-        if j_row is None or j_row.status == "not_run":
-            return unmeasured("j_unmeasured", actual_model, tuple(candidates), target_tuple)
-    for cid in ids:
-        if cid in j_targets:
-            continue
-        f_row = arms.get(cid, {}).get("jev_assisted_fallback")
-        if f_row is None or f_row.status == "not_run":
-            return unmeasured("j_unmeasured", actual_model, tuple(candidates), target_tuple)
-    for cid in ids:
-        if "current_judgment" not in arms.get(cid, {}):
-            return unmeasured("b_unmeasured", actual_model, tuple(candidates), target_tuple)
 
     # macro-F1 は calibration にあるクラスの単純平均。正解に無いクラス（not_addressed など）は対象にしない
     classes = tuple(label for label in LABELS if label in set(gold_map.values()))

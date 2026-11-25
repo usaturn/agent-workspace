@@ -1314,7 +1314,10 @@ def _secret_transmissions(
 
 
 def _decision_context(
-    dataset: experiments.Dataset, matched: Mapping[str, experiments.ResponseRecord], gold_ids: set[str]
+    dataset: experiments.Dataset,
+    matched: Mapping[str, experiments.ResponseRecord],
+    gold_ids: set[str],
+    responses_incomplete: tuple[str, ...],
 ) -> experiments.DecisionContext:
     held_out = [rec for rec in matched.values() if rec.split == "held_out"]
     sent = sum(1 for rec in held_out if rec.status == "sent")
@@ -1344,6 +1347,7 @@ def _decision_context(
         missing_gold_classes=missing,
         missing_gold_cases=missing_cases,
         eligible_count=eligible,
+        responses_incomplete=responses_incomplete,
     )
 
 
@@ -1492,6 +1496,7 @@ def _build_summary(
             "supplementary": _supplementary(dataset, artifacts, judgments, None),
         }
     metrics = experiments.held_out_metrics(dataset, artifacts, judgments)
+    gaps = experiments.measurement_gaps(dataset, "held_out", matched.by_case, judgments)
     conditions = experiments.held_out_conditions(
         dataset,
         metrics,
@@ -1500,8 +1505,9 @@ def _build_summary(
         secret_transmissions=secret,
         timing=timing,
         self_check=self_check,
+        gaps=gaps,
     )
-    context = _decision_context(dataset, matched.by_case, set(held_out_gold))
+    context = _decision_context(dataset, matched.by_case, set(held_out_gold), gaps.responses_incomplete)
     decision, reasons = experiments.decide(conditions, context=context)
     fallback_section["actual"] = {
         "targets": metrics.fallback_targets,
