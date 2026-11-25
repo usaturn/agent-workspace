@@ -345,6 +345,50 @@ def test_retry_after_a_lost_post_with_a_lagging_list_does_not_post_twice(tmp_pat
     assert [call for call in gh.writes() if call[1:3] == ("pr", "merge")] == []
 
 
+class MergedAfterPostGh(FakeGh):
+    """投稿の後に外部でマージされ、以降の pr view が失敗する。やり直しでは古い OPEN を返す。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.posted = False
+        self.merge_observed = False
+        self.stale_open = False
+
+    def __call__(self, args: Sequence[str], *, input_text: str | None = None) -> CompletedProcess[str]:
+        argv = tuple(args)
+        if argv[1:3] == ("pr", "view") and self.posted:
+            self.calls.append(argv)
+            if self.stale_open:
+                view = {**self.view, "state": "OPEN", "mergedAt": None}
+            elif not self.merge_observed:
+                self.merge_observed = True
+                self.view.update(state="MERGED", mergedAt="2026-10-08T06:05:00Z")
+                view = self.view
+            else:
+                return CompletedProcess(list(args), 1, "", "fake read failure")
+            return CompletedProcess(list(args), 0, json.dumps(copy.deepcopy(view)), "")
+        response = super().__call__(args, input_text=input_text)
+        if argv[1:4] == ("api", "--method", "POST"):
+            self.posted = True
+        return response
+
+
+def test_retry_after_observed_merge_with_stale_open_sends_no_write(tmp_path: Path) -> None:
+    attempts = tmp_path / "cycle-1.finalize.json.attempts.json"
+    markdown = "### 状況\n最終化の確認\n改行を含む日本語の本文"
+    gh = MergedAfterPostGh()
+
+    first = mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+    assert first["outcome"] == "stopped" and first["blocked_by"] == "merge_unconfirmed"
+    assert first["merged"] is True
+
+    gh.stale_open = True
+    gh.calls.clear()
+    mod.finalize(record(), markdown, checks(), runner=gh, sleep=no_sleep, attempts_path=attempts)
+
+    assert gh.writes() == []
+
+
 class FaultyGh(FakeGh):
     """指定した番号の gh 呼び出しを 1 回だけ失敗させる。lose_response なら操作は届き、応答だけが失われる。"""
 

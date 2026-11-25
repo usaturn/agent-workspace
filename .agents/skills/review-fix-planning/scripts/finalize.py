@@ -1098,85 +1098,95 @@ def _finalize(
         def list_at(label: str) -> list[dict[str, Any]]:
             return call(label, lambda: cast(list[dict[str, Any]], poster.list_comments(repo, pr, active)))
 
-        view = _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
-        merged = view["state"] == "MERGED"
-        closing_issues(view, repo)
         posted_comment_id: int | None = None
-        if merged:
-            try:
-                attempts.record_merge(requested=False)
-            except AttemptSaveError:
-                pass  # 書き込みは送らないので、記録できなくても続ける
-            existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
-            result["comment"] = {"comment_id": existing}
-        elif attempts.merge is not None:
+        if attempts.merge is not None:
             # 前回マージを要求した、またはマージ済みを観測した。古い OPEN に見えても投稿・マージを送らない。
             step = "post-merge confirmation"
             view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
             merged = True
+            closing_issues(view, repo)
             existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
             result["comment"] = {"comment_id": existing}
         else:
-            round_target(checked, list_at("round history"))
-            step = "status posting"
-            try:
-                if attempts.post is not None:
-                    # 前回の呼び出しが POST を試みた。一覧に反映されていなくても重ねて投稿しない。
-                    comment = _reconcile_attempted_post(pr, repo, checked, markdown, runner=active, recovery=recovery)
-                else:
-                    comment = poster.upsert(
-                        pr,
-                        repo,
-                        checked["planner"]["model"],
-                        markdown,
-                        runner=active,
-                        record=checked,
-                        before_post=lambda: attempts.record_post(body),
-                    )
-            except AttemptSaveError as error:
-                raise Stop(
-                    "environment: 投稿の試行の記録を保存できない（投稿していない）",
-                    ops=("attempt_save",),
-                    detail=str(error),
-                ) from None
-            except poster.CommentError as error:
-                raise _post_stop(error) from None
-            except OSError, ValueError:
-                # gh を起動できていない。POST の直前に書いた試行の記録は、送っていないので戻す。
-                attempts.clear_post()
-                raise Stop(
-                    "environment: status posting の実行に必要な入力・コマンドを利用できない", ops=("read_failed",)
-                ) from None
-            result["comment"] = comment
-            posted_comment_id = cast(int, comment["comment_id"])
-            while True:
-                _check_posted_record(
-                    checked, lambda: list_at("posted round history"), posted_comment_id, recovery=recovery
-                )
-                # 記録の読み直し後は最新の PR を確認し、PR を待った後は記録の照合に戻る。
-                checks_before_wait = recovery.wait["checks"]
-                view = _await_ready(
-                    view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
-                )
-                merged = view["state"] == "MERGED"
-                if merged or recovery.wait["checks"] == checks_before_wait:
-                    break
-            if not merged:
-                step = "pre-merge closing issues"
-                closing_issues(view, repo)
-                step = "merge"
-                result["merge_requested"] = True
+            view = _await_ready(view_at("PR state/HEAD"), head=head, repo=repo, registry=registry, recovery=recovery)
+            merged = view["state"] == "MERGED"
+            closing_issues(view, repo)
+            if merged:
                 try:
-                    view = _request_merge(
-                        repo, pr, head, runner=active, read_view=read_view, recovery=recovery, attempts=attempts
-                    )
+                    attempts.record_merge(requested=False)
+                except AttemptSaveError:
+                    pass  # 書き込みは送らないので、記録できなくても続ける
+                existing = _check_merged_record(checked, lambda: list_at("round history"), recovery=recovery)
+                result["comment"] = {"comment_id": existing}
+            else:
+                round_target(checked, list_at("round history"))
+                step = "status posting"
+                try:
+                    if attempts.post is not None:
+                        # 前回の呼び出しが POST を試みた。一覧に反映されていなくても重ねて投稿しない。
+                        comment = _reconcile_attempted_post(
+                            pr, repo, checked, markdown, runner=active, recovery=recovery
+                        )
+                    else:
+                        comment = poster.upsert(
+                            pr,
+                            repo,
+                            checked["planner"]["model"],
+                            markdown,
+                            runner=active,
+                            record=checked,
+                            before_post=lambda: attempts.record_post(body),
+                        )
                 except AttemptSaveError as error:
-                    result.pop("merge_requested")
                     raise Stop(
-                        "environment: マージの試行の記録を保存できない（マージを要求していない）",
+                        "environment: 投稿の試行の記録を保存できない（投稿していない）",
                         ops=("attempt_save",),
                         detail=str(error),
                     ) from None
+                except poster.CommentError as error:
+                    raise _post_stop(error) from None
+                except OSError, ValueError:
+                    # gh を起動できていない。POST の直前に書いた試行の記録は、送っていないので戻す。
+                    attempts.clear_post()
+                    raise Stop(
+                        "environment: status posting の実行に必要な入力・コマンドを利用できない", ops=("read_failed",)
+                    ) from None
+                result["comment"] = comment
+                posted_comment_id = cast(int, comment["comment_id"])
+                while True:
+                    _check_posted_record(
+                        checked, lambda: list_at("posted round history"), posted_comment_id, recovery=recovery
+                    )
+                    # 記録の読み直し後は最新の PR を確認し、PR を待った後は記録の照合に戻る。
+                    checks_before_wait = recovery.wait["checks"]
+                    view = _await_ready(
+                        view_at("pre-merge HEAD/CI"), head=head, repo=repo, registry=registry, recovery=recovery
+                    )
+                    merged = view["state"] == "MERGED"
+                    if merged:
+                        # 投稿後にマージを観測した。最後の読み直しが失敗しても、やり直しでマージを再送しない。
+                        try:
+                            attempts.record_merge(requested=False)
+                        except AttemptSaveError:
+                            pass  # 書き込みは送らないので、記録できなくても続ける
+                    if merged or recovery.wait["checks"] == checks_before_wait:
+                        break
+                if not merged:
+                    step = "pre-merge closing issues"
+                    closing_issues(view, repo)
+                    step = "merge"
+                    result["merge_requested"] = True
+                    try:
+                        view = _request_merge(
+                            repo, pr, head, runner=active, read_view=read_view, recovery=recovery, attempts=attempts
+                        )
+                    except AttemptSaveError as error:
+                        result.pop("merge_requested")
+                        raise Stop(
+                            "environment: マージの試行の記録を保存できない（マージを要求していない）",
+                            ops=("attempt_save",),
+                            detail=str(error),
+                        ) from None
         if not result.get("merge_requested"):
             step = "post-merge confirmation"
             view = _confirm_merged(read_view, head, recovery=recovery, delays=(0, 5, 10), detail=None)
