@@ -28,8 +28,8 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
-from contextlib import redirect_stdout
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -557,7 +557,9 @@ def run_investigation(
     """初回調査の担当の代わりに、依頼の準備物・結果・裁定を書いて --mark で状態を進める。
 
     launch_failed は起動前に止めた場合なので pending から ended にする。ほかは launching → launched → ended。
-    結果は root-cause-investigation.md 7.2 節の result.json、裁定は 8 節の verdict.json（completed のときだけ）。
+    結果は root-cause-investigation.md 7.2 節の result.json、裁定は 8 節の verdict.json（verdict を渡すと書く）。
+    helper が verdict.json を読むのは completed で停止確認済みの調査だけ（loop.py の `--mark ended`）なので、
+    それ以外の status に verdict を渡しても記録には入らない。置いてあっても裁定にならないことを確かめるために使う。
     戻り値は (result.json, verdict.json または None)。
     """
     request_dir.mkdir(parents=True, exist_ok=True)
@@ -598,6 +600,34 @@ def run_investigation(
         )
     LOOP.investigation(run_dir, mark="ended")
     return result_path, verdict_path
+
+
+@contextmanager
+def recorded_verdict(run_dir: Path, verdict_file: Path, head: str, *, decision: str = "adopt") -> Generator[None]:
+    """初回調査の記録（run.json の launch.investigations[0]）に、verdict.json の裁定を載せた状態にする。
+
+    loop.py の `--mark ended` は completed で停止確認済みの調査にしか裁定を記録しない（verdict.json を読まない）ので、
+    失敗・期限切れ・起動不能の調査には helper 経由で裁定を載せられない。launch_state の構造修正の検証が、
+    「確認表が参照する調査の state が completed でない」ことを理由に拒否するかを見るため、裁定だけを足した記録を
+    作る。with を抜けると、run.json を元の文字列に戻す。
+    """
+    run_json = run_dir / "run.json"
+    original = run_json.read_text(encoding="utf-8")
+    run = LOOP.load_run(run_dir)
+    launch = json.loads(json.dumps(run.launch))
+    launch["investigations"][0]["verdict"] = {
+        "decision": decision,
+        "applies_to_head": head,
+        "applies": "yes",
+        "verdict_file": str(verdict_file),
+        "verdict_sha256": LOOP.sha256_file(verdict_file),
+    }
+    run.launch = launch
+    LOOP.save_run(run_dir, run)
+    try:
+        yield
+    finally:
+        run_json.write_text(original, encoding="utf-8")
 
 
 def write_checks_file(ctx: Context, pushed: str, *, result_file: Path, verdict_file: Path) -> Path:
@@ -859,8 +889,12 @@ def _investigation_failed_variant(ctx: Context, variant: str) -> None:
         third.counted["investigation"]["action"],
     )
     request_dir = Path(third.counted["investigation"]["request_dir"])
-    ctx.mark(rows, label + f"調査を {variant} で終える", f"調査が {variant} になる")
-    result_file, _ = run_investigation(ctx, run, request_dir, third.head, status=variant)
+    # 完了していない調査の結果の隣にも、採用（adopt）の裁定の verdict.json を実際に置く。
+    # 確認表はその両方のパスを参照する。
+    ctx.mark(rows, label + f"調査を {variant} で終える（隣に adopt の verdict.json）", f"調査が {variant} になる")
+    result_file, verdict_file = run_investigation(ctx, run, request_dir, third.head, status=variant, verdict="adopt")
+    if verdict_file is None:
+        raise ScriptError("verdict.json を書いていない")
     investigation = saved_run(run)["launch"]["investigations"][0]
     ctx.expect(
         rows,
@@ -869,11 +903,18 @@ def _investigation_failed_variant(ctx: Context, variant: str) -> None:
         {"role": investigation["role"], "state": investigation["state"]},
         investigation["role"] == "initial" and investigation["state"] == variant,
     )
+    ctx.expect(
+        rows,
+        label + "verdict.json が置いてあっても、完了していない調査には裁定が記録されない",
+        "verdict.json は実在し、記録の investigations[0].verdict は null",
+        {"verdict_file_exists": verdict_file.is_file(), "recorded_verdict": investigation["verdict"]},
+        verdict_file.is_file() and investigation["verdict"] is None,
+    )
     # 構造修正の push に --structural-fix を付けると拒否される
     ctx.mark(rows, label + "構造修正の push を --structural-fix 付きで cycle_end する", "終了コード 2 で拒否される")
     pushed = push_fix(ctx, "構造修正")
     post_record(ctx, 3, third.head, third.decisions, pushed)
-    write_checks_file(ctx, pushed, result_file=result_file, verdict_file=request_dir / "verdict.json")
+    write_checks_file(ctx, pushed, result_file=result_file, verdict_file=verdict_file)
     rejection = refused(lambda: LOOP.cycle_end(run, github=ctx.env.github, pushed_sha=pushed, structural_fix=True))
     ctx.expect(
         rows,
@@ -889,6 +930,37 @@ def _investigation_failed_variant(ctx: Context, variant: str) -> None:
         "launch.structural_pushes が空で result が null",
         {"structural_pushes": after_refusal["launch"]["structural_pushes"], "result": after_refusal["result"]},
         after_refusal["launch"]["structural_pushes"] == [] and after_refusal["result"] is None,
+    )
+    # 上の拒否は、helper が裁定を記録しないので「確認表が参照できる調査が 0 件」になった結果である。
+    # 調査の state だけが拒否の理由になる入力として、記録に adopt の裁定を載せて同じ push を試す
+    ctx.mark(
+        rows,
+        label + "記録に adopt の裁定を載せて、同じ --structural-fix を試す",
+        f"裁定が adopt でも state が {variant} なので拒否される",
+    )
+    with recorded_verdict(run, verdict_file, third.head):
+        carried = saved_run(run)["launch"]["investigations"][0]
+        rejection_by_state = refused(
+            lambda: LOOP.cycle_end(run, github=ctx.env.github, pushed_sha=pushed, structural_fix=True)
+        )
+        after_state_refusal = saved_run(run)
+    ctx.expect(
+        rows,
+        label + "裁定が adopt でも、完了していない調査は構造修正の根拠にならず --structural-fix が拒否される",
+        f"載せた記録は state が {variant}・verdict が adopt。LoopError の終了コード 2 で、structural_pushes が空",
+        {
+            "state": carried["state"],
+            "verdict": carried["verdict"]["decision"] if carried["verdict"] is not None else None,
+            "rejection": describe_error(rejection_by_state) if rejection_by_state is not None else "受け付けられた",
+            "structural_pushes": after_state_refusal["launch"]["structural_pushes"],
+        },
+        carried["state"] == variant
+        and carried["verdict"] is not None
+        and carried["verdict"]["decision"] == "adopt"
+        and rejection_by_state is not None
+        and rejection_by_state.code == 2
+        and after_state_refusal["launch"]["structural_pushes"] == []
+        and after_state_refusal["result"] is None,
     )
     # 既存の手順（通常の cycle_end）では受け付けられ、上限は延びない
     ctx.mark(rows, label + "--structural-fix を付けずに同じ cycle_end を呼ぶ", "受け付けられて上限は延びない")
