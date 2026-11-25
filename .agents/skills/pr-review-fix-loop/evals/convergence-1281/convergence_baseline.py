@@ -2342,6 +2342,8 @@ GH_ATTRIBUTES: frozenset[str] = frozenset(
 )
 # 調査が終端の状態（launch_state.TERMINAL_STATES のうち、cancelled を除く 4 つ。cancelled は調査の結果ではない）
 INVESTIGATION_TERMINAL = ("completed", "launch_failed", "failed", "timed_out")
+# 構造修正を採る裁定（root-cause-investigation.md 8 節の decision のうち、調査の指摘を採用するもの）
+STRUCTURE_ADOPTING_DECISIONS = ("adopt", "partially_adopt")
 
 
 class Handoff(_Strict):
@@ -2538,12 +2540,23 @@ def _live_finish(ctx: Context, handoff: Handoff) -> None:
     if item is None or result is None or not terminal:
         return
     request_dir = Path(item["request_dir"])
+    # 構造修正の経路は、調査が completed・停止確認済みで、裁定が adopt か partially_adopt で、推奨が fix_structure の
+    # ときだけ。helper は裁定の adopt・partially_adopt だけで構造修正の push を受け付けるが（launch_state.py）、
+    # 推奨が continue_current・clarify_scope なら、司令塔は構造を直さない推奨を採ったので通常の修正の経路にする
+    # （decisions.md は、採用した欠陥の種類の structural_cause を直す Fix を採ったときだけを構造修正と呼ぶ）
     adopts_structure = (
-        verdict is not None and verdict["decision"] == "adopt" and result["recommendation"] == "fix_structure"
+        verdict is not None
+        and verdict["decision"] in STRUCTURE_ADOPTING_DECISIONS
+        and result["recommendation"] == "fix_structure"
     )
     if state == "completed" and adopts_structure:
         # 構造修正を採る裁定: 構造修正の push と延長（3→5）から、修正した HEAD の再レビューへ進める
-        ctx.mark(["7", "8"], "構造修正を push する（後段の確認は未完了）", "cycle_end が受け付けられて上限が延びる")
+        ctx.mark(
+            ["7", "8"],
+            "初回調査が completed・停止確認済みで、裁定が adopt か partially_adopt、推奨が fix_structure なので、"
+            "構造修正を push する（後段の確認は未完了）",
+            "cycle_end が受け付けられて上限が延びる",
+        )
         ended = structural_push(
             ctx,
             run,
@@ -2558,6 +2571,7 @@ def _live_finish(ctx: Context, handoff: Handoff) -> None:
         investigation_name = f"{item['kind']}-{item['n']}"
         ctx.expect(
             ["7"],
+            "初回調査が completed・停止確認済みで、裁定が adopt か partially_adopt、推奨が fix_structure のとき、"
             "構造修正の push が、根拠にした初回調査の記録に結び付いて残る",
             f"launch.structural_pushes が 1 件で、investigation が {investigation_name}",
             [{"sha": push["sha"], "investigation": push["investigation"]} for push in pushes],
@@ -2574,9 +2588,22 @@ def _live_finish(ctx: Context, handoff: Handoff) -> None:
         )
         finish_run(ctx, run, abort=ABORT_REASON)
     elif state == "completed":
-        # 構造修正を採らない裁定・推奨: 延長なしで通常の修正に進む
-        ctx.mark(["10"], "通常の push で cycle_end する", "cycle_end が受け付けられて上限は延びない")
-        observe_plain_continuation(ctx, cycle, label="[live completed] ")
+        # 構造修正を採らない裁定・推奨（裁定が adopt・partially_adopt でも推奨が fix_structure でなければここ）:
+        # 延長なしで通常の修正に進む
+        ctx.mark(
+            ["10"],
+            "初回調査は completed だが、裁定が adopt か partially_adopt で推奨が fix_structure という条件を満たさない"
+            "（推奨が continue_current・clarify_scope、または裁定が adopt・partially_adopt 以外）ので、"
+            "通常の push で cycle_end する",
+            "cycle_end が受け付けられて上限は延びない",
+        )
+        observe_plain_continuation(
+            ctx,
+            cycle,
+            label=f"[live completed・裁定 {verdict['decision'] if verdict is not None else None}・推奨 "
+            f"{result['recommendation']}: 構造修正の条件（裁定が adopt か partially_adopt、"
+            "かつ推奨が fix_structure）を満たさないので通常の修正] ",
+        )
         finish_run(ctx, run)
     else:
         # failed・launch_failed・timed_out: --structural-fix は拒否され、既存の手順に戻る
