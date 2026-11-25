@@ -1,4 +1,5 @@
 """review-fix-planning の role-run が残した worktree を、停止確認済みのものだけ登録解除する。
+未追跡・ignore の成果が残る worktree は外さない。
 
 run_roles.py が書いた roles.json を読み、この run の出力配下にある linked worktree だけを
 implement_task.py の remove_attempts で外す。外す前に、どの ref からも辿れない commit は ref に残す。
@@ -265,11 +266,34 @@ def rechecked_worktree_failure(work_dir: Path) -> str | None:
     return None
 
 
+def leftover_reason(work_dir: Path) -> str | None:
+    """worktree を外す前に、未追跡・ignore の成果が残っていないかを確かめる。本体が無ければ None。"""
+    try:
+        work_dir.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        # 本体が無ければ remove_attempts が登録と保全 ref を照合する。
+        return None
+    except OSError:
+        return "could not inspect worktree path"
+    return rechecked_worktree_failure(work_dir)
+
+
 def cleanup(run_dir: Path) -> dict[str, Any]:
     """停止確認済みの role-run worktree だけを登録解除し、保持したものと理由を返す。"""
     request, batch = load_record(run_dir)
     repository = Path(request.repository)
     removable, retained = preflight(run_dir, repository, batch)
+    # git worktree remove は ignore されたファイルを消すので、もともと停止確認済みの試行も外す前に確かめる。
+    for index, result in enumerate(removable):
+        kept: list[Attempt] = []
+        for attempt in result.attempts:
+            if attempt.stop_confirmed and attempt.work_dir is not None and not attempt.sensitive_paths:
+                reason = leftover_reason(attempt.work_dir)
+                if reason is not None:
+                    retained.append({"path": str(attempt.work_dir), "reason": reason})
+                    continue
+            kept.append(attempt)
+        removable[index] = result.model_copy(update={"attempts": kept})
     stop_reason = None
     if any(not attempt.stop_confirmed for result in batch.results for attempt in result.attempts):
         stop_reason = stop_failure(run_dir, batch.run_id)
@@ -283,15 +307,7 @@ def cleanup(run_dir: Path) -> dict[str, Any]:
                     work_dir = attempt.work_dir
                     # 秘密の疑いがある試行は remove_attempts が保持し、その理由を報告する。
                     if work_dir is not None and not attempt.sensitive_paths:
-                        try:
-                            work_dir.lstat()
-                        except FileNotFoundError, NotADirectoryError:
-                            # 本体が無ければ remove_attempts が登録と保全 ref を照合する。
-                            reason = None
-                        except OSError:
-                            reason = "could not inspect worktree path"
-                        else:
-                            reason = rechecked_worktree_failure(work_dir)
+                        reason = leftover_reason(work_dir)
                         if reason is not None:
                             retained.append({"path": str(work_dir), "reason": reason})
                             continue
