@@ -249,6 +249,41 @@ SWE-2 Flash Max（2026-11-23、CLI 3000.14.30821）
 - 結果: run と試行の state はともに ``success``（``exit_code`` 0、
   ``stop_confirmed`` true、約 10.9 秒）
 
+SWE-2.1 Max / High / Medium（2026-11-26、CLI 3000.15.14）
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Devin CLI は ``devin 3000.15.14 (cfa79668e1a5)``。
+``devin models list --format json`` で、``family_uid`` が ``swe-2-1`` の
+``swe-2-1-max``（SWE-2.1 Max）、``swe-2-1-high``（SWE-2.1 High）、
+``swe-2-1-medium``（SWE-2.1 Medium）を確認した。
+
+変更後の ``.devcontainer/agent-runner.toml`` の写しに ``after_run`` の無い
+``workflows.audit`` を足し、``--template`` で渡した。``with_keys.py`` 経由で
+各 agent を ``inspect`` に単独で割り当て、``run --workflow audit`` を各 1 回、
+計 3 回実行した。読み取り専用の短い依頼で、``git rev-parse HEAD`` を 1 回
+実行し、``{"head": "<SHA>"}`` だけを返すようにした。検証時だけ ``PATH`` の先頭に
+一時ラッパーを置き、実際に渡された ``--model`` の UID を記録した。ラッパーは
+引数を変更せずに実機の ``devin`` を ``exec`` した。
+
+各実行で、設定したモデルの UID と実測した ``--model`` の UID は一致し、
+``export.json`` の ``agent.version`` は ``3000.15.14`` だった。
+
+- ``devin_swe2_max``: UID ``swe-2-1-max``、``agent.model_name`` は
+  ``SWE-2.1 Max``、``session_id`` は ``goldenrod-trunk``、約 19.6 秒。
+- ``devin_swe2_high``: UID ``swe-2-1-high``、``agent.model_name`` は
+  ``SWE-2.1 High``、``session_id`` は ``future-epoch``、約 8.2 秒。
+- ``devin_swe2_medium``: UID ``swe-2-1-medium``、``agent.model_name`` は
+  ``SWE-2.1 Medium``、``session_id`` は ``atlantic-woodpecker``、約 10.9 秒。
+
+3 回とも ``result.json`` の ``state`` / ``results[].state`` /
+``results[].attempts[].state`` はすべて ``success`` で、``exit_code`` は 0、
+``stop_confirmed`` は true だった。
+
+``export.json`` に推論レベルを示す独立した項目はなく、``identity.effort`` は
+``null`` で、``receipt.json`` は生成されなかった。推論レベルは
+``devin models list --format json`` の UID と表示名の対応を、実測した
+``--model`` の UID と ``agent.model_name`` に照らして確認した。
+
 ヘルプの選択肢と判定
 ~~~~~~~~~~~~~~~~~~~~
 
