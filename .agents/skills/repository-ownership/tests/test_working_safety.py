@@ -340,14 +340,15 @@ def test_blog_pre_push_scan_uses_the_shared_range_scan(
     assert result.stdout.strip() == ""
 
 
-def scanned_push(branch: str) -> str:
-    return (
+def scanned_push(branch: str, verified_sha: str) -> str:
+    invocation = (
         block("scanned push")
         .replace("<name>", "wabun-rst-ulint")
         .replace("<base-remote>", "origin")
         .replace("<base-branch>", "main")
         .replace("<branch>", branch)
     )
+    return f"VERIFIED_SHA={shlex.quote(verified_sha)}\n{invocation}"
 
 
 def pushed(workspace: Workspace, branch: str) -> str | None:
@@ -365,7 +366,7 @@ def test_scanned_push_ignores_head_moved_after_scan(workspace: Workspace, tmp_pa
     working, env = prepare_scan(workspace, tmp_path)
     sha = git(working, "rev-parse", "HEAD")
     env["SCAN_THEN_COMMIT"] = "1"
-    result = run(workspace, working, scanned_push("feature/scanned"), env)
+    result = run(workspace, working, scanned_push("feature/scanned", sha), env)
     assert result.returncode == 0, result.stderr
     assert git(working, "rev-parse", "HEAD") != sha
     assert pushed(workspace, "feature/scanned") == sha
@@ -376,6 +377,6 @@ def test_scanned_push_does_not_push_without_a_scanned_commit(workspace: Workspac
     # An empty refspec source would delete a branch pushed earlier, so it must stay where it was.
     before = git(working, "rev-parse", "HEAD")
     git(working, "push", "origin", f"{before}:refs/heads/feature/scanned")
-    result = run(workspace, working, f"scan_before_push() {{ :; }}\n{scanned_push('feature/scanned')}")
+    result = run(workspace, working, f"scan_before_push() {{ :; }}\n{scanned_push('feature/scanned', before)}")
     assert result.returncode != 0
     assert pushed(workspace, "feature/scanned") == before

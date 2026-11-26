@@ -41,6 +41,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 argv = sys.argv[1:]
 call = {"argv": argv}
@@ -58,7 +59,16 @@ if argv[:2] == ["pr", "list"]:
         registry.write_text("".join(line for line in lines if not line.startswith("upstream =")), encoding="utf-8")
     print(prs.read_text(encoding="utf-8"))
     raise SystemExit(0)
-if argv[:1] == ["api"] and argv[argv.index("--method") + 1] == "POST":
+if argv[:1] == ["api"] and "POST" not in argv:
+    endpoint = next(arg for arg in argv if arg.startswith("repos/"))
+    repository, _, branch = endpoint.removeprefix("repos/").partition("/git/ref/heads/")
+    hostname = argv[argv.index("--hostname") + 1] if "--hostname" in argv else os.environ.get("GH_HOST", "github.com")
+    sha = json.loads(os.environ["FAKE_GH_REFS"]).get(repository)
+    if hostname != "github.com" or not branch or sha is None:
+        raise SystemExit(1)
+    print(json.dumps({"ref": f"refs/heads/{unquote(branch)}", "object": {"sha": sha}}))
+    raise SystemExit(0)
+if argv[:1] == ["api"] and "POST" in argv:
     endpoint = next(arg for arg in argv if arg.startswith("repos/"))
     _, owner, name, _ = endpoint.split("/")
     payload = call["payload"]
@@ -103,6 +113,7 @@ def gh_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FAKE_GH_LOG", str(log))
     monkeypatch.setenv("FAKE_GH_PRS", str(prs))
     monkeypatch.setenv("FAKE_GH_HEAD_SHA", HEAD_SHA)
+    monkeypatch.setenv("FAKE_GH_REFS", json.dumps({FORK: HEAD_SHA}))
     return log
 
 
@@ -199,6 +210,22 @@ def test_pr_create_rechecks_the_declaration_right_before_creating(
     assert any(call.argv[:2] == ["pr", "list"] for call in calls)
     assert not any(call.argv[:1] == ["api"] or call.creates_pr for call in calls)
     assert not output.exists()
+
+
+def test_upstream_pr_does_not_create_when_only_the_upstream_has_the_expected_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh_log: Path
+) -> None:
+    _registry(tmp_path / "projects.toml", UPSTREAM, monkeypatch)
+    monkeypatch.setenv("FAKE_GH_REFS", json.dumps({FORK: "b" * 40, UPSTREAM: HEAD_SHA}))
+    base_json = tmp_path / "base.json"
+    _write_base(base_json)
+    output = tmp_path / "pr.json"
+
+    code = run_record.main(_create_args(base_json, tmp_path / "body.md", output))
+
+    assert not any(call.creates_pr for call in _gh_calls(gh_log))
+    assert not output.exists()
+    assert code != 0
 
 
 def _git(checkout: Path, *args: str) -> None:

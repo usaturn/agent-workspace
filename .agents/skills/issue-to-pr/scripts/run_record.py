@@ -39,6 +39,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Never, Self, cast
+from urllib.parse import quote
 
 from pydantic import (
     AwareDatetime,
@@ -71,6 +72,7 @@ ISSUE_URL = re.compile(
     r"/issues/(?P<number>[1-9][0-9]*)$"
 )
 PULL_URL = re.compile(rf"^https://github\.com/(?P<repository>{REPO_PATTERN})/pull/(?P<number>[1-9][0-9]*)$")
+GITHUB_SHA_PATTERN = r"^[A-Fa-f0-9]{40}$"
 UP_TO = re.compile(r"^能動時間\s*(?P<number>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>分|時間)以内")
 OVER = re.compile(r"^能動時間\s*(?P<number>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>分|時間)を超える")
 REMOVED_ENV = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")
@@ -1792,7 +1794,7 @@ def _run_pr_check(args: argparse.Namespace) -> int:
 
 class _PrRequest(_PrTargetRequest):
     head: str = Field(min_length=1)
-    head_sha: str = Field(pattern=r"^[A-Fa-f0-9]{40}$")
+    head_sha: str = Field(pattern=GITHUB_SHA_PATTERN)
     title: str = Field(min_length=1)
     body_file: Path
     output: Path
@@ -2159,11 +2161,32 @@ def _pr_create_command(request: _PrRequest, target: _PrTarget) -> Generator[list
                 path.unlink()
 
 
+def _check_pr_head_ref(request: _PrRequest, target: _PrTarget) -> None:
+    ref = f"refs/heads/{request.head}"
+    endpoint = f"repos/{target.head_repository}/git/ref/heads/{quote(request.head, safe='/')}"
+    try:
+        value: object = json.loads(_run_gh(["api", "--hostname", "github.com", endpoint]))
+    except (Failure, ValueError) as error:
+        detail = f"（{error}）" if isinstance(error, Failure) else ""
+        raise _TargetRejected("head_ref", endpoint, f"GitHub の head branch を読み取れませんでした{detail}") from None
+
+    payload = cast(dict[str, object], value) if isinstance(value, dict) else {}
+    target_object = payload.get("object")
+    sha = cast(dict[str, object], target_object).get("sha") if isinstance(target_object, dict) else None
+    if payload.get("ref") != ref or not isinstance(sha, str) or re.fullmatch(GITHUB_SHA_PATTERN, sha) is None:
+        raise _TargetRejected("head_ref", endpoint, "GitHub の応答から head branch の参照名と SHA を確認できません")
+    if sha.lower() != request.head_sha.lower():
+        raise _TargetRejected(
+            "head_ref", endpoint, f"head branch の SHA が一致しません（期待 {request.head_sha}、観測 {sha}）"
+        )
+
+
 def _attempt_pr_create(request: _PrRequest, target: _PrTarget, seen_before: set[int]) -> str | None:
     try:
         with _pr_create_command(request, target) as command:
             checkpoint = {"status": "creating", "create_attempted": True, "seen_before": sorted(seen_before)}
             _judge_pr_target(target.repository, target.head_repository, request.base, request.base_info)
+            _check_pr_head_ref(request, target)
             try:
                 _write_new(request.output, json.dumps(checkpoint, ensure_ascii=False, indent=2) + "\n")
             except OSError:

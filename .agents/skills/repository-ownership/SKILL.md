@@ -161,13 +161,17 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
   base の SHA は同じ fetch の出力から取り、追跡 ref（`refs/remotes/`）の更新も読み取りもしないため、古い追跡 ref と名前がぶつかる branch でも検査でき、検査後も `refs/remotes/origin/main` は更新されない。
 
+  下の例を実行する Bash 呼び出しで、関数を定義し、`TOOL_ROOT` と `VERIFIED_SHA` を設定する。`VERIFIED_SHA` には、正式な検証に通った commit の完全な SHA を検証時の記録から渡す。
+
   ```bash
   # repository-ownership scanned push
-  SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" && [[ -n "$SCANNED_SHA" ]] \
-    && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
+  SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" \
+    && [[ -n "$SCANNED_SHA" && "$SCANNED_SHA" == "${VERIFIED_SHA:?}" ]] \
+    && uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/push_verified_sha.py" \
+      --checkout "$PWD" --sha "$SCANNED_SHA" --branch "<branch>"
   ```
 
-  検査した commit SHA をそのまま push し、検査後に変わった HEAD を push しない。`<base-remote>`・`<base-branch>` には上の手順で決めた値を入れ、`<branch>` には自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。関数の定義と `TOOL_ROOT` は同じ Bash 呼び出しで設定し直す。
+  検査した commit SHA と `VERIFIED_SHA` の一致を確かめ、検査した SHA を push に渡す。`<base-remote>`・`<base-branch>` には上の手順で決めた値を入れ、`<branch>` には自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。
 
 - **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。`ci_required = false` の CI 免除は、`ci_required = true` の登録先には一切適用されない。
 
