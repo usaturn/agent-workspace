@@ -13,6 +13,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[3] / ".devcontainer" / "setup-resonite-assets.bash"
 
 
@@ -129,6 +131,31 @@ def test_full_scan_finds_both_assets_once_and_rescan_reenables(tmp_path: Path) -
     assert photos.is_symlink()
     assert photos.resolve() == photo_dir.resolve()
     assert managed.resolve() == dll_dir.resolve()
+
+
+# Break caught: a read error drops the last full-scan hit, making two folders look like one.
+def test_full_scan_with_unreadable_directory_does_not_link_ambiguous_photos(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    drive = tmp_path / "Drive 写真"
+    for name in ("Photos A", "Photos B"):
+        photo_dir = drive / name
+        photo_dir.mkdir(parents=True)
+        (photo_dir / "Resonite_1.png").write_bytes(b"synthetic")
+    unreadable = drive / "Unreadable"
+    unreadable.mkdir()
+    path = _fake_windows(tmp_path, [f"drive\t{drive}"])
+    photos = _base(home) / "photos"
+
+    unreadable.chmod(0o000)
+    try:
+        if os.access(unreadable, os.R_OK):
+            pytest.skip("chmod 000 does not prevent reading the directory")
+        result = _run(home, "auto", path=path)
+        assert result.returncode == 0, result.stderr
+        assert not photos.is_symlink()
+        assert photos.is_dir()
+    finally:
+        unreadable.chmod(0o700)
 
 
 # Break caught: with two different candidates at the same level, one is picked silently (the

@@ -485,11 +485,13 @@ full_scan() {
         if [ -z "$root" ] || [ ! -d "$root" ]; then
             continue
         fi
+        # 読めないフォルダがあっても、見つかった候補と終了コードの両方を返す。
         mapfile -d '' -t hits < <(
+            rc=0
             find -P "$root" -xdev \( -path "${root}/Windows" -o -path "${root}/\$Recycle.Bin" -o -path "${root}/System Volume Information" \) -prune \
                 -o -type f \( -name FrooxEngine.dll -o -iname 'Resonite_*.png' -o -iname 'Resonite_*.jpg' -o -iname 'Resonite_*.jpeg' -o -iname 'Resonite_*.webp' \) \
-                -print0 2> /dev/null
-            printf 'rc=%s\0' "$?"
+                -print0 2> /dev/null || rc=$?
+            printf 'rc=%s\0' "$rc"
         )
         n=$((${#hits[@]} - 1))
         if [ "$n" -lt 0 ] || [ "${hits[$n]}" != rc=0 ]; then
