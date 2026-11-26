@@ -163,11 +163,13 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
   ```bash
   # repository-ownership scanned push
-  SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" && [[ -n "$SCANNED_SHA" ]] \
-    && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
+  SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" \
+    && [[ -n "$SCANNED_SHA" && "$SCANNED_SHA" == "$VERIFIED_SHA" ]] \
+    && uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/push_verified_sha.py" \
+      --checkout "$PWD" --sha "$SCANNED_SHA" --branch "<branch>"
   ```
 
-  検査した commit SHA をそのまま push し、検査後に変わった HEAD を push しない。`<base-remote>`・`<base-branch>` には上の手順で決めた値を入れ、`<branch>` には自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。関数の定義と `TOOL_ROOT` は同じ Bash 呼び出しで設定し直す。
+  検査した commit SHA と検証時に記録した `VERIFIED_SHA` の一致を確かめ、検査した SHA を push に渡す。`<base-remote>`・`<base-branch>` には上の手順で決めた値を入れ、`<branch>` には自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。関数の定義と `TOOL_ROOT` は同じ Bash 呼び出しで設定し直す。
 
 - **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。`ci_required = false` の CI 免除は、`ci_required = true` の登録先には一切適用されない。
 

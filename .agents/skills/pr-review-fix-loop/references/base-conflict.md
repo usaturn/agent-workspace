@@ -231,12 +231,14 @@ git show --remerge-diff <merge commit> > "$SESSION/remerge-diff.log"
 
 run のディレクトリに `merge-target.json` があるときは、push の直前に `gh pr view <PR> --repo <repo> --json baseRefName` で `baseRefName` を読み直し、その `base` と一致することを確かめる。違えば push せず、7 節で戻して止まる（最終停止の条件 3）。PR の向き先は書き換えない。記録が無い run は照合しない。
 
+8 節で検証した merge commit の `VERIFIED_SHA`、その worktree の `WORKTREE`、PR の `headRefName` を記録した `HEAD_BRANCH` を使う。秘密検査を行った場合は、検査が返した `SCANNED_SHA` と `VERIFIED_SHA` の一致を確認してから実行する。
+
 ```bash
-git push origin HEAD:refs/heads/<headRefName>
+uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/push_verified_sha.py" \
+  --checkout "$WORKTREE" --sha "$VERIFIED_SHA" --branch "$HEAD_BRANCH"
 ```
 
 - fast-forward だけである。force push はしない。
-- 秘密検査を行った場合は、`scan_before_push` が返した SHA をそのまま push する（`git push origin <検査した SHA>:refs/heads/<headRefName>`）。検査後に変わった HEAD を push しない。
 - push が拒否されたとき（fast-forward でない場合など）や成否が不明なときは、共通規則の (f) に従い、書き込みを重ねる前に `git ls-remote origin refs/heads/<headRefName>` で先端を読む。先端が別の SHA なら `git fetch origin <headRefName>` で取得し、`refs/remotes/origin/<headRefName>` が読んだ先端と一致することを確かめてから、`git merge-base --is-ancestor <merge commit> refs/remotes/origin/<headRefName>` で照合する。終了コード 0 は含む、1 は含まない。それ以外は照合できていない。6 節の `--amend` 前に先端の変化を見つけた場合もこの照合に従う。その照合で取り込み前の HEAD のままだと確認できたら 6 節の修正に戻る（まだ push の検査が済んでいないため、ここで push しない）。訂正して push をやり直す場合も、3 節・8 節の確認を通した同じ merge commit を使う。再度拒否されたら表で照合し直し、同じ訂正は繰り返さない。
 
 | 先端 | 次の操作 |

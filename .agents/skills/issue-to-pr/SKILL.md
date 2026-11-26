@@ -1155,23 +1155,31 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 - **`verification-before-completion` と `finishing-a-development-branch` 必須。** 終了方法は PR 作成を選び、改めて選択肢を尋ねない。作業対象 root と remote を確認し、AGENTS.md の正式入口で検証する。正式な検証・関連テスト・CI が失敗したら `.agents/recoverable-failures.md` の (e) に従う。(e) の上限に達しても、すぐには止まらない。「上限」に従い、減った失敗・通った検査を進捗として確かめ、まだ試していない是正（原因を切り分け直した別の修正、Task の分割、条件を満たす引き取り）を評価する。原因が作業範囲の外なら同文書の V2 の条件で扱う。委任内に有効な手段が残らないか、実際の予算が尽きた場合だけ、該当する最終停止の条件と根拠を記録して止まる（無進捗・予算は 1、利用者に留保された判断は 2、V2 で他者の作業に手を加えなければ直せない場合や監査・停止を確保できない場合は 3、範囲・担当の制約は 4）。検証を省いたり軽くしたりせず、失敗した検証を成功と書かない。
   - 親: `./scripts/ci/verify-devenv.sh`
   - 公開: 差分全体に合う最も重い `./scripts/ci/verify.sh <full|quick|static>`
-- **正式な検証・commit・push の前に、`implement_task.py isolate` で作業 worktree を採用した SHA と照合する**（「採用した SHA との照合と隔離」。PR の作成前、runner に依頼する run（引き取らずに終えたとき）は `--implement-session "$IMPLEMENT_SESSION" --git-root "$TARGET_ROOT"`、`self` の run は `--repository <作業 worktree> --adopted <司令塔が自分で作った最後の commit> --branch <branch> --git-root "$TARGET_ROOT"`、引き取った run も `self` と同じ `--repository` の形で、`--adopted` には司令塔が自分で作った最後の commit（まだ commit を作っていなければ引き取り時の `isolate --implement-session` が出した `adopted`）を使う）。PR の作成後（ループの修正 push・base の競合の取り込みの push）は `--repository` の形を使い、`--adopted` には PR の HEAD ではなくこの run が作った最後の commit（検証した SHA）を渡す（`--branch` は PR の head branch）。出力の `worktree` で検証する。push は検証した SHA を明示する（`git push -u origin "<検証した SHA>:refs/heads/<branch>"`）。今回の run で push したことを確認するたびに、その SHA を `PUSHED_SHAS` に足し、最後に push した SHA を `PUSHED_SHA` として更新する（最終報告に書く）。ループの中の修正の push（`cycle-<n>.json` に記録）と base の取り込みの push も、この一覧に入れる。他のセッションが push した SHA は入れない。
+- **正式な検証・commit・push の前に、`implement_task.py isolate` で作業 worktree を採用した SHA と照合する**（「採用した SHA との照合と隔離」。PR の作成前、runner に依頼する run（引き取らずに終えたとき）は `--implement-session "$IMPLEMENT_SESSION" --git-root "$TARGET_ROOT"`、`self` の run は `--repository <作業 worktree> --adopted <司令塔が自分で作った最後の commit> --branch <branch> --git-root "$TARGET_ROOT"`、引き取った run も `self` と同じ `--repository` の形で、`--adopted` には司令塔が自分で作った最後の commit（まだ commit を作っていなければ引き取り時の `isolate --implement-session` が出した `adopted`）を使う）。PR の作成後（ループの修正 push・base の競合の取り込みの push）は `--repository` の形を使い、`--adopted` には PR の HEAD ではなくこの run が作った最後の commit（検証した SHA）を渡す（`--branch` は PR の head branch）。出力の `worktree` で検証する。push には検証した SHA を明示する。今回の run で push したことを確認するたびに、その SHA を `PUSHED_SHAS` に足し、最後に push した SHA を `PUSHED_SHA` として更新する（最終報告に書く）。ループの中の修正の push（`cycle-<n>.json` に記録）と base の取り込みの push も、この一覧に入れる。他のセッションが push した SHA は入れない。
 - `--merge` のときは、commit してから正式な入口で検証し、検証した HEAD、そのときの `git status --porcelain` が空だったこと、終了コード、ログの完全パス（親の `tmp/agents/` に置く）を記録する。ループで再利用する条件になる。
 - 長時間の検証・子・CI は `monitoring-long-tasks` 必須。同期の終了を待ち、終了コードと実ログを確認する。
-- worktree で明示パスのみ stage、commit、push する（上の照合のとおり、検証した SHA を明示する）。push・PR 本文更新の成否が分からないときは、重ねて実行する前に `.agents/recoverable-failures.md` の (f) で照合する（push は `git ls-remote`、本文の更新は `gh pr view`）。
+- worktree で明示パスのみ stage、commit する。push には検証した worktree のパス `WORKTREE`、検証時に記録した `VERIFIED_SHA`、`FEATURE` を別々の引数で渡す。push・PR 本文更新の成否が分からないときは、重ねて実行する前に `.agents/recoverable-failures.md` の (f) で照合する（push は `git ls-remote`、本文の更新は `gh pr view`）。
 
   すべての run で、5 章の最初の push（秘密検査を行う場合はその検査）の直前に `run_record.py pr-check --repo "$REPO" --base "$BASE" --base-info "$BASE_INFO" --checkout <検証した worktree>` を実行し（`BASE` は `base.json` の `branch`、上流宛ての引数は 2 章の 5 に従う）、終了コード 0 の場合だけ進み、拒否（終了コード 2）なら設定を書き換えず push せずに止まる（最終停止の条件 4、ただし `rejection.errors[].check` が `push_destination` の場合は他者の設定の可能性があるため条件 3）。
 
-  プロジェクトの規則が公開前の秘密検査を求める登録先では、規則の push ブロックをそのまま実行せず、次のように SHA の照合を挟む。検査にはその規則が指定する関数を使い、`<base-remote>`・`<base-branch>` に `base.json` の `remote`・`branch` を渡す（`repository-ownership` の「公開前の秘密検査」）。blog では、例の `scan_before_push <name>` を `scan_before_push_blog` に置き換える。`<検証した SHA>` には、照合（`isolate`）で採用し正式に検証した SHA を使い、検査の直前に HEAD から取り直さない。
+  秘密検査を要しない場合は次を実行する。
+
+  ```bash
+  uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/.agents/scripts/push_verified_sha.py" \
+    --checkout "$WORKTREE" --sha "$VERIFIED_SHA" --branch "$FEATURE"
+  ```
+
+  プロジェクトの規則が公開前の秘密検査を求める登録先では、次のように SHA の照合を挟む。検査にはその規則が指定する関数を使い、`<base-remote>`・`<base-branch>` に `base.json` の `remote`・`branch` を渡す（`repository-ownership` の「公開前の秘密検査」）。blog では、例の `scan_before_push <name>` を `scan_before_push_blog` に置き換える。`VERIFIED_SHA` には、照合（`isolate`）で採用し正式に検証した SHA を使う。
 
   ```bash
   SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" \
-    && [[ -n "$SCANNED_SHA" && "$SCANNED_SHA" == "<検証した SHA>" ]] \
-    && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
+    && [[ -n "$SCANNED_SHA" && "$SCANNED_SHA" == "$VERIFIED_SHA" ]] \
+    && uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/.agents/scripts/push_verified_sha.py" \
+      --checkout "$WORKTREE" --sha "$SCANNED_SHA" --branch "$FEATURE"
   ```
 
   検査に失敗したら push しない。検査が返した SHA が検証した SHA と一致しなければ push せず、照合（`isolate`）からやり直す。照合の後、検査が HEAD を読むまでの間に外部の commit が入ると、SHA の比較なしでは検査に通っても、この run が採用していない commit を push しうる。
-- **PR の作成と公開の照合:** 2 章の公開条件を再確認し、`pr-create` を使う。`BASE` は `base.json` の `branch`（既定は `main`）、`FEATURE` は feature branch である。上流宛ての run は 2 章の 5「上流の branch を base に指定したとき」の引数を使う。draft にしない。helper は対象のリポジトリで、指定した head リポジトリ・head branch の PR を全状態で照合し、別のリポジトリの同名 head branch は除外する。作成を試みる前に既存の PR 番号（`seen_before`）と `create_attempted: true` を保存し、作成の応答の成否にかかわらず照合する。PR が見えないか、新しい PR の head SHA だけが違うときは、(f) の読み直しの範囲で反映を待つ。
+- **PR の作成と公開の照合:** push の終了コードが 0 か、既存の読み戻しで指定 SHA の公開を確認できた場合に進む。2 章の公開条件を再確認し、`pr-create` を使う。`BASE` は `base.json` の `branch`（既定は `main`）、`FEATURE` は feature branch である。上流宛ての run は 2 章の 5「上流の branch を base に指定したとき」の引数を使う。draft にしない。helper は対象のリポジトリで、指定した head リポジトリ・head branch の PR を全状態で照合し、別のリポジトリの同名 head branch は除外する。新規作成の場合だけ GitHub 上の head リポジトリの branch と `--head-sha` の一致を確認する。一致したら既存の PR 番号（`seen_before`）と `create_attempted: true` を保存し、作成の応答の成否にかかわらず照合する。PR が見えないか、新しい PR の head SHA だけが違うときは、(f) の読み直しの範囲で反映を待つ。
 
   ```bash
   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/run_record.py" pr-create \
@@ -1181,7 +1189,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 
   - `already_exists`・`created`: 一致する open の PR の `pr.url` と `pr.number` を採用して次へ進む。作成の応答を失った後に照合できた場合も新しく作らない。
   - `outcome_unknown`: 前の出力（応答を失ったときは保存された `create_attempted: true` の記録）を `--previous` に渡し、`--output` は未使用の `pr-create-<n>.json` にして、同じ対象を照合する。上流宛てでは最初の作成と同じ `--head-repo`・`--base-info` も渡す。`create_attempted: true` なら作成は再実行しない。読み直しの上限後も不明なら、`gh api --hostname github.com` の `repos/<base リポジトリ>/pulls?head=<head リポジトリの owner>:<branch>&state=all` や Issue の linked PR も読み取る。作成されていないと確かめられなければ、二重の PR を防げないので根拠を記録して止まる（最終停止の条件 3）。作成の非 0 終了や PR が一覧に見えないことだけを未作成の根拠にせず、`--previous` を外して作成し直さない。
-  - `rejected`: `rejection.errors` を読み、`rejection.next_operations` に従う。作成を試みた記録（`create_attempted: true`）があれば、`--output` に指定したパスにその記録が残っていた場合も、必ずその記録を `--previous` に渡し、未使用の `--output` で照合だけを行う。
+  - `rejected`: `rejection.errors` を読み、`rejection.next_operations` に従う。head の参照を確認できない場合は、公開先の branch・SHA と、GitHub の読み取り権限や通信を確認する。作成を試みた記録（`create_attempted: true`）があれば、`--output` に指定したパスにその記録が残っていた場合も、必ずその記録を `--previous` に渡し、未使用の `--output` で照合だけを行う。
   - `failed`: 作成を試みていない。入力・読み取りの原因を直し、前の出力を `--previous` に渡して、新しい出力先で 1 回だけやり直す。
   - `mismatch`: PR の状態・base・head と `rejection.errors` を読む。初めてのループの `start` の前まで（ループを使わない run の公開の照合も含む）は、同じリポジトリ・base・head branch の open の PR が一意に確認でき、違いが head SHA だけで、かつその SHA が `PUSHED_SHAS` にあれば `PUSHED_SHA` の記録をその SHA に直す。その SHA の正式な検証の記録が無ければ検証をやり直してから続ける。`PUSHED_SHAS` に無い SHA、base の違い、closed・merged の PR、対象を一意にできない場合は既存の PR を書き換えず、URL・観測した値・PR の作者を報告して止まる（最終停止の条件 3）。作者の login は `pr.author` を読む。ループを作り直すときの照合は下の 4 に従う。
 - **PR 本文の準備は公開前に行う。** 上流宛ての run は以下の本文準備の手順・必須項目を適用せず、2 章の 5「上流の branch を base に指定したとき」の「PR 本文」に従う。
