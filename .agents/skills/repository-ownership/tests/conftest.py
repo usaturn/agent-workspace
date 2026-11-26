@@ -16,7 +16,7 @@ def tool_workspace(tmp_path: Path) -> Callable[[Sequence[str]], Workspace]:
         workspace = create_workspace(tmp_path / "repos", projects=projects)
         scripts = workspace.root / ".agents/scripts"
         scripts.mkdir(parents=True)
-        for name in ("workspace_ops.py", "secret_scan.py"):
+        for name in ("workspace_ops.py", "secret_scan.py", "push_verified_sha.py"):
             shutil.copyfile(source / ".agents/scripts" / name, scripts / name)
         (workspace.root / "tools").symlink_to(source / "tools", target_is_directory=True)
         with (workspace.root / ".git/info/exclude").open("a") as exclude:

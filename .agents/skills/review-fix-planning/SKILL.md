@@ -172,11 +172,11 @@ Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断�
    満たさないときは、どの commit も push せず（local commitは残す）、2回目の自己レビュー・修正確認（別model・別HEAD・別phase名を含む）を起動せずに止まる。`stop_reason` は `permission: 1回枠を消費済みで追加レビューの認可が無い（<満たさない条件>）`。条件2の確認を実行環境の障害で実行できないときだけ `environment: <実行できない確認と理由>` とし、実行して失敗し条件1の範囲で直せないときは `permission: 1回枠を消費済みで追加レビューの認可が無い（条件2: <失敗した確認>を条件1の範囲で直せない）` とする。状況コメントと最終報告に、満たさない条件、未pushのlocal commitのSHAとworktree、最終HEADに要るレビュー（PR全体の再レビューと修正の確認）を書く。同じpush済みHEADのplanningには予約が残り `run_roles.py` は2回目の予約を拒否するので、追加の認可やサイクルの追加だけで再開できるとは書かず、予約を保ったまま実行できると確かめた手順だけを案内する。記録の書き方は `references/round-records.md` 4章。
 8. 全条件が同じ最終HEADで揃ったら（7の3つの条件で追加の修正を足したときは、最終HEADの自己レビュー・修正確認の代わりにその3つの条件を使う）、通常 push で既存 PR へ反映し remote HEAD を読み戻す。下のコマンドには検証した作業先 `WORKTREE`、検証時の `VERIFIED_SHA`、対象 PR の `TARGET_JSON` の `head_ref` を渡す。公開済みと確認してから状況を記録する。issue-to-pr の run では、push した SHA を `PUSHED_SHA` として記録する（push のたびに更新する。issue-to-pr の SKILL.md の 5 章）。拒否は原因を調べる。rebase/mergeがレビューHEADを変えるなら無条件再pushしない。open PRが無ければPRを増やさず、状況投稿もせず障害を報告する。
 
-   ```bash
-   HEAD_BRANCH="$(jq -er '.head_ref' <<<"$TARGET_JSON")" \
-     && uv run --project "$TOPLEVEL/tools/devenv" --locked python "$TOPLEVEL/.agents/scripts/push_verified_sha.py" \
-       --checkout "$WORKTREE" --sha "$VERIFIED_SHA" --branch "$HEAD_BRANCH"
-   ```
+```bash
+HEAD_BRANCH="$(jq -er '.head_ref' <<<"$TARGET_JSON")" \
+  && uv run --project "$TOPLEVEL/tools/devenv" --locked python "$TOPLEVEL/.agents/scripts/push_verified_sha.py" \
+    --checkout "$WORKTREE" --sha "$VERIFIED_SHA" --branch "$HEAD_BRANCH"
+```
 
 `fixes_pushed` はレビュー/修正確認を完了してpushし、状況記録も残した結果（7の3つの条件で追加の修正を足したときは、最終HEADの全体のレビューは次のサイクル）。これをマージ完了と呼ばない。自己レビュー無し・2回目は禁止。自己レビュー・修正確認で確かめていないHEADのpushは、7の3つの条件をすべて満たすときだけ。finishing-a-development-branchのメニューや2度目のcommit/push確認は不要。
 
