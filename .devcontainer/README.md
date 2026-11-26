@@ -645,7 +645,7 @@ env -i HOME="$HOME" PATH="$PATH" bash .devcontainer/install-resoloop-toolchain.b
 `~/.dotnet/tools/<name>` へのシンボリックリンクで、`FAILED`（.NET 11 で動かない）になる。
 .NET 11 のランタイムと同じく、Dev Containers: Rebuild Container でラッパーに替わる。
 
-Rebuild Container の後、Resonite 2026.11.24.1272 以降の managed DLL を受け口に写したら、
+Rebuild Container の後、Resonite 2026.11.24.1272 以降の managed DLL を受け口から参照できるようにしたら、
 次で .NET と Flux の読み込みを確かめる。
 
 ```bash
@@ -678,8 +678,8 @@ dotnet --list-runtimes
 
 Windows で動く Resonite の写真と、利用者の Resonite インストールと同じ版の managed DLL を、
 WSL2 ホストの専用ディレクトリからコンテナへ読み取り専用で公開する。対象は次の 2 ディレクトリだけで、
-Windows のユーザーフォルダ全体や Steam ライブラリ全体は公開しない。資材の取得・コピーは利用者が行い、
-初期化スクリプトは受け口のディレクトリを作る。写真の受け口は、壊れた symlink などを検査して止める。
+Windows のユーザーフォルダ全体や Steam ライブラリ全体は公開しない。受け口は、Windows 側の写真フォルダと
+`FrooxEngine.dll` のあるフォルダへの symlink にする（コピーしない）。
 
 | 用途 | WSL ホスト側 | コンテナ側 | 環境変数 |
 |---|---|---|---|
@@ -688,14 +688,12 @@ Windows のユーザーフォルダ全体や Steam ライブラリ全体は公�
 | data モードのテクスチャ転送 | — | — | `RESOLOOP_TEXTURE_TRANSFER=data` |
 
 `devcontainer.json` の `mounts` は Docker の `type=bind,readonly` でこの 2 本だけを足し、
-`containerEnv` が表の 3 変数を常に設定する。`initializeCommand` の `initialize.bash` は
-WSL ホストで通常ユーザーとして動き、`mkdir -p` で source のディレクトリを用意する。
-写真の受け口は、利用者が Windows の写真フォルダへの symlink にしてよい（下の「写真の受け口を
-Windows フォルダへの symlink にする」）。`initialize.bash` はディレクトリへ解決する symlink を
-そのまま受け入れ、ディレクトリへ解決できない symlink と、ディレクトリでも symlink でもないものは
-変更せずに理由を示して非 0 で止める。
-実 HOME の資材を探さず、移行・コピー・ダウンロード・削除・権限変更・`mount`・`umount`・特権操作はしない。
-存在するディレクトリ・リンクと資材はそのまま残し、受け口を使えないときは既存の初期化と同じく失敗を隠さない。
+`containerEnv` が表の 3 変数を常に設定する。`initialize.bash` は WSL ホストで通常ユーザーとして
+`setup-resonite-assets.bash auto` を呼び、受け口を分類する。使えない受け口（ディレクトリへ解決しない symlink、
+ディレクトリでも symlink でもないもの）は変えずに理由を出して非 0 で止める。未作成・空の受け口だけを探索してリンクし、
+見つからなくても空の受け口を用意して続ける（下の「自動設定と配置スクリプト（#1376・#1403）」）。
+既存のリンク・非空のディレクトリ・mount とリンク先の中身は変えない。
+資材のコピー・ダウンロード・削除・権限変更・`mount`・`umount`・特権操作はしない。
 `initialize.bash` やほかの導入スクリプトを `sudo` で起動しない。`sudo` を使うのは、旧方式の bind から
 移行するときの利用者の `umount` だけである。
 
@@ -705,44 +703,63 @@ Windows フォルダへの symlink にする」）。`initialize.bash` はディ
 remote Docker daemon、ネットワーク、CLI 導入、Resonite 実機との往復（#1196）は対象外。
 既存の mount・導入設定・接続先は変えない。
 
-### 配置スクリプト（#1376）
+### 自動設定と配置スクリプト（#1376・#1403）
 
-写真の受け口のリンクと managed DLL 一式の初回配置は、WSL ホストの
-`.devcontainer/setup-resonite-assets.bash` で資材ごとに 1 コマンドで行える。下の手動手順は補助として残す。
-前提は次のとおりで、スクリプトはこれらを確かめず、代わりに行うこともしない。
+Dev Containers の作成・起動（`initializeCommand`）のたびに、`initialize.bash` が
+`.devcontainer/setup-resonite-assets.bash auto` を呼ぶ。写真と managed を別々に、次の順で扱う。
+片方が見つからなくても、もう片方の設定は続く。
 
-- Docker daemon と同じ WSL の通常ユーザーのターミナルで実行する（コンテナの中・`sudo` では実行しない）。
-- 対象のコンテナを停止してから実行し、完了後に Dev Containers: Rebuild Container で作り直す。
-- コピー元は Windows 側で確認したフォルダの WSL 絶対パス（`/mnt/c/...` など。別ドライブでもよい）で、単一引用符で囲む。
-  アポストロフィを含むパスは `"..."` で囲む。相対パス・Windows 形式のパスは受け付けない。
-- DLL は Resonite の更新が終わり、コピー中にインストールが変わらない状態で実行する。
+1. **受け口の分類**: 有効なリンク・非空の実ディレクトリ・mount はそのまま使い、探索しない。
+   使えない受け口は変えずに止まる（下の「写真未設定と、リンクが壊れたとき」）。
+2. **明示設定**: `$HOME/.local/share/agent-workspace/resonite/assets.conf` の `photos=`・`managed=`。
+   設定したパスが使えなければ警告し、別の場所を探さない。`off` はその資材の自動設定を止める（既存のリンクや中身は消さない）。
+3. **速い探索**（WSL の interop で `powershell.exe` を使えるとき）: 写真はピクチャフォルダ（OneDrive・別ドライブへ移した場所を含む）、
+   OneDrive の `Pictures`、ユーザーの `Pictures` の下の `Resonite` フォルダ。managed は Steam と `libraryfolders.vdf` に登録したライブラリの
+   `steamapps/common/Resonite` の下で `FrooxEngine.dll`（通常ファイル）が直下にあるフォルダ。インストール直下でもよい。
+   interop を使えないときは、managed の既定の `/mnt/c/Program Files (x86)/Steam/steamapps/common/Resonite` だけを見る。
+4. **初回の全ドライブ探索**: 速い探索で見つからず、前回の全探索の記録が無い資材だけ。ローカルの固定ドライブを 1 回だけ走査し、
+   直下に `Resonite_*.png`・`.jpg`・`.jpeg`・`.webp` があるフォルダ（写真）と、`FrooxEngine.dll` があるフォルダ（managed）を探す。
+   symlink・ジャンクションはたどらず、ドライブ直下の `Windows`・`$Recycle.Bin`・`System Volume Information` には降りない。
+   読めないフォルダと、WSL から見えない・一覧できない固定ドライブ（automount されていないドライブなど）、WSL のパスに変換できないドライブは警告して飛ばす。1 台も走査できなかったときは全探索をしたことにせず、記録を残さない（次の起動でもう一度探す）。
+
+候補が 1 つに決まればリンクする。候補が複数ある、見つからない、または探索全体の上限（60 秒）で打ち切る場合は、
+その資材の候補を選ばず、警告して空の受け口のまま続ける。全探索で選べなかった結果は `<資材>.full-scan` に残り、その資材は次の起動から全ドライブ探索をしない（明示設定と速い探索は毎回確かめる）。
+全ドライブ探索をやり直すときは `rescan` する。
+ドライブ・ユーザー・ピクチャ・OneDrive・Steam ライブラリのフォルダそのものと判定した場所は、探索でも明示設定でも手動の指定でもリンクしない。
+interop で起点を取得できないときはパスの形で判定するため、指定先が資材専用のサブフォルダであることを利用者が確かめる。
+
+手動の操作は WSL ホストの通常ユーザーのターミナルで、この checkout から行う（コンテナの中・`sudo` では実行しない）。
+パスは WSL の絶対パス（`/mnt/c/...` など）を単一引用符で囲む。アポストロフィを含むパスは `"..."` で囲む。
 
 ```bash
 cd /path/to/agent-workspace   # この checkout（WSL ホスト側）
-# 写真だけ（保存先は「写真の受け口を Windows フォルダへの symlink にする」の手順 1 で確認する）
-bash .devcontainer/setup-resonite-assets.bash photos '/mnt/c/Users/<user>/Pictures/Resonite'
-# DLL だけ（FrooxEngine.dll が直下にある、実際にプレイするインストールのディレクトリ）
+# 場所を指定する（設定を書くだけ。受け口が空なら次の Rebuild Container でリンクされる）
+bash .devcontainer/setup-resonite-assets.bash set photos '/mnt/d/Pictures/Resonite'
+bash .devcontainer/setup-resonite-assets.bash set managed '/mnt/d/SteamLibrary/steamapps/common/Resonite'
+# 自動設定を止める / 自動に戻す
+bash .devcontainer/setup-resonite-assets.bash set photos off
+bash .devcontainer/setup-resonite-assets.bash set photos auto
+# 全ドライブ探索で選べなかった記録を消して、次の起動でもう一度探す
+bash .devcontainer/setup-resonite-assets.bash rescan photos
+# その場でリンクする（対象のコンテナを停止してから。終わったら Rebuild Container）
+bash .devcontainer/setup-resonite-assets.bash photos  '/mnt/c/Users/<user>/Pictures/Resonite'
 bash .devcontainer/setup-resonite-assets.bash managed '/mnt/c/Program Files (x86)/Steam/steamapps/common/Resonite/<FrooxEngine.dll のあるディレクトリ>'
 ```
 
-両方使うときは 2 つのコマンドを続けて実行し、最後に 1 回作り直す。
-
-- `photos`: 受け口が未作成か空の実ディレクトリなら、指定したフォルダの実パスへの symlink にする。
+- `photos`・`managed`: 受け口が未作成か空の実ディレクトリなら、指定したフォルダの実パスへの symlink にする。
   同じ実ディレクトリへのリンクが既にあれば何も変えずに成功する。別のリンク先・切れたリンク・非空のディレクトリ・
-  ファイル・受け口自身の mount（旧方式の bind）は変えずに止まる。受け口自身・その中・その祖先（HOME など）の指定は、何も変えずに拒否する。
-  写真はコピーせず、保存先の中身も変えない。
-- `managed`: 指定したディレクトリ直下の通常ファイルの `*.dll` 一式（サブディレクトリは含まない）を、同じ親の一時領域へ
-  すべてコピーしてから受け口へまとめて移す。途中で失敗しても受け口に一部の DLL は残らず、原因を直して同じコマンドで
-  やり直せる。受け口は未作成か空の実ディレクトリに限り、既存の一式・symlink・mount は上書きしない。
-  版の照合はしない。
+  ファイル・受け口自身の mount（旧方式の bind）は変えずに止まる。受け口自身・その中・その祖先（HOME など）の指定は拒否する。
+  `managed` は直下に通常ファイルの `FrooxEngine.dll` があるディレクトリだけを受け付ける。写真・DLL はコピーせず、中身も変えない。
+- 設定を変えても、既存のリンクはそのまま使われる。リンク先を変える・使うのをやめるときは、コンテナを停止し、
+  `set <資材> <新しいパス>` か `set <資材> off` を実行してから、リンクだけを外し（`rm -- "$HOME/.local/share/agent-workspace/resonite/<資材>"`。末尾に `/` を付けない。
+  リンク先は消えない）、Rebuild Container で作り直す。`off` にせずにリンクだけを外すと、次の起動で自動設定がまたリンクする。
 
-作り直した後の確認は下の「利用者が行う確認」に従う。リビルドでは配置済みのホストの資材をそのまま使い、
-スクリプトを再実行する必要はない。DLL は配置したスナップショットのままで、Resonite の更新には追従しない。
-
-DLL を更新するときは、コンテナを停止し、旧一式を受け口の外へ退避してから（例: `mv -- "$HOME/.local/share/agent-workspace/resonite/managed" "$HOME/resonite-managed-old"`）
-同じ `managed` コマンドを実行し、作り直す。退避した旧一式は確認の後に利用者が片付ける。
+初期化の所要時間は、受け口がすべて設定済みのときは、ほとんど増えない。空の受け口が残る間は、起動のたびに Windows から起点を読む（数秒）。
+上限の 60 秒は実ホストの測定で見直す（変えたときはこの節と PR に理由を残す）。
 
 ### 写真の受け口を Windows フォルダへの symlink にする
+
+通常は上の自動設定か `photos` コマンドで足りる。この節は、リンクを手で作る・確かめるときの手順である。
 
 写真をライブで読む利用者は、WSL ホストの受け口 `$HOME/.local/share/agent-workspace/resonite/photos` を、
 Windows の実際の写真フォルダへの symlink にする。設定は初回だけで、WSL の再起動やコンテナの作り直しの後に
@@ -786,7 +803,7 @@ Windows のパスは空白や日本語を含みうるので、変数は常に引
 
    - 存在しない: 5 へ進む。
    - 目的の保存先への symlink（`[ "$(realpath -- "$photos")" = "$(realpath -- "$windows_photos")" ]` が成功する）: 作り直さず 6 へ進む。
-     配置スクリプト（上の「配置スクリプト（#1376）」）はリンク先を実パスで保存するので、`readlink` の文字列ではなく実パスで比べる。
+     配置スクリプト（上の「自動設定と配置スクリプト（#1376・#1403）」）はリンク先を実パスで保存するので、`readlink` の文字列ではなく実パスで比べる。
    - 実ディレクトリ: 空なら `rmdir -- "$photos"` で外して 5 へ進む。`rmdir` は空でなければ失敗して
      止まるので、空かどうかは `rmdir` の成否で分かる。中身があれば作業を止め、bind で隠れていた既存の
      データを確かめて退避する。自動で削除しない。
@@ -815,17 +832,19 @@ Windows のパスは空白や日本語を含みうるので、変数は常に引
 空のディレクトリで黙って置き換えない。
 
 - ドライブのマウント・保存先の存在・アクセス権を確かめ、直したらコンテナを作り直す。
-- 保存先を直せない、または写真の利用をやめるときは、コンテナを停止してから、リンク自身だけを外して空の受け口に戻し、コンテナを作り直す。
-  リンク先の写真は消えない。
+- 保存先を直せない、または写真の利用をやめるときは、コンテナを停止してから、自動設定を止め、リンク自身だけを外して空の受け口に戻し、
+  コンテナを作り直す。リンク先の写真は消えない。`set photos off` を先に実行しないと、次の起動で自動設定がまたリンクする。
 
   ```bash
   photos="$HOME/.local/share/agent-workspace/resonite/photos"
-  # リンクだけを外す（末尾に / を付けない）
-  test -L "$photos" && rm -- "$photos" &&
+  bash .devcontainer/setup-resonite-assets.bash set photos off &&
+    test -L "$photos" && rm -- "$photos" &&
     mkdir -- "$photos" && echo '空の受け口に戻した'
   ```
 
-  途中で失敗するとブロック全体が失敗し、リンクは外れない。コンテナの作り直しに進まず、受け口と親ディレクトリの権限・所有者を確かめてからやり直す。
+  リンクを外す前に失敗した場合はリンクが残る。`mkdir` に失敗した場合はリンクが外れたままになる。
+  いずれもコンテナの作り直しに進まず、受け口と親ディレクトリの権限・所有者を確かめてから、失敗した手順をやり直す。
+  managed も同じ手順で扱う（`photos` を `managed` に読み替える）。
 
 この事前の診断は、`initializeCommand` を実行する Dev Containers の作成・起動の経路だけで働く。
 `docker start` など初期化を通らない操作では診断されない。壊れたリンクのままなら、Docker 自身が
@@ -841,16 +860,16 @@ DLL や写真をリポジトリ・runner の素材・Git / PR・公開ログに�
 
 ### managed DLL の配置と更新
 
-実際にプレイするユーザー自身の Resonite インストールから DLL を取る。Steam はローカルファイルの閲覧、
-別ランチャーは選択中のプロファイルのゲームディレクトリを開き、`FrooxEngine.dll` を探す。
-インストールレイアウトは固定せず、`FrooxEngine.dll` が直下にあるディレクトリから、同じ版の
-managed DLL 一式（依存 DLL も含む）を WSL 側の `managed` 直下に利用者が配置する。
-`managed` 側は bind を重ねず、WSL のディレクトリへファイルを直接置く。
-`FrooxEngine.dll` 単体、ゲーム全体、Windows のユーザーディレクトリ全体はコピーしない。
+managed の受け口は、実際にプレイするユーザー自身の Resonite インストールの、`FrooxEngine.dll` が直下にあるフォルダへの symlink にする
+（自動設定か `managed` コマンド）。DLL はコピーしないので、同じフォルダの中の更新はコンテナからそのまま見える。
+Steam の更新でフォルダ自体が置き換わり、起動中のコンテナが古いフォルダを見ている場合は、Rebuild Container を 1 回行う。
+インストール先を移したときは、上の手順で設定を変えてリンクを作り直す。Steam の更新中に読むと版の混ざった一式を読むことがあるので、
+更新が終わってから使う。`resoloop flux check` / `resoloop flux build` は `--library-path /mnt/resonite/managed` で参照する。
 
-版の異なるファイルを混ぜない。更新時は利用者が旧スナップショットを退避してから現行の一式を配置し、
-コンテナの停止・再作成の前後で中身を確認する。配置した DLL は `resoloop flux check` / `resoloop flux build` が
-`--library-path "$RESONITE_MANAGED_DATA_PATH"` で参照する。
+以前の方式（#1376 の `managed` コマンド）で DLL をコピーした受け口は、非空の実ディレクトリとしてそのまま使われ、自動では移行しない
+（初期化が警告を出す）。リンクへ移るときは、コンテナを停止し、旧一式を受け口の外へ退避してから
+（例: `mv -- "$HOME/.local/share/agent-workspace/resonite/managed" "$HOME/resonite-managed-old"`）Rebuild Container で作り直す。
+退避した旧一式は確認の後に利用者が片付ける。
 
 ### 環境変数の届く範囲
 
@@ -880,7 +899,7 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
 
    続いて `projects.toml` と `.agents/projects/<name>.md` の手順でそのプロジェクトの `verify` を実行し、
    空の mount でも通ることを記録する。
-2. **mount と環境変数**: 資材を配置したコンテナ内で、両ディレクトリが mount で `ro` であることを確認する。
+2. **mount と環境変数**: 資材を参照できるコンテナ内で、両ディレクトリが mount で `ro` であることを確認する。
 
    ```bash
    findmnt -T /mnt/resonite/photos    # TARGET が /mnt/resonite/photos、OPTIONS に ro
@@ -901,7 +920,7 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
 
    書き込みが成功したら読み取り専用になっていないので、そこで止めて構成を直す。
 4. **Flux の check / build**: 専用の一時ディレクトリで、登録済み ResoLoop の `examples/flux/ResoLoopHello.pg` と
-   同等の入力を使う。
+   同等の入力を使う。`RESONITE_MANAGED_DATA_PATH` に頼らず mount を明示するため、検証のコマンドだけ環境変数を外す。
 
    ```bash
    tmp="$(mktemp -d)" &&
@@ -912,8 +931,8 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
      '}' > "$tmp/ResoLoopHello.pg" &&
    (
      cd "$tmp" &&
-     resoloop flux check ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH" &&
-     resoloop flux build ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH" --out "$tmp/out.brson" &&
+     env -u RESONITE_MANAGED_DATA_PATH resoloop flux check ResoLoopHello.pg --project "$tmp" --library-path /mnt/resonite/managed &&
+     env -u RESONITE_MANAGED_DATA_PATH resoloop flux build ResoLoopHello.pg --project "$tmp" --library-path /mnt/resonite/managed --out "$tmp/out.brson" &&
      test -s "$tmp/out.brson"
    )
    ```
@@ -930,7 +949,7 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
 
    | 場面 | 確認すること |
    |---|---|
-   | 初回移行の後 | リンクを作り、コンテナを作り直して既知の写真を読める |
+   | 初回の自動設定の後 | 受け口を空にした状態から Rebuild Container を 1 回行い、パスを入力せずにリンクされ、既知の写真を読める |
    | WSL 再起動の後 | `wsl --shutdown` などで WSL を実際に止めて起動し、通常の Dev Containers の起動で既存のコンテナを再開して読める。再起動の前にホストの `docker ps -a` でコンテナ ID を記録し、再開後に同じ ID であることを確認する（再起動直後の停止中コンテナは `docker ps` では見えない）。作り直した結果と混同しない |
    | 明示的な作り直しの後 | 同じリンクを残したまま Rebuild Container で新しいコンテナを作り、読める |
 
