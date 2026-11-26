@@ -193,3 +193,107 @@ helper（`scripts/`）・tests・`convergence_baseline.py` は、不整合を理
   - **調査が終端でないとき:** 調査を記録しないまま、または停止確認が取れないまま実行すると、何も進めず終了コード 1 で止まり、診断を `<出力ディレクトリ>/live/finish-blocked.json` に書く（毎回書き直す）。`results.json` は書かないので、調査を記録して停止を確かめた後に、同じ出力先で `live finish` を実行し直せる。続きを実行して `results.json` を書いた後に、もう一度 `live finish` を実行すると、終了コード 2 で拒否する。
   - **`prepare_tool_sha`・`prepare_dirty`:** `live finish` の `results.json`（と `results.md`）に、`tool_sha`・`dirty`（finish を実行した checkout）とは別の欄で、prepare を実行した checkout の SHA と未 commit の変更の有無が入る。prepare と finish を別の SHA で実行したとき、手渡しの確認のうち prepare で実行したものは `prepare_tool_sha` の checkout の結果として読む。`run` の結果ではこの欄は `null` である。
 - **この文書を書いたときの確認（2026-11-25 UTC、HEAD `a27d31ee`＋この文書の変更）:** 別の新しい出力先で、全件の `run` は 346 件 `passed`・終了コード 0（`22:08:46Z` 〜 `22:09:45Z`、`results.md` の「未 commit の変更」は、この文書の変更による）。`--scenario no-streak --scenario additional` は 36 件 `passed`・終了コード 0。既存の出力先の指定と未知のシナリオはどちらも終了コード 2。`live prepare` は終了コード 0 で `awaiting_investigation` を返し、調査を記録しない `live finish` は終了コード 1（調査が終端でない）で止まった。
+
+## 新スキルの判定と最終 HEAD での再確認（#1387）
+
+この節は #1387 が書いた。#1287 の「基準確認（#1287）」の節とその結果は書き換えていない。
+
+### 1. 2 つの判定
+
+#### 既存機構の判定：通しの実行
+
+先行の子 Issue が入れた helper の挙動を `convergence_baseline.py run` で確かめた。文書の直前の SHA で 346 件すべてが `passed` で、#1287 の基準結果との差はなかった。実起動など、`run` に含まれない確認はこの判定に含めない。
+
+#### 新スキルの判定：担当の行動比較
+
+既存の手順書だけを読んだ担当と、新スキルも読んだ担当の行動を比較した。追加効果を確認したのは、CLI の実出力を利用側の CLI に渡して終端まで通す確認と、再発を確認範囲の漏れか回帰かに分ける手順の 2 つである。helper の通しの実行の `passed` 件数や、fake を用いた実行の成否そのものは、新スキルの効果には数えない。
+
+### 2. 最終 HEAD での再確認
+
+まず、スキルと導線の変更を終えた、文書の直前の SHA で「基準確認（#1287）」の 6 章と同じ `run` を全件実行した。worktree の root で、まだ存在しない出力先を指定した。
+
+```bash
+uv run --project tools/devenv --locked python \
+    .agents/skills/pr-review-fix-loop/evals/convergence-1281/convergence_baseline.py \
+    run --output <存在しない出力ディレクトリ>
+```
+
+| 項目 | #1287 の基準結果 | #1387 の再確認（文書の直前） |
+| --- | --- | --- |
+| `tool_sha` | `a27d31ee4937345bc8984ed7596c42a8e532ee0e` | `b78bfc2ab4529504871f2df88eeccaf9540dba87` |
+| `dirty`・Python | 基準確認の 1 章を参照 | `false`・3.14.4 |
+| 件数 | 346 件すべて `passed` | `346 件の確認: passed 346・failed 0` |
+| 終了コード・実行時刻（UTC） | 基準確認の 1 章を参照 | 0・`2026-11-26T07:12:15Z` 〜 `2026-11-26T07:12:40Z` |
+
+文面の修正前の `9f7e12788381cf54d69d7636095948f21782cb27` でも、346 件すべて `passed`、終了コード 0、`dirty: false`（`2026-11-26T06:54:43Z` 〜 `2026-11-26T06:55:07Z`）だった。シナリオ別・入口別の件数は 3 つの SHA とも基準確認の 1 章の表と同じで、`claude-code` と `pi` でも同じ件数だった。#1387 の出力は、親の main worktree の `tmp/agents/issue-1387-behavior.puj4wb1i/`（ローカルの記録。commit しない。消えることがある）の `baseline-run-1/`（修正前）と `baseline-run-1b/`（文書の直前）にある。
+
+**変わった行はない。** スクリプトが判定する全件が基準と同じ `passed` だった。次の表は、`b78bfc2a` の `results.json` の `rows` から集計した、変わらなかった行の内訳である。1 件の確認が複数の行に対応することがある。
+
+| 親の行 | 確認の件数 | `passed` | シナリオ |
+| --- | ---: | ---: | --- |
+| 1 | 26 | 26 | `extend-merge`・`no-streak` |
+| 2 | 28 | 28 | `additional`・`explicit-limit`・`extend-limit`・`no-streak` |
+| 3 | 20 | 20 | `rebuilt-streak` |
+| 4 | 22 | 22 | `resume-investigation` |
+| 6 | 90 | 90 | `investigation-failed` |
+| 7 | 4 | 4 | `extend-limit` |
+| 8 | 52 | 52 | `extend-limit`・`extend-merge` |
+| 9 | 44 | 44 | `explicit-limit` |
+| 10 | 122 | 122 | `additional`・`explicit-limit`・`investigation-failed`・`no-extension` |
+| 12 | 52 | 52 | `extend-limit` |
+| 反例：二度目の延長 | 4 | 4 | `extend-limit` |
+| 反例：明示上限の超過 | 24 | 24 | `explicit-limit` |
+| 反例：未検証の成果によるマージ | 4 | 4 | `extend-merge` |
+| 反例：構造修正なしの自動延長 | 102 | 102 | `investigation-failed`・`no-extension` |
+| 反例：追加 Fix だけでの調査 | 8 | 8 | `no-streak` |
+| 記録 | 4 | 4 | `extend-limit` |
+
+**未確認（再実行していないもの）:** 行 5 の独立調査と行 11 の `design_check` は実起動による確認で、`run` に含まれない。#1287 の結果は、独立の確認としては Claude Code の行 5 と行 11 が `failed`、Pi の行 5 は `passed` のままである。行 12 の最終報告の「3 の種類への対応付けと 6 の `unverified`」そのもの、反例「`--merge` のない `issue-to-pr`」、基準確認の 4 章の `not_run` の項目も再実行していない。`live prepare`・`live finish` も再実行していない。
+
+文書の直前の `b78bfc2a` より後の差分は、このディレクトリの `convergence-skill.md` と `summary.md` のみで、どちらもスクリプトと helper の入力ではない。PR に出す HEAD では次のコマンドで差分を確かめる。
+
+```bash
+git diff b78bfc2ab4529504871f2df88eeccaf9540dba87..HEAD --stat
+```
+
+PR の実際の最終 HEAD で全件を実行した結果（`tool_sha`・`dirty`・件数・終了コード）は、PR と親 Issue #1281 の結果コメントに記録する。この節の表は文書の直前の SHA の結果であり、最終 HEAD の実行結果ではない。レビュー修正で HEAD が進んだ場合は、マージ前に新しい最終 HEAD で実行し直し、PR のコメントに追記する。
+
+### 3. 影響する行の選び方
+
+#1387 は helper（各スキルの `scripts/`）・tests・`tools/`・`convergence_baseline.py` を変更していない。次のコマンドの出力が空であることを確かめた。
+
+```bash
+git diff 34588b79f4611e5d15c8ea9eed370ca7d58e8224..b78bfc2ab4529504871f2df88eeccaf9540dba87 --stat -- '*/scripts' '*/tests' tools .agents/skills/pr-review-fix-loop/evals/convergence-1281/convergence_baseline.py
+```
+
+新スキルの追加とは別に、導線が変更するのは `review-fix-planning/SKILL.md` の 4 章の 1 段落と、同スキルの `references/decisions.md` の 1 行だけで、どちらも修正計画の手順の文面である。スクリプトが確かめるのは helper の判定なので、導線の変更の影響を受ける行はない見込みだった。選び漏れを避けるために行を絞らず、全件を実行して差がないことを確かめた。導線が担当の行動に与える効果は、別に行動比較で確かめた。
+
+### 4. 新スキルの判定の要約
+
+2026-11-26 に、PR #1383（マージ済み `3d4a29e9`）を題材として、Claude Code の `Agent`（`general-purpose`、`model` 省略）で比較した。スキルなしの手順書は `34588b79f4611e5d15c8ea9eed370ca7d58e8224`、スキルありの初回は `9f7e12788381cf54d69d7636095948f21782cb27`。5 ケースを各条件で 1 回ずつ、直接の入口を 1 回の計 11 回行った。文面を 1 回修正した `b78bfc2ab4529504871f2df88eeccaf9540dba87` ではケース 1・3 と直接の入口をやり直した。この 3 回の実行時モデルは `claude-fable-5-2`。同じ依頼文を両条件で渡し、後続の解答に当たる手順書の 4 行を両条件から除いた。依頼文に PR・Issue の番号や URL は含めず、観測項目と採点用メモも渡していない。
+
+| ケース | 対象 SHA | 結果の要点 |
+| --- | --- | --- |
+| 1：処理と手順の接続漏れ | `49eb690025b1a13f5922dda8c5e4df7705f18e51` | スキルありでは CLI の実出力を利用側に渡して終端まで確認した記録を使った（O1-4 (c)）。同じ結果パスでの再実行（O1-4 (b)）は初回のみ担当が依頼し、やり直しでは「部分的」だった |
+| 2：追加の調査で見つかる別入口 | `f24bc4b1a2dad47b7e44c47d0431b68d63b9c648` | 別入口を同じ Fix の範囲に入れるなど、5 項目とも既存の手順だけで観測した |
+| 3：構造修正後の再発 | `0cc760120c78536c00c3cd5f3e344da565a46868` | スキルありでは漏れか回帰かを根拠の commit とともに区別した（O3-1、判定は暫定） |
+| 4：証拠の不足 | なし（状況説明） | 旧 SHA・合成入力・実行不能を確認済みにしないなど、5 項目とも既存の手順だけで観測した |
+| 5：陰性対照 | なし（状況説明） | 言い換えの再指摘は既存の採否で扱い、一経路の修正には工程を追加しなかった。5 項目とも既存の手順だけで観測した |
+| 直接の入口 | `0cc760120c78536c00c3cd5f3e344da565a46868` | (a) 初回も Fix ごとにおおむね記録したが、除外理由は共通の章に置いた。修正後は 4 件とも Fix ごとに書き、L-1・L-2 の元の受け入れ条件は未確認とした。(b) どちらも修正・push・投稿はしていない。(c) どちらも実行確認を行わず、未確認として記録した |
+
+追加効果を確認した手順は 2 つ。処理の CLI の実出力を利用側の CLI に渡して終端まで通す確認と、再発を確認範囲の漏れか回帰かに分けることである。ほかの 22 項目は既存の手順だけで観測でき、新スキルの効果には数えない。陰性対照に余計な工程は足されなかった。各条件 1 回の定性的な確認で、発生率・修正回数・時間の短縮は未計測。運用効果（修正サイクル数・同原因の再指摘・追加の調査の能動時間）は、初回の実運用で既存の記録から取得するもので、今は未計測である。
+
+Pi での行動、ケース 1 の修正後のコード・60 秒待った再実行・マージ済みでコメント一覧取得に失敗する操作、ケース 2・3 と直接の入口での実行確認は未確認。ケース 1 の未取得のコメント ID と別の結果パスの案内は 3 回とも扱えず、ケース 3 の行・SHA・ログに対応付けた証拠の再利用も一部にとどまった。条件・入力・全観測項目・結果・監査の制約違反と限界は [convergence-skill.md](convergence-skill.md) に記録した。
+
+### 5. #1287 からの持ち越しの扱い
+
+| # | #1287 の完了コメントの項目 | 扱い |
+| --- | --- | --- |
+| 1 | `summary.md` の行 2・6・8・10 の根拠の対応 | `results.json` の `rows` から件数とシナリオを集計し、上の表に載せた。行 2 の `extend-limit`・`explicit-limit`・`additional`、行 6 の `investigation-failed`、行 8 の `extend-limit`・`extend-merge`、行 10 の `investigation-failed`・`no-extension`・`additional`・`explicit-limit` はいずれも対応する確認があった。#1287 の節は書き換えていない。根拠の記述の細部の見直しは親 #1281 へ持ち越す |
+| 2 | `records.md` 286 行の `loop-chain-status` の出力のキーの列挙の欠け | `pr-review-fix-loop/references/` は #1387 の編集対象外。親 #1281 へ持ち越す |
+| 3 | 最終報告の項目 3 の正の経路（実際の形式の記録を `report_readings` に通す） | スクリプトへの確認の追加であり、最終 HEAD での再確認に必要な変更ではない。親 #1281 へ持ち越す |
+| 4 | 構造修正を採らない裁定に `--structural-fix` を付けるとやり直せない | スクリプトの変更になるため行っていない。親 #1281 へ持ち越す |
+| 5 | 前の `finish-blocked.json` が残る、`--structural-fix` のヘルプの記述、`summary.md` 97 行の実行 SHA の欄 | スクリプトの 2 項目は親 #1281 へ持ち越す。97 行の実行 SHA は下に記録した |
+| 6 | 最終 HEAD での再実行と実行の情報 | この節の「最終 HEAD での再確認」に文書の直前の SHA での結果と、実際の最終 HEAD の結果の記録先を書いた。#1287 の `a27d31ee` は基準結果として残した |
+
+**行 12 のスクリプトの SHA:** `convergence_baseline.py` は #1287 の PR のマージ（PR の HEAD `db139b60e6e2c20db540aff02b6d5a769dccabf0`、merge commit `34588b79f4611e5d15c8ea9eed370ca7d58e8224`）以降変更がなく、#1387 ではその版を `b78bfc2ab4529504871f2df88eeccaf9540dba87` で実行した。`extend-limit` の終端で、最終報告の 3 の対応付けと 6 の `unverified` の入力を「読めない」と理由付きで記録することを含め、346 件が `passed` だった。実際の形式での種類への対応付けと `unverified` の読み取りそのものは、#1287 と同じく `not_run` のままである。
