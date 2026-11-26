@@ -179,6 +179,22 @@ def test_full_scan_with_unreadable_directory_does_not_link_ambiguous_photos(tmp_
         unreadable.chmod(0o700)
 
 
+# Break caught: the record of a full-drive search that could not choose a folder also stops the fast
+# search, so a photo folder that appears later at a known starting point is never linked.
+def test_full_scan_record_does_not_stop_the_fast_search(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    base = _base(home)
+    base.mkdir(parents=True)
+    (base / "photos.full-scan").write_text("not_found\n")
+    pictures = tmp_path / "Pictures 写真 it's"
+    (pictures / "Resonite").mkdir(parents=True)
+    path = _fake_windows(tmp_path, [f"pictures\t{pictures}"])
+
+    result = _run(home, "auto", path=path)
+    assert result.returncode == 0, result.stderr
+    assert (base / "photos").resolve() == (pictures / "Resonite").resolve()
+
+
 # Break caught: with two different candidates at the same level, one is picked silently (the
 # first or the last) instead of leaving the receiver empty.
 def test_ambiguous_fast_candidates_are_not_linked(tmp_path: Path) -> None:

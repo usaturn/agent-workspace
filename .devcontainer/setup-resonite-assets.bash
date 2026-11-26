@@ -289,6 +289,7 @@ win_values() {
             continue
         fi
         if ! wsl="$(wslpath -u "$value" 2> /dev/null)" || [ -z "$wsl" ]; then
+            warn "Could not convert the Windows path '${value}' (${tag}) to a WSL path; not using it."
             continue
         fi
         case "$tag" in
@@ -464,9 +465,16 @@ discover_kind() {
     if pick "$kind" "the known ${kind} folders"; then
         return 0
     fi
-    if [ "$interop" = 1 ] && [ "${#win_drives[@]}" -gt 0 ]; then
+    # 全探索で選べなかった記録は全探索だけを止める（速い探索は毎回行う）。
+    if [ -e "${base}/${kind}.full-scan" ]; then
+        log "Not searching the fixed drives for ${kind}: an earlier full-drive search could not choose a folder. Set it with 'set ${kind} <path>' or search again with 'rescan ${kind}', then rebuild."
+        emit "$kind" none
+    elif [ "$interop" = 1 ] && [ "${#win_drives[@]}" -gt 0 ]; then
         full_kinds+=("$kind")
     else
+        if [ "$interop" = 1 ]; then
+            warn "Windows reported no fixed drive that WSL can use; the full-drive search for ${kind} was not done."
+        fi
         emit "$kind" none
     fi
 }
@@ -476,13 +484,13 @@ full_scan() {
     local kind drive root f d n i skipped=0
     local -a hits=() photo_dirs=() dll_dirs=() dirs=() roots=()
     local -A seen=()
-    # WSL から見えるドライブだけを走査する。見えないドライブは診断に出す。
+    # WSL から見えて一覧できるドライブだけを走査する。それ以外は診断に出す。
     for drive in "${win_drives[@]}"; do
         root="${drive%/}"
-        if [ -n "$root" ] && [ -d "$root" ]; then
+        if [ -n "$root" ] && [ -d "$root" ] && [ -r "$root" ] && [ -x "$root" ]; then
             roots+=("$root")
         else
-            warn "The fixed drive ${drive} is not visible in WSL (not mounted?); it is not searched."
+            warn "The fixed drive ${drive} is not visible or not readable in WSL (not mounted?); it is not searched."
         fi
     done
     # 1 台も走査できなければ、全探索を始めていない扱いにする（full-start を出さないので記録されない）。
@@ -705,9 +713,6 @@ cmd_auto() {
         conf_get "$kind"
         if [ "$REPLY" = off ]; then
             log "Automatic setup of ${kind} is off in ${conf}; leaving ${base}/${kind} empty."
-            ensure_empty "$kind"
-        elif [ -z "$REPLY" ] && [ -e "${base}/${kind}.full-scan" ]; then
-            log "Skipping the search for ${kind}: an earlier full-drive search could not choose a folder. Set it with 'set ${kind} <path>' or search again with 'rescan ${kind}', then rebuild."
             ensure_empty "$kind"
         else
             want+=("$kind")
