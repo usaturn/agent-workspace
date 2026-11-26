@@ -69,12 +69,20 @@ import json
 import os
 import pathlib
 import sys
+from urllib.parse import unquote
 
 state_path = pathlib.Path(os.environ["FAKE_GH_PR_STATE"])
 state = json.loads(state_path.read_text(encoding="utf-8"))
 args = sys.argv[1:]
 if args[:2] == ["pr", "list"]:
     sys.stdout.write(json.dumps(state["prs"]))
+    raise SystemExit(0)
+if args[:1] == ["api"]:
+    endpoint = next(arg for arg in args if arg.startswith("repos/"))
+    branch = endpoint.partition("/git/ref/heads/")[2]
+    if not branch:
+        raise SystemExit(2)
+    print(json.dumps({"ref": f"refs/heads/{unquote(branch)}", "object": {"sha": state["head_sha"]}}))
     raise SystemExit(0)
 if args[:2] == ["pr", "create"]:
     output = pathlib.Path(os.environ["FAKE_GH_PR_OUTPUT"])
