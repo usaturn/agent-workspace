@@ -1512,14 +1512,14 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
   メジャー版が変わったら別の agent を追加する。Claude Code の `opus`・`sonnet` は
   CLI の別名が最新モデルを指すため、そのまま使う。
   tier はモデルの種類（`sol`・`flash` など）を指す。slug に含まれる effort の軸の tier
-  （Devin の `swe-2-max` の `max`、Cursor の `grok-4.7-xhigh` の `xhigh`）は model の段に入れず、effort の段に置く。
+  （Devin の `swe-2-1-max` の `max`、Cursor の `grok-4.7-xhigh` の `xhigh`）は model の段に入れず、effort の段に置く。
 - effort は設定値を使う。設定値が無く、model の値（slug）に実効の effort が含まれる場合は
-  その値を使う（Cursor の `grok-4.7-xhigh`、Devin の `swe-2-max` など）。
+  その値を使う（Cursor の `grok-4.7-xhigh`、Devin の `swe-2-1-max` など）。
   どちらも無ければ `default`（runtime の既定値に任せる）とする。
 
 たとえば `claude-code_opus_xhigh` は Claude Code / Opus / xhigh、
 `codex_openai_gpt6-sol_default` は Codex / OpenAI / GPT-6 Sol / effort 未指定、
-`devin_swe2_max` は Devin / SWE-2 / max（`model = "swe-2-max"` の slug の実効値）を表す。
+`devin_swe2_max` は Devin / SWE-2.1 / max（`model = "swe-2-1-max"` の slug の実効値。マイナー版は名前に含めない）を表す。
 `devin_swe2-flash_max` は Devin / SWE-2 Flash / max（`model = "swe-2-flash-max"` の slug の実効値）を表す。
 tier の `flash` はモデルの種類なので model の段に入れる。
 effort だけが違う agent は名の effort の段で区別する（`pi_opencode-go_deepseek4-flash_high` と
@@ -1536,9 +1536,9 @@ provider ごとの表記を自動では正規化しない。雛形では DeepSee
 commandcode・opencode-go・deepinfra の agent、OpenDesign Go の Pi・Claude Code の agent、
 Ollama Cloud 経由の `claude-code_ollama_opus_high`・`claude-code_ollama_sonnet_high` にも同じ `model_key` を設定している。
 effort だけが違う `_high` と `_max`（commandcode・opencode-go・opendesign-go の Pi）も同じ `model_key` を持つ。
-SWE-2 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同じ `model_key`（`swe-2`）を設定している。
-`devin_swe2-flash_max` は SWE-2 と別のモデル族なので、`model_key` を `swe-2-flash` に分けている。
-`exclude_same_model_as` を指定した役割間でも、SWE-2 の agent と同一モデルとして拒否されない。
+SWE-2.1 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同じ `model_key`（`swe-2-1`）を設定している。
+`devin_swe2-flash_max` は SWE-2.1 と別のモデル族なので、`model_key` を `swe-2-flash` に分けている。
+`exclude_same_model_as` を指定した役割間でも、SWE-2.1 の agent と同一モデルとして拒否されない。
 `model_key` は比較専用で、CLI に渡すモデルや実行結果の観測値は変えない。
 
 ### 旧 agent 名の変更（経緯）
@@ -1662,9 +1662,9 @@ agents = ["claude-code_opus_xhigh", "devin_swe2_max"]
 
 `devin_swe2-flash_max`（SWE-2 Flash Max）は、`review` の `inspect` の既定の割り当てに入っている。
 2026-11-23 に `devin_swe2_max` から入れ替えた（#1279）。
-`devin_swe2_max`（SWE-2 Max）・`devin_swe2_high`（SWE-2 High）・`devin_swe2_medium`（SWE-2 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。
-3 つは同じ `model_key`（`swe-2`）なので、同じ役割に並べられる一方、`exclude_same_model_as` を指定した役割間では同一モデルとして扱われる。
-`devin_swe2-flash_max` は SWE-2 の 3 定義と `model_key` が違うので、同じ役割にも `exclude_same_model_as` を指定した役割間にも並べられる。
+`devin_swe2_max`（SWE-2.1 Max）・`devin_swe2_high`（SWE-2.1 High）・`devin_swe2_medium`（SWE-2.1 Medium）は既定の割り当てに入っておらず、`--assign` で選べる。
+3 つは同じ `model_key`（`swe-2-1`）なので、同じ役割に並べられる一方、`exclude_same_model_as` を指定した役割間では同一モデルとして扱われる。
+`devin_swe2-flash_max` は SWE-2.1 の 3 定義と `model_key` が違うので、同じ役割にも `exclude_same_model_as` を指定した役割間にも並べられる。
 
 雛形に無い agent を使う場合は、雛形に `[agents.<name>]` を PR で追加するか、その定義を含めた設定ファイルを `--template` に渡して指定する。
 
