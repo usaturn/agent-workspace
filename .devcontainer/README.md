@@ -904,16 +904,21 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
    同等の入力を使う。
 
    ```bash
-   tmp="$(mktemp -d)"
-   printf '%s\n' 'module ResoLoopHello where { "Hello from resoloop!"->display }' > "$tmp/ResoLoopHello.pg"
+   tmp="$(mktemp -d)" &&
+   printf '%s\n' \
+     'module ResoLoopHello' \
+     'where {' \
+     '    "Hello from resoloop!"->display' \
+     '}' > "$tmp/ResoLoopHello.pg" &&
    (
-     cd "$tmp"
-     resoloop flux check ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH"
-     resoloop flux build ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH" --out "$tmp/out.brson"
+     cd "$tmp" &&
+     resoloop flux check ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH" &&
+     resoloop flux build ResoLoopHello.pg --project "$tmp" --library-path "$RESONITE_MANAGED_DATA_PATH" --out "$tmp/out.brson" &&
+     test -s "$tmp/out.brson"
    )
-   test -s "$tmp/out.brson"
    ```
 
+   コマンドが失敗すると、それ以降のコマンドは実行されず、ブロックは失敗したコマンドの終了コードを返す。
    両コマンドの終了コードと出力を記録する。成功は、両方が 0 で、build の後に `.brson` が空でなく、
    DLL が mount 内から使われていることを条件にする（`findmnt` でその場が mount であると確認済みであること）。
    指定した mount を使わず DLL の自動検出だけで通過した場合は成功に数えない。
