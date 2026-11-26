@@ -474,17 +474,30 @@ discover_kind() {
 # 対象の資材をまとめて、固定ドライブごとに 1 回だけ find する。
 full_scan() {
     local kind drive root f d n i skipped=0
-    local -a hits=() photo_dirs=() dll_dirs=() dirs=()
+    local -a hits=() photo_dirs=() dll_dirs=() dirs=() roots=()
     local -A seen=()
+    # WSL から見えるドライブだけを走査する。見えないドライブは診断に出す。
+    for drive in "${win_drives[@]}"; do
+        root="${drive%/}"
+        if [ -n "$root" ] && [ -d "$root" ]; then
+            roots+=("$root")
+        else
+            warn "The fixed drive ${drive} is not visible in WSL (not mounted?); it is not searched."
+        fi
+    done
+    # 1 台も走査できなければ、全探索を始めていない扱いにする（full-start を出さないので記録されない）。
+    if [ "${#roots[@]}" -eq 0 ]; then
+        warn "No fixed drive could be searched; the full-drive search will be tried again next time."
+        for kind in "${full_kinds[@]}"; do
+            emit "$kind" none
+        done
+        return 0
+    fi
     for kind in "${full_kinds[@]}"; do
         printf 'full-start\t%s\n' "$kind"
     done
     log "Searching the fixed drives once for: ${full_kinds[*]} (the whole search stops after ${scan_limit} seconds)."
-    for drive in "${win_drives[@]}"; do
-        root="${drive%/}"
-        if [ -z "$root" ] || [ ! -d "$root" ]; then
-            continue
-        fi
+    for root in "${roots[@]}"; do
         # 読めないフォルダがあっても、見つかった候補と終了コードの両方を返す。
         mapfile -d '' -t hits < <(
             rc=0

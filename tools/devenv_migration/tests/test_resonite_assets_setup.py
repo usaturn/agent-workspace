@@ -133,6 +133,27 @@ def test_full_scan_finds_both_assets_once_and_rescan_reenables(tmp_path: Path) -
     assert managed.resolve() == dll_dir.resolve()
 
 
+# Break caught: a full-drive search that could not search any drive (the drives PowerShell lists
+# are not visible in WSL) is recorded as done, so later starts never search again.
+def test_full_scan_without_visible_drives_is_not_recorded(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    drive = tmp_path / "Unmounted drive 日本語"
+    path = _fake_windows(tmp_path, [f"drive\t{drive}"])
+    managed = _base(home) / "managed"
+
+    result = _run(home, "auto", path=path)
+    assert result.returncode == 0, result.stderr
+    assert managed.is_dir()
+    assert not managed.is_symlink()
+
+    dll_dir = drive / "Games" / "Resonite"
+    dll_dir.mkdir(parents=True)
+    (dll_dir / "FrooxEngine.dll").write_bytes(b"synthetic")
+    result = _run(home, "auto", path=path)
+    assert result.returncode == 0, result.stderr
+    assert managed.resolve() == dll_dir.resolve()
+
+
 # Break caught: a read error drops the last full-scan hit, making two folders look like one.
 def test_full_scan_with_unreadable_directory_does_not_link_ambiguous_photos(tmp_path: Path) -> None:
     home = _home(tmp_path)
