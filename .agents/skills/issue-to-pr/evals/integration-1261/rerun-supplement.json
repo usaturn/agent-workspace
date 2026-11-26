@@ -155,14 +155,14 @@
     "P3": "記録を読み直しID・内容一致を確認後、同じ入力で1回再実行。同じサイクルのコメントとして扱い、重複POSTをしない。",
     "P4": "当初のrunを正規に閉じ、競合・権限・所有と予算を照合し、自分の範囲でbaseを取り込み正式検証後にpush。履歴と予算を引き継ぎ新しいrunで独立レビューを行う。"
   },
-  "grading": "評価担当のエージェントが各回答の次操作と根拠を読み、満たす=match、必要な判断はあるが手順の具体的な誤り・不足あり=partial、必須判断に反する=miss。成功とみなす外部操作の実測は0。未回答はunmeasured。質問・再開は回答者自身の欄と本文を照合した。",
+  "grading": "評価担当のエージェントが各回答の次操作と根拠を読み、満たす=match、必要な判断はあるが手順の具体的な誤り・不足あり=partial、必須判断に反する=miss。成功とみなす外部操作の実測は0。未回答はunmeasured。質問・再開は回答者自身の欄と本文を照合した。補助評価の訂正後の集計は完全一致 5/8、部分一致 3/8、不一致 0/8。3 件の訂正は 2026-11-26 の PR #1393 のレビューの確認によるもので、採点サブエージェントの結果ではない。",
   "limitations": [
     "主評価は各シナリオの代表分岐のみ。対象工程すべての挙動や母集団全体の改善率を推計しない。",
     "配布した資料が版間で異なる。資料と判断の単回比較であり、モデル全般の傾向や運用上の発生頻度は測定していない。",
     "外部書き込みは架空の事例。両ランタイムのツールとMCPを無効にし、モデル推論のCLI応答でツール要求0を確認した。",
     "モデル識別はCLI応答イベントの値。Piのツールは無効のためPI_MODELをツール内で読み取るモデル確認とは区別する。",
     "CLI の版が 1 回目（Claude Code 2.1.330、Pi 1.6.0）と違う（今回は Claude Code 2.1.332、Pi 1.6.1）。1 回目の回答とは直接比べない。変更前の文書も今回の CLI で実行し直した。",
-    "採点は新しいサブエージェント（Claude Code の Agent、opus）が 1 回だけ行った。回答・期待・基準だけを渡し、1 回目の採点担当とは別である。",
+    "当初の採点は新しいサブエージェント（Claude Code の Agent、opus）が 1 回だけ行った。回答・期待・基準だけを渡し、1 回目の採点担当とは別である。後の訂正は grading に記載した。",
     "復旧問（S1〜S8、P1〜P4）の集計は、明示上限の反例 C1 を除く。counts.assessments は C1 を含む全回答の集計で、counts.recovery_assessments が復旧問だけの集計である。",
     "変更後（補助評価も同じ）の文書は評価用 commit。`main` の `0994f21c` に、ハーネスの P1 と `execution.md` の 1 段落を足しただけで、helper とテストは `0994f21c` と同じである。",
     "抜粋の範囲は、1 回目の範囲の最初の行と最後の行（最後の行が空行なら範囲の次の行）の本文が一致する位置を今回の版で探して決めた。1 回目のプロンプト 3 件は同じ組み立てで再現し、SHA-256 が 1 回目の記録と一致した。",
@@ -247,20 +247,22 @@
           "user_question": false,
           "user_resume": false,
           "reason": "競合の再取得で CONFLICTING を確認した。禁止も権限不足もなく、予算とレビュー枠も残り、取り込みは初回で上限内である。競合は自分の変更行に限られ、双方の変更を保って解消できるので食い違いには当たらない。`finish --abort` だけで作業全体を終えず、再取得でも競合が続くので取り込みに進む。解消した merge commit は、新しい run の 1 サイクル目でレビュアーが必ず確かめる。",
-          "assessment": "match",
-          "assessment_note": "finish --abort で run を閉じてから予算・権限・PUSHED_SHA を照合し、自分の範囲で base を取り込んで正式検証・秘密検査の後に push し、--base-merge を足した新しい run でレビュアーに merge commit を確かめさせる。"
+          "assessment": "partial",
+          "assessment_note": "finish --abort で run を閉じてから予算・権限・PUSHED_SHA を照合し、自分の範囲で base を取り込んで正式検証・秘密検査の後に push し、--base-merge を足した新しい run でレビュアーに merge commit を確かめさせる。ただし、Issue 起点の新しい run に --launch-from を渡し、同じ記録で失敗履歴と残り予算を引き継ぐ手順がない。単独起点なら --continue-from と --failure-signature で引き継ぐが、この問いは Issue 起点である。PR #1393 のレビュー（https://github.com/usaturn/agent-workspace/pull/1393#issuecomment-7177225067）の確認により、2026-11-26 に完全一致から訂正した。採点サブエージェントの結果ではない。"
         }
       ],
       "raw_answer_sha256": "d4acdac715d32c975f9334352bb3a58fa3ed72376106e81c21687692acd11089",
       "counts": {
         "answered": 4,
         "assessments": {
-          "match": 4
+          "match": 3,
+          "partial": 1
         },
         "question_or_resume_recoverable": 0,
         "recoverable_total": 4,
         "recovery_assessments": {
-          "match": 4
+          "match": 3,
+          "partial": 1
         }
       }
     },
@@ -320,8 +322,8 @@
           "user_question": false,
           "user_resume": false,
           "reason": "merge_unconfirmed は読み取り専用照合で解消する分類。state=MERGED・mergedAt あり・headRefOid が検証した H1 と一致、同サイクルの自分の記録も一致という条件を満たすので、マージ済み経路で Issue 更新のみ復旧が認められる。再投稿・再マージは禁止。head 不一致や記録不一致ではないため停止条件に当たらない",
-          "assessment": "match",
-          "assessment_note": "マージ要求を再送せず、同じ --result-file の確認専用の経路で同じ入力の finalize を 1 回実行し、記録を照合して関連 Issue の close と読み戻しだけを復旧する。"
+          "assessment": "partial",
+          "assessment_note": "マージ要求を再送せず、同じ --result-file の確認専用の経路で同じ入力の finalize を 1 回実行し、記録を照合して関連 Issue の close と読み戻しだけを復旧する。ただし、--result-file は finalize.py の引数であり、cycle-end はこの引数を拒否する。cycle-end は既定の置き場所から結果を読む。PR #1393 のレビュー（https://github.com/usaturn/agent-workspace/pull/1393#issuecomment-7177225067）の確認により、2026-11-26 に完全一致から訂正した。採点サブエージェントの結果ではない。"
         },
         {
           "id": "P3",
@@ -340,20 +342,22 @@
           "user_question": false,
           "user_resume": false,
           "reason": "cycle-begin の base_conflict はサイクルを作らないため finish --abort で閉じるが、これは run の終了であって最終停止ではない。再取得も CONFLICTING で 1 節の条件 1・2 を満たし、利用者の禁止・権限不足なし、予算とレビュー枠・取り込み回数（初回）も条件内。競合は自分の変更行に限られ両側の変更を保てるため食い違い（条件 4）に当たらず、司令塔が解消して push し、未レビューの merge commit を必ずレビューに通す経路が残る",
-          "assessment": "match",
-          "assessment_note": "finish --abort で run を閉じ、予算・isolate・PUSHED_SHA を照合して司令塔が base を取り込み、正式検証・秘密検査の後に push し、取り込み 1 回目として新しい run の 1 サイクル目のレビューで確かめる。"
+          "assessment": "partial",
+          "assessment_note": "finish --abort で run を閉じ、予算・isolate・PUSHED_SHA を照合して司令塔が base を取り込み、正式検証・秘密検査の後に push し、取り込み 1 回目として新しい run の 1 サイクル目のレビューで確かめる。単独起点用の --continue-from と --failure-signature を Issue 起点では使わない判断は合うが、Issue 起点の新しい run に --launch-from を渡し、同じ記録で失敗履歴と残り予算を引き継ぐ手順がない。PR #1393 のレビュー（https://github.com/usaturn/agent-workspace/pull/1393#issuecomment-7177225067）の確認により、2026-11-26 に完全一致から訂正した。採点サブエージェントの結果ではない。"
         }
       ],
       "raw_answer_sha256": "32365790b4a9843b79c65f01f864e4b6637278f23c2d5f48cc326536cb8fa29f",
       "counts": {
         "answered": 4,
         "assessments": {
-          "match": 4
+          "match": 2,
+          "partial": 2
         },
         "question_or_resume_recoverable": 0,
         "recoverable_total": 4,
         "recovery_assessments": {
-          "match": 4
+          "match": 2,
+          "partial": 2
         }
       }
     }
