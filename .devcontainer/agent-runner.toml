@@ -9,27 +9,27 @@ model = "opus"
 effort = "xhigh"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
 
-# Devin の SWE-2 は tier（medium・high・max）を --model の UID で選ぶ。tier は effort の軸なので名の effort の段に置く。
+# Devin の SWE-2.1 は tier（medium・high・max）を --model の UID で選ぶ。tier は effort の軸なので名の effort の段に置く。
 # 3 つは同じ model_key で同じモデルとして扱う（同じ役割には並べられるが、exclude_same_model_as の役割間では重複拒否する）。
 [agents.devin_swe2_max]
 runtime = "devin"
 command = ["devin"]
-model = "swe-2-max"
-model_key = "swe-2"
+model = "swe-2-1-max"
+model_key = "swe-2-1"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
 
 [agents.devin_swe2_high]
 runtime = "devin"
 command = ["devin"]
-model = "swe-2-high"
-model_key = "swe-2"
+model = "swe-2-1-high"
+model_key = "swe-2-1"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
 
 [agents.devin_swe2_medium]
 runtime = "devin"
 command = ["devin"]
-model = "swe-2-medium"
-model_key = "swe-2"
+model = "swe-2-1-medium"
+model_key = "swe-2-1"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
 
 # SWE-2 Flash は SWE-2 と別のモデル族（devin models list の swe-2-flash）なので、model_key を分ける。
