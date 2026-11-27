@@ -122,7 +122,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 Requestはそのattemptの実request.json、source_rootはcommitを持ちoriginがPR repoと一致するcheckout。未push commitのobjectはlinked worktreeと共有されるので、`--source-root` にはlinked worktreeではなくmain checkoutを渡す（linked worktreeからは `git worktree list` の先頭等の既存main確認手順で特定する）。外部担当はrunner worktreeを対象codeのrootにし、旧別attemptを探さない。外部担当の正確なmodel指定はpr-reviewのruntime手順どおり（Piの実PI_PROVIDER/PI_MODEL、Codexは省略、agyは通常 `--model-name` を省略し `--request` が必須で、helperが同じattemptのinitからmodel/sessionを観測する）。prepareのdiff_command/base/HEAD、destination/state/draftをそのまま使い、live gh pr diffを混ぜない。prepareだけのprepared objectを「指摘なし」にしない。
 
-**担当が `self` の自己レビュー（PR 修正ループの中）。** 司令塔が自分で行い、runtime を問わず（agy を含む）次の形で呼ぶ。`--request` は渡さない。この経路はループを経由する場合だけが対象で、ループを使わない単独実行は #1345 で扱う。
+**担当が `self` の自己レビュー（PR 修正ループまたは単独実行）。** 司令塔が自分で行い、runtime を問わず（agy を含む）次の形で呼ぶ。`--request` は渡さない。単独実行では、`ROUND_DIR` の作成の記録が単独（`run` が `ROUND_DIR` と同じ、`cycle` が null）を示すときだけ、この経路をループ無しで使える。
 
 ```bash
 uv run --project "$TOPLEVEL/tools/devenv" --locked python \
@@ -133,8 +133,8 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --records-comments "$COMMENTS_JSON"
 ```
 
-- `--self-review-planning` には下の `run_roles.py` に渡した `--planning-file` を、`--self-review-owner` には `--owner` に渡した `ROUND_DIR` をそのまま渡す。helper は、現在のループの run（ロック・`running`・計画中のサイクル・司令塔の runtime）、`run_roles.py` が残した 1 回枠の証跡（`.recovery` があればそれ、無ければ `.reservation`）とその `owner_id`、証跡の出力先の `roles.json`（`rejection` が null で、self-review が `self` に割り当てられている）を読み取りだけで照合し、合わなければ `prepare.self_review` で拒否する。
-- `--model-name` は `.agents/review-records.md` 3章の「司令塔のモデル」の表のとおりにする。レビュー時点の値を得られなければ省き（`<runtime>-unobserved` で保存する）、Codex は渡さない。`run.json` の `controller.model`（開始時の記録キー）を観測値として渡さない。
+- `--self-review-planning` には下の `run_roles.py` に渡した `--planning-file` を、`--self-review-owner` には `--owner` に渡した `ROUND_DIR` をそのまま渡す。helper は、`run_roles.py` が残した 1 回枠の証跡（`.recovery` があればそれ、無ければ `.reservation`）とその `owner_id`、証跡の出力先の `roles.json`（`rejection` が null で、self-review が `self` に割り当てられている）を読み取りだけで照合する。`ROUND_DIR` の作成の記録が単独実行を示すときは、この共通の照合で受け付けるが、runner の試行の中なら拒否する。記録が無い・読めないときは従来どおり現在のループの run（ロック・`running`・計画中のサイクル・司令塔の runtime）を照合する。記録がループの run を指すときは、それに加えてロックの `run_dir` と最新の計画中のサイクルの番号が記録の `run`・`cycle` と一致することを求める。lock が消えていても単独実行に切り替えない。合わなければ `prepare.self_review` で拒否する。
+- `--model-name` は `.agents/review-records.md` 3章の「司令塔のモデル」の表のとおりにする。レビュー時点の値を得られなければ省き（`<runtime>-unobserved` で保存する）、Codex は渡さない。`run.json` の `controller.model` や planning の `planner.model`（開始時の記録キー）を観測値として渡さない。
 - `run_roles.py` が終了コード 1 を返した batch では、この `prepare` を実行しない（下の「回数と受け取り」）。
 - `complete` が実行記録を確定できなかったときは、公開を取り消して `check: complete.run_record` の `stop` を返す。やり直しは無く、下の「失敗した run からの復旧（1 回だけ）」の規則で続けられなければ止まる（pr-review の `references/noninteractive.md` の「complete」）。
 
@@ -146,7 +146,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 PR再レビューの保存とfix-check監査が混ざらないよう、司令塔が自分の一意なscratch内に **独立したfix-check stagingレビュー領域**を作る。必要な確認済み入力だけをコピーし、input/保存先のsymlinkを使わない。stagingはreview_dirとして渡す正式な保存先で、外部担当はそこへ直接書かない。変更が観測されたら消去せず、acceptedに見せない。accept/validator後に、司令塔が成果2件を同じ内容でREVIEW_DIR/verifiedへ取り込み、要約mdを作る。既存成果と同名で異なる内容なら無断上書きせず止める。
 
-`REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。`--owner` には通常入口で自分が作った一意の `ROUND_DIR` の絶対パスを渡す。出力先の親や依頼の一致だけでは所有を証明できないので、helper は lock・`.reservation`・`.recovery` に `owner_id` を記録し、lock と予約の証跡を調べるときは `--owner` と完全一致で照合する。PR 修正ループの中では `--owner` を必ず渡す（省くと証跡の `owner_id` が `null` になり、枠を使った後で、担当が `self` の自己レビューの `prepare --self-review-planning` が拒否する）。ループを使わない単独実行に限り、省略して新しく起動することはできるが、`owner_id: null` の記録を復旧・退避には使えない。
+`REVIEW_RUN="$ROUND_DIR/self-review-1"` とし、再依頼では番号を増やす。`--owner` には通常入口で自分が作った一意の `ROUND_DIR` の絶対パスを渡す。出力先の親や依頼の一致だけでは所有を証明できないので、helper は lock・`.reservation`・`.recovery` に `owner_id` を記録し、lock と予約の証跡を調べるときは `--owner` と完全一致で照合する。`self` が self-review の割り当て（一次担当・fallback）にあるときは、ループ・単独実行にかかわらず `--owner` と `--controller-runtime` を必ず渡す。どちらかを省いたとき、`--controller-runtime` が未登録または `self_review` が偽のときも、`run_roles.py` が予約を書く前に拒否する（`owner_id: null` の予約は、枠を使った後で担当が `self` の自己レビューの `prepare --self-review-planning` にも拒否される）。`self` が割り当てに無い場合だけ、`--owner` を省略して新しく起動することはできるが、`owner_id: null` の記録を復旧・退避には使えない。
 
 再開時の新しい `ROUND_DIR` は前の所有 ID とは別である。前の `ROUND_DIR` を `--owner` に渡してよいのは、下の「失敗した run からの復旧（1 回だけ）」の「再開時の所有」にある 2 つの条件がそろうときだけ。会話に残した作成結果、`LOOP_CHAIN` が指す run の `cycle-<n>.json`・`role_runs`、停止時に報告した完全パスは、その (2) の再開元の run を特定する手段として使う。これらの根拠だけでは渡せない。拒否の `actual` や証跡から読んだ `owner_id` をそのまま渡さない。証明できなければ他者の記録と同じく保全する。
 
@@ -155,7 +155,8 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   "$TOPLEVEL/tools/agent_runner/with_keys.py" -- \
   python "$TOPLEVEL/.agents/skills/review-fix-planning/scripts/run_roles.py" \
   --phase self-review --request "$ROLE_INPUT" --output-dir "$REVIEW_RUN" \
-  --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT" --owner "$ROUND_DIR"
+  --planning-file "$PLANNING_JSON" --fix-input "$FIX_INPUT" --owner "$ROUND_DIR" \
+  --controller-runtime "$RUNTIME"
 ```
 
 `with_keys.py` は、ランチャー起動セッションでも runner に key を届ける wrapper である（`.devcontainer/README.md` の「API トークン」節）。
@@ -310,7 +311,7 @@ agy 以外で最終報告だけを回収できなかった場合、最後の試�
 
 1. **今の版で 1 回の枠内で続けられる:** runner が成功とした self-review の写しの補い、agy 以外の self-review の保存済みレビューからの報告の再回収、保存の後に最終応答だけを失った self-review の報告の出し直し（`--reemit-report-from`。1 回だけ、予約は 1 件のまま、同じ実担当・phase 名・`revision`）、fix-check の保存結果の受け取り（receipt の `saved_result` と `accept` の検査）、runner の割り当て済み `fallback`、担当を起動していないと helper が判定した run の `--recover-from`。fix-check の報告の形式の補正は `accept` の担当であり、司令塔は確認結果を補わない。
 2. **報告だけの再回収・再提出は認めるが、今の版に経路が無い（最終停止の条件 5):** 保存済みでも、そのまま採用したり再起動したりしない。不足する経路と必要な再検証を記録する。
-   - agy の後段の照合: agy の自己レビューの出し直しは `run_roles.py` の受理（終了コード 0、`self_review[].reemitted`）までが完了条件で、その成果は次の計画・ループの入口の `review_source_identity.py`（runner の停止確認済み success を必須）で止まる。`record()` の根拠を後段が使う変更は `.agents/scripts/review_source_identity.py` の変更として持ち越す。
+   - 外部 agy の後段の照合: 外部担当の agy の自己レビューの出し直しは `run_roles.py` の受理（終了コード 0、`self_review[].reemitted`）までが完了条件で、その成果は次の計画・ループの入口の `review_source_identity.py`（runner の停止確認済み success を必須）で止まる。`record()` の根拠を後段が使う変更は `.agents/scripts/review_source_identity.py` の変更として持ち越す。この持ち越しは外部担当の出し直しに限り、司令塔自身の自己レビューには当たらない。
 3. **認めない（最終停止の条件 4）:** レビューが保存されていない失敗や保存前の期限切れ・中断・起動失敗の後、担当を起動済みなのにレビュー・確認をやり直すこと。新しい過程には元の確認結果が無いので、fix-check のやり直しは 2 回目になる。別モデル・別 HEAD・別 phase 名で枠を回避する起動も行わない。担当を起動していない run は第 1 段の手順で扱う。
 
 **`self` と外部の担当に適用する原則は同じ。** 一意な写しだけ補い、判断や確認の内容は書いた担当が正規の検査に通す。#1197 の不備は次のように扱う。外部担当の失敗を、司令塔が `self` として同じ役割をやり直して成功にしない。

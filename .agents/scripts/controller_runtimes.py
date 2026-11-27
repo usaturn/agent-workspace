@@ -2,9 +2,11 @@
 """司令塔として対応済みのランタイムの登録と、司令塔のモデルの解決（標準ライブラリのみ）。
 
 司令塔（issue-to-pr・pr-review-fix-loop を進めるエージェント）として使える runtime は ``CONTROLLER_RUNTIMES`` にだけ
-定義する。新しい司令塔を足すときは、ここに 1 行足し、モデルの取得方法・未観測時の扱い・自己レビューの対応を済ませる
-（``.agents/review-records.md`` 3 章）。名前の形式（``review_records.is_known_runtime``）、外部担当の prepare の対応
-（``review_run.PREPARE_RUNTIMES``）、agent-runner の ``Runtime``（adapter の一覧）の意味は、この定義では変えない。
+定義する。登録は、単独の ``/pr-review``・単独の ``/review-fix-planning`` の開始経路とループに対応済みであることを
+意味し、司令塔自身の自己レビューへの対応は ``self_review`` で別に示す。新しい司令塔を足すときは、ここに 1 行足し、
+モデルの取得方法・未観測時の扱い・自己レビューの対応を済ませる（``.agents/review-records.md`` 3 章）。名前の形式
+（``review_records.is_known_runtime``）、外部担当の prepare の対応（``review_run.PREPARE_RUNTIMES``）、agent-runner の
+``Runtime``（adapter の一覧）の意味は、この定義では変えない。
 
 現在のモデルを得られない司令塔は、止まらずに未観測の値（``unobserved_model``）で進める。設定の既定値・過去の記録・
 別の起動の出力・推測でモデルを埋めない。
