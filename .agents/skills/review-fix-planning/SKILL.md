@@ -33,14 +33,20 @@ TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_targe
 - 任意オプション: `hold-action=fix|skip`（通常入口ではHoldだけへの利用者の明示選択）、runnerのtemplateと `implement` / `self-review` / `fix-check` の割当。空欄は設定どおり、未指定を名指し・選択に作り替えない。役割CLIは `references/execution.md`。
 - pr-review-fix-loop から呼ばれた場合は、helper が返した `planning.hold_action` をその run の実効方針として Hold にだけ適用する。ループの既定 `skip` を利用者の明示選択と記録しない。保存値が null の旧 run は未選択のまま扱う。単独の通常入口では、未指定の Hold を `skip` に補わない。
 
-単独実行では、`ROUND_DIR` の作成より前に、自分の runtime の登録名を `RUNTIME` として `uv run --no-project python "$TOPLEVEL/.agents/scripts/controller_runtimes.py" resolve --runtime "$RUNTIME" [--model <現在のモデル>]` を実行する。`--model` には `.agents/review-records.md` 3 章の runtime ごとの取得方法で得た現在の値だけを渡し、得られなければ引数ごと省く（未観測値になる）。終了コード 2（未登録の runtime・不正なモデル）なら、`ROUND_DIR`・状況コメント・役割の起動・予約を作る前に止まる。出力の `model` を `MODEL_NAME` に使い、`model_source`（`declared`・`unobserved`）を状況コメントの本文と最終報告に書く。ループの中では `run.json` の `controller.model` を使い、この `resolve` は実行しない。
+単独実行では、`ROUND_DIR` の作成より前に、自分の runtime の登録名を `RUNTIME` として `uv run --no-project python "$TOPLEVEL/.agents/scripts/controller_runtimes.py" resolve --runtime "$RUNTIME" [--model <現在のモデル>]` を実行し、出力を `RESOLVED` に保存する。`--model` には `.agents/review-records.md` 3 章の runtime ごとの取得方法で得た現在の値だけを渡し、得られなければ引数ごと省く（未観測値になる）。終了コード 2（未登録の runtime・不正なモデル）なら、`ROUND_DIR`・状況コメント・役割の起動・予約を作る前に止まる。出力の `model` を `MODEL_NAME` に使い、`model_source`（`declared`・`unobserved`）を状況コメントの本文と最終報告に書く。ループの中では `run.json` の `controller.model` を使い、この `resolve` は実行しない。
 
-単独実行で同じ `ROUND_DIR` の作業を再開するときは、`resolve` をやり直さず、その計画の `REVIEW_DIR/verified/<source HEAD12>.planning.json` の `planner.model`・`planner.runtime` を `MODEL_NAME`・`RUNTIME` に使う（状況コメントのマーカーを変えない）。planning がまだ無ければ、開始時と同じく `resolve` する。
+単独実行で同じ `ROUND_DIR` の作業を再開するときは、`resolve` をやり直さず、`$ROUND_DIR/controller.json` の `runtime`・`model` を `RUNTIME`・`MODEL_NAME` に使う（状況コメントのマーカーを変えない）。ファイルが無ければ（作成の直後に止まった）状況コメントはまだ投稿していないので、開始時と同じく `resolve` してから同じファイルに書く。planning の `planner` から取らない。
 
 対象のPRが確定し、単独実行なら上の `resolve` を通ってから、記録・最終化と役割の出力先に使う `ROUND_DIR` を指摘の確認より前に一度だけ作る。役割を起動しない `no_fix_needed` や実装前の停止でも、そのサイクルの記録と最終化に使うため必ず作る。
 
 ```bash
 ROUND_DIR="$(uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" mkdir "review-fix-planning-pr$PR_NUMBER")"
+```
+
+単独実行では、作成の記録の前に、開始時の `resolve` の出力の JSON（`RESOLVED`）を `$ROUND_DIR/controller.json` に書く。書けなければ作成の記録を作らずに止まる。
+
+```bash
+printf '%s\n' "$RESOLVED" > "$ROUND_DIR/controller.json"
 ```
 
 作ったらすぐに、作成の記録を PR のレビューディレクトリの `verified/round-dirs/<ROUND_DIR の名前>.json` に 1 ファイルとして残す。再開で `ROUND_DIR` の所有を示す根拠はこの記録だけである（`references/execution.md` の「失敗した run からの復旧（1 回だけ）」）。`ROUND_RUN`・`ROUND_CYCLE` は、ループの中で起動したときは 5. の 7 の条件 3 と同じ方法（`$REVIEW_DIR/loop/lock.json` の `run_dir` が自分の進めている run で、その `run.json` の `state` が `running`、同じ run の番号の最も大きい `cycle-<n>.json` の `state` が `planning`）でループの run を確かめ、その `run_dir` の絶対パスと `n` にする。ループの中で起動したのにループの run を確かめられなければ、単独の値に切り替えず、作成の記録を作らずに止まる。`ROUND_RUN="$ROUND_DIR"`・`ROUND_CYCLE` なし（JSON では null）の単独の値は、ループを使わない単独の起動のときだけ書く。
@@ -208,7 +214,7 @@ HEAD_BRANCH="$(jq -er '.head_ref' <<<"$TARGET_JSON")" \
 
 - 各結果の状況を記録する。fixes_pushedはpush後、no_fix_neededは最終化前の採否/検証状況、stoppedは判明内容と未実施を記す。PRがopenでない等helperが拒否する場合や、書き込みの成否が分からず追加投稿できない場合は、投稿済みとせずローカル記録と理由を報告する。
 - 本文は日本語の3見出し、Skip全件のID・理由・見直す条件を省略しない。「今回の方針で追加修正する項目はない」と書き、Skipまで解消済みにしない。次欄にはレビュー/マージ/Issue等の実状態を記す。
-- `MODEL_NAME` はruntimeの正確な識別子。PR 修正ループの中では `run.json` の `controller.model`（開始時の値。未観測の `<runtime>-unobserved` を含む）を使い、run の途中でモデルが変わっても変えない（`.agents/review-records.md` 3章の「司令塔のモデル」）。単独実行では、開始時に `controller_runtimes.py resolve` が出力した `model` を使い、`model_source` を状況コメントの本文と最終報告に書く。同じ `ROUND_DIR` の再開では `resolve` をやり直さず、planning の `planner.model`・`planner.runtime` を使う（planning がまだ無ければ開始時と同じく `resolve` する。通常入口の「`ROUND_DIR` の作成より前」を参照）。
+- `MODEL_NAME` はruntimeの正確な識別子。PR 修正ループの中では `run.json` の `controller.model`（開始時の値。未観測の `<runtime>-unobserved` を含む）を使い、run の途中でモデルが変わっても変えない（`.agents/review-records.md` 3章の「司令塔のモデル」）。単独実行では、開始時に `controller_runtimes.py resolve` が出力した `model` を使い、`model_source` を状況コメントの本文と最終報告に書く。同じ `ROUND_DIR` の再開では `resolve` をやり直さず、`$ROUND_DIR/controller.json` の `model`・`runtime` を使う（planning の `planner` からは取らない。ファイルが無ければ開始時と同じく `resolve` してから同じファイルに書く。通常入口の「`ROUND_DIR` の作成より前」を参照）。
 - このサイクルで根本原因の調査を扱ったときは、「作業判断」に [根本原因の調査](references/root-cause-investigation.md) の §8 の公開する要約（対象の SHA、依頼の種類と状態、担当のモデルとランタイム、入力の種類と件数、欠陥の種類ごとの原因の要約と同種箇所の件数、実行件数、推奨、裁定）を書く。依頼文・返答の原文・ログ・ローカルのパスは書かない。状態が `completed` 以外なら、状態と理由、既存の修正の手順で続けたことを書く。
 
 ```bash
