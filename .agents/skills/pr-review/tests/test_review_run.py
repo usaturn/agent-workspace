@@ -1872,6 +1872,28 @@ def test_controller_self_review_withdraws_the_saved_review_when_its_record_canno
     assert files_under(slot["review_dir"]) == before
 
 
+def test_controller_self_review_without_a_loop_needs_a_standalone_round_record(
+    prepared: dict[str, Any], tmp_path: Path
+) -> None:
+    # lock が解放されただけのループの予約を単独実行として受け付けると、ループの照合を飛ばしてしまう。
+    slot = controller_slot(prepared, tmp_path)
+    (slot["review_dir"] / "loop" / "lock.json").unlink()
+    round_dir = tmp_path / "round-1"
+    record = slot["review_dir"] / "verified" / "round-dirs" / "round-1.json"
+    base = {
+        "schema": "review-fix-planning/round-dir/v1",
+        "round_dir": str(round_dir),
+        "pr": f"{REPOSITORY}#7",
+        "created_at": "2026-11-27T00:00:00Z",
+    }
+    write_document(record, {**base, "run": str(slot["review_dir"] / "loop" / "run-1344"), "cycle": 1})
+    with pytest.raises(review_run.Rejected):
+        review_run.prepare(review_run.parser().parse_args(slot["argv"]))
+    assert run_records(prepared["parent"]) == []
+    write_document(record, {**base, "run": str(round_dir), "cycle": None})
+    assert review_run.prepare(review_run.parser().parse_args(slot["argv"]))["status"] == "prepared"
+
+
 # --- 単独の司令塔のレビュー（Issue #1345） -------------------------------------------------------------------------
 
 

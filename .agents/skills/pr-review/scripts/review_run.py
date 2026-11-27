@@ -457,12 +457,36 @@ def _loop_record(path: Path, kind: str) -> dict[str, Any]:
     return document
 
 
-def require_planning_cycle(review_dir: Path, pr: Mapping[str, Any], runtime: str, source_head: str) -> None:
+def _round_record(review_dir: Path, owner: str, pr: Mapping[str, Any]) -> dict[str, Any] | None:
+    """review-fix-planning が残した ROUND_DIR の作成の記録を読む。まだ無ければ None。"""
+    path = review_dir / "verified" / "round-dirs" / f"{Path(owner).name}.json"
+    if not os.path.lexists(path):
+        return None
+    document, _data = _read_slot_json(path, "round-dir record")
+    if (
+        document.get("schema") != "review-fix-planning/round-dir/v1"
+        or document.get("round_dir") != owner
+        or document.get("pr") != f"{pr['repository']}#{pr['number']}"
+    ):
+        raise self_review_refusal(f"{path} is not the round-dir record of --self-review-owner")
+    return document
+
+
+def require_planning_cycle(
+    review_dir: Path,
+    pr: Mapping[str, Any],
+    runtime: str,
+    source_head: str,
+    *,
+    expected: Mapping[str, Any] | None = None,
+) -> None:
     """この PR のループで、この runtime の司令塔が進めている run が source_head のサイクルを計画中であること。"""
     lock = _loop_record(review_dir / "loop" / "lock.json", "lock")
     run_dir = lock.get("run_dir")
     if not isinstance(run_dir, str) or not Path(run_dir).is_absolute():
         raise self_review_refusal("the loop lock does not name an absolute run_dir")
+    if expected is not None and run_dir != expected["run"]:
+        raise self_review_refusal(f"the round-dir record names another loop run: {run_dir}")
     run = _loop_record(Path(run_dir) / "run.json", "run")
     run_pr, controller = run.get("pr"), run.get("controller")
     if (
@@ -482,7 +506,10 @@ def require_planning_cycle(review_dir: Path, pr: Mapping[str, Any], runtime: str
         raise self_review_refusal(f"cannot list the loop cycles in {run_dir}: {error}") from error
     if not numbers:
         raise self_review_refusal(f"the loop run has no cycle: {run_dir}")
-    cycle = _loop_record(Path(run_dir) / f"cycle-{max(numbers)}.json", "cycle")
+    cycle_number = max(numbers)
+    if expected is not None and cycle_number != expected["cycle"]:
+        raise self_review_refusal(f"the round-dir record names another planning cycle: {run_dir}")
+    cycle = _loop_record(Path(run_dir) / f"cycle-{cycle_number}.json", "cycle")
     if (
         cycle.get("run_id") != run.get("run_id")
         or cycle.get("state") != "planning"
@@ -535,7 +562,15 @@ def verify_self_review_slot(
         or planning.name != f"{source_head[:12]}.planning.json"
     ):
         raise self_review_refusal(f"--self-review-planning is not this PR's v2 planning: {planning}")
-    require_planning_cycle(review_dir, pr, args.runtime, source_head)
+    round_record = _round_record(review_dir, args.self_review_owner, pr)
+    standalone_round = (
+        round_record is not None and round_record["run"] == round_record["round_dir"] and round_record["cycle"] is None
+    )
+    if standalone_round:
+        if runner_child():
+            raise self_review_refusal("inside an agent-runner attempt, a standalone self-review round is not accepted")
+    else:
+        require_planning_cycle(review_dir, pr, args.runtime, source_head, expected=round_record)
 
     evidence_path, evidence = _slot_evidence(planning)
     identity = {"pr": pr, "source_head": source_head, "revision": args.review_commit}
