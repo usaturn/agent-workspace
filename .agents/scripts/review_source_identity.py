@@ -4,8 +4,8 @@
 通常入口（review_target --for-planning）と PR 修正ループ（cycle_begin・planning 移行前）の両方から呼ばれ、
 過去の HEAD を含む未照合の agy 成果を候補収集・計画へ通さずに停止する。保存済みファイルは変更・削除しない。
 
-司令塔自身の自己レビュー（provenance が is_controller_self の成果）は runner の試行を持たないので、runtime の
-分類より先に見分け、runtime を問わず runner 欄の無い成功した実行記録との一致を必須にする。
+司令塔自身の自己レビューと単独の司令塔のレビュー（provenance が is_controller_self の成果）は runner の試行を
+持たないので、runtime の分類より先に見分け、runtime を問わず runner 欄の無い成功した実行記録との一致を必須にする。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import Any, cast
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
 # agent-runner の設定は担当名 self を予約しているので、設定上の担当がこの agent_id を名乗ることは無い
 CONTROLLER_SELF_AGENT = "self"
-CONTROLLER_SELF_ROLE = "self-review"
+CONTROLLER_SELF_ROLES = ("self-review", "pr-review")
 _REVIEWER_IDENTITY_KEYS = ("model", "runtime", "provenance")
 # review_run.py の complete がレビューファイルの末尾に書く実行情報の節
 _EXECUTION_MARKER = "<!-- pr-review:execution -->"
@@ -84,13 +84,14 @@ def _known_str(value: object) -> str | None:
 
 
 def is_controller_self(provenance: Mapping[str, Any]) -> bool:
-    """司令塔自身の自己レビュー（run_roles.py の self の 1 回枠から prepare が作った binding）の来歴か。
+    """司令塔自身の自己レビューまたは単独の司令塔のレビュー（review_run.py prepare の agy・--request なし）の来歴か。
 
-    run_id・request_id が unknown の self（この変更より前の記録・単独実行）は含めない。
+    自己レビューは run_roles.py の self の 1 回枠から prepare が作った binding を持つ。
+    run_id・request_id が unknown の self（この変更より前の記録）は含めない。
     """
     return (
         provenance.get("agent_id") == CONTROLLER_SELF_AGENT
-        and provenance.get("role") == CONTROLLER_SELF_ROLE
+        and provenance.get("role") in CONTROLLER_SELF_ROLES
         and _known_str(provenance.get("run_id")) is not None
         and _known_str(provenance.get("request_id")) is not None
     )
@@ -461,11 +462,14 @@ def _matches_controller_self_record(
     *,
     reviewed_head: object,
     review_name: str,
-    review_digest: str,
+    review_digest: str | None,
     findings_rel: str | None = None,
     findings_digest: str | None = None,
 ) -> bool:
-    """runner 欄の無い（runner の試行でない）成功した実行記録が、同じ reviewer・HEAD・成果とハッシュを指すか。"""
+    """runner 欄の無い（runner の試行でない）成功した実行記録が、同じ reviewer・HEAD・成果とハッシュを指すか。
+
+    review_digest が None のときは本文のハッシュを照合しない（本文が後の HEAD に上書きされる単独レビューのため）。
+    """
     if rec.document.get("status") != "success" or rec.document.get("runner") is not None:
         return False
     if rec.document.get("reviewed_head") != reviewed_head:
@@ -473,7 +477,9 @@ def _matches_controller_self_record(
     if rec.reviewer != {key: reviewer.get(key) for key in _REVIEWER_IDENTITY_KEYS}:
         return False
     outputs = rec.outputs
-    if outputs is None or outputs.get("review_file") != review_name or outputs.get("review_sha256") != review_digest:
+    if outputs is None or outputs.get("review_file") != review_name:
+        return False
+    if review_digest is not None and outputs.get("review_sha256") != review_digest:
         return False
     return findings_rel is None or (
         outputs.get("findings_file") == findings_rel and outputs.get("findings_sha256") == findings_digest
@@ -492,10 +498,8 @@ def _validate_controller_self_findings(
     doc, reviewer, _model, review_file = _checked_candidates(
         path, raw_doc, None, repository=repository, pr_number=pr_number, label="司令塔自身の"
     )
-    review_path = reviews.get(review_file)
-    if review_path is None:
+    if review_file not in reviews:
         raise ValueError(f"{path}: 対になるレビューファイル {review_file} がありません")
-    review_digest = _sha256(review_path)
     findings_digest = _sha256(path)
     if any(
         _matches_controller_self_record(
@@ -503,7 +507,7 @@ def _validate_controller_self_findings(
             reviewer,
             reviewed_head=doc["reviewed_head"],
             review_name=review_file,
-            review_digest=review_digest,
+            review_digest=None,
             findings_rel=f"findings/{path.name}",
             findings_digest=findings_digest,
         )
@@ -512,11 +516,30 @@ def _validate_controller_self_findings(
         return
     raise ValueError(
         f"{path}: 司令塔自身の成果に、runner 欄の無い成功した実行記録"
-        "（reviewer・HEAD・成果 2 件のハッシュ）の一致がありません"
+        "（reviewer・HEAD・本文の名前・候補一覧のパスとハッシュ）の一致がありません"
     )
 
 
-def _validate_controller_self_markdown(path: Path, execution: Mapping[str, Any], *, records: list[_RunRecord]) -> None:
+def _controller_self_findings_output_matches(rec: _RunRecord, review_dir: Path) -> bool:
+    """実行記録の outputs が指す候補一覧が実在し、記録のハッシュと一致するか。"""
+    outputs = rec.outputs
+    if outputs is None:
+        return False
+    findings_rel = outputs.get("findings_file")
+    findings_digest = outputs.get("findings_sha256")
+    if not isinstance(findings_rel, str) or not isinstance(findings_digest, str):
+        return False
+    findings_path = review_dir / findings_rel
+    try:
+        _require_regular_no_symlink(findings_path, parent=review_dir / "findings")
+        return _sha256(findings_path) == findings_digest
+    except OSError, ValueError:
+        return False
+
+
+def _validate_controller_self_markdown(
+    path: Path, execution: Mapping[str, Any], *, records: list[_RunRecord], review_dir: Path
+) -> None:
     reviewer = cast(dict[str, Any], execution["reviewer"])
     if _known_str(reviewer.get("model")) is None:
         raise ValueError(f"{path}: 司令塔自身のレビューファイルに有効な reviewer.model がありません")
@@ -525,12 +548,13 @@ def _validate_controller_self_markdown(path: Path, execution: Mapping[str, Any],
         _matches_controller_self_record(
             rec, reviewer, reviewed_head=execution.get("reviewed_head"), review_name=path.name, review_digest=digest
         )
+        and _controller_self_findings_output_matches(rec, review_dir)
         for rec in records
     ):
         return
     raise ValueError(
         f"{path}: 司令塔自身のレビューファイルに、runner 欄の無い成功した実行記録"
-        "（reviewer・HEAD・ハッシュ）の一致がありません"
+        "（reviewer・HEAD・本文のハッシュ・候補一覧の実在とハッシュ）の一致がありません"
     )
 
 
@@ -720,7 +744,7 @@ def validate_saved_sources(
             f_path, raw_doc, repository=repository, pr_number=pr_number, records=records, reviews=reviews
         )
     for md_path, execution in controller_md:
-        _validate_controller_self_markdown(md_path, execution, records=records)
+        _validate_controller_self_markdown(md_path, execution, records=records, review_dir=review_dir)
     controller_md_names = {md_path.name for md_path, _execution in controller_md}
 
     md_by_name = {md_path.name: (md_path, meta) for md_path, meta, _ in md_files}
