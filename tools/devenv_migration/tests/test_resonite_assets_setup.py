@@ -179,6 +179,38 @@ def test_full_scan_with_unreadable_directory_does_not_link_ambiguous_photos(tmp_
         unreadable.chmod(0o700)
 
 
+# Break caught: when powershell.exe is not on PATH, interop is treated as unavailable even though
+# the standard Windows PowerShell can be started through wslpath, so the photos receiver stays
+# empty while initialization still succeeds (#1413).
+def test_powershell_outside_path_is_found_through_wslpath(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    pictures = tmp_path / "Pictures 写真 it's"
+    (pictures / "Resonite").mkdir(parents=True)
+    windows = tmp_path / "windows dir"
+    windows.mkdir()
+    (windows / "ps-output").write_bytes(f"pictures\t{pictures}\r\ndone\r\n".encode())
+    powershell = windows / "powershell.exe"
+    powershell.write_text('#!/bin/bash\ncat -- "$(dirname -- "$0")/ps-output"\n')
+    bin_dir = tmp_path / "fake bin"
+    bin_dir.mkdir()
+    wslpath = bin_dir / "wslpath"
+    wslpath.write_text(
+        '#!/bin/bash\n[ "$1" = -u ] && shift\n'
+        'case "$1" in\n'
+        f"    *\\\\powershell.exe) printf '%s\\n' {shlex.quote(str(powershell))} ;;\n"
+        "    *) printf '%s\\n' \"$1\" ;;\n"
+        "esac\n"
+    )
+    for command in (powershell, wslpath):
+        command.chmod(0o755)
+
+    result = _run(home, "auto", path=f"{bin_dir}{os.pathsep}{os.defpath}")
+    assert result.returncode == 0, result.stderr
+    photos = _base(home) / "photos"
+    assert photos.is_symlink()
+    assert photos.resolve() == (pictures / "Resonite").resolve()
+
+
 # Break caught: the record of a full-drive search that could not choose a folder also stops the fast
 # search, so a photo folder that appears later at a known starting point is never linked.
 def test_full_scan_record_does_not_stop_the_fast_search(tmp_path: Path) -> None:

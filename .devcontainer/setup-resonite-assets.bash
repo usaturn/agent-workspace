@@ -268,15 +268,22 @@ Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Obj
 [Console]::Out.Flush()'
 
 # PowerShell から起点を得て、wslpath で WSL のパスへ直す。done まで受け取れたときだけ interop=1。
+# PowerShell は PATH のものを使い、PATH に無いときだけ Windows 標準の配置を見る（#1413）。
 win_values() {
-    local enc out line tag value wsl ok=0
+    local ps enc out line tag value wsl ok=0
     local -a pictures=() onedrive=() profile=() steam=() drives=()
     interop=0
-    if ! command -v powershell.exe > /dev/null 2>&1 || ! command -v wslpath > /dev/null 2>&1; then
+    if ! command -v wslpath > /dev/null 2>&1; then
         return 0
     fi
+    if ! ps="$(command -v powershell.exe 2> /dev/null)"; then
+        if ! ps="$(wslpath -u 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' 2> /dev/null)" \
+            || [ -z "$ps" ] || [ ! -f "$ps" ] || [ ! -x "$ps" ]; then
+            return 0
+        fi
+    fi
     enc="$(printf '%s' "$ps_script" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)" || return 0
-    out="$(timeout --kill-after=2 "$ps_limit" powershell.exe -NoProfile -NonInteractive -EncodedCommand "$enc" < /dev/null 2> /dev/null)" || return 0
+    out="$(timeout --kill-after=2 "$ps_limit" "$ps" -NoProfile -NonInteractive -EncodedCommand "$enc" < /dev/null 2> /dev/null)" || return 0
     while IFS= read -r line; do
         line="${line%$'\r'}"
         if [ "$line" = done ]; then
