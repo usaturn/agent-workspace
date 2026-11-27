@@ -74,6 +74,16 @@ def load_module(name: str, path: Path) -> Any:
     return module
 
 
+def _load(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+controllers = _load("planning_roles_controller_runtimes", ROOT / ".agents/scripts/controller_runtimes.py")
 verifier = load_module("planning_fix_dispatch", ROOT / ".agents/skills/review-verify/scripts/dispatch.py")
 findings = verifier.load_review_findings()
 review_target = load_module("planning_review_target", ROOT / ".agents/scripts/review_target.py")
@@ -119,6 +129,7 @@ Cause = Literal[
 ]
 Stage = Literal[
     "config",
+    "controller",
     "request",
     "revision",
     "output_dir",
@@ -3030,7 +3041,7 @@ def _prelaunch_operation(error: RefusalError, stage: Stage) -> dict[str, str] | 
     cause = error["cause"]
     if cause == "request":
         check, _, _ = error["check"].partition(".")
-        if check in {"owner", "release_stale_lock"}:
+        if check in {"owner", "release_stale_lock", "controller"}:
             return None  # An explicit operation accompanies each invalid CLI option.
         if check == "prompt" or stage == "prompt":
             return _PRELAUNCH_OPERATIONS["prompt"]
@@ -3140,6 +3151,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--recover-from", type=Path)
     parser.add_argument("--reemit-report-from", type=Path)
     parser.add_argument("--owner")
+    parser.add_argument("--controller-runtime", help="司令塔のランタイム名。self の自己レビューでは必須")
     parser.add_argument("--release-stale-lock", action="store_true")
     parser.add_argument("--template", type=Path, default=ROOT / ".devcontainer/agent-runner.toml")
     parser.add_argument("--assign", action="append", default=[], metavar="ROLE=AGENT")
@@ -3223,6 +3235,78 @@ def _config_refusal(
     return RoleRefusal("config", errors)
 
 
+def _validate_controller_options(
+    config: Config, phase: str, controller_runtime: str | None, owner: str | None
+) -> None:
+    """self が自己レビューを実行するときだけ、司令塔が予約後の prepare まで進めることを確かめる。"""
+    if phase != "self-review":
+        return
+    assignment = config.workflows["fix"].assignments.get("self-review")
+    if assignment is None or "self" not in [*assignment.agents, *assignment.fallback]:
+        return
+    errors: list[RefusalError] = []
+    operations: list[dict[str, str]] = []
+    runtime_operation = {
+        "operation": "self-review を外部の担当に割り当てるか、登録・対応を済ませる",
+        "when": "workflows.fix の self-review に self を割り当てたままにできないとき",
+        "effect": "self を残すなら、登録済みで自己レビューに対応する runtime を "
+        "--controller-runtime に渡して再実行する。",
+    }
+    if controller_runtime is None:
+        errors.append(
+            {
+                "check": "controller.runtime.required",
+                "location": "--controller-runtime",
+                "message": "--controller-runtime is required when self is assigned to self-review",
+                "cause": "request",
+            }
+        )
+        operations.append(runtime_operation)
+    else:
+        try:
+            resolved = controllers.resolve(controller_runtime, None)
+        except controllers.ControllerError as error:
+            errors.append(
+                {
+                    "check": "controller.runtime.registered",
+                    "location": "--controller-runtime",
+                    "message": str(error),
+                    "cause": "request",
+                }
+            )
+            operations.append(runtime_operation)
+        else:
+            if not resolved["self_review"]:
+                errors.append(
+                    {
+                        "check": "controller.runtime.self_review",
+                        "location": "--controller-runtime",
+                        "message": f"{controller_runtime} does not support controller self-review "
+                        f"({controllers.REGISTRY})",
+                        "cause": "request",
+                    }
+                )
+                operations.append(runtime_operation)
+    if owner is None:
+        errors.append(
+            {
+                "check": "controller.owner",
+                "location": "--owner",
+                "message": "--owner is required when self is assigned to self-review",
+                "cause": "request",
+            }
+        )
+        operations.append(
+            {
+                "operation": "--owner に自分の ROUND_DIR を渡す",
+                "when": "self が自己レビューを実行するとき",
+                "effect": "予約の owner_id を記録し、prepare --self-review-planning の照合に進む。",
+            }
+        )
+    if errors:
+        raise RoleRefusal("controller", errors, operations=operations)
+
+
 def _validate_reemit_options(args: argparse.Namespace) -> None:
     """--reemit-report-from と併用できない引数を、起動の前に拒否する。"""
     errors: list[RefusalError] = []
@@ -3275,6 +3359,7 @@ def _execute(args: argparse.Namespace) -> int:
             _validate_reemit_options(args)
         assignments = _assignments(args.assign)
         config = load_config(args.template, assignments=assignments or None, workflow="fix")
+        _validate_controller_options(config, args.phase, args.controller_runtime, args.owner)
         if args.reemit_report_from is not None:
             assert args.planning_file is not None
             batch = reemit_report(
