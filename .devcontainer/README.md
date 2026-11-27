@@ -717,6 +717,9 @@ Dev Containers の作成・起動（`initializeCommand`）のたびに、`initia
    OneDrive の `Pictures`、ユーザーの `Pictures` の下の `Resonite` フォルダ。managed は Steam と `libraryfolders.vdf` に登録したライブラリの
    `steamapps/common/Resonite` の下で `FrooxEngine.dll`（通常ファイル）が直下にあるフォルダ。インストール直下でもよい。
    interop を使えないときは、managed の既定の `/mnt/c/Program Files (x86)/Steam/steamapps/common/Resonite` だけを見る。
+   `powershell.exe` は PATH にあるものを使い、PATH に無いときだけ Windows 標準の `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` を
+   `wslpath` で変換して使う。ほかの場所の PowerShell は探さない。その場合は PowerShell のフォルダを PATH に足すか、下の手動の操作を使う
+   （設定だけなら `set photos <パス>`、対象のコンテナを停止してその場でリンクするなら `photos <パス>`）。
 4. **初回の全ドライブ探索**: 速い探索で見つからず、前回の全探索の記録が無い資材だけ。ローカルの固定ドライブを 1 回だけ走査し、
    直下に `Resonite_*.png`・`.jpg`・`.jpeg`・`.webp` があるフォルダ（写真）と、`FrooxEngine.dll` があるフォルダ（managed）を探す。
    symlink・ジャンクションはたどらず、ドライブ直下の `Windows`・`$Recycle.Bin`・`System Volume Information` には降りない。
