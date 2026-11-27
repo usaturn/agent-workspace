@@ -77,28 +77,29 @@
 
 **司令塔のモデル:** 司令塔として登録した runtime（`CONTROLLER_RUNTIMES`）の現在のモデルは、次の方法で得る。
 
-| runtime | 現在の値の取得方法 | 自己レビュー時に得られないとき | 自己レビュー時に拒否する矛盾 |
+| runtime | 現在の値の取得方法 | 単独レビュー・自己レビュー時に得られないとき | 単独レビュー・自己レビュー時に拒否する矛盾 |
 | --- | --- | --- | --- |
 | `claude-code`・`devin`・`cursor` | ランタイムが提示する正確なモデル ID | `--model-name` を省くと `<runtime>-unobserved` | — |
 | `pi` | `PI_PROVIDER`・`PI_MODEL`（pi-model-name） | どちらも無く `--model-name` も無ければ `pi-unobserved` | 環境変数の片方だけがある、`--model-name` が `PI_MODEL` と食い違う |
-| `codex` | 現在の thread（`CODEX_THREAD_ID`）の rollout | thread が無く `--model-name` も無ければ `codex-unobserved` | 自己レビューに `--model-name` を渡した、thread はあるが rollout から決められない |
+| `codex` | 現在の thread（`CODEX_THREAD_ID`）の rollout | thread が無く `--model-name` も無ければ `codex-unobserved` | 単独レビュー・自己レビューに `--model-name` を渡した、thread はあるが rollout から決められない |
 | `agy` | 利用者が依頼の文か会話で伝えた、その時点の slug（下の「司令塔のモデル識別子（agy）」） | `--model-name` を省くと `agy-unobserved` | — |
 
-全 runtime 共通の矛盾として、自己レビューの `--model-name` に `unknown`・空・ほかの runtime の未観測の値を渡したときも拒否する（表の「—」の行を含む）。
+全 runtime 共通の矛盾として、司令塔の単独レビュー・自己レビューの `--model-name` に `unknown`・空・ほかの runtime の未観測の値を渡したときも拒否する（表の「—」の行を含む）。
 
 - **開始時:** 司令塔が上の方法で得た値を `loop.py check-options`・`start` の `--controller-model` に渡し、得られなければ省く（`<runtime>-unobserved` になる）。helper は環境変数も rollout も読まない。空・`unknown`・ほかの runtime の未観測の値は拒否される。`check-options` の出力の `controller.model` を、`start` の `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う（ループを使わない issue-to-pr の run は、同じ規則の `controller_runtimes.py resolve` の `model` を実行記録に使う）。`run.json` の `controller.model_source` は、申告した値なら `declared`、未観測なら `unobserved` である。
-- **記録キー:** `planner.agent_id`・状況コメントのマーカー・`MODEL_NAME` は、run の開始時の `controller.model` から作る。run の途中でモデルが分かった・変わったときも、その run では開始時の値を使い続ける。
-- **自己レビュー時:** 司令塔自身の自己レビュー（pr-review の `prepare --self-review-planning`）のレビューファイルの名前と `レビュアー` 行は、レビュー時点の値から作る。helper が上の表のとおり観測し、開始時の記録キーを観測値として渡さない。provenance の `session_id`・`provider` など観測できない値は `unknown` のままにし、ループの run ID で代えない。
-- 登録済みの司令塔は、現在の値を得られないことだけを理由に開始・自己レビューを止めない。設定の既定値・過去の記録・別の起動の出力・推測で埋めない。
+- 単独の `/review-fix-planning` では、`ROUND_DIR` を作る前に `controller_runtimes.py resolve --runtime <runtime> [--model <現在のモデル>]` を実行し、出力の `model` を `MODEL_NAME` に、`model_source` を状況コメントの本文と最終報告に使う。終了コード 2（未登録の runtime・不正なモデル）なら、`ROUND_DIR`・状況コメント・役割の起動・予約を作る前に止まる。
+- **記録キー:** `planner.agent_id`・状況コメントのマーカー・`MODEL_NAME` は、run の開始時の `controller.model` または単独実行の開始時の `resolve` の `model` から作る。run・計画の途中でモデルが分かった・変わったときも、開始時の値を使い続ける。単独の `/review-fix-planning` で同じ `ROUND_DIR` の作業を再開するときは、`resolve` をやり直さず、`$ROUND_DIR/controller.json` の `runtime`・`model` を記録キーに使い、状況コメントを二重に作らない。ファイルが無ければ（作成の直後に止まった）状況コメントはまだ投稿していないので、開始時と同じく `resolve` してから同じファイルに書く。planning の `planner` から取らない。
+- **単独レビュー・自己レビュー時:** 単独の `/pr-review` と、司令塔自身の自己レビュー（pr-review の `prepare --self-review-planning`）のレビューファイルの名前と `レビュアー` 行は、レビュー時点の値から作る。helper が上の表のとおり観測し、開始時の記録キーを観測値として渡さない。provenance の `session_id`・`provider` など観測できない値は `unknown` のままにし、ループの run ID で代えない。
+- 登録済みの司令塔は、現在の値を得られないことだけを理由に開始・単独レビュー・自己レビューを止めない。設定の既定値・過去の記録・別の起動の出力・推測で埋めない。
 - この規則より前の記録の `model` は書き換えない。
 - **司令塔のモデル識別子（agy）**: 対話の agy は、今の会話のモデルを、ステータスラインのコマンドに渡す JSON の `model` と TUI の `/model` で利用者に示す。エージェントがシェルから読める経路は公式文書（[statusline](https://antigravity.google/docs/cli/statusline)・[headless](https://antigravity.google/docs/cli/headless)）に無い（2026-11-24 確認）。示される値が slug か表示名かは確認できていない。
   - 利用者が今の会話のモデルを `/model`（またはステータスライン）で確かめ、起動の依頼の文か会話で slug（例: `gemini-4-argon-high`）を伝えていれば、その値を使う。表示名なら `agy models` で slug に対応させ、表示名は記録に使わない。
   - 伝えられていなければ `agy-unobserved` で進める。利用者に入力を求めて止まらない。
-  - 開始時に伝えられた slug は記録キーになり、run の途中で利用者が `/model` を切り替えても変えない。司令塔自身の自己レビューの `--model-name` には、その時点で利用者が伝えた slug だけを渡し、無ければ省く（`agy-unobserved` で保存する）。開始時の slug は今も有効と確かめられないので流用しない。
+  - 開始時に伝えられた slug は記録キーになり、run の途中で利用者が `/model` を切り替えても変えない。単独の `/pr-review` と司令塔自身の自己レビューの `--model-name` には、その時点で利用者が伝えた slug だけを渡し、無ければ省く（`agy-unobserved` で保存する）。開始時の slug は今も有効と確かめられないので流用しない。
   - hooks・ステータスラインによる自動の観測は採用していない（モデルの切り替えへの追随と、複数セッションの分離を実機で確かめられないため）。採用するときは、`CONTROLLER_RUNTIMES` の agy の取得方法を変える別の変更にする。
   - 使わない値と理由: 会話の指示（システムの指示）に書かれた値（`/model` の切り替えに追随するかを確かめられない）、`~/.gemini/antigravity-cli/settings.json` の `model`（既定の選択の表示名。#1311 の実行記録の `gemini-4-neon-high` は、同じ環境の設定の `Gemini 4 Neon (Medium)` と一致しなかった）、`agy -p /model` などの別の起動の出力、過去の記録、推測。`agy models` は表示名と slug の対応にだけ使う。
   - 利用者から受け取った値を使ったときは、出所（利用者が `/model` で確かめた）を報告に書く。
-- **新しい司令塔を足すとき:** `CONTROLLER_RUNTIMES` に 1 行足し、上の表にも 1 行足す。そのうえで、現在のモデルの取得方法（`model_source`）、得られないとき・矛盾するときの扱い（pr-review の `review_run.py` の `self_review_model`）、司令塔自身の自己レビューの対応（`self_review`）を済ませる。自己レビューに対応させるなら、`review_run.py` の `PREPARE_RUNTIMES` にも名前を足す（`prepare` の `--runtime` はこの一覧の名前しか受け付けないので、足さなければ `self_review` が真でも自己レビューの `prepare` を起動できない）。登録の無い名前は `check-options`・`start` が終了コード 2 で拒否する。
+- **新しい司令塔を足すとき:** `CONTROLLER_RUNTIMES` に 1 行足し、上の表にも 1 行足す。この登録は、単独の `/pr-review`・単独の `/review-fix-planning` の開始経路とループに対応済みであることを意味する。司令塔自身の自己レビューへの対応は `self_review` で別に示す。そのうえで、現在のモデルの取得方法（`model_source`）、得られないとき・矛盾するときの扱い（pr-review の `review_run.py` の `self_review_model`）を済ませる。`prepare` の `--runtime` は、外部担当（`--request` あり）なら `review_run.py` の `PREPARE_RUNTIMES`、司令塔の経路（`--request` なし）なら `CONTROLLER_RUNTIMES` で検査するので、司令塔だけの runtime は `PREPARE_RUNTIMES` に足さなくてよい。外部担当としても使う runtime だけを `PREPARE_RUNTIMES` に足す。登録の無い名前は `check-options`・`start`・`resolve`・`--request` なしの `prepare` が終了コード 2 で拒否する。
 
 ## 4. レビューファイルに書く項目（pr-review）
 

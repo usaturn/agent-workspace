@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -35,6 +36,8 @@ EXECUTION_SECTION = "\n## Review timing\n\n<!-- pr-review:execution -->\n"
 # 司令塔自身の自己レビュー（--self-review-planning）の binding。agent-runner の設定は担当名 self を予約している
 SELF_AGENT = "self"
 SELF_REVIEW_ROLE = "self-review"
+# 司令塔の単独レビュー（--request・--self-review-planning の無い agy）の binding
+STANDALONE_ROLE = "pr-review"
 # run_roles.py が planning の隣に置く 1 回枠の証跡。復旧の証跡があればそちらを使う
 SLOT_EVIDENCE = (
     ("recovery", "review-fix-planning/self-review-recovery/v1"),
@@ -350,6 +353,11 @@ def request_deadline(path: str) -> float:
     return Request.model_validate_json(Path(path).read_text(encoding="utf-8")).deadline_seconds
 
 
+def runner_child() -> bool:
+    """agent-runner が起動した試行の中なら真。runner は子に必ずどちらかの環境変数を設定する。"""
+    return bool(os.environ.get("AGENT_RUNNER_DEPTH") or os.environ.get("AGENT_RUNNER_RUNS"))
+
+
 def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, str]:
     if runtime == "codex":
         if supplied is not None:
@@ -449,12 +457,36 @@ def _loop_record(path: Path, kind: str) -> dict[str, Any]:
     return document
 
 
-def require_planning_cycle(review_dir: Path, pr: Mapping[str, Any], runtime: str, source_head: str) -> None:
+def _round_record(review_dir: Path, owner: str, pr: Mapping[str, Any]) -> dict[str, Any] | None:
+    """review-fix-planning が残した ROUND_DIR の作成の記録を読む。まだ無ければ None。"""
+    path = review_dir / "verified" / "round-dirs" / f"{Path(owner).name}.json"
+    if not os.path.lexists(path):
+        return None
+    document, _data = _read_slot_json(path, "round-dir record")
+    if (
+        document.get("schema") != "review-fix-planning/round-dir/v1"
+        or document.get("round_dir") != owner
+        or document.get("pr") != f"{pr['repository']}#{pr['number']}"
+    ):
+        raise self_review_refusal(f"{path} is not the round-dir record of --self-review-owner")
+    return document
+
+
+def require_planning_cycle(
+    review_dir: Path,
+    pr: Mapping[str, Any],
+    runtime: str,
+    source_head: str,
+    *,
+    expected: Mapping[str, Any] | None = None,
+) -> None:
     """この PR のループで、この runtime の司令塔が進めている run が source_head のサイクルを計画中であること。"""
     lock = _loop_record(review_dir / "loop" / "lock.json", "lock")
     run_dir = lock.get("run_dir")
     if not isinstance(run_dir, str) or not Path(run_dir).is_absolute():
         raise self_review_refusal("the loop lock does not name an absolute run_dir")
+    if expected is not None and run_dir != expected["run"]:
+        raise self_review_refusal(f"the round-dir record names another loop run: {run_dir}")
     run = _loop_record(Path(run_dir) / "run.json", "run")
     run_pr, controller = run.get("pr"), run.get("controller")
     if (
@@ -474,7 +506,10 @@ def require_planning_cycle(review_dir: Path, pr: Mapping[str, Any], runtime: str
         raise self_review_refusal(f"cannot list the loop cycles in {run_dir}: {error}") from error
     if not numbers:
         raise self_review_refusal(f"the loop run has no cycle: {run_dir}")
-    cycle = _loop_record(Path(run_dir) / f"cycle-{max(numbers)}.json", "cycle")
+    cycle_number = max(numbers)
+    if expected is not None and cycle_number != expected["cycle"]:
+        raise self_review_refusal(f"the round-dir record names another planning cycle: {run_dir}")
+    cycle = _loop_record(Path(run_dir) / f"cycle-{cycle_number}.json", "cycle")
     if (
         cycle.get("run_id") != run.get("run_id")
         or cycle.get("state") != "planning"
@@ -527,7 +562,15 @@ def verify_self_review_slot(
         or planning.name != f"{source_head[:12]}.planning.json"
     ):
         raise self_review_refusal(f"--self-review-planning is not this PR's v2 planning: {planning}")
-    require_planning_cycle(review_dir, pr, args.runtime, source_head)
+    round_record = _round_record(review_dir, args.self_review_owner, pr)
+    standalone_round = (
+        round_record is not None and round_record["run"] == round_record["round_dir"] and round_record["cycle"] is None
+    )
+    if standalone_round:
+        if runner_child():
+            raise self_review_refusal("inside an agent-runner attempt, a standalone self-review round is not accepted")
+    else:
+        require_planning_cycle(review_dir, pr, args.runtime, source_head, expected=round_record)
 
     evidence_path, evidence = _slot_evidence(planning)
     identity = {"pr": pr, "source_head": source_head, "revision": args.review_commit}
@@ -772,6 +815,27 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
             require_self_review_invocation(args)
         elif getattr(args, "self_review_owner", None) is not None:
             raise self_review_refusal("--self-review-owner requires --self-review-planning")
+    with step("prepare.runtime", default="fix_invocation"):
+        if args.request is not None:
+            if args.runtime not in PREPARE_RUNTIMES:
+                raise rejected(
+                    "fix_invocation",
+                    f"{args.runtime} is not registered for a requested review ({', '.join(PREPARE_RUNTIMES)})",
+                    check="prepare.runtime",
+                )
+        else:
+            if runner_child():
+                raise rejected(
+                    "fix_invocation",
+                    "inside an agent-runner attempt, pass --request for the current attempt",
+                    check="prepare.runtime",
+                )
+            if args.runtime not in controllers.CONTROLLER_RUNTIMES:
+                raise rejected(
+                    "fix_invocation",
+                    f"{args.runtime} is not registered as a controller ({controllers.REGISTRY})",
+                    check="prepare.runtime",
+                )
     with step("prepare.request", default="fix_invocation"):
         binding = facts.binding = request_binding(args.request)
         if args.request:
@@ -783,7 +847,7 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
         review_tools = facts.review_tools = requested_review_tools(args)
     with step("prepare.model_name", default="fix_invocation"):
         session_id = "unknown"
-        if self_planning is not None:
+        if self_planning is not None or args.request is None:
             model, provider = self_review_model(args.runtime, args.model_name)
         elif args.runtime == "agy":
             observed = observed_agy_identity(args.request, args.model_name)
@@ -810,6 +874,14 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
         with step("prepare.self_review", default="fix_invocation"):
             binding, self_review = verify_self_review_slot(args, target)
         facts.binding = binding
+    standalone_controller = args.runtime == "agy" and args.request is None and self_planning is None
+    if standalone_controller:
+        binding = facts.binding = {
+            "run_id": uuid.uuid4().hex,
+            "request_id": uuid.uuid4().hex,
+            "agent_id": SELF_AGENT,
+            "role": STANDALONE_ROLE,
+        }
     with step("prepare.skill", default="stop"):
         skill = {"path": SKILL_PATH, "sha256": skill_digest(ROOT / SKILL_PATH)}
     provenance = {
@@ -894,6 +966,8 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
         context["review_tools"] = review_tools
     if self_review is not None:
         context["self_review"] = self_review
+    if standalone_controller:
+        context["standalone_controller"] = True
     workspace.write_json(state_file, state)
     base_ref = target["base_ref"]
     # Keep the base private to this owned worktree, including during concurrent reviews.
@@ -1443,17 +1517,20 @@ def _restore_published(item: Published) -> None:
 def withdraw_publication(parent: Path, published: Sequence[Published], reason: str, facts: Facts) -> Rejected:
     """実行記録を確定できなかった成果の公開を取り消し、返す拒否を作る。
 
-    公開先 2 件がこの保存の内容のままのときだけ、保存前の状態へ戻す。ほかの保存が入っていれば戻さずに残す。
+    公開先ごとに、この保存が置いた内容のままのものだけを保存前の状態へ戻す。ほかの保存が入っているものと、
+    戻せなかったものは残す。
     """
     try:
         with workspace.review_save_lock(parent):
-            kept = [item.path for item in published if _draft_digest(item.path) != item.saved_sha256]
-            if not kept:
-                for item in published:
-                    try:
-                        _restore_published(item)
-                    except OSError:
-                        kept.append(item.path)
+            kept: list[Path] = []
+            for item in published:
+                if _draft_digest(item.path) != item.saved_sha256:
+                    kept.append(item.path)
+                    continue
+                try:
+                    _restore_published(item)
+                except OSError:
+                    kept.append(item.path)
     except OSError, workspace.WorkspaceError:
         kept = [item.path for item in published]  # 保存のロックを取れなければ、何も戻さずに残す
     facts.kept_outputs = kept
@@ -1547,12 +1624,15 @@ def complete(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, 
     }
     with step("complete.draft", default="fix_draft"):
         markdown, document = _complete_draft_contents(draft, findings, state, context, timing)
-    # 司令塔自身の自己レビューは、実行記録を確定できなければ公開を取り消す（後段の照合が実行記録との一致を求める）
+    # 司令塔自身のレビューは、実行記録を確定できなければ公開を取り消す（後段の照合が実行記録との一致を求める）
+    withdraw_on_record_failure = (
+        _self_review_context(context) is not None or context.get("standalone_controller") is True
+    )
     published: list[Published] | None = None
     with step("complete.save", default="stop"):
         workspace.write_json(findings, document)
         draft.write_text(markdown, encoding="utf-8")
-        if _self_review_context(context) is not None:
+        if withdraw_on_record_failure:
             published = snapshot_publication(parent, state, draft, findings)
         facts.stage = "save"
         save_started = facts.save_started = time.monotonic()
@@ -1587,11 +1667,12 @@ def complete(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, 
         record_error = located
     else:
         change = record.mark_success(outputs, finished_at=utc_now(), seconds=seconds)
-        if published is None:
-            record_error = record_update(parent, record_path, change) or located
-        else:
+        if withdraw_on_record_failure:
             record_error = finalize_self_record(parent, record_path, change, outputs) or located
-    if published is not None and record_error is not None:
+        else:
+            record_error = record_update(parent, record_path, change) or located
+    if withdraw_on_record_failure and record_error is not None:
+        assert published is not None  # 取り消す経路では保存の直前に控えている。
         cleanup_keys = ("cleanup", "cleanup_details", "retained_paths", "cleanup_seconds")
         facts.cleanup = {key: result[key] for key in cleanup_keys if key in result}
         raise withdraw_publication(parent, published, record_error, facts)
@@ -1609,7 +1690,11 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     start = commands.add_parser("prepare")
     start.add_argument("--pr", required=True)
-    start.add_argument("--runtime", required=True, choices=PREPARE_RUNTIMES)
+    start.add_argument(
+        "--runtime",
+        required=True,
+        help="`--request` ありは PREPARE_RUNTIMES、なしは controller_runtimes の登録",
+    )
     start.add_argument("--model-name")
     start.add_argument("--request")
     start.add_argument("--tool-commit")

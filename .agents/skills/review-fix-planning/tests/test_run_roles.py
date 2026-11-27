@@ -541,6 +541,53 @@ def test_prepare_unsupported_fallback_stops_before_reserving_the_review(
     assert not inputs[1].with_suffix(".json.review-lock").exists()
 
 
+def test_controller_without_self_review_stops_before_reserving_the_review(
+    inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """self が自己レビューを実行する構成で、司令塔が未対応なら 1 回枠を予約しない。"""
+    request, planning, fix_input = inputs
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(request), encoding="utf-8")
+    fix_input_file = tmp_path / "fix-input.json"
+    fix_input_file.write_text(json.dumps(fix_input), encoding="utf-8")
+    before = planning.read_bytes()
+
+    def fixture_config(*args: Any, **kwargs: Any) -> Config:
+        return config()
+
+    monkeypatch.setattr(mod, "load_config", fixture_config)
+    entry = mod.controllers.CONTROLLER_RUNTIMES["agy"]
+    monkeypatch.setitem(mod.controllers.CONTROLLER_RUNTIMES, "agy", entry._replace(self_review=False))
+    arguments = [
+        "--phase",
+        "self-review",
+        "--request",
+        str(request_file),
+        "--output-dir",
+        str(tmp_path / "run"),
+        "--planning-file",
+        str(planning),
+        "--fix-input",
+        str(fix_input_file),
+        "--owner",
+        str(tmp_path / "round"),
+        "--controller-runtime",
+        "agy",
+    ]
+
+    code = mod.main(arguments)
+
+    reservation = planning.with_name(planning.name + ".reservation")
+    assert code == 2
+    assert not reservation.exists()
+    assert planning.read_bytes() == before
+
+    monkeypatch.setitem(mod.controllers.CONTROLLER_RUNTIMES, "agy", entry._replace(self_review=True))
+    mod.main(arguments)
+    assert reservation.is_file()
+    assert len(json.loads(planning.read_text())["activities"]) == 1
+
+
 def test_output_below_file_does_not_consume_the_review_reservation(
     inputs: tuple[dict[str, Any], Path, dict[str, Any]], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -563,6 +610,10 @@ def test_output_below_file_does_not_consume_the_review_reservation(
             str(planning),
             "--fix-input",
             str(fix_input_file),
+            "--owner",
+            str(tmp_path / "round"),
+            "--controller-runtime",
+            "agy",
         ]
     )
 

@@ -45,6 +45,7 @@ IDENTITY_SPEC.loader.exec_module(review_identity)
 REPOSITORY = "example/syncer"
 
 pytest_plugins = ("tools.test_support.plugin",)
+pytestmark = pytest.mark.usefixtures("outside_runner")
 
 
 def git(root: Path, *args: str) -> str:
@@ -1869,3 +1870,91 @@ def test_controller_self_review_withdraws_the_saved_review_when_its_record_canno
         review_run.complete(argparse.Namespace(state=result["state_file"]))
     assert refusal.value.action == "stop"
     assert files_under(slot["review_dir"]) == before
+
+
+def test_controller_self_review_without_a_loop_needs_a_standalone_round_record(
+    prepared: dict[str, Any], tmp_path: Path
+) -> None:
+    # lock が解放されただけのループの予約を単独実行として受け付けると、ループの照合を飛ばしてしまう。
+    slot = controller_slot(prepared, tmp_path)
+    (slot["review_dir"] / "loop" / "lock.json").unlink()
+    round_dir = tmp_path / "round-1"
+    record = slot["review_dir"] / "verified" / "round-dirs" / "round-1.json"
+    base = {
+        "schema": "review-fix-planning/round-dir/v1",
+        "round_dir": str(round_dir),
+        "pr": f"{REPOSITORY}#7",
+        "created_at": "2026-11-27T00:00:00Z",
+    }
+    write_document(record, {**base, "run": str(slot["review_dir"] / "loop" / "run-1344"), "cycle": 1})
+    with pytest.raises(review_run.Rejected):
+        review_run.prepare(review_run.parser().parse_args(slot["argv"]))
+    assert run_records(prepared["parent"]) == []
+    write_document(record, {**base, "run": str(round_dir), "cycle": None})
+    assert review_run.prepare(review_run.parser().parse_args(slot["argv"]))["status"] == "prepared"
+
+
+# --- 単独の司令塔のレビュー（Issue #1345） -------------------------------------------------------------------------
+
+
+def standalone_agy(prepared: dict[str, Any]) -> argparse.Namespace:
+    args = prepared["args"]
+    args.request, args.runtime, args.model_name = None, "agy", None
+    return args
+
+
+def test_standalone_agy_prepare_refuses_inside_a_runner_attempt(
+    prepared: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # runner の試行が --request を省いても、司令塔の単独レビューとして保存させない。
+    args = standalone_agy(prepared)
+    monkeypatch.setenv("AGENT_RUNNER_DEPTH", "1")
+    with pytest.raises(review_run.Rejected) as refusal:
+        review_run.prepare(args)
+    assert refusal.value.action == "fix_invocation"
+    assert run_records(prepared["parent"]) == []
+    assert not (tmp_path / "sessions").exists() or list((tmp_path / "sessions").iterdir()) == []
+    monkeypatch.delenv("AGENT_RUNNER_DEPTH")
+    result = review_run.prepare(args)  # runner の外なら同じ入力で準備できる
+    assert (result["agent_id"], result["role"]) == ("self", "pr-review")
+    assert result["reviewer"]["model"] == "agy-unobserved"
+
+
+def test_standalone_agy_complete_withdraws_only_its_own_outputs_when_the_record_fails(
+    prepared: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 記録を確定できない成果が残ると、全 HEAD の検査が後続の計画とループを止める。
+    # 同じモデルの別のレビューが本文を上書きしていても、自分の候補一覧だけは取り消す。
+    review_dir = prepared["parent"] / "reviews" / "example" / "syncer" / "#7-feature"
+    overwrite = False
+    original_save = review_run.workspace.save
+
+    def save_then_overwrite(*args: Any, **kwargs: Any) -> Any:
+        saved = original_save(*args, **kwargs)
+        if overwrite:
+            Path(saved["destination"]).write_text("a later review of another head\n", encoding="utf-8")
+        return saved
+
+    def record_fails(*_args: Any, **_kwargs: Any) -> str:
+        return "run record not updated: disk full"
+
+    monkeypatch.setattr(review_run.workspace, "save", save_then_overwrite)
+    monkeypatch.setattr(review_run, "finalize_self_record", record_fails)
+
+    result = review_run.prepare(standalone_agy(prepared))
+    mark_reviewed(result)
+    before = files_under(review_dir)
+    with pytest.raises(review_run.Rejected) as refusal:
+        review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert refusal.value.action == "stop"
+    assert files_under(review_dir) == before
+
+    overwrite = True
+    result = review_run.prepare(standalone_agy(prepared))
+    mark_reviewed(result)
+    with pytest.raises(review_run.Rejected) as refusal:
+        review_run.complete(argparse.Namespace(state=result["state_file"]))
+    assert refusal.value.action == "stop"
+    assert list((review_dir / "findings").glob("*.json")) == []
+    saved_reviews = [path.read_text(encoding="utf-8") for path in review_dir.glob("*.md")]
+    assert saved_reviews == ["a later review of another head\n"]
