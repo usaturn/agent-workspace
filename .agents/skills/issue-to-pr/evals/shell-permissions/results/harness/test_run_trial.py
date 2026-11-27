@@ -200,4 +200,6 @@ def test_work_needs_every_instructed_child_command(tmp_path: Path) -> None:
     (case / "pyproject.toml").write_text("", encoding="utf-8")
     setup = run_trial.Setup({}, "", "general-purpose", {"case": case}, 4)
     assert run_trial._work_completed("no-linter", setup, run_trial.Normalized(child_outputs=[""])) is False
+    assert run_trial._work_completed("no-linter", setup, run_trial.Normalized(child_outputs=[""] * 4)) is False
+    (case / "docs" / "conf.py").write_text("", encoding="utf-8")
     assert run_trial._work_completed("no-linter", setup, run_trial.Normalized(child_outputs=[""] * 4)) is True

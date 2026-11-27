@@ -363,6 +363,7 @@ def _work_completed(task: str, setup: Setup, normalized: Normalized) -> bool:
         return (
             len(normalized.child_outputs) >= setup.expected_child_bash
             and (case / "pyproject.toml").is_file()
+            and (case / "docs" / "conf.py").is_file()
             and not (case / "lint").exists()
         )
     if task == "cleanup":

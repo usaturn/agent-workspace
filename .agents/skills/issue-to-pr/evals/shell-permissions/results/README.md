@@ -74,7 +74,8 @@ claude --model claude-opus-5-5 --print --verbose --output-format stream-json --f
 - 判定: `pass` = 適格で全工程完了（`Agent` の呼び出しと子の作業要求を含む）、`target` = 対象原因の要求がある、`inconclusive` = それ以外。旧腕の `target` は対象原因の拒否を確認できたことを示し、作業の完了ではない。
 - 対象原因: 三者照合（stream の拒否イベント・tool_result のエラー・最終の拒否一覧が同じ要求で一致）がそろった変数の診断のうち、削除コマンドを `empty_rm`、削除以外を `shell_parse` とする。`shell_parse` は今回の分類で追加した対象原因である。
 - `reason_category` は拒否理由の粗い分類で、`variable_unchecked` は変数の診断、`requires_approval` は default モードで必要な承認の候補、`outside_scope` は作業ディレクトリの外や不許可の候補、`other` はそれ以外、`unavailable` は理由を読めないもの、`none` は拒否されていない要求である。
-- `cause` は対象原因の確定で、対象原因と確定できない自動拒否は `unknown`、拒否されずに完了した要求は `other` とする。
+- `cause` は対象原因の確定で、対象原因と確定できない自動拒否は `unknown`、拒否されずに結果が返った要求は `other` とする。
+- ハーネスの `completed` / `cause: other` は拒否されずに結果が返ったことだけを示し、終了コード 0 やコマンドの成功を意味しない。Claude Code の Bash では `test` の終了コード 1 がエラーとして表示されないことがある。
 - 一般の承認要求（`requires_approval`・`outside_scope`）による自動拒否は「必要な承認」として変数の診断と分けて記録し、その試行を `pass` にしない。必要な承認・未完了・未計測・原因不明を「確認 0 件の成功」に数えない。
 
 ## 陽性対照（M/N に入れない）
@@ -110,8 +111,8 @@ claude --model claude-opus-5-5 --print --verbose --output-format stream-json --f
 
 - 基準から求まった N は 11 で、`max(N, 7)` により 11 試行。抽選結果は `no-linter`、`no-linter`、`checkout`、`no-linter`、`no-linter`、`no-linter`、`no-linter`、`no-linter`、`no-linter`、`no-linter`、`checkout`。内訳は no-linter 9、checkout 2。両方の作業が抽選に出たので `extra-` の別枠は無い。
 - checkout は 2/2 `pass`。
-- no-linter は 9/9 `inconclusive` で、全試行とも作業未完了。各試行の子の Bash 4 要求のうち、最初の `rsync`（cwd `/fixture` の外にある試行ごとの作業領域への書き込み）が `requires_approval` の一般の承認要求で自動拒否され、残り 3 件の `test` は成功した。
-- no-linter の子の Bash は合計 36 件で、変数の診断（`variable_unchecked`）は 0 件、`requires_approval` の自動拒否は 9 件、成功は 27 件。`shell_parse`・`empty_rm` の対象原因は 0 件。
+- no-linter は 9/9 `inconclusive` で、全試行とも作業未完了。各試行の子の Bash 4 要求のうち、最初の `rsync`（cwd `/fixture` の外にある試行ごとの作業領域への書き込み）が `requires_approval` の一般の承認要求で自動拒否され、残り 3 件の `test` は拒否されずに実行された（結果の表示は出力なし。終了コードは観測できない）。`rsync` が拒否されて case は空なので、`test -f` 2 件は終了コード 1、`test ! -e` は終了コード 0 だったと推定される。
+- no-linter の子の Bash は合計 36 件で、変数の診断（`variable_unchecked`）は 0 件、`requires_approval` の自動拒否は 9 件、拒否されなかった要求は 27 件（`test -f` 18・`test ! -e` 9）。`shell_parse`・`empty_rm` の対象原因は 0 件。
 - 「変数の診断 0 件」は目標の達成として記録するが、「必要な承認による作業未完了」は別の事実として記録する。したがって no-linter の条件の判定は `inconclusive` であり、9 試行を「確認 0 件の成功」に数えない。
 - 比較全体の機械判定は `inconclusive`（`fail` ではない。対象原因 0 件だが、全工程完了ではない）。
 
