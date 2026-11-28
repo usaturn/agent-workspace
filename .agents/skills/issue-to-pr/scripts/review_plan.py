@@ -14,6 +14,7 @@ import difflib
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -491,6 +492,24 @@ def _ledger_reviews(ledger: Path) -> list[Path]:
     return review_spec._reviews(ledger)
 
 
+_SKIP_RECORD_NAME = re.compile(r"skip-([1-9][0-9]*)\.json")
+
+
+def _latest_skip(ledger: Path) -> tuple[int, Path] | None:
+    """レビューの回とは別の連番で、読めない記録も含めて最新の名前を選ぶ。"""
+    try:
+        return max(
+            (
+                (int(match[1]), path)
+                for path in ledger.iterdir()
+                if (match := _SKIP_RECORD_NAME.fullmatch(path.name)) is not None
+            ),
+            default=None,
+        )
+    except FileNotFoundError:
+        return None
+
+
 def _plan_decision_record(review_dir: Path) -> dict[str, Any] | None:
     # 決め直しがあっても、両方を読んで壊れた採否を見逃さない。
     first = _read_record(review_dir / "decisions.json")
@@ -655,7 +674,9 @@ def skip(plan_path: Path, spec_path: Path, repository: Path, record_path: Path) 
     hashes = _document_hashes(plan_path, spec_path)
     ledger = ledger_dir(plan_path)
     ledger.mkdir(parents=True, exist_ok=True)
-    path = ledger / f"skip-{admission['round']}.json"
+    latest = _latest_skip(ledger)
+    sequence = latest[0] + 1 if latest is not None else 1
+    path = ledger / f"skip-{sequence}.json"
     review_spec._write_new(
         path,
         {
@@ -749,12 +770,11 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
             if outcome["reason"] is None:
                 outcome["reason"] = reason
         last_review = reviews[-1].name if reviews else None
-        for round_ in (2, 1):
-            path = ledger / f"skip-{round_}.json"
+        latest = _latest_skip(ledger)
+        if latest is not None:
+            _, path = latest
             record = _read_record(path)
-            if record is None:
-                continue
-            if record["last_review"] == last_review:
+            if record is not None and record["last_review"] == last_review:
                 recorded_spec = record["spec_path"]
                 if not isinstance(recorded_spec, str) or record.get("by") != "controller":
                     raise ReviewInputError("invalid Plan review skip record")
@@ -766,7 +786,6 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
                     record,
                     prefix="",
                 )
-            break  # 新しいレビューがあるなら、古い見送りに戻らない。
     except _RECORD_ERRORS:
         outcome["reason"] = unreadable
     if outcome["reason"] is None:
