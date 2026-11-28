@@ -945,9 +945,15 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
      --review-dir "$REVIEW_DIR" --result "$RESULT_JSON"
    ```
 
-   `failed` と終了コード 2 の拒否は、「設計のレビュー」の 3 の表・「担当の失敗からの継続」と「Spec のレビュー」の 3 の表を使う。`--design-review`・`--spec-review` は `--plan-review`、`review_design.py`・`review_spec.py` は `review_plan.py`、`signature` の対象は `plan-review` に読み替える。照合・依頼・結果・後片付けはこの節の 3・4・5・12 を参照し、次の操作は出力の `failure.next_operations`・`rejection.next_operations` で条件を確かめる。文書の版の照合は Plan と Spec の両方に行う（`spec_sha256` は組の識別子）。どちらかが依頼後に変わった結果は受け付けない。`repair` は使わない。`retry`・`rerequest` を使えるときは `review` と同じく `with_keys.py` を付け、新しい `RUNNER_DIR` を使う。期限切れで依頼し直せるときは同じ担当に 1 回だけとする。依頼前に 11 の枠を確かめ、結果が無い・停止未確認の記録は「異常停止の後のレビューの復旧」に従う。
+   `failed` と終了コード 2 の拒否は、「設計のレビュー」の 3 の表・「担当の失敗からの継続」と「Spec のレビュー」の 3 の表を使う。`--design-review`・`--spec-review` は `--plan-review`、`review_design.py`・`review_spec.py` は `review_plan.py`、`signature` の対象は `plan-review` に読み替える。照合・依頼・結果・後片付けはこの節の 3・4・5・12 を参照し、次の操作は出力の `failure.next_operations`・`rejection.next_operations` で条件を確かめる。文書の版の照合は Plan と Spec の両方に行う（`spec_sha256` は組の識別子）。どちらかが依頼後に変わった結果は受け付けない。設計・Spec レビューに固有の門（`design_after_spec`・`design_gate`）や `repair` の分岐は読み替えない。`retry`・`rerequest` を使えるときは `review` と同じく `with_keys.py` を付け、新しい `RUNNER_DIR` を使う。期限切れで依頼し直せるときは同じ担当に 1 回だけとする。依頼前に 11 の枠を確かめ、結果が無い・停止未確認の記録は「異常停止の後のレビューの復旧」に従う。着手前の利用者の指定の拒否は 2 章に従う。
 
-   読み替えた手順が最終停止の条件 1・4・5 に行き着く場合（復旧を上限まで試した、`format_exhausted`・`resubmit_limit`、固定した担当で続けられない、正規の経路がないなど）や、条件 2 のうち担当の認証・承認待ちなら、10 で見送る。外部の担当の失敗を `self` で代えない。利用者に留保された判断が未回答の場合（条件 2）、停止・所有・監査・秘密情報に関する安全の規則（条件 3）、実際に run の予算や利用者の明示の上限に達した場合は、既存の停止の扱いを変えない。起動前の利用者の指定の拒否は 2 章に従う。
+   読み替えた手順に「止まる」とあっても、条件番号だけで決めず、実際の原因を次のように扱う。どの手順から見送るときも、停止すべき理由が残るならそちらを優先する。
+
+   - **利用者の判断・指示・上限で止まる:** `decide` が `stop` を返したら 9 に従い、利用者に留保された判断が未回答のときだけ尋ねて止まる（条件 2）。利用者の明示の中止・禁止に反して続けない（条件 4）。中断した主体を照合し、利用者の中止でないと確かめられなければ、見送りで実装へ進まない。実際の run の予算・期限や利用者の明示の上限に達したときも止まる（条件 1）。11 の Plan レビューの枠を使い切ったか、次の依頼 1 回分の時間が残っていないだけなら 10 で見送る。
+   - **安全を確かめられず止まる:** `close` が `running` のまま、`unknown`、または拒否となり停止を確かめられない、依頼後の Plan・Spec の変更元を確認できない、記録（`invalid_record`・`rerequest_history` など）や資源の帰属が確かめられない、`checkout_audit`・`outside_changes` や秘密情報の問題を解消できない場合は、条件 3 に従う。`resubmit_unsafe` や案内された操作の条件を満たせない場合も、残った原因を調べ、停止・所有・監査・秘密情報の安全を確かめられないまま進まない。
+   - **担当・依頼の問題は見送る:** 同じ担当で復旧を試しても結果が得られず、新しい補足を用意できない、`format_exhausted`・`resubmit_limit` などで使える手段を使い切った、`retry`・`rerequest` が拒否されてほかの手段がない、依頼の値や担当の設定・割り当ての問題で指定どおりに依頼できないなど、Plan レビューを続ける正規の経路が無ければ 10 で見送る（条件 1・4・5）。担当の認証・承認待ち（`awaiting_authentication`・`awaiting_approval`、条件 2）も、権限を迂回せず見送る。外部の担当を `self` や別の担当で代えない。指定が無いか割り当てが合わず 2 回目を依頼できないときは「2 回目のレビューの担当」に従う。
+   - **復旧回数を台帳で確かめられなければ見送る:** 「担当の失敗からの継続」の 3 で、台帳が無い、または `mark` や `show` を実行できないために補足付きの再依頼の上限を確かめられなければ、`review_continue` は使わず 10 で `cause: reviewer_failed` として見送る。「閉じた後の依頼」も、上限に達した場合、上限内だと照合できない場合、台帳に記録できない場合は、停止を確認したうえで依頼し直さず見送る。
+   - **結果だけを復旧できなければ見送る:** `recorded: false` で元の所見を取り戻せない、`review.json` が読めないなど、停止・所有・監査などの安全は確かめられるが結果を復旧できないときは、残った記録を保全して 10 に従う。完了した結果の採否が未記録・破損なら見送らず、`decide` で採否を記録する。
 6. **採否:** `review.json` の `result.findings` の指摘を 1 件ずつ Issue の目的・明示の制約・既存の根拠に照らし、司令塔が `adopt`・`reject`・`needs_judgment` を決める。`needs_judgment` は利用者に留保された判断だけに使う。採用分は反映先を `reflected_in` に書く。`changes_spec_meaning` は Spec の意味を変える修正を採用したときだけ真にする。
 7. **Spec の修正を要する指摘:** 委任内で直せるなら同じ run で Spec と Plan を直す。Spec を直したら、その修正と理由を Spec の決定記録の「Plan レビュー」の節に書く。Spec を直さないときは Spec を書き換えない。1 回目で Spec の意味を変える修正を採用した場合は `changes_spec_meaning` を真にして 2 回目に回す。先行工程（設計レビュー・Spec レビュー・builder check）の再確認は行わず、その事実を採否の `reason`、Plan の節、PR 本文に書く。この版の扱いは子 `reconfirm`（#1426）が置き換える。
 8. **反映と記録:** 採用分を Plan と必要に応じて Spec に反映してから、Plan に「Plan レビューの結果」の節を書く。有効であることと指定値、担当（`self` か外部か。外部なら出力の `actual_agent`・`identity` で観測した agent・モデル）、回数、各指摘の採否・理由・反映先、記録の場所を残す。採用分があれば、その回の担当は反映後の修正を見ておらず司令塔が確かめたことを書く。見送った場合は 10 の理由も残す。Plan・Spec への追記をすべて済ませ、次の形の JSON（`DECISIONS_JSON`）を渡して `decide` を行う。指摘が 0 件でも `{"decisions": []}` を渡す。`decide` の後は実装の作業領域を作るまで Plan も Spec も変えない（2 回目の依頼や決め直しに伴う反映は、その回の `decide` の前に済ませる）。
@@ -971,7 +977,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/impl
      --plan "$PLAN" --spec "$SPEC"
    ```
 
-10. **見送り:** 復旧を上限まで試しても結果が得られない（`reviewer_failed`）、2 回目を依頼できない（`second_round_unavailable`）、読めない `review.json` が残る（保全した上で `record_unreadable`）、Plan レビューの枠を使い切ったか次の依頼 1 回分の時間が残っていない（`budget`）ときは、`skip` で見送りを記録する。`--repository` に渡す `WORKTREE` は依頼と同じ作業 worktree の root（依頼前なら 3 で照合した root）。`SKIP_JSON` は `SESSION` に書き、`cause`、`reason`（見送る理由）、`recovery`（試した手段と結果を `{ "means": ..., "result": ... }` で並べた配列）、`not_checked`（行っていない確認の配列）を入れる。安全に追記できる状態なら、Plan の「Plan レビューの結果」に見送る理由を書いてから `skip` を行う。
+10. **見送り:** 5 のとおり担当の結果を得られず復旧を続けられない（`reviewer_failed`）、2 回目を依頼できない（`second_round_unavailable`）、読めない `review.json` が残る（保全した上で `record_unreadable`）、Plan レビューの枠を使い切ったか次の依頼 1 回分の時間が残っていない（`budget`）ときは、`skip` で見送りを記録する。`--repository` に渡す `WORKTREE` は依頼と同じ作業 worktree の root（依頼前なら 3 で照合した root）。`SKIP_JSON` は `SESSION` に書き、`cause`、`reason`（見送る理由）、`recovery`（試した手段と結果を `{ "means": ..., "result": ... }` で並べた配列）、`not_checked`（行っていない確認の配列）を入れる。安全に追記できる状態なら、Plan の「Plan レビューの結果」に見送る理由を書いてから `skip` を行う。
 
     ```bash
     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_plan.py" skip \
