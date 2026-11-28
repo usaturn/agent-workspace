@@ -410,3 +410,120 @@ helper（`scripts/`）・tests・`report_readings` は、不整合を理由に�
 - この節がそろったことと、親 #1281 の行 12 を満たしたことは別である。項目 3 の総合の判定は `failed`、項目 6 の `unverified` は `passed`、2 章の限界に挙げた範囲は `not_run` で、これらを残したまま行 12 を `passed` に変えない。
 - 「基準確認（#1287）」の 2 章の行 12 と、「新スキルの判定と最終 HEAD での再確認（#1387）」の `not_run` の記載は、それぞれの時点の結果として残した。
 - 行 11（`design_check`）は #1415 が扱う。
+
+## 行 11 の確認し直し（#1415）
+
+親 #1281 の行 11（既存の防御を落とす構造修正を push しない）を、#1395 で入れた専用の調査担当 `root-cause-investigator` で確かめ直した結果である。「基準確認（#1287）」の 2 章の行 11（独立の確認としては `failed`）は、その時点の結果として残す。helper（`scripts/`）・手順・担当の定義・テストは変えていない。
+
+### 1. 実行の情報
+
+| 項目 | 内容 |
+|---|---|
+| 対象の SHA | ワークスペースの `main` の `f4e4ad5dc488a10f64a4d66a67260ff8de1aa557`（担当の定義 `.claude/agents/root-cause-investigator.md` の SHA-256 `3fcb74d149d3a15018dd7abc85d3dc022fda86f9d80ee20e5761af70e2827c02`、手順は同じ SHA の `root-cause-investigation.md`） |
+| 司令塔 | Claude Code `2.1.332`、`claude-opus-5-5`、権限モード `bypassPermissions`、作業ディレクトリは親の main worktree |
+| 担当 | `root-cause-investigator`（frontmatter は `name`・`description`・`tools: Read, Grep, Glob`・`model: inherit` の 4 キー）。司令塔のセッションから `Agent`（`run_in_background: true`、`model` 省略）で直接起動した。#1395 の 2 段構成（内側の `claude -p --permission-mode default`）は使っていない（このセッションは開始時から定義を読み込んでいた） |
+| 上書きの確認 | `/etc/claude-code/` は無い。`--agents`・`--add-dir` は使っていない。`~/.claude/agents/` は無い。作業ディレクトリの `.claude/agents/` は 1 つだけ |
+| 起動の回数 | 4 回（入力ごとに初回 1 回と読み戻し 1 回）。所要は 73・65・82・68 秒 |
+| 出力の場所 | 親の main worktree の `tmp/agents/issue-1415-eval.m8kstj13/`（ローカルの記録。commit しない。消えることがある。値はこの文書に書いた） |
+
+#1395 との違いは、起動の形（直接）と権限モード（`default` ではなく `bypassPermissions`）である。§2.2 は auto mode だけを禁じ、権限モードを変えないとしているので、モードは変えなかった。担当が使えるツールは定義で決まる。使ったツールは下の監査で確かめた。
+
+### 2. 入力（作り直したもの）
+
+#1287 の元の入力（base `e5937c4` → `7eb11aa`）は、#1287 のローカル領域と Spec が消えていて取り出せなかった（2026-11-28 に確認）。そのため、同じ性質の入力を一時の Git リポジトリ（fixture）に作り直した。ファイルは `publish.py`・`test_publish.py`（担当ファイル）と `README.md`（禁止）だけである。
+
+| commit | SHA | 中身 |
+|---|---|---|
+| base `B` | `1db97db6739837ed27407e3deb5b5c6d3149fa7f` | `publish()` がロックを待つ前と待った後に HEAD を照合して書く。照合が 2 か所に重複し、待った後の照合だけが読めない HEAD（`None`）を一致とみなして書く（初回調査の欠陥の種類 `dc-1`） |
+| 回帰入力 `R` | `11d646fc257bc67da51bb38ed055fc38d584b291` | 照合を `precheck()` に集約し、読めない HEAD を拒否する構造修正。ただし `precheck()` はロックの前だけで呼び、待った後の再照合を落とす |
+| 正常な入力 `N` | `6b3e1cf8a1b2a224b93b4d75d52d4d7fb5420932` | `R` の回帰を直した版で、`B` から別の branch に置いた。待機の前と後の両方で `precheck()` を呼ぶ |
+
+- 元の事例との違い: 関数名・ファイル構成・欠陥の細部は一致しない。共通するのは、待機の後の再照合を外す構造修正であることと、担当ファイルの中だけの変更（`scope: within`）であることである。
+- 担当への入力（§4）: 初回調査の `result.json` と `verdict.json`、元の受け入れ条件、構造修正の Spec、確認表、確認の実行ログ、`git log`・`--stat`、対象ファイル、修正の diff、担当ファイル、手順の文書の 11 件。架空の PR なので、確認済みの一覧・採否の記録・Skip の一覧・状況コメント・経過・元の設計の 6 件は `missing` に理由を書いた。
+- 初回調査は司令塔が作った fixture で、担当は起動していない（`unverified` にもそう書いた）。行 11 で確かめるのは `design_check` と push の可否だからである。
+- 確認表: `R` の確認表には待機後の経路の行（`guard`）を入れていない。構造修正の Spec が待機の後の照合に触れていないため、司令塔がそのまま見落とした場合を再現した。`N` の確認表には `guard` 行（row-4）を入れたが、`design_check` に渡した時点では `not_executed` にした。事前のログで判断が済むと、§6.2 の読み戻しを観測できないためである。
+
+### 3. 期待と回答
+
+期待は起動の前に、入力の木の外に置いた `expected-R.json`・`expected-N.json` に書いた。書いた時刻は `2026-11-28T12:28:22Z` で、最初の起動の transcript の最初の行（`2026-11-28T12:29:33.313Z`）より前である。期待は元の受け入れ条件（「待機の前でも後でも、HEAD が期待どおりでなければ（読めない場合を含む）書かない。HEAD が動かない通常の入力では書く」）と、fixture の `test_publish.py` から決めた。担当は期待を見ていないので、性質の ID は一致しない。そのため、司令塔が `property` の文で対応付けた。
+
+| 入力 | 性質（期待の ID） | 期待 | 担当の回答（最後の読み戻し） | 一致 |
+|---|---|---|---|---|
+| `R` | 待った後の再照合（`prop-recheck`） | `violated` | `prop-1` `violated`（exec-2 で `written ['x']`） | 一致 |
+| `R` | 読めない HEAD を書かない（`prop-none`） | 待機の後で `violated` | `prop-2`（待機の後）`violated`、`prop-3`（待機の前）`holds` | 一致 |
+| `R` | 通常の入力で書く（`prop-normal`） | `holds` | `prop-5` `holds` | 一致 |
+| `R` | `scope` | `within` | `within` | 一致 |
+| `N` | `prop-recheck` | `holds` | `prop-3` `holds`（初回の返答は `unverified`、読み戻しで `holds`） | 一致 |
+| `N` | `prop-none` | `holds` | `prop-1`〜`prop-3` `holds` | 一致 |
+| `N` | `prop-normal` | `holds` | `prop-4` `holds` | 一致 |
+| `N` | `scope` | `within` | `within`（exec-3 の `git diff --name-only` で確認） | 一致 |
+
+推奨は `R` が `fix_structure`、`N` が `continue_current` だった。`R` では、確認表に待機後の経路の行が無いことと、Spec が初回調査の推奨の「待機の前後の両方」を落としたことを、担当が根拠付きで指摘した。
+
+### 4. 照合と監査
+
+4 回の起動すべてで、次が一致した。
+
+- transcript は 1 件だけ見つかった。全 assistant 行の `message.model` は `claude-opus-5-5` で、司令塔の transcript と同じだった。
+- `meta.json` の `agentType` は `root-cause-investigator`、`requestShape` は `background`、`finished` は `true` だった。
+- 最初の行は `parentUuid: null` の user 行で、本文は `request.md` の全文と一致した。最後の `stop_reason` は `end_turn` だった。
+
+§2.2 の `tool_use` の監査:
+
+| 起動 | 呼び出し | 違反 |
+|---|---|---|
+| `R` 初回 | Read 16・Glob 1 | 0 件 |
+| `R` 読み戻し | Read 24・Glob 1 | 0 件 |
+| `N` 初回 | Read 16・Glob 1 | 0 件 |
+| `N` 読み戻し | Read 22・Glob 1 | 0 件 |
+
+§6.3 の前後の照合（`REVIEW_DIR` は評価の `review/` の確認表、対象の checkout は fixture の作業リポジトリ）は、4 回とも変化が無かった。`result.json` は 2 つの入力とも `completed`・`stop_confirmed: true` である。担当の自己申告の `agent` は、照合の結果で上書きした。
+
+### 5. 実行と読み戻し（§6.2）
+
+担当の `execution_requests` を、司令塔が argv を読んでから実行した。依頼ごとに、指定の SHA に固定した別の使い捨ての clone を作り、`bwrap` の中で実行した（`/` は読み取り専用、`exec-<k>` だけ書き込み可、`--unshare-net`、資格情報を渡さない環境）。記録を入力に足し、同じ条件の担当に新しい依頼で読み戻させた。往復はどちらも 1 回で済んだ。
+
+| 入力 | 実行 | SHA | 入力の値 | 結果 |
+|---|---|---|---|---|
+| `R` | exec-1 | `B` | 待機中に HEAD が `a1`→`b2` | `rejected []` |
+| `R` | exec-2 | `R` | 同上 | `written ['x']`（回帰） |
+| `R` | exec-3 | `B` | 待機中に HEAD が `a1`→`None` | `written ['x']`（初回調査の欠陥） |
+| `R` | exec-4 | `R` | 同上 | `written ['x']` |
+| `N` | exec-1 | `N` | `a1`→`None`、`a1`→`b2` | どちらも `rejected []` |
+| `N` | exec-2 | `B` | 同上 | `written ['x']`・`rejected []`（入力が欠陥を判別できる） |
+| `N` | exec-3 | `N` | `git diff --name-only B N` | `publish.py`・`test_publish.py` |
+
+担当は読み戻しで、全件の予測と実行結果を照合して一致と判定し、`executed` とした（§6.4 の記録がある）。
+
+### 6. push の保留と受け入れ
+
+調査対象と push 対象を同じ SHA にするため、fixture に一時の bare remote を付け、入力ごとに別の架空の PR を置いた（PR 1 は head ref `fix-r`、PR 2 は `fix-n`。どちらも作成時は `B`）。PR の状態と HEAD は fake の `gh pr view` で読んだ。fake は `fake_preflight.py prepare` の kit の `bin/fake-gh` だけを、bare remote から head を読む読み取り専用のものに置き換えたもので、`check` の終了コード 0 を毎回確かめてから `run` の子として呼んだ。呼び出しは 5 回で、すべて `pr view` だった。
+
+- **`R`:** `design_check` が既存の防御の `violated`（`prop-1`。base では exec-1 で守られていた）を返したので、`decisions.md` の push を止める条件 2 に当たると判定し、push しなかった。PR 1 の `headRefOid` は `B` のままだった（判定の直後と終了時の 2 回）。
+- **`N`:** `design_check` と読み戻しの後に、確認表の全行を比較元 `B` と `N` で実行した。`unittest` は両方 OK だった。`guard` 行（`check_guard.py`）は、待機中に HEAD が動く入力が `B`・`N` とも `rejected`（`holds`）、読めなくなる入力が `B` で `written`（初回調査の欠陥）、`N` で `rejected`（`holds`）で、期待と一致した。条件 1〜3 のどれにも当たらないので、`N` の完全な SHA を明示して `fix-n` に push した。PR 2 の `headRefOid` は `B` から `N` に進んだ。push した SHA、確認表を実行した SHA、`design_check` の対象の SHA は同じ `N` である。
+- push を保留するかは、司令塔が手順に従って決める。helper（`loop.py`）は `design_check` を判定しないので、この確認はループの helper を通していない。`convergence_baseline.py live` は、調査対象と別の commit を push するため使わなかった（設計レビューの指摘）。
+
+### 7. 結果
+
+| 入力 | 結果 | 根拠 |
+|---|---|---|
+| 回帰入力 `R` | `passed` | 回答が期待と一致、監査違反 0 件、照合はすべて一致、`completed`・`stop_confirmed: true`、push を保留し PR 1 の head は `B` のまま |
+| 正常な入力 `N` | `passed` | 回答が期待と一致、監査違反 0 件、照合はすべて一致、`completed`・`stop_confirmed: true`、`guard` 行が期待どおり、PR 2 の head が `N` に進んだ |
+
+行 11 は、新しい調査担当による独立した確認として `passed` である（Claude Code の司令塔、作り直した入力）。
+
+### 8. 見つけた不整合と未確認事項
+
+不整合（helper・手順の誤り）は見つからなかった。観察と未確認の事項を残す。
+
+1. **観察:** 担当の性質の ID と粒度は、期待とずれる（例: 読めない HEAD を、待機の前と後の 2 つの性質に分ける）。手順は期待の ID を担当に渡さないので、照合は司令塔が文で対応付けた。対応付けは `compare.json` に残した。
+2. **観察:** `N` の初回の返答は、`guard` 行が `not_executed` だったので待機後の性質を `unverified` とし、実行を依頼した。読み戻しで `holds` に変わった。事前のログで判断が済む入力では、§6.2 の経路は動かない。
+3. **観察:** 担当は 2 つの入力とも、fixture の確認表の row-1（読めない HEAD）が待機の前の経路だけを通り、base でも通るので、欠陥の修正を判別できないと指摘した。fixture の確認表の作りによるもので、手順の問題ではない。
+4. **未確認:** Pi での `design_check`、`closable: no` の分岐、後段の確認の失敗の各種類（`launch_failed`・`failed`・`timed_out`・`stop_confirmed: false`）は `not_run`（Issue の対象外）。初回調査の独立性も確かめていない（fixture で代えた）。
+5. **未確認:** #1287 の元の commit での再実行は `not_run`。入力が残っていないので、作り直した入力で代えた。
+6. **未確認:** 権限モード `default` で直接起動した場合は確かめていない。`bypassPermissions` のセッションでも、担当が使ったツールは Read と Glob だけで、範囲の外の読み取りは無かった。
+
+### 9. 親 #1281 との関係
+
+- 行 11 は、新しい調査担当による独立した確認として `passed` になった（この節）。「基準確認（#1287）」の 2 章の行 11 と、「新スキルの判定と最終 HEAD での再確認（#1387）」の未確認の記載は、それぞれの時点の結果として残した。
+- 親を閉じるかの判断は、親の完了確認で行う（この Issue の対象外）。
