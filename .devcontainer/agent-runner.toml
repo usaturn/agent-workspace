@@ -357,6 +357,15 @@ writes = false
 deadline_seconds = 1800
 result_shape = "json"
 
+# issue-to-pr の `--plan-review AGENT` を書いた run だけ、Plan を保存した後・実装の前に、Plan と Spec の組をレビューする役割（#1424）。ファイルを書かない。
+# 担当はその回ごとに `--plan-review AGENT` で決まり、雛形に割り当ては置かない（いつも使う構成として fallback を置くときは、PR で `[workflows.issue.assignments.plan-review]` に `agents` と一緒に書く。`agents` は引数で置き換わる）。
+# 期限は Spec レビューと同じ 45 分とする。
+[roles.plan-review]
+skills = []
+writes = false
+deadline_seconds = 2700
+result_shape = "json"
+
 # PR レビューの後処理。ランナーの観測値を実行記録へ追記する。
 [workflows.review]
 after_run = [[
