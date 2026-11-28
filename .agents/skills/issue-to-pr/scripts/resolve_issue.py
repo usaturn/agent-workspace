@@ -42,9 +42,10 @@ NUMBER = re.compile(r"#([1-9][0-9]*)")
 # 意味は pr-review-fix-loop の start と同じ（loop.py check-options が start と同じ関数で検査する）。implement は
 # Plan の Task の実装の担当（implement_task.py check が検査する）。spec_review は Spec レビューの担当
 # （review_spec.py check が検査する）。design_review は設計レビューの担当（review_design.py check が検査する）。
+# plan_review は Plan レビューの担当（review_plan.py check が検査する）。
 # ここでは語の並び（どの語がどのオプションの値か）
 # だけを決める。新しい引数はこの表に足す
-Kind = Literal["merge", "loop", "implement", "spec_review", "design_review", "base"]
+Kind = Literal["merge", "loop", "implement", "spec_review", "design_review", "plan_review", "base"]
 OPTIONS: dict[str, Kind] = {
     "--merge": "merge",
     "--base": "base",
@@ -55,9 +56,10 @@ OPTIONS: dict[str, Kind] = {
     "--implement": "implement",
     "--spec-review": "spec_review",
     "--design-review": "design_review",
+    "--plan-review": "plan_review",
 }
 # 値を 1 つだけ取り、重複を拒否する種類（担当と base の指定）
-SINGLE_VALUE_KINDS: frozenset[Kind] = frozenset({"implement", "spec_review", "design_review", "base"})
+SINGLE_VALUE_KINDS: frozenset[Kind] = frozenset({"implement", "spec_review", "design_review", "plan_review", "base"})
 # 起動したときの cwd を基準に絶対パスにするオプション（引数はシェルを通らないので ~ も展開する）
 PATH_OPTIONS = frozenset({"--template"})
 # start にはあるが issue-to-pr では受け付けないオプションと、その理由
@@ -89,12 +91,13 @@ class ParsedInput(BaseModel):
     implement: str | None
     spec_review: str | None
     design_review: str | None
+    plan_review: str | None
     base: str | None
 
 
 def parse_input(text: str, cwd: Path) -> ParsedInput:
     """利用者が書いた引数の文字列を、Issue の参照・ループ用オプションの列と、
-    --implement・--spec-review・--design-review・--base BRANCH の値に分ける。
+    --implement・--spec-review・--design-review・--plan-review・--base BRANCH の値に分ける。
 
     ループ用オプションは書いた順のまま返す（--opt=value は 2 語に分け、パスは絶対パスにする）。
     --merge が無ければ loop_args は None。担当と base の指定は位置に関係なくループ用オプションに入れない。
@@ -156,6 +159,7 @@ def parse_input(text: str, cwd: Path) -> ParsedInput:
         implement=single_values.get("--implement", [None])[0],
         spec_review=single_values.get("--spec-review", [None])[0],
         design_review=single_values.get("--design-review", [None])[0],
+        plan_review=single_values.get("--plan-review", [None])[0],
         base=base,
     )
 
@@ -233,7 +237,7 @@ def main() -> int:
         "input",
         help="利用者が書いた引数の先頭から、Issue の参照とオプションのうち最後のものまでを書かれたまま切り出した"
         "文字列（後ろに続く自然文は含めない）。Issue は URL、owner/repo#N、<name>#N、現在の checkout の #N。"
-        "オプションは --implement AGENT、--spec-review AGENT、--design-review AGENT、"
+        "オプションは --implement AGENT、--spec-review AGENT、--design-review AGENT、--plan-review AGENT、"
         "--base BRANCH|upstream:BRANCH、--merge とループ用オプション。"
         "- で始まりうるので、前に -- を置いて渡す",
     )
@@ -259,6 +263,7 @@ def main() -> int:
             "implement": parsed.implement,
             "spec_review": parsed.spec_review,
             "design_review": parsed.design_review,
+            "plan_review": parsed.plan_review,
             "base": parsed.base,
         }
     except ValidationError:
