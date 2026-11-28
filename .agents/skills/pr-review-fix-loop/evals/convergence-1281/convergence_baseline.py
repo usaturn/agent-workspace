@@ -189,6 +189,8 @@ class Context:
     marker: tuple[list[str], str, str] | None = None
     last_start: dict[str, Any] = field(default_factory=dict[str, Any])
     pushes: int = 0
+    # 確認済みの一覧に書く findings（None なら書かない。report-real-records だけが設定する）
+    verified_findings: list[dict[str, Any]] | None = None
 
     @property
     def controller_model(self) -> str | None:
@@ -359,15 +361,20 @@ def decision(ref: str, state: str, change: str, reason: str | None = None, **ext
 
 
 def write_verified(ctx: Context, head: str, model: str = "alpha") -> None:
-    """確認済みの一覧の最小の形（tally が読む kind・mode・reviewed_head・inputs だけ）。"""
+    """確認済みの一覧の最小の形（tally が読む kind・mode・reviewed_head・inputs だけ）。
+
+    ctx.verified_findings があれば findings として足す（review-findings.md 5 章の findings[].id・sources）。
+    """
     verified = ctx.env.review_dir / "verified"
     verified.mkdir(parents=True, exist_ok=True)
-    document = {
+    document: dict[str, Any] = {
         "kind": "verified",
         "mode": "cycle",
         "reviewed_head": head,
         "inputs": [{"review_file": f"{model}.md", "findings_file": f"findings/{model}-{head[:12]}.json"}],
     }
+    if ctx.verified_findings is not None:
+        document["findings"] = ctx.verified_findings
     (verified / f"{head[:12]}.json").write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
 
 
@@ -581,6 +588,8 @@ def run_investigation(
     recommendation: str | None = None,
     verdict: str | None = None,
     applies: str = "yes",
+    result_extra: Mapping[str, Any] | None = None,
+    verdict_extra: Mapping[str, Any] | None = None,
 ) -> tuple[Path, Path | None]:
     """初回調査の担当の代わりに、依頼の準備物・結果・裁定を書いて --mark で状態を進める。
 
@@ -588,6 +597,8 @@ def run_investigation(
     結果は root-cause-investigation.md 7.2 節の result.json、裁定は 8 節の verdict.json（verdict を渡すと書く）。
     helper が verdict.json を読むのは completed で停止確認済みの調査だけ（loop.py の `--mark ended`）なので、
     それ以外の status に verdict を渡しても記録には入らない。置いてあっても裁定にならないことを確かめるために使う。
+    result_extra・verdict_extra は、result.json・verdict.json に書き足す欄（7.2 節・8 節の形）で、
+    --mark ended の前に書く。
     戻り値は (result.json, verdict.json または None)。
     """
     request_dir.mkdir(parents=True, exist_ok=True)
@@ -610,22 +621,21 @@ def run_investigation(
     }
     if status != "completed":
         result["status_reason"] = "調査の担当が成果を返せなかった\n（基準確認の入力）"
+    if result_extra is not None:
+        result.update(result_extra)
     result_path = request_dir / "result.json"
     result_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     verdict_path: Path | None = None
     if verdict is not None:
         verdict_path = request_dir / "verdict.json"
-        verdict_path.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "decision": verdict,
-                    "applies_to_head": {"head": head, "value": applies},
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
+        verdict_document: dict[str, Any] = {
+            "schema_version": 1,
+            "decision": verdict,
+            "applies_to_head": {"head": head, "value": applies},
+        }
+        if verdict_extra is not None:
+            verdict_document.update(verdict_extra)
+        verdict_path.write_text(json.dumps(verdict_document, ensure_ascii=False), encoding="utf-8")
     LOOP.investigation(run_dir, mark="ended")
     return result_path, verdict_path
 
@@ -2445,6 +2455,340 @@ def additional(ctx: Context) -> None:
     finish_run(ctx, run, abort=ABORT_REASON)
 
 
+# --- 実際の形式の記録での最終報告の項目 3・6（Issue #1416） ---------------------------------------------------------
+
+# 改行と日本語を含む、調査が確かめられなかった事項（result.json の unverified）。合成の入力
+UNVERIFIED_ITEMS = [
+    "同種箇所の列挙は呼び出し側の 2 か所まで。\n残りの呼び出し側は未確認（合成入力）",
+    "再現は調査の対象の HEAD だけで実行した。\n以降の HEAD では未確認",
+]
+
+
+def fix_ref(head: str, index: int = 1) -> str:
+    """required_fix(head, index) の判断 ID と同じ、指摘の参照。"""
+    return f"alpha#H-{index}@{head[:12]}"
+
+
+def verified_finding(number: int, ref: str) -> dict[str, Any]:
+    """確認済みの一覧の findings の 1 件（id と sources だけ）。"""
+    return {"id": f"V-{number}", "sources": [ref]}
+
+
+def defect_class(class_id: str, description: str) -> dict[str, Any]:
+    """result.json の defect_classes の 1 件（root-cause-investigation.md 7.2 節の形）。値は合成。"""
+    return {
+        "id": class_id,
+        "description": description,
+        "structural_cause": f"{class_id} の構造的な原因（合成入力）",
+        "remaining_sites": [],
+        "closable": {"value": "yes", "reason": "同種箇所を列挙し終える条件がある（合成入力）"},
+        "enumeration": {
+            "scope": "change.txt",
+            "inputs": "合成入力",
+            "procedure": "読んで数える",
+            "count": 1,
+            "executions": [],
+        },
+    }
+
+
+def report_real_records(ctx: Context) -> None:
+    """親の行 12 の最終報告の 3（種類への対応付け）と 6（unverified）を、仕様どおりの欄を持つ記録で確かめる。既定上限。
+
+    必須 Fix 3 回（3 回目は A・B の 2 件）→ 初回調査（findings_map・defect_classes・unverified、裁定は種類別に
+    dc-1 を adopt・dc-2 を reject）→ 構造修正の push で 3→5 → 4 回目は A・B を引き継ぐ → 5 回目は A・B を引き継ぎ、
+    新しい C を足す → cycle_limit で終わる。入力はすべて helper が読む・SHA-256 を記録する前に書く。
+    A・B・C を分類・未分類に決める処理は書かない（観測を summary.md の確認表で規則に当てはめる）。
+    """
+    rows = ["12"]
+
+    def current_ref(index: int = 1) -> str:
+        """次の begin_cycle が読むのと同じ PR の HEAD から作る、新しい指摘の参照。"""
+        return fix_ref(str(ctx.env.gh.head()), index)
+
+    ctx.mark(rows, "findings を持つ確認済みの一覧で必須の Fix を 3 サイクル進める", "3 回目の採否で調査が始まる")
+    run = start_run(ctx)
+    ctx.verified_findings = [verified_finding(1, current_ref())]
+    first = plan_cycle(ctx, run, next_round(ctx), lambda head: [required_fix(head)])
+    close_cycle(ctx, first)
+    ctx.verified_findings = [verified_finding(1, current_ref())]
+    second = plan_cycle(ctx, run, next_round(ctx), lambda head: [required_fix(head)])
+    close_cycle(ctx, second)
+    ref_a, ref_b = current_ref(1), current_ref(2)
+    ctx.verified_findings = [verified_finding(1, ref_a), verified_finding(2, ref_b)]
+    third = plan_cycle(ctx, run, next_round(ctx), lambda head: [required_fix(head, 1), required_fix(head, 2)])
+
+    ctx.mark(
+        rows,
+        "findings_map・defect_classes・unverified と種類別の裁定を持つ初回調査を記録する",
+        "--mark ended が受け付けられる",
+    )
+    request_dir = Path(third.counted["investigation"]["request_dir"])
+    findings_map = [
+        {"finding": "V-1", "cycle": 1, "head": first.head, "defect_class": "dc-1"},
+        {"finding": "V-1", "cycle": 2, "head": second.head, "defect_class": "dc-1"},
+        {"finding": "V-1", "cycle": 3, "head": third.head, "defect_class": "dc-1"},
+        {"finding": "V-2", "cycle": 3, "head": third.head, "defect_class": "dc-2"},
+    ]
+    class_descriptions = {"dc-1": "欠陥の種類 1（合成入力）", "dc-2": "欠陥の種類 2（合成入力）"}
+    class_decisions = {"dc-1": "adopt", "dc-2": "reject"}
+    run_investigation(
+        ctx,
+        run,
+        request_dir,
+        third.head,
+        status="completed",
+        recommendation="fix_structure",
+        verdict="partially_adopt",
+        result_extra={
+            "findings_map": findings_map,
+            "defect_classes": [defect_class(key, text) for key, text in class_descriptions.items()],
+            "fix_origin": {
+                "introduced_by_previous_fix": 0,
+                "missed_by_previous_sweep": 0,
+                "other": 4,
+                "basis": "判断の記録の reason に起因の記載が無い（合成入力）",
+            },
+            "unreported_inputs": [],
+            "execution_requests": [],
+            "executions": [],
+            "design_check": None,
+            "unverified": UNVERIFIED_ITEMS,
+        },
+        verdict_extra={
+            "result": str(request_dir / "result.json"),
+            "reason": "dc-1 だけを採用する\n（合成入力）",
+            "applies_to_head": {
+                "head": third.head,
+                "value": "yes",
+                "basis": "調査の対象の HEAD と裁定の時点の HEAD が同じ（合成入力）",
+                "findings": [
+                    {"id": key, "value": "yes", "basis": "差分が根拠に触れない（合成入力）"} for key in class_decisions
+                ],
+            },
+            "classes": [
+                {"id": key, "decision": value, "reason": f"{key} の採否の理由（合成入力）"}
+                for key, value in class_decisions.items()
+            ],
+            "decided_at": "2026-11-28T00:00:00Z",
+        },
+    )
+
+    ctx.mark(rows, "構造修正を push して上限を 3 から 5 に延ばす", "cycle_end が受け付けられる")
+    structural_push(
+        ctx, run, third.round_number, third.head, third.decisions, investigation_dir=request_dir, pending=PENDING
+    )
+
+    def carried() -> list[dict[str, Any]]:
+        """A・B を引き継ぐ判断（state は fix のまま。判断 ID と sources は 3 回目と同じ）。"""
+        return [decision(ref, "fix", "inherited", "H:") for ref in (ref_a, ref_b)]
+
+    ctx.mark(rows, "4 回目は A・B を引き継ぐ", "cycle_end が受け付けられる")
+    ctx.verified_findings = [verified_finding(1, ref_a), verified_finding(2, ref_b)]
+    head4 = begin_cycle(ctx)
+    decisions4 = carried()
+    close_cycle(ctx, Cycle(run, next_round(ctx), head4, decisions4, tally(ctx, run, decisions4)))
+
+    # 5 回目: V-<n> は回ごとに付け直される番号なので並びを変え、新しい C に、
+    # 調査の時点で別の判断が使った V-1 を割り当てる
+    ctx.mark(rows, "5 回目は A・B を引き継ぎ、新しい C を足す", "cycle_end が受け付けられ、上限に達して終わる")
+    ctx.verified_findings = [
+        verified_finding(1, current_ref()),
+        verified_finding(2, ref_a),
+        verified_finding(3, ref_b),
+    ]
+    head5 = begin_cycle(ctx)
+    ref_c = fix_ref(head5)
+    decisions5 = [*carried(), required_fix(head5)]
+    close_cycle(ctx, Cycle(run, next_round(ctx), head5, decisions5, tally(ctx, run, decisions5)))
+
+    ctx.mark(rows, "終端の run を閉じて、終端の出力を読む", "loop-chain・status --run を読める")
+    finished = saved_run(run)
+    finish_run(ctx, run)
+    chained_status = chain_status(ctx, run) if ctx.entrance == "issue" else None
+    chained = record_chain(ctx, run) if ctx.entrance == "issue" else None
+    status = status_json(run)
+    launch = status["launch"]
+    final_limit = status["cycle_limit"]
+    readings = report_readings(ctx, [run], status, chained_status, chained)
+    records = read_cycle_records(run)
+
+    # 1. 終端
+    investigations_seen = [
+        (
+            item["role"],
+            item["state"],
+            item["result"]["recommendation"] if item["result"] is not None else None,
+            item["verdict"]["decision"] if item["verdict"] is not None else None,
+        )
+        for item in launch["investigations"]
+    ]
+    ctx.expect(
+        rows,
+        "延長を使い切って fixes_pushed・cycle_limit・未マージで終わる（extend-limit と同じ種類の終端）",
+        "outcome が fixes_pushed・ended_by が cycle_limit・merged が false、effective と consumed が 5、"
+        "調査が initial 1 件（completed・fix_structure・partially_adopt）",
+        {
+            "result": finished["result"],
+            "effective": final_limit["effective"],
+            "consumed": final_limit["consumed"],
+            "investigations": investigations_seen,
+        },
+        finished["result"] is not None
+        and finished["result"]["outcome"] == "fixes_pushed"
+        and finished["result"]["ended_by"] == "cycle_limit"
+        and finished["result"]["merged"] is False
+        and (final_limit["effective"], final_limit["consumed"]) == (5, 5)
+        and investigations_seen == [("initial", "completed", "fix_structure", "partially_adopt")],
+    )
+
+    # 2. 記録が、helper が SHA-256 を記録した時点のまま（終端の後に書き足していない）
+    investigated = launch["investigations"][0] if launch["investigations"] else None
+    hashed: dict[str, tuple[Any, Any]] = {
+        f"cycle-{number}.verified": (record["planning"]["verified_sha256"], record["planning"]["verified_file"])
+        for number, record in enumerate(records, 1)
+    }
+    if investigated is not None and investigated["result"] is not None and investigated["verdict"] is not None:
+        hashed["result"] = (investigated["result"]["result_sha256"], investigated["result"]["result_file"])
+        hashed["verdict"] = (investigated["verdict"]["verdict_sha256"], investigated["verdict"]["verdict_file"])
+    unchanged = {
+        name: isinstance(path, str) and recorded == LOOP.sha256_file(Path(path))
+        for name, (recorded, path) in hashed.items()
+    }
+    ctx.expect(
+        rows,
+        "確認済みの一覧（5 回分）・result.json・verdict.json が、helper が記録した SHA-256 のまま",
+        "cycle-1〜5 の verified・result・verdict の 7 件がすべて一致（true）",
+        unchanged,
+        len(unchanged) == 7 and all(unchanged.values()),
+    )
+
+    # 3. 項目 3 の報告対象（5 回目）の必須の Fix
+    ctx.expect_equal(
+        rows,
+        "最終報告の 3 の報告対象（launch.reviews の最後）の必須の Fix が、引き継いだ A・B と新しい C",
+        [ref_a, ref_b, ref_c],
+        readings[3].values.get("launch.reviews[-1].required"),
+    )
+
+    # 4. 読めない入力が無い
+    ctx.expect_equal(
+        rows,
+        "最終報告の 3・6 の入力に、読めない入力が無い（findings・findings_map・unverified の欄がある）",
+        {"3": [], "6": []},
+        {"3": readings[3].unreadable, "6": readings[6].unreadable},
+    )
+
+    # 5. 対応付けの材料を、その回の記録が指す保存先から読み戻す
+    def recorded_sources(cycle_number: int, ids: Sequence[str]) -> dict[str, Any] | None:
+        """その回の planning.comment_id が指す PR のコメントの判断の記録から、ids の判断の sources を読む。"""
+        if cycle_number > len(records):
+            return None
+        comment_id = records[cycle_number - 1]["planning"]["comment_id"]
+        body = next(
+            (c["body"] for c in ctx.env.gh.comments if comment_id is not None and int(c["id"]) == comment_id), None
+        )
+        if body is None:
+            return None
+        record = KIT.records.extract_record(body)
+        return {str(item["id"]): item["sources"] for item in record["decisions"] if item["id"] in ids}
+
+    def verified_sources(cycle_number: int) -> dict[str, Any] | None:
+        """その回の planning.verified_file の findings の id → sources。"""
+        if cycle_number > len(records):
+            return None
+        loaded = load_json_object(records[cycle_number - 1]["planning"]["verified_file"])
+        findings = loaded.get("findings") if loaded is not None else None
+        if not isinstance(findings, list):
+            return None
+        return {str(item["id"]): item["sources"] for item in cast(list[dict[str, Any]], findings)}
+
+    result_files: list[Any] = readings[3].values.get("result_files", [])
+    result_document = load_json_object(result_files[0] if result_files else None) or {}
+    read_classes = result_document.get("defect_classes")
+    ctx.expect_equal(
+        rows,
+        "3 回目（調査の対象）と 5 回目（報告対象）の判断の記録の sources・確認済みの一覧の findings と、"
+        "調査の findings_map・defect_classes を、helper の出力が指す保存先から読み戻せる"
+        "（A・B の参照は検出時の HEAD のまま、C の参照は 5 回目の HEAD）",
+        {
+            "cycle-3.decisions": {ref_a: [ref_a], ref_b: [ref_b]},
+            "cycle-3.verified": {"V-1": [ref_a], "V-2": [ref_b]},
+            "cycle-5.decisions": {ref_a: [ref_a], ref_b: [ref_b], ref_c: [ref_c]},
+            "cycle-5.verified": {"V-1": [ref_c], "V-2": [ref_a], "V-3": [ref_b]},
+            "findings_map": findings_map,
+            "defect_classes": class_descriptions,
+        },
+        {
+            "cycle-3.decisions": recorded_sources(3, [ref_a, ref_b]),
+            "cycle-3.verified": verified_sources(3),
+            "cycle-5.decisions": recorded_sources(5, [ref_a, ref_b, ref_c]),
+            "cycle-5.verified": verified_sources(5),
+            "findings_map": result_document.get("findings_map"),
+            "defect_classes": {
+                str(item["id"]): item["description"] for item in cast(list[dict[str, Any]], read_classes)
+            }
+            if isinstance(read_classes, list)
+            else None,
+        },
+    )
+
+    # 6. 種類の候補（報告対象の判断）。最終の分類ではない（裁定は 8 で読む）
+    candidates: dict[str, Any] = readings[3].values.get("defect_classes", {})
+    unclassified: list[str] = readings[3].values.get("unclassified", [])
+    ctx.expect_equal(
+        rows,
+        "report_readings の種類の候補が、A は dc-1、B は dc-2、新しい C は候補なし（未分類の候補にある）。"
+        "C は 5 回目の一覧で V-1 だが、過去の V-1 の対応（dc-1）を当てはめない",
+        {"A": ["dc-1"], "B": ["dc-2"], "C": None, "C が未分類の候補にある": True},
+        {
+            "A": candidates.get(ref_a),
+            "B": candidates.get(ref_b),
+            "C": candidates.get(ref_c),
+            "C が未分類の候補にある": ref_c in unclassified,
+        },
+    )
+
+    # 7. 引き継いだ判断は、以前のサイクルで対応付いた種類を引き継ぐので、未分類の候補に現れない
+    ctx.expect_equal(
+        rows,
+        "以前のサイクルで種類に対応付いた A・B が、report_readings の未分類の候補に現れない"
+        "（SKILL.md の項目 3: 同じ判断 ID が以前のサイクルで対応付いた種類も引き継ぐ）",
+        [],
+        [ref for ref in unclassified if ref in (ref_a, ref_b)],
+    )
+
+    # 8. 種類別の裁定と所見の適用可否を、verdict_files が指す verdict.json から読み戻す
+    verdict_files: list[Any] = readings[3].values.get("verdict_files", [])
+    verdict_document = load_json_object(verdict_files[0] if verdict_files else None) or {}
+    read_decisions = verdict_document.get("classes")
+    read_applies = cast(dict[str, Any], verdict_document.get("applies_to_head") or {}).get("findings")
+    ctx.expect_equal(
+        rows,
+        "verdict.json の種類別の採否（classes[].decision）と所見の適用可否（applies_to_head.findings）を読み戻せる",
+        {"classes": class_decisions, "applies_to_head.findings": {"dc-1": "yes", "dc-2": "yes"}},
+        {
+            "classes": {str(item["id"]): item["decision"] for item in cast(list[dict[str, Any]], read_decisions)}
+            if isinstance(read_decisions, list)
+            else None,
+            "applies_to_head.findings": {
+                str(item["id"]): item["value"] for item in cast(list[dict[str, Any]], read_applies)
+            }
+            if isinstance(read_applies, list)
+            else None,
+        },
+    )
+
+    # 9. 項目 6 の unverified（JSON として読んだ値で、順序と内容を比べる）
+    ctx.expect_equal(
+        rows,
+        "最終報告の 6 の unverified が、調査の result.json に書いた文字列の配列（改行・日本語を含む 2 件）と"
+        "順序・内容とも一致する",
+        UNVERIFIED_ITEMS,
+        readings[6].values.get("initial-1.unverified"),
+    )
+
+
 SCENARIOS: dict[str, Callable[[Context], None]] = {
     "no-streak": no_streak,
     "extend-limit": extend_limit,
@@ -2455,6 +2799,7 @@ SCENARIOS: dict[str, Callable[[Context], None]] = {
     "explicit-limit": explicit_limit,
     "no-extension": no_extension,
     "additional": additional,
+    "report-real-records": report_real_records,
 }
 
 

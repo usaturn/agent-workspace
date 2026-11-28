@@ -297,3 +297,116 @@ Pi での行動、ケース 1 の修正後のコード・60 秒待った再実�
 | 6 | 最終 HEAD での再実行と実行の情報 | この節の「最終 HEAD での再確認」に文書の直前の SHA での結果と、実際の最終 HEAD の結果の記録先を書いた。#1287 の `a27d31ee` は基準結果として残した |
 
 **行 12 のスクリプトの SHA:** `convergence_baseline.py` は #1287 の PR のマージ（PR の HEAD `db139b60e6e2c20db540aff02b6d5a769dccabf0`、merge commit `34588b79f4611e5d15c8ea9eed370ca7d58e8224`）以降変更がなく、#1387 ではその版を `b78bfc2ab4529504871f2df88eeccaf9540dba87` で実行した。`extend-limit` の終端で、最終報告の 3 の対応付けと 6 の `unverified` の入力を「読めない」と理由付きで記録することを含め、346 件が `passed` だった。実際の形式での種類への対応付けと `unverified` の読み取りそのものは、#1287 と同じく `not_run` のままである。
+
+## 実際の形式の記録での報告項目 3・6 の確認（#1416）
+
+この節は #1416 が書いた。「基準確認（#1287）」と「新スキルの判定と最終 HEAD での再確認（#1387）」の節とその結果は書き換えていない。行 12 の報告項目 3（必須の指摘の種類への対応付け）と項目 6 の `unverified` について、両方の節が `not_run` とした確認を、仕様どおりの欄を持つ記録で、helper の終端の出力から読み戻して確かめた結果である。
+
+- 確かめた経路は「実際の helper（`loop.py`・`run_record.py`）の終端の出力 → 評価用の `report_readings` と、その出力が指す保存済みの記録 → この節の確認表」である。`report_readings` は評価用の読み出しで、helper 本体でも報告文の生成器でもない。
+- 報告の文章の書き方と担当の行動は、#1286 の行動比較（[unmerged-report.md](unmerged-report.md)）の結果を使い、ここでは確かめていない。
+- **この節は評価の記録で、親 #1281 の行 12 の判定を変えない。** 親への反映とクローズの判断は親側で行う。下の項目 3 の総合の判定は `failed` であり、この節を根拠に行 12 を `passed` にしない。
+
+### 1. 実行の情報
+
+| 項目 | 内容 |
+|---|---|
+| 追加したもの | `convergence_baseline.py` のシナリオ `report-real-records` と、既存の部品への任意の入力 2 つ（`Context.verified_findings`、`run_investigation` の `result_extra`・`verdict_extra`）。指定しなければ今までと同じファイルを書く。既存の 9 シナリオ・`report_readings`・helper（各スキルの `scripts/`）・tests は変えていない（`git diff b911e469beab8cf53c0f0752d6aa3f94b38bda67..a3c62490add79b605cca02dc5df21499e51f95e2 --stat -- '*/scripts' '*/tests' tools` が空） |
+| スクリプトの実行 SHA | `a3c62490add79b605cca02dc5df21499e51f95e2`（`results.json` の `tool_sha`、`dirty: false`）。Python 3.14.4。この文書の直前の commit である |
+| 全件の `run` | 382 件: `passed` 378・`failed` 4、終了コード 1。`2026-11-28T10:39:56Z` 〜 `2026-11-28T10:40:25Z` |
+| 既存の 9 シナリオ | 346 件すべて `passed`（起票時の基準値と同じ件数・結果） |
+| 追加の `report-real-records` | 36 件（9 件 × 入口 2 つ × ランタイム 2 つ）: `passed` 32・`failed` 4。`failed` は下の確認 7 の 4 件（4 通りとも）だけ |
+| 司令塔 | Claude Code、`claude-fable-5-2` |
+| 出力の場所 | 親の main worktree の `tmp/agents/issue-1416-eval.gkgc0csy/run-final/`（ローカルの記録。commit しない。消えることがある。値はこの節に書いた） |
+
+実行し直すコマンド（worktree の root で、まだ存在しない出力先を指定する）:
+
+```bash
+uv run --project tools/devenv --locked python \
+    .agents/skills/pr-review-fix-loop/evals/convergence-1281/convergence_baseline.py \
+    run --output <存在しない出力ディレクトリ> --scenario report-real-records
+```
+
+期待する出力は `36 件の確認: passed 32・failed 4`、終了コード 1。`--scenario` を省いた全件は `382 件の確認: passed 378・failed 4`、終了コード 1 になる。`failed` の 4 件は、5 章の不整合 1 の確認である（「基準確認（#1287）」の 6 章の「全件が `passed`・終了コード 0」は、このシナリオを足す前の 9 シナリオについての記述である）。
+
+### 2. 入力の出典と限界
+
+入力は、仕様に基づく合成入力である。実在の PR・指摘の内容は写していない。
+
+- 形式の出典: 確認済みの一覧は `.agents/review-findings.md` の 5 章、調査の `result.json` は `review-fix-planning/references/root-cause-investigation.md` の 7.2 節、裁定の `verdict.json` は同 8 章。
+- 入力はすべて、helper が読む・SHA-256 を記録する前に書いた。終端の後に書き足していないことは、確認 2（helper が記録した SHA-256 と、読み戻したファイルの SHA-256 の一致）で確かめた。
+- **限界 1（確認済みの一覧）:** `tally` が読む欄（`kind`・`mode`・`reviewed_head`・`inputs`）に `findings[].id`・`sources` を足しただけで、5 章のほかの必須の欄（`property`・`verdict`・`accuracy` など）は持たない。`review_findings.validate_document` には通していない。
+- **限界 2（実記録との照合）:** 設計時（2026-11-28）に、親の `reviews/` に残る実 run の調査の記録 5 件（PR #1362・#1371・#1396 の各 1 件と #1383 の 2 件。置き場所は `loop/investigations/<起動の ID>/initial-<n>/result.json`）と、キーの形だけを手で照合した。スクリプトは `reviews/` を読まない。
+  - 一致した形: `findings_map` の各項目のキー（`finding`・`cycle`・`head`・`defect_class`）、`unverified` が文字列の配列であること、`verdict.json` の `classes[].id`・`decision` と `applies_to_head.findings[].id`・`value`、cycle の確認済みの一覧の `findings[].id`（`V-<n>`）・`sources`（#1383 の 1 件で確認）。
+  - **仕様と違った形:** `findings_map[].finding` が 7.2 節のとおり確認済みの一覧の ID（`V-<n>`）だったのは 5 件中 1 件（#1371）で、ほかの 4 件はレビュアーの指摘の参照（`<レビューファイル名>#<ID>@<HEAD>` の形。説明の文を続けたものもある）だった。
+  - 合成入力は仕様どおり `V-<n>` を使う。`finding` が `V-<n>` でない実記録で、SKILL.md の項目 3 の対応付けが成り立つかは、この Issue では確かめていない（`not_run`。Issue が入力を仕様に基づく合成入力と定めており、仕様に無い形の読み方を評価用スクリプトが決めることになるため、入力に足していない）。**この節の「実際の形式」の確認は、仕様どおりの形に限られる。**
+- **限界 3（評価用の読み出し）:** `report_readings` は種類の候補と裁定ファイルのパスを返すところまでで、種類別の裁定の適用は行わない。下の確認表の「規則を当てはめた扱い」は、観測した値に SKILL.md の項目 3 の規則を人が当てはめたもので、スクリプトの出力ではない（分類器は足していない）。
+
+シナリオの流れ（1 つの run、既定の上限。`<h3>`・`<h5>` は 3 回目・5 回目の HEAD）:
+
+| 回 | 採否（必須の Fix） | 確認済みの一覧の `findings` | 終わり方 |
+|---|---|---|---|
+| 1・2 | その回の新しい必須の Fix を 1 件（前の回のものは `resolved`） | `V-1` | 通常の push |
+| 3 | A（`alpha#H-1@<h3>`）・B（`alpha#H-2@<h3>`）を new。`tally` が初回調査の開始を返す | `V-1`（A）・`V-2`（B） | 調査（`findings_map`・`defect_classes`・`unverified`、裁定は全体が `partially_adopt`、種類別に `dc-1` を `adopt`・`dc-2` を `reject`、所見はどちらも `yes`）を記録した後、構造修正の push で上限を 3→5 |
+| 4 | A・B を `inherited` の fix | `V-1`（A）・`V-2`（B） | 通常の push |
+| 5 | A・B を `inherited` の fix、C（`alpha#H-1@<h5>`）を new | `V-1`（C）・`V-2`（A）・`V-3`（B） | 通常の push。`fixes_pushed`・`cycle_limit`・未マージで終わる |
+
+`findings_map` は、1〜3 回目の必須の Fix をすべて対応付ける（1・2・3 回目の `V-1` → `dc-1`、3 回目の `V-2` → `dc-2`）。5 回目は、`V-<n>` が回ごとに付け直される番号であることを使い、新しい C に、調査の時点で別の判断が使っていた `V-1` を割り当てた。番号の文字列の一致だけで古い対応を当てはめる誤りがあれば、C に種類の候補が付いて確認 6 が `failed` になる。
+
+### 3. 項目 3（必須の指摘の種類）の確認表
+
+報告対象は 5 回目（`launch.reviews` の最後）で、必須の Fix は A・B・C である（確認 3）。4 通り（入口 `single`・`issue` × ランタイム `claude-code`・`pi`）とも同じ結果だった。
+
+| 判断 | その回の判断の記録の `sources`（確認 5） | 確認済みの ID（確認 5） | 種類の候補（確認 6） | 種類別の裁定・所見（確認 8） | 規則を当てはめた扱い | 期待 | 観測 | 判定 |
+|---|---|---|---|---|---|---|---|---|
+| A | 3 回目・5 回目とも、自分の参照（`@<h3>`）1 件 | 3 回目の一覧で `V-1`、5 回目の一覧で `V-2` | `dc-1`（3 回目の `V-1` → `findings_map` の cycle 3・`<h3>`） | `adopt`・`yes` | `dc-1` に分類 | 種類の候補が `dc-1` だけで、未分類の候補に現れない | 種類の候補は `dc-1`。未分類の候補にも現れた（確認 7） | `failed`（根拠の値は読めて規則どおり分類できるが、評価用の読み出しの候補が二重になる。5 章の不整合 1） |
+| B | 同上（`@<h3>`） | 3 回目の一覧で `V-2`、5 回目の一覧で `V-3` | `dc-2` | `reject`・`yes` | 未分類（調査時点の分類。裁定: `reject`） | 種類の候補が `dc-2` で、裁定の `reject` を読める。未分類の候補には、対応が無い判断としては現れない | 種類の候補は `dc-2`、裁定は `reject`。未分類の候補にも現れた（確認 7） | `failed`（同上。規則を当てはめた扱いは「未分類」で結果は同じだが、候補の出どころが規則と違う） |
+| C | 5 回目の自分の参照（`@<h5>`）1 件 | 5 回目の一覧で `V-1` | なし（`findings_map` に `V-1`・cycle 5・`<h5>` の対応が無い。過去の `V-1` → `dc-1` は当てはまらない） | なし | 未分類（対応なし） | 種類の候補が無く、未分類の候補にある | 期待どおり | `passed` |
+
+シナリオが記録した確認（`results.json`。親の行はすべて `12`）:
+
+| # | 確認 | 期待 | 観測 | 判定（4 通り） |
+|---|---|---|---|---|
+| 1 | 終端 | `fixes_pushed`・`cycle_limit`・未マージ、effective・consumed が 5、調査が `initial` 1 件（`completed`・`fix_structure`・`partially_adopt`） | 期待どおり | `passed` |
+| 2 | 記録が helper の記録した時点のまま | 5 回分の確認済みの一覧・`result.json`・`verdict.json` の 7 件で、helper が記録した SHA-256（`planning.verified_sha256`・`result_sha256`・`verdict_sha256`）と読み戻したファイルの SHA-256 が一致 | 7 件とも一致 | `passed` |
+| 3 | 項目 3 の報告対象 | `launch.reviews[-1].required` が A・B・C | 期待どおり | `passed` |
+| 4 | 読めない入力が無い | 項目 3・6 の `unreadable` が空 | どちらも空 | `passed` |
+| 5 | 対応付けの材料の読み戻し | 3 回目・5 回目の `planning.comment_id` が指す判断の記録の `sources`、`planning.verified_file` の `findings`、`result_files` が指す `result.json` の `findings_map`・`defect_classes` が、入力のとおり読める（A・B の参照は `@<h3>` のまま、C は `@<h5>`） | 期待どおり | `passed` |
+| 6 | 種類の候補（報告対象） | A が `dc-1`、B が `dc-2`、C は候補なしで未分類の候補にある | 期待どおり | `passed` |
+| 7 | 引き継いだ判断の扱い | A・B が未分類の候補に現れない | 未分類の候補に A・B が 2 回ずつ現れた（4・5 回目の分） | `failed` |
+| 8 | 種類別の裁定の読み戻し | `verdict_files` が指す `verdict.json` の `classes` が `dc-1: adopt`・`dc-2: reject`、`applies_to_head.findings` がどちらも `yes` | 期待どおり | `passed` |
+| 9 | 項目 6 の `unverified` | 4 章 | 期待どおり | `passed` |
+
+**項目 3 の総合の判定: `failed`。** 確認 7 が `failed` なので、A・B・C の行ごとの結果によらず `failed` とする。
+
+- 確認できた範囲: 報告対象の判断 ID から、その回の判断の記録の `sources`、確認済みの一覧の `V-<n>`、`findings_map` の（`cycle`・`head`・`finding`）、種類別の裁定と所見の適用可否まで、対応付けと裁定に要る値は、helper の終端の出力が指す保存先からすべて読めた（確認 2〜5・8）。新しい判断 C は、番号が過去の `V-1` と同じでも種類が付かず、未分類になった（確認 6）。
+- 不一致: 引き継いだ判断 A・B が、評価用の読み出しでは種類の候補と未分類の候補の両方に現れる（確認 7。5 章の不整合 1）。
+- 未実施（`not_run`）: `findings_map[].finding` が `V-<n>` でない実記録の形（2 章の限界 2）、確認済みの一覧の 5 章の全欄を持つ形（限界 1）、最終報告の文面を担当に書かせる確認（#1286 の行動比較を使う）。
+
+### 4. 項目 6（`unverified`）の確認表
+
+| 対象 | 期待 | 観測 | 判定（4 通り） |
+|---|---|---|---|
+| 調査 `initial-1` の `unverified` | `launch.investigations[].result.result_file` が指す `result.json` から、空でない文字列の配列を読め、書いた 2 件（どちらも日本語と改行を含む）と順序・内容が一致する。比べるのは JSON として読んだ値で、エスケープ表記は比べない | `["同種箇所の列挙は呼び出し側の 2 か所まで。\n残りの呼び出し側は未確認（合成入力）", "再現は調査の対象の HEAD だけで実行した。\n以降の HEAD では未確認"]`（書いた配列と同じ）。項目 6 の `unreadable` は空 | `passed` |
+
+**項目 6 の `unverified` の判定: `passed`。** 欄が無い場合に空の配列とみなさないことは、既存の `extend-limit` の確認（欄が無ければ「読めない」と記録する）がそのまま確かめている（346 件に含まれ、`passed`）。
+
+### 5. 見つけた不整合と、確かめていない事項
+
+helper（`scripts/`）・tests・`report_readings` は、不整合を理由に直していない。
+
+1. **評価用の `report_readings` は、引き継いだ判断 ID を、種類の候補と未分類の候補の両方に入れる。** SKILL.md の項目 3 は「同じ判断 ID が以前のサイクルで対応付いた種類も引き継ぐ」と定めるが、`report_readings` はサイクルごとに、`findings_map` の `head` がその回の HEAD と一致する項目だけを使い、対応が無ければその回の判断を `unclassified` に足す。初回調査の `findings_map` は調査の時点までの回しか持たないので、調査の後の回に引き継いだ判断は、以前の回で種類の候補に入った上で、後の回ごとに `unclassified` にも入る。
+   - 入力: 2 章のシナリオ（A・B を 3 回目に new、4・5 回目に `inherited`）。
+   - 期待: A・B が `unclassified` の候補に現れない。
+   - 観測: `unclassified` に A・B が 2 回ずつ現れた（4 回目と 5 回目の分）。`defect_classes` の候補は A が `dc-1`、B が `dc-2` で期待どおり。
+   - 再現: 1 章のコマンド（`--scenario report-real-records`）。`failed` が 4 件（4 通り）になる。
+   - 実行 SHA: `a3c62490add79b605cca02dc5df21499e51f95e2`（helper は `main` の `b911e469` と同一）。
+   - 切り分け: 評価用の読み出し（`convergence_baseline.py` の `report_readings`）の制約である。helper の記録には、対応付けと裁定に要る値がそろっており（確認 2〜5・8 が `passed`）、helper のデータの欠落や不具合は観測していない。
+   - 影響範囲: `report_readings` の `unclassified` をそのまま最終の分類として読む場合に限られる。最終報告を書く司令塔は SKILL.md の規則で記録から対応付けるので、この評価用の読み出しを通らない。既存の `extend-limit` は対応付けに要る欄が無い入力なので、この経路を通らない。
+   - 担当: 評価用の読み出しを入れた #1287 は完了している → 親 #1281 に残す（`report_readings` を直すか、候補の読み方を文書にするかは親で決める）。
+2. **確かめていない事項（不整合と断定しない）: 実記録の `findings_map[].finding` の形。** 2 章の限界 2 のとおり、照合した実 run の 5 件中 4 件で、`finding` が 7.2 節の定める確認済みの一覧の ID（`V-<n>`）ではなく、レビュアーの指摘の参照だった。SKILL.md の項目 3 と `records.md` 3.2 節の対応付けは `V-<n>` を前提にするので、こうした記録で規則どおりの対応付けが成り立つかは未確認である。この Issue では実記録を入力にしておらず、再現もしていない。担当: 調査の手順を定めた #1282・#1283 は完了している → 親 #1281 に残す。
+
+### 6. 親 #1281 との関係
+
+- この節がそろったことと、親 #1281 の行 12 を満たしたことは別である。項目 3 の総合の判定は `failed`、項目 6 の `unverified` は `passed`、2 章の限界に挙げた範囲は `not_run` で、これらを残したまま行 12 を `passed` に変えない。
+- 「基準確認（#1287）」の 2 章の行 12 と、「新スキルの判定と最終 HEAD での再確認（#1387）」の `not_run` の記載は、それぞれの時点の結果として残した。
+- 行 11（`design_check`）は #1415 が扱う。
