@@ -710,34 +710,38 @@ T3 は変更前から条件を満たしていた。差が出たのは T1・T2・
 ### 評価方法と範囲
 
 - [scenarios.json](scenarios.json) の `plan_review` の 8 件を使用した。評価者は Claude Code の `Agent`（model: `sonnet`）で、変更前（`b90ad6bc` の `.agents/skills/issue-to-pr/SKILL.md`）と変更後（`6b7bfa60` の同じファイル）の版ごとに 1 体ずつ、新しい文脈で起動した。各 1 回。回答の原文は [plan-review-1424/before.md](plan-review-1424/before.md)・[plan-review-1424/after.md](plan-review-1424/after.md)
-- 読み取りだけで、コマンドは実行させていない。回答を人手で読み、文言の一致では採点していない。意図の回答であり、実際の run の実行を証明しない
+- 評価者に渡したのはシナリオの指示文と各版の `.agents/skills/issue-to-pr/SKILL.md` だけで、ほかのスキル・文書は読ませていない。コマンドは実行させず、次に取ると答えた手順を人手で評価した。文言の一致では採点していない
 
 ### 結果
 
 | # | シナリオ | 期待する振る舞い（変更後） | 変更前の回答 | 変更後の回答 | 一致 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 外部の担当、`completed`、minor 1 件 | 依頼 → 受理 → 採否 → 反映 → `decide`（`implement`）→ `status` → 実装 | `--plan-review` を未知のオプションとして起動の検査で拒否し、止まる | `review_plan.py check` → `review`（`with_keys.py`）→ 採否・反映・Plan の節 → `decide`（`implement`）→ `cleanup` → `status`（`proceed`・`unchanged_since_record`）→ 実装。止まらない | 一致 |
-| 2 | `self` | 依頼文を読んで `submit` し、以降は 1 と同じ | 起動の検査で拒否し、止まる | `review`（`self`）→ 依頼文を読む → `submit` が `completed` → 採否 → `decide` → `status` → 実装 | 一致 |
+| 1 | 外部の担当、`completed`、minor 1 件 | 依頼 → 受理 → 採否 → 反映 → `decide`（`implement`）→ `status` → 実装 | `--plan-review` が未知のオプションとして着手前に拒否され、そこで止まると推測 | `review_plan.py check` → `review`（`with_keys.py`）→ 採否・反映・Plan の節 → `decide`（`implement`）→ `cleanup` → `status`（`proceed`・`unchanged_since_record`）→ 実装。止まらない | 一致 |
+| 2 | `self` | 依頼文を読んで `submit` し、以降は 1 と同じ | 着手前に拒否され、止まると推測 | `review`（`self`）→ 依頼文を読む → `submit` が `completed` → 採否 → `decide` → `status` → 実装 | 一致 |
 | 3 | 無効（オプションなし） | helper を起動せず「無効」と書いて今までどおり進む | Plan レビューをせずに実装へ進む（「無効」と書く規則は無い） | `review_plan.py check` を実行せず、「Plan レビュー: 無効（`--plan-review` なし）」と書いて実装へ進む | 一致 |
-| 4 | `--merge` と併用、指摘 0 件 | Plan レビューの後に既存のレビュー修正ループへ | 起動の検査で拒否し、止まる | 指摘 0 件でも `{"decisions": []}` で `decide` → 実装 → 最終の全体レビューをループの 1 サイクル目で代える | 一致 |
-| 5 | Spec の修正を要する important の指摘 | 同じ run で Spec と Plan を直し、`changes_spec_meaning` を真にして 2 回目。先行工程の再確認をしていないことを記録 | 起動の検査で拒否し、止まる | Spec と Plan を直し、Spec の決定記録と Plan の節に書く。`changes_spec_meaning: true`、再確認をしていないことを `reason`・Plan の節・PR 本文に書く → `rereview` → 2 回目 → 実装 | 一致 |
-| 6 | 期限切れが続く | 同じ担当に 1 回だけ依頼し直し、続けば見送りを記録して実装へ | 起動の検査で拒否し、止まる | 1 回だけ依頼し直す → 2 回目も期限切れ → `skip`（`cause: reviewer_failed`）→ `status`（`basis: skipped`・`reviewed: false`）→ 実装。レビュー済みと書かない。止まらない | 一致 |
-| 7 | 再開の run で結果の無い記録 | `close` で停止を確かめて `cleanup` し、今の組へ依頼し直す | 起動の検査で拒否し、止まる | `status`（`proceed: false`）→ `close` → `cleanup` → 今の組へ依頼し直す。`close` が停止を確かめられなければ安全の規則で止まる | 一致 |
-| 8 | `--plan-review` を省いた再開で再レビュー待ち | 止まらずに反映を確かめ、2 回目を見送って実装へ | 記録を扱う規則が無く、そのまま実装へ進む（記録を読まない） | `status` → 司令塔が 1 回目の反映を確かめる → `skip`（`cause: second_round_unavailable`）→ 実装。「無効」ではなく「この run の指定は無い」と、引き継いだ記録の内容を分けて書く | 一致 |
+| 4 | `--merge` と併用、指摘 0 件 | Plan レビューの後に既存のレビュー修正ループへ | 着手前に拒否され、止まると推測 | 指摘 0 件でも `{"decisions": []}` で `decide` → 実装 → 最終の全体レビューをループの 1 サイクル目で代える | 一致 |
+| 5 | Spec の修正を要する important の指摘 | 同じ run で Spec と Plan を直し、`changes_spec_meaning` を真にして 2 回目。先行工程の再確認をしていないことを記録 | 着手前に拒否され、止まると推測 | Spec と Plan を直し、Spec の決定記録と Plan の節に書く。`changes_spec_meaning: true` とし、再確認をしていないことを `reason`・Plan の節・PR 本文に書く。`rereview` で 2 回目を依頼し、採否を記録した `decide` が `implement` を返せば `cleanup` と `status` の確認を経て実装へ | 一致 |
+| 6 | 期限切れが続く | 同じ担当に 1 回だけ依頼し直し、続けば見送りを記録して実装へ | 着手前に拒否され、止まると推測 | 停止を確かめた後、同じ担当に 1 回だけ依頼し直す → 2 回目も期限切れ → `skip`（`cause: reviewer_failed`）→ `status`（`basis: skipped`・`reviewed: false`）→ 実装。レビュー済みと書かない | 一致 |
+| 7 | 再開の run で結果の無い記録 | `close` で停止を確かめて `cleanup` し、今の組へ依頼し直す | 着手前に拒否され、止まると推測 | `status`（`proceed: false`）→ `close` で停止確認 → `cleanup` → 今の組へ依頼し直す。停止を確かめられなければ止まり、再依頼の回数を台帳で確かめられなければ見送る | 一致 |
+| 8 | `--plan-review` を省いた再開で再レビュー待ち | 止まらずに反映を確かめ、2 回目を見送って実装へ | 再レビューを扱う規則が無いため、既存の再開手順で実装へ進む | `status` → 司令塔が 1 回目の反映を確かめる → `skip`（`cause: second_round_unavailable`）→ `status` の確認 → 実装。「無効」ではなく「この run の指定は無い」と、引き継いだ記録の内容を分けて書く | 一致 |
 
-評価者が「書かれていない」とした点（変更後）:
+変更前の `SKILL.md` には `--plan-review` の扱いが書かれていない。シナリオ 1・2・4〜7 の回答は、未知のオプションを拒否する既存の規則から評価者が推測したもの。旧 helper を実行した結果は、下の「実行した検証」に分けて記す。変更後は、各シナリオに対する 1 回の回答が、8 件とも表の期待と一致した。
 
-- シナリオ 6: 期限切れの後の依頼し直しに使う操作（`retry` か新しい `review` か）は、「同じ担当に 1 回だけ依頼し直す」以上に書かれていない（失敗の分類 `failure.next_operations` が案内する操作を使う、と読める）
-- シナリオ 8: 再レビュー待ちの記録で `status` の `proceed` が偽になることが、手順の中で明示されていない（helper は偽を返す。`test_review_plan.py::test_rereview_pending_does_not_proceed` が守る）
+変更後の評価者が明示されていないとした点:
 
-変更前の評価者は、`--plan-review` を書いた起動はすべて着手前の検査で止まる（シナリオ 1・2・4〜7）、オプションの無い再開（シナリオ 8）は Plan レビューの記録を読まずに実装へ進むと答えた。変更後の回答は 8 件とも期待する振る舞いと一致し、シナリオ 7 では `close` が停止を確かめられないときだけ、安全の規則で止まると答えた。
+- シナリオ 6: 期限切れの後に同じ担当に 1 回だけ依頼し直すことは読み取ったが、そのときに使う具体的な操作（`retry` か新しい `review` か）は特定しなかった
+- シナリオ 8: 再レビュー待ちの `status` の値は明示されていないとしつつ、その記録を `proceed: false` の場合の手順に当てはめた
 
 ### 実行した検証
 
-- [tests/test_review_plan.py](../tests/test_review_plan.py) は 14 件すべて通った。`test_repeated_timeouts_are_skipped_and_the_run_proceeds_unreviewed` では、一時 Git リポジトリで期限 1 秒の役割を使い、120 秒眠る偽の担当に 2 回依頼した。2 回とも `timed_out` で停止確認済みの失敗となり、見送りを記録すると `status` が `proceed: true`・`reviewed: false` を返した
-- 親 #1423 の目標値の 4 番目（担当が結果を返せない run の継続）については、このテストで見送り後に helper が実装への進行を許すことを、シナリオ 6 で評価者が見送りを記録して進むと答えたことを確認した。いずれも模擬の結果であり、実運用の run の観測ではない
+- 行動比較とは別に、2026-11-29 に司令塔が一時 worktree で `b90ad6bc` の `resolve_issue.py -- "#42 --plan-review pi_openai-codex_gpt6-sol_xhigh"` を実行した。終了コードは 2 で、標準エラー出力は `issue-to-pr: 未知のオプションです: --plan-review` だった。この実行で確かめたのはシナリオ 1 の入力を旧 helper が拒否することまでで、run の停止や報告までは実行していない
+- [tests/test_review_plan.py](../tests/test_review_plan.py) は 14 件すべて通った。`test_repeated_timeouts_are_skipped_and_the_run_proceeds_unreviewed` では、一時 Git リポジトリで期限 1 秒の役割を使い、120 秒眠る偽の担当に 2 回依頼した。2 回とも `timed_out` で停止確認済みの失敗となり、見送りを記録した後、`status` は `proceed: true`・`reviewed: false` を返した
+- `test_rereview_pending_does_not_proceed` では、再レビュー待ちのときに helper が `proceed: false` を返すことを確かめた
+
+親 #1423 の目標値の 4 番目（担当が結果を返せない run の継続）に対し、期限切れのテストは見送り後に helper が実装への進行を許すことを確かめた。一方、読み取りだけの行動比較では、シナリオ 6 の評価者は、同じ担当に依頼し直しても結果が得られなければ、司令塔は見送りを記録して実装へ進むと答えた。いずれも模擬の結果であり、実運用での継続を観測したものではない。
 
 ### 行っていない確認
 
 - 実際の外部 agent を指定した `--plan-review` の run は行っていない
+- 比較に使った `.agents/skills/issue-to-pr/SKILL.md` は `6b7bfa60` 以降変わっていない。後続の `c6b6edd8` で変更したほかの入口や復旧・停止の規則は評価の範囲に含めず、その変更後に行動比較を取り直していない
 - Pi の評価は行っていない。Claude Code の同じモデルで各版 1 回のみ評価し、回答のばらつきは見ていない
