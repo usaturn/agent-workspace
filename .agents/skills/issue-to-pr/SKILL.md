@@ -1,7 +1,7 @@
 ---
 name: issue-to-pr
 description: "Issue の URL・#番号を指定して『着手して』『実装して PR まで』『推奨案で進めて』と依頼されたときに使う。PR の番号・URL、PR レビュー・レビュー指摘の修正計画、ボードの親 Issue からの子の選択には使わない。対応する PR がマージ済みの Issue は、入力の確認の後で issue-followup-after-merge に引き継ぐ。"
-argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]]... [--template PATH]]"
+argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--plan-review AGENT] [--merge [--max-cycles N] [--hold-action skip|fix] [--assign ROLE=AGENT[,AGENT]]... [--template PATH]]"
 ---
 
 # Issue to PR
@@ -26,6 +26,7 @@ argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-revi
 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--merge` という語が書かれているときだけ**。自然文の「マージまで」「マージして」は `--merge` として扱わない。モデルが自分でこのスキルを選んだ run で、`--merge` を補わない。停止後に会話の中の自然文で再開するときは、「会話の中の自然文による再開」の条件を満たすときだけ、最初の起動のメッセージに書かれた `--merge` を引き継ぎ、再開の指示の自然文からは足さない。
 - ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`）は、pr-review-fix-loop の `start` と名前・値・意味が同じで、`--merge` と一緒のときだけ受け付ける。**利用者が書いたものだけを、書いた順に渡す。**既定値を足さない（ループの既定はサイクルの上限 3、Hold は `skip`、レビュアーは agent-runner の設定どおり）。停止後に会話の中の自然文で再開するときは、「会話の中の自然文による再開」の条件を満たすときだけ、最初の起動のメッセージに書かれたループ用オプションを引き継ぎ、再開の指示の自然文からは足さない。
+- `--plan-review` と独立で、書く位置は問わない。`--merge` の後ろに書かれた `--plan-review` とその値もループには渡さない。
 - 上流の base（`upstream:<branch>`）の run では、`--merge` を適用しない（2 章の 5）。`--merge` が指定されていたら、指定された事実と適用しなかった事実・理由を Spec の決定記録と最終報告に書き、`--merge` が無い run として続ける。以降の「`--merge` のとき」は、この run を含まない。`main` 以外の base（`--base`・ボードの指定）でも、`main` と同じ経路で `--merge` を適用してマージする。
 - `--merge` が無い run は、PR の作成（`ci_required = true` の登録先は CI green の確認）で終わる。ループもマージもしない。最終報告で、`/pr-review-fix-loop <PR>`（Pi は `/skill:pr-review-fix-loop <PR>`）で続けられることを 1 行で伝える。尋ねて止まらない。base が既定の branch 以外の PR では、単独起動のループは base を照合せず Issue も閉じないので、マージ後に `/issue-followup-after-merge <Issue>` で Issue を閉じることも添える。
 
@@ -34,7 +35,7 @@ argument-hint: "<Issue> [--implement AGENT] [--spec-review AGENT] [--design-revi
 Plan の Task を実装する担当は、agent-runner の `workflows.issue` の `implement` で決まる（雛形 `.devcontainer/agent-runner.toml` < `--implement`）。雛形の既定は `self` で、このセッション（司令塔）が自分で実装する（runner を起動しない）。外部の担当に任せるときは、`--implement <agent>` でその回だけ指定するか、いつも使う構成として PR で雛形の同じ節の `agents` を書き換える（外部の担当は runner を起動して実装する）。`--implement self` は既定と同じである。
 
 - `--implement AGENT` は、その回だけ一次担当を置き換える。値は agent-runner の設定にある agent 名か `self`。`fallback` は設定のものを保つ。停止後に会話の中の自然文で再開するときは、「会話の中の自然文による再開」の条件を満たすときだけ、最初の起動のメッセージに書かれた `--implement` を引き継ぎ、再開の指示の自然文からは足さない。
-- `--merge` の有無と関係なく使え、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならない
+- `--merge`・`--plan-review` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、`--plan-review` の値にもならない。
 - ループ用オプションの `--assign implement=...` はレビュー修正の担当（`workflows.fix` の `implement`）であり、Plan の実装の担当ではない。ループ用オプションの `--template` も Plan の実装の担当の決定には使わない
 
 ### `--spec-review`
@@ -44,7 +45,7 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--spec-review` という語と値が書かれているときだけ**（`--merge` と同じ規則）。自然文のレビュー依頼（「Spec を X にレビューさせて」など）は `--spec-review` として扱わず、Pi の入口を案内するときにも足さない。モデルが自分でこのスキルを選んだ run で、`--spec-review` を補わない。停止後に会話の中の自然文で再開するときは、「会話の中の自然文による再開」の条件を満たすときだけ、最初の起動のメッセージに書かれた `--spec-review` を引き継ぎ、再開の指示の自然文からは足さない。
 - 値は agent-runner の設定にある agent 名か `self`（このセッション自身がレビューする）。その run だけに効き、設定ファイルは書き換えない。
 - 雛形 `.devcontainer/agent-runner.toml` に `spec-review` の割り当ては無い。雛形に `[workflows.issue.assignments.spec-review]` があっても、それだけでは Spec レビューは有効にならない。雛形のこの節に `fallback` が明示されていれば保つ（`--implement` と同じ）。
-- `--merge`・`--implement` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、`--implement` の値にもならない。
+- `--merge`・`--implement`・`--plan-review` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、`--implement`・`--plan-review` の値にもならない。
 - ループ用オプションの `--assign` は PR レビュー・レビュー修正の担当であり、Spec レビューの担当ではない。ループ用オプションの `--template` も Spec レビューの担当の決定には使わない。
 - `--spec-review` が無い run は、Spec レビューを行わない。代わりに brainstorming の builder check を brainstorming の手順どおり行う（4 章の 4）。
 
@@ -55,9 +56,21 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--design-review` という語と値が書かれているときだけ**（`--merge` と同じ規則）。自然文のレビュー依頼（「設計もレビューして」など）は `--design-review` として扱わず、Pi の入口を案内するときにも足さない。モデルが自分でこのスキルを選んだ run で、`--design-review` を補わない。停止後に会話の中の自然文で再開するときは、「会話の中の自然文による再開」の条件を満たすときだけ、最初の起動のメッセージに書かれた `--design-review` を引き継ぎ、再開の指示の自然文からは足さない。
 - 値は agent-runner の設定にある agent 名か `self`（このセッション自身がレビューする）。その run だけに効き、設定ファイルは書き換えない。雛形に `fallback` が明示されていれば保つ。
 - 雛形 `.devcontainer/agent-runner.toml` に `design-review` の割り当ては無い。雛形に `[workflows.issue.assignments.design-review]` があっても、それだけでは設計レビューは有効にならない。
-- `--merge`・`--implement`・`--spec-review` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、`--implement`・`--spec-review` の値にもならない。
+- `--merge`・`--implement`・`--spec-review`・`--plan-review` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、`--implement`・`--spec-review`・`--plan-review` の値にもならない。
 - ループ用オプションの `--assign`・`--template` は、設計レビューの担当の決定に使わない。
 - `--design-review` が無い run は、設計レビューを行わない。
+
+### `--plan-review`
+
+`--plan-review AGENT` は、Plan を保存し実行方式を記録した後、実装の前に、Plan と Spec の組を指定した担当にレビューさせる指示である（以下、Plan レビュー。手順は「Plan のレビュー」）。`--plan-review=AGENT` の形でも書ける。担当は agent-runner の `workflows.issue` の `plan-review` で、一次担当（`agents`）を `--plan-review` の値で置き換える。
+
+- 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--plan-review` という語と値が書かれているときだけ**（`--merge` と同じ規則）。自然文のレビュー依頼（「Plan もレビューして」など）は `--plan-review` として扱わず、Pi の入口を案内するときにも足さない。モデルが自分でこのスキルを選んだ run で、`--plan-review` を補わない。停止後に会話の中の自然文で再開するときは、「会話の中の自然文による再開」の条件を満たすときだけ、最初の起動のメッセージに書かれた `--plan-review` を引き継ぎ、再開の指示の自然文からは足さない。
+- 値は agent-runner の設定にある agent 名か `self`（このセッション自身がレビューする）。その run だけに効き、設定ファイルは書き換えない。雛形に `fallback` が明示されていれば保つ。
+- 雛形 `.devcontainer/agent-runner.toml` に `plan-review` の割り当ては無い。雛形に `[workflows.issue.assignments.plan-review]` があっても、それだけでは Plan レビューは有効にならない。
+- `--merge`・`--implement`・`--spec-review`・`--design-review`・`--base` と独立で、書く位置は問わない。`--merge` の後ろに書いてもループ用オプションにならず、ほかのオプションの値にもならない。
+- ループ用オプションの `--assign`・`--template` は、Plan レビューの担当の決定に使わない。
+- `--plan-review` が無い run は、新しい Plan レビューを依頼しない。再開の run で引き継いだ記録があれば、指定の有無によらず「Plan のレビュー」の再開の手順に従い、その記録の続きを行う。
+- 決定記録・PR 本文に「Plan レビュー: 無効（`--plan-review` なし）」と書くのは、新しい依頼も引き継いだ記録の続きも行わない run だけとする。指定は無いが引き継いだ記録の続きを行った run では、「この run の指定は無い（`--plan-review` なし）」と引き継いだ記録の内容（実施済みの回数・採否・見送り）を分けて書く。実施したレビューを無効と書かない。
 
 ### `--base`
 
@@ -65,7 +78,7 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--base` と値が書かれているときだけ**（`--merge` と同じ規則）。自然文の「dev 向けに」は `--base` として扱わず、モデルが補わない。会話の中の自然文で再開するときは、次の節の条件を満たすときだけ、最初の起動の指定を引き継ぐ。
 - 値は対象リポジトリの `origin` にある branch 名で、tag・revision 式・完全な ref・`origin` 以外の remote は対象外だが、上流を宣言した登録先の一般 Issue に限り `upstream:<branch>` を指定できる（2 章の 5「上流の branch を base に指定したとき」）。`upstream:` の base の run には、branch 名（`upstream:main` を含む）によらず `--merge`・レビュー修正ループ・`finalize.py`・Issue の close を適用しない。指定が無いときの既定は `main` で、登録先ごとの既定は無い。ボードの子では 2 章の 5 でほかの指定元とも照合する。
-- `--merge`・`--implement`・`--spec-review`・`--design-review` と独立で、書く位置は問わない。`main` 以外の base でも `--merge` を適用する（上流の base を除く）。
+- `--merge`・`--implement`・`--spec-review`・`--design-review`・`--plan-review` と独立で、書く位置は問わない。`main` 以外の base でも `--merge` を適用する（上流の base を除く）。
 - `--base` またはボードの指定で base を決めた run では、規則より具体的な利用者の指示として、AGENTS.md と `.agents/projects/<name>.md` の「`origin/main` から worktree を作る」を `base.json` に記録した base（その SHA）に読み替える。未指定の run は今の規則のままとする。
 
 ### 会話の中の自然文による再開
@@ -99,7 +112,7 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
 - `INPUT` は最初の起動の原文のまま使い、語を足さず、減らさず、並べ替えない。書かれていない `--merge`・レビューのオプション・`--base`・既定値は補わない。
 - 2 章の最初から行う（`resolve_issue.py`、ボードの親の判定、実行記録の準備、各オプションの検査、`survey`、競合・所有権の確認）。前回の検査結果は使い回さない。
 - 回答の原文は「この run の依頼の文」として扱う（4 章の再開の手順が回答を探す最初の場所）。
-- 引き継いだオプション（`resolve_issue.py` の `merge`・`implement`・`spec_review`・`design_review`・`base` に対応）は最初の起動での利用者の指定として扱い、司令塔の判断や既定の適用とはしない。
+- 引き継いだオプション（`resolve_issue.py` の `merge`・`implement`・`spec_review`・`design_review`・`plan_review`・`base` に対応）は最初の起動での利用者の指定として扱い、司令塔の判断や既定の適用とはしない。
 
 **当たらないとき:** オプションを引き継いだ run を始めない。オプションの無い run も勝手に始めない。
 
@@ -115,7 +128,7 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
 
 **記録:** 引き継いだ run は、次を残す。
 
-- **Spec の決定記録:** 新しい Spec なら決定記録の項目、引き継いだ Spec なら「再開（<日付>）」の節に、「オプションの引き継ぎ」を書く。最初の起動の引数の原文（コードブロックでそのまま）、再開の指示の原文、確かめた根拠（停止の報告の実行記録の URL と `record.url` の一致など、条件 4 の照合結果、回答が答えた問いまたは再開の指示であること、`resolve_issue.py` の結果の一致）、引き継いだオプション（`resolve_issue.py` の `merge`・`implement`・`spec_review`・`design_review`・`base`）を残す。
+- **Spec の決定記録:** 新しい Spec なら決定記録の項目、引き継いだ Spec なら「再開（<日付>）」の節に、「オプションの引き継ぎ」を書く。最初の起動の引数の原文（コードブロックでそのまま）、再開の指示の原文、確かめた根拠（停止の報告の実行記録の URL と `record.url` の一致など、条件 4 の照合結果、回答が答えた問いまたは再開の指示であること、`resolve_issue.py` の結果の一致）、引き継いだオプション（`resolve_issue.py` の `merge`・`implement`・`spec_review`・`design_review`・`plan_review`・`base`）を残す。
 - **実行記録:** 5 章の request の `tasks` に 1 件、`会話の中の再開: 最初の起動のオプションを引き継いだ（引数の原文: <最初の起動の引数の原文>。根拠: 停止の実行記録 <URL> への同じ会話での回答）` を加える。`minutes` は条件を確かめるのにかかった実測時間とし、ほかの Task の時間と重ねて数えない。引数は利用者が書いた原文を、パスの値も含めて置き換えずに `tasks[].name` に入れる。コメント表示では `run_record.py` が記号をエスケープするが、司令塔は原文を加工しない。実行記録は Issue のコメントとして公開され、そこにも引数の原文をそのまま載せる。秘密情報は既存の投稿前の検査（Gitleaks）が止める。停止の実行記録の URL が無いとき（未投稿）は、根拠を「この会話の停止の報告（実行記録は未投稿）」と書き、照合したローカルのパスは載せない。
 - **`ANSWERS`:** 引き継ぐと決めたら、2 章の対象確定直後に行う「実行記録の準備」の直後（設定検査より前）に、その run の `ANSWERS`（`RECORD_SESSION` の既存の `answers.json`）を書く。`confirm_record` と `answers` は、4 章の「受け取った回答の記録（`ANSWERS`）」の規則どおりに決める。再開の指示の原文はこの run の依頼の文として `answers` に入れ、前回の run のセッションにある回答も同じ規則で入れる。`inherited_options` に `{"original_arguments": "<最初の起動の引数の原文>", "grounds": "<確かめた根拠>"}` を入れる。後で `ANSWERS` 全体を書き直しても、このキーはそのまま残す。Spec・Plan が決まり、利用者の判断として扱った回答を決定記録に書いた後は、`repository`・`issue` と `inherited_options` を保ち、`confirm_record` を `null`、`answers` を空の配列にして `ANSWERS` を書き直す。Spec の保存前に競合・先行条件・設定の検査で止まった run でも、何を引き継ぎ、何を根拠にしたかが残る。Spec を作った、または引き継いだ run では、上の決定記録にも書く。
 - `answers.json` の `inherited_options` と Spec の決定記録は、後から判断を確かめるための記録である。次の run がオプションを決めるためには読まない。根拠にするのは、条件 2 のとおり、会話に残る利用者のメッセージの原文だけである。
@@ -125,7 +138,7 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
 ## 2. 入力・所有者・競合の確認
 
 1. **必須:** `repository-ownership` と作業対象に適用される AGENTS.md を読む。`repository-ownership` の route check で、作業する場所の登録先を確認する。Issue の内容による担当と入力先が一致しなければ停止し、別 repo の同番号を推測しない。
-2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。`INPUT` は、**利用者が書いた引数の先頭から、Issue の参照とオプション（`--implement` とその値、`--spec-review` とその値、`--design-review` とその値、`--base` とその値、`--merge`、ループ用オプションとその値）のうち最後のものまでを、書かれたまま切り出した文字列**である。その後ろに続く自然文（「推奨案で進めて」など）は含めない。1 つの文字列として渡し、語を足したり並べ替えたりしない。最後の Issue・オプションより前に自然文があれば、取り除かずにそのまま渡す。helper の拒否（exit 2）は、下の「着手前の確認の拒否の扱い」で原因を分けてから停止を判断する。例: 引数が `#12 --merge --max-cycles 2 推奨案で進めて` なら、`INPUT` は `#12 --merge --max-cycles 2`。
+2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。`INPUT` は、**利用者が書いた引数の先頭から、Issue の参照とオプション（`--implement` とその値、`--spec-review` とその値、`--design-review` とその値、`--plan-review` とその値、`--base` とその値、`--merge`、ループ用オプションとその値）のうち最後のものまでを、書かれたまま切り出した文字列**である。その後ろに続く自然文（「推奨案で進めて」など）は含めない。1 つの文字列として渡し、語を足したり並べ替えたりしない。最後の Issue・オプションより前に自然文があれば、取り除かずにそのまま渡す。helper の拒否（exit 2）は、下の「着手前の確認の拒否の扱い」で原因を分けてから停止を判断する。例: 引数が `#12 --merge --max-cycles 2 推奨案で進めて` なら、`INPUT` は `#12 --merge --max-cycles 2`。
    - `planning-parallel-issues` で親 Issue から子を選択してこのスキルへ引き継ぐ場合は、親選択を依頼する自然文は除き、**選んだ子の完全 URL の後ろに、利用者が元のメッセージで指定したオプションの文字列（順序・値・相対位置を保持）をそのまま続けた文字列**を `INPUT` とする。書かれていない `--merge`・レビューオプション・`--base`・既定値を補わず、不正なオプション・不足値・重複も修復せずに渡す。helper が拒否したら下の「着手前の確認の拒否の扱い」に従う。
 
    ```bash
@@ -134,7 +147,7 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
 
    - 受け付ける表記: `https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`（`projects.toml` の名前。ワークスペースはリポジトリ名の部分）、`#N`。どれも `projects.toml` に登録されたリポジトリだけ
    - `#N`: **現在の checkout の origin** で解決する。どのリポジトリかを番号で推測しない。
-   - 成功: exit 0、`repo/name/number/url/title/body/merge/implement/spec_review/design_review/base` の JSON。`merge` は `--merge` が無ければ `null`、あれば `{"loop_args": [...]}`（`start` に足す引数の列。パスは絶対パス）。`implement` は `--implement` の値か `null`。`spec_review` は `--spec-review` の値か `null`。`design_review` は `--design-review` の値か `null`。`base` は `--base` の値か `null`。**最初に `repo` と `title` を利用者に表示する。**失敗: exit 2、stderr（`--merge` なしのループ用オプション、未知のオプション、`--merge`・`--implement`・`--spec-review`・`--design-review`・`--base` の重複、値の無い `--implement`・`--spec-review`・`--design-review`・`--base`、`--base` の不正な branch 名、`--fresh-review` を含む）。失敗時は副作用に進まず、下の「着手前の確認の拒否の扱い」に従う。
+   - 成功: exit 0、`repo/name/number/url/title/body/merge/implement/spec_review/design_review/plan_review/base` の JSON。`merge` は `--merge` が無ければ `null`、あれば `{"loop_args": [...]}`（`start` に足す引数の列。パスは絶対パス）。`implement` は `--implement` の値か `null`。`spec_review` は `--spec-review` の値か `null`。`design_review` は `--design-review` の値か `null`。`plan_review` は `--plan-review` の値か `null`。`base` は `--base` の値か `null`。**最初に `repo` と `title` を利用者に表示する。**失敗: exit 2、stderr（`--merge` なしのループ用オプション、未知のオプション、`--merge`・`--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--base` の重複、値の無い `--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--base`、`--base` の不正な branch 名、`--fresh-review` を含む）。失敗時は副作用に進まず、下の「着手前の確認の拒否の扱い」に従う。
    - `gh issue view` の成功だけでは Issue と証明できない。helper は返された URL の `/pull/`・不一致・closed を拒否する。
    - **ボードの親の直接入力の判定（実行記録の準備より前）:** `resolve_issue.py` 成功 JSON の `body` のコードフェンス外・行頭に親 board 開始マーカー `<!-- planning-parallel-issues:board:` がある（かつ子マーカー `<!-- planning-parallel-issues board:... -->` ではない）ことを確認した場合、このスキルは親からの子の選択や親丸ごとの実装を担当しないため、**4 章の実行記録の準備・設定検査（`check-options` 等）・worktree・claim に進む前に対象外として案内のみで停止する**。親を丸ごと実装せず、自動で親選択へも戻らない。利用者に `planning-parallel-issues`（Pi の `/sp-*`・`/skill:*` 限定セッションでは `/skill:planning-parallel-issues` 等）で子を選ぶか、実装したい子の URL・`#番号` を直接指定して再開するよう案内して終える。なお、子マーカー `<!-- planning-parallel-issues board:... -->` がある子、native Sub Issue があるだけの通常 Issue、コードフェンスや引用内の例としてマーカーが書かれているだけの Issue はこの対象外判定で止めない。
    - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。求められないとき、登録された `path` に何も無い（clone が無いだけ）なら、`project_clone` が案内する `prepare <name>` を 1 回実行してから `project_clone` をやり直す（AGENTS.md の「clone が無ければ」の手順）。`path` に別のリポジトリやファイルがある、`prepare` が失敗した、またはやり直しても求められないときは、下の「着手前の確認の拒否の扱い」に従う。入力・所有者を確定できずに止まる場合は、session・ledger を作らない。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧でプロジェクトを検査したことにしない。
@@ -177,6 +190,13 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
      ```
 
      exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason`（設定に無い agent、`fallback` と同じ名前の agent、`design-review` の役割の `writes = true` など）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
+   - 続けて、`--merge` の有無と関係なく、この run の Plan レビューの指定（1 章の `--plan-review`）を確認する。`plan_review` が `null` なら `review_plan.py check` を実行しない。雛形に `plan-review` の節があっても新しいレビューは依頼しない。Spec の決定記録には、引き継いだ記録の続きを行わない run だけ「Plan レビュー: 無効（`--plan-review` なし）」と書く。引き継いだ記録の続きを行う run は 1 章の記録の書き方に従う。`null` でなければ、`--plan-review <plan_review の値>` を付けて Plan レビューの担当（`workflows.issue` の `plan-review`）を検査する。
+
+     ```bash
+     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_plan.py" check --plan-review <plan_review の値>
+     ```
+
+     exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason`（設定に無い agent、`fallback` と同じ名前の agent、`plan-review` の役割の `writes = true` など）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
 3. 本文、全ページのコメント、依存関係を読む。Issue の本文・コメントが利用者に留保された判断（1 章。「未決事項」に残る利用者への問い、明示の承認の要求）を未解決のまま残していれば、推奨案での委任では代用せず停止する。「エージェントに任せる事項」に当たる判断は、止まる理由にしない。
 4. まず対象の checkout で remote 追跡 ref を更新してから `issue-followup-after-merge` の `survey` を実行し、既存の関連 PR（マージ済み・open）と資源を振り分ける。`STATE` の置き場所（`STATE_SESSION`）と `--resume-state` の規則は `.agents/skills/issue-followup-after-merge/SKILL.md` の 2 章に従う。
 
@@ -194,7 +214,7 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
    | `initial` | `STATE_SESSION` は以降使わないため `uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${STATE_SESSION:?}"` で削除し、従来どおり下の残りの検査（コメントの担当、未完了の先行 Issue など）を行って続ける |
    | `open_pr` | 停止の前に、下の「着手前の確認の拒否の扱い」に従い `survey` を 1 回取り直し、新しい `route` に従う。関連 PR が残れば `STATE` を残し、完全パスを報告し、下の案内のとおり PR の URL と base で再開を案内する |
    | `blocked` | 従来どおり止まり、`STATE` を残して完全パスと `survey` の理由（資源のパス・branch・SHA・分類）を報告する。ただしボード子（`<!-- planning-parallel-issues board:... -->`）で、`survey` の `related_prs` に `MERGED` の PR が無く、`survey` の理由が既存の worktree・branch（`dirty`・`unknown`）だけで claim が無いときに限り、止まる前に下の検査の「既存 worktree、ローカル・remote branch」の再利用の判定に進み、安全に再利用できると確認できなければ止まる（確認できて続けるときは、`initial` の行と同じく `STATE_SESSION` を `uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${STATE_SESSION:?}"` で削除する）。一般 Issue でも、`resume_check` が `inherit` で、`survey` の理由が既存の worktree・branch（`dirty`・`unknown`）だけで claim が無いときに限り、`related_prs` に `MERGED` が無ければその停止だけを免除する（下の「一般 Issue の `route` と `resume_check` の順」に従い、残りの検査と 2 章の 5 を省略しない）。`MERGED` の PR がある、claim がある、または停止理由に `dirty`・`unknown` 以外の分類の資源があるときは、他者の作業かマージ後の残作業で、この run が引き継ぐ根拠が無いため免除しない（条件 3）。マージ後の残作業は資源を整理するか前の `STATE` を引き継いで `issue-followup-after-merge` で進めるよう案内する |
-   | `followup` | `.agents/skills/issue-followup-after-merge/SKILL.md` をファイルとして読み、3 章（残作業の切り分け）から続ける。解決・検査済みのオプション（`implement`・`spec_review`・`design_review`・`merge.loop_args`）と準備済みの実行記録をそのまま持ち込む。マージ済みの資源が残っていることを理由に止まらない。引き継ぎ先でも `issue-to-pr` の `$SKILL_DIR` は `ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）、`followup.py` は `FOLLOWUP_DIR`（`$PARENT/.agents/skills/issue-followup-after-merge`）として使い分ける |
+   | `followup` | `.agents/skills/issue-followup-after-merge/SKILL.md` をファイルとして読み、3 章（残作業の切り分け）から続ける。解決・検査済みのオプション（`implement`・`spec_review`・`design_review`・`plan_review`・`merge.loop_args`）と準備済みの実行記録をそのまま持ち込む。マージ済みの資源が残っていることを理由に止まらない。引き継ぎ先でも `issue-to-pr` の `$SKILL_DIR` は `ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）、`followup.py` は `FOLLOWUP_DIR`（`$PARENT/.agents/skills/issue-followup-after-merge`）として使い分ける |
 
    **一般 Issue の `route` と `resume_check` の順:** 一般 Issue では、4 章の「実行記録の準備」で保持した `adopt`・`resume_check` の結果と `survey` の `route` を次の順に見る（ボードの子には適用しない）。
    1. `open_pr`: `adopt` の終了コード 1 や `resume_check` の結果にかかわらず、その行に従って `survey` を取り直す。`open_pr` のままなら実際の `baseRefName` で案内して止まる。別の `route` になったら、その結果で以下の順に進む。
@@ -243,7 +263,7 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
 
 `base_info.py` は拒否時（argparse の usage エラーを除く）に stdout の `rejection` で `target`（拒否した対象）、`errors`（検査の全エラー）、`preserved`（保全した記録・資源）、`next_operations`（次に取れる正規の操作とその条件）を返す。`next_operations` が空なら、helper の中で続ける正規の操作は無い。司令塔が入力を組み立て直す場合は、元の指定を変えず、拒否された操作で新たな記録や起動が無かったことを確かめる。`resume_check.py` は `stop` のとき `reasons`・`resources`・`checks` で検出した全エラーと資源を返す。終了コード 2 で JSON が無いときは stderr を読む。停止の報告には、実際に当たった分岐、根拠、保全したものと使えなかった手段を残す。
 
-- **`resolve_issue.py`・`loop.py check-options`・`implement_task.py check`・`review_spec.py check`・`review_design.py check`（A-1・A-4）:** 終了コード 2 の拒否を読み、司令塔が `INPUT` の切り出しや引数の並べ方を誤っただけなら、利用者の指定を変えず組み立てだけを直し、同じ検査をやり直す（(a)。同じ訂正は繰り返さない）。未知・重複・値の無いオプション、`--merge` なしのループ用オプション、設定に無い agent、未登録のリポジトリ、PR や closed の参照など、利用者の指定そのものが拒否された場合は、指定を読み替えると別の run になるため条件 4 で止まる。未登録のリポジトリから別の登録先を推測しない。設定・雛形の不整合（`agents` が 2 つ以上、役割の `writes` の不一致、`fallback` と同じ名前の agent など）は作業範囲外の設定を書き換えず、理由を報告して条件 4 で止まる。`resolve_issue.py` で読み取りが一時的に失敗した場合は「停止時の報告」に従い、間をおいて 1 回だけ実行し直す。
+- **`resolve_issue.py`・`loop.py check-options`・`implement_task.py check`・`review_spec.py check`・`review_design.py check`・`review_plan.py check`（A-1・A-4）:** 終了コード 2 の拒否を読み、司令塔が `INPUT` の切り出しや引数の並べ方を誤っただけなら、利用者の指定を変えず組み立てだけを直し、同じ検査をやり直す（(a)。同じ訂正は繰り返さない）。未知・重複・値の無いオプション、`--merge` なしのループ用オプション、設定に無い agent、未登録のリポジトリ、PR や closed の参照など、利用者の指定そのものが拒否された場合は、指定を読み替えると別の run になるため条件 4 で止まる。未登録のリポジトリから別の登録先を推測しない。設定・雛形の不整合（`agents` が 2 つ以上、役割の `writes` の不一致、`fallback` と同じ名前の agent など）は作業範囲外の設定を書き換えず、理由を報告して条件 4 で止まる。`resolve_issue.py` で読み取りが一時的に失敗した場合は「停止時の報告」に従い、間をおいて 1 回だけ実行し直す。
 - **司令塔の登録の拒否（`loop.py check-options`・`controller_runtimes.py resolve`）:** 司令塔の runtime 名の写し違いなら、正しい名前で同じ検査をやり直す。未登録の司令塔は登録と対応が要るので、自分で登録せずに条件 4 で止まる。自己レビューに対応していない司令塔への `self-review` の `self` の割り当ても条件 4 とし、pr-review-fix-loop の「ランタイムごとの違い」の「司令塔の登録と自己レビュー」の書き方で再開のコマンドを案内する。どちらも worktree・claim・PR の前に止まる。
 - **ボードの親の判定（A-2）:** 2 章 2 の案内のみとし、司令塔は子の選択を自動でやり直さない。親からの子の選択は担当外であり、この範囲のまま実装に進めない（条件 4）。
 - **`project_clone`・`prepare`（A-3）:** 初回の `prepare` がネットワークや API の一時的な原因で失敗したら、司令塔は登録された `path` に何も作られていないことを確かめ、間をおいて 1 回だけ `prepare` を実行し直し、成功したら `project_clone` をやり直す。`path` に別のリポジトリ・ファイルがある場合や、やり直しても登録先の checkout を確定できない場合は、他者の物を退かしたり未確認の checkout を使ったりせず、条件 3 で止まる。
@@ -1388,9 +1408,9 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 
 ## ランタイムごとの違い
 
-- **Claude Code:** `/issue-to-pr <Issue> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge ...]`。スラッシュコマンドの引数（`ARGUMENTS`）から、2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときは、モデル自身の判断で `--merge`・`--spec-review`・`--design-review` を追加しない（ただし、親 Issue から子を選択して継続するときに、利用者が元のメッセージで明示したオプションをそのまま忠実に引き渡すことは許容する）。会話の中の自然文による再開では、1 章の「会話の中の自然文による再開」の条件を満たすときだけ最初の起動のオプションを引き継ぐ。pr-review-fix-loop は `disable-model-invocation: true` なので、Skill ツールで起動せず、5 章のとおりファイルとして読む。`--spec-review` のときは、brainstorming の builder check の subagent（`Agent` ツール）を起動しない（4 章の 4 の Spec レビューで代える）。`--spec-review` が無いときは、brainstorming のとおり `Agent` ツールで builder check の subagent を起動してよい（`--design-review` のある run では、brainstorming の中では起動せず、設計レビューの `continue` の後に反映後の Spec に対して起動する）。`--spec-review self` でも、`Agent` ツールでレビューさせない（このセッション自身がレビューする）。`--design-review self` でも同じで、`Agent` ツールで設計レビューさせない。設計レビューは builder check の代わりにならない（`--spec-review` が無ければ、設計レビューの後に builder check を `Agent` ツールで行う）。
-- **すべてのランタイム:** `--spec-review` を書いた run では、Pi の `/sp-brainstorm`・`/skill:issue-to-pr`・`/skill:planning-parallel-issues` から入った run でも、Spec レビュー（4 章の 4）を同じ手順で行う。opt-in と、ランタイムの承認・ツール制限は変えない。`--design-review` を書いた run も、Pi の入口から入った run でも、設計レビュー（4 章の 3 と「設計のレビュー」）を同じ手順で行う。
+- **Claude Code:** `/issue-to-pr <Issue> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--plan-review AGENT] [--merge ...]`。スラッシュコマンドの引数（`ARGUMENTS`）から、2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときは、モデル自身の判断で `--merge`・`--spec-review`・`--design-review`・`--plan-review` を追加しない（ただし、親 Issue から子を選択して継続するときに、利用者が元のメッセージで明示したオプションをそのまま忠実に引き渡すことは許容する）。会話の中の自然文による再開では、1 章の「会話の中の自然文による再開」の条件を満たすときだけ最初の起動のオプションを引き継ぐ。pr-review-fix-loop は `disable-model-invocation: true` なので、Skill ツールで起動せず、5 章のとおりファイルとして読む。`--spec-review` のときは、brainstorming の builder check の subagent（`Agent` ツール）を起動しない（4 章の 4 の Spec レビューで代える）。`--spec-review` が無いときは、brainstorming のとおり `Agent` ツールで builder check の subagent を起動してよい（`--design-review` のある run では、brainstorming の中では起動せず、設計レビューの `continue` の後に反映後の Spec に対して起動する）。`--spec-review self` でも、`Agent` ツールでレビューさせない（このセッション自身がレビューする）。`--design-review self`・`--plan-review self` でも同じで、`Agent` ツールで設計レビューや Plan レビューをさせない。設計レビューは builder check の代わりにならない（`--spec-review` が無ければ、設計レビューの後に builder check を `Agent` ツールで行う）。
+- **すべてのランタイム:** `--spec-review` を書いた run では、Pi の `/sp-brainstorm`・`/skill:issue-to-pr`・`/skill:planning-parallel-issues` から入った run でも、Spec レビュー（4 章の 4）を同じ手順で行う。opt-in と、ランタイムの承認・ツール制限は変えない。`--design-review` を書いた run も、Pi の入口から入った run でも、設計レビュー（4 章の 3 と「設計のレビュー」）を同じ手順で行う。`--plan-review` を書いた run も、2 章の 2 の `review_plan.py check` で `plan_review` の値を検査し、「Plan のレビュー」の手順で進める。
 - **完了通知の有無によらない操作:** Pi など完了通知の無いランタイムでも、`loop-chain`・`loop-chain-status`・`pr-create` は同じ手順で前景で実行し、終了コードと出力を確認してから次に進む。
-- **Pi:** `/skill:issue-to-pr` の引数（または明示 `/skill:planning-parallel-issues` で親から選択した子の完全 URL と利用者の元オプション）から、2 章の規則で `INPUT` を切り出す。`/sp-brainstorm` から入るときは、Issue の直後にオプションを続ける（`/sp-brainstorm <Issue URL> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] issue-to-pr を使い、推奨案で進めて途中で止めずに PR まで作成せよ`）。`--merge`・`--spec-review`・`--design-review` は利用者の入力にその語があるときだけ有効で、`INPUT` は `/sp-brainstorm` の引数から同じ規則で切り出す。1 章の入口を案内するときも、利用者が書いた `--implement`・`--spec-review`・`--design-review`・`--merge`・ループ用オプションだけを含める。`/sp-*`・`/skill:*` 限定のセッションでは自然文の再開でも入口の案内で終える。それ以外の明示入口から始めた会話では、1 章の「会話の中の自然文による再開」に従う。
+- **Pi:** `/skill:issue-to-pr` の引数（または明示 `/skill:planning-parallel-issues` で親から選択した子の完全 URL と利用者の元オプション）から、2 章の規則で `INPUT` を切り出す。`/sp-brainstorm` から入るときは、Issue の直後にオプションを続ける（`/sp-brainstorm <Issue URL> [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--plan-review AGENT] [--merge [ループ用オプション]] issue-to-pr を使い、推奨案で進めて途中で止めずに PR まで作成せよ`）。`--merge`・`--spec-review`・`--design-review`・`--plan-review` は利用者の入力にその語があるときだけ有効で、`INPUT` は `/sp-brainstorm` の引数から同じ規則で切り出す。1 章の入口を案内するときも、利用者が書いた `--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--merge`・ループ用オプションだけを含める。`/sp-*`・`/skill:*` 限定のセッションでは自然文の再開でも入口の案内で終える。それ以外の明示入口から始めた会話では、1 章の「会話の中の自然文による再開」に従う。
 - **`--controller-model`・`--controller-runtime`:** `--controller-runtime` は司令塔のランタイムの小文字の名前で、`.agents/scripts/controller_runtimes.py` に登録した名前（Claude Code なら `claude-code`、Pi なら `pi`、agy なら `agy`。ほかのランタイムは pr-review-fix-loop の「起動」の規則に従う）。`--controller-model`（`controller_runtimes.py resolve` では `--model`）は pr-review-fix-loop の「ランタイムごとの違い」の方法で得た現在の値で、得られなければ省く（Pi は pi-model-name のスキルで `PI_PROVIDER` と `PI_MODEL` を確かめる。agy は利用者が依頼の文か会話で伝えた slug だけを使い、無ければ省いて `agy-unobserved` で進める）。モデルを得られないことだけを理由に止まらない。
 - **司令塔の登録と自己レビュー:** 未登録の司令塔と、自己レビューに対応していない司令塔への `self-review` の `self` の割り当ては、2 章の 2 の `check-options`（`merge` が `null` の run は `controller_runtimes.py resolve` で未登録だけ）が終了コード 2 で拒否する。worktree・claim・PR の前に止まり、扱いは 2 章の「着手前の確認の拒否の扱い」と pr-review-fix-loop の「ランタイムごとの違い」の「司令塔の登録と自己レビュー」に従う。agy の司令塔は登録済みで自己レビューにも対応しているので、既定の `self-review = self` のまま進める。
