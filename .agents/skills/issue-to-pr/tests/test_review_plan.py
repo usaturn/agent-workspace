@@ -342,6 +342,23 @@ def test_repeated_timeouts_are_skipped_and_the_run_proceeds_unreviewed(fx: Fixtu
     assert outcome["pair_matches"] is True
 
 
+def test_result_submitted_after_the_skip_is_not_read_as_skipped(fx: Fixture) -> None:
+    mod = plan_module()
+    started = mod.review(fx.config(), fx.request(mod), None)
+    review_dir = Path(started["review_dir"])
+    mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
+    result = fx.tmp / "result.json"
+    result.write_text(
+        json.dumps(completed("minor") | {key: started[key] for key in ("review_id", "spec_sha256")}),
+        encoding="utf-8",
+    )
+    assert mod.submit(review_dir, result)["state"] == "completed"
+
+    outcome = mod.status(fx.plan, fx.spec)
+    assert outcome["proceed"] is False
+    assert outcome["basis"] is None
+
+
 def test_decision_for_another_spec_is_not_read_as_this_pair(fx: Fixture) -> None:
     mod = plan_module()
     summary = fx.run_external(mod, fx.scenario("first", completed("minor")))

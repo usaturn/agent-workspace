@@ -697,6 +697,11 @@ def skip(plan_path: Path, spec_path: Path, repository: Path, record_path: Path) 
     }
 
 
+_UNDECIDED = "the completed review has no decisions"
+_NEEDS_JUDGMENT = "the decisions require judgment"
+_REREVIEW_PENDING = "a re-review is pending"
+
+
 def _implementation_decision(review_dir: Path) -> tuple[dict[str, Any] | None, str | None, str | None]:
     try:
         (review_dir / "review.json").lstat()
@@ -711,12 +716,21 @@ def _implementation_decision(review_dir: Path) -> tuple[dict[str, Any] | None, s
         raise ReviewInputError("the result does not match the Plan review request")
     decisions = _plan_decision_record(review_dir)
     if decisions is None:
-        return None, None, "the completed review has no decisions"
+        return None, None, _UNDECIDED
     if decisions["next"] == "rereview":
-        return None, None, "a re-review is pending"
+        return None, None, _REREVIEW_PENDING
     if decisions["next"] == "stop":
-        return None, None, "the decisions require judgment"
+        return None, None, _NEEDS_JUDGMENT
     return decisions, request.paired_spec_path, None
+
+
+def _skip_still_applies(reason: str | None, record: dict[str, Any]) -> bool:
+    """見送りの後にその回の結果・採否が記録されたら、古い見送りは使わない。"""
+    if reason in (_UNDECIDED, _NEEDS_JUDGMENT):
+        return False
+    if reason == _REREVIEW_PENDING:
+        return record.get("round") == 2
+    return True
 
 
 def _status_basis(
@@ -774,7 +788,11 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
         if latest is not None:
             _, path = latest
             record = _read_record(path)
-            if record is not None and record["last_review"] == last_review:
+            if (
+                record is not None
+                and record["last_review"] == last_review
+                and _skip_still_applies(outcome["reason"], record)
+            ):
                 recorded_spec = record["spec_path"]
                 if not isinstance(recorded_spec, str) or record.get("by") != "controller":
                     raise ReviewInputError("invalid Plan review skip record")
