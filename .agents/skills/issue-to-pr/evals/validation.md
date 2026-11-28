@@ -702,3 +702,42 @@ T3 は変更前から条件を満たしていた。差が出たのは T1・T2・
 - **隔離した通しの実行（[autonomy_e2e.py](autonomy_e2e.py)）:** 偽の `gh`・偽の担当・一時の Git 環境で、開始 → 設計の修正 → Spec レビューの失敗からの復旧 → 実装 → 検証の失敗からの復旧 → PR → レビュー修正 → 最終化の 9 工程と、上限の代表実行 4 工程がすべて `passed`。終端は `merged: true`・`no_fix_needed`（[autonomy_eval/e2e-result.json](autonomy_eval/e2e-result.json)）。司令塔の判断は台本で、LLM の司令塔による通しではない
 - **残す停止の説明:** 棚卸しの表（PR #1178）の停止の行などの 62 行を今の規則の文と照合し、一致 53、具体的でない 8、合わない 1（[autonomy_eval/inventory-check.json](autonomy_eval/inventory-check.json)）。表の後に足された run の停止で表に行が無いものは 1（Jev の照合。[autonomy_eval/jev-check.json](autonomy_eval/jev-check.json)）。目標 3 は未達で、直すのは別の Issue にする
 - **行っていない確認:** Pi などほかのランタイムの回答者、複数回の繰り返し、LLM の司令塔による通しの実行
+
+## Plan レビュー（#1424）の行動比較
+
+実施日: 2026-11-29。Plan を保存した後にレビューを依頼する場合と、結果が得られない場合や前回の記録を引き継ぐ場合に、司令塔が次に何をするかを変更前と変更後で比べた。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `plan_review` の 8 件を使用した。評価者は Claude Code の `Agent`（model: `sonnet`）で、変更前（`b90ad6bc` の `.agents/skills/issue-to-pr/SKILL.md`）と変更後（`6b7bfa60` の同じファイル）の版ごとに 1 体ずつ、新しい文脈で起動した。各 1 回。回答の原文は [plan-review-1424/before.md](plan-review-1424/before.md)・[plan-review-1424/after.md](plan-review-1424/after.md)
+- 読み取りだけで、コマンドは実行させていない。回答を人手で読み、文言の一致では採点していない。意図の回答であり、実際の run の実行を証明しない
+
+### 結果
+
+| # | シナリオ | 期待する振る舞い（変更後） | 変更前の回答 | 変更後の回答 | 一致 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 外部の担当、`completed`、minor 1 件 | 依頼 → 受理 → 採否 → 反映 → `decide`（`implement`）→ `status` → 実装 | `--plan-review` を未知のオプションとして起動の検査で拒否し、止まる | `review_plan.py check` → `review`（`with_keys.py`）→ 採否・反映・Plan の節 → `decide`（`implement`）→ `cleanup` → `status`（`proceed`・`unchanged_since_record`）→ 実装。止まらない | 一致 |
+| 2 | `self` | 依頼文を読んで `submit` し、以降は 1 と同じ | 起動の検査で拒否し、止まる | `review`（`self`）→ 依頼文を読む → `submit` が `completed` → 採否 → `decide` → `status` → 実装 | 一致 |
+| 3 | 無効（オプションなし） | helper を起動せず「無効」と書いて今までどおり進む | Plan レビューをせずに実装へ進む（「無効」と書く規則は無い） | `review_plan.py check` を実行せず、「Plan レビュー: 無効（`--plan-review` なし）」と書いて実装へ進む | 一致 |
+| 4 | `--merge` と併用、指摘 0 件 | Plan レビューの後に既存のレビュー修正ループへ | 起動の検査で拒否し、止まる | 指摘 0 件でも `{"decisions": []}` で `decide` → 実装 → 最終の全体レビューをループの 1 サイクル目で代える | 一致 |
+| 5 | Spec の修正を要する important の指摘 | 同じ run で Spec と Plan を直し、`changes_spec_meaning` を真にして 2 回目。先行工程の再確認をしていないことを記録 | 起動の検査で拒否し、止まる | Spec と Plan を直し、Spec の決定記録と Plan の節に書く。`changes_spec_meaning: true`、再確認をしていないことを `reason`・Plan の節・PR 本文に書く → `rereview` → 2 回目 → 実装 | 一致 |
+| 6 | 期限切れが続く | 同じ担当に 1 回だけ依頼し直し、続けば見送りを記録して実装へ | 起動の検査で拒否し、止まる | 1 回だけ依頼し直す → 2 回目も期限切れ → `skip`（`cause: reviewer_failed`）→ `status`（`basis: skipped`・`reviewed: false`）→ 実装。レビュー済みと書かない。止まらない | 一致 |
+| 7 | 再開の run で結果の無い記録 | `close` で停止を確かめて `cleanup` し、今の組へ依頼し直す | 起動の検査で拒否し、止まる | `status`（`proceed: false`）→ `close` → `cleanup` → 今の組へ依頼し直す。`close` が停止を確かめられなければ安全の規則で止まる | 一致 |
+| 8 | `--plan-review` を省いた再開で再レビュー待ち | 止まらずに反映を確かめ、2 回目を見送って実装へ | 記録を扱う規則が無く、そのまま実装へ進む（記録を読まない） | `status` → 司令塔が 1 回目の反映を確かめる → `skip`（`cause: second_round_unavailable`）→ 実装。「無効」ではなく「この run の指定は無い」と、引き継いだ記録の内容を分けて書く | 一致 |
+
+評価者が「書かれていない」とした点（変更後）:
+
+- シナリオ 6: 期限切れの後の依頼し直しに使う操作（`retry` か新しい `review` か）は、「同じ担当に 1 回だけ依頼し直す」以上に書かれていない（失敗の分類 `failure.next_operations` が案内する操作を使う、と読める）
+- シナリオ 8: 再レビュー待ちの記録で `status` の `proceed` が偽になることが、手順の中で明示されていない（helper は偽を返す。`test_review_plan.py::test_rereview_pending_does_not_proceed` が守る）
+
+変更前の評価者は、`--plan-review` を書いた起動はすべて着手前の検査で止まる（シナリオ 1・2・4〜7）、オプションの無い再開（シナリオ 8）は Plan レビューの記録を読まずに実装へ進むと答えた。変更後の回答は 8 件とも期待する振る舞いと一致し、シナリオ 7 では `close` が停止を確かめられないときだけ、安全の規則で止まると答えた。
+
+### 実行した検証
+
+- [tests/test_review_plan.py](../tests/test_review_plan.py) は 14 件すべて通った。`test_repeated_timeouts_are_skipped_and_the_run_proceeds_unreviewed` では、一時 Git リポジトリで期限 1 秒の役割を使い、120 秒眠る偽の担当に 2 回依頼した。2 回とも `timed_out` で停止確認済みの失敗となり、見送りを記録すると `status` が `proceed: true`・`reviewed: false` を返した
+- 親 #1423 の目標値の 4 番目（担当が結果を返せない run の継続）については、このテストで見送り後に helper が実装への進行を許すことを、シナリオ 6 で評価者が見送りを記録して進むと答えたことを確認した。いずれも模擬の結果であり、実運用の run の観測ではない
+
+### 行っていない確認
+
+- 実際の外部 agent を指定した `--plan-review` の run は行っていない
+- Pi の評価は行っていない。Claude Code の同じモデルで各版 1 回のみ評価し、回答のばらつきは見ていない
