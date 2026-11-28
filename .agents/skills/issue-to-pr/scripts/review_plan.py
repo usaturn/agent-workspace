@@ -14,11 +14,13 @@ import difflib
 import importlib.util
 import json
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import ValidationError, model_validator
 
@@ -29,10 +31,10 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.agent_runner import Config, ConfigError, RunnerError  # noqa: E402
+from tools.agent_runner import Config, ConfigError, RunnerError, liveness  # noqa: E402
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.models import Assignment  # noqa: E402
-from tools.agent_runner.workspace import CheckoutAuditError  # noqa: E402
+from tools.agent_runner.workspace import CheckoutAuditError, require_auditable_checkouts  # noqa: E402
 
 
 def _load_review_spec() -> Any:
@@ -107,6 +109,18 @@ class PlanDecision(review_spec._Strict):
 
 class PlanDecisions(review_spec._Strict):
     decisions: list[PlanDecision]
+
+
+class RecoveryItem(review_spec._Strict):
+    means: review_spec.Text
+    result: review_spec.Text
+
+
+class SkipRecord(review_spec._Strict):
+    cause: Literal["reviewer_failed", "second_round_unavailable", "record_unreadable", "budget"]
+    reason: review_spec.Text
+    recovery: list[RecoveryItem]
+    not_checked: list[review_spec.Text]
 
 
 def read_request(path: Path) -> review_spec.ReviewRequest:
@@ -221,19 +235,6 @@ def compose_prompt(
     return "\n".join(lines)
 
 
-def _completed_result(review_dir: Path) -> review_spec.ReviewResult:
-    record = review_spec._result_record(review_dir)
-    if record.get("state") != "completed":
-        raise ReviewInputError("decisions need a completed review")
-    try:
-        result = review_spec.ReviewResult.model_validate(record.get("result"))
-    except ValidationError as error:
-        raise ReviewInputError(f"invalid result: {review_spec._fields(error)}") from None
-    if result.status != "completed":
-        raise ReviewInputError("decisions need a completed review")
-    return result
-
-
 def _reviewed_pair(review_dir: Path, reviewed_sha256: str) -> dict[str, str]:
     pair_bytes = review_spec._read_spec(review_dir / PLAN_REVIEW.copy_name)
     if review_spec._sha256(pair_bytes) != reviewed_sha256:
@@ -243,7 +244,9 @@ def _reviewed_pair(review_dir: Path, reviewed_sha256: str) -> dict[str, str]:
 
 def _previous(ledger: Path, pair_text: str) -> dict[str, Any]:
     review_dir = review_spec._last_decided(ledger)
-    result = _completed_result(review_dir)
+    state, result = review_spec.effective(review_dir)
+    if state != "completed" or result is None or result.status != "completed":
+        raise ReviewInputError("the previous review is not completed")
     decisions_record = review_spec.effective_decisions(review_dir)
     if decisions_record is None:
         raise ReviewInputError("the previous review has no effective decisions")
@@ -297,7 +300,7 @@ def review(
     def admit(_plan_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
         return review_spec._review_admission(PLAN_REVIEW, request, assignment, assignment_change_reason)
 
-    return review_spec.start(
+    payload = review_spec.start(
         PLAN_REVIEW,
         config,
         request,
@@ -310,6 +313,7 @@ def review(
         continue_from=continue_from,
         adapter_loader=adapter_loader,
     )
+    return _with_recorded_skip(payload)
 
 
 def retry(
@@ -319,9 +323,10 @@ def retry(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
-    return review_spec.retry_review(
+    payload = review_spec.retry_review(
         PLAN_REVIEW, config, review_dir, runner_dir, compose=_plan_composer, adapter_loader=adapter_loader
     )
+    return _with_recorded_skip(payload)
 
 
 def rerequest(
@@ -335,7 +340,7 @@ def rerequest(
     def admit(plan_path: Path, _assignment: Assignment, _reason: str | None) -> int:
         return review_spec.next_round(ledger_dir(plan_path), plan=True)
 
-    return review_spec.rerequest_review(
+    payload = review_spec.rerequest_review(
         PLAN_REVIEW,
         config,
         review_dir,
@@ -345,10 +350,15 @@ def rerequest(
         compose=_plan_composer(request),
         adapter_loader=adapter_loader,
     )
+    return _with_recorded_skip(payload)
 
 
 def submit(review_dir: Path, result_path: Path) -> dict[str, Any]:
-    return review_spec.submit(review_dir, result_path, PLAN_REVIEW)
+    return _with_recorded_skip(review_spec.submit(review_dir, result_path, PLAN_REVIEW))
+
+
+def explain(review_dir: Path) -> dict[str, Any]:
+    return _with_recorded_skip(review_spec.explain(review_dir, PLAN_REVIEW))
 
 
 def _decision_target(review_dir: Path) -> tuple[Path, dict[str, Any] | None, list[Path]]:
@@ -386,7 +396,9 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         or review_dir.parent.resolve() != ledger_dir(Path(request.spec_path)).resolve()
     ):
         raise ReviewInputError("the review does not belong to this Plan ledger")
-    result = _completed_result(review_dir)
+    state, result = review_spec.effective(review_dir)
+    if state != "completed" or result is None or result.status != "completed":
+        raise ReviewInputError("decisions need a completed review")
     review_id, reviewed_sha256 = review_spec._expected(stored)
     if (result.review_id, result.spec_sha256) != (review_id, reviewed_sha256):
         raise ReviewInputError("the result does not match the review request")
@@ -456,6 +468,353 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     return {**outcome, **review_spec.redecision_guidance(next_step)}
 
 
+_RECORD_ERRORS = (OSError, ValueError, RecursionError, KeyError, TypeError)
+
+
+def _read_record(path: Path) -> dict[str, Any] | None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ReviewInputError(f"{path.name} must be a regular file")
+    return review_spec._read_object(path)
+
+
+def _ledger_reviews(ledger: Path) -> list[Path]:
+    try:
+        mode = ledger.lstat().st_mode
+    except FileNotFoundError:
+        return []
+    if not stat.S_ISDIR(mode):
+        raise ReviewInputError("the Plan review ledger must be a real directory")
+    return review_spec._reviews(ledger)
+
+
+def _plan_decision_record(review_dir: Path) -> dict[str, Any] | None:
+    # 決め直しがあっても、両方を読んで壊れた採否を見逃さない。
+    first = _read_record(review_dir / "decisions.json")
+    second = _read_record(review_dir / "redecision.json")
+    effective = second if second is not None else first
+    if effective is not None and effective.get("next") not in ("implement", "rereview", "stop"):
+        raise ReviewInputError("the Plan review decisions have no valid next step")
+    return effective
+
+
+def _check_unreadable_stop(review_dir: Path, stored: dict[str, Any]) -> liveness.StopCheck:
+    existing = review_spec._read_close_record(review_dir)
+    if existing is not None:
+        check = existing.check
+    else:
+        runner_dir = review_spec._runner_directory(stored)
+        owner = liveness.ProcessStamp.model_validate(stored.get("owner"))
+        check = review_spec._check_close_stop(runner_dir, owner, "unconfirmed_stop")
+    if check is None or check.state != "stopped":
+        raise ReviewInputError(review_spec.STOP_UNRESOLVED)
+    return check
+
+
+def _skip_result(review_dir: Path, unreadable: list[str], stop_checks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    try:
+        stored = review_spec._request_of(review_dir)
+        mode = stored.get("mode")
+        if mode not in ("self", "external"):
+            raise ReviewInputError("the Plan review has no valid mode")
+    except _RECORD_ERRORS as error:
+        raise review_spec.AdmissionRejected(
+            review_spec.failure_reason(error), check="invalid_record", target_dir=review_dir
+        ) from None
+
+    path = review_dir / "review.json"
+    try:
+        record = _read_record(path)
+    except _RECORD_ERRORS:
+        if mode == "external":
+            try:
+                check = _check_unreadable_stop(review_dir, stored)
+            except _RECORD_ERRORS:
+                raise review_spec._unresolved(review_spec.STOP_UNRESOLVED, review_dir, close_only=True) from None
+            stop_checks.append({"review_dir": str(review_dir), "check": check.model_dump(mode="json")})
+        record = None
+    else:
+        if record is None and mode == "external":
+            raise review_spec._unresolved("the external review has no result: run close", review_dir, close_only=True)
+    if record is None:
+        unreadable.append(str(path))
+    else:
+        try:
+            # 停止判定は結果の mode を読むので、依頼と食い違う結果は使わない。
+            if record.get("mode") != mode:
+                raise ReviewInputError("the result has a different mode from the request")
+            unresolved = review_spec._stop_unresolved(review_dir, record)
+        except _RECORD_ERRORS as error:
+            raise review_spec.AdmissionRejected(
+                review_spec.failure_reason(error), check="invalid_record", target_dir=review_dir
+            ) from None
+        if unresolved:
+            raise review_spec._unresolved(review_spec.STOP_UNRESOLVED, review_dir, close_only=True)
+    return record
+
+
+def skip_admission(plan_path: Path, spec_path: Path, repository: Path, *, cause: str | None) -> dict[str, Any]:
+    """見送りの条件を、起動の条件とは別に検査する。文書の版は見送りを書くときに読む。"""
+    try:
+        require_auditable_checkouts(repository)
+    except CheckoutAuditError as error:
+        raise review_spec.AdmissionRejected(
+            "checkout_audit: registered checkouts cannot be audited before skipping",
+            check="checkout_audit",
+            findings=[review_spec._format_error("checkout_audit", item.path, item.reason) for item in error.findings],
+            operations=[
+                review_spec._operation(
+                    "cleanup", "パスの所有と停止を確認できる", "この run の停止済みの資源だけを保全して監査を復旧する"
+                )
+            ],
+        ) from None
+    try:
+        reviews = _ledger_reviews(ledger_dir(plan_path))
+    except _RECORD_ERRORS as error:
+        raise review_spec.AdmissionRejected(review_spec.failure_reason(error), check="invalid_record") from None
+    unreadable: list[str] = []
+    stop_checks: list[dict[str, Any]] = []
+    records = [_skip_result(path, unreadable, stop_checks) for path in reviews]
+    round_ = 1
+    for review_dir, record in zip(reviews, records, strict=True):
+        if record is None:
+            continue
+        try:
+            state, result = review_spec.effective(review_dir)
+        except _RECORD_ERRORS as error:
+            raise review_spec.AdmissionRejected(
+                review_spec.failure_reason(error), check="invalid_record", target_dir=review_dir
+            ) from None
+        if state != "completed" or result is None or result.status != "completed":
+            continue
+        try:
+            decisions = _plan_decision_record(review_dir)
+        except _RECORD_ERRORS as error:
+            raise review_spec.AdmissionRejected(
+                review_spec.failure_reason(error),
+                check="invalid_record",
+                target_dir=review_dir,
+                operations=[
+                    review_spec._operation("decide", "採否を判断できる", "壊れた記録を退避して採否を記録する")
+                ],
+            ) from None
+        if decisions is None:
+            raise review_spec._undecided(review_dir)
+        if decisions["next"] == "stop":
+            raise review_spec.AdmissionRejected(
+                "the stopped Plan review must be redecided before skipping",
+                check="redecide",
+                target_dir=review_dir,
+                operations=review_spec.redecision_guidance("stop")["next_operations"],
+            )
+        if decisions["next"] == "implement":
+            raise review_spec._gate_closed("the Plan review already permits implementation", review_dir, plan=True)
+        round_ = 2
+    last_review = reviews[-1] if reviews else None
+    if last_review is not None and (last := records[-1]) is not None and last.get("state") == "failed":
+        try:
+            guidance = review_spec.failure_guidance(last_review, last, PLAN_REVIEW)
+        except (*_RECORD_ERRORS, subprocess.SubprocessError) as error:
+            raise review_spec.AdmissionRejected(
+                review_spec.failure_reason(error), check="invalid_record", target_dir=last_review
+            ) from None
+        if guidance is not None and guidance["stop"]["condition"] == 3:
+            raise review_spec.AdmissionRejected(guidance["stop"]["because"], check="safety", target_dir=last_review)
+    if stop_checks and cause not in (None, "record_unreadable"):
+        raise review_spec.AdmissionRejected(
+            "an unreadable external result requires cause=record_unreadable",
+            check="invalid_record",
+            target_dir=last_review,
+        )
+    return {
+        "round": round_,
+        "last_review": last_review.name if last_review is not None else None,
+        "unreadable": unreadable,
+        "stop_checks": stop_checks,
+    }
+
+
+def _document_hashes(plan_path: Path, spec_path: Path) -> dict[str, str]:
+    return {
+        f"{doc}_sha256": review_spec._sha256(review_spec._read_spec(path))
+        for doc, path in (("plan", plan_path), ("spec", spec_path))
+    }
+
+
+def skip(plan_path: Path, spec_path: Path, repository: Path, record_path: Path) -> dict[str, Any]:
+    try:
+        record = SkipRecord.model_validate_json(record_path.read_bytes())
+    except ValidationError as error:
+        raise ReviewInputError(f"invalid skip record: {review_spec._fields(error)}") from None
+    plan_path = plan_path.absolute()
+    spec_path = spec_path.absolute()
+    admission = skip_admission(plan_path, spec_path, repository, cause=record.cause)
+    hashes = _document_hashes(plan_path, spec_path)
+    ledger = ledger_dir(plan_path)
+    ledger.mkdir(parents=True, exist_ok=True)
+    path = ledger / f"skip-{admission['round']}.json"
+    review_spec._write_new(
+        path,
+        {
+            **record.model_dump(mode="json"),
+            **admission,
+            **hashes,
+            "by": "controller",
+            "plan_path": os.path.realpath(plan_path),
+            "spec_path": os.path.realpath(spec_path),
+            "skipped_at": review_spec._now(),
+        },
+    )
+    return {
+        "state": "skipped",
+        "path": str(path),
+        "round": admission["round"],
+        "last_review": admission["last_review"],
+    }
+
+
+def _implementation_decision(review_dir: Path) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    try:
+        (review_dir / "review.json").lstat()
+    except FileNotFoundError:
+        return None, None, "the review has no result"
+    state, result = review_spec.effective(review_dir)
+    if state != "completed" or result is None or result.status != "completed":
+        return None, None, "the review has no accepted result"
+    stored = review_spec._request_of(review_dir)
+    request = review_spec._stored_request(stored)
+    if request.paired_spec_path is None or (result.review_id, result.spec_sha256) != review_spec._expected(stored):
+        raise ReviewInputError("the result does not match the Plan review request")
+    decisions = _plan_decision_record(review_dir)
+    if decisions is None:
+        return None, None, "the completed review has no decisions"
+    if decisions["next"] == "rereview":
+        return None, None, "a re-review is pending"
+    if decisions["next"] == "stop":
+        return None, None, "the decisions require judgment"
+    return decisions, request.paired_spec_path, None
+
+
+def _status_basis(
+    outcome: dict[str, Any],
+    plan_path: Path,
+    spec_path: Path,
+    recorded_spec: str,
+    record: dict[str, Any],
+    *,
+    prefix: str,
+) -> dict[str, Any]:
+    spec_path = Path(os.path.realpath(spec_path))
+    unchanged = False
+    with suppress(*_RECORD_ERRORS):
+        unchanged = all(
+            record.get(f"{prefix}{key}") == value for key, value in _document_hashes(plan_path, spec_path).items()
+        )
+    return {
+        **outcome,
+        "proceed": True,
+        "reason": None,
+        "pair_matches": recorded_spec == str(spec_path),
+        "unchanged_since_record": unchanged,
+    }
+
+
+def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
+    """Plan 単位で実装へ進めるかを読み、今の組と版がその根拠に一致するかも返す。"""
+    outcome: dict[str, Any] = dict.fromkeys(
+        ("basis", "review_dir", "skip_path", "reason", "pair_matches", "unchanged_since_record")
+    )
+    outcome.update(proceed=False, reviewed=False)
+    ledger = ledger_dir(plan_path)
+    unreadable = "the Plan review record is unreadable"
+    try:
+        reviews = _ledger_reviews(ledger)
+        for review_dir in reversed(reviews):
+            try:
+                decisions, recorded_spec, reason = _implementation_decision(review_dir)
+            except _RECORD_ERRORS:
+                decisions, recorded_spec, reason = None, None, unreadable
+            if decisions is not None and recorded_spec is not None:
+                return _status_basis(
+                    {**outcome, "basis": "decided", "reviewed": True, "review_dir": str(review_dir)},
+                    plan_path,
+                    spec_path,
+                    recorded_spec,
+                    decisions,
+                    prefix="reflected_",
+                )
+            if outcome["reason"] is None:
+                outcome["reason"] = reason
+        last_review = reviews[-1].name if reviews else None
+        for round_ in (2, 1):
+            path = ledger / f"skip-{round_}.json"
+            record = _read_record(path)
+            if record is None:
+                continue
+            if record["last_review"] == last_review:
+                recorded_spec = record["spec_path"]
+                if not isinstance(recorded_spec, str) or record.get("by") != "controller":
+                    raise ReviewInputError("invalid Plan review skip record")
+                return _status_basis(
+                    {**outcome, "basis": "skipped", "skip_path": str(path)},
+                    plan_path,
+                    spec_path,
+                    recorded_spec,
+                    record,
+                    prefix="",
+                )
+            break  # 新しいレビューがあるなら、古い見送りに戻らない。
+    except _RECORD_ERRORS:
+        outcome["reason"] = unreadable
+    if outcome["reason"] is None:
+        outcome["reason"] = "there is no Plan review record"
+    return outcome
+
+
+def with_skip_operation(payload: dict[str, Any], plan_path: Path, spec_path: Path, repository: Path) -> dict[str, Any]:
+    """保存済みの記録を変えず、出力の操作にだけ見送りを加える。"""
+    try:
+        skip_admission(plan_path, spec_path, repository, cause=None)
+    except (*_RECORD_ERRORS, subprocess.SubprocessError):
+        return payload
+    operation = review_spec._operation(
+        "skip", "同じ担当への復旧を上限まで試した、または Plan レビューを続けられない", "見送りを記録して実装へ進む"
+    )
+    output = payload.copy()
+    for key in ("failure", "rejection"):
+        section = payload.get(key)
+        if not isinstance(section, dict):
+            continue
+        section = cast(dict[str, Any], section)
+        operations = section.get("next_operations")
+        if isinstance(operations, list) and operation not in operations:
+            output[key] = {**section, "next_operations": [*cast(list[Any], operations), operation]}
+    return output
+
+
+def _with_request_skip(payload: dict[str, Any], request: review_spec.ReviewRequest) -> dict[str, Any]:
+    if request.paired_spec_path is None:
+        return payload
+    return with_skip_operation(
+        payload, Path(request.spec_path), Path(request.paired_spec_path), Path(request.repository)
+    )
+
+
+def _with_recorded_skip(payload: dict[str, Any], review_dir: Path | None = None) -> dict[str, Any]:
+    if review_dir is None:
+        if payload.get("state") != "failed":
+            return payload
+        review_dir = Path(payload["review_dir"])
+    try:
+        request = review_spec._stored_request(review_spec._request_of(review_dir))
+    except _RECORD_ERRORS:
+        return payload
+    return _with_request_skip(payload, request)
+
+
 def cleanup(review_dir: Path) -> dict[str, Any]:
     return review_spec.cleanup(review_dir)
 
@@ -495,6 +854,13 @@ def parser() -> argparse.ArgumentParser:
     decided = commands.add_parser("decide", help="採否を検証して記録し、次工程を返す")
     decided.add_argument("--review-dir", type=Path, required=True)
     decided.add_argument("--decisions", type=Path, required=True, help="PlanDecisions の JSON")
+    skipped = commands.add_parser("skip", help="レビューを完了できなかった理由と復旧の結果を記録する")
+    skipped.add_argument("--repository", type=Path, required=True)
+    skipped.add_argument("--record", type=Path, required=True, help="SkipRecord の JSON")
+    progress = commands.add_parser("status", help="実装へ進めるかを Plan の記録から読む")
+    for command in (skipped, progress):
+        command.add_argument("--plan", type=Path, required=True)
+        command.add_argument("--spec", type=Path, required=True)
     for command, help_text in (
         ("close", "runner の停止を確かめ、外部レビューの記録を閉じる"),
         ("explain", "記録を変更せず、今の失敗の分類と次の操作を返す"),
@@ -538,11 +904,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "decide":
             payload = decide(args.review_dir.absolute(), args.decisions)
             code = 1 if payload["next"] == "stop" else 0
+        elif args.command == "skip":
+            payload = skip(args.plan, args.spec, args.repository.absolute(), args.record)
+            code = 0
+        elif args.command == "status":
+            payload = status(args.plan, args.spec)
+            code = 0
         elif args.command == "close":
             payload = review_spec.close(args.review_dir.absolute(), PLAN_REVIEW)
             code = 0 if payload["state"] == "closed" else 1
         elif args.command == "explain":
-            payload = review_spec.explain(args.review_dir.absolute(), PLAN_REVIEW)
+            payload = explain(args.review_dir.absolute())
             code = 0
         elif args.command == "cleanup":
             payload = cleanup(args.review_dir.absolute())
@@ -550,7 +922,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             raise AssertionError(args.command)
     except review_spec.ReviewRejected as error:
-        return review_spec._error(str(error), rejection=error.rejection)
+        payload = {"status": "error", "reason": str(error), "rejection": error.rejection}
+        if args.command == "retry":
+            payload = _with_recorded_skip(payload, args.review_dir.absolute())
+        print(json.dumps(payload, ensure_ascii=False))
+        return 2
     except (
         CheckoutAuditError,
         ConfigError,
@@ -562,14 +938,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command in {"review", "rerequest"} and isinstance(
             error, (CheckoutAuditError, ConfigError, ReviewInputError)
         ):
-            print(
-                json.dumps(
-                    review_spec.admission_error_payload(
-                        PLAN_REVIEW, args.command, error, request, review_spec._cli_source_dir(args)
-                    ),
-                    ensure_ascii=False,
-                )
+            source_dir = review_spec._cli_source_dir(args)
+            payload = review_spec.admission_error_payload(PLAN_REVIEW, args.command, error, request, source_dir)
+            if not isinstance(error, CheckoutAuditError):
+                target_dir = error.target_dir if isinstance(error, review_spec.AdmissionRejected) else None
+                if (recorded_dir := target_dir or source_dir) is not None:
+                    payload = _with_recorded_skip(payload, recorded_dir)
+                else:
+                    # 設定の拒否が先でも、依頼を読めれば見送りの条件を検査する。
+                    with suppress(*_RECORD_ERRORS):
+                        payload = _with_request_skip(
+                            payload, request if request is not None else read_request(args.request)
+                        )
+            print(json.dumps(payload, ensure_ascii=False))
+            return 2
+        if args.command == "skip":
+            rejection = (
+                error
+                if isinstance(error, (CheckoutAuditError, ReviewInputError))
+                else ReviewInputError(review_spec.failure_reason(error))
             )
+            payload = review_spec.admission_error_payload(PLAN_REVIEW, "skip", rejection, None)
+            print(json.dumps(payload, ensure_ascii=False))
             return 2
         reason = review_spec.failure_reason(error)
         extra: dict[str, object] = {}
@@ -580,7 +970,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             rejected = review_spec._operation_rejection(
                 PLAN_REVIEW, args.review_dir.absolute(), "retry", ReviewInputError(reason)
             )
-            extra["rejection"] = rejected.rejection
+            payload = {"status": "error", "reason": reason, **extra, "rejection": rejected.rejection}
+            if not isinstance(error, CheckoutAuditError):
+                payload = _with_recorded_skip(payload, args.review_dir.absolute())
+            print(json.dumps(payload, ensure_ascii=False))
+            return 2
         return review_spec._error(reason, **extra)
     print(json.dumps(payload, ensure_ascii=False))
     return code

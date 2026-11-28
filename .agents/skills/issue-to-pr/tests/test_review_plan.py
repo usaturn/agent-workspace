@@ -275,3 +275,108 @@ def test_kind_and_pairing_mismatch_is_rejected_before_any_record(fx: Fixture) ->
     with pytest.raises(mod.ReviewInputError):
         mod.review(fx.config(), request.model_copy(update={"paired_spec_path": None}), None)
     assert not mod.ledger_dir(fx.plan).exists()
+
+
+def skip_record(fx: Fixture) -> Path:
+    path = fx.tmp / "skip.json"
+    path.write_text(
+        json.dumps(
+            {
+                "cause": "reviewer_failed",
+                "reason": "担当の結果を受理できなかった",
+                "recovery": [{"means": "同じ担当に再依頼した", "result": "結果が返らなかった"}],
+                "not_checked": ["Plan と Spec の整合性"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize("state", ["no_result", "undecided", "stopped"])
+def test_unresolved_review_neither_proceeds_nor_skips(fx: Fixture, state: str) -> None:
+    mod = plan_module()
+    summary = fx.run_external(mod, fx.scenario("first", completed("minor")))
+    assert summary["state"] == "completed", summary
+    review_dir = Path(summary["review_dir"])
+    if state == "no_result":
+        (review_dir / "review.json").unlink()
+    elif state == "stopped":
+        assert mod.decide(review_dir, fx.decisions("needs_judgment"))["next"] == "stop"
+
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False
+    with pytest.raises(mod.review_spec.AdmissionRejected):
+        mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
+    assert not list(review_dir.parent.glob("skip-*.json"))
+
+
+def test_rereview_pending_does_not_proceed(fx: Fixture) -> None:
+    mod = plan_module()
+    summary = fx.run_external(mod, fx.scenario("first", completed("important")))
+    assert summary["state"] == "completed", summary
+    fx.reflect()
+    assert mod.decide(Path(summary["review_dir"]), fx.decisions("adopt"))["next"] == "rereview"
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False
+
+
+def test_repeated_timeouts_are_skipped_and_the_run_proceeds_unreviewed(fx: Fixture) -> None:
+    mod = plan_module()
+    config = Config(
+        agents={"a": Agent(runtime="pi", command=[sys.executable, "-c", "import time; time.sleep(120)"], model="a")},
+        roles={"plan-review": Role(writes=False, deadline_seconds=1, result_shape="json")},
+        workflows={"issue": Workflow(assignments={"plan-review": Assignment(agents=["a"])})},
+    )
+    for name in ("first", "second"):
+        summary = mod.review(config, fx.request(mod), fx.tmp / f"{name}-runner", adapter_loader=FakeAdapter())
+        assert summary["state"] == "failed", summary
+        record = json.loads((Path(summary["review_dir"]) / "review.json").read_text(encoding="utf-8"))
+        (attempt,) = record["attempts"]
+        assert attempt["state"] == "timed_out" and attempt["stop_confirmed"] is True, attempt
+
+    mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
+    outcome = mod.status(fx.plan, fx.spec)
+    assert outcome["proceed"] is True
+    assert outcome["basis"] == "skipped"
+    assert outcome["reviewed"] is False
+    assert outcome["pair_matches"] is True
+
+
+def test_decision_for_another_spec_is_not_read_as_this_pair(fx: Fixture) -> None:
+    mod = plan_module()
+    summary = fx.run_external(mod, fx.scenario("first", completed("minor")))
+    assert summary["state"] == "completed", summary
+    assert mod.decide(Path(summary["review_dir"]), fx.decisions("reject"))["next"] == "implement"
+    other_spec = fx.spec.with_name("other-design.md")
+    other_spec.write_bytes(fx.spec.read_bytes())
+
+    outcome = mod.status(fx.plan, other_spec)
+    assert outcome["proceed"] is True
+    assert outcome["pair_matches"] is False
+
+
+def test_broken_decisions_block_the_skip(fx: Fixture) -> None:
+    mod = plan_module()
+    summary = fx.run_external(mod, fx.scenario("first", completed("minor")))
+    assert summary["state"] == "completed", summary
+    review_dir = Path(summary["review_dir"])
+    assert mod.decide(review_dir, fx.decisions("reject"))["next"] == "implement"
+    (review_dir / "decisions.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(mod.review_spec.AdmissionRejected) as raised:
+        mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
+    assert raised.value.check == "invalid_record"
+
+
+def test_redecision_with_the_stopped_pair_is_rejected(fx: Fixture) -> None:
+    mod = plan_module()
+    summary = fx.run_external(mod, fx.scenario("first", completed("minor")))
+    assert summary["state"] == "completed", summary
+    review_dir = Path(summary["review_dir"])
+    fx.reflect()  # 元のレビューとは異なるが、停止時の組を決め直す前には変えない。
+    assert mod.decide(review_dir, fx.decisions("needs_judgment"))["next"] == "stop"
+
+    with pytest.raises(mod.ReviewInputError):
+        mod.decide(review_dir, fx.decisions("adopt"))
+    assert not (review_dir / "redecision.json").exists()
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False
