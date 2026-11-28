@@ -71,6 +71,8 @@ WORKFLOW = "issue"
 ROLE = "spec-review"
 DESIGN_REVIEW_ROLE: str = "design-review"
 DESIGN_REVIEW_SUFFIX: str = ".design-review"
+PLAN_REVIEW_ROLE: str = "plan-review"
+PLAN_REVIEW_SUFFIX: str = ".plan-review"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REVIEW_DIR = re.compile(r"review-([1-9][0-9]*)")
 SPEC_CHANGED: str = "the Spec changed during the review"
@@ -163,11 +165,12 @@ class ReviewRequest(_Strict):
     revision: str
     issue: IssueRef
     context: Text
+    paired_spec_path: str | None = None
 
-    @field_validator("spec_path", "repository")
+    @field_validator("spec_path", "repository", "paired_spec_path")
     @classmethod
-    def _absolute(cls, value: str) -> str:
-        if not Path(value).is_absolute():
+    def _absolute(cls, value: str | None) -> str | None:
+        if value is not None and not Path(value).is_absolute():
             raise ValueError("must be an absolute path")
         return value
 
@@ -248,10 +251,13 @@ class Kind(_ReviewFamily):
     counted: str
     scalars: tuple[str, ...] = ()
     text_response: bool = False
+    paired: bool = False
+    copy_name: str = "spec.md"
 
 
 SPEC_REVIEW = Kind(role=ROLE, suffix=".spec-review", result=ReviewResult, counted="findings", text_response=True)
 _DESIGN_FAMILY = _ReviewFamily(DESIGN_REVIEW_ROLE, DESIGN_REVIEW_SUFFIX)
+_PLAN_FAMILY = _ReviewFamily(PLAN_REVIEW_ROLE, PLAN_REVIEW_SUFFIX)
 RESPONSE_LIMIT = 1024 * 1024
 RETRY_RESPONSE_LIMIT = 128 * 1024
 RetryMode = Literal["reformat", "review"]
@@ -455,6 +461,25 @@ def _read_spec(path: Path) -> bytes:
     return data
 
 
+def pair_document(plan_path: str, plan: bytes, spec_path: str, spec: bytes) -> bytes:
+    """Plan と Spec のパス・本文を、組の版を照合するための一つの写しにまとめる。"""
+    document = {
+        "plan_path": plan_path,
+        "plan": plan.decode("utf-8"),
+        "spec_path": spec_path,
+        "spec": spec.decode("utf-8"),
+    }
+    return (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def read_document(request: ReviewRequest) -> bytes:
+    document = _read_spec(Path(request.spec_path))
+    if request.paired_spec_path is None:
+        return document
+    spec = _read_spec(Path(request.paired_spec_path))
+    return pair_document(request.spec_path, document, request.paired_spec_path, spec)
+
+
 def _read_close_record(review_dir: Path) -> _CloseRecord | None:
     path = review_dir / CLOSE_RECORD
     try:
@@ -601,18 +626,18 @@ def _redecide(reason: str, review_dir: Path) -> AdmissionRejected:
     return AdmissionRejected(reason, check="redecide", target_dir=review_dir, operations=operations)
 
 
-def _gate_closed(reason: str, review_dir: Path, *, design: bool = False) -> AdmissionRejected:
+def _gate_closed(reason: str, review_dir: Path, *, design: bool = False, plan: bool = False) -> AdmissionRejected:
+    if plan:
+        operation, effect = "implement", "実装の作業領域を作って実装へ進む"
+    elif design:
+        operation, effect = "spec_or_builder_review", "4 章の 4 の Spec レビューか builder check に進む"
+    else:
+        operation, effect = "writing-plans", "実装計画を作る"
     return AdmissionRejected(
         reason,
         check="gate_closed",
         target_dir=review_dir,
-        operations=[
-            _operation(
-                "spec_or_builder_review" if design else "writing-plans",
-                "採否の記録に従って次工程へ進める",
-                "4 章の 4 の Spec レビューか builder check に進む" if design else "実装計画を作る",
-            )
-        ],
+        operations=[_operation(operation, "採否の記録に従って次工程へ進める", effect)],
     )
 
 
@@ -643,7 +668,7 @@ def _admission_decisions(review_dir: Path, *, blocking_ledger: Path | None = Non
         ) from None
 
 
-def next_round(ledger: Path, *, pending: _PendingFailure | None = None) -> int:
+def next_round(ledger: Path, *, pending: _PendingFailure | None = None, plan: bool = False) -> int:
     """何回目のレビューかを決める。stop 後の決め直しを含む実効の採否を見て、始められなければ ReviewInputError。
 
     失敗したレビューは数えない。
@@ -679,12 +704,12 @@ def next_round(ledger: Path, *, pending: _PendingFailure | None = None) -> int:
         if next_step == "stop":
             raise _redecide("the stopped review must be redecided before starting another review", review_dir)
         if next_step != "rereview":
-            raise _gate_closed("the review gate is already closed (plan)", review_dir)
+            raise _gate_closed("the review gate is already closed (plan)", review_dir, plan=plan)
         last_decided = review_dir
         round_ = stored["round"] + 1
     if round_ > 2:
         assert last_decided is not None
-        raise _gate_closed("only one re-review is allowed", last_decided)
+        raise _gate_closed("only one re-review is allowed", last_decided, plan=plan)
     return round_
 
 
@@ -1377,8 +1402,10 @@ def start(
     admit は始められるかを決め（拒否は ReviewInputError）、回数と担当の変更を返す。
     retry・rerequest の場合は引数の assignment_change で元の記録を引き継ぐ。
     resubmit_of は通常の review を受け付けた後、選んだ担当と回で依頼し直しの元を求める。
-    compose は (review_id, 回数, Spec の全文, Spec の SHA-256) から依頼文を作る。
+    compose は (review_id, 回数, 対象文書の写し, 写しの SHA-256) から依頼文を作る。
     """
+    if (request.paired_spec_path is not None) != kind.paired:
+        raise ReviewInputError("the request does not match the review kind")
     selected: Config = implement.project(config, kind.role, writes=False)
     if kind.text_response:
         selected = selected.model_copy(deep=True)
@@ -1389,7 +1416,7 @@ def start(
         continue_from = _check_continue_from(kind, continue_from, request, assignment)
     spec_path = Path(request.spec_path)
     try:
-        spec_bytes = _read_spec(spec_path)
+        spec_bytes = read_document(request)
     except OSError as error:
         raise ReviewInputError(type(error).__name__) from None
     spec_sha256 = _sha256(spec_bytes)
@@ -1412,7 +1439,7 @@ def start(
     review_dir = _new_review_dir(ledger)
     created_at = _now()
     stored = {
-        "request": request.model_dump(mode="json"),
+        "request": request.model_dump(mode="json", exclude_none=True),
         "review_id": review_id,
         "round": round_,
         "retry_of": retry_of,
@@ -1429,7 +1456,7 @@ def start(
         "runner_dir": str(runner_dir) if runner_dir is not None and not is_self else None,
     }
     _write_new(review_dir / "request.json", stored)
-    (review_dir / "spec.md").write_bytes(spec_bytes)
+    (review_dir / kind.copy_name).write_bytes(spec_bytes)
     (review_dir / "prompt.txt").write_bytes(prompt.encode("utf-8"))
     if is_self:
         return {
@@ -1511,7 +1538,7 @@ def start(
                 items.extend(intake.corrections)
                 format_reasons = _format_reasons(intake)
                 errors = intake.errors
-    other_reasons, result = assess(batch, spec_path, request.revision, expected, kind, intake=intake)
+    other_reasons, result = assess(batch, request, expected, kind, intake=intake)
     if response_reason is not None:
         other_reasons.insert(0, response_reason)
     attempts = [attempt for item in batch.results for attempt in item.attempts]
@@ -1644,6 +1671,7 @@ def _same_request_values(left: ReviewRequest, right: ReviewRequest) -> bool:
     """2 つの依頼の値が同じか。repository は isolate で差し替わるので比べない。"""
     return (
         left.spec_path == right.spec_path
+        and left.paired_spec_path == right.paired_spec_path
         and left.revision == right.revision
         and left.issue == right.issue
         and left.context == right.context
@@ -1837,9 +1865,13 @@ def _review_admission(
     ledger = ledger_dir(spec_path, kind)
     if kind.suffix == DESIGN_REVIEW_SUFFIX:
         round_, change = _admit_design(spec_path, assignment, change_reason, pending=pending)
-        current_sha256 = _sha256(_read_spec(spec_path))
+        current_sha256 = _sha256(read_document(request))
     else:
-        if not _reviews(ledger) and (blocking_design_review := _blocking_design_review(spec_path)) is not None:
+        if (
+            kind.suffix == SPEC_REVIEW.suffix
+            and not _reviews(ledger)
+            and (blocking_design_review := _blocking_design_review(spec_path)) is not None
+        ):
             raise AdmissionRejected(
                 "the design review gate is not resolved: the last design review has no decisions, "
                 "a recheck is pending, or the stopped review is not redecided",
@@ -1854,8 +1886,8 @@ def _review_admission(
                     )
                 ],
             )
-        round_ = next_round(ledger, pending=pending)
-        current_sha256 = _sha256(_read_spec(spec_path))
+        round_ = next_round(ledger, pending=pending, plan=kind.suffix == PLAN_REVIEW_SUFFIX)
+        current_sha256 = _sha256(read_document(request))
         change = None
         if round_ > 1:
             previous = _last_decided(ledger)
@@ -1950,7 +1982,7 @@ def _check_continue_from(kind: Kind, source: Path, request: ReviewRequest, assig
         previous_spec = Path(_stored_request(stored).spec_path)
         if REVIEW_DIR.fullmatch(source.name):
             source_ledger = source.parent.resolve()
-            for family in (SPEC_REVIEW, _DESIGN_FAMILY):
+            for family in (SPEC_REVIEW, _DESIGN_FAMILY, _PLAN_FAMILY):
                 ledger = ledger_dir(previous_spec, family)
                 if ledger.is_symlink() or source_ledger != ledger.resolve():
                     continue
@@ -2227,7 +2259,7 @@ def retry_review(
         base = compose(request)
 
         def admit(spec_path: Path, assignment: Assignment) -> tuple[int, dict[str, Any] | None]:
-            if _sha256(_read_spec(spec_path)) != expected[1]:
+            if _sha256(read_document(request)) != expected[1]:
                 raise ReviewInputError("the Spec changed after the review")
             _check_repository(Path(request.repository), request.revision)
             if stored.get("assignment") != assignment.model_dump(mode="json"):
@@ -2502,8 +2534,7 @@ def _diagnose(config: Config, batch: BatchResult, runner_dir: Path) -> tuple[lis
 
 def assess(
     batch: BatchResult,
-    spec_path: Path,
-    revision: str,
+    request: ReviewRequest,
     expected: tuple[str, str],
     kind: Kind = SPEC_REVIEW,
     *,
@@ -2546,7 +2577,7 @@ def assess(
             if result.status != "completed":
                 reasons.append(INCOMPLETE)
     try:
-        if _sha256(_read_spec(spec_path)) != expected[1]:
+        if _sha256(read_document(request)) != expected[1]:
             reasons.append(SPEC_CHANGED)
     except ReviewInputError, OSError:
         reasons.append(SPEC_UNREADABLE)
@@ -2563,7 +2594,7 @@ def assess(
             reasons.append(f"the worktree of {attempt.agent_id} is missing, so its changes cannot be audited")
             continue
         try:
-            moved = implement.head(attempt.work_dir) != revision
+            moved = implement.head(attempt.work_dir) != request.revision
             changed = implement.status_paths(attempt.work_dir)
         except subprocess.SubprocessError, OSError:
             reasons.append(f"the worktree of {attempt.agent_id} cannot be read with git")
@@ -2773,8 +2804,7 @@ def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dic
     reported, truncated = (
         _reported_incomplete(result.model_dump(), _expected(request)) if INCOMPLETE in reasons else (None, 0)
     )
-    spec_path = Path(request["request"]["spec_path"])
-    if _sha256(_read_spec(spec_path)) != request["spec_sha256"]:
+    if _sha256(read_document(_stored_request(request))) != request["spec_sha256"]:
         reasons.append(SPEC_CHANGED)
     # このセッション自身のレビュー。外部 agent の起動や runner によるモデルの観測は無い（identity は null）
     record = _record(
@@ -2985,7 +3015,7 @@ def _operation_options(
     if kind.suffix == DESIGN_REVIEW_SUFFIX and ledger_dir(spec_path).exists():
         return []
     recovery = record.get("recovery")
-    current_sha256 = _sha256(_read_spec(spec_path))
+    current_sha256 = _sha256(read_document(request))
     current_head: str = implement.head(Path(request.repository))
     if recovery == "rerequestable":
         history = _rerequest_history(review_dir)
@@ -4019,15 +4049,17 @@ def check_redecision_reflection(
     current: dict[str, Any] | None,
     stopped: dict[str, Any] | None,
     reflected_sha256: str,
+    *,
+    baseline_key: str = "reflected_spec_sha256",
 ) -> None:
-    """決め直しで Spec に反映した内容が停止の時点から変わったのに、Spec が停止の時点の版のままなら拒否する。
+    """決め直しで反映した内容が変わったのに、対象文書が停止の時点の版のままなら拒否する。
 
     反映した内容は、採用した指摘と反映先付きで答えた問いの集合。集合を足した・外した・変えたのどれでも、
-    停止の時点の版（decisions.json の reflected_spec_sha256）から Spec が変わっていなければ拒否する。
+    停止の時点の版（decisions.json の baseline_key が指す項目）から変わっていなければ拒否する。
     """
     if stopped is None or reflected_items(current) == reflected_items(stopped):
         return
-    baseline = stopped.get("reflected_spec_sha256")
+    baseline = stopped.get(baseline_key)
     if baseline is not None and baseline != reflected_sha256:
         return
     raise ReviewInputError("the reflected items changed in a redecision but the Spec is the stopped version")
@@ -4567,13 +4599,13 @@ def _admission_target(
     return target
 
 
-def _admission_error(
+def admission_error_payload(
     kind: Kind,
     operation: str,
     error: ReviewInputError | ConfigError | CheckoutAuditError,
     request: ReviewRequest | None,
     source_dir: Path | None = None,
-) -> int:
+) -> dict[str, Any]:
     reason = failure_reason(error)
     target_dir: Path | None = None
     blocking_ledger: Path | None = None
@@ -4615,7 +4647,18 @@ def _admission_error(
     else:
         target.update(rejected.rejection["target"])
     rejected.rejection["target"] = target
-    return _error(reason, rejection=rejected.rejection, **extra)
+    return {"status": "error", "reason": reason, "rejection": rejected.rejection, **extra}
+
+
+def _admission_error(
+    kind: Kind,
+    operation: str,
+    error: ReviewInputError | ConfigError | CheckoutAuditError,
+    request: ReviewRequest | None,
+    source_dir: Path | None = None,
+) -> int:
+    print(json.dumps(admission_error_payload(kind, operation, error, request, source_dir), ensure_ascii=False))
+    return 2
 
 
 def _cli_source_dir(args: argparse.Namespace) -> Path | None:
