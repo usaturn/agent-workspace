@@ -32,7 +32,7 @@
 
 - (a) helper が副作用の前に終了コード 2 で拒否し、何も記録・起動していないもの。記録・起動が無いことを確かめ、入力を直して通常どおり再実行する。
 - (b) helper の復旧の経路（`run_roles.py --recover-from`）が、予約の証跡と前回の出力先から未実施と判定したもの。証跡と条件を確かめてから、その経路で再実行する。使えない条件は「(b)(c) の復旧の経路で止まるもの」を参照する。
-- (c) helper が失敗の記録に `recovery: rerequestable` を付けたもの（`issue-to-pr` の Spec レビュー・設計レビューでは依頼後に Spec が変わったことだけが理由の失敗、Plan レビューでは依頼後に Plan または Spec が変わったことだけが理由の失敗）のうち、司令塔が依頼を出した後に自分で対象の文書を変えたと確かめたもの。設計レビュー・Spec レビューの再開では、利用者が依頼し直してよいと答えたものに限る。Plan レビューの再開は `issue-to-pr/SKILL.md` の「Plan のレビュー」に従う。同じ目的・対象・担当・権限と、作業場所（`repository`。`isolate` の出力に限る）を除く同じ依頼の値（`spec_path`・`revision`・`issue`・`context`。Plan レビューでは `plan_path` も）で、helper の `rerequest` で新しい依頼を 1 回出す。出した後は、戻るまで入力を変えない。この経路が使えない場合も、最新の入力の照合など、許されるほかの手段を評価する。
+- (c) helper が失敗の記録に `recovery: rerequestable` を付けたもの（`issue-to-pr` の Spec レビュー・設計レビューでは依頼後に Spec が変わったことだけが理由の失敗、Plan レビューでは依頼後に Plan または Spec が変わったことだけが理由の失敗）のうち、司令塔が依頼を出した後に自分で対象の文書を変えたと確かめたもの。設計レビュー・Spec レビューの再開では、利用者が依頼し直してよいと答えたものか、依頼の値が同じで、差分をすべて前回までの run の判断（決定記録の項目と、その帰属を裏付ける記録）または再開の手順の定型の追記で説明できると司令塔が確かめたものに限る。照合と、説明できない変更があったときの停止は `issue-to-pr/SKILL.md` の「連鎖で引き継いだ再開」の項目 2 に従う。Plan レビューの再開は `issue-to-pr/SKILL.md` の「Plan のレビュー」に従う。同じ目的・対象・担当・権限と、作業場所（`repository`。`isolate` の出力に限る）を除く同じ依頼の値（`spec_path`・`revision`・`issue`・`context`。Plan レビューでは `plan_path` も）で、helper の `rerequest` で新しい依頼を 1 回出す。出した後は、戻るまで入力を変えない。この経路が使えない場合も、最新の入力の照合など、許されるほかの手段を評価する。
 - (d) **担当の失敗:** 起動の失敗（`launch_failed`）、期限切れ（`timed_out`）、結果の形式の不備（`invalid_result`・`missing_result`）、応答の失敗（`response_failed`）、一時的なツール・API の失敗、`BLOCKED`・`NEEDS_CONTEXT`、取り込み前の拒否（`rejected`）など。helper の `reasons`、試行の `state`・診断を読む。`issue-to-pr` の Task では `implement_task.py run` の標準出力の `recovery`（`retry`・`takeover`・`blockers`）も確認する。
   - 新しい依頼や引き取りの前に、すべての試行の停止と成果を確かめる。「止まるもの」の条件に該当する場合は、先に原因を解消する。試行の worktree の中だけの不備（未取込の `allowed_files` 外の変更、報告と変更の食い違い、commit 後に残った変更、merge commit など）は、保全したうえで是正する。`outside_changes` は担当の外の状態なので、単に再依頼せず、所有と監査の問題を先に解消する。
   - 原因に応じて形式の補正・再依頼、文脈の追加、Task の分割、期限内に終わる範囲への縮小、または「引き取りと担当の切り替え」を使う。必要な部分だけをやり直し、正規の受け取りの検査に戻る。
@@ -63,7 +63,7 @@
   | claim の ref | `planning-parallel-issues` の `references/github-operations.md` の「固定 ref による claim のプロトコル」の手順 3 | ref が保存した SHA | 同じ手順 3 のとおり |
 
   helper が自分で照合する操作（`run_record.py post` の `already_posted`、`finalize.py`）は、helper の結果に従う。ただし `run_record.py post` が `failed` を返したときは、失敗の段階で分ける。`comment.md` は POST の前に保存されるので、その存在は書き込みの証拠にならない。
-  - `result.json` の `error` が秘密の検査（Gitleaks）の検出・実行不能を示す: 書き込みは無い。「止まるもの」の秘密情報の疑いとして評価する。代わりの状況コメントは投稿しない。claim は解放せず、未解放の ref を報告する既存の扱いに従う。
+  - `result.json` の `error` が秘密の検査（Gitleaks）の検出・実行不能を示す: 書き込みは無い。「どの分類でも止まるもの」の秘密情報の疑いとして、`issue-to-pr` 5 章「実行記録の投稿」の 5 に従い、原因を直せたときだけ次の番号の出力先で 1 回だけ実行し直す。原因を直せない場合や、実行し直しても検出・実行不能の場合は、代わりの状況コメントを投稿せず、claim を解放せずに未解放の ref を報告する。実行し直して検査を通った後の失敗は、この分け方で改めて扱う。
   - `rejection.kind: stop_stage`（`stage: compose`）: GitHub への読み書きは行っていない。照合・代わりの状況コメント・claim の解放には進まず、`issue-to-pr` 5 章「実行記録の投稿」の 3 に従い、各停止に `stage` を足した新しい request で次の番号の出力先に 1 回だけ実行し直す。実行し直しも失敗したら、秘密の検査の失敗は `issue-to-pr` 5 章「実行記録の投稿」の 5 で扱い、それ以外は下の「それ以外の `failed`」に従う。
   - それ以外の `failed`: POST の応答が失われた可能性がある。代わりの状況コメント・claim の解放の前に、同じ Issue のコメントを読み取りだけで照合する。helper の `_find_existing` と同じく、作者の `author_association` が信頼できるもの（`OWNER`・`MEMBER`・`COLLABORATOR`）で、本文が保存した `comment.md` とバイト列で一致するコメントに限る。見つかれば投稿済みとして URL を記録し、代わりのコメントを足さない。読み取りに成功しても見つからなければ既存の手順（短い状況コメントを 1 回だけ）に進む。照合の上限後も読み取れなければ、投稿も claim の解放もせず、未解放の ref とローカル記録を報告する。
   - helper を同じ出力先で再実行しない。
