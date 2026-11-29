@@ -85,3 +85,11 @@ repo = "usaturn/resonite-creative-skills"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.sphinx-users-jp]
+repo = "sphinxjp/sphinx-users.jp"
+verify = "uv sync --locked && uv run sphinx-build -M html source build -N -T"
+ci_required = true
+release = false
+setup = [["uv", "sync", "--locked"]]
+auto_prepare = false
