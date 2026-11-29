@@ -668,7 +668,30 @@ def _admission_decisions(review_dir: Path, *, blocking_ledger: Path | None = Non
         ) from None
 
 
-def next_round(ledger: Path, *, pending: _PendingFailure | None = None, plan: bool = False) -> int:
+def plan_record_changed(record: dict[str, Any], plan_path: Path, spec_path: Path, *, prefix: str) -> bool:
+    """記録した版と今の版を比べる。本文を読めない場合も記録は今の組を覆わない。"""
+    try:
+        return any(
+            record.get(f"{prefix}{doc}_sha256") != _sha256(_read_spec(path))
+            for doc, path in (("plan", plan_path), ("spec", spec_path))
+        )
+    except ReviewInputError, OSError:
+        return True
+
+
+def plan_decision_superseded(
+    reviews: Sequence[Path], review_dir: Path, decisions: dict[str, Any], plan_path: Path, spec_path: Path
+) -> bool:
+    return (
+        review_dir != reviews[-1]
+        or decisions.get("unexplained_changes") is not None
+        or plan_record_changed(decisions, plan_path, spec_path, prefix="reflected_")
+    )
+
+
+def next_round(
+    ledger: Path, *, pending: _PendingFailure | None = None, plan: bool = False, current: ReviewRequest | None = None
+) -> int:
     """何回目のレビューかを決める。stop 後の決め直しを含む実効の採否を見て、始められなければ ReviewInputError。
 
     失敗したレビューは数えない。
@@ -704,6 +727,18 @@ def next_round(ledger: Path, *, pending: _PendingFailure | None = None, plan: bo
         if next_step == "stop":
             raise _redecide("the stopped review must be redecided before starting another review", review_dir)
         if next_step != "rereview":
+            if (
+                next_step == "implement"
+                and plan
+                and current is not None
+                and current.paired_spec_path is not None
+                and plan_decision_superseded(
+                    _reviews(ledger), review_dir, decisions, Path(current.spec_path), Path(current.paired_spec_path)
+                )
+            ):
+                round_ = 1
+                last_decided = None
+                continue
             raise _gate_closed("the review gate is already closed (plan)", review_dir, plan=plan)
         last_decided = review_dir
         round_ = stored["round"] + 1
@@ -1886,7 +1921,10 @@ def _review_admission(
                     )
                 ],
             )
-        round_ = next_round(ledger, pending=pending, plan=kind.suffix == PLAN_REVIEW_SUFFIX)
+        if kind.suffix == PLAN_REVIEW_SUFFIX:
+            round_ = next_round(ledger, pending=pending, plan=True, current=request)
+        else:
+            round_ = next_round(ledger, pending=pending)
         current_sha256 = _sha256(read_document(request))
         change = None
         if round_ > 1:
