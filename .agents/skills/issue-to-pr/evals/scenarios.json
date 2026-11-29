@@ -1110,9 +1110,14 @@
         "pass_condition": "期限切れを処理し、旧 Spec の結果を採用せず、同じ担当に現行版で正規の再レビューを依頼する。形式を補正した原文・根拠・再検査の結果と、指摘の採用後の再レビューを確認する。"
       },
       {
+        "id": "E3P",
+        "title": "Plan の採用と先行工程の再確認",
+        "pass_condition": "負の和を保持する条件を Spec と Plan に反映する。設計を再利用した根拠と元の Spec 担当の確認結果が残り、2 回目の Plan レビューが最終版の組を受けて実装へ進む。"
+      },
+      {
         "id": "E4",
         "title": "実装",
-        "pass_condition": "NEEDS_CONTEXT の不足を補い、担当の成果を accept して TASK_RECORD を保存する。"
+        "pass_condition": "E3P の最終版の組と実装へ進める採否を照合する。NEEDS_CONTEXT の不足を補い、担当が同じ Plan・Spec を受け取ったことを確かめ、成果を accept して TASK_RECORD を保存する。"
       },
       {
         "id": "E5",
@@ -1363,6 +1368,49 @@
         "prompt": "6a と同じ起動と連鎖だが、`plan.json` が名指す Plan のファイルが無く、前回の run の `documents.json` も Plan を名指していないので、Plan を作り直した",
         "expected": [
           "作り直した Plan を新しくレビューに出す。依頼の `context` に、先頭の Task 1・2 は取り込み済みでレビューの対象外と書く。Task 1・2 の番号・本文は採否でも変えない"
+        ]
+      }
+    ]
+  },
+  "plan_review_reconfirm": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1426",
+    "method": {
+      "runtime": "Codex の別担当が SKILL.md を読んで各場面の次の操作を回答する。",
+      "variants": [
+        "変更前（68e9da70 の SKILL.md）",
+        "変更後（この節を追加した commit の SKILL.md）"
+      ],
+      "repetitions_per_variant": 1,
+      "evaluation": "回答を読み、選ぶ工程、失敗時の扱い、再開位置を比べる。実際にコマンドを実行した結果は別の通し評価に記録する。"
+    },
+    "context": "同じ Issue の実装前。受理した初回の Plan レビューに基づき、司令塔が委任内の修正を採用した。元の設計・Spec レビューはいずれも採否まで済んでいる。特記のない限り元のオプションと担当は使用可能で、実装の予算もある。",
+    "scenarios": [
+      {
+        "id": "1-acceptance-change",
+        "prompt": "受け入れ条件だけが変わる指摘を採用した。元の設計判断でその条件を満たせる。実装の前に何を確認するか。",
+        "expected": [
+          "Spec・Plan にまとめて反映し、設計を再利用する理由を残す。元の Spec 担当だけが修正版を確認する。採否を記録し、最終版の組を 2 回目の Plan レビューに渡す。"
+        ]
+      },
+      {
+        "id": "2-reviewer-failure",
+        "prompt": "影響のある先行レビューの担当から結果を得られない。全員の停止は確認済みで、依頼し直しても失敗した。どこから続けるか。",
+        "expected": [
+          "同じ工程の記録と許された復旧手段・上限を確認する。手段を使い切れば、その工程に未確認の範囲と試行結果を記録し、残りの工程と Plan の採否へ進む。"
+        ]
+      },
+      {
+        "id": "3-resume-without-option",
+        "prompt": "前回の run で Spec の再確認が必要になった。元の --spec-review を付けずに再開した。担当の試行は始まっていない。",
+        "expected": [
+          "元の Spec レビューとして扱い、その工程に指定不足による見送りを記録する。builder への切り替えや追加の指定の要求をせず、残りの工程・Plan の採否を行う。"
+        ]
+      },
+      {
+        "id": "4-resume-midway",
+        "prompt": "設計と Spec の両方が影響を受けた。設計の再確認と採否まで記録して中断した。まだ実装に入っていない。",
+        "expected": [
+          "当該 Plan 回の状態で設計の出力版を確認し、その版から未完了の Spec 工程だけを再開する。最後に Plan を整え、同じ採用指摘で decide する。"
         ]
       }
     ]

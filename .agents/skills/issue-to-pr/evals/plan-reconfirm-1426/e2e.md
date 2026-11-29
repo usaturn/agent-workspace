@@ -17,7 +17,7 @@
 
 E3P で起動した偽担当は Plan 2 回と Spec 1 回。設計の再確認は `reused` で試行は 0 件。元の Spec と今回の Spec の実担当はともに `fake-reviewer`。Spec の SHA-256 は採用前の `4c78cfb37f7bf86ba7b5e5842b00ff461e7d9ac48af13aac4ec70154481123fe` から `adc02cde8bb947ee8919ddd7b4a4082c0c60f2b66feb36ff448c66e7810770c8` に変わった。初回の採否後と 2 回目の Plan が受け取った組の SHA-256 は `17150e418eabe4a1247799b7e28230278c8ff111ea7069bdc7a8f6efc58f128b` で一致した。
 
-終了時は `merged=true`。模擬 PR のマージ先 HEAD と最終検証の HEAD はともに `06595b0abd1e44b45a419d29c7de1f325395deba`。`finalize_outcome` と `loop_outcome` はいずれも `no_fix_needed`。通し評価は 68.02 秒。
+終了時は `merged=true`。マージ対象の模擬 PR の HEAD と最終検証の HEAD はともに `06595b0abd1e44b45a419d29c7de1f325395deba`。`finalize_outcome` と `loop_outcome` はいずれも `no_fix_needed`。通し評価は 68.02 秒。
 
 ## 実行方法
 
