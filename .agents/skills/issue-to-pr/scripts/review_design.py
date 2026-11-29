@@ -385,6 +385,19 @@ def review(
     return summary
 
 
+def reconfirm(
+    config: Config,
+    plan_dir: Path,
+    runner_dir: Path | None,
+    *,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = review_spec.reconfirm(
+        config, plan_dir, runner_dir, kind=DESIGN_REVIEW, shape=RESULT_SHAPE, adapter_loader=adapter_loader
+    )
+    return payload
+
+
 def retry(
     config: Config,
     review_dir: Path,
@@ -392,6 +405,11 @@ def retry(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
+    recovered: dict[str, Any] | None = review_spec.recover_reconfirm(
+        DESIGN_REVIEW, RESULT_SHAPE, config, review_dir, runner_dir, adapter_loader
+    )
+    if recovered is not None:
+        return recovered
     summary: dict[str, Any] = review_spec.retry_review(
         DESIGN_REVIEW,
         config,
@@ -418,6 +436,11 @@ def rerequest(
         round_, _ = review_spec._admit_design(spec_path, assignment, reason)
         return round_
 
+    recovered: dict[str, Any] | None = review_spec.recover_reconfirm(
+        DESIGN_REVIEW, RESULT_SHAPE, config, review_dir, runner_dir, adapter_loader, rerequest=request
+    )
+    if recovered is not None:
+        return recovered
     summary: dict[str, Any] = review_spec.rerequest_review(
         DESIGN_REVIEW,
         config,
@@ -465,6 +488,11 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     この時点の Spec を反映後の版として記録する。next が stop のレビューは、同じディレクトリに
     1 回だけ決め直し（redecision.json、needs_judgment 不可、reflected.md は書かない）を記録できる。
     """
+    with review_spec.reconfirm_attempt(DESIGN_REVIEW, review_dir):
+        return _decide(review_dir, decisions_path)
+
+
+def _decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     request = review_spec._request_of(review_dir)
     review_path = review_dir / "review.json"
     if not review_path.is_file() or review_spec._read(review_path)["state"] != "completed":
@@ -513,7 +541,12 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     if judgment_questions:
         reasons.append(f"needs_judgment_questions: {', '.join(str(position) for position in judgment_questions)}")
     next_step = "stop" if reasons else "continue"
-    recheck = next_step == "continue" and request["round"] == 1 and needs_recheck(result, decisions, answers)
+    recheck = (
+        next_step == "continue"
+        and "plan_review_dir" not in request
+        and request["round"] == 1
+        and needs_recheck(result, decisions, answers)
+    )
     if not is_redecision:
         (review_dir / "reflected.md").write_bytes(current)
     review_spec._write_new(
@@ -570,6 +603,10 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--assignment-change-reason", help="再確認で利用者が別の担当を指定した理由")
     launch.add_argument("--continue-from", type=Path, help="context に補足を足して再依頼する元のレビュー記録")
     _add_config_arguments(launch)
+    reconfirmed = commands.add_parser("reconfirm", help="Plan の指摘を反映した Spec を同じ担当に再確認する")
+    reconfirmed.add_argument("--plan-review-dir", type=Path, required=True)
+    reconfirmed.add_argument("--runner-dir", type=Path)
+    _add_config_arguments(reconfirmed)
     retried = commands.add_parser("retry", help="形式だけの失敗を同じ担当に 1 回だけ再試行する")
     retried.add_argument("--review-dir", type=Path, required=True)
     retried.add_argument("--runner-dir", type=Path, required=True, help="runner の出力先（存在しないパス）")
@@ -606,6 +643,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "check":
             payload = check(args.template.resolve(), args.design_review)
             code = 0
+        elif args.command == "reconfirm":
+            config = load(args.template.resolve(), args.design_review)
+            payload = reconfirm(
+                config, args.plan_review_dir.absolute(), args.runner_dir.absolute() if args.runner_dir else None
+            )
+            code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "review":
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
             config = load(args.template.resolve(), args.design_review)

@@ -20,6 +20,7 @@ import argparse
 import datetime
 import difflib
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -32,8 +33,8 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Generator, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast, get_args, get_origin
@@ -1424,6 +1425,7 @@ def start(
     *,
     admit: Callable[[Path, Assignment], tuple[int, dict[str, Any] | None]],
     compose: Callable[[str, int, str, str], str],
+    plan_review_dir: Path | None = None,
     retry_of: str | None = None,
     retry_mode: RetryMode | None = None,
     rerequest_of: str | None = None,
@@ -1457,7 +1459,7 @@ def start(
     spec_sha256 = _sha256(spec_bytes)
     repository = Path(request.repository)
     _check_repository(repository, request.revision)
-    ledger = ledger_dir(spec_path, kind)
+    ledger = plan_review_dir / f"reconfirm-{_stage_name(kind)}" if plan_review_dir else ledger_dir(spec_path, kind)
     round_, admitted_change = admit(spec_path, assignment)
     change = assignment_change if assignment_change is not None else admitted_change
     source = resubmit_of(assignment, round_) if resubmit_of is not None and continue_from is None else None
@@ -1475,6 +1477,7 @@ def start(
     created_at = _now()
     stored = {
         "request": request.model_dump(mode="json", exclude_none=True),
+        **({"plan_review_dir": str(plan_review_dir)} if plan_review_dir is not None else {}),
         "review_id": review_id,
         "round": round_,
         "retry_of": retry_of,
@@ -1728,8 +1731,10 @@ def _resubmit_source(
     *,
     round_: int,
     pending: _PendingFailure | None = None,
+    ledger: Path | None = None,
 ) -> Path | None:
-    ledger = ledger_dir(Path(request.spec_path), kind)
+    if ledger is None:
+        ledger = ledger_dir(Path(request.spec_path), kind)
     wanted = assignment.model_dump(mode="json")
     for review_dir in reversed(_reviews(ledger)):
         stored = _admission_request(review_dir)
@@ -1894,13 +1899,17 @@ def _review_admission(
     *,
     pending: _PendingFailure | None = None,
     new_context: bool = False,
+    reconfirm_ledger: Path | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
     """起動と案内で同じ門を検査する。案内では書き込み前の失敗を ledger に重ねて読む。"""
     spec_path = Path(request.spec_path)
     ledger = ledger_dir(spec_path, kind)
-    if kind.suffix == DESIGN_REVIEW_SUFFIX:
+    current_sha256 = _sha256(read_document(request))
+    if reconfirm_ledger is not None:
+        ledger = reconfirm_ledger
+        round_, change = 1, None
+    elif kind.suffix == DESIGN_REVIEW_SUFFIX:
         round_, change = _admit_design(spec_path, assignment, change_reason, pending=pending)
-        current_sha256 = _sha256(read_document(request))
     else:
         if (
             kind.suffix == SPEC_REVIEW.suffix
@@ -1925,7 +1934,6 @@ def _review_admission(
             round_ = next_round(ledger, pending=pending, plan=True, current=request)
         else:
             round_ = next_round(ledger, pending=pending)
-        current_sha256 = _sha256(read_document(request))
         change = None
         if round_ > 1:
             previous = _last_decided(ledger)
@@ -1938,7 +1946,7 @@ def _review_admission(
     reviews = _reviews(ledger) if new_context else []
     if new_context and pending is not None and reviews and pending.matches(reviews[-1]):
         return round_, change
-    source = _resubmit_source(kind, request, assignment, pending=pending, round_=round_)
+    source = _resubmit_source(kind, request, assignment, pending=pending, round_=round_, ledger=ledger)
     if source is not None:
         stored = _admission_request(source)
         record = pending.record if pending is not None and pending.matches(source) else _result_record(source)
@@ -2255,6 +2263,377 @@ def _retry_response(review_dir: Path, record: dict[str, Any]) -> str | None:
     return None
 
 
+# Plan の採用に伴う再確認は、その回だけの履歴に保存する。
+STAGES = ("design", "spec")
+
+
+@contextmanager
+def reconfirm_lock(plan_dir: Path) -> Generator[None]:
+    descriptor = os.open(plan_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ReviewInputError("another operation on this Plan review is running") from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _stage_records(ledger: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
+    if ledger.is_symlink() or (ledger.exists() and not ledger.is_dir()):
+        raise ReviewInputError("the stage ledger must be a real directory")
+    if ledger.is_dir() and any(
+        REVIEW_DIR.fullmatch(path.name) and (path.is_symlink() or not path.is_dir()) for path in ledger.iterdir()
+    ):
+        raise ReviewInputError("the stage ledger contains an unreadable review")
+    yield from _admission_records(ledger, None)
+
+
+def _stage_decisions(path: Path, stored: dict[str, Any], record: dict[str, Any], stage: str) -> dict[str, Any] | None:
+    """失敗は数えず、実効の結果と採否がそろった版だけを後段へ渡す。"""
+    decisions = effective_decisions(path)
+    if decisions is not None and decisions.get("next") == "stop":
+        raise _redecide("resolve the stopped review before reconfirming", path)
+    if stage == "spec":
+        _, accepted = _effective(path, stored, record)
+        if accepted is None:
+            return None
+        result = accepted.model_dump(mode="json")
+    else:
+        if record.get("state") == "failed":
+            return None
+        result = _object_or_empty(record.get("result"))
+        if record.get("state") != "completed" or result.get("verdict") not in ("sound", "concerns", "wrong_approach"):
+            raise ReviewInputError("the design review has no valid result")
+    if decisions is None:
+        raise _undecided(path)
+    review_id, digest = _expected(stored)
+    if (
+        result.get("review_id") != review_id
+        or result.get("spec_sha256") != digest
+        or result.get("status") != "completed"
+        or decisions.get("reviewed_spec_sha256") != digest
+    ):
+        raise ReviewInputError("the stage result and decision must match the request")
+    return decisions
+
+
+def original_stage(plan: ReviewRequest, stage: str, created_at: str) -> dict[str, Any]:
+    """通常の履歴だけを調べ、同じ Issue・Spec の先行工程と最後の実効採否を特定する。"""
+    assert plan.paired_spec_path is not None
+    family = _DESIGN_FAMILY if stage == "design" else SPEC_REVIEW
+    ledger = ledger_dir(Path(plan.paired_spec_path), family)
+    source: dict[str, Any] = {"kind": "disabled" if stage == "design" else "builder"}
+    for path, record in _stage_records(ledger):
+        stored = _admission_request(path)
+        request = _stored_request(stored)
+        if (
+            request.spec_path != plan.paired_spec_path
+            or request.paired_spec_path is not None
+            or request.issue.repo != plan.issue.repo
+            or request.issue.number != plan.issue.number
+            or stored["created_at"] > created_at
+        ):
+            raise ReviewInputError("the original review does not belong to this Plan and Spec")
+        decisions = _stage_decisions(path, stored, record, stage)
+        if decisions is None:
+            if "review_dir" not in source:
+                source = {"kind": "unavailable", "last_attempt": str(path)}
+            continue
+        source = {
+            "kind": "review",
+            "review_dir": str(path),
+            "review_id": stored["review_id"],
+            "assignment": stored["assignment"],
+            "actual_agent": record.get("actual_agent"),
+            "decision_sha256": _sha256(json.dumps(decisions, sort_keys=True).encode()),
+            "pending": decisions.get("next") != ("continue" if stage == "design" else "plan")
+            or bool(decisions.get("recheck")),
+        }
+    if source.pop("pending", False):
+        raise ReviewInputError("the original review still requires a re-review")
+    return source
+
+
+def reconfirm_plan(plan_dir: Path) -> dict[str, Any]:
+    stored = _admission_request(plan_dir)
+    plan = _stored_request(stored)
+    manifest_path = plan_dir / "reconfirm.json"
+    if manifest_path.is_symlink():
+        raise ReviewInputError("the reconfirmation record must be a regular file")
+    manifest = _read_object(manifest_path)
+    if (
+        plan.paired_spec_path is None
+        or plan_dir.parent != ledger_dir(Path(plan.spec_path), _PLAN_FAMILY)
+        or _reviews(plan_dir.parent)[-1:] != [plan_dir]
+        or manifest.get("review_id") != stored["review_id"]
+        or manifest.get("reviewed_sha256") != stored["spec_sha256"]
+        or manifest.get("plan_path") != plan.spec_path
+        or manifest.get("spec_path") != plan.paired_spec_path
+    ):
+        raise ReviewInputError("the reconfirmation does not belong to the current Plan review")
+    accepted, result = effective(plan_dir)
+    if accepted != "completed" or result is None or (result.review_id, result.spec_sha256) != _expected(stored):
+        raise ReviewInputError("the Plan review has no matching accepted result")
+    for stage in STAGES:
+        if manifest["stages"][stage]["source"] != original_stage(plan, stage, stored["created_at"]):
+            raise ReviewInputError("the original stage has changed")
+    return manifest
+
+
+def stage_progress(plan_dir: Path, manifest: dict[str, Any], stage: str, digest: str) -> dict[str, Any]:
+    info = manifest["stages"][stage]
+    ledger = plan_dir / f"reconfirm-{stage}"
+    reviewed = None
+    attempts: list[str] = []
+    for path, record in _stage_records(ledger):
+        stored = _admission_request(path)
+        if (
+            stored.get("plan_review_dir") != str(plan_dir)
+            or stored.get("spec_sha256") != digest
+            or stored["request"]["spec_path"] != manifest["spec_path"]
+            or stored.get("assignment") != info["source"].get("assignment")
+        ):
+            raise ReviewInputError("the reconfirmation request does not match the stage input")
+        attempts.append(str(path))
+        decisions = _stage_decisions(path, stored, record, stage)
+        if decisions is None:
+            continue
+        if reviewed is not None or decisions.get("next") != ("continue" if stage == "design" else "plan"):
+            raise ReviewInputError("the reconfirmation has no single final decision")
+        reviewed = {
+            "outcome": "reviewed",
+            "review_dir": str(path),
+            "input_spec_sha256": digest,
+            "output_spec_sha256": decisions["reflected_spec_sha256"],
+        }
+    recorded_path = plan_dir / f"reconfirm-{stage}.json"
+    if recorded_path.exists() or recorded_path.is_symlink():
+        if recorded_path.is_symlink():
+            raise ReviewInputError("the stage record must be a regular file")
+        saved = _read_object(recorded_path)
+        if (
+            reviewed is not None
+            or saved.get("review_id") != manifest["review_id"]
+            or saved.get("stage") != stage
+            or saved.get("input_spec_sha256") != digest
+            or saved.get("attempts") != attempts
+            or saved.get("outcome") not in ("builder", "reused", "unavailable", "budget")
+            or (saved["outcome"] == "builder" and info["source"]["kind"] != "builder")
+            or (saved["outcome"] == "reused" and info["affected"])
+            or (saved["outcome"] != "builder" and saved.get("output_spec_sha256") != digest)
+        ):
+            raise ReviewInputError("the recorded stage does not match its input")
+        return saved
+    if reviewed is not None:
+        return reviewed
+    if info["source"]["kind"] == "disabled":
+        outcome = "disabled"
+    elif not info["affected"] and digest == manifest["spec_sha256"]:
+        outcome = "reused"
+    else:
+        outcome = "pending"
+    return {"outcome": outcome, "input_spec_sha256": digest, "output_spec_sha256": digest, "attempts": attempts}
+
+
+def reconfirm_input(plan_dir: Path, manifest: dict[str, Any], stage: str) -> tuple[str, dict[str, Any]]:
+    if stage not in STAGES:
+        raise ReviewInputError("unknown reconfirmation stage")
+    digest = manifest["spec_sha256"]
+    for name in STAGES:
+        progress = stage_progress(plan_dir, manifest, name, digest)
+        if name == stage:
+            return digest, progress
+        if progress["outcome"] == "pending":
+            raise ReviewInputError(f"the {name} reconfirmation is pending")
+        digest = progress["output_spec_sha256"]
+    raise AssertionError(stage)
+
+
+def _stage_name(kind: _ReviewFamily) -> str:
+    if kind.role == ROLE:
+        return "spec"
+    if kind.role == DESIGN_REVIEW_ROLE:
+        return "design"
+    raise ReviewInputError("only original Spec and design reviews can be reconfirmed")
+
+
+def _reconfirm_context(
+    plan_dir: Path, kind: Kind, config: Config, *, recovery: Path | None = None
+) -> tuple[ReviewRequest, str, dict[str, Any]]:
+    stage = _stage_name(kind)
+    if (decisions := effective_decisions(plan_dir)) is not None and decisions.get("next") != "stop":
+        raise ReviewInputError("this Plan round already has a final decision")
+    manifest = reconfirm_plan(plan_dir)
+    plan = _stored_request(_request_of(plan_dir))
+    digest, progress = reconfirm_input(plan_dir, manifest, stage)
+    source = manifest["stages"][stage]["source"]
+    if progress["outcome"] != "pending" or source["kind"] != "review":
+        raise ReviewInputError("this stage does not need an original reviewer")
+    if recovery is not None and progress["attempts"][-1:] != [str(recovery)]:
+        raise ReviewInputError("use the latest attempt for recovery")
+    if source["assignment"] != assignment_of(config, kind).model_dump(mode="json"):
+        raise ReviewInputError("use the original assignment and its fallback")
+    if _sha256(_read_spec(Path(plan.spec_path))) != manifest["plan_sha256"]:
+        raise ReviewInputError("the Plan changed after preparing the reconfirmation")
+    request = _stored_request(_request_of(Path(source["review_dir"]))).model_copy(
+        update={"repository": plan.repository, "revision": plan.revision}
+    )
+    return request, digest, manifest
+
+
+def _reconfirm_composer(kind: Kind, manifest: dict[str, Any], expected: str, shape: str) -> Composer:
+    stage = _stage_name(kind)
+    original = Path(manifest["stages"][stage]["source"]["review_dir"])
+    if stage == "spec":
+        _, accepted = effective(original)
+        assert accepted is not None
+        original_result = accepted.model_dump(mode="json")
+    else:
+        original_result = _result_record(original)["result"]
+    previous = _read_spec(original / "spec.md")
+    if _sha256(previous) != original_result["spec_sha256"]:
+        raise ReviewInputError("the original Spec snapshot does not match the result")
+    reviewed = previous.decode()
+
+    def compose(review_id: str, _round: int, spec_text: str, digest: str) -> str:
+        if digest != expected:
+            raise ReviewInputError("the Spec does not match the input to this reconfirmation")
+        diff = "".join(
+            difflib.unified_diff(
+                reviewed.splitlines(True),
+                spec_text.splitlines(True),
+                fromfile="original review",
+                tofile="reflected Spec",
+            )
+        )
+        return "\n".join(
+            (
+                "Reconfirm only previous findings that remain and problems introduced by the changes. "
+                "Do not modify files, start agents or post to GitHub.",
+                implement.shell_command_rules("read_only"),
+                f"review_id: {review_id}",
+                f"spec_sha256: {digest}",
+                "Return exactly one JSON object:",
+                shape,
+                "Original result and effective decisions:",
+                json.dumps([original_result, effective_decisions(original)], ensure_ascii=False),
+                "Adopted Plan findings:",
+                json.dumps(manifest["adopted"], ensure_ascii=False),
+                "Reason for reconfirmation:",
+                manifest["stages"][stage]["reason"],
+                "Spec changes:",
+                diff,
+            )
+        )
+
+    return compose
+
+
+def reconfirm(
+    config: Config,
+    plan_dir: Path,
+    runner_dir: Path | None,
+    *,
+    kind: Kind = SPEC_REVIEW,
+    shape: str = RESULT_SHAPE,
+    adapter_loader: Callable[[str], Adapter] = load_adapter,
+) -> dict[str, Any]:
+    with reconfirm_lock(plan_dir):
+        request, digest, manifest = _reconfirm_context(plan_dir, kind, config)
+        ledger = plan_dir / f"reconfirm-{_stage_name(kind)}"
+        return start(
+            kind,
+            config,
+            request,
+            runner_dir,
+            admit=lambda _path, assignment: _review_admission(
+                kind, request, assignment, None, reconfirm_ledger=ledger
+            ),
+            resubmit_of=lambda assignment, round_: _resubmit_source(
+                kind, request, assignment, round_=round_, ledger=ledger
+            ),
+            compose=_reconfirm_composer(kind, manifest, digest, shape),
+            plan_review_dir=plan_dir,
+            adapter_loader=adapter_loader,
+        )
+
+
+def _attempt_ledger(kind: _ReviewFamily, review_dir: Path, stored: dict[str, Any], spec_path: Path) -> Path:
+    if "plan_review_dir" not in stored:
+        return ledger_dir(spec_path, kind)
+    plan_dir = Path(stored["plan_review_dir"])
+    ledger = plan_dir / f"reconfirm-{_stage_name(kind)}"
+    if review_dir.parent != ledger or ledger.is_symlink():
+        raise ReviewInputError("the reconfirmation does not belong to this Plan round and role")
+    return ledger
+
+
+@contextmanager
+def reconfirm_attempt(kind: Kind, review_dir: Path) -> Generator[None]:
+    """通常の復旧・採否も同じ回の未完了の工程だけを更新する。"""
+    stored = _request_of(review_dir)
+    if "plan_review_dir" not in stored:
+        yield
+        return
+    ledger = _attempt_ledger(kind, review_dir, stored, Path(stored["request"]["spec_path"]))
+    plan_dir = ledger.parent
+    with reconfirm_lock(plan_dir):
+        manifest = reconfirm_plan(plan_dir)
+        decisions = effective_decisions(plan_dir)
+        if (
+            (decisions is not None and decisions.get("next") != "stop")
+            or _reviews(ledger)[-1:] != [review_dir]
+            or (plan_dir / f"reconfirm-{_stage_name(kind)}.json").exists()
+            or stored["request"]["spec_path"] != manifest["spec_path"]
+        ):
+            raise ReviewInputError("the reconfirmation attempt is no longer open")
+        yield
+
+
+def recover_reconfirm(
+    kind: Kind,
+    shape: str,
+    config: Config,
+    review_dir: Path,
+    runner_dir: Path,
+    adapter_loader: Callable[[str], Adapter],
+    *,
+    rerequest: ReviewRequest | None = None,
+) -> dict[str, Any] | None:
+    stored = _request_of(review_dir)
+    if "plan_review_dir" not in stored:
+        return None
+    plan_dir = Path(stored["plan_review_dir"])
+    with reconfirm_lock(plan_dir):
+        request, digest, manifest = _reconfirm_context(plan_dir, kind, config, recovery=review_dir)
+        base = _reconfirm_composer(kind, manifest, digest, shape)
+        if rerequest is None:
+            return retry_review(
+                kind,
+                config,
+                review_dir,
+                runner_dir,
+                compose=lambda _request: base,
+                plan_dir=plan_dir,
+                adapter_loader=adapter_loader,
+            )
+        if rerequest.repository != request.repository:
+            raise ReviewInputError("use the Plan review checkout for reconfirmation")
+        return rerequest_review(
+            kind,
+            config,
+            review_dir,
+            rerequest,
+            runner_dir,
+            admit=lambda _path, _assignment, _reason: 1,
+            compose=base,
+            plan_dir=plan_dir,
+            adapter_loader=adapter_loader,
+        )
+
+
 def retry_review(
     kind: Kind,
     config: Config,
@@ -2262,6 +2641,7 @@ def retry_review(
     runner_dir: Path,
     *,
     compose: Callable[[ReviewRequest], Composer],
+    plan_dir: Path | None = None,
     admit_extra: Callable[[Path], None] | None = None,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
@@ -2271,7 +2651,7 @@ def retry_review(
         if stored.get("mode") != "external":
             raise ReviewInputError("retry is only for external reviews")
         request = _stored_request(stored)
-        ledger = ledger_dir(Path(request.spec_path), kind)
+        ledger = _attempt_ledger(kind, review_dir, stored, Path(request.spec_path))
         if _retry_blocked_by_later(_later_reviews(ledger, review_dir), review_dir):
             raise ReviewInputError("a later review of this Spec exists")
         if not _format_retry_available(review_dir, stored):
@@ -2320,6 +2700,7 @@ def retry_review(
             runner_dir,
             admit=admit,
             compose=retry_compose,
+            plan_review_dir=plan_dir,
             retry_of=review_dir.name,
             retry_mode=mode,
             assignment_change=stored.get("assignment_change"),
@@ -2336,6 +2717,10 @@ def retry(
     *,
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
+    if (
+        recovered := recover_reconfirm(SPEC_REVIEW, RESULT_SHAPE, config, review_dir, runner_dir, adapter_loader)
+    ) is not None:
+        return recovered
     return retry_review(
         SPEC_REVIEW, config, review_dir, runner_dir, compose=_spec_composer, adapter_loader=adapter_loader
     )
@@ -2357,13 +2742,14 @@ def rerequest_review(
     request: ReviewRequest,
     runner_dir: Path,
     *,
+    plan_dir: Path | None = None,
     admit: Callable[[Path, Assignment, str | None], int],
     compose: Callable[[str, int, str, str], str],
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     """レビュー中の Spec 変更だけで失敗した外部レビューを、同じ依頼・担当・回かつ未使用を確かめて依頼し直す。"""
     stored = _admission_request(review_dir)
-    ledger = ledger_dir(Path(request.spec_path), kind)
+    ledger = _attempt_ledger(kind, review_dir, stored, Path(request.spec_path))
     if stored.get("mode") != "external":
         if review_dir.parent != ledger:
             raise AdmissionRejected("rerequest is only for external reviews", check="not_rerequestable")
@@ -2457,6 +2843,7 @@ def rerequest_review(
         runner_dir,
         admit=rerequest_admit,
         compose=compose,
+        plan_review_dir=plan_dir,
         rerequest_of=review_dir.name,
         assignment_change=change,
         adapter_loader=adapter_loader,
@@ -2476,6 +2863,12 @@ def rerequest(
     def admit(spec_path: Path, _assignment: Assignment, _reason: str | None) -> int:
         return next_round(ledger_dir(spec_path))
 
+    if (
+        recovered := recover_reconfirm(
+            SPEC_REVIEW, RESULT_SHAPE, config, review_dir, runner_dir, adapter_loader, rerequest=request
+        )
+    ) is not None:
+        return recovered
     return rerequest_review(
         SPEC_REVIEW,
         config,
@@ -2825,6 +3218,11 @@ def _effective(review_dir: Path, request: dict[str, Any], record: dict[str, Any]
 
 def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dict[str, Any]:
     """self のレビューの結果を検証して記録する。形・対応の誤りは記録せずに拒否する（直して出し直せる）。"""
+    with reconfirm_attempt(kind, review_dir):
+        return _submit(review_dir, result_path, kind)
+
+
+def _submit(review_dir: Path, result_path: Path, kind: Kind) -> dict[str, Any]:
     request = _request_of(review_dir)
     if request["mode"] != "self":
         raise ReviewInputError("submit is only for self reviews")
@@ -2864,7 +3262,8 @@ def submit(review_dir: Path, result_path: Path, kind: Kind = SPEC_REVIEW) -> dic
 def repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, Any]:
     """形式だけを整えた候補を検証して記録する。review.json は書き換えない。"""
     try:
-        return _repair(review_dir, candidate_path, reason)
+        with reconfirm_attempt(SPEC_REVIEW, review_dir):
+            return _repair(review_dir, candidate_path, reason)
     except ReviewInputError as error:
         raise _operation_rejection(SPEC_REVIEW, review_dir, "repair", error, candidate_path=candidate_path) from None
 
@@ -2892,7 +3291,7 @@ def _repair(review_dir: Path, candidate_path: Path, reason: str) -> dict[str, An
         raise ReviewInputError("this review already has a repaired candidate")
     saved_request = _stored_request(request)
     spec_path = Path(saved_request.spec_path)
-    if _later_reviews(ledger_dir(spec_path), review_dir):
+    if _later_reviews(_attempt_ledger(SPEC_REVIEW, review_dir, request, spec_path), review_dir):
         raise ReviewInputError("a later review of this Spec exists")
     response_record = record.get("response")
     if not isinstance(response_record, dict):
@@ -2987,6 +3386,8 @@ def _format_continue_options(
 ) -> list[dict[str, str]]:
     if _format_retry_available(review_dir, stored):
         return []
+    if "plan_review_dir" in stored:
+        return []
     try:
         record = pending.record if pending is not None and pending.matches(review_dir) else _result_record(review_dir)
         if record.get("recovery") not in {"repairable", "retryable"} or not _resubmit_safe(
@@ -3031,7 +3432,7 @@ def _operation_options(
     request = _stored_request(stored)
     spec_path = Path(request.spec_path)
     spec_sha256 = _expected(stored)[1]
-    ledger = ledger_dir(spec_path, kind)
+    ledger = _attempt_ledger(kind, review_dir, stored, spec_path)
     later = _later_reviews(ledger, review_dir)
     if stored.get("mode") != "external" or record.get("state") != "failed":
         return []
@@ -3050,7 +3451,7 @@ def _operation_options(
                 decision_target(review_dir)
                 return [{"operation": "decide", "when": "補正済みの結果が有効", "effect": "採否を記録する"}]
             return []
-    if kind.suffix == DESIGN_REVIEW_SUFFIX and ledger_dir(spec_path).exists():
+    if kind.suffix == DESIGN_REVIEW_SUFFIX and "plan_review_dir" not in stored and ledger_dir(spec_path).exists():
         return []
     recovery = record.get("recovery")
     current_sha256 = _sha256(read_document(request))
@@ -3445,17 +3846,20 @@ def _failure_entries(
     retry = None
     try:
         request = _stored_request(stored)
-        ledger = ledger_dir(Path(request.spec_path), kind)
+        ledger = _attempt_ledger(kind, review_dir, stored, Path(request.spec_path))
         later = _later_reviews(ledger, review_dir)
         assignment = Assignment.model_validate(stored.get("assignment"))
         reason: str | None = _object_or_empty(stored.get("assignment_change")).get("reason")
     except ReviewInputError, OSError, ValidationError:
         return _FailureEntries(external, False, False, None, closed)
+    reconfirm_ledger = ledger if "plan_review_dir" in stored else None
     pending = _PendingFailure(review_dir.resolve(), record)
     limit_reached = review_unsafe = False
     remaining = RESUBMIT_LIMIT
     try:
-        round_, _ = _review_admission(kind, request, assignment, reason, pending=pending)
+        round_, _ = _review_admission(
+            kind, request, assignment, reason, pending=pending, reconfirm_ledger=reconfirm_ledger
+        )
         remaining = max(0, RESUBMIT_LIMIT - _resubmit_count(ledger, round_, assignment, request))
     except AdmissionRejected as error:
         limit_reached = error.check == "resubmit_limit"
@@ -3466,7 +3870,7 @@ def _failure_entries(
         pass
     else:
         can_review = True
-    if not later and (not external or record.get("batch") is not None or closed):
+    if reconfirm_ledger is None and not later and (not external or record.get("batch") is not None or closed):
         try:
             _review_admission(kind, request, assignment, reason, pending=pending, new_context=True)
         except _ADMISSION_ERRORS:
@@ -4124,6 +4528,11 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     この時点の Spec を反映後の版として記録する。next が stop のレビューは、同じディレクトリに
     1 回だけ決め直し（redecision.json、needs_judgment 不可、reflected.md は書かない）を記録できる。
     """
+    with reconfirm_attempt(SPEC_REVIEW, review_dir):
+        return _decide(review_dir, decisions_path)
+
+
+def _decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     request = _request_of(review_dir)
     state, result = effective(review_dir)
     if state != "completed" or result is None:
@@ -4155,7 +4564,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     important = [identifier for identifier in adopted if findings[identifier].severity == "important"]
     if judgment:
         next_step, reasons = "stop", [f"needs_judgment: {', '.join(judgment)}"]
-    elif request["round"] == 1 and important:
+    elif request["round"] == 1 and important and "plan_review_dir" not in request:
         next_step, reasons = "rereview", [f"important findings adopted: {', '.join(important)}"]
     else:
         next_step, reasons = "plan", []
@@ -4579,6 +4988,10 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("--assignment-change-reason", help="再レビューで利用者が別の担当を指定した理由")
     launch.add_argument("--continue-from", type=Path, help="context に補足を足して再依頼する元のレビュー記録")
     _add_config_arguments(launch)
+    reconfirmed = commands.add_parser("reconfirm", help="Plan の指摘を反映した Spec を同じ担当に再確認する")
+    reconfirmed.add_argument("--plan-review-dir", type=Path, required=True)
+    reconfirmed.add_argument("--runner-dir", type=Path)
+    _add_config_arguments(reconfirmed)
     submitted = commands.add_parser("submit", help="self のレビューの結果を検証して記録する")
     submitted.add_argument("--review-dir", type=Path, required=True)
     submitted.add_argument("--result", type=Path, required=True, help="ReviewResult の JSON")
@@ -4711,6 +5124,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "check":
             payload = check(args.template.resolve(), args.spec_review)
             code = 0
+        elif args.command == "reconfirm":
+            config = load(args.template.resolve(), args.spec_review)
+            payload = reconfirm(
+                config, args.plan_review_dir.absolute(), args.runner_dir.absolute() if args.runner_dir else None
+            )
+            code = 0 if payload["state"] in {"self", "completed"} else 1
         elif args.command == "review":
             runner_dir = args.runner_dir.absolute() if args.runner_dir else None
             config = load(args.template.resolve(), args.spec_review)

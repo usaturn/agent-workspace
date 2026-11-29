@@ -120,6 +120,22 @@ class PlanDecisions(review_spec._Strict):
         return value
 
 
+class StageImpact(review_spec._Strict):
+    affected: bool
+    reason: review_spec.Text
+
+
+class ReconfirmImpact(review_spec._Strict):
+    design: StageImpact
+    spec: StageImpact
+
+
+class StageRecord(review_spec._Strict):
+    outcome: Literal["reused", "builder", "unavailable", "budget"]
+    input_spec_sha256: str
+    reason: review_spec.Text
+
+
 class RecoveryItem(review_spec._Strict):
     means: review_spec.Text
     result: review_spec.Text
@@ -396,8 +412,9 @@ def _decision_target(review_dir: Path) -> tuple[Path, dict[str, Any] | None, lis
     raise ReviewInputError("this review already has decisions")
 
 
-def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
-    """反映後の版を照合し、採否を記録して次工程を返す。"""
+def _accepted_decisions(
+    review_dir: Path, decisions_path: Path
+) -> tuple[dict[str, Any], review_spec.ReviewRequest, review_spec.ReviewResult, PlanDecisions]:
     stored = review_spec._request_of(review_dir)
     request = review_spec._stored_request(stored)
     if (
@@ -411,19 +428,157 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     review_id, reviewed_sha256 = review_spec._expected(stored)
     if (result.review_id, result.spec_sha256) != (review_id, reviewed_sha256):
         raise ReviewInputError("the result does not match the review request")
-    target, stopped, broken = _decision_target(review_dir)
     try:
         submitted = PlanDecisions.model_validate_json(decisions_path.read_bytes())
     except ValidationError as error:
         raise ReviewInputError(f"invalid decisions: {review_spec._fields(error)}") from None
     decisions = submitted.decisions
-    unexplained_changes = submitted.unexplained_changes
-    if unexplained_changes is None and stopped is not None:
-        unexplained_changes = stopped.get("unexplained_changes")
     findings = {finding.id: finding for finding in result.findings}
     identifiers = [decision.id for decision in decisions]
     if len(identifiers) != len(set(identifiers)) or set(identifiers) != set(findings):
         raise ReviewInputError("decisions must cover every finding exactly once")
+
+    return stored, request, result, submitted
+
+
+def prepare_reconfirm(review_dir: Path, decisions_path: Path, impact_path: Path) -> dict[str, Any]:
+    """採用に伴う変更を、レビューした組・採用 ID・反映直後の版に結び付ける。"""
+    with review_spec.reconfirm_lock(review_dir):
+        stored, request, result, submitted = _accepted_decisions(review_dir, decisions_path)
+        assert request.paired_spec_path is not None
+        _, stopped, _ = _decision_target(review_dir)
+        if review_spec._reviews(review_dir.parent)[-1:] != [review_dir]:
+            raise ReviewInputError("prepare the latest Plan review")
+        try:
+            impact = ReconfirmImpact.model_validate_json(impact_path.read_bytes())
+        except ValidationError as error:
+            raise ReviewInputError(f"invalid impact: {review_spec._fields(error)}") from None
+        if any(item.decision == "needs_judgment" for item in submitted.decisions):
+            raise ReviewInputError("resolve the Plan findings before reconfirming")
+        finding_by_id = {finding.id: finding for finding in result.findings}
+        adopted = {
+            item.id: {
+                "decision": item.model_dump(mode="json"),
+                "finding": finding_by_id[item.id].model_dump(mode="json"),
+            }
+            for item in submitted.decisions
+            if item.decision == "adopt"
+        }
+        if not adopted:
+            raise ReviewInputError("reconfirmation needs adopted Plan findings")
+        path = review_dir / "reconfirm.json"
+        stages = {
+            name: {
+                **stage_impact.model_dump(),
+                "source": review_spec.original_stage(request, name, stored["created_at"]),
+            }
+            for name, stage_impact in (("design", impact.design), ("spec", impact.spec))
+        }
+        common = {
+            "review_id": result.review_id,
+            "reviewed_sha256": result.spec_sha256,
+            "plan_path": request.spec_path,
+            "spec_path": request.paired_spec_path,
+            "adopted": adopted,
+            "stages": stages,
+        }
+        if path.exists():
+            saved = review_spec.reconfirm_plan(review_dir)
+            if any(saved.get(key) != value for key, value in common.items()):
+                raise ReviewInputError("this Plan round was prepared for different findings or impact")
+            return saved
+        reviewed = _reviewed_pair(review_dir, result.spec_sha256)
+        if (reviewed["plan_path"], reviewed["spec_path"]) != (request.spec_path, request.paired_spec_path):
+            raise ReviewInputError("the accepted pair has different document paths")
+        current = review_spec.read_document(request)
+        reflected: dict[str, str] = json.loads(current)
+        hashes = {
+            f"{prefix}{doc}_sha256": review_spec._sha256(pair[doc].encode())
+            for prefix, pair in (("reviewed_", reviewed), ("", reflected))
+            for doc in ("plan", "spec")
+        }
+        if hashes["spec_sha256"] == hashes["reviewed_spec_sha256"]:
+            raise ReviewInputError("reconfirmation needs a change to the Spec")
+        reflected_sha256 = review_spec._sha256(current)
+        review_spec.check_redecision_reflection(
+            {"decisions": [item.model_dump(mode="json") for item in submitted.decisions]},
+            stopped,
+            reflected_sha256,
+            baseline_key="reflected_sha256",
+        )
+        manifest = {**common, **hashes, "reflected_sha256": reflected_sha256}
+        review_spec._write_new(path, manifest)
+        return manifest
+
+
+def record_reconfirm(review_dir: Path, stage: str, record_path: Path) -> dict[str, Any]:
+    """実施した builder check、再利用や見送りの判断を該当する工程の入力版に記録する。"""
+    with review_spec.reconfirm_lock(review_dir):
+        manifest = review_spec.reconfirm_plan(review_dir)
+        _decision_target(review_dir)
+        try:
+            item = StageRecord.model_validate_json(record_path.read_bytes())
+        except ValidationError as error:
+            raise ReviewInputError(f"invalid stage record: {review_spec._fields(error)}") from None
+        digest, progress = review_spec.reconfirm_input(review_dir, manifest, stage)
+        info = manifest["stages"][stage]
+        if item.input_spec_sha256 != digest or progress["outcome"] != "pending":
+            raise ReviewInputError("this record does not match the pending stage and input")
+        if item.outcome == "builder" and info["source"]["kind"] != "builder":
+            raise ReviewInputError("only the original builder check can record a builder result")
+        if item.outcome == "reused" and info["affected"]:
+            raise ReviewInputError("an affected stage needs reconfirmation or a reason for skipping it")
+        if review_spec._sha256(review_spec._read_spec(Path(manifest["plan_path"]))) != manifest["plan_sha256"]:
+            raise ReviewInputError("the Plan changed during reconfirmation")
+        current = review_spec._sha256(review_spec._read_spec(Path(manifest["spec_path"])))
+        if current != digest and item.outcome != "builder":
+            raise ReviewInputError("the Spec changed without a stage decision")
+        saved = {
+            **item.model_dump(mode="json"),
+            "review_id": manifest["review_id"],
+            "stage": stage,
+            "output_spec_sha256": current,
+            "attempts": progress["attempts"],
+        }
+        review_spec._write_new(review_dir / f"reconfirm-{stage}.json", saved)
+        return saved
+
+
+def _reconfirmed(review_dir: Path, adopted: list[PlanDecision], hashes: dict[str, str]) -> dict[str, Any]:
+    manifest = review_spec.reconfirm_plan(review_dir)
+    if {item.id: item.model_dump(mode="json") for item in adopted} != {
+        key: value["decision"] for key, value in manifest["adopted"].items()
+    }:
+        raise ReviewInputError("the adopted findings differ from the prepared review")
+    digest = manifest["spec_sha256"]
+    stages: dict[str, Any] = {}
+    for stage in review_spec.STAGES:
+        progress = review_spec.stage_progress(review_dir, manifest, stage, digest)
+        if progress["outcome"] == "pending":
+            raise ReviewInputError(f"the {stage} reconfirmation is pending")
+        stages[stage] = progress
+        digest = progress["output_spec_sha256"]
+    if digest != hashes["reflected_spec_sha256"]:
+        raise ReviewInputError("the final Spec differs from the reconfirmed version")
+    return stages
+
+
+def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
+    """反映後の版を照合し、採否を記録して次工程を返す。"""
+    with review_spec.reconfirm_lock(review_dir):
+        return _decide(review_dir, decisions_path)
+
+
+def _decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
+    stored, request, result, submitted = _accepted_decisions(review_dir, decisions_path)
+    assert request.paired_spec_path is not None
+    reviewed_sha256 = result.spec_sha256
+    target, stopped, broken = _decision_target(review_dir)
+    decisions = submitted.decisions
+    findings = {finding.id: finding for finding in result.findings}
+    unexplained_changes = submitted.unexplained_changes
+    if unexplained_changes is None and stopped is not None:
+        unexplained_changes = stopped.get("unexplained_changes")
 
     reviewed = _reviewed_pair(review_dir, reviewed_sha256)
     try:
@@ -475,6 +630,13 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
     else:
         next_step = "implement"
 
+    reconfirmed = None
+    if (review_dir / "reconfirm.json").exists() or (
+        adopted and not judgment and hashes["reviewed_spec_sha256"] != hashes["reflected_spec_sha256"]
+    ):
+        if not (review_dir / "reconfirm.json").is_file():
+            raise ReviewInputError("prepare and complete the upstream reconfirmation before deciding")
+        reconfirmed = _reconfirmed(review_dir, adopted, hashes)
     snapshot = review_dir / "reflected.json"
     if not is_redecision and (snapshot.is_symlink() or (snapshot.exists() and not snapshot.is_file())):
         raise ReviewInputError("reflected.json must be a regular file")
@@ -488,6 +650,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         "review_dir": str(review_dir),
         "redecision": is_redecision,
         **hashes,
+        **({"reconfirmation": reconfirmed} if reconfirmed is not None else {}),
         "unexplained_changes": unexplained_changes,
         "unreviewed_reflection": next_step == "implement" and bool(adopted),
     }
@@ -643,12 +806,12 @@ def skip_admission(plan_path: Path, spec_path: Path, repository: Path, *, cause:
                 target_dir=review_dir,
                 operations=review_spec.redecision_guidance("stop")["next_operations"],
             )
+        if reason == _UNDECIDED:
+            raise review_spec._undecided(review_dir)
         if record is None:
             continue
         if reason == _UNREADABLE:
             unreadable.append(str(review_dir / "review.json"))
-        elif reason == _UNDECIDED:
-            raise review_spec._undecided(review_dir)
         elif reason == _REREVIEW_PENDING:
             round_ = 2
         elif reason is None:
@@ -732,6 +895,8 @@ def _review_state(review_dir: Path) -> tuple[str | None, dict[str, Any] | None, 
     decisions = _plan_decision_record(review_dir)
     if decisions is not None and decisions["next"] == "stop":
         return _NEEDS_JUDGMENT, decisions, None
+    if (review_dir / "reconfirm.json").exists() and (decisions is None or "reconfirmation" not in decisions):
+        return _UNDECIDED, decisions, None
     try:
         try:
             (review_dir / "review.json").lstat()
@@ -788,6 +953,29 @@ def _status_basis(
     }
 
 
+def _reconfirm_status(review_dir: Path) -> dict[str, Any]:
+    manifest = review_spec.reconfirm_plan(review_dir)
+    digest = manifest["spec_sha256"]
+    stages: dict[str, Any] = {}
+    for stage in review_spec.STAGES:
+        try:
+            progress = review_spec.stage_progress(review_dir, manifest, stage, digest)
+        except review_spec.AdmissionRejected as error:
+            stages[stage] = {
+                "outcome": error.check,
+                "input_spec_sha256": digest,
+                "reason": str(error),
+                "review_dir": str(error.target_dir) if error.target_dir else None,
+                "next_operations": error.operations,
+            }
+            break
+        stages[stage] = progress
+        if progress["outcome"] == "pending":
+            break
+        digest = progress["output_spec_sha256"]
+    return stages
+
+
 def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
     """Plan 単位で実装へ進めるかを読み、今の組と版がその根拠に一致するかも返す。"""
     outcome: dict[str, Any] = dict.fromkeys(
@@ -804,6 +992,13 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
                 reason, decisions, recorded_spec = _review_state(review_dir)
             except _RECORD_ERRORS:
                 reason, decisions, recorded_spec = _UNREADABLE, None, None
+            if reason in (_UNDECIDED, _NEEDS_JUDGMENT) and (review_dir / "reconfirm.json").exists():
+                return {
+                    **outcome,
+                    "reason": reason,
+                    "review_dir": str(review_dir),
+                    "reconfirmation": _reconfirm_status(review_dir),
+                }
             if reason is None:
                 assert decisions is not None and recorded_spec is not None
                 covered = not review_spec.plan_decision_superseded(
@@ -938,6 +1133,14 @@ def parser() -> argparse.ArgumentParser:
     decided = commands.add_parser("decide", help="採否を検証して記録し、次工程を返す")
     decided.add_argument("--review-dir", type=Path, required=True)
     decided.add_argument("--decisions", type=Path, required=True, help="PlanDecisions の JSON")
+    prepared = commands.add_parser("prepare-reconfirm", help="先行工程への影響と反映した組を記録する")
+    prepared.add_argument("--review-dir", type=Path, required=True)
+    prepared.add_argument("--decisions", type=Path, required=True)
+    prepared.add_argument("--impact", type=Path, required=True)
+    recorded = commands.add_parser("record-reconfirm", help="先行工程の builder check・再利用・見送りを記録する")
+    recorded.add_argument("--review-dir", type=Path, required=True)
+    recorded.add_argument("--stage", choices=review_spec.STAGES, required=True)
+    recorded.add_argument("--record", type=Path, required=True)
     skipped = commands.add_parser("skip", help="レビューを完了できなかった理由と復旧の結果を記録する")
     skipped.add_argument("--repository", type=Path, required=True)
     skipped.add_argument("--record", type=Path, required=True, help="SkipRecord の JSON")
@@ -988,6 +1191,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "decide":
             payload = decide(args.review_dir.absolute(), args.decisions)
             code = 1 if payload["next"] == "stop" else 0
+        elif args.command == "prepare-reconfirm":
+            payload = prepare_reconfirm(args.review_dir.absolute(), args.decisions, args.impact)
+            code = 0
+        elif args.command == "record-reconfirm":
+            payload = record_reconfirm(args.review_dir.absolute(), args.stage, args.record)
+            code = 0
         elif args.command == "skip":
             payload = skip(args.plan, args.spec, args.repository.absolute(), args.record)
             code = 0
