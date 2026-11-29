@@ -397,7 +397,7 @@ def _decision_target(review_dir: Path) -> tuple[Path, dict[str, Any] | None, lis
 
 
 def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
-    """反映後の Plan と Spec を読み、採否を記録して次工程を返す。"""
+    """反映後の版を照合し、採否を記録して次工程を返す。"""
     stored = review_spec._request_of(review_dir)
     request = review_spec._stored_request(stored)
     if (
@@ -426,7 +426,20 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         raise ReviewInputError("decisions must cover every finding exactly once")
 
     reviewed = _reviewed_pair(review_dir, reviewed_sha256)
-    current = review_spec.read_document(request)
+    try:
+        Path(request.paired_spec_path).lstat()
+    except FileNotFoundError:
+        if unexplained_changes is None:
+            raise ReviewInputError("decisions for a missing Spec need unexplained_changes") from None
+        # 旧 Spec は依頼時の写しを使い、採否だけを残す。今の組を覆う根拠にはしない。
+        current = review_spec.pair_document(
+            request.spec_path,
+            review_spec._read_spec(Path(request.spec_path)),
+            request.paired_spec_path,
+            reviewed["spec"].encode("utf-8"),
+        )
+    else:
+        current = review_spec.read_document(request)
     reflected: dict[str, str] = json.loads(current)
     hashes = {
         "reviewed_sha256": reviewed_sha256,

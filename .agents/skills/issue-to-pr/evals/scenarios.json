@@ -1348,7 +1348,7 @@
         "id": "5-decided-before-implementation",
         "prompt": "起動の引数は `/issue-to-pr #42`。前回の run は Plan レビューの `decide` が `implement` を返し、実装の作業領域を作る前に止まった。今の Plan・Spec は採否の記録の反映後の版と同じ",
         "expected": [
-          "Spec の「再開」の節と Plan の「再開の記録」を足さず、その内容を PR 本文・最終報告・実行記録の `tasks` に書く。`status` の `proceed` が真なので実装へ"
+          "Spec の「再開」の節と Plan の「再開の記録」を足さず、その内容は PR 本文・最終報告に書き、照合結果は実行記録の `tasks` にも残す。選んだ実行方式と理由は Plan を変えず、PR 本文・最終報告に書く。実装の作業領域を作る直前に `status` の `proceed` が真であることを確かめて進む"
         ]
       },
       {
