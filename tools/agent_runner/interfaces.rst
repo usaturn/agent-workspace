@@ -688,3 +688,30 @@ run_workflow は外部 checkout の警告を含む完全な結果を返すが、
 ``git worktree remove <work_dir>`` で行う。変更がある worktree を勝手に force で消さない。
 登録を外した後に、所有する artifact directory だけを削除する。
 停止未確認の領域は回収しない。他の run の領域や既存の /tmp 残骸には触らない。
+
+実行結果の集計（batch_stats）
+-----------------------------
+
+ワークスペースのルートから、集計したい JSON ファイルを 1 件以上指定する。
+入力ファイルを書き換えない読み取り専用ツールで、
+``.devcontainer/agent-runner.toml`` は読まず、runner の設定や agent の導入状態にも依存しない。
+
+.. code-block:: text
+
+   uv run --project tools/devenv --locked python -m tools.agent_runner.batch_stats [--format table|json] [--slow-threshold-minutes 30] <JSON>...
+
+``BatchResult`` を直接保存した JSON と、トップレベルの ``batch`` キーに
+``BatchResult`` を持つ JSON を受け付ける。ファイル名ではなく JSON の構造で読み分ける。
+既定では表を表示し、``--format json`` では診断を含む単一の JSON オブジェクトを標準出力に出す。
+長時間試行には、指定したしきい値（既定 30 分）を超えた試行だけを載せる。
+
+同じ ``run_id`` で内容が同じ記録は 1 件にまとめ、入力ファイルのパスを出所として残す。
+同じ ``run_id`` で内容が異なる場合は、その ID の全記録を集計から除外して診断を出す。
+読み込みや検証に失敗したファイルも診断に記録し、残りのファイルは集計する。
+診断には ``payload`` や応答本文、未知のキー名を転載しない。
+
+終了コード:
+
+- ``0``: 重複統合・競合除外後に採用した batch が 1 件以上ある。診断がある場合や、試行のない ``self`` のみの batch も含む。
+- ``1``: 採用した batch が 0 件。空の集計と診断を出力する。
+- ``2``: 引数エラー。
