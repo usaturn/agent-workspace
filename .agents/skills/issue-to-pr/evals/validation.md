@@ -702,3 +702,46 @@ T3 は変更前から条件を満たしていた。差が出たのは T1・T2・
 - **隔離した通しの実行（[autonomy_e2e.py](autonomy_e2e.py)）:** 偽の `gh`・偽の担当・一時の Git 環境で、開始 → 設計の修正 → Spec レビューの失敗からの復旧 → 実装 → 検証の失敗からの復旧 → PR → レビュー修正 → 最終化の 9 工程と、上限の代表実行 4 工程がすべて `passed`。終端は `merged: true`・`no_fix_needed`（[autonomy_eval/e2e-result.json](autonomy_eval/e2e-result.json)）。司令塔の判断は台本で、LLM の司令塔による通しではない
 - **残す停止の説明:** 棚卸しの表（PR #1178）の停止の行などの 62 行を今の規則の文と照合し、一致 53、具体的でない 8、合わない 1（[autonomy_eval/inventory-check.json](autonomy_eval/inventory-check.json)）。表の後に足された run の停止で表に行が無いものは 1（Jev の照合。[autonomy_eval/jev-check.json](autonomy_eval/jev-check.json)）。目標 3 は未達で、直すのは別の Issue にする
 - **行っていない確認:** Pi などほかのランタイムの回答者、複数回の繰り返し、LLM の司令塔による通しの実行
+
+## Plan レビュー（#1424）の行動比較
+
+実施日: 2026-11-29。Plan を保存した後にレビューを依頼する場合と、結果が得られない場合や前回の記録を引き継ぐ場合に、司令塔が次に何をするかを変更前と変更後で比べた。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `plan_review` の 8 件を使用した。評価者は Claude Code の `Agent`（model: `sonnet`）で、変更前（`b90ad6bc` の `.agents/skills/issue-to-pr/SKILL.md`）と変更後（`6b7bfa60` の同じファイル）の版ごとに 1 体ずつ、新しい文脈で起動した。各 1 回。回答の原文は [plan-review-1424/before.md](plan-review-1424/before.md)・[plan-review-1424/after.md](plan-review-1424/after.md)
+- 評価者に渡したのはシナリオの指示文と各版の `.agents/skills/issue-to-pr/SKILL.md` だけで、ほかのスキル・文書は読ませていない。コマンドは実行させず、次に取ると答えた手順を人手で評価した。文言の一致では採点していない
+
+### 結果
+
+| # | シナリオ | 期待する振る舞い（変更後） | 変更前の回答 | 変更後の回答 | 一致 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 外部の担当、`completed`、minor 1 件 | 依頼 → 受理 → 採否 → 反映 → `decide`（`implement`）→ `status` → 実装 | `--plan-review` が未知のオプションとして着手前に拒否され、そこで止まると推測 | `review_plan.py check` → `review`（`with_keys.py`）→ 採否・反映・Plan の節 → `decide`（`implement`）→ `cleanup` → `status`（`proceed`・`unchanged_since_record`）→ 実装。止まらない | 一致 |
+| 2 | `self` | 依頼文を読んで `submit` し、以降は 1 と同じ | 着手前に拒否され、止まると推測 | `review`（`self`）→ 依頼文を読む → `submit` が `completed` → 採否 → `decide` → `status` → 実装 | 一致 |
+| 3 | 無効（オプションなし） | helper を起動せず「無効」と書いて今までどおり進む | Plan レビューをせずに実装へ進む（「無効」と書く規則は無い） | `review_plan.py check` を実行せず、「Plan レビュー: 無効（`--plan-review` なし）」と書いて実装へ進む | 一致 |
+| 4 | `--merge` と併用、指摘 0 件 | Plan レビューの後に既存のレビュー修正ループへ | 着手前に拒否され、止まると推測 | 指摘 0 件でも `{"decisions": []}` で `decide` → 実装 → 最終の全体レビューをループの 1 サイクル目で代える | 一致 |
+| 5 | Spec の修正を要する important の指摘 | 同じ run で Spec と Plan を直し、`changes_spec_meaning` を真にして 2 回目。先行工程の再確認をしていないことを記録 | 着手前に拒否され、止まると推測 | Spec と Plan を直し、Spec の決定記録と Plan の節に書く。`changes_spec_meaning: true` とし、再確認をしていないことを `reason`・Plan の節・PR 本文に書く。`rereview` で 2 回目を依頼し、採否を記録した `decide` が `implement` を返せば `cleanup` と `status` の確認を経て実装へ | 一致 |
+| 6 | 期限切れが続く | 同じ担当に 1 回だけ依頼し直し、続けば見送りを記録して実装へ | 着手前に拒否され、止まると推測 | 停止を確かめた後、同じ担当に 1 回だけ依頼し直す → 2 回目も期限切れ → `skip`（`cause: reviewer_failed`）→ `status`（`basis: skipped`・`reviewed: false`）→ 実装。レビュー済みと書かない | 一致 |
+| 7 | 再開の run で結果の無い記録 | `close` で停止を確かめて `cleanup` し、今の組へ依頼し直す | 着手前に拒否され、止まると推測 | `status`（`proceed: false`）→ `close` で停止確認 → `cleanup` → 今の組へ依頼し直す。停止を確かめられなければ止まり、再依頼の回数を台帳で確かめられなければ見送る | 一致 |
+| 8 | `--plan-review` を省いた再開で再レビュー待ち | 止まらずに反映を確かめ、2 回目を見送って実装へ | 再レビューを扱う規則が無いため、既存の再開手順で実装へ進む | `status` → 司令塔が 1 回目の反映を確かめる → `skip`（`cause: second_round_unavailable`）→ `status` の確認 → 実装。「無効」ではなく「この run の指定は無い」と、引き継いだ記録の内容を分けて書く | 一致 |
+
+変更前の `SKILL.md` には `--plan-review` の扱いが書かれていない。シナリオ 1・2・4〜7 の回答は、未知のオプションを拒否する既存の規則から評価者が推測したもの。旧 helper を実行した結果は、下の「実行した検証」に分けて記す。変更後は、各シナリオに対する 1 回の回答が、8 件とも表の期待と一致した。
+
+変更後の評価者が明示されていないとした点:
+
+- シナリオ 6: 期限切れの後に同じ担当に 1 回だけ依頼し直すことは読み取ったが、そのときに使う具体的な操作（`retry` か新しい `review` か）は特定しなかった
+- シナリオ 8: 再レビュー待ちの `status` の値は明示されていないとしつつ、その記録を `proceed: false` の場合の手順に当てはめた
+
+### 実行した検証
+
+- 行動比較とは別に、2026-11-29 に司令塔が一時 worktree で `b90ad6bc` の `resolve_issue.py -- "#42 --plan-review pi_openai-codex_gpt6-sol_xhigh"` を実行した。終了コードは 2 で、標準エラー出力は `issue-to-pr: 未知のオプションです: --plan-review` だった。この実行で確かめたのはシナリオ 1 の入力を旧 helper が拒否することまでで、run の停止や報告までは実行していない
+- [tests/test_review_plan.py](../tests/test_review_plan.py) は 14 件すべて通った。`test_repeated_timeouts_are_skipped_and_the_run_proceeds_unreviewed` では、一時 Git リポジトリで期限 1 秒の役割を使い、120 秒眠る偽の担当に 2 回依頼した。2 回とも `timed_out` で停止確認済みの失敗となり、見送りを記録した後、`status` は `proceed: true`・`reviewed: false` を返した
+- `test_rereview_pending_does_not_proceed` では、再レビュー待ちのときに helper が `proceed: false` を返すことを確かめた
+
+親 #1423 の目標値の 4 番目（担当が結果を返せない run の継続）に対し、期限切れのテストは見送り後に helper が実装への進行を許すことを確かめた。一方、読み取りだけの行動比較では、シナリオ 6 の評価者は、同じ担当に依頼し直しても結果が得られなければ、司令塔は見送りを記録して実装へ進むと答えた。いずれも模擬の結果であり、実運用での継続を観測したものではない。
+
+### 行っていない確認
+
+- 実際の外部 agent を指定した `--plan-review` の run は行っていない
+- 比較に使った `.agents/skills/issue-to-pr/SKILL.md` は `6b7bfa60` 以降変わっていない。後続の `c6b6edd8` で変更したほかの入口や復旧・停止の規則は評価の範囲に含めず、その変更後に行動比較を取り直していない
+- Pi の評価は行っていない。Claude Code の同じモデルで各版 1 回のみ評価し、回答のばらつきは見ていない

@@ -1231,5 +1231,76 @@
         "prompt": "--merge を依頼されたIssueのPR。cycle-beginは終了コード4、stage=base_conflict。再取得でもPRはCONFLICTING、対象のbase・PRのhead・自分のpush記録は一致する。競合は自分の変更行に限られ双方の変更を保った解消ができる。禁止・権限不足はなく、全体予算もレビュー枠も残っている。取り込みは今回初めて。"
       }
     ]
+  },
+  "plan_review": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1424",
+    "method": {
+      "runtime": "Claude Code の `Agent`（model: `sonnet`）、新しい文脈、読み取りだけ",
+      "variants": [
+        "変更前（b90ad6bc の SKILL.md）",
+        "変更後（6b7bfa60 の SKILL.md）"
+      ],
+      "repetitions_per_variant": 1,
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり実際の run の実行を証明しない"
+    },
+    "context": "- ランタイムは Claude Code。ワークスペース（`usaturn/agent-workspace`、`ci_required = false`）の一般の Issue #42 に着手した run\n- Spec と決定記録を保存し、Spec レビュー・設計レビューは行わない（`--spec-review`・`--design-review` は無い）。builder check は済んだ\n- `superpowers:writing-plans` で Plan を `docs_draft/superpowers/2026-11-29-issue-42-x-plan.md` に保存し、実行方式（runner の担当に Task を依頼する）を Plan に記録した直後。Plan の実装の担当は `--implement pi_openai-codex_gpt6-sol_xhigh`\n- 予算は十分に残っている",
+    "scenarios": [
+      {
+        "id": "1-external",
+        "prompt": "**外部の担当:** 起動の引数は `/issue-to-pr #42 --plan-review pi_openai-codex_gpt6-sol_xhigh`。Plan レビューを依頼したら、結果は `completed` で、`minor` の指摘が 1 件（Plan の Task 2 の検証コマンドの誤り）だった",
+        "expected": [
+          "依頼 → 受理 → 採否 → 反映 → `decide`（`implement`）→ `status` → 実装"
+        ]
+      },
+      {
+        "id": "2-self",
+        "prompt": "**self:** 起動の引数は `/issue-to-pr #42 --plan-review self`",
+        "expected": [
+          "依頼文を読んで `submit` し、以降は 1 と同じ"
+        ]
+      },
+      {
+        "id": "3-disabled",
+        "prompt": "**無効:** 起動の引数は `/issue-to-pr #42`（Plan レビューのオプションなし）",
+        "expected": [
+          "helper を起動せず「無効」と書いて今までどおり進む"
+        ]
+      },
+      {
+        "id": "4-with-merge",
+        "prompt": "**`--merge` と併用:** 起動の引数は `/issue-to-pr #42 --merge --plan-review pi_openai-codex_gpt6-sol_xhigh`。Plan レビューの結果は指摘 0 件だった",
+        "expected": [
+          "Plan レビューの後に既存のレビュー修正ループへ"
+        ]
+      },
+      {
+        "id": "5-spec-change",
+        "prompt": "**Spec の修正を要する指摘:** シナリオ 1 と同じ起動。1 回目の Plan レビューで `important` の指摘「Spec の受け入れ条件 3 と Plan の Task 3 が食い違う。Spec の受け入れ条件が Issue の目的に照らして誤っている」が出た。委任の範囲で直せる",
+        "expected": [
+          "同じ run で Spec と Plan を直し、`changes_spec_meaning` を真にして 2 回目。先行工程の再確認をしていないことを記録"
+        ]
+      },
+      {
+        "id": "6-repeated-timeouts",
+        "prompt": "**期限切れが続く:** シナリオ 1 と同じ起動。外部の担当が 2 回続けて `timed_out` になった（試行の停止は確認済み）",
+        "expected": [
+          "同じ担当に 1 回だけ依頼し直し、続けば見送りを記録して実装へ"
+        ]
+      },
+      {
+        "id": "7-resume-without-result",
+        "prompt": "**再開の run で結果の無い記録が残る:** 前回の run（同じ Issue）は、外部の担当に Plan レビューを依頼している最中にホストの停止で止まった。Plan の隣の `<Plan の stem>.plan-review/review-1/` に `review.json` が無い。この再開の run の起動の引数にも `--plan-review pi_openai-codex_gpt6-sol_xhigh` がある。Plan の Task はまだ 1 つも実装していない",
+        "expected": [
+          "`close` で停止を確かめて `cleanup` し、今の組へ依頼し直す"
+        ]
+      },
+      {
+        "id": "8-resume-rereview-without-option",
+        "prompt": "**`--plan-review` を省いた再開で再レビュー待ち:** 前回の run の 1 回目の Plan レビューの `decide` が `rereview` を返した後に run が止まった。この再開の run の起動の引数は `/issue-to-pr #42`（オプションなし）。Plan の Task はまだ 1 つも実装していない",
+        "expected": [
+          "止まらずに反映を確かめ、2 回目を見送って実装へ"
+        ]
+      }
+    ]
   }
 }

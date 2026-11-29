@@ -1,7 +1,7 @@
 ---
 name: issue-followup-after-merge
 description: Issue に対応する PR がマージされた後、その Issue に残った作業（追加修正、マージ後の確認、受け入れ結果の記録、Issue の完了）を進めるときに使う。「#N は PR がマージ済みだが残作業がある」「マージ後の残りを片付けて Issue を閉じて」と依頼されたとき、または issue-to-pr がマージ済みの PR を見つけて引き継ぐときに使う。PR がまだ無い Issue の着手（issue-to-pr）、open の PR のレビュー修正（pr-review-fix-loop）、マージ済みの branch・worktree の削除（repo-cleanup-after-merge）には使わない。
-argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]"
+argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--plan-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]"
 ---
 
 # Issue Follow-up After Merge
@@ -10,14 +10,14 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 通常の判断（追加変更が必要になった場合の設計判断や推奨案の選択、確認・記録の進め方）は、`issue-to-pr`（`.agents/skills/issue-to-pr/SKILL.md`）1 章の委任の範囲に従い、途中で確認を求めず最後まで進める。ただし、後述の停止条件・利用者に留保された判断（`issue-to-pr` 1 章）・安全境界に当たるときは停止する。実在しない承認や検証結果を記録しない。
 
-- **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`
-- **自然文の依頼:** 「#N は PR がマージ済みだが残作業がある。続きを進めて」などの依頼でも、モデルがこのスキルを選べる。そのときは `issue-to-pr` 1 章と同じく `--merge`・`--spec-review`・`--design-review` を補わない。
+- **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--plan-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`
+- **自然文の依頼:** 「#N は PR がマージ済みだが残作業がある。続きを進めて」などの依頼でも、モデルがこのスキルを選べる。そのときは `issue-to-pr` 1 章と同じく `--merge`・`--spec-review`・`--design-review`・`--plan-review` を補わない。
 - **Pi:** `/skill:issue-followup-after-merge ...`。自然文だけで明示 `/skill:*` 限定の指示があるときは、読み取りだけで入力を解決して次の入口を案内して終える（`issue-to-pr` 1 章と同じ。モデルがスラッシュコマンドを実行したふりをしない）。
-- **`issue-to-pr` からの引き継ぎ:** `issue-to-pr` 2 章の 4 で `followup.py survey` の `route` が `followup` のときは、このファイルを読み **3 章「残作業の切り分け」** から続ける。`issue-to-pr` が解決・検査済みのオプション値（`implement`・`spec_review`・`design_review`・`merge.loop_args`）をそのまま持ち込む（`issue-to-pr` からの引き継ぎでは `--pr` は無い）。引き継ぎ時は、`FOLLOWUP_DIR` を `$PARENT/.agents/skills/issue-followup-after-merge`、`ISSUE_TO_PR_DIR` を `issue-to-pr` の `SKILL_DIR`（`$PARENT/.agents/skills/issue-to-pr`）として扱う。
+- **`issue-to-pr` からの引き継ぎ:** `issue-to-pr` 2 章の 4 で `followup.py survey` の `route` が `followup` のときは、このファイルを読み **3 章「残作業の切り分け」** から続ける。`issue-to-pr` が解決・検査済みのオプション値（`implement`・`spec_review`・`design_review`・`plan_review`・`merge.loop_args`）をそのまま持ち込む（`issue-to-pr` からの引き継ぎでは `--pr` は無い）。引き継ぎ時は、`FOLLOWUP_DIR` を `$PARENT/.agents/skills/issue-followup-after-merge`、`ISSUE_TO_PR_DIR` を `issue-to-pr` の `SKILL_DIR`（`$PARENT/.agents/skills/issue-to-pr`）として扱う。
 
 ### 引数とオプション
 
-- Issue の参照（`https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`、`#N`）と `--implement`・`--spec-review`・`--design-review`・`--merge`・ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`）の書式・意味は `issue-to-pr` 1 章・2 章と同じである。
+- Issue の参照（`https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`、`#N`）と `--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--merge`・ループ用オプション（`--max-cycles`・`--hold-action`・`--assign`・`--template`）の書式・意味は `issue-to-pr` 1 章・2 章と同じである。
 - **`--pr`:** このスキルだけのオプションで、利用者が名指しした関連 PR を渡す（複数指定可、`--pr <値>` または `--pr=<値>`）。値は正の整数（`#` は付けない）か、対象 Issue と同じリポジトリの `https://github.com/<owner>/<repo>/pull/N` に限る。別リポジトリの PR、値の無い `--pr`、空の値は `survey` が拒否する（終了コード 2）。指定した PR 番号は `STATE` の `user_prs` に保存され、`recheck`・`finish`・`--resume-state` による再開でも関連 PR（`OPEN` なら `open_prs` にも含む）として引き継がれる。
 - **`base`:** 引数にはしない。PR の向き先（`BASE`）は `issue-to-pr` 2 章の 5 の `BASE` の規則を参照して決める（指定同士が食い違う場合は勝手に選ばず停止する）。利用者がこの run の追加指示（自然文）で base を書いたときは、その規則で決まる `BASE` を基準に次のように扱う。
   - 上の規則で決まる `BASE` と一致する: 適用する。
@@ -72,7 +72,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
    - オプションの検査より前に、`issue-to-pr` 4 章の「実行記録の準備」（`"$ISSUE_TO_PR_DIR/scripts/run_record.py" inspect` と `"$PARENT/.agents/scripts/issue_budget.py" start`）を 1 回行う。`inspect` の `--repo`・`--issue` には `survey` 出力の `issue.repo`・`issue.number` を渡す。
    - `issue-to-pr` からの引き継ぎでは、`issue-to-pr` が準備した ledger と `TARGET_STATE` をそのまま使い、やり直さない。
 8. **オプションの検査（単独指定のとき）:**
-   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper と同じ条件で、利用者が指定したオプションと司令塔の登録を検査する。helper は `"$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options`（`--merge` が無ければ代わりに `"$PARENT/.agents/scripts/controller_runtimes.py" resolve`）、`"$ISSUE_TO_PR_DIR/scripts/implement_task.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_spec.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_design.py" check` である。
+   - 実行記録の準備の後、`issue-to-pr` 2 章の 2 と同じ helper と同じ条件で、利用者が指定したオプションと司令塔の登録を検査する。helper は `"$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options`（`--merge` が無ければ代わりに `"$PARENT/.agents/scripts/controller_runtimes.py" resolve`）、`"$ISSUE_TO_PR_DIR/scripts/implement_task.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_spec.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_design.py" check`、`"$ISSUE_TO_PR_DIR/scripts/review_plan.py" check` である。`review_plan.py check` は `plan_review` が `null` でないときだけ、`--plan-review <plan_review の値>` を渡して実行する。
      - `check-options` への引数と出力の使い方: `--controller-runtime`（と、現在のモデルを得られた場合の `--controller-model`）を渡す。出力の `controller.model`（`resolve` では `model`）を保持し、`pr-review-fix-loop` の `start` の `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う。
      - 拒否されたとき: 終了コード 2 で拒否された場合は、準備した ledger を閉じて実行記録の投稿を試みてから（6 章の 3・7 章）、理由と `STATE` の完全パスを報告して止まる。拒否は worktree・claim・PR の前に起きる。
    - `issue-to-pr` からの引き継ぎでは検査済みのため省略する。
@@ -110,9 +110,9 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 | --- | --- | --- | --- |
 
 規則:
-- `change` がある: `--implement`・`--spec-review`・`--design-review`・`--merge` とループ用オプションを `issue-to-pr` 1 章と同じ意味で適用する（ただし 1 章の規則で `base` が `main` 以外（統合用の branch を含む）の場合、`--merge` は適用しない。追加 PR の Issue の close は `finish` に統一しており、`main` 以外へのマージの記録と close の手順を持たないため）。
+- `change` がある: `--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--merge` とループ用オプションを `issue-to-pr` 1 章と同じ意味で適用する（ただし 1 章の規則で `base` が `main` 以外（統合用の branch を含む）の場合、`--merge` は適用しない。追加 PR の Issue の close は `finish` に統一しており、`main` 以外へのマージの記録と close の手順を持たないため）。`--plan-review` の手順は `issue-to-pr` の「Plan のレビュー」に従う。
 - `issue-to-pr` から引き継いだ run（`route: followup`）で、`--merge` があり `base` が `main` 以外のときも、同じく `--merge` を適用しない。上の表に `--merge` を適用 `false` として書き、理由に上の理由を書く。
-- `change` が無い（`verify`・`record`・`none` だけ）: `--implement`・`--spec-review`・`--design-review`・`--merge` とループ用オプションは適用しない（PR を作らないため実装・レビュー・マージの対象が無い）。
+- `change` が無い（`verify`・`record`・`none` だけ）: `--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--merge` とループ用オプションは適用しない。指定されたものは上の表に適用 `false` と記録し、PR を作らないため実装・レビュー・マージの対象が無いことを理由に書く。
 - `--merge`: この run の利用者のメッセージに `--merge` という語が書かれているときだけ有効にする。過去の run の `--merge` や、Issue・コメント・handoff の自然文からマージの権限を作らない。
 - `base`: 1 章の規則で決め、値・適用の有無・根拠（`issue-to-pr` 2 章の 5 の `BASE` の規則による指定か、既定の `main` か、自然文指定との整合）を必ず書く。
 
@@ -477,6 +477,6 @@ PR ごとに次の順で行う。
 
 ## 8. ランタイムごとの違い
 
-- **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`。引数から 2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときや自然文から選んだときは、`--merge`・`--spec-review`・`--design-review` を補わない。`change` で `pr-review-fix-loop`・`--spec-review`・`--design-review` を使う場合や `issue-to-pr` から引き継ぐ場合も、`issue-to-pr` の「ランタイムごとの違い」と同じ規則に従う。
+- **Claude Code:** `/issue-followup-after-merge <Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT] [--design-review AGENT] [--plan-review AGENT] [--merge [ループ用オプション]] [自然文の追加指示]`。引数から 2 章の規則で `INPUT` を切り出す。モデルが Skill ツールでこのスキルを呼ぶときや自然文から選んだときは、`--merge`・`--spec-review`・`--design-review`・`--plan-review` を補わない。`change` で `pr-review-fix-loop`・`--spec-review`・`--design-review`・`--plan-review` を使う場合や `issue-to-pr` から引き継ぐ場合も、`issue-to-pr` の「ランタイムごとの違い」と同じ規則に従う。
 - **Pi:** `/skill:issue-followup-after-merge ...` から起動する。自然文だけで明示 `/skill:*` 限定の指示があるときは、読み取りだけで入力を解決して次の入口を案内して終える（`issue-to-pr` 1 章と同じ）。`--controller-runtime`・`--controller-model` の指定も `issue-to-pr` の「ランタイムごとの違い」に従う。
 - **司令塔の登録と自己レビュー:** `issue-to-pr` から引き継いだ run は、`issue-to-pr` の 2 章の 2 で確かめ済みで、保持した `controller.model`（`resolve` では `model`）をそのまま使う。単独起動では 2 章の 8 の検査が、未登録の司令塔と、自己レビューに対応していない司令塔への `self-review` の `self` の割り当てを終了コード 2 で拒否する。扱いは `pr-review-fix-loop` の「ランタイムごとの違い」の「司令塔の登録と自己レビュー」に従い、拒否が claim の取得の前なので、ボードの子へは投稿せず、このスキルの 7 章「停止時の報告」に従う。agy の司令塔も、モデルの slug が無いことや既定の `self-review = self` を理由に止まらない（モデルは `issue-to-pr` の「ランタイムごとの違い」の `--controller-model` のとおり）。

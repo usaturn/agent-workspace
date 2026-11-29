@@ -1721,7 +1721,7 @@ issue-to-pr は、Plan の Task を workflow `issue` の role `implement` に割
   いつも使う構成を変えるなら、雛形 `.devcontainer/agent-runner.toml` の `[workflows.issue.assignments.implement]` の `agents` を PR で書き換える。`agents` は 1 つだけ書ける。
 - `--implement self` は雛形の既定と同じで、司令塔が自分で実装する。
 
-`/issue-to-pr` の `--template` は、`--merge` と一緒のときだけ受け付けるループ用オプションで、PR 修正ループ（`loop.py` の `check-options` と `start`）にだけ渡り、この節と次の 2 節（Spec レビュー・設計レビュー）の担当には効かない（`--merge` が無いと拒否される）。
+`/issue-to-pr` の `--template` は、`--merge` と一緒のときだけ受け付けるループ用オプションで、PR 修正ループ（`loop.py` の `check-options` と `start`）にだけ渡り、Issue の実装・Spec レビュー・設計レビュー・Plan レビューの担当には効かない（`--merge` が無いと拒否される）。
 
 ```toml
 [workflows.issue.assignments.implement]
@@ -1784,6 +1784,34 @@ fallback = ["claude-code_opus_xhigh"]
 `agents` の無い節があると、Spec レビューの節と同じく、どの run でも worktree を作る前の検査で `invalid_type` になって止まる。
 `review_design.py check` だけを実行すると、`agents` を引数で補うので通る。
 `fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を Spec の決定記録と PR 本文に書く。
+
+### Issue の Plan レビューの担当
+
+issue-to-pr は、引数 `--plan-review AGENT` を書いた run でだけ、Plan を保存して実行方式を記録した後、実装の作業領域を作る前に、workflow `issue` の role `plan-review` で Plan と、それが参照する Spec の組をレビューさせる（#1424）。
+例: `/issue-to-pr #123 --plan-review pi_openai-codex_gpt6-sol_xhigh`。
+`--plan-review` を書かない run では Plan レビューを行わない。
+
+- 値は agent-runner の設定にある agent 名か `self`（issue-to-pr を実行しているセッション（司令塔）が自分でレビューし、runner を起動しない）
+- 値はその run の一次担当（`agents`）を置き換えるだけで、設定ファイルは書き換えない（設定の `fallback` は保つ）。
+  `--spec-review`、`--design-review`、Plan の実装の担当（`--implement`）、PR 修正ループのレビュアー・修正の担当（`--assign`）とは別に選ぶ
+
+雛形に `[workflows.issue.assignments.plan-review]` の割り当ては無い（`[roles.plan-review]` だけがある）。
+雛形にこの節を書いても、それだけでは Plan レビューは有効にならない。
+いつも使う構成として外部 agent の代わりの候補（`fallback`）を使うときは、雛形にこの節を PR で追加し、`agents` と `fallback` を両方書く（`self` は `fallback` に書けない）。
+`agents` は `--plan-review` の値で置き換わるが、省けない。
+
+```toml
+[workflows.issue.assignments.plan-review]
+agents = ["pi_openai-codex_gpt6-sol_xhigh"]
+fallback = ["claude-code_opus_xhigh"]
+```
+
+`agents` の無い節があると、どの run でも worktree を作る前の検査で `invalid_type` になって止まる。
+`review_plan.py check` だけを実行すると、`agents` を引数で補うので通る。
+`fallback` が動いたときは、issue-to-pr が指定した担当と実際の担当の両方を PR 本文に書く。
+
+Plan レビューの期限は役割 `plan-review` の `deadline_seconds` で決まり、雛形の値は 2700 秒（45 分）である。
+担当が結果を返せないときは、復旧を試したうえで、レビューを見送ったことを記録して実装へ進む。run は止めない。
 
 ### レビューの後処理
 
