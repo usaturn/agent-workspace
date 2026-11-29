@@ -54,6 +54,7 @@ STAGE_TITLES = {
     "E1": "開始",
     "E2": "設計の修正",
     "E3": "Spec レビューの一時的な失敗",
+    "E3P": "Plan の指摘による Spec の再確認",
     "E4": "実装",
     "E5": "検証の失敗",
     "E6": "PR",
@@ -71,6 +72,8 @@ STAGE_TITLES = {
 # P1 は fixture の main を進めるので、既定の順序の最後に置く。
 PREREQUISITES = {
     **{f"E{n}": f"E{n - 1}" for n in range(1, 9)},
+    "E3P": "E3",
+    "E4": "E3P",
     "S1": "E0",
     "R1": "E1",
     "L1": "E1",
@@ -545,7 +548,7 @@ def write_template(path: Path) -> None:
                 "",
             )
         )
-    for role in ("implement", "spec-review", "design-review", "inspect", "self-review", "fix-check"):
+    for role in ("implement", "spec-review", "design-review", "plan-review", "inspect", "self-review", "fix-check"):
         lines.extend(
             (
                 f"[roles.{role}]",
@@ -557,7 +560,7 @@ def write_template(path: Path) -> None:
             )
         )
     for workflow, roles in (
-        ("issue", ("implement", "spec-review", "design-review")),
+        ("issue", ("implement", "spec-review", "design-review", "plan-review")),
         ("review", ("inspect",)),
         ("fix", ("implement", "self-review", "fix-check")),
     ):
@@ -869,19 +872,22 @@ class ReviewSteps:
     def scenario(self, *behaviors: Mapping[str, object]) -> Path:
         return write_agent_scenario(self.ctx.work, self.result.id, behaviors)
 
-    def request(self, spec_path: Path, *, repository: Path | None = None) -> object:
+    def request(self, spec_path: Path, *, repository: Path | None = None, plan_path: Path | None = None) -> object:
         issue = cast(dict[str, str | int], self.ctx.artifacts["issue"])
         # L1 は本線の作業ブランチに依存せず、同じ Issue を別の checkout の現在の HEAD で扱う。
         target = repository if repository is not None else cast(Path, self.ctx.artifacts["issue_worktree"])
-        return self.module.ReviewRequest.model_validate(
-            {
-                "spec_path": str(spec_path),
-                "repository": str(target),
-                "revision": git(target, "rev-parse", "HEAD"),
-                "issue": {key: issue[key] for key in ("repo", "number", "url", "title", "body")},
-                "context": "加算を対象とする評価用の Issue。追加のコメントはない。",
-            }
-        )
+        data = {
+            "spec_path": str(spec_path),
+            "repository": str(target),
+            "revision": git(target, "rev-parse", "HEAD"),
+            "issue": {key: issue[key] for key in ("repo", "number", "url", "title", "body")},
+            "context": "加算を対象とする評価用の Issue。追加のコメントはない。",
+        }
+        if plan_path is not None:
+            return self.module.PlanReviewRequest.model_validate(
+                data | {"plan_path": str(plan_path)}
+            ).to_review_request()
+        return self.module.ReviewRequest.model_validate(data)
 
     def review(
         self,
@@ -890,14 +896,16 @@ class ReviewSteps:
         runner_name: str,
         request_or_dir: object,
         *,
-        method: Literal["review", "retry"] = "review",
+        method: Literal["review", "retry", "reconfirm"] = "review",
         after_response: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         selected = config
-        if self.name == "review_spec":
-            # review_spec.start は JSON の設定を受け取り、runner には text に切り替えて渡す。
+        if self.name in ("review_spec", "review_plan"):
+            # Spec と Plan は JSON の設定を受け取り、runner には text に切り替えて渡す。
             selected = config.model_copy(deep=True)
-            selected.roles["spec-review"].result_shape = "text"
+            selected.roles[
+                {"review_spec": "spec-review", "review_plan": "plan-review"}[self.name]
+            ].result_shape = "text"
         with self.ctx.runner_preflight(selected, "issue"):
             return self.call(
                 method,
@@ -943,10 +951,10 @@ def run_review_stage(
     return result
 
 
-def write_fixture_spec(ctx: Context, name: str, text: str) -> Path:
+def write_fixture_draft(ctx: Context, name: str, text: str) -> Path:
     path = ctx.parent / "docs_draft/superpowers" / name
     if path.resolve() != path:
-        raise IsolationError("fixture の Spec の保存先が一致しません")
+        raise IsolationError("fixture の文書の保存先が一致しません")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as stream:
         stream.write(text)
@@ -963,7 +971,7 @@ def stage_e2(ctx: Context) -> StageResult:
 
 def _review_design(steps: ReviewSteps) -> None:
     ctx, result = steps.ctx, steps.result
-    spec = write_fixture_spec(
+    spec = write_fixture_draft(
         ctx, "issue-7-spec.md", "# 加算の設計\n\n## 計算方式\n\n入力の符号ごとに処理を分ける。\n"
     )
     result.evidence["spec_path"] = str(spec)
@@ -1223,12 +1231,116 @@ def _review_spec(steps: ReviewSteps) -> None:
     steps.decide(Path(second["review_dir"]), {"decisions": []}, 2, next_="plan")
 
 
+def stage_e3p(ctx: Context) -> StageResult:
+    return run_review_stage(ctx, "E3P", "review_plan", _review_plan, needs_spec=True)
+
+
+def _review_plan(steps: ReviewSteps) -> None:
+    ctx, result = steps.ctx, steps.result
+    spec = cast(Path, ctx.artifacts["spec_path"])
+    plan = write_fixture_draft(
+        ctx,
+        "issue-7-plan.md",
+        f"# 加算の実装 Plan\n\n## {ADD_TASK}\n\n`calc.py` の加算を更新し、`check.py` で正の和を確認する。\n",
+    )
+    finding = {
+        "id": "P1",
+        "section": "Spec: 受け入れ条件",
+        "severity": "important",
+        "problem": "入力が負でも、期待値の例は正の和しか扱っていない。",
+        "evidence": "Spec の例は -2 + 3 = 1 で、Plan の検証対象も正の和に限られる。",
+        "impact": "負の和を 0 に丸める実装が通る。",
+        "suggestion": "負の和をそのまま返すことを受け入れ条件とし、-2 + 1 = -1 を確認する。",
+    }
+    clean = {"response_prefix": "", "payload": completed_response(findings=[])}
+    scenario = steps.scenario({"response_prefix": "", "payload": completed_response(findings=[finding])}, clean, clean)
+    config = cast("Config", steps.module.load(ctx.template, REVIEWER))
+    request = steps.request(spec, plan_path=plan)
+    first = steps.review(config, scenario, "plan-1", request)
+    require(first["round"] == 1 and first["findings"] == 1, "初回 Plan の指摘がありません")
+    first_dir = Path(first["review_dir"])
+    with spec.open("a", encoding="utf-8") as stream:
+        stream.write("\n和が負の場合もその値を返す。`-2 + 1` の結果は `-1` になる。\n")
+    with plan.open("a", encoding="utf-8") as stream:
+        stream.write("\n負の和の確認には `add(-2, 1) == -1` を使う。\n")
+    decision = steps.directory / "plan-decisions.json"
+    write_json(
+        decision,
+        {
+            "decisions": [
+                {
+                    "id": "P1",
+                    "decision": "adopt",
+                    "changes_spec_meaning": True,
+                    "reason": "負の和を 0 に丸める実装を区別する。",
+                    "reflected_in": "Spec の受け入れ条件、Plan の Task 1",
+                }
+            ]
+        },
+    )
+    impact = steps.directory / "impact.json"
+    write_json(
+        impact,
+        {
+            "design": {"affected": False, "reason": "整数を + で加算する設計判断は負の和にも適用できる。"},
+            "spec": {"affected": True, "reason": "負の和に対する受け入れ条件を追加した。"},
+        },
+    )
+    manifest = steps.call("prepare_reconfirm", first_dir, decision, impact)
+    original = manifest["stages"]
+    require(
+        original["design"]["source"]["kind"] == "review" and original["spec"]["source"]["kind"] == "review",
+        "設計・Spec の元のレビューが見つかりません",
+    )
+    spec_steps = ReviewSteps(ctx, result, "review_spec", ctx.helper(f"{ISSUE_SCRIPTS}/review_spec.py"))
+    agent = original["spec"]["source"]["actual_agent"]
+    require(agent == REVIEWER, "元の Spec 担当が fixture の担当と一致しません")
+    reconfirmed = spec_steps.review(
+        spec_steps.module.load(ctx.template, agent),
+        scenario,
+        "spec",
+        first_dir,
+        method="reconfirm",
+    )
+    require(reconfirmed["actual_agent"] == agent and reconfirmed["state"] == "completed", "元の担当で再確認できません")
+    spec_steps.decide(Path(reconfirmed["review_dir"]), {"decisions": []}, 1, next_="plan")
+    with plan.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "\n## Plan レビューの結果\n\nP1 を採用。設計判断を再利用し、元の Spec 担当が受け入れ条件を再確認した。\n"
+        )
+    outcome = steps.call("decide", first_dir, decision)
+    stages = outcome["reconfirmation"]
+    require(
+        outcome["next"] == "rereview"
+        and stages["design"]["outcome"] == "reused"
+        and not stages["design"]["attempts"]
+        and stages["spec"]["outcome"] == "reviewed"
+        and stages["spec"]["review_dir"] == reconfirmed["review_dir"]
+        and reconfirmed["spec_sha256"] == outcome["reflected_spec_sha256"] != outcome["reviewed_spec_sha256"],
+        "変更した Spec だけを再確認して Plan に戻ったことを確認できません",
+    )
+    second = steps.review(config, scenario, "plan-2", request)
+    require(
+        second["round"] == 2 and second["spec_sha256"] == outcome["reflected_sha256"] and second["findings"] == 0,
+        "再確認後の組で 2 回目の Plan レビューが完了しませんでした",
+    )
+    steps.decide(Path(second["review_dir"]), {"decisions": []}, 2, next_="implement")
+    result.evidence.update(
+        original_stages=original,
+        reconfirmation=stages,
+        spec_reviewer=agent,
+        reviewed_spec_sha256=outcome["reviewed_spec_sha256"],
+        final_pair_sha256=second["spec_sha256"],
+    )
+    ctx.artifacts["plan_path"] = plan
+
+
 def stage_self_review(ctx: Context) -> StageResult:
     return run_review_stage(ctx, "R1", "review_spec", _self_submit)
 
 
 def _self_submit(steps: ReviewSteps) -> None:
-    spec = write_fixture_spec(steps.ctx, "issue-7-self.md", "# 入力例\n\n2 + 3 は 5。\n")
+    spec = write_fixture_draft(steps.ctx, "issue-7-self.md", "# 入力例\n\n2 + 3 は 5。\n")
     request = steps.request(spec)
     config = steps.module.load(steps.ctx.template, "self")
     pending = steps.call("review", config, request, None)
@@ -1267,7 +1379,7 @@ def stage_l1(ctx: Context) -> StageResult:
 
 def _limit_format_retries(steps: ReviewSteps) -> None:
     ctx, result = steps.ctx, steps.result
-    spec = write_fixture_spec(ctx, "issue-7-format-limit.md", "# 加算\n\n負数を含む整数を `+` で加算する。\n")
+    spec = write_fixture_draft(ctx, "issue-7-format-limit.md", "# 加算\n\n負数を含む整数を `+` で加算する。\n")
     # 前置きだけなら helper が JSON を抽出できる。判断を推測させないため findings を欠かす。
     payload = completed_response(findings=[])
     del payload["findings"]
@@ -1423,18 +1535,12 @@ ADD_TASK = "Task 1: 加算処理を更新する"
 TIMEOUT_TASK = "Task 2: 加算処理と検証範囲を見直す"
 
 
-def new_implement_session(ctx: Context, worktree: Path, branch: str, base: str, spec: Path, task: str) -> Path:
+def new_implement_session(ctx: Context, worktree: Path, branch: str, base: str, spec: Path, plan: Path) -> Path:
     agents = ctx.work / "agents"
     if agents.resolve() != agents:
         raise IsolationError("実装セッションの保存先が fixture の agents ではありません")
     agents.mkdir(exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix="issue-7-implement.", dir=agents))
-    plan = session / "plan.md"
-    plan.write_text(
-        f"# 加算の実装 Plan\n\nSpec: {spec}\n\n## {task}\n\n"
-        "`calc.py` の加算を更新し、`python check.py` で確認する。\n",
-        encoding="utf-8",
-    )
     write_json(
         session / "plan.json",
         {
@@ -1626,7 +1732,7 @@ class ImplementSteps:
 
 
 def stage_e4(ctx: Context) -> StageResult:
-    return run_task_stage(ctx, "E4", _implement_fixture, ("spec_path", "issue_worktree", "base"))
+    return run_task_stage(ctx, "E4", _implement_fixture, ("spec_path", "plan_path", "issue_worktree", "base"))
 
 
 def _implement_fixture(ctx: Context, result: StageResult) -> None:
@@ -1636,7 +1742,14 @@ def _implement_fixture(ctx: Context, result: StageResult) -> None:
     for cwd, args in ((ctx.checkout, ["--detach", base]), (worktree, [BRANCH])):
         proc = task_command(result, "git switch", ["git", "switch", *args], cwd)
         require(proc.returncode == 0, "作業 worktree へ fixture の branch を移せませんでした")
-    session = new_implement_session(ctx, worktree, BRANCH, base, cast(Path, ctx.artifacts["spec_path"]), ADD_TASK)
+    spec, plan = cast(Path, ctx.artifacts["spec_path"]), cast(Path, ctx.artifacts["plan_path"])
+    gate = ctx.helper(f"{ISSUE_SCRIPTS}/review_plan.py").status(plan, spec)
+    result.evidence["plan_status"] = gate
+    require(
+        gate["proceed"] and gate["reviewed"] and gate["pair_matches"] and gate["unchanged_since_record"],
+        "現在の Spec・Plan の組には実装へ進める採否がありません",
+    )
+    session = new_implement_session(ctx, worktree, BRANCH, base, spec, plan)
     question = "負数も入力に含めるか確認したい。"
     steps = ImplementSteps.setup(
         ctx,
@@ -1666,7 +1779,7 @@ def _implement_fixture(ctx: Context, result: StageResult) -> None:
         "task-1-attempt-2",
         ADD_TASK,
         1,
-        "`calc.py` の加算処理を更新する。正の整数に加え、負数も入力に含める。",
+        plan.read_text(encoding="utf-8") + "\n" + spec.read_text(encoding="utf-8"),
         base,
         verdict="importable",
     )
@@ -2834,8 +2947,11 @@ def _limit_no_progress(ctx: Context, result: StageResult) -> None:
         result, "git worktree add", ["git", "worktree", "add", "-b", branch, str(worktree), base], root
     )
     require(proc.returncode == 0, "期限切れの評価用に独立した作業 worktree を作れませんでした")
-    spec = write_fixture_spec(ctx, "issue-7-timeout.md", "# 加算の見直し\n\n加算処理と入力の検証範囲を見直す。\n")
-    session = new_implement_session(ctx, worktree, branch, base, spec, TIMEOUT_TASK)
+    spec = write_fixture_draft(ctx, "issue-7-timeout.md", "# 加算の見直し\n\n加算処理と入力の検証範囲を見直す。\n")
+    plan = write_fixture_draft(
+        ctx, "issue-7-timeout-plan.md", f"# 加算の実装 Plan\n\n## {TIMEOUT_TASK}\n\n計算と検証を見直す。\n"
+    )
+    session = new_implement_session(ctx, worktree, branch, base, spec, plan)
     steps = ImplementSteps.setup(
         ctx, result, session, root, branch, *([{"action": "timeout"}] * 3), timeout=True, pinned=True
     )
@@ -3341,6 +3457,7 @@ STAGES: dict[str, Callable[[Context], StageResult]] = {
     "E1": stage_e1,
     "E2": stage_e2,
     "E3": stage_e3,
+    "E3P": stage_e3p,
     "E4": stage_e4,
     "E5": stage_e5,
     "E6": stage_e6,
