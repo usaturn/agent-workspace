@@ -742,12 +742,16 @@ def _review_state(review_dir: Path) -> tuple[str | None, dict[str, Any] | None, 
     return None, decisions, recorded_spec
 
 
-def _skip_still_applies(reason: str | None, record: dict[str, Any]) -> bool:
+def _skip_still_applies(reason: str | None, record: dict[str, Any], *, decided_at: object) -> bool:
     """見送りの後にその回の結果・採否が記録されたら、古い見送りは使わない。"""
     if reason in (_UNDECIDED, _NEEDS_JUDGMENT):
         return False
     if reason == _REREVIEW_PENDING:
         return record.get("round") == 2
+    if reason == _UNCOVERED:
+        skipped_at = record.get("skipped_at")
+        # どちらも _now() が記録する UTC の ISO 8601 形式なので、文字列の順序で比べる。
+        return isinstance(skipped_at, str) and isinstance(decided_at, str) and skipped_at > decided_at
     return True
 
 
@@ -779,6 +783,7 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
     outcome.update(proceed=False, reviewed=False)
     ledger = ledger_dir(plan_path)
     uncovered = None
+    uncovered_decided_at: object = None
     try:
         reviews = _ledger_reviews(ledger)
         for review_dir in reversed(reviews):
@@ -804,6 +809,7 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
                     if covered:
                         return basis
                     uncovered = basis
+                    uncovered_decided_at = decisions.get("decided_at")
                     outcome["reason"] = _UNCOVERED
                 break
             if outcome["reason"] is None:
@@ -816,7 +822,7 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
             if (
                 record is not None
                 and record["last_review"] == last_review
-                and _skip_still_applies(outcome["reason"], record)
+                and _skip_still_applies(outcome["reason"], record, decided_at=uncovered_decided_at)
             ):
                 recorded_spec = record["spec_path"]
                 if not isinstance(recorded_spec, str) or record.get("by") != "controller":

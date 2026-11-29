@@ -443,3 +443,24 @@ def test_a_readable_stop_blocks_the_skip_even_when_the_result_is_broken(fx: Fixt
     with pytest.raises(mod.review_spec.AdmissionRejected) as raised:
         mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
     assert raised.value.check == "redecide"
+
+
+def test_a_skip_recorded_before_the_decision_does_not_cover_it(fx: Fixture) -> None:
+    mod = plan_module()
+    started = mod.review(fx.config(), fx.request(mod), None)
+    review_dir = Path(started["review_dir"])
+    mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
+    result = fx.tmp / "result.json"
+    result.write_text(
+        json.dumps(completed("minor") | {key: started[key] for key in ("review_id", "spec_sha256")}),
+        encoding="utf-8",
+    )
+    assert mod.submit(review_dir, result)["state"] == "completed"
+
+    path = fx.decisions("reject")
+    decisions = json.loads(path.read_text(encoding="utf-8"))
+    decisions["unexplained_changes"] = "受理の後に説明できない変更がある"
+    path.write_text(json.dumps(decisions, ensure_ascii=False), encoding="utf-8")
+    assert mod.decide(review_dir, path)["next"] == "implement"
+
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False
