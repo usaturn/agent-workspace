@@ -1583,6 +1583,11 @@ def start(
                 format_reasons = _format_reasons(intake)
                 errors = intake.errors
     other_reasons, result, observed_sha256 = assess(batch, request, expected, kind, intake=intake)
+    if plan_review_dir is not None:
+        try:
+            check_reconfirm_plan_version(reconfirm_plan(plan_review_dir))
+        except OSError, ValueError, KeyError, TypeError:
+            other_reasons.append("the prepared Plan version could not be confirmed")
     if response_reason is not None:
         other_reasons.insert(0, response_reason)
     attempts = [attempt for item in batch.results for attempt in item.attempts]
@@ -2390,6 +2395,11 @@ def reconfirm_plan(plan_dir: Path) -> dict[str, Any]:
     return manifest
 
 
+def check_reconfirm_plan_version(manifest: dict[str, Any]) -> None:
+    if _sha256(_read_spec(Path(manifest["plan_path"]))) != manifest["plan_sha256"]:
+        raise ReviewInputError("the Plan changed during reconfirmation")
+
+
 def stage_reusable(info: dict[str, Any]) -> bool:
     return not info["affected"] and info["source"]["kind"] in ("review", "builder")
 
@@ -2504,8 +2514,7 @@ def _reconfirm_context(
         raise ReviewInputError("the recovery attempt does not belong to this stage")
     if source["assignment"] != assignment_of(config, kind).model_dump(mode="json"):
         raise ReviewInputError("use the original assignment and its fallback")
-    if _sha256(_read_spec(Path(plan.spec_path))) != manifest["plan_sha256"]:
-        raise ReviewInputError("the Plan changed after preparing the reconfirmation")
+    check_reconfirm_plan_version(manifest)
     request = _stored_request(_request_of(Path(source["review_dir"]))).model_copy(
         update={"repository": plan.repository, "revision": plan.revision}
     )
@@ -2513,7 +2522,13 @@ def _reconfirm_context(
 
 
 def _reconfirm_composer(
-    kind: Kind, manifest: dict[str, Any], expected: str, shape: str, *, observed: str | None = None
+    kind: Kind,
+    request: ReviewRequest,
+    manifest: dict[str, Any],
+    expected: str,
+    shape: str,
+    *,
+    observed: str | None = None,
 ) -> Composer:
     stage = _stage_name(kind)
     original = Path(manifest["stages"][stage]["source"]["review_dir"])
@@ -2548,6 +2563,14 @@ def _reconfirm_composer(
                 f"spec_sha256: {digest}",
                 "Return exactly one JSON object:",
                 shape,
+                f"Issue #{request.issue.number}: {request.issue.title} ({request.issue.url})",
+                request.issue.body,
+                "Context from the caller:",
+                request.context,
+                f"Current Spec ({request.spec_path}):",
+                f"----- BEGIN SPEC {review_id} -----",
+                spec_text,
+                f"----- END SPEC {review_id} -----",
                 "Original result and effective decisions:",
                 json.dumps([original_result, effective_decisions(original)], ensure_ascii=False),
                 "Adopted Plan findings:",
@@ -2585,7 +2608,7 @@ def reconfirm(
             resubmit_of=lambda assignment, round_: _resubmit_source(
                 kind, request, assignment, round_=round_, ledger=ledger
             ),
-            compose=_reconfirm_composer(kind, manifest, digest, shape),
+            compose=_reconfirm_composer(kind, request, manifest, digest, shape),
             plan_review_dir=plan_dir,
             adapter_loader=adapter_loader,
         )
@@ -2612,6 +2635,7 @@ def reconfirm_attempt(kind: Kind, review_dir: Path) -> Generator[None]:
     plan_dir = ledger.parent
     with reconfirm_lock(plan_dir):
         manifest = reconfirm_plan(plan_dir)
+        check_reconfirm_plan_version(manifest)
         decisions = effective_decisions(plan_dir)
         if (
             (decisions is not None and decisions.get("next") != "stop")
@@ -2640,7 +2664,7 @@ def recover_reconfirm(
     with reconfirm_lock(plan_dir):
         request, digest, manifest = _reconfirm_context(plan_dir, kind, config, recovery=review_dir)
         observed = _result_record(review_dir).get("observed_spec_sha256") if rerequest is not None else None
-        base = _reconfirm_composer(kind, manifest, digest, shape, observed=observed)
+        base = _reconfirm_composer(kind, request, manifest, digest, shape, observed=observed)
         if rerequest is None:
             return retry_review(
                 kind,

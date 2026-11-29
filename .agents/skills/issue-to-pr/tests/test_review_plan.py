@@ -798,8 +798,7 @@ def test_failed_original_review_needs_a_reason_for_skipping_even_without_impact(
     assert mod.status(fx.plan, fx.spec)["proceed"]
 
 
-def test_resume_can_close_a_broken_repair_in_spec_reconfirmation(fx: Fixture) -> None:
-    mod = plan_module()
+def prepare_external_spec(fx: Fixture, mod: Any) -> tuple[Config, Path, Path, Path]:
     spec = mod.review_spec
     original = fx.request(mod).model_copy(update={"spec_path": str(fx.spec), "paired_spec_path": None})
     no_findings = completed("minor")
@@ -814,6 +813,25 @@ def test_resume_can_close_a_broken_repair_in_spec_reconfirmation(fx: Fixture) ->
     plan_decisions = fx.decisions("adopt")
     mod.prepare_reconfirm(plan_dir, plan_decisions, impact(fx, design=False, spec=True))
 
+    return config, plan_dir, plan_decisions, decisions
+
+
+def test_reconfirmation_cannot_accept_a_result_for_a_changed_plan(fx: Fixture) -> None:
+    mod = plan_module()
+    config, plan_dir, plan_decisions, _ = prepare_external_spec(fx, mod)
+    fx.scenario("spec", completed("minor"), touch=fx.plan)
+    result = mod.review_spec.reconfirm(config, plan_dir, fx.tmp / "reconfirm-runner", adapter_loader=FakeAdapter())
+    assert result["state"] == "failed"
+    prompt = json.loads((fx.tmp / "spec.request.json").read_bytes())["prompt"]
+    assert fx.spec.read_bytes().decode() in prompt and fx.request(mod).issue.body in prompt
+    with pytest.raises(mod.ReviewInputError):
+        mod.decide(plan_dir, plan_decisions)
+
+
+def test_resume_can_close_a_broken_repair_in_spec_reconfirmation(fx: Fixture) -> None:
+    mod = plan_module()
+    spec = mod.review_spec
+    config, plan_dir, plan_decisions, decisions = prepare_external_spec(fx, mod)
     summary = spec.reconfirm(config, plan_dir, fx.tmp / "reconfirm-runner", adapter_loader=FakeAdapter())
     attempt = Path(summary["review_dir"])
     result = attempt / "review.json"

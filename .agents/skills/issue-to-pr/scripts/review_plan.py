@@ -528,8 +528,7 @@ def record_reconfirm(review_dir: Path, stage: str, record_path: Path) -> dict[st
             raise ReviewInputError("only the original builder check can record a builder result")
         if item.outcome == "reused" and not review_spec.stage_reusable(info):
             raise ReviewInputError("reuse requires an unaffected stage with an original result")
-        if review_spec._sha256(review_spec._read_spec(Path(manifest["plan_path"]))) != manifest["plan_sha256"]:
-            raise ReviewInputError("the Plan changed during reconfirmation")
+        review_spec.check_reconfirm_plan_version(manifest)
         current = review_spec._sha256(review_spec._read_spec(Path(manifest["spec_path"])))
         if current != digest and item.outcome != "builder":
             raise ReviewInputError("the Spec changed without a stage decision")
