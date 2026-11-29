@@ -1,13 +1,19 @@
-"""直接起動したエージェントのセッションで行う Git の観測を検証する。"""
+"""直接起動したエージェントのセッションの実行・記録と Git の観測を検証する。"""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shlex
+import signal
 import subprocess
+import sys
+import time
+from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
+from typing import TypedDict, cast
 
 import pytest
 
@@ -92,3 +98,197 @@ def test_external_filter_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert not marker.exists()
     assert start["dirty"] is None and "dirty" in start["reasons"]
     assert start["head"] == git(repo, "rev-parse", "HEAD")
+
+
+WEIRD_ARGS = ["", " a b ", "line1\nline2", "日本語", "--", "--flag"]
+
+
+class ChildDump(TypedDict):
+    argv: list[str]
+    environ: list[str]
+    cwd: str
+
+
+def wrapper_env(store: Path) -> dict[str, str]:
+    return {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "AGENT_SESSION_DIR": str(store)}
+
+
+def run_wrapper(*args: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args], env=env, cwd=cwd, capture_output=True, check=False, timeout=30
+    )
+
+
+def records(store: Path) -> list[dict[str, object]]:
+    return [json.loads(path.read_bytes()) for path in store.glob("*/session-*.json")]
+
+
+def test_exit_and_signal_are_recorded_and_returned(tmp_path: Path) -> None:
+    agent_session = load_agent_session()
+    repo = make_repo(tmp_path / "repo")
+    git(repo, "commit", "--allow-empty", "-m", "base")
+    store = tmp_path / "sessions"
+    dump = tmp_path / "child.json"
+    env = wrapper_env(store) | {"LANG": "C", "AGENT_SESSION_TEST_OUT": str(dump)}
+
+    first = run_wrapper(
+        "--",
+        sys.executable,
+        "-c",
+        """
+import json, os, sys
+from pathlib import Path
+Path(os.environ['AGENT_SESSION_TEST_OUT']).write_text(json.dumps({
+    'argv': sys.argv[1:],
+    'environ': [os.fsdecode(e) for e in Path('/proc/self/environ').read_bytes().split(b'\\0')],
+    'cwd': os.getcwd(),
+}), encoding='utf-8')
+sys.exit(3)
+""",
+        *WEIRD_ARGS,
+        env=env,
+        cwd=repo,
+    )
+
+    assert first.returncode == 3
+    dumped = cast(ChildDump, json.loads(dump.read_bytes()))
+    assert dumped["argv"] == WEIRD_ARGS
+    assert any(e.startswith("AGENT_SESSION_TEST_OUT=") for e in dumped["environ"])
+    assert not any(e.startswith("LC_CTYPE=") for e in dumped["environ"])
+    assert dumped["cwd"] == str(repo)
+    (normal,) = records(store)
+    assert normal["status"] == agent_session.STATUS_FINISHED
+    assert normal["exit_code"] == 3 and normal["signal"] is None
+    assert normal["agent"] == Path(sys.executable).name and normal["model"] is None
+    git_start = cast(dict[str, object], normal["git_start"])
+    git_end = cast(dict[str, object], normal["git_end"])
+    assert git_start["root"] == str(repo)
+    assert git_end["base_head"] == git_start["head"]
+
+    second = run_wrapper(
+        "--agent",
+        "x",
+        "--model",
+        "y",
+        "--",
+        sys.executable,
+        "-c",
+        "import os, signal; os.kill(os.getpid(), signal.SIGTERM)",
+        env=env,
+        cwd=repo,
+    )
+
+    assert second.returncode == 128 + signal.SIGTERM
+    (signaled,) = [r for r in records(store) if r["session_id"] != normal["session_id"]]
+    assert signaled["status"] == agent_session.STATUS_FINISHED
+    assert signaled["signal"] == signal.SIGTERM and signaled["exit_code"] is None
+    assert (signaled["agent"], signaled["model"]) == ("x", "y")
+    assert signaled["agent_source"] != normal["agent_source"]
+
+
+def test_store_failure_keeps_child_result(tmp_path: Path) -> None:
+    load_agent_session()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(outside, target_is_directory=True)
+    marker = tmp_path / "child-ran"
+
+    result = run_wrapper(
+        "--",
+        sys.executable,
+        "-c",
+        "import sys; from pathlib import Path; Path(sys.argv[1]).touch(); sys.exit(7)",
+        str(marker),
+        env=wrapper_env(link / "store"),
+        cwd=tmp_path,
+    )
+
+    assert result.returncode == 7
+    assert marker.exists()
+    assert list(outside.iterdir()) == []
+
+
+def test_concurrent_sessions_keep_separate_records(tmp_path: Path) -> None:
+    load_agent_session()
+    store = tmp_path / "sessions"
+    env = wrapper_env(store)
+    command = [sys.executable, "-c", "import sys, time; time.sleep(0.5); sys.exit(int(sys.argv[1]))"]
+    wrapper = [sys.executable, str(SCRIPT)]
+    with (
+        subprocess.Popen([*wrapper, "--agent", "a", "--model", "ma", "--", *command, "5"], cwd=tmp_path, env=env) as a,
+        subprocess.Popen([*wrapper, "--agent", "b", "--model", "mb", "--", *command, "6"], cwd=tmp_path, env=env) as b,
+    ):
+        a.wait(timeout=30)
+        b.wait(timeout=30)
+
+    saved = records(store)
+    assert sorted((r["agent"], r["model"], r["exit_code"]) for r in saved) == [("a", "ma", 5), ("b", "mb", 6)]
+    assert len({r["session_id"] for r in saved}) == 2
+
+
+def test_killed_wrapper_leaves_incomplete_record(tmp_path: Path) -> None:
+    agent_session = load_agent_session()
+    store = tmp_path / "sessions"
+    marker = tmp_path / "child-ran"
+    with subprocess.Popen(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--",
+            sys.executable,
+            "-c",
+            "import sys, time; from pathlib import Path; Path(sys.argv[1]).touch(); time.sleep(60)",
+            str(marker),
+        ],
+        cwd=tmp_path,
+        env=wrapper_env(store),
+        start_new_session=True,
+    ) as wrapper:
+        try:
+            deadline = time.monotonic() + 15
+            while not marker.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert marker.exists()
+            (snapshot,) = records(store)
+        finally:
+            try:
+                wrapper.kill()
+                wrapper.wait(timeout=5)
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(wrapper.pid, signal.SIGKILL)
+
+    (record,) = records(store)
+    assert record == snapshot
+    assert record["status"] == agent_session.STATUS_INCOMPLETE
+    assert record["ended_at"] is None and record["duration_seconds"] is None
+    assert record["exit_code"] is None and record["signal"] is None and record["git_end"] is None
+
+
+def test_failed_finalize_keeps_incomplete_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent_session = load_agent_session()
+    store = tmp_path / "sessions"
+    monkeypatch.setenv("AGENT_SESSION_DIR", str(store))
+    store_fd = agent_session.open_store(store)
+    assert store_fd is not None
+    incomplete = {
+        "session_id": "b" * 32,
+        "started_at": "2026-06-30T04:05:06+00:00",
+        "status": agent_session.STATUS_INCOMPLETE,
+    }
+
+    def fail_replace(*_args: object, **_kwargs: object) -> None:
+        raise OSError
+
+    try:
+        agent_session.write_record(store_fd, incomplete)
+        (path,) = store.glob("*/session-*.json")
+        monkeypatch.setattr(os, "replace", fail_replace)
+        with pytest.raises(OSError):
+            agent_session.write_record(store_fd, incomplete | {"status": agent_session.STATUS_FINISHED})
+    finally:
+        os.close(store_fd)
+
+    assert json.loads(path.read_bytes()) == incomplete
+    assert [p for p in path.parent.iterdir() if p.name != path.name] == []
