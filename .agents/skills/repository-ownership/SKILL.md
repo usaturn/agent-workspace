@@ -136,7 +136,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
 プロジェクトのリポジトリにあるファイルの変更は、そのリポジトリ（`route_show <name>` の `repo`）に置く。
 
-- **worktree の base:** `issue-to-pr` の run では「3. Herdr と作業場所」に従って `base_info.py worktree` で base の情報の SHA から作り、下のコマンドはそれ以外の手作業で対象リポジトリの `origin/main` から作るときに使う。
+- **worktree の base:** `issue-to-pr` の run では「3. Herdr と作業場所」に従って `base_info.py worktree` で base の情報の SHA から作り、下のコマンドはそれ以外の手作業で対象リポジトリの `origin/main` から作るときに使う。プロジェクト規則が別の既定 branch を指定するときは、手作業の fetch と worktree 作成でもその branch を使い、issue-to-pr では `--base` で指定する。
 
   登録された clone 自身では編集しない。worktree のパスは clone の**外**に置く。clone の中に作った worktree は clone の `git status` に出て、一括の `git add` を実行するとそのリポジトリに取り込まれるおそれがある。代わりに、親で ignore されている `.claude/worktrees/` の下に置く。
 
