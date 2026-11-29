@@ -1783,13 +1783,19 @@ def _implement_fixture(ctx: Context, result: StageResult) -> None:
         "負数も入力に含めると補い、新しい RUN_DIR で同じ担当へ依頼し直す",
         session / "task-1-attempt-1.run.json",
     )
+    documents = [path.read_text(encoding="utf-8") for path in (plan, spec)]
     second = steps.attempt(
         "task-1-attempt-2",
         ADD_TASK,
         1,
-        plan.read_text(encoding="utf-8") + "\n" + spec.read_text(encoding="utf-8"),
+        "\n".join(documents),
         base,
         verdict="importable",
+    )
+    received = read_json(steps.scenario)["prompts"][-1]
+    require(
+        all(document in received for document in documents),
+        "実装担当が再レビュー済みの Plan・Spec を受け取れませんでした",
     )
     result.evidence["adopted"] = ctx.artifacts["adopted"] = second["commit"]
     ctx.artifacts["implement_session"] = session
