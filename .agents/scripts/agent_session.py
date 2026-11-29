@@ -416,9 +416,12 @@ def _hold_signal(_signum: int, _frame: FrameType | None) -> None:
 
 
 def _stderr(message: str) -> None:
-    if sys.stderr is not None:
-        with suppress(OSError):
-            print(message.replace("\n", r"\n").replace("\r", r"\r"), file=sys.stderr)
+    if sys.stderr is None:
+        return
+    line = message.replace("\n", r"\n").replace("\r", r"\r") + "\n"
+    # 書き込みに失敗しても、終了時の flush に未送信のデータを残さない。
+    with suppress(OSError):
+        os.write(2, line.encode(sys.stderr.encoding or "utf-8", errors="backslashreplace"))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

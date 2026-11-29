@@ -113,9 +113,17 @@ def wrapper_env(store: Path) -> dict[str, str]:
     return {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "AGENT_SESSION_DIR": str(store)}
 
 
-def run_wrapper(*args: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[bytes]:
+def run_wrapper(
+    *args: str, env: dict[str, str], cwd: Path, stderr: int = subprocess.PIPE
+) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args], env=env, cwd=cwd, capture_output=True, check=False, timeout=30
+        [sys.executable, str(SCRIPT), *args],
+        env=env,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=stderr,
+        check=False,
+        timeout=30,
     )
 
 
@@ -194,19 +202,21 @@ def test_store_failure_keeps_child_result(tmp_path: Path) -> None:
     link.symlink_to(outside, target_is_directory=True)
     marker = tmp_path / "child-ran"
 
-    result = run_wrapper(
-        "--",
-        sys.executable,
-        "-c",
-        "import sys; from pathlib import Path; Path(sys.argv[1]).touch(); sys.exit(7)",
-        str(marker),
-        env=wrapper_env(link / "store"),
-        cwd=tmp_path,
-    )
+    with Path("/dev/full").open("wb") as stderr:
+        result = run_wrapper(
+            "--",
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; Path(sys.argv[1]).touch(); sys.exit(7)",
+            str(marker),
+            env=wrapper_env(link / "store"),
+            cwd=tmp_path,
+            stderr=stderr.fileno(),
+        )
 
-    assert result.returncode == 7
     assert marker.exists()
     assert list(outside.iterdir()) == []
+    assert result.returncode == 7
 
 
 def test_concurrent_sessions_keep_separate_records(tmp_path: Path) -> None:
