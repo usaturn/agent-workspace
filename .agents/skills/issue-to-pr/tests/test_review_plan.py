@@ -522,7 +522,9 @@ def test_semantic_adoption_needs_the_original_spec_stage_before_plan_decide(fx: 
     assert mod.decide(review_dir, decisions)["next"] == "rereview"
 
 
-def test_design_and_spec_reconfirmation_keep_their_own_recovery_and_stop(fx: Fixture) -> None:
+def test_design_and_spec_reconfirmation_keep_their_own_recovery_and_stop(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mod = plan_module()
     design = plan_module("design")
     spec = mod.review_spec
@@ -673,9 +675,21 @@ def test_design_and_spec_reconfirmation_keep_their_own_recovery_and_stop(fx: Fix
         spec.retry(spec_config, review_path.parent, fx.tmp / "unconfirmed", adapter_loader=FakeAdapter())
     review_path.write_bytes(saved_result)
     fx.scenario("spec", completed("important"))
-    accepted = spec.retry(
-        spec_config, Path(failed["review_dir"]), fx.tmp / "retry-runner", adapter_loader=FakeAdapter()
-    )
+    interrupted = spec.retry(spec_config, review_path.parent, fx.tmp / "retry-runner", adapter_loader=FakeAdapter())
+    interrupted_dir = Path(interrupted["review_dir"])
+    # 結果を書き込む前に再起動した状態にし、実際の close と案内された retry で復旧する。
+    (interrupted_dir / "review.json").rename(interrupted_dir / "interrupted-result.json")
+    with monkeypatch.context() as patch:
+        patch.setattr(spec.liveness, "_boot_id", lambda: "rebooted")
+        assert spec.close(interrupted_dir)["state"] == "closed"
+    spec.cleanup(interrupted_dir)
+    progress = mod.status(fx.plan, fx.spec)["reconfirmation"]["spec"]
+    latest = Path(progress["attempts"][-1])
+    assert latest == interrupted_dir
+    operations = spec.explain(latest)["failure"]["next_operations"]
+    assert any(item["operation"] == "retry" for item in operations), operations
+    retry_source = latest.parent / json.loads((latest / "request.json").read_bytes())["retry_of"]
+    accepted = spec.retry(spec_config, retry_source, fx.tmp / "resumed-retry-runner", adapter_loader=FakeAdapter())
     assert accepted["state"] == "completed", accepted
     assert accepted["actual_agent"] == "a"
     spec_dir = Path(accepted["review_dir"])
@@ -782,3 +796,39 @@ def test_failed_original_review_needs_a_reason_for_skipping_even_without_impact(
     result = mod.decide(plan_dir, decisions)
     assert result["reconfirmation"]["spec"]["outcome"] == "unavailable"
     assert mod.status(fx.plan, fx.spec)["proceed"]
+
+
+def test_resume_can_close_a_broken_repair_in_spec_reconfirmation(fx: Fixture) -> None:
+    mod = plan_module()
+    spec = mod.review_spec
+    original = fx.request(mod).model_copy(update={"spec_path": str(fx.spec), "paired_spec_path": None})
+    no_findings = completed("minor")
+    no_findings["findings"] = []
+    scenario = fx.scenario("spec", no_findings)
+    config = fx.config(scenario, role="spec-review")
+    reviewed = spec.review(config, original, fx.tmp / "spec-runner", adapter_loader=FakeAdapter())
+    decisions = write_json(fx.tmp / "spec-decisions.json", {"decisions": []})
+    spec.decide(Path(reviewed["review_dir"]), decisions)
+    plan_dir = Path(fx.run_external(mod, fx.scenario("plan", completed("minor")))["review_dir"])
+    fx.spec.write_bytes(fx.spec.read_bytes() + b"Plan correction\n")
+    plan_decisions = fx.decisions("adopt")
+    mod.prepare_reconfirm(plan_dir, plan_decisions, impact(fx, design=False, spec=True))
+
+    summary = spec.reconfirm(config, plan_dir, fx.tmp / "reconfirm-runner", adapter_loader=FakeAdapter())
+    attempt = Path(summary["review_dir"])
+    result = attempt / "review.json"
+    # 保存した応答を手動で補正する旧形式の記録で、repair.json の書き込みが中断された。
+    record = json.loads(result.read_bytes())
+    record.update(state="failed", reasons=["unreadable_response"], recovery="repairable", result=None)
+    record.pop("correction", None)
+    write_json(result, record)
+    (attempt / "repair.json").write_bytes(b"{")
+
+    progress = mod.status(fx.plan, fx.spec)["reconfirmation"]["spec"]
+    assert progress["review_dir"] == str(attempt)
+    assert any(item["operation"] == "close" for item in progress["next_operations"])
+    closed = spec.close(attempt)
+    assert any((attempt / name).read_bytes() == b"{" for name in closed["kept"])
+    accepted = spec.retry(config, attempt, fx.tmp / "recovered", adapter_loader=FakeAdapter())
+    assert spec.decide(Path(accepted["review_dir"]), decisions)["next"] == "plan"
+    assert mod.decide(plan_dir, plan_decisions)["next"] == "implement"

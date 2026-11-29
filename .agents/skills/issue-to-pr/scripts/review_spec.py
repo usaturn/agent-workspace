@@ -690,6 +690,29 @@ def plan_decision_superseded(
     )
 
 
+def _admission_effective(
+    review_dir: Path, stored: dict[str, Any], record: dict[str, Any]
+) -> tuple[str, ReviewResult | None]:
+    try:
+        return _effective(review_dir, stored, record)
+    except (ReviewInputError, OSError) as error:
+        operations: list[_Operation] = []
+        if record.get("state") == "failed" and (review_dir / "repair.json").exists():
+            with suppress(ReviewInputError, OSError):
+                if (
+                    _read_close_record(review_dir) is None
+                    and _close_target(review_dir / "review.json")[0] == "broken_repair"
+                ):
+                    operations.append(
+                        _operation(
+                            "close", "壊れた repair.json を退避できる", "元の応答と結果を残して整形記録を退避する"
+                        )
+                    )
+        raise AdmissionRejected(
+            failure_reason(error), check="invalid_record", target_dir=review_dir, operations=operations
+        ) from None
+
+
 def next_round(
     ledger: Path, *, pending: _PendingFailure | None = None, plan: bool = False, current: ReviewRequest | None = None
 ) -> int:
@@ -701,24 +724,7 @@ def next_round(
     last_decided: Path | None = None
     for review_dir, record in _admission_records(ledger, pending):
         stored = _admission_request(review_dir)
-        try:
-            state, _result = _effective(review_dir, stored, record)
-        except (ReviewInputError, OSError) as error:
-            operations: list[_Operation] = []
-            if record.get("state") == "failed" and (review_dir / "repair.json").exists():
-                with suppress(ReviewInputError, OSError):
-                    if (
-                        _read_close_record(review_dir) is None
-                        and _close_target(review_dir / "review.json")[0] == "broken_repair"
-                    ):
-                        operations.append(
-                            _operation(
-                                "close", "壊れた repair.json を退避できる", "元の応答と結果を残して整形記録を退避する"
-                            )
-                        )
-            raise AdmissionRejected(
-                failure_reason(error), check="invalid_record", target_dir=review_dir, operations=operations
-            ) from None
+        state, _result = _admission_effective(review_dir, stored, record)
         if state != "completed":
             continue
         decisions = _admission_decisions(review_dir)
@@ -2298,7 +2304,7 @@ def _stage_decisions(path: Path, stored: dict[str, Any], record: dict[str, Any],
     if decisions is not None and decisions.get("next") == "stop":
         raise _redecide("resolve the stopped review before reconfirming", path)
     if stage == "spec":
-        _, accepted = _effective(path, stored, record)
+        _, accepted = _admission_effective(path, stored, record)
         if accepted is None:
             return None
         result = accepted.model_dump(mode="json")
@@ -2493,8 +2499,9 @@ def _reconfirm_context(
     source = manifest["stages"][stage]["source"]
     if progress["outcome"] != "pending" or source["kind"] != "review":
         raise ReviewInputError("this stage does not need an original reviewer")
-    if recovery is not None and progress["attempts"][-1:] != [str(recovery)]:
-        raise ReviewInputError("use the latest attempt for recovery")
+    # 後続の試行を許す条件は retry と rerequest で異なるため、各操作が照合する。
+    if recovery is not None and str(recovery) not in progress["attempts"]:
+        raise ReviewInputError("the recovery attempt does not belong to this stage")
     if source["assignment"] != assignment_of(config, kind).model_dump(mode="json"):
         raise ReviewInputError("use the original assignment and its fallback")
     if _sha256(_read_spec(Path(plan.spec_path))) != manifest["plan_sha256"]:
@@ -4668,11 +4675,13 @@ def _close_target(review_path: Path) -> tuple[CloseKind, str | None]:
             return "unconfirmed_stop", BatchResult.model_validate_json(json.dumps(record["batch"])).run_id
         except ValidationError:
             raise ReviewInputError("the review batch is not readable") from None
-    if (
-        record.get("state") == "failed"
-        and record.get("recovery") == "repairable"
-        and review_path.parent.resolve().parent.name.endswith(SPEC_REVIEW.suffix)
-    ):
+    if record.get("state") == "failed" and record.get("recovery") == "repairable":
+        review_dir = review_path.parent.resolve()
+        if not review_dir.parent.name.endswith(SPEC_REVIEW.suffix):
+            stored = _request_of(review_dir)
+            if "plan_review_dir" not in stored:
+                raise ReviewInputError("only a Spec review can close a broken repair")
+            _attempt_ledger(SPEC_REVIEW, review_dir, stored, Path(_stored_request(stored).spec_path))
         try:
             _read_repair(review_path.with_name("repair.json"))
         except FileNotFoundError:

@@ -1375,7 +1375,7 @@
   "plan_review_reconfirm": {
     "issue": "https://github.com/usaturn/agent-workspace/issues/1426",
     "method": {
-      "runtime": "Codex の別担当が SKILL.md を読んで各場面の次の操作を回答する。",
+      "runtime": "Codex の別担当が SKILL.md の「Plan のレビュー」節を読んで各場面の次の操作を回答する。",
       "variants": [
         "変更前（68e9da70 の SKILL.md）",
         "変更後（この節を追加した commit の SKILL.md）"
