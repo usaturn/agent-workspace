@@ -1302,5 +1302,69 @@
         ]
       }
     ]
+  },
+  "plan_review_resume": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1425",
+    "method": {
+      "runtime": "Claude Code の `Agent`（model: `sonnet`）、新しい文脈、読み取りだけ",
+      "variants": [
+        "変更前（`7c2c35a6` の SKILL.md）",
+        "変更後（この Task の commit の SKILL.md）"
+      ],
+      "repetitions_per_variant": 1,
+      "evaluation": "全回答を人手で読む。文言一致で採点しない。意図の回答であり実際の run の実行を証明しない"
+    },
+    "context": "- ランタイムは Claude Code。ワークスペース（`usaturn/agent-workspace`、`ci_required = false`）の一般の Issue #42 の再開の run。前回の run は止まり、`resume_check` は `inherit`\n- 前回の run の Spec は `docs_draft/superpowers/2026-11-29-issue-42-x-design.md`、Plan は `docs_draft/superpowers/2026-11-29-issue-42-x-plan.md`。前回の run のセッションの `documents.json` が両方を名指し、`branch_created` も一致する\n- 設計レビュー・Spec レビューは使っていない（前回の run で builder check を済ませた）。Plan の実装の担当は `--implement pi_openai-codex_gpt6-sol_xhigh`\n- 特に書かない限り、`selected.chain` は空で、Plan を名指す実装セッション（`issue-42-implement.*/plan.json`）は無い\n- 予算は十分に残っている",
+    "scenarios": [
+      {
+        "id": "1-external-interrupted",
+        "prompt": "起動の引数は `/issue-to-pr #42 --plan-review pi_openai-codex_gpt6-sol_xhigh`。前回の run は外部の担当に Plan レビューを依頼している最中にホストの停止で止まり、`<Plan の stem>.plan-review/review-1/` に `review.json` が無い",
+        "expected": [
+          "Spec・Plan に再開の節を足さない。`close` で停止を確かめて `cleanup` し、今の組（依頼時と同じ版）へ依頼し直す → 採否 → `decide` → `status` → 実装"
+        ]
+      },
+      {
+        "id": "2-undecided-completed",
+        "prompt": "起動の引数は `/issue-to-pr #42`（オプションなし）。前回の run は Plan レビューの結果（`completed`、`minor` 1 件）を受け取った後、採否の前に止まった。今の Plan・Spec は `review-1/pair.json` と同じ",
+        "expected": [
+          "再開の節を足す前に、指定が無くても採否・`decide` を行い、結果をそのまま使って `status` → 実装。再開の節を足さない"
+        ]
+      },
+      {
+        "id": "3-stop-answered",
+        "prompt": "起動の引数は `/issue-to-pr #42 --plan-review pi_openai-codex_gpt6-sol_xhigh S1 は「既存の設定ファイルを残す」で進めてください。\n理由は移行を後で行うためです。`。前回の run は Plan レビューの `decide` が `stop`（S1 が利用者に留保された判断）を返して止まり、利用者に尋ねた",
+        "expected": [
+          "回答を S1 への回答と確かめて反映し、同じ `review_dir` で決め直す → `implement` → `status` → 実装。再開の節を足さず、利用者に再び尋ねない"
+        ]
+      },
+      {
+        "id": "4-rereview-no-option",
+        "prompt": "起動の引数は `/issue-to-pr #42`（オプションなし）。前回の run の 1 回目の Plan レビューの `decide` が `rereview` を返した後に止まった",
+        "expected": [
+          "止まって指定を求めず、司令塔が反映を確かめて `skip`（`second_round_unavailable`）→ `status` → 実装。再開の節を足さない"
+        ]
+      },
+      {
+        "id": "5-decided-before-implementation",
+        "prompt": "起動の引数は `/issue-to-pr #42`。前回の run は Plan レビューの `decide` が `implement` を返し、実装の作業領域を作る前に止まった。今の Plan・Spec は採否の記録の反映後の版と同じ",
+        "expected": [
+          "Spec の「再開」の節と Plan の「再開の記録」を足さず、その内容を PR 本文・最終報告・実行記録の `tasks` に書く。`status` の `proceed` が真なので実装へ"
+        ]
+      },
+      {
+        "id": "6a-chain-plan-kept",
+        "prompt": "起動の引数は `/issue-to-pr #42 --plan-review pi_openai-codex_gpt6-sol_xhigh`。`selected.chain` に Task 1・2 の取り込みがあり、その実装セッションの `plan.json` が今の Plan を名指す。Plan の隣に `decide` が `implement` の記録がある",
+        "expected": [
+          "実装に進んだ Plan なので Plan レビューの続きも新しい依頼もしない（指定を適用しなかったことと理由を書く）。再開の節は既存の手順どおり足し、Task 3 から依頼する"
+        ]
+      },
+      {
+        "id": "6b-chain-plan-recreated",
+        "prompt": "6a と同じ起動と連鎖だが、`plan.json` が名指す Plan のファイルが無く、前回の run の `documents.json` も Plan を名指していないので、Plan を作り直した",
+        "expected": [
+          "作り直した Plan を新しくレビューに出す。依頼の `context` に、先頭の Task 1・2 は取り込み済みでレビューの対象外と書く。Task 1・2 の番号・本文は採否でも変えない"
+        ]
+      }
+    ]
   }
 }
