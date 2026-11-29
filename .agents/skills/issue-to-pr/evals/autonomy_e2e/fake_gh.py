@@ -201,6 +201,11 @@ def dispatch(work: Path, state: dict[str, Any], args: list[str]) -> object:
             f"{prefix}/issues/{number}/comments" for number in (7, 8, 9, 10, 11)
         }:
             return [listed_comments(state, endpoint.split("/")[-2])]
+        case ["api", "--hostname", "github.com", endpoint] if (
+            endpoint == f"{prefix}/git/ref/heads/feat/issue-7-fixture"
+        ):
+            ref = "refs/heads/feat/issue-7-fixture"
+            return {"ref": ref, "object": {"sha": git(work, "rev-parse", "--verify", ref)}}
         case ["api", "-i", endpoint] if endpoint in {f"{prefix}/pulls/{number}" for number in (8, 9, 10, 11)}:
             return api_read(work, state, endpoint.removeprefix(prefix + "/"))
         case ["api", endpoint] if endpoint.startswith(prefix + "/"):
