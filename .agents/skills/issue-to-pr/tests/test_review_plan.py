@@ -397,3 +397,70 @@ def test_redecision_with_the_stopped_pair_is_rejected(fx: Fixture) -> None:
         mod.decide(review_dir, fx.decisions("adopt"))
     assert not (review_dir / "redecision.json").exists()
     assert mod.status(fx.plan, fx.spec)["proceed"] is False
+
+
+def test_a_superseded_decision_does_not_proceed_even_after_the_pair_is_restored(fx: Fixture) -> None:
+    mod = plan_module()
+    first = fx.run_external(mod, fx.scenario("first", completed("minor")))
+    assert first["state"] == "completed", first
+    assert mod.decide(Path(first["review_dir"]), fx.decisions("reject"))["next"] == "implement"
+    original = fx.spec.read_bytes()
+    fx.spec.write_bytes(original + "採否の後の変更\n".encode("utf-8"))
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False
+
+    second = fx.run_external(mod, fx.scenario("second", completed("minor")))
+    assert second["state"] == "completed", second
+    fx.spec.write_bytes(original)
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False
+
+
+def test_unexplained_changes_survive_the_redecision(fx: Fixture) -> None:
+    mod = plan_module()
+    summary = fx.run_external(mod, fx.scenario("first", completed("minor")))
+    assert summary["state"] == "completed", summary
+    review_dir = Path(summary["review_dir"])
+    stopped = json.loads(fx.decisions("needs_judgment").read_text(encoding="utf-8"))
+    stopped["unexplained_changes"] = "受理の後に説明できない変更がある"
+    path = fx.tmp / "stopped.json"
+    path.write_text(json.dumps(stopped, ensure_ascii=False), encoding="utf-8")
+    assert mod.decide(review_dir, path)["next"] == "stop"
+
+    assert mod.decide(review_dir, fx.decisions("reject"))["next"] == "implement"
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False
+
+
+def test_a_readable_stop_blocks_the_skip_even_when_the_result_is_broken(fx: Fixture) -> None:
+    mod = plan_module()
+    summary = fx.run_external(mod, fx.scenario("first", completed("minor")))
+    assert summary["state"] == "completed", summary
+    review_dir = Path(summary["review_dir"])
+    assert mod.decide(review_dir, fx.decisions("needs_judgment"))["next"] == "stop"
+    result = review_dir / "review.json"
+    record = json.loads(result.read_text(encoding="utf-8"))
+    record["result"]["findings"] = "壊れた結果"
+    result.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(mod.review_spec.AdmissionRejected) as raised:
+        mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
+    assert raised.value.check == "redecide"
+
+
+def test_a_skip_recorded_before_the_decision_does_not_cover_it(fx: Fixture) -> None:
+    mod = plan_module()
+    started = mod.review(fx.config(), fx.request(mod), None)
+    review_dir = Path(started["review_dir"])
+    mod.skip(fx.plan, fx.spec, fx.feature, skip_record(fx))
+    result = fx.tmp / "result.json"
+    result.write_text(
+        json.dumps(completed("minor") | {key: started[key] for key in ("review_id", "spec_sha256")}),
+        encoding="utf-8",
+    )
+    assert mod.submit(review_dir, result)["state"] == "completed"
+
+    path = fx.decisions("reject")
+    decisions = json.loads(path.read_text(encoding="utf-8"))
+    decisions["unexplained_changes"] = "受理の後に説明できない変更がある"
+    path.write_text(json.dumps(decisions, ensure_ascii=False), encoding="utf-8")
+    assert mod.decide(review_dir, path)["next"] == "implement"
+
+    assert mod.status(fx.plan, fx.spec)["proceed"] is False

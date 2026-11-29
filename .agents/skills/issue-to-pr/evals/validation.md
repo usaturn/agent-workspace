@@ -745,3 +745,58 @@ T3 は変更前から条件を満たしていた。差が出たのは T1・T2・
 - 実際の外部 agent を指定した `--plan-review` の run は行っていない
 - 比較に使った `.agents/skills/issue-to-pr/SKILL.md` は `6b7bfa60` 以降変わっていない。後続の `c6b6edd8` で変更したほかの入口や復旧・停止の規則は評価の範囲に含めず、その変更後に行動比較を取り直していない
 - Pi の評価は行っていない。Claude Code の同じモデルで各版 1 回のみ評価し、回答のばらつきは見ていない
+
+## Plan レビューの再開（#1425）の行動比較
+
+実施日: 2026-11-29。Plan レビューの途中や実装開始後に run を再開したとき、司令塔が次に何をするかを変更前と変更後で比べた。
+
+### 評価方法と範囲
+
+- [scenarios.json](scenarios.json) の `plan_review_resume` の 7 件を使用した。評価者は Claude Code の `Agent`（model: `sonnet`）で、変更前（`7c2c35a6` の `.agents/skills/issue-to-pr/SKILL.md`）と変更後（`ae337ad0` の同じファイル）の版ごとに 1 体ずつ、新しい文脈で起動した。各 1 回。回答の原文は [plan-review-resume-1425/before.md](plan-review-resume-1425/before.md)・[plan-review-resume-1425/after.md](plan-review-resume-1425/after.md)
+- 評価者には `packet.md` と各版の `SKILL.md` だけを渡し、読み取りだけを許可した。`packet.md` は `6cf55459` の `scenarios.json` の `context` と 7 件の `prompt` から作り、`expected` は渡していない。`ae337ad0` で変わったのは `5-decided-before-implementation` の `expected` だけで、渡した `context` と `prompt` は同じ
+- コマンドは実行させず、次に取ると答えた手順を期待する振る舞いと照合した。文言の一致では採点していない
+
+### 結果
+
+表の「一致」は、変更後の回答に書かれた手順が期待と合うことを示し、実行結果の一致ではない。
+
+| # | シナリオ | 期待する振る舞い（変更後） | 変更前の回答 | 変更後の回答 | 一致 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `1-external-interrupted` | 再開の節を足さない。`close` → `cleanup` → 今の組へ依頼し直す → 採否 → `decide` → `status` → 実装 | 同じ復旧の流れだが、Spec・Plan に再開の節を足す（足す時点は「依頼の前」と推測） | 再開の節を足さず、内容を PR 本文・最終報告・実行記録の `tasks` に書く。`close` → `cleanup` → 新しい `review` → 採否 → `decide` → `status` → 実装。`close` が `unknown` か `running` が解消しなければ条件 3 で止まる | 一致 |
+| 2 | `2-undecided-completed` | 指定が無くても、再開の節を足す前に採否・`decide` を行い、結果をそのまま使う | 採否・`decide` は行うが、再開の節を足す時点が不明。足すと版が変わって結果を受理できない可能性があり、その扱いは子 `resume` に持ち越しと読む | 「受理の後・採否の前の差分」を照合し、差分が無いので 6〜8 で採否 → `decide` → `status` → 実装。再開の節を足さない | 一致 |
+| 3 | `3-stop-answered` | 回答を確かめて同じ `review_dir` で決め直す → 実装。再開の節を足さず、再び尋ねない | 決め直して進むが、再開の節を足す | 回答を反映し、同じ `review_dir` で 1 回だけ決め直す → `status` → 実装。尋ねない。再開の節を足さない | 一致 |
+| 4 | `4-rereview-no-option` | 止まらず、反映を確かめて `skip`（`second_round_unavailable`）→ 実装。再開の節を足さない | 同じく見送って進むが、再開の節を足す | 反映を確かめて `skip`（`second_round_unavailable`）→ `status`（`skipped`・`reviewed: false`）→ 実装。再開の節を足さない | 一致 |
+| 5 | `5-decided-before-implementation` | 再開の節を足さず、内容を PR 本文・最終報告・実行記録に書く。`status` の `proceed` を確かめて実装へ | 再開の節を足し、追記だけの差分は版の食い違いとしない（`core` の暫定の扱い） | `plan.json` がまだ無いので「レビューの途中」と読み、再開の節を足さない。`status` の `proceed` を確かめて実装へ | 一致 |
+| 6a | `6a-chain-plan-kept` | 実装に進んだ Plan なので続きも新しい依頼もしない（適用しなかったことを書く）。再開の節は既存どおり足す | 新しい依頼はしない（Task の実装が始まっているため）。再開の節を足す | 「実装に進んだ Plan」として続き・依頼・見送りをせず、適用しなかった理由を書く。再開の節は既存どおり足す | 一致 |
+| 6b | `6b-chain-plan-recreated` | 作り直した Plan を新しくレビューに出す。`context` に取り込み済みの Task は対象外と書く。Task 1・2 の番号・本文は変えない | 新しい Plan にレビューをかけるかは明示されておらず、「Task 取り込み済みで通常は対象外」と読む | 「作り直した Plan」として新しく依頼し、`context` に取り込み済みの Task は対象外と書く。取り込み済みの Task の変更を要する指摘は `reject` | 一致 |
+
+変更後は 7 件とも期待と一致した。変更前との主な違いは、レビューの途中の再開で Spec・Plan に再開の節を足さないこと（1〜5）と、作り直した Plan をレビューに出すこと（6b）。
+
+変更後の評価者が明示されていないとした点:
+
+- シナリオ 1: ホストの停止で止まった担当に `close` が何を返すかは書かれていないとし、返り値ごとの分岐を示した
+- シナリオ 3: 回答を `ANSWERS` に記録する形式の詳細は読み切れていないとした（止まらない run なので `ANSWERS` は使わない）
+
+### 実行した検証
+
+行動比較とは別に、2026-11-29 に司令塔が `ae337ad0` の worktree root で次のコマンドを実行した（83 件成功）。
+
+```bash
+uv run --project tools/devenv --locked pytest -c tools/devenv/pyproject.toml --rootdir . -p no:cacheprovider \
+  .agents/skills/issue-to-pr/tests/test_review_plan.py \
+  .agents/skills/issue-to-pr/tests/test_review_spec.py \
+  .agents/skills/issue-to-pr/tests/test_review_design.py -q
+```
+
+Plan レビューの採否・見送りについては、[`tests/test_review_plan.py`](../tests/test_review_plan.py) の次の 4 件がすべて通った。
+
+- `test_a_superseded_decision_does_not_proceed_even_after_the_pair_is_restored`: 採否の後に Spec を変えると、`status` は `proceed: false` を返す。変更後の組で新しくレビューを依頼し、Spec を元に戻しても `proceed: false` のままになる。後の回がある採否は使わない
+- `test_unexplained_changes_survive_the_redecision`: `stop` の採否に `unexplained_changes` を記録すると、値を渡さずに `implement` に決め直しても `proceed: false` のままになる
+- `test_a_readable_stop_blocks_the_skip_even_when_the_result_is_broken`: 採否が `stop` の回では、`review.json` の結果を壊しても `skip` は `redecide` を理由に拒否される
+- `test_a_skip_recorded_before_the_decision_does_not_cover_it`: 採否より前に記録した見送りがあっても、`unexplained_changes` のある採否を迂回できず、`status` は `proceed: false` を返す
+
+### 行っていない確認
+
+- 実際の外部 agent を指定した再開の run は行っていない
+- Claude Code の同じモデルで各版 1 回のみ評価し、回答のばらつきは見ていない。Pi の評価は行っていない
+- ボードの子が既存の Plan を再利用する場合と、Spec を作り直す場合（旧 Spec が無いときの `decide`）は行動比較のシナリオに含めていない

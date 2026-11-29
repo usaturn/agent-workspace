@@ -23,7 +23,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import ValidationError, model_validator
+from pydantic import ValidationError, field_validator, model_validator
 
 if TYPE_CHECKING:
     from . import review_spec
@@ -110,6 +110,14 @@ class PlanDecision(review_spec._Strict):
 
 class PlanDecisions(review_spec._Strict):
     decisions: list[PlanDecision]
+    unexplained_changes: review_spec.Text | None = None
+
+    @field_validator("unexplained_changes")
+    @classmethod
+    def _one_line(cls, value: str | None) -> str | None:
+        if value is not None and value.splitlines() != [value]:
+            raise ValueError("unexplained_changes must be one line")
+        return value
 
 
 class RecoveryItem(review_spec._Strict):
@@ -118,7 +126,7 @@ class RecoveryItem(review_spec._Strict):
 
 
 class SkipRecord(review_spec._Strict):
-    cause: Literal["reviewer_failed", "second_round_unavailable", "record_unreadable", "budget"]
+    cause: Literal["reviewer_failed", "second_round_unavailable", "record_unreadable", "budget", "pair_changed"]
     reason: review_spec.Text
     recovery: list[RecoveryItem]
     not_checked: list[review_spec.Text]
@@ -339,7 +347,7 @@ def rerequest(
     adapter_loader: Callable[[str], Adapter] = load_adapter,
 ) -> dict[str, Any]:
     def admit(plan_path: Path, _assignment: Assignment, _reason: str | None) -> int:
-        return review_spec.next_round(ledger_dir(plan_path), plan=True)
+        return review_spec.next_round(ledger_dir(plan_path), plan=True, current=request)
 
     payload = review_spec.rerequest_review(
         PLAN_REVIEW,
@@ -389,7 +397,7 @@ def _decision_target(review_dir: Path) -> tuple[Path, dict[str, Any] | None, lis
 
 
 def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
-    """反映後の Plan と Spec を読み、採否を記録して次工程を返す。"""
+    """反映後の版を照合し、採否を記録して次工程を返す。"""
     stored = review_spec._request_of(review_dir)
     request = review_spec._stored_request(stored)
     if (
@@ -405,16 +413,33 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         raise ReviewInputError("the result does not match the review request")
     target, stopped, broken = _decision_target(review_dir)
     try:
-        decisions = PlanDecisions.model_validate_json(decisions_path.read_bytes()).decisions
+        submitted = PlanDecisions.model_validate_json(decisions_path.read_bytes())
     except ValidationError as error:
         raise ReviewInputError(f"invalid decisions: {review_spec._fields(error)}") from None
+    decisions = submitted.decisions
+    unexplained_changes = submitted.unexplained_changes
+    if unexplained_changes is None and stopped is not None:
+        unexplained_changes = stopped.get("unexplained_changes")
     findings = {finding.id: finding for finding in result.findings}
     identifiers = [decision.id for decision in decisions]
     if len(identifiers) != len(set(identifiers)) or set(identifiers) != set(findings):
         raise ReviewInputError("decisions must cover every finding exactly once")
 
     reviewed = _reviewed_pair(review_dir, reviewed_sha256)
-    current = review_spec.read_document(request)
+    try:
+        Path(request.paired_spec_path).lstat()
+    except FileNotFoundError:
+        if unexplained_changes is None:
+            raise ReviewInputError("decisions for a missing Spec need unexplained_changes") from None
+        # 旧 Spec は依頼時の写しを使い、採否だけを残す。今の組を覆う根拠にはしない。
+        current = review_spec.pair_document(
+            request.spec_path,
+            review_spec._read_spec(Path(request.spec_path)),
+            request.paired_spec_path,
+            reviewed["spec"].encode("utf-8"),
+        )
+    else:
+        current = review_spec.read_document(request)
     reflected: dict[str, str] = json.loads(current)
     hashes = {
         "reviewed_sha256": reviewed_sha256,
@@ -463,6 +488,7 @@ def decide(review_dir: Path, decisions_path: Path) -> dict[str, Any]:
         "review_dir": str(review_dir),
         "redecision": is_redecision,
         **hashes,
+        "unexplained_changes": unexplained_changes,
         "unreviewed_reflection": next_step == "implement" and bool(adopted),
     }
     review_spec._write_new(target, {**outcome, "decisions": decision_data, "decided_at": review_spec._now()})
@@ -576,7 +602,7 @@ def _skip_result(review_dir: Path, unreadable: list[str], stop_checks: list[dict
 
 
 def skip_admission(plan_path: Path, spec_path: Path, repository: Path, *, cause: str | None) -> dict[str, Any]:
-    """見送りの条件を、起動の条件とは別に検査する。文書の版は見送りを書くときに読む。"""
+    """見送りの条件を、起動の条件とは別に検査する。"""
     try:
         require_auditable_checkouts(repository)
     except CheckoutAuditError as error:
@@ -599,18 +625,8 @@ def skip_admission(plan_path: Path, spec_path: Path, repository: Path, *, cause:
     records = [_skip_result(path, unreadable, stop_checks) for path in reviews]
     round_ = 1
     for review_dir, record in zip(reviews, records, strict=True):
-        if record is None:
-            continue
         try:
-            state, result = review_spec.effective(review_dir)
-        except _RECORD_ERRORS as error:
-            raise review_spec.AdmissionRejected(
-                review_spec.failure_reason(error), check="invalid_record", target_dir=review_dir
-            ) from None
-        if state != "completed" or result is None or result.status != "completed":
-            continue
-        try:
-            decisions = _plan_decision_record(review_dir)
+            reason, decisions, _ = _review_state(review_dir)
         except _RECORD_ERRORS as error:
             raise review_spec.AdmissionRejected(
                 review_spec.failure_reason(error),
@@ -620,18 +636,26 @@ def skip_admission(plan_path: Path, spec_path: Path, repository: Path, *, cause:
                     review_spec._operation("decide", "採否を判断できる", "壊れた記録を退避して採否を記録する")
                 ],
             ) from None
-        if decisions is None:
-            raise review_spec._undecided(review_dir)
-        if decisions["next"] == "stop":
+        if reason == _NEEDS_JUDGMENT:
             raise review_spec.AdmissionRejected(
                 "the stopped Plan review must be redecided before skipping",
                 check="redecide",
                 target_dir=review_dir,
                 operations=review_spec.redecision_guidance("stop")["next_operations"],
             )
-        if decisions["next"] == "implement":
-            raise review_spec._gate_closed("the Plan review already permits implementation", review_dir, plan=True)
-        round_ = 2
+        if record is None:
+            continue
+        if reason == _UNREADABLE:
+            unreadable.append(str(review_dir / "review.json"))
+        elif reason == _UNDECIDED:
+            raise review_spec._undecided(review_dir)
+        elif reason == _REREVIEW_PENDING:
+            round_ = 2
+        elif reason is None:
+            assert decisions is not None
+            if not review_spec.plan_decision_superseded(reviews, review_dir, decisions, plan_path, spec_path):
+                raise review_spec._gate_closed("the Plan review already permits implementation", review_dir, plan=True)
+            round_ = 1
     last_review = reviews[-1] if reviews else None
     if last_review is not None and (last := records[-1]) is not None and last.get("state") == "failed":
         try:
@@ -700,36 +724,47 @@ def skip(plan_path: Path, spec_path: Path, repository: Path, record_path: Path) 
 _UNDECIDED = "the completed review has no decisions"
 _NEEDS_JUDGMENT = "the decisions require judgment"
 _REREVIEW_PENDING = "a re-review is pending"
+_UNREADABLE = "the Plan review record is unreadable"
+_UNCOVERED = "the Plan or Spec has changes the record does not cover"
 
 
-def _implementation_decision(review_dir: Path) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    try:
-        (review_dir / "review.json").lstat()
-    except FileNotFoundError:
-        return None, None, "the review has no result"
-    state, result = review_spec.effective(review_dir)
-    if state != "completed" or result is None or result.status != "completed":
-        return None, None, "the review has no accepted result"
-    stored = review_spec._request_of(review_dir)
-    request = review_spec._stored_request(stored)
-    if request.paired_spec_path is None or (result.review_id, result.spec_sha256) != review_spec._expected(stored):
-        raise ReviewInputError("the result does not match the Plan review request")
+def _review_state(review_dir: Path) -> tuple[str | None, dict[str, Any] | None, str | None]:
     decisions = _plan_decision_record(review_dir)
+    if decisions is not None and decisions["next"] == "stop":
+        return _NEEDS_JUDGMENT, decisions, None
+    try:
+        try:
+            (review_dir / "review.json").lstat()
+        except FileNotFoundError:
+            return "the review has no result", decisions, None
+        state, result = review_spec.effective(review_dir)
+        stored = review_spec._request_of(review_dir)
+        recorded_spec = review_spec._stored_request(stored).paired_spec_path
+        if recorded_spec is None:
+            return _UNREADABLE, decisions, None
+        if state != "completed" or result is None or result.status != "completed":
+            return "the review has no accepted result", decisions, recorded_spec
+        if (result.review_id, result.spec_sha256) != review_spec._expected(stored):
+            return _UNREADABLE, decisions, recorded_spec
+    except _RECORD_ERRORS:
+        return _UNREADABLE, decisions, None
     if decisions is None:
-        return None, None, _UNDECIDED
+        return _UNDECIDED, None, recorded_spec
     if decisions["next"] == "rereview":
-        return None, None, _REREVIEW_PENDING
-    if decisions["next"] == "stop":
-        return None, None, _NEEDS_JUDGMENT
-    return decisions, request.paired_spec_path, None
+        return _REREVIEW_PENDING, decisions, recorded_spec
+    return None, decisions, recorded_spec
 
 
-def _skip_still_applies(reason: str | None, record: dict[str, Any]) -> bool:
+def _skip_still_applies(reason: str | None, record: dict[str, Any], *, decided_at: object) -> bool:
     """見送りの後にその回の結果・採否が記録されたら、古い見送りは使わない。"""
     if reason in (_UNDECIDED, _NEEDS_JUDGMENT):
         return False
     if reason == _REREVIEW_PENDING:
         return record.get("round") == 2
+    if reason == _UNCOVERED:
+        skipped_at = record.get("skipped_at")
+        # どちらも _now() が記録する UTC の ISO 8601 形式なので、文字列の順序で比べる。
+        return isinstance(skipped_at, str) and isinstance(decided_at, str) and skipped_at > decided_at
     return True
 
 
@@ -741,19 +776,15 @@ def _status_basis(
     record: dict[str, Any],
     *,
     prefix: str,
+    covered: bool,
 ) -> dict[str, Any]:
-    spec_path = Path(os.path.realpath(spec_path))
-    unchanged = False
-    with suppress(*_RECORD_ERRORS):
-        unchanged = all(
-            record.get(f"{prefix}{key}") == value for key, value in _document_hashes(plan_path, spec_path).items()
-        )
     return {
         **outcome,
-        "proceed": True,
-        "reason": None,
-        "pair_matches": recorded_spec == str(spec_path),
-        "unchanged_since_record": unchanged,
+        "proceed": covered,
+        "reviewed": outcome["reviewed"] and covered,
+        "reason": None if covered else _UNCOVERED,
+        "pair_matches": recorded_spec == os.path.realpath(spec_path),
+        "unchanged_since_record": not review_spec.plan_record_changed(record, plan_path, spec_path, prefix=prefix),
     }
 
 
@@ -764,23 +795,36 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
     )
     outcome.update(proceed=False, reviewed=False)
     ledger = ledger_dir(plan_path)
-    unreadable = "the Plan review record is unreadable"
+    uncovered = None
+    uncovered_decided_at: object = None
     try:
         reviews = _ledger_reviews(ledger)
         for review_dir in reversed(reviews):
             try:
-                decisions, recorded_spec, reason = _implementation_decision(review_dir)
+                reason, decisions, recorded_spec = _review_state(review_dir)
             except _RECORD_ERRORS:
-                decisions, recorded_spec, reason = None, None, unreadable
-            if decisions is not None and recorded_spec is not None:
-                return _status_basis(
-                    {**outcome, "basis": "decided", "reviewed": True, "review_dir": str(review_dir)},
-                    plan_path,
-                    spec_path,
-                    recorded_spec,
-                    decisions,
-                    prefix="reflected_",
+                reason, decisions, recorded_spec = _UNREADABLE, None, None
+            if reason is None:
+                assert decisions is not None and recorded_spec is not None
+                covered = not review_spec.plan_decision_superseded(
+                    reviews, review_dir, decisions, plan_path, spec_path
                 )
+                if covered or outcome["reason"] is None:
+                    basis = _status_basis(
+                        {**outcome, "basis": "decided", "reviewed": True, "review_dir": str(review_dir)},
+                        plan_path,
+                        spec_path,
+                        recorded_spec,
+                        decisions,
+                        prefix="reflected_",
+                        covered=covered,
+                    )
+                    if covered:
+                        return basis
+                    uncovered = basis
+                    uncovered_decided_at = decisions.get("decided_at")
+                    outcome["reason"] = _UNCOVERED
+                break
             if outcome["reason"] is None:
                 outcome["reason"] = reason
         last_review = reviews[-1].name if reviews else None
@@ -791,7 +835,7 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
             if (
                 record is not None
                 and record["last_review"] == last_review
-                and _skip_still_applies(outcome["reason"], record)
+                and _skip_still_applies(outcome["reason"], record, decided_at=uncovered_decided_at)
             ):
                 recorded_spec = record["spec_path"]
                 if not isinstance(recorded_spec, str) or record.get("by") != "controller":
@@ -803,9 +847,12 @@ def status(plan_path: Path, spec_path: Path) -> dict[str, Any]:
                     recorded_spec,
                     record,
                     prefix="",
+                    covered=not review_spec.plan_record_changed(record, plan_path, spec_path, prefix=""),
                 )
     except _RECORD_ERRORS:
-        outcome["reason"] = unreadable
+        outcome["reason"] = _UNREADABLE
+    if uncovered is not None:
+        return uncovered
     if outcome["reason"] is None:
         outcome["reason"] = "there is no Plan review record"
     return outcome
