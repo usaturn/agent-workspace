@@ -43,24 +43,28 @@ import os
 import re
 import secrets
 import signal
+import stat
 import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack, suppress
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import FrameType
 from typing import Final, NamedTuple, TypedDict
 from uuid import uuid4
 
 STORE_ENV: Final = "AGENT_SESSION_DIR"
+RETENTION_DAYS: Final = 30
 STATUS_INCOMPLETE: Final = "incomplete"
 STATUS_FINISHED: Final = "finished"
 STATUS_SPAWN_FAILED: Final = "spawn_failed"
 
 GIT_DEADLINE_SECONDS: Final = 5.0
 _DIFF_FIELDS: Final = ("changed_files", "added_lines", "deleted_lines", "binary_files")
+_DAY_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_SESSION_FILE_NAME = re.compile(r"session-[0-9a-f]{32}\.json|\.session-[0-9a-f]{32}\.[0-9a-f]+\.tmp")
 
 
 class GitRun(NamedTuple):
@@ -360,6 +364,29 @@ def _store_path() -> Path | None:
     return Path(override)
 
 
+def prune(store_fd: int, today: date) -> None:
+    """保持期間を過ぎた日付から記録と一時ファイルだけを片付ける。"""
+    with suppress(OSError, OverflowError):
+        cutoff = today - timedelta(days=RETENTION_DAYS)
+        for day_name in os.listdir(store_fd):
+            if not _DAY_NAME.fullmatch(day_name):
+                continue
+            with suppress(ValueError, OSError):
+                if date.fromisoformat(day_name) >= cutoff:
+                    continue
+                day_fd = os.open(day_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=store_fd)
+                try:
+                    for name in os.listdir(day_fd):
+                        if not _SESSION_FILE_NAME.fullmatch(name):
+                            continue
+                        with suppress(OSError):
+                            if stat.S_ISREG(os.stat(name, dir_fd=day_fd, follow_symlinks=False).st_mode):
+                                os.unlink(name, dir_fd=day_fd)
+                finally:
+                    _close_directory(day_fd)
+                os.rmdir(day_name, dir_fd=store_fd)
+
+
 def write_record(store_fd: int, record: Mapping[str, object]) -> None:
     started_at, session_id = record.get("started_at"), record.get("session_id")
     if not isinstance(session_id, str) or re.fullmatch(r"[0-9a-f]{32}", session_id) is None:
@@ -455,6 +482,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 git_start = observe_git_start(Path.cwd())
             except OSError:
                 git_start = _missing_start("git_failed")
+            if store_fd is not None:
+                prune(store_fd, datetime.now(UTC).date())
             record: dict[str, object] = {
                 "schema_version": 1,
                 "session_id": uuid4().hex,

@@ -5,12 +5,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import secrets
 import shlex
 import signal
 import subprocess
 import sys
 import time
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import TypedDict, cast
@@ -302,3 +304,51 @@ def test_failed_finalize_keeps_incomplete_record(tmp_path: Path, monkeypatch: py
 
     assert json.loads(path.read_bytes()) == incomplete
     assert [p for p in path.parent.iterdir() if p.name != path.name] == []
+
+
+def test_prune_removes_only_expired_session_files(tmp_path: Path) -> None:
+    agent_session = load_agent_session()
+    today = datetime.now(UTC).date()
+    store = tmp_path / "store"
+
+    def session_file(directory: Path) -> Path:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"session-{secrets.token_hex(16)}.json"
+        path.touch()
+        return path
+
+    expired_day = store / (today - timedelta(days=31)).isoformat()
+    expired = session_file(expired_day)
+    expired_tmp = expired_day / f".session-{secrets.token_hex(16)}.{secrets.token_hex(8)}.tmp"
+    expired_tmp.touch()
+    notes = expired_day / "notes.txt"
+    notes.touch()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "target"
+    target.touch()
+    entry_link = expired_day / f"session-{secrets.token_hex(16)}.json"
+    entry_link.symlink_to(target)
+
+    boundary = session_file(store / (today - timedelta(days=30)).isoformat())
+    current = session_file(store / today.isoformat())
+    older = today - timedelta(days=40)
+    outside_session = session_file(tmp_path / "outside2")
+    day_link = store / older.isoformat()
+    day_link.symlink_to(outside_session.parent, target_is_directory=True)
+    compact = session_file(store / older.strftime("%Y%m%d"))
+    invalid = session_file(store / "2000-02-30")
+
+    store_fd = agent_session.open_store(store)
+    assert store_fd is not None
+    try:
+        agent_session.prune(store_fd, today)
+    finally:
+        os.close(store_fd)
+
+    assert not expired.exists()
+    assert not expired_tmp.exists()
+    assert entry_link.is_symlink()
+    assert day_link.is_symlink()
+    for preserved in (notes, target, boundary, current, outside_session, compact, invalid):
+        assert preserved.is_file()
