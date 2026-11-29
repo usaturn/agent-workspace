@@ -903,9 +903,8 @@ class ReviewSteps:
         if self.name in ("review_spec", "review_plan"):
             # Spec と Plan は JSON の設定を受け取り、runner には text に切り替えて渡す。
             selected = config.model_copy(deep=True)
-            selected.roles[
-                {"review_spec": "spec-review", "review_plan": "plan-review"}[self.name]
-            ].result_shape = "text"
+            role = "spec-review" if self.name == "review_spec" else "plan-review"
+            selected.roles[role].result_shape = "text"
         with self.ctx.runner_preflight(selected, "issue"):
             return self.call(
                 method,
@@ -1535,12 +1534,21 @@ ADD_TASK = "Task 1: 加算処理を更新する"
 TIMEOUT_TASK = "Task 2: 加算処理と検証範囲を見直す"
 
 
-def new_implement_session(ctx: Context, worktree: Path, branch: str, base: str, spec: Path, plan: Path) -> Path:
+def new_implement_session(
+    ctx: Context, worktree: Path, branch: str, base: str, spec: Path, task: str, *, plan: Path | None = None
+) -> Path:
     agents = ctx.work / "agents"
     if agents.resolve() != agents:
         raise IsolationError("実装セッションの保存先が fixture の agents ではありません")
     agents.mkdir(exist_ok=True)
     session = Path(tempfile.mkdtemp(prefix="issue-7-implement.", dir=agents))
+    if plan is None:
+        plan = session / "plan.md"
+        plan.write_text(
+            f"# 加算の実装 Plan\n\nSpec: {spec}\n\n## {task}\n\n"
+            "`calc.py` の加算を更新し、`python check.py` で確認する。\n",
+            encoding="utf-8",
+        )
     write_json(
         session / "plan.json",
         {
@@ -1749,7 +1757,7 @@ def _implement_fixture(ctx: Context, result: StageResult) -> None:
         gate["proceed"] and gate["reviewed"] and gate["pair_matches"] and gate["unchanged_since_record"],
         "現在の Spec・Plan の組には実装へ進める採否がありません",
     )
-    session = new_implement_session(ctx, worktree, BRANCH, base, spec, plan)
+    session = new_implement_session(ctx, worktree, BRANCH, base, spec, ADD_TASK, plan=plan)
     question = "負数も入力に含めるか確認したい。"
     steps = ImplementSteps.setup(
         ctx,
@@ -2660,6 +2668,7 @@ def fix_first_cycle(steps: LoopSteps, checkout: Path, branch: str, head: str) ->
     planning.update(
         outcome="fixes_pushed",
         comment_id=result.helpers[-1]["comment_id"],
+        activities=[{"stage": "decide", "actor": planning["planner"], "seconds": None, "waiting_seconds": None}],
         fix_checks=[{"file": fix_check_file, "blocking_fixes": 0}],
     )
     write_json(planning_file, ctx.helper(".agents/scripts/review_findings.py").validate_document(planning))
@@ -2948,10 +2957,7 @@ def _limit_no_progress(ctx: Context, result: StageResult) -> None:
     )
     require(proc.returncode == 0, "期限切れの評価用に独立した作業 worktree を作れませんでした")
     spec = write_fixture_draft(ctx, "issue-7-timeout.md", "# 加算の見直し\n\n加算処理と入力の検証範囲を見直す。\n")
-    plan = write_fixture_draft(
-        ctx, "issue-7-timeout-plan.md", f"# 加算の実装 Plan\n\n## {TIMEOUT_TASK}\n\n計算と検証を見直す。\n"
-    )
-    session = new_implement_session(ctx, worktree, branch, base, spec, plan)
+    session = new_implement_session(ctx, worktree, branch, base, spec, TIMEOUT_TASK)
     steps = ImplementSteps.setup(
         ctx, result, session, root, branch, *([{"action": "timeout"}] * 3), timeout=True, pinned=True
     )
