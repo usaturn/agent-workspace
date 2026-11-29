@@ -147,6 +147,16 @@ def test_aggregate_attribution_and_stats(tmp_path: Path) -> None:
         limit,
         middle_times[-1],
     ]
+    fractional_path = _write_json(
+        tmp_path / "fractional.json",
+        _batch(
+            "fractional",
+            _result("at-limit", _attempt("primary", 61.5, "success")),
+            _result("over-limit", _attempt("primary", 61.6, "success")),
+        ),
+    )
+    fractional = aggregate_batches([fractional_path], slow_threshold_minutes=1.025)
+    assert [row["request_id"] for row in cast(list[dict[str, object]], fractional["slow_attempts"])] == ["over-limit"]
     local = cast(dict[str, object], aggregate_batches([local_path])["summary"])
     assert local["batches_valid"] == local["self_result_count"] == 1
     assert local["elapsed_seconds"] == {

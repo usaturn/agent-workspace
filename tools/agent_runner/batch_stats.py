@@ -6,6 +6,7 @@ import math
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import NoReturn, TypedDict, cast
 
@@ -258,9 +259,10 @@ def aggregate_batches(paths: Sequence[str | Path], *, slow_threshold_minutes: fl
             }
         )
     attempts.sort(key=_attempt_order)
-    threshold_seconds = slow_threshold_minutes * 60.0
+    # Compare decimal seconds so an exact boundary is not rounded down.
+    threshold_seconds = Decimal(str(slow_threshold_minutes)) * Decimal(60)
     slow = sorted(
-        (row for row in attempts if row["elapsed_seconds"] > threshold_seconds),
+        (row for row in attempts if Decimal(str(row["elapsed_seconds"])) > threshold_seconds),
         key=lambda row: (-row["elapsed_seconds"], *_attempt_order(row)),
     )
     diagnostics = sorted([*invalid, *conflicts], key=_diagnostic_order)
