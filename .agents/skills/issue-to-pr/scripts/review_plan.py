@@ -526,8 +526,8 @@ def record_reconfirm(review_dir: Path, stage: str, record_path: Path) -> dict[st
             raise ReviewInputError("this record does not match the pending stage and input")
         if item.outcome == "builder" and info["source"]["kind"] != "builder":
             raise ReviewInputError("only the original builder check can record a builder result")
-        if item.outcome == "reused" and info["affected"]:
-            raise ReviewInputError("an affected stage needs reconfirmation or a reason for skipping it")
+        if item.outcome == "reused" and not review_spec.stage_reusable(info):
+            raise ReviewInputError("reuse requires an unaffected stage with an original result")
         if review_spec._sha256(review_spec._read_spec(Path(manifest["plan_path"]))) != manifest["plan_sha256"]:
             raise ReviewInputError("the Plan changed during reconfirmation")
         current = review_spec._sha256(review_spec._read_spec(Path(manifest["spec_path"])))

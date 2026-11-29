@@ -638,11 +638,20 @@ def test_design_and_spec_reconfirmation_keep_their_own_recovery_and_stop(fx: Fix
     # 設計で新しい版になったので、準備時に影響なしとした Spec もそのまま流用できない。
     with pytest.raises(mod.ReviewInputError):
         mod.decide(plan_dir, plan_decisions)
-    before = fx.spec.read_bytes()
     fx.scenario("spec", completed("important"), touch=fx.spec)
     changed = spec.reconfirm(spec_config, plan_dir, fx.tmp / "reconfirm-runner", adapter_loader=FakeAdapter())
     assert changed["state"] == "failed", changed
-    fx.spec.write_bytes(before)
+    changed_spec = fx.spec.read_bytes()
+    fx.spec.write_bytes(changed_spec + b"Change after the failed review")
+    with pytest.raises(mod.ReviewInputError):
+        spec.rerequest(
+            spec_config,
+            Path(changed["review_dir"]),
+            original_request,
+            fx.tmp / "unrelated-change",
+            adapter_loader=FakeAdapter(),
+        )
+    fx.spec.write_bytes(changed_spec)
     fx.scenario("spec", completed("invalid"))
     failed = spec.rerequest(
         spec_config,
@@ -696,7 +705,11 @@ def test_design_and_spec_reconfirmation_keep_their_own_recovery_and_stop(fx: Fix
                 },
             ),
         )
-    assert mod.decide(plan_dir, plan_decisions)["next"] == "rereview"
+    decided = mod.decide(plan_dir, plan_decisions)
+    assert decided["next"] == "rereview"
+    (transition,) = decided["reconfirmation"]["spec"]["rerequest_changes"]
+    assert transition["from_spec_sha256"] == decided["reconfirmation"]["design"]["output_spec_sha256"]
+    assert transition["to_spec_sha256"] == accepted["spec_sha256"]
     assert original_dirs == (list(spec.ledger_dir(fx.spec).iterdir()), list(design.ledger_dir(fx.spec).iterdir()))
 
 
@@ -742,3 +755,30 @@ def test_budget_skip_can_only_finish_the_prepared_round(fx: Fixture) -> None:
     with pytest.raises(mod.ReviewInputError):
         mod.decide(second_dir, decisions)
     assert not mod.status(fx.plan, fx.spec)["proceed"]
+
+
+def test_failed_original_review_needs_a_reason_for_skipping_even_without_impact(fx: Fixture) -> None:
+    mod = plan_module()
+    spec = mod.review_spec
+    original = fx.request(mod).model_copy(update={"spec_path": str(fx.spec), "paired_spec_path": None})
+    invalid = fx.scenario("invalid", completed("invalid"))
+    failed = spec.review(
+        fx.config(invalid, role="spec-review"), original, fx.tmp / "invalid-runner", adapter_loader=FakeAdapter()
+    )
+    assert failed["state"] == "failed"
+    reviewed = fx.run_external(mod, fx.scenario("plan", completed("minor")))
+    plan_dir = Path(reviewed["review_dir"])
+    fx.spec.write_bytes(fx.spec.read_bytes().replace("設計".encode(), "設計書".encode()))
+    decisions = fx.decisions("adopt")
+    manifest = mod.prepare_reconfirm(plan_dir, decisions, impact(fx, design=False, spec=False))
+    with pytest.raises(mod.ReviewInputError):
+        mod.decide(plan_dir, decisions)
+    assert not mod.status(fx.plan, fx.spec)["proceed"]
+    stage = {"outcome": "reused", "input_spec_sha256": manifest["spec_sha256"], "reason": "表記の変更"}
+    with pytest.raises(mod.ReviewInputError):
+        mod.record_reconfirm(plan_dir, "spec", write_json(fx.tmp / "reuse.json", stage))
+    reason = stage | {"outcome": "unavailable", "reason": "元の担当の結果を受理できなかった"}
+    mod.record_reconfirm(plan_dir, "spec", write_json(fx.tmp / "unavailable.json", reason))
+    result = mod.decide(plan_dir, decisions)
+    assert result["reconfirmation"]["spec"]["outcome"] == "unavailable"
+    assert mod.status(fx.plan, fx.spec)["proceed"]

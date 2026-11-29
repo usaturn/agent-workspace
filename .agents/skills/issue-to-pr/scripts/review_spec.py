@@ -1576,7 +1576,7 @@ def start(
                 items.extend(intake.corrections)
                 format_reasons = _format_reasons(intake)
                 errors = intake.errors
-    other_reasons, result = assess(batch, request, expected, kind, intake=intake)
+    other_reasons, result, observed_sha256 = assess(batch, request, expected, kind, intake=intake)
     if response_reason is not None:
         other_reasons.insert(0, response_reason)
     attempts = [attempt for item in batch.results for attempt in item.attempts]
@@ -1643,6 +1643,8 @@ def start(
         diagnostics=diagnostic_items,
         diagnostic_error=diagnostic_error,
     )
+    if plan_review_dir is not None and recovery == "rerequestable":
+        record["observed_spec_sha256"] = observed_sha256
     if format_reasons:
         record["format"] = {
             "content_complete": intake is not None and intake.content_complete,
@@ -2382,13 +2384,32 @@ def reconfirm_plan(plan_dir: Path) -> dict[str, Any]:
     return manifest
 
 
+def stage_reusable(info: dict[str, Any]) -> bool:
+    return not info["affected"] and info["source"]["kind"] in ("review", "builder")
+
+
 def stage_progress(plan_dir: Path, manifest: dict[str, Any], stage: str, digest: str) -> dict[str, Any]:
     info = manifest["stages"][stage]
     ledger = plan_dir / f"reconfirm-{stage}"
     reviewed = None
     attempts: list[str] = []
+    rerequest_version: tuple[str, str] | None = None
+    version_changes: list[dict[str, str]] = []
     for path, record in _stage_records(ledger):
         stored = _admission_request(path)
+        # 版が変わってよいのは、変更を観測した直前の失敗から正式に依頼し直したときだけ。
+        if (
+            rerequest_version is not None
+            and (stored.get("rerequest_of"), stored.get("spec_sha256")) == rerequest_version
+        ):
+            version_changes.append(
+                {"review_dir": str(path), "from_spec_sha256": digest, "to_spec_sha256": rerequest_version[1]}
+            )
+            digest = rerequest_version[1]
+        observed = record.get("observed_spec_sha256")
+        rerequest_version = (
+            (path.name, observed) if record.get("recovery") == "rerequestable" and isinstance(observed, str) else None
+        )
         if (
             stored.get("plan_review_dir") != str(plan_dir)
             or stored.get("spec_sha256") != digest
@@ -2407,6 +2428,7 @@ def stage_progress(plan_dir: Path, manifest: dict[str, Any], stage: str, digest:
             "review_dir": str(path),
             "input_spec_sha256": digest,
             "output_spec_sha256": decisions["reflected_spec_sha256"],
+            **({"rerequest_changes": version_changes} if version_changes else {}),
         }
     recorded_path = plan_dir / f"reconfirm-{stage}.json"
     if recorded_path.exists() or recorded_path.is_symlink():
@@ -2421,16 +2443,16 @@ def stage_progress(plan_dir: Path, manifest: dict[str, Any], stage: str, digest:
             or saved.get("attempts") != attempts
             or saved.get("outcome") not in ("builder", "reused", "unavailable", "budget")
             or (saved["outcome"] == "builder" and info["source"]["kind"] != "builder")
-            or (saved["outcome"] == "reused" and info["affected"])
+            or (saved["outcome"] == "reused" and not stage_reusable(info))
             or (saved["outcome"] != "builder" and saved.get("output_spec_sha256") != digest)
         ):
             raise ReviewInputError("the recorded stage does not match its input")
-        return saved
+        return {**saved, **({"rerequest_changes": version_changes} if version_changes else {})}
     if reviewed is not None:
         return reviewed
     if info["source"]["kind"] == "disabled":
         outcome = "disabled"
-    elif not info["affected"] and digest == manifest["spec_sha256"]:
+    elif stage_reusable(info) and digest == manifest["spec_sha256"]:
         outcome = "reused"
     else:
         outcome = "pending"
@@ -2444,7 +2466,7 @@ def reconfirm_input(plan_dir: Path, manifest: dict[str, Any], stage: str) -> tup
     for name in STAGES:
         progress = stage_progress(plan_dir, manifest, name, digest)
         if name == stage:
-            return digest, progress
+            return progress["input_spec_sha256"], progress
         if progress["outcome"] == "pending":
             raise ReviewInputError(f"the {name} reconfirmation is pending")
         digest = progress["output_spec_sha256"]
@@ -2483,7 +2505,9 @@ def _reconfirm_context(
     return request, digest, manifest
 
 
-def _reconfirm_composer(kind: Kind, manifest: dict[str, Any], expected: str, shape: str) -> Composer:
+def _reconfirm_composer(
+    kind: Kind, manifest: dict[str, Any], expected: str, shape: str, *, observed: str | None = None
+) -> Composer:
     stage = _stage_name(kind)
     original = Path(manifest["stages"][stage]["source"]["review_dir"])
     if stage == "spec":
@@ -2498,7 +2522,7 @@ def _reconfirm_composer(kind: Kind, manifest: dict[str, Any], expected: str, sha
     reviewed = previous.decode()
 
     def compose(review_id: str, _round: int, spec_text: str, digest: str) -> str:
-        if digest != expected:
+        if digest not in (expected, observed):
             raise ReviewInputError("the Spec does not match the input to this reconfirmation")
         diff = "".join(
             difflib.unified_diff(
@@ -2608,7 +2632,8 @@ def recover_reconfirm(
     plan_dir = Path(stored["plan_review_dir"])
     with reconfirm_lock(plan_dir):
         request, digest, manifest = _reconfirm_context(plan_dir, kind, config, recovery=review_dir)
-        base = _reconfirm_composer(kind, manifest, digest, shape)
+        observed = _result_record(review_dir).get("observed_spec_sha256") if rerequest is not None else None
+        base = _reconfirm_composer(kind, manifest, digest, shape, observed=observed)
         if rerequest is None:
             return retry_review(
                 kind,
@@ -2970,7 +2995,7 @@ def assess(
     kind: Kind = SPEC_REVIEW,
     *,
     intake: Correction | None = None,
-) -> tuple[list[str], Any | None]:
+) -> tuple[list[str], Any | None, str | None]:
     """外部実行の結果を採用できるかを確かめる。理由が 1 つでもあれば採用しない。
 
     intake は text 経路の形式検査の結果。形式を検査できなかった場合にも、runner と worktree は検査する。
@@ -3007,8 +3032,10 @@ def assess(
                 reasons.append(REQUEST_MISMATCH)
             if result.status != "completed":
                 reasons.append(INCOMPLETE)
+    observed_sha256 = None
     try:
-        if _sha256(read_document(request)) != expected[1]:
+        observed_sha256 = _sha256(read_document(request))
+        if observed_sha256 != expected[1]:
             reasons.append(SPEC_CHANGED)
     except ReviewInputError, OSError:
         reasons.append(SPEC_UNREADABLE)
@@ -3032,7 +3059,7 @@ def assess(
             continue
         if moved or changed:
             reasons.append(f"{attempt.agent_id} changed its worktree although the role does not write")
-    return reasons, result
+    return reasons, result, observed_sha256
 
 
 def _fields(error: ValidationError) -> str:
