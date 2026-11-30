@@ -1,0 +1,74 @@
+# エージェントの起動を計測し、作業時間を調べる
+
+## 直接起動を計測する
+
+Dev Container のセットアップ後、新しい対話 zsh で、計測したいコマンドの前に `agent-time --` を付ける。通常どおり起動すればセッションの記録は作られない。
+
+```zsh
+agent-time -- codex --version
+agent-time --agent claude --model opus -- claude --model opus
+```
+
+最初の `--` が区切りになる。手前の `--agent` と `--model` は集計用のラベルで、区切りの後ろの引数はそのまま CLI に届く。2つ目の例で Claude がモデルを選ぶのは後ろの `--model opus`。ラベルを省くと agent は実行ファイルの名前、model は未観測になる。
+
+| 起動名 | 新しい zsh から計測した結果 |
+|---|---|
+| `codex` | PATH 上の実行ファイルを呼び出せる。`codex --version` の出力と終了コードは通常起動と一致した。 |
+| `pi*`・`claude-*-exec`・`agy` | PATH 上の実ファイルなら引数付きで指定できる。例えば `agent-time -- pigod --version`。手元の実体は `whence -p pigod` で確認できる。 |
+| `cod`・`ccdd`・`ccd` | 前二者は zsh 関数、`ccd` は alias。確認した環境では同名の実ファイルがなく、3つとも起動結果は 127 だった。 |
+
+`whence -w 名前` でシェルの定義、`whence -p 名前` で PATH 上の実ファイルを調べられる。両方に同じ名前があると、計測付きでは実ファイルが動く。関数が補うオプションや環境変数も必要なら、その設定を行う外部ランチャーと引数を指定する。
+
+## 知りたい時間に合わせて集計する
+
+以下はワークスペースのルートから実行する。feature worktree からも実行できる。保存場所を指す `parent` は親の main worktree のルートで、登録プロジェクトの clone は不要。数値を引用するときは取得日、入力、単位、標本数 `n` と欠損を添える。以下の数値は2026年12月1日（日本時間）に確認した例で、`n < 5` は参考値として扱う。
+
+### 1. Issue 対応に使った能動時間（分）
+
+GitHub の Issue とコメントを抽出し、その日の JSONL を保存してから集計する。抽出には対象リポジトリを読める `gh` の認証が必要。既に取得した JSONL があるときは集計だけを実行できる。
+
+```sh
+out=$(uv run --no-project python .agents/scripts/agent_tmp.py mkdir agent-metrics)
+input="$out/issues-$(date -u +%F).jsonl"
+uv run --project tools/devenv --locked python .agents/skills/issue-authoring/scripts/extract_issues.py --repo usaturn/agent-workspace > "$input" &&
+  uv run --project tools/devenv --locked python .agents/scripts/run_record_stats.py "$input"
+```
+
+1件は issue-to-pr の1回の実行。能動時間は ledger が記録した利用者待ちとホスト再起動の区間を除く。2026年11月29日取得の入力では679 Issue 中425件に有効な実行記録がなく、抽出できた384実行の能動時間は中央値68.66分（欠損0）だった。`stopped` はその実行が止まったことを示す。Issue の最終状態は別に確認する。
+
+### 2. agent-runner の1試行の時間（秒）
+
+保存した BatchResult の JSON ファイルを1つ以上渡す。例は PR #1445 の2回のレビューで、別の PR を調べるときは手元の `review-result.json` に置き換える。
+
+```sh
+parent=$(uv run --no-project python .agents/scripts/agent_tmp.py root)
+run="$parent/reviews/usaturn/agent-workspace/#1445-feat-issue-1435-session-stats/loop/4fe84c164d4744f5b09edf3ad4d8a154"
+uv run --project tools/devenv --locked python -m tools.agent_runner.batch_stats \
+  "$run/cycle-1/review-result.json" "$run/cycle-2/review-result.json"
+```
+
+上の2ファイルでは6試行の経過時間が観測され、中央値511.39秒（欠損0）。再試行は別の試行として数える。並行した試行の秒数を足しても、バッチ全体の所要時間にはならない。
+
+### 3. 直接起動したセッションの経過時間（秒）
+
+```sh
+uv run --no-project python .agents/scripts/agent_session_stats.py
+```
+
+入力を省くと C1 の保存先を読む。既定は親の main worktree の `tmp/agents/agent-sessions/`。特定の記録だけを調べるときは、コマンドの末尾にセッション JSON のパスを渡す。保存先を切り替える場合は、計測と集計に同じ絶対パスの `AGENT_SESSION_DIR` を指定する。
+
+経過時間には対話中の利用者待ちが含まれる。`finished`・`incomplete`・`spawn_failed` の件数を先に見て、時間と終了結果の分母は終了を観測できたセッションで読む。上の `codex --version` の単一記録では `finished` が1件、時間の欠損0、終了コード0だった。model は未指定なので未観測。終了コードは CLI の終了結果で、依頼した作業を達成したかどうかは示さない。
+
+記録の書き込みに失敗しても C1 はコマンドの実行を続ける。開始時刻の UTC 日付で30日前の当日までを保持し、それより古い直接起動の記録は次の計測開始時に片付ける。
+
+### 4. PR レビューの工程別の時間（秒）
+
+```sh
+parent=$(uv run --no-project python .agents/scripts/agent_tmp.py root)
+uv run --no-project python .agents/scripts/review_findings.py stats \
+  "$parent/reviews/usaturn/agent-workspace/#1445-feat-issue-1435-session-stats"
+```
+
+PR ごとのディレクトリを入力にする。`runs.total.seconds` には準備・レビュー・保存・後片付けなどの工程ごとに、観測した秒数の合計と計測件数がある。#1445 の例では7実行中7件にレビュー時間があり（欠損0）、合計4171.03秒だった。担当が並行した場合も、それぞれの時間を含む。[集計項目の定義](review-findings.md#72-実行記録の集計runs)
+
+Issue の能動時間、runner の試行時間、直接起動の経過時間は母集団が異なる。合算せず、それぞれの入力で中央値を読む。どの集計からも、エージェント内部の個々のシェルコマンドの時間、LLM の応答待ち、トークン数、費用は分からない。

@@ -1464,6 +1464,10 @@ herdr server reload-config
 各エージェントは PATH 上の `herdr-agent-task` でタスク名を投稿する。
 使い方は `.agents/skills/herdr-agent-task/SKILL.md` を参照する。
 
+## エージェントの起動時間を計測する
+
+新しい zsh で `agent-time -- codex --version` のように起動すると、そのセッションの経過時間を記録できる。Issue・runner・直接起動・PR レビューの集計手順は[エージェントの計測ガイド](../.agents/agent-metrics.md)を参照する。
+
 ## 汎用の非対話エージェント実行器（agent-runner）
 
 端末 UI を操作せず、agent（起動方法）・role（仕事）・workflow（割り当て）の

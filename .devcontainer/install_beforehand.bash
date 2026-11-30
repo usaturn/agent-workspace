@@ -930,6 +930,13 @@ step "Appending the shell setup to ~/.zshrc"
 if ! cat .devcontainer/zshrc.txt >>${HOME}/.zshrc; then
     fail "Failed to append .devcontainer/zshrc.txt to ~/.zshrc."
 fi
+if ! session_python="$(uv python find --system 3.14)"; then
+    fail "Cannot find Python 3.14 for agent-time."
+fi
+if ! printf '\nagent-time() { %q %q "$@"; }\n' "$session_python" \
+    "${WORKSPACE_ROOT}/.agents/scripts/agent_session.py" >> "${HOME}/.zshrc"; then
+    fail "Failed to add agent-time to ~/.zshrc."
+fi
 
 step "Installing Herdr"
 if ! (
