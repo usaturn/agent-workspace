@@ -148,7 +148,7 @@ def parse_session(
     session_id, agent, model = raw.get("session_id"), raw.get("agent"), raw.get("model")
     if not isinstance(session_id, str) or not re.fullmatch(r"[0-9a-f]{32}", session_id):
         raise ValueError("session_id が不正です")
-    if not isinstance(agent, str) or not agent:
+    if not isinstance(agent, str) or (not agent and raw.get("agent_source") != "command_name"):
         raise ValueError("agent が不正です")
     if "model" not in raw or (model is not None and (not isinstance(model, str) or not model)):
         raise ValueError("model が不正です")

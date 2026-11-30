@@ -50,7 +50,8 @@ def sessions(tmp_path: Path) -> Path:
                 **record,
                 "session_id": f"{index:032x}",
                 "model": "null",
-                "agent": "editor" if status == "incomplete" else "observer",
+                "agent": "editor" if status == "incomplete" else "",
+                "agent_source": "specified" if status == "incomplete" else "command_name",
                 "status": status,
                 "duration_seconds": None,
                 "exit_code": None,
@@ -95,9 +96,9 @@ def test_metrics_keep_independent_observations(sessions: Path) -> None:
     assert overall["git_end"]["changed_files"]["n"] == 13
     missing = overall["git_end"]["added_lines"]
     assert (missing["n"], missing["missing"], missing["reasons"]) == (0, 13, {"undecodable": 13})
-    assert [(g["agent"], g["count"]) for g in data["by_agent"]] == [("editor", 14), ("observer", 1)]
-    unspecified, literal_null, other_agent = data["by_agent_model"]
-    assert (other_agent["agent"], other_agent["model"], other_agent["count"]) == ("observer", "null", 1)
+    assert [(g["agent"], g["count"]) for g in data["by_agent"]] == [("", 1), ("editor", 14)]
+    unnamed, unspecified, literal_null = data["by_agent_model"]
+    assert (unnamed["agent"], unnamed["model"], unnamed["count"]) == ("", "null", 1)
     assert (unspecified["agent"], unspecified["model"], unspecified["count"]) == ("editor", None, 13)
     assert (literal_null["model"], literal_null["count"]) == ("null", 1)
     empty = literal_null["duration_seconds"]
