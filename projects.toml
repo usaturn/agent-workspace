@@ -93,3 +93,9 @@ ci_required = true
 release = false
 setup = [["uv", "sync", "--locked"]]
 auto_prepare = false
+
+[projects.resonite-acceptance-world]
+repo = "usaturn/resonite-acceptance-world"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
