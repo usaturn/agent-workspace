@@ -99,3 +99,9 @@ repo = "usaturn/resonite-acceptance-world"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.resonite-acceptance-item]
+repo = "usaturn/resonite-acceptance-item"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
