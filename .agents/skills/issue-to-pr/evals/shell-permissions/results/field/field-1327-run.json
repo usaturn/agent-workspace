@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "sessions": [
+    {
+      "index": 1,
+      "files": 1,
+      "unreadable_lines": 0,
+      "cli_versions": [
+        "2.1.332"
+      ],
+      "permission_modes": [
+        "bypassPermissions"
+      ],
+      "entrypoints": [
+        "cli"
+      ],
+      "requests": {
+        "safety_check": 0,
+        "prompt": 0,
+        "auto": 330,
+        "missing": 1
+      },
+      "bash_missing": 1
+    }
+  ]
+}

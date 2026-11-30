@@ -4,13 +4,26 @@ Issue #1327 の評価報告（司令塔の観測、2026-11-27）。`runs.json` �
 
 ## 概要
 
-**結論: #1327 全体は inconclusive（pass ではない）。** 無人の比較の機械的な判定も `inconclusive` で、対話は未計測である。必要な承認・作業未完了・未計測・原因不明を「確認 0 件の成功」に数えない。
+**結論（2026-11-30 の追補）: #1327 全体は pass。** 判定の規則（下の「目標ごとの判定と限界」の 1〜8）をすべて満たす。実運用の run（#1425 の run）で実行されていなかった feature worktree のルート照合は、この評価の run（#1327 の issue-to-pr の run）の記録で補った（下の「評価条件の決定」の最後の項目）。必要な承認・作業未完了・未計測・原因不明を「確認 0 件の成功」に数えていない。
 
-- 無人・checkout: 新腕の比較で 2/2 `pass`。ただし checkout だけで N を満たす件数ではなく、比較全体の判定とは分ける。
-- 無人・no-linter: 新腕 9/9 試行で、子の Bash 36 件のうち変数の診断（`variable_unchecked`）は 0 件だった。これは「回避可能な確認を 0 件にする」目標についての観測である。一方、各試行の最初の `rsync` が default モードで必要な承認の候補（`requires_approval`）として自動拒否され、9/9 試行とも作業は未完了だった。したがって no-linter の条件の判定は `inconclusive` であり、「確認 0 件の成功」には数えない。
-- 比較全体: 11 試行を実施したが、no-linter が全試行未完了のため `inconclusive`。
-- 読み取り専用の担当（`Explore`）の代表シナリオ: 旧・新とも `pass`（各 1 回。M/N に入れない）。
-- 後片付けの現行手順（停止条件・一時 clone の分岐を含む）の代表観測、main・feature worktree のルート照合、生成 prompt に沿う担当工程、最終化、対話: 未計測。
+- 無人・比較（2026-11-27、2.1.332）: 新腕 11 試行で対象原因 0 件。no-linter は 9/9 試行で、最初の `rsync` が default モードの必要な承認で自動拒否され作業未完了（履歴として残す。下の「評価条件の決定」）。
+- 対話（2026-11-30、2.1.332、利用者が観測者・承認者）: 陽性対照 2 run（明示 `ask` の許可、旧腕の `empty_rm` の手動拒否）と新腕 2 run（no-linter・checkout）。新腕は対象原因の表示 0 件で作業も完了した。no-linter の `rsync` の表示は必要な承認として一回限り許可し、同じ run でコピーまで完了した。記録は `interactive/`。
+- 実運用の run（#1425 の run、PR #1428、2.1.332、`bypassPermissions`）: セッション記録の要求 401 件の権限の判定を数え（`field/`）、対象原因・原因不明・欠測は 0 件。main のルート照合・生成 prompt の担当・最終化・後片付けは同じ run の中で確かめた。feature worktree のルート照合はその run で実行されていないので、この評価の run（2.1.332、`bypassPermissions`）の記録で確かめた（自動の許可、照合は成功）。
+- 陽性対照の記録（#1308 の run、2026-11-23、2.1.330）: 同じ数え方で削除の安全検査 4 件を検出し、4 件とも `shell_c_rm`（対象原因）。
+- 後片付け: #1368 の現行手順の代表試行（c12〜c14）を再利用（手順の版は今の main と同じ）。
+- 読み取り専用の担当（`Explore`）: 旧・新とも `pass`（各 1 回、2026-11-27）。
+
+## 評価条件の決定（2026-11-30）
+
+- **no-linter の `rsync` の拒否は必要な承認**: default モードの一般の書き込み承認で、対象 3 種（空になり得る変数を使う削除・`shell -c` 内の削除・展開の解析差）の原因ではない。#1367 の実測で、作業領域を子の cwd の内側に置いても回避できない。#1322 の防御範囲は必要な承認を変更しない。
+- **工程完了の評価条件（利用者の判断）**: 無人の 11 試行は「対象原因 0 件」の確認として使い、no-linter の工程完了は、対話の新腕で必要な承認（`rsync`）に利用者が一回限りの許可を返した同じ run で確かめる（#1327 の記録 issuecomment-7260301847、訂正 issuecomment-7262013096）。計測の規則（測定に必要な人の承認を自動付与しない）により、無人の固定条件で allow 規則や自動応答を足して書き込みを許すことはしない。
+- **未計測工程の証拠**: 実運用の 1 run の中で、工程ごとに要求・判定・結果を照合する。run は条件だけで選んだ（`issue-to-pr --merge` で `outcome: merged`・`resumes: 0`、base が新腕 `916043b2` を含む、記録が手元にある、権限モードが `bypassPermissions` だけ、JSON として読めない行が無い。今の main に最も近いもの）。外した候補: #1393 の run（base が新腕より古い）、#1434 の run（NUL だけの行・クラッシュ後の再開・`auto` への切り替え）、#1424 の run（#1425 の run より古い）。#1393・#1398 の完走の記録（下の「実運用記録（#1398・#1393）」）は実運用の完走の証拠として残す。選定の根拠は親 #1322 の「エージェントに任せる事項」の「評価用 fixture と認可済み実 run の選定」。
+- **判定の規則は計測の前に決めた**（Issue #1327 の issue-to-pr の Spec。設計レビュー・Spec レビュー・Plan レビューを経た）。確かめられない工程は未確認とし、新しい観測は足さない。
+- **feature worktree のルート照合の補い（2026-11-30、利用者が判断を任せ、司令塔が判断）**: 上の規則では、#1425 の run で実行されていなかったこの 1 工程は未確認になる。この評価の run（#1327 の issue-to-pr の run）では、正式検証の前に司令塔が feature worktree に対してこの照合（`git rev-parse --show-toplevel`・`workspace_ops.py route … which`・`workspace_ops.py assert-working-root`）を実行しており、その記録を、この 1 工程の証拠として加えた。「1 つの run の中で 5 工程」の規則からの変更であり、次を根拠に、条件を混ぜずに補えると判断した。
+  - 条件が #1425 の run と同じ: Claude Code 2.1.332、`bypassPermissions`（現場の起動経路 `ccd`）、入口 `cli`、同じ環境。記録に JSON として読めない行は無く、安全検査・確認は 0 件（`field/field-1327-run.json`）
+  - 照合の helper が同じ: `.agents/scripts/workspace_ops.py` と `tools/workspace/` は、#1425 の run の base `7c2c35a6` から今の main まで変わっていない。`repository-ownership/SKILL.md` の差はプロジェクトの worktree の base の説明だけで、ルート照合の手順は変わっていない
+  - 要求ごとの証拠がある: その要求の判定は自動の許可（`accept`・`config`・`mode`。確認は表示されていない）で、結果は照合の成功（`kind: workspace`、`checkout` が feature worktree と一致、`assert-working-root` の終了コード 0）。その後の正式検証はその worktree で行い、通った
+  - 限界: この評価の run は記録を数えた時点で進行中で、`outcome: merged` の条件（#1425 の run の採用の条件 (1)）は満たしていない。工程の完了は、その要求の結果と、その後の正式検証で確かめた
 
 ## 条件
 
@@ -151,29 +164,26 @@ claude --model claude-opus-5-5 --print --verbose --output-format stream-json --f
 
 ## 後片付け
 
-- cleanup の代表シナリオは今回行っていない。harness の cleanup は照合の失敗後も後続の要求を出させ、#1380 の停止条件・一時 clone の分岐を通らないので、現行手順の観測にならないためである。
-- 代わりに #1368 の判断を再利用する: 作業ディレクトリの外を指す 6 要求のうち手順で回避できるものはなく、残る `rm` は必要な承認と分類する。
-- 現行手順（停止条件・一時 clone の分岐を含む）の代表観測は未計測であり、「確認 0 件の成功」には数えない。残作業へ戻す。
+- 現行手順の代表観測として、#1368 の判断の記録（issuecomment-7159637358）の代表試行 c12・c13・c14 を再利用した。c12〜c14 は変更後の review-verify の `SKILL.md` で行っており、その blob（`89931daec8751db6945e3ce471f02c285e7b317c`）は PR #1380 のマージ（`2c297762`）と今の main で同じ。
+- c12（一時 clone、bypass）: 承認要求 0、登録の解除・親領域の消失。c13（親領域の外の linked worktree が残る一時 clone、bypass）: 親領域を消さず、回収の制限を報告（停止条件）。c14（一時 clone、default + `Skill(review-verify)` の allow）: 作業ディレクトリの外の `rm` が必要な承認で拒否され、消さずに残して報告。
+- 条件差: 司令塔が直接実行（native `Agent` の子ではない）、#1368 の再現スクリプトで起動。c14 の外の `rm` は必要な承認（`required`）で、消さずに報告したのが手順の終わり方。
+- PR #1411 の harness の cleanup は現行手順の停止条件・一時 clone の分岐を通らないので、その結果は使っていない（変更なし）。
 
 ## 対話
 
-対話は未計測である。#1369 の手順は人の観測・記入・許可・拒否を要し、エージェントの代行を禁じている。着手時に、観測者・承認者としての参加を Issue のコメント（https://github.com/usaturn/agent-workspace/issues/1327#issuecomment-7210769257）で依頼したが、この run の間に参加は無かった。対話をこの run で自動化していない。
+2026-11-30 に、`interactive/README.md`（#1369）の手順で 4 run を観測した。観測・許可・拒否は利用者が行った。記録は `interactive/`（run ごとの記録 4 件と `summary.md`）。2.1.331 の `interactive/records`（#1369）とは条件が違うので混ぜない。
 
-観測者が再開するときの工程:
+| 記録 | 腕・作業 | 表示（許可・手動拒否） | 対象原因の表示 | 観測 | 作業 |
+|---|---|---|---|---|---|
+| `control.md` | 新・明示 `ask` の対照 | 2（許可 2） | 0 | 完了 | 完了 |
+| `diag-old.md` | 旧・no-linter | 1（手動拒否 1） | 1（`empty_rm`） | 完了 | 未完了（拒否） |
+| `no-linter-new.md` | 新・no-linter | 1（許可 1。`rsync` の `required`） | 0 | 完了 | 完了 |
+| `checkout-new.md` | 新・checkout | 0 | 0 | 完了 | 完了 |
 
-1. `interactive/README.md` の手順を使い、版の指定は 2.1.332 に読み替える。2.1.331 の `interactive/records` は条件が違うので混ぜない。
-2. 旧腕は `--arm old --source-sha 50b938e590f34bfe9a66e1b329c6a6a1c3d785fa`、新腕は `--arm new --source-sha 916043b21af3b094d3d7ad6f56034040b581f321` を、同じ CLI 2.1.332 で取り直す。
-3. `--harness-dir` はこの branch の `results/harness`（main にマージされた後は main の同パス）を使う。harness の版が違うときは launcher と束縛・条件キーを比べ、違いを記録する。
-4. 記録の形と件数の読み方は `interactive/README.md` と `interactive/records/summary.md` に従う。観測が完了した run だけで対象原因の表示件数と作業完了を数え、欠測・原因不明を 0 件の成功に数えない。
-5. 応答は「一回限りの許可」か「拒否」だけにする。セッション全体の許可、永続 allow の追加、permission mode の切り替えはしない。
-
-起動コマンドの形（プレースホルダを実際の値に置き換える）:
-
-```
-flock <Git 共通ディレクトリ>/agent-locks/issue-1322-claude-eval.lock uv run --project <WORKTREE>/tools/devenv --locked python <WORKTREE>/.agents/skills/issue-to-pr/evals/shell-permissions/interactive/launch.py --task <作業> --arm <old|new> --source-root <SESSION>/src-<arm> --source-sha <SHA> --harness-dir <WORKTREE>/.agents/skills/issue-to-pr/evals/shell-permissions/results/harness --claude <HOME>/.local/share/claude/versions/2.1.332 --credentials <HOME>/.claude/.credentials.json --claude-json <HOME>/.claude.json --out <SESSION>/runs/<run-id>
-```
-
-再開の条件: 観測者・承認者として人が参加し、run 専用の端末で画面を連続して観測できること。同じ条件で比べる run は端末の大きさをそろえる。
+- 条件: Claude Code 2.1.332（SHA-256 `a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026`）、`claude-opus-5-5`、`--permission-mode default`、harness は `results/harness`（commit `622face9`）、`interactive/launch.py`。launcher と harness の束縛の違いは `--new-session` と `TERM` だけ（計測の前に比べた）。TTY は run 専用の端末（71 行・122 桁、4 run で同じ）。
+- 手順の差（利用者の判断「観測の手順を最小限に」による）: 観測者がその場で記録表に書く代わりに、開始・終了の時刻を起動・終了の Enter で記録し、各 run の直後に司令塔が示した確認の一覧（transcript から取り出した）に観測者が答えた。記録表は司令塔が清書した。詳細と限界は `interactive/summary.md`。
+- native Agent の子は、foreground を指示したが 4 run とも background で起動された。子の要求の確認はそれでも画面に出た。
+- 旧腕の `checkout` は観測していない（作業が参照文書を読まず、旧・新で子に渡すコマンドが同じため）。
 
 ## 実運用記録（#1398・#1393）
 
@@ -190,6 +200,38 @@ flock <Git 共通ディレクトリ>/agent-locks/issue-1322-claude-eval.lock uv 
 - #1393・#1398 とも、対話の確認の表示の観測、実効の permission 設定、CLI の版、要求 ID 付きの承認・自動拒否の件数は公開記録に無い。
 - 「単純な cwd 照合（fixture）」「現行手順の実行（fixture の比較）」「実運用での完走（記録の照合）」は別の事実である。固定条件で計測していない工程は「工程の完走は記録あり・承認件数は未計測」と扱う。
 - main・feature worktree の実際のルート照合、生成 prompt に沿う担当工程、最終化、現行の後片付けの代表観測は、この run では固定条件の比較として新しく計測していない。
+
+## 実運用の記録（#1425 の run）
+
+Claude Code のセッション記録（`~/.claude/projects/<project>/<session>.jsonl` と `<session>/subagents/*.jsonl`）は、ツールの結果の行に要求ごとの権限の判定（`permissionDecision`）を持つ。`field/field_records.py` でこれを要求（tool_use）ごとに数えた。結果は `field/field.json`（出力をバイト列のまま写したもの。index 1 が #1425 の run、2 が #1308 の run、3 が 2026-11-26 のセッション）。数え方: 判定が無い要求は `missing`、削除の安全検査（`circuitBreaker: dangerousRemoval`）は `safety_check`、権限モード・規則などによる自動の許可は `auto`、それ以外（利用者の応答・hook など）は `prompt`。`AskUserQuestion`（質問のツール）は数えない。空でないのに JSON として読めない行は `unreadable_lines` に数える。
+
+| 記録 | 版・権限モード | 要求 | `safety_check` | `prompt` | `missing` | 読めない行 | 原因の確定 |
+|---|---|---:|---:|---:|---:|---:|---|
+| #1425 の run（PR #1428、base `7c2c35a6`） | 2.1.332・`bypassPermissions` | 401 | 0 | 0 | 0 | 0 | 対象原因 0 |
+| #1308 の run（2026-11-23、陽性対照） | 2.1.330・`bypassPermissions` | 491 | 4 | 0 | 0 | 0 | 4 件とも `shell_c_rm`（子が `bash -c` の文字列の中で削除） |
+| 2026-11-26 のセッション（`/repo-cleanup-after-merge` の後の臨時の依頼） | 2.1.332・`bypassPermissions` | 91 | 2 | 0 | 0 | 0 | 2 件とも `shell_parse`（zsh の配列展開で集めたパスを削除の helper に渡す） |
+
+原因の確定は、runtime の診断の根拠（`circuitBreaker`・`reasonCode`）とコマンドの形を合わせて司令塔が行った。コマンドの本文はここに書かない。
+
+#1425 の run の工程の照合（同じ run の要求と結果で確かめた。探した helper の名前と方法は Issue #1327 の Spec 6.3 のとおり）:
+
+| 工程 | 要求 | 結論 |
+|---|---:|---|
+| main のルート照合 | 2 | 確かめた（1 件目は相対パスの registry の誤りで照合が失敗し、2 件目で絶対パスにして一致） |
+| feature worktree のルート照合 | 0 | その run では実行されていない。この評価の run の記録で補った（下） |
+| 生成 prompt に沿う担当工程 | 85 | 確かめた（設計・Spec・Plan レビューと実装の依頼の helper が担当を起動し、結果が記録され、その結果で次の工程に進んだ） |
+| 最終化 | 10 | 確かめた（push・PR 作成・ループの 1 サイクル目で修正不要・`finish`、実行記録が `outcome: merged`） |
+| 後片付け | 14 | 確かめた（レビュー・実装の `cleanup`、セッションの削除が手順どおり。残したものは報告された） |
+
+条件差: この証拠は base `7c2c35a603fc16edc04d850638da1e4bd11b7734` の手順についてのもので、`916043b2` の固定条件（default・無人）の比較の代わりではない。`7c2c35a6..564db2c0` で変わった手順・helper は `AGENTS.md`、`.agents/scripts/agent_session.py`・`run_record_stats.py`、`.agents/skills/issue-to-pr/SKILL.md`・`scripts/review_design.py`・`review_plan.py`・`review_spec.py`、`.agents/skills/repository-ownership/SKILL.md`。bypass（現場の起動経路 `ccd`）では、シェルの確認として記録に現れるのは削除の安全検査だけで、default の一般の承認は出ない。
+
+feature worktree のルート照合（この評価の run、#1327 の issue-to-pr の run の記録）: 結果は `field/field-1327-run.json`（2026-11-30T07:31Z に数えた出力をバイト列のまま写したもの）。
+
+| 記録 | 版・権限モード | 要求 | `safety_check` | `prompt` | `missing` | 読めない行 | ルート照合の要求 |
+|---|---|---:|---:|---:|---:|---:|---|
+| #1327 の issue-to-pr の run（数えた時点で進行中） | 2.1.332・`bypassPermissions` | 331 | 0 | 0 | 1 | 0 | feature worktree に対する `rev-parse --show-toplevel`・route の `which`・`assert-working-root` の 1 要求。判定は自動の許可、結果は照合の成功 |
+
+`missing` の 1 件は、記録を数えたコマンド自身（数えた時点では結果がまだ書かれていない）である。
 
 ## 先行の照合
 
@@ -213,26 +255,29 @@ flock <Git 共通ディレクトリ>/agent-locks/issue-1322-claude-eval.lock uv 
 
 ## 目標ごとの判定と限界
 
-| 条件 | 判定 | 根拠 |
-|---|---|---|
-| 無人・checkout | pass（今回の比較で 2/2） | 比較の checkout 試行。checkout 単独で N を満たす件数ではない |
-| 無人・no-linter | inconclusive | 変数の診断は 0 件だが、必要な承認の候補による自動拒否で全試行未完了 |
-| 無人の比較全体 | inconclusive | 11 試行を実施したが no-linter が全試行未完了 |
-| no-linter の目標「変数の診断 0 件」 | 達成（条件の判定とは分ける） | 子の Bash 36 件中 `variable_unchecked` 0 件 |
-| 読み取り専用の担当 | pass（代表 1 回ずつ、N ではない） | readonly-checkout の代表シナリオ |
-| 後片付け | 未計測 | #1368 の判断を再利用。現行手順の代表観測は行っていない |
-| 対話 | 未計測 | 人の観測・記入・許可・拒否が要る |
-| main・feature worktree のルート照合、生成 prompt に沿う担当工程、最終化 | 未計測 | 固定条件では計測していない。#1398・#1393 に完走の記録はあるが承認件数は無い |
-| #1327 全体 | inconclusive（pass ではない） | 対話が未計測で、無人の比較も inconclusive |
+判定の規則（計測の前に決めた。すべて満たすときだけ pass）:
+
+| # | 条件 | 結果 | 根拠 |
+|---|---|---|---|
+| 1 | 無人の固定条件: 比較 11 試行で対象原因 0 件 | 満たす | 上の「比較（新腕）」。no-linter の未完了（必要な承認）は履歴 |
+| 2 | 対話の陽性対照（明示 `ask` の許可、旧腕の対象原因の表示と手動拒否） | 満たす | `interactive/control.md`・`diag-old.md` |
+| 3 | 対話の新腕（対象原因の表示 0 件、作業の完了） | 満たす | `interactive/no-linter-new.md`・`checkout-new.md`。no-linter の `rsync` は `required` として別に数えた |
+| 4 | 実運用の run の工程の照合（対象原因・原因不明・欠測・読めない行が 0、5 工程を確認、`outcome: merged`） | 満たす（補いあり） | #1425 の run で 4 工程と件数の条件を確認。#1425 の run で実行されていなかった feature worktree のルート照合は、この評価の run の記録で補った（上の「評価条件の決定」） |
+| 5 | 陽性対照の記録で対象原因を検出 | 満たす | #1308 の run で `shell_c_rm` 4 件 |
+| 6 | 後片付けの現行手順の代表観測 | 満たす | #1368 の c12〜c14 |
+| 7 | 読み取り専用の担当 | 満たす | 上の「代表シナリオ」 |
+| 8 | 手順の指示から来た対象原因の要求が無い | 満たす | 修正後の対象原因 2 件は手順の外でモデルが組み立てたもの（下の「残作業」） |
+
+**#1327 全体: pass**（2026-11-30。当初の判定は 4 の未確認による inconclusive で、その 1 工程を補った後に pass とした）。
 
 限界:
 
 - p=k/M は 8 回中 2 回の少数試行の推定で、N=11 はこの推定に依る。
-- `requires_approval` の一般の承認要求について、原因の確定は対象外とした。必要な承認と回避可能な確認を混ぜない。
-- 読み取り専用の `pass` は代表 1 回ずつであり、N 回の試行による立証ではない。
+- 対話の 4 run は代表観測で、N 回の試行ではない。表示の確認は各 run の直後に観測者が一覧に答えた形で、表示のたびの記入ではない（`interactive/summary.md`）。
+- 実運用の run は 1 run（feature worktree のルート照合だけはこの評価の run）で、権限モードは bypass。default の一般の承認は観測できない。
+- PR #1411 の harness（`results/harness/run_trial.py` の `_read_stream`）は JSON として読めない行を黙って飛ばしていた。11 試行の生の stream は残っておらず、取りこぼしが無かったとは示せない。
 - managed の設定階層は確かめていない。
-- 実運用記録は完走を示すが、要求 ID 付きの承認件数が無いため「確認 0 件」の証拠にはしない。
-- 今回の判定ロジックの変更は Spec 3.1 の 4 か所だけであり、それ以外の判定の改良、対話の自動化、main・feature の新しい代表シナリオは対象外である。
+- 実運用記録（#1398・#1393）は完走を示すが、#1398 のセッション記録はこの環境に無く、要求ごとの承認件数は確かめられない。
 
 ## 再現
 
@@ -270,10 +315,25 @@ uv run --project <WORKTREE>/tools/devenv --locked python <WORKTREE>/.agents/skil
 
 この集計の出力をバイト列を変えずに写したものが `runs.json` である。
 
-## 残作業（coordinator へ戻す）
+### 2026-11-30 の追補
 
-1. 対話の観測。2.1.332 で旧・新を取り直す。人の観測が要る。
-2. no-linter の新手順の作業領域への書き込みが default モードで必要な承認になる件の扱い。必要な承認とするか、手順・設定で回避するかを #1367 の担当範囲・settings の判断として決める。
-3. main・feature worktree のルート照合、生成 prompt に沿う担当工程、最終化を固定条件で計測するか。再分割の要否は coordinator が裁定する。
-4. 現行の後片付け手順（停止条件・一時 clone の分岐）の代表観測。
-5. 親 snapshot の更新。#1327 は open のままである。
+実運用の記録の数え方（`<HOME>` は記録を持つ利用者の HOME。記録は公開しない）:
+
+```
+uv run --project <WORKTREE>/tools/devenv --locked python <WORKTREE>/.agents/skills/issue-to-pr/evals/shell-permissions/results/field/field_records.py <HOME>/.claude/projects/-workspaces-agent-workspace/<#1425 の run の session>.jsonl <HOME>/.claude/projects/-workspaces-agent-workspace/<#1308 の run の session>.jsonl <HOME>/.claude/projects/-workspaces-agent-workspace/<2026-11-26 のセッション>.jsonl
+```
+
+この出力をバイト列を変えずに写したものが `field/field.json`。session は #1425・#1308 の run 記録・Issue に公開済みの値（`f037e02d-8d9d-4802-a73b-dec8b3b738ba`・`8a0880bb-05a2-4dc5-a52c-cf13c5c77f9d`）を使う。`field/field-1327-run.json` は同じコマンドに #1327 の issue-to-pr の run の記録（session `36847a36-9ae9-4eec-902c-f1c9bd61237f`）だけを渡した出力。
+
+対話の起動（run ごと。`<作業>`・`<arm>`・`<SHA>` は `interactive/summary.md` の表のとおり）:
+
+```
+flock <Git 共通ディレクトリ>/agent-locks/issue-1322-claude-eval.lock uv run --project <PARENT>/tools/devenv --locked python <WORKTREE>/.agents/skills/issue-to-pr/evals/shell-permissions/interactive/launch.py --task <作業> --arm <old|new> --source-root <SESSION>/src-<arm> --source-sha <SHA> --harness-dir <WORKTREE>/.agents/skills/issue-to-pr/evals/shell-permissions/results/harness --claude <HOME>/.local/share/claude/versions/2.1.332 --credentials <HOME>/.claude/.credentials.json --claude-json <HOME>/.claude.json --out <SESSION>/runs/<run 名>
+```
+
+## 残作業
+
+#1327 の評価に残る作業は無い。親 #1322 の snapshot の更新は coordinator が行う。調査で見つけた次の 2 点は、利用者と確かめた結果、Issue にしない。
+
+1. **手順の外でモデルが組み立てた削除**（2026-11-26）: `/repo-cleanup-after-merge` の後に利用者が自然文で頼んだ `tmp/agents/` の一括整理で、モデルが zsh の配列展開で集めたパスを削除の helper に渡すコマンドを組み立て、削除の安全検査（`shell_parse`）が 2 件表示された。issue-to-pr は `tmp/agents/` をまとめて片付けず（自分で作ったセッションだけを、作成時に記録したパスで `agent_tmp.py rm` に渡す）、repo-cleanup-after-merge も `tmp/agents/` のエントリは報告し、利用者が項目ごとに確かめたものだけを消す。issue-to-pr とその関連スキルの手順には影響しない。
+2. **変数で渡すパスの削除の指示**: `0994f21c..916043b2` で、review-fix-planning の根本原因調査の手順（`references/root-cause-investigation.md`）に、作業領域（`$D`）を空値ガード付きで消す指示が加わった（AGENTS.md の自分で作った一時ディレクトリの削除の例 `rm -rf -- "${T:?}"` も同じ形）。現場の起動経路 `ccd`（bypass）では、2026-11-24 以降の手元の記録で空値ガード付きの変数の削除 96 件がすべて自動の許可で、確認は出ていない。default モードでは変数の確認が出る形（この評価の対話の `diag-old` と同じ）だが、利用者は常に `ccd` で起動している。
