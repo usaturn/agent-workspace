@@ -14,7 +14,7 @@ Issue 対応が長時間化したときに、当初の計画の完遂や再試�
 - **能動時間** は、壁時計の経過から利用者待ちの区間とホストの再起動をまたいだ区間を除いたもの。利用者待ちの区間は、controller が質問・承認を求めてターンを終えた時点から、次の利用者の入力で再開するまでとする。ホストの再起動をまたいだ区間は、ledger の連続する 2 つの記録で `boot_id` が違う区間と、閉じていない ledger で最後の記録の後に boot_id が変わった末尾（最後の記録から `show` の時点まで）とする。`start`・`mark` は各記録に `/proc/sys/kernel/random/boot_id` を `boot_id` として残す。読めないときは書かずに続ける。利用者待ちの中の区間は、再起動をまたいでいても利用者待ちとして引き、二重には引かず、`host_restarts` にも載せない
 - ホストの再起動の後に作業を再開したと分かったら（中断した runner、`show` の `host_restarts` に出た末尾など）、続ける前に `mark --event checkpoint --decision continue --reason "<ホストの再起動の後に再開>"` を 1 行記録する。再起動の後の最初の記録を残すまでの作業は、能動時間に数えられないため
 - 並行して動く worker の時間は controller の壁時計の内側にあるので、能動時間に足さない
-- 記録は `.agents/scripts/issue_budget.py` の ledger（JSONL）で始める。大きな計測基盤（#220）の完成を待たない。ledger は親の main worktree の `tmp/agents/<topic>.XXXXXX/budget.jsonl` に置く
+- 記録は `.agents/scripts/issue_budget.py` の ledger（JSONL）で始める。記録した能動時間の集計方法は[エージェントの計測ガイド](agent-metrics.md)を参照する。ledger は親の main worktree の `tmp/agents/<topic>.XXXXXX/budget.jsonl` に置く
 - ledger は `issue_budget.py` の `start` と `mark` だけで更新する。Task 名・依頼回数・verdict・retained などの任意の JSON を直接追記・編集しない。issue-to-pr の Task の依頼記録は `implement_task.py` が `RUN_DIR` の兄弟へ保存する `TASK_RECORD` にあり、予算の集計に混ぜない
 - `run_record.py` の `tasks` は現行の主要 phase の時間のままとし、Task の依頼回数や担当の所要時間は `TASK_RECORD` を参照して報告する。worker の時間を能動時間へ二重加算しない
 
