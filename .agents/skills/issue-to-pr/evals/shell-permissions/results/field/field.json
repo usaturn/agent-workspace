@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "sessions": [
+    {
+      "index": 1,
+      "files": 9,
+      "unreadable_lines": 0,
+      "cli_versions": [
+        "2.1.332"
+      ],
+      "permission_modes": [
+        "bypassPermissions"
+      ],
+      "entrypoints": [
+        "cli"
+      ],
+      "requests": {
+        "safety_check": 0,
+        "prompt": 0,
+        "auto": 401,
+        "missing": 0
+      },
+      "bash_missing": 0
+    },
+    {
+      "index": 2,
+      "files": 9,
+      "unreadable_lines": 0,
+      "cli_versions": [
+        "2.1.330"
+      ],
+      "permission_modes": [
+        "bypassPermissions"
+      ],
+      "entrypoints": [
+        "cli"
+      ],
+      "requests": {
+        "safety_check": 4,
+        "prompt": 0,
+        "auto": 487,
+        "missing": 0
+      },
+      "bash_missing": 0
+    },
+    {
+      "index": 3,
+      "files": 1,
+      "unreadable_lines": 0,
+      "cli_versions": [
+        "2.1.332"
+      ],
+      "permission_modes": [
+        "bypassPermissions"
+      ],
+      "entrypoints": [
+        "cli"
+      ],
+      "requests": {
+        "safety_check": 2,
+        "prompt": 0,
+        "auto": 89,
+        "missing": 0
+      },
+      "bash_missing": 0
+    }
+  ]
+}
