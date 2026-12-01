@@ -53,6 +53,8 @@ alias curo="agent --model claude-opus-5-5-xhigh --yolo"
 alias dev="devin --model swe-2-max --permission-mode dangerous"
 alias devs="devin --model gpt-6-1-sol-xhigh --permission-mode dangerous"
 alias devo="devin --model claude-opus-5-5-xhigh --permission-mode dangerous"
+alias agh="agy --dangerously-skip-permissions --model gemini-4-hydrogen-high"
+alias agn="agy --dangerously-skip-permissions --model gemini-4-neon-high"
 
 # 全プロバイダ共通の認証・ルーティング除外リスト。未配置なら安全のため空リストで続行しない。
 source "${HOME}/.local/bin/claude-launcher-env.sh" || {
