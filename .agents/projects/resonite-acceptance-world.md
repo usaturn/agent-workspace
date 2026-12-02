@@ -29,7 +29,7 @@ GitHub のリポジトリ名を `usaturn/resonite-acceptance-world` から `usat
 
 移行は利用者が行う。エージェントは代わりに行わない。印が旧名のまま `check`・`run` が止まったら、印を書き換えず、この移行が要ることを利用者に報告する（`AGENTS.md` の studio worktree の規則）。
 
-この変更のマージ後、ワークスペースの main worktree を `origin/main` に更新してから、main worktree の root で次を実行する。旧名と新名が GitHub の同じリポジトリ（同じ ID）であることを確かめ、3 つのうち旧名の値だけを新名にする。state・台帳・`.resoloop/agent-studio-owner.json`・記録の `id`・パスは変えない。もう一度実行しても、新名になった値は変えない。
+この変更のマージ後、ワークスペースの main worktree を `origin/main` に更新してから、main worktree の root で次を実行する。旧名と新名が GitHub の同じリポジトリ（同じ ID）であることを確かめ、3 つのうち旧名の値だけを新名にする。ロックは、理由が旧名のときと、ロックが無く記録がまだ旧名のとき（ロックを外した直後に止まった状態）に、新名の理由で付け直す。state・台帳・`.resoloop/agent-studio-owner.json`・記録の `id`・パスは変えない。もう一度実行しても、新名になった値は変えない。
 
 ```bash
 (
@@ -46,8 +46,15 @@ GitHub のリポジトリ名を `usaturn/resonite-acceptance-world` から `usat
   if [ "$(git -C "$CLONE" config --get remote.origin.url)" = "https://github.com/$OLD.git" ]; then
     git -C "$CLONE" remote set-url origin "https://github.com/$NEW.git"
   fi
-  if [ "$(cat "$STUDIO_GIT/locked")" = "agent-studio: $OLD" ]; then
-    git -C "$CLONE" worktree unlock "$STUDIO"
+  LOCK_REASON=""
+  if [ -e "$STUDIO_GIT/locked" ]; then
+    LOCK_REASON="$(cat "$STUDIO_GIT/locked")"
+  fi
+  if [ "$LOCK_REASON" = "agent-studio: $OLD" ] \
+    || { [ ! -e "$STUDIO_GIT/locked" ] && jq -e --arg old "$OLD" '.repository == $old' "$STUDIO_GIT/agent-studio.json" >/dev/null; }; then
+    if [ -e "$STUDIO_GIT/locked" ]; then
+      git -C "$CLONE" worktree unlock "$STUDIO"
+    fi
     git -C "$CLONE" worktree lock --reason "agent-studio: $NEW" "$STUDIO"
   fi
   if jq -e --arg old "$OLD" '.repository == $old' "$STUDIO_GIT/agent-studio.json" >/dev/null; then
@@ -66,8 +73,8 @@ uv run --project tools/devenv --locked python .agents/scripts/studio_worktree.py
 ```
 
 - `prepare` の結果が `present` であること。
-- `check` の `reasons` に、origin のリポジトリが登録されていない、ロックの理由が一致しない、記録のリポジトリが登録先と一致しない、のどれも無いこと。ほかの理由（台帳に記録した state が無い など）は、`AGENTS.md` の studio worktree の復旧手順に従う。
-- ブロックが途中で止まったら、原因を直してから同じブロックをもう一度実行する（済んだ項目は変えない）。旧名と新名の ID が一致しないとき（ブロックは何も変えずに止まる）、または旧名でも新名でもない値が残るとき（ブロックはその値を変えず、`check` の理由に残る）は、その値を書き換えず、残った値と出所を確かめてから対応を決める。
+- `check` の `reasons` に、origin のリポジトリが登録されていない、ロックが無い、ロックの理由が一致しない、記録のリポジトリが登録先と一致しない、のどれも無いこと。ほかの理由（台帳に記録した state が無い など）は、`AGENTS.md` の studio worktree の復旧手順に従う。
+- ブロックが途中で止まったら、原因を直してから同じブロックをもう一度実行する（済んだ項目は変えない。ロックを外した直後に止まってロックが無いままでも、記録がまだ旧名なら新名のロックを付け直す）。旧名と新名の ID が一致しないとき（ブロックは何も変えずに止まる）、または旧名でも新名でもない値が残るとき（ブロックはその値を変えず、`check` の理由に残る）は、その値を書き換えず、残った値と出所を確かめてから対応を決める。
 
 ## 検証・公開
 
