@@ -1,7 +1,7 @@
-# usaturn/resonite-acceptance-world の規則
+# resonite-acceptance-world（usaturn/reso-world-kisarazu-megastage）の規則
 
-- リポジトリ: [usaturn/resonite-acceptance-world](https://github.com/usaturn/resonite-acceptance-world)。種類: `world`、公開範囲: `public`、登録名: `resonite-acceptance-world`。
-- `auto_prepare = false`。必要ならワークスペースの main worktree で `uv run --project tools/devenv --locked python -m tools.workspace prepare resonite-acceptance-world` を実行して clone する。`projects/resonite-acceptance-world` は編集しない。Issue・PR の対象は `--repo usaturn/resonite-acceptance-world` で明示する。非公開リポジトリの fetch・push に HTTPS を使う場合は `gh auth setup-git` で credential helper を設定する。
+- リポジトリ: [usaturn/reso-world-kisarazu-megastage](https://github.com/usaturn/reso-world-kisarazu-megastage)。種類: `world`、公開範囲: `public`、登録名: `resonite-acceptance-world`。登録名はリポジトリ名の変更前の名前を残している（`.claude/worktrees/studio-resonite-acceptance-world` のパスを保つため）。
+- `auto_prepare = false`。必要ならワークスペースの main worktree で `uv run --project tools/devenv --locked python -m tools.workspace prepare resonite-acceptance-world` を実行して clone する。`projects/resonite-acceptance-world` は編集しない。Issue・PR の対象は `--repo usaturn/reso-world-kisarazu-megastage` で明示する。非公開リポジトリの fetch・push に HTTPS を使う場合は `gh auth setup-git` で credential helper を設定する。
 
 ## 準備と作業場所
 

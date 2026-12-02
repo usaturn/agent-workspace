@@ -95,7 +95,7 @@ setup = [["uv", "sync", "--locked"]]
 auto_prepare = false
 
 [projects.resonite-acceptance-world]
-repo = "usaturn/resonite-acceptance-world"
+repo = "usaturn/reso-world-kisarazu-megastage"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
