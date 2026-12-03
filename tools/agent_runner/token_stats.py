@@ -73,6 +73,8 @@ def _cycle_attempts(record: dict[str, object], path: Path, run_ids: set[str]) ->
         for run in _array(_object(planning, "planning").get("role_runs"), "planning.role_runs"):
             for result in _array(_object(run, "role run").get("results"), "role run results"):
                 yield from _attempts(_object(result, "role result").get("attempts"))
+    elif record.get("state") == "planning":
+        raise _InputError("cycle stopped during planning before its role runs were recorded")
 
     review = _object(record.get("review"), "review")
     rerun = review.get("rerun")

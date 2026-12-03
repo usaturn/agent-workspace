@@ -288,13 +288,16 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
         measured = False
         unfinished = False
         for event in events:
+            event_type = event.get("type")
+            if event_type == "turn_start":
+                unfinished = True
+                continue
             message = event.get("message")
             if not isinstance(message, dict):
                 continue
             assistant = cast(dict[str, object], message)
             if assistant.get("role") != "assistant":
                 continue
-            event_type = event.get("type")
             if event_type in ("message_start", "message_update"):
                 unfinished = True
             if event_type != "message_end":

@@ -231,7 +231,8 @@ sys.stdin.read()
 usage = {"input": 10, "output": 4, "cacheRead": 2, "cacheWrite": 3}
 message = {"role": "assistant", "model": "m", "content": []}
 print(json.dumps({"type": "message_end", "message": {**message, "usage": usage}}))
-print(json.dumps({"type": "message_start", "message": message}))
+print(json.dumps({"type": "turn_start"}))
+print('{"type": "message_start", "message": {"role": "assist')
 """
 
 
