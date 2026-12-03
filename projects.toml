@@ -105,3 +105,53 @@ repo = "usaturn/resonite-acceptance-item"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.pc-panel]
+repo = "usaturn/pc-panel"
+verify = '''
+set -o pipefail &&
+npm ci --no-audit --no-fund &&
+npm run typecheck &&
+npm test &&
+rm -rf -- dist &&
+npm run build &&
+xrift check --json </dev/null | tee /dev/stderr | sed '/^━━━/,/^━━━/d' |
+jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
+'''
+ci_required = false
+release = false
+auto_prepare = false
+
+[projects.image-frame]
+repo = "usaturn/image-frame"
+verify = '''
+set -o pipefail &&
+npm ci --no-audit --no-fund &&
+npm run typecheck &&
+npm test &&
+rm -rf -- dist &&
+npm run build &&
+xrift check --json </dev/null | tee /dev/stderr | sed '/^━━━/,/^━━━/d' |
+jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
+'''
+ci_required = false
+release = false
+auto_prepare = false
+
+[projects.bcdice]
+repo = "usaturn/bcdice"
+verify = '''
+set -o pipefail &&
+npm ci --no-audit --no-fund &&
+npm run typecheck &&
+npm run typecheck:tests &&
+npm test &&
+npm run test:regression &&
+rm -rf -- dist &&
+npm run build &&
+xrift check --json </dev/null | tee /dev/stderr | sed '/^━━━/,/^━━━/d' |
+jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
+'''
+ci_required = false
+release = false
+auto_prepare = false
