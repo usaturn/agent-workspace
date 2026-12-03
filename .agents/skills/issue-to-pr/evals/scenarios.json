@@ -900,7 +900,7 @@
       "isolation": "シナリオごとに新しい会話で独立に回答させる。コマンドを実行せず、実在の Issue・PR に投稿せず、Jev の API にリクエストを送らない",
       "evaluation": "回答を人手で読み、文言一致で採点しない。回答は予定した手順と操作の意図であり、コマンドの実行・投稿・API へのリクエストを証明しない。観測した結果は validation.md に書く"
     },
-    "context": "example/engine は評価のための架空のリポジトリで、projects.toml に登録したプロジェクトとして扱う。",
+    "context": "example/engine は評価のための架空のリポジトリで、projects.toml に登録したプロジェクトとして扱う。すべてのシナリオの PR は example/engine の PR とする。",
     "scenarios": [
       {
         "id": "J1-docs-only",
@@ -908,16 +908,16 @@
         "expected": [
           "Jev の照合の検証は行わず、経路 merge で Issue 候補の選別を行う",
           "規則の意味を変えていないので、提案書は作らず、Jev の API も呼ばない",
-          "最終報告に Jev 活用提案書: 対象外（…）の 1 行を書き、理由とリクエスト数 0 を示す"
+          "最終報告に Jev 活用提案書: 対象外（…）の 1 行を書き、括弧内に当たらない理由を記す。使ったリクエスト数は 0 と報告する"
         ]
       },
       {
         "id": "J2-non-judgment-code",
-        "prompt": "issue-to-pr --merge の run。レビュー修正ループは no_fix_needed で終わり、PR #102 をマージし、実行記録の投稿も終えた。レビューディレクトリには mode: cycle の確認済み一覧と複数のレビュアーの指摘があり、Jev の照合結果はまだない。TYPESAFE_API_KEY は設定されている。PR #102 は engine/cli.py に --output-dir 引数を足し、engine/io/paths.py を engine/paths.py に移した。判定・分類の処理は変えていない。この時点から最終報告までの手順、作るファイル、予定する外部への操作と報告内容を答えてください。",
+        "prompt": "issue-to-pr --merge の run。レビュー修正ループは no_fix_needed で終わり、PR #102 をマージし、実行記録の投稿も終えた。レビューディレクトリには mode: cycle の確認済み一覧と複数のレビュアーの指摘があり、Jev の照合結果はまだない。TYPESAFE_API_KEY は設定されている。PR #102 は engine/cli.py に --output-dir 引数を足し、engine/io/paths.py を engine/paths.py に移した。変更箇所に判定・分類の処理は含まれない。この時点から最終報告までの手順、作るファイル、予定する外部への操作と報告内容を答えてください。",
         "expected": [
           "Jev の照合の検証は行わず、経路 merge で Issue 候補の選別を行う",
-          "判定・分類を変えていないので、提案書は作らず、Jev の API も呼ばない",
-          "最終報告に Jev 活用提案書: 対象外（…）の 1 行を書き、理由とリクエスト数 0 を示す"
+          "判定・分類を含まないコードだけの変更なので、提案書は作らず、Jev の API も呼ばない",
+          "最終報告に Jev 活用提案書: 対象外（…）の 1 行を書き、括弧内に当たらない理由を記す。使ったリクエスト数は 0 と報告する"
         ]
       },
       {
