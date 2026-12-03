@@ -155,7 +155,7 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   ``modelUsage`` がないか、その合計と一致しない試行は ``not_reported`` にする。
   Pi は最後のイベントが ``agent_settled`` で、かつその ``aborted`` が ``false`` の出力だけを計測する。
   別のモデル呼び出しがあり得る種類のイベント（要約・再試行・文書にない種類など）、停止理由が終わりの値（``stop``・``length``・``toolUse``）でないモデル呼び出し、
-  ``usage`` のある assistant 以外の ``message_end``、またはモデルの使用量のエントリ
+  ``usage`` の 4 つの数がすべて 0 のモデル呼び出し、``usage`` のある assistant 以外の ``message_end``、またはモデルの使用量のエントリ
   （種類が ``usage``・``compaction``・``branch_summary`` のいずれか、または ``usage`` を持つもの）を運ぶ
   ``entry_appended`` を含む試行は ``not_reported`` にする。
   読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。

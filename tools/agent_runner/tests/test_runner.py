@@ -294,10 +294,29 @@ print(json.dumps({"type": "agent_settled", "aborted": False}))
 )
 
 
+_PI_ZERO_USAGE = """
+import json, sys
+sys.stdin.read()
+message = {
+    "role": "assistant", "model": "m", "stopReason": "stop",
+    "content": [{"type": "text", "text": '{"status": "success"}'}],
+    "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0},
+}
+print(json.dumps({"type": "session", "id": "s"}))
+print(json.dumps({"type": "agent_start"}))
+print(json.dumps({"type": "turn_start"}))
+print(json.dumps({"type": "message_start", "message": {**message, "content": [], "stopReason": "pending"}}))
+print(json.dumps({"type": "message_end", "message": message}))
+print(json.dumps({"type": "turn_end", "message": message, "toolResults": []}))
+print(json.dumps({"type": "agent_end", "messages": [message]}))
+print(json.dumps({"type": "agent_settled", "aborted": False}))
+"""
+
+
 @pytest.mark.parametrize(
     "script",
-    [_PI_WITHOUT_USAGE, _PI_UNFINISHED_MESSAGE, _PI_FAILED_MESSAGE, _PI_COMPACTION, _PI_CACHE_WARM],
-    ids=["no-usage", "unfinished-message", "failed-message", "compaction", "cache-warm"],
+    [_PI_WITHOUT_USAGE, _PI_UNFINISHED_MESSAGE, _PI_FAILED_MESSAGE, _PI_COMPACTION, _PI_CACHE_WARM, _PI_ZERO_USAGE],
+    ids=["no-usage", "unfinished-message", "failed-message", "compaction", "cache-warm", "zero-usage"],
 )
 def test_attempt_without_token_output_is_unmeasured_not_zero(
     repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], script: str

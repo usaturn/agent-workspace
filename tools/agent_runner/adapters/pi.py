@@ -346,11 +346,17 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
             if message_map.get("stopReason") not in _COMPLETE_STOP_REASONS:
                 return unmeasured
             usage = cast(dict[str, object], message_map["usage"])
+            counts: dict[str, int] = {}
             for key in totals:
                 count = token_count(usage[key])
                 if count is None:
                     return unmeasured
-                totals[key] += count
+                counts[key] = count
+            # Pi 1.7.0 docs/json.md: usage stays at zero when the provider does not report it.
+            if not any(counts.values()):
+                return unmeasured
+            for key in totals:
+                totals[key] += counts[key]
             measured = True
         if not measured:
             return unmeasured
