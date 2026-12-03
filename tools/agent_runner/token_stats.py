@@ -82,6 +82,8 @@ def _cycle_attempts(record: dict[str, object], path: Path, run_ids: set[str]) ->
         if "batch" not in part:
             raise _InputError("review part must contain batch")
         if (batch := part["batch"]) is None:
+            if part.get("output_dir") is not None:
+                raise _InputError("review part started without a batch")
             continue
         result_file = _object(batch, "review batch").get("result_file")
         if not isinstance(result_file, str) or not result_file.strip():

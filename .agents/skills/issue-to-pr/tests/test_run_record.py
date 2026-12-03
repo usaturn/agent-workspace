@@ -19,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_record.py"
 ISSUE_FORMAT = ROOT / ".agents" / "scripts" / "issue_format.py"
@@ -302,6 +304,38 @@ def posted_calls(fake: Fake) -> list[list[str]]:
         return []
     lines = fake.gh_log.read_text(encoding="utf-8").splitlines()
     return [entry["args"] for entry in map(json.loads, lines) if "--method" in entry["args"]]
+
+
+def test_controller_tokens_use_the_complete_row_of_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location("run_record", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    run_record: Any = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, run_record)
+    spec.loader.exec_module(run_record)
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    path = tmp_path / "projects" / "p" / "sess.jsonl"
+    path.parent.mkdir(parents=True)
+    started = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    partial = {"input_tokens": 10, "output_tokens": 1}
+    complete = {**partial, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 3}
+    with path.open("w", encoding="utf-8") as stream:
+        for offset, usage in enumerate((partial, complete)):
+            event = {
+                "type": "assistant",
+                "timestamp": (started + timedelta(seconds=offset)).isoformat(),
+                "message": {"id": "msg", "usage": usage},
+            }
+            stream.write(json.dumps(event) + "\n")
+
+    counts = run_record._controller_tokens("claude-code", "sess", started, started + timedelta(minutes=1))
+    assert (
+        counts.input_tokens,
+        counts.output_tokens,
+        counts.cache_read_tokens,
+        counts.cache_write_tokens,
+        counts.unmeasured_reason,
+    ) == (15, 1, 2, 3, None)
 
 
 def test_posted_record_uses_the_ledger_and_the_rule_boundaries(tmp_path: Path) -> None:

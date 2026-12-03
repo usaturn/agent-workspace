@@ -286,12 +286,18 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
     try:
         totals = dict.fromkeys(("input", "output", "cacheRead", "cacheWrite"), 0)
         measured = False
+        unfinished = False
         for event in events:
             message = event.get("message")
-            if event.get("type") != "message_end" or not isinstance(message, dict):
+            if not isinstance(message, dict):
                 continue
             assistant = cast(dict[str, object], message)
             if assistant.get("role") != "assistant":
+                continue
+            event_type = event.get("type")
+            if event_type in ("message_start", "message_update"):
+                unfinished = True
+            if event_type != "message_end":
                 continue
             usage = cast(dict[str, object], assistant["usage"])
             for key in totals:
@@ -300,8 +306,9 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
                     raise ValueError("incomplete token counts")
                 totals[key] += count
             measured = True
-        if not measured:
-            raise ValueError("no assistant message usage")
+            unfinished = False
+        if unfinished or not measured:
+            return TokenUsage(unmeasured_reason="not_reported")
         return TokenUsage(
             input_tokens=totals["input"] + totals["cacheRead"] + totals["cacheWrite"],
             output_tokens=totals["output"],

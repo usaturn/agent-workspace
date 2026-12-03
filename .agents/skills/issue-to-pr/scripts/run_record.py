@@ -640,7 +640,7 @@ def _controller_tokens(runtime: str, session: str | None, started_at: datetime, 
         return unavailable
 
     unreported = TokenCounts(unmeasured_reason="not_reported")
-    seen: set[str] = set()
+    latest: dict[str, dict[str, int] | None] = {}
     totals = dict.fromkeys(
         ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"), 0
     )
@@ -664,19 +664,25 @@ def _controller_tokens(runtime: str, session: str | None, started_at: datetime, 
                 message_id: object = message.get("id")
                 if not isinstance(message_id, str) or not message_id:
                     return unreported
-                if message_id in seen:
-                    continue
-                seen.add(message_id)
+                latest.setdefault(message_id, None)
                 if not isinstance(usage, dict):
-                    return unreported
+                    continue
                 counts = cast(dict[str, object], usage)
+                complete: dict[str, int] = {}
                 for key in totals:
                     value = counts.get(key)
                     if type(value) is not int or value < 0:
-                        return unreported
-                    totals[key] += value
-        if not seen:
+                        break
+                    complete[key] = value
+                else:
+                    latest[message_id] = complete
+        if not latest:
             return unreported
+        for complete_usage in latest.values():
+            if complete_usage is None:
+                return unreported
+            for key in totals:
+                totals[key] += complete_usage[key]
         cache_read = totals["cache_read_input_tokens"]
         cache_write = totals["cache_creation_input_tokens"]
         return TokenCounts(

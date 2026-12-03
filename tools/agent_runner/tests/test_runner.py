@@ -225,13 +225,24 @@ print(json.dumps({"type": "message_end", "message": {"role": "assistant", "model
 """
 
 
+_PI_UNFINISHED_MESSAGE = """
+import json, sys
+sys.stdin.read()
+usage = {"input": 10, "output": 4, "cacheRead": 2, "cacheWrite": 3}
+message = {"role": "assistant", "model": "m", "content": []}
+print(json.dumps({"type": "message_end", "message": {**message, "usage": usage}}))
+print(json.dumps({"type": "message_start", "message": message}))
+"""
+
+
+@pytest.mark.parametrize("script", [_PI_WITHOUT_USAGE, _PI_UNFINISHED_MESSAGE], ids=["no-usage", "unfinished-message"])
 def test_attempt_without_token_output_is_unmeasured_not_zero(
-    repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], script: str
 ) -> None:
     from tools.agent_runner.adapters.pi import ADAPTER as PI
 
     config = configuration()
-    config.agents["a"] = config.agents["a"].model_copy(update={"command": [sys.executable, "-c", _PI_WITHOUT_USAGE]})
+    config.agents["a"] = config.agents["a"].model_copy(update={"command": [sys.executable, "-c", script]})
     batch = run_workflow(
         config, "audit", "prompt", repository, output_dir=tmp_path / "run", adapter_loader=lambda _: PI
     )
