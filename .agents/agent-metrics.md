@@ -73,4 +73,45 @@ uv run --no-project python .agents/scripts/review_findings.py stats \
 
 PR ごとのディレクトリを入力にする。`runs.total.seconds` には準備・レビュー・保存・後片付けなどの工程ごとに、観測した秒数の合計と計測件数がある。#1445 の例では7実行中7件にレビュー時間があり（欠損0）、合計4171.03秒だった。担当が並行した場合も、それぞれの時間を含む。[集計項目の定義](review-findings.md#72-実行記録の集計runs)
 
-Issue の能動時間、runner の試行時間、直接起動の経過時間は母集団が異なる。合算せず、それぞれの入力で中央値を読む。どの集計からも、エージェント内部の個々のシェルコマンドの時間、LLM の応答待ち、トークン数、費用は分からない。
+### 5. 工程ごとのトークン数
+
+`issue-to-pr` の run を 1 つ選び、その run に属する記録だけを `token_stats` に渡す。`RECORD_SESSION` は対象の run の実行記録ディレクトリ。再開は別の run なので、同じ Issue やブランチでも前回の記録は混ぜない。コマンドはファイルがどの run に属するかまでは確認しない。
+
+| 工程 | 渡すファイル | 対象の run の記録を選ぶ方法 |
+|---|---|---|
+| 設計・Spec・Plan レビュー | Spec の隣の `<stem>.design-review/`・`<stem>.spec-review/`、Plan の隣の `<stem>.plan-review/` にある `review-<k>/review.json` | 同じ `review-<k>/` の `request.json` の `created_at` が run の期間に入るものを選ぶ。期間は `issue_budget.py show --ledger "$RECORD_SESSION/budget.jsonl"` の `started_at` から、それに `wall_seconds` を加えた終了時刻まで |
+| 実装 | `IMPLEMENT_SESSION` 直下の `*.record.json`（`TASK_RECORD`） | `IMPLEMENT_SESSION/plan.json` の `record_session` が対象の `RECORD_SESSION` の絶対パスと一致するものを選ぶ。再開で同じ値を使う `worktree` や `branch` では区別しない |
+| レビュー修正ループ | 各ループの `cycle-<n>.json` | `RECORD_SESSION/loop-chain.jsonl` の `run_dir` にあるサイクルの記録を選ぶ。各ファイルから修正の試行と、レビューの初回・再実行の batch をたどるので、`review-result.json` や `rerun-result.json` を別に渡さない |
+
+ワークスペースのルートで実行する。下のパスを選んだ記録に置き換える。工程名は任意で、ファイルが複数あれば同じ `--stage` の工程名の後に並べる。実施していない工程は指定しない。
+
+```sh
+uv run --project tools/devenv --locked python -m tools.agent_runner.token_stats \
+  --stage '設計レビュー' /path/to/spec.design-review/review-1/review.json \
+  --stage 'Spec レビュー' /path/to/spec.spec-review/review-1/review.json \
+  --stage 'Plan レビュー' /path/to/plan.plan-review/review-1/review.json \
+  --stage '実装' /path/to/implement/task-1-attempt-1.record.json \
+  --stage 'レビュー修正ループ' /path/to/loop/run-id/cycle-1.json /path/to/loop/run-id/cycle-2.json
+```
+
+出力は工程ごとの `stages` と全工程の `total` を持つ JSON。`attempts` は試行数（fallback も別の試行）、`measured` は計測できた試行数、`unmeasured` は理由別の未計測件数。各トークン数の `sum` は値が取れた試行だけの合計で、`n` はその試行数。キャッシュの内訳と入出力とで `n` が異なることがあり、`n` が 0 なら `sum` は `null`（未計測）になる。同じファイルや同じ batch（`run_id` が一致）を複数回渡した場合、ファイルが読めない場合、外部レビューの batch がなく試行数が不明な場合は、終了コード 2 で止まり、部分的な合計は出さない。
+
+| runner の未計測理由 | 意味 |
+|---|---|
+| `not_supported` | adapter がトークン数の読み取りに対応していない |
+| `not_reported` | ランタイムの出力から、計測に必要な値を取得できなかった |
+| `not_collected` | 起動の失敗などで、試行の結果からトークン数を収集できなかった |
+| `not_recorded` | 試行の記録に `token_usage` がない（導入前の記録や、結果が得られず観測した試行だけを保全した記録など） |
+
+| runner のランタイム | 読む出力 | 入力・出力 | キャッシュの読み出し・書き込み |
+|---|---|---|---|
+| `claude-code` | 最後の `result` の `usage` | `input_tokens` にキャッシュの読み出し・書き込みを加えた合計、`output_tokens` | `cache_read_input_tokens`・`cache_creation_input_tokens`（両方必須） |
+| `pi` | `message_end` の assistant の `message.usage` の合計 | `input`・`cacheRead`・`cacheWrite` の合計、`output` の合計 | `cacheRead`・`cacheWrite` の合計（両方必須） |
+| `devin` | `export.json`（ATIF）の `final_metrics` | キャッシュ込みの `total_prompt_tokens`、`total_completion_tokens` | `total_cached_tokens`（なければ `null`）・書き込みは未取得（`null`） |
+| `codex`・`cursor`・`agy` | adapter は読み取らない | 未計測（`not_supported`） | 未計測（`not_supported`） |
+
+必要な値がそろわない試行は、一部の数だけ足さず、試行全体を `not_reported` にする。`codex`・`cursor`・`agy` はランタイム自体がトークン数を出力するか確認していない。「トークン数を出力するランタイム」が分母の指標から外す場合は、未確認であることを明記する。
+
+**司令塔の分は別に読む。** `token_stats` に含まれるのは runner の試行だけ。`self` のレビューや `record-self` の記録は runner の試行 0 件として扱う。司令塔自身の分は Issue の実行記録の `controller_tokens` を見る。Claude Code の場合は、セッション記録のうち `started_at` から `ended_at` までの入出力とキャッシュの読み出し・書き込みを記録する。別 run の分、ledger の開始前・終了後の分、司令塔が起動したサブエージェントの分は含まない。Claude Code 以外は `runtime_unsupported`、セッション ID がないか使えない場合は `session_unknown`、対応する記録を 1 つに特定できないか読めない場合は `log_unavailable`、対象期間のトークン数を確定できない場合は `not_reported`。`controller_tokens` 自体が `null`（またはキーがない）なら、この項目を足す前の記録。
+
+Issue の能動時間、runner の試行時間、直接起動の経過時間は母集団が異なる。合算せず、それぞれの入力で中央値を読む。トークン数はこの節の記録で確認できるが、エージェント内部の個々のシェルコマンドの時間、LLM の応答待ち、費用は、これらの集計からは分からない。

@@ -220,6 +220,30 @@ class IssueMetadata(_Strict):
         return self
 
 
+_TokenCount = Annotated[int, Field(ge=0)]
+_TokenUnmeasuredReason = Literal["runtime_unsupported", "session_unknown", "log_unavailable", "not_reported"]
+
+
+class TokenCounts(_Strict):
+    """司令塔のトークン数。入力の合計にはキャッシュの読み出しと書き込みを含む。"""
+
+    input_tokens: _TokenCount | None = None
+    output_tokens: _TokenCount | None = None
+    cache_read_tokens: _TokenCount | None = None
+    cache_write_tokens: _TokenCount | None = None
+    unmeasured_reason: _TokenUnmeasuredReason | None = None
+
+    @model_validator(mode="after")
+    def _check_measurement(self) -> Self:
+        counts = (self.input_tokens, self.output_tokens, self.cache_read_tokens, self.cache_write_tokens)
+        if self.unmeasured_reason is not None:
+            if any(count is not None for count in counts):
+                raise ValueError("unmeasured usage must not contain token counts")
+        elif self.input_tokens is None or self.output_tokens is None:
+            raise ValueError("measured usage requires input and output token counts")
+        return self
+
+
 class RunRecord(_Strict):
     """実行記録コメントのブロック（``issue-format:run-record:v1``）。"""
 
@@ -239,6 +263,7 @@ class RunRecord(_Strict):
     resumes: Annotated[int, Field(ge=0)]
     review_cycles: Annotated[int, Field(ge=0)] | None
     pr: Url | None
+    controller_tokens: TokenCounts | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:

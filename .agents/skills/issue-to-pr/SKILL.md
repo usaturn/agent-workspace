@@ -1391,7 +1391,7 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
    - `repository`・`number`: `resolve_issue.py` の `repo`・`number`
    - `ledger`: `LEDGER` の絶対パス
    - `runtime`: 司令塔のランタイムの小文字の名前（`--controller-runtime` と同じ値。例: `claude-code`・`pi`・`agy`）。`model`: 2 章の 2 で保持した値（`check-options` の出力の `controller.model`、`merge` が `null` の run は `controller_runtimes.py resolve` の `model`）。未観測の値（`<runtime>-unobserved`）もそのまま書き、推測で置き換えない。値を得る前に止まったときは、得られた現在の値か `<runtime>-unobserved` を書く
-   - `session`: ランタイムのセッション ID。取れなければ `null`
+   - `session`: ランタイムのセッション ID。Claude Code では `CLAUDE_CODE_SESSION_ID` の値を書く。取れなければ `null`。`post` はこの ID でセッション記録を探し、run の期間内の司令塔のトークン数を読み取る。司令塔はトークン数を計算して request に書かない
    - `outcome`: `pr_created`・`merged`・`stopped`
    - `tasks`: 計測した主要 Task/phase の `{"name": ..., "minutes": ...}` の配列。`TASK_RECORD` の依頼回数・担当の所要時間はここへ足さず、能動時間に二重加算しない。会話の中の自然文で再開してオプションを引き継いだときは、1 章の「会話の中の自然文による再開」の「記録」にある文の形と実測時間で 1 件を加える。この run で Plan レビューを見送ったときは、「Plan のレビュー」の 10 の形で 1 件を加える。
    - `stops`: 停止の `{"reason": ..., "kind": "expected" | "unexpected", "stage": ...}` の配列（停止が無ければ空）。`stage` は `.agents/issue-format.md` の 6 章「停止の段階」の表から、止まった工程に対応する値を選ぶ。`stage` が欠けているか `null` の停止があると、`post` は GitHub を読み書きする前に `failed`（`rejection.kind: stop_stage`）を返す

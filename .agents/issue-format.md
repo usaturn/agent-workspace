@@ -394,6 +394,9 @@ v1 のキー（`RunRecord`）:
 | `resumes` | 整数（0 以上） | 停止の後に再開した回数 |
 | `review_cycles` | 整数（0 以上）か `null` | レビュー修正ループのサイクル数。ループを回さなかったら `null` |
 | `pr` | URL か `null` | `outcome` が `pr_created`・`merged` なら必須 |
+| `controller_tokens` | object か `null` | 司令塔自身のトークン数（下記）。既定値 `null` はこのキーを足す前の記録を表す |
+
+`controller_tokens` は Issue #1456 で足した既定値 `null` のキーで、版は `v1` のまま（10 章）。計測できた記録では `input_tokens`（キャッシュの読み出し・書き込みを含む合計）と `output_tokens` が必須。キャッシュの内訳は `cache_read_tokens` と `cache_write_tokens` に入り、値がなければ `null`。トークン数は 0 以上の整数で、計測できた場合の `unmeasured_reason` は `null`。計測できなかった場合は数をすべて `null` とし、`unmeasured_reason` に `runtime_unsupported`・`session_unknown`・`log_unavailable`・`not_reported` のいずれかを入れる。
 
 ### 停止の段階（`stops[].stage`）
 
