@@ -108,7 +108,16 @@ def _record_attempts(path: Path, run_ids: set[str]) -> Iterator[TokenUsage | Non
         if batch is None:
             if record.get("mode") == "self":
                 return
-            raise _InputError("review without a batch must have mode self")
+            # review_spec.py の close は、起動前に止まったレビューを not_launched と記録する。
+            try:
+                close = _read(path.parent / "close.json")
+                check = _object(close.get("check"), "close.check")
+            except _InputError:
+                pass
+            else:
+                if check.get("evidence") == "not_launched":
+                    return
+            raise _InputError("review without a batch must have mode self or be closed before launch")
         yield from _batch_attempts(batch, path, run_ids)
     else:
         yield from _batch_attempts(record, path, run_ids)

@@ -751,6 +751,7 @@ run_workflow は外部 checkout の警告を含む完全な結果を返すが、
 
 ``BatchResult``、レビューの ``review.json``、実装の ``TASK_RECORD``、PR 修正ループの ``cycle-<n>.json`` を
 JSON の構造で読み分ける。自分で行ったレビュー（``mode: self``）および ``record-self`` の記録は runner の試行 0 件とする。
+``batch`` の無い外部レビューは、同じディレクトリの ``close.json`` の ``check.evidence`` が ``not_launched`` のときだけ試行 0 件とし、それ以外は終了コード 2 で止まる。
 サイクルの記録からは修正の試行に加え、記録が指すレビューの初回と再実行の batch を読む。
 その batch の JSON（``review-result.json``・``rerun-result.json``）は別に渡さない。
 

@@ -94,7 +94,7 @@ uv run --project tools/devenv --locked python -m tools.agent_runner.token_stats 
   --stage 'レビュー修正ループ' /path/to/loop/run-id/cycle-1.json /path/to/loop/run-id/cycle-2.json
 ```
 
-出力は工程ごとの `stages` と全工程の `total` を持つ JSON。`attempts` は試行数（fallback も別の試行）、`measured` は計測できた試行数、`unmeasured` は理由別の未計測件数。各トークン数の `sum` は値が取れた試行だけの合計で、`n` はその試行数。キャッシュの内訳と入出力とで `n` が異なることがあり、`n` が 0 なら `sum` は `null`（未計測）になる。同じファイルや同じ batch（`run_id` が一致）を複数回渡した場合、ファイルが読めない場合、試行数を確定できない場合は、終了コード 2 で止まり、部分的な合計は出さない。起動した外部レビューの batch がない記録や、計画の途中で止まったサイクルの記録（`state` が `planning` で `planning` が `null`）では、試行数を確定できない。
+出力は工程ごとの `stages` と全工程の `total` を持つ JSON。`attempts` は試行数（fallback も別の試行）、`measured` は計測できた試行数、`unmeasured` は理由別の未計測件数。各トークン数の `sum` は値が取れた試行だけの合計で、`n` はその試行数。キャッシュの内訳と入出力とで `n` が異なることがあり、`n` が 0 なら `sum` は `null`（未計測）になる。同じファイルや同じ batch（`run_id` が一致）を複数回渡した場合、ファイルが読めない場合、試行数を確定できない場合は、終了コード 2 で止まり、部分的な合計は出さない。起動した外部レビューの batch がない記録や、計画の途中で止まったサイクルの記録（`state` が `planning` で `planning` が `null`）では、試行数を確定できない。ただし、起動の前に止まり、同じ `review-<k>/` の `close.json` の `check.evidence` が `not_launched` の外部レビューは、試行 0 件として数える。
 
 | runner の未計測理由 | 意味 |
 |---|---|
