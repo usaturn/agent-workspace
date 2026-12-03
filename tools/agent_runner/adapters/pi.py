@@ -282,36 +282,62 @@ def _identity(events: list[dict[str, object]], message: dict[str, object] | None
     )
 
 
+# From the Pi 1.7.0 docs/json.md event tables. Compaction, automatic retry,
+# summarization retry and undocumented events can hide model calls and are excluded.
+_USAGE_NEUTRAL_EVENTS: frozenset[str] = frozenset(
+    {
+        "session",
+        "agent_start",
+        "agent_end",
+        "agent_settled",
+        "turn_start",
+        "turn_end",
+        "message_start",
+        "message_update",
+        "message_end",
+        "tool_execution_start",
+        "tool_execution_update",
+        "tool_execution_end",
+        "queue_update",
+        "entry_appended",
+        "session_info_changed",
+        "thinking_level_changed",
+    }
+)
+
+
 def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
+    unmeasured = TokenUsage(unmeasured_reason="not_reported")
     try:
+        if not events or events[-1].get("type") != "agent_settled" or events[-1].get("aborted") is not False:
+            return unmeasured
         totals = dict.fromkeys(("input", "output", "cacheRead", "cacheWrite"), 0)
         measured = False
-        unfinished = False
         for event in events:
-            event_type = event.get("type")
-            if event_type == "turn_start":
-                unfinished = True
+            event_type = _str(event.get("type"))
+            if event_type is None or event_type not in _USAGE_NEUTRAL_EVENTS:
+                return unmeasured
+            if event_type != "message_end":
                 continue
             message = event.get("message")
             if not isinstance(message, dict):
                 continue
-            assistant = cast(dict[str, object], message)
-            if assistant.get("role") != "assistant":
+            message_map = cast(dict[str, object], message)
+            if message_map.get("role") != "assistant":
+                if "usage" in message_map:
+                    return unmeasured
                 continue
-            if event_type in ("message_start", "message_update"):
-                unfinished = True
-            if event_type != "message_end":
-                continue
-            usage = cast(dict[str, object], assistant["usage"])
+            if str(message_map.get("stopReason", "")).lower() in ("error", "aborted"):
+                return unmeasured
+            usage = cast(dict[str, object], message_map["usage"])
             for key in totals:
                 count = token_count(usage[key])
                 if count is None:
-                    raise ValueError("incomplete token counts")
+                    return unmeasured
                 totals[key] += count
             measured = True
-            unfinished = False
-        if unfinished or not measured:
-            return TokenUsage(unmeasured_reason="not_reported")
+        if not measured:
+            return unmeasured
         return TokenUsage(
             input_tokens=totals["input"] + totals["cacheRead"] + totals["cacheWrite"],
             output_tokens=totals["output"],
@@ -319,7 +345,7 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
             cache_write_tokens=totals["cacheWrite"],
         )
     except Exception:
-        return TokenUsage(unmeasured_reason="not_reported")
+        return unmeasured
 
 
 class Pi:

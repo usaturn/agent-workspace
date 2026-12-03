@@ -236,7 +236,49 @@ print('{"type": "message_start", "message": {"role": "assist')
 """
 
 
-@pytest.mark.parametrize("script", [_PI_WITHOUT_USAGE, _PI_UNFINISHED_MESSAGE], ids=["no-usage", "unfinished-message"])
+_PI_COMPLETED_TURN = """
+import json, sys
+sys.stdin.read()
+message = {
+    "role": "assistant", "model": "m", "content": '{"status": "success"}', "stopReason": "stop",
+    "usage": {"input": 10, "output": 4, "cacheRead": 2, "cacheWrite": 3},
+}
+print(json.dumps({"type": "turn_start"}))
+print(json.dumps({"type": "message_end", "message": message}))
+print(json.dumps({"type": "turn_end"}))
+"""
+
+_PI_FAILED_MESSAGE = (
+    _PI_COMPLETED_TURN
+    + """
+failed = {**message, "content": [], "stopReason": "error", "usage": dict.fromkeys(message["usage"], 0)}
+print(json.dumps({"type": "turn_start"}))
+print(json.dumps({"type": "message_end", "message": failed}))
+print(json.dumps({"type": "turn_end"}))
+print(json.dumps({"type": "agent_end", "messages": [message, failed]}))
+print(json.dumps({"type": "agent_settled", "aborted": False}))
+"""
+)
+
+_PI_COMPACTION = (
+    _PI_COMPLETED_TURN
+    + """
+print(json.dumps({"type": "agent_end", "messages": [message]}))
+print(json.dumps({"type": "compaction_start", "reason": "threshold"}))
+print(json.dumps({
+    "type": "compaction_end", "reason": "threshold", "aborted": False, "willRetry": False,
+    "result": {"usage": {"input": 50, "output": 7, "cacheRead": 0, "cacheWrite": 0}},
+}))
+print(json.dumps({"type": "agent_settled", "aborted": False}))
+"""
+)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [_PI_WITHOUT_USAGE, _PI_UNFINISHED_MESSAGE, _PI_FAILED_MESSAGE, _PI_COMPACTION],
+    ids=["no-usage", "unfinished-message", "failed-message", "compaction"],
+)
 def test_attempt_without_token_output_is_unmeasured_not_zero(
     repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], script: str
 ) -> None:

@@ -105,13 +105,13 @@ uv run --project tools/devenv --locked python -m tools.agent_runner.token_stats 
 
 | runner のランタイム | 読む出力 | 入力・出力 | キャッシュの読み出し・書き込み |
 |---|---|---|---|
-| `claude-code` | 最後の `result` の `usage`。`usage` は主ループだけの数なので、同じ `result` の `modelUsage` の合計と一致しない試行（サブエージェントや compaction の分がある）は `not_reported` | `input_tokens` にキャッシュの読み出し・書き込みを加えた合計、`output_tokens` | `cache_read_input_tokens`・`cache_creation_input_tokens`（両方必須） |
-| `pi` | `message_end` の assistant の `message.usage` の合計 | `input`・`cacheRead`・`cacheWrite` の合計、`output` の合計 | `cacheRead`・`cacheWrite` の合計（両方必須） |
+| `claude-code` | 最後の `result` の `usage`。`usage` は主ループだけの数なので、同じ `result` に `modelUsage` がないか、その合計と一致しない試行（サブエージェントや compaction の分がある場合など）は `not_reported` | `input_tokens` にキャッシュの読み出し・書き込みを加えた合計、`output_tokens` | `cache_read_input_tokens`・`cache_creation_input_tokens`（両方必須） |
+| `pi` | 最後が `agent_settled`（`aborted` が `false`）で、Pi 1.7.0 の `docs/json.md` に照らして別のモデル呼び出しを含まない種類のイベントだけで構成される出力から、assistant の `message_end` の `message.usage` を合計する。期限切れ・中断などで途中で終わった出力や、`compaction_*`・`auto_retry_*`・`summarization_retry_*`・同文書にない種類のイベントを含む出力は `not_reported`。assistant の `message_end` の `stopReason` が `error` または `aborted` の場合や、toolResult など assistant 以外の `message_end` に `usage` がある場合も `not_reported` | `input`・`cacheRead`・`cacheWrite` の合計、`output` の合計 | `cacheRead`・`cacheWrite` の合計（両方必須） |
 | `devin` | `export.json`（ATIF）の `final_metrics` | キャッシュ込みの `total_prompt_tokens`、`total_completion_tokens` | `total_cached_tokens`（なければ `null`）・書き込みは未取得（`null`） |
 | `codex`・`cursor`・`agy` | adapter は読み取らない | 未計測（`not_supported`） | 未計測（`not_supported`） |
 
-必要な値がそろわない試行は、一部の数だけ足さず、試行全体を `not_reported` にする。`codex`・`cursor`・`agy` はランタイム自体がトークン数を出力するか確認していない。「トークン数を出力するランタイム」が分母の指標から外す場合は、未確認であることを明記する。
+必要な値がそろわない試行や、出力が途中で終わった試行は、一部の数だけ足さず、試行全体を `not_reported` にする。計測率の目標値の分母は、トークン数を出力するランタイムの試行のうち、出力が完了した試行とする。途中で終わった試行も、集計では理由付きの未計測として数える。`codex`・`cursor`・`agy` はランタイム自体がトークン数を出力するか確認していない。分母から外す場合は、未確認であることを明記する。
 
-**司令塔の分は別に読む。** `token_stats` に含まれるのは runner の試行だけ。`self` のレビューや `record-self` の記録は runner の試行 0 件として扱う。司令塔自身の分は Issue の実行記録の `controller_tokens` を見る。Claude Code の場合は、セッション記録のうち `started_at` から `ended_at` までの入出力とキャッシュの読み出し・書き込みを記録する。別 run の分、ledger の開始前・終了後の分、司令塔が起動したサブエージェントの分は含まない。Claude Code 以外は `runtime_unsupported`、セッション ID がないか使えない場合は `session_unknown`、対応する記録を 1 つに特定できないか読めない場合は `log_unavailable`、対象期間のトークン数を確定できない場合は `not_reported`。`controller_tokens` 自体が `null`（またはキーがない）なら、この項目を足す前の記録。
+**司令塔の分は別に読む。** `token_stats` に含まれるのは runner の試行だけ。`self` のレビューや `record-self` の記録は runner の試行 0 件として扱う。司令塔自身の分は Issue の実行記録の `controller_tokens` を見る。Claude Code の場合は、本体のセッション記録のうち `started_at` から `ended_at` までの assistant 行の `usage` を合計し、入出力とキャッシュの読み出し・書き込みを記録する。別 run の分、ledger の開始前・終了後の分、司令塔が起動したサブエージェントの分、本体のセッション記録の assistant 行に残らない呼び出し（自動 compaction の要約）は含まない。Claude Code 以外は `runtime_unsupported`、セッション ID がないか使えない場合は `session_unknown`、対応する記録を 1 つに特定できないか読めない場合は `log_unavailable`、対象期間のトークン数を確定できない場合は `not_reported`。`controller_tokens` 自体が `null`（またはキーがない）なら、この項目を足す前の記録。
 
 Issue の能動時間、runner の試行時間、直接起動の経過時間は母集団が異なる。合算せず、それぞれの入力で中央値を読む。トークン数はこの節の記録で確認できるが、エージェント内部の個々のシェルコマンドの時間、LLM の応答待ち、費用は、これらの集計からは分からない。
