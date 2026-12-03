@@ -338,6 +338,58 @@ def test_controller_tokens_use_the_complete_row_of_a_message(tmp_path: Path, mon
     ) == (15, 1, 2, 3, None)
 
 
+def test_controller_tokens_with_an_unreported_call_are_unmeasured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = importlib.util.spec_from_file_location("run_record", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    run_record: Any = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, run_record)
+    spec.loader.exec_module(run_record)
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    path = tmp_path / "projects" / "p" / "sess.jsonl"
+    path.parent.mkdir(parents=True)
+    started = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    ended = started + timedelta(minutes=1)
+    measured = {
+        "input_tokens": 12,
+        "output_tokens": 2,
+        "cache_read_input_tokens": 2,
+        "cache_creation_input_tokens": 3,
+    }
+    zero = dict.fromkeys(measured, 0)
+    rows = [
+        json.dumps(
+            {
+                "type": "assistant",
+                "timestamp": (started + timedelta(seconds=offset)).isoformat(),
+                "message": {"id": message_id, "model": model, "usage": usage},
+            }
+        )
+        + "\n"
+        for offset, (message_id, model, usage) in enumerate(
+            (("a", "claude-sonnet-4-6", zero), ("b", "claude-sonnet-4-6", measured), ("c", "<synthetic>", zero))
+        )
+    ]
+    path.write_text("".join(rows), encoding="utf-8")
+
+    counts = run_record._controller_tokens("claude-code", "sess", started, ended)
+
+    assert counts.unmeasured_reason == "not_reported"
+    assert counts.input_tokens is None
+
+    path.write_text("".join(rows[1:]), encoding="utf-8")
+    counts = run_record._controller_tokens("claude-code", "sess", started, ended)
+
+    assert counts.unmeasured_reason is None
+    assert (
+        counts.input_tokens
+        == measured["input_tokens"] + measured["cache_read_input_tokens"] + measured["cache_creation_input_tokens"]
+    )
+    assert counts.output_tokens == measured["output_tokens"]
+
+
 def test_posted_record_uses_the_ledger_and_the_rule_boundaries(tmp_path: Path) -> None:
     fake = install_fake(tmp_path)
     configure(fake, issue_payload(1))

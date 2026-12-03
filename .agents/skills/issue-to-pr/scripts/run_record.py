@@ -654,6 +654,9 @@ def _controller_tokens(runtime: str, session: str | None, started_at: datetime, 
                 if not isinstance(raw_message, dict):
                     continue
                 message = cast(dict[str, object], raw_message)
+                # Claude Code が API を呼ばずに作った行は数えない。
+                if message.get("model") == "<synthetic>":
+                    continue
                 if (usage := message.get("usage")) is None:
                     continue
                 timestamp = datetime.fromisoformat(event["timestamp"])
@@ -679,7 +682,8 @@ def _controller_tokens(runtime: str, session: str | None, started_at: datetime, 
         if not latest:
             return unreported
         for complete_usage in latest.values():
-            if complete_usage is None:
+            # すべて 0 なら使用量が報告されなかった呼び出しなので、部分合計を出さない。
+            if complete_usage is None or not any(complete_usage.values()):
                 return unreported
             for key in totals:
                 totals[key] += complete_usage[key]
