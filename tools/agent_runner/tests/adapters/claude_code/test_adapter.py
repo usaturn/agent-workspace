@@ -352,7 +352,7 @@ def test_collect_rejects_sample_inside_line_spanning_quoted_value_in_example(con
     assert outcome.receipt.payload is None
 
 
-def test_main_loop_usage_without_subagent_calls_is_unmeasured(context: AdapterContext) -> None:
+def test_token_usage_counts_calls_outside_the_main_loop(context: AdapterContext) -> None:
     usage = {"input_tokens": 2, "output_tokens": 9, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 200}
     main = {"inputTokens": 2, "outputTokens": 9, "cacheReadInputTokens": 100, "cacheCreationInputTokens": 200}
     subagent = {"inputTokens": 3, "outputTokens": 21, "cacheReadInputTokens": 200, "cacheCreationInputTokens": 300}
@@ -360,8 +360,9 @@ def test_main_loop_usage_without_subagent_calls_is_unmeasured(context: AdapterCo
 
     token_usage = _collect(context, _init(), _assistant('{"ok": true}'), result).token_usage
 
-    assert token_usage.unmeasured_reason == "not_reported"
-    assert token_usage.input_tokens is None and token_usage.output_tokens is None
+    assert token_usage.unmeasured_reason is None
+    assert (token_usage.input_tokens, token_usage.output_tokens) == (2 + 3 + 300 + 500, 9 + 21)
+    assert (token_usage.cache_read_tokens, token_usage.cache_write_tokens) == (300, 500)
 
 
 def test_startup_error_usage_of_zero_is_unmeasured(context: AdapterContext) -> None:

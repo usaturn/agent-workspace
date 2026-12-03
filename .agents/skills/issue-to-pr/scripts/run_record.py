@@ -682,11 +682,13 @@ def _controller_tokens(runtime: str, session: str | None, started_at: datetime, 
         if not latest:
             return unreported
         for complete_usage in latest.values():
-            # すべて 0 なら使用量が報告されなかった呼び出しなので、部分合計を出さない。
-            if complete_usage is None or not any(complete_usage.values()):
+            if complete_usage is None:
                 return unreported
             for key in totals:
                 totals[key] += complete_usage[key]
+        # 合計がすべて 0 なら、使用量が 1 件も報告されなかった期間。
+        if not any(totals.values()):
+            return unreported
         cache_read = totals["cache_read_input_tokens"]
         cache_write = totals["cache_creation_input_tokens"]
         return TokenCounts(

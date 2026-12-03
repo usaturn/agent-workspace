@@ -298,22 +298,14 @@ _MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cac
 def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
     try:
         result = next(event for event in reversed(events) if event.get("type") == "result")
-        usage = cast(dict[str, object], result["usage"])
-        input_tokens = token_count(usage["input_tokens"])
-        output_tokens = token_count(usage["output_tokens"])
-        cache_read = token_count(usage["cache_read_input_tokens"])
-        cache_write = token_count(usage["cache_creation_input_tokens"])
-        if input_tokens is None or output_tokens is None or cache_read is None or cache_write is None:
-            raise ValueError("incomplete token counts")
-        # usage covers only the main loop; modelUsage also counts subagents and compaction.
-        whole = [0, 0, 0, 0]
+        # modelUsage is the per-model total; unlike usage it also counts subagents and compaction.
+        totals = [0, 0, 0, 0]
         for model in cast(dict[str, dict[str, object]], result["modelUsage"]).values():
             for index, key in enumerate(_MODEL_USAGE_KEYS):
                 if (count := token_count(model[key])) is None:
                     raise ValueError("incomplete model usage")
-                whole[index] += count
-        if whole != [input_tokens, output_tokens, cache_read, cache_write]:
-            raise ValueError("usage omits calls outside the main loop")
+                totals[index] += count
+        input_tokens, output_tokens, cache_read, cache_write = totals
         return TokenUsage(
             input_tokens=input_tokens + cache_read + cache_write,
             output_tokens=output_tokens,

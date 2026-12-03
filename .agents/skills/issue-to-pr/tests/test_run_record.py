@@ -338,7 +338,7 @@ def test_controller_tokens_use_the_complete_row_of_a_message(tmp_path: Path, mon
     ) == (15, 1, 2, 3, None)
 
 
-def test_controller_tokens_with_an_unreported_call_are_unmeasured(
+def test_controller_tokens_without_any_reported_usage_are_unmeasured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spec = importlib.util.spec_from_file_location("run_record", SCRIPT)
@@ -372,14 +372,14 @@ def test_controller_tokens_with_an_unreported_call_are_unmeasured(
             (("a", "claude-sonnet-4-6", zero), ("b", "claude-sonnet-4-6", measured), ("c", "<synthetic>", zero))
         )
     ]
-    path.write_text("".join(rows), encoding="utf-8")
+    path.write_text(rows[0] + rows[2], encoding="utf-8")
 
     counts = run_record._controller_tokens("claude-code", "sess", started, ended)
 
     assert counts.unmeasured_reason == "not_reported"
     assert counts.input_tokens is None
 
-    path.write_text("".join(rows[1:]), encoding="utf-8")
+    path.write_text("".join(rows), encoding="utf-8")
     counts = run_record._controller_tokens("claude-code", "sess", started, ended)
 
     assert counts.unmeasured_reason is None

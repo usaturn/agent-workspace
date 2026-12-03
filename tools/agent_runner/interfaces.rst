@@ -150,14 +150,14 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   reported_state と同じく参考記録に限り、runner の state 判定や fallback の判断には使わない。
   collection_diagnostic は collector が付ける有限分類の診断（既定は null）。
   ``token_usage`` は試行のトークン数を表す ``TokenUsage``（既定は ``not_supported``）。
-  現在は Claude Code の最後の ``result.usage``、Pi の assistant の ``message_end``、Devin の ``export.json`` の
-  ``final_metrics`` から読む。Claude Code の ``result.usage`` は主ループだけの数なので、同じ ``result`` に
-  ``modelUsage`` がないか、その合計と一致しない試行は ``not_reported`` にする。
-  Pi は最後のイベントが ``agent_settled`` で、かつその ``aborted`` が ``false`` の出力だけを計測する。
-  別のモデル呼び出しがあり得る種類のイベント（要約・再試行・文書にない種類など）、停止理由が終わりの値（``stop``・``length``・``toolUse``）でないモデル呼び出し、
-  ``usage`` の 4 つの数がすべて 0 のモデル呼び出し、``usage`` のある assistant 以外の ``message_end``、またはモデルの使用量のエントリ
-  （種類が ``usage``・``compaction``・``branch_summary`` のいずれか、または ``usage`` を持つもの）を運ぶ
-  ``entry_appended`` を含む試行は ``not_reported`` にする。
+  現在は Claude Code の最後の ``result`` の ``modelUsage``、Pi の assistant の ``message_end``、Devin の ``export.json`` の
+  ``final_metrics`` から読む。記録する数は、これらの欄でランタイムが報告した使用量の合計で、
+  その欄で報告されなかった呼び出しの分は含まない。
+  Claude Code は ``modelUsage``（モデルごとの合計。主ループのほか、サブエージェントと compaction の呼び出しを含む）を
+  全モデルについて合計する。
+  Pi は assistant の ``message_end`` の ``usage`` を、出力にある分だけ合計する。途中で止まった試行も、
+  止まるまでに出力された分を記録する。
+  読む欄が無いか、数として読めない値がある試行は ``not_reported`` にする。
   どのランタイムでも、入力・出力がどちらも 0 の値は計測済みにせず ``not_reported`` にする。
   読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。
 
