@@ -61,7 +61,13 @@ from tools.agent_runner import (  # noqa: E402
 )
 from tools.agent_runner.adapters import Adapter, load_adapter  # noqa: E402
 from tools.agent_runner.hooks import run_after_run  # noqa: E402
-from tools.agent_runner.models import CheckoutAudit, CollectionDiagnostic, PreparationDiagnostic, Runtime  # noqa: E402
+from tools.agent_runner.models import (  # noqa: E402
+    CheckoutAudit,
+    CollectionDiagnostic,
+    PreparationDiagnostic,
+    Runtime,
+    TokenUsage,
+)
 from tools.agent_runner.worktree_git import remove_worktree, retry_any, retry_git  # noqa: E402
 
 SCHEMA = "pr-review-fix-loop/v1"
@@ -680,6 +686,7 @@ class RoleAttempt(StrictModel):
     elapsed_seconds: float
     collection_diagnostic: CollectionDiagnostic | None
     preparation_diagnostic: PreparationDiagnostic | None
+    token_usage: TokenUsage | None = None
 
 
 class RoleResult(StrictModel):
@@ -3729,6 +3736,7 @@ def _read_role_run(path: Path) -> RoleRun:
                     elapsed_seconds=attempt.elapsed_seconds,
                     collection_diagnostic=attempt.collection_diagnostic,
                     preparation_diagnostic=attempt.preparation_diagnostic,
+                    token_usage=attempt.token_usage,
                 )
                 for attempt in item.attempts
             ],

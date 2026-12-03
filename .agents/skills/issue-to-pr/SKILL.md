@@ -1086,8 +1086,10 @@ issue-to-pr のすべての run の実装に適用する（`self`・runner の�
 - **`plan.json`:** `IMPLEMENT_SESSION` を作った直後に、司令塔が `<IMPLEMENT_SESSION>/plan.json` に次の object を書く（作業 worktree・branch・Spec・Plan はこの時点で確定済みの値を書く）。再開の run も、自分の新しい実装セッションに、引き継いだ Spec・Plan のパスで同じ形を書く。`worktree` には上の照合の出力の worktree を、`base` には最初の採用した SHA（実装セッションを作ったときの作業 worktree の HEAD の完全な SHA）を書く。`isolate --implement-session` はこの `base` から accepted の TASK_RECORD の連鎖をたどって採用した SHA を計算する。runner に依頼する run では、司令塔は feature worktree で直接 commit しない（引き取るまでの Task の commit は `accept` で入る。引き取った後は「Task の実装を runner の担当に依頼する」の 3 の「失敗からの復旧」の 6 に従う）
 
   ```json
-  {"repository": "<owner/repo>", "issue": <N>, "worktree": "<作業 worktree の絶対パス>", "branch": "<branch>", "base": "<最初の採用した SHA>", "spec": "<Spec の絶対パス>", "plan": "<Plan の絶対パス>"}
+  {"repository": "<owner/repo>", "issue": <N>, "worktree": "<作業 worktree の絶対パス>", "branch": "<branch>", "base": "<最初の採用した SHA>", "spec": "<Spec の絶対パス>", "plan": "<Plan の絶対パス>", "record_session": "<RECORD_SESSION の絶対パス>"}
   ```
+
+  `record_session` は、工程ごとのトークン数を集計するときに実装の記録をこの run に結び付けるためだけに使い、ほかの処理の判断には使わない（`implement_task.py` は知らないキーがあっても読み込み、`isolate` で書き直すときもそのキーを残す）。
 
 - **後片付け:** 実装スキルの最終レビューの後の「作業領域を消す」は行わない。台帳と `TASK_RECORD` が残る `IMPLEMENT_SESSION` は消さず、「Task の実装を runner の担当に依頼する」の 5 のとおり完全パスを報告する
 - **既存の `.superpowers/sdd/`:** この変更より前の run が feature worktree に作った `.superpowers/sdd/` は移さず消さない
