@@ -35,10 +35,10 @@ assert_working_root reso-item-coccs &&
 `projects.toml` の `verify` の値:
 
 ```text
-uv run --no-project --with pytest pytest; s=$?; [ "$s" -eq 0 ] || [ "$s" -eq 5 ]
+uv run --no-project --isolated --with pytest pytest; s=$?; [ "$s" -eq 0 ] || [ "$s" -eq 5 ]
 ```
 
-- `uv.lock` が無く、プロジェクトに依存パッケージも無いので、`uv run --no-project --with pytest` で pytest だけを一時環境に入れる。プロジェクトの `uv.lock` は生成しない。依存パッケージや `uv.lock` が追加されたら、この登録の `verify` を `uv run --locked` の形に変更する。
+- `uv.lock` が無く、プロジェクトに依存パッケージも無いので、`uv run --no-project --isolated --with pytest` で pytest だけを一時環境に入れる。`--no-project` だけでは、作業 worktree の親ディレクトリにある仮想環境を基にし、そこに pytest があればその pytest を起動する。`--isolated` を付けると、親の仮想環境から分離した一時環境に pytest を入れて実行できる。プロジェクトの `uv.lock` は生成しない。依存パッケージや `uv.lock` が追加されたら、この登録の `verify` を `uv run --locked` の形に変更する。
 - テストが 0 件の間は pytest の終了コード 5 を成功とする。テストが追加されたら、そのまま実行され、テストの失敗は検証の失敗になる。オフラインの検証であり、実機での動作は保証しない。
 - GitHub Actions は無効で `ci_required = false`。ローカルで検証する。`release = false` のため `version-export` の対象外。
 
