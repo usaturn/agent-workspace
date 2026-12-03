@@ -354,6 +354,10 @@ class TokenUsage(StrictModel):
                 raise ValueError("unmeasured usage must not contain token counts")
         elif self.input_tokens is None or self.output_tokens is None:
             raise ValueError("measured usage requires input and output token counts")
+        # A completed model call uses input tokens, so two zeros are runtime defaults.
+        # Adapters turn this validation error into not_reported.
+        elif self.input_tokens == 0 and self.output_tokens == 0:
+            raise ValueError("measured usage must not be all zero")
         return self
 
 

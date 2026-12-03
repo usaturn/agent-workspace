@@ -158,6 +158,7 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   ``usage`` の 4 つの数がすべて 0 のモデル呼び出し、``usage`` のある assistant 以外の ``message_end``、またはモデルの使用量のエントリ
   （種類が ``usage``・``compaction``・``branch_summary`` のいずれか、または ``usage`` を持つもの）を運ぶ
   ``entry_appended`` を含む試行は ``not_reported`` にする。
+  どのランタイムでも、入力・出力がどちらも 0 の値は計測済みにせず ``not_reported`` にする。
   読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。
 
 ``CollectionDiagnostic(reason=None, terminal=...)``

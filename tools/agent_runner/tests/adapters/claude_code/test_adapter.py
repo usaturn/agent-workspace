@@ -362,3 +362,22 @@ def test_main_loop_usage_without_subagent_calls_is_unmeasured(context: AdapterCo
 
     assert token_usage.unmeasured_reason == "not_reported"
     assert token_usage.input_tokens is None and token_usage.output_tokens is None
+
+
+def test_startup_error_usage_of_zero_is_unmeasured(context: AdapterContext) -> None:
+    result = {
+        **_result(subtype="error_during_execution", is_error=True),
+        "num_turns": 0,
+        "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        },
+        "modelUsage": {},
+    }
+
+    token_usage = _collect(context, _init(), result).token_usage
+
+    assert token_usage.unmeasured_reason == "not_reported"
+    assert token_usage.input_tokens is None and token_usage.output_tokens is None
