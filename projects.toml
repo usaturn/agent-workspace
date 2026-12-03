@@ -115,7 +115,9 @@ npm run typecheck &&
 npm test &&
 rm -rf -- dist &&
 npm run build &&
-xrift check --json </dev/null | tee /dev/stderr | sed '/^━━━/,/^━━━/d' |
+r="$(mktemp)" && trap 'rm -f -- "$r"' EXIT &&
+{ xrift check --json </dev/null > "$r"; s=$?; cat -- "$r" >&2; test "$s" -eq 0; } &&
+sed '/^━━━/,/^━━━/d' -- "$r" |
 jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
 '''
 ci_required = false
@@ -131,7 +133,9 @@ npm run typecheck &&
 npm test &&
 rm -rf -- dist &&
 npm run build &&
-xrift check --json </dev/null | tee /dev/stderr | sed '/^━━━/,/^━━━/d' |
+r="$(mktemp)" && trap 'rm -f -- "$r"' EXIT &&
+{ xrift check --json </dev/null > "$r"; s=$?; cat -- "$r" >&2; test "$s" -eq 0; } &&
+sed '/^━━━/,/^━━━/d' -- "$r" |
 jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
 '''
 ci_required = false
@@ -149,7 +153,9 @@ npm test &&
 npm run test:regression &&
 rm -rf -- dist &&
 npm run build &&
-xrift check --json </dev/null | tee /dev/stderr | sed '/^━━━/,/^━━━/d' |
+r="$(mktemp)" && trap 'rm -f -- "$r"' EXIT &&
+{ xrift check --json </dev/null > "$r"; s=$?; cat -- "$r" >&2; test "$s" -eq 0; } &&
+sed '/^━━━/,/^━━━/d' -- "$r" |
 jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
 '''
 ci_required = false

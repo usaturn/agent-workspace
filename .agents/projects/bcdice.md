@@ -24,7 +24,7 @@
 - `npm ci --no-audit --no-fund` で依存を入れ、`npm run typecheck`、`npm run typecheck:tests`、`npm test`、`npm run test:regression` の順に実行する。次に `dist/` を削除し、`npm run build` の後に `xrift check --json` を実行する。
 - 種類（`item`）を指定した `xrift check <kind> --build` は使わない。種類を指定するとビルドを省略して古い `dist/` を検査するため、`dist/` を消してからビルドを別に実行する。
 - `pipefail` で `xrift check` の失敗を検出する。終了コードが 0 でも、検査対象が 1 件以上あり、全件が APPROVE で、`hasReject`・`hasReview` がともに `false` のときだけ成功にする。REVIEW（警告）も失敗にする。
-- `tee` で出力の全文をログに残す。`jq` に渡す前に、新しい版があるときの更新通知（`━` で始まる区切り行に囲まれたブロック）だけを `sed` で除く。ほかに JSON でない出力があれば検証は失敗する。
+- `xrift check --json` の報告は `mktemp` で作った一時ファイルに書き、終了コードにかかわらず全文を標準エラーに出してログに残す。`xrift check` の終了コードは直接確認し、非 0 なら検証は失敗する。一時ファイルは終了時に `trap` で削除する。判定時は、そのファイルから新しい版があるときの更新通知（`━` で始まる区切り行に囲まれたブロック）だけを `sed` で除き、`jq` に渡す。ほかに JSON でない出力があれば検証は失敗する。CLI 0.26.0 は報告を書いた直後に終了するため、標準出力をパイプに直接つなぐと、バッファ（64 KiB）を超えた分が捨てられることがある（bcdice の報告は約 83 KB）。
 - `--ignore-warnings`・`--skip-check` は使わない。npm への接続は必要だが、XRift の認証は不要。
 - `git diff --check` は verify に含めない。bcdice の `vendor/` の生成物に行末の空白があり、3 件の検証手順をそろえるため。
 - `tools/check_browser.py`・`test:browser` は verify に含めない。移行元のブラウザ検査は `$XRIFT_POC_ROOT/tools/devenv`（Playwright・Chromium）を前提とする。AW の `tools/devenv` に Playwright は無いため、エージェントは `XRIFT_POC_ROOT` を設定して実行しない。AW で使えるようにするかは、そのリポジトリの Issue で扱う。
