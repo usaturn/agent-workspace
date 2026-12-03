@@ -305,6 +305,10 @@ _USAGE_NEUTRAL_EVENTS: frozenset[str] = frozenset(
     }
 )
 
+# Terminal stop reasons from Pi 1.7.0 docs/message-types.md. error, aborted and deferred
+# responses can carry partial or zero usage, and pending never ends a message.
+_COMPLETE_STOP_REASONS: frozenset[str] = frozenset({"stop", "length", "toolUse"})
+
 
 def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
     unmeasured = TokenUsage(unmeasured_reason="not_reported")
@@ -327,7 +331,7 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
                 if "usage" in message_map:
                     return unmeasured
                 continue
-            if str(message_map.get("stopReason", "")).lower() in ("error", "aborted"):
+            if message_map.get("stopReason") not in _COMPLETE_STOP_REASONS:
                 return unmeasured
             usage = cast(dict[str, object], message_map["usage"])
             for key in totals:

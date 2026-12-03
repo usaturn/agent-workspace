@@ -154,7 +154,7 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   ``final_metrics`` から読む。Claude Code の ``result.usage`` は主ループだけの数なので、同じ ``result`` に
   ``modelUsage`` がないか、その合計と一致しない試行は ``not_reported`` にする。
   Pi は最後のイベントが ``agent_settled`` で、かつその ``aborted`` が ``false`` の出力だけを計測する。
-  別のモデル呼び出しがあり得る種類のイベント（要約・再試行・文書にない種類など）、失敗・中断したモデル呼び出し、
+  別のモデル呼び出しがあり得る種類のイベント（要約・再試行・文書にない種類など）、停止理由が終わりの値（``stop``・``length``・``toolUse``）でないモデル呼び出し、
   または ``usage`` のある assistant 以外の ``message_end`` を含む試行は ``not_reported`` にする。
   読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。
 

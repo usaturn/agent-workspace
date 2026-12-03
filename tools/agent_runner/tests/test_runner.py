@@ -221,7 +221,10 @@ def configuration(
 _PI_WITHOUT_USAGE = """
 import json, sys
 sys.stdin.read()
-print(json.dumps({"type": "message_end", "message": {"role": "assistant", "model": "m", "content": []}}))
+message = {"role": "assistant", "model": "m", "content": [], "stopReason": "stop"}
+print(json.dumps({"type": "message_end", "message": message}))
+print(json.dumps({"type": "agent_end", "messages": [message]}))
+print(json.dumps({"type": "agent_settled", "aborted": False}))
 """
 
 
