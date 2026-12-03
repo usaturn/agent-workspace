@@ -13,10 +13,17 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    Capabilities,
+    LaunchSpec,
+    ResponseSink,
+    token_count,
+)
 from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
-from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
+from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape, TokenUsage
 
 _AUTH = re.compile(
     r"(?:not logged in|not authenticated|sign[ -]?in|log ?in|unauthorized|forbidden"
@@ -285,6 +292,26 @@ def _denied_tools(events: list[dict[str, object]]) -> list[str]:
     return names
 
 
+def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
+    try:
+        result = next(event for event in reversed(events) if event.get("type") == "result")
+        usage = cast(dict[str, object], result["usage"])
+        input_tokens = token_count(usage["input_tokens"])
+        output_tokens = token_count(usage["output_tokens"])
+        cache_read = token_count(usage["cache_read_input_tokens"])
+        cache_write = token_count(usage["cache_creation_input_tokens"])
+        if input_tokens is None or output_tokens is None or cache_read is None or cache_write is None:
+            raise ValueError("incomplete token counts")
+        return TokenUsage(
+            input_tokens=input_tokens + cache_read + cache_write,
+            output_tokens=output_tokens,
+            cache_read_tokens=cache_read,
+            cache_write_tokens=cache_write,
+        )
+    except Exception:
+        return TokenUsage(unmeasured_reason="not_reported")
+
+
 class ClaudeCode:
     capabilities = Capabilities()
 
@@ -315,6 +342,7 @@ class ClaudeCode:
             receipt=_receipt(context.request, status, payload),
             identity=_identity(events, names, context),
             denied_tools=_denied_tools(events),
+            token_usage=_token_usage(events),
         )
 
 

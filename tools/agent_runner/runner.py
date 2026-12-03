@@ -61,6 +61,7 @@ from tools.agent_runner.models import (
     ResultShape,
     Runtime,
     State,
+    TokenUsage,
 )
 from tools.agent_runner.process import execute, redact_file
 from tools.agent_runner.receipts import read_receipt
@@ -297,6 +298,7 @@ class _Collected:
     reported: State | None = None
     denied_tools: list[str] = field(default_factory=list[str])
     collection_diagnostic: CollectionDiagnostic | None = None
+    token_usage: TokenUsage = field(default_factory=lambda: TokenUsage(unmeasured_reason="not_collected"))
     response: str | None = None
     findings: list[ResultError] = field(default_factory=list[ResultError])
     check: PayloadCheckDiagnostic | None = None
@@ -345,6 +347,13 @@ def _collect(
             return collected
         try:
             outcome = adapter.collect(context, stdout, stderr)
+            try:
+                # Reference only: a malformed measurement must not reject the outcome.
+                usage = cast(object, outcome.token_usage)
+                if isinstance(usage, TokenUsage):
+                    collected.token_usage = TokenUsage.model_validate(usage.model_dump(warnings=False))
+            except Exception:
+                pass
         finally:
             # The adapter can select the response and then raise while building a receipt.
             sink = context.response_sink
@@ -435,6 +444,7 @@ def _collect(
             response=collected.response,
             findings=findings,
             check=collected.check,
+            token_usage=collected.token_usage,
         )
 
 
@@ -676,6 +686,7 @@ def run_workflow(
                 stop_confirmed=stop,
                 exit_code=exit_code,
                 preparation_diagnostic=preparation_diagnostic,
+                token_usage=TokenUsage(unmeasured_reason="not_collected"),
                 **paths,
             )
 
@@ -804,6 +815,9 @@ def run_workflow(
                 sensitive_paths.append(export_path)
             else:
                 collected = _collect(adapter, context, stdout_path, stderr_path, payload_check)
+                if process.state == "launch_failed":
+                    # Keep the other diagnostics, but no runtime output was produced.
+                    collected.token_usage = TokenUsage(unmeasured_reason="not_collected")
             if not redact_file(context.receipt_path, tuple(secrets)):
                 sensitive_paths.append(context.receipt_path)
             if sensitive_paths:
@@ -861,6 +875,7 @@ def run_workflow(
             payload=collected.payload,
             denied_tools=collected.denied_tools,
             collection_diagnostic=collected.collection_diagnostic,
+            token_usage=collected.token_usage,
             elapsed_seconds=time.monotonic() - attempt_started,
             exit_code=process.exit_code,
             stop_confirmed=process.stop_confirmed,

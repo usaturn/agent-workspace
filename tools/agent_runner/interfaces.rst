@@ -148,7 +148,10 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   参考記録に限り、runner の state 判定や fallback の判断には使わない。
   denied_tools は試行中に拒否を観測したツール名の一覧（既定は空）。
   reported_state と同じく参考記録に限り、runner の state 判定や fallback の判断には使わない。
-  collection_diagnostic は collector が付ける有限分類の診断（既定は null）。次の型を使う。
+  collection_diagnostic は collector が付ける有限分類の診断（既定は null）。
+  ``token_usage`` は試行のトークン数を表す ``TokenUsage``（既定は ``not_supported``）。
+  現在は Claude Code の最後の ``result.usage``、Pi の assistant の ``message_end``、Devin の ``export.json`` の
+  ``final_metrics`` から読む。読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。
 
 ``CollectionDiagnostic(reason=None, terminal=...)``
   reason は collector が最初に拒否した検査の有限分類（成功時は null）、
@@ -326,7 +329,7 @@ Result
 Attempt
   agent_id / state / reported_state / identity / exit_code / elapsed_seconds / stop_confirmed /
   work_dir / stdout_path / stderr_path / request_path / sensitive_paths / payload / denied_tools /
-  collection_diagnostic / preparation_diagnostic / result_diagnostic / response_record。
+  collection_diagnostic / preparation_diagnostic / result_diagnostic / response_record / token_usage。
   response_record の詳細は「最終応答の保存」の節。
   sensitive_paths は、停止未確認または安全な redact ができず、秘密が残る可能性のある
   receipt やランタイムの既知保持物（Devin の ``export.json`` など）のパス。
@@ -347,6 +350,18 @@ Attempt
   runner は診断の形が不正ならその診断だけを落とし、state や payload の採否を変えない。
   参考記録に限り、state 判定や fallback の判断には使わない。
   collection_diagnostic の無い古い記録は null として読む。
+  ``token_usage`` は試行ごとの参考記録。fallback で別の担当を起動した場合も試行ごとに残す。
+  収集後の検査で失敗しても取得済みの値は残り、この項目が無い古い記録は ``null`` として読む。
+
+``TokenUsage`` の計測値は 0 以上の整数。``input_tokens`` はキャッシュの読み出し・書き込みを含む入力の合計、
+``output_tokens`` は出力の合計。入力の内訳である ``cache_read_tokens`` と ``cache_write_tokens`` は、
+値が分からなければ ``null`` になる。未計測の場合は 4 つの数がすべて ``null`` になり、
+``unmeasured_reason`` に次のいずれかを記録する。
+
+- ``not_supported``: adapter がトークン数を読まない。ランタイムがトークン数を出さないという意味ではない。
+- ``not_reported``: adapter は出力を読んだが、計測に必要な値が無いか、形式が合わなかった。
+- ``not_collected``: 起動の失敗、停止未確認、Devin の export の秘匿処理の失敗などで、
+  runner がトークン数を収集できなかった。
 
 Attempt / Result の state は success / self / unsupported / launch_failed /
 awaiting_authentication / awaiting_approval / response_failed / missing_result /
@@ -715,3 +730,28 @@ run_workflow は外部 checkout の警告を含む完全な結果を返すが、
 - ``0``: 重複統合・競合除外後に採用した batch が 1 件以上ある。診断がある場合や、試行のない ``self`` のみの batch も含む。
 - ``1``: 採用した batch が 0 件。空の集計と診断を出力する。
 - ``2``: 引数エラー。
+
+工程ごとのトークン集計（token_stats）
+--------------------------------------
+
+ワークスペースのルートから、工程名と、その工程に属する JSON ファイルを指定する。
+工程ごとに ``--stage`` を繰り返す。runner の設定や登録プロジェクトの clone は読まず、入力も書き換えない。
+
+.. code-block:: text
+
+   uv run --project tools/devenv --locked python -m tools.agent_runner.token_stats --stage 実装 <TASK_RECORD>... --stage レビュー <JSON>...
+
+``BatchResult``、レビューの ``review.json``、実装の ``TASK_RECORD``、PR 修正ループの ``cycle-<n>.json`` を
+JSON の構造で読み分ける。自分で行ったレビュー（``mode: self``）および ``record-self`` の記録は runner の試行 0 件とする。
+サイクルの記録からは修正の試行に加え、記録が指すレビューの初回と再実行の batch を読む。
+その batch の JSON（``review-result.json``・``rerun-result.json``）は別に渡さない。
+
+標準出力に、工程ごとの ``stages`` と全工程の ``total`` を持つ JSON を 1 つ出す。
+試行数、計測数、未計測数（理由別）、各トークン数の合計 ``sum`` と集計対象件数 ``n`` を報告する。
+``token_usage`` の無い試行は ``not_recorded`` として数える。``n`` が 0 のとき、``sum`` は 0 ではなく ``null`` になる。
+
+終了コード:
+
+- ``0``: 集計した。試行が 0 件の工程も含む。
+- ``2``: 引数エラー、ファイルが読めないか形式が合わない、同じファイルまたは同じ ``run_id`` の batch を複数回指定した。
+  部分的な集計は出さず、標準エラー出力に理由を 1 行出す。
