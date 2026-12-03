@@ -822,7 +822,7 @@ Plan レビューの採否・見送りについては、[`tests/test_review_plan
 
 ### 評価方法と範囲
 
-- 版: 変更前は `ec78f9e370671e649adb1427713abea74d9137ac`（`origin/main`）、変更後は手順の文書を更新した 2 つのコミット（`be4f9d4e`・`b7f8f220`）を含む `b7f8f220171101ce4b8f35bbf1544618ee0c86cb`
+- 版: 変更前は `ec78f9e370671e649adb1427713abea74d9137ac`（`origin/main`）、変更後は手順の文書を更新した 2 つの commit（`be4f9d4e`・`b7f8f220`）を含む `b7f8f220171101ce4b8f35bbf1544618ee0c86cb`
 - 評価担当: Claude Code の `general-purpose` のサブエージェント（比較を取りまとめた担当と同じモデル `claude-opus-5-5`）。シナリオごと・版ごとに新しいコンテキストで各 1 回、合計 10 回（変更前 5 回、変更後 5 回）
 - 入力: 両方の版で、各シナリオの `context` と `prompt` を変えずに渡した。`expected` は渡していない
 - 回答者に明示的に渡した手順資料: 版ごとの写し 3 つ（`issue-to-pr/SKILL.md` の「マージ後の作業」の段落、`jev-proposal/SKILL.md`、`jev-proposal/references/reconcile.md`）。`issue-to-pr/SKILL.md` の全文と、参照先の `issue-followup-after-merge` の「Issue 候補の選別」は渡していない（選別は行うかどうかと順序だけを答えさせた）。読み取りだけを許し、コマンドの実行・ネットワーク・書き込み・GitHub と Jev の操作は依頼していない
@@ -855,6 +855,6 @@ Plan レビューの採否・見送りについては、[`tests/test_review_plan
 
 - 評価には Claude Code のサブエージェントを使い、Pi などの実機では評価していない。各版・各シナリオ 1 回で、ばらつきは見ていない
 - Claude Code のサブエージェントに自動で読み込まれる `AGENTS.md` と自動メモリは、評価時に除外していない
-- 回答者には `issue-to-pr/SKILL.md` の全文を渡していない。マージ後の作業の段落の外の規則（実行記録の投稿や、Issue の作業担当を示す `claim` の解除など）との組み合わせは見ていない
+- 回答者には `issue-to-pr/SKILL.md` の全文を渡していない。マージ後の作業の段落の外の規則（実行記録の投稿や、ボードの子 Issue で取得した `claim` の解放など）との組み合わせは見ていない
 - 実在の PR で `--merge` を指定して最後まで実行すること、Jev の API を呼ぶ提案書の作成、Issue 候補の選別の投稿はしていない
 - 文書と判定のコードを同じ PR で変えた差分、テストだけの差分、参照先を読んでも決められない差分はシナリオに含めていない。PR をマージせずに終えた場合、上流リポジトリ宛ての PR、`issue-followup-after-merge` で追加の PR を作る場合も含めていない。これらは手順の文書の変更をレビューした際に、文面から確かめた
