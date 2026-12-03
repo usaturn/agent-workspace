@@ -151,7 +151,9 @@ agy の起動・出力検査・スキル指定と制約は `agy ランタイム 
   collection_diagnostic は collector が付ける有限分類の診断（既定は null）。
   ``token_usage`` は試行のトークン数を表す ``TokenUsage``（既定は ``not_supported``）。
   現在は Claude Code の最後の ``result.usage``、Pi の assistant の ``message_end``、Devin の ``export.json`` の
-  ``final_metrics`` から読む。読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。
+  ``final_metrics`` から読む。Claude Code の ``result.usage`` は主ループだけの数なので、同じ ``result`` の
+  ``modelUsage`` の合計と一致しない試行は ``not_reported`` にする。
+  読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。
 
 ``CollectionDiagnostic(reason=None, terminal=...)``
   reason は collector が最初に拒否した検査の有限分類（成功時は null）、

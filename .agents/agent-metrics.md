@@ -105,7 +105,7 @@ uv run --project tools/devenv --locked python -m tools.agent_runner.token_stats 
 
 | runner のランタイム | 読む出力 | 入力・出力 | キャッシュの読み出し・書き込み |
 |---|---|---|---|
-| `claude-code` | 最後の `result` の `usage` | `input_tokens` にキャッシュの読み出し・書き込みを加えた合計、`output_tokens` | `cache_read_input_tokens`・`cache_creation_input_tokens`（両方必須） |
+| `claude-code` | 最後の `result` の `usage`。`usage` は主ループだけの数なので、同じ `result` の `modelUsage` の合計と一致しない試行（サブエージェントや compaction の分がある）は `not_reported` | `input_tokens` にキャッシュの読み出し・書き込みを加えた合計、`output_tokens` | `cache_read_input_tokens`・`cache_creation_input_tokens`（両方必須） |
 | `pi` | `message_end` の assistant の `message.usage` の合計 | `input`・`cacheRead`・`cacheWrite` の合計、`output` の合計 | `cacheRead`・`cacheWrite` の合計（両方必須） |
 | `devin` | `export.json`（ATIF）の `final_metrics` | キャッシュ込みの `total_prompt_tokens`、`total_completion_tokens` | `total_cached_tokens`（なければ `null`）・書き込みは未取得（`null`） |
 | `codex`・`cursor`・`agy` | adapter は読み取らない | 未計測（`not_supported`） | 未計測（`not_supported`） |

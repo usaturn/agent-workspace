@@ -292,6 +292,9 @@ def _denied_tools(events: list[dict[str, object]]) -> list[str]:
     return names
 
 
+_MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+
+
 def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
     try:
         result = next(event for event in reversed(events) if event.get("type") == "result")
@@ -302,6 +305,16 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
         cache_write = token_count(usage["cache_creation_input_tokens"])
         if input_tokens is None or output_tokens is None or cache_read is None or cache_write is None:
             raise ValueError("incomplete token counts")
+        if (models := result.get("modelUsage")) is not None:
+            # usage covers only the main loop; modelUsage also counts subagents and compaction.
+            whole = [0, 0, 0, 0]
+            for model in cast(dict[str, dict[str, object]], models).values():
+                for index, key in enumerate(_MODEL_USAGE_KEYS):
+                    if (count := token_count(model[key])) is None:
+                        raise ValueError("incomplete model usage")
+                    whole[index] += count
+            if whole != [input_tokens, output_tokens, cache_read, cache_write]:
+                raise ValueError("usage omits calls outside the main loop")
         return TokenUsage(
             input_tokens=input_tokens + cache_read + cache_write,
             output_tokens=output_tokens,
