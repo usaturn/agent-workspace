@@ -284,6 +284,7 @@ def _identity(events: list[dict[str, object]], message: dict[str, object] | None
 
 # From the Pi 1.7.0 docs/json.md event tables. Compaction, automatic retry,
 # summarization retry and undocumented events can hide model calls and are excluded.
+# entry_appended can carry a usage entry, so its entry is checked separately.
 _USAGE_NEUTRAL_EVENTS: frozenset[str] = frozenset(
     {
         "session",
@@ -305,6 +306,10 @@ _USAGE_NEUTRAL_EVENTS: frozenset[str] = frozenset(
     }
 )
 
+# Pi 1.7.0 docs/session-format.md: usage records non-assistant calls such as cache warming;
+# compaction and branch_summary can carry usage from generating a summary.
+_USAGE_ENTRY_TYPES: frozenset[str] = frozenset({"usage", "compaction", "branch_summary"})
+
 # Terminal stop reasons from Pi 1.7.0 docs/message-types.md. error, aborted and deferred
 # responses can carry partial or zero usage, and pending never ends a message.
 _COMPLETE_STOP_REASONS: frozenset[str] = frozenset({"stop", "length", "toolUse"})
@@ -321,6 +326,13 @@ def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
             event_type = _str(event.get("type"))
             if event_type is None or event_type not in _USAGE_NEUTRAL_EVENTS:
                 return unmeasured
+            if event_type == "entry_appended":
+                entry = event.get("entry")
+                if isinstance(entry, dict):
+                    entry_map = cast(dict[str, object], entry)
+                    if _str(entry_map.get("type")) in _USAGE_ENTRY_TYPES or "usage" in entry_map:
+                        return unmeasured
+                continue
             if event_type != "message_end":
                 continue
             message = event.get("message")

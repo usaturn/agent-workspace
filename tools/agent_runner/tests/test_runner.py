@@ -277,10 +277,27 @@ print(json.dumps({"type": "agent_settled", "aborted": False}))
 )
 
 
+_PI_CACHE_WARM = (
+    _PI_COMPLETED_TURN
+    + """
+print(json.dumps({
+    "type": "entry_appended",
+    "entry": {
+        "type": "usage", "id": "u1", "parentId": None, "timestamp": "2026-01-01T00:00:00.000Z",
+        "kind": "cache_warm", "provider": "p", "model": "m",
+        "usage": {"input": 0, "output": 1, "cacheRead": 50000, "cacheWrite": 0, "totalTokens": 50001},
+    },
+}))
+print(json.dumps({"type": "agent_end", "messages": [message]}))
+print(json.dumps({"type": "agent_settled", "aborted": False}))
+"""
+)
+
+
 @pytest.mark.parametrize(
     "script",
-    [_PI_WITHOUT_USAGE, _PI_UNFINISHED_MESSAGE, _PI_FAILED_MESSAGE, _PI_COMPACTION],
-    ids=["no-usage", "unfinished-message", "failed-message", "compaction"],
+    [_PI_WITHOUT_USAGE, _PI_UNFINISHED_MESSAGE, _PI_FAILED_MESSAGE, _PI_COMPACTION, _PI_CACHE_WARM],
+    ids=["no-usage", "unfinished-message", "failed-message", "compaction", "cache-warm"],
 )
 def test_attempt_without_token_output_is_unmeasured_not_zero(
     repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], script: str
