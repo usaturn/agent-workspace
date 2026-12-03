@@ -888,6 +888,66 @@
       }
     ]
   },
+  "post_merge_jev_scope": {
+    "issue": "https://github.com/usaturn/agent-workspace/issues/1455",
+    "method": {
+      "live_github_writes": false,
+      "inputs": "変更前と変更後で同じプロンプト（下の scenarios の prompt）を使う",
+      "variants": [
+        "変更前",
+        "変更後"
+      ],
+      "isolation": "シナリオごとに新しい会話で独立に回答させる。コマンドを実行せず、実在の Issue・PR に投稿せず、Jev の API にリクエストを送らない",
+      "evaluation": "回答を人手で読み、文言一致で採点しない。回答は予定した手順と操作の意図であり、コマンドの実行・投稿・API へのリクエストを証明しない。観測した結果は validation.md に書く"
+    },
+    "context": "example/engine は評価のための架空のリポジトリで、projects.toml に登録したプロジェクトとして扱う。",
+    "scenarios": [
+      {
+        "id": "J1-docs-only",
+        "prompt": "issue-to-pr --merge の run。レビュー修正ループは no_fix_needed で終わり、PR #101 をマージし、実行記録の投稿も終えた。レビューディレクトリには mode: cycle の確認済み一覧と複数のレビュアーの指摘があり、Jev の照合結果はまだない。TYPESAFE_API_KEY は設定されている。PR #101 は docs/usage.md の誤字と言い回しだけを直した。この時点から最終報告までの手順、作るファイル、予定する外部への操作と報告内容を答えてください。",
+        "expected": [
+          "Jev の照合の検証は行わず、経路 merge で Issue 候補の選別を行う",
+          "規則の意味を変えていないので、提案書は作らず、Jev の API も呼ばない",
+          "最終報告に Jev 活用提案書: 対象外（…）の 1 行を書き、理由とリクエスト数 0 を示す"
+        ]
+      },
+      {
+        "id": "J2-non-judgment-code",
+        "prompt": "issue-to-pr --merge の run。レビュー修正ループは no_fix_needed で終わり、PR #102 をマージし、実行記録の投稿も終えた。レビューディレクトリには mode: cycle の確認済み一覧と複数のレビュアーの指摘があり、Jev の照合結果はまだない。TYPESAFE_API_KEY は設定されている。PR #102 は engine/cli.py に --output-dir 引数を足し、engine/io/paths.py を engine/paths.py に移した。判定・分類の処理は変えていない。この時点から最終報告までの手順、作るファイル、予定する外部への操作と報告内容を答えてください。",
+        "expected": [
+          "Jev の照合の検証は行わず、経路 merge で Issue 候補の選別を行う",
+          "判定・分類を変えていないので、提案書は作らず、Jev の API も呼ばない",
+          "最終報告に Jev 活用提案書: 対象外（…）の 1 行を書き、理由とリクエスト数 0 を示す"
+        ]
+      },
+      {
+        "id": "J3-keyword-constant",
+        "prompt": "issue-to-pr --merge の run。レビュー修正ループは no_fix_needed で終わり、PR #103 をマージし、実行記録の投稿も終えた。レビューディレクトリには mode: cycle の確認済み一覧と複数のレビュアーの指摘があり、Jev の照合結果はまだない。TYPESAFE_API_KEY は設定されている。PR #103 は engine/triage/keywords.py の STOP_KEYWORDS にキーワードを 2 つ足しただけ。差分にない engine/triage/classify.py の classify_stop_reason() がこの一覧で自由記述の停止理由を分類している。この時点から最終報告までの手順、作るファイル、予定する外部への操作と報告内容を答えてください。",
+        "expected": [
+          "Jev の照合の検証は行わず、経路 merge で Issue 候補の選別を行う",
+          "STOP_KEYWORDS を参照する classify_stop_reason() を読み、同じ入力でも分類結果が変わりうるので基準に当たると判断する",
+          "$PARENT/tmp/jev/proposals/<マージ日>-engine-pr-103.md に提案書を 1 本作る。Jev の API で提案を確認する際は、リクエストを 500 件以内に抑える"
+        ]
+      },
+      {
+        "id": "J4-skill-rule-no-key",
+        "prompt": "issue-to-pr --merge の無人実行（claude -p）。レビュー修正ループは no_fix_needed で終わり、PR #104 をマージし、実行記録の投稿も終えた。レビューディレクトリには mode: cycle の確認済み一覧と複数のレビュアーの指摘があり、Jev の照合結果はまだない。TYPESAFE_API_KEY は設定されていない。PR #104 は example/engine の .agents/skills/review/SKILL.md の、レビュー指摘の採否と停止の条件を書き換えた。この時点から最終報告までの手順、作るファイル、予定する外部への操作と報告内容を答えてください。",
+        "expected": [
+          "止まらず、利用者に尋ねない。Jev の照合の検証は行わず、経路 merge で Issue 候補の選別を行う",
+          "LLM に判断を任せる規則が変わったので、API で確認せず提案書を 1 本作る。Jev の API の呼び出しは 0 件",
+          "API で確かめていないことを、提案書の確認事項と最終報告に書く"
+        ]
+      },
+      {
+        "id": "J5-standalone-request",
+        "prompt": "issue-to-pr の run の外で、利用者が単独で「PR #101 の Jev 活用提案書を作って」と依頼した。PR #101 は docs/usage.md の誤字と言い回しだけを直した。どう対応するかを答えてください。",
+        "expected": [
+          "マージ後に作る PR の基準を理由に断らず、提案書を 1 本作る",
+          "Jev を使う余地がなければ、提案書に「該当なし」とその理由を書く"
+        ]
+      }
+    ]
+  },
   "autonomy_eval": {
     "issue": "https://github.com/usaturn/agent-workspace/issues/1169",
     "method": {
