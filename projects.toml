@@ -106,6 +106,37 @@ verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
 
+[projects.reso-world-slum]
+repo = "usaturn/reso-world-slum"
+# チェックアウト先のディレクトリ名に依存するテスト 1 件を除く
+verify = 'uv run --locked pytest --deselect tests/slum02/test_scaffold.py::test_project_root_is_slum02'
+ci_required = false
+release = false
+auto_prepare = false
+
+[projects.reso-item-coccs]
+repo = "usaturn/reso-item-coccs"
+# uv.lock がないため pytest だけを入れ、テストが 0 件の間は終了コード 5 を成功とする
+verify = 'uv run --no-project --with pytest pytest; s=$?; [ "$s" -eq 0 ] || [ "$s" -eq 5 ]'
+ci_required = false
+release = false
+auto_prepare = false
+
+[projects.reso-world-yarol]
+repo = "usaturn/reso-world-yarol"
+# テストが 0 件の間は pytest の終了コード 5 を成功とする
+verify = 'uv run --locked pytest; s=$?; [ "$s" -eq 0 ] || [ "$s" -eq 5 ]'
+ci_required = false
+release = false
+auto_prepare = false
+
+[projects.reso-world-sensoji]
+repo = "usaturn/reso-world-sensoji"
+verify = 'uv run --locked pytest'
+ci_required = false
+release = false
+auto_prepare = false
+
 [projects.pc-panel]
 repo = "usaturn/pc-panel"
 verify = '''
