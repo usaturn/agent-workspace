@@ -144,7 +144,7 @@ Unverifiedは必要確認を自力で続ける。Skip/Resolved/Holdへ隠さな�
 
 親main rootは `uv run --no-project python "$TOPLEVEL/.agents/scripts/agent_tmp.py" root` で得る。Spec/Planはその `docs_draft/superpowers/` に保存し、commitしない。feature worktree、public、他repoのclone、`docs/superpowers/`には置かない。
 
-Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断対応、現行/base SHA、変更種類、重大度と再評価、状態/基準/理由、継承/変更/新根拠、未確認、Hold選択、必須と追加Fix、持ち越し、全読/実行範囲を残す。各Fixに原因/性質/同種範囲/検索結果、手法、採用しない変更、全violates変種・inconsistent記述の対象/受け入れ基準を書く。uncheckedなら不足と理由を書く。使用一覧、verdict件数、レビュアー表、plannerの正確なモデル、fix-checkの回数/ファイル/指摘、状況コメントURL、結果/停止理由も追記する。
+Spec: `YYYY-MM-DD-<topic>-review-fixes-design.md`。全指摘と出典→判断対応、現行/base SHA、変更種類、重大度と再評価、状態/基準/理由、継承/変更/新根拠、未確認、Hold選択、必須と追加Fix、持ち越し、全読/実行範囲を残す。各Fixに原因/性質/同種範囲/検索結果、手法、採用しない変更、全violates変種・inconsistent記述の対象/受け入れ基準を書く。uncheckedなら不足と理由を書く。使用一覧、verdict件数、レビュアー表、plannerの正確なモデル、fix-checkの回数/ファイル/指摘、状況コメントURL、結果/停止理由も追記する。必須の Fix ごとに、判定の基準の出所・範囲から外した形の根拠・実データの結果が変わった件数を書く（`references/decisions.md`「必須の Fix の基準の出所と範囲の見直し」）。
 
 構造修正（`references/decisions.md` の「構造修正の push の前の確認」。[根本原因の調査](references/root-cause-investigation.md)で特定した構造を直す修正と、それに影響する後続の修正）では、Spec の「構造修正の確認」節に確認表のパス・実行した行と結果・後段の確認の状態を書く。外部への書き込み・復旧を扱う変更では、構造修正かどうかにかかわらず、`references/decisions.md` の「構造修正の push の前の確認」の「防御範囲」に従い、そこで定める場所に防御範囲を書く。
 
@@ -216,6 +216,7 @@ HEAD_BRANCH="$(jq -er '.head_ref' <<<"$TARGET_JSON")" \
 - 本文は日本語の3見出し、Skip全件のID・理由・見直す条件を省略しない。「今回の方針で追加修正する項目はない」と書き、Skipまで解消済みにしない。次欄にはレビュー/マージ/Issue等の実状態を記す。
 - `MODEL_NAME` はruntimeの正確な識別子。PR 修正ループの中では `run.json` の `controller.model`（開始時の値。未観測の `<runtime>-unobserved` を含む）を使い、run の途中でモデルが変わっても変えない（`.agents/review-records.md` 3章の「司令塔のモデル」）。単独実行では、開始時に `controller_runtimes.py resolve` が出力した `model` を使い、`model_source` を状況コメントの本文と最終報告に書く。同じ `ROUND_DIR` の再開では `resolve` をやり直さず、`$ROUND_DIR/controller.json` の `model`・`runtime` を使う（planning の `planner` からは取らない。ファイルが無ければ開始時と同じく `resolve` してから同じファイルに書く。通常入口の「`ROUND_DIR` の作成より前」を参照）。
 - このサイクルで根本原因の調査を扱ったときは、「作業判断」に [根本原因の調査](references/root-cause-investigation.md) の §8 の公開する要約（対象の SHA、依頼の種類と状態、担当のモデルとランタイム、入力の種類と件数、欠陥の種類ごとの原因の要約と同種箇所の件数、実行件数、推奨、裁定）を書く。依頼文・返答の原文・ログ・ローカルのパスは書かない。状態が `completed` 以外なら、状態と理由、既存の修正の手順で続けたことを書く。
+- 「作業判断」には、`references/decisions.md`「必須の Fix の基準の出所と範囲の見直し」が状況コメントに書くと定めた項目（必須の Fix ごとの実データの結果が変わった件数、戻した約束と根拠、直した PR 本文の記述）も書く。
 
 ```bash
 TOPLEVEL="$(git rev-parse --show-toplevel)"

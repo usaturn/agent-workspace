@@ -319,6 +319,8 @@ HEAD が同じで作業状態が変わっていたら、変更元を確かめる
 
 所見ごとの適用可否と根拠は `applies_to_head.findings` に記録する。`id` は `result.json` の `defect_classes[].id`・`executions[].id`・`design_check.properties[].id`・`design_check.scope.id` のいずれかで、これらの ID は結果内で重複させない。同種箇所の照合は対応する欠陥の種類の根拠に含める。確認し直せない所見は `unknown` にして裁定の根拠から外す。
 
+`decision` を `adopt`・`partially_adopt` にする前に、採る推奨（`recommendation.choice` の `fix_structure`）と `closable` の判定について、[decisions.md](decisions.md)「判定の基準の出所」の照合を行い、結果を Spec の採否の節に書く。
+
 既存の公開記録の規則に従い、状況コメントに載せるのは次だけとする。
 
 - 対象の SHA、依頼の種類と状態、担当のモデルとランタイム。

@@ -17,7 +17,7 @@ argument-hint: <PR URL>
 
 | 項目 | 参照先 |
 | --- | --- |
-| 採否・H/D1、同原因と最小修正、同じ性質の D1 が 2 サイクル続いたとき、構造修正の確認表と防御範囲 | [decisions.md](../review-fix-planning/references/decisions.md) |
+| 採否・H/D1、同原因と最小修正、同じ性質の D1 が 2 サイクル続いたとき、必須の Fix の基準の出所と範囲の見直し、構造修正の確認表と防御範囲 | [decisions.md](../review-fix-planning/references/decisions.md) |
 | 独立調査の起動・担当・予算・成果の形・裁定 | [root-cause-investigation.md](../review-fix-planning/references/root-cause-investigation.md) |
 | 調査の状態、追加の調査（`role: additional`）、`--structural-fix` の条件、上限と延長 | records.md の [3.2 節](../pr-review-fix-loop/references/records.md#32-起動launch)・[3.3 節](../pr-review-fix-loop/references/records.md#33-サイクルの上限cycle_limit) |
 | 継承・再指摘の新しい根拠 | [decisions.md「継承・再指摘」](../review-fix-planning/references/decisions.md#継承再指摘)、[.agents/review-records.md の 8.2 節](../../review-records.md#82-新しい根拠) |
@@ -44,7 +44,7 @@ argument-hint: <PR URL>
 
 ### 4. 最小修正を選ぶ
 
-条件を足す前に、条件の定義元をそろえる案、経路を減らす案、既存の機能を使う案を比べる。どの案なら元の受け入れ条件を満たし、既存の防御を維持できるかを説明する。既に直っていて証拠だけが足りないなら、実装を足さず確認を補う。
+条件を足す前に、条件の定義元をそろえる案、経路を減らす案、既存の機能を使う案を比べる。どの案なら元の受け入れ条件を満たし、既存の防御を維持できるかを説明する。既に直っていて証拠だけが足りないなら、実装を足さず確認を補う。判定の基準の出所を `decisions.md`「判定の基準の出所」に従って分け、その節が求める候補も比べる。
 
 ### 5. 実行して接続を確かめる
 
@@ -68,6 +68,7 @@ argument-hint: <PR URL>
 計画から読んだときは既存の Spec の各 Fix、または該当する既存の構造修正の確認表に記録する。直接の入口では同じ項目を報告に書く。新しい台帳やファイル形式は作らない。対象経路の除外理由と元の受け入れ条件も、共通の節にまとめず Fix ごとに書く。元の受け入れ条件が記録から分からなければ「未確認」と書き、守る性質の説明で代えない。
 
 - 判断 ID、元の受け入れ条件と出典
+- 判定の基準の出所（元の受け入れ条件と PR が足した約束を分ける。分け方は `decisions.md`「判定の基準の出所」）
 - 対象経路と除外理由、期待する終端・副作用
 - 実行した完全な SHA、結果と根拠、残る未確認と理由
 - 次の操作
