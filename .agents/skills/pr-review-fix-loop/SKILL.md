@@ -21,7 +21,7 @@ argument-hint: "<PR番号またはURL> [--max-cycles N] [--hold-action skip|fix]
 - helper は、成功・失敗とも標準出力に JSON を 1 つ書く（引数の書式の誤りだけは、終了コード 2 と標準エラー出力の usage）。`next` は次に実行する完全なコマンドである。コマンドを自分で組み立て直さない。`requires_input` があるときは、そこに書かれたオプションに、自分で確かめた事実を書き足してから実行する（`<...>` のような書きかけの値は拒否される）。`status` が `error` なら、`stage` と `reason` を読んで「止まったとき」に従う。
 - ロックと記録（`<review_dir>/loop/`）を手で作成・編集・削除しない。
 - `rejected` のレビュアーを「指摘なし」として扱わない。
-- loop 自身は PR にコメントしない。PR への書き込みは、review-fix-planning の状況コメントと最終化だけである。
+- loop 自身は PR にコメントしない。PR への書き込みは、review-fix-planning の状況コメントと最終化と、review-fix-planning が戻した約束を述べる PR 本文の記述の訂正（`review-fix-planning` の `references/decisions.md`「判定の基準の出所」）だけである。
 - 新しい PR を作らない。force push、`main` への直接の push、admin マージをしない。
 
 ## 起動
