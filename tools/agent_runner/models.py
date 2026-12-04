@@ -3,9 +3,9 @@
 import math
 import re
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal, Self, cast
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from tools.agent_runner.worktree_git import PreparationReason as PreparationReason
 
@@ -334,6 +334,33 @@ class ResponseRecord(StrictModel):
     path: Path | None = None
 
 
+TokenUnmeasuredReason = Literal["not_supported", "not_reported", "not_collected"]
+_TokenCount = Annotated[int, Field(ge=0)]
+
+
+class TokenUsage(StrictModel):
+    # Input includes cache reads and writes, when applicable.
+    input_tokens: _TokenCount | None = None
+    output_tokens: _TokenCount | None = None
+    cache_read_tokens: _TokenCount | None = None
+    cache_write_tokens: _TokenCount | None = None
+    unmeasured_reason: TokenUnmeasuredReason | None = None
+
+    @model_validator(mode="after")
+    def _check_measurement(self) -> Self:
+        counts = (self.input_tokens, self.output_tokens, self.cache_read_tokens, self.cache_write_tokens)
+        if self.unmeasured_reason is not None:
+            if any(count is not None for count in counts):
+                raise ValueError("unmeasured usage must not contain token counts")
+        elif self.input_tokens is None or self.output_tokens is None:
+            raise ValueError("measured usage requires input and output token counts")
+        # A completed model call uses input tokens, so two zeros are runtime defaults.
+        # Adapters turn this validation error into not_reported.
+        elif self.input_tokens == 0 and self.output_tokens == 0:
+            raise ValueError("measured usage must not be all zero")
+        return self
+
+
 class Attempt(StrictModel):
     agent_id: Identifier
     state: State
@@ -363,6 +390,9 @@ class Attempt(StrictModel):
     # Response retention; diagnostic only, never used for state or fallback.
     # Records written before the field existed read as None.
     response_record: ResponseRecord | None = None
+    # Token usage is a reference record, never used for state or fallback.
+    # Records written before the field existed read as None.
+    token_usage: TokenUsage | None = None
 
 
 class Result(StrictModel):

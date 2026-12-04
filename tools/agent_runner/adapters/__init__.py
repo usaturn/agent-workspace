@@ -6,7 +6,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
-from tools.agent_runner.models import Agent, CollectionDiagnostic, Identity, Receipt, Request, Role, State
+from tools.agent_runner.models import Agent, CollectionDiagnostic, Identity, Receipt, Request, Role, State, TokenUsage
 
 ResponseError = Literal["response_missing", "json_object", "response_empty", "response_not_completed"]
 JsonReason = Literal["no_candidate", "malformed_candidate", "malformed_container", "not_object"]
@@ -56,6 +56,13 @@ class AdapterOutcome:
     denied_tools: list[str] = field(default_factory=list[str])
     # Finite collection classifications; reference only, never used to decide state or fallback.
     collection_diagnostic: CollectionDiagnostic | None = None
+    # Usage is reference only, never used to decide state or fallback.
+    token_usage: TokenUsage = field(default_factory=lambda: TokenUsage(unmeasured_reason="not_supported"))
+
+
+def token_count(value: object) -> int | None:
+    """Use only nonnegative integer counts from runtime output, never booleans."""
+    return value if type(value) is int and value >= 0 else None
 
 
 @runtime_checkable

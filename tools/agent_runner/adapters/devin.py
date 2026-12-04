@@ -18,9 +18,16 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    Capabilities,
+    LaunchSpec,
+    ResponseSink,
+    token_count,
+)
 from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
-from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
+from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape, TokenUsage
 
 _AUTH = re.compile(
     r"(?:not logged in|not authenticated|sign[ -]?in|log ?in|unauthorized|forbidden"
@@ -201,6 +208,22 @@ def _identity(export: dict[str, object], context: AdapterContext) -> Identity:
     )
 
 
+def _token_usage(export: dict[str, object] | None) -> TokenUsage:
+    try:
+        metrics = cast(dict[str, object], (export or {})["final_metrics"])
+        input_tokens = token_count(metrics["total_prompt_tokens"])
+        output_tokens = token_count(metrics["total_completion_tokens"])
+        if input_tokens is None or output_tokens is None:
+            raise ValueError("incomplete token counts")
+        return TokenUsage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_read_tokens=token_count(metrics.get("total_cached_tokens")),
+        )
+    except Exception:
+        return TokenUsage(unmeasured_reason="not_reported")
+
+
 class Devin:
     capabilities = Capabilities()
 
@@ -248,6 +271,7 @@ class Devin:
         return AdapterOutcome(
             receipt=_receipt(context.request, status, payload),
             identity=_identity(export, context) if export is not None else Identity(),
+            token_usage=_token_usage(export),
         )
 
 

@@ -218,6 +218,68 @@ def configuration(
     )
 
 
+_PI_WITHOUT_USAGE = """
+import json, sys
+sys.stdin.read()
+message = {"role": "assistant", "model": "m", "content": [], "stopReason": "stop"}
+print(json.dumps({"type": "message_end", "message": message}))
+print(json.dumps({"type": "agent_end", "messages": [message]}))
+print(json.dumps({"type": "agent_settled", "aborted": False}))
+"""
+
+
+_PI_ZERO_USAGE = """
+import json, sys
+sys.stdin.read()
+message = {
+    "role": "assistant", "model": "m", "stopReason": "stop",
+    "content": [{"type": "text", "text": '{"status": "success"}'}],
+    "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0},
+}
+print(json.dumps({"type": "session", "id": "s"}))
+print(json.dumps({"type": "agent_start"}))
+print(json.dumps({"type": "turn_start"}))
+print(json.dumps({"type": "message_start", "message": {**message, "content": [], "stopReason": "pending"}}))
+print(json.dumps({"type": "message_end", "message": message}))
+print(json.dumps({"type": "turn_end", "message": message, "toolResults": []}))
+print(json.dumps({"type": "agent_end", "messages": [message]}))
+print(json.dumps({"type": "agent_settled", "aborted": False}))
+"""
+
+
+@pytest.mark.parametrize("script", [_PI_WITHOUT_USAGE, _PI_ZERO_USAGE], ids=["no-usage", "zero-usage"])
+def test_attempt_without_token_output_is_unmeasured_not_zero(
+    repository: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], script: str
+) -> None:
+    from tools.agent_runner.adapters.pi import ADAPTER as PI
+
+    config = configuration()
+    config.agents["a"] = config.agents["a"].model_copy(update={"command": [sys.executable, "-c", script]})
+    batch = run_workflow(
+        config, "audit", "prompt", repository, output_dir=tmp_path / "run", adapter_loader=lambda _: PI
+    )
+
+    usage = batch.results[0].attempts[-1].token_usage
+    assert usage is not None
+    assert usage.unmeasured_reason == "not_reported"
+    assert (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens) == (
+        None,
+        None,
+        None,
+        None,
+    )
+
+    from tools.agent_runner import token_stats
+
+    result = tmp_path / "batch.json"
+    result.write_text(batch.model_dump_json(), encoding="utf-8")
+    assert token_stats.main(["--stage", "review", str(result)]) == 0
+    stage = json.loads(capsys.readouterr().out)["stages"][0]
+    assert (stage["attempts"], stage["measured"], stage["unmeasured"]["not_reported"]) == (1, 0, 1)
+    assert stage["input_tokens"] == {"sum": None, "n": 0}
+    assert stage["output_tokens"] == {"sum": None, "n": 0}
+
+
 def test_unavailable_registered_checkout_does_not_prevent_cli_run(repository: Path, tmp_path: Path) -> None:
     external = workspace.create_worktree(repository, "HEAD", tmp_path / "unavailable")
     gitfile = external / ".git"

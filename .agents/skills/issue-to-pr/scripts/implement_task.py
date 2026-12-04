@@ -1073,6 +1073,9 @@ def summarize(
                 "sensitive_paths": [str(path) for path in attempt.sensitive_paths],
                 "exit_code": attempt.exit_code,
                 "work_dir": str(attempt.work_dir) if attempt.work_dir is not None else None,
+                "token_usage": (
+                    attempt.token_usage.model_dump(mode="json") if attempt.token_usage is not None else None
+                ),
             }
             for attempt in attempts
         ],

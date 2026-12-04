@@ -13,10 +13,17 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    Capabilities,
+    LaunchSpec,
+    ResponseSink,
+    token_count,
+)
 from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
-from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
+from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape, TokenUsage
 
 _AUTH = re.compile(
     r"(?:not logged in|not authenticated|sign[ -]?in|log ?in|unauthorized|forbidden"
@@ -285,6 +292,30 @@ def _denied_tools(events: list[dict[str, object]]) -> list[str]:
     return names
 
 
+_MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
+
+
+def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
+    try:
+        result = next(event for event in reversed(events) if event.get("type") == "result")
+        # modelUsage is the per-model total; unlike usage it also counts subagents and compaction.
+        totals = [0, 0, 0, 0]
+        for model in cast(dict[str, dict[str, object]], result["modelUsage"]).values():
+            for index, key in enumerate(_MODEL_USAGE_KEYS):
+                if (count := token_count(model[key])) is None:
+                    raise ValueError("incomplete model usage")
+                totals[index] += count
+        input_tokens, output_tokens, cache_read, cache_write = totals
+        return TokenUsage(
+            input_tokens=input_tokens + cache_read + cache_write,
+            output_tokens=output_tokens,
+            cache_read_tokens=cache_read,
+            cache_write_tokens=cache_write,
+        )
+    except Exception:
+        return TokenUsage(unmeasured_reason="not_reported")
+
+
 class ClaudeCode:
     capabilities = Capabilities()
 
@@ -315,6 +346,7 @@ class ClaudeCode:
             receipt=_receipt(context.request, status, payload),
             identity=_identity(events, names, context),
             denied_tools=_denied_tools(events),
+            token_usage=_token_usage(events),
         )
 
 

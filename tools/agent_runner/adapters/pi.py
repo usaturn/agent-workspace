@@ -14,10 +14,17 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import cast
 
-from tools.agent_runner.adapters import AdapterContext, AdapterOutcome, Capabilities, LaunchSpec, ResponseSink
+from tools.agent_runner.adapters import (
+    AdapterContext,
+    AdapterOutcome,
+    Capabilities,
+    LaunchSpec,
+    ResponseSink,
+    token_count,
+)
 from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
-from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape
+from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape, TokenUsage
 
 _AUTH = re.compile(
     r"(?:not logged in|not authenticated|sign[ -]?in|log ?in|unauthorized|forbidden"
@@ -275,6 +282,37 @@ def _identity(events: list[dict[str, object]], message: dict[str, object] | None
     )
 
 
+def _token_usage(events: list[dict[str, object]]) -> TokenUsage:
+    # Sums the usage that assistant messages report; a run that stopped early keeps what it printed.
+    try:
+        totals = dict.fromkeys(("input", "output", "cacheRead", "cacheWrite"), 0)
+        measured = False
+        for event in events:
+            message = event.get("message")
+            if event.get("type") != "message_end" or not isinstance(message, dict):
+                continue
+            assistant = cast(dict[str, object], message)
+            if assistant.get("role") != "assistant":
+                continue
+            usage = cast(dict[str, object], assistant["usage"])
+            for key in totals:
+                count = token_count(usage[key])
+                if count is None:
+                    raise ValueError("incomplete token counts")
+                totals[key] += count
+            measured = True
+        if not measured:
+            raise ValueError("no assistant message usage")
+        return TokenUsage(
+            input_tokens=totals["input"] + totals["cacheRead"] + totals["cacheWrite"],
+            output_tokens=totals["output"],
+            cache_read_tokens=totals["cacheRead"],
+            cache_write_tokens=totals["cacheWrite"],
+        )
+    except Exception:
+        return TokenUsage(unmeasured_reason="not_reported")
+
+
 class Pi:
     capabilities = Capabilities()
 
@@ -303,6 +341,7 @@ class Pi:
         return AdapterOutcome(
             receipt=_receipt(context.request, status, payload),
             identity=_identity(events, message, context),
+            token_usage=_token_usage(events),
         )
 
 

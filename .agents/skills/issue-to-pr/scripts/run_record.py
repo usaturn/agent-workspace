@@ -38,7 +38,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, Never, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Never, Self, cast
 from urllib.parse import quote
 
 from pydantic import (
@@ -89,6 +89,11 @@ def _load_module(name: str, path: Path) -> ModuleType:
 
 
 fmt = _load_module("issue_format", ISSUE_FORMAT)
+if TYPE_CHECKING:
+    from ....scripts.issue_format import TokenCounts
+else:
+    TokenCounts = fmt.TokenCounts
+
 issue_budget = _load_module("issue_budget", ISSUE_BUDGET)
 base_info_module = _load_module("issue_to_pr_base_info_for_run_record", Path(__file__).with_name("base_info.py"))
 
@@ -619,6 +624,86 @@ def _stop_stage_rejection(error: _StopStageFailure, request_path: Path) -> dict[
     }
 
 
+def _controller_tokens(runtime: str, session: str | None, started_at: datetime, ended_at: datetime) -> TokenCounts:
+    if runtime != "claude-code":
+        return TokenCounts(unmeasured_reason="runtime_unsupported")
+    if session is None or re.fullmatch(r"[A-Za-z0-9._-]+", session) is None:
+        return TokenCounts(unmeasured_reason="session_unknown")
+
+    unavailable = TokenCounts(unmeasured_reason="log_unavailable")
+    try:
+        projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+        paths = list(projects.glob(f"*/{session}.jsonl"))
+        if len(paths) != 1 or not paths[0].is_file():
+            return unavailable
+    except Exception:
+        return unavailable
+
+    unreported = TokenCounts(unmeasured_reason="not_reported")
+    latest: dict[str, dict[str, int] | None] = {}
+    totals = dict.fromkeys(
+        ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"), 0
+    )
+    try:
+        with paths[0].open(encoding="utf-8") as stream:
+            for line in stream:
+                event: Any = json.loads(line)
+                if event.get("type") != "assistant":
+                    continue
+                raw_message: object = event.get("message")
+                if not isinstance(raw_message, dict):
+                    continue
+                message = cast(dict[str, object], raw_message)
+                # Claude Code が API を呼ばずに作った行は数えない。
+                if message.get("model") == "<synthetic>":
+                    continue
+                if (usage := message.get("usage")) is None:
+                    continue
+                timestamp = datetime.fromisoformat(event["timestamp"])
+                if timestamp.utcoffset() is None:
+                    return unreported
+                if not started_at <= timestamp <= ended_at:
+                    continue
+                message_id: object = message.get("id")
+                if not isinstance(message_id, str) or not message_id:
+                    return unreported
+                latest.setdefault(message_id, None)
+                if not isinstance(usage, dict):
+                    continue
+                counts = cast(dict[str, object], usage)
+                complete: dict[str, int] = {}
+                for key in totals:
+                    value = counts.get(key)
+                    if type(value) is not int or value < 0:
+                        break
+                    complete[key] = value
+                else:
+                    latest[message_id] = complete
+        if not latest:
+            return unreported
+        for complete_usage in latest.values():
+            if complete_usage is None:
+                return unreported
+            for key in totals:
+                totals[key] += complete_usage[key]
+        # 合計がすべて 0 なら、使用量が 1 件も報告されなかった期間。
+        if not any(totals.values()):
+            return unreported
+        cache_read = totals["cache_read_input_tokens"]
+        cache_write = totals["cache_creation_input_tokens"]
+        return TokenCounts(
+            input_tokens=totals["input_tokens"] + cache_read + cache_write,
+            output_tokens=totals["output_tokens"],
+            cache_read_tokens=cache_read,
+            cache_write_tokens=cache_write,
+        )
+    except OSError, UnicodeError:
+        return unavailable
+    except Exception:
+        # 記録の解析や検証に失敗しても、一部の合計を出したり投稿を止めたりしない。
+        return unreported
+
+
 def _build_record(request: PostRequest, summary: BudgetSummary, actual_size: str) -> Any:
     try:
         tasks = tuple(fmt.TaskTime.model_validate(item) for item in request.tasks)
@@ -628,6 +713,7 @@ def _build_record(request: PostRequest, summary: BudgetSummary, actual_size: str
     missing_stages = tuple(f"stops[{index}].stage" for index, stop in enumerate(stops) if stop.stage is None)
     if missing_stages:
         raise _StopStageFailure(missing_stages)
+    ended_at = summary.started_at + timedelta(seconds=summary.wall_seconds)
     payload = {
         "issue": {"repository": request.repository, "number": request.number},
         "skill": "issue-to-pr",
@@ -635,7 +721,7 @@ def _build_record(request: PostRequest, summary: BudgetSummary, actual_size: str
         "runtime": request.runtime,
         "model": request.model,
         "started_at": summary.started_at,
-        "ended_at": summary.started_at + timedelta(seconds=summary.wall_seconds),
+        "ended_at": ended_at,
         "outcome": request.outcome,
         "active_minutes": summary.active_seconds / 60,
         "user_wait_minutes": summary.user_wait_seconds / 60,
@@ -645,6 +731,7 @@ def _build_record(request: PostRequest, summary: BudgetSummary, actual_size: str
         "resumes": request.resumes,
         "review_cycles": request.review_cycles,
         "pr": _check_pr(request.pr, request.repository),
+        "controller_tokens": _controller_tokens(request.runtime, request.session, summary.started_at, ended_at),
     }
     try:
         return fmt.RunRecord.model_validate(payload)
@@ -694,6 +781,15 @@ def _human_text(record: Any) -> str:
         lines.append("- 停止: なし")
     lines.append(f"- 再開回数: {record.resumes}")
     lines.append(f"- レビュー修正サイクル数: {'なし' if record.review_cycles is None else record.review_cycles}")
+    if (tokens := record.controller_tokens) is not None:
+        if tokens.unmeasured_reason is not None:
+            lines.append(f"- 司令塔のトークン数: 未計測（{tokens.unmeasured_reason}）")
+        else:
+            lines.append(
+                f"- 司令塔のトークン数: 入力 {tokens.input_tokens}"
+                f"（キャッシュの読み出し {tokens.cache_read_tokens}・書き込み {tokens.cache_write_tokens} を含む）、"
+                f"出力 {tokens.output_tokens}"
+            )
     if record.pr is not None:
         lines.append(f"- PR: {record.pr}")
     return "\n".join(lines)
