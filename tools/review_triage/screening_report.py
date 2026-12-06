@@ -196,7 +196,7 @@ def aggregate_split(
             "predicted_read": None,
             "skip_truth": None,
             "miss_rate": _rate(None, None, reason),
-            "reduction_rate": _rate(None, None, reason),
+            "reduction_rate": _rate(None, case_count, reason),
             "timings": None,
         }
     threshold_reason = (unavailable_reason or "threshold unavailable") if threshold is None else None
