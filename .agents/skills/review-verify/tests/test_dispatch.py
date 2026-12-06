@@ -819,25 +819,18 @@ def test_initial_snapshot_cannot_silently_skip_an_unreadable_subdirectory(dispat
         hidden.chmod(0o700)
 
 
-def test_reaccepting_a_shadowed_run_neither_resends_nor_adds_records(
-    dispatch: Any,
-    scenario: Scenario,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from tools.review_eval import scanner
-    from tools.review_triage import screening_records, screening_shadow
-    from tools.review_triage.client import SystemOneClient
-    from tools.review_triage.models import DEFAULT_MODEL_ID, HttpRequest, HttpResponse
+SHADOW_MODULE = "tools.review_triage.screening_shadow"
 
-    class CountingTransport:
-        calls = 0
 
-        def send(self, request: HttpRequest) -> HttpResponse:
-            self.calls += 1
-            return HttpResponse(status=500, headers={}, body=b"", final_url=request.url)
+def _records_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    from tools.review_triage import screening_records
 
+    records = tmp_path / "shadow-records"
+    monkeypatch.setattr(screening_records, "default_records_dir", lambda: records)
+    return records
+
+
+def _shadow_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     definition_path = tmp_path / "shadow-definition.toml"
     definition_path.write_text(
         """\
@@ -863,8 +856,78 @@ negative = 1
 """,
         encoding="utf-8",
     )
+    monkeypatch.setenv("JEV_SCREENING_SHADOW_DEFINITION", str(definition_path))
+
+
+def test_accept_with_shadow_off_neither_imports_nor_records(
+    dispatch: Any,
+    scenario: Scenario,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("JEV_SCREENING_SHADOW_DEFINITION", raising=False)
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delitem(sys.modules, SHADOW_MODULE, raising=False)
+    records = _records_dir(monkeypatch, tmp_path)
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    capsys.readouterr()
+
+    assert accept(dispatch, run_dir) == 0
+
+    _assert_accepted_like_off(scenario, json.loads(capsys.readouterr().out))
+    assert SHADOW_MODULE not in sys.modules
+    assert not written(records)
+
+
+def test_accept_with_shadow_on_is_unchanged_when_jev_raises(
+    dispatch: Any,
+    scenario: Scenario,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tools.review_triage import screening_shadow
+
+    _shadow_on(monkeypatch, tmp_path)
+    called = False
+
+    def broken(**_kwargs: Any) -> None:
+        nonlocal called
+        called = True
+        raise RuntimeError("jev side failed")
+
+    monkeypatch.setattr(screening_shadow, "run_shadow", broken)
+    run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
+    capsys.readouterr()
+
+    assert accept(dispatch, run_dir) == 0
+
+    _assert_accepted_like_off(scenario, json.loads(capsys.readouterr().out))
+    assert called
+
+
+def test_reaccepting_a_shadowed_run_neither_resends_nor_adds_records(
+    dispatch: Any,
+    scenario: Scenario,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tools.review_eval import scanner
+    from tools.review_triage import screening_records, screening_shadow
+    from tools.review_triage.client import SystemOneClient
+    from tools.review_triage.models import DEFAULT_MODEL_ID, HttpRequest, HttpResponse
+
+    class CountingTransport:
+        calls = 0
+
+        def send(self, request: HttpRequest) -> HttpResponse:
+            self.calls += 1
+            return HttpResponse(status=500, headers={}, body=b"", final_url=request.url)
+
     transport = CountingTransport()
-    records = tmp_path / "shadow-records"
+    records = _records_dir(monkeypatch, tmp_path)
 
     def scan_without_secrets(*_args: object, **_kwargs: object) -> scanner.ScanResult:
         return scanner.ScanResult(frozenset(), None)
@@ -872,11 +935,10 @@ negative = 1
     def new_client(api_key: str) -> SystemOneClient:
         return SystemOneClient(api_key=api_key, model=DEFAULT_MODEL_ID, transport=transport)
 
-    monkeypatch.setenv("JEV_SCREENING_SHADOW_DEFINITION", str(definition_path))
+    _shadow_on(monkeypatch, tmp_path)
     monkeypatch.setenv("TYPESAFE_API_KEY", "test-key-not-secret")
     monkeypatch.setattr(scanner, "scan", scan_without_secrets)
     monkeypatch.setattr(screening_shadow, "_new_client", new_client)
-    monkeypatch.setattr(screening_records, "default_records_dir", lambda: records)
     run_dir = run_external(dispatch, scenario, tmp_path, scenario.payload())
     capsys.readouterr()
 
