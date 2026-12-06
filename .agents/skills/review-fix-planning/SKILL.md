@@ -22,6 +22,7 @@ TARGET_JSON=$(uv run --no-project python "$TOPLEVEL/.agents/scripts/review_targe
 ```
 
 - JSONの `.review_dir` → `REVIEW_DIR`、`.repository` → `PR_REPO`、`.number` → `PR_NUMBER`、`.url` → `PR_URL`、`.target_root` → `TARGET_REPO_ROOT`。repoをディレクトリ名から独自に推測しない。helperは親の `TOPLEVEL` から使う。
+- `TARGET_JSON` はシェルの値（JSON文字列）のまま使う。ファイルに保存するときはこのスキルの作業領域（`ROUND_DIR` など）に置き、呼び出し元の記録用の保存先（issue-to-prの `RECORD_SESSION` の `target.json` など）には書かない。
 - 番号/URLは親main rootの `reviews/<owner>/<repo>/#<number>-*` だけを探索する。1件なら採用する。旧 `reviews/#<number>-*` / `public/reviews/#<number>-*` は利用者がそのパスを渡した場合だけ扱う。失敗時はstderrと具体的な不足を確認し、次の原因別の手順に従う。「条件」は `.agents/recoverable-failures.md` の「最終停止の条件」を指す。
   - 終了コード 3・4（PR・リポジトリが無い）: 司令塔が組み立てた入力なら元の指定と照合して直す。利用者が渡した入力なら対象を置き換えず、報告して止まる。
   - 5（認証・権限）: 利用者に必要な認証・権限を示して止まる（条件 2）。6（API の失敗）: PR が無いとは扱わず、読み取りの一時的な失敗として間をおいて 1 回だけやり直し、再び 6 なら止まる（条件 1）。
