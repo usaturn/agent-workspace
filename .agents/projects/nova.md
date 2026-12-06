@@ -17,6 +17,7 @@ TRPG「トーキョーN◎VA」のシナリオ・シナリオ解説・ハウス�
 - リポジトリを private のまま保つ。公開範囲の変更、fork、公開リポジトリへの写しは行わない
 - 本文を、公開リポジトリと、ほかのリポジトリの Issue・PR・commit message に写さない。ワークスペースの Spec・Plan・handoff・レビューの記録にも写さず、ファイルのパスと行で参照する
 - PR のレビュアーは、既定の構成を使ってよい（usaturn/agent-workspace#812 の利用者の決定）
+- 例外として、本文を Jev（TypeSafe System One）へ送るのは、ワークスペースの `tools.review_triage.screening_send.send_case` の秘密検査を通した場合に限ってよい（usaturn/agent-workspace#1454 の 2026-12-03 の利用者の決定）。公開リポジトリ・Issue・PR・commit message・Spec・Plan・handoff・レビューの記録に本文を写さない規則は変わらない
 
 ## 準備と作業場所
 
