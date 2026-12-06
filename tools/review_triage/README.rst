@@ -232,6 +232,7 @@ dry-run で送信候補を確かめる
 
 - :ref:`interfaces` （共通型・署名・エラー種別の定義元）
 - :ref:`access` （API キーと疎通確認）
+- :ref:`screening` （Jev のふるいの候補定義・適格性の判定・記録形式）
 - `親 Issue #330 <https://github.com/usaturn/maatlog-poc/issues/330>`__
 - `cli Issue #389 <https://github.com/usaturn/maatlog-poc/issues/389>`__
 - `evaluation Issue #391 <https://github.com/usaturn/maatlog-poc/issues/391>`__
