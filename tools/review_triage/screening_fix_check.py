@@ -273,10 +273,17 @@ def _convert(
     head12 = cand_name.group(1)
     fix_data = _read_json(fix_check_path)
     cand_data = _read_json(candidates_path)
-    if fix_data.get("schema") not in FIX_CHECK_SCHEMAS or cand_data.get("schema") not in CANDIDATES_SCHEMAS:
+    fix_schema = fix_data.get("schema")
+    cand_schema = cand_data.get("schema")
+    if (
+        not isinstance(fix_schema, str)
+        or fix_schema not in FIX_CHECK_SCHEMAS
+        or not isinstance(cand_schema, str)
+        or cand_schema not in CANDIDATES_SCHEMAS
+    ):
         raise _Unusable(
             UnconvertedKind.UNUSABLE,
-            f"unsupported schema: fix-check {fix_data.get('schema')!r}, candidates {cand_data.get('schema')!r}",
+            f"unsupported schema: fix-check {fix_schema!r}, candidates {cand_schema!r}",
         )
     try:
         fix = _FixCheck.model_validate(fix_data)
