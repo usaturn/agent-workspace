@@ -571,7 +571,12 @@ Dev Container に次のツールを入れる。
   SDK は足さないので、`dotnet` が選ぶ SDK は変わらない。
 - **Blender**: Ubuntu の apt から `blender`、`python3-numpy`、`libegl1`、`libgl1` を入れる。
   Blender の実行ファイルは `/usr/bin/blender` にある。
-- **ResoLoop CLI**: NuGet の `ResoLoop` 0.2.0 を .NET の global tool として入れる。
+- **ResoLoop CLI**: 既定では usaturn/resoloop の `main` を `~/.cache/resoloop-toolchain/` 配下の
+  一時ディレクトリに浅く clone し、その時点の commit をビルド・pack して .NET の global tool として入れる。
+  スクリプトの終了時に一時ディレクトリは削除される。登録された clone `projects/resoloop` は使わない。
+  NuGet パッケージの版だけを `<CLI の版>-dev.g<commit の先頭 12 文字>.h<ref と commit の組の SHA-256>` にする。
+  `resoloop --version` が示す CLI の版はプラグインの互換性判定に使われるため、取得した ref の
+  `RLoop.Cli.csproj` の `Version` のままにする。
   `/usr/local/bin/resoloop` は、`~/.dotnet/tools/resoloop` を
   `DOTNET_ROLL_FORWARD=LatestMajor` で起動するラッパーである。
 - **Flux-SDK**: NuGet の `Papaltine.FluxSDK` 1.9.0 を .NET の global tool として入れる。
@@ -601,13 +606,19 @@ ResoLoop が読む次の変数も、この導入手順では設定しない。
 Dev Container の作成自体が止まる。
 
 残りのツールは `install_beforehand.bash` の
-「Installing the ResoLoop toolchain (Blender / ResoLoop CLI / Flux-SDK)」で入れる。
+「Installing the ResoLoop toolchain (Blender / ResoLoop CLI from usaturn/resoloop main / Flux-SDK)」で入れる。
 自動で入るのは `--after-create` が付くコンテナの作成時だけである。
 `install_beforehand.bash` を手で再実行しても導入しない。
 
 このステップが失敗しても、作成時の `prepare` はすでに完了している。`WARN` を出して
 後続の agy のステップに進み、最後に `ERROR` を出して非 0 で終了する。
 失敗したツールと理由は、先に出る `[resoloop-toolchain]` の `FAILED` 行で確認できる。
+
+ResoLoop の取得・ビルド・導入に失敗しても、公開版には切り替えず、導入記録も書き換えない。
+指定した branch が存在しない、同名のタグしかない、Flux-SDK の系列が合わない、
+`global.json` が指定する .NET SDK が入っていないといった場合は、`resoloop: FAILED` の行に理由が出る。
+必要な SDK が無いときは、この失敗への対処として `devcontainer.json` を変更せず、
+作業を続けられない理由として Issue #1484 に書く。
 
 Blender の導入が失敗し、`dpkg --audit` が未完了のパッケージを報告する場合は、
 `sudo dpkg --configure -a` の後に `sudo apt-get -f install` を実行して直す。
@@ -622,8 +633,26 @@ MaatLog の `playwright install --with-deps` が使う apt も失敗しうる。
 bash .devcontainer/install-resoloop-toolchain.bash
 ```
 
-導入モードで再実行すると、ソースからビルドした版に入れ替えていた場合も、
-global tool は固定の公開版（ResoLoop 0.2.0、Flux-SDK 1.9.0）に戻る。
+引数なしで再実行すると、ResoLoop は既定の ref（`main`）のその時点の commit をビルドした版に、
+Flux-SDK は 1.9.0 に戻る。
+
+### ResoLoop CLI の切り替え
+
+ワークスペースの root から、bwrap の sandbox の外の端末で、`sudo` を付けずに実行する。
+
+```bash
+bash .devcontainer/install-resoloop-toolchain.bash --ref <branch>   # usaturn/resoloop の branch の build に切り替える
+bash .devcontainer/install-resoloop-toolchain.bash                  # 既定（main）に戻す
+bash .devcontainer/install-resoloop-toolchain.bash --published      # NuGet の公開版 0.2.0 を入れる
+```
+
+- `--ref` が受け付けるのは usaturn/resoloop に push 済みの branch 名だけである。
+  タグや commit の SHA を指定すると `FAILED` になる。
+- 切り替えると `/usr/local/bin/resoloop` が起動する global tool が変わり、同じコンテナで実行中の
+  ほかのセッションにも効く。ほかの ResoLoop の作業や Dev Container の作り直しと同時に行わない。
+- 切り替えた後、同梱スキルを使うセッションでは `skills sync` をやり直す。
+  手順は `.agents/projects/resoloop.md` の「同梱スキル」を参照する。
+- 導入した CLI の出どころは `$HOME/.local/state/resoloop-toolchain/resoloop` に記録される。
 
 ### 確認と更新
 
@@ -635,9 +664,12 @@ bash .devcontainer/install-resoloop-toolchain.bash --check
 env -i HOME="$HOME" PATH="$PATH" bash .devcontainer/install-resoloop-toolchain.bash --check
 ```
 
-結果はツールごとの `OK` または `FAILED` 行に出る。`--check` では ResoLoop の版が
-公開版と異なるだけなら `WARN` にとどめる。別の `resoloop` や `flux-sdk` が
-`PATH` の先にある場合も `WARN` を出す。
+結果はツールごとの `OK` または `FAILED` 行に出る。`--check` は導入済みのパッケージ版と CLI の版を
+記録と照合する。一致すれば `resoloop` の行に `OK <CLI の版> ref <ref> commit <commit> package <パッケージ版>`、
+公開版なら `OK 0.2.0 published (NuGet)` と出る。記録が無い、またはパッケージ版か CLI の版が記録と違う場合は
+`FAILED` になる。ソース版の記録のまま公開版 0.2.0 が入っている場合も、パッケージ版が違うため `FAILED` になる。
+記録との照合に通っても、既定と違う ref や公開版が入っているときは `WARN` を出す。
+別の `resoloop` や `flux-sdk` が `PATH` の先にある場合も `WARN` を出す。
 
 .NET 11 のランタイムは `dotnet-runtime-11` の行で確かめる。無ければ `FAILED` になる。
 `/usr/local/bin` の入口は、何も無い場所にだけラッパーを置き、既存のファイルや
@@ -664,8 +696,10 @@ dotnet --list-runtimes
   新しい一時ディレクトリで実行する。終了コード 0 で、結果に `DynamicImpulse` を含む
   ノードがあれば読めている。
 
-- ResoLoop を更新するときは、更新先の `FluxCompatibility.SupportedSeries` を確認し、
-  `install-resoloop-toolchain.bash` の ResoLoop と Flux-SDK の版を合わせる。
+- branch から ResoLoop を導入するたびに、`install-resoloop-toolchain.bash` が ref の
+  `FluxCompatibility.SupportedSeries` と導入する Flux-SDK の版の系列を照合し、違えば `FAILED` にする。
+  Flux-SDK を上げるときは同スクリプトの `FLUX_SDK_VERSION` を、ResoLoop の公開版を上げるときは
+  `RESOLOOP_PUBLISHED_VERSION` を変更する。
 - 上流の `global.json` の feature band が変わったら、`devcontainer.json` の dotnet feature の
   `version`（現在は `10.0.2xx`）を合わせる。`additionalVersions` の `10.0` は
   10.0 系の最新版を追加するための値なので変えない。

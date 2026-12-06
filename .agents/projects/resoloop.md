@@ -36,11 +36,18 @@ assert_working_root resoloop &&
 
 ## CLI の版の識別・選択・復帰
 
-公開版の入口は Dev Container が用意する `/usr/local/bin/resoloop`。明示して版を確認する。公開版と source 版の表示が同じでも、出どころを起動パスとビルド条件で区別する。
+Dev Container の既定の入口は `/usr/local/bin/resoloop` で、既定では usaturn/resoloop の `main` をビルドした版を起動する。`--published` で導入した場合は NuGet の公開版を起動する。ワークスペースの root で次を実行し、`resoloop` の行で出どころ（ref・commit・パッケージ版、または NuGet の公開版）を確かめる。
 
 ```bash
-/usr/local/bin/resoloop --version
+bash .devcontainer/install-resoloop-toolchain.bash --check
 ```
+
+`--version` が示すのは CLI の版だけである。`main` のビルド、公開版、作業 worktree でビルドした source 版で同じ表示になることがあるため、出どころの区別には使わない。
+
+- 既定の入口が起動する版は `bash .devcontainer/install-resoloop-toolchain.bash --ref <branch>` で切り替える。
+- 引数なしで同じスクリプトを実行すると、その時点の `main` をビルドした版に戻る。`--published` では NuGet の公開版を入れる。
+- 切り替えは同じコンテナで実行中のほかのセッションにも効く。
+- 実行条件や注意点は `.devcontainer/README.md` の「ResoLoop CLI の切り替え」を参照する。
 
 source 版は作業 worktree の root で、使う直前に Release を再ビルドし、成功した場合だけその Linux 実行ファイルを選ぶ。`git status` の差分がある場合、成果物を HEAD の commit だけに帰属させない。ソースや branch を変更したら同じ手順で再ビルドする。
 
@@ -53,7 +60,7 @@ CANDIDATE="$(pwd -P)/src/RLoop.Cli/bin/Release/net10.0/resoloop" &&
   RESOLOOP_SOURCE="$CANDIDATE"
 ```
 
-利用時も選んだ実行ファイルを絶対パスで指定する。world・item の studio worktree では `diff`・`apply` を直接呼ばず、既存の `studio_worktree.py run` の `--resoloop` にその絶対パスを渡す。公開版に戻すには、`/usr/local/bin/resoloop` を使う（studio helper でも同じ絶対パスを渡す）。グローバルツールの再インストール、PATH の変更、既存 shim の書き換えは不要。
+利用時も選んだ実行ファイルを絶対パスで指定する。world・item の studio worktree では `diff`・`apply` を直接呼ばず、既存の `studio_worktree.py run` の `--resoloop` にその絶対パスを渡す。既定の入口に戻すには、`/usr/local/bin/resoloop` を使う（studio helper でも同じ絶対パスを渡す）。グローバルツールの再インストール、PATH の変更、既存 shim の書き換えは不要。
 
 ## 上流宛ての変更
 
@@ -86,7 +93,7 @@ assert_working_root resoloop &&
 
 `skills sync` が配布する `resonite-*` は指定先の `.agents/skills/` に書かれる。ワークスペースの root にいる Claude Code・Pi は別 checkout のスキルを自動では読まない。制作 checkout を cwd にしたり、共有設定に登録したりせず、選んだ CLI と同じ版のスキルをセッション単位で読む。作業対象のデータや state を同期先に置かない。
 
-ワークスペースの root で、空の専用ディレクトリに同期する。`RESOLOOP` は確認済みの実行ファイルの絶対パスに設定する（公開版の例）。Claude Code 用の相対リンクも同じ専用ディレクトリの中にだけ置く。
+ワークスペースの root で、空の専用ディレクトリに同期する。`RESOLOOP` は確認済みの実行ファイルの絶対パスに設定する（既定の入口の例）。Claude Code 用の相対リンクも同じ専用ディレクトリの中にだけ置く。
 
 ```bash
 RESOLOOP=/usr/local/bin/resoloop
@@ -109,7 +116,7 @@ claude --add-dir "$SKILL_ROOT"
 pi --skill "$SKILL_ROOT/.agents/skills"
 ```
 
-Claude Code は `/context`、Pi は起動時の一覧または `/skill:` の補完で `resonite-*` が使えることを確認する。同名の既存スキルと取り違えないよう、Pi の RPC `get_commands` なら `sourceInfo.path` が `$SKILL_ROOT/.agents/skills/` 配下であることを照合する。Claude Code で名前だけでは由来を判定できない場合は、同じ cwd・設定で `--add-dir` を外した起動と比較し、追加先由来だと判定できない同名のスキルを使用しない。CLI の出どころを変えたときは、新しい専用ディレクトリに同期し直す。リンク先はコピーではないので、セッション使用中は専用ディレクトリを消さない。
+Claude Code は `/context`、Pi は起動時の一覧または `/skill:` の補完で `resonite-*` が使えることを確認する。同名の既存スキルと取り違えないよう、Pi の RPC `get_commands` なら `sourceInfo.path` が `$SKILL_ROOT/.agents/skills/` 配下であることを照合する。Claude Code で名前だけでは由来を判定できない場合は、同じ cwd・設定で `--add-dir` を外した起動と比較し、追加先由来だと判定できない同名のスキルを使用しない。CLI の出どころを変えたときは、新しい専用ディレクトリに同期し直す。既定の入口が起動する CLI を `install-resoloop-toolchain.bash` で切り替えたときも同様である。リンク先はコピーではないので、セッション使用中は専用ディレクトリを消さない。
 
 ## Issue の対象領域
 
