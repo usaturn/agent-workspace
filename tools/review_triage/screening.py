@@ -13,7 +13,7 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from tools.review_triage.models import NoulQuestion
+from tools.review_triage.models import SECTION_KEY_PATTERN, NoulQuestion, Repository
 
 DEFINITION_FORMAT_VERSION = 1
 RECORD_VERSION = 1
@@ -196,3 +196,124 @@ def predict_skip(threshold: float, noul: float | None) -> Prediction | None:
     if noul is None:
         return None
     return Prediction.SKIP if noul < threshold else Prediction.READ
+
+
+# ---- ケースと正解 ----
+
+
+class CaseSource(_Model):
+    repository: Repository
+    pr: StrictInt = Field(ge=1)
+    sha: str = Field(pattern=_GIT_SHA)
+    source_candidate_id: str = Field(min_length=1)
+
+
+class Case(_Model):
+    """送信用の入力。正解を持たない。state と question は ``SystemOneRequest`` にそのまま渡せる。"""
+
+    case_id: str = Field(min_length=1)
+    definition: DefinitionRef
+    source: CaseSource
+    source_group: str = Field(min_length=1)
+    state: dict[str, str]
+    question: NoulQuestion
+
+    @model_validator(mode="after")
+    def _check_state(self) -> Self:
+        if not self.state:
+            raise ValueError("state must not be empty")
+        for key in self.state:
+            if not SECTION_KEY_PATTERN.fullmatch(key):
+                raise ValueError(f"invalid state section key: {key!r}")
+        return self
+
+
+class CaseTruth(_Model):
+    """評価用の正解。送信内容に混ざらないよう ``Case`` と分ける。"""
+
+    case_id: str = Field(min_length=1)
+    truth: Truth
+    reason: str = Field(min_length=1)
+
+
+def case_sha256(case: Case) -> str:
+    """ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。"""
+    return _canonical_sha256({"state": case.state, "question": case.question.model_dump(mode="json")})
+
+
+# ---- 結果レコード ----
+
+
+class Reason(_Model):
+    code: str = Field(pattern=_ID)
+    detail: str = Field(min_length=1)
+
+
+class TokenUsage(_Model):
+    input_tokens: StrictInt = Field(ge=0)
+    output_tokens: StrictInt = Field(ge=0)
+
+
+class JevAnswer(_Model):
+    noul: float = Field(strict=True, ge=0.0, le=1.0)
+    model: str | None = None
+    usage: TokenUsage | None = None
+
+
+class PhaseTime(_Model):
+    ms: StrictInt | None = Field(default=None, ge=0)
+    missing_reason: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _check_one(self) -> Self:
+        if (self.ms is None) == (self.missing_reason is None):
+            raise ValueError("exactly one of ms and missing_reason is required")
+        return self
+
+
+class Timings(_Model):
+    prepare: PhaseTime
+    check: PhaseTime
+    transport: PhaseTime
+
+
+class ResultRecord(_Model):
+    record_version: StrictInt = Field(default=RECORD_VERSION, ge=RECORD_VERSION, le=RECORD_VERSION)
+    definition: DefinitionRef
+    run_id: str = Field(min_length=1)
+    case_id: str = Field(min_length=1)
+    source: CaseSource
+    source_group: str = Field(min_length=1)
+    case_sha256: str = Field(pattern=_SHA256)
+    request_sha256: str | None = Field(pattern=_SHA256)
+    state: ProcessState
+    reason: Reason | None = None
+    answer: JevAnswer | None = None
+    timings: Timings
+
+    @model_validator(mode="after")
+    def _check_state(self) -> Self:
+        if self.state is ProcessState.SENT:
+            if self.answer is None:
+                raise ValueError("a sent record needs an answer")
+        elif self.answer is not None or self.reason is None:
+            raise ValueError(f"a {self.state} record needs a reason and no answer")
+        return self
+
+
+def append_record(path: Path, record: ResultRecord) -> None:
+    """レコードを JSON Lines（UTF-8、1 行 1 レコード）として追記する。ファイルが無ければ作る。"""
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(record.model_dump_json() + "\n")
+
+
+def read_records(path: Path) -> list[ResultRecord]:
+    """JSON Lines のレコードを読む。区切りは ``\\n`` だけにする（``splitlines`` は U+2028 などでも分ける）。"""
+    text = path.read_text(encoding="utf-8")
+    records: list[ResultRecord] = []
+    for line in text.split("\n"):
+        line = line.removesuffix("\r")
+        if not line.strip():
+            continue
+        records.append(ResultRecord.model_validate_json(line))
+    return records
