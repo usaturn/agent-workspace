@@ -199,3 +199,10 @@ repo = "usaturn/reso-world-detective-agency"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.resonite-photo-offset]
+repo = "usaturn/resonite-photo-offset"
+verify = "uv run --locked pytest"
+ci_required = false
+release = false
+auto_prepare = false
