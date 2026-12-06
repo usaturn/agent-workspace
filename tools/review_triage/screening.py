@@ -238,8 +238,13 @@ class CaseTruth(_Model):
 
 
 def case_sha256(case: Case) -> str:
-    """ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。"""
-    return _canonical_sha256({"state": case.state, "question": case.question.model_dump(mode="json")})
+    """ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。
+
+    state の節の順と質問の criteria の順も値に含める（送信本文と同じく並べ替えない）。
+    """
+    data = {"state": case.state, "question": case.question.model_dump(mode="json")}
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 # ---- 結果レコード ----

@@ -108,7 +108,7 @@ Jev のふるいの候補定義・適格性の判定・記録形式
 
 - ``Case`` （送信用の入力）: ``case_id`` ・ ``definition`` （ ``DefinitionRef`` ）・ ``source`` （ ``CaseSource`` : ``repository`` ・ ``pr`` ・ ``sha`` ・ ``source_candidate_id`` ）・ ``source_group`` ・ ``state`` ・ ``question`` 。 ``state`` と ``question`` は、 ``SystemOneRequest`` の ``state`` と ``questions`` の値にそのまま渡せる
 - ``CaseTruth`` （評価用の正解）: ``case_id`` ・ ``truth`` （ ``needed`` ・ ``not_needed`` ・ ``unknown`` ）・ ``reason`` 。正解が送信内容に混ざらないよう、 ``Case`` と分ける
-- ``case_sha256(case: Case) -> str`` : ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。client が返す送信内容のハッシュ（ ``request_sha256`` ）とは別のもの
+- ``case_sha256(case: Case) -> str`` : ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。state の節の順と質問の criteria の順も値に含める（並べ替えない）。client が返す送信内容のハッシュ（ ``request_sha256`` ）とは別のもの
 
 .. _screening_records:
 

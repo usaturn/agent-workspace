@@ -75,6 +75,25 @@ def test_changing_acceptance_changes_definition_hash(tmp_path: Path) -> None:
     assert definition_sha256(before) != definition_sha256(after)
 
 
+def test_case_hash_changes_when_state_sections_are_reordered() -> None:
+    from tools.review_triage.models import NoulQuestion
+    from tools.review_triage.screening import Case, CaseSource, DefinitionRef, case_sha256
+
+    def make(state: dict[str, str]) -> Case:
+        return Case(
+            case_id="c1",
+            definition=DefinitionRef(candidate_id="fix_check_doc", candidate_version=1, definition_sha256="0" * 64),
+            source=CaseSource(repository="usaturn/agent-workspace", pr=1, sha="a" * 40, source_candidate_id="L-1"),
+            source_group="g1",
+            state=state,
+            question=NoulQuestion(instructions="読む必要がありますか"),
+        )
+
+    state = {"diff": "差分", "spec": "仕様"}
+
+    assert case_sha256(make(state)) != case_sha256(make(dict(reversed(list(state.items())))))
+
+
 def test_prediction_skips_below_threshold_and_reads_above() -> None:
     from tools.review_triage.screening import Prediction, predict_skip
 
