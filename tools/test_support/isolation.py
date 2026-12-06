@@ -7,6 +7,10 @@
 利用者の設定の有無・値にかかわらず上書きする。収集を有効にして確かめるテストは、テストの中で
 `monkeypatch.setenv("REVIEW_EVAL_CONFIG", <一時の設定>)` で上書きする（終わると空文字に戻る）。子プロセスは空文字を
 継承する。autouse の fixture ではなく起動時に 1 回だけ設定するので、fixture を使わないテスト・子プロセスにも効く。
+
+`JEV_SCREENING_SHADOW_DEFINITION` も起動時に取り除く。利用者のシェルで Jev のふるいの事後比較を有効にしていても、
+テストの合成ケースを実際の比較記録に残したり、外部に送信したりしないため。事後比較を有効にして確かめるテストは、
+テストの中で `monkeypatch.setenv` を使って設定する。
 """
 
 import os
@@ -16,3 +20,4 @@ import pytest
 
 def pytest_configure(config: pytest.Config) -> None:
     os.environ["REVIEW_EVAL_CONFIG"] = ""
+    os.environ.pop("JEV_SCREENING_SHADOW_DEFINITION", None)
