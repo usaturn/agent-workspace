@@ -52,6 +52,7 @@ from tools.agent_runner.workspace import (  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
 REVIEW_FINDINGS = ROOT / ".agents/scripts/review_findings.py"
+SHADOW_ENV = "JEV_SCREENING_SHADOW_DEFINITION"
 
 
 def _load_implement_task() -> Any:
@@ -1864,6 +1865,25 @@ def collect_accepted(review_dir: Path, files: list[Path], verifier: Mapping[str,
         return
 
 
+def shadow_accepted(record: Path, paths: Mapping[str, Path], journal: Mapping[str, Any]) -> None:
+    """Jev のふるいの事後比較（Issue #1466）。既定 OFF。失敗しても accept の結果を変えない。"""
+    definition = os.environ.get(SHADOW_ENV, "").strip()
+    if not definition:
+        return
+    try:
+        from tools.review_triage.screening_shadow import run_shadow
+
+        run_shadow(
+            definition_path=Path(definition),
+            run_dir=record.parent,
+            candidates_path=paths["statement_candidates"],
+            fix_check_path=paths["fix_check"],
+            fix_check_sha256=journal["files"]["fix_check"]["sha256"],
+        )
+    except Exception as error:  # noqa: BLE001 - 比較の失敗で受け取りを変えない
+        print(f"screening-shadow: skipped ({type(error).__name__})", file=sys.stderr)
+
+
 def check_dispatch_record(saved: Mapping[str, Any]) -> tuple[dict[str, Any], FixInput]:
     errors = [
         issue("dispatch_record", key, f"dispatch.json lacks {key}")
@@ -2129,6 +2149,7 @@ def publish(
     except OSError:
         raise publishing_failure("publication could not be completed; see accept.json and the planned files") from None
     collect_accepted(review_dir, list(paths.values()), observed)
+    shadow_accepted(record, paths, journal)
     return published_result(record, paths, journal)
 
 
