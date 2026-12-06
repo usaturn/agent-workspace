@@ -193,3 +193,9 @@ jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == 
 ci_required = false
 release = false
 auto_prepare = false
+
+[projects.reso-world-detective-agency]
+repo = "usaturn/reso-world-detective-agency"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
