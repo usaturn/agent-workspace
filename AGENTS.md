@@ -78,6 +78,7 @@
 | セッション後も参照し得るスクラッチ・検証ログ・下書き | `tmp/agents/<topic>.XXXXXX/`（`uv run --no-project python .agents/scripts/agent_tmp.py mkdir <topic>` で作る） |
 | runner の担当の最終応答（review-verify の入力の観測で数える） | `tmp/agents/agent-runner-responses/`（runner が書き、30 日を過ぎた日付のものを runner が片付ける。セッションディレクトリではないので `agent_tmp.py rm` の対象にせず、手で消さない） |
 | 直接起動したエージェントのセッションの記録 | `tmp/agents/agent-sessions/`（`.agents/scripts/agent_session.py` が書き、30 日を過ぎた日付のものを同じスクリプトが片付ける。セッションディレクトリではないので `agent_tmp.py rm` の対象にせず、手で消さない） |
+| Jev のふるいの比較記録（現行の fix_check と並べて取った Jev の答え） | `tmp/agents/jev-screening-records/`（`tools/review_triage/screening_records.py` が書く。自動では消さない。セッションディレクトリではないので `agent_tmp.py rm` の対象にせず、エージェントは手で消さない。不要になったら利用者が消す） |
 | エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
 | Superpowers の Spec / Plan | `docs_draft/superpowers/` |
 | PR レビュー結果 | `reviews/<owner>/<repo>/#<PR>-<branch>/`（どのリポジトリの PR も親の main worktree に置く。保存先は pr-review helper が決める。旧配置の `reviews/#<PR>-<branch>/`・`public/reviews/` は移さずに残し、明示したパスでだけ読む。PR 修正ループも同じ場所に保存し、ループ自身の記録は `loop/` に置く） |
