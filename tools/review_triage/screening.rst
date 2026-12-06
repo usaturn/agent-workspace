@@ -76,6 +76,7 @@ Jev のふるいの候補定義・適格性の判定・記録形式
 
 ``definition_sha256(definition: CandidateDefinition) -> str`` は、検証を通った定義の全項目をキーの順を固定した JSON にして SHA-256 を返す。
 合格基準・閾値・質問・必要な件数のどれを変えても値が変わり、コメント・空白・キーの順序だけの変更では変わらない。
+孤立サロゲートを含む値も、UTF-8 の ``surrogatepass`` でバイト列にして計算する。
 ``definition_ref(definition: CandidateDefinition) -> DefinitionRef`` は、候補 ID・候補の版・定義のハッシュの組を返す。判定・ケース・結果レコードは、この ``DefinitionRef`` で対象の定義を持つ。呼び出し側は ``==`` で照合する。
 
 .. _screening_eligibility:
@@ -108,7 +109,7 @@ Jev のふるいの候補定義・適格性の判定・記録形式
 
 - ``Case`` （送信用の入力）: ``case_id`` ・ ``definition`` （ ``DefinitionRef`` ）・ ``source`` （ ``CaseSource`` : ``repository`` ・ ``pr`` ・ ``sha`` ・ ``source_candidate_id`` ）・ ``source_group`` ・ ``state`` ・ ``question`` 。 ``state`` と ``question`` は、 ``SystemOneRequest`` の ``state`` と ``questions`` の値にそのまま渡せる
 - ``CaseTruth`` （評価用の正解）: ``case_id`` ・ ``truth`` （ ``needed`` ・ ``not_needed`` ・ ``unknown`` ）・ ``reason`` 。正解が送信内容に混ざらないよう、 ``Case`` と分ける
-- ``case_sha256(case: Case) -> str`` : ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。state の節の順と質問の criteria の順も値に含める（並べ替えない）。client が返す送信内容のハッシュ（ ``request_sha256`` ）とは別のもの
+- ``case_sha256(case: Case) -> str`` : ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。state の節の順と質問の criteria の順も値に含める（並べ替えない）。孤立サロゲートを含む値も、送信側と同じ UTF-8 の ``surrogatepass`` でバイト列にして計算する。client が返す送信内容のハッシュ（ ``request_sha256`` ）とは別のもの
 
 .. _screening_records:
 

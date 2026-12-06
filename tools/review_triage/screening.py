@@ -76,7 +76,7 @@ class ProcessState(enum.StrEnum):
 
 def _canonical_sha256(data: object) -> str:
     text = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 # ---- 候補定義 ----
@@ -241,10 +241,11 @@ def case_sha256(case: Case) -> str:
     """ケースの state と質問から決まる SHA-256。送る前・送れなかったケースでも計算できる。
 
     state の節の順と質問の criteria の順も値に含める（送信本文と同じく並べ替えない）。
+    孤立サロゲートを含む値も、送信側（client の request_sha256）と同じ surrogatepass でバイト列にする。
     """
     data = {"state": case.state, "question": case.question.model_dump(mode="json")}
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 # ---- 結果レコード ----
