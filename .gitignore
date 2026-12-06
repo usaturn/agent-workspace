@@ -155,6 +155,8 @@ docs_draft/
 
 # ローカル成果物・ツールキャッシュ（本体には含めない）
 /reviews/
+# ResoLoop CLI がカレントディレクトリ直下に作るキャッシュ・state（再生成できる。登録プロジェクト側も .resoloop/ を無視する）
+/.resoloop/
 .venv/
 .pytest_cache/
 .ruff_cache/
