@@ -6,6 +6,7 @@
 import enum
 import hashlib
 import json
+import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -302,9 +303,18 @@ class ResultRecord(_Model):
 
 
 def append_record(path: Path, record: ResultRecord) -> None:
-    """レコードを JSON Lines（UTF-8、1 行 1 レコード）として追記する。ファイルが無ければ作る。"""
+    """レコードを JSON Lines（UTF-8、1 行 1 レコード）として追記する。ファイルが無ければ作る。
+
+    既存ファイルの最後に改行が無ければ、先に改行を補ってから追記する（既存の行と連結しない）。
+    """
+    line = record.model_dump_json() + "\n"
+    if path.exists() and path.stat().st_size > 0:
+        with path.open("rb") as handle:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                line = "\n" + line
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(record.model_dump_json() + "\n")
+        handle.write(line)
 
 
 def read_records(path: Path) -> list[ResultRecord]:

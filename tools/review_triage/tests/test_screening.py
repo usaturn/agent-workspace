@@ -95,3 +95,38 @@ def test_without_counts_manual_truth_is_not_sendable(tmp_path: Path) -> None:
     assert blocked.reasons == (NotSendableReason.TRUTH_NOT_MECHANICAL,)
     assert allowed.verdict is Verdict.SENDABLE
     assert allowed.counts_checked is False
+
+
+def test_append_keeps_records_when_file_lacks_final_newline(tmp_path: Path) -> None:
+    from tools.review_triage.screening import (
+        CaseSource,
+        DefinitionRef,
+        PhaseTime,
+        ProcessState,
+        Reason,
+        ResultRecord,
+        Timings,
+        append_record,
+        read_records,
+    )
+
+    record = ResultRecord(
+        definition=DefinitionRef(candidate_id="fix_check_doc", candidate_version=1, definition_sha256="0" * 64),
+        run_id="run-1",
+        case_id="c1",
+        source=CaseSource(repository="usaturn/agent-workspace", pr=1, sha="a" * 40, source_candidate_id="L-1"),
+        source_group="g1",
+        case_sha256="1" * 64,
+        request_sha256=None,
+        state=ProcessState.NOT_SENT,
+        reason=Reason(code="awaiting_data", detail="件数が足りない"),
+        timings=Timings(
+            prepare=PhaseTime(ms=1), check=PhaseTime(ms=1), transport=PhaseTime(missing_reason="通信していない")
+        ),
+    )
+    path = tmp_path / "records.jsonl"
+    path.write_text(record.model_dump_json(), encoding="utf-8")  # 最後の行に改行が無い
+
+    append_record(path, record)
+
+    assert read_records(path) == [record, record]

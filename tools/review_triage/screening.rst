@@ -116,6 +116,7 @@ Jev のふるいの候補定義・適格性の判定・記録形式
 ============
 
 結果レコード（ ``ResultRecord`` ）は、ケース 1 件につき 1 つ書く。ファイルは JSON Lines（1 行 1 レコード、UTF-8）で、 ``append_record(path: Path, record: ResultRecord) -> None`` で追記し、 ``read_records(path: Path) -> list[ResultRecord]`` で読む。
+既存ファイルの最後に改行が無ければ、改行を補ってから追記する。
 ``read_records`` は ``\n`` だけで行を分け、空行を飛ばす。
 
 .. list-table::
