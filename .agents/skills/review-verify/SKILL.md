@@ -246,6 +246,8 @@ receipt に `saved_result` があり batch が `success` でないときに限�
 
 **補正しない範囲。** `verdict`（表記の揺れも含む）、判定・検証結果とその根拠、中身のある `missing_checks`・`reproduction`、判定に必須の欄、指摘など文書内の未知のキー、`pr`・`base`、道具が作る `inventory` の値は書き換えない。別の対象・版を指す値や、依頼の値しか根拠がない版の欠けも直さない。`corrections` の各要素に `document`・`location`・`rule`・`original`・`corrected`（値と有無）・`basis` が残る。拒否時の補正は、補正済みの成果が保存されたことを意味しない。
 
+環境変数 `JEV_SCREENING_SHADOW_DEFINITION` に候補定義の絶対パスを設定すると、`accept` が結果を初めて受け取ったときだけ、同じ候補を Jev に聞いて[比較記録](../../../tools/review_triage/screening-shadow.rst)に残す。未設定、または前後の空白を除いて空なら無効。Jev の結果や失敗は `accept` の標準出力・終了コード・保存物に影響せず、同じ run を受け取り直しても聞き直さない。
+
 ### 拒否の後の判断
 
 非 0 や `rejected` だけで作業を終えず、[復旧と停止の判定手順](../../recoverable-failures.md)に従う。`errors` の全件で原因を確認し、`preserved` と実体を照合する。`next_operations` が操作を提示しても、該当する `when` とほかの問題の条件をすべて満たしてから実行する。
