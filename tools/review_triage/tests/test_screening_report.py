@@ -51,22 +51,30 @@ def _write_lines(path: Path, items: list[dict[str, Any]]) -> None:
     path.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items), encoding="utf-8")
 
 
-def _output_dir(tmp_path: Path, rows: list[tuple[str, Truth, ProcessState, float | None]]) -> Path:
+def _output_dir(
+    tmp_path: Path,
+    rows: list[tuple[str, Truth, ProcessState, float | None]],
+    *,
+    freeze: bool = True,
+    repositories: list[str] | None = None,
+) -> Path:
     """held_out だけの出力ディレクトリ。rows は (case_id, 正解, 処理状態, noul)。"""
     definition = _definition()
     ref = definition_ref(definition)
     out = tmp_path / "out"
     out.mkdir()
+    if repositories is None:
+        repositories = ["usaturn/agent-workspace"] * len(rows)
     cases = [
         Case(
             case_id=case_id,
             definition=ref,
-            source=CaseSource(repository="usaturn/agent-workspace", pr=1, sha="a" * 40, source_candidate_id=case_id),
-            source_group="usaturn/agent-workspace#1",
+            source=CaseSource(repository=repository, pr=1, sha="a" * 40, source_candidate_id=case_id),
+            source_group=f"{repository}#1",
             state={"diff": f"差分 {case_id}"},
             question=definition.question,
         )
-        for case_id, _, _, _ in rows
+        for (case_id, _, _, _), repository in zip(rows, repositories, strict=True)
     ]
     (out / "prepare.json").write_text(
         json.dumps({"version": 1, "definition": ref.model_dump(mode="json"), "prepare_ms": {}}), encoding="utf-8"
@@ -84,16 +92,17 @@ def _output_dir(tmp_path: Path, rows: list[tuple[str, Truth, ProcessState, float
     eligibility = judge_eligibility(definition, None).model_dump_json()
     (out / "eligibility-prepare.json").write_text(eligibility, encoding="utf-8")
     (out / "eligibility-held_out.json").write_text(eligibility, encoding="utf-8")
-    (out / "freeze.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "definition": ref.model_dump(mode="json"),
-                "definition_content": definition.model_dump(mode="json"),
-            }
-        ),
-        encoding="utf-8",
-    )
+    if freeze:
+        (out / "freeze.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "definition": ref.model_dump(mode="json"),
+                    "definition_content": definition.model_dump(mode="json"),
+                }
+            ),
+            encoding="utf-8",
+        )
     for case, (_, truth, state, noul) in zip(cases, rows, strict=True):
         sent = state is ProcessState.SENT
         code = "truth_unknown" if state is ProcessState.NOT_SENT and truth is Truth.UNKNOWN else f"{state}_code"
@@ -170,3 +179,25 @@ def test_miss_rate_is_unevaluated_when_nothing_is_predicted_skip(
     assert miss["value"] is None
     assert miss["denominator"] == 0
     assert miss["unevaluated_reason"]
+
+
+def test_counts_add_up_without_threshold_and_groups_ignore_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = _output_dir(
+        tmp_path,
+        [
+            ("c1", Truth.NOT_NEEDED, ProcessState.SENT, 0.1),
+            ("c2", Truth.UNKNOWN, ProcessState.NOT_SENT, None),
+        ],
+        freeze=False,
+        repositories=["Usaturn/Agent-Workspace", "usaturn/agent-workspace"],
+    )
+    held_out = _report(out, capsys)["splits"]["held_out"]
+
+    assert held_out["source_groups"] == 1
+    assert held_out["threshold"] is None
+    assert held_out["cases"] == held_out["judged"] + held_out["not_judged"]["total"]
+    reduction = held_out["reduction_rate"]
+    assert reduction["denominator"] == held_out["cases"]
+    assert reduction["value"] is None

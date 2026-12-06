@@ -183,7 +183,7 @@ def aggregate_split(
     unavailable_reason: str | None,
     reduction_unavailable_reason: str | None,
 ) -> dict[str, Any]:
-    """1 つの分割の件数と率。閾値が無ければ閾値に依存する値を ``None``（未評価）にする。"""
+    """1 つの分割の件数と率。再生済みなら、閾値が無くても判定できなかったケースを数える。"""
     if records is None:
         reason = unavailable_reason or "not replayed"
         return {
@@ -199,39 +199,20 @@ def aggregate_split(
             "reduction_rate": _rate(None, None, reason),
             "timings": None,
         }
-    sent = [record for record in records if record.state is ProcessState.SENT]
-    not_judged = Counter(
-        (str(record.state), record.reason.code if record.reason is not None else "")
-        for record in records
-        if record.state is not ProcessState.SENT
-    )
-    result: dict[str, Any] = {
-        "sent": len(sent),
-        "not_judged": {
-            "total": sum(not_judged.values()),
-            "by_reason": [
-                {"state": state, "code": code, "count": count} for (state, code), count in sorted(not_judged.items())
-            ],
-        },
-        "threshold": threshold,
-        "threshold_unavailable_reason": unavailable_reason,
-        "timings": _timings(records),
-    }
-    if threshold is None:
-        reason = unavailable_reason or "threshold unavailable"
-        result.update(
-            threshold_unavailable_reason=reason,
-            judged=None,
-            predicted_skip=None,
-            predicted_read=None,
-            skip_truth=None,
-            miss_rate=_rate(None, None, reason),
-            reduction_rate=_rate(None, None, reason),
-        )
-        return result
+    threshold_reason = (unavailable_reason or "threshold unavailable") if threshold is None else None
+    sent = 0
+    not_judged: Counter[tuple[str, str]] = Counter()
     skip_truth: Counter[Truth] = Counter()
     read = 0
-    for record in sent:
+    for record in records:
+        if record.state is not ProcessState.SENT:
+            code = record.reason.code if record.reason is not None else ""
+            not_judged[(str(record.state), code)] += 1
+            continue
+        sent += 1
+        if threshold is None:
+            not_judged[(str(record.state), "threshold_unavailable")] += 1
+            continue
         prediction = predict_skip(threshold, record.answer.noul if record.answer is not None else None)
         if prediction is Prediction.SKIP:
             skip_truth[truths[record.case_id]] += 1
@@ -240,15 +221,25 @@ def aggregate_split(
         else:
             raise ReportError(f"sent record {record.case_id} has no answer")
     needed, not_needed, unknown = skip_truth[Truth.NEEDED], skip_truth[Truth.NOT_NEEDED], skip_truth[Truth.UNKNOWN]
-    result.update(
-        judged=len(sent),
-        predicted_skip=needed + not_needed + unknown,
-        predicted_read=read,
-        skip_truth={"needed": needed, "not_needed": not_needed, "unknown": unknown},
-        miss_rate=_rate(needed, needed + not_needed, None),
-        reduction_rate=_rate(not_needed, case_count, reduction_unavailable_reason),
-    )
-    return result
+    skipped = needed + not_needed + unknown
+    return {
+        "sent": sent,
+        "judged": skipped + read,
+        "not_judged": {
+            "total": sum(not_judged.values()),
+            "by_reason": [
+                {"state": state, "code": code, "count": count} for (state, code), count in sorted(not_judged.items())
+            ],
+        },
+        "threshold": threshold,
+        "threshold_unavailable_reason": threshold_reason,
+        "predicted_skip": skipped,
+        "predicted_read": read,
+        "skip_truth": {"needed": needed, "not_needed": not_needed, "unknown": unknown},
+        "miss_rate": _rate(needed, needed + not_needed, threshold_reason),
+        "reduction_rate": _rate(not_needed, case_count, threshold_reason or reduction_unavailable_reason),
+        "timings": _timings(records),
+    }
 
 
 def _dump(eligibility: Eligibility | None) -> dict[str, Any] | None:
@@ -276,7 +267,7 @@ def aggregate(data: OutputDir, output_dir: str) -> dict[str, Any]:
             "replayed": records is not None,
             "eligibility": _dump(eligibility),
             "cases": len(cases),
-            "source_groups": len({case.source_group for case in cases}),
+            "source_groups": len({(case.source.repository.casefold(), case.source.pr) for case in cases}),
             **aggregate_split(
                 len(cases),
                 records,

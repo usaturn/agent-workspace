@@ -37,8 +37,8 @@ Jev のふるいの再集計（screening_report）
 候補 ID が凍結した定義と一致し、 ``case_sha256`` が「保存ケースの質問を凍結した定義の質問に置き換えて計算した値」と
 一致するときだけ、その分割に閾値を適用する。候補の版と定義全体のハッシュは結果レコードとの照合には使わないので、
 calibration の後に閾値を直して凍結しても、同じ質問・ケースへの回答なら集計できる。
-閾値を適用できない分割では、閾値に依存する件数を ``null`` 、率を未評価にし、
-``threshold_unavailable_reason`` に理由を出す。省く・読むの予測は ``screening.predict_skip`` で決める。
+再生済みで閾値を適用できない分割では、判定に成功した数は 0 とし、送信済みのケースも判定に成功しなかった内訳に含める。率は未評価とし、 ``threshold_unavailable_reason`` に理由を出す。
+省く・読むの予測は ``screening.predict_skip`` で決める。
 
 JSON のキー（ ``screening-report/v1`` ）
 =========================================
@@ -77,33 +77,38 @@ JSON のキー（ ``screening-report/v1`` ）
    * - キー
      - 意味
    * - ``replayed``
-     - ``results-<分割>.jsonl`` があるか。無ければ結果に依存する件数・閾値・時間は ``null`` 、率は未評価
+     - ``results-<分割>.jsonl`` があるか。無ければ結果に依存する件数・閾値・時間と率の分子・分母は ``null`` 、率は未評価
    * - ``eligibility``
      - ``eligibility-<分割>.json`` の判定。ファイルが無ければ ``null``
    * - ``cases``
      - 入力の総数（その分割のケースの数）
    * - ``source_groups``
-     - その分割の出典グループの数
+     - その分割のリポジトリ名（大文字・小文字を区別しない）と PR 番号の組の数
    * - ``sent``
      - 処理状態が送信済み（ ``sent`` ）の件数
    * - ``not_judged``
-     - 処理状態が送信済みでないレコード。 ``total`` と ``by_reason`` （ ``state`` ・ ``code`` ・ ``count`` 、
-       ``(state, code)`` の昇順）。再生済みなら ``cases = sent + not_judged.total``
+     - 判定に成功しなかった数（ ``total`` ）と内訳（ ``by_reason`` 。 ``state`` ・ ``code`` ・ ``count`` を
+       ``(state, code)`` の昇順で列挙）。送信済みでないレコードは保存された処理状態と理由で数える。
+       閾値を適用できなかった送信済みのレコードは ``state: sent`` ・ ``code: threshold_unavailable`` で数える。
+       再生済みなら ``cases = judged + not_judged.total``
    * - ``judged``
-     - 判定に成功した数。閾値を適用できるときは ``sent`` と同じ。適用できなければ ``null``
+     - 判定に成功した数。再生済みなら、閾値を適用できるときは ``sent`` と同じで、適用できないときは 0
    * - ``threshold`` ・ ``threshold_unavailable_reason``
      - 適用した閾値と、適用できなかった理由。適用できたときは理由が、できなかったときは閾値が ``null``
    * - ``predicted_skip`` ・ ``predicted_read``
-     - 判定に成功したもののうち、省く・読むと予測した数（ ``judged = predicted_skip + predicted_read`` ）
+     - 判定に成功したもののうち、省く・読むと予測した数（ ``judged = predicted_skip + predicted_read`` ）。
+       再生済みで閾値を適用できないときはどちらも 0
    * - ``skip_truth``
-     - 省くと予測したものの正解別の数（ ``needed`` が取りこぼし、 ``not_needed`` は不要、 ``unknown`` は正解不明）
+     - 省くと予測したものの正解別の数（ ``needed`` が取りこぼし、 ``not_needed`` は不要、 ``unknown`` は正解不明）。
+       再生済みで閾値を適用できないときはすべて 0
    * - ``miss_rate``
      - 取りこぼし率。分子 = ``skip_truth.needed`` 、分母 = ``skip_truth.needed + skip_truth.not_needed`` 。
-       未再生、閾値を適用できない、分母が 0 のときは未評価
+       未再生、閾値を適用できない、分母が 0 のときは未評価。再生済みで閾値を適用できないときも分子と分母は 0 を出す
    * - ``reduction_rate``
-     - 削減率。分子 = ``skip_truth.not_needed`` 、分母 = ``cases`` （未送信・失敗・応答不明・正解不明・
-       取りこぼしも分母に残す）。適格性の記録が無いか ``sendable`` でないとき、未再生、閾値を適用できない、
-       分母が 0 のときは未評価。評価できる分割では、全件が未送信または失敗でも分子は 0 で、率は ``0.0``
+     - 削減率。再生済みなら分子 = ``skip_truth.not_needed`` 、分母 = ``cases`` （未送信・失敗・応答不明・正解不明・
+       取りこぼしも分母に残す）。閾値を適用できないときも分子と分母は出すが、率は未評価。適格性の記録が無いか
+       ``sendable`` でないとき、未再生、分母が 0 のときも未評価。評価できる分割では、全件が未送信または失敗でも
+       分子は 0 で、率は ``0.0``
    * - ``timings``
      - ``check`` ・ ``transport`` ・ ``prepare`` ごとに、計測できたレコードの数（ ``measured`` ）と合計
        （ ``total_ms`` ）、欠けたレコードの理由別の数（ ``missing`` 。各要素は ``reason`` と ``count`` 、
