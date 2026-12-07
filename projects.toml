@@ -206,3 +206,9 @@ verify = "uv run --locked pytest"
 ci_required = false
 release = false
 auto_prepare = false
+
+[projects.resonite-acceptance-plugin]
+repo = "usaturn/resonite-acceptance-plugin"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
