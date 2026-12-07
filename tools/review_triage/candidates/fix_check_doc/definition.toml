@@ -1,9 +1,9 @@
 format_version = 1
 candidate_id = "fix_check_doc"
-candidate_version = 1
+candidate_version = 2
 skipped_work = "修正の確認（fix_check）で、差分と関係しない文書の候補を LLM が読んで unrelated と判定する作業"
 truth_source = "existing_records"
-threshold = 0.5
+threshold = 0.08
 evaluation = """
 held-out の判定に成功したケースを、既存の fix_check の判定（consistent・inconsistent は必要、unrelated は不要、unchecked は不明）と照合し、
 取りこぼし（省くと予測したのに正解が必要）と削減率（skip_truth.not_needed / cases）を数える。
