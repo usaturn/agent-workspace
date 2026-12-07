@@ -12,7 +12,7 @@
     }
   ],
   "skills": [
-    { "name": "{{name}}", "path": "skills/plugin-guide" }
+    { "name": "__PLUGIN_SKILL_NAME__", "path": "skills/plugin-guide" }
   ],
   "recipes": [
     {

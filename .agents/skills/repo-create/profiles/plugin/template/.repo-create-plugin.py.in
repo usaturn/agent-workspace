@@ -1,4 +1,4 @@
-"""Check the generated plugin with resoloop before the repository is created, then remove this script."""
+"""Fill in the distributed skill name, check the generated plugin with resoloop before the repository is created, then remove this script."""
 
 import shutil
 import subprocess
@@ -7,6 +7,9 @@ import tempfile
 from pathlib import Path
 
 NAME = "{{name}}"
+# ResoLoop reserves the "resonite-" prefix for skill names, so the distributed skill drops it once.
+SKILL_NAME = NAME.removeprefix("resonite-")
+SKILL_NAME_MARKER = "__PLUGIN_SKILL_NAME__"
 SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parent
 GIT = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null"]
@@ -20,7 +23,17 @@ def run(argv: list[str], cwd: Path) -> None:
         raise SystemExit("plugin check failed: " + " ".join(argv[:3]))
 
 
+def fill_skill_name() -> None:
+    for relative in ("resoloop-plugin.json", "skills/plugin-guide/SKILL.md"):
+        path = ROOT / relative
+        text = path.read_text(encoding="utf-8")
+        if text.count(SKILL_NAME_MARKER) != 1:
+            raise SystemExit(f"plugin check failed: {relative} must contain the skill name marker exactly once")
+        path.write_text(text.replace(SKILL_NAME_MARKER, SKILL_NAME), encoding="utf-8")
+
+
 def main() -> None:
+    fill_skill_name()
     with tempfile.TemporaryDirectory(prefix="repo-create-plugin-") as tmp:
         source = Path(tmp) / "source"
         shutil.copytree(ROOT, source, symlinks=True, ignore=shutil.ignore_patterns(SCRIPT.name))

@@ -1,5 +1,5 @@
 ---
-name: {{name}}
+name: "__PLUGIN_SKILL_NAME__"
 description: Use when you work with the {{name}} ResoLoop plugin and need to run its command or use its UIX recipe.
 ---
 
