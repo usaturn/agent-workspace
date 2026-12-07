@@ -1,0 +1,112 @@
+{
+  "definition": {
+    "candidate_id": "recurrence",
+    "candidate_version": 1,
+    "definition_sha256": "73cfa01ccda5025caaee13f759c6e1ab5a8303627b31cc1760a477e72621240c"
+  },
+  "eligibility_freeze": null,
+  "eligibility_prepare": {
+    "counts_checked": true,
+    "definition": {
+      "candidate_id": "recurrence",
+      "candidate_version": 1,
+      "definition_sha256": "73cfa01ccda5025caaee13f759c6e1ab5a8303627b31cc1760a477e72621240c"
+    },
+    "reasons": [],
+    "shortfalls": [
+      {
+        "given": 8,
+        "polarity": "positive",
+        "required": 20,
+        "split": "calibration"
+      },
+      {
+        "given": 11,
+        "polarity": "negative",
+        "required": 20,
+        "split": "calibration"
+      },
+      {
+        "given": 9,
+        "polarity": "positive",
+        "required": 30,
+        "split": "held_out"
+      },
+      {
+        "given": 7,
+        "polarity": "negative",
+        "required": 30,
+        "split": "held_out"
+      }
+    ],
+    "verdict": "awaiting_data",
+    "version": 1
+  },
+  "format": "screening-report/v1",
+  "frozen": null,
+  "output_dir": "/workspaces/agent-workspace/tmp/agents/jev-replay-recurrence.q_cihbcb/prepare-01",
+  "prepare_time": {
+    "review_dirs": 94,
+    "total_ms": 99
+  },
+  "splits": {
+    "calibration": {
+      "cases": 25,
+      "eligibility": null,
+      "judged": null,
+      "miss_rate": {
+        "denominator": null,
+        "numerator": null,
+        "unevaluated_reason": "not replayed",
+        "value": null
+      },
+      "not_judged": null,
+      "predicted_read": null,
+      "predicted_skip": null,
+      "reduction_rate": {
+        "denominator": 25,
+        "numerator": null,
+        "unevaluated_reason": "not replayed",
+        "value": null
+      },
+      "replayed": false,
+      "sent": null,
+      "skip_truth": null,
+      "source_groups": 15,
+      "threshold": null,
+      "threshold_unavailable_reason": "not replayed",
+      "timings": null
+    },
+    "held_out": {
+      "cases": 21,
+      "eligibility": null,
+      "judged": null,
+      "miss_rate": {
+        "denominator": null,
+        "numerator": null,
+        "unevaluated_reason": "not replayed",
+        "value": null
+      },
+      "not_judged": null,
+      "predicted_read": null,
+      "predicted_skip": null,
+      "reduction_rate": {
+        "denominator": 21,
+        "numerator": null,
+        "unevaluated_reason": "not replayed",
+        "value": null
+      },
+      "replayed": false,
+      "sent": null,
+      "skip_truth": null,
+      "source_groups": 10,
+      "threshold": null,
+      "threshold_unavailable_reason": "not replayed",
+      "timings": null
+    }
+  },
+  "unconverted": {
+    "by_reason": [],
+    "total": 0
+  }
+}
