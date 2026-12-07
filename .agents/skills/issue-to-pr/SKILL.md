@@ -51,7 +51,7 @@ Plan の Task を実装する担当は、agent-runner の `workflows.issue` の 
 
 ### `--design-review`
 
-`--design-review AGENT` は、Spec を保存した後、Spec レビュー・builder check・Plan の前に、設計の妥当性と別案を指定した担当にレビューさせる指示である（以下、設計レビュー。手順は 4 章の 3 と「設計のレビュー」）。担当は agent-runner の `workflows.issue` の `design-review` で、一次担当（`agents`）を `--design-review` の値で置き換える。
+`--design-review AGENT` は、Spec を保存した後、Spec レビュー・builder check・Plan の前に、設計の妥当性と別案を指定した担当にレビューさせる指示である（以下、設計レビュー。手順は 4 章の 3 と「設計のレビュー」）。妥当性の確認には、バグを生みにくくするための実装の簡素さの確認と、レビュー修正ループが収束しない状態を避けるための、修正の繰り返しを招く設計上の原因の確認を含む。担当は agent-runner の `workflows.issue` の `design-review` で、一次担当（`agents`）を `--design-review` の値で置き換える。
 
 - 有効なのは、**利用者のメッセージ（スラッシュコマンドの引数を含む）に `--design-review` という語と値が書かれているときだけ**（`--merge` と同じ規則）。自然文のレビュー依頼（「設計もレビューして」など）は `--design-review` として扱わず、Pi の入口を案内するときにも足さない。モデルが自分でこのスキルを選んだ run で、`--design-review` を補わない。停止後に会話の中の自然文で再開するときは、「会話の中の自然文による再開」の条件を満たすときだけ、最初の起動のメッセージに書かれた `--design-review` を引き継ぎ、再開の指示の自然文からは足さない。
 - 値は agent-runner の設定にある agent 名か `self`（このセッション自身がレビューする）。その run だけに効き、設定ファイルは書き換えない。雛形に `fallback` が明示されていれば保つ。
@@ -725,7 +725,7 @@ Plan の採用による先行工程の再確認には「Plan のレビュー」�
 
 Plan の採用後に設計判断を再確認する入口は「Plan のレビュー」の 7。
 
-新しい設計レビューは `--design-review` のある run だけで依頼する。再開時に既存の記録を扱う操作（`close`・`cleanup`・`submit`・`decide`）はオプションが無くても「連鎖で引き継いだ再開」「連鎖が空の再開」「異常停止の後のレビューの復旧」に従う。Spec と決定記録を保存した後、Spec レビュー・builder check・Plan の前に、`--design-review` で指定した担当（2 章の 2 の `review_design.py check --design-review <値>`）に、設計が Issue の課題に対して正しいか、より良い別案が無いかをレビューさせる。`self` はこのセッション自身がレビューする指定で、通常の subagent の起動ではない。外部 agent は runner で起動する。どちらも `review_design.py` を通し、結果の形・依頼との対応・Spec の版を helper に検証させる。担当の解決（`self`）や runner の終了コードだけでレビュー済みとしない。設計レビューは 1 回を基本とし、1 回目の採否（決め直しを含む実効の採否）で `recheck` が真のときだけもう 1 回行う（上限 2 回、Issue の予算はリセットしない）。再確認の担当は「2 回目のレビューの担当」に従う。
+新しい設計レビューは `--design-review` のある run だけで依頼する。再開時に既存の記録を扱う操作（`close`・`cleanup`・`submit`・`decide`）はオプションが無くても「連鎖で引き継いだ再開」「連鎖が空の再開」「異常停止の後のレビューの復旧」に従う。Spec と決定記録を保存した後、Spec レビュー・builder check・Plan の前に、`--design-review` で指定した担当（2 章の 2 の `review_design.py check --design-review <値>`）に、設計が Issue の課題に対して正しいか、より良い別案が無いかをレビューさせる。担当は、実装ミスや修正時の回帰を生みやすくする不要な複雑さと、レビュー修正ループが収束しなくなる設計上の原因（修正の繰り返しを招くもの）も確かめる。観点の詳細と指摘の条件は `review_design.py` の `compose_prompt()` が作る依頼文にだけ定義する。`self` はこのセッション自身がレビューする指定で、通常の subagent の起動ではない。外部 agent は runner で起動する。どちらも `review_design.py` を通し、結果の形・依頼との対応・Spec の版を helper に検証させる。担当の解決（`self`）や runner の終了コードだけでレビュー済みとしない。設計レビューは 1 回を基本とし、1 回目の採否（決め直しを含む実効の採否）で `recheck` が真のときだけもう 1 回行う（上限 2 回、Issue の予算はリセットしない）。再確認の担当は「2 回目のレビューの担当」に従う。
 
 1. **作業場所:** 担当が `self` でも外部 agent でも、親の main worktree で `agent_tmp.py mkdir issue-<N>-design-review` のセッションディレクトリ（`SESSION`）を作り、依頼・結果・採否の JSON をそこに書く。外部 agent のときは、レビューごとに `SESSION` の下の存在しないパスを `RUNNER_DIR` にする（ログを後で参照するため /tmp の下には置かない）。レビューの記録は helper が Spec の隣の `<Spec の stem>.design-review/review-<k>/` に書き、消さない。`.spec-review` の記録とは別の場所である
 2. **依頼の JSON（`REQUEST_JSON`）:** 「Spec のレビュー」の 2 と同じ 5 つのキー（`spec_path`・`repository`・`revision`・`issue`・`context`）だけを持つ 1 つの object を書く。`repository`・`revision` の意味と、依頼の前の `isolate` の照合・HEAD の食い違いで拒否されたときの扱いは「Spec のレビュー」の 2・3 と同じ
