@@ -1,0 +1,41 @@
+format_version = 1
+candidate_id = "fix_check_doc"
+candidate_version = 1
+skipped_work = "修正の確認（fix_check）で、差分と関係しない文書の候補を LLM が読んで unrelated と判定する作業"
+truth_source = "existing_records"
+threshold = 0.5
+evaluation = """
+held-out の判定に成功したケースを、既存の fix_check の判定（consistent・inconsistent は必要、unrelated は不要、unchecked は不明）と照合し、
+取りこぼし（省くと予測したのに正解が必要）と削減率（skip_truth.not_needed / cases）を数える。
+閾値は calibration の送信済みで正解が必要のケースの noul の最小値にする（calibration の結果だけで決める）。
+送る範囲は分割ごとに 1,200 件までで、ケース数 100 件以下の PR はすべて、100 件を超える PR は
+sha256("fix-check-doc/sample/v1\\0" + casefold した出典グループ) の昇順に予算内で選ぶ。
+"""
+acceptance = """
+次の 1〜4 をすべて満たせば Go、1・4 を満たして 2・3 のどれかを満たさなければ No-go。1 か 4 を満たさなければ未判定。
+1. held-out で閾値を適用でき、判定に成功して正解と照合できたケースが正例 30 件以上・負例 30 件以上
+2. held-out の取りこぼし（skip_truth.needed）が 0 件
+3. held-out の削減率（reduction_rate.value）が 0.5 以上
+4. 最終の定義から計算した definition_sha256 が freeze.json と report.json の frozen の値に一致する
+"""
+
+[question]
+instructions = """
+修正の確認で、文書の 1 行（candidate_path の位置にある candidate_text）を、コードの差分（diff）と照らし合わせて読む必要があるかを判断してください。
+terms は、この文書の行と差分の両方に出てくる語です。
+文書の行が説明している内容が、差分で変わった処理・設定・名前・手順そのものに関係していれば「はい」です。
+同じ語が出てくるだけで、文書の行の内容が差分の変更とは関係しなければ「いいえ」です。
+「はい」は、読む必要があることを表します。
+"""
+
+[question.criteria]
+true = "文書の行の内容が差分の変更に関係し、文書が変更後の挙動と合っているかを確かめる必要がある"
+false = "共通の語が出てくるだけで、文書の行の内容は差分の変更と関係しない"
+
+[required.calibration]
+positive = 20
+negative = 20
+
+[required.held_out]
+positive = 30
+negative = 30
