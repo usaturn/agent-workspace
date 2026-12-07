@@ -1,0 +1,7 @@
+#!/bin/sh
+# ResoLoop runs this with the consumer project root as the working directory.
+# Do not write into the installed package directory.
+printf 'Hello from the %s plugin.\n' "${RESOLOOP_PLUGIN_NAME:-{{name}}}"
+for arg in "$@"; do
+    printf 'arg: %s\n' "$arg"
+done

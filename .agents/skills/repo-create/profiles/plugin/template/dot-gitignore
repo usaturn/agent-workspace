@@ -1,0 +1,11 @@
+# Workspace-only files and generated files must not enter the plugin package.
+/.claude/
+/.agents/
+/.resoloop/
+/.venv/
+__pycache__/
+*.pyc
+/.env
+/.env.*
+.DS_Store
+*.swp
