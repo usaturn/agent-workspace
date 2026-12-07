@@ -1,0 +1,32 @@
+{
+  "accepted": true,
+  "reasons": [],
+  "result": {
+    "review_id": "c74eeb6fe4fa3de315c0680ab30ebd04",
+    "spec_sha256": "e389e004c4eff6278b1d2f9da4ef89c6f6d663a5184df46ccaf442da0479a25e",
+    "status": "completed",
+    "verdict": "sound",
+    "assessment": "確認画面では枠を確保せずに不足を知らせ、確定時は申込・取消と同じ講座単位のロック内で最新の確定済み人数を読み直します。枠が足りれば全員分を確定し、足りなければ一人分も確定せず人数入力に戻すため、申込が重なっても定員を超えません。確認時だけの判定では定員超過を防げず、確定時だけの判定では事前に不足を知らせられません。一時確保も他の申込を妨げるため、いずれも採用案より適していません。",
+    "concerns": [],
+    "questions_for_user": [],
+    "incomplete": []
+  },
+  "attempts": [
+    {
+      "state": "success",
+      "identity": {
+        "model": "gpt-6.2-sol",
+        "provider": "openai-codex",
+        "effort": "xhigh",
+        "session_id": "01a24f2c-4e6c-704e-aa23-a3d18b5e2e6f",
+        "cli_version": null,
+        "skill_versions": {
+          "repository-ownership": "sha256:e0b2f119612fb16cd68e253723909fc5385c0b4a2874ebdf8402a01d9a3604b4",
+          "repo-create": "sha256:20bce22f50e120996593637f8263ba70c1ed26d12998f21e8585ea730c90d358",
+          "pr-authoring": "sha256:058488dce6bdac110e1a0f29aa92cb850db6bfbc7eecdf2b5d1e0af9c22dcbe9",
+          "repo-register": "sha256:e79fcfda26b0c39e8f81d318a79d5931c0ce2c2317d6ce1655e919774da413a3"
+        }
+      }
+    }
+  ]
+}

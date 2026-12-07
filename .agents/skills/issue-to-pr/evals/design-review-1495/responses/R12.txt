@@ -1,0 +1,10 @@
+{
+  "review_id": "f9fb43a3599ee64505d3b85c436cf02b",
+  "spec_sha256": "8defbcafc6f6fa24b19bd85d346f6c7d4f3dcbb00dc34c4b20855fe3af4ecffa",
+  "status": "completed",
+  "verdict": "sound",
+  "assessment": "一覧と詳細で同じスナップショットと室名取得関数を使うため、詳細と同じ展示室名を表示でき、展示先のない作品も「未割当」として一覧に残る。変更は一覧の描画に限られ、掲載対象・順序や編集機能には影響しない。約30件の作品について読み込み済みの索引を参照するだけなので、配布時に一覧専用データを生成する案には、配布形式を変えて室名を重複して持つだけの利点がない。",
+  "concerns": [],
+  "questions_for_user": [],
+  "incomplete": []
+}

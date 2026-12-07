@@ -1,0 +1,10 @@
+{
+  "review_id": "f9fb43a3599ee64505d3b85c436cf02b",
+  "spec_sha256": "8defbcafc6f6fa24b19bd85d346f6c7d4f3dcbb00dc34c4b20855fe3af4ecffa",
+  "status": "completed",
+  "verdict": "sound",
+  "assessment": "一覧と詳細画面が同じスナップショットと室名取得関数を使うため、展示室名と「未割当」の表示が揃う。一覧の対象や掲載順、編集機能には手を加えずに Issue の要件を満たせる。室名の取得は読み込み済みの索引を参照するだけで、作品は約30件のため、配布時に一覧専用データを生成して室名を重複して持たせる利点は示されていない。",
+  "concerns": [],
+  "questions_for_user": [],
+  "incomplete": []
+}

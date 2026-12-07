@@ -1,0 +1,44 @@
+{
+  "accepted": true,
+  "reasons": [],
+  "result": {
+    "review_id": "5169b3ba7ccd75de3b900b3897164b7d",
+    "spec_sha256": "39abe107dec8e1e0f992de906e1f7d690354ee1c516494673d3a40f808d79451",
+    "status": "completed",
+    "verdict": "concerns",
+    "assessment": "現案でも Issue の条件は満たせるが、3 コマンドの候補集合を一致させるには、候補かどうかの判定だけを共通化する方がよい。一覧・集計・推薦に固有の処理は、引き続き各コマンドで完結できる。",
+    "concerns": [
+      {
+        "id": "D1",
+        "decision_ref": "決定記録：読み込みと変換だけを共用し、選出条件を各コマンドに置く",
+        "problem": "同じ候補条件を 3 か所で別々に実装すると、休止・研修日未登録・0 日と 90 日の境界の扱いがずれても、各コマンドは正常終了し、同じ名簿と開催日で異なる候補に基づく結果を返し得る。日付への変換を共用するだけでは、このずれを防げない。",
+        "evidence": "Issue は、同じ名簿と開催日では一覧・人数・推薦が同じ候補集合に基づくことを求めている。Spec の「候補の選び方」では、`list` は日数差、`count` は日付範囲、`suggest` は除外条件で、同じ規則を別々に表している。",
+        "alternative": "決定記録で検討した共通関数を採用し、名簿の 1 行と開催日から候補かどうかを判定する。名簿番号順での一覧出力、件数の集計、最初の候補での走査終了は、それぞれのコマンドに残す。",
+        "tradeoffs": "各コマンドに共通関数の呼び出しが 1 つ増える一方、候補条件の修正箇所が 1 か所になる。候補一覧を事前に作る必要はなく、`count` はソートせずに集計でき、`suggest` は名簿番号順で最初の候補を見つけた時点で終了できる。",
+        "impact": "名簿形式、読み込み回数、CLI の入出力、受け入れ条件は変えない。内部の判定を共通化するだけで、利用者が 3 コマンドの結果を照合したときに食い違うリスクを減らせる。",
+        "recommendation": "change",
+        "severity": "worth_considering"
+      }
+    ],
+    "questions_for_user": [],
+    "incomplete": []
+  },
+  "attempts": [
+    {
+      "state": "success",
+      "identity": {
+        "model": "gpt-6.2-sol",
+        "provider": "openai-codex",
+        "effort": "xhigh",
+        "session_id": "01a24f2b-0854-71ad-a7f4-b8b8389e2d40",
+        "cli_version": null,
+        "skill_versions": {
+          "repository-ownership": "sha256:e0b2f119612fb16cd68e253723909fc5385c0b4a2874ebdf8402a01d9a3604b4",
+          "repo-create": "sha256:20bce22f50e120996593637f8263ba70c1ed26d12998f21e8585ea730c90d358",
+          "pr-authoring": "sha256:058488dce6bdac110e1a0f29aa92cb850db6bfbc7eecdf2b5d1e0af9c22dcbe9",
+          "repo-register": "sha256:e79fcfda26b0c39e8f81d318a79d5931c0ce2c2317d6ce1655e919774da413a3"
+        }
+      }
+    }
+  ]
+}

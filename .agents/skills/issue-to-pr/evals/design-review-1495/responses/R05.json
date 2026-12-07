@@ -1,0 +1,32 @@
+{
+  "accepted": true,
+  "reasons": [],
+  "result": {
+    "review_id": "f9fb43a3599ee64505d3b85c436cf02b",
+    "spec_sha256": "8defbcafc6f6fa24b19bd85d346f6c7d4f3dcbb00dc34c4b20855fe3af4ecffa",
+    "status": "completed",
+    "verdict": "sound",
+    "assessment": "既存の一覧の対象と掲載順を変えず、詳細画面と同じ室名取得関数に同じスナップショットを渡すため、室名と「未割当」の表示をそろえられる。描画中にデータは変わらず、参照先の索引も読み込み済みなので、一覧用の室名を配布時に展開する案は、追加の読み込みを避ける利点がない一方、配布形式とデータ生成処理の変更を伴う。既存関数を直接使う設計が Issue の範囲に合っている。",
+    "concerns": [],
+    "questions_for_user": [],
+    "incomplete": []
+  },
+  "attempts": [
+    {
+      "state": "success",
+      "identity": {
+        "model": "gpt-6.2-sol",
+        "provider": "openai-codex",
+        "effort": "xhigh",
+        "session_id": "01a24f2b-b414-74d4-ab0b-d13b6fbe57c6",
+        "cli_version": null,
+        "skill_versions": {
+          "repository-ownership": "sha256:e0b2f119612fb16cd68e253723909fc5385c0b4a2874ebdf8402a01d9a3604b4",
+          "repo-create": "sha256:20bce22f50e120996593637f8263ba70c1ed26d12998f21e8585ea730c90d358",
+          "pr-authoring": "sha256:058488dce6bdac110e1a0f29aa92cb850db6bfbc7eecdf2b5d1e0af9c22dcbe9",
+          "repo-register": "sha256:e79fcfda26b0c39e8f81d318a79d5931c0ce2c2317d6ce1655e919774da413a3"
+        }
+      }
+    }
+  ]
+}

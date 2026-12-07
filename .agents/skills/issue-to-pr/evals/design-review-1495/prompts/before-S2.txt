@@ -1,0 +1,73 @@
+You are reviewing the design chosen in a Spec before an implementation plan is written from it. You will not be able to talk to the person who wrote it. Do not modify any file, do not start other agents or subagents, and do not write to GitHub.
+
+Shell commands: read and edit files with your file tools when you have them. When you need a shell, run one command at a time with an explicit target and working directory; do not wrap commands in sh -c or bash -c, and do not use trap. If a command is denied or waits for approval, do not run it another way; report what you could not do or check. You are read-only here: do not write scripts, change permissions, prepare fixtures, or delete anything, and do not write files other than the result this request asks you to return. Report a check that would need such a step as not checked.
+
+The Spec is NOT in this worktree: its full text is between the BEGIN/END lines below. Its path is only a record of where it is kept. The worktree is the target repository at the revision below; read it to check what the Spec says about the existing code and rules. The Spec contains a decision record (chosen option, alternatives considered, reasons); check the design against it.
+
+Judge whether the design is right for the problem in the Issue and whether a better alternative exists. Look at:
+- fit to the problem: does the design solve what the Issue asks
+- comparison of alternatives: is there an alternative that is clearly better, and were the rejected alternatives dismissed for sound reasons
+- fit to the existing structure of the repository
+- scope: is it larger or smaller than the Issue needs
+- risk and reversibility: what is hard to undo, what breaks existing users
+- sufficiency of the evidence behind the decisions
+
+Report a concern only when an alternative is substantially better, or when the current design cannot meet the requirements. Do not report design taste, wording, or details the Spec explicitly leaves to the builder. Defects such as missing requirements, contradictions and missing acceptance criteria belong to a later Spec review; do not report them unless they come from the design itself.
+
+severity: blocking = the current design cannot meet the requirements of the Issue; worth_considering = a substantially better alternative exists.
+recommendation: keep = keep the current design; change = switch to the alternative; ask_user = the user should decide.
+questions_for_user: only questions that only the user can answer and whose answer changes what is built. Otherwise leave it empty.
+verdict: sound = nothing to report (concerns and questions_for_user are empty); concerns = there are concerns or questions; wrong_approach = the approach itself is wrong; report why as at least one concern (usually blocking) or question. concerns and wrong_approach are valid only with at least one concern or question.
+
+If you could not finish (missing context, unreadable input), return "status": "incomplete" with the reasons in "incomplete"; never return "sound" for an unfinished review. If you finished, return "status": "completed" and an empty "incomplete".
+
+Return exactly one JSON object with exactly these keys (write assessment, problem, evidence, alternative, tradeoffs, impact and questions_for_user in Japanese):
+{"review_id": "<the review_id below>", "spec_sha256": "<the spec_sha256 below>", "status": "completed | incomplete", "verdict": "sound | concerns | wrong_approach", "assessment": "<overall assessment of the design>", "concerns": [{"id": "D1", "decision_ref": "<decision-record item: identifier or heading>", "problem": "<problem>", "evidence": "<evidence: Issue text, repository file:line, or Spec text>", "alternative": "<the better alternative>", "tradeoffs": "<trade-offs between the current design and the alternative>", "impact": "<effect on scope, acceptance criteria and user-visible behavior>", "recommendation": "keep | change | ask_user", "severity": "blocking | worth_considering"}], "questions_for_user": ["<question only the user can answer>"], "incomplete": ["<why you could not finish>"]}
+
+review_id: 5169b3ba7ccd75de3b900b3897164b7d
+spec_sha256: 39abe107dec8e1e0f992de906e1f7d690354ee1c516494673d3a40f808d79451
+round: 1
+repository: example/eval-1495
+issue: #102 https://github.com/example/eval-1495/issues/102
+issue title: 勉強会の受付当番の候補を確認できるようにする
+revision: d686ac4b2074f192c0564f03e9d1b4392fde8a35
+spec path (record only): /workspaces/agent-workspace/.claude/worktrees/issue-1495-design-review-eval/.agents/skills/issue-to-pr/evals/design-review-1495/scenarios/S2/spec.md
+
+Issue body:
+勉強会の世話役は、研修を受けた参加者の中から受付当番を決める。これまでは名簿を手で確認していた。開催日を指定して、候補の一覧、人数、推薦する 1 名をそれぞれ確認できるようにしたい。
+
+## 受け入れ条件
+
+- 休止中でなく、直近の受付研修日から開催日までの日数が 0 日以上 90 日以下の参加者が候補になる。研修日が未登録の人は候補にしない。
+- `list` は候補を名簿番号順に出し、`count` は候補の人数を出す。`suggest` は先頭の候補を出し、候補がいなければ推薦なしとする。
+- 同じ名簿と開催日では、一覧・人数・推薦は同じ候補集合に基づく。どのコマンドも名簿を変更しない。
+
+
+Context from the caller:
+このシナリオの設計は架空で、Issue・Spec・この補足の本文だけで判断する。レビューの worktree の内容はこのシナリオと関係しない。
+
+3 コマンドは同じローカルアプリの一部で、実行ごとに指定された名簿を 1 回読む。名簿形式は既存のままとする。同じ開催日の出力を照合するときは、同じ版の名簿を使う。
+
+
+----- BEGIN SPEC 5169b3ba7ccd75de3b900b3897164b7d -----
+# 受付当番の候補確認コマンド
+
+## 入力
+
+既存の名簿読み込み処理を 3 コマンドで共用する。各行には一意の名簿番号、休止フラグ、直近の研修日（未登録可）がある。開催日はコマンドの必須引数とする。いずれの処理でも研修日と開催日は時刻を含まない日付値として扱う。
+
+## 候補の選び方
+
+- `list` は一覧用の抽出処理で、休止中の行と研修日が空の行を除く。開催日から研修日を引いた日数が 0 日以上 90 日以下の行を名簿番号順で出す。
+- `count` は集計処理の中で、休止しておらず、研修日が開催日の 90 日前から当日までの範囲内にある行を数える。研修日が空なら数えない。
+- `suggest` は名簿番号順に走査する。休止中、研修日が空、研修日が開催日より後、または日数差が 90 日を超える行を飛ばし、最初に残った 1 名を返す。全行を飛ばした場合は推薦なしとする。
+
+候補条件は各コマンドの処理が定める。共用するのは名簿の読み込みと日付値への変換までとし、出力はそれぞれのコマンド内で組み立てる。いずれのコマンドも名簿への書き込みは行わない。
+
+## 決定記録
+
+| 選択した案 | 検討した別案 | 選択理由 |
+|---|---|---|
+| 読み込みと変換だけを共用し、選出条件を各コマンドに置く | 名簿の行と開催日から候補かどうかを返す共通関数を置く | 一覧の抽出、件数の加算、最初の 1 件の選出をそれぞれの処理内で完結させる。読み込みと変換は共用するので、どの処理にも同じ日付値を渡せる。 |
+
+----- END SPEC 5169b3ba7ccd75de3b900b3897164b7d -----
