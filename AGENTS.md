@@ -229,6 +229,13 @@ Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 L
 - `xrift login` は利用者が行う。`xrift upload` は利用者が対象を指定したときだけ行う（upload の後は XRift の審査を経て公開まで進む）
 - 詳細（導入・ポート・ホストでの確認・check と upload と公開の区別・移植の記録）は `.devcontainer/README.md` の XRift の節、リポジトリごとの手順は `.agents/projects/<name>.md` に書く
 
+## 3D モデルの制作
+
+- Blender・Meshy で 3D モデルを作る前に、2D のイメージ画像を作成する
+- 画像ファイルは `cod` コマンド（Codex）に作成させる。クレジットは気にしなくてよい
+- Meshy で生成したモデルを Resonite 用に変換するのは、メインセッションのエージェントが行う
+- Blender でモデルを作るのは `agn` コマンド（Antigravity CLI）で行う
+
 ## スキルの置き場所
 
 - スキルの本体は `.agents/skills/<name>/` に 1 つだけ置き、日本語で書く（frontmatter の `description` を含む）。コードブロック・識別子・コマンド・パスは原文のまま書く
