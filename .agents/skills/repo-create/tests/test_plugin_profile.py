@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -6,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tools.test_support.repos import create_workspace
 
@@ -74,3 +76,30 @@ def test_workspace_files_do_not_enter_the_installed_package(tmp_path: Path, monk
     package = consumer / ".resoloop/plugins/demo-plugin/package"
     assert (package / "resoloop-plugin.json").is_file()
     assert [path for path in workspace_files if (package / path).exists(follow_symlinks=False)] == []
+
+
+def test_distributed_skill_name_stays_a_yaml_string(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 先頭の resonite- を除いた名前が YAML の特殊な語（true など）でも、生成は成功するので、
+    # frontmatter の name が manifest と違う型のまま黙って配布されないことを確かめる。
+    if _plugin_capable_resoloop() is None:
+        pytest.skip("plugin に対応した resoloop がありません")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Repo Create Test")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "repo-create@example.invalid")
+    work = tmp_path / "work"
+    work.mkdir()
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
+    code, out = repo_create_tests.create_repo.execute(
+        ["--name", "resonite-true", "--visibility", "private", "--kind", "plugin", "--work-dir", str(work)],
+        gh=repo_create_tests.FakeGh(),
+        push_url=str(remote),
+        workspace_root=create_workspace(tmp_path / "workspace", projects=()).root,
+    )
+    assert code == 0, out
+    repo = work / "repo"
+    manifest = json.loads((repo / "resoloop-plugin.json").read_text(encoding="utf-8"))
+    frontmatter = (repo / "skills/plugin-guide/SKILL.md").read_text(encoding="utf-8").split("---")[1]
+    assert yaml.safe_load(frontmatter)["name"] == manifest["skills"][0]["name"]
