@@ -1,0 +1,195 @@
+{
+  "definition": {
+    "candidate_id": "fix_check_doc",
+    "candidate_version": 1,
+    "definition_sha256": "6d3bff03cd158809fd7882307764a3df45f91eea0120143ab85494bd3366d794"
+  },
+  "eligibility_freeze": {
+    "counts_checked": true,
+    "definition": {
+      "candidate_id": "fix_check_doc",
+      "candidate_version": 2,
+      "definition_sha256": "1993e4285e33d8ab69c230922833063bf0cc4bf7668a85c733e49ca74dc322e9"
+    },
+    "reasons": [],
+    "shortfalls": [],
+    "verdict": "sendable",
+    "version": 1
+  },
+  "eligibility_prepare": {
+    "counts_checked": true,
+    "definition": {
+      "candidate_id": "fix_check_doc",
+      "candidate_version": 1,
+      "definition_sha256": "6d3bff03cd158809fd7882307764a3df45f91eea0120143ab85494bd3366d794"
+    },
+    "reasons": [],
+    "shortfalls": [],
+    "verdict": "sendable",
+    "version": 1
+  },
+  "format": "screening-report/v1",
+  "frozen": {
+    "definition_sha256": "1993e4285e33d8ab69c230922833063bf0cc4bf7668a85c733e49ca74dc322e9",
+    "threshold": 0.08
+  },
+  "output_dir": "/workspaces/agent-workspace/tmp/agents/jev-replay-fix-check.sp_2ezd2/replay-01",
+  "prepare_time": {
+    "review_dirs": 28,
+    "total_ms": 434
+  },
+  "splits": {
+    "calibration": {
+      "cases": 1110,
+      "eligibility": {
+        "counts_checked": true,
+        "definition": {
+          "candidate_id": "fix_check_doc",
+          "candidate_version": 1,
+          "definition_sha256": "6d3bff03cd158809fd7882307764a3df45f91eea0120143ab85494bd3366d794"
+        },
+        "reasons": [],
+        "shortfalls": [],
+        "verdict": "sendable",
+        "version": 1
+      },
+      "judged": 1108,
+      "miss_rate": {
+        "denominator": 31,
+        "numerator": 0,
+        "unevaluated_reason": null,
+        "value": 0.0
+      },
+      "not_judged": {
+        "by_reason": [
+          {
+            "code": "truth_unknown",
+            "count": 2,
+            "state": "not_sent"
+          }
+        ],
+        "total": 2
+      },
+      "predicted_read": 1077,
+      "predicted_skip": 31,
+      "reduction_rate": {
+        "denominator": 1110,
+        "numerator": 31,
+        "unevaluated_reason": null,
+        "value": 0.027927927927927927
+      },
+      "replayed": true,
+      "sent": 1108,
+      "skip_truth": {
+        "needed": 0,
+        "not_needed": 31,
+        "unknown": 0
+      },
+      "source_groups": 14,
+      "threshold": 0.08,
+      "threshold_unavailable_reason": null,
+      "timings": {
+        "check": {
+          "measured": 1108,
+          "missing": [
+            {
+              "count": 2,
+              "reason": "not sent"
+            }
+          ],
+          "total_ms": 369994
+        },
+        "prepare": {
+          "measured": 0,
+          "missing": [
+            {
+              "count": 1110,
+              "reason": "measured per review directory in prepare.json"
+            }
+          ],
+          "total_ms": 0
+        },
+        "transport": {
+          "measured": 1108,
+          "missing": [
+            {
+              "count": 2,
+              "reason": "not sent"
+            }
+          ],
+          "total_ms": 186538
+        }
+      }
+    },
+    "held_out": {
+      "cases": 1117,
+      "eligibility": {
+        "counts_checked": true,
+        "definition": {
+          "candidate_id": "fix_check_doc",
+          "candidate_version": 2,
+          "definition_sha256": "1993e4285e33d8ab69c230922833063bf0cc4bf7668a85c733e49ca74dc322e9"
+        },
+        "reasons": [],
+        "shortfalls": [],
+        "verdict": "sendable",
+        "version": 1
+      },
+      "judged": 1117,
+      "miss_rate": {
+        "denominator": 47,
+        "numerator": 0,
+        "unevaluated_reason": null,
+        "value": 0.0
+      },
+      "not_judged": {
+        "by_reason": [],
+        "total": 0
+      },
+      "predicted_read": 1070,
+      "predicted_skip": 47,
+      "reduction_rate": {
+        "denominator": 1117,
+        "numerator": 47,
+        "unevaluated_reason": null,
+        "value": 0.04207699194270367
+      },
+      "replayed": true,
+      "sent": 1117,
+      "skip_truth": {
+        "needed": 0,
+        "not_needed": 47,
+        "unknown": 0
+      },
+      "source_groups": 10,
+      "threshold": 0.08,
+      "threshold_unavailable_reason": null,
+      "timings": {
+        "check": {
+          "measured": 1117,
+          "missing": [],
+          "total_ms": 393453
+        },
+        "prepare": {
+          "measured": 0,
+          "missing": [
+            {
+              "count": 1117,
+              "reason": "measured per review directory in prepare.json"
+            }
+          ],
+          "total_ms": 0
+        },
+        "transport": {
+          "measured": 1117,
+          "missing": [],
+          "total_ms": 185410
+        }
+      }
+    }
+  },
+  "unconverted": {
+    "by_reason": [],
+    "total": 0
+  }
+}
