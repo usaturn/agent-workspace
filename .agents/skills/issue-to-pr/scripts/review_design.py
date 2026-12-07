@@ -234,11 +234,33 @@ def compose_prompt(
         "- scope: is it larger or smaller than the Issue needs",
         "- risk and reversibility: what is hard to undo, what breaks existing users",
         "- sufficiency of the evidence behind the decisions",
+        "- simplicity of the implementation the design leads to; the purpose is to make implementation mistakes and "
+        "regressions in later fixes less likely: does the design add state, branches, abstractions or a mechanism of "
+        "its own that the requirements do not need; does it keep the same decision or the same information in more "
+        "than one place, where the copies can disagree or a fix can miss one; could reusing an existing function, "
+        "removing or merging steps, or deciding in one place meet the same requirements",
+        "- design causes of repeated fixes; the purpose is to avoid a review-and-fix loop that does not converge "
+        "because the design is wrong: does the design make requirements, acceptance criteria or the defended scope "
+        "(the cases it guards against and the cases it leaves out) incompatible, so that fixing one breaks another; "
+        "is the definition of one decision or the responsibility for it spread over several places, so that a fix in "
+        "one place makes it disagree with another; does the design depend on telling apart conditions that the input "
+        "and information actually available cannot distinguish, so that it holds only by adding one exception after "
+        "another",
         "",
         "Report a concern only when an alternative is substantially better, or when the current design cannot meet "
         "the requirements. Do not report design taste, wording, or details the Spec explicitly leaves to the "
         "builder. Defects such as missing requirements, contradictions and missing acceptance criteria belong to a "
         "later Spec review; do not report them unless they come from the design itself.",
+        "The simplicity and repeated-fix points are judged by the same rule; having them on the list is not a "
+        "reason to ask for a change. Report such a concern only when concrete evidence shows the cause, for example "
+        "facts you can check in the Issue, the Spec, the code, rules or documents of the repository, or the context "
+        "from the caller: say in problem and evidence which complexity or design cause leads to which defect or "
+        "repeated fix, and in alternative why the simpler or changed design avoids it. When you find such a cause of "
+        "repeated fixes, compare a simpler or changed design that still meets the Issue, not only a design that keeps "
+        "adding branches or exceptions. Do not treat fewer lines or avoiding abstraction as a goal, and do not use "
+        "simplicity as a reason to drop a requirement, a safety property or an existing guard. Do not report a worry "
+        "about the future that has no such evidence, and do not ask the design to cover every unknown input or state "
+        "or to guarantee that fixes converge.",
         "",
         "severity: blocking = the current design cannot meet the requirements of the Issue; worth_considering = a "
         "substantially better alternative exists.",
