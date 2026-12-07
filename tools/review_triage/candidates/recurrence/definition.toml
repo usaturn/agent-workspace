@@ -1,0 +1,63 @@
+format_version = 1
+candidate_id = "recurrence"
+candidate_version = 1
+skipped_work = "レビュー修正ループで修正を push した時点に、次のサイクルでも追加修正が要るかを予測し、根本原因の調査を前倒しする候補を選ぶ作業"
+truth_source = "existing_records"
+threshold = 0.5
+evaluation = """
+対象は screening_recurrence prepare の出力（2 サイクル目以降で修正を push した時点、1 ケース 1 問）。
+正解は同じ run の直後のサイクルで、fixes_pushed なら needed、no_fix_needed なら not_needed、それ以外は unknown。
+比較集合 H は held_out のうち正解既知で、recurrence-baseline.json に同じ case_id があるケース。件数 N とする。
+Jev の予測は screening.predict_skip（noul >= threshold で read = 前倒し候補）、基準線は recurrence-baseline.json の prediction。
+両者とも TP=read かつ needed、FP=read かつ not_needed、FN=skip かつ needed、TN=skip かつ not_needed を H で数える。
+主指標は前倒し候補の的中率 TP/(TP+FP)。前倒し候補率 (TP+FP)/N と取りこぼし FN も記録する。率は分子・分母を残し、分母 0 は未評価。
+H 内で Jev の予測を得られなかったケースは未判定として件数と理由を残し、H から除かない。正解不明・入力不足は負例にしない。
+閾値は calibration の保存済みの noul だけで、候補 0.3・0.5・0.7 から選ぶ（再送しない）。
+calibration の正解既知のケースで、予測陽性（TP+FP）が 10 件以上、FN が基準線の FN 以下、前倒し候補率が基準線の候補率以下の候補のうち、
+的中率が最大のものを選ぶ。同点なら小さい閾値。
+その条件を満たす候補が無ければ、予測陽性が 10 件以上の候補のうち FN が最小のものを選び、同点なら的中率が大きいもの、さらに同点なら小さい閾値。
+予測陽性が 10 件以上の候補が無ければ 0.3 を選ぶ。
+閾値を変えたら candidate_version を上げてから freeze し、凍結後は質問・閾値・基準・held_out の集合を変えない。
+"""
+acceptance = """
+次の順に判定し、最初に当たった結論で終える。各段階で評価しなかった条件は「評価せず」と記録する。
+段階 1（送信前、prepare の出力で判定）:
+E. prepare の除外のうち、入力元（レビュー記録・確認済み一覧・checkout・git diff）を参照できなかったことによる入力不足や読めない記録について、
+   正解既知のケースが増えないこと（直後のサイクルの記録が無い、未完了など）を記録で確かめられた。
+   確かめられないものが 1 件でもあれば、実行上の阻害要因として未判定（評価完了にしない）。
+A. eligibility が sendable（calibration の正例・負例が各 20 件以上、held_out の正例・負例が各 30 件以上）
+B1. H で基準線の予測陽性（TP+FP）が 10 件以上
+   E を満たし、A か B1 を満たさなければデータ待ち。送信も freeze もせず、C・D・B2・1〜3 は評価しない。
+段階 2（calibration の送信・閾値の選定・freeze・held_out の送信の後）:
+C. H の全件で Jev の予測が得られた（未判定 0 件。未判定があれば件数と理由を H に残したまま別記する）
+D. 最終の定義から計算した definition_sha256 が freeze.json と report.json の frozen の値に一致する
+   C か D を満たさなければ、実行上の阻害要因として未判定（データ待ち・No-go に置き換えず、評価完了にしない）。
+B2. H で Jev の予測陽性（TP+FP）が 10 件以上。満たさなければデータ待ち（C を満たした後にだけ評価する）
+段階 3（A〜E を満たした場合）: 次の 1〜3 をすべて満たせば Go、どれかを満たさなければ No-go。
+1. H での Jev の的中率が基準線の的中率より大きい（同じ値は満たさない）
+2. H での Jev の FN が基準線の FN 以下
+3. H での Jev の前倒し候補率が基準線の前倒し候補率以下
+"""
+
+[question]
+instructions = """
+レビュー修正ループで、あるサイクルの指摘を受けて修正を push した時点の情報です。
+findings はこのサイクルで確認済みの指摘（id・verdict・locations・property）の JSON です。
+fixed_files はこのサイクルの修正で変更したファイル、previous_finding_files は前のサイクルの指摘が参照したファイルです。
+この修正の後の次のサイクルのレビューでも、修正が必要な指摘が出て追加の修正を push することになりそうかを判断してください。
+今回の修正が指摘の原因を直しきれていない、同じ箇所や同じ性質の問題が繰り返されているなど、追加の修正が要りそうなら「はい」です。
+指摘が局所的で今回の修正で解消していそうなら「いいえ」です。
+「はい」は、次のサイクルでも追加修正が要ることを表します。
+"""
+
+[question.criteria]
+true = "次のサイクルでも修正が必要な指摘が出て、追加の修正を push することになりそう"
+false = "今回の修正で指摘は解消し、次のサイクルでは追加の修正が要らなそう"
+
+[required.calibration]
+positive = 20
+negative = 20
+
+[required.held_out]
+positive = 30
+negative = 30
