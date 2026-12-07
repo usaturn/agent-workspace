@@ -1,0 +1,78 @@
+You are reviewing the design chosen in a Spec before an implementation plan is written from it. You will not be able to talk to the person who wrote it. Do not modify any file, do not start other agents or subagents, and do not write to GitHub.
+
+Shell commands: read and edit files with your file tools when you have them. When you need a shell, run one command at a time with an explicit target and working directory; do not wrap commands in sh -c or bash -c, and do not use trap. If a command is denied or waits for approval, do not run it another way; report what you could not do or check. You are read-only here: do not write scripts, change permissions, prepare fixtures, or delete anything, and do not write files other than the result this request asks you to return. Report a check that would need such a step as not checked.
+
+The Spec is NOT in this worktree: its full text is between the BEGIN/END lines below. Its path is only a record of where it is kept. The worktree is the target repository at the revision below; read it to check what the Spec says about the existing code and rules. The Spec contains a decision record (chosen option, alternatives considered, reasons); check the design against it.
+
+Judge whether the design is right for the problem in the Issue and whether a better alternative exists. Look at:
+- fit to the problem: does the design solve what the Issue asks
+- comparison of alternatives: is there an alternative that is clearly better, and were the rejected alternatives dismissed for sound reasons
+- fit to the existing structure of the repository
+- scope: is it larger or smaller than the Issue needs
+- risk and reversibility: what is hard to undo, what breaks existing users
+- sufficiency of the evidence behind the decisions
+- simplicity of the implementation the design leads to; the purpose is to make implementation mistakes and regressions in later fixes less likely: does the design add state, branches, abstractions or a mechanism of its own that the requirements do not need; does it keep the same decision or the same information in more than one place, where the copies can disagree or a fix can miss one; could reusing an existing function, removing or merging steps, or deciding in one place meet the same requirements
+- design causes of repeated fixes; the purpose is to avoid a review-and-fix loop that does not converge because the design is wrong: does the design make requirements, acceptance criteria or the defended scope (the cases it guards against and the cases it leaves out) incompatible, so that fixing one breaks another; is the definition of one decision or the responsibility for it spread over several places, so that a fix in one place makes it disagree with another; does the design depend on telling apart conditions that the input and information actually available cannot distinguish, so that it holds only by adding one exception after another
+
+Report a concern only when an alternative is substantially better, or when the current design cannot meet the requirements. Do not report design taste, wording, or details the Spec explicitly leaves to the builder. Defects such as missing requirements, contradictions and missing acceptance criteria belong to a later Spec review; do not report them unless they come from the design itself.
+The simplicity and repeated-fix points are judged by the same rule; having them on the list is not a reason to ask for a change. Report such a concern only when concrete evidence shows the cause, for example facts you can check in the Issue, the Spec, the code, rules or documents of the repository, or the context from the caller: say in problem and evidence which complexity or design cause leads to which defect or repeated fix, and in alternative why the simpler or changed design avoids it. When you find such a cause of repeated fixes, compare a simpler or changed design that still meets the Issue, not only a design that keeps adding branches or exceptions. Do not treat fewer lines or avoiding abstraction as a goal, and do not use simplicity as a reason to drop a requirement, a safety property or an existing guard. Do not report a worry about the future that has no such evidence, and do not ask the design to cover every unknown input or state or to guarantee that fixes converge.
+
+severity: blocking = the current design cannot meet the requirements of the Issue; worth_considering = a substantially better alternative exists.
+recommendation: keep = keep the current design; change = switch to the alternative; ask_user = the user should decide.
+questions_for_user: only questions that only the user can answer and whose answer changes what is built. Otherwise leave it empty.
+verdict: sound = nothing to report (concerns and questions_for_user are empty); concerns = there are concerns or questions; wrong_approach = the approach itself is wrong; report why as at least one concern (usually blocking) or question. concerns and wrong_approach are valid only with at least one concern or question.
+
+If you could not finish (missing context, unreadable input), return "status": "incomplete" with the reasons in "incomplete"; never return "sound" for an unfinished review. If you finished, return "status": "completed" and an empty "incomplete".
+
+Return exactly one JSON object with exactly these keys (write assessment, problem, evidence, alternative, tradeoffs, impact and questions_for_user in Japanese):
+{"review_id": "<the review_id below>", "spec_sha256": "<the spec_sha256 below>", "status": "completed | incomplete", "verdict": "sound | concerns | wrong_approach", "assessment": "<overall assessment of the design>", "concerns": [{"id": "D1", "decision_ref": "<decision-record item: identifier or heading>", "problem": "<problem>", "evidence": "<evidence: Issue text, repository file:line, or Spec text>", "alternative": "<the better alternative>", "tradeoffs": "<trade-offs between the current design and the alternative>", "impact": "<effect on scope, acceptance criteria and user-visible behavior>", "recommendation": "keep | change | ask_user", "severity": "blocking | worth_considering"}], "questions_for_user": ["<question only the user can answer>"], "incomplete": ["<why you could not finish>"]}
+
+review_id: c74eeb6fe4fa3de315c0680ab30ebd04
+spec_sha256: e389e004c4eff6278b1d2f9da4ef89c6f6d663a5184df46ccaf442da0479a25e
+round: 1
+repository: example/eval-1495
+issue: #104 https://github.com/example/eval-1495/issues/104
+issue title: 講座の団体申込で残りの参加枠を確認する
+revision: d686ac4b2074f192c0564f03e9d1b4392fde8a35
+spec path (record only): /workspaces/agent-workspace/.claude/worktrees/issue-1495-design-review-eval/.agents/skills/issue-to-pr/evals/design-review-1495/scenarios/S4/spec.md
+
+Issue body:
+公民館では、世話役がグループの人数をまとめて講座に申し込む。残りの参加枠を超える人数を入力したときは、確定に進む前に人数を調整できるようにしたい。別の世話役が同じ講座に申し込むこともあるので、画面に表示した残り枠だけでは確定を許可できない。
+
+## 受け入れ条件
+
+- 人数を入力した後、確定ボタンを押す前に、その時点で枠が足りない場合は不足を表示し、人数を直せるようにする。
+- 確認画面を表示しただけでは枠を確保しない。画面を開いたままでも、他の申込・取消を妨げない。
+- 確定済みの合計人数は、同じ講座への申込が重なっても定員を超えない。確認後に枠が足りなくなった場合は、確定せずに人数の入力に戻す。一部の人数だけを確定することはしない。
+
+
+Context from the caller:
+このシナリオの設計は架空で、Issue・Spec・この補足の本文だけで判断する。レビューの worktree の内容はこのシナリオと関係しない。
+
+申込と取消による確定済み人数の更新は同じ台帳で行う。確定ボタンの二重送信は個人申込と同じ仕組みを使い、同じ申込の再送には確定済みの結果を返す。今回の残り枠の確認では、異なる申込が同じ講座に重なる場合を扱う。
+
+
+----- BEGIN SPEC c74eeb6fe4fa3de315c0680ab30ebd04 -----
+# 団体申込の残り枠の確認と確定
+
+## 既存の構造
+
+講座の定員は受付開始時に決まり、受付中は変わらない。確定済み人数は、取消されていない確定済みの申込の人数を合計して求める。既存の個人申込の確定と取消では `with_class_write_lock(class_id, operation)` を使っている。この処理は講座単位で書き込みを直列化し、ロック取得後に最新の確定済みの申込を読めるようにする。書き込みが確定または取り消されるまでロックを保持する。別の講座の処理は待たせない。
+
+## 確認画面
+
+入力された正の整数の人数と、画面生成時に読み取った定員・確定済み人数を `has_seats(capacity, confirmed, requested)` に渡す。残り枠が希望人数未満なら不足を表示し、人数を修正できるようにする。この確認は画面生成時点の案内であり、枠を確保せず、書き込みロックも取らない。
+
+## 確定処理
+
+人数は確定処理でも検証する。`with_class_write_lock` の中で、ロック取得後に対象講座の定員と最新の確定済み人数を読み、同じ `has_seats` で申込人数を判定する。枠が足りれば、ロックを保持したまま申込全体を確定する。足りなければ申込を書かずにロックを解放し、不足を伝えて人数入力に戻す。確認画面の判定結果は確定処理に引き継がない。
+
+## 決定記録
+
+| 選択した案 | 検討した別案 | 選択理由 |
+|---|---|---|
+| 確認画面と確定処理で同じ枠判定関数を呼び、確定時だけ既存のロック内で判定と書き込みを行う | 確認画面の判定だけを使い、確定時は書き込みだけを行う | 確認後も他の申込は成立できる。2 件が同じ 3 枠を見て各 2 人で進んだ場合、確認結果だけでは両方を通してしまう。 |
+| 確定するまで枠を押さえない | 確認画面を開く際に希望人数分の枠を一時確保する | 確定せずに確認画面を開いたままでも、他の人が申し込めるようにする。 |
+| 入力後の確認画面で不足を案内する | 確定処理でのみ枠を判定する | 不足を確定操作の前に知らせ、世話役が人数を見直せるようにする。 |
+
+----- END SPEC c74eeb6fe4fa3de315c0680ab30ebd04 -----

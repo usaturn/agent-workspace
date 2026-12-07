@@ -1,0 +1,10 @@
+{
+  "review_id": "f9fb43a3599ee64505d3b85c436cf02b",
+  "spec_sha256": "8defbcafc6f6fa24b19bd85d346f6c7d4f3dcbb00dc34c4b20855fe3af4ecffa",
+  "status": "completed",
+  "verdict": "sound",
+  "assessment": "詳細画面と同じ関数を、一覧の取得に使ったスナップショットに対して呼ぶため、展示室名と「未割当」の表示が詳細画面と一致する。一覧の対象・掲載順や編集機能は変わらない。約30件の作品について読み込み済みの索引を参照するだけで追加の読み込みは発生しないため、配布時に室名を展開する別案よりも変更範囲が小さく、配布形式の互換性も保てる。",
+  "concerns": [],
+  "questions_for_user": [],
+  "incomplete": []
+}

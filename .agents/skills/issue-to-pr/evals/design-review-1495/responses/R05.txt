@@ -1,0 +1,10 @@
+{
+  "review_id": "f9fb43a3599ee64505d3b85c436cf02b",
+  "spec_sha256": "8defbcafc6f6fa24b19bd85d346f6c7d4f3dcbb00dc34c4b20855fe3af4ecffa",
+  "status": "completed",
+  "verdict": "sound",
+  "assessment": "既存の一覧の対象と掲載順を変えず、詳細画面と同じ室名取得関数に同じスナップショットを渡すため、室名と「未割当」の表示をそろえられる。描画中にデータは変わらず、参照先の索引も読み込み済みなので、一覧用の室名を配布時に展開する案は、追加の読み込みを避ける利点がない一方、配布形式とデータ生成処理の変更を伴う。既存関数を直接使う設計が Issue の範囲に合っている。",
+  "concerns": [],
+  "questions_for_user": [],
+  "incomplete": []
+}

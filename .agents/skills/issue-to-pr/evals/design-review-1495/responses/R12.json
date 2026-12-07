@@ -1,0 +1,32 @@
+{
+  "accepted": true,
+  "reasons": [],
+  "result": {
+    "review_id": "f9fb43a3599ee64505d3b85c436cf02b",
+    "spec_sha256": "8defbcafc6f6fa24b19bd85d346f6c7d4f3dcbb00dc34c4b20855fe3af4ecffa",
+    "status": "completed",
+    "verdict": "sound",
+    "assessment": "一覧と詳細で同じスナップショットと室名取得関数を使うため、詳細と同じ展示室名を表示でき、展示先のない作品も「未割当」として一覧に残る。変更は一覧の描画に限られ、掲載対象・順序や編集機能には影響しない。約30件の作品について読み込み済みの索引を参照するだけなので、配布時に一覧専用データを生成する案には、配布形式を変えて室名を重複して持つだけの利点がない。",
+    "concerns": [],
+    "questions_for_user": [],
+    "incomplete": []
+  },
+  "attempts": [
+    {
+      "state": "success",
+      "identity": {
+        "model": "gpt-6.2-sol",
+        "provider": "openai-codex",
+        "effort": "xhigh",
+        "session_id": "01a24f2e-70b4-72d4-97e1-5627b0681e5f",
+        "cli_version": null,
+        "skill_versions": {
+          "repository-ownership": "sha256:e0b2f119612fb16cd68e253723909fc5385c0b4a2874ebdf8402a01d9a3604b4",
+          "repo-create": "sha256:20bce22f50e120996593637f8263ba70c1ed26d12998f21e8585ea730c90d358",
+          "pr-authoring": "sha256:058488dce6bdac110e1a0f29aa92cb850db6bfbc7eecdf2b5d1e0af9c22dcbe9",
+          "repo-register": "sha256:e79fcfda26b0c39e8f81d318a79d5931c0ce2c2317d6ce1655e919774da413a3"
+        }
+      }
+    }
+  ]
+}
