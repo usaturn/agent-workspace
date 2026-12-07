@@ -90,6 +90,7 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 | `external-tool-python` | Resonite と連携する外部ツール。Python 3.14 以上・uv | `./scripts/verify.sh` |
 | `world` | Resonite のワールド。シーン用の所有 root と制作ガイド | `./scripts/verify.sh` |
 | `item` | Resonite のアイテム・ワールド内ツール。独立した item root と制作・再利用ガイド | `./scripts/verify.sh` |
+| `plugin` | ResoLoop プラグインの source リポジトリ | `./scripts/verify.sh` |
 
 - `--kind world` / `--kind item` は作品ごとに 1 つのリポジトリを作る。Dev Container の公開版 `resoloop` と uv を使い、生成時に `resoloop init` で設定・Flux・同梱スキルを用意する。制作済みの checkout に対して init をやり直さない。
 - 作成後、制作を始める場合は別の作業として `repo-register` で登録し、生成された `docs/production.md` に沿って常設の studio worktree を用意する。`resoloop init` が表示する直接の diff・apply は使わず、AW の `studio_worktree.py run` を使う。オフライン検証は `./scripts/verify.sh`。実機での操作・保存は別に確認する。
@@ -97,6 +98,10 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 - 外部ツールの検証入口は、最初に `./scripts/check-common.sh` で、空白の誤りと、`.gitignore` の対象なのに追跡されているファイル（認証情報・`.resoloop/` の state・生成物）を検査する。ほかの言語の雛形は、`external-tool-<言語>`（`base = "external-tool"`）として足し、`scripts/verify.sh` で `check-common.sh` の後に言語の検査を続ける。
 - `external-tool-python` は生成時に `uv lock` と `uv sync` を実行するため、ネットワークが必要。リポジトリ名から配布名と import 名を作り、末尾の区切り文字と import 名の数字始まりを補正する。配布名は依存の配布名との重複を、import 名は Python の予約語・ソフトキーワード、起動時に読み込まれる名前、雛形の最上位のディレクトリ名、検証用の Python 環境で見つかるモジュール名との重複を避ける。実際の名前の対応は生成した `docs/development.md` に書く。
 - 試作から独立したリポジトリへ移す手順は [references/external-tool-migration.md](references/external-tool-migration.md)。
+- `--kind plugin` では、プラグイン名・コマンド名・スキル名にリポジトリ名をそのまま使う。名前は英小文字・数字・`-` の 2〜40 文字で、本体のコマンド名・同梱スキル名と重複せず、`resonite-` で始まらないものに限る。規則に合わない名前は、GitHub でのリポジトリ作成前（雛形の生成時）に `resoloop` が拒否する。
+- 生成と検証にはプラグイン対応の `resoloop` が必要。Dev Container では `.devcontainer/install-resoloop-toolchain.bash` が `usaturn/resoloop` の `main` をビルドして導入する。
+- Git URL から導入する場合は指定した commit のツリー全体、ローカルから導入する場合は追跡済みファイルと Git に無視されない未追跡ファイルがパッケージに入る。`.gitignore` で除外している `.claude/`・`.agents/` や生成物は追跡しない。
+- 導入先（consumer）はプラグインのリポジトリの外に作る。導入先へのプラグインの導入・更新・除去の運用はこのスキルでは扱わない。
 
 ## ほかのスキル・profile が使うインターフェース
 
