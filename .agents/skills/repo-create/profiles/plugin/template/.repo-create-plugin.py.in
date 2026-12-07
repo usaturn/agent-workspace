@@ -1,0 +1,40 @@
+"""Check the generated plugin with resoloop before the repository is created, then remove this script."""
+
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+NAME = "{{name}}"
+SCRIPT = Path(__file__).resolve()
+ROOT = SCRIPT.parent
+GIT = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null"]
+AUTHOR = ["-c", "user.name=repo-create check", "-c", "user.email=repo-create@example.invalid"]
+
+
+def run(argv: list[str], cwd: Path) -> None:
+    result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+    if result.returncode:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise SystemExit("plugin check failed: " + " ".join(argv[:3]))
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="repo-create-plugin-") as tmp:
+        source = Path(tmp) / "source"
+        shutil.copytree(ROOT, source, symlinks=True, ignore=shutil.ignore_patterns(SCRIPT.name))
+        run([*GIT, "init", "--quiet", "--template=", "-b", "main"], source)
+        run([*GIT, "add", "-A"], source)
+        run([*GIT, *AUTHOR, "commit", "--quiet", "-m", "check"], source)
+        commit = subprocess.run(
+            [*GIT, "rev-parse", "HEAD"], cwd=source, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        consumer = Path(tmp) / "consumer"
+        run(["resoloop", "init", str(consumer)], Path(tmp))
+        run(["resoloop", "plugin", "install", source.as_uri(), "--ref", commit, "--project", str(consumer)], Path(tmp))
+        run(["resoloop", "--project", str(consumer), NAME], Path(tmp))
+    SCRIPT.unlink()
+
+
+main()

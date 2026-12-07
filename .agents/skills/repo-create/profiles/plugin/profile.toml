@@ -1,0 +1,3 @@
+description = "ResoLoop プラグインの source リポジトリ"
+verify = "./scripts/verify.sh"
+post_generate = [["uv", "run", "--no-project", "--python", "3.14", "python", ".repo-create-plugin.py.in"]]

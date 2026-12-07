@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "description": "{{name}}: a ResoLoop plugin.",
+  "resoloop": { "minVersion": "0.2.0" },
+  "commands": [
+    {
+      "name": "{{name}}",
+      "description": "Prints a greeting and the arguments it received.",
+      "program": "./bin/plugin-command"
+    }
+  ],
+  "skills": [
+    { "name": "{{name}}", "path": "skills/plugin-guide" }
+  ],
+  "recipes": [
+    {
+      "name": "card",
+      "path": "recipes/card.json",
+      "prototype": "card",
+      "purpose": "A Slot with a RectTransform and a Text.",
+      "parameters": { "key": "Unique stable key prefix (also the default Slot name)." }
+    }
+  ]
+}
