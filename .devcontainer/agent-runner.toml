@@ -7,7 +7,7 @@ runtime = "claude-code"
 command = ["claude"]
 model = "opus"
 effort = "xhigh"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Devin の SWE-2.1 は tier（medium・high・max）を --model の UID で選ぶ。tier は effort の軸なので名の effort の段に置く。
 # 3 つは同じ model_key で同じモデルとして扱う（同じ役割には並べられるが、exclude_same_model_as の役割間では重複拒否する）。
@@ -16,21 +16,21 @@ runtime = "devin"
 command = ["devin"]
 model = "swe-2-1-max"
 model_key = "swe-2-1"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.devin_swe2_high]
 runtime = "devin"
 command = ["devin"]
 model = "swe-2-1-high"
 model_key = "swe-2-1"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.devin_swe2_medium]
 runtime = "devin"
 command = ["devin"]
 model = "swe-2-1-medium"
 model_key = "swe-2-1"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # SWE-2 Flash は SWE-2 と別のモデル族（devin models list の swe-2-flash）なので、model_key を分ける。
 # effort は max だけを定義する（#1279）。
@@ -39,7 +39,7 @@ runtime = "devin"
 command = ["devin"]
 model = "swe-2-flash-max"
 model_key = "swe-2-flash"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_commandcode_deepseek4-flash_high]
 runtime = "pi"
@@ -48,7 +48,7 @@ model = "deepseek/deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "commandcode"
 effort = "high"
-env = ["HOME", "PATH", "COMMANDCODE_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "COMMANDCODE_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_commandcode_deepseek4-flash_max]
 runtime = "pi"
@@ -57,7 +57,7 @@ model = "deepseek/deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "commandcode"
 effort = "max"
-env = ["HOME", "PATH", "COMMANDCODE_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "COMMANDCODE_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_openai-codex_gpt6-sol_xhigh]
 runtime = "pi"
@@ -65,7 +65,7 @@ command = ["pigs"]
 model = "gpt-6.2-sol"
 provider = "openai-codex"
 effort = "xhigh"
-env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_xai_grok4_xhigh]
 runtime = "pi"
@@ -73,7 +73,7 @@ command = ["pixg"]
 model = "grok-4.7"
 provider = "xai"
 effort = "xhigh"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_opencode-go_glm5-flash_max]
 runtime = "pi"
@@ -81,7 +81,7 @@ command = ["pi"]
 model = "glm-5.3-flash"
 provider = "opencode-go"
 effort = "max"
-env = ["HOME", "PATH", "OPENCODE_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OPENCODE_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_opencode-go_deepseek4-flash_high]
 runtime = "pi"
@@ -90,7 +90,7 @@ model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opencode-go"
 effort = "high"
-env = ["HOME", "PATH", "OPENCODE_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OPENCODE_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_opencode-go_deepseek4-flash_max]
 runtime = "pi"
@@ -99,7 +99,7 @@ model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opencode-go"
 effort = "max"
-env = ["HOME", "PATH", "OPENCODE_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OPENCODE_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_google-vertex_gemini3-flash_high]
 runtime = "pi"
@@ -107,7 +107,7 @@ command = ["pigemf"]
 model = "gemini-3.8-flash"
 provider = "google-vertex"
 effort = "high"
-env = ["HOME", "PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_openai-codex_gpt6-terra_xhigh]
 runtime = "pi"
@@ -115,7 +115,7 @@ command = ["pigt"]
 model = "gpt-6.1-terra"
 provider = "openai-codex"
 effort = "xhigh"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_openai-codex_gpt6-astra_xhigh]
 runtime = "pi"
@@ -123,14 +123,14 @@ command = ["piga"]
 model = "gpt-6.2-astra"
 provider = "openai-codex"
 effort = "xhigh"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.claude-code_sonnet_xhigh]
 runtime = "claude-code"
 command = ["claude"]
 model = "sonnet"
 effort = "xhigh"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # claude-ollama-exec（.devcontainer/claude-ollama-exec。Rebuild で ~/.local/bin に配置）で
 # Ollama Cloud につなぐ。Ollama の実体は 2 つとも DeepSeek V4.1 Flash 1017 なので、既存の
@@ -144,7 +144,7 @@ model = "opus"
 model_key = "deepseek-v4.1-flash"
 provider = "ollama"
 effort = "high"
-env = ["HOME", "PATH", "OLLAMA_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OLLAMA_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.claude-code_ollama_sonnet_high]
 runtime = "claude-code"
@@ -153,7 +153,7 @@ model = "sonnet"
 model_key = "deepseek-v4.1-flash"
 provider = "ollama"
 effort = "high"
-env = ["HOME", "PATH", "OLLAMA_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OLLAMA_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # claude-alibaba-exec（.devcontainer/claude-alibaba-exec。Rebuild で ~/.local/bin に配置）で
 # Alibaba Cloud Model Studio の Token Plan につなぐ。モデルの対応は zshrc.txt の ccda と揃える
@@ -167,7 +167,7 @@ model = "opus"
 model_key = "qwen4-max-preview"
 provider = "alibaba"
 effort = "max"
-env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # piaq（.devcontainer/piaq。Rebuild で ~/.local/bin に配置）で Alibaba Cloud Model Studio の
 # Token Plan につなぐ。piaq は models.json の alibaba 定義と MAAS_ANTHROPIC_TOKEN を確かめ、
@@ -179,7 +179,7 @@ command = ["piaq"]
 model = "qwen4-max-preview"
 provider = "alibaba"
 effort = "max"
-env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "MAAS_ANTHROPIC_TOKEN", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # OpenDesign Go の公称 context_limit は 1048000。Pi は保守的に 328000 を使う。
 [agents.pi_opendesign-go_deepseek4-flash_high]
@@ -189,7 +189,7 @@ model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opendesign-go"
 effort = "high"
-env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_opendesign-go_deepseek4-flash_max]
 runtime = "pi"
@@ -198,7 +198,7 @@ model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opendesign-go"
 effort = "max"
-env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.claude-code_opendesign-go_deepseek4-flash_high]
 runtime = "claude-code"
@@ -207,7 +207,7 @@ model = "deepseek-v4.1-flash"
 model_key = "deepseek-v4.1-flash"
 provider = "opendesign-go"
 effort = "high"
-env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.pi_google-vertex_gemini4-argon_high]
 runtime = "pi"
@@ -215,7 +215,7 @@ command = ["pigema"]
 model = "gemini-4-argon"
 provider = "google-vertex"
 effort = "high"
-env = ["HOME", "PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # DeepInfra の reasoning_effort の上限は high で、Pi は --thinking max を high に丸めるため _max は置かない（README の「DeepSeek V4.1 Flash の推論強度」）。
 [agents.pi_deepinfra_deepseek4-flash_high]
@@ -225,7 +225,7 @@ model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 model_key = "deepseek-v4.1-flash"
 provider = "deepinfra"
 effort = "high"
-env = ["HOME", "PATH", "DEEPINFRA_TOKEN", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "DEEPINFRA_TOKEN", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # codex exec --json。model は runner が -m で渡す。Codex CLI のモデル一覧に gpt-6.2-sol がある（2026-11-18）。
 [agents.codex_openai_gpt6-sol_default]
@@ -235,7 +235,7 @@ model = "gpt-6.2-sol"
 provider = "openai"
 approval = "noninteractive"
 skill_sources = [".agents/skills", ".codex/skills"]
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Cursor Agent（agent/cursor-agent は同一バイナリへの symlink）。model は slug、auto は実測の既定。
 [agents.cursor_auto_default]
@@ -244,7 +244,7 @@ command = ["agent"]
 model = "auto"
 approval = "noninteractive"
 skill_sources = [".cursor/skills", ".claude/skills", ".agents/skills", ".codex/skills"]
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Grok-4.7 を Cursor CLI 側で明示する agent。grok-4.7-xhigh は --list-models の実在 slug。
 [agents.cursor_grok4_xhigh]
@@ -253,7 +253,7 @@ command = ["agent"]
 model = "grok-4.7-xhigh"
 approval = "noninteractive"
 skill_sources = [".cursor/skills", ".claude/skills", ".agents/skills", ".codex/skills"]
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Antigravity CLI。--effort は生成せず、起動時は model slug をそのまま渡す。
 # provider・skill_sources は指定せず、認証とスキル探索は agy の設定を使う。
@@ -264,7 +264,7 @@ model = "gemini-4-argon-high"
 model_key = "gemini-4-argon"
 effort = "high"
 approval = "noninteractive"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.agy_gemini4-hydrogen_high]
 runtime = "agy"
@@ -273,7 +273,7 @@ model = "gemini-4-hydrogen-high"
 model_key = "gemini-4-hydrogen"
 effort = "high"
 approval = "noninteractive"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Orchestrator (Argon) は Argon と Hydrogen の共同動作で、Argon 単体とは区別する。
 [agents.agy_orchestrator-argon_default]
@@ -281,7 +281,7 @@ runtime = "agy"
 command = ["agy"]
 model = "gemini-pro-orchestrator-g1-pro"
 approval = "noninteractive"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.agy_claude5-opus_high]
 runtime = "agy"
@@ -290,7 +290,7 @@ model = "claude-opus-5-5-high"
 model_key = "opus"
 effort = "high"
 approval = "noninteractive"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.agy_claude5-sonnet_high]
 runtime = "agy"
@@ -299,7 +299,7 @@ model = "claude-sonnet-5-5-high"
 model_key = "sonnet"
 effort = "high"
 approval = "noninteractive"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Carbon high は公式 catalog の選択値。アカウントでの提供状況は別途確認する。
 [agents.agy_gemini4-carbon_high]
@@ -309,7 +309,7 @@ model = "gemini-4-carbon-high"
 model_key = "gemini-4-carbon"
 effort = "high"
 approval = "noninteractive"
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Muse Code はサブスクリプションのブラウザ認証を使う。META_API_KEY は env に含めない。
 # 起動は常に --contributor-mode on --yolo。effort は指定せず CLI の既定に任せる。
@@ -319,7 +319,7 @@ command = ["muse", "exec"]
 model = "muse-wonder-1.0"
 approval = "noninteractive"
 skill_sources = [".agents/skills"]
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 [agents.muse_ember1_default]
 runtime = "muse"
@@ -327,7 +327,7 @@ command = ["muse", "exec"]
 model = "muse-ember-1.1"
 approval = "noninteractive"
 skill_sources = [".agents/skills"]
-env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # 役割の期限（#616）。pr-review の全体予算に合わせて 45 分とし、implement だけ 90 分にする。
 # fix-check は呼び出し側（review-verify の dispatch.py・review-fix-planning の run_roles.py）が 1800 秒に切り詰める。

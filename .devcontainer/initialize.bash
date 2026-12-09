@@ -18,6 +18,8 @@ if [ "${resonite_rc}" != 0 ]; then
 fi
 
 # Create required directories
+# #1510: ダウンロードキャッシュの mount 元。無いまま Docker に作らせると root 所有になり、
+# コンテナの vscode が書けないので、ここで作る。中のツール別のディレクトリは各ツールが作る。
 mkdir -p \
   "${HOME}/.codex" \
   "${HOME}/.gemini" \
@@ -31,7 +33,8 @@ mkdir -p \
   "${HOME}/.config/devin" \
   "${HOME}/.config/cursor" \
   "${HOME}/.config/muse" \
-  "${HOME}/.local/share/cursor-agent"
+  "${HOME}/.local/share/cursor-agent" \
+  "${HOME}/.local/share/agent-workspace/cache"
 
 # Create required files
 touch \

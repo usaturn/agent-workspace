@@ -4,6 +4,7 @@
 	"name": "Ubuntu",
 	// #1194: 末尾の 2 本は Windows 側の写真と managed DLL の読み取り専用 mount。
 	// 配置・検証は README の「Resonite 資材の読み取り専用 mount（#1194）」を参照。
+	// #1510: /mnt/agent-workspace-cache はダウンロードキャッシュの保持先。README の「ダウンロードキャッシュの保持（#1510）」を参照。
 	"mounts": [
 		"source=${localEnv:HOME}/.agent-workspace-xrift-mount,target=/home/vscode/.xrift,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.codex,target=/home/vscode/.codex,type=bind,consistency=cached",
@@ -20,6 +21,7 @@
 		"source=${localEnv:HOME}/.config/cursor,target=/home/vscode/.config/cursor,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.config/gcloud,target=/home/vscode/.config/gcloud,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.config/muse,target=/home/vscode/.config/muse,type=bind,consistency=cached",
+		"source=${localEnv:HOME}/.local/share/agent-workspace/cache,target=/mnt/agent-workspace-cache,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.local/share/agent-workspace/resonite/photos,target=/mnt/resonite/photos,type=bind,readonly",
 		"source=${localEnv:HOME}/.local/share/agent-workspace/resonite/managed,target=/mnt/resonite/managed,type=bind,readonly"
 	],
@@ -42,7 +44,16 @@
         // ローカル agent runner の親環境へ渡す。runner は子へ渡すだけ値を作らない（README の同じ節を参照）。
         "RESOLOOP_SCREENSHOTS_DIR": "/mnt/resonite/photos",
         "RESONITE_MANAGED_DATA_PATH": "/mnt/resonite/managed",
-        "RESOLOOP_TEXTURE_TRANSFER": "data"
+        "RESOLOOP_TEXTURE_TRANSFER": "data",
+        // #1510: ダウンロードキャッシュをホスト側（mount の下）に置き、リビルドをまたいで再利用する。
+        // runner の子へは PLAYWRIGHT_BROWSERS_PATH だけを渡す（README の「ダウンロードキャッシュの保持（#1510）」）。
+        "PLAYWRIGHT_BROWSERS_PATH": "/mnt/agent-workspace-cache/ms-playwright",
+        "npm_config_cache": "/mnt/agent-workspace-cache/npm",
+        "YARN_GLOBAL_FOLDER": "/mnt/agent-workspace-cache/yarn-berry",
+        "COREPACK_HOME": "/mnt/agent-workspace-cache/corepack",
+        "NUGET_PACKAGES": "/mnt/agent-workspace-cache/nuget/packages",
+        "NUGET_HTTP_CACHE_PATH": "/mnt/agent-workspace-cache/nuget/http-cache",
+        "UV_CACHE_DIR": "/mnt/agent-workspace-cache/uv"
     },
 	"initializeCommand": "/bin/bash .devcontainer/initialize.bash",
 	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile

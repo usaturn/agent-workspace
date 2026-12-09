@@ -46,6 +46,7 @@ _PYTEST_ENV_NAMES = frozenset(
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
         "XDG_RUNTIME_DIR",
+        "PLAYWRIGHT_BROWSERS_PATH",
     }
 )
 _PYTEST_ENV_PREFIXES = ("LC_",)
