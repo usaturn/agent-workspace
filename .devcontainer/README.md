@@ -618,7 +618,11 @@ ResoLoop が読む次の変数も、この導入手順では設定しない。
 ### 導入に失敗したとき
 
 .NET SDK はイメージの作成時に feature で入れる。Blender もイメージ（`.devcontainer/Dockerfile`）の作成時に apt で入れる。
-feature または Blender の apt による導入が失敗すると、Dev Container の作成自体が止まる。
+apt のパッケージ一覧の更新、または Blender とその依存パッケージのダウンロードに失敗した場合は、
+警告を出し、Blender の無いイメージで Dev Container の作成と `prepare` を続ける。
+Blender が無いことは postCreate のツール確認で `blender: FAILED` として通知され、最後にも `ERROR` が出る。
+Blender の無い層もキャッシュされるため、取得し直すには **Dev Containers: Rebuild Container Without Cache** を実行する。
+パッケージの展開・設定に失敗した場合はイメージのビルドが止まる。feature の失敗時も Dev Container の作成は止まる。
 
 `install_beforehand.bash` の
 「Installing the ResoLoop toolchain (checking Blender / ResoLoop CLI from usaturn/resoloop main / Flux-SDK)」では、
@@ -637,7 +641,8 @@ ResoLoop の取得・ビルド・導入に失敗しても、公開版には切�
 作業を続けられない理由として Issue #1484 に書く。
 
 `blender: FAILED` のときは、スクリプトの再実行では直らない。Blender はイメージで入るので、
-Dev Containers: Rebuild Container でコンテナを作り直す。postCreate の最後の `ERROR` も同じことを案内する。
+**Dev Containers: Rebuild Container Without Cache** でコンテナを作り直す。
+postCreate の最後の `ERROR` も同じことを案内する。
 
 ResoLoop CLI や Flux-SDK の導入をやり直すには、利用者が bwrap の sandbox の外の端末で、
 ワークスペースの root から次を実行する。スクリプトが `/usr/local/bin` の入口のラッパーの作成に `sudo` を使うので、

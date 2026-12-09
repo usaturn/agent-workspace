@@ -1006,7 +1006,7 @@ step "Installing the ResoLoop toolchain (checking Blender / ResoLoop CLI from us
 # コンテナの停止・起動ではツールが残るため作成時だけ導入し、入れ直しには単体のスクリプトを使う。
 if [ "$AFTER_CREATE" -eq 1 ]; then
     if ! bash .devcontainer/install-resoloop-toolchain.bash; then
-        warn "The ResoLoop toolchain installation failed; continuing. Retry with: bash .devcontainer/install-resoloop-toolchain.bash (add --ref <branch> to build another usaturn/resoloop branch, or --published for the NuGet 0.2.0); if the blender line is FAILED, rebuild the Dev Container instead (Blender is installed in the image from .devcontainer/Dockerfile)"
+        warn "The ResoLoop toolchain installation failed; continuing. Retry with: bash .devcontainer/install-resoloop-toolchain.bash (add --ref <branch> to build another usaturn/resoloop branch, or --published for the NuGet 0.2.0); if the blender line is FAILED, rebuild the Dev Container without cache instead (Dev Containers: Rebuild Container Without Cache) (Blender is installed in the image from .devcontainer/Dockerfile)"
         RESOLOOP_TOOLCHAIN_FAILED=1
     fi
 else
@@ -1061,5 +1061,5 @@ install_agy_superpowers
 
 # agy の処理を止めず、ResoLoop の導入失敗を postCreate の成功扱いにしない。
 if [ "$RESOLOOP_TOOLCHAIN_FAILED" -eq 1 ]; then
-    fail "The ResoLoop toolchain installation failed (see the [resoloop-toolchain] lines above). Retry with: bash .devcontainer/install-resoloop-toolchain.bash (add --ref <branch> to build another usaturn/resoloop branch, or --published for the NuGet 0.2.0); if the blender line is FAILED, rebuild the Dev Container instead (Blender is installed in the image from .devcontainer/Dockerfile)"
+    fail "The ResoLoop toolchain installation failed (see the [resoloop-toolchain] lines above). Retry with: bash .devcontainer/install-resoloop-toolchain.bash (add --ref <branch> to build another usaturn/resoloop branch, or --published for the NuGet 0.2.0); if the blender line is FAILED, rebuild the Dev Container without cache instead (Dev Containers: Rebuild Container Without Cache) (Blender is installed in the image from .devcontainer/Dockerfile)"
 fi

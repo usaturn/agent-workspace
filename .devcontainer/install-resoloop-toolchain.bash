@@ -122,12 +122,12 @@ check_dotnet_runtime_11() {
 check_blender() {
     # Blender は Dev Container のイメージ（.devcontainer/Dockerfile）で入れる（#1509）。ここでは確認だけを行う。
     if ! location="$(command -v blender)"; then
-        reason='blender not found on PATH; it is installed in the Dev Container image (.devcontainer/Dockerfile), rebuild the Dev Container'
+        reason='blender not found on PATH; it is installed in the Dev Container image (.devcontainer/Dockerfile), rebuild the Dev Container without cache (Dev Containers: Rebuild Container Without Cache)'
         return 1
     fi
     if ! run_logged blender --background --factory-startup --python-exit-code 1 \
         --python-expr 'import bpy, numpy, ctypes; assert bpy.app.background; ctypes.CDLL("libEGL.so.1"); ctypes.CDLL("libGL.so.1")'; then
-        reason='blender headless check failed (bpy, NumPy, EGL or GL); these come from the Dev Container image (.devcontainer/Dockerfile), rebuild the Dev Container'
+        reason='blender headless check failed (bpy, NumPy, EGL or GL); these come from the Dev Container image (.devcontainer/Dockerfile), rebuild the Dev Container without cache (Dev Containers: Rebuild Container Without Cache)'
         return 1
     fi
     local output line
