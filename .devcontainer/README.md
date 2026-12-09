@@ -588,7 +588,9 @@ WSL2 ホストの `${HOME}/.local/share/agent-workspace/cache` を、コンテ�
 そのキャッシュを postCreate で消す既存の方針（#913）は変えない。
 
 agent runner が全 agent の子プロセスへ渡すのは、表のうち `PLAYWRIGHT_BROWSERS_PATH` だけである。
-ほかのツールは runner の子プロセスでは既定の場所を使う。
+ほかのツールは runner の子プロセスでは既定の場所（uv なら `~/.cache/uv`）を使い、必要なら取り直す。
+sandbox 内で `/mnt/agent-workspace-cache` に書き込めるかは agent ごとに異なり、
+ほかの 6 変数を渡すと書き込みが拒否され、ツールが失敗することがあるためである。
 RED の確認で実行する pytest は runner とは別経路で `PLAYWRIGHT_BROWSERS_PATH` を受け取る。
 この経路では従来から `UV_CACHE_DIR` も渡すため、uv は表のパスを使う。
 
@@ -612,6 +614,9 @@ uv はハードリンクを作れず、既定のフォールバックでファ�
    printenv PLAYWRIGHT_BROWSERS_PATH npm_config_cache YARN_GLOBAL_FOLDER COREPACK_HOME NUGET_PACKAGES NUGET_HTTP_CACHE_PATH UV_CACHE_DIR
    du -sh /mnt/agent-workspace-cache/*
    ```
+
+   runner の子プロセスでも `printenv PLAYWRIGHT_BROWSERS_PATH` を実行し、
+   `/mnt/agent-workspace-cache/ms-playwright` が表示されることを確認する。
 
 3. postCreate のログで、2 回目は Chromium や npm・Yarn・NuGet の取得済みパッケージが
    再ダウンロードされていないことを確認する。各ログから `prepare` の開始・終了時刻を記録し、
