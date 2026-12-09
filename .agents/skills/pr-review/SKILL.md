@@ -43,7 +43,8 @@ PR 全体の差分を隔離 worktree で読み、検証した指摘を助言と�
 - Codex は `--model-name` を渡さず、helper が現在の `CODEX_THREAD_ID` の rollout から確定する。未完の末尾だけを無視し、壊れた完了行・モデル欠落は拒否する。
 - agy には 3 つの経路がある。runner の試行の中では `--request` を必ず渡し、`--request` が無ければ helper は runtime を問わず記録・セッションを作る前に拒否する。外部担当では `--model-name` を通常省略し、helper が同じ attempt の stdout 先頭 `init`（`init.model` と top-level `conversation_id`）から実測 model と会話 ID を観測して使う。明示した `--model-name` は観測値と一致しなければ拒否され、init を観測できなければ failed になる。設定の model・自己申告・最新ログの探索で観測を代用しない。司令塔自身の自己レビューは `--request` の代わりに `--self-review-planning` を渡し（上の「実行時の共通規則」）、単独の `/pr-review` でも `--request` は渡さない。どちらの司令塔の経路でも、`--model-name` には利用者がその時点で伝えた slug だけを渡し、無ければ省く（`agy-unobserved` で保存する）。
 - `prepare` の `--runtime` は、`--request` がある外部担当なら `review_run.py` の `PREPARE_RUNTIMES`、`--request` が無い司令塔の経路なら `.agents/scripts/controller_runtimes.py` の登録で検査される。
-- Codex・agy 以外の runtime は、現在提示された正確な model ID だけを `--model-name` に渡す。系列名・過去成果・設定から推測しない。未知の provider / effort / session / CLI は unknown、未計測の待ちは null。設定のrequested値をactualに写さない。
+- 外部担当の Muse では `--runtime muse --request <現在の試行の request.json>` を渡し、`--model-name` は通常省略する。helper は同じ試行の `run.lifecycle.started` と同じ run の `run.model.configured` からモデル・セッションを読む。モデル名を明示した場合は観測値との一致が必要。結果の受け取りでは、停止した同じ試行の `run.usage` から runner が記録したモデルと、保存成果を照合する。
+- Codex・agy・Muse 以外の runtime は、現在提示された正確な model ID だけを `--model-name` に渡す。系列名・過去成果・設定から推測しない。未知の provider / effort / session / CLI は unknown、未計測の待ちは null。設定のrequested値をactualに写さない。
 - 司令塔の単独レビュー・自己レビューで現在の値の取得元が無いとき（Codex は `CODEX_THREAD_ID` が無い、Pi は `PI_PROVIDER`・`PI_MODEL` がどちらも無い、ほかは `--model-name` を省いた）は、失敗せず `<runtime>-unobserved` で保存する。観測元の矛盾（Pi の片方だけ、`--model-name` の食い違い、Codex への `--model-name`、全 runtime で `--model-name` に `unknown`・空・ほかの runtime の未観測の値を渡した）は今までどおり拒否する（`.agents/review-records.md` 3 章の「司令塔のモデル」）。
 
 ## 手順
@@ -251,7 +252,7 @@ Issue・仕様に無い機能や形式を受け入れ条件に足して、実装
 - Review history の時刻は `$REVIEWED_AT`（`date -u +"%Y-%m-%dT%H:%M:%SZ"`）を使う。HEAD は `$SHORT_HEAD`（prepare が返す `short_head`。`reviewed_head` の先頭 12 文字）。Mode は `$PREVIOUS_REVIEW` が空なら `Initial`、snapshot があれば `Update`。明示 commit でも同じ値を使い、指定内容は保存名、候補JSONの `reviewed_head`、Review timing の `pr_head` / `review_kind`、Review coverage に残す
 - 既存 Review history 行と既存 Resolved findings は削除・並べ替えず、今回分だけ追記する。同じ HEAD でも追記する
 - Resolved findings が無い初回で解消も無い場合はセクションを省略してよい。更新で既存 Resolved findings がある場合は維持する
-- `レビュアー` の行には、ランタイムが提示した正確なモデル識別子（`prepare` に渡した実測値。Codex では現在の session metadata から確定した値、外部担当の agy では helper が同じ attempt の init から観測した値。司令塔の単独レビュー・自己レビューで取得元が無ければ `<runtime>-unobserved`）と、ランタイムの小文字の名前（Claude Code は `claude-code`、Devin は `devin`、Codex は `codex`、pi は `pi`、agy は `agy`）を書く（形式の定義元 3 章）
+- `レビュアー` の行には、ランタイムが提示した正確なモデル識別子と、ランタイムの小文字の名前を書く（形式の定義元 3 章）。モデルは `prepare` が返した値を使う。Codex は現在の session metadata、外部担当の `agy`・`muse` は同じ試行の開始イベントから得る。司令塔の単独レビュー・自己レビューで取得元が無ければ `<runtime>-unobserved` を使う。
 - Merge recommendation は `Request changes`・`Needs manual verification`・`Approve` のどれかをそのまま先頭に書き、続けて理由を 1 文書く
 - `## Review history` の見出しと 3 つの列は変えない（PR 修正ループが読む）
 

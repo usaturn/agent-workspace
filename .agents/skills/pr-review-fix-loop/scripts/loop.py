@@ -538,7 +538,7 @@ class ReviewerEntry(StrictModel):
     retained_paths: list[str] = Field(default_factory=list[str])
     # 却下したときの段階と、却下した試行に実際に渡した指示（request.json の写し）。stdout・stderr は写さない
     rejected_stage: RejectedStage | None = None
-    # 受け入れに必要な検査（agy の runner の成功・停止・exit0 と帰属の照合、新しい run の固定した
+    # 受け入れに必要な検査（agy・Muse の runner の成功・停止・exit0 と帰属の照合、新しい run の固定した
     # レビュー用 checkout の照合）の失敗。再実行で解消しなければ他の成功レビューだけでは計画へ進めない
     identity_rejected: bool = False
     request_file: str | None = None
@@ -2039,11 +2039,11 @@ def find_reusable(
 ) -> list[ReusedReview]:
     """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
 
-    agy の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
+    agy・Muse の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
     全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
     再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
     （司令塔の自己レビューなどはレビュアーの代わりにしない）。
-    reuse=False（fresh_review）、または固定した版で未照合の対があるときは再利用しない。agy の照合は同じく行う。
+    reuse=False（fresh_review）、または固定した版で未照合の対があるときは再利用しない。agy・Muse の照合は同じく行う。
     """
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
@@ -2298,8 +2298,8 @@ def verify_reviewer(
     """runner の外側の結果と pr-review の payload・成果 2 件を照合する。失敗を指摘 0 件にしない。
 
     runtimes は担当の ID から設定のランタイムへの対応。runtime は実際の担当（actual_agent）の runner 設定。
-    agy は受け入れ前に必須の照合（runner の成功・停止・exit0 と identity・帰属の照合）を行い、どの失敗も工程停止へ
-    反映する。同じ実行で失敗した agy 試行が残した未照合の成果も、fallback の成否に関わらず工程停止へ反映する。
+    agy・Muse は受け入れ前に runner の成功・停止・exit 0 と identity・帰属を照合し、失敗時は工程を止める。
+    同じ実行で失敗した agy・Muse 試行が未照合の成果を残した場合も、fallback の成否に関わらず止める。
     pinned_tool_commit がある新 run は、payload の review_tools を停止確認済みの attempt.work_dir とこの commit に
     照合し、worktree の実状態と候補の主スキル path/hash（その commit の blob）も確かめる。旧 helper の成果や
     照合できない成果は工程停止へ反映し、全件収集で計画へ混ざらないようにする。
@@ -2326,9 +2326,9 @@ def verify_reviewer(
         entry.reason = reason
         entry.problems = [problem.as_dict() for problem in problems]
         entry.preserved = sorted({str(path.resolve()) for path in preserved})
-        # agy の必須照合は runner の成功・停止・exit0 を含む。停止未確認は review の停止確認で hold になる。
+        # agy・Muse の必須照合は runner の成功・停止・exit0 を含む。停止未確認は review の停止確認で hold になる。
         pinned = any(problem.pinned for problem in problems)
-        if (acceptance_checks and runtime == "agy") or pinned:
+        if (acceptance_checks and review_identity.requires_runner_identity(runtime)) or pinned:
             entry.identity_rejected = True
         if (
             pinned
@@ -2425,13 +2425,15 @@ def verify_reviewer(
             )
     else:
         leftover = cast(
-            list[Path], review_identity.failed_agy_artifacts(result, runtimes=runtimes, review_dir=review_dir)
+            list[Path], review_identity.failed_identity_artifacts(result, runtimes=runtimes, review_dir=review_dir)
         )
         if leftover:
-            entry.remember_identity_artifacts(leftover, "failed_agy_artifacts")
+            entry.remember_identity_artifacts(leftover, "failed_identity_artifacts")
             entry.identity_rejected = True
             names = ", ".join(path.name for path in leftover)
-            return reject("artifacts", f"失敗した agy 試行が未照合の成果を残している: {names}", preserved=leftover)
+            return reject(
+                "artifacts", f"失敗した agy・Muse 試行が未照合の成果を残している: {names}", preserved=leftover
+            )
     if result.state != "success" or attempt.state != "success" or attempt.exit_code != 0:
         return reject("runner", f"runner の結果が success ではない（{result.state}、終了コード {attempt.exit_code}）")
     if not isinstance(attempt.payload, dict):
@@ -2466,7 +2468,9 @@ def verify_reviewer(
     except ValueError as error:
         entry.identity_rejected = True
         return reject(
-            "binding", f"agy の必須照合に失敗した: {error}", preserved=[supplemented.review, supplemented.candidates]
+            "binding",
+            f"{runtime} の必須照合に失敗した: {error}",
+            preserved=[supplemented.review, supplemented.candidates],
         )
     payload = cast(dict[str, Any], supplemented.payload)
     reviewer = payload.get("reviewer")
@@ -3152,7 +3156,7 @@ def _retry_saved_sources(run_dir: Path) -> list[dict[str, Any]]:
 
 
 def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> None:
-    """保存済み agy 成果の共通照合を実行し、違反時は finish --abort を案内して停止する。"""
+    """保存済み agy・Muse 成果の共通照合を実行し、違反時は finish --abort を案内して停止する。"""
     try:
         review_identity.validate_saved_sources(
             Path(run.review_dir), repository=run.pr.repository, pr_number=run.pr.number, config=load_review_config(run)
@@ -3235,7 +3239,7 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
     if existing and existing[-1].planning is not None and existing[-1].planning.commit not in (None, pull.head_sha):
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
     reused: list[ReusedReview]
-    # fresh_review（再利用しない）でも、未照合の保存済み agy 成果が全件収集へ混ざらないよう同じ検査を通す
+    # fresh_review（再利用しない）でも、未照合の保存済み agy・Muse 成果が全件収集へ混ざらないよう同じ検査を通す
     _validate_saved_sources(run_dir, run, stage="reuse")
     config = load_review_config(run)
     # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる

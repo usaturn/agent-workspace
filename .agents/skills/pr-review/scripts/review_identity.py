@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""pr-review の成果を受け入れる前の共有照合。agy だけ model/session の必須照合を行う。
+"""pr-review の成果を受け入れる前の共有照合。agy・Muse は model/session の必須照合を行う。
 
 通常 inspect（loop の verify_reviewer）と外部 self-review（run_roles.py の caller 返却前）の両方が使う。
 比較する runtime は caller の runner 設定と実際の agent_id から決める。payload の runtime は検査方式の
-選択に使わない。他 runtime の既存の受け入れは変えない（agy 以外はここでは追加の要求をしない）。
+選択に使わない。他 runtime の既存の受け入れは変えない。
 失敗は理由付きの ValueError。保存済みの Markdown・findings は書き換えない。
-成功した実 attempt の照合（validate_result）に加えて、同じ実行で失敗した agy 試行が残した未照合の成果を
-検出する検査（failed_agy_artifacts）も両方が使う。fallback の成功で先行 attempt の成果を見落とさないため。
+成功した実 attempt の照合（validate_result）に加えて、同じ実行で失敗した agy・Muse 試行が残した未照合の成果を
+検出する検査（failed_identity_artifacts）も両方が使う。fallback の成功で先行 attempt の成果を見落とさないため。
 """
 
 import hashlib
@@ -28,7 +28,6 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.agent_runner.agy_identity import observe_agy_identity  # noqa: E402
 from tools.agent_runner.models import Attempt, Config, Request, Result, Runtime  # noqa: E402
 
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
@@ -47,6 +46,7 @@ def _load(name: str, path: Path) -> ModuleType:
 findings = _load("review_identity_findings", ROOT / ".agents/scripts/review_findings.py")
 record = _load("review_identity_run_record", Path(__file__).with_name("review_run_record.py"))
 source_identity = _load("review_identity_source_identity", ROOT / ".agents/scripts/review_source_identity.py")
+requires_runner_identity = source_identity.requires_runner_identity
 review_run = _load("review_identity_review_run", Path(__file__).with_name("review_run.py"))
 
 
@@ -76,16 +76,16 @@ def _artifact(review_dir: Path, value: object) -> Path | None:
     return path
 
 
-def _observed_identity(request_path: Path, request: Request) -> tuple[str, str]:
-    """停止後の同じ attempt の init を読み直す。prepare の観測と同じ関数・同じ配置だけを使う。
+def _observed_identity(runtime: Runtime, request_path: Path, request: Request) -> tuple[str, str]:
+    """停止後に同じ試行の開始情報を読み直す。prepare の観測と同じ関数・同じ配置だけを使う。
 
     呼び出し cwd の一致は prepare 時の検査なので、ここでは request と attempt の worktree の一致を見る
-    （observe_agy_identity の work_dir 引数には request の work_dir を渡す）。
+    （observe_attempt_identity の work_dir 引数には request の work_dir を渡す）。
     """
     try:
-        observed = observe_agy_identity(request_path, work_dir=request.work_dir)
+        observed = review_run.observe_attempt_identity(runtime, request_path, work_dir=request.work_dir)
     except OSError as error:
-        raise ValueError(f"agy attempt observation is unreadable: {error}") from error
+        raise ValueError(f"{runtime} attempt observation is unreadable: {error}") from error
     model, session_id = observed.model, observed.session_id
     # 再利用の runner_success_identity と同じ強さの根拠を求める。unknown は必須識別値として受理しない
     if (
@@ -96,7 +96,7 @@ def _observed_identity(request_path: Path, request: Request) -> tuple[str, str]:
         or not session_id.strip()
         or session_id == "unknown"
     ):
-        raise ValueError("agy attempt observation has no usable model or session_id (missing or unknown)")
+        raise ValueError(f"{runtime} attempt observation has no usable model or session_id (missing or unknown)")
     return model, session_id
 
 
@@ -110,12 +110,12 @@ def validate_result(
     reviewed_head: str,
     review_dir: Path,
 ) -> None:
-    """成功した実 attempt の観測と payload・保存成果の帰属を照合する。agy 以外は既存挙動を維持する。
+    """成功した実 attempt の観測と payload・保存成果の帰属を照合する。
 
     fallback 後は最後の（成功した）attempt と actual_agent の設定 runtime を使う。欠落・unknown・
     読み取れない根拠・別 attempt・不一致は ValueError で返す。0 findings や応答 success で代用しない。
     """
-    if runtime != "agy":
+    if not requires_runner_identity(runtime):
         return
     attempt = result.attempts[-1] if result.attempts else None
     if (
@@ -196,12 +196,12 @@ def validate_result(
     for key in BINDING_KEYS:
         if provenance.get(key) != getattr(request, key):
             raise ValueError(f"reviewer provenance {key} does not match the attempt request")
-    model, session_id = _observed_identity(attempt.request_path, request)
+    model, session_id = _observed_identity(runtime, attempt.request_path, request)
     identity = attempt.identity
     if identity.model != model or identity.session_id != session_id:
-        raise ValueError("stopped attempt identity does not match this attempt's init observation")
+        raise ValueError("stopped attempt identity does not match this attempt's startup observation")
     if reviewer.get("model") != model or provenance.get("session_id") != session_id:
-        raise ValueError("saved reviewer model/session_id does not match this attempt's init observation")
+        raise ValueError("saved reviewer model/session_id does not match this attempt's startup observation")
 
 
 def _attempt_binding(attempt: Attempt) -> dict[str, str] | None:
@@ -1486,17 +1486,17 @@ def _stopped_failed_artifacts(
     return leftover
 
 
-def failed_agy_artifacts(
+def failed_identity_artifacts(
     result: Result,
     *,
     runtimes: Mapping[str, Runtime],
     review_dir: Path,
 ) -> list[Path]:
-    """同じ実行で失敗した agy 試行がレビューディレクトリに残した未照合の成果のパス。
+    """同じ実行で失敗した agy・Muse 試行がレビューディレクトリに残した未照合の成果のパス。
 
     runtime は各 attempt の agent_id の runner 設定から決める（実担当や payload の runtime ではない）。
-    fallback が成功して実担当が agy でなくても、先行する agy 試行の成果を見落とさない。照合できるのは
-    成功した実 attempt だけなので、失敗した agy 試行の成果は未照合のまま後続の全件収集に入り得る。caller は
+    fallback が成功して実担当が変わっても、先行する agy・Muse 試行の成果を見落とさない。照合できるのは
+    成功した実 attempt だけなので、失敗した agy・Muse 試行の成果は未照合のまま後続の全件収集に入り得る。caller は
     工程を止める。runner が success・終了コード 0 でも payload が success でない試行は、成果の照合を
     受けていないので失敗として扱う。成果を残さない失敗（起動失敗・保存前の失敗）は空リストを返し、正常な
     fallback を妨げない。
@@ -1505,7 +1505,7 @@ def failed_agy_artifacts(
     書き手が差し替えうるので見ない。保存済み成果は変更・削除しない。
     """
     return _stopped_failed_artifacts(
-        result, review_dir=review_dir, include=lambda attempt: runtimes.get(attempt.agent_id) == "agy"
+        result, review_dir=review_dir, include=lambda attempt: requires_runner_identity(runtimes.get(attempt.agent_id))
     )
 
 
@@ -1552,11 +1552,12 @@ def validate_reusable(
     review_dir: Path,
     config: Config,
 ) -> None:
-    """保存済み成果の再利用前に、同じ対象を指す実行記録の runner 欄を照合する。agy だけ必須。
+    """保存済み成果の再利用前に、同じ対象を指す実行記録の runner 欄を照合する。agy・Muse は必須。
 
     司令塔自身の来歴（provenance が source_identity.is_controller_self）の成果は runner の試行を持たないので、
     runtime の判定より先に、runner 欄の無い成功した実行記録との一致を runtime を問わず確かめる。
-    それ以外は、runtime の選択を実担当（provenance.agent_id）の config と照合する。agy を名乗る成果も必須照合の対象。
+    それ以外は、runtime の選択を実担当（provenance.agent_id）の config と照合する。
+    agy・Muse を名乗る成果も必須照合の対象。
     対応する記録が無い・runner の観測が無い・不一致なら ValueError（caller は工程を止める）。
     complete の status=success だけでは受け入れない（司令塔自身の来歴を除く）。既存成果は改変・削除しない。
     """
@@ -1570,9 +1571,11 @@ def validate_reusable(
     agent_id = provenance.get("agent_id")
     agent = config.agents.get(agent_id) if isinstance(agent_id, str) else None
     runtime = agent.runtime if agent is not None else None
-    if runtime != "agy":
-        if reviewer.get("runtime") == "agy":
-            raise ValueError("reusable candidates claim agy but the provenance agent is not a configured agy agent")
+    if not requires_runner_identity(runtime):
+        if requires_runner_identity(reviewer.get("runtime")):
+            raise ValueError(
+                "reusable candidates claim a runtime that requires runner identity, but the provenance agent does not"
+            )
         return
     # 保存 reviewer.runtime も実担当の設定 runtime と一致させる（通常受け入れの照合と同じ規則）
     if reviewer.get("runtime") != runtime:
@@ -1613,18 +1616,16 @@ def validate_reusable(
     model = reviewer.get("model")
     session_id = provenance.get("session_id")
     if not isinstance(model, str) or not isinstance(session_id, str):
-        raise ValueError("saved agy reviewer is missing model or session_id")
+        raise ValueError(f"saved {runtime} reviewer is missing model or session_id")
     for document_value in matched:
         identity = record.runner_success_identity(document_value)
         if identity is not None and identity == (model, session_id):
             return
-    raise ValueError(
-        "run records for these agy artifacts lack a stopped successful runner observation matching model/session_id"
-    )
+    raise ValueError(f"no stopped successful {runtime} run record matches the saved model/session_id")
 
 
 def validate_saved_sources(review_dir: Path, *, repository: str, pr_number: int, config: Config | None = None) -> None:
-    """全 HEAD の保存済み agy 成果を実行記録・runner 観測と照合する（review_source_identity への薄い委譲）。"""
+    """全 HEAD の保存済み agy・Muse 成果を実行記録・runner 観測と照合する（review_source_identity への薄い委譲）。"""
     runtimes = {agent_id: agent.runtime for agent_id, agent in config.agents.items()} if config is not None else None
     source_identity.validate_saved_sources(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes)
 
@@ -1633,29 +1634,42 @@ def _observed_or_none(value: str | None) -> str | None:
     return None if value is None or value == "unknown" else value
 
 
-def _validate_recovered_agy(original: Attempt, document: Mapping[str, Any], run_record: Path) -> None:
-    """回収した agy の成果を、元の試行の init の観測（先頭の完結した行）と照合する（Spec 3.5）。
-
-    runner の識別値の None・unknown は観測なしとして比較から外し、観測済みの値の食い違いだけを拒否する。
-    """
+def _validate_recovered_identity(
+    runtime: Runtime, original: Attempt, document: Mapping[str, Any], run_record: Path
+) -> None:
+    """元の試行の開始情報と、元の runner が観測した識別情報を照合する。"""
     if original.request_path is None:
         raise ValueError("the original attempt has no request.json")
     try:
         request = Request.model_validate_json(original.request_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise ValueError(f"the original attempt's request.json is unreadable: {error}") from error
-    model, session_id = _observed_identity(original.request_path, request)
+    model, session_id = _observed_identity(runtime, original.request_path, request)
     reviewer = cast(dict[str, Any], document["reviewer"])
     provenance = cast(dict[str, Any], reviewer.get("provenance") or {})
-    if reviewer.get("runtime") != "agy":
-        raise ValueError("saved reviewer runtime is not agy")
+    if reviewer.get("runtime") != runtime:
+        raise ValueError(f"saved reviewer runtime does not match the configured runtime {runtime}")
     if reviewer.get("model") != model or provenance.get("session_id") != session_id:
-        raise ValueError("saved reviewer model/session_id does not match the original attempt's init observation")
-    observed = [(original.identity.model, original.identity.session_id)]
+        raise ValueError("saved reviewer model/session_id does not match the original attempt's startup observation")
     try:
-        runner = record.read(run_record)["runner"]
+        saved_run = record.read(run_record)
     except (OSError, ValueError, RuntimeError) as error:
         raise ValueError(f"the original run record is unreadable: {error}") from error
+    original_identity = (original.identity.model, original.identity.session_id)
+    if runtime == "muse":
+        if (
+            original.state != "success"
+            or original.exit_code != 0
+            or not original.stop_confirmed
+            or original_identity != (model, session_id)
+            or (saved_run["runner"] is not None and record.runner_success_identity(saved_run) != (model, session_id))
+        ):
+            raise ValueError("the original Muse attempt has no matching stopped successful runner observation")
+        return
+
+    # agy の回収は既存どおり、観測済みの識別値の食い違いを拒否する。
+    observed = [original_identity]
+    runner = saved_run["runner"]
     if isinstance(runner, dict):
         identity = cast(dict[str, Any], runner)["identity"]
         observed.append((identity.get("model"), identity.get("session_id")))
@@ -1678,12 +1692,12 @@ def validate_accepted(
     reviewed_head: str,
     review_dir: Path,
 ) -> None:
-    """受け付けた成果に、agy の必須の照合を 1 つの規則で行う（ループと run_roles.py の共通の入口）。
+    """受け付けた成果に、agy・Muse の必須照合を行う（ループと run_roles.py の共通の入口）。
 
     通常の受け取りは、補った欄のうち status だけを最後の試行に入れて validate_result に渡す。
-    回収（出し直し・旧形式）は、元の試行の init の観測で照合する。agy 以外は何もしない。
+    回収（出し直し・旧形式）は、元の試行から観測した識別情報で照合する。
     """
-    if runtime != "agy":
+    if not requires_runner_identity(runtime):
         return
     if isinstance(accepted, PayloadSupplement):
         checked = result
@@ -1706,6 +1720,8 @@ def validate_accepted(
         )
         return
     if isinstance(accepted, ReemittedReport):
-        _validate_recovered_agy(accepted.original_attempt, accepted.document, accepted.original_run_record)
+        _validate_recovered_identity(
+            runtime, accepted.original_attempt, accepted.document, accepted.original_run_record
+        )
     else:
-        _validate_recovered_agy(accepted.attempt, accepted.document, accepted.run_record)
+        _validate_recovered_identity(runtime, accepted.attempt, accepted.document, accepted.run_record)

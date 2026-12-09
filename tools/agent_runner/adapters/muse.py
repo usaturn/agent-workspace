@@ -17,6 +17,7 @@ from tools.agent_runner.adapters import (
 from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
 from tools.agent_runner.adapters.skills import prompt_lines
+from tools.agent_runner.attempt_output import completed_stdout_lines
 from tools.agent_runner.models import Identity, Payload, Receipt, ResultShape, TokenUsage
 
 _Record = dict[str, object]
@@ -61,6 +62,32 @@ def _run_key(event: _Record) -> _RunKey | None:
 def _target_run(events: list[_Record]) -> _RunKey | None:
     starts = [event for event in events if event.get("payload_type") == "run.lifecycle.started"]
     return _run_key(starts[0]) if len(starts) == 1 else None
+
+
+def observe_muse_identity(request_path: Path, *, work_dir: Path, timeout_seconds: float = 2.0) -> Identity:
+    """Read the configured identity of the first run that started in this attempt."""
+    configured: list[_Record] = []
+    with completed_stdout_lines(request_path, work_dir=work_dir, timeout_seconds=timeout_seconds) as stream:
+        for line in stream:
+            event: object = json.loads(line, parse_constant=_reject_constant)
+            if not isinstance(event, dict):
+                raise ValueError("Muse attempt stdout has a non-object event")
+            record = cast(_Record, event)
+            event_type = record.get("payload_type")
+            if event_type == "run.model.configured":
+                configured.append(record)
+            elif event_type == "run.lifecycle.started":
+                target = _run_key(record)
+                if target is None or any(not part.strip() or part == "unknown" for part in target):
+                    raise ValueError("Muse start has no usable session and run ID")
+                matches = [item for item in configured if _run_key(item) == target]
+                if len(matches) != 1:
+                    raise ValueError("Muse start requires exactly one configured model event for the same run")
+                model = _nonempty_string(_mapping(matches[0].get("payload")).get("model_id"))
+                if model is None or not model.strip() or model == "unknown":
+                    raise ValueError("Muse configured event has no usable model ID")
+                return Identity(model=model, session_id=target[0])
+    raise ValueError("Muse run start did not complete before the observation deadline")
 
 
 def _response_payload(events: list[_Record], shape: ResultShape, sink: ResponseSink) -> Payload:

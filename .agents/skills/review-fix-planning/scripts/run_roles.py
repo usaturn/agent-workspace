@@ -1419,7 +1419,7 @@ def _recovery_target(
     recoverable = {"response_failed", "invalid_result", "missing_result"}
     if (
         attempt is None
-        or runtime == "agy"
+        or review_identity.requires_runner_identity(runtime)
         or outside_changes
         or result.state not in recoverable
         or attempt.state not in recoverable
@@ -1826,11 +1826,18 @@ def _attempt_commit(attempt: Attempt, revision: str) -> dict[str, str] | None:
     return {"kind": "attempt_commit", "path": str(work_dir), "commit": commit}
 
 
+def _allows_reemission_state(attempt: Attempt, runtime: str | None) -> bool:
+    if runtime == "muse":
+        return attempt.state == "success"
+    return attempt.state in {"success", "response_failed", "invalid_result", "missing_result"}
+
+
 def _rejection_operations(
     phase: str,
     batch: BatchResult,
     review_changes: list[str] | None,
     *,
+    config: Config,
     has_attempt_commit: bool,
     has_sensitive_paths: bool,
     self_review: Sequence[Mapping[str, Any]] = (),
@@ -1873,6 +1880,13 @@ def _rejection_operations(
         phase == "self-review"
         and safe_to_continue
         and any(entry["verdict"] == "rejected" for entry in self_review)
+        and any(
+            result.role == "self-review"
+            and result.state != "self"
+            and result.attempts
+            and _allows_reemission_state(result.attempts[-1], config.agents[result.actual_agent].runtime)
+            for result in batch.results
+        )
         and planning_file is not None
         and not os.path.lexists(_sidecar(planning_file, "reemission"))
     ):
@@ -1904,6 +1918,7 @@ def _rejection(
     roles_path: Path,
     planning_file: Path | None = None,
     *,
+    config: Config,
     reemission: bool = False,
     saved_fix_check: str | None = None,
 ) -> dict[str, Any] | None:
@@ -1998,6 +2013,7 @@ def _rejection(
             phase,
             batch,
             review_changes,
+            config=config,
             has_attempt_commit=any(item["kind"] == "attempt_commit" for item in preserved),
             has_sensitive_paths=bool(sensitive_paths),
             self_review=self_review,
@@ -2393,7 +2409,15 @@ def run(
                 saved_fix_check = fixed_results[0].request_id
     roles_path = batch.artifact_dir / "roles.json"
     rejection = _rejection(
-        phase, batch, data, self_review, changes, roles_path, planning_file, saved_fix_check=saved_fix_check
+        phase,
+        batch,
+        data,
+        self_review,
+        changes,
+        roles_path,
+        planning_file,
+        config=selected,
+        saved_fix_check=saved_fix_check,
     )
     if rejection is not None and changes and context is not None:
         rejection["preserved"].append({"kind": "review_staging", "path": context["request"]["review_dir"]})
@@ -2493,7 +2517,8 @@ def reemit_report(
         errors.append(_reemission_error("results", roles_path, "Expected exactly one external self-review result"))
         raise RoleRefusal("reemission", errors)
     result = external[0]
-    if result.actual_agent not in selected.agents:
+    agent = selected.agents.get(result.actual_agent)
+    if agent is None:
         errors.append(
             _reemission_error("agent", roles_path, "The original self-review agent is not in the current config")
         )
@@ -2508,13 +2533,7 @@ def reemit_report(
     if entry is None or entry.get("verdict") != "rejected":
         errors.append(_reemission_error("self_review", roles_path, "The previous self-review verdict is not rejected"))
     original = result.attempts[-1] if result.attempts else None
-    if (
-        original is None
-        or not original.stop_confirmed
-        or original.exit_code != 0
-        or original.state not in {"success", "response_failed", "invalid_result", "missing_result"}
-        or original.request_path is None
-    ):
+    if original is None or not original.stop_confirmed or original.exit_code != 0 or original.request_path is None:
         errors.append(
             _reemission_error(
                 "attempt", roles_path, "The original attempt is not a stopped exit-0 attempt with a request"
@@ -2526,6 +2545,14 @@ def reemit_report(
                 "attempt", roles_path, "The original attempt explicitly reported status failed; not re-emitting"
             )
         )
+    runtime = agent.runtime if agent is not None else None
+    if original is not None and not _allows_reemission_state(original, runtime):
+        message = (
+            "Re-emission requires a successful original Muse attempt"
+            if runtime == "muse"
+            else "The original attempt is not a stopped exit-0 attempt with a request"
+        )
+        errors.append(_reemission_error("attempt", roles_path, message))
     if not all(attempt.stop_confirmed for item in previous_batch.results for attempt in item.attempts):
         errors.append(
             _reemission_error("stopped", roles_path, "The previous run has an attempt whose stop is unconfirmed")
@@ -2539,6 +2566,7 @@ def reemit_report(
     if errors:
         raise RoleRefusal("reemission", errors)
     assert original is not None and original.request_path is not None
+    assert agent is not None
 
     original_binding = {
         "run_id": previous_batch.run_id,
@@ -2702,7 +2730,7 @@ def reemit_report(
             stream.flush()
             os.fsync(stream.fileno())
 
-    runtime = selected.agents[result.actual_agent].runtime
+    runtime = agent.runtime
     narrowed = Config(
         agents=selected.agents,
         roles=selected.roles,
@@ -2869,10 +2897,24 @@ def reemit_report(
         successful = sum(item.state in {"success", "self"} for item in results)
         state = "success" if successful == len(results) else "partial_success" if successful else "failed"
         batch = batch.model_copy(update={"results": results, "state": state})
-    attachment = _attach_self_review_runner(batch, self_review)
+    if runtime == "muse" and received["verdict"] == "accepted":
+        # 保存成果は元の試行に属する。照合を通った元の試行だけを追記の対象にする。
+        original_batch = previous_batch.model_copy(
+            update={
+                "artifact_dir": batch.artifact_dir,
+                "results": [result.model_copy(update={"attempts": [original]})],
+            }
+        )
+        attachment = _attach_self_review_runner(
+            original_batch, [{"request_id": result.request_id, "verdict": "accepted"}]
+        )
+    else:
+        attachment = _attach_self_review_runner(batch, self_review)
     roles_path = batch.artifact_dir / "roles.json"
     # 出し直しは fix-check を起動しないので、回収済みの fix-check は無い（saved_fix_check は既定の null）。
-    rejection = _rejection("self-review", batch, data, self_review, None, roles_path, planning_file, reemission=True)
+    rejection = _rejection(
+        "self-review", batch, data, self_review, None, roles_path, planning_file, config=selected, reemission=True
+    )
     summary = {
         "request": data.model_dump(),
         "batch": batch.model_dump(mode="json"),

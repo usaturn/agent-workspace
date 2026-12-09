@@ -120,7 +120,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --records-comments "$COMMENTS_JSON"
 ```
 
-Requestはそのattemptの実request.json、source_rootはcommitを持ちoriginがPR repoと一致するcheckout。未push commitのobjectはlinked worktreeと共有されるので、`--source-root` にはlinked worktreeではなくmain checkoutを渡す（linked worktreeからは `git worktree list` の先頭等の既存main確認手順で特定する）。外部担当はrunner worktreeを対象codeのrootにし、旧別attemptを探さない。外部担当の正確なmodel指定はpr-reviewのruntime手順どおり（Piの実PI_PROVIDER/PI_MODEL、Codexは省略、agyは通常 `--model-name` を省略し `--request` が必須で、helperが同じattemptのinitからmodel/sessionを観測する）。prepareのdiff_command/base/HEAD、destination/state/draftをそのまま使い、live gh pr diffを混ぜない。prepareだけのprepared objectを「指摘なし」にしない。
+Requestはそのattemptの実request.json、source_rootはcommitを持ちoriginがPR repoと一致するcheckout。未push commitのobjectはlinked worktreeと共有されるので、`--source-root` にはlinked worktreeではなくmain checkoutを渡す（linked worktreeからは `git worktree list` の先頭等の既存main確認手順で特定する）。外部担当はrunner worktreeを対象codeのrootにし、旧別attemptを探さない。外部担当の正確なmodel指定はpr-reviewのruntime手順どおり（Piの実PI_PROVIDER/PI_MODEL、Codexは省略、agy・Muse は `--request` が必須で `--model-name` は通常省略し、helper が同じ試行の開始情報からモデル・セッションを観測する）。prepareのdiff_command/base/HEAD、destination/state/draftをそのまま使い、live gh pr diffを混ぜない。prepareだけのprepared objectを「指摘なし」にしない。
 
 **担当が `self` の自己レビュー（PR 修正ループまたは単独実行）。** 司令塔が自分で行い、runtime を問わず（agy を含む）次の形で呼ぶ。`--request` は渡さない。単独実行では、`ROUND_DIR` の作成の記録が単独（`run` が `ROUND_DIR` と同じ、`cycle` が null）を示すときだけ、この経路をループ無しで使える。
 
@@ -138,7 +138,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 - `run_roles.py` が終了コード 1 を返した batch では、この `prepare` を実行しない（下の「回数と受け取り」）。
 - `complete` が実行記録を確定できなかったときは、公開を取り消して `check: complete.run_record` の `stop` を返す。やり直しは無く、下の「失敗した run からの復旧（1 回だけ）」の規則で続けられなければ止まる（pr-review の `references/noninteractive.md` の「complete」）。
 
-自己レビュー担当にはpr-reviewの本体と `.agents/skills/pr-review/references/noninteractive.md` を読み、complete/fail/cleanupを通常入口で行うことまで明示する。出力はcompleteの実payload。`run_roles.py` はランタイムを問わず外部 self-review を返却前に照合する。agy では同じ試行の init で観測した model/session などの必須照合も行う。司令塔は実試行の state/exit/stop、`self_review` の判定と payload、依頼への帰属、PR/local commit、成果 2 件の組とハッシュ、active 数、cleanup と残存パスを照合する。補い・再回収・拒否の読み方は「担当の結果の受け取りと形式の不備」に従う。保存後の成果を直接修正せず、担当が観測できなかった値を設定から補わない。
+自己レビュー担当にはpr-reviewの本体と `.agents/skills/pr-review/references/noninteractive.md` を読み、complete/fail/cleanupを通常入口で行うことまで明示する。出力はcompleteの実payload。`run_roles.py` はランタイムを問わず外部 self-review を返却前に照合する。agy・Muse では同じ試行の開始時のモデル・セッションを保存成果と停止後の runner の観測に照合する。Muse の停止後のモデルは `run.usage` で確かめる。司令塔は実試行の state/exit/stop、`self_review` の判定と payload、依頼への帰属、PR/local commit、成果 2 件の組とハッシュ、active 数、cleanup と残存パスを照合する。補い・再回収・拒否の読み方は「担当の結果の受け取りと形式の不備」に従う。保存後の成果を直接修正せず、担当が観測できなかった値を設定から補わない。
 
 ### 修正確認の固定入力
 
@@ -251,7 +251,7 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
   --controller-runtime "$RUNTIME"
 ```
 
-起動前に helper が照合するのは: 前回の `roles.json` の依頼が今回の依頼と一致すること、外部 self-review の結果がちょうど 1 件で `self_review` の照合結果が `rejected` であること、元の試行（その結果の最後の試行）が停止確認済み・終了コード 0 で `state` が `success`・`response_failed`・`invalid_result`・`missing_result` のいずれかであること、元の試行の payload が `status: failed` を明示していないこと、元の `request.json` の binding が batch の記録と一致すること、成果 2 件の保存が終わっていること（実行記録で照合）、未照合の成果が残っていないこと、batch の全試行が停止確認済みで `outside_changes` が無く、どの試行にも `sensitive_paths` が無いこと。1 つでも満たさなければ何も起動・記録せず終了コード 2、`stage: reemission`、`rejection.errors` に全件。通れば同じガードの中で `<planning>.reemission` を排他作成してから、元の試行の実担当・fallback 空の設定で self-review だけを起動する。記録を作った後に起動が失敗しても、出し直しを重ねない。担当はレビューをやり直さず、保存済みの成果を変えず、読み取りだけの helper を 1 回実行して標準出力の JSON をそのまま最終応答として返す。
+起動前に helper が照合するのは: 前回の `roles.json` の依頼が今回の依頼と一致すること、外部 self-review の結果がちょうど 1 件で `self_review` の照合結果が `rejected` であること、元の試行（その結果の最後の試行）が停止確認済み・終了コード 0 で `state` が出し直しの対象であること（Muse は `success`、ほかのランタイムは `success`・`response_failed`・`invalid_result`・`missing_result`）、元の試行の payload が `status: failed` を明示していないこと、元の `request.json` の binding が batch の記録と一致すること、成果 2 件の保存が終わっていること（実行記録で照合）、未照合の成果が残っていないこと、batch の全試行が停止確認済みで `outside_changes` が無く、どの試行にも `sensitive_paths` が無いこと。1 つでも満たさなければ何も起動・記録せず終了コード 2、`stage: reemission`、`rejection.errors` に全件。通れば同じガードの中で `<planning>.reemission` を排他作成してから、元の試行の実担当・fallback 空の設定で self-review だけを起動する。記録を作った後に起動が失敗しても、出し直しを重ねない。担当はレビューをやり直さず、保存済みの成果を変えず、読み取りだけの helper を 1 回実行して標準出力の JSON をそのまま最終応答として返す。
 
 ```bash
 uv run --project <tool_root>/tools/devenv --locked python \
@@ -259,7 +259,7 @@ uv run --project <tool_root>/tools/devenv --locked python \
   --record <planning>.reemission --work-dir <この試行の worktree>
 ```
 
-受け取りは、出し直した結果の最後の試行に `match_reemitted_report`（元の試行・元の `request.json` の SHA-256・binding・保存先・PR・両 HEAD）を適用し、続けて `validate_accepted`（agy は元の試行の init の観測で照合）を通す。出し直した batch の `sensitive_paths` と未照合の成果を再検査し、成果の SHA-256 が `.reemission` の記録と一致することを確かめる。受理は `self_review[].verdict: accepted` と `reemitted`、拒否は `problems` 全件で、成果を変えず `preserved` に残す。`pending_self` は空、`review_changes` は null。
+受け取りは、出し直した結果の最後の試行に `match_reemitted_report`（元の試行・元の `request.json` の SHA-256・binding・保存先・PR・両 HEAD）を適用し、続けて `validate_accepted` を通す。agy は元の試行の init、Muse は元の試行の開始情報と停止確認済みの成功時の観測で照合する。元の Muse の実行記録に runner 欄があれば一致も確かめる。出し直した batch の `sensitive_paths` と未照合の成果を再検査し、成果の SHA-256 が `.reemission` の記録と一致することを確かめる。受理した Muse の実行記録には元の試行の観測を追記する。受理は `self_review[].verdict: accepted` と `reemitted`、拒否は `problems` 全件で、成果を変えず `preserved` に残す。`pending_self` は空、`review_changes` は null。
 
 - `fix-check-receipt/dispatch.json` は既存dispatcherの固定request/verified/skill/time_limits/snapshot/verifierと、同じbatchからfix-checkだけを抽出した実結果と、`saved_result`（起動側で検査した保存結果の記録。「修正確認の固定入力」）。誰かが停止未確認ならaccept可能なsuccessを作らない。外部結果は次で受け取る。
 
@@ -277,9 +277,9 @@ fix-check自身の指摘（sources空）は `fix-check#V-<n>@<to HEAD12>` とし
 
 **helper が行うこと。** `run_roles.py` は `--phase self-review` の外部担当にだけ、役割ごとの最小の形を確かめる `payload_check` を runner に渡す。self-review は object で `status` が `success` / `failed`、または `status` が無く `cleanup` が文字列。fix-check は `verified` が object の報告。この検査は余分なキーだけでは拒否しない。役割の形でなければ、runner は `invalid_result` として割り当て済みの `fallback` を試せる。最小の形を満たしても、内容の受理は self-review の照合または fix-check の `accept` で決める。
 
-外部 self-review は、報告の `review_file` の親がこの PR の保存先ならそこを使い、そうでなければ planning の親の親がこの PR の保存先と確認できる場合だけそこを `REVIEW_DIR` とする。試行の依頼と成果の組を照合し、写し違いは成功した実行記録が裏付ける値だけ補って再検査する。agy は `status` の補いだけを必須照合（`review_identity.validate_result`）の入力に渡し、同じ試行の成功・停止・終了コード 0、試行の worktree と `request.json`、init の model/session と保存時・runner の観測の一致を要求する。保存済みの成果や元の報告を書き換えない。
+外部 self-review は、報告の `review_file` の親がこの PR の保存先ならそこを使い、そうでなければ planning の親の親がこの PR の保存先と確認できる場合だけそこを `REVIEW_DIR` とする。試行の依頼と成果の組を照合し、写し違いは成功した実行記録が裏付ける値だけ補って再検査する。agy・Muse は `status` の補いだけを必須照合（`review_identity.validate_result`）の入力に渡し、同じ試行の成功・停止・終了コード 0、試行の worktree と `request.json`、開始時のモデル・セッションと保存時・runner の観測の一致を要求する。保存済みの成果や元の報告を書き換えない。
 
-agy 以外で最終報告だけを回収できなかった場合、最後の試行が `response_failed`・`invalid_result`・`missing_result` のいずれか（役割の結果もこのいずれか）で終了コード 0、全試行が停止確認済み、`outside_changes` が無く、実 `request.json` が読めて `status` の明示が無いときに限り、実行記録から再回収を試す。成功した実行記録と依頼・成果の組が照合でき、`status` を補えることが必要。先行の試行は再回収しない。ランタイムを問わず、失敗した試行が残した未照合の成果も調べ、照合した試行の成果の組だけをその試行の検出分から除く。未照合の成果が残るか、batch のいずれかの試行に `sensitive_paths` があれば、補い・再回収ができても外部 self-review を受け付けない。
+agy・Muse 以外で最終報告だけを回収できなかった場合、最後の試行が `response_failed`・`invalid_result`・`missing_result` のいずれか（役割の結果もこのいずれか）で終了コード 0、全試行が停止確認済み、`outside_changes` が無く、実 `request.json` が読めて `status` の明示が無いときに限り、実行記録から再回収を試す。成功した実行記録と依頼・成果の組が照合でき、`status` を補えることが必要。先行の試行は再回収しない。ランタイムを問わず、失敗した試行が残した未照合の成果も調べ、照合した試行の成果の組だけをその試行の検出分から除く。未照合の成果が残るか、batch のいずれかの試行に `sensitive_paths` があれば、補い・再回収ができても外部 self-review を受け付けない。
 
 `roles.json` の `self_review` は、`request_id`・`actual_agent` ごとの `verdict`（`accepted` / `rejected`）、受理した `payload`、`supplemented`・`recovered` の根拠、`review_file`・`findings_file` とそれぞれの SHA-256（`review_sha256`・`findings_sha256`）、`problems`・`preserved`・`supplementable`・`warnings` を持つ。後片付けが `success` ではないという警告があれば、残存パスを確かめる。拒否した外部 self-review は runner が `success` とした場合だけ結果を `invalid_result` にし、runner が既に失敗にした `state` は変えない。再回収して受理した場合も runner の失敗は記録に残るが、他の回収・停止・監査の条件を満たせば終了コードは 0 になる。
 
@@ -289,8 +289,8 @@ agy 以外で最終報告だけを回収できなかった場合、最後の試�
 | --- | --- | --- |
 | 外部 implement の `response_failed`・`invalid_result`・`missing_result` | 司令塔: 1 節の A で差分を確かめて取り込む。commit が無い・不足なら B で同じ担当に再依頼する。上限後は方法を変え、固定していない場合だけ条件付きで引き取る | 1（方法を変えても無進捗）・4（固定した担当で解消できない） |
 | 外部 self-review・fix-check の報告が役割の形でない | runner: `invalid_result` として割り当て済みの `fallback` へ。無い・尽きた場合は次の各役割の扱いに進む | なし（回収できれば続く）。できなければ次の各役割の行 |
-| 外部 self-review の `response_failed`・`invalid_result`・`missing_result`（JSON の代わりの作業報告を含む） | `run_roles.py`: agy 以外の最後の試行で条件を満たせば、保存済みの実行記録から報告を再回収し照合する。司令塔は `self_review` の `recovered` を記録する。再回収できず成果 2 件が保存済みなら、司令塔が `--reemit-report-from` で同じ担当に報告だけを 1 回出し直させる（「回数と受け取り」） | 4（成果が未保存）・5（agy の後段の `review_source_identity.py`） |
-| 一次担当がレビューを保存したが報告を回収できず、`fallback` も成果を残さずに失敗 | `run_roles.py`: 先行の試行は再回収せず、未照合の成果を保全して拒否する。報告の出し直し（`--reemit-report-from`）は成果 2 件の保存が終わった最後の試行が対象で、この行のように最後の試行が保存を終えていなければ起動前に拒否し、今の復旧の規則に従う | 4（成果が未保存）・5（agy の後段の `review_source_identity.py`） |
+| 外部 self-review の `response_failed`・`invalid_result`・`missing_result`（JSON の代わりの作業報告を含む） | `run_roles.py`: agy・Muse 以外の最後の試行で条件を満たせば、保存済みの実行記録から報告を再回収し照合する。司令塔は `self_review` の `recovered` を記録する。Muse 以外では再回収できず成果 2 件が保存済みなら、司令塔が `--reemit-report-from` で同じ担当に報告だけを 1 回出し直させる（「回数と受け取り」）。Muse は未照合の成果を保全する | 4（成果が未保存）・5（Muse で元の試行が非成功、または agy の後段の `review_source_identity.py`） |
+| 一次担当がレビューを保存したが報告を回収できず、`fallback` も成果を残さずに失敗 | `run_roles.py`: 先行の試行は再回収せず、未照合の成果を保全して拒否する。報告の出し直し（`--reemit-report-from`）は成果 2 件の保存が終わった最後の試行が対象で、この行のように最後の試行が保存を終えていなければ起動前に拒否し、今の復旧の規則に従う | 4（最後の試行の成果が未保存）・5（先行試行の未照合成果を後段へ渡せない） |
 | 外部 fix-check の報告が最終応答に載らない | `run_roles.py`: 試行の隣に保存された `fix-check-result.json` を起動側で検査し、receipt に `saved_result` を記録する。`accept`: batch が `success` でなく `saved_result` があるときだけ、「回数と受け取り」の条件で保存結果を最終応答と同じ検査に通して受け取る。報告が届いた場合の形式の不備は `accept` の補正が扱う | 4（保存結果が無い・検査に通らない場合の確認のやり直し） |
 | self-review phase の試行の停止が未確認 | 司令塔: 再依頼・引き取り・worktree の登録解除をせず、`cleanup_roles.py` の `retained` で保全し、停止を確かめ直す | 3 |
 | `timed_out`・`interrupted`（ホストの停止） | 司令塔: 停止を確かめ、成果が保存済みなら下記の第 2 段、無ければ第 3 段。利用者が中止した場合は再開しない | 5・4 |
@@ -298,11 +298,11 @@ agy 以外で最終報告だけを回収できなかった場合、最後の試�
 | `awaiting_authentication`・`awaiting_approval` | 司令塔: 人の操作が済んだかを再観測。済んでいても再起動の可否は `launch_failed` と同じ | 2・5 |
 | `outside_changes` が空でない | 司令塔: 採用せず保全し、所有と変更元を確かめる。自分の操作の取り違えなら訂正する。監査できない変更は採用しない | 3 |
 | fix-check の staging が起動前の snapshot から変化 | 司令塔: 消さずに保全し、`accept` に渡さず書き手を確かめる。自分の担当が書いた場合、確認の作り直しは 2 回目に当たる | 3・4 |
-| agy 以外の self-review の binding・PR・HEAD・成果のパス・`active_findings` の写し違い | `run_roles.py`: 実行記録で裏付けられる欄を補い、再検査する | なし（補えれば続く）。写し違いでなければ次の行 |
+| agy・Muse 以外の self-review の binding・PR・HEAD・成果のパス・`active_findings` の写し違い | `run_roles.py`: 実行記録で裏付けられる欄を補い、再検査する | なし（補えれば続く）。写し違いでなければ次の行 |
 | 実際に別の依頼・試行・HEAD の成果 | `run_roles.py`・司令塔: 採用せず、`preserved` の成果を保全する | 4（やり直しが必要） |
-| agy の self-review の `status` 以外の写し違い | `run_roles.py`: `status` の補いだけを必須照合に渡す。ほかの欄で照合に失敗したら保全し記録する。成果が保存済みで条件を満たせば、司令塔が `--reemit-report-from` で報告だけを出し直す（照合は元の試行の init の観測を使う） | 4（成果が未保存）・5（agy の後段の `review_source_identity.py`） |
-| agy の必須照合（init の観測・試行の worktree・`request.json`）の失敗 | `run_roles.py`・司令塔: 観測を補正で作らず、保全し記録する | 3 |
-| `review_file` が無い・保存先の外 | `run_roles.py`: この PR の `REVIEW_DIR` を確定できれば実行記録で補う。ただし agy の必須照合にはパスの補いを渡さない。保存先を確定できなければ拒否して保全する | なし（補えれば続く）・5（経路が無い） |
+| agy・Muse の self-review の `status` 以外の写し違い | `run_roles.py`: `status` の補いだけを必須照合に渡す。ほかの欄で照合に失敗したら保全し記録する。成果が保存済みで条件を満たせば、司令塔が `--reemit-report-from` で報告だけを出し直す（agy は元の試行の init を、Muse は元の試行の開始と成功時の観測を使う）。受理した Muse の成果は元の試行の観測を追記して後段に渡す | 4（成果が未保存）・5（agy の後段の `review_source_identity.py`） |
+| agy・Muse の必須照合（開始時の観測・試行の worktree・`request.json`）の失敗 | `run_roles.py`・司令塔: 観測を補正で作らず、保全し記録する | 3 |
+| `review_file` が無い・保存先の外 | `run_roles.py`: この PR の `REVIEW_DIR` を確定できれば実行記録で補う。ただし agy・Muse の必須照合にはパスの補いを渡さない。保存先を確定できなければ拒否して保全する | なし（補えれば続く）・5（経路が無い） |
 | 失敗した試行が残した未照合の成果 | `run_roles.py`: 照合済みの組以外を保全する。補い・再回収が通っても、未照合の成果が残れば受け付けない | 5（その成果の照合・全件収集からの除外の経路が無い） |
 | `status` が無い | `run_roles.py`: `cleanup: success` で `reason` が無い場合だけ、実行記録から補う | なし（補えれば続く） |
 | `status: failed`（`complete` の拒否・後片付けの失敗など） | `run_roles.py`: 成功に補わない。後片付けだけ失敗して成果が保存済みなら下記の第 2 段、成果が無ければ第 3 段 | 5・4 |
@@ -311,8 +311,9 @@ agy 以外で最終報告だけを回収できなかった場合、最後の試�
 
 **結果の出し直しは 3 段で扱う。** 同じ依頼に結び付くレビュー・確認の報告を取り直すことと、レビュー・確認そのものをやり直すことは区別する。
 
-1. **今の版で 1 回の枠内で続けられる:** runner が成功とした self-review の写しの補い、agy 以外の self-review の保存済みレビューからの報告の再回収、保存の後に最終応答だけを失った self-review の報告の出し直し（`--reemit-report-from`。1 回だけ、予約は 1 件のまま、同じ実担当・phase 名・`revision`）、fix-check の保存結果の受け取り（receipt の `saved_result` と `accept` の検査）、runner の割り当て済み `fallback`、担当を起動していないと helper が判定した run の `--recover-from`。fix-check の報告の形式の補正は `accept` の担当であり、司令塔は確認結果を補わない。
+1. **今の版で 1 回の枠内で続けられる:** runner が成功とした self-review の写しの補い、agy・Muse 以外の self-review の保存済みレビューからの報告の再回収、保存済みの self-review の報告の出し直し（「回数と受け取り」の試行状態と保存の条件を満たすときに `--reemit-report-from` を 1 回だけ。予約は 1 件のまま、同じ実担当・phase 名・`revision`）、fix-check の保存結果の受け取り（receipt の `saved_result` と `accept` の検査）、runner の割り当て済み `fallback`、担当を起動していないと helper が判定した run の `--recover-from`。fix-check の報告の形式の補正は `accept` の担当であり、司令塔は確認結果を補わない。
 2. **報告だけの再回収・再提出は認めるが、今の版に経路が無い（最終停止の条件 5):** 保存済みでも、そのまま採用したり再起動したりしない。不足する経路と必要な再検証を記録する。
+   - 外部 Muse の元の試行が非成功の場合は、成果が保存されていても報告の出し直しの対象にしない。元の試行の成功と観測を照合できる場合に出し直しを案内する。
    - 外部 agy の後段の照合: 外部担当の agy の自己レビューの出し直しは `run_roles.py` の受理（終了コード 0、`self_review[].reemitted`）までが完了条件で、その成果は次の計画・ループの入口の `review_source_identity.py`（runner の停止確認済み success を必須）で止まる。`record()` の根拠を後段が使う変更は `.agents/scripts/review_source_identity.py` の変更として持ち越す。この持ち越しは外部担当の出し直しに限り、司令塔自身の自己レビューには当たらない。
 3. **認めない（最終停止の条件 4）:** レビューが保存されていない失敗や保存前の期限切れ・中断・起動失敗の後、担当を起動済みなのにレビュー・確認をやり直すこと。新しい過程には元の確認結果が無いので、fix-check のやり直しは 2 回目になる。別モデル・別 HEAD・別 phase 名で枠を回避する起動も行わない。担当を起動していない run は第 1 段の手順で扱う。
 
