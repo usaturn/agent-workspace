@@ -235,18 +235,21 @@ if ! remove_retired_agent_runner_files; then
     fail "Failed to remove the retired agent-runner files."
 fi
 
-step "Rewriting the apt sources to HTTPS and updating the package index"
+step "Configuring apt, rewriting the apt sources to HTTPS and updating the package index"
+# 通信の Timeout と取得失敗の扱いを、以降のすべての apt より前に置く（#1508）。
+# 専用ファイルを置き換えるので、再実行しても設定は重複しない。
+if ! sudo install -m 0644 .devcontainer/apt-network.conf /etc/apt/apt.conf.d/80agent-workspace-network; then
+    fail "Failed to install /etc/apt/apt.conf.d/80agent-workspace-network."
+fi
 if ! sudo perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources; then
     fail "Failed to rewrite /etc/apt/sources.list.d/ubuntu.sources."
 fi
+# 以降の基本パッケージと Google Cloud CLI の前提パッケージは、この一覧を使う（#1508）。
 if ! sudo apt update; then
     fail "apt update failed."
 fi
 
 step "Installing the base packages"
-if ! sudo apt update; then
-    fail "apt update failed before installing the base packages."
-fi
 # イメージ同梱の ca-certificates は古いまま残るため、侵害された中間 CA を信頼し続けないよう candidate へ上げる（#815）。
 if ! sudo apt install -y ca-certificates vim tig ripgrep fzf bubblewrap libglib2.0-0t64; then
     fail "apt install of the base packages failed."
