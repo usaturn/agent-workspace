@@ -1585,6 +1585,7 @@ herdr server reload-config
 端末 UI を操作せず、agent（起動方法）・role（仕事）・workflow（割り当て）の
 3 層設定から CLI を起動し、同期で結果を回収する。
 共通仕様は [tools/agent_runner/interfaces.rst](../tools/agent_runner/interfaces.rst) に定義する。
+新しい CLI を追加するときは[コーディングエージェントの導入チェックリスト](../.agents/agent-onboarding.md)を参照する。
 #560 は基盤だけを提供し、ランタイムの具体的な adapter と agent 定義は
 #565 / #566、PR レビューの接続は #568 が追加する。基盤だけの状態では
 ランタイムは「未対応」と表示される。別モデルや Herdr への暗黙の代替はしない。
@@ -2427,8 +2428,9 @@ review-fix-planning の外部 `self-review` に割り当てられる。条件は
   保存済み Markdown・findings は書き換え・自動削除しない。
 - 保存済み agy 成果の再利用は、同じ成果を指す実行記録の `runner` 欄に停止確認済みの成功観測があり、
   model/session が一致することを要求する。未照合の成果は、再利用でも `--fresh-review` の全件収集でも工程を止める。
-- 起動・予約の前の検査: `inspect`・外部 `self-review` の一次担当・fallback（`self` の後ろも含む）は、
-  pr-review の prepare 対応 runtime でなければ拒否される（現在の雛形の runtime はすべて対応）。
+- `inspect` と外部 `self-review` は、一次担当・fallback（`self` の後ろも含む）について、
+  起動・予約の前に pr-review の prepare 対応を検査する。Muse Code は雛形に登録済みで、
+  この二つの役割は未対応のため検査で拒否される。
   codex の read-only 拒否（「レビュアーの選び方」を参照）は独立して維持される。
 
 既定の割り当て・fix-check の対応範囲・汎用 runner での利用は変えない。
