@@ -267,16 +267,8 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "${url}" in
-*claude.ai*) cat "${FAKE_STUB_DIR}/claude.sh" ;;
 *cursor.com*) cat "${FAKE_STUB_DIR}/cursor.sh" ;;
 *devin.ai*) cat "${FAKE_STUB_DIR}/devin.sh" > "${output}" ;;
-https://antigravity.google/cli/install.sh)
-    cat "${FAKE_STUB_DIR}/agy.sh" > "${output}"
-    printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
-    printf '%s\\n' "${FAKE_AGY_SENTINEL}"
-    ;;
-*dev.meta.ai*) cat "${FAKE_STUB_DIR}/muse.sh" > "${output}" ;;
-*herdr.dev*) cat "${FAKE_STUB_DIR}/herdr.sh" ;;
 *)
     if [ -n "${output}" ]; then
         printf 'dummy archive\\n' > "${output}"
@@ -336,19 +328,7 @@ def test_gitleaks_rejects_unverified_archive(tmp_path: Path) -> None:
     assert not (home / ".local/bin/gitleaks").exists()
 
 
-# bootstrap と、その内部で呼ばれる native install も診断を出す。どの段階の出力も
-# postCreate のログへ漏らさないことを、同じ sentinel で確認する。
-AGY_BOOTSTRAP = """\
-#!/bin/bash
-[ "${1:-}" = --dir ] && [ "$#" -eq 2 ] || exit 64
-printf '%s\\n' "${FAKE_AGY_SENTINEL}"
-printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
-mkdir -p "$2" || exit 1
-cp "${FAKE_STUB_DIR}/agy" "$2/agy" || exit 1
-chmod +x "$2/agy" || exit 1
-"$2/agy" install
-"""
-
+# postCreate の agy が出す診断を、同じ sentinel で確かめる。
 AGY = (
     "#!/bin/bash\n"
     + """\
@@ -357,7 +337,7 @@ while [ "${1:-}" = --dangerously-skip-permissions ]; do shift; done
     + FAIL_HOOK
     + """\
 case "${1:-}" in
-install | --version)
+--version)
     printf '%s\\n' "${FAKE_AGY_SENTINEL}"
     printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
     ;;
@@ -417,7 +397,6 @@ def _prepare_installer(tmp_path: Path) -> Path:
     home.mkdir(exist_ok=True)
 
     # zsh は fake にしない。`scripts/setup_pi_superagents.zsh` を実物の zsh で走らせる。
-    # uv は fake のまま（実物の tools.workspace prepare に clone させず、呼び出しマーカーだけ残す）。
     for name, body in (
         ("sudo", SUDO),
         ("apt", NOOP),
@@ -427,26 +406,30 @@ def _prepare_installer(tmp_path: Path) -> Path:
         ("tar", TAR),
         ("sha256sum", NOOP),
         ("npx", NPX),
-        ("uv", UV),
-        ("claude", NOOP),
+        ("starship", NOOP),
         ("npm", NPM),
         ("xrift", XRIFT),
         ("pi", PI),
         ("ctx7", CTX7),
-        # bootstrap が配置しなくても実 HOME の agy には落とさない。
-        ("agy", AGY),
     ):
         _write_executable(bin_dir / name, body)
     for name, tool in (
-        ("claude.sh", "claude"),
         ("cursor.sh", "cursor-agent"),
         ("devin.sh", "devin"),
-        ("muse.sh", "muse"),
-        ("herdr.sh", "herdr"),
     ):
         (stub_dir / name).write_text(_stub(tool))
-    (stub_dir / "agy.sh").write_text(AGY_BOOTSTRAP)
-    _write_executable(stub_dir / "agy", AGY)
+    # postCreate に入る前に、イメージのユーザー用 CLI が配置されている。
+    # uv は prepare の呼び出しを記録し、実際の clone は行わない。
+    image_bin = home / ".local/bin"
+    image_bin.mkdir(parents=True)
+    for name, body in (
+        ("claude", "#!/bin/bash\n" + FAIL_HOOK + "exit 0\n"),
+        ("agy", AGY),
+        ("muse", NOOP),
+        ("uv", UV),
+        ("herdr", NOOP),
+    ):
+        _write_executable(image_bin / name, body)
     return install_script
 
 
