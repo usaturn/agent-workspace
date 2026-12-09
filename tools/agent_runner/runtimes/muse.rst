@@ -66,7 +66,16 @@ identity と使用量の記録範囲
 
 JSONL から実行時の値を確認できない ``provider``、``effort``、``cli_version`` は記録せず、
 設定値や推測で補わない。プロンプトにスキルの参照は入れるが、読み込みの成否や版は記録しない。
-使用量は参考情報であり、成功判定には使わない。
+トークン数は参考情報であり、runner の成功判定には使わない。
+
+外部の PR レビュー（``inspect``・``self-review``）では、準備時に現在の試行の
+``--request`` を渡す。Muse Code 1.4.28 で Wonder 1.0 と Ember 1.1 を起動したときは、
+最初の ``run.lifecycle.started`` より前に ``run.model.configured`` が届いた。
+準備のヘルパーは改行まで揃った行から、同じ ``stream.id`` と ``payload.run_stream.id`` を持つ
+一意の configured イベントの ``payload.model_id`` を使う。
+レビュー結果を受け取る際は、その開始時のモデル・セッションと、停止確認済みの成功試行で
+上記の手順により得た ``identity.model``・``identity.session_id``、保存されたレビューの識別情報を照合する。
+観測の不足や食い違いがあれば受理を止める。
 
 認証と失敗
 ----------
