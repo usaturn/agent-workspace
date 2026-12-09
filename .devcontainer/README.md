@@ -565,6 +565,58 @@ ERROR で止まる。結果は標準出力の JSON（`name`・`path`・`state`�
 
 スクリプト側には force / reset / clean の経路を用意しない。
 
+## ダウンロードキャッシュの保持（#1510）
+
+WSL2 ホストの `${HOME}/.local/share/agent-workspace/cache` を、コンテナの
+`/mnt/agent-workspace-cache` に読み書き可能な bind mount として接続する。
+ホスト側のディレクトリが無ければ `initialize.bash` が作り、その下のディレクトリは各ツールが作る。
+キャッシュが空の初回は従来どおりダウンロードし、同じホストでの 2 回目以降のリビルドでは
+取得済みのブラウザやパッケージを再利用する。
+
+| `containerEnv` の環境変数 | コンテナ内のパス | 対象 |
+| --- | --- | --- |
+| `PLAYWRIGHT_BROWSERS_PATH` | `/mnt/agent-workspace-cache/ms-playwright` | Playwright のブラウザ |
+| `npm_config_cache` | `/mnt/agent-workspace-cache/npm` | npm のキャッシュ |
+| `YARN_GLOBAL_FOLDER` | `/mnt/agent-workspace-cache/yarn-berry` | Yarn Berry の global folder（`enableGlobalCache` が既定の `true` なら、このフォルダーの `cache/` にキャッシュを置く） |
+| `COREPACK_HOME` | `/mnt/agent-workspace-cache/corepack` | Corepack が取得する Yarn 本体 |
+| `NUGET_PACKAGES` | `/mnt/agent-workspace-cache/nuget/packages` | NuGet のグローバルパッケージ |
+| `NUGET_HTTP_CACHE_PATH` | `/mnt/agent-workspace-cache/nuget/http-cache` | NuGet の HTTP キャッシュ |
+| `UV_CACHE_DIR` | `/mnt/agent-workspace-cache/uv` | uv のキャッシュ |
+
+表の変数は postCreate（`prepare` と各プロジェクトの setup を含む）、対話シェル、
+エージェントの親環境に設定される。Yarn classic の `YARN_CACHE_FOLDER` は設定せず、
+そのキャッシュを postCreate で消す既存の方針（#913）は変えない。
+
+agent runner が全 agent の子プロセスへ渡すのは、表のうち `PLAYWRIGHT_BROWSERS_PATH` だけである。
+ほかのツールは runner の子プロセスでは既定の場所を使う。
+RED の確認で実行する pytest は runner とは別経路で `PLAYWRIGHT_BROWSERS_PATH` を受け取る。
+この経路では従来から `UV_CACHE_DIR` も渡すため、uv は表のパスを使う。
+
+uv のキャッシュと `projects/` 配下の `.venv` は、ホストで同じファイルシステム上にあっても、
+コンテナでは別の mount point にある。`link(2)` は mount point をまたげない（`EXDEV`）ため、
+uv はハードリンクを作れず、既定のフォールバックでファイルをコピーして導入する。
+ハードリンクの警告が出ても導入には支障がない。`UV_LINK_MODE` は設定しない。
+
+この bind mount 上のキャッシュは、ワークスペースのスクリプトでは自動で掃除しない。
+容量が大きくなったら、コンテナを停止してから、利用者がホスト側のキャッシュのうち
+不要なツールのディレクトリを削除する。次のリビルドでは必要なものを取り直す。
+
+### リビルド後に再利用されることを確認する
+
+1. ホスト側のキャッシュが空の状態から、同じホストで **Dev Containers: Rebuild Container** を 2 回実行する。
+   どちらも postCreate と `prepare` が最後まで通ることを確認する。比較の間はキャッシュを削除しない。
+2. 各リビルドの完了後、コンテナ内で次を実行する。`printenv` の値を表と照合し、
+   `du` の結果を控えて 2 回目もキャッシュの容量が保たれていることを確認する。
+
+   ```bash
+   printenv PLAYWRIGHT_BROWSERS_PATH npm_config_cache YARN_GLOBAL_FOLDER COREPACK_HOME NUGET_PACKAGES NUGET_HTTP_CACHE_PATH UV_CACHE_DIR
+   du -sh /mnt/agent-workspace-cache/*
+   ```
+
+3. postCreate のログで、2 回目は Chromium や npm・Yarn・NuGet の取得済みパッケージが
+   再ダウンロードされていないことを確認する。各ログから `prepare` の開始・終了時刻を記録し、
+   1 回目と 2 回目の所要時間を比較する。
+
 ## ResoLoop の開発ツール（#1184）
 
 Dev Container に次のツールを入れる。
@@ -921,8 +973,9 @@ Steam の更新でフォルダ自体が置き換わり、起動中のコンテ�
 ### 環境変数の届く範囲
 
 - ツール導入そのものは引き続き `HOME` / `PATH` で起動する（「ResoLoop の開発ツール（#1184）」の手順は変わらない）。
-- `containerEnv` の 3 変数は、対話シェル・各エージェント・同じコンテナのローカル agent runner の親環境に常に設定される。
-- runner は全 agent の `env` 許可リストにこの 3 名を加えてあり、親環境にある値だけを子プロセスへ渡す。
+- `containerEnv` に設定した Resonite 用の 3 変数は、対話シェル・各エージェント・同じコンテナのローカル agent runner の親環境に常に設定される。
+- 全 agent の `env` 許可リストには、Resonite 用の 3 変数と「ダウンロードキャッシュの保持（#1510）」の
+  `PLAYWRIGHT_BROWSERS_PATH` が入っている。runner は親環境にある値だけを子プロセスへ渡す。
   値がない実行環境に値を作らない。保証範囲はローカル runner の子プロセスまでで、mount や値を外部ホストへ転送しない。
 - `RESOLOOP_TEXTURE_TRANSFER=data` は、Windows 側からコンテナのファイルパスを開けない構成に合わせた
   転送モードの指定で、接続経路は変えない（「WSL2 から Windows の ResoniteLink に接続する」を参照）。
