@@ -311,6 +311,24 @@ effort = "high"
 approval = "noninteractive"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
 
+# Muse Code はサブスクリプションのブラウザ認証を使う。META_API_KEY は env に含めない。
+# 起動は常に --contributor-mode on --yolo。effort は指定せず CLI の既定に任せる。
+[agents.muse_wonder1_default]
+runtime = "muse"
+command = ["muse", "exec"]
+model = "muse-wonder-1.0"
+approval = "noninteractive"
+skill_sources = [".agents/skills"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+
+[agents.muse_ember1_default]
+runtime = "muse"
+command = ["muse", "exec"]
+model = "muse-ember-1.1"
+approval = "noninteractive"
+skill_sources = [".agents/skills"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER"]
+
 # 役割の期限（#616）。pr-review の全体予算に合わせて 45 分とし、implement だけ 90 分にする。
 # fix-check は呼び出し側（review-verify の dispatch.py・review-fix-planning の run_roles.py）が 1800 秒に切り詰める。
 [roles.inspect]
