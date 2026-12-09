@@ -46,7 +46,8 @@ apt の一覧を更新済みなので、前提パッケージの導入前の `ap
 `/etc/apt/apt.conf.d/80agent-workspace-network` へ置く（#1508）。HTTP・HTTPS の `Timeout` を
 30 秒にし、`APT::Update::Error-Mode "any"` で一時的なものを含む一覧の取得エラーを `apt update` の失敗にする。
 `Timeout` は接続・データ待ちの上限で、`apt update`・`apt install` 全体の実行時間の上限ではない。
-設定はコンテナ内のすべての apt（Playwright の `--with-deps`、ResoLoop の toolchain を含む）に効く。
+設定はコンテナ内のすべての apt（Playwright の `--with-deps` を含む）に効く。
+イメージのビルドで Blender を入れる `.devcontainer/Dockerfile` の apt にも、同じファイルをその `RUN` の間だけ使う（#1509）。
 
 Ubuntu 26.04 ベースと Python 3.14 以上の方針は変えない。
 実装時に確認した Google 公式資料（CLI 591.0.0）の対応 Python は 3.10–3.15 で、
@@ -579,8 +580,12 @@ Dev Container に次のツールを入れる。
   .NET 11 のランタイムだけを入れる。Resonite 2026.11.24.1272 以降の managed DLL は
   .NET 11 を参照し、Flux-SDK はそれを実行用に読み込むので、.NET 10 のランタイムでは読めない。
   SDK は足さないので、`dotnet` が選ぶ SDK は変わらない。
-- **Blender**: Ubuntu の apt から `blender`、`python3-numpy`、`libegl1`、`libgl1` を入れる。
+- **Blender**: Dev Container のイメージ（`.devcontainer/Dockerfile`）で、Ubuntu の apt から `blender`、`python3-numpy`、
+  `libegl1`、`libgl1` を入れる（#1509）。パッケージ集合の定義は Dockerfile だけにある。
+  Docker の build キャッシュが層を再利用するので、2 回目以降のリビルドでは取得しない。
   Blender の実行ファイルは `/usr/bin/blender` にある。
+  層を作り直すまで Blender とその依存は更新されない。更新するときは
+  **Dev Containers: Rebuild Container Without Cache** で層を作り直す。
 - **ResoLoop CLI**: 既定では usaturn/resoloop の `main` を `~/.cache/resoloop-toolchain/` 配下の
   一時ディレクトリに浅く clone し、その時点の commit をビルド・pack して .NET の global tool として入れる。
   スクリプトの終了時に一時ディレクトリは削除される。登録された clone `projects/resoloop` は使わない。
@@ -612,12 +617,13 @@ ResoLoop が読む次の変数も、この導入手順では設定しない。
 
 ### 導入に失敗したとき
 
-.NET SDK はイメージの作成時に feature で入れる。この feature が失敗すると、
-Dev Container の作成自体が止まる。
+.NET SDK はイメージの作成時に feature で入れる。Blender もイメージ（`.devcontainer/Dockerfile`）の作成時に apt で入れる。
+feature または Blender の apt による導入が失敗すると、Dev Container の作成自体が止まる。
 
-残りのツールは `install_beforehand.bash` の
-「Installing the ResoLoop toolchain (Blender / ResoLoop CLI from usaturn/resoloop main / Flux-SDK)」で入れる。
-自動で入るのは `--after-create` が付くコンテナの作成時だけである。
+`install_beforehand.bash` の
+「Installing the ResoLoop toolchain (checking Blender / ResoLoop CLI from usaturn/resoloop main / Flux-SDK)」では、
+ResoLoop CLI と Flux-SDK を入れ、Blender は確認だけを行う。
+このステップが動くのは `--after-create` が付くコンテナの作成時だけである。
 `install_beforehand.bash` を手で再実行しても導入しない。
 
 このステップが失敗しても、作成時の `prepare` はすでに完了している。`WARN` を出して
@@ -630,13 +636,11 @@ ResoLoop の取得・ビルド・導入に失敗しても、公開版には切�
 必要な SDK が無いときは、この失敗への対処として `devcontainer.json` を変更せず、
 作業を続けられない理由として Issue #1484 に書く。
 
-Blender の導入が失敗し、`dpkg --audit` が未完了のパッケージを報告する場合は、
-`sudo dpkg --configure -a` の後に `sudo apt-get -f install` を実行して直す。
-未完了の処理が残ったままだと、同じコンテナで後から手で `prepare` を実行する際に、
-MaatLog の `playwright install --with-deps` が使う apt も失敗しうる。
+`blender: FAILED` のときは、スクリプトの再実行では直らない。Blender はイメージで入るので、
+Dev Containers: Rebuild Container でコンテナを作り直す。postCreate の最後の `ERROR` も同じことを案内する。
 
-導入をやり直すには、利用者が bwrap の sandbox の外の端末で、ワークスペースの root から
-次を実行する。スクリプトが apt・dpkg の操作と `/usr/local/bin` の入口のラッパーの作成に `sudo` を使うので、
+ResoLoop CLI や Flux-SDK の導入をやり直すには、利用者が bwrap の sandbox の外の端末で、
+ワークスペースの root から次を実行する。スクリプトが `/usr/local/bin` の入口のラッパーの作成に `sudo` を使うので、
 コマンド自体には `sudo` を付けない。
 
 ```bash
@@ -714,9 +718,10 @@ dotnet --list-runtimes
   `version`（現在は `10.0.2xx`）を合わせる。`additionalVersions` の `10.0` は
   10.0 系の最新版を追加するための値なので変えない。
 - apt で必要な版の Blender を入れられなくなったら、公式の tarball への切り替えを検討する。
+  切り替える場合は `.devcontainer/Dockerfile` を変更する。
 
 #1184 より前に作ったコンテナには、Dev Containers: Rebuild Container で導入する。
-.NET SDK は feature で入れるため、スクリプトの再実行だけでは入らない。
+.NET SDK は feature で、Blender はイメージ（#1509）で入れるため、スクリプトの再実行だけでは入らない。
 
 ## Resonite 資材の読み取り専用 mount（#1194）
 
