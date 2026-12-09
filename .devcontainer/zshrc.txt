@@ -56,6 +56,12 @@ alias devo="devin --model claude-opus-5-5-xhigh --permission-mode dangerous"
 alias agh="agy --dangerously-skip-permissions --model gemini-4-hydrogen-high"
 alias agn="agy --dangerously-skip-permissions --model gemini-4-neon-high"
 
+# サブスクリプションのブラウザ認証で起動するため、子の環境から META_API_KEY を除き、親の値は変えない。
+# 保存済み API キーがあれば優先される。Contributor mode は学習への利用を認める設定で、課金経路は認証で決まる。
+# --yolo は Muse の承認と sandbox を外す。
+function musew () { env -u META_API_KEY muse --model muse-wonder-1.0 --contributor-mode on --yolo "$@" }
+function musee () { env -u META_API_KEY muse --model muse-ember-1.1 --contributor-mode on --yolo "$@" }
+
 # 全プロバイダ共通の認証・ルーティング除外リスト。未配置なら安全のため空リストで続行しない。
 source "${HOME}/.local/bin/claude-launcher-env.sh" || {
   print -ru2 -- 'claude-launcher-env.sh がありません。Dev Container のセットアップを実行してください。'
@@ -424,15 +430,26 @@ function update(){
     devin update
     devin plugins update superpowers
     local previous_status=$?
+    local update_status=0
+    if ! (
+        local installer_dir
+        installer_dir="$(mktemp -d)" || exit 1
+        trap 'rm -rf -- "${installer_dir:?}"' EXIT
+        curl -fsSL https://dev.meta.ai/install.sh -o "${installer_dir}/install.sh" || exit 1
+        MUSE_LOGIN=0 MUSE_NO_MODIFY_PATH=1 bash "${installer_dir}/install.sh" </dev/null >/dev/null 2>&1 || exit 1
+        "${HOME}/.local/bin/muse" --version </dev/null >/dev/null 2>&1
+    ); then
+        print -ru2 -- 'Muse Code の更新に失敗しました。残りの更新は続けます。'
+        update_status=1
+    fi
     if [[ ! -x "${HOME}/.local/bin/user-skills" ]]; then
         print -ru2 -- '~/.local/bin/user-skills がありません。Rebuild するか、ワークスペースの root で install -m 0755 .devcontainer/user-skills.py ~/.local/bin/user-skills を実行してから update を再実行してください。'
-        return 1
-    fi
-    if ! "${HOME}/.local/bin/user-skills" install-yomiyasu; then
+        update_status=1
+    elif ! "${HOME}/.local/bin/user-skills" install-yomiyasu; then
         print -ru2 -- 'yomiyasu の導入・更新に失敗しました。user-skills install-yomiyasu で再実行してください。'
-        return 1
+        update_status=1
     fi
-    return $previous_status
+    return $(( previous_status != 0 ? previous_status : update_status ))
 }
 
 function agent-runner-update(){

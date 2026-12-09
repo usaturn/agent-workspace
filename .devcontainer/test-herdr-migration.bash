@@ -668,6 +668,38 @@ test_cod_preserves_launch_env() {
         || fail 'cod must keep the launching HERDR_ENV instead of the daemon value'
 }
 
+# Muse の子に API キーが渡ると、ブラウザ認証より優先される。起動元のキーと引数は変えない。
+test_muse_launchers_keep_meta_api_key_in_parent() {
+    local test_home="${TEST_ROOT}/home-muse-launchers"
+    make_stub_home "$test_home"
+    printf '%s\n' \
+        '#!/bin/sh' \
+        'env | sort > "$HERDR_TEST_MUSE_DUMP"' \
+        'printf "%s\0" "$@" > "$HERDR_TEST_ARGS_DUMP"' \
+        > "$test_home/bin/muse"
+    chmod +x "$test_home/bin/muse"
+
+    local fn env_dump parent_dump args_dump
+    local test_arg=$'日本語\n次の行'
+    local -a args_seen
+    for fn in musew musee; do
+        env_dump="${test_home}/${fn}.env"
+        parent_dump="${test_home}/${fn}.parent"
+        args_dump="${test_home}/${fn}.args"
+        run_zshrc_code "$test_home" \
+            "source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} \"\$HERDR_TEST_ARG\"; print -r -- \"\${META_API_KEY-unset}\" > \"\$HERDR_TEST_PARENT_DUMP\"" \
+            META_API_KEY=POLLUTED_META_API_KEY HERDR_TEST_ARG="$test_arg" \
+            HERDR_TEST_MUSE_DUMP="$env_dump" HERDR_TEST_PARENT_DUMP="$parent_dump" \
+            HERDR_TEST_ARGS_DUMP="$args_dump"
+        [ -s "$env_dump" ] || fail "${fn} must start the child muse"
+        ! grep -q '^META_API_KEY=' "$env_dump" || fail "${fn} passed META_API_KEY to the child"
+        grep -qxF 'POLLUTED_META_API_KEY' "$parent_dump" || fail "${fn} must keep META_API_KEY in the parent"
+        mapfile -d '' -t args_seen < "$args_dump"
+        [ "${#args_seen[@]}" -gt 0 ] && [ "${args_seen[-1]}" = "$test_arg" ] \
+            || fail "${fn} must preserve the user argument"
+    done
+}
+
 test_installer_keeps_existing_herdr_config
 test_launch_requires_tty
 test_launch_repairs_session_before_herdr
@@ -681,4 +713,5 @@ test_deepinfra_launcher_requires_key
 test_opencode_go_launcher_requires_key
 test_alibaba_launcher_requires_key
 test_cod_preserves_launch_env
+test_muse_launchers_keep_meta_api_key_in_parent
 printf 'PASS: herdr Dev Container migration\n'

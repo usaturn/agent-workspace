@@ -7,7 +7,7 @@ set -u
 # 打ち切る（2026-09-13 のリビルド中断インシデント）。継続してよい処理
 # （workspace cleanup、ResoLoop の開発ツールの導入）だけを明示的に続行させるため、
 # スクリプト全体には set -e を付けない。ResoLoop の導入に失敗した場合は最後に ERROR で終える。
-readonly STEP_TOTAL=35
+readonly STEP_TOTAL=36
 STEP_NUMBER=0
 RESOLOOP_TOOLCHAIN_FAILED=0
 
@@ -217,6 +217,7 @@ for dir in \
     "${HOME}/.config/devin" \
     "${HOME}/.config/gh" \
     "${HOME}/.config/gcloud" \
+    "${HOME}/.config/muse" \
     "${HOME}/.claude" \
     "${HOME}/.claude/skills" \
     "${HOME}/.codex" \
@@ -390,6 +391,33 @@ install_agy_cli() (
 if ! install_agy_cli; then
     fail "Antigravity CLI installation failed."
 fi
+
+step "Installing Muse Code"
+install_muse_code() (
+    local installer_dir
+    installer_dir="$(mktemp -d)" || fail "Failed to create the Muse Code installer directory."
+    trap 'rm -rf -- "${installer_dir:?}"' EXIT
+    if ! curl -fsSL https://dev.meta.ai/install.sh -o "${installer_dir}/install.sh" >/dev/null 2>&1; then
+        fail "Failed to download the Muse Code installer."
+    fi
+    # MUSE_LOGIN=0 はデバイスログインを抑え、MUSE_NO_MODIFY_PATH=1 はシェル設定の変更を防ぐ。
+    # ~/.local/bin は既存の PATH 設定にあり、認証と設定は ~/.config/muse の bind mount で保持する。
+    if ! MUSE_LOGIN=0 MUSE_NO_MODIFY_PATH=1 bash "${installer_dir}/install.sh" </dev/null >/dev/null 2>&1; then
+        fail "Muse Code installer failed."
+    fi
+    if [ ! -x "${HOME}/.local/bin/muse" ]; then
+        fail "Muse Code installation did not place an executable in ~/.local/bin."
+    fi
+    if ! "${HOME}/.local/bin/muse" --version </dev/null >/dev/null 2>&1; then
+        fail "Muse Code version verification failed."
+    fi
+)
+if ! install_muse_code; then
+    fail "Muse Code installation failed."
+fi
+printf '%s\n' \
+    "Sign in with your browser on first use: run 'muse' interactively or run 'muse login'." \
+    "Run 'muse usage' to check your subscription usage."
 
 step "Installing pi"
 # ~/.pi は devcontainer.json で bind mount している。ホスト側に存在しない場合は
