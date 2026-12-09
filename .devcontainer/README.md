@@ -2479,6 +2479,62 @@ done
 `skill_sources` 未設定は CLI の native skill 探索に任せるが、読込みの完了・版は証明しない。
 `writes = false` は指示であり、読み取り専用 sandbox の保証ではない。
 
+## Muse Code（#1504）
+
+### 導入
+
+Dev Container の postCreate は [公式インストーラ](https://dev.meta.ai/install.sh) で Muse Code を
+`~/.local/bin/muse` に導入する。セットアップ中はログインを開始しないため、未サインインでも入力待ちにならない。
+導入後は `muse --version` で起動を確認できる。
+
+### 初回のサインインと認証の確認
+
+初回は利用者が端末で `muse` を対話起動するか、`muse login` を実行し、ブラウザでサインインする。
+Muse の認証は、環境変数 `META_API_KEY`、保存済みの API キー、ブラウザ認証の順で優先される。
+`musew`・`musee` と agent-runner の Muse 担当は子に `META_API_KEY` を渡さないが、
+保存済みの API キーがあればブラウザ認証より優先される。
+
+モデルを実行する前に、`env -u META_API_KEY muse usage` でサブスクリプションのプラン名と利用枠を確認する。
+意図したプランを確認できなければ実行せず、認証を見直す。設定・認証ファイルは中身を表示せず、
+`ls -l ~/.config/muse` でファイルの有無だけを確認する。セットアップは親シェルの `META_API_KEY` や
+保存済みの資格情報を変更・削除しない。
+
+### 更新
+
+zsh の `update` は公式インストーラをログインなしで再実行し、`muse --version` で確かめる。
+Muse のランチャー自体もバックグラウンドで更新を確認する。
+
+### 状態の保持
+
+ホストの `initialize.bash` が `~/.config/muse` を用意し、コンテナに bind mount する。
+このディレクトリの `settings.json` や `auth.json` などは Rebuild 後も残る。
+履歴・セッション・キャッシュのある `~/.local/share/muse` は mount しないので、Rebuild 後は引き継がない。
+`XDG_CONFIG_HOME` を変更している場合は、Muse が使う設定パスに mount を合わせる必要がある。
+Rebuild 後は再サインインする前に `ls -l ~/.config/muse` と `env -u META_API_KEY muse usage` で
+ファイルの有無と利用枠を確かめる。初回作成と Rebuild を越えた保持の実機確認は #1505 で行う。
+
+### ランチャー
+
+zsh の `musew` は Wonder 1.0（`muse-wonder-1.0`）、`musee` は Ember 1.1（`muse-ember-1.1`）を
+対話起動する。両方とも `--contributor-mode on --yolo` を付け、`META_API_KEY` は子の環境からだけ除く。
+
+### agent-runner の担当
+
+`.devcontainer/agent-runner.toml` の `muse_wonder1_default` と `muse_ember1_default` は既定の役割には
+割り当てていない。`--assign <役割>=muse_wonder1_default` などで明示して選ぶ。
+両担当とも常に `--contributor-mode on --yolo` で非対話起動する。PR レビューの `inspect` や
+修正ループの `self-review` の runtime には使わない。
+
+### Contributor mode と `--yolo`
+
+Contributor mode は、送信した内容をモデルの学習に使うことを認める代わりに、利用枠を増やす設定である。
+課金経路は Contributor mode ではなく認証で決まる。
+
+`--yolo` を付けると、Muse は操作の承認を求めず、sandbox を無効にし、その実行のワークスペースを信頼する。
+この Dev Container はホストネットワークを使い、GitHub CLI と gcloud の認証ディレクトリを bind mount している。
+信頼できるワークスペースでのみ起動する。runner の `role.writes`（`writes = false`）は担当への指示であり、
+OS レベルの書き込み禁止を保証しない。
+
 ## CA 信頼ストアの確認（#815）
 
 `install_beforehand.bash` は基本パッケージの導入で `ca-certificates` を明示して入れ、イメージ同梱の古い版をその時点の candidate へ上げる。イメージ作成時の版が残ると、配布元が後から信頼を外したルート CA を信頼し続ける。#815 では、秘密鍵が侵害された eMudhra の中間 CA のチェーンがつながる `emSign_ECC_Root_CA_-_G3` が該当し、`20260816ubuntu0.26.04.1` 以降の `ca-certificates` で外れた。

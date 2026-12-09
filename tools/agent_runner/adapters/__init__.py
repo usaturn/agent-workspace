@@ -81,6 +81,7 @@ _MODULES = {
     "codex": "codex",
     "cursor": "cursor",
     "agy": "agy",
+    "muse": "muse",
 }
 
 

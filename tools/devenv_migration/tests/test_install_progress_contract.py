@@ -272,6 +272,7 @@ https://antigravity.google/cli/install.sh)
     printf '%s\\n' "${FAKE_AGY_SENTINEL}" >&2
     printf '%s\\n' "${FAKE_AGY_SENTINEL}"
     ;;
+*dev.meta.ai*) cat "${FAKE_STUB_DIR}/muse.sh" > "${output}" ;;
 *herdr.dev*) cat "${FAKE_STUB_DIR}/herdr.sh" ;;
 *)
     if [ -n "${output}" ]; then
@@ -437,6 +438,7 @@ def _prepare_installer(tmp_path: Path) -> Path:
         ("claude.sh", "claude"),
         ("cursor.sh", "cursor-agent"),
         ("devin.sh", "devin"),
+        ("muse.sh", "muse"),
         ("herdr.sh", "herdr"),
     ):
         (stub_dir / name).write_text(_stub(tool))

@@ -30,6 +30,7 @@ mkdir -p \
   "${HOME}/.local/share/devin" \
   "${HOME}/.config/devin" \
   "${HOME}/.config/cursor" \
+  "${HOME}/.config/muse" \
   "${HOME}/.local/share/cursor-agent"
 
 # Create required files

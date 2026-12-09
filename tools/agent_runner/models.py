@@ -9,7 +9,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_valida
 
 from tools.agent_runner.worktree_git import PreparationReason as PreparationReason
 
-Runtime = Literal["claude-code", "devin", "pi", "codex", "cursor", "agy"]
+Runtime = Literal["claude-code", "devin", "pi", "codex", "cursor", "agy", "muse"]
 ResultShape = Literal["json", "text"]
 State = Literal[
     "success",

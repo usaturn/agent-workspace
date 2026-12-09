@@ -19,6 +19,7 @@
 		"source=${localEnv:HOME}/.cursor,target=/home/vscode/.cursor,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.config/cursor,target=/home/vscode/.config/cursor,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.config/gcloud,target=/home/vscode/.config/gcloud,type=bind,consistency=cached",
+		"source=${localEnv:HOME}/.config/muse,target=/home/vscode/.config/muse,type=bind,consistency=cached",
 		"source=${localEnv:HOME}/.local/share/agent-workspace/resonite/photos,target=/mnt/resonite/photos,type=bind,readonly",
 		"source=${localEnv:HOME}/.local/share/agent-workspace/resonite/managed,target=/mnt/resonite/managed,type=bind,readonly"
 	],
