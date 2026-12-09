@@ -394,6 +394,7 @@ fi
 
 step "Installing Muse Code"
 install_muse_code() (
+    # 認証情報を含み得る診断は表示・記録せず、失敗した段階だけを知らせる。
     local installer_dir
     installer_dir="$(mktemp -d)" || fail "Failed to create the Muse Code installer directory."
     trap 'rm -rf -- "${installer_dir:?}"' EXIT
@@ -417,7 +418,7 @@ if ! install_muse_code; then
 fi
 printf '%s\n' \
     "Sign in with your browser on first use: run 'muse' interactively or run 'muse login'." \
-    "Run 'muse usage' to check your subscription usage."
+    "Run 'env -u META_API_KEY muse usage' to check your subscription usage."
 
 step "Installing pi"
 # ~/.pi は devcontainer.json で bind mount している。ホスト側に存在しない場合は
