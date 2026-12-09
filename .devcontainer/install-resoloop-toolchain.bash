@@ -10,7 +10,6 @@ readonly RESOLOOP_REPOSITORY=https://github.com/usaturn/resoloop.git
 readonly RESOLOOP_DEFAULT_REF=main
 readonly RESOLOOP_PUBLISHED_VERSION=0.2.0
 readonly FLUX_SDK_VERSION=1.9.0
-readonly BLENDER_PACKAGES=(blender python3-numpy libegl1 libgl1)
 readonly BIN_DIR=/usr/local/bin
 
 log() {
@@ -48,7 +47,7 @@ fi
 readonly check_only
 
 if (( EUID == 0 )); then
-    log 'ERROR: run without sudo; the script uses sudo only for apt, dpkg --configure -a and the wrappers in /usr/local/bin' >&2
+    log 'ERROR: run without sudo; the script uses sudo only for the wrappers in /usr/local/bin' >&2
     exit 2
 fi
 
@@ -120,47 +119,15 @@ check_dotnet_runtime_11() {
     fi
 }
 
-dpkg_needs_recovery() {
-    local audit
-    # コマンド置換が末尾の改行を落としても、出力の有無を区別する。
-    audit="$(dpkg --audit 2>/dev/null && printf '.')" || return 0
-    [[ "$audit" != . ]]
-}
-
-install_blender() {
-    if ! run_logged sudo apt-get update; then
-        reason='apt-get update failed'
-        return 1
-    fi
-    if ! run_logged sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --download-only "${BLENDER_PACKAGES[@]}"; then
-        reason='apt-get install --download-only failed'
-        return 1
-    fi
-    if run_logged sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${BLENDER_PACKAGES[@]}"; then
-        return 0
-    fi
-
-    reason='apt-get install failed'
-    if dpkg_needs_recovery; then
-        run_logged sudo dpkg --configure -a || warn 'dpkg --configure -a failed'
-        if dpkg_needs_recovery; then
-            reason+='; dpkg has unfinished packages; run: sudo dpkg --configure -a && sudo apt-get -f install'
-        fi
-    fi
-    return 1
-}
-
 check_blender() {
-    if (( ! check_only )) && ! install_blender; then
-        return 1
-    fi
+    # Blender は Dev Container のイメージ（.devcontainer/Dockerfile）で入れる（#1509）。ここでは確認だけを行う。
     if ! location="$(command -v blender)"; then
-        reason='blender not found on PATH'
+        reason='blender not found on PATH; it is installed in the Dev Container image (.devcontainer/Dockerfile), rebuild the Dev Container without cache (Dev Containers: Rebuild Container Without Cache)'
         return 1
     fi
     if ! run_logged blender --background --factory-startup --python-exit-code 1 \
         --python-expr 'import bpy, numpy, ctypes; assert bpy.app.background; ctypes.CDLL("libEGL.so.1"); ctypes.CDLL("libGL.so.1")'; then
-        reason='blender headless check failed (bpy, NumPy, EGL or GL)'
+        reason='blender headless check failed (bpy, NumPy, EGL or GL); these come from the Dev Container image (.devcontainer/Dockerfile), rebuild the Dev Container without cache (Dev Containers: Rebuild Container Without Cache)'
         return 1
     fi
     local output line

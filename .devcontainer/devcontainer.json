@@ -56,8 +56,11 @@
         "UV_CACHE_DIR": "/mnt/agent-workspace-cache/uv"
     },
 	"initializeCommand": "/bin/bash .devcontainer/initialize.bash",
-	// Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
-	"image": "mcr.microsoft.com/devcontainers/base:ubuntu26.04",
+	// #1509: ベースイメージ（mcr.microsoft.com/devcontainers/base:ubuntu26.04）に Blender の層を足した
+	// .devcontainer/Dockerfile を使う。Features はこのイメージの上に入る。README の「ResoLoop の開発ツール」を参照。
+	"build": {
+		"dockerfile": "Dockerfile"
+	},
 	"runArgs": [
 		// Required for Codex CLI's Linux sandbox (bubblewrap/user namespaces) in devcontainer/WSL2.
 		"--cap-add=SYS_ADMIN",
