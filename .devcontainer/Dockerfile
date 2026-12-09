@@ -24,3 +24,18 @@ RUN set -eux; \
     fi; \
     apt-get clean; \
     rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/80agent-workspace-network /tmp/agent-workspace-apt-network.conf
+
+# CLI の取得を Blender と別の層に置く。CLI を取得し直すときは、同じ RUN で先に
+# ca-certificates を更新する（#815）。HTTPS 化済みの sources と既存の apt 設定を使う。
+COPY apt-network.conf install-image-clis.bash /tmp/agent-workspace-cli/
+RUN set -eu; \
+    install -m 0644 /tmp/agent-workspace-cli/apt-network.conf /etc/apt/apt.conf.d/80agent-workspace-network; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade ca-certificates; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/80agent-workspace-network; \
+    echo 'Installing Starship'; \
+    bash -o pipefail -c 'curl -fsSL https://starship.rs/install.sh | sh -s -- -y'; \
+    /usr/local/bin/starship --version </dev/null; \
+    runuser -u vscode -- bash /tmp/agent-workspace-cli/install-image-clis.bash </dev/null; \
+    rm -rf /tmp/agent-workspace-cli

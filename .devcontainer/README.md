@@ -20,6 +20,19 @@ ResoLoop の開発ツールの導入を有効にする。`install_beforehand.bas
 `.devcontainer/` を変更した場合は Dev Containers: Rebuild Container を実行する。
 Herdr の復元手順は `.devcontainer/docs/herdr-session-cwd-restore.md` を参照する。
 
+### イメージで導入する CLI（#1511）
+
+`.devcontainer/Dockerfile` は Blender の後の層で Claude Code、Antigravity CLI（agy）、
+Muse Code、uv、Starship、Herdr を入れる。Starship は `/usr/local/bin`、他の 5 件は
+コンテナ利用者の `~/.local/bin` から起動する。インストーラーが管理する本体と
+ランチャーもイメージに入る。postCreate では起動を確認し、プラグインやユーザー設定を
+準備する。Cursor CLI と Devin は、引き続き postCreate で bind mount 先へ導入する。
+
+同じ構成で 2 回目のリビルドを行い、ビルドログで CLI の `RUN` が `CACHED` になり、
+postCreate で 6 件の `Checking` ステップが通ることを確認する。短縮時間を比較するときは
+step 5〜28 の合計を使い、Herdr の起動確認は step 33 で見る。
+イメージの CLI を取り直すときは **Dev Containers: Rebuild Container Without Cache** を実行する。
+
 ## Google Cloud CLI / AWS CLI v2（#827）
 
 CLI 本体は次の導入元を使う。VS Code 拡張を入れるだけの設定ではない。
@@ -47,7 +60,8 @@ apt の一覧を更新済みなので、前提パッケージの導入前の `ap
 30 秒にし、`APT::Update::Error-Mode "any"` で一時的なものを含む一覧の取得エラーを `apt update` の失敗にする。
 `Timeout` は接続・データ待ちの上限で、`apt update`・`apt install` 全体の実行時間の上限ではない。
 設定はコンテナ内のすべての apt（Playwright の `--with-deps` を含む）に効く。
-イメージのビルドで Blender を入れる `.devcontainer/Dockerfile` の apt にも、同じファイルをその `RUN` の間だけ使う（#1509）。
+`.devcontainer/Dockerfile` では、Blender を入れるとき（#1509）と CLI の取得前に
+CA 証明書を更新するとき（#1511）に、同じファイルをそれぞれの `RUN` の間だけ使う。
 
 Ubuntu 26.04 ベースと Python 3.14 以上の方針は変えない。
 実装時に確認した Google 公式資料（CLI 591.0.0）の対応 Python は 3.10–3.15 で、
@@ -2281,8 +2295,8 @@ Dev Container では `install_beforehand.bash` が `gomi` を `~/.local/bin/gomi
 一部のファイルだけでなく、この親ディレクトリ全体を Rebuild 後も引き継ぐ。
 認証情報をリポジトリや評価ログへコピーしない。
 
-`install_beforehand.bash` は [公式 bootstrap](https://antigravity.google/cli/install.sh) を
-`--dir "$HOME/.local/bin"` で実行し、配置された `agy` の実行権限と version を確認する。
+`install-image-clis.bash` はイメージのビルド時に [公式 bootstrap](https://antigravity.google/cli/install.sh) を
+`--dir "$HOME/.local/bin"` で実行する。ビルドと postCreate の両方で `agy --version` を確認する。
 Dev Container では自動導入される。コンテナ外で手動導入する場合も、ワークスペースの
 root で次を実行する（Python は 3.14 以上）。一時領域は `agent_tmp.py` のガードで削除する。
 
@@ -2563,9 +2577,9 @@ done
 
 ### 導入
 
-Dev Container の postCreate は [公式インストーラ](https://dev.meta.ai/install.sh) で Muse Code を
-`~/.local/bin/muse` に導入する。セットアップ中はログインを開始しないため、未サインインでも入力待ちにならない。
-導入後は `muse --version` で起動を確認できる。
+Dev Container のイメージをビルドするときに [公式インストーラー](https://dev.meta.ai/install.sh) で
+`~/.local/bin/muse` と本体を入れる。ビルド中はログインを開始しない。postCreate は
+`MUSE_NO_AUTO_UPDATE=1` を付けて `muse --version` を実行し、本体の取得を始めずに起動を確認する。
 
 ### 初回のサインインと認証の確認
 
@@ -2616,6 +2630,9 @@ Contributor mode は、送信した内容をモデルの学習に使うことを
 OS レベルの書き込み禁止を保証しない。
 
 ## CA 信頼ストアの確認（#815）
+
+イメージのビルドでは、CLI の取得直前に `ca-certificates` を更新する。更新に失敗した場合は
+CLI の取得へ進む前にビルドが止まる。
 
 `install_beforehand.bash` は基本パッケージの導入で `ca-certificates` を明示して入れ、イメージ同梱の古い版をその時点の candidate へ上げる。イメージ作成時の版が残ると、配布元が後から信頼を外したルート CA を信頼し続ける。#815 では、秘密鍵が侵害された eMudhra の中間 CA のチェーンがつながる `emSign_ECC_Root_CA_-_G3` が該当し、`20260816ubuntu0.26.04.1` 以降の `ca-certificates` で外れた。
 

@@ -418,28 +418,22 @@ run_installer_step() {
     )
 }
 
-# Herdr の導入（curl | sh）を、~/.local/bin に herdr のスタブを置く処理に差し替える。
-make_herdr_installer_stub() {
+# イメージが提供する herdr を一時 HOME に置く。
+place_image_herdr_stub() {
     local home="$1"
-    mkdir -p "${home}/stub-bin"
-    printf '%s\n' '#!/bin/sh' 'cat "$FAKE_HERDR_INSTALLER"' > "${home}/stub-bin/curl"
-    chmod +x "${home}/stub-bin/curl"
-    printf '%s\n' \
-        'mkdir -p "$HOME/.local/bin"' \
-        "printf '%s\\n' '#!/bin/sh' 'echo herdr-test' > \"\$HOME/.local/bin/herdr\"" \
-        'chmod +x "$HOME/.local/bin/herdr"' \
-        > "${home}/herdr-install.sh"
+    mkdir -p "${home}/.local/bin"
+    printf '%s\n' '#!/bin/sh' 'echo herdr-test' > "${home}/.local/bin/herdr"
+    chmod +x "${home}/.local/bin/herdr"
 }
 
 test_installer_keeps_existing_herdr_config() {
     local home="${TEST_ROOT}/installer-herdr"
     local config="${home}/.config/herdr/config.toml"
-    make_herdr_installer_stub "$home"
+    place_image_herdr_stub "$home"
     mkdir -p "$(dirname "$config")"
     printf '%s\n' '# user config' > "$config"
-    run_installer_step "$home" 'Installing Herdr' \
-        FAKE_HERDR_INSTALLER="${home}/herdr-install.sh" >/dev/null \
-        || fail 'Installing Herdr must succeed with an existing config'
+    run_installer_step "$home" 'Checking Herdr' >/dev/null \
+        || fail 'Checking Herdr must succeed with an existing config'
     [ "$(cat "$config")" = '# user config' ] || fail 'installer must keep an existing herdr config'
 }
 

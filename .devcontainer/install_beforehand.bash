@@ -301,19 +301,11 @@ if ! sudo locale-gen; then
     fail "locale-gen failed."
 fi
 
-step "Installing Claude Code"
-if ! (
-    set -o pipefail
-    curl -fsSL https://claude.ai/install.sh | bash
-); then
-    fail "Claude Code installation failed."
-fi
-# 各 CLI インストーラは rc ファイルへ PATH を追記するだけで、実行中のシェルへは export しない。
-# postCreateCommand の /bin/bash は非対話・非ログインで rc を読まないため、
-# 以降の claude / uv 呼び出しのためにここで一度だけ PATH を通す。
+step "Checking Claude Code"
+# イメージが導入した CLI を、rc を読まない非対話・非ログインの postCreate からも使う。
 export PATH="${HOME}/.local/bin:${PATH}"
-if ! command -v claude >/dev/null 2>&1; then
-    fail "Claude Code installation completed without placing claude on PATH."
+if ! "${HOME}/.local/bin/claude" --version </dev/null; then
+    fail "Claude Code from the image did not start. Run Dev Containers: Rebuild Container Without Cache."
 fi
 
 step "Installing the Claude Code plugins"
@@ -403,54 +395,16 @@ if ! install_devin_cli; then
     fail "Devin CLI installation failed."
 fi
 
-step "Installing the Antigravity CLI (agy)"
-install_agy_cli() (
-    # bootstrap は内部で agy install も呼ぶ。認証情報を含み得る診断は、version の
-    # 確認まで両出力を抑え、失敗した段階だけを知らせる。
-    local installer_dir
-    installer_dir="$(mktemp -d)" || fail "Failed to create the agy installer directory."
-    trap 'rm -rf -- "${installer_dir:?}"' EXIT
-    if ! curl -fsSL https://antigravity.google/cli/install.sh -o "${installer_dir}/install.sh" >/dev/null 2>&1; then
-        fail "Failed to download the agy installer."
-    fi
-    if ! bash "${installer_dir}/install.sh" --dir "${HOME}/.local/bin" </dev/null >/dev/null 2>&1; then
-        fail "agy bootstrap installation failed."
-    fi
-    # PATH 上の別の agy だけで成功にしない。
-    if [ ! -x "${HOME}/.local/bin/agy" ]; then
-        fail "agy installation did not place an executable in the requested directory."
-    fi
-    if ! "${HOME}/.local/bin/agy" --version </dev/null >/dev/null 2>&1; then
-        fail "agy version verification failed."
-    fi
-)
-if ! install_agy_cli; then
-    fail "Antigravity CLI installation failed."
+step "Checking the Antigravity CLI (agy)"
+# 認証情報を含み得る診断は表示せず、起動の成否だけを知らせる。
+if ! "${HOME}/.local/bin/agy" --version </dev/null >/dev/null 2>&1; then
+    fail "agy from the image did not start. Run Dev Containers: Rebuild Container Without Cache."
 fi
 
-step "Installing Muse Code"
-install_muse_code() (
-    # 認証情報を含み得る診断は表示・記録せず、失敗した段階だけを知らせる。
-    local installer_dir
-    installer_dir="$(mktemp -d)" || fail "Failed to create the Muse Code installer directory."
-    trap 'rm -rf -- "${installer_dir:?}"' EXIT
-    if ! curl -fsSL https://dev.meta.ai/install.sh -o "${installer_dir}/install.sh" >/dev/null 2>&1; then
-        fail "Failed to download the Muse Code installer."
-    fi
-    # MUSE_LOGIN=0 はデバイスログインを抑え、MUSE_NO_MODIFY_PATH=1 はシェル設定の変更を防ぐ。
-    # ~/.local/bin は既存の PATH 設定にあり、認証と設定は ~/.config/muse の bind mount で保持する。
-    if ! MUSE_LOGIN=0 MUSE_NO_MODIFY_PATH=1 bash "${installer_dir}/install.sh" </dev/null >/dev/null 2>&1; then
-        fail "Muse Code installer failed."
-    fi
-    if [ ! -x "${HOME}/.local/bin/muse" ]; then
-        fail "Muse Code installation did not place an executable in ~/.local/bin."
-    fi
-    if ! "${HOME}/.local/bin/muse" --version </dev/null >/dev/null 2>&1; then
-        fail "Muse Code version verification failed."
-    fi
-)
-if ! install_muse_code; then
-    fail "Muse Code installation failed."
+step "Checking Muse Code"
+# 確認だけで自動更新や本体の取得を始めない。認証情報を含み得る診断は表示しない。
+if ! MUSE_NO_AUTO_UPDATE=1 "${HOME}/.local/bin/muse" --version </dev/null >/dev/null 2>&1; then
+    fail "Muse Code from the image did not start. Run Dev Containers: Rebuild Container Without Cache."
 fi
 printf '%s\n' \
     "Sign in with your browser on first use: run 'muse' interactively or run 'muse login'." \
@@ -913,20 +867,14 @@ if ! "${HOME}/.local/bin/user-skills" install-modern-web-guidance; then
     fail "Failed to install the modern-web-guidance skill (GoogleChrome/modern-web-guidance). Retry with: user-skills install-modern-web-guidance"
 fi
 
-step "Installing uv"
-if ! (
-    set -o pipefail
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-); then
-    fail "uv installation failed."
+step "Checking uv"
+if ! "${HOME}/.local/bin/uv" --version </dev/null; then
+    fail "uv from the image did not start. Run Dev Containers: Rebuild Container Without Cache."
 fi
 
-step "Installing Starship"
-if ! (
-    set -o pipefail
-    curl -fsSL https://starship.rs/install.sh | sh -s -- -y
-); then
-    fail "Starship installation failed."
+step "Checking Starship"
+if ! starship_path="$(type -P starship)" || ! "$starship_path" --version </dev/null; then
+    fail "Starship from the image did not start. Run Dev Containers: Rebuild Container Without Cache."
 fi
 if ! mkdir -p "${HOME}/.config"; then
     fail "Failed to create ~/.config."
@@ -1003,12 +951,9 @@ if ! printf '\nagent-time() { %q %q "$@"; }\n' "$session_python" \
     fail "Failed to add agent-time to ~/.zshrc."
 fi
 
-step "Installing Herdr"
-if ! (
-    set -o pipefail
-    curl -fsSL https://herdr.dev/install.sh | sh
-); then
-    fail "Herdr installation failed."
+step "Checking Herdr"
+if ! "${HOME}/.local/bin/herdr" --version </dev/null; then
+    fail "Herdr from the image did not start. Run Dev Containers: Rebuild Container Without Cache."
 fi
 if ! mkdir -p "${HOME}/.config/herdr"; then
     fail "Failed to create the Herdr config directory."
@@ -1018,13 +963,6 @@ if [ ! -f "${HOME}/.config/herdr/config.toml" ]; then
         fail "Failed to place the Herdr config."
     fi
 fi
-if ! command -v herdr >/dev/null 2>&1; then
-    fail "Herdr installation completed without placing herdr on PATH."
-fi
-if ! herdr --version; then
-    fail "Herdr version verification failed."
-fi
-
 step "Preparing the projects (clone and setup)"
 # 一覧のプロジェクトを projects/<name> に clone し、setup（Playwright の導入など）を実行する。
 # 取得が大きくネットワークの失敗が多いため、gitleaks 等の必須処理の後で fail-loud にする。
