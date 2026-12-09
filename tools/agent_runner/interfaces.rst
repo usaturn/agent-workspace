@@ -70,8 +70,10 @@ nested_invocation / invalid_config。原文・値・Git 診断は返さない。
 ランタイム別モジュール
 ----------------------
 
-以下の固定モジュールが ``ADAPTER`` を公開する。共有の登録表は編集しない。
-基盤 PR には具体的なランタイム別モジュールを含めず、未導入は unsupported と報告する。
+各ランタイムの adapter モジュールが ``ADAPTER`` を公開する。新しいランタイムを追加するときは、
+``tools/agent_runner/models.py`` の ``Runtime`` と、
+``tools/agent_runner/adapters/__init__.py`` の ``_MODULES`` に登録する。
+導入全体の手順は `コーディングエージェントの導入チェックリスト <../../.agents/agent-onboarding.md>`__ を参照。
 
 .. list-table::
    :header-rows: 1
@@ -153,13 +155,16 @@ Muse Code の起動・最終応答の判定・使用量と制約は `muse ラン
   reported_state と同じく参考記録に限り、runner の state 判定や fallback の判断には使わない。
   collection_diagnostic は collector が付ける有限分類の診断（既定は null）。
   ``token_usage`` は試行のトークン数を表す ``TokenUsage``（既定は ``not_supported``）。
-  現在は Claude Code の最後の ``result`` の ``modelUsage``、Pi の assistant の ``message_end``、Devin の ``export.json`` の
-  ``final_metrics`` から読む。記録する数は、これらの欄でランタイムが報告した使用量の合計で、
+  現在は Claude Code の最後の ``result`` の ``modelUsage``、Pi の assistant の ``message_end``、
+  Devin の ``export.json`` の ``final_metrics``、Muse Code の ``run.usage`` の ``payload.models`` から読む。
+  記録する数は、これらの欄でランタイムが報告した使用量の合計で、
   その欄で報告されなかった呼び出しの分は含まない。
   Claude Code は ``modelUsage``（モデルごとの合計。主ループのほか、サブエージェントと compaction の呼び出しを含む）を
   全モデルについて合計する。
   Pi は assistant の ``message_end`` の ``usage`` を、出力にある分だけ合計する。途中で止まった試行も、
   止まるまでに出力された分を記録する。
+  Muse Code は対象の実行に対応する ``run.usage`` が 1 件のとき、モデル別の入力・出力・キャッシュ読み出しを合計する。
+  キャッシュ書き込みは ``null`` で記録する。詳細は `Muse ランタイムの説明 <runtimes/muse.rst>`__ を参照。
   読む欄が無いか、数として読めない値がある試行は ``not_reported`` にする。
   どのランタイムでも、入力・出力がどちらも 0 の値は計測済みにせず ``not_reported`` にする。
   読み取りや検証に失敗しても、receipt・payload の採否、state や fallback は変えない。
