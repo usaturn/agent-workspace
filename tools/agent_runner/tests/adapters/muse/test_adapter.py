@@ -23,7 +23,7 @@ def test_only_the_target_runs_completed_terminal_is_the_answer(tmp_path: Path) -
         deadline_seconds=60.0,
         result_shape="text",
     )
-    agent = Agent(runtime="muse", command=["muse", "exec"], model="muse-wonder-1.0")
+    agent = Agent(runtime="muse", command=["muse", "exec"], model="configured-model")
     role = Role(writes=False, deadline_seconds=60.0, result_shape="text")
     stdout = attempt / "stdout.log"
     stderr = attempt / "stderr.log"
@@ -99,9 +99,14 @@ def test_only_the_target_runs_completed_terminal_is_the_answer(tmp_path: Path) -
     assert outcome.identity.session_id == "session-1"
 
     other = event(21, "run.terminal.completed", "run_terminal", run="run-2", terminal="completed", text="別の回答")
-    failed = event(22, "run.terminal.failed", "run_terminal", terminal="failed", text="")
-    stdout.write_text("\n".join((started, delta, other, failed)), encoding="utf-8")
+    stdout.write_text("\n".join((started, delta, other)), encoding="utf-8")
     context = AdapterContext(request, agent, role, work_dir, attempt / "receipt.json")
     outcome = adapter.collect(context, stdout, stderr)
     assert outcome.receipt is None or outcome.receipt.status != "success"
     assert context.response_sink.text not in {"途中の表示", "別の回答"}
+
+    failed = event(22, "run.terminal.failed", "run_terminal", terminal="failed", text="失敗時の本文")
+    stdout.write_text("\n".join((started, delta, failed)), encoding="utf-8")
+    context = AdapterContext(request, agent, role, work_dir, attempt / "receipt.json")
+    outcome = adapter.collect(context, stdout, stderr)
+    assert outcome.receipt is None or outcome.receipt.status != "success"
