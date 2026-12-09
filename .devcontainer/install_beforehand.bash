@@ -11,10 +11,42 @@ readonly STEP_TOTAL=36
 STEP_NUMBER=0
 RESOLOOP_TOOLCHAIN_FAILED=0
 
-step() {
-    STEP_NUMBER=$((STEP_NUMBER + 1))
-    printf '[install_beforehand] [%2d/%2d] %s\n' "${STEP_NUMBER}" "${STEP_TOTAL}" "$@"
+# 各ステップの所要時間と合計を出す（#1507）。postCreate の出力は途中で止まると残らないため、
+# 直前のステップの所要時間は次のステップの開始時に、最後のステップと合計は EXIT trap で都度出す。
+# 所要時間は単調時計（BASH_MONOSECONDS）の差で測り、リビルド中の時計の補正を混ぜない。
+INSTALL_STARTED_AT=${BASH_MONOSECONDS}
+STEP_STARTED_AT=0
+STEP_LABEL=""
+DURATION_TEXT=""
+
+format_duration() {
+    printf -v DURATION_TEXT '%dm%02ds' "$(($1 / 60))" "$(($1 % 60))"
 }
+
+report_step_duration() {
+    [ "${STEP_NUMBER}" -gt 0 ] || return 0
+    format_duration "$((BASH_MONOSECONDS - STEP_STARTED_AT))"
+    printf '[install_beforehand] [%2d/%2d] took %s: %s\n' "${STEP_NUMBER}" "${STEP_TOTAL}" "${DURATION_TEXT}" "${STEP_LABEL}"
+}
+
+step() {
+    report_step_duration
+    STEP_NUMBER=$((STEP_NUMBER + 1))
+    STEP_LABEL="$*"
+    STEP_STARTED_AT=${BASH_MONOSECONDS}
+    printf '[install_beforehand] [%2d/%2d] %s (started %(%H:%M:%S)T)\n' "${STEP_NUMBER}" "${STEP_TOTAL}" "${STEP_LABEL}" -1
+}
+
+# exit を呼ばずに戻るので、スクリプトは元の終了コードで終わる。サブシェル（( ... )・$( ... )）は
+# この trap を引き継がないため、サブシェル関数の中の fail や trap ... EXIT は計測に影響しない。
+report_timing_at_exit() {
+    local status=$?
+    [ "${STEP_NUMBER}" -gt 0 ] || return 0
+    report_step_duration
+    format_duration "$((BASH_MONOSECONDS - INSTALL_STARTED_AT))"
+    printf '[install_beforehand] Total: %s for %d steps (exit status %d)\n' "${DURATION_TEXT}" "${STEP_NUMBER}" "${status}"
+}
+trap report_timing_at_exit EXIT
 
 fail() {
     printf '[install_beforehand] ERROR: %s\n' "$@" >&2
