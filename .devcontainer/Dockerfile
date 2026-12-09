@@ -1,0 +1,19 @@
+# Dev Container のイメージ。リビルドのたびに取得すると時間がかかるものをこの層に入れ、
+# Docker の build キャッシュで再利用する（#1509）。build context は .devcontainer/。
+FROM mcr.microsoft.com/devcontainers/base:ubuntu26.04
+
+# #1508 の apt のネットワーク設定を、この層の apt の間だけ使う。値は apt-network.conf だけで管理し、
+# イメージには残さない（コンテナでは install_beforehand.bash が postCreate で配置する）。
+COPY apt-network.conf /tmp/agent-workspace-apt-network.conf
+
+# ResoLoop の Blender（#1184・#1509）。パッケージ集合の定義はここだけに置く。
+# sources の HTTPS 化は install_beforehand.bash の「Configuring apt, rewriting the apt sources to HTTPS ...」と
+# 同じ置換で、片方を変えたらもう片方も合わせる。HTTPS 済みの行には一致しないので、postCreate の置換は何も変えない。
+# Blender を更新するときは Dev Containers: Rebuild Container Without Cache で層を作り直す。
+RUN set -eux; \
+    install -m 0644 /tmp/agent-workspace-apt-network.conf /etc/apt/apt.conf.d/80agent-workspace-network; \
+    perl -pi -e 's@http://archive\.ubuntu\.com@https://archive.ubuntu.com@g; s@http://security\.ubuntu\.com@https://security.ubuntu.com@g' /etc/apt/sources.list.d/ubuntu.sources; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y blender python3-numpy libegl1 libgl1; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/80agent-workspace-network /tmp/agent-workspace-apt-network.conf
