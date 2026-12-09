@@ -256,7 +256,8 @@ if ! sudo apt install -y ca-certificates vim tig ripgrep fzf bubblewrap libglib2
 fi
 
 step "Installing the Google Cloud CLI"
-if ! sudo bash .devcontainer/install-google-cloud-cli.bash; then
+# 一覧は HTTPS への書き換え後に更新済みで、それ以降 source は変わらないので、前提パッケージ前の更新を省く（#1508）。
+if ! sudo bash .devcontainer/install-google-cloud-cli.bash --apt-index-fresh; then
     fail "Google Cloud CLI installation failed."
 fi
 

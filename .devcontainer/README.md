@@ -38,6 +38,16 @@ Google Cloud CLI は `postCreateCommand` の `install_beforehand.bash` から
 鍵変換は非対話で行い、source は追記せず置き換えるため、再実行で重複しない。
 手動で別名のファイルへ同じ source を登録済みの場合は、重複を確認してから実行する。
 
+postCreate からは `--apt-index-fresh` を付けて実行する。`install_beforehand.bash` が直前に
+apt の一覧を更新済みなので、前提パッケージの導入前の `apt-get update` を省く。
+引数なしで実行すると従来どおり先に一覧を更新する。Google の source を追加した後の更新は常に行う。
+
+`install_beforehand.bash` は、最初の apt の前に `.devcontainer/apt-network.conf` を
+`/etc/apt/apt.conf.d/80agent-workspace-network` へ置く（#1508）。HTTP・HTTPS の `Timeout` を
+30 秒にし、`APT::Update::Error-Mode "any"` で一時的なものを含む一覧の取得エラーを `apt update` の失敗にする。
+`Timeout` は接続・データ待ちの上限で、`apt update`・`apt install` 全体の実行時間の上限ではない。
+設定はコンテナ内のすべての apt（Playwright の `--with-deps`、ResoLoop の toolchain を含む）に効く。
+
 Ubuntu 26.04 ベースと Python 3.14 以上の方針は変えない。
 実装時に確認した Google 公式資料（CLI 591.0.0）の対応 Python は 3.10–3.15 で、
 Python 3.14 はその範囲に入る。gcloud のために旧版 Python を追加しない。

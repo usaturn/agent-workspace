@@ -4,8 +4,26 @@
 # https://docs.cloud.google.com/sdk/docs/install-sdk#deb
 set -euo pipefail
 
+# --apt-index-fresh は、直前に呼び出し元が apt の一覧を更新済みのときだけ付ける（postCreate、#1508）。
+# 付けると前提パッケージの導入前の apt-get update を省く。Google の source 追加後の更新は常に行う。
+apt_index_fresh=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --apt-index-fresh)
+            apt_index_fresh=1
+            ;;
+        *)
+            echo "usage: install-google-cloud-cli.bash [--apt-index-fresh]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
+if [ "$apt_index_fresh" -eq 0 ]; then
+    apt-get update
+fi
 apt-get install -y --no-install-recommends ca-certificates curl gnupg
 
 work_dir="$(mktemp -d)"
