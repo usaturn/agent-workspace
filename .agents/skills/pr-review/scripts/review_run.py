@@ -26,11 +26,12 @@ from typing import Any, Literal, NamedTuple, Never, cast
 # This CLI can be invoked from a different repository's review worktree.
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
+from tools.agent_runner.adapters.muse import observe_muse_identity  # noqa: E402
 from tools.agent_runner.agy_identity import observe_agy_identity  # noqa: E402
 from tools.agent_runner.models import BatchResult, Identity, Request, Runtime  # noqa: E402
 
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
-PREPARE_RUNTIMES = ("claude-code", "devin", "pi", "codex", "cursor", "agy")
+PREPARE_RUNTIMES = ("claude-code", "devin", "pi", "codex", "cursor", "agy", "muse")
 SKILL_PATH = ".agents/skills/pr-review/SKILL.md"
 EXECUTION_SECTION = "\n## Review timing\n\n<!-- pr-review:execution -->\n"
 # 司令塔自身の自己レビュー（--self-review-planning）の binding。agent-runner の設定は担当名 self を予約している
@@ -381,14 +382,19 @@ def observed_model(runtime: Runtime, supplied: str | None) -> tuple[str | None, 
     return supplied, "unknown"
 
 
-def observed_agy_identity(request: str | None, supplied: str | None) -> Identity:
-    """agy は同じ attempt の init だけから model/session を観測する。--model-name は観測の代用にしない。"""
-    if request is None:
-        raise workspace.WorkspaceError("agy requires --request for the current attempt")
-    identity = observe_agy_identity(Path(request), work_dir=Path.cwd())
+def observe_attempt_identity(runtime: Runtime, request: Path, *, work_dir: Path) -> Identity:
+    """同じ試行の開始情報を読み取る。受け取りの照合でも同じ観測処理を使う。"""
+    observers = {"agy": observe_agy_identity, "muse": observe_muse_identity}
+    return observers[runtime](request, work_dir=work_dir)
+
+
+def observed_review_identity(runtime: Runtime, request: str, supplied: str | None) -> Identity:
+    identity = observe_attempt_identity(runtime, Path(request), work_dir=Path.cwd())
     if supplied is not None and supplied != identity.model:
         raise rejected(
-            "fix_invocation", "--model-name does not match the observed agy init model", check="invocation.model_name"
+            "fix_invocation",
+            f"--model-name does not match the model observed at {runtime} startup",
+            check="invocation.model_name",
         )
     return identity
 
@@ -417,7 +423,7 @@ def self_review_model(runtime: Runtime, supplied: str | None) -> tuple[str | Non
     """レビュー時点のモデルと provider。取得元が無ければ未観測の値にし、観測元の矛盾は拒否する。
 
     開始時に申告したモデル（run.json の controller.model）は、今も有効と確かめられないので使わない。
-    agy は試行の init が無いので observed_agy_identity を呼ばない。
+    agy は試行の init が無いので observe_attempt_identity を呼ばない。
     """
     if supplied is not None:
         try:
@@ -849,8 +855,8 @@ def prepare(args: argparse.Namespace, facts: Facts | None = None) -> dict[str, A
         session_id = "unknown"
         if self_planning is not None or args.request is None:
             model, provider = self_review_model(args.runtime, args.model_name)
-        elif args.runtime == "agy":
-            observed = observed_agy_identity(args.request, args.model_name)
+        elif record.source_identity.requires_runner_identity(args.runtime):
+            observed = observed_review_identity(args.runtime, args.request, args.model_name)
             model, provider = observed.model, "unknown"
             session_id = observed.session_id or "unknown"
         else:

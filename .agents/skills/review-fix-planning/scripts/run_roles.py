@@ -1419,7 +1419,7 @@ def _recovery_target(
     recoverable = {"response_failed", "invalid_result", "missing_result"}
     if (
         attempt is None
-        or runtime == "agy"
+        or review_identity.requires_runner_identity(runtime)
         or outside_changes
         or result.state not in recoverable
         or attempt.state not in recoverable
@@ -2493,7 +2493,8 @@ def reemit_report(
         errors.append(_reemission_error("results", roles_path, "Expected exactly one external self-review result"))
         raise RoleRefusal("reemission", errors)
     result = external[0]
-    if result.actual_agent not in selected.agents:
+    agent = selected.agents.get(result.actual_agent)
+    if agent is None:
         errors.append(
             _reemission_error("agent", roles_path, "The original self-review agent is not in the current config")
         )
@@ -2526,6 +2527,10 @@ def reemit_report(
                 "attempt", roles_path, "The original attempt explicitly reported status failed; not re-emitting"
             )
         )
+    if agent is not None and agent.runtime == "muse" and original is not None and original.state != "success":
+        errors.append(
+            _reemission_error("attempt", roles_path, "Re-emission requires a successful original Muse attempt")
+        )
     if not all(attempt.stop_confirmed for item in previous_batch.results for attempt in item.attempts):
         errors.append(
             _reemission_error("stopped", roles_path, "The previous run has an attempt whose stop is unconfirmed")
@@ -2539,6 +2544,7 @@ def reemit_report(
     if errors:
         raise RoleRefusal("reemission", errors)
     assert original is not None and original.request_path is not None
+    assert agent is not None
 
     original_binding = {
         "run_id": previous_batch.run_id,
@@ -2702,7 +2708,7 @@ def reemit_report(
             stream.flush()
             os.fsync(stream.fileno())
 
-    runtime = selected.agents[result.actual_agent].runtime
+    runtime = agent.runtime
     narrowed = Config(
         agents=selected.agents,
         roles=selected.roles,

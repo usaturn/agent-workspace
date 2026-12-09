@@ -52,16 +52,20 @@ def review_config(env: Any) -> Any:
 # --- 結果の検査 ---------------------------------------------------------------------------------------------------
 
 
-def accepted_result(env: Any, tmp_path: Path) -> tuple[Result, str]:
+def accepted_result(
+    env: Any, tmp_path: Path, *, runtime: str = "pi", session_id: str = "unknown"
+) -> tuple[Result, str]:
     """検査を通る 1 人分の runner の結果（成果 2 件をレビューディレクトリに置く）。"""
     head = env.gh.head()
-    review, candidates = env.place_review(head, "alpha-model", findings=1)
+    review, candidates = env.place_review(head, "alpha-model", findings=1, runtime=runtime)
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
     request = Request(
         run_id="run-1",
         request_id="request-1",
         agent_id="alpha",
         role="inspect",
-        work_dir=tmp_path / "work",
+        work_dir=worktree,
         prompt="review",
         deadline_seconds=60.0,
         result_shape="json",
@@ -75,6 +79,7 @@ def accepted_result(env: Any, tmp_path: Path) -> tuple[Result, str]:
             "request_id": request.request_id,
             "agent_id": request.agent_id,
             "role": request.role,
+            "session_id": session_id,
         }
     )
     candidates.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
@@ -106,7 +111,7 @@ def accepted_result(env: Any, tmp_path: Path) -> tuple[Result, str]:
         exit_code=0,
         elapsed_seconds=1.0,
         stop_confirmed=True,
-        work_dir=tmp_path / "work",
+        work_dir=worktree,
         request_path=request_path,
         payload=payload,
     )
@@ -119,6 +124,41 @@ def accepted_result(env: Any, tmp_path: Path) -> tuple[Result, str]:
         attempts=[attempt],
     )
     return result, head
+
+
+def test_verify_reviewer_rejects_muse_session_from_another_attempt(loop: Any, env: Any, tmp_path: Path) -> None:
+    session = "current-session"
+    result, head = accepted_result(env, tmp_path, runtime="muse", session_id=session)
+    attempt = result.attempts[0]
+    model = attempt.identity.model
+    stream = {"id": session}
+    run = {"id": "current-run"}
+    events = [
+        {
+            "stream": stream,
+            "payload_type": "run.model.configured",
+            "payload": {"run_stream": run, "model_id": model},
+        },
+        {"stream": stream, "payload_type": "run.lifecycle.started", "payload": {"run_stream": run}},
+    ]
+    (tmp_path / "stdout.log").write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    pr = loop.PrRef(
+        repository="usaturn/maatlog-poc", number=900, url="https://github.com/usaturn/maatlog-poc/pull/900"
+    )
+
+    def receive(entered_session: str) -> Any:
+        stopped = attempt.model_copy(update={"identity": Identity(model=model, session_id=entered_session)})
+        return loop.verify_reviewer(
+            result.model_copy(update={"attempts": [stopped]}),
+            runtimes={"alpha": "muse"},
+            pr=pr,
+            head=head,
+            review_dir=env.review_dir,
+        )
+
+    rejected = receive("another-attempt-session")
+    assert rejected.verdict == "rejected" and rejected.identity_rejected
+    assert receive(session).verdict == "accepted"
 
 
 def broken(result: Result, case: str, tmp_path: Path) -> Result:

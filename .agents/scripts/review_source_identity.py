@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""保存済み agy レビュー成果（全 HEAD の JSON / Markdown）と実行記録の共通照合（標準ライブラリのみ）。
+"""保存済み agy・Muse レビュー成果（全 HEAD の JSON / Markdown）と実行記録の共通照合（標準ライブラリのみ）。
 
 通常入口（review_target --for-planning）と PR 修正ループ（cycle_begin・planning 移行前）の両方から呼ばれ、
-過去の HEAD を含む未照合の agy 成果を候補収集・計画へ通さずに停止する。保存済みファイルは変更・削除しない。
+過去の HEAD を含む未照合の agy・Muse 成果を候補収集・計画へ通さずに停止する。保存済みファイルは変更・削除しない。
 
 司令塔自身の自己レビューと単独の司令塔のレビュー（provenance が is_controller_self の成果）は runner の試行を
 持たないので、runtime の分類より先に見分け、runtime を問わず runner 欄の無い成功した実行記録との一致を必須にする。
@@ -47,6 +47,11 @@ def _load_sibling(filename: str, module_name: str) -> ModuleType:
 
 findings = _load_sibling("review_findings.py", "review_source_identity_findings")
 target = _load_sibling("review_target.py", "review_source_identity_target")
+
+
+def requires_runner_identity(runtime: object) -> bool:
+    """外部担当の成果に、同じ runner 試行の停止確認済みの観測を要求する。"""
+    return isinstance(runtime, str) and runtime in ("agy", "muse")
 
 
 def runner_success_identity(document: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -193,7 +198,7 @@ class _RunRecord:
         outputs: dict[str, Any] | None,
         binding: tuple[str, ...] | None,
         runner_identity: tuple[str, str] | None,
-        is_agy: bool,
+        requires_identity: bool,
     ) -> None:
         self.path = path
         self.document = document
@@ -202,7 +207,7 @@ class _RunRecord:
         self.outputs = outputs
         self.binding = binding
         self.runner_identity = runner_identity
-        self.is_agy = is_agy
+        self.requires_identity = requires_identity
 
 
 def _extract_binding(provenance: Mapping[str, Any]) -> tuple[str, ...] | None:
@@ -219,13 +224,13 @@ def _as_dict(value: object) -> dict[str, Any] | None:
     return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
-def _record_is_agy(reviewer: Mapping[str, Any], runtimes: Mapping[str, str]) -> bool:
-    if reviewer.get("runtime") == "agy":
+def _record_requires_runner_identity(reviewer: Mapping[str, Any], runtimes: Mapping[str, str]) -> bool:
+    if requires_runner_identity(reviewer.get("runtime")):
         return True
     provenance = _as_dict(reviewer.get("provenance"))
     if provenance is not None:
         agent_id = provenance.get("agent_id")
-        if isinstance(agent_id, str) and runtimes.get(agent_id) == "agy":
+        if isinstance(agent_id, str) and requires_runner_identity(runtimes.get(agent_id)):
             return True
     return False
 
@@ -271,7 +276,7 @@ def _load_run_records(
                 outputs=outputs,
                 binding=_extract_binding(provenance),
                 runner_identity=runner_success_identity(doc),
-                is_agy=_record_is_agy(reviewer, runtimes),
+                requires_identity=_record_requires_runner_identity(reviewer, runtimes),
             )
         )
     return records
@@ -330,7 +335,7 @@ def _expected_findings_names(rec: _RunRecord) -> set[str]:
     return {f"{stem}-{reviewed_head[:12]}.json" for stem in _expected_stems(rec)}
 
 
-def _output_matches_agy_record(
+def _output_matches_runner_record(
     rec: _RunRecord,
     *,
     output_key: str,
@@ -339,7 +344,7 @@ def _output_matches_agy_record(
     saved_name: str,
     runtime: str | None,
 ) -> bool:
-    """パス名の一致だけで現在の成果を agy に帰属させない。
+    """パス名の一致だけで現在の成果を照合が必要な担当に帰属させない。
 
     runtime が不明な成果は従来どおりパス名で帰属させる。runtime が既知の成果は、
     記録のハッシュが現在のファイルと一致するときだけ帰属させる。
@@ -349,9 +354,9 @@ def _output_matches_agy_record(
     return runtime is None or rec.outputs.get(sha_key) == _sha256(saved_path)
 
 
-def _md_matches_agy_record(md_path: Path, meta: _MarkdownMeta, rec: _RunRecord) -> bool:
+def _md_matches_runner_record(md_path: Path, meta: _MarkdownMeta, rec: _RunRecord) -> bool:
     runtime = _known_str(meta.runtime)
-    if _output_matches_agy_record(
+    if _output_matches_runner_record(
         rec,
         output_key="review_file",
         sha_key="review_sha256",
@@ -370,19 +375,19 @@ def _md_matches_agy_record(md_path: Path, meta: _MarkdownMeta, rec: _RunRecord) 
     return rec_model is None and meta.matches_head(str(rec.document.get("reviewed_head", "")))
 
 
-def _findings_is_agy(
+def _findings_require_runner_identity(
     path: Path,
     raw_doc: Mapping[str, Any] | None,
     *,
-    agy_records: list[_RunRecord],
-    agy_md_names: set[str],
+    required_records: list[_RunRecord],
+    required_md_names: set[str],
     runtimes: Mapping[str, str],
 ) -> bool:
     rel = f"findings/{path.name}"
     reviewer = _as_dict(raw_doc.get("reviewer")) if raw_doc is not None else None
     doc_runtime = _known_str(reviewer.get("runtime")) if reviewer is not None else None
     if any(
-        _output_matches_agy_record(
+        _output_matches_runner_record(
             rec,
             output_key="findings_file",
             sha_key="findings_sha256",
@@ -390,31 +395,31 @@ def _findings_is_agy(
             saved_name=rel,
             runtime=doc_runtime,
         )
-        for rec in agy_records
+        for rec in required_records
     ):
         return True
     if reviewer is not None:
-        if reviewer.get("runtime") == "agy":
+        if requires_runner_identity(reviewer.get("runtime")):
             return True
         provenance = _as_dict(reviewer.get("provenance"))
         if provenance is not None:
             agent_id = provenance.get("agent_id")
-            if isinstance(agent_id, str) and runtimes.get(agent_id) == "agy":
+            if isinstance(agent_id, str) and requires_runner_identity(runtimes.get(agent_id)):
                 return True
             binding = _extract_binding(provenance)
-            if binding is not None and any(rec.binding == binding for rec in agy_records):
+            if binding is not None and any(rec.binding == binding for rec in required_records):
                 return True
-    # 他 runtime（pi 等）が明示されている成果は、同名 <model>.md の存在だけで agy 扱いしない。
+    # 他 runtime（pi 等）が明示されている成果は、同名 <model>.md の存在だけで runner の照合対象にしない。
     if doc_runtime is not None:
         return False
-    if any(path.name in _expected_findings_names(rec) for rec in agy_records):
+    if any(path.name in _expected_findings_names(rec) for rec in required_records):
         return True
     stem = _findings_stem(path)
-    if stem is not None and f"{stem}.md" in agy_md_names:
+    if stem is not None and f"{stem}.md" in required_md_names:
         return True
     if reviewer is not None:
         review_file = reviewer.get("review_file")
-        if isinstance(review_file, str) and review_file in agy_md_names:
+        if isinstance(review_file, str) and review_file in required_md_names:
             return True
     return False
 
@@ -596,7 +601,7 @@ def validate_controller_self_pair(
     )
 
 
-def _validate_agy_findings(
+def _validate_runner_findings(
     path: Path,
     raw_doc: dict[str, Any] | None,
     read_error: str | None,
@@ -607,21 +612,22 @@ def _validate_agy_findings(
     runtimes: Mapping[str, str],
 ) -> None:
     doc, reviewer, model, review_file = _checked_candidates(
-        path, raw_doc, read_error, repository=repository, pr_number=pr_number, label="agy "
+        path, raw_doc, read_error, repository=repository, pr_number=pr_number, label="runner 照合対象の"
     )
     provenance = cast(dict[str, Any], reviewer["provenance"])
-    if reviewer.get("runtime") != "agy":
-        raise ValueError(f"{path}: agy 成果の reviewer.runtime が agy ではありません")
+    runtime = reviewer.get("runtime")
+    if not requires_runner_identity(runtime):
+        raise ValueError(f"{path}: runner 照合対象の成果に対応する reviewer.runtime がありません")
     agent_id = _known_str(provenance.get("agent_id"))
     if agent_id is None:
-        raise ValueError(f"{path}: agy 成果に有効な agent_id がありません")
-    if agent_id in runtimes and runtimes[agent_id] != "agy":
-        raise ValueError(f"{path}: 設定上の担当 {agent_id!r} は agy ではありません")
+        raise ValueError(f"{path}: runner 照合対象の成果に有効な agent_id がありません")
+    if agent_id in runtimes and runtimes[agent_id] != runtime:
+        raise ValueError(f"{path}: 設定上の担当 {agent_id!r} の runtime が {runtime!r} と一致しません")
     session_id = _known_str(provenance.get("session_id"))
     if session_id is None:
-        raise ValueError(f"{path}: agy 成果に有効な session_id がありません")
+        raise ValueError(f"{path}: runner 照合対象の成果に有効な session_id がありません")
     if _extract_binding(provenance) is None:
-        raise ValueError(f"{path}: agy 成果に有効な request binding（run_id/request_id/agent_id/role）がありません")
+        raise ValueError(f"{path}: request binding（run_id/request_id/agent_id/role）が不足しています")
     reviewed_head = str(doc["reviewed_head"])
 
     expected_reviewer = {key: reviewer[key] for key in _REVIEWER_IDENTITY_KEYS}
@@ -642,10 +648,10 @@ def _validate_agy_findings(
             continue
         if rec.runner_identity == (model, session_id):
             return
-    raise ValueError(f"{path}: 対応する停止確認済み成功の agy 実行記録・ハッシュ・session の一致がありません")
+    raise ValueError(f"{path}: 対応する停止確認済み成功の {runtime} 実行記録・ハッシュ・session の一致がありません")
 
 
-def _validate_agy_markdown(
+def _validate_runner_markdown(
     path: Path,
     meta: _MarkdownMeta,
     text: str,
@@ -654,11 +660,12 @@ def _validate_agy_markdown(
     runtimes: Mapping[str, str],
 ) -> None:
     del text  # meta carries parsed reviewer & Review history outside fences
-    if meta.runtime != "agy":
-        raise ValueError(f"{path}: agy レビューファイルのランタイム宣言が agy ではありません（{meta.runtime!r}）")
+    runtime = meta.runtime
+    if not requires_runner_identity(runtime):
+        raise ValueError(f"{path}: runner 照合対象のレビューファイルに対応するランタイムがありません（{runtime!r}）")
     model = _known_str(meta.model)
     if model is None:
-        raise ValueError(f"{path}: agy レビューファイルのモデル名が不足または unknown です")
+        raise ValueError(f"{path}: runner 照合対象のレビューファイルのモデル名が不足または unknown です")
     digest = _sha256(path)
     for rec in records:
         if rec.outputs is None:
@@ -667,7 +674,7 @@ def _validate_agy_markdown(
             continue
         if rec.outputs.get("review_sha256") != digest:
             continue
-        if rec.reviewer.get("runtime") != "agy" or rec.reviewer.get("model") != model:
+        if rec.reviewer.get("runtime") != runtime or rec.reviewer.get("model") != model:
             continue
         if rec.binding is None:
             continue
@@ -675,13 +682,13 @@ def _validate_agy_markdown(
         session_id = _known_str(rec.provenance.get("session_id"))
         if agent_id is None or session_id is None:
             continue
-        if agent_id in runtimes and runtimes[agent_id] != "agy":
+        if agent_id in runtimes and runtimes[agent_id] != runtime:
             continue
         if not meta.matches_head(str(rec.document["reviewed_head"])):
             continue
         if rec.runner_identity == (model, session_id):
             return
-    raise ValueError(f"{path}: 対応する停止確認済み成功の agy 実行記録・ハッシュ・Review history の一致がありません")
+    raise ValueError(f"{path}: 停止確認済み成功の {runtime} 実行記録とハッシュ・Review history が一致しません")
 
 
 def validate_saved_sources(
@@ -691,11 +698,11 @@ def validate_saved_sources(
     pr_number: int,
     runtimes: Mapping[str, str] | None = None,
 ) -> None:
-    """レビューディレクトリ内の全 HEAD の保存済み agy 成果（JSON・Markdown）を実行記録・runner 観測と照合する。
+    """レビューディレクトリ内の全 HEAD の保存済み agy・Muse 成果（JSON・Markdown）を実行記録・runner 観測と照合する。
 
     司令塔自身の来歴の成果（候補一覧の reviewer.provenance、または本文の実行情報の節の reviewer.provenance が
     is_controller_self）は runtime の分類より先に分け、runtime を問わず runner 欄の無い成功した実行記録との
-    一致を必須にする。それ以外の成果は従来どおり（agy だけ runner の観測と照合する）。
+    一致を必須にする。それ以外の成果は従来どおり（外部担当の agy・Muse は runner の観測と照合する）。
     """
     if review_dir.is_symlink():
         raise ValueError(f"{review_dir}: symlink のレビューディレクトリは許可されません")
@@ -706,7 +713,7 @@ def validate_saved_sources(
 
     runtimes_map = dict(runtimes or {})
     records = _load_run_records(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes_map)
-    agy_records = [rec for rec in records if rec.is_agy]
+    required_records = [rec for rec in records if rec.requires_identity]
 
     md_dir_entries = [entry for entry in sorted(review_dir.iterdir()) if entry.suffix == ".md"]
     md_files: list[tuple[Path, _MarkdownMeta, str]] = []
@@ -737,7 +744,7 @@ def validate_saved_sources(
                 continue
             findings_entries.append((f_path, raw_doc, read_error))
 
-    # 司令塔自身の来歴は runner の試行を持たないので、runtime の分類（agy の必須照合）より先に照合する
+    # 司令塔自身の来歴は runner の試行を持たないので、runner の照合対象の判定より先に照合する
     reviews = {md_path.name: md_path for md_path, _meta, _text in md_files}
     for f_path, raw_doc in controller_findings:
         _validate_controller_self_findings(
@@ -748,42 +755,51 @@ def validate_saved_sources(
     controller_md_names = {md_path.name for md_path, _execution in controller_md}
 
     md_by_name = {md_path.name: (md_path, meta) for md_path, meta, _ in md_files}
-    agy_md_names: set[str] = {
+    required_md_names: set[str] = {
         md_path.name
         for md_path, meta, _ in md_files
-        if meta.runtime == "agy" or any(_md_matches_agy_record(md_path, meta, rec) for rec in agy_records)
+        if requires_runner_identity(meta.runtime)
+        or any(_md_matches_runner_record(md_path, meta, rec) for rec in required_records)
     }
-    for rec in agy_records:
+    for rec in required_records:
         if rec.outputs is not None:
             name = rec.outputs.get("review_file")
             if isinstance(name, str) and name and name not in md_by_name:
-                agy_md_names.add(name)
+                required_md_names.add(name)
 
-    agy_findings_paths: set[Path] = set()
-    agy_findings: list[tuple[Path, dict[str, Any] | None, str | None]] = []
+    required_findings_paths: set[Path] = set()
+    runner_findings: list[tuple[Path, dict[str, Any] | None, str | None]] = []
     while True:
         added = False
         for f_path, raw_doc, read_error in findings_entries:
-            if f_path in agy_findings_paths:
+            if f_path in required_findings_paths:
                 continue
-            if not _findings_is_agy(
-                f_path, raw_doc, agy_records=agy_records, agy_md_names=agy_md_names, runtimes=runtimes_map
+            if not _findings_require_runner_identity(
+                f_path,
+                raw_doc,
+                required_records=required_records,
+                required_md_names=required_md_names,
+                runtimes=runtimes_map,
             ):
                 continue
-            agy_findings_paths.add(f_path)
-            agy_findings.append((f_path, raw_doc, read_error))
+            required_findings_paths.add(f_path)
+            runner_findings.append((f_path, raw_doc, read_error))
             added = True
             reviewer = _as_dict(raw_doc.get("reviewer")) if raw_doc is not None else None
             review_name = reviewer.get("review_file") if reviewer is not None else None
             if isinstance(review_name, str) and review_name:
                 md_entry = md_by_name.get(review_name)
-                if md_entry is None or _known_str(md_entry[1].runtime) is None or md_entry[1].runtime == "agy":
-                    agy_md_names.add(review_name)
+                if (
+                    md_entry is None
+                    or _known_str(md_entry[1].runtime) is None
+                    or requires_runner_identity(md_entry[1].runtime)
+                ):
+                    required_md_names.add(review_name)
         if not added:
             break
 
-    for f_path, raw_doc, read_error in sorted(agy_findings, key=lambda item: item[0]):
-        _validate_agy_findings(
+    for f_path, raw_doc, read_error in sorted(runner_findings, key=lambda item: item[0]):
+        _validate_runner_findings(
             f_path,
             raw_doc,
             read_error,
@@ -794,5 +810,5 @@ def validate_saved_sources(
         )
 
     for md_path, meta, text in md_files:
-        if md_path.name in agy_md_names and md_path.name not in controller_md_names:
-            _validate_agy_markdown(md_path, meta, text, records=records, runtimes=runtimes_map)
+        if md_path.name in required_md_names and md_path.name not in controller_md_names:
+            _validate_runner_markdown(md_path, meta, text, records=records, runtimes=runtimes_map)
