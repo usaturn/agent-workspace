@@ -2875,7 +2875,19 @@ def reemit_report(
         successful = sum(item.state in {"success", "self"} for item in results)
         state = "success" if successful == len(results) else "partial_success" if successful else "failed"
         batch = batch.model_copy(update={"results": results, "state": state})
-    attachment = _attach_self_review_runner(batch, self_review)
+    if runtime == "muse" and received["verdict"] == "accepted":
+        # 保存成果は元の試行に属する。照合を通った元の試行だけを追記の対象にする。
+        original_batch = previous_batch.model_copy(
+            update={
+                "artifact_dir": batch.artifact_dir,
+                "results": [result.model_copy(update={"attempts": [original]})],
+            }
+        )
+        attachment = _attach_self_review_runner(
+            original_batch, [{"request_id": result.request_id, "verdict": "accepted"}]
+        )
+    else:
+        attachment = _attach_self_review_runner(batch, self_review)
     roles_path = batch.artifact_dir / "roles.json"
     # 出し直しは fix-check を起動しないので、回収済みの fix-check は無い（saved_fix_check は既定の null）。
     rejection = _rejection("self-review", batch, data, self_review, None, roles_path, planning_file, reemission=True)

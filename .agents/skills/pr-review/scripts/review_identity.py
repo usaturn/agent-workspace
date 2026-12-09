@@ -1662,7 +1662,7 @@ def _validate_recovered_identity(
             or original.exit_code != 0
             or not original.stop_confirmed
             or original_identity != (model, session_id)
-            or record.runner_success_identity(saved_run) != (model, session_id)
+            or (saved_run["runner"] is not None and record.runner_success_identity(saved_run) != (model, session_id))
         ):
             raise ValueError("the original Muse attempt has no matching stopped successful runner observation")
         return

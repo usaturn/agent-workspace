@@ -259,7 +259,7 @@ uv run --project <tool_root>/tools/devenv --locked python \
   --record <planning>.reemission --work-dir <この試行の worktree>
 ```
 
-受け取りは、出し直した結果の最後の試行に `match_reemitted_report`（元の試行・元の `request.json` の SHA-256・binding・保存先・PR・両 HEAD）を適用し、続けて `validate_accepted`（agy は元の試行の init、Muse は元の試行の開始情報と停止確認済み成功時の観測で照合）を通す。出し直した batch の `sensitive_paths` と未照合の成果を再検査し、成果の SHA-256 が `.reemission` の記録と一致することを確かめる。受理は `self_review[].verdict: accepted` と `reemitted`、拒否は `problems` 全件で、成果を変えず `preserved` に残す。`pending_self` は空、`review_changes` は null。
+受け取りは、出し直した結果の最後の試行に `match_reemitted_report`（元の試行・元の `request.json` の SHA-256・binding・保存先・PR・両 HEAD）を適用し、続けて `validate_accepted` を通す。agy は元の試行の init、Muse は元の試行の開始情報と停止確認済みの成功時の観測で照合する。元の Muse の実行記録に runner 欄があれば一致も確かめる。出し直した batch の `sensitive_paths` と未照合の成果を再検査し、成果の SHA-256 が `.reemission` の記録と一致することを確かめる。受理した Muse の実行記録には元の試行の観測を追記する。受理は `self_review[].verdict: accepted` と `reemitted`、拒否は `problems` 全件で、成果を変えず `preserved` に残す。`pending_self` は空、`review_changes` は null。
 
 - `fix-check-receipt/dispatch.json` は既存dispatcherの固定request/verified/skill/time_limits/snapshot/verifierと、同じbatchからfix-checkだけを抽出した実結果と、`saved_result`（起動側で検査した保存結果の記録。「修正確認の固定入力」）。誰かが停止未確認ならaccept可能なsuccessを作らない。外部結果は次で受け取る。
 
