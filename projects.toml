@@ -212,3 +212,9 @@ repo = "usaturn/resonite-acceptance-plugin"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.reso-item-template-anchor]
+repo = "usaturn/reso-item-template-anchor"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
