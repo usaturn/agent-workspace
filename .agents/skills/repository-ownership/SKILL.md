@@ -99,7 +99,7 @@ scan_before_push() {
 }
 ```
 
-次の各コマンドは物理パスの `TOOL_ROOT` で実行し、対象を絶対パスで渡す。`WORKTREE` は登録先 `NAME` の linked worktree のルート、`BODY` は `SCRATCH` 配下の本文ファイルを指す。commit の検査が成功したら、標準出力の SHA を検証済みの SHA と照合して公開に使う。
+次の各コマンドは物理パスの `TOOL_ROOT` で実行し、対象を絶対パスで渡す。`WORKTREE` は登録先 `NAME` の linked worktree のルート、`BODY` は `SCRATCH` 配下の本文ファイルを指す。commit の検査が成功したら、標準出力の SHA をpush 前に確定した `VERIFIED_SHA` と照合して公開に使う。
 
 ```bash
 uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/scripts/workspace_ops.py" \
@@ -161,7 +161,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
   base の SHA は同じ fetch の出力から取り、追跡 ref（`refs/remotes/`）の更新も読み取りもしないため、古い追跡 ref と名前がぶつかる branch でも検査でき、検査後も `refs/remotes/origin/main` は更新されない。
 
-  下の例を実行する Bash 呼び出しで、関数を定義し、`TOOL_ROOT` と `VERIFIED_SHA` を設定する。`VERIFIED_SHA` には、正式な検証に通った commit の完全な SHA を検証時の記録から渡す。
+  下の例を実行する Bash 呼び出しで、関数を定義し、`TOOL_ROOT` と `VERIFIED_SHA` を設定する。`VERIFIED_SHA` は AGENTS.md の「PR の検証」で確定した完全な SHA を渡す。必須チェックだけの登録でも、照合済みの clean HEAD を記録し、秘密検査が返す SHA と照合する。
 
   ```bash
   # repository-ownership scanned push
@@ -173,7 +173,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
   検査した commit SHA と `VERIFIED_SHA` の一致を確かめ、検査した SHA を push に渡す。`<base-remote>`・`<base-branch>` には上の手順で決めた値を入れ、`<branch>` には自分が作った新しい feature branch を指定する。検査のログは stderr、SHA は stdout に出る。
 
-- **検証:** worktree の root で、`route_show <name>` の `verify` を実行する。選び方は `.agents/projects/<name>.md` に従う。`ci_required = false` の CI 免除は、`ci_required = true` の登録先には一切適用されない。
+- **検証:** `route_show <name>` の登録と AGENTS.md の「PR の検証」に従う。必要なローカル工程は対象 worktree の root で行い、`verify` のプロファイルは `.agents/projects/<name>.md` で選ぶ。
 
 ## 上流を宣言した登録先
 
@@ -199,7 +199,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
 - **編集・検証・commit の前:** ワークスペースの feature worktree root で `assert_working_root <workspace-name>` を実行する。名前は `[workspace].repo` のリポジトリ名部分である。親 main checkout 自身では編集しない。
 
-- **検証:** ワークスペースの feature worktree root で `./scripts/ci/verify-devenv.sh` を実行する。
+- **検証:** 本体も `route_show <workspace-name>` の登録を読み、AGENTS.md の「PR の検証」で工程を選ぶ。ローカル工程の実行場所は本体の feature worktree の root とする。全件の再現には `[workspace].verify` を使う。
 
 ワークスペースの変更はパスを明示して stage する。一括の stage をしない。
 

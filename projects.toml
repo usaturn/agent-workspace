@@ -16,7 +16,42 @@ schema_version = 1
 [workspace]
 repo = "usaturn/agent-workspace"
 verify = "./scripts/ci/verify-devenv.sh"
-ci_required = false
+ci_required = true
+required_checks = ["devenv"]
+# GitHub ホストのランナーでスキップされる検証だけを Dev Container で実行する。
+local_verify = '''
+uv run --project tools/devenv --locked python - <<'PY'
+import sys
+
+import pytest
+
+tests = [
+    "tools/devenv_migration/tests/test_cursor_devcontainer.py::test_cursor_mount_shares_credential_writes_and_logout",
+    "tools/devenv_migration/tests/test_workspace_cleanup_contract.py::test_after_create_removes_only_tmp_registrations_lost_with_the_container",
+    "tools/agent_runner/tests/adapters/codex/test_codex.py::test_prepare_read_only_role_cannot_write_under_codex_sandbox",
+    ".agents/skills/issue-to-pr/tests/test_review_spec.py::test_orphaned_reviewer_blocks_close_review_and_cleanup_until_it_stops",
+    ".agents/skills/repo-create/tests/test_plugin_profile.py::test_workspace_files_do_not_enter_the_installed_package",
+]
+
+
+class Results:
+    def __init__(self):
+        self.passed = set()
+
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call" and report.passed:
+            self.passed.add(report.nodeid)
+
+
+results = Results()
+status = pytest.main(["-c", "tools/devenv/pyproject.toml", "--rootdir", ".", "-rs", *tests], plugins=[results])
+if status:
+    sys.exit(status)
+missing = set(tests) - results.passed
+if missing:
+    sys.exit("通過を確認できないテスト: " + ", ".join(sorted(missing)))
+PY
+'''
 
 [projects.maatlog]
 repo = "usaturn/maatlog"

@@ -48,7 +48,7 @@ cp .agents/skills/pr-authoring/examples/no-issue.json "$WORK/input.json"
 
 `passed` / `failed` は結果・根拠が必須。実測 HEAD 不明なら `head=null` と不明理由を記す。
 `not_run` は理由と次の確認方法・時期、`not_applicable` は理由を記す。未実施や失敗履歴を削って成功にしない。
-文書だけの変更でも正式検証を自動免除せず、適用される検証入口に従う。実施していない検証を補完しない。
+文書だけの変更も AGENTS.md「PR の検証」に従う。初回公開時は実行したローカル工程をその HEAD とともに記録し、結果が出ていない必須チェックは `not_run` として、対象 PR の最新 HEAD で再確認する方法を `next_step` に書く。
 1 件の passed から PR 全体の成功をまとめて主張しない。
 
 ## 3. render → check → 目視確認

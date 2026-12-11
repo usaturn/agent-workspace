@@ -422,7 +422,7 @@ uv run --no-project python "$TOPLEVEL/.agents/scripts/review_target.py" clone \
 
 fork拒否（exit12）を別のpush先で回避しない。修正を commit する。構造修正なら、1 回枠の前に確認表を一度実行し、`references/decisions.md` の「構造修正の push の前の確認」に従って後段の確認の結果を待つ。結果の受け取りか未完了の記録を済ませてから、1 回の自己レビュー・修正確認と関連/必須検証に進む。構造修正とそれに影響する後続の修正では、最終 HEAD で確認表の該当行を実行する。後段の確認を依頼し直した場合は、待機と記録を済ませる。その上で、同節の「push を止める条件」に当たらないことを確かめる。
 
-すべての条件が揃ったら、検証時の `VERIFIED_SHA` と `TARGET_JSON` の PR の `head_ref` を使って push する。
+修正 commit の clean HEAD で、AGENTS.md「PR の検証」に従い必要なローカル工程を実行する。`required_checks` がなければ登録の `verify`、あれば指定された `local_verify` だけを実行して成功を記録する。`VERIFIED_SHA` にはその HEAD、必須チェックだけなら対象・branch と照合した clean HEAD を使う。`TARGET_JSON` の PR の `head_ref` へ push し、公開後に同じ HEAD の CI を確認する（3 章）。
 
 ```bash
 HEAD_BRANCH="$(jq -er '.head_ref' <<<"$TARGET_JSON")" \
