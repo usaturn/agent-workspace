@@ -112,13 +112,15 @@ setup = [["dotnet", "restore", "ResoLoop.slnx"]]
 [projects.hand-deck-world01]
 repo = "usaturn/hand-deck-world01"
 verify = "./scripts/verify.sh"
-ci_required = false
+ci_required = true
+required_checks = ["verify"]
 auto_prepare = false
 
 [projects.hand-deck-kit01]
 repo = "usaturn/hand-deck-kit01"
 verify = "./scripts/verify.sh"
-ci_required = false
+ci_required = true
+required_checks = ["verify"]
 auto_prepare = false
 
 [projects.resonite-creative-skills]
@@ -181,37 +183,17 @@ auto_prepare = false
 
 [projects.pc-panel]
 repo = "usaturn/pc-panel"
-verify = '''
-set -o pipefail &&
-npm ci --no-audit --no-fund &&
-npm run typecheck &&
-npm test &&
-rm -rf -- dist &&
-npm run build &&
-r="$(mktemp)" && trap 'rm -f -- "$r"' EXIT &&
-{ xrift check --json </dev/null > "$r"; s=$?; cat -- "$r" >&2; test "$s" -eq 0; } &&
-sed '/^━━━/,/^━━━/d' -- "$r" |
-jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
-'''
-ci_required = false
+verify = "./scripts/verify.sh"
+ci_required = true
+required_checks = ["verify"]
 release = false
 auto_prepare = false
 
 [projects.image-frame]
 repo = "usaturn/image-frame"
-verify = '''
-set -o pipefail &&
-npm ci --no-audit --no-fund &&
-npm run typecheck &&
-npm test &&
-rm -rf -- dist &&
-npm run build &&
-r="$(mktemp)" && trap 'rm -f -- "$r"' EXIT &&
-{ xrift check --json </dev/null > "$r"; s=$?; cat -- "$r" >&2; test "$s" -eq 0; } &&
-sed '/^━━━/,/^━━━/d' -- "$r" |
-jq -e '(.results | length > 0 and all(.verdict == "APPROVE")) and .hasReject == false and .hasReview == false' >/dev/null
-'''
-ci_required = false
+verify = "./scripts/verify.sh"
+ci_required = true
+required_checks = ["verify"]
 release = false
 auto_prepare = false
 

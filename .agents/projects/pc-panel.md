@@ -18,19 +18,19 @@
 
 ## 検証
 
-ワークスペースの main worktree で `uv run --project tools/devenv --locked python -m tools.workspace show pc-panel` を実行し、出力から `jq -er '.verify'` で `projects.toml` の `verify` を取り出す。その文字列を `verify` 変数に入れ、作業用 worktree の root で `bash -c "$verify" </dev/null` を実行する。
+CI の検証を手元で再現するには、作業用 worktree の root で `./scripts/verify.sh </dev/null` を実行する。
 
-- `npm ci --no-audit --no-fund` で依存を入れ、`npm run typecheck`、`npm test` の順に実行する。次に `dist/` を削除し、`npm run build` の後に `xrift check --json` を実行する。
+- 依存を入れて型検査とテストを実行し、`dist/` を作り直してから `xrift check --json </dev/null` で検査する。
 - 種類（`item`）を指定した `xrift check <kind> --build` は使わない。種類を指定するとビルドを省略して古い `dist/` を検査するため、`dist/` を消してからビルドを別に実行する。
-- `xrift check` の終了コードが 0 でも、検査対象が 1 件以上あり、全件が APPROVE で、`hasReject`・`hasReview` がともに `false` のときだけ成功にする。REVIEW（警告）も失敗にする。
-- `xrift check --json` の報告は `mktemp` で作った一時ファイルに書き、終了コードにかかわらず全文を標準エラーに出してログに残す。`xrift check` の終了コードは直接確認し、非 0 なら検証は失敗する。一時ファイルは終了時に `trap` で削除する。判定時は、そのファイルから新しい版があるときの更新通知（`━` で始まる区切り行に囲まれたブロック）だけを `sed` で除き、`jq` に渡す。ほかに JSON でない出力があれば検証は失敗する。CLI 0.26.0 は報告を書いた直後に終了するため、標準出力をパイプに直接つなぐと、バッファ（64 KiB）を超えた分が捨てられることがある（bcdice の報告は約 83 KB）。
+- `xrift check` の終了コードが 0 で、検査結果が 1 件以上あり、全件が APPROVE、かつ `hasReject` と `hasReview` がともに `false` の場合だけ成功とする。
 - `--ignore-warnings`・`--skip-check` は使わない。npm への接続は必要だが、XRift の認証は不要。
 - `git diff --check` は verify に含めない。bcdice の `vendor/` の生成物に行末の空白があり、3 件の検証手順をそろえるため。
 - `tools/check_browser.py` は verify に含めない。移行元のブラウザ検査は `$XRIFT_POC_ROOT/tools/devenv`（Playwright・Chromium）を前提とする。AW の `tools/devenv` に Playwright は無いため、エージェントは `XRIFT_POC_ROOT` を設定して実行しない。AW で使えるようにするかは、そのリポジトリの Issue で扱う。
 
 ## CI とリリース
 
-- GitHub Actions の workflow が無く、CI が無いため `ci_required = false`。上の検証を実行する。Actions は有効のままとし、リポジトリの設定は変えない。
+- push 前に「公開前の秘密検査」を実行する。全件検証は GitHub Actions が実行する。
+- PR の公開後と追加の push 後は、PR の最新 HEAD で必須チェック `verify` が成功したことを確認する。
 - `release = false` のため、`version-export` のリリース対象外。
 
 ## 公開前の秘密検査
