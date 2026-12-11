@@ -1,13 +1,13 @@
 ---
 name: repo-register
-description: "repo-create が作ったリポジトリを、作成時に準備しない登録として projects.toml に足すときに使う。登録の PR の作成、条件を満たすときのマージ、main worktree の更新、prepare、登録後の確認まで進める。リポジトリの作成、既存の登録の変更、ほかの PR のマージには使わない。"
+description: "repo-create が作ったリポジトリを、作成時に準備しない登録として projects.toml に足すときに使う。登録の PR の作成、条件を満たすときのマージ、main worktree の更新、prepare、登録後の確認まで進める。登録済みの新しい公開リポジトリで CI の採用を依頼された場合の手順も扱う。"
 ---
 
 # 新しいリポジトリを登録する
 
 ## 使う場面・使わない場面
 
-`repo-create` が完了したリポジトリを、作成時には準備しないプロジェクトとしてワークスペースに登録するときに使う。リポジトリの作成、既存の登録の変更、ほかの PR のマージには使わない。
+`repo-create` が完了したリポジトリを、作成時には準備しないプロジェクトとしてワークスペースに登録するときに使う。登録後、公開リポジトリの CI 採用を依頼された場合は「登録後に公開リポジトリの CI を必須にする」に従う。登録 helper によるマージは新規登録の PR に限る。
 
 ## 入力をそろえる
 
@@ -56,7 +56,7 @@ uv run --project "$PARENT/tools/devenv" --locked python \
   --work-dir "$WORK_DIR"
 ```
 
-「入力をそろえる」で確認した条件に従って、末尾に `--project-name "$NAME"` や `--release` を追加する。`verify-devenv.sh` を含むため、`monitoring-long-tasks` の手順で終了コード付きの完了を待つ。検証のログは作業領域の `register-verify-<SHA の先頭 12 桁>.log` に残る。
+「入力をそろえる」で確認した条件に従って、末尾に `--project-name "$NAME"` や `--release` を追加する。`monitoring-long-tasks` に従って公開 CI の待機を含む helper の終了を確認する。ローカル工程を実行した場合は `register-local-verify-<SHA の先頭 12 桁>.log` が作業領域に残る。
 
 helper は記録のリポジトリと GitHub の ID を照合し、Actions が無効であることを確認する。最新の `origin/main` から `.claude/worktrees/repo-register-<name>` に `feat/repo-register-<name>` を作る。`projects.toml` の末尾に `repo = "usaturn/<repo-name>"`、`verify`（`state.json` の `inputs.verify`）、`ci_required = false`、`auto_prepare = false` を持つ 1 節を足す。`release` は `--release` のときだけ `true` を書き、`path`・`setup`・`upstream` は書かない。規則ファイルと合わせて 1 commit にする。
 
@@ -82,7 +82,7 @@ helper は記録のリポジトリと GitHub の ID を照合し、Actions が�
 )
 ```
 
-初回の push の前に、追記する節と規則ファイルだけを Gitleaks の既定の規則で検査する。秘密情報の検出や検査の失敗があれば push しない。検査を通っても、リモートの同名 branch が記録にない SHA を指す場合は push しない。登録用 worktree の root で取り込み先の `[workspace].verify`（`./scripts/ci/verify-devenv.sh`）を標準入力なしで実行し、検証した SHA・終了コード・ログを記録する。検証の前後で HEAD と作業ツリーも確認する。初回の検証が失敗しても、秘密検査を通過していれば検証結果を載せた PR を作り、マージせずに止まる。PR 本文には `pr_format.py` の `render` と `check` を通したものを使う。
+初回の push の前に、追記する節と規則ファイルだけを Gitleaks の既定の規則で検査する。秘密情報の検出や検査の失敗があれば push しない。検査を通っても、リモートの同名 branch が記録にない SHA を指す場合は push しない。取り込み先の `projects.toml` の `[workspace].local_verify` があれば、登録用 worktree の clean HEAD で実行し、SHA・argv・終了コード・ログを記録する。失敗したら `stage=verify` とログを返し、初回の push と PR 作成は行わない。指定がなければ同じ clean HEAD を push する。`pr_format.py` の `render` と `check` を通した PR 本文には、ローカル工程の実施状況と、公開後に確認する CI の必須名を載せる。
 
 ## 終了コードに応じて対応する
 
@@ -98,18 +98,18 @@ helper は記録のリポジトリと GitHub の ID を照合し、Actions が�
 
 取り込み先とは、登録用 branch の head が含むワークスペースの `main` の commit（初回は登録の commit の親）を指す。次をすべて満たす場合だけマージする。
 
-1. 検証の終了コードが `0`。検証した SHA、最後に記録した head、push した SHA、GitHub の PR の head がすべて同じ。
+1. 登録の head・push した SHA・GitHub の PR の最新 HEAD が一致し、その SHA で取り込み先の `[workspace].required_checks` の全項目が成功している。helper は同じ PR の応答にある `headRefOid` と `statusCheckRollup` を使う。必須名の未観測・実行中は 15 秒間隔で最大 10 分待つ。`SKIPPED`・`NEUTRAL`・失敗・別 HEAD・待機上限では `stage=verify` で止まり、理由と PR の URL を返す。チェックの成功を確認できたら、同じ入力で `next` を実行して再開する。
 2. 記録した番号の PR が open・未マージで、draft ではない。base はワークスペースの `main`、head は同じリポジトリの `feat/repo-register-<name>`。fork からの PR は対象外。
 3. GitHub 上の変更ファイルは `projects.toml`（`modified`）と `.agents/projects/<name>.md`（`added`）の 2 件だけ。
 4. ローカルで取り込み先が head の祖先で、`git rev-list <取り込み先>..<head>` の結果は、記録した登録・取り込みの commit のうち取り込み先の履歴にまだ含まれないものと一致する。ローカルの差分も同じ 2 件だけ。`projects.toml` に削除行がなく、TOML の値の差分が期待した新規登録の 1 節だけであることを確かめる。`schema_version`、`[workspace]`、既存の `[projects.*]` は変えない。
 5. ref 更新の直前に `git ls-remote` で読み取ったワークスペースの `main` の先端が、記録した取り込み先と同じ。
 6. `prepare` と同じ認証で、新しいリポジトリの `refs/heads/main` が `repo-create` の `pushed` と一致することを `git ls-remote` で確かめる。`gh` の認証だけを使う設定を対象のプロセスに渡し、グローバルの Git 設定は変更しない。ここでは clone しない。
 
-`main` が進んでいたら、登録用 worktree に `git merge --no-ff --no-edit refs/remotes/origin/main` で取り込み、その head で検証してから force なしで push し、条件を確かめ直す。競合したら `git merge --abort` で戻して止まる。取り込みと fast-forward の再試行には、1 回の実行で共通の上限（2 回）がある。取り込んだ後も秘密検査済みの追加内容が変わっていないことを確認する。作成時の本文が検証合格を記録していない PR で再検証が通った場合は、本文を変更せず結果をコメントする。
+`main` が進んでいたら、登録用 worktree に `git merge --no-ff --no-edit refs/remotes/origin/main` で取り込み、新しい head で指定の `local_verify` を通してから force なしで push する。公開 CI はこの新しい SHA で再確認する。競合したら `git merge --abort` で戻して止まる。取り込みと fast-forward の再試行には、1 回の実行で共通の上限（2 回）がある。取り込んだ後も秘密検査済みの追加内容が変わっていないことを確認する。
 
 マージは、検証済み head への fast-forward だけで行う。helper が `PATCH repos/<AW>/git/refs/heads/main` に検証済み SHA と `force: false` を渡す。GitHub が fast-forward にならない更新を拒否するので、検証していない tree を `main` に入れない。応答を確認できなければ `main` の先端を読み直す。PR が `merged` になったことを短い間隔で確認し、反映を確認できなければ PR の URL・状態・`main` の先端を報告して止まる。
 
-PR がすでにマージされていれば `main` は更新しない。検証した SHA、PR の base・head、GitHub とローカルの差分を照合し、記録した head がリモートの `main` に含まれる場合だけ次へ進む。手でマージされた結果が条件と合わないときは、差し戻さずに報告して止まる。
+マージ済みの PR は、記録した head と PR の base・head、GitHub とローカルの差分、リモートの `main` への包含を確認する。`merged` を初めて記録するときは、記録した `base` の必須チェックの成功を同じ PR と SHA で読み直す。必須名の導入前の `base` に限り、既にマージされている PR に同じ SHA の旧ローカル検証の成功記録があれば、過去のマージを記録できる。証拠が足りなければ PR の URL と理由を報告して止まる。
 
 ## 登録後の確認の手順
 
@@ -203,6 +203,15 @@ workspace_cli() {
 
 helper の結果で同じ確認を読むには `checks` を見る。各項目は `cwd` と `registry` を持つ。`show`、`which_clone`、`which_worktree` には `result`、`issue_name`、`issue_repo`、`issue_url`、`issue_clone`、`issue_worktree` には `argument`・`repo`・`number` がある。`verify` には `command` と `executed: false` が残る。新しいリポジトリの検証は、後続作業でその clone の `origin/main` から作った `verify_cwd` の形の worktree で行う。
 
+## 登録後に公開リポジトリの CI を必須にする
+
+登録が完了した公開リポジトリで CI の採用を依頼されたときに行う。登録先の `owner/repo` と GitHub の公開範囲を照合する。非公開リポジトリは `ci_required = false` のまま、登録されたローカル検証を続ける。
+
+1. **対象リポジトリで workflow を追加する PR を作る。** 実 PR の `pull_request` イベントで必要な検査が走るようにする。この時点ではワークスペースの必須チェック名は設定しない。
+2. **対象リポジトリの Actions を有効にする。** `gh api "repos/$REPO/actions/permissions"` の結果を記録する。無効であれば同じ endpoint に `gh api --method PUT "repos/$REPO/actions/permissions" -F enabled=true` を実行し、同じ GET で有効化後の状態を記録する。
+3. **実際の PR でチェックの成功を確認する。** 既に開いていた workflow PR にチェックが現れなければ、対象の PR を再度開くなど、workflow の対象となるイベントを有効化後に発生させる。`gh pr view "$PR_URL" --json headRefOid,statusCheckRollup` で最新 HEAD と必須にする全チェックの成功を照合し、PR の URL・SHA・チェック名を控える。workflow は対象リポジトリの通常の PR 手順で取り込む。
+4. **ワークスペースで登録変更の PR を作る。** 対象の `projects.toml` の節を `ci_required = true` にし、実際に成功した名前を `required_checks` に設定する。`.agents/projects/<name>.md` に公開 CI で確認する項目と必要なローカル工程を記載し、手順 3 の結果を PR に添える。この PR はワークスペースの通常の検証・レビュー・マージ手順に従う。
+
 ## 規則ファイルの雛形と種類ごとの差し替え
 
 `.agents/skills/repo-create/profiles/<kind>/rules.md`、その `base` の profile の `rules.md`、`.agents/skills/repo-register/templates/rules.md` の順で、最初の通常ファイル（symlink を除く）を使う。選んだ profile のディレクトリ自体が symlink なら止まる。`base` が空なら継承元は探さない。種類ごとの雛形はその profile の担当が用意し、このスキルでは profile を編集しない。
@@ -221,15 +230,16 @@ helper の結果で同じ確認を読むには `checks` を見る。各項目は
 | `inputs` | `name`（登録名）、`repo`、`kind`、`visibility`、`verify`、`release`。 |
 | `source_state`、`repo_id`、`workspace_repo` | `state.json` の完全パス、新しいリポジトリの GitHub ID、ワークスペースの `owner/repo`。 |
 | `branch`、`worktree`、`base`、`heads` | 登録用 branch 名と worktree の完全パス、取り込み先の SHA（未記録なら `null`）、記録した登録・取り込み commit の SHA の配列。 |
-| `scanned`、`verify`、`pushed` | 秘密検査済みかどうか、検証の `head`・`exit_code`・`log`・`finished_at`、push を確認した SHA。検証と push は未記録なら `null`。 |
-| `pr_body_sha256`、`pr`、`verify_comment` | PR 作成の POST の前に記録した本文の SHA-256、PR の `number`・`url`・`body_verify_passed`、再検証コメントの URL。未記録なら `null`。 |
+| `scanned`、`verify`、`pushed` | 秘密検査済みかどうか、ローカル工程の `head`・`argv`・`exit_code`・`log`・`finished_at`、push を確認した SHA。未実行の工程には合格記録を作らない。 |
+| `required_checks` | 公開 CI の直近の観測。期待する `head`、GitHub の `observed_head`、`result` の全体判定と必須名ごとの結果。未観測なら `null`。 |
+| `pr_body_sha256`、`pr` | 作成の POST 前に保存した本文の SHA-256、作成した PR の `number`・`url`。旧記録の `body_verify_passed` と `verify_comment` は検証の判定には使わない。 |
 | `merged`、`main_head`、`origin_main` | マージ済みの登録の SHA、更新後の main worktree の HEAD、その更新で確認した `origin/main` の SHA。未記録なら `null`。 |
 | `prepared`、`checks` | clone の完全パス、登録後の確認の結果。未記録なら `null`。 |
 | `warnings`、`completed_at` | 警告の配列、完了時刻（未完了なら `null`）。 |
 
 失敗時の `stage` は、`check`（入力・対象の確認）、`prepare-branch`（作業場所の用意）、`commit`（登録内容の生成・差分確認）、`scan`（秘密検査）、`verify`（ワークスペースの検証）、`push`、`pr`、`sync`（`main` の取り込み）、`merge`、`update-main`、`prepare`、`connect`（登録後の確認）、`complete`（完了の記録）のいずれか。
 
-同じ入力・`--work-dir` で再開すると、記録した作業場所・branch・HEAD・差分を照合して続ける。worktree と branch の予定は作成前に記録する。記録と合う既存のものだけを再利用し、記録にない同名の branch や worktree、未記録の commit、未コミットの変更があれば止まる。合格済みの検証は同じ SHA で再利用し、不合格または head が変わった場合は検証し直す。PR 作成の応答が失われても同じ branch の PR を探し直し、重複して作らない。採用するのは、タイトルと本文の SHA-256 が記録した作成の試行と一致する PR だけで、違えば PR の URL を報告して止まる。PR の本文は作業領域に残さない。マージが記録済みなら main worktree の更新以降を再開し、完了済みなら記録から結果を返す。
+同じ入力・`--work-dir` で再開すると、記録した作業場所・branch・HEAD・差分を照合して続ける。worktree と branch の予定は作成前に記録する。記録と合う既存のものだけを再利用し、記録にない同名の branch や worktree、未記録の commit、未コミットの変更があれば止まる。ローカル工程は SHA・argv が一致する成功記録だけを再利用する。取り込み前の必須チェックは再開時にも GitHub で読み直す。PR 作成の応答が失われても同じ branch の PR を探し直し、重複して作らない。採用するのは、タイトルと本文の SHA-256 が記録した作成の試行と一致する PR だけで、違えば PR の URL を報告して止まる。PR の本文は作業領域に残さない。マージが記録済みなら main worktree の更新以降を再開し、完了済みなら記録から結果を返す。
 
 ## 最終報告と残すもの
 

@@ -50,6 +50,7 @@ class FakeGh:
         self.body: str | None = None
         self.title: str | None = None
         self.merged = False
+        self.conclusion = "SUCCESS"
         self.files = [
             {"filename": "projects.toml", "status": "modified"},
             {"filename": ".agents/projects/new-repo.md", "status": "added"},
@@ -57,6 +58,15 @@ class FakeGh:
 
     def __call__(self, args: Sequence[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         self.calls.append(tuple(args))
+        if tuple(args[:3]) == ("pr", "view", self.pr_url):
+            assert self.branch is not None
+            view = {
+                "headRefOid": git(self.ws.origin, "rev-parse", self.branch),
+                "statusCheckRollup": [
+                    {"__typename": "CheckRun", "name": "devenv", "status": "COMPLETED", "conclusion": self.conclusion}
+                ],
+            }
+            return subprocess.CompletedProcess(args, 0, json.dumps(view), "")
         assert args[0] == "api"
         method, endpoint = (args[2], args[3]) if args[1] == "--method" else ("GET", args[1])
         url = urlsplit(endpoint)
@@ -109,7 +119,7 @@ class FakeGh:
         raise AssertionError(f"予期しない API 呼び出し: {method} {path}")
 
 
-def registration_fixture(tmp_path: Path, gitconfig: Path, *, verify_exit: int) -> tuple[Workspace, Path, FakeGh]:
+def registration_fixture(tmp_path: Path, gitconfig: Path) -> tuple[Workspace, Path, FakeGh]:
     ws = create_workspace(tmp_path / "ws", projects=())
     clone = tmp_path / "update-ws"
     git(tmp_path, "clone", str(ws.origin), str(clone))
@@ -118,9 +128,16 @@ def registration_fixture(tmp_path: Path, gitconfig: Path, *, verify_exit: int) -
     shutil.copyfile(SCRIPT.parents[3] / "issue-format.md", issue_format)
     verify = clone / "scripts/ci/verify-devenv.sh"
     verify.parent.mkdir(parents=True)
-    verify.write_text(f"#!/usr/bin/env bash\nexit {verify_exit}\n", encoding="utf-8")
+    verify.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     verify.chmod(0o755)
-    git(clone, "add", ".agents/issue-format.md", "scripts/ci/verify-devenv.sh")
+    registry = clone / "projects.toml"
+    registry.write_text(
+        registry.read_text(encoding="utf-8").replace(
+            "ci_required = false", 'ci_required = true\nrequired_checks = ["devenv"]\nlocal_verify = "true"'
+        ),
+        encoding="utf-8",
+    )
+    git(clone, "add", ".agents/issue-format.md", "scripts/ci/verify-devenv.sh", "projects.toml")
     git(clone, "commit", "-m", "Add fixture verification and issue format")
     git(clone, "push", "origin", "HEAD:refs/heads/main")
     git(ws.root, "fetch", "origin")
@@ -168,8 +185,9 @@ def registration_fixture(tmp_path: Path, gitconfig: Path, *, verify_exit: int) -
     return ws, work, FakeGh(ws, ws_repo)
 
 
-def test_failed_verification_reports_the_pr_and_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
-    ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=1)
+def test_skipped_required_check_reports_the_pr_and_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
+    ws, work, gh = registration_fixture(tmp_path, isolated_git)
+    gh.conclusion = "SKIPPED"
     main_before = bare_main(ws.origin)
     code, out = register_repo.execute(["--work-dir", str(work)], gh=gh, workspace_root=ws.root)
     assert code == 1 and out["stage"] == "verify", out
@@ -180,7 +198,7 @@ def test_failed_verification_reports_the_pr_and_never_moves_main(tmp_path: Path,
 
 
 def test_extra_file_in_the_pr_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
-    ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=0)
+    ws, work, gh = registration_fixture(tmp_path, isolated_git)
     gh.files.append({"filename": "tools/workspace/registry.py", "status": "modified"})
     main_before = bare_main(ws.origin)
     code, out = register_repo.execute(["--work-dir", str(work)], gh=gh, workspace_root=ws.root)
@@ -192,7 +210,7 @@ def test_extra_file_in_the_pr_never_moves_main(tmp_path: Path, isolated_git: Pat
 
 
 def test_local_commit_in_the_main_worktree_stops_the_update(tmp_path: Path, isolated_git: Path) -> None:
-    ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=0)
+    ws, work, gh = registration_fixture(tmp_path, isolated_git)
     local = ws.root / "LOCAL.md"
     local.write_text("Local work\n", encoding="utf-8")
     git(ws.root, "add", "LOCAL.md")
@@ -207,7 +225,7 @@ def test_local_commit_in_the_main_worktree_stops_the_update(tmp_path: Path, isol
 
 
 def test_pr_not_created_by_the_helper_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
-    ws, work, gh = registration_fixture(tmp_path, isolated_git, verify_exit=0)
+    ws, work, gh = registration_fixture(tmp_path, isolated_git)
 
     class FailedPostGh(FakeGh):
         sent: dict[str, object] | None = None

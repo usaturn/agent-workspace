@@ -97,9 +97,9 @@
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
 - route check が `kind=workspace`（`usaturn/agent-workspace`）の PR 新規作成・本文更新は、Issue 経由・Issue 無しの直接作成とも `pr-authoring`（`.agents/skills/pr-authoring/SKILL.md`）を使い、`.agents/pr-format.md` の render/check を通した本文を既存の公開手順へ渡す。登録プロジェクトには適用せず、そのプロジェクトの既存手順に従う。公開権限・競合確認・検証・マージ条件は変えない
 - `projects.toml` で `ci_required = false` の登録先は CI の確認が不要。`ci_required = true` の登録先は、PR の最新 HEAD で公開 CI の成功を確かめる。`required_checks` がある場合は「PR の検証」に従う（`version-export` の CI green ゲートを含む）
-- CI 移行の親 Issue #1525 の子は、その子が CI を再開・追加する対象が本体・`hand-deck-world01`・`hand-deck-kit01`・`reso-world-slum`・`reso-world-sensoji` のいずれかで、Actions が無効な場合に限り、`gh api` で Actions を有効化してよい。有効化の前後に対象リポジトリの `actions/permissions` を取得して記録する。
+- CI 移行の親 Issue #1525 の子は、その子が CI を再開・追加する対象が本体・`hand-deck-world01`・`hand-deck-kit01`・`reso-world-slum`・`reso-world-sensoji` のいずれかで、Actions が無効な場合に限り、`gh api` で Actions を有効化してよい。また、`repo-register` で登録を完了した公開リポジトリで CI の採用を依頼され、対象の workflow を追加する PR が作成済みなら、同スキルの登録後の手順に従い、そのリポジトリの Actions を有効化してよい。いずれも有効化の前後に対象リポジトリの `actions/permissions` を取得して記録する。
 - デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する。また、`repo-create` スキルの手順で usaturn 配下に新しいリポジトリを作る場合に限り、リポジトリの作成・Actions の無効化・初回 commit の `main` への push を許可する
-- `repo-register` スキル（`.agents/skills/repo-register/SKILL.md`）が作った登録の PR に限り、PR の差分が `projects.toml` の登録の 1 節と `.agents/projects/<name>.md` の 1 ファイルだけで、その head で `./scripts/ci/verify-devenv.sh` が通ったときは、同スキルが `main` をその head へ fast-forward で進めて PR をマージし、main worktree を `origin/main` へ更新して `prepare <name>` を実行してよい。条件を満たさなければマージせず、PR の URL を報告して止まる。ほかの PR のマージ、既存の登録の変更には広げない。
+- `repo-register` スキル（`.agents/skills/repo-register/SKILL.md`）が作った登録の PR に限り、PR の差分が `projects.toml` の登録の 1 節と `.agents/projects/<name>.md` の 1 ファイルだけで、取り込み先の `[workspace].local_verify` があればその head で成功し、登録 PR の同じ最新 HEAD で `[workspace].required_checks` の全項目が成功したときは、同スキルが `main` をその head へ fast-forward で進めて PR をマージし、main worktree を `origin/main` へ更新して `prepare <name>` を実行してよい。条件を満たさなければマージせず、PR の URL を報告して止まる。ほかの PR のマージ、既存の登録の変更には広げない。
 
 ## Claude Code のシェルコマンド
 
