@@ -28,9 +28,18 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tools.workspace import Entry, Registry, WorkspaceError, load_registry, which  # noqa: E402
+from tools.workspace import (  # noqa: E402
+    Entry,
+    Registry,
+    RequiredChecks,
+    WorkspaceError,
+    evaluate_required_checks,
+    load_registry,
+    local_verify_argv,
+    which,
+)
 from tools.workspace.git import main_worktree, origin_url, repo_from_url, toplevel  # noqa: E402
-from tools.workspace.registry import NAME_PATTERN, ProjectSection, parse_registry  # noqa: E402
+from tools.workspace.registry import NAME_PATTERN, ProjectSection, WorkspaceSection, parse_registry  # noqa: E402
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
@@ -58,10 +67,11 @@ BRANCH_PREFIX = "feat/repo-register-"
 REGISTRY_PATH = "projects.toml"
 SHA = re.compile(r"[0-9a-f]{40}")
 PLACEHOLDER = re.compile(r"\{\{(.*?)\}\}", re.DOTALL)
-FORMAL_CHECK = "verify-devenv.sh"
 MAIN_REF = "refs/heads/main"
 ORIGIN_MAIN = "refs/remotes/origin/main"
 SYNC_LIMIT = 2
+CHECK_TIMEOUT = 600
+CHECK_INTERVAL = 15
 
 
 class Inputs(BaseModel):
@@ -80,12 +90,18 @@ class VerifyRecord(BaseModel):
     exit_code: int
     log: str
     finished_at: str
+    argv: list[str] | None = None  # 旧形式のフル検証の記録には argv がない。
+
+
+class CheckObservation(BaseModel):
+    head: str
+    observed_head: str | None
+    result: RequiredChecks
 
 
 class PrRecord(BaseModel):
     number: int
     url: str
-    body_verify_passed: bool
 
 
 class RegisterState(BaseModel):
@@ -102,6 +118,7 @@ class RegisterState(BaseModel):
     heads: list[str] = Field(default_factory=list[str])
     scanned: bool = False
     verify: VerifyRecord | None = None
+    required_checks: CheckObservation | None = None
     pushed: str | None = None
     pr_body_sha256: str | None = None
     pr: PrRecord | None = None
@@ -213,6 +230,20 @@ def render_rules(inputs: Inputs, html_url: str) -> str:
             if not path.is_symlink() and path.is_file():
                 return PLACEHOLDER.sub(substitute, path.read_text(encoding="utf-8"))
         raise StageFailed("commit", "規則の雛形がありません")
+
+
+def _run_gh(args: Sequence[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    if args[0] == "api":
+        return create_repo._run_gh(args, input_text=input_text)
+    return subprocess.run(
+        ["gh", *args],
+        input=input_text,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=60,
+        env=create_repo._gh_env(os.environ),
+    )
 
 
 def api(
@@ -625,29 +656,33 @@ def _scan(work_dir: Path, state: RegisterState) -> None:
     save_register(work_dir, state)
 
 
-def _verify_command(path: Path, state: RegisterState, *, stage: str) -> str:
+def _base_workspace(path: Path, state: RegisterState, *, stage: str) -> WorkspaceSection:
     base = parse_registry(git(path, "show", f"{state.base}:{REGISTRY_PATH}", stage=stage))
     if base.workspace.repo != state.workspace_repo:
         raise StageFailed(stage, "取り込み先のワークスペースのリポジトリが記録と一致しません")
-    return base.workspace.verify
+    return base.workspace
 
 
-def verify(root: Path, work_dir: Path, state: RegisterState) -> VerifyRecord:
+def _local_passed(record: VerifyRecord | None, head: str, argv: list[str]) -> bool:
+    return record is not None and record.head == head and record.argv == argv and record.exit_code == 0
+
+
+def verify(root: Path, work_dir: Path, state: RegisterState) -> VerifyRecord | None:
     stage = "verify"
     path = Path(state.worktree)
     head = state.heads[-1]
     _working_root(root, state, stage=stage)
     if git(path, "rev-parse", "HEAD", stage=stage).strip() != head or not _clean(path, stage):
         raise StageFailed(stage, "検証前の HEAD または作業ツリーが記録と一致しません")
-    if state.verify is not None and state.verify.head == head and state.verify.exit_code == 0:
+    local_verify = _base_workspace(path, state, stage=stage).local_verify
+    if local_verify is None:
+        return None
+    command = local_verify_argv(local_verify)
+    if _local_passed(state.verify, head, command):
         return state.verify
-    log = work_dir / f"register-verify-{head[:12]}.log"
-    verify_command = _verify_command(path, state, stage=stage)
+    log = work_dir / f"register-local-verify-{head[:12]}.log"
     with log.open("wb") as output:
         try:
-            command = shlex.split(verify_command)
-            if not command:
-                raise ValueError("empty argv")
             with subprocess.Popen(
                 command,
                 cwd=path,
@@ -672,9 +707,13 @@ def verify(root: Path, work_dir: Path, state: RegisterState) -> VerifyRecord:
         if not _clean(path, stage) or git(path, "rev-parse", "HEAD", stage=stage).strip() != head:
             output.write("\n検証後に作業ツリーまたは HEAD が変わりました\n".encode())
             exit_code = exit_code or 1
-    record = VerifyRecord(head=head, exit_code=exit_code, log=str(log), finished_at=datetime.now(UTC).isoformat())
+    record = VerifyRecord(
+        head=head, argv=command, exit_code=exit_code, log=str(log), finished_at=datetime.now(UTC).isoformat()
+    )
     state.verify = record
     save_register(work_dir, state)
+    if exit_code != 0:
+        raise StageFailed(stage, f"local_verify が失敗しました（終了コード {exit_code}）: {log}")
     return record
 
 
@@ -696,8 +735,11 @@ def push(work_dir: Path, state: RegisterState) -> None:
     stage = "push"
     path = Path(state.worktree)
     head = state.heads[-1]
-    if not state.scanned or state.verify is None or state.verify.head != head:
-        raise StageFailed(stage, "push する commit の秘密検査または検証の記録がありません")
+    if not state.scanned or git(path, "rev-parse", "HEAD", stage=stage).strip() != head or not _clean(path, stage):
+        raise StageFailed(stage, "push する commit の秘密検査または作業ツリーを確認できません")
+    local_verify = _base_workspace(path, state, stage=stage).local_verify
+    if local_verify is not None and not _local_passed(state.verify, head, local_verify_argv(local_verify)):
+        raise StageFailed(stage, "push する SHA で指定の local_verify が成功した記録がありません")
     fetch_url = git(path, "remote", "get-url", "--all", "origin", stage=stage)
     push_url = git(path, "remote", "get-url", "--push", "--all", "origin", stage=stage)
     if fetch_url != push_url or len(fetch_url.splitlines()) != 1:
@@ -740,19 +782,29 @@ def _find_pr(gh: GhRunner, state: RegisterState) -> dict[str, object] | None:
     return pull
 
 
-def _pr_check(check_id: str, kind: str, target: str, head: str, *, passed: bool, evidence: str) -> dict[str, object]:
+def _pr_check(
+    check_id: str,
+    kind: str,
+    target: str,
+    head: str,
+    *,
+    status: Literal["passed", "not_run", "not_applicable"] = "passed",
+    evidence: str | None = None,
+    reason: str | None = None,
+    next_step: str | None = None,
+) -> dict[str, object]:
     return {
         "id": check_id,
         "kind": kind,
         "target": target,
         "issues": [],
-        "status": "passed" if passed else "failed",
-        "result": "合格" if passed else "不合格",
+        "status": status,
+        "result": "合格" if status == "passed" else None,
         "evidence": evidence,
         "head": head,
         "head_unknown_reason": None,
-        "reason": None,
-        "next_step": None,
+        "reason": reason,
+        "next_step": next_step,
     }
 
 
@@ -769,17 +821,34 @@ def _pr_format(*args: str) -> str:
     return result.stdout
 
 
-def _render_pr(state: RegisterState, title: str, record: VerifyRecord) -> str:
+def _render_pr(state: RegisterState, title: str, record: VerifyRecord | None) -> str:
     # 本文は作業領域に残さない。残すと helper の外で同じ本文の PR を作れてしまい、再開時に区別できない。
     with tempfile.TemporaryDirectory(prefix="repo-register-pr-") as tmp:
         return _render_pr_in(Path(tmp), state, title, record)
 
 
-def _render_pr_in(directory: Path, state: RegisterState, title: str, record: VerifyRecord) -> str:
+def _render_pr_in(directory: Path, state: RegisterState, title: str, record: VerifyRecord | None) -> str:
     input_path, body_path = directory / "input.json", directory / "body.md"
-    head = record.head
-    passed = record.exit_code == 0
-    evidence = f"ログ: {record.log}（終了コード {record.exit_code}）"
+    head = state.heads[-1]
+    required = _base_workspace(Path(state.worktree), state, stage="pr").required_checks or []
+    local = (
+        _pr_check(
+            "local-verify",
+            "formal",
+            "local_verify",
+            head,
+            status="not_applicable",
+            reason="取り込み先に local_verify の指定がありません。",
+        )
+        if record is None
+        else _pr_check(
+            "local-verify",
+            "formal",
+            "local_verify",
+            head,
+            evidence=f"ログ: {record.log}（終了コード {record.exit_code}）",
+        )
+    )
     content: dict[str, object] = {
         "repository": state.workspace_repo,
         "title": title,
@@ -792,31 +861,27 @@ def _render_pr_in(directory: Path, state: RegisterState, title: str, record: Ver
                 "acceptance",
                 "登録内容と差分の確認",
                 head,
-                passed=True,
                 evidence="一覧の新規 1 節と規則ファイル 1 件を確認しました。",
             ),
-            _pr_check(FORMAL_CHECK, "formal", "verify-devenv.sh", head, passed=passed, evidence=evidence),
+            local,
+            _pr_check(
+                "required-checks",
+                "formal",
+                "本体の必須チェック",
+                head,
+                status="not_run",
+                reason="公開前のため未確認です。",
+                next_step=f"この PR の最新 HEAD で確認します（必須名: {', '.join(required) or '未設定'}）。",
+            ),
             _pr_check(
                 "gitleaks",
                 "other",
                 "登録内容の秘密検査",
                 head,
-                passed=True,
                 evidence="追加した節と規則ファイルを Gitleaks の既定の規則で検査しました。",
             ),
         ],
-        "remaining": []
-        if passed
-        else [
-            {
-                "description": "ワークスペースの検証を通す",
-                "reason": "検証が失敗しました。",
-                "next_step": "ログを確認し、同じ入力で再実行してください。",
-                "evidence": evidence,
-                "head": head,
-                "tracking": None,
-            }
-        ],
+        "remaining": [],
         "details": (
             f"repo-create の記録: {state.source_state}\n種類: {state.inputs.kind}\n"
             f"公開範囲: {state.inputs.visibility}\nrelease: {str(state.inputs.release).lower()}"
@@ -832,9 +897,7 @@ def _body_sha256(body: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def _recovered_body_passed(
-    state: RegisterState, pull: dict[str, object], title: str, record: VerifyRecord, *, pr_url: str
-) -> bool:
+def _check_recovered_body(state: RegisterState, pull: dict[str, object], title: str, *, pr_url: str) -> None:
     body = pull.get("body")
     # POST の前に記録した本文の SHA-256 とタイトルが一致する PR だけを、この helper の作成の試行に結び付ける。
     if (
@@ -844,20 +907,6 @@ def _recovered_body_passed(
         or _body_sha256(body) != state.pr_body_sha256
     ):
         raise StageFailed("pr", "同じ branch の PR がこの helper の作成した PR と一致しません", pr_url=pr_url)
-
-    # 応答を失ったときも、再実行時の検証結果を既存の本文に書いたことにはしない。
-    try:
-        with tempfile.TemporaryDirectory(prefix="repo-register-pr-") as tmp:
-            path = Path(tmp) / "body.md"
-            path.write_text(body, encoding="utf-8")
-            result = _pr_format("check", "--body", str(path), "--head", record.head, "--title", title)
-        checks = _objects(_object(json.loads(result)).get("checks"), "pr")
-        return any(
-            item.get("id") == FORMAL_CHECK and item.get("status") == "passed" and item.get("freshness") == "current"
-            for item in checks
-        )
-    except OSError, ValueError, StageFailed:
-        return False
 
 
 def _pr_identity(state: RegisterState, pull: dict[str, object], *, stage: str = "pr") -> tuple[int, str]:
@@ -872,7 +921,7 @@ def _pr_identity(state: RegisterState, pull: dict[str, object], *, stage: str = 
     return number, url
 
 
-def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: VerifyRecord) -> PrRecord:
+def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: VerifyRecord | None) -> PrRecord:
     title = f"projects.toml に {state.inputs.repo} を登録する"
     pull = _find_pr(gh, state)
     created = False
@@ -910,8 +959,9 @@ def _publish_pr(work_dir: Path, state: RegisterState, gh: GhRunner, record: Veri
         if (state.pr.number, state.pr.url) != (number, url):
             raise StageFailed("pr", "記録した PR と一致しません")
         return state.pr
-    body_passed = record.exit_code == 0 if created else _recovered_body_passed(state, pull, title, record, pr_url=url)
-    state.pr = PrRecord(number=number, url=url, body_verify_passed=body_passed)
+    if not created:
+        _check_recovered_body(state, pull, title, pr_url=url)
+    state.pr = PrRecord(number=number, url=url)
     save_register(work_dir, state)
     return state.pr
 
@@ -956,7 +1006,6 @@ def _sync_base(root: Path, work_dir: Path, state: RegisterState, new_base: str) 
         raise StageFailed(stage, "取り込み後の commit の親が記録した head と新しい取り込み先ではありません")
     state.heads.append(new_head)
     state.base = new_base
-    state.verify_comment = None
     save_register(work_dir, state)
 
 
@@ -982,18 +1031,9 @@ def _check_pr_target(state: RegisterState, pull: dict[str, object]) -> bool:
 
 
 def _check_pr_head(state: RegisterState, pull: dict[str, object]) -> str:
-    record = state.verify
     head = state.heads[-1] if state.heads else None
-    if (
-        head is None
-        or not SHA.fullmatch(head)
-        or record is None
-        or record.exit_code != 0
-        or record.head != head
-        or state.pushed != head
-        or _object(pull.get("head")).get("sha") != head
-    ):
-        raise StageFailed("merge", "検証に合格した SHA・記録・push・PR の head が一致しません")
+    if head is None or not SHA.fullmatch(head) or state.pushed != head or _object(pull.get("head")).get("sha") != head:
+        raise StageFailed("merge", "登録の記録・push・PR の head が一致しません")
     return head
 
 
@@ -1029,31 +1069,42 @@ def _check_merge_diff(path: Path, state: RegisterState, gh: GhRunner, head: str)
         raise StageFailed(stage, exc.reason) from exc
 
 
-def _note_verification(work_dir: Path, state: RegisterState, gh: GhRunner, record: VerifyRecord) -> None:
+def _wait_required_checks(
+    work_dir: Path, state: RegisterState, gh: GhRunner, head: str, required: Sequence[str]
+) -> None:
     pr = state.pr
     assert pr is not None
-    if pr.body_verify_passed or state.verify_comment is not None:
-        return
-    command = _verify_command(Path(state.worktree), state, stage="merge")
-    result = _object(
-        api(
-            gh,
-            "merge",
-            f"repos/{state.workspace_repo}/issues/{pr.number}/comments",
-            method="POST",
-            body={
-                "body": (
-                    f"再検証の結果\n\n- コマンド: {command}\n- head: {record.head}\n"
-                    f"- 終了コード: {record.exit_code}\n- ログ: {record.log}"
-                )
-            },
-        )
-    )
-    url = result.get("html_url")
-    if not isinstance(url, str) or not url.startswith(f"{pr.url}#issuecomment-"):
-        raise StageFailed("merge", "再検証コメントの URL を確認できません")
-    state.verify_comment = url
-    save_register(work_dir, state)
+    if not required:
+        raise StageFailed("verify", "取り込み先に必須チェック名が登録されていません")
+    deadline = time.monotonic() + CHECK_TIMEOUT
+    while True:
+        with _stage("verify", "PR の必須チェックの照会"):
+            response = gh(["pr", "view", pr.url, "--json", "headRefOid,statusCheckRollup"])
+            if response.returncode:
+                raise StageFailed("verify", "GitHub から登録 PR の必須チェックを取得できません")
+            view = _object(json.loads(response.stdout))
+            observed = view.get("headRefOid")
+            result = evaluate_required_checks(
+                view.get("statusCheckRollup"), required, head=head, observed_head=observed
+            )
+            state.required_checks = CheckObservation(
+                head=head,
+                observed_head=observed if isinstance(observed, str) else None,
+                result=result,
+            )
+            save_register(work_dir, state)
+        if result.state == "success":
+            return
+        remaining = deadline - time.monotonic()
+        if result.state != "waiting" or remaining <= 0:
+            detail = ", ".join(
+                f"{check.name}={check.state} ({', '.join(str(value) for value in check.observed)})"
+                for check in result.checks
+                if check.state != "success"
+            )
+            detail = detail or "HEAD または応答形式を確認してください"
+            raise StageFailed("verify", f"{head} の必須チェックを確認できません（{result.state}、{detail}）")
+        time.sleep(min(CHECK_INTERVAL, remaining))
 
 
 def _fast_forward(path: Path, state: RegisterState, gh: GhRunner, head: str) -> bool:
@@ -1085,6 +1136,14 @@ def _record_merge(path: Path, work_dir: Path, state: RegisterState, gh: GhRunner
     _fetch_main(path, stage=stage)  # ls-remote の SHA を祖先関係の確認に使えるようにする。
     if not _is_ancestor(path, head, tip, stage=stage):
         raise StageFailed(stage, f"マージ済み PR の head {head} がリモートの main {tip} に含まれていません")
+    required = _base_workspace(path, state, stage="verify").required_checks
+    if required:
+        _wait_required_checks(work_dir, state, gh, head, required)
+    else:
+        # 必須チェック導入前に取り込み済みの登録。ref を更新する経路ではこの証拠を使わない。
+        old = state.verify
+        if old is None or old.argv is not None or old.head != head or old.exit_code != 0:
+            raise StageFailed("verify", "マージ済み PR と同じ SHA の旧検証の成功を確認できません")
     state.merged = head
     save_register(work_dir, state)
 
@@ -1111,14 +1170,7 @@ def _wait_for_merge(path: Path, work_dir: Path, state: RegisterState, gh: GhRunn
     raise StageFailed("merge", f"PR のマージ済み表示を確認できません（状態: {status}、main: {tip}）")
 
 
-def _require_passed(record: VerifyRecord) -> None:
-    if record.exit_code != 0:
-        raise StageFailed("verify", f"検証が失敗しました（終了コード {record.exit_code}）: {record.log}")
-
-
-def _integrate(
-    root: Path, work_dir: Path, state: RegisterState, gh: GhRunner, source_head: str, record: VerifyRecord | None
-) -> None:
+def _integrate(root: Path, work_dir: Path, state: RegisterState, gh: GhRunner, source_head: str) -> None:
     path = Path(state.worktree)
     remaining = SYNC_LIMIT
 
@@ -1148,33 +1200,29 @@ def _integrate(
         if needs_sync:
             with _stage("commit"):
                 _validate_diff(state)
-            record = None
-        verify_now = record is None
-        if record is None:
-            with _stage("verify"):
-                record = verify(root, work_dir, state)
-        _require_passed(record)
-        if verify_now:
-            with _stage("merge"):
-                # 再検証の間に手でマージされた場合も、ブランチを作り直さない。
-                pull = _read_pull(gh, state)
-                if _check_pr_target(state, pull):
-                    _record_merge(root, work_dir, state, gh, pull)
-                    return
-            unpublished = state.pushed != state.heads[-1]
-            with _stage("push"):
-                push(work_dir, state)
-            if unpublished:
-                retrying = False
-                continue
+        with _stage("verify"):
+            verify(root, work_dir, state)
+        with _stage("merge"):
+            # 再検証の間に手でマージされた場合は feature branch を作り直さない。
+            pull = _read_pull(gh, state)
+            if _check_pr_target(state, pull):
+                _record_merge(root, work_dir, state, gh, pull)
+                return
+        unpublished = state.pushed != state.heads[-1]
+        with _stage("push"):
+            push(work_dir, state)
+        if unpublished:
+            retrying = False
+            continue
         with _stage("merge"):
             head = _check_pr_head(state, pull)
             if latest != state.base:
                 # 更新の応答を失った、または前回は GitHub の表示が追いつかなかった。
                 _wait_for_merge(path, work_dir, state, gh)
                 return
-            _note_verification(work_dir, state, gh, record)
             _check_merge_diff(path, state, gh, head)
+            required = _base_workspace(path, state, stage="verify").required_checks or []
+            _wait_required_checks(work_dir, state, gh, head, required)
             repo_url = f"https://github.com/{state.inputs.repo}.git"
             if _remote_ref(path, repo_url, MAIN_REF, stage="merge", env=credential_env(os.environ)) != source_head:
                 raise StageFailed("merge", "新しいリポジトリの main が repo-create で push した SHA と一致しません")
@@ -1465,7 +1513,6 @@ def _merge_registration(
         _validate_diff(state)
     with _stage("scan"):
         _scan(work_dir, state)
-    record = None
     if state.pr is None:
         with _stage("verify"):
             record = verify(root, work_dir, state)
@@ -1473,7 +1520,7 @@ def _merge_registration(
             push(work_dir, state)
         with _stage("pr"):
             _publish_pr(work_dir, state, runner, record)
-    _integrate(root, work_dir, state, runner, source_head, record)
+    _integrate(root, work_dir, state, runner, source_head)
 
 
 class _Args(argparse.Namespace):
@@ -1509,7 +1556,7 @@ def execute(
             *(["--release"] if args.release else []),
         ]
     )
-    runner: GhRunner = create_repo._run_gh if gh is None else gh
+    runner: GhRunner = _run_gh if gh is None else gh
     state: RegisterState | None = None
     try:
         with _stage("check"):
