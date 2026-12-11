@@ -30,7 +30,14 @@ SPEC.loader.exec_module(poster)
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from tools.workspace import Registry, WorkspaceError, load_registry  # noqa: E402
+from tools.workspace import (  # noqa: E402
+    Entry,
+    Registry,
+    WorkspaceError,
+    evaluate_required_checks,
+    load_registry,
+    local_verify_argv,
+)
 from tools.workspace.checks import classify_check  # noqa: E402
 
 FIELDS = (
@@ -73,6 +80,7 @@ _Op = Literal[
     "ci_failed",
     "ci_unknown",
     "ci_no_success",
+    "required_checks",
     "merged_head_mismatch",
     "base_mismatch",
     "merge_not_in_base",
@@ -232,8 +240,9 @@ def _observed_value(value: object) -> str | int | bool | None:
     return type(value).__name__
 
 
-def check_evidence(checks: Mapping[str, Any], head: str) -> None:
+def check_evidence(checks: Mapping[str, Any], head: str, entry: Entry | None = None) -> None:
     errors: list[dict[str, Any]] = []
+    required = entry is not None and bool(entry.required_checks)
 
     def add(location: str, message: str, **values: Any) -> None:
         errors.append({"check": "evidence", "location": location, "message": message, **values})
@@ -245,7 +254,8 @@ def check_evidence(checks: Mapping[str, Any], head: str) -> None:
     if checks.get("head") != head:
         add("head", missing, expected=head, actual=_observed_value(checks.get("head")))
     commands = checks.get("commands")
-    if not isinstance(commands, list) or not commands:
+    # 必須チェックで検証する登録先はローカルの記録を空にできる（キーは必須）。
+    if not isinstance(commands, list) or (not commands and not required):
         add("commands", missing)
     else:
         for index, command in enumerate(cast(list[Any], commands)):
@@ -276,6 +286,16 @@ def check_evidence(checks: Mapping[str, Any], head: str) -> None:
                         expected=0,
                         actual=code if type(code) is int else type(code).__name__,
                     )
+        if required and entry is not None and entry.local_verify is not None:
+            expected = local_verify_argv(entry.local_verify)
+            if not any(
+                isinstance(command, dict)
+                and cast(dict[str, Any], command).get("argv") == expected
+                and type(cast(dict[str, Any], command).get("exit_code")) is int
+                and cast(dict[str, Any], command)["exit_code"] == 0
+                for command in cast(list[Any], commands)
+            ):
+                add("commands", "environment: local_verify の同じ HEAD の成功記録が無い", expected=expected)
     if errors:
         if any(type(item.get("actual")) is int and item["location"].endswith(".exit_code") for item in errors):
             ops: tuple[_Op, ...] = ("evidence_failed",)
@@ -290,6 +310,8 @@ _CI_FAILED = "external: 公開PRのCIに失敗した検査がある"
 _CI_NOT_GREEN = "external: 公開PRのCI状態が成功ではない"
 _CI_PENDING = "external: 公開PRのCIが完了していない（実行中・待機中）"
 _CI_NO_SUCCESS = "external: 公開PRのCIに成功した検査が無い"
+_REQUIRED_FAILED = "external: 登録の必須チェックが成功していない（失敗・SKIPPED・NEUTRAL・不明）"
+_REQUIRED_WAITING = "external: 登録の必須チェックが完了していない、または一覧に現れていない"
 
 
 _CI_CATEGORY = {
@@ -320,12 +342,14 @@ def _ci_item(check: Mapping[str, Any]) -> tuple[str, str, Any]:
     return category, message, result.observed
 
 
-def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
+def check_ci(view: Mapping[str, Any], repo: str, registry: Registry, head: str) -> None:
     # CI免除は projects.toml で ci_required = false の登録先だけ。一覧に無いリポジトリは CI を必須とする。
     if not registry.ci_required(repo):
         return
+    required = registry.required_checks(repo)
     checks = view.get("statusCheckRollup")
-    if not isinstance(checks, list) or not checks:
+    # 必須チェックがある場合、空の一覧はチェックがまだ現れていないものとして待つ。
+    if not isinstance(checks, list) or (not checks and not required):
         message = "external: 公開PRのCI結果が無い"
         raise Stop(
             message,
@@ -344,7 +368,8 @@ def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
     errors: dict[str, list[dict[str, Any]]] = {
         key: [] for key in ("ci_failed", "ci_unknown", "pending", "ci_no_success")
     }
-    for index, check in enumerate(cast(list[Any], checks)):
+    rollup = cast(list[object], checks)
+    for index, check in enumerate(rollup):
         location = f"statusCheckRollup[{index}]"
         if isinstance(check, dict):
             check = cast(dict[str, Any], check)
@@ -360,16 +385,46 @@ def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
         errors[category].append(
             {"check": "ci", "location": location, "message": message, "actual": _observed_value(actual)}
         )
-    failures = errors["ci_failed"] + errors["ci_unknown"] + errors["pending"]
-    if failures:
-        category = next(key for key in ("ci_failed", "ci_unknown", "pending") if errors[key])
+    required_state: str | None = None
+    required_errors: list[dict[str, Any]] = []
+    if required:
+        result = evaluate_required_checks(rollup, required, head=head, observed_head=view.get("headRefOid"))
+        required_state = result.state
+        if result.state in ("head_mismatch", "invalid"):
+            # 通常は先に HEAD と一覧の形を検査するが、判定できなければここでも止める。
+            errors["ci_unknown"].append(
+                {
+                    "check": "required_checks",
+                    "location": "statusCheckRollup",
+                    "message": _CI_NOT_GREEN,
+                    "actual": result.state,
+                }
+            )
+        for item in result.checks:
+            if item.state != "success":
+                required_errors.append(
+                    {
+                        "check": "required_checks",
+                        "location": _detail(item.name),
+                        "message": _REQUIRED_FAILED if item.state == "failed" else _REQUIRED_WAITING,
+                        "actual": item.state,
+                        "observed": [_observed_value(value) for value in item.observed],
+                    }
+                )
+    if errors["ci_failed"] or errors["ci_unknown"]:
+        category = "ci_failed" if errors["ci_failed"] else "ci_unknown"
+        failures = errors["ci_failed"] + errors["ci_unknown"] + errors["pending"] + required_errors
+        raise Stop(failures[0]["message"], ops=(category,), blocked_by=category, errors=failures)
+    if required_state == "failed":
         raise Stop(
-            failures[0]["message"],
-            ops=("wait",) if category == "pending" else ("ci_failed",) if category == "ci_failed" else ("ci_unknown",),
-            wait_for="ci" if category == "pending" else None,
-            blocked_by=None if category == "pending" else category,
-            errors=failures,
+            _REQUIRED_FAILED,
+            ops=("required_checks",),
+            blocked_by="required_checks",
+            errors=required_errors + errors["pending"],
         )
+    if errors["pending"] or required_state == "waiting":
+        failures = errors["pending"] + required_errors
+        raise Stop(failures[0]["message"], ops=("wait",), wait_for="ci", errors=failures)
     if not passed:
         raise Stop(_CI_NO_SUCCESS, ops=("ci_no_success",), blocked_by="ci_no_success", errors=errors["ci_no_success"])
 
@@ -588,7 +643,7 @@ def _await_ready(
                 view = read_view()
                 check_view(view, head, allow_merged=True, base=base)
                 if view["state"] != "MERGED":
-                    check_ci(view, repo, registry)
+                    check_ci(view, repo, registry, head)
             except Stop as error:
                 reason = error.wait_for
                 if reason is None or error.blocked_by is not None:
@@ -952,6 +1007,12 @@ _NEXT_OPERATIONS: dict[_Op, tuple[str, str, str]] = {
         "常に",
         "止まる。結果が無くても待たない",
     ),
+    "required_checks": (
+        "`gh pr checks` で必須チェックの名前と結果を確かめる。"
+        "この PR の変更が原因なら直して新しい commit をレビューに回す",
+        "常に",
+        "止まる。登録の名前の誤りは projects.toml を直す別の変更にする",
+    ),
     "merged_head_mismatch": (
         "`rejection.target.observed` の `state`・`headRefOid` を報告する",
         "常に",
@@ -1199,11 +1260,11 @@ def _finalize(
         head = checked["reviewed_head"]
         repo, pr = checked["pr"]["repository"], checked["pr"]["number"]
         attempts = _Attempts(attempts_path, checked, recovery.now)
-        check_evidence(checks, head)
         try:
             registry = load_registry(registry_path)
         except WorkspaceError as exc:
             raise Stop(f"environment: projects.toml を読めない（{exc}）", ops=("registry",)) from None
+        check_evidence(checks, head, registry.find_repo(repo))
 
         def read_view() -> dict[str, object]:
             return cast(dict[str, object], poster.view_pr(pr, repo, active, FIELDS))
