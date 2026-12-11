@@ -62,7 +62,9 @@ APP_ROOT="$(project_clone nova-parser)" && [[ -n "$APP_ROOT" ]] \
 
 ## 検証
 
-worktree の root で、登録の `verify`（`./scripts/ci/verify.sh`）を 1 回実行し、終了コードで判定する。引数を省くと `full` になる。公開 CI の workflow `ci` の `verify` ジョブも、同じスクリプトを実行する。
+PR の検証は [AGENTS.md「PR の検証」](../../AGENTS.md#pr-の検証) に従う。`projects.toml` に `required_checks` があるため、push 前にローカルで全件の `verify` を実行する必要はない。push 前に下の [公開前の秘密検査と CI](#公開前の秘密検査と-ci) の手順で秘密検査を行い、検査した SHA を push する。PR の公開後と追加の push 後は、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。
+
+CI を手元で再現するときや失敗を切り分けるときは、worktree の root で、登録の `verify`（`./scripts/ci/verify.sh`）を使う。引数を省くと `full` になる。公開 CI の workflow `ci` の `verify` ジョブも、同じスクリプトを実行する。
 
 ```bash
 ./scripts/ci/verify.sh
@@ -75,7 +77,7 @@ worktree の root で、登録の `verify`（`./scripts/ci/verify.sh`）を 1 �
 - ネットワークを使う（キャッシュに無い依存の取得と、`uv audit` の脆弱性の情報）。`uv audit` が脆弱性を見つけると失敗する。ignore で隠さず、依存の更新で直す。uv 0.13.1 の `uv audit` は experimental の警告を 1 行出すが、失敗ではない
 - 16 件ほどの skip は、gitignore した `Images/` のサンプル画像が無いためで、失敗ではない
 - 途中で止めるときは、シグナルをプロセスグループに送る（端末の Ctrl-C、`timeout` の既定）。スクリプトの PID だけに送ると、実行中の手順が終わるまで止まらない
-- 開発中の関連検査は `uv run --locked pytest <対象>`・`uv run --locked ruff check <対象>`。最終の検証は `verify.sh` の 1 回の実行で行い、個別のコマンドで代用しない
+- 開発中は `uv run --locked pytest <対象>`・`uv run --locked ruff check <対象>` を必要に応じて実行してよい。手元で全件を確かめるときは `verify.sh` を 1 回実行し、個別のコマンドで代用しない
 
 ## 公開前の秘密検査と CI
 
@@ -88,12 +90,12 @@ SCANNED_SHA="$(scan_before_push nova-parser <base-remote> <base-branch>)" && [[ 
   && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
 ```
 
-`projects.toml` は `ci_required = true` で、ワークスペースの CI 免除（`ci_required = false`）は適用しない。公開 PR では、head commit に付く次の 2 つのチェックの成功を確かめる。
+`projects.toml` は `ci_required = true` で、ワークスペースの CI 免除（`ci_required = false`）は適用しない。公開 PR では、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。各チェックの役割は次のとおり。
 
 - `verify`: workflow `ci`（`.github/workflows/ci.yml`）のジョブ。`pull_request` で `./scripts/ci/verify.sh` を実行する（usaturn/nova-parser#38）
 - `secret-scan`: workflow `secret-scan`（`.github/workflows/secret-scan.yml`）のジョブ。`pull_request_target` で動き、base の workflow の定義と `.gitleaks.toml` で PR の commit を検査する（usaturn/nova-parser#36）
 
-2026-10-18 に取得した時点で、nova-parser には ruleset も branch protection も無く、どちらのチェックも必須になっていない。必須チェックへの追加はリポジトリの設定で、利用者が行う（手順は usaturn/nova-parser#38 の完了のコメント）。必須でなくてもマージの前に両方の成功を確かめ、どちらかが付かない・成功以外のときは成功扱いにしない。review-fix-planning の `finalize.py` は、`ci_required = true` を見て PR のチェックがすべて完了して失敗が無いことを確かめるが、チェックの名前は見ない。2 つのチェックが付いていることは、この節の規則で確かめる。
+2026-10-18 に取得した時点では、nova-parser に ruleset も branch protection もなく、GitHub 側ではどちらのチェックも必須ではなかった。必須チェックへの追加はリポジトリの設定で、利用者が行う（手順は usaturn/nova-parser#38 の完了のコメント）。ワークスペースでは `tools/workspace/checks.py` が登録した名前を完全一致で照合する。チェックが付かない場合は待機し、`SKIPPED` などは失敗として扱う。
 
 ## nova-parser から移した開発手順
 
