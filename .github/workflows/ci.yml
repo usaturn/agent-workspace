@@ -17,13 +17,35 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           python-version: "3.14"
-      # 定期掃除のテストは .devcontainer/zshrc.txt の関数を zsh で実行する。runner の image には zsh が無い。
-      - run: |
+      # 定期掃除のテストは zsh を、Herdr 移行のテストは ripgrep を使う。
+      # Vertex ランチャーのテストには Pi と bubblewrap が必要。
+      - name: Install shell tools for workspace tests
+        run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends zsh
+          sudo apt-get install --yes --no-install-recommends bubblewrap ripgrep zsh
           zsh --version
+          bwrap --version
+          rg --version
+      - name: Install Pi for launcher tests
+        run: |
+          pi_prefix="$RUNNER_TEMP/workspace-pi"
+          npm install --global --ignore-scripts --prefix "$pi_prefix" @earendil-works/pi-coding-agent@1.9.1
+          printf '%s\n' "$pi_prefix/bin" >> "$GITHUB_PATH"
+          "$pi_prefix/bin/pi" --version
       - name: Install and verify the latest Gitleaks release
         run: |
           bash .devcontainer/install-gitleaks.bash
           printf '%s\n' "${HOME}/.local/bin" >> "$GITHUB_PATH"
-      - run: ./scripts/ci/verify-devenv.sh
+      - name: Verify development environment
+        env:
+          PYTEST_ADDOPTS: -rs
+        run: |
+          verification_sha="$(git rev-parse HEAD)"
+          printf 'Verification checkout %s\n' "$verification_sha"
+          findmnt -n -o FSTYPE -T "${TMPDIR:-/tmp}"
+          if unshare -Urnm --map-root-user -- true; then
+            echo "Unprivileged user and mount namespaces available"
+          else
+            echo "Unprivileged user and mount namespaces unavailable"
+          fi
+          ./scripts/ci/verify-devenv.sh

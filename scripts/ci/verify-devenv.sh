@@ -14,7 +14,15 @@ for required in "$project/pyproject.toml" "$project/uv.lock" "$root/tools/devenv
 done
 cd -- "$root"
 uv sync --project "$project" --locked
-uv run --project "$project" --no-sync ruff check --config "$project/pyproject.toml" tools/devenv tools/devenv_migration tools/review_triage tools/agent_runner tools/test_support tools/workspace tools/review_eval .agents
-uv run --project "$project" --no-sync ruff format --check --config "$project/pyproject.toml" tools/devenv tools/devenv_migration tools/review_triage tools/agent_runner tools/test_support tools/workspace tools/review_eval .agents
-uv run --project "$project" --no-sync pyright --project "$project/pyproject.toml"
-uv run --project "$project" --no-sync pytest -c "$project/pyproject.toml" --rootdir "$root" tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests tools/workspace/tests tools/review_eval/tests .agents
+ruff_paths=(tools/devenv tools/devenv_migration tools/review_triage tools/agent_runner tools/test_support tools/workspace tools/review_eval .agents)
+TIMEFORMAT='Ruff: %3R s'
+time {
+    uv run --project "$project" --no-sync ruff check --config "$project/pyproject.toml" "${ruff_paths[@]}"
+    uv run --project "$project" --no-sync ruff format --check --config "$project/pyproject.toml" "${ruff_paths[@]}"
+}
+
+TIMEFORMAT='Pyright: %3R s'
+time uv run --project "$project" --no-sync pyright --project "$project/pyproject.toml"
+
+TIMEFORMAT='pytest: %3R s'
+time uv run --project "$project" --no-sync pytest -c "$project/pyproject.toml" --rootdir "$root" tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests tools/workspace/tests tools/review_eval/tests .agents
