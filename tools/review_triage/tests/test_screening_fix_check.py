@@ -2,8 +2,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 # 新しいモジュールの import は各テストの本体に置く（実装の前でも収集でき、本体で失敗する）
+if TYPE_CHECKING:
+    from tools.review_triage.screening import CandidateDefinition
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 REVIEW_FINDINGS = REPO_ROOT / ".agents" / "scripts" / "review_findings.py"
@@ -113,7 +116,7 @@ def _record(
     return candidates_path, fix_check_path
 
 
-def _definition(tmp_path: Path):
+def _definition(tmp_path: Path) -> CandidateDefinition:
     from tools.review_triage.screening import load_definition
 
     path = tmp_path / "candidate.toml"

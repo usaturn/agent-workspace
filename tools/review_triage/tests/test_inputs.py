@@ -250,7 +250,7 @@ def test_existing_finding_sections_still_flag_text_without_headings(tmp_path: Pa
     assert _unparsed_lines(batch) == {_line_no_exact(text, "見出しのない指摘の本文。")}
 
 
-_OVER_LIMIT = "（" + "あ" * (inputs._NO_FINDINGS_MAX_CHARS - 3) + "省略）"  # pyright: ignore[reportPrivateUsage]
+_OVER_LIMIT = "（" + "あ" * (inputs._NO_FINDINGS_MAX_CHARS - 3) + "省略）"
 
 
 @pytest.mark.parametrize(

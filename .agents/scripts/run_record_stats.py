@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
-    from .issue_format import RunRecord
+    from issue_format import RunRecord
 
 OUTCOMES = ("pr_created", "merged", "stopped")
 DIAGNOSTICS = ("broken", "unknown_version", "unreadable_comments", "invalid", "conflict")

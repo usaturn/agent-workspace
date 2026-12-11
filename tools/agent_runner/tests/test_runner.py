@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Generator, Iterable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -34,6 +34,9 @@ from tools.agent_runner.models import (
 from tools.agent_runner.process import ProcessResult
 from tools.agent_runner.runner import RunnerError, run_workflow
 from tools.agent_runner.tests.test_process import alive
+
+if TYPE_CHECKING:
+    from tools.agent_runner.models import BatchResult, ResultDiagnostic
 
 pytest_plugins = ("tools.test_support.plugin",)
 # Only fake agents are launched here; drop AGENT_RUNNER_DEPTH inside each test so a runner agent can run them
@@ -627,7 +630,7 @@ def test_runner_venv_bin_is_not_inherited_on_path(
 ) -> None:
     # uv run --project <parent>/tools/devenv puts the runner's venv bin first on PATH;
     # an agent must not inherit it, or `uv run --no-sync` in a .venv-less worktree
-    # silently runs the parent's pytest/ruff/pyright (#1112).
+    # silently runs the parent's pytest/ruff/ty (#1112).
     venv = tmp_path / "runner-venv"
     venv_bin = str(venv / "bin")
     kept = [str(tmp_path / "launchers"), "", "/usr/bin"]
@@ -1254,7 +1257,7 @@ def test_result_diagnostic_never_keeps_unredacted_response(
         if environ.secret_values({name: value}):
             monkeypatch.delenv(name)
 
-    def run_case(name: str, response: str, *secrets: str):
+    def run_case(name: str, response: str, *secrets: str) -> tuple[BatchResult, ResultDiagnostic]:
         class SinkAdapter(FakeAdapter):
             def prepare(self, context: AdapterContext) -> LaunchSpec:
                 # The runner redacts the JSON event before the adapter decodes its response.

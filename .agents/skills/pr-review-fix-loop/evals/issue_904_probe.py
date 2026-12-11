@@ -211,8 +211,9 @@ def extract(runtime: str, path: Path, attempt: Attempt, output: Path) -> dict[st
 
 def history(runtime: str, commands: list[str], *, text: str = "") -> str:
     args = [{"command": command} for command in commands]
+    content: list[dict[str, str | dict[str, str]]]
     if runtime == "claude-code":
-        content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        content = [{"type": "text", "text": text}]
         content += [{"type": "tool_use", "name": "Bash", "input": arg} for arg in args]
         events = [{"type": "assistant", "message": {"content": content}}, {"type": "result"}]
     elif runtime == "devin":

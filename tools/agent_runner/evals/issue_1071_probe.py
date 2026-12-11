@@ -345,10 +345,10 @@ class _Probe:
         self._original_kill = os.kill
 
     def install(self) -> None:
-        os.kill = self._recording_kill
+        os.kill = self._recording_kill  # ty: ignore[invalid-assignment]  # 計測中だけシグナル送信を記録する
 
     def restore(self) -> None:
-        os.kill = self._original_kill
+        os.kill = self._original_kill  # ty: ignore[invalid-assignment]  # 計測前の関数へ戻す
 
     def observe(self, stop: threading.Event) -> None:
         while not stop.is_set():

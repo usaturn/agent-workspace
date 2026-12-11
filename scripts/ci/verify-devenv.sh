@@ -21,8 +21,8 @@ time {
     uv run --project "$project" --no-sync ruff format --check --config "$project/pyproject.toml" "${ruff_paths[@]}"
 }
 
-TIMEFORMAT='Pyright: %3R s'
-time uv run --project "$project" --no-sync pyright --project "$project/pyproject.toml"
+TIMEFORMAT='ty: %3R s'
+time uv run --project "$project" --no-sync ty check --config-file "$root/ty.toml"
 
 TIMEFORMAT='pytest: %3R s'
 time uv run --project "$project" --no-sync pytest -c "$project/pyproject.toml" --rootdir "$root" tools/devenv/tests tools/devenv_migration/tests tools/review_triage/tests tools/agent_runner/tests tools/test_support/tests tools/workspace/tests tools/review_eval/tests .agents

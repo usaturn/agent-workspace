@@ -3,7 +3,10 @@
   "plugin": ["superpowers@git+https://github.com/obra/superpowers.git"],
   "lsp": {
     "pyright": {
-      "command": ["uv", "run", "pyright-langserver", "--stdio"],
+      "disabled": true
+    },
+    "ty": {
+      "command": ["uv", "run", "--project", "tools/devenv", "--locked", "ty", "server"],
       "extensions": [".py", ".pyi"]
     }
   }

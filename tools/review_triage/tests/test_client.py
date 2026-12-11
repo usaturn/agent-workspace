@@ -210,7 +210,7 @@ def test_default_connection_checks_the_certificate_and_the_host_name(monkeypatch
     # 既定の factory で接続を作る。HTTPSConnection は構築しただけでは名前解決も接続もしない。
     # プロセス全体の debuglevel が 1 でも、送信ヘッダ（Authorization）を標準出力へ書かない
     monkeypatch.setattr(http.client.HTTPConnection, "debuglevel", 1)
-    connection = HttpsTransport()._connect(ENDPOINT_HOST or "", 443, 1.5)  # pyright: ignore[reportPrivateUsage]
+    connection = HttpsTransport()._connect(ENDPOINT_HOST or "", 443, 1.5)
     assert isinstance(connection, http.client.HTTPSConnection)
     assert connection.debuglevel == 0
     context = vars(connection)["_context"]

@@ -32,7 +32,7 @@ from tools.review_triage.models import (
     SystemOneRequest,
     state_digest,
 )
-from tools.review_triage.state import _secret_reasons  # pyright: ignore[reportPrivateUsage]
+from tools.review_triage.state import _secret_reasons
 
 _FORMAT_PATH = Path(__file__).resolve().parents[2] / ".agents/scripts/issue_format.py"
 _spec = importlib.util.spec_from_file_location("issue_format", _FORMAT_PATH)
@@ -703,7 +703,7 @@ def _check_send_records(out_dir: Path, ledger: CallLedger) -> None:
     if not ledger.path.exists():
         if traces:
             raise LedgerError("ledger missing from existing records")
-        ledger._fresh = True  # 初回の予約だけが ledger を作成する。  # pyright: ignore[reportPrivateUsage]
+        ledger._fresh = True  # 初回の予約だけが ledger を作成する。
         return
     used = ledger.used()
     if traces and not used:
@@ -721,7 +721,7 @@ def _check_send_records(out_dir: Path, ledger: CallLedger) -> None:
 def send(out_dir: Path, *, client: SystemOneClient, ledger: CallLedger, levels: Sequence[str]) -> SendSummary:
     _check_send_records(out_dir, ledger)
     # 明示的な transport はテスト用や差し替えの可能性があるため fake とする。
-    mode: Literal["live", "fake"] = "live" if client._transport is None else "fake"  # pyright: ignore[reportPrivateUsage]
+    mode: Literal["live", "fake"] = "live" if client._transport is None else "fake"
     _record_send_mode(out_dir, ledger, mode)
     items = load_items(out_dir)
     assignment = split(items)

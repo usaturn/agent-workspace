@@ -28,7 +28,7 @@ def _context(
         work_dir=base / "worktree",
         prompt=prompt,
         deadline_seconds=60.0,
-        result_shape=result_shape,  # type: ignore[arg-type]
+        result_shape=result_shape,  # ty: ignore[invalid-argument-type]  # テスト用ヘルパーは str を受け取る
     )
     agent = Agent(
         runtime="cursor",
@@ -38,7 +38,12 @@ def _context(
         args=list(args),
         skill_sources=list(sources),
     )
-    role = Role(skills=list(skills), writes=writes, deadline_seconds=60.0, result_shape=result_shape)  # type: ignore[arg-type]
+    role = Role(
+        skills=list(skills),
+        writes=writes,
+        deadline_seconds=60.0,
+        result_shape=result_shape,  # ty: ignore[invalid-argument-type]  # テスト用ヘルパーは str を受け取る
+    )
     attempt = base / "attempt"
     attempt.mkdir(parents=True, exist_ok=True)
     return AdapterContext(request, agent, role, base / "worktree", attempt / "receipt.json")

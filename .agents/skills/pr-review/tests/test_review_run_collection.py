@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -14,7 +14,10 @@ from tools.review_eval.capture import collect
 from tools.review_eval.store import Store
 from tools.test_support.review_eval import write_collection_config, write_projects_toml
 
-from . import test_review_run as base
+if TYPE_CHECKING:
+    import test_review_run as base
+else:
+    from . import test_review_run as base
 
 pytest_plugins = ("tools.test_support.plugin",)
 pytestmark = pytest.mark.usefixtures("outside_runner")

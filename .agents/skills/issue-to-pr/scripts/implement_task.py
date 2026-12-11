@@ -83,7 +83,7 @@ worktree_isolation: Any = _load_module(
     "issue_to_pr_worktree_isolation", Path(__file__).with_name("worktree_isolation.py")
 )
 if TYPE_CHECKING:
-    from . import red_check
+    import red_check
 else:
     red_check = _load_module("issue_to_pr_red_check", Path(__file__).with_name("red_check.py"))
 agent_tmp: Any = _load_module("issue_to_pr_agent_tmp", ROOT / ".agents/scripts/agent_tmp.py")
@@ -490,7 +490,7 @@ def implement_write_exceptions(repository: Path) -> tuple[str, ...]:
         "you stage or commit here. Do not push or change other branches or worktrees.",
         "Tests, static checks and uv may create and use their own caches and temporary directories, including "
         "uv caches and environments, pytest's base temporary directory (e.g. /tmp/pytest-of-<user>), and Ruff "
-        "and Pyright caches. These tool-managed writes are not subject to the fixed-name restriction above.",
+        "and ty caches. These tool-managed writes are not subject to the fixed-name restriction above.",
     )
 
 

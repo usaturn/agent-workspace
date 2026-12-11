@@ -1,0 +1,42 @@
+# 本体（ワークスペース）の型検査の設定。検証スクリプトは `ty check --config-file ty.toml`、個別実行はさらに `-c 'src.include = ["**"]'` を付ける。
+[environment]
+python-version = "3.14"
+python = "./tools/devenv/.venv"
+root = ["."]
+# `.agents` は先頭がドットでモジュール名にならないので、型検査専用の import を解決するディレクトリを足す。
+extra-paths = [".agents/scripts", ".agents/skills/issue-to-pr/scripts", ".agents/skills/pr-review/tests"]
+
+[src]
+include = [
+    "tools/devenv",
+    "tools/devenv_migration",
+    "tools/review_triage",
+    "tools/agent_runner",
+    "tools/test_support",
+    "tools/workspace",
+    "tools/review_eval",
+    ".agents",
+]
+exclude = [".agents/skills/*/evals/fixtures"]
+
+[rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "error"
+# Pyright strict も Any の返却は報告しなかった。103 件がほぼ json.loads などの Any の返却で、cast を足しても実行時の安全は増えない。
+unsound-return = "ignore"
+blanket-ignore-comment = "error"
+unused-ignore-comment = "error"
+
+[analysis]
+respect-type-ignore-comments = false
+
+[terminal]
+error-on-warning = true
+
+# eval fixture のファイルを個別実行で直接渡しても規則の診断を出さないよう、全規則を無視する（構文エラーは報告する）。全件検査では src.exclude で外れる。
+[[overrides]]
+include = [".agents/skills/*/evals/fixtures/**"]
+
+[overrides.rules]
+all = "ignore"

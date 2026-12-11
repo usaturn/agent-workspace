@@ -3,6 +3,7 @@ import json
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -21,6 +22,9 @@ from tools.review_triage.issue_size_eval import (
     size_levels,
 )
 from tools.review_triage.models import API_ENDPOINT, DEFAULT_MODEL_ID, HttpResponse, state_digest
+
+if TYPE_CHECKING:
+    from tools.review_triage.issue_size_eval import GhRunner
 
 FIXTURES = Path(__file__).parent / "fixtures" / "issue_size_eval"
 SINCE = datetime(2026, 10, 1, tzinfo=timezone.utc)
@@ -223,7 +227,7 @@ def test_build_state_rejects_estimates_outside_the_standard_rows() -> None:
     assert build_state(metadata + "本文で能動時間 2〜5 時間を見込む\n") is None
 
 
-def fake_gh(path: Path):
+def fake_gh(path: Path) -> GhRunner:
     responses = json.loads(path.read_text(encoding="utf-8"))
 
     def run(args: Sequence[str]) -> str:

@@ -28,7 +28,7 @@ for _path in (ROOT, AGENTS_SCRIPTS, ISSUE_TO_PR_SCRIPTS):
         sys.path.insert(0, str(_path))
 
 from tools.agent_runner.worktree_git import retry_any, retry_git  # noqa: E402
-from tools.workspace import Entry, WorkspaceError, load_registry  # noqa: E402
+from tools.workspace import WorkspaceError, load_registry  # noqa: E402
 
 _issue_format = importlib.import_module("issue_format")
 _resolve_issue = importlib.import_module("resolve_issue")
@@ -992,7 +992,7 @@ def _cmd_survey(args: argparse.Namespace) -> int:
     try:
         parsed = _resolve_issue.parse_input(remaining_input, cwd)
         registry = load_registry(args.registry)
-        entry, number = cast("tuple[Entry, int]", _resolve_issue.resolve_target(parsed.reference, registry, cwd))
+        entry, number = _resolve_issue.resolve_target(parsed.reference, registry, cwd)
     except (ValueError, WorkspaceError) as exc:
         raise FollowupError(str(exc)) from exc
 
@@ -1135,7 +1135,7 @@ def _escape_table_cell(value: str) -> str:
     return normalized.replace("|", "\\|").replace("\n", "<br>")
 
 
-def _format_option_value(value: str | bool | int | float | None) -> str:
+def _format_option_value(value: str | bool | float | None) -> str:
     if value is None:
         return ""
     if isinstance(value, bool):

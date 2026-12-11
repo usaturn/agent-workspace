@@ -4,11 +4,15 @@ import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.claude_code import ADAPTER
+
+if TYPE_CHECKING:
+    from tools.agent_runner.adapters import AdapterOutcome
 
 
 def _init(model: str = "claude-opus-5-5") -> dict[str, object]:
@@ -65,7 +69,7 @@ def _write_stderr(context: AdapterContext, text: str) -> Path:
     return path
 
 
-def _collect(context: AdapterContext, *events: dict[str, object], stderr: str = ""):
+def _collect(context: AdapterContext, *events: dict[str, object], stderr: str = "") -> AdapterOutcome:
     return ADAPTER.collect(context, _write_stdout(context, *events), _write_stderr(context, stderr))
 
 

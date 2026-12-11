@@ -17,6 +17,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from signal import Signals
 from typing import BinaryIO, cast
 
 from tools.agent_runner.adapters import LaunchSpec
@@ -108,7 +109,7 @@ class _Tree:
             if (entry := snapshot.get(pid)) is not None and entry.starttime == start and entry.state not in ("Z", "X")
         ]
 
-    def signal(self, sig: signal.Signals, *, preserve: int | None = None) -> None:
+    def signal(self, sig: Signals, *, preserve: int | None = None) -> None:
         live = self.live()
         # Never broadcast to a numeric group: even a currently genuine group
         # could contain a PID whose recorded identity was replaced. Signal only

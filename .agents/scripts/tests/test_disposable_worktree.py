@@ -7,9 +7,14 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from typing import Unpack
+
+    from disposable_worktree import Issued
 
 SCRIPT = Path(__file__).resolve().parents[1] / "disposable_worktree.py"
 
@@ -133,7 +138,7 @@ def test_clone_keeps_diagnostic_created_after_inspection(tmp_path: Path, monkeyp
     module = importlib.import_module("disposable_worktree")
     inspect = module.assess
 
-    def after_inspection(*args: object) -> object:
+    def after_inspection(*args: "Unpack[tuple[Issued, Issued | None, list[str]]]") -> object:
         result = inspect(*args)
         (clone / "diagnostic.log").write_text("new")
         return result
@@ -163,7 +168,7 @@ def test_linked_release_rechecks_for_a_late_commit(tmp_path: Path, monkeypatch: 
     module = importlib.import_module("disposable_worktree")
     inspect = module.assess
 
-    def after_inspection(*args: object) -> object:
+    def after_inspection(*args: "Unpack[tuple[Issued, Issued | None, list[str]]]") -> object:
         result = inspect(*args)
         git(
             linked,

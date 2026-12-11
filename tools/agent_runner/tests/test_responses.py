@@ -15,11 +15,11 @@ from tools.agent_runner.adapters import AdapterContext, AdapterOutcome
 from tools.agent_runner.models import Agent, Assignment, Config, ResultShape, Role, Workflow
 from tools.agent_runner.runner import run_workflow
 from tools.agent_runner.tests.adapters.pi.test_adapter import (  # Reuse the existing Pi event fixture format.
-    _agent_end,  # pyright: ignore[reportPrivateUsage]
-    _assistant,  # pyright: ignore[reportPrivateUsage]
-    _session,  # pyright: ignore[reportPrivateUsage]
+    _agent_end,
+    _assistant,
+    _session,
 )
-from tools.agent_runner.tests.test_runner import _SCRIPT as FAKE_SCRIPT  # pyright: ignore[reportPrivateUsage]
+from tools.agent_runner.tests.test_runner import _SCRIPT as FAKE_SCRIPT
 from tools.agent_runner.tests.test_runner import FakeAdapter
 from tools.agent_runner.tests.test_runner import repository as repository
 
