@@ -5,11 +5,11 @@ set -o pipefail
 
 # 既定の ResoLoop は usaturn/resoloop のこの branch をビルドして入れる（#1484）。
 # 指定した ref の src/RLoop.Flux/FluxCompatibility.cs の SupportedSeries は、
-# 導入のたびに FLUX_SDK_VERSION の系列と照合する。
+# 導入のたびに実際に起動した Flux-SDK の系列と照合する。
 readonly RESOLOOP_REPOSITORY=https://github.com/usaturn/resoloop.git
 readonly RESOLOOP_DEFAULT_REF=main
 readonly RESOLOOP_PUBLISHED_VERSION=0.2.0
-readonly FLUX_SDK_VERSION=1.9.0
+readonly NUGET_SOURCE=https://api.nuget.org/v3/index.json
 readonly BIN_DIR=/usr/local/bin
 
 log() {
@@ -143,17 +143,6 @@ check_blender() {
     return 1
 }
 
-has_pinned_tool() {
-    local package="$1" pinned="$2" list id installed
-    list="$(dotnet tool list --global 2>/dev/null)" || return 1
-    while IFS=$' \t' read -r id installed _; do
-        if [[ "${id,,}" == "${package,,}" && "$installed" == "$pinned" ]]; then
-            return 0
-        fi
-    done <<< "$list"
-    return 1
-}
-
 # /usr/local/bin の入口の内容。Resonite の managed DLL が .NET 11 を参照するので（#1373）、
 # global tool を入っている最新のメジャー版のランタイムで起動する。
 tool_wrapper() {
@@ -224,7 +213,7 @@ read_resoloop_version() {
 read_flux_sdk_version() {
     local output line
     # Flux-SDK は版を表示した後に usage を出し、終了コード 2 を返す。
-    output="$("$1" --version 2>&1)" || :
+    output="$("$1" --version 2>&1)" || [[ $? == 2 ]] || return 1
     while IFS= read -r line; do
         if [[ "$line" == 'Flux SDK Version:'* ]]; then
             line="${line#Flux SDK Version:}"
@@ -255,42 +244,75 @@ check_tool_path() {
     fi
 }
 
-check_dotnet_tool() {
-    local name="$1" package="$2" pinned="$3" read_version="$4"
+latest_flux_version() {
+    local search
+    search="$(curl -fsSL "$NUGET_SOURCE" |
+        jq -er '[.resources[] | select(."@type" == "SearchQueryService/3.5.0") | ."@id"] | first | strings')" || return 1
+    # NuGet の検索結果の version は、listed の版のうち条件に合う最新版。
+    curl -fsSG "$search" --data-urlencode 'q=packageid:Papaltine.FluxSDK' \
+        --data prerelease=false --data semVerLevel=2.0.0 --data take=1 |
+        jq -er '.data[] | select((.id | ascii_downcase) == "papaltine.fluxsdk") | .version |
+            select(test("^[0-9]+\\.[0-9]+(\\.[0-9]+){0,2}(\\+[0-9A-Za-z.-]+)?\\z")) | split("+")[0]'
+}
+
+check_flux_sdk() {
+    local requested installed
     if (( ! dotnet_ready )); then
         reason='dotnet is not usable'
         return 1
     fi
-    location="$BIN_DIR/$name"
-    if (( ! check_only )) && ! run_logged dotnet tool update --global "$package" --version "$pinned" --allow-downgrade; then
-        if ! has_pinned_tool "$package" "$pinned"; then
-            reason="dotnet tool update failed and $package $pinned is not installed"
+    location="$BIN_DIR/flux-sdk"
+    if (( ! check_only )); then
+        if ! requested="$(latest_flux_version)" || [[ -z "$requested" ]]; then
+            reason='could not resolve the latest stable Papaltine.FluxSDK on NuGet.org'
             return 1
         fi
-        warn "dotnet tool update failed; using installed $package $pinned"
+        log "Installing Papaltine.FluxSDK $requested"
+        if ! run_logged dotnet tool update --global Papaltine.FluxSDK --version "$requested" \
+            --source "$NUGET_SOURCE" --framework net11.0 --allow-downgrade; then
+            reason="dotnet tool update failed for Papaltine.FluxSDK $requested"
+            return 1
+        fi
     fi
-    check_tool_entry "$TOOLS_DIR/$name" || return 1
-    if [[ ! -f "$location" || ! -x "$location" ]]; then
-        reason="$location is not executable"
+    if ! installed="$(installed_tool_version Papaltine.FluxSDK)"; then
+        reason='Papaltine.FluxSDK is not installed as a .NET global tool'
         return 1
     fi
-    if ! version="$("$read_version" "$location")" || [[ -z "$version" ]]; then
-        reason="could not determine the version of $location"
+    if (( ! check_only )) && [[ "$installed" != "$requested" ]]; then
+        reason="expected Papaltine.FluxSDK $requested, found $installed"
         return 1
     fi
-    if [[ "$version" != "$pinned" ]]; then
-        reason="expected $name $pinned, found $version"
+    check_tool_entry "$TOOLS_DIR/flux-sdk" || return 1
+    if [[ ! -x "$location" ]] || ! version="$(read_flux_sdk_version "$location")" || [[ -z "$version" ]]; then
+        reason="could not run $location and determine its version"
         return 1
     fi
-    check_tool_path "$name"
+    if [[ "$version" != "$installed" ]]; then
+        reason="the installed package is $installed, but $location reports $version"
+        return 1
+    fi
+    check_tool_path flux-sdk || return 1
+    flux_actual="$version"
 }
 
-# global tool の ResoLoop のパッケージ版を出す。入っていなければ失敗する。
-installed_resoloop_package() {
-    local list id installed
+check_flux_series() {
+    local ref="$1" series="$2" actual="$3"
+    if [[ ! "$series" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        reason="could not determine SupportedSeries for $ref"
+        return 1
+    fi
+    if [[ "$actual" != "$series" && "$actual" != "$series".* ]]; then
+        reason="$ref supports Flux-SDK $series.x, but the installed Flux-SDK is $actual"
+        return 1
+    fi
+}
+
+# global tool のパッケージ版を出す。入っていなければ失敗する。
+installed_tool_version() {
+    local package="$1" list id installed
     list="$(dotnet tool list --global 2>/dev/null)" || return 1
     while IFS=$' \t' read -r id installed _; do
-        if [[ "${id,,}" == resoloop ]]; then
+        if [[ "${id,,}" == "${package,,}" ]]; then
             printf '%s' "$installed"
             return 0
         fi
@@ -327,7 +349,7 @@ write_record() {
 verify_resoloop() {
     local cli="$1" package="$2" installed
     location="$BIN_DIR/resoloop"
-    if ! installed="$(installed_resoloop_package)"; then
+    if ! installed="$(installed_tool_version ResoLoop)"; then
         reason='ResoLoop is not installed as a .NET global tool'
         return 1
     fi
@@ -374,17 +396,20 @@ check_resoloop() {
         return 1
     fi
     verify_resoloop "${record[cli_version]}" "${record[package_version]}" || return 1
+    if [[ "${record[source]}" == git ]]; then
+        if [[ -v record[flux_series] ]]; then
+            check_flux_series "${record[ref]:-source build}" "${record[flux_series]}" "$1" || return 1
+        else
+            warn 'this source install record predates flux_series; Flux-SDK compatibility has not been checked'
+        fi
+    fi
     describe_record
 }
 
 install_resoloop_published() {
     local pinned="$RESOLOOP_PUBLISHED_VERSION"
-    if (( ! dotnet_ready )); then
-        reason='dotnet is not usable'
-        return 1
-    fi
     if ! run_logged dotnet tool update --global ResoLoop --version "$pinned" --allow-downgrade; then
-        if ! has_pinned_tool ResoLoop "$pinned"; then
+        if [[ "$(installed_tool_version ResoLoop)" != "$pinned" ]]; then
             reason="dotnet tool update failed and ResoLoop $pinned is not installed"
             return 1
         fi
@@ -406,10 +431,6 @@ install_resoloop_published() {
 # 失敗したときは記録を書き換えず、公開版にも切り替えない。
 install_resoloop_source() {
     local ref="$1" src head commit series cli hash package
-    if (( ! dotnet_ready )); then
-        reason='dotnet is not usable'
-        return 1
-    fi
     if ! mkdir -p -- "$RESOLOOP_CACHE_DIR" || ! build_dir="$(mktemp -d "$RESOLOOP_CACHE_DIR/build.XXXXXX")"; then
         build_dir=''
         reason="could not create a build directory under $RESOLOOP_CACHE_DIR"
@@ -430,14 +451,7 @@ install_resoloop_source() {
         return 1
     fi
     series="$(sed -n 's/.*SupportedSeries = "\([^"]*\)".*/\1/p' "$src/src/RLoop.Flux/FluxCompatibility.cs" 2>/dev/null | head -n 1)"
-    if [[ -z "$series" ]]; then
-        reason="could not read SupportedSeries from $ref's src/RLoop.Flux/FluxCompatibility.cs"
-        return 1
-    fi
-    if [[ "$series" != "${FLUX_SDK_VERSION%.*}" ]]; then
-        reason="$ref supports Flux-SDK $series.x, but the toolchain installs Flux-SDK $FLUX_SDK_VERSION"
-        return 1
-    fi
+    check_flux_series "$ref" "$series" "$2" || return 1
     cli="$(sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' "$src/src/RLoop.Cli/RLoop.Cli.csproj" 2>/dev/null | head -n 1)"
     if [[ -z "$cli" ]]; then
         reason="could not read <Version> from $ref's src/RLoop.Cli/RLoop.Cli.csproj"
@@ -464,7 +478,7 @@ install_resoloop_source() {
     fi
     verify_resoloop "$cli" "$package" || return 1
     if ! write_record source=git "repository=$RESOLOOP_REPOSITORY" "ref=$ref" "commit=$commit" \
-        "cli_version=$cli" "package_version=$package"; then
+        "cli_version=$cli" "package_version=$package" "flux_series=$series"; then
         reason="could not write $RESOLOOP_RECORD"
         return 1
     fi
@@ -473,6 +487,19 @@ install_resoloop_source() {
         return 1
     fi
     describe_record
+}
+
+run_resoloop() {
+    if [[ "$mode" == check ]]; then
+        check_resoloop "$flux_actual"
+    elif [[ -z "$flux_actual" ]]; then
+        reason='the installed Flux-SDK could not be verified; leaving ResoLoop in place'
+        return 1
+    elif [[ "$mode" == published ]]; then
+        install_resoloop_published
+    else
+        install_resoloop_source "$resoloop_ref" "$flux_actual"
+    fi
 }
 
 summaries=()
@@ -496,13 +523,12 @@ dotnet_ready=0
 if run_component dotnet check_dotnet; then
     dotnet_ready=1
 fi
-run_component dotnet-runtime-11 check_dotnet_runtime_11
+if ! run_component dotnet-runtime-11 check_dotnet_runtime_11; then
+    dotnet_ready=0
+fi
 run_component blender check_blender
-case "$mode" in
-    check) run_component resoloop check_resoloop ;;
-    published) run_component resoloop install_resoloop_published ;;
-    install) run_component resoloop install_resoloop_source "$resoloop_ref" ;;
-esac
-run_component flux-sdk check_dotnet_tool flux-sdk Papaltine.FluxSDK "$FLUX_SDK_VERSION" read_flux_sdk_version
+flux_actual=''
+run_component flux-sdk check_flux_sdk
+run_component resoloop run_resoloop
 log "${summaries[@]}"
 exit "$exit_code"

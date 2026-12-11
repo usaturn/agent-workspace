@@ -665,7 +665,7 @@ Dev Container に次のツールを入れる。
   `RLoop.Cli.csproj` の `Version` のままにする。
   `/usr/local/bin/resoloop` は、`~/.dotnet/tools/resoloop` を
   `DOTNET_ROLL_FORWARD=LatestMajor` で起動するラッパーである。
-- **Flux-SDK**: NuGet の `Papaltine.FluxSDK` 1.9.0 を .NET の global tool として入れる。
+- **Flux-SDK**: 導入のたびに NuGet.org で `Papaltine.FluxSDK` の最新正式版を選び、.NET 10 SDK から `--framework net11.0` を指定して global tool に入れる。
   `/usr/local/bin/flux-sdk` は、`~/.dotnet/tools/flux-sdk` を同じく
   `DOTNET_ROLL_FORWARD=LatestMajor` で起動するラッパーである。
 
@@ -724,7 +724,7 @@ bash .devcontainer/install-resoloop-toolchain.bash
 ```
 
 引数なしで再実行すると、ResoLoop は既定の ref（`main`）のその時点の commit をビルドした版に、
-Flux-SDK は 1.9.0 に戻る。
+Flux-SDK はその時点の NuGet.org の最新正式版に更新する。取得・更新に失敗した場合は非 0 で終了する。
 
 ### ResoLoop CLI の切り替え
 
@@ -754,7 +754,7 @@ bash .devcontainer/install-resoloop-toolchain.bash --check
 env -i HOME="$HOME" PATH="$PATH" bash .devcontainer/install-resoloop-toolchain.bash --check
 ```
 
-結果はツールごとの `OK` または `FAILED` 行に出る。`--check` は導入済みのパッケージ版と CLI の版を
+結果はツールごとの `OK` または `FAILED` 行に出る。`--check` は配布元に問い合わせず、インストール済み Flux-SDK のパッケージ版とラッパーから取得した実版を照合する。ソース版の導入記録に対応系列があればその major.minor も照合し、系列が記録されていない旧形式の場合は警告を出す。`--check` は導入済みのパッケージ版と CLI の版を
 記録と照合する。一致すれば `resoloop` の行に `OK <CLI の版> ref <ref> commit <commit> package <パッケージ版>`、
 公開版なら `OK 0.2.0 published (NuGet)` と出る。記録が無い、またはパッケージ版か CLI の版が記録と違う場合は
 `FAILED` になる。ソース版の記録のまま公開版 0.2.0 が入っている場合も、パッケージ版が違うため `FAILED` になる。
@@ -788,8 +788,8 @@ dotnet --list-runtimes
 
 - branch から ResoLoop を導入するたびに、`install-resoloop-toolchain.bash` が ref の
   `FluxCompatibility.SupportedSeries` と導入する Flux-SDK の版の系列を照合し、違えば `FAILED` にする。
-  Flux-SDK を上げるときは同スクリプトの `FLUX_SDK_VERSION` を、ResoLoop の公開版を上げるときは
-  `RESOLOOP_PUBLISHED_VERSION` を変更する。
+  系列が異なる場合は期待する系列と導入した実版を表示して終了し、ResoLoop の入れ替えと記録更新を行わない。
+  `--published` でも Flux-SDK は最新正式版を使う。公開版 ResoLoop の更新先は `RESOLOOP_PUBLISHED_VERSION` で指定し、ソースブランチの系列検査は対象外となる。
 - 上流の `global.json` の feature band が変わったら、`devcontainer.json` の dotnet feature の
   `version`（現在は `10.0.2xx`）を合わせる。`additionalVersions` の `10.0` は
   10.0 系の最新版を追加するための値なので変えない。
