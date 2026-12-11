@@ -1,4 +1,4 @@
-# 本体（ワークスペース）の型検査の設定。検証スクリプトと個別実行は `ty check --config-file ty.toml` で明示する。
+# 本体（ワークスペース）の型検査の設定。検証スクリプトと個別実行では `ty check --config-file ty.toml` で明示し、個別実行では `--force-exclude` も付ける。
 [environment]
 python-version = "3.14"
 python = "./tools/devenv/.venv"

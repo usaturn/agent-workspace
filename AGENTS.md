@@ -171,13 +171,13 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --
 - テストのファイルやディレクトリを指定して実行するときも、同じ root で `-c tools/devenv/pyproject.toml --rootdir .` を付ける。`--rootdir .` が無いと rootdir が `tools/devenv` になり、conftest の fixture が別のディレクトリのテストにも効き、テストのファイルを並べると別の conftest の同名の fixture を受け取る
 - ruff・ty を対象のファイルやディレクトリを指定して実行するときも、同じ root で設定ファイルを指定する。ruff の設定は `tools/devenv/pyproject.toml`、ty の設定はルートの `ty.toml` にある。指定しないと別の設定で検査されることがある（ty はカレントディレクトリから設定を探し、見つからなければ既定の設定を使う）。別の設定を使ってもそのことを知らせるエラーや警告は出ない
   - ruff は `check`・`format` のどちらにも `--config tools/devenv/pyproject.toml --force-exclude` を付ける。直すとき（`check --fix`、`--check` なしの `format`）も同じ。`--force-exclude` が無いと、直接渡したファイルには設定の除外（`*.md` など）が効かず、`format` が Markdown の Python コードブロックまで検査する（`--check` が無ければ書き換える）
-  - ty は `--config-file ty.toml` を付け、Python のファイルかディレクトリを渡す。`.md` ファイルを直接渡すと、無視せず Python として解析し、構文エラーなどを報告する
+  - ty は `--config-file ty.toml --force-exclude` を付け、Python のファイルかディレクトリを渡す。`--force-exclude` が無いと、直接渡したファイルには `ty.toml` の `exclude` が効かず、除外対象の eval fixture も検査する。`.md` ファイルを直接渡すと、無視せず Python として解析し、構文エラーなどを報告する
 
 ```bash
 uv sync --project tools/devenv --locked
 uv run --project tools/devenv --no-sync ruff check --config tools/devenv/pyproject.toml --force-exclude <対象>
 uv run --project tools/devenv --no-sync ruff format --check --config tools/devenv/pyproject.toml --force-exclude <対象>
-uv run --project tools/devenv --no-sync ty check --config-file ty.toml <対象>
+uv run --project tools/devenv --no-sync ty check --config-file ty.toml --force-exclude <対象>
 ```
 
 ### アプリ側の検証
