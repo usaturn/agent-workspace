@@ -157,6 +157,8 @@ docs_draft/
 /reviews/
 # ResoLoop CLI がカレントディレクトリ直下に作るキャッシュ・state（再生成できる。登録プロジェクト側も .resoloop/ を無視する）
 /.resoloop/
+# gomi のマウント側ゴミ箱（ワークスペースが HOME と別デバイスのため、マウント先頭のリポジトリ直下に作られる）
+/.Trash-1000/
 .venv/
 .pytest_cache/
 .ruff_cache/
