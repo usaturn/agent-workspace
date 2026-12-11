@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.workspace import Registry, WorkspaceError, load_registry  # noqa: E402
+from tools.workspace.checks import classify_check  # noqa: E402
 
 FIELDS = (
     "url",
@@ -46,10 +47,6 @@ FIELDS = (
     "mergeCommit",
 )
 MERGE_TARGET_FILE = "merge-target.json"
-GREEN_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
-FAILED_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")
-PENDING_CHECK_STATUSES = ("QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING")
-PENDING_STATUSES = ("PENDING", "EXPECTED")
 _SECRET_PATTERNS = (
     re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/-]{16,}"),
@@ -295,34 +292,32 @@ _CI_PENDING = "external: 公開PRのCIが完了していない（実行中・待
 _CI_NO_SUCCESS = "external: 公開PRのCIに成功した検査が無い"
 
 
+_CI_CATEGORY = {
+    "success": "success",
+    "pending": "pending",
+    "failed": "ci_failed",
+    "skipped": "ci_no_success",
+    "neutral": "ci_no_success",
+    "unknown": "ci_unknown",
+}
+
+
 def _ci_item(check: Mapping[str, Any]) -> tuple[str, str, Any]:
-    """結果の区分・診断・観測値。未完了の CheckRun の結論は null または空文字列になりうる。"""
-    kind = check.get("__typename")
-    if kind == "CheckRun":
-        status, conclusion = check.get("status"), check.get("conclusion")
-        if conclusion in FAILED_CONCLUSIONS:
-            return "ci_failed", _CI_FAILED, conclusion
-        if (
-            status in PENDING_CHECK_STATUSES
-            and "conclusion" in check
-            and (conclusion in (None, "") or conclusion in GREEN_CONCLUSIONS)
-        ):
-            return "pending", _CI_PENDING, status
-        if status == "COMPLETED":
-            if conclusion == "SUCCESS":
-                return "success", "", conclusion
-            if conclusion in GREEN_CONCLUSIONS:
-                return "ci_no_success", _CI_NO_SUCCESS, conclusion
-            return "ci_unknown", _CI_FAILED, conclusion
-        return "ci_unknown", _CI_NOT_GREEN, status if status not in PENDING_CHECK_STATUSES else conclusion
-    if kind == "StatusContext":
-        state = check.get("state")
-        if state == "SUCCESS":
-            return "success", "", state
-        if state in PENDING_STATUSES:
-            return "pending", _CI_PENDING, state
-        return ("ci_failed" if state in ("FAILURE", "ERROR") else "ci_unknown"), _CI_NOT_GREEN, state
-    return "ci_unknown", _CI_NOT_GREEN, kind
+    """結果の区分・診断・観測値。分類は tools.workspace.checks.classify_check が行う。"""
+    result = classify_check(check)
+    category = _CI_CATEGORY[result.kind]
+    check_run = check.get("__typename") == "CheckRun"
+    if category == "success":
+        message = ""
+    elif category == "pending":
+        message = _CI_PENDING
+    elif category == "ci_no_success":
+        message = _CI_NO_SUCCESS
+    elif category == "ci_failed":
+        message = _CI_FAILED if check_run else _CI_NOT_GREEN
+    else:
+        message = _CI_FAILED if check_run and check.get("status") == "COMPLETED" else _CI_NOT_GREEN
+    return category, message, result.observed
 
 
 def check_ci(view: Mapping[str, Any], repo: str, registry: Registry) -> None:
