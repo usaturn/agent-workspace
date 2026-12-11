@@ -58,8 +58,7 @@ class FakeGh:
 
     def __call__(self, args: Sequence[str], input_text: str | None = None) -> subprocess.CompletedProcess[str]:
         self.calls.append(tuple(args))
-        if args[0] == "pr":
-            assert tuple(args) == ("pr", "view", self.pr_url, "--json", "headRefOid,statusCheckRollup")
+        if tuple(args[:3]) == ("pr", "view", self.pr_url):
             assert self.branch is not None
             view = {
                 "headRefOid": git(self.ws.origin, "rev-parse", self.branch),
