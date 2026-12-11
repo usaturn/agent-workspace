@@ -33,11 +33,3 @@ respect-type-ignore-comments = false
 
 [terminal]
 error-on-warning = true
-
-# 移行時に編集対象外だった followup.py の既存の cast に対する暫定措置。
-# 該当の cast を削除したら、この上書きも削除する。
-[[overrides]]
-include = [".agents/skills/issue-followup-after-merge/scripts/followup.py"]
-
-[overrides.rules]
-redundant-cast = "ignore"
