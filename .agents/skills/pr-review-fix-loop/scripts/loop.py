@@ -30,7 +30,6 @@ import sys
 import tempfile
 import threading
 import time
-import tomllib
 import traceback
 import uuid
 from collections import Counter
@@ -40,7 +39,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, NoReturn, cast
+from typing import Any, Literal, NamedTuple, NoReturn, cast
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
 
@@ -69,6 +68,12 @@ from tools.agent_runner.models import (  # noqa: E402
     TokenUsage,
 )
 from tools.agent_runner.worktree_git import remove_worktree, retry_any, retry_git  # noqa: E402
+from tools.workspace import (  # noqa: E402
+    WorkspaceError,
+    evaluate_required_checks,
+    local_verify_argv,
+    parse_registry,
+)
 
 SCHEMA = "pr-review-fix-loop/v1"
 HELPER = Path(__file__).resolve()
@@ -280,6 +285,9 @@ class CycleExtension(StrictModel):
     evidence_file: str
     evidence_sha256: str
     verification_head: str
+    # 必須チェックの成功で延長したときだけ、成功を確かめた必須チェックの名前（登録の順）。
+    # 登録の verify の実行記録で延長したときは書き出さない（この項目の無い記録は verify による延長と読む）
+    required_checks: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     pending: list[PendingCheck]
     run_id: str
     cycle: int
@@ -314,14 +322,17 @@ class ExtensionCommand(StrictModel):
 
 
 class ExtensionVerification(StrictModel):
-    """正式な検証の実行記録（--extension-evidence の verification）。"""
+    """延長の根拠の検証の実行記録（--extension-evidence の verification）。
+
+    必須チェックのある登録では local_verify の記録だけでよい。
+    """
 
     head: str
     commands: list[ExtensionCommand]
 
 
 class ExtensionEvidence(StrictModel):
-    """--extension-evidence の JSON の形。必須の Fix と確認表の行の対応と、正式な検証の実行記録。"""
+    """--extension-evidence の JSON の形。必須の Fix と確認表の行の対応と、検証の実行記録。"""
 
     fixes: list[ExtensionFix] = Field(min_length=1)
     verification: ExtensionVerification
@@ -1533,6 +1544,27 @@ class GitHub:
             return json.loads(result.stdout)
         except ValueError as error:
             raise LoopError(5, "github", f"gh api {args[-1]} の出力が JSON ではない") from error
+
+    def pull_checks(self, repository: str, number: int) -> tuple[object, object]:
+        """PR の最新 HEAD（headRefOid）とチェック一覧（statusCheckRollup）。
+
+        一覧の形の検査は evaluate_required_checks に任せる。
+        """
+        label = f"gh pr view {repository}#{number}"
+        result = self.runner(
+            ["gh", "pr", "view", str(number), "--repo", repository, "--json", "headRefOid,statusCheckRollup"]
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip()[:300]
+            raise LoopError(5, "github", f"{label} が失敗した（終了コード {result.returncode}）: {detail}")
+        try:
+            data = json.loads(result.stdout)
+        except ValueError as error:
+            raise LoopError(5, "github", f"{label} の出力が JSON ではない") from error
+        if not isinstance(data, dict):
+            raise LoopError(5, "github", f"{label} の出力が object ではない")
+        value = cast(dict[str, Any], data)
+        return value.get("headRefOid"), value.get("statusCheckRollup")
 
     def pull(self, repository: str, number: int) -> PullState:
         data = self._api(f"repos/{repository}/pulls/{number}")
@@ -4875,26 +4907,28 @@ def _read_extension_evidence(path: Path) -> ExtensionEvidence:
         raise fail(f"--extension-evidence の形が正しくない: {error.error_count()} 件の問題") from error
 
 
-def _registered_verify_entry(run: RunRecord) -> str | None:
-    """PR のリポジトリの projects.toml の verify の文字列全体。読めない・登録が無ければ None。"""
+class _ExtensionRule(NamedTuple):
+    """延長の条件 5 に使う登録の値（PR のリポジトリの [workspace] か [projects.<name>]）。"""
+
+    verify: str
+    required_checks: tuple[str, ...]
+    local_verify: str | None
+
+
+def _registered_extension_rule(run: RunRecord) -> _ExtensionRule | None:
+    """PR のリポジトリの登録を projects.toml から読む。読めない・一覧が不正・登録が無ければ None（延長しない）。
+
+    tools.workspace.parse_registry で一覧全体を検証して読む（一覧のどこかが不正なら、どの登録先も延長しない）。
+    """
     path = Path(run.tool_root) / "projects.toml"
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        registry = parse_registry(path.read_text(encoding="utf-8-sig"))
+    except OSError, UnicodeDecodeError, WorkspaceError:
         return None
-    sections: list[Any] = [data.get("workspace")]
-    projects = data.get("projects")
-    if isinstance(projects, dict):
-        sections.extend(cast(dict[str, Any], projects).values())
-    for section in sections:
-        if not isinstance(section, dict):
-            continue
-        item = cast(dict[str, Any], section)
-        if str(item.get("repo", "")).casefold() != run.pr.repository.casefold():
-            continue
-        verify = item.get("verify")
-        if isinstance(verify, str) and verify.split():
-            return verify
+    key = run.pr.repository.casefold()
+    for section in (registry.workspace, *registry.projects.values()):
+        if section.repo.casefold() == key:
+            return _ExtensionRule(section.verify, tuple(section.required_checks or ()), section.local_verify)
     return None
 
 
@@ -4998,10 +5032,12 @@ def _apply_cycle_extension(
     evidence: ExtensionEvidence | None,
     evidence_path: Path | None,
     decline_reason: str | None,
+    github: GitHub,
 ) -> str | None:
     """cycle-end の照合の結果から既定の上限の延長を決める。戻り値は not_extended_reason（延長したら None）。
 
     延長の記録と effective・options.max_cycles の更新だけを行い、保存は呼び出し側（cycle_end）の保存の順に任せる。
+    必須チェックのある登録では github で PR のチェック一覧を読む（読み取りの失敗は LoopError で止める）。
     """
     limit = run.cycle_limit
     if limit is None:
@@ -5053,12 +5089,14 @@ def _apply_cycle_extension(
             return "no_required_fix"
         if not fix.rows or any(row not in row_ids for row in fix.rows):
             return "no_required_fix"
-    # 条件 5: 正式な検証の実行記録（push した SHA・終了コード 0・ログ・登録の verify の入口）
+    # 条件 5: push した SHA の検証。required_checks のある登録は必須チェックの成功と local_verify の記録、
+    # 無い登録は登録の verify の全体の実行記録（どちらも commands はすべて終了コード 0・ログが通常ファイル）
     verification = evidence.verification
-    if verification.head != pushed_sha or not verification.commands:
+    if verification.head != pushed_sha:
         return "verification_missing"
-    verify_entry = _registered_verify_entry(run)
-    entry_matched = False
+    rule = _registered_extension_rule(run)
+    if rule is None:
+        return "verification_missing"
     for command_entry in verification.commands:
         if command_entry.exit_code != 0:
             return "verification_missing"
@@ -5068,10 +5106,26 @@ def _apply_cycle_extension(
             log = evidence_path.parent / log
         if log.is_symlink() or not log.is_file():
             return "verification_missing"
-        if verify_entry is not None and _verify_argv_matches(command_entry.argv, verify_entry):
-            entry_matched = True
-    if not entry_matched:
-        return "verification_missing"
+    basis_checks: list[str] | None = None
+    if rule.required_checks:
+        if rule.local_verify is not None:
+            # 空白だけの local_verify は bash -c で何も実行せずに 0 で終わるので、記録を根拠にしない
+            if not rule.local_verify.split():
+                return "verification_missing"
+            expected = local_verify_argv(rule.local_verify)
+            if not any(command_entry.argv == expected for command_entry in verification.commands):
+                return "verification_missing"
+        observed_head, rollup = github.pull_checks(run.pr.repository, run.pr.number)
+        checked = evaluate_required_checks(rollup, rule.required_checks, head=pushed_sha, observed_head=observed_head)
+        if checked.state != "success":
+            return "verification_missing"
+        basis_checks = list(rule.required_checks)
+    else:
+        # 空白だけの verify は登録の入口が無いものとして扱う（bash -c の完全一致で何も検証しない記録を通さない）
+        if not rule.verify.split() or not verification.commands:
+            return "verification_missing"
+        if not any(_verify_argv_matches(command_entry.argv, rule.verify) for command_entry in verification.commands):
+            return "verification_missing"
     limit.extension = CycleExtension(
         added=2,
         before=limit.effective,
@@ -5084,6 +5138,7 @@ def _apply_cycle_extension(
         evidence_file=str(evidence_path),
         evidence_sha256=sha256_file(evidence_path),
         verification_head=verification.head,
+        required_checks=basis_checks,
         pending=evidence.pending,
         run_id=run.run_id,
         cycle=cycle.cycle,
@@ -5273,6 +5328,7 @@ def cycle_end(
         evidence=evidence,
         evidence_path=evidence_path,
         decline_reason=decline_reason,
+        github=github,
     )
     if run.cycle_limit is not None:
         # 見送りの理由（延長したら null）を保存し、status・保存の途中からの再開でそのまま読み直す
@@ -8474,7 +8530,10 @@ def parser() -> argparse.ArgumentParser:
         "--extension-evidence",
         type=Path,
         metavar="PATH",
-        help="既定の上限を延ばす根拠の JSON（必須の Fix と確認表の行の対応・正式な検証の実行記録）",
+        help=(
+            "既定の上限を延ばす根拠の JSON（必須の Fix と確認表の行の対応・push した SHA の検証の実行記録。"
+            "必須チェックのある登録は必須チェックの成功を loop が GitHub から確かめる）"
+        ),
     )
     end.add_argument(
         "--decline-extension",
