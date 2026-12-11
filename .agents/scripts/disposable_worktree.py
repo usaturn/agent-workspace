@@ -69,7 +69,7 @@ class Receipt(Record):
 
 
 class Issued:
-    def __init__(self, manifest: Manifest, receipt: Receipt, file: BinaryIO):
+    def __init__(self, manifest: Manifest, receipt: Receipt, file: BinaryIO) -> None:
         self.manifest = manifest
         self.receipt = receipt
         self.file = file

@@ -1135,7 +1135,7 @@ def _escape_table_cell(value: str) -> str:
     return normalized.replace("|", "\\|").replace("\n", "<br>")
 
 
-def _format_option_value(value: str | bool | int | float | None) -> str:
+def _format_option_value(value: str | bool | float | None) -> str:
     if value is None:
         return ""
     if isinstance(value, bool):

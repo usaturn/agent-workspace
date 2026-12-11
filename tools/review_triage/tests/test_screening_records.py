@@ -1,10 +1,14 @@
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
+if TYPE_CHECKING:
+    from tools.review_triage.screening_records import ShadowRecord
 
-def _shadow(run_id: str, noul: float, transport_ms: int):
+
+def _shadow(run_id: str, noul: float, transport_ms: int) -> ShadowRecord:
     from tools.review_triage.screening import (
         CaseSource,
         DefinitionRef,

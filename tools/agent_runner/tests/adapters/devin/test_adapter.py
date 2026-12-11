@@ -3,9 +3,13 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.devin import ADAPTER
+
+if TYPE_CHECKING:
+    from tools.agent_runner.adapters import AdapterOutcome
 
 
 def _export(
@@ -45,7 +49,7 @@ def _collect(
     *,
     export: dict[str, object] | None | object = "unset",
     stderr: str = "",
-):
+) -> AdapterOutcome:
     out = _write(context, "stdout.log", stdout)
     err = _write(context, "stderr.log", stderr)
     if export != "unset":

@@ -336,7 +336,7 @@ def test_repair_notes_do_not_change_the_loop_classification(sandbox: Sandbox, mo
     assert not sandbox.bwrap_calls
     assert first.stderr != second.stderr
 
-    def preflight(result: subprocess.CompletedProcess[str]):
+    def preflight(result: subprocess.CompletedProcess[str]) -> diagnostics.LauncherPreflight | None:
         return diagnostics.launcher_preflight(
             result.stdout, result.stderr, launcher="pigs", tool_root=ROOT, agent_env=["OPENDESIGN_GO_API_KEY"]
         )

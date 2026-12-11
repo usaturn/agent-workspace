@@ -21,7 +21,9 @@ line-length = 119
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
-select = ["F", "B", "I", "E", "W"]
+select = ["F", "B", "I", "E", "W", "ANN", "PYI"]
+# Any の注釈（JSON など）は意図して使っている。704 件で、対象外にする。
+ignore = ["ANN401"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["tools"]

@@ -4,10 +4,14 @@ import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from tools.agent_runner.adapters import AdapterContext
 from tools.agent_runner.adapters.pi import ADAPTER
+
+if TYPE_CHECKING:
+    from tools.agent_runner.adapters import AdapterOutcome
+    from tools.agent_runner.models import ReceiptStatus
 
 
 def _session(session_id: str = "sess-1") -> dict[str, object]:
@@ -59,7 +63,7 @@ def _write_stderr(context: AdapterContext, text: str) -> Path:
     return path
 
 
-def _collect(context: AdapterContext, lines: Iterable[str | dict[str, object]], stderr: str = ""):
+def _collect(context: AdapterContext, lines: Iterable[str | dict[str, object]], stderr: str = "") -> AdapterOutcome:
     return ADAPTER.collect(context, _write_stdout(context, lines), _write_stderr(context, stderr))
 
 
@@ -89,7 +93,7 @@ def test_unknown_stop_reason_is_response_failed(context: AdapterContext) -> None
 
 
 def test_failure_state_comes_from_the_terminal_error_not_the_body(context: AdapterContext) -> None:
-    def run(tool_text: str, error: str):
+    def run(tool_text: str, error: str) -> ReceiptStatus:
         tool: dict[str, object] = {
             "type": "tool_execution_end",
             "toolName": "read",
