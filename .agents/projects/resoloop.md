@@ -72,7 +72,7 @@ CANDIDATE="$(pwd -P)/src/RLoop.Cli/bin/Release/net10.0/resoloop" &&
 
 作業 worktree の root で、`repository-ownership` の関数を定義して使う。base の `.gitleaks.toml` がある場合は `scan_before_push resoloop <remote> <branch>` を使う。対象は fork 宛てなら `origin main`、上流宛てなら `upstream main`（別の base が指定されている場合は記録された remote・branch）。検証した HEAD と検査が返した SHA が一致する場合だけ push する。
 
-base に `.gitleaks.toml` が無い場合は、`scan_base_sha` と `scan_commit_range` で同じ範囲を approved pin の Gitleaks の既定ルールで検査する。設定を読めなかっただけの場合は「無い」と扱わない。作業ツリーの `.gitleaks.toml`・`.gitleaksignore`（リンクを含む）があれば、既定ルールや除外が変わるため停止する。上流 `main` に設定が無い場合の例を示す。fork の base にも設定が無い場合は `upstream main` を記録された fork の base に置き換える。
+base に `.gitleaks.toml` が無い場合は、`scan_base_sha` と `scan_commit_range` で同じ範囲を Dev Container に導入した Gitleaks の既定ルールで検査する。設定を読めなかっただけの場合は「無い」と扱わない。作業ツリーの `.gitleaks.toml`・`.gitleaksignore`（リンクを含む）があれば、既定ルールや除外が変わるため停止する。上流 `main` に設定が無い場合の例を示す。fork の base にも設定が無い場合は `upstream main` を記録された fork の base に置き換える。
 
 ```bash
 # VERIFIED_SHA は正式検証に通った完全な commit SHA。

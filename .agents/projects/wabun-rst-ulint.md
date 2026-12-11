@@ -24,7 +24,7 @@ worktree root で `./scripts/ci/verify.sh full` を実行する。現在受け�
 
 ## 公開前の秘密検査と CI
 
-commit 後・push 前に、`repository-ownership` の `scan_before_push wabun-rst-ulint <base-remote> <base-branch>` を実行する。base の `.gitleaks.toml` と導入済み approved pin の Gitleaks で未公開 commit を検査し、成功時に出た SHA を新しい feature branch に push する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。検出・設定取得・scanner の失敗時は push しない。
+commit 後・push 前に、`repository-ownership` の `scan_before_push wabun-rst-ulint <base-remote> <base-branch>` を実行する。base の `.gitleaks.toml` と導入済みの Gitleaks で未公開 commit を検査し、成功時に出た SHA を新しい feature branch に push する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。検出・設定取得・scanner の失敗時は push しない。
 
 公開 PR の `CI` の `release-gate` と `secret-scan` は成功を確認する。`pull_request_target` の secret-scan は base 設定で head の Git object を検査する。イベント条件で意図的に skipped となる別イベントの同名ジョブを、必須ジョブの成功の代わりにしない。ワークスペースの CI 免除は適用しない。
 

@@ -267,11 +267,25 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "${url}" in
+*/releases/latest) printf '{"tag_name":"v2.4.0","draft":false,"prerelease":false}\\n' ;;
+*/gitleaks_*_checksums.txt | */gomi_*_checksums.txt)
+    case "${url}" in
+        */gitleaks_*) archive=gitleaks_2.4.0_linux_x64.tar.gz ;;
+        *) archive=gomi_Linux_x86_64.tar.gz ;;
+    esac
+    digest="$(printf 'dummy archive\\n' | sha256sum)"
+    printf '%s  %s\\n' "${digest%% *}" "$archive" > "$output"
+    ;;
+*/registry.npmjs.org/@xrift%2fcli/latest) printf '{"name":"@xrift/cli","version":"2.4.0"}\\n' ;;
+*/registry.npmjs.org/skills/latest) printf '{"name":"skills","version":"2.4.0"}\\n' ;;
 *cursor.com*) cat "${FAKE_STUB_DIR}/cursor.sh" ;;
 *devin.ai*) cat "${FAKE_STUB_DIR}/devin.sh" > "${output}" ;;
 *)
     if [ -n "${output}" ]; then
-        printf 'dummy archive\\n' > "${output}"
+        if [ -n "${FAKE_ARCHIVE_REQUEST:-}" ]; then
+            : > "${FAKE_ARCHIVE_REQUEST}"
+        fi
+        printf '%s\\n' "${FAKE_ARCHIVE_CONTENT:-dummy archive}" > "${output}"
     fi
     ;;
 esac
@@ -317,6 +331,8 @@ def test_gitleaks_rejects_unverified_archive(tmp_path: Path) -> None:
         cwd=tmp_path,
         env={
             **os.environ,
+            "FAKE_ARCHIVE_CONTENT": "damaged archive",
+            "FAKE_ARCHIVE_REQUEST": str(tmp_path / "downloaded"),
             "HOME": str(home),
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
         },
@@ -325,6 +341,7 @@ def test_gitleaks_rejects_unverified_archive(tmp_path: Path) -> None:
     )
 
     assert result.returncode != 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert (tmp_path / "downloaded").exists()
     assert not (home / ".local/bin/gitleaks").exists()
 
 
@@ -404,7 +421,6 @@ def _prepare_installer(tmp_path: Path) -> Path:
         ("locale-gen", NOOP),
         ("curl", CURL),
         ("tar", TAR),
-        ("sha256sum", NOOP),
         ("npx", NPX),
         ("starship", NOOP),
         ("npm", NPM),
@@ -835,16 +851,17 @@ def test_run_removes_the_retired_agent_runner_files(tmp_path: Path) -> None:
     assert agent_runner_dir.is_dir()
 
 
-# --- XRift 固定版の導入（#1203） ----------------------------------------------
+# --- XRift CLI の導入（#1203） ----------------------------------------------
 
 
 def test_xrift_installer_rejects_version_mismatch(tmp_path: Path) -> None:
-    # 版照合が成功扱いになると、固定版と異なる XRift が黙って使われる。fake npm の成功と
+    # 版照合が成功扱いになると、取得する版と異なる XRift が黙って使われる。fake npm の成功と
     # fake xrift の異なる版を注入し、版照合が実際に通った経路（fake xrift の呼び出し記録）を
     # 通って入口が非 0 になることを確かめる。入口が存在しないだけでは通さない。
     installer = DEVCONTAINER_DIR / "install-xrift.bash"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    _write_executable(bin_dir / "curl", CURL)
     _write_executable(bin_dir / "npm", NPM)
     _write_executable(bin_dir / "xrift", XRIFT)
     home = tmp_path / "home"

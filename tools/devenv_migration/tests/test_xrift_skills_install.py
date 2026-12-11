@@ -1,7 +1,7 @@
 """XRift 公式スキルの取得（.devcontainer/install-xrift-skills.bash、#1204）を、偽の npx で確かめる。
 
 一時の Git リポジトリに、実際の .gitignore と取得スクリプトを写し、追跡しているスキルを 1 つ置く。
-偽の npx は skills@1.9.0 の `add --json` と同じ形の出力・配置・lock を、作業ディレクトリ（cwd）に作る。
+偽の npx は skills の `add --json` と同じ形の出力・配置・lock を、作業ディレクトリ（cwd）に作る。
 ネットワーク・実 HOME・実 credential は使わない。
 """
 
@@ -66,6 +66,7 @@ def workspace(tmp_path: Path) -> Path:
     root = tmp_path / "workspace"
     (root / ".devcontainer").mkdir(parents=True)
     shutil.copy2(SCRIPT, root / ".devcontainer" / SCRIPT.name)
+    shutil.copy2(SCRIPT.with_name("tool-releases.bash"), root / ".devcontainer")
     shutil.copy2(REPO_ROOT / ".gitignore", root / ".gitignore")
     sample = root / ".agents" / "skills" / "sample"
     sample.mkdir(parents=True)
@@ -81,6 +82,11 @@ def workspace(tmp_path: Path) -> Path:
 def run_install(root: Path, tmp_path: Path, **fake: str) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
+    curl = bin_dir / "curl"
+    curl.write_text("""#!/bin/sh
+echo '{"name":"skills","version":"2.4.0"}'
+""")
+    curl.chmod(0o755)
     npx = bin_dir / "npx"
     npx.write_text(FAKE_NPX)
     npx.chmod(0o755)

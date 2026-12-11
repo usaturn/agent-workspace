@@ -79,7 +79,7 @@ worktree の root で、登録の `verify`（`./scripts/ci/verify.sh`）を 1 �
 
 ## 公開前の秘密検査と CI
 
-commit 後・push 前に、`repository-ownership` の `scan_before_push nova-parser <base-remote> <base-branch>` を実行する。公開 CI の `secret-scan` と同じ base の `.gitleaks.toml`（組み込みの規則だけで、allowlist は無い）と、Dev Container に導入済みの approved pin の Gitleaks で、未公開の commit を検査する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。作業ツリーの `.gitleaks.toml`・環境変数・inline の allow コメントでは検査を緩められず、作業ツリーに `.gitleaksignore` があれば止まる。関数の定義と `TOOL_ROOT` は、`repository-ownership` の route check のブロックと同じ Bash 呼び出しで設定する。
+commit 後・push 前に、`repository-ownership` の `scan_before_push nova-parser <base-remote> <base-branch>` を実行する。公開 CI の `secret-scan` と同じ base の `.gitleaks.toml`（組み込みの規則だけで、allowlist は無い）と、Dev Container に導入済みの Gitleaks で、未公開の commit を検査する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。作業ツリーの `.gitleaks.toml`・環境変数・inline の allow コメントでは検査を緩められず、作業ツリーに `.gitleaksignore` があれば止まる。関数の定義と `TOOL_ROOT` は、`repository-ownership` の route check のブロックと同じ Bash 呼び出しで設定する。
 
 検査に成功したときだけ、検査した commit の SHA が標準出力に出る。その SHA をそのまま、自分が作った新しい feature branch に push する。検査の後に変わった HEAD を push しない。検出・設定の取得・scanner の失敗を成功扱いしない。
 

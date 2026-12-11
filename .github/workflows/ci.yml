@@ -32,7 +32,7 @@ jobs:
           npm install --global --ignore-scripts --prefix "$pi_prefix" @earendil-works/pi-coding-agent@1.9.1
           printf '%s\n' "$pi_prefix/bin" >> "$GITHUB_PATH"
           "$pi_prefix/bin/pi" --version
-      - name: Install the approved Gitleaks pin
+      - name: Install and verify the latest Gitleaks release
         run: |
           bash .devcontainer/install-gitleaks.bash
           printf '%s\n' "${HOME}/.local/bin" >> "$GITHUB_PATH"

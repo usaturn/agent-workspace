@@ -1,17 +1,16 @@
 #!/bin/bash
 
-set -u
+set -uo pipefail
 
 # XRift 公式スキル（WebXR-JP/xrift-skills）を、上流の既定ブランチのその時点の最新版へ更新する（#1204）。
 # 入口 .devcontainer/install-xrift.bash が CLI の導入の後に呼ぶので、Dev Container の作成・リビルドの
-# たびに走る。公式スキルの版は固定しない。固定するのは取得ツール skills の版（配置・--json・lock の形）だけ。
+# たびに走る。取得ツール skills の版は npm の latest で決める。
 #
 # 取得は使い捨ての作業ディレクトリで行い、今回の取得で 3 スキルがそろったことを確かめてから、
 # 親の .agents/skills/<name>/・.claude/skills/<name>・xrift-skills-lock.json だけを rename で置き換える。
 # 反映先が追跡されている・Git で無視されていない場合は、何も書き換えずに失敗する。
 # 親の skills-lock.json（利用者が別のスキルを skills add した記録）は読み書きしない。
 # 失敗しても既存の取得物は残すが、最新化の成功とは表示しない（exit 1）。
-readonly SKILLS_CLI_VERSION=1.9.0
 readonly XRIFT_SKILLS_SOURCE=WebXR-JP/xrift-skills
 readonly XRIFT_SKILLS_URL="https://github.com/${XRIFT_SKILLS_SOURCE}"
 readonly XRIFT_SKILLS=(xrift-world xrift-sdk xrift-public-api)
@@ -58,8 +57,11 @@ skill_args=()
 for name in "${XRIFT_SKILLS[@]}"; do
     skill_args+=(-s "${name}")
 done
+source "${root}/.devcontainer/tool-releases.bash" || fail "Cannot load tool-releases.bash."
+skills_version="$(npm_latest_version skills)" || fail "Cannot fetch skills latest from npm."
+printf '[install-xrift-skills] Fetching official skills with skills@%s\n' "$skills_version"
 # CLI の装飾付きの表示は出さず、--json の結果だけを読む。DISABLE_TELEMETRY で利用統計を送らない。
-if ! (cd -- "${download}" && DISABLE_TELEMETRY=1 npx -y "skills@${SKILLS_CLI_VERSION}" add "${XRIFT_SKILLS_URL}" \
+if ! (cd -- "${download}" && DISABLE_TELEMETRY=1 npx -y "skills@${skills_version}" add "${XRIFT_SKILLS_URL}" \
     "${skill_args[@]}" -a claude-code -a codex -a pi -y --json </dev/null >"${work}/result.json" 2>/dev/null); then
     fail "skills add failed for ${XRIFT_SKILLS_SOURCE}."
 fi
