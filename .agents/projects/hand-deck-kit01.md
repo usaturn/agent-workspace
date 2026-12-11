@@ -23,9 +23,9 @@
 
 ## 検証
 
-作業用 worktree の root で `./scripts/verify.sh </dev/null` を実行する。
+CI の検証を手元で再現するには、作業用 worktree の root で `./scripts/verify.sh </dev/null` を実行する。
 
-- 手順の中身: `git diff --check`（空白の検査）、`npm ci`、`npm run typecheck`、`node --test scripts/check-report.test.mjs`、`dist/` を消して `npm run build`、`xrift check --json` を実行して結果を `scripts/check-report.mjs` で判定する。
+- `git diff --check`（空白の検査）、`npm ci`、`npm run typecheck`、`node --test scripts/check-report.test.mjs`、`npm test`、`dist/` を消して `npm run build`、`xrift check --json` を実行して結果を `scripts/check-report.mjs` で判定する。
 - 種類（world / item）を書いた `xrift check <kind> --build` は使わない: CLI 0.26.0 でも種類を書くとビルドを省略して古い `dist/` を検査する（xrift-poc #57）。ビルドが失敗したときに古い成果物を検査して成功することがないよう、ビルドを verify の手順として分けている。
 - 警告も失敗にする: CLI 0.26.0 は REVIEW（警告）だけなら終了コード 0 を返すため、`check-report.mjs` が JSON を読み、すべてのファイルが APPROVE でなければ失敗にする。
 - `--ignore-warnings`・`--skip-check` は使わない。
@@ -33,9 +33,9 @@
 
 ## CI とリリース
 
-- GitHub Actions は無効で、`ci_required = false` のため公開 CI の確認は不要。上記のローカル検証を実行する。
+- push 前に「公開前の秘密検査」を実行する。全件検証は GitHub Actions が実行する。
+- PR の公開後と追加の push 後は、PR の最新 HEAD で必須チェック `verify` が成功したことを確認する。
 - `release = false`。`true` の場合に限り `version-export` でタグの push や GitHub Release の作成を行える。`false` の場合は同スキルのリリース対象外。
-- `ci_required = false` の理由: このリポジトリは `repo-create` で Actions を無効にして作られており、CI が無い。検証は worktree の verify の実行で行う。
 
 ## 公開前の秘密検査
 
