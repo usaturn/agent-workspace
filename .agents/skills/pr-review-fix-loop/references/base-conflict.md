@@ -171,7 +171,7 @@ merge の直後に、取り込むものの有無と取り込んだ base を照�
 
 **追随の修正**:
 
-- 追随が要る箇所は、競合の箇所を解消した後（merge commit の前）に見つかることも、merge commit を作った後の静的検査・正式検証（8 節の 3）の失敗で見つかることもある。正式検証の前に、両側が変えた Python のファイルの静的検査（ワークスペースでは AGENTS.md の「環境側の検証」の設定ファイルを指定した ruff・pyright）と関連テストを実行して、先に見つけてよい。
+- 追随が要る箇所は、競合の箇所を解消した後（merge commit の前）に見つかることも、merge commit を作った後の静的検査・正式検証（8 節の 3）の失敗で見つかることもある。正式検証の前に、両側が変えた Python のファイルの静的検査（ワークスペースでは AGENTS.md の「環境側の検証」の設定ファイルを指定した ruff・ty）と関連テストを実行して、先に見つけてよい。
 - merge commit を作る前に見つかったら、その修正を同じ merge commit に含める。
 - merge commit を作った後に見つかったら、7 節の照合で merge commit が未 push で、かつ `git ls-remote origin refs/heads/<headRefName>` が取り込み前の PR の HEAD のままの場合だけ直す。直した PR 側のファイルだけを stage し、`git commit --amend` で merge commit を直す（メッセージに追随で直した箇所を足す。親は変わらない）。先端が違えば直さず、9 節の remote の先端が変わっていたときの照合に従う。読めない場合も 9 節のとおり。push した merge commit は直さない（12 節）。
 - 直した後は、8 節の 1・2 を直した後の merge commit に対してやり直し、正式検証（8 節の 3）は最後の HEAD（直した後の merge commit）で行う。

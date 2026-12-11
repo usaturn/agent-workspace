@@ -630,7 +630,7 @@ def test_runner_venv_bin_is_not_inherited_on_path(
 ) -> None:
     # uv run --project <parent>/tools/devenv puts the runner's venv bin first on PATH;
     # an agent must not inherit it, or `uv run --no-sync` in a .venv-less worktree
-    # silently runs the parent's pytest/ruff/pyright (#1112).
+    # silently runs the parent's pytest/ruff/ty (#1112).
     venv = tmp_path / "runner-venv"
     venv_bin = str(venv / "bin")
     kept = [str(tmp_path / "launchers"), "", "/usr/bin"]

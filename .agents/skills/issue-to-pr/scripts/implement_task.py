@@ -490,7 +490,7 @@ def implement_write_exceptions(repository: Path) -> tuple[str, ...]:
         "you stage or commit here. Do not push or change other branches or worktrees.",
         "Tests, static checks and uv may create and use their own caches and temporary directories, including "
         "uv caches and environments, pytest's base temporary directory (e.g. /tmp/pytest-of-<user>), and Ruff "
-        "and Pyright caches. These tool-managed writes are not subject to the fixed-name restriction above.",
+        "and ty caches. These tool-managed writes are not subject to the fixed-name restriction above.",
     )
 
 

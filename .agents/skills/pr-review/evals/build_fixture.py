@@ -13,7 +13,7 @@
 - previous-review.md: 自モデルの前回レビュー（fixture が定義する場合だけ）
 
 fixture のソースのうち名前が `.txt` で終わるファイルは、`.txt` を除いた名前で書き出す。リポジトリの
-ruff・pyright・pytest の対象から外すためである。commit の作者と時刻を固定し、SHA を毎回同じにする。
+ruff・ty・pytest の対象から外すためである。commit の作者と時刻を固定し、SHA を毎回同じにする。
 判断の記録を含むコメントは、`.agents/scripts/review_records.py` の `compose_comment` で組み立てる。
 """
 

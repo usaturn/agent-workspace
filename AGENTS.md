@@ -17,17 +17,17 @@
 - ユーザの指示が曖昧な場合は AskUserQuestion を使う
 - 実装速度よりコード品質、保守性、テスト容易性を優先する
 - 計画や設計が必要な変更は、方針を決めてから実装する
-- Python では pydantic、pytest、Pyright、uv build を使用する
+- Python では pydantic、pytest、ty、uv build を使用する
 
 ### テストの採用基準
 
 テストは挙動を守るために書き、値を写すためには書かない。superpowers の TDD で進める場合も、テストを書くかどうかはこの基準で決める。
 
 - 固定値のテストは書かない。期待値が実装・設定・文書に書いた値の写しであるもの（文言の照合、撤去した文言・旧パスが無いことの確認、スクリプトや関数の本文の照合、一覧・版・モデル名・既定値・メッセージ・引数列の写し）は、値を固定する理由があっても書かない。守りたい性質は、値を写さずに挙動を実行して確かめる（例: unset する環境変数の一覧を写さず、親に変数を置いて起動し、子に渡らないことを確かめる）
-- 重複したテストは書かない。同じ挙動を別のテストや別の仕組み（pydantic・Pyright・ruff）が確かめているもの、同じ実体を複数のパスで検査するもの（`.claude/skills/<name>` と `.agents/skills/<name>` を並べる など）が当たる
+- 重複したテストは書かない。同じ挙動を別のテストや別の仕組み（pydantic・ty・ruff）が確かめているもの、同じ実体を複数のパスで検査するもの（`.claude/skills/<name>` と `.agents/skills/<name>` を並べる など）が当たる
 - ワークスペースのテストは、壊れてもエラーが出ず、誤った結果のまま処理が進む挙動（表に出ない失敗）を実行して確かめるものだけを書く
   - 例: 削除・後片付けの安全条件、検査やガードが実行されないまま成功扱いになる、子プロセスへの環境変数・認証情報の漏れ、sandbox・読み取り専用の外れ、誤ったリポジトリ・branch・PR への操作、解析や分類の誤りのまま処理が続く、記録の取りこぼしや上書き、無人の処理が止まらない、ランタイムがスキルを黙って読み込まない
-  - 壊れたら通常の利用でエラー（例外・非 0 の終了・usage エラー・起動の失敗・外部 CLI の拒否・pydantic の検証エラー・Pyright や ruff の失敗）が出る挙動、画面の表示だけの不具合、壊れても害の無い挙動のテストは書かない。不具合の再現テストも、その不具合がエラーで分かるものなら書かない
+  - 壊れたら通常の利用でエラー（例外・非 0 の終了・usage エラー・起動の失敗・外部 CLI の拒否・pydantic の検証エラー・ty や ruff の失敗）が出る挙動、画面の表示だけの不具合、壊れても害の無い挙動のテストは書かない。不具合の再現テストも、その不具合がエラーで分かるものなら書かない
   - ただし、エラーが取り消せない操作（push・マージ・タグの push・外部への送信や投稿・削除）の後にしか出ないなら、その前に止めるガードのテストは書く
   - 同じ表に出ない失敗を守るテストは代表 1 件にする。入力の形や値ごとに並べず、エラーメッセージの文言は照合しない
 - 登録プロジェクトのテストは、`.agents/projects/<name>.md` に規則があればそれに従う。無ければ、実際に実行して挙動を確かめるテスト、実際に起きた不具合の再現テスト、外部の CLI の出力やファイル形式を解析するコードのテスト、構造の検査（frontmatter・JSON・TOML の形、参照するパスの実在）を書く
@@ -169,15 +169,15 @@ uv run --project tools/devenv --no-sync pytest -c tools/devenv/pyproject.toml --
 ```
 
 - テストのファイルやディレクトリを指定して実行するときも、同じ root で `-c tools/devenv/pyproject.toml --rootdir .` を付ける。`--rootdir .` が無いと rootdir が `tools/devenv` になり、conftest の fixture が別のディレクトリのテストにも効き、テストのファイルを並べると別の conftest の同名の fixture を受け取る
-- ruff・pyright を対象のファイルやディレクトリを指定して実行するときも、同じ root で設定ファイル `tools/devenv/pyproject.toml` を指定する。設定はこのファイルにしか無く、指定しないと `tools/devenv` の外のファイルはツールの既定の設定（ruff は行長と規則の組、pyright は strict でない既定のモード）で検査される。エラーも警告も出ないので、別の設定で動いていることに気付けない
+- ruff・ty を対象のファイルやディレクトリを指定して実行するときも、同じ root で設定ファイルを指定する。ruff の設定は `tools/devenv/pyproject.toml`、ty の設定はルートの `ty.toml` にある。指定しないと別の設定で検査されることがある（ty はカレントディレクトリから設定を探し、見つからなければ既定の設定を使う）。別の設定を使ってもそのことを知らせるエラーや警告は出ない
   - ruff は `check`・`format` のどちらにも `--config tools/devenv/pyproject.toml --force-exclude` を付ける。直すとき（`check --fix`、`--check` なしの `format`）も同じ。`--force-exclude` が無いと、直接渡したファイルには設定の除外（`*.md` など）が効かず、`format` が Markdown の Python コードブロックまで検査する（`--check` が無ければ書き換える）
-  - pyright は `--project tools/devenv/pyproject.toml` を付け、Python のファイルかディレクトリを渡す。`.md` などを渡すと Python として解析してエラーにする
+  - ty は `--config-file ty.toml` を付け、Python のファイルかディレクトリを渡す。`.md` ファイルを直接渡すと、無視せず Python として解析し、構文エラーなどを報告する
 
 ```bash
 uv sync --project tools/devenv --locked
 uv run --project tools/devenv --no-sync ruff check --config tools/devenv/pyproject.toml --force-exclude <対象>
 uv run --project tools/devenv --no-sync ruff format --check --config tools/devenv/pyproject.toml --force-exclude <対象>
-uv run --project tools/devenv --no-sync pyright --project tools/devenv/pyproject.toml <対象>
+uv run --project tools/devenv --no-sync ty check --config-file ty.toml <対象>
 ```
 
 ### アプリ側の検証
@@ -200,7 +200,7 @@ uv run --project tools/devenv --no-sync pyright --project tools/devenv/pyproject
 
 - 選択した `verify.sh` プロファイルの静的 lint が失敗し、対象が1〜2ファイルの機械的かつ挙動を変えない修正である場合だけ、その場で autofix する。適用前後の diff を確認する
 - F401 は、副作用 import（プラグインの登録など）を消していないと確認できた場合だけ autofix する。リポジトリ固有の例は `.agents/projects/<name>.md` にある
-- 意味を変える修正、Pyright の型エラー、pytest の失敗は autofix せず停止して報告する
+- 意味を変える修正、ty の型エラー、pytest の失敗は autofix せず停止して報告する
 - 再開時は、その時点で選択した `verify.sh` プロファイルの実際のステップ順に従い、未実行のステップを省略しない
 - 合格済みステップを再利用できるのは、同一 SHA・同一入力で、autofix 対象以外に差分がないと示せる場合だけ。後段で失敗しても、この条件を満たしていれば合格済みの pytest は再実行しない
 
@@ -212,7 +212,7 @@ uv run --project tools/devenv --no-sync pyright --project tools/devenv/pyproject
 
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、仕様の意味を保つ最小限の修正を ledger に記録して継続する。仕様の意味を変える場合だけ Ruling を求める
 - Plan に「実行予算」節を設け、Issue 全体の能動時間の予算、phase の目安、worker の期限・予約枠・無進捗の打ち切り、失敗の種類ごとの再試行の上限、checkpoint の時点、縮小・切り出し・方法変更の候補を書く。時間の数え方と checkpoint での判断は `.agents/execution-budget.md` に定義する
-- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。ワークスペースの変更では、「環境側の検証」のとおり設定ファイルを指定する。最終 Task では「PR の検証」に従い、push 前のローカル工程と公開後の同じ HEAD の CI を確認する
+- 開発中は変更に関連するテストと静的チェック（ruff / ty）を実行する。ワークスペースの変更では、「環境側の検証」のとおり設定ファイルを指定する。最終 Task では「PR の検証」に従い、push 前のローカル工程と公開後の同じ HEAD の CI を確認する
 - 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
 - controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。ただし `monitoring-long-tasks` の「事前宣言した打ち切り」の対象に限り、宣言した条件で止めてよく、停止確認不能のときは対象・停止状態・残存パスを報告してターンを終えてよい。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
@@ -251,5 +251,5 @@ Windows 11 の WSL2（Gentoo Linux）上で Docker を動かし、Ubuntu 26.04 L
 - `.pi/settings.json` の `skills` に、このリポジトリのスキルを足さない
 - ランタイムによって違う部分は、同じ `SKILL.md` の中で「ランタイムごとの違い」節に分けて書く。frontmatter はランタイム固有のキー（Devin の `subagent` など）を併記し、その意味を同じ節に書く。`allowed-tools` は Claude Code と Devin が読むが、どちらも一覧のツールを許可の確認なしで実行するだけで、使えるツールを制限しない
 - スキルのテストは `.agents/skills/<name>/` の実体のパスだけを読む。置き場所は `.agents/tests/test_skill_layout.py` がすべてのスキルについて検査する
-- eval 用の架空のプロジェクトは `evals/fixtures/` に置く。外してあるのは pyright の対象からだけで、ruff と pytest の収集の対象には残るため、`test_*.py` や ruff を通らない Python を置かない
+- eval 用の架空のプロジェクトは `evals/fixtures/` に置く。外してあるのは ty の対象からだけで（`ty.toml` の `exclude`）、ruff と pytest の収集の対象には残るため、`test_*.py` や ruff を通らない Python を置かない
 - 例外: XRift 公式スキル（`xrift-world`・`xrift-sdk`・`xrift-public-api`）は、`.devcontainer/install-xrift-skills.bash` が上流（`WebXR-JP/xrift-skills` の既定ブランチ）から `.agents/skills/<name>/` と `.claude/skills/<name>` に取得し、Git で無視する。Dev Container の新規作成・リビルドのたびにその時点の最新版へ更新し、版を固定しない。上流の原文のまま使い、編集・翻訳しない（日本語で書く規則の対象外）。スキルの配置の検査は Git が追跡しているスキルだけを対象にするので、取得物はその対象に入らない
