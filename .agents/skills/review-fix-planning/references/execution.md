@@ -342,7 +342,12 @@ uv run --project "$TOPLEVEL/tools/devenv" --locked python \
 
 ## 3. 修正不要の最終化
 
-Fix/Hold/Unverified無しを全コメントに照合し、repository規則の正式検証を同じheadで実行する。issue-to-pr の `--merge` の run では、同じ run がPRの作成前に実行した正式検証の記録を使ってよい。条件は、PRのHEADが記録のheadと同じ、検証のときに作業ツリーに未commitの変更が無い、終了コード0、ログを親の `tmp/agents/` に残してある、のすべて。どれかを確かめられなければ、ここで実行し直す。実証ファイルの形:
+全コメントを照合して Fix/Hold/Unverified が無いことを確かめ、`projects.toml` の登録に従って検証を記録する。
+
+- `required_checks` が無い場合: リポジトリの規則に従い、同じ HEAD で正式検証を実行する。issue-to-pr の `--merge` では、同じ run が PR の作成前に実行した正式検証の記録を使ってよい。条件は、PR の HEAD が記録の HEAD と同じ、検証時に作業ツリーに未コミットの変更が無い、終了コードが 0、ログが親の `tmp/agents/` にある、のすべて。どれかを確かめられなければ、ここで実行し直す。
+- `required_checks` がある登録先: 全件の正式検証は実行せず、CI の必須チェックで確かめる。`local_verify` があれば、それだけを同じ HEAD で `env -u BASH_ENV bash -c '<local_verify>'` として実行し、argv `["env", "-u", "BASH_ENV", "bash", "-c", "<local_verify>"]` と終了コードを記録する（`sh -c` や分割した argv の記録は受け付けない）。`local_verify` が無ければ `{"head":"<HEAD>","commands":[]}` を渡す。
+
+実証ファイルの形:
 
 ```json
 {"head":"1111111111111111111111111111111111111111","commands":[{"argv":["./scripts/ci/verify-devenv.sh"],"exit_code":0}]}
@@ -361,7 +366,9 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 
 ### 待機と打ち切り
 
-`--wait-seconds` は 0 以上の整数で、既定の 0 はマージ可否・CI を待たない。司令塔は 1800 を渡し、`monitoring-long-tasks` で監視する。待機するのは投稿の前とマージの直前で、`wait_for: mergeable`（GitHub がマージ可否を計算中）は 10 秒、`wait_for: ci`（CI が実行中・待機中）は 30 秒を間隔の目安とし、残り時間で切り詰める。待機中は同じ工程の PR 状態を照合し直し、投稿済みなら `comment` を保持する。待機中に HEAD が動くか `blocked_by` が付いたら待ち続けない。CI の状態は全項目を確認し、失敗 → 不明 → 未完了 → 成功なしの順で判定するので、失敗や不明が混ざっていれば CI 待ちには入らない。
+`--wait-seconds` は 0 以上の整数で、既定の 0 はマージ可否・CI を待たない。司令塔は 1800 を渡し、`monitoring-long-tasks` で監視する。待機するのは投稿の前とマージの直前で、`wait_for: mergeable`（GitHub がマージ可否を計算中）は 10 秒、`wait_for: ci`（CI が実行中・待機中）は 30 秒を間隔の目安とし、残り時間で切り詰める。待機中は同じ工程の PR 状態を照合し直し、投稿済みなら `comment` を保持する。待機中に HEAD が動くか `blocked_by` が付いたら待ち続けない。CI の状態は全項目を確認する。`required_checks` が無い場合は、失敗 → 不明 → 未完了 → 成功なしの順で判定する。失敗や不明があれば CI 待ちには入らない。
+
+`required_checks` がある登録先では、全項目の判定に加えて、一覧の各名前（check run の `name`、commit status の `context`）を完全一致で照合し、登録の必須チェックがすべて成功していることを求める。同じ名前の項目はすべて確認し、最も悪い結果を採る。必須チェックの `SKIPPED`・`NEUTRAL`・形の不明は失敗として扱う。未完了の項目や一覧に現れていない必須チェック（空の一覧を含む）があれば `wait_for: ci` で `--wait-seconds` の上限まで読み直し、上限に達すればマージしない。停止の優先順は、一覧に失敗あり → 一覧に不明な項目あり → 必須チェックの失敗（`required_checks`）→ 未完了 → 成功なし。必須チェックの判定は `tools/workspace/checks.py` の `evaluate_required_checks` が行う。
 
 この呼び出しで投稿・更新した場合は、履歴が投稿時と同じコメント ID を指し、その記録が入力と一致することを確かめてから、PR 状態・HEAD・CI を再確認する。一覧の読み直しで待った場合も、その後に PR を再確認する。PR の再確認でマージ可否や CI を待ち、まだ未マージなら、記録の照合からやり直す。記録が変わったか、一致を確認できなければマージを要求せずに止まる。手動マージを含めマージ済みを確認した場合は、マージを要求せず、Issue の更新に進む前に同じ記録の検査を行う。投稿時の ID と同サイクルの自分の記録がどちらも一覧に無い場合だけ、`--wait-seconds` とは別に 5 秒・10 秒おいて一覧を最大 2 回読み直す。起動時から同じ HEAD でマージ済みの場合は、同サイクルの自分の記録が無い場合だけ同じ読み直しを行う。読み直し中は書き込まず、別の ID や不一致を確認した場合は待たずに止まる。停止時の `rejection.history` には読み直しの結果を `reconcile:record` として残す。
 
@@ -378,8 +385,9 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 | `draft` | PR が draft | ready に戻さず、利用者の意図として止まる（条件 4） |
 | `not_open` | PR が OPEN でもマージ済みでもない | PR を開き直さず止まる（条件 4） |
 | `ci_failed` | CI に失敗した検査がある | この PR の変更に原因があれば `.agents/recoverable-failures.md` の (e) に従って直し、新しい commit をレビューに回す |
-| `ci_unknown` | CI 一覧が空、取得結果の形や状態が不明などで判定できない | `gh pr checks` で CI の登録と検査の形・結果を確かめ、報告して止まる。結果が無くても待たない |
+| `ci_unknown` | 取得結果の形や状態が不明、または `required_checks` が無い場合に CI 一覧が空 | `gh pr checks` で CI の登録と検査の形・結果を確かめ、報告して止まる。結果が無くても待たない |
 | `ci_no_success` | 失敗も未完了も無いが、成功が 1 件も無い（`NEUTRAL`・`SKIPPED` だけ） | `ci_unknown` と同じ |
+| `required_checks` | 登録の必須チェックのどれかが成功していない（失敗・`SKIPPED`・`NEUTRAL`・形の不明） | `gh pr checks` で名前と結果を確かめる。この PR の変更が原因なら `.agents/recoverable-failures.md` の (e) に従って直し、新しい commit をレビューに回す。登録の名前に誤りがあれば別の変更で直す |
 | `record_changed` | 投稿・更新した呼び出しで、マージ前または Issue 更新前の照合で別のコメント ID を指す、または記録や履歴が食い違う | コメント ID と不一致を報告して止まる。マージ済みなら `merged: true` も保持する。再投稿・再マージ・Issue の更新は行わない |
 | `record_unconfirmed` | 書き込みを送った後・送ったかもしれない記録がある・マージ済みを確かめた後の gh の読み取り（PR・コメント一覧・関連 Issue）の失敗。または投稿・更新した呼び出しで、マージ前または後に一覧を読み直しても投稿した ID と同サイクルの自分の記録がどちらも無い。または POST の応答を失い一覧に無い、または前回の投稿の試行の記録（`<result-file>.attempts.json`）があるのに一覧に無い（投稿の成否が不明） | 結果に `comment` があればそのコメント ID を保持する。未マージなら、一時的な読み取り失敗と同様に、間をおいて、同じ round・HEAD の自分の記録（保持した ID があればその ID）が入力と一致することを読み取りで確認できた場合だけ、同じ入力で `finalize.py` を 1 回再実行する（同じサイクルのコメントの更新）。マージ済みなら `merged: true` も保持し、さらに同じ HEAD のマージを読み取りで確認する。確認できた場合だけ同じ入力で 1 回再実行し、記録と履歴を照合して Issue の更新だけを行う。確認できなければ止まり、投稿・マージは重ねない。投稿の成否が不明なら、60 秒以上おいて同じ入力・同じ `--result-file` で再実行する。試行の記録があるので投稿せず照合だけを行う。読み直しは 2 回まで。見つからないまま上限に達したら止まり（条件 3）、ループでは `finish --abort` で根拠を記録して閉じる |
 | `base_conflict` | `mergeable: CONFLICTING` で base と競合 | 同じ入力で再実行しない。ループに返して `pr-review-fix-loop/references/base-conflict.md` の手順へ進む。単独なら `stopped` とし、次の操作にその手順を示す |
@@ -396,7 +404,7 @@ helper の順序: 入力・正式検証の実証と PR 状態/HEAD/CI の検査 
 `rejection.scope` の `operation` は投稿・マージを行っておらず、結果パスの隣に試行の記録のファイル（`<result-file>.attempts.json`）も無く、マージ済みも確かめていない場合、`recovery_required` は投稿済み・投稿や更新の成否不明・マージ要求後、または試行の記録のファイルがある・マージ済みを確かめた後を示す（finalize.py の不確かさの判定と同じ）。`target` で PR と対象 HEAD、または入力・結果ファイルを特定し、`errors` の `check`・`location`・`message`（あれば `expected`・`actual`）を全件読む。`preserved` は確認済みのコメントやマージ、`history` はこの呼び出し内の待機・照合の履歴である。`preserved` や `comment` が無くても、成否不明なら未実施とは判断しない。呼び出しをまたぐ失敗の回数は実行記録（issue-to-pr の `LEDGER` など）で数える。
 
 - `next_operations` の `operation`・`when`・`effect` を確認し、条件を満たす操作だけを行う。`finalize.py` の停止は必ず 1 件以上を返す。報告して止まるだけの停止（`not_open`・`draft`・`record_changed`・関連 Issue の閉鎖指定の不正など）も、報告する内容を `operation`、止まることを `effect` に持つ操作として返す。この場合は同じ入力を機械的に再実行しない。
-- `evidence` の形や HEAD の写しが違うだけなら、元のログが記録の `reviewed_head` と終了コード 0 を示す場合だけ、そのログから実証ファイルを作り直す。ログが別の HEAD の検証なら、`reviewed_head` で正式検証を実行し直して実証を作る。実際に `exit_code` が 0 でない場合はファイルだけを作り直さない。一時的な環境の失敗なら同じ HEAD で正式検証を再実行し、コード・テストの失敗なら修正して新しい commit をレビューに回す。`exit_code` は書き換えない。
+- `evidence` の形や HEAD の写しが違うだけなら、元のログが記録の `reviewed_head` と終了コード 0 を示す場合だけ、そのログから実証ファイルを作り直す。ログが別の HEAD の検証だったり、必要な実行記録が無かったりする場合は、`reviewed_head` でこの章の冒頭に従って検証し、実証を作る。`required_checks` がある登録先では `local_verify` だけを実行し、`local_verify` が無ければ実行せず `commands` を空にする。実際に `exit_code` が 0 でない場合はファイルだけを作り直さない。一時的な環境の失敗なら同じ HEAD でこの章の冒頭に従って再検証し、コード・テストの失敗なら修正して新しい commit をレビューに回す。`exit_code` は書き換えない。
 - `record`・`body` は自分の記録・本文を直し、`review_records.py validate` を通す。`against_history` で今回の記録の欄に問題があるなら `fold` で最新の履歴を読み直して記録を作り、`validate --comments-file` で照合する。ほかのエージェントの記録・番号の大きいサイクルを指すなら上書きせず止まる（条件 3）。`history` は壊れた過去の記録を保全して利用者に修復・削除を求め、`duplicate_round` は重複するコメント ID を示して止まる。`finalize.py` や `upsert_pr_comment.py` に除外する ID は渡せない。
 - PR の状態・HEAD・CI、コメント一覧、関連 Issue の状態の読み取りだけを行う工程で、`gh` の失敗や JSON の読み取り失敗が一時的に起きた場合、**書き込み前だけが `read_failed`** になり、間をおいて同じ入力で `finalize.py` を 1 回だけ再実行できる。書き込んでいないことを確認してから再実行する。書き込みを送った後・送ったかもしれない試行の記録がある・マージ済みを確かめた後の読み取りの失敗は `read_failed` ではなく `record_unconfirmed`（待ち）になるので、下の `record_unconfirmed` の手順に従う。投稿済みなら、同じ round・HEAD の自分の記録（結果に `comment` があればそのコメント ID）が入力と一致することを読み取りで確認してから再実行する（同じサイクルのコメントの更新になる）。`merged: true` なら、マージ済みの経路で記録と履歴を照合し、Issue の更新だけを行う。投稿・マージは重ねない。記録が食い違う場合は再実行しない（一覧を読めず記録が見つからないだけなら `record_unconfirmed` の手順で読み直す）。状況コメントの投稿 helper が書き込みの前に拒否した場合（helper の中の読み取りの失敗、直前の検査の後に HEAD が動いた・PR が閉じられた）も、`kind` は `rejected` で書き込み前と同じ操作を返す。何も書き込んでいないので、再実行の最初の検査が原因（`head_moved`・`not_open` など）を確定する。マージ要求後にマージを確認できない場合は `merge_unconfirmed` の手順に従う。
 - 投稿の `kind`・`cause` は `round-records.md` 6 章の手順に従う。`finalize.py` の結果の `post_unknown` のうち `not_found`・`read_failed` は `blocked_by: record_unconfirmed` の手順に従う（`round-records.md` 6 章の単独の CLI の手順は使わない）。`post_unknown` は読み取り専用で照合し、`patch_unknown` は重ねて書き込まない。`no_fix_needed` 以外の記録の投稿には `upsert_pr_comment.py` を使う。
