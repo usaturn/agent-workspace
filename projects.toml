@@ -149,9 +149,9 @@ auto_prepare = false
 
 [projects.reso-world-slum]
 repo = "usaturn/reso-world-slum"
-# チェックアウト先のディレクトリ名に依存するテスト 1 件を除く
-verify = 'uv run --locked pytest --deselect tests/slum02/test_scaffold.py::test_project_root_is_slum02'
-ci_required = false
+verify = 'scripts/verify.sh'
+ci_required = true
+required_checks = ["verify"]
 release = false
 auto_prepare = false
 
@@ -175,7 +175,8 @@ auto_prepare = false
 [projects.reso-world-sensoji]
 repo = "usaturn/reso-world-sensoji"
 verify = 'uv run --locked pytest'
-ci_required = false
+ci_required = true
+required_checks = ["verify"]
 release = false
 auto_prepare = false
 
