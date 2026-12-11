@@ -15,7 +15,7 @@ from typing import Final, Literal, cast, get_args
 from tools.agent_runner.models import ResultShape, Runtime, State, StrictModel
 from tools.agent_runner.workspace import (
     WorkspaceError,
-    _git,  # pyright: ignore[reportPrivateUsage] - share the runner's Git timeout and routing isolation
+    _git,  # share the runner's Git timeout and routing isolation
     git_common_dir,
 )
 

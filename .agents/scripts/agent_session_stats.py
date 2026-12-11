@@ -15,12 +15,9 @@ from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
-if TYPE_CHECKING:
-    from . import agent_session
-else:
-    import agent_session
+import agent_session
 
 type JsonObject = dict[str, Any]
 STATUSES = (agent_session.STATUS_FINISHED, agent_session.STATUS_INCOMPLETE, agent_session.STATUS_SPAWN_FAILED)
@@ -180,7 +177,7 @@ def parse_session(
         agent,
         model,
         started_at,
-        status,
+        cast(str, status),
         duration,
         outcome,
         code,

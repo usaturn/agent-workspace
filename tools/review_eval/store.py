@@ -69,7 +69,7 @@ class Store:
             data = json.loads((root / "STORE.json").read_bytes())
         except OSError, ValueError:
             raise StoreError("保存先が初期化されていない", kind="store_not_initialized") from None
-        if not isinstance(data, dict) or data.get("schema") != STORE_SCHEMA:  # pyright: ignore[reportUnknownMemberType]
+        if not isinstance(data, dict) or data.get("schema") != STORE_SCHEMA:
             raise StoreError("保存先の版が違う", kind="store_not_initialized")
         return cls(root)
 

@@ -17,7 +17,7 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -544,7 +544,7 @@ class _Collector:
         rows: list[experiments.StateRow],
         *,
         sources: dict[str, dict[str, str]],
-        approved_keys: set[tuple[str, str, str, str]],
+        approved_keys: Set[tuple[str, str, str, str]],
         done: set[str],
         ledger: _Ledger,
         responses: _Responses,

@@ -396,7 +396,7 @@ def test_partial_apply_retains_backup_and_can_be_restored(
     plan = build_plan(home, OLD, NEW, [])
     backup = tmp_path / "backup"
     # Inject a disk failure, not a replacement migration implementation.
-    install = workspace_state._install  # pyright: ignore[reportPrivateUsage]
+    install = workspace_state._install
 
     def disk_failure(path: Path, data: Snapshot, mode: int = 0o600) -> None:
         if path == home / ".codex/config.toml":

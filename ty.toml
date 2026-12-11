@@ -1,0 +1,43 @@
+# 本体（ワークスペース）の型検査の設定。検証スクリプトと個別実行は `ty check --config-file ty.toml` で明示する。
+[environment]
+python-version = "3.14"
+python = "./tools/devenv/.venv"
+root = ["."]
+# `.agents` は先頭がドットでモジュール名にならないので、型検査専用の import を解決するディレクトリを足す。
+extra-paths = [".agents/scripts", ".agents/skills/issue-to-pr/scripts", ".agents/skills/pr-review/tests"]
+
+[src]
+include = [
+    "tools/devenv",
+    "tools/devenv_migration",
+    "tools/review_triage",
+    "tools/agent_runner",
+    "tools/test_support",
+    "tools/workspace",
+    "tools/review_eval",
+    ".agents",
+]
+exclude = [".agents/skills/*/evals/fixtures"]
+
+[rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "error"
+# Pyright strict も Any の返却は報告しなかった。103 件がほぼ json.loads などの Any の返却で、cast を足しても実行時の安全は増えない。
+unsound-return = "ignore"
+blanket-ignore-comment = "error"
+unused-ignore-comment = "error"
+
+[analysis]
+respect-type-ignore-comments = false
+
+[terminal]
+error-on-warning = true
+
+# 移行時に編集対象外だった followup.py の既存の cast に対する暫定措置。
+# 該当の cast を削除したら、この上書きも削除する。
+[[overrides]]
+include = [".agents/skills/issue-followup-after-merge/scripts/followup.py"]
+
+[overrides.rules]
+redundant-cast = "ignore"

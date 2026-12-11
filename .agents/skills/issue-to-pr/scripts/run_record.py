@@ -90,7 +90,7 @@ def _load_module(name: str, path: Path) -> ModuleType:
 
 fmt = _load_module("issue_format", ISSUE_FORMAT)
 if TYPE_CHECKING:
-    from ....scripts.issue_format import TokenCounts
+    from issue_format import TokenCounts
 else:
     TokenCounts = fmt.TokenCounts
 

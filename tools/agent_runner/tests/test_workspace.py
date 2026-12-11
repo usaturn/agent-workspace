@@ -15,7 +15,7 @@ import pytest
 from tools.agent_runner import environ, workspace
 from tools.agent_runner.workspace import (
     WorkspaceError,
-    _git,  # pyright: ignore[reportPrivateUsage] - exercise the bounded helper directly
+    _git,  # exercise the bounded helper directly
     changed_checkouts,
     create_worktree,
     resolve_revision,

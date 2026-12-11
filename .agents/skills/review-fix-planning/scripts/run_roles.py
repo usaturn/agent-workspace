@@ -514,7 +514,7 @@ def _helper_stopped(process: object) -> Literal["stopped", "running", "unknown"]
         if current == recorded:
             return "running"
         # Use the runner's stat parser so PID reuse and zombies are treated consistently.
-        starttime = liveness._live_starttime(Path(f"/proc/{recorded.pid}"))  # pyright: ignore[reportPrivateUsage]
+        starttime = liveness._live_starttime(Path(f"/proc/{recorded.pid}"))
         if starttime == recorded.starttime:
             return "running"
     except ValidationError, OSError:
@@ -1046,7 +1046,7 @@ def _previous_run(previous: Path, attempts: Sequence[Path], data: RoleInput) -> 
     batch = _json_object(roles.get("batch")) if roles is not None else None
     if attempts:
         prepared_only = batch is not None and _preparation_failures_only(batch)
-        evidence = _launch_evidence(attempts, cast(dict[str, Any], batch)) if prepared_only else None
+        evidence = _launch_evidence(attempts, batch) if prepared_only else None
         if not prepared_only or evidence is not None:
             error = _review_error(
                 "recovery.attempts", previous, "recovery_limit", "The previous run has attempt entries"
@@ -2127,7 +2127,7 @@ def _validate_run_inputs(
     role_prompts: dict[str, str] = {}
     for role in roles:
         if not data.prompt.get(role, "").strip():
-            first_stage = first_stage or "prompt"
+            first_stage = first_stage or "prompt"  # ty: ignore[invalid-assignment]  # ループ内で ty が Stage を str に広げる
             errors.append(
                 {
                     "check": "prompt.required",
@@ -2139,7 +2139,7 @@ def _validate_run_inputs(
         else:
             role_prompts[role] = data.prompt[role]
     if first_stage is not None:
-        raise RoleRefusal(first_stage, errors, operations=operations)
+        raise RoleRefusal(cast(Stage, first_stage), errors, operations=operations)
     return role_prompts
 
 

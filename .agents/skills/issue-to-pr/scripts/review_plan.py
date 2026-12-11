@@ -5,7 +5,6 @@ spec_sha256 が組の SHA-256 を指す。decide は採否を記録し、再レ�
 """
 
 # review_design.py と同様、同じディレクトリの review_spec.py の内部処理を共有する。
-# pyright: reportPrivateUsage=false
 
 from __future__ import annotations
 
@@ -26,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import ValidationError, field_validator, model_validator
 
 if TYPE_CHECKING:
-    from . import review_spec
+    import review_spec
 
 ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:

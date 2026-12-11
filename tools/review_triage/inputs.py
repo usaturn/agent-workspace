@@ -163,7 +163,7 @@ def load_reviews(review_dir: Path, *, repository: Repository, reviewed_head: str
     ``repository`` は呼び出し側が明示する（``str`` も受け付けて正規化する）。
     指定が不正なら ``ReviewInputError``。読まなかった項目は例外にせず ``anomalies`` に記録する。
     """
-    if not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository):  # pyright: ignore[reportUnnecessaryIsInstance]
+    if not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository):
         raise ReviewInputError(f"repository must be owner/repo: {repository!r}")
     repo = repository
     if not _HEAD.fullmatch(reviewed_head):

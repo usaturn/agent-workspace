@@ -83,7 +83,7 @@ worktree_isolation: Any = _load_module(
     "issue_to_pr_worktree_isolation", Path(__file__).with_name("worktree_isolation.py")
 )
 if TYPE_CHECKING:
-    from . import red_check
+    import red_check
 else:
     red_check = _load_module("issue_to_pr_red_check", Path(__file__).with_name("red_check.py"))
 agent_tmp: Any = _load_module("issue_to_pr_agent_tmp", ROOT / ".agents/scripts/agent_tmp.py")

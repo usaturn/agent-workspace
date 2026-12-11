@@ -303,7 +303,7 @@ class _Report:
                         when, outcome = event.get("when"), event.get("outcome")
                         if not isinstance(when, str) or outcome not in ("passed", "failed", "skipped"):
                             raise ValueError("invalid pytest test outcome")
-                        self.outcomes.setdefault(nodeid, {})[when] = outcome
+                        self.outcomes.setdefault(nodeid, {})[when] = cast(_Outcome, outcome)
                     case _:
                         raise ValueError("unknown pytest report event")
 

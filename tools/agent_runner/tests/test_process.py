@@ -15,10 +15,10 @@ from tools.agent_runner import process
 from tools.agent_runner.adapters import LaunchSpec
 from tools.agent_runner.process import (
     ProcessResult,
-    _Proc,  # pyright: ignore[reportPrivateUsage] - deterministic process-identity regression
-    _read_proc,  # pyright: ignore[reportPrivateUsage] - identity-safe regression cleanup
-    _stop_confirmed,  # pyright: ignore[reportPrivateUsage]
-    _Tree,  # pyright: ignore[reportPrivateUsage]
+    _Proc,  # deterministic process-identity regression
+    _read_proc,  # identity-safe regression cleanup
+    _stop_confirmed,
+    _Tree,
     execute,
 )
 

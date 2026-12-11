@@ -122,9 +122,9 @@ def _probe_direct_prepare(
     output_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = output_dir / "worktree.stdout.log"
     stderr_path = output_dir / "worktree.stderr.log"
-    saved_literal = environ._literal  # pyright: ignore[reportPrivateUsage]
+    saved_literal = environ._literal
     if env_override is not None:
-        environ._literal = env_override  # pyright: ignore[reportPrivateUsage]
+        environ._literal = env_override
     try:
         process = asyncio.run(
             prepare_worktree(
@@ -149,7 +149,7 @@ def _probe_direct_prepare(
             "canary_retained": False,
         }
     finally:
-        environ._literal = saved_literal  # pyright: ignore[reportPrivateUsage]
+        environ._literal = saved_literal
 
     if process.state is None and process.stop_confirmed and process.exit_code == 0:
         return {

@@ -10,17 +10,11 @@ import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from issue_format import scan_lines
+from pr_format_models import Check, PRInput, Snapshot, freshness
 from pydantic import ValidationError
-
-if TYPE_CHECKING:
-    # .agents は配布packageでない。型検査では隣接モジュールを相対解決する。
-    from .issue_format import scan_lines
-    from .pr_format_models import Check, PRInput, Snapshot, freshness
-else:
-    from issue_format import scan_lines
-    from pr_format_models import Check, PRInput, Snapshot, freshness
 
 BODY_LIMIT = 65536
 VISIBLE_START = "<!-- pr-format:visible:start:v1 -->"
