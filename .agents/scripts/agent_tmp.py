@@ -244,10 +244,3 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-def _ty_probe(x: int) -> int:
-    return x
-
-
-_ty_probe("a")
