@@ -266,6 +266,7 @@ def structural_cycle(
     rows: list[str] | None = None,
     verify_argv: list[str] | None = None,
     checks_body: str | None = None,
+    empty_commands: bool = False,
 ) -> dict[str, Any]:
     """必須の Fix を 3 サイクル続けて初回調査を completed にし、構造修正を push して cycle-end する。
 
@@ -274,6 +275,7 @@ def structural_cycle(
     rows は延長の根拠の確認表の行の対応（省略時は確認表にある row-1）。
     verify_argv は根拠の検証の argv（省略時は ["./scripts/ci/verify-devenv.sh"]）。
     checks_body は確認表の表の本文（省略時は両端の | のある通常の表）。
+    empty_commands が真なら、根拠の verification.commands を空にする（必須チェックのある登録の形）。
     """
     _ensure_projects_toml(env, kit)
     resolutions = [kit.decision(fid, "resolved", "changed", previous_state="fix") for fid in _open_fix_ids(env, kit)]
@@ -355,7 +357,9 @@ def structural_cycle(
                     "fixes": [{"id": ref, "rows": rows if rows is not None else ["row-1"]}],
                     "verification": {
                         "head": pushed,
-                        "commands": [
+                        "commands": []
+                        if empty_commands
+                        else [
                             {
                                 "argv": verify_argv if verify_argv is not None else ["./scripts/ci/verify-devenv.sh"],
                                 "exit_code": 0,
@@ -450,3 +454,29 @@ def test_extension_is_applied_once_across_rebuilt_runs_and_interrupted_saves(
     saved_second = json.loads((second / "run.json").read_text(encoding="utf-8"))
     assert saved_second["cycle_limit"]["effective"] == 5
     assert saved_second["cycle_limit"]["extension"]["run_id"] == first_run_id
+
+
+def test_extension_is_not_applied_when_required_checks_did_not_succeed(
+    loop: Any, env: Any, kit: Any, tmp_path: Path
+) -> None:
+    # 必須チェックのある登録では、push した SHA の必須チェックが成功していなければ延長しない
+    # （成功していない SHA で上限を延ばし、無人のループが止まらない表に出ない失敗の代表）
+    (env.parent / "projects.toml").write_text(
+        "schema_version = 1\n"
+        '[workspace]\nrepo = "usaturn/agent-workspace"\nverify = "./scripts/ci/verify-devenv.sh"\n'
+        f'[projects.poc]\nrepo = "{kit.repository}"\nverify = "./scripts/ci/verify.sh"\n'
+        'required_checks = ["verify (full)"]\n',
+        encoding="utf-8",
+    )
+    env.gh.check_rollup = [
+        {"__typename": "CheckRun", "name": "verify (full)", "status": "COMPLETED", "conclusion": "FAILURE"}
+    ]
+    run_dir = Path(env.start(issue_number=1285)["run_dir"])
+    ended = structural_cycle(loop, env, kit, tmp_path, run_dir, cycle_round=3, empty_commands=True)
+    saved = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert ended["cycle_limit"]["not_extended_reason"] == "verification_missing"
+    assert saved["cycle_limit"]["extension"] is None
+    assert saved["result"]["ended_by"] == "cycle_limit"
+    # 空の commands を見ただけで拒否せず、PR の必須チェックを読んで判定した
+    assert env.gh.check_reads >= 1
+    loop.finish(run_dir)

@@ -181,6 +181,10 @@ class FakeGitHub:
         self.mergeable_state: str | None = "clean"
         self.comments: list[dict[str, Any]] = []
         self.calls: list[list[str]] = []
+        # gh pr view --json headRefOid,statusCheckRollup が返すチェック一覧。テストが書き換える
+        self.check_rollup: list[dict[str, Any]] = []
+        # チェック一覧の読み取りに応答した回数（延長の判定が必須チェックを実際に読んだかを確かめる）
+        self.check_reads = 0
         self._next_id = 1000
 
     def head(self) -> str:
@@ -247,6 +251,22 @@ class FakeGitHub:
                 endpoint = f"repos/{REPOSITORY}/issues/comments/{comment['id']}"
                 if args[-1].lower() == endpoint.lower():
                     return subprocess.CompletedProcess(args, 0, json.dumps(comment), "")
+        if (
+            args[:3] == ["gh", "pr", "view"]
+            and len(args) == 8
+            and args[3] == str(NUMBER)
+            and args[4] == "--repo"
+            and args[5].lower() == REPOSITORY.lower()
+            and args[6] == "--json"
+        ):
+            fields = set(args[7].split(","))
+            check_data: dict[str, Any] = {}
+            if "headRefOid" in fields:
+                check_data["headRefOid"] = self.head()
+            if "statusCheckRollup" in fields:
+                self.check_reads += 1
+                check_data["statusCheckRollup"] = self.check_rollup
+            return subprocess.CompletedProcess(args, 0, json.dumps(check_data), "")
         return subprocess.CompletedProcess(args, 2, "", f"fake gh does not support {args}")
 
     def _commit(self, args: list[str], sha: str) -> subprocess.CompletedProcess[str]:
