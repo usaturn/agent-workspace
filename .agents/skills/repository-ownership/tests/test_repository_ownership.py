@@ -95,10 +95,11 @@ def test_route_of_routes_a_project_worktree_under_the_workspace(ownership_fixtur
     )
     snippet = extract_route_check(read(SKILL))
     target = shlex.quote(str(worktree))
-    result = run_snippet(ownership_fixture, snippet, f"route_of {target} && cd -- {target} && route_of")
-    assert result.returncode == 0, result.stderr
-    routes = [json.loads(line) for line in result.stdout.splitlines()]
-    assert [(route["kind"], route["name"]) for route in routes] == [("project", "maatlog")] * 2
+    for invocation in (f"route_of {target}", f"cd -- {target} && route_of"):
+        result = run_snippet(ownership_fixture, snippet, invocation)
+        assert result.returncode == 0, result.stderr
+        route = json.loads(result.stdout)
+        assert (route["kind"], route["name"]) == ("project", "maatlog")
 
 
 def test_app_worktree_path_stays_outside_the_registered_clone(ownership_fixture: Workspace) -> None:
