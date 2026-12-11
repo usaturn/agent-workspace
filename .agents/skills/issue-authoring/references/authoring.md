@@ -105,7 +105,7 @@ gh api repos/<owner>/<repo>/commits/<branch> --jq .sha
 
 ## 9. 案を見せる
 
-`SKILL.md` の投稿の流れで見せる。`preview.md` の全文に加えて、次を書く。
+`SKILL.md` の「承認時に示す要点」に従い、起票の目的と作るものをまとめる。次の項目も短く添える。
 
 - エージェントが決めた項目と、その根拠
 - 次の操作の推奨（規模が L 以上なら `planning-parallel-issues` での分割、M 以下なら `issue-to-pr`）

@@ -752,3 +752,58 @@ def test_unregistered_repository_requires_ci() -> None:
     assert result["outcome"] == "stopped"
     assert result["stop_reason"].startswith("external:")
     assert gh.writes() == []
+
+
+def use_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, project_fields: str) -> None:
+    """maatlog に項目を足した登録で finalize を動かす。"""
+    # tools/test_support は文字列の配列を書けないので TOML を直接書く。
+    root = tmp_path / "required-checks-registry"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    path = root / "projects.toml"
+    path.write_text(
+        "schema_version = 1\n\n[workspace]\n"
+        f'repo = "{REPO}"\nverify = "./scripts/ci/verify-devenv.sh"\nci_required = false\n\n'
+        f'[projects.maatlog]\nrepo = "{PUBLIC}"\npath = "public"\nverify = "./scripts/ci/verify.sh"\n'
+        + project_fields,
+        encoding="utf-8",
+    )
+    registry = load_registry(path)
+
+    def fake_load(path: Path | None = None) -> Registry:
+        return registry
+
+    monkeypatch.setattr(mod, "load_registry", fake_load)
+
+
+def test_skipped_required_check_does_not_merge_even_if_other_checks_succeed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_registry(tmp_path, monkeypatch, 'required_checks = ["verify (full)"]\n')
+    gh = FakeGh(repo=PUBLIC)
+    gh.view["statusCheckRollup"] = [
+        {"__typename": "CheckRun", "name": "verify (full)", "status": "COMPLETED", "conclusion": "SKIPPED"},
+        {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    ]
+    result = mod.finalize(public_record(), "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped" and result["blocked_by"] == "required_checks"
+    assert gh.writes() == []
+
+
+def test_local_verify_without_its_success_record_does_not_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_registry(
+        tmp_path,
+        monkeypatch,
+        'required_checks = ["verify (full)"]\nlocal_verify = "./scripts/ci/verify.sh lint"\n',
+    )
+    gh = FakeGh(repo=PUBLIC)
+    gh.view["statusCheckRollup"] = [
+        {"__typename": "CheckRun", "name": "verify (full)", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ]
+    # local_verify と異なる argv の成功記録。commands が空だと従来の判定でも止まる。
+    result = mod.finalize(public_record(), "状況", checks(), runner=gh)
+    assert result["outcome"] == "stopped"
+    assert [op["operation"] for op in result["rejection"]["next_operations"]] == [mod._NEXT_OPERATIONS["evidence"][0]]
+    assert gh.calls == []

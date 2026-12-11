@@ -1083,15 +1083,14 @@ DLL が無いとライブラリ不足の診断を出し、写真の読み取り�
 ### CLI の導入と版の更新
 
 `install_beforehand.bash --after-create` が `.devcontainer/install-xrift.bash` を実行し、
-固定版の `@xrift/cli` を npm で入れる。失敗しても `WARN` を出してコンテナ作成は続ける。
+npm の公開レジストリで `@xrift/cli` の `latest` を調べ、その版を入れる。失敗しても `WARN` を出してコンテナ作成は続ける。
 導入をやり直す入口は、ワークスペースの root で次を実行する。
 
 ```bash
 bash .devcontainer/install-xrift.bash
 ```
 
-版を更新するときは `.devcontainer/install-xrift.bash` の `XRIFT_VERSION` を更新先の版に
-合わせる。インストーラは `xrift --version` が固定版と完全一致したときだけ成功する。
+インストーラは毎回レジストリに問い合わせ、`xrift --version` がその時点で選んだ版と完全一致することを確かめる。
 `xrift --version` は HOME 配下の更新確認キャッシュ（`~/.xrift/version-cache.json`）を読み、
 新しい版があると版の前に更新通知を出力する。完全一致を守るため、版照合だけは空の一時 HOME で
 実行し、その一時 HOME は照合の成否にかかわらず削除する。利用者の `~/.xrift`（キャッシュ・
@@ -1143,7 +1142,7 @@ fallback がリンクやファイル・空でない・モードが 0500 でな�
 XRift 公式スキル（`xrift-world`・`xrift-sdk`・`xrift-public-api`）を
 `https://github.com/WebXR-JP/xrift-skills` の既定ブランチのその時点の最新版へ更新する。
 コンテナの新規作成と通常の Rebuild Container（no-cache の指定は不要）のたびに走り、
-公式スキルの版は固定しない。固定するのは取得ツール（`skills` CLI）の版だけである。
+取得には npm の公開レジストリで選んだ `skills@<最新の版>` を使う。実行時のログには CLI の版、`xrift-skills-lock.json` にはスキル本体のコミットが残る。
 
 - **置き場所:** 本体は `.agents/skills/<name>/`、Claude Code 用のリンクは
   `.claude/skills/<name>`（`../../.agents/skills/<name>` への相対リンク）。取得した版の記録は
@@ -2266,7 +2265,7 @@ Dev Container では `install_beforehand.bash` が `gomi` を `~/.local/bin/gomi
 エージェントは AGENTS.md「一時ファイル・ディレクトリの削除」に従い、`rm` の代わりに `gomi` を使う。
 `gomi` はゴミ箱の中身・設定・ログを HOME に書くため、自分で `mktemp -d` で作った一時ディレクトリの後片付けには使わず、agent-runner が起動した担当など書き込みの範囲を指示された担当も使わない。
 
-- **版の更新:** `.devcontainer/install-gomi.bash` の `GOMI_VERSION` で版を固定する。更新する版の上流リリースにある `gomi_<版>_checksums.txt` で `gomi_Linux_x86_64.tar.gz` の SHA-256 を確認し、`.devcontainer/install-gomi.bash` の `GOMI_VERSION` と `GOMI_ARCHIVE_SHA256` を更新する。`mktemp -d` で作った一時ディレクトリを `tmpdir` に設定し、リポジトリのルートで `env HOME="$tmpdir" bash .devcontainer/install-gomi.bash` を実行して導入できることを確かめる。
+- **版の更新:** コンテナの作成・リビルドと `bash .devcontainer/install-gomi.bash` の実行時に GitHub の最新正式リリースを取得する。同じリリースの `gomi_<版>_checksums.txt` と照合してから Linux x86_64 アーカイブを展開する。取得・照合に失敗すると導入は停止する。
 - **ゴミ箱の場所:** `~/.local/share/Trash` はコンテナ内にあり、コンテナを再構築すると消える。`/workspaces/agent-workspace` はゴミ箱とは別のデバイスにあるため、ワークスペース内のファイルはゴミ箱にコピーしてから元を削除する。大きなディレクトリを移すと時間とディスク容量を使う。
 - **`rm` との違い:** `-i` を付けても確認は表示されず、`-r` を付けなくてもディレクトリを中身ごと移す。実行前に対象のパスと、それがファイルかディレクトリかを確かめる。
 - **復元:** `gomi -b` の TUI で対象を選んで戻す。TUI を使えない場合は、ゴミ箱の `info/<名前>.trashinfo` にある `Path=` の値を URL デコードして元のパスを確かめる。元のパスにファイル・ディレクトリ・リンク（壊れたリンクを含む）があれば、そこには戻さない。`gomi -b` で別名を付けるか、利用者が別の復元先を決める。元のパスに何もなければ、`mv -nT -- "<files/名前>" "<元のパス>"` の各引数に実際のパスを指定して戻す。`mv -n` は上書きを見送っても終了コード 0 を返すことがあるので、元のパスに復元された項目があり、`files/<名前>` が無くなったことを確かめてから、利用者が対応する `info/<名前>.trashinfo` を削除する。

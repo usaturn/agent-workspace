@@ -17,6 +17,24 @@ NAME_PATTERN = r"[a-z0-9][a-z0-9-]*"
 RepoSlug = Annotated[str, StringConstraints(pattern=rf"^{REPO_PATTERN}$")]
 ProjectName = Annotated[str, StringConstraints(pattern=rf"^{NAME_PATTERN}$")]
 SetupArgv = Annotated[list[Annotated[str, StringConstraints(min_length=1)]], Field(min_length=1)]
+# PR のチェック一覧に出る名前（check run の name、commit status の context）。前後の空白・空白だけを拒否する
+CheckName = Annotated[str, StringConstraints(pattern=r"^\S(?:.*\S)?$")]
+RequiredChecks = Annotated[list[CheckName], Field(min_length=1)]
+LocalVerify = Annotated[str, StringConstraints(min_length=1)]
+
+
+def _check_required(required: list[str] | None, local_verify: str | None, ci_required: bool) -> None:
+    """required_checks と local_verify の組み合わせを検査する。"""
+    if required is None:
+        if local_verify is not None:
+            raise ValueError("local_verify は required_checks があるときだけ書ける")
+        return
+    # 照合は完全一致だが、登録時は大文字と小文字だけ違う名前も重複とみなす
+    folded = [name.casefold() for name in required]
+    if len(set(folded)) != len(folded):
+        raise ValueError("required_checks の名前が重複している（大文字と小文字は区別しない）")
+    if not ci_required:
+        raise ValueError("required_checks を書いた登録は ci_required = true にする")
 
 
 class _Strict(BaseModel):
@@ -27,6 +45,15 @@ class WorkspaceSection(_Strict):
     repo: RepoSlug
     verify: str = Field(min_length=1)
     ci_required: bool = True
+    # マージ前に成功を求めるチェックの名前。書いた登録は、ローカルの全件検証の成功記録の代わりにこれを求める
+    required_checks: RequiredChecks | None = None
+    # CI に移していない工程だけを実行するコマンド。required_checks があるときだけ書ける
+    local_verify: LocalVerify | None = None
+
+    @model_validator(mode="after")
+    def _required_checks(self) -> Self:
+        _check_required(self.required_checks, self.local_verify, self.ci_required)
+        return self
 
 
 class ProjectSection(_Strict):
@@ -41,6 +68,10 @@ class ProjectSection(_Strict):
     auto_prepare: bool = True
     # Dev Container の作成時（python -m tools.workspace prepare）に、clone の root で順に実行する argv
     setup: list[SetupArgv] = Field(default_factory=list[list[str]])
+    # マージ前に成功を求めるチェックの名前。書いた登録は、ローカルの全件検証の成功記録の代わりにこれを求める
+    required_checks: RequiredChecks | None = None
+    # CI に移していない工程だけを実行するコマンド。required_checks があるときだけ書ける
+    local_verify: LocalVerify | None = None
 
     @field_validator("path")
     @classmethod
@@ -55,6 +86,11 @@ class ProjectSection(_Strict):
     def _upstream_is_another_repo(self) -> Self:
         if self.upstream is not None and self.upstream.casefold() == self.repo.casefold():
             raise ValueError("upstream が repo と同じ（大文字と小文字は区別しない）")
+        return self
+
+    @model_validator(mode="after")
+    def _required_checks(self) -> Self:
+        _check_required(self.required_checks, self.local_verify, self.ci_required)
         return self
 
 
@@ -94,6 +130,8 @@ class Entry:
     setup: tuple[tuple[str, ...], ...] = ()
     upstream: str | None = None
     auto_prepare: bool = True
+    required_checks: tuple[str, ...] = ()
+    local_verify: str | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -107,6 +145,8 @@ class Entry:
             "rules": None if self.rules is None else str(self.rules),
             "upstream": self.upstream,
             "auto_prepare": self.auto_prepare,
+            "required_checks": list(self.required_checks),
+            "local_verify": self.local_verify,
             # path に Git の checkout があるか。origin の一致と setup の完了は確かめない
             "cloned": (self.path / ".git").exists(),
         }
@@ -128,6 +168,15 @@ class Registry:
         """一覧に無いリポジトリは CI を必須として扱う。"""
         entry = self.find_repo(repo)
         return True if entry is None else entry.ci_required
+
+    def required_checks(self, repo: str) -> tuple[str, ...]:
+        """一覧に無いリポジトリ・書いていない登録は空。"""
+        entry = self.find_repo(repo)
+        return () if entry is None else entry.required_checks
+
+    def local_verify(self, repo: str) -> str | None:
+        entry = self.find_repo(repo)
+        return None if entry is None else entry.local_verify
 
 
 def parse_registry(text: str) -> RegistryFile:
@@ -167,6 +216,8 @@ def load_registry(path: Path | None = None) -> Registry:
             workspace.ci_required,
             False,
             None,
+            required_checks=tuple(workspace.required_checks or ()),
+            local_verify=workspace.local_verify,
         )
     ]
     for name, project in parsed.projects.items():
@@ -183,6 +234,8 @@ def load_registry(path: Path | None = None) -> Registry:
                 tuple(tuple(argv) for argv in project.setup),
                 upstream=project.upstream,
                 auto_prepare=project.auto_prepare,
+                required_checks=tuple(project.required_checks or ()),
+                local_verify=project.local_verify,
             )
         )
     return Registry(source, tuple(entries))
