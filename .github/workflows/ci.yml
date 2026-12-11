@@ -17,13 +17,15 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           python-version: "3.14"
-      # 定期掃除のテストは zsh を、Vertex ランチャーのテストは Pi と実際の bubblewrap を使う。
+      # 定期掃除のテストは zsh を、Herdr 移行のテストは ripgrep を使う。
+      # Vertex ランチャーのテストには Pi と bubblewrap が必要。
       - name: Install shell tools for workspace tests
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap zsh
+          sudo apt-get install --yes --no-install-recommends bubblewrap ripgrep zsh
           zsh --version
           bwrap --version
+          rg --version
       - name: Install Pi for launcher tests
         run: |
           pi_prefix="$RUNNER_TEMP/workspace-pi"
