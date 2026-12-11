@@ -57,6 +57,40 @@ PY
 repo = "usaturn/maatlog"
 verify = "./scripts/ci/verify.sh"
 ci_required = true
+required_checks = ["verify (full)", "verify (minimum)", "verify (latest)"]
+# CI の verify には Gitleaks が無く、tests/integration/test_public_repository.py の
+# requires_gitleaks（skipif の印）のテストが skip される。それだけをローカルで実行し、
+# 通過が 1 件以上・skip が 0 件であることを確かめる（Gitleaks が無ければ失敗する）
+local_verify = '''
+command -v gitleaks >/dev/null || { echo "gitleaks が見つからない" >&2; exit 1; }
+set -e
+uv sync --locked --all-groups
+uv run --no-sync python - <<'PY'
+import sys
+
+import pytest
+
+
+class Results:
+    def __init__(self):
+        self.passed = 0
+        self.skipped = 0
+
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call" and report.passed:
+            self.passed += 1
+        if report.skipped:
+            self.skipped += 1
+
+
+results = Results()
+status = pytest.main(["-rs", "-m", "skipif", "tests/integration/test_public_repository.py"], plugins=[results])
+if status:
+    sys.exit(status)
+if results.passed == 0 or results.skipped:
+    sys.exit(f"Gitleaks のテストを確認できない（通過 {results.passed} 件、skip {results.skipped} 件）")
+PY
+'''
 release = true
 # Dev Container の作成時（python -m tools.workspace prepare）に、clone の root で順に実行する
 setup = [["uv", "run", "--locked", "playwright", "install", "--with-deps", "chromium"]]
@@ -78,6 +112,7 @@ setup = [["uv", "sync", "--locked"], ["npm", "ci"], ["git", "config", "core.hook
 repo = "usaturn/sphinx-riddle-whisper"
 verify = "./scripts/ci/verify.sh"
 ci_required = true
+required_checks = ["lint", "test", "docs", "audit-and-package", "Analyze (python)", "Analyze (javascript-typescript)", "Analyze (actions)", "zizmor", "secret-scan"]
 release = true
 setup = [["uv", "sync", "--locked", "--all-groups"], ["yarn", "install", "--immutable"]]
 
@@ -85,6 +120,7 @@ setup = [["uv", "sync", "--locked", "--all-groups"], ["yarn", "install", "--immu
 repo = "usaturn/nova-parser"
 verify = "./scripts/ci/verify.sh"
 ci_required = true
+required_checks = ["verify", "secret-scan"]
 setup = [["uv", "sync", "--locked", "--all-groups"]]
 
 # 暫定の verify。usaturn/nova に scripts/ci/verify.sh ができたら、#819 が差し替える
