@@ -200,12 +200,12 @@ uv run --project tools/devenv --locked python .agents/skills/issue-authoring/scr
   --out-dir "$DRAFT"
 ```
 
-`draft` は Issue を読むだけで、投稿しない。PR の番号なら `not_an_issue` で止まる。返った `draft`・`sha256`・`preview` を確認し、`preview.md` の全文を `draft` のパスと `sha256` とともに利用者に見せて、ターンを終える。
+`draft` は Issue を読むだけで、投稿しない。PR の番号なら `not_an_issue` で止まる。`SKILL.md` の「承認時に示す要点」に従い、評価コメントを付ける対象、目標に対する実測値と判定、判断の根拠や観測の限界を短く示して承認を待つ。
 
 - 最初の「評価して」「今すぐ投稿して」は、案の承認ではない。承認の返答を受け取るまで `publish` を実行しない
-- 案の内容を変えたら、新しい空のディレクトリに `draft` を作り直し、新しい `sha256` で改めて承認を得る
+- 案の内容を変えたら、新しい空のディレクトリに `draft` を作り直し、変更点を含む要点を示して改めて承認を得る
 - 承認の返答を受け取れない非対話の実行では、`draft` までで終え、`draft` のパス・`sha256`・尋ねたかった問いを報告する
-- `publish` は、`publish_issue.py publish --draft <直近に見せた案のディレクトリ> --sha256 <直近に見せた値>` だけを使う。直接の `gh api` の POST や `gh issue comment` で投稿しない
+- `publish` は、`publish_issue.py publish --draft <承認された案の draft.json の親ディレクトリ> --sha256 <要点提示時に控えた値>` だけを使う。直接の `gh api` の POST や `gh issue comment` で投稿しない
 - helper の出力ごとの次の操作と後片付けは、`SKILL.md` の「helper の出力ごとの次の操作」「後片付け」に従う
 
 ## 対象外

@@ -281,7 +281,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 - Claude Code の無人実行・SDK の印は、`CLAUDE_CODE_SESSION_ATTENDED=0`、または `CLAUDE_CODE_ENTRYPOINT` が `sdk` で始まること。
 - **返答を受け取れるか（`interactive`）:** `standalone` で、Claude Code の `AskUserQuestion` がツールの一覧にあり、上の印が無いときだけ `true`。Pi の単独（対話のセッションでも `pi -p` と見分けられない）と、`AskUserQuestion` の無い Claude Code（`claude -p`）は `false`。
 - 単独で指定された run を `handoff` と申告し直さない。
-- 「案を保存」と例外なしの run では、案（draft）までを作り、案のパス・`sha256`・保存した理由を報告に書く。対話の run なら、利用者が後で issue-authoring の通常の承認（preview の全文を見て返答する）で起票できる。尋ねるために run を止めない。
+- 「案を保存」と例外なしの run では、案（draft）までを作り、案のパス・`sha256`・保存した理由を報告に書く。対話の run なら、利用者が後で issue-authoring の通常の承認（保存した案の要点と全文の参照先を確認して返答する）で起票できる。尋ねるために run を止めない。
 
 #### 3. 読む記録
 
