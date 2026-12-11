@@ -25,22 +25,14 @@ Git で追跡していない資産・宣言・state（`content/`・`.resoloop/` 
 
 ## 検証・公開
 
-`repository-ownership` の関数を定義したうえで、作業 worktree の root で実行する。`set -e` のシェルに登録値を直接貼り付けると、終了コード 5 を読み替える登録では読み替えの前に止まる。登録値は次の形で `bash -c` に渡す。
+ワークスペースの [AGENTS.md「PR の検証」](../../AGENTS.md#pr-の検証) に従う。
 
-```bash
-assert_working_root reso-world-sensoji &&
-  VERIFY=$(workspace_cli show reso-world-sensoji | jq -er .verify) &&
-  bash -c "$VERIFY" </dev/null
-```
+1. push 前に作業 worktree の root で `assert_working_root reso-world-sensoji` を実行し、対象の branch にいて作業ツリーが clean であることを確認する。`git rev-parse HEAD` が返す完全な SHA を `VERIFIED_SHA` に控え、下記の秘密検査を通った同じ SHA を push する。push 前にローカルで pytest を実行する必要はない。
+2. PR の公開後は、最新 HEAD が push した SHA と一致し、GitHub Actions の必須チェック `verify` が成功したことを確認する。チェックがまだ表示されない場合や実行中の場合は待ち、失敗した場合はジョブログを調べる。追加の push をしたら、新しい HEAD で確認し直す。
 
-`projects.toml` の `verify` の値:
+CI を手元で再現するときは、作業 worktree の root で `uv run --locked pytest` を実行する。`uv.lock` に従って依存パッケージを用意し、全テストを実行する。所要時間は約 4 分。実機の起動は不要。
 
-```text
-uv run --locked pytest
-```
-
-- `uv.lock` に従って依存パッケージを用意し、全テストを実行する。テストが 0 件になった場合の終了コード 5 は成功としない。所要時間は約 4 分。オフラインの検証であり、実機での動作は保証しない。
-- GitHub Actions は無効で `ci_required = false`。ローカルで検証する。`release = false` のため `version-export` の対象外。
+`release = false` のため `version-export` の対象外。
 
 ### 公開前の秘密検査
 
@@ -49,7 +41,7 @@ uv run --locked pytest
 base に `.gitleaks.toml` が無い場合は、作業ツリーに `.gitleaks.toml`・`.gitleaksignore`（リンクを含む）が無いことを確認してから、承認済みの版の Gitleaks の既定の設定で検査する。作業ツリーにこれらのファイルがあれば停止する。base の設定を読めなかっただけの場合は「無い」と扱わない。
 
 ```bash
-# VERIFIED_SHA は正式検証に通った完全な commit SHA。
+# VERIFIED_SHA は対象と branch を照合した clean HEAD の完全な SHA。
 assert_working_root reso-world-sensoji &&
   [[ -n "${VERIFIED_SHA:-}" && ! -e .gitleaksignore && ! -L .gitleaksignore &&
      ! -e .gitleaks.toml && ! -L .gitleaks.toml ]] &&
@@ -61,7 +53,7 @@ assert_working_root reso-world-sensoji &&
   scan_commit_range "$BASE_SHA" "$SCANNED_SHA"
 ```
 
-秘密検査に通り、検査した SHA と検証済みの SHA が一致する場合だけ、その SHA を指定して feature branch に push する。
+秘密検査に通り、検査した SHA と控えた `VERIFIED_SHA` が一致する場合だけ、その SHA を指定して feature branch に push する。
 
 ## Issue の対象領域（area: ラベル）
 
