@@ -149,9 +149,9 @@
 | `required_checks` がある | `local_verify` がある場合だけ、`tools.workspace.local_verify_argv` が返す argv で実行し、成功した HEAD・argv・終了コードを記録する | 同じ PR の最新 HEAD で登録名のすべてのチェックが成功したことを確かめる |
 | `required_checks` がない | 登録の `verify` を実行する。プロファイルは登録先の規則に従う | `ci_required = true` なら従来どおり公開 CI の成功を確かめる |
 
-push に使う SHA は、必要なローカル検証が成功した commit の完全な SHA とする。ローカル工程がない登録では、対象・branch と照合した clean HEAD の完全な SHA を控える。公開時点で CI の結果が出ていない場合は未確認と記録する。HEAD が変わったら新しい HEAD で検証する。
+push に使う SHA は、必要なローカル検証が成功した commit の完全な SHA とする。ローカル工程がない登録では、対象・branch と照合した clean HEAD の完全な SHA を控える。公開時点で CI の結果が出ていない場合は未確認と記録する。HEAD が変わったら新しい HEAD で検証する。上流を向き先とする PR の完了条件は `issue-to-pr` 第 2 章に従う。
 
-本体の必須チェックは `devenv`。Dev Container に依存する 5 件は `[workspace].local_verify` で実行する。全件をローカルで再現したいときや、CI の失敗を調べるときは、以下の検証入口を使う。
+現在の本体の登録では、必須チェックは `devenv`。Dev Container に依存する 5 件は `[workspace].local_verify` で実行する。全件をローカルで再現したいときや、CI の失敗を調べるときは、以下の検証入口を使う。
 
 | 変更対象 | 登録 | worktree の基準 | 全件検証の入口 |
 |---|---|---|---|

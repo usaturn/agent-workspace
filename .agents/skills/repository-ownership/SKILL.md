@@ -199,7 +199,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
 - **編集・検証・commit の前:** ワークスペースの feature worktree root で `assert_working_root <workspace-name>` を実行する。名前は `[workspace].repo` のリポジトリ名部分である。親 main checkout 自身では編集しない。
 
-- **検証:** 本体も AGENTS.md の「PR の検証」に従う。feature worktree の root で登録の `local_verify` を実行し、PR の同じ HEAD で `devenv` の成功を確かめる。全件の再現には `./scripts/ci/verify-devenv.sh` を使う。
+- **検証:** 本体も `route_show <workspace-name>` の登録を読み、AGENTS.md の「PR の検証」で工程を選ぶ。ローカル工程の実行場所は本体の feature worktree の root とする。全件の再現には `[workspace].verify` を使う。
 
 ワークスペースの変更はパスを明示して stage する。一括の stage をしない。
 
