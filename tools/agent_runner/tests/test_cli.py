@@ -208,9 +208,9 @@ def test_cli_assignment_override_preserves_template_fallback(
         "--prompt-file",
         str(prompt),
     ]
-    assert cli.main(base) == 0
     assert cli.main([*base, "--assign", "inspect=self"]) == 0
-    assert seen == [["a"], ["self"]]
+    assert cli.main(base) == 0
+    assert seen == [["self"], ["a"]]
     assert len(capsys.readouterr().out.splitlines()) == 2
 
 

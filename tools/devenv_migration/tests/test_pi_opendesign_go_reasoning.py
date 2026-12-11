@@ -109,18 +109,7 @@ def _assistants(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [message for message in messages if message.get("role") == "assistant"]
 
 
-# Break caught: piodg not reading the extension (or the extension not renaming), so that OpenDesign
-# Go silently drops the past reasoning Pi resends under the name `reasoning`.
-def test_piodg_resends_past_reasoning_as_reasoning_content(sandbox: Sandbox, providers: FakeOpenAIProviders) -> None:
-    result = _run(["zsh", str(PIODG), "--print", "--mode", "json", "--no-session", "Task: reply with ok"], sandbox)
-    assert result.returncode == 0, result.stderr
-    assert len(providers.requests) >= 2
-    assistants = _assistants(providers.messages[0])
-    assert [message.get("reasoning_content") for message in assistants] == [THOUGHT]
-    assert all("reasoning" not in message for message in assistants)
-
-
-# Break caught: an old tier configuration silently starting children without the reasoning extension.
+# An old tier must stop before sending a request. Restoring it must also restore the wire format.
 def test_piodg_refuses_tier_config_without_the_reasoning_extension(
     sandbox: Sandbox, providers: FakeOpenAIProviders
 ) -> None:
@@ -137,7 +126,10 @@ def test_piodg_refuses_tier_config_without_the_reasoning_extension(
     config_file.write_text(json.dumps(config), encoding="utf-8")
     result = _run(args, sandbox)
     assert result.returncode == 0, result.stderr
-    assert providers.requests
+    assert len(providers.requests) >= 2
+    assistants = _assistants(providers.messages[0])
+    assert [message.get("reasoning_content") for message in assistants] == [THOUGHT]
+    assert all("reasoning" not in message for message in assistants)
 
 
 # Break caught: the installed tier configuration omitting the extension, so a child Pi silently
