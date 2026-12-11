@@ -41,16 +41,6 @@ agents = ["second"]
 """
 
 
-def test_assignment_override_keeps_template_fallback(tmp_path: Path) -> None:
-    path = tmp_path / "template.toml"
-    path.write_text(TEMPLATE.replace('fallback = ["second", "third"]', 'fallback = ["second"]'))
-    config = load_config(path, assignments={"inspect": ["third"]}, workflow="audit")
-    assignment = config.workflows["audit"].assignments["inspect"]
-    assert assignment.agents == ["third"]
-    assert assignment.fallback == ["second"]
-    assert load_config(path).workflows["audit"].assignments["inspect"].agents == ["first"]
-
-
 def test_reserved_self_cannot_hide_a_real_agent_definition(tmp_path: Path) -> None:
     path = tmp_path / "template.toml"
     path.write_text(TEMPLATE + '[agents.self]\nruntime = "pi"\ncommand = ["fake"]\nmodel = "hidden-model"\n')

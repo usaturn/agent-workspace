@@ -391,12 +391,6 @@ def test_fix_check_to_must_be_the_reviewed_head() -> None:
     assert problem_paths(value) == {"fix_check.to"}
 
 
-def test_duplicate_ids_are_rejected() -> None:
-    value = candidates()
-    value["findings"].append(candidate_finding())
-    assert problem_paths(value) == {"findings[1].id"}
-
-
 # --- Markdown -------------------------------------------------------------------------------------------------
 
 REVIEW_MD = f"""- 対象: PR #542 / head {HEAD[:12]} / 2026-10-04

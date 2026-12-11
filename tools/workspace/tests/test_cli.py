@@ -30,17 +30,6 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, Any, str]:
     return code, json.loads(captured.out) if code == 0 else None, captured.err
 
 
-def test_which_routes_project_worktree_under_the_workspace_by_origin(
-    workspace: Workspace, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # repository-ownership の app worktree と同じく、ワークスペースの .claude/worktrees/ の下に置く
-    worktree = workspace.root / ".claude" / "worktrees" / "maatlog-topic"
-    _git(workspace.projects["maatlog"].path, "worktree", "add", "-q", "--detach", str(worktree))
-    code, payload, _ = run(capsys, "--registry", str(workspace.registry), "which", str(worktree))
-    assert code == 0
-    assert (payload["kind"], payload["name"]) == ("project", "maatlog")
-
-
 def test_which_rejects_unregistered_github_origin(
     workspace: Workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

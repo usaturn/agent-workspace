@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import subprocess
@@ -94,11 +95,10 @@ def test_route_of_routes_a_project_worktree_under_the_workspace(ownership_fixtur
     )
     snippet = extract_route_check(read(SKILL))
     target = shlex.quote(str(worktree))
-    result = run_snippet(
-        ownership_fixture, snippet, f"route_of {target} | jq -r .name\ncd -- {target} && route_of | jq -r .name"
-    )
+    result = run_snippet(ownership_fixture, snippet, f"route_of {target} && cd -- {target} && route_of")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split() == ["maatlog", "maatlog"]
+    routes = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [(route["kind"], route["name"]) for route in routes] == [("project", "maatlog")] * 2
 
 
 def test_app_worktree_path_stays_outside_the_registered_clone(ownership_fixture: Workspace) -> None:
