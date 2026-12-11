@@ -1,4 +1,4 @@
-# 本体（ワークスペース）の型検査の設定。検証スクリプトと個別実行は `ty check --config-file ty.toml` で明示する。
+# 本体（ワークスペース）の型検査の設定。検証スクリプトは `ty check --config-file ty.toml`、個別実行はさらに `-c 'src.include = ["**"]'` を付ける。
 [environment]
 python-version = "3.14"
 python = "./tools/devenv/.venv"
@@ -34,7 +34,7 @@ respect-type-ignore-comments = false
 [terminal]
 error-on-warning = true
 
-# 全件検査では src.exclude で外れる eval fixture を直接指定しても失敗しないよう、全規則を無視する。
+# eval fixture のファイルを個別実行で直接渡しても規則の診断を出さないよう、全規則を無視する（構文エラーは報告する）。全件検査では src.exclude で外れる。
 [[overrides]]
 include = [".agents/skills/*/evals/fixtures/**"]
 
