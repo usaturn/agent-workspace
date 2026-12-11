@@ -90,12 +90,15 @@ SCANNED_SHA="$(scan_before_push nova-parser <base-remote> <base-branch>)" && [[ 
   && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
 ```
 
-`projects.toml` は `ci_required = true` で、ワークスペースの CI 免除（`ci_required = false`）は適用しない。公開 PR では、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。各チェックの役割は次のとおり。
+`projects.toml` は `ci_required = true` で、ワークスペースの CI 免除（`ci_required = false`）は適用しない。`required_checks` に登録しているのは `verify` のみで、公開 PR の最新 HEAD で成功したことを確かめる。
 
 - `verify`: workflow `ci`（`.github/workflows/ci.yml`）のジョブ。`pull_request` で `./scripts/ci/verify.sh` を実行する（usaturn/nova-parser#38）
-- `secret-scan`: workflow `secret-scan`（`.github/workflows/secret-scan.yml`）のジョブ。`pull_request_target` で動き、base の workflow の定義と `.gitleaks.toml` で PR の commit を検査する（usaturn/nova-parser#36）
 
-2026-10-18 に取得した時点では、nova-parser に ruleset も branch protection もなく、GitHub 側ではどちらのチェックも必須ではなかった。必須チェックへの追加はリポジトリの設定で、利用者が行う（手順は usaturn/nova-parser#38 の完了のコメント）。ワークスペースでは `tools/workspace/checks.py` が登録した名前を完全一致で照合する。チェックが付かない場合は待機し、`SKIPPED` などは失敗として扱う。
+workflow `secret-scan`（`.github/workflows/secret-scan.yml`、usaturn/nova-parser#36）は、PR では `pull_request_target` だけで起動する。nova-parser にはこのイベントを許可する Actions のポリシーがなく、2026 年 12 月からの GitHub の既定の制限で PR では起動しない。PR の HEAD に `secret-scan` が付かず、登録するとワークスペースの判定が待機のままになるため、`required_checks` には登録しない。
+
+`required_checks` に追加するのは、利用者が `.github/workflows/secret-scan.yml` に限って `pull_request_target` を許可するポリシー（sphinx-riddle-whisper のポリシー `29607` と同じ形）を設定し、実際の PR の最新 HEAD で `secret-scan` の成功を確かめた後とする。それまでは、上記の手順で行う push 前のローカルの秘密検査と、`main` への push で動く `secret-scan` で検査する。
+
+2026-10-18 に取得した時点では、nova-parser に ruleset も branch protection もなく、GitHub 側で `verify` は必須ではなかった。GitHub 側の必須チェックへの追加は利用者が行う（手順は usaturn/nova-parser#38 の完了のコメント）。ワークスペースでは `tools/workspace/checks.py` が `verify` などの登録名を完全一致で照合する。登録したチェックが付かない場合は待機し、`SKIPPED` などは失敗として扱う。
 
 ## nova-parser から移した開発手順
 

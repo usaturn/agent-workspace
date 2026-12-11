@@ -120,7 +120,9 @@ setup = [["uv", "sync", "--locked", "--all-groups"], ["yarn", "install", "--immu
 repo = "usaturn/nova-parser"
 verify = "./scripts/ci/verify.sh"
 ci_required = true
-required_checks = ["verify", "secret-scan"]
+# secret-scan は PR では pull_request_target だけで起動し、許可ポリシーが無いため 2026-12 からの
+# 既定の制限で起動しない。登録の条件は .agents/projects/nova-parser.md に書く
+required_checks = ["verify"]
 setup = [["uv", "sync", "--locked", "--all-groups"]]
 
 # 暫定の verify。usaturn/nova に scripts/ci/verify.sh ができたら、#819 が差し替える
