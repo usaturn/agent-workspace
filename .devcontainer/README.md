@@ -641,16 +641,9 @@ uv はハードリンクを作れず、既定のフォールバックでファ�
 
 Dev Container に次のツールを入れる。
 
-- **.NET SDK**: `ghcr.io/devcontainers/features/dotnet:2` が、`10.0.2xx` の最新、
-  `10.0` 系の最新の順に入れる。前者は上流の `global.json`（`10.0.201`、
-  `rollForward: latestPatch`）が指定する feature band に合わせるため、後者は
-  .NET 10 で動かすもの（source からビルドした ResoLoop、ResoLoop のテスト）に
-  10.0 系の最新を使うためである。
-  `/usr/bin/dotnet` は `/usr/share/dotnet/dotnet` へのシンボリックリンクである。
-- **.NET 11 ランタイム**（#1373）: 同じ feature の `dotnetRuntimeVersions` で、
-  .NET 11 のランタイムだけを入れる。Resonite 2026.11.24.1272 以降の managed DLL は
-  .NET 11 を参照し、Flux-SDK はそれを実行用に読み込むので、.NET 10 のランタイムでは読めない。
-  SDK は足さないので、`dotnet` が選ぶ SDK は変わらない。
+- **.NET SDK**: `ghcr.io/devcontainers/features/dotnet:2` が `10.0.2xx`、10.0 系の最新、`11.0.1xx` の順に入れる。
+  Flux-SDK 1.11 対応版の ResoLoop は `global.json` で 11.0.1xx を選ぶ。以前の ref は 10.0.2xx でビルドできる。
+  11.0.1xx SDK に付属する .NET 11 ランタイムで Flux-SDK と Resonite の managed DLL を読み込む。
 - **Blender**: Dev Container のイメージ（`.devcontainer/Dockerfile`）で、Ubuntu の apt から `blender`、`python3-numpy`、
   `libegl1`、`libgl1` を入れる（#1509）。パッケージ集合の定義は Dockerfile だけにある。
   Docker の build キャッシュが層を再利用するので、2 回目以降のリビルドでは取得しない。
@@ -665,16 +658,11 @@ Dev Container に次のツールを入れる。
   `RLoop.Cli.csproj` の `Version` のままにする。
   `/usr/local/bin/resoloop` は、`~/.dotnet/tools/resoloop` を
   `DOTNET_ROLL_FORWARD=LatestMajor` で起動するラッパーである。
-- **Flux-SDK**: 導入のたびに NuGet.org で `Papaltine.FluxSDK` の最新正式版を選び、.NET 10 SDK から `--framework net11.0` を指定して global tool に入れる。
+- **Flux-SDK**: 導入のたびに NuGet.org で `Papaltine.FluxSDK` の最新正式版を選び、`--framework net11.0` を指定して global tool に入れる。
   `/usr/local/bin/flux-sdk` は、`~/.dotnet/tools/flux-sdk` を同じく
   `DOTNET_ROLL_FORWARD=LatestMajor` で起動するラッパーである。
 
-どちらの global tool も `net10.0` 向けで、`LatestMajor` は入っている最新のメジャー版
-（.NET 11）のランタイムを選ぶ。.NET 11 が無いコンテナでは .NET 10 で動く。
-環境変数は子プロセスに引き継がれるので、ResoLoop が起動する Flux-SDK も .NET 11 で動く。
-コンテナ全体には設定しない（SDK やほかの .NET のツールまで .NET 11 に移るため）。
-source からビルドした ResoLoop（`.agents/projects/resoloop.md`）で .NET 11 版の
-managed DLL を読む作業では、`DOTNET_ROLL_FORWARD=LatestMajor` を付けて起動する。
+Flux-SDK 1.11.0 とこれに対応した ResoLoop のソース版は `net11.0` を対象とする。公開版 ResoLoop 0.2.0 は `net10.0` 向けで、ラッパーから起動すると `DOTNET_ROLL_FORWARD=LatestMajor` を引き継いで .NET 11 の managed DLL を読み込める。
 
 このツール一式の起動に必要な環境変数は `HOME` と `PATH` だけで、agent runner の `env` は
 変えない。.NET は既定の `/usr/share/dotnet` にあるので `DOTNET_ROOT` は渡さなくてよい。
@@ -777,7 +765,7 @@ dotnet --list-runtimes
 (cd "$(mktemp -d)" && /usr/local/bin/resoloop flux node search DynamicImpulse --refresh --json)
 ```
 
-- `dotnet --list-sdks` に `10.0.2xx` が残り、`dotnet --list-runtimes` に
+- `dotnet --list-sdks` に `10.0.2xx` と `11.0.1xx` があり、`dotnet --list-runtimes` に
   `Microsoft.NETCore.App 11.0.x` が出る。
 - `doctor` は終了コードも `ready` の行も managed DLL の読み込みの成否を表さない
   （`resonite-managed-data` は必須の確認ではない）。`[pass] resonite-managed-data:` の
