@@ -112,7 +112,7 @@ pi --skill /absolute/path/to/nova-checkout/.agents/skills
 
 ## 公開前の秘密検査
 
-commit 後・push 前に、`repository-ownership` の `scan_before_push nova <base-remote> <base-branch>` を実行する。base の `.gitleaks.toml` と、Dev Container に導入済みの approved pin の Gitleaks で、未公開の commit を検査する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。関数の定義と `TOOL_ROOT` は、`repository-ownership` の route check のブロックと同じ Bash 呼び出しで設定する。
+commit 後・push 前に、`repository-ownership` の `scan_before_push nova <base-remote> <base-branch>` を実行する。base の `.gitleaks.toml` と、Dev Container に導入済みの Gitleaks で、未公開の commit を検査する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。関数の定義と `TOOL_ROOT` は、`repository-ownership` の route check のブロックと同じ Bash 呼び出しで設定する。
 
 検査に成功したときだけ、検査した commit の SHA が標準出力に出る。その SHA をそのまま、自分が作った新しい feature branch に push する。検査の後に変わった HEAD を push しない。検出・設定の取得・scanner の失敗を成功扱いしない。
 

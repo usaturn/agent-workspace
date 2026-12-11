@@ -19,7 +19,6 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "publish_issue.py"
 REPO = "usaturn/agent-workspace"
 ISSUE = 871
-FAKE_VERSION = "0.0.0-test"
 
 # 偽の Gitleaks 本体。検出される形の文字列をソースに書かないよう、見本の目印は実行時に連結して作る
 FAKE_GITLEAKS = """
@@ -28,9 +27,6 @@ import sys
 from pathlib import Path
 
 args = sys.argv[1:]
-if args[:1] == ["version"]:
-    print({version!r})
-    raise SystemExit(0)
 source = Path(args[1])
 report = Path(args[args.index("--report-path") + 1])
 silent = {silent!r}
@@ -59,7 +55,7 @@ def fake_gitleaks(pub: Any, directory: Path, *, silent: bool) -> Any:
     """`silent=True` は、見本（canary）を検出せず終了コード 0 で空のレポートを書く偽の Gitleaks。"""
     directory.mkdir(parents=True)
     body = directory / "gitleaks_body.py"
-    body.write_text(FAKE_GITLEAKS.format(version=FAKE_VERSION, silent=silent), encoding="utf-8")
+    body.write_text(FAKE_GITLEAKS.format(silent=silent), encoding="utf-8")
     # shebang の長さの上限を避けるため、短い sh のラッパーから実行する
     wrapper = directory / "gitleaks"
     wrapper.write_text(
@@ -67,9 +63,7 @@ def fake_gitleaks(pub: Any, directory: Path, *, silent: bool) -> Any:
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
-    pin = directory / "install-gitleaks.bash"
-    pin.write_text(f'readonly GITLEAKS_VERSION="{FAKE_VERSION}"\n', encoding="utf-8")
-    return pub.Scanner(binary=str(wrapper), pin_file=pin)
+    return pub.Scanner(binary=str(wrapper))
 
 
 def issue_json(number: int, *, title: str, body: str | None, labels: Sequence[str] = ()) -> dict[str, Any]:

@@ -32,7 +32,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePath
 from typing import Any, Literal, NoReturn, Protocol, Self, cast
@@ -51,7 +51,6 @@ MESSAGE_LIMIT = 500
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 REFERENCE = re.compile(r"(?:(?P<repo>[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)#)?(?P<number>[1-9][0-9]*)")
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
-PIN_LINE = re.compile(r'^readonly GITLEAKS_VERSION="(?P<version>[^"]+)"$', re.MULTILINE)
 COMMENT_OPEN = re.compile(r"^ {0,3}<!--")
 KNOWN_COMMENT = re.compile(r"^ {0,3}<!-- (?:issue-format:|planning-parallel-issues(?::| board:))")
 OK_STATUSES = frozenset({"draft_saved", "published", "already_published"})
@@ -129,10 +128,9 @@ def run_process(args: Sequence[str], *, input_text: str | None = None) -> subpro
 
 @dataclass(frozen=True)
 class Scanner:
-    """秘密情報の検査。``binary`` は Gitleaks の実行ファイル、``pin_file`` は版を定義するファイル。"""
+    """セットアップ時に検証した Gitleaks で秘密情報を検査する。"""
 
-    binary: str = "gitleaks"
-    pin_file: Path = ROOT / ".devcontainer/install-gitleaks.bash"
+    binary: str = field(default_factory=lambda: str(Path.home() / ".local/bin/gitleaks"))
     timeout: float = 120.0
 
 
@@ -488,13 +486,6 @@ def _scan_failed(reason: str) -> _Stop:
     return _Stop({"status": "scan_failed", "reason": reason})
 
 
-def _pinned_version(pin_file: Path) -> str:
-    matched = PIN_LINE.search(pin_file.read_text(encoding="utf-8"))
-    if matched is None:
-        raise ValueError("no GITLEAKS_VERSION line")
-    return matched["version"]
-
-
 def _scan_environment() -> dict[str, str]:
     env = dict(os.environ)
     for name in REMOVED_ENV:
@@ -541,7 +532,7 @@ def _evaluate_report(report: Path, names: Mapping[str, str]) -> list[dict[str, o
     return findings
 
 
-def _scan_in(work: Path, items: Sequence[tuple[str, str]], scanner: Scanner, version: str) -> None:
+def _scan_in(work: Path, items: Sequence[tuple[str, str]], scanner: Scanner) -> None:
     source = work / "source"
     source.mkdir(mode=0o700)
     names: dict[str, str] = {}
@@ -554,21 +545,6 @@ def _scan_in(work: Path, items: Sequence[tuple[str, str]], scanner: Scanner, ver
     _write_exclusive(ignore, b"")
     report = work / "report.json"
     env = _scan_environment()
-    try:
-        reported = subprocess.run(
-            [scanner.binary, "version"],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=scanner.timeout,
-            env=env,
-            cwd=work,
-            check=False,
-        )
-    except OSError, subprocess.SubprocessError:
-        raise _scan_failed("scanner_unavailable") from None
-    if reported.returncode != 0 or reported.stdout.strip() != version:
-        raise _scan_failed("version_mismatch")
     argv = [
         scanner.binary,
         "dir",
@@ -608,13 +584,9 @@ def _scan_in(work: Path, items: Sequence[tuple[str, str]], scanner: Scanner, ver
 
 def _scan(items: Sequence[tuple[str, str]], scanner: Scanner) -> None:
     """送る文字列（対象名と内容）を検査する。検出は ``secret_detected``、検査の失敗は ``scan_failed``。"""
-    try:
-        version = _pinned_version(scanner.pin_file)
-    except OSError, UnicodeError, ValueError:
-        raise _scan_failed("pin_unreadable") from None
     work = Path(tempfile.mkdtemp(prefix="issue-authoring-scan-"))
     try:
-        _scan_in(work, items, scanner, version)
+        _scan_in(work, items, scanner)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

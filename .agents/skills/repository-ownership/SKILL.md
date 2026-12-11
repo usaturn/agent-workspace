@@ -155,7 +155,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 
 - **公開前の秘密検査:** プロジェクトの規則が base の `.gitleaks.toml` を使う CI を指定する場合、commit 後・push 前に `scan_before_push <name> <base-remote> <base-branch>` を実行する。`issue-to-pr` の run では `$RECORD_SESSION/base.json` の `remote`・`branch`、既存の PR に push する場合はその PR の base（`baseRefName`）とそれを持つ remote、それ以外は PR の向き先にする branch とそれを持つ remote を指定する。`origin` の `main` は両方の引数を省いてよい。
 
-  push の後に公開 CI が検出しても、push で公開した秘密情報は取り消せない。導入済みの approved pin の Gitleaks を使い、CI と同じ base の設定（base の commit の `.gitleaks.toml`）で、base の commit から HEAD までの commit を検査する。remote や branch が無い、fetch が失敗する、出力から SHA を確定できないなどの理由で base を解決できない場合や、設定を取得できない場合は止まる。マージ commit で入った内容（競合の解消や、マージのときに足した変更）も検査する。作業ツリーや環境変数の設定、inline allow コメントで検査を緩めず、`.gitleaksignore` があれば止まる。base の設定が無い登録先はこの関数を流用せず、その規則の検査手順（`scan_commit_range` を使う）に従う。検出や scanner の失敗を成功扱いしない。
+  push の後に公開 CI が検出しても、push で公開した秘密情報は取り消せない。導入済みの Gitleaks を使い、CI と同じ base の設定（base の commit の `.gitleaks.toml`）で、base の commit から HEAD までの commit を検査する。remote や branch が無い、fetch が失敗する、出力から SHA を確定できないなどの理由で base を解決できない場合や、設定を取得できない場合は止まる。マージ commit で入った内容（競合の解消や、マージのときに足した変更）も検査する。作業ツリーや環境変数の設定、inline allow コメントで検査を緩めず、`.gitleaksignore` があれば止まる。base の設定が無い登録先はこの関数を流用せず、その規則の検査手順（`scan_commit_range` を使う）に従う。検出や scanner の失敗を成功扱いしない。
 
   検査する差分は `scan_commit_range` が作る。git の属性（`-diff`・`binary`・textconv）や `core.bigFileThreshold`・`color.diff` の設定で差分を省かず、バイナリ扱いのファイルも文字として検査するので、公開 CI が検査しないものを検出して止まることがある。git log が失敗するか stderr に何か出力したら止まる（Gitleaks はどちらの場合も検出なしで 0 を返す）。`GIT_TRACE` などの診断の出力や設定の警告でも止まるので、外すか直してからやり直す。commit メッセージだけにある秘密情報は検査しない（公開 CI も同じ）。手順を省く、ローカルの git や Gitleaks を差し替える、といった意図的な回避は防がない。
 

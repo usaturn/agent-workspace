@@ -182,7 +182,7 @@ ensure_user_writable_dir() {
     [ -w "$dir" ]
 }
 
-install_pinned_gitleaks() {
+install_gitleaks() {
     bash "${WORKSPACE_ROOT}/.devcontainer/install-gitleaks.bash" || return 1
 }
 
@@ -325,7 +325,7 @@ step "Installing the Codex CLI"
 if ! npm install -g @openai/codex@latest; then
     fail "Codex CLI installation failed."
 fi
-# XRift CLI（ワールド・アバターのアップロード用）は固定版で導入する（#1203）。
+# XRift CLI（ワールド・アバターのアップロード用）はnpm の latest から導入する。
 # 取得や版照合の失敗はコンテナ作成を止めない: warn で吸収して後続の prepare を続ける。
 # 進捗番号は増やさず、この npm 導入区画に 1 ブロックだけ置く。再実行は単体スクリプト。
 if ! bash .devcontainer/install-xrift.bash; then
@@ -888,7 +888,7 @@ step "Placing the Herdr helper scripts in ~/bin"
 # 各エージェントは PATH 上の herdr-agent-task（拡張子なし）を呼ぶ。
 # zshrc.txt がシェル起動のたびに間引いて呼ぶための実体も ~/bin に置く（#146）。
 # if ! ( set -e; ... ) では条件式の内側で errexit が無効になるため、
-# install_pinned_gitleaks と同じく関数内の || return 1 で失敗を伝える。
+# install_gitleaks と同じく関数内の || return 1 で失敗を伝える。
 place_herdr_helpers() {
     mkdir -p "${HOME}/bin" || return 1
     cp .devcontainer/herdr-git-status.bash "${HOME}/bin/herdr-git-status.bash" || return 1
@@ -926,12 +926,12 @@ if ! bash .devcontainer/cleanup-workspace.bash "${cleanup_args[@]}"; then
     warn "Workspace cleanup reported a problem; continuing."
 fi
 
-step "Installing the pinned Gitleaks"
-if ! install_pinned_gitleaks; then
+step "Installing Gitleaks"
+if ! install_gitleaks; then
     fail "Gitleaks installation failed."
 fi
 
-step "Installing the pinned gomi"
+step "Installing gomi"
 if ! bash "${WORKSPACE_ROOT}/.devcontainer/install-gomi.bash"; then
     fail "gomi installation failed."
 fi
