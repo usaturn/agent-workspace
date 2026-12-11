@@ -96,7 +96,8 @@
 - ユーザの指示なしに commit しない。ただし `.claude/worktrees/` または `/tmp/` 配下の worktree branch では commit と PR 作成を許可する
 - `superpowers:executing-plans` または `superpowers:subagent-driven-development` で更新するときは、worktree で commit し、PR まで作成する
 - route check が `kind=workspace`（`usaturn/agent-workspace`）の PR 新規作成・本文更新は、Issue 経由・Issue 無しの直接作成とも `pr-authoring`（`.agents/skills/pr-authoring/SKILL.md`）を使い、`.agents/pr-format.md` の render/check を通した本文を既存の公開手順へ渡す。登録プロジェクトには適用せず、そのプロジェクトの既存手順に従う。公開権限・競合確認・検証・マージ条件は変えない
-- `projects.toml` で `ci_required = false` の登録先は CI の確認が不要。ワークスペース自身は料金の問題で CI を停止している。それ以外の登録先の PR は、公開 CI の green を省略しない（`version-export` の CI green ゲートを含む）
+- `projects.toml` で `ci_required = false` の登録先は CI の確認が不要。`ci_required = true` の登録先は、PR の最新 HEAD で公開 CI の成功を確かめる。`required_checks` がある場合は「PR の検証」に従う（`version-export` の CI green ゲートを含む）
+- CI 移行の親 Issue #1525 の子は、その子が CI を再開・追加する対象が本体・`hand-deck-world01`・`hand-deck-kit01`・`reso-world-slum`・`reso-world-sensoji` のいずれかで、Actions が無効な場合に限り、`gh api` で Actions を有効化してよい。有効化の前後に対象リポジトリの `actions/permissions` を取得して記録する。
 - デプロイとプロビジョニングは人間が行う。例外として、`projects.toml` で `release = true` の登録先を `version-export` でリリースする場合に限り、そのリポジトリとワークスペースでの PR マージ、そのリポジトリへの push・`v*` タグ push・GitHub Release 作成を許可する。また、`repo-create` スキルの手順で usaturn 配下に新しいリポジトリを作る場合に限り、リポジトリの作成・Actions の無効化・初回 commit の `main` への push を許可する
 - `repo-register` スキル（`.agents/skills/repo-register/SKILL.md`）が作った登録の PR に限り、PR の差分が `projects.toml` の登録の 1 節と `.agents/projects/<name>.md` の 1 ファイルだけで、その head で `./scripts/ci/verify-devenv.sh` が通ったときは、同スキルが `main` をその head へ fast-forward で進めて PR をマージし、main worktree を `origin/main` へ更新して `prepare <name>` を実行してよい。条件を満たさなければマージせず、PR の URL を報告して止まる。ほかの PR のマージ、既存の登録の変更には広げない。
 
@@ -139,14 +140,27 @@
 - Agent はワークスペースの checkout から起動し、`repository-ownership` で変更対象を決める。選んだ登録先の作業対象 root へ移って検証する。変更用 worktree は、その登録先の `origin/main` から作成する
 - working root で `git rev-parse --show-toplevel` と route check（`which`）の結果を確認する。変更対象と一致しない場合、または登録先が決まらない場合は検証を開始せず、正しい root を確認する
 
-| 変更対象 | 登録 | worktree の基準 | 検証入口 |
+### PR の検証
+
+作業先を照合したら、ワークスペースの `projects.toml` にある対象リポジトリの登録を読む。初回の push、修正後の push、base を取り込んだ後の push に同じ規則を適用する。
+
+| 登録 | push 前に作業 worktree の clean HEAD で行う検証 | PR の公開後 |
+|---|---|---|
+| `required_checks` がある | `local_verify` がある場合だけ、`tools.workspace.local_verify_argv` が返す argv で実行し、成功した HEAD・argv・終了コードを記録する | 同じ PR の最新 HEAD で登録名のすべてのチェックが成功したことを確かめる |
+| `required_checks` がない | 登録の `verify` を実行する。プロファイルは登録先の規則に従う | `ci_required = true` なら従来どおり公開 CI の成功を確かめる |
+
+push に使う SHA は、必要なローカル検証が成功した commit の完全な SHA とする。ローカル工程がない登録では、対象・branch と照合した clean HEAD の完全な SHA を控える。公開時点で CI の結果が出ていない場合は未確認と記録する。HEAD が変わったら新しい HEAD で検証する。
+
+本体の必須チェックは `devenv`。Dev Container に依存する 5 件は `[workspace].local_verify` で実行する。全件をローカルで再現したいときや、CI の失敗を調べるときは、以下の検証入口を使う。
+
+| 変更対象 | 登録 | worktree の基準 | 全件検証の入口 |
 |---|---|---|---|
 | ワークスペース | `[workspace]` | ワークスペースの `origin/main` | `[workspace]` の `verify`（`./scripts/ci/verify-devenv.sh`） |
 | アプリ | `[projects.<name>]` | 登録された clone の `origin/main` | `[projects.<name>]` の `verify`。選び方は `.agents/projects/<name>.md` |
 
 ### 環境側の検証
 
-- 親 worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`tools/workspace`・`tools/review_eval`・`.agents` の lint・型検査・テストを実行する
+- 本体の全件検証を再現するには、対象の worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`tools/workspace`・`tools/review_eval`・`.agents` の lint・型検査・テストを実行する
 - 収集対象や件数の確認には、同じ親 worktree root で次を使う。件数は固定しない。この収集コマンドは検証入口の代わりにはならない
 
 ```bash
@@ -168,7 +182,7 @@ uv run --project tools/devenv --no-sync pyright --project tools/devenv/pyproject
 
 ### アプリ側の検証
 
-- 登録された clone から作った worktree の root で、`projects.toml` の `verify` を実行する。プロファイルの選び方などは `.agents/projects/<name>.md` に定義する
+- 登録された clone から作った worktree の root で「PR の検証」に従う。全件検証には `projects.toml` の `verify` を使う。プロファイルの選び方などは `.agents/projects/<name>.md` に定義する
 
 ## 編集前の確認（必須）
 - `git status --porcelain` と `git worktree list` を確認する
@@ -198,7 +212,7 @@ uv run --project tools/devenv --no-sync pyright --project tools/devenv/pyproject
 
 - Plan に contingency 節を設ける。最初の RED で実環境の出力形式や API 挙動が前提と異なる場合は、仕様の意味を保つ最小限の修正を ledger に記録して継続する。仕様の意味を変える場合だけ Ruling を求める
 - Plan に「実行予算」節を設け、Issue 全体の能動時間の予算、phase の目安、worker の期限・予約枠・無進捗の打ち切り、失敗の種類ごとの再試行の上限、checkpoint の時点、縮小・切り出し・方法変更の候補を書く。時間の数え方と checkpoint での判断は `.agents/execution-budget.md` に定義する
-- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。ワークスペースの変更では、「環境側の検証」のとおり設定ファイルを指定する。最終 Task では、環境変更は親 worktree の `./scripts/ci/verify-devenv.sh`、アプリ変更は登録された clone から作った worktree で `projects.toml` の `verify` を 1 回実行する。プロファイルなどの選び方は `.agents/projects/<name>.md` に従う
+- 開発中は変更に関連するテストと静的チェック（ruff / pyright）を実行する。ワークスペースの変更では、「環境側の検証」のとおり設定ファイルを指定する。最終 Task では「PR の検証」に従い、push 前のローカル工程と公開後の同じ HEAD の CI を確認する
 - 実装サブエージェントはテスト、lint、回帰を同期実行し、完了を待ってからターンを終える。`monitoring-long-tasks` の監視ルールは controller が長時間タスクを監視するためのものであり、実装サブエージェント内部の待ちをバックグラウンド化する根拠にしない
 - controller は `monitoring-long-tasks` の終了条件が成立するまでターンを保持し、stall ポーリングを担当する。完了通知は harness の終了コード付きプロセス終了通知を指し、成果物やサブエージェントの結果通知とは区別する。これは対象停止の判定材料であり、対象の実行中にターンを終える根拠にしない。ただし `monitoring-long-tasks` の「事前宣言した打ち切り」の対象に限り、宣言した条件で止めてよく、停止確認不能のときは対象・停止状態・残存パスを報告してターンを終えてよい。`TaskOutput(block=true)` の raw dump は読まず、途中経過は出力ファイルを必要な範囲だけ読む
 - 各担当は着手から成果提出までの所要時間と主要 Task 別の内訳を作業報告に記録する
