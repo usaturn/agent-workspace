@@ -23,7 +23,9 @@ Sphinx の用語集（glossary）の定義を、用語の参照にホバー・�
 
 ## 検証
 
-worktree の root で `./scripts/ci/verify.sh full` を 1 回実行し、終了コードで判定する。登録の `verify`（`./scripts/ci/verify.sh`）と同じ検査で、引数を省くと `full` になる。
+PR の検証は [AGENTS.md「PR の検証」](../../AGENTS.md#pr-の検証) に従う。`projects.toml` に `required_checks` があるため、push 前にローカルで全件の `verify` を実行する必要はない。push 前に下の [公開前の秘密検査と CI](#公開前の秘密検査と-ci) の手順で秘密検査を行い、検査した SHA を push する。PR の公開後と追加の push 後は、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。
+
+CI を手元で再現するときや失敗を切り分けるときは、worktree の root で `./scripts/ci/verify.sh full` を使う。登録の `verify`（`./scripts/ci/verify.sh`）と同じ検査で、引数を省くと `full` になる。以下の「最終の検証」は、手元で全件を確かめる場合を指す。開発中は個別のテストや静的検査を必要に応じて実行してよい。
 
 ```bash
 ./scripts/ci/verify.sh full
@@ -48,7 +50,7 @@ SCANNED_SHA="$(scan_before_push sphinx-riddle-whisper <base-remote> <base-branch
   && git push -u origin "${SCANNED_SHA}:refs/heads/<branch>"
 ```
 
-公開 PR では、ruleset `main-required-checks` の必須チェック（`lint`・`test`・`docs`・`audit-and-package`・`Analyze (python)`・`Analyze (javascript-typescript)`・`Analyze (actions)`・`zizmor`）と、`secret-scan` のすべての成功を確かめる。`secret-scan` は `pull_request_target` で base の定義と設定を使って動き、PR の head commit にチェックとして付く。2026-10-17 に読んだ ruleset には `secret-scan` が入っていない（必須チェックへの追加はリポジトリの設定で、利用者が行う）。必須でなくてもマージの前に成功を確かめ、チェックが付かない・成功以外のときは成功扱いにしない。ワークスペースの CI 免除（`ci_required = false`）は適用しない。
+公開 PR では、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。ruleset `main-required-checks` も同じチェック（`secret-scan` を含む）を必須にしている。`secret-scan` は `pull_request_target` で base の定義と設定を使って動き、PR の head commit にチェックとして付く。登録したチェックが付かない場合や結果が成功以外の場合は、成功扱いにしない。ワークスペースの CI 免除（`ci_required = false`）は適用しない。
 
 ## 文書と JS
 
@@ -101,7 +103,7 @@ rg -nF "Version: $CURRENT_VERSION" tests
 
 ### 検証と公開 CI
 
-worktree の root で、上の「検証」のブロックを 1 回で実行して終了コード 0 を確かめ、`uv audit --locked` の結果を記録する。公開 PR では、上の「公開前の秘密検査と CI」の必須チェックと `secret-scan` すべての成功を確認する。commit 後・push 前には上の秘密検査を行う。明示 stage 対象は、実際に更新した `pyproject.toml` と `uv.lock`。
+worktree の root で、上の「検証」のブロックを 1 回で実行して終了コード 0 を確かめ、`uv audit --locked` の結果を記録する。公開 PR では、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。commit 後・push 前には上の秘密検査を行う。明示 stage 対象は、実際に更新した `pyproject.toml` と `uv.lock`。
 
 ### PR、タグ、公開確認
 

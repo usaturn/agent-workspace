@@ -12,7 +12,14 @@ MaatLog は Python 製ドキュメント生成ツール Sphinx のブログ拡�
 
 ## 検証プロファイル
 
-- 公開リポジトリの作業対象 checkout（登録された clone `projects/maatlog` から作った worktree、または単独 clone）の root で `./scripts/ci/verify.sh <profile>` を実行する。以下のパスと収集対象はすべて公開側 root からの相対パスとする
+PR の検証は [AGENTS.md「PR の検証」](../../AGENTS.md#pr-の検証) に従う。`projects.toml` に `required_checks` があるため、push 前にローカルで全件の `verify` を実行する必要はない。代わりに登録の `local_verify` を実行する。CI の `verify` には Gitleaks がなく、そこで skip される `tests/integration/test_public_repository.py` の Gitleaks を使うテスト（`requires_gitleaks`）だけを実行し、通過が 1 件以上、skip が 0 件であることを確かめる。Gitleaks がなければ失敗する。
+
+push 前は、下の [リリースの「検証と公開 CI」](#検証と公開-ci) にある手順で秘密検査を行い、検査した SHA を push する。PR の公開後と追加の push 後は、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。
+
+`secret-scan` は `required_checks` に登録していない。GitHub の公開リポジトリの既定の制限で、PR の `pull_request_target` の run が起動しない（usaturn/wabun-rst-ulint#19 と同じ現象）。`pull_request` の run では `if` でジョブが skip されるため、PR の HEAD に付く `secret-scan` は `SKIPPED` だけである。登録するまでは、push 前のローカルの秘密検査と、`main` への push で動く `secret-scan` で検査する。登録に加えるのは、`pull_request` の run で同名のジョブを skip せず、PR の HEAD に同名の `SKIPPED` が付かないように workflow を直し、実際の PR で `secret-scan` の成功を確かめた後とする。`pull_request_target` が動くようになっても、同名の `SKIPPED` が残れば必須チェックの判定は失敗する。
+
+CI を手元で再現するときや失敗を切り分けるときは、公開リポジトリの作業対象 checkout（登録された clone `projects/maatlog` から作った worktree、または単独 clone）の root で `./scripts/ci/verify.sh <profile>` を実行する。開発中は個別のテストや静的検査を必要に応じて実行してよい。以下のパスと収集対象はすべて公開側 root からの相対パスとする。
+
 - 差分全体に次の基準を適用し、該当する最も重いプロファイルを選ぶ。優先順位は `full`、`quick`、`static` の順とする
 - `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
 - `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む
@@ -77,7 +84,7 @@ rg -n "def test_.*${CURRENT_VERSION//./_}" tests -g '*.py'
 
 lock は `uv lock` で再生成し、worktree root の `./scripts/ci/verify.sh full` を通す。明示 stage 対象は上表の実際に変更したファイルだけ。
 
-公開 PR の CI matrix（full / minimum / latest）すべてを成功確認する。公開 main に secret scan job がある場合はその成功も必要。ワークスペースの CI 免除は適用しない。commit 後・push 前に、`repository-ownership` の `scan_before_push maatlog <base-remote> <base-branch>` を実行する。base の `.gitleaks.toml` で未公開の commit を検査し、検査済み SHA を push する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。
+公開 PR では、PR の最新 HEAD で `projects.toml` の `required_checks` がすべて成功したことを確かめる。公開 main に secret scan job がある場合はその成功も必要。ワークスペースの CI 免除は適用しない。commit 後・push 前に、`repository-ownership` の `scan_before_push maatlog <base-remote> <base-branch>` を実行する。base の `.gitleaks.toml` で未公開の commit を検査し、検査済み SHA を push する。base の値は `repository-ownership` の「公開前の秘密検査」の決め方に従う。
 
 ### PR、タグ、公開確認
 
