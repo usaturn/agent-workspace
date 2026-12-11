@@ -61,7 +61,7 @@ esac""",
         bin_dir / "sudo": 'exec "$@"',
         bin_dir / "blender": 'if [ "$1" = --version ]; then echo "Blender fixture"; fi',
         bin_dir / "dotnet": """case "$*" in
-    --list-sdks) printf '%s\\n' '10.0.204 [sdk]' '10.0.405 [sdk]' '11.0.101 [sdk]' ;;
+    --list-sdks) printf '%s\\n' '10.0.204 [sdk]' '10.0.405 [sdk]' ;;
     --list-runtimes) echo 'Microsoft.NETCore.App 11.0.1 [runtime]' ;;
     'tool list --global') echo "Papaltine.FluxSDK $FAKE_FLUX_VERSION flux-sdk" ;;
     'tool update --global ResoLoop '*) touch "$HOME/resoloop-replaced" ;;

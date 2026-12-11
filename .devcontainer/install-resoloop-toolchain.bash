@@ -73,7 +73,7 @@ run_logged() {
 }
 
 check_dotnet() {
-    local list line sdk has_2xx=0 has_other_10=0 has_11_1xx=0
+    local list line sdk has_2xx=0 has_other_10=0
     if ! location="$(command -v dotnet)"; then
         reason='dotnet not found on PATH'
         return 1
@@ -90,11 +90,10 @@ check_dotnet() {
             10.0.2[0-9][0-9]) has_2xx=1 ;;
             10.0.2[0-9][0-9]-*) ;; # 同じ系列のプレビュー版は別系列に数えない
             10.0.*) has_other_10=1 ;;
-            11.0.1[0-9][0-9]) has_11_1xx=1 ;;
         esac
     done <<< "$list"
-    if (( ! has_2xx || ! has_other_10 || ! has_11_1xx )); then
-        reason='requires the 11.0.1xx SDK, the 10.0.2xx SDK and another 10.0 SDK'
+    if (( ! has_2xx || ! has_other_10 )); then
+        reason='requires a 10.0.2xx SDK and another 10.0 SDK'
         return 1
     fi
 }

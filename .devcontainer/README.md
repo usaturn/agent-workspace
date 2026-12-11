@@ -778,9 +778,10 @@ dotnet --list-runtimes
   `FluxCompatibility.SupportedSeries` と導入する Flux-SDK の版の系列を照合し、違えば `FAILED` にする。
   系列が異なる場合は期待する系列と導入した実版を表示して終了し、ResoLoop の入れ替えと記録更新を行わない。
   `--published` でも Flux-SDK は最新正式版を使う。公開版 ResoLoop の更新先は `RESOLOOP_PUBLISHED_VERSION` で指定し、ソースブランチの系列検査は対象外となる。
-- 上流の `global.json` の feature band が変わったら、`devcontainer.json` の dotnet feature の
-  `version`（現在は `10.0.2xx`）を合わせる。`additionalVersions` の `10.0` は
-  10.0 系の最新版を追加するための値なので変えない。
+- 既定の ResoLoop が指定する .NET 11 SDK の feature band が変わったら、`devcontainer.json` の dotnet feature の
+  `additionalVersions` にある `11.0.1xx` を合わせる。`version` の `10.0.2xx` は以前の ref、`additionalVersions` の
+  `10.0` は .NET 10 のツールに使う。ソース版の導入では、取得した ref の `global.json` に合う SDK があることを pack の前に確認する。
+  `--published` と `--check` はソースをビルドしないため、.NET 10 SDK と .NET 11 ランタイムを導入した既存コンテナでも実行できる。
 - apt で必要な版の Blender を入れられなくなったら、公式の tarball への切り替えを検討する。
   切り替える場合は `.devcontainer/Dockerfile` を変更する。
 
