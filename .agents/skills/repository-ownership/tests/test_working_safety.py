@@ -176,7 +176,7 @@ def prepare_merge(workspace: Workspace, tmp_path: Path, *, resolution: str) -> P
 
 def real_gitleaks_env(diff_merges: str | None) -> dict[str, str]:
     if shutil.which("gitleaks") is None:
-        pytest.fail("the Dev Container installs the approved Gitleaks pin; this test needs it on PATH")
+        pytest.fail("this test needs the Gitleaks installed by the Dev Container on PATH")
     if diff_merges is None:
         return {}
     # The user's git configuration decides what `git log -m` prints for a merge commit.

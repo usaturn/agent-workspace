@@ -28,7 +28,7 @@ uv sync --locked && uv run sphinx-build -M html source build -N -T
 
 ## 公開前の秘密検査
 
-サイトの base には `.gitleaks.toml` が無いため、Dev Container に導入した approved pin の Gitleaks の既定規則を使う。repository-ownership の Bash 関数と `TOOL_ROOT` を同じシェルに用意し、サイトの作業 worktree のルートで実行する。
+サイトの base には `.gitleaks.toml` が無いため、Dev Container に導入した Gitleaks の既定規則を使う。repository-ownership の Bash 関数と `TOOL_ROOT` を同じシェルに用意し、サイトの作業 worktree のルートで実行する。
 
 ```bash
 scan_sphinx_users_jp() (
