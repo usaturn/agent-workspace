@@ -53,7 +53,8 @@ source 版は作業 worktree の root で、使う直前に Release を再ビル
 
 ```bash
 unset RESOLOOP_SOURCE
-CANDIDATE="$(pwd -P)/src/RLoop.Cli/bin/Release/net10.0/resoloop" &&
+TFM=$(dotnet msbuild src/RLoop.Cli/RLoop.Cli.csproj -getProperty:TargetFramework) &&
+  CANDIDATE="$(pwd -P)/src/RLoop.Cli/bin/Release/$TFM/resoloop" &&
   git rev-parse HEAD && git status --short &&
   dotnet build src/RLoop.Cli/RLoop.Cli.csproj --configuration Release --no-incremental &&
   "$CANDIDATE" --version &&
