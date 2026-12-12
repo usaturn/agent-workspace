@@ -41,7 +41,8 @@ def test_skill_md_paths_match_the_previous_regex() -> None:
     previous = re.compile(r"[^\s\"'`]*SKILL\.md")
     text = (
         "/workspaces/x/.agents/skills/foo/SKILL.md\n"
-        ".claude/skills/foo/SKILL.md　cat /path/skills/foo/SKILL.md\x1c"
+        "cat /path/skills/foo/SKILL.md　.claude/skills/foo/SKILL.md\x1c"
+        "/control-separated/SKILL.md "
         "\"/quoted/SKILL.md.bak\"'/single/SKILL.md'`/backtick/SKILL.md` "
         "aSKILL.mdbSKILL.md SKILL.md SKILL .md "
         ".claude/skills/foo/SKILL.md"
