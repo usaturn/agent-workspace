@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -32,3 +33,17 @@ def test_replaced_skill_fifo_is_unknown_without_blocking(tmp_path: Path) -> None
         timeout=CHILD_TIMEOUT,
     )
     assert json.loads(process.stdout) == {}
+
+
+def test_skill_md_paths_match_the_previous_regex() -> None:
+    from tools.agent_runner.adapters.skills import skill_md_paths
+
+    previous = re.compile(r"[^\s\"'`]*SKILL\.md")
+    text = (
+        "/workspaces/x/.agents/skills/foo/SKILL.md\n"
+        ".claude/skills/foo/SKILL.md　cat /path/skills/foo/SKILL.md\x1c"
+        "\"/quoted/SKILL.md.bak\"'/single/SKILL.md'`/backtick/SKILL.md` "
+        "aSKILL.mdbSKILL.md SKILL.md SKILL .md "
+        ".claude/skills/foo/SKILL.md"
+    )
+    assert skill_md_paths(text) == previous.findall(text)

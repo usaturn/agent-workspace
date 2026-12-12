@@ -1,10 +1,13 @@
-"""Configured skill-source resolution shared by the adapter launch prompts."""
+"""Skill-source resolution and observation shared by adapters."""
 
 import hashlib
 import os
+import re
 import stat
 from collections.abc import Iterable
 from pathlib import Path
+
+_SKILL_WORD = re.compile(r"[^\s\"'`]+")
 
 
 def configured_skill_paths(work_dir: Path, sources: list[str], names: list[str]) -> dict[str, Path]:
@@ -60,6 +63,26 @@ def prompt_lines(work_dir: Path, sources: list[str], skills: list[str], prefix: 
                 "This absolute path takes priority over native discovery."
             )
     return lines
+
+
+def skill_md_paths(text: str) -> list[str]:
+    """Match the previous regex's findall: take each word up to and including
+    its last ``SKILL.md``, skipping words without it.
+
+    The word pattern repeats a single character class without backtracking.
+    Searching each word once keeps the total time linear in the input length.
+    """
+    filename = "SKILL.md"
+    if filename not in text:
+        return []
+
+    paths: list[str] = []
+    for match in _SKILL_WORD.finditer(text):
+        word = match.group()
+        last = word.rfind(filename)
+        if last >= 0:
+            paths.append(word[: last + len(filename)])
+    return paths
 
 
 def verified_versions(evidence: Iterable[tuple[str, str]]) -> dict[str, str]:
