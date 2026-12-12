@@ -1,3 +1,8 @@
+# pytest は pytest-xdist で並列に実行する（Issue #1533）。
+# 計測（2026-12-12、同じ commit 81d763f・ubuntu-latest・同じキャッシュのキー、run 48918054540）:
+#   直列 431/338/480 秒（中央値 431 秒、総ジョブ時間 1249 秒）、
+#   並列（-n auto、4 workers） 212/195/186 秒（中央値 195 秒、総ジョブ時間 593 秒、54.8% 短縮）。
+#   静的検査は約 1.4 秒なので、ruff・ty を別ジョブに分けても 10% の基準に届かない。
 name: CI
 
 on:
@@ -48,4 +53,4 @@ jobs:
           else
             echo "Unprivileged user and mount namespaces unavailable"
           fi
-          ./scripts/ci/verify-devenv.sh
+          ./scripts/ci/verify-devenv.sh --pytest-workers auto

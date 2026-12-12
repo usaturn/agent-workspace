@@ -8,7 +8,7 @@ dependencies = ["pydantic>=2.12,<3"]
 package = false
 
 [dependency-groups]
-dev = ["pytest", "ruff", "ty", "pyyaml", "types-pyyaml"]
+dev = ["pytest", "pytest-xdist", "ruff", "ty", "pyyaml", "types-pyyaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "../devenv_migration/tests", "../../.agents", "../review_triage/tests", "../agent_runner/tests", "../test_support/tests", "../workspace/tests", "../review_eval/tests"]
