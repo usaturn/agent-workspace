@@ -21,7 +21,10 @@ line-length = 120
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+# ANN・PYI は ty に無い引数の型注釈漏れなどを検出する（ty の移行ガイドの strict に近い設定）。
+select = ["E", "F", "W", "I", "B", "UP", "ANN", "PYI"]
+# 明示の Any は許す（ワークスペース本体の設定と同じ）。
+ignore = ["ANN401"]
 
 [tool.ty.environment]
 python-version = "3.14"
