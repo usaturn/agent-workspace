@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 uv sync --locked
 uv run --locked --no-sync ruff check .
 uv run --locked --no-sync ruff format --check .
-uv run --locked --no-sync pyright
+uv run --locked --no-sync ty check
 uv run --locked --no-sync pytest
 
 # 配布物を作れることを確かめる。生成物は作業ツリーに残さない。

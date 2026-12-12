@@ -7,7 +7,7 @@ requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest>=9", "ruff>=0.14", "pyright>=1.1.400"]
+dev = ["pytest>=9", "ruff>=0.14", "ty>=1.4"]
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
@@ -21,12 +21,29 @@ line-length = 120
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+# ANN・PYI は ty に無い引数の型注釈漏れなどを検出する（ty の移行ガイドの strict に近い設定）。
+select = ["E", "F", "W", "I", "B", "UP", "ANN", "PYI"]
+# 明示の Any は許す（ワークスペース本体の設定と同じ）。
+ignore = ["ANN401"]
 
-[tool.pyright]
-pythonVersion = "3.14"
-typeCheckingMode = "strict"
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.ty.src]
 include = ["src", "tests"]
+
+[tool.ty.rules]
+dynamic-function-decorator-return = "error"
+missing-type-argument = "error"
+possibly-unresolved-reference = "error"
+blanket-ignore-comment = "error"
+unused-ignore-comment = "error"
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

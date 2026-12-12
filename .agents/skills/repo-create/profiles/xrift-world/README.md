@@ -10,4 +10,4 @@
 - バイナリ（画像など）は初回 commit に入れられないので写さず、生成したリポジトリの `scripts/template-assets.json` に SHA-256 とバイト数を残す。作成後に `node scripts/template-assets.mjs restore` で取り直して commit し、PR で足す。verify は資産が作業ツリーにあり `HEAD` に commit されていることを確かめる。`.xrift/` は捨てる。
 - 実行にはネットワーク（GitHub からのテンプレートの取得）と、Dev Container が入れた `xrift` CLI（`.devcontainer/install-xrift.bash`）と uv が要る。
 - 登録（`repo-register`）では、この profile の `rules.md` を規則ファイルの雛形に使う（`xrift-item` は base から継ぐ）。
-- `template/` の Python は、ワークスペースの ruff・pytest・pyright の対象から外すため `.py.in` の名前にしている。
+- `template/` の Python は、ワークスペースの ruff・pytest・ty の対象から外すため `.py.in` の名前にしている。
