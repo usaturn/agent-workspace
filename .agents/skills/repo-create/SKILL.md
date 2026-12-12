@@ -131,7 +131,7 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 
 `template/` は相対パスと実行ビットを保って展開する。ファイル名・ディレクトリ名の先頭の `dot-` は `.` に変える（例: `dot-gitignore` → `.gitignore`）。UTF-8 のテキストでは `{{name}}`・`{{repo}}`（`usaturn/<name>`）・`{{kind}}`・`{{verify}}` を置き換える。未知の `{{...}}` はエラーにする。UTF-8 として読めないファイルは展開時に変換しないが、初回 commit の秘密検査では UTF-8 として読めないものや NUL バイトを含むものがあれば作成に進まない。
 
-生成物には `README.md`・`AGENTS.md`・`.gitignore` が必要。検証入口が `./` で始まる場合は、先頭の語に対応する実行可能ファイルが必要。生成したリポジトリの外を指す symlink、`docs/superpowers`、`.gitleaksignore` は含めない。ワークスペースの検査対象でもあるため、`template/` に `test_*.py` やワークスペースの ruff・pyright を通らない Python ファイルを置かない。
+生成物には `README.md`・`AGENTS.md`・`.gitignore` が必要。検証入口が `./` で始まる場合は、先頭の語に対応する実行可能ファイルが必要。生成したリポジトリの外を指す symlink、`docs/superpowers`、`.gitleaksignore` は含めない。ワークスペースの検査対象でもあるため、`template/` に `test_*.py` やワークスペースの ruff・ty を通らない Python ファイルを置かない。
 
 ### `state.json` の形と再開
 

@@ -25,7 +25,7 @@ world の中や作業用の領域で作った外部ツールの試作を、`repo
 
 1. 登録先の `origin/main` から worktree を作る（AGENTS.md の手順）。
 2. 雛形と同じパスに無い include のファイルを、上書きしないコピー（`cp -n` など）で移し、ハッシュ（`sha256sum`）を監査の記録と照合する。
-3. 雛形と同じパスにある設定（`pyproject.toml`・`.gitignore`・`README.md`・`AGENTS.md` など）は、上書きもコピーの省略もしない。試作の設定を監査の記録と照合し、必要な依存・設定（テストの設定、依存の追加など）を雛形の側へ明示的に取り込む。雛形の検証入口が前提とする依存・設定（ruff・pyright・pytest・build backend）は残す。
+3. 雛形と同じパスにある設定（`pyproject.toml`・`.gitignore`・`README.md`・`AGENTS.md` など）は、上書きもコピーの省略もしない。試作の設定を監査の記録と照合し、必要な依存・設定（テストの設定、依存の追加など）を雛形の側へ明示的に取り込む。雛形の検証入口が前提とする依存・設定（ruff・ty・pytest・build backend）は残す。
 4. 依存を変えたら `uv lock` などでロックを更新する。
 5. 履歴は持ち込まない（初回 commit が雛形の root commit のため）。元の場所と commit を PR 本文に書く。
 
