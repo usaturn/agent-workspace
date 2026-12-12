@@ -286,3 +286,9 @@ repo = "usaturn/xrift-world-detective-agency"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.xrift-world-nova-rokku]
+repo = "usaturn/xrift-world-nova-rokku"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
