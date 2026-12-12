@@ -280,3 +280,9 @@ repo = "usaturn/reso-item-template-anchor"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.xrift-world-detective-agency]
+repo = "usaturn/xrift-world-detective-agency"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
