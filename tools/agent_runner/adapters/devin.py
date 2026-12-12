@@ -27,6 +27,7 @@ from tools.agent_runner.adapters import (
     token_count,
 )
 from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
+from tools.agent_runner.adapters.skills import skill_md_paths
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape, TokenUsage
 
 _AUTH = re.compile(
@@ -42,7 +43,6 @@ _APPROVAL = re.compile(
 )
 _SKILL_FILE = "SKILL.md"
 _SKILL_ROOTS = (".claude/skills", ".agents/skills", ".devin/skills")
-_SKILL_PATH = re.compile(r"[^\s\"'`]*SKILL\.md")
 _PROMPT_FILE = "prompt.txt"
 _EXPORT_FILE = "export.json"
 
@@ -159,7 +159,7 @@ def _skill_targets(export: dict[str, object]) -> list[str]:
                 continue
             call_map = cast(dict[str, object], call)
             for text in _strings(call_map):
-                targets.extend(_SKILL_PATH.findall(text))
+                targets.extend(skill_md_paths(text))
             function = call_map.get("function")
             name = cast(dict[str, object], function).get("name") if isinstance(function, dict) else None
             if isinstance(name, str) and "skill" in name.lower():

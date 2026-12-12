@@ -48,3 +48,27 @@ def test_skill_md_paths_match_the_previous_regex() -> None:
         ".claude/skills/foo/SKILL.md"
     )
     assert skill_md_paths(text) == previous.findall(text)
+
+
+def test_long_strings_do_not_stall_pi_and_devin_skill_targets() -> None:
+    # Generate the payload in the child so it cannot appear in the command or timeout report.
+    code = """
+import base64
+import json
+
+from tools.agent_runner.adapters import devin, pi
+
+body = base64.b64encode(bytes(range(256)) * 2930).decode()[:1_000_000]
+head = "SKILL.md" + body
+pi._skill_targets([{"a": body, "b": head}], [])
+devin._skill_targets({"steps": [{"tool_calls": [{"function": {
+    "name": "read", "arguments": json.dumps({"a": body, "b": head}),
+}}]}]})
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=CHILD_TIMEOUT,
+    )

@@ -24,6 +24,7 @@ from tools.agent_runner.adapters import (
 )
 from tools.agent_runner.adapters.json_result import json_object, json_object_reason, request_prompt
 from tools.agent_runner.adapters.ndjson import lines
+from tools.agent_runner.adapters.skills import skill_md_paths
 from tools.agent_runner.models import Identity, Payload, Receipt, ReceiptStatus, Request, ResultShape, TokenUsage
 
 _AUTH = re.compile(
@@ -39,7 +40,6 @@ _APPROVAL = re.compile(
 )
 _SKILL_FILE = "SKILL.md"
 _SKILL_ROOTS = (".claude/skills", ".agents/skills", ".devin/skills")
-_SKILL_PATH = re.compile(r"[^\s\"'`]*SKILL\.md")
 _STOP_OK = {"stop", "endturn", "end_turn", "completed", "complete", "finished", "normal"}
 
 
@@ -229,7 +229,7 @@ def _skill_targets(events: list[dict[str, object]], sources: Iterable[str]) -> l
     targets = list(sources)
     for event in events:
         for text in _strings(event):
-            targets.extend(_SKILL_PATH.findall(text))
+            targets.extend(skill_md_paths(text))
     return targets
 
 
