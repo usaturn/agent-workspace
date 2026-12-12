@@ -18,13 +18,13 @@ push 前は、下の [リリースの「検証と公開 CI」](#検証と公開-
 
 `secret-scan` は `required_checks` に登録していない。GitHub の公開リポジトリの既定の制限で、PR の `pull_request_target` の run が起動しない（usaturn/wabun-rst-ulint#19 と同じ現象）。`pull_request` の run では `if` でジョブが skip されるため、PR の HEAD に付く `secret-scan` は `SKIPPED` だけである。登録するまでは、push 前のローカルの秘密検査と、`main` への push で動く `secret-scan` で検査する。登録に加えるのは、`pull_request` の run で同名のジョブを skip せず、PR の HEAD に同名の `SKIPPED` が付かないように workflow を直し、実際の PR で `secret-scan` の成功を確かめた後とする。`pull_request_target` が動くようになっても、同名の `SKIPPED` が残れば必須チェックの判定は失敗する。
 
-CI を手元で再現するときや失敗を切り分けるときは、公開リポジトリの作業対象 checkout（登録された clone `projects/maatlog` から作った worktree、または単独 clone）の root で `./scripts/ci/verify.sh <profile>` を実行する。開発中は個別のテストや静的検査を必要に応じて実行してよい。以下のパスと収集対象はすべて公開側 root からの相対パスとする。
+CI を手元で再現するときや失敗を切り分けるときは、公開リポジトリの作業対象 checkout（登録された clone `projects/maatlog` から作った worktree、または単独 clone）の root で `./scripts/ci/verify.sh <profile>` を実行する。開発中は個別のテストや静的検査を必要に応じて実行してよい。型検査を単独で実行するときは `uv run --locked ty check` を使う（対象は `pyproject.toml` の `[tool.ty.src].include` で、`verify.sh` と同じ）。以下のパスと収集対象はすべて公開側 root からの相対パスとする。
 
 - 差分全体に次の基準を適用し、該当する最も重いプロファイルを選ぶ。優先順位は `full`、`quick`、`static` の順とする
 - `full` — `pyproject.toml`、`uv.lock`、`package.json`、`package-lock.json`、`MANIFEST*`、`scripts/ci/verify.sh`、`src/maatlog/themes/`、`tests/acceptance/`、frontend ツールのルート設定(`.nvmrc`、`.prettierignore`、`eslint.config.mjs`、`prettier.config.mjs`、`stylelint.config.mjs`、`tsconfig.json`)の変更、またはリリース前の `version-export`
 - `quick` — `full` と `static` のいずれにも該当しない変更。Python ロジック、`browser` マーカーのないテストの変更を含む
 - `static` — 型注釈、docstring、コメント、フォーマット、文書だけの変更。pytest は実行しない
-- `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / pyright。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
+- `quick` は `browser` マーカー付きのテスト（アクセシビリティを含むブラウザ受け入れテスト）を実行しない。Python の静的検査（ruff / ty。npm 系は `full` / `static` だけ）のあと、`-n auto --dist loadgroup -m 'not browser'` の1回の並列実行で検査する。distribution テストもこの実行に含まれ、`xdist_group` で単一 worker に固定される
 - `full` は静的検査、非browser・非distribution、browser・非distribution、配布物のbuildとdistributionの順に実行する。browserは `--dist loadscope`、既定2 workers。`VERIFY_BROWSER_WORKERS` で1〜4を指定できる
 - 収集対象や件数の確認には、同じ公開側 root で次を使う。各実行区分は `-m 'not browser and not distribution'`、`-m 'browser and not distribution'`、`-m distribution` を付けて確認できる。件数は固定しない
 

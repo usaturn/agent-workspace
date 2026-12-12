@@ -9,7 +9,7 @@ Sphinx の用語集（glossary）の定義を、用語の参照にホバー・�
 - Python は Sphinx がサポートする範囲をサポートする。現在は `requires-python = ">=3.11"`、Sphinx 9 系
 - ワークスペースは 3.14 未満の Python をローカルに入れない。ローカルの検証は Python 3.14 だけで行い、py311〜py313 は公開 CI の `test` ジョブ（tox）で確かめる。旧版で確かめる必要がある場合だけ、`.devcontainer/README.md` の「3.14 未満で互換性を確認する場合」に従う
 - 依存の下限を上げるなど、サポートする Python・Sphinx の範囲を狭める変更は、Issue と PR で明示する
-- 型検査は Pyright ではなく mypy（strict、`mypy src`）を使う。ruff の `target-version` は `py311`
+- 型検査は ty（`ty check`。対象と規則は `pyproject.toml` の `[tool.ty.*]`）を使う。ruff の `target-version` は `py311`
 
 ## 準備と作業場所
 
@@ -31,12 +31,12 @@ CI を手元で再現するときや失敗を切り分けるときは、worktree
 ./scripts/ci/verify.sh full
 ```
 
-- 公開 CI の `lint`・`test`・`docs`・`audit-and-package` と同じ手順を、CI のジョブの順（`uv lock --check`・`uv sync --locked --all-groups` → ruff・`mypy src` → `corepack yarn install --immutable`・`corepack yarn lint`・`corepack yarn test` → pytest → `sphinx-build -W docs` → `uv audit --locked` → `uv build`・`twine check --strict`）に実行し、最初に失敗した手順で止まる。すべて成功なら 0、失敗した手順があればその終了コードで終わる。受け付けるプロファイルは `full` だけで、ほかの名前・空文字列・2 つ以上の引数は、何も実行せずに 64 で終わる
+- 公開 CI の `lint`・`test`・`docs`・`audit-and-package` と同じ手順を、CI のジョブの順（`uv lock --check`・`uv sync --locked --all-groups` → ruff・`ty check` → `corepack yarn install --immutable`・`corepack yarn lint`・`corepack yarn test` → pytest → `sphinx-build -W docs` → `uv audit --locked` → `uv build`・`twine check --strict`）に実行し、最初に失敗した手順で止まる。すべて成功なら 0、失敗した手順があればその終了コードで終わる。受け付けるプロファイルは `full` だけで、ほかの名前・空文字列・2 つ以上の引数は、何も実行せずに 64 で終わる
 - 新しい worktree の `.venv` と `node_modules` は、この中の `uv sync` と `corepack yarn install` が作る
 - 標準入力を閉じ、`COREPACK_ENABLE_DOWNLOAD_PROMPT=0` を設定するので、端末から実行しても確認で止まらない。uv の Python の選択は呼び出し元の環境に従う（Dev Container は `UV_PYTHON_PREFERENCE=system`）
 - `sphinx-build` と `uv build` の出力は一時ディレクトリに置き、終了時に消す。実行の前後で `git status --porcelain` が変わらないことを確かめる
 - 含まない検査: py311〜py313（公開 CI の `test` ジョブの tox）、CodeQL・zizmor、`secret-scan`。これらは PR の公開 CI で確かめる（下の「公開前の秘密検査と CI」）
-- 開発中の関連検査は `uv run --locked pytest <対象>`・`uv run --locked ruff check`・`uv run --locked mypy src`・`yarn lint`・`yarn test`。最終の検証は `verify.sh full` の 1 回の実行で行い、個別のコマンドで代用しない
+- 開発中の関連検査は `uv run --locked pytest <対象>`・`uv run --locked ruff check`・`uv run --locked ty check`・`yarn lint`・`yarn test`。最終の検証は `verify.sh full` の 1 回の実行で行い、個別のコマンドで代用しない
 - tox を手で実行するときは `-x venv_redirect=false` を付ける。tox 4.66 以降は、`.venv` ディレクトリが無いと PEP 832 の `.venv` リダイレクトファイル（中身は `.tox/<env>`）を書く。このファイルは `.gitignore` の `.venv/` に一致せず未追跡として残り、後の `uv sync` を「ディレクトリのはずがファイル」で失敗させる
 
 ## 公開前の秘密検査と CI

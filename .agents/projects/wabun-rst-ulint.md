@@ -18,9 +18,9 @@ Python は 3.14 以上。docutils は現行の lock と公開検証が指定す�
 
 worktree root で `./scripts/ci/verify.sh full` を実行する。現在受け付ける profile は `full` だけであり、`quick` / `static` は使わない。
 
-順序は lock 確認、全 group の sync、import した docutils の版確認、pytest、ruff format/check、pyright（src）、uv build、twine check --strict。件数は固定しない。
+順序は lock 確認、全 group の sync、import した docutils の版確認、pytest、ruff format/check、ty（`ty check`。対象は `pyproject.toml` の `[tool.ty.src].include`）、uv build、twine check --strict。件数は固定しない。
 
-開発中の関連テストと静的検査は `uv run --locked pytest <対象>`、`uv run --locked ruff check src tests`、`uv run --locked pyright src`。最終検証は個別コマンドでは代用せず `verify.sh full` を使う。
+開発中の関連テストと静的検査は `uv run --locked pytest <対象>`、`uv run --locked ruff check src tests`、`uv run --locked ty check`。最終検証は個別コマンドでは代用せず `verify.sh full` を使う。
 
 ## 公開前の秘密検査と CI
 
