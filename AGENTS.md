@@ -160,7 +160,7 @@ push に使う SHA は、必要なローカル検証が成功した commit の�
 
 ### 環境側の検証
 
-- 本体の全件検証を再現するには、対象の worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`tools/workspace`・`tools/review_eval`・`.agents` の lint・型検査・テストを実行する
+- 本体の全件検証を再現するには、対象の worktree root で `./scripts/ci/verify-devenv.sh` を引数なしで実行する。`tools/devenv` project を使い、`tools/devenv`・`tools/devenv_migration`・`tools/review_triage`・`tools/agent_runner`・`tools/test_support`・`tools/workspace`・`tools/review_eval`・`.agents` の lint・型検査・テストを実行する。CI は `--pytest-workers auto` を付けて pytest を pytest-xdist で並列に実行する。ローカルでも同じ引数で再現でき、引数なしは直列で実行する
 - 収集対象や件数の確認には、同じ親 worktree root で次を使う。件数は固定しない。この収集コマンドは検証入口の代わりにはならない
 
 ```bash
