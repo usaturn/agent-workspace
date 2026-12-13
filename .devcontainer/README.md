@@ -3478,10 +3478,9 @@ GPT-6 Luna には Pi 0.99.1 以上が必要。
 GPT-6.2 Sol は Pi 1.5.2 の同梱カタログ（bundled catalog）に無く、`pi update --models` で
 取得する pi.dev のカタログにある（2026-11-18 に確認）。
 GPT-6.1 Terra は Pi 1.5.2 の同梱カタログにある（Pi 1.4.0 の同梱カタログには無かった）。
-Pi 1.10.0 の同梱カタログには GPT-6.2 Sol と GPT-6.3 Astra がある（2026-12-14 に確認）。
-GPT-6.3 Astra は 2026-12-12 に `pi update --models` で保存したカタログには無かったので、
-Pi 本体が古いと `pi update --models` では使えるようにならないことがある
-（下の「GPT-6 ランチャーを初めて使う前に」を参照）。
+Pi 1.10.0 の同梱カタログと、`pi update --models` で取得する pi.dev のカタログには
+GPT-6.2 Sol と GPT-6.3 Astra がある（2026-12-14 に確認。2026-12-12 に保存したカタログには
+GPT-6.3 Astra が無かった。下の「GPT-6 ランチャーを初めて使う前に」を参照）。
 利用前に `pi --version` を確認し、ログイン後に各モデルが `openai-codex` 行にあることを確認する。
 
 ```bash
@@ -3492,8 +3491,7 @@ pi --list-models gpt-6.2-sol
 pi --list-models gpt-6-luna
 ```
 
-モデル行が無い場合は、`gpt-6.3-astra` なら Pi 本体を更新し（`pi update`）、`gpt-6.2-sol` なら
-カタログを更新して（`pi update --models`）から確かめ直す。
+モデル行が無い場合は、カタログの更新（`pi update --models`）を先に行う。
 `pi --list-models` は利用可能なモデルを表示するため、未認証時には Pi がモデル定義を
 持っていても `openai-codex` 行は表示されない。4 ランチャーは `--thinking xhigh` で起動する。子 Pi の
 `cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.2
@@ -3512,10 +3510,9 @@ agent-runner の Pi・Codex の担当は、雛形 `.devcontainer/agent-runner.to
 手元のモデル定義に無いモデルがあると、4 ランチャーは `openai-codex/gpt-6.2-sol` などを
 解決できないと表示し、Pi を起動せずに終了コード 1 で終わる。
 Pi 1.10.0 では両方のモデルが同梱カタログにあるので、ランチャーと tier 設定を置けば足りる。
-Pi 1.5.2 では GPT-6.2 Sol が同梱カタログに無く、保存済みのカタログが無いか GPT-6.2 の追加前に
-保存したものだと止まる（既存の OAuth 認証を引き継いだ環境がこれに当たる）。
-GPT-6.3 Astra は 2026-12-12 に保存したカタログにも無かったので、Pi 本体が古い環境では Pi 本体の
-更新が要る。
+同梱カタログにモデルが無い版の Pi（Pi 1.5.2 の GPT-6.2 Sol など）では、保存済みのカタログが
+無いか、そのモデルの追加前に保存したもの（GPT-6.3 Astra なら 2026-12-12 に保存したものにも
+無かった）だと止まる。既存の OAuth 認証を引き継いだ環境がこれに当たる。
 
 1. ランチャー `~/.local/bin/pigs`・`piga`（`pigl`・`pigt` も使う場合はそれらも）:
    コンテナ作成／リビルド時に `install_beforehand.bash` が置く。リビルドしない既存環境では、
@@ -3537,11 +3534,10 @@ GPT-6.3 Astra は 2026-12-12 に保存したカタログにも無かったので
         <(jq -S 'del(.superagents.modelTiers)' "$d/config.json")
    ```
 
-3. モデル定義: 下の `pi --list-models` で行が無いモデルだけ用意する。`gpt-6.2-sol` が無ければ
-   `pi update --models` で pi.dev のカタログを取得し、`models-store.json` に保存する。
-   `gpt-6.3-astra` が無ければ Pi 本体を更新する（対象を付けない `pi update`、またはコンテナの
-   リビルド。`pi update` は Pi 本体だけを更新し、カタログは更新しない）。Pi 1.10.0 では
-   どちらも同梱カタログにあるので要らない
+3. モデルカタログ: 下の `pi --list-models` で行が無ければ、`pi update --models` で pi.dev の
+   カタログを取得し、`models-store.json` に保存する。対象を付けない `pi update` は Pi 本体だけを
+   更新し、カタログは更新しない。Pi 1.10.0 では GPT-6.2 Sol と GPT-6.3 Astra が同梱カタログに
+   あるので要らない
 
 ```bash
 mkdir -p ~/.local/bin
@@ -3557,7 +3553,7 @@ pi --list-models gpt-6.3-astra
 `gpt-6.2-sol`・`gpt-6.3-astra` と完全に一致する行があることを確かめる（`pigt` も使う場合は、
 同じ手順で `gpt-6.1-terra` の行を確かめる）。起動前の確認は ID の部分一致を
 成功にしないので、似た ID の行では足りない。行が無い場合は、ログイン（`/login openai-codex`）と
-Pi の版を確かめる。Pi の版が足りなければ手順 3 を行う。
+Pi の版を確かめる。ログイン済みでも行が無ければ手順 3 を行う。
 
 ### SuperGrok / X Premium の Grok 4.7 ランチャー
 
