@@ -17,6 +17,11 @@ CLAUDE_SKILLS = REPO_ROOT / ".claude/skills"
 RUNTIME_SKILL_DIRS = tuple(
     REPO_ROOT / runtime / "skills" for runtime in (".devin", ".cognition", ".codex", ".cursor", ".pi")
 )
+# Muse Code は 262,144 bytes を超える SKILL.md を検証で拒否し、スキルを一覧に出さない。
+# 検証に通っても read_skill が一度に返す本文は 131,072 bytes までなので、
+# issue-to-pr は本文の末尾まで一度で読めるようにファイル全体を 131,072 bytes に収める。
+SKILL_MD_MAX_BYTES = 262_144
+SKILL_MD_MAX_BYTES_BY_SKILL = {"issue-to-pr": 131_072}
 
 
 def tracked_names(base: Path) -> set[str]:
@@ -76,3 +81,16 @@ def test_claude_skills_are_relative_links_to_every_body() -> None:
 def test_runtime_skill_directories_do_not_exist() -> None:
     # ランタイム専用の置き場所の写しは本体から黙ってずれ、ランタイムによってはどちらかが隠れる。
     assert [str(base) for base in RUNTIME_SKILL_DIRS if base.exists() or base.is_symlink()] == []
+
+
+def test_skill_md_files_fit_the_size_limits() -> None:
+    # ほかのランタイムでは読み込めるため、Muse Code でだけスキルが一覧から消えたり、
+    # 本文の後半が読み込まれなかったりしても気付きにくい。
+    oversized = []
+    for name in skill_names():
+        skill_md = AGENTS_SKILLS / name / "SKILL.md"
+        size = skill_md.stat().st_size
+        limit = SKILL_MD_MAX_BYTES_BY_SKILL.get(name, SKILL_MD_MAX_BYTES)
+        if size > limit:
+            oversized.append((skill_md.relative_to(REPO_ROOT).as_posix(), size, limit))
+    assert oversized == []
