@@ -1326,221 +1326,59 @@ main worktree の変化と feature worktree の外部の変更は、拒否・再
 
 ## 5. 検証・PR・完了
 
-- **`verification-before-completion` と `finishing-a-development-branch` 必須。** 終了方法は PR 作成を選び、改めて選択肢を尋ねない。作業対象 root と remote を確認し、AGENTS.md の「PR の検証」に従う。正式な検証・関連テスト・CI が失敗したら `.agents/recoverable-failures.md` の (e) に従う。(e) の上限に達しても、すぐには止まらない。「上限」に従い、減った失敗・通った検査を進捗として確かめ、まだ試していない是正（原因を切り分け直した別の修正、Task の分割、条件を満たす引き取り）を評価する。原因が作業範囲の外なら同文書の V2 の条件で扱う。委任内に有効な手段が残らないか、実際の予算が尽きた場合だけ、該当する最終停止の条件と根拠を記録して止まる（無進捗・予算は 1、利用者に留保された判断は 2、V2 で他者の作業に手を加えなければ直せない場合や監査・停止を確保できない場合は 3、範囲・担当の制約は 4）。検証を省いたり軽くしたりせず、失敗した検証を成功と書かない。
-  - `required_checks` がある登録先は、push 前に登録の `local_verify` がある場合だけ `tools.workspace.local_verify_argv` の argv で実行する。`verify` は再現・切り分けに使う。公開後に同じ HEAD で必須チェックの結果を確かめる。
-  - `required_checks` がない登録先は、従来どおり登録の `verify` を実行する。プロファイルのあるプロジェクトでは、登録先の規則に従って差分全体を検査するプロファイルを選ぶ。
-- **正式な検証・commit・push の前に、`implement_task.py isolate` で作業 worktree を採用した SHA と照合する**（「採用した SHA との照合と隔離」。PR の作成前、runner に依頼する run（引き取らずに終えたとき）は `--implement-session "$IMPLEMENT_SESSION" --git-root "$TARGET_ROOT"`、`self` の run は `--repository <作業 worktree> --adopted <司令塔が自分で作った最後の commit> --branch <branch> --git-root "$TARGET_ROOT"`、引き取った run も `self` と同じ `--repository` の形で、`--adopted` には司令塔が自分で作った最後の commit（まだ commit を作っていなければ引き取り時の `isolate --implement-session` が出した `adopted`）を使う）。PR の作成後（ループの修正 push・base の競合の取り込みの push）は `--repository` の形を使い、`--adopted` には PR の HEAD ではなくこの run が作った最後の commit（検証した SHA）を渡す（`--branch` は PR の head branch）。出力の `worktree` で検証する。push にはこの run が照合した clean HEAD の完全な SHA（`VERIFIED_SHA`）を明示する。必要なローカル工程があれば、その工程が成功した SHA を使う。今回の run で push したことを確認するたびに、その SHA を `PUSHED_SHAS` に足し、最後に push した SHA を `PUSHED_SHA` として更新する（最終報告に書く）。ループの中の修正の push（`cycle-<n>.json` に記録）と base の取り込みの push も、この一覧に入れる。他のセッションが push した SHA は入れない。
-- commit 後に `git status --porcelain` が空であることと `VERIFIED_SHA` を記録する。必要なローカル工程をその HEAD で実行し、実際の argv、終了コード、所要時間、親の `tmp/agents/` のログの完全パスを記録する。`--merge` の `--checks-file` はその HEAD に結び付ける。必須チェックのみなら `commands: []`、`local_verify` があればその成功記録を渡す。
-- 長時間の検証・子・CI は `monitoring-long-tasks` 必須。同期の終了を待ち、終了コードと実ログを確認する。
-- worktree で明示パスのみ stage、commit する。push には照合した worktree のパス `WORKTREE`、上で記録した `VERIFIED_SHA`、`FEATURE` を別々の引数で渡す。push・PR 本文更新の成否が分からないときは、重ねて実行する前に `.agents/recoverable-failures.md` の (f) で照合する（push は `git ls-remote`、本文の更新は `gh pr view`）。
-
-  すべての run で、5 章の最初の push（秘密検査を行う場合はその検査）の直前に `run_record.py pr-check --repo "$REPO" --base "$BASE" --base-info "$BASE_INFO" --checkout <検証した worktree>` を実行し（`BASE` は `base.json` の `branch`、上流宛ての引数は 2 章の 5 に従う）、終了コード 0 の場合だけ進み、拒否（終了コード 2）なら設定を書き換えず push せずに止まる（最終停止の条件 4、ただし `rejection.errors[].check` が `push_destination` の場合は他者の設定の可能性があるため条件 3）。
-
-  秘密検査を要しない場合は次を実行する。
-
-  ```bash
-  uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/.agents/scripts/push_verified_sha.py" \
-    --checkout "$WORKTREE" --sha "$VERIFIED_SHA" --branch "$FEATURE"
-  ```
-
-  プロジェクトの規則が公開前の秘密検査を求める登録先では、次のように SHA の照合を挟む。検査にはその規則が指定する関数を使い、`<base-remote>`・`<base-branch>` に `base.json` の `remote`・`branch` を渡す（`repository-ownership` の「公開前の秘密検査」）。blog では、例の `scan_before_push <name>` を `scan_before_push_blog` に置き換える。`VERIFIED_SHA` には、上で記録した push 対象の完全な SHA を使う。
-
-  ```bash
-  SCANNED_SHA="$(scan_before_push <name> <base-remote> <base-branch>)" \
-    && [[ -n "$SCANNED_SHA" && "$SCANNED_SHA" == "$VERIFIED_SHA" ]] \
-    && uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/.agents/scripts/push_verified_sha.py" \
-      --checkout "$WORKTREE" --sha "$SCANNED_SHA" --branch "$FEATURE"
-  ```
-
-  検査に失敗したら push しない。検査が返した SHA が検証した SHA と一致しなければ push せず、照合（`isolate`）からやり直す。照合の後、検査が HEAD を読むまでの間に外部の commit が入ると、SHA の比較なしでは検査に通っても、この run が採用していない commit を push しうる。
-- **PR の作成と公開の照合:** push の終了コードが 0 か、既存の読み戻しで指定 SHA の公開を確認できた場合に進む。2 章の公開条件を再確認し、`pr-create` を使う。`BASE` は `base.json` の `branch`（既定は `main`）、`FEATURE` は feature branch である。上流宛ての run は 2 章の 5「上流の branch を base に指定したとき」の引数を使う。draft にしない。helper は対象のリポジトリで、指定した head リポジトリ・head branch の PR を全状態で照合し、別のリポジトリの同名 head branch は除外する。新規作成の場合だけ GitHub 上の head リポジトリの branch と `--head-sha` の一致を確認する。一致したら既存の PR 番号（`seen_before`）と `create_attempted: true` を保存し、作成の応答の成否にかかわらず照合する。PR が見えないか、新しい PR の head SHA だけが違うときは、(f) の読み直しの範囲で反映を待つ。
-
-  ```bash
-  uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/run_record.py" pr-create \
-    --repo "$REPO" --base "$BASE" --base-info "$BASE_INFO" --head "$FEATURE" --head-sha "$PUSHED_SHA" \
-    --title "<題名>" --body-file "<準備した本文のパス>" --output "$RECORD_SESSION/pr-create-1.json"
-  ```
-
-  - `already_exists`・`created`: 一致する open の PR の `pr.url` と `pr.number` を採用して次へ進む。作成の応答を失った後に照合できた場合も新しく作らない。
-  - `outcome_unknown`: 前の出力（応答を失ったときは保存された `create_attempted: true` の記録）を `--previous` に渡し、`--output` は未使用の `pr-create-<n>.json` にして、同じ対象を照合する。上流宛てでは最初の作成と同じ `--head-repo`・`--base-info` も渡す。`create_attempted: true` なら作成は再実行しない。読み直しの上限後も不明なら、`gh api --hostname github.com` の `repos/<base リポジトリ>/pulls?head=<head リポジトリの owner>:<branch>&state=all` や Issue の linked PR も読み取る。作成されていないと確かめられなければ、二重の PR を防げないので根拠を記録して止まる（最終停止の条件 3）。作成の非 0 終了や PR が一覧に見えないことだけを未作成の根拠にせず、`--previous` を外して作成し直さない。
-  - `rejected`: `rejection.errors` を読み、`rejection.next_operations` に従う。head の参照を確認できない場合は、公開先の branch・SHA と、GitHub の読み取り権限や通信を確認する。作成を試みた記録（`create_attempted: true`）があれば、`--output` に指定したパスにその記録が残っていた場合も、必ずその記録を `--previous` に渡し、未使用の `--output` で照合だけを行う。
-  - `failed`: 作成を試みていない。入力・読み取りの原因を直し、前の出力を `--previous` に渡して、新しい出力先で 1 回だけやり直す。
-  - `mismatch`: PR の状態・base・head と `rejection.errors` を読む。初めてのループの `start` の前まで（ループを使わない run の公開の照合も含む）は、同じリポジトリ・base・head branch の open の PR が一意に確認でき、違いが head SHA だけで、かつその SHA が `PUSHED_SHAS` にあれば `PUSHED_SHA` の記録をその SHA に直す。その SHA の正式な検証の記録が無ければ検証をやり直してから続ける。`PUSHED_SHAS` に無い SHA、base の違い、closed・merged の PR、対象を一意にできない場合は既存の PR を書き換えず、URL・観測した値・PR の作者を報告して止まる（最終停止の条件 3）。作者の login は `pr.author` を読む。ループを作り直すときの照合は下の 4 に従う。
-- **PR 本文の準備は公開前に行う。** 上流宛ての run は以下の本文準備の手順・必須項目を適用せず、2 章の 5「上流の branch を base に指定したとき」の「PR 本文」に従う。
-
-  同じリポジトリ宛ての run では、route check が `kind=workspace`（`usaturn/agent-workspace`）なら `pr-authoring` を読み、`.agents/pr-format.md` の JSON 入力から render/check した本文を上の `pr-create` の `--body-file` に渡す。本文更新は最新本文を `--existing` に渡して手書き追記を保持する。境界の拒否を全置換で回避しない。作成後の番号は取得した snapshot から結合し、保存 snapshot を extract する。追加の承認待ちは設けず、2 章の競合確認と既存の公開条件は変えない。登録プロジェクトはこの書式を適用せず、そのプロジェクトの既存手順で、以下の必須情報を本文へ残す。
-  - **要点・根拠・残件:** 同 repo の `Closes #N`、変更概要、受け入れ条件ごとの検証・結果と根拠、実行した検証の HEAD、公開後に確認する CI、判断・未確認・繰越（4 章の 8 の deferred を含む）。workspace ではそれぞれ `issues`・`summary`・`checks`・`remaining` に入れ、折り畳みの外へ出す。実装・検証の途中で実際に確かめた範囲外の不具合（この Issue の作業に入れないもの）は、残件（workspace の `remaining`）に 1 件ずつ、内容・関連ファイル（`path:line`）・根拠（再現コマンド、ログの場所と行、既定の設定で起きるか、既存の手段でどう直せるか）を数行で残す。マージ後の Issue 候補の選別（5 章「`--merge` のとき」の 8）がこの欄を出典として読む。確かめていない懸念は確かめていないと書き、ログの中身や秘密情報を貼らない。未実行の確認を成功と書かず、未実施理由と次の確認方法・時期を残す。本文の HEAD は本文作成時の観測であり、修正ループ push 後の最新検証は既存の状況コメントを参照する。自動本文更新があるとは説明しない。隔離で外部の変更を残したときは、残した worktree・未 commit の変更のパス・外部の commit・重なったパス（`overlapping_paths`。重なった ignore されたパスを含む）・保全した ref も本文に残す（「Task の実装を runner の担当に依頼する」の 3）。
-  - **設計判断・実行記録:** 以下は workspace では `details` に集め、「設計判断・実行記録」の折り畳みに置く。**Spec の決定と理由、実行方式と理由**、作業時間と主要 Task 別内訳を残す。設計レビュー・Spec レビューの有効／無効と結果は区別し、無効ならそれぞれ「無効（`--design-review` なし）」「無効（`--spec-review` なし）」と書く。有効なら指定した担当、`self` か外部か、外部なら runner が観測した agent・モデル、指摘の件数、重要な採否と理由を残し、設計レビューは `verdict`、元の失敗と `rerequest` の有無と理由、Spec レビューは回数、元の失敗、`repair`・`retry`・`rerequest` の有無と理由も書く。fallback が動いた場合は指定した担当・実際の担当の両方と fallback の発生を記す。builder check（brainstorming）を行ったなら結果を Spec レビューと分け、行っていないレビューを実施済み・問題なしと書かない。Plan の実装の担当が `self` 以外なら、割り当て（設定・`--implement`）、runner が観測した agent・モデル、Task ごとの依頼回数と所要時間も残す。引き継いだときは、前回の実行記録の URL、worktree、branch、HEAD SHA、`BASE`、`git status` が空だったこと、remote branch・open PR・claim が無いこと、fast-forward の前後の SHA（連鎖で引き継いだときは、fast-forward をしなかったこと、`selected.chain` の各 TASK_RECORD の絶対パス・Task 名・`revision` → `commit`、連鎖の commit の一覧、連鎖の起点（最初の `revision`）と今の `origin/<BASE>` の SHA、使った Spec・Plan のパスと根拠（見つからなかったときは見た候補と足りなかった根拠）、Task ごとの状態（取り込み済み・完了・この run で依頼）、やり直さなかった工程とレビュー。連鎖が空の再開では、使った Spec・Plan のパスと根拠（前回の run のセッションの `documents.json` の完全パス、または絞り込みと利用者の確認の記録）、`stop` の門で反映した利用者の判断、Task ごとの状態、やり直さなかった工程とレビュー）、複数候補なら選んだ候補と落とした候補・理由も残す。
-
-    Plan の指摘で Spec が変わった回は、「Plan のレビュー」の 7 の工程別の結果と理由・未確認の範囲を PR 本文にも書く。Plan レビューの有効／無効は 1 章の `--plan-review` の記録の書き方に従う。新しい依頼も引き継いだ記録の続きも無い未指定の run は「Plan レビュー: 無効（`--plan-review` なし）」、指定せずに記録を引き継いだ run は今回の指定が無いことと記録の内容を分けて書く。実施したレビューは、指定した担当、`self` か外部か、外部なら runner が観測した agent・モデル（fallback が動いた場合はそのことも）、回数、指摘の件数と重要な採否・理由を残す。見送った場合は理由を書き、レビュー済みとはしない。`unreviewed_reflection` が真なら、最終の修正を担当が見ていない事実と司令塔の確認を分けて書く。`status` の `pair_matches` が偽なら、別の Spec の組に対するレビューまたは見送りであったことを明記する。
-
-    `base.json` の `branch`・`sha`・`source` を残す。`adopt` が `skipped_no_resources`、または欠落・未記録を挟んで古い記録の `base.json` と照合した `match` なら、4 章の「base の解決（一般 Issue）」に従い、その `state`、理由、根拠（欠落・未記録の session、資源を確認した場合はその結果と除外した自分の claim、参照した古い `base.json`）も残す。AGENTS.md とプロジェクト規則の worktree の起点を読み替えたときは、そのことも書く（3 章）。会話の中の自然文で再開してオプションを引き継いだときは、1 章の「会話の中の自然文による再開」の「記録」に従い、そのことと根拠を 1 行で書く。
-- 上流宛ての run の CI の扱いは 2 章の 5「上流の branch を base に指定したとき」の「終端」に従う。それ以外では、`ci_required = true` の登録先は **CI green を確認してから完了**。`required_checks` がある場合には、公開した PR の `gh pr view "$PR_URL" --json headRefOid,statusCheckRollup` の同じ応答を使い、`tools.workspace.evaluate_required_checks(rollup, required, head=PUSHED_SHA, observed_head=headRefOid)` の `state` が `success` になったことも確かめる。`waiting`（未観測を含む）は読み直し、`failed`・`invalid` は原因を調べる。`head_mismatch` なら公開時の SHA を照合し直す。`--merge` のときは PR の作成後に CI を待たず、ループに進む（マージの前に `finalize.py` が CI green を確かめ、実行中なら `wait_for: ci` で待つ）。`ci_required = false` の CI 免除をほかの登録先に適用しない。`--merge` のときの `finalize.py` によるマージを除き、マージ・タグ・リリース・デプロイ・プロビジョニングは行わない。admin マージ・auto-merge・force push・branch の削除はどの場合も行わない。
-- ボード子の結果記録と claim 解放は、`planning-parallel-issues` の `references/session-workflow.md`（「継続・公開・解放」）および `references/github-operations.md`（「固定 ref による claim のプロトコル」）に従い、自身の保存した `CLAIM_SHA` だけを扱う。通常の終端では PR 作成と必要な CI（`ci_required = true` の登録先は CI green）を確認し、投稿直前に自分の `CLAIM_SHA` の所有を確かめたうえで、実行記録コメント（PR・状況・残作業）を子へ投稿して確認した後に解放する（同じ内容の別状況コメントは追加しない）。`--merge` のときは、作り直しを含むループ全体が終わってから、自分の `CLAIM_SHA` の所有を確かめ、実行記録および既存のループの状況コメントを確認して解放する。途中停止時は、**自分の `CLAIM_SHA` を依然として保持している場合だけ**（投稿直前にも所有を確認する）停止の実行記録を確認した後に解放する。`binding`/`ledger` 欠落で投稿できないとき、または `run_record.py post` が `failed` を返したときは、下の「実行記録の投稿」の 3 の実行し直しの例外を除いて `post` を再実行・再帰実行しない。どの実行し直しでも、実行し直す直前に自分の `CLAIM_SHA` の所有を確かめる。`post` が `failed` を返したときは、短い状況コメントを試す前に `.agents/recoverable-failures.md` の (f) の `run_record.py post` の分け方に従う（秘密の検査の失敗は下の 5 の手順で修復・再検査を評価し、実行し直しの失敗後も秘密の検査の問題が残るか再検査できない場合は状況コメントを投稿せず、claim を解放せずに未解放の ref を報告する。`stop_stage` の例外と、書き込み前の確認（`stage: binding`・`budget`）の例外を使える間は、照合・状況コメント・解放に進まない。`binding`・`budget` の失敗を直せないか、その枠を使った後に再び `binding`・`budget` で失敗したときは、`comment.md` の照合を行わず、下の `binding`/`ledger` 欠落のときと同じ短い状況コメントの手順に進む。(f) の「それ以外の `failed`」に当たるときは、信頼できる作者で本文が `comment.md` と一致するコメントを読み取りだけで探し、見つかれば投稿済みとして扱い、状況コメントを足さずに自分の `CLAIM_SHA` の所有を確かめたうえで claim を解放する。照合の読み取り自体が失敗したときは (f) のとおり間をおいて照合をやり直し、分からないまま状況コメントを重ねない。上限後も読めなければ状況コメントを投稿せず、claim も解放せずに未解放の ref とローカル記録を報告する）。`binding`/`ledger` 欠落または読み取りに成功した照合でも見つからなかったときは、自分の `CLAIM_SHA` の所有を確かめたうえで PR 作成済み／停止状況と残作業を伝える短い状況コメントを 1 回だけ試み、その投稿を読み戻して確認できた場合だけ自分の SHA を解放する。状況コメントも公開・確認できない場合は安全条件を緩めて解放せず、未解放の ref とローカル記録を明示して報告する（実行記録の `failed` は主結果と分けて報告し、残存 ref を古さで横取り可能にしない）。なお、**ボード子で claim を取得する前の停止や、取得後に remote ref が別 SHA へ変わって失権した場合（claim 非所有の停止）は、子への書き込み（`run_record.py post` および状況コメントの投稿を含む）を行わず、他者 SHA を削除せずにローカルの停止結果のみ報告する**。
-- 完了時は Herdr task を completed にする。ペイン名は 3 章の観測した状態に従う（PR 作成だけでは `END` にしない）。PR URL、検証結果、worktree/branch、push した SHA（`PUSHED_SHA`）、実在する Spec/Plan・残存ログ（runner の出力先と残したパスを含む）の絶対パス、所要時間、ペイン名の更新結果を報告する。該当する run では、マージ後の作業（5 章「`--merge` のとき」の 8）の結果も報告する。隔離で外部の変更を残したときは、残した worktree・未 commit の変更のパス・外部の commit・重なったパス（`overlapping_paths`。重なった ignore されたパスを含む）・保全した ref も報告する。連鎖で引き継いだ run では、引き継ぎの根拠にした TASK_RECORD の絶対パスと連鎖の commit の一覧も報告する。連鎖が空の再開の run では、引き継ぎの根拠にした前回の run のセッションの `documents.json`（または利用者の確認の記録）の完全パスも報告する。再開の照合で前回の Spec・Plan を使わずに作り直したときは（「記録の食い違い」）、見た記録・候補と使わなかった理由も報告する。Plan レビューを見送った run と、前回までの見送りを引き継いで実装へ進んだ run では、「Plan のレビュー」の 10 のとおり見送りも報告する。
-
-  最終報告には `base.json` の `branch`・`sha`・`source` も書く。`adopt` が `skipped_no_resources`、または欠落・未記録を挟んで古い記録の `base.json` と照合した `match` なら、4 章の「base の解決（一般 Issue）」に従い、その `state`、理由、根拠（欠落・未記録の session、資源を確認した場合はその結果と除外した自分の claim、参照した古い `base.json`）も報告する。会話の中の自然文で再開してオプションを引き継いだときは、1 章の「会話の中の自然文による再開」の「記録」に従い、そのことと根拠を最終報告に 1 行で書く。
+- **この章の読み方:** 本体には工程の順序・分岐と参照先だけを残す。コマンド・引数・判定・記録の詳細は次の分割先（`$SKILL_DIR` からの相対パス）にあり、本体の要点だけでは実行しない。
+  - `references/verify-and-pr.md`: この章の本文（検証から完了時の報告まで）の詳細。5 章に入ったら、最初の検証・commit の前に読む。5 章より前で止まる run でも、ボード子が claim を解放する前に、このファイルのボード子の項目を読む。
+  - `references/run-record-post.md`: 下の「実行記録の投稿（各終了経路）」の 1〜5 の詳細。途中停止を含め、run を終えるか、投稿してよいかを判断する前に読む。
+  - `references/merge-loop.md`: 下の「`--merge` のとき: PR の作成後のループ」の 1〜8 の詳細。`--merge` の run で、PR の作成後、ループを始める前に読む。
+- **番号・名前で指される手順の場所:** 節名の無い「5 章の 4」「5 章の 6」「5 章の 8」は「`--merge` のとき」の番号で、`merge-loop.md` にある（4 は `start`、6 はループを続けるかの判定、8 は終了）。「実行記録の投稿」の 1〜5、「終端ごとの outcome」、request の `stops` の「停止が無ければ空」は `run-record-post.md` にある。「対象 Issue の記録と close」「マージ済みの run の終了」「マージ後の作業」は `merge-loop.md` の 8 にある。「PR の作成と公開の照合」「設計判断・実行記録」、PR 本文の必須項目、検証した HEAD（`VERIFIED_SHA`）、`pr-check`・`pr-create`、CI green の確認、`isolate` の引数の使い分けは `verify-and-pr.md` にある。
+- **工程の順序:** 照合 → 検証・commit（clean HEAD を `VERIFIED_SHA` として記録）→ `pr-check` →（求められる登録先は秘密検査）→ push → PR の作成と公開の照合（本文は公開前に準備する）→ 下の「PR の作成後の分岐」→ 実行記録の投稿 →（ボード子は claim の解放）→ 最終報告。以下は `verify-and-pr.md` の同じ順の項目の要点である。
+  - **検証:** `verification-before-completion` と `finishing-a-development-branch` は必須。終了方法は PR 作成を選び、選択肢を尋ねない。作業対象 root と remote を確認し、AGENTS.md の「PR の検証」に従う（`required_checks` がある登録先は、push 前に `local_verify` がある場合だけ実行する。`required_checks` がない登録先は `verify` を実行する）。検証を省いたり軽くしたりせず、失敗した検証を成功と書かない。
+  - **照合:** 正式な検証・commit・push の前に、`implement_task.py isolate` で作業 worktree を採用した SHA と照合し、出力の `worktree` で検証する（4 章「採用した SHA との照合と隔離」）。
+  - **commit 後の記録:** `git status --porcelain` が空であることと `VERIFIED_SHA` を記録し、必要なローカル工程はその HEAD で実行して記録する。
+  - **監視:** 長時間の検証・子・CI は `monitoring-long-tasks` 必須。同期の終了を待つ。
+  - **commit と push:** 明示パスだけを stage して commit する。最初の push（秘密検査を行う場合はその検査）の直前に `run_record.py pr-check` を実行し、拒否されたら push せずに止まる。秘密検査を求める登録先では、検査が返した SHA が `VERIFIED_SHA` と一致したときだけ push する。push は `push_verified_sha.py` に `VERIFIED_SHA` を明示して行い、push を確認した SHA を `PUSHED_SHAS`・`PUSHED_SHA` に記録する。
+  - **PR の作成と公開の照合:** 指定 SHA の公開を確認できたら `run_record.py pr-create` を使う。draft にしない。結果ごとの扱いは `verify-and-pr.md` の同じ項目に従い、作成されていないと確かめられないまま作り直さない。
+  - **PR 本文の準備:** 公開前に行う。`kind=workspace` は `pr-authoring`、登録プロジェクトはその既存手順、上流宛ては 2 章の 5 の「PR 本文」に従う。
+- **PR の作成後の分岐:**
+  - **上流宛て（2 章の 5 で上流の base を指定した run）:** `--merge` が指定されていてもループを始めない。CI を待たずに `pr_created` で実行記録を投稿して終える（2 章の 5 の「終端」）。
+  - **`--merge` なし（上流宛てを除く）:** `ci_required` と `required_checks` に応じた成功を確認した後に（何を確認するかは `verify-and-pr.md` の CI の項目に従う）、`pr_created` で実行記録を投稿して終える。CI の実行中は投稿しない。
+  - **`--merge`:** PR の作成後に CI を待たず、下の「`--merge` のとき」のループに進む（マージの前に `finalize.py` が CI green を確かめる）。実行記録は PR の作成時には投稿せず、ループ全体の終端で 1 回だけ投稿する。
+  - **途中停止:** 最終停止で run を終えるときは、投稿してよいかの判断を含めて下の「実行記録の投稿」に従い、報告の形は「停止時の報告」に従う。
+- **しないこと:** `ci_required = false` の CI 免除をほかの登録先に適用しない。`--merge` のときの `finalize.py` によるマージを除き、マージ・タグ・リリース・デプロイ・プロビジョニングは行わない。admin マージ・auto-merge・force push・branch の削除はどの場合も行わない。
+- **停止条件の参照先:** 正式な検証・関連テスト・CI の失敗は `.agents/recoverable-failures.md` の (e) に従う。(e) の上限に達してもすぐには止まらず、委任内に有効な手段が残らないか、実際の予算が尽きた場合だけ、該当する最終停止の条件と根拠を記録して止まる。成否の分からない push・PR 本文の更新・投稿は、重ねて実行する前に同文書の (f) で照合する。工程ごとにどの最終停止の条件に当たるかは各分割先に、停止の分類とペイン名は 3 章に、報告の形は「停止時の報告」にある。
+- **ボード子:** 結果の記録と claim の解放は、`planning-parallel-issues` の `references/session-workflow.md`（「継続・公開・解放」）と `references/github-operations.md`（「固定 ref による claim のプロトコル」）に従い、自分が保存した `CLAIM_SHA` だけを扱う。投稿の直前に所有を確かめ、実行記録を確認した後に解放する。実行記録を投稿できないときに、1 回だけの短い状況コメントへ進めるか、解放せずに未解放の ref を報告するかは、`verify-and-pr.md` のボード子の項目に従う。`--merge` のときは、作り直しを含むループ全体が終わってから解放する。claim の取得前の停止と失権時は、子へ書き込まず、他者の SHA を削除せず、ローカルの停止結果だけを報告する。
+- **完了時:** Herdr task を completed にする。ペイン名は 3 章の観測した状態に従う（PR 作成だけでは `END` にしない）。最終報告の項目は `verify-and-pr.md` に従う。
 
 ### 実行記録の投稿（各終了経路）
 
-終端は、PR 作成で run を終えるとき、最終停止したとき、`--merge` のループ全体が終わったときだけ。ループの run を作り直す途中、CI 待ち・mergeable 計算中・工程区切り・待機は終端ではなく、投稿しない。run ごとに 1 回だけ、新しいコメントを投稿する（既存コメントを編集しない）。
+途中停止を含め、run を終えるか、投稿してよいかを判断する前に `references/run-record-post.md` を読み、その 1〜5 に従う。ledger を閉じる操作もこの節に従う。下の 1〜5 は項目の名前と要点だけである。
 
-1. **ledger を閉じる:** ループの run の記録とサイクル数の確認（下の 6）を先に済ませる（`loop-chain` は失敗を ledger に追記するので、`end` より前に行う）。続けて、ledger の状態を `show` で読む。
+- 終端は、PR 作成で run を終えるとき、最終停止したとき、`--merge` のループ全体が終わったときだけ。ループの run を作り直す途中、CI 待ち・mergeable 計算中・工程区切り・待機は終端ではなく、投稿しない。run ごとに 1 回だけ、新しいコメントを投稿する。
+- ループを実行した run では、1 の最初に、ループの run の記録とサイクル数の確認（「`--merge` のとき」の 6。`references/merge-loop.md`）を済ませる。
+- ボード子で自分の `CLAIM_SHA` を保持していない停止（claim 取得前の停止と取得後の失権）では、`post` を実行せず、短い状況コメントも投稿しない。ledger があれば `end` で閉じ、ローカルの停止状態だけを報告する。
 
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python \
-     "$PARENT/.agents/scripts/issue_budget.py" show --ledger "$LEDGER"
-   ```
-
-   終了コード 0 で `state` が `ended` なら、既に閉じているので `end` を重ねない。`ended` でなければ、次の `mark` で閉じ、終了コード 0 を確かめてから、もう一度 `show` で `state: ended` を確かめる。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python \
-     "$PARENT/.agents/scripts/issue_budget.py" mark --ledger "$LEDGER" --event end --reason "<終了理由>"
-   ```
-
-   `state: ended` を確かめてから 2・3 に進む。`mark` と `post` を `;` などでつないで、閉じる操作が失敗した後に無条件で `post` を実行しない。`show`・`mark` が失敗したら、原因（helper のパスや引数の誤りなど）を直して実行し直す。ledger が無い、または壊れていて直せないときは、5 のとおり `post` を実行せず、`failed` とその理由を報告する。`end` の後に ledger へ追記しない。閉じた後の修復・実行し直しの経緯は、各試行の出力と最終報告に残し、閉じた ledger に `failure` などを足さない。ledger を手で書き直さず、作り直さない。
-2. **request を書く:** `$RECORD_OUT` の外の存在しない JSON パス `"$RECORD_REQUEST"` に、次のキーだけを持つ 1 つの object を書く。
-   - `target`: `TARGET_STATE` の絶対パス（再開で `previous_target` があるときは前 run の state）
-   - `repository`・`number`: `resolve_issue.py` の `repo`・`number`
-   - `ledger`: `LEDGER` の絶対パス
-   - `runtime`: 司令塔のランタイムの小文字の名前（`--controller-runtime` と同じ値。例: `claude-code`・`pi`・`agy`）。`model`: 2 章の 2 で保持した値（`check-options` の出力の `controller.model`、`merge` が `null` の run は `controller_runtimes.py resolve` の `model`）。未観測の値（`<runtime>-unobserved`）もそのまま書き、推測で置き換えない。値を得る前に止まったときは、得られた現在の値か `<runtime>-unobserved` を書く
-   - `session`: ランタイムのセッション ID。Claude Code では `CLAUDE_CODE_SESSION_ID` の値を書く。取れなければ `null`。`post` はこの ID でセッション記録を探し、run の期間内の司令塔のトークン数を読み取る。司令塔はトークン数を計算して request に書かない
-   - `outcome`: `pr_created`・`merged`・`stopped`
-   - `tasks`: 計測した主要 Task/phase の `{"name": ..., "minutes": ...}` の配列。`TASK_RECORD` の依頼回数・担当の所要時間はここへ足さず、能動時間に二重加算しない。会話の中の自然文で再開してオプションを引き継いだときは、1 章の「会話の中の自然文による再開」の「記録」にある文の形と実測時間で 1 件を加える。この run で Plan レビューを見送ったときは、「Plan のレビュー」の 10 の形で 1 件を加える。
-   - `stops`: 停止の `{"reason": ..., "kind": "expected" | "unexpected", "stage": ...}` の配列（停止が無ければ空）。`stage` は `.agents/issue-format.md` の 6 章「停止の段階」の表から、止まった工程に対応する値を選ぶ。`stage` が欠けているか `null` の停止があると、`post` は GitHub を読み書きする前に `failed`（`rejection.kind: stop_stage`）を返す
-   - `resumes`: 4 章の準備で数えた累計。`review_cycles`: `loop-chain` の `cycles_used`（整数。作り直した run を含むサイクルの合計）。ループが無ければ `null`。終端にできず連鎖に記録できない run があるときは、ledger を閉じる前に `loop-chain-status --current-run <run_dir>` で観測した合計を使い、観測値であることを報告する。合計を取得できなければ `null` とし、取得不能の理由を最終報告に書く
-   - `pr`: PR が存在するとき（作成済みで未マージの停止を含む）はその URL、存在しない・観測できないときは `null`。`pr_created`・`merged` は URL が必須
-3. **post:** 出力先はまだ存在しないパスにする。`post` は原則 1 回だけ実行する。例外は次の 3 つで、それぞれ同じ run で 1 回までとし、別々に数える。実行し直すときは前の出力を残し、次の番号の出力先（`$RECORD_OUT/attempt-<n+1>`）を `--output-dir` に渡す。それ以外の再実行や再帰実行はしない。
-   - **`rejection.kind: stop_stage`（`stage: compose`）:** `rejection.errors` の `location` と `rejection.next_operations` を読み、2 の `stops` の規則に従って各停止に `stage` を足す。`RECORD_OUT` の外に新しい request を書き、そのパスを `--request` に渡して 1 回だけ実行し直す。
-   - **秘密の検査（`stage: scan`）:** 5 の手順で失敗の原因を修復できたときだけ、1 回実行し直す。
-   - **書き込み前の確認（`stage: binding`・`stage: budget`）:** 保存された `result.json` で `status: failed` かつ `stage` が `binding` または `budget` と確かめられた失敗が対象である。この 2 段階は GitHub の読み書きの前なので、書き込みは起きていない。`failed` という値だけ、エラー文の部分一致、`result.json` が無い・読めない（段階が分からない）実行には使わない。
-     - **回数:** `binding`・`budget` を合わせて同じ run で 1 回まで。上の 2 つの例外とは別に数える。request・出力先・失敗の段階を変えても、この枠は戻らない。
-     - **適用範囲:** issue-to-pr の入口から始め、この章の手順で司令塔が行う終了時の投稿（通常の run・再開の run・ボード子）だけ。`issue-followup-after-merge` が同スキルの手順で行う投稿には広げない。
-     - **`binding`:** 開始時に確定した対象（`resolve_issue.py` の `repo`・`number`）と、残っている元の binding（`TARGET_STATE`。再開で採用した `previous_target` を含む）を確かめる。元の binding が残り、request の `target`・`repository`・`number` の参照や転記の誤りだと確かめられるときだけ、request を直す。壊れた binding に request を合わせて対象を変えない。元の binding が上書き・消失で確かめられないときは、手書きや終了時の `inspect` のやり直しで作り直さず、実行し直さない。
-     - **`budget`:** `error` を読んで原因を決める。ledger が閉じていないだけなら、上の 1 の手順で閉じる。それ以外の原因（request の `ledger` のパスの誤りなど）は、その原因を直す。無条件に `end` を足さない。ledger を手で書き直さず、作り直さず、計測値を変えない。
-     - **実行し直す前:** 失敗した段階によらず、request と元の binding の対応と、ledger の終了状態（1 の `show` の `state: ended`）の両方を確かめ、分かっている不備をまとめて直す。
-     - **request の扱い:** 失敗した試行の出力と、各試行に渡した request の内容は消さず、書き換えない。request を直すときは、直前の試行に渡した request を元に直したものを、`RECORD_OUT` の外の未使用のパス（例: `$RECORD_SESSION/request.attempt-<n+1>.json`）に書き、そのパスを `--request` に渡す。既にあるファイルには書かない。再開の判定・base の照合・Issue 候補の起票は、セッション直下の `request.json`（`RECORD_REQUEST`）で対象と ledger を照合する。その `target`・`repository`・`number`・`ledger` が元の対象・binding・ledger と合っていれば動かさない。合っていないときだけ、そのファイルを未使用の名前（例: `$RECORD_SESSION/request.superseded-<n>.json`）へ `mv` で名前を変えて残し、直した request の写しを `"$RECORD_REQUEST"` に置く。request を直さない復旧（ledger を閉じるだけ）では、同じ request を渡し、request のファイルは動かさない。
-     - **実行し直した後:** 同じ run の対象・ledger・実際の outcome は変えない。返った `status`・`stage` に従う。`failed` なら、まだ使っていない上の 2 つの例外か、`.agents/recoverable-failures.md` の (f) の「それ以外の `failed`」に進む。再び `binding`・`budget` なら、5 の「書き込み前の確認で失敗し、実行し直せない場合」に進む。
-
-   ボード子では、どの実行し直しでも直前に自分の `CLAIM_SHA` の所有を確かめる。以下は初回のコマンド。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/run_record.py" post \
-     --request "$RECORD_REQUEST" --output-dir "$RECORD_OUT/attempt-1"
-   ```
-
-4. **終端ごとの outcome:**
-   - 上流宛ての PR の作成後: 2 章の 5「上流の branch を base に指定したとき」の「終端」に従い、CI を待たずに `pr_created` で 1 回投稿する。
-   - `--merge` なし（上流宛てを除く）: PR を作成し、上の規則で `ci_required` と `required_checks` に応じた成功を確認した後に `pr_created` で 1 回投稿する。CI の実行中は投稿しない。
-   - `--merge`: PR の作成時には投稿しない。ループを作り直して続ける間は投稿せず、ループ全体の終端で 1 回だけ投稿する。`no_fix_needed` でマージ済みなら `merged`。マージ後の後続処理（Issue の更新など）で失敗したときも `merged` とし、`stops` にその失敗を残す。未マージの `cycle_limit`・ループの停止・エラー・予算上限は `stopped` とし、作成済みの PR URL を `pr` に残す。
-   - その他の停止: 未マージなら `stopped`、マージ済みなら `merged` とし、後続処理の失敗を `stops` に残す。停止の分類（3 章）を `kind` に使う。ただし、ボード子で自分の `CLAIM_SHA` を保持していない停止（claim 取得前の停止および取得後の失権）では、GitHub へ書き込まないため `post` を実行せず、短い状況コメントも投稿しない（4 章の `ledger` があれば `end` で閉じてローカルの停止状態のみ報告する）。
-5. **結果の扱い:** stdout と `result.json` の `status` を読む。`posted`・`already_posted` は `url` を最終報告に書く（`already_posted` は既存コメントの URL）。`record.json`・`comment.md` は URL を記録した後に削除してよい。`result.json` は報告の後も消さない（再開の run が、前回の実行記録を投稿したセッションを見つけるのに使う。「実行記録の準備」の「前回の run のセッション」）。`failed` は `stage` と `rejection` を読み、3 の実行し直しの例外を使えなければ、記録を消さず、`error` と `paths` の完全パスを最終報告に書く。実行し直した結果もその `status` で判断し、`failed` ならまだ使っていない例外に当たるかを確認する。投稿に失敗した run は記録自体が無いので、失敗を `stops` に足した記録を作らない。投稿の失敗で PR 作成・マージ・停止の主結果を変えず、成功と偽らない。binding か ledger が無いときは post を実行せず、`failed` とその理由（準備できない対象/計測）を報告する。ボード子で自分の `CLAIM_SHA` を保持している場合は、投稿前に所有を確認したうえで実行記録の投稿確認（または投稿不可時の 1 回限りの短い状況コメントの読み戻し確認）の後に 5 章のとおり自分の SHA を解放し、どちらも公開・確認できない場合は解放せず未解放 ref を報告する。claim 取得前の停止または失権時は `post` も状況コメントも投稿せず、ref に触れずにローカル記録・停止理由を報告する（扱いは「停止時の報告」に従う）。
-   - **秘密の検査で失敗した場合（`failed` かつ `stage: scan`）:** POST より前の失敗なので、失敗した実行の記録を保全し、次の是正ができた場合だけ次の番号の出力先で `post` を 1 回実行し直す。投稿前の既存コメントの照合と Gitleaks の検査は helper が再び行う。ボード子はこの実行の直前にも自分の `CLAIM_SHA` の所有を確かめる。
-     - `rejection.kind: unavailable`: Gitleaks の起動不能・期限切れなどの原因（PATH、一時領域の容量、一時的な負荷など）を確かめて直す。Dev Container に Gitleaks を再導入しない（AGENTS.md）。
-     - `rejection.kind: detected`: `rejection.errors` の `location` で、この run の request の検出箇所（`tasks[i].name`・`stops[i].reason`）を確かめる。helper は同じ設定で欄ごとに隔離して検査し、欄の位置を返す。秘密の値・断片は表示・転記しない。request の文が出所なら、その文から秘密を除いて `RECORD_OUT` の外に新しい request を書き、そのパスを `--request` に渡す。出所を特定できない、request の外（Issue の本文など）にある、再検査でも検出された場合は投稿せずに止まる（最終停止の条件 3）。
-     - `.agents/recoverable-failures.md` の「優先の順」に従い、「どの分類でも止まるもの」の秘密情報の疑いの行を適用する。検査を省いたり緩めたりしない。
-     - 是正できないか実行し直しが失敗したときは、秘密の検査を理由にそれ以上 `post` を実行しない。秘密の検査の問題が残るか再検査できない場合は、最終停止の条件 3 として状況コメントを投稿しない。この場合、ボード子は claim を解放せず、未解放の ref とローカル記録を報告する。一方、実行し直しが検査を通った後の投稿失敗なら、(f) の読み取りで投稿済みかを照合する。成功を確認できないまま書き込みを重ねない。
-   - **書き込み前の確認で失敗し、実行し直せない場合（`failed` かつ `stage: binding`・`budget`）:** 原因を直せない、元の binding を確かめられない、または 3 の枠を使った後に再び `binding`・`budget` で失敗したときも、書き込み前の失敗として扱う。この段階の `result.json` は `paths.record`・`paths.comment` が `null` になり得る。`comment.md` が無く、書き込みも起きていないので、`.agents/recoverable-failures.md` の (f) の「それ以外の `failed`」の本文の照合は行わない。記録を消さず、`error` と残っているパスを最終報告に書き、binding か ledger が無いときと同じ既存の終了処理に進む（ボード子は、自分の `CLAIM_SHA` の所有を確かめたうえで短い状況コメントを 1 回だけ試み、読み戻して確認できたときだけ解放する）。状況コメントを実行記録の復旧とは数えない。前の試行で出た秘密の検査の問題が未解消か、再検査で解消を確かめられていないときは、直近の失敗の段階によらず、上の秘密の検査の規則（状況コメントを投稿しない、claim を解放しない）を優先する。
+1. **ledger を閉じる:** `issue_budget.py show` で状態を読み、`ended` でなければ `mark --event end` で閉じる。`state: ended` を確かめてから 2・3 に進む。
+2. **request を書く:** `RECORD_REQUEST` に実行記録の request を書く。キーと値の決め方（`stops` は停止が無ければ空、など）は `run-record-post.md` の同じ番号に従う。
+3. **post:** `run_record.py post` を原則 1 回だけ実行する。実行し直せる例外と回数は `run-record-post.md` の同じ番号に従い、それ以外では実行し直さない。
+4. **終端ごとの outcome:** 終端に応じて `pr_created`・`merged`・`stopped` を選ぶ。
+5. **結果の扱い:** `posted`・`already_posted` は URL を最終報告に書く。`failed` は `stage` と `rejection` を読んで扱い、投稿の失敗で主結果を変えず、成功と偽らない。
 
 ### `--merge` のとき: PR の作成後のループ
 
-1. **始めない場合:** 2 章の 5 で上流の base を指定した run は、ループを始めない。この節を使わず、`--merge` が無い run と同じく PR の作成で終える。ここで改めて判断しない。
-2. `HERDR_ENV=1` のとき Herdr のタスクを変える: `herdr-agent-task set "PR #$PR_NUMBER レビュー・マージ"`。ペイン名は Issue の識別を維持する。`start` に解決済みの `--issue-number "$NUMBER"` を渡し、`PR#<PR番号>` に上書きさせない。これは Issue 起点を示す内部コンテキストで、利用者指定の `loop_args` には追加せず別引数にする。
+`--merge` の run で PR を作成したら、ループを始める前に `references/merge-loop.md` を読み、その 1〜8 に従う。下の 1〜8 は項目の名前と要点だけである。ほかの文書の「5 章の 4」「5 章の 6」「5 章の 8」は、この節の番号を指す。
+
+1. **始めない場合:** 2 章の 5 で上流の base を指定した run は、ループを始めない。`--merge` が無い run と同じく PR の作成で終える（CI の扱いは、章の冒頭の「PR の作成後の分岐」の上流宛てに従う）。
+2. `HERDR_ENV=1` のとき Herdr のタスクを `PR #<PR 番号> レビュー・マージ` に変える。ペイン名は Issue の識別を維持する。
 3. **親の main worktree の** `.agents/skills/pr-review-fix-loop/SKILL.md` をファイルとして読む。このセッションが司令塔である。
-4. **親の main worktree の** `loop.py` で `start` を実行する。feature worktree の `loop.py` は使わない（`loop.py` は置き場所から `tool_root` を決め、レビュアーはそこのスキルを読む。PR で変更中のスキルでレビューさせない）。`start` の前に `gh pr view <PR> --repo "$REPO" --json number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository` を読み、委任された PR と同じリポジトリ・PR・base・head branch で open であることを確かめる。初回は 5 章の「PR の作成と公開の照合」に従う。作り直すときは、「採用した SHA との照合と隔離」のとおり、PR の HEAD がこの issue-to-pr の run が最後に push した `PUSHED_SHA` と一致することを確かめる。`PUSHED_SHAS` の古い SHA を指していれば反映の遅れとして (f) の読み直しの範囲で待つが、作り直しでは古い SHA に合わせない。この run の push で説明できない HEAD（別のセッションの push・force push など）は採用しない。読み直しても照合できなければ、URL・PR の作者・観測した値・この run の push の SHA の一覧を記録し、最終停止の条件 3 として止まる。
-
-   作り直しで照合した `PUSHED_SHA` は新しい run の開始時の `ADOPTED_HEAD` として保持する。新しい run の各 `cycle-begin` が返す `head` が、その時点の `PUSHED_SHA`（最初は `ADOPTED_HEAD`、修正の push の後は更新後の値）と一致した場合だけレビュー・計画へ進む。一致しなければ後続の操作をせず `finish --abort` で終え、6 とこの照合をやり直す。ループ内の `head_moved` の判定は変えない。
-
-   `--controller-model` には、初回は 2 章の 2 の `check-options` の出力の `controller.model` を、作り直しでは前の run の `run.json` の `controller.model` を渡す（未観測の値もそのまま渡し、モデルを取り直さない）。`--controller-runtime` も同じ run の値を渡す。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python \
-     "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" start "$PR_URL" \
-     --controller-runtime "<ランタイム>" --controller-model "<check-options または前の run の controller.model>" \
-     --issue-number "$NUMBER" --merge-into "$BASE" \
-     <loop_args の各要素>
-   ```
-
-   `--merge-into "$BASE"` は、`--issue-number` と同じく issue-to-pr だけが渡す内部の文脈で、`loop_args` には足さない。`start` は PR の base が `BASE` と違えば拒否し、一致すれば run のディレクトリに照合先の記録 `merge-target.json` を書く。finalize はこの記録で、マージの前後に base を照合する。作り直し（6 の「新しい run」）と base の取り込みの `start` にも、同じ `--merge-into "$BASE"` を渡す。
-
-   `start` の出力の `merge_into` が `BASE` と一致することを、`cycle-begin` の前に確かめる（作り直し・base の取り込みの `start` も同じ）。違えば（`null` を含む）、その run を `finish --abort` で閉じ（`loop-chain` に記録しない）、`--merge-into "$BASE"` を付けて始め直す。
-
-5. サイクルは、pr-review-fix-loop の SKILL.md の「サイクル」「終わり方」「止まったとき」「監視」に従う。対応 PR のマージ成功を確認した時点と、障害で中断する時点で、3 章の終了状態も適用する。ループの `run.json.herdr_pane` は start 時点の結果なので、終了時の更新結果は別に報告する。
-   - レビュアーが Pi のランチャーの起動前の設定不足で止まると、ループの `next` が `repair` になることがある。利用者に確認せずに実行し、ループの後の工程（計画・修正・再レビュー・マージの判断・Issue の更新）をそのまま続ける（`--merge` の無い run はループを使わないので、自動マージもしない）。`repair` は `setup_pi_superagents.zsh` で全ランチャーの tier 設定を上書きしうる。最終報告には、`run.json` の `repairs` の修復の内容と、tier 設定を置き直したときは既存スクリプトが差分のあった設定を `.bak.<日時>` に退避したこと、修復できなかった担当の `next_action` を書く（pr-review-fix-loop の SKILL.md の「最終報告」）。
-6. **ループの終了を受けて続けるか決める:** `stopped`（`finish --abort` を含む）やループのエラーは、issue-to-pr の最終停止と同じではない。司令塔は `.agents/recoverable-failures.md` の「拒否と run の終了の区別」に従い、ループの `stage`・`reason`・`next` と実際の状態を照合して原因を確かめる。ループ内の正規の操作で続けられる間はその手順に戻る。新しい run が必要なときは、`head_moved`、全レビュアーが失敗した形式の原因、runner の設定誤り、`resources` の停止未確認、一時的な API 障害などについて、原因の解消・停止・成果の保全を確かめる。利用者の中止・禁止や、人の認証・承認が必要な場合は作り直さない（最終停止の条件 4・2）。
-   - **終端を確認して記録する:** 各ループの run が `finish` で `ended`、または停止を確認した `recover --operator-confirmed-stopped` で `ended`（保存済みの `result` がある）か `abandoned`（`result: null`）になったら、ループの `status --run` の JSON を保存して `loop-chain` をその run ID につき 1 回だけ実行する。状態・ロック・実効の `result` は `status --run` で確認する。自分の run がロックを持ったままか終端でない場合は記録も作り直しもしない。`loop-chain` が終了コード 2 を返したら `rejection` と `next_operations` を読み、原因を確かめる。ループが終端でなければ `finish`・`recover` など正規の手順で停止を確かめる。停止を確かめられなければ保全して最終停止の条件 3 とする。ほかの run のロックは消さない。
-
-     `LOOP_RUN_DIR` は終わった run の完全パス、`LOOP_STATUS_FILE` はその run のために用意した `RECORD_SESSION` 内の新しい保存先とする。`status` の終了コードを確かめ、取得できた JSON を使う。`MIN_REMAINING_MINUTES` は、次のサイクルのレビューの期限（`run.json` の `options.template` が指す agent-runner の設定の `[roles.inspect]` の `deadline_seconds` を分に換算）に、計画・修正の 15 分と、この run の登録に応じた検証時間を足した分数とする。`required_checks` がある場合は、`local_verify` の実測時間（指定なしなら 0）と同じ PR の必須チェックの経過時間を使う。時刻の照合は `base-conflict.md` 3 節に従う。期限や正式な検証の所要時間を読めず見込みを出せない場合だけ、読めなかった項目と理由を記録し、既定の 60 分を使う。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python \
-       "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" status --run "$LOOP_RUN_DIR" > "$LOOP_STATUS_FILE"
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/run_record.py" loop-chain \
-       --chain "$LOOP_CHAIN" --ledger "$LEDGER" --run-dir "$LOOP_RUN_DIR" \
-       --status-file "$LOOP_STATUS_FILE" --signature "loop:review:head_moved" \
-       --min-remaining-minutes "$MIN_REMAINING_MINUTES"
-     ```
-
-     `--signature` は `stopped`・エラー・`abandoned` を失敗として数えるとき必須とし、失敗ごとに「上限」の有限の分類（例 `loop:review:all_reviewers_failed`、`loop:recover:interrupted_review`）を使う。失敗でない `no_fix_needed`・`fixes_pushed` では省略できる。`recover` の出力があれば `--recover-output <保存先>` で渡す。helper は `lock_released: true` と `status` との run ID・`state` の一致を確認し、回収時の `result` は `status` の `original_result`（マージ後の `reconcile` が無ければ `result`）と照合する。連鎖のサイクル数とマージの判定には `status` の実効の `result` を使う。終わった run の開始時に実際に適用した是正は `--applied-means`（最初の run は無し）、次に試す候補は `--next-means` に分けて渡す（改行は helper が空白に置き換える）。次の候補は適用済みの是正に数えない。今の run の結果と是正、同じ失敗の回数、予算、サイクルの合計は、作り直しても同じ `LEDGER`・`LOOP_CHAIN` のまま引き継ぐ。`loop-chain` は `status --run` の `launch`（起動の状態）も連鎖に写し、連鎖の最初の `launch` を持つ記録と起動の ID が違う、または前の記録の run を引き継いでいない run は `launch_mismatch` で拒否する（連鎖は書き換えない）。
-   - **拒否した保存済みの成果を同じ HEAD の計画に渡さない:** 実効の `result` でマージ済みならこの確認は不要。未マージなら、終わった run の最後の `cycle-<n>.json` で `verdict: rejected` になったレビュアーを調べる（再実行前の拒否は `review.rerun.replaced` も参照する）。理由・段階や終了コードで絞らず、記録された成果のパスを確認する。パスが無ければ、拒否された payload や候補一覧の ID だけを根拠にせず、runner が記録した実担当・試行と [review-findings.md](../../review-findings.md) の保存名の規則から探す。作り直す HEAD は直近の `PUSHED_SHA` とし、`findings/*-<HEAD 先頭 12 文字>.json` と対応する本文が残っているか、候補一覧の完全な `reviewed_head` も照合する。`cycle-begin` の `reuse` が保存先の対を拒否した場合も、その対が同じ HEAD のまま残るかを確認する。
-     拒否された成果の対が作り直す HEAD のまま残っていれば、`restart` が真でも同じ HEAD では作り直さず、成果を変更・削除せず保全する。下の base の取り込みの条件を満たす場合は取り込みへ進める。同じ HEAD で作り直すしかない場合は、その保存成果を計画の入力から外すか照合し直す正規の経路がないため、最終停止の条件 5 とし、保全した成果・検査の全エラー・閉じた操作・後続で足すべき操作を記録する。この run が新しい commit を push して HEAD が進んでいれば、前の HEAD の成果は再利用の対象外なので、この条件では止めない。成果を避けるためだけの commit は作らない。
-   - **作り直しの判定:** `cycles_used`・`max_cycles`・`budget`・`runs` と `restart`・`blockers` を読む。`merged` なら作り直さず 8 のマージ後の処理へ進む。`restart` が偽なら、`cycle_limit` は最終停止の条件 1 として上限と残りを記録する。`budget` は残り時間が上の見込みに満たない場合の条件 1 とし、見込み・残り時間・見込みの根拠を記録する。`lock_held` は `status <PR>` で所有者を確かめて待ち、解消しなければ条件 3 とする。ロック解消を確認した場合も、同じ run を記録し直さず、残り予算・上限と作り直し前の照合を改めて確かめる。
-   - `restart` が真でも原因が復旧できたとはみなさない。`same_failure.mechanical_retry_exhausted` が真なら、`same_failure.history` の適用済みの是正と結果を読み、次の是正が原因・変更する入力や手順・再検証の点で前と違うかを「上限」に従って評価する。文言だけ変えたものは別の是正とせず、起動前の照合で止まって適用されなかった候補は試したものに数えない。同じ是正しか残らなければ最終停止の条件 1 とする。
-   - **base と競合した場合:** [base-conflict.md](../pr-review-fix-loop/references/base-conflict.md) の 1 節の条件に当たる場合だけ、その手順で取り込む。取り込み前に上の作り直しの判定と、同文書の取り込み回数・3 節の予算の確認を行う。上限に達したか予算が見込みに足りなければ取り込まず、根拠を記録して止まる。取り込んだ場合は HEAD が変わるので、前の HEAD で拒否された成果を理由に止めない。検証・push を済ませ、`--base-merge` にその merge commit の完全な SHA を渡して新しい run を始める。`--base-merge` の 1 サイクル目では保存済みの成果を再利用しない。この新しい run の `start` にも、下の「新しい run」と同じく `--launch-from <前の run の run_dir>` と `--merge-into "$BASE"` を渡す（base-conflict.md の「最初の run と同じオプション」より、issue-to-pr ではこの項目を優先する）。`start` の直後、`cycle-begin` の前に `loop-chain-status --current-run <新しい run_dir>` を実行し、`launch_mismatch` で拒否されたら、その run を `finish --abort` で閉じ、連鎖の最後の run の `run_dir` を `--launch-from` に渡して始め直す（下の「新しい run」と同じ。閉じた run は `loop-chain` に記録しない）。
-   - **新しい run:** 作り直す前に、終わった run の最後のサイクルの番号 `n`（`status --run` の `cycles` の最後）から `<run_dir>/cycle-<n>.finalize.json` とその隣の `.attempts.json` を読む（終わった run の `status` は `finalize_result_file` を返さない）。結果が `kind: post_unknown` で `cause` が `not_found`・`read_failed` のとき、または試行の記録に `post` があって結果に `comment` が無いときは、PR のコメント一覧で同じ `round`・HEAD の自分の記録を読み取りで探す。見つかれば作り直してよい。見つからない・読めないときは、同じ判断を重ねて投稿しうるので作り直さず、最終停止の条件 3 として根拠（結果と試行の記録のパス、照合した一覧）を残す。`cause: duplicate` は既存の `duplicate_round` の停止のまま。作り直す HEAD に上の拒否された成果の対が残っておらず、原因を直して作り直しの条件を満たしたら、利用者に尋ねず、4 の照合を経て `start` を実行する。最初と同じ `loop_args` と `--issue-number "$NUMBER"`・`--merge-into "$BASE"` を渡す。あわせて `--launch-from <前の run の run_dir>` を渡す（同じ起動の通算のレビュー回数と調査の状態を引き継ぐための内部の文脈で、`loop_args` には足さない）。`start` の直後、`cycle-begin` の前に `loop-chain-status --current-run <新しい run_dir>` を実行し、`launch_mismatch` で拒否されたら、その run を `finish --abort` で閉じ、連鎖の最後の run の `run_dir` を `--launch-from` に渡して始め直す。ここで閉じた run は `loop-chain` に記録しない（「終端を確認して記録する」の対象はループの結果として終わった run であり、引き継ぎの食い違いで閉じた run を記録すると `launch_mismatch` で拒否される）。新たな取り込みを行わない場合、`carry_base_merge` が `null` でなければその値を `--base-merge` に渡す。前の run で済んでいない取り込みのレビューを引き継ぐためであり、このための新しい取り込みは行わない。base-conflict.md 1 節の取り込みの上限は、同じ起動で始めた run のうち `run.json` に `base_merge` がある run の数なので、引き継いだ run も 1 回と数える。
-   - **作り直した run のサイクル:** 5 の手順で進め、`cycle-end` の後、次の `cycle-begin` の前に `loop-chain-status` を実行する。計画の時点（修正を push するかを決める前）にも `loop-chain-status --current-run <run_dir>` を実行し、その `max_cycles - cycles_used` を review-fix-planning の「5.」の条件 3 に使う。上限はループが起動全体の消費（延長を含む `cycle_limit.effective`）で自ら判定して `cycle_limit` の終了を決めるので、`cycles_used` が `max_cycles`（延長後の値）に達してループの run がまだ終端でない場合だけ、`finish --run <run_dir> --abort "external: 連鎖したループの run のサイクルの合計が上限 <N> に達した"` で終える保険とし、`cycle_limit` と同じ未完了として扱う。出力に `pending_cycle_end` が出たら、上限を判定する前に、所有を確かめて `loop.py cycle-end --run <run_dir>` で未完了の保存を完了する（完了するまでサイクルの記録は `planning` のまま。`cycles_used` の件数は完了の前後で変わらない）。終わった run に `pending_cycle_end` が残るのは `finish`・`recover` が完了できなかったとき（記録の不備）なので、`start` の拒否時の完了の案内（`finish --run <前の run>`）には従わず、記録を保全して止まる。構造修正の push のサイクルでは、`cycle-end` に [records.md](../pr-review-fix-loop/references/records.md) の 3.3 節のとおり `--extension-evidence` を渡し、最終停止の条件に当たると確かめたときは `--decline-extension` を渡す。ループの中の上限の判定・延長の記録はループ自身が行い、呼び出し元は `cycle_limit` を写して読む。終わった run は上の手順で記録する。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/run_record.py" loop-chain-status \
-       --chain "$LOOP_CHAIN" --ledger "$LEDGER" --current-run "$LOOP_RUN_DIR"
-     ```
-7. **検証記録の再利用:** 1 サイクル目で修正不要となり、HEAD が PR の作成時から変わっていなければ、`finalize.py` の `--checks-file` には登録が必要とするローカル工程の記録を再利用できる。同じ clean HEAD で終了コード 0 とログを確認できた実行だけを使い、不足するローカル工程はその HEAD で実行する。必須チェックのみならその HEAD と `commands: []` を渡す。CI の成否は finalize が PR から再取得する。
-8. **終了:** 6 の判定を経た結果を次のように報告する。すべてのループの run ID、`<review_dir>/loop/<run_id>/` の完全パス、サイクルごとの結果、各取り込みの merge commit の SHA、ループの段階の所要時間を報告に加える。サイクルの上限を延長した起動では、延長の根拠・適用の前後の上限・残りの回数を `status` の `cycle_limit`（`extension`・`before`・`after`・`remaining`）から報告に残す。ループ全体の終端は最後の run を受けて継続しないと決めた時点であり、作り直すたびに終了とは扱わない。実行記録の `review_cycles` は `loop-chain` の `cycles_used` を使う。
-
-   | ループの結果 | 報告 | マージ |
-   | --- | --- | --- |
-   | `no_fix_needed` | 完了。関連 Issue は、finalize の結果に含まれる更新後に観測した state を書く。対象 Issue の記録と close は、表の下の「マージ済みの run の終了」に従う | した |
-   | `fixes_pushed`（`ended_by: cycle_limit`）、または連鎖のサイクルの合計が上限に達した未マージの run | 未完了。push 済みの修正とサイクルの合計を書き、作り直さない | していない |
-   | 6 で確認した拒否済みの成果の対が、作り直す HEAD のまま保存先に残り、同じ HEAD で作り直すしかない | 同じ HEAD では作り直さず、成果を変更・削除せず保全する。入力から外すか照合し直す正規の経路がないため、最終停止の条件 5 として、保全した成果・検査の全エラー・閉じた操作・後続で足すべき操作を記録する。6 の条件を満たす base の取り込みから新しい HEAD で続ける場合は、この行で終了しない | していない |
-   | `stopped` | `stop_reason` を記録し、6 で判定する。作り直せるなら同じ issue-to-pr の run のまま続ける。最終停止なら条件と根拠を書く。実効の `result.merged` が真なら作り直さず、マージ済みと後続の失敗を分けて書く | 実効の結果のとおり |
-   | ループのエラー（`lock_held`、全レビュアーの失敗、資源の停止を確認できない など） | `stage`・`reason`・`next` と、残した資源の完全パスを記録し、6 で復旧を評価する。継続できなければ該当する最終停止の条件と根拠を書く | していない |
-
-   表のうちマージしていない行で終えるときは、[pr-review-fix-loop の「最終報告」](../pr-review-fix-loop/SKILL.md#最終報告)の「未マージで終わる起動」の項目も最終報告に書く。5 章の実行記録の request の `stops` に入れる未マージの停止の `reason` には、停止の理由に続けて同じ箇所の「公開できる要約」を書く。別のコメントは足さない。実行記録を投稿できず短い状況コメントに進む場合も、同じ要約を使う。
-
-   **マージ済みの run の終了:** 実効の `result.merged` が真の run では、`outcome`（`no_fix_needed`・`stopped`）によらず、最後の run の最後のサイクルの finalize の結果 `<run_dir>/cycle-<n>.finalize.json` を読む（`n` は `status --run` の `cycles` の最後。6 の「新しい run」と同じ読み方）。ループの `cycle-end`・`status` の出力は `merge` を含まないので、このファイルから読む。照合先がある run（run のディレクトリに `merge-target.json` がある run）では finalize は関連 Issue を閉じず（結果の `issues` は空）、対象 Issue の記録と close は終端だけが行う。既定の branch では GitHub が閉じる語の Issue をマージで自動で閉じる。
-
-   - 結果に `merge` があり、`merge.base` が `BASE` と一致するときだけ、下の「対象 Issue の記録と close」を行う。`stopped` でも、Issue の更新の段階で止まった（`merge` がある）なら行う。`merge` があっても `merge.base` が `BASE` と一致しないときは行わず、マージ後の後続処理の失敗として `stops` に残す。
-   - 結果に `merge` が無いとき:
-     - この変更より前に始めたループの run（run のディレクトリに `merge-target.json` が無い）は、従来どおり finalize の `issues` を報告し、記録と close は行わない。`BASE` が `main` 以外なら Issue が閉じていないので、`/issue-followup-after-merge <Issue>` で閉じるよう最終報告に書く。
-     - この変更の後に始めた run（`merge-target.json` がある）で `merge` が無いのは、マージ後の照合（base・到達・記録）で止まったときである。記録と close は行わず、マージ後の後続処理の失敗として扱う（実行記録は `merged`、`stops` に残す）。記録の食い違い（`record_changed` など）で Issue を更新しないのは既存の方針である。
-
-   **対象 Issue の記録と close:** 5 章の実行記録の投稿の前に行う。ボードの子では、各書き込みの直前に自分の `CLAIM_SHA` の所有を確かめ、失権していれば書き込まない（`planning-parallel-issues` の `references/session-workflow.md`）。
-
-   1. 対象 Issue のコメントの全ページを読み、本文に `<!-- issue-to-pr:merge-record pr=<PR 番号> commit=<merge commit> -->` を含むコメントがあるかを確かめる。
-   2. 無ければ、次の本文のコメントを 1 件投稿する。本文は `RECORD_SESSION` の中の新しいファイルに書き、`gh issue comment "$NUMBER" --repo "$REPO" --body-file <本文のファイル>` で投稿する。
-
-      ```text
-      <!-- issue-to-pr:merge-record pr=<PR 番号> commit=<merge commit> -->
-      PR <PR の URL> を `<base の branch>` にマージしました（merge commit: `<merge commit>`）。
-      ```
-
-   3. Issue が `OPEN` なら `gh issue close "$NUMBER" --repo "$REPO"` で閉じ、`CLOSED` を読み戻す。
-   4. どこかで失敗したら、マージ後の後続処理の失敗として扱う（実行記録は `merged`、`stops` に残す）。成否が不明な書き込みは、`.agents/recoverable-failures.md` の (f) で照合してから重ねる（1 を読み直せば、記録の重複を避けられる）。
-
-   `<PR 番号>` は `$PR_NUMBER`、`<merge commit>` は `merge.commit`、`<base の branch>` は `merge.base` を使う。最終報告に `merge.base`・`merge.commit` と、記録のコメントの URL を書く。
-
-   **マージ後の作業:** 実効の `result.merged` が真の run（`no_fix_needed`、またはマージ後の後続処理の失敗による `stopped`）だけ、5 章の実行記録の投稿と、ボードの子では claim の解放を終えた後、最終報告の前に行う。6 で新しい run を始めた場合も、最後の run の実効の結果でマージを確認してから行う。無人実行（`claude -p`・SDK）でも、司令塔が以下の作業を上から順に 1 回ずつ行う。
-
-   - Issue 候補の選別: `.agents/skills/issue-followup-after-merge/SKILL.md` の「Issue 候補の選別」を経路 `merge` で行う（結果の PR への投稿を含む。報告は同節の 6 に従う）。
-   - Jev 活用提案書の作成: `.agents/skills/jev-proposal/SKILL.md` の「マージ後に作る PR」の基準に当たるときだけ、同スキルに従い、今回マージした PR の提案書を解決した Issue とまとめて 1 本作る。当たらないときや判定できないときは、提案書を作らず Jev の API も呼ばない。最終報告には、同スキルが定める「対象外」または「判定できず」の報告を 1 行書く。
-
-   どれも補助の作業である。行えない・失敗した・上限に達したときは、その作業を飛ばすか途中で終え、理由を最終報告に書いて次の作業へ進む。元の run の結果（outcome・停止の理由・ペイン名）は変えず、停止条件にも close の条件にも入れない。利用者に尋ねず、実行記録を投稿し直さない。
-
-   ledger を閉じた後に行うので、Issue の能動時間の予算には数えない。作業量の上限は各作業の参照先に従う。最終報告には、各参照先が定める報告（行わなかったときは理由）を作業ごとに 1 行ずつ載せ、マージ後の作業の所要時間も書く。
-
-   - 未マージで終えた run（`fixes_pushed`（`cycle_limit`）、マージしていない `stopped`、ループのエラー）と、ループを始めない上流宛ての PR では行わない。範囲外の不具合は PR 本文の残件に残り、PR のマージ後に利用者が `issue-followup-after-merge` を実行したとき、その run の終わりに選別される。
-   - `issue-followup-after-merge` の「`change` がある場合」の差し替えで回したループ（引き継ぎ・単独指定の followup の追加 PR）では、ここで行わない。followup の run では 6 章の 4 で選別（結果の PR への投稿を含む）だけを 1 回行い、ほかのマージ後の作業は行わない。
+4. **親の main worktree の** `loop.py` で `start` を実行する。その前に、委任された PR と同じリポジトリ・PR・base・head branch で open であることを確かめる。PR の HEAD は、初回は「PR の作成と公開の照合」に従って確かめ、作り直すときは最後に push した `PUSHED_SHA` と一致することを確かめる（この run の push で説明できない HEAD は採用しない）。`--issue-number "$NUMBER"` と `--merge-into "$BASE"` を渡す。
+5. サイクルは、pr-review-fix-loop の SKILL.md の「サイクル」「終わり方」「止まったとき」「監視」に従う。
+6. **ループの終了を受けて続けるか決める:** ループの `stopped` やエラーは、issue-to-pr の最終停止と同じではない。記録する run、サイクル数の確認、続けるかどうかの判定は、`merge-loop.md` の同じ番号に従う。続けるときはそこに示された手順へ戻り、ループ全体を終えるときは 8 に進む。
+7. **検証記録の再利用:** 1 サイクル目で修正不要となり、HEAD が PR の作成時から変わっていなければ、ローカル工程の記録を `finalize.py` の `--checks-file` に再利用できる。
+8. **終了:** 6 の判定を経た結果を報告する。ループ全体の終端は、最後の run を受けて継続しないと決めた時点である。マージ済みの run では、次の順に行う。
+   - 対象 Issue の記録と close（実行記録の投稿の前。finalize の結果の `merge.base` が `BASE` と一致するときだけ）
+   - 上の「実行記録の投稿」
+   - ボードの子では claim の解放
+   - マージ後の作業（Issue 候補の選別と、基準に当たるときだけ Jev 活用提案書の作成）。未マージで終えた run、ループを始めない上流宛ての PR、`issue-followup-after-merge` の差し替えで回したループでは行わない
 
 ## 停止時の報告
 
