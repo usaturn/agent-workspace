@@ -9,7 +9,7 @@
 - `$SKILL_DIR` はスキルのルート（この文書がある `references/` の親）を指す。
 - 「条件 N」「最終停止の条件 N」は、`.agents/recoverable-failures.md` の「最終停止の条件」の番号を指す。
 - 「閉じた後の依頼」は、`SKILL.md` の 4 章「異常停止の後のレビューの復旧」の中の項目である。
-- 隔離と隔離の履歴（`isolation-<n>.json`）は、`SKILL.md` の 4 章「採用した SHA との照合と隔離」が定める。定義は [isolation.md](isolation.md) にあり、隔離の履歴を照合に使う前に読む。
+- 作業 worktree の隔離（`implement_task.py isolate`）と隔離の履歴（`isolation-<n>.json`）は、`SKILL.md` の 4 章「採用した SHA との照合と隔離」が定める。定義は [isolation.md](isolation.md) にあり、隔離の履歴を照合に使う前に読む。
 
 ## 連鎖で引き継いだ再開
 
