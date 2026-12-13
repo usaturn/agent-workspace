@@ -4,7 +4,7 @@
     "modelTiers": {
       "cheap": { "model": "openai-codex/gpt-6-luna", "thinking": "xhigh" },
       "balanced": { "model": "openai-codex/gpt-6.2-sol", "thinking": "xhigh" },
-      "max": { "model": "openai-codex/gpt-6.2-astra", "thinking": "max" }
+      "max": { "model": "openai-codex/gpt-6.3-astra", "thinking": "max" }
     }
   }
 }

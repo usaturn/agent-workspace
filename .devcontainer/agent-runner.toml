@@ -120,7 +120,7 @@ env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH",
 [agents.pi_openai-codex_gpt6-astra_xhigh]
 runtime = "pi"
 command = ["piga"]
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 provider = "openai-codex"
 effort = "xhigh"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
