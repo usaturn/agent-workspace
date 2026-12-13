@@ -116,7 +116,7 @@ reviews/<owner>/<repo>/#<PR>-<ブランチ>/
 
 | 操作 | 起動 |
 | --- | --- |
-| `start`（`--continue-from`・`--launch-from` なし）: 利用者の新しい `/pr-review-fix-loop`、issue-to-pr の最初のループの run（5 章の 4）、利用者が起動し直した新しい issue-to-pr | 新しい起動を始める。起動の ID は、この run の `run_id` |
+| `start`（`--continue-from`・`--launch-from` なし）: 利用者の新しい `/pr-review-fix-loop`、issue-to-pr の最初のループの run（5 章「`--merge` のとき」の 4）、利用者が起動し直した新しい issue-to-pr | 新しい起動を始める。起動の ID は、この run の `run_id` |
 | `start --continue-from <前の run_dir>`: 単独起動の作り直し（base の競合の取り込み後を含む） | 前の run の起動を引き継ぐ |
 | `start --issue-number N --launch-from <前の run_dir>`: issue-to-pr の 5 章の 6 の作り直し（base の競合の取り込み後を含む） | 前の run の起動を引き継ぐ |
 | 同じ run の再開（`status --run` からの続き） | 同じ run の起動のまま |

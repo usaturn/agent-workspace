@@ -126,7 +126,7 @@ argument-hint: "<Issue> [--pr <PR>]... [--implement AGENT] [--spec-review AGENT]
 
 ### `change` がある場合
 
-`issue-to-pr` の 3 章以降（Herdr・worktree 作成・4 章の設計 → Spec → Plan → 実装、5 章の検証・PR・`--merge` のループ）を、**次の差し替えだけ**で行い、ほかの工程・停止条件は省かない（実行記録の準備は 2 章の 7 で済んでいるためやり直さない。`issue-to-pr` 3 章〜5 章のコマンドにある `$SKILL_DIR` は `$ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）を指し、`$FOLLOWUP_DIR` と混同しない）。
+`issue-to-pr` の 3 章以降（Herdr・worktree 作成・4 章の設計 → Spec → Plan → 実装、5 章の検証・PR・`--merge` のループ）を、**次の差し替えだけ**で行い、ほかの工程・停止条件は省かない（実行記録の準備は 2 章の 7 で済んでいるためやり直さない）。3 章〜5 章の手順の詳細は、`issue-to-pr` の `SKILL.md` の各節の案内が示す分割先（`$ISSUE_TO_PR_DIR/references/<名前>.md`）にあるので、案内の読む条件のとおり、その節を初めて使う前に読む。`SKILL.md` と分割先のコマンドにある `$SKILL_DIR` は `$ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）を指し、`$FOLLOWUP_DIR` と混同しない。
 
 1. **競合の再確認（`recheck`）と自分の資源の登録（`register`）:**
    - `issue-to-pr` 2 章の 4 の既存の worktree・branch・PR の検査は、`survey` の結果（`route: followup`）で済んだものとする。

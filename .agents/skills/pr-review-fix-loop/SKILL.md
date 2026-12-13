@@ -168,7 +168,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python \
 
 - `cycle-end` が `foreign_head` に SHA を返したら、自分の push の後に別の push が入っている。サイクルは `fixes_pushed` で、`planning.commit` は自分の push のまま。PR の新しい HEAD は `planning.foreign_head` に別に残る。run は `stopped`（`ended_by: outcome`）で、`next` の `finish` で閉じる。同じ run で新しい HEAD をレビューしない。
 - 自分の commit が PR の HEAD に含まれない場合は、`cycle-end` は状態を書かずに拒否する。push を再送せず `finish --abort` で閉じる。未公開の自分の commit はローカルの branch に残っていることを確認し、その SHA を報告する。必要な修正は新しい run で外部の HEAD の上にやり直し、古い commit を force push しない。
-- 単独起動では、どちらの場合も、PR の timeline や commit の作者から外部の HEAD の出所を確認でき、利用者が取り込みや続行を禁じておらず、間をおいて PR を読み直しても HEAD が変わらず、残りのサイクルが 1 以上の場合だけ、下の手順で新しい run を始めて外部の HEAD をレビューし直す。外部の変更を上書きせず、自分の成果に数えない。出所・安定・帰属を確かめられなければ終える（条件 3）。issue-to-pr の run ではこの続け方を使わず、[issue-to-pr の 5 章の 4](../issue-to-pr/SKILL.md) に従い、PR の HEAD が `PUSHED_SHA` と一致しなければ採用しない（条件 3）。
+- 単独起動では、どちらの場合も、PR の timeline や commit の作者から外部の HEAD の出所を確認でき、利用者が取り込みや続行を禁じておらず、間をおいて PR を読み直しても HEAD が変わらず、残りのサイクルが 1 以上の場合だけ、下の手順で新しい run を始めて外部の HEAD をレビューし直す。外部の変更を上書きせず、自分の成果に数えない。出所・安定・帰属を確かめられなければ終える（条件 3）。issue-to-pr の run ではこの続け方を使わず、[issue-to-pr の 5 章「`--merge` のとき」の 4](../issue-to-pr/SKILL.md) に従い、PR の HEAD が `PUSHED_SHA` と一致しなければ採用しない（条件 3）。
 
 **base の競合と、計画・最終化の停止**
 
