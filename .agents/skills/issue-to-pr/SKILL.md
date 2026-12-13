@@ -266,78 +266,13 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 ### 実行記録の準備
 
-明示入口から入った run または 1 章の「会話の中の自然文による再開」で始めた run で、2 章の対象と所有者が確定（およびボード親でないと確認）した直後、2 章の設定検査（`loop.py check-options`・`implement_task.py check`・`review_spec.py check`・`review_design.py check`）と worktree・claim より前に 1 回行う。Pi の自然文から入力だけを解決して入口を案内する経路、2 章 2 でボードの親 Issue を対象外として停止する経路、および入力・所有者が未確定の経路では、session も ledger も作らず投稿しない（未準備による実行記録 `failed` とも報告しない）。
+2 章で対象と所有者を確定し、ボードの親でないと確かめた直後に、2 章の設定検査（`loop.py check-options` など）・worktree・claim より前に 1 回行う。準備を始める前に [run-record-setup.md](references/run-record-setup.md) を読む。行わない経路と、次の項目をそこに定める: 「session と保存先」「記録の種類」「base の解決（一般 Issue）」「再開の判定（一般 Issue だけ）」「再開の予算と `resumes`」「inspect」「正式予算の start」「停止と再開」「文書の記録（`DOCUMENTS`）」「受け取った回答の記録（`ANSWERS`）」「前回の run のセッション」。
 
-- **session と保存先:** 親の main worktree で `agent_tmp.py mkdir issue-<N>-run-record` を実行し、`RECORD_SESSION` を得る。`TARGET_STATE="$RECORD_SESSION/target.json"`、`LEDGER="$RECORD_SESSION/budget.jsonl"`、`RECORD_OUT="$RECORD_SESSION/record"`、`RECORD_REQUEST="$RECORD_SESSION/request.json"`、`DOCUMENTS="$RECORD_SESSION/documents.json"`、`ANSWERS="$RECORD_SESSION/answers.json"`、`BASE_PENDING="$RECORD_SESSION/base.pending.json"`、`BASE_INFO="$RECORD_SESSION/base.json"`、`LOOP_CHAIN="$RECORD_SESSION/loop-chain.jsonl"` とする。これらはこの run の間保持する。これらの予約済みのパスは、この節と各手順が定めた用途にだけ使う。ほかのスキル（pr-review-fix-loop・review-fix-planning など）の対象情報や一時出力を、これらのパスや同じファイル名で `RECORD_SESSION` に書かない（PR の対象情報を `target.json` に書くと binding が失われ、実行記録を投稿できなくなる）。再開で `TARGET_STATE` が前回の run のセッションの `target.json` を指すときも同じである。
-- **記録の種類:** `LEDGER` は `issue_budget.py` で作る予算記録で、更新は `start`・`mark` だけにする。`issue_budget.py` は `"$PARENT/.agents/scripts/issue_budget.py"` にあり（`$SKILL_DIR/scripts/` には無い）、どの手順でも `uv run --project "$PARENT/tools/devenv" --locked python "$PARENT/.agents/scripts/issue_budget.py" <サブコマンド> ...` の形で実行する。Task の依頼結果（Task 名、依頼回数、`requested_agent`・`actual_agent`・`identity`・`elapsed_seconds`、verdict、accept、retained）を `budget.jsonl` に手書きしない。Task の依頼記録は `implement_task.py cleanup` が `RUN_DIR` の兄弟の `TASK_RECORD`（`<RUN_DIR 名>.record.json`）へ保存する。`TASK_RECORD` は、再開の判定（`resume_check.py`）でも、前回までの run が取り込んだ commit の連鎖の確認に使う。SDD の設計判断・contingency・deferred は実装セッションの台帳（`<IMPLEMENT_SESSION>/progress.md`。4 章の「実装の作業領域」）に残す既存の意味のままとし、`LEDGER`・`TASK_RECORD` と混同しない。
-- **base の解決（一般 Issue）:** `RECORD_SESSION` を作ったら、再開の判定・予算の `start` より前に、2 章の 2 で求めた `TARGET_ROOT` で解決する。`BASE_BRANCH` は `resolve_issue.py` の `base`（`null` なら `main`）、`BASE_SOURCE` は `--base` があれば `option`、無ければ `default` とする。fetch が成功してから `resolve` を実行する。ボードの子はここでは解決せず、2 章の 5 で同じ helper を使う。`resolve_issue.py` の `base` が `upstream:<branch>` のときは、その値をそのまま `BASE_BRANCH` に渡し、上流の fetch と `resume_check.py` の `--base` の値は 2 章の 5「上流の branch を base に指定したとき」に従う。
+- 再開で `previous_target` があれば `inspect` を省く。`--plan-review` のある run は、予算を決める前に「Plan のレビュー」の 11 を読む。
+- 準備と予算の `start` は run に 1 回で、4 章の工程では繰り返さない。`issue-followup-after-merge` の単独起動は同スキル 2 章の 7 で 1 回行い、このスキルからの引き継ぎは準備済みの `LEDGER`・`TARGET_STATE` を使う。どちらも `change` でこのスキルの 3 章以降に進むときに繰り返さない。
+- `DOCUMENTS`・`ANSWERS` を書く前、停止する run の ledger を閉じる前、再開の run で前回の run のセッションを使う前にも、同じファイルの該当の項目を読む。
 
-   ```bash
-   git -C "$TARGET_ROOT" fetch origin --prune
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/base_info.py" resolve \
-     --checkout "$TARGET_ROOT" --branch "$BASE_BRANCH" --source "$BASE_SOURCE" \
-     --issue "$NUMBER" --output "$BASE_PENDING"
-   ```
-
-   `resolve` の終了コード 2（入力の誤り。`origin` に無い branch や、対象 Issue の `issue-N` を番号の境界で含む名前も拒否する）なら、`uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${RECORD_SESSION:?}"` で session を消して止まる。終了コード 3 は fetch から 1 回だけやり直し、それでも 3 なら同じ手順で session を消し、予期しない障害として止まる。いずれも一般 Issue では session・ledger を残さず、実行記録を投稿しない。
-
-   成功したら、`resolve` の stdout の JSON の `branch` を `BASE` に控え、過去の `stopped` の実行記録に対応する base と照合する。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/base_info.py" adopt \
-     --session "$RECORD_SESSION" --repo "$REPO" --issue "$NUMBER" \
-     --checkout "$TARGET_ROOT" --state-root "$PARENT/tmp/agents"
-   ```
-
-   終了コード 0（`first`・`match`・`skipped_no_resources`）では `base.pending.json` が `base.json` になる。`skipped_no_resources` は、照合対象の `stopped` 記録に対応する有効な `base.json` が見つからず、session が 1 件以上欠落していて、対象 Issue の残存資源が 0 件と確認できたため、base の照合を省いて採用したことを示す。session の欠落を挟んでも、残存資源が 0 件で、古い記録の `base.json` と照合して一致すれば `match` になる。`base.json` の未記録だけを挟み、古い記録に有効な `base.json` がある場合は、資源を確かめずにその base と照合し、一致すれば `match` になる。未記録の run は `adopt` が成功する前に止まっており、2 章 4 の順では資源を作っていない。
-
-   `skipped_no_resources` と、欠落・未記録を挟んで古い記録の `base.json` と照合した `match` では、出力の `state`・`reasons` と `evidence` を Spec の決定記録・PR 本文・最終報告に残す。根拠は `missing_sessions`（session が欠落した実行記録の URL）、`unrecorded_sessions`（session はあるが `base.json` が未記録の実行記録の URL）、`checked_resources`（確認した資源と、該当すれば `excluded_own_claim_sha`。資源を確かめなかった場合は `null`）、`recorded_source`（参照した過去の実行記録の URL と `base.json` のパス。参照していなければ `null`）。
-
-   終了コード 1（`mismatch`・`unknown`）は結果を保持して 2 章の 4 の順で扱う（その場では止まらない）。終了コード 3 は `adopt` を 1 回だけやり直し、それでも 3 なら予期しない障害として止まる。
-- **再開の判定（一般 Issue だけ）:** base の解決に続けて、`inspect` の前に `resume_check.py check` を 1 回実行する。一般 Issue の `BASE` は `--base` があればその値、無ければ `main` である（上で控えた値を渡す）。ボードの子では呼ばない（既存の手順のまま）。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/resume_check.py" check \
-     --repo "$REPO" --issue "$NUMBER" --checkout "$TARGET_ROOT" \
-     --worktrees-root "$PARENT/.claude/worktrees" --base "$BASE" \
-     --state-root "$PARENT/tmp/agents"
-   ```
-
-   `resume` が真（最新の信頼できる issue-to-pr の記録が `stopped`）なら再開である。`previous_target` があれば `TARGET_STATE` の値を `previous_target` に置き換え、それを `target` に再利用する（`inspect` を行わず、新しい `target.json` を作らない）。`previous_target` が無ければ `inspect` を行い、新しい binding を作る（`inspect` の終了コード 2 は既存の規則どおり binding を作れない run として続ける）。再開でなければ従来どおり `inspect` を行う。`decision` が `stop` または終了コード 2 でも、ここでは止まらず結果を保持する。予算の `start` は行い（止まる経路の実行記録を残すため）、設定検査の後、2 章の 4 の `survey` の route を確認する。保持した `adopt`・`resume_check` の結果は、2 章の 4 の順で扱う。
-- **再開の予算と `resumes`:** 数え方は既存の規則のまま変えない。予算は最初の Issue 全体予算から先行 run の `active_seconds` を引いた残り（分）にする。先行 run の `active_seconds` は `previous_ledgers` の各 ledger を `"$PARENT/.agents/scripts/issue_budget.py" show --ledger <ledger>` で読んで合計し、最初の Issue 全体予算は最も古い ledger の予算を使う。`previous_ledgers` が空か読めない ledger があるときは、Issue の見積もりと判明している範囲から予算を決め、先行 run の能動時間を取得できなかったことと理由を報告・決定記録に書く（推測した値を実績と書かない）。`skipped_sessions` が空でないときは、その session の repository・Issue を `target.json` でも `request.json` でも確かめられず、先行 run の能動時間が欠けている可能性があるため、その旨と各パスを報告・決定記録に書く。再開では `resumes` は最新の記録の `resumes` を前 run までの累計として + 1 する。資源で `stop` になった再開も再開として数える。残りが無ければ利用者の明示の延長が無い限り再開せず、延長された場合はその値と根拠を記録して使う。
-- **inspect:** 予算の start より先に、`resolve_issue.py` が返した `repo`・`number` で対象を固定し、見積もりと `size:` ラベルを読む。再開で `previous_target` があるときは行わない。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/run_record.py" inspect \
-     --repo "$REPO" --issue "$NUMBER" --state "$TARGET_STATE"
-   ```
-
-   出力の `metadata`（`estimate.hours_high` など）と `size` を 2 章の報告に使う。`ok: false`、`metadata.status` が `broken`・`missing`・`unknown_version`、`size.status` が `missing`・`unknown`・`ambiguous`・`broken` でも停止せず、観測できた内容と `warning`・`reason` を報告して続ける。L・XL も報告だけにする。`inspect` が終了コード 2 で state を作れなかったときは、その理由を記録し、binding を作れない run として続行する（終了時は記録を failed と報告し、投稿したことにしない）。API の失敗で `ok: false` でも state は残るので、そのまま使う。
-- **正式予算の start:** 着手時に分かる作業範囲から `BUDGET_MINUTES` を 1 つ決め、根拠（見積もりの上限、`--plan-review` がある run の Plan レビューの枠（「Plan のレビュー」の 11）、`--merge` のサイクル上限×レビュー/修正枠、検証・PR の枠など）を最終報告と Spec の決定記録に書く。再開では「再開の予算と `resumes`」で決めた残りを `BUDGET_MINUTES` にする。見積もりが無い・壊れているときは Issue の本文と判明している範囲から決め、推測した値を実績と書かない。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python \
-     "$PARENT/.agents/scripts/issue_budget.py" start \
-     --ledger "$LEDGER" --budget-minutes "$BUDGET_MINUTES"
-   ```
-
-   この値は 4 章の 5（Plan）の実行予算にもそのまま使い、同じ run で `start` し直さない（計測をリセットしない）。`start` に失敗しても run 本体をその理由だけで止めず、終了時は実行記録 failed（ledger なし）と理由を報告する。時間を 0 と偽らない。
-- **停止と再開:** 停止する run では、停止の報告の前に、5 章の「実行記録の投稿」の 1 の手順で ledger を閉じ（`show` で `state: ended` を確かめる）、同節に従って投稿する（未マージなら `stopped`、マージ済みなら後続処理の失敗を `stops` に残した `merged`。作成済みの PR URL は `pr` に残す）。end の後に ledger へ追記しない。利用者の再開とは、最新の信頼できる issue-to-pr の実行記録が `stopped` であること（`resume_check.py check` の `resume`）をいう。再開の入口は、スラッシュコマンド（Pi は明示入口）での起動し直しか、1 章の「会話の中の自然文による再開」の条件を満たす回答である。会話の中の回答から始める場合も新しい run となり、新しい `RECORD_SESSION` と `LEDGER` を作る。資源の扱い（`inherit`・`new`・`stop`）は 2 章の 4 と 3 章に従い、資源で `stop` になった再開も再開として `resumes` を数える。再開で `previous_target` があれば前 run の `TARGET_STATE` をそのまま `target` に再利用する（`inspect` をやり直さない）。`previous_target` が無ければ `inspect` で新しい binding を作る。ただし、2 章 4 の worktree 作成直前と編集・push・PR 作成前の最新 Issue 状態と競合の確認、および 2 章 5 の所有権の再確認（`planning-parallel-issues` を含む）は再開でも行い、前 run の worktree・claim があることを理由に省略しない。予算と `resumes` は「再開の予算と `resumes`」に従う。同じ run の Task 再試行・CI 待ち・工程移動は数えない。各 RunRecord の時間・規模はその run だけの実績で、Issue 全体の合計は記録を集める側で合算する（このスキルでは合算しない）。
-- **文書の記録（`DOCUMENTS`）:** 次の run が前回の Spec・Plan をたどれるように、この run が使う Spec・Plan を書く。書く時点は、4 章の 1 で Spec を保存した後（設計レビュー・Spec レビュー・builder check の前。`plan` は `null`）、4 章の 5 で Plan を保存した後、再開の run（「連鎖で引き継いだ再開」「連鎖が空の再開」）で使う Spec・Plan が決まった時点、Spec・Plan を作り直した時点、隔離で作業 worktree が変わった時点（「採用した SHA との照合と隔離」。`worktree` を新しい worktree にする。`branch_created` は branch を作ったときの記録で隔離では変わらないので、そのまま書く）である。毎回ファイル全体を書き直し、前の run のセッションには書かない。Spec が決まる前は書かない（`spec` は必ずある）。
-
-   ```json
-   {"repository": "<owner/repo>", "issue": <N>, "worktree": "<feature worktree の絶対パス>", "branch": "<branch>", "branch_created": {"commit": "<SHA>", "at": <unix 秒>} | null, "spec": "<Spec の絶対パス>", "plan": "<Plan の絶対パス>" | null}
-   ```
-
-   `branch_created` は、同じ名前で作り直した branch と見分けるための識別情報である。`git -C <feature worktree> reflog show --date=unix --format='%H %gd' "refs/heads/<branch>"` の最後の行（branch を作ったときの記録）の commit と、`@{...}` の中の時刻を書く。reflog を読めなければ `null` にする。
-- **受け取った回答の記録（`ANSWERS`）:** Spec・Plan が決まる前に止まる run（「連鎖で引き継いだ再開」で `rerequestable` の記録の依頼し直しを確かめるために止まる run、作り直しの前の照合で利用者に問いを尋ねて止まる run など）は、停止の報告の前に `ANSWERS` を書く。受け取った回答が 0 件でも書く。`answers` には、この run の依頼の文で受け取った利用者の回答と、前回の run のセッションの `answers.json` の回答を原文のまま入れる（Issue のコメントの回答は Issue に残るので入れない）。`confirm_record` は確かめの対象の実行記録の URL で、前回の run のセッションの `answers.json` の `confirm_record` が `null` でなければその値をそのまま引き継ぎ、それ以外（`answers.json` が無い、`confirm_record` が `null`）はこの run の `resume_check` の `record.url`（前回の run の実行記録。再開でなければ `null`）にする。`null` は確かめの対象を示さないので引き継がない（再開でない run や、1 章の「会話の中の自然文による再開」の「記録」に従う書き直しで使う）。確かめのために止まる run は新しい実行記録を投稿するので、引き継がないと、利用者が答えた問いの対象と次の run の `record.url` がずれる。文書が決まり、回答を決定記録に利用者の判断として書いた後は使わない。
-
-   ```json
-   {"repository": "<owner/repo>", "issue": <N>, "confirm_record": "<確かめの対象の実行記録の URL>" | null, "answers": [{"text": "<回答の原文>", "source": "<この run の依頼の文、または前回の run の answers.json の絶対パス>", "received_on": "<日付>"}], "inherited_options": {"original_arguments": "<最初の起動の引数の原文>", "grounds": "<確かめた根拠>"}}
-   ```
-
-   `inherited_options` は省略できる。オプションを引き継いだ run での `ANSWERS` の書き込みと書き直しは、1 章の「会話の中の自然文による再開」の「記録」に従う。次の run がオプションを決めるために `inherited_options` は読まない。
-- **前回の run のセッション:** 再開の run（連鎖の有無を問わない）で「前回の run のセッション」というときは、`resume_check` の `record.url` と、`$PARENT/tmp/agents/issue-<N>-run-record.*/record/*/result.json` の `url` を比べ、`status` が `posted`・`already_posted` で `url` が一致するセッション（ちょうど 1 つ）を指す。見つからない・2 つ以上あるときは、前回の run のセッションは無いものとし、その `documents.json`・`answers.json` を使わない。
+準備の後の 4 章の工程は、次の 1〜8 である。
 
 1. **`superpowers:brainstorming` 必須。** 一般 Issue で `inherit` を引き継いだ run では、1〜5 の代わりに、`selected.chain` が空でなければ下の「連鎖で引き継いだ再開」、空なら「連鎖が空の再開」に従う（それらの節で Spec を作り直すときは、この 1 の brainstorming と保存だけを行い、この分岐には戻らない）。意図・受け入れ条件・編集禁止を整理し、推奨案を選ぶ。Spec は規模にかかわらず、親 main worktree の `docs_draft/superpowers/` に `<日付>-issue-<N>-<要約>-design.md` の名前で Markdown で保存する。`docs/superpowers/` に置かず、commit しない。保存したら、設計レビュー・Spec レビュー・builder check の前に `DOCUMENTS` を書く（「実行記録の準備」）。
 2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。`--merge` の有無と、渡すループ用オプション（`check-options` の `options`）、Plan の実装の担当（`implement_task.py check` の `assignment`。`--implement` で変えたか）、Spec レビューの有効／無効（無効なら「無効（`--spec-review` なし）」、有効なら指定した `--spec-review` の値と `review_spec.py check` の `assignment`）、設計レビューの有効／無効（無効なら「無効（`--design-review` なし）」、有効なら指定した `--design-review` の値と `review_design.py check` の `assignment`）、Plan レビューの有効／無効（有効なら指定した `--plan-review` の値と `review_plan.py check` の `assignment`。無効または引き継いだ記録の続きは 1 章の `--plan-review` の記録の書き方に従う）も書く。既定値（Hold の `skip`、雛形の implement の担当など）は既定の適用として書き、利用者の指定と書かない。会話の中の自然文で再開してオプションを引き継いだ run では、1 章の「会話の中の自然文による再開」の「記録」に従い、「オプションの引き継ぎ」に最初の起動の引数の原文、再開の指示の原文、確かめた根拠、引き継いだオプションを書く。作業する worktree の絶対パス・branch・最初の採用した SHA（3 章で控えた HEAD）は、「作業場所」として引き継ぎでない run も書く。隔離で作業 worktree が変わったときは、新しいパスをこの「作業場所」に書き足す（「採用した SHA との照合と隔離」）。引き継いだときは、前回の実行記録の URL、worktree、branch、HEAD SHA、`BASE`、`git status` が空だったこと、remote branch・open PR・claim が無いこと、fast-forward の前後の SHA（連鎖で引き継いだときは、fast-forward をしなかったこと、`selected.chain` の各 TASK_RECORD の絶対パス・Task 名・`revision` → `commit`、連鎖の commit の一覧、連鎖の起点（最初の `revision`）と今の `origin/<BASE>` の SHA）、複数候補なら選んだ候補と落とした候補・理由も書く。
@@ -366,205 +301,15 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 ### 連鎖で引き継いだ再開
 
-一般 Issue で、3 章の手順で `inherit` を引き継ぎ、`selected.chain` が空でない run に適用する。連鎖が空の引き継ぎは、次の節「連鎖が空の再開」に従う。ボードの子には適用しない。
-
-この節の照合は、次の決まりで行う。項目 1〜4 はこの決まりを参照し、別の言い方で定め直さない。
-
-- **パスの比べ方:** ファイル・ディレクトリが同じかを比べるとき（`plan.json` の `worktree`・`spec`・`plan`、Plan が名指す Spec、台帳の `plan-path`・`Spec:` 行・`RUN_DIR`、`task_record`、レビューの記録の `request` の下の `repository`、Spec・Plan の本文の worktree、利用者の確認の記録）は、文字列のまま比べず、`realpath` で解決した絶対パスどうしで比べる。絶対パスは、存在の有無に関わらず `realpath`（存在しない末尾も解決する形）でそのまま解決する（`implement_task.py cleanup` で消えた `RUN_DIR` も、消える前と同じ絶対パスで比べる）。相対パスは、それを書いたファイルのディレクトリ、`$PARENT/docs_draft/superpowers/`、`$PARENT` の 3 つを基準にそれぞれ解決し、存在するファイルの実体を集める。実体が 1 つならそのファイル、1 つも無ければ「名指したファイルが存在しない」、2 つ以上なら「解決できない」とする（存在を数えるのは、この相対パスの解決だけである）。どちらも、参照の行そのものが無い「名指すものが無い」とは別に扱う。照合の相手が「解決できない」ときは、照合できないので、その記録を根拠に使わない（下の「記録の食い違い」）。存在しないファイルを名指すパスは、1 つの絶対パスにして比べる。絶対パスは `realpath` の結果を、相対パスはそれを書いたファイルのディレクトリを基準に解決した絶対パス（存在しなくてもよい）を使い、ほかの 2 つの基準は使わない。ファイルが無いとどの基準の意味で書いたかを確かめられず、別のディレクトリの記録が同じ相対名で別のファイルを名指していても、残りの基準では同じパスになるためである。消えた Spec を名指す置き換えの記録と `**Spec:**` の行も、これで比べる
-- **置き換えの記録:** 項目 4 で Spec か Plan を作り直したとき（1 の 1・1 の 2 の補いで、前回の run が作り直した Spec を使い、その Spec の置き換えの記録がまだどこにも無いときを含む）は、その run で使う Plan の末尾の「再開の記録」の節に、作り直した文書ごとに `置き換え: <前のパス、または「なし」> → <新しいパス>` の行を書く。書き先と時点は、Spec だけを作り直したときは引き継いだ Plan に、新しい Spec を保存した時点（レビューの前）で書く。Plan を作り直したときは新しい Plan に、その Plan を作った時点で書く（Spec も作り直したときは、Spec の行も新しい Plan に書く）。どちらのパスも、パスの比べ方で解決した絶対パスで書く（前のファイルはもう存在しなくてもよい）
-  - **前のパス:** 作り直す直前にその文書を名指していたパスに、下の当てはめを済ませたもの。Spec なら、使う Plan が名指す Spec と、照合した記録（`plan.json` の `spec`、台帳の `Spec:` 行、「連鎖が空の再開」の `documents.json` の `spec`）が名指す Spec である。Plan なら、照合した記録（`plan.json` の `plan`、台帳の `plan-path`、`documents.json` の `plan`）が名指す Plan である。1 の 3、または「連鎖が空の再開」の 1 の 2 で、利用者の確認の記録によって使った組なら、その記録が名指す Spec・Plan も前のパスの出どころに入れる。名指していたパスが 2 つ以上あれば（記録どうしが食い違って作り直したときなど）、パスごとに 1 行ずつ書く。名前で見つけただけで使わなかった候補（1 の 3）は、記録が名指したものではないので書かない。名指すものが無ければ「なし」と書く
-  - **当てはめ:** この節のパスの照合のすべて（項目 1 の照合、1 の 3 の組の決め方と利用者の確認の記録、1 の 5 の組の照合、「前回の記録の範囲」を決める `plan.json` の `plan`）の前に、使う Plan と、照合する記録が名指す Plan のうち存在するものに書かれた置き換えの記録を、Spec・Plan を名指す記録（`plan.json` の `spec`・`plan`、台帳の `plan-path`・`Spec:` 行、Plan の冒頭の `**Spec:**` の行）に当てはめる。記録が名指すパスから始め、前のパスがそれと同じ行があればその新しいパスに進み、進んだ先でも同じことを繰り返して、当てはまる行が無くなったパスを、その記録が名指すものとして読む（`A → B` と `B → C` があれば、A を名指す記録も B を名指す記録も C を名指すものとして読む）。置き換えの記録に無い食い違いは、食い違いのまま扱う
-  - **1 つに決まらないとき:** 前のパスには当てはめを済ませたパスを書くので、同じ前のパスの行はふつう 1 つしかない。前のパスに Plan の `**Spec:**` の行をそのまま書いていた記録で、1 つの Plan に同じ前のパスの行が 2 つ以上あるときは、同じ Spec の作り直しの履歴として、その Plan で最後に書いた行を使う。それより前の行の新しいパスを名指す記録も、最後の行の新しいパスを名指すものとして読む（`A → B`・`A → C` の順なら、A を名指す記録も B を名指す記録も C を名指す）。ただし、前の行の新しいパスに別の置き換えの行があり、その先が最後の行の新しいパスと違うとき、別の Plan どうしで同じ前のパスの行が別の新しいパスを指すとき、またはたどった先が前に通ったパスに戻るときは、その記録が名指すものを「解決できない」とする（下の「記録の食い違い」）
-- **Plan が名指す Spec:** Plan の冒頭の `**Spec:**` の行の Spec に、上の当てはめを済ませたもの。`**Spec:**` の行が無い Plan では、その Plan の、前のパスが「なし」の行（2 つ以上あれば最後に書いた行）の新しいパスから当てはめを始める（作り直した Plan には `**Spec:**` の行を書くので、`**Spec:**` の行が無い Plan の置き換えの記録は Spec のものである）。`**Spec:**` の行も、前のパスが「なし」の行も無ければ、名指す Spec は無い
-- **前回の記録の範囲:** 前回の台帳と `no_changes` の TASK_RECORD は、次のセッションディレクトリの中だけを見る。範囲の外の記録は、Task 名が同じでも使わない
-  - 連鎖の各リンクの `task_record` の親ディレクトリ（実装セッション）
-  - `$PARENT/tmp/agents/issue-<N>-implement.*/` のうち、`plan.json` の `worktree` が `selected.worktree` で、`plan` が使う Plan と同じファイルのもの（`no_changes` の Task だけを終えた run のセッションは連鎖に出ないため）
-  - 1 の 2 で連鎖に結び付いた worktree の台帳の、依頼の行に書かれた `RUN_DIR` の親ディレクトリ
-
-  読む台帳は、範囲の各セッションの `progress.md` と、1 の 2 で連鎖に結び付いた worktree の台帳（`.superpowers/sdd/*/progress.md`）である。`no_changes` の TASK_RECORD は、範囲の各セッションの直下の `*.record.json` だけから探す。この変更より前の run で `no_changes` だけを終えた Task のセッションは、連鎖にも（`accept` の済んだ記録だけが連鎖になる）、`plan.json` にも、`RUN_DIR` 付きの台帳にも出ないので、範囲に入らない（既知の穴）。その Task は残りとしてもう一度依頼する（担当が変更の要らないことを確かめ直す）。範囲を名前の一致などで広げない
-- **Task 名の対応付け:** 連鎖のリンクと `no_changes` の TASK_RECORD の `task` が `Task <n>` で始まり、その直後が数字でないとき（`Task 1: パーサを足す`・`Task 1 fix 1: …`・`Task 3 修正: …`・`Task 1 review fixes: …`・`Task 1 の修正: …` など）は、Plan の `Task <n>` を候補にし、下の名前の照合を通ったものを対応付ける。番号の境界で照合し、`Task 1` と `Task 12` を混同しない
-  - `task` が `Task <n>:` の形（番号の直後がコロン）のときは、Plan のその番号の見出し `Task <n>: <名前>` と名前も照合する。見出しの名前が長い別の作業（今の見出し `Task 2: 設定ファイルを読む`、記録 `Task 2: 設定ファイルを読む処理を削除する`）を、前の作業の記録で済んだことにしないためである。連鎖のリンクは、`task` が見出しと一致するか、見出しの直後に括弧（`（`・`(`）で始まる追記が続くとき（`Task 1: パーサを足す（指摘の修正）`）だけ対応付け、ほかは候補なしとして項目 3（Plan と食い違うとき）で扱う。`no_changes` の TASK_RECORD は、`task` が見出しと一致するときだけ対応付け、ほかは無いものとして扱う（commit を持たず、追記と見出しの一部を区別できないため）。`Task 1 fix 1: …` などのほかの形は見出しの名前を持たないので、番号だけで対応付ける
-  - 名前の中に別の番号の `Task <m>` も書かれたもの（`Task 3 fix 1 + Task 4: …`）は、書かれた番号の Task をすべて候補にするが 1 つの Task には決めず、項目 3 で扱う。`Task <n>` で始まらないもの、Plan に `Task <n>` の見出しが無いものは、候補なしで項目 3 で扱う
-  - Plan の見出しの番号は、連鎖のリンクから 1 つの Task に対応付いた Task では、そのリンクの `Task <n>` の番号をそのまま使い、振り直さない。1 つのリンクに複数の番号が書かれているときは、項目 3 の照合で決めた Task の番号を使う。ほかに新しく番号を振る Task（作り直した Plan の残りの Task、新しく足す Task、分け方を変えた Task）には、連鎖のリンク、前回の記録の範囲の `no_changes` の TASK_RECORD、前回の記録の範囲の台帳の完了の行（`Task <n>: complete`）が使う番号と重ならない番号を振る。対応付けと台帳の完了の行は番号で読むので、前の作業が使った番号を別の作業に振ると、前の作業の記録で新しい作業を済んだことにしてしまう
-- **門が閉じた記録:** 設計レビュー・Spec レビューのそれぞれについて、その種類の記録（`<stem>.design-review/`・`<stem>.spec-review/`）のうち、採否を記録した（`decisions.json` がある）最後の `review-<k>` の実効の採否（決め直しの `redecision.json` があればそれ、無ければ `decisions.json`）の `next` が、Spec レビューなら `plan`・`stop`、設計レビューなら `stop`、または `continue` で `recheck` が偽であるもの。Spec レビューの `rereview` と、設計レビューの `continue` で `recheck` が真のときは、門は閉じていない（helper も、門が閉じた後の新しいレビューを拒否し、2 回目だけを受け付ける）。実効の採否が `stop` の門は、同じレビューのディレクトリで決め直すまで次の工程に進めない（「連鎖が空の再開」の「`stop` で閉じた門」）
-- **利用者の確認の記録:** 1 の 3 で、候補の組が前回の run のものかを利用者が答えたら（再開の依頼の文、または Issue のコメント）、その回答が対象にした組の Spec の決定記録と、その組の Plan があれば Plan の「再開の記録」に（組の Spec・Plan のうち存在するものに書き、既存の記録は書き換えずに行を足す。Plan の「再開の記録」の節が無ければ末尾に足す）、`利用者の判断（<日付>）: 前回の run の組の確認 — Spec <パス、または「なし」>、Plan <パス、または「なし」>、worktree <selected.worktree> は前回の run のもの`（そうでないと答えたら `… は前回の run のものではない`）の行を書く
-- **記録の食い違い:** この節と次の節「連鎖が空の再開」で、Spec・Plan を名指す記録（`plan.json` の `spec`・`plan`、台帳の `plan-path`・`Spec:` 行、Plan が名指す Spec、`documents.json`、名前で見つけた候補の組）が互いに食い違う、照合の相手を「解決できない」、または前回の run のものと確かめられない（数える利用者の確認の記録が無い）ときは、推測で選ばず、利用者にも尋ねず、その文書（Spec か Plan、または両方）は見つからなかったものとして作り直す（この節は項目 4、「連鎖が空の再開」は項目 3）。作り直せば誤った文書を使わずに進めるので、確かめるために止まる理由にならない。見た記録・候補と使わなかった理由を決定記録に書く。ただし、次の 2 つは文書を作り直すだけでは解消しないので、個別に照合する。
-  - 引き継いだ commit の根拠と食い違う記録。連鎖のリンクの実装セッションの `plan.json` の `repository`・`issue` がこの Issue と一致し、`worktree` だけが `selected.worktree` と違うときは、隔離の履歴で補えるか確かめる。履歴の候補は「前回の記録の範囲」とは別に、`selected.chain` の各リンクの実装セッションと、`$PARENT/tmp/agents/issue-<N>-implement.*/` のうち `plan.json` の `repository`・`issue` がこの Issue で `branch` が `selected.branch` のセッションから、`isolation-<n>.json` を集める。候補の `plan.json` の `worktree` の一致は求めない（隔離の履歴を保存した後、`plan.json` を書き換える前に止まった場合を含む）。同じ実体の履歴は 1 件として扱い、候補に入ったこと自体は根拠にしない。
-    - 「パスの比べ方」で、履歴の `previous_worktree` → `worktree` が `plan.json` の `worktree` から `selected.worktree` へ一意につながることを確かめる。その経路の各履歴の `branch` が `selected.branch` であり、`adopted` が `selected.chain` の `revision`・`commit` のいずれかと同じか、その祖先であることを Git で確かめられたときだけ、記録のずれとして補う。使った履歴の完全パスを決定記録に書いて続ける。
-    - `repository`・`issue` が違う、経路が無いか 2 つ以上ある、経路の `branch` が違う、`adopted` を裏付けられない場合は、取り込み済みの commit の出所を確かめられないので、`plan.json` と連鎖の TASK_RECORD、および照合の結果を報告して止まる（最終停止の条件 3）。
-  - 作り直す前の照合で残る停止。この照合は、理由がこの箇条の食い違いでも、項目 1 の 3 の「1 つも残らない」、「連鎖が空の再開」の 1 の 1 の存在しない文書・1 の 2 の「どれも残らなければ」でも、Spec・Plan を作り直すときはすべて行う（この節の項目 4、「連鎖が空の再開」の項目 3 に進む前）。文書を使うかどうかと、前回から残る停止は別々に照合する。作り直す前に、使わない記録・候補が名指す Spec のパスの隣のレビューの記録（`<stem>.design-review/`・`<stem>.spec-review/`）を見る。Spec の本体が存在しなくても、レビューの記録の場所はパスで決まるので、記録が残っていれば見る。ただし、別の Issue の記録と分かったもの（`documents.json`・`plan.json` の `repository`・`issue`、記録の `request` の `issue` がこの Issue と違う）は見ない。結果の無いレビューや停止未確認の記録は「異常停止の後のレビューの復旧」に従う。外部の担当なら `close` を実行し、停止が確認されて `closed` を返したら `cleanup` して照合を続ける。`running`・`unknown` は、まず「異常停止の後のレビューの復旧」の 2・3 の停止確認で解消を試みる（`running` は 1 回だけ待って `close` をやり直し、`unknown` は待ってやり直さない）。解消しない場合に作り直しを続けてよいのは、停止未確認の処理すべて（記録の `owner` であるレビューの helper 自身、runner、全試行）について、今回の実行で有効だった隔離と書き込み範囲を記録から確かめ、どれも新しい Spec・依頼・記録・作業領域に書き込めないと示せる場合だけである。担当の子プロセスの sandbox や作業パスの違い、`writes = false` の設定、ファイル名の違いだけを根拠にしない。今の版の記録は helper 自身の書き込み範囲を示さないため、停止確認で解消できなければ記録を片付けず保全し、完全パスと `close` の出力を報告して止まる（最終停止の条件 3）。この照合では使わない Spec のレビューを新たに依頼しない。実効の採否が `stop` の門があれば、その問い（「連鎖が空の再開」の「`stop` で閉じた門」に書いた実効の結果の本文）を作り直す Spec の決定記録で扱う。利用者に留保された判断（1 章）に当たる問いが、決定記録・この run の依頼の文・前回の run のセッションの `answers.json`・Issue のコメントのどこでも答えられていなければ、作り直さずに止まって尋ねる（最終停止の条件 2。止まる前に `ANSWERS` を書く。新しい名前の Spec のレビューの記録は元の `stop` を見ないので、作り直しで迂回しない）。当たらない問いと、答えのある問いは、作り直す Spec の決定記録に答え（司令塔の判断か利用者の判断か）を書いて反映する。
-    - Plan を作り直すときは、使わない記録・候補が名指す Plan の隣の `<Plan の stem>.plan-review/` も見る。Plan の本体が無くても記録が残っていれば見る。別の Issue の記録は見ない。停止未確認の外部の担当は「異常停止の後のレビューの復旧」に従って `review_plan.py close` で停止を確かめてから、「Plan のレビュー」の 12 の `cleanup` を行う。`running`・`unknown` が解消しなければ条件 3 で止まる。
-    - 実効の採否が `stop` なら、同じ回の `request.json` と `review.json` を読み、完了した結果の `review_id` と `spec_sha256` が依頼と一致することを確かめる。結果が無い、読めない、依頼と一致しないなど、照合できなければ条件 3 で止まる。照合には `decide` を使わない。照合できれば、上と同じ出どころ（Spec の決定記録・この run の依頼の文・前回の run のセッションの `answers.json`・Issue のコメント）で回答を探す。利用者に留保された判断が未回答なら、作り直さずに `ANSWERS` を書いて止まり、尋ねる（条件 2）。答えがあるか、留保に当たらない指摘は、作り直す Plan に反映し、答え（司令塔の判断か利用者の判断か）と反映先を Spec の決定記録に書く。使わない Plan の `stop` の記録は書き換えない。
-    - それ以外の未完了の Plan レビューの記録も書き換えずに残し、続きを行わない。使わない Plan に `skip` や決め直しを記録しない。見た記録と続けなかった理由を決定記録に書く。Plan レビューの記録で止まるときは `stops[].stage` を `plan` にする。
-
-1. **前回の Spec と Plan を見つける。** 文書の名前（`issue-<N>-`）と、worktree に残る SDD の作業領域は、探す手がかりにとどめる。使うかどうかは `selected.chain` に結び付く根拠で決め、次の順に使う。
-   1. **実装セッションの記録:** `selected.chain` の各リンクの `task_record` の親ディレクトリ（実装セッション）にある `plan.json`（「実装の作業領域」で書く記録）を読む。`repository`・`issue` がこの Issue で、`worktree` が `selected.worktree` と一致するか、「記録の食い違い」の隔離の履歴で補えれば、存在する `spec`・`plan` のファイルを使う。同じセッションの `progress.md` が前回の台帳である。出所の食い違いを補えないときは、同じ箇条のとおり報告して止まる（最終停止の条件 3）。`spec`・`plan` のどちらかのファイルだけが存在する `plan.json` は、存在するほうだけをこの根拠で使い（1 の 4 と同じく、片方だけでも使う）、もう片方は 1 の 2・1 の 3 で探す。両方のファイルが存在しない `plan.json` は結び付かないものとして 1 の 2 に進む。使う Spec と、使う Plan が名指す Spec の照合は 1 の 5 で行う。連鎖が複数の実装セッションにまたがるときは、次のとおりにする。
-      - この根拠で使える `plan.json` が複数あるときは、その `spec`・`plan` がすべて一致していれば、一致した `spec`・`plan` を使う（それぞれファイルが存在するほうだけ）。`plan.json` の無いセッション（この変更より前の run）があっても、この段を捨てない。
-      - `plan.json` どうしの `spec`・`plan` が食い違うときは、その `spec`・`plan` のどれも使わず、Spec と Plan の両方を見つからなかったものとする。`plan.json` の無いセッションについて 1 の 2 で結び付く台帳が、使う Plan・Spec と別のものを名指すときは、食い違うほうの文書（Spec か Plan）を見つからなかったものとする（どちらもこの節の冒頭の「記録の食い違い」）。
-   2. **連鎖に結び付く SDD の台帳（この変更より前の run）:** `<selected.worktree>/.superpowers/sdd/*/progress.md` のうち、依頼の行（`- Task <n> dispatched: RUN_DIR ...`）に書かれた `RUN_DIR` が `selected.chain` のいずれかのリンクの `task_record`（`<RUN_DIR>.record.json`）と一致する台帳を選ぶ。この照合は、1 の 1 で使う Spec・Plan のどちらかが決まった run でも行い、結び付いた台帳の `plan-path`・`Spec:` 行が、使う Plan・Spec と別のものを指すときは、食い違うほうの文書を見つからなかったものとする（「記録の食い違い」）。結び付いた台帳は、項目 2（見つかったとき）の Task の状態で読む台帳に入れる。1 の 1 で使う Plan が決まっていないときは、その作業領域の `plan-path` が指す Plan を使う。使う Spec が決まっていないときは、`plan-path` の指す Plan が名指す Spec（名指すものが無ければ台帳の `Spec:` 行）を使う。Plan が名指す Spec と台帳の `Spec:` 行が両方あって食い違うときは、推測で選ばず、Spec は見つからなかったものとする（「記録の食い違い」）。`plan-path` が無いか、その指す Plan が存在しないときは、使う Spec が決まっていなければ台帳の `Spec:` 行の Spec（そのファイルが存在すれば）を使い、Plan はこの根拠では見つからなかったものとして 1 の 3 に進む。worktree に残っているだけで、連鎖の `RUN_DIR` と一致しない台帳は使わない。依頼の行（`RUN_DIR`）を持たない台帳も、連鎖に結び付けられないので使わず、1 の 3 に進む（この変更より前は、台帳に `RUN_DIR` を書く規則が無かった）。一致する台帳が 2 つ以上で Plan が食い違うときは、Plan は見つからなかったものとする（「記録の食い違い」）。
-      - **1 の 1・1 の 2 の補い（前回の run の文書の記録）:** 1 の 1・1 の 2 で使う Plan が決まらないとき（名指す Plan が存在しない、記録どうしが食い違う、名指す記録が無い）だけ、1 の 3 の名前の候補より先に、前回の run のセッション（「実行記録の準備」の「前回の run のセッション」）の `documents.json` を見る。Plan を作り直した run が Task を取り込む前に止まると、新しい文書と置き換えの記録は連鎖の記録から見えないためである。`repository`・`issue` がこの Issue で、`worktree`・`branch` が `selected.worktree`・`selected.branch` と一致し、`branch_created` が今の `selected.branch` の reflog の最後の行（commit と時刻）と一致するときだけ使う。
-        - `plan` の Plan が存在し、その Plan の置き換えの記録を当てはめると、1 の 1・1 の 2 で照合した記録（`plan.json` の `plan`、台帳の `plan-path`）が名指す Plan がすべてその Plan に着くときは、その Plan を使う。Spec は 1 の 3（使う Plan が決まっていて Spec だけを探すとき）と 1 の 5 で決める
-        - `plan` が `null` で、1 の 1・1 の 2 で使う Spec も決まっていない（照合した記録が名指す Spec が存在しない、記録どうしが食い違う、名指す記録が無い）ときは、`spec` の Spec が存在すればそれを使う（両方を作り直す run が Plan を作る前に止まった）。Plan は見つからなかったものとして項目 4 で作る。新しい Plan には、この Spec の置き換えの記録も書く（項目 4 の 3）
-        - どちらにも当たらなければ、この補いは何も返さない
-
-        補いで使うと決めた文書は、1 の 1・1 の 2 で照合した記録が別の文書を名指していても、その食い違いでは見つからなかったものにしない（その記録が名指す文書を使えないので補いに来たため）。その記録は、項目 4 で Plan を作るときの置き換えの記録の前のパスになる。
-   3. **文書の名前とレビューの記録:** 1 の 1・1 の 2 で見つからないときは、`$PARENT/docs_draft/superpowers/` の下（`specs/`・`plans/` などの下を含む）で、名前に `issue-<N>-` を含む Spec・Plan を候補にする（番号の境界で照合し、`issue-58-` と `issue-580-` を混同しない）。候補は、Plan と、その Plan が名指す Spec の組（Plan の無い Spec は、Spec だけの組）で扱い、次の 2 つで絞り込む。どちらも絞り込みで、通っただけでは前回の run の文書とみなさない（Plan の見出しは run ごとに一意ではなく、連鎖のリンクにも Plan の識別子が無い）。
-      - **worktree での絞り込み:** 組の Spec か Plan が、次のどれかで `selected.worktree` に結び付く組だけを残す。
-        - Spec の隣の `<stem>.design-review/`・`<stem>.spec-review/` の `review-*/request.json` で、`request` の下の `repository`（記録の最上位のキーではない）が `selected.worktree` で、`request` の下の `revision` が `selected.head` の祖先（`git -C <selected.worktree> merge-base --is-ancestor <revision> <selected.head>`）
-        - Spec か Plan に `selected.worktree` の絶対パスか `selected.branch` が書かれている
-      - **連鎖との見出しの照合:** 組に Plan があるときに行う。連鎖のリンクのうち、この節の冒頭の「Task 名の対応付け」で 1 つの番号を取り出せるもののすべてについて、Plan にその番号の見出し `Task <n>: <名前>` があり、そのうち `task` が `Task <n>:` の形のものは、この節の冒頭の「Task 名の対応付け」の連鎖のリンクの名前の照合で、その見出しに対応付く組だけを残す。`Task 1 fix 1: …` などの形は見出しの名前を持たないので、番号の照合だけに使う。runner への依頼の `task` は Plan の見出しで始める（「Task の実装を runner の担当に依頼する」の 2）ので、見出しの違う別の run の組を外せる。
-
-      この run の依頼の文か Issue のコメントに候補の組についての利用者の回答があれば、その回答を利用者の確認の記録として書く（この節の冒頭の決まり）。利用者の確認の記録は、組の Spec の決定記録と Plan の「再開の記録」から読み、記録が名指す Spec・Plan（置き換えの記録を当てはめた後）と worktree が、組と `selected.worktree` に一致するものだけを数える。前回の run のものではないとした記録がある組を外す。外した後に残った組のうち、前回の run のものと答えた記録がある組があれば、残りの組の数によらずその組を使う（複数の組についてその記録があるときは、推測で選ばず、どの組も使わない。「記録の食い違い」）。その記録がある組が無ければ、外した後に残った組を次のとおりに扱う。
-      - **1 つも残らない:** この根拠では見つからなかったものとする。正しい Spec・Plan が残っていても結び付ける根拠が無い（既知の穴）。名前だけで使わず、作り直す前の照合（この節の冒頭の「記録の食い違い」）を行ってから項目 4（見つからないとき）に進む。
-      - **1 組以上:** 前回の run のものと答えた記録がある組が無いので、推測で使わず、利用者にも尋ねず、見つからなかったものとする（この節の冒頭の「記録の食い違い」。作り直す前の照合を行ってから項目 4 に進む）。組のパス、絞り込みの根拠、連鎖との直接の参照（`plan.json`・`RUN_DIR` 付きの台帳）が無いことを決定記録に書く。
-
-      使う Plan が 1 の 1・1 の 2（その補いを含む）で決まっていて、ここでは Spec だけを探すときは、名前の候補の絞り込みより先に、その Plan が名指す Spec（この節の冒頭の決まり）を見る。名指す Spec が存在すればそれを使い、利用者に確かめない（その Plan は連鎖に直接結び付いている）。名指したファイルが存在しなければ、名前の候補から別の Spec を選ばず（選んでも 1 の 5 で食い違う）、Spec は見つからなかったものとして項目 4 に進む。Plan が Spec を名指していないときだけ、名前の候補を Spec だけの組として上のとおり絞り込む。この変更の後の run は `plan.json` があるので、1 の 3 の絞り込みと利用者の確認に当たらない。
-   4. **Spec と Plan は別々に確かめる:** 片方だけ見つかったときも、見つかったほうは使う（Spec が見つかれば、その決定記録を引き継ぐ）。どの根拠でも結び付かないときは、名前の合う候補を使わずに項目 4（見つからないとき）に進み、見た候補と足りなかった根拠を決定記録に書く。
-   5. **組の照合:** 使う Spec と Plan がどちらも見つかったときは、どの根拠で決まったかによらず、Plan が名指す Spec（この節の冒頭の決まり）を、使う Spec とパスの比べ方で比べる。別のファイルなら（名指したファイルが存在しないときを含む）、推測で選ばず、Spec は見つからなかったものとする（「記録の食い違い」。項目 4 で作り直し、Plan の「再開の記録」に Spec の置き換えの記録を書く）。Plan が名指す Spec が無いときだけ、そのことを決定記録に書いて続ける。項目 4 で作り直した側は、この照合の対象にしない（作り直したときは、項目 4 のとおり置き換えの記録を書く）。
-2. **見つかったとき:** 使う Spec・Plan が決まったら `DOCUMENTS` を書き（「実行記録の準備」）、次の箇条を上から順に行う。
-   - **やり直さない工程:** Spec が見つかれば brainstorming を、Plan が見つかれば writing-plans を行わない。builder check も行わない（前回の Spec の brainstorming の工程である）。
-   - **Plan レビューの途中:** 使う Plan が「Plan のレビュー」の 13 の「レビューの途中」に当たるときは、下の「Spec」の「再開（<日付>）」の節と「Plan」の「再開の記録」の節を足さない（足さない内容の書き先は 13）。中断したレビューの照合、採否の記録、設計レビュー・Spec レビューは今の規則のまま行う。「Plan」の箇条の代わりに 13 の「レビューの途中の続き」を行い、9 の `status` の `proceed` が真になってから「SDD の台帳」「Task の状態」に進む。
-   - **中断したレビューの照合:** Spec に「再開」の節を足す前に、引き継いだ Spec の隣の記録（`<stem>.design-review/review-<k>/`・`<stem>.spec-review/review-<k>/`）のうち、結果の無いレビューや停止未確認の記録を「異常停止の後のレビューの復旧」の手順で扱い、`self` の `submit` や外部レビューの `close` と `cleanup` までを済ませる。読めない `repair.json` は「Spec のレビュー」の 3 の「読めない `repair.json` の対処」のうち前回までの run の手順で閉じる。前回までの run の記録には `repair`・`retry` を使わない。
-     - 既に閉じた記録は `kind: broken_repair` も含め、「閉じた後の依頼」のとおり同じ回の最後のものだけを復旧の対象とし、まだなら `cleanup` を行う。同じ回に後続の記録があれば復旧済みとして、下の「採否の記録」「設計レビュー・Spec レビュー」で通常どおり読み直す。閉じた記録を再レビューの回数に数えず、採否の条件も変えない。
-     - 下の「設計レビュー・Spec レビュー」で新しい依頼を出せると判断したときは、依頼する回の最後が復旧対象かを確かめる。対象なら、通常の依頼の代わりに「再開」の節を足した版で「閉じた後の依頼」の手順を使う。
-   - **採否の記録（「再開」の節を足す前）:** 引き継いだ Spec の隣の記録に、完了したが採否の無いレビュー（`repair` 済みの Spec レビューを含む）があれば、新しいレビューを依頼せず、その `review_dir` に対して「設計のレビュー」「Spec のレビュー」の採否・反映・`decide` の手順を行う（設計レビューを先に。helper は採否の無い完了したレビューが残ると新しい `review` を拒否する）。実効の採否が `stop` の門（この節の冒頭の「門が閉じた記録」）があれば、「連鎖が空の再開」の「`stop` で閉じた門」のとおり、同じレビューのディレクトリで決め直す。どちらも Spec に「再開」の節を足す前に行う。helper は、採用した指摘（決め直しでは反映した内容の変更）があるのに Spec の SHA-256 がレビューした版（決め直しでは停止の時点の版）のままなら `decide` を拒否して反映の漏れを止める。この検査は補助だが、節を足した後では働かないためである。この `decide` は担当を起動せず、前回までの run のレビューの採否を記録するだけなので、この run にそのオプションが無くても行う（1 章の、`--spec-review`・`--design-review` が無い run はそのレビューを行わないという規則と、4 章の 3 の「`review_design.py` を起動しない」・4 章の 4 の「`review_spec.py` を起動せず」は、新しいレビューの依頼を指す）。Spec レビューの `decide` が `rereview` を返したとき、設計レビューの `decide` が `recheck` の真の `continue` を返したときは、ここでは依頼せず、下の「設計レビュー・Spec レビュー」の 2 回目の箇条に従う。
-   - **Spec:** 同じファイルを使う。前回までの決定記録（利用者の判断を含む）は書き換えない。決定記録の末尾に「再開（<日付>）」の節を足し、4 章の 2 の引き継ぎの項目、この run のオプションと担当（`check-options`・`implement_task.py check`・`review_spec.py check`・`review_design.py check` の結果）、使った Plan と Spec のパスと根拠（1 の何番目の根拠か）、上の「やり直さない工程」で決めたやり直さなかった工程、上の「採否の記録」で記録した採否を書く。レビューと Task の状態は、下の箇条で決めた後に同じ節に書き足す。
-   - **設計レビュー・Spec レビュー:** 上の「Spec」で「再開」の節を足した Spec の隣のその種類の記録（`<stem>.design-review/review-<k>/`・`<stem>.spec-review/review-<k>/`）の状態で、次の上から順に、最初に当たったものに従う。記録の状態は helper と同じく実効の状態で読む。Spec レビューで読める `repair.json` があり、元の応答・候補・依頼の対応を確認できれば、`review.json` の `state` が `failed` のままでも完了したレビューとし、結果は `candidate.json` の最上位の `findings` を読む。読めても照合が通らない記録は採用せず、理由を報告して止まる。`repair.json is not readable` に当たる記録は完了とも失敗とも読まず、「Spec のレビュー」の 3 の `repair.json is not readable` の行に従う。`repair.json` が無ければ `candidate.json` だけで完了扱いにせず、`review.json` の `state` で読む（設計レビューには `repair` が無い）。以下の「`failed` の記録」は、`review.json` があり、「異常停止の後のレビューの復旧」で定義する停止未確認の記録ではなく、実効の状態が `failed` の記録を指す。前回までの run の記録には `repair`・`retry` を使わない（この run は上の「Spec」で「再開」の節を足してから依頼するので、Spec の SHA-256 が前回までのどの依頼とも変わり、helper は前回までの記録への `repair`・`retry` を拒否し、新しい `review` を受け付ける）。ただし、最後の記録が `rerequestable` の `failed` で、この run の依頼の値（`repository` を除く）が失敗したレビューの依頼と同じときは、Spec の版が変わっても通常の `review` は拒否される（下の `rerequestable` の箇条に従う）。
-     - 門が閉じた記録（この節の冒頭の決まり）があれば、行わない。記録の場所と結果を決定記録に写す。実効の採否が `stop` の門は、上の「採否の記録」で決め直してある。決め直しの `next` に従う。
-     - 最後の記録が `rerequestable` の `failed`（Spec が変わったことだけが理由の失敗で、まだ依頼し直していない）なら、この run の担当（2 章の 2 の `check` の `assignment`）と失敗したレビューの `request.json` の `assignment` で分ける。同じなら下の手順に進む。違うなら `rerequest` を使わず、下の箇条に従って新しく依頼できるかを確かめる。2 回目の担当の変更は「2 回目のレビューの担当」に従う。
-       1. 「Spec のレビュー」の 3 の冒頭の `isolate` の照合を済ませる。隔離で作業 worktree が変わったら「作業場所」も書き足す。この run の `REQUEST_JSON` を「設計のレビュー」「Spec のレビュー」の 2 のとおり今の値で書き、`repository` を除く 4 つの値（`spec_path`・`revision`・`issue`・`context`）を失敗したレビューの `request.json` の `request` と比べる。
-       2. **4 つとも同じ:** 利用者の回答（この run の依頼の文・前回の run のセッションの `answers.json`・Issue のコメント）で依頼し直してよいと確かめたら、その `review_dir` に対して「設計のレビュー」「Spec のレビュー」の 3 の `rerequestable` の行の (2) から続ける。回答が無ければ、失敗したレビューの `prompt.txt` に含まれる Spec の本文と今の Spec を比べ、差分の変更を次の 3 つに分ける。
-          1. **再開の手順の定型の追記:** この run の「再開」の節と隔離で書き足した「作業場所」、および前回までの再開の run の「再開」の節のうち、手順が求める項目で `documents.json` と実行記録に食い違わないものに限る。定型の追記を本文の変更の根拠にしない。
-          2. **前回までの run の判断の反映:** 対応する決定記録の項目があるものに限る。差分で初めて現れた項目を根拠にする変更は、その項目の内容が失敗したレビューの `request.json` の `runner_dir` の親ディレクトリにある控えのメモ、採否の `reflected_in`、前回の run のセッションの `answers.json`、Issue のコメントにある利用者の回答のいずれかと結び付くものに限る。結び付かなければ、その変更は 3 に当たる。
-          3. **説明できない変更:** それ以外の変更を指す。既存の決定記録の行の書き換え・削除も含む。
-
-          すべて説明できれば、この run の「再開」の節に失敗したレビューの `review_dir`、変更ごとの分類と根拠、利用者に尋ねずに依頼し直すことを書き、(2) から続ける。この経路では (3) を行わず、照合した版に照合結果だけを追記して `rerequest` で 1 回だけ依頼し直す。(4) の `isolate` で書き足した「作業場所」も定型の追記として扱う。採否・反映・`decide` まで進み、控えた穴は依頼し直したレビューの採否・反映のときに入れる。
-
-          説明できない変更が 1 つでもあれば、その箇所と説明できた変更の要点を示して確かめを求め、`ANSWERS` を書いて止まる（最終停止の条件 2）。
-       3. **1 つでも違う:** 利用者の回答で依頼し直してよいと確かめたときだけ、今の `REQUEST_JSON` で通常の `review` から新しく依頼する。前回の値に書き戻して `rerequest` に合わせず、決定記録による照合で確認を省く分岐も使わない。回答が無ければ、違う値と Spec の差分の要点を示して確かめを求め、`ANSWERS` を書いて止まる（最終停止の条件 2）。
-     - Spec レビューの最後の採否の `next` が `rereview` なら（上の「採否の記録」の `decide` がそれを返したときを含む）、門は閉じていないので 2 回目を行う。この run の `--spec-review` の有無と 2 回目の担当を「2 回目のレビューの担当」に従って確かめる。2 回目の記録が無いか、`failed` の記録だけなら（`recovery` を問わない。最後の記録が `rerequestable` の `failed` のときは上の `rerequestable` の箇条に従う。前回までの run が `retry` を行った後の失敗や、Spec・HEAD が今と違う依頼の失敗も含む。helper は実効の状態が `failed` の記録をレビューの回数に数えないため、何度失敗して再開しても上限にかからず、新しい依頼は次の連番の `review-<k>` として 2 回目のレビューで受け付けられる）、引き継いだ Spec（上の「Spec」で「再開」の節を足した版）に対して、「Spec のレビュー」の 5 の `rereview` の行のとおり、新しい `RUNNER_DIR` で 3 から依頼し、採否・反映・`decide` まで行う。この run が出したその依頼が形式だけの失敗になったときは、「Spec のレビュー」の 3 の表のとおり `repair`・`retry` を使う（Spec も HEAD も依頼のままなので helper が受け付ける）。依頼できないときは builder check で代えず、「2 回目のレビューの担当」のとおり止まる。
-     - 設計レビューの実効の採否が `continue` で `recheck` が真なら（上の「採否の記録」の `decide` がそれを返したときを含む）、門は閉じていないので 2 回目を行う。この run の `--design-review` の有無と 2 回目の担当を「2 回目のレビューの担当」に従って確かめる。行えるときは、引き継いだ Spec（上の「Spec」で「再開」の節を足した版）に対して、新しい `RUNNER_DIR` で「設計のレビュー」の 3 から依頼し、採否・反映・`decide` まで行う。依頼できないときは Spec レビュー・builder check で代えず、「2 回目のレビューの担当」のとおり止まる。
-     - 記録が無いか、`failed` の記録だけなら、この run にそのオプションがあるときに、引き継いだ Spec（上の「Spec」で「再開」の節を足した版）に対して、新しい依頼として 4 章の 3・4 の手順で行う（その依頼の `failed` の扱いは「Spec のレビュー」の 3 の表のとおり。前回までの run の `failed` の記録には `repair`・`retry` を使わない）。「閉じた後の依頼」に当たらない通常の新しい依頼には、復旧の上限を適用しない。設計レビューは、Spec レビューの記録が無いときだけ行う（設計レビューは Spec レビューの前の工程で、helper が拒否する）。
-     - 行わなかったレビューは、行わなかったことと理由を決定記録と PR 本文に書き、実施済みと書かない。
-   - **Plan:** 同じファイルを使う。Plan の末尾に「再開の記録」の節を足し、この run の予算（「実行記録の準備」の「再開の予算と `resumes`」）と、下で決めた Task の状態の表（Task、根拠にした TASK_RECORD・commit・台帳の行、状態）を書く。項目 4 で Spec を作り直したときの Spec の置き換えの記録は、項目 4 の 1 のとおり新しい Spec を保存した時点で書いてあるので、重ねて書かない。Plan の冒頭の `**Spec:**` の行と、取り込み済みの Task の本文は書き換えない。
-   - **SDD の台帳:** 前回の台帳（前回の実装セッションの `progress.md`、またはこの変更より前の run の worktree の `.superpowers/sdd/*/progress.md`）は証拠として読む。消さず、上書きせず、書き足さない。依頼の対象は台帳の `complete` だけでは決めず、下の Task の状態で決める。この run は「実装の作業領域」のとおり新しい実装セッションを作り、その `progress.md` の 1 行目に同じ Plan を名指し、下で決めた Task の状態を SDD の書式で書いてから実装を始める（完了の Task は `Task <n>: complete (commits <base7>..<head7>, 前回の run、根拠: <TASK_RECORD か台帳の行>)`。取り込み済みでレビューから続ける Task は、完了の行を書かず、レビューが済んでから書く）。SDD の再開の手順（complete の Task を依頼し直さない）は、この新しい台帳に対して働く。
-   - **Task の状態（最初の依頼の前に 1 回だけ決める）:**
-     - 読む台帳と `no_changes` の TASK_RECORD は、この節の冒頭の「前回の記録の範囲」のものだけにする。ある Task の完了の行は、読む台帳のどれか 1 つにあればよい。
-     - `selected.chain` の各リンクを、この節の冒頭の「Task 名の対応付け」で Plan の Task に対応付ける。1 つの Task に対応付けられないリンクは、項目 3（Plan と食い違うとき）で扱う。
-     - 連鎖のリンクがある Task は、取り込み済みとし、実装をもう一度依頼しない。台帳に `Task <n>: complete` があれば完了。無ければ、その Task に対応付いたすべてのリンクを対象に、SDD の Task のレビューから続ける。レビューの差分は、リンクが 1 つのときはその `revision..commit`、2 つ以上のときは `selected.chain` の順で最初のリンクの `revision` から最後のリンクの `commit` までの、Task 全体の差分とする（指摘の修正は「Task の実装を runner の担当に依頼する」の 4 のとおり、取り込んだ後の HEAD を `revision` にした新しい依頼）。
-     - 連鎖のリンクが無い Task のうち、Plan に担当ファイルが無い（司令塔が行う確認など、commit を作らない）Task は、台帳に `complete` があれば完了。
-     - 連鎖のリンクが無く、担当ファイルがある Task は、その Task に対応付く `no_changes` の TASK_RECORD（前回の記録の範囲のもの）と台帳の `complete` の両方があれば完了。台帳に `complete` が無ければ残り。
-     - `summary.verdict` が `incomplete` の `TASK_RECORD` は `preserve` が保存した結果の無い依頼なので、完了の根拠にも `no_changes` の記録にもならない。
-     - 連鎖のリンクも `no_changes` の記録も無いのに、前回の台帳に `complete` がある担当ファイルのある Task は、記録が食い違っている（台帳は完了と書くが、取り込んだ commit も変更不要の記録も無い）。前回の記録の範囲の外にだけ同じ名前の Task の `no_changes` の記録があるときも、記録は無いものとして同じに扱う。引き継いだ worktree の HEAD は連鎖で確かめた commit だけなので、その Task の変更は branch に無い。止まらず、記録は無いものとして残りに戻し、もう一度依頼する（変更が要らなければ担当が `no_changes` を返す）。もう一度依頼する回数は、`.agents/recoverable-failures.md` の「上限」の (d) の回数の上限に従い、無制限に依頼し直さない。食い違いと根拠を Plan の「再開の記録」に書く。ただし「Plan レビューの途中」の箇条に従ったときは、Plan を変えずに「Plan のレビュー」の 13 の書き先に記録する。
-     - レビューから続ける Task のレビューを済ませてから、Plan の順で、最初の残りの Task から依頼する。残りが無ければ 4 章の 8 と 5 章に進む。
-3. **Plan と食い違うとき:** 食い違いとは、連鎖のリンクに、この節の冒頭の「Task 名の対応付け」で 1 つの Task に対応付けられないもの（候補が複数か、候補が無いもの）があるとき、または残りの Task の分け方を変える必要があるとき（前回の停止の理由が Task の分け方にあった など）をいう。
-   - 対応が曖昧なリンクは、依頼の前に、そのリンクの `revision..commit` の差分の全体（`git -C <selected.worktree> diff <revision> <commit>`）を、Plan の各 Task の成果物と受け入れ基準と照合して決める。変えたファイルの名前と、名前から得た候補の Task は、候補を絞るためだけに使う。1 つのリンクが複数の Task に当たると決めたときは、各 Task の完了とレビューの範囲も、この照合で Task ごとに確かめる。
-   - 照合で Plan のどの Task にも当たらないと決めたリンク（Plan の見出しを別の作業に書き換えた前の run の作業など）は、取り込み済みの commit として branch に残し、どの Task の完了にも数えない。「再開の記録」に、そのリンクと照合の結果を書く。
-   - Plan は同じファイルのまま、取り込み済みの Task の本文は変えず、残りの Task だけを直す（見出しの番号は「Task 名の対応付け」のとおりに振り、前回の記録が使う番号を別の作業に振り直さない）。「再開の記録」の節に、変えた Task、理由、取り込み済みの commit との対応を書く。
-   - 分け方を変えた Task（分割・統合）は、照合で未達と確かめた差分だけを依頼する。依頼の `prompt` に、既存の commit と、それが済ませた内容を書く。
-   - 未達の範囲を差分から切り分けられないときは、止まらず、分け方を変えずに元の Task をもう一度依頼する（この依頼も、`.agents/recoverable-failures.md` の「上限」の (d) の回数の上限に従う）。依頼の `prompt` に、対応の曖昧なリンクの `revision..commit` と照合の結果を書き、担当に未達の範囲を確かめさせる（Task のレビューで、既存の commit との重複・欠落を確かめる）。「再開の記録」に、リンク・Task・照合の結果を書く。
-   - 作るもの（Spec の意味）が変わるときも、1 章の委任の範囲で推奨案を選び、Spec の決定記録に変更と理由を書いて進む。利用者に留保された判断（1 章）に当たるときだけ止まって尋ねる（想定された停止）。
-4. **見つからないとき:** 次の順に行う。Spec・Plan を作り直したら、そのたびに `DOCUMENTS` を書き直す（「実行記録の準備」）。置き換えの記録は、この節の冒頭の決まりのとおり、この run で使う Plan に書く。
-   1. **Spec:** Spec が見つからなければ、4 章の 1 の brainstorming で Spec を作り、4 章の 1 の保存先に新しいファイル名で保存し、4 章の 2 の決定記録を書く。4 章の 1 の冒頭の分岐（`inherit` の引き継ぎをこの節と「連鎖が空の再開」に回す）は、ここでは当てはめない（この節に戻らない）。決定記録に、前回の Spec が見つからなかったこと（見た候補と、足りなかった根拠）、前回の run の判断を引き継げなかったこと、Issue のコメントにある利用者の判断を拾ったことを書く。Plan が見つかっていれば、新しい Spec を保存した時点で（レビューの前に）、その Plan の「再開の記録」に Spec の置き換えの記録を書く（レビューの途中で止まっても、次の再開で新しい Spec にたどれるように）。Spec が見つかっていれば、項目 2 の「中断したレビューの照合」「採否の記録」「Spec」のとおりに扱う。
-   2. **設計レビュー・Spec レビュー:** 作り直した Spec には、4 章の 3・4 のとおり設計レビュー・Spec レビュー・builder check を行う（設計レビューのある run では、設計レビューの `decide` が `continue` を返してから、Spec レビューか builder check に進む）。見つかった Spec は、項目 2 の「設計レビュー・Spec レビュー」のとおりに扱う。
-   3. **Plan:** 2 を終えてから扱う。Plan の Task は、レビューで直した後の Spec から決める。
-      - Plan が見つかっていれば、Spec レビューの `decide` の `next: plan`（または builder check の反映）の後も writing-plans には進まず、項目 2 の「Plan」「SDD の台帳」「Task の状態」から続ける（項目 2 の「やり直さない工程」）。Plan レビューの途中なら、項目 2 の「Plan レビューの途中」の箇条に従う。Spec の置き換えの記録は 1 で書いた。
-      - Plan が見つからなければ、新しいファイル名で Plan を作り、冒頭の `**Spec:**` の行で使う Spec を名指し、末尾の「再開の記録」に Plan の置き換えの記録を書く。Spec も作り直したとき、または 1 の 1・1 の 2 の補いで前回の run が作り直した Spec を使い、その Spec の置き換えの記録がまだどこにも無いときは、Spec の置き換えの記録も同じ新しい Plan に書く（前のパスは、照合した記録が名指していた消えた Spec など。この節の冒頭の「置き換えの記録」）。`selected.chain` の Task を取り込み済みの Task（Task 名・`task_record`・commit）として先頭に並べ、依頼しない。見出しの番号は「Task 名の対応付け」のとおり連鎖のリンクの番号をそのまま使い、見出しは、対応付いたリンクの `task` のうち `Task <n>:` の形のものがすべて、その見出しと一致するか、その見出しの直後に括弧の追記を足した形になるように付ける（次の再開でも同じ Task に対応付けるため）。残りの作業は、Issue の作るものから、連鎖の差分（`git -C <selected.worktree> diff <最初の revision> <selected.head>`）で済んだものを除いて決め、「Task 名の対応付け」のとおり前回の記録が使っていない番号を振る。済んだかどうかは項目 3（Plan と食い違うとき）の照合で確かめる。作った Plan で、項目 2 の「SDD の台帳」「Task の状態」から続ける。作り直した Plan のレビューは「Plan のレビュー」の 13 の「作り直した Plan」に従う。
-
-使う Plan の隣の Plan レビューの記録は、「Plan のレビュー」の 13 に従って扱う（レビューの途中なら項目 2 の「Plan レビューの途中」の箇条、実装に進んだ Plan なら続きを行わない）。項目 4 の 3 で作り直した Plan は、13 の「作り直した Plan」に従う。
-
-残りの Task の実装は、4 章の 6 以降の手順（実行方式の選択、「実装の作業領域」、Task ごとの依頼・レビュー）に従う。
+一般 Issue で、`resume_check` の `decision` が `inherit` で、3 章で引き継いだ `selected.chain` が空でない run に適用する。再開（`resume` が真）でも `decision` が `inherit` でなければ使わない。ボードの子には適用しない。4 章の 1〜5 の代わりに、連鎖の記録から前回の Spec・Plan を探し、見つかれば引き継ぎ、見つからなければ作り直して、Task の状態を決める。照合の共通の決まり（「パスの比べ方」「置き換えの記録」「Plan が名指す Spec」「前回の記録の範囲」「Task 名の対応付け」「門が閉じた記録」「利用者の確認の記録」「記録の食い違い」）と項目 1〜4 は [resume-inherit.md](references/resume-inherit.md) にある。Spec・Plan を探す前に、同じファイルの「連鎖が空の再開」も含めて読む（2 つの節は互いに参照する）。
 
 ### 連鎖が空の再開
 
-一般 Issue で、3 章の手順で `inherit` を引き継ぎ、`selected.chain` が空の run に適用する（前回の run が Task の commit を 1 つも取り込まずに止まった。Plan を書いた後に最初の Task を取り込む前に止まった、Spec レビュー・設計レビューの `stop` で止まった、など）。ボードの子には適用しない。
-
-この節の照合も「連鎖で引き継いだ再開」の冒頭の決まり（パスの比べ方・置き換えの記録・Plan が名指す Spec・Task 名の対応付け・門が閉じた記録・利用者の確認の記録・記録の食い違い）で行い、`documents.json` の `worktree`・`spec`・`plan` もパスの比べ方で比べる。「前回の記録の範囲」は、連鎖が空なので、`$PARENT/tmp/agents/issue-<N>-implement.*/` のうち `plan.json` の `worktree` が `selected.worktree` で、`plan` が使う Plan と同じファイルのセッションだけになる。
-
-1. **前回の Spec と Plan を見つける。** 次の順に使う。
-   1. **前回の run の文書の記録:** 「実行記録の準備」の「前回の run のセッション」の `documents.json` を読む。
-      - `repository`・`issue` がこの Issue で、`worktree` が `selected.worktree`、`branch` が `selected.branch` で、`branch_created` が今の `selected.branch` の reflog の最後の行（commit と時刻）と一致すれば、`spec`・`plan` を使う。
-      - `worktree` か `branch` が食い違うとき（前回の run が別の worktree で作業していた）、または `repository`・`issue` が食い違うとき（別の Issue の記録）は、推測で使わず、`documents.json` を根拠にしない（「記録の食い違い」）。この根拠は何も返さず、1 の 2 に進む。
-      - `worktree`・`branch` は一致するが、`branch_created` が `null`・食い違う・今の reflog を読めない、のどれかなら、同じ名前で作り直した branch かもしれないので自動では使わない。`documents.json` の `spec`・`plan` の組を 1 の 2 の候補にする。
-      - 名指したファイルが存在しなければ、名前の候補から別のファイルを選ばず、その文書は見つからなかったものとする（Spec を作り直すなら、作り直す前の照合を行ってから項目 3。Plan なら項目 2 の Plan）。
-      - `plan` が `null` なら、前回の run は Plan を決めていない。Plan を 1 の 2 の候補から探さず、項目 2 の Plan の「見つからなければ」に従う。
-      - 前回の run のセッションが無い、または `documents.json` が無いときは、この根拠は何も返さない。1 の 2 に進む。
-   2. **確かめが要る組（`documents.json` の無い run、識別情報を照合できない run）:** 「連鎖で引き継いだ再開」の 1 の 3（文書の名前とレビューの記録）の絞り込みと、利用者の確認で決める。連鎖が空なので、連鎖との見出しの照合は行わない。worktree での絞り込みには、実装セッションの `plan.json` のうち `repository`・`issue` がこの Issue で `worktree` が `selected.worktree` のものの `spec`・`plan` の組と、1 の 1 で `branch_created` を照合できなかった `documents.json` の組（`repository`・`issue`・`worktree`・`branch` が合うもの）も加える（絞り込みを通ったものとする）。
-      - **確かめの対象の実行記録:** 前回の run のセッションの `answers.json` の `confirm_record` が `null` でなければその値、それ以外（`answers.json` が無い、`confirm_record` が `null`）は今の `resume_check` の `record.url`（前回の run の実行記録）である。`null` は確かめの対象を示さない（「実行記録の準備」の「受け取った回答の記録（`ANSWERS`）」）。確かめのために止まった run の記録に `null` でない値があれば、再開でも利用者が答えた問いの対象を指す。
-      - 利用者の確認の記録は、組の Spec の決定記録と、その組の Plan があれば Plan の「再開の記録」に、既存の行を書き換えずに `利用者の判断（<日付>）: 前回の run の組の確認 — Spec <パス、または「なし」>、Plan <パス、または「なし」> を worktree <selected.worktree> で引き継ぐ（確かめの対象の実行記録 <URL>）`（引き継がないと答えたら `… を引き継がない（確かめの対象の実行記録 <URL>）`）の行を足す。数えるのは、記録の URL が確かめの対象の実行記録と一致するものだけである。URL の無い確認と別の URL の確認は、前の試みの run についての確認かもしれないので数えない。「連鎖で引き継いだ再開」の 1 の 3 の「前回の run のもの」と答えた記録はこの「引き継ぐ」の記録、「前回の run のものではない」と答えた記録は「引き継がない」の記録として読む。
-      - 数える確認の記録で「引き継ぐ」と答えた組がちょうど 1 つなら、その組を使う。無い、または 2 つ以上なら、組の数によらず、推測で使わず、利用者にも尋ねず、見つからなかったものとする（「記録の食い違い」。作り直す前の照合を行ってから項目 3 に進む）。候補の組・絞り込みの根拠・確かめの対象の実行記録の URL を決定記録に書く。
-      - どれも残らなければ、見つからなかったものとする（作り直す前の照合を行ってから項目 3）。
-   3. **Spec と Plan は別々に確かめる:** 「連鎖で引き継いだ再開」の 1 の 4・1 の 5 のとおり（片方だけでも使う。使う Plan が名指す Spec と使う Spec が別のファイルなら、Spec は見つからなかったものとする）。
-
-   決まったら `DOCUMENTS` を書く（`branch_created` は今の `selected.branch` の reflog から取る）。
-2. **見つかったとき:** 上から順に行う。
-   - **やり直さない工程:** Spec が見つかれば brainstorming を、Plan が見つかれば writing-plans を行わない。
-   - **Plan レビューの途中:** 使う Plan が「Plan のレビュー」の 13 の「レビューの途中」に当たるときは、下の「Spec」の「再開（<日付>）」の節と「Plan」の「再開の記録」の節を足さない（足さない内容の書き先は 13）。「中断したレビューの照合」「設計レビュー」「Spec レビューか builder check」「`stop` で閉じた門」は今の規則のまま行う。「Plan」の箇条の代わりに 13 の「レビューの途中の続き」を行い、9 の `status` の `proceed` が真になってから「Task の状態」に進む。
-   - **中断したレビューの照合:** Spec に「再開」の節を足す前に、「連鎖で引き継いだ再開」の項目 2 と同じ順序で、結果の無いレビュー、停止未確認の記録、読めない `repair.json` を扱う。外部レビューは `close` と、閉じた記録の `cleanup` までをここで行う。既に閉じた記録は `kind: broken_repair` も含め、同じ回の最後のものだけを復旧の対象とし、まだなら `cleanup` を行う。同じ回に後続の記録があれば復旧済みとして、下の設計レビュー・Spec レビューの判定に進む。前回までの run の記録に `repair`・`retry` は使わない。新しい `review` は、「再開」の節を足し、下の門とこの run のオプションを照合した後に依頼する。依頼する回の最後が復旧対象なら「閉じた後の依頼」に従う。
-   - **Spec:** 「連鎖で引き継いだ再開」の項目 2 の Spec のとおり（同じファイルを使い、前回までの決定記録は書き換えず、末尾に「再開（<日付>）」の節を足す）。連鎖の項目の代わりに、連鎖が空であることと、使った Spec・Plan の根拠（前回の run のセッションの `documents.json` の完全パス、または 1 の 2 の絞り込みと利用者の確認の記録）を書く。
-   - **設計レビュー:** 「連鎖で引き継いだ再開」の項目 2 の設計レビュー・Spec レビューの規則のとおり。門が `stop` で閉じていれば、下の「`stop` で閉じた門」に従う。
-   - **Spec レビューか builder check:** 設計レビューの門が閉じてから（`stop` なら決め直してから）行う。Spec レビューの記録は「連鎖で引き継いだ再開」の項目 2 の規則（実効の状態の読み方、結果の無いレビュー・停止未確認の記録の `close` または `submit`、読めない `repair.json` への対処、採否の無いレビューへの `decide`、`rereview` の 2 回目を含む）のとおりで、門が `stop` で閉じていれば下の「`stop` で閉じた門」に従う。builder check は、この run に `--spec-review` が無く、Spec レビューの記録が無いか `failed` の記録（同じ規則の読み方）だけのときに限り、決定記録に builder check（brainstorming）の結果があるかを見て、無ければ 4 章の 4 のとおり 1 回行う。採否の無いレビューがあるとき、門が `rereview` のまま開いているとき（採否の無いレビューへの `decide` が `rereview` を返したときを含む）、「中断したレビューの照合」で扱う記録が未解決のときは、builder check で代えず、同じ規則に従う（`--spec-review` が無ければ、`rereview` の 2 回目を行えずに止まる）。
-   - **`stop` で閉じた門:** 実効の採否（「門が閉じた記録」）が `stop` のままの門は、同じレビューのディレクトリに決め直し（`redecision.json`）を記録するまで次の工程に進めない（決め直していない設計レビューの門では、Spec レビューの `review` を helper が拒否する）。そのレビューは依頼し直さない（helper も拒否する）。問いへの回答を、Spec の決定記録（その種類のレビューの節の利用者の判断）、この run の依頼の文、前回の run のセッションの `answers.json`、Issue のコメントの順に探す。
-     - 回答があれば、その回答がこの Spec のその門の問いに答えていることを確かめる。問いの本文は、その門のレビューの記録の実効の結果にある。設計レビューは `review.json` の `result` の `concerns`・`questions_for_user`、Spec レビューは `review.json` の `result` の `findings` で、`repair` で形式を補正した Spec レビューは `review.json` が `failed` のまま残るので、`candidate.json` の最上位の `findings` である（「Spec のレビュー」の 4）。`decisions.json` の `reasons` はどの指摘・問いで止まったかの要約である。確かめたら、設計レビューは「設計のレビュー」の 6、Spec レビューは「Spec のレビュー」の 6 の「利用者が回答した」に従い、回答を Spec に反映し（決定記録に無ければ、その種類のレビューの節に利用者の判断の行を足す。既存の行は書き換えない）、同じレビューのディレクトリで決め直してから先へ進む。回答が決定記録にあっても、決め直しが無ければ決め直しを済ませてから進む。`answers.json` の回答は、決定記録に回答の原文と、受け取った run を書く。
-     - 回答が無くても、止まった項目が「設計のレビュー」「Spec のレビュー」の 4 の `needs_judgment` の範囲に当たらなければ、それぞれの 6 の「回答が無くても」のとおり、司令塔の判断で Spec を直して決め直し、先へ進む。
-     - 当たる（人にしか決められないものが残る）ときだけ、門を越えずに止まり、前回と同じ問い（`reasons` が指す、上の実効の結果の指摘・問いの本文）を利用者に尋ねる（最終停止の条件 2）。
-   - **Plan:** 見つかれば、「連鎖で引き継いだ再開」の項目 2 の Plan のとおり（同じファイルを使い、末尾に「再開の記録」の節を足す）。見つからなければ、作り直す前の照合を済ませ、レビューの工程の後に 4 章の 5 のとおり writing-plans で Plan を作る。Task の番号は、「連鎖で引き継いだ再開」の冒頭の「Task 名の対応付け」のとおり、前回の記録が使う番号と重ならないように振る。前回の `documents.json` が名指した Plan が存在しなかったときは、その「再開の記録」に置き換えの記録を書く。
-   - **Task の状態（最初の依頼の前に 1 回だけ決める）:** 「連鎖で引き継いだ再開」の項目 2 の Task の状態の規則を、連鎖のリンクが無いものとして使う。ただし、`no_changes` の TASK_RECORD の `revision` が今の HEAD（3 章の fast-forward の後）と違う Task は、完了にせず残りに戻し、もう一度依頼して担当に確かめさせる（その revision での判定で、今の HEAD の裏付けにならない）。`failed` で止まった Task は、残りとしてもう一度依頼する。実装セッションは「実装の作業領域」のとおり新しく作る。
-3. **見つからないとき:** 文書を作り直す前に、「連鎖で引き継いだ再開」の「記録の食い違い」の作り直し前の照合を済ませる。Spec が見つからなければ、「連鎖で引き継いだ再開」の項目 4 の Spec のとおりにして（4 章の 1 の brainstorming と保存だけを行い、この節に戻らない。見た候補と足りなかった根拠を決定記録に書く）、4 章の 2〜5 を通常どおり行う。Plan だけが見つかって Spec が見つからないときも、同じ項目 4 のとおり（Plan の「再開の記録」に Spec の置き換えの記録を書く）。
-
-使う Plan の隣の Plan レビューの記録は、「Plan のレビュー」の 13 に従って扱う（レビューの途中なら項目 2 の「Plan レビューの途中」の箇条、実装に進んだ Plan なら続きを行わない）。項目 3 で作り直した Plan は、4 章の 6 から「Plan のレビュー」の 1 で扱う。
-
-残りの Task の実装は、4 章の 6 以降の手順に従う。
+一般 Issue で、`resume_check` の `decision` が `inherit` で、3 章で引き継いだ `selected.chain` が空の run に適用する（前回の run が Task の commit を 1 つも取り込まずに止まった）。再開（`resume` が真）でも `decision` が `inherit` でなければ使わない。ボードの子には適用しない。4 章の 1〜5 の代わりに、前回の run の `documents.json` などから Spec・Plan を探す。「`stop` で閉じた門」の扱いもこの節にある。手順は [resume-inherit.md](references/resume-inherit.md) の「連鎖が空の再開」にあり、同じファイルの「連鎖で引き継いだ再開」の冒頭の決まりと項目 1・2・4 を使う。Spec・Plan を探す前に、2 つの節を両方読む。
 
 ### 採用した SHA との照合と隔離（`implement_task.py isolate`）
 
-この run が PR の内容として採用した commit（採用した SHA）を基準に依頼・検証・push を行う。今の HEAD を、採用した SHA と比べずに基準にしない。feature worktree が採用した SHA からずれていたら（外部の未 commit の変更・外部の commit・branch の切り替え。`implement_task.py accept` では Task が新しく追跡するパスと重なる ignore されたファイルもずれに数える）、その worktree の作業ツリー・index・ignore されたファイルには触れずに残し、採用した SHA から作る新しい worktree で続ける。この照合と隔離を `implement_task.py isolate` が行う。外部の変更は何も失わず、PR には採用した commit だけが入る。
-
-**採用した SHA の決め方:**
-
-- 実装セッションを作る前: 3 章で控えた最初の採用した SHA。
-- PR の作成前（runner に依頼する run）: `isolate --implement-session` が `plan.json` の `base` から、同じセッションの accepted の TASK_RECORD を `revision` → `commit` の順にたどって計算する。司令塔の記憶や古い SHA を渡さない（この run が取り込んだ commit を、外部の commit として branch から外す誤りを防ぐ）。
-- PR の作成後: 取り込み前の照合（修正の取り込み・base の競合の取り込み）では、この run が最後に push した SHA（`PUSHED_SHA`。5 章）。PR の HEAD（`gh pr view --json headRefOid`）を採用した SHA として使う前に、`PUSHED_SHA` と一致することを確かめる。一致しなければ、ほかのセッションが PR の branch に push した（外部の commit が PR に入った）ので、その SHA を採用せずに止まる（force push は禁止で、PR から外部の commit を外せないため。安全境界）。修正・merge commit を作った後（自己レビュー・fix-check の依頼の前、push の前）は、この run が作った最後の commit（検証した SHA）を採用した SHA にする（下の `--repository` の形）。
-- 最初から `self` の実装: 司令塔が自分で作った最後の commit を明示する。runner から引き取った Task の commit は `record-self` で連鎖に残すので、PR の作成前は `--implement-session` の形を使い続ける。
-
-**形は 2 つ。**`--git-root` には対象の checkout（`TARGET_ROOT`。作業 worktree が無くなっていても git を実行できる同じリポジトリの checkout）を渡す。
-
-```bash
-uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/implement_task.py" isolate \
-  --implement-session "$IMPLEMENT_SESSION" --git-root "$TARGET_ROOT"
-```
-
-```bash
-uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/implement_task.py" isolate \
-  --repository <作業 worktree> --adopted <採用した SHA> --branch <branch> --git-root "$TARGET_ROOT"
-```
-
-- `--implement-session` の形は、`plan.json` の `worktree`・`branch`・`base` と accepted の TASK_RECORD から採用した SHA を計算する（branch を plan.json から読むので、渡し間違いが起きない）。`plan.json` に `base` が無い・同じ `revision` の accepted の記録が 2 つあるなど、計算に使う記録が壊れている・食い違うときは、何も動かさずに失敗する。
-- `--repository` の形は、Spec・設計レビューの依頼の前、実装セッションを作る前、PR の作成後、`self` の実装で使う。`--branch` には Spec の決定記録の「作業場所」の branch（PR の作成後は PR の head branch）を渡す。PR の作成後、`--adopted` に PR の HEAD（`PUSHED_SHA` と一致することを確かめた値）を渡すのは取り込み前の照合（修正の取り込み・base の競合の取り込み）だけである。修正・merge commit を作った後（自己レビュー・fix-check の依頼の前、push の前）は、この run が作った最後の commit（検証した SHA）を渡す。PR の HEAD を渡すと、この run の修正 commit を外部の commit として branch から外してしまう。ループの依頼の作成（`run_roles.py` の role-run・`dispatch.py` の fix-check。どちらも起動の前に `repository` の HEAD を確かめる）・修正の取り込み・base の競合の取り込み・push の前に同じ照合を行う（[execution.md](../review-fix-planning/references/execution.md)・[base-conflict.md](../pr-review-fix-loop/references/base-conflict.md)）。
-- 終了コード: 0 = ずれが無い・隔離できた、1 = 隔離に失敗（stdout の JSON に `"status": "failed"` と `stage`・作った ref と新しい worktree）、2 = 入力の誤り。stdout は 1 つの JSON で、`worktree`（以降の作業 worktree）・`adopted`・`isolated` を持つ。ずれが無ければ `worktree` は今の作業 worktree のまま。
-- 隔離すると、外部の未 commit の変更は元の worktree にそのまま残り、外部の commit は `refs/agent-external/<uuid>/branch`・`refs/agent-external/<uuid>/head` に残る（作成専用で push しない）。元の worktree は `agent-external:` の理由でロックされ、再開の判定（`resume_check.py`）は資源・候補から外す。新しい worktree は元の worktree と同じ親ディレクトリの `<元の名前>-<k>`。結果の JSON には、残した worktree（`previous_worktree`）・未 commit の変更のパス（`dirty_paths`）・外部の commit（`external_commits`）・Task の変更したパスとの重なり（`overlapping_paths`。Task が新しく追跡するパスと重なる ignore されたパスを含む）・作った ref（`refs`）が入る。ファイルの内容・diff は出さない。`dirty_paths`・`overlapping_paths`・`external_commits` の `paths` に入るファイル名と、元の branch（`previous_branch`）は、UTF-8 として読めないバイトを `\xff` のように表した表示用の文字列で記録する。UTF-8 の名前はそのまま記録し、表示用の値は照合に使わない。成功時の `worktree`・`previous_worktree`・`branch` は実際の値のままで、UTF-8 で表せない作業先のパスや branch 名は何も動かさずに拒否する。失敗の結果（`"status": "failed"`）は報告用で、UTF-8 で表せない値は表示用の文字列に変わる。失敗の結果の値を作業先に使わない。`overlapping_paths` は Task のパスを受け取る `accept` の隔離だけが計算し、単独の `isolate` では `null` になる。
-- 既定の branch（`main` など）を `--branch` に渡すと拒否する。この run の branch がほかの worktree で checkout されている・作業 worktree が `agent-external:` 以外の理由でロックされている・登録が残ったまま実体が無い（prunable）・main worktree や登録された clone の root・worktree の subdirectory・登録の無い既存のパスを渡した、なども何も動かさずに失敗する。
-- 隔離で作業 worktree が変わったら（`isolated` が真）、新しいパスを Spec の決定記録の「作業場所」に書き足し、この run の `DOCUMENTS` を `worktree` を新しい worktree にして書き直す（「実行記録の準備」）。「連鎖が空の再開」は前回の run の `documents.json` の `worktree` が `selected.worktree` と食い違うと、その記録を根拠にせず作り直しに回る（「記録の食い違い」）。隔離の後の再開では元の worktree がロックで外れて `selected.worktree` が新しい worktree になるため、書き直しておく（書き直さないと、前回の Spec・Plan を引き継げない）。`branch_created` は branch を作った記録（reflog の最後の行）で、隔離の `update-ref` では変わらないので書き直さない。`--implement-session` の形では、helper が同じ Issue の実装セッションの `plan.json` の `worktree` も書き換える（隔離の履歴は `<IMPLEMENT_SESSION>/isolation-<n>.json` に残る）。
-
-**隔離に失敗したとき:** `stage`・`reason`・`refs`・`new_worktree`・`previous_head`・`previous_branch`・`previous_locked`・`branch_tip` を記録し、作った ref と worktree は消さない。同じ失敗のやり直しは 1 回まで（`signature` は `isolation:<作業 worktree の名前>:stage-<n>`）。右端の番号は `.agents/recoverable-failures.md` の「最終停止の条件」を指す。
-
-| `stage`・`reason` | 原因 | 次の操作 | 実際に止まる条件 |
-| --- | --- | --- | --- |
-| 0: `worktree path exists but is not a registered worktree`・`… must be the root of a linked worktree …` | 作業 worktree の指定の誤り | `plan.json`・`DOCUMENTS`・Spec の「作業場所」で最新の作業 worktree を確かめ、そのパスで実行し直す | — |
-| 0: `worktree registration is prunable …` | 作業 worktree が消えたか移動した | AGENTS.md の「一時ファイル・ディレクトリの削除」に従い所有を確かめる。移動していれば `git -C <repo> worktree repair <移動先>` で接続を戻してやり直す。消えていれば `git -C <repo> worktree remove <path>` でその登録だけを外す。回収済みなら、`isolate` をやり直す（同じ `accept`・`record-self` で隔離まで進める場合は、その操作をやり直す）。helper が採用した SHA から新しい worktree を作り、`worktree` に出す。司令塔は手で作らず、成功時の `worktree` を以降の作業 worktree にする。隔離結果の `isolated` が真なら、上のとおり Spec の「作業場所」と `DOCUMENTS` を更新する | 所有・移動先を確かめられなければ 3 |
-| 0: `worktree is not a readable checkout`・`worktree is not a readable git checkout` | 作業 worktree が git で読めない | 原因を調べ、この run の範囲で直せたら実行し直す | 直せなければ 3 |
-| 3: `branch is the default branch` | branch の指定の誤り | Spec の「作業場所」の branch で実行し直す | — |
-| 3: `branch is checked out in another worktree` | 別の worktree が branch を使っている | この run の前の隔離で作った worktree（`<元の名前>-<k>`。`isolation-<n>.json`・`plan.json` で確認）なら、それを作業 worktree として実行し直す。未 commit の変更やロックで使い直せなければ、出所を確かめて保全する | 他者の worktree なら 3 |
-| 3: `worktree is locked for another reason` | 作業 worktree がロックされている | ロックの理由と所有者を調べ、この run のロックかを確かめる | 他者のロックなら 3 |
-| 3: `adopted revision does not resolve to a commit` | 採用した SHA の誤り | `--implement-session` の形で計算し直すか、記録（TASK_RECORD・`PUSHED_SHA`）から SHA を取り直し、実行し直す | — |
-| 4・7・8、`git or filesystem operation failed` | 一時的な git・ファイル操作の失敗、または新しい worktree の状態（8） | `refs`・`new_worktree` を控え、1 回実行し直す。作った worktree は次の `isolate` が使い直す。8 では新しい worktree の未 commit の変更の出所を確かめる | やり直しも同じなら 3 |
-| 5・6: 隔離の間に HEAD・branch が動いた | ほかの書き手（外部の commit） | 書き手を確かめ、止まってから 1 回実行し直す | 他者の作業が続くなら 3 |
-| 10: `plan.json could not be read`・`plan.json could not be written` | 実装セッションの記録の不備 | Spec の「作業場所」・Plan・`base.json`・隔離の結果を根拠に `plan.json` を作り直し、実行し直す | — |
-| `--implement-session` の形の終了コード 2（`plan.json` を読めない・`base` が無い、同じ `revision` の accepted が 2 つ、連鎖が輪、TASK_RECORD を読めない） | 古い形の記録か、記録の食い違い | `plan.json` を読めないときは 10 の行の根拠から作り直す。`base` が無いだけなら、Spec の「作業場所」の最初の採用した SHA を `plan.json` に足す。それ以外は TASK_RECORD を書き換えず、git の履歴と読める記録で採用した SHA を確かめ、`--repository` の形で照合する | 採用した SHA を確かめられなければ 3 |
-
-`accept` の隔離の失敗もこの表で直し、同じ `RUN_DIR` で `accept` をやり直す。「停止時の報告」の一覧に隔離の失敗があっても、この表で続けられるときは続け、最終停止に当たるときだけ報告して止まる。それ以外の外部の変更は停止理由にしない。
-
-`cleanup`・`preserve` が git を実行する場所は、RUN_DIR に `cleanup-repository.json` が無ければ、まず依頼（`preserve` は pending）の `repository` を使う。元のパスが無ければ、`accept.json`、実装セッションの `plan.json` の順に `worktree` を候補にし、登録と本体がそろう試行と同じリポジトリかを `--git-common-dir` で確かめる。`cleanup` は試行の登録を外す前に、確かめた worktree と共通ディレクトリを `cleanup-repository.json` に残す（本体のある試行がどれも別のリポジトリにあると分かったときは残さない）。この記録があるときは、依頼の `repository`、記録の `repository`、`accept.json` と `plan.json` の `worktree` の順に調べ、worktree の root で `--git-common-dir` が記録と一致する最初の候補を使う。どの候補でも確かめられなければ `retained` に理由を記録し、RUN_DIR を残す（TASK_RECORD の `revision` や元の依頼は書き換えない）。
+この run が PR の内容として採用した commit（採用した SHA）を基準に、依頼・検証・push を行う。今の HEAD を、採用した SHA と比べずに基準にしない。feature worktree がずれていたら、`implement_task.py isolate` が元の worktree をそのまま残し、採用した SHA から作る新しい worktree で続ける。採用した SHA の決め方、`isolate` の 2 つの形、終了コード、隔離の後の記録、失敗したときの表は [isolation.md](references/isolation.md) にある。通常の着手でも、この run で最初に照合する前（設計レビュー・Spec レビュー・Plan レビューの依頼、実装セッションの作成のうち最初に来るもの）に読み、以降の照合（Task の依頼と `accept`、検証・commit・push、PR の作成後の取り込み）でも従う。ずれや失敗が出てから読むのではない。
 
 ### 異常停止の後のレビューの復旧
 
