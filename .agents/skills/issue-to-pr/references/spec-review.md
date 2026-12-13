@@ -10,7 +10,7 @@
 
 Plan の採用後に Spec または builder の確認を行う入口は「Plan のレビュー」の 7。
 
-新しい Spec レビューは `--spec-review` のある run だけで依頼する。再開時に既存の記録を扱う操作（`close`・`cleanup`・`submit`・`decide`）はオプションが無くても`SKILL.md` の 4 章「連鎖で引き継いだ再開」「連鎖が空の再開」「異常停止の後のレビューの復旧」に従う。Spec と決定記録を保存した後、Plan の前に、`--spec-review` で指定した担当（`SKILL.md` の 2 章の 2 の `review_spec.py check --spec-review <値>`）に Spec をレビューさせる。`self` はこのセッション自身がレビューする指定で、通常の subagent の起動ではない。外部 agent は runner で起動する。どちらも `review_spec.py` を通し、結果の形・依頼との対応・Spec の版を helper に検証させる。担当の解決（`self`）や runner の終了コードだけでレビュー済みとしない。
+新しい Spec レビューは `--spec-review` のある run だけで依頼する。再開時に既存の記録を扱う操作（`close`・`cleanup`・`submit`・`decide`）はオプションが無くても `SKILL.md` の 4 章「連鎖で引き継いだ再開」「連鎖が空の再開」「異常停止の後のレビューの復旧」に従う。Spec と決定記録を保存した後、Plan の前に、`--spec-review` で指定した担当（`SKILL.md` の 2 章の 2 の `review_spec.py check --spec-review <値>`）に Spec をレビューさせる。`self` はこのセッション自身がレビューする指定で、通常の subagent の起動ではない。外部 agent は runner で起動する。どちらも `review_spec.py` を通し、結果の形・依頼との対応・Spec の版を helper に検証させる。担当の解決（`self`）や runner の終了コードだけでレビュー済みとしない。
 
 1. **作業場所:** 担当が `self` でも外部 agent でも、親の main worktree で `agent_tmp.py mkdir issue-<N>-spec-review` のセッションディレクトリ（`SESSION`）を作り、依頼・結果・採否の JSON をそこに書く。外部 agent のときは、レビューごとに `SESSION` の下の存在しないパスを `RUNNER_DIR` にする（ログを後で参照するため /tmp の下には置かない）。レビューの記録は helper が Spec の隣の `<Spec の stem>.spec-review/review-<k>/` に書き、消さない
 2. **依頼の JSON（`REQUEST_JSON`）:** 次の 5 つのキーだけを持つ 1 つの object を書く
@@ -69,7 +69,7 @@ Plan の採用後に Spec または builder の確認を行う入口は「Plan �
    | `failed`（終了コード 1、`recovery` が `repairable`） | この変更より前の記録だけに当たる。新しい記録は helper が受け取り時に補正を試すので `repairable` にならない。`response_path` の原文から、末尾カンマや外側のフェンスを除くなど、根拠から一意に決まる補正だけを候補の JSON として `SESSION` に書き、`repair` を実行する。helper が原文に補正を適用した結果と値まで一致し、結果の検査と依頼との照合に通る候補だけが受け付けられる。通れば 4 に進む。候補を作れないか拒否された場合は、`retry` が使えるときだけ下の `retryable` の行に従う。古い記録に `rejection` がなければ `reasons` を読む |
    | `failed`（終了コード 1、`recovery` が `retryable`） | 受け取り時の補正でも通らなかった形式の不備で、ほかの失敗理由がない場合。例は、JSON がない本文（作業報告など）、値が異なる複数の候補、必須欄の欠け、表記の正規化では直せない enum の値、1 MiB を超える応答、補正できない `review_id`・`spec_sha256` の不一致。不一致の場合は別の依頼や別の版の結果かもしれないため、`retry` は `review` の形で原文を渡さずに依頼する。一方、runner の段階で本文を受け取れない `invalid_result`・`missing_result` や、いずれかの試行に `sensitive_paths`・承認の拒否（`denied_tools`）・停止未確認・範囲外の変更がある場合は、`recovery` が `null` の行に従う。出力に `rejection` があれば、`errors`（全件）・`preserved`（保全した原文）・`next_operations`（使える操作）を読む。使える条件を満たすときだけ、同じ依頼・担当で `retry` を依頼の連鎖につき 1 回実行する。helper は全エラーと求める結果の形を依頼に入れ、前回の原文は依頼との対応を確認できる場合に限って添える（最大 128 KiB）。`request.json` の `retry_mode` は、内容を変えず JSON だけを出し直す `reformat`、または今の Spec をレビューし直す `review`。再試行の応答も受け取り時の補正と検査を通る。再試行の結果は、その `state`・`recovery` に合う行で扱い、`recovery` が `null` なら「担当の失敗からの継続」に従う（同じ依頼の依頼し直しは 2 回まで）。同じ依頼・同じ Spec の版の連鎖で `retry` を使い切っても `retryable` なら、設計レビューの拒否の表の `format_exhausted` の行に従い、別の手段が残らなければ条件 5 で止まる（形式の失敗が続く同じ依頼を出し直す正規の経路が今の版に無い）。`retry` が拒否されたら下の終了コード 2 の扱いに従う。停止の報告には `reasons`・`rejection` と、`diagnostics` の試行ごとの `cause`（あれば `launcher_preflight.next_action`。`diagnostics` が `null` なら `diagnostic_error`）を書き、決定記録（Spec）には書かない |
 
-   **読めない `repair.json` の対処:** 「閉じた後の依頼」の見分け方に従い、依頼を出した run を確かめる。既に `kind: broken_repair` で閉じた記録は、同じ回に後続の記録があれば復旧済みとして対象から外し、再開では`SKILL.md` の 4 章「連鎖で引き継いだ再開」の項目 2 または`SKILL.md` の 4 章「連鎖が空の再開」に戻って通常のレビューの判定に進む。`close` が拒否されたら「異常停止の後のレビューの復旧」の 3 に従って止まる。
+   **読めない `repair.json` の対処:** 「閉じた後の依頼」の見分け方に従い、依頼を出した run を確かめる。既に `kind: broken_repair` で閉じた記録は、同じ回に後続の記録があれば復旧済みとして対象から外し、再開では `SKILL.md` の 4 章「連鎖で引き継いだ再開」の項目 2 または `SKILL.md` の 4 章「連鎖が空の再開」に戻って通常のレビューの判定に進む。`close` が拒否されたら「異常停止の後のレビューの復旧」の 3 に従って止まる。
 
    - **同じ回でこの run の上限に達したとき:** `repair`・`retry` は使わず、読めない `repair.json` があれば `close` で閉じ、7 の `cleanup` を行って止まる。既に閉じていれば `close` は繰り返さない。
    - **前回までの run の依頼、または Spec か HEAD が変わった依頼:** `repair`・`retry` は使わない。読めない `repair.json` があれば `close` で閉じる（`state: closed`、`kind: broken_repair`、`check: null`）。既に閉じた記録に `close` を繰り返さない。閉じた記録に 7 の `cleanup` を行う。再開の照合で見つけたときは、「再開」の節を足す前にここまで済ませる。同じ回の最後の記録で、門とこの run のオプションがその回の依頼を許すときだけ、「閉じた後の依頼」の記録と上限に従って今の依頼で新しい `review` を出す。再開の run では「再開」の節を足した版で依頼する。
@@ -102,7 +102,7 @@ Plan の採用後に Spec または builder の確認を行う入口は「Plan �
    | `stop`（終了コード 1） | `reasons` に出る指摘ごとに、4 の `needs_judgment` の範囲（利用者に留保された判断）に当たるかを照合する。`next_operations` の `decide` の条件を確認し、司令塔の根拠または利用者の回答で全項目を決められるなら、run を閉じずに 6 の手順で同じレビューのディレクトリで決め直す。利用者に留保され、未回答のものだけを停止の報告で尋ねる |
 
    `decide` の終了コード 2（採否の漏れ・重複、採用したのに Spec が変わっていない、決め直しで採用した指摘が停止の時点から変わった（足した・外した）のに、Spec が停止の時点の版のまま、決め直しで `needs_judgment` を残した、既に決め直し済みまたは `stop` 以外で確定済みのレビューへの実行 など）は何も記録されていない。直して出し直す。
-6. **決め直しと再開:** `stop` の記録は、今の run でも再開した run でも、止まった指摘ごとに 4 の `needs_judgment` の範囲と照合する。利用者に尋ねて run を閉じた場合、回答の後の続きは新しい run になる。会話の中の自然文で答えられたときは、`SKILL.md` の 1 章の「会話の中の自然文による再開」に従う。その run は`SKILL.md` の 4 章「連鎖が空の再開」で前回の Spec を見つけてからこの 6 を行い、新しい Spec を作らない
+6. **決め直しと再開:** `stop` の記録は、今の run でも再開した run でも、止まった指摘ごとに 4 の `needs_judgment` の範囲と照合する。利用者に尋ねて run を閉じた場合、回答の後の続きは新しい run になる。会話の中の自然文で答えられたときは、`SKILL.md` の 1 章の「会話の中の自然文による再開」に従う。その run は `SKILL.md` の 4 章「連鎖が空の再開」で前回の Spec を見つけてからこの 6 を行い、新しい Spec を作らない
    - **利用者が回答した:** その指摘への回答であることを確かめて必要な修正を Spec に反映し、決定記録の「Spec レビュー」の節に回答・決め直しの有無・**利用者の判断**であることを書く
    - **利用者に留保された判断に当たらない:** Issue の目的・明示の制約・既存の根拠に照らして司令塔が決め、必要な修正を Spec に反映する。決定記録の「Spec レビュー」の節に答え・根拠・決め直しの有無・**司令塔の判断**であることを書く
    - **利用者に留保された判断で未回答:** 残った指摘と留保の根拠だけを示して利用者に尋ねる。未回答の項目が残る間は `decide` を実行しない
