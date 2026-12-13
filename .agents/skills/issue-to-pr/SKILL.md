@@ -372,7 +372,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/base
 
 ### 実行記録の準備
 
-2 章で対象と所有者を確定し、ボードの親でないと確かめた直後に、2 章の設定検査（`loop.py check-options` など）・worktree・claim より前に 1 回行う。最初の操作の前に [run-record-setup.md](references/run-record-setup.md) を読む。行わない経路と、次の項目をそこに定める: 「session と保存先」「記録の種類」「base の解決（一般 Issue）」「再開の判定（一般 Issue だけ）」「再開の予算と `resumes`」「inspect」「正式予算の start」「停止と再開」「文書の記録（`DOCUMENTS`）」「受け取った回答の記録（`ANSWERS`）」「前回の run のセッション」。
+2 章で対象と所有者を確定し、ボードの親でないと確かめた直後に、2 章の設定検査（`loop.py check-options` など）・worktree・claim より前に 1 回行う。準備を始める前に [run-record-setup.md](references/run-record-setup.md) を読む。行わない経路と、次の項目をそこに定める: 「session と保存先」「記録の種類」「base の解決（一般 Issue）」「再開の判定（一般 Issue だけ）」「再開の予算と `resumes`」「inspect」「正式予算の start」「停止と再開」「文書の記録（`DOCUMENTS`）」「受け取った回答の記録（`ANSWERS`）」「前回の run のセッション」。
 
 - 再開で `previous_target` があれば `inspect` を省く。`--plan-review` のある run は、予算を決める前に「Plan のレビュー」の 11 を読む。
 - 準備と予算の `start` は run に 1 回で、4 章の工程では繰り返さない。`issue-followup-after-merge` の単独起動は同スキル 2 章の 7 で 1 回行い、このスキルからの引き継ぎは準備済みの `LEDGER`・`TARGET_STATE` を使う。どちらも `change` でこのスキルの 3 章以降に進むときに繰り返さない。
@@ -411,7 +411,7 @@ uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/base
 
 ### 連鎖が空の再開
 
-一般 Issue で、`resume_check` の `decision` が `inherit` で、3 章で引き継いだ `selected.chain` が空の run に適用する（前回の run が Task の commit を 1 つも取り込まずに止まった）。ボードの子には適用しない。4 章の 1〜5 の代わりに、前回の run の `documents.json` などから Spec・Plan を探す。「`stop` で閉じた門」の扱いもこの節にある。手順は [resume-inherit.md](references/resume-inherit.md) の「連鎖が空の再開」にあり、同じファイルの「連鎖で引き継いだ再開」の冒頭の決まりと項目 1・2・4 を使う。Spec・Plan を探す前に、2 つの節を両方読む。
+一般 Issue で、`resume_check` の `decision` が `inherit` で、3 章で引き継いだ `selected.chain` が空の run に適用する（前回の run が Task の commit を 1 つも取り込まずに止まった）。再開（`resume` が真）でも `decision` が `inherit` でなければ使わない。ボードの子には適用しない。4 章の 1〜5 の代わりに、前回の run の `documents.json` などから Spec・Plan を探す。「`stop` で閉じた門」の扱いもこの節にある。手順は [resume-inherit.md](references/resume-inherit.md) の「連鎖が空の再開」にあり、同じファイルの「連鎖で引き継いだ再開」の冒頭の決まりと項目 1・2・4 を使う。Spec・Plan を探す前に、2 つの節を両方読む。
 
 ### 採用した SHA との照合と隔離（`implement_task.py isolate`）
 
