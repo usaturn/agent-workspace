@@ -1,11 +1,13 @@
 """送信の入口（screening_send）のテスト。外部へ送信せず、偽の transport で確かめる。"""
 
+import random
 import secrets
 import string
 from pathlib import Path
 
 import pytest
 
+from tools.review_eval import scanner
 from tools.review_triage.client import SystemOneClient
 from tools.review_triage.models import HttpRequest, HttpResponse
 from tools.review_triage.screening import (
@@ -69,12 +71,30 @@ def _client(transport: CountingTransport) -> SystemOneClient:
     return SystemOneClient(api_key="test-key-not-secret", model=MODEL, transport=transport)
 
 
+def _detected_secret_diff(workdir: Path) -> str:
+    # 英数字 40 文字の乱数のうち約 1% は、stopword を含むか英字だけのため、Gitleaks が検出しない。
+    # 値によってテストの成否が変わらないよう、固定の seed で毎回同じ候補を作り、
+    # 実際に Gitleaks が検出した候補だけを使う。
+    rng = random.Random(1578)
+    alphabet = string.ascii_letters + string.digits
+    diffs = []
+    for _ in range(8):
+        value = "".join(rng.choice(alphabet) for _ in range(40))
+        diffs.append(f'設定を直した。\n\n```python\nclient_secret = "{value}"\n```\n')
+
+    result = scanner.scan([diff.encode("utf-8") for diff in diffs], workdir=workdir, argv=None, timeout=60)
+    if result.failed is not None:
+        pytest.fail(f"候補の検査に失敗したため、送信前の検査を確認できない: {result.failed}")
+    if not result.flagged:
+        pytest.fail("Gitleaks が候補を 1 件も検出せず、テストの前提が成り立たない。")
+    return secrets.choice([diffs[index] for index in sorted(result.flagged)])
+
+
 def test_quoted_assignment_secret_in_code_block_is_not_sent(tmp_path: Path) -> None:
     from tools.review_triage.screening_send import send_case
 
     # 二重引用符で囲んだ代入は、JSON で引用符がエスケープされると検出されない。
-    value = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(40))
-    diff = f'設定を直した。\n\n```python\nclient_secret = "{value}"\n```\n'
+    diff = _detected_secret_diff(tmp_path)
     definition = _definition()
     transport = CountingTransport()
 
