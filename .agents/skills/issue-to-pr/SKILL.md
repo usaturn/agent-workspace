@@ -104,107 +104,28 @@ issue-to-pr の run が止まった後、利用者がスラッシュコマンド
 
 ## 2. 入力・所有者・競合の確認
 
+**詳細:** `references/entry-checks.md`（2 の `INPUT` の切り出し方、`resolve_issue.py` のコマンド・受け付ける表記・出力、ボードの親の直接入力の判定、`TARGET_ROOT` の確定、設定の検査のコマンドと結果の扱い。4 の `survey` のコマンド、`route` の表、「一般 Issue の `route` と `resume_check` の順」、worktree の作成より前の検査、既存の open PR で止まるときの案内。5 の「PR の向き先（`BASE`）」の手順と「`main` 以外の base と `--merge`」）。
+
+**読む条件:** この章の 2・4・5 の内容を初めて使う前に読む（通常の run では、2 の helper を実行する前）。ほかの節や文書が 2 章の番号（「2 章の 2」「2 章の 4」「2 章の 5」）や項目名（「PR の向き先（`BASE`）」など）を指すときも、同じファイルの同じ番号・項目を読む。
+
+**要点:** 次の 1〜5 を順に行う。2・4・5 に書くのは順と主な分岐だけで、コマンド・終了コードごとの扱い・条件の細目は分割先の同じ番号に定める。
+
 1. **必須:** `repository-ownership` と作業対象に適用される AGENTS.md を読む。`repository-ownership` の route check で、作業する場所の登録先を確認する。Issue の内容による担当と入力先が一致しなければ停止し、別 repo の同番号を推測しない。
-2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とする。PARENT は親 checkout の `.agents/scripts/agent_tmp.py root` の手順で取得する。現在の checkout を cwd として、読み取り専用 helper を実行する。`INPUT` は、**利用者が書いた引数の先頭から、Issue の参照とオプション（`--implement` とその値、`--spec-review` とその値、`--design-review` とその値、`--plan-review` とその値、`--base` とその値、`--merge`、ループ用オプションとその値）のうち最後のものまでを、書かれたまま切り出した文字列**である。その後ろに続く自然文（「推奨案で進めて」など）は含めない。1 つの文字列として渡し、語を足したり並べ替えたりしない。最後の Issue・オプションより前に自然文があれば、取り除かずにそのまま渡す。helper の拒否（exit 2）は、下の「着手前の確認の拒否の扱い」で原因を分けてから停止を判断する。例: 引数が `#12 --merge --max-cycles 2 推奨案で進めて` なら、`INPUT` は `#12 --merge --max-cycles 2`。
-   - `planning-parallel-issues` で親 Issue から子を選択してこのスキルへ引き継ぐ場合は、親選択を依頼する自然文は除き、**選んだ子の完全 URL の後ろに、利用者が元のメッセージで指定したオプションの文字列（順序・値・相対位置を保持）をそのまま続けた文字列**を `INPUT` とする。書かれていない `--merge`・レビューオプション・`--base`・既定値を補わず、不正なオプション・不足値・重複も修復せずに渡す。helper が拒否したら下の「着手前の確認の拒否の扱い」に従う。
-
-   ```bash
-   uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/resolve_issue.py" -- "$INPUT"
-   ```
-
-   - 受け付ける表記: `https://github.com/<owner>/<repo>/issues/N`、`<owner>/<repo>#N`、`<name>#N`（`projects.toml` の名前。ワークスペースはリポジトリ名の部分）、`#N`。どれも `projects.toml` に登録されたリポジトリだけ
-   - `#N`: **現在の checkout の origin** で解決する。どのリポジトリかを番号で推測しない。
-   - 成功: exit 0、`repo/name/number/url/title/body/merge/implement/spec_review/design_review/plan_review/base` の JSON。`merge` は `--merge` が無ければ `null`、あれば `{"loop_args": [...]}`（`start` に足す引数の列。パスは絶対パス）。`implement` は `--implement` の値か `null`。`spec_review` は `--spec-review` の値か `null`。`design_review` は `--design-review` の値か `null`。`plan_review` は `--plan-review` の値か `null`。`base` は `--base` の値か `null`。**最初に `repo` と `title` を利用者に表示する。**失敗: exit 2、stderr（`--merge` なしのループ用オプション、未知のオプション、`--merge`・`--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--base` の重複、値の無い `--implement`・`--spec-review`・`--design-review`・`--plan-review`・`--base`、`--base` の不正な branch 名、`--fresh-review` を含む）。失敗時は副作用に進まず、下の「着手前の確認の拒否の扱い」に従う。
-   - `gh issue view` の成功だけでは Issue と証明できない。helper は返された URL の `/pull/`・不一致・closed を拒否する。
-   - **ボードの親の直接入力の判定（実行記録の準備より前）:** `resolve_issue.py` 成功 JSON の `body` のコードフェンス外・行頭に親 board 開始マーカー `<!-- planning-parallel-issues:board:` がある（かつ子マーカー `<!-- planning-parallel-issues board:... -->` ではない）ことを確認した場合、このスキルは親からの子の選択や親丸ごとの実装を担当しないため、**4 章の実行記録の準備・設定検査（`check-options` 等）・worktree・claim に進む前に対象外として案内のみで停止する**。親を丸ごと実装せず、自動で親選択へも戻らない。利用者に `planning-parallel-issues`（Pi の `/sp-*`・`/skill:*` 限定セッションでは `/skill:planning-parallel-issues` 等）で子を選ぶか、実装したい子の URL・`#番号` を直接指定して再開するよう案内して終える。なお、子マーカー `<!-- planning-parallel-issues board:... -->` がある子、native Sub Issue があるだけの通常 Issue、コードフェンスや引用内の例としてマーカーが書かれているだけの Issue はこの対象外判定で止めない。
-   - 成功 JSON の `name` で `repository-ownership` の `project_clone`（ワークスペースなら main worktree）を求め、**TARGET_ROOT（対象 repository の checkout）** を確定する。求められないとき、登録された `path` に何も無い（clone が無いだけ）なら、`project_clone` が案内する `prepare <name>` を 1 回実行してから `project_clone` をやり直す（AGENTS.md の「clone が無ければ」の手順）。`path` に別のリポジトリやファイルがある、`prepare` が失敗した、またはやり直しても求められないときは、下の「着手前の確認の拒否の扱い」に従う。入力・所有者を確定できずに止まる場合は、session・ledger を作らない。以降の ref・branch・worktree・fetch 検査は `git -C "$TARGET_ROOT" ...` で行い、起動元の親 checkout の一覧でプロジェクトを検査したことにしない。
-   - **対象が確定したら（ボード親でないと確認した後）、設定検査の前に 4 章の「実行記録の準備」を行う。**`inspect` を行ったときは、その `metadata`（見積もり）と `size` を報告し、観測不能・旧書式・壊れ/未知・L/XL でも停止しない（4 章）。
-   - `merge` が `null` でなければ、続けて**親の main worktree の** `loop.py` でループ用オプション・司令塔の登録・agent-runner の設定を検査する。司令塔の `--controller-runtime` と、現在のモデルを得られた場合だけ `--controller-model` を渡し（「ランタイムごとの違い」）、その後に `loop_args` の要素を順に、それぞれ 1 つの引数として渡す。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python \
-       "$PARENT/.agents/skills/pr-review-fix-loop/scripts/loop.py" check-options \
-       --controller-runtime "<ランタイム>" [--controller-model "<現在のモデル>"] <loop_args の各要素>
-     ```
-
-     `loop_args` が空なら司令塔の引数だけで実行する（既定の雛形を検査する）。exit 0 なら、出力の `options`・`assignments` を Spec の決定記録に写し、出力の `controller.model` を保持する（5 章の `start` の `--controller-model`・`MODEL_NAME`・実行記録の `model` に使う）。exit 2 なら `reason`（argparse の拒否は stderr）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
-   - `merge` が `null` なら、`loop.py check-options` の代わりに、実行記録の `model` を `controller_runtimes.py resolve` で決める。`--model` は現在のモデルを得られた場合だけ渡す。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python \
-       "$PARENT/.agents/scripts/controller_runtimes.py" resolve --runtime "<ランタイム>" [--model "<現在のモデル>"]
-     ```
-
-     exit 0 なら出力の `model` を保持する。exit 2 なら標準エラー出力の理由を読み、下の「着手前の確認の拒否の扱い」に従う。
-   - `--merge` の有無と関係なく、続けて Plan の実装の担当を検査する。`implement` が `null` でなければ `--implement <implement の値>` を付け、`null` なら付けない。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/implement_task.py" check [--implement <値>]
-     ```
-
-     exit 0 なら、出力の `assignment`（`agents`・`fallback`）と `self` を Spec の決定記録に写す。exit 2 なら `reason`（設定に無い agent、`agents` が 2 つ以上、`implement` の役割の `writes = false` など）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
-   - 続けて、`--merge` の有無と関係なく、Spec レビュー（1 章の `--spec-review`）の有効／無効を決める。`spec_review` が `null` なら `review_spec.py` を実行せず、Spec の決定記録に「Spec レビュー: 無効（`--spec-review` なし）」と書く。雛形に `spec-review` の節があっても有効にしない。`null` でなければ、`--spec-review <spec_review の値>` を付けて Spec レビューの担当（`workflows.issue` の `spec-review`）を検査する。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_spec.py" check --spec-review <spec_review の値>
-     ```
-
-     exit 0 なら、指定した値と、出力の `assignment`（`agents` は指定した値、`fallback` は雛形にあればその値）と `self` を Spec の決定記録に写す。exit 2 なら `reason`（設定に無い agent、`fallback` と同じ名前の agent、`spec-review` の役割の `writes = true` など）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
-   - 続けて、`--merge` の有無と関係なく、設計レビュー（1 章の `--design-review`）の有効／無効を決める。`design_review` が `null` なら `review_design.py` を実行せず、Spec の決定記録に「設計レビュー: 無効（`--design-review` なし）」と書く。雛形に `design-review` の節があっても有効にしない。`null` でなければ、`--design-review <design_review の値>` を付けて設計レビューの担当（`workflows.issue` の `design-review`）を検査する。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_design.py" check --design-review <design_review の値>
-     ```
-
-     exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason`（設定に無い agent、`fallback` と同じ名前の agent、`design-review` の役割の `writes = true` など）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
-   - 続けて、`--merge` の有無と関係なく、この run の Plan レビューの指定（1 章の `--plan-review`）を確認する。`plan_review` が `null` なら `review_plan.py check` を実行しない。雛形に `plan-review` の節があっても新しいレビューは依頼しない。Spec の決定記録には、引き継いだ記録の続きを行わない run だけ「Plan レビュー: 無効（`--plan-review` なし）」と書く。引き継いだ記録の続きを行う run は 1 章の記録の書き方に従う。`null` でなければ、`--plan-review <plan_review の値>` を付けて Plan レビューの担当（`workflows.issue` の `plan-review`）を検査する。
-
-     ```bash
-     uv run --project "$PARENT/tools/devenv" --locked python "$SKILL_DIR/scripts/review_plan.py" check --plan-review <plan_review の値>
-     ```
-
-     exit 0 なら、指定した値と、出力の `assignment`・`self` を Spec の決定記録に写す。exit 2 なら `reason`（設定に無い agent、`fallback` と同じ名前の agent、`plan-review` の役割の `writes = true` など）を読み、下の「着手前の確認の拒否の扱い」に従う。停止する場合は理由を利用者に伝える。検査が通るまで worktree・Herdr・claim のどれにも触れない。
+2. スキルの実ディレクトリを `SKILL_DIR`、親 main worktree を `PARENT` とし、現在の checkout を cwd として `resolve_issue.py` に `INPUT` を渡す。`INPUT` は、利用者が書いた引数の先頭から、Issue の参照とオプションのうち最後のものまでを、書かれたまま切り出した 1 つの文字列である（語を足さず、並べ替えない）。**最初に `repo` と `title` を利用者に表示する。**拒否（exit 2）なら副作用に進まず、下の「着手前の確認の拒否の扱い」に従う。成功したら次の順に進む。
+   - **ボードの親の直接入力の判定（実行記録の準備より前）:** 対象がボードの親 Issue なら、実行記録の準備・設定検査・worktree・claim に進む前に、対象外として案内だけで止まる。
+   - 成功 JSON の `name` から **TARGET_ROOT（対象 repository の checkout）** を確定する。入力・所有者を確定できずに止まる場合は、session・ledger を作らない。
+   - 対象が確定したら（ボード親でないと確認した後）、設定検査の前に 4 章の「実行記録の準備」を行う。
+   - 設定を検査する。`merge` が `null` でなければ `loop.py check-options`、`null` なら `controller_runtimes.py resolve` を実行し、続けて `implement_task.py check` と、指定のあるレビュー（`--spec-review`・`--design-review`・`--plan-review`）の `check` を実行する。検査が通るまで worktree・Herdr・claim のどれにも触れない。
 3. 本文、全ページのコメント、依存関係を読む。Issue の本文・コメントが利用者に留保された判断（1 章。「未決事項」に残る利用者への問い、明示の承認の要求）を未解決のまま残していれば、推奨案での委任では代用せず停止する。「エージェントに任せる事項」に当たる判断は、止まる理由にしない。
-4. まず対象の checkout で remote 追跡 ref を更新してから `issue-followup-after-merge` の `survey` を実行し、既存の関連 PR（マージ済み・open）と資源を振り分ける。`STATE` の置き場所（`STATE_SESSION`）と `--resume-state` の規則は `.agents/skills/issue-followup-after-merge/SKILL.md` の 2 章に従う。
+4. 対象の checkout で remote 追跡 ref を更新してから `issue-followup-after-merge` の `survey` を実行し、既存の関連 PR（マージ済み・open）と資源を `route` で振り分ける。`survey` が拒否（終了コード 2）を返したら、競合を判定できないまま進めない。
+   - `route` ごとの操作: `initial` は残りの検査を行って続ける。`open_pr` は `survey` を 1 回取り直し、関連 PR が残れば再開を案内して止まる。`blocked` は止まって報告する（免除の条件は分割先に定める）。`followup` は `issue-followup-after-merge` に引き継ぐ。
+   - **一般 Issue の `route` と `resume_check` の順:** 一般 Issue では、4 章の「実行記録の準備」で保持した `adopt`・`resume_check` の結果と `route` を、分割先の 1〜7 の順に見る（ボードの子には適用しない）。
+   - worktree の作成（または引き継いだ worktree の再利用）より前に、同じ Issue に対応する open PR、他セッションの claim、対象 repository の既存の worktree・branch、未完了の先行 Issue・必要な未マージ PR を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない。
 
-   ```bash
-   git -C "$TARGET_ROOT" fetch origin --prune
-   uv run --project "$PARENT/tools/devenv" --locked python \
-     "$PARENT/.agents/skills/issue-followup-after-merge/scripts/followup.py" survey \
-     --state "$STATE" [--resume-state "$PRIOR_STATE"] -- "$INPUT"
-   ```
-
-   `survey` が終了コード 2 を返したら、標準出力の `error` を読む。API・Git の一時的な失敗（ネットワーク、API の 5xx・rate limit、接続・応答のタイムアウト）なら、間をおいて、同じ `STATE_SESSION` の中の新しい `--state` のパスで 1 回だけ実行し直す（`survey` は既にあるパスを上書きしない）。実行し直したら `STATE` をその新しいパスにし、以降の工程（下の `route` の表の報告、`followup` の引き継ぎの `recheck`・`finish`）はそれを使う（失敗した最初のパスには state が書かれていない）。この run が組み立てた入力の誤りなら、`.agents/recoverable-failures.md` の (a) として直して実行し直す。それ以外の拒否、または実行し直しても終了コード 2 なら、判定できないまま進めず理由を報告して止まる（競合を判定できないまま進むと、他者の作業を横取りしうる。`STATE` が未作成で `STATE_SESSION` が空なら `agent_tmp.py rm` で削除し、何か残っていれば完全パスを報告する）。終了コード 0 のとき、ボードの子は 2 章の 5 の `BASE` の決定・照合まで続けて行う。その後、一般 Issue は下の「一般 Issue の `route` と `resume_check` の順」、ボードの子は 2 章の 5 の停止条件に従い、該当する `route` の操作を行う。
-
-   | `route` | 次の操作 |
-   | --- | --- |
-   | `initial` | `STATE_SESSION` は以降使わないため `uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${STATE_SESSION:?}"` で削除し、従来どおり下の残りの検査（コメントの担当、未完了の先行 Issue など）を行って続ける |
-   | `open_pr` | 停止の前に、下の「着手前の確認の拒否の扱い」に従い `survey` を 1 回取り直し、新しい `route` に従う。関連 PR が残れば `STATE` を残し、完全パスを報告し、下の案内のとおり PR の URL と base で再開を案内する |
-   | `blocked` | 従来どおり止まり、`STATE` を残して完全パスと `survey` の理由（資源のパス・branch・SHA・分類）を報告する。ただしボード子（`<!-- planning-parallel-issues board:... -->`）で、`survey` の `related_prs` に `MERGED` の PR が無く、`survey` の理由が既存の worktree・branch（`dirty`・`unknown`）だけで claim が無いときに限り、止まる前に下の検査の「既存 worktree、ローカル・remote branch」の再利用の判定に進み、安全に再利用できると確認できなければ止まる（確認できて続けるときは、`initial` の行と同じく `STATE_SESSION` を `uv run --no-project python "$PARENT/.agents/scripts/agent_tmp.py" rm "${STATE_SESSION:?}"` で削除する）。一般 Issue でも、`resume_check` が `inherit` で、`survey` の理由が既存の worktree・branch（`dirty`・`unknown`）だけで claim が無いときに限り、`related_prs` に `MERGED` が無ければその停止だけを免除する（下の「一般 Issue の `route` と `resume_check` の順」に従い、残りの検査と 2 章の 5 を省略しない）。`MERGED` の PR がある、claim がある、または停止理由に `dirty`・`unknown` 以外の分類の資源があるときは、他者の作業かマージ後の残作業で、この run が引き継ぐ根拠が無いため免除しない（条件 3）。マージ後の残作業は資源を整理するか前の `STATE` を引き継いで `issue-followup-after-merge` で進めるよう案内する |
-   | `followup` | `.agents/skills/issue-followup-after-merge/SKILL.md` をファイルとして読み、3 章（残作業の切り分け）から続ける。解決・検査済みのオプション（`implement`・`spec_review`・`design_review`・`plan_review`・`merge.loop_args`）と準備済みの実行記録をそのまま持ち込む。マージ済みの資源が残っていることを理由に止まらない。引き継ぎ先でも `issue-to-pr` の `$SKILL_DIR` は `ISSUE_TO_PR_DIR`（`$PARENT/.agents/skills/issue-to-pr`）、`followup.py` は `FOLLOWUP_DIR`（`$PARENT/.agents/skills/issue-followup-after-merge`）として使い分ける |
-
-   **一般 Issue の `route` と `resume_check` の順:** 一般 Issue では、4 章の「実行記録の準備」で保持した `adopt`・`resume_check` の結果と `survey` の `route` を次の順に見る（ボードの子には適用しない）。
-   1. `open_pr`: `adopt` の終了コード 1 や `resume_check` の結果にかかわらず、その行に従って `survey` を取り直す。`open_pr` のままなら実際の `baseRefName` で案内して止まる。別の `route` になったら、その結果で以下の順に進む。
-   2. それ以外（`followup`・`initial`・`blocked`）で `adopt` が終了コード 0（`first`・`match`・`skipped_no_resources`）なら次の判定に進む。終了コード 1（`mismatch`・`unknown`）なら route の操作・claim・worktree の作成や利用の前に、想定された停止として止まる。今回の base と、照合できた場合は記録された base、出力の `reasons` と、あれば `evidence` を「着手前の確認の拒否の扱い」と「停止時の報告」に従って報告する。実行記録は `stopped` で投稿する。`base.pending.json` は `base.json` にせず、次の照合で採用済みの base として扱わない。
-   3. `followup`: `base.json` が無ければ引き継がずに止まる。あればその行に従い、`base.json` とその `branch`（`BASE`）を引き継ぐ。`resume_check` の結果で route を上書きしない。
-   4. それ以外（`initial`・`blocked`）で `resume_check` が `stop` または終了コード 2: 下の「着手前の確認の拒否の扱い」で原因を分ける。実行し直して判定を取得できたら新しい結果を使う。止まる場合は、当たった分岐・理由・条件の番号と、取得できた `reasons`・`resources`・`checks` を報告する（終了コード 2 の分類は「停止時の報告」）。
-   5. `blocked` で `resume_check` が `inherit`: `related_prs` に `MERGED` が無く、`survey` の理由が既存の worktree・branch（`dirty`・`unknown`）だけで claim が無いときに限り、その停止だけを免除する（`STATE_SESSION` は `initial` の行と同じく削除する）。2 章の 4 の残りの検査（open PR、claim、未完了の先行 Issue・必要な未マージ PR）と 2 章の 5 の `BASE`・権限の確認は省略せず、ほかの停止理由があれば止まる。すべて通ったときだけ 3 章で引き継ぐ。
-   6. `blocked` でそれ以外の結果（`new`・`not_resume` で `survey` と食い違う）: 従来どおり止まる。
-   7. `initial` で `new`・`not_resume`: 従来どおり続ける。
-
-   **worktree 作成（または引き継ぎ再利用）より前に**次を検査する。どれかあれば、新規作業を作らず状態を報告する。古い claim も横取りしない。`--merge` があっても、既存の PR をループに乗せない。
-   - 同じ Issue に対応する open PR（`issue-followup-after-merge` 2 章の 5 の `survey` の `open_prs` と同じ定義で確認し、最初のページだけで判定しない）。タイトルや本文で対象 Issue の番号に言及しているだけの PR（別 Issue の PR の検証理由・残件の説明など）は対応 PR に数えず、それを理由に止まらない。
-   - 他セッションの `refs/heads/agent-claims/issue-N`、コメントに記録された未解放の担当（ただしこの run が取得して保存した同一 `(repo, Issue, ref, CLAIM_SHA)` だけは以降の再確認で他者 claim に数えない。remote の ref が保存した `CLAIM_SHA` と異なる SHA に変わっていた場合は失権として即停止し、再取得も削除もしない）
-   - 対象 repository の既存 worktree、ローカル・remote branch（`issue-N` は番号の境界で照合し、N=58 と N=580 を混同しない。`survey` が `merged` と分類した資源は競合に数えない）。ただしボード子（`<!-- planning-parallel-issues board:... -->`）で、open PR・他者 claim・先行条件違反のいずれも無い場合に限り、既存 worktree/branch を検出した時点で一律停止せず、まず 2 章 5 の `BASE` および `session-workflow.md`「実行側の事前確認と claim」の 6 に従って状態（`git status`）・`HEAD`・差分・既存 handoff（あれば）との整合を確かめ、安全に引き継いで再利用できると確認できた場合だけ停止を免除して 3 章で再利用する（安全な再利用を確認できない場合は従来どおり停止して状態を報告する。一般 Issue は `resume_check` が `inherit` のときだけ 3 章で引き継ぎ、それ以外は従来どおり停止して状態を報告する）
-   - 未完了の先行 Issue・必要な未マージ PR（ボード子は `session-workflow.md`「実行側の事前確認と claim」の厳密な先行条件を適用し、単なる `closed` ではなく `state_reason=completed`・対象 branch への必須 PR マージ・利用可能な入力を確認し、`not_planned`・`duplicate`（重複先を確認）・計画だけの早いゲートを実装の完了とみなさない）
-   既存の open PR で止まるときは、その PR の URL と base（`gh pr view <PR> --repo "$REPO" --json url,baseRefName`）を報告に書き、再開の案内をする。案内には PR の URL を使う（番号だけでは、ループも pr-review も親の origin の PR として解決する）。base によらず、同じリポジトリの PR には利用者の `/pr-review-fix-loop <PR の URL>`（Pi は `/skill:pr-review-fix-loop <PR の URL>`）を案内する。base が既定の branch（`main`）以外なら、単独起動のループは base を照合せず Issue も閉じないことを添え、マージ後の Issue の close は `/issue-followup-after-merge <Issue>` で行うよう案内する。ループを使えない PR（上流宛ての PR など）には、レビューだけなら `/pr-review <PR の URL>`（Pi は `/skill:pr-review <PR の URL>`。マージしない）で行えることを伝える。
    順序は「`survey` →（ボード子なら）2 章 5 の `BASE` の決定・照合 → `route` と `adopt`・`resume_check` の結果に応じた操作 → 2 章 4 の競合・先行条件検査（ボード子の既存 worktree/branch は再利用可否の判定を含む）→ 2 章 5 の権限等確認 →（ボード子なら）claim 取得と SHA 保存 → 取得後の前提・所有権再確認 → 3 章の worktree 作成（または確認済みの既存 worktree の再利用）」とする。worktree 作成直前と、編集・push・PR 作成前に最新の Issue 状態・競合・自分の所有権を再確認する。新規競合や closed 化、失権があれば停止し、自分がこの run で作った worktree/branch と他者の作業を区別する。
 5. `<!-- planning-parallel-issues board:... -->` がある子は **`planning-parallel-issues` の `references/session-workflow.md`（「実行側の事前確認と claim」「継続・公開・解放」）と `references/github-operations.md`（「固定 ref による claim のプロトコル」）だけ**を参照し、実行側の厳密な先行条件・事前確認・1 回の claim 取得・所有権の再確認・終端または停止時の（自分の `CLAIM_SHA` 保持時に限る）結果記録後の解放を行う。claim 取得前の停止や取得後の失権時は子へ書き込まず、他者 SHA を削除しない。このスキルに claim の具体操作を写さない。また、親からの子の選択や、明示的な計画引き継ぎ専用の手順（事前 4 点の公開・復元）へは戻らない。親からの子の選択は担当外である（ボード親の直接指定は 2 章 2 で事前停止する）。`--merge` のときの claim の解放の時点は 5 章。
-   - **PR の向き先（`BASE`）:** ボードの子では、子本文の「状態と反映」・親 Issue（本文・コメント）・現状に合う既存の handoff・`--base` のうち指定があるものがすべて一致すれば、その branch を選ぶ。古い handoff は指定元にしない。どれにも指定が無ければ `main` とする。食い違えば黙って上書きせず、claim を取らずに止まって報告する。一般 Issue は 4 章で決めた値を使う。
-     1. `survey` の直前の fetch に続けて、`survey` の後、route の操作（`followup` への引き継ぎを含む）より前に、4 章の `resolve`・`adopt` を実行する。ボードの子も `adopt` に `--checkout "$TARGET_ROOT"` を渡す。`resolve` には選んだ branch を渡し、`--source` は `--base` があれば `option`（ボードの指定と一致するときも）、ボードの指定だけなら `board`、どれも無ければ `default` とする。`resolve`・`adopt` が拒否されたら、下の「着手前の確認の拒否の扱い」に従う。この節で続けられると確認できず停止する場合は、claim を取らない。
-     2. `adopt` の終了コード 1（`mismatch`・`unknown`）はその場で止まらず保持する。`open_pr` なら 2 章 4 の表に従って取り直し、その結果でも `open_pr` なら実際の `baseRefName` で案内して止まる。それ以外は route の操作・claim・worktree の作成や利用の前に止まり、今回の base と、照合できた場合は記録された base、出力の `reasons` と、あれば `evidence` を「着手前の確認の拒否の扱い」と「停止時の報告」に従って報告する。claim を取っていないので子へは書き込まない。終了コード 0（`first`・`match`・`skipped_no_resources`）なら次へ進み、以降は `base.json` の `branch` を `BASE` とする。`followup` には `base.json` があるときだけ、これと `BASE` を引き継ぐ。
-     3. 既存の worktree・branch は、再利用を決める前（claim の前）に `base_info.py bind --base-info "$BASE_INFO" --checkout "$TARGET_ROOT" --branch "$FEATURE" --verify-only` で照合する（`FEATURE` は再利用する branch。実行に使う `uv` とスクリプトのパスは 3 章と同じ）。照合できなければ、下の「着手前の確認の拒否の扱い」に従い、記録した base と違う base の作業を混ぜないため再利用せずに止まる（条件 3）。
-   - **`main` 以外の base と `--merge`:** `BASE` が `main` 以外でも、指定元（`--base`・ボードの指定）によらず `--merge` を適用し、`main` と同じ経路（最終の全体レビューをループの 1 サイクル目で代える・CI・ループ・finalize）で進める。5 章のとおり、ループの `start` に `--merge-into "$BASE"` を渡す。
+   - **PR の向き先（`BASE`）:** ボードの子では、子本文の「状態と反映」・親 Issue・現状に合う既存の handoff・`--base` の指定を照合して決め、食い違えば claim を取らずに止まって報告する。一般 Issue は 4 章で決めた値を使う。
+   - **`main` 以外の base と `--merge`:** `BASE` が `main` 以外でも `--merge` を適用し、`main` と同じ経路で進める。
 
    - **上流の branch を base に指定したとき:** `--base upstream:<branch>` の run だけに適用する。詳細は `references/upstream-base.md`（対象、fetch、`BASE` の読み替え、`--merge` を適用しないこと、push、秘密検査、PR の作成と本文、終端）にあり、1 章の「`--merge`」、この章の「`main` 以外の base と `--merge`」、5 章の CI green の確認と「実行記録の投稿」の 4 より優先する。`resolve_issue.py` の `base` が `upstream:` で始まる run では、4 章「実行記録の準備」の base の解決より前に読む。
 
@@ -274,16 +195,14 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 準備の後の 4 章の工程は、次の 1〜8 である。
 
+2 と 4 に書くのは要点だけである。詳細は [spec-steps.md](references/spec-steps.md)（2 の決定記録に書く項目、4 の `--spec-review` の有無ごとの手順と builder の問いの扱い）にあり、4 章の 2 または 4 の内容を初めて使う前に読む（通常の run では、1 で Spec を保存した後、決定記録を書く前）。ほかの節や文書が「4 章の 2」「4 章の 4」を指すときも、同じファイルの同じ番号を読む。
+
 1. **`superpowers:brainstorming` 必須。** 一般 Issue で `inherit` を引き継いだ run では、1〜5 の代わりに、`selected.chain` が空でなければ下の「連鎖で引き継いだ再開」、空なら「連鎖が空の再開」に従う（それらの節で Spec を作り直すときは、この 1 の brainstorming と保存だけを行い、この分岐には戻らない）。意図・受け入れ条件・編集禁止を整理し、推奨案を選ぶ。Spec は規模にかかわらず、親 main worktree の `docs_draft/superpowers/` に `<日付>-issue-<N>-<要約>-design.md` の名前で Markdown で保存する。`docs/superpowers/` に置かず、commit しない。保存したら、設計レビュー・Spec レビュー・builder check の前に `DOCUMENTS` を書く（「実行記録の準備」）。
-2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。依頼にある質問・承認要求と通常の設計確認を区別する。`--merge` の有無と、渡すループ用オプション（`check-options` の `options`）、Plan の実装の担当（`implement_task.py check` の `assignment`。`--implement` で変えたか）、Spec レビューの有効／無効（無効なら「無効（`--spec-review` なし）」、有効なら指定した `--spec-review` の値と `review_spec.py check` の `assignment`）、設計レビューの有効／無効（無効なら「無効（`--design-review` なし）」、有効なら指定した `--design-review` の値と `review_design.py check` の `assignment`）、Plan レビューの有効／無効（有効なら指定した `--plan-review` の値と `review_plan.py check` の `assignment`。無効または引き継いだ記録の続きは 1 章の `--plan-review` の記録の書き方に従う）も書く。既定値（Hold の `skip`、雛形の implement の担当など）は既定の適用として書き、利用者の指定と書かない。会話の中の自然文で再開してオプションを引き継いだ run では、1 章の「会話の中の自然文による再開」の「記録」に従い、「オプションの引き継ぎ」に最初の起動の引数の原文、再開の指示の原文、確かめた根拠、引き継いだオプションを書く。作業する worktree の絶対パス・branch・最初の採用した SHA（3 章で控えた HEAD）は、「作業場所」として引き継ぎでない run も書く。隔離で作業 worktree が変わったときは、新しいパスをこの「作業場所」に書き足す（「採用した SHA との照合と隔離」）。引き継いだときは、前回の実行記録の URL、worktree、branch、HEAD SHA、`BASE`、`git status` が空だったこと、remote branch・open PR・claim が無いこと、fast-forward の前後の SHA（連鎖で引き継いだときは、fast-forward をしなかったこと、`selected.chain` の各 TASK_RECORD の絶対パス・Task 名・`revision` → `commit`、連鎖の commit の一覧、連鎖の起点（最初の `revision`）と今の `origin/<BASE>` の SHA）、複数候補なら選んだ候補と落とした候補・理由も書く。
-   - `adopt` が `skipped_no_resources`、または欠落・未記録を挟んで古い記録の `base.json` と照合した `match` なら、その `state`、理由（`reasons`）、根拠（`evidence`。欠落・未記録の session、資源を確認した場合はその結果と除外した自分の claim、参照した古い `base.json`）を「base の解決（一般 Issue）」に従って決定記録に書く。
+2. Spec に **決定記録** を設け、各項目に「選択した案 / 検討した別案 / 選択理由 / 委任指示または停止条件」を残す。オプションと担当の指定（利用者の指定と既定の適用を分ける）、作業場所、引き継いだ資源、base の照合の結果など、書く項目は分割先の 2 に定める。
 3. **設計レビューは `--design-review` のときだけ行う。** 決定記録まで保存したら、Spec レビュー・builder check・writing-plans の前に、下の「設計のレビュー」の手順で行う。`review_design.py decide` が `continue` を返すまで次に進まない。`stop`（`needs_judgment` が残るときだけ返る）なら止まり、続きは「設計のレビュー」の 6 の決め直しで行う。`--design-review` が無いときは `review_design.py` を起動しない。設計レビューは Spec レビューも builder check も代えない。
-4. **Spec レビューは `--spec-review` のときだけ行う。** 設計レビューを行った run では、その反映後の Spec を対象にする。決定記録まで保存したら、writing-plans の前に、`--spec-review` の有無で次のどちらか一方だけを行う。builder check と Spec レビューの両方は行わない。
-   - **`--spec-review` のとき:** 下の「Spec のレビュー」の手順で、指定した担当に Spec をレビューさせ、採否を記録して採用分を反映する。Spec の規模、`--merge` の有無、Plan の実装の担当にかかわらず行う。brainstorming の builder check（新しい subagent に設計書を読ませる確認）はこの工程で代え、別に起動しない。`review_spec.py decide` が `next: plan` を返すまで（`stop` で止まった後は、「Spec のレビュー」の 6 で決め直すまで）writing-plans に進まない。
-   - **`--spec-review` が無いとき:** `review_spec.py` を起動せず、Spec レビューを writing-plans に進む条件にしない。brainstorming の builder check を、決定記録まで書き終えてから 1 回だけ、brainstorming の手順どおり行い（`builder-check-prompt.md` で新しい subagent に Spec を読ませる。subagent を起動するツールが無いランタイムでは、このセッションが builder として読む）、結果を反映してから writing-plans に進む。brainstorming の手順は文書を書き終えた直後に builder check を起動するので、4 章の 1 の brainstorming の中で決定記録まで書いてから起動し、起動済みならここで改めて起動しない。ただし `--design-review` のある run では、4 章の 1 の brainstorming の中では builder check を起動せず、3 の `decide` が `continue` を返し、7 の後始末を終えた後に、反映後の Spec に対してここで 1 回だけ起動する。builder の問いは、brainstorming の 3 つの分類を委任の範囲に合わせて次のように扱う。決定記録・PR 本文には「builder check（brainstorming）」として書き、Spec レビューの結果と書かない。初回の builder check の結果は決定記録に残す。Plan の採用で再確認するときは「Plan のレビュー」の 7 で結果を記録する。
-     - 回答済み（会話・Issue・リポジトリで答えが出ている）: Spec に書く
-     - minor（作るものを変えずに決められる）: このセッションが決め、決定記録に自分の判断として書く
-     - 利用者の判断（答えで作るものが変わる）: 利用者に留保された判断（1 章）・安全境界に当たるときだけ止まり、停止時の報告で尋ねる。答えで作るものが変わるだけなら、Issue の目的・明示の制約・既存の根拠で推奨案を選んで決め、決定記録に理由とともに書く（1 章の委任の範囲）
+4. **Spec レビューは `--spec-review` のときだけ行う。** 設計レビューを行った run では、その反映後の Spec を対象にする。決定記録まで保存したら、writing-plans の前に、`--spec-review` の有無で次のどちらか一方だけを行う（両方は行わない）。
+   - **`--spec-review` のとき:** 下の「Spec のレビュー」の手順で行い、brainstorming の builder check はこの工程で代える。`review_spec.py decide` が `next: plan` を返すまで writing-plans に進まない。
+   - **`--spec-review` が無いとき:** `review_spec.py` を起動せず、brainstorming の builder check を 1 回だけ行い、結果を反映してから writing-plans に進む。`--design-review` のある run では、3 の後に 1 回だけ起動する。起動の時点と builder の問いの扱いは分割先の 4 に定める。
 5. **`superpowers:writing-plans` 必須。** 同じ保存先に `<日付>-issue-<N>-<要約>-plan.md` の名前で Plan を作り、実在する Spec パス、Task、担当ファイル、検証入口、実行方式・理由、contingency を記録する。AGENTS.md の SDD 実行運用に従う。`--merge` のときは、実行予算にループの段階を含める（目安はサイクルの上限 ×（レビュー最大 45 分＋計画・修正））。`--plan-review` のときは、実行予算に Plan レビューの枠も含める（「Plan のレビュー」の 11）。Plan を保存したら、`plan` を足して `DOCUMENTS` を書き直す。
 6. 実行方式は次で決める。ランタイムのツール仕様を確認し、存在しない一覧操作や同期フラグを渡さない。リポジトリが要求する起動条件を満たせなければ inline を選ぶ。
 

@@ -18,10 +18,11 @@ RUNTIME_SKILL_DIRS = tuple(
     REPO_ROOT / runtime / "skills" for runtime in (".devin", ".cognition", ".codex", ".cursor", ".pi")
 )
 # Muse Code は 262,144 bytes を超える SKILL.md を検証で拒否し、スキルを一覧に出さない。
-# 検証に通っても read_skill が一度に返す本文は 131,072 bytes までなので、
-# issue-to-pr は本文の末尾まで一度で読めるようにファイル全体を 131,072 bytes に収める。
+# Muse Code 1.4.28 の read_skill は、結果（メタデータと、< と & を置き換えた本文）が
+# 100,000 bytes を超えると、モデルには先頭だけを渡す。issue-to-pr は本文の末尾まで一度で渡るように、
+# メタデータと置き換えの増分に 4,000 bytes を見込み、ファイル全体を 96,000 bytes に収める。
 SKILL_MD_MAX_BYTES = 262_144
-SKILL_MD_MAX_BYTES_BY_SKILL = {"issue-to-pr": 131_072}
+SKILL_MD_MAX_BYTES_BY_SKILL = {"issue-to-pr": 96_000}
 
 
 def tracked_names(base: Path) -> set[str]:
