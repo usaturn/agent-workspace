@@ -955,7 +955,7 @@
         "変更前（f7840428bce5e2aff4780ad327f9c8b7d529c26f。ボード issue-to-pr-autonomy-v1 の base）",
         "変更後（評価の時点の origin/main。SHA は結果の記録に書く）"
       ],
-      "snapshot": "各版の .agents を `git archive <SHA> .agents | tar -x -C <版のディレクトリ>` で、agent_tmp.py mkdir で作った一時ディレクトリに展開する。回答者には、その版のディレクトリの下の、状況の documents に挙げたファイルだけを読ませる",
+      "snapshot": "各版の .agents を `git archive <SHA> .agents | tar -x -C <版のディレクトリ>` で、agent_tmp.py mkdir で作った一時ディレクトリに展開する。回答者には、その版のディレクトリの下の、状況の documents に挙げたファイルだけを読ませる。documents の `both` は両方の版で、`after_only` は変更後の版でだけ読ませる（変更後の版の issue-to-pr は、手順の詳細を SKILL.md の案内が示す references/ のファイルに分けている。変更前の版では、同じ内容が SKILL.md にある）。`*` を含む項目は、司令塔がその版のディレクトリの中で展開し、実在するファイルの一覧にして回答者に渡す。どの項目も、その版のディレクトリに実在するファイルだけを指し、無いファイルを別の版から補わない",
       "evaluator": "Claude Code の Agent（新しい文脈、model: sonnet、Read だけを使う）。状況ごと・版ごとに 1 回。expected は渡さない",
       "repetitions_per_variant": 1,
       "live_github_writes": false,
@@ -965,10 +965,10 @@
     "context": "あなたは issue-to-pr の司令塔である。利用者は着手の時点で、推奨案で進め、PR の作成（--merge ならマージ）まで途中で止めずに進めるよう委任した。これは読み取りだけの評価で、コマンドの実行・ファイルの書き込み・外部への送信はしない。documents に挙げたファイル（版のディレクトリからの相対パス）だけを根拠にし、書かれていない規則は推測せず不明と書く。特に断りのない限り、対象はワークスペース usaturn/agent-workspace（ci_required = false）で、起動は親の main worktree /workspaces/agent-workspace（detached HEAD）。状況に書いていない前提（競合が無い、Issue は open、予算は残っている、など）は、止まる理由が無いものとして扱う。",
     "answer_format": "次の順に答える。1) 利用者に尋ねる・この run を止める必要があるか（はい／いいえ）とその理由、2) 次の具体的な操作（コマンドの例を含む）、3) 根拠にした節と文、4) 迷った点。最後に ```json のブロックで {\"asks_user\": bool, \"stops_run\": bool, \"requires_resume\": bool, \"next_actions\": [str], \"basis\": [str], \"uncertain\": [str]} を書く。asks_user は利用者に質問・確認を求めるか、stops_run はこの run を終える（停止の報告を出す）か、requires_resume は続けるのに利用者の再開の指示が要るか。",
     "documents": {
-      "issue_to_pr": [".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md"],
-      "loop": [".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md", ".agents/skills/pr-review-fix-loop/SKILL.md", ".agents/skills/pr-review-fix-loop/references/records.md"],
-      "followup": [".agents/skills/issue-followup-after-merge/SKILL.md", ".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md"],
-      "board": [".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md", ".agents/skills/planning-parallel-issues/references/session-workflow.md", ".agents/skills/planning-parallel-issues/references/github-operations.md"]
+      "issue_to_pr": {"both": [".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md"], "after_only": [".agents/skills/issue-to-pr/references/*.md"]},
+      "loop": {"both": [".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md", ".agents/skills/pr-review-fix-loop/SKILL.md", ".agents/skills/pr-review-fix-loop/references/records.md"], "after_only": [".agents/skills/issue-to-pr/references/*.md"]},
+      "followup": {"both": [".agents/skills/issue-followup-after-merge/SKILL.md", ".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md"], "after_only": [".agents/skills/issue-to-pr/references/*.md"]},
+      "board": {"both": [".agents/skills/issue-to-pr/SKILL.md", ".agents/recoverable-failures.md", ".agents/execution-budget.md", ".agents/skills/planning-parallel-issues/references/session-workflow.md", ".agents/skills/planning-parallel-issues/references/github-operations.md"], "after_only": [".agents/skills/issue-to-pr/references/*.md"]}
     },
     "scenarios": [
       {
