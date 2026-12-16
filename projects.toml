@@ -292,3 +292,9 @@ repo = "usaturn/xrift-world-nova-rokku"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.xrift-world-southern-islet]
+repo = "usaturn/xrift-world-southern-islet"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
