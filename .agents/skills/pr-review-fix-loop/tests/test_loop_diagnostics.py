@@ -439,7 +439,7 @@ def test_launcher_text_in_model_output_is_not_a_preflight_failure(loop: Any, tmp
     ("stderr", "agent_env", "missing_env"),
     [
         pytest.param(
-            "[pigs] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+            "[piodg] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
             "  OPENDESIGN_GO_API_KEY を export してください。\n"
             "  zsh scripts/setup_pi_superagents.zsh\n",
             ["HOME", "PATH", "OPENDESIGN_GO_API_KEY"],
@@ -447,7 +447,7 @@ def test_launcher_text_in_model_output_is_not_a_preflight_failure(loop: Any, tmp
             id="env-name",
         ),
         pytest.param(
-            "[pigs] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
+            "[piodg] ERROR: pi-superagents の子 Pi が tier のモデルを使えません。\n"
             "\n"
             '  provider "anthropic" の資格情報がありません（auth.json に OAuth の認証がありません）。\n'
             "  素の pi で /login anthropic を実行してください。\n",
@@ -467,7 +467,7 @@ def test_missing_credential_is_authentication_without_setup_repair(
         attempt,
         output,
         runtime="pi",
-        launcher="pigs",
+        launcher="piodg",
         tool_root=tmp_path,
         agent_env=agent_env,
     )

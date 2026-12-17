@@ -1,4 +1,8 @@
-"""#1088: pigs は推論拡張の不足を起動前に直し、直らなければ子 Pi を起動しない。"""
+"""#1088: --repair-opendesign-go-reasoning は推論拡張の不足を起動前に直し、直らなければ子 Pi を起動しない。
+
+このオプションを使うランチャーはなくなったため（#1591）、piodg の設定を修復元にした
+試験用ランチャーで確かめる。実際の piodg は自前の事前確認で起動を止める。
+"""
 
 from __future__ import annotations
 
@@ -49,7 +53,11 @@ class Sandbox:
     def agent_dir(self) -> Path:
         return self.home / ".pi/agent"
 
-    def config(self, launcher: str = "pigs") -> Path:
+    @property
+    def probe(self) -> Path:
+        return self.local_bin / "reasoning-repair-probe"
+
+    def config(self, launcher: str = "piodg") -> Path:
         return self.agent_dir / "extensions/subagent.d" / launcher / "config.json"
 
     @property
@@ -91,9 +99,9 @@ class Sandbox:
             check=False,
         )
 
-    def run_pigs(self, *, stdin: str = "", stub_setup: bool = False) -> subprocess.CompletedProcess[str]:
+    def run_probe(self, *, stdin: str = "", stub_setup: bool = False) -> subprocess.CompletedProcess[str]:
         return self.run(
-            [str(self.local_bin / "pigs"), "--print", "--mode", "json", "--no-session"],
+            [str(self.probe), "--print", "--mode", "json", "--no-session"],
             stdin=stdin,
             stub_setup=stub_setup,
         )
@@ -130,22 +138,30 @@ with Path(__file__).with_suffix(".jsonl").open("a", encoding="utf-8") as log:
             }
         },
     )
-    shutil.copyfile(DEVCONTAINER / "pigs", box.local_bin / "pigs").chmod(0o755)
+    box.probe.write_text(
+        """#!/usr/bin/env zsh
+set -euo pipefail
+source "${0:A:h}/pi-superagents-exec.zsh"
+pi_superagents_exec --repair-opendesign-go-reasoning piodg "$@"
+""",
+        encoding="utf-8",
+    )
+    box.probe.chmod(0o755)
     return box
 
 
 def _old_config(*, include_opendesign_go: bool = True) -> dict[str, Any]:
-    config = _read_json(DEVCONTAINER / "pi-superagents/pigs.json")
+    config = _read_json(DEVCONTAINER / "pi-superagents/piodg.json")
     settings = config["superagents"]
     settings["extensions"] = [entry for entry in settings["extensions"] if Path(entry).name != EXTENSION.name]
-    tiers = settings["modelTiers"]
-    for name, tier in list(tiers.items()):
-        provider, model = tier["model"].split("/", 1)
-        if provider == PROVIDER:
-            if include_opendesign_go:
-                tiers[name] = f"{provider.upper()}/{model}:{tier['thinking']}"
-            else:
-                del tiers[name]
+    # cheap を外しても、修復の対象ではない tier は残す。
+    pigl_tiers = _read_json(DEVCONTAINER / "pi-superagents/pigl.json")["superagents"]["modelTiers"]
+    tiers = {name: pigl_tiers[name] for name in ("balanced", "max")}
+    if include_opendesign_go:
+        cheap = settings["modelTiers"]["cheap"]
+        provider, model = cheap["model"].split("/", 1)
+        tiers["cheap"] = f"{provider.upper()}/{model}:{cheap['thinking']}"
+    settings["modelTiers"] = tiers
     return config
 
 
@@ -180,7 +196,7 @@ def _record_stub_repository(sandbox: Sandbox, root: Path) -> None:
 # Break caught: starting child Pi without the reasoning extension, or repair consuming its prompt.
 def test_old_tier_config_is_repaired_and_the_launch_continues(sandbox: Sandbox) -> None:
     _write_json(sandbox.config(), _old_config())
-    result = sandbox.run_pigs(stdin=PROMPT)
+    result = sandbox.run_probe(stdin=PROMPT)
     assert result.returncode == 0, result.stderr
     assert len(sandbox.bwrap_calls) == 1
     assert sandbox.bwrap_calls[0]["stdin"] == PROMPT
@@ -226,7 +242,7 @@ def test_broken_extension_is_replaced_without_touching_models_json(sandbox: Sand
     _write_json(sandbox.models, models)
     before = sandbox.models.read_bytes()
 
-    result = sandbox.run_pigs()
+    result = sandbox.run_probe()
 
     assert result.returncode == 0, result.stderr
     assert len(sandbox.bwrap_calls) == 1
@@ -243,7 +259,7 @@ def test_launch_stops_when_no_repository_can_repair(sandbox: Sandbox) -> None:
     _write_json(config, _old_config())
     before = config.read_bytes()
 
-    result = sandbox.run_pigs(stub_setup=True)
+    result = sandbox.run_probe(stub_setup=True)
 
     assert result.returncode != 0
     assert not sandbox.bwrap_calls
@@ -259,7 +275,7 @@ def test_changed_repository_is_not_run_automatically(sandbox: Sandbox, tmp_path:
         script.write("# Changed after installation\n")
     _write_json(sandbox.config(), _old_config())
 
-    result = sandbox.run_pigs(stub_setup=True)
+    result = sandbox.run_probe(stub_setup=True)
 
     assert result.returncode != 0
     assert not sandbox.stub_calls
@@ -272,7 +288,7 @@ def test_repair_runs_at_most_once_when_it_does_not_fix(sandbox: Sandbox, tmp_pat
     _write_json(sandbox.config(), _old_config())
     _break_extension(sandbox)
 
-    result = sandbox.run_pigs(stub_setup=True)
+    result = sandbox.run_probe(stub_setup=True)
 
     assert result.returncode != 0
     assert sandbox.stub_calls == [f"{SETUP_EXTENSION} --extension-only", SETUP_TIERS]
@@ -302,7 +318,7 @@ def test_no_setup_runs_when_nothing_needs_repair(case: str, sandbox: Sandbox, tm
     else:
         if case == "no-opendesign-go-tier":
             _write_json(sandbox.config(), _old_config(include_opendesign_go=False))
-        result = sandbox.run_pigs(stub_setup=True)
+        result = sandbox.run_probe(stub_setup=True)
 
     assert result.returncode == 0, result.stderr
     assert not sandbox.stub_calls
@@ -312,7 +328,7 @@ def test_no_setup_runs_when_nothing_needs_repair(case: str, sandbox: Sandbox, tm
 # Break caught: a repair summary makes the PR loop run another setup or misclassify a tier preflight failure.
 def test_repair_notes_do_not_change_the_loop_classification(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
     spec = importlib.util.spec_from_file_location(
-        "pigs_loop_diagnostics", ROOT / ".agents/skills/pr-review-fix-loop/scripts/diagnostics.py"
+        "reasoning_repair_loop_diagnostics", ROOT / ".agents/skills/pr-review-fix-loop/scripts/diagnostics.py"
     )
     assert spec is not None and spec.loader is not None
     diagnostics = importlib.util.module_from_spec(spec)
@@ -327,10 +343,10 @@ def test_repair_notes_do_not_change_the_loop_classification(sandbox: Sandbox, mo
     extension = _break_extension(sandbox)
     broken_extension = extension.read_bytes()
 
-    first = sandbox.run_pigs()
+    first = sandbox.run_probe()
     assert sandbox.config().read_bytes() != old_config
     assert extension.read_bytes() != broken_extension
-    second = sandbox.run_pigs()
+    second = sandbox.run_probe()
 
     assert first.returncode != 0 and second.returncode != 0
     assert not sandbox.bwrap_calls
@@ -338,7 +354,7 @@ def test_repair_notes_do_not_change_the_loop_classification(sandbox: Sandbox, mo
 
     def preflight(result: subprocess.CompletedProcess[str]) -> diagnostics.LauncherPreflight | None:
         return diagnostics.launcher_preflight(
-            result.stdout, result.stderr, launcher="pigs", tool_root=ROOT, agent_env=["OPENDESIGN_GO_API_KEY"]
+            result.stdout, result.stderr, launcher="piodg", tool_root=ROOT, agent_env=["OPENDESIGN_GO_API_KEY"]
         )
 
     classification = preflight(second)

@@ -27,15 +27,20 @@ source "${PI_SUPERAGENTS_HELPER}"
 pi_openai_codex_require_oauth || exit 1
 
 #
-# cheap tier の子 Pi は opendesign-go/deepseek-v4.1-flash を使う。
-# opendesign-go の資格情報は models.json の apiKey が参照する
-# OPENDESIGN_GO_API_KEY で解決され、auth.json には無い。空なら共通ヘルパの
-# 起動前の tier の確認が案内を出して起動を止める（#758）。親 Pi と
-# balanced / max tier は openai-codex のままなので、上の Codex OAuth
-# チェックは維持する。共通ヘルパは起動前に子 Pi 用の推論拡張を確認し、
-# 不足があれば修復してから tier のモデルを確かめる。
+# Compatibility with the environment variable used by an older setup.
 #
-pi_superagents_exec --repair-opendesign-go-reasoning pigs \
+if [[ -z "${OPENCODE_API_KEY:-}" && -n "${OPENCODE_GO_API_KEY:-}" ]]; then
+    export OPENCODE_API_KEY="${OPENCODE_GO_API_KEY}"
+fi
+
+#
+# cheap tier の子 Pi は opencode-go/deepseek-v4.1-flash を使う。
+# 資格情報は setup_pi_opencode_go.zsh が auth.json に書いた api_key または
+# OPENCODE_API_KEY で解決される。どちらも無ければ、共通ヘルパの起動前の
+# tier の確認が案内を出して起動を止める（#758）。親 Pi と balanced / max tier は
+# openai-codex のままなので、上の Codex OAuth の確認は残す。
+#
+pi_superagents_exec pigs \
     --provider openai-codex \
     --model gpt-6.2-sol \
     --thinking xhigh \

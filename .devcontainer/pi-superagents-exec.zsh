@@ -23,8 +23,9 @@
 # 同じ材料で解決できるかを確かめる（pi_superagents_require_tier_models）。子 Pi は
 # 解決できないと警告だけを出して別の provider のモデルで動き、成功として終わるため。
 # 子 Pi の中でも、拡張（pi-superagents-tier-guard.ts）が同じ解決を確かめて止める。
-# pigs はその前に OpenDesign Go の推論拡張を確認する。不足があれば、読み込んだヘルパの
-# checkout、または setup が記録した配置元（ダイジェストが一致する場合）から修復する。
+# --repair-opendesign-go-reasoning を付けると、tier のモデルを確かめる前に OpenDesign Go の
+# 推論拡張を確認する。不足があれば、読み込んだヘルパの checkout、または setup が記録した
+# 配置元（ダイジェストが一致する場合）から修復する。現在この指定を使うランチャーはない（#1591）。
 #
 # PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1 のときは exec せず、実行予定の argv を
 # 1 行 1 要素で出力する。テスト用。auth.json の読み取りと tier の確認はしない。
