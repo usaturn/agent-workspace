@@ -11,8 +11,12 @@ Issue 対応が長時間化したときに、当初の計画の完遂や再試�
 
 ## 時間の数え方
 
-- **能動時間** は、壁時計の経過から利用者待ちの区間とホストの再起動をまたいだ区間を除いたもの。利用者待ちの区間は、controller が質問・承認を求めてターンを終えた時点から、次の利用者の入力で再開するまでとする。ホストの再起動をまたいだ区間は、ledger の連続する 2 つの記録で `boot_id` が違う区間と、閉じていない ledger で最後の記録の後に boot_id が変わった末尾（最後の記録から `show` の時点まで）とする。`start`・`mark` は各記録に `/proc/sys/kernel/random/boot_id` を `boot_id` として残す。読めないときは書かずに続ける。利用者待ちの中の区間は、再起動をまたいでいても利用者待ちとして引き、二重には引かず、`host_restarts` にも載せない
+- **能動時間** は、壁時計の経過から利用者待ちの区間、ホストの再起動をまたいだ区間、司令塔の中断の区間を除いたもの。利用者待ちの区間は、controller が質問・承認を求めてターンを終えた時点から、次の利用者の入力で再開するまでとする。ホストの再起動をまたいだ区間は、ledger の連続する 2 つの記録で `boot_id` が違う区間と、閉じていない ledger で最後の記録の後に boot_id が変わった末尾（最後の記録から `show` の時点まで）とする。`start`・`mark` は各記録に `/proc/sys/kernel/random/boot_id` を `boot_id` として残す。読めないときは書かずに続ける。利用者待ちの中の区間は、再起動をまたいでいても利用者待ちとして引き、二重には引かず、`host_restarts` にも載せない
 - ホストの再起動の後に作業を再開したと分かったら（中断した runner、`show` の `host_restarts` に出た末尾など）、続ける前に `mark --event checkpoint --decision continue --reason "<ホストの再起動の後に再開>"` を 1 行記録する。再起動の後の最初の記録を残すまでの作業は、能動時間に数えられないため
+- **司令塔の中断の区間** は、司令塔自身が利用量の上限（rate limit）・ログイン切れ・API の障害などで止まり、`await-user` などを記録できなかった区間である。司令塔がこれらから再開したら、次の作業の前に 1 回 `mark --event interruption --since <中断の始まり> --reason "<原因>"` を記録する（利用者待ちの最中に再開したときは、先に `resume` を記録してから）。区間は `since` から記録の時刻まで
+  - `since` は、司令塔が止まっていて、並行の作業（worker・CI・レビュアーなど）も進んでいなかったと確かめられる連続した区間の始まりにする。司令塔が止まった時刻（利用量の上限のエラー、最後のツールの実行の出力の時刻など）と、その時点で動いていた並行の作業がすべて終わった時刻（runner の結果・ログ・CI の終了時刻など）の遅い方を使う。例: 10:00 に司令塔が利用量の上限に達し、worker が 10:40 まで動き、12:00 に再開したら `since` は 10:40。どちらかを確かめられなければ記録しない
+  - `since` はタイムゾーン付きの ISO 8601 で書く。直前の記録より前・未来の時刻、利用者待ちの最中の記録は拒否する（終了コード 2、追記しない）。拒否されたら、直前の記録以後で同じ条件を満たす時刻を確かめ直す
+  - 同じ隙間をホストの再起動として外したとき（直前とこの記録の `boot_id` がともに有り、値が違う）は、中断としては追加で引かない。利用者待ち・ホストの再起動・並行の作業を待つ区間は `interruption` で記録しない
 - 並行して動く worker の時間は controller の壁時計の内側にあるので、能動時間に足さない
 - 記録は `.agents/scripts/issue_budget.py` の ledger（JSONL）で始める。記録した能動時間の集計方法は[エージェントの計測ガイド](agent-metrics.md)を参照する。ledger は親の main worktree の `tmp/agents/<topic>.XXXXXX/budget.jsonl` に置く
 - ledger は `issue_budget.py` の `start` と `mark` だけで更新する。Task 名・依頼回数・verdict・retained などの任意の JSON を直接追記・編集しない。issue-to-pr の Task の依頼記録は `implement_task.py` が `RUN_DIR` の兄弟へ保存する `TASK_RECORD` にあり、予算の集計に混ぜない
@@ -25,6 +29,9 @@ budget start --ledger "$SESSION/budget.jsonl" --budget-minutes 240
 # 質問・承認を求めてターンを終える前と、再開した直後
 budget mark --ledger "$SESSION/budget.jsonl" --event await-user --reason "設計の確認"
 budget mark --ledger "$SESSION/budget.jsonl" --event resume
+# 司令塔が利用量の上限・ログイン切れなどから再開した直後（since は中断の始まり）
+budget mark --ledger "$SESSION/budget.jsonl" --event interruption \
+  --since 2026-12-18T10:40:00+09:00 --reason "利用量の上限"
 # checkpoint では show で数えてから、判断を 1 行で残す
 budget show --ledger "$SESSION/budget.jsonl"
 budget mark --ledger "$SESSION/budget.jsonl" --event checkpoint \
@@ -33,7 +40,7 @@ budget mark --ledger "$SESSION/budget.jsonl" --event checkpoint \
 
 シェルの関数や変数は次の呼び出しに残らないランタイムがある。その場合は 1 回の呼び出しの中で定義して使う。
 
-`show` は能動時間・利用者待ち・ホストの再起動として外した秒数と区間（`host_restart_seconds`・`host_restarts`）・残り・使用率、期日を過ぎた checkpoint（閾値を越えた後に checkpoint の記録が無いもの）、signature ごとの失敗の回数と上限到達、安全の失敗の有無、最後の判断を JSON で返す。`mark` は利用者待ちを閉じずに他の記録を足すことを拒否する。壊れた行は行番号付きで拒否する（終了コード 2）。
+`show` は能動時間・利用者待ち・ホストの再起動として外した秒数と区間（`host_restart_seconds`・`host_restarts`）、司令塔の中断として外した秒数と区間（`interruption_seconds`・`interruptions`。ホストの再起動と重なった区間の `excluded_seconds` は 0）・残り・使用率、期日を過ぎた checkpoint（閾値を越えた後に checkpoint の記録が無いもの）、signature ごとの失敗の回数と上限到達、安全の失敗の有無、最後の判断を JSON で返す。`mark` は利用者待ちを閉じずに他の記録を足すことを拒否する。壊れた行は行番号付きで拒否する（終了コード 2）。
 
 ## Plan の「実行予算」節
 
@@ -109,7 +116,8 @@ feature worktree・main worktree の外部の変更（未 commit の変更・外
 
 ## この規則の限界
 
-- 能動時間は、controller が `await-user` を記録し忘れると多めに出る（早めに checkpoint が来る安全側の誤差）
+- 能動時間は、controller が `await-user` を記録し忘れると多めに出る（早めに checkpoint が来る安全側の誤差）。司令塔の中断から再開した後に `interruption` を記録しなかった区間や、中断の始まりを確かめられず遅めに書いた区間も多めに出る
+- 中断の始まりを実際より早く書くと、作業した時間まで外して少なめに出る。始まりは確かめられた時刻だけを使う
 - 再起動の前の最後の記録から、再起動の後の最初の記録までの作業は外れる（少なめに出る）。外した秒数は `show` の `host_restarts` で分かる
 - 同じ boot の中のスリープ・時計の飛びは区別しない（多めに出る）
 - `boot_id` の無い記録（`boot_id` を記録するようになる前の ledger、`/proc` を読めない環境）を挟む区間は、再起動をまたいでいても外さず、今までの数え方になる
