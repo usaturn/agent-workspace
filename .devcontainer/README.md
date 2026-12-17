@@ -3470,7 +3470,8 @@ OpenCode Go のキーが `auth.json` にも環境変数にも無ければ、起�
    install -m 0755 .devcontainer/pigs ~/.local/bin/pigs
    ```
 
-2. 設定を日時付きのファイルに退避し、`cheap` を変更して推論拡張の登録だけを外す。
+2. 設定を日時付きのファイルに退避し、`cheap` を変更する。
+   ほかの tier が `opendesign-go` を使っていなければ、推論拡張の登録も外す。
    ほかの tier や拡張はそのまま残す。
 
    ```bash
@@ -3479,7 +3480,12 @@ OpenCode Go のキーが `auth.json` にも環境変数にも無ければ、起�
    tmp=$(mktemp "${config}.XXXXXX") &&
    jq -e '
      .superagents.modelTiers.cheap = {"model":"opencode-go/deepseek-v4.1-flash","thinking":"high"}
-     | del(.superagents.extensions[]? | select(. == "~/.local/bin/pi-opendesign-go-reasoning.ts"))
+     | if any(.superagents.modelTiers[];
+         (if type == "object" then .model else . end)
+         | strings | trim | ascii_downcase | startswith("opendesign-go/")
+       ) then .
+       else del(.superagents.extensions[]? | select(. == "~/.local/bin/pi-opendesign-go-reasoning.ts"))
+       end
    ' "$config" > "$tmp" &&
    mv -- "$tmp" "$config"
    ```
