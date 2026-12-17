@@ -159,3 +159,35 @@ def test_host_restart_interval_is_not_active_time(
     ended = show()
     assert (ended["wall_seconds"], ended["active_seconds"], ended["host_restart_seconds"]) == (37200, 1200, 36000)
     assert [item["excluded_seconds"] for item in ended["host_restarts"]] == [36000]
+
+
+def test_interruption_is_excluded_once_even_when_it_overlaps_a_host_restart() -> None:
+    # 1 つ目の中断（20〜50 分）は boot_id の無い start との隙間にある。ホストの再起動として外れないので中断として外す。
+    # 2 つ目の中断（70〜100 分）は boot-a → boot-b の隙間（50〜100 分）にあり、
+    # 再起動としてすでに外れるので追加で引かない。
+    ledger = entries(
+        start(),
+        event("interruption", 50, since=at(20).isoformat(), reason="rate limit", boot_id="boot-a"),
+        event("interruption", 100, since=at(70).isoformat(), reason="ログイン切れ", boot_id="boot-b"),
+        event("end", 110, boot_id="boot-b"),
+    )
+
+    summary = budget.summarize(ledger, now=at(200))
+
+    assert (summary.wall_seconds, summary.host_restart_seconds, summary.interruption_seconds) == (6600, 3000, 1800)
+    assert summary.active_seconds == 1800
+    assert [item.excluded_seconds for item in summary.interruptions] == [1800, 0]
+
+
+def test_interruption_cannot_start_before_the_previous_entry() -> None:
+    # 直前の記録（10 分の checkpoint）より前を始まりにすると、記録済みの区間と二重に引きうるので拒否する
+    ledger = entries(
+        start(),
+        event("checkpoint", 10, decision="continue", reason="x"),
+        event("interruption", 30, since=at(5).isoformat()),
+    )
+
+    with pytest.raises(budget.LedgerError) as raised:
+        budget.summarize(ledger, now=at(40))
+
+    assert raised.value.line == 3
