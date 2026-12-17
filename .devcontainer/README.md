@@ -3272,24 +3272,25 @@ pi-superagents が起動する子 Pi は、tier 設定の `superagents.extension
 読む。リポジトリの `.devcontainer/pi-superagents/piodg.json` は tier guard とこの拡張を挙げ、
 子 Pi の `opendesign-go` への送信でも思考を付け替える。`piodg` は起動前に配置済みの tier
 設定と子 Pi 用の拡張を確かめ、不足や読み込みの失敗があれば止まる。
-`.devcontainer/pi-superagents/pigs.json` も同じ拡張を挙げ、`cheap` tier の子 Pi の
-`opendesign-go` への送信でも思考を付け替える。
 
 Pi 本体が `opencode-go` 限定の付け替えを一般化したら、この拡張は外せる。外すときは、拡張の
 ファイルだけを消さずに、`piodg` の親・子の事前確認と `--extension` の付与、
-`pigs` の事前確認と自動修復、`.devcontainer/pi-superagents/` の `piodg.json` と `pigs.json` の拡張の項目、
+`.devcontainer/pi-superagents/piodg.json` の拡張の項目、
 `scripts/setup_pi_opendesign_go.zsh` と `.devcontainer/install_beforehand.bash` の配置を
 まとめて外し、配置済みの tier 設定からも項目を外す。ファイルだけを消すと `piodg` は
-起動しなくなり、`pigs` は起動前に拡張を置き直そうとする。
+起動しなくなる。
 
-#### `pigs` の起動前の確認と自動修復
+#### 共通ヘルパによる推論拡張の確認と自動修復
 
-`pigs` は、配置済みの `~/.pi/agent/extensions/subagent.d/pigs/config.json` に
-`opendesign-go` の tier があるとき、`superagents.extensions` に
+`pi_superagents_exec --repair-opendesign-go-reasoning <launcher>` で、子 Pi 用の推論拡張の
+起動前の確認と自動修復が有効になる。現在この指定を使うランチャーはない（#1591 で `pigs` から外した）。
+
+配置済みの `~/.pi/agent/extensions/subagent.d/<launcher>/config.json` に `opendesign-go` の
+tier があるとき、共通ヘルパは `superagents.extensions` に
 `~/.local/bin/pi-opendesign-go-reasoning.ts` が登録されていることと、拡張を読み込んで
 `before_provider_request` のハンドラを登録できることを起動前に確かめる。対象の tier がない場合や
 dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では、この確認も修復も行わない。
-自動修復を行うのは `pigs` だけで、資格情報やモデル定義の不足は修復しない。
+資格情報やモデル定義の不足は修復しない。
 
 不足があれば、次の setup を実行する。両方が不足していれば拡張、登録の順に実行する。
 手動で復旧するときも、更新済みのワークスペースのルートで不足に応じて同じコマンドを実行する
@@ -3300,32 +3301,27 @@ dry-run（`PI_SUPERAGENTS_LAUNCHER_DRY_RUN=1`）では、この確認も修復�
 | 拡張がない、または読み込めない | `zsh scripts/setup_pi_opendesign_go.zsh --extension-only` | 拡張だけを置き直す。`models.json` や tier 設定は変更しない。 |
 | tier 設定に拡張の登録がない | `zsh scripts/setup_pi_superagents.zsh` | 全ランチャーの tier 設定をリポジトリの内容にそろえる。置き換える既存の設定は `config.json.bak.<日時>` に退避する。 |
 
-手動で既存の tier 設定を残したい場合は、`~/.pi/agent/extensions/subagent.d/<launcher>/config.json`
-（`<launcher>` は `pigs` または `piodg`）の `superagents.extensions` に
-`"~/.local/bin/pi-opendesign-go-reasoning.ts"` を加えることでも登録を直せる。
+既存の tier 設定を残して手動で直すには、対象の `config.json` の `superagents.extensions` に
+`"~/.local/bin/pi-opendesign-go-reasoning.ts"` を加える。
 
-`.devcontainer/pigs` を直接起動し、そのチェックアウトに修復に必要なファイルがそろっていれば、
-そこから自動修復する。`~/.local/bin/pigs` から起動した場合や、そのチェックアウトを修復元に使えない場合は、
-`~/.local/bin/pi-superagents-source.json` の記録を参照する。setup はこのファイルに配置元のパスと、
-修復で使うファイルのダイジェストを記録する。
+リポジトリの `.devcontainer/pi-superagents-exec.zsh` を読み込み、そのチェックアウトに修復に
+必要なファイルがそろっていれば、そこから自動修復する。配置済みのヘルパを使う場合や、
+そのチェックアウトを修復元に使えない場合は、`~/.local/bin/pi-superagents-source.json` の
+記録を参照する。setup はこのファイルに配置元のパスと、修復で使うファイルのダイジェストを記録する。
 記録した時点からファイルの内容が変わっていれば、その配置元の setup は自動で実行しない。
 起動時のカレントディレクトリは修復元にしない。配置元の記録はコンテナごとの `~/.local/bin` にあり、
 リビルド時にも作り直される。
 
 修復は 1 回の起動につき最大 1 回で、その後に不足が解消したかを確かめる。修復に成功すると、
-`pigs:` で始まる要約を標準エラー出力に出し、実行した setup と結果を伝える。要約は起動の直前に出すが、
+`<launcher>:` で始まる要約を標準エラー出力に出し、実行した setup と結果を伝える。要約は起動の直前に出すが、
 後続の tier の確認で止まる場合は、そのエラーの後に出す。setup はプロンプトを読み取らず、
-setup 自体の出力は一時ログに書くため、`pigs` の出力には混ざらない。
+setup 自体の出力は一時ログに書くため、ランチャーの出力には混ざらない。
 
 修復元が見つからない、記録と一致しない、一時ログを用意できない、setup が失敗する、または再確認でも
 不足が残る場合は、Pi を起動せず終了コード 1 で止まる。不足の内容と手動の復旧コマンドを表示し、
 setup のログがあればそのパスも案内する。
 同じ HOME で別の起動が修復中で、上限時間内にロックを取れなかった場合も終了コード 1 で止まる。
 その場合は setup を手動で実行せず、先に始まった修復が終わってから起動し直す。
-
-`pr-review-fix-loop` の起動確認（#1057）が実行する `pigs --version` も、同じ確認と自動修復を通る。
-起動確認の時点で不足が残っていれば `pigs` 自身が修復することがあるため、ループの記録で起動確認が
-成功していても、実際に不足を解消したのがループ側の setup とは限らない。
 
 #### 導入とキー
 
@@ -3456,25 +3452,46 @@ OAuth 情報は `~/.pi/agent/auth.json` に保存される。`~/.pi` は Dev Con
 されているため、リビルド後もログイン状態を保持する。認証は対話操作が必要で、
 `postCreateCommand` から自動ログインしない。未認証のままランチャーを起動した
 場合は、このログイン手順を表示して終了する。
-`pigs` の `cheap` tier の子 Pi は OpenDesign Go の `deepseek-v4.1-flash` を
-使う。子 Pi は `superagents.extensions` に挙げた拡張だけを読むため、`pigs.json` は
-OpenDesign Go の思考を付け替える `~/.local/bin/pi-opendesign-go-reasoning.ts` も挙げる。
-この拡張は `setup_pi_opendesign_go.zsh` と `install_beforehand.bash` が配置する。
-子 Pi が使う OpenDesign Go の資格情報は、`setup_pi_opendesign_go.zsh` が
-`models.json` に置いた `opendesign-go` の `apiKey`（`$OPENDESIGN_GO_API_KEY`）で
-解決される。`auth.json` には保存しないため、`pigs` を起動するシェルで
-`OPENDESIGN_GO_API_KEY` を export する。`models.json` に `opendesign-go` が無い
-既存環境は、「OpenDesign Go の DeepSeek V4.1 Flash」の「導入とキー」の手順
-（`zsh scripts/setup_pi_opendesign_go.zsh`）を実行する。key が無いと、起動前の
-tier の確認（「pi-superagents のランチャー別 model tier」）が `cheap` tier の
-資格情報が無いことを表示し、`pigs` は起動しない（確認が無ければ、子 Pi は警告だけを
-出して別の provider のモデルで動く）。子 Pi 用の拡張や登録が不足している場合の挙動は、
-「`pigs` の起動前の確認と自動修復」を参照。`cheap` が旧い `opencode-go/deepseek-v4.1-flash`
-のままなら、tier 設定を更新するまで `cheap` は OpenCode Go（`auth.json` の opencode-go）を使う。
 
-```bash
-jq '.superagents' ~/.pi/agent/extensions/subagent.d/pigs/config.json
-```
+`pigs` の `cheap` tier の子 Pi は OpenCode Go の DeepSeek V4.1 Flash（`high`）を使う。
+資格情報は `setup_pi_opencode_go.zsh` が `auth.json` に書いた `opencode-go` の `api_key` を
+共有する。環境変数 `OPENCODE_API_KEY` でもよい。これが空なら `pigs` が
+`OPENCODE_GO_API_KEY` の値を `OPENCODE_API_KEY` に入れる。`OPENDESIGN_GO_API_KEY` は不要。
+OpenCode Go のキーが `auth.json` にも環境変数にも無ければ、起動前の tier の確認で
+`cheap` tier の資格情報が無いことを表示し、Pi を起動せずに終了する。
+
+既存環境で `pigs` だけを更新するには、更新済みのワークスペースのルートで次の手順を実行する。
+`cheap` を別のモデル（例: `openai-codex/gpt-6-luna`）に変えている場合は、
+新しい既定値に書き換えるかどうかを利用者が決める。今の設定を残すなら手順 2 を省く。
+
+1. 古いランチャーは `OPENCODE_GO_API_KEY` を受け渡さないため、先に置き直す。
+
+   ```bash
+   install -m 0755 .devcontainer/pigs ~/.local/bin/pigs
+   ```
+
+2. 設定を日時付きのファイルに退避し、`cheap` を変更して推論拡張の登録だけを外す。
+   ほかの tier や拡張はそのまま残す。
+
+   ```bash
+   config=~/.pi/agent/extensions/subagent.d/pigs/config.json
+   cp -- "$config" "${config}.bak.$(date +%Y%m%d-%H%M%S-%N)" &&
+   tmp=$(mktemp "${config}.XXXXXX") &&
+   jq -e '
+     .superagents.modelTiers.cheap = {"model":"opencode-go/deepseek-v4.1-flash","thinking":"high"}
+     | del(.superagents.extensions[]? | select(. == "~/.local/bin/pi-opendesign-go-reasoning.ts"))
+   ' "$config" > "$tmp" &&
+   mv -- "$tmp" "$config"
+   ```
+
+3. `cheap` と `extensions` を確認する。
+
+   ```bash
+   jq '.superagents' ~/.pi/agent/extensions/subagent.d/pigs/config.json
+   ```
+
+推論拡張は `opendesign-go` への送信にしか作用しないため、登録が残っていても新しい既定の tier には影響しない。
+全ランチャーの tier 設定を置き直す場合は、手順 2 の代わりに `zsh scripts/setup_pi_superagents.zsh`（`--if-absent` なし）を実行する。この場合も手順 1 は必要。
 
 GPT-6 Luna には Pi 0.99.1 以上が必要。
 GPT-6.2 Sol は Pi 1.5.2 の同梱カタログ（bundled catalog）に無く、`pi update --models` で
@@ -3497,7 +3514,7 @@ pi --list-models gpt-6-luna
 `pi --list-models` は利用可能なモデルを表示するため、未認証時には Pi がモデル定義を
 持っていても `openai-codex` 行は表示されない。4 ランチャーは `--thinking xhigh` で起動する。子 Pi の
 `cheap` / `balanced` / `max` tier はランチャーごとに GPT-6 Luna / GPT-6.2
-Sol / GPT-6.3 Astra / GPT-6.1 Terra を割り当てる（`pigs` の `cheap` だけは OpenDesign Go の
+Sol / GPT-6.3 Astra / GPT-6.1 Terra を割り当てる（`pigs` の `cheap` だけは OpenCode Go の
 `deepseek-v4.1-flash`。下表を参照）。
 
 agent-runner の Pi・Codex の担当は、雛形 `.devcontainer/agent-runner.toml` の agent 設定の `model` を Pi の `--model` と Codex の `-m` に渡す。
@@ -3817,7 +3834,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   `auth.json` に資格情報が残るため、pi はそこから読む
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる。`auth.json` にも
-  環境変数にも無いと、OpenCode Go の tier を使うランチャー（`pigo`・`pigod`・`pixg`）
+  環境変数にも無いと、OpenCode Go の tier を使うランチャー（`pigo`・`pigod`・`pixg`・`pigs`）
   は起動前の tier の確認で止まる。`ccdgo` も、`OPENCODE_GO_CLAUDE_API_KEY` が
   無いときはこの値をキーとして読む
 - `OPENCODE_GO_CLAUDE_API_KEY` は `ccdgo` / `claude-opencode-go` だけが読む。無いときは
@@ -3857,8 +3874,8 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   含む）なら、値を表示せずに終了する。詳しくは
   「Alibaba Cloud Model Studio の Token Plan で Claude Code を起動する（#923）」と
   「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照
-- `OPENDESIGN_GO_API_KEY` は `piodg`・`claude-opendesign-go-exec` と対応 runner、
-  `pigs`（`cheap` tier）が使う。setup には不要で、起動するシェルで export する。
+- `OPENDESIGN_GO_API_KEY` は `piodg`・`claude-opendesign-go-exec` と、これらを起動する runner の担当が使う。
+  setup には不要で、起動するシェルで export する。
   未設定・空・Unicode 空白だけなど見える ASCII 文字を含まない値では CLI 起動前に
   止まる。詳細は「OpenDesign Go の DeepSeek V4.1 Flash」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
@@ -3930,10 +3947,14 @@ wrapper を経由したランチャー起動セッションでも、`env` に挙
 起動したときと同じく子に届く。そのため pi の opencode-go は、`OPENCODE_API_KEY`・
 `OPENCODE_GO_API_KEY` が `~/.zshrc` の `export` にあれば、通常のシェルと同じく
 `~/.pi/agent/auth.json` との解決順で認証する（`pigod` は `OPENCODE_API_KEY` が空なら
-`OPENCODE_GO_API_KEY` を入れる）。`pigs` の cheap tier は、雛形 `.devcontainer/agent-runner.toml` の
-`[agents.pi_openai-codex_gpt6-sol_xhigh]` の `env` に `OPENDESIGN_GO_API_KEY` が挙がっており、
-その値が `~/.zshrc` の `export` にあれば認証する。`~/.zshrc` の
-`OPENCODE_*`・`OPENDESIGN_GO_API_KEY` が古いと、通常のシェルと同じく認証に失敗しうる。
+`OPENCODE_GO_API_KEY` を入れる）。
+
+`pigs` の `cheap` tier も `auth.json` の `opencode-go` の `api_key` または環境変数で認証する。
+雛形 `.devcontainer/agent-runner.toml` の `[agents.pi_openai-codex_gpt6-sol_xhigh]` の `env` には
+`OPENCODE_API_KEY` と `OPENCODE_GO_API_KEY` の両方があり、`OPENCODE_API_KEY` が空のときだけ
+`pigs` が `OPENCODE_GO_API_KEY` の値を `OPENCODE_API_KEY` に入れる。
+
+`~/.zshrc` の `OPENCODE_*`・`OPENDESIGN_GO_API_KEY` が古いと、通常のシェルと同じく認証に失敗しうる。
 
 ### pi の TUI モードと Herdr のスクロール履歴
 
@@ -3992,7 +4013,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 | `piodg` | `opendesign-go/deepseek-v4.1-flash` | `opendesign-go/deepseek-v4.1-flash` | `opendesign-go/deepseek-v4.1-flash` |
 | `piga` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.3-astra` |
 | `pigt` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.1-terra` |
-| `pigs` | `opendesign-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.2-sol` |
+| `pigs` | `opencode-go/deepseek-v4.1-flash` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.2-sol` |
 | `pigl` | `openai-codex/gpt-6-luna` | `openai-codex/gpt-6.2-sol` | `openai-codex/gpt-6.2-sol` |
 | `pixg` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` | `xai/grok-4.7` |
 | `pigemf` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.8-flash` | `google-vertex/gemini-3.8-flash` |
