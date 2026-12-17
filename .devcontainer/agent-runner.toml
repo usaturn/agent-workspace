@@ -312,19 +312,30 @@ approval = "noninteractive"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
 # Muse Code はサブスクリプションのブラウザ認証を使う。META_API_KEY は env に含めない。
-# 起動は常に --contributor-mode on --yolo。effort は指定せず CLI の既定に任せる。
-[agents.muse_wonder1_default]
+# 起動は常に --contributor-mode on --yolo。effort は担当ごとに指定し、adapter が --reasoning-effort で渡す。
+[agents.muse_wonder1_xhigh]
 runtime = "muse"
 command = ["muse", "exec"]
 model = "muse-wonder-1.0"
+effort = "xhigh"
 approval = "noninteractive"
 skill_sources = [".agents/skills"]
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
-[agents.muse_ember1_default]
+[agents.muse_ember1_xhigh]
 runtime = "muse"
 command = ["muse", "exec"]
 model = "muse-ember-1.1"
+effort = "xhigh"
+approval = "noninteractive"
+skill_sources = [".agents/skills"]
+env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
+
+[agents.muse_ember1_max]
+runtime = "muse"
+command = ["muse", "exec"]
+model = "muse-ember-1.1"
+effort = "max"
 approval = "noninteractive"
 skill_sources = [".agents/skills"]
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]

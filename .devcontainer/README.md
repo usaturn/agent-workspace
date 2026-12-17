@@ -2602,17 +2602,19 @@ zsh の `musew` は Wonder 1.0（`muse-wonder-1.0`）、`musee` は Ember 1.1（
 
 ### agent-runner の担当
 
-`.devcontainer/agent-runner.toml` の `muse_wonder1_default` と `muse_ember1_default` は既定の役割には
-割り当てていない。PR レビュー修正ループでは、たとえば
-`--assign inspect=muse_wonder1_default --assign self-review=muse_ember1_default` で指定する。
+`.devcontainer/agent-runner.toml` の Muse の担当は effort を指定した 3 件
+（`muse_wonder1_xhigh`・`muse_ember1_xhigh`・`muse_ember1_max`）で、既定の役割には
+割り当てていない。effort は adapter が `--reasoning-effort` で渡す。PR レビュー修正ループでは、たとえば
+`--assign inspect=muse_wonder1_xhigh --assign self-review=muse_ember1_xhigh` で指定する。
 fallback に使う場合は、雛形の対応する `assignments.inspect` または `assignments.self-review` の
 `fallback` に担当 ID を指定する。一時的な構成はその設定を含む雛形を `--template` に渡す。
 
-両担当ともブラウザでのサインインを前提とし、`--contributor-mode on --yolo` で非対話起動する。
+3 担当ともブラウザでのサインインを前提とし、`--contributor-mode on --yolo` で非対話起動する。
 レビューの準備では現在の試行の `--request` を渡し、モデル名は通常省略する。
 同じ試行の開始時に得たモデル・セッションを、停止後に runner が記録した識別情報と照合する。
 `inspect`、外部 `self-review`、`fix-check` は一次担当と fallback に指定できる。
-`implement`、`design-review`、`spec-review`、`plan-review` は実機で割り当て・起動・結果の受け取りを確認した。
+`implement`、`design-review`、`spec-review`、`plan-review` は、effort を指定しない以前の担当で実機の割り当て・起動・結果の受け取りを確認した。
+effort を指定した 3 担当は、`inspect` の役割で起動と結果の受け取りを確認した。
 観測の詳細は [Muse の実行記録](../tools/agent_runner/runtimes/muse.rst)を参照する。
 
 ### Contributor mode と `--yolo`
