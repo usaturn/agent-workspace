@@ -23,7 +23,8 @@ argv は次のとおり。
 - ``--yolo`` は承認確認と sandbox を無効にし、その実行のワークスペースを信頼する。
   両モデルで常に指定するため、``role.writes = false`` でも OS レベルで書き込みは禁止されない。
 
-標準設定の ``muse_wonder1_default`` と ``muse_ember1_default`` は
+標準設定の ``muse_wonder1_xhigh``・``muse_ember1_xhigh``・``muse_ember1_max`` は
+effort（``xhigh``・``max``）を指定し、``--reasoning-effort`` で渡す。
 ``--assign`` または確認用の workflow で明示して選ぶ。既定の割り当ては変えない。
 
 出力形式
