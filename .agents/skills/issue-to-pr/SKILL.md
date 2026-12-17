@@ -187,7 +187,7 @@ herdr-agent-task set "Issue #$NUMBER 実装・PR作成"
 
 ### 実行記録の準備
 
-2 章で対象と所有者を確定し、ボードの親でないと確かめた直後に、2 章の設定検査（`loop.py check-options` など）・worktree・claim より前に 1 回行う。準備を始める前に [run-record-setup.md](references/run-record-setup.md) を読む。行わない経路と、次の項目をそこに定める: 「session と保存先」「記録の種類」「base の解決（一般 Issue）」「再開の判定（一般 Issue だけ）」「再開の予算と `resumes`」「inspect」「正式予算の start」「停止と再開」「文書の記録（`DOCUMENTS`）」「受け取った回答の記録（`ANSWERS`）」「前回の run のセッション」。
+2 章で対象と所有者を確定し、ボードの親でないと確かめた直後に、2 章の設定検査（`loop.py check-options` など）・worktree・claim より前に 1 回行う。準備を始める前に [run-record-setup.md](references/run-record-setup.md) を読む。行わない経路と、次の項目をそこに定める: 「session と保存先」「記録の種類」「司令塔の中断」「base の解決（一般 Issue）」「再開の判定（一般 Issue だけ）」「再開の予算と `resumes`」「inspect」「正式予算の start」「停止と再開」「文書の記録（`DOCUMENTS`）」「受け取った回答の記録（`ANSWERS`）」「前回の run のセッション」。
 
 - 再開で `previous_target` があれば `inspect` を省く。`--plan-review` のある run は、予算を決める前に「Plan のレビュー」の 11 を読む。
 - 準備と予算の `start` は run に 1 回で、4 章の工程では繰り返さない。`issue-followup-after-merge` の単独起動は同スキル 2 章の 7 で 1 回行い、このスキルからの引き継ぎは準備済みの `LEDGER`・`TARGET_STATE` を使う。どちらも `change` でこのスキルの 3 章以降に進むときに繰り返さない。
