@@ -310,6 +310,13 @@ def _now() -> datetime:
     return datetime.now().astimezone()
 
 
+def _iso_datetime(value: str) -> datetime:
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("ISO 8601 のタイムゾーン付き日時が必要です") from error
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -323,8 +330,9 @@ def _parser() -> argparse.ArgumentParser:
     mark.add_argument(
         "--event", choices=("await-user", "resume", "interruption", "checkpoint", "failure", "end"), required=True
     )
-    for option in ("--phase", "--decision", "--reason", "--failure-class", "--signature", "--since"):
+    for option in ("--phase", "--decision", "--reason", "--failure-class", "--signature"):
         mark.add_argument(option)
+    mark.add_argument("--since", type=_iso_datetime)
     show = commands.add_parser("show", help="集計を JSON で返す")
     show.add_argument("--ledger", type=Path, required=True)
     return parser
