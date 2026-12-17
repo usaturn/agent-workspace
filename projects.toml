@@ -316,3 +316,9 @@ repo = "usaturn/xrift-world-southern-islet04"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.xrift-world-southern-islet05]
+repo = "usaturn/xrift-world-southern-islet05"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
