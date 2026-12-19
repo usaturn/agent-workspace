@@ -1711,6 +1711,12 @@ SWE-2.1 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同
 | `codex` | `codex_openai_gpt6-sol_default` |
 | `cursor` | `cursor_auto_default` |
 | `cursor-grok47` | `cursor_grok4_xhigh` |
+| `agy_gemini4-hydrogen_high` | `agy_gemini-helium_high` |
+
+`agh` と runner で使うモデルを Gemini 4 Hydrogen から Gemini Helium (High) に切り替えた。
+`--assign` などで Hydrogen を指定していた場合は、担当名を `agy_gemini-helium_high` に変更する。
+`agh` のコマンド名は変わらない。既存のコンテナをリビルドせずに切り替える場合は、
+`~/.zshrc` の `agh` の定義を最新の `.devcontainer/zshrc.txt` に合わせ、新しいシェルを開く。
 
 `pi_commandcode_deepseek4-flash_max`・`pi_opencode-go_deepseek4-flash_max`・
 `pi_opendesign-go_deepseek4-flash_max` は、#1069 で `_high` に改名した後、#1082 で
@@ -2369,11 +2375,14 @@ high の5件だけ `effort = "high"` を持つ。ただし adapter は `--effort
 | agent | model（要求 slug） | model_key（追加の比較値） | effort |
 | --- | --- | --- | --- |
 | `agy_gemini4-argon_high` | `gemini-4-argon-high` | `gemini-4-argon` | `high` |
-| `agy_gemini4-hydrogen_high` | `gemini-4-hydrogen-high` | `gemini-4-hydrogen` | `high` |
+| `agy_gemini-helium_high` | `gemini-helium-high` | `gemini-helium` | `high` |
 | `agy_orchestrator-argon_default` | `gemini-pro-orchestrator-g1-pro` | 未設定 | 未設定 |
 | `agy_claude5-opus_high` | `claude-opus-5-5-high` | `opus` | `high` |
 | `agy_claude5-sonnet_high` | `claude-sonnet-5-5-high` | `sonnet` | `high` |
 | `agy_gemini4-carbon_high` | `gemini-4-carbon-high` | `gemini-4-carbon` | `high` |
+
+2026-12-19 に CLI 1.6.1 の `agy models` で、Gemini Helium (High) の識別子が
+`gemini-helium-high` であることを確認した。
 
 **2026-11-13、CLI 1.5.8 の証拠:** 実 `agy models` が返した対象は Argon high・Hydrogen high・
 Opus 5.5 high・Sonnet 5.5 high・Orchestrator (Argon) の5モデル。
@@ -2524,7 +2533,7 @@ if run_agy_eval agy_gemini4-argon_high single; then :; else printf '%s\n' '単�
 # 6件評価。単発とは別の新規 output-dir で各 agent を1回だけ選ぶ。
 for agent in \
     agy_gemini4-argon_high \
-    agy_gemini4-hydrogen_high \
+    agy_gemini-helium_high \
     agy_orchestrator-argon_default \
     agy_claude5-opus_high \
     agy_claude5-sonnet_high \
