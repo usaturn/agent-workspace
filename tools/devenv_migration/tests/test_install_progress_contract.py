@@ -267,7 +267,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "${url}" in
-*/releases/latest) printf '{"tag_name":"v2.4.0","draft":false,"prerelease":false}\\n' ;;
+*/releases/latest) printf '%s/tag/v2.4.0' "${url%/latest}" ;;
 */gitleaks_*_checksums.txt | */gomi_*_checksums.txt)
     case "${url}" in
         */gitleaks_*) archive=gitleaks_2.4.0_linux_x64.tar.gz ;;

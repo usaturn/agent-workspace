@@ -2,9 +2,14 @@
 
 # 各入口は配布元を一度だけ照会し、確定した版で取得と照合を行う。
 github_release_version() {
-    curl -fsSL "https://api.github.com/repos/$1/releases/latest" |
-        jq -er 'select(.draft == false and .prerelease == false) |
-            .tag_name | capture("^v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)\\z").version'
+    # CI で匿名の API 照会が 403 になるため、最新リリースへの公開リンクを使う。
+    local releases="https://github.com/$1/releases" redirect
+    redirect="$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")" || return 1
+    if [[ ! "$redirect" =~ ^"$releases"/tag/v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+        echo "Unexpected latest release redirect for $1" >&2
+        return 1
+    fi
+    printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 install_github_binary() (
