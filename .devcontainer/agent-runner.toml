@@ -266,11 +266,11 @@ effort = "high"
 approval = "noninteractive"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
-[agents.agy_gemini4-hydrogen_high]
+[agents.agy_gemini-helium_high]
 runtime = "agy"
 command = ["agy"]
-model = "gemini-4-hydrogen-high"
-model_key = "gemini-4-hydrogen"
+model = "gemini-helium-high"
+model_key = "gemini-helium"
 effort = "high"
 approval = "noninteractive"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
