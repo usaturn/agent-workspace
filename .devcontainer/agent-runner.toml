@@ -83,6 +83,22 @@ provider = "opencode-go"
 effort = "max"
 env = ["HOME", "PATH", "OPENCODE_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
+[agents.pi_opencode-go_kimi-k3-flash_high]
+runtime = "pi"
+command = ["pigok"]
+model = "kimi-k3.2-flash"
+provider = "opencode-go"
+effort = "high"
+env = ["HOME", "PATH", "OPENCODE_API_KEY", "OPENCODE_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
+
+[agents.claude-code_opencode-go_kimi-k3-flash_high]
+runtime = "claude-code"
+command = ["claude-opencode-go-kimi-exec"]
+model = "kimi-k3.2-flash"
+provider = "opencode-go"
+effort = "high"
+env = ["HOME", "PATH", "OPENCODE_GO_CLAUDE_API_KEY", "OPENCODE_API_KEY", "OPENCODE_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
+
 [agents.pi_opencode-go_deepseek4-flash_high]
 runtime = "pi"
 command = ["pigod"]

@@ -164,6 +164,13 @@ function claude-opencode-go ccdgo () {
     claude --effort max --settings "${effort_cap}" --model opus "${opts[@]}" "$@"
 }
 
+# Kimi は OpenCode Go の Anthropic 互換 API を使う。接続先と認証は runner と共有する。
+function claude-opencode-go-kimi ccdgok () {
+  local -a opts
+  [[ $funcstack[1] == ccdgok ]] && opts=(--dangerously-skip-permissions)
+  claude-opencode-go-kimi-exec --effort high --model kimi-k3.2-flash "${opts[@]}" "$@"
+}
+
 # Alibaba Cloud Model Studio の Token Plan の Qwen モデルで Claude Code を起動する（#923）。tier ごとのモデルを割り当てる。
 # 接続先と認証は 2026-11-11 に実 API へ 1 往復して確かめた（Bearer と x-api-key のどちらでも 200、
 # Claude Code 2.1.322）。Bearer を使う ANTHROPIC_AUTH_TOKEN だけを渡し、ANTHROPIC_API_KEY は渡さない。
