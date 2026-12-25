@@ -3,7 +3,7 @@
 set -euo pipefail
 
 #
-# Pi + OpenCode Go + Muse Spark 1.3 Contributor
+# Pi + OpenCode Go
 #
 # Idempotent setup script
 #
@@ -12,10 +12,11 @@ set -euo pipefail
 #   ~/.pi/agent/models.json   OpenCode Go model definition
 #   ~/.local/bin/pigo         Pi launcher
 #   ~/.local/bin/pigod        Pi launcher
+#   ~/.local/bin/pigok        Pi launcher
 #
 # Uses Pi's BUILT-IN opencode-go provider for authentication and
-# endpoint resolution. The model definition itself comes from
-# .devcontainer/pi-models.json, which is the single source of truth.
+# endpoint resolution. Only pigo needs .devcontainer/pi-models.json.
+# pigod and pigok use the built-in model catalog.
 #
 # Running this script is NOT required after a container rebuild:
 # ~/.pi is bind mounted and .devcontainer/install_beforehand.bash
@@ -51,12 +52,11 @@ readonly MODELS_SOURCE="${0:A:h}/../.devcontainer/pi-models.json"
 # copied verbatim from .devcontainer/<name> and uses the model listed at
 # the same index as its default.
 #
-# pigod shares the opencode-go provider and auth.json with pigo and
-# differs only in its default model, so it is installed here as well.
+# All three launchers share the opencode-go provider and auth.json.
 #
-readonly LAUNCHER_NAMES=(pigo pigod)
-readonly LAUNCHER_MODELS=("${MODEL}" "deepseek-v4.1-flash")
-readonly LAUNCHER_THINKING=(max high)
+readonly LAUNCHER_NAMES=(pigo pigod pigok)
+readonly LAUNCHER_MODELS=("${MODEL}" "deepseek-v4.1-flash" "kimi-k3.2-flash")
+readonly LAUNCHER_THINKING=(max high high)
 readonly LAUNCHER_DIR="${0:A:h}/../.devcontainer"
 
 readonly BIN_DIR="${HOME}/.local/bin"
@@ -405,9 +405,8 @@ fi
 # ----------------------------------------------------------------------
 # 6. Validate provider/model availability
 #
-# Both launchers' models are checked here. pigo's comes from models.json,
-# so this is the step that catches a stale definition. pigod's
-# comes from the model catalog, which pi.dev can rename: a launcher left on a
+# Check pigo's definition from models.json as well as the catalog entries
+# for pigod and pigok. Catalog IDs can change. A launcher left on a
 # retired ID still starts, but pi then substitutes another model's definition
 # and only prints a warning, so the stale ID has to fail loudly here.
 #

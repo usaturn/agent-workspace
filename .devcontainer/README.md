@@ -1704,6 +1704,7 @@ SWE-2.1 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同
 | `pixg` | `pi_xai_grok4_xhigh` |
 | `pi-go-glmf` | `pi_opencode-go_glm5-flash_max` |
 | `pigod` | `pi_opencode-go_deepseek4-flash_high` |
+| `pigok` | `pi_opencode-go_kimi-k3-flash_high` |
 | `claude-code_ollama_opus_max` | `claude-code_ollama_opus_high` |
 | `claude-code_ollama_sonnet_max` | `claude-code_ollama_sonnet_high` |
 | `claude-code_opendesign-go_deepseek4-flash_max` | `claude-code_opendesign-go_deepseek4-flash_high` |
@@ -2027,7 +2028,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 5. `uv run --project tools/devenv --locked python -m tools.workspace prepare maatlog`
 6. `mkdir -p ~/.pi/agent && cp .devcontainer/pi-models.json ~/.pi/agent/models.json`
 7. `mkdir -p ~/.local/bin && install -m 0755 .devcontainer/pigo ~/.local/bin/pigo`
-8. `install -m 0755 .devcontainer/pigod ~/.local/bin/pigod`
+8. `install -m 0755 .devcontainer/pigod .devcontainer/pigok ~/.local/bin/`
 9. `install -m 0755 .devcontainer/pidid ~/.local/bin/pidid`
 10. `install -m 0755 .devcontainer/piaq ~/.local/bin/piaq`
 11. `install -m 0755 .devcontainer/piga ~/.local/bin/piga`
@@ -2797,7 +2798,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
   ホスト側で加えたモデル定義の変更がリビルドで失われる
 - `.devcontainer/pigo` → `~/.local/bin/pigo`。`~/.local/bin` は bind mount の
   対象外でリビルドのたびに失われるため、毎回上書きで配置する
-- `.devcontainer/pigod` → `~/.local/bin/pigod`。pigo と同じ理由で毎回上書き
+- `.devcontainer/pigod`・`.devcontainer/pigok` → `~/.local/bin/`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pidid` → `~/.local/bin/pidid`。pigo と同じ理由で毎回上書き
 - `.devcontainer/piaq`・`piodg` → `~/.local/bin/`。pigo と同じ理由で毎回上書き
 - `.devcontainer/pi-opendesign-go-reasoning.ts` → `~/.local/bin/pi-opendesign-go-reasoning.ts`。
@@ -2869,6 +2870,27 @@ Gemini 3.8 Flash / Gemini 3.1 Pro Preview は Pi の組み込みカタログを�
 また `reasoning.effort` に `max` は指定できない（`none` / `minimal` / `low` /
 `medium` / `high` / `xhigh` のみ）ため、`thinkingLevelMap` で `max` を `xhigh` に
 対応付けている。
+
+**Kimi K3.2 Flash の導入・更新（#1599）**
+
+`pigok` は [Pi の組み込みプロバイダー](https://opencode.ai/docs/console/harnesses/pi/) の
+`opencode-go/kimi-k3.2-flash` を `--thinking high` で起動する。子 Pi も全 tier で同じ設定を使う。
+Rebuild Container でランチャーと未作成の tier 設定を配置する。既存コンテナを手動で更新する場合や
+初回の認証には、リポジトリのルートで次を実行する。
+
+```zsh
+zsh scripts/setup_pi_superagents.zsh --if-absent
+zsh scripts/setup_pi_opencode_go.zsh
+rehash
+pi --list-models kimi-k3.2-flash
+pigok -p --tools read 'read で projects.toml を読み、workspace のリポジトリ名を答えて'
+```
+
+1 行目は既存の tier 設定を保持する。2 行目は Go のキーとランチャーを更新し、
+`pi update --models` 後の一覧でプロバイダーとモデル ID が両方一致するか確認する。
+`opencode` にだけ同名モデルがある場合は使えない。セットアップは `OPENCODE_API_KEY` を優先し、
+空なら `OPENCODE_GO_API_KEY` を使う。期限切れのキーも空ではないので、401 が返る場合は
+優先されるキーを確かめてから再度セットアップする。
 
 `pigod` は同じ `opencode-go` プロバイダを、既定モデル `deepseek-v4.1-flash` で
 起動するラッパーである。`pigo` と違い `pi-models.json` には何も足していない。
@@ -3815,12 +3837,12 @@ pi remove npm:pi-lens
   （`install_beforehand.bash` は既存ファイルを上書きしないため）
 
 いずれも冪等で、`providers` のうち対象プロバイダのエントリだけを置き換える。
-`setup_pi_opencode_go.zsh` は `.devcontainer/pigo` と `.devcontainer/pigod` を、
+`setup_pi_opencode_go.zsh` は `.devcontainer/pigo`・`.devcontainer/pigod`・`.devcontainer/pigok` を、
 `setup_pi_commandcode_goat.zsh` は
 `.devcontainer/piccg` と `.devcontainer/piccd` を、`setup_pi.zsh` は
 `.devcontainer/pidid` を、`setup_pi_alibaba.zsh` は `.devcontainer/piaq` を
 そのまま配置する。
-`pigo`・`pigod`・`pidid`・`piaq` の内容は `install_beforehand.bash` の配置結果と一致する。
+`pigo`・`pigod`・`pigok`・`pidid`・`piaq` の内容は `install_beforehand.bash` の配置結果と一致する。
 `piccg`・`piccd` は再契約時の手動配置だけに使い、同インストーラでは配置しない。
 `setup_pi.zsh` は続けて `setup_pi_superagents.zsh --if-absent` を呼び、共通ヘルパと
 `pidid` の tier 設定を置く（既存の tier 設定は変えない）。
@@ -3845,11 +3867,11 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 使う場合に限り、`~/.zshrc` の `export NAME=VALUE` を wrapper が読む
 （後述の「ランチャー起動セッションから runner を使う（#927）」）。
 
-- `OPENCODE_API_KEY` は `pigo`・`pigod` の実行には不要である。bind mount した
+- `OPENCODE_API_KEY` は `pigo`・`pigod`・`pigok` の実行には不要である。bind mount した
   `auth.json` に資格情報が残るため、pi はそこから読む
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる。`auth.json` にも
-  環境変数にも無いと、OpenCode Go の tier を使うランチャー（`pigo`・`pigod`・`pixg`・`pigs`）
+  環境変数にも無いと、OpenCode Go の tier を使うランチャー（`pigo`・`pigod`・`pigok`・`pixg`・`pigs`）
   は起動前の tier の確認で止まる。`ccdgo` も、`OPENCODE_GO_CLAUDE_API_KEY` が
   無いときはこの値をキーとして読む
 - `OPENCODE_GO_CLAUDE_API_KEY` は `ccdgo` / `claude-opencode-go` だけが読む。無いときは
@@ -3961,7 +3983,7 @@ wrapper は、自分と同じ checkout の `.devcontainer/agent-runner.toml`（�
 wrapper を経由したランチャー起動セッションでも、`env` に挙がった key は通常のシェルから
 起動したときと同じく子に届く。そのため pi の opencode-go は、`OPENCODE_API_KEY`・
 `OPENCODE_GO_API_KEY` が `~/.zshrc` の `export` にあれば、通常のシェルと同じく
-`~/.pi/agent/auth.json` との解決順で認証する（`pigod` は `OPENCODE_API_KEY` が空なら
+`~/.pi/agent/auth.json` との解決順で認証する（`pigod`・`pigok` は `OPENCODE_API_KEY` が空なら
 `OPENCODE_GO_API_KEY` を入れる）。
 
 `pigs` の `cheap` tier も `auth.json` の `opencode-go` の `api_key` または環境変数で認証する。
@@ -3977,7 +3999,7 @@ Pi 1.0.0 から、対話 TUI の既定モードは `fullscreen` になった。�
 代替画面を使って会話履歴を Pi 内で管理するため、Herdr の通常のスクロール履歴に
 過去の出力が残らず、コピーモードでさかのぼれない。
 
-このリポジトリが管理する `pigo`・`pigod`・`piccg`・`piccd`・`pidid`・`piaq`・`piodg`・
+このリポジトリが管理する `pigo`・`pigod`・`pigok`・`piccg`・`piccd`・`pidid`・`piaq`・`piodg`・
 `piga`・`pigt`・`pigs`・`pigl`・`pixg`・`pigemf`・`pigemp`・`pigema` は、共通ヘルパ
 `pi-superagents-exec.zsh` から `pi --tui-mode regular` を起動する。regular は通常画面と
 端末のスクロール履歴を使うため、画面高を超えた出力も Herdr のコピーモードで読める。
@@ -4021,6 +4043,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 |---|---|---|---|
 | `pigo` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/deepseek-v4.1-flash` |
 | `pigod` | `opencode-go/muse-spark-1.3-contributor` | `opencode-go/deepseek-v4.1-flash` | `opencode-go/deepseek-v4.1-flash` |
+| `pigok` | `opencode-go/kimi-k3.2-flash` | `opencode-go/kimi-k3.2-flash` | `opencode-go/kimi-k3.2-flash` |
 | `piccg` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `piccd` | `commandcode/meta/muse-spark-1.3-contributor` | `commandcode/deepseek/deepseek-v4.1-flash` | `commandcode/deepseek/deepseek-v4.1-flash` |
 | `pidid` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017` |
@@ -4041,7 +4064,7 @@ tier guard（`pi-superagents-tier-guard.ts`）は毎回置き直す。各 provid
 `cheap` / `balanced` が `high`、Grok の `max` が `xhigh`。
 `pidid` の子 Pi は全 tier が `high`（DeepInfra の資料にある最大の値。
 「DeepInfra の DeepSeek V4.1 Flash 1017 ランチャー（#748）」を参照）。
-`piodg` の子 Pi は全 tier が `high`。
+`piodg`・`pigok` の子 Pi は全 tier が `high`。
 `piaq` の子 Pi は全 tier が `max`（Token Plan が受け付ける最大の値。
 「Alibaba Cloud Model Studio の Token Plan の Qwen4 Max Preview ランチャー（#928）」を参照）。
 `pigemf`・`pigemp`・`pigema` は全 tier が `high`。`pigema` は Gemini 4 Argon の単価が高いため、
