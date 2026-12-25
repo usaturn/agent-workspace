@@ -449,6 +449,7 @@ test_installer_keeps_existing_herdr_config() {
 test_cc_launcher_env_unsets() {
     local test_home="${TEST_ROOT}/home-cc-launcher"
     make_stub_home "$test_home"
+    install -m 0755 "${REPO_ROOT}/.devcontainer/claude-opencode-go-kimi-exec" "$test_home/.local/bin/"
     install_ollama_exec "$test_home"
     install -m 0755 "${REPO_ROOT}/.devcontainer/claude-opendesign-go-exec" "$test_home/.local/bin/claude-opendesign-go-exec"
     install -m 0644 "${REPO_ROOT}/.devcontainer/claude-launcher-env.sh" "$test_home/.local/bin/claude-launcher-env.sh"
@@ -491,7 +492,7 @@ test_cc_launcher_env_unsets() {
 
     local fn log leaked code args_dump="${dump_dir}/args" offset
     local -a args_seen
-    for fn in ccdd ccddg ccdol ccdgo ccda ccdodg claude-opendesign-go claude-opendesign-go-exec; do
+    for fn in ccdd ccddg ccdol ccdgo ccdgok ccda ccdodg claude-opendesign-go claude-opendesign-go-exec; do
         log="${dump_dir}/${fn}.log"
         : > "$log"
         code="source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} \"\$HERDR_TEST_ARG\" \"\$HERDR_TEST_EXTRA\""
@@ -512,6 +513,11 @@ test_cc_launcher_env_unsets() {
                 grep -qxF "${v}=POLLUTED_OPENCODE_GO_CLAUDE_API_KEY" "$log" \
                     || fail "ccdgo must pass OPENCODE_GO_CLAUDE_API_KEY to the child as ${v}"
             done
+        fi
+        if [ "$fn" = ccdgok ]; then
+            grep -qxF 'ANTHROPIC_AUTH_TOKEN=POLLUTED_OPENCODE_GO_CLAUDE_API_KEY' "$log" \
+                || fail "ccdgok must use the dedicated Go key as its bearer token"
+            ! grep -q '^ANTHROPIC_API_KEY=' "$log" || fail "ccdgok must not send a second API key"
         fi
         if [[ "$fn" = ccdodg || "$fn" = claude-opendesign-go || "$fn" = claude-opendesign-go-exec ]]; then
             ! grep -qF 'POLLUTED_OPENDESIGN_GO_API_KEY' "$log" \
@@ -597,23 +603,31 @@ test_deepinfra_launcher_requires_key() {
     done
 }
 
-# ccdgo は解決したキーが空白だけのとき、子 claude を起動せずに失敗することを確かめる。
+# ccdgo と ccdgok は解決したキーが空白だけのとき、子 claude を起動せずに失敗することを確かめる。
 # ガードが外れると、claude.ai の認証情報が opencode.ai に送られうる。
 # 3 つの変数をすべて空白にするのは、テストを起動したシェルの本物のキーで結果が変わらないようにするため。
 test_opencode_go_launcher_requires_key() {
     local test_home="${TEST_ROOT}/home-opencode-go-key"
     make_stub_home "$test_home"
+    install -m 0755 "${REPO_ROOT}/.devcontainer/claude-opencode-go-kimi-exec" "$test_home/.local/bin/"
     local log="${TEST_ROOT}/opencode-go-key-claude.log"
-    : > "$log"
     printf '%s\n' '#!/bin/sh' 'echo started >> "$HERDR_TEST_CLAUDE_DUMP"' > "$test_home/bin/claude"
     chmod +x "$test_home/bin/claude"
 
-    local rc=0
-    run_zshrc_code "$test_home" "source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ccdgo probe" \
-        HERDR_TEST_CLAUDE_DUMP="$log" \
-        OPENCODE_GO_CLAUDE_API_KEY=' ' OPENCODE_API_KEY=' ' OPENCODE_GO_API_KEY=' ' 2>/dev/null || rc=$?
-    [ "$rc" -ne 0 ] || fail 'ccdgo must fail when the OpenCode Go key is whitespace only'
-    [ ! -s "$log" ] || fail 'ccdgo must not start claude when the OpenCode Go key is whitespace only'
+    local fn code rc
+    for fn in ccdgo ccdgok; do
+        code="source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} probe"
+        : > "$log"
+        rc=0
+        run_zshrc_code "$test_home" "$code" HERDR_TEST_CLAUDE_DUMP="$log" \
+            OPENCODE_GO_CLAUDE_API_KEY=' ' OPENCODE_API_KEY=' ' OPENCODE_GO_API_KEY=' ' 2>/dev/null || rc=$?
+        [ "$rc" -ne 0 ] || fail "$fn must fail when the OpenCode Go key is whitespace only"
+        [ ! -s "$log" ] || fail "$fn started claude with a whitespace-only key"
+
+        # コマンドが見つからずに失敗しただけのケースを除く。
+        run_zshrc_code "$test_home" "$code" HERDR_TEST_CLAUDE_DUMP="$log" OPENCODE_GO_CLAUDE_API_KEY=synthetic
+        [ -s "$log" ] || fail "$fn failed to start claude with a key"
+    done
 }
 
 # ccda は MAAS_ANTHROPIC_TOKEN が空白だけのとき、子 claude を起動せずに失敗することを確かめる。

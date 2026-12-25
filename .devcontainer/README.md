@@ -1634,7 +1634,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 
 ### ランチャー起動セッションから使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccdgok`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから runner を
 起動するときは、上の例のように `tools/agent_runner/with_keys.py` を経由させる。wrapper は
 雛形設定の全 agent の `env` から補う名前を決め、未設定・空のものだけを `~/.zshrc` の `export`
@@ -1704,7 +1704,6 @@ SWE-2.1 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同
 | `pixg` | `pi_xai_grok4_xhigh` |
 | `pi-go-glmf` | `pi_opencode-go_glm5-flash_max` |
 | `pigod` | `pi_opencode-go_deepseek4-flash_high` |
-| `pigok` | `pi_opencode-go_kimi-k3-flash_high` |
 | `claude-code_ollama_opus_max` | `claude-code_ollama_opus_high` |
 | `claude-code_ollama_sonnet_max` | `claude-code_ollama_sonnet_high` |
 | `claude-code_opendesign-go_deepseek4-flash_max` | `claude-code_opendesign-go_deepseek4-flash_high` |
@@ -2039,7 +2038,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 16. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
 17. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
 18. `install -m 0755 .devcontainer/pigema ~/.local/bin/pigema`
-19. `install -m 0755 .devcontainer/claude-ollama-exec ~/.local/bin/claude-ollama-exec`
+19. `install -m 0755 .devcontainer/claude-ollama-exec .devcontainer/claude-opencode-go-kimi-exec ~/.local/bin/`
 20. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
 21. `install -m 0644 .devcontainer/claude-launcher-env.sh ~/.local/bin/claude-launcher-env.sh`
 22. `zsh scripts/setup_pi_superagents.zsh`
@@ -2806,6 +2805,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/piga`・`pigt`・`pigs`・`pigl` → `~/.local/bin/`。同様に毎回上書き
 - `.devcontainer/pixg` → `~/.local/bin/pixg`。同様に毎回上書き
 - `.devcontainer/pigemf`・`pigemp`・`pigema` → `~/.local/bin/`。同様に毎回上書き
+- `.devcontainer/claude-opencode-go-kimi-exec` → `~/.local/bin/claude-opencode-go-kimi-exec`。同様に毎回上書き
 - `.devcontainer/claude-ollama-exec` → `~/.local/bin/claude-ollama-exec`。同様に毎回上書き
 - `.devcontainer/claude-alibaba-exec` → `~/.local/bin/claude-alibaba-exec`。同様に毎回上書き
 - `.devcontainer/claude-opendesign-go-exec`・`claude-opendesign-go-relay.py`・`claude-launcher-env.sh` → `~/.local/bin/`。同様に毎回配置
@@ -3872,12 +3872,14 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   （`pi auth check --provider opencode-go` が `ready` を返す）。
   `setup_pi_opencode_go.zsh` でキーを更新するときだけ必要になる。`auth.json` にも
   環境変数にも無いと、OpenCode Go の tier を使うランチャー（`pigo`・`pigod`・`pigok`・`pixg`・`pigs`）
-  は起動前の tier の確認で止まる。`ccdgo` も、`OPENCODE_GO_CLAUDE_API_KEY` が
+  は起動前の tier の確認で止まる。`ccdgo`・`ccdgok` も、`OPENCODE_GO_CLAUDE_API_KEY` が
   無いときはこの値をキーとして読む
-- `OPENCODE_GO_CLAUDE_API_KEY` は `ccdgo` / `claude-opencode-go` だけが読む。無いときは
+- `OPENCODE_GO_CLAUDE_API_KEY` は `ccdgo` / `claude-opencode-go` と Kimi 用の
+  `claude-opencode-go-kimi-exec` が読む。無いときは
   `OPENCODE_API_KEY`、`OPENCODE_GO_API_KEY` の順に使う（空・未設定の変数は飛ばす。
   空白だけの変数は飛ばさずに止まる）。キーは OpenCode Console で作る。子の `claude` には
-  `ANTHROPIC_API_KEY` と `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、`cc_launcher_unsets` を
+  Kimi では `ANTHROPIC_AUTH_TOKEN` だけ、`ccdgo` では `ANTHROPIC_API_KEY` と
+  `ANTHROPIC_AUTH_TOKEN` として渡り、`cc_launcher_unsets` を
   使う `ccdd`・`ccddg`・`ccdol` の子には渡らない。
   未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、
   値を表示せずにエラーを出して終了する。詳しくは
@@ -3929,7 +3931,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 #### ランチャー起動セッションから runner を使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccdgok`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから
 agent-runner を使うときは、runner を起動するコマンドを `tools/agent_runner/with_keys.py`
 経由にする。
@@ -4446,6 +4448,62 @@ Claude Code が知らないモデル名を使ったことの通知で、応答�
 継続、サブエージェントの起動を確かめた。どのリクエストも `model` は
 `deepseek-v4.1-flash:1017`、認証は Bearer だけ（`x-api-key` なし）だった。
 1M に近い長さの会話は確かめていない。
+
+## OpenCode Go の Kimi K3.2 Flash を Claude Code と自動実行で使う（#1599）
+
+[Claude Code の Go 向け手順](https://opencode.ai/docs/console/harnesses/claude-code/#go)
+に従い、Claude のアカウントでログイン中なら切り替える前に `/logout` する。
+`OPENCODE_GO_CLAUDE_API_KEY`、`OPENCODE_API_KEY`、`OPENCODE_GO_API_KEY` の順で
+最初の空でないキーを使う。見える ASCII 文字がなければ Claude を起動しない。
+`claude-opencode-go-kimi-exec` は親の Claude の認証設定を外し、Go のキーを
+`ANTHROPIC_AUTH_TOKEN` に設定して `https://opencode.ai/inference/go/anthropic` に接続する。
+既存の `ccdgo` の接続先とモデルの割り当ては変わらない。
+
+新規導入は Rebuild Container で配置する。既存のコンテナを手動で更新する場合は次を実行し、
+`.devcontainer/zshrc.txt` の `function claude-opencode-go-kimi ccdgok` の定義を
+`~/.zshrc` に反映して新しいシェルを開く。Pi は上の「Kimi K3.2 Flash の導入・更新」に従う。
+
+```zsh
+mkdir -p ~/.local/bin
+install -m 0644 .devcontainer/claude-launcher-env.sh ~/.local/bin/
+install -m 0755 .devcontainer/claude-opencode-go-kimi-exec ~/.local/bin/
+```
+
+```zsh
+claude-opencode-go-kimi -p 'Read で projects.toml を読み、workspace のリポジトリ名を答えて'
+```
+
+通常の権限で起動するには長い名前を使う。`ccdgok` は `--dangerously-skip-permissions` で
+権限確認を省くので、信頼できる作業環境に限る。どちらも `--effort high` が既定で、
+追加の引数を後ろに渡せる。各モデルの別名もすべて Kimi を指す。
+
+| 起動コマンド | agent-runner と issue-to-pr の担当名 |
+|---|---|
+| `pigok` | `pi_opencode-go_kimi-k3-flash_high` |
+| `claude-opencode-go-kimi` / `ccdgok` | `claude-code_opencode-go_kimi-k3-flash_high` |
+
+どちらも `model` が `kimi-k3.2-flash` なので、`exclude_same_model_as` の判定では同じモデルになる。
+runner の `check`・`list` と、上の実行例で作った `audit.toml` で両者に読み取りを依頼する例を示す。
+
+```bash
+uv run --project tools/devenv --locked python -m tools.agent_runner check
+uv run --project tools/devenv --locked python -m tools.agent_runner list
+echo 'projects.toml を読み、workspace のリポジトリ名を答えて' > "$d/prompt.txt"
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner --template "$d/audit.toml" run --workflow audit \
+  --repository "$PWD" --revision HEAD --prompt-file "$d/prompt.txt" --concurrency 2 \
+  --assign inspect=pi_opencode-go_kimi-k3-flash_high,claude-code_opencode-go_kimi-k3-flash_high
+```
+
+`issue-to-pr` では対象 Issue の番号に置き換えて、必要な担当だけを指定する。
+省略時は実装が `self`、設計・Spec・Plan の任意レビューは無効のまま。
+
+```text
+$issue-to-pr #123 --implement pi_opencode-go_kimi-k3-flash_high
+$issue-to-pr #123 --spec-review claude-code_opencode-go_kimi-k3-flash_high
+```
+
+同じ担当名を `--design-review` と `--plan-review` にも指定できる。
 
 ## OpenCode Go のモデルで Claude Code を起動する（#867）
 

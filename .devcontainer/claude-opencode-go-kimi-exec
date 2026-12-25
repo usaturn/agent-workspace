@@ -1,0 +1,28 @@
+#!/bin/bash -p
+# bash -p で親の BASH_ENV や関数を読み込まない。対話起動と agent-runner で共有する。
+set -euo pipefail
+
+# 空の Bearer で保存済みの Claude ログイン情報が使われないよう、起動前に確認する。
+key="${OPENCODE_GO_CLAUDE_API_KEY:-${OPENCODE_API_KEY:-${OPENCODE_GO_API_KEY-}}}"
+if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
+    echo 'claude-opencode-go-kimi-exec: OPENCODE_GO_CLAUDE_API_KEY、OPENCODE_API_KEY、OPENCODE_GO_API_KEY のいずれかを設定してください。' >&2
+    exit 1
+fi
+
+# キーを env の引数に載せず、共通リストの「-u 変数名」をこのシェルで適用する。
+source "$(dirname "$0")/claude-launcher-env.sh"
+for name in "${cc_launcher_unsets[@]}"; do
+    [[ "$name" == -u ]] || unset -v "$name"
+done
+unset CLAUDE_CODE_EFFORT_LEVEL
+
+export ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic
+export ANTHROPIC_AUTH_TOKEN="$key"
+unset key
+export ANTHROPIC_MODEL=kimi-k3.2-flash
+export ANTHROPIC_DEFAULT_FABLE_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_MODEL"
+export ENABLE_CLAUDEAI_MCP_SERVERS=false
+exec claude "$@"
