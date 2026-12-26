@@ -328,3 +328,9 @@ repo = "usaturn/xrift-world-southern-islet06"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.avatar-wardrobe]
+repo = "usaturn/avatar-wardrobe"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
