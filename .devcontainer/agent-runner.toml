@@ -225,14 +225,6 @@ provider = "opendesign-go"
 effort = "high"
 env = ["HOME", "PATH", "OPENDESIGN_GO_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
-[agents.pi_google-vertex_gemini4-argon_high]
-runtime = "pi"
-command = ["pigema"]
-model = "gemini-4-argon"
-provider = "google-vertex"
-effort = "high"
-env = ["HOME", "PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
-
 # DeepInfra の reasoning_effort の上限は high で、Pi は --thinking max を high に丸めるため _max は置かない（README の「DeepSeek V4.1 Flash の推論強度」）。
 [agents.pi_deepinfra_deepseek4-flash_high]
 runtime = "pi"
@@ -273,12 +265,12 @@ env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH",
 
 # Antigravity CLI。--effort は生成せず、起動時は model slug をそのまま渡す。
 # provider・skill_sources は指定せず、認証とスキル探索は agy の設定を使う。
-[agents.agy_gemini4-argon_high]
+[agents.agy_gemini4-neon_xhigh]
 runtime = "agy"
 command = ["agy"]
-model = "gemini-4-argon-high"
-model_key = "gemini-4-argon"
-effort = "high"
+model = "gemini-4-neon-xhigh"
+model_key = "gemini-4-neon"
+effort = "xhigh"
 approval = "noninteractive"
 env = ["HOME", "PATH", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
