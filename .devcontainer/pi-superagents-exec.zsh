@@ -224,7 +224,6 @@ pi_google_vertex_models() {
     case "$1" in
         pigemf) reply=(gemini-3.8-flash) ;;
         pigemp) reply=(gemini-3.8-flash gemini-3.1-pro-preview) ;;
-        pigema) reply=(gemini-3.8-flash gemini-4-argon) ;;
         *) return 1 ;;
     esac
 }
@@ -1095,6 +1094,12 @@ pi_superagents_exec() {
     fi
     local launcher="$1"
     shift
+
+    # HOME に残った旧ランチャーから、Vertex の認証保護なしで Pi が起動するのを防ぐ。
+    if [[ "$launcher" == pigema ]]; then
+        print -ru2 -- "[${launcher}] ERROR: pigema は廃止しました。Vertex では pigemf または pigemp を使ってください。"
+        return 1
+    fi
 
     local shared_dir="${HOME}/.pi/agent/extensions/subagent"
     local launcher_dir="${HOME}/.pi/agent/extensions/subagent.d/${launcher}"

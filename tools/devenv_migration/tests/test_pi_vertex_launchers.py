@@ -22,7 +22,7 @@ import pytest
 from tools.test_support.pi import install_pi_superagents, write_pi_sdk_package
 
 DEVCONTAINER = Path(__file__).resolve().parents[3] / ".devcontainer"
-LAUNCHERS = ("pigemf", "pigemp", "pigema")
+LAUNCHERS = ("pigemf", "pigemp")
 
 
 @pytest.fixture
@@ -91,6 +91,30 @@ def _env(sandbox: tuple[Path, Path, Path]) -> dict[str, str]:
     ):
         env.pop(key, None)
     return env
+
+
+def test_retired_launcher_cannot_start_pi(sandbox: tuple[Path, Path, Path]) -> None:
+    # 旧ランチャーと設定が HOME に残っても、Vertex の認証保護を通らず Pi を起動させない。
+    home, _, cwd = sandbox
+    config = home / ".pi/agent/extensions/subagent.d/pigema/config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"superagents":{"modelTiers":{}}}\n')
+    result = subprocess.run(
+        [
+            "zsh",
+            "-c",
+            'source "$1" && pi_superagents_exec pigema --provider google-vertex',
+            "zsh",
+            str(DEVCONTAINER / "pi-superagents-exec.zsh"),
+        ],
+        cwd=cwd,
+        env=_env(sandbox),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert not result.stdout
+    assert result.returncode != 0
 
 
 def _run(
