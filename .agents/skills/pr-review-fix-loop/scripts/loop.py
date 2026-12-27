@@ -682,6 +682,8 @@ class ReviewPart(StrictModel):
     reused: list[ReusedReview] = Field(default_factory=list[ReusedReview])
     # cycle_begin 時点の写し。レビュアーが置き換えた後も更新しない。
     unverified_saved: list[SavedPair] = Field(default_factory=list[SavedPair])
+    replacement_reason: str | None = None
+    replacement_copies: dict[str, dict[str, str]] = Field(default_factory=dict[str, dict[str, str]])
     cleanup: CleanupInfo | None = None
     rerun: RerunPart | None = None
     not_rerun: dict[str, str] = Field(default_factory=dict[str, str])
@@ -3187,13 +3189,42 @@ def _retry_saved_sources(run_dir: Path) -> list[dict[str, Any]]:
     ]
 
 
-def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> None:
+def _validate_saved_sources(
+    run_dir: Path, run: RunRecord, *, stage: str, replacement: tuple[str, Sequence[SavedPair]] | None = None
+) -> dict[Path, str]:
     """保存済み agy・Muse 成果の共通照合を実行し、違反時は finish --abort を案内して停止する。"""
     try:
+        config = load_review_config(run)
+        if replacement is not None and stage == "reuse" and run.pinned_review_tools:
+            head, pairs = replacement
+            candidates: dict[Path, Any] = {}
+            for pair in pairs:
+                if len(pair.agents) != 1 or pair.findings_file is None or pair.findings_sha256 is None:
+                    raise ValueError("取り直す成果と一次担当の対応を確かめられない")
+                review = Path(pair.review_file)
+                path = Path(pair.findings_file)
+                if path.is_symlink() or path.parent.is_symlink() or review.is_symlink():
+                    raise ValueError("取り直す成果のパスに symlink がある")
+                doc = _check_saved_pair(
+                    review.read_text(encoding="utf-8"), json.loads(path.read_bytes()), run.pr, head
+                )
+                if doc["reviewer"].get("review_file") != review.name or _inspect_agent(doc) != pair.agents[0]:
+                    raise ValueError("取り直す本文または担当が候補一覧と一致しない")
+                candidates[path] = review_identity.source_identity.ReplacementCandidate(
+                    head, pair.agents[0], review, pair.review_sha256, pair.findings_sha256
+                )
+            return review_identity.validate_replacement_sources(
+                Path(run.review_dir),
+                repository=run.pr.repository,
+                pr_number=run.pr.number,
+                config=config,
+                candidates=candidates,
+            )
         review_identity.validate_saved_sources(
-            Path(run.review_dir), repository=run.pr.repository, pr_number=run.pr.number, config=load_review_config(run)
+            Path(run.review_dir), repository=run.pr.repository, pr_number=run.pr.number, config=config
         )
-    except ValueError as error:
+        return {}
+    except (OSError, ValueError) as error:
         raise LoopError(
             4,
             stage,
@@ -3203,7 +3234,9 @@ def _validate_saved_sources(run_dir: Path, run: RunRecord, *, stage: str) -> Non
         ) from error
 
 
-def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any]:
+def cycle_begin(
+    run_dir: Path, *, github: GitHub | None = None, replace_unobserved: str | None = None
+) -> dict[str, Any]:
     run = load_run(run_dir)
     require_owner(run)
     _complete_pending_cycle_end(run_dir, run)
@@ -3272,7 +3305,10 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         notes.append(f"PR の HEAD が前のサイクルで push した commit {existing[-1].planning.commit} から動いている")
     reused: list[ReusedReview]
     # fresh_review（再利用しない）でも、未照合の保存済み agy・Muse 成果が全件収集へ混ざらないよう同じ検査を通す
-    _validate_saved_sources(run_dir, run, stage="reuse")
+    if replace_unobserved is None:
+        _validate_saved_sources(run_dir, run, stage="reuse")
+    elif not run.pinned_review_tools or not replace_unobserved.strip():
+        raise LoopError(2, "arguments", "取り直しには固定版の run と確認した根拠が必要", cause="input")
     config = load_review_config(run)
     # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる
     reuse = not run.options.fresh_review and not (run.base_merge is not None and number == 1)
@@ -3283,7 +3319,21 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
             if run.pinned_review_tools
             else []
         )
-        reused = find_reusable(review_dir, run.pr, pull.head_sha, config=config, reuse=reuse, unverified=unverified)
+        copies: dict[str, dict[str, str]] = {}
+        if replace_unobserved is None:
+            reused = find_reusable(
+                review_dir, run.pr, pull.head_sha, config=config, reuse=reuse, unverified=unverified
+            )
+        else:
+            pending = _validate_saved_sources(run_dir, run, stage="reuse", replacement=(pull.head_sha, unverified))
+            try:
+                snapshot = _copy_review_artifacts(review_dir, cycle_dir(run_dir, number) / "unobserved", set(pending))
+                if any(snapshot[path]["sha256"] != digest for path, digest in pending.items()):
+                    raise ValueError("保全した成果が照合時と一致しない")
+            except (OSError, ValueError, RuntimeError) as error:
+                raise LoopError(4, "reuse", f"取り直し前に元の成果を保全できない（{error}）") from error
+            copies = {str(path): info for path, info in snapshot.items()}
+            reused = []
     except LoopError as error:
         if error.stage == "reuse":
             error.operations = _retry_saved_sources(run_dir)
@@ -3303,7 +3353,13 @@ def cycle_begin(run_dir: Path, *, github: GitHub | None = None) -> dict[str, Any
         started_at=now(),
         state="planning" if reused else "reviewing",
         prior_round=max((cast(int, entry["round"]) for entry in prior["rounds"]), default=0),
-        review=ReviewPart(mode="reuse" if reused else "run", reused=reused, unverified_saved=unverified),
+        review=ReviewPart(
+            mode="reuse" if reused else "run",
+            reused=reused,
+            unverified_saved=unverified,
+            replacement_reason=replace_unobserved,
+            replacement_copies=copies,
+        ),
     )
     cycle_dir(run_dir, number).mkdir(exist_ok=True)
     save_cycle(run_dir, cycle)
@@ -6029,6 +6085,10 @@ def _preserve_rerun_artifacts(
             path = root / path.relative_to(review_dir)
         if path.is_relative_to(root):
             sources.add(path)
+    return _copy_review_artifacts(root, directory, sources)
+
+
+def _copy_review_artifacts(root: Path, directory: Path, sources: set[Path]) -> dict[Path, dict[str, str]]:
     if not sources:
         return {}
     for folder in (directory.parent.parent, directory.parent, directory):
@@ -7112,6 +7172,8 @@ def _review_batch(
     else:
         github = github or GitHub()
         _require_open_pull_at(run_dir, run, cycle, github)
+        if rerun is None:
+            _check_replacements(run_dir, cycle, before_launch=True)
         config = load_review_config(run)
         _apply_env_overrides(config, run)
         previous_attempts: dict[str, Mapping[str, Any]] = {}
@@ -7546,6 +7608,35 @@ def _raise_identity_stop(run_dir: Path, cycle: CycleRecord) -> None:
         raise _identity_stop(run_dir, failed, cycle=cycle)
 
 
+def _check_replacements(run_dir: Path, cycle: CycleRecord, *, before_launch: bool) -> None:
+    """起動直前まで元の対を保護し、計画前に同じ一次担当が同じ保存先に出した対を確かめる。"""
+    part = cycle.review
+    if part.replacement_reason is None:
+        return
+    for pair in part.unverified_saved:
+        if pair.review_file not in part.replacement_copies:
+            continue
+        try:
+            for name, digest in ((pair.review_file, pair.review_sha256), (pair.findings_file, pair.findings_sha256)):
+                if name is None:
+                    raise ValueError("取り直す候補一覧が無い")
+                copy = Path(part.replacement_copies[name]["path"])
+                for path in (copy, Path(name)) if before_launch else (copy,):
+                    if path.resolve(strict=True) != path or not path.is_file() or sha256_file(path) != digest:
+                        raise ValueError(f"取り直す成果または保全した写しが変化した（{path}）")
+            if not before_launch and not any(
+                entry.verdict == "accepted"
+                and entry.actual_agent in pair.agents
+                and entry.review_file == pair.review_file
+                and entry.findings_file == pair.findings_file
+                for entry in part.reviewers
+            ):
+                raise ValueError("元の一次担当による取り直しを確認できない")
+        except (KeyError, OSError, ValueError, RuntimeError) as error:
+            failed = pair.model_copy(update={"reason": str(error)})
+            raise _identity_stop(run_dir, [], cycle=cycle, unverified=[failed]) from error
+
+
 def _validate_planning_sources(run_dir: Path, run: RunRecord, cycle: CycleRecord) -> None:
     if run.pinned_review_tools:
         # 計画は今回の受け付け一覧ではなくレビュー先の本文全件を読む。
@@ -7560,6 +7651,7 @@ def _validate_planning_sources(run_dir: Path, run: RunRecord, cycle: CycleRecord
         )
         if unverified:
             raise _identity_stop(run_dir, [], cycle=cycle, unverified=unverified)
+    _check_replacements(run_dir, cycle, before_launch=False)
     _validate_saved_sources(run_dir, run, stage="review")
 
 
@@ -8509,6 +8601,10 @@ def parser() -> argparse.ArgumentParser:
     for name in ("cycle-begin", "review"):
         sub = commands.add_parser(name)
         sub.add_argument("--run", type=Path, required=True)
+        if name == "cycle-begin":
+            sub.add_argument(
+                "--replace-unobserved", metavar="FACTS", help="未観測の対を保全し一次担当に取り直させる根拠"
+            )
     end = commands.add_parser("cycle-end")
     end.add_argument("--run", type=Path, required=True)
     end.add_argument("--finalize-result", type=Path)
@@ -8609,7 +8705,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
             "next": None,
         }
     if name == "cycle-begin":
-        return cycle_begin(args.run.resolve())
+        return cycle_begin(args.run.resolve(), replace_unobserved=args.replace_unobserved)
     if name == "tally":
         return tally(args.run.resolve(), decisions_file=args.decisions.resolve())
     if name == "cycle-end":
